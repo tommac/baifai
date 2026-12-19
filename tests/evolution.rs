@@ -686,9 +686,9 @@ fn all_eight_raytracer_feedback_items_are_in_loop_and_executable() {
             .expect("read feedback_backlog.json"),
     )
     .expect("parse feedback_backlog.json");
-    assert_eq!(backlog_doc["total_proposals_tracked"], 9);
+    assert_eq!(backlog_doc["total_proposals_tracked"], 13);
     assert_eq!(backlog_doc["active_genes_count"], 5);
-    assert_eq!(backlog_doc["integrated_core_count"], 2);
+    assert_eq!(backlog_doc["integrated_core_count"], 6);
     assert_eq!(backlog_doc["queued_next_ir_version_count"], 2);
 
     // 2. Feedback #4 + #5: Early-exit DAG sink block (`b2 -> b1` where `b1` returns) +

@@ -4,6 +4,7 @@ use baifai::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
 };
 use baifai::binary::{atomic_write_bytes, decode_module, write_module};
+use baifai::compact::{count_wire_tokens, module_to_compact_wire};
 use baifai::crypto::{generate_ed25519_seed, SigningKeyFile};
 use baifai::diagnostic::Diagnostic;
 use baifai::evolve::{
@@ -17,7 +18,9 @@ use baifai::evolve::{
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
 use baifai::ir::VerificationCert;
 use baifai::serve::run_stdio_daemon;
-use baifai::verify::{emit_smt2_for_node, refuted_diagnostics, verify_module, VerifyOptions};
+use baifai::verify::{
+    emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
+};
 use baifai::vm::{run_selected_tests, run_tests, RuntimeValue, Vm, VmConfig};
 use baifai::wire::module_to_wire_json;
 use baifai::{CompileResult, Compiler};
@@ -256,9 +259,9 @@ enum Command {
         #[command(subcommand)]
         sub: EvolveCommand,
     },
-    /// Assemble compact Flat-SSA `.bf2.json` into a checked binary `.bf` v2 module.
+    /// Assemble Flat-SSA `.bf2.json` or ultra-dense `.bfc` compact wire into a checked binary `.bf` v2 module.
     Assemble {
-        /// Wire JSON input path, or `-` for stdin.
+        /// Wire `.bf2.json` or `.bfc` input path, or `-` for stdin.
         wire: PathBuf,
         /// Binary `.bf` output path.
         output: PathBuf,
@@ -266,6 +269,9 @@ enum Command {
         allow_partial: bool,
         #[arg(long)]
         verify: bool,
+        /// Enforce Zero-Crash Proof-Carrying Total Gate (forbids holes/diverge, requires 100% deductive Proven & passing tests, embeds FLAG_TOTAL_PROVEN).
+        #[arg(long)]
+        strict_total: bool,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -274,15 +280,40 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Static SSA dominance, type, effect, and totality check on a `.bf` module.
-    Check {
-        module: PathBuf,
+    /// Compile `.bfc` or `.bf2.json` under the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`).
+    BuildTotal {
+        wire: PathBuf,
+        output: PathBuf,
+        #[arg(long = "gene")]
+        genes: Vec<String>,
+        #[arg(long, default_value = "genes")]
+        genes_dir: PathBuf,
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Emit canonical Flat-SSA `.bf2.json` that can be edited and reassembled byte-identically.
+    /// Convert any `.bf` or `.bf2.json` module into ultra-dense `.bfc` compact wire format and report token reduction.
+    Compact {
+        module: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        cache: CacheArgs,
+    },
+    /// Static SSA dominance, type, effect, and totality check on a `.bf` module.
+    Check {
+        module: PathBuf,
+        /// Also enforce the Zero-Crash Proof-Carrying Total Gate on this `.bf` module.
+        #[arg(long)]
+        strict_total: bool,
+        #[command(flatten)]
+        cache: CacheArgs,
+    },
+    /// Emit canonical Flat-SSA `.bf2.json` (or `--compact` `.bfc`) that can be edited and reassembled byte-identically.
     Inspect {
         module: PathBuf,
+        /// Emit ultra-dense `.bfc` compact wire format instead of `.bf2.json`.
+        #[arg(long)]
+        compact: bool,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -703,6 +734,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             output,
             allow_partial,
             verify,
+            strict_total,
             genes,
             genes_dir,
             cache,
@@ -730,11 +762,16 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 });
                 return Ok(render_check_result(&result, json_output, pretty));
             }
-            if result.is_partial() && !allow_partial {
+            if result.is_partial() && (!allow_partial || strict_total) {
+                let code = if strict_total {
+                    "E_TOTAL_PARTIAL_FORBIDDEN"
+                } else {
+                    "E_PARTIAL_MODULE"
+                };
                 return Err(vec![Diagnostic::error(
-                    "E_PARTIAL_MODULE",
+                    code,
                     format!(
-                        "module contains {} unfilled typed hole(s); pass --allow-partial to assemble partial modules",
+                        "module contains {} unfilled typed hole(s)",
                         result.holes.len()
                     ),
                 )
@@ -742,7 +779,19 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
             let mut module = result.module.take().unwrap();
             let mut verify_reports = Vec::new();
-            if verify {
+            if strict_total {
+                let mut vopts = VerifyOptions::strict_total();
+                vopts.enabled_tactics.extend(active_tactics.clone());
+                let gate = verify_total_proof_gate(&mut module, &vopts);
+                verify_reports = gate.reports;
+                if !gate.passed {
+                    update_session_if_tracking(state_dir, |s| {
+                        s.assemble_or_patch_attempts += 1;
+                        s.failed_check_attempts += 1;
+                    });
+                    return Err(gate.diagnostics);
+                }
+            } else if verify {
                 let vopts = VerifyOptions {
                     enabled_tactics: active_tactics.clone(),
                     ..VerifyOptions::default()
@@ -771,6 +820,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             write_module(&output, &module).map_err(|d| vec![d])?;
             let avg_bytes = (bytes.len() / module.nodes.len().max(1)) as u32;
             let pid = module.program_id();
+            let total_proven = module.total_proven;
             update_session_if_tracking(state_dir, |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.wire_bytes_per_node_avg = avg_bytes;
@@ -783,18 +833,20 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 let mut payload = result.to_dict(false);
                 let obj = payload.as_object_mut().unwrap();
                 obj.insert("output".to_owned(), json!(output));
+                obj.insert("total_proven".to_owned(), json!(total_proven));
                 if !exercised_genes.is_empty() {
                     obj.insert("genes_exercised".to_owned(), json!(exercised_genes));
                 }
-                if verify {
+                if verify || strict_total {
                     obj.insert("verification".to_owned(), json!(verify_reports));
                 }
                 emit(&payload, pretty);
             } else {
                 let m = result.module.as_ref().unwrap();
                 println!(
-                    "ok ({}): wrote {} node(s) to {}; program {}",
+                    "ok ({}{}): wrote {} node(s) to {}; program {}",
                     result.status_str(),
+                    if total_proven { ", total-proven" } else { "" },
                     m.nodes.len(),
                     output.display(),
                     &m.program_id()[..12]
@@ -803,20 +855,115 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Command::Check { module, cache } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+        Command::BuildTotal {
+            wire,
+            output,
+            genes,
+            genes_dir,
+            cache,
+        } => execute(Cli {
+            json: json_output,
+            pretty,
+            command: Command::Assemble {
+                wire,
+                output,
+                allow_partial: false,
+                verify: true,
+                strict_total: true,
+                genes,
+                genes_dir,
+                cache,
+            },
+        }),
+
+        Command::Compact { module, out, cache } => {
+            let raw_bytes = read_bytes(&module).map_err(|d| vec![d])?;
+            let result = if raw_bytes.starts_with(b"BAIFAI\0") {
+                Compiler::new(cache_path(&module, &cache))
+                    .compile_bytes(&raw_bytes, &module.to_string_lossy())
+            } else {
+                Compiler::new(cache_path(&module, &cache))
+                    .compile_wire(&raw_bytes, &module.to_string_lossy())
+            };
+            if !result.success() {
+                return Ok(render_check_result(&result, json_output, pretty));
+            }
+            let m = result.module.as_ref().unwrap();
+            let bfc_text = module_to_compact_wire(m);
+            let v2_json = serde_json::to_string(&module_to_wire_json(m)).unwrap();
+            let v2_tokens = count_wire_tokens(&v2_json);
+            let bfc_tokens = count_wire_tokens(&bfc_text);
+            if let Some(out_path) = &out {
+                atomic_write_bytes(out_path, bfc_text.as_bytes()).map_err(|d| vec![d])?;
+            }
+            if json_output {
+                emit(
+                    &json!({
+                        "success": true,
+                        "program_id": m.program_id(),
+                        "nodes": m.nodes.len(),
+                        "v2_json_bytes": v2_json.len(),
+                        "bfc_bytes": bfc_text.len(),
+                        "byte_reduction_pct": (100.0 * (1.0 - (bfc_text.len() as f64) / (v2_json.len().max(1) as f64))),
+                        "v2_json_tokens": v2_tokens,
+                        "bfc_tokens": bfc_tokens,
+                        "token_reduction_vs_v2_pct": (100.0 * (1.0 - (bfc_tokens as f64) / (v2_tokens.max(1) as f64))),
+                        "output": out,
+                        "compact_wire": if out.is_none() { Value::String(bfc_text) } else { Value::Null },
+                    }),
+                    pretty,
+                );
+            } else if out.is_none() {
+                print!("{bfc_text}");
+            } else {
+                println!(
+                    "wrote {} ({} B, {} tokens; -{:.1}% tokens vs .bf2.json)",
+                    out.as_ref().unwrap().display(),
+                    bfc_text.len(),
+                    bfc_tokens,
+                    100.0 * (1.0 - (bfc_tokens as f64) / (v2_tokens.max(1) as f64))
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Command::Check {
+            module,
+            strict_total,
+            cache,
+        } => {
+            let mut result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            if result.success() && strict_total {
+                let mut m = result.module.take().unwrap();
+                let gate = verify_total_proof_gate(&mut m, &VerifyOptions::strict_total());
+                if !gate.passed {
+                    return Err(gate.diagnostics);
+                }
+                result.module = Some(m);
+            }
             Ok(render_check_result(&result, json_output, pretty))
         }
 
-        Command::Inspect { module, cache } => {
+        Command::Inspect {
+            module,
+            compact,
+            cache,
+        } => {
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty));
             }
-            emit(
-                &module_to_wire_json(result.module.as_ref().unwrap()),
-                pretty,
-            );
+            if compact {
+                print!(
+                    "{}",
+                    module_to_compact_wire(result.module.as_ref().unwrap())
+                );
+            } else {
+                emit(
+                    &module_to_wire_json(result.module.as_ref().unwrap()),
+                    pretty,
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
 

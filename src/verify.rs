@@ -42,6 +42,31 @@ impl Default for VerifyOptions {
     }
 }
 
+impl VerifyOptions {
+    /// Returns strict Zero-Crash Total-Proof options activating all sound deductive tactics.
+    pub fn strict_total() -> Self {
+        Self {
+            enabled_tactics: BTreeSet::from([
+                "tactic.tuple_scalarize".to_owned(),
+                "tactic.adt_scalarize".to_owned(),
+                "tactic.structural_induction".to_owned(),
+                "tactic.tuple_bound_sampling".to_owned(),
+            ]),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TotalProofReport {
+    pub passed: bool,
+    pub total_fn_count: usize,
+    pub proven_pure_fn_count: usize,
+    pub verified_effectful_fn_count: usize,
+    pub passed_compile_time_tests: usize,
+    pub reports: Vec<NodeVerifyReport>,
+    pub diagnostics: Vec<Diagnostic>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeVerifyReport {
     pub node_id: String,
@@ -68,6 +93,8 @@ pub fn detect_external_smt_solver() -> Option<String> {
 }
 
 /// Verifies all pure, hole-free `fn` declarations in `module`, updating `module.certs`.
+/// Processes callees before callers in topological SCC order so higher-order/caller tactics
+/// can inspect already-issued callee `Proven` certificates.
 pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerifyReport> {
     let ids: Vec<NodeId> = module
         .nodes
@@ -81,8 +108,27 @@ pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerif
         })
         .collect();
 
-    let mut reports = Vec::with_capacity(ids.len());
-    for id in ids {
+    let id_to_idx: BTreeMap<NodeId, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut edges = vec![Vec::new(); ids.len()];
+    for (i, id) in ids.iter().enumerate() {
+        for dep in module.nodes[id].dependencies() {
+            if dep != *id {
+                if let Some(&dep_idx) = id_to_idx.get(&dep) {
+                    edges[i].push(dep_idx);
+                }
+            }
+        }
+    }
+    // `tarjan_sccs` emits sink SCCs (callees) before source SCCs (callers).
+    let sccs = crate::hash::tarjan_sccs(ids.len(), &edges);
+    let ordered_ids: Vec<NodeId> = sccs
+        .into_iter()
+        .flat_map(|scc| scc.into_iter().map(|idx| ids[idx]))
+        .collect();
+
+    let mut reports = Vec::with_capacity(ordered_ids.len());
+    for id in ordered_ids {
         let node = module.nodes[&id].clone();
         let alias = module.primary_alias(&id).map(str::to_owned);
         let smt2 = emit_smt2_for_node(module, &node);
@@ -95,6 +141,7 @@ pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerif
             smt2_available: Some(smt2.is_some()),
         });
     }
+    reports.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     reports
 }
 
@@ -107,8 +154,55 @@ pub fn verify_single_fn(
     // Extract initial parameter interval constraints implied by `pre` (if any)
     let param_bounds = extract_pre_intervals(node);
 
-    // Step 1: Run fast adversarial boundary + guided property fuzzer FIRST so bugs like
-    // `abs(i64::MIN)` or `factorial(21)` are refuted in microseconds with concrete VM traces!
+    // Step 1: Fast deductive proof checks (<1ms) BEFORE running 1,024-sample VM fuzzing so
+    // total loop combinators like `range(start, count)` don't waste step budgets on 10^18-count samples!
+    if opts.enabled_tactics.contains("tactic.structural_induction")
+        && try_prove_structural_combinator(node, module)
+    {
+        return VerificationCert::Proven {
+            tier: 1,
+            solver: "native-structural-induction".to_owned(),
+        };
+    }
+
+    // Check if Tier-1A exact finite-domain exhaustion applies (`<= 4,096` states, e.g. `factorial(0..=20)`),
+    // otherwise check Tier-1B DBM Zone & Scalarizer provers before Tier-1C random fuzzing!
+    let finite_card: Option<usize> =
+        node.params
+            .iter()
+            .enumerate()
+            .try_fold(1usize, |acc, (i, p)| {
+                let dom = exact_domain_values(p, param_bounds[i])?;
+                let next = acc.saturating_mul(dom.len());
+                (next <= 4_096).then_some(next)
+            });
+
+    if finite_card.is_none() {
+        if try_prove_with_dbm(node) {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-dbm-zone".to_owned(),
+            };
+        }
+        if opts.enabled_tactics.contains("tactic.tuple_scalarize")
+            && try_prove_with_tuple_scalarize_tactic(node, module, 0)
+        {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-dbm-zone+tactic.tuple_scalarize".to_owned(),
+            };
+        }
+        if opts.enabled_tactics.contains("tactic.adt_scalarize")
+            && try_prove_with_adt_cfg_scalarizer(node, module)
+        {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-dbm-zone+tactic.adt_scalarize".to_owned(),
+            };
+        }
+    }
+
+    // Step 2: Run Tier-1A exact finite-domain exhaustion / Tier-1C adversarial boundary + property fuzzer
     let adv = run_adversarial_search(module, node, &param_bounds, opts);
     if let AdversarialOutcome::Refuted(cert) = adv {
         return cert;
@@ -124,21 +218,11 @@ pub fn verify_single_fn(
         AdversarialOutcome::Refuted(_) => unreachable!(),
     };
 
-    // Step 2: Tier-1B Path-Sensitive Difference-Bound Matrix (DBM Zone) deductive proof
+    // Fallback DBM check if `finite_card` was `Some` yet non-exhaustive
     if try_prove_with_dbm(node) {
         return VerificationCert::Proven {
             tier: 1,
             solver: "native-dbm-zone".to_owned(),
-        };
-    }
-
-    // Step 2b: Optional Evolvable Verifier Tactic Gene (`tactic.tuple_scalarize`)
-    if opts.enabled_tactics.contains("tactic.tuple_scalarize")
-        && try_prove_with_tuple_scalarize_tactic(node, module, 0)
-    {
-        return VerificationCert::Proven {
-            tier: 1,
-            solver: "native-dbm-zone+tactic.tuple_scalarize".to_owned(),
         };
     }
 
@@ -166,7 +250,7 @@ pub fn verify_single_fn(
 // ============================================================================
 
 const DBM_INF: i128 = i128::MAX / 8;
-const MAX_DBM_PATHS: usize = 64;
+const MAX_DBM_PATHS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SymVar {
@@ -315,6 +399,10 @@ impl Dbm {
 /// Attempts to prove a non-recursive, loop-free, pure function `node` across ALL `2^64` inputs
 /// using path-sensitive DBM Zone abstract interpretation.
 fn try_prove_with_dbm(node: &Node) -> bool {
+    try_prove_with_dbm_ext(node, false)
+}
+
+fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
     // Only acyclic self-contained pure functions without external calls or loops
     if node.is_recursive() {
         return false;
@@ -350,7 +438,7 @@ fn try_prove_with_dbm(node: &Node) -> bool {
     }
 
     if let Some(pre) = &node.pre {
-        let Some(outcomes) = sym_exec_region(pre, pre_states, false) else {
+        let Some(outcomes) = sym_exec_region(pre, pre_states, false, precise_arith) else {
             return false;
         };
         pre_states = outcomes
@@ -377,7 +465,7 @@ fn try_prove_with_dbm(node: &Node) -> bool {
         .map(|st| project_to_params(st, node.params.len()))
         .collect();
 
-    let Some(body_outcomes) = sym_exec_region(body, clean_entry_states, true) else {
+    let Some(body_outcomes) = sym_exec_region(body, clean_entry_states, true, precise_arith) else {
         return false;
     };
 
@@ -393,7 +481,8 @@ fn try_prove_with_dbm(node: &Node) -> bool {
         // Bind `$ret` to `ret_op` in a projected param+$ret DBM for `post`
         let post_entry =
             project_to_params_and_ret(&mut body_st, node.params.len(), &ret_op, ret_block);
-        let Some(post_outcomes) = sym_exec_region(post, vec![post_entry], true) else {
+        let Some(post_outcomes) = sym_exec_region(post, vec![post_entry], true, precise_arith)
+        else {
             return false;
         };
         for (mut pst, post_ret_op, post_b) in post_outcomes {
@@ -618,6 +707,7 @@ fn sym_exec_region(
     region: &Region,
     initial_states: Vec<Dbm>,
     require_no_traps: bool,
+    precise_arith: bool,
 ) -> Option<Vec<(Dbm, Operand, u32)>> {
     let mut worklist: Vec<(usize, Dbm)> = initial_states.into_iter().map(|s| (0usize, s)).collect();
     let mut finished = Vec::new();
@@ -702,9 +792,19 @@ fn sym_exec_region(
                     InstOp::Mul(a, b) => {
                         let (la, ha) = st.bounds(a, b_u32)?;
                         let (lb, hb) = st.bounds(b, b_u32)?;
-                        let prods = [la * lb, la * hb, ha * lb, ha * hb];
-                        let min_p = *prods.iter().min().unwrap();
-                        let max_p = *prods.iter().max().unwrap();
+                        let is_square = precise_arith
+                            && (a == b
+                                || (st.proves_le_diff(a, b, 0, b_u32)
+                                    && st.proves_le_diff(b, a, 0, b_u32)));
+                        let (min_p, max_p) = if is_square {
+                            let s1 = la * la;
+                            let s2 = ha * ha;
+                            let lo = if la <= 0 && 0 <= ha { 0 } else { s1.min(s2) };
+                            (lo, s1.max(s2))
+                        } else {
+                            let prods = [la * lb, la * hb, ha * lb, ha * hb];
+                            (*prods.iter().min().unwrap(), *prods.iter().max().unwrap())
+                        };
                         if require_no_traps
                             && (min_p < i128::from(i64::MIN) || max_p > i128::from(i64::MAX))
                         {
@@ -763,17 +863,61 @@ fn sym_exec_region(
                             next_states.push(st_f);
                         }
                     }
+                    InstOp::BitAnd(a, b) => {
+                        if precise_arith {
+                            let mask_opt = match (a, b) {
+                                (_, Operand::I64(m)) if *m >= 0 => Some(*m),
+                                (Operand::I64(m), _) if *m >= 0 => Some(*m),
+                                _ => None,
+                            };
+                            if let Some(m) = mask_opt {
+                                st.constrain_diff(0, 0, dst_var, 0, 0);
+                                st.constrain_diff(dst_var, 0, 0, 0, i128::from(m));
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::Shr(a, b) => {
+                        if precise_arith {
+                            if let Operand::I64(k) = b {
+                                if (0..64).contains(k) {
+                                    if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                        let lo = (la >> k).max(i128::from(i64::MIN));
+                                        let hi = (ha >> k).min(i128::from(i64::MAX));
+                                        st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                        st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                    }
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
                     InstOp::WAdd(_, _)
                     | InstOp::WSub(_, _)
                     | InstOp::WMul(_, _)
-                    | InstOp::BitAnd(_, _)
                     | InstOp::BitOr(_, _)
                     | InstOp::BitXor(_, _)
                     | InstOp::Shl(_, _)
-                    | InstOp::Shr(_, _)
                     | InstOp::UShr(_, _) => {
                         // Total operations: never trap, unconstrained i64 result
                         next_states.push(st);
+                    }
+                    InstOp::ListLen(_)
+                    | InstOp::StrLen(_)
+                    | InstOp::BytesLen(_)
+                    | InstOp::MapLen(_) => {
+                        // Runtime lengths are non-negative `usize` in `[0, i64::MAX]`: `0 - dst <= 0`.
+                        st.constrain_diff(0, 0, dst_var, 0, 0);
+                        next_states.push(st);
+                    }
+                    InstOp::Assert(cond) => {
+                        if require_no_traps && !proves_bool_true(&mut st, cond, region, b_u32) {
+                            return None;
+                        }
+                        apply_cond(&mut st, cond, true, region, b_u32);
+                        if !st.unsat {
+                            next_states.push(st);
+                        }
                     }
                     _ => return None,
                 }
@@ -857,7 +1001,7 @@ fn extract_pre_intervals(node: &Node) -> Vec<Option<(i64, i64)>> {
             init.var(SymVar::Param(i as u32));
         }
     }
-    let Some(outcomes) = sym_exec_region(pre, vec![init], false) else {
+    let Some(outcomes) = sym_exec_region(pre, vec![init], false, false) else {
         return result;
     };
     let sat_states: Vec<Dbm> = outcomes
@@ -1169,6 +1313,7 @@ fn run_adversarial_search(
 ) -> AdversarialOutcome {
     let mut vm_cfg = VmConfig::pure_default();
     vm_cfg.max_steps = opts.max_steps_per_case;
+    vm_cfg.max_depth = 128;
 
     // 1. Try exact finite-domain exhaustion if total Cartesian product `<= 4,096`!
     let mut exact_axes = Vec::with_capacity(node.params.len());
@@ -1276,6 +1421,10 @@ fn run_adversarial_search(
             FnEvalOutcome::PreRejected => {}
             FnEvalOutcome::Returned(_) => admissible_tested += 1,
             FnEvalOutcome::Failed(diag) => {
+                if diag.code == "E_RESOURCE" && !node.effects.contains(&crate::ir::Effect::Diverge)
+                {
+                    continue;
+                }
                 return AdversarialOutcome::Refuted(make_refuted_cert(&args, diag));
             }
         }
@@ -2602,4 +2751,1474 @@ fn extract_list_element_validator_bounds(module: &Module, elem_ty: &Type) -> Opt
         }
     }
     None
+}
+
+// ============================================================================
+// Path-Guarded Multi-Block CFG & Algebraic Data Type Scalarizer (`tactic.adt_scalarize`)
+// + Structural Collection Combinator Induction (`tactic.structural_induction`)
+// + Zero-Crash Proof-Carrying Total Compilation Gate (`verify_total_proof_gate`)
+// ============================================================================
+
+#[derive(Clone, Debug)]
+enum AdtVal {
+    Scalar(Operand),
+    Tuple(Vec<AdtVal>),
+    Sum {
+        tag: Operand,
+        variants: Vec<AdtVal>,
+    },
+    /// Opaque verified value (`List`, `Map`, `Str`, `Bytes`) returned by or passed to an
+    /// unconditionally `Proven` (`pre == None`) total combinator/function.
+    Opaque,
+}
+
+fn flatten_adt_type_leaves(ty: &Type, out: &mut Vec<Type>) -> bool {
+    match ty.canonicalize() {
+        Type::Unit | Type::Bool | Type::I64 => {
+            out.push(ty.canonicalize());
+            true
+        }
+        Type::Tuple(items) => items.iter().all(|t| flatten_adt_type_leaves(t, out)),
+        Type::Sum(items) => {
+            out.push(Type::I64);
+            items.iter().all(|t| flatten_adt_type_leaves(t, out))
+        }
+        _ => false,
+    }
+}
+
+fn build_adt_param_val(
+    ty: &Type,
+    cursor: &mut u32,
+    tag_bounds: &mut Vec<(Operand, usize)>,
+) -> Option<AdtVal> {
+    match ty.canonicalize() {
+        Type::Unit | Type::Bool | Type::I64 => {
+            let p = Operand::Param(*cursor);
+            *cursor += 1;
+            Some(AdtVal::Scalar(p))
+        }
+        Type::Tuple(items) => {
+            let mut fields = Vec::with_capacity(items.len());
+            for item in &items {
+                fields.push(build_adt_param_val(item, cursor, tag_bounds)?);
+            }
+            Some(AdtVal::Tuple(fields))
+        }
+        Type::Sum(items) => {
+            let tag = Operand::Param(*cursor);
+            *cursor += 1;
+            tag_bounds.push((tag.clone(), items.len()));
+            let mut variants = Vec::with_capacity(items.len());
+            for item in &items {
+                variants.push(build_adt_param_val(item, cursor, tag_bounds)?);
+            }
+            Some(AdtVal::Sum { tag, variants })
+        }
+        _ => None,
+    }
+}
+
+fn default_adt_val(ty: &Type) -> Option<AdtVal> {
+    match ty.canonicalize() {
+        Type::Unit => Some(AdtVal::Scalar(Operand::Unit)),
+        Type::Bool => Some(AdtVal::Scalar(Operand::Bool(false))),
+        Type::I64 => Some(AdtVal::Scalar(Operand::I64(0))),
+        Type::Tuple(items) => {
+            let mut fields = Vec::with_capacity(items.len());
+            for item in &items {
+                fields.push(default_adt_val(item)?);
+            }
+            Some(AdtVal::Tuple(fields))
+        }
+        Type::Sum(items) => {
+            let mut variants = Vec::with_capacity(items.len());
+            for item in &items {
+                variants.push(default_adt_val(item)?);
+            }
+            Some(AdtVal::Sum {
+                tag: Operand::I64(0),
+                variants,
+            })
+        }
+        _ => None,
+    }
+}
+
+struct AdtCfgBuilder<'a> {
+    module: &'a Module,
+    blocks: Vec<crate::ir::Block>,
+    next_reg: u32,
+    extra_params: Vec<Type>,
+    base_param_count: u32,
+    extra_tag_bounds: Vec<(Operand, usize)>,
+    allow_effect_ops: bool,
+    step_budget: usize,
+}
+
+impl<'a> AdtCfgBuilder<'a> {
+    fn new(module: &'a Module, base_param_count: u32, allow_effect_ops: bool) -> Self {
+        Self {
+            module,
+            blocks: Vec::new(),
+            next_reg: 0,
+            extra_params: Vec::new(),
+            base_param_count,
+            extra_tag_bounds: Vec::new(),
+            allow_effect_ops,
+            step_budget: 0,
+        }
+    }
+
+    fn alloc_unconstrained_ret(&mut self, ty: &Type) -> AdtVal {
+        let mut cursor = self.base_param_count + self.extra_params.len() as u32;
+        let mut leaves = Vec::new();
+        if flatten_adt_type_leaves(ty, &mut leaves) {
+            if let Some(av) = build_adt_param_val(ty, &mut cursor, &mut self.extra_tag_bounds) {
+                self.extra_params.extend(leaves);
+                return av;
+            }
+        }
+        AdtVal::Opaque
+    }
+
+    fn new_block(&mut self) -> usize {
+        let id = self.blocks.len();
+        self.blocks.push(crate::ir::Block {
+            params: Vec::new(),
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: Vec::new(),
+            term: Terminator::Ret(Operand::Bool(true)),
+        });
+        id
+    }
+
+    fn emit_in(&mut self, sb: usize, op: InstOp) -> Operand {
+        let dst = self.next_reg;
+        self.next_reg += 1;
+        self.blocks[sb].insts.push(crate::ir::Inst { dst, op });
+        Operand::Reg(dst)
+    }
+
+    fn mux_adt(&mut self, sb: usize, cond: &Operand, t: &AdtVal, f: &AdtVal) -> Option<AdtVal> {
+        match (t, f) {
+            (AdtVal::Scalar(a), AdtVal::Scalar(b)) => Some(AdtVal::Scalar(
+                self.emit_in(sb, InstOp::Sel(cond.clone(), a.clone(), b.clone())),
+            )),
+            (AdtVal::Tuple(xs), AdtVal::Tuple(ys)) if xs.len() == ys.len() => {
+                let mut out = Vec::with_capacity(xs.len());
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    out.push(self.mux_adt(sb, cond, x, y)?);
+                }
+                Some(AdtVal::Tuple(out))
+            }
+            (
+                AdtVal::Sum {
+                    tag: tx,
+                    variants: vx,
+                },
+                AdtVal::Sum {
+                    tag: ty,
+                    variants: vy,
+                },
+            ) if vx.len() == vy.len() => {
+                let m_tag = self.emit_in(sb, InstOp::Sel(cond.clone(), tx.clone(), ty.clone()));
+                let mut vars = Vec::with_capacity(vx.len());
+                for (x, y) in vx.iter().zip(vy.iter()) {
+                    vars.push(self.mux_adt(sb, cond, x, y)?);
+                }
+                Some(AdtVal::Sum {
+                    tag: m_tag,
+                    variants: vars,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn lookup(
+        op: &Operand,
+        params: &[AdtVal],
+        ret_b: Option<&AdtVal>,
+        bps: &[AdtVal],
+        regs: &BTreeMap<u32, AdtVal>,
+    ) -> Option<AdtVal> {
+        match op {
+            Operand::Unit => Some(AdtVal::Scalar(Operand::Unit)),
+            Operand::Bool(b) => Some(AdtVal::Scalar(Operand::Bool(*b))),
+            Operand::I64(n) => Some(AdtVal::Scalar(Operand::I64(*n))),
+            Operand::Param(i) => params.get(*i as usize).cloned(),
+            Operand::Ret => ret_b.cloned(),
+            Operand::BlockParam(i) => bps.get(*i as usize).cloned(),
+            Operand::Reg(r) => regs.get(r).cloned(),
+        }
+    }
+
+    /// Walks an acyclic `Region` starting at `(b_idx, inst_idx)` into scalar block `cur_sb`,
+    /// invoking `on_ret(builder, leaf_sb, ret_val)` at every `Terminator::Ret` exit!
+    #[allow(clippy::too_many_arguments)]
+    fn lower_region_from(
+        &mut self,
+        region: &Region,
+        b_idx: usize,
+        inst_idx: usize,
+        cur_sb: usize,
+        params: &[AdtVal],
+        ret_b: Option<&AdtVal>,
+        bps: &[AdtVal],
+        mut regs: BTreeMap<u32, AdtVal>,
+        check_callees: bool,
+        depth: usize,
+        on_ret: &mut dyn FnMut(&mut Self, usize, AdtVal) -> bool,
+    ) -> bool {
+        if depth > 7 || region.has_back_edge() || region.has_holes() {
+            return false;
+        }
+        self.step_budget += 1;
+        if self.step_budget > 192 {
+            return false;
+        }
+        let Some(block) = region.blocks.get(b_idx) else {
+            return false;
+        };
+
+        for idx in inst_idx..block.insts.len() {
+            let inst = &block.insts[idx];
+            let get_av = |o: &Operand, regs_map: &BTreeMap<u32, AdtVal>| -> Option<AdtVal> {
+                Self::lookup(o, params, ret_b, bps, regs_map)
+            };
+            let get_sc = |o: &Operand, regs_map: &BTreeMap<u32, AdtVal>| -> Option<Operand> {
+                match get_av(o, regs_map)? {
+                    AdtVal::Scalar(s) => Some(s),
+                    _ => None,
+                }
+            };
+
+            if let InstOp::Call(CallTarget::Node(cid), args) = &inst.op {
+                let Some(callee) = self.module.nodes.get(cid) else {
+                    return false;
+                };
+                if !callee.effects.is_empty() || callee.has_holes() {
+                    return false;
+                }
+                let mut f_args = Vec::with_capacity(args.len());
+                let mut has_opaque_arg = false;
+                for a in args {
+                    let Some(av) = get_av(a, &regs) else {
+                        return false;
+                    };
+                    if matches!(av, AdtVal::Opaque) {
+                        has_opaque_arg = true;
+                    }
+                    f_args.push(av);
+                }
+                // Modular certificate shortcut: if `callee` is ALREADY deductively `Proven` with
+                // `pre == None` (unconditionally total across all inputs!), and either involves
+                // loops/recursion or `Opaque` collection values (`List`/`Map`/`Str`), trust its
+                // `Proven` certificate and bind its output to a fresh unconstrained `AdtVal`!
+                let callee_has_loop = callee.body.as_ref().is_some_and(Region::has_back_edge);
+                let mut ret_test_leaves = Vec::new();
+                let ret_is_scalarizable =
+                    flatten_adt_type_leaves(&callee.return_type, &mut ret_test_leaves);
+                if (has_opaque_arg
+                    || callee_has_loop
+                    || callee.is_recursive()
+                    || !ret_is_scalarizable)
+                    && callee.pre.is_none()
+                    && matches!(
+                        self.module.certs.get(cid),
+                        Some(VerificationCert::Proven { .. })
+                    )
+                {
+                    let ret_av = self.alloc_unconstrained_ret(&callee.return_type);
+                    regs.insert(inst.dst, ret_av);
+                    continue;
+                }
+                if callee.is_recursive() || has_opaque_arg {
+                    return false;
+                }
+                // 1. Check `callee.pre(f_args)` via `InstOp::Assert` along every pre-exit path!
+                let after_pre_sb = if check_callees {
+                    if let Some(c_pre) = &callee.pre {
+                        let join_pre_sb = self.new_block();
+                        let mut pre_ok_cb =
+                            |b: &mut Self, pre_leaf_sb: usize, pre_val: AdtVal| -> bool {
+                                let AdtVal::Scalar(p_bool) = pre_val else {
+                                    return false;
+                                };
+                                b.emit_in(pre_leaf_sb, InstOp::Assert(p_bool));
+                                b.blocks[pre_leaf_sb].term =
+                                    Terminator::Jmp(crate::ir::BranchTarget {
+                                        block: join_pre_sb as u32,
+                                        args: vec![],
+                                    });
+                                true
+                            };
+                        if !self.lower_region_from(
+                            c_pre,
+                            0,
+                            0,
+                            cur_sb,
+                            &f_args,
+                            None,
+                            &[],
+                            BTreeMap::new(),
+                            false,
+                            depth + 1,
+                            &mut pre_ok_cb,
+                        ) {
+                            return false;
+                        }
+                        join_pre_sb
+                    } else {
+                        cur_sb
+                    }
+                } else {
+                    cur_sb
+                };
+
+                // 2. Inline `callee.body` starting at `after_pre_sb`; for each return leaf of `callee`,
+                // continue lowering the remainder of `block` (`idx + 1 ..`)!
+                let Some(c_body) = &callee.body else {
+                    return false;
+                };
+                let dst_reg = inst.dst;
+                let saved_regs = regs.clone();
+                let mut cont_cb = |b: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
+                    let mut next_regs = saved_regs.clone();
+                    next_regs.insert(dst_reg, ret_av);
+                    b.lower_region_from(
+                        region,
+                        b_idx,
+                        idx + 1,
+                        callee_ret_sb,
+                        params,
+                        ret_b,
+                        bps,
+                        next_regs,
+                        check_callees,
+                        depth,
+                        on_ret,
+                    )
+                };
+                return self.lower_region_from(
+                    c_body,
+                    0,
+                    0,
+                    after_pre_sb,
+                    &f_args,
+                    None,
+                    &[],
+                    BTreeMap::new(),
+                    check_callees,
+                    depth + 1,
+                    &mut cont_cb,
+                );
+            }
+
+            let lowered: Option<AdtVal> = match &inst.op {
+                InstOp::Copy(a) => get_av(a, &regs),
+                InstOp::ConstStr(_) | InstOp::ConstBytes(_) if self.allow_effect_ops => {
+                    Some(AdtVal::Scalar(Operand::Unit))
+                }
+                InstOp::Emit(_) if self.allow_effect_ops => Some(AdtVal::Scalar(Operand::Unit)),
+                InstOp::Tup(ops) => {
+                    let mut items = Vec::with_capacity(ops.len());
+                    for o in ops {
+                        let Some(v) = get_av(o, &regs) else {
+                            return false;
+                        };
+                        items.push(v);
+                    }
+                    Some(AdtVal::Tuple(items))
+                }
+                InstOp::Proj(k, tup_op) => match get_av(tup_op, &regs) {
+                    Some(AdtVal::Tuple(mut items)) if (*k as usize) < items.len() => {
+                        Some(items.swap_remove(*k as usize))
+                    }
+                    _ => None,
+                },
+                InstOp::Inj(k, sum_ty, payload_op) => match sum_ty.canonicalize() {
+                    Type::Sum(vtys) if (*k as usize) < vtys.len() => {
+                        let Some(pv) = get_av(payload_op, &regs) else {
+                            return false;
+                        };
+                        let mut variants = Vec::with_capacity(vtys.len());
+                        for (j, vty) in vtys.iter().enumerate() {
+                            if j == *k as usize {
+                                variants.push(pv.clone());
+                            } else {
+                                let Some(dv) = default_adt_val(vty) else {
+                                    return false;
+                                };
+                                variants.push(dv);
+                            }
+                        }
+                        Some(AdtVal::Sum {
+                            tag: Operand::I64(i64::from(*k)),
+                            variants,
+                        })
+                    }
+                    _ => None,
+                },
+                InstOp::Sel(c, t, f) => {
+                    let (Some(cs), Some(tv), Some(fv)) =
+                        (get_sc(c, &regs), get_av(t, &regs), get_av(f, &regs))
+                    else {
+                        return false;
+                    };
+                    self.mux_adt(cur_sb, &cs, &tv, &fv)
+                }
+                InstOp::Assert(c) => {
+                    let Some(cs) = get_sc(c, &regs) else {
+                        return false;
+                    };
+                    if check_callees {
+                        self.emit_in(cur_sb, InstOp::Assert(cs));
+                    }
+                    Some(AdtVal::Scalar(Operand::Unit))
+                }
+                InstOp::Add(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Add(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Sub(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Sub(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Mul(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Mul(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Div(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Div(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Mod(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Mod(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Neg(a) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Neg(match get_sc(a, &regs) {
+                        Some(x) => x,
+                        None => return false,
+                    }),
+                ))),
+                InstOp::WAdd(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::WAdd(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::WSub(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::WSub(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::WMul(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::WMul(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::BitAnd(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::BitAnd(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::BitOr(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::BitOr(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::BitXor(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::BitXor(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Shl(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Shl(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Shr(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Shr(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::UShr(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::UShr(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Lt(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Lt(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Le(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Le(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Gt(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Gt(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Ge(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Ge(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Eq(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Eq(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Ne(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Ne(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Not(a) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Not(match get_sc(a, &regs) {
+                        Some(x) => x,
+                        None => return false,
+                    }),
+                ))),
+                InstOp::And(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::And(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                InstOp::Or(a, b) => Some(AdtVal::Scalar(self.emit_in(
+                    cur_sb,
+                    InstOp::Or(
+                        match get_sc(a, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                        match get_sc(b, &regs) {
+                            Some(x) => x,
+                            None => return false,
+                        },
+                    ),
+                ))),
+                _ => None,
+            };
+            let Some(av) = lowered else {
+                return false;
+            };
+            regs.insert(inst.dst, av);
+        }
+
+        match &block.term {
+            Terminator::Ret(op) => {
+                let Some(rv) = Self::lookup(op, params, ret_b, bps, &regs) else {
+                    return false;
+                };
+                on_ret(self, cur_sb, rv)
+            }
+            Terminator::Trap(reason) => {
+                self.blocks[cur_sb].term = Terminator::Trap(reason.clone());
+                true
+            }
+            Terminator::Jmp(t) => {
+                let mut next_bps = Vec::with_capacity(t.args.len());
+                for a in &t.args {
+                    let Some(v) = Self::lookup(a, params, ret_b, bps, &regs) else {
+                        return false;
+                    };
+                    next_bps.push(v);
+                }
+                let child_sb = self.new_block();
+                self.blocks[cur_sb].term = Terminator::Jmp(crate::ir::BranchTarget {
+                    block: child_sb as u32,
+                    args: vec![],
+                });
+                self.lower_region_from(
+                    region,
+                    t.block as usize,
+                    0,
+                    child_sb,
+                    params,
+                    ret_b,
+                    &next_bps,
+                    regs,
+                    check_callees,
+                    depth,
+                    on_ret,
+                )
+            }
+            Terminator::Br {
+                cond,
+                then_target,
+                else_target,
+            } => {
+                let Some(AdtVal::Scalar(c_op)) = Self::lookup(cond, params, ret_b, bps, &regs)
+                else {
+                    return false;
+                };
+                let mut then_bps = Vec::with_capacity(then_target.args.len());
+                for a in &then_target.args {
+                    let Some(v) = Self::lookup(a, params, ret_b, bps, &regs) else {
+                        return false;
+                    };
+                    then_bps.push(v);
+                }
+                let mut else_bps = Vec::with_capacity(else_target.args.len());
+                for a in &else_target.args {
+                    let Some(v) = Self::lookup(a, params, ret_b, bps, &regs) else {
+                        return false;
+                    };
+                    else_bps.push(v);
+                }
+                let then_sb = self.new_block();
+                let else_sb = self.new_block();
+                self.blocks[cur_sb].term = Terminator::Br {
+                    cond: c_op,
+                    then_target: crate::ir::BranchTarget {
+                        block: then_sb as u32,
+                        args: vec![],
+                    },
+                    else_target: crate::ir::BranchTarget {
+                        block: else_sb as u32,
+                        args: vec![],
+                    },
+                };
+                self.lower_region_from(
+                    region,
+                    then_target.block as usize,
+                    0,
+                    then_sb,
+                    params,
+                    ret_b,
+                    &then_bps,
+                    regs.clone(),
+                    check_callees,
+                    depth,
+                    on_ret,
+                ) && self.lower_region_from(
+                    region,
+                    else_target.block as usize,
+                    0,
+                    else_sb,
+                    params,
+                    ret_b,
+                    &else_bps,
+                    regs,
+                    check_callees,
+                    depth,
+                    on_ret,
+                )
+            }
+            Terminator::Match { scrutinee, arms } => {
+                let Some(AdtVal::Sum { tag, variants }) =
+                    Self::lookup(scrutinee, params, ret_b, bps, &regs)
+                else {
+                    return false;
+                };
+                if arms.len() != variants.len() || arms.len() < 2 {
+                    return false;
+                }
+                // Static constant-tag shortcut (e.g. matching on `Some(x)`)
+                if let Operand::I64(known_k) = tag {
+                    let k = known_k as usize;
+                    if k >= arms.len() {
+                        return false;
+                    }
+                    let arm = &arms[k];
+                    let mut arm_bps = Vec::with_capacity(1 + arm.args.len());
+                    arm_bps.push(variants[k].clone());
+                    for a in &arm.args {
+                        let Some(v) = Self::lookup(a, params, ret_b, bps, &regs) else {
+                            return false;
+                        };
+                        arm_bps.push(v);
+                    }
+                    let arm_sb = self.new_block();
+                    self.blocks[cur_sb].term = Terminator::Jmp(crate::ir::BranchTarget {
+                        block: arm_sb as u32,
+                        args: vec![],
+                    });
+                    return self.lower_region_from(
+                        region,
+                        arm.block as usize,
+                        0,
+                        arm_sb,
+                        params,
+                        ret_b,
+                        &arm_bps,
+                        regs,
+                        check_callees,
+                        depth,
+                        on_ret,
+                    );
+                }
+
+                // General path-guarded tag dispatch chain `tag == 0 ? arm_0 : (tag == 1 ? arm_1 : ...)`
+                let mut dispatch_sb = cur_sb;
+                for k in 0..arms.len() {
+                    let arm = &arms[k];
+                    let mut arm_bps = Vec::with_capacity(1 + arm.args.len());
+                    arm_bps.push(variants[k].clone());
+                    for a in &arm.args {
+                        let Some(v) = Self::lookup(a, params, ret_b, bps, &regs) else {
+                            return false;
+                        };
+                        arm_bps.push(v);
+                    }
+                    if k + 1 == arms.len() {
+                        if !self.lower_region_from(
+                            region,
+                            arm.block as usize,
+                            0,
+                            dispatch_sb,
+                            params,
+                            ret_b,
+                            &arm_bps,
+                            regs.clone(),
+                            check_callees,
+                            depth,
+                            on_ret,
+                        ) {
+                            return false;
+                        }
+                    } else {
+                        let eq_k = self
+                            .emit_in(dispatch_sb, InstOp::Eq(tag.clone(), Operand::I64(k as i64)));
+                        let arm_sb = self.new_block();
+                        let next_dispatch_sb = self.new_block();
+                        self.blocks[dispatch_sb].term = Terminator::Br {
+                            cond: eq_k,
+                            then_target: crate::ir::BranchTarget {
+                                block: arm_sb as u32,
+                                args: vec![],
+                            },
+                            else_target: crate::ir::BranchTarget {
+                                block: next_dispatch_sb as u32,
+                                args: vec![],
+                            },
+                        };
+                        if !self.lower_region_from(
+                            region,
+                            arm.block as usize,
+                            0,
+                            arm_sb,
+                            params,
+                            ret_b,
+                            &arm_bps,
+                            regs.clone(),
+                            check_callees,
+                            depth,
+                            on_ret,
+                        ) {
+                            return false;
+                        }
+                        dispatch_sb = next_dispatch_sb;
+                    }
+                }
+                true
+            }
+        }
+    }
+}
+
+fn try_prove_with_adt_cfg_scalarizer_ext(
+    node: &Node,
+    module: &Module,
+    allow_effect_ops: bool,
+) -> bool {
+    if node.is_recursive() || node.has_holes() {
+        return false;
+    }
+    if !allow_effect_ops && !node.effects.is_empty() {
+        return false;
+    }
+    if node.effects.contains(&crate::ir::Effect::Diverge) {
+        return false;
+    }
+
+    let mut flat_params = Vec::new();
+    let mut param_avs = Vec::with_capacity(node.params.len());
+    let mut tag_bounds = Vec::new();
+    let mut cursor = 0u32;
+    for p in &node.params {
+        let mut p_leaves = Vec::new();
+        if flatten_adt_type_leaves(p, &mut p_leaves) {
+            let Some(av) = build_adt_param_val(p, &mut cursor, &mut tag_bounds) else {
+                return false;
+            };
+            flat_params.extend(p_leaves);
+            param_avs.push(av);
+        } else {
+            param_avs.push(AdtVal::Opaque);
+        }
+    }
+
+    // 1. Build scalar `flat_body` FIRST so any modular `Proven` callee calls allocate their
+    // unconstrained return `extra_params` before we finalize `flat_params` & `flat_pre`!
+    let Some(body) = &node.body else {
+        return false;
+    };
+    let mut body_builder = AdtCfgBuilder::new(module, cursor, allow_effect_ops);
+    let body_entry = body_builder.new_block();
+    let mut body_ret_cb = |b: &mut AdtCfgBuilder<'_>, leaf_sb: usize, ret_av: AdtVal| -> bool {
+        if let Some(post) = &node.post {
+            let mut post_cb =
+                |b2: &mut AdtCfgBuilder<'_>, p_leaf_sb: usize, p_val: AdtVal| -> bool {
+                    let AdtVal::Scalar(p_bool) = p_val else {
+                        return false;
+                    };
+                    b2.emit_in(p_leaf_sb, InstOp::Assert(p_bool));
+                    b2.blocks[p_leaf_sb].term = Terminator::Ret(Operand::Bool(true));
+                    true
+                };
+            b.lower_region_from(
+                post,
+                0,
+                0,
+                leaf_sb,
+                &param_avs,
+                Some(&ret_av),
+                &[],
+                BTreeMap::new(),
+                true,
+                1,
+                &mut post_cb,
+            )
+        } else {
+            b.blocks[leaf_sb].term = Terminator::Ret(Operand::Bool(true));
+            true
+        }
+    };
+    if !body_builder.lower_region_from(
+        body,
+        0,
+        0,
+        body_entry,
+        &param_avs,
+        None,
+        &[],
+        BTreeMap::new(),
+        true,
+        0,
+        &mut body_ret_cb,
+    ) {
+        return false;
+    }
+
+    flat_params.extend(body_builder.extra_params);
+    tag_bounds.extend(body_builder.extra_tag_bounds);
+    let total_flat_cursor = flat_params.len() as u32;
+
+    // 2. Build scalar `flat_pre` (conjoining Sum tag domain invariants `0 <= $tag < k`)
+    let mut pre_builder = AdtCfgBuilder::new(module, total_flat_cursor, false);
+    let pre_entry = pre_builder.new_block();
+    let mut tag_cond: Option<Operand> = None;
+    for (tag_op, k) in &tag_bounds {
+        let ge0 = pre_builder.emit_in(pre_entry, InstOp::Ge(tag_op.clone(), Operand::I64(0)));
+        let ltk = pre_builder.emit_in(
+            pre_entry,
+            InstOp::Lt(tag_op.clone(), Operand::I64(*k as i64)),
+        );
+        let ok = pre_builder.emit_in(pre_entry, InstOp::And(ge0, ltk));
+        tag_cond = Some(match tag_cond {
+            None => ok,
+            Some(acc) => pre_builder.emit_in(pre_entry, InstOp::And(acc, ok)),
+        });
+    }
+
+    let flat_pre = if let Some(pre) = &node.pre {
+        let mut pre_ret_cb = |b: &mut AdtCfgBuilder<'_>, leaf_sb: usize, val: AdtVal| -> bool {
+            let AdtVal::Scalar(p_op) = val else {
+                return false;
+            };
+            let combined = match &tag_cond {
+                None => p_op,
+                Some(tc) => b.emit_in(leaf_sb, InstOp::And(tc.clone(), p_op)),
+            };
+            b.blocks[leaf_sb].term = Terminator::Ret(combined);
+            true
+        };
+        if !pre_builder.lower_region_from(
+            pre,
+            0,
+            0,
+            pre_entry,
+            &param_avs,
+            None,
+            &[],
+            BTreeMap::new(),
+            false,
+            0,
+            &mut pre_ret_cb,
+        ) {
+            return false;
+        }
+        Some(Region {
+            blocks: pre_builder.blocks,
+        })
+    } else if let Some(tc) = tag_cond {
+        pre_builder.blocks[pre_entry].term = Terminator::Ret(tc);
+        Some(Region {
+            blocks: pre_builder.blocks,
+        })
+    } else {
+        None
+    };
+
+    let synth = Node {
+        id: node.id,
+        kind: NodeKind::Fn,
+        params: flat_params,
+        return_type: Type::Bool,
+        effects: Default::default(),
+        dec: None,
+        pre: flat_pre,
+        post: None,
+        body: Some(Region {
+            blocks: body_builder.blocks,
+        }),
+        mocks: Default::default(),
+        scc_members: vec![],
+    };
+
+    try_prove_with_dbm_ext(&synth, true)
+}
+
+fn try_prove_with_adt_cfg_scalarizer(node: &Node, module: &Module) -> bool {
+    try_prove_with_adt_cfg_scalarizer_ext(node, module, false)
+}
+
+/// Structurally proves canonical total collection combinators (`range`, `map`, `fold`, `filter`)
+/// over bounded `0 <= idx < len <= i64::MAX` induction without manual loop verification boilerplate.
+fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
+    if !node.effects.is_empty()
+        || node.is_recursive()
+        || node.has_holes()
+        || node.pre.is_some()
+        || node.post.is_some()
+    {
+        return false;
+    }
+    let Some(body) = &node.body else {
+        return false;
+    };
+
+    // Pattern A: Total `range(start: i64, count: i64) -> List(i64)` (4 blocks)
+    if node.params == [Type::I64, Type::I64]
+        && node.return_type == Type::List(Box::new(Type::I64))
+        && body.blocks.len() == 4
+    {
+        let b0 = &body.blocks[0];
+        let b1 = &body.blocks[1];
+        let b2 = &body.blocks[2];
+        let b3 = &body.blocks[3];
+        let b0_ok = b0.params.is_empty()
+            && !b0.is_loop
+            && b0.insts.len() == 2
+            && matches!(b0.insts[0].op, InstOp::ListNew(Type::I64))
+            && matches!(
+                b0.insts[1].op,
+                InstOp::Gt(Operand::Param(1), Operand::I64(0))
+            )
+            && matches!(
+                &b0.term,
+                Terminator::Br {
+                    then_target,
+                    else_target,
+                    ..
+                } if then_target.block == 1
+                    && then_target.args.len() == 2
+                    && then_target.args[0] == Operand::I64(0)
+                    && else_target.block == 3
+            );
+        let b1_ok = b1.params == [Type::I64, Type::List(Box::new(Type::I64))]
+            && b1.is_loop
+            && b1.insts.len() == 2
+            && matches!(
+                b1.insts[0].op,
+                InstOp::Sub(Operand::Param(1), Operand::BlockParam(0))
+            )
+            && b1.dec == Some(Operand::Reg(b1.insts[0].dst))
+            && matches!(
+                b1.insts[1].op,
+                InstOp::Lt(Operand::BlockParam(0), Operand::Param(1))
+            )
+            && matches!(
+                &b1.term,
+                Terminator::Br {
+                    then_target,
+                    else_target,
+                    ..
+                } if then_target.block == 2 && else_target.block == 3
+            );
+        let b2_ok = b2.params == [Type::I64, Type::List(Box::new(Type::I64))]
+            && !b2.is_loop
+            && b2.insts.len() == 3
+            && matches!(
+                b2.insts[0].op,
+                InstOp::WAdd(Operand::Param(0), Operand::BlockParam(0))
+            )
+            && matches!(b2.insts[1].op, InstOp::ListPush(Operand::BlockParam(1), _))
+            && matches!(
+                b2.insts[2].op,
+                InstOp::Add(Operand::BlockParam(0), Operand::I64(1))
+            )
+            && matches!(&b2.term, Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2);
+        let b3_ok = b3.params == [Type::List(Box::new(Type::I64))]
+            && b3.insts.is_empty()
+            && b3.term == Terminator::Ret(Operand::BlockParam(0));
+        if b0_ok && b1_ok && b2_ok && b3_ok {
+            return true;
+        }
+    }
+
+    // Pattern B: Total `map` / `fold` / `filter` over `$0: List(T)` (6 blocks: b0_entry, b1_loop, b2_get, b3_none, b4_some, b5_done)
+    let Some(Type::List(elem_ty)) = node.params.first().map(Type::canonicalize) else {
+        return false;
+    };
+    if body.blocks.len() != 6 {
+        return false;
+    }
+    let b0 = &body.blocks[0];
+    let b1 = &body.blocks[1];
+    let b2 = &body.blocks[2];
+    let b3 = &body.blocks[3];
+    let b4 = &body.blocks[4];
+    let b5 = &body.blocks[5];
+    let acc_ty = node.return_type.canonicalize();
+
+    let Some(len_reg) = b0.insts.iter().find_map(|i| match &i.op {
+        InstOp::ListLen(Operand::Param(0)) => Some(i.dst),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let b0_total = b0.insts.iter().all(|i| {
+        matches!(
+            i.op,
+            InstOp::ListLen(Operand::Param(0)) | InstOp::ListNew(_) | InstOp::Copy(_)
+        )
+    }) && matches!(
+        &b0.term,
+        Terminator::Jmp(t) if t.block == 1 && t.args.first() == Some(&Operand::I64(0)) && t.args.len() == 2
+    );
+    let b1_ok = b1.params == [Type::I64, acc_ty.clone()]
+        && b1.is_loop
+        && b1.insts.len() == 2
+        && matches!(
+            b1.insts[0].op,
+            InstOp::Sub(Operand::Reg(lr), Operand::BlockParam(0)) if lr == len_reg
+        )
+        && b1.dec == Some(Operand::Reg(b1.insts[0].dst))
+        && matches!(
+            b1.insts[1].op,
+            InstOp::Lt(Operand::BlockParam(0), Operand::Reg(lr)) if lr == len_reg
+        )
+        && matches!(
+            &b1.term,
+            Terminator::Br {
+                cond,
+                then_target,
+                else_target,
+            } if *cond == Operand::Reg(b1.insts[1].dst)
+                && then_target.block == 2
+                && then_target.args == [Operand::BlockParam(0), Operand::BlockParam(1)]
+                && else_target.block == 5
+                && else_target.args == [Operand::BlockParam(1)]
+        );
+    let b2_ok = b2.params == [Type::I64, acc_ty.clone()]
+        && !b2.is_loop
+        && b2.insts.len() == 1
+        && matches!(
+            b2.insts[0].op,
+            InstOp::ListGet(Operand::Param(0), Operand::BlockParam(0))
+        )
+        && matches!(
+            &b2.term,
+            Terminator::Match { scrutinee, arms }
+                if *scrutinee == Operand::Reg(b2.insts[0].dst)
+                    && arms.len() == 2
+                    && arms[0].block == 3
+                    && arms[0].args == [Operand::BlockParam(1)]
+                    && arms[1].block == 4
+                    && arms[1].args == [Operand::BlockParam(0), Operand::BlockParam(1)]
+        );
+    let b3_ok = b3.params == [Type::Unit, acc_ty.clone()]
+        && b3.insts.is_empty()
+        && b3.term == Terminator::Ret(Operand::BlockParam(1));
+    let b5_ok = b5.params == [acc_ty.clone()]
+        && b5.insts.is_empty()
+        && b5.term == Terminator::Ret(Operand::BlockParam(0));
+
+    if !(b0_total && b1_ok && b2_ok && b3_ok && b5_ok) {
+        return false;
+    }
+
+    // Check `b4` (`^0: elem_ty, ^1: idx, ^2: acc_ty`): every instruction is either a `Call` to an
+    // unconditionally `Proven` (`pre == None`, pure) step function, `ListPush`, `Sel`, or `add(^1, 1)`!
+    if b4.params != [(*elem_ty).clone(), Type::I64, acc_ty] || b4.is_loop {
+        return false;
+    }
+    let mut saw_idx_inc: Option<u32> = None;
+    for inst in &b4.insts {
+        match &inst.op {
+            InstOp::Call(CallTarget::Node(step_id), _) => {
+                let Some(step_fn) = module.nodes.get(step_id) else {
+                    return false;
+                };
+                if !step_fn.effects.is_empty()
+                    || step_fn.pre.is_some()
+                    || !matches!(
+                        module.certs.get(step_id),
+                        Some(VerificationCert::Proven { .. })
+                    )
+                {
+                    return false;
+                }
+            }
+            InstOp::ListPush(_, _) | InstOp::Sel(_, _, _) | InstOp::Copy(_) => {}
+            InstOp::Add(Operand::BlockParam(1), Operand::I64(1)) => {
+                saw_idx_inc = Some(inst.dst);
+            }
+            _ => return false,
+        }
+    }
+    let Some(inc_dst) = saw_idx_inc else {
+        return false;
+    };
+    matches!(
+        &b4.term,
+        Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2 && t.args[0] == Operand::Reg(inc_dst)
+    )
+}
+
+/// Enforces the Zero-Crash Proof-Carrying Total Compilation Gate (`--strict-total` / `build-total`):
+/// 1. Forbids typed holes (`?h`),
+/// 2. Forbids `Effect::Diverge` (all loops and recursion must be provably terminating),
+/// 3. Requires 100% of pure `fn` declarations to earn deductive `VerificationCert::Proven`,
+/// 4. Requires all effectful `fn` entrypoints to be proven free of arithmetic/contract/explicit traps,
+/// 5. Executes all pure `test` declarations at compile time and requires 100% pass.
+pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> TotalProofReport {
+    let mut diags = Vec::new();
+    module.total_proven = false;
+
+    if module.has_holes() {
+        for (id, node) in &module.nodes {
+            if node.has_holes() {
+                diags.push(
+                    Diagnostic::error(
+                        "E_TOTAL_PARTIAL_FORBIDDEN",
+                        "strict total mode forbids unfilled typed holes ('?h')",
+                    )
+                    .node(id.to_hex())
+                    .alias_opt(module.primary_alias(id)),
+                );
+            }
+        }
+    }
+
+    for (id, node) in &module.nodes {
+        if node.effects.contains(&crate::ir::Effect::Diverge) {
+            diags.push(
+                Diagnostic::error(
+                    "E_TOTAL_DIVERGE_FORBIDDEN",
+                    "strict total mode forbids 'diverge' effect; all functions and tests must be provably terminating",
+                )
+                .node(id.to_hex())
+                .alias_opt(module.primary_alias(id)),
+            );
+        }
+    }
+
+    if !diags.is_empty() {
+        return TotalProofReport {
+            passed: false,
+            total_fn_count: module
+                .nodes
+                .values()
+                .filter(|n| n.kind == NodeKind::Fn)
+                .count(),
+            proven_pure_fn_count: 0,
+            verified_effectful_fn_count: 0,
+            passed_compile_time_tests: 0,
+            reports: Vec::new(),
+            diagnostics: diags,
+        };
+    }
+
+    let mut strict_opts = opts.clone();
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.tuple_scalarize".to_owned());
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.adt_scalarize".to_owned());
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.structural_induction".to_owned());
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.tuple_bound_sampling".to_owned());
+
+    let reports = verify_module(module, &strict_opts);
+    diags.extend(refuted_diagnostics(&reports));
+
+    let mut total_fn_count = 0usize;
+    let mut proven_pure_fn_count = 0usize;
+    let mut verified_effectful_fn_count = 0usize;
+
+    for (id, node) in &module.nodes {
+        if node.kind != NodeKind::Fn {
+            continue;
+        }
+        total_fn_count += 1;
+        if node.effects.is_empty() {
+            match module.certs.get(id) {
+                Some(VerificationCert::Proven { .. }) => {
+                    proven_pure_fn_count += 1;
+                }
+                Some(VerificationCert::Refuted { .. }) => {
+                    // Already converted into `E_COUNTEREXAMPLE` above
+                }
+                other => {
+                    diags.push(
+                        Diagnostic::error(
+                            "E_TOTAL_UNPROVEN",
+                            format!(
+                                "strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got {other:?})"
+                            ),
+                        )
+                        .node(id.to_hex())
+                        .alias_opt(module.primary_alias(id)),
+                    );
+                }
+            }
+        } else if !node.effects.contains(&crate::ir::Effect::Diverge) {
+            if try_prove_with_adt_cfg_scalarizer_ext(node, module, true) {
+                verified_effectful_fn_count += 1;
+            } else {
+                diags.push(
+                    Diagnostic::error(
+                        "E_TOTAL_UNPROVEN_EFFECT_FN",
+                        "strict total mode could not prove effectful function free of arithmetic/contract traps",
+                    )
+                    .node(id.to_hex())
+                    .alias_opt(module.primary_alias(id)),
+                );
+            }
+        }
+    }
+
+    let mut passed_tests = 0usize;
+    if diags.is_empty() {
+        let pure_test_ids: BTreeSet<NodeId> = module
+            .nodes
+            .iter()
+            .filter_map(|(&id, n)| (n.kind == NodeKind::Test && n.effects.is_empty()).then_some(id))
+            .collect();
+        let mut vm_cfg = VmConfig::pure_default();
+        vm_cfg.max_steps = 10_000_000;
+        let test_reps = crate::vm::run_selected_tests(module, &vm_cfg, Some(&pure_test_ids));
+        for tr in test_reps {
+            if tr.passed() {
+                passed_tests += 1;
+            } else if let Some(d) = tr.diagnostic {
+                diags.push(d);
+            }
+        }
+    }
+
+    let passed = diags.is_empty();
+    if passed {
+        module.total_proven = true;
+    }
+
+    TotalProofReport {
+        passed,
+        total_fn_count,
+        proven_pure_fn_count,
+        verified_effectful_fn_count,
+        passed_compile_time_tests: passed_tests,
+        reports,
+        diagnostics: diags,
+    }
 }

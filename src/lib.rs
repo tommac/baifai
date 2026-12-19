@@ -4,6 +4,7 @@ pub mod agent;
 pub mod binary;
 pub mod cache;
 pub mod check;
+pub mod compact;
 pub mod compiler;
 pub mod crypto;
 pub mod diagnostic;

@@ -355,10 +355,9 @@ def verify_cryptographic_ledger_and_receipts() -> dict:
         assert gdoc["gene_id"] == entry["gene_id"]
         assert gdoc["content_sha256"] == entry["content_sha256"]
 
-    # 3. Verify all committed Epoch-1 receipts (full-field SHA-256 digest + Ed25519 voter signature)
-    receipt_dir = ROOT / "evolution/epochs/epoch-001/receipts"
-    receipt_files = sorted(receipt_dir.glob("*.json"))
-    assert len(receipt_files) == 3
+    # 3. Verify all committed Epoch-1 & Epoch-2 receipts (full-field SHA-256 digest + Ed25519 voter signature)
+    receipt_files = sorted((ROOT / "evolution/epochs").glob("epoch-*/receipts/*.json"))
+    assert len(receipt_files) >= 5
     for rf in receipt_files:
         rec = json.loads(rf.read_text())
         recomputed = compute_receipt_digest(rec)
@@ -501,9 +500,9 @@ def verify_thompson_floor_and_sybil_bounds() -> dict:
     assert effective_weight == 5.0 and effective_weight / k_sybil == 0.20
 
     backlog = json.loads((ROOT / "evolution/feedback_backlog.json").read_text())
-    assert backlog["total_proposals_tracked"] == 9
+    assert backlog["total_proposals_tracked"] == 13
     assert backlog["active_genes_count"] == 5
-    assert backlog["integrated_core_count"] == 2
+    assert backlog["integrated_core_count"] == 6
     assert backlog["queued_next_ir_version_count"] == 2
 
     return {

@@ -1240,8 +1240,19 @@ pub fn integrate_raw_nodes(
     Ok(out_ids)
 }
 
-/// Decodes `.bf2.json` wire module bytes into a content-addressed `Module`.
+fn is_json_wire_input(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|first| first == b'{')
+}
+
+/// Decodes `.bf2.json` or `.bfc` compact wire module bytes into a content-addressed `Module`.
 pub fn decode_wire_json(bytes: &[u8]) -> Result<Module, Vec<Diagnostic>> {
+    if !is_json_wire_input(bytes) {
+        return crate::compact::decode_compact_wire(bytes);
+    }
     let root: Value = serde_json::from_slice(bytes).map_err(|e| {
         vec![Diagnostic::error(
             "E_WIRE",
@@ -1255,6 +1266,9 @@ pub fn decode_wire_json_with_genes(
     bytes: &[u8],
     active_genes: &[&crate::genes::LoadedGene],
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    if !is_json_wire_input(bytes) {
+        return crate::compact::decode_compact_wire_with_genes(bytes, active_genes);
+    }
     let root: Value = serde_json::from_slice(bytes).map_err(|e| {
         vec![Diagnostic::error(
             "E_WIRE",

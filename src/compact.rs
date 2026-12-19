@@ -1,0 +1,4622 @@
+//! Ultra-Dense BAIFAI Compact Wire Format (`.bfc`), Parametric Generics, Named Algebraic
+//! Data Types (ADTs), Total Higher-Order Collection Combinators (`range`, `map`, `fold`, `filter`),
+//! and Total Zero-Crash Saturating Arithmetic Intrinsics (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`, `clamp`).
+//!
+//! Compiles directly into canonical content-addressed `.bf` v2 Flat-SSA IR with zero runtime
+//! boxing overhead, and losslessly disassembles any `.bf` module (`module_to_compact_wire`).
+
+use crate::diagnostic::Diagnostic;
+use crate::genes::LoadedGene;
+use crate::ir::{
+    effect_names, BranchTarget, CallTarget, Effect, Effects, Inst, InstOp, Module, Node, NodeId,
+    NodeKind, Operand, Region, Terminator, TestMocks, Type,
+};
+use crate::wire::{
+    bytes_to_hex, hex_to_bytes, integrate_raw_nodes, RawBlock, RawCallTarget, RawInst, RawInstOp,
+    RawNode, RawRegion,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+// ============================================================================
+// 1. Lexer & S-Expression / Prefix Token Tree
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Span {
+    line: usize,
+    col: usize,
+}
+
+#[derive(Clone, Debug)]
+enum TokKind {
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    Str(String),
+    Bytes(Vec<u8>),
+    Sym(String),
+}
+
+#[derive(Clone, Debug)]
+struct Tok {
+    kind: TokKind,
+    span: Span,
+}
+
+fn syntax_err(span: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(
+        "E_COMPACT_SYNTAX",
+        format!("line {}, col {}: {}", span.line, span.col, msg.into()),
+    )
+}
+
+fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
+    let bytes = src.as_bytes();
+    let mut pos = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut out = Vec::new();
+
+    while pos < bytes.len() {
+        let c = bytes[pos];
+        if c == b'\n' {
+            pos += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            pos += 1;
+            col += 1;
+            continue;
+        }
+        // `;` line comment
+        if c == b';' {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        let span = Span { line, col };
+        match c {
+            b'(' => {
+                out.push(Tok {
+                    kind: TokKind::LParen,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b')' => {
+                out.push(Tok {
+                    kind: TokKind::RParen,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b'[' => {
+                out.push(Tok {
+                    kind: TokKind::LBracket,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b']' => {
+                out.push(Tok {
+                    kind: TokKind::RBracket,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b'{' => {
+                out.push(Tok {
+                    kind: TokKind::LBrace,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b'}' => {
+                out.push(Tok {
+                    kind: TokKind::RBrace,
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
+            b'b' if pos + 1 < bytes.len() && bytes[pos + 1] == b'"' => {
+                pos += 2;
+                col += 2;
+                let start = pos;
+                while pos < bytes.len() && bytes[pos] != b'"' {
+                    if bytes[pos] == b'\n' {
+                        return Err(syntax_err(span, "unterminated byte literal b\"...\""));
+                    }
+                    pos += 1;
+                    col += 1;
+                }
+                if pos >= bytes.len() {
+                    return Err(syntax_err(span, "unterminated byte literal b\"...\""));
+                }
+                let hex_str = &src[start..pos];
+                pos += 1;
+                col += 1;
+                let decoded = hex_to_bytes(hex_str).map_err(|e| syntax_err(span, e))?;
+                out.push(Tok {
+                    kind: TokKind::Bytes(decoded),
+                    span,
+                });
+            }
+            b'"' => {
+                pos += 1;
+                col += 1;
+                let mut s = String::new();
+                let mut closed = false;
+                while pos < src.len() {
+                    let ch = src[pos..].chars().next().unwrap();
+                    let ch_len = ch.len_utf8();
+                    pos += ch_len;
+                    if ch == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1;
+                    }
+                    if ch == '"' {
+                        closed = true;
+                        break;
+                    }
+                    if ch == '\\' {
+                        if pos >= src.len() {
+                            return Err(syntax_err(span, "unterminated string escape"));
+                        }
+                        let esc = src[pos..].chars().next().unwrap();
+                        pos += esc.len_utf8();
+                        col += 1;
+                        match esc {
+                            'n' => s.push('\n'),
+                            'r' => s.push('\r'),
+                            't' => s.push('\t'),
+                            '\\' => s.push('\\'),
+                            '"' => s.push('"'),
+                            '0' => s.push('\0'),
+                            other => {
+                                return Err(syntax_err(
+                                    span,
+                                    format!("unsupported string escape '\\{other}'"),
+                                ))
+                            }
+                        }
+                    } else {
+                        s.push(ch);
+                    }
+                }
+                if !closed {
+                    return Err(syntax_err(span, "unterminated string literal"));
+                }
+                out.push(Tok {
+                    kind: TokKind::Str(s),
+                    span,
+                });
+            }
+            _ => {
+                let start = pos;
+                while pos < bytes.len() {
+                    let b = bytes[pos];
+                    if b.is_ascii_whitespace()
+                        || matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b';')
+                    {
+                        break;
+                    }
+                    pos += 1;
+                    col += 1;
+                }
+                out.push(Tok {
+                    kind: TokKind::Sym(src[start..pos].to_owned()),
+                    span,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+enum Form {
+    Sym(String, Span),
+    Str(String, Span),
+    Bytes(Vec<u8>, Span),
+    Paren(Vec<Form>, Span),
+    Bracket(Vec<Form>, Span),
+    Brace(Vec<Form>, Span),
+}
+
+impl Form {
+    fn span(&self) -> Span {
+        match self {
+            Self::Sym(_, s)
+            | Self::Str(_, s)
+            | Self::Bytes(_, s)
+            | Self::Paren(_, s)
+            | Self::Bracket(_, s)
+            | Self::Brace(_, s) => *s,
+        }
+    }
+
+    fn as_sym(&self) -> Option<&str> {
+        match self {
+            Self::Sym(s, _) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+struct FormReader {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl FormReader {
+    fn new(toks: Vec<Tok>) -> Self {
+        Self { toks, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn peek_sym(&self) -> Option<&str> {
+        match &self.peek()?.kind {
+            TokKind::Sym(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn eof_span(&self) -> Span {
+        self.toks
+            .last()
+            .map(|t| t.span)
+            .unwrap_or(Span { line: 1, col: 1 })
+    }
+
+    fn next_form(&mut self) -> Result<Form, Diagnostic> {
+        let Some(tok) = self.toks.get(self.pos).cloned() else {
+            return Err(syntax_err(self.eof_span(), "unexpected end of .bfc input"));
+        };
+        self.pos += 1;
+        match tok.kind {
+            TokKind::Sym(s) => Ok(Form::Sym(s, tok.span)),
+            TokKind::Str(s) => Ok(Form::Str(s, tok.span)),
+            TokKind::Bytes(b) => Ok(Form::Bytes(b, tok.span)),
+            TokKind::LParen => {
+                let mut items = Vec::new();
+                loop {
+                    let Some(p) = self.peek() else {
+                        return Err(syntax_err(tok.span, "unclosed '('"));
+                    };
+                    if matches!(p.kind, TokKind::RParen) {
+                        self.pos += 1;
+                        break;
+                    }
+                    items.push(self.next_form()?);
+                }
+                Ok(Form::Paren(items, tok.span))
+            }
+            TokKind::LBracket => {
+                let mut items = Vec::new();
+                loop {
+                    let Some(p) = self.peek() else {
+                        return Err(syntax_err(tok.span, "unclosed '['"));
+                    };
+                    if matches!(p.kind, TokKind::RBracket) {
+                        self.pos += 1;
+                        break;
+                    }
+                    items.push(self.next_form()?);
+                }
+                Ok(Form::Bracket(items, tok.span))
+            }
+            TokKind::LBrace => {
+                let mut items = Vec::new();
+                loop {
+                    let Some(p) = self.peek() else {
+                        return Err(syntax_err(tok.span, "unclosed '{'"));
+                    };
+                    if matches!(p.kind, TokKind::RBrace) {
+                        self.pos += 1;
+                        break;
+                    }
+                    items.push(self.next_form()?);
+                }
+                Ok(Form::Brace(items, tok.span))
+            }
+            TokKind::RParen => Err(syntax_err(tok.span, "unexpected ')'")),
+            TokKind::RBracket => Err(syntax_err(tok.span, "unexpected ']'")),
+            TokKind::RBrace => Err(syntax_err(tok.span, "unexpected '}'")),
+        }
+    }
+
+    fn expect_sym(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
+        match self.next_form()? {
+            Form::Sym(s, sp) => Ok((s, sp)),
+            other => Err(syntax_err(other.span(), format!("expected {what}"))),
+        }
+    }
+
+    fn eat_sym(&mut self, target: &str) -> bool {
+        if self.peek_sym() == Some(target) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+// ============================================================================
+// 2. Parametric Type Expressions, Type Aliases, and Named ADTs
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CType {
+    Unit,
+    Bool,
+    I64,
+    Bytes,
+    Str,
+    Name(String),
+    Tuple(Vec<CType>),
+    Sum(Vec<CType>),
+    List(Box<CType>),
+    Map(Box<CType>, Box<CType>),
+    App(String, Vec<CType>),
+}
+
+impl CType {
+    fn subst(&self, env: &BTreeMap<String, CType>) -> Self {
+        match self {
+            Self::Unit | Self::Bool | Self::I64 | Self::Bytes | Self::Str => self.clone(),
+            Self::Name(n) => env.get(n).cloned().unwrap_or_else(|| Self::Name(n.clone())),
+            Self::Tuple(xs) => Self::Tuple(xs.iter().map(|x| x.subst(env)).collect()),
+            Self::Sum(xs) => Self::Sum(xs.iter().map(|x| x.subst(env)).collect()),
+            Self::List(x) => Self::List(Box::new(x.subst(env))),
+            Self::Map(k, v) => Self::Map(Box::new(k.subst(env)), Box::new(v.subst(env))),
+            Self::App(head, args) => {
+                Self::App(head.clone(), args.iter().map(|a| a.subst(env)).collect())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AdtDef {
+    name: String,
+    tparams: Vec<String>,
+    variants: Vec<(String, CType)>,
+}
+
+#[derive(Clone, Debug)]
+struct TypeAliasDef {
+    tparams: Vec<String>,
+    body: CType,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TypeEnv {
+    aliases: BTreeMap<String, TypeAliasDef>,
+    adts: BTreeMap<String, AdtDef>,
+    /// Maps `"Adt::Variant"` (and bare `"Variant"` when unambiguous) -> `(adt_name, variant_idx)`.
+    ctors: BTreeMap<String, (String, usize)>,
+    ambiguous_bare_ctors: BTreeSet<String>,
+}
+
+impl TypeEnv {
+    fn register_adt(&mut self, def: AdtDef, span: Span) -> Result<(), Diagnostic> {
+        if self.adts.contains_key(&def.name) || self.aliases.contains_key(&def.name) {
+            return Err(syntax_err(
+                span,
+                format!("duplicate type/ADT definition '{}'", def.name),
+            ));
+        }
+        if def.variants.len() < 2 || def.variants.len() > 255 {
+            return Err(syntax_err(
+                span,
+                format!("ADT '{}' must declare 2..=255 variants", def.name),
+            ));
+        }
+        let mut seen_v = BTreeSet::new();
+        for (idx, (vname, _)) in def.variants.iter().enumerate() {
+            if !seen_v.insert(vname.clone()) {
+                return Err(syntax_err(
+                    span,
+                    format!("duplicate variant '{vname}' in ADT '{}'", def.name),
+                ));
+            }
+            let qual = format!("{}::{vname}", def.name);
+            self.ctors.insert(qual, (def.name.clone(), idx));
+            if !self.ambiguous_bare_ctors.contains(vname) {
+                if self.ctors.contains_key(vname) {
+                    self.ctors.remove(vname);
+                    self.ambiguous_bare_ctors.insert(vname.clone());
+                } else {
+                    self.ctors.insert(vname.clone(), (def.name.clone(), idx));
+                }
+            }
+        }
+        self.adts.insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    fn resolve(&self, cty: &CType, span: Span, depth: usize) -> Result<Type, Diagnostic> {
+        if depth > 32 {
+            return Err(syntax_err(
+                span,
+                "cyclic type alias or recursive non-boxed ADT",
+            ));
+        }
+        match cty {
+            CType::Unit => Ok(Type::Unit),
+            CType::Bool => Ok(Type::Bool),
+            CType::I64 => Ok(Type::I64),
+            CType::Bytes => Ok(Type::Bytes),
+            CType::Str => Ok(Type::Str),
+            CType::Tuple(items) => {
+                if items.is_empty() {
+                    Ok(Type::Unit)
+                } else {
+                    let mut out = Vec::with_capacity(items.len());
+                    for it in items {
+                        out.push(self.resolve(it, span, depth + 1)?);
+                    }
+                    Ok(Type::Tuple(out))
+                }
+            }
+            CType::Sum(items) => {
+                if items.len() < 2 {
+                    return Err(syntax_err(
+                        span,
+                        "sum type '(+ ...)' requires >= 2 variants",
+                    ));
+                }
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    out.push(self.resolve(it, span, depth + 1)?);
+                }
+                Ok(Type::Sum(out))
+            }
+            CType::List(inner) => Ok(Type::List(Box::new(self.resolve(
+                inner,
+                span,
+                depth + 1,
+            )?))),
+            CType::Map(k, v) => Ok(Type::Map(
+                Box::new(self.resolve(k, span, depth + 1)?),
+                Box::new(self.resolve(v, span, depth + 1)?),
+            )),
+            CType::Name(name) => {
+                if let Some(alias) = self.aliases.get(name) {
+                    if !alias.tparams.is_empty() {
+                        return Err(syntax_err(
+                            span,
+                            format!(
+                                "parametric type alias '{name}' expects {} type argument(s)",
+                                alias.tparams.len()
+                            ),
+                        ));
+                    }
+                    self.resolve(&alias.body, span, depth + 1)
+                } else if let Some(adt) = self.adts.get(name) {
+                    if !adt.tparams.is_empty() {
+                        return Err(syntax_err(
+                            span,
+                            format!(
+                                "parametric ADT '{name}' expects {} type argument(s)",
+                                adt.tparams.len()
+                            ),
+                        ));
+                    }
+                    let mut vtys = Vec::with_capacity(adt.variants.len());
+                    for (_, vpay) in &adt.variants {
+                        vtys.push(self.resolve(vpay, span, depth + 1)?);
+                    }
+                    Ok(Type::Sum(vtys))
+                } else {
+                    Err(syntax_err(
+                        span,
+                        format!("unknown type or unbound type parameter '{name}'"),
+                    ))
+                }
+            }
+            CType::App(name, args) => {
+                if let Some(alias) = self.aliases.get(name) {
+                    if alias.tparams.len() != args.len() {
+                        return Err(syntax_err(
+                            span,
+                            format!(
+                                "type alias '{name}' expects {} type arg(s), got {}",
+                                alias.tparams.len(),
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let sub: BTreeMap<String, CType> = alias
+                        .tparams
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    self.resolve(&alias.body.subst(&sub), span, depth + 1)
+                } else if let Some(adt) = self.adts.get(name) {
+                    if adt.tparams.len() != args.len() {
+                        return Err(syntax_err(
+                            span,
+                            format!(
+                                "ADT '{name}' expects {} type arg(s), got {}",
+                                adt.tparams.len(),
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let sub: BTreeMap<String, CType> = adt
+                        .tparams
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    let mut vtys = Vec::with_capacity(adt.variants.len());
+                    for (_, vpay) in &adt.variants {
+                        vtys.push(self.resolve(&vpay.subst(&sub), span, depth + 1)?);
+                    }
+                    Ok(Type::Sum(vtys))
+                } else {
+                    Err(syntax_err(
+                        span,
+                        format!("unknown parametric type or ADT '{name}'"),
+                    ))
+                }
+            }
+        }
+    }
+
+    fn resolve_adt_instance(
+        &self,
+        adt_name: &str,
+        targs: &[CType],
+        span: Span,
+    ) -> Result<(&AdtDef, Vec<Type>, Type), Diagnostic> {
+        let Some(adt) = self.adts.get(adt_name) else {
+            return Err(syntax_err(span, format!("unknown ADT '{adt_name}'")));
+        };
+        if adt.tparams.len() != targs.len() {
+            return Err(syntax_err(
+                span,
+                format!(
+                    "ADT '{adt_name}' expects {} type argument(s), got {}",
+                    adt.tparams.len(),
+                    targs.len()
+                ),
+            ));
+        }
+        let sub: BTreeMap<String, CType> = adt
+            .tparams
+            .iter()
+            .cloned()
+            .zip(targs.iter().cloned())
+            .collect();
+        let mut vtys = Vec::with_capacity(adt.variants.len());
+        for (_, vpay) in &adt.variants {
+            vtys.push(self.resolve(&vpay.subst(&sub), span, 0)?);
+        }
+        let sum_ty = Type::Sum(vtys.clone());
+        Ok((adt, vtys, sum_ty))
+    }
+}
+
+fn parse_ctype(form: &Form) -> Result<CType, Diagnostic> {
+    match form {
+        Form::Sym(s, _) => match s.as_str() {
+            "u" | "unit" | "Unit" => Ok(CType::Unit),
+            "b" | "bool" | "Bool" => Ok(CType::Bool),
+            "i" | "i64" | "Int" => Ok(CType::I64),
+            "y" | "bytes" | "Bytes" => Ok(CType::Bytes),
+            "s" | "str" | "String" => Ok(CType::Str),
+            other => Ok(CType::Name(other.to_owned())),
+        },
+        Form::Bracket(items, sp) => {
+            if items.len() != 1 {
+                return Err(syntax_err(
+                    *sp,
+                    "list type '[T]' requires exactly 1 element type",
+                ));
+            }
+            Ok(CType::List(Box::new(parse_ctype(&items[0])?)))
+        }
+        Form::Brace(items, sp) => {
+            if items.len() != 2 {
+                return Err(syntax_err(
+                    *sp,
+                    "map type '{K V}' requires key and value types",
+                ));
+            }
+            Ok(CType::Map(
+                Box::new(parse_ctype(&items[0])?),
+                Box::new(parse_ctype(&items[1])?),
+            ))
+        }
+        Form::Paren(items, sp) => {
+            if items.is_empty() {
+                return Ok(CType::Unit);
+            }
+            let Some(head) = items[0].as_sym() else {
+                return Err(syntax_err(
+                    *sp,
+                    "compound type '(...)' must start with '*', '+', 'tuple', 'sum', 'list', 'map', or ADT name",
+                ));
+            };
+            match head {
+                "*" | "tuple" => {
+                    let mut out = Vec::with_capacity(items.len() - 1);
+                    for f in &items[1..] {
+                        out.push(parse_ctype(f)?);
+                    }
+                    Ok(CType::Tuple(out))
+                }
+                "+" | "sum" => {
+                    let mut out = Vec::with_capacity(items.len() - 1);
+                    for f in &items[1..] {
+                        out.push(parse_ctype(f)?);
+                    }
+                    Ok(CType::Sum(out))
+                }
+                "list" if items.len() == 2 => Ok(CType::List(Box::new(parse_ctype(&items[1])?))),
+                "map" if items.len() == 3 => Ok(CType::Map(
+                    Box::new(parse_ctype(&items[1])?),
+                    Box::new(parse_ctype(&items[2])?),
+                )),
+                adt_or_alias => {
+                    let mut args = Vec::with_capacity(items.len() - 1);
+                    for f in &items[1..] {
+                        args.push(parse_ctype(f)?);
+                    }
+                    Ok(CType::App(adt_or_alias.to_owned(), args))
+                }
+            }
+        }
+        other => Err(syntax_err(other.span(), "invalid type form")),
+    }
+}
+
+fn mangle_type(ty: &Type) -> String {
+    match ty.canonicalize() {
+        Type::Unit => "u".to_owned(),
+        Type::Bool => "b".to_owned(),
+        Type::I64 => "i".to_owned(),
+        Type::Bytes => "y".to_owned(),
+        Type::Str => "s".to_owned(),
+        Type::Unknown => "x".to_owned(),
+        Type::List(t) => format!("L_{}_", mangle_type(&t)),
+        Type::Map(k, v) => format!("M_{}_{}_", mangle_type(&k), mangle_type(&v)),
+        Type::Tuple(ts) => {
+            let parts: Vec<String> = ts.iter().map(mangle_type).collect();
+            format!("T{}_{}_", ts.len(), parts.join("_"))
+        }
+        Type::Sum(ts) => {
+            let parts: Vec<String> = ts.iter().map(mangle_type).collect();
+            format!("S{}_{}_", ts.len(), parts.join("_"))
+        }
+    }
+}
+
+// ============================================================================
+// 3. Top-Level AST & Generic Function Monomorphizer
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct FnTemplate {
+    name: String,
+    tparams: Vec<String>,
+    params: Vec<CType>,
+    ret: CType,
+    effects: Effects,
+    dec: Option<Form>,
+    pre: Option<Form>,
+    post: Option<Form>,
+    body: Form,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct TestDecl {
+    name: String,
+    effects: Effects,
+    mocks: TestMocks,
+    body: Form,
+    span: Span,
+}
+
+fn subst_form_types(form: &Form, tsub: &BTreeMap<String, CType>) -> Form {
+    if tsub.is_empty() {
+        return form.clone();
+    }
+    match form {
+        Form::Sym(s, sp) => {
+            if let Some(rep) = tsub.get(s) {
+                ctype_to_form(rep, *sp)
+            } else {
+                form.clone()
+            }
+        }
+        Form::Paren(items, sp) => Form::Paren(
+            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
+            *sp,
+        ),
+        Form::Bracket(items, sp) => Form::Bracket(
+            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
+            *sp,
+        ),
+        Form::Brace(items, sp) => Form::Brace(
+            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
+            *sp,
+        ),
+        other => other.clone(),
+    }
+}
+
+fn ctype_to_form(cty: &CType, sp: Span) -> Form {
+    match cty {
+        CType::Unit => Form::Sym("u".to_owned(), sp),
+        CType::Bool => Form::Sym("b".to_owned(), sp),
+        CType::I64 => Form::Sym("i".to_owned(), sp),
+        CType::Bytes => Form::Sym("y".to_owned(), sp),
+        CType::Str => Form::Sym("s".to_owned(), sp),
+        CType::Name(n) => Form::Sym(n.clone(), sp),
+        CType::List(t) => Form::Bracket(vec![ctype_to_form(t, sp)], sp),
+        CType::Map(k, v) => Form::Brace(vec![ctype_to_form(k, sp), ctype_to_form(v, sp)], sp),
+        CType::Tuple(ts) => {
+            let mut v = Vec::with_capacity(1 + ts.len());
+            v.push(Form::Sym("*".to_owned(), sp));
+            for t in ts {
+                v.push(ctype_to_form(t, sp));
+            }
+            Form::Paren(v, sp)
+        }
+        CType::Sum(ts) => {
+            let mut v = Vec::with_capacity(1 + ts.len());
+            v.push(Form::Sym("+".to_owned(), sp));
+            for t in ts {
+                v.push(ctype_to_form(t, sp));
+            }
+            Form::Paren(v, sp)
+        }
+        CType::App(h, args) => {
+            let mut v = Vec::with_capacity(1 + args.len());
+            v.push(Form::Sym(h.clone(), sp));
+            for a in args {
+                v.push(ctype_to_form(a, sp));
+            }
+            Form::Paren(v, sp)
+        }
+    }
+}
+
+// ============================================================================
+// 4. Lowering Context: Monomorphization + Combinator Synthesis + SSA Flattening
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct FnSig {
+    _params: Vec<Type>,
+    ret: Type,
+}
+
+struct ModuleBuilder {
+    tenv: TypeEnv,
+    generics: BTreeMap<String, FnTemplate>,
+    sigs: BTreeMap<String, FnSig>,
+    pending_mono: Vec<(FnTemplate, BTreeMap<String, CType>, String, usize)>,
+    instantiated_mono: BTreeSet<String>,
+    synthesized_combinators: BTreeMap<String, RawNode>,
+}
+
+impl ModuleBuilder {
+    fn ensure_monomorphized(
+        &mut self,
+        base_name: &str,
+        concrete_targs: &[Type],
+        span: Span,
+        mono_depth: usize,
+    ) -> Result<String, Diagnostic> {
+        if mono_depth > 24 {
+            return Err(syntax_err(
+                span,
+                format!("polymorphic instantiation depth exceeded 24 on '{base_name}'"),
+            ));
+        }
+        let Some(tmpl) = self.generics.get(base_name).cloned() else {
+            return Err(syntax_err(
+                span,
+                format!("unknown generic function '@{base_name}'"),
+            ));
+        };
+        if tmpl.tparams.len() != concrete_targs.len() {
+            return Err(syntax_err(
+                span,
+                format!(
+                    "generic function '@{base_name}' expects {} type arg(s), got {}",
+                    tmpl.tparams.len(),
+                    concrete_targs.len()
+                ),
+            ));
+        }
+        let mangled_parts: Vec<String> = concrete_targs.iter().map(mangle_type).collect();
+        let spec_name = format!("{base_name}${}", mangled_parts.join("$"));
+        if self.instantiated_mono.insert(spec_name.clone()) {
+            let mut tsub = BTreeMap::new();
+            for (tp, ty) in tmpl.tparams.iter().zip(concrete_targs.iter()) {
+                tsub.insert(tp.clone(), concrete_type_to_ctype(ty));
+            }
+            let mut p_tys = Vec::with_capacity(tmpl.params.len());
+            for p in &tmpl.params {
+                p_tys.push(self.tenv.resolve(&p.subst(&tsub), span, 0)?);
+            }
+            let r_ty = self.tenv.resolve(&tmpl.ret.subst(&tsub), span, 0)?;
+            self.sigs.insert(
+                spec_name.clone(),
+                FnSig {
+                    _params: p_tys,
+                    ret: r_ty,
+                },
+            );
+            self.pending_mono
+                .push((tmpl, tsub, spec_name.clone(), mono_depth + 1));
+        }
+        Ok(spec_name)
+    }
+
+    fn synthesize_range_combinator(&mut self) -> String {
+        let name = "__comb.range".to_owned();
+        if self.synthesized_combinators.contains_key(&name) {
+            return name;
+        }
+        let list_i64 = Type::List(Box::new(Type::I64));
+        let b0 = RawBlock {
+            params: vec![],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![
+                RawInst {
+                    dst: 0,
+                    op: RawInstOp::Resolved(InstOp::ListNew(Type::I64)),
+                },
+                RawInst {
+                    dst: 1,
+                    op: RawInstOp::Resolved(InstOp::Gt(Operand::Param(1), Operand::I64(0))),
+                },
+            ],
+            term: Terminator::Br {
+                cond: Operand::Reg(1),
+                then_target: BranchTarget {
+                    block: 1,
+                    args: vec![Operand::I64(0), Operand::Reg(0)],
+                },
+                else_target: BranchTarget {
+                    block: 3,
+                    args: vec![Operand::Reg(0)],
+                },
+            },
+        };
+        let b1 = RawBlock {
+            params: vec![Type::I64, list_i64.clone()],
+            is_loop: true,
+            inv: None,
+            dec: Some(Operand::Reg(2)),
+            insts: vec![
+                RawInst {
+                    dst: 2,
+                    op: RawInstOp::Resolved(InstOp::Sub(Operand::Param(1), Operand::BlockParam(0))),
+                },
+                RawInst {
+                    dst: 3,
+                    op: RawInstOp::Resolved(InstOp::Lt(Operand::BlockParam(0), Operand::Param(1))),
+                },
+            ],
+            term: Terminator::Br {
+                cond: Operand::Reg(3),
+                then_target: BranchTarget {
+                    block: 2,
+                    args: vec![Operand::BlockParam(0), Operand::BlockParam(1)],
+                },
+                else_target: BranchTarget {
+                    block: 3,
+                    args: vec![Operand::BlockParam(1)],
+                },
+            },
+        };
+        let b2 = RawBlock {
+            params: vec![Type::I64, list_i64.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![
+                RawInst {
+                    dst: 4,
+                    op: RawInstOp::Resolved(InstOp::WAdd(
+                        Operand::Param(0),
+                        Operand::BlockParam(0),
+                    )),
+                },
+                RawInst {
+                    dst: 5,
+                    op: RawInstOp::Resolved(InstOp::ListPush(
+                        Operand::BlockParam(1),
+                        Operand::Reg(4),
+                    )),
+                },
+                RawInst {
+                    dst: 6,
+                    op: RawInstOp::Resolved(InstOp::Add(Operand::BlockParam(0), Operand::I64(1))),
+                },
+            ],
+            term: Terminator::Jmp(BranchTarget {
+                block: 1,
+                args: vec![Operand::Reg(6), Operand::Reg(5)],
+            }),
+        };
+        let b3 = RawBlock {
+            params: vec![list_i64.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::BlockParam(0)),
+        };
+
+        self.sigs.insert(
+            name.clone(),
+            FnSig {
+                _params: vec![Type::I64, Type::I64],
+                ret: list_i64.clone(),
+            },
+        );
+        self.synthesized_combinators.insert(
+            name.clone(),
+            RawNode {
+                bind: Some(name.clone()),
+                kind: NodeKind::Fn,
+                params: vec![Type::I64, Type::I64],
+                return_type: list_i64,
+                effects: Effects::new(),
+                dec: None,
+                pre: None,
+                post: None,
+                body: Some(RawRegion {
+                    blocks: vec![b0, b1, b2, b3],
+                }),
+                mocks: TestMocks::default(),
+            },
+        );
+        name
+    }
+
+    fn synthesize_list_combinator(
+        &mut self,
+        kind: &str, // "map", "fold", "filter"
+        elem_ty: &Type,
+        out_or_acc_ty: &Type,
+        callee_alias: &str,
+        env_tys: &[Type],
+    ) -> String {
+        let env_mangle: Vec<String> = env_tys.iter().map(mangle_type).collect();
+        let name = format!(
+            "__comb.{kind}.{callee_alias}.{}.{}.{}",
+            mangle_type(elem_ty),
+            mangle_type(out_or_acc_ty),
+            env_mangle.join("_")
+        );
+        if self.synthesized_combinators.contains_key(&name) {
+            return name;
+        }
+
+        let list_in_ty = Type::List(Box::new(elem_ty.clone()));
+        let acc_ty = match kind {
+            "map" => Type::List(Box::new(out_or_acc_ty.clone())),
+            "fold" => out_or_acc_ty.clone(),
+            "filter" => list_in_ty.clone(),
+            _ => unreachable!(),
+        };
+
+        let mut params = vec![list_in_ty];
+        let env_param_offset: u32 = if kind == "fold" {
+            params.push(acc_ty.clone());
+            2
+        } else {
+            1
+        };
+        params.extend_from_slice(env_tys);
+
+        let (b0_insts, init_acc_op) = if kind == "fold" {
+            (
+                vec![RawInst {
+                    dst: 0,
+                    op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
+                }],
+                Operand::Param(1),
+            )
+        } else {
+            let new_elem_ty = if kind == "map" {
+                out_or_acc_ty.clone()
+            } else {
+                elem_ty.clone()
+            };
+            (
+                vec![
+                    RawInst {
+                        dst: 0,
+                        op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
+                    },
+                    RawInst {
+                        dst: 1,
+                        op: RawInstOp::Resolved(InstOp::ListNew(new_elem_ty)),
+                    },
+                ],
+                Operand::Reg(1),
+            )
+        };
+
+        let b0 = RawBlock {
+            params: vec![],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: b0_insts,
+            term: Terminator::Jmp(BranchTarget {
+                block: 1,
+                args: vec![Operand::I64(0), init_acc_op],
+            }),
+        };
+        let b1 = RawBlock {
+            params: vec![Type::I64, acc_ty.clone()],
+            is_loop: true,
+            inv: None,
+            dec: Some(Operand::Reg(2)),
+            insts: vec![
+                RawInst {
+                    dst: 2,
+                    op: RawInstOp::Resolved(InstOp::Sub(Operand::Reg(0), Operand::BlockParam(0))),
+                },
+                RawInst {
+                    dst: 3,
+                    op: RawInstOp::Resolved(InstOp::Lt(Operand::BlockParam(0), Operand::Reg(0))),
+                },
+            ],
+            term: Terminator::Br {
+                cond: Operand::Reg(3),
+                then_target: BranchTarget {
+                    block: 2,
+                    args: vec![Operand::BlockParam(0), Operand::BlockParam(1)],
+                },
+                else_target: BranchTarget {
+                    block: 5,
+                    args: vec![Operand::BlockParam(1)],
+                },
+            },
+        };
+        let b2 = RawBlock {
+            params: vec![Type::I64, acc_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![RawInst {
+                dst: 4,
+                op: RawInstOp::Resolved(InstOp::ListGet(Operand::Param(0), Operand::BlockParam(0))),
+            }],
+            term: Terminator::Match {
+                scrutinee: Operand::Reg(4),
+                arms: vec![
+                    BranchTarget {
+                        block: 3,
+                        args: vec![Operand::BlockParam(1)],
+                    },
+                    BranchTarget {
+                        block: 4,
+                        args: vec![Operand::BlockParam(0), Operand::BlockParam(1)],
+                    },
+                ],
+            },
+        };
+        let b3 = RawBlock {
+            params: vec![Type::Unit, acc_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::BlockParam(1)),
+        };
+
+        let mut call_args = Vec::new();
+        if kind == "fold" {
+            // `@fn(acc, elem, ...env)`
+            call_args.push(Operand::BlockParam(2));
+            call_args.push(Operand::BlockParam(0));
+        } else {
+            // `@fn(elem, ...env)`
+            call_args.push(Operand::BlockParam(0));
+        }
+        for i in 0..env_tys.len() {
+            call_args.push(Operand::Param(env_param_offset + i as u32));
+        }
+
+        let target = if let Some(hex) = callee_alias.strip_prefix('#') {
+            RawCallTarget::Node(NodeId::from_hex(hex).unwrap_or_default())
+        } else {
+            RawCallTarget::Alias(callee_alias.to_owned())
+        };
+
+        let (b4_insts, next_acc_op) = match kind {
+            "map" => (
+                vec![
+                    RawInst {
+                        dst: 5,
+                        op: RawInstOp::Call(target, call_args),
+                    },
+                    RawInst {
+                        dst: 6,
+                        op: RawInstOp::Resolved(InstOp::ListPush(
+                            Operand::BlockParam(2),
+                            Operand::Reg(5),
+                        )),
+                    },
+                    RawInst {
+                        dst: 7,
+                        op: RawInstOp::Resolved(InstOp::Add(
+                            Operand::BlockParam(1),
+                            Operand::I64(1),
+                        )),
+                    },
+                ],
+                (7u32, Operand::Reg(6)),
+            ),
+            "fold" => (
+                vec![
+                    RawInst {
+                        dst: 5,
+                        op: RawInstOp::Call(target, call_args),
+                    },
+                    RawInst {
+                        dst: 6,
+                        op: RawInstOp::Resolved(InstOp::Add(
+                            Operand::BlockParam(1),
+                            Operand::I64(1),
+                        )),
+                    },
+                ],
+                (6u32, Operand::Reg(5)),
+            ),
+            "filter" => (
+                vec![
+                    RawInst {
+                        dst: 5,
+                        op: RawInstOp::Call(target, call_args),
+                    },
+                    RawInst {
+                        dst: 6,
+                        op: RawInstOp::Resolved(InstOp::ListPush(
+                            Operand::BlockParam(2),
+                            Operand::BlockParam(0),
+                        )),
+                    },
+                    RawInst {
+                        dst: 7,
+                        op: RawInstOp::Resolved(InstOp::Sel(
+                            Operand::Reg(5),
+                            Operand::Reg(6),
+                            Operand::BlockParam(2),
+                        )),
+                    },
+                    RawInst {
+                        dst: 8,
+                        op: RawInstOp::Resolved(InstOp::Add(
+                            Operand::BlockParam(1),
+                            Operand::I64(1),
+                        )),
+                    },
+                ],
+                (8u32, Operand::Reg(7)),
+            ),
+            _ => unreachable!(),
+        };
+
+        let b4 = RawBlock {
+            params: vec![elem_ty.clone(), Type::I64, acc_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: b4_insts,
+            term: Terminator::Jmp(BranchTarget {
+                block: 1,
+                args: vec![Operand::Reg(next_acc_op.0), next_acc_op.1],
+            }),
+        };
+        let b5 = RawBlock {
+            params: vec![acc_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::BlockParam(0)),
+        };
+
+        self.sigs.insert(
+            name.clone(),
+            FnSig {
+                _params: params.clone(),
+                ret: acc_ty.clone(),
+            },
+        );
+        self.synthesized_combinators.insert(
+            name.clone(),
+            RawNode {
+                bind: Some(name.clone()),
+                kind: NodeKind::Fn,
+                params,
+                return_type: acc_ty,
+                effects: Effects::new(),
+                dec: None,
+                pre: None,
+                post: None,
+                body: Some(RawRegion {
+                    blocks: vec![b0, b1, b2, b3, b4, b5],
+                }),
+                mocks: TestMocks::default(),
+            },
+        );
+        name
+    }
+}
+
+fn concrete_type_to_ctype(ty: &Type) -> CType {
+    match ty.canonicalize() {
+        Type::Unit => CType::Unit,
+        Type::Bool => CType::Bool,
+        Type::I64 => CType::I64,
+        Type::Bytes => CType::Bytes,
+        Type::Str => CType::Str,
+        Type::Unknown => CType::Unit,
+        Type::List(t) => CType::List(Box::new(concrete_type_to_ctype(&t))),
+        Type::Map(k, v) => CType::Map(
+            Box::new(concrete_type_to_ctype(&k)),
+            Box::new(concrete_type_to_ctype(&v)),
+        ),
+        Type::Tuple(ts) => CType::Tuple(ts.iter().map(concrete_type_to_ctype).collect()),
+        Type::Sum(ts) => CType::Sum(ts.iter().map(concrete_type_to_ctype).collect()),
+    }
+}
+
+// ============================================================================
+// 5. Region & Expression Lowering (Algebraic Expr + Guarded Intrinsics + CFG)
+// ============================================================================
+
+struct RegionBuilder<'a> {
+    mb: &'a mut ModuleBuilder,
+    self_name: Option<&'a str>,
+    fn_params: &'a [Type],
+    fn_ret: &'a Type,
+    mono_depth: usize,
+    blocks: Vec<RawBlock>,
+    cur_block: usize,
+    next_reg: u32,
+    reg_types: BTreeMap<u32, Type>,
+}
+
+impl<'a> RegionBuilder<'a> {
+    fn new(
+        mb: &'a mut ModuleBuilder,
+        self_name: Option<&'a str>,
+        fn_params: &'a [Type],
+        fn_ret: &'a Type,
+        mono_depth: usize,
+    ) -> Self {
+        let entry = RawBlock {
+            params: vec![],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::Unit),
+        };
+        Self {
+            mb,
+            self_name,
+            fn_params,
+            fn_ret,
+            mono_depth,
+            blocks: vec![entry],
+            cur_block: 0,
+            next_reg: 0,
+            reg_types: BTreeMap::new(),
+        }
+    }
+
+    fn alloc_block(&mut self, params: Vec<Type>) -> usize {
+        let id = self.blocks.len();
+        self.blocks.push(RawBlock {
+            params,
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::Unit),
+        });
+        id
+    }
+
+    fn emit(&mut self, op: InstOp, ty: Type) -> Operand {
+        let dst = self.next_reg;
+        self.next_reg += 1;
+        self.reg_types.insert(dst, ty);
+        self.blocks[self.cur_block].insts.push(RawInst {
+            dst,
+            op: RawInstOp::Resolved(op),
+        });
+        Operand::Reg(dst)
+    }
+
+    fn emit_call(&mut self, target: RawCallTarget, args: Vec<Operand>, ty: Type) -> Operand {
+        let dst = self.next_reg;
+        self.next_reg += 1;
+        self.reg_types.insert(dst, ty);
+        self.blocks[self.cur_block].insts.push(RawInst {
+            dst,
+            op: RawInstOp::Call(target, args),
+        });
+        Operand::Reg(dst)
+    }
+
+    fn operand_type(&self, op: &Operand) -> Type {
+        match op {
+            Operand::Unit => Type::Unit,
+            Operand::Bool(_) => Type::Bool,
+            Operand::I64(_) => Type::I64,
+            Operand::Param(i) => self
+                .fn_params
+                .get(*i as usize)
+                .cloned()
+                .unwrap_or(Type::Unknown),
+            Operand::Ret => self.fn_ret.clone(),
+            Operand::BlockParam(i) => self.blocks[self.cur_block]
+                .params
+                .get(*i as usize)
+                .cloned()
+                .unwrap_or(Type::Unknown),
+            Operand::Reg(r) => self.reg_types.get(r).cloned().unwrap_or(Type::Unknown),
+        }
+    }
+
+    fn lower_region_form(&mut self, form: &Form) -> Result<RawRegion, Diagnostic> {
+        if let Form::Paren(items, sp) = form {
+            if items.first().and_then(Form::as_sym) == Some("cfg") {
+                return self.lower_explicit_cfg(&items[1..], *sp);
+            }
+        }
+        let locals = BTreeMap::new();
+        let ret_op = self.lower_expr(form, &locals)?;
+        self.blocks[self.cur_block].term = Terminator::Ret(ret_op);
+        Ok(RawRegion {
+            blocks: std::mem::take(&mut self.blocks),
+        })
+    }
+
+    fn lower_expr(
+        &mut self,
+        form: &Form,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        match form {
+            Form::Str(s, _) => Ok(self.emit(InstOp::ConstStr(s.clone()), Type::Str)),
+            Form::Bytes(b, _) => Ok(self.emit(InstOp::ConstBytes(b.clone()), Type::Bytes)),
+            Form::Sym(s, sp) => {
+                if s == "null" || s == "unit" {
+                    return Ok(Operand::Unit);
+                }
+                if s == "true" {
+                    return Ok(Operand::Bool(true));
+                }
+                if s == "false" {
+                    return Ok(Operand::Bool(false));
+                }
+                if s == "$ret" {
+                    return Ok(Operand::Ret);
+                }
+                if let Some(rest) = s.strip_prefix('$') {
+                    let idx = rest
+                        .parse::<u32>()
+                        .map_err(|_| syntax_err(*sp, format!("invalid parameter '{s}'")))?;
+                    return Ok(Operand::Param(idx));
+                }
+                if let Some(rest) = s.strip_prefix('^') {
+                    let idx = rest
+                        .parse::<u32>()
+                        .map_err(|_| syntax_err(*sp, format!("invalid block param '{s}'")))?;
+                    return Ok(Operand::BlockParam(idx));
+                }
+                if let Some(rest) = s.strip_prefix('%') {
+                    let idx = rest
+                        .parse::<u32>()
+                        .map_err(|_| syntax_err(*sp, format!("invalid SSA register '{s}'")))?;
+                    return Ok(Operand::Reg(idx));
+                }
+                if let Ok(n) = s.parse::<i64>() {
+                    return Ok(Operand::I64(n));
+                }
+                if let Some(bound) = locals.get(s) {
+                    return Ok(bound.clone());
+                }
+                // Zero-arg monomorphic ADT constructor (e.g. `Color::Red` or unambiguous `Red`)
+                if let Some((adt_name, v_idx)) = self.mb.tenv.ctors.get(s).cloned() {
+                    let (_, vtys, sum_ty) =
+                        self.mb.tenv.resolve_adt_instance(&adt_name, &[], *sp)?;
+                    if vtys[v_idx] != Type::Unit {
+                        return Err(syntax_err(
+                            *sp,
+                            format!("variant '{s}' requires payload of type {}", vtys[v_idx]),
+                        ));
+                    }
+                    return Ok(self.emit(
+                        InstOp::Inj(v_idx as u32, sum_ty.clone(), Operand::Unit),
+                        sum_ty,
+                    ));
+                }
+                Err(syntax_err(
+                    *sp,
+                    format!("unbound identifier or invalid literal '{s}'"),
+                ))
+            }
+            Form::Bracket(_, sp) | Form::Brace(_, sp) => Err(syntax_err(
+                *sp,
+                "unexpected '[' or '{' in expression position (use '(list T ...)' or '(...)' calls)",
+            )),
+            Form::Paren(items, sp) => {
+                if items.is_empty() {
+                    return Ok(Operand::Unit);
+                }
+                // Check for generic call head like `(@swap[i b] a b)` where token 0 is `@swap` and token 1 is `[i b]`,
+                // OR `(Option::Some[i] val)` where token 0 is `Option::Some` and token 1 is `[i]`!
+                let Some(head) = items[0].as_sym() else {
+                    return Err(syntax_err(*sp, "expression list '(...)' must start with an operator or '@callee'"));
+                };
+                self.lower_compound_expr(head, &items[1..], *sp, locals)
+            }
+        }
+    }
+
+    fn lower_compound_expr(
+        &mut self,
+        head: &str,
+        args: &[Form],
+        sp: Span,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let exact = |n: usize| -> Result<(), Diagnostic> {
+            if args.len() != n {
+                Err(syntax_err(
+                    sp,
+                    format!("'{head}' expects {n} argument(s), got {}", args.len()),
+                ))
+            } else {
+                Ok(())
+            }
+        };
+
+        // 1. Control-flow & lexical forms
+        match head {
+            "copy" => {
+                exact(1)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let ty = self.operand_type(&a);
+                return Ok(self.emit(InstOp::Copy(a), ty));
+            }
+            "do" => {
+                let mut last = Operand::Unit;
+                for e in args {
+                    last = self.lower_expr(e, locals)?;
+                }
+                return Ok(last);
+            }
+            "let" => {
+                exact(2)?;
+                let Form::Paren(bindings, bsp) = &args[0] else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        "'let' expects '((name expr) ...)' bindings",
+                    ));
+                };
+                let mut sub_locals = locals.clone();
+                for bf in bindings {
+                    let Form::Paren(pair, psp) = bf else {
+                        return Err(syntax_err(*bsp, "each 'let' binding must be '(name expr)'"));
+                    };
+                    if pair.len() != 2 {
+                        return Err(syntax_err(
+                            *psp,
+                            "'let' binding must have 2 elements '(name expr)'",
+                        ));
+                    }
+                    let Some(vname) = pair[0].as_sym() else {
+                        return Err(syntax_err(*psp, "'let' variable name must be a symbol"));
+                    };
+                    let val = self.lower_expr(&pair[1], &sub_locals)?;
+                    sub_locals.insert(vname.to_owned(), val);
+                }
+                return self.lower_expr(&args[1], &sub_locals);
+            }
+            "if" => {
+                exact(3)?;
+                let cond = self.lower_expr(&args[0], locals)?;
+                let entry_b = self.cur_block;
+                let then_b = self.alloc_block(vec![]);
+                let else_b = self.alloc_block(vec![]);
+
+                self.cur_block = then_b;
+                let then_val = self.lower_expr(&args[1], locals)?;
+                let then_end_b = self.cur_block;
+                let res_ty = self.operand_type(&then_val);
+
+                self.cur_block = else_b;
+                let else_val = self.lower_expr(&args[2], locals)?;
+                let else_end_b = self.cur_block;
+
+                let join_b = self.alloc_block(vec![res_ty.clone()]);
+                self.blocks[entry_b].term = Terminator::Br {
+                    cond,
+                    then_target: BranchTarget {
+                        block: then_b as u32,
+                        args: vec![],
+                    },
+                    else_target: BranchTarget {
+                        block: else_b as u32,
+                        args: vec![],
+                    },
+                };
+                self.blocks[then_end_b].term = Terminator::Jmp(BranchTarget {
+                    block: join_b as u32,
+                    args: vec![then_val],
+                });
+                self.blocks[else_end_b].term = Terminator::Jmp(BranchTarget {
+                    block: join_b as u32,
+                    args: vec![else_val],
+                });
+                self.cur_block = join_b;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty));
+            }
+            // Structural or Named ADT `match`:
+            // `(match scrutinee (None expr0) ((Some x) expr1))` or `(match scrutinee ((x i) expr0) ...)`
+            "match" | "match_adt" => {
+                if args.len() < 3 {
+                    return Err(syntax_err(
+                        sp,
+                        "'match' requires scrutinee and at least 2 variant arms",
+                    ));
+                }
+                let scrut = self.lower_expr(&args[0], locals)?;
+                let scrut_ty = self.operand_type(&scrut).canonicalize();
+                let Type::Sum(variant_tys) = scrut_ty else {
+                    return Err(syntax_err(
+                        sp,
+                        format!("'match' scrutinee must have Sum/ADT type, got {scrut_ty}"),
+                    ));
+                };
+                let arm_forms = &args[1..];
+                if arm_forms.len() != variant_tys.len() {
+                    return Err(syntax_err(
+                        sp,
+                        format!(
+                            "non-exhaustive or mismatched 'match': scrutinee has {} variants, got {} arms",
+                            variant_tys.len(),
+                            arm_forms.len()
+                        ),
+                    ));
+                }
+
+                // Allow out-of-order named ADT variant arms by sorting them onto canonical `variant_idx`!
+                let mut ordered_arms: Vec<Option<(Vec<String>, &Form)>> =
+                    vec![None; variant_tys.len()];
+                for (positional_idx, af) in arm_forms.iter().enumerate() {
+                    let Form::Paren(parts, asp) = af else {
+                        return Err(syntax_err(
+                            af.span(),
+                            "'match' arm must be '(pattern body)'",
+                        ));
+                    };
+                    if parts.len() != 2 {
+                        return Err(syntax_err(
+                            *asp,
+                            "'match' arm must have 2 items '(pattern body)'",
+                        ));
+                    }
+                    let (target_v_idx, binder_names) =
+                        self.parse_match_pattern(&parts[0], positional_idx, variant_tys.len())?;
+                    if ordered_arms[target_v_idx].is_some() {
+                        return Err(syntax_err(
+                            *asp,
+                            format!("duplicate match arm for variant index {target_v_idx}"),
+                        ));
+                    }
+                    ordered_arms[target_v_idx] = Some((binder_names, &parts[1]));
+                }
+
+                let entry_b = self.cur_block;
+                let mut arm_targets = Vec::with_capacity(variant_tys.len());
+                let mut arm_exits: Vec<(usize, Operand)> = Vec::with_capacity(variant_tys.len());
+                let mut res_ty = Type::Unknown;
+
+                for (v_idx, v_ty) in variant_tys.iter().enumerate() {
+                    let (binders, body_form) = ordered_arms[v_idx].take().unwrap();
+                    let arm_b = self.alloc_block(vec![v_ty.clone()]);
+                    arm_targets.push(BranchTarget {
+                        block: arm_b as u32,
+                        args: vec![],
+                    });
+                    self.cur_block = arm_b;
+                    let payload_reg = self.emit(InstOp::Copy(Operand::BlockParam(0)), v_ty.clone());
+                    let mut arm_locals = locals.clone();
+                    match binders.len().cmp(&1) {
+                        std::cmp::Ordering::Less => {}
+                        std::cmp::Ordering::Equal => {
+                            if binders[0] != "_" {
+                                arm_locals.insert(binders[0].clone(), payload_reg);
+                            }
+                        }
+                        std::cmp::Ordering::Greater => {
+                            let Type::Tuple(field_tys) = v_ty.canonicalize() else {
+                                return Err(syntax_err(
+                                    body_form.span(),
+                                    format!(
+                                        "multi-binder pattern expects Tuple payload, got {v_ty}"
+                                    ),
+                                ));
+                            };
+                            if field_tys.len() != binders.len() {
+                                return Err(syntax_err(
+                                    body_form.span(),
+                                    format!(
+                                        "tuple pattern has {} binders, variant has {} fields",
+                                        binders.len(),
+                                        field_tys.len()
+                                    ),
+                                ));
+                            }
+                            for (fi, bname) in binders.iter().enumerate() {
+                                if bname != "_" {
+                                    let pr = self.emit(
+                                        InstOp::Proj(fi as u32, payload_reg.clone()),
+                                        field_tys[fi].clone(),
+                                    );
+                                    arm_locals.insert(bname.clone(), pr);
+                                }
+                            }
+                        }
+                    }
+                    let arm_val = self.lower_expr(body_form, &arm_locals)?;
+                    if res_ty == Type::Unknown {
+                        res_ty = self.operand_type(&arm_val);
+                    }
+                    arm_exits.push((self.cur_block, arm_val));
+                }
+
+                let join_b = self.alloc_block(vec![res_ty.clone()]);
+                self.blocks[entry_b].term = Terminator::Match {
+                    scrutinee: scrut,
+                    arms: arm_targets,
+                };
+                for (end_b, val) in arm_exits {
+                    self.blocks[end_b].term = Terminator::Jmp(BranchTarget {
+                        block: join_b as u32,
+                        args: vec![val],
+                    });
+                }
+                self.cur_block = join_b;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty));
+            }
+            _ => {}
+        }
+
+        // 2. Total Zero-Crash Saturating & Guarded Arithmetic Intrinsics
+        match head {
+            "clamp" => {
+                exact(3)?;
+                let x = self.lower_expr(&args[0], locals)?;
+                let lo = self.lower_expr(&args[1], locals)?;
+                let hi = self.lower_expr(&args[2], locals)?;
+                let c_lo = self.emit(InstOp::Lt(x.clone(), lo.clone()), Type::Bool);
+                let t1 = self.emit(InstOp::Sel(c_lo, lo, x), Type::I64);
+                let c_hi = self.emit(InstOp::Gt(t1.clone(), hi.clone()), Type::Bool);
+                return Ok(self.emit(InstOp::Sel(c_hi, hi, t1), Type::I64));
+            }
+            "sadd" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit_saturating_add(a, b));
+            }
+            "ssub" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit_saturating_sub(a, b));
+            }
+            "smul" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit_saturating_mul(a, b));
+            }
+            "sdiv_or" => {
+                exact(3)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let fb = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit_safe_div_mod(a, b, fb, false));
+            }
+            "smod_or" => {
+                exact(3)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let fb = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit_safe_div_mod(a, b, fb, true));
+            }
+            _ => {}
+        }
+
+        // 3. Total Collection Combinators (`range`, `map`, `fold`, `filter`)
+        match head {
+            "range" | "list_range" => {
+                exact(2)?;
+                let start = self.lower_expr(&args[0], locals)?;
+                let count = self.lower_expr(&args[1], locals)?;
+                let helper = self.mb.synthesize_range_combinator();
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias(helper),
+                    vec![start, count],
+                    Type::List(Box::new(Type::I64)),
+                ));
+            }
+            "map" | "list_map" | "filter" | "list_filter" => {
+                if args.len() < 2 {
+                    return Err(syntax_err(
+                        sp,
+                        format!("'{head}' expects '(map xs @fn ...env)'"),
+                    ));
+                }
+                let is_filter = head.contains("filter");
+                let xs = self.lower_expr(&args[0], locals)?;
+                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        format!("'{head}' first argument must be a List"),
+                    ));
+                };
+                let (callee_name, env_forms) =
+                    self.resolve_combinator_callee(&args[1..], &[*elem_ty.clone()], sp)?;
+                let callee_ret = self
+                    .mb
+                    .sigs
+                    .get(&callee_name)
+                    .map(|s| s.ret.clone())
+                    .unwrap_or(if is_filter { Type::Bool } else { Type::I64 });
+                let mut env_ops = Vec::with_capacity(env_forms.len());
+                let mut env_tys = Vec::with_capacity(env_forms.len());
+                for ef in env_forms {
+                    let op = self.lower_expr(ef, locals)?;
+                    env_tys.push(self.operand_type(&op));
+                    env_ops.push(op);
+                }
+                let kind = if is_filter { "filter" } else { "map" };
+                let helper = self.mb.synthesize_list_combinator(
+                    kind,
+                    &elem_ty,
+                    &callee_ret,
+                    &callee_name,
+                    &env_tys,
+                );
+                let out_elem = if is_filter { *elem_ty } else { callee_ret };
+                let mut call_ops = Vec::with_capacity(1 + env_ops.len());
+                call_ops.push(xs);
+                call_ops.extend(env_ops);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias(helper),
+                    call_ops,
+                    Type::List(Box::new(out_elem)),
+                ));
+            }
+            "fold" | "list_fold" => {
+                if args.len() < 3 {
+                    return Err(syntax_err(sp, "'fold' expects '(fold xs init @fn ...env)'"));
+                }
+                let xs = self.lower_expr(&args[0], locals)?;
+                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        "'fold' first argument must be a List",
+                    ));
+                };
+                let init = self.lower_expr(&args[1], locals)?;
+                let acc_ty = self.operand_type(&init).canonicalize();
+                let (callee_name, env_forms) = self.resolve_combinator_callee(
+                    &args[2..],
+                    &[acc_ty.clone(), *elem_ty.clone()],
+                    sp,
+                )?;
+                let mut env_ops = Vec::with_capacity(env_forms.len());
+                let mut env_tys = Vec::with_capacity(env_forms.len());
+                for ef in env_forms {
+                    let op = self.lower_expr(ef, locals)?;
+                    env_tys.push(self.operand_type(&op));
+                    env_ops.push(op);
+                }
+                let helper = self.mb.synthesize_list_combinator(
+                    "fold",
+                    &elem_ty,
+                    &acc_ty,
+                    &callee_name,
+                    &env_tys,
+                );
+                let mut call_ops = Vec::with_capacity(2 + env_ops.len());
+                call_ops.push(xs);
+                call_ops.push(init);
+                call_ops.extend(env_ops);
+                return Ok(self.emit_call(RawCallTarget::Alias(helper), call_ops, acc_ty));
+            }
+            _ => {}
+        }
+
+        // 4. Variadic Booleans (`&` / `and`, `|` / `or`) & Unary `-` / `!`
+        if matches!(head, "&" | "and") {
+            if args.is_empty() {
+                return Ok(Operand::Bool(true));
+            }
+            let mut acc = self.lower_expr(&args[0], locals)?;
+            for a in &args[1..] {
+                let rhs = self.lower_expr(a, locals)?;
+                acc = self.emit(InstOp::And(acc, rhs), Type::Bool);
+            }
+            return Ok(acc);
+        }
+        if matches!(head, "|" | "or") {
+            if args.is_empty() {
+                return Ok(Operand::Bool(false));
+            }
+            let mut acc = self.lower_expr(&args[0], locals)?;
+            for a in &args[1..] {
+                let rhs = self.lower_expr(a, locals)?;
+                acc = self.emit(InstOp::Or(acc, rhs), Type::Bool);
+            }
+            return Ok(acc);
+        }
+        if (head == "-" || head == "neg") && args.len() == 1 {
+            let a = self.lower_expr(&args[0], locals)?;
+            return Ok(self.emit(InstOp::Neg(a), Type::I64));
+        }
+        if matches!(head, "!" | "not") {
+            exact(1)?;
+            let a = self.lower_expr(&args[0], locals)?;
+            return Ok(self.emit(InstOp::Not(a), Type::Bool));
+        }
+
+        // 5. Named ADT Constructor `(ctor Variant [T...] payload...)` or `(Option::Some [i] val)`
+        if head == "ctor" {
+            if args.is_empty() {
+                return Err(syntax_err(sp, "'ctor' requires variant name"));
+            }
+            let Some(vname) = args[0].as_sym() else {
+                return Err(syntax_err(
+                    args[0].span(),
+                    "'ctor' variant name must be a symbol",
+                ));
+            };
+            return self.lower_adt_ctor(vname, &args[1..], sp, locals);
+        }
+        if self.mb.tenv.ctors.contains_key(head) {
+            return self.lower_adt_ctor(head, args, sp, locals);
+        }
+
+        // 6. Tuple projection shorthand `(.0 tup)`, `(.1 tup)`, ...
+        if let Some(idx_str) = head.strip_prefix('.') {
+            if let Ok(idx) = idx_str.parse::<u32>() {
+                exact(1)?;
+                let tup = self.lower_expr(&args[0], locals)?;
+                let fty = match self.operand_type(&tup).canonicalize() {
+                    Type::Tuple(ts) => ts.get(idx as usize).cloned().unwrap_or(Type::Unknown),
+                    _ => Type::Unknown,
+                };
+                return Ok(self.emit(InstOp::Proj(idx, tup), fty));
+            }
+        }
+
+        // 7. Standard BAIFAI 2.0 Flat-SSA Opcodes
+        match head {
+            "+" | "add" | "-" | "sub" | "*" | "mul" | "/" | "div" | "%" | "mod" | "w+" | "wadd"
+            | "w-" | "wsub" | "w*" | "wmul" | "band" | "bit_and" | "bor" | "bit_or" | "bxor"
+            | "bit_xor" | "<<" | "shl" | ">>" | "shr" | ">>>" | "ushr" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let op = match head {
+                    "+" | "add" => InstOp::Add(a, b),
+                    "-" | "sub" => InstOp::Sub(a, b),
+                    "*" | "mul" => InstOp::Mul(a, b),
+                    "/" | "div" => InstOp::Div(a, b),
+                    "%" | "mod" => InstOp::Mod(a, b),
+                    "w+" | "wadd" => InstOp::WAdd(a, b),
+                    "w-" | "wsub" => InstOp::WSub(a, b),
+                    "w*" | "wmul" => InstOp::WMul(a, b),
+                    "band" | "bit_and" => InstOp::BitAnd(a, b),
+                    "bor" | "bit_or" => InstOp::BitOr(a, b),
+                    "bxor" | "bit_xor" => InstOp::BitXor(a, b),
+                    "<<" | "shl" => InstOp::Shl(a, b),
+                    ">>" | "shr" => InstOp::Shr(a, b),
+                    ">>>" | "ushr" => InstOp::UShr(a, b),
+                    _ => unreachable!(),
+                };
+                return Ok(self.emit(op, Type::I64));
+            }
+            "==" | "eq" | "!=" | "ne" | "<" | "lt" | "<=" | "le" | ">" | "gt" | ">=" | "ge" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let op = match head {
+                    "==" | "eq" => InstOp::Eq(a, b),
+                    "!=" | "ne" => InstOp::Ne(a, b),
+                    "<" | "lt" => InstOp::Lt(a, b),
+                    "<=" | "le" => InstOp::Le(a, b),
+                    ">" | "gt" => InstOp::Gt(a, b),
+                    ">=" | "ge" => InstOp::Ge(a, b),
+                    _ => unreachable!(),
+                };
+                return Ok(self.emit(op, Type::Bool));
+            }
+            "sel" => {
+                exact(3)?;
+                let c = self.lower_expr(&args[0], locals)?;
+                let t = self.lower_expr(&args[1], locals)?;
+                let f = self.lower_expr(&args[2], locals)?;
+                let ty = self.operand_type(&t);
+                return Ok(self.emit(InstOp::Sel(c, t, f), ty));
+            }
+            "tup" => {
+                let mut ops = Vec::with_capacity(args.len());
+                let mut tys = Vec::with_capacity(args.len());
+                for a in args {
+                    let o = self.lower_expr(a, locals)?;
+                    tys.push(self.operand_type(&o));
+                    ops.push(o);
+                }
+                let ty = if tys.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Tuple(tys)
+                };
+                return Ok(self.emit(InstOp::Tup(ops), ty));
+            }
+            "proj" => {
+                exact(2)?;
+                let idx = args[0]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(args[0].span(), "'proj' index must be u32"))?;
+                let tup = self.lower_expr(&args[1], locals)?;
+                let fty = match self.operand_type(&tup).canonicalize() {
+                    Type::Tuple(ts) => ts.get(idx as usize).cloned().unwrap_or(Type::Unknown),
+                    _ => Type::Unknown,
+                };
+                return Ok(self.emit(InstOp::Proj(idx, tup), fty));
+            }
+            "inj" => {
+                exact(3)?;
+                let idx = args[0]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(args[0].span(), "'inj' variant index must be u32"))?;
+                let cty = parse_ctype(&args[1])?;
+                let sum_ty = self.mb.tenv.resolve(&cty, args[1].span(), 0)?;
+                let val = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit(InstOp::Inj(idx, sum_ty.clone(), val), sum_ty));
+            }
+            "list_new" => {
+                exact(1)?;
+                let ety = self
+                    .mb
+                    .tenv
+                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                return Ok(self.emit(InstOp::ListNew(ety.clone()), Type::List(Box::new(ety))));
+            }
+            "list" | "list_of" => {
+                if args.is_empty() {
+                    return Err(syntax_err(
+                        sp,
+                        "'list' requires element type '(list T ...)'",
+                    ));
+                }
+                let ety = self
+                    .mb
+                    .tenv
+                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                let mut ops = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    ops.push(self.lower_expr(a, locals)?);
+                }
+                return Ok(self.emit(InstOp::ListOf(ety.clone(), ops), Type::List(Box::new(ety))));
+            }
+            "list_len" => {
+                exact(1)?;
+                let xs = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::ListLen(xs), Type::I64));
+            }
+            "list_push" => {
+                exact(2)?;
+                let xs = self.lower_expr(&args[0], locals)?;
+                let v = self.lower_expr(&args[1], locals)?;
+                let lty = self.operand_type(&xs);
+                return Ok(self.emit(InstOp::ListPush(xs, v), lty));
+            }
+            "list_get" => {
+                exact(2)?;
+                let xs = self.lower_expr(&args[0], locals)?;
+                let idx = self.lower_expr(&args[1], locals)?;
+                let ety = match self.operand_type(&xs).canonicalize() {
+                    Type::List(t) => *t,
+                    _ => Type::Unknown,
+                };
+                return Ok(self.emit(InstOp::ListGet(xs, idx), Type::Sum(vec![Type::Unit, ety])));
+            }
+            "list_set" => {
+                exact(3)?;
+                let xs = self.lower_expr(&args[0], locals)?;
+                let idx = self.lower_expr(&args[1], locals)?;
+                let v = self.lower_expr(&args[2], locals)?;
+                let lty = self.operand_type(&xs);
+                return Ok(self.emit(
+                    InstOp::ListSet(xs, idx, v),
+                    Type::Sum(vec![Type::Unit, lty]),
+                ));
+            }
+            "map_new" => {
+                exact(2)?;
+                let kt = self
+                    .mb
+                    .tenv
+                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                let vt = self
+                    .mb
+                    .tenv
+                    .resolve(&parse_ctype(&args[1])?, args[1].span(), 0)?;
+                return Ok(self.emit(
+                    InstOp::MapNew(kt.clone(), vt.clone()),
+                    Type::Map(Box::new(kt), Box::new(vt)),
+                ));
+            }
+            "map_len" => {
+                exact(1)?;
+                let m = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::MapLen(m), Type::I64));
+            }
+            "map_get" => {
+                exact(2)?;
+                let m = self.lower_expr(&args[0], locals)?;
+                let k = self.lower_expr(&args[1], locals)?;
+                let vt = match self.operand_type(&m).canonicalize() {
+                    Type::Map(_, v) => *v,
+                    _ => Type::Unknown,
+                };
+                return Ok(self.emit(InstOp::MapGet(m, k), Type::Sum(vec![Type::Unit, vt])));
+            }
+            "map_put" => {
+                exact(3)?;
+                let m = self.lower_expr(&args[0], locals)?;
+                let k = self.lower_expr(&args[1], locals)?;
+                let v = self.lower_expr(&args[2], locals)?;
+                let mty = self.operand_type(&m);
+                return Ok(self.emit(InstOp::MapPut(m, k, v), mty));
+            }
+            "map_del" => {
+                exact(2)?;
+                let m = self.lower_expr(&args[0], locals)?;
+                let k = self.lower_expr(&args[1], locals)?;
+                let mty = self.operand_type(&m);
+                return Ok(self.emit(InstOp::MapDel(m, k), mty));
+            }
+            "map_keys" => {
+                exact(1)?;
+                let m = self.lower_expr(&args[0], locals)?;
+                let kt = match self.operand_type(&m).canonicalize() {
+                    Type::Map(k, _) => *k,
+                    _ => Type::Unknown,
+                };
+                return Ok(self.emit(InstOp::MapKeys(m), Type::List(Box::new(kt))));
+            }
+            "str_len" => {
+                exact(1)?;
+                let s = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::StrLen(s), Type::I64));
+            }
+            "bytes_len" => {
+                exact(1)?;
+                let b = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::BytesLen(b), Type::I64));
+            }
+            "str_concat" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit(InstOp::StrConcat(a, b), Type::Str));
+            }
+            "bytes_concat" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit(InstOp::BytesConcat(a, b), Type::Bytes));
+            }
+            "str_slice" => {
+                exact(3)?;
+                let s = self.lower_expr(&args[0], locals)?;
+                let l = self.lower_expr(&args[1], locals)?;
+                let h = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit(
+                    InstOp::StrSlice(s, l, h),
+                    Type::Sum(vec![Type::Unit, Type::Str]),
+                ));
+            }
+            "bytes_slice" => {
+                exact(3)?;
+                let b = self.lower_expr(&args[0], locals)?;
+                let l = self.lower_expr(&args[1], locals)?;
+                let h = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit(
+                    InstOp::BytesSlice(b, l, h),
+                    Type::Sum(vec![Type::Unit, Type::Bytes]),
+                ));
+            }
+            "byte_at" => {
+                exact(2)?;
+                let b = self.lower_expr(&args[0], locals)?;
+                let i = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit(InstOp::ByteAt(b, i), Type::Sum(vec![Type::Unit, Type::I64])));
+            }
+            "str_to_bytes" => {
+                exact(1)?;
+                let s = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::StrToBytes(s), Type::Bytes));
+            }
+            "bytes_to_str" => {
+                exact(1)?;
+                let b = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(
+                    InstOp::BytesToStr(b),
+                    Type::Sum(vec![Type::Unit, Type::Str]),
+                ));
+            }
+            "emit" => {
+                exact(1)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::Emit(a), Type::Unit));
+            }
+            "clock_now" => {
+                exact(0)?;
+                return Ok(self.emit(InstOp::ClockNow, Type::I64));
+            }
+            "rand_i64" => {
+                exact(0)?;
+                return Ok(self.emit(InstOp::RandI64, Type::I64));
+            }
+            "fs_read" => {
+                exact(1)?;
+                let k = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::FsRead(k), Type::Sum(vec![Type::Unit, Type::Bytes])));
+            }
+            "net_call" => {
+                exact(2)?;
+                let ep = self.lower_expr(&args[0], locals)?;
+                let p = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit(
+                    InstOp::NetCall(ep, p),
+                    Type::Sum(vec![Type::Str, Type::Bytes]),
+                ));
+            }
+            "assert" => {
+                exact(1)?;
+                let c = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::Assert(c), Type::Unit));
+            }
+            "hole" => {
+                if args.len() < 2 {
+                    return Err(syntax_err(sp, "'hole' requires '(hole id ty ...hints)'"));
+                }
+                let hid = args[0]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(args[0].span(), "'hole' ID must be u32"))?;
+                let ty = self
+                    .mb
+                    .tenv
+                    .resolve(&parse_ctype(&args[1])?, args[1].span(), 0)?;
+                let mut hints = Vec::with_capacity(args.len() - 2);
+                for h in &args[2..] {
+                    hints.push(self.lower_expr(h, locals)?);
+                }
+                return Ok(self.emit(
+                    InstOp::Hole {
+                        hole_id: hid,
+                        ty: ty.clone(),
+                        hints,
+                    },
+                    ty,
+                ));
+            }
+            "call_self" => {
+                let mut ops = Vec::with_capacity(args.len());
+                for a in args {
+                    ops.push(self.lower_expr(a, locals)?);
+                }
+                return Ok(self.emit_call(RawCallTarget::SelfNode, ops, self.fn_ret.clone()));
+            }
+            "call_scc" => {
+                if args.is_empty() {
+                    return Err(syntax_err(sp, "'call_scc' requires SCC index"));
+                }
+                let k = args[0]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(args[0].span(), "'call_scc' index must be u32"))?;
+                let mut ops = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    ops.push(self.lower_expr(a, locals)?);
+                }
+                return Ok(self.emit_call(RawCallTarget::Scc(k), ops, Type::Unknown));
+            }
+            "call" | "call_inst" => {
+                if args.is_empty() {
+                    return Err(syntax_err(sp, "'call' requires target"));
+                }
+                let Some(t_sym) = args[0].as_sym() else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        "call target must be '@alias' or '#hash'",
+                    ));
+                };
+                return self.lower_call_target(t_sym, &args[1..], sp, locals);
+            }
+            _ => {}
+        }
+
+        // 8. Direct `@callee` / `#hash` call head (e.g. `(@fp_mul a b)` or `(@swap [i b] a b)`)
+        if head.starts_with('@') || head.starts_with('#') {
+            return self.lower_call_target(head, args, sp, locals);
+        }
+
+        Err(syntax_err(
+            sp,
+            format!("unknown operator or expression head '{head}'"),
+        ))
+    }
+
+    fn lower_call_target(
+        &mut self,
+        target_sym: &str,
+        args: &[Form],
+        sp: Span,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        if target_sym == "@self" {
+            let mut ops = Vec::with_capacity(args.len());
+            for a in args {
+                ops.push(self.lower_expr(a, locals)?);
+            }
+            return Ok(self.emit_call(RawCallTarget::SelfNode, ops, self.fn_ret.clone()));
+        }
+        if let Some(hex) = target_sym.strip_prefix('#') {
+            let id = NodeId::from_hex(hex).map_err(|e| syntax_err(sp, e))?;
+            let mut ops = Vec::with_capacity(args.len());
+            for a in args {
+                ops.push(self.lower_expr(a, locals)?);
+            }
+            return Ok(self.emit_call(RawCallTarget::Node(id), ops, Type::Unknown));
+        }
+
+        let base_name = target_sym.strip_prefix('@').unwrap_or(target_sym);
+        // Check for explicit `[T1 T2 ...]` type argument bracket at `args[0]`
+        if let Some(Form::Bracket(tforms, tsp)) = args.first() {
+            let mut concrete_targs = Vec::with_capacity(tforms.len());
+            for tf in tforms {
+                concrete_targs.push(self.mb.tenv.resolve(&parse_ctype(tf)?, *tsp, 0)?);
+            }
+            let spec_name =
+                self.mb
+                    .ensure_monomorphized(base_name, &concrete_targs, sp, self.mono_depth)?;
+            let mut ops = Vec::with_capacity(args.len() - 1);
+            for a in &args[1..] {
+                ops.push(self.lower_expr(a, locals)?);
+            }
+            let rty = self
+                .mb
+                .sigs
+                .get(&spec_name)
+                .map(|s| s.ret.clone())
+                .unwrap_or(Type::Unknown);
+            return Ok(self.emit_call(RawCallTarget::Alias(spec_name), ops, rty));
+        }
+
+        // Check if `base_name` is a generic function with omitted `[T...]` -> infer type args from value arguments!
+        let mut ops = Vec::with_capacity(args.len());
+        let mut arg_tys = Vec::with_capacity(args.len());
+        for a in args {
+            let o = self.lower_expr(a, locals)?;
+            arg_tys.push(self.operand_type(&o));
+            ops.push(o);
+        }
+
+        if let Some(tmpl) = self.mb.generics.get(base_name).cloned() {
+            let inferred = infer_generic_type_args(&tmpl, &arg_tys, &self.mb.tenv, sp)?;
+            let spec_name =
+                self.mb
+                    .ensure_monomorphized(base_name, &inferred, sp, self.mono_depth)?;
+            let rty = self
+                .mb
+                .sigs
+                .get(&spec_name)
+                .map(|s| s.ret.clone())
+                .unwrap_or(Type::Unknown);
+            return Ok(self.emit_call(RawCallTarget::Alias(spec_name), ops, rty));
+        }
+
+        if Some(base_name) == self.self_name {
+            return Ok(self.emit_call(RawCallTarget::SelfNode, ops, self.fn_ret.clone()));
+        }
+        let rty = self
+            .mb
+            .sigs
+            .get(base_name)
+            .map(|s| s.ret.clone())
+            .unwrap_or(Type::Unknown);
+        Ok(self.emit_call(RawCallTarget::Alias(base_name.to_owned()), ops, rty))
+    }
+
+    fn resolve_combinator_callee<'b>(
+        &mut self,
+        tail: &'b [Form],
+        prefix_arg_tys: &[Type],
+        sp: Span,
+    ) -> Result<(String, &'b [Form]), Diagnostic> {
+        let Some(callee_sym) = tail[0].as_sym() else {
+            return Err(syntax_err(
+                tail[0].span(),
+                "combinator function must be '@fn_name'",
+            ));
+        };
+        let base = callee_sym.strip_prefix('@').unwrap_or(callee_sym);
+        if let Some(Form::Bracket(tforms, tsp)) = tail.get(1) {
+            let mut concrete_targs = Vec::with_capacity(tforms.len());
+            for tf in tforms {
+                concrete_targs.push(self.mb.tenv.resolve(&parse_ctype(tf)?, *tsp, 0)?);
+            }
+            let spec = self
+                .mb
+                .ensure_monomorphized(base, &concrete_targs, sp, self.mono_depth)?;
+            return Ok((spec, &tail[2..]));
+        }
+        if let Some(tmpl) = self.mb.generics.get(base).cloned() {
+            let inferred =
+                infer_generic_type_args_prefix(&tmpl, prefix_arg_tys, &self.mb.tenv, sp)?;
+            let spec = self
+                .mb
+                .ensure_monomorphized(base, &inferred, sp, self.mono_depth)?;
+            return Ok((spec, &tail[1..]));
+        }
+        Ok((base.to_owned(), &tail[1..]))
+    }
+
+    fn lower_adt_ctor(
+        &mut self,
+        vname: &str,
+        rest: &[Form],
+        sp: Span,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let Some((adt_name, v_idx)) = self.mb.tenv.ctors.get(vname).cloned() else {
+            return Err(syntax_err(sp, format!("unknown ADT constructor '{vname}'")));
+        };
+        let (targs, val_forms) = if let Some(Form::Bracket(tforms, _)) = rest.first() {
+            let mut parsed = Vec::with_capacity(tforms.len());
+            for tf in tforms {
+                parsed.push(parse_ctype(tf)?);
+            }
+            (parsed, &rest[1..])
+        } else {
+            (vec![], rest)
+        };
+        let (_, vtys, sum_ty) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
+        let expected_payload = &vtys[v_idx];
+        let payload_op = if val_forms.is_empty() {
+            Operand::Unit
+        } else if val_forms.len() == 1 {
+            self.lower_expr(&val_forms[0], locals)?
+        } else {
+            let mut f_ops = Vec::with_capacity(val_forms.len());
+            let mut f_tys = Vec::with_capacity(val_forms.len());
+            for vf in val_forms {
+                let o = self.lower_expr(vf, locals)?;
+                f_tys.push(self.operand_type(&o));
+                f_ops.push(o);
+            }
+            let _ = expected_payload;
+            self.emit(InstOp::Tup(f_ops), Type::Tuple(f_tys))
+        };
+        Ok(self.emit(
+            InstOp::Inj(v_idx as u32, sum_ty.clone(), payload_op),
+            sum_ty,
+        ))
+    }
+
+    fn parse_match_pattern(
+        &self,
+        pat: &Form,
+        positional_idx: usize,
+        variant_count: usize,
+    ) -> Result<(usize, Vec<String>), Diagnostic> {
+        match pat {
+            Form::Sym(s, _) => {
+                if let Some((_, v_idx)) = self.mb.tenv.ctors.get(s) {
+                    if *v_idx < variant_count {
+                        return Ok((*v_idx, vec![]));
+                    }
+                }
+                Ok((positional_idx, vec![s.clone()]))
+            }
+            Form::Paren(items, sp) => {
+                if items.is_empty() {
+                    return Ok((positional_idx, vec![]));
+                }
+                let Some(head) = items[0].as_sym() else {
+                    return Err(syntax_err(*sp, "invalid match arm pattern"));
+                };
+                if let Some((_, v_idx)) = self.mb.tenv.ctors.get(head) {
+                    if *v_idx < variant_count {
+                        let mut binders = Vec::with_capacity(items.len() - 1);
+                        for b in &items[1..] {
+                            let Some(bs) = b.as_sym() else {
+                                return Err(syntax_err(
+                                    b.span(),
+                                    "pattern binder must be a symbol",
+                                ));
+                            };
+                            binders.push(bs.to_owned());
+                        }
+                        return Ok((*v_idx, binders));
+                    }
+                }
+                // Structural positional arm `((x) body)` or `((x y) body)`
+                let mut binders = Vec::with_capacity(items.len());
+                for b in items {
+                    let Some(bs) = b.as_sym() else {
+                        return Err(syntax_err(b.span(), "pattern binder must be a symbol"));
+                    };
+                    binders.push(bs.to_owned());
+                }
+                Ok((positional_idx, binders))
+            }
+            other => Err(syntax_err(other.span(), "invalid match arm pattern")),
+        }
+    }
+
+    /// Emits DBM-provable 64-bit saturating addition `sadd(a, b)` across all `[-2^63, 2^63-1]^2`.
+    fn emit_saturating_add(&mut self, a: Operand, b: Operand) -> Operand {
+        let entry_b = self.cur_block;
+        let b_pos_cond = self.emit(InstOp::Gt(b.clone(), Operand::I64(0)), Type::Bool);
+
+        let pos_b = self.alloc_block(vec![]);
+        let nonpos_b = self.alloc_block(vec![]);
+        let pos_ovf_b = self.alloc_block(vec![]);
+        let pos_ok_b = self.alloc_block(vec![]);
+        let neg_b = self.alloc_block(vec![]);
+        let zero_b = self.alloc_block(vec![]);
+        let neg_ovf_b = self.alloc_block(vec![]);
+        let neg_ok_b = self.alloc_block(vec![]);
+        let join_b = self.alloc_block(vec![Type::I64]);
+
+        self.blocks[entry_b].term = Terminator::Br {
+            cond: b_pos_cond,
+            then_target: BranchTarget {
+                block: pos_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: nonpos_b as u32,
+                args: vec![],
+            },
+        };
+
+        // Branch `b > 0`: `MAX - b` is in `[0, MAX - 1]`, never traps!
+        self.cur_block = pos_b;
+        let lim_hi = self.emit(InstOp::Sub(Operand::I64(i64::MAX), b.clone()), Type::I64);
+        let hi_ovf = self.emit(InstOp::Gt(a.clone(), lim_hi), Type::Bool);
+        self.blocks[pos_b].term = Terminator::Br {
+            cond: hi_ovf,
+            then_target: BranchTarget {
+                block: pos_ovf_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: pos_ok_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[pos_ovf_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(i64::MAX)],
+        });
+        self.cur_block = pos_ok_b;
+        let sum_pos = self.emit(InstOp::WAdd(a.clone(), b.clone()), Type::I64);
+        self.blocks[pos_ok_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![sum_pos],
+        });
+
+        // Branch `b <= 0`: split `b < 0` vs `b == 0`
+        self.cur_block = nonpos_b;
+        let b_neg_cond = self.emit(InstOp::Lt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[nonpos_b].term = Terminator::Br {
+            cond: b_neg_cond,
+            then_target: BranchTarget {
+                block: neg_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[zero_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![a.clone()],
+        });
+
+        // Branch `b < 0`: `MIN - b` is in `[0, -1]`..`[0, MAX]`, `la - hb = MIN - (-1) = MIN + 1 >= MIN`, never traps!
+        self.cur_block = neg_b;
+        let lim_lo = self.emit(InstOp::Sub(Operand::I64(i64::MIN), b.clone()), Type::I64);
+        let lo_ovf = self.emit(InstOp::Lt(a.clone(), lim_lo), Type::Bool);
+        self.blocks[neg_b].term = Terminator::Br {
+            cond: lo_ovf,
+            then_target: BranchTarget {
+                block: neg_ovf_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: neg_ok_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[neg_ovf_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(i64::MIN)],
+        });
+        self.cur_block = neg_ok_b;
+        let sum_neg = self.emit(InstOp::WAdd(a, b), Type::I64);
+        self.blocks[neg_ok_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![sum_neg],
+        });
+
+        self.cur_block = join_b;
+        self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::I64)
+    }
+
+    /// Emits DBM-provable 64-bit saturating subtraction `ssub(a, b)` across all `[-2^63, 2^63-1]^2`.
+    fn emit_saturating_sub(&mut self, a: Operand, b: Operand) -> Operand {
+        let entry_b = self.cur_block;
+        let b_neg_cond = self.emit(InstOp::Lt(b.clone(), Operand::I64(0)), Type::Bool);
+
+        let neg_b = self.alloc_block(vec![]);
+        let nonneg_b = self.alloc_block(vec![]);
+        let neg_ovf_b = self.alloc_block(vec![]);
+        let neg_ok_b = self.alloc_block(vec![]);
+        let pos_b = self.alloc_block(vec![]);
+        let zero_b = self.alloc_block(vec![]);
+        let pos_ovf_b = self.alloc_block(vec![]);
+        let pos_ok_b = self.alloc_block(vec![]);
+        let join_b = self.alloc_block(vec![Type::I64]);
+
+        self.blocks[entry_b].term = Terminator::Br {
+            cond: b_neg_cond,
+            then_target: BranchTarget {
+                block: neg_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: nonneg_b as u32,
+                args: vec![],
+            },
+        };
+
+        // `b < 0`: `MAX + b` has `b in [MIN, -1]`, `MAX + MIN = -1 >= MIN`, never traps!
+        self.cur_block = neg_b;
+        let lim_hi = self.emit(InstOp::Add(Operand::I64(i64::MAX), b.clone()), Type::I64);
+        let hi_ovf = self.emit(InstOp::Gt(a.clone(), lim_hi), Type::Bool);
+        self.blocks[neg_b].term = Terminator::Br {
+            cond: hi_ovf,
+            then_target: BranchTarget {
+                block: neg_ovf_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: neg_ok_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[neg_ovf_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(i64::MAX)],
+        });
+        self.cur_block = neg_ok_b;
+        let diff_neg = self.emit(InstOp::WSub(a.clone(), b.clone()), Type::I64);
+        self.blocks[neg_ok_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![diff_neg],
+        });
+
+        // `b >= 0`: split `b > 0` vs `b == 0`
+        self.cur_block = nonneg_b;
+        let b_pos_cond = self.emit(InstOp::Gt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[nonneg_b].term = Terminator::Br {
+            cond: b_pos_cond,
+            then_target: BranchTarget {
+                block: pos_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[zero_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![a.clone()],
+        });
+
+        // `b > 0`: `MIN + b` has `b in [1, MAX]`, `MIN + MAX = -1 <= MAX`, never traps!
+        self.cur_block = pos_b;
+        let lim_lo = self.emit(InstOp::Add(Operand::I64(i64::MIN), b.clone()), Type::I64);
+        let lo_ovf = self.emit(InstOp::Lt(a.clone(), lim_lo), Type::Bool);
+        self.blocks[pos_b].term = Terminator::Br {
+            cond: lo_ovf,
+            then_target: BranchTarget {
+                block: pos_ovf_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: pos_ok_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[pos_ovf_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(i64::MIN)],
+        });
+        self.cur_block = pos_ok_b;
+        let diff_pos = self.emit(InstOp::WSub(a, b), Type::I64);
+        self.blocks[pos_ok_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![diff_pos],
+        });
+
+        self.cur_block = join_b;
+        self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::I64)
+    }
+
+    /// Emits DBM-provable 64-bit saturating multiplication `smul(a, b)` across all `[-2^63, 2^63-1]^2`
+    /// using strictly convex `< 0` and `> 0` interval partitions.
+    fn emit_saturating_mul(&mut self, a: Operand, b: Operand) -> Operand {
+        let entry_b = self.cur_block;
+        let a_gt0 = self.emit(InstOp::Gt(a.clone(), Operand::I64(0)), Type::Bool);
+
+        let apos_b = self.alloc_block(vec![]);
+        let anonpos_b = self.alloc_block(vec![]);
+        let aneg_b = self.alloc_block(vec![]);
+        let zero_b = self.alloc_block(vec![]);
+        let pp_b = self.alloc_block(vec![]);
+        let ap_bnonpos_b = self.alloc_block(vec![]);
+        let pn_b = self.alloc_block(vec![]);
+        let pn_m1_b = self.alloc_block(vec![]);
+        let pn_lt_m1_b = self.alloc_block(vec![]);
+        let np_b = self.alloc_block(vec![]);
+        let an_bnonpos_b = self.alloc_block(vec![]);
+        let nn_b = self.alloc_block(vec![]);
+        let nn_min_b = self.alloc_block(vec![]);
+        let nn_safe_b = self.alloc_block(vec![]);
+        let join_b = self.alloc_block(vec![Type::I64]);
+
+        self.blocks[entry_b].term = Terminator::Br {
+            cond: a_gt0,
+            then_target: BranchTarget {
+                block: apos_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: anonpos_b as u32,
+                args: vec![],
+            },
+        };
+
+        // `a <= 0`: split `a < 0` (`a <= -1`) vs `a == 0`
+        self.cur_block = anonpos_b;
+        let a_lt0 = self.emit(InstOp::Lt(a.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[anonpos_b].term = Terminator::Br {
+            cond: a_lt0,
+            then_target: BranchTarget {
+                block: aneg_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[zero_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(0)],
+        });
+
+        // `a >= 1`: split `b > 0` (`b >= 1`), `b < 0` (`b <= -1`), `b == 0`
+        self.cur_block = apos_b;
+        let b_gt0_1 = self.emit(InstOp::Gt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[apos_b].term = Terminator::Br {
+            cond: b_gt0_1,
+            then_target: BranchTarget {
+                block: pp_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: ap_bnonpos_b as u32,
+                args: vec![],
+            },
+        };
+        self.cur_block = ap_bnonpos_b;
+        let b_lt0_1 = self.emit(InstOp::Lt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[ap_bnonpos_b].term = Terminator::Br {
+            cond: b_lt0_1,
+            then_target: BranchTarget {
+                block: pn_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_b as u32,
+                args: vec![],
+            },
+        };
+
+        // `a >= 1, b >= 1`
+        self.cur_block = pp_b;
+        let lim_pp = self.emit(InstOp::Div(Operand::I64(i64::MAX), b.clone()), Type::I64);
+        let ovf_pp = self.emit(InstOp::Gt(a.clone(), lim_pp), Type::Bool);
+        let prod_pp = self.emit(InstOp::WMul(a.clone(), b.clone()), Type::I64);
+        let res_pp = self.emit(
+            InstOp::Sel(ovf_pp, Operand::I64(i64::MAX), prod_pp),
+            Type::I64,
+        );
+        self.blocks[pp_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![res_pp],
+        });
+
+        // `a >= 1, b <= -1`: split `b < -1` (`b <= -2`) vs `b == -1`
+        self.cur_block = pn_b;
+        let b_lt_m1 = self.emit(InstOp::Lt(b.clone(), Operand::I64(-1)), Type::Bool);
+        self.blocks[pn_b].term = Terminator::Br {
+            cond: b_lt_m1,
+            then_target: BranchTarget {
+                block: pn_lt_m1_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: pn_m1_b as u32,
+                args: vec![],
+            },
+        };
+        self.cur_block = pn_m1_b;
+        let neg_a = self.emit(InstOp::Sub(Operand::I64(0), a.clone()), Type::I64);
+        self.blocks[pn_m1_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![neg_a],
+        });
+        self.cur_block = pn_lt_m1_b;
+        let lim_pn = self.emit(InstOp::Div(Operand::I64(i64::MIN), b.clone()), Type::I64);
+        let ovf_pn = self.emit(InstOp::Gt(a.clone(), lim_pn), Type::Bool);
+        let prod_pn = self.emit(InstOp::WMul(a.clone(), b.clone()), Type::I64);
+        let res_pn = self.emit(
+            InstOp::Sel(ovf_pn, Operand::I64(i64::MIN), prod_pn),
+            Type::I64,
+        );
+        self.blocks[pn_lt_m1_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![res_pn],
+        });
+
+        // `a <= -1`: split `b > 0` (`b >= 1`), `b < 0` (`b <= -1`), `b == 0`
+        self.cur_block = aneg_b;
+        let b_gt0_2 = self.emit(InstOp::Gt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[aneg_b].term = Terminator::Br {
+            cond: b_gt0_2,
+            then_target: BranchTarget {
+                block: np_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: an_bnonpos_b as u32,
+                args: vec![],
+            },
+        };
+        self.cur_block = an_bnonpos_b;
+        let b_lt0_2 = self.emit(InstOp::Lt(b.clone(), Operand::I64(0)), Type::Bool);
+        self.blocks[an_bnonpos_b].term = Terminator::Br {
+            cond: b_lt0_2,
+            then_target: BranchTarget {
+                block: nn_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_b as u32,
+                args: vec![],
+            },
+        };
+
+        // `a <= -1, b >= 1`
+        self.cur_block = np_b;
+        let lim_np = self.emit(InstOp::Div(Operand::I64(i64::MIN), b.clone()), Type::I64);
+        let ovf_np = self.emit(InstOp::Lt(a.clone(), lim_np), Type::Bool);
+        let prod_np = self.emit(InstOp::WMul(a.clone(), b.clone()), Type::I64);
+        let res_np = self.emit(
+            InstOp::Sel(ovf_np, Operand::I64(i64::MIN), prod_np),
+            Type::I64,
+        );
+        self.blocks[np_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![res_np],
+        });
+
+        // `a <= -1, b <= -1`: guard `a > MIN && b > MIN` so `a, b in [MIN + 1, -1]` => `na, nb in [1, MAX]`!
+        self.cur_block = nn_b;
+        let a_gt_min = self.emit(InstOp::Gt(a.clone(), Operand::I64(i64::MIN)), Type::Bool);
+        let b_gt_min = self.emit(InstOp::Gt(b.clone(), Operand::I64(i64::MIN)), Type::Bool);
+        let both_above_min = self.emit(InstOp::And(a_gt_min, b_gt_min), Type::Bool);
+        self.blocks[nn_b].term = Terminator::Br {
+            cond: both_above_min,
+            then_target: BranchTarget {
+                block: nn_safe_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: nn_min_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[nn_min_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![Operand::I64(i64::MAX)],
+        });
+        self.cur_block = nn_safe_b;
+        let na = self.emit(InstOp::Sub(Operand::I64(0), a.clone()), Type::I64);
+        let nb = self.emit(InstOp::Sub(Operand::I64(0), b.clone()), Type::I64);
+        let lim_nn = self.emit(InstOp::Div(Operand::I64(i64::MAX), nb), Type::I64);
+        let ovf_nn = self.emit(InstOp::Gt(na, lim_nn), Type::Bool);
+        let prod_nn = self.emit(InstOp::WMul(a, b), Type::I64);
+        let res_nn = self.emit(
+            InstOp::Sel(ovf_nn, Operand::I64(i64::MAX), prod_nn),
+            Type::I64,
+        );
+        self.blocks[nn_safe_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![res_nn],
+        });
+
+        self.cur_block = join_b;
+        self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::I64)
+    }
+
+    /// Emits DBM-provable total division/modulo `sdiv_or(a, b, fb)` / `smod_or(a, b, fb)`
+    /// using strictly convex interval partitions (`b > 0`, `b < -1`, `b == 0`, `b == -1 && a > MIN`).
+    fn emit_safe_div_mod(&mut self, a: Operand, b: Operand, fb: Operand, is_mod: bool) -> Operand {
+        let entry_b = self.cur_block;
+        let b_gt0 = self.emit(InstOp::Gt(b.clone(), Operand::I64(0)), Type::Bool);
+
+        let pos_div_b = self.alloc_block(vec![]);
+        let nonpos_b = self.alloc_block(vec![]);
+        let neg_div_b = self.alloc_block(vec![]);
+        let zero_or_m1_b = self.alloc_block(vec![]);
+        let fb_b = self.alloc_block(vec![]);
+        let m1_b = self.alloc_block(vec![]);
+        let m1_ok_b = self.alloc_block(vec![]);
+        let m1_min_b = self.alloc_block(vec![]);
+        let join_b = self.alloc_block(vec![Type::I64]);
+
+        self.blocks[entry_b].term = Terminator::Br {
+            cond: b_gt0,
+            then_target: BranchTarget {
+                block: pos_div_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: nonpos_b as u32,
+                args: vec![],
+            },
+        };
+
+        // Branch 1: `b >= 1`
+        self.cur_block = pos_div_b;
+        let r_pos = self.emit(
+            if is_mod {
+                InstOp::Mod(a.clone(), b.clone())
+            } else {
+                InstOp::Div(a.clone(), b.clone())
+            },
+            Type::I64,
+        );
+        self.blocks[pos_div_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![r_pos],
+        });
+
+        // `b <= 0`: check `b < -1` (`b <= -2`)
+        self.cur_block = nonpos_b;
+        let b_lt_m1 = self.emit(InstOp::Lt(b.clone(), Operand::I64(-1)), Type::Bool);
+        self.blocks[nonpos_b].term = Terminator::Br {
+            cond: b_lt_m1,
+            then_target: BranchTarget {
+                block: neg_div_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: zero_or_m1_b as u32,
+                args: vec![],
+            },
+        };
+
+        // Branch 2: `b <= -2`
+        self.cur_block = neg_div_b;
+        let r_neg = self.emit(
+            if is_mod {
+                InstOp::Mod(a.clone(), b.clone())
+            } else {
+                InstOp::Div(a.clone(), b.clone())
+            },
+            Type::I64,
+        );
+        self.blocks[neg_div_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![r_neg],
+        });
+
+        // `b in {-1, 0}`: check `b == 0`
+        self.cur_block = zero_or_m1_b;
+        let b_zero = self.emit(InstOp::Eq(b, Operand::I64(0)), Type::Bool);
+        self.blocks[zero_or_m1_b].term = Terminator::Br {
+            cond: b_zero,
+            then_target: BranchTarget {
+                block: fb_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: m1_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[fb_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![fb.clone()],
+        });
+
+        // Branch 4: `b == -1` -> guard `a > i64::MIN` via convex `>` inequality!
+        self.cur_block = m1_b;
+        let a_gt_min = self.emit(InstOp::Gt(a.clone(), Operand::I64(i64::MIN)), Type::Bool);
+        self.blocks[m1_b].term = Terminator::Br {
+            cond: a_gt_min,
+            then_target: BranchTarget {
+                block: m1_ok_b as u32,
+                args: vec![],
+            },
+            else_target: BranchTarget {
+                block: m1_min_b as u32,
+                args: vec![],
+            },
+        };
+        self.blocks[m1_min_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![fb],
+        });
+        self.cur_block = m1_ok_b;
+        let res_m1 = if is_mod {
+            Operand::I64(0)
+        } else {
+            self.emit(InstOp::Sub(Operand::I64(0), a), Type::I64)
+        };
+        self.blocks[m1_ok_b].term = Terminator::Jmp(BranchTarget {
+            block: join_b as u32,
+            args: vec![res_m1],
+        });
+
+        self.cur_block = join_b;
+        self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::I64)
+    }
+
+    // ========================================================================
+    // Explicit Multi-Block `(cfg (b0 (p...) [loop] [inv=...] [dec=...] (%0 ...) (term ...)) ...)`
+    // ========================================================================
+    fn lower_explicit_cfg(&mut self, bforms: &[Form], sp: Span) -> Result<RawRegion, Diagnostic> {
+        if bforms.is_empty() {
+            return Err(syntax_err(sp, "'(cfg ...)' requires at least 1 block"));
+        }
+        let mut out_blocks = Vec::with_capacity(bforms.len());
+        for (expected_idx, bf) in bforms.iter().enumerate() {
+            let Form::Paren(items, bsp) = bf else {
+                return Err(syntax_err(
+                    bf.span(),
+                    "CFG block must be '(bN (params...) ...)'",
+                ));
+            };
+            if items.len() < 3 {
+                return Err(syntax_err(
+                    *bsp,
+                    "CFG block requires '(bN (params...) ... terminator)'",
+                ));
+            }
+            let Some(blabel) = items[0].as_sym() else {
+                return Err(syntax_err(
+                    items[0].span(),
+                    "block label must be 'b0', 'b1', ...",
+                ));
+            };
+            if let Some(num_s) = blabel.strip_prefix('b') {
+                if let Ok(n) = num_s.parse::<usize>() {
+                    if n != expected_idx {
+                        return Err(syntax_err(
+                            items[0].span(),
+                            format!("expected block label 'b{expected_idx}', got '{blabel}'"),
+                        ));
+                    }
+                }
+            }
+            let Form::Paren(pforms, _) = &items[1] else {
+                return Err(syntax_err(
+                    items[1].span(),
+                    "block parameter types must be '(ty0 ty1 ...)'",
+                ));
+            };
+            let mut bparams = Vec::with_capacity(pforms.len());
+            for pf in pforms {
+                bparams.push(self.mb.tenv.resolve(&parse_ctype(pf)?, pf.span(), 0)?);
+            }
+            let mut pos = 2usize;
+            let mut is_loop = false;
+            let mut inv = None;
+            let mut dec = None;
+            while pos + 1 < items.len() {
+                let Some(attr) = items[pos].as_sym() else {
+                    break;
+                };
+                if attr == "loop" {
+                    is_loop = true;
+                    pos += 1;
+                } else if let Some(rest) = attr.strip_prefix("inv=") {
+                    inv = Some(parse_cfg_atom_operand(rest, items[pos].span())?);
+                    pos += 1;
+                } else if let Some(rest) = attr.strip_prefix("dec=") {
+                    dec = Some(parse_cfg_atom_operand(rest, items[pos].span())?);
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let mut insts = Vec::new();
+            for inst_form in &items[pos..items.len() - 1] {
+                insts.push(self.parse_cfg_inst(inst_form)?);
+            }
+            let term = self.parse_cfg_term(items.last().unwrap())?;
+            out_blocks.push(RawBlock {
+                params: bparams,
+                is_loop,
+                inv,
+                dec,
+                insts,
+                term,
+            });
+        }
+        Ok(RawRegion { blocks: out_blocks })
+    }
+
+    fn parse_cfg_inst(&mut self, form: &Form) -> Result<RawInst, Diagnostic> {
+        let Form::Paren(items, sp) = form else {
+            return Err(syntax_err(
+                form.span(),
+                "CFG instruction must be '(%dst op ...)'",
+            ));
+        };
+        if items.len() < 2 {
+            return Err(syntax_err(*sp, "CFG instruction requires '(%dst op ...)'"));
+        }
+        let Some(dst_s) = items[0].as_sym() else {
+            return Err(syntax_err(items[0].span(), "instruction dst must be '%N'"));
+        };
+        let dst = dst_s
+            .strip_prefix('%')
+            .unwrap_or(dst_s)
+            .parse::<u32>()
+            .map_err(|_| syntax_err(items[0].span(), format!("invalid register '{dst_s}'")))?;
+        let Some(op_name) = items[1].as_sym() else {
+            return Err(syntax_err(items[1].span(), "opcode must be a symbol"));
+        };
+        let args = &items[2..];
+        let op = self.parse_cfg_raw_op(op_name, args, *sp)?;
+        Ok(RawInst { dst, op })
+    }
+
+    fn parse_cfg_raw_op(
+        &mut self,
+        op_name: &str,
+        args: &[Form],
+        sp: Span,
+    ) -> Result<RawInstOp, Diagnostic> {
+        let op_arg = |i: usize| -> Result<Operand, Diagnostic> {
+            let Some(f) = args.get(i) else {
+                return Err(syntax_err(
+                    sp,
+                    format!("opcode '{op_name}' missing operand #{i}"),
+                ));
+            };
+            parse_cfg_form_operand(f)
+        };
+        match op_name {
+            "const_str" => match args.first() {
+                Some(Form::Str(s, _)) => Ok(RawInstOp::Resolved(InstOp::ConstStr(s.clone()))),
+                _ => Err(syntax_err(sp, "'const_str' expects a string literal")),
+            },
+            "const_bytes" => match args.first() {
+                Some(Form::Bytes(b, _)) => Ok(RawInstOp::Resolved(InstOp::ConstBytes(b.clone()))),
+                Some(Form::Str(hex, _)) => Ok(RawInstOp::Resolved(InstOp::ConstBytes(
+                    hex_to_bytes(hex).map_err(|e| syntax_err(sp, e))?,
+                ))),
+                _ => Err(syntax_err(sp, "'const_bytes' expects b\"...\"")),
+            },
+            "copy" => Ok(RawInstOp::Resolved(InstOp::Copy(op_arg(0)?))),
+            "+" | "add" => Ok(RawInstOp::Resolved(InstOp::Add(op_arg(0)?, op_arg(1)?))),
+            "-" | "sub" if args.len() == 2 => {
+                Ok(RawInstOp::Resolved(InstOp::Sub(op_arg(0)?, op_arg(1)?)))
+            }
+            "-" | "neg" if args.len() == 1 => Ok(RawInstOp::Resolved(InstOp::Neg(op_arg(0)?))),
+            "*" | "mul" => Ok(RawInstOp::Resolved(InstOp::Mul(op_arg(0)?, op_arg(1)?))),
+            "/" | "div" => Ok(RawInstOp::Resolved(InstOp::Div(op_arg(0)?, op_arg(1)?))),
+            "%" | "mod" => Ok(RawInstOp::Resolved(InstOp::Mod(op_arg(0)?, op_arg(1)?))),
+            "w+" | "wadd" => Ok(RawInstOp::Resolved(InstOp::WAdd(op_arg(0)?, op_arg(1)?))),
+            "w-" | "wsub" => Ok(RawInstOp::Resolved(InstOp::WSub(op_arg(0)?, op_arg(1)?))),
+            "w*" | "wmul" => Ok(RawInstOp::Resolved(InstOp::WMul(op_arg(0)?, op_arg(1)?))),
+            "band" | "bit_and" => Ok(RawInstOp::Resolved(InstOp::BitAnd(op_arg(0)?, op_arg(1)?))),
+            "bor" | "bit_or" => Ok(RawInstOp::Resolved(InstOp::BitOr(op_arg(0)?, op_arg(1)?))),
+            "bxor" | "bit_xor" => Ok(RawInstOp::Resolved(InstOp::BitXor(op_arg(0)?, op_arg(1)?))),
+            "<<" | "shl" => Ok(RawInstOp::Resolved(InstOp::Shl(op_arg(0)?, op_arg(1)?))),
+            ">>" | "shr" => Ok(RawInstOp::Resolved(InstOp::Shr(op_arg(0)?, op_arg(1)?))),
+            ">>>" | "ushr" => Ok(RawInstOp::Resolved(InstOp::UShr(op_arg(0)?, op_arg(1)?))),
+            "==" | "eq" => Ok(RawInstOp::Resolved(InstOp::Eq(op_arg(0)?, op_arg(1)?))),
+            "!=" | "ne" => Ok(RawInstOp::Resolved(InstOp::Ne(op_arg(0)?, op_arg(1)?))),
+            "<" | "lt" => Ok(RawInstOp::Resolved(InstOp::Lt(op_arg(0)?, op_arg(1)?))),
+            "<=" | "le" => Ok(RawInstOp::Resolved(InstOp::Le(op_arg(0)?, op_arg(1)?))),
+            ">" | "gt" => Ok(RawInstOp::Resolved(InstOp::Gt(op_arg(0)?, op_arg(1)?))),
+            ">=" | "ge" => Ok(RawInstOp::Resolved(InstOp::Ge(op_arg(0)?, op_arg(1)?))),
+            "!" | "not" => Ok(RawInstOp::Resolved(InstOp::Not(op_arg(0)?))),
+            "&" | "and" => Ok(RawInstOp::Resolved(InstOp::And(op_arg(0)?, op_arg(1)?))),
+            "|" | "or" => Ok(RawInstOp::Resolved(InstOp::Or(op_arg(0)?, op_arg(1)?))),
+            "sel" => Ok(RawInstOp::Resolved(InstOp::Sel(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "tup" => {
+                let mut ops = Vec::with_capacity(args.len());
+                for a in args {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Resolved(InstOp::Tup(ops)))
+            }
+            "proj" => {
+                let idx = args
+                    .first()
+                    .and_then(Form::as_sym)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(sp, "'proj' expects u32 index"))?;
+                Ok(RawInstOp::Resolved(InstOp::Proj(idx, op_arg(1)?)))
+            }
+            "inj" => {
+                let idx = args
+                    .first()
+                    .and_then(Form::as_sym)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(sp, "'inj' expects u32 variant index"))?;
+                let ty_f = args
+                    .get(1)
+                    .ok_or_else(|| syntax_err(sp, "'inj' missing sum type"))?;
+                let sum_ty = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                Ok(RawInstOp::Resolved(InstOp::Inj(idx, sum_ty, op_arg(2)?)))
+            }
+            "list_new" => {
+                let ty_f = args
+                    .first()
+                    .ok_or_else(|| syntax_err(sp, "'list_new' missing type"))?;
+                let ety = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                Ok(RawInstOp::Resolved(InstOp::ListNew(ety)))
+            }
+            "list" | "list_of" => {
+                let ty_f = args
+                    .first()
+                    .ok_or_else(|| syntax_err(sp, "'list_of' missing type"))?;
+                let ety = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                let mut ops = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Resolved(InstOp::ListOf(ety, ops)))
+            }
+            "list_len" => Ok(RawInstOp::Resolved(InstOp::ListLen(op_arg(0)?))),
+            "list_push" => Ok(RawInstOp::Resolved(InstOp::ListPush(
+                op_arg(0)?,
+                op_arg(1)?,
+            ))),
+            "list_get" => Ok(RawInstOp::Resolved(InstOp::ListGet(op_arg(0)?, op_arg(1)?))),
+            "list_set" => Ok(RawInstOp::Resolved(InstOp::ListSet(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "map_new" => {
+                let kf = args
+                    .first()
+                    .ok_or_else(|| syntax_err(sp, "'map_new' missing K"))?;
+                let vf = args
+                    .get(1)
+                    .ok_or_else(|| syntax_err(sp, "'map_new' missing V"))?;
+                let kt = self.mb.tenv.resolve(&parse_ctype(kf)?, kf.span(), 0)?;
+                let vt = self.mb.tenv.resolve(&parse_ctype(vf)?, vf.span(), 0)?;
+                Ok(RawInstOp::Resolved(InstOp::MapNew(kt, vt)))
+            }
+            "map_len" => Ok(RawInstOp::Resolved(InstOp::MapLen(op_arg(0)?))),
+            "map_get" => Ok(RawInstOp::Resolved(InstOp::MapGet(op_arg(0)?, op_arg(1)?))),
+            "map_put" => Ok(RawInstOp::Resolved(InstOp::MapPut(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "map_del" => Ok(RawInstOp::Resolved(InstOp::MapDel(op_arg(0)?, op_arg(1)?))),
+            "map_keys" => Ok(RawInstOp::Resolved(InstOp::MapKeys(op_arg(0)?))),
+            "str_len" => Ok(RawInstOp::Resolved(InstOp::StrLen(op_arg(0)?))),
+            "bytes_len" => Ok(RawInstOp::Resolved(InstOp::BytesLen(op_arg(0)?))),
+            "str_concat" => Ok(RawInstOp::Resolved(InstOp::StrConcat(
+                op_arg(0)?,
+                op_arg(1)?,
+            ))),
+            "bytes_concat" => Ok(RawInstOp::Resolved(InstOp::BytesConcat(
+                op_arg(0)?,
+                op_arg(1)?,
+            ))),
+            "str_slice" => Ok(RawInstOp::Resolved(InstOp::StrSlice(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "bytes_slice" => Ok(RawInstOp::Resolved(InstOp::BytesSlice(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "byte_at" => Ok(RawInstOp::Resolved(InstOp::ByteAt(op_arg(0)?, op_arg(1)?))),
+            "str_to_bytes" => Ok(RawInstOp::Resolved(InstOp::StrToBytes(op_arg(0)?))),
+            "bytes_to_str" => Ok(RawInstOp::Resolved(InstOp::BytesToStr(op_arg(0)?))),
+            "emit" => Ok(RawInstOp::Resolved(InstOp::Emit(op_arg(0)?))),
+            "clock_now" => Ok(RawInstOp::Resolved(InstOp::ClockNow)),
+            "rand_i64" => Ok(RawInstOp::Resolved(InstOp::RandI64)),
+            "fs_read" => Ok(RawInstOp::Resolved(InstOp::FsRead(op_arg(0)?))),
+            "net_call" => Ok(RawInstOp::Resolved(InstOp::NetCall(op_arg(0)?, op_arg(1)?))),
+            "assert" => Ok(RawInstOp::Resolved(InstOp::Assert(op_arg(0)?))),
+            "hole" => {
+                let hid = args
+                    .first()
+                    .and_then(Form::as_sym)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(sp, "'hole' expects u32 ID"))?;
+                let ty_f = args
+                    .get(1)
+                    .ok_or_else(|| syntax_err(sp, "'hole' missing type"))?;
+                let ty = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                let mut hints = Vec::new();
+                for h in &args[2..] {
+                    hints.push(parse_cfg_form_operand(h)?);
+                }
+                Ok(RawInstOp::Resolved(InstOp::Hole {
+                    hole_id: hid,
+                    ty,
+                    hints,
+                }))
+            }
+            "call_self" => {
+                let mut ops = Vec::with_capacity(args.len());
+                for a in args {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Call(RawCallTarget::SelfNode, ops))
+            }
+            "call_scc" => {
+                let k = args
+                    .first()
+                    .and_then(Form::as_sym)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| syntax_err(sp, "'call_scc' expects u32 index"))?;
+                let mut ops = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Call(RawCallTarget::Scc(k), ops))
+            }
+            "call" => {
+                let Some(tsym) = args.first().and_then(Form::as_sym) else {
+                    return Err(syntax_err(sp, "'call' requires target"));
+                };
+                let target = parse_cfg_call_target(tsym, sp)?;
+                let mut ops = Vec::with_capacity(args.len() - 1);
+                for a in &args[1..] {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Call(target, ops))
+            }
+            other if other.starts_with('@') || other.starts_with('#') => {
+                let target = parse_cfg_call_target(other, sp)?;
+                let mut ops = Vec::with_capacity(args.len());
+                for a in args {
+                    ops.push(parse_cfg_form_operand(a)?);
+                }
+                Ok(RawInstOp::Call(target, ops))
+            }
+            other => Err(syntax_err(sp, format!("unknown CFG opcode '{other}'"))),
+        }
+    }
+
+    fn parse_cfg_term(&self, form: &Form) -> Result<Terminator, Diagnostic> {
+        let Form::Paren(items, sp) = form else {
+            return Err(syntax_err(
+                form.span(),
+                "CFG terminator must be '(ret/jmp/br/match/trap ...)'",
+            ));
+        };
+        let Some(head) = items.first().and_then(Form::as_sym) else {
+            return Err(syntax_err(*sp, "terminator head must be a symbol"));
+        };
+        match head {
+            "ret" if items.len() == 2 => Ok(Terminator::Ret(parse_cfg_form_operand(&items[1])?)),
+            "jmp" if items.len() == 2 => Ok(Terminator::Jmp(parse_cfg_branch_target(&items[1])?)),
+            "br" if items.len() == 4 => Ok(Terminator::Br {
+                cond: parse_cfg_form_operand(&items[1])?,
+                then_target: parse_cfg_branch_target(&items[2])?,
+                else_target: parse_cfg_branch_target(&items[3])?,
+            }),
+            "match" if items.len() >= 3 => {
+                let scrutinee = parse_cfg_form_operand(&items[1])?;
+                let mut arms = Vec::with_capacity(items.len() - 2);
+                for af in &items[2..] {
+                    arms.push(parse_cfg_branch_target(af)?);
+                }
+                Ok(Terminator::Match { scrutinee, arms })
+            }
+            "trap" if items.len() == 2 => match &items[1] {
+                Form::Str(s, _) | Form::Sym(s, _) => Ok(Terminator::Trap(s.clone())),
+                _ => Err(syntax_err(items[1].span(), "'trap' expects reason string")),
+            },
+            _ => Err(syntax_err(*sp, format!("invalid CFG terminator '{head}'"))),
+        }
+    }
+}
+
+fn parse_cfg_call_target(s: &str, sp: Span) -> Result<RawCallTarget, Diagnostic> {
+    if s == "@self" {
+        Ok(RawCallTarget::SelfNode)
+    } else if let Some(hex) = s.strip_prefix('#') {
+        Ok(RawCallTarget::Node(
+            NodeId::from_hex(hex).map_err(|e| syntax_err(sp, e))?,
+        ))
+    } else if let Some(alias) = s.strip_prefix('@') {
+        Ok(RawCallTarget::Alias(alias.to_owned()))
+    } else {
+        Ok(RawCallTarget::Alias(s.to_owned()))
+    }
+}
+
+fn parse_cfg_branch_target(form: &Form) -> Result<BranchTarget, Diagnostic> {
+    match form {
+        Form::Sym(s, sp) => {
+            let b = s
+                .strip_prefix('b')
+                .unwrap_or(s)
+                .parse::<u32>()
+                .map_err(|_| syntax_err(*sp, format!("invalid block target '{s}'")))?;
+            Ok(BranchTarget {
+                block: b,
+                args: vec![],
+            })
+        }
+        Form::Paren(items, sp) if !items.is_empty() => {
+            let Some(bs) = items[0].as_sym() else {
+                return Err(syntax_err(*sp, "branch target must start with block index"));
+            };
+            let b = bs
+                .strip_prefix('b')
+                .unwrap_or(bs)
+                .parse::<u32>()
+                .map_err(|_| syntax_err(*sp, format!("invalid block target '{bs}'")))?;
+            let mut args = Vec::with_capacity(items.len() - 1);
+            for a in &items[1..] {
+                args.push(parse_cfg_form_operand(a)?);
+            }
+            Ok(BranchTarget { block: b, args })
+        }
+        other => Err(syntax_err(other.span(), "invalid branch target")),
+    }
+}
+
+fn parse_cfg_form_operand(form: &Form) -> Result<Operand, Diagnostic> {
+    match form {
+        Form::Paren(items, _) if items.is_empty() => Ok(Operand::Unit),
+        Form::Sym(s, sp) => parse_cfg_atom_operand(s, *sp),
+        other => Err(syntax_err(other.span(), "expected atomic CFG operand")),
+    }
+}
+
+fn parse_cfg_atom_operand(s: &str, sp: Span) -> Result<Operand, Diagnostic> {
+    if s == "()" || s == "null" || s == "unit" {
+        Ok(Operand::Unit)
+    } else if s == "true" {
+        Ok(Operand::Bool(true))
+    } else if s == "false" {
+        Ok(Operand::Bool(false))
+    } else if s == "$ret" {
+        Ok(Operand::Ret)
+    } else if let Some(r) = s.strip_prefix('$') {
+        r.parse::<u32>()
+            .map(Operand::Param)
+            .map_err(|_| syntax_err(sp, format!("invalid param '{s}'")))
+    } else if let Some(r) = s.strip_prefix('^') {
+        r.parse::<u32>()
+            .map(Operand::BlockParam)
+            .map_err(|_| syntax_err(sp, format!("invalid block param '{s}'")))
+    } else if let Some(r) = s.strip_prefix('%') {
+        r.parse::<u32>()
+            .map(Operand::Reg)
+            .map_err(|_| syntax_err(sp, format!("invalid register '{s}'")))
+    } else if let Ok(n) = s.parse::<i64>() {
+        Ok(Operand::I64(n))
+    } else {
+        Err(syntax_err(sp, format!("invalid atomic operand '{s}'")))
+    }
+}
+
+fn infer_generic_type_args(
+    tmpl: &FnTemplate,
+    actual_args: &[Type],
+    tenv: &TypeEnv,
+    sp: Span,
+) -> Result<Vec<Type>, Diagnostic> {
+    if tmpl.params.len() != actual_args.len() {
+        return Err(syntax_err(
+            sp,
+            format!(
+                "generic function '@{}' expects {} argument(s), got {}",
+                tmpl.name,
+                tmpl.params.len(),
+                actual_args.len()
+            ),
+        ));
+    }
+    infer_generic_type_args_prefix(tmpl, actual_args, tenv, sp)
+}
+
+fn infer_generic_type_args_prefix(
+    tmpl: &FnTemplate,
+    prefix_args: &[Type],
+    tenv: &TypeEnv,
+    sp: Span,
+) -> Result<Vec<Type>, Diagnostic> {
+    let tparam_set: BTreeSet<String> = tmpl.tparams.iter().cloned().collect();
+    let mut bindings: BTreeMap<String, Type> = BTreeMap::new();
+    for (pat, act) in tmpl.params.iter().zip(prefix_args.iter()) {
+        unify_ctype_with_concrete(pat, &act.canonicalize(), &tparam_set, tenv, &mut bindings);
+    }
+    let mut out = Vec::with_capacity(tmpl.tparams.len());
+    for tp in &tmpl.tparams {
+        let Some(ty) = bindings.get(tp) else {
+            return Err(syntax_err(
+                sp,
+                format!(
+                    "could not infer type parameter '{tp}' of '@{}'; pass explicit '@{} [T ...]'",
+                    tmpl.name, tmpl.name
+                ),
+            ));
+        };
+        out.push(ty.clone());
+    }
+    Ok(out)
+}
+
+fn unify_ctype_with_concrete(
+    pat: &CType,
+    act: &Type,
+    tparams: &BTreeSet<String>,
+    tenv: &TypeEnv,
+    bindings: &mut BTreeMap<String, Type>,
+) {
+    if *act == Type::Unknown {
+        return;
+    }
+    match pat {
+        CType::Name(n) if tparams.contains(n) => {
+            bindings.entry(n.clone()).or_insert_with(|| act.clone());
+        }
+        CType::List(inner) => {
+            if let Type::List(a) = act {
+                unify_ctype_with_concrete(inner, a, tparams, tenv, bindings);
+            }
+        }
+        CType::Map(k, v) => {
+            if let Type::Map(ak, av) = act {
+                unify_ctype_with_concrete(k, ak, tparams, tenv, bindings);
+                unify_ctype_with_concrete(v, av, tparams, tenv, bindings);
+            }
+        }
+        CType::Tuple(xs) => {
+            if let Type::Tuple(axs) = act {
+                for (x, ax) in xs.iter().zip(axs.iter()) {
+                    unify_ctype_with_concrete(x, ax, tparams, tenv, bindings);
+                }
+            }
+        }
+        CType::Sum(xs) => {
+            if let Type::Sum(axs) = act {
+                for (x, ax) in xs.iter().zip(axs.iter()) {
+                    unify_ctype_with_concrete(x, ax, tparams, tenv, bindings);
+                }
+            }
+        }
+        CType::App(adt_name, args) => {
+            if let (Some(adt), Type::Sum(axs)) = (tenv.adts.get(adt_name), act) {
+                if adt.tparams.len() == args.len() && adt.variants.len() == axs.len() {
+                    let sub: BTreeMap<String, CType> = adt
+                        .tparams
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    for ((_, vpay), ax) in adt.variants.iter().zip(axs.iter()) {
+                        unify_ctype_with_concrete(&vpay.subst(&sub), ax, tparams, tenv, bindings);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+// ============================================================================
+// 6. Top-Level `.bfc` Module Parser & Assembler
+// ============================================================================
+
+pub fn decode_compact_wire(bytes: &[u8]) -> Result<Module, Vec<Diagnostic>> {
+    decode_compact_wire_with_genes(bytes, &[]).map(|(m, _)| m)
+}
+
+pub fn decode_compact_wire_with_genes(
+    bytes: &[u8],
+    active_genes: &[&LoadedGene],
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    let src = std::str::from_utf8(bytes).map_err(|e| {
+        vec![Diagnostic::error(
+            "E_COMPACT_UTF8",
+            format!("invalid UTF-8 in .bfc input: {e}"),
+        )]
+    })?;
+    decode_compact_str_with_genes(src, active_genes).map_err(|d| vec![d])
+}
+
+fn decode_compact_str_with_genes(
+    src: &str,
+    active_genes: &[&LoadedGene],
+) -> Result<(Module, BTreeSet<String>), Diagnostic> {
+    let toks = lex_compact(src)?;
+    let mut r = FormReader::new(toks);
+
+    let mut module_name = "anonymous".to_owned();
+    let mut tenv = TypeEnv::default();
+    let mut generics = BTreeMap::new();
+    let mut concrete_fns = Vec::new();
+    let mut tests = Vec::new();
+    let mut extra_aliases: Vec<(String, String, Span)> = Vec::new();
+
+    if matches!(r.peek_sym(), Some("module" | "!bf2")) {
+        r.pos += 1;
+        let (mname, _) = r.expect_sym("module name")?;
+        module_name = mname;
+    }
+
+    while r.peek().is_some() {
+        let (kw, sp) =
+            r.expect_sym("top-level declaration ('type', 'adt', 'fn', 'test', or 'alias')")?;
+        match kw.as_str() {
+            "type" => {
+                let (tname, _) = r.expect_sym("type alias name")?;
+                let tparams = parse_optional_tparams(&mut r)?;
+                if !r.eat_sym("=") {
+                    return Err(syntax_err(sp, "expected '=' in 'type Name = ...'"));
+                }
+                let body_form = r.next_form()?;
+                let body = parse_ctype(&body_form)?;
+                tenv.aliases.insert(tname, TypeAliasDef { tparams, body });
+            }
+            "adt" => {
+                let (aname, _) = r.expect_sym("ADT name")?;
+                let tparams = parse_optional_tparams(&mut r)?;
+                if !r.eat_sym("=") {
+                    return Err(syntax_err(sp, "expected '=' in 'adt Name = ...'"));
+                }
+                let _ = r.eat_sym("|");
+                let mut variants = Vec::new();
+                loop {
+                    let (vname, vsp) = r.expect_sym("ADT variant name")?;
+                    let payload = if matches!(r.peek().map(|t| &t.kind), Some(TokKind::LParen)) {
+                        let Form::Paren(pitems, _) = r.next_form()? else {
+                            unreachable!()
+                        };
+                        if pitems.is_empty() {
+                            CType::Unit
+                        } else if pitems.len() == 1 {
+                            parse_ctype(&pitems[0])?
+                        } else {
+                            let mut fs = Vec::with_capacity(pitems.len());
+                            for pf in &pitems {
+                                fs.push(parse_ctype(pf)?);
+                            }
+                            CType::Tuple(fs)
+                        }
+                    } else {
+                        CType::Unit
+                    };
+                    let _ = vsp;
+                    variants.push((vname, payload));
+                    if !r.eat_sym("|") {
+                        break;
+                    }
+                }
+                tenv.register_adt(
+                    AdtDef {
+                        name: aname,
+                        tparams,
+                        variants,
+                    },
+                    sp,
+                )?;
+            }
+            "fn" => {
+                let (fname, _) = r.expect_sym("function name")?;
+                let tparams = parse_optional_tparams(&mut r)?;
+                let pform = r.next_form()?;
+                let Form::Paren(pitems, psp) = pform else {
+                    return Err(syntax_err(
+                        pform.span(),
+                        "expected '(param_types...)' after fn name",
+                    ));
+                };
+                let _ = psp;
+                let mut params = Vec::with_capacity(pitems.len());
+                for pf in &pitems {
+                    params.push(parse_ctype(pf)?);
+                }
+                let ret = if r.eat_sym("->") {
+                    parse_ctype(&r.next_form()?)?
+                } else {
+                    CType::Unit
+                };
+                let effects = parse_optional_effects(&mut r)?;
+                let mut dec = None;
+                let mut pre = None;
+                let mut post = None;
+                let mut body = None;
+                while let Some(sym) = r.peek_sym() {
+                    match sym {
+                        "~" | "dec" => {
+                            r.pos += 1;
+                            dec = Some(r.next_form()?);
+                        }
+                        "?" | "pre" => {
+                            r.pos += 1;
+                            pre = Some(r.next_form()?);
+                        }
+                        "!" | "post" => {
+                            r.pos += 1;
+                            post = Some(r.next_form()?);
+                        }
+                        "=" | "body" => {
+                            r.pos += 1;
+                            body = Some(r.next_form()?);
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                let Some(body_form) = body else {
+                    return Err(syntax_err(
+                        sp,
+                        format!("function '{fname}' is missing '= <body_expr>'"),
+                    ));
+                };
+                let tmpl = FnTemplate {
+                    name: fname.clone(),
+                    tparams,
+                    params,
+                    ret,
+                    effects,
+                    dec,
+                    pre,
+                    post,
+                    body: body_form,
+                    span: sp,
+                };
+                if tmpl.tparams.is_empty() {
+                    concrete_fns.push(tmpl);
+                } else {
+                    generics.insert(fname, tmpl);
+                }
+            }
+            "test" => {
+                let (tname, _) = r.expect_sym("test name")?;
+                let effects = parse_optional_effects(&mut r)?;
+                let mocks = parse_optional_mocks(&mut r)?;
+                if !r.eat_sym("=") && !r.eat_sym("body") {
+                    return Err(syntax_err(
+                        sp,
+                        format!("test '{tname}' expected '= <body_expr>'"),
+                    ));
+                }
+                let body = r.next_form()?;
+                tests.push(TestDecl {
+                    name: tname,
+                    effects,
+                    mocks,
+                    body,
+                    span: sp,
+                });
+            }
+            "alias" => {
+                let (aname, _) = r.expect_sym("alias name")?;
+                if !r.eat_sym("=") {
+                    return Err(syntax_err(sp, "expected '=' in 'alias name = @target'"));
+                }
+                let (target, _) = r.expect_sym("alias target")?;
+                extra_aliases.push((aname, target, sp));
+            }
+            other => {
+                return Err(syntax_err(
+                    sp,
+                    format!("unexpected top-level token '{other}'"),
+                ))
+            }
+        }
+    }
+
+    // Seed prelude gene signatures + concrete module function signatures
+    let mut module = Module::new(module_name);
+    let prelude_exports: BTreeSet<String> = active_genes
+        .iter()
+        .filter(|g| g.capsule.class == crate::genes::GeneClass::Prelude)
+        .flat_map(|g| g.capsule.exports.iter().cloned())
+        .collect();
+    let user_binds: BTreeSet<String> = concrete_fns
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(tests.iter().map(|t| t.name.clone()))
+        .collect();
+    let unshadowed_prelude_exports: BTreeSet<String> =
+        prelude_exports.difference(&user_binds).cloned().collect();
+    let node_to_gene = crate::genes::inject_prelude_genes(&mut module, active_genes);
+
+    let mut sigs = BTreeMap::new();
+    for (alias, nid) in &module.aliases {
+        if let Some(n) = module.nodes.get(nid) {
+            sigs.insert(
+                alias.clone(),
+                FnSig {
+                    _params: n.params.clone(),
+                    ret: n.return_type.clone(),
+                },
+            );
+        }
+    }
+    for f in &concrete_fns {
+        let mut ps = Vec::with_capacity(f.params.len());
+        for p in &f.params {
+            ps.push(tenv.resolve(p, f.span, 0)?);
+        }
+        let rt = tenv.resolve(&f.ret, f.span, 0)?;
+        sigs.insert(
+            f.name.clone(),
+            FnSig {
+                _params: ps,
+                ret: rt,
+            },
+        );
+    }
+
+    let mut mb = ModuleBuilder {
+        tenv,
+        generics,
+        sigs,
+        pending_mono: Vec::new(),
+        instantiated_mono: BTreeSet::new(),
+        synthesized_combinators: BTreeMap::new(),
+    };
+
+    let mut raw_nodes = Vec::new();
+    for f in &concrete_fns {
+        raw_nodes.push(lower_fn_template(&mut mb, f, &BTreeMap::new(), &f.name, 0)?);
+    }
+    for t in &tests {
+        let mut rb = RegionBuilder::new(&mut mb, Some(&t.name), &[], &Type::Unit, 0);
+        let body = rb.lower_region_form(&t.body)?;
+        let _ = t.span;
+        raw_nodes.push(RawNode {
+            bind: Some(t.name.clone()),
+            kind: NodeKind::Test,
+            params: vec![],
+            return_type: Type::Unit,
+            effects: t.effects.clone(),
+            dec: None,
+            pre: None,
+            post: None,
+            body: Some(body),
+            mocks: t.mocks.clone(),
+        });
+    }
+
+    // Drain demand-driven monomorphized generic functions (including transitive generic-to-generic & combinator calls!)
+    while let Some((tmpl, tsub, spec_name, depth)) = mb.pending_mono.pop() {
+        raw_nodes.push(lower_fn_template(&mut mb, &tmpl, &tsub, &spec_name, depth)?);
+    }
+
+    // Append any synthesized total collection combinators (`__comb.*`)
+    for (_, comb_node) in std::mem::take(&mut mb.synthesized_combinators) {
+        raw_nodes.push(comb_node);
+    }
+
+    integrate_raw_nodes(&mut module, raw_nodes).map_err(|mut ds| ds.remove(0))?;
+
+    let mut exercised_genes = BTreeSet::new();
+    if !node_to_gene.is_empty() {
+        let used_preludes = crate::genes::finalize_exercised_preludes(
+            &mut module,
+            &unshadowed_prelude_exports,
+            &node_to_gene,
+        );
+        exercised_genes.extend(used_preludes);
+    }
+
+    for (aname, target, sp) in extra_aliases {
+        if let Some(other) = target.strip_prefix('@') {
+            let Some(&id) = module.aliases.get(other) else {
+                return Err(syntax_err(
+                    sp,
+                    format!("alias '{aname}' targets unknown '@{other}'"),
+                ));
+            };
+            module.aliases.insert(aname, id);
+        } else {
+            let id = NodeId::from_hex(&target).map_err(|e| syntax_err(sp, e))?;
+            if !module.nodes.contains_key(&id) {
+                return Err(syntax_err(
+                    sp,
+                    format!("alias '{aname}' targets missing #{id}"),
+                ));
+            }
+            module.aliases.insert(aname, id);
+        }
+    }
+
+    Ok((module, exercised_genes))
+}
+
+fn lower_fn_template(
+    mb: &mut ModuleBuilder,
+    tmpl: &FnTemplate,
+    tsub: &BTreeMap<String, CType>,
+    bind_name: &str,
+    mono_depth: usize,
+) -> Result<RawNode, Diagnostic> {
+    let mut params = Vec::with_capacity(tmpl.params.len());
+    for p in &tmpl.params {
+        params.push(mb.tenv.resolve(&p.subst(tsub), tmpl.span, 0)?);
+    }
+    let ret_ty = mb.tenv.resolve(&tmpl.ret.subst(tsub), tmpl.span, 0)?;
+
+    let dec = if let Some(df) = &tmpl.dec {
+        let sub_df = subst_form_types(df, tsub);
+        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &Type::I64, mono_depth);
+        Some(rb.lower_region_form(&sub_df)?)
+    } else {
+        None
+    };
+    let pre = if let Some(pf) = &tmpl.pre {
+        let sub_pf = subst_form_types(pf, tsub);
+        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &Type::Bool, mono_depth);
+        Some(rb.lower_region_form(&sub_pf)?)
+    } else {
+        None
+    };
+    let post = if let Some(pf) = &tmpl.post {
+        let sub_pf = subst_form_types(pf, tsub);
+        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &ret_ty, mono_depth);
+        Some(rb.lower_region_form(&sub_pf)?)
+    } else {
+        None
+    };
+    let sub_body = subst_form_types(&tmpl.body, tsub);
+    let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &ret_ty, mono_depth);
+    let body = rb.lower_region_form(&sub_body)?;
+
+    Ok(RawNode {
+        bind: if bind_name.starts_with("unaliased#") {
+            None
+        } else {
+            Some(bind_name.to_owned())
+        },
+        kind: NodeKind::Fn,
+        params,
+        return_type: ret_ty,
+        effects: tmpl.effects.clone(),
+        dec,
+        pre,
+        post,
+        body: Some(body),
+        mocks: TestMocks::default(),
+    })
+}
+
+fn parse_optional_tparams(r: &mut FormReader) -> Result<Vec<String>, Diagnostic> {
+    if matches!(r.peek().map(|t| &t.kind), Some(TokKind::LBracket)) {
+        let Form::Bracket(items, _) = r.next_form()? else {
+            unreachable!()
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for f in items {
+            let Some(s) = f.as_sym() else {
+                return Err(syntax_err(f.span(), "type parameter must be an identifier"));
+            };
+            out.push(s.to_owned());
+        }
+        Ok(out)
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn parse_optional_effects(r: &mut FormReader) -> Result<Effects, Diagnostic> {
+    if r.eat_sym("eff") {
+        let f = r.next_form()?;
+        let items = match f {
+            Form::Paren(xs, _) | Form::Bracket(xs, _) => xs,
+            other => return Err(syntax_err(other.span(), "'eff' expects '(e1 e2 ...)'")),
+        };
+        let mut effs = Effects::new();
+        for it in items {
+            let Some(es) = it.as_sym() else {
+                return Err(syntax_err(it.span(), "effect name must be a symbol"));
+            };
+            let e = match es {
+                "diverge" => Effect::Diverge,
+                "io.out" => Effect::IoOut,
+                "fs.read" => Effect::FsRead,
+                "clock" => Effect::Clock,
+                "rand" => Effect::Rand,
+                "net" => Effect::Net,
+                other => return Err(syntax_err(it.span(), format!("unknown effect '{other}'"))),
+            };
+            effs.insert(e);
+        }
+        Ok(effs)
+    } else {
+        Ok(Effects::new())
+    }
+}
+
+fn parse_optional_mocks(r: &mut FormReader) -> Result<TestMocks, Diagnostic> {
+    if !r.eat_sym("mocks") {
+        return Ok(TestMocks::default());
+    }
+    let Form::Paren(entries, sp) = r.next_form()? else {
+        return Err(syntax_err(
+            r.eof_span(),
+            "'mocks' expects '((clock ...) (rand ...) ...)'",
+        ));
+    };
+    let mut mocks = TestMocks::default();
+    for ent in entries {
+        let Form::Paren(kv, esp) = ent else {
+            return Err(syntax_err(sp, "mock entry must be '(kind ...)'"));
+        };
+        let Some(kind) = kv.first().and_then(Form::as_sym) else {
+            return Err(syntax_err(esp, "mock kind must be a symbol"));
+        };
+        match kind {
+            "clock" => {
+                let mut vals = Vec::new();
+                for v in &kv[1..] {
+                    let n = v
+                        .as_sym()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .ok_or_else(|| syntax_err(v.span(), "clock mock expects i64"))?;
+                    vals.push(n);
+                }
+                mocks.clock = Some(vals);
+            }
+            "rand" => {
+                let mut vals = Vec::new();
+                for v in &kv[1..] {
+                    let n = v
+                        .as_sym()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .ok_or_else(|| syntax_err(v.span(), "rand mock expects i64"))?;
+                    vals.push(n);
+                }
+                mocks.rand = Some(vals);
+            }
+            "fs" => {
+                for pair in &kv[1..] {
+                    let Form::Paren(p, psp) = pair else {
+                        return Err(syntax_err(pair.span(), "fs mock expects '(key b\"...\")'"));
+                    };
+                    if p.len() != 2 {
+                        return Err(syntax_err(*psp, "fs mock pair expects 2 items"));
+                    }
+                    let Form::Str(k, _) = &p[0] else {
+                        return Err(syntax_err(p[0].span(), "fs mock key must be string"));
+                    };
+                    let Form::Bytes(b, _) = &p[1] else {
+                        return Err(syntax_err(p[1].span(), "fs mock value must be b\"...\""));
+                    };
+                    mocks.fs.insert(k.clone(), b.clone());
+                }
+            }
+            "net" => {
+                for pair in &kv[1..] {
+                    let Form::Paren(p, psp) = pair else {
+                        return Err(syntax_err(pair.span(), "net mock expects '(ep b\"...\")'"));
+                    };
+                    if p.len() != 2 {
+                        return Err(syntax_err(*psp, "net mock pair expects 2 items"));
+                    }
+                    let Form::Str(k, _) = &p[0] else {
+                        return Err(syntax_err(p[0].span(), "net mock endpoint must be string"));
+                    };
+                    let Form::Bytes(b, _) = &p[1] else {
+                        return Err(syntax_err(p[1].span(), "net mock value must be b\"...\""));
+                    };
+                    mocks.net.insert(k.clone(), b.clone());
+                }
+            }
+            other => return Err(syntax_err(esp, format!("unknown mock kind '{other}'"))),
+        }
+    }
+    Ok(mocks)
+}
+
+// ============================================================================
+// 7. Lossless `.bf` -> `.bfc` Compact Disassembler (`module_to_compact_wire`)
+// ============================================================================
+
+pub fn format_compact_type(ty: &Type) -> String {
+    match ty.canonicalize() {
+        Type::Unit => "u".to_owned(),
+        Type::Bool => "b".to_owned(),
+        Type::I64 => "i".to_owned(),
+        Type::Bytes => "y".to_owned(),
+        Type::Str => "s".to_owned(),
+        Type::Unknown => "u".to_owned(),
+        Type::List(t) => format!("[{}]", format_compact_type(&t)),
+        Type::Map(k, v) => format!(
+            "{{{} {}}}",
+            format_compact_type(&k),
+            format_compact_type(&v)
+        ),
+        Type::Tuple(ts) => {
+            let parts: Vec<String> = ts.iter().map(format_compact_type).collect();
+            format!("(* {})", parts.join(" "))
+        }
+        Type::Sum(ts) => {
+            let parts: Vec<String> = ts.iter().map(format_compact_type).collect();
+            format!("(+ {})", parts.join(" "))
+        }
+    }
+}
+
+fn escape_compact_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn format_compact_operand(op: &Operand) -> String {
+    match op {
+        Operand::Unit => "()".to_owned(),
+        Operand::Bool(b) => b.to_string(),
+        Operand::I64(n) => n.to_string(),
+        Operand::Param(i) => format!("${i}"),
+        Operand::Ret => "$ret".to_owned(),
+        Operand::BlockParam(i) => format!("^{i}"),
+        Operand::Reg(i) => format!("%{i}"),
+    }
+}
+
+fn compact_op_head(op: &InstOp) -> &'static str {
+    match op {
+        InstOp::Add(_, _) => "+",
+        InstOp::Sub(_, _) => "-",
+        InstOp::Mul(_, _) => "*",
+        InstOp::Div(_, _) => "/",
+        InstOp::Mod(_, _) => "%",
+        InstOp::Neg(_) => "neg",
+        InstOp::WAdd(_, _) => "w+",
+        InstOp::WSub(_, _) => "w-",
+        InstOp::WMul(_, _) => "w*",
+        InstOp::BitAnd(_, _) => "band",
+        InstOp::BitOr(_, _) => "bor",
+        InstOp::BitXor(_, _) => "bxor",
+        InstOp::Shl(_, _) => "<<",
+        InstOp::Shr(_, _) => ">>",
+        InstOp::UShr(_, _) => ">>>",
+        InstOp::Eq(_, _) => "==",
+        InstOp::Ne(_, _) => "!=",
+        InstOp::Lt(_, _) => "<",
+        InstOp::Le(_, _) => "<=",
+        InstOp::Gt(_, _) => ">",
+        InstOp::Ge(_, _) => ">=",
+        InstOp::Not(_) => "!",
+        InstOp::And(_, _) => "&",
+        InstOp::Or(_, _) => "|",
+        other => other.opcode_name(),
+    }
+}
+
+fn format_inst_rhs(
+    inst: &Inst,
+    module: &Module,
+    node: &Node,
+    inline_map: &BTreeMap<u32, String>,
+) -> String {
+    let fmt_op = |o: &Operand| -> String {
+        if let Operand::Reg(r) = o {
+            if let Some(expr) = inline_map.get(r) {
+                return expr.clone();
+            }
+        }
+        format_compact_operand(o)
+    };
+    match &inst.op {
+        InstOp::ConstStr(s) => {
+            if !inline_map.is_empty() {
+                escape_compact_str(s)
+            } else {
+                format!("const_str {}", escape_compact_str(s))
+            }
+        }
+        InstOp::ConstBytes(b) => {
+            if !inline_map.is_empty() {
+                format!("b\"{}\"", bytes_to_hex(b))
+            } else {
+                format!("const_bytes b\"{}\"", bytes_to_hex(b))
+            }
+        }
+        InstOp::Proj(idx, a) => format!("proj {idx} {}", fmt_op(a)),
+        InstOp::Inj(idx, ty, a) => {
+            format!("inj {idx} {} {}", format_compact_type(ty), fmt_op(a))
+        }
+        InstOp::ListNew(ty) => format!("list_new {}", format_compact_type(ty)),
+        InstOp::ListOf(ty, ops) => {
+            let mut parts = vec![format!("list {}", format_compact_type(ty))];
+            for o in ops {
+                parts.push(fmt_op(o));
+            }
+            parts.join(" ")
+        }
+        InstOp::MapNew(k, v) => {
+            format!(
+                "map_new {} {}",
+                format_compact_type(k),
+                format_compact_type(v)
+            )
+        }
+        InstOp::Call(target, ops) => {
+            let mut parts = Vec::with_capacity(2 + ops.len());
+            match target {
+                CallTarget::SelfNode => parts.push("call_self".to_owned()),
+                CallTarget::Scc(idx) => {
+                    if let Some(peer_id) = node.scc_members.get(*idx as usize) {
+                        if let Some(alias) = module.primary_alias(peer_id) {
+                            parts.push(format!("@{alias}"));
+                        } else {
+                            parts.push(format!("call_scc {idx}"));
+                        }
+                    } else {
+                        parts.push(format!("call_scc {idx}"));
+                    }
+                }
+                CallTarget::Node(id) => {
+                    if let Some(alias) = module.primary_alias(id) {
+                        parts.push(format!("@{alias}"));
+                    } else {
+                        parts.push(format!("#{id}"));
+                    }
+                }
+            }
+            for o in ops {
+                parts.push(fmt_op(o));
+            }
+            parts.join(" ")
+        }
+        InstOp::Hole { hole_id, ty, hints } => {
+            let mut parts = vec![format!("hole {hole_id} {}", format_compact_type(ty))];
+            for h in hints {
+                parts.push(fmt_op(h));
+            }
+            parts.join(" ")
+        }
+        other => {
+            let head = compact_op_head(other);
+            let ops = other.operands();
+            if ops.is_empty() {
+                head.to_owned()
+            } else {
+                let mut parts = Vec::with_capacity(1 + ops.len());
+                parts.push(head.to_owned());
+                for o in ops {
+                    parts.push(fmt_op(o));
+                }
+                parts.join(" ")
+            }
+        }
+    }
+}
+
+/// Attempts to fold a single-block straight-line region into a zero-register algebraic `.bfc`
+/// expression whenever doing so preserves exact left-to-right instruction evaluation order!
+fn try_fold_single_block_expr(region: &Region, module: &Module, node: &Node) -> Option<String> {
+    if region.blocks.len() != 1 {
+        return None;
+    }
+    let b = &region.blocks[0];
+    if !b.params.is_empty() || b.is_loop || b.inv.is_some() || b.dec.is_some() {
+        return None;
+    }
+    let Terminator::Ret(ret_op) = &b.term else {
+        return None;
+    };
+    if b.insts.is_empty() {
+        return Some(format_compact_operand(ret_op));
+    }
+
+    // Count register uses across instructions and `Ret(ret_op)`
+    let mut use_counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for inst in &b.insts {
+        for o in inst.op.operands() {
+            if let Operand::Reg(r) = o {
+                *use_counts.entry(*r).or_insert(0) += 1;
+            }
+        }
+    }
+    if let Operand::Reg(r) = ret_op {
+        *use_counts.entry(*r).or_insert(0) += 1;
+    }
+
+    // Stack-based post-order tree simulation: a stack of unconsumed evaluated registers/statements.
+    // Every `inst` must consume the top `k` register operands on the stack in exact left-to-right order!
+    let mut pending_stack: Vec<u32> = Vec::new();
+    let mut top_stmts: Vec<String> = Vec::new();
+    let mut expr_map: BTreeMap<u32, String> = BTreeMap::new();
+    expr_map.insert(u32::MAX, String::new()); // non-empty sentinel for `ConstStr`/`ConstBytes` literal mode
+
+    for inst in &b.insts {
+        let reg_operands: Vec<u32> = inst
+            .op
+            .operands()
+            .into_iter()
+            .filter_map(|o| match o {
+                Operand::Reg(r) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        for &r in &reg_operands {
+            if use_counts.get(&r).copied() != Some(1) {
+                return None;
+            }
+        }
+        if pending_stack.len() < reg_operands.len() {
+            return None;
+        }
+        let split_at = pending_stack.len() - reg_operands.len();
+        if pending_stack[split_at..] != reg_operands[..] {
+            return None;
+        }
+        pending_stack.truncate(split_at);
+
+        let rendered = match &inst.op {
+            InstOp::ConstStr(_) | InstOp::ConstBytes(_) => {
+                format_inst_rhs(inst, module, node, &expr_map)
+            }
+            _ => format!("({})", format_inst_rhs(inst, module, node, &expr_map)),
+        };
+
+        let uses = use_counts.get(&inst.dst).copied().unwrap_or(0);
+        if uses == 0 {
+            // Only fold 0-use instructions into `(do ...)` if `pending_stack` is currently empty!
+            if !pending_stack.is_empty() {
+                return None;
+            }
+            top_stmts.push(rendered);
+        } else if uses == 1 {
+            expr_map.insert(inst.dst, rendered);
+            pending_stack.push(inst.dst);
+        } else {
+            return None;
+        }
+    }
+
+    let final_expr = match ret_op {
+        Operand::Reg(r) => {
+            if pending_stack.as_slice() != [*r] {
+                return None;
+            }
+            expr_map.remove(r)?
+        }
+        other => {
+            if !pending_stack.is_empty() {
+                return None;
+            }
+            format_compact_operand(other)
+        }
+    };
+
+    if top_stmts.is_empty() {
+        Some(final_expr)
+    } else {
+        top_stmts.push(final_expr);
+        Some(format!("(do {})", top_stmts.join(" ")))
+    }
+}
+
+fn format_compact_branch_target(t: &BranchTarget) -> String {
+    if t.args.is_empty() {
+        format!("b{}", t.block)
+    } else {
+        let mut parts = vec![format!("b{}", t.block)];
+        for a in &t.args {
+            parts.push(format_compact_operand(a));
+        }
+        format!("({})", parts.join(" "))
+    }
+}
+
+fn format_compact_region(region: &Region, module: &Module, node: &Node) -> String {
+    if let Some(folded) = try_fold_single_block_expr(region, module, node) {
+        return folded;
+    }
+    let empty_inline = BTreeMap::new();
+    let mut b_strs = Vec::with_capacity(region.blocks.len());
+    for (idx, b) in region.blocks.iter().enumerate() {
+        let p_str: Vec<String> = b.params.iter().map(format_compact_type).collect();
+        let mut header = format!("(b{idx} ({})", p_str.join(" "));
+        if b.is_loop {
+            header.push_str(" loop");
+        }
+        if let Some(inv) = &b.inv {
+            header.push_str(&format!(" inv={}", format_compact_operand(inv)));
+        }
+        if let Some(dec) = &b.dec {
+            header.push_str(&format!(" dec={}", format_compact_operand(dec)));
+        }
+        for inst in &b.insts {
+            header.push_str(&format!(
+                " (%{} {})",
+                inst.dst,
+                format_inst_rhs(inst, module, node, &empty_inline)
+            ));
+        }
+        let term_s = match &b.term {
+            Terminator::Ret(op) => format!("(ret {})", format_compact_operand(op)),
+            Terminator::Jmp(t) => format!("(jmp {})", format_compact_branch_target(t)),
+            Terminator::Br {
+                cond,
+                then_target,
+                else_target,
+            } => format!(
+                "(br {} {} {})",
+                format_compact_operand(cond),
+                format_compact_branch_target(then_target),
+                format_compact_branch_target(else_target)
+            ),
+            Terminator::Match { scrutinee, arms } => {
+                let arm_s: Vec<String> = arms.iter().map(format_compact_branch_target).collect();
+                format!(
+                    "(match {} {})",
+                    format_compact_operand(scrutinee),
+                    arm_s.join(" ")
+                )
+            }
+            Terminator::Trap(r) => format!("(trap {})", escape_compact_str(r)),
+        };
+        header.push(' ');
+        header.push_str(&term_s);
+        header.push(')');
+        b_strs.push(header);
+    }
+    format!("(cfg {})", b_strs.join(" "))
+}
+
+/// Emits canonical, token-minimal `.bfc` compact wire representation of `module`
+/// that re-assembles bit-for-bit identically back to `module` (`program_id` preserved).
+pub fn module_to_compact_wire(module: &Module) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("module {}", module.name));
+    let mut emitted_primary = BTreeSet::new();
+
+    for (id, node) in &module.nodes {
+        let primary = module.primary_alias(id);
+        let bind_label = match primary {
+            Some(a) => {
+                emitted_primary.insert(a.to_owned());
+                a.to_owned()
+            }
+            None => format!("unaliased#{id}"),
+        };
+        let eff_s = if node.effects.is_empty() {
+            String::new()
+        } else {
+            format!(" eff({})", effect_names(&node.effects).join(" "))
+        };
+        match node.kind {
+            NodeKind::Fn => {
+                let ps: Vec<String> = node.params.iter().map(format_compact_type).collect();
+                let mut decl = format!(
+                    "fn {bind_label} ({}) -> {}{eff_s}",
+                    ps.join(" "),
+                    format_compact_type(&node.return_type)
+                );
+                if let Some(dec) = &node.dec {
+                    decl.push_str(&format!(" ~ {}", format_compact_region(dec, module, node)));
+                }
+                if let Some(pre) = &node.pre {
+                    decl.push_str(&format!(" ? {}", format_compact_region(pre, module, node)));
+                }
+                if let Some(post) = &node.post {
+                    decl.push_str(&format!(" ! {}", format_compact_region(post, module, node)));
+                }
+                if let Some(body) = &node.body {
+                    decl.push_str(&format!(" = {}", format_compact_region(body, module, node)));
+                }
+                lines.push(decl);
+            }
+            NodeKind::Test => {
+                let mut mocks_s = String::new();
+                if !node.mocks.is_empty() {
+                    let mut parts = Vec::new();
+                    if let Some(c) = &node.mocks.clock {
+                        let ns: Vec<String> = c.iter().map(ToString::to_string).collect();
+                        parts.push(format!("(clock {})", ns.join(" ")));
+                    }
+                    if let Some(r) = &node.mocks.rand {
+                        let ns: Vec<String> = r.iter().map(ToString::to_string).collect();
+                        parts.push(format!("(rand {})", ns.join(" ")));
+                    }
+                    if !node.mocks.fs.is_empty() {
+                        let fs_p: Vec<String> = node
+                            .mocks
+                            .fs
+                            .iter()
+                            .map(|(k, v)| {
+                                format!("({} b\"{}\")", escape_compact_str(k), bytes_to_hex(v))
+                            })
+                            .collect();
+                        parts.push(format!("(fs {})", fs_p.join(" ")));
+                    }
+                    if !node.mocks.net.is_empty() {
+                        let net_p: Vec<String> = node
+                            .mocks
+                            .net
+                            .iter()
+                            .map(|(k, v)| {
+                                format!("({} b\"{}\")", escape_compact_str(k), bytes_to_hex(v))
+                            })
+                            .collect();
+                        parts.push(format!("(net {})", net_p.join(" ")));
+                    }
+                    mocks_s = format!(" mocks({})", parts.join(" "));
+                }
+                let body_s = node
+                    .body
+                    .as_ref()
+                    .map(|b| format_compact_region(b, module, node))
+                    .unwrap_or_else(|| "()".to_owned());
+                lines.push(format!("test {bind_label}{eff_s}{mocks_s} = {body_s}"));
+            }
+        }
+    }
+
+    for (alias, target_id) in &module.aliases {
+        if !emitted_primary.contains(alias) {
+            lines.push(format!("alias {alias} = #{target_id}"));
+        }
+    }
+
+    lines.join("\n") + "\n"
+}
+
+/// Counts structural/lexical tokens using the manuscript's uniform tokenizer across V1 JSON,
+/// V2 `.bf2.json`, and `.bfc` compact wire representations.
+pub fn count_wire_tokens(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut count = 0usize;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        if b == b';' {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if matches!(
+            b,
+            b'{' | b'}' | b'[' | b']' | b'(' | b')' | b':' | b',' | b'"'
+        ) {
+            count += 1;
+            pos += 1;
+            continue;
+        }
+        count += 1;
+        while pos < bytes.len()
+            && !bytes[pos].is_ascii_whitespace()
+            && !matches!(
+                bytes[pos],
+                b'{' | b'}' | b'[' | b']' | b'(' | b')' | b':' | b',' | b'"' | b';'
+            )
+        {
+            pos += 1;
+        }
+    }
+    count
+}

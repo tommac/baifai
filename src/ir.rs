@@ -1026,6 +1026,8 @@ pub struct Module {
     pub nodes: BTreeMap<NodeId, Node>,
     pub aliases: BTreeMap<String, NodeId>,
     pub certs: BTreeMap<NodeId, VerificationCert>,
+    /// True when the module passed the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`).
+    pub total_proven: bool,
 }
 
 impl Module {
@@ -1035,6 +1037,7 @@ impl Module {
             nodes: BTreeMap::new(),
             aliases: BTreeMap::new(),
             certs: BTreeMap::new(),
+            total_proven: false,
         }
     }
 

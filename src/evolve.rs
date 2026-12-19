@@ -50,6 +50,7 @@ pub const SANDBOXED_CORE_MODULES: &[&str] = &[
     "binary.rs",
     "cache.rs",
     "check.rs",
+    "compact.rs",
     "compiler.rs",
     "crypto.rs",
     "diagnostic.rs",
@@ -1881,6 +1882,10 @@ pub fn cluster_friction_receipts(
 pub const INTEGRATED_CORE_EVOLUTIONS: &[&str] = &[
     "core.verified_contract_elision",
     "core.cfg_cycle_backedge_check",
+    "core.persistent_cow_list",
+    "core.total_proof_gate",
+    "wire.compact_bfc",
+    "wire.generics_adts_combinators",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

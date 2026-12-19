@@ -20,7 +20,8 @@ const HEADER_BYTES: usize = 8 + 2 + 2 + 4 + 32; // 48 bytes
 
 pub const FLAG_PARTIAL: u16 = 0x0001;
 pub const FLAG_HAS_CERTS: u16 = 0x0002;
-const KNOWN_FLAGS: u16 = FLAG_PARTIAL | FLAG_HAS_CERTS;
+pub const FLAG_TOTAL_PROVEN: u16 = 0x0004;
+const KNOWN_FLAGS: u16 = FLAG_PARTIAL | FLAG_HAS_CERTS | FLAG_TOTAL_PROVEN;
 
 const MAX_ITEMS: usize = 1_000_000;
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
@@ -804,6 +805,9 @@ pub fn encode_module(module: &Module) -> Result<Vec<u8>, Diagnostic> {
     if !module.certs.is_empty() {
         flags |= FLAG_HAS_CERTS;
     }
+    if module.total_proven {
+        flags |= FLAG_TOTAL_PROVEN;
+    }
 
     let mut out = Vec::with_capacity(HEADER_BYTES + payload.len());
     out.extend_from_slice(MAGIC_PREFIX);
@@ -1359,11 +1363,13 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
         return Err(decode_err("trailing bytes in binary payload"));
     }
 
+    let header_total = (flags & FLAG_TOTAL_PROVEN) != 0;
     let module = Module {
         name: module_name,
         nodes,
         aliases,
         certs,
+        total_proven: header_total,
     };
 
     verify_module_hashes(&module).map_err(|msg| Diagnostic::error("E_NODE_HASH_MISMATCH", msg))?;
@@ -1374,6 +1380,28 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
         return Err(decode_err(format!(
             "header PARTIAL flag ({header_partial}) disagrees with actual hole presence ({actual_partial})"
         )));
+    }
+    if header_total {
+        if actual_partial {
+            return Err(decode_err(
+                "header TOTAL_PROVEN flag cannot be set on a partial module with holes",
+            ));
+        }
+        for (id, n) in &module.nodes {
+            if n.effects.contains(&crate::ir::Effect::Diverge) {
+                return Err(decode_err(format!(
+                    "header TOTAL_PROVEN violation: node {id} declares 'diverge' effect"
+                )));
+            }
+            if n.kind == NodeKind::Fn
+                && n.effects.is_empty()
+                && !matches!(module.certs.get(id), Some(VerificationCert::Proven { .. }))
+            {
+                return Err(decode_err(format!(
+                    "header TOTAL_PROVEN violation: pure fn {id} lacks an embedded Proven certificate"
+                )));
+            }
+        }
     }
 
     Ok(module)
