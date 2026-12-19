@@ -1,0 +1,41 @@
+name: Friction Cluster Triage
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  triage:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'evolution-receipt'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build BAIFAI toolchain
+        run: cargo build --release
+      - name: Cluster counterfactual friction receipts with Union-Find identity collapse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/triage-receipts
+          gh issue list --repo "${{ github.repository }}" --label "evolution-receipt" --state open --limit 500 --json number,author,body > /tmp/raw_issues.json
+          python3 -c '
+          import json, pathlib, re
+          issues = json.loads(pathlib.Path("/tmp/raw_issues.json").read_text())
+          out = pathlib.Path("/tmp/triage-receipts")
+          for item in issues:
+              m = re.search(r"```json\s*(\{.*?\})\s*```", item.get("body", ""), re.S)
+              if m:
+                  try:
+                      rec = json.loads(m.group(1))
+                      rec["authenticated_github_actor"] = item["author"]["login"]
+                      (out / f"r_{item[\"number\"]}.json").write_text(json.dumps(rec))
+                  except Exception:
+                      pass
+          '
+          ./target/release/baifai evolve cluster --receipts /tmp/triage-receipts --min-identities 3 --pretty

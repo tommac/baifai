@@ -1,0 +1,19 @@
+# BAIFAI — Versioning and Release Boundary
+
+## Version 2.0.0
+
+BAIFAI `2.0.0` is a **breaking major release** (`FORMAT_VERSION = 2`, `IR_VERSION = 2`) replacing V1's nested expression AST and string-named bindings with:
+
+- Flat Typed SSA basic blocks with block parameters (`^i`) and positional registers (`$i`, `%r`).
+- Alpha-invariant 32-byte `NodeId` content addressing across standalone nodes and mutual-recursion SCCs, decoupled from mutable `aliases`.
+- Structural `Bytes`, `Tuple`, `Sum` (exhaustive `match`), `List`, and deterministic `Map` types.
+- First-class Typed Holes (`hole`) and `HoleBrief` synthesis extraction.
+- Fine-grained capability & totality effects (`diverge`, `io.out`, `fs.read`, `clock`, `rand`, `net`) with algebraic test mocks and `dec` termination variants.
+- Two-Tier Formal Verification (`native-exhaustive`, `native-dbm-zone`, adversarial counterexamples, and portable `QF_BV` SMT-LIB 2.6).
+- Commuting per-alias / per-hole CAS swarm patches (`fill_hole`, `patch_block`, `commit`) and the `baifai serve` speculative daemon (`eval_candidates`).
+
+## Compatibility Rules
+
+- **Patch (`2.0.Z`):** Defect fixes, solver/prover coverage improvements, and performance optimizations preserving `.bf` v2 binary encoding and `NodeId` hashes.
+- **Minor (`2.Y.0`):** Backward-compatible CLI/daemon methods, optional JSON fields, and additional Tier-1/Tier-2 proof tactics without invalidating existing `.bf` v2 modules.
+- **Major (`3.0.0`):** Changes to `.bf` container layout, opcode tag assignments, or `NodeId` hashing algorithms.

@@ -1,0 +1,51 @@
+name: Quarantine Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "gene/**", "strain/**", "epoch/**", "recombine/**"]
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  quarantine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --check
+      - name: Strict Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build release binary
+        run: cargo build --release
+      - name: Constitutional Supply-Chain & PR Structural Boundary Gate
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "$PR_HEAD_REF" ]; then
+            mapfile -t CHANGED < <(git diff --name-only "origin/${PR_BASE_REF}...HEAD")
+            ARGS=()
+            for f in "${CHANGED[@]}"; do
+              ARGS+=(--changed-file "$f")
+            done
+            ./target/release/baifai evolve quarantine --pr-branch "$PR_HEAD_REF" "${ARGS[@]}" --json --pretty
+          else
+            ./target/release/baifai evolve quarantine --json --pretty
+          fi
+      - name: Conformance & Red-Team Security Test Suite
+        run: cargo test
+      - name: Attest SLSA build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: target/release/baifai

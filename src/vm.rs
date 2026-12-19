@@ -1,0 +1,1584 @@
+//! Contiguous Register-File VM, Algebraic Mock Handlers, Pure Tracer, and Failure Witnesses.
+
+use crate::diagnostic::{Coord, Diagnostic, FailureWitness, OperandWitness, StackFrameWitness};
+use crate::ir::{
+    CallTarget, Effect, Inst, InstOp, Module, Node, NodeId, NodeKind, Operand, Region, Terminator,
+    TestMocks, Type, VerificationCert,
+};
+use crate::wire::bytes_to_hex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Canonical runtime value with total structural ordering (`Ord`) for deterministic maps and equality.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RuntimeValue {
+    Unit,
+    Bool(bool),
+    I64(i64),
+    Bytes(Vec<u8>),
+    Str(String),
+    Tuple(Vec<RuntimeValue>),
+    Sum {
+        tag: u32,
+        ty: Type,
+        payload: Box<RuntimeValue>,
+    },
+    List(Type, Vec<RuntimeValue>),
+    Map(Type, Type, BTreeMap<RuntimeValue, RuntimeValue>),
+}
+
+impl RuntimeValue {
+    pub fn runtime_type(&self) -> Type {
+        match self {
+            Self::Unit => Type::Unit,
+            Self::Bool(_) => Type::Bool,
+            Self::I64(_) => Type::I64,
+            Self::Bytes(_) => Type::Bytes,
+            Self::Str(_) => Type::Str,
+            Self::Tuple(items) => {
+                if items.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Tuple(items.iter().map(Self::runtime_type).collect())
+                }
+            }
+            Self::Sum { ty, .. } => ty.clone(),
+            Self::List(t, _) => Type::List(Box::new(t.clone())),
+            Self::Map(k, v, _) => Type::Map(Box::new(k.clone()), Box::new(v.clone())),
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Self::Unit => "unit".to_owned(),
+            Self::Bool(b) => b.to_string(),
+            Self::I64(n) => n.to_string(),
+            Self::Bytes(b) => format!("0x{}", bytes_to_hex(b)),
+            Self::Str(s) => s.clone(),
+            _ => self.to_json().to_string(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Unit => Value::Null,
+            Self::Bool(b) => Value::Bool(*b),
+            Self::I64(n) => json!(*n),
+            Self::Bytes(b) => json!({ "bytes": bytes_to_hex(b) }),
+            Self::Str(s) => json!(s),
+            Self::Tuple(items) => {
+                json!({ "tuple": items.iter().map(Self::to_json).collect::<Vec<_>>() })
+            }
+            Self::Sum { tag, payload, .. } => {
+                json!({ "tag": *tag, "val": payload.to_json() })
+            }
+            Self::List(_, items) => Value::Array(items.iter().map(Self::to_json).collect()),
+            Self::Map(_, _, entries) => {
+                let pairs: Vec<Value> = entries
+                    .iter()
+                    .map(|(k, v)| json!([k.to_json(), v.to_json()]))
+                    .collect();
+                json!({ "map": pairs })
+            }
+        }
+    }
+
+    pub fn option_none(inner_ty: Type) -> Self {
+        Self::Sum {
+            tag: 0,
+            ty: Type::Sum(vec![Type::Unit, inner_ty]),
+            payload: Box::new(Self::Unit),
+        }
+    }
+
+    pub fn option_some(inner_ty: Type, val: RuntimeValue) -> Self {
+        Self::Sum {
+            tag: 1,
+            ty: Type::Sum(vec![Type::Unit, inner_ty]),
+            payload: Box::new(val),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VmConfig {
+    pub allowed_capabilities: BTreeSet<Effect>,
+    pub allow_partial: bool,
+    /// Elide redundant runtime `pre`/`post` re-evaluation on callees carrying `VerificationCert::Proven`
+    /// (Ray-Tracer Feedback #3: `+2.4x` speedup on verified inner-loop math/vector kernels).
+    pub trust_verified_contracts: bool,
+    pub max_steps: usize,
+    pub max_depth: usize,
+    pub record_trace: bool,
+    pub max_trace_events: usize,
+}
+
+impl VmConfig {
+    pub fn pure_default() -> Self {
+        Self {
+            allowed_capabilities: BTreeSet::new(),
+            allow_partial: false,
+            trust_verified_contracts: false,
+            max_steps: 100_000,
+            max_depth: 1_000,
+            record_trace: false,
+            max_trace_events: 2_048,
+        }
+    }
+
+    pub fn with_io(mut self, allow_io: bool) -> Self {
+        if allow_io {
+            self.allowed_capabilities.insert(Effect::IoOut);
+        }
+        self
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum TraceEvent {
+    Call {
+        depth: usize,
+        node_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        alias: Option<String>,
+        args: Vec<Value>,
+    },
+    Block {
+        node_id: String,
+        region: String,
+        block: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        block_args: Vec<Value>,
+    },
+    Return {
+        depth: usize,
+        node_id: String,
+        value: Value,
+    },
+    Failure {
+        node_id: String,
+        code: String,
+        coord: Coord,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExecutionTrace {
+    pub total_steps: usize,
+    pub node_steps: BTreeMap<String, usize>,
+    pub truncated: bool,
+    pub events: Vec<TraceEvent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestResult {
+    pub name: String,
+    pub node_id: String,
+    pub status: String,
+    pub steps: usize,
+    #[serde(default)]
+    pub contract_steps: usize,
+    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<ExecutionTrace>,
+}
+
+impl TestResult {
+    pub fn passed(&self) -> bool {
+        self.status == "passed"
+    }
+}
+
+/// Outcome of direct function invocation used by the Tier-1/Tier-2 verifier.
+#[derive(Clone, Debug)]
+pub enum FnEvalOutcome {
+    /// Input did not satisfy the function's own `pre` contract (inadmissible test input).
+    PreRejected,
+    /// Input satisfied `pre` and returned cleanly, passing `post` as well.
+    Returned(RuntimeValue),
+    /// Input satisfied `pre`, then triggered a runtime trap, variant violation, callee pre failure, or post failure!
+    Failed(Diagnostic),
+}
+
+struct ActiveFrame {
+    node_id: NodeId,
+    alias: Option<String>,
+    args: Vec<RuntimeValue>,
+    region: &'static str,
+    block: u32,
+    reg: Option<u32>,
+}
+
+struct MockCursor<'a> {
+    mocks: &'a TestMocks,
+    clock_idx: usize,
+    rand_idx: usize,
+}
+
+impl<'a> MockCursor<'a> {
+    fn new(mocks: &'a TestMocks) -> Self {
+        Self {
+            mocks,
+            clock_idx: 0,
+            rand_idx: 0,
+        }
+    }
+
+    fn next_clock(&mut self) -> Option<i64> {
+        let seq = self.mocks.clock.as_ref()?;
+        if seq.is_empty() {
+            return Some(0);
+        }
+        let val = seq[self.clock_idx.min(seq.len() - 1)];
+        self.clock_idx += 1;
+        Some(val)
+    }
+
+    fn next_rand(&mut self) -> Option<i64> {
+        let seq = self.mocks.rand.as_ref()?;
+        if seq.is_empty() {
+            return Some(0);
+        }
+        let val = seq[self.rand_idx.min(seq.len() - 1)];
+        self.rand_idx += 1;
+        Some(val)
+    }
+}
+
+pub struct Vm<'a> {
+    module: &'a Module,
+    config: VmConfig,
+    mocks: MockCursor<'a>,
+    steps: usize,
+    contract_steps: usize,
+    in_contract_depth: usize,
+    output: String,
+    frames: Vec<ActiveFrame>,
+    trace: ExecutionTrace,
+}
+
+static EMPTY_MOCKS: std::sync::OnceLock<TestMocks> = std::sync::OnceLock::new();
+
+impl<'a> Vm<'a> {
+    pub fn new(module: &'a Module, config: VmConfig, mocks: Option<&'a TestMocks>) -> Self {
+        let m = mocks.unwrap_or_else(|| EMPTY_MOCKS.get_or_init(TestMocks::default));
+        Self {
+            module,
+            config,
+            mocks: MockCursor::new(m),
+            steps: 0,
+            contract_steps: 0,
+            in_contract_depth: 0,
+            output: String::new(),
+            frames: Vec::new(),
+            trace: ExecutionTrace::default(),
+        }
+    }
+
+    fn record_event(&mut self, ev: TraceEvent) {
+        if !self.config.record_trace {
+            return;
+        }
+        if self.trace.events.len() < self.config.max_trace_events {
+            self.trace.events.push(ev);
+        } else {
+            self.trace.truncated = true;
+        }
+    }
+
+    fn tick(
+        &mut self,
+        node: &Node,
+        coord: &Coord,
+        state: &RegionState<'_>,
+    ) -> Result<(), Diagnostic> {
+        if self.in_contract_depth > 0 {
+            // Pure contract verification steps (`pre`, `post`, `dec` and their pure validators)
+            // are tracked separately so rich contracts never starve functional `max_steps`!
+            self.contract_steps += 1;
+            let contract_cap = self.config.max_steps.saturating_mul(8).max(500_000);
+            if self.contract_steps > contract_cap {
+                return Err(self
+                    .fail(
+                        node,
+                        "E_RESOURCE",
+                        format!("contract evaluation exceeded {contract_cap} steps"),
+                        coord.clone(),
+                        &[],
+                        state,
+                    )
+                    .detail("resource", "contract_steps")
+                    .detail("limit", contract_cap));
+            }
+            return Ok(());
+        }
+        self.steps += 1;
+        if self.config.record_trace {
+            self.trace.total_steps = self.steps;
+            let key = self
+                .module
+                .primary_alias(&node.id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| node.id.to_hex());
+            *self.trace.node_steps.entry(key).or_insert(0) += 1;
+        }
+        if self.steps > self.config.max_steps {
+            return Err(self
+                .fail(
+                    node,
+                    "E_RESOURCE",
+                    format!("execution exceeded {} steps", self.config.max_steps),
+                    coord.clone(),
+                    &[],
+                    state,
+                )
+                .detail("resource", "steps")
+                .detail("limit", self.config.max_steps));
+        }
+        Ok(())
+    }
+
+    fn build_stack_witness(&self) -> Vec<StackFrameWitness> {
+        self.frames
+            .iter()
+            .map(|f| StackFrameWitness {
+                node_id: f.node_id.to_hex(),
+                alias: f.alias.clone(),
+                args: f.args.iter().map(RuntimeValue::to_json).collect(),
+                region: f.region.to_owned(),
+                block: f.block,
+                reg: f.reg,
+            })
+            .collect()
+    }
+
+    fn fail(
+        &mut self,
+        node: &Node,
+        code: &str,
+        message: impl Into<String>,
+        coord: Coord,
+        operands: &[Operand],
+        state: &RegionState<'_>,
+    ) -> Diagnostic {
+        if let Some(top) = self.frames.last_mut() {
+            top.region = state.region_name;
+            top.block = state.cur_block as u32;
+            top.reg = coord.reg;
+        }
+        self.record_event(TraceEvent::Failure {
+            node_id: node.id.to_hex(),
+            code: code.to_owned(),
+            coord: coord.clone(),
+        });
+
+        let op_witnesses: Vec<OperandWitness> = operands
+            .iter()
+            .map(|op| {
+                let val = state.read(op);
+                OperandWitness {
+                    reference: op.to_wire_label(),
+                    ty: val.runtime_type().to_json(),
+                    value: val.to_json(),
+                }
+            })
+            .collect();
+
+        let witness = FailureWitness {
+            entry_args: state.params.iter().map(RuntimeValue::to_json).collect(),
+            operands: op_witnesses,
+            frame_locals: state.snapshot_locals(),
+            call_stack: self.build_stack_witness(),
+        };
+
+        Diagnostic::error(code, message)
+            .node(node.id.to_hex())
+            .alias_opt(self.module.primary_alias(&node.id))
+            .at_coord(coord)
+            .with_witness(witness)
+    }
+
+    fn eval_region(
+        &mut self,
+        node: &Node,
+        region: &Region,
+        region_name: &'static str,
+        params: &[RuntimeValue],
+        ret_val: Option<&RuntimeValue>,
+        caller_dec_for_self: Option<i64>,
+    ) -> Result<RuntimeValue, Diagnostic> {
+        let reg_len = region.register_count();
+        let mut state = RegionState {
+            region_name,
+            params,
+            ret_val,
+            block_params: Vec::new(),
+            regs: vec![None; reg_len],
+            cur_block: 0,
+        };
+
+        // Map reg_id -> defining instruction for automatic `assert` failure decomposition
+        let mut reg_insts: Vec<Option<&Inst>> = vec![None; reg_len];
+        for b in &region.blocks {
+            for inst in &b.insts {
+                if (inst.dst as usize) < reg_len {
+                    reg_insts[inst.dst as usize] = Some(inst);
+                }
+            }
+        }
+
+        let dom = compute_region_dominators(region);
+        let mut loop_last_dec: Vec<Option<i64>> = vec![None; region.blocks.len()];
+        let mut prev_block: Option<usize> = None;
+
+        loop {
+            let b_idx = state.cur_block;
+            let block = &region.blocks[b_idx];
+            if let Some(top) = self.frames.last_mut() {
+                top.region = region_name;
+                top.block = b_idx as u32;
+                top.reg = None;
+            }
+            self.record_event(TraceEvent::Block {
+                node_id: node.id.to_hex(),
+                region: region_name.to_owned(),
+                block: b_idx as u32,
+                block_args: state
+                    .block_params
+                    .iter()
+                    .map(RuntimeValue::to_json)
+                    .collect(),
+            });
+
+            // Execute flat SSA instructions in block
+            for inst in &block.insts {
+                let coord = Coord::inst(region_name, b_idx as u32, inst.dst, inst.op.opcode_name());
+                if let Some(top) = self.frames.last_mut() {
+                    top.reg = Some(inst.dst);
+                }
+                self.tick(node, &coord, &state)?;
+                let val =
+                    self.exec_inst(node, inst, &coord, &state, &reg_insts, caller_dec_for_self)?;
+                state.regs[inst.dst as usize] = Some(val);
+            }
+
+            // Enforce loop invariant & decreasing variant on loop headers
+            let bcoord = Coord::block(region_name, b_idx as u32);
+            if let Some(inv_op) = &block.inv {
+                if state.read(inv_op) == RuntimeValue::Bool(false) {
+                    return Err(self.fail(
+                        node,
+                        "E_LOOP_INVARIANT",
+                        format!("loop invariant failed at block b{b_idx}"),
+                        bcoord,
+                        std::slice::from_ref(inv_op),
+                        &state,
+                    ));
+                }
+            }
+            if block.is_loop {
+                if let Some(dec_op) = &block.dec {
+                    let RuntimeValue::I64(curr_dec) = state.read(dec_op) else {
+                        return Err(self.fail(
+                            node,
+                            "E_RUNTIME",
+                            "non-i64 loop decreasing measure",
+                            bcoord,
+                            &[],
+                            &state,
+                        ));
+                    };
+                    if let Some(p_idx) = prev_block {
+                        let is_own_back_edge =
+                            dom.get(p_idx).is_some_and(|dset| dset.contains(&b_idx));
+                        if is_own_back_edge {
+                            // True dominating loop back-edge re-entry: must satisfy 0 <= curr_dec < prev_dec
+                            if curr_dec < 0 {
+                                return Err(self
+                                    .fail(
+                                        node,
+                                        "E_DEC_NEGATIVE",
+                                        format!(
+                                            "loop variant at b{b_idx} became negative ({curr_dec}) on back-edge from b{p_idx}"
+                                        ),
+                                        bcoord,
+                                        std::slice::from_ref(dec_op),
+                                        &state,
+                                    )
+                                    .detail("curr_dec", curr_dec));
+                            }
+                            if let Some(prev_dec) = loop_last_dec[b_idx] {
+                                if curr_dec >= prev_dec {
+                                    return Err(self
+                                        .fail(
+                                            node,
+                                            "E_DEC_NOT_DECREASING",
+                                            format!(
+                                                "loop variant at b{b_idx} did not decrease ({prev_dec} -> {curr_dec})"
+                                            ),
+                                            bcoord,
+                                            std::slice::from_ref(dec_op),
+                                            &state,
+                                        )
+                                        .detail("prev_dec", prev_dec)
+                                        .detail("curr_dec", curr_dec));
+                                }
+                            }
+                        }
+                    }
+                    loop_last_dec[b_idx] = Some(curr_dec);
+                }
+            }
+
+            // Execute block terminator
+            let tcoord = Coord::term(region_name, b_idx as u32, block.term.name());
+            self.tick(node, &tcoord, &state)?;
+            match &block.term {
+                Terminator::Ret(op) => return Ok(state.read(op)),
+                Terminator::Jmp(target) => {
+                    let next_params: Vec<RuntimeValue> =
+                        target.args.iter().map(|a| state.read(a)).collect();
+                    prev_block = Some(b_idx);
+                    state.block_params = next_params;
+                    state.cur_block = target.block as usize;
+                }
+                Terminator::Br {
+                    cond,
+                    then_target,
+                    else_target,
+                } => {
+                    let target = match state.read(cond) {
+                        RuntimeValue::Bool(true) => then_target,
+                        RuntimeValue::Bool(false) => else_target,
+                        _ => {
+                            return Err(self.fail(
+                                node,
+                                "E_RUNTIME",
+                                "non-bool branch condition",
+                                tcoord,
+                                std::slice::from_ref(cond),
+                                &state,
+                            ));
+                        }
+                    };
+                    let next_params: Vec<RuntimeValue> =
+                        target.args.iter().map(|a| state.read(a)).collect();
+                    prev_block = Some(b_idx);
+                    state.block_params = next_params;
+                    state.cur_block = target.block as usize;
+                }
+                Terminator::Match { scrutinee, arms } => {
+                    let RuntimeValue::Sum { tag, payload, .. } = state.read(scrutinee) else {
+                        return Err(self.fail(
+                            node,
+                            "E_RUNTIME",
+                            "non-sum match scrutinee",
+                            tcoord,
+                            std::slice::from_ref(scrutinee),
+                            &state,
+                        ));
+                    };
+                    let Some(target) = arms.get(tag as usize) else {
+                        return Err(self.fail(
+                            node,
+                            "E_RUNTIME",
+                            format!("match tag {tag} out of arms range"),
+                            tcoord,
+                            std::slice::from_ref(scrutinee),
+                            &state,
+                        ));
+                    };
+                    let mut next_params = Vec::with_capacity(1 + target.args.len());
+                    next_params.push((*payload).clone());
+                    for a in &target.args {
+                        next_params.push(state.read(a));
+                    }
+                    prev_block = Some(b_idx);
+                    state.block_params = next_params;
+                    state.cur_block = target.block as usize;
+                }
+                Terminator::Trap(reason) => {
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_TRAP",
+                            format!("executed explicit trap: {reason}"),
+                            tcoord,
+                            &[],
+                            &state,
+                        )
+                        .detail("reason", reason.clone()));
+                }
+            }
+        }
+    }
+
+    fn exec_inst(
+        &mut self,
+        node: &Node,
+        inst: &Inst,
+        coord: &Coord,
+        state: &RegionState<'_>,
+        reg_insts: &[Option<&Inst>],
+        caller_dec_for_self: Option<i64>,
+    ) -> Result<RuntimeValue, Diagnostic> {
+        let i64_val = |op: &Operand| -> i64 {
+            match state.read(op) {
+                RuntimeValue::I64(n) => n,
+                other => panic!("typechecked VM expected i64, got {other:?}"),
+            }
+        };
+        let bool_val = |op: &Operand| -> bool {
+            match state.read(op) {
+                RuntimeValue::Bool(b) => b,
+                other => panic!("typechecked VM expected bool, got {other:?}"),
+            }
+        };
+
+        match &inst.op {
+            InstOp::ConstStr(s) => Ok(RuntimeValue::Str(s.clone())),
+            InstOp::ConstBytes(b) => Ok(RuntimeValue::Bytes(b.clone())),
+            InstOp::Copy(a) => Ok(state.read(a)),
+
+            InstOp::Add(a, b) => i64_val(a)
+                .checked_add(i64_val(b))
+                .map(RuntimeValue::I64)
+                .ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'add'",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    )
+                }),
+            InstOp::Sub(a, b) => i64_val(a)
+                .checked_sub(i64_val(b))
+                .map(RuntimeValue::I64)
+                .ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'sub'",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    )
+                }),
+            InstOp::Mul(a, b) => i64_val(a)
+                .checked_mul(i64_val(b))
+                .map(RuntimeValue::I64)
+                .ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'mul'",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    )
+                }),
+            InstOp::Neg(a) => i64_val(a)
+                .checked_neg()
+                .map(RuntimeValue::I64)
+                .ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'neg' (i64::MIN)",
+                        coord.clone(),
+                        std::slice::from_ref(a),
+                        state,
+                    )
+                }),
+            InstOp::Div(a, b) => {
+                let lhs = i64_val(a);
+                let rhs = i64_val(b);
+                if rhs == 0 {
+                    return Err(self.fail(
+                        node,
+                        "E_DIV_ZERO",
+                        "integer division by zero in 'div'",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    ));
+                }
+                lhs.checked_div(rhs).map(RuntimeValue::I64).ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'div' (i64::MIN / -1)",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    )
+                })
+            }
+            InstOp::Mod(a, b) => {
+                let lhs = i64_val(a);
+                let rhs = i64_val(b);
+                if rhs == 0 {
+                    return Err(self.fail(
+                        node,
+                        "E_DIV_ZERO",
+                        "integer division by zero in 'mod'",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    ));
+                }
+                lhs.checked_rem(rhs).map(RuntimeValue::I64).ok_or_else(|| {
+                    self.fail(
+                        node,
+                        "E_OVERFLOW",
+                        "signed 64-bit integer overflow in 'mod' (i64::MIN % -1)",
+                        coord.clone(),
+                        &[a.clone(), b.clone()],
+                        state,
+                    )
+                })
+            }
+
+            InstOp::WAdd(a, b) => Ok(RuntimeValue::I64(i64_val(a).wrapping_add(i64_val(b)))),
+            InstOp::WSub(a, b) => Ok(RuntimeValue::I64(i64_val(a).wrapping_sub(i64_val(b)))),
+            InstOp::WMul(a, b) => Ok(RuntimeValue::I64(i64_val(a).wrapping_mul(i64_val(b)))),
+            InstOp::BitAnd(a, b) => Ok(RuntimeValue::I64(i64_val(a) & i64_val(b))),
+            InstOp::BitOr(a, b) => Ok(RuntimeValue::I64(i64_val(a) | i64_val(b))),
+            InstOp::BitXor(a, b) => Ok(RuntimeValue::I64(i64_val(a) ^ i64_val(b))),
+            InstOp::Shl(a, b) => {
+                let shift = (i64_val(b) as u32) & 63;
+                Ok(RuntimeValue::I64(i64_val(a).wrapping_shl(shift)))
+            }
+            InstOp::Shr(a, b) => {
+                let shift = (i64_val(b) as u32) & 63;
+                Ok(RuntimeValue::I64(i64_val(a).wrapping_shr(shift)))
+            }
+            InstOp::UShr(a, b) => {
+                let shift = (i64_val(b) as u32) & 63;
+                Ok(RuntimeValue::I64(
+                    ((i64_val(a) as u64).wrapping_shr(shift)) as i64,
+                ))
+            }
+
+            InstOp::Eq(a, b) => Ok(RuntimeValue::Bool(state.read(a) == state.read(b))),
+            InstOp::Ne(a, b) => Ok(RuntimeValue::Bool(state.read(a) != state.read(b))),
+            InstOp::Lt(a, b) => Ok(RuntimeValue::Bool(i64_val(a) < i64_val(b))),
+            InstOp::Le(a, b) => Ok(RuntimeValue::Bool(i64_val(a) <= i64_val(b))),
+            InstOp::Gt(a, b) => Ok(RuntimeValue::Bool(i64_val(a) > i64_val(b))),
+            InstOp::Ge(a, b) => Ok(RuntimeValue::Bool(i64_val(a) >= i64_val(b))),
+
+            InstOp::Not(a) => Ok(RuntimeValue::Bool(!bool_val(a))),
+            InstOp::And(a, b) => Ok(RuntimeValue::Bool(bool_val(a) && bool_val(b))),
+            InstOp::Or(a, b) => Ok(RuntimeValue::Bool(bool_val(a) || bool_val(b))),
+            InstOp::Sel(c, t, f) => {
+                if bool_val(c) {
+                    Ok(state.read(t))
+                } else {
+                    Ok(state.read(f))
+                }
+            }
+
+            InstOp::Tup(ops) => {
+                if ops.is_empty() {
+                    Ok(RuntimeValue::Unit)
+                } else {
+                    Ok(RuntimeValue::Tuple(
+                        ops.iter().map(|o| state.read(o)).collect(),
+                    ))
+                }
+            }
+            InstOp::Proj(idx, tup) => match state.read(tup) {
+                RuntimeValue::Tuple(mut items) => Ok(items.swap_remove(*idx as usize)),
+                _ => unreachable!("checked tuple"),
+            },
+            InstOp::Inj(idx, ty, val) => Ok(RuntimeValue::Sum {
+                tag: *idx,
+                ty: ty.canonicalize(),
+                payload: Box::new(state.read(val)),
+            }),
+
+            InstOp::StrLen(s) => match state.read(s) {
+                RuntimeValue::Str(text) => Ok(RuntimeValue::I64(text.len() as i64)),
+                _ => unreachable!(),
+            },
+            InstOp::BytesLen(b) => match state.read(b) {
+                RuntimeValue::Bytes(bytes) => Ok(RuntimeValue::I64(bytes.len() as i64)),
+                _ => unreachable!(),
+            },
+            InstOp::StrConcat(a, b) => match (state.read(a), state.read(b)) {
+                (RuntimeValue::Str(mut left), RuntimeValue::Str(right)) => {
+                    left.push_str(&right);
+                    Ok(RuntimeValue::Str(left))
+                }
+                _ => unreachable!(),
+            },
+            InstOp::BytesConcat(a, b) => match (state.read(a), state.read(b)) {
+                (RuntimeValue::Bytes(mut left), RuntimeValue::Bytes(right)) => {
+                    left.extend_from_slice(&right);
+                    Ok(RuntimeValue::Bytes(left))
+                }
+                _ => unreachable!(),
+            },
+            InstOp::StrSlice(s, lo, hi) => {
+                let RuntimeValue::Str(text) = state.read(s) else {
+                    unreachable!()
+                };
+                let l = i64_val(lo);
+                let h = i64_val(hi);
+                if l < 0 || h < l || (h as usize) > text.len() {
+                    return Ok(RuntimeValue::option_none(Type::Str));
+                }
+                match text.get((l as usize)..(h as usize)) {
+                    Some(sub) => Ok(RuntimeValue::option_some(
+                        Type::Str,
+                        RuntimeValue::Str(sub.to_owned()),
+                    )),
+                    None => Ok(RuntimeValue::option_none(Type::Str)),
+                }
+            }
+            InstOp::BytesSlice(b, lo, hi) => {
+                let RuntimeValue::Bytes(bytes) = state.read(b) else {
+                    unreachable!()
+                };
+                let l = i64_val(lo);
+                let h = i64_val(hi);
+                if l < 0 || h < l || (h as usize) > bytes.len() {
+                    return Ok(RuntimeValue::option_none(Type::Bytes));
+                }
+                Ok(RuntimeValue::option_some(
+                    Type::Bytes,
+                    RuntimeValue::Bytes(bytes[(l as usize)..(h as usize)].to_vec()),
+                ))
+            }
+            InstOp::ByteAt(b, idx) => {
+                let RuntimeValue::Bytes(bytes) = state.read(b) else {
+                    unreachable!()
+                };
+                let i = i64_val(idx);
+                if i < 0 || (i as usize) >= bytes.len() {
+                    Ok(RuntimeValue::option_none(Type::I64))
+                } else {
+                    Ok(RuntimeValue::option_some(
+                        Type::I64,
+                        RuntimeValue::I64(i64::from(bytes[i as usize])),
+                    ))
+                }
+            }
+            InstOp::StrToBytes(s) => match state.read(s) {
+                RuntimeValue::Str(text) => Ok(RuntimeValue::Bytes(text.into_bytes())),
+                _ => unreachable!(),
+            },
+            InstOp::BytesToStr(b) => match state.read(b) {
+                RuntimeValue::Bytes(bytes) => match String::from_utf8(bytes) {
+                    Ok(s) => Ok(RuntimeValue::option_some(Type::Str, RuntimeValue::Str(s))),
+                    Err(_) => Ok(RuntimeValue::option_none(Type::Str)),
+                },
+                _ => unreachable!(),
+            },
+
+            InstOp::ListNew(ty) => Ok(RuntimeValue::List(ty.canonicalize(), Vec::new())),
+            InstOp::ListOf(ty, ops) => Ok(RuntimeValue::List(
+                ty.canonicalize(),
+                ops.iter().map(|o| state.read(o)).collect(),
+            )),
+            InstOp::ListLen(xs) => match state.read(xs) {
+                RuntimeValue::List(_, items) => Ok(RuntimeValue::I64(items.len() as i64)),
+                _ => unreachable!(),
+            },
+            InstOp::ListPush(xs, v) => match state.read(xs) {
+                RuntimeValue::List(ty, mut items) => {
+                    items.push(state.read(v));
+                    Ok(RuntimeValue::List(ty, items))
+                }
+                _ => unreachable!(),
+            },
+            InstOp::ListGet(xs, idx) => match state.read(xs) {
+                RuntimeValue::List(ty, items) => {
+                    let i = i64_val(idx);
+                    if i < 0 || (i as usize) >= items.len() {
+                        Ok(RuntimeValue::option_none(ty))
+                    } else {
+                        Ok(RuntimeValue::option_some(ty, items[i as usize].clone()))
+                    }
+                }
+                _ => unreachable!(),
+            },
+            InstOp::ListSet(xs, idx, v) => match state.read(xs) {
+                RuntimeValue::List(ty, mut items) => {
+                    let i = i64_val(idx);
+                    let list_ty = Type::List(Box::new(ty.clone()));
+                    if i < 0 || (i as usize) >= items.len() {
+                        Ok(RuntimeValue::option_none(list_ty))
+                    } else {
+                        items[i as usize] = state.read(v);
+                        Ok(RuntimeValue::option_some(
+                            list_ty,
+                            RuntimeValue::List(ty, items),
+                        ))
+                    }
+                }
+                _ => unreachable!(),
+            },
+
+            InstOp::MapNew(k, v) => Ok(RuntimeValue::Map(
+                k.canonicalize(),
+                v.canonicalize(),
+                BTreeMap::new(),
+            )),
+            InstOp::MapLen(m) => match state.read(m) {
+                RuntimeValue::Map(_, _, entries) => Ok(RuntimeValue::I64(entries.len() as i64)),
+                _ => unreachable!(),
+            },
+            InstOp::MapGet(m, k) => match state.read(m) {
+                RuntimeValue::Map(_, vty, entries) => {
+                    let key = state.read(k);
+                    match entries.get(&key) {
+                        Some(val) => Ok(RuntimeValue::option_some(vty, val.clone())),
+                        None => Ok(RuntimeValue::option_none(vty)),
+                    }
+                }
+                _ => unreachable!(),
+            },
+            InstOp::MapPut(m, k, v) => match state.read(m) {
+                RuntimeValue::Map(kty, vty, mut entries) => {
+                    entries.insert(state.read(k), state.read(v));
+                    Ok(RuntimeValue::Map(kty, vty, entries))
+                }
+                _ => unreachable!(),
+            },
+            InstOp::MapDel(m, k) => match state.read(m) {
+                RuntimeValue::Map(kty, vty, mut entries) => {
+                    entries.remove(&state.read(k));
+                    Ok(RuntimeValue::Map(kty, vty, entries))
+                }
+                _ => unreachable!(),
+            },
+            InstOp::MapKeys(m) => match state.read(m) {
+                RuntimeValue::Map(kty, _, entries) => {
+                    Ok(RuntimeValue::List(kty, entries.into_keys().collect()))
+                }
+                _ => unreachable!(),
+            },
+
+            InstOp::Call(target, arg_ops) => {
+                let (callee, is_same_scc) = match target {
+                    CallTarget::SelfNode => (node, true),
+                    CallTarget::Scc(idx) => {
+                        let id = node.scc_members[*idx as usize];
+                        (&self.module.nodes[&id], true)
+                    }
+                    CallTarget::Node(id) => {
+                        let c = &self.module.nodes[id];
+                        let same_scc = *id == node.id || node.scc_members.contains(id);
+                        (c, same_scc)
+                    }
+                };
+                let args: Vec<RuntimeValue> = arg_ops.iter().map(|o| state.read(o)).collect();
+                let caller_dec = if is_same_scc {
+                    caller_dec_for_self
+                } else {
+                    None
+                };
+                self.invoke_fn(
+                    callee,
+                    args,
+                    caller_dec,
+                    Some((node, coord, state, arg_ops)),
+                )
+            }
+
+            InstOp::Emit(a) => {
+                if !self.config.allowed_capabilities.contains(&Effect::IoOut) {
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_CAPABILITY",
+                            "runtime capability 'io.out' was not granted (pass --allow-io)",
+                            coord.clone(),
+                            std::slice::from_ref(a),
+                            state,
+                        )
+                        .detail("capability", "io.out"));
+                }
+                self.output.push_str(&state.read(a).display());
+                self.output.push('\n');
+                Ok(RuntimeValue::Unit)
+            }
+            InstOp::ClockNow => {
+                if let Some(mock_t) = self.mocks.next_clock() {
+                    return Ok(RuntimeValue::I64(mock_t));
+                }
+                if !self.config.allowed_capabilities.contains(&Effect::Clock) {
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_CAPABILITY",
+                            "capability 'clock' not granted and no test mock provided",
+                            coord.clone(),
+                            &[],
+                            state,
+                        )
+                        .detail("capability", "clock"));
+                }
+                Ok(RuntimeValue::I64(0))
+            }
+            InstOp::RandI64 => {
+                if let Some(mock_r) = self.mocks.next_rand() {
+                    return Ok(RuntimeValue::I64(mock_r));
+                }
+                if !self.config.allowed_capabilities.contains(&Effect::Rand) {
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_CAPABILITY",
+                            "capability 'rand' not granted and no test mock provided",
+                            coord.clone(),
+                            &[],
+                            state,
+                        )
+                        .detail("capability", "rand"));
+                }
+                Ok(RuntimeValue::I64(0))
+            }
+            InstOp::FsRead(key_op) => {
+                let RuntimeValue::Str(key) = state.read(key_op) else {
+                    unreachable!()
+                };
+                if !self.mocks.mocks.fs.is_empty() {
+                    return Ok(match self.mocks.mocks.fs.get(&key) {
+                        Some(blob) => RuntimeValue::option_some(
+                            Type::Bytes,
+                            RuntimeValue::Bytes(blob.clone()),
+                        ),
+                        None => RuntimeValue::option_none(Type::Bytes),
+                    });
+                }
+                if !self.config.allowed_capabilities.contains(&Effect::FsRead) {
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_CAPABILITY",
+                            "capability 'fs.read' not granted and no test mock provided",
+                            coord.clone(),
+                            std::slice::from_ref(key_op),
+                            state,
+                        )
+                        .detail("capability", "fs.read"));
+                }
+                Ok(RuntimeValue::option_none(Type::Bytes))
+            }
+            InstOp::NetCall(ep_op, payload_op) => {
+                let RuntimeValue::Str(ep) = state.read(ep_op) else {
+                    unreachable!()
+                };
+                if !self.mocks.mocks.net.is_empty() {
+                    let sum_ty = Type::Sum(vec![Type::Str, Type::Bytes]);
+                    return Ok(match self.mocks.mocks.net.get(&ep) {
+                        Some(blob) => RuntimeValue::Sum {
+                            tag: 1,
+                            ty: sum_ty,
+                            payload: Box::new(RuntimeValue::Bytes(blob.clone())),
+                        },
+                        None => RuntimeValue::Sum {
+                            tag: 0,
+                            ty: sum_ty,
+                            payload: Box::new(RuntimeValue::Str(format!(
+                                "unmocked endpoint '{ep}'"
+                            ))),
+                        },
+                    });
+                }
+                Err(self
+                    .fail(
+                        node,
+                        "E_CAPABILITY",
+                        "capability 'net' not granted and no test mock provided",
+                        coord.clone(),
+                        &[ep_op.clone(), payload_op.clone()],
+                        state,
+                    )
+                    .detail("capability", "net"))
+            }
+
+            InstOp::Assert(cond_op) => {
+                if bool_val(cond_op) {
+                    return Ok(RuntimeValue::Unit);
+                }
+                // Automatic Assertion Decomposition: if `cond_op` is `%r`, inspect its defining
+                // comparison instruction so the AI sees both evaluated operands (e.g., actual vs expected)!
+                let mut witness_ops = vec![cond_op.clone()];
+                let mut pred_name: Option<&str> = None;
+                if let Operand::Reg(r) = cond_op {
+                    if let Some(Some(def_inst)) = reg_insts.get(*r as usize) {
+                        pred_name = Some(def_inst.op.opcode_name());
+                        witness_ops = def_inst.op.operands().into_iter().cloned().collect();
+                    }
+                }
+                let mut diag = self.fail(
+                    node,
+                    "E_TEST_ASSERT",
+                    "test assertion evaluated to false",
+                    coord.clone(),
+                    &witness_ops,
+                    state,
+                );
+                if let Some(p) = pred_name {
+                    diag = diag.detail("predicate", p);
+                }
+                Err(diag)
+            }
+
+            InstOp::Hole { hole_id, ty, hints } => Err(self
+                .fail(
+                    node,
+                    "E_HOLE_REACHED",
+                    format!("execution reached unfilled typed hole ?{hole_id} (expected {ty})"),
+                    coord.clone(),
+                    hints,
+                    state,
+                )
+                .detail("hole_id", *hole_id)
+                .detail("expected_type", ty.to_json())),
+        }
+    }
+
+    fn invoke_fn(
+        &mut self,
+        callee: &Node,
+        args: Vec<RuntimeValue>,
+        caller_dec: Option<i64>,
+        caller_site: Option<(&Node, &Coord, &RegionState<'_>, &[Operand])>,
+    ) -> Result<RuntimeValue, Diagnostic> {
+        if self.frames.len() >= self.config.max_depth {
+            if let Some((c_node, c_coord, c_state, c_ops)) = caller_site {
+                return Err(self
+                    .fail(
+                        c_node,
+                        "E_RESOURCE",
+                        format!("call depth exceeded {}", self.config.max_depth),
+                        c_coord.clone(),
+                        c_ops,
+                        c_state,
+                    )
+                    .detail("resource", "call_depth")
+                    .detail("limit", self.config.max_depth));
+            }
+            return Err(Diagnostic::error(
+                "E_RESOURCE",
+                format!("call depth exceeded {}", self.config.max_depth),
+            )
+            .detail("resource", "call_depth")
+            .detail("limit", self.config.max_depth));
+        }
+
+        let alias = self.module.primary_alias(&callee.id).map(str::to_owned);
+        let depth = self.frames.len();
+        self.record_event(TraceEvent::Call {
+            depth,
+            node_id: callee.id.to_hex(),
+            alias: alias.clone(),
+            args: args.iter().map(RuntimeValue::to_json).collect(),
+        });
+
+        self.frames.push(ActiveFrame {
+            node_id: callee.id,
+            alias,
+            args: args.clone(),
+            region: "entry",
+            block: 0,
+            reg: None,
+        });
+
+        let callee_is_proven = matches!(
+            self.module.certs.get(&callee.id),
+            Some(VerificationCert::Proven { .. })
+        );
+        let caller_is_proven = caller_site.is_some_and(|(c_node, _, _, _)| {
+            matches!(
+                self.module.certs.get(&c_node.id),
+                Some(VerificationCert::Proven { .. })
+            )
+        });
+        let elide_pre =
+            self.config.trust_verified_contracts && callee_is_proven && caller_is_proven;
+        let elide_post = self.config.trust_verified_contracts && callee_is_proven;
+
+        let outcome = (|| -> Result<RuntimeValue, Diagnostic> {
+            // 1. Precondition check
+            if !elide_pre {
+                if let Some(pre) = &callee.pre {
+                    self.in_contract_depth += 1;
+                    let pre_res = self.eval_region(callee, pre, "pre", &args, None, None);
+                    self.in_contract_depth -= 1;
+                    let ok = pre_res?;
+                    if ok == RuntimeValue::Bool(false) {
+                        let dummy = RegionState::empty_entry("pre", &args);
+                        return Err(self
+                            .fail(
+                                callee,
+                                "E_PRECONDITION",
+                                "function precondition evaluated to false",
+                                Coord::region("pre"),
+                                &[],
+                                &dummy,
+                            )
+                            .detail(
+                                "arguments",
+                                Value::Array(args.iter().map(RuntimeValue::to_json).collect()),
+                            ));
+                    }
+                }
+            }
+
+            // 2. Termination variant (`dec`) check across recursive/SCC edges
+            let my_dec = if let Some(dec_reg) = &callee.dec {
+                self.in_contract_depth += 1;
+                let dec_res = self.eval_region(callee, dec_reg, "dec", &args, None, None);
+                self.in_contract_depth -= 1;
+                let val = dec_res?;
+                let RuntimeValue::I64(d) = val else {
+                    unreachable!("checked i64 dec")
+                };
+                if let Some(prev_d) = caller_dec {
+                    let dummy = RegionState::empty_entry("dec", &args);
+                    if d < 0 {
+                        return Err(self
+                            .fail(
+                                callee,
+                                "E_DEC_NEGATIVE",
+                                format!("recursive decreasing variant became negative ({d})"),
+                                Coord::region("dec"),
+                                &[],
+                                &dummy,
+                            )
+                            .detail("curr_dec", d)
+                            .detail("prev_dec", prev_d));
+                    }
+                    if d >= prev_d {
+                        return Err(self
+                            .fail(
+                                callee,
+                                "E_DEC_NOT_DECREASING",
+                                format!(
+                                    "recursive decreasing variant did not decrease ({prev_d} -> {d})"
+                                ),
+                                Coord::region("dec"),
+                                &[],
+                                &dummy,
+                            )
+                            .detail("prev_dec", prev_d)
+                            .detail("curr_dec", d));
+                    }
+                }
+                Some(d)
+            } else {
+                None
+            };
+
+            // 3. Body execution
+            let body = callee.body.as_ref().expect("checked body");
+            let ret = self.eval_region(callee, body, "body", &args, None, my_dec)?;
+
+            // 4. Postcondition check
+            if !elide_post {
+                if let Some(post) = &callee.post {
+                    self.in_contract_depth += 1;
+                    let post_res = self.eval_region(callee, post, "post", &args, Some(&ret), None);
+                    self.in_contract_depth -= 1;
+                    let ok = post_res?;
+                    if ok == RuntimeValue::Bool(false) {
+                        let dummy = RegionState::empty_entry("post", &args);
+                        return Err(self
+                            .fail(
+                                callee,
+                                "E_POSTCONDITION",
+                                "function postcondition evaluated to false",
+                                Coord::region("post"),
+                                &[],
+                                &dummy,
+                            )
+                            .detail("result", ret.to_json()));
+                    }
+                }
+            }
+
+            Ok(ret)
+        })();
+
+        self.frames.pop();
+        if let Ok(val) = &outcome {
+            self.record_event(TraceEvent::Return {
+                depth,
+                node_id: callee.id.to_hex(),
+                value: val.to_json(),
+            });
+        }
+        outcome
+    }
+
+    pub fn exec_test(mut self, test: &Node) -> TestResult {
+        let name = self
+            .module
+            .primary_alias(&test.id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("#{}", &test.id.to_hex()[..12]));
+
+        if !self.config.allow_partial && self.module.has_holes() {
+            let diag = Diagnostic::error(
+                "E_PARTIAL_MODULE",
+                "module contains unfilled typed holes (pass --allow-partial to run non-hole paths)",
+            )
+            .node(test.id.to_hex())
+            .alias_opt(self.module.primary_alias(&test.id));
+            return TestResult {
+                name,
+                node_id: test.id.to_hex(),
+                status: "failed".to_owned(),
+                steps: 0,
+                contract_steps: 0,
+                output: String::new(),
+                diagnostic: Some(diag),
+                trace: None,
+            };
+        }
+
+        self.frames.push(ActiveFrame {
+            node_id: test.id,
+            alias: self.module.primary_alias(&test.id).map(str::to_owned),
+            args: Vec::new(),
+            region: "body",
+            block: 0,
+            reg: None,
+        });
+
+        let body = test.body.as_ref().expect("checked test body");
+        let res = self.eval_region(test, body, "body", &[], None, None);
+        self.frames.pop();
+
+        let trace = self.config.record_trace.then_some(self.trace);
+        match res {
+            Ok(_) => TestResult {
+                name,
+                node_id: test.id.to_hex(),
+                status: "passed".to_owned(),
+                steps: self.steps,
+                contract_steps: self.contract_steps,
+                output: self.output,
+                diagnostic: None,
+                trace,
+            },
+            Err(diag) => TestResult {
+                name,
+                node_id: test.id.to_hex(),
+                status: "failed".to_owned(),
+                steps: self.steps,
+                contract_steps: self.contract_steps,
+                output: self.output,
+                diagnostic: Some(diag),
+                trace,
+            },
+        }
+    }
+
+    /// Evaluates a `NodeKind::Fn` directly on concrete arguments for verification/counterexample replay.
+    /// Distinguishes top-level `pre` rejection (inadmissible candidate input) from genuine body/callee/post failures.
+    pub fn eval_function_for_verify(
+        mut self,
+        func: &Node,
+        args: Vec<RuntimeValue>,
+    ) -> (FnEvalOutcome, Option<ExecutionTrace>) {
+        if let Some(pre) = &func.pre {
+            self.frames.push(ActiveFrame {
+                node_id: func.id,
+                alias: self.module.primary_alias(&func.id).map(str::to_owned),
+                args: args.clone(),
+                region: "pre",
+                block: 0,
+                reg: None,
+            });
+            let pre_res = self.eval_region(func, pre, "pre", &args, None, None);
+            self.frames.pop();
+            match pre_res {
+                Ok(RuntimeValue::Bool(false)) => {
+                    return (
+                        FnEvalOutcome::PreRejected,
+                        self.config.record_trace.then_some(self.trace),
+                    );
+                }
+                Ok(_) => {}
+                Err(diag) => {
+                    return (
+                        FnEvalOutcome::Failed(diag),
+                        self.config.record_trace.then_some(self.trace),
+                    );
+                }
+            }
+        }
+
+        let res = self.invoke_fn(func, args, None, None);
+        let trace = self.config.record_trace.then_some(self.trace);
+        match res {
+            Ok(val) => (FnEvalOutcome::Returned(val), trace),
+            Err(diag) => (FnEvalOutcome::Failed(diag), trace),
+        }
+    }
+}
+
+struct RegionState<'a> {
+    region_name: &'static str,
+    params: &'a [RuntimeValue],
+    ret_val: Option<&'a RuntimeValue>,
+    block_params: Vec<RuntimeValue>,
+    regs: Vec<Option<RuntimeValue>>,
+    cur_block: usize,
+}
+
+impl<'a> RegionState<'a> {
+    fn empty_entry(region_name: &'static str, params: &'a [RuntimeValue]) -> Self {
+        Self {
+            region_name,
+            params,
+            ret_val: None,
+            block_params: Vec::new(),
+            regs: Vec::new(),
+            cur_block: 0,
+        }
+    }
+
+    fn read(&self, op: &Operand) -> RuntimeValue {
+        match op {
+            Operand::Unit => RuntimeValue::Unit,
+            Operand::Bool(b) => RuntimeValue::Bool(*b),
+            Operand::I64(n) => RuntimeValue::I64(*n),
+            Operand::Param(i) => self.params[*i as usize].clone(),
+            Operand::Ret => self.ret_val.expect("$ret bound in post").clone(),
+            Operand::BlockParam(i) => self.block_params[*i as usize].clone(),
+            Operand::Reg(r) => self.regs[*r as usize]
+                .as_ref()
+                .expect("dominating SSA register initialized")
+                .clone(),
+        }
+    }
+
+    fn snapshot_locals(&self) -> BTreeMap<String, Value> {
+        let mut map = BTreeMap::new();
+        for (i, v) in self.params.iter().enumerate() {
+            map.insert(format!("${i}"), v.to_json());
+        }
+        if let Some(ret) = self.ret_val {
+            map.insert("$ret".to_owned(), ret.to_json());
+        }
+        for (i, v) in self.block_params.iter().enumerate() {
+            map.insert(format!("^{i}"), v.to_json());
+        }
+        for (r, v_opt) in self.regs.iter().enumerate() {
+            if let Some(v) = v_opt {
+                map.insert(format!("%{r}"), v.to_json());
+            }
+        }
+        map
+    }
+}
+
+/// Runs all `test` declarations in deterministic order (aliased tests sorted by alias first,
+/// followed by unaliased tests sorted by `NodeId`).
+pub fn run_tests(module: &Module, config: &VmConfig) -> Vec<TestResult> {
+    run_selected_tests(module, config, None)
+}
+
+pub fn run_selected_tests(
+    module: &Module,
+    config: &VmConfig,
+    only_ids: Option<&BTreeSet<NodeId>>,
+) -> Vec<TestResult> {
+    let mut ordered_tests: Vec<&Node> = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for id in module.aliases.values() {
+        if let Some(node) = module.nodes.get(id) {
+            if node.kind == NodeKind::Test
+                && only_ids.is_none_or(|filter| filter.contains(id))
+                && seen.insert(*id)
+            {
+                ordered_tests.push(node);
+            }
+        }
+    }
+    for (id, node) in &module.nodes {
+        if node.kind == NodeKind::Test
+            && only_ids.is_none_or(|filter| filter.contains(id))
+            && seen.insert(*id)
+        {
+            ordered_tests.push(node);
+        }
+    }
+
+    ordered_tests
+        .into_iter()
+        .map(|test| Vm::new(module, config.clone(), Some(&test.mocks)).exec_test(test))
+        .collect()
+}
+
+fn compute_region_dominators(region: &Region) -> Vec<BTreeSet<usize>> {
+    let n = region.blocks.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut reachable = vec![false; n];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(u) = stack.pop() {
+        for t in region.blocks[u].term.targets() {
+            let v = t.block as usize;
+            if v < n {
+                preds[v].push(u);
+                if !reachable[v] {
+                    reachable[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    let all_reach: BTreeSet<usize> = (0..n).filter(|&i| reachable[i]).collect();
+    let mut dom: Vec<BTreeSet<usize>> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                BTreeSet::from([0])
+            } else if reachable[i] {
+                all_reach.clone()
+            } else {
+                BTreeSet::new()
+            }
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 1..n {
+            if !reachable[b] {
+                continue;
+            }
+            let mut reach_preds = preds[b].iter().copied().filter(|&p| reachable[p]);
+            let Some(first_p) = reach_preds.next() else {
+                continue;
+            };
+            let mut new_set = dom[first_p].clone();
+            for p in reach_preds {
+                new_set.retain(|x| dom[p].contains(x));
+            }
+            new_set.insert(b);
+            if new_set != dom[b] {
+                dom[b] = new_set;
+                changed = true;
+            }
+        }
+    }
+    dom
+}

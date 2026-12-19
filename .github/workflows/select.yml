@@ -1,0 +1,63 @@
+name: Epoch Natural Selection
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: write
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build BAIFAI toolchain
+        run: cargo build --release
+      - name: Collect Ed25519-signed evolution receipts from GitHub Issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/epoch-receipts
+          gh issue list --repo "${{ github.repository }}" --label "evolution-receipt" --state open --limit 500 --json number,author,body > /tmp/raw_issues.json
+          python3 -c '
+          import json, pathlib, re
+          issues = json.loads(pathlib.Path("/tmp/raw_issues.json").read_text())
+          out_dir = pathlib.Path("/tmp/epoch-receipts")
+          for item in issues:
+              m = re.search(r"```json\s*(\{.*?\})\s*```", item.get("body", ""), re.S)
+              if not m:
+                  continue
+              try:
+                  rec = json.loads(m.group(1))
+                  # Bind GitHub API actor out-of-band so client Ed25519 signature over receipt_id stays valid
+                  # while Union-Find collapses all rotated keys under one GitHub account!
+                  rec["authenticated_github_actor"] = item["author"]["login"]
+                  (out_dir / f"issue_{item[\"number\"]}.json").write_text(json.dumps(rec))
+              except Exception:
+                  pass
+          '
+      - name: Score epoch posteriors and sign hash-chained population ledger
+        env:
+          BAIFAI_ROOT_KEY_JSON: ${{ secrets.BAIFAI_ROOT_SIGNING_KEY }}
+        run: |
+          SIGN_ARGS=()
+          if [ -n "$BAIFAI_ROOT_KEY_JSON" ]; then
+            umask 077
+            printf '%s\n' "$BAIFAI_ROOT_KEY_JSON" > /tmp/root-key.json
+            SIGN_ARGS=(--signing-key /tmp/root-key.json)
+          fi
+          ./target/release/baifai evolve score \
+            --population evolution/population.json \
+            --receipts /tmp/epoch-receipts \
+            --auto-promote \
+            "${SIGN_ARGS[@]}" \
+            --pretty > /tmp/selection-report.json
+          rm -f /tmp/root-key.json
+          cat /tmp/selection-report.json
+      - name: Re-verify Quarantine Gate after selection
+        run: ./target/release/baifai evolve quarantine

@@ -1,0 +1,33 @@
+# BAIFAI 2.0 — Binary Container v2 and Content Identity
+
+## 1. 48-Byte Container Header
+
+| Offset | Size | Field |
+|---:|---:|---|
+| `0` | `7` | Magic prefix `BAIFAI\0` |
+| `7` | `1` | Container format version `0x02` |
+| `8` | `2` | Flags (`u16le`): `0x0001 = PARTIAL` (contains holes), `0x0002 = HAS_CERTS` |
+| `10` | `2` | Reserved (`0x0000`) |
+| `12` | `4` | Payload byte length (`u32le`) |
+| `16` | `32` | SHA-256 digest of payload bytes |
+| `48` | `payload_len` | Sectioned canonical binary SSA payload |
+
+Maximum file size: `67,108,864` bytes (64 MiB). Header magic, version, flags, exact length, and SHA-256 digest are verified before payload decoding.
+
+## 2. Sectioned Payload Layout
+
+Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (signed `i64` inline literals).
+
+1. **Header Metadata:** `ir_version: u32le` (`2`), `module_name` (`uleb128` byte length + UTF-8).
+2. **Section 1 — Type Table:** Bottom-up topologically deduplicated structural types (`0x00..0x04` primitives; `0x10` `Tuple`, `0x11` `Sum`, `0x12` `List`, `0x13` `Map`), guaranteeing child `TypeIdx < parent_idx`.
+3. **Section 2 — Constant Pools:** Deduplicated sorted UTF-8 String Pool (`StrIdx`) and Byte Blob Pool (`BlobIdx`).
+4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions (`0..R-1` canonical registers).
+5. **Section 4 — Sorted Alias Directory:** Strictly ascending `(alias_str_idx, NodeId: 32B)` pairs.
+6. **Section 5 — Optional Certificates:** Present iff `flags & 0x0002 != 0`; caches `VerificationCert` per `NodeId` without affecting semantic hashes.
+
+## 3. Cryptographic Content Identity Verification
+
+- **Standalone Node:** `SHA256("BAIFAI2:NODE\0" || canonical_node_bytes)`.
+- **Mutual-Recursion SCC:** `SccId = SHA256("BAIFAI2:SCC\0" || count || member_0 || ...)`; member $i$ receives `SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || u32le(i))`.
+- **`program_id`:** `SHA256("BAIFAI2:PROGRAM\0" || sorted_node_ids || sorted_alias_bindings)`.
+- On `decode_module`, every `NodeId` in Section 3 is recomputed and verified (`E_NODE_HASH_MISMATCH` on tampering). Because Section 3 and Section 4 are canonically sorted, declaration order in `.bf2.json` never alters `.bf` output bytes.
