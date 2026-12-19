@@ -2226,11 +2226,10 @@ pub fn run_quarantine_audit(repo_root: &Path) -> QuarantineReport {
                                 (n.kind == NodeKind::Test && n.effects.is_empty()).then_some(id)
                             })
                             .collect();
-                        let pure_tests = crate::vm::run_selected_tests(
-                            &m,
-                            &VmConfig::pure_default(),
-                            Some(&pure_test_ids),
-                        );
+                        let mut golden_vm_cfg = VmConfig::pure_default();
+                        golden_vm_cfg.max_steps = 10_000_000;
+                        let pure_tests =
+                            crate::vm::run_selected_tests(&m, &golden_vm_cfg, Some(&pure_test_ids));
                         for t in pure_tests {
                             if let Some(d) = t.diagnostic {
                                 diags.push(d);

@@ -295,10 +295,27 @@ def verify_binary_and_wire_metrics() -> dict:
     opt_hit_occurrences = compact_wire.count(opt_hit_ty)
     assert opt_hit_occurrences >= 12
 
+    # Verify self-hosting Stage-1/Stage-2 fixed-point binary (`examples/selfhost.bf`) 48-byte SHA-256 header & compression
+    sh_bf = (ROOT / "examples/selfhost.bf").read_bytes()
+    sh_wire_doc = json.loads((ROOT / "examples/selfhost.wire.json").read_bytes())
+    sh_compact_wire = json.dumps(sh_wire_doc, separators=(",", ":"))
+    assert sh_bf[:8] == b"BAIFAI\x00\x02", "invalid selfhost.bf v2 magic header"
+    sh_flags, sh_res, sh_plen = struct.unpack("<HHI", sh_bf[8:16])
+    assert sh_flags == 0 and sh_res == 0 and len(sh_bf) == 48 + sh_plen
+    assert hashlib.sha256(sh_bf[48:]).digest() == sh_bf[16:48], "selfhost.bf payload SHA-256 mismatch"
+    sh_decls = sh_wire_doc["declarations"]
+    assert len(sh_decls) == 179 and all("diverge" not in d.get("eff", []) for d in sh_decls)
+    sh_ratio = round(len(sh_compact_wire) / len(sh_bf), 2)
+    assert sh_ratio >= 5.5
+
     return {
         "raytracer_bf_bytes": len(bf_bytes),
         "raytracer_wire_compact_bytes": len(compact_wire),
         "wire_to_binary_compression_ratio": round(len(compact_wire) / len(bf_bytes), 2),
+        "selfhost_bf_bytes": len(sh_bf),
+        "selfhost_wire_compact_bytes": len(sh_compact_wire),
+        "selfhost_compression_ratio": sh_ratio,
+        "selfhost_sha256": hashlib.sha256(sh_bf).hexdigest(),
         "v1_vs_v2_micro_kernel_bytes": (len(v1_expr), len(v2_expr)),
         "v1_vs_v2_micro_kernel_tokens": (v1_tokens, v2_tokens),
         "v2_token_reduction_pct": round(100.0 * (1.0 - v2_tokens / v1_tokens), 1),

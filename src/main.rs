@@ -18,11 +18,12 @@ use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, Lo
 use baifai::ir::VerificationCert;
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{emit_smt2_for_node, refuted_diagnostics, verify_module, VerifyOptions};
-use baifai::vm::{run_selected_tests, run_tests, VmConfig};
+use baifai::vm::{run_selected_tests, run_tests, RuntimeValue, Vm, VmConfig};
 use baifai::wire::module_to_wire_json;
 use baifai::{CompileResult, Compiler};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -388,6 +389,17 @@ enum Command {
         genes_dir: PathBuf,
         #[command(flatten)]
         cache: CacheArgs,
+    },
+    /// Verify the Stage-0 -> Stage-1 -> Stage-2 self-hosting fixed-point bootstrap (`Stage2 == Stage1` bit-for-bit).
+    Bootstrap {
+        #[arg(long, default_value = "examples/selfhost.bf")]
+        stage1: PathBuf,
+        #[arg(long, default_value = "examples/selfhost.wire.json")]
+        wire: PathBuf,
+        #[arg(long)]
+        output_stage2: Option<PathBuf>,
+        #[arg(long, default_value_t = 500_000_000)]
+        max_steps: usize,
     },
     /// Start the stateful in-memory JSON-RPC speculative daemon (`fork`, `eval_candidates`, `evolve_report`).
     Serve,
@@ -1288,11 +1300,307 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Command::Bootstrap {
+            stage1,
+            wire,
+            output_stage2,
+            max_steps,
+        } => execute_bootstrap(
+            &stage1,
+            &wire,
+            output_stage2.as_deref(),
+            max_steps,
+            json_output,
+            pretty,
+        ),
+
         Command::Serve => {
             run_stdio_daemon().map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    baifai::ir::NodeId(digest).to_hex()
+}
+
+fn unwrap_selfhost_result(val: RuntimeValue, ctx: &str) -> Result<RuntimeValue, Diagnostic> {
+    match val {
+        RuntimeValue::Sum {
+            tag: 1, payload, ..
+        } => Ok((*payload).clone()),
+        RuntimeValue::Sum {
+            tag: 0, payload, ..
+        } => Err(Diagnostic::error(
+            "E_BOOTSTRAP",
+            format!("{ctx} returned Err({})", payload.display()),
+        )),
+        other => Err(Diagnostic::error(
+            "E_BOOTSTRAP",
+            format!("{ctx} returned unexpected value {}", other.display()),
+        )),
+    }
+}
+
+fn execute_bootstrap(
+    stage1_path: &Path,
+    wire_path: &Path,
+    output_stage2: Option<&Path>,
+    max_steps: usize,
+    json_output: bool,
+    pretty: bool,
+) -> Result<ExitCode, Vec<Diagnostic>> {
+    let stage1_bytes = read_bytes(stage1_path).map_err(|d| vec![d])?;
+    let wire_bytes = read_bytes(wire_path).map_err(|d| vec![d])?;
+    let stage1_res =
+        Compiler::without_cache().compile_bytes(&stage1_bytes, &stage1_path.to_string_lossy());
+    if !stage1_res.success() {
+        return Err(stage1_res.diagnostics);
+    }
+    let stage1_mod = stage1_res.module.unwrap();
+    if stage1_mod.has_holes() {
+        return Err(vec![Diagnostic::error(
+            "E_BOOTSTRAP",
+            "Stage-1 selfhost module contains unfilled typed holes",
+        )]);
+    }
+    let diverge_nodes = stage1_mod
+        .nodes
+        .values()
+        .filter(|n| n.effects.contains(&baifai::ir::Effect::Diverge))
+        .count();
+    if diverge_nodes != 0 {
+        return Err(vec![Diagnostic::error(
+            "E_BOOTSTRAP",
+            format!("Stage-1 selfhost module contains {diverge_nodes} non-total 'diverge' node(s)"),
+        )]);
+    }
+
+    let lookup_fn =
+        |m: &baifai::ir::Module, alias: &str| -> Result<baifai::ir::Node, Vec<Diagnostic>> {
+            let id = m.aliases.get(alias).ok_or_else(|| {
+                vec![Diagnostic::error(
+                    "E_BOOTSTRAP",
+                    format!("selfhost module missing required entrypoint '{alias}'"),
+                )]
+            })?;
+            Ok(m.nodes[id].clone())
+        };
+
+    let compile_fn1 = lookup_fn(&stage1_mod, "selfhost.compile_wire_to_bf")?;
+    let mut vm_cfg = VmConfig::pure_default();
+    vm_cfg.max_steps = max_steps;
+    vm_cfg.max_depth = 4_096;
+
+    // 1. Stage-1 compiles its own `.wire.json` inside the BAIFAI VM -> Stage-2 `.bf` bytes!
+    let mut vm1 = Vm::new(&stage1_mod, vm_cfg.clone(), None);
+    let stage2_val = vm1
+        .eval_function(&compile_fn1, vec![RuntimeValue::bytes(wire_bytes.clone())])
+        .map_err(|d| vec![d])?;
+    let stage1_compile_steps = vm1.steps();
+    let stage1_contract_steps = vm1.contract_steps();
+    let stage2_bytes =
+        match unwrap_selfhost_result(stage2_val, "Stage-1 selfhost.compile_wire_to_bf")
+            .map_err(|d| vec![d])?
+        {
+            RuntimeValue::Bytes(b) => (*b).clone(),
+            other => {
+                return Err(vec![Diagnostic::error(
+                    "E_BOOTSTRAP",
+                    format!("expected Stage-2 bytes, got {}", other.display()),
+                )])
+            }
+        };
+
+    if let Some(out_p) = output_stage2 {
+        atomic_write_bytes(out_p, &stage2_bytes).map_err(|d| vec![d])?;
+    }
+
+    let stage1_sha256 = sha256_hex(&stage1_bytes);
+    let stage2_sha256 = sha256_hex(&stage2_bytes);
+    let fixed_point = stage1_bytes == stage2_bytes;
+    if !fixed_point {
+        return Err(vec![Diagnostic::error(
+            "E_BOOTSTRAP_MISMATCH",
+            format!(
+                "Stage-1 -> Stage-2 fixed-point mismatch: Stage-1 ({} B, sha256={stage1_sha256}) != Stage-2 ({} B, sha256={stage2_sha256})",
+                stage1_bytes.len(),
+                stage2_bytes.len()
+            ),
+        )]);
+    }
+
+    // 2. Load Stage-2 and have Stage-2 static-check and binary-roundtrip itself!
+    let stage2_mod = decode_module(&stage2_bytes).map_err(|d| vec![d])?;
+    let check_fn2 = lookup_fn(&stage2_mod, "selfhost.check_bf")?;
+    let roundtrip_fn2 = lookup_fn(&stage2_mod, "selfhost.roundtrip_bf")?;
+    let compile_fn2 = lookup_fn(&stage2_mod, "selfhost.compile_wire_to_bf")?;
+    let run_fn2 = lookup_fn(&stage2_mod, "selfhost.run_bf_tests")?;
+
+    let mut vm2_chk = Vm::new(&stage2_mod, vm_cfg.clone(), None);
+    let self_pid_val = vm2_chk
+        .eval_function(&check_fn2, vec![RuntimeValue::bytes(stage2_bytes.clone())])
+        .map_err(|d| vec![d])?;
+    let self_checked_pid = match unwrap_selfhost_result(self_pid_val, "Stage-2 selfhost.check_bf")
+        .map_err(|d| vec![d])?
+    {
+        RuntimeValue::Str(s) => (*s).clone(),
+        other => other.display(),
+    };
+    let stage2_self_check_steps = vm2_chk.steps();
+    if self_checked_pid != stage1_mod.program_id() {
+        return Err(vec![Diagnostic::error(
+            "E_BOOTSTRAP_MISMATCH",
+            format!(
+                "Stage-2 self-check program_id '{}' != Stage-0 '{}'",
+                self_checked_pid,
+                stage1_mod.program_id()
+            ),
+        )]);
+    }
+
+    let mut vm2_rt = Vm::new(&stage2_mod, vm_cfg.clone(), None);
+    let rt_val = vm2_rt
+        .eval_function(
+            &roundtrip_fn2,
+            vec![RuntimeValue::bytes(stage2_bytes.clone())],
+        )
+        .map_err(|d| vec![d])?;
+    let rt_bytes = match unwrap_selfhost_result(rt_val, "Stage-2 selfhost.roundtrip_bf")
+        .map_err(|d| vec![d])?
+    {
+        RuntimeValue::Bytes(b) => (*b).clone(),
+        _ => Vec::new(),
+    };
+    if rt_bytes != stage2_bytes {
+        return Err(vec![Diagnostic::error(
+            "E_BOOTSTRAP_MISMATCH",
+            "Stage-2 binary decode->encode roundtrip on itself differed from Stage-2 bytes",
+        )]);
+    }
+
+    // 3. Stage-2 cross-compiles example corpus (`core`, `io`, `holes`, `raytracer`) bit-identically
+    //    and executes `core.bf` and `io.bf` on Stage-2's meta-circular Register VM!
+    let examples_dir = stage1_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("examples"));
+    let mut corpus_verified = Vec::new();
+    for ex_name in ["core", "io", "holes", "raytracer"] {
+        let ex_wire = examples_dir.join(format!("{ex_name}.wire.json"));
+        let ex_bf = examples_dir.join(format!("{ex_name}.bf"));
+        if ex_wire.is_file() && ex_bf.is_file() {
+            let w = read_bytes(&ex_wire).map_err(|d| vec![d])?;
+            let exp_b = read_bytes(&ex_bf).map_err(|d| vec![d])?;
+            let mut vmc = Vm::new(&stage2_mod, vm_cfg.clone(), None);
+            let out_v = vmc
+                .eval_function(&compile_fn2, vec![RuntimeValue::bytes(w)])
+                .map_err(|d| vec![d])?;
+            let got_b = match unwrap_selfhost_result(out_v, ex_name).map_err(|d| vec![d])? {
+                RuntimeValue::Bytes(b) => (*b).clone(),
+                _ => Vec::new(),
+            };
+            if got_b != exp_b {
+                return Err(vec![Diagnostic::error(
+                    "E_BOOTSTRAP_MISMATCH",
+                    format!("Stage-2 compiled '{ex_name}' differently from golden .bf"),
+                )]);
+            }
+            corpus_verified.push(json!({
+                "example": ex_name,
+                "bf_bytes": got_b.len(),
+                "sha256": sha256_hex(&got_b),
+                "compile_steps": vmc.steps(),
+                "bit_exact": true,
+            }));
+        }
+    }
+
+    let mut meta_vm_runs = Vec::new();
+    for (ex_name, allow_io) in [("core", false), ("io", true)] {
+        let ex_bf = examples_dir.join(format!("{ex_name}.bf"));
+        if ex_bf.is_file() {
+            let b = read_bytes(&ex_bf).map_err(|d| vec![d])?;
+            let mut vmr = Vm::new(&stage2_mod, vm_cfg.clone(), None);
+            let reps_v = vmr
+                .eval_function(
+                    &run_fn2,
+                    vec![
+                        RuntimeValue::bytes(b),
+                        RuntimeValue::Bool(allow_io),
+                        RuntimeValue::I64(50_000),
+                    ],
+                )
+                .map_err(|d| vec![d])?;
+            let reps_list = match unwrap_selfhost_result(reps_v, ex_name).map_err(|d| vec![d])? {
+                RuntimeValue::List(_, items) => items.to_vec(),
+                _ => Vec::new(),
+            };
+            for item in reps_list {
+                if let RuntimeValue::Tuple(fields) = item {
+                    let tname = fields[0].display();
+                    let passed = fields[1] == RuntimeValue::Bool(true);
+                    if !passed {
+                        return Err(vec![Diagnostic::error(
+                            "E_BOOTSTRAP",
+                            format!(
+                                "Stage-2 meta-VM failed test '{tname}' in '{ex_name}': {}",
+                                fields[4].display()
+                            ),
+                        )]);
+                    }
+                    meta_vm_runs.push(json!({
+                        "module": ex_name,
+                        "test": tname,
+                        "passed": passed,
+                        "guest_steps": fields[2].to_json(),
+                        "guest_contract_steps": fields[3].to_json(),
+                        "output": fields[4].display(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let summary = json!({
+        "fixed_point_verified": true,
+        "program_id": stage1_mod.program_id(),
+        "node_count": stage1_mod.nodes.len(),
+        "alias_count": stage1_mod.aliases.len(),
+        "diverge_node_count": diverge_nodes,
+        "hole_count": 0,
+        "wire_bytes": wire_bytes.len(),
+        "stage1_bf_bytes": stage1_bytes.len(),
+        "stage2_bf_bytes": stage2_bytes.len(),
+        "stage1_sha256": stage1_sha256,
+        "stage2_sha256": stage2_sha256,
+        "stage1_to_stage2_steps": stage1_compile_steps,
+        "stage1_to_stage2_contract_steps": stage1_contract_steps,
+        "stage2_self_check_steps": stage2_self_check_steps,
+        "stage2_self_roundtrip_verified": true,
+        "corpus_bit_exact": corpus_verified,
+        "meta_vm_tests": meta_vm_runs,
+    });
+
+    if json_output {
+        emit(&summary, pretty);
+    } else {
+        println!(
+            "BOOTSTRAP FIXED POINT VERIFIED: Stage-1 ({} B) == Stage-2 ({} B)\n  sha256:     {}\n  program_id: {}\n  nodes:      {} ({} aliases, 0 diverge, 0 holes)\n  steps:      {} self-compile, {} self-check\n  corpus:     {} golden example(s) compiled bit-identically by Stage-2",
+            stage1_bytes.len(),
+            stage2_bytes.len(),
+            summary["stage2_sha256"].as_str().unwrap(),
+            stage1_mod.program_id(),
+            stage1_mod.nodes.len(),
+            stage1_mod.aliases.len(),
+            stage1_compile_steps,
+            stage2_self_check_steps,
+            corpus_verified.len(),
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn execute_evolve(

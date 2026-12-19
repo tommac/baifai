@@ -21,6 +21,7 @@ baifai commit BASE.bf PATCH.json OUT.bf [--verify] [--require-proven]
                                         [--allow-partial] [--json]
 baifai sync [--population PATH] [--genes-dir PATH] [--channel adaptive|stable]
 baifai evolve (status | report | propose | quarantine | score | recombine | cluster)
+baifai bootstrap [--stage1 PATH] [--wire PATH] [--output-stage2 PATH] [--json]
 baifai serve
 ```
 

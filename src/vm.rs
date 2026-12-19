@@ -9,26 +9,173 @@ use crate::wire::bytes_to_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+const LIST_CHUNK_BITS: usize = 8;
+const LIST_CHUNK_SIZE: usize = 1 << LIST_CHUNK_BITS;
+const LIST_CHUNK_MASK: usize = LIST_CHUNK_SIZE - 1;
+
+/// O(1)-indexed persistent chunked sequence (`256`-element CoW `Rc` chunks) eliminating quadratic
+/// copying when persistent arena lists grow across SSA stack frames.
+#[derive(Clone, Debug, Default)]
+pub struct PersistentList {
+    chunks: Rc<Vec<Rc<Vec<RuntimeValue>>>>,
+    len: usize,
+}
+
+impl PersistentList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_vec(items: Vec<RuntimeValue>) -> Self {
+        let len = items.len();
+        if len == 0 {
+            return Self::new();
+        }
+        let mut chunks = Vec::with_capacity(len.div_ceil(LIST_CHUNK_SIZE));
+        let mut cur = Vec::with_capacity(len.min(LIST_CHUNK_SIZE));
+        for v in items {
+            cur.push(v);
+            if cur.len() == LIST_CHUNK_SIZE {
+                chunks.push(Rc::new(cur));
+                cur = Vec::new();
+            }
+        }
+        if !cur.is_empty() {
+            chunks.push(Rc::new(cur));
+        }
+        Self {
+            chunks: Rc::new(chunks),
+            len,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, idx: usize) -> Option<&RuntimeValue> {
+        if idx >= self.len {
+            None
+        } else {
+            Some(&self.chunks[idx >> LIST_CHUNK_BITS][idx & LIST_CHUNK_MASK])
+        }
+    }
+
+    pub fn push(&mut self, val: RuntimeValue) {
+        let outer = Rc::make_mut(&mut self.chunks);
+        if (self.len & LIST_CHUNK_MASK) == 0 {
+            let mut chunk = Vec::with_capacity(16);
+            chunk.push(val);
+            outer.push(Rc::new(chunk));
+        } else if let Some(last) = outer.last_mut() {
+            Rc::make_mut(last).push(val);
+        }
+        self.len += 1;
+    }
+
+    pub fn set(&mut self, idx: usize, val: RuntimeValue) -> bool {
+        if idx >= self.len {
+            return false;
+        }
+        let outer = Rc::make_mut(&mut self.chunks);
+        Rc::make_mut(&mut outer[idx >> LIST_CHUNK_BITS])[idx & LIST_CHUNK_MASK] = val;
+        true
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &RuntimeValue> {
+        self.chunks.iter().flat_map(|c| c.iter())
+    }
+
+    pub fn to_vec(&self) -> Vec<RuntimeValue> {
+        let mut out = Vec::with_capacity(self.len);
+        out.extend(self.iter().cloned());
+        out
+    }
+}
+
+impl PartialEq for PersistentList {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && (Rc::ptr_eq(&self.chunks, &other.chunks) || self.iter().eq(other.iter()))
+    }
+}
+
+impl Eq for PersistentList {}
+
+impl PartialOrd for PersistentList {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PersistentList {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if Rc::ptr_eq(&self.chunks, &other.chunks) && self.len == other.len {
+            std::cmp::Ordering::Equal
+        } else {
+            self.iter().cmp(other.iter())
+        }
+    }
+}
 
 /// Canonical runtime value with total structural ordering (`Ord`) for deterministic maps and equality.
+/// Heap payloads use copy-on-write `Rc` handles for O(1) persistent SSA register passing.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RuntimeValue {
     Unit,
     Bool(bool),
     I64(i64),
-    Bytes(Vec<u8>),
-    Str(String),
-    Tuple(Vec<RuntimeValue>),
+    Bytes(Rc<Vec<u8>>),
+    Str(Rc<String>),
+    Tuple(Rc<Vec<RuntimeValue>>),
     Sum {
         tag: u32,
-        ty: Type,
-        payload: Box<RuntimeValue>,
+        ty: Rc<Type>,
+        payload: Rc<RuntimeValue>,
     },
-    List(Type, Vec<RuntimeValue>),
-    Map(Type, Type, BTreeMap<RuntimeValue, RuntimeValue>),
+    List(Rc<Type>, PersistentList),
+    Map(Rc<Type>, Rc<Type>, Rc<BTreeMap<RuntimeValue, RuntimeValue>>),
 }
 
 impl RuntimeValue {
+    pub fn bytes(b: Vec<u8>) -> Self {
+        Self::Bytes(Rc::new(b))
+    }
+
+    pub fn str(s: String) -> Self {
+        Self::Str(Rc::new(s))
+    }
+
+    pub fn tuple(items: Vec<RuntimeValue>) -> Self {
+        if items.is_empty() {
+            Self::Unit
+        } else {
+            Self::Tuple(Rc::new(items))
+        }
+    }
+
+    pub fn sum(tag: u32, ty: Type, payload: RuntimeValue) -> Self {
+        Self::Sum {
+            tag,
+            ty: Rc::new(ty),
+            payload: Rc::new(payload),
+        }
+    }
+
+    pub fn list(elem_ty: Type, items: Vec<RuntimeValue>) -> Self {
+        Self::List(Rc::new(elem_ty), PersistentList::from_vec(items))
+    }
+
+    pub fn map(key_ty: Type, val_ty: Type, entries: BTreeMap<RuntimeValue, RuntimeValue>) -> Self {
+        Self::Map(Rc::new(key_ty), Rc::new(val_ty), Rc::new(entries))
+    }
+
     pub fn runtime_type(&self) -> Type {
         match self {
             Self::Unit => Type::Unit,
@@ -43,9 +190,9 @@ impl RuntimeValue {
                     Type::Tuple(items.iter().map(Self::runtime_type).collect())
                 }
             }
-            Self::Sum { ty, .. } => ty.clone(),
-            Self::List(t, _) => Type::List(Box::new(t.clone())),
-            Self::Map(k, v, _) => Type::Map(Box::new(k.clone()), Box::new(v.clone())),
+            Self::Sum { ty, .. } => (**ty).clone(),
+            Self::List(t, _) => Type::List(Box::new((**t).clone())),
+            Self::Map(k, v, _) => Type::Map(Box::new((**k).clone()), Box::new((**v).clone())),
         }
     }
 
@@ -55,7 +202,7 @@ impl RuntimeValue {
             Self::Bool(b) => b.to_string(),
             Self::I64(n) => n.to_string(),
             Self::Bytes(b) => format!("0x{}", bytes_to_hex(b)),
-            Self::Str(s) => s.clone(),
+            Self::Str(s) => (**s).clone(),
             _ => self.to_json().to_string(),
         }
     }
@@ -66,7 +213,7 @@ impl RuntimeValue {
             Self::Bool(b) => Value::Bool(*b),
             Self::I64(n) => json!(*n),
             Self::Bytes(b) => json!({ "bytes": bytes_to_hex(b) }),
-            Self::Str(s) => json!(s),
+            Self::Str(s) => json!(**s),
             Self::Tuple(items) => {
                 json!({ "tuple": items.iter().map(Self::to_json).collect::<Vec<_>>() })
             }
@@ -85,19 +232,11 @@ impl RuntimeValue {
     }
 
     pub fn option_none(inner_ty: Type) -> Self {
-        Self::Sum {
-            tag: 0,
-            ty: Type::Sum(vec![Type::Unit, inner_ty]),
-            payload: Box::new(Self::Unit),
-        }
+        Self::sum(0, Type::Sum(vec![Type::Unit, inner_ty]), Self::Unit)
     }
 
     pub fn option_some(inner_ty: Type, val: RuntimeValue) -> Self {
-        Self::Sum {
-            tag: 1,
-            ty: Type::Sum(vec![Type::Unit, inner_ty]),
-            payload: Box::new(val),
-        }
+        Self::sum(1, Type::Sum(vec![Type::Unit, inner_ty]), val)
     }
 }
 
@@ -259,6 +398,7 @@ pub struct Vm<'a> {
     output: String,
     frames: Vec<ActiveFrame>,
     trace: ExecutionTrace,
+    dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
 }
 
 static EMPTY_MOCKS: std::sync::OnceLock<TestMocks> = std::sync::OnceLock::new();
@@ -276,7 +416,20 @@ impl<'a> Vm<'a> {
             output: String::new(),
             frames: Vec::new(),
             trace: ExecutionTrace::default(),
+            dom_cache: BTreeMap::new(),
         }
+    }
+
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    pub fn contract_steps(&self) -> usize {
+        self.contract_steps
+    }
+
+    pub fn output(&self) -> &str {
+        &self.output
     }
 
     fn record_event(&mut self, ev: TraceEvent) {
@@ -421,18 +574,22 @@ impl<'a> Vm<'a> {
             cur_block: 0,
         };
 
-        // Map reg_id -> defining instruction for automatic `assert` failure decomposition
-        let mut reg_insts: Vec<Option<&Inst>> = vec![None; reg_len];
-        for b in &region.blocks {
-            for inst in &b.insts {
-                if (inst.dst as usize) < reg_len {
-                    reg_insts[inst.dst as usize] = Some(inst);
-                }
-            }
-        }
-
-        let dom = compute_region_dominators(region);
-        let mut loop_last_dec: Vec<Option<i64>> = vec![None; region.blocks.len()];
+        let has_loops = region.blocks.iter().any(|b| b.is_loop);
+        let dom = if has_loops {
+            Some(
+                self.dom_cache
+                    .entry((node.id, region_name))
+                    .or_insert_with(|| Rc::new(compute_region_dominators(region)))
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let mut loop_last_dec: Vec<Option<i64>> = if has_loops {
+            vec![None; region.blocks.len()]
+        } else {
+            Vec::new()
+        };
         let mut prev_block: Option<usize> = None;
 
         loop {
@@ -443,16 +600,18 @@ impl<'a> Vm<'a> {
                 top.block = b_idx as u32;
                 top.reg = None;
             }
-            self.record_event(TraceEvent::Block {
-                node_id: node.id.to_hex(),
-                region: region_name.to_owned(),
-                block: b_idx as u32,
-                block_args: state
-                    .block_params
-                    .iter()
-                    .map(RuntimeValue::to_json)
-                    .collect(),
-            });
+            if self.config.record_trace {
+                self.record_event(TraceEvent::Block {
+                    node_id: node.id.to_hex(),
+                    region: region_name.to_owned(),
+                    block: b_idx as u32,
+                    block_args: state
+                        .block_params
+                        .iter()
+                        .map(RuntimeValue::to_json)
+                        .collect(),
+                });
+            }
 
             // Execute flat SSA instructions in block
             for inst in &block.insts {
@@ -462,7 +621,7 @@ impl<'a> Vm<'a> {
                 }
                 self.tick(node, &coord, &state)?;
                 let val =
-                    self.exec_inst(node, inst, &coord, &state, &reg_insts, caller_dec_for_self)?;
+                    self.exec_inst(node, region, inst, &coord, &state, caller_dec_for_self)?;
                 state.regs[inst.dst as usize] = Some(val);
             }
 
@@ -493,8 +652,10 @@ impl<'a> Vm<'a> {
                         ));
                     };
                     if let Some(p_idx) = prev_block {
-                        let is_own_back_edge =
-                            dom.get(p_idx).is_some_and(|dset| dset.contains(&b_idx));
+                        let is_own_back_edge = dom
+                            .as_ref()
+                            .and_then(|d| d.get(p_idx))
+                            .is_some_and(|dset| dset.contains(&b_idx));
                         if is_own_back_edge {
                             // True dominating loop back-edge re-entry: must satisfy 0 <= curr_dec < prev_dec
                             if curr_dec < 0 {
@@ -620,28 +781,34 @@ impl<'a> Vm<'a> {
     fn exec_inst(
         &mut self,
         node: &Node,
+        region: &Region,
         inst: &Inst,
         coord: &Coord,
         state: &RegionState<'_>,
-        reg_insts: &[Option<&Inst>],
         caller_dec_for_self: Option<i64>,
     ) -> Result<RuntimeValue, Diagnostic> {
         let i64_val = |op: &Operand| -> i64 {
-            match state.read(op) {
-                RuntimeValue::I64(n) => n,
-                other => panic!("typechecked VM expected i64, got {other:?}"),
+            match op {
+                Operand::I64(n) => *n,
+                _ => match state.read_ref(op) {
+                    Some(RuntimeValue::I64(n)) => *n,
+                    other => panic!("typechecked VM expected i64, got {other:?}"),
+                },
             }
         };
         let bool_val = |op: &Operand| -> bool {
-            match state.read(op) {
-                RuntimeValue::Bool(b) => b,
-                other => panic!("typechecked VM expected bool, got {other:?}"),
+            match op {
+                Operand::Bool(b) => *b,
+                _ => match state.read_ref(op) {
+                    Some(RuntimeValue::Bool(b)) => *b,
+                    other => panic!("typechecked VM expected bool, got {other:?}"),
+                },
             }
         };
 
         match &inst.op {
-            InstOp::ConstStr(s) => Ok(RuntimeValue::Str(s.clone())),
-            InstOp::ConstBytes(b) => Ok(RuntimeValue::Bytes(b.clone())),
+            InstOp::ConstStr(s) => Ok(RuntimeValue::str(s.clone())),
+            InstOp::ConstBytes(b) => Ok(RuntimeValue::bytes(b.clone())),
             InstOp::Copy(a) => Ok(state.read(a)),
 
             InstOp::Add(a, b) => i64_val(a)
@@ -788,45 +955,43 @@ impl<'a> Vm<'a> {
                 if ops.is_empty() {
                     Ok(RuntimeValue::Unit)
                 } else {
-                    Ok(RuntimeValue::Tuple(
+                    Ok(RuntimeValue::tuple(
                         ops.iter().map(|o| state.read(o)).collect(),
                     ))
                 }
             }
-            InstOp::Proj(idx, tup) => match state.read(tup) {
-                RuntimeValue::Tuple(mut items) => Ok(items.swap_remove(*idx as usize)),
+            InstOp::Proj(idx, tup) => match state.read_ref(tup) {
+                Some(RuntimeValue::Tuple(items)) => Ok(items[*idx as usize].clone()),
                 _ => unreachable!("checked tuple"),
             },
-            InstOp::Inj(idx, ty, val) => Ok(RuntimeValue::Sum {
-                tag: *idx,
-                ty: ty.canonicalize(),
-                payload: Box::new(state.read(val)),
-            }),
+            InstOp::Inj(idx, ty, val) => {
+                Ok(RuntimeValue::sum(*idx, ty.canonicalize(), state.read(val)))
+            }
 
-            InstOp::StrLen(s) => match state.read(s) {
-                RuntimeValue::Str(text) => Ok(RuntimeValue::I64(text.len() as i64)),
+            InstOp::StrLen(s) => match state.read_ref(s) {
+                Some(RuntimeValue::Str(text)) => Ok(RuntimeValue::I64(text.len() as i64)),
                 _ => unreachable!(),
             },
-            InstOp::BytesLen(b) => match state.read(b) {
-                RuntimeValue::Bytes(bytes) => Ok(RuntimeValue::I64(bytes.len() as i64)),
+            InstOp::BytesLen(b) => match state.read_ref(b) {
+                Some(RuntimeValue::Bytes(bytes)) => Ok(RuntimeValue::I64(bytes.len() as i64)),
                 _ => unreachable!(),
             },
-            InstOp::StrConcat(a, b) => match (state.read(a), state.read(b)) {
-                (RuntimeValue::Str(mut left), RuntimeValue::Str(right)) => {
-                    left.push_str(&right);
+            InstOp::StrConcat(a, b) => match (state.read(a), state.read_ref(b)) {
+                (RuntimeValue::Str(mut left), Some(RuntimeValue::Str(right))) => {
+                    Rc::make_mut(&mut left).push_str(right);
                     Ok(RuntimeValue::Str(left))
                 }
                 _ => unreachable!(),
             },
-            InstOp::BytesConcat(a, b) => match (state.read(a), state.read(b)) {
-                (RuntimeValue::Bytes(mut left), RuntimeValue::Bytes(right)) => {
-                    left.extend_from_slice(&right);
+            InstOp::BytesConcat(a, b) => match (state.read(a), state.read_ref(b)) {
+                (RuntimeValue::Bytes(mut left), Some(RuntimeValue::Bytes(right))) => {
+                    Rc::make_mut(&mut left).extend_from_slice(right);
                     Ok(RuntimeValue::Bytes(left))
                 }
                 _ => unreachable!(),
             },
             InstOp::StrSlice(s, lo, hi) => {
-                let RuntimeValue::Str(text) = state.read(s) else {
+                let Some(RuntimeValue::Str(text)) = state.read_ref(s) else {
                     unreachable!()
                 };
                 let l = i64_val(lo);
@@ -837,13 +1002,13 @@ impl<'a> Vm<'a> {
                 match text.get((l as usize)..(h as usize)) {
                     Some(sub) => Ok(RuntimeValue::option_some(
                         Type::Str,
-                        RuntimeValue::Str(sub.to_owned()),
+                        RuntimeValue::str(sub.to_owned()),
                     )),
                     None => Ok(RuntimeValue::option_none(Type::Str)),
                 }
             }
             InstOp::BytesSlice(b, lo, hi) => {
-                let RuntimeValue::Bytes(bytes) = state.read(b) else {
+                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(b) else {
                     unreachable!()
                 };
                 let l = i64_val(lo);
@@ -853,11 +1018,11 @@ impl<'a> Vm<'a> {
                 }
                 Ok(RuntimeValue::option_some(
                     Type::Bytes,
-                    RuntimeValue::Bytes(bytes[(l as usize)..(h as usize)].to_vec()),
+                    RuntimeValue::bytes(bytes[(l as usize)..(h as usize)].to_vec()),
                 ))
             }
             InstOp::ByteAt(b, idx) => {
-                let RuntimeValue::Bytes(bytes) = state.read(b) else {
+                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(b) else {
                     unreachable!()
                 };
                 let i = i64_val(idx);
@@ -870,25 +1035,31 @@ impl<'a> Vm<'a> {
                     ))
                 }
             }
-            InstOp::StrToBytes(s) => match state.read(s) {
-                RuntimeValue::Str(text) => Ok(RuntimeValue::Bytes(text.into_bytes())),
+            InstOp::StrToBytes(s) => match state.read_ref(s) {
+                Some(RuntimeValue::Str(text)) => Ok(RuntimeValue::bytes(text.as_bytes().to_vec())),
                 _ => unreachable!(),
             },
-            InstOp::BytesToStr(b) => match state.read(b) {
-                RuntimeValue::Bytes(bytes) => match String::from_utf8(bytes) {
-                    Ok(s) => Ok(RuntimeValue::option_some(Type::Str, RuntimeValue::Str(s))),
+            InstOp::BytesToStr(b) => match state.read_ref(b) {
+                Some(RuntimeValue::Bytes(bytes)) => match std::str::from_utf8(bytes) {
+                    Ok(s) => Ok(RuntimeValue::option_some(
+                        Type::Str,
+                        RuntimeValue::str(s.to_owned()),
+                    )),
                     Err(_) => Ok(RuntimeValue::option_none(Type::Str)),
                 },
                 _ => unreachable!(),
             },
 
-            InstOp::ListNew(ty) => Ok(RuntimeValue::List(ty.canonicalize(), Vec::new())),
-            InstOp::ListOf(ty, ops) => Ok(RuntimeValue::List(
+            InstOp::ListNew(ty) => Ok(RuntimeValue::List(
+                Rc::new(ty.canonicalize()),
+                PersistentList::new(),
+            )),
+            InstOp::ListOf(ty, ops) => Ok(RuntimeValue::list(
                 ty.canonicalize(),
                 ops.iter().map(|o| state.read(o)).collect(),
             )),
-            InstOp::ListLen(xs) => match state.read(xs) {
-                RuntimeValue::List(_, items) => Ok(RuntimeValue::I64(items.len() as i64)),
+            InstOp::ListLen(xs) => match state.read_ref(xs) {
+                Some(RuntimeValue::List(_, items)) => Ok(RuntimeValue::I64(items.len() as i64)),
                 _ => unreachable!(),
             },
             InstOp::ListPush(xs, v) => match state.read(xs) {
@@ -898,13 +1069,15 @@ impl<'a> Vm<'a> {
                 }
                 _ => unreachable!(),
             },
-            InstOp::ListGet(xs, idx) => match state.read(xs) {
-                RuntimeValue::List(ty, items) => {
+            InstOp::ListGet(xs, idx) => match state.read_ref(xs) {
+                Some(RuntimeValue::List(ty, items)) => {
                     let i = i64_val(idx);
-                    if i < 0 || (i as usize) >= items.len() {
-                        Ok(RuntimeValue::option_none(ty))
+                    if i < 0 {
+                        Ok(RuntimeValue::option_none((**ty).clone()))
+                    } else if let Some(elem) = items.get(i as usize) {
+                        Ok(RuntimeValue::option_some((**ty).clone(), elem.clone()))
                     } else {
-                        Ok(RuntimeValue::option_some(ty, items[i as usize].clone()))
+                        Ok(RuntimeValue::option_none((**ty).clone()))
                     }
                 }
                 _ => unreachable!(),
@@ -912,11 +1085,10 @@ impl<'a> Vm<'a> {
             InstOp::ListSet(xs, idx, v) => match state.read(xs) {
                 RuntimeValue::List(ty, mut items) => {
                     let i = i64_val(idx);
-                    let list_ty = Type::List(Box::new(ty.clone()));
-                    if i < 0 || (i as usize) >= items.len() {
+                    let list_ty = Type::List(Box::new((*ty).clone()));
+                    if i < 0 || !items.set(i as usize, state.read(v)) {
                         Ok(RuntimeValue::option_none(list_ty))
                     } else {
-                        items[i as usize] = state.read(v);
                         Ok(RuntimeValue::option_some(
                             list_ty,
                             RuntimeValue::List(ty, items),
@@ -926,43 +1098,47 @@ impl<'a> Vm<'a> {
                 _ => unreachable!(),
             },
 
-            InstOp::MapNew(k, v) => Ok(RuntimeValue::Map(
+            InstOp::MapNew(k, v) => Ok(RuntimeValue::map(
                 k.canonicalize(),
                 v.canonicalize(),
                 BTreeMap::new(),
             )),
-            InstOp::MapLen(m) => match state.read(m) {
-                RuntimeValue::Map(_, _, entries) => Ok(RuntimeValue::I64(entries.len() as i64)),
+            InstOp::MapLen(m) => match state.read_ref(m) {
+                Some(RuntimeValue::Map(_, _, entries)) => {
+                    Ok(RuntimeValue::I64(entries.len() as i64))
+                }
                 _ => unreachable!(),
             },
-            InstOp::MapGet(m, k) => match state.read(m) {
-                RuntimeValue::Map(_, vty, entries) => {
+            InstOp::MapGet(m, k) => match state.read_ref(m) {
+                Some(RuntimeValue::Map(_, vty, entries)) => {
                     let key = state.read(k);
                     match entries.get(&key) {
-                        Some(val) => Ok(RuntimeValue::option_some(vty, val.clone())),
-                        None => Ok(RuntimeValue::option_none(vty)),
+                        Some(val) => Ok(RuntimeValue::option_some((**vty).clone(), val.clone())),
+                        None => Ok(RuntimeValue::option_none((**vty).clone())),
                     }
                 }
                 _ => unreachable!(),
             },
             InstOp::MapPut(m, k, v) => match state.read(m) {
                 RuntimeValue::Map(kty, vty, mut entries) => {
-                    entries.insert(state.read(k), state.read(v));
+                    Rc::make_mut(&mut entries).insert(state.read(k), state.read(v));
                     Ok(RuntimeValue::Map(kty, vty, entries))
                 }
                 _ => unreachable!(),
             },
             InstOp::MapDel(m, k) => match state.read(m) {
                 RuntimeValue::Map(kty, vty, mut entries) => {
-                    entries.remove(&state.read(k));
+                    let key = state.read(k);
+                    Rc::make_mut(&mut entries).remove(&key);
                     Ok(RuntimeValue::Map(kty, vty, entries))
                 }
                 _ => unreachable!(),
             },
-            InstOp::MapKeys(m) => match state.read(m) {
-                RuntimeValue::Map(kty, _, entries) => {
-                    Ok(RuntimeValue::List(kty, entries.into_keys().collect()))
-                }
+            InstOp::MapKeys(m) => match state.read_ref(m) {
+                Some(RuntimeValue::Map(kty, _, entries)) => Ok(RuntimeValue::List(
+                    kty.clone(),
+                    PersistentList::from_vec(entries.keys().cloned().collect()),
+                )),
                 _ => unreachable!(),
             },
 
@@ -1051,10 +1227,10 @@ impl<'a> Vm<'a> {
                     unreachable!()
                 };
                 if !self.mocks.mocks.fs.is_empty() {
-                    return Ok(match self.mocks.mocks.fs.get(&key) {
+                    return Ok(match self.mocks.mocks.fs.get(key.as_str()) {
                         Some(blob) => RuntimeValue::option_some(
                             Type::Bytes,
-                            RuntimeValue::Bytes(blob.clone()),
+                            RuntimeValue::bytes(blob.clone()),
                         ),
                         None => RuntimeValue::option_none(Type::Bytes),
                     });
@@ -1079,19 +1255,15 @@ impl<'a> Vm<'a> {
                 };
                 if !self.mocks.mocks.net.is_empty() {
                     let sum_ty = Type::Sum(vec![Type::Str, Type::Bytes]);
-                    return Ok(match self.mocks.mocks.net.get(&ep) {
-                        Some(blob) => RuntimeValue::Sum {
-                            tag: 1,
-                            ty: sum_ty,
-                            payload: Box::new(RuntimeValue::Bytes(blob.clone())),
-                        },
-                        None => RuntimeValue::Sum {
-                            tag: 0,
-                            ty: sum_ty,
-                            payload: Box::new(RuntimeValue::Str(format!(
-                                "unmocked endpoint '{ep}'"
-                            ))),
-                        },
+                    return Ok(match self.mocks.mocks.net.get(ep.as_str()) {
+                        Some(blob) => {
+                            RuntimeValue::sum(1, sum_ty, RuntimeValue::bytes(blob.clone()))
+                        }
+                        None => RuntimeValue::sum(
+                            0,
+                            sum_ty,
+                            RuntimeValue::str(format!("unmocked endpoint '{ep}'")),
+                        ),
                     });
                 }
                 Err(self
@@ -1115,7 +1287,12 @@ impl<'a> Vm<'a> {
                 let mut witness_ops = vec![cond_op.clone()];
                 let mut pred_name: Option<&str> = None;
                 if let Operand::Reg(r) = cond_op {
-                    if let Some(Some(def_inst)) = reg_insts.get(*r as usize) {
+                    let def_inst = region
+                        .blocks
+                        .iter()
+                        .flat_map(|b| b.insts.iter())
+                        .find(|cand| cand.dst == *r);
+                    if let Some(def_inst) = def_inst {
                         pred_name = Some(def_inst.op.opcode_name());
                         witness_ops = def_inst.op.operands().into_iter().cloned().collect();
                     }
@@ -1179,12 +1356,14 @@ impl<'a> Vm<'a> {
 
         let alias = self.module.primary_alias(&callee.id).map(str::to_owned);
         let depth = self.frames.len();
-        self.record_event(TraceEvent::Call {
-            depth,
-            node_id: callee.id.to_hex(),
-            alias: alias.clone(),
-            args: args.iter().map(RuntimeValue::to_json).collect(),
-        });
+        if self.config.record_trace {
+            self.record_event(TraceEvent::Call {
+                depth,
+                node_id: callee.id.to_hex(),
+                alias: alias.clone(),
+                args: args.iter().map(RuntimeValue::to_json).collect(),
+            });
+        }
 
         self.frames.push(ActiveFrame {
             node_id: callee.id,
@@ -1312,14 +1491,25 @@ impl<'a> Vm<'a> {
         })();
 
         self.frames.pop();
-        if let Ok(val) = &outcome {
-            self.record_event(TraceEvent::Return {
-                depth,
-                node_id: callee.id.to_hex(),
-                value: val.to_json(),
-            });
+        if self.config.record_trace {
+            if let Ok(val) = &outcome {
+                self.record_event(TraceEvent::Return {
+                    depth,
+                    node_id: callee.id.to_hex(),
+                    value: val.to_json(),
+                });
+            }
         }
         outcome
+    }
+
+    /// Direct entrypoint to invoke a checked `NodeKind::Fn` on concrete arguments.
+    pub fn eval_function(
+        &mut self,
+        func: &Node,
+        args: Vec<RuntimeValue>,
+    ) -> Result<RuntimeValue, Diagnostic> {
+        self.invoke_fn(func, args, None, None)
     }
 
     pub fn exec_test(mut self, test: &Node) -> TestResult {
@@ -1448,6 +1638,20 @@ impl<'a> RegionState<'a> {
             block_params: Vec::new(),
             regs: Vec::new(),
             cur_block: 0,
+        }
+    }
+
+    fn read_ref(&self, op: &Operand) -> Option<&RuntimeValue> {
+        match op {
+            Operand::Unit | Operand::Bool(_) | Operand::I64(_) => None,
+            Operand::Param(i) => Some(&self.params[*i as usize]),
+            Operand::Ret => Some(self.ret_val.expect("$ret bound in post")),
+            Operand::BlockParam(i) => Some(&self.block_params[*i as usize]),
+            Operand::Reg(r) => Some(
+                self.regs[*r as usize]
+                    .as_ref()
+                    .expect("dominating SSA register initialized"),
+            ),
         }
     }
 

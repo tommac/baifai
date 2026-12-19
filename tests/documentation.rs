@@ -20,7 +20,7 @@ fn generated_language_manifest_matches_active_binary() {
 
 #[test]
 fn documented_wire_examples_reassemble_byte_identically() {
-    for name in ["core", "io", "holes", "raytracer"] {
+    for name in ["core", "io", "holes", "raytracer", "selfhost"] {
         let binary = std::fs::read(root().join(format!("examples/{name}.bf"))).unwrap();
         let wire = std::fs::read(root().join(format!("examples/{name}.wire.json"))).unwrap();
         let from_binary = decode_module(&binary).expect("binary example");
@@ -106,6 +106,7 @@ fn all_normative_documents_and_schemas_are_present_and_valid_json() {
         "examples/io.wire.json",
         "examples/holes.wire.json",
         "examples/raytracer.wire.json",
+        "examples/selfhost.wire.json",
         "examples/fill-factorial-hole.patch.json",
     ] {
         serde_json::from_slice::<Value>(

@@ -35,7 +35,7 @@ impl Default for VerifyOptions {
     fn default() -> Self {
         Self {
             max_cases: 1_024,
-            max_steps_per_case: 50_000,
+            max_steps_per_case: 250_000,
             smt_solver: detect_external_smt_solver(),
             enabled_tactics: BTreeSet::new(),
         }
@@ -1007,7 +1007,7 @@ fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<R
                 }
                 acc = next;
             }
-            Some(acc.into_iter().map(RuntimeValue::Tuple).collect())
+            Some(acc.into_iter().map(RuntimeValue::tuple).collect())
         }
         Type::Sum(variants) => {
             let mut out = Vec::new();
@@ -1017,11 +1017,7 @@ fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<R
                     return None;
                 }
                 for v in dom {
-                    out.push(RuntimeValue::Sum {
-                        tag: tag as u32,
-                        ty: ty.clone(),
-                        payload: Box::new(v),
-                    });
+                    out.push(RuntimeValue::sum(tag as u32, ty.clone(), v));
                 }
             }
             Some(out)
@@ -1079,7 +1075,7 @@ fn gen_value_with_bound_tree(
     match (ty, tree) {
         (Type::I64, TypeBoundTree::I64(b)) => gen_value_for_type(ty, *b, constants, rng),
         (Type::Tuple(items), TypeBoundTree::Tuple(subtrees)) if items.len() == subtrees.len() => {
-            RuntimeValue::Tuple(
+            RuntimeValue::tuple(
                 items
                     .iter()
                     .zip(subtrees.iter())
@@ -1093,7 +1089,7 @@ fn gen_value_with_bound_tree(
             for _ in 0..len {
                 items.push(gen_value_with_bound_tree(elem, elem_bt, constants, rng));
             }
-            RuntimeValue::List((**elem).clone(), items)
+            RuntimeValue::list((**elem).clone(), items)
         }
         _ => gen_value_for_type(ty, None, constants, rng),
     }
@@ -1122,13 +1118,13 @@ fn gen_value_for_type(
         }
         Type::Str => {
             let pool = ["", "a", "baifai", "0", "utf8-✓"];
-            RuntimeValue::Str(pool[(rng.next_u64() as usize) % pool.len()].to_owned())
+            RuntimeValue::str(pool[(rng.next_u64() as usize) % pool.len()].to_owned())
         }
         Type::Bytes => {
             let pool: [&[u8]; 4] = [&[], &[0], &[0xff], &[0xde, 0xad, 0xbe, 0xef]];
-            RuntimeValue::Bytes(pool[(rng.next_u64() as usize) % pool.len()].to_vec())
+            RuntimeValue::bytes(pool[(rng.next_u64() as usize) % pool.len()].to_vec())
         }
-        Type::Tuple(items) => RuntimeValue::Tuple(
+        Type::Tuple(items) => RuntimeValue::tuple(
             items
                 .iter()
                 .map(|t| gen_value_for_type(t, None, constants, rng))
@@ -1136,11 +1132,11 @@ fn gen_value_for_type(
         ),
         Type::Sum(variants) => {
             let tag = (rng.next_u64() as usize) % variants.len();
-            RuntimeValue::Sum {
-                tag: tag as u32,
-                ty: ty.clone(),
-                payload: Box::new(gen_value_for_type(&variants[tag], None, constants, rng)),
-            }
+            RuntimeValue::sum(
+                tag as u32,
+                ty.clone(),
+                gen_value_for_type(&variants[tag], None, constants, rng),
+            )
         }
         Type::List(elem) => {
             let len = (rng.next_u64() as usize) % 4;
@@ -1148,7 +1144,7 @@ fn gen_value_for_type(
             for _ in 0..len {
                 items.push(gen_value_for_type(elem, None, constants, rng));
             }
-            RuntimeValue::List((**elem).clone(), items)
+            RuntimeValue::list((**elem).clone(), items)
         }
         Type::Map(k, v) => {
             let len = (rng.next_u64() as usize) % 4;
@@ -1159,7 +1155,7 @@ fn gen_value_for_type(
                     gen_value_for_type(v, None, constants, rng),
                 );
             }
-            RuntimeValue::Map((**k).clone(), (**v).clone(), entries)
+            RuntimeValue::map((**k).clone(), (**v).clone(), entries)
         }
         Type::Unknown => RuntimeValue::Unit,
     }

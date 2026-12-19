@@ -11,6 +11,7 @@
 - **Typed-Hole Synthesis Witnesses & Speculative Daemon:** Partial modules (`?hole_id`) type-check cleanly (`baifai holes`), capture live call-site `FailureWitness` register bindings on `--allow-partial` runs, and evaluate candidate fills in memory via `baifai serve` (`eval_candidates`).
 - **Two-Tier Formal Verifier (`baifai verify`):** Combines exact finite-domain exhaustion, a zero-dependency path-sensitive 128-bit Difference-Bound Matrix (DBM) Zone prover, guided inflection-boundary adversarial replay, and `QF_BV` SMT-LIB 2.6 generation (`--emit-smt2`).
 - **Cryptographically Governed Language Evolution (`baifai sync` / `baifai evolve`):** Evolves conflict-free **Gene Capsules** (`prelude`, `verifier_tactic`, `wire_extension`) over GitHub using RFC 8032 Ed25519-signed telemetry receipts, Disjoint-Set Union-Find anti-Sybil Bayesian scoring (`min(5.0, sqrt(k))`), Safety-Clamped Thompson Sampling (`>= 0.75` Champion floor), metabolic token-complexity taxation, automated lateral gene recombination, and a 7-layer Constitutional Quarantine Gate.
+- **Self-Hosting Toolchain in BAIFAI (`examples/selfhost.bf` / `baifai bootstrap`):** Complete `.bf2.json` RFC 8259 arena parser, FIPS 180-4 SHA-256 & Tarjan-SCC content-addressing hasher, `.bf` v2 binary encoder/decoder, reducible-CFG & SSA dominance/type/effect/totality checker, and fuel-bounded meta-circular Register VM implemented in `179` pure, zero-`diverge` BAIFAI nodes (`169,121` bytes, `5.68x` binary compression), reaching a bit-for-bit Stage-1 → Stage-2 self-compilation fixed point (`SHA-256(Stage2) == SHA-256(Stage1)`).
 
 ## Quick Start
 
@@ -32,6 +33,9 @@ cargo test
   --max-steps 50000000 \
   --trust-verified-contracts \
   --json
+
+# Verify the Stage-1 -> Stage-2 self-hosting fixed-point bootstrap (`Stage2 == Stage1` bit-for-bit)
+./target/release/baifai bootstrap --json --pretty
 
 # Independently verify all cryptographic signatures, CFG theorems, and empirical metrics
 python3 verify_baifai_paper.py

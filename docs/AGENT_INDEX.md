@@ -32,6 +32,8 @@ Read or query artifacts in this order:
 - `examples/io.wire.json` & `examples/io.bf`: string manipulation, `io.out` emission, and deterministic algebraic `clock` mocking in tests.
 - `examples/holes.wire.json` & `examples/holes.bf`: partial module containing typed hole `?0` with executable non-hole test paths.
 - `examples/fill-factorial-hole.patch.json`: hole-guarded (`expect_holes`) surgical `fill_hole` patch transaction.
+- `examples/raytracer.wire.json` & `examples/raytracer.bf`: 28-node 3D fixed-point multi-bounce ray tracer (`0` `diverge` effects).
+- `examples/selfhost.wire.json` & `examples/selfhost.bf`: 179-node (`0` `diverge`, `0` holes) self-hosting BAIFAI 2.0 compiler, SHA-256/Tarjan-SCC hasher, `.bf` v2 encoder/decoder, static checker, and meta-circular Register VM (`baifai bootstrap`).
 
 ## Agent programming algorithm
 
