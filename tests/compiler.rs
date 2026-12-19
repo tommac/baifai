@@ -351,3 +351,93 @@ fn persistent_content_addressed_cache_reuses_valid_nodes() {
     let decoded = decode_module(&bytes).unwrap();
     assert_eq!(decoded.program_id(), module.program_id());
 }
+
+#[test]
+fn scc_1wl_color_refinement_orders_locally_tied_sccs_across_permutation_and_renaming() {
+    // 3-node mutual recursion cycle `A -> B -> C -> A` where `A` and `B` have IDENTICAL local code
+    // (`if $0 <= 0 then 0 else next($0 - 1)`), while `C` has a distinct constant (`7`).
+    // Under Round-0 neutralization (`Scc(0)`), `A` and `B` tie; 1-WL color refinement must
+    // separate `A` (calls `B`) from `B` (calls `C`) invariantly across BOTH declaration order AND bind renaming!
+    let make_cycle = |name_a: &str, name_b: &str, name_c: &str, order: [usize; 3]| -> Value {
+        let decl_a = json!({
+            "k": "fn", "bind": name_a, "in": ["i64"], "out": "i64",
+            "dec": {"b": [{"t": ["ret", "$0"]}]},
+            "body": {"b": [
+                {"i": [[0, "le", "$0", 0]], "t": ["br", "%0", [1], [2]]},
+                {"t": ["ret", 0]},
+                {"i": [[1, "sub", "$0", 1], [2, "call", format!("@{name_b}"), "%1"]], "t": ["ret", "%2"]}
+            ]}
+        });
+        let decl_b = json!({
+            "k": "fn", "bind": name_b, "in": ["i64"], "out": "i64",
+            "dec": {"b": [{"t": ["ret", "$0"]}]},
+            "body": {"b": [
+                {"i": [[0, "le", "$0", 0]], "t": ["br", "%0", [1], [2]]},
+                {"t": ["ret", 0]},
+                {"i": [[1, "sub", "$0", 1], [2, "call", format!("@{name_c}"), "%1"]], "t": ["ret", "%2"]}
+            ]}
+        });
+        let decl_c = json!({
+            "k": "fn", "bind": name_c, "in": ["i64"], "out": "i64",
+            "dec": {"b": [{"t": ["ret", "$0"]}]},
+            "body": {"b": [
+                {"i": [[0, "le", "$0", 0]], "t": ["br", "%0", [1], [2]]},
+                {"t": ["ret", 7]},
+                {"i": [[1, "sub", "$0", 1], [2, "call", format!("@{name_a}"), "%1"]], "t": ["ret", "%2"]}
+            ]}
+        });
+        let all = [decl_a, decl_b, decl_c];
+        json!({
+            "ir_version": 2,
+            "name": "wl_scc",
+            "declarations": [all[order[0]].clone(), all[order[1]].clone(), all[order[2]].clone()]
+        })
+    };
+
+    let m1 = compile_wire_ok(&make_cycle("alpha_a", "beta_b", "gamma_c", [0, 1, 2]));
+    // Reverse lexical priority of A vs B ("z_role_a" > "a_role_b") AND permute declaration order [1, 2, 0]
+    let m2 = compile_wire_ok(&make_cycle("z_role_a", "a_role_b", "m_role_c", [1, 2, 0]));
+
+    assert_eq!(m1.aliases["alpha_a"], m2.aliases["z_role_a"]);
+    assert_eq!(m1.aliases["beta_b"], m2.aliases["a_role_b"]);
+    assert_eq!(m1.aliases["gamma_c"], m2.aliases["m_role_c"]);
+}
+
+#[test]
+fn scc_automorphism_tie_break_is_permutation_invariant() {
+    // Exact 2-node graph automorphism `left <-> right` with identical local bodies:
+    // permuting `[left, right]` to `[right, left]` must preserve `NodeId_sigma(f_i) == NodeId(f_i)`
+    // and produce byte-identical `.bf` binaries.
+    let left = json!({
+        "k": "fn", "bind": "sym.left", "in": ["i64"], "out": "i64",
+        "dec": {"b": [{"t": ["ret", "$0"]}]},
+        "body": {"b": [
+            {"i": [[0, "le", "$0", 0]], "t": ["br", "%0", [1], [2]]},
+            {"t": ["ret", 1]},
+            {"i": [[1, "sub", "$0", 1], [2, "call", "@sym.right", "%1"]], "t": ["ret", "%2"]}
+        ]}
+    });
+    let right = json!({
+        "k": "fn", "bind": "sym.right", "in": ["i64"], "out": "i64",
+        "dec": {"b": [{"t": ["ret", "$0"]}]},
+        "body": {"b": [
+            {"i": [[0, "le", "$0", 0]], "t": ["br", "%0", [1], [2]]},
+            {"t": ["ret", 1]},
+            {"i": [[1, "sub", "$0", 1], [2, "call", "@sym.left", "%1"]], "t": ["ret", "%2"]}
+        ]}
+    });
+
+    let m_fwd = compile_wire_ok(&json!({
+        "ir_version": 2, "name": "auto", "declarations": [left.clone(), right.clone()]
+    }));
+    let m_rev = compile_wire_ok(&json!({
+        "ir_version": 2, "name": "auto", "declarations": [right, left]
+    }));
+
+    assert_eq!(m_fwd.aliases["sym.left"], m_rev.aliases["sym.left"]);
+    assert_eq!(m_fwd.aliases["sym.right"], m_rev.aliases["sym.right"]);
+    assert_eq!(
+        encode_module(&m_fwd).unwrap(),
+        encode_module(&m_rev).unwrap()
+    );
+}

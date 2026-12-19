@@ -2783,7 +2783,8 @@ fn flatten_adt_type_leaves(ty: &Type, out: &mut Vec<Type>) -> bool {
             out.push(Type::I64);
             items.iter().all(|t| flatten_adt_type_leaves(t, out))
         }
-        _ => false,
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => true,
+        Type::Unknown => false,
     }
 }
 
@@ -2815,7 +2816,8 @@ fn build_adt_param_val(
             }
             Some(AdtVal::Sum { tag, variants })
         }
-        _ => None,
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque),
+        Type::Unknown => None,
     }
 }
 
@@ -2841,7 +2843,8 @@ fn default_adt_val(ty: &Type) -> Option<AdtVal> {
                 variants,
             })
         }
-        _ => None,
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque),
+        Type::Unknown => None,
     }
 }
 
@@ -2934,6 +2937,7 @@ impl<'a> AdtCfgBuilder<'a> {
                     variants: vars,
                 })
             }
+            (AdtVal::Opaque, AdtVal::Opaque) => Some(AdtVal::Opaque),
             _ => None,
         }
     }
@@ -3081,9 +3085,26 @@ impl<'a> AdtCfgBuilder<'a> {
 
                 // 2. Inline `callee.body` starting at `after_pre_sb`; for each return leaf of `callee`,
                 // continue lowering the remainder of `block` (`idx + 1 ..`)!
+                // If exact multi-branch inlining exceeds `step_budget` AND `callee` already holds an
+                // unconditional (`pre == None`) deductive `Proven` certificate, soundly fall back to
+                // modular return over-approximation (`alloc_unconstrained_ret`)!
                 let Some(c_body) = &callee.body else {
                     return false;
                 };
+                let can_modular_fallback = callee.pre.is_none()
+                    && matches!(
+                        self.module.certs.get(cid),
+                        Some(VerificationCert::Proven { .. })
+                    );
+                let snap = can_modular_fallback.then(|| {
+                    (
+                        self.blocks.clone(),
+                        self.next_reg,
+                        self.extra_params.clone(),
+                        self.extra_tag_bounds.clone(),
+                        self.step_budget,
+                    )
+                });
                 let dst_reg = inst.dst;
                 let saved_regs = regs.clone();
                 let mut cont_cb = |b: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
@@ -3103,7 +3124,7 @@ impl<'a> AdtCfgBuilder<'a> {
                         on_ret,
                     )
                 };
-                return self.lower_region_from(
+                if self.lower_region_from(
                     c_body,
                     0,
                     0,
@@ -3115,14 +3136,96 @@ impl<'a> AdtCfgBuilder<'a> {
                     check_callees,
                     depth + 1,
                     &mut cont_cb,
-                );
+                ) {
+                    return true;
+                }
+                if let Some((b_snap, r_snap, ep_snap, et_snap, sb_snap)) = snap {
+                    self.blocks = b_snap;
+                    self.next_reg = r_snap;
+                    self.extra_params = ep_snap;
+                    self.extra_tag_bounds = et_snap;
+                    self.step_budget = sb_snap;
+                    let ret_av = self.alloc_unconstrained_ret(&callee.return_type);
+                    regs.insert(inst.dst, ret_av);
+                    continue;
+                }
+                return false;
             }
 
             let lowered: Option<AdtVal> = match &inst.op {
                 InstOp::Copy(a) => get_av(a, &regs),
-                InstOp::ConstStr(_) | InstOp::ConstBytes(_) if self.allow_effect_ops => {
-                    Some(AdtVal::Scalar(Operand::Unit))
+                InstOp::ConstStr(_) | InstOp::ConstBytes(_) => Some(AdtVal::Opaque),
+                InstOp::StrConcat(a, b) | InstOp::BytesConcat(a, b) => {
+                    if get_av(a, &regs).is_none() || get_av(b, &regs).is_none() {
+                        return false;
+                    }
+                    Some(AdtVal::Opaque)
                 }
+                InstOp::StrToBytes(s) => get_av(s, &regs).map(|_| AdtVal::Opaque),
+                InstOp::StrSlice(s, lo, hi) => {
+                    if get_av(s, &regs).is_none()
+                        || get_sc(lo, &regs).is_none()
+                        || get_sc(hi, &regs).is_none()
+                    {
+                        return false;
+                    }
+                    Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::Str])))
+                }
+                InstOp::BytesSlice(b, lo, hi) => {
+                    if get_av(b, &regs).is_none()
+                        || get_sc(lo, &regs).is_none()
+                        || get_sc(hi, &regs).is_none()
+                    {
+                        return false;
+                    }
+                    Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::Bytes])))
+                }
+                InstOp::BytesToStr(b) => {
+                    if get_av(b, &regs).is_none() {
+                        return false;
+                    }
+                    Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::Str])))
+                }
+                InstOp::ByteAt(b, idx) => {
+                    if get_av(b, &regs).is_none() || get_sc(idx, &regs).is_none() {
+                        return false;
+                    }
+                    Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::I64])))
+                }
+                InstOp::StrLen(s)
+                | InstOp::BytesLen(s)
+                | InstOp::ListLen(s)
+                | InstOp::MapLen(s) => {
+                    if get_av(s, &regs).is_none() {
+                        return false;
+                    }
+                    Some(self.alloc_unconstrained_ret(&Type::I64))
+                }
+                InstOp::ListNew(_) | InstOp::MapNew(_, _) => Some(AdtVal::Opaque),
+                InstOp::ListOf(_, ops) => {
+                    for o in ops {
+                        if get_av(o, &regs).is_none() {
+                            return false;
+                        }
+                    }
+                    Some(AdtVal::Opaque)
+                }
+                InstOp::ListPush(xs, v) | InstOp::MapDel(xs, v) => {
+                    if get_av(xs, &regs).is_none() || get_av(v, &regs).is_none() {
+                        return false;
+                    }
+                    Some(AdtVal::Opaque)
+                }
+                InstOp::MapPut(m, k, v) => {
+                    if get_av(m, &regs).is_none()
+                        || get_av(k, &regs).is_none()
+                        || get_av(v, &regs).is_none()
+                    {
+                        return false;
+                    }
+                    Some(AdtVal::Opaque)
+                }
+                InstOp::MapKeys(m) => get_av(m, &regs).map(|_| AdtVal::Opaque),
                 InstOp::Emit(_) if self.allow_effect_ops => Some(AdtVal::Scalar(Operand::Unit)),
                 InstOp::Tup(ops) => {
                     let mut items = Vec::with_capacity(ops.len());

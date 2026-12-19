@@ -806,13 +806,16 @@ pub fn language_schema() -> Value {
         "binary_format_version": FORMAT_VERSION,
         "module_extension": ".bf",
         "wire_extension": ".bf2.json",
+        "compact_wire_extension": ".bfc",
         "paradigm": [
             "flat_typed_ssa",
+            "compact_prefix_wire_bfc",
+            "zero_crash_proof_carrying_total_mode",
             "block_parameters",
             "alpha_invariant_content_addressed_sccs",
             "first_class_typed_holes",
             "two_tier_smt_counterexample_verification",
-            "commuting_swarm_cas_patches",
+            "dependency_footprint_commuting_cas_patches",
             "register_vm_failure_witnesses"
         ],
         "binary": {
@@ -821,7 +824,8 @@ pub fn language_schema() -> Value {
             "header_bytes": 48,
             "flags": {
                 "PARTIAL": "0x0001",
-                "HAS_CERTS": "0x0002"
+                "HAS_CERTS": "0x0002",
+                "TOTAL_PROVEN": "0x0004"
             },
             "sections": [
                 "type_table",
@@ -870,10 +874,23 @@ pub fn language_schema() -> Value {
             "dec": "pure i64 termination measure; must satisfy 0 <= next < prev across recursive/loop back-edges"
         },
         "verification": {
-            "tier_1": ["native-exhaustive", "native-dbm-zone", "native-adversary"],
+            "tier_1": [
+                "native-exhaustive",
+                "native-dbm-zone",
+                "native-adt-cfg-scalarizer",
+                "native-structural-induction",
+                "native-adversary"
+            ],
             "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
-            "certificates": ["proven", "bounded_pass", "refuted"]
+            "certificates": ["proven", "bounded_pass", "refuted"],
+            "strict_total_gate": "baifai build-total / baifai verify --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
         },
+        "compact_wire_intrinsics": [
+            "type", "adt", "fn [T ...]",
+            "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
+            "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
+            "range", "map", "filter", "fold"
+        ],
         "patch_operations": [
             "upsert",
             "upsert_batch",
@@ -883,9 +900,9 @@ pub fn language_schema() -> Value {
             "remove_alias"
         ],
         "commands": [
-            "schema", "assemble", "check", "inspect", "holes",
+            "schema", "assemble", "build-total", "compact", "check", "inspect", "holes",
             "verify", "run", "trace", "query", "graph",
-            "patch", "commit", "serve", "sync", "evolve"
+            "patch", "commit", "serve", "sync", "evolve", "bootstrap"
         ],
         "evolution_protocol": {
             "selection": "safety_clamped_thompson_sampling",

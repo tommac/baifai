@@ -273,7 +273,11 @@ impl PopulationManifest {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), Diagnostic> {
-        let mut bytes = serde_json::to_vec_pretty(self)
+        let pass1 = serde_json::to_vec(self)
+            .map_err(|e| Diagnostic::error("E_EVOLVE_ENCODE", e.to_string()))?;
+        let normalized: Self = serde_json::from_slice(&pass1)
+            .map_err(|e| Diagnostic::error("E_EVOLVE_ENCODE", e.to_string()))?;
+        let mut bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|e| Diagnostic::error("E_EVOLVE_ENCODE", e.to_string()))?;
         bytes.push(b'\n');
         atomic_write_bytes(path, &bytes)

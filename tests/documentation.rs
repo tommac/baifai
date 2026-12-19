@@ -67,6 +67,8 @@ fn all_normative_documents_and_schemas_are_present_and_valid_json() {
         "schemas/receipt.schema.json",
         "evolution/population.json",
         "evolution/feedback_backlog.json",
+        "evolution/DOGFOODING_FEEDBACK_ARCHIVE.md",
+        "evolution/FORMAL_VERIFICATION_AUDIT.md",
         "evolution/epochs/epoch-001/friction_clusters.json",
         "evolution/epochs/epoch-001/selection_report.json",
         "evolution/epochs/epoch-001/receipts/raytracer_baseline.receipt.json",

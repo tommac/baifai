@@ -1279,6 +1279,147 @@ impl ModuleBuilder {
         );
         name
     }
+
+    fn synthesize_bfc_fn(
+        &mut self,
+        name: &str,
+        params: Vec<Type>,
+        ret: Type,
+        body_src: &str,
+    ) -> String {
+        if self.synthesized_combinators.contains_key(name) {
+            return name.to_owned();
+        }
+        self.sigs.insert(
+            name.to_owned(),
+            FnSig {
+                _params: params.clone(),
+                ret: ret.clone(),
+            },
+        );
+        let toks = lex_compact(body_src).expect("valid internal .bfc helper lex");
+        let form = FormReader::new(toks)
+            .next_form()
+            .expect("valid internal .bfc helper form");
+        let region = RegionBuilder::new(self, Some(name), &params, &ret, 0)
+            .lower_region_form(&form)
+            .expect("valid internal .bfc helper lowering");
+        self.synthesized_combinators.insert(
+            name.to_owned(),
+            RawNode {
+                bind: Some(name.to_owned()),
+                kind: NodeKind::Fn,
+                params,
+                return_type: ret,
+                effects: Effects::new(),
+                dec: None,
+                pre: None,
+                post: None,
+                body: Some(region),
+                mocks: TestMocks::default(),
+            },
+        );
+        name.to_owned()
+    }
+
+    /// Synthesizes a 128-bit-widened limb-decomposed total fixed-point `(a * b) >> shift` helper
+    /// (`1 <= shift <= 30`) over pure `.bf` v2 opcodes (`a = (a >> k)*2^k + (a & (2^k - 1))`).
+    fn synthesize_mul_shr_helper(&mut self, shift: u32) -> String {
+        let name = format!("__fp.mul_shr_{shift}");
+        if self.synthesized_combinators.contains_key(&name) {
+            return name;
+        }
+        self.synthesize_bfc_fn(
+            "__fp.smul",
+            vec![Type::I64, Type::I64],
+            Type::I64,
+            "(smul $0 $1)",
+        );
+        self.synthesize_bfc_fn(
+            "__fp.sadd",
+            vec![Type::I64, Type::I64],
+            Type::I64,
+            "(sadd $0 $1)",
+        );
+        let mask = (1i64 << shift) - 1;
+        let scale = 1i64 << shift;
+        let body = format!(
+            "(let ((ah (>> $0 {shift})) \
+                   (al (band $0 {mask})) \
+                   (bh (>> $1 {shift})) \
+                   (bl (band $1 {mask})) \
+                   (low (>> (* al bl) {shift})) \
+                   (hi (@__fp.smul (@__fp.smul ah bh) {scale})) \
+                   (m1 (@__fp.smul ah bl)) \
+                   (m2 (@__fp.smul al bh))) \
+               (@__fp.sadd (@__fp.sadd (@__fp.sadd hi m1) m2) low))"
+        );
+        self.synthesize_bfc_fn(&name, vec![Type::I64, Type::I64], Type::I64, &body)
+    }
+
+    /// Synthesizes a total, deductively `Proven` decimal formatter `i64 -> str` via 19-digit structural fold.
+    fn synthesize_i64_to_str_helper(&mut self) -> String {
+        let name = "__fmt.i64_to_str";
+        if self.synthesized_combinators.contains_key(name) {
+            return name.to_owned();
+        }
+        let state_ty = Type::Tuple(vec![Type::I64, Type::Str]);
+        let step_body = "(let ((rem (.0 $0)) (acc (.1 $0))) \
+            (if (<= rem 0) \
+              $0 \
+              (let ((d (band (% rem 10) 15)) \
+                    (q (/ rem 10)) \
+                    (hi (+ d 1)) \
+                    (ch (match (str_slice \"0123456789\" d hi) ((_) \"\") ((c) c)))) \
+                (tup q (str_concat ch acc)))))";
+        self.synthesize_bfc_fn(
+            "__fmt.digit_step",
+            vec![state_ty.clone(), Type::I64],
+            state_ty,
+            step_body,
+        );
+        let main_body = "(if (== $0 0) \
+            \"0\" \
+            (if (== $0 -9223372036854775808) \
+              \"-9223372036854775808\" \
+              (let ((neg (< $0 0)) \
+                    (mag (if neg (ssub 0 $0) $0)) \
+                    (st (fold (range 0 19) (tup mag \"\") @__fmt.digit_step)) \
+                    (digits (.1 st))) \
+                (if neg (str_concat \"-\" digits) digits))))";
+        self.synthesize_bfc_fn(name, vec![Type::I64], Type::Str, main_body)
+    }
+
+    /// Synthesizes a total, deductively `Proven` byte-buffer packer `List<i64> -> bytes` via 256-byte LUT slice.
+    fn synthesize_u8_list_to_bytes_helper(&mut self) -> String {
+        let name = "__fmt.u8_list_to_bytes";
+        if self.synthesized_combinators.contains_key(name) {
+            return name.to_owned();
+        }
+        let mut lut_hex = String::with_capacity(512);
+        for b in 0u8..=255u8 {
+            use std::fmt::Write;
+            let _ = write!(&mut lut_hex, "{b:02x}");
+        }
+        let step_body = format!(
+            "(let ((idx (band $1 255)) \
+                   (hi (+ idx 1)) \
+                   (chunk (match (bytes_slice b\"{lut_hex}\" idx hi) ((_) b\"\") ((bs) bs)))) \
+               (bytes_concat $0 chunk))"
+        );
+        self.synthesize_bfc_fn(
+            "__fmt.push_u8",
+            vec![Type::Bytes, Type::I64],
+            Type::Bytes,
+            &step_body,
+        );
+        self.synthesize_bfc_fn(
+            name,
+            vec![Type::List(Box::new(Type::I64))],
+            Type::Bytes,
+            "(fold $0 b\"\" @__fmt.push_u8)",
+        )
+    }
 }
 
 fn concrete_type_to_ctype(ty: &Type) -> CType {
@@ -1770,6 +1911,42 @@ impl<'a> RegionBuilder<'a> {
                 let b = self.lower_expr(&args[1], locals)?;
                 let fb = self.lower_expr(&args[2], locals)?;
                 return Ok(self.emit_safe_div_mod(a, b, fb, true));
+            }
+            "mul_shr_q12" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let helper = self.mb.synthesize_mul_shr_helper(12);
+                return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![a, b], Type::I64));
+            }
+            "mul_shr" => {
+                exact(3)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let shift = args[2]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&k| (1..=30).contains(&k))
+                    .ok_or_else(|| {
+                        syntax_err(
+                            args[2].span(),
+                            "'mul_shr' shift must be an integer literal in 1..=30",
+                        )
+                    })?;
+                let helper = self.mb.synthesize_mul_shr_helper(shift);
+                return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![a, b], Type::I64));
+            }
+            "i64_to_str" => {
+                exact(1)?;
+                let x = self.lower_expr(&args[0], locals)?;
+                let helper = self.mb.synthesize_i64_to_str_helper();
+                return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![x], Type::Str));
+            }
+            "u8_list_to_bytes" | "bytes_from_u8_list" => {
+                exact(1)?;
+                let xs = self.lower_expr(&args[0], locals)?;
+                let helper = self.mb.synthesize_u8_list_to_bytes_helper();
+                return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![xs], Type::Bytes));
             }
             _ => {}
         }

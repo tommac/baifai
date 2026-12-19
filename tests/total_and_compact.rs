@@ -229,3 +229,59 @@ fn compact_bfc_roundtrips_all_golden_binaries_bit_identically_and_cuts_tokens_ov
         );
     }
 }
+
+#[test]
+fn raytracer_ergonomics_mul_shr_i64_to_str_and_u8_list_to_bytes_are_total_proven() {
+    let src = r#"
+        !bf2 ray_ergonomics_total
+
+        ;; 128-bit-widened limb-decomposed Q51.12 fixed-point multiply-shift
+        fn wide_q12 (i i) -> i = (mul_shr_q12 $0 $1)
+        fn wide_q16 (i i) -> i = (mul_shr $0 $1 16)
+
+        ;; Total signed 64-bit decimal formatting (including 0, negatives, MAX, and MIN)
+        fn fmt_int (i) -> s = (i64_to_str $0)
+
+        ;; Total binary byte-buffer packing (e.g. raw P6 PPM pixel framebuffers)
+        fn pack_rgb (i i i) -> y =
+          (u8_list_to_bytes (list i $0 $1 $2))
+
+        test verify_wide_mul_shr_and_formatting = (do
+          ;; 2^34 * 2^34 = 2^68 (> i64::MAX), shifted right by 12 = 2^56 = 72057594037927936
+          (assert (== (@wide_q12 17179869184 17179869184) 72057594037927936))
+          ;; -1.5 (-6144) * +2.5 (10240) = -3.75 (-15360) in Q51.12
+          (assert (== (@wide_q12 -6144 10240) -15360))
+          ;; Q47.16: 3.5 (229376) * -2.0 (-131072) = -7.0 (-458752)
+          (assert (== (@wide_q16 229376 -131072) -458752))
+          ;; Extreme saturation without trap
+          (assert (== (@wide_q12 9223372036854775807 9223372036854775807) 9223372036854775807))
+
+          ;; Exact decimal string formatting across 0, positive, negative, i64::MAX, and i64::MIN
+          (assert (== (@fmt_int 0) "0"))
+          (assert (== (@fmt_int 42) "42"))
+          (assert (== (@fmt_int -1234567890) "-1234567890"))
+          (assert (== (@fmt_int 9223372036854775807) "9223372036854775807"))
+          (assert (== (@fmt_int -9223372036854775808) "-9223372036854775808"))
+
+          ;; Binary RGB byte packing (with automatic & 255 masking)
+          (assert (== (@pack_rgb 255 128 0) b"ff8000"))
+          (assert (== (bytes_len (@pack_rgb 10 20 276)) 3)))
+    "#;
+
+    let mut module = decode_compact_wire(src.as_bytes()).expect("valid .bfc");
+    let checked = Compiler::without_cache().compile_module(module.clone(), "erg.bfc");
+    assert!(
+        checked.success(),
+        "static check failed: {:?}",
+        checked.diagnostics
+    );
+
+    let report = verify_total_proof_gate(&mut module, &VerifyOptions::strict_total());
+    assert!(
+        report.passed,
+        "Zero-Crash Total Proof Gate failed: {:?}",
+        report.diagnostics
+    );
+    assert!(module.total_proven);
+    assert_eq!(report.passed_compile_time_tests, 1);
+}

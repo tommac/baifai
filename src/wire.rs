@@ -1154,6 +1154,100 @@ pub fn integrate_raw_nodes(
             }
 
             // Sort SCC members canonically so file declaration order never alters SCC NodeIds!
+            // When two or more SCC members share an identical Round-0 neutral pre-fingerprint
+            // (`CallTarget::Scc(0)`), run 1-dimensional Weisfeiler-Lehman (1-WL) iterative color
+            // refinement (`CallTarget::Scc(color_r[callee_idx])`) for up to `scc.len()` rounds so
+            // asymmetric call-graph roles separate deterministically independent of bind names;
+            // only genuine 1-WL graph-automorphism orbits fall back to batch-unique `bind` names.
+            let has_round0_tie = {
+                let mut r0: Vec<&[u8]> = pre_fingerprints
+                    .iter()
+                    .map(|(fp, _, _)| fp.as_slice())
+                    .collect();
+                r0.sort_unstable();
+                r0.windows(2).any(|w| w[0] == w[1])
+            };
+            if has_round0_tie {
+                let assign_colors =
+                    |fps: &[(Vec<u8>, Option<String>, usize)]| -> (BTreeMap<usize, u32>, usize) {
+                        let mut unique_fps: Vec<&[u8]> =
+                            fps.iter().map(|(fp, _, _)| fp.as_slice()).collect();
+                        unique_fps.sort_unstable();
+                        unique_fps.dedup();
+                        let mut map = BTreeMap::new();
+                        for (fp, _, idx) in fps {
+                            let c = unique_fps.binary_search(&fp.as_slice()).expect("fp rank");
+                            map.insert(*idx, c as u32);
+                        }
+                        (map, unique_fps.len())
+                    };
+                let (mut colors, mut num_colors) = assign_colors(&pre_fingerprints);
+                for _round in 0..scc.len() {
+                    if num_colors == scc.len() {
+                        break;
+                    }
+                    let mut refined: Vec<(Vec<u8>, Option<String>, usize)> =
+                        Vec::with_capacity(scc.len());
+                    for &idx in &scc {
+                        let rnode = &raw_nodes[idx];
+                        let self_bind = rnode.bind.as_deref();
+                        let wl_resolve = |rt: &RawCallTarget| -> Result<CallTarget, String> {
+                            match rt {
+                                RawCallTarget::Node(id) => Ok(CallTarget::Node(*id)),
+                                RawCallTarget::SelfNode => Ok(CallTarget::SelfNode),
+                                RawCallTarget::Scc(_) => Ok(CallTarget::Scc(0)),
+                                RawCallTarget::Alias(name) => {
+                                    if Some(name.as_str()) == self_bind {
+                                        Ok(CallTarget::SelfNode)
+                                    } else if let Some(&callee_idx) = batch_bind_idx.get(name) {
+                                        if let Some(&c_rank) = colors.get(&callee_idx) {
+                                            Ok(CallTarget::Scc(c_rank))
+                                        } else {
+                                            Ok(CallTarget::Node(hashed_ids[callee_idx].unwrap()))
+                                        }
+                                    } else {
+                                        Ok(CallTarget::Node(target_module.aliases[name]))
+                                    }
+                                }
+                            }
+                        };
+                        let mut sink = Vec::new();
+                        let mut temp = Node {
+                            id: NodeId::default(),
+                            kind: rnode.kind,
+                            params: rnode.params.clone(),
+                            return_type: rnode.return_type.clone(),
+                            effects: rnode.effects.clone(),
+                            dec: rnode.dec.as_ref().and_then(|r| {
+                                lower_raw_region(r, "dec", self_bind, &wl_resolve, &mut sink)
+                            }),
+                            pre: rnode.pre.as_ref().and_then(|r| {
+                                lower_raw_region(r, "pre", self_bind, &wl_resolve, &mut sink)
+                            }),
+                            post: rnode.post.as_ref().and_then(|r| {
+                                lower_raw_region(r, "post", self_bind, &wl_resolve, &mut sink)
+                            }),
+                            body: rnode.body.as_ref().and_then(|r| {
+                                lower_raw_region(r, "body", self_bind, &wl_resolve, &mut sink)
+                            }),
+                            mocks: rnode.mocks.clone(),
+                            scc_members: Vec::new(),
+                        };
+                        temp.canonicalize_structure();
+                        let mut tag = colors[&idx].to_le_bytes().to_vec();
+                        tag.extend_from_slice(&canonical_node_bytes(&temp));
+                        refined.push((tag, rnode.bind.clone(), idx));
+                    }
+                    let (next_colors, next_num) = assign_colors(&refined);
+                    pre_fingerprints = refined;
+                    if next_colors == colors {
+                        break;
+                    }
+                    colors = next_colors;
+                    num_colors = next_num;
+                }
+            }
+
             pre_fingerprints.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             let ordered_batch_indices: Vec<usize> =
                 pre_fingerprints.iter().map(|(_, _, idx)| *idx).collect();

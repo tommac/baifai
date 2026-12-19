@@ -4,7 +4,7 @@
 
 This documentation is written exclusively for AI coding, synthesis, and language-implementation agents. It specifies **BAIFAI 2.0.0** and makes zero concessions to human source readability.
 
-BAIFAI 2.0 is a content-addressed, Flat-Typed-SSA, statically checked and formally verifiable binary language with block parameters, first-class typed holes (`hole`), two-tier SMT/DBM counterexample verification, structured failure witnesses, commuting multi-agent CAS patches, and a deterministic contiguous-register VM. The primary artifact is a `.bf` v2 binary module (`BAIFAI\0\x02`). The `.bf2.json` wire representation is a flat-tuple machine assembly and inspection protocol with fixed maximum bracket nesting depth (`2` inside blocks).
+BAIFAI 2.0 is a content-addressed, Flat-Typed-SSA, statically checked and formally verifiable binary language with block parameters, first-class typed holes (`hole`), two-tier SMT/DBM counterexample verification, a Zero-Crash Proof-Carrying Total Mode (`baifai build-total`, `FLAG_TOTAL_PROVEN = 0x0004`), structured failure witnesses, dependency-footprint-commuting CAS patches, and a deterministic contiguous-register VM. The primary artifact is a `.bf` v2 binary module (`BAIFAI\0\x02`). Two lossless machine wire protocols compile directly to `.bf` v2: the ultra-dense prefix S-expression compact wire format (`.bfc`, supporting monomorphized generics, named ADTs, total collection combinators, and saturating/wide fixed-point intrinsics) and the flat-tuple JSON inspection/assembly protocol (`.bf2.json`, fixed depth-2 instruction arrays inside blocks).
 
 The following keywords are normative: MUST, MUST NOT, SHOULD, MAY.
 
@@ -34,6 +34,8 @@ Read or query artifacts in this order:
 - `examples/fill-factorial-hole.patch.json`: hole-guarded (`expect_holes`) surgical `fill_hole` patch transaction.
 - `examples/raytracer.wire.json` & `examples/raytracer.bf`: 28-node 3D fixed-point multi-bounce ray tracer (`0` `diverge` effects).
 - `examples/selfhost.wire.json` & `examples/selfhost.bf`: 179-node (`0` `diverge`, `0` holes) self-hosting BAIFAI 2.0 compiler, SHA-256/Tarjan-SCC hasher, `.bf` v2 encoder/decoder, static checker, and meta-circular Register VM (`baifai bootstrap`).
+- `examples/total_showcase.bfc` & `examples/total_showcase.bf`: zero-crash proof-carrying `.bfc` module (`18 / 18` pure functions deductively `Proven`, `FLAG_TOTAL_PROVEN = 0x0004`) exercising monomorphized generics, named ADTs, saturating arithmetic, and `range`/`map`/`filter`/`fold` combinators.
+- `evolution/DOGFOODING_FEEDBACK_ARCHIVE.md` & `evolution/FORMAL_VERIFICATION_AUDIT.md`: complete archived feedback ledgers and incorporation matrices across Epoch #1, Epoch #2, and formal verification audits.
 
 ## Agent programming algorithm
 

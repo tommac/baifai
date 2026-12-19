@@ -6,7 +6,7 @@ A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeI
 
 - Declaration kinds (`k`): `"fn"` and `"test"`.
 - Semantic identity (`NodeId`): 32-byte SHA-256 digest over alpha-canonical structural bytes. Register numbering (`%0..%R-1`), declaration ordering, module name, and external alias names do not alter standalone `NodeId`s.
-- Mutual recursion forms a Strongly Connected Component (SCC) ordered by neutral structural pre-fingerprints; each member receives `NodeId_i = SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || i)`.
+- Mutual recursion forms a Strongly Connected Component (SCC) ordered by neutral structural pre-fingerprints refined via 1-dimensional Weisfeiler–Lehman (1-WL) iterative color refinement when local pre-fingerprints tie (with exact 1-WL graph-automorphism twins tie-breaking on batch-unique `bind` names); each member receives `NodeId_i = SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || i)`.
 
 ## 2. Structural Type Universe
 
@@ -29,7 +29,10 @@ Every executable region (`pre`, `post`, `dec`, `body`) contains one or more basi
 - Entry block `b0` MUST have empty block parameters (`"p": []`).
 - **Operands:** inline `null` (`unit`), `true`/`false` (`bool`), 64-bit integer (`i64`), `"$i"` (function parameter), `"$ret"` (`post` return value), `"^i"` (current block parameter), `"%r"` (dominating SSA register).
 - **SSA Dominance Law:** Register `"%r"` defined at `(def_block, def_idx)` MAY be read at `(use_block, use_idx)` iff `(def_block == use_block && def_idx < use_idx)` or `def_block` strictly dominates `use_block` from `b0` (`E_DOMINANCE`).
-- **Structured Loop & Totality Law:** Any jump/branch edge `b_src -> b_dst` with `b_dst <= b_src` requires `b_dst` to declare `"loop": true` (`E_UNSTRUCTURED_LOOP`). Unless the node declares effect `"diverge"`, recursive functions and `"loop": true` headers MUST declare a `"dec"` (`i64`) termination measure (`E_DIVERGE`). At runtime and during verification, every recursive edge and loop back-edge enforces `0 <= next_dec < prev_dec` (`E_DEC_NEGATIVE`, `E_DEC_NOT_DECREASING`).
+- **Structured Loop & Totality Assurance Levels:** Control-flow cycles are detected via Hecht–Ullman dominator back-edges (`v in Dom(u)`); any dominating back-edge requires `v` to declare `"loop": true`, and any non-dominating cycle in `G \ B_dom` is rejected with `E_UNSTRUCTURED_LOOP`. BAIFAI distinguishes three explicit assurance levels:
+  1. **Static Termination-Annotation Check (`baifai check`):** Unless a node declares `"diverge"`, recursive functions and `"loop": true` headers MUST declare an `i64`-typed, pure (`eff = []`) `"dec"` expression (`E_DIVERGE`).
+  2. **Dynamic Runtime Decrease Check (`baifai run`):** Every recursive call and loop back-edge evaluates `dec` dynamically and traps unless `0 <= next_dec < prev_dec` (`E_DEC_NEGATIVE`, `E_DEC_NOT_DECREASING`).
+  3. **Deductive Zero-Crash & Totality Proof (`baifai build-total` / `baifai verify --strict-total`):** Forbids typed holes and `"diverge"` effects, requires 100% of pure functions to earn a deductive `VerificationCert::Proven` across all $2^{64}$ inputs (via finite exhaustion, $\mathbb{Z}_{128}$ DBM Zone + path-guarded Tuple/ADT CFG scalarization, structural combinator induction, or `QF_BV` SMT), verifies effectful entrypoints trap-free, and sets `FLAG_TOTAL_PROVEN = 0x0004` in the `.bf` header.
 
 ## 4. Effects, Capabilities, and Test Mocks
 
@@ -55,3 +58,12 @@ For pure functions, `verify` checks arithmetic trap-freedom (`E_OVERFLOW`, `E_DI
 ## 7. Structured Failure Witnesses
 
 Text `Span`s do not exist in BAIFAI 2.0. Every diagnostic addresses `coord: {region, block, reg, op}` and attaches `details.in_scope` (static) or `witness: {entry_args, operands, frame_locals, call_stack}` (runtime). Failed `assert` instructions automatically decompose their defining comparison register so both evaluated sides appear in `witness.operands`.
+
+## 8. Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics
+
+The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 IR (`baifai assemble FILE.bfc OUT.bf`, `baifai build-total FILE.bfc OUT.bf`, and `baifai compact MODULE.bf`):
+
+- **Type Aliases & Named ADTs:** `type Pair = (* i i)` and `adt Result [T E] = Ok(T) | Err(E)` lower directly to canonical structural `Tuple` and `Sum` types with exhaustive out-of-order variant `match`.
+- **Parametric Generics:** `fn swap [A B] (A B) -> (* B A) = (tup $1 $0)` monomorphizes with zero runtime boxing overhead and prefix type inference.
+- **Total Collection Combinators:** `(range start count)`, `(map xs @fn ...env)`, `(filter xs @pred ...env)`, and `(fold xs init @step ...env)` synthesize structural-induction-proven loop nodes.
+- **Total Arithmetic, Wide Fixed-Point, & Formatting Intrinsics:** `(sadd a b)`, `(ssub a b)`, `(smul a b)`, `(sdiv_or a b fb)`, `(smod_or a b fb)`, `(clamp x lo hi)`, limb-decomposed wide fixed-point `(mul_shr a b k)` / `(mul_shr_q12 a b)` ($1 \le k \le 30$), `(i64_to_str x)` (19-digit structural fold covering `0`, negatives, `i64::MAX`, and `i64::MIN`), and `(u8_list_to_bytes xs)` (256-byte LUT binary byte-buffer packer) all earn deductive `Proven` certificates under `baifai build-total`.

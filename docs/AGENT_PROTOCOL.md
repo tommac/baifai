@@ -3,13 +3,15 @@
 ## 1. CLI Commands
 
 ```text
-baifai schema [--json]
-baifai assemble WIRE.bf2.json OUT.bf [--allow-partial] [--verify] [--json]
+baifai schema [--pretty] [--json]
+baifai assemble WIRE.(bf2.json|bfc) OUT.bf [--allow-partial] [--verify] [--strict-total] [--json]
+baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--smt-solver BIN] [--json]
+baifai compact MODULE.bf [--json]
 baifai check MODULE.bf [--json]
-baifai inspect MODULE.bf [--json]
+baifai inspect MODULE.bf [--compact] [--json]
 baifai holes MODULE.bf [--json]
 baifai verify MODULE.bf [--emit-smt2] [--smt-solver BIN] [--max-cases N]
-                        [--require-proven] [--write-certs] [--json]
+                        [--require-proven] [--strict-total] [--write-certs] [--json]
 baifai run MODULE.bf [--allow-io] [--allow-partial] [--trace]
                      [--max-steps N] [--max-depth N] [--json]
 baifai trace MODULE.bf TEST_TARGET [--allow-io] [--allow-partial]
@@ -25,13 +27,15 @@ baifai bootstrap [--stage1 PATH] [--wire PATH] [--output-stage2 PATH] [--json]
 baifai serve
 ```
 
-## 2. Commuting Swarm CAS Transactions (`patch` & `commit`)
+## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 
-Transactions conform to `schemas/patch.schema.json`. Unlike whole-file locking, agents SHOULD guard edits with fine-grained preconditions so orthogonal swarm commits commute without `E_BASE_MISMATCH`:
+Transactions conform to `schemas/patch.schema.json`. Agents SHOULD guard edits with fine-grained preconditions:
 
 - `"expect_aliases": {"math.clamp": "<64-hex-or-null>"}` — verifies only the targeted alias binding (`E_CAS_MISMATCH`).
 - `"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}]` — verifies `?0` is still unfilled.
 - `"base_program_id"` — optional strict global module guard.
+
+**Commutativity & Propagation Footprint:** Unless `"preserve_old_callers": true` is passed on `upsert`/`upsert_batch`, replacing a standalone node `old_id -> new_id` triggers Unison-style transitive DAG caller propagation (`propagate_replacements`), rehashing every non-SCC node that transitively calls `old_id` and updating its aliases. Consequently, two fine-grained transactions $T_1, T_2$ commute cleanly when their **transitive caller footprints** $\mathcal{F}(T) = \mathrm{Targets}(T) \cup \mathrm{Ancestors}_{\mathrm{DAG}}(\mathrm{Targets}(T))$ (and explicitly asserted `expect_aliases` / `expect_holes`) are disjoint (or when `"preserve_old_callers": true` isolates callers to `#old_id`). Edits to mutually recursive SCC members MUST use `upsert_batch` over the full SCC. On disk, `baifai commit` writes via atomic temporary-file rename; concurrent multi-agent coordination in memory uses `baifai serve` workspace serialization.
 
 Supported operations:
 1. `upsert` / `upsert_batch`: assemble and bind one or more declarations (propagating new `NodeId`s to DAG callers unless `"preserve_old_callers": true`).
