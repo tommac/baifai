@@ -1,6 +1,6 @@
 # BAIFAI 2.0
 
-**Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf)
+**Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **Zenodo Archive (Secondary):** [https://doi.org/10.5281/zenodo.25430181](https://doi.org/10.5281/zenodo.25430181) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf)
 
 **BAIFAI 2.0** is a binary programming language and evolutionary runtime (`#![forbid(unsafe_code)]`) engineered exclusively for autonomous machine generation, formal verification, and cryptographically governed self-evolution rather than human visual parsing.
 
