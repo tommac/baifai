@@ -12,6 +12,7 @@ The following keywords are normative: MUST, MUST NOT, SHOULD, MAY.
 
 Read or query artifacts in this order:
 
+0. `TLDR.md`: high-level overview of BAIFAI 2.0 features, guarantees, and end-to-end operational workflow.
 1. `docs/LANGUAGE.md`: structural types, Flat-SSA blocks, opcodes, terminators, dominance, effects, totality (`dec` / `diverge`), typed holes, verification conditions, and runtime failure witnesses.
 2. `docs/BINARY.md`: `.bf` v2 48-byte container, deduplicated type/constant pools, sorted 32-byte `NodeId` table, alias directory, certificates, and alpha-invariant SCC content hashing.
 3. `docs/AGENT_PROTOCOL.md`: CLI commands, `.bf2.json` wire tuples, hole synthesis briefs, commuting CAS patches (`upsert`, `fill_hole`, `patch_block`), `commit`, and `serve` JSON-RPC speculative tournaments.

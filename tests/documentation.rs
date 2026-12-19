@@ -51,6 +51,7 @@ fn documented_hole_fill_patch_example_completes_and_checks() {
 #[test]
 fn all_normative_documents_and_schemas_are_present_and_valid_json() {
     for path in [
+        "TLDR.md",
         "docs/AGENT_INDEX.md",
         "docs/LANGUAGE.md",
         "docs/BINARY.md",
