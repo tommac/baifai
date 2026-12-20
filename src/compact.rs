@@ -35,6 +35,7 @@ enum TokKind {
     RBracket,
     LBrace,
     RBrace,
+    PostfixTry,
     Str(String),
     Bytes(Vec<u8>),
     Sym(String),
@@ -97,6 +98,14 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                 });
                 pos += 1;
                 col += 1;
+                while pos < bytes.len() && bytes[pos] == b'?' {
+                    out.push(Tok {
+                        kind: TokKind::PostfixTry,
+                        span: Span { line, col },
+                    });
+                    pos += 1;
+                    col += 1;
+                }
             }
             b'[' => {
                 out.push(Tok {
@@ -113,6 +122,14 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                 });
                 pos += 1;
                 col += 1;
+                while pos < bytes.len() && bytes[pos] == b'?' {
+                    out.push(Tok {
+                        kind: TokKind::PostfixTry,
+                        span: Span { line, col },
+                    });
+                    pos += 1;
+                    col += 1;
+                }
             }
             b'{' => {
                 out.push(Tok {
@@ -205,6 +222,22 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                     span,
                 });
             }
+            b'-' if pos + 1 < bytes.len() && bytes[pos + 1] == b'>' => {
+                out.push(Tok {
+                    kind: TokKind::Sym("->".to_owned()),
+                    span,
+                });
+                pos += 2;
+                col += 2;
+            }
+            b':' if pos + 1 >= bytes.len() || bytes[pos + 1] != b':' => {
+                out.push(Tok {
+                    kind: TokKind::Sym(":".to_owned()),
+                    span,
+                });
+                pos += 1;
+                col += 1;
+            }
             _ => {
                 let start = pos;
                 while pos < bytes.len() {
@@ -214,13 +247,44 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                     {
                         break;
                     }
+                    if b == b':' {
+                        if pos + 1 < bytes.len() && bytes[pos + 1] == b':' {
+                            pos += 2;
+                            col += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    if b == b'-'
+                        && pos > start
+                        && pos + 1 < bytes.len()
+                        && bytes[pos + 1] == b'>'
+                    {
+                        break;
+                    }
                     pos += 1;
                     col += 1;
                 }
+                let raw_sym = &src[start..pos];
+                let mut base_sym = raw_sym;
+                let mut try_count = 0usize;
+                while base_sym.len() > 1 && base_sym.ends_with('?') {
+                    base_sym = &base_sym[..base_sym.len() - 1];
+                    try_count += 1;
+                }
                 out.push(Tok {
-                    kind: TokKind::Sym(src[start..pos].to_owned()),
+                    kind: TokKind::Sym(base_sym.to_owned()),
                     span,
                 });
+                for k in 0..try_count {
+                    out.push(Tok {
+                        kind: TokKind::PostfixTry,
+                        span: Span {
+                            line,
+                            col: span.col + base_sym.len() + k,
+                        },
+                    });
+                }
             }
         }
     }
@@ -290,10 +354,10 @@ impl FormReader {
             return Err(syntax_err(self.eof_span(), "unexpected end of .bfc input"));
         };
         self.pos += 1;
-        match tok.kind {
-            TokKind::Sym(s) => Ok(Form::Sym(s, tok.span)),
-            TokKind::Str(s) => Ok(Form::Str(s, tok.span)),
-            TokKind::Bytes(b) => Ok(Form::Bytes(b, tok.span)),
+        let mut form = match tok.kind {
+            TokKind::Sym(s) => Form::Sym(s, tok.span),
+            TokKind::Str(s) => Form::Str(s, tok.span),
+            TokKind::Bytes(b) => Form::Bytes(b, tok.span),
             TokKind::LParen => {
                 let mut items = Vec::new();
                 loop {
@@ -306,7 +370,7 @@ impl FormReader {
                     }
                     items.push(self.next_form()?);
                 }
-                Ok(Form::Paren(items, tok.span))
+                Form::Paren(items, tok.span)
             }
             TokKind::LBracket => {
                 let mut items = Vec::new();
@@ -320,7 +384,7 @@ impl FormReader {
                     }
                     items.push(self.next_form()?);
                 }
-                Ok(Form::Bracket(items, tok.span))
+                Form::Bracket(items, tok.span)
             }
             TokKind::LBrace => {
                 let mut items = Vec::new();
@@ -334,12 +398,19 @@ impl FormReader {
                     }
                     items.push(self.next_form()?);
                 }
-                Ok(Form::Brace(items, tok.span))
+                Form::Brace(items, tok.span)
             }
-            TokKind::RParen => Err(syntax_err(tok.span, "unexpected ')'")),
-            TokKind::RBracket => Err(syntax_err(tok.span, "unexpected ']'")),
-            TokKind::RBrace => Err(syntax_err(tok.span, "unexpected '}'")),
+            TokKind::PostfixTry => return Err(syntax_err(tok.span, "unexpected postfix '?'")),
+            TokKind::RParen => return Err(syntax_err(tok.span, "unexpected ')'")),
+            TokKind::RBracket => return Err(syntax_err(tok.span, "unexpected ']'")),
+            TokKind::RBrace => return Err(syntax_err(tok.span, "unexpected '}'")),
+        };
+        while matches!(self.peek().map(|t| &t.kind), Some(TokKind::PostfixTry)) {
+            let qsp = self.toks[self.pos].span;
+            self.pos += 1;
+            form = Form::Paren(vec![Form::Sym("try".to_owned(), qsp), form], qsp);
         }
+        Ok(form)
     }
 
     fn expect_sym(&mut self, what: &str) -> Result<(String, Span), Diagnostic> {
@@ -407,10 +478,37 @@ struct TypeAliasDef {
     body: CType,
 }
 
+#[derive(Clone, Debug)]
+enum RecVariantShape {
+    Unit,
+    Single { is_rec: bool },
+    Tuple { fields: Vec<(bool, Type)> },
+}
+
+#[derive(Clone, Debug)]
+struct RecAdtMeta {
+    name: String,
+    variants: Vec<(String, RecVariantShape)>,
+    slot_sum_ty: Type,
+    arena_list_ty: Type,
+}
+
+fn ctype_mentions_name(cty: &CType, target: &str) -> bool {
+    match cty {
+        CType::Name(n) => n == target,
+        CType::Tuple(xs) | CType::Sum(xs) => xs.iter().any(|x| ctype_mentions_name(x, target)),
+        CType::List(x) => ctype_mentions_name(x, target),
+        CType::Map(k, v) => ctype_mentions_name(k, target) || ctype_mentions_name(v, target),
+        CType::App(h, xs) => h == target || xs.iter().any(|x| ctype_mentions_name(x, target)),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct TypeEnv {
     aliases: BTreeMap<String, TypeAliasDef>,
     adts: BTreeMap<String, AdtDef>,
+    rec_adts: BTreeMap<String, RecAdtMeta>,
     /// Maps `"Adt::Variant"` (and bare `"Variant"` when unambiguous) -> `(adt_name, variant_idx)`.
     ctors: BTreeMap<String, (String, usize)>,
     ambiguous_bare_ctors: BTreeSet<String>,
@@ -448,6 +546,80 @@ impl TypeEnv {
                     self.ctors.insert(vname.clone(), (def.name.clone(), idx));
                 }
             }
+        }
+        let is_rec = def
+            .variants
+            .iter()
+            .any(|(_, vp)| ctype_mentions_name(vp, &def.name));
+        if is_rec {
+            if !def.tparams.is_empty() {
+                return Err(syntax_err(
+                    span,
+                    format!(
+                        "recursive ADT '{}' must be monomorphic (instantiate concrete element types via 'type')",
+                        def.name
+                    ),
+                ));
+            }
+            let mut shapes = Vec::with_capacity(def.variants.len());
+            let mut slot_vtys = Vec::with_capacity(def.variants.len());
+            for (vname, vp) in &def.variants {
+                let (shape, slot_ty) = match vp {
+                    CType::Unit => (RecVariantShape::Unit, Type::Unit),
+                    CType::Name(n) if n == &def.name => {
+                        (RecVariantShape::Single { is_rec: true }, Type::I64)
+                    }
+                    CType::Tuple(fs) => {
+                        let mut f_meta = Vec::with_capacity(fs.len());
+                        let mut f_tys = Vec::with_capacity(fs.len());
+                        for f in fs {
+                            if matches!(f, CType::Name(n) if n == &def.name) {
+                                f_meta.push((true, Type::I64));
+                                f_tys.push(Type::I64);
+                            } else if ctype_mentions_name(f, &def.name) {
+                                return Err(syntax_err(
+                                    span,
+                                    format!(
+                                        "nested indirect recursion inside variant '{vname}' of '{}' is unsupported",
+                                        def.name
+                                    ),
+                                ));
+                            } else {
+                                let t = self.resolve(f, span, 0)?;
+                                f_meta.push((false, t.clone()));
+                                f_tys.push(t);
+                            }
+                        }
+                        (RecVariantShape::Tuple { fields: f_meta }, Type::Tuple(f_tys))
+                    }
+                    other => {
+                        if ctype_mentions_name(other, &def.name) {
+                            return Err(syntax_err(
+                                span,
+                                format!(
+                                    "nested indirect recursion inside variant '{vname}' of '{}' is unsupported",
+                                    def.name
+                                ),
+                            ));
+                        }
+                        let t = self.resolve(other, span, 0)?;
+                        (RecVariantShape::Single { is_rec: false }, t)
+                    }
+                };
+                shapes.push((vname.clone(), shape));
+                slot_vtys.push(slot_ty);
+            }
+            let slot_sum_ty = Type::Sum(slot_vtys);
+            let arena_list_ty = Type::List(Box::new(slot_sum_ty.clone()));
+            self.rec_adts.insert(
+                def.name.clone(),
+                RecAdtMeta {
+                    name: def.name.clone(),
+                    variants: shapes,
+                    slot_sum_ty,
+                    arena_list_ty,
+                },
+            );
         }
         self.adts.insert(def.name.clone(), def);
         Ok(())
@@ -500,7 +672,9 @@ impl TypeEnv {
                 Box::new(self.resolve(v, span, depth + 1)?),
             )),
             CType::Name(name) => {
-                if let Some(alias) = self.aliases.get(name) {
+                if let Some(rm) = self.rec_adts.get(name) {
+                    Ok(rm.arena_list_ty.clone())
+                } else if let Some(alias) = self.aliases.get(name) {
                     if !alias.tparams.is_empty() {
                         return Err(syntax_err(
                             span,
@@ -527,10 +701,17 @@ impl TypeEnv {
                     }
                     Ok(Type::Sum(vtys))
                 } else {
-                    Err(syntax_err(
-                        span,
-                        format!("unknown type or unbound type parameter '{name}'"),
-                    ))
+                    match name.as_str() {
+                        "U" => Ok(Type::Unit),
+                        "B" => Ok(Type::Bool),
+                        "I" => Ok(Type::I64),
+                        "Y" => Ok(Type::Bytes),
+                        "S" => Ok(Type::Str),
+                        _ => Err(syntax_err(
+                            span,
+                            format!("unknown type or unbound type parameter '{name}'"),
+                        )),
+                    }
                 }
             }
             CType::App(name, args) => {
@@ -618,16 +799,98 @@ impl TypeEnv {
     }
 }
 
+fn parse_angle_type_str(s: &str, sp: Span) -> Result<CType, Diagnostic> {
+    let s = s.trim();
+    if let Some(lt_pos) = s.find('<') {
+        if !s.ends_with('>') {
+            return Err(syntax_err(sp, format!("unclosed '<' in type '{s}'")));
+        }
+        let head = &s[..lt_pos];
+        let inner = &s[lt_pos + 1..s.len() - 1];
+        let mut args = Vec::new();
+        let mut depth = 0i32;
+        let mut seg_start = 0usize;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                ',' if depth == 0 => {
+                    args.push(parse_angle_type_str(&inner[seg_start..i], sp)?);
+                    seg_start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Err(syntax_err(sp, format!("mismatched '<>' in type '{s}'")));
+        }
+        let tail = inner[seg_start..].trim();
+        if !tail.is_empty() {
+            args.push(parse_angle_type_str(tail, sp)?);
+        }
+        return match (head, args.as_slice()) {
+            ("O" | "Opt", [t]) => Ok(CType::Sum(vec![CType::Unit, t.clone()])),
+            ("R" | "Res", [e, t]) => Ok(CType::Sum(vec![e.clone(), t.clone()])),
+            ("L", [t]) => Ok(CType::List(Box::new(t.clone()))),
+            ("M", [k, v]) => Ok(CType::Map(Box::new(k.clone()), Box::new(v.clone()))),
+            ("P", ts) => Ok(CType::Tuple(ts.to_vec())),
+            ("S", ts) => Ok(CType::Sum(ts.to_vec())),
+            _ => Ok(CType::App(head.to_owned(), args)),
+        };
+    }
+    match s {
+        "u" | "unit" | "Unit" => Ok(CType::Unit),
+        "b" | "bool" | "Bool" => Ok(CType::Bool),
+        "i" | "i64" | "Int" => Ok(CType::I64),
+        "y" | "bytes" | "Bytes" => Ok(CType::Bytes),
+        "s" | "str" | "String" => Ok(CType::Str),
+        "bi" | "BI" | "bigint" | "BigInt" => Ok(CType::Tuple(vec![
+            CType::Bool,
+            CType::List(Box::new(CType::I64)),
+        ])),
+        other => Ok(CType::Name(other.to_owned())),
+    }
+}
+
+fn collect_debruijn_max(cty: &CType, max_idx: &mut Option<usize>) {
+    match cty {
+        CType::Name(s) => {
+            if let Some(rest) = s.strip_prefix('\'') {
+                if let Ok(idx) = rest.parse::<usize>() {
+                    if idx <= 15 {
+                        *max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+                    }
+                }
+            }
+        }
+        CType::Tuple(xs) | CType::Sum(xs) | CType::App(_, xs) => {
+            for x in xs {
+                collect_debruijn_max(x, max_idx);
+            }
+        }
+        CType::List(x) => collect_debruijn_max(x, max_idx),
+        CType::Map(k, v) => {
+            collect_debruijn_max(k, max_idx);
+            collect_debruijn_max(v, max_idx);
+        }
+        _ => {}
+    }
+}
+
+fn infer_debruijn_tparams(types: &[&CType]) -> Vec<String> {
+    let mut max_idx = None;
+    for ty in types {
+        collect_debruijn_max(ty, &mut max_idx);
+    }
+    match max_idx {
+        Some(k) => (0..=k).map(|i| format!("'{i}")).collect(),
+        None => Vec::new(),
+    }
+}
+
 fn parse_ctype(form: &Form) -> Result<CType, Diagnostic> {
     match form {
-        Form::Sym(s, _) => match s.as_str() {
-            "u" | "unit" | "Unit" => Ok(CType::Unit),
-            "b" | "bool" | "Bool" => Ok(CType::Bool),
-            "i" | "i64" | "Int" => Ok(CType::I64),
-            "y" | "bytes" | "Bytes" => Ok(CType::Bytes),
-            "s" | "str" | "String" => Ok(CType::Str),
-            other => Ok(CType::Name(other.to_owned())),
-        },
+        Form::Sym(s, sp) => parse_angle_type_str(s, *sp),
         Form::Bracket(items, sp) => {
             if items.len() != 1 {
                 return Err(syntax_err(
@@ -674,6 +937,13 @@ fn parse_ctype(form: &Form) -> Result<CType, Diagnostic> {
                     }
                     Ok(CType::Sum(out))
                 }
+                "O" | "Opt" if items.len() == 2 => {
+                    Ok(CType::Sum(vec![CType::Unit, parse_ctype(&items[1])?]))
+                }
+                "R" | "Res" if items.len() == 3 => Ok(CType::Sum(vec![
+                    parse_ctype(&items[1])?,
+                    parse_ctype(&items[2])?,
+                ])),
                 "list" if items.len() == 2 => Ok(CType::List(Box::new(parse_ctype(&items[1])?))),
                 "map" if items.len() == 3 => Ok(CType::Map(
                     Box::new(parse_ctype(&items[1])?),
@@ -748,6 +1018,12 @@ fn subst_form_types(form: &Form, tsub: &BTreeMap<String, CType>) -> Form {
         Form::Sym(s, sp) => {
             if let Some(rep) = tsub.get(s) {
                 ctype_to_form(rep, *sp)
+            } else if s.contains('<') && s.ends_with('>') {
+                if let Ok(parsed) = parse_angle_type_str(s, *sp) {
+                    ctype_to_form(&parsed.subst(tsub), *sp)
+                } else {
+                    form.clone()
+                }
             } else {
                 form.clone()
             }
@@ -822,6 +1098,7 @@ struct ModuleBuilder {
     pending_mono: Vec<(FnTemplate, BTreeMap<String, CType>, String, usize)>,
     instantiated_mono: BTreeSet<String>,
     synthesized_combinators: BTreeMap<String, RawNode>,
+    next_synth_id: usize,
 }
 
 impl ModuleBuilder {
@@ -1420,6 +1697,587 @@ impl ModuleBuilder {
             "(fold $0 b\"\" @__fmt.push_u8)",
         )
     }
+
+    fn synthesize_tabulate_combinator(
+        &mut self,
+        out_elem_ty: &Type,
+        callee_alias: &str,
+        env_tys: &[Type],
+    ) -> String {
+        let env_mangle: Vec<String> = env_tys.iter().map(mangle_type).collect();
+        let name = format!(
+            "__comb.tabulate.{callee_alias}.{}.{}",
+            mangle_type(out_elem_ty),
+            env_mangle.join("_")
+        );
+        if self.synthesized_combinators.contains_key(&name) {
+            return name;
+        }
+        let out_list_ty = Type::List(Box::new(out_elem_ty.clone()));
+        let mut params = vec![Type::I64];
+        params.extend_from_slice(env_tys);
+
+        let b0 = RawBlock {
+            params: vec![],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![
+                RawInst {
+                    dst: 0,
+                    op: RawInstOp::Resolved(InstOp::ListNew(out_elem_ty.clone())),
+                },
+                RawInst {
+                    dst: 1,
+                    op: RawInstOp::Resolved(InstOp::Gt(Operand::Param(0), Operand::I64(0))),
+                },
+            ],
+            term: Terminator::Br {
+                cond: Operand::Reg(1),
+                then_target: BranchTarget {
+                    block: 1,
+                    args: vec![Operand::I64(0), Operand::Reg(0)],
+                },
+                else_target: BranchTarget {
+                    block: 3,
+                    args: vec![Operand::Reg(0)],
+                },
+            },
+        };
+        let b1 = RawBlock {
+            params: vec![Type::I64, out_list_ty.clone()],
+            is_loop: true,
+            inv: None,
+            dec: Some(Operand::Reg(2)),
+            insts: vec![
+                RawInst {
+                    dst: 2,
+                    op: RawInstOp::Resolved(InstOp::Sub(Operand::Param(0), Operand::BlockParam(0))),
+                },
+                RawInst {
+                    dst: 3,
+                    op: RawInstOp::Resolved(InstOp::Lt(Operand::BlockParam(0), Operand::Param(0))),
+                },
+            ],
+            term: Terminator::Br {
+                cond: Operand::Reg(3),
+                then_target: BranchTarget {
+                    block: 2,
+                    args: vec![Operand::BlockParam(0), Operand::BlockParam(1)],
+                },
+                else_target: BranchTarget {
+                    block: 3,
+                    args: vec![Operand::BlockParam(1)],
+                },
+            },
+        };
+        let mut call_args = Vec::with_capacity(1 + env_tys.len());
+        call_args.push(Operand::BlockParam(0));
+        for i in 0..env_tys.len() {
+            call_args.push(Operand::Param(1 + i as u32));
+        }
+        let target = if let Some(hex) = callee_alias.strip_prefix('#') {
+            RawCallTarget::Node(NodeId::from_hex(hex).unwrap_or_default())
+        } else {
+            RawCallTarget::Alias(callee_alias.to_owned())
+        };
+        let b2 = RawBlock {
+            params: vec![Type::I64, out_list_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![
+                RawInst {
+                    dst: 4,
+                    op: RawInstOp::Call(target, call_args),
+                },
+                RawInst {
+                    dst: 5,
+                    op: RawInstOp::Resolved(InstOp::ListPush(
+                        Operand::BlockParam(1),
+                        Operand::Reg(4),
+                    )),
+                },
+                RawInst {
+                    dst: 6,
+                    op: RawInstOp::Resolved(InstOp::Add(Operand::BlockParam(0), Operand::I64(1))),
+                },
+            ],
+            term: Terminator::Jmp(BranchTarget {
+                block: 1,
+                args: vec![Operand::Reg(6), Operand::Reg(5)],
+            }),
+        };
+        let b3 = RawBlock {
+            params: vec![out_list_ty.clone()],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::BlockParam(0)),
+        };
+
+        self.sigs.insert(
+            name.clone(),
+            FnSig {
+                _params: params.clone(),
+                ret: out_list_ty.clone(),
+            },
+        );
+        self.synthesized_combinators.insert(
+            name.clone(),
+            RawNode {
+                bind: Some(name.clone()),
+                kind: NodeKind::Fn,
+                params,
+                return_type: out_list_ty,
+                effects: Effects::new(),
+                dec: None,
+                pre: None,
+                post: None,
+                body: Some(RawRegion {
+                    blocks: vec![b0, b1, b2, b3],
+                }),
+                mocks: TestMocks::default(),
+            },
+        );
+        name
+    }
+
+    fn ensure_fp_sat_helpers(&mut self) {
+        if self.synthesized_combinators.contains_key("__fp.sadd") {
+            return;
+        }
+        self.synthesize_bfc_fn(
+            "__fp.sadd",
+            vec![Type::I64, Type::I64],
+            Type::I64,
+            "(sadd $0 $1)",
+        );
+        self.synthesize_bfc_fn(
+            "__fp.ssub",
+            vec![Type::I64, Type::I64],
+            Type::I64,
+            "(ssub $0 $1)",
+        );
+    }
+
+    fn synthesize_rec_adt_shift_and_push(&mut self, rm: &RecAdtMeta) -> (String, String) {
+        let shift_name = format!("__rec.shift.{}", rm.name);
+        let push_name = format!("__rec.push.{}", rm.name);
+        if !self.synthesized_combinators.contains_key(&push_name) {
+            let p_params = vec![rm.arena_list_ty.clone(), rm.slot_sum_ty.clone()];
+            let p_ret = rm.arena_list_ty.clone();
+            self.sigs.insert(
+                push_name.clone(),
+                FnSig {
+                    _params: p_params.clone(),
+                    ret: p_ret.clone(),
+                },
+            );
+            let mut rb = RegionBuilder::new(self, Some(&push_name), &p_params, &p_ret, 0);
+            let pushed = rb.emit(
+                InstOp::ListPush(Operand::Param(0), Operand::Param(1)),
+                p_ret.clone(),
+            );
+            rb.blocks[rb.cur_block].term = Terminator::Ret(pushed);
+            let body = RawRegion { blocks: rb.blocks };
+            self.synthesized_combinators.insert(
+                push_name.clone(),
+                RawNode {
+                    bind: Some(push_name.clone()),
+                    kind: NodeKind::Fn,
+                    params: p_params,
+                    return_type: p_ret,
+                    effects: Effects::new(),
+                    dec: None,
+                    pre: None,
+                    post: None,
+                    body: Some(body),
+                    mocks: TestMocks::default(),
+                },
+            );
+        }
+        if !self.synthesized_combinators.contains_key(&shift_name) {
+            self.ensure_fp_sat_helpers();
+            let s_params = vec![rm.slot_sum_ty.clone(), Type::I64];
+            let s_ret = rm.slot_sum_ty.clone();
+            self.sigs.insert(
+                shift_name.clone(),
+                FnSig {
+                    _params: s_params.clone(),
+                    ret: s_ret.clone(),
+                },
+            );
+            let mut rb = RegionBuilder::new(self, Some(&shift_name), &s_params, &s_ret, 0);
+            let entry_b = rb.cur_block;
+            let Type::Sum(vtys) = rm.slot_sum_ty.clone() else {
+                unreachable!()
+            };
+            let mut arm_targets = Vec::with_capacity(vtys.len());
+            let mut arm_exits = Vec::with_capacity(vtys.len());
+            for (k, (_, shape)) in rm.variants.iter().enumerate() {
+                let arm_b = rb.alloc_block(vec![vtys[k].clone()]);
+                arm_targets.push(BranchTarget {
+                    block: arm_b as u32,
+                    args: vec![],
+                });
+                rb.cur_block = arm_b;
+                let bp = rb.emit(InstOp::Copy(Operand::BlockParam(0)), vtys[k].clone());
+                let new_pay = match shape {
+                    RecVariantShape::Unit => Operand::Unit,
+                    RecVariantShape::Single { is_rec: false, .. } => bp,
+                    RecVariantShape::Single { is_rec: true, .. } => rb.emit_call(
+                        RawCallTarget::Alias("__fp.sadd".to_owned()),
+                        vec![bp, Operand::Param(1)],
+                        Type::I64,
+                    ),
+                    RecVariantShape::Tuple { fields } => {
+                        let mut f_ops = Vec::with_capacity(fields.len());
+                        let mut f_tys = Vec::with_capacity(fields.len());
+                        for (fi, (is_rec, fty)) in fields.iter().enumerate() {
+                            let fv = rb.emit(InstOp::Proj(fi as u32, bp.clone()), fty.clone());
+                            let adj = if *is_rec {
+                                rb.emit_call(
+                                    RawCallTarget::Alias("__fp.sadd".to_owned()),
+                                    vec![fv, Operand::Param(1)],
+                                    Type::I64,
+                                )
+                            } else {
+                                fv
+                            };
+                            f_ops.push(adj);
+                            f_tys.push(fty.clone());
+                        }
+                        rb.emit(InstOp::Tup(f_ops), Type::Tuple(f_tys))
+                    }
+                };
+                let inj = rb.emit(
+                    InstOp::Inj(k as u32, rm.slot_sum_ty.clone(), new_pay),
+                    rm.slot_sum_ty.clone(),
+                );
+                arm_exits.push((rb.cur_block, inj));
+            }
+            let join_b = rb.alloc_block(vec![s_ret.clone()]);
+            rb.blocks[entry_b].term = Terminator::Match {
+                scrutinee: Operand::Param(0),
+                arms: arm_targets,
+            };
+            for (eb, val) in arm_exits {
+                rb.blocks[eb].term = Terminator::Jmp(BranchTarget {
+                    block: join_b as u32,
+                    args: vec![val],
+                });
+            }
+            rb.cur_block = join_b;
+            rb.blocks[join_b].term = Terminator::Ret(Operand::BlockParam(0));
+            let body = RawRegion { blocks: rb.blocks };
+            self.synthesized_combinators.insert(
+                shift_name.clone(),
+                RawNode {
+                    bind: Some(shift_name.clone()),
+                    kind: NodeKind::Fn,
+                    params: s_params,
+                    return_type: s_ret,
+                    effects: Effects::new(),
+                    dec: None,
+                    pre: None,
+                    post: None,
+                    body: Some(body),
+                    mocks: TestMocks::default(),
+                },
+            );
+        }
+        (shift_name, push_name)
+    }
+
+    /// Synthesizes total, deductively `Proven` base-10^9 arbitrary-precision `BigInt` (`bi`) helpers.
+    fn ensure_bigint_helpers(&mut self) {
+        if self.synthesized_combinators.contains_key("__bi.to_str") {
+            return;
+        }
+        self.ensure_fp_sat_helpers();
+        let _ = self.synthesize_i64_to_str_helper();
+        let list_i = Type::List(Box::new(Type::I64));
+        let bi_ty = Type::Tuple(vec![Type::Bool, list_i.clone()]);
+
+        self.synthesize_bfc_fn(
+            "__bi.rev_step",
+            vec![list_i.clone(), Type::I64, list_i.clone(), Type::I64],
+            list_i.clone(),
+            "(let ((idx (@__fp.ssub (@__fp.ssub $3 1) $1)) \
+                   (v (match (list_get $2 idx) ((_) 0) ((d) (clamp d 0 999999999))))) \
+               (list_push $0 v))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.rev_i64",
+            vec![list_i.clone()],
+            list_i.clone(),
+            "(let ((n (list_len $0))) \
+               (fold (range 0 n) (list_new i) @__bi.rev_step $0 n))",
+        );
+
+        let norm_st = Type::Tuple(vec![Type::Bool, list_i.clone()]);
+        self.synthesize_bfc_fn(
+            "__bi.norm_step",
+            vec![norm_st.clone(), Type::I64, list_i.clone(), Type::I64],
+            norm_st,
+            "(let ((seen (.0 $0)) \
+                   (kept (.1 $0)) \
+                   (idx (@__fp.ssub (@__fp.ssub $3 1) $1)) \
+                   (d (match (list_get $2 idx) ((_) 0) ((x) (clamp x 0 999999999))))) \
+               (if (| seen (> d 0)) \
+                 (tup true (list_push kept d)) \
+                 $0))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.norm_mag",
+            vec![list_i.clone()],
+            list_i.clone(),
+            "(let ((n (list_len $0)) \
+                   (st (fold (range 0 n) (tup false (list_new i)) @__bi.norm_step $0 n))) \
+               (@__bi.rev_i64 (.1 st)))",
+        );
+
+        self.synthesize_bfc_fn(
+            "__bi.from_i64",
+            vec![Type::I64],
+            bi_ty.clone(),
+            "(if (== $0 0) \
+               (tup false (list_new i)) \
+               (if (<= $0 -9223372036854775808) \
+                 (tup true (list i 854775808 223372036 9)) \
+                 (let ((neg (< $0 0)) \
+                       (mag (if neg (- 0 $0) $0)) \
+                       (d0 (% mag 1000000000)) \
+                       (q1 (/ mag 1000000000)) \
+                       (d1 (% q1 1000000000)) \
+                       (d2 (/ q1 1000000000))) \
+                   (tup neg (@__bi.norm_mag (list i d0 d1 d2))))))",
+        );
+
+        self.synthesize_bfc_fn(
+            "__bi.cmp_step",
+            vec![
+                Type::I64,
+                Type::I64,
+                list_i.clone(),
+                list_i.clone(),
+                Type::I64,
+            ],
+            Type::I64,
+            "(if (!= $0 0) \
+               $0 \
+               (let ((idx (@__fp.ssub (@__fp.ssub $4 1) $1)) \
+                     (da (match (list_get $2 idx) ((_) 0) ((x) x))) \
+                     (db (match (list_get $3 idx) ((_) 0) ((x) x)))) \
+                 (if (< da db) -1 (if (> da db) 1 0))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.cmp_mag",
+            vec![list_i.clone(), list_i.clone()],
+            Type::I64,
+            "(let ((a (@__bi.norm_mag $0)) \
+                   (b (@__bi.norm_mag $1)) \
+                   (la (list_len a)) \
+                   (lb (list_len b))) \
+               (if (< la lb) \
+                 -1 \
+                 (if (> la lb) \
+                   1 \
+                   (fold (range 0 la) 0 @__bi.cmp_step a b la))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.cmp",
+            vec![bi_ty.clone(), bi_ty.clone()],
+            Type::I64,
+            "(let ((ma (@__bi.norm_mag (.1 $0))) \
+                   (mb (@__bi.norm_mag (.1 $1))) \
+                   (na (& (.0 $0) (> (list_len ma) 0))) \
+                   (nb (& (.0 $1) (> (list_len mb) 0)))) \
+               (if (& na (! nb)) \
+                 -1 \
+                 (if (& (! na) nb) \
+                   1 \
+                   (let ((cm (@__bi.cmp_mag ma mb))) \
+                     (if na (@__fp.ssub 0 cm) cm)))))",
+        );
+
+        let carry_st = Type::Tuple(vec![Type::I64, list_i.clone()]);
+        self.synthesize_bfc_fn(
+            "__bi.add_step",
+            vec![carry_st.clone(), Type::I64, list_i.clone(), list_i.clone()],
+            carry_st.clone(),
+            "(let ((c (clamp (.0 $0) 0 1)) \
+                   (out (.1 $0)) \
+                   (da (match (list_get $2 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (db (match (list_get $3 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (s (+ (+ da db) c))) \
+               (tup (/ s 1000000000) (list_push out (% s 1000000000))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.add_mag",
+            vec![list_i.clone(), list_i.clone()],
+            list_i.clone(),
+            "(let ((la (list_len $0)) \
+                   (lb (list_len $1)) \
+                   (mx (if (> la lb) la lb)) \
+                   (n (@__fp.sadd mx 1)) \
+                   (st (fold (range 0 n) (tup 0 (list_new i)) @__bi.add_step $0 $1))) \
+               (@__bi.norm_mag (.1 st)))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.sub_step",
+            vec![carry_st.clone(), Type::I64, list_i.clone(), list_i.clone()],
+            carry_st.clone(),
+            "(let ((bw (clamp (.0 $0) 0 1)) \
+                   (out (.1 $0)) \
+                   (da (match (list_get $2 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (db (match (list_get $3 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (df (- (- da db) bw))) \
+               (if (< df 0) \
+                 (tup 1 (list_push out (+ df 1000000000))) \
+                 (tup 0 (list_push out df))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.sub_mag",
+            vec![list_i.clone(), list_i.clone()],
+            list_i.clone(),
+            "(let ((n (list_len $0)) \
+                   (st (fold (range 0 n) (tup 0 (list_new i)) @__bi.sub_step $0 $1))) \
+               (@__bi.norm_mag (.1 st)))",
+        );
+
+        self.synthesize_bfc_fn(
+            "__bi.add",
+            vec![bi_ty.clone(), bi_ty.clone()],
+            bi_ty.clone(),
+            "(let ((ma (@__bi.norm_mag (.1 $0))) \
+                   (mb (@__bi.norm_mag (.1 $1))) \
+                   (na (& (.0 $0) (> (list_len ma) 0))) \
+                   (nb (& (.0 $1) (> (list_len mb) 0)))) \
+               (if (== na nb) \
+                 (let ((m (@__bi.add_mag ma mb))) \
+                   (tup (& na (> (list_len m) 0)) m)) \
+                 (let ((cm (@__bi.cmp_mag ma mb))) \
+                   (if (== cm 0) \
+                     (tup false (list_new i)) \
+                     (if (> cm 0) \
+                       (tup na (@__bi.sub_mag ma mb)) \
+                       (tup nb (@__bi.sub_mag mb ma)))))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.neg",
+            vec![bi_ty.clone()],
+            bi_ty.clone(),
+            "(let ((m (@__bi.norm_mag (.1 $0)))) \
+               (tup (& (! (.0 $0)) (> (list_len m) 0)) m))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.sub",
+            vec![bi_ty.clone(), bi_ty.clone()],
+            bi_ty.clone(),
+            "(@__bi.add $0 (@__bi.neg $1))",
+        );
+
+        self.synthesize_bfc_fn("__bi.zero_elem", vec![Type::I64], Type::I64, "0");
+        self.synthesize_bfc_fn(
+            "__bi.mul_limb_step",
+            vec![carry_st.clone(), Type::I64, list_i.clone(), Type::I64],
+            carry_st,
+            "(let ((c (clamp (.0 $0) 0 999999999)) \
+                   (out (.1 $0)) \
+                   (da (match (list_get $2 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (bd (clamp $3 0 999999999)) \
+                   (p (+ (* da bd) c))) \
+               (tup (/ p 1000000000) (list_push out (% p 1000000000))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.mul_limb",
+            vec![list_i.clone(), Type::I64, Type::I64],
+            list_i.clone(),
+            "(let ((bd (clamp $1 0 999999999))) \
+               (if (== bd 0) \
+                 (list_new i) \
+                 (let ((zeros (map (range 0 $2) @__bi.zero_elem)) \
+                       (n (@__fp.sadd (list_len $0) 1)) \
+                       (st (fold (range 0 n) (tup 0 zeros) @__bi.mul_limb_step $0 bd))) \
+                   (@__bi.norm_mag (.1 st)))))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.mul_outer_step",
+            vec![list_i.clone(), Type::I64, list_i.clone(), list_i.clone()],
+            list_i.clone(),
+            "(let ((db (match (list_get $3 $1) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (part (@__bi.mul_limb $2 db $1))) \
+               (@__bi.add_mag $0 part))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.mul",
+            vec![bi_ty.clone(), bi_ty.clone()],
+            bi_ty.clone(),
+            "(let ((ma (@__bi.norm_mag (.1 $0))) \
+                   (mb (@__bi.norm_mag (.1 $1))) \
+                   (lb (list_len mb)) \
+                   (pm (fold (range 0 lb) (list_new i) @__bi.mul_outer_step ma mb)) \
+                   (nz (> (list_len pm) 0)) \
+                   (na (& (.0 $0) (> (list_len ma) 0))) \
+                   (nb (& (.0 $1) (> lb 0)))) \
+               (tup (& nz (!= na nb)) pm))",
+        );
+
+        self.synthesize_bfc_fn(
+            "__bi.fmt_limb_step",
+            vec![Type::Str, Type::I64, list_i.clone(), Type::I64],
+            Type::Str,
+            "(let ((idx (@__fp.ssub (@__fp.ssub $3 2) $1)) \
+                   (d (match (list_get $2 idx) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                   (s10 (i64_to_str (+ 1000000000 d))) \
+                   (pad9 (match (str_slice s10 1 10) ((_) \"000000000\") ((sub) sub)))) \
+               (str_concat $0 pad9))",
+        );
+        self.synthesize_bfc_fn(
+            "__bi.to_str",
+            vec![bi_ty],
+            Type::Str,
+            "(let ((m (@__bi.norm_mag (.1 $0))) \
+                   (n (list_len m))) \
+               (if (== n 0) \
+                 \"0\" \
+                 (let ((msd_idx (@__fp.ssub n 1)) \
+                       (msd (match (list_get m msd_idx) ((_) 0) ((x) (clamp x 0 999999999)))) \
+                       (head (i64_to_str msd)) \
+                       (rem_cnt (@__fp.ssub n 1)) \
+                       (digits (fold (range 0 rem_cnt) head @__bi.fmt_limb_step m n))) \
+                   (if (.0 $0) (str_concat \"-\" digits) digits))))",
+        );
+    }
+}
+
+fn rewrite_outer_params_in_form(form: &Form) -> Form {
+    match form {
+        Form::Sym(s, sp) => {
+            if let Some(rest) = s.strip_prefix('$') {
+                if let Ok(idx) = rest.parse::<usize>() {
+                    return Form::Sym(format!("__outer_p{idx}"), *sp);
+                }
+            }
+            form.clone()
+        }
+        Form::Paren(xs, sp) => Form::Paren(
+            xs.iter().map(rewrite_outer_params_in_form).collect(),
+            *sp,
+        ),
+        Form::Bracket(xs, sp) => Form::Bracket(
+            xs.iter().map(rewrite_outer_params_in_form).collect(),
+            *sp,
+        ),
+        Form::Brace(xs, sp) => Form::Brace(
+            xs.iter().map(rewrite_outer_params_in_form).collect(),
+            *sp,
+        ),
+        other => other.clone(),
+    }
 }
 
 fn concrete_type_to_ctype(ty: &Type) -> CType {
@@ -1572,8 +2430,19 @@ impl<'a> RegionBuilder<'a> {
                 if s == "false" {
                     return Ok(Operand::Bool(false));
                 }
-                if s == "$ret" {
+                if s == "$ret" || s == "$r" {
                     return Ok(Operand::Ret);
+                }
+                if s == "none" {
+                    if let Type::Sum(vtys) = self.fn_ret.canonicalize() {
+                        if vtys.len() == 2 && vtys[0] == Type::Unit {
+                            let sum_ty = Type::Sum(vtys);
+                            return Ok(self.emit(
+                                InstOp::Inj(0, sum_ty.clone(), Operand::Unit),
+                                sum_ty,
+                            ));
+                        }
+                    }
                 }
                 if let Some(rest) = s.strip_prefix('$') {
                     let idx = rest
@@ -1599,8 +2468,37 @@ impl<'a> RegionBuilder<'a> {
                 if let Some(bound) = locals.get(s) {
                     return Ok(bound.clone());
                 }
-                // Zero-arg monomorphic ADT constructor (e.g. `Color::Red` or unambiguous `Red`)
+                // Zero-arg monomorphic ADT constructor (e.g. `Color::Red`, `Nil`, or unambiguous `Red`)
                 if let Some((adt_name, v_idx)) = self.mb.tenv.ctors.get(s).cloned() {
+                    if let Some(rm) = self.mb.tenv.rec_adts.get(&adt_name).cloned() {
+                        if !matches!(rm.variants[v_idx].1, RecVariantShape::Unit) {
+                            return Err(syntax_err(
+                                *sp,
+                                format!("recursive ADT variant '{s}' requires payload arguments"),
+                            ));
+                        }
+                        let inj = self.emit(
+                            InstOp::Inj(v_idx as u32, rm.slot_sum_ty.clone(), Operand::Unit),
+                            rm.slot_sum_ty.clone(),
+                        );
+                        return Ok(self.emit(
+                            InstOp::ListOf(rm.slot_sum_ty, vec![inj]),
+                            rm.arena_list_ty,
+                        ));
+                    }
+                    if let Some(adt) = self.mb.tenv.adts.get(&adt_name) {
+                        if !adt.tparams.is_empty() {
+                            let sum_ty = self.fn_ret.canonicalize();
+                            if let Type::Sum(vtys) = &sum_ty {
+                                if vtys.len() == adt.variants.len() && vtys[v_idx] == Type::Unit {
+                                    return Ok(self.emit(
+                                        InstOp::Inj(v_idx as u32, sum_ty.clone(), Operand::Unit),
+                                        sum_ty,
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     let (_, vtys, sum_ty) =
                         self.mb.tenv.resolve_adt_instance(&adt_name, &[], *sp)?;
                     if vtys[v_idx] != Type::Unit {
@@ -1655,8 +2553,175 @@ impl<'a> RegionBuilder<'a> {
             }
         };
 
-        // 1. Control-flow & lexical forms
+        // 1. Control-flow, propagation (`?` / `try`), pipelines (`|>`), & lexical forms
         match head {
+            "try" | "?" => {
+                exact(1)?;
+                let scrut = self.lower_expr(&args[0], locals)?;
+                let scrut_ty = self.operand_type(&scrut).canonicalize();
+                let Type::Sum(vtys) = scrut_ty else {
+                    return Err(syntax_err(
+                        sp,
+                        format!("'?' / 'try' expects a 2-variant Option/Result Sum, got {scrut_ty}"),
+                    ));
+                };
+                if vtys.len() != 2 {
+                    return Err(syntax_err(
+                        sp,
+                        format!(
+                            "'?' / 'try' expects a 2-variant Option/Result Sum, got {} variants",
+                            vtys.len()
+                        ),
+                    ));
+                }
+                let ret_sum_ty = self.fn_ret.canonicalize();
+                let Type::Sum(ret_vtys) = &ret_sum_ty else {
+                    return Err(syntax_err(
+                        sp,
+                        format!(
+                            "enclosing function return type must be Option/Result Sum to use '?', got {}",
+                            self.fn_ret
+                        ),
+                    ));
+                };
+                if ret_vtys.len() != 2 || ret_vtys[0] != vtys[0] {
+                    return Err(syntax_err(
+                        sp,
+                        format!(
+                            "'?' error/none variant mismatch: scrutinee has {}, enclosing return expects {}",
+                            vtys[0], ret_vtys[0]
+                        ),
+                    ));
+                }
+                let entry_b = self.cur_block;
+                let err_b = self.alloc_block(vec![vtys[0].clone()]);
+                let ok_b = self.alloc_block(vec![vtys[1].clone()]);
+                self.blocks[entry_b].term = Terminator::Match {
+                    scrutinee: scrut,
+                    arms: vec![
+                        BranchTarget {
+                            block: err_b as u32,
+                            args: vec![],
+                        },
+                        BranchTarget {
+                            block: ok_b as u32,
+                            args: vec![],
+                        },
+                    ],
+                };
+                self.cur_block = err_b;
+                let early_val = self.emit(
+                    InstOp::Inj(0, ret_sum_ty.clone(), Operand::BlockParam(0)),
+                    ret_sum_ty,
+                );
+                self.blocks[err_b].term = Terminator::Ret(early_val);
+
+                self.cur_block = ok_b;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), vtys[1].clone()));
+            }
+            "|>" | "pipe" => {
+                if args.is_empty() {
+                    return Err(syntax_err(sp, "'|>' requires at least a seed expression"));
+                }
+                let mut acc = self.lower_expr(&args[0], locals)?;
+                let mut pipe_locals = locals.clone();
+                let slot_name = format!("__pipe_{}", self.next_reg);
+                for step in &args[1..] {
+                    pipe_locals.insert(slot_name.clone(), acc);
+                    let slot_sym = Form::Sym(slot_name.clone(), step.span());
+                    let step_form = match step {
+                        Form::Sym(s, ssp) => Form::Paren(vec![Form::Sym(s.clone(), *ssp), slot_sym], *ssp),
+                        Form::Paren(pitems, psp) => {
+                            if pitems.is_empty() {
+                                return Err(syntax_err(*psp, "empty '()' step in '|>' pipeline"));
+                            }
+                            let mut threaded = Vec::with_capacity(pitems.len() + 1);
+                            threaded.push(pitems[0].clone());
+                            threaded.push(slot_sym);
+                            threaded.extend_from_slice(&pitems[1..]);
+                            Form::Paren(threaded, *psp)
+                        }
+                        other => {
+                            return Err(syntax_err(
+                                other.span(),
+                                "pipeline '|>' step must be a symbol or '(op ...)' form",
+                            ))
+                        }
+                    };
+                    acc = self.lower_expr(&step_form, &pipe_locals)?;
+                }
+                return Ok(acc);
+            }
+            "ok" | "some" => {
+                if args.len() == 1 {
+                    let val = self.lower_expr(&args[0], locals)?;
+                    let sum_ty = self.fn_ret.canonicalize();
+                    let Type::Sum(vtys) = &sum_ty else {
+                        return Err(syntax_err(
+                            sp,
+                            format!(
+                                "1-arg '{head}' requires Option/Result function return type (or pass '({head} SumTy val)'), got {}",
+                                self.fn_ret
+                            ),
+                        ));
+                    };
+                    if vtys.len() != 2 {
+                        return Err(syntax_err(sp, format!("'{head}' expects 2-variant Sum return type")));
+                    }
+                    return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
+                } else if args.len() == 2 {
+                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let val = self.lower_expr(&args[1], locals)?;
+                    return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
+                } else {
+                    return Err(syntax_err(sp, format!("'{head}' expects 1 or 2 arguments")));
+                }
+            }
+            "err" => {
+                if args.len() == 1 {
+                    let val = self.lower_expr(&args[0], locals)?;
+                    let sum_ty = self.fn_ret.canonicalize();
+                    let Type::Sum(vtys) = &sum_ty else {
+                        return Err(syntax_err(
+                            sp,
+                            format!(
+                                "1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got {}",
+                                self.fn_ret
+                            ),
+                        ));
+                    };
+                    if vtys.len() != 2 {
+                        return Err(syntax_err(sp, "'err' expects 2-variant Sum return type"));
+                    }
+                    return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
+                } else if args.len() == 2 {
+                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let val = self.lower_expr(&args[1], locals)?;
+                    return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
+                } else {
+                    return Err(syntax_err(sp, "'err' expects 1 or 2 arguments"));
+                }
+            }
+            "none" => {
+                if args.is_empty() {
+                    let sum_ty = self.fn_ret.canonicalize();
+                    let Type::Sum(vtys) = &sum_ty else {
+                        return Err(syntax_err(
+                            sp,
+                            "0-arg '(none)' requires Option function return type (or pass '(none O<T>)')",
+                        ));
+                    };
+                    if vtys.len() != 2 {
+                        return Err(syntax_err(sp, "'(none)' expects 2-variant Sum return type"));
+                    }
+                    return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
+                } else if args.len() == 1 {
+                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
+                } else {
+                    return Err(syntax_err(sp, "'none' expects 0 or 1 type argument"));
+                }
+            }
             "copy" => {
                 exact(1)?;
                 let a = self.lower_expr(&args[0], locals)?;
@@ -1865,6 +2930,295 @@ impl<'a> RegionBuilder<'a> {
                 self.cur_block = join_b;
                 return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty));
             }
+            // Bottom-up structural catamorphism over a recursive ADT arena without stack recursion or fuel hacks:
+            // `(cata expr default_val ((Lit x) x) ((Neg a) (ssub 0 a)) ((Add a b) (sadd a b)))`
+            "cata" | "fold_adt" => {
+                if args.len() < 4 {
+                    return Err(syntax_err(
+                        sp,
+                        "'cata' requires '(cata scrutinee default_val (VariantPat body) ...)'",
+                    ));
+                }
+                let scrut = self.lower_expr(&args[0], locals)?;
+                let scrut_ty = self.operand_type(&scrut).canonicalize();
+                let Some(rm) = self
+                    .mb
+                    .tenv
+                    .rec_adts
+                    .values()
+                    .find(|m| m.arena_list_ty == scrut_ty)
+                    .cloned()
+                else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        format!(
+                            "'cata' scrutinee must be a recursive ADT value, got {scrut_ty}"
+                        ),
+                    ));
+                };
+                let def_op = self.lower_expr(&args[1], locals)?;
+                let res_ty = self.operand_type(&def_op).canonicalize();
+                let arm_forms = &args[2..];
+                if arm_forms.len() != rm.variants.len() {
+                    return Err(syntax_err(
+                        sp,
+                        format!(
+                            "non-exhaustive 'cata' on '{}': expected {} variant arms, got {}",
+                            rm.name,
+                            rm.variants.len(),
+                            arm_forms.len()
+                        ),
+                    ));
+                }
+                let mut ordered_arms: Vec<Option<(Vec<String>, &Form)>> =
+                    vec![None; rm.variants.len()];
+                for (pos_idx, af) in arm_forms.iter().enumerate() {
+                    let Form::Paren(parts, asp) = af else {
+                        return Err(syntax_err(af.span(), "'cata' arm must be '(pattern body)'"));
+                    };
+                    if parts.len() != 2 {
+                        return Err(syntax_err(*asp, "'cata' arm expects '(pattern body)'"));
+                    }
+                    let (v_idx, binders) =
+                        self.parse_match_pattern(&parts[0], pos_idx, rm.variants.len())?;
+                    if ordered_arms[v_idx].is_some() {
+                        return Err(syntax_err(
+                            *asp,
+                            format!("duplicate 'cata' arm for variant index {v_idx}"),
+                        ));
+                    }
+                    ordered_arms[v_idx] = Some((binders, &parts[1]));
+                }
+
+                let dp_list_ty = Type::List(Box::new(res_ty.clone()));
+                let mut env_ops = vec![def_op.clone()];
+                let mut env_tys = vec![res_ty.clone()];
+                let mut step_base_locals = BTreeMap::new();
+                for (pi, pty) in self.fn_params.iter().enumerate() {
+                    let env_param_idx = 2 + env_ops.len() as u32;
+                    env_ops.push(Operand::Param(pi as u32));
+                    env_tys.push(pty.clone());
+                    step_base_locals
+                        .insert(format!("__outer_p{pi}"), Operand::Param(env_param_idx));
+                }
+                for (lname, lop) in locals {
+                    let env_param_idx = 2 + env_ops.len() as u32;
+                    env_ops.push(lop.clone());
+                    env_tys.push(self.operand_type(lop));
+                    step_base_locals.insert(lname.clone(), Operand::Param(env_param_idx));
+                }
+
+                let synth_id = self.mb.next_synth_id;
+                self.mb.next_synth_id += 1;
+                let step_name = format!("__cata.step.{}.{synth_id}", rm.name);
+                let mut step_params = vec![dp_list_ty.clone(), rm.slot_sum_ty.clone()];
+                step_params.extend_from_slice(&env_tys);
+                self.mb.sigs.insert(
+                    step_name.clone(),
+                    FnSig {
+                        _params: step_params.clone(),
+                        ret: dp_list_ty.clone(),
+                    },
+                );
+
+                let Type::Sum(slot_vtys) = rm.slot_sum_ty.clone() else {
+                    unreachable!()
+                };
+                let step_region = {
+                    let mut srb = RegionBuilder::new(
+                        self.mb,
+                        Some(&step_name),
+                        &step_params,
+                        &dp_list_ty,
+                        self.mono_depth,
+                    );
+                    let s_entry = srb.cur_block;
+                    let mut arm_targets = Vec::with_capacity(rm.variants.len());
+                    let mut arm_exits = Vec::with_capacity(rm.variants.len());
+
+                    for (v_idx, (_, shape)) in rm.variants.iter().enumerate() {
+                        let (binders, body_form) = ordered_arms[v_idx].take().unwrap();
+                        let arm_b = srb.alloc_block(vec![slot_vtys[v_idx].clone()]);
+                        arm_targets.push(BranchTarget {
+                            block: arm_b as u32,
+                            args: vec![],
+                        });
+                        srb.cur_block = arm_b;
+                        let slot_pay =
+                            srb.emit(InstOp::Copy(Operand::BlockParam(0)), slot_vtys[v_idx].clone());
+                        let mut arm_locals = step_base_locals.clone();
+
+                        let fetch_dp = |rb_inner: &mut RegionBuilder<'_>, idx_op: Operand| -> Operand {
+                            let opt_ty = Type::Sum(vec![Type::Unit, res_ty.clone()]);
+                            let opt_v =
+                                rb_inner.emit(InstOp::ListGet(Operand::Param(0), idx_op), opt_ty);
+                            let cur = rb_inner.cur_block;
+                            let none_b = rb_inner.alloc_block(vec![Type::Unit]);
+                            let some_b = rb_inner.alloc_block(vec![res_ty.clone()]);
+                            let join_dp_b = rb_inner.alloc_block(vec![res_ty.clone()]);
+                            rb_inner.blocks[cur].term = Terminator::Match {
+                                scrutinee: opt_v,
+                                arms: vec![
+                                    BranchTarget {
+                                        block: none_b as u32,
+                                        args: vec![],
+                                    },
+                                    BranchTarget {
+                                        block: some_b as u32,
+                                        args: vec![],
+                                    },
+                                ],
+                            };
+                            rb_inner.blocks[none_b].term = Terminator::Jmp(BranchTarget {
+                                block: join_dp_b as u32,
+                                args: vec![Operand::Param(2)],
+                            });
+                            rb_inner.blocks[some_b].term = Terminator::Jmp(BranchTarget {
+                                block: join_dp_b as u32,
+                                args: vec![Operand::BlockParam(0)],
+                            });
+                            rb_inner.cur_block = join_dp_b;
+                            rb_inner.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty.clone())
+                        };
+
+                        match shape {
+                            RecVariantShape::Unit => {}
+                            RecVariantShape::Single { is_rec, .. } => {
+                                if let Some(bname) = binders.first() {
+                                    if bname != "_" {
+                                        let val = if *is_rec {
+                                            fetch_dp(&mut srb, slot_pay)
+                                        } else {
+                                            slot_pay
+                                        };
+                                        arm_locals.insert(bname.clone(), val);
+                                    }
+                                }
+                            }
+                            RecVariantShape::Tuple { fields } => {
+                                if binders.len() != fields.len() {
+                                    return Err(syntax_err(
+                                        body_form.span(),
+                                        format!(
+                                            "pattern has {} binders, variant has {} fields",
+                                            binders.len(),
+                                            fields.len()
+                                        ),
+                                    ));
+                                }
+                                for (fi, (bname, (is_rec, fty))) in
+                                    binders.iter().zip(fields.iter()).enumerate()
+                                {
+                                    if bname != "_" {
+                                        let raw_f = srb.emit(
+                                            InstOp::Proj(fi as u32, slot_pay.clone()),
+                                            fty.clone(),
+                                        );
+                                        let val = if *is_rec {
+                                            fetch_dp(&mut srb, raw_f)
+                                        } else {
+                                            raw_f
+                                        };
+                                        arm_locals.insert(bname.clone(), val);
+                                    }
+                                }
+                            }
+                        }
+
+                        let rewritten_body = rewrite_outer_params_in_form(body_form);
+                        let arm_val = srb.lower_expr(&rewritten_body, &arm_locals)?;
+                        arm_exits.push((srb.cur_block, arm_val));
+                    }
+
+                    let join_b = srb.alloc_block(vec![res_ty.clone()]);
+                    srb.blocks[s_entry].term = Terminator::Match {
+                        scrutinee: Operand::Param(1),
+                        arms: arm_targets,
+                    };
+                    for (eb, val) in arm_exits {
+                        srb.blocks[eb].term = Terminator::Jmp(BranchTarget {
+                            block: join_b as u32,
+                            args: vec![val],
+                        });
+                    }
+                    srb.cur_block = join_b;
+                    let pushed = srb.emit(
+                        InstOp::ListPush(Operand::Param(0), Operand::BlockParam(0)),
+                        dp_list_ty.clone(),
+                    );
+                    srb.blocks[join_b].term = Terminator::Ret(pushed);
+                    RawRegion { blocks: srb.blocks }
+                };
+
+                self.mb.synthesized_combinators.insert(
+                    step_name.clone(),
+                    RawNode {
+                        bind: Some(step_name.clone()),
+                        kind: NodeKind::Fn,
+                        params: step_params,
+                        return_type: dp_list_ty.clone(),
+                        effects: Effects::new(),
+                        dec: None,
+                        pre: None,
+                        post: None,
+                        body: Some(step_region),
+                        mocks: TestMocks::default(),
+                    },
+                );
+
+                let fold_helper = self.mb.synthesize_list_combinator(
+                    "fold",
+                    &rm.slot_sum_ty,
+                    &dp_list_ty,
+                    &step_name,
+                    &env_tys,
+                );
+                let empty_dp = self.emit(InstOp::ListNew(res_ty.clone()), dp_list_ty.clone());
+                let mut call_ops = Vec::with_capacity(2 + env_ops.len());
+                call_ops.push(scrut);
+                call_ops.push(empty_dp);
+                call_ops.extend(env_ops);
+                self.mb.ensure_fp_sat_helpers();
+                let dp_final =
+                    self.emit_call(RawCallTarget::Alias(fold_helper), call_ops, dp_list_ty);
+                let len_dp = self.emit(InstOp::ListLen(dp_final.clone()), Type::I64);
+                let last_idx = self.emit_call(
+                    RawCallTarget::Alias("__fp.ssub".to_owned()),
+                    vec![len_dp, Operand::I64(1)],
+                    Type::I64,
+                );
+                let opt_ans = self.emit(
+                    InstOp::ListGet(dp_final, last_idx),
+                    Type::Sum(vec![Type::Unit, res_ty.clone()]),
+                );
+                let cur = self.cur_block;
+                let none_b = self.alloc_block(vec![Type::Unit]);
+                let some_b = self.alloc_block(vec![res_ty.clone()]);
+                let join_out_b = self.alloc_block(vec![res_ty.clone()]);
+                self.blocks[cur].term = Terminator::Match {
+                    scrutinee: opt_ans,
+                    arms: vec![
+                        BranchTarget {
+                            block: none_b as u32,
+                            args: vec![],
+                        },
+                        BranchTarget {
+                            block: some_b as u32,
+                            args: vec![],
+                        },
+                    ],
+                };
+                self.blocks[none_b].term = Terminator::Jmp(BranchTarget {
+                    block: join_out_b as u32,
+                    args: vec![def_op],
+                });
+                self.blocks[some_b].term = Terminator::Jmp(BranchTarget {
+                    block: join_out_b as u32,
+                    args: vec![Operand::BlockParam(0)],
+                });
+                self.cur_block = join_out_b;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty));
+            }
             _ => {}
         }
 
@@ -1948,6 +3302,106 @@ impl<'a> RegionBuilder<'a> {
                 let helper = self.mb.synthesize_u8_list_to_bytes_helper();
                 return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![xs], Type::Bytes));
             }
+            "bi" | "bi_from_i64" => {
+                exact(1)?;
+                let x = self.lower_expr(&args[0], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let bi_ty = Type::Tuple(vec![Type::Bool, Type::List(Box::new(Type::I64))]);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.from_i64".to_owned()),
+                    vec![x],
+                    bi_ty,
+                ));
+            }
+            "bi_add" | "bi+" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let bi_ty = Type::Tuple(vec![Type::Bool, Type::List(Box::new(Type::I64))]);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.add".to_owned()),
+                    vec![a, b],
+                    bi_ty,
+                ));
+            }
+            "bi_sub" | "bi-" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let bi_ty = Type::Tuple(vec![Type::Bool, Type::List(Box::new(Type::I64))]);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.sub".to_owned()),
+                    vec![a, b],
+                    bi_ty,
+                ));
+            }
+            "bi_mul" | "bi*" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let bi_ty = Type::Tuple(vec![Type::Bool, Type::List(Box::new(Type::I64))]);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.mul".to_owned()),
+                    vec![a, b],
+                    bi_ty,
+                ));
+            }
+            "bi_neg" => {
+                exact(1)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let bi_ty = Type::Tuple(vec![Type::Bool, Type::List(Box::new(Type::I64))]);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.neg".to_owned()),
+                    vec![a],
+                    bi_ty,
+                ));
+            }
+            "bi_cmp" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                self.mb.ensure_bigint_helpers();
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.cmp".to_owned()),
+                    vec![a, b],
+                    Type::I64,
+                ));
+            }
+            "bi_eq" | "bi==" | "bi_lt" | "bi<" | "bi_le" | "bi<=" | "bi_gt" | "bi>" | "bi_ge"
+            | "bi>=" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                self.mb.ensure_bigint_helpers();
+                let c = self.emit_call(
+                    RawCallTarget::Alias("__bi.cmp".to_owned()),
+                    vec![a, b],
+                    Type::I64,
+                );
+                let cmp_op = match head {
+                    "bi_eq" | "bi==" => InstOp::Eq(c, Operand::I64(0)),
+                    "bi_lt" | "bi<" => InstOp::Lt(c, Operand::I64(0)),
+                    "bi_le" | "bi<=" => InstOp::Le(c, Operand::I64(0)),
+                    "bi_gt" | "bi>" => InstOp::Gt(c, Operand::I64(0)),
+                    "bi_ge" | "bi>=" => InstOp::Ge(c, Operand::I64(0)),
+                    _ => unreachable!(),
+                };
+                return Ok(self.emit(cmp_op, Type::Bool));
+            }
+            "bi_to_str" => {
+                exact(1)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                self.mb.ensure_bigint_helpers();
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias("__bi.to_str".to_owned()),
+                    vec![a],
+                    Type::Str,
+                ));
+            }
             _ => {}
         }
 
@@ -1963,6 +3417,164 @@ impl<'a> RegionBuilder<'a> {
                     vec![start, count],
                     Type::List(Box::new(Type::I64)),
                 ));
+            }
+            "tabulate" | "list_tabulate" => {
+                if args.len() < 2 {
+                    return Err(syntax_err(
+                        sp,
+                        "'tabulate' expects '(tabulate count @fn ...env)'",
+                    ));
+                }
+                let count = self.lower_expr(&args[0], locals)?;
+                let (callee_name, env_forms) =
+                    self.resolve_combinator_callee(&args[1..], &[Type::I64], sp)?;
+                let callee_ret = self
+                    .mb
+                    .sigs
+                    .get(&callee_name)
+                    .map(|s| s.ret.clone())
+                    .unwrap_or(Type::I64);
+                let mut env_ops = Vec::with_capacity(env_forms.len());
+                let mut env_tys = Vec::with_capacity(env_forms.len());
+                for ef in env_forms {
+                    let op = self.lower_expr(ef, locals)?;
+                    env_tys.push(self.operand_type(&op));
+                    env_ops.push(op);
+                }
+                let helper = self.mb.synthesize_tabulate_combinator(
+                    &callee_ret,
+                    &callee_name,
+                    &env_tys,
+                );
+                let mut call_ops = Vec::with_capacity(1 + env_ops.len());
+                call_ops.push(count);
+                call_ops.extend(env_ops);
+                return Ok(self.emit_call(
+                    RawCallTarget::Alias(helper),
+                    call_ops,
+                    Type::List(Box::new(callee_ret)),
+                ));
+            }
+            "scan" | "list_scan" => {
+                if args.len() < 3 {
+                    return Err(syntax_err(sp, "'scan' expects '(scan xs init @fn ...env)'"));
+                }
+                let xs = self.lower_expr(&args[0], locals)?;
+                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
+                    return Err(syntax_err(
+                        args[0].span(),
+                        "'scan' first argument must be a List",
+                    ));
+                };
+                let init = self.lower_expr(&args[1], locals)?;
+                let acc_ty = self.operand_type(&init).canonicalize();
+                let (callee_name, env_forms) = self.resolve_combinator_callee(
+                    &args[2..],
+                    &[acc_ty.clone(), *elem_ty.clone()],
+                    sp,
+                )?;
+                let mut env_ops = Vec::with_capacity(env_forms.len());
+                let mut env_tys = Vec::with_capacity(env_forms.len());
+                for ef in env_forms {
+                    let op = self.lower_expr(ef, locals)?;
+                    env_tys.push(self.operand_type(&op));
+                    env_ops.push(op);
+                }
+                let out_list_ty = Type::List(Box::new(acc_ty.clone()));
+                let pair_ty = Type::Tuple(vec![acc_ty.clone(), out_list_ty.clone()]);
+                let env_mangle: Vec<String> = env_tys.iter().map(mangle_type).collect();
+                let step_wrapper = format!(
+                    "__comb.scan_step.{callee_name}.{}.{}.{}",
+                    mangle_type(&elem_ty),
+                    mangle_type(&acc_ty),
+                    env_mangle.join("_")
+                );
+                if !self.mb.synthesized_combinators.contains_key(&step_wrapper) {
+                    let mut w_params = vec![pair_ty.clone(), (*elem_ty).clone()];
+                    w_params.extend_from_slice(&env_tys);
+                    let mut inner_args = vec![Operand::Reg(0), Operand::Param(1)];
+                    for i in 0..env_tys.len() {
+                        inner_args.push(Operand::Param(2 + i as u32));
+                    }
+                    let target = if let Some(hex) = callee_name.strip_prefix('#') {
+                        RawCallTarget::Node(NodeId::from_hex(hex).unwrap_or_default())
+                    } else {
+                        RawCallTarget::Alias(callee_name.clone())
+                    };
+                    let wb = RawBlock {
+                        params: vec![],
+                        is_loop: false,
+                        inv: None,
+                        dec: None,
+                        insts: vec![
+                            RawInst {
+                                dst: 0,
+                                op: RawInstOp::Resolved(InstOp::Proj(0, Operand::Param(0))),
+                            },
+                            RawInst {
+                                dst: 1,
+                                op: RawInstOp::Resolved(InstOp::Proj(1, Operand::Param(0))),
+                            },
+                            RawInst {
+                                dst: 2,
+                                op: RawInstOp::Call(target, inner_args),
+                            },
+                            RawInst {
+                                dst: 3,
+                                op: RawInstOp::Resolved(InstOp::ListPush(
+                                    Operand::Reg(1),
+                                    Operand::Reg(2),
+                                )),
+                            },
+                            RawInst {
+                                dst: 4,
+                                op: RawInstOp::Resolved(InstOp::Tup(vec![
+                                    Operand::Reg(2),
+                                    Operand::Reg(3),
+                                ])),
+                            },
+                        ],
+                        term: Terminator::Ret(Operand::Reg(4)),
+                    };
+                    self.mb.sigs.insert(
+                        step_wrapper.clone(),
+                        FnSig {
+                            _params: w_params.clone(),
+                            ret: pair_ty.clone(),
+                        },
+                    );
+                    self.mb.synthesized_combinators.insert(
+                        step_wrapper.clone(),
+                        RawNode {
+                            bind: Some(step_wrapper.clone()),
+                            kind: NodeKind::Fn,
+                            params: w_params,
+                            return_type: pair_ty.clone(),
+                            effects: Effects::new(),
+                            dec: None,
+                            pre: None,
+                            post: None,
+                            body: Some(RawRegion { blocks: vec![wb] }),
+                            mocks: TestMocks::default(),
+                        },
+                    );
+                }
+                let fold_helper = self.mb.synthesize_list_combinator(
+                    "fold",
+                    &elem_ty,
+                    &pair_ty,
+                    &step_wrapper,
+                    &env_tys,
+                );
+                let empty_out = self.emit(InstOp::ListNew(acc_ty), out_list_ty.clone());
+                let init_pair = self.emit(InstOp::Tup(vec![init, empty_out]), pair_ty.clone());
+                let mut call_ops = Vec::with_capacity(2 + env_ops.len());
+                call_ops.push(xs);
+                call_ops.push(init_pair);
+                call_ops.extend(env_ops);
+                let res_pair =
+                    self.emit_call(RawCallTarget::Alias(fold_helper), call_ops, pair_ty);
+                return Ok(self.emit(InstOp::Proj(1, res_pair), out_list_ty));
             }
             "map" | "list_map" | "filter" | "list_filter" => {
                 if args.len() < 2 {
@@ -2607,6 +4219,124 @@ impl<'a> RegionBuilder<'a> {
         let Some((adt_name, v_idx)) = self.mb.tenv.ctors.get(vname).cloned() else {
             return Err(syntax_err(sp, format!("unknown ADT constructor '{vname}'")));
         };
+        if let Some(rm) = self.mb.tenv.rec_adts.get(&adt_name).cloned() {
+            let mut arg_ops = Vec::with_capacity(rest.len());
+            for vf in rest {
+                arg_ops.push(self.lower_expr(vf, locals)?);
+            }
+            let shape = &rm.variants[v_idx].1;
+            let mut cur_arena: Option<Operand> = None;
+            let mut push_rec_child = |rb_inner: &mut Self, child_arena: Operand| -> Operand {
+                rb_inner.mb.ensure_fp_sat_helpers();
+                match cur_arena.take() {
+                    None => {
+                        let len0 = rb_inner.emit(InstOp::ListLen(child_arena.clone()), Type::I64);
+                        let root0 = rb_inner.emit_call(
+                            RawCallTarget::Alias("__fp.ssub".to_owned()),
+                            vec![len0, Operand::I64(1)],
+                            Type::I64,
+                        );
+                        cur_arena = Some(child_arena);
+                        root0
+                    }
+                    Some(prev_arena) => {
+                        let off = rb_inner.emit(InstOp::ListLen(prev_arena.clone()), Type::I64);
+                        let (shift_fn, push_fn) =
+                            rb_inner.mb.synthesize_rec_adt_shift_and_push(&rm);
+                        let map_h = rb_inner.mb.synthesize_list_combinator(
+                            "map",
+                            &rm.slot_sum_ty,
+                            &rm.slot_sum_ty,
+                            &shift_fn,
+                            &[Type::I64],
+                        );
+                        let shifted = rb_inner.emit_call(
+                            RawCallTarget::Alias(map_h),
+                            vec![child_arena, off],
+                            rm.arena_list_ty.clone(),
+                        );
+                        let fold_h = rb_inner.mb.synthesize_list_combinator(
+                            "fold",
+                            &rm.slot_sum_ty,
+                            &rm.arena_list_ty,
+                            &push_fn,
+                            &[],
+                        );
+                        let merged = rb_inner.emit_call(
+                            RawCallTarget::Alias(fold_h),
+                            vec![shifted, prev_arena],
+                            rm.arena_list_ty.clone(),
+                        );
+                        let len_m = rb_inner.emit(InstOp::ListLen(merged.clone()), Type::I64);
+                        let root_j = rb_inner.emit_call(
+                            RawCallTarget::Alias("__fp.ssub".to_owned()),
+                            vec![len_m, Operand::I64(1)],
+                            Type::I64,
+                        );
+                        cur_arena = Some(merged);
+                        root_j
+                    }
+                }
+            };
+            let slot_payload = match shape {
+                RecVariantShape::Unit => {
+                    if !arg_ops.is_empty() {
+                        return Err(syntax_err(
+                            sp,
+                            format!("variant '{vname}' takes 0 arguments, got {}", arg_ops.len()),
+                        ));
+                    }
+                    Operand::Unit
+                }
+                RecVariantShape::Single { is_rec, .. } => {
+                    if arg_ops.len() != 1 {
+                        return Err(syntax_err(
+                            sp,
+                            format!("variant '{vname}' takes 1 argument, got {}", arg_ops.len()),
+                        ));
+                    }
+                    let op = arg_ops.into_iter().next().unwrap();
+                    if *is_rec {
+                        push_rec_child(self, op)
+                    } else {
+                        op
+                    }
+                }
+                RecVariantShape::Tuple { fields } => {
+                    if arg_ops.len() != fields.len() {
+                        return Err(syntax_err(
+                            sp,
+                            format!(
+                                "variant '{vname}' takes {} arguments, got {}",
+                                fields.len(),
+                                arg_ops.len()
+                            ),
+                        ));
+                    }
+                    let mut f_ops = Vec::with_capacity(fields.len());
+                    let mut f_tys = Vec::with_capacity(fields.len());
+                    for (op, (is_rec, fty)) in arg_ops.into_iter().zip(fields.iter()) {
+                        let slot_op = if *is_rec {
+                            push_rec_child(self, op)
+                        } else {
+                            op
+                        };
+                        f_ops.push(slot_op);
+                        f_tys.push(fty.clone());
+                    }
+                    self.emit(InstOp::Tup(f_ops), Type::Tuple(f_tys))
+                }
+            };
+            let inj = self.emit(
+                InstOp::Inj(v_idx as u32, rm.slot_sum_ty.clone(), slot_payload),
+                rm.slot_sum_ty.clone(),
+            );
+            return Ok(match cur_arena {
+                Some(ar) => self.emit(InstOp::ListPush(ar, inj), rm.arena_list_ty),
+                None => self.emit(InstOp::ListOf(rm.slot_sum_ty, vec![inj]), rm.arena_list_ty),
+            });
+        }
+
         let (targs, val_forms) = if let Some(Form::Bracket(tforms, _)) = rest.first() {
             let mut parsed = Vec::with_capacity(tforms.len());
             for tf in tforms {
@@ -2616,8 +4346,29 @@ impl<'a> RegionBuilder<'a> {
         } else {
             (vec![], rest)
         };
-        let (_, vtys, sum_ty) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
-        let expected_payload = &vtys[v_idx];
+        let sum_ty = if targs.is_empty()
+            && self
+                .mb
+                .tenv
+                .adts
+                .get(&adt_name)
+                .is_some_and(|a| !a.tparams.is_empty())
+        {
+            let ret_canon = self.fn_ret.canonicalize();
+            let matches_ret = match &ret_canon {
+                Type::Sum(vtys) => vtys.len() == self.mb.tenv.adts[&adt_name].variants.len(),
+                _ => false,
+            };
+            if matches_ret {
+                ret_canon
+            } else {
+                let (_, _, st) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
+                st
+            }
+        } else {
+            let (_, _, st) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
+            st
+        };
         let payload_op = if val_forms.is_empty() {
             Operand::Unit
         } else if val_forms.len() == 1 {
@@ -2630,7 +4381,6 @@ impl<'a> RegionBuilder<'a> {
                 f_tys.push(self.operand_type(&o));
                 f_ops.push(o);
             }
-            let _ = expected_payload;
             self.emit(InstOp::Tup(f_ops), Type::Tuple(f_tys))
         };
         Ok(self.emit(
@@ -3741,8 +5491,14 @@ fn unify_ctype_with_concrete(
         return;
     }
     match pat {
-        CType::Name(n) if tparams.contains(n) => {
-            bindings.entry(n.clone()).or_insert_with(|| act.clone());
+        CType::Name(n) => {
+            if tparams.contains(n) {
+                bindings.entry(n.clone()).or_insert_with(|| act.clone());
+            } else if let Some(alias) = tenv.aliases.get(n) {
+                if alias.tparams.is_empty() {
+                    unify_ctype_with_concrete(&alias.body, act, tparams, tenv, bindings);
+                }
+            }
         }
         CType::List(inner) => {
             if let Type::List(a) = act {
@@ -3770,6 +5526,24 @@ fn unify_ctype_with_concrete(
             }
         }
         CType::App(adt_name, args) => {
+            if let Some(alias) = tenv.aliases.get(adt_name) {
+                if alias.tparams.len() == args.len() {
+                    let sub: BTreeMap<String, CType> = alias
+                        .tparams
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    unify_ctype_with_concrete(
+                        &alias.body.subst(&sub),
+                        act,
+                        tparams,
+                        tenv,
+                        bindings,
+                    );
+                    return;
+                }
+            }
             if let (Some(adt), Type::Sum(axs)) = (tenv.adts.get(adt_name), act) {
                 if adt.tparams.len() == args.len() && adt.variants.len() == axs.len() {
                     let sub: BTreeMap<String, CType> = adt
@@ -3835,12 +5609,15 @@ fn decode_compact_str_with_genes(
         match kw.as_str() {
             "type" => {
                 let (tname, _) = r.expect_sym("type alias name")?;
-                let tparams = parse_optional_tparams(&mut r)?;
+                let mut tparams = parse_optional_tparams(&mut r)?;
                 if !r.eat_sym("=") {
                     return Err(syntax_err(sp, "expected '=' in 'type Name = ...'"));
                 }
                 let body_form = r.next_form()?;
                 let body = parse_ctype(&body_form)?;
+                if tparams.is_empty() {
+                    tparams = infer_debruijn_tparams(&[&body]);
+                }
                 tenv.aliases.insert(tname, TypeAliasDef { tparams, body });
             }
             "adt" => {
@@ -3888,7 +5665,7 @@ fn decode_compact_str_with_genes(
             }
             "fn" => {
                 let (fname, _) = r.expect_sym("function name")?;
-                let tparams = parse_optional_tparams(&mut r)?;
+                let mut tparams = parse_optional_tparams(&mut r)?;
                 let pform = r.next_form()?;
                 let Form::Paren(pitems, psp) = pform else {
                     return Err(syntax_err(
@@ -3906,6 +5683,11 @@ fn decode_compact_str_with_genes(
                 } else {
                     CType::Unit
                 };
+                if tparams.is_empty() {
+                    let mut refs: Vec<&CType> = params.iter().collect();
+                    refs.push(&ret);
+                    tparams = infer_debruijn_tparams(&refs);
+                }
                 let effects = parse_optional_effects(&mut r)?;
                 let mut dec = None;
                 let mut pre = None;
@@ -3925,7 +5707,7 @@ fn decode_compact_str_with_genes(
                             r.pos += 1;
                             post = Some(r.next_form()?);
                         }
-                        "=" | "body" => {
+                        "=" | ":" | "body" => {
                             r.pos += 1;
                             body = Some(r.next_form()?);
                             break;
@@ -3961,7 +5743,7 @@ fn decode_compact_str_with_genes(
                 let (tname, _) = r.expect_sym("test name")?;
                 let effects = parse_optional_effects(&mut r)?;
                 let mocks = parse_optional_mocks(&mut r)?;
-                if !r.eat_sym("=") && !r.eat_sym("body") {
+                if !r.eat_sym("=") && !r.eat_sym(":") && !r.eat_sym("body") {
                     return Err(syntax_err(
                         sp,
                         format!("test '{tname}' expected '= <body_expr>'"),
@@ -3983,6 +5765,20 @@ fn decode_compact_str_with_genes(
                 }
                 let (target, _) = r.expect_sym("alias target")?;
                 extra_aliases.push((aname, target, sp));
+            }
+            other if other.starts_with('T')
+                && other[1..].chars().all(|c| c.is_ascii_digit())
+                && !other[1..].is_empty() =>
+            {
+                let mut tparams = parse_optional_tparams(&mut r)?;
+                if !r.eat_sym("=") {
+                    return Err(syntax_err(sp, format!("expected '=' after interned type header '{other}'")));
+                }
+                let body = parse_ctype(&r.next_form()?)?;
+                if tparams.is_empty() {
+                    tparams = infer_debruijn_tparams(&[&body]);
+                }
+                tenv.aliases.insert(other.to_owned(), TypeAliasDef { tparams, body });
             }
             other => {
                 return Err(syntax_err(
@@ -4043,6 +5839,7 @@ fn decode_compact_str_with_genes(
         pending_mono: Vec::new(),
         instantiated_mono: BTreeSet::new(),
         synthesized_combinators: BTreeMap::new(),
+        next_synth_id: 0,
     };
 
     let mut raw_nodes = Vec::new();

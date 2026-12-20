@@ -1,0 +1,79 @@
+; BAIFAI Ultra-Dense Total Showcase (.bfc)
+; Demonstrates all three pillars of Zero-Crash, Maximum-Power, Minimum-Token AI Programming:
+;   1. Ultra-Dense Wire + 1-Token `?` Propagation + `|>` Pipelines + `R<E,T>`/`O<T>` + `T0` Interned Types
+;   2. De Bruijn Positional Generics (`'0`, `'1`), Recursive Sum/Product ADTs (`Expr`, `IntList`) + `cata`
+;      (automatic structural-descent termination with zero integer fuel hacks), and `tabulate`/`scan`
+;   3. Arbitrary-Precision `BigInt` (`bi`) where integer overflow mathematically cannot exist (e.g. 50!)
+;
+; Compiles via `baifai build-total examples/ultra_total.bfc examples/ultra_total.bf` (`FLAG_TOTAL_PROVEN = 0x0004`).
+
+!bf2 ultra_total
+
+; Interned generic product type header using De Bruijn positional type variables ('0, '1)
+T0 = (* '0 '1)
+
+; Recursive Sum/Product ADTs (lowered to bottom-up topological arenas; 0 fuel args, 0 `dec` hacks)
+adt Expr = Lit(I) | Neg(Expr) | Add(Expr Expr) | Mul(Expr Expr)
+adt IntList = Nil | Cons(I IntList)
+
+; De Bruijn generics: zero `[A B]` type-parameter declaration overhead
+fn swap_db(T0<'0,'1>)->(* '1 '0):(tup (.1 $0) (.0 $0))
+fn fst_db((* '0 '1))->'0:(.0 $0)
+
+; 1-token `?` (`try`) Result/Option propagation + `|>` pipeline + `$r` postcondition
+; Notice `(+ 1)` is raw checked addition — proven overflow-free because `@step($0)?` yields `[0, 1000000]`!
+fn step(I)->R<S,I>:(if (< $0 0) (err "neg") (ok (clamp $0 0 1000000)))
+fn inc2(I)->R<S,I> ! (match $r ((_) true) ((v) (& (>= v 1) (<= v 1000001)))) :
+  (|> (@step $0)? (+ 1) ok)
+
+fn add_both_opts(O<I> O<I>)->O<I>:(some (sadd $0? $1?))
+
+; `tabulate` & `scan` total combinators
+fn idx_plus_one(I)->I:(sadd $0 1)
+fn sat_add(I I)->I:(sadd $0 $1)
+fn prefix_triangles(I)->[I]:(|> (tabulate $0 @idx_plus_one) (scan 0 @sat_add))
+
+; Structural-descent catamorphisms over recursive ADTs (`Expr` & `IntList`)
+fn eval_expr(Expr)->I:
+  (cata $0 0
+    ((Lit x) x)
+    ((Neg a) (ssub 0 a))
+    ((Add a b) (sadd a b))
+    ((Mul a b) (smul a b)))
+
+fn expr_nodes(Expr)->I:
+  (cata $0 0
+    ((Lit _) 1)
+    ((Neg a) (sadd 1 a))
+    ((Add a b) (sadd 1 (sadd a b)))
+    ((Mul a b) (sadd 1 (sadd a b))))
+
+fn sum_int_list(IntList)->I:
+  (cata $0 0
+    (Nil 0)
+    ((Cons h t) (sadd h t)))
+
+; Arbitrary-precision BigInt (`bi`): computes exact 50! (65 digits) with zero possibility of overflow
+fn bi_mul_idx(bi I)->bi:(bi* $0 (bi $1))
+fn factorial_bi(I)->S:(|> (range 1 $0) (fold (bi 1) @bi_mul_idx) bi_to_str)
+
+test verify_ultra_total : (do
+  (assert (== (@inc2 41) (ok R<S,I> 42)))
+  (assert (== (@inc2 -5) (err R<S,I> "neg")))
+  (assert (== (@add_both_opts (some O<I> 19) (some O<I> 23)) (some O<I> 42)))
+  (assert (== (@add_both_opts (some O<I> 19) (none O<I>)) (none O<I>)))
+  (assert (== (@fst_db (@swap_db (tup 99 true))) true))
+  (assert (== (@fst_db (@swap_db (tup false "ok"))) "ok"))
+  (let ((tri (@prefix_triangles 5))) (do
+    (assert (== (list_len tri) 5))
+    (assert (== (list_get tri 4) (some O<I> 15)))))
+  (let ((ast (Mul (Add (Lit 10) (Neg (Lit 3))) (Add (Lit 4) (Lit 2))))) (do
+    (assert (== (@eval_expr ast) 42))
+    (assert (== (@expr_nodes ast) 8))))
+  (let ((xs (Cons 10 (Cons 20 (Cons 30 Nil)))))
+    (assert (== (@sum_int_list xs) 60)))
+  (assert (== (@factorial_bi 50) "30414093201713378043612608166064768844377641568960512000000000000"))
+  (let ((min_i (bi -9223372036854775808))
+        (sq (bi* min_i min_i))) (do
+    (assert (== (bi_to_str sq) "85070591730234615865843651857942052864"))
+    (assert (bi> sq (bi 9223372036854775807))))))

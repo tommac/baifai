@@ -250,7 +250,8 @@ pub fn verify_single_fn(
 // ============================================================================
 
 const DBM_INF: i128 = i128::MAX / 8;
-const MAX_DBM_PATHS: usize = 256;
+const MAX_DBM_PATHS: usize = 512;
+const MAX_DBM_BLOCK_VISITS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SymVar {
@@ -718,7 +719,7 @@ fn sym_exec_region(
             continue;
         }
         total_paths += 1;
-        if total_paths > MAX_DBM_PATHS {
+        if total_paths > MAX_DBM_BLOCK_VISITS {
             return None;
         }
         let block = &region.blocks[b_idx];
@@ -892,10 +893,60 @@ fn sym_exec_region(
                         }
                         next_states.push(st);
                     }
-                    InstOp::WAdd(_, _)
-                    | InstOp::WSub(_, _)
-                    | InstOp::WMul(_, _)
-                    | InstOp::BitOr(_, _)
+                    InstOp::WAdd(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            if la + lb >= i128::from(i64::MIN) && ha + hb <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, ha + hb);
+                                st.constrain_diff(0, 0, dst_var, 0, -(la + lb));
+                                if let Operand::I64(c) = b {
+                                    if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                        st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
+                                        st.constrain_diff(va, oa + i128::from(*c), dst_var, 0, 0);
+                                    }
+                                } else if let Operand::I64(c) = a {
+                                    if let Some((vb, ob)) = st.operand_var(b, b_u32) {
+                                        st.constrain_diff(dst_var, 0, vb, ob + i128::from(*c), 0);
+                                        st.constrain_diff(vb, ob + i128::from(*c), dst_var, 0, 0);
+                                    }
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::WSub(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            if la - hb >= i128::from(i64::MIN) && ha - lb <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, ha - lb);
+                                st.constrain_diff(0, 0, dst_var, 0, -(la - hb));
+                                if let Operand::I64(c) = b {
+                                    if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                        st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
+                                        st.constrain_diff(va, oa - i128::from(*c), dst_var, 0, 0);
+                                    }
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::WMul(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            let prods = [la * lb, la * hb, ha * lb, ha * hb];
+                            let min_p = *prods.iter().min().unwrap();
+                            let max_p = *prods.iter().max().unwrap();
+                            if min_p >= i128::from(i64::MIN) && max_p <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, max_p);
+                                st.constrain_diff(0, 0, dst_var, 0, -min_p);
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::BitOr(_, _)
                     | InstOp::BitXor(_, _)
                     | InstOp::Shl(_, _)
                     | InstOp::UShr(_, _) => {
@@ -2769,7 +2820,18 @@ enum AdtVal {
     },
     /// Opaque verified value (`List`, `Map`, `Str`, `Bytes`) returned by or passed to an
     /// unconditionally `Proven` (`pre == None`) total combinator/function.
-    Opaque,
+    Opaque(Type),
+}
+
+impl AdtVal {
+    fn contains_opaque(&self) -> bool {
+        match self {
+            Self::Scalar(_) => false,
+            Self::Opaque(_) => true,
+            Self::Tuple(xs) => xs.iter().any(Self::contains_opaque),
+            Self::Sum { variants, .. } => variants.iter().any(Self::contains_opaque),
+        }
+    }
 }
 
 fn flatten_adt_type_leaves(ty: &Type, out: &mut Vec<Type>) -> bool {
@@ -2793,7 +2855,8 @@ fn build_adt_param_val(
     cursor: &mut u32,
     tag_bounds: &mut Vec<(Operand, usize)>,
 ) -> Option<AdtVal> {
-    match ty.canonicalize() {
+    let canon = ty.canonicalize();
+    match &canon {
         Type::Unit | Type::Bool | Type::I64 => {
             let p = Operand::Param(*cursor);
             *cursor += 1;
@@ -2801,7 +2864,7 @@ fn build_adt_param_val(
         }
         Type::Tuple(items) => {
             let mut fields = Vec::with_capacity(items.len());
-            for item in &items {
+            for item in items {
                 fields.push(build_adt_param_val(item, cursor, tag_bounds)?);
             }
             Some(AdtVal::Tuple(fields))
@@ -2811,31 +2874,32 @@ fn build_adt_param_val(
             *cursor += 1;
             tag_bounds.push((tag.clone(), items.len()));
             let mut variants = Vec::with_capacity(items.len());
-            for item in &items {
+            for item in items {
                 variants.push(build_adt_param_val(item, cursor, tag_bounds)?);
             }
             Some(AdtVal::Sum { tag, variants })
         }
-        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque),
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque(canon)),
         Type::Unknown => None,
     }
 }
 
 fn default_adt_val(ty: &Type) -> Option<AdtVal> {
-    match ty.canonicalize() {
+    let canon = ty.canonicalize();
+    match &canon {
         Type::Unit => Some(AdtVal::Scalar(Operand::Unit)),
         Type::Bool => Some(AdtVal::Scalar(Operand::Bool(false))),
         Type::I64 => Some(AdtVal::Scalar(Operand::I64(0))),
         Type::Tuple(items) => {
             let mut fields = Vec::with_capacity(items.len());
-            for item in &items {
+            for item in items {
                 fields.push(default_adt_val(item)?);
             }
             Some(AdtVal::Tuple(fields))
         }
         Type::Sum(items) => {
             let mut variants = Vec::with_capacity(items.len());
-            for item in &items {
+            for item in items {
                 variants.push(default_adt_val(item)?);
             }
             Some(AdtVal::Sum {
@@ -2843,7 +2907,7 @@ fn default_adt_val(ty: &Type) -> Option<AdtVal> {
                 variants,
             })
         }
-        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque),
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque(canon)),
         Type::Unknown => None,
     }
 }
@@ -2856,11 +2920,17 @@ struct AdtCfgBuilder<'a> {
     base_param_count: u32,
     extra_tag_bounds: Vec<(Operand, usize)>,
     allow_effect_ops: bool,
+    prefer_modular_proven: bool,
     step_budget: usize,
 }
 
 impl<'a> AdtCfgBuilder<'a> {
-    fn new(module: &'a Module, base_param_count: u32, allow_effect_ops: bool) -> Self {
+    fn new(
+        module: &'a Module,
+        base_param_count: u32,
+        allow_effect_ops: bool,
+        prefer_modular_proven: bool,
+    ) -> Self {
         Self {
             module,
             blocks: Vec::new(),
@@ -2869,6 +2939,7 @@ impl<'a> AdtCfgBuilder<'a> {
             base_param_count,
             extra_tag_bounds: Vec::new(),
             allow_effect_ops,
+            prefer_modular_proven,
             step_budget: 0,
         }
     }
@@ -2882,7 +2953,7 @@ impl<'a> AdtCfgBuilder<'a> {
                 return av;
             }
         }
-        AdtVal::Opaque
+        AdtVal::Opaque(ty.canonicalize())
     }
 
     fn new_block(&mut self) -> usize {
@@ -2937,7 +3008,50 @@ impl<'a> AdtCfgBuilder<'a> {
                     variants: vars,
                 })
             }
-            (AdtVal::Opaque, AdtVal::Opaque) => Some(AdtVal::Opaque),
+            (AdtVal::Opaque(t1), AdtVal::Opaque(_)) => Some(AdtVal::Opaque(t1.clone())),
+            _ => None,
+        }
+    }
+
+    fn eq_adt(&mut self, sb: usize, a: &AdtVal, b: &AdtVal) -> Option<Operand> {
+        match (a, b) {
+            (AdtVal::Scalar(Operand::Unit), AdtVal::Scalar(Operand::Unit)) => {
+                Some(Operand::Bool(true))
+            }
+            (AdtVal::Scalar(x), AdtVal::Scalar(y)) => {
+                Some(self.emit_in(sb, InstOp::Eq(x.clone(), y.clone())))
+            }
+            (AdtVal::Tuple(xs), AdtVal::Tuple(ys)) if xs.len() == ys.len() => {
+                let mut acc = Operand::Bool(true);
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    let eq_f = self.eq_adt(sb, x, y)?;
+                    acc = if acc == Operand::Bool(true) {
+                        eq_f
+                    } else {
+                        self.emit_in(sb, InstOp::And(acc, eq_f))
+                    };
+                }
+                Some(acc)
+            }
+            (
+                AdtVal::Sum {
+                    tag: tx,
+                    variants: vx,
+                },
+                AdtVal::Sum {
+                    tag: ty,
+                    variants: vy,
+                },
+            ) if vx.len() == vy.len() => {
+                let tags_eq = self.emit_in(sb, InstOp::Eq(tx.clone(), ty.clone()));
+                let mut pay_eq = Operand::Bool(false);
+                for k in 0..vx.len() {
+                    let is_k = self.emit_in(sb, InstOp::Eq(tx.clone(), Operand::I64(k as i64)));
+                    let vk_eq = self.eq_adt(sb, &vx[k], &vy[k])?;
+                    pay_eq = self.emit_in(sb, InstOp::Sel(is_k, vk_eq, pay_eq));
+                }
+                Some(self.emit_in(sb, InstOp::And(tags_eq, pay_eq)))
+            }
             _ => None,
         }
     }
@@ -2981,7 +3095,7 @@ impl<'a> AdtCfgBuilder<'a> {
             return false;
         }
         self.step_budget += 1;
-        if self.step_budget > 192 {
+        if self.step_budget > 2048 {
             return false;
         }
         let Some(block) = region.blocks.get(b_idx) else {
@@ -3013,7 +3127,7 @@ impl<'a> AdtCfgBuilder<'a> {
                     let Some(av) = get_av(a, &regs) else {
                         return false;
                     };
-                    if matches!(av, AdtVal::Opaque) {
+                    if av.contains_opaque() {
                         has_opaque_arg = true;
                     }
                     f_args.push(av);
@@ -3026,7 +3140,8 @@ impl<'a> AdtCfgBuilder<'a> {
                 let mut ret_test_leaves = Vec::new();
                 let ret_is_scalarizable =
                     flatten_adt_type_leaves(&callee.return_type, &mut ret_test_leaves);
-                if (has_opaque_arg
+                if (self.prefer_modular_proven
+                    || has_opaque_arg
                     || callee_has_loop
                     || callee.is_recursive()
                     || !ret_is_scalarizable)
@@ -3154,14 +3269,21 @@ impl<'a> AdtCfgBuilder<'a> {
 
             let lowered: Option<AdtVal> = match &inst.op {
                 InstOp::Copy(a) => get_av(a, &regs),
-                InstOp::ConstStr(_) | InstOp::ConstBytes(_) => Some(AdtVal::Opaque),
-                InstOp::StrConcat(a, b) | InstOp::BytesConcat(a, b) => {
+                InstOp::ConstStr(_) => Some(AdtVal::Opaque(Type::Str)),
+                InstOp::ConstBytes(_) => Some(AdtVal::Opaque(Type::Bytes)),
+                InstOp::StrConcat(a, b) => {
                     if get_av(a, &regs).is_none() || get_av(b, &regs).is_none() {
                         return false;
                     }
-                    Some(AdtVal::Opaque)
+                    Some(AdtVal::Opaque(Type::Str))
                 }
-                InstOp::StrToBytes(s) => get_av(s, &regs).map(|_| AdtVal::Opaque),
+                InstOp::BytesConcat(a, b) => {
+                    if get_av(a, &regs).is_none() || get_av(b, &regs).is_none() {
+                        return false;
+                    }
+                    Some(AdtVal::Opaque(Type::Bytes))
+                }
+                InstOp::StrToBytes(s) => get_av(s, &regs).map(|_| AdtVal::Opaque(Type::Bytes)),
                 InstOp::StrSlice(s, lo, hi) => {
                     if get_av(s, &regs).is_none()
                         || get_sc(lo, &regs).is_none()
@@ -3201,31 +3323,65 @@ impl<'a> AdtCfgBuilder<'a> {
                     }
                     Some(self.alloc_unconstrained_ret(&Type::I64))
                 }
-                InstOp::ListNew(_) | InstOp::MapNew(_, _) => Some(AdtVal::Opaque),
-                InstOp::ListOf(_, ops) => {
+                InstOp::ListNew(ety) => {
+                    Some(AdtVal::Opaque(Type::List(Box::new(ety.canonicalize()))))
+                }
+                InstOp::MapNew(kty, vty) => Some(AdtVal::Opaque(Type::Map(
+                    Box::new(kty.canonicalize()),
+                    Box::new(vty.canonicalize()),
+                ))),
+                InstOp::ListOf(ety, ops) => {
                     for o in ops {
                         if get_av(o, &regs).is_none() {
                             return false;
                         }
                     }
-                    Some(AdtVal::Opaque)
+                    Some(AdtVal::Opaque(Type::List(Box::new(ety.canonicalize()))))
                 }
                 InstOp::ListPush(xs, v) | InstOp::MapDel(xs, v) => {
-                    if get_av(xs, &regs).is_none() || get_av(v, &regs).is_none() {
+                    let Some(x_av) = get_av(xs, &regs) else {
+                        return false;
+                    };
+                    if get_av(v, &regs).is_none() {
                         return false;
                     }
-                    Some(AdtVal::Opaque)
+                    Some(x_av)
                 }
+                InstOp::ListGet(xs, idx) => match (get_av(xs, &regs), get_sc(idx, &regs)) {
+                    (Some(AdtVal::Opaque(Type::List(ety))), Some(_)) => {
+                        Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, *ety])))
+                    }
+                    _ => return false,
+                },
+                InstOp::ListSet(xs, idx, v) => {
+                    match (get_av(xs, &regs), get_sc(idx, &regs), get_av(v, &regs)) {
+                        (Some(AdtVal::Opaque(lty @ Type::List(_))), Some(_), Some(_)) => {
+                            Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, lty])))
+                        }
+                        _ => return false,
+                    }
+                }
+                InstOp::MapGet(m, k) => match (get_av(m, &regs), get_av(k, &regs)) {
+                    (Some(AdtVal::Opaque(Type::Map(_, vty))), Some(_)) => {
+                        Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, *vty])))
+                    }
+                    _ => return false,
+                },
                 InstOp::MapPut(m, k, v) => {
-                    if get_av(m, &regs).is_none()
-                        || get_av(k, &regs).is_none()
-                        || get_av(v, &regs).is_none()
-                    {
+                    let Some(m_av) = get_av(m, &regs) else {
+                        return false;
+                    };
+                    if get_av(k, &regs).is_none() || get_av(v, &regs).is_none() {
                         return false;
                     }
-                    Some(AdtVal::Opaque)
+                    Some(m_av)
                 }
-                InstOp::MapKeys(m) => get_av(m, &regs).map(|_| AdtVal::Opaque),
+                InstOp::MapKeys(m) => match get_av(m, &regs) {
+                    Some(AdtVal::Opaque(Type::Map(kty, _))) => {
+                        Some(AdtVal::Opaque(Type::List(kty)))
+                    }
+                    _ => return false,
+                },
                 InstOp::Emit(_) if self.allow_effect_ops => Some(AdtVal::Scalar(Operand::Unit)),
                 InstOp::Tup(ops) => {
                     let mut items = Vec::with_capacity(ops.len());
@@ -3524,32 +3680,19 @@ impl<'a> AdtCfgBuilder<'a> {
                         },
                     ),
                 ))),
-                InstOp::Eq(a, b) => Some(AdtVal::Scalar(self.emit_in(
-                    cur_sb,
-                    InstOp::Eq(
-                        match get_sc(a, &regs) {
-                            Some(x) => x,
-                            None => return false,
-                        },
-                        match get_sc(b, &regs) {
-                            Some(x) => x,
-                            None => return false,
-                        },
-                    ),
-                ))),
-                InstOp::Ne(a, b) => Some(AdtVal::Scalar(self.emit_in(
-                    cur_sb,
-                    InstOp::Ne(
-                        match get_sc(a, &regs) {
-                            Some(x) => x,
-                            None => return false,
-                        },
-                        match get_sc(b, &regs) {
-                            Some(x) => x,
-                            None => return false,
-                        },
-                    ),
-                ))),
+                InstOp::Eq(a, b) => {
+                    let (Some(av), Some(bv)) = (get_av(a, &regs), get_av(b, &regs)) else {
+                        return false;
+                    };
+                    self.eq_adt(cur_sb, &av, &bv).map(AdtVal::Scalar)
+                }
+                InstOp::Ne(a, b) => {
+                    let (Some(av), Some(bv)) = (get_av(a, &regs), get_av(b, &regs)) else {
+                        return false;
+                    };
+                    self.eq_adt(cur_sb, &av, &bv)
+                        .map(|eq_op| AdtVal::Scalar(self.emit_in(cur_sb, InstOp::Not(eq_op))))
+                }
                 InstOp::Not(a) => Some(AdtVal::Scalar(self.emit_in(
                     cur_sb,
                     InstOp::Not(match get_sc(a, &regs) {
@@ -3808,6 +3951,16 @@ fn try_prove_with_adt_cfg_scalarizer_ext(
     module: &Module,
     allow_effect_ops: bool,
 ) -> bool {
+    try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, true)
+        || try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, false)
+}
+
+fn try_prove_with_adt_cfg_mode(
+    node: &Node,
+    module: &Module,
+    allow_effect_ops: bool,
+    prefer_modular_proven: bool,
+) -> bool {
     if node.is_recursive() || node.has_holes() {
         return false;
     }
@@ -3831,7 +3984,7 @@ fn try_prove_with_adt_cfg_scalarizer_ext(
             flat_params.extend(p_leaves);
             param_avs.push(av);
         } else {
-            param_avs.push(AdtVal::Opaque);
+            param_avs.push(AdtVal::Opaque(p.canonicalize()));
         }
     }
 
@@ -3840,7 +3993,8 @@ fn try_prove_with_adt_cfg_scalarizer_ext(
     let Some(body) = &node.body else {
         return false;
     };
-    let mut body_builder = AdtCfgBuilder::new(module, cursor, allow_effect_ops);
+    let mut body_builder =
+        AdtCfgBuilder::new(module, cursor, allow_effect_ops, prefer_modular_proven);
     let body_entry = body_builder.new_block();
     let mut body_ret_cb = |b: &mut AdtCfgBuilder<'_>, leaf_sb: usize, ret_av: AdtVal| -> bool {
         if let Some(post) = &node.post {
@@ -3892,7 +4046,8 @@ fn try_prove_with_adt_cfg_scalarizer_ext(
     let total_flat_cursor = flat_params.len() as u32;
 
     // 2. Build scalar `flat_pre` (conjoining Sum tag domain invariants `0 <= $tag < k`)
-    let mut pre_builder = AdtCfgBuilder::new(module, total_flat_cursor, false);
+    let mut pre_builder =
+        AdtCfgBuilder::new(module, total_flat_cursor, false, prefer_modular_proven);
     let pre_entry = pre_builder.new_block();
     let mut tag_cond: Option<Operand> = None;
     for (tag_op, k) in &tag_bounds {
@@ -4051,6 +4206,78 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
             && b3.term == Terminator::Ret(Operand::BlockParam(0));
         if b0_ok && b1_ok && b2_ok && b3_ok {
             return true;
+        }
+    }
+
+    // Pattern A2: Total `tabulate(count: i64, ...env) -> List(R)` (4 blocks, calling unconditionally `Proven` `@fn(idx, ...env)`)
+    if node.params.first() == Some(&Type::I64) && body.blocks.len() == 4 {
+        if let Type::List(out_elem_ty) = node.return_type.canonicalize() {
+            let out_list_ty = Type::List(out_elem_ty.clone());
+            let b0 = &body.blocks[0];
+            let b1 = &body.blocks[1];
+            let b2 = &body.blocks[2];
+            let b3 = &body.blocks[3];
+            let b0_ok = b0.params.is_empty()
+                && !b0.is_loop
+                && b0.insts.len() == 2
+                && matches!(&b0.insts[0].op, InstOp::ListNew(t) if t.canonicalize() == *out_elem_ty)
+                && matches!(
+                    b0.insts[1].op,
+                    InstOp::Gt(Operand::Param(0), Operand::I64(0))
+                )
+                && matches!(
+                    &b0.term,
+                    Terminator::Br {
+                        then_target,
+                        else_target,
+                        ..
+                    } if then_target.block == 1
+                        && then_target.args.len() == 2
+                        && then_target.args[0] == Operand::I64(0)
+                        && else_target.block == 3
+                );
+            let b1_ok = b1.params == [Type::I64, out_list_ty.clone()]
+                && b1.is_loop
+                && b1.insts.len() == 2
+                && matches!(
+                    b1.insts[0].op,
+                    InstOp::Sub(Operand::Param(0), Operand::BlockParam(0))
+                )
+                && b1.dec == Some(Operand::Reg(b1.insts[0].dst))
+                && matches!(
+                    b1.insts[1].op,
+                    InstOp::Lt(Operand::BlockParam(0), Operand::Param(0))
+                )
+                && matches!(
+                    &b1.term,
+                    Terminator::Br {
+                        then_target,
+                        else_target,
+                        ..
+                    } if then_target.block == 2 && else_target.block == 3
+                );
+            let step_proven = matches!(
+                b2.insts.first().map(|i| &i.op),
+                Some(InstOp::Call(CallTarget::Node(step_id), _))
+                    if module.nodes.get(step_id).is_some_and(|f| f.effects.is_empty() && f.pre.is_none())
+                        && matches!(module.certs.get(step_id), Some(VerificationCert::Proven { .. }))
+            );
+            let b2_ok = b2.params == [Type::I64, out_list_ty.clone()]
+                && !b2.is_loop
+                && b2.insts.len() == 3
+                && step_proven
+                && matches!(b2.insts[1].op, InstOp::ListPush(Operand::BlockParam(1), _))
+                && matches!(
+                    b2.insts[2].op,
+                    InstOp::Add(Operand::BlockParam(0), Operand::I64(1))
+                )
+                && matches!(&b2.term, Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2);
+            let b3_ok = b3.params == [out_list_ty]
+                && b3.insts.is_empty()
+                && b3.term == Terminator::Ret(Operand::BlockParam(0));
+            if b0_ok && b1_ok && b2_ok && b3_ok {
+                return true;
+            }
         }
     }
 
