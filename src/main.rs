@@ -21,12 +21,11 @@ use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
 };
-use baifai::vm::{run_selected_tests, run_tests, RuntimeValue, Vm, VmConfig};
+use baifai::vm::{run_selected_tests, run_tests, VmConfig};
 use baifai::wire::module_to_wire_json;
 use baifai::{CompileResult, Compiler};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -212,8 +211,20 @@ enum EvolveCommand {
         #[arg(long)]
         signing_key: Option<PathBuf>,
     },
+    /// Recompute the module-derived counters in a signed receipt.
+    Replay {
+        receipt: PathBuf,
+        module: PathBuf,
+        #[arg(long, default_value = "evolution/population.json")]
+        population: PathBuf,
+        #[arg(long, default_value = "genes")]
+        genes_dir: PathBuf,
+    },
     /// Cluster incoming friction receipts to trigger automated Gene PR synthesis when `>= min_identities` agree.
     Cluster {
+        /// Limit the input to signed receipts authorized by this population.
+        #[arg(long)]
+        population: Option<PathBuf>,
         #[arg(long)]
         receipts: PathBuf,
         #[arg(long, default_value_t = 3)]
@@ -308,12 +319,15 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Emit canonical Flat-SSA `.bf2.json` (or `--compact` `.bfc`) that can be edited and reassembled byte-identically.
+    /// Emit Flat-SSA JSON or compact wire. Rebuild proof metadata after editing.
     Inspect {
         module: PathBuf,
         /// Emit ultra-dense `.bfc` compact wire format instead of `.bf2.json`.
         #[arg(long)]
         compact: bool,
+        /// Emit editable source with symbolic calls and shared structural types.
+        #[arg(long, conflicts_with = "compact")]
+        source: bool,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -351,7 +365,7 @@ enum Command {
         allow_io: bool,
         #[arg(long)]
         allow_partial: bool,
-        /// Elide redundant runtime `pre`/`post` checks on callees carrying `Proven` certificates.
+        /// Reverify certified modules locally before eliding redundant contract checks.
         #[arg(long)]
         trust_verified_contracts: bool,
         #[arg(long)]
@@ -421,14 +435,34 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Verify the Stage-0 -> Stage-1 -> Stage-2 self-hosting fixed-point bootstrap (`Stage2 == Stage1` bit-for-bit).
+    /// Assemble the compiler from source, rebuild twice and verify all outputs.
     Bootstrap {
-        #[arg(long, default_value = "examples/selfhost.bf")]
-        stage1: PathBuf,
-        #[arg(long, default_value = "examples/selfhost.wire.json")]
+        /// Optional byte-for-byte pin for the Stage 1 compiler.
+        #[arg(long)]
+        stage1: Option<PathBuf>,
+        /// Also build Stage 1 with a previous BAIFAI compiler using expanded types.
+        #[arg(long)]
+        seed: Option<PathBuf>,
+        #[arg(long, default_value = "compiler/compiler.bf2.json")]
         wire: PathBuf,
+        #[arg(long, default_value = "examples")]
+        corpus_dir: PathBuf,
         #[arg(long)]
         output_stage2: Option<PathBuf>,
+        #[arg(long, default_value_t = 500_000_000)]
+        max_steps: usize,
+    },
+    /// Compile Flat-SSA JSON with a BAIFAI compiler on the pure VM.
+    SelfBuild {
+        wire: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "target/baifai/compiler.bf")]
+        compiler: PathBuf,
+        #[arg(long)]
+        allow_partial: bool,
+        /// Require byte-for-byte agreement with the host assembler.
+        #[arg(long)]
+        cross_check: bool,
         #[arg(long, default_value_t = 500_000_000)]
         max_steps: usize,
     },
@@ -527,6 +561,32 @@ where
     tele.save(&session_file);
 }
 
+fn track_guest_build(
+    wire_len: usize,
+    result: Result<baifai::selfhost::Build, Vec<Diagnostic>>,
+) -> Result<baifai::selfhost::Build, Vec<Diagnostic>> {
+    // One command is one attempt, even for a multi-stage bootstrap. The guest
+    // handles core wire directly, so no host Gene Capsule gets credit here.
+    update_session_if_tracking(Path::new("."), |s| {
+        s.assemble_or_patch_attempts = s.assemble_or_patch_attempts.saturating_add(1);
+        match &result {
+            Ok(build) => {
+                s.last_program_id = Some(build.program_id.clone());
+                s.wire_bytes_per_node_avg = (wire_len / build.nodes.max(1)) as u32;
+                s.total_vm_steps = s.total_vm_steps.saturating_add(build.compile_steps);
+            }
+            Err(diagnostics) => {
+                s.failed_check_attempts = s.failed_check_attempts.saturating_add(1);
+                for d in diagnostics {
+                    let count = s.diagnostics_encountered.entry(d.code.clone()).or_default();
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+    });
+    result
+}
+
 fn load_receipts_from_path(path: &Path) -> Result<Vec<EvolutionReceipt>, Diagnostic> {
     if path.is_dir() {
         let mut out = Vec::new();
@@ -554,9 +614,7 @@ fn load_receipts_from_path(path: &Path) -> Result<Vec<EvolutionReceipt>, Diagnos
     if trimmed.starts_with('[') {
         serde_json::from_str::<Vec<EvolutionReceipt>>(trimmed)
             .map_err(|e| Diagnostic::error("E_RECEIPT_PARSE", e.to_string()))
-    } else if trimmed.starts_with('{') && !trimmed.contains('\n') {
-        let single: EvolutionReceipt = serde_json::from_str(trimmed)
-            .map_err(|e| Diagnostic::error("E_RECEIPT_PARSE", e.to_string()))?;
+    } else if let Ok(single) = serde_json::from_str::<EvolutionReceipt>(trimmed) {
         Ok(vec![single])
     } else {
         // Newline-delimited JSONL
@@ -578,6 +636,23 @@ fn load_receipts_from_path(path: &Path) -> Result<Vec<EvolutionReceipt>, Diagnos
 fn load_checked(module: &Path, cache: &CacheArgs) -> Result<CompileResult, Diagnostic> {
     let bytes = read_bytes(module)?;
     Ok(Compiler::new(cache_path(module, cache)).compile_bytes(&bytes, &module.to_string_lossy()))
+}
+
+// Certificates in a file are claims, not authenticated proofs. Elide checks
+// only for functions the local verifier independently establishes as proven.
+fn load_runtime(
+    module: &Path,
+    cache: &CacheArgs,
+    trust_verified_contracts: bool,
+) -> Result<CompileResult, Diagnostic> {
+    let mut result = load_checked(module, cache)?;
+    if result.success() && trust_verified_contracts {
+        let m = result.module.as_mut().unwrap();
+        if !m.certs.is_empty() {
+            verify_module(m, &VerifyOptions::strict_total());
+        }
+    }
+    Ok(result)
 }
 
 fn emit(val: &Value, pretty: bool) {
@@ -947,13 +1022,19 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::Inspect {
             module,
             compact,
+            source,
             cache,
         } => {
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty));
             }
-            if compact {
+            if source {
+                emit(
+                    &baifai::source::module_to_source(result.module.as_ref().unwrap())?,
+                    pretty,
+                );
+            } else if compact {
                 print!(
                     "{}",
                     module_to_compact_wire(result.module.as_ref().unwrap())
@@ -1133,7 +1214,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             max_depth,
             cache,
         } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let result =
+                load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty));
             }
@@ -1194,7 +1276,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             max_depth,
             cache,
         } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let result =
+                load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty));
             }
@@ -1359,7 +1442,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
 
             let mut m = result.module.take().unwrap();
             let mut v_reports = Vec::new();
-            if verify {
+            if verify || require_proven {
                 let vopts = VerifyOptions {
                     enabled_tactics: active_tactics,
                     ..VerifyOptions::default()
@@ -1449,17 +1532,79 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
 
         Command::Bootstrap {
             stage1,
+            seed,
             wire,
+            corpus_dir,
             output_stage2,
             max_steps,
-        } => execute_bootstrap(
-            &stage1,
-            &wire,
-            output_stage2.as_deref(),
+        } => {
+            let read = |p: &Path| {
+                read_bytes(p).map_err(|d| vec![d.detail("path", p.display().to_string())])
+            };
+            let source = read(&wire)?;
+            let pin = stage1.as_deref().map(read).transpose()?;
+            let seed = seed.as_deref().map(read).transpose()?;
+            let result = baifai::selfhost::bootstrap(
+                &source,
+                pin.as_deref(),
+                seed.as_deref(),
+                max_steps,
+                |name| {
+                    Ok((
+                        read(&corpus_dir.join(format!("{name}.wire.json")))?,
+                        read(&corpus_dir.join(format!("{name}.bf")))?,
+                    ))
+                },
+            );
+            let build = track_guest_build(source.len(), result)?;
+            if let Some(path) = output_stage2 {
+                atomic_write_bytes(&path, &build.bytes).map_err(|d| vec![d])?;
+            }
+            if json_output {
+                emit(&build.report, pretty);
+            } else {
+                println!(
+                    "BOOTSTRAP FIXED POINT VERIFIED: Stage 1 == Stage 2 == Stage 3 ({} bytes)\n  sha256: {}\n  {} corpus matches, {} guest tests",
+                    build.bytes.len(),
+                    baifai::selfhost::sha256_hex(&build.bytes),
+                    baifai::selfhost::CORPUS.len(),
+                    build.report["meta_vm_tests"].as_array().unwrap().len()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::SelfBuild {
+            wire,
+            output,
+            compiler,
+            allow_partial,
+            cross_check,
             max_steps,
-            json_output,
-            pretty,
-        ),
+        } => {
+            let guest = read_bytes(&compiler)
+                .map_err(|d| vec![d.detail("path", compiler.display().to_string())])?;
+            let source = read_bytes(&wire).map_err(|d| vec![d])?;
+            let result = baifai::selfhost::self_build(
+                &guest,
+                &source,
+                max_steps,
+                allow_partial,
+                cross_check,
+            );
+            let mut build = track_guest_build(source.len(), result)?;
+            atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;
+            build.report["output"] = json!(output);
+            if json_output {
+                emit(&build.report, pretty);
+            } else {
+                println!(
+                    "BAIFAI compiled {} bytes -> {}",
+                    build.bytes.len(),
+                    output.display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
 
         Command::Serve => {
             run_stdio_daemon().map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
@@ -1468,286 +1613,34 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    baifai::ir::NodeId(digest).to_hex()
-}
-
-fn unwrap_selfhost_result(val: RuntimeValue, ctx: &str) -> Result<RuntimeValue, Diagnostic> {
-    match val {
-        RuntimeValue::Sum {
-            tag: 1, payload, ..
-        } => Ok((*payload).clone()),
-        RuntimeValue::Sum {
-            tag: 0, payload, ..
-        } => Err(Diagnostic::error(
-            "E_BOOTSTRAP",
-            format!("{ctx} returned Err({})", payload.display()),
-        )),
-        other => Err(Diagnostic::error(
-            "E_BOOTSTRAP",
-            format!("{ctx} returned unexpected value {}", other.display()),
-        )),
-    }
-}
-
-fn execute_bootstrap(
-    stage1_path: &Path,
-    wire_path: &Path,
-    output_stage2: Option<&Path>,
-    max_steps: usize,
-    json_output: bool,
-    pretty: bool,
-) -> Result<ExitCode, Vec<Diagnostic>> {
-    let stage1_bytes = read_bytes(stage1_path).map_err(|d| vec![d])?;
-    let wire_bytes = read_bytes(wire_path).map_err(|d| vec![d])?;
-    let stage1_res =
-        Compiler::without_cache().compile_bytes(&stage1_bytes, &stage1_path.to_string_lossy());
-    if !stage1_res.success() {
-        return Err(stage1_res.diagnostics);
-    }
-    let stage1_mod = stage1_res.module.unwrap();
-    if stage1_mod.has_holes() {
-        return Err(vec![Diagnostic::error(
-            "E_BOOTSTRAP",
-            "Stage-1 selfhost module contains unfilled typed holes",
-        )]);
-    }
-    let diverge_nodes = stage1_mod
-        .nodes
-        .values()
-        .filter(|n| n.effects.contains(&baifai::ir::Effect::Diverge))
-        .count();
-    if diverge_nodes != 0 {
-        return Err(vec![Diagnostic::error(
-            "E_BOOTSTRAP",
-            format!("Stage-1 selfhost module contains {diverge_nodes} non-total 'diverge' node(s)"),
-        )]);
-    }
-
-    let lookup_fn =
-        |m: &baifai::ir::Module, alias: &str| -> Result<baifai::ir::Node, Vec<Diagnostic>> {
-            let id = m.aliases.get(alias).ok_or_else(|| {
-                vec![Diagnostic::error(
-                    "E_BOOTSTRAP",
-                    format!("selfhost module missing required entrypoint '{alias}'"),
-                )]
-            })?;
-            Ok(m.nodes[id].clone())
-        };
-
-    let compile_fn1 = lookup_fn(&stage1_mod, "selfhost.compile_wire_to_bf")?;
-    let mut vm_cfg = VmConfig::pure_default();
-    vm_cfg.max_steps = max_steps;
-    vm_cfg.max_depth = 4_096;
-
-    // 1. Stage-1 compiles its own `.wire.json` inside the BAIFAI VM -> Stage-2 `.bf` bytes!
-    let mut vm1 = Vm::new(&stage1_mod, vm_cfg.clone(), None);
-    let stage2_val = vm1
-        .eval_function(&compile_fn1, vec![RuntimeValue::bytes(wire_bytes.clone())])
-        .map_err(|d| vec![d])?;
-    let stage1_compile_steps = vm1.steps();
-    let stage1_contract_steps = vm1.contract_steps();
-    let stage2_bytes =
-        match unwrap_selfhost_result(stage2_val, "Stage-1 selfhost.compile_wire_to_bf")
-            .map_err(|d| vec![d])?
+// Never replace a signed population with an unsigned simulation. A fresh
+// signature must verify under the ledger's existing roots before persistence.
+fn save_population_update(
+    manifest: &mut PopulationManifest,
+    population: &Path,
+    out: Option<&Path>,
+    key: Option<&Path>,
+    was_signed: bool,
+) -> Result<bool, Vec<Diagnostic>> {
+    if let Some(key) = key {
+        let kf = SigningKeyFile::load(key).map_err(|d| vec![d])?;
+        manifest.sign_with_seed(&kf.seed_bytes().map_err(|d| vec![d])?, false);
+        manifest.verify_integrity(None, None, true)?;
+    } else if was_signed {
+        let Some(dest) = out else { return Ok(false) };
+        if dest == population
+            || (dest.exists() && dest.canonicalize().ok() == population.canonicalize().ok())
         {
-            RuntimeValue::Bytes(b) => (*b).clone(),
-            other => {
-                return Err(vec![Diagnostic::error(
-                    "E_BOOTSTRAP",
-                    format!("expected Stage-2 bytes, got {}", other.display()),
-                )])
-            }
-        };
-
-    if let Some(out_p) = output_stage2 {
-        atomic_write_bytes(out_p, &stage2_bytes).map_err(|d| vec![d])?;
-    }
-
-    let stage1_sha256 = sha256_hex(&stage1_bytes);
-    let stage2_sha256 = sha256_hex(&stage2_bytes);
-    let fixed_point = stage1_bytes == stage2_bytes;
-    if !fixed_point {
-        return Err(vec![Diagnostic::error(
-            "E_BOOTSTRAP_MISMATCH",
-            format!(
-                "Stage-1 -> Stage-2 fixed-point mismatch: Stage-1 ({} B, sha256={stage1_sha256}) != Stage-2 ({} B, sha256={stage2_sha256})",
-                stage1_bytes.len(),
-                stage2_bytes.len()
-            ),
-        )]);
-    }
-
-    // 2. Load Stage-2 and have Stage-2 static-check and binary-roundtrip itself!
-    let stage2_mod = decode_module(&stage2_bytes).map_err(|d| vec![d])?;
-    let check_fn2 = lookup_fn(&stage2_mod, "selfhost.check_bf")?;
-    let roundtrip_fn2 = lookup_fn(&stage2_mod, "selfhost.roundtrip_bf")?;
-    let compile_fn2 = lookup_fn(&stage2_mod, "selfhost.compile_wire_to_bf")?;
-    let run_fn2 = lookup_fn(&stage2_mod, "selfhost.run_bf_tests")?;
-
-    let mut vm2_chk = Vm::new(&stage2_mod, vm_cfg.clone(), None);
-    let self_pid_val = vm2_chk
-        .eval_function(&check_fn2, vec![RuntimeValue::bytes(stage2_bytes.clone())])
-        .map_err(|d| vec![d])?;
-    let self_checked_pid = match unwrap_selfhost_result(self_pid_val, "Stage-2 selfhost.check_bf")
-        .map_err(|d| vec![d])?
-    {
-        RuntimeValue::Str(s) => (*s).clone(),
-        other => other.display(),
-    };
-    let stage2_self_check_steps = vm2_chk.steps();
-    if self_checked_pid != stage1_mod.program_id() {
-        return Err(vec![Diagnostic::error(
-            "E_BOOTSTRAP_MISMATCH",
-            format!(
-                "Stage-2 self-check program_id '{}' != Stage-0 '{}'",
-                self_checked_pid,
-                stage1_mod.program_id()
-            ),
-        )]);
-    }
-
-    let mut vm2_rt = Vm::new(&stage2_mod, vm_cfg.clone(), None);
-    let rt_val = vm2_rt
-        .eval_function(
-            &roundtrip_fn2,
-            vec![RuntimeValue::bytes(stage2_bytes.clone())],
-        )
-        .map_err(|d| vec![d])?;
-    let rt_bytes = match unwrap_selfhost_result(rt_val, "Stage-2 selfhost.roundtrip_bf")
-        .map_err(|d| vec![d])?
-    {
-        RuntimeValue::Bytes(b) => (*b).clone(),
-        _ => Vec::new(),
-    };
-    if rt_bytes != stage2_bytes {
-        return Err(vec![Diagnostic::error(
-            "E_BOOTSTRAP_MISMATCH",
-            "Stage-2 binary decode->encode roundtrip on itself differed from Stage-2 bytes",
-        )]);
-    }
-
-    // 3. Stage-2 cross-compiles example corpus (`core`, `io`, `holes`, `raytracer`) bit-identically
-    //    and executes `core.bf` and `io.bf` on Stage-2's meta-circular Register VM!
-    let examples_dir = stage1_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("examples"));
-    let mut corpus_verified = Vec::new();
-    for ex_name in ["core", "io", "holes", "raytracer"] {
-        let ex_wire = examples_dir.join(format!("{ex_name}.wire.json"));
-        let ex_bf = examples_dir.join(format!("{ex_name}.bf"));
-        if ex_wire.is_file() && ex_bf.is_file() {
-            let w = read_bytes(&ex_wire).map_err(|d| vec![d])?;
-            let exp_b = read_bytes(&ex_bf).map_err(|d| vec![d])?;
-            let mut vmc = Vm::new(&stage2_mod, vm_cfg.clone(), None);
-            let out_v = vmc
-                .eval_function(&compile_fn2, vec![RuntimeValue::bytes(w)])
-                .map_err(|d| vec![d])?;
-            let got_b = match unwrap_selfhost_result(out_v, ex_name).map_err(|d| vec![d])? {
-                RuntimeValue::Bytes(b) => (*b).clone(),
-                _ => Vec::new(),
-            };
-            if got_b != exp_b {
-                return Err(vec![Diagnostic::error(
-                    "E_BOOTSTRAP_MISMATCH",
-                    format!("Stage-2 compiled '{ex_name}' differently from golden .bf"),
-                )]);
-            }
-            corpus_verified.push(json!({
-                "example": ex_name,
-                "bf_bytes": got_b.len(),
-                "sha256": sha256_hex(&got_b),
-                "compile_steps": vmc.steps(),
-                "bit_exact": true,
-            }));
+            return Err(vec![Diagnostic::error(
+                "E_UNSIGNED_UPDATE",
+                "use a separate --out path for an unsigned population preview",
+            )]);
         }
     }
-
-    let mut meta_vm_runs = Vec::new();
-    for (ex_name, allow_io) in [("core", false), ("io", true)] {
-        let ex_bf = examples_dir.join(format!("{ex_name}.bf"));
-        if ex_bf.is_file() {
-            let b = read_bytes(&ex_bf).map_err(|d| vec![d])?;
-            let mut vmr = Vm::new(&stage2_mod, vm_cfg.clone(), None);
-            let reps_v = vmr
-                .eval_function(
-                    &run_fn2,
-                    vec![
-                        RuntimeValue::bytes(b),
-                        RuntimeValue::Bool(allow_io),
-                        RuntimeValue::I64(50_000),
-                    ],
-                )
-                .map_err(|d| vec![d])?;
-            let reps_list = match unwrap_selfhost_result(reps_v, ex_name).map_err(|d| vec![d])? {
-                RuntimeValue::List(_, items) => items.to_vec(),
-                _ => Vec::new(),
-            };
-            for item in reps_list {
-                if let RuntimeValue::Tuple(fields) = item {
-                    let tname = fields[0].display();
-                    let passed = fields[1] == RuntimeValue::Bool(true);
-                    if !passed {
-                        return Err(vec![Diagnostic::error(
-                            "E_BOOTSTRAP",
-                            format!(
-                                "Stage-2 meta-VM failed test '{tname}' in '{ex_name}': {}",
-                                fields[4].display()
-                            ),
-                        )]);
-                    }
-                    meta_vm_runs.push(json!({
-                        "module": ex_name,
-                        "test": tname,
-                        "passed": passed,
-                        "guest_steps": fields[2].to_json(),
-                        "guest_contract_steps": fields[3].to_json(),
-                        "output": fields[4].display(),
-                    }));
-                }
-            }
-        }
-    }
-
-    let summary = json!({
-        "fixed_point_verified": true,
-        "program_id": stage1_mod.program_id(),
-        "node_count": stage1_mod.nodes.len(),
-        "alias_count": stage1_mod.aliases.len(),
-        "diverge_node_count": diverge_nodes,
-        "hole_count": 0,
-        "wire_bytes": wire_bytes.len(),
-        "stage1_bf_bytes": stage1_bytes.len(),
-        "stage2_bf_bytes": stage2_bytes.len(),
-        "stage1_sha256": stage1_sha256,
-        "stage2_sha256": stage2_sha256,
-        "stage1_to_stage2_steps": stage1_compile_steps,
-        "stage1_to_stage2_contract_steps": stage1_contract_steps,
-        "stage2_self_check_steps": stage2_self_check_steps,
-        "stage2_self_roundtrip_verified": true,
-        "corpus_bit_exact": corpus_verified,
-        "meta_vm_tests": meta_vm_runs,
-    });
-
-    if json_output {
-        emit(&summary, pretty);
-    } else {
-        println!(
-            "BOOTSTRAP FIXED POINT VERIFIED: Stage-1 ({} B) == Stage-2 ({} B)\n  sha256:     {}\n  program_id: {}\n  nodes:      {} ({} aliases, 0 diverge, 0 holes)\n  steps:      {} self-compile, {} self-check\n  corpus:     {} golden example(s) compiled bit-identically by Stage-2",
-            stage1_bytes.len(),
-            stage2_bytes.len(),
-            summary["stage2_sha256"].as_str().unwrap(),
-            stage1_mod.program_id(),
-            stage1_mod.nodes.len(),
-            stage1_mod.aliases.len(),
-            stage1_compile_steps,
-            stage2_self_check_steps,
-            corpus_verified.len(),
-        );
-    }
-    Ok(ExitCode::SUCCESS)
+    manifest
+        .save(out.unwrap_or(population))
+        .map_err(|d| vec![d])?;
+    Ok(true)
 }
 
 fn execute_evolve(
@@ -2046,16 +1939,19 @@ fn execute_evolve(
             signing_key,
         } => {
             let mut manifest = PopulationManifest::load(&population).map_err(|d| vec![d])?;
+            let was_signed = !manifest.signatures.is_empty();
             let parsed_receipts = load_receipts_from_path(&receipts).map_err(|d| vec![d])?;
             let report = score_epoch(&mut manifest, &parsed_receipts, auto_promote);
-            if let Some(kp) = &signing_key {
-                let kf = SigningKeyFile::load(kp).map_err(|d| vec![d])?;
-                let seed = kf.seed_bytes().map_err(|d| vec![d])?;
-                manifest.sign_with_seed(&seed, false);
-            }
-            let target_out = out.as_ref().unwrap_or(&population);
-            manifest.save(target_out).map_err(|d| vec![d])?;
-            emit(&serde_json::to_value(&report).unwrap(), pretty);
+            let written = save_population_update(
+                &mut manifest,
+                &population,
+                out.as_deref(),
+                signing_key.as_deref(),
+                was_signed,
+            )?;
+            let mut payload = json!(report);
+            payload["population_written"] = json!(written);
+            emit(&payload, pretty);
             Ok(ExitCode::SUCCESS)
         }
 
@@ -2068,26 +1964,65 @@ fn execute_evolve(
             signing_key,
         } => {
             let mut manifest = PopulationManifest::load(&population).map_err(|d| vec![d])?;
+            let was_signed = !manifest.signatures.is_empty();
             let catalog = load_gene_catalog(&genes_dir)?;
             let report = recombine_population(&mut manifest, &catalog, min_win_prob, max_new);
-            if let Some(kp) = &signing_key {
-                let kf = SigningKeyFile::load(kp).map_err(|d| vec![d])?;
-                let seed = kf.seed_bytes().map_err(|d| vec![d])?;
-                manifest.sign_with_seed(&seed, false);
-            }
-            let target_out = out.as_ref().unwrap_or(&population);
-            manifest.save(target_out).map_err(|d| vec![d])?;
-            emit(&serde_json::to_value(&report).unwrap(), pretty);
+            let written = save_population_update(
+                &mut manifest,
+                &population,
+                out.as_deref(),
+                signing_key.as_deref(),
+                was_signed,
+            )?;
+            let mut payload = json!(report);
+            payload["population_written"] = json!(written);
+            emit(&payload, pretty);
+            Ok(ExitCode::SUCCESS)
+        }
+
+        EvolveCommand::Replay {
+            receipt,
+            module,
+            population,
+            genes_dir,
+        } => {
+            let r: EvolutionReceipt =
+                serde_json::from_slice(&read_bytes(&receipt).map_err(|d| vec![d])?)
+                    .map_err(|e| vec![Diagnostic::error("E_RECEIPT_PARSE", e.to_string())])?;
+            let manifest = PopulationManifest::load(&population).map_err(|d| vec![d])?;
+            let catalog = load_gene_catalog(&genes_dir)?;
+            manifest.verify_integrity(Some(&catalog), None, true)?;
+            r.verify_cryptography_and_soundness(&manifest, true)
+                .map_err(|d| vec![d])?;
+            let tactics = manifest.strains[&r.strain_id]
+                .genes
+                .iter()
+                .filter_map(|slug| catalog.get(slug))
+                .filter(|gene| gene.capsule.class == GeneClass::VerifierTactic)
+                .flat_map(|gene| gene.capsule.exports.iter().cloned())
+                .collect();
+            r.verify_against_module(&read_bytes(&module).map_err(|d| vec![d])?, &tactics)?;
+            emit(
+                &json!({"success":true,"receipt_id":r.receipt_id,"program_id":r.usage_proof.final_program_id,"module_counters_verified":true,"minimum_steps_verified":true}),
+                pretty,
+            );
             Ok(ExitCode::SUCCESS)
         }
 
         EvolveCommand::Cluster {
+            population,
             receipts,
             min_identities,
             genes_dir,
             out_backlog,
         } => {
-            let parsed = load_receipts_from_path(&receipts).map_err(|d| vec![d])?;
+            let mut parsed = load_receipts_from_path(&receipts).map_err(|d| vec![d])?;
+            let before = parsed.len();
+            if let Some(path) = population {
+                let manifest = PopulationManifest::load(&path).map_err(|d| vec![d])?;
+                manifest.verify_integrity(None, None, true)?;
+                parsed.retain(|r| r.verify_cryptography_and_soundness(&manifest, true).is_ok());
+            }
             let clusters = cluster_friction_receipts(&parsed, min_identities);
             let catalog = load_gene_catalog(&genes_dir)?;
             let backlog = build_feedback_backlog(&clusters, &catalog);
@@ -2105,6 +2040,7 @@ fn execute_evolve(
             }
             emit(
                 &json!({
+                    "rejected_by_population":before-parsed.len(),
                     "clusters": clusters,
                     "backlog": backlog,
                 }),

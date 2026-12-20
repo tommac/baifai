@@ -2,9 +2,7 @@
 
 ## Audience and status
 
-This documentation is written exclusively for AI coding, synthesis, and language-implementation agents. It specifies **BAIFAI 2.0.0** and makes zero concessions to human source readability.
-
-BAIFAI 2.0 is a content-addressed, Flat-Typed-SSA, statically checked and formally verifiable binary language with block parameters, first-class typed holes (`hole`), two-tier SMT/DBM counterexample verification, a Zero-Crash Proof-Carrying Total Mode (`baifai build-total`, `FLAG_TOTAL_PROVEN = 0x0004`), structured failure witnesses, dependency-footprint-commuting CAS patches, and a deterministic contiguous-register VM. The primary artifact is a `.bf` v2 binary module (`BAIFAI\0\x02`). Two lossless machine wire protocols compile directly to `.bf` v2: the ultra-dense prefix S-expression compact wire format (`.bfc`, supporting monomorphized generics, named ADTs, total collection combinators, and saturating/wide fixed-point intrinsics) and the flat-tuple JSON inspection/assembly protocol (`.bf2.json`, fixed depth-2 instruction arrays inside blocks).
+The primary artifact is a content-addressed `.bf` v2 binary module. Agents can compile core flat SSA with the [BAIFAI compiler](../compiler/compiler.bf2.json) or use the Rust host for compact `.bfc` lowering, patches, formal verification and evolution. Run `make` from the repository root to bootstrap the compiler. See [self-hosting](SELF_HOSTING.md) for the build contract and proof coverage.
 
 The following keywords are normative: MUST, MUST NOT, SHOULD, MAY.
 
@@ -34,7 +32,8 @@ Read or query artifacts in this order:
 - `examples/holes.wire.json` & `examples/holes.bf`: partial module containing typed hole `?0` with executable non-hole test paths.
 - `examples/fill-factorial-hole.patch.json`: hole-guarded (`expect_holes`) surgical `fill_hole` patch transaction.
 - `examples/raytracer.wire.json` & `examples/raytracer.bf`: 28-node 3D fixed-point multi-bounce ray tracer (`0` `diverge` effects).
-- `examples/selfhost.wire.json` & `examples/selfhost.bf`: 179-node (`0` `diverge`, `0` holes) self-hosting BAIFAI 2.0 compiler, SHA-256/Tarjan-SCC hasher, `.bf` v2 encoder/decoder, static checker, and meta-circular Register VM (`baifai bootstrap`).
+- `examples/selfhost.wire.json` & `examples/selfhost.bf`: archived 179-node compiler used for upgrade testing with `baifai bootstrap --seed examples/selfhost.bf`.
+- [The compact language showcase](../examples/ultra_total.bfc) exercises recursive variants, positional generics, pipelines, scans and arbitrary-precision integers.
 - `examples/total_showcase.bfc` & `examples/total_showcase.bf`: zero-crash proof-carrying `.bfc` module (`18 / 18` pure functions deductively `Proven`, `FLAG_TOTAL_PROVEN = 0x0004`) exercising monomorphized generics, named ADTs, saturating arithmetic, and `range`/`map`/`filter`/`fold` combinators.
 - `evolution/DOGFOODING_FEEDBACK_ARCHIVE.md` & `evolution/FORMAL_VERIFICATION_AUDIT.md`: complete archived feedback ledgers and incorporation matrices across Epoch #1, Epoch #2, and formal verification audits.
 
@@ -45,6 +44,6 @@ Read or query artifacts in this order:
 3. Address parameters positionally (`$0..$N`), postcondition results as `$ret`, block parameters as `^0..^M`, and SSA values as `%0..%R`. Construct strings/bytes only via `const_str` / `const_bytes`.
 4. For top-down or multi-agent synthesis, emit `[dst, "hole", hole_id, expected_type, ...hints]`, assemble with `--allow-partial`, and run `baifai holes MODULE.bf` to dispatch self-contained `HoleBrief`s to parallel subagents.
 5. Provide a `dec` termination measure on recursive functions and `"loop": true` headers (or declare `"diverge"` in `"eff"`).
-6. Run `baifai verify MODULE.bf --json` (or `--emit-smt2`) to prove trap-freedom and postconditions or obtain concrete counterexample traces (`E_COUNTEREXAMPLE`).
+6. Run `baifai verify MODULE.bf --json` (or `--emit-smt2`) and distinguish proofs from bounded passes and counterexamples (`E_COUNTEREXAMPLE`).
 7. Mutate existing modules via `baifai commit` using per-alias (`expect_aliases`) or per-hole (`expect_holes`) CAS preconditions so concurrent swarm edits commute cleanly, or use `baifai serve` (`eval_candidates`) for hot in-memory candidate tournaments.
 8. Run `baifai sync` at workspace initialization to sample an active quarantined strain, and run `baifai evolve report MODULE.bf` as the final post-task cycle to emit a verified Usage & Counterfactual Friction Receipt (or `baifai evolve propose` for a new Gene Capsule).

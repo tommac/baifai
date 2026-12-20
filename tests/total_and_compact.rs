@@ -444,14 +444,18 @@ fn ultra_dense_try_pipe_debruijn_tabulate_scan_recursive_adts_and_bigint_are_tot
         "examples/ultra_total.bfc check failed: {:?}",
         showcase_chk.diagnostics
     );
-    let showcase_rep =
-        verify_total_proof_gate(&mut showcase_mod, &VerifyOptions::strict_total());
+    let showcase_rep = verify_total_proof_gate(&mut showcase_mod, &VerifyOptions::strict_total());
     assert!(
         showcase_rep.passed,
         "examples/ultra_total.bfc proof gate failed: {:?}",
         showcase_rep.diagnostics
     );
-    let bf_bytes = encode_module(&showcase_mod);
-    let flags = u16::from_le_bytes([bf_bytes[6], bf_bytes[7]]);
+    let bf_bytes = encode_module(&showcase_mod).expect("encode verified showcase");
+    let flags = u16::from_le_bytes([bf_bytes[8], bf_bytes[9]]);
     assert_ne!(flags & FLAG_TOTAL_PROVEN, 0);
+    assert!(
+        decode_module(&bf_bytes)
+            .expect("decode verified showcase")
+            .total_proven
+    );
 }

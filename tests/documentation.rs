@@ -52,6 +52,8 @@ fn documented_hole_fill_patch_example_completes_and_checks() {
 fn all_normative_documents_and_schemas_are_present_and_valid_json() {
     for path in [
         "TLDR.md",
+        "Makefile",
+        "docs/SELF_HOSTING.md",
         "docs/AGENT_INDEX.md",
         "docs/LANGUAGE.md",
         "docs/BINARY.md",
@@ -90,6 +92,7 @@ fn all_normative_documents_and_schemas_are_present_and_valid_json() {
     }
 
     for json_path in [
+        "compiler/compiler.bf2.json",
         "docs/language.json",
         "schemas/module.schema.json",
         "schemas/patch.schema.json",

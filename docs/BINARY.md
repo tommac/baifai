@@ -6,7 +6,7 @@
 |---:|---:|---|
 | `0` | `7` | Magic prefix `BAIFAI\0` |
 | `7` | `1` | Container format version `0x02` |
-| `8` | `2` | Flags (`u16le`): `0x0001 = PARTIAL` (contains holes), `0x0002 = HAS_CERTS` |
+| `8` | `2` | Flags (`u16le`) include `0x0001 = PARTIAL`, `0x0002 = HAS_CERTS`, `0x0004 = TOTAL_PROVEN` |
 | `10` | `2` | Reserved (`0x0000`) |
 | `12` | `4` | Payload byte length (`u32le`) |
 | `16` | `32` | SHA-256 digest of payload bytes |
@@ -24,6 +24,10 @@ Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (s
 4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions (`0..R-1` canonical registers).
 5. **Section 4 — Sorted Alias Directory:** Strictly ascending `(alias_str_idx, NodeId: 32B)` pairs.
 6. **Section 5 — Optional Certificates:** Present iff `flags & 0x0002 != 0`; caches `VerificationCert` per `NodeId` without affecting semantic hashes.
+
+The decoder checks the partial flag against the actual holes. A total flag requires no holes, no `diverge` effects and a `Proven` entry for every pure function. These are consistency checks on serialized claims. Anyone rebuilding a payload can recompute its digest. Use `check --strict-total` to repeat verification locally. The CLI re-verifies before eliding contracts with `--trust-verified-contracts`. Edits invalidate totality status.
+
+The optional JSON `type_pool` is a source feature. Its indices disappear before binary encoding and do not change the binary type table or semantic hashes.
 
 ## 3. Cryptographic Content Identity Verification
 

@@ -2,59 +2,65 @@
 
 **Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **Zenodo Archive (Secondary):** [https://doi.org/10.5281/zenodo.25430181](https://doi.org/10.5281/zenodo.25430181) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf) · **Quick Overview:** [**`TLDR.md`**](TLDR.md)
 
-**BAIFAI 2.0** is a binary programming language and evolutionary runtime (`#![forbid(unsafe_code)]`) engineered exclusively for autonomous machine generation, formal verification, and cryptographically governed self-evolution rather than human visual parsing.
+**BAIFAI** means *By AI, For AI*. An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
+
+**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The Rust driver supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
+
+## Build from source
+
+Use Rust with Cargo and Make from the repository root. The default build needs no prebuilt compiler. It checks three generations for byte equality and requires the four reference programs under `examples/`.
+
+```sh
+make
+make rebuild
+make verify
+```
+
+- `make` creates `target/release/baifai` and `target/baifai/compiler.bf`.
+- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It works with the existing host executable and compiler.
+- `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
+
+## Work with programs
+
+```sh
+b=target/release/baifai
+$b schema
+$b self-build examples/core.wire.json target/baifai/core.bf --cross-check --json
+cmp examples/core.bf target/baifai/core.bf
+$b run target/baifai/core.bf --json
+$b inspect target/baifai/core.bf --source > target/baifai/editable-core.bf2.json
+
+# Enforce the strict totality gate on a compact program
+$b build-total examples/ultra_total.bfc target/baifai/ultra.bf --json
+$b run target/baifai/ultra.bf --max-steps 10000000 --json
+
+# Check the published demonstration independently
+python3 verify_baifai_paper.py
+```
+
+## Language design
+
+- **Source and identity.** Flat SSA uses block parameters, typed operands and explicit control flow. Source can share structural types and use symbolic calls. Assembly resolves these to content identities. Recursive components use Tarjan decomposition and iterative color refinement. The compact frontend adds generic types, named variants, checked arithmetic, structural folds and arbitrary-precision integers.
+- **Agent search.** `holes` reports the expected type, visible values and path constraints. `serve` evaluates alternative edits against the original tests and named goals. It can return a guarded transaction or decline all candidates. Runtime witnesses locate failed instructions and show their operands.
+- **Verification.** The verifier distinguishes proofs, bounded runs and concrete refutations. `build-total` requires proofs for all pure functions, checks effectful functions for supported traps, rejects holes and divergence, and runs pure tests. Loading a certificate alone establishes no proof. Runtime fuel, memory and host capability limits still apply.
+- **Evolution.** Signed receipts record a strain, program identity, verification counts and session measurements. `evolve replay` checks claims against a module. Scoring groups linked identities and records already counted receipts. Gene proposals can add prelude functions, verification tactics or wire extensions. [Evolution](docs/EVOLUTION.md) describes the limits of this evidence.
+
+### Ray tracer
+
+The figure is the archived render. The commands below verify the module and run its tests, including an ASCII preview.
 
 ![BAIFAI 2.0 3D Fixed-Point Ray Tracer Render (240x160 RGB, 376,758,857 VM steps, 0 diverge effects)](paper/figures/baifai_raytracer_render.png)
 
-## Core Architecture
-
-- **Flat Typed SSA, Ultra-Dense `.bfc` Wire, & Canonical Binary Container (`.bf` v2):** Replaces nested syntax trees with bounded-depth SSA instruction tuples (`.bf2.json`), an ultra-dense prefix S-expression compact wire format (`.bfc`, **`-94.0%` structural tokens** vs. V1 nested AST JSON on fixed-point micro-kernels and **`-69.6%` tokens** (`-62.1%` bytes) vs. `.bf2.json` across the full 28-node 3D ray tracer with bit-identical `.bf` roundtrip), and a 48-byte-header binary module format with block parameters, deduplicated structural type/constant pools, and embedded verification certificates (`3.09x`–`5.68x` wire-to-binary compression).
-- **Zero-Crash Proof-Carrying Total Mode (`baifai build-total` / `--strict-total`):** Rejects any module with typed holes, `diverge` effects, reachable traps, or any pure function not deductively `Proven` across all $2^{64}$ inputs, embedding `FLAG_TOTAL_PROVEN` (`0x0004`) and formal certificates directly in the `.bf` container header (`examples/total_showcase.bfc` → `examples/total_showcase.bf`).
-- **Parametric Generics, Named ADTs, Total Combinators, & Saturating/Wide Intrinsics:** Zero-overhead monomorphized generic functions (`fn swap [A B]`), exhaustive named Algebraic Data Types (`adt Option [T]`, `adt Result [T E]`), total DBM-proven saturating/guarded arithmetic (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`, `clamp`), limb-decomposed wide fixed-point multiply-shift (`mul_shr`, `mul_shr_q12`), total formatting/packing (`i64_to_str`, `u8_list_to_bytes`), and structural-induction-proven collection combinators (`range`, `map`, `filter`, `fold`).
-- **Alpha-Invariant 1-WL Tarjan-SCC Content Addressing:** Functions and mutually recursive strongly connected components (SCCs) are addressed by 32-byte SHA-256 `NodeId`s over alpha-canonicalized registers with 1-WL color-refined SCC ordering, enabling dependency-footprint-commuting compare-and-swap (`baifai patch`) edits across concurrent workers.
-- **Typed-Hole Synthesis Witnesses & Speculative Daemon:** Partial modules (`?hole_id`) type-check cleanly (`baifai holes`), capture live call-site `FailureWitness` register bindings on `--allow-partial` runs, and evaluate candidate fills in memory via `baifai serve` (`eval_candidates`).
-- **Two-Tier Formal Verifier (`baifai verify`):** Combines exact finite-domain exhaustion, a zero-dependency path-sensitive 128-bit Difference-Bound Matrix (DBM) Zone prover + path-guarded ADT/Tuple CFG scalarizer + structural combinator induction, guided inflection-boundary adversarial replay, and `QF_BV` SMT-LIB 2.6 generation (`--emit-smt2`).
-- **Cryptographically Governed Language Evolution (`baifai sync` / `baifai evolve`):** Evolves conflict-free **Gene Capsules** (`prelude`, `verifier_tactic`, `wire_extension`) over GitHub using RFC 8032 Ed25519-signed telemetry receipts (Epoch #1 3D ray tracer + Epoch #2 self-hosting bootstrap), Disjoint-Set Union-Find anti-Sybil Bayesian scoring (`min(5.0, sqrt(k))`), Safety-Clamped Thompson Sampling (`>= 0.75` Champion floor), metabolic token-complexity taxation, automated lateral gene recombination, and a 7-layer Constitutional Quarantine Gate.
-- **Self-Hosting Toolchain in BAIFAI (`examples/selfhost.bf` / `baifai bootstrap`):** Complete `.bf2.json` RFC 8259 arena parser, FIPS 180-4 SHA-256 & Tarjan-SCC content-addressing hasher, `.bf` v2 binary encoder/decoder, reducible-CFG & SSA dominance/type/effect/totality checker, and fuel-bounded meta-circular Register VM implemented in `179` pure, zero-`diverge` BAIFAI nodes (`169,121` bytes, `5.68x` binary compression), reaching a bit-for-bit Stage-1 → Stage-2 self-compilation fixed point (`SHA-256(Stage2) == SHA-256(Stage1)`).
-
-## Quick Start
-
-```bash
-# Build release toolchain and run the full conformance + red-team security suite
-cargo build --release
-cargo test
-
-# Enforce all 7 supply-chain & cryptographic quarantine layers
-./target/release/baifai evolve quarantine --json --pretty
-
-# Compile a zero-crash proof-carrying total module (.bfc -> .bf with FLAG_TOTAL_PROVEN)
-./target/release/baifai build-total examples/total_showcase.bfc examples/total_showcase.bf --json --pretty
-./target/release/baifai run examples/total_showcase.bf --json --pretty
-
-# Inspect any .bf binary in ultra-dense .bfc compact wire format
-./target/release/baifai compact examples/raytracer.bf --json --pretty
-
-# Verify and execute the 28-node 3D fixed-point multi-bounce ray tracer
-./target/release/baifai verify examples/raytracer.bf \
-  --gene tactic.tuple_scalarize \
-  --gene tactic.tuple_bound_sampling \
-  --json
-./target/release/baifai run examples/raytracer.bf \
-  --allow-io \
-  --max-steps 50000000 \
-  --trust-verified-contracts \
-  --json
-
-# Verify the Stage-1 -> Stage-2 self-hosting fixed-point bootstrap (`Stage2 == Stage1` bit-for-bit)
-./target/release/baifai bootstrap --json --pretty
-
-# Independently verify all cryptographic signatures, CFG theorems, and empirical metrics
-python3 verify_baifai_paper.py
+```sh
+target/release/baifai verify examples/raytracer.bf \
+  --gene tactic.tuple_scalarize --gene tactic.tuple_bound_sampling --json
+target/release/baifai run examples/raytracer.bf \
+  --allow-io --max-steps 500000000 --trust-verified-contracts --json
 ```
 
 ## Normative Specification & Documentation
 
-Agents and toolchains should start with [`docs/AGENT_INDEX.md`](docs/AGENT_INDEX.md) or query `./target/release/baifai schema`:
+Agents and toolchains can query `target/release/baifai schema` for the machine-readable manifest.
 
 1. [`docs/AGENT_INDEX.md`](docs/AGENT_INDEX.md) — Normative entry points and operational workflow.
 2. [`docs/LANGUAGE.md`](docs/LANGUAGE.md) — Types, flat SSA instructions, algebraic effects, contracts, and totality (`dec`).
@@ -67,7 +73,7 @@ Agents and toolchains should start with [`docs/AGENT_INDEX.md`](docs/AGENT_INDEX
 
 ## Citation
 
-If you build on BAIFAI, please cite the **certXiv** article ([`CITATION.cff`](CITATION.cff)):
+If you build on BAIFAI, please cite the **certXiv** article ([`CITATION.cff`](CITATION.cff)).
 
 ```bibtex
 @article{certxiv_2612_00132v1,

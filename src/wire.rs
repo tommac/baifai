@@ -1677,6 +1677,7 @@ pub fn decode_wire_value_with_genes(
     };
 
     let mut working_root = root.clone();
+    crate::source::expand_type_pool(&mut working_root).map_err(|d| vec![d])?;
     let mut exercised_genes = BTreeSet::new();
 
     if let Some(types_val) = orig_obj.get("types") {

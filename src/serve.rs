@@ -2,8 +2,8 @@
 //!
 //! Speaks newline-delimited JSON-RPC over stdin/stdout so agents and search harnesses can
 //! keep modules hot in memory, `fork` ephemeral branches, and run `eval_candidates` tournaments
-//! (typecheck + Tier-1/Tier-2 verification + incremental `affected_tests` + step-cost ranking)
-//! in a single sub-millisecond call without disk roundtrips.
+//! (typecheck + verification + fixed-suite VM replay + step-cost ranking)
+//! in a single request without writing trial modules to disk.
 
 use crate::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
@@ -11,11 +11,13 @@ use crate::agent::{
 use crate::binary::{read_module, write_module};
 use crate::compiler::Compiler;
 use crate::holes::extract_holes;
-use crate::ir::{Module, VerificationCert};
+use crate::ir::{Module, NodeKind, VerificationCert};
+use crate::source::{module_to_source, symbolic_declaration};
 use crate::verify::{refuted_diagnostics, verify_module, VerifyOptions};
-use crate::vm::{run_selected_tests, run_tests, VmConfig};
+use crate::vm::{run_tests, VmConfig};
 use crate::wire::{decode_wire_value, module_to_wire_json};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -137,6 +139,9 @@ impl DaemonState {
                 }))
             }
 
+            "source" => module_to_source(self.get_ws(self.ws_name(params))?)
+                .map_err(|diags| json!({"diagnostics": diags})),
+
             "inspect" => {
                 let m = self.get_ws(self.ws_name(params))?;
                 Ok(module_to_wire_json(m))
@@ -234,136 +239,7 @@ impl DaemonState {
                 }))
             }
 
-            "eval_candidates" => {
-                let ws = self.ws_name(params);
-                let base = self.get_ws(ws)?.clone();
-                let cands = params
-                    .get("candidates")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        json!({"code": "E_RPC", "message": "eval_candidates requires 'candidates' array"})
-                    })?;
-                let do_verify = params
-                    .get("verify")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let allow_partial = params
-                    .get("allow_partial")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                let vopts = VerifyOptions::default();
-                type RankKey = (bool, bool, usize, bool, isize);
-                let mut scored: Vec<(RankKey, usize, Value)> = Vec::with_capacity(cands.len());
-
-                for (idx, cand_val) in cands.iter().enumerate() {
-                    let tx: PatchTransaction = match serde_json::from_value(cand_val.clone()) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            scored.push((
-                                (false, false, 0, false, isize::MIN),
-                                idx,
-                                json!({
-                                    "candidate_index": idx,
-                                    "valid": false,
-                                    "error": e.to_string(),
-                                }),
-                            ));
-                            continue;
-                        }
-                    };
-
-                    let (patched, touched) = match apply_patch(&base, &tx) {
-                        Ok(pair) => pair,
-                        Err(diags) => {
-                            scored.push((
-                                (false, false, 0, false, isize::MIN),
-                                idx,
-                                json!({
-                                    "candidate_index": idx,
-                                    "valid": false,
-                                    "diagnostics": diags,
-                                }),
-                            ));
-                            continue;
-                        }
-                    };
-
-                    let checked = Compiler::without_cache().compile_module(patched, "candidate");
-                    if !checked.success() {
-                        scored.push((
-                            (false, false, 0, false, isize::MIN),
-                            idx,
-                            json!({
-                                "candidate_index": idx,
-                                "valid": false,
-                                "diagnostics": checked.diagnostics,
-                            }),
-                        ));
-                        continue;
-                    }
-
-                    let mut m = checked.module.unwrap();
-                    let complete = checked.holes.is_empty();
-                    let mut proven_count = 0usize;
-                    let mut verify_clean = true;
-                    let mut v_reports = Vec::new();
-                    if do_verify {
-                        v_reports = verify_module(&mut m, &vopts);
-                        for r in &v_reports {
-                            match &r.certificate {
-                                VerificationCert::Proven { .. } => proven_count += 1,
-                                VerificationCert::Refuted { .. } => verify_clean = false,
-                                VerificationCert::BoundedPass { .. } => {}
-                            }
-                        }
-                    }
-
-                    let affected = affected_test_ids(&m, &touched);
-                    let mut vm_cfg = VmConfig::pure_default();
-                    vm_cfg.allow_partial = allow_partial;
-                    let filter = (!affected.is_empty()).then_some(&affected);
-                    let tests = run_selected_tests(&m, &vm_cfg, filter);
-                    let all_tests_ok = verify_clean && tests.iter().all(|t| t.passed());
-                    let total_steps: usize = tests.iter().map(|t| t.steps).sum();
-
-                    let rank_key = (
-                        true,
-                        complete,
-                        proven_count,
-                        all_tests_ok,
-                        -(total_steps as isize),
-                    );
-                    scored.push((
-                        rank_key,
-                        idx,
-                        json!({
-                            "candidate_index": idx,
-                            "valid": true,
-                            "complete": complete,
-                            "program_id": m.program_id(),
-                            "proven_functions": proven_count,
-                            "verify_clean": verify_clean,
-                            "all_tests_passed": all_tests_ok,
-                            "total_steps": total_steps,
-                            "verification": v_reports,
-                            "tests": tests,
-                        }),
-                    ));
-                }
-
-                // Rank best candidates first!
-                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-                let best_idx = scored
-                    .first()
-                    .and_then(|(k, idx, _)| (k.0 && k.3).then_some(*idx));
-                let rankings: Vec<Value> = scored.into_iter().map(|(_, _, v)| v).collect();
-
-                Ok(json!({
-                    "best_candidate_index": best_idx,
-                    "rankings": rankings,
-                }))
-            }
+            "eval_candidates" => evaluate_candidates(self.get_ws(self.ws_name(params))?, params),
 
             "save" => {
                 let ws = self.ws_name(params);
@@ -421,6 +297,167 @@ impl DaemonState {
             })),
         }
     }
+}
+
+// Test hashes change when a callee changes. Compare the actual tests with
+// named calls restored, including all assertions, mocks, and capabilities.
+fn test_suite(module: &Module) -> Vec<String> {
+    let mut suite: Vec<_> = module
+        .nodes
+        .values()
+        .filter(|n| n.kind == NodeKind::Test)
+        .map(|n| symbolic_declaration(module, n).to_string())
+        .collect();
+    suite.sort();
+    suite
+}
+
+// Candidate edits may implement goals, but may not replace a named
+// specification with a weaker one, or drop a hole by removing its API.
+fn goals(module: &Module) -> BTreeMap<&str, Value> {
+    module
+        .aliases
+        .iter()
+        .filter_map(|(alias, id)| {
+            let node = &module.nodes[id];
+            if node.kind != NodeKind::Fn
+                || (!node.has_holes() && node.pre.is_none() && node.post.is_none())
+            {
+                return None;
+            }
+            Some((alias.as_str(), signature(module, node)))
+        })
+        .collect()
+}
+
+fn signature(module: &Module, node: &crate::ir::Node) -> Value {
+    let mut decl = symbolic_declaration(module, node);
+    decl.as_object_mut()
+        .unwrap()
+        .retain(|key, _| matches!(key.as_str(), "k" | "in" | "out" | "pre" | "post" | "eff"));
+    decl
+}
+
+fn evaluate_candidates(base: &Module, params: &Value) -> Result<Value, Value> {
+    let candidates = params["candidates"].as_array().ok_or_else(
+        || json!({"code":"E_RPC","message":"eval_candidates requires a candidates array"}),
+    )?;
+    let require_proven = params["require_proven"].as_bool().unwrap_or(false);
+    let verify = require_proven || params["verify"].as_bool().unwrap_or(true);
+    let allow_partial = params["allow_partial"].as_bool().unwrap_or(false);
+    let opts = verify.then(VerifyOptions::strict_total);
+    let config = VmConfig {
+        allow_partial,
+        ..VmConfig::pure_default()
+    };
+    let suite = test_suite(base);
+    let goals = goals(base);
+    let base_id = base.program_id();
+    let mut scored = Vec::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        let checked = (|| {
+            if !candidate.is_object() {
+                return Err(json!({"error":"expected a transaction object"}));
+            }
+            let tx: PatchTransaction = serde_json::from_value(candidate.clone())
+                .map_err(|e| json!({"error":e.to_string()}))?;
+            let (patched, _) = apply_patch(base, &tx).map_err(|ds| json!({"diagnostics":ds}))?;
+            let check = Compiler::without_cache().compile_module(patched, "candidate");
+            if !check.success() {
+                return Err(json!({"diagnostics":check.diagnostics}));
+            }
+            Ok(check.module.unwrap())
+        })();
+        let mut m = match checked {
+            Ok(m) => m,
+            Err(mut error) => {
+                error["candidate_index"] = json!(index);
+                error["valid"] = json!(false);
+                error["eligible"] = json!(false);
+                scored.push((None, index, error));
+                continue;
+            }
+        };
+        let complete = !m.has_holes();
+        let unchanged = test_suite(&m) == suite;
+        let preserves_goals = goals.iter().all(|(name, want)| {
+            m.aliases
+                .get(*name)
+                .is_some_and(|id| signature(&m, &m.nodes[id]) == *want)
+        });
+        let reports = opts
+            .as_ref()
+            .map(|opt| verify_module(&mut m, opt))
+            .unwrap_or_default();
+        let proven = reports
+            .iter()
+            .filter(|r| matches!(r.certificate, VerificationCert::Proven { .. }))
+            .count();
+        let clean = !reports
+            .iter()
+            .any(|r| matches!(r.certificate, VerificationCert::Refuted { .. }));
+        let unproven = m.nodes.values().filter(|n| n.kind == NodeKind::Fn).count() - proven;
+        let tests = if unchanged {
+            run_tests(&m, &config)
+        } else {
+            Vec::new()
+        };
+        let passed = !tests.is_empty() && tests.iter().all(|t| t.passed());
+        let steps: usize = tests.iter().map(|t| t.steps).sum();
+        let contracts: usize = tests.iter().map(|t| t.contract_steps).sum();
+        let mut rejected = Vec::new();
+        if !complete && !allow_partial {
+            rejected.push("partial");
+        }
+        if !clean {
+            rejected.push("refuted");
+        }
+        if require_proven && unproven != 0 {
+            rejected.push("unproven");
+        }
+        if !preserves_goals {
+            rejected.push("changed_goal");
+        }
+        if !unchanged {
+            rejected.push("changed_tests");
+        } else if suite.is_empty() {
+            rejected.push("no_tests");
+        } else if !passed {
+            rejected.push("failed_tests");
+        }
+        let eligible = rejected.is_empty();
+        // Extra trivial proved functions must not buy a candidate a higher rank.
+        let rank = (
+            eligible,
+            complete,
+            Reverse(if verify { unproven } else { 0 }),
+            Reverse(steps + contracts),
+            Reverse(m.nodes.len()),
+        );
+        scored.push((
+            Some(rank),
+            index,
+            json!({
+                "candidate_index":index,"valid":true,"eligible":eligible,"rejected":rejected,
+                "complete":complete,"program_id":m.program_id(),"proven_functions":proven,
+                "verify_clean":clean,"verification_run":verify,"all_tests_passed":passed,
+                "total_steps":steps,"contract_steps":contracts,"verification":reports,"tests":tests
+            }),
+        ));
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let best = scored
+        .first()
+        .and_then(|(rank, index, _)| rank.filter(|r| r.0).map(|_| *index));
+    let transaction = best.map(|index| {
+        let mut tx = candidates[index].clone();
+        tx["base_program_id"] = json!(base_id);
+        tx
+    });
+    let rankings: Vec<_> = scored.into_iter().map(|(_, _, v)| v).collect();
+    Ok(
+        json!({"base_program_id":base_id,"best_candidate_index":best,"best_transaction":transaction,"rankings":rankings}),
+    )
 }
 
 pub fn run_stdio_daemon() -> std::io::Result<()> {

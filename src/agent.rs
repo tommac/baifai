@@ -271,6 +271,10 @@ pub fn apply_patch(
         gc_unreachable(&mut module);
     }
 
+    // Edited tests and changed dependencies require a fresh whole-module proof.
+    if !patch.operations.is_empty() || module.nodes.len() != base.nodes.len() {
+        module.total_proven = false;
+    }
     Ok((module, touched_ids))
 }
 
@@ -883,13 +887,13 @@ pub fn language_schema() -> Value {
             ],
             "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
             "certificates": ["proven", "bounded_pass", "refuted"],
-            "strict_total_gate": "baifai build-total / baifai verify --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
+            "strict_total_gate": "baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
         },
         "compact_wire_intrinsics": [
             "type", "adt", "fn [T ...]",
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
             "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
-            "range", "map", "filter", "fold"
+            "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>"
         ],
         "patch_operations": [
             "upsert",
@@ -902,8 +906,25 @@ pub fn language_schema() -> Value {
         "commands": [
             "schema", "assemble", "build-total", "compact", "check", "inspect", "holes",
             "verify", "run", "trace", "query", "graph",
-            "patch", "commit", "serve", "sync", "evolve", "bootstrap"
+            "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build"
         ],
+        "self_hosting": {
+            "source": "compiler/compiler.bf2.json",
+            "bootstrap": "baifai bootstrap --output-stage2 target/baifai/compiler.bf --json",
+            "build": "baifai self-build SOURCE.bf2.json OUTPUT.bf --json",
+            "input": "flat_ssa_json",
+            "emit_source": "baifai inspect MODULE.bf --source",
+            "type_pool": "zero-based integer references in type positions to closed structural types",
+            "host_only": ["bfc_lowering", "genes", "proof_generation"],
+            "compiler_entrypoint": "selfhost.compile_wire_to_bf"
+        },
+        "candidate_evaluation": {
+            "method": "eval_candidates",
+            "required": ["candidates"],
+            "options": ["workspace","verify","require_proven","allow_partial"],
+            "result": ["base_program_id","best_candidate_index","best_transaction","rankings"],
+            "requires_unchanged_nonempty_tests": true
+        },
         "evolution_protocol": {
             "selection": "safety_clamped_thompson_sampling",
             "default_safety_floor": 0.75,

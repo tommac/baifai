@@ -5,13 +5,13 @@
 ```text
 baifai schema [--pretty] [--json]
 baifai assemble WIRE.(bf2.json|bfc) OUT.bf [--allow-partial] [--verify] [--strict-total] [--json]
-baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--smt-solver BIN] [--json]
+baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--json]
 baifai compact MODULE.bf [--json]
-baifai check MODULE.bf [--json]
-baifai inspect MODULE.bf [--compact] [--json]
+baifai check MODULE.bf [--strict-total] [--json]
+baifai inspect MODULE.bf [--compact|--source] [--json]
 baifai holes MODULE.bf [--json]
 baifai verify MODULE.bf [--emit-smt2] [--smt-solver BIN] [--max-cases N]
-                        [--require-proven] [--strict-total] [--write-certs] [--json]
+                        [--require-proven] [--write-certs] [--json]
 baifai run MODULE.bf [--allow-io] [--allow-partial] [--trace]
                      [--max-steps N] [--max-depth N] [--json]
 baifai trace MODULE.bf TEST_TARGET [--allow-io] [--allow-partial]
@@ -22,10 +22,15 @@ baifai commit BASE.bf PATCH.json OUT.bf [--verify] [--require-proven]
                                         [--run-affected] [--allow-io]
                                         [--allow-partial] [--json]
 baifai sync [--population PATH] [--genes-dir PATH] [--channel adaptive|stable]
-baifai evolve (status | report | propose | quarantine | score | recombine | cluster)
-baifai bootstrap [--stage1 PATH] [--wire PATH] [--output-stage2 PATH] [--json]
+baifai evolve (status | report | propose | quarantine | score | recombine | cluster | replay)
+baifai bootstrap [--wire PATH] [--seed PATH] [--stage1 PATH] [--corpus-dir PATH]
+                 [--max-steps N] [--output-stage2 PATH] [--json]
+baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]
+                  [--allow-partial] [--max-steps N] [--json]
 baifai serve
 ```
+
+Use [self-build](SELF_HOSTING.md) to compile core flat SSA on the BAIFAI VM. Use `assemble` for the host frontend, including `.bfc` or active gene extensions. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
 
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 
@@ -45,7 +50,22 @@ Supported operations:
 
 ## 3. Stateful In-Memory Speculative Daemon (`baifai serve`)
 
-`baifai serve` accepts newline-delimited JSON-RPC objects `{"id": 1, "method": "...", "params": {...}}`:
+Send one JSON object per line on stdin. Each response echoes `id` with `ok` and either `result` or `error`. Available methods include `schema`, `load`, `assemble`, `save`, `fork`, `inspect`, `source`, `holes`, `graph`, `query`, `patch`, `verify`, `run`, `eval_candidates` and `evolve_report`. Workspaces default to `main`.
 
-- `load`, `assemble`, `save`, `fork` (`{"from": "main", "to": "branch_a"}`), `inspect`, `holes`, `graph`, `query`, `patch`, `verify`, `run`.
-- **`eval_candidates`:** Accepts `{"workspace": "main", "candidates": [PatchTransaction, ...], "verify": true}` and evaluates all candidate patches in memory, ranking them by `(valid, complete, proven_functions, all_tests_passed, -total_steps)` and returning `"best_candidate_index"`.
+```jsonl
+{"id":1,"method":"load","params":{"path":"examples/holes.bf"}}
+{"id":2,"method":"fork","params":{"from":"main","to":"trial"}}
+{"id":3,"method":"source","params":{"workspace":"trial"}}
+{"id":4,"method":"holes","params":{"workspace":"trial"}}
+```
+
+### Candidate evaluation
+
+Pass an array of complete patch transactions in `params.candidates`. Every transaction starts from the same immutable workspace. Verification defaults to enabled. A candidate must type-check, preserve the original nonempty tests and pass them under the pure VM budget. The comparison uses symbolic calls so a callee's new content ID does not count as a changed test. Named functions with holes or contracts must preserve parameter and return types, declared effects and pre/postconditions. These checks preserve the written goals. They cannot prevent changing a helper that implements a test oracle.
+
+- `allow_partial` defaults to false. Set it for intermediate fills when other unrelated holes remain.
+- `verify: false` skips verification. Check `verification_run` before interpreting the result. Refuted candidates cannot win when verification runs.
+- `require_proven: true` forces verification and requires a proof for each function. Use the strict totality gate separately for programs containing effects.
+- Eligible candidates rank ahead of rejected ones. Prefer completeness, fewer unproven functions when verification runs, fewer combined VM and contract steps, fewer nodes and finally the earlier input index.
+
+Inspect `rankings` for diagnostics, rejection reasons, tests and verification reports. If no candidate qualifies, `best_candidate_index` and `best_transaction` are null. Otherwise submit `best_transaction` as `params.transaction` in a separate `patch` request. Its `base_program_id` prevents applying the winner to a changed workspace. On a stale base, repeat evaluation.

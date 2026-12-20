@@ -96,6 +96,9 @@ pub fn detect_external_smt_solver() -> Option<String> {
 /// Processes callees before callers in topological SCC order so higher-order/caller tactics
 /// can inspect already-issued callee `Proven` certificates.
 pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerifyReport> {
+    // A new run must establish all evidence itself, including callee proofs.
+    module.total_proven = false;
+    module.certs.clear();
     let ids: Vec<NodeId> = module
         .nodes
         .iter()
@@ -262,13 +265,27 @@ enum SymVar {
     Reg(u32),
 }
 
+impl SymVar {
+    // ^i denotes a different variable in every block. A branch or parallel
+    // transfer must never reuse the source block's fact for its destination.
+    fn from_operand(op: &Operand, block: u32) -> Option<Self> {
+        match op {
+            Operand::Param(i) => Some(Self::Param(*i)),
+            Operand::Ret => Some(Self::Ret),
+            Operand::BlockParam(i) => Some(Self::BlockParam(block, *i)),
+            Operand::Reg(r) => Some(Self::Reg(*r)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Dbm {
     vars: Vec<SymVar>,
     index: BTreeMap<SymVar, usize>,
     /// `m[i][j]` stores upper bound on `vars[i] - vars[j] <= m[i][j]`.
     m: Vec<Vec<i128>>,
-    bool_facts: BTreeMap<Operand, bool>,
+    bool_facts: BTreeMap<SymVar, bool>,
     non_zero: BTreeSet<SymVar>,
     unsat: bool,
 }
@@ -311,11 +328,7 @@ impl Dbm {
         // Returns `(var_idx, offset)` representing `vars[var_idx] + offset`
         match op {
             Operand::I64(c) => Some((0, i128::from(*c))),
-            Operand::Param(i) => Some((self.var(SymVar::Param(*i)), 0)),
-            Operand::Ret => Some((self.var(SymVar::Ret), 0)),
-            Operand::BlockParam(i) => Some((self.var(SymVar::BlockParam(cur_block, *i)), 0)),
-            Operand::Reg(r) => Some((self.var(SymVar::Reg(*r)), 0)),
-            _ => None,
+            _ => Some((self.var(SymVar::from_operand(op, cur_block)?), 0)),
         }
     }
 
@@ -397,6 +410,17 @@ impl Dbm {
     }
 }
 
+/// The VM evaluates the function's decreasing measure on entry and every block's
+/// invariant before its terminator. The symbolic backends don't model these
+/// obligations. Only an exhaustive VM proof may cover them for now.
+fn has_unmodeled_checks(node: &Node) -> bool {
+    node.dec.is_some()
+        || node
+            .regions()
+            .into_iter()
+            .any(|(_, r)| r.blocks.iter().any(|b| b.inv.is_some()))
+}
+
 /// Attempts to prove a non-recursive, loop-free, pure function `node` across ALL `2^64` inputs
 /// using path-sensitive DBM Zone abstract interpretation.
 fn try_prove_with_dbm(node: &Node) -> bool {
@@ -405,7 +429,7 @@ fn try_prove_with_dbm(node: &Node) -> bool {
 
 fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
     // Only acyclic self-contained pure functions without external calls or loops
-    if node.is_recursive() {
+    if node.is_recursive() || has_unmodeled_checks(node) {
         return false;
     }
     for (i, p) in node.params.iter().enumerate() {
@@ -439,7 +463,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
     }
 
     if let Some(pre) = &node.pre {
-        let Some(outcomes) = sym_exec_region(pre, pre_states, false, precise_arith) else {
+        let Some(outcomes) = sym_exec_region(pre, pre_states, precise_arith) else {
             return false;
         };
         pre_states = outcomes
@@ -466,7 +490,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         .map(|st| project_to_params(st, node.params.len()))
         .collect();
 
-    let Some(body_outcomes) = sym_exec_region(body, clean_entry_states, true, precise_arith) else {
+    let Some(body_outcomes) = sym_exec_region(body, clean_entry_states, precise_arith) else {
         return false;
     };
 
@@ -482,8 +506,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         // Bind `$ret` to `ret_op` in a projected param+$ret DBM for `post`
         let post_entry =
             project_to_params_and_ret(&mut body_st, node.params.len(), &ret_op, ret_block);
-        let Some(post_outcomes) = sym_exec_region(post, vec![post_entry], true, precise_arith)
-        else {
+        let Some(post_outcomes) = sym_exec_region(post, vec![post_entry], precise_arith) else {
             return false;
         };
         for (mut pst, post_ret_op, post_b) in post_outcomes {
@@ -524,8 +547,8 @@ fn project_to_params(st: &Dbm, param_count: usize) -> Dbm {
         }
     }
     for (op, val) in &st.bool_facts {
-        if matches!(op, Operand::Param(_)) {
-            out.bool_facts.insert(op.clone(), *val);
+        if matches!(op, SymVar::Param(_)) {
+            out.bool_facts.insert(*op, *val);
         }
     }
     out
@@ -560,16 +583,19 @@ fn project_to_params_and_ret(
             }
         }
     }
-    if let Some(b) = eval_known_bool(st, ret_op) {
-        out.bool_facts.insert(Operand::Ret, b);
+    if let Some(b) = eval_known_bool(st, ret_op, ret_block) {
+        out.bool_facts.insert(SymVar::Ret, b);
     }
     out
 }
 
-fn eval_known_bool(st: &Dbm, op: &Operand) -> Option<bool> {
+fn eval_known_bool(st: &Dbm, op: &Operand, block: u32) -> Option<bool> {
     match op {
         Operand::Bool(b) => Some(*b),
-        other => st.bool_facts.get(other).copied(),
+        other => st
+            .bool_facts
+            .get(&SymVar::from_operand(other, block)?)
+            .copied(),
     }
 }
 
@@ -584,7 +610,7 @@ fn find_reg_def(region: &Region, r: u32) -> Option<(u32, &InstOp)> {
     None
 }
 
-fn apply_cond(st: &mut Dbm, cond: &Operand, holds: bool, region: &Region, _cur_block: u32) {
+fn apply_cond(st: &mut Dbm, cond: &Operand, holds: bool, region: &Region, cur_block: u32) {
     if st.unsat {
         return;
     }
@@ -594,13 +620,16 @@ fn apply_cond(st: &mut Dbm, cond: &Operand, holds: bool, region: &Region, _cur_b
         }
         return;
     }
-    if let Some(existing) = st.bool_facts.get(cond).copied() {
+    let Some(key) = SymVar::from_operand(cond, cur_block) else {
+        return;
+    };
+    if let Some(existing) = st.bool_facts.get(&key).copied() {
         if existing != holds {
             st.unsat = true;
             return;
         }
     }
-    st.bool_facts.insert(cond.clone(), holds);
+    st.bool_facts.insert(key, holds);
 
     let Operand::Reg(r) = cond else {
         return;
@@ -665,7 +694,7 @@ fn proves_bool_true(st: &mut Dbm, cond: &Operand, region: &Region, cur_block: u3
     if st.unsat {
         return true;
     }
-    if let Some(true) = eval_known_bool(st, cond) {
+    if let Some(true) = eval_known_bool(st, cond, cur_block) {
         return true;
     }
     // Refutation check: clone `st`, assert `cond == false`; if `unsat`, then `cond == true` is proven!
@@ -702,12 +731,11 @@ fn proves_bool_true(st: &mut Dbm, cond: &Operand, region: &Region, cur_block: u3
 }
 
 /// Symbolically executes an acyclic `Region`, splitting paths at `br` and `sel` (bounded by `MAX_DBM_PATHS`).
-/// If `require_no_traps` is true, returns `None` immediately if any reachable arithmetic instruction
-/// or `trap` terminator cannot be proven trap-free.
+/// Every reachable instruction must be trap-free, including while computing
+/// preconditions. A false precondition excludes an input, a trap does not.
 fn sym_exec_region(
     region: &Region,
     initial_states: Vec<Dbm>,
-    require_no_traps: bool,
     precise_arith: bool,
 ) -> Option<Vec<(Dbm, Operand, u32)>> {
     let mut worklist: Vec<(usize, Dbm)> = initial_states.into_iter().map(|s| (0usize, s)).collect();
@@ -737,15 +765,13 @@ fn sym_exec_region(
                 let dst_var = st.var(SymVar::Reg(inst.dst));
                 match &inst.op {
                     InstOp::Copy(a) => {
-                        bind_equiv(&mut st, dst_var, &dst_reg, a, b_u32);
+                        bind_equiv(&mut st, dst_var, a, b_u32);
                         next_states.push(st);
                     }
                     InstOp::Add(a, b) => {
                         let (la, ha) = st.bounds(a, b_u32)?;
                         let (lb, hb) = st.bounds(b, b_u32)?;
-                        if require_no_traps
-                            && (la + lb < i128::from(i64::MIN) || ha + hb > i128::from(i64::MAX))
-                        {
+                        if la + lb < i128::from(i64::MIN) || ha + hb > i128::from(i64::MAX) {
                             return None;
                         }
                         st.constrain_diff(dst_var, 0, 0, 0, (ha + hb).min(i128::from(i64::MAX)));
@@ -766,9 +792,7 @@ fn sym_exec_region(
                     InstOp::Sub(a, b) => {
                         let (la, ha) = st.bounds(a, b_u32)?;
                         let (lb, hb) = st.bounds(b, b_u32)?;
-                        if require_no_traps
-                            && (la - hb < i128::from(i64::MIN) || ha - lb > i128::from(i64::MAX))
-                        {
+                        if la - hb < i128::from(i64::MIN) || ha - lb > i128::from(i64::MAX) {
                             return None;
                         }
                         st.constrain_diff(dst_var, 0, 0, 0, (ha - lb).min(i128::from(i64::MAX)));
@@ -783,7 +807,7 @@ fn sym_exec_region(
                     }
                     InstOp::Neg(a) => {
                         let (la, ha) = st.bounds(a, b_u32)?;
-                        if require_no_traps && la <= i128::from(i64::MIN) {
+                        if la <= i128::from(i64::MIN) {
                             return None;
                         }
                         st.constrain_diff(dst_var, 0, 0, 0, (-la).min(i128::from(i64::MAX)));
@@ -806,9 +830,7 @@ fn sym_exec_region(
                             let prods = [la * lb, la * hb, ha * lb, ha * hb];
                             (*prods.iter().min().unwrap(), *prods.iter().max().unwrap())
                         };
-                        if require_no_traps
-                            && (min_p < i128::from(i64::MIN) || max_p > i128::from(i64::MAX))
-                        {
+                        if min_p < i128::from(i64::MIN) || max_p > i128::from(i64::MAX) {
                             return None;
                         }
                         st.constrain_diff(dst_var, 0, 0, 0, max_p.min(i128::from(i64::MAX)));
@@ -816,17 +838,15 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::Div(a, b) | InstOp::Mod(a, b) => {
-                        if require_no_traps {
-                            if !st.proves_non_zero(b, b_u32) {
-                                return None;
-                            }
-                            let (la, _) = st.bounds(a, b_u32)?;
-                            let (lb, hb) = st.bounds(b, b_u32)?;
-                            let can_be_min = la <= i128::from(i64::MIN);
-                            let can_be_neg1 = lb <= -1 && -1 <= hb;
-                            if can_be_min && can_be_neg1 {
-                                return None;
-                            }
+                        if !st.proves_non_zero(b, b_u32) {
+                            return None;
+                        }
+                        let (la, _) = st.bounds(a, b_u32)?;
+                        let (lb, hb) = st.bounds(b, b_u32)?;
+                        let can_be_min = la <= i128::from(i64::MIN);
+                        let can_be_neg1 = lb <= -1 && -1 <= hb;
+                        if can_be_min && can_be_neg1 {
+                            return None;
                         }
                         next_states.push(st);
                     }
@@ -840,12 +860,12 @@ fn sym_exec_region(
                     | InstOp::And(_, _)
                     | InstOp::Or(_, _) => {
                         if proves_bool_true(&mut st, &dst_reg, region, b_u32) {
-                            st.bool_facts.insert(dst_reg, true);
+                            st.bool_facts.insert(SymVar::Reg(inst.dst), true);
                         } else {
                             let mut pos = st.clone();
                             apply_cond(&mut pos, &dst_reg, true, region, b_u32);
                             if pos.unsat {
-                                st.bool_facts.insert(dst_reg, false);
+                                st.bool_facts.insert(SymVar::Reg(inst.dst), false);
                             }
                         }
                         next_states.push(st);
@@ -854,13 +874,13 @@ fn sym_exec_region(
                         let mut st_t = st.clone();
                         apply_cond(&mut st_t, cond, true, region, b_u32);
                         if !st_t.unsat {
-                            bind_equiv(&mut st_t, dst_var, &dst_reg, v_t, b_u32);
+                            bind_equiv(&mut st_t, dst_var, v_t, b_u32);
                             next_states.push(st_t);
                         }
                         let mut st_f = st;
                         apply_cond(&mut st_f, cond, false, region, b_u32);
                         if !st_f.unsat {
-                            bind_equiv(&mut st_f, dst_var, &dst_reg, v_f, b_u32);
+                            bind_equiv(&mut st_f, dst_var, v_f, b_u32);
                             next_states.push(st_f);
                         }
                     }
@@ -962,7 +982,7 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::Assert(cond) => {
-                        if require_no_traps && !proves_bool_true(&mut st, cond, region, b_u32) {
+                        if !proves_bool_true(&mut st, cond, region, b_u32) {
                             return None;
                         }
                         apply_cond(&mut st, cond, true, region, b_u32);
@@ -986,11 +1006,7 @@ fn sym_exec_region(
             }
             match &block.term {
                 Terminator::Ret(op) => finished.push((st, op.clone(), b_u32)),
-                Terminator::Trap(_) => {
-                    if require_no_traps {
-                        return None;
-                    }
-                }
+                Terminator::Trap(_) => return None,
                 Terminator::Jmp(t) => {
                     bind_block_args(&mut st, b_u32, t);
                     worklist.push((t.block as usize, st));
@@ -1020,21 +1036,20 @@ fn sym_exec_region(
     Some(finished)
 }
 
-fn bind_equiv(st: &mut Dbm, dst_var: usize, dst_op: &Operand, src: &Operand, cur_block: u32) {
+fn bind_equiv(st: &mut Dbm, dst_var: usize, src: &Operand, cur_block: u32) {
     if let Some((sv, soff)) = st.operand_var(src, cur_block) {
         st.constrain_diff(dst_var, 0, sv, soff, 0);
         st.constrain_diff(sv, soff, dst_var, 0, 0);
     }
-    if let Some(b) = eval_known_bool(st, src) {
-        st.bool_facts.insert(dst_op.clone(), b);
+    if let Some(b) = eval_known_bool(st, src, cur_block) {
+        st.bool_facts.insert(st.vars[dst_var], b);
     }
 }
 
 fn bind_block_args(st: &mut Dbm, src_block: u32, target: &crate::ir::BranchTarget) {
     for (idx, arg) in target.args.iter().enumerate() {
-        let bp_op = Operand::BlockParam(idx as u32);
         let bp_var = st.var(SymVar::BlockParam(target.block, idx as u32));
-        bind_equiv(st, bp_var, &bp_op, arg, src_block);
+        bind_equiv(st, bp_var, arg, src_block);
     }
 }
 
@@ -1043,7 +1058,7 @@ fn extract_pre_intervals(node: &Node) -> Vec<Option<(i64, i64)>> {
     let Some(pre) = &node.pre else {
         return result;
     };
-    if pre.has_back_edge() || pre.has_holes() {
+    if pre.has_back_edge() || pre.has_holes() || pre.blocks.iter().any(|b| b.inv.is_some()) {
         return result;
     }
     let mut init = Dbm::new();
@@ -1052,7 +1067,7 @@ fn extract_pre_intervals(node: &Node) -> Vec<Option<(i64, i64)>> {
             init.var(SymVar::Param(i as u32));
         }
     }
-    let Some(outcomes) = sym_exec_region(pre, vec![init], false, false) else {
+    let Some(outcomes) = sym_exec_region(pre, vec![init], false) else {
         return result;
     };
     let sat_states: Vec<Dbm> = outcomes
@@ -1398,6 +1413,7 @@ fn run_adversarial_search(
             grid = next;
         }
         let mut admissible_tested = 0usize;
+        let mut incomplete = false;
         for args in grid {
             let (outcome, _) =
                 Vm::new(module, vm_cfg.clone(), None).eval_function_for_verify(node, args.clone());
@@ -1408,11 +1424,17 @@ fn run_adversarial_search(
                     if diag.code == "E_RESOURCE"
                         && !node.effects.contains(&crate::ir::Effect::Diverge)
                     {
+                        // A resource limit leaves this input undecided. Keep looking
+                        // for a concrete failure on the rest of the finite grid.
+                        incomplete = true;
                         continue;
                     }
                     return AdversarialOutcome::Refuted(make_refuted_cert(&args, diag));
                 }
             }
+        }
+        if incomplete {
+            return AdversarialOutcome::PassedSample(admissible_tested);
         }
         return AdversarialOutcome::ExhaustedAll(admissible_tested);
     }
@@ -1504,7 +1526,11 @@ fn make_refuted_cert(args: &[RuntimeValue], underlying: Diagnostic) -> Verificat
 /// for acyclic `Bool`/`I64`/`Unit` functions. `unsat` proves totality & postcondition compliance;
 /// `sat` produces a concrete 64-bit bitvector counterexample model!
 pub fn emit_smt2_for_node(module: &Module, node: &Node) -> Option<String> {
-    if node.kind != NodeKind::Fn || node.is_recursive() || node.has_holes() {
+    if node.kind != NodeKind::Fn
+        || node.is_recursive()
+        || node.has_holes()
+        || has_unmodeled_checks(node)
+    {
         return None;
     }
     for p in &node.params {
@@ -1543,14 +1569,19 @@ pub fn emit_smt2_for_node(module: &Module, node: &Node) -> Option<String> {
         param_syms.push(sym);
     }
 
-    if let Some(pre) = &node.pre {
-        let (pre_ret, pre_traps) =
-            lower_region_smt2("pre", pre, node, module, &param_syms, None, &mut out)?;
-        for t in pre_traps {
-            out.push_str(&format!("(assert (not {t}))\n"));
-        }
-        out.push_str(&format!("(assert {pre_ret})\n"));
-    }
+    let precondition = if let Some(pre) = &node.pre {
+        Some(lower_region_smt2(
+            "pre",
+            pre,
+            node,
+            module,
+            &param_syms,
+            None,
+            &mut out,
+        )?)
+    } else {
+        None
+    };
 
     let (body_ret, mut bad_conditions) =
         lower_region_smt2("body", body, node, module, &param_syms, None, &mut out)?;
@@ -1569,13 +1600,19 @@ pub fn emit_smt2_for_node(module: &Module, node: &Node) -> Option<String> {
         bad_conditions.push(format!("(not {post_ret})"));
     }
 
-    if bad_conditions.is_empty() {
-        out.push_str("(assert false)\n");
-    } else if bad_conditions.len() == 1 {
-        out.push_str(&format!("(assert {})\n", bad_conditions[0]));
-    } else {
-        out.push_str(&format!("(assert (or {}))\n", bad_conditions.join(" ")));
+    let disjunction = |mut terms: Vec<String>| match terms.len() {
+        0 => "false".to_owned(),
+        1 => terms.pop().unwrap(),
+        _ => format!("(or {})", terms.join(" ")),
+    };
+    let mut violation = disjunction(bad_conditions);
+    if let Some((pre_ret, mut pre_traps)) = precondition {
+        // A failed evaluation of pre is itself a counterexample. Only the
+        // body and postcondition are conditional on a successful true result.
+        pre_traps.push(format!("(and {pre_ret} {violation})"));
+        violation = disjunction(pre_traps);
     }
+    out.push_str(&format!("(assert {violation})\n"));
 
     out.push_str("(check-sat)\n");
     if !param_syms.is_empty() {
@@ -1818,9 +1855,8 @@ fn lower_region_smt2(
                     op_expr(f, b_idx, &bp_syms, &reg_syms)?
                 ),
                 InstOp::Call(CallTarget::Node(callee_id), args) => {
-                    // Modular deductive verification via callee pre/post summary or inline!
                     let callee = module.nodes.get(callee_id)?;
-                    if callee.is_recursive() || callee.has_holes() {
+                    if callee.is_recursive() || callee.has_holes() || has_unmodeled_checks(callee) {
                         return None;
                     }
                     let mut arg_exprs = Vec::with_capacity(args.len());
@@ -1843,35 +1879,36 @@ fn lower_region_smt2(
                         }
                         traps.push(format!("(and {reach} (not {c_pre_ret}))"));
                     }
-                    let fresh_ret = format!("{call_tag}_ret");
-                    out.push_str(&format!("(declare-const {fresh_ret} {sort})\n"));
+                    // A postcondition is an obligation. Assuming it holds on a
+                    // rejected call would hide a precondition violation.
+                    let (result, body_traps) = lower_region_smt2(
+                        &format!("{call_tag}_body"),
+                        callee.body.as_ref()?,
+                        callee,
+                        module,
+                        &arg_exprs,
+                        None,
+                        out,
+                    )?;
+                    for ct in body_traps {
+                        traps.push(format!("(and {reach} {ct})"));
+                    }
                     if let Some(c_post) = &callee.post {
-                        let (c_post_ret, _) = lower_region_smt2(
+                        let (c_post_ret, post_traps) = lower_region_smt2(
                             &format!("{call_tag}_post"),
                             c_post,
                             callee,
                             module,
                             &arg_exprs,
-                            Some(&fresh_ret),
+                            Some(&result),
                             out,
                         )?;
-                        out.push_str(&format!("(assert (=> {reach} {c_post_ret}))\n"));
-                    } else if let Some(c_body) = &callee.body {
-                        let (c_body_ret, c_body_traps) = lower_region_smt2(
-                            &format!("{call_tag}_body"),
-                            c_body,
-                            callee,
-                            module,
-                            &arg_exprs,
-                            None,
-                            out,
-                        )?;
-                        for ct in c_body_traps {
+                        for ct in post_traps {
                             traps.push(format!("(and {reach} {ct})"));
                         }
-                        out.push_str(&format!("(assert (= {fresh_ret} {c_body_ret}))\n"));
+                        traps.push(format!("(and {reach} (not {c_post_ret}))"));
                     }
-                    fresh_ret
+                    result
                 }
                 _ => return None,
             };
@@ -2487,7 +2524,10 @@ impl<'a> ScalarBuilder<'a> {
                     }
                     return None;
                 }
-                if callee.is_recursive() || !callee.effects.is_empty() {
+                if callee.is_recursive()
+                    || !callee.effects.is_empty()
+                    || has_unmodeled_checks(callee)
+                {
                     if self.allow_opaque_approx && callee.return_type == Type::Bool {
                         return Some(FlatVal::Scalar(Operand::Bool(true)));
                     }
@@ -2496,7 +2536,7 @@ impl<'a> ScalarBuilder<'a> {
                 if record_callee_obligations {
                     if let Some(c_pre) = &callee.pre {
                         let FlatVal::Scalar(pre_ok) =
-                            self.eval_region_flat(c_pre, &f_args, None, false, depth + 1)?
+                            self.eval_region_flat(c_pre, &f_args, None, true, depth + 1)?
                         else {
                             return None;
                         };
@@ -2512,7 +2552,11 @@ impl<'a> ScalarBuilder<'a> {
 }
 
 fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: usize) -> bool {
-    if node.is_recursive() || !node.effects.is_empty() || node.has_holes() {
+    if node.is_recursive()
+        || !node.effects.is_empty()
+        || node.has_holes()
+        || has_unmodeled_checks(node)
+    {
         return false;
     }
     let mut flat_params = Vec::new();
@@ -2535,10 +2579,13 @@ fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: u
     // 1. Flatten `pre`
     let flat_pre = if let Some(pre) = &node.pre {
         let mut pb = ScalarBuilder::new(module);
-        let Some(FlatVal::Scalar(pre_ret)) = pb.eval_region_flat(pre, &param_fvs, None, false, 0)
+        let Some(FlatVal::Scalar(pre_ret)) = pb.eval_region_flat(pre, &param_fvs, None, true, 0)
         else {
             return false;
         };
+        for obligation in std::mem::take(&mut pb.obligations) {
+            pb.emit(InstOp::Assert(obligation));
+        }
         Some(Region {
             blocks: vec![crate::ir::Block {
                 params: vec![],
@@ -3087,7 +3134,6 @@ impl<'a> AdtCfgBuilder<'a> {
         ret_b: Option<&AdtVal>,
         bps: &[AdtVal],
         mut regs: BTreeMap<u32, AdtVal>,
-        check_callees: bool,
         depth: usize,
         on_ret: &mut dyn FnMut(&mut Self, usize, AdtVal) -> bool,
     ) -> bool {
@@ -3155,45 +3201,39 @@ impl<'a> AdtCfgBuilder<'a> {
                     regs.insert(inst.dst, ret_av);
                     continue;
                 }
-                if callee.is_recursive() || has_opaque_arg {
+                if callee.is_recursive() || has_opaque_arg || has_unmodeled_checks(callee) {
                     return false;
                 }
                 // 1. Check `callee.pre(f_args)` via `InstOp::Assert` along every pre-exit path!
-                let after_pre_sb = if check_callees {
-                    if let Some(c_pre) = &callee.pre {
-                        let join_pre_sb = self.new_block();
-                        let mut pre_ok_cb =
-                            |b: &mut Self, pre_leaf_sb: usize, pre_val: AdtVal| -> bool {
-                                let AdtVal::Scalar(p_bool) = pre_val else {
-                                    return false;
-                                };
-                                b.emit_in(pre_leaf_sb, InstOp::Assert(p_bool));
-                                b.blocks[pre_leaf_sb].term =
-                                    Terminator::Jmp(crate::ir::BranchTarget {
-                                        block: join_pre_sb as u32,
-                                        args: vec![],
-                                    });
-                                true
+                let after_pre_sb = if let Some(c_pre) = &callee.pre {
+                    let join_pre_sb = self.new_block();
+                    let mut pre_ok_cb =
+                        |b: &mut Self, pre_leaf_sb: usize, pre_val: AdtVal| -> bool {
+                            let AdtVal::Scalar(p_bool) = pre_val else {
+                                return false;
                             };
-                        if !self.lower_region_from(
-                            c_pre,
-                            0,
-                            0,
-                            cur_sb,
-                            &f_args,
-                            None,
-                            &[],
-                            BTreeMap::new(),
-                            false,
-                            depth + 1,
-                            &mut pre_ok_cb,
-                        ) {
-                            return false;
-                        }
-                        join_pre_sb
-                    } else {
-                        cur_sb
+                            b.emit_in(pre_leaf_sb, InstOp::Assert(p_bool));
+                            b.blocks[pre_leaf_sb].term = Terminator::Jmp(crate::ir::BranchTarget {
+                                block: join_pre_sb as u32,
+                                args: vec![],
+                            });
+                            true
+                        };
+                    if !self.lower_region_from(
+                        c_pre,
+                        0,
+                        0,
+                        cur_sb,
+                        &f_args,
+                        None,
+                        &[],
+                        BTreeMap::new(),
+                        depth + 1,
+                        &mut pre_ok_cb,
+                    ) {
+                        return false;
                     }
+                    join_pre_sb
                 } else {
                     cur_sb
                 };
@@ -3234,7 +3274,6 @@ impl<'a> AdtCfgBuilder<'a> {
                         ret_b,
                         bps,
                         next_regs,
-                        check_callees,
                         depth,
                         on_ret,
                     )
@@ -3248,7 +3287,6 @@ impl<'a> AdtCfgBuilder<'a> {
                     None,
                     &[],
                     BTreeMap::new(),
-                    check_callees,
                     depth + 1,
                     &mut cont_cb,
                 ) {
@@ -3434,9 +3472,7 @@ impl<'a> AdtCfgBuilder<'a> {
                     let Some(cs) = get_sc(c, &regs) else {
                         return false;
                     };
-                    if check_callees {
-                        self.emit_in(cur_sb, InstOp::Assert(cs));
-                    }
+                    self.emit_in(cur_sb, InstOp::Assert(cs));
                     Some(AdtVal::Scalar(Operand::Unit))
                 }
                 InstOp::Add(a, b) => Some(AdtVal::Scalar(self.emit_in(
@@ -3767,7 +3803,6 @@ impl<'a> AdtCfgBuilder<'a> {
                     ret_b,
                     &next_bps,
                     regs,
-                    check_callees,
                     depth,
                     on_ret,
                 )
@@ -3817,7 +3852,6 @@ impl<'a> AdtCfgBuilder<'a> {
                     ret_b,
                     &then_bps,
                     regs.clone(),
-                    check_callees,
                     depth,
                     on_ret,
                 ) && self.lower_region_from(
@@ -3829,7 +3863,6 @@ impl<'a> AdtCfgBuilder<'a> {
                     ret_b,
                     &else_bps,
                     regs,
-                    check_callees,
                     depth,
                     on_ret,
                 )
@@ -3872,7 +3905,6 @@ impl<'a> AdtCfgBuilder<'a> {
                         ret_b,
                         &arm_bps,
                         regs,
-                        check_callees,
                         depth,
                         on_ret,
                     );
@@ -3900,7 +3932,6 @@ impl<'a> AdtCfgBuilder<'a> {
                             ret_b,
                             &arm_bps,
                             regs.clone(),
-                            check_callees,
                             depth,
                             on_ret,
                         ) {
@@ -3931,7 +3962,6 @@ impl<'a> AdtCfgBuilder<'a> {
                             ret_b,
                             &arm_bps,
                             regs.clone(),
-                            check_callees,
                             depth,
                             on_ret,
                         ) {
@@ -3961,7 +3991,7 @@ fn try_prove_with_adt_cfg_mode(
     allow_effect_ops: bool,
     prefer_modular_proven: bool,
 ) -> bool {
-    if node.is_recursive() || node.has_holes() {
+    if node.is_recursive() || node.has_holes() || has_unmodeled_checks(node) {
         return false;
     }
     if !allow_effect_ops && !node.effects.is_empty() {
@@ -4016,7 +4046,6 @@ fn try_prove_with_adt_cfg_mode(
                 Some(&ret_av),
                 &[],
                 BTreeMap::new(),
-                true,
                 1,
                 &mut post_cb,
             )
@@ -4034,7 +4063,6 @@ fn try_prove_with_adt_cfg_mode(
         None,
         &[],
         BTreeMap::new(),
-        true,
         0,
         &mut body_ret_cb,
     ) {
@@ -4084,7 +4112,6 @@ fn try_prove_with_adt_cfg_mode(
             None,
             &[],
             BTreeMap::new(),
-            false,
             0,
             &mut pre_ret_cb,
         ) {
@@ -4133,6 +4160,7 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
         || node.has_holes()
         || node.pre.is_some()
         || node.post.is_some()
+        || has_unmodeled_checks(node)
     {
         return false;
     }
@@ -4140,145 +4168,78 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
         return false;
     };
 
-    // Pattern A: Total `range(start: i64, count: i64) -> List(i64)` (4 blocks)
-    if node.params == [Type::I64, Type::I64]
-        && node.return_type == Type::List(Box::new(Type::I64))
-        && body.blocks.len() == 4
-    {
-        let b0 = &body.blocks[0];
-        let b1 = &body.blocks[1];
-        let b2 = &body.blocks[2];
-        let b3 = &body.blocks[3];
-        let b0_ok = b0.params.is_empty()
-            && !b0.is_loop
-            && b0.insts.len() == 2
-            && matches!(b0.insts[0].op, InstOp::ListNew(Type::I64))
-            && matches!(
-                b0.insts[1].op,
-                InstOp::Gt(Operand::Param(1), Operand::I64(0))
-            )
-            && matches!(
-                &b0.term,
-                Terminator::Br {
-                    then_target,
-                    else_target,
-                    ..
-                } if then_target.block == 1
-                    && then_target.args.len() == 2
-                    && then_target.args[0] == Operand::I64(0)
-                    && else_target.block == 3
-            );
-        let b1_ok = b1.params == [Type::I64, Type::List(Box::new(Type::I64))]
-            && b1.is_loop
-            && b1.insts.len() == 2
-            && matches!(
-                b1.insts[0].op,
-                InstOp::Sub(Operand::Param(1), Operand::BlockParam(0))
-            )
-            && b1.dec == Some(Operand::Reg(b1.insts[0].dst))
-            && matches!(
-                b1.insts[1].op,
-                InstOp::Lt(Operand::BlockParam(0), Operand::Param(1))
-            )
-            && matches!(
-                &b1.term,
-                Terminator::Br {
-                    then_target,
-                    else_target,
-                    ..
-                } if then_target.block == 2 && else_target.block == 3
-            );
-        let b2_ok = b2.params == [Type::I64, Type::List(Box::new(Type::I64))]
-            && !b2.is_loop
-            && b2.insts.len() == 3
-            && matches!(
-                b2.insts[0].op,
-                InstOp::WAdd(Operand::Param(0), Operand::BlockParam(0))
-            )
-            && matches!(b2.insts[1].op, InstOp::ListPush(Operand::BlockParam(1), _))
-            && matches!(
-                b2.insts[2].op,
-                InstOp::Add(Operand::BlockParam(0), Operand::I64(1))
-            )
-            && matches!(&b2.term, Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2);
-        let b3_ok = b3.params == [Type::List(Box::new(Type::I64))]
-            && b3.insts.is_empty()
-            && b3.term == Terminator::Ret(Operand::BlockParam(0));
-        if b0_ok && b1_ok && b2_ok && b3_ok {
-            return true;
-        }
-    }
+    // Both range and tabulate use this counted loop. The induction requires
+    // the *actual* guards and edge arguments to carry 0 <= idx <= count.
+    // Matching the instruction list alone would let an unrelated value
+    // replace the increment or force entry into the loop for negative counts.
+    if let [entry, header, step, done] = body.blocks.as_slice() {
+        use Operand::{BlockParam as Bp, Param, Reg, I64};
+        let Type::List(elem) = node.return_type.canonicalize() else {
+            return false;
+        };
+        let list = Type::List(elem.clone());
+        let ([empty, positive], [remaining, more], [value, push, inc]) = (
+            entry.insts.as_slice(),
+            header.insts.as_slice(),
+            step.insts.as_slice(),
+        ) else {
+            return false;
+        };
 
-    // Pattern A2: Total `tabulate(count: i64, ...env) -> List(R)` (4 blocks, calling unconditionally `Proven` `@fn(idx, ...env)`)
-    if node.params.first() == Some(&Type::I64) && body.blocks.len() == 4 {
-        if let Type::List(out_elem_ty) = node.return_type.canonicalize() {
-            let out_list_ty = Type::List(out_elem_ty.clone());
-            let b0 = &body.blocks[0];
-            let b1 = &body.blocks[1];
-            let b2 = &body.blocks[2];
-            let b3 = &body.blocks[3];
-            let b0_ok = b0.params.is_empty()
-                && !b0.is_loop
-                && b0.insts.len() == 2
-                && matches!(&b0.insts[0].op, InstOp::ListNew(t) if t.canonicalize() == *out_elem_ty)
-                && matches!(
-                    b0.insts[1].op,
-                    InstOp::Gt(Operand::Param(0), Operand::I64(0))
-                )
-                && matches!(
-                    &b0.term,
-                    Terminator::Br {
-                        then_target,
-                        else_target,
-                        ..
-                    } if then_target.block == 1
-                        && then_target.args.len() == 2
-                        && then_target.args[0] == Operand::I64(0)
-                        && else_target.block == 3
-                );
-            let b1_ok = b1.params == [Type::I64, out_list_ty.clone()]
-                && b1.is_loop
-                && b1.insts.len() == 2
-                && matches!(
-                    b1.insts[0].op,
-                    InstOp::Sub(Operand::Param(0), Operand::BlockParam(0))
-                )
-                && b1.dec == Some(Operand::Reg(b1.insts[0].dst))
-                && matches!(
-                    b1.insts[1].op,
-                    InstOp::Lt(Operand::BlockParam(0), Operand::Param(0))
-                )
-                && matches!(
-                    &b1.term,
-                    Terminator::Br {
-                        then_target,
-                        else_target,
-                        ..
-                    } if then_target.block == 2 && else_target.block == 3
-                );
-            let step_proven = matches!(
-                b2.insts.first().map(|i| &i.op),
-                Some(InstOp::Call(CallTarget::Node(step_id), _))
-                    if module.nodes.get(step_id).is_some_and(|f| f.effects.is_empty() && f.pre.is_none())
-                        && matches!(module.certs.get(step_id), Some(VerificationCert::Proven { .. }))
-            );
-            let b2_ok = b2.params == [Type::I64, out_list_ty.clone()]
-                && !b2.is_loop
-                && b2.insts.len() == 3
-                && step_proven
-                && matches!(b2.insts[1].op, InstOp::ListPush(Operand::BlockParam(1), _))
-                && matches!(
-                    b2.insts[2].op,
-                    InstOp::Add(Operand::BlockParam(0), Operand::I64(1))
-                )
-                && matches!(&b2.term, Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2);
-            let b3_ok = b3.params == [out_list_ty]
-                && b3.insts.is_empty()
-                && b3.term == Terminator::Ret(Operand::BlockParam(0));
-            if b0_ok && b1_ok && b2_ok && b3_ok {
-                return true;
+        let count = match &value.op {
+            InstOp::WAdd(Param(0), Bp(0))
+                if node.params == [Type::I64, Type::I64] && *elem == Type::I64 =>
+            {
+                Param(1)
             }
-        }
+            InstOp::Call(CallTarget::Node(id), args)
+                if node.params.first() == Some(&Type::I64)
+                    && args.first() == Some(&Bp(0))
+                    && args.len() == node.params.len()
+                    && args
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .all(|(i, arg)| *arg == Param(i as u32))
+                    && module
+                        .nodes
+                        .get(id)
+                        .is_some_and(|f| f.effects.is_empty() && f.pre.is_none())
+                    && matches!(module.certs.get(id), Some(VerificationCert::Proven { .. })) =>
+            {
+                Param(0)
+            }
+            _ => return false,
+        };
+        return entry.params.is_empty()
+            && !entry.is_loop
+            && empty.op == InstOp::ListNew(*elem)
+            && positive.op == InstOp::Gt(count.clone(), I64(0))
+            && matches!(&entry.term,
+                Terminator::Br { cond, then_target, else_target }
+                    if *cond == Reg(positive.dst)
+                    && then_target.block == 1 && then_target.args == [I64(0), Reg(empty.dst)]
+                    && else_target.block == 3 && else_target.args == [Reg(empty.dst)])
+            && header.params == [Type::I64, list.clone()]
+            && header.is_loop
+            && remaining.op == InstOp::Sub(count.clone(), Bp(0))
+            && header.dec == Some(Reg(remaining.dst))
+            && more.op == InstOp::Lt(Bp(0), count)
+            && matches!(&header.term,
+                Terminator::Br { cond, then_target, else_target }
+                    if *cond == Reg(more.dst)
+                    && then_target.block == 2 && then_target.args == [Bp(0), Bp(1)]
+                    && else_target.block == 3 && else_target.args == [Bp(1)])
+            && step.params == [Type::I64, list.clone()]
+            && !step.is_loop
+            && push.op == InstOp::ListPush(Bp(1), Reg(value.dst))
+            && inc.op == InstOp::Add(Bp(0), I64(1))
+            && matches!(&step.term, Terminator::Jmp(t)
+                if t.block == 1 && t.args == [Reg(inc.dst), Reg(push.dst)])
+            && done.params == [list]
+            && !done.is_loop
+            && done.insts.is_empty()
+            && done.term == Terminator::Ret(Bp(0));
     }
 
     // Pattern B: Total `map` / `fold` / `filter` over `$0: List(T)` (6 blocks: b0_entry, b1_loop, b2_get, b3_none, b4_some, b5_done)

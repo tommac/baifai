@@ -1,0 +1,196 @@
+#![forbid(unsafe_code)]
+
+use baifai::ir::{Module, VerificationCert};
+use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
+use baifai::vm::{RuntimeValue, Vm, VmConfig};
+use baifai::Compiler;
+
+fn checked(src: &str) -> Module {
+    let result = Compiler::without_cache().compile_wire(src.as_bytes(), "soundness.bfc");
+    assert!(result.success(), "{:?}", result.diagnostics);
+    result.module.unwrap()
+}
+
+fn options() -> VerifyOptions {
+    VerifyOptions {
+        smt_solver: None,
+        max_steps_per_case: 64,
+        max_cases: 8,
+        ..VerifyOptions::strict_total()
+    }
+}
+
+#[test]
+fn skipped_finite_cases_do_not_count_as_exhaustive_proof() {
+    let mut module = checked("module budget\nfn bad () -> i = (/ 1 0)");
+    let mut opts = options();
+    opts.max_steps_per_case = 0;
+    let incomplete = verify_total_proof_gate(&mut module, &opts);
+    assert!(!incomplete.passed && !module.total_proven);
+    assert!(matches!(
+        incomplete.reports[0].certificate,
+        VerificationCert::BoundedPass {
+            cases_tested: 0,
+            ..
+        }
+    ));
+    let complete = verify_total_proof_gate(&mut module, &options());
+    assert!(matches!(
+        complete.reports[0].certificate,
+        VerificationCert::Refuted { .. }
+    ));
+}
+
+#[test]
+fn symbolic_proofs_cannot_drop_vm_checks_or_inline_past_them() {
+    let mut module = checked(
+        "module guards
+        fn rooted (i) -> i = (cfg (b0 () inv=false (ret $0)))
+        fn measure (i) -> i ~ (/ 1 0) = $0
+        fn call_rooted (i) -> i = (@rooted $0)
+        fn call_measure (i) -> i = (@measure $0)",
+    );
+    for node in module.nodes.values() {
+        assert!(emit_smt2_for_node(&module, node).is_none());
+    }
+    let proof = verify_total_proof_gate(&mut module, &options());
+    assert!(!proof.passed);
+    assert_eq!(proof.reports.len(), 4);
+    for report in proof.reports {
+        assert!(
+            matches!(report.certificate, VerificationCert::Refuted { .. }),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn counted_loop_proof_requires_actual_guards_and_an_incrementing_back_edge() {
+    let range = "module counted
+        fn make (i i) -> [i] = (cfg
+            (b0 () (%0 list_new i) (%1 > $1 0) (br %1 (b1 0 %0) (b3 %0)))
+            (b1 (i [i]) loop dec=%2 (%2 - $1 ^0) (%3 < ^0 $1) (br %3 (b2 ^0 ^1) (b3 ^1)))
+            (b2 (i [i]) (%4 w+ $0 ^0) (%5 list_push ^1 %4) (%6 + ^0 1) (jmp (b1 %6 %5)))
+            (b3 ([i]) (ret ^0)))";
+    let tabulate = range
+        .replace("fn make (i i)", "fn id (i) -> i = $0\nfn make (i)")
+        .replace("$1", "$0")
+        .replace("w+ $0 ^0", "call @id ^0");
+    let opts = options();
+    for src in [range, tabulate.as_str()] {
+        let mut good = checked(src);
+        assert!(verify_total_proof_gate(&mut good, &opts).passed);
+        for (before, after) in [
+            ("br %1", "br true"),
+            ("br %3", "br true"),
+            ("b2 ^0 ^1", "b2 9223372036854775807 ^1"),
+            ("b1 %6 %5", "b1 ^0 %5"),
+            ("loop dec=", "loop inv=false dec="),
+        ] {
+            let mut bad = checked(&src.replace(before, after));
+            let node = bad.resolve_node("make").unwrap();
+            if before == "b1 %6 %5" {
+                let args = vec![RuntimeValue::I64(1); node.params.len()];
+                let error = Vm::new(&bad, VmConfig::pure_default(), None)
+                    .eval_function(node, args)
+                    .unwrap_err();
+                assert_eq!(error.code, "E_DEC_NOT_DECREASING");
+            }
+            assert!(
+                !verify_total_proof_gate(&mut bad, &opts).passed,
+                "{before} -> {after}: {src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn boolean_block_arguments_are_local_and_transferred_in_parallel() {
+    // ^0 and ^1 change places. Sequentially overwriting unscoped facts for
+    // the source block would turn the destination's false ^1 into true.
+    let mut module = checked(
+        "module swap
+        fn bad (i) -> i = (cfg
+            (b0 () (jmp (b1 false true)))
+            (b1 (b b) (jmp (b2 ^1 ^0)))
+            (b2 (b b) (br ^1 b3 b4))
+            (b3 () (ret $0))
+            (b4 () (trap bad)))",
+    );
+    let proof = verify_total_proof_gate(&mut module, &options());
+    assert!(!proof.passed);
+    assert!(matches!(
+        &proof.reports[0].certificate,
+        VerificationCert::Refuted { failure_code, .. } if failure_code == "E_TRAP"
+    ));
+}
+
+#[test]
+fn a_trap_evaluating_pre_is_not_an_excluded_input() {
+    // Eager conjunction evaluates the division even for $0 == 0. Inferring
+    // a singleton domain {1} before checking the guard would miss the trap.
+    let mut module = checked(
+        "module pre_trap
+        fn bad (i) -> i ? (& (== $0 1) (== (/ 1 $0) 1)) = $0",
+    );
+    let query = emit_smt2_for_node(&module, module.resolve_node("bad").unwrap()).unwrap();
+    let assertions: Vec<_> = query
+        .lines()
+        .filter(|line| line.starts_with("(assert "))
+        .collect();
+    assert_eq!(assertions.len(), 1);
+    assert!(assertions[0].starts_with("(assert (or (and pre_reach_b0 "));
+    assert!(assertions[0].contains("(and pre_result false)"));
+    let proof = verify_total_proof_gate(&mut module, &options());
+    assert!(!proof.passed);
+    assert!(matches!(
+        &proof.reports[0].certificate,
+        VerificationCert::Refuted { failure_code, .. } if failure_code == "E_DIV_ZERO"
+    ));
+
+    let mut good = checked("module guarded\nfn ok (i) -> i ? (> $0 0) = (/ 1 $0)");
+    assert!(verify_total_proof_gate(&mut good, &options()).passed);
+}
+
+#[test]
+fn contracts_calling_other_functions_must_meet_their_preconditions() {
+    let mut module = checked(
+        "module nested
+        fn guard (i) -> b ? (> $0 0) = true
+        fn bad (i) -> i ? (@guard $0) = $0",
+    );
+    let proof = verify_total_proof_gate(&mut module, &options());
+    assert!(!proof.passed);
+    assert!(matches!(
+        &module.certs[&module.aliases["bad"]],
+        VerificationCert::Refuted { failure_code, .. } if failure_code == "E_PRECONDITION"
+    ));
+}
+
+#[test]
+fn runtime_rechecks_untrusted_certificate_claims_before_contract_elision() {
+    let mut m = checked(
+        "module claims\nfn liar(i)->i ! false : $0\ntest check : (assert (== (@liar 1) 1))",
+    );
+    m.certs.insert(
+        m.aliases["liar"],
+        VerificationCert::Proven {
+            tier: 1,
+            solver: "untrusted".into(),
+        },
+    );
+    let file = std::env::temp_dir().join(format!("baifai-cert-{}.bf", std::process::id()));
+    baifai::binary::write_module(&file, &m).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+        .args(["run", "--json", "--no-cache", "--trust-verified-contracts"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        response["tests"][0]["diagnostic"]["code"], "E_POSTCONDITION",
+        "{response}"
+    );
+}

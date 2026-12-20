@@ -255,11 +255,7 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                         }
                         break;
                     }
-                    if b == b'-'
-                        && pos > start
-                        && pos + 1 < bytes.len()
-                        && bytes[pos + 1] == b'>'
-                    {
+                    if b == b'-' && pos > start && pos + 1 < bytes.len() && bytes[pos + 1] == b'>' {
                         break;
                     }
                     pos += 1;
@@ -590,7 +586,10 @@ impl TypeEnv {
                                 f_tys.push(t);
                             }
                         }
-                        (RecVariantShape::Tuple { fields: f_meta }, Type::Tuple(f_tys))
+                        (
+                            RecVariantShape::Tuple { fields: f_meta },
+                            Type::Tuple(f_tys),
+                        )
                     }
                     other => {
                         if ctype_mentions_name(other, &def.name) {
@@ -2264,18 +2263,15 @@ fn rewrite_outer_params_in_form(form: &Form) -> Form {
             }
             form.clone()
         }
-        Form::Paren(xs, sp) => Form::Paren(
-            xs.iter().map(rewrite_outer_params_in_form).collect(),
-            *sp,
-        ),
-        Form::Bracket(xs, sp) => Form::Bracket(
-            xs.iter().map(rewrite_outer_params_in_form).collect(),
-            *sp,
-        ),
-        Form::Brace(xs, sp) => Form::Brace(
-            xs.iter().map(rewrite_outer_params_in_form).collect(),
-            *sp,
-        ),
+        Form::Paren(xs, sp) => {
+            Form::Paren(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
+        }
+        Form::Bracket(xs, sp) => {
+            Form::Bracket(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
+        }
+        Form::Brace(xs, sp) => {
+            Form::Brace(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
+        }
         other => other.clone(),
     }
 }
@@ -2562,7 +2558,9 @@ impl<'a> RegionBuilder<'a> {
                 let Type::Sum(vtys) = scrut_ty else {
                     return Err(syntax_err(
                         sp,
-                        format!("'?' / 'try' expects a 2-variant Option/Result Sum, got {scrut_ty}"),
+                        format!(
+                            "'?' / 'try' expects a 2-variant Option/Result Sum, got {scrut_ty}"
+                        ),
                     ));
                 };
                 if vtys.len() != 2 {
@@ -2630,7 +2628,9 @@ impl<'a> RegionBuilder<'a> {
                     pipe_locals.insert(slot_name.clone(), acc);
                     let slot_sym = Form::Sym(slot_name.clone(), step.span());
                     let step_form = match step {
-                        Form::Sym(s, ssp) => Form::Paren(vec![Form::Sym(s.clone(), *ssp), slot_sym], *ssp),
+                        Form::Sym(s, ssp) => {
+                            Form::Paren(vec![Form::Sym(s.clone(), *ssp), slot_sym], *ssp)
+                        }
                         Form::Paren(pitems, psp) => {
                             if pitems.is_empty() {
                                 return Err(syntax_err(*psp, "empty '()' step in '|>' pipeline"));
@@ -2666,11 +2666,17 @@ impl<'a> RegionBuilder<'a> {
                         ));
                     };
                     if vtys.len() != 2 {
-                        return Err(syntax_err(sp, format!("'{head}' expects 2-variant Sum return type")));
+                        return Err(syntax_err(
+                            sp,
+                            format!("'{head}' expects 2-variant Sum return type"),
+                        ));
                     }
                     return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
                 } else if args.len() == 2 {
-                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty =
+                        self.mb
+                            .tenv
+                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
                     let val = self.lower_expr(&args[1], locals)?;
                     return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
                 } else {
@@ -2695,7 +2701,10 @@ impl<'a> RegionBuilder<'a> {
                     }
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
                 } else if args.len() == 2 {
-                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty =
+                        self.mb
+                            .tenv
+                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
                     let val = self.lower_expr(&args[1], locals)?;
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
                 } else {
@@ -2716,7 +2725,10 @@ impl<'a> RegionBuilder<'a> {
                     }
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
                 } else if args.len() == 1 {
-                    let sum_ty = self.mb.tenv.resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty =
+                        self.mb
+                            .tenv
+                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
                 } else {
                     return Err(syntax_err(sp, "'none' expects 0 or 1 type argument"));
@@ -2951,9 +2963,7 @@ impl<'a> RegionBuilder<'a> {
                 else {
                     return Err(syntax_err(
                         args[0].span(),
-                        format!(
-                            "'cata' scrutinee must be a recursive ADT value, got {scrut_ty}"
-                        ),
+                        format!("'cata' scrutinee must be a recursive ADT value, got {scrut_ty}"),
                     ));
                 };
                 let def_op = self.lower_expr(&args[1], locals)?;
@@ -3044,42 +3054,45 @@ impl<'a> RegionBuilder<'a> {
                             args: vec![],
                         });
                         srb.cur_block = arm_b;
-                        let slot_pay =
-                            srb.emit(InstOp::Copy(Operand::BlockParam(0)), slot_vtys[v_idx].clone());
+                        let slot_pay = srb.emit(
+                            InstOp::Copy(Operand::BlockParam(0)),
+                            slot_vtys[v_idx].clone(),
+                        );
                         let mut arm_locals = step_base_locals.clone();
 
-                        let fetch_dp = |rb_inner: &mut RegionBuilder<'_>, idx_op: Operand| -> Operand {
-                            let opt_ty = Type::Sum(vec![Type::Unit, res_ty.clone()]);
-                            let opt_v =
-                                rb_inner.emit(InstOp::ListGet(Operand::Param(0), idx_op), opt_ty);
-                            let cur = rb_inner.cur_block;
-                            let none_b = rb_inner.alloc_block(vec![Type::Unit]);
-                            let some_b = rb_inner.alloc_block(vec![res_ty.clone()]);
-                            let join_dp_b = rb_inner.alloc_block(vec![res_ty.clone()]);
-                            rb_inner.blocks[cur].term = Terminator::Match {
-                                scrutinee: opt_v,
-                                arms: vec![
-                                    BranchTarget {
-                                        block: none_b as u32,
-                                        args: vec![],
-                                    },
-                                    BranchTarget {
-                                        block: some_b as u32,
-                                        args: vec![],
-                                    },
-                                ],
+                        let fetch_dp =
+                            |rb_inner: &mut RegionBuilder<'_>, idx_op: Operand| -> Operand {
+                                let opt_ty = Type::Sum(vec![Type::Unit, res_ty.clone()]);
+                                let opt_v = rb_inner
+                                    .emit(InstOp::ListGet(Operand::Param(0), idx_op), opt_ty);
+                                let cur = rb_inner.cur_block;
+                                let none_b = rb_inner.alloc_block(vec![Type::Unit]);
+                                let some_b = rb_inner.alloc_block(vec![res_ty.clone()]);
+                                let join_dp_b = rb_inner.alloc_block(vec![res_ty.clone()]);
+                                rb_inner.blocks[cur].term = Terminator::Match {
+                                    scrutinee: opt_v,
+                                    arms: vec![
+                                        BranchTarget {
+                                            block: none_b as u32,
+                                            args: vec![],
+                                        },
+                                        BranchTarget {
+                                            block: some_b as u32,
+                                            args: vec![],
+                                        },
+                                    ],
+                                };
+                                rb_inner.blocks[none_b].term = Terminator::Jmp(BranchTarget {
+                                    block: join_dp_b as u32,
+                                    args: vec![Operand::Param(2)],
+                                });
+                                rb_inner.blocks[some_b].term = Terminator::Jmp(BranchTarget {
+                                    block: join_dp_b as u32,
+                                    args: vec![Operand::BlockParam(0)],
+                                });
+                                rb_inner.cur_block = join_dp_b;
+                                rb_inner.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty.clone())
                             };
-                            rb_inner.blocks[none_b].term = Terminator::Jmp(BranchTarget {
-                                block: join_dp_b as u32,
-                                args: vec![Operand::Param(2)],
-                            });
-                            rb_inner.blocks[some_b].term = Terminator::Jmp(BranchTarget {
-                                block: join_dp_b as u32,
-                                args: vec![Operand::BlockParam(0)],
-                            });
-                            rb_inner.cur_block = join_dp_b;
-                            rb_inner.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty.clone())
-                        };
 
                         match shape {
                             RecVariantShape::Unit => {}
@@ -3441,11 +3454,9 @@ impl<'a> RegionBuilder<'a> {
                     env_tys.push(self.operand_type(&op));
                     env_ops.push(op);
                 }
-                let helper = self.mb.synthesize_tabulate_combinator(
-                    &callee_ret,
-                    &callee_name,
-                    &env_tys,
-                );
+                let helper =
+                    self.mb
+                        .synthesize_tabulate_combinator(&callee_ret, &callee_name, &env_tys);
                 let mut call_ops = Vec::with_capacity(1 + env_ops.len());
                 call_ops.push(count);
                 call_ops.extend(env_ops);
@@ -3572,8 +3583,7 @@ impl<'a> RegionBuilder<'a> {
                 call_ops.push(xs);
                 call_ops.push(init_pair);
                 call_ops.extend(env_ops);
-                let res_pair =
-                    self.emit_call(RawCallTarget::Alias(fold_helper), call_ops, pair_ty);
+                let res_pair = self.emit_call(RawCallTarget::Alias(fold_helper), call_ops, pair_ty);
                 return Ok(self.emit(InstOp::Proj(1, res_pair), out_list_ty));
             }
             "map" | "list_map" | "filter" | "list_filter" => {
@@ -5766,19 +5776,24 @@ fn decode_compact_str_with_genes(
                 let (target, _) = r.expect_sym("alias target")?;
                 extra_aliases.push((aname, target, sp));
             }
-            other if other.starts_with('T')
-                && other[1..].chars().all(|c| c.is_ascii_digit())
-                && !other[1..].is_empty() =>
+            other
+                if other.starts_with('T')
+                    && other[1..].chars().all(|c| c.is_ascii_digit())
+                    && !other[1..].is_empty() =>
             {
                 let mut tparams = parse_optional_tparams(&mut r)?;
                 if !r.eat_sym("=") {
-                    return Err(syntax_err(sp, format!("expected '=' after interned type header '{other}'")));
+                    return Err(syntax_err(
+                        sp,
+                        format!("expected '=' after interned type header '{other}'"),
+                    ));
                 }
                 let body = parse_ctype(&r.next_form()?)?;
                 if tparams.is_empty() {
                     tparams = infer_debruijn_tparams(&[&body]);
                 }
-                tenv.aliases.insert(other.to_owned(), TypeAliasDef { tparams, body });
+                tenv.aliases
+                    .insert(other.to_owned(), TypeAliasDef { tparams, body });
             }
             other => {
                 return Err(syntax_err(

@@ -327,3 +327,95 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
     assert_eq!(schema["language_version"], "2.0.0");
     assert_eq!(schema["ir_version"], 2);
 }
+
+#[test]
+fn tournament_protects_the_suite_and_returns_a_guarded_winner() {
+    let mut daemon = DaemonState::new();
+    let base = base_module();
+    let pid = base.program_id();
+    daemon.workspaces.insert("main".to_owned(), base);
+    let bad =
+        json!({"op":"patch_block","target":"fn.alpha","block":0,"replacement":{"t":["ret",42]}});
+    let extra = json!({"op":"upsert","declaration":{"k":"fn","bind":"padding","out":"i64","body":{"b":[{"t":["ret",123]}]}}});
+    let change_test = json!({"op":"patch_block","target":"test.alpha","block":0,"replacement":{"t":["ret",null]}});
+    let good = json!({"op":"patch_block","target":"fn.alpha","block":0,"replacement":{"i":[[0,"copy",1]],"t":["ret","%0"]}});
+    let result=daemon.handle_request(&json!({"method":"eval_candidates","params":{"require_proven":true,"candidates":[
+        {"operations":[bad,extra]},{"operations":[bad,change_test]},{"operations":[good]},{"operations":[good]},null
+    ]}}))["result"].clone();
+    assert_eq!(result["best_candidate_index"], 2, "{result}");
+    assert_eq!(result["rankings"][0]["tests"].as_array().unwrap().len(), 2);
+    let ranks = result["rankings"].as_array().unwrap();
+    assert!(ranks
+        .iter()
+        .any(|r| r["rejected"] == json!(["changed_tests"])));
+    assert!(ranks
+        .iter()
+        .any(|r| r["rejected"] == json!(["failed_tests"]) && r["proven_functions"] == 3));
+    assert_eq!(daemon.workspaces["main"].program_id(), pid);
+    assert_eq!(result["best_transaction"]["base_program_id"], pid);
+    let patch = json!({"method":"patch","params":{"transaction":result["best_transaction"]}});
+    assert_eq!(daemon.handle_request(&patch)["ok"], true);
+    assert_eq!(
+        daemon.handle_request(&patch)["error"]["diagnostics"][0]["code"],
+        "E_BASE_MISMATCH"
+    );
+}
+
+#[test]
+fn no_vacuous_winners_or_stale_total_flags() {
+    use baifai::verify::{verify_total_proof_gate, VerifyOptions};
+    let mut base = base_module();
+    assert!(verify_total_proof_gate(&mut base, &VerifyOptions::strict_total()).passed);
+    let edit=serde_json::from_value(json!({"operations":[{"op":"patch_block","target":"fn.alpha","block":0,"replacement":{"t":["ret",3]}}]})).unwrap();
+    let (patched, _) = apply_patch(&base, &edit).unwrap();
+    assert!(!patched.total_proven);
+    assert!(
+        !decode_module(&encode_module(&patched).unwrap())
+            .unwrap()
+            .total_proven
+    );
+    let mut daemon = DaemonState::new();
+    daemon.workspaces.insert("main".into(), base);
+    let hole = json!({"operations":[{"op":"upsert","declaration":{"bind":"future","k":"fn","out":"i64","body":{"b":[{"i":[[0,"hole",0,"i64"]],"t":["ret","%0"]}]}}}]});
+    let eval = |candidate, allow| json!({"method":"eval_candidates","params":{"candidates":[candidate],"allow_partial":allow}});
+    assert!(
+        daemon.handle_request(&eval(hole.clone(), false))["result"]["best_candidate_index"]
+            .is_null()
+    );
+    assert_eq!(
+        daemon.handle_request(&eval(hole, true))["result"]["best_candidate_index"],
+        0
+    );
+    daemon
+        .workspaces
+        .insert("main".into(), baifai::ir::Module::new("empty"));
+    let result = daemon.handle_request(&eval(json!({"operations":[]}), false));
+    assert!(result["result"]["best_transaction"].is_null());
+    assert_eq!(
+        result["result"]["rankings"][0]["rejected"],
+        json!(["no_tests"])
+    );
+}
+
+#[test]
+fn candidate_cannot_win_by_weakening_a_goal() {
+    let mut daemon = DaemonState::new();
+    let module = Compiler::without_cache().compile_wire(
+        b"module goal\nfn id(i)->i ! (== $r $0) : $0\ntest same : (assert (== (@id 42) 42))",
+        "goal.bfc",
+    );
+    assert!(module.success(), "{:?}", module.diagnostics);
+    daemon
+        .workspaces
+        .insert("main".into(), module.module.unwrap());
+    let response=daemon.handle_request(&json!({"method":"eval_candidates","params":{"candidates":[{"operations":[
+        {"op":"patch_block","region":"post","target":"id","block":0,"replacement":{"t":["ret",true]}},
+        {"op":"patch_block","target":"id","block":0,"replacement":{"t":["ret",42]}}
+    ]}]}}));
+    assert_eq!(
+        response["result"]["rankings"][0]["rejected"],
+        json!(["changed_goal"]),
+        "{response}"
+    );
+    assert!(response["result"]["best_candidate_index"].is_null());
+}

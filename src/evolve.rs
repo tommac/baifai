@@ -60,6 +60,8 @@ pub const SANDBOXED_CORE_MODULES: &[&str] = &[
     "ir.rs",
     "lib.rs",
     "serve.rs",
+    "source.rs",
+    "selfhost.rs",
     "vm.rs",
     "wire.rs",
 ];
@@ -72,6 +74,7 @@ pub const CONSTITUTIONAL_PROTECTED_PREFIXES: &[&str] = &[
     "build.rs",
     ".github/",
     "src/",
+    "compiler/",
     "tests/",
     "schemas/",
 ];
@@ -218,6 +221,10 @@ pub struct PopulationManifest {
     pub trusted_root_pubkeys: BTreeMap<String, String>,
     pub genes: BTreeMap<String, GeneCatalogEntry>,
     pub strains: BTreeMap<String, StrainRecord>,
+    /// Part of the signed state once populated. Omit for compatibility with
+    /// earlier, already signed manifests. Receipts have no epoch in their ID.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub scored_receipt_ids: BTreeSet<String>,
     /// Root-of-trust Ed25519 signatures over `("BAIFAI2:POPULATION_MANIFEST", manifest_sha256)`.
     #[serde(default)]
     pub signatures: Vec<Ed25519SignatureEntry>,
@@ -993,6 +1000,39 @@ impl EvolutionReceipt {
         manifest: &PopulationManifest,
         require_signature: bool,
     ) -> Result<(), Diagnostic> {
+        self.verify_receipt_fields(require_signature)?;
+        // Strain existence & exercised-gene authorization boundary
+        let Some(strain) = manifest.strains.get(&self.strain_id) else {
+            return Err(Diagnostic::error(
+                "E_RECEIPT_UNKNOWN_STRAIN",
+                format!(
+                    "strain '{}' is not registered in population manifest",
+                    self.strain_id
+                ),
+            ));
+        };
+        let allowed_gene_ids: BTreeSet<&str> = strain
+            .genes
+            .iter()
+            .filter_map(|slug| manifest.genes.get(slug).map(|g| g.gene_id.as_str()))
+            .collect();
+        for gid in &self.genes_exercised {
+            if !allowed_gene_ids.contains(gid.as_str()) {
+                return Err(Diagnostic::error(
+                    "E_RECEIPT_UNAUTHORIZED_GENE",
+                    format!(
+                        "receipt claims exercised gene '{gid}' which is not part of strain '{}'",
+                        self.strain_id
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // Drafts can be clustered before a population has been chosen. Validate every
+    // field that is independent of the population, including any supplied signature.
+    fn verify_receipt_fields(&self, require_signature: bool) -> Result<(), Diagnostic> {
         if self.receipt_version != RECEIPT_VERSION {
             return Err(Diagnostic::error(
                 "E_RECEIPT_VERSION",
@@ -1079,33 +1119,6 @@ impl EvolutionReceipt {
             }
         }
 
-        // Strain existence & exercised-gene authorization boundary
-        let Some(strain) = manifest.strains.get(&self.strain_id) else {
-            return Err(Diagnostic::error(
-                "E_RECEIPT_UNKNOWN_STRAIN",
-                format!(
-                    "strain '{}' is not registered in population manifest",
-                    self.strain_id
-                ),
-            ));
-        };
-        let allowed_gene_ids: BTreeSet<&str> = strain
-            .genes
-            .iter()
-            .filter_map(|slug| manifest.genes.get(slug).map(|g| g.gene_id.as_str()))
-            .collect();
-        for gid in &self.genes_exercised {
-            if !allowed_gene_ids.contains(gid.as_str()) {
-                return Err(Diagnostic::error(
-                    "E_RECEIPT_UNAUTHORIZED_GENE",
-                    format!(
-                        "receipt claims exercised gene '{gid}' which is not part of strain '{}'",
-                        self.strain_id
-                    ),
-                ));
-            }
-        }
-
         // Ed25519 signature verification (unconditional when present; mandatory when required)
         match &self.signature {
             Some(sig) => {
@@ -1126,8 +1139,8 @@ impl EvolutionReceipt {
         Ok(())
     }
 
-    /// Zero-trust module replay check: re-compiles and formally re-verifies a `.bf` witness module
-    /// in the pure sandbox to prove that `UsageProof` was not fabricated!
+    /// Replay module-derived evidence independently of voter and population validation.
+    /// Session-wide VM steps can exceed the measured cost of the final pure tests.
     pub fn verify_against_module(
         &self,
         module_bytes: &[u8],
@@ -1148,32 +1161,21 @@ impl EvolutionReceipt {
                 ),
             )]);
         }
-        let vopts = VerifyOptions {
-            enabled_tactics: enabled_tactics.clone(),
-            max_cases: 256,
-            ..VerifyOptions::default()
-        };
-        let reports = verify_module(&mut module, &vopts);
-        let mut proven = 0u32;
-        let mut refuted = 0u32;
-        for r in &reports {
-            match r.certificate {
-                VerificationCert::Proven { .. } => proven += 1,
-                VerificationCert::Refuted { .. } => refuted += 1,
-                VerificationCert::BoundedPass { .. } => {}
-            }
-        }
-        if proven != self.usage_proof.verified_proven_nodes
-            || refuted != self.usage_proof.verified_refuted_nodes
+        let observed = measure_usage(&mut module, enabled_tactics);
+        let claimed = &self.usage_proof;
+        if observed.node_count != claimed.node_count
+            || observed.fn_node_count != claimed.fn_node_count
+            || observed.verified_proven_nodes != claimed.verified_proven_nodes
+            || observed.verified_bounded_nodes != claimed.verified_bounded_nodes
+            || observed.verified_refuted_nodes != claimed.verified_refuted_nodes
+            || observed.total_vm_steps > claimed.total_vm_steps
         {
             return Err(vec![Diagnostic::error(
                 "E_RECEIPT_WITNESS_MISMATCH",
-                format!(
-                    "witness verification (proven={proven}, refuted={refuted}) contradicts receipt (proven={}, refuted={})",
-                    self.usage_proof.verified_proven_nodes,
-                    self.usage_proof.verified_refuted_nodes
-                ),
-            )]);
+                "module counts or minimum VM steps disagree with receipt",
+            )
+            .detail("observed", json!(observed))
+            .detail("claimed", json!(claimed))]);
         }
         Ok(())
     }
@@ -1259,37 +1261,8 @@ pub fn build_and_sign_verified_receipt(
         }
     }
 
-    let vopts = VerifyOptions {
-        enabled_tactics: enabled_tactics.clone(),
-        max_cases: 256,
-        ..VerifyOptions::default()
-    };
-    let v_reports = verify_module(&mut module, &vopts);
-    let mut proven = 0u32;
-    let mut bounded = 0u32;
-    let mut refuted = 0u32;
-    for r in &v_reports {
-        match r.certificate {
-            VerificationCert::Proven { .. } => proven += 1,
-            VerificationCert::BoundedPass { .. } => bounded += 1,
-            VerificationCert::Refuted { .. } => refuted += 1,
-        }
-    }
-
-    let pure_test_ids: BTreeSet<NodeId> = module
-        .nodes
-        .iter()
-        .filter_map(|(&id, n)| (n.kind == NodeKind::Test && n.effects.is_empty()).then_some(id))
-        .collect();
-    let tests =
-        crate::vm::run_selected_tests(&module, &VmConfig::pure_default(), Some(&pure_test_ids));
-    let vm_steps_measured: u64 = tests.iter().map(|t| t.steps as u64).sum();
-    let total_steps = session.total_vm_steps.max(vm_steps_measured);
-    let fn_count = module
-        .nodes
-        .values()
-        .filter(|n| n.kind == NodeKind::Fn)
-        .count() as u32;
+    let mut usage_proof = measure_usage(&mut module, enabled_tactics);
+    usage_proof.total_vm_steps = usage_proof.total_vm_steps.max(session.total_vm_steps);
 
     let mut receipt = EvolutionReceipt {
         receipt_version: RECEIPT_VERSION,
@@ -1301,15 +1274,7 @@ pub fn build_and_sign_verified_receipt(
             session.strain_id.clone()
         },
         genes_exercised: session.genes_exercised.iter().cloned().collect(),
-        usage_proof: UsageProof {
-            final_program_id: module.program_id(),
-            node_count: module.nodes.len() as u32,
-            fn_node_count: fn_count,
-            verified_proven_nodes: proven,
-            verified_bounded_nodes: bounded,
-            verified_refuted_nodes: refuted,
-            total_vm_steps: total_steps,
-        },
+        usage_proof,
         session_telemetry: ReceiptTelemetry {
             assemble_or_patch_attempts: session.assemble_or_patch_attempts.max(1),
             failed_check_attempts: session.failed_check_attempts,
@@ -1328,6 +1293,53 @@ pub fn build_and_sign_verified_receipt(
     Ok(receipt)
 }
 
+// Keep receipt construction and witness replay on the same verifier and VM settings.
+fn measure_usage(module: &mut crate::ir::Module, enabled_tactics: &BTreeSet<String>) -> UsageProof {
+    // V1 receipts have no solver/version field. Keep their evidence independent
+    // of optional programs on the issuing and replaying machines' PATH.
+    let vopts = VerifyOptions {
+        enabled_tactics: enabled_tactics.clone(),
+        max_cases: 256,
+        max_steps_per_case: 250_000,
+        smt_solver: None,
+    };
+    let v_reports = verify_module(module, &vopts);
+    let mut proven = 0u32;
+    let mut bounded = 0u32;
+    let mut refuted = 0u32;
+    for r in &v_reports {
+        match r.certificate {
+            VerificationCert::Proven { .. } => proven += 1,
+            VerificationCert::BoundedPass { .. } => bounded += 1,
+            VerificationCert::Refuted { .. } => refuted += 1,
+        }
+    }
+
+    let pure_test_ids: BTreeSet<NodeId> = module
+        .nodes
+        .iter()
+        .filter_map(|(&id, n)| (n.kind == NodeKind::Test && n.effects.is_empty()).then_some(id))
+        .collect();
+    let tests =
+        crate::vm::run_selected_tests(module, &VmConfig::pure_default(), Some(&pure_test_ids));
+    let vm_steps_measured: u64 = tests.iter().map(|t| t.steps as u64).sum();
+    let fn_count = module
+        .nodes
+        .values()
+        .filter(|n| n.kind == NodeKind::Fn)
+        .count() as u32;
+
+    UsageProof {
+        final_program_id: module.program_id(),
+        node_count: module.nodes.len() as u32,
+        fn_node_count: fn_count,
+        verified_proven_nodes: proven,
+        verified_bounded_nodes: bounded,
+        verified_refuted_nodes: refuted,
+        total_vm_steps: vm_steps_measured,
+    }
+}
+
 // ============================================================================
 // 4. Anti-Sybil Union-Find Epoch Scorer, Natural Selection & Graduation
 // ============================================================================
@@ -1338,6 +1350,8 @@ pub struct EpochSelectionReport {
     pub valid_receipts_processed: usize,
     pub trivial_receipts_ignored: usize,
     pub rejected_invalid_receipts: usize,
+    #[serde(default)]
+    pub repeated_receipts_ignored: usize,
     pub distinct_identities: usize,
     pub graduated_strains: Vec<String>,
     pub culled_strains: Vec<String>,
@@ -1431,7 +1445,7 @@ pub fn score_epoch(
         }
     }
 
-    let mut seen_receipt_ids = BTreeSet::new();
+    let mut repeated_receipts_ignored = 0;
     let mut accepted_receipts: Vec<&EvolutionReceipt> = Vec::new();
     let mut trivial_ignored = 0usize;
     let mut rejected_invalid = 0usize;
@@ -1444,11 +1458,12 @@ pub fn score_epoch(
             rejected_invalid += 1;
             continue;
         }
-        if !seen_receipt_ids.insert(r.receipt_id.clone()) {
-            continue;
-        }
         if !r.usage_proof.is_non_trivial() {
             trivial_ignored += 1;
+            continue;
+        }
+        if !manifest.scored_receipt_ids.insert(r.receipt_id.clone()) {
+            repeated_receipts_ignored += 1;
             continue;
         }
         accepted_receipts.push(r);
@@ -1472,7 +1487,6 @@ pub fn score_epoch(
     let mut per_strain_identities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut per_strain_regressions: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut per_strain_regression_identities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let mut per_strain_verified_refutations: BTreeMap<String, u64> = BTreeMap::new();
     let mut valid_count = 0usize;
 
     for (&cluster_id, id_receipts) in &valid_by_cluster {
@@ -1503,11 +1517,6 @@ pub fn score_epoch(
                     .entry(r.strain_id.clone())
                     .or_default()
                     .insert(cluster_id);
-                if r.usage_proof.verified_refuted_nodes > 0 {
-                    *per_strain_verified_refutations
-                        .entry(r.strain_id.clone())
-                        .or_insert(0) += 1;
-                }
             }
 
             let compile_ergonomics =
@@ -1563,8 +1572,8 @@ pub fn score_epoch(
         }
     }
 
-    for (sid, ids) in per_strain_identities {
-        if let Some(s) = manifest.strains.get_mut(&sid) {
+    for (sid, ids) in &per_strain_identities {
+        if let Some(s) = manifest.strains.get_mut(sid) {
             s.posterior.distinct_identities = s.posterior.distinct_identities.max(ids.len());
         }
     }
@@ -1595,18 +1604,17 @@ pub fn score_epoch(
         let reg_identities = per_strain_regression_identities
             .get(sid)
             .map_or(0, BTreeSet::len);
-        let verified_refs = per_strain_verified_refutations
-            .get(sid)
-            .copied()
-            .unwrap_or(0);
-        // Anti-griefing culling guard: subjective `RegressionOrDefect` requires >= 2 independent
-        // identity clusters (or an objective formal `verified_refuted_nodes > 0` counterexample)
-        // so one rival actor cannot assassinate a healthy strain!
-        let corroborated_regression = reg_identities >= 2 || verified_refs > 0;
+        // A signed count is still a report. This scorer receives no module to replay.
+        // The low-utility path must also respect a lone, uncorroborated regression.
         let too_buggy = strain.posterior.raw_trials >= 3
             && strain.posterior.regression_rate > policy.max_regression_rate
-            && corroborated_regression;
-        let hopelessly_unfit = strain.posterior.effective_trials >= 8.0 && win_p < 0.02;
+            && reg_identities >= 2;
+        let hopelessly_unfit = strain.posterior.effective_trials >= 8.0
+            && win_p < 0.02
+            && reg_identities != 1
+            && per_strain_identities
+                .get(sid)
+                .is_some_and(|ids| ids.len() >= 2);
 
         if too_buggy || hopelessly_unfit {
             strain.status = StrainStatus::Extinct;
@@ -1652,6 +1660,7 @@ pub fn score_epoch(
         valid_receipts_processed: valid_count,
         trivial_receipts_ignored: trivial_ignored,
         rejected_invalid_receipts: rejected_invalid,
+        repeated_receipts_ignored,
         distinct_identities: valid_by_cluster.len(),
         graduated_strains: graduated,
         culled_strains: culled,
@@ -1803,14 +1812,21 @@ pub struct FrictionCluster {
     pub trigger_synthesis_pr: bool,
 }
 
+/// Local triage accepts unsigned drafts. For governed use, validate receipts against
+/// the target population with `verify_cryptography_and_soundness` before clustering.
 pub fn cluster_friction_receipts(
     receipts: &[EvolutionReceipt],
     min_identities_trigger: usize,
 ) -> Vec<FrictionCluster> {
     let mut uf = IdentityUnionFind::new();
+    let mut seen_receipt_ids = BTreeSet::new();
     let prelim: Vec<(usize, &EvolutionReceipt)> = receipts
         .iter()
-        .filter(|r| r.receipt_id == r.compute_digest() && r.usage_proof.is_non_trivial())
+        .filter(|r| {
+            r.usage_proof.is_non_trivial()
+                && r.verify_receipt_fields(false).is_ok()
+                && seen_receipt_ids.insert(r.receipt_id.as_str())
+        })
         .map(|r| (uf.bind_receipt(r), r))
         .collect();
 
@@ -1839,7 +1855,11 @@ pub fn cluster_friction_receipts(
             ));
         }
 
+        let mut seen_proposals = BTreeSet::new();
         for (cat, nid_opt, cf) in items {
+            if !seen_proposals.insert((cat, cf.proposed_gene_name.as_str())) {
+                continue;
+            }
             let key = (cat.to_owned(), cf.proposed_gene_name.clone());
             let b = buckets.entry(key).or_insert_with(|| Bucket {
                 identities: BTreeSet::new(),

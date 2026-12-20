@@ -1,0 +1,74 @@
+# Building BAIFAI with BAIFAI
+
+The maintained compiler is [compiler/compiler.bf2.json](../compiler/compiler.bf2.json). Its instructions implement the JSON parser, type interning, symbolic linking, recursive component ordering, content hashing, binary encoder and decoder, static checks and a register interpreter. The compiler accepts core flat SSA JSON and produces a portable BAIFAI v2 binary.
+
+## Reproduce a build
+
+Run from the checkout root with Rust, Cargo, Make and `cmp`. The verification target also uses rustfmt and Clippy. Cargo uses the dependency versions in `Cargo.lock`.
+
+```sh
+make
+make rebuild
+cmp target/baifai/compiler.bf target/baifai/rebuilt.bf
+make verify
+```
+
+| Pass | Compiler | Input | Output |
+|---|---|---|---|
+| Stage 0 → 1 | Rust assembler | Compiler source | First executable BAIFAI compiler |
+| Stage 1 → 2 | Stage 1 on the VM | Same source bytes | Second compiler |
+| Stage 2 → 3 | Stage 2 on the VM | Same source bytes | Third compiler |
+
+`make` checks **Stage 1 = Stage 2 = Stage 3** with direct byte comparisons. A mismatch reports both digests and the first differing offset. The driver checks compiler entrypoint signatures, disallows holes and effects, and runs the compiler's internal tests. Stage 2 checks its own program ID and decodes and re-encodes itself. It must also compile `core`, `io`, `holes` and `raytracer` to their exact reference binaries. The BAIFAI interpreter and the Rust VM must agree on test names, success, output, execution steps and contract steps for the three core and I/O tests. The driver writes Stage 2 atomically after these checks.
+
+`make rebuild` starts with an existing `target/baifai/compiler.bf`. It uses `self-build` twice, compares `next.bf` with `rebuilt.bf` and runs the rebuilt compiler's tests. This also supports a source change between generations. The previous compiler can build a successor whose bytes differ from its own. The successor must reproduce its own bytes.
+
+`make verify` adds a second path to Stage 1 using the archived compiler. It compares the final rebuilt artifact with Stage 1 as well as running the host tests and quarantine checks.
+
+## Driver options
+
+```sh
+b=target/release/baifai
+$b bootstrap --seed examples/selfhost.bf --stage1 target/baifai/compiler.bf --json
+$b self-build examples/core.wire.json target/baifai/core.bf --cross-check --json
+$b inspect target/baifai/compiler.bf --source > target/baifai/editable.bf2.json
+$b self-build target/baifai/editable.bf2.json target/baifai/edited.bf --json
+cmp target/baifai/compiler.bf target/baifai/edited.bf
+```
+
+- `bootstrap` needs no compiler binary by default. It reads the four required source and reference pairs from `--corpus-dir` (default `examples`). A missing fixture fails the build. Use `--output-stage2 PATH` to save the result.
+- `--seed` runs a previous compiler against the current source after expanding shared types into ordinary structural types. The old parser predates `type_pool`. Its output must equal the Rust assembly. Stages 2 and 3 always consume the original source.
+- `--stage1` pins the exact bytes expected from Stage 0. To reproduce the archived compiler, supply `--wire examples/selfhost.wire.json --stage1 examples/selfhost.bf` together.
+- `self-build` passes the source bytes directly to `selfhost.compile_wire_to_bf`. The driver checks the output and writes only the bytes returned by the guest. `--compiler PATH` selects a different guest. `--cross-check` additionally requires equality with the Rust assembler. Use it when testing a new compiler or wire feature. `--allow-partial` permits output containing typed holes.
+- `--max-steps` defaults to 500 million VM steps per guest call. Contract steps are counted separately. Step and depth limits alone do not bound host memory or elapsed time.
+
+## Tested revision
+
+These measurements apply to the source with SHA-256 `c583f7d9379c0a9c5d17d1ca4d95e36d811ea60bb085b976bd6f7081e6a7e63c`. Recompute them after edits with `bootstrap --seed examples/selfhost.bf --json`.
+
+| Measurement | Value |
+|---|---|
+| Source, expanded for the old compiler | 885,402 bytes |
+| Maintained source, 110 shared type entries | 434,755 bytes |
+| Compiler | 182 nodes, 183 aliases, 0 holes, 0 declared effects |
+| Executable size | 171,823 bytes |
+| One self-compilation | 123,290,305 VM steps and 628,199 contract steps |
+| Binary SHA-256 | `4542965b0d9f24e64b836ee3ffa89f052a994f8381b8c882ae52fd8ca6906fe0` |
+| Program ID | `f285962d7af953062aa85851f7383983b22979d6531cfa1579ecd629ea94c51b` |
+
+## Trust and proof coverage
+
+The fixed point demonstrates reproducibility on these inputs. It cannot establish compiler correctness on all programs. Both routes execute on the Rust VM. The native host also supplies the CLI, file access, resource enforcement, static validation, compact `.bfc` lowering, formal verification and gene management. The self-built artifact runs on a VM and does not rebuild a native Rust executable.
+
+```sh
+target/release/baifai verify target/baifai/compiler.bf --no-cache --max-cases 256 --json
+```
+
+With the built-in verifier and no additional tactics or external solver, 5 functions were proven and 173 passed 256 bounded cases each. There were no refutations. The four remaining nodes are passing tests. The compiler does **not** satisfy the strict totality gate. The published 179-node compiler in `examples/` remains a separate historical fixture.
+
+## Priorities for machine-generated programs
+
+1. **Measure edits on held-out tasks.** Give competing strains the same starting graph, hidden tests, capability grants and budget. Compare successful solutions, actual tokenizer counts for requests and repairs, proof coverage, execution cost and peak memory. Penalize regressions before rewarding compression. A shorter serialized graph alone cannot establish lower agent cost.
+2. **Make failure evidence reusable.** Minimize counterexamples, retain the failing program ID and input, and replay the smallest failing case against each candidate. Keep private test oracles separate from candidate-controlled helpers.
+3. **Shrink the trusted runtime.** Specify a small standalone executor with explicit heap and output budgets. Compare traces against both interpreters. Add an independently checkable proof format and prioritize proofs of the parser, type checker and binary codec.
+4. **Move more lowering into BAIFAI.** Start with the compact frontend features that save the most repair tokens on held-out programs. Require cross-compiler agreement, malformed-input tests and a fresh three-stage bootstrap for each extension.

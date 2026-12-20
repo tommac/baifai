@@ -345,7 +345,6 @@ pub enum FnEvalOutcome {
 
 struct ActiveFrame {
     node_id: NodeId,
-    alias: Option<String>,
     args: Vec<RuntimeValue>,
     region: &'static str,
     block: u32,
@@ -443,10 +442,11 @@ impl<'a> Vm<'a> {
         }
     }
 
+    // Coordinates own strings. Materialize them only on the diagnostic path.
     fn tick(
         &mut self,
         node: &Node,
-        coord: &Coord,
+        coord: impl FnOnce() -> Coord,
         state: &RegionState<'_>,
     ) -> Result<(), Diagnostic> {
         if self.in_contract_depth > 0 {
@@ -460,7 +460,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_RESOURCE",
                         format!("contract evaluation exceeded {contract_cap} steps"),
-                        coord.clone(),
+                        coord(),
                         &[],
                         state,
                     )
@@ -485,7 +485,7 @@ impl<'a> Vm<'a> {
                     node,
                     "E_RESOURCE",
                     format!("execution exceeded {} steps", self.config.max_steps),
-                    coord.clone(),
+                    coord(),
                     &[],
                     state,
                 )
@@ -500,7 +500,7 @@ impl<'a> Vm<'a> {
             .iter()
             .map(|f| StackFrameWitness {
                 node_id: f.node_id.to_hex(),
-                alias: f.alias.clone(),
+                alias: self.module.primary_alias(&f.node_id).map(str::to_owned),
                 args: f.args.iter().map(RuntimeValue::to_json).collect(),
                 region: f.region.to_owned(),
                 block: f.block,
@@ -615,25 +615,23 @@ impl<'a> Vm<'a> {
 
             // Execute flat SSA instructions in block
             for inst in &block.insts {
-                let coord = Coord::inst(region_name, b_idx as u32, inst.dst, inst.op.opcode_name());
                 if let Some(top) = self.frames.last_mut() {
                     top.reg = Some(inst.dst);
                 }
-                self.tick(node, &coord, &state)?;
-                let val =
-                    self.exec_inst(node, region, inst, &coord, &state, caller_dec_for_self)?;
+                self.tick(node, || state.inst_coord(inst), &state)?;
+                let val = self.exec_inst(node, region, inst, &state, caller_dec_for_self)?;
                 state.regs[inst.dst as usize] = Some(val);
             }
 
             // Enforce loop invariant & decreasing variant on loop headers
-            let bcoord = Coord::block(region_name, b_idx as u32);
+            let bcoord = || Coord::block(region_name, b_idx as u32);
             if let Some(inv_op) = &block.inv {
                 if state.read(inv_op) == RuntimeValue::Bool(false) {
                     return Err(self.fail(
                         node,
                         "E_LOOP_INVARIANT",
                         format!("loop invariant failed at block b{b_idx}"),
-                        bcoord,
+                        bcoord(),
                         std::slice::from_ref(inv_op),
                         &state,
                     ));
@@ -646,7 +644,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_RUNTIME",
                             "non-i64 loop decreasing measure",
-                            bcoord,
+                            bcoord(),
                             &[],
                             &state,
                         ));
@@ -666,7 +664,7 @@ impl<'a> Vm<'a> {
                                         format!(
                                             "loop variant at b{b_idx} became negative ({curr_dec}) on back-edge from b{p_idx}"
                                         ),
-                                        bcoord,
+                                        bcoord(),
                                         std::slice::from_ref(dec_op),
                                         &state,
                                     )
@@ -681,7 +679,7 @@ impl<'a> Vm<'a> {
                                             format!(
                                                 "loop variant at b{b_idx} did not decrease ({prev_dec} -> {curr_dec})"
                                             ),
-                                            bcoord,
+                                            bcoord(),
                                             std::slice::from_ref(dec_op),
                                             &state,
                                         )
@@ -696,8 +694,8 @@ impl<'a> Vm<'a> {
             }
 
             // Execute block terminator
-            let tcoord = Coord::term(region_name, b_idx as u32, block.term.name());
-            self.tick(node, &tcoord, &state)?;
+            let tcoord = || Coord::term(region_name, b_idx as u32, block.term.name());
+            self.tick(node, tcoord, &state)?;
             match &block.term {
                 Terminator::Ret(op) => return Ok(state.read(op)),
                 Terminator::Jmp(target) => {
@@ -720,7 +718,7 @@ impl<'a> Vm<'a> {
                                 node,
                                 "E_RUNTIME",
                                 "non-bool branch condition",
-                                tcoord,
+                                tcoord(),
                                 std::slice::from_ref(cond),
                                 &state,
                             ));
@@ -738,7 +736,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_RUNTIME",
                             "non-sum match scrutinee",
-                            tcoord,
+                            tcoord(),
                             std::slice::from_ref(scrutinee),
                             &state,
                         ));
@@ -748,7 +746,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_RUNTIME",
                             format!("match tag {tag} out of arms range"),
-                            tcoord,
+                            tcoord(),
                             std::slice::from_ref(scrutinee),
                             &state,
                         ));
@@ -768,7 +766,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_TRAP",
                             format!("executed explicit trap: {reason}"),
-                            tcoord,
+                            tcoord(),
                             &[],
                             &state,
                         )
@@ -783,10 +781,10 @@ impl<'a> Vm<'a> {
         node: &Node,
         region: &Region,
         inst: &Inst,
-        coord: &Coord,
         state: &RegionState<'_>,
         caller_dec_for_self: Option<i64>,
     ) -> Result<RuntimeValue, Diagnostic> {
+        let coord = || state.inst_coord(inst);
         let i64_val = |op: &Operand| -> i64 {
             match op {
                 Operand::I64(n) => *n,
@@ -819,7 +817,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'add'",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     )
@@ -832,7 +830,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'sub'",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     )
@@ -845,7 +843,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'mul'",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     )
@@ -858,7 +856,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'neg' (i64::MIN)",
-                        coord.clone(),
+                        coord(),
                         std::slice::from_ref(a),
                         state,
                     )
@@ -871,7 +869,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_DIV_ZERO",
                         "integer division by zero in 'div'",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     ));
@@ -881,7 +879,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'div' (i64::MIN / -1)",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     )
@@ -895,7 +893,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_DIV_ZERO",
                         "integer division by zero in 'mod'",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     ));
@@ -905,7 +903,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_OVERFLOW",
                         "signed 64-bit integer overflow in 'mod' (i64::MIN % -1)",
-                        coord.clone(),
+                        coord(),
                         &[a.clone(), b.clone()],
                         state,
                     )
@@ -1161,12 +1159,7 @@ impl<'a> Vm<'a> {
                 } else {
                     None
                 };
-                self.invoke_fn(
-                    callee,
-                    args,
-                    caller_dec,
-                    Some((node, coord, state, arg_ops)),
-                )
+                self.invoke_fn(callee, args, caller_dec, Some((node, inst, state, arg_ops)))
             }
 
             InstOp::Emit(a) => {
@@ -1176,7 +1169,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_CAPABILITY",
                             "runtime capability 'io.out' was not granted (pass --allow-io)",
-                            coord.clone(),
+                            coord(),
                             std::slice::from_ref(a),
                             state,
                         )
@@ -1196,7 +1189,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_CAPABILITY",
                             "capability 'clock' not granted and no test mock provided",
-                            coord.clone(),
+                            coord(),
                             &[],
                             state,
                         )
@@ -1214,7 +1207,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_CAPABILITY",
                             "capability 'rand' not granted and no test mock provided",
-                            coord.clone(),
+                            coord(),
                             &[],
                             state,
                         )
@@ -1241,7 +1234,7 @@ impl<'a> Vm<'a> {
                             node,
                             "E_CAPABILITY",
                             "capability 'fs.read' not granted and no test mock provided",
-                            coord.clone(),
+                            coord(),
                             std::slice::from_ref(key_op),
                             state,
                         )
@@ -1271,7 +1264,7 @@ impl<'a> Vm<'a> {
                         node,
                         "E_CAPABILITY",
                         "capability 'net' not granted and no test mock provided",
-                        coord.clone(),
+                        coord(),
                         &[ep_op.clone(), payload_op.clone()],
                         state,
                     )
@@ -1301,7 +1294,7 @@ impl<'a> Vm<'a> {
                     node,
                     "E_TEST_ASSERT",
                     "test assertion evaluated to false",
-                    coord.clone(),
+                    coord(),
                     &witness_ops,
                     state,
                 );
@@ -1316,7 +1309,7 @@ impl<'a> Vm<'a> {
                     node,
                     "E_HOLE_REACHED",
                     format!("execution reached unfilled typed hole ?{hole_id} (expected {ty})"),
-                    coord.clone(),
+                    coord(),
                     hints,
                     state,
                 )
@@ -1330,16 +1323,16 @@ impl<'a> Vm<'a> {
         callee: &Node,
         args: Vec<RuntimeValue>,
         caller_dec: Option<i64>,
-        caller_site: Option<(&Node, &Coord, &RegionState<'_>, &[Operand])>,
+        caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
         if self.frames.len() >= self.config.max_depth {
-            if let Some((c_node, c_coord, c_state, c_ops)) = caller_site {
+            if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
                     .fail(
                         c_node,
                         "E_RESOURCE",
                         format!("call depth exceeded {}", self.config.max_depth),
-                        c_coord.clone(),
+                        c_state.inst_coord(c_inst),
                         c_ops,
                         c_state,
                     )
@@ -1354,20 +1347,18 @@ impl<'a> Vm<'a> {
             .detail("limit", self.config.max_depth));
         }
 
-        let alias = self.module.primary_alias(&callee.id).map(str::to_owned);
         let depth = self.frames.len();
         if self.config.record_trace {
             self.record_event(TraceEvent::Call {
                 depth,
                 node_id: callee.id.to_hex(),
-                alias: alias.clone(),
+                alias: self.module.primary_alias(&callee.id).map(str::to_owned),
                 args: args.iter().map(RuntimeValue::to_json).collect(),
             });
         }
 
         self.frames.push(ActiveFrame {
             node_id: callee.id,
-            alias,
             args: args.clone(),
             region: "entry",
             block: 0,
@@ -1540,7 +1531,6 @@ impl<'a> Vm<'a> {
 
         self.frames.push(ActiveFrame {
             node_id: test.id,
-            alias: self.module.primary_alias(&test.id).map(str::to_owned),
             args: Vec::new(),
             region: "body",
             block: 0,
@@ -1586,7 +1576,6 @@ impl<'a> Vm<'a> {
         if let Some(pre) = &func.pre {
             self.frames.push(ActiveFrame {
                 node_id: func.id,
-                alias: self.module.primary_alias(&func.id).map(str::to_owned),
                 args: args.clone(),
                 region: "pre",
                 block: 0,
@@ -1639,6 +1628,15 @@ impl<'a> RegionState<'a> {
             regs: Vec::new(),
             cur_block: 0,
         }
+    }
+
+    fn inst_coord(&self, inst: &Inst) -> Coord {
+        Coord::inst(
+            self.region_name,
+            self.cur_block as u32,
+            inst.dst,
+            inst.op.opcode_name(),
+        )
     }
 
     fn read_ref(&self, op: &Operand) -> Option<&RuntimeValue> {

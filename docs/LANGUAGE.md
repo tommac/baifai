@@ -22,6 +22,12 @@ A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeI
 | `{"list": T}` | Immutable persistent sequence; out-of-bounds `list_get`/`list_set` returns `{"sum": ["unit", ...]}` |
 | `{"map": [K, V]}` | Immutable persistent ordered map (`BTreeMap` total structural `Ord` for deterministic iteration) |
 
+### Interned source types
+
+A module may include `"type_pool":[{"list":"i64"},{"sum":["unit","str"]}]`. Each entry is a closed type with no integer references. In declarations, a zero-based integer in a type position selects an entry. For example, `"in":[0,{"tuple":[0,1]}],"out":1` takes a list and a pair and returns the sum. References are valid in signatures, block parameters, and the type arguments of `inj`, `hole`, `list_new`, `list_of` and `map_new`. Numeric literals, tags and register indices keep their ordinary meanings. Missing indices fail assembly. Interning is independent of the optional `wire.type_aliases` gene.
+
+The [compiler source](../compiler/compiler.bf2.json) uses the same syntax. Use `@bind` for a named callee whose implementation may change, `#node_id` for an exact dependency and `call_self` for direct recursion.
+
 ## 3. Flat Typed SSA & Block-Parameter CFG
 
 Every executable region (`pre`, `post`, `dec`, `body`) contains one or more basic blocks `b0..bk`.
@@ -32,7 +38,7 @@ Every executable region (`pre`, `post`, `dec`, `body`) contains one or more basi
 - **Structured Loop & Totality Assurance Levels:** Control-flow cycles are detected via Hecht–Ullman dominator back-edges (`v in Dom(u)`); any dominating back-edge requires `v` to declare `"loop": true`, and any non-dominating cycle in `G \ B_dom` is rejected with `E_UNSTRUCTURED_LOOP`. BAIFAI distinguishes three explicit assurance levels:
   1. **Static Termination-Annotation Check (`baifai check`):** Unless a node declares `"diverge"`, recursive functions and `"loop": true` headers MUST declare an `i64`-typed, pure (`eff = []`) `"dec"` expression (`E_DIVERGE`).
   2. **Dynamic Runtime Decrease Check (`baifai run`):** Every recursive call and loop back-edge evaluates `dec` dynamically and traps unless `0 <= next_dec < prev_dec` (`E_DEC_NEGATIVE`, `E_DEC_NOT_DECREASING`).
-  3. **Deductive Zero-Crash & Totality Proof (`baifai build-total` / `baifai verify --strict-total`):** Forbids typed holes and `"diverge"` effects, requires 100% of pure functions to earn a deductive `VerificationCert::Proven` across all $2^{64}$ inputs (via finite exhaustion, $\mathbb{Z}_{128}$ DBM Zone + path-guarded Tuple/ADT CFG scalarization, structural combinator induction, or `QF_BV` SMT), verifies effectful entrypoints trap-free, and sets `FLAG_TOTAL_PROVEN = 0x0004` in the `.bf` header.
+  3. **Strict totality gate** (`baifai build-total` or `baifai check --strict-total`). Reject holes and divergence. Require a proof under the declared preconditions for every pure function, check effectful functions for supported arithmetic and contract traps, and run pure tests. Only a successful strict build sets `FLAG_TOTAL_PROVEN`. A bounded pass is insufficient. Host resources and effect availability remain runtime concerns.
 
 ## 4. Effects, Capabilities, and Test Mocks
 
@@ -54,6 +60,8 @@ For pure functions, `verify` checks arithmetic trap-freedom (`E_OVERFLOW`, `E_DI
 
 1. **Tier 1 (Built-in Native Rust):** Exact finite-domain exhaustion (`<= 256` states), Path-Sensitive Difference-Bound Matrix (`v_i - v_j <= c` over `i128`) relational/interval proof across `2^64` domains, and SplitMix64 inflection-boundary adversarial counterexample search confirmed on the Register VM.
 2. **Tier 2 (Portable `QF_BV` SMT-LIB 2.6):** Bit-exact 64-bit bitvector lowering (`--emit-smt2` and automatic `z3` / `bitwuzla` / `cvc5` model solving + VM counterexample replay).
+
+`Proven` denotes a successful proof by a supported tactic or exhaustive enumeration of an admissible finite domain. `BoundedPass` reports only the cases tested. A resource limit during enumeration prevents an exhaustive proof. `Refuted` carries a concrete witness. The verifier clears stale certificates before a new run. Consult [the compiler measurements](SELF_HOSTING.md) for an example with mixed proof coverage.
 
 ## 7. Structured Failure Witnesses
 

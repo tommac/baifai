@@ -237,6 +237,93 @@ fn thompson_sampling_safety_floor_and_automatic_regression_culling() {
 }
 
 #[test]
+fn signed_refutation_counts_cannot_override_the_culling_quorum() {
+    let mut manifest = PopulationManifest::load(&root().join("evolution/population.json")).unwrap();
+    let sid = "strain/2.0.0+prelude.math_ext";
+    let mut reports = Vec::new();
+    for nonce in 0..3 {
+        let mut r = synthetic_receipt("single", sid, nonce, TaskFit::Optimal, 0, vec![]);
+        r.usage_proof.verified_bounded_nodes -= 1;
+        r.usage_proof.verified_refuted_nodes = 1;
+        r.sign_with_seed(&deterministic_voter_seed("single"));
+        reports.push(r);
+    }
+    let report = score_epoch(&mut manifest, &reports, false);
+    assert_eq!(report.valid_receipts_processed, 3);
+    assert_eq!(report.distinct_identities, 1);
+    assert_eq!(manifest.strains[sid].status, StrainStatus::Active);
+
+    // A very low estimated win probability used to bypass the regression guard.
+    let p = &mut manifest.strains.get_mut(sid).unwrap().posterior;
+    p.effective_trials = 20.0;
+    p.raw_trials = 20;
+    p.alpha = 1.0;
+    p.beta = 100.0;
+    let lone = synthetic_receipt("a", sid, 10, TaskFit::RegressionOrDefect, 0, vec![]);
+    let neutral = synthetic_receipt("b", sid, 11, TaskFit::Optimal, 5, vec![]);
+    let second = synthetic_receipt("c", sid, 12, TaskFit::RegressionOrDefect, 0, vec![]);
+    let report = score_epoch(&mut manifest, &[lone, neutral], false);
+    assert!(report.win_probabilities_vs_champion[sid] < 0.02);
+    assert_eq!(manifest.strains[sid].status, StrainStatus::Active);
+    let first = synthetic_receipt("a", sid, 13, TaskFit::RegressionOrDefect, 0, vec![]);
+    score_epoch(&mut manifest, &[first, second], false);
+    assert_eq!(manifest.strains[sid].status, StrainStatus::Extinct);
+}
+
+#[test]
+fn witness_replay_checks_every_counter_and_allows_session_overhead() {
+    let bytes = std::fs::read(root().join("examples/core.bf")).unwrap();
+    let tactics = BTreeSet::new();
+    let receipt = build_verified_receipt(
+        &bytes,
+        &SessionTelemetry::default(),
+        "reporter",
+        FrictionAssessment::default(),
+        &tactics,
+    )
+    .unwrap();
+    let proof = &receipt.usage_proof;
+    assert!(proof.total_vm_steps > 0);
+    let mut cumulative = receipt.clone();
+    cumulative.usage_proof.total_vm_steps += 100;
+    cumulative.receipt_id = cumulative.compute_digest();
+    cumulative.verify_against_module(&bytes, &tactics).unwrap();
+
+    for changed in [
+        UsageProof {
+            node_count: proof.node_count + 1,
+            ..proof.clone()
+        },
+        UsageProof {
+            fn_node_count: proof.fn_node_count + 1,
+            ..proof.clone()
+        },
+        UsageProof {
+            verified_proven_nodes: 0,
+            ..proof.clone()
+        },
+        UsageProof {
+            verified_bounded_nodes: proof.verified_bounded_nodes + 1,
+            ..proof.clone()
+        },
+        UsageProof {
+            verified_refuted_nodes: 1,
+            ..proof.clone()
+        },
+        UsageProof {
+            total_vm_steps: proof.total_vm_steps - 1,
+            ..proof.clone()
+        },
+    ] {
+        let mut claim = receipt.clone();
+        claim.usage_proof = changed;
+        claim.receipt_id = claim.compute_digest();
+        let errs = claim.verify_against_module(&bytes, &tactics).unwrap_err();
+        assert_eq!(errs[0].code, "E_RECEIPT_WITNESS_MISMATCH");
+    }
+}
+
+#[test]
 fn anti_sybil_quadratic_cap_and_graduation_and_lateral_recombination() {
     let mut manifest =
         PopulationManifest::load(&root().join("evolution/population.json")).expect("population");
@@ -370,6 +457,30 @@ fn verified_receipt_builder_friction_clustering_and_gh_dry_run_transports() {
     assert_eq!(clusters[0].proposed_gene_name, "str.find_byte");
     assert_eq!(clusters[0].distinct_identities, 3);
     assert!(clusters[0].trigger_synthesis_pr);
+
+    // Local drafts can be unsigned, but repeated receipts, repeated proposals
+    // and entries with invalid signatures must not affect the synthesis signal.
+    let mut draft = receipts[0].clone();
+    draft
+        .assessment
+        .additional_proposals
+        .push(baifai::evolve::FrictionProposal {
+            category: draft.assessment.friction_category.clone().unwrap(),
+            node_id: draft.assessment.friction_node_id.clone(),
+            witness: draft.assessment.counterfactual.clone().unwrap(),
+        });
+    draft.receipt_id = draft.compute_digest();
+    let mut invalid = receipts[1].clone();
+    invalid.sign_with_seed(&deterministic_voter_seed("test"));
+    invalid.signature.as_mut().unwrap().signature_hex.clear();
+    let mut impossible = receipts[2].clone();
+    impossible.usage_proof.verified_bounded_nodes = u32::MAX;
+    impossible.receipt_id = impossible.compute_digest();
+    let clusters = cluster_friction_receipts(&[draft.clone(), draft, invalid, impossible], 2);
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(clusters[0].receipt_count, 1);
+    assert_eq!(clusters[0].distinct_identities, 1);
+    assert!(!clusters[0].trigger_synthesis_pr);
 
     // Dry-run GitHub receipt & PR transports validate offline payload shapes
     let gh_issue =
@@ -813,4 +924,71 @@ fn all_eight_raytracer_feedback_items_are_in_loop_and_executable() {
         csteps_b < csteps_a,
         "trust_verified_contracts should elide proven callee contracts ({csteps_b} < {csteps_a})"
     );
+}
+
+#[test]
+fn a_receipt_is_scored_once_across_serialized_epochs() {
+    let mut m = PopulationManifest::load(&root().join("evolution/population.json")).unwrap();
+    let id = "main@2.0.0";
+    let receipt = synthetic_receipt("test", id, 110, TaskFit::Optimal, 5, vec![]);
+    let first = score_epoch(&mut m, &[receipt.clone(), receipt.clone()], false);
+    assert_eq!(first.valid_receipts_processed, 1);
+    assert_eq!(first.repeated_receipts_ignored, 1);
+    let trials = m.strains[id].posterior.raw_trials;
+    let mut next: PopulationManifest =
+        serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+    assert_eq!(next.compute_canonical_sha256(), m.manifest_sha256);
+    let second = score_epoch(&mut next, &[receipt], false);
+    assert_eq!(second.repeated_receipts_ignored, 1);
+    assert_eq!(second.valid_receipts_processed, 0);
+    assert_eq!(next.strains[id].posterior.raw_trials, trials);
+}
+
+#[test]
+fn cli_replays_signed_evidence_and_previews_without_mutating_the_population() {
+    let dir = std::env::temp_dir().join(format!("baifai-epoch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("population.json");
+    let original = std::fs::read(root().join("evolution/population.json")).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let receipt = "evolution/epochs/epoch-001/receipts/raytracer_baseline.receipt.json";
+    let cli = |args: &[&str]| {
+        let res = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .args(["--json", "evolve"])
+            .args(args)
+            .arg("--population")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let body = serde_json::from_slice::<serde_json::Value>(&res.stdout).unwrap();
+        (res.status.success(), body)
+    };
+    let (ok, report) = cli(&["score", "--receipts", receipt]);
+    assert!(ok, "{report}");
+    assert_eq!(report["valid_receipts_processed"], 1);
+    assert_eq!(report["population_written"], false);
+    let (ok, report) = cli(&["recombine"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["population_written"], false);
+    let (ok, report) = cli(&[
+        "score",
+        "--receipts",
+        receipt,
+        "--out",
+        path.to_str().unwrap(),
+    ]);
+    assert!(!ok);
+    assert_eq!(report["diagnostics"][0]["code"], "E_UNSIGNED_UPDATE");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let (ok, report) = cli(&["replay", receipt, "examples/raytracer.bf"]);
+    assert!(ok, "{report}");
+    assert_eq!(report["module_counters_verified"], true);
+    let (ok, report) = cli(&["replay", receipt, "examples/core.bf"]);
+    assert!(!ok);
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "E_RECEIPT_WITNESS_MISMATCH"
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

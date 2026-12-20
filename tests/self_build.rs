@@ -1,0 +1,301 @@
+use baifai::binary::{decode_module, encode_module};
+use baifai::selfhost::self_build;
+use baifai::source::{expand_type_pool, module_to_source};
+use baifai::wire::{decode_wire_json, decode_wire_value};
+use serde_json::{json, Value};
+use std::process::Command;
+
+const SOURCE: &[u8] = include_bytes!("../compiler/compiler.bf2.json");
+
+fn compiler() -> Vec<u8> {
+    encode_module(&decode_wire_json(SOURCE).unwrap()).unwrap()
+}
+
+#[test]
+fn compiler_source_has_no_stale_references_and_roundtrips() {
+    let mut source: Value = serde_json::from_slice(SOURCE).unwrap();
+    let module = decode_wire_value(&source).unwrap();
+    assert_eq!(module_to_source(&module).unwrap(), source);
+    assert!(!source.to_string().contains("\"call\",\"#"));
+    assert!(!module.has_holes());
+    assert!(module.nodes.values().all(|n| n.effects.is_empty()));
+    expand_type_pool(&mut source).unwrap();
+    assert!(SOURCE.len() * 2 < serde_json::to_vec(&source).unwrap().len());
+    assert_eq!(decode_wire_value(&source).unwrap(), module);
+    for name in ["core", "io", "holes", "raytracer", "selfhost"] {
+        let binary = std::fs::read(format!("examples/{name}.bf")).unwrap();
+        let editable = module_to_source(&decode_module(&binary).unwrap()).unwrap();
+        let rebuilt = encode_module(&decode_wire_value(&editable).unwrap()).unwrap();
+        assert_eq!(rebuilt, binary);
+    }
+}
+
+#[test]
+fn both_compilers_understand_pooled_types_and_reject_invalid_references() {
+    let guest = compiler();
+    let mut doc = json!({"ir_version":2,"name":"novel","type_pool":[{"list":"i64"},{"sum":["unit","str"]}],
+        "declarations":[{"k":"fn","bind":"make","in":[{"tuple":[0,1]}],"out":0,"eff":[],
+            "body":{"b":[{"p":[],"i":[[0,"list_of","i64",0,1,999],[1,"map_new","str",0],[2,"inj",0,1,null]],"t":["ret","%0"]}]}}]});
+    let wire = serde_json::to_vec(&doc).unwrap();
+    let build = self_build(&guest, &wire, 5_000_000, false, true).unwrap();
+    assert_eq!(build.report["cross_checked"], true);
+    assert_eq!(
+        build.bytes,
+        encode_module(&decode_wire_json(&wire).unwrap()).unwrap()
+    );
+    let mut changed = doc.clone();
+    changed["declarations"][0]["body"]["b"][0]["i"][0][5] = json!(1234);
+    let changed = self_build(
+        &guest,
+        &serde_json::to_vec(&changed).unwrap(),
+        5_000_000,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_ne!(build.bytes, changed.bytes);
+    for pool in [json!([]), json!([0]), json!([{"list":0}]), json!({})] {
+        doc["type_pool"] = pool;
+        assert!(decode_wire_value(&doc).is_err());
+        let result = self_build(
+            &guest,
+            &serde_json::to_vec(&doc).unwrap(),
+            5_000_000,
+            false,
+            false,
+        );
+        assert!(matches!(result,Err(ref d) if d[0].code=="E_WIRE"));
+    }
+}
+
+#[test]
+fn guest_build_checks_abi_holes_and_budget_before_returning_bytes() {
+    let guest = compiler();
+    let wire = include_bytes!("../examples/holes.wire.json");
+    assert!(
+        matches!(self_build(&guest,wire,2_000_000,false,false),Err(ref d) if d[0].code=="E_PARTIAL_MODULE")
+    );
+    assert_eq!(
+        self_build(&guest, wire, 2_000_000, true, false)
+            .unwrap()
+            .bytes,
+        include_bytes!("../examples/holes.bf")
+    );
+    assert!(matches!(self_build(&guest,wire,1,false,false),Err(ref d) if d[0].code=="E_RESOURCE"));
+    let mut bad = decode_module(&guest).unwrap();
+    bad.aliases.insert(
+        "selfhost.compile_wire_to_bf".to_owned(),
+        bad.aliases["selfhost.check_bf"],
+    );
+    assert!(
+        matches!(self_build(&encode_module(&bad).unwrap(),wire,1,false,false),Err(ref d) if d[0].code=="E_BOOTSTRAP")
+    );
+}
+
+#[test]
+fn failed_bootstrap_and_failed_build_preserve_previous_output() {
+    let out = std::env::temp_dir().join(format!("baifai-build-{}-sentinel.bf", std::process::id()));
+    std::fs::write(&out, b"last good build").unwrap();
+    for args in [
+        vec![
+            "bootstrap",
+            "--stage1",
+            "examples/core.bf",
+            "--wire",
+            "examples/io.wire.json",
+            "--output-stage2",
+        ],
+        vec![
+            "self-build",
+            "--compiler",
+            "examples/selfhost.bf",
+            "examples/holes.wire.json",
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .arg("--json")
+            .args(args)
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(matches!(
+            response["diagnostics"][0]["code"].as_str(),
+            Some("E_BOOTSTRAP_MISMATCH" | "E_PARTIAL_MODULE")
+        ));
+        assert_eq!(std::fs::read(&out).unwrap(), b"last good build");
+    }
+    std::fs::remove_file(out).unwrap();
+}
+
+#[test]
+fn compiler_refines_tied_mutual_recursion_independently_of_source_order() {
+    let guest = compiler();
+    for n in [2, 3, 5] {
+        let mut ids = Vec::new();
+        for reverse in [false, true] {
+            let name = |i: usize| format!("role{}", if reverse { n - 1 - i } else { i });
+            let mut decls: Vec<_>=(0..n).map(|i|json!({
+                "k":"fn","bind":name(i),"in":["i64"],"out":"i64","eff":[],
+                "dec":{"b":[{"p":[],"i":[],"t":["ret","$0"]}]},
+                "body":{"b":[
+                    {"p":[],"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},
+                    {"p":[],"i":[],"t":["ret",if n>2 && i==n-1 {7} else {0}]},
+                    {"p":[],"i":[[1,"sub","$0",1],[2,"call",format!("@{}",name((i+1)%n)),"%1"]],"t":["ret","%2"]}
+                ]}
+            })).collect();
+            if reverse {
+                decls.reverse();
+            }
+            let wire =
+                serde_json::to_vec(&json!({"ir_version":2,"name":"cycle","declarations":decls}))
+                    .unwrap();
+            let built = self_build(&guest, &wire, 5_000_000, false, true).unwrap();
+            let module = decode_module(&built.bytes).unwrap();
+            ids.push(module.aliases[&name(0)]);
+        }
+        // With no distinguishing constant the two-cycle has a genuine symmetry.
+        if n > 2 {
+            assert_eq!(ids[0], ids[1]);
+        }
+    }
+}
+
+#[test]
+fn source_export_preserves_reserved_names_and_tied_scc_identities() {
+    let guest = compiler();
+    let mut base = decode_wire_value(&json!({
+        "ir_version":2, "name":"aliases", "declarations":[
+            {"k":"fn","bind":"z","in":[],"out":"i64","eff":[],
+             "body":{"b":[{"p":[],"i":[],"t":["ret",42]}]}},
+            {"k":"fn","bind":"caller","in":[],"out":"i64","eff":[],
+             "body":{"b":[{"p":[],"i":[[0,"call","@z"]],"t":["ret","%0"]}]}}
+        ]
+    }))
+    .unwrap();
+    let target = base.aliases.remove("z").unwrap();
+    base.aliases.insert("self".into(), target);
+    let mut both = base.clone();
+    both.aliases.insert("".into(), target);
+    both.aliases.insert("z".into(), target);
+    let peer = |name: &str, other: &str| {
+        json!({
+            "k":"fn","bind":name,"in":["i64"],"out":"i64","eff":[],
+            "dec":{"b":[{"p":[],"i":[],"t":["ret","$0"]}]},
+            "body":{"b":[
+                {"p":[],"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},
+                {"p":[],"i":[],"t":["ret",0]},
+                {"p":[],"i":[[1,"sub","$0",1],[2,"call",other,"%1"]],"t":["ret","%2"]}
+            ]}
+        })
+    };
+    let tied = decode_wire_value(&json!({"ir_version":2,"name":"tied",
+        "aliases":{"a":"@right"},
+        "declarations":[peer("left","@right"),peer("right","@left")]
+    }))
+    .unwrap();
+    for module in [base, both, tied] {
+        let source = module_to_source(&module).unwrap();
+        let rebuilt = self_build(
+            &guest,
+            &serde_json::to_vec(&source).unwrap(),
+            5_000_000,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(rebuilt.bytes, encode_module(&module).unwrap());
+    }
+}
+
+#[test]
+fn guest_rejects_wrong_json_kinds_instead_of_reading_empty_collections() {
+    let guest = compiler();
+    let valid = json!({"ir_version":2,"name":"kinds","aliases":{},"declarations":[{
+        "k":"test","bind":"t","in":[],"out":"unit","eff":[],
+        "mocks":{"clock":[1],"fs":{"x":"ok"}},
+        "body":{"b":[{"p":[],"i":[],"t":["ret",null]}]}
+    }]});
+    self_build(
+        &guest,
+        &serde_json::to_vec(&valid).unwrap(),
+        5_000_000,
+        false,
+        true,
+    )
+    .unwrap();
+    for (path, wrong) in [
+        ("/aliases", json!([])),
+        ("/aliases", json!({"other":12})),
+        ("/declarations/0/in", json!("i64")),
+        ("/declarations/0/eff", json!("io.out")),
+        ("/declarations/0/body/b/0/p", json!(false)),
+        ("/declarations/0/body/b/0/i", json!({})),
+        ("/declarations/0/mocks", json!([])),
+        ("/declarations/0/mocks/clock", json!(1)),
+        ("/declarations/0/mocks/clock/0", json!(true)),
+        ("/declarations/0/mocks/fs", json!([])),
+        ("/declarations/0/mocks/fs/x", json!(1)),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(path).unwrap() = wrong;
+        assert!(decode_wire_value(&bad).is_err(), "{path}");
+        let result = self_build(
+            &guest,
+            &serde_json::to_vec(&bad).unwrap(),
+            5_000_000,
+            false,
+            false,
+        );
+        assert!(matches!(result,Err(ref d) if d[0].code=="E_WIRE"), "{path}");
+    }
+}
+
+#[test]
+fn self_build_contributes_measured_work_only_to_active_sessions() {
+    use baifai::evolve::SessionTelemetry;
+    let dir = std::env::temp_dir().join(format!("baifai-guest-session-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = dir.join(".baifai-session.json");
+    std::fs::write(dir.join("compiler.bf"), compiler()).unwrap();
+    let run = |name: &str| {
+        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("examples/{name}.wire.json"));
+        Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .current_dir(&dir)
+            .args(["self-build", "--compiler", "compiler.bf", "--json"])
+            .arg(input)
+            .arg("out.bf")
+            .output()
+            .unwrap()
+    };
+    assert!(run("core").status.success());
+    assert!(!session.exists());
+    SessionTelemetry::default().save(&session);
+    let built = run("core");
+    assert!(built.status.success());
+    let report: Value = serde_json::from_slice(&built.stdout).unwrap();
+    assert!(!run("holes").status.success());
+    let tele = SessionTelemetry::load_or_init(&session, None);
+    assert_eq!(tele.assemble_or_patch_attempts, 2);
+    assert_eq!(tele.failed_check_attempts, 1);
+    assert_eq!(tele.diagnostics_encountered["E_PARTIAL_MODULE"], 1);
+    assert_eq!(
+        tele.last_program_id.as_deref(),
+        report["program_id"].as_str()
+    );
+    assert_eq!(
+        tele.total_vm_steps,
+        report["compile_steps"].as_u64().unwrap()
+    );
+    assert_eq!(
+        tele.wire_bytes_per_node_avg as usize,
+        include_bytes!("../examples/core.wire.json").len() / 6
+    );
+    assert!(tele.genes_exercised.is_empty());
+    for f in ["compiler.bf", "out.bf", ".baifai-session.json"] {
+        std::fs::remove_file(dir.join(f)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
