@@ -180,6 +180,14 @@ enum EvolveCommand {
         #[arg(long = "changed-file")]
         changed_files: Vec<String>,
     },
+    /// Compare paired agent token costs under a fixed plan. Never modifies a population.
+    Compare {
+        plan: PathBuf,
+        results: PathBuf,
+        /// Required when the plan pins a signed population.
+        #[arg(long)]
+        population: Option<PathBuf>,
+    },
     /// Run anti-Sybil Union-Find `\sqrt{k}` Bayesian epoch scoring over verified receipts, culling bad strains and graduating winners.
     Score {
         #[arg(long, default_value = "evolution/population.json")]
@@ -1929,6 +1937,29 @@ fn execute_evolve(
             } else {
                 ExitCode::FAILURE
             })
+        }
+
+        EvolveCommand::Compare {
+            plan,
+            results,
+            population,
+        } => {
+            let population = population
+                .as_deref()
+                .map(|path| {
+                    let m = PopulationManifest::load(path).map_err(|d| vec![d])?;
+                    m.verify_integrity(None, None, true)?;
+                    Ok::<_, Vec<Diagnostic>>(m.manifest_sha256)
+                })
+                .transpose()?;
+            let report = baifai::benchmark::compare(
+                &read_bytes(&plan).map_err(|d| vec![d])?,
+                &read_bytes(&results).map_err(|d| vec![d])?,
+                population.as_deref(),
+            )
+            .map_err(|d| vec![d])?;
+            emit(&report, pretty);
+            Ok(ExitCode::SUCCESS)
         }
 
         EvolveCommand::Score {

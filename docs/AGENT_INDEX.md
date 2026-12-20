@@ -27,6 +27,8 @@ Read or query artifacts in this order:
 
 ## Executable examples
 
+For paired model token measurements see the [benchmark protocol](../bench/README.md) and [development plan](../PLAN.md).
+
 - `examples/core.wire.json` & `examples/core.bf`: proven-total recursion (`math.factorial`), unbounded `2^64` relational/interval proofs (`math.clamp`, `math.abs`), and $O(1)$-stack verified loops (`math.sum_to`).
 - `examples/io.wire.json` & `examples/io.bf`: string manipulation, `io.out` emission, and deterministic algebraic `clock` mocking in tests.
 - `examples/holes.wire.json` & `examples/holes.bf`: partial module containing typed hole `?0` with executable non-hole test paths.

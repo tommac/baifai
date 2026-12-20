@@ -2,12 +2,19 @@
 BAIFAI := target/release/baifai
 SOURCE := compiler/compiler.bf2.json
 OUT := target/baifai
+PYTHON ?= $(if $(wildcard target/bench-env/bin/python),target/bench-env/bin/python,python3)
 
-.PHONY: all host bootstrap rebuild verify
+.PHONY: all host bootstrap rebuild verify bench bench-check
 all: bootstrap
 
 host:
 	cargo build --release --locked
+
+bench-check: host
+	$(PYTHON) bench/pilot.py --check-only
+
+bench: host
+	$(PYTHON) bench/pilot.py
 
 bootstrap: host
 	$(BAIFAI) bootstrap --wire $(SOURCE) --output-stage2 $(OUT)/compiler.bf --json

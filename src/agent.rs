@@ -930,6 +930,13 @@ pub fn language_schema() -> Value {
             "default_safety_floor": 0.75,
             "anti_sybil_weighting": "min(5.0, sqrt(k)) per authenticated identity per epoch",
             "gene_classes": ["prelude", "verifier_tactic", "wire_extension"],
+            "token_benchmark": {
+                "command": "baifai evolve compare PLAN.json RESULTS.json --json",
+                "metric": "all_input_and_output_tokens_including_failures_per_success",
+                "meters": ["provider_usage", "visible_text"],
+                "protocol": "bench/README.md",
+                "advisory_only": true
+            },
             "lateral_transfer": "automated pairwise crossover of compatible active genes",
             "final_session_cycle": "baifai evolve report MODULE.bf"
         },

@@ -20,6 +20,12 @@ make verify
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It works with the existing host executable and compiler.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
+## Measure agent efficiency
+
+The [development plan](PLAN.md) prioritizes **tokens per successful task**. Include learning, generated code, feedback, retries and failed attempts. The [first benchmark](bench/README.md) compares BAIFAI, Python, C, Rust and Go on both creation and modification. It measures visible text with two tokenizers. Full model usage remains a separate study.
+
+Run `make bench-check` to replay the fixed programs. With the [tokenizer setup](bench/README.md#replay-the-fixed-samples), `make bench` also reproduces the token counts. Use `baifai evolve compare` for paired reports across language versions.
+
 ## Work with programs
 
 ```sh

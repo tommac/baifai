@@ -23,6 +23,7 @@ baifai commit BASE.bf PATCH.json OUT.bf [--verify] [--require-proven]
                                         [--allow-partial] [--json]
 baifai sync [--population PATH] [--genes-dir PATH] [--channel adaptive|stable]
 baifai evolve (status | report | propose | quarantine | score | recombine | cluster | replay)
+baifai evolve compare PLAN.json RESULTS.json [--population PATH] [--json]
 baifai bootstrap [--wire PATH] [--seed PATH] [--stage1 PATH] [--corpus-dir PATH]
                  [--max-steps N] [--output-stage2 PATH] [--json]
 baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]

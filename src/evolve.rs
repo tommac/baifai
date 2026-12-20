@@ -47,6 +47,7 @@ pub const CONSTITUTIONAL_CRATE_ALLOWLIST: &[&str] = &["clap", "serde", "serde_js
 /// opening network sockets (`std::net`), or declaring `extern` FFI blocks.
 pub const SANDBOXED_CORE_MODULES: &[&str] = &[
     "agent.rs",
+    "benchmark.rs",
     "binary.rs",
     "cache.rs",
     "check.rs",

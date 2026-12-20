@@ -39,7 +39,13 @@ $b evolve score --receipts evolution/epochs/epoch-002/receipts --json
 - `score` and `recombine` preview changes to a signed population when no signing key is supplied. Check `population_written` in the output. A separate `--out PATH` can save an unsigned simulation. A signed update must verify under the existing roots before it is written.
 - The optional `scored_receipt_ids` set prevents persisted epochs from counting an accepted receipt twice. Older signed manifests omit it and carry no historical deduplication evidence. Do not feed old receipts back into a live selection cycle as new observations. A preview cannot advance the ledger.
 
-## 3. Constitutional Quarantine & PR Structural Boundary Gate (`baifai evolve quarantine`)
+## 3. Compare agent costs
+
+`baifai evolve compare PLAN.json RESULTS.json --json` measures tokens per successful task across a fixed matrix. Use the [benchmark protocol](../bench/README.md) and [development plan](../PLAN.md) for the experiment design and acceptance criteria. Report onboarding and modification costs separately. Include unsuccessful attempts in total consumption.
+
+The existing selection formula uses bytes per node as a proxy. Actual model usage, reconstructed text counts and the compact frontend's lexical counts are distinct measures. Comparison reports are read-only and cannot change signed receipts, population scores or promotion decisions.
+
+## 4. Constitutional Quarantine & PR Structural Boundary Gate (`baifai evolve quarantine`)
 
 GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quarantine` on configured pull requests and pushes. It also checks the [compiler bootstrap and rebuild](SELF_HOSTING.md). The local quarantine command covers seven areas.
 

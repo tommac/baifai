@@ -53,6 +53,9 @@ fn all_normative_documents_and_schemas_are_present_and_valid_json() {
     for path in [
         "TLDR.md",
         "Makefile",
+        "PLAN.md",
+        "bench/README.md",
+        "bench/pilot.py",
         "docs/SELF_HOSTING.md",
         "docs/AGENT_INDEX.md",
         "docs/LANGUAGE.md",
@@ -92,6 +95,9 @@ fn all_normative_documents_and_schemas_are_present_and_valid_json() {
     }
 
     for json_path in [
+        "bench/prompts.json",
+        "bench/edits.json",
+        "bench/pilot-results.json",
         "compiler/compiler.bf2.json",
         "docs/language.json",
         "schemas/module.schema.json",

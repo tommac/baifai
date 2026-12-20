@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod benchmark;
 pub mod binary;
 pub mod cache;
 pub mod check;
