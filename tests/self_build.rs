@@ -346,3 +346,114 @@ fn assemble_requires_the_guest_and_keeps_the_last_good_output() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn packed_transactions_validate_before_publishing_a_word() {
+    use baifai::vm::{run_tests, RuntimeValue as V, Vm, VmConfig};
+
+    let guest = match std::env::var_os("BAIFAI_COMPILER") {
+        Some(pin) => std::fs::read(pin).unwrap(),
+        None => compiler(), // Stage 0 for a standalone cargo test.
+    };
+    let mut src = include_str!("../examples/packed.bfc").to_owned();
+    src.push_str(
+        r#"
+packed Full(v i64)
+packed Edge(lo u63 sign i1)
+packed Signed(z i4 a i4)
+packed Flags(a B b B)
+test extremes:(do
+  (assert (== (field Full v (txn Full 0 true v -9223372036854775808)) -9223372036854775808))
+  (assert (== (txn Edge 0 true sign -1 lo 9223372036854775807) -1))
+  (assert (== (field Edge sign -1) -1))
+  (assert (== (field Edge lo -1) 9223372036854775807))
+  (assert (== (cas Signed 248 0 -8 -1) 255))
+  (assert (== (cas Signed 248 1 -1 7) 120))
+  (assert (== (cas Flags 2 1 true false) 0))
+  (assert (== (cas Flags 2 0 false true) 3))
+  (assert (== (@cas 513 -1 1 0) 513))
+  (assert (== (@cas 513 -9223372036854775808 1 0) 513))
+  (assert (== (@cas 513 8 1 0) 513))
+  (assert (== (@cas 513 1 2 256) 513))
+  (assert (== (@cas 513 0 1 -1) 513)))
+"#,
+    );
+    let built = self_build(&guest, src.as_bytes(), 5_000_000, false, true).unwrap();
+    assert_eq!(built.report["cross_checked"], true);
+    let module = decode_module(&built.bytes).unwrap();
+    let tests = run_tests(&module, &VmConfig::pure_default());
+    assert_eq!(tests.len(), 3);
+    assert!(tests.iter().all(|t| t.passed()), "{tests:?}");
+
+    let checked = module.resolve_node("checked").unwrap();
+    // Exhaust every signed delta, its two neighboring invalid values, both
+    // guard states and unsigned boundaries. Also retain unrelated high bits.
+    for old in [-1, -257] {
+        for code in [-1, 0, 255, 256] {
+            for delta in -65..=64 {
+                let commit = old == -1 && (0..256).contains(&code) && (-64..64).contains(&delta);
+                let word = if commit {
+                    (old & !65535) | ((delta & 127) << 9) | code
+                } else {
+                    old
+                };
+                let result = Vm::new(&module, VmConfig::pure_default(), None)
+                    .eval_function(checked, vec![V::I64(old), V::I64(code), V::I64(delta)])
+                    .unwrap();
+                assert_eq!(result, V::tuple(vec![V::Bool(commit), V::I64(word)]));
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_layouts_and_transactions_reject_invalid_inputs() {
+    for bad in [
+        "packed R()",
+        "packed R(x)",
+        "packed R(x i0)",
+        "packed R(x u64)",
+        "packed R(x i65)",
+        "packed R(x u4294967295)",
+        "packed R(x B y i64)",
+        "packed R(x u1 x u1)",
+        "packed R(x B) packed R(y B)",
+        "packed R(x B) type R = I",
+        "type R = I packed R(x B)",
+        "packed B(x B)",
+        "packed R(x S)",
+    ] {
+        assert!(
+            decode_wire_json(format!("!bf2 m\n{bad}\nfn f 1:$0").as_bytes()).is_err(),
+            "{bad}"
+        );
+    }
+    for bad in [
+        "(field R z $0)",
+        "(field X a $0)",
+        "(field R a true)",
+        "(txn R $0 1 a 1)",
+        "(txn R $0 true)",
+        "(txn R $0 true a)",
+        "(txn R $0 true a 0 a 1)",
+        "(txn R $0 true a true)",
+        "(txn R $0 true b 1)",
+        "(txn R $0 true a 4)",
+        "(txn R $0 true a -1)",
+        "(txn_result R $0 true c -3)",
+        "(txn_result R $0 true c 2)",
+        "(cas R $0 0 1 1)",
+        "(cas X $0 0 1 1)",
+        "(cas P $0 false 1 1)",
+        "(cas P $0 0 1 true)",
+        "(cas P $0 0 true 1)",
+        "(cas P $0 0 1 4)",
+    ] {
+        let src = format!("!bf2 m\npacked R(a u2 b B c i2)\npacked P(a u2 b u2)\nfn f 1:{bad}");
+        assert_eq!(
+            decode_wire_json(src.as_bytes()).unwrap_err()[0].code,
+            "E_COMPACT_SYNTAX",
+            "{bad}"
+        );
+    }
+}

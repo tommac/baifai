@@ -1,0 +1,33 @@
+!bf2 packed
+
+; Validate the pending flag and update all three dispatch fields together.
+packed Job(code u8 pending B delta i7)
+fn dispatch(Job I I)->Job:(txn Job $0 (field Job pending $0) code $1 pending false delta $2)
+fn checked(Job I I)->(* B Job):(txn_result Job $0 (field Job pending $0) code $1 pending false delta $2)
+
+; Compare and replace one byte in the OS benchmark's two-key store.
+packed Pair(lo u8 hi u8)
+fn cas 4:(cas Pair $0 $1 $2 $3)
+
+test dispatch_tx:(let ((old 65792)
+                       (sent (@dispatch old 97 -64)))
+  (do
+    (assert (== (field Job code sent) 97))
+    (assert (== (field Job delta sent) -64))
+    (assert (== (field Job pending sent) false))
+    (assert (== (>>> sent 16) 1))
+    (assert (== (@dispatch sent 0 0) sent))
+    (assert (== (@dispatch old -1 0) old))
+    (assert (== (@dispatch old 256 0) old))
+    (assert (== (@dispatch old 97 64) old))
+    (assert (== (@dispatch old 97 -65) old))
+    (assert (.0 (@checked old 97 -64)))
+    (assert (== (.1 (@checked old 97 -64)) sent))
+    (assert (== (.0 (@checked old 97 -65)) false))
+    (assert (== (.1 (@checked old 97 -65)) old))))
+
+test cas_tx:(do
+  (assert (== (@cas 513 0 1 3) 515))
+  (assert (== (@cas 513 1 2 3) 769))
+  (assert (== (@cas 513 1 1 3) 513))
+  (assert (== (@cas 513 2 2 3) 513)))

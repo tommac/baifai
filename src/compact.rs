@@ -500,8 +500,81 @@ fn ctype_mentions_name(cty: &CType, target: &str) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FieldKind {
+    Boolean,
+    Unsigned,
+    Signed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PackedField {
+    offset: u32,
+    width: u32,
+    kind: FieldKind,
+}
+
+impl PackedField {
+    fn ty(self) -> Type {
+        match self.kind {
+            FieldKind::Boolean => Type::Bool,
+            _ => Type::I64,
+        }
+    }
+
+    fn parse(ty: &Form, offset: u32) -> Result<Self, Diagnostic> {
+        let invalid = || {
+            syntax_err(
+                ty.span(),
+                "expected packed field type B, u1..u63 or i1..i64",
+            )
+        };
+        let name = ty.as_sym().ok_or_else(invalid)?;
+        let (kind, width) = if name == "B" {
+            (FieldKind::Boolean, 1)
+        } else {
+            let (kind, digits, max) = if let Some(n) = name.strip_prefix('u') {
+                (FieldKind::Unsigned, n, 63)
+            } else if let Some(n) = name.strip_prefix('i') {
+                (FieldKind::Signed, n, 64)
+            } else {
+                return Err(invalid());
+            };
+            let width = digits.parse::<u32>().map_err(|_| invalid())?;
+            if width == 0 || width > max || width.to_string() != digits {
+                return Err(invalid());
+            }
+            (kind, width)
+        };
+        if width > 64 - offset {
+            return Err(syntax_err(ty.span(), "packed record exceeds 64 bits"));
+        }
+        Ok(Self {
+            offset,
+            width,
+            kind,
+        })
+    }
+
+    fn mask(self) -> u64 {
+        u64::MAX >> (64 - self.width)
+    }
+
+    fn fits(self, value: i64) -> bool {
+        match self.kind {
+            FieldKind::Unsigned => value >= 0 && value as u64 <= self.mask(),
+            FieldKind::Signed => {
+                let shift = 64 - self.width;
+                (value << shift) >> shift == value
+            }
+            FieldKind::Boolean => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct TypeEnv {
+    packed: BTreeMap<String, BTreeMap<String, PackedField>>,
     aliases: BTreeMap<String, TypeAliasDef>,
     adts: BTreeMap<String, AdtDef>,
     rec_adts: BTreeMap<String, RecAdtMeta>,
@@ -511,6 +584,60 @@ struct TypeEnv {
 }
 
 impl TypeEnv {
+    fn register_packed(&mut self, name: String, fields: Form, sp: Span) -> Result<(), Diagnostic> {
+        if self.aliases.contains_key(&name)
+            || self.adts.contains_key(&name)
+            || matches!(name.as_str(), "U" | "B" | "I" | "Y" | "S")
+            || !matches!(parse_angle_type_str(&name, sp)?, CType::Name(_))
+        {
+            return Err(syntax_err(
+                sp,
+                format!("duplicate or reserved packed type '{name}'"),
+            ));
+        }
+        let Form::Paren(items, _) = fields else {
+            return Err(syntax_err(sp, "expected packed Name(field type ...)"));
+        };
+        if items.is_empty() || items.len() % 2 != 0 {
+            return Err(syntax_err(sp, "packed requires field and type pairs"));
+        }
+        let mut layout = BTreeMap::new();
+        let mut offset = 0;
+        for pair in items.chunks_exact(2) {
+            let key = pair[0]
+                .as_sym()
+                .ok_or_else(|| syntax_err(pair[0].span(), "expected field name"))?;
+            let field = PackedField::parse(&pair[1], offset)?;
+            if layout.insert(key.to_owned(), field).is_some() {
+                return Err(syntax_err(
+                    pair[0].span(),
+                    format!("duplicate field '{key}'"),
+                ));
+            }
+            offset += field.width;
+        }
+        self.packed.insert(name.clone(), layout);
+        self.aliases.insert(
+            name,
+            TypeAliasDef {
+                tparams: vec![],
+                body: CType::I64,
+            },
+        );
+        Ok(())
+    }
+
+    fn packed_field(&self, layout: &Form, key: &Form) -> Result<PackedField, Diagnostic> {
+        let fields = layout
+            .as_sym()
+            .and_then(|name| self.packed.get(name))
+            .ok_or_else(|| syntax_err(layout.span(), "unknown packed record"))?;
+        key.as_sym()
+            .and_then(|name| fields.get(name))
+            .copied()
+            .ok_or_else(|| syntax_err(key.span(), "unknown packed field"))
+    }
+
     fn register_adt(&mut self, def: AdtDef, span: Span) -> Result<(), Diagnostic> {
         if self.adts.contains_key(&def.name) || self.aliases.contains_key(&def.name) {
             return Err(syntax_err(
@@ -2531,6 +2658,177 @@ impl<'a> RegionBuilder<'a> {
         }
     }
 
+    fn read_field(&mut self, field: PackedField, word: Operand) -> Operand {
+        if matches!(field.kind, FieldKind::Signed) {
+            // Slide the field's sign bit to bit 63, then sign extend.
+            let shift = 64 - field.width;
+            let high = self.emit(
+                InstOp::Shl(word, Operand::I64((shift - field.offset) as i64)),
+                Type::I64,
+            );
+            return self.emit(InstOp::Shr(high, Operand::I64(shift as i64)), Type::I64);
+        }
+        let v = self.emit(
+            InstOp::UShr(word, Operand::I64(field.offset as i64)),
+            Type::I64,
+        );
+        let low = self.emit(
+            InstOp::BitAnd(v, Operand::I64(field.mask() as i64)),
+            Type::I64,
+        );
+        if matches!(field.kind, FieldKind::Boolean) {
+            self.emit(InstOp::Ne(low, Operand::I64(0)), Type::Bool)
+        } else {
+            low
+        }
+    }
+
+    fn replace_field(&mut self, field: PackedField, word: Operand, value: Operand) -> Operand {
+        let mask = field.mask();
+        let keep = self.emit(
+            InstOp::BitAnd(word, Operand::I64(!(mask << field.offset) as i64)),
+            Type::I64,
+        );
+        let low = self.emit(InstOp::BitAnd(value, Operand::I64(mask as i64)), Type::I64);
+        let insert = self.emit(
+            InstOp::Shl(low, Operand::I64(field.offset as i64)),
+            Type::I64,
+        );
+        self.emit(InstOp::BitOr(keep, insert), Type::I64)
+    }
+
+    fn checked_field_value(
+        &mut self,
+        field: PackedField,
+        value: Operand,
+        commit: &mut Operand,
+        sp: Span,
+    ) -> Result<Operand, Diagnostic> {
+        if self.operand_type(&value) != field.ty() {
+            return Err(syntax_err(sp, "transaction field type mismatch"));
+        }
+        if matches!(field.kind, FieldKind::Boolean) {
+            return Ok(self.emit(
+                InstOp::Sel(value, Operand::I64(1), Operand::I64(0)),
+                Type::I64,
+            ));
+        }
+        if let Operand::I64(n) = value {
+            if !field.fits(n) {
+                return Err(syntax_err(sp, "integer outside packed field range"));
+            }
+        } else if field.width < 64 {
+            // A dynamic value fits iff decoding its low bits restores the input.
+            let low = self.read_field(PackedField { offset: 0, ..field }, value.clone());
+            let fits = self.emit(InstOp::Eq(low, value.clone()), Type::Bool);
+            *commit = self.emit(InstOp::And(commit.clone(), fits), Type::Bool);
+        }
+        Ok(value)
+    }
+
+    fn lower_cas(
+        &mut self,
+        args: &[Form],
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let fields = args[0]
+            .as_sym()
+            .and_then(|name| self.mb.tenv.packed.get(name))
+            .ok_or_else(|| syntax_err(args[0].span(), "unknown packed record"))?;
+        let field = fields
+            .values()
+            .find(|f| f.offset == 0)
+            .copied()
+            .ok_or_else(|| syntax_err(args[0].span(), "empty packed record"))?;
+        if !fields
+            .values()
+            .all(|f| f.kind == field.kind && f.width == field.width)
+        {
+            return Err(syntax_err(
+                args[0].span(),
+                "cas requires identically typed fields",
+            ));
+        }
+        let count = Operand::I64(fields.len() as i64);
+        let original = self.lower_expr(&args[1], locals)?;
+        let index = self.lower_expr(&args[2], locals)?;
+        let expected = self.lower_expr(&args[3], locals)?;
+        let replacement = self.lower_expr(&args[4], locals)?;
+        if self.operand_type(&original) != Type::I64
+            || self.operand_type(&index) != Type::I64
+            || self.operand_type(&expected) != field.ty()
+        {
+            return Err(syntax_err(
+                args[1].span(),
+                "cas expects i64 word, i64 index and typed field values",
+            ));
+        }
+        // Invalid indices must leave the original intact even if the shift wraps.
+        let lo = self.emit(InstOp::Ge(index.clone(), Operand::I64(0)), Type::Bool);
+        let hi = self.emit(InstOp::Lt(index.clone(), count), Type::Bool);
+        let valid = self.emit(InstOp::And(lo, hi), Type::Bool);
+        let shift = self.emit(
+            InstOp::WMul(index, Operand::I64(field.width as i64)),
+            Type::I64,
+        );
+        let aligned = self.emit(InstOp::UShr(original.clone(), shift.clone()), Type::I64);
+        let old = self.read_field(field, aligned.clone());
+        let matched = self.emit(InstOp::Eq(old, expected), Type::Bool);
+        let mut commit = self.emit(InstOp::And(valid, matched), Type::Bool);
+        let raw = self.checked_field_value(field, replacement, &mut commit, args[4].span())?;
+        let delta = self.emit(InstOp::BitXor(aligned, raw), Type::I64);
+        let low = self.emit(
+            InstOp::BitAnd(delta, Operand::I64(field.mask() as i64)),
+            Type::I64,
+        );
+        let patch = self.emit(InstOp::Shl(low, shift), Type::I64);
+        let next = self.emit(InstOp::BitXor(original.clone(), patch), Type::I64);
+        Ok(self.emit(InstOp::Sel(commit, next, original), Type::I64))
+    }
+
+    fn lower_transaction(
+        &mut self,
+        args: &[Form],
+        sp: Span,
+        locals: &BTreeMap<String, Operand>,
+        with_status: bool,
+    ) -> Result<Operand, Diagnostic> {
+        if args.len() < 5 || args.len() % 2 == 0 {
+            return Err(syntax_err(
+                sp,
+                "expected (txn Layout word guard field value ...)",
+            ));
+        }
+        let original = self.lower_expr(&args[1], locals)?;
+        let mut commit = self.lower_expr(&args[2], locals)?;
+        if self.operand_type(&original) != Type::I64 || self.operand_type(&commit) != Type::Bool {
+            return Err(syntax_err(
+                sp,
+                "txn requires an i64 word and a boolean guard",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let mut next = original.clone();
+        for pair in args[3..].chunks_exact(2) {
+            let field = self.mb.tenv.packed_field(&args[0], &pair[0])?;
+            if !seen.insert(field.offset) {
+                return Err(syntax_err(pair[0].span(), "duplicate transaction field"));
+            }
+            let value = self.lower_expr(&pair[1], locals)?;
+            let raw = self.checked_field_value(field, value, &mut commit, pair[1].span())?;
+            next = self.replace_field(field, next, raw);
+        }
+        let word = self.emit(InstOp::Sel(commit.clone(), next, original), Type::I64);
+        if with_status {
+            Ok(self.emit(
+                InstOp::Tup(vec![commit, word]),
+                Type::Tuple(vec![Type::Bool, Type::I64]),
+            ))
+        } else {
+            Ok(word)
+        }
+    }
+
     fn lower_compound_expr(
         &mut self,
         head: &str,
@@ -3780,6 +4078,22 @@ impl<'a> RegionBuilder<'a> {
                 };
                 return Ok(self.emit(op, Type::Bool));
             }
+            "field" => {
+                exact(3)?;
+                let field = self.mb.tenv.packed_field(&args[0], &args[1])?;
+                let word = self.lower_expr(&args[2], locals)?;
+                if self.operand_type(&word) != Type::I64 {
+                    return Err(syntax_err(args[2].span(), "field requires an i64 word"));
+                }
+                return Ok(self.read_field(field, word));
+            }
+            "cas" => {
+                exact(5)?;
+                return self.lower_cas(args, locals);
+            }
+            "txn" | "txn_result" => {
+                return self.lower_transaction(args, sp, locals, head == "txn_result");
+            }
             "bits" | "putbits" => {
                 exact(if head == "bits" { 3 } else { 4 })?;
                 let literal = |f: &Form| {
@@ -3797,21 +4111,17 @@ impl<'a> RegionBuilder<'a> {
                 if offset >= 64 || width == 0 || width > 64 - offset {
                     return Err(syntax_err(sp, "empty or out-of-range i64 bit field"));
                 }
-                let mask = u64::MAX >> (64 - width);
+                let field = PackedField {
+                    offset,
+                    width,
+                    kind: FieldKind::Unsigned,
+                };
                 let word = self.lower_expr(&args[0], locals)?;
-                let shift = Operand::I64(offset as i64);
                 if head == "bits" {
-                    let v = self.emit(InstOp::UShr(word, shift), Type::I64);
-                    return Ok(self.emit(InstOp::BitAnd(v, Operand::I64(mask as i64)), Type::I64));
+                    return Ok(self.read_field(field, word));
                 }
                 let value = self.lower_expr(&args[3], locals)?;
-                let keep = self.emit(
-                    InstOp::BitAnd(word, Operand::I64(!(mask << offset) as i64)),
-                    Type::I64,
-                );
-                let low = self.emit(InstOp::BitAnd(value, Operand::I64(mask as i64)), Type::I64);
-                let insert = self.emit(InstOp::Shl(low, shift), Type::I64);
-                return Ok(self.emit(InstOp::BitOr(keep, insert), Type::I64));
+                return Ok(self.replace_field(field, word, value));
             }
             "sel" => {
                 exact(3)?;
@@ -5647,11 +5957,22 @@ fn decode_compact_str_with_genes(
     }
 
     while r.peek().is_some() {
-        let (kw, sp) =
-            r.expect_sym("top-level declaration ('type', 'adt', 'fn', 'test', or 'alias')")?;
+        let (kw, sp) = r.expect_sym(
+            "top-level declaration ('type', 'packed', 'adt', 'fn', 'test', or 'alias')",
+        )?;
         match kw.as_str() {
+            "packed" => {
+                let (name, _) = r.expect_sym("packed record name")?;
+                tenv.register_packed(name, r.next_form()?, sp)?;
+            }
             "type" => {
                 let (tname, _) = r.expect_sym("type alias name")?;
+                if tenv.packed.contains_key(&tname) {
+                    return Err(syntax_err(
+                        sp,
+                        "cannot replace a packed record with a type alias",
+                    ));
+                }
                 let mut tparams = parse_optional_tparams(&mut r)?;
                 if !r.eat_sym("=") {
                     return Err(syntax_err(sp, "expected '=' in 'type Name = ...'"));
@@ -5834,6 +6155,12 @@ fn decode_compact_str_with_genes(
                 let body = parse_ctype(&r.next_form()?)?;
                 if tparams.is_empty() {
                     tparams = infer_debruijn_tparams(&[&body]);
+                }
+                if tenv.packed.contains_key(other) {
+                    return Err(syntax_err(
+                        sp,
+                        "cannot replace a packed record with a type alias",
+                    ));
                 }
                 tenv.aliases
                     .insert(other.to_owned(), TypeAliasDef { tparams, body });

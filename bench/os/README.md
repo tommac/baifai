@@ -22,3 +22,9 @@ Run `make os-bench-check` for the deterministic checks. Use the [tokenizer setup
 ### Fresh signature trial
 
 The [follow-up](signature-trial.md) was frozen in `084dd81`. Both fresh submissions passed all 896 checks with no repairs. The prompt shrank by four tokens. With the replies included, Astra used 801 tokens (42 fewer) and Sol used 830 (8 fewer) on both tokenizers. See the [full measurements](signature-results.json). The two models also changed their implementations. The additional variation cannot be attributed to the signature alone. The best Python result in this workload remains 588 visible tokens.
+
+### Packed compare-and-swap replay
+
+The [packed experiment](packed.py) replaces just the two-key store in each recorded short-signature answer. It includes both the new `packed Pair` declaration and the `cas` function from [the executable example](../../examples/packed.bfc). All four programs passed all 896 checks each. Visible source fell from 383 to 343 tokens for Astra and from 412 to 349 for Sol on both tokenizers. The [report](packed-results.json) records a retrospective edit. It measures source length only. Re-run with fresh agents to measure what it costs to teach and use the operation.
+
+After `make rebuild`, use `python3 -B bench/os/packed.py --check-only` for correctness alone. With the [tokenizer setup](../README.md), run `target/bench-env/bin/python -B bench/os/packed.py` and compare `target/bench/os/packed.json` with `bench/os/packed-results.json`.

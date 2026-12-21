@@ -81,3 +81,22 @@ The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 
 `fn f 4:expr` expands to `fn f(I I I I)->I:expr`. Any single digit from 0 through 8 gives that many signed 64-bit inputs and one signed 64-bit result. Ordinary signatures remain available.
 
 `(bits word offset width)` extracts an unsigned field with a logical right shift and mask. `(putbits word offset width value)` replaces only that field with the low bits of value. The offset and width are integer literals. The field must fit in 64 bits and must be nonempty. Both forms expand to existing v2 instructions. A full-width result retains the signed i64 bit pattern.
+
+### Packed records and transactions
+
+```text
+packed Job(code u8 pending B delta i7)
+fn dispatch(Job I I)->Job:(txn Job $0 (field Job pending $0) code $1 pending false delta $2)
+
+packed Pair(lo u8 hi u8)
+fn cas 4:(cas Pair $0 $1 $2 $3)
+```
+
+`packed` gives an i64 a named structural layout. Fields occupy consecutive bits from least to most significant in declaration order. Use `B` for one boolean bit, `u1` through `u63` for unsigned integers, or `i1` through `i64` for signed two’s-complement integers. The layout must be nonempty, fit in 64 bits and have unique names. The layout name is an i64 type alias, so callers can pass raw words and explicitly reinterpret them with another layout.
+
+- `(field Layout name word)` returns a boolean or a zero- or sign-extended i64.
+- `(txn Layout word guard name value ...)` computes one new word. The guard must be boolean. Give each updated field once and use its declared type. All updates commit together if the guard holds and every value fits. Otherwise the result is the original word. Untouched fields and unused bits always survive. Start with zero to construct a record.
+- `(txn_result Layout word guard name value ...)` returns `(* B Layout)` with the commit flag and the resulting word. This distinguishes a successful no-op from rejection.
+- `(cas Layout word index expected replacement)` works on layouts with identically typed fields. It updates the zero-based field only if its current value equals the expected value. Invalid indices, mismatches and out-of-range dynamic replacements return the original word.
+
+Wrong types, repeated or unknown fields and out-of-range replacement literals fail during compact lowering. The BAIFAI guest compiles these forms after expansion into existing v2 operations. Arguments evaluate eagerly, even on a false guard. The transaction covers only the returned immutable word. Calls, traps and I/O in argument expressions retain their usual behavior. Shared-memory synchronization and durable storage require separate mechanisms. See [the executable example](../examples/packed.bfc) for rollback and byte replacement.
