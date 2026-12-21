@@ -598,21 +598,21 @@ impl TypeEnv {
         let Form::Paren(items, _) = fields else {
             return Err(syntax_err(sp, "expected packed Name(field type ...)"));
         };
-        if items.is_empty() || items.len() % 2 != 0 {
+        if items.is_empty() {
             return Err(syntax_err(sp, "packed requires field and type pairs"));
         }
         let mut layout = BTreeMap::new();
         let mut offset = 0;
-        for pair in items.chunks_exact(2) {
-            let key = pair[0]
+        for pair in items.chunks(2) {
+            let [name, ty] = pair else {
+                return Err(syntax_err(sp, "packed requires field and type pairs"));
+            };
+            let key = name
                 .as_sym()
-                .ok_or_else(|| syntax_err(pair[0].span(), "expected field name"))?;
-            let field = PackedField::parse(&pair[1], offset)?;
+                .ok_or_else(|| syntax_err(name.span(), "expected field name"))?;
+            let field = PackedField::parse(ty, offset)?;
             if layout.insert(key.to_owned(), field).is_some() {
-                return Err(syntax_err(
-                    pair[0].span(),
-                    format!("duplicate field '{key}'"),
-                ));
+                return Err(syntax_err(name.span(), format!("duplicate field '{key}'")));
             }
             offset += field.width;
         }
@@ -2793,7 +2793,7 @@ impl<'a> RegionBuilder<'a> {
         locals: &BTreeMap<String, Operand>,
         with_status: bool,
     ) -> Result<Operand, Diagnostic> {
-        if args.len() < 5 || args.len() % 2 == 0 {
+        if args.len() < 5 {
             return Err(syntax_err(
                 sp,
                 "expected (txn Layout word guard field value ...)",
@@ -2809,13 +2809,16 @@ impl<'a> RegionBuilder<'a> {
         }
         let mut seen = BTreeSet::new();
         let mut next = original.clone();
-        for pair in args[3..].chunks_exact(2) {
-            let field = self.mb.tenv.packed_field(&args[0], &pair[0])?;
+        for pair in args[3..].chunks(2) {
+            let [key, expression] = pair else {
+                return Err(syntax_err(sp, "txn requires field and value pairs"));
+            };
+            let field = self.mb.tenv.packed_field(&args[0], key)?;
             if !seen.insert(field.offset) {
-                return Err(syntax_err(pair[0].span(), "duplicate transaction field"));
+                return Err(syntax_err(key.span(), "duplicate transaction field"));
             }
-            let value = self.lower_expr(&pair[1], locals)?;
-            let raw = self.checked_field_value(field, value, &mut commit, pair[1].span())?;
+            let value = self.lower_expr(expression, locals)?;
+            let raw = self.checked_field_value(field, value, &mut commit, expression.span())?;
             next = self.replace_field(field, next, raw);
         }
         let word = self.emit(InstOp::Sel(commit.clone(), next, original), Type::I64);
