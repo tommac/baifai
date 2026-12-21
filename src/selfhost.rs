@@ -211,16 +211,56 @@ pub fn self_build(
     allow_partial: bool,
     cross_check: bool,
 ) -> Checked<Build> {
+    self_build_limited(
+        compiler,
+        wire,
+        max_steps,
+        allow_partial,
+        cross_check,
+        None,
+        None,
+    )
+}
+
+/// Budget the guest invocation independently of the host's reference build.
+/// No output is returned on a resource failure.
+pub fn self_build_limited(
+    compiler: &[u8],
+    wire: &[u8],
+    max_steps: usize,
+    allow_partial: bool,
+    cross_check: bool,
+    max_heap_bytes: Option<usize>,
+    max_output_bytes: Option<usize>,
+) -> Checked<Build> {
     if !crate::wire::is_json_wire_input(wire) {
         let module = checked(Compiler::without_cache().compile_wire(wire, "compact"))?;
-        let mut build = compile_lowered(compiler, &module, max_steps, allow_partial)?;
+        let mut build = compile_lowered_limited(
+            compiler,
+            &module,
+            max_steps,
+            allow_partial,
+            max_heap_bytes,
+            max_output_bytes,
+        )?;
         build.report["source_sha256"] = json!(sha256_hex(wire));
         build.report["frontend"] = json!("compact");
         return Ok(build);
     }
-    let guest = Guest::load(compiler, max_steps)?;
+    let mut guest = Guest::load(compiler, max_steps)?;
+    guest.config.max_heap_bytes = max_heap_bytes;
+    guest.config.max_output_bytes = Some(0);
     let result = guest.compile(wire)?;
     let bytes = result.bytes()?;
+    if let Some(limit) = max_output_bytes.filter(|&limit| bytes.len() > limit) {
+        return Err(vec![Diagnostic::error(
+            "E_RESOURCE",
+            "guest binary exceeds output limit",
+        )
+        .detail("resource", "output_bytes")
+        .detail("limit", limit)
+        .detail("bytes", bytes.len())]);
+    }
     let module = checked(Compiler::without_cache().compile_bytes(bytes, "guest output"))?;
     if module.has_holes() && !allow_partial {
         return Err(vec![Diagnostic::error(
@@ -256,9 +296,28 @@ pub fn compile_lowered(
     max_steps: usize,
     allow_partial: bool,
 ) -> Checked<Build> {
+    compile_lowered_limited(compiler, module, max_steps, allow_partial, None, None)
+}
+
+fn compile_lowered_limited(
+    compiler: &[u8],
+    module: &Module,
+    max_steps: usize,
+    allow_partial: bool,
+    max_heap_bytes: Option<usize>,
+    max_output_bytes: Option<usize>,
+) -> Checked<Build> {
     let source = crate::source::module_to_source(module)?;
     let wire = serde_json::to_vec(&source).map_err(|e| error(e.to_string()))?;
-    let mut build = self_build(compiler, &wire, max_steps, allow_partial, false)?;
+    let mut build = self_build_limited(
+        compiler,
+        &wire,
+        max_steps,
+        allow_partial,
+        false,
+        max_heap_bytes,
+        max_output_bytes,
+    )?;
     let mut reference = module.clone();
     reference.certs.clear();
     reference.total_proven = false;

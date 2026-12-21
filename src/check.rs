@@ -549,7 +549,7 @@ impl NodeChecker<'_> {
         let (_reachable, dom) = compute_dominators(region);
         let mut regs: BTreeMap<u32, RegDefInfo> = BTreeMap::new();
 
-        // Pre-scan register definitions in topological block order so forward-block dominance checks
+        // Pre-scan all register definitions so forward-block dominance checks
         // can distinguish `E_UNBOUND_REG` vs `E_DOMINANCE` cleanly, and detect `E_DUPLICATE_REG`.
         for (b_idx, block) in region.blocks.iter().enumerate() {
             for p in &block.params {
@@ -585,8 +585,13 @@ impl NodeChecker<'_> {
             }
         }
 
-        // Now type-check instructions, loop annotations, and terminators in block order `0..B`.
-        for (b_idx, block) in region.blocks.iter().enumerate() {
+        // Strict dominators have strictly smaller dominator sets. Check
+        // definitions before their uses even when the wire lists blocks in
+        // reverse order. Unknown is reserved for actual recovery paths.
+        let mut order: Vec<_> = (0..region.blocks.len()).collect();
+        order.sort_by_key(|&i| dom[i].len());
+        for b_idx in order {
+            let block = &region.blocks[b_idx];
             for (i_idx, inst) in block.insts.iter().enumerate() {
                 let coord = Coord::inst(region_name, b_idx as u32, inst.dst, inst.op.opcode_name());
                 let (ty, inst_eff) = self.check_inst_op(

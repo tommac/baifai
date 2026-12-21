@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+#[path = "vm_budget.rs"]
+mod budget;
+
 const LIST_CHUNK_BITS: usize = 8;
 const LIST_CHUNK_SIZE: usize = 1 << LIST_CHUNK_BITS;
 const LIST_CHUNK_MASK: usize = LIST_CHUNK_SIZE - 1;
@@ -249,6 +252,8 @@ pub struct VmConfig {
     pub trust_verified_contracts: bool,
     pub max_steps: usize,
     pub max_depth: usize,
+    pub max_heap_bytes: Option<usize>,
+    pub max_output_bytes: Option<usize>,
     pub record_trace: bool,
     pub max_trace_events: usize,
 }
@@ -261,6 +266,8 @@ impl VmConfig {
             trust_verified_contracts: false,
             max_steps: 100_000,
             max_depth: 1_000,
+            max_heap_bytes: None,
+            max_output_bytes: None,
             record_trace: false,
             max_trace_events: 2_048,
         }
@@ -395,6 +402,9 @@ pub struct Vm<'a> {
     contract_steps: usize,
     in_contract_depth: usize,
     output: String,
+    native_output: Option<Vec<u8>>,
+    output_used: usize,
+    heap_used: usize,
     frames: Vec<ActiveFrame>,
     trace: ExecutionTrace,
     dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
@@ -413,10 +423,25 @@ impl<'a> Vm<'a> {
             contract_steps: 0,
             in_contract_depth: 0,
             output: String::new(),
+            native_output: None,
+            output_used: 0,
+            heap_used: 0,
             frames: Vec::new(),
             trace: ExecutionTrace::default(),
             dom_cache: BTreeMap::new(),
         }
+    }
+
+    // Native imports are enabled only by the checked, opt-in profile runner.
+    pub(crate) fn enable_native(&mut self) {
+        self.native_output = Some(Vec::new());
+    }
+
+    pub(crate) fn take_native_output(&mut self) -> Vec<u8> {
+        let mut bytes = self.native_output.take().unwrap_or_default();
+        bytes.extend_from_slice(self.output.as_bytes());
+        self.output.clear();
+        bytes
     }
 
     pub fn steps(&self) -> usize {
@@ -501,7 +526,7 @@ impl<'a> Vm<'a> {
             .map(|f| StackFrameWitness {
                 node_id: f.node_id.to_hex(),
                 alias: self.module.primary_alias(&f.node_id).map(str::to_owned),
-                args: f.args.iter().map(RuntimeValue::to_json).collect(),
+                args: f.args.iter().map(|v| self.preview(v)).collect(),
                 region: f.region.to_owned(),
                 block: f.block,
                 reg: f.reg,
@@ -536,15 +561,15 @@ impl<'a> Vm<'a> {
                 OperandWitness {
                     reference: op.to_wire_label(),
                     ty: val.runtime_type().to_json(),
-                    value: val.to_json(),
+                    value: self.preview(&val),
                 }
             })
             .collect();
 
         let witness = FailureWitness {
-            entry_args: state.params.iter().map(RuntimeValue::to_json).collect(),
+            entry_args: state.params.iter().map(|v| self.preview(v)).collect(),
             operands: op_witnesses,
-            frame_locals: state.snapshot_locals(),
+            frame_locals: state.snapshot_locals(self),
             call_stack: self.build_stack_witness(),
         };
 
@@ -565,6 +590,7 @@ impl<'a> Vm<'a> {
         caller_dec_for_self: Option<i64>,
     ) -> Result<RuntimeValue, Diagnostic> {
         let reg_len = region.register_count();
+        self.charge_heap(reg_len.saturating_mul(budget::SLOT))?;
         let mut state = RegionState {
             region_name,
             params,
@@ -605,11 +631,7 @@ impl<'a> Vm<'a> {
                     node_id: node.id.to_hex(),
                     region: region_name.to_owned(),
                     block: b_idx as u32,
-                    block_args: state
-                        .block_params
-                        .iter()
-                        .map(RuntimeValue::to_json)
-                        .collect(),
+                    block_args: state.block_params.iter().map(|v| self.preview(v)).collect(),
                 });
             }
 
@@ -619,6 +641,9 @@ impl<'a> Vm<'a> {
                     top.reg = Some(inst.dst);
                 }
                 self.tick(node, || state.inst_coord(inst), &state)?;
+                if self.config.max_heap_bytes.is_some() {
+                    self.reserve_op(&inst.op, &state)?;
+                }
                 let val = self.exec_inst(node, region, inst, &state, caller_dec_for_self)?;
                 state.regs[inst.dst as usize] = Some(val);
             }
@@ -699,6 +724,7 @@ impl<'a> Vm<'a> {
             match &block.term {
                 Terminator::Ret(op) => return Ok(state.read(op)),
                 Terminator::Jmp(target) => {
+                    self.charge_heap(target.args.len().saturating_mul(budget::SLOT))?;
                     let next_params: Vec<RuntimeValue> =
                         target.args.iter().map(|a| state.read(a)).collect();
                     prev_block = Some(b_idx);
@@ -724,6 +750,7 @@ impl<'a> Vm<'a> {
                             ));
                         }
                     };
+                    self.charge_heap(target.args.len().saturating_mul(budget::SLOT))?;
                     let next_params: Vec<RuntimeValue> =
                         target.args.iter().map(|a| state.read(a)).collect();
                     prev_block = Some(b_idx);
@@ -751,6 +778,7 @@ impl<'a> Vm<'a> {
                             &state,
                         ));
                     };
+                    self.charge_heap((1 + target.args.len()).saturating_mul(budget::SLOT))?;
                     let mut next_params = Vec::with_capacity(1 + target.args.len());
                     next_params.push((*payload).clone());
                     for a in &target.args {
@@ -1175,8 +1203,7 @@ impl<'a> Vm<'a> {
                         )
                         .detail("capability", "io.out"));
                 }
-                self.output.push_str(&state.read(a).display());
-                self.output.push('\n');
+                self.emit_value(&state.read(a))?;
                 Ok(RuntimeValue::Unit)
             }
             InstOp::ClockNow => {
@@ -1304,6 +1331,27 @@ impl<'a> Vm<'a> {
                 Err(diag)
             }
 
+            InstOp::Hole { hole_id, .. } if self.native_output.is_some() => {
+                if *hole_id != crate::native::WRITE {
+                    return crate::native::numeric(*hole_id, state.params);
+                }
+                if !self.config.allowed_capabilities.contains(&Effect::IoOut) {
+                    return Err(Diagnostic::error(
+                        "E_CAPABILITY",
+                        "io.write_bytes requires --allow-io",
+                    ));
+                }
+                let [RuntimeValue::Bytes(bytes)] = state.params else {
+                    return Err(Diagnostic::error("E_NATIVE_ABI", "expected bytes"));
+                };
+                self.charge_output(bytes.len())?;
+                let out = self.native_output.as_mut().unwrap();
+                // Drain any earlier text emits before appending the raw chunk.
+                out.extend_from_slice(self.output.as_bytes());
+                self.output.clear();
+                out.extend_from_slice(bytes);
+                Ok(RuntimeValue::Unit)
+            }
             InstOp::Hole { hole_id, ty, hints } => Err(self
                 .fail(
                     node,
@@ -1353,7 +1401,7 @@ impl<'a> Vm<'a> {
                 depth,
                 node_id: callee.id.to_hex(),
                 alias: self.module.primary_alias(&callee.id).map(str::to_owned),
-                args: args.iter().map(RuntimeValue::to_json).collect(),
+                args: args.iter().map(|v| self.preview(v)).collect(),
             });
         }
 
@@ -1400,7 +1448,7 @@ impl<'a> Vm<'a> {
                             )
                             .detail(
                                 "arguments",
-                                Value::Array(args.iter().map(RuntimeValue::to_json).collect()),
+                                Value::Array(args.iter().map(|v| self.preview(v)).collect()),
                             ));
                     }
                 }
@@ -1473,7 +1521,7 @@ impl<'a> Vm<'a> {
                                 &[],
                                 &dummy,
                             )
-                            .detail("result", ret.to_json()));
+                            .detail("result", self.preview(&ret)));
                     }
                 }
             }
@@ -1487,7 +1535,7 @@ impl<'a> Vm<'a> {
                 self.record_event(TraceEvent::Return {
                     depth,
                     node_id: callee.id.to_hex(),
-                    value: val.to_json(),
+                    value: self.preview(val),
                 });
             }
         }
@@ -1668,20 +1716,20 @@ impl<'a> RegionState<'a> {
         }
     }
 
-    fn snapshot_locals(&self) -> BTreeMap<String, Value> {
+    fn snapshot_locals(&self, vm: &Vm<'_>) -> BTreeMap<String, Value> {
         let mut map = BTreeMap::new();
         for (i, v) in self.params.iter().enumerate() {
-            map.insert(format!("${i}"), v.to_json());
+            map.insert(format!("${i}"), vm.preview(v));
         }
         if let Some(ret) = self.ret_val {
-            map.insert("$ret".to_owned(), ret.to_json());
+            map.insert("$ret".to_owned(), vm.preview(ret));
         }
         for (i, v) in self.block_params.iter().enumerate() {
-            map.insert(format!("^{i}"), v.to_json());
+            map.insert(format!("^{i}"), vm.preview(v));
         }
         for (r, v_opt) in self.regs.iter().enumerate() {
             if let Some(v) = v_opt {
-                map.insert(format!("%{r}"), v.to_json());
+                map.insert(format!("%{r}"), vm.preview(v));
             }
         }
         map

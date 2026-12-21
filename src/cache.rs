@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CACHE_SCHEMA: u32 = 2;
+// Version 3 invalidates checks made before dominance-ordered type inference.
+const CACHE_SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CacheEntry {

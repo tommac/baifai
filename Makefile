@@ -4,7 +4,7 @@ OUT := target/baifai
 PYTHON ?= $(if $(wildcard target/bench-env/bin/python),target/bench-env/bin/python,python3)
 export BAIFAI_COMPILER := $(abspath $(OUT)/rebuilt.bf)
 
-.PHONY: all host bootstrap rebuild verify bench bench-check os-bench os-bench-check
+.PHONY: all host bootstrap rebuild verify safety bench bench-check os-bench os-bench-check
 all: rebuild
 
 host:
@@ -38,16 +38,28 @@ rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/rebuilt.bf --compiler $(OUT)/next.bf --cross-check --json
 	cmp $(OUT)/next.bf $(OUT)/rebuilt.bf
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
+	$(BAIFAI) replay-failures $(OUT)/rebuilt.bf evolution/regressions/type-arena.json --json
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
+
+# Check a fresh guest against the independently pinned source and evidence.
+safety: rebuild
+	$(BAIFAI) verify $(OUT)/rebuilt.bf --safe-cfg --require-proven --builtin-only --no-cache --max-cases 256 --json > $(OUT)/safety.json
+	$(BAIFAI) check $(OUT)/rebuilt.bf --strict-total --no-cache --json
+	$(BAIFAI) build-total $(SOURCE) $(OUT)/compiler-total.bf --no-cache --json > $(OUT)/build-total.json
+	$(BAIFAI) check $(OUT)/compiler-total.bf --strict-total --no-cache --json
+	cmp evolution/compiler-safety.json $(OUT)/safety.json
+	$(PYTHON) -B tools/check_cfg.py $(OUT)/safety.json --guest $(OUT)/rebuilt.bf --certified $(OUT)/compiler-total.bf
+	$(PYTHON) -B tests/check_cfg.py $(OUT)/safety.json $(OUT)/rebuilt.bf $(OUT)/compiler-total.bf
+	$(PYTHON) -B bench/test_provider_usage.py
 
 verify: host
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
-	cargo test --release --locked
 	$(BAIFAI) bootstrap --seed examples/selfhost.bf --output-stage2 $(OUT)/compiler.bf --json
-	$(MAKE) rebuild
+	$(MAKE) safety
 	cmp $(OUT)/compiler.bf $(OUT)/rebuilt.bf
+	cargo test --release --locked
 	$(PYTHON) os/verify.py
 
 ARM_PYTHON ?= python3

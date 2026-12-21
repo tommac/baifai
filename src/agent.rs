@@ -883,6 +883,7 @@ pub fn language_schema() -> Value {
                 "native-dbm-zone",
                 "native-adt-cfg-scalarizer",
                 "native-structural-induction",
+                "native-safe-cfg-v1",
                 "native-adversary"
             ],
             "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
@@ -906,7 +907,8 @@ pub fn language_schema() -> Value {
         "commands": [
             "schema", "assemble", "build-total", "compact", "check", "inspect", "holes",
             "verify", "run", "trace", "query", "graph",
-            "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build"
+            "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build",
+            "guest-compact", "native-build", "native-run", "replay-failures"
         ],
         "self_hosting": {
             "source": "compiler/compiler.bf2.json",
@@ -916,7 +918,8 @@ pub fn language_schema() -> Value {
             "compact_frontend": "host lowering (.bfc), mandatory guest compilation and byte comparison",
             "emit_source": "baifai inspect MODULE.bf --source",
             "type_pool": "zero-based integer references in type positions to closed structural types",
-            "host_only": ["bfc_lowering", "genes", "proof_generation"],
+            "guest_compact_subset": "baifai guest-compact SOURCE.bfc OUTPUT.bf --cross-check",
+            "host_only": ["full_bfc_lowering", "genes", "proof_generation"],
             "compiler_entrypoint": "selfhost.compile_wire_to_bf"
         },
         "candidate_evaluation": {

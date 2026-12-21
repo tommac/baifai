@@ -2,6 +2,8 @@
 
 The [project plan](../PLAN.md) makes total tokens per successful task the primary efficiency metric. This directory contains a replayable first experiment and the input format for future measurements. The scorer runs locally and has no authority to promote a strain.
 
+Use the [provider usage importer](PROVIDER_USAGE.md) to join actual request records, an independent usage export and grader outcomes. The frozen pilot contains visible text only. Its counts cannot supply provider usage.
+
 ## Pilot results
 
 The initial prompt requested three functions in one response. They compute a median, perform signed division with a fallback, and sum a clamped arithmetic progression. The follow-up changes the sum to include only even indices. The response must replace just the changed function. The same 878 checks per language cover each version, including extreme signed integers, ties, division by zero, overflow and empty sequences.

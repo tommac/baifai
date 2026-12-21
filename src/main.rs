@@ -318,6 +318,32 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
+    /// Guest-compile a native-v1 module with mandatory independent byte comparison.
+    NativeBuild {
+        wire: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "target/baifai/compiler.bf")]
+        compiler: PathBuf,
+        #[arg(long, default_value_t = 500_000_000)]
+        max_steps: usize,
+    },
+    /// Execute the checked native-v1 entrypoint. Raw stdout unless --out is set.
+    NativeRun {
+        module: PathBuf,
+        #[arg(long, default_value = "main")]
+        entry: String,
+        #[arg(long)]
+        allow_io: bool,
+        /// Write bytes atomically to this path. Required with --json.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = 100_000)]
+        max_steps: usize,
+        #[arg(long, default_value_t = 16_777_216)]
+        max_output_bytes: usize,
+        #[arg(long)]
+        max_heap_bytes: Option<usize>,
+    },
     /// Static SSA dominance, type, effect, and totality check on a `.bf` module.
     Check {
         module: PathBuf,
@@ -345,6 +371,8 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
+    /// Replay both inputs of every saved counterexample against a checked candidate.
+    ReplayFailures { module: PathBuf, archive: PathBuf },
     /// Run Two-Tier Formal Verification (DBM Zone Prover + Adversarial Counterexamples + QF_BV SMT-LIB2).
     Verify {
         module: PathBuf,
@@ -358,6 +386,15 @@ enum Command {
         require_proven: bool,
         #[arg(long)]
         write_certs: bool,
+        /// Prove total operations and guarded counted loops across pure calls.
+        #[arg(long)]
+        safe_cfg: bool,
+        /// Ignore installed SMT solvers for a reproducible built-in verifier run.
+        #[arg(long, conflicts_with = "smt_solver")]
+        builtin_only: bool,
+        /// Shrink and retain reproducible counterexamples in a new local JSON file.
+        #[arg(long)]
+        save_failures: Option<PathBuf>,
         /// Activate verifier tactic genes (e.g. `tactic.tuple_scalarize`).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -382,6 +419,12 @@ enum Command {
         max_steps: usize,
         #[arg(long, default_value_t = 1_000)]
         max_depth: usize,
+        /// Cumulative guest allocation budget in logical bytes per test.
+        #[arg(long)]
+        max_heap_bytes: Option<usize>,
+        /// Maximum emitted bytes per test, including newlines.
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -399,6 +442,12 @@ enum Command {
         max_steps: usize,
         #[arg(long, default_value_t = 1_000)]
         max_depth: usize,
+        /// Cumulative guest allocation budget in logical bytes per test.
+        #[arg(long)]
+        max_heap_bytes: Option<usize>,
+        /// Maximum emitted bytes per test, including newlines.
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -460,6 +509,15 @@ enum Command {
         #[arg(long, default_value_t = 500_000_000)]
         max_steps: usize,
     },
+    /// Lower a scalar .bfc program using the guest parser and build with the guest compiler.
+    GuestCompact {
+        source: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "target/baifai/rebuilt.bf")]
+        compiler: PathBuf,
+        #[arg(long)]
+        cross_check: bool,
+    },
     /// Compile Flat-SSA JSON or lowered compact source with a BAIFAI compiler on the pure VM.
     SelfBuild {
         wire: PathBuf,
@@ -471,6 +529,12 @@ enum Command {
         /// Require byte-for-byte agreement with the host assembler.
         #[arg(long)]
         cross_check: bool,
+        /// Cumulative allocation budget for the guest compiler.
+        #[arg(long)]
+        max_heap_bytes: Option<usize>,
+        /// Reject a guest binary larger than this many bytes before writing it.
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
         #[arg(long, default_value_t = 500_000_000)]
         max_steps: usize,
     },
@@ -1032,6 +1096,64 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Command::NativeBuild {
+            wire,
+            output,
+            compiler,
+            max_steps,
+        } => {
+            let guest = read_bytes(&compiler).map_err(|d| vec![d])?;
+            let source = read_bytes(&wire).map_err(|d| vec![d])?;
+            let result = baifai::native::build(&guest, &source, max_steps);
+            let mut build = track_guest_build(source.len(), result)?;
+            atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;
+            build.report["output"] = json!(output);
+            if json_output {
+                emit(&build.report, pretty);
+            } else {
+                println!(
+                    "wrote native-v1 {} ({} bytes)",
+                    output.display(),
+                    build.bytes.len()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::NativeRun {
+            module,
+            entry,
+            allow_io,
+            out,
+            max_steps,
+            max_heap_bytes,
+            max_output_bytes,
+        } => {
+            if json_output && out.is_none() {
+                return Err(vec![Diagnostic::error(
+                    "E_IO",
+                    "native-run --json requires --out for binary data",
+                )]);
+            }
+            let bytes = read_bytes(&module).map_err(|d| vec![d])?;
+            let mut cfg = VmConfig::pure_default().with_io(allow_io);
+            cfg.max_steps = max_steps;
+            cfg.max_heap_bytes = max_heap_bytes;
+            cfg.max_output_bytes = Some(max_output_bytes);
+            let run = baifai::native::run(&bytes, &entry, cfg)?;
+            if let Some(path) = out {
+                atomic_write_bytes(&path, &run.output).map_err(|d| vec![d])?;
+                if json_output {
+                    emit(&run.report, pretty);
+                }
+            } else {
+                use std::io::Write;
+                std::io::stdout()
+                    .lock()
+                    .write_all(&run.output)
+                    .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Check {
             module,
             strict_total,
@@ -1095,13 +1217,35 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Command::ReplayFailures { module, archive } => {
+            let bytes = read_bytes(&module).map_err(|d| vec![d])?;
+            let result = Compiler::without_cache().compile_bytes(&bytes, &module.to_string_lossy());
+            if !result.success() {
+                return Ok(render_check_result(&result, json_output, pretty));
+            }
+            let archive: baifai::failures::FailureArchive =
+                serde_json::from_slice(&read_bytes(&archive).map_err(|d| vec![d])?)
+                    .map_err(|e| vec![Diagnostic::error("E_FAILURE_CASE", e.to_string())])?;
+            let report = archive
+                .replay(&result.module.unwrap())
+                .map_err(|d| vec![d])?;
+            emit(&report, pretty);
+            Ok(if report["success"] == true {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
         Command::Verify {
             module,
+            save_failures,
             emit_smt2,
             smt_solver,
             max_cases,
             require_proven,
             write_certs,
+            safe_cfg,
+            builtin_only,
             genes,
             genes_dir,
             cache,
@@ -1123,8 +1267,16 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let mut opts = VerifyOptions {
                 max_cases,
                 enabled_tactics: active_tactics,
-                ..VerifyOptions::default()
+                max_steps_per_case: 250_000,
+                smt_solver: if builtin_only {
+                    None
+                } else {
+                    baifai::verify::detect_external_smt_solver()
+                },
             };
+            if safe_cfg {
+                opts.enabled_tactics.insert("tactic.safe_cfg".into());
+            }
             if smt_solver.is_some() {
                 opts.smt_solver = smt_solver;
             }
@@ -1147,6 +1299,24 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 s.counterexamples_caught_by_verify += diags.len() as u32;
                 s.genes_exercised.extend(exercised_tactic_genes);
             });
+
+            if let Some(path) = save_failures {
+                if let Some(archive) =
+                    baifai::failures::FailureArchive::capture(&m).map_err(|d| vec![d])?
+                {
+                    use std::io::Write;
+                    let bytes =
+                        serde_json::to_vec_pretty(&archive).expect("serializable failure archive");
+                    if let Err(e) =
+                        std::fs::File::create_new(&path).and_then(|mut file| file.write_all(&bytes))
+                    {
+                        diags.push(Diagnostic::error(
+                            "E_IO",
+                            format!("cannot save {}: {e}", path.display()),
+                        ));
+                    }
+                }
+            }
 
             if require_proven {
                 for r in &reports {
@@ -1242,6 +1412,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             trace,
             max_steps,
             max_depth,
+            max_heap_bytes,
+            max_output_bytes,
             cache,
         } => {
             let result =
@@ -1255,6 +1427,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cfg.record_trace = trace;
             cfg.max_steps = max_steps;
             cfg.max_depth = max_depth;
+            cfg.max_heap_bytes = max_heap_bytes;
+            cfg.max_output_bytes = max_output_bytes;
 
             let m = result.module.as_ref().unwrap();
             let tests = run_tests(m, &cfg);
@@ -1304,6 +1478,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             trust_verified_contracts,
             max_steps,
             max_depth,
+            max_heap_bytes,
+            max_output_bytes,
             cache,
         } => {
             let result =
@@ -1324,6 +1500,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cfg.record_trace = true;
             cfg.max_steps = max_steps;
             cfg.max_depth = max_depth;
+            cfg.max_heap_bytes = max_heap_bytes;
+            cfg.max_output_bytes = max_output_bytes;
             let results = run_selected_tests(m, &cfg, Some(&BTreeSet::from([node.id])));
             let Some(tr) = results.into_iter().next() else {
                 return Err(vec![Diagnostic::error(
@@ -1605,23 +1783,46 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::GuestCompact {
+            source,
+            output,
+            compiler,
+            cross_check,
+        } => {
+            use baifai::guest_compact::{Frontend, SOURCE_LIMIT};
+            let mut text = String::new();
+            std::fs::File::open(&source)
+                .and_then(|f| f.take(SOURCE_LIMIT + 1).read_to_string(&mut text))
+                .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+            let bytes = read_bytes(&compiler).map_err(|d| vec![d])?;
+            let result = Frontend::load(&bytes, cross_check)
+                .and_then(|frontend| frontend.build(&text, cross_check));
+            let build = track_guest_build(text.len(), result)?;
+            atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;
+            emit(&build.report, pretty);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::SelfBuild {
             wire,
             output,
             compiler,
             allow_partial,
             cross_check,
+            max_heap_bytes,
+            max_output_bytes,
             max_steps,
         } => {
             let guest = read_bytes(&compiler)
                 .map_err(|d| vec![d.detail("path", compiler.display().to_string())])?;
             let source = read_bytes(&wire).map_err(|d| vec![d])?;
-            let result = baifai::selfhost::self_build(
+            let result = baifai::selfhost::self_build_limited(
                 &guest,
                 &source,
                 max_steps,
                 allow_partial,
                 cross_check,
+                max_heap_bytes,
+                max_output_bytes,
             );
             let mut build = track_guest_build(source.len(), result)?;
             atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;

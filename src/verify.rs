@@ -50,6 +50,7 @@ impl VerifyOptions {
                 "tactic.tuple_scalarize".to_owned(),
                 "tactic.adt_scalarize".to_owned(),
                 "tactic.structural_induction".to_owned(),
+                crate::safe_cfg::TACTIC.to_owned(),
                 "tactic.tuple_bound_sampling".to_owned(),
             ]),
             ..Self::default()
@@ -125,17 +126,36 @@ pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerif
     }
     // `tarjan_sccs` emits sink SCCs (callees) before source SCCs (callers).
     let sccs = crate::hash::tarjan_sccs(ids.len(), &edges);
-    let ordered_ids: Vec<NodeId> = sccs
-        .into_iter()
-        .flat_map(|scc| scc.into_iter().map(|idx| ids[idx]))
-        .collect();
-
-    let mut reports = Vec::with_capacity(ordered_ids.len());
-    for id in ordered_ids {
+    let mut reports = Vec::with_capacity(ids.len());
+    let use_cfg = opts.enabled_tactics.contains(crate::safe_cfg::TACTIC)
+        && module.nodes.iter().all(|(id, node)| *id == node.id)
+        && crate::check::check_module(module, &mut crate::cache::CheckCache::new(None)).is_empty();
+    let mut closed = BTreeSet::new();
+    // Establish each component atomically. A recursive hypothesis is usable
+    // only on a checked descending edge inside this exact component.
+    if use_cfg {
+        for component in &sccs {
+            let group: BTreeSet<_> = component.iter().map(|i| ids[*i]).collect();
+            if group
+                .iter()
+                .all(|id| crate::safe_cfg::proves(&module.nodes[id], &closed, &group))
+            {
+                closed.extend(group);
+            }
+        }
+    }
+    for id in sccs.into_iter().flatten().map(|i| ids[i]) {
         let node = module.nodes[&id].clone();
         let alias = module.primary_alias(&id).map(str::to_owned);
         let smt2 = emit_smt2_for_node(module, &node);
-        let cert = verify_single_fn(module, &node, smt2.as_deref(), opts);
+        let cert = if closed.contains(&id) {
+            VerificationCert::Proven {
+                tier: 1,
+                solver: "native-safe-cfg-v1".into(),
+            }
+        } else {
+            verify_single_fn(module, &node, smt2.as_deref(), opts)
+        };
         module.certs.insert(id, cert.clone());
         reports.push(NodeVerifyReport {
             node_id: id.to_hex(),
@@ -4369,7 +4389,8 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
 /// 4. Requires all effectful `fn` entrypoints to be proven free of arithmetic/contract/explicit traps,
 /// 5. Executes all pure `test` declarations at compile time and requires 100% pass.
 pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> TotalProofReport {
-    let mut diags = Vec::new();
+    let mut diags = crate::check::check_module(module, &mut crate::cache::CheckCache::new(None));
+    module.certs.clear();
     module.total_proven = false;
 
     if module.has_holes() {
@@ -4417,6 +4438,9 @@ pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> Tot
     }
 
     let mut strict_opts = opts.clone();
+    strict_opts
+        .enabled_tactics
+        .insert(crate::safe_cfg::TACTIC.into());
     strict_opts
         .enabled_tactics
         .insert("tactic.tuple_scalarize".to_owned());

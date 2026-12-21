@@ -19,6 +19,8 @@ The [pilot](bench/README.md) found that showing a short BAIFAI guide up front sa
 
 ## 2. Measure real agent sessions
 
+- [x] Reconcile per-request usage with an independent export and evaluator outcomes in the [offline importer](bench/PROVIDER_USAGE.md). Synthetic tests cover missing, repeated and inconsistent records.
+
 - [ ] Freeze the task set, expected behavior, language versions, starter artifacts, test oracle, tools, environment, per-task budgets and model settings before collecting results. Keep hidden acceptance cases out of agent workspaces. Store a hash of the controls and commit the plan before running a study.
 - [ ] Capture provider-reported usage on every request, including retries, tools and delegated calls. Retain request IDs and evaluator evidence privately. Reconcile counts with an independent usage export. Flag missing data. Never treat unreported reasoning as free.
 - [ ] For each model and tokenizer, run separate fresh and retained-context studies. Balance task order across seeds and share each order across languages. Start each language in a clean context. Measure onboarding, first successful build, repair, modification and cumulative cost after 1, 5, 10 and 20 tasks.
@@ -34,7 +36,13 @@ The [pilot](bench/README.md) found that showing a short BAIFAI guide up front sa
 
 ## 4. Continue compiler work
 
-Prioritize a minimal independently executable runtime with heap and output limits, smaller counterexamples, independently checkable proofs and more self-hosted lowering. Use the [self-hosting guide](docs/SELF_HOSTING.md) for the current proof and runtime boundaries.
+- [x] Check [178 control flow proofs](docs/COMPILER_SAFETY.md) in two implementations. Replay the malformed type arena on every rebuilt guest.
+- [x] Add [failure minimization and replay](docs/FAILURES.md), per-VM logical heap limits and shared text and raw output limits.
+- [x] Build the [scalar compact subset](docs/GUEST_COMPACT.md) through the guest. Cross-check the resulting programs against host lowering.
+- [x] Exercise [deterministic binary64, wider multiplication and byte output](docs/NATIVE.md) via explicit host imports.
+- [ ] Prove semantic preservation and check binary identity independently.
+- [ ] Extend guest lowering to collections, generics, nested branches and the parser itself. Move verification and resource enforcement into an independently executable guest.
+- [ ] Standardize binary instruction tags, guest interpreter behavior and proofs for native operations. Preserve all archived v2 binaries and evidence.
 
 ## 5. BAIFAI OS
 

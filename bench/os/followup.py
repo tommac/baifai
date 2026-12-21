@@ -16,7 +16,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-only", action="store_true")
     check = parser.parse_args().check_only
-    baseline = json.loads((replay.HERE / "results.json").read_text())
+    # Pair both runs on this guest. Historical samples still pin every
+    # original prompt and answer, even after a compiler upgrade.
+    frozen = json.loads((replay.HERE / "results.json").read_text())
+    path = replay.OUT / ("checks.json" if check else "results.json")
+    baseline = json.loads(path.read_text())
+    if set(baseline["models"]) != set(frozen["models"]):
+        raise RuntimeError("missing or extra baseline model")
+    for model, arms in frozen["models"].items():
+        if set(baseline["models"][model]) != set(arms):
+            raise RuntimeError("missing or extra baseline submission")
+        for language, old in arms.items():
+            current = baseline["models"][model][language]
+            fields = ["prompt_sha256", "answer_sha256", "repairs"]
+            if not check:
+                fields.extend(["cl100k_base", "o200k_base"])
+            if current["outcome"] != "passed" or any(current[k] != old[k] for k in fields):
+                raise RuntimeError("changed or unsuccessful baseline submission")
     original = replay.TASK + replay.LANGS["baifai"]
     prompt = original.replace("fn f(I I I I)->I:", "fn f 4:")
     replay.OUT = replay.OUT / "signature-trial"
@@ -24,14 +40,16 @@ def main():
     guest = hashlib.sha256(replay.GUEST.read_bytes()).hexdigest()
     if baseline["compiler_sha256"] != guest:
         raise RuntimeError("re-run the original comparison before pairing different compiler versions")
-    controls = replay.sha(json.dumps([baseline["controls_sha256"], replay.VECTORS, prompt,
+    paired = replay.sha(path.read_text()) if check else baseline["controls_sha256"]
+    controls = replay.sha(json.dumps([paired, replay.VECTORS, prompt,
                                       (replay.HERE / "signature-trial.md").read_text(),
                                       replay.sha(Path(__file__).read_text())], sort_keys=True))
-    result = dict(controls_sha256=controls, meter="visible_text", models={})
+    result = dict(controls_sha256=controls, compiler_sha256=guest,
+                  meter="checks_only" if check else "visible_text", models={})
     if not check:
         import tiktoken
         os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(replay.ROOT / "target/tokenizer-cache"))
-        if tiktoken.__version__ != baseline["tokenizer_version"]:
+        if not (tiktoken.__version__ == baseline["tokenizer_version"] == frozen["tokenizer_version"]):
             raise RuntimeError("tokenizer mismatch")
     for model, arms in baseline["models"].items():
         base = arms["baifai"]

@@ -1,0 +1,222 @@
+; Small self-hosted frontend. The only input is source text and the only
+; output is core SSA JSON or an error. See docs/GUEST_COMPACT.md.
+module guest_compact
+
+type Tokens = [S]
+type Lexer = (* S Y I B Tokens)
+type Expr = (* I I S S)
+type Params = (* I S)
+type Decl = (* I S)
+
+fn byte (Y I) -> I =
+  (match (byte_at $0 $1) ((_) -1) ((x) x))
+fn slice (S I I) -> S =
+  (match (str_slice $0 $1 $2) ((_) "") ((x) x))
+fn at (Tokens I) -> S =
+  (match (list_get $0 $1) ((_) "") ((x) x))
+fn cat (S S) -> S = (str_concat $0 $1)
+fn quote (S) -> S = (@cat "\"" (@cat $0 "\""))
+fn comma (S S) -> S =
+  (if (== $0 "") $1 (if (== $1 "") $0 (@cat $0 (@cat "," $1))))
+fn error (S I) -> S = (@cat $0 (@cat " at token " (i64_to_str $1)))
+
+; Lexer state includes an open token's starting byte offset, or -1.
+; A synthetic delimiter at EOF flushes any final token.
+fn lex.step (Lexer I) -> Lexer =
+  (let ((src (.0 $0)) (raw (.1 $0)) (start (.2 $0))
+        (tokens (.4 $0)) (c (@byte raw $1))
+        (paren (| (== c 40) (== c 41) (== c 58)))
+        (arrow (& (== c 45) (== (@byte raw (+ $1 1)) 62)))
+        (arrow_end (& (== c 62) (== (@byte raw (- $1 1)) 45)))
+        (space (| (== c -1) (== c 32) (== c 9) (== c 13) (== c 10) (== c 12))))
+    (if (.3 $0)
+      (tup src raw -1 (!= c 10) tokens)
+      (if (| paren arrow arrow_end space (== c 59))
+        (let ((done (if (< start 0) tokens (list_push tokens (@slice src start $1))))
+              (next (if paren (list_push done (@slice src $1 (+ $1 1)))
+                      (if arrow (list_push done "->") done))))
+          (tup src raw -1 (== c 59) next))
+        (tup src raw (if (< start 0) $1 start) false tokens))))
+fn lex (S) -> Tokens =
+  (let ((bytes (str_to_bytes $0)))
+    (.4 (fold (range 0 (+ 1 (bytes_len bytes)))
+         (tup $0 bytes -1 false (list S)) @lex.step)))
+
+; User strings are inserted into JSON only after byte-level validation.
+fn letter (I) -> B =
+  (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122)) (== $0 95))
+fn digit (I) -> B = (& (>= $0 48) (<= $0 57))
+fn valid_name (Y I) -> B ~ $1 =
+  (if (<= $1 0) false
+    (let ((ch (@byte $0 (- $1 1))))
+      (if (== $1 1) (@letter ch)
+        (& (| (@letter ch) (@digit ch) (== ch 46))
+           (@valid_name $0 (- $1 1))))))
+fn name (S) -> B =
+  (let ((raw (str_to_bytes $0)) (n (bytes_len raw)))
+    (if (> n 48) false (@valid_name raw n)))
+
+; Validate decimal digits from right to left. An earlier unequal digit
+; supersedes a comparison of the suffix. The first digit may be zero
+; only for a single digit number.
+fn decimal (Y Y I B) -> B ~ $2 =
+  (if (<= $2 0) $3
+    (let ((i (- $2 1)) (ch (@byte $0 i)) (limit (@byte $1 i)))
+      (if (! (@digit ch)) false
+        (@decimal $0 $1 i (if (== ch limit) $3 (< ch limit))))))
+
+fn unsigned (S S) -> B =
+  (let ((digits (str_to_bytes $0)) (n (bytes_len digits)) (max (str_to_bytes $1)))
+    (if (| (== n 0) (> n (bytes_len max)) (& (> n 1) (== (@byte digits 0) 48)))
+      false
+      (@decimal digits (if (== n (bytes_len max)) max (str_to_bytes "9999999999999999999")) n true)))
+
+fn atom (S I) -> R<S,S> =
+  (let ((raw (str_to_bytes $0)) (first (@byte raw 0))
+        (tail (@slice $0 1 (bytes_len raw))))
+    (if (| (== $0 "$r") (== $0 "$ret")) (ok (@quote "$ret"))
+      (if (| (== $0 "true") (== $0 "false")) (ok $0)
+        (if (& (== first 36) (@unsigned tail "255")) (ok (@quote $0))
+          (if (if (== first 45) (@unsigned tail "9223372036854775808")
+                                  (@unsigned $0 "9223372036854775807"))
+            (ok (if (== $0 "-0") "0" $0)) (err (@error "invalid operand" $1)))))))
+
+fn op (S) -> S =
+  (if (== $0 "+") "add"
+  (if (== $0 "-") "sub"
+  (if (== $0 "*") "mul"
+  (if (== $0 "/") "div"
+  (if (== $0 "%") "mod"
+  (if (== $0 "w+") "wadd"
+  (if (== $0 "w-") "wsub"
+  (if (== $0 "w*") "wmul"
+  (if (== $0 "band") "bit_and"
+  (if (== $0 "bor") "bit_or"
+  (if (== $0 "bxor") "bit_xor"
+  (if (== $0 "<<") "shl"
+  (if (== $0 ">>") "shr"
+  (if (== $0 ">>>") "ushr"
+  (if (== $0 "==") "eq"
+  (if (== $0 "!=") "ne"
+  (if (== $0 "<") "lt"
+  (if (== $0 "<=") "le"
+  (if (== $0 ">") "gt"
+  (if (== $0 ">=") "ge"
+  (if (== $0 "assert") "assert"
+  (if (== $0 "!") "not"
+  (if (== $0 "&") "and"
+  (if (== $0 "|") "or"
+  (if (== $0 "neg") "neg"
+  (if (== $0 "sel") "sel" ""))))))))))))))))))))))))))
+
+; Expr is (next token, next register, instructions, operand or argument list).
+; Sibling subtrees consume registers in left-to-right order. The decreasing
+; fuel argument bounds nested expressions independently of input length.
+fn expr (Tokens I I I) -> R<S,Expr> ~ $3 =
+  (if (<= $3 0) (err (@error "expression limit" $1))
+    (let ((token (@at $0 $1)) (pos (+ $1 1)))
+      (if (!= token "(")
+        (let ((value (@atom token $1)?)) (ok (tup pos $2 "" value)))
+        (let ((head (@at $0 pos)) (opname (@op head))
+              (call (& (== (@slice head 0 1) "@")
+                       (@name (@slice head 1 (str_len head)))))
+              (unary (| (== opname "not") (== opname "neg") (== opname "assert")))
+              (arity (if call -1 (if unary 1 (if (== opname "sel") 3 2)))))
+          (if (& (! call) (== opname "")) (err (@error "unsupported operator" pos))
+            (let ((args (@args $0 (+ pos 1) $2 (- $3 1) arity)?)
+                  (r (i64_to_str (.1 args)))
+                  (opcode (if call (@comma "\"call\"" (@quote head)) (@quote opname)))
+                  (inst (@cat "[" (@cat (@comma r (@comma opcode (.3 args))) "]"))))
+              (ok (tup (.0 args) (+ 1 (.1 args)) (@comma (.2 args) inst)
+                       (@quote (@cat "%" r))))))))))
+
+fn args (Tokens I I I I) -> R<S,Expr> ~ $3 =
+  (if (<= $3 0) (err (@error "argument limit" $1))
+    (if (== (@at $0 $1) ")")
+      (if (> $4 0) (err (@error "missing operand" $1))
+        (ok (tup (+ $1 1) $2 "" "")))
+      (if (== $4 0) (err (@error "expected closing parenthesis" $1))
+        (let ((v (@expr $0 $1 $2 (- $3 1))?)
+              (tail (@args $0 (.0 v) (.1 v) (- $3 1) (- $4 1))?))
+          (ok (tup (.0 tail) (.1 tail) (@comma (.2 v) (.2 tail))
+                                      (@comma (.3 v) (.3 tail))))))))
+
+fn scalar (S I) -> R<S,S> =
+  (if (| (== $0 "i") (== $0 "I")) (ok "\"i64\"")
+    (if (| (== $0 "b") (== $0 "B")) (ok "\"bool\"")
+      (err (@error "expected scalar type" $1))))
+
+fn params (Tokens I I) -> R<S,Params> ~ $2 =
+  (if (== (@at $0 $1) ")") (ok (tup (+ 1 $1) ""))
+    (if (<= $2 0) (err (@error "parameter limit" $1))
+      (let ((ty (@scalar (@at $0 $1) $1)?)
+            (tail (@params $0 (+ $1 1) (- $2 1))?))
+        (ok (tup (.0 tail) (@comma ty (.1 tail)))))))
+
+; Keep control flow lazy. A root if creates separate branch blocks and a
+; typed join so a trap in the untaken branch cannot execute.
+fn jump (Expr) -> S =
+  (fold (list S "{\"p\":[],\"i\":[" (.2 $0) "],\"t\":[\"jmp\",[3," (.3 $0) "]]}") "" @cat)
+
+fn region (Tokens I S) -> R<S,Decl> =
+  (if (& (== (@at $0 $1) "(") (== (@at $0 (+ 1 $1)) "if"))
+    (let ((c (@expr $0 (+ 2 $1) 0 48)?)
+          (yes (@expr $0 (.0 c) (.1 c) 48)?)
+          (no (@expr $0 (.0 yes) (.1 yes) 48)?)
+          (r (i64_to_str (.1 no))))
+      (if (!= (@at $0 (.0 no)) ")") (err (@error "expected end of if" (.0 no)))
+        (ok (tup (+ 1 (.0 no))
+          (fold (list S "{\"b\":[{\"p\":[],\"i\":[" (.2 c) "],\"t\":[\"br\"," (.3 c)
+                    ",[1],[2]]}," (@jump yes) "," (@jump no) ",{\"p\":[" $2
+                    "],\"i\":[[" r ",\"copy\",\"^0\"]],\"t\":[\"ret\",\"%" r "\"]}]}") "" @cat)))))
+    (let ((body (@expr $0 $1 0 48)?))
+      (ok (tup (.0 body)
+        (fold (list S "{\"b\":[{\"p\":[],\"i\":[" (.2 body) "],\"t\":[\"ret\"," (.3 body) "]}]}") "" @cat)))))
+
+fn contract (Tokens I S S S) -> R<S,Decl> =
+  (if (!= (@at $0 $1) $2) (ok (tup $1 ""))
+    (let ((region (@region $0 (+ 1 $1) $4)?))
+      (ok (tup (.0 region) (@cat $3 (.1 region))))))
+
+fn emit_decl (Tokens I S S) -> R<S,Decl> =
+  (let ((sep (@at $0 $1)))
+    (if (& (!= sep "=") (!= sep ":")) (err (@error "expected = or :" $1))
+      (let ((body (@region $0 (+ 1 $1) $3)?))
+        (ok (tup (.0 body)
+          (fold (list S $2 ",\"eff\":[],\"body\":" (.1 body) "}") "" @cat))))))
+
+fn decl (Tokens I) -> R<S,Decl> =
+  (let ((kind (@at $0 $1)) (fn_name (@at $0 (+ $1 1))))
+    (if (| (! (@name fn_name)) (== fn_name "self"))
+      (err (@error "expected declaration name" $1))
+      (if (== kind "test")
+        (@emit_decl $0 (+ $1 2)
+          (@cat "{\"k\":\"test\",\"in\":[],\"out\":\"unit\",\"bind\":" (@quote fn_name)) "\"unit\"")
+        (if (| (!= kind "fn") (!= (@at $0 (+ $1 2)) "("))
+          (err (@error "expected fn or test" $1))
+          (let ((inputs (@params $0 (+ $1 3) 16)?) (pos (.0 inputs)))
+            (if (!= (@at $0 pos) "->") (err (@error "expected ->" pos))
+              (let ((output (@scalar (@at $0 (+ pos 1)) (+ pos 1))?)
+                    (dec (@contract $0 (+ pos 2) "~" ",\"dec\":" "\"i64\"")?)
+                    (pre (@contract $0 (.0 dec) "?" ",\"pre\":" "\"bool\"")?)
+                    (post (@contract $0 (.0 pre) "!" ",\"post\":" "\"bool\"")?)
+                    (prefix (fold (list S
+                      "{\"k\":\"fn\",\"bind\":" (@quote fn_name) ",\"in\":[" (.1 inputs)
+                      "],\"out\":" output (.1 dec) (.1 pre) (.1 post)) "" @cat)))
+                (@emit_decl $0 (.0 post) prefix output))))))))
+
+fn declarations (Tokens I I) -> R<S,S> ~ $2 =
+  (if (<= $2 0) (err (@error "function limit" $1))
+    (let ((current (@decl $0 $1)?))
+      (if (== (.0 current) (list_len $0)) (ok (.1 current))
+        (let ((rest (@declarations $0 (.0 current) (- $2 1))?))
+          (ok (@comma (.1 current) rest))))))
+
+fn compact.lower (S) -> R<S,S> =
+  (if (> (bytes_len (str_to_bytes $0)) 8192) (err "source exceeds 8192 bytes")
+    (let ((ts (@lex $0)) (header (@at ts 0)) (mod_name (@at ts 1)))
+      (if (| (& (!= header "module") (!= header "!bf2")) (! (@name mod_name)))
+        (err "expected module and name")
+        (let ((ds (@declarations ts 2 16)?))
+          (ok (fold (list S "{\"ir_version\":2,\"name\":" (@quote mod_name)
+                    ",\"declarations\":[" ds "]}") "" @cat))))))
