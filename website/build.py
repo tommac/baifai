@@ -10,6 +10,7 @@ from html import escape as h, unescape
 from pathlib import Path
 
 import markdown
+from reports import export_reports, render_reports, kib
 from measurements import STUDIES, make_benchmarks, export_data
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +42,7 @@ PAGES = {
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
+    "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
     "research": ("Research", "Read the language paper, reproduce the demonstration and cite BAIFAI."),
 }
 SAMPLES = {
@@ -112,7 +114,7 @@ def logo():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Documentation","examples":"Examples","agents":"For agents","benchmarks":"Benchmarks","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples","agents":"For agents","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
@@ -151,7 +153,7 @@ def shell(path, title, desc, body):
 <div id="matches" aria-live="polite"></div></dialog>
 </body></html>'''
 
-def home():
+def home(report):
     tabs,panels = "", ""
     for name,(title,_,description) in SAMPLES.items():
         tabs += f'<a href="/examples/#{name}" data-name="{name}">{title}</a>'
@@ -165,8 +167,9 @@ def home():
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
-<p>BAIFAI lets agents write typed programs, verify their behavior, and share work through a compact binary format.</p>
+<p>Agents can edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
 <div class="actions"><a class="button primary" href="/start/">Get started {icon("arrow")}</a><a class="button" href="/docs/">{icon("book")} Read the docs</a></div>
+<a class="textlink report-link" href="/reports/">See compiler and token reports {icon("arrow")}</a>
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
@@ -265,6 +268,20 @@ def include_prover(builder):
         elif ICONS not in html:
             raise ValueError("Review the companion Reader favicon links")
         shutil.copytree(overlay, OUT, dirs_exist_ok=True)
+        # The companion expects a clean home page without /prover/ links.
+        # Only add navigation after both projects have been assembled.
+        for page in OUT.rglob("*.html"):
+            if page == OUT/"prover/reader/index.html":
+                continue
+            text = page.read_text()
+            nav = '<nav aria-label="Main" id="nav">'
+            foot = '<nav aria-label="Footer">'
+            if text.count(nav) != 1 or text.count(foot) != 1:
+                raise ValueError(f"Review project navigation in {page}")
+            active = ' aria-current="page"' if page == OUT/"prover/index.html" else ""
+            header, rest = text.split(nav)
+            rest = rest.replace('</nav>', f'<a href="/prover/"{active}>Prover</a></nav>', 1)
+            page.write_text(header + nav + rest.replace(foot, foot + '<a href="/prover/reader/">Reader</a>'))
 
 
 def build(prover=None):
@@ -276,17 +293,22 @@ def build(prover=None):
     (OUT/"assets/raytracer.png").write_bytes(subprocess.check_output(
         ["git","show",f"{REV}:paper/figures/baifai_raytracer_render.png"],cwd=ROOT))
     export_data(OUT)
+    snapshots, targets = export_reports(save, published)
     for name in SAMPLES:
         save("examples/"+name+".bfc",sample(name)+"\n")
     for name in ("module","diagnostic","patch","gene","population","receipt"):
         file = "schemas/"+name+".schema.json"
         save(file,published(file))
     save("docs/language.json",published("docs/language.json"))
-    save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home()))
+    save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home(snapshots[0])))
     search = []
     for path,(title,desc) in PAGES.items():
-        html = docbody(path)
-        save(path+"/index.html",shell(path,title+" · BAIFAI",desc,doclayout(path,title,html)))
+        if path == "reports":
+            html = page = render_reports(snapshots, targets, GIT, prover, icon)
+        else:
+            html = docbody(path)
+            page = doclayout(path,title,html)
+        save(path+"/index.html",shell(path,title+" · BAIFAI",desc,page))
         parts = re.split(r'<h2 id="([^"]+)">(.+?)</h2>',html)
         search.append([title,"/"+path+"/",desc,plain(parts[0])])
         for i in range(1,len(parts),3):
@@ -307,6 +329,7 @@ def build(prover=None):
 - [Published compiler source]({SOURCE}): revision {REV}.
 - [Language paper]({PAPER})
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
+- [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).
 - [Pass checks and ARM64 evidence]({BASE}/docs/verification/#compiler-pass-checks) at [revision {CHECKS_REV[:7]}]({CHECKS}).

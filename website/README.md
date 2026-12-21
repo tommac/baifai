@@ -58,3 +58,11 @@ The apex is canonical. HTTP and HTTPS www requests redirect to it, preserving th
 2. Record the existing `readlink /var/www/baifai.dev/current` value. From that directory, create a temporary symlink to the verified release, then use `mv -T` to rename it over `current`. Content updates require no Nginx reload or DNS change.
 3. Confirm the homepage, search, examples, deep links, `/llms.txt`, `/docs/language.json`, HTTPS, www redirects and a 404 response. Recheck other hostnames on the server. To roll back, atomically switch the symlink back to the previously recorded target.
 4. For a virtual host change, preserve existing default server order and listening sockets. Compare existing host response and certificate fingerprints before and after. Run `nginx -t` and use a graceful reload only after a successful test. Keep all other sites' files untouched.
+
+## Evolution reports
+
+The [reports hub](https://baifai.dev/reports/) and homepage read the newest reviewed `evolution/reports/YYYY-MM-DD.json`. The build also exports all dated summaries and [a JSON index](https://baifai.dev/reports/index.json). Only aggregate fields are public. Each report links to the measured BAIFAI revision and its independent Prover revision. Keep those Git objects available to the build.
+
+Run `make targets` for a local measurement or `make evolution-report` for the full eligibility check on committed code. Review the resulting measurements, guest digest, signed population, compiler and Pi checks, and first-program attempt history. Publish only the reviewed report for the signed population in the dated directory. Preserve earlier dates. A changed budget needs a new report. Rerun the combined website check above, then release the static files. Generating a report never switches the public site or signs a new population.
+
+The compiler size counts guest bytecode only. Track the full schema separately from its discovery index, and the first pilot separately from the current guide. The OS score is the mean of two saved signature-trial submissions. For a fresh trial include failures and report successes, attempts and repeated context together. A new benchmark design or tokenizer needs a matching update to the renderer and checks before publication.

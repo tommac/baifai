@@ -16,6 +16,7 @@ from zipfile import ZipFile
 from build import CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
 from measurements import ENC, LANGS, STUDIES, archive
 from studies.guest import compile_guest
+from reports import EVOLUTION, kib, public_snapshot
 
 
 class Document(HTMLParser):
@@ -143,6 +144,48 @@ def check_os_release():
     print("Checked the OS release links and both models’ visible token counts against all 12 submissions.")
 
 
+def check_reports(companion):
+    root = OUT/"reports"
+    index = json.loads((root/"index.json").read_text())
+    assert index["targets"] == json.loads((EVOLUTION/"targets.json").read_text())
+    files = sorted((EVOLUTION/"reports").glob("*.json"), reverse=True)
+    snapshots = index["snapshots"]
+    assert len(files) == len(snapshots) > 0
+    page = (root/"index.html").read_text()
+    for file, row in zip(files, snapshots):
+        assert row["date"] == file.stem and row["data"] == "/reports/" + file.name
+        report = json.loads((root/file.name).read_text())
+        assert report == public_snapshot(file, published)
+        assert row["revision"] == report["revision"] and row["data"] in page
+    latest = json.loads((root/files[0].name).read_text())
+    metrics = latest["metrics"]
+    home = (OUT/"index.html").read_text()
+    assert kib(metrics["compiler_bytes"]) in home and '/reports/' in home
+    assert snapshots[0]["data"] in page and '/reports/index.json' in (OUT/"llms.txt").read_text()
+    for key in ("manifest", "discovery", "onboarding", "guide", "os"):
+        assert f'>{metrics[key]:,} tokens</td>' in page, key
+    assert f'{metrics["compiler_bytes"]:,} bytes' in page
+    assert ("Checks passed." in page) == latest["gate"]["eligible"]
+    assert ("No trials recorded yet." in page) == (latest["cold"]["trials"] == 0)
+    if companion:
+        assert '/reports/' in (OUT/"prover/index.html").read_text()
+        assert '/prover/reader/' in page and '/prover/' in home
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/files[0].name
+        for section, key, bad in (("gate", "manifest_sha256", "invalid"),
+                                  ("metrics", "os", 0), ("metrics", "onboarding", 0),
+                                  ("cold", "successes", latest["cold"]["trials"] + 1)):
+            changed = json.loads(files[0].read_text())
+            changed[section][key] = bad
+            path.write_text(json.dumps(changed))
+            try:
+                public_snapshot(path, published)
+            except ValueError:
+                continue
+            raise AssertionError(f"Accepted altered {section}.{key}")
+    print("Checked dated evolution targets, compiler and trial reports, navigation and drift rejection.")
+
+
 def check_icons():
     def png(data,size):
         assert data.startswith(b"\x89PNG\r\n\x1a\n")
@@ -172,6 +215,7 @@ def check():
     check_studies()
     check_proof_results()
     check_os_release()
+    check_reports(args.prover)
     pages = {p:Document(p) for p in OUT.rglob("*.html")}
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
