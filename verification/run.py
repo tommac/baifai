@@ -20,7 +20,8 @@ import witness
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 COMPILER = ROOT / "compiler/compiler.bf2.json"
 HOST = ROOT / "target/release/baifai"
-P = OUT / "prover/release/baifaiprover"
+PROVER_TARGET = Path(os.environ.get("BAIFAI_PROVER_TARGET", OUT / "prover")).resolve()
+P = PROVER_TARGET / "release/baifaiprover"
 TOOLCHAIN = (PROVER / "formal/lean-toolchain").read_text().strip()
 CASES = {"core": "examples/core.wire.json", "io": "examples/io.wire.json",
          "pi3": "experiments/pi3/kernel.bfc", "raytracer": "examples/raytracer.wire.json",
@@ -66,7 +67,7 @@ def prepare():
     dest.mkdir(parents=True, exist_ok=True)
     run("cargo", "build", "--locked", "--offline", "--release", "--example", "capture")
     run("cargo", "build", "--locked", "--offline", "--release", "--manifest-path",
-        PROVER / "Cargo.toml", "--target-dir", OUT / "prover")
+        PROVER / "Cargo.toml", "--target-dir", PROVER_TARGET)
     formal = PROVER / "formal"
     for name in ["Trace", "Rename", "Pipeline"]:
         lean(formal / f"BAIFAIProver/{name}.lean", output=(formal, dest / f"{name}.olean"))

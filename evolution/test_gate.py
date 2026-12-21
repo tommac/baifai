@@ -55,7 +55,24 @@ class GateTests(unittest.TestCase):
 
     def test_missing_or_wrong_prover(self):
         with patch.object(gate, "PROVER", ROOT), self.assertRaises(ValueError):
-            gate.pinned_prover()
+            gate.pinned_prover(ROOT / "target")
+
+    def test_successive_audits_get_separate_build_directories(self):
+        dirs = []
+        def observe(*args):
+            dirs.append((os.environ["BAIFAI_PROVER"], os.environ["BAIFAI_PROVER_TARGET"]))
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ), patch.object(
+                gate, "command", side_effect=observe), patch.object(gate, "git", side_effect=[
+                    gate.PIN, "714f6aa408ed8e21cb842dfb11f05735118d5260", ""]*2), patch.object(
+                gate, "PROVER", ROOT), patch.object(gate.subprocess, "check_output",
+                return_value=b""), patch.object(gate.subprocess, "run"):
+            for n in range(2):
+                work = Path(d) / str(n)
+                work.mkdir()
+                binary = gate.pinned_prover(work)
+                self.assertEqual(binary, work / "prover-target/release/baifaiprover")
+        self.assertEqual(len(set(x for x, y in dirs)), 2)
+        self.assertEqual(len(set(y for x, y in dirs)), 2)
 
     def test_replay_must_match(self):
         trial = json.loads((ROOT / "bench/os/signature-results.json").read_text())

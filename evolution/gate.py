@@ -57,18 +57,24 @@ def validate_parent(live):
     validate(live, previous)
 
 
-def pinned_prover():
+def pinned_prover(work):
     require(PROVER.is_dir() and git(PROVER, "rev-parse", "HEAD") == PIN
             and git(PROVER, "rev-parse", "HEAD^{tree}") == "714f6aa408ed8e21cb842dfb11f05735118d5260"
             and not git(PROVER, "status", "--porcelain", "--untracked-files=all"),
             "missing, modified or unreviewed BAIFAIProver checkout")
     # Execute only files from the immutable tree, excluding ignored Python,
     # Cargo and Lean artifacts left in the independent checkout.
-    with tempfile.TemporaryDirectory(dir=OUT) as d:
-        archive = subprocess.check_output(["git", "-C", PROVER, "archive", PIN])
-        subprocess.run(["tar", "-x", "-C", d], input=archive, check=True)
-        os.environ["BAIFAI_PROVER"] = d
-        command(sys.executable, "-B", "verification/run.py", "pi3", "examples/packed.bfc", "compiler")
+    # Prover embeds CARGO_MANIFEST_DIR to locate its audit driver. Reusing
+    # the previous Cargo target could execute a driver from an older tree.
+    source = work / "prover-source"
+    source.mkdir()
+    archive = subprocess.check_output(["git", "-C", PROVER, "archive", PIN])
+    subprocess.run(["tar", "-x", "-C", source], input=archive, check=True)
+    build = work / "prover-target"
+    os.environ["BAIFAI_PROVER"] = str(source)
+    os.environ["BAIFAI_PROVER_TARGET"] = str(build)
+    command(sys.executable, "-B", "verification/run.py", "pi3", "examples/packed.bfc", "compiler")
+    return build / "release/baifaiprover"
 
 
 def probe(folder, genes, digest):
@@ -114,10 +120,9 @@ def probe(folder, genes, digest):
     return dict(wire_sha256=sha(lowered.read_bytes()), binary_sha256=sha(binary.read_bytes()))
 
 
-def independent(profiles, digest):
-    pinned_prover()
+def independent(profiles, digest, work):
+    binary = pinned_prover(work)
     semantics = ROOT / "target/semantics"
-    binary = semantics / "prover/release/baifaiprover"
     rows = regions = 0
     subjects = [("compiler", "compiler/compiler.bf2.json"), ("pi3", "experiments/pi3/kernel.bfc"),
                 ("extra-" + sha((ROOT / "examples/packed.bfc").read_bytes()), "examples/packed.bfc")]
@@ -179,7 +184,7 @@ def check(candidate, work):
     require(metrics["dictionary"]["shared"] < metrics["dictionary"]["original"],
             "no shared dictionary benefit on follow-up")
     require(metrics["guest_sha256"] == digest, "metrics from different guest")
-    rows, regions = independent(profiles, digest)
+    rows, regions = independent(profiles, digest, work)
     require(revision() == commit and sha(CLI.read_bytes()) == host and sha(GUEST.read_bytes()) == digest,
             "source or executable changed during verification")
     gate = dict(manifest_sha256=candidate["manifest_sha256"], rows=rows, regions=regions,
