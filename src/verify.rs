@@ -3148,8 +3148,7 @@ impl<'a> AdtCfgBuilder<'a> {
             return false;
         };
 
-        for idx in inst_idx..block.insts.len() {
-            let inst = &block.insts[idx];
+        for (idx, inst) in block.insts.iter().enumerate().skip(inst_idx) {
             let get_av = |o: &Operand, regs_map: &BTreeMap<u32, AdtVal>| -> Option<AdtVal> {
                 Self::lookup(o, params, ret_b, bps, regs_map)
             };
