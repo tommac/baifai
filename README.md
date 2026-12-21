@@ -8,7 +8,7 @@
 
 ## Build from source
 
-Use Rust with Cargo and Make from the repository root. The default build needs no prebuilt compiler. It checks three generations for byte equality and requires the four reference programs under `examples/`.
+Use Rust with Cargo, Python 3.9+ and Make from the repository root. A cold build checks the archived guest against the host assembler. Use `make bootstrap` to reproduce the compiler directly from source without the seed.
 
 ```sh
 make
@@ -17,7 +17,7 @@ make verify
 ```
 
 - `make` creates `target/release/baifai` and `target/baifai/compiler.bf`.
-- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It works with the existing host executable and compiler.
+- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
 ## Measure agent efficiency

@@ -8,7 +8,8 @@ cd "$(dirname "$0")/../.."
 src=experiments/pi3
 out=target/pi3
 mkdir -p "$out"
-cargo build --release --locked
+make rebuild
+export BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf"
 host=$(rustc -vV | awk '/^host:/ {print $2}')
 llvm="$(rustc --print sysroot)/lib/rustlib/$host/bin"
 b=target/release/baifai
@@ -17,13 +18,6 @@ root=$PWD
 (cd "$out" && "$root/$b" build-total "$root/$src/kernel.bfc" kernel.bf --no-cache --json > proof.json)
 "$b" inspect "$out/kernel.bf" --source --no-cache > "$out/kernel.json"
 ir="$out/kernel.json"
-if [ "${1:-}" = --self-hosted ]; then
-    (cd "$out" && "$root/$b" self-build kernel.json self-compiled.bf \
-        --compiler "$root/target/baifai/compiler.bf" --cross-check --json > self-build.json)
-    "$b" inspect "$out/self-compiled.bf" --source --no-cache > "$out/self-compiled.json"
-    cmp "$ir" "$out/self-compiled.json"
-    ir="$out/self-compiled.json"
-fi
 python3 "$src/lower.py" "$ir" > "$out/kernel.S"
 for name in boot kernel; do
     file="$src/boot.S"

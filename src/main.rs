@@ -460,7 +460,7 @@ enum Command {
         #[arg(long, default_value_t = 500_000_000)]
         max_steps: usize,
     },
-    /// Compile Flat-SSA JSON with a BAIFAI compiler on the pure VM.
+    /// Compile Flat-SSA JSON or lowered compact source with a BAIFAI compiler on the pure VM.
     SelfBuild {
         wire: PathBuf,
         output: PathBuf,
@@ -567,6 +567,47 @@ where
     let mut tele = SessionTelemetry::load_or_init(&session_file, strain_cfg.as_ref());
     mutator(&mut tele);
     tele.save(&session_file);
+}
+
+// The build system pins the rebuilt compiler. Standalone invocations can use
+// the bootstrapped guest beside the release/debug directory from any cwd.
+fn guest_module(
+    module: &baifai::ir::Module,
+) -> Result<(baifai::ir::Module, Value), Vec<Diagnostic>> {
+    let path = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()?
+                .parent()
+                .map(|p| p.join("baifai/compiler.bf"))
+        })
+        .unwrap_or_else(|| PathBuf::from("target/baifai/compiler.bf"));
+    let result = read_bytes(&path)
+        .map_err(|d| {
+            vec![d
+                .detail("compiler", path.display().to_string())
+                .detail("hint", "run make or set BAIFAI_COMPILER")]
+        })
+        .and_then(|compiler| {
+            baifai::selfhost::compile_lowered(&compiler, module, 500_000_000, module.has_holes())
+        });
+    update_session_if_tracking(Path::new("."), |s| match &result {
+        Ok(build) => s.total_vm_steps = s.total_vm_steps.saturating_add(build.compile_steps),
+        Err(ds) => {
+            s.assemble_or_patch_attempts += 1;
+            s.failed_check_attempts += 1;
+            for d in ds {
+                *s.diagnostics_encountered.entry(d.code.clone()).or_default() += 1;
+            }
+        }
+    });
+    let build = result?;
+    let mut compiled = decode_module(&build.bytes).map_err(|d| vec![d])?;
+    compiled.certs.clone_from(&module.certs);
+    compiled.total_proven = module.total_proven;
+    Ok((compiled, build.report))
 }
 
 fn track_guest_build(
@@ -860,7 +901,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 )
                 .detail("hole_count", result.holes.len())]);
             }
-            let mut module = result.module.take().unwrap();
+            let (mut module, guest) = guest_module(result.module.as_ref().unwrap())?;
             let mut verify_reports = Vec::new();
             if strict_total {
                 let mut vopts = VerifyOptions::strict_total();
@@ -917,6 +958,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 let obj = payload.as_object_mut().unwrap();
                 obj.insert("output".to_owned(), json!(output));
                 obj.insert("total_proven".to_owned(), json!(total_proven));
+                obj.insert("guest".to_owned(), guest);
                 if !exercised_genes.is_empty() {
                     obj.insert("genes_exercised".to_owned(), json!(exercised_genes));
                 }
@@ -1373,7 +1415,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     "patched module still contains typed holes; pass --allow-partial",
                 )]);
             }
-            write_module(&output, result.module.as_ref().unwrap()).map_err(|d| vec![d])?;
+            let (guest, _) = guest_module(result.module.as_ref().unwrap())?;
+            write_module(&output, &guest).map_err(|d| vec![d])?;
             update_session_if_tracking(Path::new("."), |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.last_program_id = Some(result.module.as_ref().unwrap().program_id());
@@ -1506,6 +1549,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
             }
 
+            let (m, _) = guest_module(&m)?;
             write_module(&output, &m).map_err(|d| vec![d])?;
             update_session_if_tracking(state_dir, |s| {
                 s.assemble_or_patch_attempts += 1;

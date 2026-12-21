@@ -1,0 +1,20 @@
+# OS primitive benchmark
+
+[Protocol](PROTOCOL.md) and [oracle](oracle.py) were committed at `614ef24` before collection. [Recorded results](results.json) use the same six functions as the Pi workload. Each model used an independent fresh context for each language, one response and no tools. Each bundle passed all 896 checks without repair. The task measures small primitives. It does not establish performance on full subsystems.
+
+| Model | Language | Visible tokens | Median process ms | Median peak RSS MiB |
+|---|---|---:|---:|---:|
+| gpt-6.2-astra | baifai | 843 | 4.94 | 4.73 |
+| gpt-6.2-astra | c | 686 | 2.78 | 1.34 |
+| gpt-6.2-astra | rust | 689 | 3.05 | 1.59 |
+| gpt-6.2-astra | python | 588 | 20.59 | 14.23 |
+| gpt-6.2-astra | go | 657 | 15.48 | 4.16 |
+| gpt-6.2-sol | baifai | 838 | 5.29 | 4.77 |
+| gpt-6.2-sol | c | 703 | 4.33 | 1.36 |
+| gpt-6.2-sol | rust | 836 | 12.75 | 1.58 |
+| gpt-6.2-sol | python | 594 | 39.64 | 14.38 |
+| gpt-6.2-sol | go | 676 | 14.26 | 4.20 |
+
+The visible count is prompt plus response using o200k_base. It excludes infrastructure, reasoning and any other provider overhead. Full usage is unavailable. Timings include process startup. BAIFAI loads embedded assertions in the VM, while the other harnesses read vectors from stdin. These measurements include those differences and host scheduling noise. Code size, RAM on the board and time per operation require separate measurements.
+
+Run `make os-bench-check` for the deterministic checks. Use the [tokenizer setup](../README.md) and `make os-bench` for full replay, per-model `evolve compare` reports, and the separate [signature experiment](shorten.py) under `target/bench/os/`. Replacing only the six signatures with `fn name 4:` cut 421 to 397 and 416 to 392 answer tokens on both tokenizers. The guest produced identical binaries. Those edits are retrospective and provide no evidence yet about learning the new form.

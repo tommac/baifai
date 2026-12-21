@@ -15,7 +15,7 @@ target/pi3/venv/bin/python -m pip install unicorn==2.1.4
 target/pi3/venv/bin/python experiments/pi3/check.py
 ```
 
-For the self-hosted route, first run `make` in the repository root, then `sh experiments/pi3/build.sh --self-hosted`. After the host lowers compact syntax, the BAIFAI compiler builds the core program. The script requires exact agreement with the host assembler and sends the guest's inspected output to the ARM64 backend.
+Every build runs `make rebuild`. The previous `--self-hosted` switch remains accepted. After the host lowers compact syntax, the BAIFAI compiler builds the core program. The script requires exact agreement with the host assembler and sends the guest's inspected output to the ARM64 backend.
 
 The build runs the strict totality gate, extracts the checked core SSA from the resulting binary and translates that IR into ARM64 assembly. [lower.py](lower.py) accepts one straight-line block per pure function with integer arguments, integer return, bitwise operations, equality, selection and acyclic direct calls. It rejects unsupported forms. This is an experimental backend for this subset. The gate covers the BAIFAI functions. It does not prove the native translation, drivers or hardware correct.
 

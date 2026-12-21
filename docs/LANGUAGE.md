@@ -75,3 +75,9 @@ The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 
 - **Parametric Generics:** `fn swap [A B] (A B) -> (* B A) = (tup $1 $0)` monomorphizes with zero runtime boxing overhead and prefix type inference.
 - **Total Collection Combinators:** `(range start count)`, `(map xs @fn ...env)`, `(filter xs @pred ...env)`, and `(fold xs init @step ...env)` synthesize structural-induction-proven loop nodes.
 - **Total Arithmetic, Wide Fixed-Point, & Formatting Intrinsics:** `(sadd a b)`, `(ssub a b)`, `(smul a b)`, `(sdiv_or a b fb)`, `(smod_or a b fb)`, `(clamp x lo hi)`, limb-decomposed wide fixed-point `(mul_shr a b k)` / `(mul_shr_q12 a b)` ($1 \le k \le 30$), `(i64_to_str x)` (19-digit structural fold covering `0`, negatives, `i64::MAX`, and `i64::MIN`), and `(u8_list_to_bytes xs)` (256-byte LUT binary byte-buffer packer) all earn deductive `Proven` certificates under `baifai build-total`.
+
+### Integer kernels
+
+`fn f 4:expr` expands to `fn f(I I I I)->I:expr`. Any single digit from 0 through 8 gives that many signed 64-bit inputs and one signed 64-bit result. Ordinary signatures remain available.
+
+`(bits word offset width)` extracts an unsigned field with a logical right shift and mask. `(putbits word offset width value)` replaces only that field with the low bits of value. The offset and width are integer literals. The field must fit in 64 bits and must be nonempty. Both forms expand to existing v2 instructions. A full-width result retains the signed i64 bit pattern.

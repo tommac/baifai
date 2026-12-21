@@ -1334,7 +1334,7 @@ pub fn integrate_raw_nodes(
     Ok(out_ids)
 }
 
-fn is_json_wire_input(bytes: &[u8]) -> bool {
+pub(crate) fn is_json_wire_input(bytes: &[u8]) -> bool {
     bytes
         .iter()
         .copied()

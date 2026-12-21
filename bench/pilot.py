@@ -141,7 +141,8 @@ def check_baifai(source, vectors, folder, edited):
                   for a, b, c in rows]
         tests.append(f"test check_{name}:(do " + " ".join(checks) + ")")
     (folder / "pilot.bfc").write_text("!bf2 pilot\n" + source + "\n" + "\n".join(tests))
-    run([BAIFAI, "assemble", "pilot.bfc", "pilot.bf", "--no-cache"], folder)
+    run([BAIFAI, "self-build", "pilot.bfc", "pilot.bf", "--compiler",
+         ROOT / "target/baifai/rebuilt.bf", "--cross-check"], folder)
     result = json.loads(run([BAIFAI, "run", "pilot.bf", "--no-cache", "--json",
                              "--max-steps", "10000000"], folder))
     if not result["success"] or len(result["tests"]) != len(vectors) or any(

@@ -211,6 +211,13 @@ pub fn self_build(
     allow_partial: bool,
     cross_check: bool,
 ) -> Checked<Build> {
+    if !crate::wire::is_json_wire_input(wire) {
+        let module = checked(Compiler::without_cache().compile_wire(wire, "compact"))?;
+        let mut build = compile_lowered(compiler, &module, max_steps, allow_partial)?;
+        build.report["source_sha256"] = json!(sha256_hex(wire));
+        build.report["frontend"] = json!("compact");
+        return Ok(build);
+    }
     let guest = Guest::load(compiler, max_steps)?;
     let result = guest.compile(wire)?;
     let bytes = result.bytes()?;
@@ -238,6 +245,30 @@ pub fn self_build(
         nodes: module.nodes.len(),
         compile_steps: result.steps as u64,
     })
+}
+
+/// Run the guest after compact, gene or patch expansion. Require equality
+/// against the original lowering, including aliases and the module name.
+/// Only the verifier can attach certificates to the returned executable.
+pub fn compile_lowered(
+    compiler: &[u8],
+    module: &Module,
+    max_steps: usize,
+    allow_partial: bool,
+) -> Checked<Build> {
+    let source = crate::source::module_to_source(module)?;
+    let wire = serde_json::to_vec(&source).map_err(|e| error(e.to_string()))?;
+    let mut build = self_build(compiler, &wire, max_steps, allow_partial, false)?;
+    let mut reference = module.clone();
+    reference.certs.clear();
+    reference.total_proven = false;
+    compare(
+        "guest changed the lowered module",
+        &encode_module(&reference).map_err(|d| vec![d])?,
+        &build.bytes,
+    )?;
+    build.report["cross_checked"] = json!(true);
+    Ok(build)
 }
 
 pub const CORPUS: [&str; 4] = ["core", "io", "holes", "raytracer"];

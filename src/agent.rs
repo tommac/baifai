@@ -890,7 +890,7 @@ pub fn language_schema() -> Value {
             "strict_total_gate": "baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
         },
         "compact_wire_intrinsics": [
-            "type", "adt", "fn [T ...]",
+            "type", "adt", "fn [T ...]", "fn name 0..8:expr (i64 inputs and result)", "bits", "putbits",
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
             "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
             "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>"
@@ -913,6 +913,7 @@ pub fn language_schema() -> Value {
             "bootstrap": "baifai bootstrap --output-stage2 target/baifai/compiler.bf --json",
             "build": "baifai self-build SOURCE.bf2.json OUTPUT.bf --json",
             "input": "flat_ssa_json",
+            "compact_frontend": "host lowering (.bfc), mandatory guest compilation and byte comparison",
             "emit_source": "baifai inspect MODULE.bf --source",
             "type_pool": "zero-based integer references in type positions to closed structural types",
             "host_only": ["bfc_lowering", "genes", "proof_generation"],

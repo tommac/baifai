@@ -299,3 +299,50 @@ fn self_build_contributes_measured_work_only_to_active_sessions() {
     }
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn compact_guest_preserves_short_signatures_and_checked_fields() {
+    let guest = compiler();
+    let src = b"!bf2 os\nfn read 1:(bits $0 63 1)\nfn set 2:(putbits $0 8 8 $1)";
+    let explicit = b"!bf2 os\nfn read(I)->I:(band (>>> $0 63) 1)\nfn set(I I)->I:(bor (band $0 -65281) (<< (band $1 255) 8))";
+    let built = self_build(&guest, src, 5000000, false, false).unwrap();
+    assert_eq!(built.report["frontend"], "compact");
+    assert_eq!(built.report["cross_checked"], true);
+    assert_eq!(
+        built.bytes,
+        encode_module(&decode_wire_json(explicit).unwrap()).unwrap()
+    );
+    assert!(self_build(&guest, src, 1, false, false).is_err());
+    for bad in [
+        "(bits $0 63 2)",
+        "(bits $0 0 0)",
+        "(putbits $0 -1 1 0)",
+        "(bits $0 $0 1)",
+        "(bits $0 0 4294967295)",
+    ] {
+        assert!(decode_wire_json(format!("!bf2 bad\nfn f 1:{bad}").as_bytes()).is_err());
+    }
+    assert!(decode_wire_json(b"!bf2 bad\nfn f 9:0").is_err());
+}
+
+#[test]
+fn assemble_requires_the_guest_and_keeps_the_last_good_output() {
+    let path = std::env::temp_dir().join(format!("baifai-guest-{}.bf", std::process::id()));
+    std::fs::write(&path, b"prior").unwrap();
+    for command in ["assemble", "build-total"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .args([command, "experiments/pi3/kernel.bfc"])
+            .arg(&path)
+            .args(["--json", "--no-cache"])
+            .env("BAIFAI_COMPILER", "examples/core.bf")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["diagnostics"][0]["code"],
+            "E_BOOTSTRAP"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"prior");
+    }
+    std::fs::remove_file(path).unwrap();
+}

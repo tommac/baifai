@@ -3780,6 +3780,39 @@ impl<'a> RegionBuilder<'a> {
                 };
                 return Ok(self.emit(op, Type::Bool));
             }
+            "bits" | "putbits" => {
+                exact(if head == "bits" { 3 } else { 4 })?;
+                let literal = |f: &Form| {
+                    f.as_sym()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .ok_or_else(|| {
+                            syntax_err(
+                                f.span(),
+                                "field offset and width must be unsigned integer literals",
+                            )
+                        })
+                };
+                let offset = literal(&args[1])?;
+                let width = literal(&args[2])?;
+                if offset >= 64 || width == 0 || width > 64 - offset {
+                    return Err(syntax_err(sp, "empty or out-of-range i64 bit field"));
+                }
+                let mask = u64::MAX >> (64 - width);
+                let word = self.lower_expr(&args[0], locals)?;
+                let shift = Operand::I64(offset as i64);
+                if head == "bits" {
+                    let v = self.emit(InstOp::UShr(word, shift), Type::I64);
+                    return Ok(self.emit(InstOp::BitAnd(v, Operand::I64(mask as i64)), Type::I64));
+                }
+                let value = self.lower_expr(&args[3], locals)?;
+                let keep = self.emit(
+                    InstOp::BitAnd(word, Operand::I64(!(mask << offset) as i64)),
+                    Type::I64,
+                );
+                let low = self.emit(InstOp::BitAnd(value, Operand::I64(mask as i64)), Type::I64);
+                let insert = self.emit(InstOp::Shl(low, shift), Type::I64);
+                return Ok(self.emit(InstOp::BitOr(keep, insert), Type::I64));
+            }
             "sel" => {
                 exact(3)?;
                 let c = self.lower_expr(&args[0], locals)?;
@@ -5677,21 +5710,31 @@ fn decode_compact_str_with_genes(
                 let (fname, _) = r.expect_sym("function name")?;
                 let mut tparams = parse_optional_tparams(&mut r)?;
                 let pform = r.next_form()?;
-                let Form::Paren(pitems, psp) = pform else {
-                    return Err(syntax_err(
-                        pform.span(),
-                        "expected '(param_types...)' after fn name",
-                    ));
-                };
-                let _ = psp;
-                let mut params = Vec::with_capacity(pitems.len());
-                for pf in &pitems {
-                    params.push(parse_ctype(pf)?);
-                }
-                let ret = if r.eat_sym("->") {
-                    parse_ctype(&r.next_form()?)?
+                let (params, ret) = if let Form::Paren(pitems, _) = &pform {
+                    let params = pitems
+                        .iter()
+                        .map(parse_ctype)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let ret = if r.eat_sym("->") {
+                        parse_ctype(&r.next_form()?)?
+                    } else {
+                        CType::Unit
+                    };
+                    (params, ret)
                 } else {
-                    CType::Unit
+                    // One digit replaces a homogeneous i64 -> i64 signature.
+                    let n = pform
+                        .as_sym()
+                        .filter(|s| s.len() == 1)
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| *n <= 8)
+                        .ok_or_else(|| {
+                            syntax_err(
+                                pform.span(),
+                                "expected '(param_types...)' or an integer arity 0..8",
+                            )
+                        })?;
+                    (vec![CType::I64; n], CType::I64)
                 };
                 if tparams.is_empty() {
                     let mut refs: Vec<&CType> = params.iter().collect();
