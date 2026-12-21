@@ -947,3 +947,99 @@ pub fn language_schema() -> Value {
         }
     })
 }
+
+/// Derives a minimal token-budgeted signature and operator guide directly from
+/// `language_schema()` for a target task profile (`int`, `adt`, `total`, `core`).
+pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
+    let schema = language_schema();
+    let intrinsics: BTreeSet<&str> = schema["compact_wire_intrinsics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let opcodes: BTreeSet<&str> = schema["opcodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+
+    let check = |need_intr: &[&str], need_ops: &[&str]| -> Result<(), Diagnostic> {
+        for k in need_intr {
+            if !intrinsics.contains(k) {
+                return Err(Diagnostic::error(
+                    "E_SCHEMA_DRIFT",
+                    format!("profile '{profile}' requires missing compact intrinsic '{k}'"),
+                ));
+            }
+        }
+        for op in need_ops {
+            if !opcodes.contains(op) {
+                return Err(Diagnostic::error(
+                    "E_SCHEMA_DRIFT",
+                    format!("profile '{profile}' requires missing core opcode '{op}'"),
+                ));
+            }
+        }
+        Ok(())
+    };
+
+    let guide = match profile {
+        "int" => {
+            check(
+                &[
+                    "fn name 0..8:expr (i64 inputs and result)",
+                    "clamp",
+                    "sadd",
+                    "sdiv_or",
+                    "bits",
+                    "putbits",
+                    "range",
+                    "fold",
+                ],
+                &["add", "sub", "mul", "lt", "eq", "and", "or", "sel"],
+            )?;
+            "fn f 3:(+ $0 $1) ops:+ - * < == & | if sel clamp sadd sdiv_or bits putbits; (fold (range a n) z @g x)->g(acc,i,x)"
+        }
+        "adt" => {
+            check(
+                &[
+                    "adt", "?", "|>", "cata", "map", "filter", "fold", "tabulate", "scan",
+                ],
+                &["tup", "proj", "inj"],
+            )?;
+            "T0=(* '0 '1); adt E=Lit(I)|Add(E E); fn f(I)->R<S,I>:(|> (@g $0)? (sadd 1) ok); (cata e 0 ((Lit x) x) ((Add a b) (sadd a b)))"
+        }
+        "total" => {
+            check(
+                &[
+                    "sadd", "ssub", "smul", "sdiv_or", "clamp", "bi", "cata", "range", "fold",
+                ],
+                &["assert"],
+            )?;
+            "fn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)"
+        }
+        "core" => {
+            check(&[], &["add", "call", "tup", "proj", "inj", "hole"])?;
+            r#"{"ir_version":2,"name":"m","type_pool":[{"sum":["str","i64"]}],"declarations":[{"k":"fn","bind":"f","in":["i64"],"out":0,"eff":[],"body":{"b":[{"p":[],"i":[[0,"inj",1,0,"$0"]],"t":["ret","%0"]}]}}]}"#
+        }
+        other => {
+            return Err(Diagnostic::error(
+                "E_PROFILE",
+                format!(
+                    "unknown schema guide profile '{other}' (expected int, adt, total, or core)"
+                ),
+            ));
+        }
+    };
+
+    let structural_tokens = crate::compact::count_wire_tokens(guide);
+    Ok(json!({
+        "profile": profile,
+        "derived_from_schema": true,
+        "bytes": guide.len(),
+        "structural_tokens": structural_tokens,
+        "guide": guide,
+    }))
+}

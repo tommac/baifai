@@ -247,8 +247,12 @@ enum EvolveCommand {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest.
-    Schema,
+    /// Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`).
+    Schema {
+        /// Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`).
+        #[arg(long)]
+        guide: Option<String>,
+    },
     /// Sample and activate a cryptographically verified BAIFAI strain via Safety-Clamped Thompson Sampling.
     Sync {
         #[arg(long, default_value = "evolution/population.json")]
@@ -739,8 +743,17 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
     match cli.command {
-        Command::Schema => {
-            emit(&language_schema(), pretty);
+        Command::Schema { guide } => {
+            if let Some(profile) = guide {
+                let g = baifai::agent::profile_guide(&profile).map_err(|d| vec![d])?;
+                if json_output {
+                    emit(&g, pretty);
+                } else {
+                    println!("{}", g["guide"].as_str().unwrap());
+                }
+            } else {
+                emit(&language_schema(), pretty);
+            }
             Ok(ExitCode::SUCCESS)
         }
 
