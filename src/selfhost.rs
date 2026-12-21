@@ -271,6 +271,36 @@ pub fn compile_lowered(
     Ok(build)
 }
 
+/// Resolve the same compiler for interactive and batch builds. An explicit
+/// pin takes precedence, even when the file is missing or incompatible.
+pub fn configured_compiler() -> Checked<Vec<u8>> {
+    use std::path::PathBuf;
+    let path = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()?
+                .parent()
+                .map(|p| p.join("baifai/compiler.bf"))
+        })
+        .unwrap_or_else(|| PathBuf::from("target/baifai/compiler.bf"));
+    std::fs::read(&path).map_err(|e| {
+        vec![Diagnostic::error("E_IO", e.to_string())
+            .detail("compiler", path.display().to_string())
+            .detail("hint", "run make or set BAIFAI_COMPILER")]
+    })
+}
+
+/// Only transfer proof metadata after comparing the entire executable body.
+pub fn compile_artifact(compiler: &[u8], module: &Module) -> Checked<(Module, Build)> {
+    let build = compile_lowered(compiler, module, 500_000_000, module.has_holes())?;
+    let mut compiled = crate::binary::decode_module(&build.bytes).map_err(|d| vec![d])?;
+    compiled.certs.clone_from(&module.certs);
+    compiled.total_proven = module.total_proven;
+    Ok((compiled, build))
+}
+
 pub const CORPUS: [&str; 4] = ["core", "io", "holes", "raytracer"];
 
 /// Stage 0 assembles the source. An optional previous compiler can independently

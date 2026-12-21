@@ -574,27 +574,10 @@ where
 fn guest_module(
     module: &baifai::ir::Module,
 ) -> Result<(baifai::ir::Module, Value), Vec<Diagnostic>> {
-    let path = std::env::var_os("BAIFAI_COMPILER")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()?
-                .parent()?
-                .parent()
-                .map(|p| p.join("baifai/compiler.bf"))
-        })
-        .unwrap_or_else(|| PathBuf::from("target/baifai/compiler.bf"));
-    let result = read_bytes(&path)
-        .map_err(|d| {
-            vec![d
-                .detail("compiler", path.display().to_string())
-                .detail("hint", "run make or set BAIFAI_COMPILER")]
-        })
-        .and_then(|compiler| {
-            baifai::selfhost::compile_lowered(&compiler, module, 500_000_000, module.has_holes())
-        });
+    let result = baifai::selfhost::configured_compiler()
+        .and_then(|guest| baifai::selfhost::compile_artifact(&guest, module));
     update_session_if_tracking(Path::new("."), |s| match &result {
-        Ok(build) => s.total_vm_steps = s.total_vm_steps.saturating_add(build.compile_steps),
+        Ok((_, build)) => s.total_vm_steps = s.total_vm_steps.saturating_add(build.compile_steps),
         Err(ds) => {
             s.assemble_or_patch_attempts += 1;
             s.failed_check_attempts += 1;
@@ -603,10 +586,7 @@ fn guest_module(
             }
         }
     });
-    let build = result?;
-    let mut compiled = decode_module(&build.bytes).map_err(|d| vec![d])?;
-    compiled.certs.clone_from(&module.certs);
-    compiled.total_proven = module.total_proven;
+    let (compiled, build) = result?;
     Ok((compiled, build.report))
 }
 

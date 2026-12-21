@@ -25,11 +25,34 @@ use std::path::Path;
 #[derive(Default)]
 pub struct DaemonState {
     pub workspaces: BTreeMap<String, Module>,
+    guest: Option<Vec<u8>>,
 }
 
 impl DaemonState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Pin a guest for an embedded session without a filesystem lookup.
+    pub fn with_compiler(guest: Vec<u8>) -> Self {
+        Self {
+            guest: Some(guest),
+            ..Self::default()
+        }
+    }
+
+    fn compile(&self, module: &Module) -> Result<(Module, Value), Value> {
+        let configured;
+        let guest = if let Some(bytes) = &self.guest {
+            bytes
+        } else {
+            configured =
+                crate::selfhost::configured_compiler().map_err(|ds| json!({"diagnostics": ds}))?;
+            &configured
+        };
+        crate::selfhost::compile_artifact(guest, module)
+            .map(|(compiled, build)| (compiled, build.report))
+            .map_err(|ds| json!({"diagnostics": ds}))
     }
 
     pub fn handle_request(&mut self, req: &Value) -> Value {
@@ -111,13 +134,14 @@ impl DaemonState {
                 if !checked.success() {
                     return Err(checked.to_dict(false));
                 }
-                let m = checked.module.unwrap();
+                let (m, guest) = self.compile(checked.module.as_ref().unwrap())?;
                 let pid = m.program_id();
                 let holes = checked.holes;
                 self.workspaces.insert(ws.clone(), m);
                 Ok(json!({
                     "workspace": ws,
                     "program_id": pid,
+                    "guest": guest,
                     "partial": !holes.is_empty(),
                     "holes": holes,
                 }))
@@ -182,7 +206,7 @@ impl DaemonState {
                 if !checked.success() {
                     return Err(checked.to_dict(false));
                 }
-                let m = checked.module.unwrap();
+                let (m, guest) = self.compile(checked.module.as_ref().unwrap())?;
                 let affected: Vec<String> = affected_test_ids(&m, &touched)
                     .into_iter()
                     .map(|id| id.to_hex())
@@ -193,6 +217,7 @@ impl DaemonState {
                 Ok(json!({
                     "workspace": ws,
                     "program_id": pid,
+                    "guest": guest,
                     "partial": !holes.is_empty(),
                     "holes": holes,
                     "affected_tests": affected,
@@ -247,11 +272,12 @@ impl DaemonState {
                     .get("path")
                     .and_then(Value::as_str)
                     .ok_or_else(|| json!({"code": "E_RPC", "message": "save requires 'path'"}))?;
-                let m = self.get_ws(ws)?;
-                write_module(Path::new(path), m).map_err(|d| json!({"diagnostics": [d]}))?;
+                let (m, guest) = self.compile(self.get_ws(ws)?)?;
+                write_module(Path::new(path), &m).map_err(|d| json!({"diagnostics": [d]}))?;
                 Ok(json!({
                     "workspace": ws,
                     "path": path,
+                    "guest": guest,
                     "program_id": m.program_id(),
                 }))
             }

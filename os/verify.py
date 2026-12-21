@@ -102,7 +102,8 @@ def test_vm(native):
         build = run("self-build", "test.bfc", "test.bf", "--compiler", GUEST, "--cross-check", cwd=work)
         result = run("run", "test.bf", "--no-cache", "--max-steps", "10000000", cwd=work)
         require(build["cross_checked"] and build["compiler_sha256"] == digest(GUEST)
-                and result["success"] and len(result["tests"]) == len(tests)+1 and
+                and result["success"] and {t["name"] for t in result["tests"]} ==
+                {"lifecycle", "stale_or_torn", *("check_"+name for name in tests)} and
                 all(t["status"] == "passed" for t in result["tests"]), "guest regression failed")
     return dict(assertions=sum(map(len, tests.values())), lifecycle=True,
                 native_words=len(code)//4 if native else None, test_program=build["program_id"])

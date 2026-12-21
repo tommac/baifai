@@ -148,6 +148,18 @@ def regress(cpu):
         for x in (0, 1, 127, 254, 255):
             want = 256 if max(a, b) > 2 else (x + a + b) % 256
             require(call(cpu, "execute", code, x) == want, "worker semantics mismatch")
+    # Corrupt the previous record after admission. No stale commit may be issued.
+    worker = (call(cpu, "initial") & ~(255 << 16)) | (17 << 16)
+    prior = call(cpu, "journal", 0, 321, 1)
+    request = int.from_bytes(frame(1, 2, 5)[1:], "little")
+    q = call(cpu, "step", worker, request, prior, 0)
+    w = call(cpu, "step", q, -1, prior, 0)
+    stale = call(cpu, "step", w, -1, prior ^ (1 << 32), 0)
+    require(stale & 255 == ord("D") and (stale >> 40) & 0xcf == 0, "stale commit")
+    for expected in b"CRCD":
+        w = call(cpu, "step", w, -1, prior, 0)
+        require(w & 255 == expected, "unbounded journal retry")
+    require((w >> 40) & 0x100cf == 0, "resource leak after retry")
     return count
 
 

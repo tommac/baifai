@@ -70,7 +70,7 @@ fn mutate 1:(w+ (bits $0 0 4) (bits $0 4 4))
 fn trial 2:(sel (== (@execute $0 $1) (band (w+ $1 2) 255)) 1 0)
 
 ; State [0:8] action [8:16] payload [16:24] worker [24:32] fallback
-; [32:40] version [40:44] pages [44:46] cursor [46:48] tag [48:56] sequence.
+; [32:40] version [40:44] pages [44:46] cursor [46:48] tag [48:56] sequence, bit 56 retry.
 ; Tags 0 idle, 1 work, 2 result, 3 committed. Actions are for the board only.
 fn initial 0:(bor (<< 1 32) (bor (<< 17 24) (<< 3 16)))
 fn action 2:(putbits $0 0 8 $1)
@@ -112,11 +112,23 @@ fn worker 1:
    (sel (> v 255) (@action retry 33) (@action done 87)))
 
 fn pending 2:(@txn $1 (bits $0 48 8) (bits $0 8 8))
-fn ack 2:
+fn release_slot 2:
  (let ((held (bits $0 40 4)) (released (@pages held held 1 1))
-       (free (putbits (putbits $0 40 4 released) 46 2 0))
-       (expected (bor (<< (bits $0 48 8) 8) (bits $0 8 8))))
-   (sel (== (@readpair $1) expected) (@action free 65) (@action (putbits $0 46 2 2) 82)))
+       (free (putbits (putbits $0 40 4 released) 46 2 0)))
+   (@action (putbits free 56 1 0) $1))
+
+; A lost prior record can invalidate the sequence between enqueue and commit.
+; Drop the stale job without writing, so ingress can resynchronize.
+fn prepare 2:
+ (let ((seq (bits $0 48 8)) (old (bits (@readpair $1) 8 8)))
+   (sel (== seq (band (w+ old 1) 255))
+     (@action (putbits $0 46 2 3) 67) (@release_slot $0 68)))
+
+fn ack 2:
+ (let ((expected (bor (<< (bits $0 48 8) 8) (bits $0 8 8)))
+       (retry (putbits (putbits $0 46 2 2) 56 1 1)))
+   (sel (== (@readpair $1) expected) (@release_slot $0 65)
+     (sel (== (bits $0 56 1) 0) (@action retry 82) (@release_slot $0 68))))
 
 ; Step arguments are state, frame (-1 for no input), journal and trial result.
 ; Cursor moves after a grant. Only the board can supply trial evidence.
@@ -126,7 +138,7 @@ fn step 4:
        (s (putbits $0 44 2 (band (w+ tag 1) 3)))
        (out (sel (== task 1) (@accept s $1 $2 $3)
             (sel (== task 2) (@worker s)
-            (sel (== task 4) (@action (putbits s 46 2 3) 67) (@ack s $2))))))
+            (sel (== task 4) (@prepare s $2) (@ack s $2))))))
    (sel (== (@grant task (<< 1 tag)) 0) (@action $0 0) out))
 
 ; Only a committed result may cross the egress capability boundary.

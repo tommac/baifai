@@ -10,6 +10,11 @@ use baifai::Compiler;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+fn daemon_with_guest() -> DaemonState {
+    let source = include_bytes!("../compiler/compiler.bf2.json");
+    DaemonState::with_compiler(encode_module(&decode_wire_json(source).unwrap()).unwrap())
+}
+
 fn base_module() -> baifai::ir::Module {
     let doc = json!({
         "ir_version": 2,
@@ -222,7 +227,7 @@ fn multi_version_coexistence_and_patch_block_and_graph_query() {
 
 #[test]
 fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
-    let mut daemon = DaemonState::new();
+    let mut daemon = daemon_with_guest();
     let assemble_resp = daemon.handle_request(&json!({
         "id": 1,
         "method": "assemble",
@@ -262,6 +267,7 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
     }));
     assert_eq!(assemble_resp["ok"], true);
     assert_eq!(assemble_resp["result"]["partial"], true);
+    assert_eq!(assemble_resp["result"]["guest"]["cross_checked"], true);
 
     // Candidate 0: Type error (returns bool instead of i64)
     let cand_0 = PatchTransaction {
@@ -330,7 +336,7 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
 
 #[test]
 fn tournament_protects_the_suite_and_returns_a_guarded_winner() {
-    let mut daemon = DaemonState::new();
+    let mut daemon = daemon_with_guest();
     let base = base_module();
     let pid = base.program_id();
     daemon.workspaces.insert("main".to_owned(), base);
@@ -374,7 +380,7 @@ fn no_vacuous_winners_or_stale_total_flags() {
             .unwrap()
             .total_proven
     );
-    let mut daemon = DaemonState::new();
+    let mut daemon = daemon_with_guest();
     daemon.workspaces.insert("main".into(), base);
     let hole = json!({"operations":[{"op":"upsert","declaration":{"bind":"future","k":"fn","out":"i64","body":{"b":[{"i":[[0,"hole",0,"i64"]],"t":["ret","%0"]}]}}}]});
     let eval = |candidate, allow| json!({"method":"eval_candidates","params":{"candidates":[candidate],"allow_partial":allow}});
@@ -399,7 +405,7 @@ fn no_vacuous_winners_or_stale_total_flags() {
 
 #[test]
 fn candidate_cannot_win_by_weakening_a_goal() {
-    let mut daemon = DaemonState::new();
+    let mut daemon = daemon_with_guest();
     let module = Compiler::without_cache().compile_wire(
         b"module goal\nfn id(i)->i ! (== $r $0) : $0\ntest same : (assert (== (@id 42) 42))",
         "goal.bfc",
@@ -418,4 +424,24 @@ fn candidate_cannot_win_by_weakening_a_goal() {
         "{response}"
     );
     assert!(response["result"]["best_candidate_index"].is_null());
+}
+
+#[test]
+fn daemon_save_requires_a_real_guest_before_replacing_a_file() {
+    let path = std::env::temp_dir().join(format!("baifai-rpc-{}.bf", std::process::id()));
+    std::fs::write(&path, b"prior").unwrap();
+    let request = json!({"method":"save","params":{"path":path}});
+    let mut bad = DaemonState::with_compiler(include_bytes!("../examples/core.bf").to_vec());
+    bad.workspaces.insert("main".into(), base_module());
+    assert_eq!(bad.handle_request(&request)["ok"], false);
+    assert_eq!(std::fs::read(&path).unwrap(), b"prior");
+    let mut daemon = daemon_with_guest();
+    daemon.workspaces.insert("main".into(), base_module());
+    let saved = daemon.handle_request(&request);
+    assert_eq!(saved["result"]["guest"]["cross_checked"], true, "{saved}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        encode_module(&base_module()).unwrap()
+    );
+    std::fs::remove_file(path).unwrap();
 }
