@@ -184,6 +184,9 @@ def web_evidence(rows, result, guest):
         "key_type": 'fn f 1:(case $0 ("a" 1) (_ 0))',
         "missing_default": "fn f 1:(case $0 (1 1) (2 2))",
         "short_arm": "fn f 1:(case $0 (1) (_ 0))",
+        "arm_type": "fn f 1:(case $0 (1 1) (_ false))",
+        "map_key": "fn f 1:(get_or (map_new S I) $0 1)",
+        "list_index": "fn f 1:(get_or (list I 1) true 0)",
         "wrong_collection": "fn f 1:(get_or $0 0 1)",
         "invalid_fallback": "fn f 1:(get_or (list I 0) $0 false)",
     }
@@ -203,6 +206,10 @@ def web_evidence(rows, result, guest):
             require(built["compiler_sha256"] == guest and built["cross_checked"], name)
         err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")
         failures[name] = err["diagnostics"][0]["code"]
+        if name in invalid:
+            typed = {"invalid_fallback", "arm_type", "map_key", "list_index"}
+            require(failures[name] == ("E_TYPE" if name in typed else "E_COMPACT_SYNTAX"),
+                    (name, failures[name]))
         if name in unsafe:
             require(failures[name] in ("E_COUNTEREXAMPLE", "E_TOTAL_UNPROVEN"),
                     (name, failures[name]))
@@ -275,7 +282,10 @@ def main():
             passed_tests = len(result["tests"])
             if source == "baifaiWbServer/server.bfc":
                 web = web_evidence(iterations, result, guest)
-        modules[source] = dict(program=proof["program_id"], proven=len(proof["verification"]),
+        modules[source] = dict(program=proof["program_id"],
+                               binary_sha256=hashlib.sha256((OUT / binary).read_bytes()).hexdigest(),
+                               source_sha256=hashlib.sha256((ROOT / source).read_bytes()).hexdigest(),
+                               proven=len(proof["verification"]),
                                passed=passed_tests)
 
     iteration_checks = check_iteration_evidence(guest, iterations)

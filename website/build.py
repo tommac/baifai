@@ -44,6 +44,7 @@ PAGES = {
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Discover the schemas and complete a program with a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
+    "webserver": ("baifaiWbServer", "See how a guest-compiled BAIFAI program routes web requests and serves this site."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
@@ -179,6 +180,7 @@ def home(report):
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-21">Dec 21, 2026</time>
+<a href="/webserver/">Inside baifaiWbServer {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
 <a href="/story/#baifai-os">BAIFAI OS for Raspberry Pi {icon("arrow")}</a>
 <a href="/benchmarks/#verified-tasks">BAIFAI and Rattle proof costs {icon("arrow")}</a>

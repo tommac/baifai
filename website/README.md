@@ -1,6 +1,6 @@
 # BAIFAI.dev
 
-The [official website](https://baifai.dev/) is static HTML, CSS, SVG and browser JavaScript. The production host serves only the contents of `target/website/`. The examples run locally with the CLI. The site displays their tested output and never executes visitor input on the host.
+The [official website](https://baifai.dev/) is static HTML, CSS, SVG and browser JavaScript. [baifaiWbServer](../baifaiWbServer/) serves a checked snapshot of `target/website/` behind Nginx. The examples run locally with the CLI. The site displays their tested output and never executes visitor input on the host.
 
 ## Build and check
 
@@ -46,18 +46,15 @@ Review new public commits and releases weekly. Add dates and source links to [th
 
 ## Production layout
 
-The apex is canonical. HTTP and HTTPS www requests redirect to it, preserving the path and query. Route 53 provides the two A records. The shared host runs Nginx. BAIFAI uses no app process or database.
+The apex is canonical. HTTP and HTTPS www requests redirect to it, preserving the path and query. Route 53 provides the two A records. The shared host runs Nginx and a sandboxed BAIFAI origin. BAIFAI uses no database.
 
-- The active Nginx file is `/etc/nginx/sites-available/zz-baifai.dev`, linked from `sites-enabled` after the established default host. [site.nginx](deploy/site.nginx) is the production configuration. [prepare.nginx](deploy/prepare.nginx) was only for initial certificate issuance.
+- The active Nginx file is `/etc/nginx/sites-available/zz-baifai.dev`, linked from `sites-enabled` after the established default host. [site.nginx](deploy/site.nginx) is the original static fallback configuration. The [origin renderer](../baifaiWbServer/deploy/config.py) preserves TLS and ACME and adds private dispatch for both sites. [prepare.nginx](deploy/prepare.nginx) was only for initial certificate issuance.
 - `/var/www/baifai.dev/current` is a symlink to one immutable release in `/var/www/baifai.dev/releases/`. The initial release is `1a738924cbc1ce9b`.
 - The certificate is named `baifai.dev` and covers the apex and www. Certbot renews with `/var/www/baifai.dev/acme` as its permanent webroot. Keep it separate from site releases. The certificate's deploy hook checks Nginx before a graceful reload. Domain registration renewal is independent of TLS renewal.
 
 ## Update or roll back
 
-1. Build and test locally. Transfer only the generated files to a new, unused release directory. Compare the archive digest before extraction. Use root ownership, readable files (0644) and traversable directories (0755).
-2. Record the existing `readlink /var/www/baifai.dev/current` value. From that directory, create a temporary symlink to the verified release, then use `mv -T` to rename it over `current`. Content updates require no Nginx reload or DNS change.
-3. Confirm the homepage, search, examples, deep links, `/llms.txt`, `/docs/language.json`, HTTPS, www redirects and a 404 response. Recheck other hostnames on the server. To roll back, atomically switch the symlink back to the previously recorded target.
-4. For a virtual host change, preserve existing default server order and listening sockets. Compare existing host response and certificate fingerprints before and after. Run `nginx -t` and use a graceful reload only after a successful test. Keep all other sites' files untouched.
+Follow the [origin rollout and recovery procedure](../baifaiWbServer/README.md#deployment-and-recovery). Build the full site, package it with the guest program, verify the manifest and start a fresh private instance. Both virtual hosts reference its socket. The `current` symlink records the static fallback. Changing that link alone does not update the running guest's in-memory assets.
 
 ## Evolution reports
 

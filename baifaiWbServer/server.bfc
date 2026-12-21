@@ -14,7 +14,7 @@ fn method(S)->I:
 
 ; The catalog includes /dir/ aliases only for existing /dir/index.html files.
 fn page(S Files B)->Reply:
-  (let ((id (get_or $1 $0 -1)))
+  (let ((id (if (== $0 "/404.html") -1 (get_or $1 $0 -1))))
     (if (>= id 0)
       (tup 200 id $2)
       (if (>= (get_or $1 (str_concat $0 "/index.html") -1) 0)
@@ -35,6 +35,12 @@ fn route(B S S S Files)->Reply:
       (if (& (== host 2) (> verb 0)) (tup 204 -1 false) (tup 403 -1 false))
       (if (== host 1) (@static_reply verb $3 $4) (tup 403 -1 false))))
 
+; A validator never changes an error into a cache hit. Only GET and HEAD
+; can have status 200. Weak tags also match the identity representation.
+fn conditional(I S S)->I:
+  (if (& (== $0 200) (| (== $1 "*") (== $1 $2) (== $1 (str_concat "W/" $2))))
+    304 $0)
+
 fn mime(S)->S:
   (case $0 ("html" "text/html") ("css" "text/css")
     ("js" "application/javascript") ("json" "application/json")
@@ -52,6 +58,7 @@ test catalog:
       (assert (== (@route false "baifai.dev" "GET" "/docs" b) (tup 301 -1 false)))
       (assert (== (@route false "baifai.dev" "GET" "/absent" b) (tup 404 0 true)))
       (assert (== (@route false "baifai.dev" "POST" "/docs/" b) (tup 405 -1 false)))
+      (assert (== (@route false "baifai.dev" "HEAD" "/404.html" b) (tup 404 0 false)))
       (assert (== (@mime "bfc") "text/plain"))
       (assert (== (@mime "unknown") ""))))
 
@@ -69,3 +76,10 @@ test defaults:(do
   (assert (== (get_or (list I 7) 0 42) 7))
   (assert (== (get_or (list I 7) -1 42) 42))
   (assert (== (case -1 (0 10) (-1 20) (_ 30)) 20)))
+
+test validators:(do
+  (assert (== (@conditional 200 "tag" "tag") 304))
+  (assert (== (@conditional 200 "W/tag" "tag") 304))
+  (assert (== (@conditional 200 "*" "tag") 304))
+  (assert (== (@conditional 200 "older" "tag") 200))
+  (assert (== (@conditional 404 "*" "tag") 404)))

@@ -104,3 +104,9 @@ promotion-gate: host
 
 evolution-report: promotion-gate
 	$(PYTHON) -B evolution/snapshot.py
+
+.PHONY: wbserver
+wbserver: rebuild
+	cargo build --release --locked --example wbserver
+	cargo test --release --locked --example wbserver
+	$(PYTHON) -B baifaiWbServer/check.py

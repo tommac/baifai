@@ -14,6 +14,8 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The Rust driver supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
+[**baifaiWbServer**](baifaiWbServer/) serves [baifai.dev](https://baifai.dev/webserver/). Run `make wbserver` to rebuild the compiler and exercise the guest and its Unix-socket adapter.
+
 ## Build from source
 
 Use Rust with Cargo, Python 3.9+ and Make from the repository root. A cold build checks the archived guest against the host assembler. Use `make bootstrap` to reproduce the compiler directly from source without the seed.
