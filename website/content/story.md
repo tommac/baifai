@@ -1,0 +1,67 @@
+**BAIFAI means By AI, For AI.** We built it to answer a question. What would a programming language look like if its most frequent readers, writers and reviewers were AI agents?
+
+## Why build another language?
+
+An agent starts writing a factorial function. It handles the base case and the recursive call, then hands off the last step. How much of the project does the next agent need to read to finish the job safely?
+
+In BAIFAI, the first agent can leave a **typed hole**. The compiler tells the next agent that the missing value must be an integer, that the original input and the recursive result are available, and that the operation must have no side effects. The agent can supply the missing multiplication in a patch that applies only if the hole is still open. [Try the handoff](/agents/#inspect-a-typed-hole).
+
+We want agents to spend fewer tokens reconstructing context and correcting mistakes. BAIFAI stores instructions and their identities in a binary module. An agent can request just one function, inspect the connections between functions or read a compact text version. The test for each design choice is whether it helps the agent finish a correct program.
+
+## What we’re building
+
+<div class="story-line">
+<time datetime="2026-12-19">December 19, 2026</time>
+<h3>When 64 tests missed every valid input</h3>
+<figure><img src="/assets/raytracer.png" width="240" height="160" alt="A red sphere, a reflective sphere and a green sphere over a checkerboard floor"><figcaption>240 × 160 pixels, rendered in BAIFAI.</figcaption></figure>
+<p>The first public 2.0 release included a ray tracer. Computing reflections required vectors whose coordinates stayed within narrow bounds. The verifier tried 64 random inputs and found zero that met those bounds. A passing test report with no useful inputs would have told us very little.</p>
+<p>Sampling coordinates inside the declared bounds produced 64 valid inputs in 64 attempts. One revealed a defect in how the program handled a secondary ray. The experiment gave BAIFAI a better way to test functions that take groups of values.</p>
+<p><a href="@SOURCE@/evolution/DOGFOODING_FEEDBACK_ARCHIVE.md">Read the experiment notes</a> · <a href="@SOURCE@/examples/raytracer.wire.json">Inspect the program</a></p>
+</div>
+
+<div class="story-line">
+<time datetime="2026-12-20">December 19–20, 2026</time>
+<h3>The compiler became a BAIFAI program</h3>
+<p>Writing a compiler forced us to deal with long lists, repeated types and programs too large to send cheaply as text. The runtime began sharing unchanged parts of lists. The compact <code>.bfc</code> syntax gave agents another way to write the same instructions.</p>
+<p>Then we asked the compiler to compile its own source. The native assembler built the first generation. That compiler built the second, which built the third. All three produced the same 171,823 bytes in the measured build. This checks reproducibility for that source. Rust still supplies the virtual machine, compact frontend and proof engine.</p>
+<p><a href="@SOURCE@/docs/SELF_HOSTING.md">Reproduce the build</a> · <a href="/benchmarks/#formats">Compare the input formats</a></p>
+</div>
+
+<div class="story-line">
+<time datetime="2026-12-20">December 20, 2026</time>
+<h3>A scheduler with five bits of state</h3>
+<p>What happens when two tasks try to send a message through one mailbox? Our Raspberry Pi 3B experiment uses a cooperative scheduler written in BAIFAI. Two tasks produce messages and a third consumes them. When both producers are ready, they take turns.</p>
+<p>The test covered all 32 encodings of the scheduler state across eight clock phases. The image ran in an AArch64 emulator. That first proof stopped before native code generation.</p>
+<p>Working with five bits exposed a source of repetitive code. The scheduler needed several decimal masks to extract and replace fields. That led to a proposal for checked bit-field operations, with a concrete acceptance test covering every state.</p>
+<p><a href="@SOURCE@/experiments/pi3">Explore the Pi experiment</a> · <a href="@SOURCE@/evolution/ITERATIONS.md">Read the proposals</a></p>
+</div>
+
+<div class="story-line">
+<time datetime="2026-12-21">December 21, 2026</time>
+<h3>Measuring how much work an agent does</h3>
+<p>Our first five-language study showed why syntax length tells only part of the story. The first unguided BAIFAI attempt failed to compile. A short reference got the program working on the first try and cost less than sending the full guide. Python still used fewer tokens for the complete build and edit.</p>
+<p>We also asked agents to predict results from code alone. All five languages scored 12 out of 12, leaving the question of harder programs open. The systems study sets a different challenge. Each agent must implement six functions together, including scheduling, recovery and upgrade decisions.</p>
+<p><a href="/benchmarks/">Explore the measurements</a> · <a href="@SOURCE@/bench/os/PROTOCOL.md">Read the systems study design</a></p>
+</div>
+
+<div class="story-line" id="compiler-and-arm64">
+<time datetime="2026-12-21">December 21, 2026</time>
+<h3>From the compiler to native ARM64 code</h3>
+<p>When the compiler renumbers a register, how can we tell that the next instruction still reads the right value? We followed seven builds through parsing, linking, static checking and encoding with BAIFAI Prover. Lean checked that 270 regions of the extracted programs kept their meaning under the same interpretation of operations. One of those programs was the compiler itself.</p>
+<p>The scheduler now uses <code>bits</code> and <code>putbits</code>. We checked the native code for its six functions and 32 functions in the OS image. On an ARM64 Mac, the scheduler agreed with the BAIFAI virtual machine on all 256 transitions. A physical Raspberry Pi boot remains untested.</p>
+<p>The <a href="/benchmarks/#verified-tasks">two-task Rattle comparison</a> exposed another cost. Both BAIFAI programs needed repairs to their proofs. Sending the history, diagnostics and corrections took 598 visible tokens with <code>o200k_base</code>. One proposal would let an agent state a selector’s expected result directly and see which proof goals remain.</p>
+<p>Four more proposals cover typed results from each pass, tracking renamed registers and calls, declaring ARM64 arithmetic and stack limits, and publishing function signatures with their entry offsets. Each proposal has an acceptance test. All five await adoption.</p>
+<p><a href="/docs/verification/#compiler-pass-checks">What the proofs cover</a> · <a href="@CHECKS@/evolution/ITERATIONS.md">Read the proposals and tests</a></p>
+</div>
+
+## When compact code costs more
+
+The ray tracer took 6,688 tokens in compact form and 9,259 in editable JSON. The archived compiler reversed the result. Its compact form took 198,798 tokens and its editable JSON took 183,526. Both comparisons use the same tokenizer, `o200k_base`.
+
+That suggests a practical improvement. Could the toolchain choose the shortest representation for a given program and tokenizer? To accept that change, we would want the tool to pick a different format for each of these programs and recompile both to the same instructions. [Compare all five programs](/benchmarks/#formats).
+
+## How a change earns its place
+
+We record the problem that a real program exposed, propose a change and specify a test that could rule it out. A shorter spelling is useful only if the program still behaves correctly. Reproducible builds, proof coverage and resource use matter alongside the token count.
+
+The long-term goal is to reduce **total tokens per successful task**. That includes the instructions an agent needs, the code it writes, compiler feedback, failed attempts and repairs. [The development plan](@SOURCE@/PLAN.md) describes how to compare revisions and where the evidence is still incomplete. The [language paper](https://certxiv.org/abs/certxiv:2612.00132v1) covers the original design.
