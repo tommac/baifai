@@ -54,6 +54,8 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 <p><a href="/docs/verification/#compiler-pass-checks">What the proofs cover</a> · <a href="@CHECKS@/evolution/ITERATIONS.md">Read the proposals and tests</a></p>
 </div>
 
+@OS_RELEASE@
+
 ## When compact code costs more
 
 The ray tracer took 6,688 tokens in compact form and 9,259 in editable JSON. The archived compiler reversed the result. Its compact form took 198,798 tokens and its editable JSON took 183,526. Both comparisons use the same tokenizer, `o200k_base`.

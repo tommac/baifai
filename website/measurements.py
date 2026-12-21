@@ -127,6 +127,7 @@ def make_benchmarks(snapshot, pilot, checks):
 <h3>The cost of learning the syntax</h3>
 {table(["BAIFAI instructions","Guide tokens","First build","Build and edit"],guide_rows,"BAIFAI onboarding comparison")}
 <p>All three approaches reached the same accepted program. Without a guide the first build failed. Its total includes the failed attempt, the compiler feedback, the repair and the edit. The brief guide saved {token([str(writing["baifai"][e]["retained_total"]-writing["baifai-brief"][e]["retained_total"]) for e in ENC])} visible tokens compared with the full guide. Python used the fewest total tokens in this pilot.</p>
+<p>In a separate <a href="/story/#baifai-os">BAIFAI OS experiment</a>, two models wrote six systems functions in all five languages. Each submission faced 896 checks. Compare their token counts before and after a change to BAIFAI’s function signatures.</p>
 {verified_tasks(pilot, checks)}
 <h2 id="runtime">Time, memory and size</h2>
 <p>We ran the same {n} calls in each language on one Apple silicon Mac. These are medians of {d["rounds"]} fresh processes per language with one warm-up, rotating the order. Every run had to return all {n} correct answers.</p>

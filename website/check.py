@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from build import CHECKS_REV, OUT, SAMPLES, build, published
+from build import CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
 from measurements import ENC, LANGS, STUDIES, archive
 from studies.guest import compile_guest
 
@@ -120,6 +120,29 @@ def check_proof_results():
     print("Checked proof scope, compiler and ARM64 counts, proof repairs and both token ratios.")
 
 
+def check_os_release():
+    link = "/story/#baifai-os"
+    for name in ("index.html", "benchmarks/index.html", "llms.txt"):
+        assert link in (OUT/name).read_text(), name
+    search = json.loads((OUT/"search.json").read_text())
+    assert sum(row[:2] == ["BAIFAI OS", link] for row in search) == 1
+    story = (OUT/"story/index.html").read_text().split('<h2 id="baifai-os">')[1].split("<h2")[0]
+    assert "https://github.com/tommac/baifai/releases/tag/os-pi3-2026-12-21" in story
+    assert "ARM64 emulator" in story and "Physical Raspberry Pi startup remains unverified" in story
+    trial = json.loads(published("bench/os/results.json", OS_REV))
+    follow = json.loads(published("bench/os/signature-results.json", OS_REV))
+    assert sum(trial["cases"].values()) == 896
+    for label in ("BAIFAI", "BAIFAI with shorter signatures", "Python", "C", "Go", "Rust"):
+        values = []
+        for model in ("gpt-6.2-astra", "gpt-6.2-sol"):
+            row = follow["models"][model] if "shorter" in label else trial["models"][model][label.lower()]
+            assert row["outcome"] == "passed" and row["repairs"] == 0
+            assert row["primitives"] == dict.fromkeys(trial["cases"], True)
+            values.append(row["o200k_base"]["visible_total"])
+        assert f"<td>{label}</td> <td>{values[0]}</td> <td>{values[1]}</td>" in " ".join(story.split())
+    print("Checked the OS release links and both models’ visible token counts against all 12 submissions.")
+
+
 def check_icons():
     def png(data,size):
         assert data.startswith(b"\x89PNG\r\n\x1a\n")
@@ -148,6 +171,7 @@ def check():
     check_icons()
     check_studies()
     check_proof_results()
+    check_os_release()
     pages = {p:Document(p) for p in OUT.rglob("*.html")}
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())

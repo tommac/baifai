@@ -35,6 +35,8 @@ The small-size mark in [icons/favicon.svg](icons/favicon.svg) uses a 32-unit gri
 
 The compiler and ARM64 build records and the two-task proof pilot use the separate `CHECKS_REV` pin in [build.py](build.py). Keep both this revision and `REV` in local Git history. The build publishes the pilot verbatim at `/benchmarks/verified.json`. Check the proof scope, platform, attempt history, token totals and official toolchain status before changing that pin. The five-language comparison retains its own data and protocol.
 
+The [BAIFAI OS story](https://baifai.dev/story/#baifai-os) uses the release notes and two benchmark fixtures at `OS_REV`. For a new Pi release, verify the tag, image digest and ARM64 report, then update the pin, notes path and measurements together. Keep the emulation scope explicit.
+
 Review new public commits and releases weekly. Add dates and source links to [the story](content/story.md) when a project exposes a problem, a language change ships or an experiment reports an outcome. Distinguish proposals, implemented features and measured effects. Keep privately developed work out of the build.
 
 - Follow the [replay instructions](studies/README.md) with a clean copy of the public study revision on macOS. Write candidate output under `target/` and check the guest evidence, reference results, case counts, costs, medians and environment before publication. Replaying saved answers gives a reproducibility check only.

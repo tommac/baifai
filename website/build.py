@@ -17,6 +17,7 @@ ROOT = HERE.parent
 OUT = ROOT / "target" / "website"
 REV = "363516fb5ff6571f5d364973f8d343dd33948c08"
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
+OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 GIT = "https://github.com/tommac/baifai"
 SOURCE = GIT + "/tree/" + REV
 CHECKS = GIT + "/tree/" + CHECKS_REV
@@ -172,6 +173,7 @@ def home():
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-21">Dec 21, 2026</time>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
+<a href="/story/#baifai-os">BAIFAI OS for Raspberry Pi {icon("arrow")}</a>
 <a href="/benchmarks/#verified-tasks">BAIFAI and Rattle proof costs {icon("arrow")}</a>
 </nav>
 <section class="wrap demo" aria-labelledby="demo-title">
@@ -231,6 +233,9 @@ def docbody(path):
             text = f"These guides target [revision {REV[:7]}]({SOURCE}) of the [public toolchain]({GIT}).\n\n"+text
     else:
         text = (HERE/"content"/(slug+".md")).read_text()
+    if path == "story":
+        notes = published("os/releases/os-pi3-2026-12-21.md", OS_REV)
+        text = text.replace("@OS_RELEASE@", notes.rstrip())
     return markdown_page(text)
 
 def doclayout(path,title,body):
@@ -303,6 +308,7 @@ def build(prover=None):
 - [Language paper]({PAPER})
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
+- [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).
 - [Pass checks and ARM64 evidence]({BASE}/docs/verification/#compiler-pass-checks) at [revision {CHECKS_REV[:7]}]({CHECKS}).
 - [BAIFAI and Rattle proof costs]({BASE}/benchmarks/verified.json) use the shared Lean specification. Official Rattle verification was unavailable.
 
