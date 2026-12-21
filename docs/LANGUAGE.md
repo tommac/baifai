@@ -100,3 +100,14 @@ fn cas 4:(cas Pair $0 $1 $2 $3)
 - `(cas Layout word index expected replacement)` works on layouts with identically typed fields. It updates the zero-based field only if its current value equals the expected value. Invalid indices, mismatches and out-of-range dynamic replacements return the original word.
 
 Wrong types, repeated or unknown fields and out-of-range replacement literals fail during compact lowering. The BAIFAI guest compiles these forms after expansion into existing v2 operations. Arguments evaluate eagerly, even on a false guard. The transaction covers only the returned immutable word. Calls, traps and I/O in argument expressions retain their usual behavior. Shared-memory synchronization and durable storage require separate mechanisms. See [the executable example](../examples/packed.bfc) for rollback and byte replacement.
+
+### Checked dispatch and lookup
+
+```text
+fn allowed(S)->B:(case $0 ("GET" true) ("HEAD" true) (_ false))
+fn read({S I} S)->I:(get_or $0 $1 -1)
+```
+
+`case` evaluates its selector once. Supply one or more unique string or i64 literals of the selector’s type and finish with a mandatory `(_ fallback)`. Exactly one result expression runs. Numeric spellings of the same key count as duplicates. All arms must produce the same type.
+
+`get_or` accepts a map and a key, or a list and an i64 index. Its last expression runs only for a missing key or an out-of-range index and must return the collection's value type. Both forms lower to v2 control flow before guest compilation. The scalar proof models each string or byte equality as an independent boolean, so it must cover both outcomes. It cannot infer that two comparisons of the same strings agree.

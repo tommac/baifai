@@ -1,0 +1,71 @@
+!bf2 baifaiWbServer
+; The adapter supplies normalized host, method, raw path (no query), and a
+; read-only catalog. No input is an OS filename, executable or proxy URL.
+type Files = {S I}
+type Reply = (* I I B)
+
+; Result is (status, asset ID or -1, send body).
+fn site(S)->I:
+  (case $0 ("baifai.dev" 1) ("booksetter.com" 2) ("www.booksetter.com" 2) (_ 0))
+
+fn method(S)->I:
+  (case $0 ("GET" 1) ("HEAD" 2) ("POST" 3) ("PUT" 3) ("PATCH" 3)
+    ("DELETE" 3) ("OPTIONS" 3) (_ 0))
+
+; The catalog includes /dir/ aliases only for existing /dir/index.html files.
+fn page(S Files B)->Reply:
+  (let ((id (get_or $1 $0 -1)))
+    (if (>= id 0)
+      (tup 200 id $2)
+      (if (>= (get_or $1 (str_concat $0 "/index.html") -1) 0)
+        (tup 301 -1 false)
+        (tup 404 (get_or $1 "/404.html" -1) $2))))
+
+fn static_reply(I S Files)->Reply:
+  (case $0
+    (1 (@page $1 $2 true))
+    (2 (@page $1 $2 false))
+    (_ (tup 405 -1 false)))
+
+; Only the private application dispatch channel can select the app. The edge
+; forwards the unmodified request to its fixed upstream on a 204 decision.
+fn route(B S S S Files)->Reply:
+  (let ((host (@site $1)) (verb (@method $2)))
+    (if $0
+      (if (& (== host 2) (> verb 0)) (tup 204 -1 false) (tup 403 -1 false))
+      (if (== host 1) (@static_reply verb $3 $4) (tup 403 -1 false))))
+
+fn mime(S)->S:
+  (case $0 ("html" "text/html") ("css" "text/css")
+    ("js" "application/javascript") ("json" "application/json")
+    ("svg" "image/svg+xml") ("png" "image/png") ("ico" "image/x-icon")
+    ("woff2" "font/woff2") ("txt" "text/plain") ("bfc" "text/plain")
+    ("pdf" "application/pdf") ("zip" "application/zip") ("xml" "text/xml")
+    (_ ""))
+
+test catalog:
+  (let ((a (map_put (map_new S I) "/404.html" 0))
+        (b (map_put (map_put a "/docs/index.html" 1) "/docs/" 1)))
+    (do
+      (assert (== (@route false "baifai.dev" "GET" "/docs/" b) (tup 200 1 true)))
+      (assert (== (@route false "baifai.dev" "HEAD" "/docs/index.html" b) (tup 200 1 false)))
+      (assert (== (@route false "baifai.dev" "GET" "/docs" b) (tup 301 -1 false)))
+      (assert (== (@route false "baifai.dev" "GET" "/absent" b) (tup 404 0 true)))
+      (assert (== (@route false "baifai.dev" "POST" "/docs/" b) (tup 405 -1 false)))
+      (assert (== (@mime "bfc") "text/plain"))
+      (assert (== (@mime "unknown") ""))))
+
+test isolation:
+  (let ((m (map_new S I)) (deny (tup 403 -1 false)))
+    (do
+      (assert (== (@route true "booksetter.com" "POST" "" m) (tup 204 -1 false)))
+      (assert (== (@route true "www.booksetter.com" "GET" "" m) (tup 204 -1 false)))
+      (assert (== (@route true "booksetter.com" "CONNECT" "" m) deny))
+      (assert (== (@route false "booksetter.com" "GET" "/" m) deny))
+      (assert (== (@route true "baifai.dev" "GET" "" m) deny))
+      (assert (== (@route false "other.example" "GET" "/" m) deny))))
+
+test defaults:(do
+  (assert (== (get_or (list I 7) 0 42) 7))
+  (assert (== (get_or (list I 7) -1 42) 42))
+  (assert (== (case -1 (0 10) (-1 20) (_ 30)) 20)))

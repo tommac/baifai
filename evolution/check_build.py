@@ -171,6 +171,64 @@ def check_iteration_evidence(guest_sha, iterations):
     )
 
 
+def web_evidence(rows, result, guest):
+    """Reconcile local proposals with today's guest execution, without issuing votes."""
+    proposals = json.loads((ROOT / "evolution/web_feedback.json").read_text())
+    ledger = {row["iteration"]: row for row in rows if row["iteration"].startswith("Web ")}
+    require(set(ledger) == {p["iteration"] for p in proposals}
+            and len(proposals) == len(ledger), "web feedback and ledger diverged")
+    tests = {test["name"] for test in result["tests"] if test["status"] == "passed"}
+    invalid = {
+        "duplicate": 'fn f(S)->I:(case $0 ("a" 1) ("a" 2) (_ 0))',
+        "duplicate_number": "fn f 1:(case $0 (1 1) (01 2) (_ 0))",
+        "key_type": 'fn f 1:(case $0 ("a" 1) (_ 0))',
+        "missing_default": "fn f 1:(case $0 (1 1) (2 2))",
+        "short_arm": "fn f 1:(case $0 (1) (_ 0))",
+        "wrong_collection": "fn f 1:(get_or $0 0 1)",
+        "invalid_fallback": "fn f 1:(get_or (list I 0) $0 false)",
+    }
+    unsafe = {
+        "unsafe_hit": 'fn f(S)->I:(case $0 ("hit" (/ 1 0)) (_ 0))',
+        "unsafe_miss": 'fn f(S)->I:(case $0 ("hit" 0) (_ (/ 1 0)))',
+        "unsafe_bytes": 'fn f(bytes)->I:(if (== $0 b"01") (/ 1 0) 0)',
+        "unsafe_pre": 'fn f(S)->I ? (== $0 "hit") = (/ 1 0)',
+    }
+    failures = {}
+    for name, source in {**invalid, **unsafe}.items():
+        path = OUT / (name + ".bfc")
+        path.write_text("!bf2 rejected\n" + source + "\n")
+        if name in unsafe:
+            # A parse failure must never count as proof rejection.
+            built = run("self-build", path, path.with_suffix(".bf"), "--compiler", GUEST, "--cross-check")
+            require(built["compiler_sha256"] == guest and built["cross_checked"], name)
+        err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")
+        failures[name] = err["diagnostics"][0]["code"]
+        if name in unsafe:
+            require(failures[name] in ("E_COUNTEREXAMPLE", "E_TOTAL_UNPROVEN"),
+                    (name, failures[name]))
+    # These traps are unreachable. Exercise lazy semantics separately from
+    # totality, which intentionally forgets concrete keys and indices.
+    (OUT / "lazy.bfc").write_text("""!bf2 lazy
+test lazy:(do
+ (assert (== (get_or (list I 0) 0 (/ 1 0)) 0))
+ (assert (== (get_or (list I 0) 1 9) 9))
+ (assert (== (get_or (map_put (map_new S I) "k" 0) "k" (/ 1 0)) 0))
+ (assert (== (case 1 (1 7) (2 (/ 1 0)) (_ (/ 1 0))) 7)))
+""")
+    built = run("self-build", "lazy.bfc", "lazy.bf", "--compiler", GUEST, "--cross-check")
+    lazy = run("run", "lazy.bf", "--no-cache")
+    require(built["compiler_sha256"] == guest and built["cross_checked"]
+            and lazy["program_id"] == built["program_id"] and lazy["tests"][0]["status"] == "passed",
+            "fallback or unselected case executed")
+    for p in proposals:
+        implemented = ledger[p["iteration"]]["status"].startswith("implemented")
+        require(implemented == bool(p["tests"]) and implemented == bool(p["reject"])
+                and set(p["tests"]) <= tests and set(p["reject"]) <= failures.keys(), p["feature"])
+        p["state"] = "build_verified" if implemented else "proposed"
+    require(set(failures) == {k for p in proposals for k in p["reject"]}, "untracked negative case")
+    return dict(unsigned=True, program=result["program_id"], features=proposals, rejections=failures)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     guest = hashlib.sha256(GUEST.read_bytes()).hexdigest()
@@ -194,12 +252,14 @@ def main():
 
     exercised_genes = check_active_genes_on_guest(guest)
 
+    iterations = parse_iterations()
     modules = {}
     for source, has_tests in (
         ("examples/total_showcase.bfc", True),
         ("examples/ultra_total.bfc", True),
         ("evolution/features.bfc", True),
         ("examples/packed.bfc", True),
+        ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),
     ):
         binary = Path(source).stem + ".bf"
@@ -213,10 +273,11 @@ def main():
             require(proof["program_id"] == result["program_id"] and
                     result["tests"] and all(t["status"] == "passed" for t in result["tests"]), source)
             passed_tests = len(result["tests"])
+            if source == "baifaiWbServer/server.bfc":
+                web = web_evidence(iterations, result, guest)
         modules[source] = dict(program=proof["program_id"], proven=len(proof["verification"]),
                                passed=passed_tests)
 
-    iterations = parse_iterations()
     iteration_checks = check_iteration_evidence(guest, iterations)
 
     report = dict(
@@ -228,6 +289,7 @@ def main():
         receipts=len(receipts),
         local_iterations=iterations,
         iteration_checks=iteration_checks,
+        web=web,
     )
     (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Reconciled {len(cluster['backlog'])} signed requests ({len(receipts)} receipts) "

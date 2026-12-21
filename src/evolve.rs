@@ -1911,6 +1911,9 @@ pub const INTEGRATED_CORE_EVOLUTIONS: &[&str] = &[
     "core.total_proof_gate",
     "wire.compact_bfc",
     "wire.generics_adts_combinators",
+    "wire.literal_case",
+    "wire.get_or",
+    "tactic.opaque_equality",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

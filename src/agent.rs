@@ -891,7 +891,7 @@ pub fn language_schema() -> Value {
         },
         "compact_wire_intrinsics": [
             "type", "adt", "fn [T ...]", "fn name 0..8:expr (i64 inputs and result)", "bits", "putbits",
-            "packed", "field", "txn", "txn_result", "cas",
+            "packed", "field", "txn", "txn_result", "cas", "case", "get_or",
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
             "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
             "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>"

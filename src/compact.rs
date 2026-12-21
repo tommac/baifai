@@ -2832,6 +2832,87 @@ impl<'a> RegionBuilder<'a> {
         }
     }
 
+    // Lower to ordinary branches, evaluating the selector once and only the
+    // selected arm. No implicit fallthrough or shadowed cases.
+    fn lower_case(
+        &mut self,
+        args: &[Form],
+        sp: Span,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        if args.len() < 3 {
+            return Err(syntax_err(
+                sp,
+                "case requires a selector, literal arms and (_ default)",
+            ));
+        }
+        let key = self.lower_expr(&args[0], locals)?;
+        let ty = self.operand_type(&key);
+        let mut seen = BTreeSet::new();
+        let mut exits = Vec::new();
+        for (i, arm) in args[1..].iter().enumerate() {
+            let Form::Paren(pair, loc) = arm else {
+                return Err(syntax_err(arm.span(), "expected (literal result)"));
+            };
+            let [literal, value] = pair.as_slice() else {
+                return Err(syntax_err(*loc, "case arm needs exactly two items"));
+            };
+            if i == args.len() - 2 {
+                if literal.as_sym() != Some("_") {
+                    return Err(syntax_err(*loc, "case must end with (_ default)"));
+                }
+                let result = self.lower_expr(value, locals)?;
+                exits.push((self.cur_block, result));
+                break;
+            }
+            let canonical = match (&ty, literal) {
+                (Type::Str, Form::Str(s, _)) => s.clone(),
+                (Type::I64, Form::Sym(s, _)) => s
+                    .parse::<i64>()
+                    .map_err(|_| syntax_err(*loc, "expected i64 literal"))?
+                    .to_string(),
+                _ => {
+                    return Err(syntax_err(
+                        *loc,
+                        "case keys must be literals matching an i64 or string selector",
+                    ))
+                }
+            };
+            if !seen.insert(canonical) {
+                return Err(syntax_err(*loc, "duplicate case key"));
+            }
+            let operand = self.lower_expr(literal, locals)?;
+            let cond = self.emit(InstOp::Eq(key.clone(), operand), Type::Bool);
+            let yes = self.alloc_block(vec![]);
+            let no = self.alloc_block(vec![]);
+            self.blocks[self.cur_block].term = Terminator::Br {
+                cond,
+                then_target: BranchTarget {
+                    block: yes as u32,
+                    args: vec![],
+                },
+                else_target: BranchTarget {
+                    block: no as u32,
+                    args: vec![],
+                },
+            };
+            self.cur_block = yes;
+            let result = self.lower_expr(value, locals)?;
+            exits.push((self.cur_block, result));
+            self.cur_block = no;
+        }
+        let output = self.operand_type(&exits[0].1);
+        let join = self.alloc_block(vec![output.clone()]);
+        for (end, value) in exits {
+            self.blocks[end].term = Terminator::Jmp(BranchTarget {
+                block: join as u32,
+                args: vec![value],
+            });
+        }
+        self.cur_block = join;
+        Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), output))
+    }
+
     fn lower_compound_expr(
         &mut self,
         head: &str,
@@ -2852,6 +2933,42 @@ impl<'a> RegionBuilder<'a> {
 
         // 1. Control-flow, propagation (`?` / `try`), pipelines (`|>`), & lexical forms
         match head {
+            "case" => return self.lower_case(args, sp, locals),
+            "get_or" => {
+                exact(3)?;
+                let source = self.lower_expr(&args[0], locals)?;
+                let index = self.lower_expr(&args[1], locals)?;
+                let (lookup, ty) = match self.operand_type(&source) {
+                    Type::Map(_, v) => (InstOp::MapGet(source, index), *v),
+                    Type::List(v) => (InstOp::ListGet(source, index), *v),
+                    _ => return Err(syntax_err(sp, "get_or requires a map or list")),
+                };
+                let scrutinee = self.emit(lookup, Type::Sum(vec![Type::Unit, ty.clone()]));
+                let miss = self.alloc_block(vec![Type::Unit]);
+                let entry = self.cur_block;
+                self.cur_block = miss;
+                let fallback = self.lower_expr(&args[2], locals)?;
+                let join = self.alloc_block(vec![ty.clone()]);
+                self.blocks[entry].term = Terminator::Match {
+                    scrutinee,
+                    arms: vec![
+                        BranchTarget {
+                            block: miss as u32,
+                            args: vec![],
+                        },
+                        BranchTarget {
+                            block: join as u32,
+                            args: vec![],
+                        },
+                    ],
+                };
+                self.blocks[self.cur_block].term = Terminator::Jmp(BranchTarget {
+                    block: join as u32,
+                    args: vec![fallback],
+                });
+                self.cur_block = join;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), ty));
+            }
             "try" | "?" => {
                 exact(1)?;
                 let scrut = self.lower_expr(&args[0], locals)?;

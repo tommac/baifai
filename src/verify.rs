@@ -3062,6 +3062,17 @@ impl<'a> AdtCfgBuilder<'a> {
 
     fn eq_adt(&mut self, sb: usize, a: &AdtVal, b: &AdtVal) -> Option<Operand> {
         match (a, b) {
+            // Opaque text and byte strings have no arithmetic model. Give
+            // each comparison its own unknown boolean so both paths must
+            // be safe, even when two comparisons would be correlated.
+            (AdtVal::Opaque(x), AdtVal::Opaque(y))
+                if x == y && matches!(x, Type::Str | Type::Bytes) =>
+            {
+                match self.alloc_unconstrained_ret(&Type::Bool) {
+                    AdtVal::Scalar(result) => Some(result),
+                    _ => None,
+                }
+            }
             (AdtVal::Scalar(Operand::Unit), AdtVal::Scalar(Operand::Unit)) => {
                 Some(Operand::Bool(true))
             }
@@ -4128,6 +4139,9 @@ fn try_prove_with_adt_cfg_mode(
         None
     };
 
+    // Fresh unknowns introduced by the precondition are independent
+    // of body values. Omitting their tag bounds only widens the domain.
+    flat_params.extend(pre_builder.extra_params);
     let synth = Node {
         id: node.id,
         kind: NodeKind::Fn,
