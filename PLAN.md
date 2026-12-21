@@ -38,7 +38,11 @@ Prioritize a minimal independently executable runtime with heap and output limit
 
 ## 5. BAIFAI OS
 
-- Require BAIFAI compilation on every rebuild. Check the [iteration ledger](evolution/ITERATIONS.md) and historical proposal status in the build.
-- Run the [two-model, five-language OS pilot](bench/os/PROTOCOL.md). Extend the six primitives to long, concurrent traces with replay and fault injection.
-- Boot a capability-limited agent executive, check programs before loading, and rebuild executable policy on the Pi. Compare both generations and retain only verified improvements.
-- Qualify real Pi 3B boot, persistent storage, external networking and local compilation separately. Preserve the last working image across a failed update.
+- [x] Compile and rebuild with BAIFAI. Audit signed feedback and exercise each pinned gene in separate build profiles.
+- [x] Run the [two-model five-language pilot](bench/os/README.md) and compare short signatures on fresh trials.
+- [x] Run [the Pi 3B image](os/README.md) in CPU emulation. Reassemble the native kernel twice, compare it with the reference, reject damaged code, recover a failed task and replace its worker after exhaustive testing.
+- [x] Generate local evolution drafts linked to the guest-built OS and [iteration evidence](evolution/OS_ITERATIONS.md).
+- [ ] Qualify the firmware and peripherals on a physical Pi 3B. Measure complete-board boot time, energy and RAM.
+- [ ] Add a persistent block driver, recovery after real power loss, checked page ownership, process isolation and an external network stack. Test full subsystems under concurrent traces and injected failures.
+- [ ] Move general BAIFAI source lowering and compiler execution onto the target. Validate authenticated boot, upgrade and rollback before retaining a kernel across resets.
+- [ ] Repeat the competition with held-out programming problems, provider totals and repair budgets.

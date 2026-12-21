@@ -20,6 +20,12 @@ make verify
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
+## BAIFAI OS for the Raspberry Pi 3B
+
+Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. It reassembles its BAIFAI native code twice from embedded operation records, checks both copies, and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and a live worker replacement. Physical boot and full on-board source compilation remain open.
+
+Run `make os-bench` for the [two-model benchmark](bench/os/README.md) and signature follow-up. Each build checks signed evolution requests and exercises the optional genes separately. The [OS ledger](evolution/OS_ITERATIONS.md) records new proposals.
+
 ## Measure agent efficiency
 
 The [development plan](PLAN.md) prioritizes **tokens per successful task**. Include learning, generated code, feedback, retries and failed attempts. The [first benchmark](bench/README.md) compares BAIFAI, Python, C, Rust and Go on both creation and modification. It measures visible text with two tokenizers. Full model usage remains a separate study.

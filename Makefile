@@ -18,10 +18,12 @@ bench: rebuild
 
 os-bench-check: rebuild
 	$(PYTHON) bench/os/replay.py --check-only
+	$(PYTHON) bench/os/followup.py --check-only
 
 os-bench: rebuild
 	$(PYTHON) bench/os/replay.py
 	$(PYTHON) bench/os/shorten.py
+	$(PYTHON) bench/os/followup.py
 
 # Explicit source-only bootstrap for independent reproducibility checks.
 bootstrap: host
@@ -37,6 +39,7 @@ rebuild: host $(OUT)/compiler.bf
 	cmp $(OUT)/next.bf $(OUT)/rebuilt.bf
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
 	$(PYTHON) evolution/check_build.py
+	$(PYTHON) evolution/profiles.py
 
 verify: host
 	cargo fmt --check
@@ -45,3 +48,16 @@ verify: host
 	$(BAIFAI) bootstrap --seed examples/selfhost.bf --output-stage2 $(OUT)/compiler.bf --json
 	$(MAKE) rebuild
 	cmp $(OUT)/compiler.bf $(OUT)/rebuilt.bf
+	$(PYTHON) os/verify.py
+
+ARM_PYTHON ?= python3
+.PHONY: os os-vm os-check
+os: rebuild
+	sh os/pi3/image.sh
+	$(PYTHON) os/verify.py --image
+
+os-vm: rebuild
+	$(PYTHON) os/verify.py
+
+os-check: os
+	$(ARM_PYTHON) os/pi3/check.py

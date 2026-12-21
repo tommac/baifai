@@ -1,0 +1,147 @@
+!bf2 agent_os
+
+; Four ready bits. Rotate before taking the lowest set bit, then rotate back.
+fn pick 4:
+ (let ((m (>> (bor $0 (<< $0 4)) $1))
+       (b (<< (band m (w- 0 m)) $1)))
+   (band (bor b (>> b 4)) 15))
+
+; used, owned, one-hot page request, release. Never take an occupied page.
+fn pages 4:
+ (let ((one (== (band $2 (w- $2 1)) 0))
+       (claim (sel (== (band $0 $2) 0) (bor $1 $2) $1))
+       (release (bxor $1 (band $1 $2))))
+   (sel (> $2 8) $1 (sel one (sel (== $3 1) release claim) $1)))
+
+; Two committed records. Prefer the first on ties and half-range ambiguity.
+fn recover 4:
+ (let ((delta (band (w- (>> $1 8) (>> $0 8)) 127)))
+   (sel (< $1 32768) (sel (< $0 32768) 0 $0)
+     (sel (< $0 32768) $1 (sel (== delta 0) $0 (sel (< delta 64) $1 $0)))))
+
+fn packet 4:
+ (let ((sum (bxor $0 (bxor $1 $2))))
+   (sel (< $0 1) 0 (sel (> $0 3) 0
+     (sel (== sum $3) (bor (<< $0 8) $2) 0))))
+
+fn cas 4:
+ (let ((s (<< (band $1 1) 3)) (old (band (>>> $0 s) 255)))
+   (sel (> $1 1) $0 (sel (== old $2) (bxor $0 (<< (bxor $2 $3) s)) $0)))
+
+fn upgrade 4:
+ (sel (> $1 $0) (sel (== $2 7) (sel (< $3 100) $1 $0) $0) $0)
+
+; A journal slot holds value, generation/valid, sequence and XOR checksum.
+; The current value and sequence form a two-key transaction. Zero is empty.
+fn checksum 1:(bxor (bits $0 0 8) (bxor (bits $0 8 8) (bits $0 16 8)))
+fn valid 1:
+ (sel (== (bits $0 15 1) 1) (sel (== (@checksum $0) (bits $0 24 8)) $0 0) 0)
+fn latest 1:
+ (let ((a (@valid (bits $0 0 32))) (b (@valid (bits $0 32 32)))
+       (winner (@recover (band a 65535) (band b 65535) 0 0)))
+   (sel (== winner (band a 65535)) a b))
+fn readpair 1:
+ (let ((r (@latest $0))) (bor (band r 255) (<< (bits r 16 8) 8)))
+fn txn 3:
+ (let ((old (@readpair $0)) (seq (bits old 8 8))
+       (updated (@cas (@cas old 0 (band old 255) $2) 1 seq $1)))
+   (sel (== $1 (band (w+ seq 1) 255)) updated old))
+
+; journal, next pair, commit flag. Stage the inactive slot with valid clear.
+; Re-evaluating against staged data always finds the previous committed slot.
+fn journal 3:
+ (let ((old (@latest $0))
+       (gen (band (w+ (bits old 8 7) 1) 127))
+       (raw (bor (bor (band $1 255) (<< (bits $1 8 8) 16)) (bor 32768 (<< gen 8))))
+       (record (bor raw (<< (@checksum raw) 24)))
+       (write (sel (== $2 1) record (bxor record 32768))))
+   (sel (== old (bits $0 0 32)) (putbits $0 32 32 write) (putbits $0 0 32 write)))
+
+; Fixed-cost worker ISA. Two nibbles, each skip, inc, add-two or explicit trap.
+; All other instructions fail verification. There is no branch or memory access.
+fn legal 1:(sel (== (band $0 -52) 0) 1 0)
+fn execute 2:
+ (let ((a (bits $0 0 4)) (b (bits $0 4 4)) (v (band (w+ $1 (w+ a b)) 255)))
+   (sel (== (@legal $0) 0) 256 (sel (== a 3) 256 (sel (== b 3) 256 v))))
+fn price 1:
+ (w+ (sel (== (bits $0 0 4) 0) 0 1) (sel (== (bits $0 4 4) 0) 0 1))
+fn mutate 1:(w+ (bits $0 0 4) (bits $0 4 4))
+; The supervisor checks this for every possible byte before replacement.
+fn trial 2:(sel (== (@execute $0 $1) (band (w+ $1 2) 255)) 1 0)
+
+; State [0:8] action [8:16] payload [16:24] worker [24:32] fallback
+; [32:40] version [40:44] pages [44:46] cursor [46:48] tag [48:56] sequence.
+; Tags 0 idle, 1 work, 2 result, 3 committed. Actions are for the board only.
+fn initial 0:(bor (<< 1 32) (bor (<< 17 24) (<< 3 16)))
+fn action 2:(putbits $0 0 8 $1)
+
+; Capability requests are single rights. Ingress owns timer read (1), worker
+; owns compute (2), store owns journal (4), egress owns transmit (8).
+fn grant 2:
+ (let ((rights (sel (== $0 1) 1 (sel (== $0 2) 2 (sel (== $0 4) 4 (sel (== $0 8) 8 0))))))
+   (sel (== rights $1) rights 0))
+
+; Passing the byte-domain trial, structural safety and lower cost set distinct bits.
+fn replace 3:
+ (let ((v (bits $0 32 8)) (live (bits $0 16 8)) (cost (@price $1))
+       (flags (bor (@legal $1) (bor (sel (== $2 1) 2 0) (sel (< cost (@price live)) 4 0))))
+       (next (@upgrade v (band (w+ v 1) 255) flags cost))
+       (new (putbits (putbits (putbits $0 16 8 $1) 24 8 live) 32 8 next)))
+   (sel (== next v) (@action $0 45) (@action new 43)))
+
+; A valid input frame is kind, sequence, payload, XOR (least significant first).
+; Kind 1 submits work, 2 proposes code, 3 asks for a hardware capability.
+fn accept 4:
+ (let ((k (bits $1 0 8)) (seq (bits $1 8 8)) (data (bits $1 16 8))
+       (msg (@packet k seq data (bits $1 24 8)))
+       (used (bits $0 40 4)) (page (@pages used 0 1 0))
+       (job (putbits (putbits (putbits (putbits $0 8 8 data) 48 8 seq) 40 4 page) 46 2 1))
+       (previous (bits (@readpair $2) 8 8))
+       (fresh (== seq (band (w+ previous 1) 255)))
+       (submit (sel fresh (sel (== page 1) (@action job 81) (@action $0 66)) (@action $0 68)))
+       (access (@action $0 (sel (!= (@grant 1 data) 0) 89 78))))
+   (sel (== msg 0) (@action $0 63)
+     (sel (== k 1) submit (sel (== k 2) (@replace $0 data $3) access))))
+
+; A trap restores the fallback with the same request pending. A second trap
+; resets to the known-good program. Never issue a commit on a trap.
+fn worker 1:
+ (let ((v (@execute (bits $0 16 8) (bits $0 8 8)))
+       (retry (putbits (putbits $0 16 8 (bits $0 24 8)) 24 8 17))
+       (done (putbits (putbits $0 8 8 v) 46 2 2)))
+   (sel (> v 255) (@action retry 33) (@action done 87)))
+
+fn pending 2:(@txn $1 (bits $0 48 8) (bits $0 8 8))
+fn ack 2:
+ (let ((held (bits $0 40 4)) (released (@pages held held 1 1))
+       (free (putbits (putbits $0 40 4 released) 46 2 0))
+       (expected (bor (<< (bits $0 48 8) 8) (bits $0 8 8))))
+   (sel (== (@readpair $1) expected) (@action free 65) (@action (putbits $0 46 2 2) 82)))
+
+; Step arguments are state, frame (-1 for no input), journal and trial result.
+; Cursor moves after a grant. Only the board can supply trial evidence.
+fn step 4:
+ (let ((tag (bits $0 46 2)) (ready (sel (== tag 0) (sel (== $1 -1) 0 1) (<< 1 tag)))
+       (task (@pick ready (bits $0 44 2) 0 0))
+       (s (putbits $0 44 2 (band (w+ tag 1) 3)))
+       (out (sel (== task 1) (@accept s $1 $2 $3)
+            (sel (== task 2) (@worker s)
+            (sel (== task 4) (@action (putbits s 46 2 3) 67) (@ack s $2))))))
+   (sel (== (@grant task (<< 1 tag)) 0) (@action $0 0) out))
+
+; Only a committed result may cross the egress capability boundary.
+fn transmit 2:
+ (sel (== (@grant $0 8) 8) (sel (== (band $1 255) 65) (bits $1 8 8) 256) 256)
+
+fn frame 3:
+ (let ((payload (bor (bor $0 (<< $1 8)) (<< $2 16))))
+   (bor payload (<< (@checksum payload) 24)))
+
+; Autonomous cold-start trial, followed by live framed traffic. Deliberately
+; trap the first worker, try a bad mutation, fuse the old worker and retry.
+fn demo 2:
+ (sel (== $0 0) (@frame 1 1 63)
+ (sel (== $0 1) (@frame 2 0 255)
+ (sel (== $0 2) (@frame 2 0 (@mutate (bits $1 16 8)))
+ (sel (== $0 3) (@frame 1 2 64)
+ (sel (== $0 4) (@frame 3 0 8) -1)))))

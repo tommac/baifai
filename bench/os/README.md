@@ -18,3 +18,7 @@
 The visible count is prompt plus response using o200k_base. It excludes infrastructure, reasoning and any other provider overhead. Full usage is unavailable. Timings include process startup. BAIFAI loads embedded assertions in the VM, while the other harnesses read vectors from stdin. These measurements include those differences and host scheduling noise. Code size, RAM on the board and time per operation require separate measurements.
 
 Run `make os-bench-check` for the deterministic checks. Use the [tokenizer setup](../README.md) and `make os-bench` for full replay, per-model `evolve compare` reports, and the separate [signature experiment](shorten.py) under `target/bench/os/`. Replacing only the six signatures with `fn name 4:` cut 421 to 397 and 416 to 392 answer tokens on both tokenizers. The guest produced identical binaries. Those edits are retrospective and provide no evidence yet about learning the new form.
+
+### Fresh signature trial
+
+The [follow-up](signature-trial.md) was frozen in `084dd81`. Both fresh submissions passed all 896 checks with no repairs. The prompt shrank by four tokens. With the replies included, Astra used 801 tokens (42 fewer) and Sol used 830 (8 fewer) on both tokenizers. See the [full measurements](signature-results.json). The two models also changed their implementations. The additional variation cannot be attributed to the signature alone. The best Python result in this workload remains 588 visible tokens.
