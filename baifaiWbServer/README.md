@@ -10,7 +10,9 @@ Beacon is the web server written in BAIFAI that powers [baifai.dev](https://baif
 
 ## Build and test
 
-Use a Unix host with Python 3.9+, Make and a current Go release (1.26 or later). Beacon builds and runs without Rust or Cargo.
+For production, build [native Linux Beacon](../native/linux/) with Clang and LLD. One static executable serves both the SCGI origin and a separate private MCP instance. The build tools include Go and Python. Neither is required to run it.
+
+For the reference VM and comparison tests, use a Unix host with Python 3.9+, Make and a current Go release (1.26 or later). Beacon builds and runs without Rust or Cargo.
 
 ```sh
 make wbserver
@@ -27,23 +29,23 @@ The [adapter](../native/standalone/origin.go) handles bounded SCGI, files and Un
 Prepare a dedicated public directory containing only files intended for publication. Use [the complete site check](../website/README.md#production-pages-and-icons) for this site, including the separate Prover and Reader. Use a fresh bundle path for each build.
 
 ```sh
-python3 -B baifaiWbServer/package.py target/website target/wb-release
-target/release/wbserver target/wb-release /path/to/private/origin.sock
+make beacon-native
+target/native-linux/beacon-x86_64 target/native-bundle /path/to/private/origin.sock
 ```
 
-The second argument must be a new Unix socket in a private directory accessible to the Nginx worker. The production [service template](deploy/wbserver@.service) supplies that directory. For Linux x86-64, run `make wb-linux` and install `target/standalone/wbserver-linux-amd64` as `wbserver`. This target also runs Go race checks, which require a C compiler on the test machine. The release executable has cgo disabled.
+Choose `beacon-aarch64` for ARM64. The second argument must be a new Unix socket in a private directory accessible to the Nginx worker. The production [service template](deploy/wbserver@.service) supplies that directory. The separate `make wb-linux` target checks the reference Go-hosted VM and runs race tests.
 
 ## Request boundaries
 
 * The [SCGI configuration](deploy/scgi.nginx) passes only declared fields. The static host supplies the host, method, request target and If-None-Match. The application channel supplies the host and original method with a fixed dummy target. The service rejects unexpected frames and channels.
-* Each request gets a pure VM with a 2,048-step limit and a call-depth limit of 16 per entry. Up to four concurrent requests share an immutable index. The adapter caps a frame at 12 KiB, a target at 8 KiB and cache comparisons at 32 comma-separated entries. It accepts exact, weak and wildcard validators. Nginx handles TLS, canonical redirects, ACME, gzip and byte ranges.
+* Native requests use a 4 MiB arena per worker, decreasing receive loops and a three-second socket deadline. The reference VM uses a 2,048-step limit and a call-depth limit of 16 per policy entry. Up to four concurrent requests share an immutable index. The adapter caps a frame at 12 KiB, a target at 8 KiB and cache comparisons at 32 comma-separated entries. It accepts exact, weak and wildcard validators. Nginx handles TLS, canonical redirects, ACME, gzip and byte ranges.
 * The site is limited to 4,096 regular files and 32 MiB. Asset names use ASCII letters, digits, hyphens, underscores and dots. Hidden entries and symlinks are rejected. The adapter verifies every file before binding and serves in-memory bytes by index. It never opens a request-supplied path. The manifest is an integrity check. Its authenticity depends on the release channel and read-only root ownership.
-* An Nginx internal subrequest asks the guest to select the application. Only an affirmative decision with the configured site key can route to the fixed loopback backend. The app retains authentication, access control, sessions, database and all application responses. No body, cookies, credentials or application query enter the VM. Existing upload limits, timeouts, logging and rate limits stay on the edge.
+* An Nginx internal subrequest asks the guest to select the application. Only an affirmative decision with the configured site key can route to the fixed loopback backend. The app retains authentication, access control, sessions, database and all application responses. No body, cookies, credentials or application query enter the policy handler. Existing upload limits, timeouts, logging and rate limits stay on the edge.
 * The service runs under a dynamic unprivileged identity with an empty capability set, a private network, Unix-only sockets, a read-only system, restricted kernel interfaces, and CPU, memory, file and task limits. The guest program is trusted release code. The service does not accept replacement bytecode through SCGI.
 
 ## Deployment and recovery
 
-Use a fresh 16-character lowercase hex ID for each immutable bundle. Verify the transferred archive digest before unpacking. Install the adapter as `wbserver` beside `server.bf`, `manifest.json` and `site/` under `/opt/baifai-wb/ID/`. Keep directories and executable mode 0755, data 0644 and ownership root. Install the template under `/etc/systemd/system/`, verify the concrete instance and start `wbserver@ID`. Check the logged guest program ID and compare it with the build report.
+Use a fresh 16-character lowercase hex ID for each immutable bundle. Verify the transferred archive digest before unpacking. Install the adapter as `wbserver` beside `server.bf`, `manifest.json` and `site/` under `/opt/baifai-wb/ID/`. Keep directories and executable mode 0755, data 0644 and ownership root. Install the template under `/etc/systemd/system/`, verify the concrete instance and start `wbserver@ID`. Compare the SHA-256 of each running executable with the native build report. Follow the [MCP deployment instructions](MCP.md#release-choices) for the second instance.
 
 Keep both original Nginx virtual hosts and the old content link in a root-only backup. For initial setup run `python3 -B baifaiWbServer/deploy/config.py ID BASELINE STAGING` on the host with the two original configuration files in BASELINE. Never commit the application configuration. For subsequent releases change the socket paths for the sites being upgraded on a copy of the current config, retaining any later TLS, host or application changes. Keep the guest and MCP release IDs together for baifai.dev. Leave an independently deployed application on its own active origin. Diff both files and test via separate loopback listeners before activation.
 

@@ -22,7 +22,7 @@ OPS = {
 }
 
 
-def linked(module):
+def linked(module, *, freestanding=False):
     """Project the checked decoder's module tuple into the backend subset."""
     _, _, nodes, aliases, _ = module
     names = {}
@@ -47,7 +47,11 @@ def linked(module):
 
     def inst(row, node):
         dest, code, num, ty, ty2, text, data, kind, _, target, args = row
-        op = OPS[code]
+        if freestanding and code in (0x10, 0x11, 0x12, 0x15, 0x73, 0x74, 0x78):
+            op = {0x10: "add", 0x11: "sub", 0x12: "mul", 0x15: "neg",
+                  0x73: "fs_read", 0x74: "net_call", 0x78: "assert"}[code]
+        else:
+            op = OPS[code]
         if op == "call":
             if kind == 1:
                 target = node[0]
@@ -63,15 +67,26 @@ def linked(module):
         return [dest, op, *extra, *map(operand, args)]
 
     for ident, node in nodes:
-        if node[2] == 1:
+        if node[2] == 1 and (not freestanding or node[5]):
             continue
-        if node[2] or node[5] or node[8][0] or node[9][0] or not node[10][0]:
+        if freestanding and (node[7][0] or node[6]):
+            raise ValueError("native recursion is unsupported")
+        effects = 37 if freestanding else 0
+        if node[2] not in (0, 1) or node[5] & ~effects or node[8][0] or node[9][0] or not node[10][0]:
             raise ValueError("outside pure native profile")
         if any(b[2][0] for b in node[10][1]):
             raise ValueError("unsupported native invariant")
         blocks = [dict(p=b[0], i=[inst(i, node) for i in b[4]], t=term(b[5]))
                   for b in node[10][1]]
-        yield {"bind": names[ident], "in": node[3], "body": {"b": blocks}}
+        decl = {"bind": names[ident], "in": node[3], "body": {"b": blocks}}
+        if freestanding:
+            decl.update(test=node[2] == 1, effects=node[5])
+            for block, source in zip(blocks, node[10][1]):
+                if source[1]:
+                    block["loop"] = True
+                    if source[3][0]:
+                        block["dec"] = operand(source[3][1])
+        yield decl
 
 
 def ident(s):

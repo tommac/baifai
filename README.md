@@ -14,7 +14,7 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
-[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how Beacon works](https://baifai.dev/webserver/) or run `make wbserver` to rebuild the compiler and test the guest and its Unix-socket adapter. The [standalone BAIFAI VM](native/standalone/) builds and runs Beacon without Rust. It uses Python for build tooling and Go for native compilation, value primitives and socket transport.
+[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how it works](https://baifai.dev/webserver/) or build the [standalone Linux executables](native/linux/) with `make beacon-native` after generating the site. Both x86-64 and ARM64 run without a bytecode VM, Rust, Go or libc. The build uses a Go-hosted BAIFAI compiler, Python, Clang and LLD. The separate [VM build](native/standalone/) remains available for development and comparison.
 
 Connect a Streamable HTTP client to `https://baifai.dev/mcp` for read-only [documentation search, fetch and resources](baifaiWbServer/MCP.md). See the [agent guide](https://baifai.dev/agents/#connect-with-mcp) or run `make wb-mcp` after the site check for local stdio.
 

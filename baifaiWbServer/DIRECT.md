@@ -12,7 +12,7 @@ HTTP or HTTPS
 
 [server.bfc](server.bfc) selects the permitted action, canonical redirect, HTTP-01 challenge directory, rate-limit response, security headers and representation. It also selects pages, redirects directories, validates cache tags and chooses responses for missing pages and unsupported methods. The program has no network or filesystem privileges.
 
-The [Go transport](direct/) uses the standard library for TCP, HTTP, TLS, compression, byte slicing and proxying. It owns concrete capabilities, certificate selection, rate counters, deadlines and upload bounds. It also hosts [read-only documentation tools](MCP.md) using the official MCP SDK. The [private origin](../native/standalone/origin.go) loads the verified catalog and validates the private protocol. The [BAIFAI interpreter](../native/standalone/) executes the guest. No fallback forwards requests if the guest is unavailable. The totality check covers guest functions only.
+The production Nginx deployment uses [native Beacon](../native/linux/). This guide describes the optional direct listener. The [Go transport](direct/) uses the standard library for TCP, HTTP, TLS, compression, byte slicing and proxying. It owns concrete capabilities, certificate selection, rate counters, deadlines and upload bounds. It also hosts [read-only documentation tools](MCP.md) using the official MCP SDK. The [private origin](../native/standalone/origin.go) loads the verified catalog and validates the private protocol. The [BAIFAI interpreter](../native/standalone/) executes the guest. No fallback forwards requests if the guest is unavailable. The totality check covers guest functions only.
 
 ## Build and test
 

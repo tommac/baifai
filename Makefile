@@ -128,3 +128,11 @@ MCP_OUTPUT ?= target/baifai-mcp
 wb-mcp: WB_TEST_SITE ?= target/website
 wb-mcp: wb-direct
 	$(PYTHON) -B baifaiWbServer/local_mcp.py --site "$(abspath $(WB_TEST_SITE))" "$(MCP_OUTPUT)"
+
+# Checked BAIFAI policy and service loop, compiled ahead of time for Linux.
+.PHONY: beacon-native
+NATIVE_SITE ?= target/website
+NATIVE_BUNDLE ?= target/native-bundle
+beacon-native: standalone
+	$(PYTHON) -B baifaiWbServer/package.py "$(NATIVE_SITE)" "$(NATIVE_BUNDLE)"
+	$(PYTHON) -B native/linux/build.py "$(NATIVE_BUNDLE)"

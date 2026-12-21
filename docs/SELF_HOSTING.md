@@ -2,6 +2,10 @@
 
 The maintained compiler is [compiler/compiler.bf2.json](../compiler/compiler.bf2.json). Its instructions implement the JSON parser, type interning, symbolic linking, recursive component ordering, content hashing, binary encoder and decoder, static checks and a register interpreter. The compiler accepts core flat SSA JSON and produces a portable BAIFAI v2 binary.
 
+## Native Linux deployment
+
+[Beacon](../native/linux/) uses the self-built guest to compile its policy and Linux service loop. The native backend translates their checked bytecode ahead of time and links a freestanding Linux executable with C value and operating system primitives. No compiler or interpreter is needed to serve the site. This backend covers a restricted profile. The development toolchain and proofs below remain separate.
+
 ## Standalone VM
 
 `make standalone` builds the [BAIFAI interpreter](../native/standalone/) and core compiler with Python and Go. It produces a native driver for trusted core modules and a separate restricted Beacon executable. The new path checks byte identity with the maintained compiler. The remaining instructions cover the independent Rust development driver, proof engine and evolution checks.
