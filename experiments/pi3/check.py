@@ -68,8 +68,9 @@ def check_steps():
     source = Path(__file__).with_name("kernel.bfc").read_text()
     (OUT / "cases.bfc").write_text(source + "\ntest all_states:(do " + " ".join(checks) + ")\n")
     cli = ROOT / "target/release/baifai"
-    subprocess.run([cli, "assemble", "cases.bfc", "cases.bf", "--no-cache", "--json"],
-                   cwd=OUT, check=True, stdout=subprocess.PIPE)
+    guest = ROOT / "target/baifai/rebuilt.bf"
+    subprocess.run([cli, "self-build", "cases.bfc", "cases.bf", "--compiler", guest,
+                    "--cross-check", "--json"], cwd=OUT, check=True, stdout=subprocess.PIPE)
     result = json.loads(subprocess.check_output([cli, "run", "cases.bf", "--no-cache", "--json",
                                                "--max-steps", "1000000"], cwd=OUT))
     expect(result["success"] and [t["status"] for t in result["tests"]] == ["passed"],

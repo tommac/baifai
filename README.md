@@ -20,6 +20,11 @@ make verify
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
+## Check compilation and native code
+
+- [Compiler pass certificates](verification/README.md) use BAIFAIProver and Lean to check parser, linker, checker and encoder outputs for each certified build. Run `make semantics` for the seven examples including the compiler. The proof covers extracted SSA under shared operation semantics. General refinement of all guest code against the full VM remains open.
+- [The AArch64 backend](native/README.md) builds a position-independent function library with `make native NATIVE_SOURCE=experiments/pi3/kernel.bfc`. Run `make native-check` for the two linked Pi images. The proof covers the supported straight-line integer functions and their calls. Boot and peripherals remain outside it.
+
 ## BAIFAI OS for the Raspberry Pi 3B
 
 Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. It reassembles its BAIFAI native code twice from embedded operation records, checks both copies, and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and a live worker replacement. Physical boot and full on-board source compilation remain open.
@@ -27,6 +32,8 @@ Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target
 Run `make os-bench` for the [two-model benchmark](bench/os/README.md) and signature follow-up. Each build checks signed evolution requests and exercises the optional genes separately. The [OS ledger](evolution/OS_ITERATIONS.md) records new proposals.
 
 ## Measure agent efficiency
+
+[The Rattle and BAIFAI pilot](bench/verified/README.md) measures visible tokens per task verified by a common Lean checker. The two tasks include initial code, proof attempts, feedback, repairs and repeated context. The official Rattle toolchain was unavailable on ARM64, so its separate result is unscored.
 
 The [development plan](PLAN.md) prioritizes **tokens per successful task**. Include learning, generated code, feedback, retries and failed attempts. The [first benchmark](bench/README.md) compares BAIFAI, Python, C, Rust and Go on both creation and modification. It measures visible text with two tokenizers. Full model usage remains a separate study.
 

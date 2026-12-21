@@ -27,4 +27,5 @@ done
 "$llvm/rust-lld" -flavor gnu -T "$src/layout.ld" "$out/boot.o" "$out/kernel.o" -o "$out/kernel.elf"
 "$llvm/rust-objcopy" -O binary "$out/kernel.elf" "$out/kernel8.img"
 cp "$src/config.txt" "$out/"
+python3 -B native/validate.py "$out" > "$out/translation.json"
 wc -c "$out/kernel8.img"

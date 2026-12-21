@@ -18,4 +18,5 @@ clang --target=aarch64-none-elf -mcpu=cortex-a53 -c "$out/kernel.S" -o "$out/ker
 "$llvm/rust-lld" -flavor gnu -Map="$out/kernel.map" -T "$src/layout.ld" "$out/boot.o" "$out/kernel.o" -o "$out/kernel.elf"
 "$llvm/rust-objcopy" -O binary "$out/kernel.elf" "$out/kernel8.img"
 cp experiments/pi3/config.txt "$out/"
+python3 -B native/validate.py "$out" > "$out/translation.json"
 wc -c "$out/kernel8.img"

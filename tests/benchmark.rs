@@ -172,3 +172,43 @@ fn visible_text_cannot_drive_evolution_and_signed_population_pins_are_enforced()
     std::fs::remove_file(results).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn verified_trials_charge_unsolved_attempts_proofs_repairs_and_overruns() {
+    let (mut p, mut rows) = fixture();
+    p["version"] = json!(2);
+    let hash = sha256_hex(p.to_string().as_bytes());
+    for r in rows.as_array_mut().unwrap() {
+        r["plan_sha256"] = json!(hash);
+        r["outcome"] = json!("verified");
+        r["turns"].as_array_mut().unwrap().push(json!({
+            "phase":"proof", "input_tokens":30, "output_tokens":10
+        }));
+    }
+    rows[1]["turns"].as_array_mut().unwrap().push(json!({
+        "phase":"repair", "input_tokens":70, "output_tokens":20
+    }));
+    rows[3]["outcome"] = json!("failed");
+    rows[5]["outcome"] = json!("unavailable");
+    rows[7]["turns"][1]["input_tokens"] = json!(150);
+    let result = report(&p, &rows);
+    let stats = &result["arms"]["candidate"];
+    assert_eq!(stats["verification"]["verified_tasks"], 1);
+    assert_eq!(stats["verification"]["unavailable"], 1);
+    assert_eq!(stats["exhausted"], 1);
+    assert_eq!(stats["tokens_on_unsolved"], 690);
+    assert_eq!(stats["tokens_by_phase"]["proof"], 280);
+    assert_eq!(stats["tokens_by_phase"]["repair"], 90);
+    assert_eq!(stats["verification"]["tokens_per_verified_task"], 970.0);
+    rows[1]["outcome"] = json!("failed");
+    let result = report(&p, &rows);
+    assert!(result["arms"]["candidate"]["verification"]["tokens_per_verified_task"].is_null());
+    let bad = |r: &Value| {
+        assert!(compare(p.to_string().as_bytes(), r.to_string().as_bytes(), None).is_err());
+    };
+    rows[0]["outcome"] = json!("passed");
+    bad(&rows);
+    rows[0]["outcome"] = json!("verified");
+    rows[0]["turns"][1]["output_tokens"] = json!(0);
+    bad(&rows);
+}

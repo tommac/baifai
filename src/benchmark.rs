@@ -48,6 +48,8 @@ enum Context {
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Passed,
+    Verified,
+    Unavailable,
     Failed,
     Timeout,
     BudgetExhausted,
@@ -60,6 +62,7 @@ enum Phase {
     Generation,
     Modification,
     Repair,
+    Proof,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +109,15 @@ struct Stats {
     reasoning_tokens: Option<u64>,
     tokens_by_phase: BTreeMap<Phase, u64>,
     tokens_per_success: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<Verification>,
+}
+
+#[derive(Default, Serialize)]
+struct Verification {
+    verified_tasks: usize,
+    unavailable: usize,
+    tokens_per_verified_task: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +143,29 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> bool {
 
 impl Stats {
     fn record(&mut self, trial: &Trial, budget: u32) -> Result<Cost, Diagnostic> {
+        match (&self.verification, &trial.outcome) {
+            (None, Outcome::Verified | Outcome::Unavailable) | (Some(_), Outcome::Passed) => {
+                return Err(invalid(
+                    "verification outcomes require a version 2 plan, which disallows bare passes",
+                ));
+            }
+            (Some(_), Outcome::Verified) => {
+                let generated = |phase| {
+                    trial
+                        .turns
+                        .iter()
+                        .any(|t| t.phase == phase && t.output_tokens > 0)
+                };
+                if !generated(Phase::Proof)
+                    || !(generated(Phase::Generation) || generated(Phase::Modification))
+                {
+                    return Err(invalid(
+                        "verified tasks require measured source and proof generation",
+                    ));
+                }
+            }
+            _ => {}
+        }
         let mut tokens = 0;
         for t in &trial.turns {
             let count = u64::from(t.input_tokens) + u64::from(t.output_tokens);
@@ -160,7 +195,8 @@ impl Stats {
         }
         self.turns += trial.turns.len();
         self.total_tokens += tokens;
-        let passed = trial.outcome == Outcome::Passed && tokens <= u64::from(budget);
+        let passed = matches!(trial.outcome, Outcome::Passed | Outcome::Verified)
+            && tokens <= u64::from(budget);
         if passed {
             if !trial.turns.iter().any(|t| t.output_tokens != 0) {
                 return Err(invalid("a passing trial needs measured model output"));
@@ -178,6 +214,11 @@ impl Stats {
         }
         self.tokens_per_success =
             (self.passed != 0).then(|| self.total_tokens as f64 / self.passed as f64);
+        if let Some(v) = &mut self.verification {
+            v.unavailable += usize::from(trial.outcome == Outcome::Unavailable);
+            v.verified_tasks = self.passed;
+            v.tokens_per_verified_task = self.tokens_per_success;
+        }
         Ok(Cost { passed, tokens })
     }
 }
@@ -192,7 +233,7 @@ pub fn compare(
     let plan: Plan =
         serde_json::from_slice(plan_bytes).map_err(|e| invalid(format!("plan: {e}")))?;
     let hash = sha256_hex(plan_bytes);
-    if plan.version != 1
+    if !matches!(plan.version, 1 | 2)
         || plan.budget_tokens == 0
         || plan.model.trim().is_empty()
         || plan.tokenizer.trim().is_empty()
@@ -243,6 +284,7 @@ pub fn compare(
         let mut totals = Stats {
             cached_input_tokens: Some(0),
             reasoning_tokens: Some(0),
+            verification: (plan.version == 2).then(Verification::default),
             ..Stats::default()
         };
         let mut observations = Vec::new();
@@ -289,12 +331,15 @@ pub fn compare(
             .tokens_per_success
             .zip(stats[baseline].tokens_per_success)
             .is_some_and(|(c, b)| c < b);
+        let complete = [&stats[baseline], &stats[&arm.id]]
+            .iter()
+            .all(|s| s.verification.as_ref().is_none_or(|v| v.unavailable == 0));
         comparisons.insert(
             &arm.id,
             json!({
                 "lost":lost, "gained":gained, "matched_successes":wins+ties+losses,
                 "wins":wins, "ties":ties, "losses":losses, "matched_savings_fraction": savings,
-                "lower_cost_for_review":plan.meter == Meter::ProviderUsage &&
+                "lower_cost_for_review":complete && plan.meter == Meter::ProviderUsage &&
                     lost.is_empty() && candidate_total < base_total && cheaper
             }),
         );

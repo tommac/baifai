@@ -2,6 +2,10 @@
 
 The [project plan](../PLAN.md) makes total tokens per successful task the primary efficiency metric. This directory contains a replayable first experiment and the input format for future measurements. The scorer runs locally and has no authority to promote a strain.
 
+## Verified tasks
+
+The [BAIFAI and Rattle comparison](verified/README.md) uses a separate version 2 matrix for proof-generating tasks. Run `make verified-bench` to score it with both tokenizers or `make verified-bench-check` to replay only the proofs. The combined `make bench` and `make bench-check` targets run both pilots and require elan with Lean 4.37.1. Run `python3 bench/pilot.py --check-only` after `make rebuild` to replay the original matrix alone.
+
 ## Pilot results
 
 The initial prompt requested three functions in one response. They compute a median, perform signed division with a fallback, and sum a clamped arithmetic progression. The follow-up changes the sum to include only even indices. The response must replace just the changed function. The same 878 checks per language cover each version, including extreme signed integers, ties, division by zero, overflow and empty sequences.

@@ -38,8 +38,13 @@ def lower(module):
             emit(f"    str x{index}, [sp, #{8 * (index + 1)}]")
 
         def load(operand, reg):
-            if type(operand) is int and 0 <= operand <= 65535:
-                emit(f"    mov x{reg}, #{operand}")
+            if type(operand) is int and -(1 << 63) <= operand < (1 << 63):
+                u = operand & ((1 << 64) - 1)
+                emit(f"    movz x{reg}, #{u & 0xffff}")
+                for shift in (16, 32, 48):
+                    chunk = (u >> shift) & 0xffff
+                    if chunk:
+                        emit(f"    movk x{reg}, #{chunk}, lsl #{shift}")
             elif isinstance(operand, str) and operand in slots:
                 emit(f"    ldr x{reg}, [sp, #{slots[operand]}]")
             else:
@@ -70,7 +75,14 @@ def lower(module):
                     emit("    cmp x9, x10")
                     emit(f"    cset x9, {op}")
                 else:
-                    insn = {"bit_and": "and", "bit_or": "orr", "bit_xor": "eor"}.get(op)
+                    insn = {
+                        "bit_and": "and",
+                        "bit_or": "orr",
+                        "bit_xor": "eor",
+                        "shl": "lsl",
+                        "ushr": "lsr",
+                        "shr": "asr",
+                    }.get(op)
                     require(insn, f"unsupported opcode {op}")
                     emit(f"    {insn} x9, x9, x10")
             offset = 8 * (len(slots) + 1)

@@ -10,10 +10,10 @@ all: rebuild
 host:
 	cargo build --release --locked
 
-bench-check: rebuild
+bench-check: verified-bench-check
 	$(PYTHON) bench/pilot.py --check-only
 
-bench: rebuild
+bench: verified-bench
 	$(PYTHON) bench/pilot.py
 
 os-bench-check: rebuild
@@ -61,3 +61,30 @@ os-vm: rebuild
 
 os-check: os
 	$(ARM_PYTHON) os/pi3/check.py
+
+# Additional gates need Lean and, for compiler replay, the BAIFAIProver checkout.
+BAIFAI_PROVER ?= $(abspath ../BAIFAIProver)
+export BAIFAI_PROVER
+NATIVE_SOURCE ?= experiments/pi3/kernel.bfc
+
+.PHONY: semantics native native-check verified-bench verified-bench-check
+semantics: rebuild
+	$(PYTHON) -B verification/run.py
+	PYTHONPATH="$(BAIFAI_PROVER)/tools" $(PYTHON) -B verification/test_passcheck.py
+	$(PYTHON) -B verification/test_certificates.py
+
+native: rebuild
+	$(PYTHON) -B native/build.py "$(NATIVE_SOURCE)"
+
+native-check: os
+	sh experiments/pi3/build.sh
+	$(PYTHON) -B native/test_validate.py
+	$(PYTHON) -B native/prove.py target/pi3 --source experiments/pi3/kernel.bfc > target/pi3/native.json
+	$(PYTHON) -B native/prove.py target/os --source target/os/kernel.bfc > target/os/native.json
+
+verified-bench-check: rebuild
+	$(PYTHON) -B bench/verified/replay.py --check-only
+	$(PYTHON) -B bench/verified/test_replay.py
+
+verified-bench: rebuild
+	$(PYTHON) -B bench/verified/replay.py
