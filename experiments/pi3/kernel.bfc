@@ -1,0 +1,25 @@
+!bf2 pi3
+
+; Persistent state bits 8 and 9 hold pending jobs A and B.
+; Bits 10 and 11 carry one message. Bit 12 breaks ties, alternating the winner.
+; The low byte is the last action, ready for the serial driver.
+fn release(I I)->I:
+  (bor (band $0 7936)
+    (bor (sel (== (band $1 3) 0) 256 0)
+         (sel (== (band $1 7) 0) 512 0)))
+
+; A and B clear their own ready bit, keep the other job and enqueue a message.
+fn send_a(I)->I:(bor (band $0 4608) (bor 1024 97))
+fn send_b(I)->I:(bor (band $0 4352) (bor 2048 98))
+fn receive(I)->I:(bor (band $0 4864) (sel (!= (band $0 1024) 0) 65 66))
+
+fn dispatch(I)->I:
+  (let ((jobs (band $0 768))
+        (both (== jobs 768))
+        (turn (sel both (bxor $0 4096) $0))
+        (pick_a (sel both (== (band $0 4096) 0) (== jobs 256))))
+    (sel (!= (band $0 3072) 0) (@receive $0)
+      (sel (== jobs 0) (bor $0 46)
+        (sel pick_a (@send_a turn) (@send_b turn)))))
+
+fn tick(I I)->I:(@dispatch (@release $0 $1))
