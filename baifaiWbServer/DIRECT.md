@@ -12,36 +12,32 @@ HTTP or HTTPS
 
 [server.bfc](server.bfc) selects the permitted action, canonical redirect, HTTP-01 challenge directory, rate-limit response, security headers and representation. It also selects pages, redirects directories, validates cache tags and chooses responses for missing pages and unsupported methods. The program has no network or filesystem privileges.
 
-The [Go transport](direct/) uses the standard library for TCP, HTTP, TLS, compression, byte slicing and proxying. It owns concrete capabilities, certificate selection, rate counters, deadlines and upload bounds. It also hosts [read-only documentation tools](MCP.md) using the official MCP SDK. The [Rust runtime](../examples/wbserver.rs) loads the verified catalog, validates the private protocol and executes the guest. No fallback forwards requests if the guest is unavailable. The totality check covers guest functions only.
+The [Go transport](direct/) uses the standard library for TCP, HTTP, TLS, compression, byte slicing and proxying. It owns concrete capabilities, certificate selection, rate counters, deadlines and upload bounds. It also hosts [read-only documentation tools](MCP.md) using the official MCP SDK. The [private origin](../native/standalone/origin.go) loads the verified catalog and validates the private protocol. The [BAIFAI interpreter](../native/standalone/) executes the guest. No fallback forwards requests if the guest is unavailable. The totality check covers guest functions only.
 
 ## Build and test
 
-Use the BAIFAI build prerequisites and a supported, patched Go release at least 1.26. The MCP SDK dependencies are pinned in [go.mod](direct/go.mod) and [go.sum](direct/go.sum). From the repository root run
+Use Make, Python 3.9+ and a supported, patched Go release at least 1.26. The MCP SDK dependencies are pinned in [go.mod](direct/go.mod) and [go.sum](direct/go.sum). From the repository root run
 
 ```sh
 make wb-direct
-make verify
 make wbserver
 (cd baifaiWbServer/direct && WB_SOCKET_TEST=1 go test -race -count=1 ./...)
 ```
 
-The first target self-builds the compiler twice, checks the guest against the host, runs the evolution and proof checks and builds both native adapters. The transport tests generate temporary certificates, negotiate HTTP/1.1 and HTTP/2 over in-memory TLS connections and run the real guest over framed standard I/O. An isolated receiver checks the app requests. The last two commands additionally require permission to bind Unix sockets. Use a short private temporary directory if the OS limits socket path length.
+The first target self-builds the compiler twice, checks identity with the guest and certificates from the independent proof build and builds both native adapters. The transport tests generate temporary certificates, negotiate HTTP/1.1 and HTTP/2 over in-memory TLS connections and run the real guest over framed standard I/O. An isolated receiver checks the app requests. The last two commands additionally require permission to bind Unix sockets. Use a short private temporary directory if the OS limits socket path length.
 
 For [the complete site](../website/README.md#production-pages-and-icons), including Prover and Reader, check the built catalog before packaging. Use a new bundle directory for each release.
 
 ```sh
 WB_TEST_SITE="$PWD/target/website" make wb-direct
 python3 -B baifaiWbServer/package.py target/website target/direct-bundle
-RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release \
-  --target x86_64-unknown-linux-musl --example wbserver
-cp target/x86_64-unknown-linux-musl/release/examples/wbserver target/direct-bundle/
+make wb-linux
+cp target/standalone/wbserver-linux-amd64 target/direct-bundle/wbserver
 (cd baifaiWbServer/direct && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -ldflags="-s -w" -o ../../target/direct-bundle/wb-direct .)
 ```
 
-This cross-build targets x86-64 Linux and requires the Rust musl target. The compiler flags omit local build paths from both executables. Check the archive for local paths, private keys, application data and host configuration. Verify the archive digest separately before extracting.
+This cross-build targets x86-64 Linux and uses the Go toolchain with cgo disabled. The compiler flags omit local build paths from both executables. Check the archive for local paths, private keys, application data and host configuration. Verify the archive digest separately before extracting.
 
 ## Limits and behavior
 

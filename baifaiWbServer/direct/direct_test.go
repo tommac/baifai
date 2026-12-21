@@ -47,7 +47,7 @@ func testListener(t *testing.T, public string) *listener {
 	if output, err := exec.Command("python3", "-B", "../package.py", public, bundle).CombinedOutput(); err != nil {
 		t.Fatalf("guest packaging failed, run make wb-direct: %v %s", err, output)
 	}
-	adapter := "../../target/release/examples/wbserver"
+	adapter := "../../target/release/wbserver"
 	var call exchange = func(ctx context.Context, frame []byte) (io.ReadCloser, error) {
 		cmd := exec.CommandContext(ctx, adapter, bundle, "--stdio")
 		cmd.Stdin = bytes.NewReader(frame)

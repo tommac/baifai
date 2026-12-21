@@ -7,7 +7,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "target"
-FEATURES = TARGET / "baifai/features"
+FEATURES = TARGET / "standalone"
 
 
 def sha(data):
@@ -16,14 +16,15 @@ def sha(data):
 
 def package(source, out):
     report = json.loads((FEATURES / "report.json").read_bytes())
-    name = "baifaiWbServer/server.bfc"
-    build = report["modules"][name]
-    image = (FEATURES / "server.bf").read_bytes()
-    if (build["binary_sha256"] != sha(image) or build["source_sha256"] != sha((ROOT/name).read_bytes())
-            or report["compiler_sha256"] != sha((FEATURES.parent/"rebuilt.bf").read_bytes())
-            or build["program"] != report["web"]["program"] or build["passed"] < 8
-            or "discovery" not in report["web"].get("passed_tests", []) or build["proven"] < 11):
-        raise ValueError("stale guest build, run make wbserver")
+    pins = json.loads((ROOT/"native/standalone/beacon.json").read_bytes())
+    image = (FEATURES/"server.bf").read_bytes()
+    if (report["binary_sha256"] != sha(image) or sha(image) != pins["certified_sha256"]
+            or report["source_sha256"] != sha((ROOT/"baifaiWbServer/server.bfc").read_bytes())
+            or report["vm_sha256"] != sha((FEATURES/"rebuilt.bf").read_bytes())
+            or report["compiler_sha256"] != sha((FEATURES/"compiler.bf").read_bytes())
+            or report["program"] != pins["program"] or report["prior_certificates"] != 11
+            or len(report["tests"]) != 8 or not all(row[1] is True for row in report["tests"])):
+        raise ValueError("stale standalone guest build, run make wbserver")
     if source.is_symlink() or not source.is_dir() or out.exists() or source.resolve() in out.resolve().parents:
         raise ValueError("use a public directory and a separate, new bundle directory")
     files = {}

@@ -10,15 +10,17 @@ Beacon is the web server written in BAIFAI that powers [baifai.dev](https://baif
 
 ## Build and test
 
-Use a Unix host with the [BAIFAI prerequisites](../README.md#build-from-source). From the repository root run
+Use a Unix host with Python 3.9+, Make and a current Go release (1.26 or later). Beacon builds and runs without Rust or Cargo.
 
 ```sh
 make wbserver
 ```
 
-The rebuild compiles the BAIFAI compiler twice with BAIFAI, compares bytes and uses the rebuilt guest to produce `target/baifai/features/server.bf`. The host lowers compact input, cross-checks guest bytes and attaches totality certificates. A guest failure stops the build. The proof applies to the guest functions. It assumes the host VM and excludes the transport, HTTP, TLS, operating system and application backend. The [adapter](../examples/wbserver.rs) uses only the existing crate set. It has no TCP listener or shell invocation.
+The [standalone build](../native/standalone/) compiles the BAIFAI interpreter and compiler to native code through Go. It checks two self-builds for byte equality and uses the rebuilt BAIFAI compiler to produce the guest. A Python frontend supports the compact syntax in [server.bfc](server.bfc). The build requires byte identity with the previously proven guest before reusing its 11 certificates. A changed program requires fresh independent verification.
 
-`make wbserver` runs the compiler and evolution checks, Rust transport tests and [private socket tests](check.py). The latter start and stop a real origin, make concurrent requests and require a failed startup after changing one byte of the site or guest image. See [the engineering ledger](../evolution/ITERATIONS.md) and [build evidence rules](../docs/EVOLUTION.md#web-server-feedback).
+The [adapter](../native/standalone/origin.go) handles bounded SCGI, files and Unix sockets. The [VM](../native/standalone/entry.bf2.json) runs the guest with no network or filesystem grants. Guest totality assumes the interpreter and excludes the native code generator, transport, HTTP, TLS, operating system and application backend.
+
+`make wbserver` runs VM and transport tests and [private socket tests](check.py) including concurrent requests and failed startup after changing a site or guest byte. CI separately runs the full [development checks](../docs/SELF_HOSTING.md) and compares both the compiler and certified guest with independent outputs.
 
 ## Package a release
 
@@ -26,21 +28,15 @@ Prepare a dedicated public directory containing only files intended for publicat
 
 ```sh
 python3 -B baifaiWbServer/package.py target/website target/wb-release
-target/release/examples/wbserver target/wb-release /path/to/private/origin.sock
+target/release/wbserver target/wb-release /path/to/private/origin.sock
 ```
 
-The second argument must be a new Unix socket in a private directory accessible to the Nginx worker. The production [service template](deploy/wbserver@.service) supplies that directory. The Rust host can be cross-built on Apple Silicon for x86-64 Linux with the official musl target installed.
-
-```sh
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release \
-    --target x86_64-unknown-linux-musl --example wbserver
-```
+The second argument must be a new Unix socket in a private directory accessible to the Nginx worker. The production [service template](deploy/wbserver@.service) supplies that directory. For Linux x86-64, run `make wb-linux` and install `target/standalone/wbserver-linux-amd64` as `wbserver`. This target also runs Go race checks, which require a C compiler on the test machine. The release executable has cgo disabled.
 
 ## Request boundaries
 
 * The [SCGI configuration](deploy/scgi.nginx) passes only declared fields. The static host supplies the host, method, request target and If-None-Match. The application channel supplies the host and original method with a fixed dummy target. The service rejects unexpected frames and channels.
-* Each request gets a pure VM with a 2,048-step limit and a call-depth limit of 16 per entry. Each of four workers holds a read-only index. The adapter caps a frame at 12 KiB, a target at 8 KiB and cache comparisons at 32 comma-separated entries. It accepts exact, weak and wildcard validators. Nginx handles TLS, canonical redirects, ACME, gzip and byte ranges.
+* Each request gets a pure VM with a 2,048-step limit and a call-depth limit of 16 per entry. Up to four concurrent requests share an immutable index. The adapter caps a frame at 12 KiB, a target at 8 KiB and cache comparisons at 32 comma-separated entries. It accepts exact, weak and wildcard validators. Nginx handles TLS, canonical redirects, ACME, gzip and byte ranges.
 * The site is limited to 4,096 regular files and 32 MiB. Asset names use ASCII letters, digits, hyphens, underscores and dots. Hidden entries and symlinks are rejected. The adapter verifies every file before binding and serves in-memory bytes by index. It never opens a request-supplied path. The manifest is an integrity check. Its authenticity depends on the release channel and read-only root ownership.
 * An Nginx internal subrequest asks the guest to select the application. Only an affirmative decision with the configured site key can route to the fixed loopback backend. The app retains authentication, access control, sessions, database and all application responses. No body, cookies, credentials or application query enter the VM. Existing upload limits, timeouts, logging and rate limits stay on the edge.
 * The service runs under a dynamic unprivileged identity with an empty capability set, a private network, Unix-only sockets, a read-only system, restricted kernel interfaces, and CPU, memory, file and task limits. The guest program is trusted release code. The service does not accept replacement bytecode through SCGI.

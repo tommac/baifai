@@ -12,9 +12,9 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
-**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The Rust driver supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
+**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
-[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how Beacon works](https://baifai.dev/webserver/) or run `make wbserver` to rebuild the compiler and test the guest and its Unix-socket adapter.
+[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how Beacon works](https://baifai.dev/webserver/) or run `make wbserver` to rebuild the compiler and test the guest and its Unix-socket adapter. The [standalone BAIFAI VM](native/standalone/) builds and runs Beacon without Rust. It uses Python for build tooling and Go for native compilation, value primitives and socket transport.
 
 Connect a Streamable HTTP client to `https://baifai.dev/mcp` for read-only [documentation search, fetch and resources](baifaiWbServer/MCP.md). See the [agent guide](https://baifai.dev/agents/#connect-with-mcp) or run `make wb-mcp` after the site check for local stdio.
 

@@ -2,6 +2,10 @@
 
 The maintained compiler is [compiler/compiler.bf2.json](../compiler/compiler.bf2.json). Its instructions implement the JSON parser, type interning, symbolic linking, recursive component ordering, content hashing, binary encoder and decoder, static checks and a register interpreter. The compiler accepts core flat SSA JSON and produces a portable BAIFAI v2 binary.
 
+## Standalone VM
+
+`make standalone` builds the [BAIFAI interpreter](../native/standalone/) and core compiler with Python and Go. It produces a native driver for trusted core modules and a separate restricted Beacon executable. The new path checks byte identity with the maintained compiler. The remaining instructions cover the independent Rust development driver, proof engine and evolution checks.
+
 ## Reproduce a build
 
 Run from the checkout root with Rust, Cargo, Python 3.9+, Make and `cmp`. The verification target also uses rustfmt and Clippy. Cargo uses the dependency versions in `Cargo.lock`.

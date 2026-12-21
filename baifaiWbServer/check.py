@@ -8,7 +8,7 @@ import time
 
 from package import TARGET, package
 
-ADAPTER = TARGET/"release/examples/wbserver"
+ADAPTER = TARGET/"release/wbserver"
 
 
 def check(root):

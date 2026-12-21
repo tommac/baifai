@@ -105,20 +105,23 @@ promotion-gate: host
 evolution-report: promotion-gate
 	$(PYTHON) -B evolution/snapshot.py
 
-.PHONY: wbserver
-wbserver: rebuild
-	cargo build --release --locked --example wbserver
-	cargo test --release --locked --example wbserver
+.PHONY: standalone wbserver wb-linux wb-direct
+standalone:
+	$(PYTHON) -B native/standalone/test_compact.py
+	$(PYTHON) -B native/standalone/build.py
+
+wbserver: standalone
+	$(PYTHON) -B baifaiWbServer/check.py
+
+wb-linux:
+	$(PYTHON) -B native/standalone/test_compact.py
+	$(PYTHON) -B native/standalone/build.py --linux --race
 	$(PYTHON) -B baifaiWbServer/check.py
 
 # HTTP and TLS transport for the guest. No dependency on a running web server.
-.PHONY: wb-direct
-wb-direct: rebuild
-	cargo build --release --locked --example wbserver
-	cargo test --release --locked --example wbserver
+wb-direct: standalone
 	cd baifaiWbServer/direct && go vet ./... && WB_TEST_SITE="$(abspath $(WB_TEST_SITE))" go test -count=1 ./...
-	cd baifaiWbServer/direct && go build -trimpath -o ../../target/release/wb-direct .
-	cp target/release/examples/wbserver target/release/wbserver
+	cd baifaiWbServer/direct && CGO_ENABLED=0 go build -trimpath -o ../../target/release/wb-direct .
 
 .PHONY: wb-mcp
 MCP_OUTPUT ?= target/baifai-mcp
