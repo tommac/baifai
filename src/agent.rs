@@ -891,6 +891,7 @@ pub fn language_schema() -> Value {
         },
         "compact_wire_intrinsics": [
             "type", "adt", "fn [T ...]", "fn name 0..8:expr (i64 inputs and result)", "bits", "putbits",
+            "packed", "field", "txn", "txn_result", "cas",
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
             "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
             "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>"
@@ -928,6 +929,8 @@ pub fn language_schema() -> Value {
         },
         "evolution_protocol": {
             "selection": "safety_clamped_thompson_sampling",
+            "promotion": "evolve gate --population PATH",
+            "discovery": "schema --compact",
             "default_safety_floor": 0.75,
             "anti_sybil_weighting": "min(5.0, sqrt(k)) per authenticated identity per epoch",
             "gene_classes": ["prelude", "verifier_tactic", "wire_extension"],
@@ -986,6 +989,13 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
     };
 
     let guide = match profile {
+        "first" => {
+            check(
+                &["fn name 0..8:expr (i64 inputs and result)", "clamp", "sadd"],
+                &["add"],
+            )?;
+            "fn f 2:(sadd $0 $1) clamp"
+        }
         "int" => {
             check(
                 &[
@@ -1028,7 +1038,7 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
             return Err(Diagnostic::error(
                 "E_PROFILE",
                 format!(
-                    "unknown schema guide profile '{other}' (expected int, adt, total, or core)"
+                    "unknown schema guide profile '{other}' (expected first, int, adt, total, or core)"
                 ),
             ));
         }
@@ -1042,4 +1052,25 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
         "structural_tokens": structural_tokens,
         "guide": guide,
     }))
+}
+
+/// Small discovery surface. Syntax metadata and the full lists come from the
+/// canonical manifest, so agents can fetch details without a second vocabulary.
+pub fn discovery_index(s: &Value) -> Value {
+    json!({
+        "language": s["language"],
+        "version": s["language_version"],
+        "ir": s["ir_version"],
+        "formats": [s["compact_wire_extension"],s["wire_extension"],s["module_extension"]],
+        "full": "schema",
+        "guides": ["first", "int", "adt", "total", "core"],
+        "example": "!bf2 m\nfn f 2:(sadd $0 $1)\ntest ok:(assert (== (@f 2 3) 5))",
+        "verify": ["build-total m.bfc m.bf","run m.bf"],
+        "types": s["types"],
+        "ops": s["opcodes"],
+        "compact": s["compact_wire_intrinsics"],
+        "effects": s["effects"],
+        "terms": s["terminators"],
+        "edit": s["patch_operations"]
+    })
 }

@@ -69,7 +69,18 @@ def public_snapshot(file, published):
             require(cold["tokens_per_success"] == cold["total_tokens"] / cold["successes"], "tokens per success")
     first = json.loads(published("bench/first.json", rev))
     require(first["meter"] == ENC and first["version"] == 1, "cold trial protocol")
-    return dict(date=day, revision=rev, prover_revision=data["prover_revision"], targets=targets,
+    library = counts(data["dictionary"], ("original", "shared", "standalone"))
+    packed = json.loads(published("bench/os/packed-results.json", rev))
+    require(packed["meter"] == "visible_source_only" and sum(packed["cases"].values()) == 896
+            and packed["compiler_sha256"] == data["guest_sha256"], "packed guest")
+    rewrites = []
+    for model in sorted(trial["models"]):
+        pair = packed["models"][model]
+        require(pair["original"]["source_sha256"] == trial["models"][model]["answer_sha256"]
+                and all(row["outcome"] == "passed" for row in pair.values()), "packed replay")
+        rewrites.append([pair["original"][ENC], pair["packed"][ENC]])
+    require(sum(a for a, b in rewrites) == library["original"], "follow-up cohort")
+    return dict(date=day, revision=rev, dictionary=library, packed=rewrites, prover_revision=data["prover_revision"], targets=targets,
                 protocol=counts(first, ("attempts", "budget")), meter="visible_text",
                 guest_sha256=data["guest_sha256"], tokenizer=ENC, metrics=values, cold=cold, gate=status)
 
@@ -133,6 +144,8 @@ def render_reports(snapshots, targets, git, companion, icon):
         attempts += " A cost per success is unavailable."
     else:
         attempts = "No trials recorded yet."
+    library = latest["dictionary"]
+    rewrites = " and ".join(f"{a} to {b}" for a, b in latest["packed"])
     first = latest["protocol"]
     history = ""
     for event in snapshots:
@@ -169,17 +182,24 @@ def render_reports(snapshots, targets, git, companion, icon):
 <section class="report-notes">
 <div><h2 id="discovery">What an agent needs to read</h2>
 <p>An agent can request an index of <strong>{metrics["discovery"]:,} tokens</strong> with <code>schema --compact</code> before asking for the full manifest. For a first task, <code>schema --guide first</code> returns a guide of <strong>{metrics["guide"]:,} tokens</strong>.</p>
-<p>Those numbers measure text length. The task guide in the table records the extra tokens used in the original <a href="/benchmarks/#writing">writing pilot</a>. A new trial must establish how well the shorter guide works.</p></div>
+<p>Those numbers measure text length. The task guide in the table records the extra tokens used in the original <a href="/benchmarks/#writing">writing pilot</a>. The first-program trial uses the new guide on a different task, so the two guide lengths alone cannot establish a learning advantage.</p></div>
 <div><h2 id="first-program">The first verified program</h2>
 <p>Can a model with a fresh context add two integers safely? The <a href="{source}/bench/first.json">trial</a> allows {first["attempts"]} attempts within {first["budget"]:,} visible tokens. A submission must compile with BAIFAI, pass the totality check and match <a href="{source}/bench/first.py">the boundary tests</a>.</p>
 <p>{attempts}</p>
 <p>We count repeated context, diagnostics and repairs. Failed trials count toward the total. A fresh session may still draw on BAIFAI in training data.</p></div>
 </section>
+<section class="report-notes">
+<div><h2 id="packed">One operation, fewer tokens</h2>
+<p>We rewrote the compare-and-swap function in two saved OS submissions using a <a href="{source}/examples/packed.bfc">packed record</a>. Counting the layout too, answer sizes fell from <strong>{rewrites} tokens</strong>. Each version passed 896 checks.</p>
+<p>These are retrospective edits. The OS score above includes the original prompts and responses.</p></div>
+<div><h2 id="reuse">When reuse pays off</h2>
+<p>A <a href="{source}/docs/AGENT_FORMS.md">dictionary of recurring expressions</a> learned from earlier answers brought the same pair of follow-up responses from {library["original"]} to <strong>{library["shared"]} tokens</strong> when sent once. Sending it twice cost {library["standalone"]} tokens. We checked the expanded programs byte for byte.</p></div>
+</section>
 <section class="gate">
 <h2 id="promotion">How changes earn promotion</h2>
 <ol><li>Propose a change</li><li>Rebuild with BAIFAI</li><li>Check correctness and tokens</li><li>Verify with BAIFAI Prover</li></ol>
 <p><strong>{status}.</strong> The recorded run checked the <a href="{source}/evolution/population.json">signed population</a>. Passing makes a candidate eligible for review. Signing and promotion are separate decisions.</p>
-<p><a href="{audit}">BAIFAI Prover</a> is independently maintained. The run records {gate["rows"]:,} replayed steps and {gate["regions"]:,} regions checked in Lean. This evidence covers the recorded builds under <a href="/docs/verification/#compiler-pass-checks">specific assumptions</a>. General compiler correctness remains open.</p>
+<p><a href="{audit}">BAIFAI Prover</a> is independently maintained. The run records {gate["rows"]:,} replayed trace rows and {gate["regions"]:,} regions checked in Lean. This evidence covers the recorded builds under <a href="/docs/verification/#compiler-pass-checks">specific assumptions</a>. General compiler correctness remains open.</p>
 <p><a href="{PROVER}/tree/{prover}">Prover {prover[:7]}</a>{reader} · <a href="{source}/evolution/ITERATIONS.md">Language proposals and tests</a></p>
 </section>
 <section class="report-library">

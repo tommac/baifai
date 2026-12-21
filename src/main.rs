@@ -99,6 +99,11 @@ enum EvolveCommand {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Check the exact population for promotion. Never changes or signs the ledger.
+    Gate {
+        #[arg(long, default_value = "evolution/population.json")]
+        population: PathBuf,
+    },
     /// Cryptographically sign `population.json` with an authority Ed25519 signing keyfile.
     SignManifest {
         #[arg(long, default_value = "evolution/population.json")]
@@ -252,6 +257,9 @@ enum Command {
         /// Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`).
         #[arg(long)]
         guide: Option<String>,
+        /// Emit the small machine-readable discovery index. Use schema for the full reference.
+        #[arg(long, conflicts_with = "guide")]
+        compact: bool,
     },
     /// Sample and activate a cryptographically verified BAIFAI strain via Safety-Clamped Thompson Sampling.
     Sync {
@@ -743,7 +751,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
     match cli.command {
-        Command::Schema { guide } => {
+        Command::Schema { guide, compact } => {
             if let Some(profile) = guide {
                 let g = baifai::agent::profile_guide(&profile).map_err(|d| vec![d])?;
                 if json_output {
@@ -752,7 +760,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     println!("{}", g["guide"].as_str().unwrap());
                 }
             } else {
-                emit(&language_schema(), pretty);
+                let schema = language_schema();
+                if compact {
+                    emit(&baifai::agent::discovery_index(&schema), pretty);
+                } else {
+                    emit(&schema, pretty);
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1658,6 +1671,78 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     }
 }
 
+// Run a new check on the in-memory candidate before creating a signature.
+// Neither a stored report nor a caller-provided "passed" flag is accepted.
+fn promotion_gate(manifest: &PopulationManifest) -> Result<Value, Vec<Diagnostic>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let fail = |s: &str| vec![Diagnostic::error("E_EVOLUTION_GATE", s)];
+    let io = |e: std::io::Error| fail(&e.to_string());
+    let catalog = load_gene_catalog(Path::new("genes"))?;
+    manifest.verify_integrity(Some(&catalog), None, false)?;
+    if manifest.manifest_sha256 != manifest.compute_canonical_sha256() {
+        return Err(fail("missing candidate digest"));
+    }
+    for strain in manifest.strains.values() {
+        let genes: Vec<_> = strain.genes.iter().map(|g| &catalog[g]).collect();
+        baifai::genes::check_gene_combination(&genes).map_err(|d| vec![d])?;
+    }
+    let script = Path::new("evolution/gate.py");
+    if std::fs::read(script).map_err(io)? != include_bytes!("../evolution/gate.py")
+        || std::env::current_exe()
+            .map_err(io)?
+            .canonicalize()
+            .map_err(io)?
+            != Path::new("target/release/baifai")
+                .canonicalize()
+                .map_err(io)?
+    {
+        return Err(fail(
+            "run the release CLI from its matching BAIFAI checkout",
+        ));
+    }
+    let python = if Path::new("target/bench-env/bin/python").exists() {
+        "target/bench-env/bin/python"
+    } else {
+        "python3"
+    };
+    let mut child = Command::new(python)
+        .args(["-B", "evolution/gate.py"])
+        .env_remove("BAIFAI_ROOT_KEY_JSON")
+        .env_remove("BAIFAI_ROOT_SIGNING_KEY")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("PYTHONPATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(io)?;
+    let sent = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(manifest).unwrap());
+    let result = child.wait_with_output().map_err(io)?;
+    sent.map_err(io)?;
+    if !result.status.success() {
+        return Err(fail(
+            "promotion checks failed. No population change authorized",
+        ));
+    }
+    let proof: Value =
+        serde_json::from_slice(&result.stdout).map_err(|_| fail("invalid promotion evidence"))?;
+    if proof["gate"]["eligible"] != true
+        || proof["gate"]["manifest_sha256"] != manifest.manifest_sha256
+        || proof["prover_revision"] != include_str!("../evolution/prover.lock").trim()
+        || !["rows", "regions"]
+            .iter()
+            .all(|k| proof["gate"][k].as_u64().unwrap_or(0) > 0)
+    {
+        return Err(fail("missing, stale or mismatched promotion evidence"));
+    }
+    Ok(proof)
+}
+
 // Never replace a signed population with an unsigned simulation. A fresh
 // signature must verify under the ledger's existing roots before persistence.
 fn save_population_update(
@@ -1668,6 +1753,7 @@ fn save_population_update(
     was_signed: bool,
 ) -> Result<bool, Vec<Diagnostic>> {
     if let Some(key) = key {
+        promotion_gate(manifest)?;
         let kf = SigningKeyFile::load(key).map_err(|d| vec![d])?;
         manifest.sign_with_seed(&kf.seed_bytes().map_err(|d| vec![d])?, false);
         manifest.verify_integrity(None, None, true)?;
@@ -1712,6 +1798,12 @@ fn execute_evolve(
             Ok(ExitCode::SUCCESS)
         }
 
+        EvolveCommand::Gate { population } => {
+            let manifest = PopulationManifest::load(&population).map_err(|d| vec![d])?;
+            let proof = promotion_gate(&manifest)?;
+            emit(&proof, pretty);
+            Ok(ExitCode::SUCCESS)
+        }
         EvolveCommand::SignManifest {
             population,
             signing_key,
@@ -1724,7 +1816,15 @@ fn execute_evolve(
                 .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
             let mut manifest: PopulationManifest = serde_json::from_slice(&raw)
                 .map_err(|e| vec![Diagnostic::error("E_EVOLVE_SCHEMA", e.to_string())])?;
-            manifest.sign_with_seed(&seed, register_trusted_root);
+            if register_trusted_root {
+                manifest
+                    .trusted_root_pubkeys
+                    .insert(kf.key_id.clone(), kf.public_key_hex.clone());
+            }
+            manifest.reseal_unsigned(Some(manifest.prev_manifest_sha256.clone()));
+            promotion_gate(&manifest)?;
+            manifest.sign_with_seed(&seed, false);
+            manifest.verify_integrity(None, None, true)?;
             let target_out = out.as_ref().unwrap_or(&population);
             manifest.save(target_out).map_err(|d| vec![d])?;
             emit(
@@ -2010,6 +2110,9 @@ fn execute_evolve(
             let was_signed = !manifest.signatures.is_empty();
             let parsed_receipts = load_receipts_from_path(&receipts).map_err(|d| vec![d])?;
             let report = score_epoch(&mut manifest, &parsed_receipts, auto_promote);
+            if auto_promote && signing_key.is_none() {
+                promotion_gate(&manifest)?;
+            }
             let written = save_population_update(
                 &mut manifest,
                 &population,

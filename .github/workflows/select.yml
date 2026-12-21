@@ -16,8 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/promotion
       - name: Build BAIFAI toolchain
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Collect Ed25519-signed evolution receipts from GitHub Issues
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,18 +47,19 @@ jobs:
           BAIFAI_ROOT_KEY_JSON: ${{ secrets.BAIFAI_ROOT_SIGNING_KEY }}
         run: |
           SIGN_ARGS=()
+          trap 'rm -f "$RUNNER_TEMP/root-key.json"' EXIT
           if [ -n "$BAIFAI_ROOT_KEY_JSON" ]; then
             umask 077
-            printf '%s\n' "$BAIFAI_ROOT_KEY_JSON" > /tmp/root-key.json
-            SIGN_ARGS=(--signing-key /tmp/root-key.json)
+            printf '%s\n' "$BAIFAI_ROOT_KEY_JSON" > "$RUNNER_TEMP/root-key.json"
+            SIGN_ARGS=(--signing-key "$RUNNER_TEMP/root-key.json")
           fi
+          unset BAIFAI_ROOT_KEY_JSON
           ./target/release/baifai evolve score \
             --population evolution/population.json \
             --receipts /tmp/epoch-receipts \
             --auto-promote \
             "${SIGN_ARGS[@]}" \
             --pretty > /tmp/selection-report.json
-          rm -f /tmp/root-key.json
           cat /tmp/selection-report.json
       - name: Re-verify Quarantine Gate after selection
         run: ./target/release/baifai evolve quarantine

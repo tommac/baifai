@@ -19,11 +19,13 @@ bench: verified-bench
 os-bench-check: rebuild
 	$(PYTHON) bench/os/replay.py --check-only
 	$(PYTHON) bench/os/followup.py --check-only
+	$(PYTHON) bench/os/packed.py --check-only
 
 os-bench: rebuild
 	$(PYTHON) bench/os/replay.py
 	$(PYTHON) bench/os/shorten.py
 	$(PYTHON) bench/os/followup.py
+	$(PYTHON) bench/os/packed.py
 
 # Explicit source-only bootstrap for independent reproducibility checks.
 bootstrap: host
@@ -41,7 +43,7 @@ rebuild: host $(OUT)/compiler.bf
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
 
-verify: host
+verify: rebuild
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --release --locked
@@ -88,3 +90,17 @@ verified-bench-check: rebuild
 
 verified-bench: rebuild
 	$(PYTHON) -B bench/verified/replay.py
+
+# Publication is a separate, reviewed step. Signing commands run this same
+# pipeline themselves and never import a saved approval.
+.PHONY: targets promotion-gate evolution-report
+targets: rebuild
+	$(PYTHON) -B evolution/metrics.py
+	$(PYTHON) -B evolution/test_forms.py
+	$(PYTHON) -B evolution/test_gate.py
+
+promotion-gate: host
+	$(BAIFAI) evolve gate --json
+
+evolution-report: promotion-gate
+	$(PYTHON) -B evolution/snapshot.py

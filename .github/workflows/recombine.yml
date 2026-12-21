@@ -14,18 +14,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/promotion
       - name: Build BAIFAI toolchain
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Spawn compatible Horizontal Gene Transfer crossover strains and sign ledger
         env:
           BAIFAI_ROOT_KEY_JSON: ${{ secrets.BAIFAI_ROOT_SIGNING_KEY }}
         run: |
           SIGN_ARGS=()
+          trap 'rm -f "$RUNNER_TEMP/root-key.json"' EXIT
           if [ -n "$BAIFAI_ROOT_KEY_JSON" ]; then
             umask 077
-            printf '%s\n' "$BAIFAI_ROOT_KEY_JSON" > /tmp/root-key.json
-            SIGN_ARGS=(--signing-key /tmp/root-key.json)
+            printf '%s\n' "$BAIFAI_ROOT_KEY_JSON" > "$RUNNER_TEMP/root-key.json"
+            SIGN_ARGS=(--signing-key "$RUNNER_TEMP/root-key.json")
           fi
+          if [ -z "$BAIFAI_ROOT_KEY_JSON" ]; then
+            SIGN_ARGS=(--out "$RUNNER_TEMP/candidate.json")
+          fi
+          unset BAIFAI_ROOT_KEY_JSON
           ./target/release/baifai evolve recombine \
             --population evolution/population.json \
             --genes-dir genes \
@@ -33,6 +39,8 @@ jobs:
             --max-new 4 \
             "${SIGN_ARGS[@]}" \
             --pretty
-          rm -f /tmp/root-key.json
+          if [ -f "$RUNNER_TEMP/candidate.json" ]; then
+            ./target/release/baifai evolve gate --population "$RUNNER_TEMP/candidate.json"
+          fi
       - name: Verify Quarantine Gate on recombined population
         run: ./target/release/baifai evolve quarantine

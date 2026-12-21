@@ -199,6 +199,7 @@ def main():
         ("examples/total_showcase.bfc", True),
         ("examples/ultra_total.bfc", True),
         ("evolution/features.bfc", True),
+        ("examples/packed.bfc", True),
         ("experiments/pi3/kernel.bfc", False),
     ):
         binary = Path(source).stem + ".bf"
