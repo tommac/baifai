@@ -1,4 +1,5 @@
 """Execute the freestanding binary. Simulate Pi MMIO and observe RAM, PCs and UART."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -167,7 +168,8 @@ if __name__ == "__main__":
     boot("opcode")
     boot("operand")
     machine, trace = boot()
-    report = dict(image_bytes=len(IMAGE), rebuilt_bytes=len(KERNEL), equal_generations=2,
+    report = dict(image_sha256=hashlib.sha256(IMAGE).hexdigest(), image_bytes=len(IMAGE),
+                  rebuilt_bytes=len(KERNEL), equal_generations=2,
                   damaged_program_rejected=True, wrong_instruction_rejected=True, primitive_cases=regress(machine),
                   journal_commits=513, rights_pairs=256, programs=256, uart=trace)
     (OUT / "emulation.json").write_text(json.dumps(report, indent=2) + "\n")

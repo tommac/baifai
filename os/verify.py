@@ -9,7 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -156,10 +156,17 @@ def main():
         report.update(feedback(), rejected_native_fixtures=check_target(), image_sha256=digest(OUT / "kernel8.img"), guest_sha256=digest(GUEST))
         (OUT / "build.json").write_text(json.dumps(report, indent=2) + "\n")
         path = OUT.parent / "baifai-os-pi3.zip"
-        with ZipFile(path.with_suffix(".tmp"), "w", ZIP_DEFLATED) as bundle:
-            for name in ("kernel8.img", "config.txt", "build.json", "local-backlog.json", "draft.json", "proof.json"):
-                bundle.write(OUT / name, name)
-            bundle.write(ROOT / "os/README.md", "README.md")
+        # Fix order, timestamp, permissions and storage so independent builds
+        # of the same files agree even across time zones and zlib versions.
+        members = [OUT / name for name in ("kernel8.img", "config.txt", "build.json",
+                                            "local-backlog.json", "draft.json", "proof.json")]
+        members.append(ROOT / "os/README.md")
+        with ZipFile(path.with_suffix(".tmp"), "w") as bundle:
+            for member in members:
+                entry = ZipInfo(member.name)
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                bundle.writestr(entry, member.read_bytes())
         path.with_suffix(".tmp").replace(path)
     print(json.dumps(report))
 

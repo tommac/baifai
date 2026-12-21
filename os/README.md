@@ -4,6 +4,10 @@ A freestanding single-core agent executive. The firmware loads `kernel8.img` dir
 
 **Qualification** — The image has run under AArch64 CPU emulation with simulated peripherals. Physical firmware, UART routing, caches and power-loss behavior need board qualification. Use an isolated Pi 3 Model B and a dedicated spare boot card. This experimental image accepts unauthenticated local serial traffic. Keep the port physically private.
 
+## Experimental release
+
+[Download the Pi 3B prerelease and checksums](https://github.com/tommac/baifai/releases/tag/os-pi3-2026-12-21). The ZIP contains the kernel, configuration, guest build and proof records, unsigned evolution feedback and these instructions. Raspberry Pi firmware is separate. To reproduce this release, check out the tag `os-pi3-2026-12-21` in a clean copy of the language repository before building.
+
 ## Build and test
 
 From the repository root, use Rust with Cargo, Clang's AArch64 assembler, Make and Python 3.9+. The Rust toolchain must include LLD and objcopy.
@@ -18,7 +22,7 @@ make os-check ARM_PYTHON=target/os-env/bin/python
 
 `make os` rebuilds the compiler with BAIFAI twice and checks signed evolution evidence. The host lowers compact source, the rebuilt BAIFAI compiler assembles the core and the verifier requires every kernel function to pass the strict totality gate. The host backend restricts the target to pure, acyclic, single-block integer functions. Clang assembles the independent reference. A guest-built test checks every instruction produced by the BAIFAI emitter against the linked bytes. The boot assembly, lowering and hardware remain outside the proof.
 
-The build writes `target/os/kernel8.img`, `proof.json`, `build.json`, an unsigned `draft.json` and a `local-backlog.json` of language proposals. The standard evolution receipt rechecks with its own tactics and can classify strict proofs as bounded. Compare the two reports separately. No signature, submission or change to the population occurs. The distribution archive is `target/baifai-os-pi3.zip`.
+The build writes `target/os/kernel8.img`, `proof.json`, `build.json`, an unsigned `draft.json` and a `local-backlog.json` of language proposals. The standard evolution receipt rechecks with its own tactics and can classify strict proofs as bounded. Compare the two reports separately. No signature, submission or change to the population occurs. The distribution archive is `target/baifai-os-pi3.zip`. Its entries have fixed metadata so you can compare the complete archive with the published SHA-256 digest. The emulator report is a separate release asset produced by `make os-check`.
 
 `make os-vm` exercises the same lifecycle and 896 portable cases without a board. `make os-check` adds a full CPU boot, two damaged-image boots, all 256 worker encodings, 256 access checks and 513 two-phase journal commits across counter rollovers. Emulator JIT permissions may be needed.
 
