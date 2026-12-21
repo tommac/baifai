@@ -35,3 +35,10 @@ The [pilot](bench/README.md) found that showing a short BAIFAI guide up front sa
 ## 4. Continue compiler work
 
 Prioritize a minimal independently executable runtime with heap and output limits, smaller counterexamples, independently checkable proofs and more self-hosted lowering. Use the [self-hosting guide](docs/SELF_HOSTING.md) for the current proof and runtime boundaries.
+
+## 5. BAIFAI OS
+
+- Require BAIFAI compilation on every rebuild. Check the [iteration ledger](evolution/ITERATIONS.md) and historical proposal status in the build.
+- Run the [two-model, five-language OS pilot](bench/os/PROTOCOL.md). Extend the six primitives to long, concurrent traces with replay and fault injection.
+- Boot a capability-limited agent executive, check programs before loading, and rebuild executable policy on the Pi. Compare both generations and retain only verified improvements.
+- Qualify real Pi 3B boot, persistent storage, external networking and local compilation separately. Preserve the last working image across a failed update.
