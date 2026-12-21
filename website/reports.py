@@ -27,7 +27,7 @@ def public_snapshot(file, published):
     """Publish only aggregate fields. Never export local paths or trial transcripts."""
     data = json.loads(file.read_text())
     day = date.fromisoformat(data["date"]).isoformat()
-    require(file.name == day + ".json" and data["tokenizer"] == ENC, file)
+    require(re.fullmatch(day + r"(?:-[0-9]{4})?\.json", file.name) and data["tokenizer"] == ENC, file)
     for key, length in (("revision", 40), ("prover_revision", 40), ("guest_sha256", 64)):
         require(re.fullmatch(f"[0-9a-f]{{{length}}}", data[key]), key)
     rev = data["revision"]
@@ -80,19 +80,22 @@ def public_snapshot(file, published):
                 and all(row["outcome"] == "passed" for row in pair.values()), "packed replay")
         rewrites.append([pair["original"][ENC], pair["packed"][ENC]])
     require(sum(a for a, b in rewrites) == library["original"], "follow-up cohort")
-    return dict(date=day, revision=rev, dictionary=library, packed=rewrites, prover_revision=data["prover_revision"], targets=targets,
+    return dict(date=day, record=file.stem, revision=rev, dictionary=library, packed=rewrites, prover_revision=data["prover_revision"], targets=targets,
                 protocol=counts(first, ("attempts", "budget")), meter="visible_text",
                 guest_sha256=data["guest_sha256"], tokenizer=ENC, metrics=values, cold=cold, gate=status)
 
 
 def export_reports(save, published):
     targets = counts(json.loads((EVOLUTION/"targets.json").read_text()), TARGET_KEYS)
-    snapshots = [public_snapshot(f, published) for f in sorted((EVOLUTION/"reports").glob("*.json"), reverse=True)]
+    snapshots = [public_snapshot(f, published) for f in sorted((EVOLUTION/"reports").glob("*.json"), key=lambda p: p.stem, reverse=True)]
     require(snapshots, "no dated snapshots")
+    require(snapshots[0]["gate"]["manifest_sha256"] ==
+            json.loads((EVOLUTION / "population.json").read_text())["manifest_sha256"],
+            "publish a fresh report for the new signed population")
     require(snapshots[0]["targets"] == targets, "rerun the gate for changed targets")
     index = []
     for report in snapshots:
-        path = "reports/" + report["date"] + ".json"
+        path = "reports/" + report["record"] + ".json"
         save(path, json.dumps(report, indent=2) + "\n")
         index.append(dict(date=report["date"], revision=report["revision"], data="/" + path))
     save("reports/index.json", json.dumps(dict(targets=targets, snapshots=index), indent=2) + "\n")
@@ -153,7 +156,7 @@ def render_reports(snapshots, targets, git, companion, icon):
         history += f'''<li><time datetime="{stamp}">{stamp}</time>
 <a href="{git}/tree/{ref}">{ref[:7]}</a>
 <span>{values["manifest"]:,} manifest tokens · {kib(values["compiler_bytes"])} compiler</span>
-<a href="/reports/{stamp}.json">Report JSON {icon("down")}</a></li>'''
+<a href="/reports/{event["record"]}.json">Report JSON {icon("down")}</a></li>'''
 
     return f'''<section class="hero report-hero"><div class="wrap">
 <div class="eyebrow">Evolution reports</div>
@@ -161,12 +164,12 @@ def render_reports(snapshots, targets, git, companion, icon):
 <p>BAIFAI already rebuilds its own compiler byte for byte. Now we’re measuring what it takes to learn the language, write a program and repair a failed proof.</p>
 <div class="report-date"><time datetime="{day}">{date.fromisoformat(day).strftime("%B %d, %Y")}</time>
 <a href="{source}">BAIFAI {rev[:7]} {icon("up")}</a>
-<a href="/reports/{day}.json">Latest JSON {icon("down")}</a></div>
+<a href="/reports/{latest["record"]}.json">Latest JSON {icon("down")}</a></div>
 </div></section>
 <div class="wrap reports">
 <section aria-labelledby="targets">
 <h2 id="targets">Evolution targets</h2>
-<p>The build enforces size limits on the compact index, first-task guide and compiler. We track the full schema and previous trials alongside them.</p>
+<p>The promotion gate enforces size limits on the compact index, first-task guide and compiler. We track the full schema and previous trials alongside them.</p>
 <table aria-label="Current measurements and evolution targets">
 <thead><tr><th scope="col">Measure</th><th scope="col">Measured</th><th scope="col">Target</th><th scope="col">Status</th></tr></thead>
 <tbody>{results}</tbody></table>
@@ -181,7 +184,7 @@ def render_reports(snapshots, targets, git, companion, icon):
 </section>
 <section class="report-notes">
 <div><h2 id="discovery">What an agent needs to read</h2>
-<p>An agent can request an index of <strong>{metrics["discovery"]:,} tokens</strong> with <code>schema --compact</code> before asking for the full manifest. For a first task, <code>schema --guide first</code> returns a guide of <strong>{metrics["guide"]:,} tokens</strong>.</p>
+<p>An agent can request a <a href="/docs/discovery.json">discovery index</a> of <strong>{metrics["discovery"]:,} tokens</strong> with <code>schema --compact</code> before asking for the full manifest. For a first task, <code>schema --guide first</code> returns a guide of <strong>{metrics["guide"]:,} tokens</strong>.</p>
 <p>Those numbers measure text length. The task guide in the table records the extra tokens used in the original <a href="/benchmarks/#writing">writing pilot</a>. The first-program trial uses the new guide on a different task, so the two guide lengths alone cannot establish a learning advantage.</p></div>
 <div><h2 id="first-program">The first verified program</h2>
 <p>Can a model with a fresh context add two integers safely? The <a href="{source}/bench/first.json">trial</a> allows {first["attempts"]} attempts within {first["budget"]:,} visible tokens. A submission must compile with BAIFAI, pass the totality check and match <a href="{source}/bench/first.py">the boundary tests</a>.</p>

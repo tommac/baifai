@@ -52,10 +52,21 @@ jobs:
         run: cargo test --release --locked
       - uses: ./.github/actions/promotion
       - name: Rebuild and independently check eligibility
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+            export BAIFAI_BASE_REVISION="$BASE"
+          else
+            export BAIFAI_BASE_REVISION=$(git merge-base HEAD origin/main)
+          fi
           make promotion-gate
           target/bench-env/bin/python -B evolution/test_gate.py
-          target/bench-env/bin/python -B evolution/snapshot.py --check
+          if git diff --quiet "$BAIFAI_BASE_REVISION" HEAD -- evolution/population.json; then
+            target/bench-env/bin/python -B evolution/snapshot.py --check
+          else
+            echo "::notice::Population changed. Review the fresh evidence and refresh the site snapshot before release."
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: evolution-evidence

@@ -2,18 +2,18 @@ Build the command-line tool, run the reference tests, then compile a small progr
 
 ## 1. Build the CLI
 
-Install [Rust with Cargo](https://www.rust-lang.org/tools/install) and [Git](https://git-scm.com/downloads). This guide uses the [source revision](@SOURCE@) that the examples were tested against.
+Install Make, Python 3.9 or newer, [Rust with Cargo](https://www.rust-lang.org/tools/install) and [Git](https://git-scm.com/downloads). This guide uses the [source revision](@SOURCE@) that the examples were tested against.
 
 ```sh
 git clone https://github.com/tommac/baifai.git
 cd baifai
 git switch --detach @REV@
-cargo build --release --locked
+make rebuild
 export PATH="$PWD/target/release:$PATH"
 baifai --version
 ```
 
-The build produces `target/release/baifai`. The PATH setting applies to this shell. Keep the repository root as your working directory.
+The build produces the host CLI at `target/release/baifai` and the self-compiled guest at `target/baifai/rebuilt.bf`. The PATH setting applies to this shell. Keep the repository root as your working directory.
 
 ## 2. Check the installation
 

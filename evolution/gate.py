@@ -3,6 +3,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,9 @@ from metrics import OUTPUT, sha
 HERE = ROOT / "evolution"
 OUT = ROOT / "target/promotion"
 PIN = (HERE / "prover.lock").read_text().strip()
-PROVER = Path(os.environ.get("BAIFAI_PROVER", ROOT.parent / "BAIFAIProver")).resolve()
+LOCAL = ROOT / "target/BAIFAIProver"
+PROVER = Path(os.environ.get("BAIFAI_PROVER", LOCAL if (LOCAL / ".git").exists()
+                             else ROOT.parent / "BAIFAIProver")).resolve()
 
 
 def git(folder, *args):
@@ -41,6 +44,17 @@ def validate(candidate, live):
         genes = row["genes"]
         require(row["strain_id"] == sid and len(set(genes)) == len(genes)
                 and set(genes) <= candidate["genes"].keys(), "invalid strain")
+
+
+def validate_parent(live):
+    # A checked-in candidate must descend from the base ledger, even if it
+    # carries a self-consistent signature under a different set of roots.
+    base = os.environ.get("BAIFAI_BASE_REVISION")
+    if not base:
+        return
+    require(re.fullmatch(r"[0-9a-f]{40}", base), "invalid parent revision")
+    previous = json.loads(git(ROOT, "show", base + ":evolution/population.json"))
+    validate(live, previous)
 
 
 def pinned_prover():
@@ -139,6 +153,7 @@ def revision():
 def check(candidate, work):
     commit = revision()
     live = json.loads((HERE / "population.json").read_text())
+    validate_parent(live)
     validate(candidate, live)
     host = sha(CLI.read_bytes())
     os.environ["BAIFAI_COMPILER"] = str(GUEST)

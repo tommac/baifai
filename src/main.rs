@@ -1757,14 +1757,19 @@ fn save_population_update(
         let kf = SigningKeyFile::load(key).map_err(|d| vec![d])?;
         manifest.sign_with_seed(&kf.seed_bytes().map_err(|d| vec![d])?, false);
         manifest.verify_integrity(None, None, true)?;
-    } else if was_signed {
-        let Some(dest) = out else { return Ok(false) };
-        if dest == population
-            || (dest.exists() && dest.canonicalize().ok() == population.canonicalize().ok())
+    } else {
+        if was_signed && out.is_none() {
+            return Ok(false);
+        }
+        let dest = out.unwrap_or(population);
+        if (was_signed && dest == population)
+            || (dest.exists()
+                && PopulationManifest::load(dest)
+                    .is_ok_and(|existing| !existing.signatures.is_empty()))
         {
             return Err(vec![Diagnostic::error(
                 "E_UNSIGNED_UPDATE",
-                "use a separate --out path for an unsigned population preview",
+                "an unsigned preview cannot replace a signed population. Use a new --out path",
             )]);
         }
     }

@@ -65,7 +65,7 @@ os-check: os
 	$(ARM_PYTHON) os/pi3/check.py
 
 # Additional gates need Lean and, for compiler replay, the BAIFAIProver checkout.
-BAIFAI_PROVER ?= $(abspath ../BAIFAIProver)
+BAIFAI_PROVER ?= $(abspath $(if $(wildcard target/BAIFAIProver/.git),target/BAIFAIProver,../BAIFAIProver))
 export BAIFAI_PROVER
 NATIVE_SOURCE ?= experiments/pi3/kernel.bfc
 

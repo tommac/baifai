@@ -67,6 +67,7 @@ def measure():
     full, index, guide = schema(), schema("--compact"), schema("--guide", "first")
     require(json.loads(full) == json.loads((ROOT / "docs/language.json").read_text()), "stale manifest")
     require(guide == first.PLAN["guide"], "freeze a new first trial before changing the guide")
+    require(index + "\n" == (ROOT / "docs/discovery.json").read_text(), "discovery index drift")
     descriptor = json.loads(index)
     ops = json.loads(full)["opcodes"]
     body = (ROOT / "src/ir.rs").read_text().split("pub fn opcode_name(", 1)[1].split("pub fn operands(", 1)[0]
@@ -75,6 +76,8 @@ def measure():
             and descriptor["compact"] == json.loads(full)["compact_wire_intrinsics"],
             "opcode or compact vocabulary mismatch")
     cold = first.measure(count)
+    baseline = {row["id"] for row in cold["runs"] if row["success"] and len(row["attempts"]) == 1}
+    require({"fresh-a", "fresh-b"} <= baseline, "lost a verified first-try program")
     # Recompile both unedited signature submissions, invoke the independent OS
     # oracle and reproduce both tokenizer reports and evolve compare scoring.
     subprocess.run([sys.executable, "-B", "bench/os/followup.py"], cwd=ROOT,

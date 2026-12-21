@@ -4,6 +4,8 @@
 
 **BAIFAI** means *By AI, For AI*. An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
 
+[Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
+
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The Rust driver supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
 ## Build from source

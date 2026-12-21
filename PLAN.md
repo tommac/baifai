@@ -8,6 +8,27 @@ Minimize the number of model tokens required to deliver working, verified softwa
 
 A candidate that loses a previously solved task requires investigation even if the ratio improves. Keep compiler reproducibility, verification soundness, runtime safety and resource budgets as separate acceptance criteria. Human readability has no weight.
 
+## Release targets
+
+The [machine-readable budgets](evolution/targets.json) and [dated reports](https://baifai.dev/reports/) track progress. Release checks use o200k_base and measure actual guest bytes. Keep the prior trials as controls.
+
+| Metric | Starting point | Goal | Evidence |
+|---|---:|---:|---|
+| Machine-readable manifest | 1,213 tokens | <500 | Check both the compact discovery index and the complete reference |
+| Task guide | 43 tokens | <20 | Count the guide separately from the total cost on a fresh task |
+| OS primitives | 815.5 tokens | <500 | Average prompt and answer for the two signature trials |
+| Guest compiler | 171,823 bytes | <262,144 bytes | Compare two guest generations |
+| Core instructions | 62 | Growth only with measured benefit | Check the opcode inventory and require a reviewed change to the cap |
+| First verified program | New trial | Minimize | Track success rate, median and aggregate tokens per success |
+
+- [x] Introduce typed packed fields and guarded transactions on one immutable word. Exercise rejection and rollback.
+- [x] Compare guest-equivalent representations, apply precise graph edits and mine repeated expressions from verified programs. Charge dictionary delivery.
+- [x] Require independent BAIFAIProver replay and Lean checks before signing a population update.
+- [ ] Repeat the cold-start protocol with multiple model families on unseen tasks. Compare total costs against an equivalent Python, C, Rust or Go solution with the same verification obligations.
+- [ ] Beat 500 OS tokens in a fresh controlled trial including prompts, failures and repairs. Keep each earlier protocol visible.
+- [ ] Reduce the complete reference below 500 tokens without losing information. Test reconstruction against the full schema.
+- [ ] Require the cost of any new opcode to be justified by lower verified costs across held-out tasks, with unchanged correctness and safety budgets.
+
 ## 1. Establish the baseline
 
 - [x] Run the same fresh coding task in BAIFAI, Python, C, Rust and Go. Compare a full guide, a short guide and no guide for BAIFAI.

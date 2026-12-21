@@ -1,5 +1,7 @@
 # BAIFAI 2.0 — Agent Documentation Index
 
+Start with [the discovery index](discovery.json) or `baifai schema --compact`. For an integer example ask for `baifai schema --guide first`. See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
+
 ## Audience and status
 
 The primary artifact is a content-addressed `.bf` v2 binary module. Agents can compile core flat SSA with the [BAIFAI compiler](../compiler/compiler.bf2.json) or use the Rust host for compact `.bfc` lowering, patches, formal verification and evolution. Run `make` from the repository root to bootstrap the compiler. See [self-hosting](SELF_HOSTING.md) for the build contract and proof coverage.

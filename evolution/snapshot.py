@@ -16,8 +16,8 @@ def snapshot(check):
             and data["gate"]["manifest_sha256"] == population["manifest_sha256"]
             and all(data[k] == v for k, v in json.loads(OUTPUT.read_text()).items()),
             "rerun make evolution-report on the committed signed population")
+    archives = sorted((HERE / "reports").glob("*.json"), key=lambda p: p.stem)
     if check:
-        archives = sorted((HERE / "reports").glob("*.json"))
         require(archives, "run make evolution-report for the initial publication")
         last = json.loads(archives[-1].read_text())
         require({**last, "revision": data["revision"], "date": today} == data,
@@ -25,14 +25,15 @@ def snapshot(check):
         return
     path = HERE / "reports" / (today + ".json")
     path.parent.mkdir(exist_ok=True)
+    if archives and json.loads(archives[-1].read_text()) == data:
+        print(archives[-1].relative_to(HERE.parent))
+        return
     if path.exists():
-        previous = json.loads(path.read_text())
-        require({**previous, "revision": data["revision"]} == data,
-                "retain the prior snapshot. A different release needs its own dated report")
-    else:
-        with path.open("x") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
+        suffix = sum(p.stem.startswith(today) for p in archives)
+        path = path.with_name(f"{today}-{suffix:04d}.json")
+    with path.open("x") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
     print(path.relative_to(HERE.parent))
 
 

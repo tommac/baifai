@@ -72,3 +72,11 @@ Results are a JSON array with exactly one record per arm, task and seed. A recor
 - The main ratio includes failed work. Zero successes gives a null ratio. Paired savings compare only cases solved by both arms. Lost and gained tasks are listed independently. `lower_cost_for_review` requires provider usage, no lost tasks, lower cost on matched successes and fewer tokens per success across the whole suite. This flag is descriptive and carries no statistical or voting authority.
 
 In a retained session, keep tasks in plan order within each seed. Charge initial learning to the first task and charge all repeated context where it occurs. For independent behavior estimates, also run fresh contexts and rotate order across separately frozen plans.
+
+## Tokens to the first verified program
+
+[The plan](first.json) and [oracle](first.py) were frozen before collecting the two [attempt histories](first/). Each fresh session received only the task, a newline and the guide. Both used the same model family and supplied the same answer. The provider build and usage totals were unavailable. This targets lack of prior session context. Pretraining familiarity cannot be excluded.
+
+Each of the two sessions used 59 visible input tokens, including the 13-token guide, and 20 output tokens. The guest compiled the submitted function, the verifier proved totality and the result matched 256 boundary pairs including signed overflow. These tests check behavior on that finite set. They do not prove the mathematical specification over all i64 pairs. The two identical successes give a median and total per success of 79 tokens.
+
+Run `make targets`. The first-program harness charges every visible request and answer, including repeated history and diagnostic text on retry. Its budget is per session. Keep unsuccessful sessions, including timeouts with empty responses, when adding reviewed transcripts. When all fail, both median and aggregate tokens per success are null. Record different task and model cohorts separately. Use fresh prompts and hold out new cases before drawing conclusions about learning or language rankings.

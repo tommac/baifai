@@ -13,7 +13,7 @@ target/site-env/bin/python -B website/check.py
 target/site-env/bin/python -m http.server 8715 --bind 127.0.0.1 --directory target/website
 ```
 
-Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It reads the release references and JSON schemas with `git show` at the public commit pinned by `REV` in [build.py](build.py). That commit must be available locally. Edits to unpublished compiler and schema files do not change the public reference.
+Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It reads the release references and JSON schemas with `git show` at the public commit pinned by the newest reviewed report in [build.py](build.py). That commit must be available locally. Edits to unpublished compiler and schema files do not change the public reference.
 
 For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. Review the protocol, verification notes, pinned compiler digest and guest build path when changing revisions.
 
@@ -61,7 +61,7 @@ The apex is canonical. HTTP and HTTPS www requests redirect to it, preserving th
 
 ## Evolution reports
 
-The [reports hub](https://baifai.dev/reports/) and homepage read the newest reviewed `evolution/reports/YYYY-MM-DD.json`. The build also exports all dated summaries and [a JSON index](https://baifai.dev/reports/index.json). Only aggregate fields are public. Each report links to the measured BAIFAI revision and its independent Prover revision. Keep those Git objects available to the build.
+If more than one release lands on a date, the next report receives a four-digit sequence suffix. The [reports hub](https://baifai.dev/reports/) and homepage read the newest reviewed `evolution/reports/YYYY-MM-DD.json`. The build also exports all dated summaries and [a JSON index](https://baifai.dev/reports/index.json). Only aggregate fields are public. Each report links to the measured BAIFAI revision and its independent Prover revision. Keep those Git objects available to the build.
 
 Run `make targets` for a local measurement or `make evolution-report` for the full eligibility check on committed code. Review the resulting measurements, guest digest, signed population, compiler and Pi checks, and first-program attempt history. Publish only the reviewed report for the signed population in the dated directory. Preserve earlier dates. A changed budget needs a new report. Rerun the combined website check above, then release the static files. Generating a report never switches the public site or signs a new population.
 

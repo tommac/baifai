@@ -67,3 +67,27 @@ Every iteration contributes an observation, a BAIFAI language proposal and an ac
 The [OS iteration ledger](../evolution/OS_ITERATIONS.md) accompanies the [OS proposals](../evolution/os_feedback.json). Every rebuild writes `target/baifai/features/report.json`. The `optional_profile` section records actual guest-linked prelude and wire tests and the host proof and sampling checks on the guest-built ray tracer. Stable builds preserve the signed champion's own gene set. Missing pins, rejected receipts, a changed historical backlog, unsupported new genes or failing feature tests stop the build.
 
 `make os` additionally initializes a separate stable session in `target/os/`, records the guest compilation there, and uses `evolve report` and `evolve cluster` to produce a local draft and backlog. The receipt uses the normal replay settings. `proof.json` records strict totality separately. The draft's projected instruction counts are estimates and confer no promotion authority.
+
+## Mandatory promotion gate
+
+Use a clean checkout with Rust, Make, Python 3.9+, Git, tar, zstd and Lean via elan. Prepare the [benchmark environment](../bench/README.md) under `target/bench-env`. Fetch the pinned [BAIFAIProver](https://github.com/tommac/BAIFAIProver) into its own checkout, or set `BAIFAI_PROVER` to a clean checkout at the same commit.
+
+```sh
+git clone https://github.com/tommac/BAIFAIProver.git target/BAIFAIProver
+git -C target/BAIFAIProver switch --detach "$(cat evolution/prover.lock)"
+cargo fetch --locked --manifest-path target/BAIFAIProver/Cargo.toml
+elan toolchain install "$(cat target/BAIFAIProver/formal/lean-toolchain)"
+make targets
+make promotion-gate
+```
+
+Use `target/release/baifai evolve gate --population target/proposal.json --json` to check a candidate generated with a separate `--out`. The release CLI checks the canonical digest, gene pins, conflicts and governance invariants. The candidate must match the signed ledger or reference it as its parent. The automatic route retains the existing trust roots and reviewed gene catalog. A new catalog needs executable probes. Key rotation requires separate review.
+
+1. Build twice using BAIFAI. Require byte equality, host agreement, compiler tests, receipt reconciliation, guest feature probes and OS checks.
+2. Compile and test a probe for every selectable strain. Replay the two OS signature submissions, first-program histories, packed store and representation experiments. Check [budgets](../evolution/targets.json) against the guest size, instruction inventory, index and starter guide. The full schema and earlier human-language comparisons remain visible controls. The 500-token OS goal remains open.
+3. Check the separate Prover commit and tree. Build it from a fresh Git archive. Replay the compiler, Pi scheduler and packed example, validating pass outputs and Lean region witnesses. Replay each profile's lowered program separately with the independent interpreter and check its output bytes. Anonymous prelude nodes receive execution replay only. A changed guest outside the pinned compiler proof fails pending independent review.
+4. Require the source revision, guest and host to remain unchanged. Emit eligibility for the candidate digest. The CLI reruns this pipeline on automatic promotion, signed scoring, signed recombination and direct manifest signing. A saved report cannot authorize signing. Unsigned scoring and recombination previews may still run without the Prover. No step issues a population vote.
+
+The trusted base includes the reviewed BAIFAI checkout, local execution environment, host lowering, build tools, test oracles, Lean kernel, independent Prover revision and signing authority. The check applies to this CLI and CI. It cannot prevent someone controlling a signing key and a custom client from signing data elsewhere. The evidence concerns recorded compilations and probes, with no universal compiler-correctness claim.
+
+Run `make evolution-report` on committed code to save a dated snapshot for the signed population. CI reruns eligibility, checks for stale measurements and archives the detailed reports. Build and release the [combined site](../website/README.md) after reviewing the snapshot. Keep prior dated reports intact.

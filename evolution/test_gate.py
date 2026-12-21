@@ -1,4 +1,5 @@
 """Negative controls for budgets, candidate substitution, stale evidence and cold starts."""
+import os
 import copy
 import json
 from pathlib import Path
@@ -30,6 +31,27 @@ class GateTests(unittest.TestCase):
                        {"champion_strain_id": "other"}):
             with self.assertRaises(ValueError):
                 gate.validate({**self.live, **change}, self.live)
+
+    def test_base_ledger_anchor(self):
+        with patch.dict(os.environ, BAIFAI_BASE_REVISION=gate.git(ROOT, "rev-parse", "HEAD")):
+            gate.validate_parent(self.live)
+            with self.assertRaises(ValueError):
+                gate.validate_parent({**self.live, "trusted_root_pubkeys": {}})
+
+    def test_unsigned_output_never_replaces_another_signed_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            signed = path / "signed.json"
+            signed.write_text(json.dumps(self.live))
+            before = signed.read_bytes()
+            preview = path / "preview.json"
+            subprocess.run([CLI, "evolve", "score", "--receipts", ROOT / "evolution/epochs/epoch-002/receipts",
+                            "--population", signed, "--out", preview], check=True, capture_output=True)
+            p = subprocess.run([CLI, "evolve", "recombine", "--population", preview,
+                                "--out", signed, "--json"], capture_output=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(b"E_UNSIGNED_UPDATE", p.stdout)
+            self.assertEqual(signed.read_bytes(), before)
 
     def test_missing_or_wrong_prover(self):
         with patch.object(gate, "PROVER", ROOT), self.assertRaises(ValueError):

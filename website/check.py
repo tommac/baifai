@@ -148,12 +148,12 @@ def check_reports(companion):
     root = OUT/"reports"
     index = json.loads((root/"index.json").read_text())
     assert index["targets"] == json.loads((EVOLUTION/"targets.json").read_text())
-    files = sorted((EVOLUTION/"reports").glob("*.json"), reverse=True)
+    files = sorted((EVOLUTION/"reports").glob("*.json"), key=lambda p: p.stem, reverse=True)
     snapshots = index["snapshots"]
     assert len(files) == len(snapshots) > 0
     page = (root/"index.html").read_text()
     for file, row in zip(files, snapshots):
-        assert row["date"] == file.stem and row["data"] == "/reports/" + file.name
+        assert row["date"] == file.stem[:10] and row["data"] == "/reports/" + file.name
         report = json.loads((root/file.name).read_text())
         assert report == public_snapshot(file, published)
         assert row["revision"] == report["revision"] and row["data"] in page
@@ -239,6 +239,7 @@ def check():
         with tempfile.TemporaryDirectory() as tmp:
             def cli(*args):
                 return subprocess.check_output([exe, *args], cwd=tmp)
+            assert cli("schema", "--compact") == (OUT/"docs/discovery.json").read_bytes()
             assert cli("schema") == (OUT/"docs/language.json").read_bytes()
             for name,(_,output,_) in SAMPLES.items():
                 src = OUT/"examples"/(name+".bfc")

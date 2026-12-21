@@ -16,7 +16,11 @@ from measurements import STUDIES, make_benchmarks, export_data
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT / "target" / "website"
-REV = "363516fb5ff6571f5d364973f8d343dd33948c08"
+# Pin the public language reference to the same build as the latest report.
+CURRENT_REPORT = max((ROOT / "evolution/reports").glob("*.json"), key=lambda f: f.stem)
+REV = json.loads(CURRENT_REPORT.read_text())["revision"]
+if not re.fullmatch("[a-f0-9]{40}", REV):
+    raise ValueError("invalid published language revision")
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
 OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 GIT = "https://github.com/tommac/baifai"
@@ -230,6 +234,7 @@ def docbody(path):
         text = re.sub(r"^## \d+\. ", "## ", text, flags=re.M)
         text = text.replace("member $i$", "member `i`")
         if slug=="language":
+            text = text.replace("../examples/packed.bfc", SOURCE+"/examples/packed.bfc")
             text = text.replace("../compiler/compiler.bf2.json", SOURCE+"/compiler/compiler.bf2.json").replace("SELF_HOSTING.md", SOURCE+"/docs/SELF_HOSTING.md")
             text = text.replace("$2^{64}$","2⁶⁴").replace("$1 \\le k \\le 30$","1 ≤ k ≤ 30").replace("Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics","Compact syntax and intrinsics").replace("  1. **Static","\n    1. **Static").replace("  2. **Dynamic","    2. **Dynamic").replace("  3. **Strict","    3. **Strict")
         if slug=="versioning":
@@ -300,6 +305,7 @@ def build(prover=None):
         file = "schemas/"+name+".schema.json"
         save(file,published(file))
     save("docs/language.json",published("docs/language.json"))
+    save("docs/discovery.json",published("docs/discovery.json"))
     save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home(snapshots[0])))
     search = []
     for path,(title,desc) in PAGES.items():
@@ -325,6 +331,7 @@ def build(prover=None):
 ## Start here
 
 - [Agent guide]({BASE}/agents/): inspect typed holes, guard a patch and verify results.
+- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. Use baifai schema --guide first for a starter example.
 - [Language manifest]({BASE}/docs/language.json): output of baifai schema, verbatim. For strict checks use build-total or check --strict-total.
 - [Published compiler source]({SOURCE}): revision {REV}.
 - [Language paper]({PAPER})
