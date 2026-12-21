@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import BASE, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from build import BASE, BEACON, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
 from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
 from studies.guest import compile_guest
@@ -225,6 +225,8 @@ def check_discovery(pages):
                                           "/examples/#hello","/docs/language/"} <= ids
     assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
     by_id = {d["id"]: d["text"] for d in catalog}
+    assert "Beacon" in by_id["/webserver/"] and BEACON in by_id["/webserver/"]
+    assert not any("Powered by Beacon" in doc["text"] for doc in catalog)
     assert "/story/#compiler-and-arm64" in ids
     if "/prover/" in ids:
         assert {"/prover/#license", "/prover/#together"} <= ids
@@ -272,6 +274,11 @@ def check_discovery(pages):
             assert robots.can_fetch(bot, BASE+path), (bot, path)
     for file in pages:
         html = file.read_text()
+        assert html.count('href="/assets/beacon.css"') == 1, file
+        credit, = re.findall(r'<div class="beacon-credit">(.*?)</div></footer>', html, re.S)
+        assert credit.count(f'<a href="{BEACON}"') == 1, file
+        assert "Powered by <strong>Beacon</strong>" in credit
+        assert "(a web server written in BAIFAI)" in credit
         if file == OUT/"404.html":
             assert "noindex" in html and "application/ld+json" not in html
             continue

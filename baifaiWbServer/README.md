@@ -1,4 +1,6 @@
-# baifaiWbServer
+# Beacon
+
+Beacon is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [Follow a request through Beacon](https://baifai.dev/webserver/) or use the build instructions below. The source directory remains `baifaiWbServer` so existing links and build commands continue to work.
 
 **[Documentation search and MCP](MCP.md)** are built into the direct listener. The same tools run over local stdio or through a private socket behind the existing HTTPS host. Use `make wb-mcp` after checking the site to produce a local client bundle.
 

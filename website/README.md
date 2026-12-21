@@ -1,6 +1,6 @@
 # BAIFAI.dev
 
-The [official website](https://baifai.dev/) is static HTML, CSS, SVG and browser JavaScript. [baifaiWbServer](../baifaiWbServer/) serves a checked snapshot of `target/website/` behind Nginx. The examples run locally with the CLI. The site displays their tested output and never executes visitor input on the host.
+The [official website](https://baifai.dev/) is static HTML, CSS, SVG and browser JavaScript. [Beacon](../baifaiWbServer/) serves a checked snapshot of `target/website/` behind Nginx. The examples run locally with the CLI. The site displays their tested output and never executes visitor input on the host.
 
 ## Build and check
 

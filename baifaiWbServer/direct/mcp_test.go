@@ -236,6 +236,7 @@ func TestSearchRanking(t *testing.T) {
 		"hello world":                      "/examples/#hello",
 		"compiler pass checks":             "/docs/verification/#compiler-pass-checks",
 		"MCP":                              "/agents/#connect-with-mcp",
+		"Beacon":                           "/webserver/",
 		"raspberry pi":                     "/story/#baifai-os",
 		"BAIFAI language reference":        "/docs/language/",
 		"binary format":                    "/docs/binary/",

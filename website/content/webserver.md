@@ -1,6 +1,6 @@
-A request for [the language reference](/docs/language/) runs a BAIFAI program. The program looks up the page, chooses a response status and decides whether to send its contents. The same program serves this page.
+Beacon is the web server written in BAIFAI that powers baifai.dev. When you open [the language reference](/docs/language/), Beacon looks up the page, chooses a response status and decides whether to send its contents. The same program served this page.
 
-[Read the BAIFAI source](https://github.com/tommac/baifai/blob/main/baifaiWbServer/server.bfc) or [build the server](https://github.com/tommac/baifai/tree/main/baifaiWbServer).
+[View Beacon on GitHub](@BEACON@) or [read the BAIFAI source](https://github.com/tommac/baifai/blob/main/baifaiWbServer/server.bfc).
 
 ## Follow a request
 

@@ -25,6 +25,8 @@ if not re.fullmatch("[a-f0-9]{40}", REV):
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
 OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 GIT = "https://github.com/tommac/baifai"
+BEACON = GIT + "/tree/main/baifaiWbServer"
+BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
 CHECKS = GIT + "/tree/" + CHECKS_REV
 BASE = "https://baifai.dev"
@@ -45,7 +47,7 @@ PAGES = {
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
-    "webserver": ("baifaiWbServer", "See how a guest-compiled BAIFAI program routes web requests and serves this site."),
+    "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
@@ -118,6 +120,15 @@ def editor(name):
 def logo():
     return '<a class="brand" href="/" aria-label="BAIFAI home"><img src="/assets/mark.svg" width="40" height="40" alt="">BAIFAI</a>'
 
+def beacon_credit():
+    return f'''<div class="beacon-credit">
+<a href="{BEACON}" aria-label="Powered by Beacon — view the project on GitHub">
+<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8.5 6 12 3l3.5 3h-7ZM9.5 6v4m5-4v4M8 10h8m-6.5 0L8 21m6.5-11L16 21M6 21h12M9 16l6-2M2 6l4 1m-4 3 4-1m16-3-4 1m4 3-4-1"/>
+</svg><span>Powered by <strong>Beacon</strong></span>{icon("up")}</a>
+<span>(a web server written in BAIFAI)</span>
+</div>'''
+
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
     links = {"start":"Get started","docs":"Docs","examples":"Examples","agents":"For agents","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
@@ -138,6 +149,7 @@ def shell(path, title, desc, body):
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent index">
 <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/assets/theme.js"></script><link rel="stylesheet" href="/assets/site.css">
+{BEACON_STYLE}
 <script src="/assets/site.js" defer></script>
 </head>
 <body>
@@ -153,7 +165,8 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div></footer>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+{beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
 <div id="matches" aria-live="polite"></div></dialog>
@@ -181,7 +194,7 @@ def home(report):
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-21">Dec 21, 2026</time>
-<a href="/webserver/">Inside baifaiWbServer {icon("arrow")}</a>
+<a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
 <a href="/story/#baifai-os">BAIFAI OS for Raspberry Pi {icon("arrow")}</a>
 <a href="/benchmarks/#verified-tasks">BAIFAI and Rattle proof costs {icon("arrow")}</a>
@@ -200,7 +213,7 @@ def home(report):
 <a class="textlink" href="/benchmarks/">Explore benchmarks {icon("arrow")}</a></div></section>'''
 
 def markdown_page(text):
-    text = text.replace("@SOURCE@",SOURCE).replace("@REV@",REV).replace("@CHECKS@",CHECKS)
+    text = text.replace("@SOURCE@",SOURCE).replace("@REV@",REV).replace("@CHECKS@",CHECKS).replace("@BEACON@",BEACON)
     for key in SAMPLES:
         text = text.replace("@"+key.upper()+"@", "```bfc\n"+sample(key)+"\n```")
     html = markdown.markdown(text,extensions=["tables","fenced_code","toc","sane_lists"])
@@ -272,9 +285,15 @@ def include_prover(builder):
         html = reader.read_text()
         old = '<link rel="icon" href="/assets/mark.svg">'
         if html.count(old) == 1:
-            reader.write_text(html.replace(old, ICONS))
+            html = html.replace(old, ICONS)
         elif ICONS not in html:
             raise ValueError("Review the companion Reader favicon links")
+        # The Reader's sidebar footer disappears on smaller screens.
+        marker = '<dialog id="help">'
+        if html.count(marker) != 1 or html.count("</head>") != 1:
+            raise ValueError("Review the companion Reader layout")
+        html = html.replace("</head>", BEACON_STYLE + "\n</head>")
+        reader.write_text(html.replace(marker, f"<footer>{beacon_credit()}</footer>\n" + marker))
         shutil.copytree(overlay, OUT, dirs_exist_ok=True)
         # The companion expects a clean home page without /prover/ links.
         # Only add navigation after both projects have been assembled.
