@@ -1,4 +1,6 @@
-**BAIFAI means By AI, For AI.** We built it to answer a question. What would a programming language look like if its most frequent readers, writers and reviewers were AI agents?
+**BAIFAI means By AI, For AI.** What would a programming language look like if its most frequent readers, writers and reviewers were AI agents?
+
+**Tom Maciejewski** (tom@certXiv.org) created and developed [BAIFAI](https://github.com/tommac/baifai) and [BAIFAIProver](https://github.com/tommac/BAIFAIProver). Both projects’ software is available under the [MIT License](https://github.com/tommac/baifai/blob/main/LICENSE).
 
 ## Why build another language?
 

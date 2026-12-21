@@ -1,5 +1,11 @@
 # BAIFAI 2.0
 
+**Tom Maciejewski** ([tom@certXiv.org](mailto:tom@certXiv.org)) is the creator and developer of both BAIFAI and [BAIFAIProver](https://github.com/tommac/BAIFAIProver).
+
+Both projects’ software is available under the [MIT License](LICENSE). You can use, modify and distribute it in commercial or closed-source products. Keep the copyright and permission notices in copies or substantial portions of the software.
+
+Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) remain valid. The [paper and its figures](paper/) retain their existing publication terms. Third-party materials retain their own licenses, including the [SIL Open Font License for DM Sans](website/assets/dm-sans-license.txt).
+
 **Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **Zenodo Archive (Secondary):** [https://doi.org/10.5281/zenodo.25430181](https://doi.org/10.5281/zenodo.25430181) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf) · **Quick Overview:** [**`TLDR.md`**](TLDR.md)
 
 **BAIFAI** means *By AI, For AI*. An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.

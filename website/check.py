@@ -54,6 +54,7 @@ def check_studies():
     assert json.loads((folder/"index.json").read_text()) == archive()
     with ZipFile(folder/"replay.zip") as replay:
         assert replay.testzip() is None
+        assert replay.read("LICENSE") == (STUDIES.parents[1]/"LICENSE").read_bytes()
         for name in ("reading.txt","responses.json","measure.py","guest.py","README.md"):
             assert replay.read(name) == (STUDIES/name).read_bytes()
     for item in archive():

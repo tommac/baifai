@@ -10,6 +10,8 @@ A freestanding single-core agent executive. The firmware loads `kernel8.img` dir
 
 ## Build and test
 
+New builds include the MIT license in the ZIP. This changes the archive checksum. Use the tagged source above to reproduce the original published ZIP.
+
 From the repository root, use Rust with Cargo, Clang's AArch64 assembler, Make and Python 3.9+. The Rust toolchain must include LLD and objcopy.
 
 ```sh

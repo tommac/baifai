@@ -159,5 +159,6 @@ def export_data(out):
     for data in sorted(STUDIES.glob("20??-??-??.json")):
         (path/data.name).write_bytes(data.read_bytes())
     with ZipFile(path/"replay.zip","w") as zip_file:
+        zip_file.writestr(ZipInfo("LICENSE"), (STUDIES.parents[1]/"LICENSE").read_bytes(), compress_type=ZIP_DEFLATED)
         for name in ("reading.txt","responses.json","measure.py","guest.py","README.md"):
             zip_file.writestr(ZipInfo(name),(STUDIES/name).read_bytes(),compress_type=ZIP_DEFLATED)
