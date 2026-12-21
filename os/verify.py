@@ -160,7 +160,7 @@ def main():
         # of the same files agree even across time zones and zlib versions.
         members = [OUT / name for name in ("kernel8.img", "config.txt", "build.json",
                                             "local-backlog.json", "draft.json", "proof.json")]
-        members.append(ROOT / "os/README.md")
+        members.extend([ROOT / "os/README.md", ROOT / "LICENSE"])
         with ZipFile(path.with_suffix(".tmp"), "w") as bundle:
             for member in members:
                 entry = ZipInfo(member.name)
