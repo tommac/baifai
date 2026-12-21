@@ -110,3 +110,18 @@ wbserver: rebuild
 	cargo build --release --locked --example wbserver
 	cargo test --release --locked --example wbserver
 	$(PYTHON) -B baifaiWbServer/check.py
+
+# HTTP and TLS transport for the guest. No dependency on a running web server.
+.PHONY: wb-direct
+wb-direct: rebuild
+	cargo build --release --locked --example wbserver
+	cargo test --release --locked --example wbserver
+	cd baifaiWbServer/direct && go vet ./... && WB_TEST_SITE="$(abspath $(WB_TEST_SITE))" go test -count=1 ./...
+	cd baifaiWbServer/direct && go build -trimpath -o ../../target/release/wb-direct .
+	cp target/release/examples/wbserver target/release/wbserver
+
+.PHONY: wb-mcp
+MCP_OUTPUT ?= target/baifai-mcp
+wb-mcp: WB_TEST_SITE ?= target/website
+wb-mcp: wb-direct
+	$(PYTHON) -B baifaiWbServer/local_mcp.py --site "$(abspath $(WB_TEST_SITE))" "$(MCP_OUTPUT)"

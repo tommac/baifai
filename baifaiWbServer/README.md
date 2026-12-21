@@ -1,5 +1,9 @@
 # baifaiWbServer
 
+**[Documentation search and MCP](MCP.md)** are built into the direct listener. The same tools run over local stdio or through a private socket behind the existing HTTPS host. Use `make wb-mcp` after checking the site to produce a local client bundle.
+
+**Direct HTTP and HTTPS** are available for local testing with `make wb-direct`. The [direct listener guide](DIRECT.md) covers the BAIFAI policy, native TLS transport, private rehearsal and shared-host rollback. Production uses Nginx with the private [MCP socket](MCP.md#release-choices).
+
 [baifai.dev](https://baifai.dev/webserver/) uses a BAIFAI application server behind Nginx. [server.bfc](server.bfc) owns host and method dispatch, site isolation, file lookup, index redirects, status, body suppression, media types, cache validation and the decision to forward to Booksetter. No visitor code runs.
 
 ## Build and test
@@ -43,7 +47,7 @@ CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release \
 
 Use a fresh 16-character lowercase hex ID for each immutable bundle. Verify the transferred archive digest before unpacking. Install the adapter as `wbserver` beside `server.bf`, `manifest.json` and `site/` under `/opt/baifai-wb/ID/`. Keep directories and executable mode 0755, data 0644 and ownership root. Install the template under `/etc/systemd/system/`, verify the concrete instance and start `wbserver@ID`. Check the logged guest program ID and compare it with the build report.
 
-Keep both original Nginx virtual hosts and the old content link in a root-only backup. For initial setup run `python3 -B baifaiWbServer/deploy/config.py ID BASELINE STAGING` on the host with the two original configuration files in BASELINE. Never commit the application configuration. For subsequent releases change the two socket paths on a copy of the current config, retaining any later TLS, host or application changes. Diff both files and test via separate loopback listeners before activation.
+Keep both original Nginx virtual hosts and the old content link in a root-only backup. For initial setup run `python3 -B baifaiWbServer/deploy/config.py ID BASELINE STAGING` on the host with the two original configuration files in BASELINE. Never commit the application configuration. For subsequent releases change the socket paths for the sites being upgraded on a copy of the current config, retaining any later TLS, host or application changes. Keep the guest and MCP release IDs together for baifai.dev. Leave an independently deployed application on its own active origin. Diff both files and test via separate loopback listeners before activation.
 
 Check all manifest hashes over HTTPS, GET and HEAD, MIME types, redirects, ETags, a PDF range and the error document. Compare both application sitemaps, page hashes, release and health routes. Test state-changing methods only with an isolated receiver. Preserve the application process and its database.
 

@@ -178,6 +178,8 @@ def web_evidence(rows, result, guest):
     require(set(ledger) == {p["iteration"] for p in proposals}
             and len(proposals) == len(ledger), "web feedback and ledger diverged")
     tests = {test["name"] for test in result["tests"] if test["status"] == "passed"}
+    required = {"catalog", "isolation", "defaults", "validators", "listener", "delivery", "discovery", "headers"}
+    require(required <= tests, f"missing web policy tests: {sorted(required - tests)}")
     invalid = {
         "duplicate": 'fn f(S)->I:(case $0 ("a" 1) ("a" 2) (_ 0))',
         "duplicate_number": "fn f 1:(case $0 (1 1) (01 2) (_ 0))",
@@ -233,7 +235,7 @@ test lazy:(do
                 and set(p["tests"]) <= tests and set(p["reject"]) <= failures.keys(), p["feature"])
         p["state"] = "build_verified" if implemented else "proposed"
     require(set(failures) == {k for p in proposals for k in p["reject"]}, "untracked negative case")
-    return dict(unsigned=True, program=result["program_id"], features=proposals, rejections=failures)
+    return dict(unsigned=True, program=result["program_id"], passed_tests=sorted(tests), features=proposals, rejections=failures)
 
 
 def main():

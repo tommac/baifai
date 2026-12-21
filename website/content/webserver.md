@@ -4,12 +4,14 @@ A request for [the language reference](/docs/language/) runs a BAIFAI program. T
 
 ## Follow a request
 
-1. Nginx handles HTTPS and passes a few fields to a local Unix socket.
+1. Nginx handles HTTPS on baifai.dev and passes selected fields over a private Unix socket. An optional direct listener can terminate TLS in other deployments.
 2. The BAIFAI virtual machine runs the guest handler with a read-only catalog. A request for `/docs` gets a redirect to `/docs/`. A request for a missing page gets the error document with status 404.
 3. The Rust adapter writes the selected bytes. It loads the files once at startup and checks their digests against the release manifest. Visitors cannot supply a filesystem path or executable.
-4. BAIFAI checks cache validators. Nginx handles compression and byte ranges. Try the [compiler calculation PDF](/prover/calculation.pdf) to see an example of a resource that supports partial downloads.
+4. BAIFAI checks cache validators. Nginx handles compression and byte ranges on this site. Try the [benchmark replay archive](/benchmarks/replay.zip) to see an example of a resource that supports partial downloads.
 
-For a separate application on the same host, the program decides whether the request can go to a fixed application server. Only the host and method enter that decision. Login credentials, uploads and private application data stay out of the BAIFAI handler.
+The guest routes [MCP requests](/agents/#connect-with-mcp) to a read-only search service on the canonical HTTPS host. The search index contains public documentation from the same release.
+
+For a separate application on the same host, the program decides whether the request can go to a fixed application server. Login credentials, uploads and private application data stay out of the BAIFAI handler.
 
 ## Two changes to the language
 
@@ -30,6 +32,6 @@ fn find({S I} S)->I:(get_or $0 $1 -1)
 
 BAIFAI rebuilds its compiler twice and compares the outputs. The host lowers the compact syntax. The rebuilt compiler produces the server bytecode and the host checks that both implementations agree.
 
-The strict totality check covers the seven guest functions. It treats each string comparison as capable of going either way. Separate tests check the actual responses, site isolation and rejection of altered files. The proof does not cover the operating system, TLS, the adapter or the application behind the proxy.
+The strict totality check covers the guest functions. It treats each string comparison as capable of going either way. Separate tests check the responses, site isolation and rejection of altered files. The proof excludes the operating system, TLS, the adapters, the MCP implementation and the application behind the proxy.
 
 [See the evolution reports](/reports/) and [the server feedback ledger](https://github.com/tommac/baifai/blob/main/evolution/web_feedback.json).

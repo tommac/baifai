@@ -141,7 +141,7 @@ impl Server {
         server.respond(
             &server.catalog(),
             Request {
-                app: false,
+                channel: Channel::Site,
                 host: "baifai.dev",
                 method: "HEAD",
                 uri: "/",
@@ -165,12 +165,70 @@ impl Server {
     }
 
     fn respond(&self, catalog: &V, req: Request<'_>, mut out: impl Write) -> io::Result<()> {
+        if let Channel::Edge {
+            secure,
+            challenge,
+            limited,
+            mcp,
+        } = req.channel
+        {
+            let V::Tuple(policy) = evaluate(
+                &self.module,
+                "policy",
+                vec![
+                    V::str(req.host.into()),
+                    V::str(req.method.into()),
+                    V::Bool(secure),
+                    V::Bool(challenge),
+                    V::Bool(limited),
+                    V::Bool(mcp),
+                ],
+            )?
+            else {
+                return Err(invalid());
+            };
+            let [V::Str(action), V::Str(hsts), V::Str(sniff), V::Str(referrer), V::Str(csp)] =
+                policy.as_slice()
+            else {
+                return Err(invalid());
+            };
+            require(matches!(
+                action.as_str(),
+                "static"
+                    | "mcp"
+                    | "mcp-method"
+                    | "book"
+                    | "redirect-site"
+                    | "redirect-book"
+                    | "acme-site"
+                    | "acme-book"
+                    | "limited"
+                    | "deny"
+            ))?;
+            let mut headers = format!("Status: 204 No Content\r\nX-WB-Action: {action}\r\n");
+            for (key, value) in [
+                ("Strict-Transport-Security", hsts),
+                ("X-Content-Type-Options", sniff),
+                ("Referrer-Policy", referrer),
+                ("Content-Security-Policy", csp),
+            ] {
+                if !value.is_empty() {
+                    require(
+                        value.len() <= 1024
+                            && value.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+                    )?;
+                    headers.push_str(&format!("{key}: {value}\r\n"));
+                }
+            }
+            return write!(out, "{headers}\r\n");
+        }
+        let app = matches!(req.channel, Channel::App);
         let (path, query) = req.uri.split_at(req.uri.find('?').unwrap_or(req.uri.len()));
         let result = evaluate(
             &self.module,
             "route",
             vec![
-                V::Bool(req.app),
+                V::Bool(app),
                 V::str(req.host.into()),
                 V::str(req.method.into()),
                 V::str(path.into()),
@@ -184,20 +242,38 @@ impl Server {
             return Err(invalid());
         };
         match status {
-            204 if req.app => out.write_all(b"Status: 204 No Content\r\nX-WB-Site: book\r\n\r\n"),
+            204 if app => out.write_all(b"Status: 204 No Content\r\nX-WB-Site: book\r\n\r\n"),
             403 => out.write_all(b"Status: 403 Forbidden\r\nContent-Length: 0\r\n\r\n"),
-            405 if !req.app => out.write_all(
+            405 if !app => out.write_all(
                 b"Status: 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n",
             ),
-            301 if !req.app => {
+            301 if !app => {
                 require(safe_relative(path.strip_prefix('/').ok_or_else(invalid)?))?;
                 write!(out,"Status: 301 Moved Permanently\r\nLocation: {path}/{query}\r\nContent-Length: 0\r\n\r\n")
             }
-            200 | 404 if !req.app => {
+            200 | 404 if !app => {
                 let asset = self
                     .assets
                     .get(usize::try_from(*id).map_err(|_| invalid())?)
                     .ok_or_else(invalid)?;
+                if let Channel::Asset { gzip, range } = req.channel {
+                    let V::Str(mode) = evaluate(
+                        &self.module,
+                        "representation",
+                        vec![
+                            V::I64(*status),
+                            V::str(asset.mime.clone()),
+                            V::I64(asset.body.len() as i64),
+                            V::Bool(gzip),
+                            V::Bool(range),
+                        ],
+                    )?
+                    else {
+                        return Err(invalid());
+                    };
+                    require(matches!(mode.as_str(), "identity" | "range" | "gzip"))?;
+                    write!(out, "X-WB-Representation: {mode}\r\n")?;
+                }
                 // Bound total VM calls even for long comma-separated lists.
                 let tag = V::str(format!("\"{}\"", asset.etag));
                 for item in req.validator.split(',').take(32).filter(|s| !s.is_empty()) {
@@ -232,8 +308,24 @@ impl Server {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Channel {
+    Site,
+    App,
+    Edge {
+        secure: bool,
+        challenge: bool,
+        limited: bool,
+        mcp: bool,
+    },
+    Asset {
+        gzip: bool,
+        range: bool,
+    },
+}
+
 struct Request<'a> {
-    app: bool,
+    channel: Channel,
     host: &'a str,
     method: &'a str,
     uri: &'a str,
@@ -263,6 +355,13 @@ fn frame(mut stream: impl Read) -> io::Result<Vec<u8>> {
 }
 
 fn parse(payload: &[u8]) -> io::Result<Request<'_>> {
+    fn flag(s: &str) -> io::Result<bool> {
+        match s {
+            "1" => Ok(true),
+            "0" => Ok(false),
+            _ => Err(invalid()),
+        }
+    }
     let data = std::str::from_utf8(payload).map_err(|_| invalid())?;
     let mut fields = data.split('\0');
     let mut field = |key| {
@@ -270,15 +369,32 @@ fn parse(payload: &[u8]) -> io::Result<Request<'_>> {
         fields.next().ok_or_else(invalid)
     };
     require(field("CONTENT_LENGTH")? == "0" && field("SCGI")? == "1")?;
-    let app = match field("CHANNEL")? {
-        "site" => false,
-        "app" => true,
-        _ => return Err(invalid()),
-    };
+    let name = field("CHANNEL")?;
     let host = field("HOST")?;
     let method = field("METHOD")?;
-    let uri = field("TARGET")?;
-    let validator = if app { "" } else { field("VALIDATOR")? };
+    let (channel, uri, validator) = match name {
+        "site" => (Channel::Site, field("TARGET")?, field("VALIDATOR")?),
+        "app" => (Channel::App, field("TARGET")?, ""),
+        "edge" => (
+            Channel::Edge {
+                secure: flag(field("TLS")?)?,
+                challenge: flag(field("CHALLENGE")?)?,
+                limited: flag(field("LIMITED")?)?,
+                mcp: flag(field("MCP")?)?,
+            },
+            "-",
+            "",
+        ),
+        "asset" => (
+            Channel::Asset {
+                gzip: flag(field("GZIP")?)?,
+                range: flag(field("RANGE")?)?,
+            },
+            field("TARGET")?,
+            field("VALIDATOR")?,
+        ),
+        _ => return Err(invalid()),
+    };
     require(
         validator
             .bytes()
@@ -292,14 +408,14 @@ fn parse(payload: &[u8]) -> io::Result<Request<'_>> {
     require(
         uri.len() <= 8192
             && uri.bytes().all(|b| b.is_ascii_graphic())
-            && if app {
-                uri == "-"
-            } else {
-                uri.starts_with('/')
+            && match channel {
+                Channel::App | Channel::Edge { .. } => uri == "-",
+                Channel::Asset { .. } => uri.starts_with('/') && !uri.contains('?'),
+                Channel::Site => uri.starts_with('/'),
             },
     )?;
     Ok(Request {
-        app,
+        channel,
         host,
         method,
         uri,
@@ -307,7 +423,7 @@ fn parse(payload: &[u8]) -> io::Result<Request<'_>> {
     })
 }
 
-fn serve(server: &Server, catalog: &V, mut socket: UnixStream) -> io::Result<()> {
+fn serve(server: &Server, catalog: &V, socket: UnixStream) -> io::Result<()> {
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     struct Timed<'a>(&'a UnixStream, Instant);
@@ -319,10 +435,20 @@ fn serve(server: &Server, catalog: &V, mut socket: UnixStream) -> io::Result<()>
             self.0.read(buf)
         }
     }
-    let data = frame(BufReader::new(Timed(&socket, Instant::now())));
+    let input = BufReader::new(Timed(&socket, Instant::now()));
+    exchange(server, catalog, input, &socket)
+}
+
+fn exchange(
+    server: &Server,
+    catalog: &V,
+    input: impl Read,
+    mut output: impl Write,
+) -> io::Result<()> {
+    let data = frame(input);
     match data.as_ref().ok().and_then(|bytes| parse(bytes).ok()) {
-        Some(req) => server.respond(catalog, req, &mut socket),
-        None => socket.write_all(b"Status: 400 Bad Request\r\nContent-Length: 0\r\n\r\n"),
+        Some(req) => server.respond(catalog, req, &mut output),
+        None => output.write_all(b"Status: 400 Bad Request\r\nContent-Length: 0\r\n\r\n"),
     }
 }
 
@@ -330,6 +456,15 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     require(args.len() == 3)?;
     let server = Server::load(Path::new(&args[1]))?;
+    // One bounded frame for offline integration tests with the same verified image.
+    if args[2] == "--stdio" {
+        return exchange(
+            &server,
+            &server.catalog(),
+            io::stdin().lock(),
+            io::stdout().lock(),
+        );
+    }
     let listener = UnixListener::bind(&args[2])?;
     eprintln!(
         "Ready: {} assets, guest {}",
@@ -382,6 +517,38 @@ mod tests {
             input.replace("HOST", "METHOD"),
             input.replace("docs", &"x".repeat(8193)),
             format!("{input}HOST\0duplicate\0"),
+        ] {
+            assert!(parse(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn bounded_listener_metadata() {
+        let base = "CONTENT_LENGTH\x000\0SCGI\x001\0CHANNEL\0";
+        let edge = format!("{base}edge\0HOST\0booksetter.com\0METHOD\0POST\0TLS\x001\0CHALLENGE\x000\0LIMITED\x000\0MCP\x000\0");
+        let asset = format!("{base}asset\0HOST\0baifai.dev\0METHOD\0GET\0GZIP\x001\0RANGE\x000\0TARGET\0/docs/\0VALIDATOR\0\0");
+        assert!(matches!(
+            parse(edge.as_bytes()).unwrap().channel,
+            Channel::Edge {
+                secure: true,
+                challenge: false,
+                limited: false,
+                mcp: false
+            }
+        ));
+        assert!(matches!(
+            parse(asset.as_bytes()).unwrap().channel,
+            Channel::Asset {
+                gzip: true,
+                range: false
+            }
+        ));
+        for bad in [
+            edge.replace("TLS\x001", "TLS\0true"),
+            edge.replace("MCP\x000", "MCP\0/mcp"),
+            format!("{edge}TARGET\0/private\0"),
+            asset.replace("/docs/", "/docs/?query"),
+            asset.replace("RANGE", "GZIP"),
         ] {
             assert!(parse(bad.as_bytes()).is_err());
         }

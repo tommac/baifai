@@ -2,6 +2,7 @@
 """Run with an optional path to the CLI built at REV to test the examples too."""
 import argparse
 import json
+import re
 import hashlib
 import statistics
 import struct
@@ -11,9 +12,11 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from build import BASE, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
 from studies.guest import compile_guest
 from reports import EVOLUTION, kib, public_snapshot
@@ -206,6 +209,84 @@ def check_icons():
     print("Checked favicon sizes, ICO frames and opaque touch icon.")
 
 
+def check_discovery(pages):
+    # Match the loader in baifaiWbServer/direct/catalog.go, including byte limits.
+    raw = (OUT/"agents/catalog.json").read_bytes()
+    assert len(raw) <= 4 << 20
+    catalog = json.loads(raw)
+    assert 1 <= len(catalog) <= 4096
+    service = json.loads((OUT/"agents/mcp.json").read_text())
+    assert service["url"] == BASE+"/mcp" and service["transport"] == "streamable-http"
+    assert service["resources"] == ["resources/list","resources/read"]
+    assert service["tools"] == ["search","fetch"] and service["readOnly"] is True
+    assert service["catalog"] == BASE+"/agents/catalog.json"
+    ids = {d["id"] for d in catalog}
+    assert len(ids) == len(catalog) and {"/","/agents/#connect-with-mcp","/agents/#inspect-a-typed-hole",
+                                          "/examples/#hello","/docs/language/"} <= ids
+    assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
+    by_id = {d["id"]: d["text"] for d in catalog}
+    assert "/story/#compiler-and-arm64" in ids
+    if "/prover/" in ids:
+        assert {"/prover/#license", "/prover/#together"} <= ids
+        reader = (OUT/"prover/reader/index.html").read_text()
+        assert '<h1 id="title"></h1>' in reader and '<p id="summary"></p>' in reader
+        assert "<noscript><p>"+by_id["/prover/reader/"]+"</p></noscript>" in reader
+        trace = by_id["/prover/#trace"]
+        assert "Rows 1–5 Start with 300" in trace and "%0=300 300 AND" in trace
+    # An inline annotation must not join numbers or change highlighted code.
+    sample = ('<main><details class="mobile-docs">Ignore</details>'
+              '<code>300</code><span>300</span><a href="#item">Item</a>'
+              '<pre><span>$</span>0\n\n\n  x &lt; y\n</pre></main>')
+    pieces = Sections(sample, "/docs/", BASE).sections[0][1]
+    result = section_text(pieces)
+    assert "Ignore" not in result and "300 300" in result
+    assert BASE+"/docs/#item" in result and "```\n$0\n\n\n  x < y\n```" in result
+    for name in SAMPLES:
+        src = (OUT/"examples"/(name+".bfc")).read_text()
+        assert "```\n"+src+"```" in by_id["/examples/#"+name]
+    full = (OUT/"llms-full.txt").read_text()
+    for entry in catalog:
+        uri = urlsplit(entry["id"])
+        assert re.fullmatch(r"/([a-z0-9_-]+/)*(#[a-zA-Z0-9_-]+)?", entry["id"]), entry["id"]
+        assert len(entry["id"].encode()) <= 512 and len(entry["title"].encode()) <= 512
+        assert len(entry["text"].encode()) <= 64 << 10
+        assert entry["url"] == BASE + entry["id"] and entry["title"].strip()
+        assert not (uri.netloc or uri.query or uri.scheme) and uri.path.endswith("/")
+        page = pages[OUT/uri.path.lstrip("/")/"index.html"]
+        assert not uri.fragment or uri.fragment in page.ids
+        if uri.fragment and uri.path.startswith("/docs/"):
+            assert entry["url"] in by_id[uri.path]
+        assert entry["text"].strip() and entry["text"] in full and entry["url"] in full
+    short = (OUT/"llms.txt").read_text()
+    links = set(re.findall(r"\]\((https://[^)\s]+)\)", short))
+    paths = {urlsplit(key).path for key in ids} | {"/agents/catalog.json", "/agents/mcp.json", "/llms-full.txt"}
+    for path in paths:
+        assert BASE+path in links, path
+    assert service["documentation"] in links
+    robots = RobotFileParser()
+    robots.parse((OUT/"robots.txt").read_text().splitlines())
+    assert robots.site_maps() == [BASE+"/sitemap.xml"]
+    for bot in ("OAI-SearchBot", "ChatGPT-User", "Googlebot", "bingbot", "Claude-SearchBot", "PerplexityBot"):
+        assert not robots.can_fetch(bot, service["url"]), bot
+        for path in paths | {"/llms.txt", "/sitemap.xml"}:
+            assert robots.can_fetch(bot, BASE+path), (bot, path)
+    for file in pages:
+        html = file.read_text()
+        if file == OUT/"404.html":
+            assert "noindex" in html and "application/ld+json" not in html
+            continue
+        path = "/"+str(file.relative_to(OUT)).removesuffix("index.html")
+        assert path in ids
+        assert not re.search(r'<meta\b[^>]*content="[^"]*noindex', html, re.I), path
+        assert 'rel="service-desc" type="application/json" href="/agents/mcp.json"' in html
+        data, = re.findall(r'<script type="application/ld\+json">(.*?)</script>',html)
+        page, = (x for x in json.loads(data)["@graph"] if x["@type"] == "WebPage")
+        assert page["url"] == BASE+path and page["description"] and page["name"]
+        if path != "/":
+            assert page["breadcrumb"]["itemListElement"][-1]["item"] == page["url"]
+    print(f"Checked {len(pages)-1} canonical pages and {len(catalog)} public citation targets.")
+
+
 def check():
     parser = argparse.ArgumentParser()
     parser.add_argument("exe",nargs="?",type=Path)
@@ -218,6 +299,7 @@ def check():
     check_os_release()
     check_reports(args.prover)
     pages = {p:Document(p) for p in OUT.rglob("*.html")}
+    check_discovery(pages)
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:

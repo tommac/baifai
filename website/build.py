@@ -10,6 +10,7 @@ from html import escape as h, unescape
 from pathlib import Path
 
 import markdown
+from discovery import publish
 from reports import export_reports, render_reports, kib
 from measurements import STUDIES, make_benchmarks, export_data
 
@@ -42,7 +43,7 @@ PAGES = {
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
-    "agents": ("For agents", "Discover the schemas and complete a program with a guarded edit."),
+    "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
     "webserver": ("baifaiWbServer", "See how a guest-compiled BAIFAI program routes web requests and serves this site."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
@@ -172,7 +173,7 @@ def home(report):
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
-<p>Agents can edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
+<p>BAIFAI is a typed programming language for AI agents. Edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
 <div class="actions"><a class="button primary" href="/start/">Get started {icon("arrow")}</a><a class="button" href="/docs/">{icon("book")} Read the docs</a></div>
 <a class="textlink report-link" href="/reports/">See compiler and token reports {icon("arrow")}</a>
 </div>
@@ -324,7 +325,7 @@ def build(prover=None):
             search.append([plain(heading),"/"+path+"/#"+key,title,plain(section)])
     save("search.json",json.dumps(search,ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
-    save("robots.txt",f"User-agent: *\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
+    save("robots.txt",f"User-agent: *\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
     save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES])+"</urlset>\n")
     save("llms.txt",f"""# BAIFAI 2.0.0
 
@@ -332,6 +333,12 @@ def build(prover=None):
 
 ## Start here
 
+- [BAIFAI]({BASE}/) introduces the language, compiler and worked examples.
+- [Documentation]({BASE}/docs/) links to the language and toolchain references.
+- [MCP connection guide]({BASE}/agents/#connect-with-mcp) for read-only search and fetch over Streamable HTTP.
+- [MCP service description]({BASE}/agents/mcp.json) lists the endpoint and public tools.
+- [Section catalog]({BASE}/agents/catalog.json) contains titles, citation URLs, stable IDs and text.
+- [Full documentation]({BASE}/llms-full.txt) includes the public documentation in one text file.
 - [Agent guide]({BASE}/agents/): inspect typed holes, guard a patch and verify results.
 - [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. Use baifai schema --guide first for a starter example.
 - [Language manifest]({BASE}/docs/language.json): output of baifai schema, verbatim. For strict checks use build-total or check --strict-total.
@@ -349,6 +356,7 @@ def build(prover=None):
 """+ "".join(f"- [{t}]({BASE}/{p}/): {d}\n" for p,(t,d) in PAGES.items() if p not in ("docs","agents"))+"\n## JSON schemas\n\n"+"".join(f"- [{p.name}]({BASE}/schemas/{p.name})\n" for p in sorted((OUT/"schemas").iterdir()))+"\n## Compact examples\n\n"+"".join(f"- [{k}.bfc]({BASE}/examples/{k}.bfc): {v[0]}\n" for k,v in SAMPLES.items()))
     if prover:
         include_prover(prover)
+    publish(OUT, BASE, GIT, PAPER)
     count = len(json.loads((OUT/"search.json").read_text()))
     print(f"Built {len(list(OUT.rglob('index.html')))} pages and {count} search entries in {OUT}")
 

@@ -1,6 +1,6 @@
-Build the command-line tool, run the reference tests, then compile a small program of your own. These commands use a POSIX shell on macOS or Linux.
+To install BAIFAI on macOS or Linux, build the command-line tool from source with `make rebuild`. The steps below use a POSIX shell and include a check of the installation and a first program.
 
-## 1. Build the CLI
+<h2 id="1-build-the-cli">1. Install BAIFAI and build the compiler</h2>
 
 Install Make, Python 3.9 or newer, [Rust with Cargo](https://www.rust-lang.org/tools/install) and [Git](https://git-scm.com/downloads). This guide uses the [source revision](@SOURCE@) that the examples were tested against.
 

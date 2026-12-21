@@ -16,6 +16,8 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 [**baifaiWbServer**](baifaiWbServer/) serves [baifai.dev](https://baifai.dev/webserver/). Run `make wbserver` to rebuild the compiler and exercise the guest and its Unix-socket adapter.
 
+Connect a Streamable HTTP client to `https://baifai.dev/mcp` for read-only [documentation search, fetch and resources](baifaiWbServer/MCP.md). See the [agent guide](https://baifai.dev/agents/#connect-with-mcp) or run `make wb-mcp` after the site check for local stdio.
+
 ## Build from source
 
 Use Rust with Cargo, Python 3.9+ and Make from the repository root. A cold build checks the archived guest against the host assembler. Use `make bootstrap` to reproduce the compiler directly from source without the seed.

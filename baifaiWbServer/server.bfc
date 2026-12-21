@@ -4,13 +4,57 @@
 type Files = {S I}
 type Reply = (* I I B)
 
-; Result is (status, asset ID or -1, send body).
+; The www alias can redirect but never read the static catalog directly.
 fn site(S)->I:
   (case $0 ("baifai.dev" 1) ("booksetter.com" 2) ("www.booksetter.com" 2) (_ 0))
 
 fn method(S)->I:
   (case $0 ("GET" 1) ("HEAD" 2) ("POST" 3) ("PUT" 3) ("PATCH" 3)
     ("DELETE" 3) ("OPTIONS" 3) (_ 0))
+
+; Public listener policy. Inputs are authority, method, TLS, HTTP-01 path,
+; and exhausted application budget. No path, headers or body cross this gate.
+; Only the transport can open a certificate directory or contact the fixed app.
+fn edge(S S B B B)->S:
+  (let ((kind (if (== $0 "www.baifai.dev") 1 (@site $0)))
+        (verb (@method $1)))
+    (if (== kind 0) "deny"
+      (if $2
+        (if (== kind 1)
+          (if (== $0 "baifai.dev") "static" "redirect-site")
+          (if (== verb 0) "deny" (if $4 "limited" "book")))
+        (if $3
+          (if (| (== verb 1) (== verb 2))
+            (if (== kind 1) "acme-site" "acme-book") "deny")
+          (if (== kind 1) "redirect-site" "redirect-book")))))
+
+; The last flag identifies the exact MCP path. No query or RPC data enters
+; the VM. The public catalog is available only on the canonical TLS host.
+fn dispatch(S S B B B B)->S:
+  (if (& $5 (& $2 (== $0 "baifai.dev")))
+    (if $4 "limited" (if (== $1 "POST") "mcp" "mcp-method"))
+    (@edge $0 $1 $2 $3 $4))
+
+; The transport can write these four fields only. Do not apply the static
+; site's CSP or referrer policy to the independent Booksetter application.
+type Policy = (* S S S S S)
+fn policy(S S B B B B)->Policy:
+  (let ((act (@dispatch $0 $1 $2 $3 $4 $5))
+        (page (== act "static")))
+    (tup act
+      (if $2 "max-age=31536000" "")
+      "nosniff"
+      (if page "strict-origin-when-cross-origin" "")
+      (if page "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" "")))
+
+; Select the representation before the transport slices or encodes any bytes.
+fn representation(I S I B B)->S:
+  (if (& (== $0 200) $4) "range"
+    (if (& $3 (>= $2 256))
+      (case $1 ("text/html" "gzip") ("text/css" "gzip") ("text/plain" "gzip")
+        ("application/json" "gzip") ("application/javascript" "gzip")
+        ("image/svg+xml" "gzip") (_ "identity"))
+      "identity"))
 
 ; The catalog includes /dir/ aliases only for existing /dir/index.html files.
 fn page(S Files B)->Reply:
@@ -27,8 +71,8 @@ fn static_reply(I S Files)->Reply:
     (2 (@page $1 $2 false))
     (_ (tup 405 -1 false)))
 
-; Only the private application dispatch channel can select the app. The edge
-; forwards the unmodified request to its fixed upstream on a 204 decision.
+; Private origin and legacy dispatch. The direct listener uses policy above.
+; Reply is (status, asset ID or -1, send body).
 fn route(B S S S Files)->Reply:
   (let ((host (@site $1)) (verb (@method $2)))
     (if $0
@@ -83,3 +127,42 @@ test validators:(do
   (assert (== (@conditional 200 "*" "tag") 304))
   (assert (== (@conditional 200 "older" "tag") 200))
   (assert (== (@conditional 404 "*" "tag") 404)))
+
+test listener:(do
+  (assert (== (@edge "baifai.dev" "GET" false false false) "redirect-site"))
+  (assert (== (@edge "www.baifai.dev" "GET" true false false) "redirect-site"))
+  (assert (== (@edge "baifai.dev" "GET" true false false) "static"))
+  (assert (== (@edge "www.booksetter.com" "POST" false false false) "redirect-book"))
+  (assert (== (@edge "booksetter.com" "PATCH" true false false) "book"))
+  (assert (== (@edge "www.booksetter.com" "GET" true false true) "limited"))
+  (assert (== (@edge "booksetter.com" "CONNECT" true false false) "deny"))
+  (assert (== (@edge "other.example" "GET" false true false) "deny"))
+  (assert (== (@edge "www.baifai.dev" "HEAD" false true false) "acme-site"))
+  (assert (== (@edge "booksetter.com" "GET" false true false) "acme-book"))
+  (assert (== (@edge "booksetter.com" "PUT" false true false) "deny")))
+
+test delivery:(do
+  (assert (== (@representation 200 "text/html" 256 true false) "gzip"))
+  (assert (== (@representation 200 "text/html" 255 true false) "identity"))
+  (assert (== (@representation 200 "text/html" 512 true true) "range"))
+  (assert (== (@representation 404 "text/html" 512 false true) "identity"))
+  (assert (== (@representation 200 "application/pdf" 512 true false) "identity")))
+
+test discovery:(do
+  (assert (== (@dispatch "baifai.dev" "POST" true false false true) "mcp"))
+  (assert (== (@dispatch "baifai.dev" "GET" true false false true) "mcp-method"))
+  (assert (== (@dispatch "baifai.dev" "POST" true false true true) "limited"))
+  (assert (== (@dispatch "baifai.dev" "POST" false false false true) "redirect-site"))
+  (assert (== (@dispatch "www.baifai.dev" "POST" true false false true) "redirect-site"))
+  (assert (== (@dispatch "baifai.dev" "POST" true false false false) "static"))
+  (assert (== (@dispatch "booksetter.com" "POST" true false false true) "book"))
+  (assert (== (@dispatch "unknown" "POST" true false false true) "deny")))
+
+test headers:(do
+  (assert (== (@policy "booksetter.com" "GET" true false false false)
+    (tup "book" "max-age=31536000" "nosniff" "" "")))
+  (assert (== (@policy "baifai.dev" "GET" false false false false)
+    (tup "redirect-site" "" "nosniff" "" "")))
+  (assert (== (@policy "baifai.dev" "GET" true false false false)
+    (tup "static" "max-age=31536000" "nosniff" "strict-origin-when-cross-origin"
+      "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"))))

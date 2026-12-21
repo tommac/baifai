@@ -112,7 +112,7 @@ def make_benchmarks(snapshot, pilot, checks):
 <div class="bars" aria-live="polite">{bars}</div>
 <p id="legend">Visible tokens in the reading prompt and the answer. The prompt includes the source.</p></section>
 <nav class="jump" aria-label="Benchmark sections"><a href="#reading">Reading</a><a href="#writing">Writing</a><a href="#verified-tasks">Rattle proof pilot</a><a href="#runtime">Runtime</a><a href="#language-design">Language design</a><a href="#formats">Formats</a><a href="#method">Data</a></nav>
-<h2 id="reading">Can an agent predict what the code does?</h2>
+<h2 id="reading">Token costs and prediction accuracy when reading code</h2>
 <p><strong>{heading}</strong> We started one fresh agent session per language. Each received a program and had to predict {n} results without running the code. The questions include ties, signed overflow, division by zero and sums that hit a limit.</p>
 {table(["Language","Source","Prompt","Reply","Total","Correct"],reading,"Reading tokens and predictions")}
 <p>The prompt count includes the source, instructions and inputs. Total adds the reply. Identical answers can take different amounts of internal work. We can measure the text an agent received and its accuracy here. We cannot infer the minimum tokens needed for understanding or rank comprehension from this small test.</p>

@@ -1,5 +1,18 @@
 Start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the [published compiler](@SOURCE@) from the [installation guide](/start/).
 
+## Connect with MCP
+
+The BAIFAI Model Context Protocol (MCP) server provides read-only access to the public documentation. In a client that supports Streamable HTTP, use `https://baifai.dev/mcp` as the server URL. The service needs no account or API key.
+
+1. Call `search` with `{"query":"typed holes"}`. Each result includes an ID, title and citation URL.
+2. Pass the exact ID to `fetch`, for example `{"id":"/agents/#inspect-a-typed-hole"}`. Cite the returned URL when you use the text.
+
+Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
+
+The server reads public sections from the same release as this site. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
+
+For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the transport and tools.
+
 ## Discover the language
 
 ```sh

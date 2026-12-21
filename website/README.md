@@ -4,6 +4,8 @@ The [official website](https://baifai.dev/) is static HTML, CSS, SVG and browser
 
 ## Build and check
 
+The finished site includes structured page metadata, `/llms.txt`, `/llms-full.txt`, `/agents/catalog.json` and `/agents/mcp.json`. The [MCP server](../baifaiWbServer/MCP.md) reads only the checked public catalog. Static file hosting alone cannot handle the MCP POST endpoint. Release the service and its public connection guide together.
+
 Use Python 3.9 or later, Git and Python-Markdown. From the repository root, install the dependency in a virtual environment if needed.
 
 ```sh
@@ -45,6 +47,8 @@ Review new public commits and releases weekly. Add dates and source links to [th
 - Check the [website feedback ledger](ITERATIONS.md) alongside the project’s evolution ledger. Local proposals have no effect on the signed population.
 
 ## Production layout
+
+The [direct HTTP and HTTPS candidate](../baifaiWbServer/DIRECT.md) can serve the site without Nginx. Follow its separate rehearsal and recovery steps for a future switch. The current release instructions below apply to the existing shared listener.
 
 The apex is canonical. HTTP and HTTPS www requests redirect to it, preserving the path and query. Route 53 provides the two A records. The shared host runs Nginx and a sandboxed BAIFAI origin. BAIFAI uses no database.
 

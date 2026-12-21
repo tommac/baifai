@@ -21,8 +21,8 @@ def package(source, out):
     image = (FEATURES / "server.bf").read_bytes()
     if (build["binary_sha256"] != sha(image) or build["source_sha256"] != sha((ROOT/name).read_bytes())
             or report["compiler_sha256"] != sha((FEATURES.parent/"rebuilt.bf").read_bytes())
-            or build["program"] != report["web"]["program"] or build["passed"] < 4
-            or build["proven"] < 7):
+            or build["program"] != report["web"]["program"] or build["passed"] < 8
+            or "discovery" not in report["web"].get("passed_tests", []) or build["proven"] < 11):
         raise ValueError("stale guest build, run make wbserver")
     if source.is_symlink() or not source.is_dir() or out.exists() or source.resolve() in out.resolve().parents:
         raise ValueError("use a public directory and a separate, new bundle directory")
