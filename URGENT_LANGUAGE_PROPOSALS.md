@@ -21,7 +21,7 @@ However, pushing BAIFAI into **PlayStation 5 commercial-grade, real-time 3D open
 | **URGENT P0** | `sim.ecs_soa_spatial_slab` | `active_interior_venue` (`66` SSA) | `66` unrolled SSA ops for 8 buildings; immutable list copies block 2,000+ 60 Hz entities | `<= 8` SSA ops; `4,096` entities stepped in `< 0.4 ms` with `0` heap allocs |
 | **URGENT P0** | `math.vec_mat_quat_fx` | `step_city_vehicle` (`77` SSA) | `77` scalar SSA ops + manual Bhaskara parabolic `sin_mrad_q12` / `mul_shr_q12` | `<= 16` SIMD-lowered SSA ops (`SIMD128` / `AVX2` / `NEON` / `PS5` / `WGSL`) |
 | **URGENT P1** | `wire.type_directed_field_resolution` | `step_player_kinematics` (`16` SSA) | `E_COMPACT_SYNTAX: ambiguous field '.z_fx12'` across imported `!rec` schemas | `<= 6` SSA ops; static-type-directed `.field` & multi-field `upd` across `!use` graphs |
-| **URGENT P1** | `selfhost.native_aot_and_dynamic_link` | `use_sims_furniture` (`58` SSA) | `~110 s` rebuild (`100M+` interpreted register-VM steps per leaf module edit) | `< 1.0 s` incremental rebuild (`100×` speedup) via verified native AOT guest + `.bf` dynamic link |
+| **URGENT P1** | `selfhost.native_aot_and_dynamic_link` | `use_home_furniture` (`58` SSA) | `~110 s` rebuild (`100M+` interpreted register-VM steps per leaf module edit) | `< 1.0 s` incremental rebuild (`100×` speedup) via verified native AOT guest + `.bf` dynamic link |
 | **URGENT P1** | `net.realtime_replication_and_media_abi` | `StageTelemetry.enc` (`54` SSA) | `54` SSA rows per 23-byte packet + bespoke Rust/JS WebSocket & WebRTC room glue | `<= 8` SSA rows; declarative `!replicate` rollback netcode + `net.ws_room` & `media.spatial_webrtc` |
 
 ---
@@ -60,7 +60,7 @@ However, pushing BAIFAI into **PlayStation 5 commercial-grade, real-time 3D open
      - `v3_dot_q12`, `v3_cross_q12`, `v3_norm_q12`, `quat_rot_q12`, `mat4_trs_q12`.
      - `aabb_sweep_q12` / `obb2_mtv_q12` returning `(hit_time_q12, normal_x_q12, normal_z_q12)` for single-instruction swept vehicle/building collision response.
   3. **Verifier Integration:** Built-in DBM interval bounds on `fx_sincos_mrad` (`[-4096, 4096]`) and normalized vectors so `build-total` discharges physics kinematics in `O(1)` without path explosion.
-- **Decisive Acceptance Test:** Cut `step_vehicle_gta` from `77` to `<= 16` SSA instructions, verify bit-identical `100,000`-tick drift trajectories across Node/Wasm, Clang C11 (`x86_64` + `arm64`), Go, and WGSL, and prove all bounds automatically under `build-total`.
+- **Decisive Acceptance Test:** Cut `step_city_vehicle` from `77` to `<= 16` SSA instructions, verify bit-identical `100,000`-tick drift trajectories across Node/Wasm, Clang C11 (`x86_64` + `arm64`), Go, and WGSL, and prove all bounds automatically under `build-total`.
 
 ---
 
@@ -70,7 +70,7 @@ However, pushing BAIFAI into **PlayStation 5 commercial-grade, real-time 3D open
 - **Proposed BAIFAI Surface & IR Extensions:**
   1. Defer `.field` and `upd* RecExpr (f1 v1 f2 v2 ...)` index resolution in `bf2p` from lexical pre-lowering to the **bidirectional type-inference pass**, resolving field indices strictly against the inferred static `!rec` type of the receiver expression (across transitive `!use` imports).
   2. Support multi-field atomic record lens updates `(upd RecExpr f1 v1 f2 v2 ...)` that unpack and repack the underlying tuple once (`O(1)` SSA tuple construction instead of `k` chained unpack/repack instructions).
-- **Decisive Acceptance Test:** Compile two imported `!rec` schemas sharing `.x_fx12`, `.y_fx12`, `.z_fx12`, `.yaw_mrad`, and `.id` in the same expression with zero ambiguity errors, reject an unknown field on the inferred `!rec` with `E_TYPE_FIELD_UNKNOWN`, and reduce `step_player_kinematics` (`16 -> <= 6` SSA) and `use_sims_furniture` (`58 -> <= 14` SSA).
+- **Decisive Acceptance Test:** Compile two imported `!rec` schemas sharing `.x_fx12`, `.y_fx12`, `.z_fx12`, `.yaw_mrad`, and `.id` in the same expression with zero ambiguity errors, reject an unknown field on the inferred `!rec` with `E_TYPE_FIELD_UNKNOWN`, and reduce `step_player_kinematics` (`16 -> <= 6` SSA) and `use_home_furniture` (`58 -> <= 14` SSA).
 
 ---
 
