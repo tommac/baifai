@@ -131,3 +131,28 @@ Run `make evolution-report` on committed code to save a dated snapshot for the s
 ### Web server feedback
 
 For each server iteration add a `Web ` row to [the ledger](../evolution/ITERATIONS.md) and an entry to [web_feedback.json](../evolution/web_feedback.json). Leave the test and rejection lists empty for proposals. To land a feature, implement it, register the integrated name in the clustering engine, add named guest tests to [server.bfc](../baifaiWbServer/server.bfc) and negative fixtures in [check_build.py](../evolution/check_build.py), then mark its row implemented. Every rebuild requires matching records, strict proofs, the current guest digest, host agreement, named passing tests and the expected rejection of negative fixtures. The local report records the program ID, the tested status and the exact failure codes. Unimplemented suggestions stay visible with no vote or signing authority. This process leaves the signed backlog and population intact.
+
+## Evolve the OS, web server and database
+
+The products evolve the way the language should: measure, change one thing, compare with the version in use, keep or reject. [The product ledger](../evolution/products/ledger.json) holds what each one needs, how it is measured and every version judged so far. It is separate from the language proposals above and carries no vote.
+
+```sh
+make products                                             # build, check and measure all three
+python3 evolution/products/run.py --live webserver        # also measure the public site
+python3 evolution/products/run.py os --judge idle-services --note "What changed"
+```
+
+| Step | Meaning |
+|---|---|
+| `repair` | A value is past its floor. Fix it before anything else. |
+| `judge` | The source differs from the admitted version. Judge it or restore it. |
+| `evolve` | A need is open and can start. |
+| `wait` | Every open need waits for a language feature or a person. |
+| `hold` | No need is open. Leave the product alone. |
+
+1. **A need is a number.** It names a metric, the value required, why that value, and the evidence. A need closes only when a measurement reaches its bound. Editing text cannot close it.
+2. **Three open needs per product.** Close or drop one before adding another. The one that does most harm comes first: lost data, then what a user notices, then cost.
+3. **One change at a time.** `--judge` runs the product's checks, measures again and asks [the BAIFAI policy](../evolution/policies/product_step.bfc). It rejects failed checks, a broken floor, any other metric that got worse, and a gain under 1% or within the noise. Rejected attempts stay in the ledger and the admitted version does not move.
+4. **A need can wait for the language.** It names a proposal that is already recorded. The run lists those proposals, so language work can start with the ones a product is waiting for.
+
+Guest instruction counts are exact and are checked on every rebuild. Timings are compared only on the same kind of machine and carry a noise limit taken from repeated runs. The fixed workloads in `evolution/products/` must not change together with the product they measure. An admission is a local record. It does not deploy, sign or publish anything.

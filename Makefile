@@ -31,6 +31,7 @@ rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
+	$(PYTHON) -B evolution/products/run.py
 	$(PYTHON) -B bench/after_build.py $(filter $(BENCH_GOALS),$(MAKECMDGOALS))
 
 verify: rebuild
@@ -109,6 +110,13 @@ promotion-gate: host
 
 evolution-report: promotion-gate
 	$(PYTHON) -B evolution/snapshot.py
+
+# Evolve the OS, web server and database from measured needs (docs/EVOLUTION.md).
+# Needs one earlier `make rebuild`. Builds each product, runs its checks and names its next step.
+.PHONY: products
+products:
+	$(PYTHON) -B evolution/products/test_run.py
+	$(PYTHON) -B evolution/products/run.py --full
 
 .PHONY: standalone wbserver wb-linux wb-direct
 standalone:

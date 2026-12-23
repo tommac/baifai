@@ -100,12 +100,13 @@ fn replace 3:
 ; A valid input frame is kind, sequence, payload, XOR (least significant first).
 ; Kind 1 submits work, 2 requests the built-in direct worker, 3 asks for a hardware capability.
 ; The exact control frame (4,0,0,4) queries the next sequence without a commit.
+; Arguments are state, frame, committed pair and trial result.
 fn accept 4:
  (let ((k (bits $1 0 8)) (seq (bits $1 8 8)) (data (bits $1 16 8))
        (msg (@packet k seq data (bits $1 24 8)))
        (used (bits $0 40 4)) (page (@pages used 0 1 0))
        (job (putbits (putbits (putbits (putbits $0 8 8 data) 48 8 seq) 40 4 page) 46 2 1))
-       (previous (bits (@readpair $2) 8 8))
+       (previous (bits $2 8 8))
        (next (band (w+ previous 1) 255))
        (fresh (== seq next))
        (submit (sel fresh (sel (== page 1) (@action job 81) (@action $0 66)) (@action $0 68)))
@@ -130,25 +131,27 @@ fn release_slot 2:
 ; A lost prior record can invalidate the sequence between enqueue and commit.
 ; Drop the stale job without writing, so ingress can resynchronize.
 fn prepare 2:
- (let ((seq (bits $0 48 8)) (old (bits (@readpair $1) 8 8)))
+ (let ((seq (bits $0 48 8)) (old (bits $1 8 8)))
    (sel (== seq (band (w+ old 1) 255))
      (@action (putbits $0 46 2 3) 67) (@release_slot $0 68)))
 
 fn ack 2:
  (let ((expected (bor (<< (bits $0 48 8) 8) (bits $0 8 8)))
        (retry (putbits (putbits $0 46 2 2) 56 1 1)))
-   (sel (== (@readpair $1) expected) (@release_slot $0 65)
+   (sel (== $1 expected) (@release_slot $0 65)
      (sel (== (bits $0 56 1) 0) (@action retry 82) (@release_slot $0 68))))
 
 ; Step arguments are state, frame (-1 for no input), journal and trial result.
 ; Cursor moves after a grant. Only the board can supply trial evidence.
+; Every service runs on every tick, so decode the journal once for all of them.
 fn step 4:
  (let ((tag (bits $0 46 2)) (ready (sel (== tag 0) (sel (== $1 -1) 0 1) (<< 1 tag)))
        (task (@pick ready (bits $0 44 2) 0 0))
+       (pair (@readpair $2))
        (s (putbits $0 44 2 (band (w+ tag 1) 3)))
-       (out (sel (== task 1) (@accept s $1 $2 $3)
+       (out (sel (== task 1) (@accept s $1 pair $3)
             (sel (== task 2) (@worker s)
-            (sel (== task 4) (@prepare s $2) (@ack s $2))))))
+            (sel (== task 4) (@prepare s pair) (@ack s pair))))))
    (sel (== (@grant task (<< 1 tag)) 0) (@action $0 0) out))
 
 ; Egress can send a committed result (A) or the next sequence (I).

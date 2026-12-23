@@ -1,0 +1,61 @@
+!bf2 meta_product_step
+; Totality-proven policy for evolving the products built in BAIFAI: the OS, the web server and the database.
+; A product changes only for a measured need. One change is judged at a time against the admitted revision.
+
+; ($0 value, $1 bound, $2 lower is better) -> distance from the bound in ppm of the bound, 0 when met.
+fn gap_ppm(I I B)->I:
+  (let ((v (clamp $0 0 1000000000000))
+        (b (clamp $1 0 1000000000000))
+        (d (if $2 (ssub v b) (ssub b v))))
+    (if (<= d 0) 0 (clamp (sdiv_or (smul d 1000000) (clamp b 1 1000000000000) 0) 1 100000000)))
+
+; ($0 before, $1 after, $2 lower is better) -> gain in ppm of the earlier value, negative for a loss.
+fn gain_ppm(I I B)->I:
+  (let ((b (clamp $0 0 1000000000000))
+        (a (clamp $1 0 1000000000000))
+        (d (if $2 (ssub b a) (ssub a b))))
+    (clamp (sdiv_or (smul d 1000000) (clamp b 1 1000000000000) 0) -100000000 100000000))
+
+; ($0 checks passed, $1 broken floors, $2 metrics worse than the admitted revision, $3 need met,
+;  $4 gain on the needed metric in ppm, $5 measurement noise in ppm) -> (admit, reason)
+fn judge(B I I B I I)->(* B S):
+  (if (== $0 false) (tup false "checks_failed")
+    (if (> $1 0) (tup false "floor_broken")
+      (if (> $2 0) (tup false "another_metric_regressed")
+        (if (<= $4 (clamp $5 10000 1000000)) (tup false "no_measured_gain")
+          (if $3 (tup true "need_met") (tup true "improved_need_still_open"))))))
+
+; Worst harm first: 3 loses or exposes data, 2 is visible to a user, 1 costs resources. Then the widest gap.
+fn rank(I I)->I:(+ (* (clamp $0 1 3) 1000000000) (clamp $1 0 100000000))
+
+; ($0 broken floors, $1 revision not judged yet, $2 needs that can start, $3 needs waiting on something else)
+fn next_step(I B I I)->S:
+  (if (> $0 0) "repair"
+    (if $1 "judge"
+      (if (> $2 0) "evolve"
+        (if (> $3 0) "wait" "hold"))))
+
+test gaps:(do
+  (assert (== (@gap_ppm 3161 1580 true) 1000632))
+  (assert (== (@gap_ppm 1580 1580 true) 0))
+  (assert (== (@gap_ppm 0 1 false) 1000000))
+  (assert (== (@gap_ppm 5 0 true) 5000000))
+  (assert (== (@gain_ppm 1000 900 true) 100000))
+  (assert (== (@gain_ppm 1000 900 false) -100000)))
+
+test verdicts:(do
+  (assert (== (@judge true 0 0 true 180000 0) (tup true "need_met")))
+  (assert (== (@judge true 0 0 false 180000 0) (tup true "improved_need_still_open")))
+  (assert (== (.1 (@judge false 0 0 true 180000 0)) "checks_failed"))
+  (assert (== (.1 (@judge true 1 0 true 180000 0)) "floor_broken"))
+  (assert (== (.1 (@judge true 0 1 true 180000 0)) "another_metric_regressed"))
+  (assert (== (.1 (@judge true 0 0 true 10000 0)) "no_measured_gain"))
+  (assert (== (.1 (@judge true 0 0 true 180000 250000)) "no_measured_gain")))
+
+test steps:(do
+  (assert (== (@next_step 1 true 1 1) "repair"))
+  (assert (== (@next_step 0 true 1 1) "judge"))
+  (assert (== (@next_step 0 false 1 1) "evolve"))
+  (assert (== (@next_step 0 false 0 1) "wait"))
+  (assert (== (@next_step 0 false 0 0) "hold"))
+  (assert (> (@rank 2 1) (@rank 1 100000000))))

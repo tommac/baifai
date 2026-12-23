@@ -28,7 +28,9 @@ SHF_WRITE = 0x1
 SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
 PT_LOAD = 1
+PT_GNU_STACK = 0x6474E551
 PF_X = 1
+PF_W = 2
 PF_R = 4
 
 R_AARCH64_NONE = 0
@@ -394,13 +396,14 @@ def link_pure_python(
     has_ro = len(rodata_buf) > 0
     phdrs = []
     # File layout: 64B ehdr + N*56B phdrs, aligned to 4096 for .text
-    phnum = 2 if has_ro else 1
     text_foff = 4096
     ro_foff = align_up(text_foff + len(text_buf), 4096) if has_ro else text_foff + len(text_buf)
 
     phdrs.append((PT_LOAD, PF_R | PF_X, text_foff, text_vma, text_vma, len(text_buf), len(text_buf), 4096))
     if has_ro:
         phdrs.append((PT_LOAD, PF_R, ro_foff, rodata_vma, rodata_vma, len(rodata_buf), len(rodata_buf), 4096))
+    # State that no stack may execute. The Pi image check requires it.
+    phdrs.append((PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 0, 0))
 
     strtab = bytearray(b"\x00")
     symtab = bytearray(b"\x00" * 24)
@@ -496,7 +499,11 @@ def link_pure_python(
 
     if map_out is not None:
         lines = ["             VMA              LMA     Size Align Out     In      Symbol"]
-        for name, (vma, _, _, size) in sorted(global_syms.items(), key=lambda kv: (kv[1][0], kv[0])):
+        # The emulator checks also locate local labels, such as the banner in the boot shim.
+        named = [(vma, name, size) for name, (vma, _, _, size) in global_syms.items()]
+        named += [(vma, name, size) for name, vma, _, info, size in local_syms
+                  if name and not name.startswith("$") and info & 15 <= 2]
+        for vma, name, size in sorted(named):
             lines.append(f"{vma:16x} {vma:16x} {size:8x}     1 {name}")
         map_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

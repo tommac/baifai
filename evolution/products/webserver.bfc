@@ -1,0 +1,21 @@
+
+; Fixed product workload, appended to the server policy. One test is one request through every
+; decision the transport asks for, in the order of native/standalone/origin.go. Never change it
+; together with the policy.
+fn wl_files()->Files:
+  (map_put (map_put (map_put (map_put (map_new S I) "/404.html" 0) "/" 1) "/docs/index.html" 2) "/docs/" 2)
+fn wl_request(S S S S)->(* S I S):
+  (let ((p (@policy $0 $1 true false false false))
+        (r (@route false $0 $1 $2 (@wl_files)))
+        (s (.0 r))
+        (page (| (== s 200) (== s 404)))
+        (mode (if page (@representation s "text/html" 4096 true false) ""))
+        (c (if (& page (!= $3 "")) (@conditional s $3 "tag") s)))
+    (tup (.0 p) c mode))
+test wl_get:(assert (== (@wl_request "baifai.dev" "GET" "/docs/" "") (tup "static" 200 "gzip")))
+test wl_head:(assert (== (@wl_request "baifai.dev" "HEAD" "/docs/" "") (tup "static" 200 "gzip")))
+test wl_cached:(assert (== (@wl_request "baifai.dev" "GET" "/docs/" "tag") (tup "static" 304 "gzip")))
+test wl_redirect:(assert (== (@wl_request "baifai.dev" "GET" "/docs" "") (tup "static" 301 "")))
+test wl_missing:(assert (== (@wl_request "baifai.dev" "GET" "/absent" "") (tup "static" 404 "gzip")))
+test wl_method:(assert (== (@wl_request "baifai.dev" "POST" "/docs/" "") (tup "static" 405 "")))
+test wl_stranger:(assert (== (@wl_request "other.example" "GET" "/" "") (tup "deny" 403 "")))
