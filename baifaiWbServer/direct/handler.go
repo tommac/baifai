@@ -69,7 +69,7 @@ func (l *listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	if r.URL.IsAbs() || !strings.HasPrefix(r.RequestURI, "/") ||
-		len(r.Method) > 32 || strings.ContainsAny(r.RequestURI, "\\#\r\n") || r.Header.Get("Upgrade") != "" {
+		len(r.Method) > 32 || strings.ContainsAny(r.RequestURI, " \\#\r\n") || r.Header.Get("Upgrade") != "" {
 		w.WriteHeader(400)
 		return
 	}

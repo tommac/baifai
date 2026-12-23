@@ -27,6 +27,8 @@ OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 GIT = "https://github.com/tommac/baifai"
 ADAMANT = "https://github.com/tommac/adamant"
 ADAMANT_LIVE = "https://adamant.baifai.dev"
+EXPERIMENTAL = "**Experimental.** Adamant OS is research software. Do not use it for production workloads or sensitive data. Interfaces and on-disk formats may change without notice.\n\n"
+EXPERIMENTAL_AWS = "**Experimental on AWS.** Use a non-production AWS account or an isolated VPC, and terminate the instance when you finish."
 BEACON = GIT + "/tree/main/baifaiWbServer"
 BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
@@ -50,8 +52,8 @@ PAGES = {
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
-    "adamant": ("Adamant", "Bare-metal ARM64 cloud operating system, Merkle storage engine and zero-key-export Let's Encrypt TLS 1.3 Beacon runtime written in BAIFAI for AWS Graviton."),
-    "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into Adamant on AWS Graviton."),
+    "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system, Merkle storage engine and zero-key-export Let's Encrypt TLS 1.3 Beacon runtime written in BAIFAI for AWS Graviton."),
+    "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
     "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
@@ -199,13 +201,25 @@ def home(report):
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-23">Dec 23, 2026</time>
+<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
 <a href="/projects/">Projects in BAIFAI: Kill the Room 4K &amp; Skyreef {icon("arrow")}</a>
-<a href="/adamant/">Adamant: zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
+<a href="/adamant/">Adamant (experimental): zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
 <a href="/story/#baifai-os">BAIFAI OS for Raspberry Pi {icon("arrow")}</a>
 <a href="/benchmarks/#verified-tasks">BAIFAI and Rattle proof costs {icon("arrow")}</a>
 </nav>
+<section class="wrap overview" aria-label="Executive overview">
+<article><strong>What BAIFAI is</strong>
+<p>BAIFAI (By AI, For AI) pairs a 62-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a 171,823-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
+<a class="textlink" href="/docs/language/">Language architecture {icon("arrow")}</a></article>
+<article><strong>Why agents ship faster</strong>
+<p>Agents inspect or patch individual functions by <code>NodeId</code> without replaying whole files, eliminate delimiter and bit-mask repairs with <code>!bf2p</code> and <code>bitstruct</code> layouts, and prove zero-crash totality (<code>baifai build-total</code>) or receive concrete counterexample inputs before deployment across bare-metal OS, server, and 4K simulation workloads.</p>
+<a class="textlink" href="/agents/#why-baifai-and-how-it-evolves">Agent workflow &amp; benefits {icon("arrow")}</a></article>
+<article><strong>Two-tier self-evolution</strong>
+<p>BAIFAI evolves on two stratified tiers: signed <code>EvolutionReceipt</code>s, Bayesian Thompson Sampling, and <code>GeneCapsule</code>s evolve language extensions, while Tier-1 totality-proven BAIFAI policy capsules (metabolic tax, triage, study scope, onboarding guides, and discovery) evolve the meta-infrastructure itself—advancing their pinned <code>program_id</code> only when they beat the incumbent on paired token benchmarks under immutable Tier-0 safety floors.</p>
+<a class="textlink" href="/story/#self-evolving-meta-infrastructure">How BAIFAI evolves {icon("arrow")}</a></article>
+</section>
 <section class="wrap demo" aria-labelledby="demo-title">
 <div class="lesson"><h2 id="demo-title">BAIFAI by example</h2>
 <div id="choices">{tabs}</div></div>
@@ -214,10 +228,10 @@ def home(report):
 <section class="principles"><div class="wrap"><h2>How BAIFAI works</h2><div class="features">{cards}</div></div></section>
 <section class="os-band" id="operating-system" aria-labelledby="os-title"><div class="wrap">
 <div class="os-head">
-<div><div class="eyebrow">Adamant · BAIFAI Operating System</div>
+<div><div class="eyebrow">Experimental · BAIFAI Operating System</div>
 <h2 id="os-title">Adamant: bare-metal ARM64 cloud OS, built for AI agents.</h2>
 <p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over zero-key-export Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 23-tool Plan 9 namespace portal (<code>/mcp</code>).</p></div>
-<div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Start on AWS {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
+<div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Try on AWS (experimental) {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
 </div>
 <div class="os-cards">
 <article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. A hardware-seeded Plan 9 <code>/factotum</code> enclave holds NIST P-256 and Ed25519 keys (<code>403</code> non-exportable), signs Let's Encrypt CSRs in-enclave and mints attenuated <code>rfork</code> capability seals (<code>404</code> unmounted invisibility).</p></article>
@@ -276,6 +290,12 @@ def docbody(path):
             text = f"These guides target [revision {REV[:7]}]({SOURCE}) of the [public toolchain]({GIT}).\n\n"+text
     else:
         text = (HERE/"content"/(slug+".md")).read_text()
+    if path in ("adamant", "os"):
+        text = EXPERIMENTAL+text
+    if path == "adamant":
+        heading = "## Start an instance on AWS\n\n"
+        assert text.count(heading) == 1
+        text = text.replace(heading, heading+EXPERIMENTAL_AWS+"\n\n")
     if path == "story":
         notes = published("os/releases/os-pi3-2026-12-21.md", OS_REV)
         text = text.replace("@OS_RELEASE@", notes.rstrip())
@@ -385,8 +405,8 @@ def build(prover=None):
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
-- [Projects]({BASE}/projects/): Adamant OS 1.0, Beacon, Kill the Room (10-module `!bf2p` 4K simulation), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
-- [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, zero-key-export Let's Encrypt TLS 1.3 Beacon, binary ACP and 23-tool Plan 9 MCP with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
+- [Projects]({BASE}/projects/): Adamant OS 1.0 (experimental), Beacon, Kill the Room (10-module `!bf2p` 4K simulation), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
+- [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 (experimental, not for production) — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, zero-key-export Let's Encrypt TLS 1.3 Beacon, binary ACP and 23-tool Plan 9 MCP with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
 - [BAIFAI Operating System]({BASE}/os/): overview connecting the Raspberry Pi 3B cooperative kernel and Adamant OS.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).
 - [Pass checks and ARM64 evidence]({BASE}/docs/verification/#compiler-pass-checks) at [revision {CHECKS_REV[:7]}]({CHECKS}).

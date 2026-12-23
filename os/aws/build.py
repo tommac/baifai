@@ -39,7 +39,7 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
-def find_toolchain(out_dir: Path) -> tuple[Path, Path, Path]:
+def find_toolchain(out_dir: Path) -> tuple[Path, Path]:
     cli = out_dir / "toolchain/baifai"
     if not cli.exists():
         cli = ROOT / "target/release/baifai"
@@ -47,19 +47,12 @@ def find_toolchain(out_dir: Path) -> tuple[Path, Path, Path]:
     if not guest.exists():
         guest = ROOT / "target/baifai/rebuilt.bf"
     require(cli.is_file() and guest.is_file(), "missing BAIFAI CLI or rebuilt guest compiler")
-
-    host_triple = subprocess.check_output(["rustc", "-vV"], text=True)
-    triple = next(line.split()[1] for line in host_triple.splitlines() if line.startswith("host:"))
-    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    llvm_bin = sysroot / "lib/rustlib" / triple / "bin"
-    require((llvm_bin / "rust-lld").is_file() and (llvm_bin / "rust-objcopy").is_file(),
-            "missing rust-lld or rust-objcopy")
-    return cli, guest, llvm_bin
+    return cli, guest
 
 
 def build(out_dir: Path, run_lean: bool = True) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cli, guest, llvm_bin = find_toolchain(out_dir)
+    cli, guest = find_toolchain(out_dir)
     guest_sha = sha256_file(guest)
     env = dict(os.environ, BAIFAI_COMPILER=str(guest))
 
@@ -123,15 +116,13 @@ def build(out_dir: Path, run_lean: bool = True) -> dict:
     payload_path = out_dir / "payload.bin"
     subprocess.run(
         [
-            str(llvm_bin / "rust-lld"), "-flavor", "gnu",
-            f"-Map={map_path}", "-T", str(ROOT / "os/aws/layout.ld"),
-            str(out_dir / "boot.o"), str(out_dir / "kernel.o"), str(out_dir / "site.o"),
+            sys.executable, "-B", str(ROOT / "native/elf_link.py"),
+            "-T", str(ROOT / "os/aws/layout.ld"),
+            "--map", str(map_path),
+            "--binary", str(payload_path),
             "-o", str(elf_path),
+            str(out_dir / "boot.o"), str(out_dir / "kernel.o"), str(out_dir / "site.o"),
         ],
-        check=True, timeout=60,
-    )
-    subprocess.run(
-        [str(llvm_bin / "rust-objcopy"), "-O", "binary", str(elf_path), str(payload_path)],
         check=True, timeout=60,
     )
 

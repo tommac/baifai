@@ -1441,8 +1441,7 @@ fn expand_polish_fn(chunk: &[PTok], ctx: &SchemaCtx) -> Result<String, Diagnosti
     }
 
     // Optional contracts `~ <polish>`, `pre <polish>`, `post <polish>` and optional `:` / `=`
-    loop {
-        let Some(t) = chunk.get(i) else { break };
+    while let Some(t) = chunk.get(i) {
         match t.text.as_str() {
             "~" | "dec" => {
                 i += 1;

@@ -70,8 +70,10 @@ def measure_core():
     require(index + "\n" == (ROOT / "docs/discovery.json").read_text(), "discovery index drift")
     descriptor = json.loads(index)
     ops = json.loads(full)["opcodes"]
-    body = (ROOT / "src/ir.rs").read_text().split("pub fn opcode_name(", 1)[1].split("pub fn operands(", 1)[0]
-    actual = re.findall(r'=>\s*"([a-z_0-9]+)"', body)
+    compiler_doc = json.loads((ROOT / "compiler/compiler.bf2.json").read_text())
+    op_decl = next(d for d in compiler_doc["declarations"] if d.get("bind") == "wire.opcode_table")
+    actual = [ins[2] for blk in op_decl["body"]["b"] for ins in blk.get("i", [])
+              if len(ins) >= 3 and ins[1] == "const_str"]
     require(sorted(ops) == sorted(actual) and descriptor["ops"] == ops
             and descriptor["compact"] == json.loads(full)["compact_wire_intrinsics"],
             "opcode or compact vocabulary mismatch")

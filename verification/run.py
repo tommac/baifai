@@ -65,9 +65,9 @@ def lean(src, count=None, output=None):
 def prepare():
     dest = OUT / "BAIFAIProver"
     dest.mkdir(parents=True, exist_ok=True)
-    run("cargo", "build", "--locked", "--offline", "--release", "--example", "capture")
-    run("cargo", "build", "--locked", "--offline", "--release", "--manifest-path",
-        PROVER / "Cargo.toml", "--target-dir", PROVER_TARGET)
+    if not (ROOT / "target/release/examples/capture").is_file():
+        run("make", "host")
+    run("make", "-C", PROVER, "build", f"TARGET_DIR={PROVER_TARGET}", f"BAIFAI_REPO={ROOT}")
     formal = PROVER / "formal"
     for name in ["Trace", "Rename", "Pipeline"]:
         lean(formal / f"BAIFAIProver/{name}.lean", output=(formal, dest / f"{name}.olean"))

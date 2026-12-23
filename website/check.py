@@ -155,7 +155,10 @@ def check_adamant_os():
     assert ADAMANT in home and ADAMANT_LIVE in home
     assert "0 bytes of C, 0 bytes of Rust" in home
     adamant_page = (OUT/"adamant/index.html").read_text()
+    assert '<div class="eyebrow">Experimental · BAIFAI Operating System</div>' in home
     for expected in (
+        "<strong>Experimental.</strong> Adamant OS is research software",
+        "<strong>Experimental on AWS.</strong>",
         ADAMANT,
         f"{ADAMANT}/releases/tag/v1.0.1",
         f"{ADAMANT}/blob/main/cloud/aws/marketplace/cloudformation.yaml",
@@ -180,6 +183,7 @@ def check_adamant_os():
         assert expected in adamant_page, expected
     os_page = (OUT/"os/index.html").read_text()
     for expected in (
+        "<strong>Experimental.</strong> Adamant OS is research software",
         'href="/adamant/"',
         'href="/webserver/"',
         'href="/story/#baifai-os"',
@@ -357,9 +361,15 @@ def check_discovery(pages):
     assert service["catalog"] == BASE+"/agents/catalog.json"
     ids = {d["id"] for d in catalog}
     assert len(ids) == len(catalog) and {"/","/agents/#connect-with-mcp","/agents/#inspect-a-typed-hole",
+                                          "/agents/#why-baifai-and-how-it-evolves",
+                                          "/story/#self-evolving-meta-infrastructure",
                                           "/examples/#hello","/docs/language/"} <= ids
     assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
     by_id = {d["id"]: d["text"] for d in catalog}
+    assert len(by_id["/"].encode()) >= 1500
+    for phrase in ("62-opcode typed SSA binary graph", "baifai build-total",
+                   "Tier-1 totality-proven BAIFAI policy capsules"):
+        assert phrase in by_id["/"], phrase
     assert "Beacon" in by_id["/webserver/"] and BEACON in by_id["/webserver/"]
     assert not any("Powered by Beacon" in doc["text"] for doc in catalog)
     assert "/story/#compiler-and-arm64" in ids

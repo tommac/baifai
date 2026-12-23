@@ -1,0 +1,65 @@
+!bf2 meta_guide_profiles
+; Tier-1 totality-proven BAIFAI policy for compact onboarding guides and
+; budget-aware profile selection. Keeps "first" frozen at 25 bytes (13 o200k_base tokens).
+
+fn select_profile(S I)->S:
+  (if (<= $1 20) "first"
+    (case $0
+      (("first" "int" "adt" "total" "core" "game" "bitstruct" "verify" "meta") $0)
+      (("os" "register" "pte" "packed") "bitstruct")
+      (("proof" "contract" "termination") "verify")
+      (("sim" "bf2p" "shader") "game")
+      (("policy" "evolution" "ranking") "meta")
+      (("tree" "parser" "sum") "adt")
+      (("wire" "json" "ssa") "core")
+      (_ "int")))
+
+fn guide_text(S)->S:
+  (case $0
+    ("first" "fn f 2:(sadd $0 $1) clamp")
+    ("int" "fn f 3:(+ $0 $1) ops:+ - * < == & | if sel clamp sadd sdiv_or bits putbits; (fold (range a n) z @g x)->g(acc,i,x)")
+    ("adt" "T0=(* '0 '1); adt E=Lit(I)|Add(E E); fn f(I)->R<S,I>:(|> (@g $0)? (sadd 1) ok); (cata e 0 ((Lit x) x) ((Add a b) (sadd a b)))")
+    ("total" "fn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)")
+    ("core" "{\"ir_version\":2,\"name\":\"m\",\"type_pool\":[{\"sum\":[\"str\",\"i64\"]}],\"declarations\":[{\"k\":\"fn\",\"bind\":\"f\",\"in\":[\"i64\"],\"out\":0,\"eff\":[],\"body\":{\"b\":[{\"p\":[],\"i\":[[0,\"inj\",1,0,\"$0\"]],\"t\":[\"ret\",\"%0\"]}]}}]}")
+    ("game" "!bf2p m; !rec R(x:I y:I); !fn f(R I)->R %nx = sadd $0.x $1 ret (upd R $0 x %nx)")
+    ("bitstruct" "(bitstruct Pte (valid 0 1 B) (rw 1 1 B) (pfn 12 36)); fn p(I)->I:(putfield Pte $0 valid true rw false)")
+    ("verify" "fn step(I)->I ~ (clamp $0 0 64) ? (>= $0 0) ! (>= $ret 0):(if (<= $0 0) 0 (@step (ssub $0 1)))")
+    ("meta" "!bf2 policy; fn score(I I)->I:(sadd (clamp $0 0 500) $1); test t:(assert (== (@score 10 5) 15))")
+    (_ ""))
+
+fn required_intrinsics(S)->[S]:
+  (case $0
+    ("first" (list S "fn 0..8:e" "clamp" "sadd"))
+    ("int" (list S "fn 0..8:e" "clamp" "sadd" "sdiv_or" "bits" "putbits" "range" "fold"))
+    ("adt" (list S "adt" "?" "|>" "cata" "map" "filter" "fold" "tabulate" "scan"))
+    ("total" (list S "sadd" "ssub" "smul" "sdiv_or" "clamp" "bi" "cata" "range" "fold"))
+    ("core" (list S))
+    ("game" (list S "!bf2p" "!rec" "!tbl" "!codec" "!fsm" "!use" "upd" "swar_dot4"))
+    ("bitstruct" (list S "bitstruct" "field" "putfield" "field_offset" "b2i"))
+    ("verify" (list S "clamp" "ssub"))
+    ("meta" (list S "clamp" "sadd" "case"))
+    (_ (list S)))
+
+fn required_opcodes(S)->[S]:
+  (case $0
+    ("first" (list S "add"))
+    ("int" (list S "add" "sub" "mul" "lt" "eq" "and" "or" "sel"))
+    ("adt" (list S "tup" "proj" "inj"))
+    ("total" (list S "assert"))
+    ("core" (list S "add" "call" "tup" "proj" "inj" "hole"))
+    ("game" (list S "tup" "proj"))
+    ("bitstruct" (list S "bit_and" "bit_or" "shl" "ushr" "sel"))
+    ("verify" (list S "le" "ge" "call_self"))
+    ("meta" (list S "add" "eq" "assert"))
+    (_ (list S)))
+
+test frozen_first_and_selection:(do
+  (assert (== (@guide_text "first") "fn f 2:(sadd $0 $1) clamp"))
+  (assert (== (str_len (@guide_text "first")) 25))
+  (assert (== (@select_profile "os" 16) "first"))
+  (assert (== (@select_profile "os" 64) "bitstruct"))
+  (assert (== (@select_profile "proof" 64) "verify"))
+  (assert (== (@select_profile "policy" 64) "meta"))
+  (assert (== (@guide_text "unknown") ""))
+  (assert (> (str_len (@guide_text "bitstruct")) 40))
+  (assert (== (list_len (@required_intrinsics "bitstruct")) 5)))

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -29,6 +30,15 @@ type limiter struct {
 }
 
 func (l *limiter) admit(ip string, now time.Time) bool {
+	// One IPv6 subscriber holds at least a /64. Budget that network as one
+	// peer. IPv4 keeps the full address, also in its IPv6-mapped form.
+	if a, err := netip.ParseAddr(ip); err == nil {
+		if a = a.Unmap().WithZone(""); a.Is6() {
+			p, _ := a.Prefix(64)
+			a = p.Addr()
+		}
+		ip = a.String()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.peers == nil {
@@ -114,6 +124,9 @@ func application(transport http.RoundTripper, limit int64, timeout time.Duration
 			out.URL.Scheme = "http"
 			out.URL.Host = "127.0.0.1:8080"
 			out.Host = p.In.Host
+			// The listener takes no decision from an application query. Keep
+			// the original bytes, not the proxy's re-encoded parameters.
+			out.URL.RawQuery = p.In.URL.RawQuery
 			for k := range out.Header {
 				if strings.HasPrefix(strings.ToLower(k), "x-forwarded-") {
 					out.Header.Del(k)

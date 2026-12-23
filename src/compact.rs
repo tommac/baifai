@@ -4778,7 +4778,7 @@ impl<'a> RegionBuilder<'a> {
                 return Ok(Operand::I64(i64::from(field.offset)));
             }
             "putfield" => {
-                if args.len() < 4 || args.len() % 2 != 0 {
+                if args.len() < 4 || (args.len() & 1) != 0 {
                     return Err(syntax_err(
                         sp,
                         "expected (putfield Layout word field value ...)",
@@ -4789,12 +4789,18 @@ impl<'a> RegionBuilder<'a> {
                     return Err(syntax_err(args[1].span(), "putfield requires an i64 word"));
                 }
                 let mut seen = BTreeSet::new();
-                for pair in args[2..].chunks_exact(2) {
-                    let field = self.mb.tenv.packed_field(&args[0], &pair[0])?;
+                for pair in args[2..].chunks(2) {
+                    let [k_form, v_form] = pair else {
+                        return Err(syntax_err(
+                            sp,
+                            "expected (putfield Layout word field value ...)",
+                        ));
+                    };
+                    let field = self.mb.tenv.packed_field(&args[0], k_form)?;
                     if !seen.insert(field.offset) {
-                        return Err(syntax_err(pair[0].span(), "duplicate putfield entry"));
+                        return Err(syntax_err(k_form.span(), "duplicate putfield entry"));
                     }
-                    let mut val = self.lower_expr(&pair[1], locals)?;
+                    let mut val = self.lower_expr(v_form, locals)?;
                     if matches!(field.kind, FieldKind::Boolean)
                         && self.operand_type(&val) == Type::Bool
                     {
@@ -4804,7 +4810,7 @@ impl<'a> RegionBuilder<'a> {
                         );
                     } else if self.operand_type(&val) != Type::I64 {
                         return Err(syntax_err(
-                            pair[1].span(),
+                            v_form.span(),
                             "putfield value must match field type (i64 or bool for B)",
                         ));
                     }

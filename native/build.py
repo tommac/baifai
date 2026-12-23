@@ -38,13 +38,9 @@ def build(path):
         ir = run(HOST, "inspect", "kernel.bf", "--source", "--no-cache")
         (d / "kernel.json").write_bytes(ir)
         run(sys.executable, "-B", ROOT / "os/pi3/backend.py", "kernel.json", d)
-        triple = next(line.split()[1] for line in run("rustc", "-vV").decode().splitlines()
-                      if line.startswith("host:"))
-        llvm = Path(run("rustc", "--print", "sysroot").decode().strip()) / "lib/rustlib" / triple / "bin"
         run("clang", "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-c", "kernel.S", "-o", "kernel.o")
-        run(llvm / "rust-lld", "-flavor", "gnu", "-T", ROOT / "native/library.ld",
-            "kernel.o", "-o", "kernel.elf")
-        run(llvm / "rust-objcopy", "-O", "binary", "kernel.elf", "kernel8.img")
+        run(sys.executable, "-B", ROOT / "native/elf_link.py", "-T", ROOT / "native/library.ld",
+            "--binary", "kernel8.img", "-o", "kernel.elf", "kernel.o")
         result = validate.verify_build(d, HOST, GUEST)
         validate.require(result["guest_sha256"] == cert["output_sha256"] and
                          result["compiler_sha256"] == cert["compiler_sha256"] and

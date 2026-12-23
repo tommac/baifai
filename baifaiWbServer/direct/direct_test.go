@@ -198,7 +198,7 @@ func TestBooksetter(t *testing.T) {
 		return call(ctx, p)
 	}
 	data := strings.Repeat("private", 28000)
-	path := "/private/file?signature=private%2B"
+	path := "/private/file?signature=private%2B&a=1;b=2&q=100%"
 	hits := 0
 	var method string
 	rt := roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -230,6 +230,16 @@ func TestBooksetter(t *testing.T) {
 		if w.Code != 201 || w.Body.String() != "ok" || w.Header().Get("Set-Cookie") != "session=private" || w.Header().Get("Strict-Transport-Security") == "" || w.Header().Get("Content-Security-Policy") != "" {
 			t.Fatal(verb, w.Code)
 		}
+	}
+	// HTTP/2 can carry a space that an HTTP/1.1 request line cannot. It must
+	// never be copied into the backend's request line.
+	spaced := httptest.NewRequest("POST", "/private", strings.NewReader("x"))
+	spaced.Host, spaced.TLS = book, &tls.ConnectionState{ServerName: book}
+	spaced.RequestURI, spaced.URL.RawQuery = "/private?a=b c", "a=b c"
+	rejected := httptest.NewRecorder()
+	l.ServeHTTP(rejected, spaced)
+	if rejected.Code != 400 {
+		t.Fatal("space in request target", rejected.Code)
 	}
 	for _, size := range []int64{-1, int64(len(data) + 1)} {
 		r := httptest.NewRequest("POST", path, strings.NewReader(data+"x"))
@@ -337,5 +347,11 @@ func TestBudget(t *testing.T) {
 	if !q.admit("one", now) || !q.admit("one", now) || q.admit("one", now) ||
 		!q.admit("two", now) || !q.admit("one", now.Add(100*time.Millisecond)) {
 		t.Fatal("per-peer rate or refill")
+	}
+	q = limiter{rate: 10, burst: 2}
+	if !q.admit("2001:db8:1:2::1", now) || !q.admit("2001:db8:1:2:ffff::2", now) || q.admit("2001:db8:1:2::3", now) ||
+		!q.admit("2001:db8:1:3::1", now) || !q.admit("192.0.2.1", now) || !q.admit("::ffff:192.0.2.1", now) ||
+		q.admit("192.0.2.1", now) || !q.admit("192.0.2.2", now) || len(q.peers) != 4 {
+		t.Fatal("one budget per IPv6 /64 and per IPv4 address")
 	}
 }

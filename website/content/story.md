@@ -62,7 +62,7 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 
 <div class="story-line" id="adamant-os">
 <time datetime="2026-12-22">December 22, 2026</time>
-<h3>A bare-metal cloud OS with no shell</h3>
+<h3>An experimental bare-metal cloud OS with no shell</h3>
 <p>Moving from the Raspberry Pi emulator kernel to a live AWS EC2 Graviton instance forced a question: what do <code>ssh</code>, <code>telnet</code> and <code>bash</code> become when humans never log into the operating system? In <a href="/adamant/">Adamant OS 1.0</a>, port 22 and interactive shells disappear. Authorized AI agents connect over Native TLS 1.3 (<code>:443</code>) using 64-byte binary state-vector frames (<code>/_acp</code>) or a 23-tool Plan 9 namespace portal (<code>/mcp</code>, including an open zero-token public knowledge and telemetry view at <code>https://adamant.baifai.dev/mcp</code>) guarded by a hardware-seeded <code>/factotum</code> NIST P-256 and Ed25519 enclave and attenuated per-agent <code>rfork</code> capability seals.</p>
 <p>All 117 BAIFAI functions across 19 modules passed <code>build-total</code> and 132 Lean 4 machine-code equivalence theorems (0 bytes of C, 0 bytes of Rust). Enforcing the 4-level ARMv8 <code>W^X</code> page tables (8,229 4 KiB pages) in Unicorn caught a 64-bit/32-bit stack-slot overlap in the AArch64 assembly portal before cloud boot. When Apple <code>SecTrust</code> rejected an IP-bound Ed25519 certificate on iPhone, adding 4-limb Montgomery ECDSA P-256 (<code>0x0403</code>) and in-enclave Factotum CSR signing enabled zero-key-export Let's Encrypt HTTPS directly from bare-metal BAIFAI at <a href="https://adamant.baifai.dev/">adamant.baifai.dev</a>, recovering full Merkle NVMe state and its 4-certificate chain across live ARM PSCI hardware reboots in 2.65–3.18 seconds.</p>
 <p><a href="/adamant/">Explore the Adamant project</a> · <a href="https://adamant.baifai.dev/">Visit the live Graviton instance</a> · <a href="https://github.com/tommac/adamant">View Adamant on GitHub</a></p>
@@ -93,6 +93,12 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 The ray tracer took 6,688 tokens in compact form and 9,259 in editable JSON. The archived compiler reversed the result. Its compact form took 198,798 tokens and its editable JSON took 183,526. Both comparisons use the same tokenizer, `o200k_base`.
 
 That suggests a practical improvement. Could the toolchain choose the shortest representation for a given program and tokenizer? To accept that change, we would want the tool to pick a different format for each of these programs and recompile both to the same instructions. [Compare all five programs](/benchmarks/#formats).
+
+## Self-evolving meta-infrastructure
+
+When the evolutionary rules themselves—metabolic complexity tax, backlog triage, onboarding guides, paired study retirement and documentation discovery—were hardcoded in host adapters, tuning them risked silent drift or Goodhart self-reward hacking. BAIFAI now separates **Tier 0** (immutable constitutional anchors: independent Lean 4 proofs, guest fixed-point self-compilation, Ed25519 root-of-trust signatures, `safety_floor >= 0.50`, two-cluster culling quorum, `< 500`-token discovery cap and `<= 62` core opcodes) from **Tier 1** (**evolvable meta-infrastructure**).
+
+Each Tier-1 meta-policy (`evolution/model_scope.bfc`, `evolution/policies/tax_and_triage.bfc`, `evolution/policies/guide_profiles.bfc` and `evolution/policies/mcp_discovery.bfc`) is a totality-proven BAIFAI module compiled by `rebuilt.bf` and pinned by `program_id` in `evolution/meta_manifest.json`. Structured meta-friction observations (`evolution/meta_feedback.json`) record discovery tool turns, search displacements, onboarding repairs and build latency, and `baifai evolve meta promote` advances a policy pin only after the candidate proves `100%` total and beats the incumbent across paired tasks.
 
 ## How a change earns its place
 

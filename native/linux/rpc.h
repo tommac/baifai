@@ -237,7 +237,7 @@ static void rj_handshake(int discover, RjText requested) {
         rpc_text(rj_info);
     }
     rpc_text(",\"capabilities\":{\"tools\":{},\"resources\":{}},\"instructions\":"
-             "\"Search public BAIFAI documentation, fetch by result ID and cite the returned section URL.\"}");
+             "\"BAIFAI (By AI, For AI) is a typed, content-addressed, proof-carrying programming language and self-hosting compiler built for AI agents. Fetch id \\\"/\\\" for the executive overview, \\\"/agents/#why-baifai-and-how-it-evolves\\\" for why BAIFAI cuts agent token costs and how both the language and its Tier-1 BAIFAI meta-policies self-evolve under paired benchmarks, or call search and fetch any section ID and cite its returned https://baifai.dev/ URL.\"}");
 }
 
 static void rj_tool_error(int search) {

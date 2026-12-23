@@ -10,8 +10,6 @@ out=target/pi3
 mkdir -p "$out"
 make rebuild
 export BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf"
-host=$(rustc -vV | awk '/^host:/ {print $2}')
-llvm="$(rustc --print sysroot)/lib/rustlib/$host/bin"
 b=target/release/baifai
 # Keep optional strain state and generated files outside the source tree.
 root=$PWD
@@ -24,8 +22,7 @@ for name in boot kernel; do
     if [ "$name" = kernel ]; then file="$out/kernel.S"; fi
     clang --target=aarch64-none-elf -mcpu=cortex-a53 -c "$file" -o "$out/$name.o"
 done
-"$llvm/rust-lld" -flavor gnu -T "$src/layout.ld" "$out/boot.o" "$out/kernel.o" -o "$out/kernel.elf"
-"$llvm/rust-objcopy" -O binary "$out/kernel.elf" "$out/kernel8.img"
+python3 -B native/elf_link.py -T "$src/layout.ld" --binary "$out/kernel8.img" -o "$out/kernel.elf" "$out/boot.o" "$out/kernel.o"
 cp "$src/config.txt" "$out/"
 python3 -B native/validate.py "$out" > "$out/translation.json"
 wc -c "$out/kernel8.img"

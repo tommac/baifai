@@ -26,6 +26,8 @@ type fetchInput struct {
 	ID string `json:"id" jsonschema:"Exact section ID returned by search"`
 }
 
+const mcpInstructions = "BAIFAI (By AI, For AI) is a typed, content-addressed, proof-carrying programming language and self-hosting compiler built for AI agents. Fetch id \"/\" for the executive overview, \"/agents/#why-baifai-and-how-it-evolves\" for why BAIFAI cuts agent token costs and how both the language and its Tier-1 BAIFAI meta-policies self-evolve under paired benchmarks, or call search and fetch any section ID and cite its returned https://baifai.dev/ URL."
+
 func documentation(ctx context.Context, call exchange) (*mcp.Server, error) {
 	c, err := readCatalog(ctx, call)
 	if err != nil {
@@ -34,7 +36,7 @@ func documentation(ctx context.Context, call exchange) (*mcp.Server, error) {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name: "baifai-docs", Title: "BAIFAI documentation", Version: "1.0.0", WebsiteURL: publicURL + "/agents/",
 	}, &mcp.ServerOptions{
-		Instructions: "Search public BAIFAI documentation, fetch by result ID and cite the returned section URL.",
+		Instructions: mcpInstructions,
 		Logger:       slog.New(slog.DiscardHandler),
 	})
 	closed := false

@@ -57,6 +57,9 @@ func TestMCPClient(t *testing.T) {
 			if got := session.InitializeResult().ProtocolVersion; got != version {
 				t.Fatalf("negotiated %s, wanted %s", got, version)
 			}
+			if inst := session.InitializeResult().Instructions; !strings.Contains(inst, "Fetch id \"/\" for the executive overview") || !strings.Contains(inst, "/agents/#why-baifai-and-how-it-evolves") {
+				t.Fatalf("unexpected MCP instructions: %q", inst)
+			}
 			list, err := session.ListTools(ctx, nil)
 			if err != nil || len(list.Tools) != 2 {
 				t.Fatal("expected search and fetch", err)
@@ -247,6 +250,8 @@ func TestSearchRanking(t *testing.T) {
 		"CLI protocol":                     "/docs/protocol/",
 		"Skyreef":                          "/projects/#skyreef",
 		"Kill the Room":                    "/projects/#kill-the-room",
+		"why BAIFAI and how it evolves":    "/agents/#why-baifai-and-how-it-evolves",
+		"evolvable meta-infrastructure":    "/story/#self-evolving-meta-infrastructure",
 	}
 	if _, ok := c.byID["/prover/"]; ok {
 		cases["BAIFAI Prover"] = "/prover/"

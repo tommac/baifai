@@ -1,0 +1,83 @@
+!bf2 meta_tax_and_triage
+; Tier-1 totality-proven BAIFAI policy for metabolic complexity tax,
+; discovery-budget pressure, strain utility, friction triage, and paired pin admission.
+; All quantities use deterministic parts-per-million (1000000 = 1.0).
+
+fn gene_tax_ppm(I I)->I:
+  (let ((tok_pen (smul (clamp $0 0 2000) 150))
+        (byt_pen (smul (clamp $1 0 200000) 2)))
+    (clamp (sadd tok_pen byt_pen) 0 200000))
+
+fn discovery_pressure_ppm(I I I)->I:
+  (if (<= $0 0) 0
+    (let ((cap (clamp $2 1 10000))
+          (added (clamp $0 0 500))
+          (proj (sadd (clamp $1 0 10000) added)))
+      (if (>= proj cap) 200000
+        (let ((headroom (ssub cap proj)))
+          (if (>= headroom 50) 0
+            (clamp (sadd (smul (ssub 50 headroom) 2000) (smul added 500)) 0 200000))))))
+
+fn metabolic_tax_ppm(I I I I)->I:
+  (clamp (sadd (@gene_tax_ppm $0 $1) (@discovery_pressure_ppm $0 $2 $3)) 0 200000)
+
+fn strain_utility_ppm(I I I)->I:
+  (let ((rel (clamp $0 0 1000000))
+        (eff (clamp $1 -1000000 1000000))
+        (tax (clamp $2 0 200000)))
+    (ssub (sadd rel (sdiv_or eff 4 0)) tax))
+
+fn savings_unit(I)->I:
+  (sdiv_or (clamp $0 0 1000000) 100 0)
+
+fn weighted_savings(I S)->I:
+  (let ((u (clamp $0 0 10000)))
+    (case $1
+      ("ci_toolchain_drift" (* u 140))
+      ("discovery_turns" (* u 130))
+      ("search_displacement" (* u 125))
+      ("onboarding_repairs" (* u 120))
+      ("rebuild_latency_ms" (* u 115))
+      ("policy_hardcoding" (* u 110))
+      (_ (* u 100))))
+
+fn triage_priority(I I I S)->I:
+  (let ((id_score (* (clamp $0 0 50) 10000))
+        (obs_score (* (clamp $1 0 100) 1000))
+        (sav_score (clamp (@weighted_savings (@savings_unit $2) $3) 0 2000000)))
+    (+ id_score (+ obs_score sav_score)))
+
+; Tier-0 constitutional floor + paired benchmark dominance check:
+; ($0 total_proven, $1 safety_floor_ppm, $2 discovery_tokens, $3 opcode_count,
+;  $4 baseline_tokens_per_task, $5 candidate_tokens_per_task) -> (admit, reason)
+fn paired_gate_admit(B I I I I I)->(* B S):
+  (if (== $0 false) (tup false "candidate_not_total_proven")
+    (if (< $1 500000) (tup false "safety_floor_below_constitutional_min")
+      (if (>= $2 500) (tup false "discovery_budget_exceeded")
+        (if (> $3 62) (tup false "opcode_cap_exceeded")
+          (if (| (<= $4 0) (<= $5 0)) (tup false "invalid_paired_token_costs")
+            (if (>= $5 $4) (tup false "no_paired_token_improvement")
+              (tup true "admit")))))))
+
+test tax_parity:(do
+  (assert (== (@gene_tax_ppm 0 0) 0))
+  (assert (== (@gene_tax_ppm 10 500) 2500))
+  (assert (== (@gene_tax_ppm 2000 100000) 200000))
+  (assert (== (@strain_utility_ppm 950000 200000 2500) 997500)))
+
+test discovery_pressure:(do
+  (assert (== (@discovery_pressure_ppm 0 479 500) 0))
+  (assert (== (@discovery_pressure_ppm 5 400 500) 0))
+  (assert (== (@discovery_pressure_ppm 5 479 500) 70500))
+  (assert (== (@discovery_pressure_ppm 21 479 500) 200000))
+  (assert (== (@metabolic_tax_ppm 5 500 479 500) 72250)))
+
+test triage_and_gate:(do
+  (assert (> (@triage_priority 2 3 50000 "ci_toolchain_drift")
+             (@triage_priority 2 3 50000 "other")))
+  (assert (== (@paired_gate_admit true 750000 479 62 1865 782) (tup true "admit")))
+  (assert (== (.0 (@paired_gate_admit false 750000 479 62 1865 782)) false))
+  (assert (== (.1 (@paired_gate_admit true 499999 479 62 1865 782)) "safety_floor_below_constitutional_min"))
+  (assert (== (.1 (@paired_gate_admit true 750000 500 62 1865 782)) "discovery_budget_exceeded"))
+  (assert (== (.1 (@paired_gate_admit true 750000 479 63 1865 782)) "opcode_cap_exceeded"))
+  (assert (== (.1 (@paired_gate_admit true 750000 479 62 782 782)) "no_paired_token_improvement")))

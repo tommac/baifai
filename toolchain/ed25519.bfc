@@ -1,0 +1,1441 @@
+; Pure 62-opcode BAIFAI Cryptographic Engine: Hex, SHA-256, SHA-512, and RFC 8032 Ed25519.
+; Bit-for-bit identical to src/crypto.rs and 100% deductively total (FLAG_TOTAL_PROVEN).
+!bf2 ed25519
+
+type H8 = (* I I I I I I I I)
+type Fe = (* I I I I I I I I I I I I I I I I)
+type Ge = (* Fe Fe Fe Fe)
+type SigEntry = (* S S S)
+
+; ============================================================================
+; 1. Total Byte, Integer & Hex Primitives
+; ============================================================================
+
+fn byte_u(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((v) v))
+fn slice_u(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn str_slice_u(S I I)->S:(match (str_slice $0 $1 $2) ((_) "") ((v) v))
+fn lset_i([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((xs) xs))
+
+fn u8_byte(I)->Bytes:
+  (let ((idx (band $0 255)))
+    (@slice_u b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff" idx (w+ idx 1)))
+
+fn u16_le(I)->Bytes:
+  (bytes_concat (@u8_byte $0) (@u8_byte (>>> $0 8)))
+
+fn u32_le(I)->Bytes:
+  (bytes_concat (@u16_le $0) (@u16_le (>>> $0 16)))
+
+fn u64_le(I)->Bytes:
+  (bytes_concat (@u32_le $0) (@u32_le (>>> $0 32)))
+
+fn u32_be(I)->Bytes:
+  (bytes_concat
+    (bytes_concat (@u8_byte (>>> $0 24)) (@u8_byte (>>> $0 16)))
+    (bytes_concat (@u8_byte (>>> $0 8)) (@u8_byte $0)))
+
+fn u64_be(I)->Bytes:
+  (bytes_concat (@u32_be (>>> $0 32)) (@u32_be $0))
+
+fn u32_be_at(Bytes I)->I:
+  (bor
+    (bor (<< (@byte_u $0 $1) 24) (<< (@byte_u $0 (w+ $1 1)) 16))
+    (bor (<< (@byte_u $0 (w+ $1 2)) 8) (@byte_u $0 (w+ $1 3))))
+
+fn u64_be_at(Bytes I)->I:
+  (bor (<< (@u32_be_at $0 $1) 32) (@u32_be_at $0 (w+ $1 4)))
+
+fn hex_encode_step(S I Bytes)->S:
+  (let ((off (<< (@byte_u $2 $1) 1)))
+    (str_concat $0 (@str_slice_u "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff" off (w+ off 2))))
+
+fn hex_encode(Bytes)->S:
+  (fold (range 0 (bytes_len $0)) "" @hex_encode_step $0)
+
+fn is_ascii_ws(I)->B:
+  (| (== $0 32) (== $0 9) (== $0 10) (== $0 13) (== $0 11) (== $0 12))
+
+fn trim_bounds_step((* I I B) I Bytes)->(* I I B):
+  (let ((lo (.0 $0))
+        (hi (.1 $0))
+        (seen (.2 $0))
+        (ws (@is_ascii_ws (@byte_u $2 $1)))
+        (nxt (w+ $1 1)))
+    (if ws
+      (if seen $0 (tup nxt nxt false))
+      (if seen (tup lo nxt true) (tup $1 nxt true))))
+
+fn decode_nibble(I)->R<S,I>:
+  (if (& (>= $0 48) (<= $0 57))
+    (ok (w- $0 48))
+    (if (& (>= $0 97) (<= $0 102))
+      (ok (w- $0 87))
+      (if (& (>= $0 65) (<= $0 70))
+        (ok (w- $0 55))
+        (err "E_CRYPTO_HEX: invalid hex byte"))))
+
+fn hex_decode_step(R<S,Bytes> I Bytes)->R<S,Bytes>:
+  (let ((acc $0?)
+        (pos (<< $1 1))
+        (hi (@decode_nibble (@byte_u $2 pos))?)
+        (lo (@decode_nibble (@byte_u $2 (w+ pos 1)))?))
+    (ok (bytes_concat acc (@u8_byte (bor (<< hi 4) lo)))))
+
+fn hex_decode(S)->R<S,Bytes>:
+  (let ((raw (str_to_bytes $0))
+        (bnds (fold (range 0 (bytes_len raw)) (tup 0 0 false) @trim_bounds_step raw))
+        (tb (@slice_u raw (.0 bnds) (.1 bnds)))
+        (n (bytes_len tb)))
+    (if (!= (band n 1) 0)
+      (err "E_CRYPTO_HEX: odd-length hex string")
+      (fold (range 0 (>>> n 1)) (ok R<S,Bytes> b"") @hex_decode_step tb)))
+
+; ============================================================================
+; 2. FIPS 180-4 SHA-256
+; ============================================================================
+
+fn rotr32(I I)->I:
+  (let ((x (band $0 0xffffffff)))
+    (band (bor (>>> x $1) (<< x (w- 32 $1))) 0xffffffff))
+
+fn sha256_k()->[I]:
+  (list I 0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5 0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5 0xd807aa98 0x12835b01 0x243185be 0x550c7dc3 0x72be5d74 0x80deb1fe 0x9bdc06a7 0xc19bf174 0xe49b69c1 0xefbe4786 0x0fc19dc6 0x240ca1cc 0x2de92c6f 0x4a7484aa 0x5cb0a9dc 0x76f988da 0x983e5152 0xa831c66d 0xb00327c8 0xbf597fc7 0xc6e00bf3 0xd5a79147 0x06ca6351 0x14292967 0x27b70a85 0x2e1b2138 0x4d2c6dfc 0x53380d13 0x650a7354 0x766a0abb 0x81c2c92e 0x92722c85 0xa2bfe8a1 0xa81a664b 0xc24b8b70 0xc76c51a3 0xd192e819 0xd6990624 0xf40e3585 0x106aa070 0x19a4c116 0x1e376c08 0x2748774c 0x34b0bcb5 0x391c0cb3 0x4ed8aa4a 0x5b9cca4f 0x682e6ff3 0x748f82ee 0x78a5636f 0x84c87814 0x8cc70208 0x90befffa 0xa4506ceb 0xbef9a3f7 0xc67178f2)
+
+fn sha256_w_init(I Bytes I)->I:
+  (@u32_be_at $1 (w+ $2 (<< $0 2)))
+
+fn sha256_w_expand([I] I)->[I]:
+  (let ((w15 (get_or $0 (w- $1 15) 0))
+        (w2 (get_or $0 (w- $1 2) 0))
+        (w16 (get_or $0 (w- $1 16) 0))
+        (w7 (get_or $0 (w- $1 7) 0))
+        (s0 (bxor (bxor (@rotr32 w15 7) (@rotr32 w15 18)) (>>> w15 3)))
+        (s1 (bxor (bxor (@rotr32 w2 17) (@rotr32 w2 19)) (>>> w2 10)))
+        (wt (band (w+ (w+ w16 s0) (w+ w7 s1)) 0xffffffff)))
+    (list_push $0 wt))
+
+fn sha256_round(H8 I [I] [I])->H8:
+  (let ((a (.0 $0)) (b (.1 $0)) (c (.2 $0)) (d (.3 $0))
+        (e (.4 $0)) (f (.5 $0)) (g (.6 $0)) (h (.7 $0))
+        (S1 (bxor (bxor (@rotr32 e 6) (@rotr32 e 11)) (@rotr32 e 25)))
+        (ch (bxor (band e f) (band (bxor e 0xffffffff) g)))
+        (kt (get_or $3 $1 0))
+        (wt (get_or $2 $1 0))
+        (t1 (band (w+ (w+ (w+ h S1) (w+ ch kt)) wt) 0xffffffff))
+        (S0 (bxor (bxor (@rotr32 a 2) (@rotr32 a 13)) (@rotr32 a 22)))
+        (maj (bxor (bxor (band a b) (band a c)) (band b c)))
+        (t2 (band (w+ S0 maj) 0xffffffff)))
+    (tup (band (w+ t1 t2) 0xffffffff) a b c (band (w+ d t1) 0xffffffff) e f g))
+
+fn sha256_block(H8 I Bytes [I])->H8:
+  (let ((off (<< $1 6))
+        (w0 (tabulate 16 @sha256_w_init $2 off))
+        (w (fold (range 16 48) w0 @sha256_w_expand))
+        (r (fold (range 0 64) $0 @sha256_round w $3)))
+    (tup
+      (band (w+ (.0 $0) (.0 r)) 0xffffffff)
+      (band (w+ (.1 $0) (.1 r)) 0xffffffff)
+      (band (w+ (.2 $0) (.2 r)) 0xffffffff)
+      (band (w+ (.3 $0) (.3 r)) 0xffffffff)
+      (band (w+ (.4 $0) (.4 r)) 0xffffffff)
+      (band (w+ (.5 $0) (.5 r)) 0xffffffff)
+      (band (w+ (.6 $0) (.6 r)) 0xffffffff)
+      (band (w+ (.7 $0) (.7 r)) 0xffffffff)))
+
+fn sha256_bytes(Bytes)->Bytes:
+  (let ((len (bytes_len $0))
+        (pad_z (band (w- 119 (band len 63)) 63))
+        (padded (bytes_concat
+                  (bytes_concat (bytes_concat $0 b"80") (@slice_u b"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" 0 pad_z))
+                  (@u64_be (<< len 3))))
+        (nblk (>>> (bytes_len padded) 6))
+        (h0 (tup 0x6a09e667 0xbb67ae85 0x3c6ef372 0xa54ff53a 0x510e527f 0x9b05688c 0x1f83d9ab 0x5be0cd19))
+        (hf (fold (range 0 nblk) h0 @sha256_block padded (@sha256_k))))
+    (bytes_concat
+      (bytes_concat
+        (bytes_concat (@u32_be (.0 hf)) (@u32_be (.1 hf)))
+        (bytes_concat (@u32_be (.2 hf)) (@u32_be (.3 hf))))
+      (bytes_concat
+        (bytes_concat (@u32_be (.4 hf)) (@u32_be (.5 hf)))
+        (bytes_concat (@u32_be (.6 hf)) (@u32_be (.7 hf))))))
+
+fn sha256_hex(Bytes)->S:(@hex_encode (@sha256_bytes $0))
+
+; ============================================================================
+; 3. FIPS 180-4 SHA-512 (80 rounds over 64-bit i64 words)
+; ============================================================================
+
+fn rotr64(I I)->I:(bor (>>> $0 $1) (<< $0 (w- 64 $1)))
+
+fn sha512_k()->[I]:
+  (list I
+    0x428a2f98d728ae22 0x7137449123ef65cd 0xb5c0fbcfec4d3b2f 0xe9b5dba58189dbbc
+    0x3956c25bf348b538 0x59f111f1b605d019 0x923f82a4af194f9b 0xab1c5ed5da6d8118
+    0xd807aa98a3030242 0x12835b0145706fbe 0x243185be4ee4b28c 0x550c7dc3d5ffb4e2
+    0x72be5d74f27b896f 0x80deb1fe3b1696b1 0x9bdc06a725c71235 0xc19bf174cf692694
+    0xe49b69c19ef14ad2 0xefbe4786384f25e3 0x0fc19dc68b8cd5b5 0x240ca1cc77ac9c65
+    0x2de92c6f592b0275 0x4a7484aa6ea6e483 0x5cb0a9dcbd41fbd4 0x76f988da831153b5
+    0x983e5152ee66dfab 0xa831c66d2db43210 0xb00327c898fb213f 0xbf597fc7beef0ee4
+    0xc6e00bf33da88fc2 0xd5a79147930aa725 0x06ca6351e003826f 0x142929670a0e6e70
+    0x27b70a8546d22ffc 0x2e1b21385c26c926 0x4d2c6dfc5ac42aed 0x53380d139d95b3df
+    0x650a73548baf63de 0x766a0abb3c77b2a8 0x81c2c92e47edaee6 0x92722c851482353b
+    0xa2bfe8a14cf10364 0xa81a664bbc423001 0xc24b8b70d0f89791 0xc76c51a30654be30
+    0xd192e819d6ef5218 0xd69906245565a910 0xf40e35855771202a 0x106aa07032bbd1b8
+    0x19a4c116b8d2d0c8 0x1e376c085141ab53 0x2748774cdf8eeb99 0x34b0bcb5e19b48a8
+    0x391c0cb3c5c95a63 0x4ed8aa4ae3418acb 0x5b9cca4f7763e373 0x682e6ff3d6b2b8a3
+    0x748f82ee5defb2fc 0x78a5636f43172f60 0x84c87814a1f0ab72 0x8cc702081a6439ec
+    0x90befffa23631e28 0xa4506cebde82bde9 0xbef9a3f7b2c67915 0xc67178f2e372532b
+    0xca273eceea26619c 0xd186b8c721c0c207 0xeada7dd6cde0eb1e 0xf57d4f7fee6ed178
+    0x06f067aa72176fba 0x0a637dc5a2c898a6 0x113f9804bef90dae 0x1b710b35131c471b
+    0x28db77f523047d84 0x32caab7b40c72493 0x3c9ebe0a15c9bebc 0x431d67c49c100d4c
+    0x4cc5d4becb3e42b6 0x597f299cfc657e2a 0x5fcb6fab3ad6faec 0x6c44198c4a475817)
+
+fn sha512_w_init(I Bytes I)->I:
+  (@u64_be_at $1 (w+ $2 (<< $0 3)))
+
+fn sha512_w_expand([I] I)->[I]:
+  (let ((w15 (get_or $0 (w- $1 15) 0))
+        (w2 (get_or $0 (w- $1 2) 0))
+        (w16 (get_or $0 (w- $1 16) 0))
+        (w7 (get_or $0 (w- $1 7) 0))
+        (s0 (bxor (bxor (@rotr64 w15 1) (@rotr64 w15 8)) (>>> w15 7)))
+        (s1 (bxor (bxor (@rotr64 w2 19) (@rotr64 w2 61)) (>>> w2 6)))
+        (wt (w+ (w+ w16 s0) (w+ w7 s1))))
+    (list_push $0 wt))
+
+fn sha512_round(H8 I [I] [I])->H8:
+  (let ((a (.0 $0)) (b (.1 $0)) (c (.2 $0)) (d (.3 $0))
+        (e (.4 $0)) (f (.5 $0)) (g (.6 $0)) (h (.7 $0))
+        (S1 (bxor (bxor (@rotr64 e 14) (@rotr64 e 18)) (@rotr64 e 41)))
+        (ch (bxor (band e f) (band (bxor e -1) g)))
+        (kt (get_or $3 $1 0))
+        (wt (get_or $2 $1 0))
+        (t1 (w+ (w+ (w+ h S1) (w+ ch kt)) wt))
+        (S0 (bxor (bxor (@rotr64 a 28) (@rotr64 a 34)) (@rotr64 a 39)))
+        (maj (bxor (bxor (band a b) (band a c)) (band b c)))
+        (t2 (w+ S0 maj)))
+    (tup (w+ t1 t2) a b c (w+ d t1) e f g))
+
+fn sha512_block(H8 I Bytes [I])->H8:
+  (let ((off (<< $1 7))
+        (w0 (tabulate 16 @sha512_w_init $2 off))
+        (w (fold (range 16 64) w0 @sha512_w_expand))
+        (r (fold (range 0 80) $0 @sha512_round w $3)))
+    (tup
+      (w+ (.0 $0) (.0 r))
+      (w+ (.1 $0) (.1 r))
+      (w+ (.2 $0) (.2 r))
+      (w+ (.3 $0) (.3 r))
+      (w+ (.4 $0) (.4 r))
+      (w+ (.5 $0) (.5 r))
+      (w+ (.6 $0) (.6 r))
+      (w+ (.7 $0) (.7 r))))
+
+fn sha512_bytes(Bytes)->Bytes:
+  (let ((len (bytes_len $0))
+        (pad_z (band (w- 239 (band len 127)) 127))
+        (padded (bytes_concat
+                  (bytes_concat (bytes_concat $0 b"80") (@slice_u b"0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" 0 pad_z))
+                  (bytes_concat (@u64_be (>>> len 61)) (@u64_be (<< len 3)))))
+        (nblk (>>> (bytes_len padded) 7))
+        (h0 (tup
+              0x6a09e667f3bcc908 0xbb67ae8584caa73b 0x3c6ef372fe94f82b 0xa54ff53a5f1d36f1
+              0x510e527fade682d1 0x9b05688c2b3e6c1f 0x1f83d9abfb41bd6b 0x5be0cd19137e2179))
+        (hf (fold (range 0 nblk) h0 @sha512_block padded (@sha512_k))))
+    (bytes_concat
+      (bytes_concat
+        (bytes_concat (@u64_be (.0 hf)) (@u64_be (.1 hf)))
+        (bytes_concat (@u64_be (.2 hf)) (@u64_be (.3 hf))))
+      (bytes_concat
+        (bytes_concat (@u64_be (.4 hf)) (@u64_be (.5 hf)))
+        (bytes_concat (@u64_be (.6 hf)) (@u64_be (.7 hf))))))
+
+fn sha512_hex(Bytes)->S:(@hex_encode (@sha512_bytes $0))
+
+; ============================================================================
+; 4. Field GF(2^255 - 19) Arithmetic (16 Base-2^16 Signed Limbs in i64)
+; ============================================================================
+
+fn fe_zero()->Fe:(tup 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+fn fe_one()->Fe:(tup 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+
+fn fe_d()->Fe:
+  (tup 0x78a3 0x1359 0x4dca 0x75eb 0xd8ab 0x4141 0x0a4d 0x0070
+       0xe898 0x7779 0x4079 0x8cc7 0xfe73 0x2b6f 0x6cee 0x5203)
+
+fn fe_d2()->Fe:
+  (tup 0xf159 0x26b2 0x9b94 0xebd6 0xb156 0x8283 0x149a 0x00e0
+       0xd130 0xeef3 0x80f2 0x198e 0xfce7 0x56df 0xd9dc 0x2406)
+
+fn fe_bx()->Fe:
+  (tup 0xd51a 0x8f25 0x2d60 0xc956 0xa7b2 0x9525 0xc760 0x692c
+       0xdc5c 0xfdd6 0xe231 0xc0a4 0x53fe 0xcd6e 0x36d3 0x2169)
+
+fn fe_by()->Fe:
+  (tup 0x6658 0x6666 0x6666 0x6666 0x6666 0x6666 0x6666 0x6666
+       0x6666 0x6666 0x6666 0x6666 0x6666 0x6666 0x6666 0x6666)
+
+fn fe_sqrt_m1()->Fe:
+  (tup 0xa0b0 0x4a0e 0x1b27 0xc4ee 0xe478 0xad2f 0x1806 0x2f43
+       0xd7a7 0x3dfb 0x0099 0x2b4d 0xdf0b 0x4fc1 0x2480 0x2b83)
+
+fn fe_add(Fe Fe)->Fe:(tup (w+ (.0 $0) (.0 $1)) (w+ (.1 $0) (.1 $1)) (w+ (.2 $0) (.2 $1)) (w+ (.3 $0) (.3 $1)) (w+ (.4 $0) (.4 $1)) (w+ (.5 $0) (.5 $1)) (w+ (.6 $0) (.6 $1)) (w+ (.7 $0) (.7 $1)) (w+ (.8 $0) (.8 $1)) (w+ (.9 $0) (.9 $1)) (w+ (.10 $0) (.10 $1)) (w+ (.11 $0) (.11 $1)) (w+ (.12 $0) (.12 $1)) (w+ (.13 $0) (.13 $1)) (w+ (.14 $0) (.14 $1)) (w+ (.15 $0) (.15 $1)))
+
+fn fe_sub(Fe Fe)->Fe:(tup (w- (.0 $0) (.0 $1)) (w- (.1 $0) (.1 $1)) (w- (.2 $0) (.2 $1)) (w- (.3 $0) (.3 $1)) (w- (.4 $0) (.4 $1)) (w- (.5 $0) (.5 $1)) (w- (.6 $0) (.6 $1)) (w- (.7 $0) (.7 $1)) (w- (.8 $0) (.8 $1)) (w- (.9 $0) (.9 $1)) (w- (.10 $0) (.10 $1)) (w- (.11 $0) (.11 $1)) (w- (.12 $0) (.12 $1)) (w- (.13 $0) (.13 $1)) (w- (.14 $0) (.14 $1)) (w- (.15 $0) (.15 $1)))
+
+fn car25519(Fe)->Fe:
+  (let ((a0 (.0 $0))
+        (a1 (.1 $0))
+        (a2 (.2 $0))
+        (a3 (.3 $0))
+        (a4 (.4 $0))
+        (a5 (.5 $0))
+        (a6 (.6 $0))
+        (a7 (.7 $0))
+        (a8 (.8 $0))
+        (a9 (.9 $0))
+        (a10 (.10 $0))
+        (a11 (.11 $0))
+        (a12 (.12 $0))
+        (a13 (.13 $0))
+        (a14 (.14 $0))
+        (a15 (.15 $0))
+        (w_t0 (w+ a0 65536))
+        (w_c0 (>> w_t0 16))
+        (w_r0 (w- w_t0 (<< w_c0 16)))
+        (w_n1 (w+ a1 (w- w_c0 1)))
+        (w_t1 (w+ w_n1 65536))
+        (w_c1 (>> w_t1 16))
+        (w_r1 (w- w_t1 (<< w_c1 16)))
+        (w_n2 (w+ a2 (w- w_c1 1)))
+        (w_t2 (w+ w_n2 65536))
+        (w_c2 (>> w_t2 16))
+        (w_r2 (w- w_t2 (<< w_c2 16)))
+        (w_n3 (w+ a3 (w- w_c2 1)))
+        (w_t3 (w+ w_n3 65536))
+        (w_c3 (>> w_t3 16))
+        (w_r3 (w- w_t3 (<< w_c3 16)))
+        (w_n4 (w+ a4 (w- w_c3 1)))
+        (w_t4 (w+ w_n4 65536))
+        (w_c4 (>> w_t4 16))
+        (w_r4 (w- w_t4 (<< w_c4 16)))
+        (w_n5 (w+ a5 (w- w_c4 1)))
+        (w_t5 (w+ w_n5 65536))
+        (w_c5 (>> w_t5 16))
+        (w_r5 (w- w_t5 (<< w_c5 16)))
+        (w_n6 (w+ a6 (w- w_c5 1)))
+        (w_t6 (w+ w_n6 65536))
+        (w_c6 (>> w_t6 16))
+        (w_r6 (w- w_t6 (<< w_c6 16)))
+        (w_n7 (w+ a7 (w- w_c6 1)))
+        (w_t7 (w+ w_n7 65536))
+        (w_c7 (>> w_t7 16))
+        (w_r7 (w- w_t7 (<< w_c7 16)))
+        (w_n8 (w+ a8 (w- w_c7 1)))
+        (w_t8 (w+ w_n8 65536))
+        (w_c8 (>> w_t8 16))
+        (w_r8 (w- w_t8 (<< w_c8 16)))
+        (w_n9 (w+ a9 (w- w_c8 1)))
+        (w_t9 (w+ w_n9 65536))
+        (w_c9 (>> w_t9 16))
+        (w_r9 (w- w_t9 (<< w_c9 16)))
+        (w_n10 (w+ a10 (w- w_c9 1)))
+        (w_t10 (w+ w_n10 65536))
+        (w_c10 (>> w_t10 16))
+        (w_r10 (w- w_t10 (<< w_c10 16)))
+        (w_n11 (w+ a11 (w- w_c10 1)))
+        (w_t11 (w+ w_n11 65536))
+        (w_c11 (>> w_t11 16))
+        (w_r11 (w- w_t11 (<< w_c11 16)))
+        (w_n12 (w+ a12 (w- w_c11 1)))
+        (w_t12 (w+ w_n12 65536))
+        (w_c12 (>> w_t12 16))
+        (w_r12 (w- w_t12 (<< w_c12 16)))
+        (w_n13 (w+ a13 (w- w_c12 1)))
+        (w_t13 (w+ w_n13 65536))
+        (w_c13 (>> w_t13 16))
+        (w_r13 (w- w_t13 (<< w_c13 16)))
+        (w_n14 (w+ a14 (w- w_c13 1)))
+        (w_t14 (w+ w_n14 65536))
+        (w_c14 (>> w_t14 16))
+        (w_r14 (w- w_t14 (<< w_c14 16)))
+        (w_n15 (w+ a15 (w- w_c14 1)))
+        (w_t15 (w+ w_n15 65536))
+        (w_c15 (>> w_t15 16))
+        (w_r15 (w- w_t15 (<< w_c15 16)))
+        (w0 (w+ w_r0 (w* 38 (w- w_c15 1))))
+        (w1 w_r1)
+        (w2 w_r2)
+        (w3 w_r3)
+        (w4 w_r4)
+        (w5 w_r5)
+        (w6 w_r6)
+        (w7 w_r7)
+        (w8 w_r8)
+        (w9 w_r9)
+        (w10 w_r10)
+        (w11 w_r11)
+        (w12 w_r12)
+        (w13 w_r13)
+        (w14 w_r14)
+        (w15 w_r15))
+    (tup w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15))
+
+fn fe_mul(Fe Fe)->Fe:
+  (let ((a0 (.0 $0))
+        (a1 (.1 $0))
+        (a2 (.2 $0))
+        (a3 (.3 $0))
+        (a4 (.4 $0))
+        (a5 (.5 $0))
+        (a6 (.6 $0))
+        (a7 (.7 $0))
+        (a8 (.8 $0))
+        (a9 (.9 $0))
+        (a10 (.10 $0))
+        (a11 (.11 $0))
+        (a12 (.12 $0))
+        (a13 (.13 $0))
+        (a14 (.14 $0))
+        (a15 (.15 $0))
+        (b0 (.0 $1))
+        (b1 (.1 $1))
+        (b2 (.2 $1))
+        (b3 (.3 $1))
+        (b4 (.4 $1))
+        (b5 (.5 $1))
+        (b6 (.6 $1))
+        (b7 (.7 $1))
+        (b8 (.8 $1))
+        (b9 (.9 $1))
+        (b10 (.10 $1))
+        (b11 (.11 $1))
+        (b12 (.12 $1))
+        (b13 (.13 $1))
+        (b14 (.14 $1))
+        (b15 (.15 $1))
+        (t0 (w* a0 b0))
+        (t1 (w+ (w* a0 b1) (w* a1 b0)))
+        (t2 (w+ (w* a0 b2) (w+ (w* a1 b1) (w* a2 b0))))
+        (t3 (w+ (w+ (w* a0 b3) (w* a1 b2)) (w+ (w* a2 b1) (w* a3 b0))))
+        (t4 (w+ (w+ (w* a0 b4) (w* a1 b3)) (w+ (w* a2 b2) (w+ (w* a3 b1) (w* a4 b0)))))
+        (t5 (w+ (w+ (w* a0 b5) (w+ (w* a1 b4) (w* a2 b3))) (w+ (w* a3 b2) (w+ (w* a4 b1) (w* a5 b0)))))
+        (t6 (w+ (w+ (w* a0 b6) (w+ (w* a1 b5) (w* a2 b4))) (w+ (w+ (w* a3 b3) (w* a4 b2)) (w+ (w* a5 b1) (w* a6 b0)))))
+        (t7 (w+ (w+ (w+ (w* a0 b7) (w* a1 b6)) (w+ (w* a2 b5) (w* a3 b4))) (w+ (w+ (w* a4 b3) (w* a5 b2)) (w+ (w* a6 b1) (w* a7 b0)))))
+        (t8 (w+ (w+ (w+ (w* a0 b8) (w* a1 b7)) (w+ (w* a2 b6) (w* a3 b5))) (w+ (w+ (w* a4 b4) (w* a5 b3)) (w+ (w* a6 b2) (w+ (w* a7 b1) (w* a8 b0))))))
+        (t9 (w+ (w+ (w+ (w* a0 b9) (w* a1 b8)) (w+ (w* a2 b7) (w+ (w* a3 b6) (w* a4 b5)))) (w+ (w+ (w* a5 b4) (w* a6 b3)) (w+ (w* a7 b2) (w+ (w* a8 b1) (w* a9 b0))))))
+        (t10 (w+ (w+ (w+ (w* a0 b10) (w* a1 b9)) (w+ (w* a2 b8) (w+ (w* a3 b7) (w* a4 b6)))) (w+ (w+ (w* a5 b5) (w+ (w* a6 b4) (w* a7 b3))) (w+ (w* a8 b2) (w+ (w* a9 b1) (w* a10 b0))))))
+        (t11 (w+ (w+ (w+ (w* a0 b11) (w+ (w* a1 b10) (w* a2 b9))) (w+ (w* a3 b8) (w+ (w* a4 b7) (w* a5 b6)))) (w+ (w+ (w* a6 b5) (w+ (w* a7 b4) (w* a8 b3))) (w+ (w* a9 b2) (w+ (w* a10 b1) (w* a11 b0))))))
+        (t12 (w+ (w+ (w+ (w* a0 b12) (w+ (w* a1 b11) (w* a2 b10))) (w+ (w* a3 b9) (w+ (w* a4 b8) (w* a5 b7)))) (w+ (w+ (w* a6 b6) (w+ (w* a7 b5) (w* a8 b4))) (w+ (w+ (w* a9 b3) (w* a10 b2)) (w+ (w* a11 b1) (w* a12 b0))))))
+        (t13 (w+ (w+ (w+ (w* a0 b13) (w+ (w* a1 b12) (w* a2 b11))) (w+ (w+ (w* a3 b10) (w* a4 b9)) (w+ (w* a5 b8) (w* a6 b7)))) (w+ (w+ (w* a7 b6) (w+ (w* a8 b5) (w* a9 b4))) (w+ (w+ (w* a10 b3) (w* a11 b2)) (w+ (w* a12 b1) (w* a13 b0))))))
+        (t14 (w+ (w+ (w+ (w* a0 b14) (w+ (w* a1 b13) (w* a2 b12))) (w+ (w+ (w* a3 b11) (w* a4 b10)) (w+ (w* a5 b9) (w* a6 b8)))) (w+ (w+ (w+ (w* a7 b7) (w* a8 b6)) (w+ (w* a9 b5) (w* a10 b4))) (w+ (w+ (w* a11 b3) (w* a12 b2)) (w+ (w* a13 b1) (w* a14 b0))))))
+        (t15 (w+ (w+ (w+ (w+ (w* a0 b15) (w* a1 b14)) (w+ (w* a2 b13) (w* a3 b12))) (w+ (w+ (w* a4 b11) (w* a5 b10)) (w+ (w* a6 b9) (w* a7 b8)))) (w+ (w+ (w+ (w* a8 b7) (w* a9 b6)) (w+ (w* a10 b5) (w* a11 b4))) (w+ (w+ (w* a12 b3) (w* a13 b2)) (w+ (w* a14 b1) (w* a15 b0))))))
+        (t16 (w+ (w+ (w+ (w* a1 b15) (w+ (w* a2 b14) (w* a3 b13))) (w+ (w+ (w* a4 b12) (w* a5 b11)) (w+ (w* a6 b10) (w* a7 b9)))) (w+ (w+ (w+ (w* a8 b8) (w* a9 b7)) (w+ (w* a10 b6) (w* a11 b5))) (w+ (w+ (w* a12 b4) (w* a13 b3)) (w+ (w* a14 b2) (w* a15 b1))))))
+        (t17 (w+ (w+ (w+ (w* a2 b15) (w+ (w* a3 b14) (w* a4 b13))) (w+ (w+ (w* a5 b12) (w* a6 b11)) (w+ (w* a7 b10) (w* a8 b9)))) (w+ (w+ (w* a9 b8) (w+ (w* a10 b7) (w* a11 b6))) (w+ (w+ (w* a12 b5) (w* a13 b4)) (w+ (w* a14 b3) (w* a15 b2))))))
+        (t18 (w+ (w+ (w+ (w* a3 b15) (w+ (w* a4 b14) (w* a5 b13))) (w+ (w* a6 b12) (w+ (w* a7 b11) (w* a8 b10)))) (w+ (w+ (w* a9 b9) (w+ (w* a10 b8) (w* a11 b7))) (w+ (w+ (w* a12 b6) (w* a13 b5)) (w+ (w* a14 b4) (w* a15 b3))))))
+        (t19 (w+ (w+ (w+ (w* a4 b15) (w+ (w* a5 b14) (w* a6 b13))) (w+ (w* a7 b12) (w+ (w* a8 b11) (w* a9 b10)))) (w+ (w+ (w* a10 b9) (w+ (w* a11 b8) (w* a12 b7))) (w+ (w* a13 b6) (w+ (w* a14 b5) (w* a15 b4))))))
+        (t20 (w+ (w+ (w+ (w* a5 b15) (w* a6 b14)) (w+ (w* a7 b13) (w+ (w* a8 b12) (w* a9 b11)))) (w+ (w+ (w* a10 b10) (w+ (w* a11 b9) (w* a12 b8))) (w+ (w* a13 b7) (w+ (w* a14 b6) (w* a15 b5))))))
+        (t21 (w+ (w+ (w+ (w* a6 b15) (w* a7 b14)) (w+ (w* a8 b13) (w+ (w* a9 b12) (w* a10 b11)))) (w+ (w+ (w* a11 b10) (w* a12 b9)) (w+ (w* a13 b8) (w+ (w* a14 b7) (w* a15 b6))))))
+        (t22 (w+ (w+ (w+ (w* a7 b15) (w* a8 b14)) (w+ (w* a9 b13) (w* a10 b12))) (w+ (w+ (w* a11 b11) (w* a12 b10)) (w+ (w* a13 b9) (w+ (w* a14 b8) (w* a15 b7))))))
+        (t23 (w+ (w+ (w+ (w* a8 b15) (w* a9 b14)) (w+ (w* a10 b13) (w* a11 b12))) (w+ (w+ (w* a12 b11) (w* a13 b10)) (w+ (w* a14 b9) (w* a15 b8)))))
+        (t24 (w+ (w+ (w* a9 b15) (w+ (w* a10 b14) (w* a11 b13))) (w+ (w+ (w* a12 b12) (w* a13 b11)) (w+ (w* a14 b10) (w* a15 b9)))))
+        (t25 (w+ (w+ (w* a10 b15) (w+ (w* a11 b14) (w* a12 b13))) (w+ (w* a13 b12) (w+ (w* a14 b11) (w* a15 b10)))))
+        (t26 (w+ (w+ (w* a11 b15) (w* a12 b14)) (w+ (w* a13 b13) (w+ (w* a14 b12) (w* a15 b11)))))
+        (t27 (w+ (w+ (w* a12 b15) (w* a13 b14)) (w+ (w* a14 b13) (w* a15 b12))))
+        (t28 (w+ (w* a13 b15) (w+ (w* a14 b14) (w* a15 b13))))
+        (t29 (w+ (w* a14 b15) (w* a15 b14)))
+        (t30 (w* a15 b15))
+        (u0 (w+ t0 (w* 38 t16)))
+        (u1 (w+ t1 (w* 38 t17)))
+        (u2 (w+ t2 (w* 38 t18)))
+        (u3 (w+ t3 (w* 38 t19)))
+        (u4 (w+ t4 (w* 38 t20)))
+        (u5 (w+ t5 (w* 38 t21)))
+        (u6 (w+ t6 (w* 38 t22)))
+        (u7 (w+ t7 (w* 38 t23)))
+        (u8 (w+ t8 (w* 38 t24)))
+        (u9 (w+ t9 (w* 38 t25)))
+        (u10 (w+ t10 (w* 38 t26)))
+        (u11 (w+ t11 (w* 38 t27)))
+        (u12 (w+ t12 (w* 38 t28)))
+        (u13 (w+ t13 (w* 38 t29)))
+        (u14 (w+ t14 (w* 38 t30)))
+        (u15 t15)
+        (v_t0 (w+ u0 65536))
+        (v_c0 (>> v_t0 16))
+        (v_r0 (w- v_t0 (<< v_c0 16)))
+        (v_n1 (w+ u1 (w- v_c0 1)))
+        (v_t1 (w+ v_n1 65536))
+        (v_c1 (>> v_t1 16))
+        (v_r1 (w- v_t1 (<< v_c1 16)))
+        (v_n2 (w+ u2 (w- v_c1 1)))
+        (v_t2 (w+ v_n2 65536))
+        (v_c2 (>> v_t2 16))
+        (v_r2 (w- v_t2 (<< v_c2 16)))
+        (v_n3 (w+ u3 (w- v_c2 1)))
+        (v_t3 (w+ v_n3 65536))
+        (v_c3 (>> v_t3 16))
+        (v_r3 (w- v_t3 (<< v_c3 16)))
+        (v_n4 (w+ u4 (w- v_c3 1)))
+        (v_t4 (w+ v_n4 65536))
+        (v_c4 (>> v_t4 16))
+        (v_r4 (w- v_t4 (<< v_c4 16)))
+        (v_n5 (w+ u5 (w- v_c4 1)))
+        (v_t5 (w+ v_n5 65536))
+        (v_c5 (>> v_t5 16))
+        (v_r5 (w- v_t5 (<< v_c5 16)))
+        (v_n6 (w+ u6 (w- v_c5 1)))
+        (v_t6 (w+ v_n6 65536))
+        (v_c6 (>> v_t6 16))
+        (v_r6 (w- v_t6 (<< v_c6 16)))
+        (v_n7 (w+ u7 (w- v_c6 1)))
+        (v_t7 (w+ v_n7 65536))
+        (v_c7 (>> v_t7 16))
+        (v_r7 (w- v_t7 (<< v_c7 16)))
+        (v_n8 (w+ u8 (w- v_c7 1)))
+        (v_t8 (w+ v_n8 65536))
+        (v_c8 (>> v_t8 16))
+        (v_r8 (w- v_t8 (<< v_c8 16)))
+        (v_n9 (w+ u9 (w- v_c8 1)))
+        (v_t9 (w+ v_n9 65536))
+        (v_c9 (>> v_t9 16))
+        (v_r9 (w- v_t9 (<< v_c9 16)))
+        (v_n10 (w+ u10 (w- v_c9 1)))
+        (v_t10 (w+ v_n10 65536))
+        (v_c10 (>> v_t10 16))
+        (v_r10 (w- v_t10 (<< v_c10 16)))
+        (v_n11 (w+ u11 (w- v_c10 1)))
+        (v_t11 (w+ v_n11 65536))
+        (v_c11 (>> v_t11 16))
+        (v_r11 (w- v_t11 (<< v_c11 16)))
+        (v_n12 (w+ u12 (w- v_c11 1)))
+        (v_t12 (w+ v_n12 65536))
+        (v_c12 (>> v_t12 16))
+        (v_r12 (w- v_t12 (<< v_c12 16)))
+        (v_n13 (w+ u13 (w- v_c12 1)))
+        (v_t13 (w+ v_n13 65536))
+        (v_c13 (>> v_t13 16))
+        (v_r13 (w- v_t13 (<< v_c13 16)))
+        (v_n14 (w+ u14 (w- v_c13 1)))
+        (v_t14 (w+ v_n14 65536))
+        (v_c14 (>> v_t14 16))
+        (v_r14 (w- v_t14 (<< v_c14 16)))
+        (v_n15 (w+ u15 (w- v_c14 1)))
+        (v_t15 (w+ v_n15 65536))
+        (v_c15 (>> v_t15 16))
+        (v_r15 (w- v_t15 (<< v_c15 16)))
+        (v0 (w+ v_r0 (w* 38 (w- v_c15 1))))
+        (v1 v_r1)
+        (v2 v_r2)
+        (v3 v_r3)
+        (v4 v_r4)
+        (v5 v_r5)
+        (v6 v_r6)
+        (v7 v_r7)
+        (v8 v_r8)
+        (v9 v_r9)
+        (v10 v_r10)
+        (v11 v_r11)
+        (v12 v_r12)
+        (v13 v_r13)
+        (v14 v_r14)
+        (v15 v_r15)
+        (w_t0 (w+ v0 65536))
+        (w_c0 (>> w_t0 16))
+        (w_r0 (w- w_t0 (<< w_c0 16)))
+        (w_n1 (w+ v1 (w- w_c0 1)))
+        (w_t1 (w+ w_n1 65536))
+        (w_c1 (>> w_t1 16))
+        (w_r1 (w- w_t1 (<< w_c1 16)))
+        (w_n2 (w+ v2 (w- w_c1 1)))
+        (w_t2 (w+ w_n2 65536))
+        (w_c2 (>> w_t2 16))
+        (w_r2 (w- w_t2 (<< w_c2 16)))
+        (w_n3 (w+ v3 (w- w_c2 1)))
+        (w_t3 (w+ w_n3 65536))
+        (w_c3 (>> w_t3 16))
+        (w_r3 (w- w_t3 (<< w_c3 16)))
+        (w_n4 (w+ v4 (w- w_c3 1)))
+        (w_t4 (w+ w_n4 65536))
+        (w_c4 (>> w_t4 16))
+        (w_r4 (w- w_t4 (<< w_c4 16)))
+        (w_n5 (w+ v5 (w- w_c4 1)))
+        (w_t5 (w+ w_n5 65536))
+        (w_c5 (>> w_t5 16))
+        (w_r5 (w- w_t5 (<< w_c5 16)))
+        (w_n6 (w+ v6 (w- w_c5 1)))
+        (w_t6 (w+ w_n6 65536))
+        (w_c6 (>> w_t6 16))
+        (w_r6 (w- w_t6 (<< w_c6 16)))
+        (w_n7 (w+ v7 (w- w_c6 1)))
+        (w_t7 (w+ w_n7 65536))
+        (w_c7 (>> w_t7 16))
+        (w_r7 (w- w_t7 (<< w_c7 16)))
+        (w_n8 (w+ v8 (w- w_c7 1)))
+        (w_t8 (w+ w_n8 65536))
+        (w_c8 (>> w_t8 16))
+        (w_r8 (w- w_t8 (<< w_c8 16)))
+        (w_n9 (w+ v9 (w- w_c8 1)))
+        (w_t9 (w+ w_n9 65536))
+        (w_c9 (>> w_t9 16))
+        (w_r9 (w- w_t9 (<< w_c9 16)))
+        (w_n10 (w+ v10 (w- w_c9 1)))
+        (w_t10 (w+ w_n10 65536))
+        (w_c10 (>> w_t10 16))
+        (w_r10 (w- w_t10 (<< w_c10 16)))
+        (w_n11 (w+ v11 (w- w_c10 1)))
+        (w_t11 (w+ w_n11 65536))
+        (w_c11 (>> w_t11 16))
+        (w_r11 (w- w_t11 (<< w_c11 16)))
+        (w_n12 (w+ v12 (w- w_c11 1)))
+        (w_t12 (w+ w_n12 65536))
+        (w_c12 (>> w_t12 16))
+        (w_r12 (w- w_t12 (<< w_c12 16)))
+        (w_n13 (w+ v13 (w- w_c12 1)))
+        (w_t13 (w+ w_n13 65536))
+        (w_c13 (>> w_t13 16))
+        (w_r13 (w- w_t13 (<< w_c13 16)))
+        (w_n14 (w+ v14 (w- w_c13 1)))
+        (w_t14 (w+ w_n14 65536))
+        (w_c14 (>> w_t14 16))
+        (w_r14 (w- w_t14 (<< w_c14 16)))
+        (w_n15 (w+ v15 (w- w_c14 1)))
+        (w_t15 (w+ w_n15 65536))
+        (w_c15 (>> w_t15 16))
+        (w_r15 (w- w_t15 (<< w_c15 16)))
+        (w0 (w+ w_r0 (w* 38 (w- w_c15 1))))
+        (w1 w_r1)
+        (w2 w_r2)
+        (w3 w_r3)
+        (w4 w_r4)
+        (w5 w_r5)
+        (w6 w_r6)
+        (w7 w_r7)
+        (w8 w_r8)
+        (w9 w_r9)
+        (w10 w_r10)
+        (w11 w_r11)
+        (w12 w_r12)
+        (w13 w_r13)
+        (w14 w_r14)
+        (w15 w_r15))
+    (tup w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15))
+
+fn fe_sqr(Fe)->Fe:
+  (let ((a0 (.0 $0))
+        (a1 (.1 $0))
+        (a2 (.2 $0))
+        (a3 (.3 $0))
+        (a4 (.4 $0))
+        (a5 (.5 $0))
+        (a6 (.6 $0))
+        (a7 (.7 $0))
+        (a8 (.8 $0))
+        (a9 (.9 $0))
+        (a10 (.10 $0))
+        (a11 (.11 $0))
+        (a12 (.12 $0))
+        (a13 (.13 $0))
+        (a14 (.14 $0))
+        (a15 (.15 $0))
+        (d0 (<< a0 1))
+        (d1 (<< a1 1))
+        (d2 (<< a2 1))
+        (d3 (<< a3 1))
+        (d4 (<< a4 1))
+        (d5 (<< a5 1))
+        (d6 (<< a6 1))
+        (d7 (<< a7 1))
+        (d8 (<< a8 1))
+        (d9 (<< a9 1))
+        (d10 (<< a10 1))
+        (d11 (<< a11 1))
+        (d12 (<< a12 1))
+        (d13 (<< a13 1))
+        (d14 (<< a14 1))
+        (t0 (w* a0 a0))
+        (t1 (w* d0 a1))
+        (t2 (w+ (w* d0 a2) (w* a1 a1)))
+        (t3 (w+ (w* d0 a3) (w* d1 a2)))
+        (t4 (w+ (w* d0 a4) (w+ (w* d1 a3) (w* a2 a2))))
+        (t5 (w+ (w* d0 a5) (w+ (w* d1 a4) (w* d2 a3))))
+        (t6 (w+ (w+ (w* d0 a6) (w* d1 a5)) (w+ (w* d2 a4) (w* a3 a3))))
+        (t7 (w+ (w+ (w* d0 a7) (w* d1 a6)) (w+ (w* d2 a5) (w* d3 a4))))
+        (t8 (w+ (w+ (w* d0 a8) (w* d1 a7)) (w+ (w* d2 a6) (w+ (w* d3 a5) (w* a4 a4)))))
+        (t9 (w+ (w+ (w* d0 a9) (w* d1 a8)) (w+ (w* d2 a7) (w+ (w* d3 a6) (w* d4 a5)))))
+        (t10 (w+ (w+ (w* d0 a10) (w+ (w* d1 a9) (w* d2 a8))) (w+ (w* d3 a7) (w+ (w* d4 a6) (w* a5 a5)))))
+        (t11 (w+ (w+ (w* d0 a11) (w+ (w* d1 a10) (w* d2 a9))) (w+ (w* d3 a8) (w+ (w* d4 a7) (w* d5 a6)))))
+        (t12 (w+ (w+ (w* d0 a12) (w+ (w* d1 a11) (w* d2 a10))) (w+ (w+ (w* d3 a9) (w* d4 a8)) (w+ (w* d5 a7) (w* a6 a6)))))
+        (t13 (w+ (w+ (w* d0 a13) (w+ (w* d1 a12) (w* d2 a11))) (w+ (w+ (w* d3 a10) (w* d4 a9)) (w+ (w* d5 a8) (w* d6 a7)))))
+        (t14 (w+ (w+ (w+ (w* d0 a14) (w* d1 a13)) (w+ (w* d2 a12) (w* d3 a11))) (w+ (w+ (w* d4 a10) (w* d5 a9)) (w+ (w* d6 a8) (w* a7 a7)))))
+        (t15 (w+ (w+ (w+ (w* d0 a15) (w* d1 a14)) (w+ (w* d2 a13) (w* d3 a12))) (w+ (w+ (w* d4 a11) (w* d5 a10)) (w+ (w* d6 a9) (w* d7 a8)))))
+        (t16 (w+ (w+ (w+ (w* d1 a15) (w* d2 a14)) (w+ (w* d3 a13) (w* d4 a12))) (w+ (w+ (w* d5 a11) (w* d6 a10)) (w+ (w* d7 a9) (w* a8 a8)))))
+        (t17 (w+ (w+ (w* d2 a15) (w+ (w* d3 a14) (w* d4 a13))) (w+ (w+ (w* d5 a12) (w* d6 a11)) (w+ (w* d7 a10) (w* d8 a9)))))
+        (t18 (w+ (w+ (w* d3 a15) (w+ (w* d4 a14) (w* d5 a13))) (w+ (w+ (w* d6 a12) (w* d7 a11)) (w+ (w* d8 a10) (w* a9 a9)))))
+        (t19 (w+ (w+ (w* d4 a15) (w+ (w* d5 a14) (w* d6 a13))) (w+ (w* d7 a12) (w+ (w* d8 a11) (w* d9 a10)))))
+        (t20 (w+ (w+ (w* d5 a15) (w+ (w* d6 a14) (w* d7 a13))) (w+ (w* d8 a12) (w+ (w* d9 a11) (w* a10 a10)))))
+        (t21 (w+ (w+ (w* d6 a15) (w* d7 a14)) (w+ (w* d8 a13) (w+ (w* d9 a12) (w* d10 a11)))))
+        (t22 (w+ (w+ (w* d7 a15) (w* d8 a14)) (w+ (w* d9 a13) (w+ (w* d10 a12) (w* a11 a11)))))
+        (t23 (w+ (w+ (w* d8 a15) (w* d9 a14)) (w+ (w* d10 a13) (w* d11 a12))))
+        (t24 (w+ (w+ (w* d9 a15) (w* d10 a14)) (w+ (w* d11 a13) (w* a12 a12))))
+        (t25 (w+ (w* d10 a15) (w+ (w* d11 a14) (w* d12 a13))))
+        (t26 (w+ (w* d11 a15) (w+ (w* d12 a14) (w* a13 a13))))
+        (t27 (w+ (w* d12 a15) (w* d13 a14)))
+        (t28 (w+ (w* d13 a15) (w* a14 a14)))
+        (t29 (w* d14 a15))
+        (t30 (w* a15 a15))
+        (u0 (w+ t0 (w* 38 t16)))
+        (u1 (w+ t1 (w* 38 t17)))
+        (u2 (w+ t2 (w* 38 t18)))
+        (u3 (w+ t3 (w* 38 t19)))
+        (u4 (w+ t4 (w* 38 t20)))
+        (u5 (w+ t5 (w* 38 t21)))
+        (u6 (w+ t6 (w* 38 t22)))
+        (u7 (w+ t7 (w* 38 t23)))
+        (u8 (w+ t8 (w* 38 t24)))
+        (u9 (w+ t9 (w* 38 t25)))
+        (u10 (w+ t10 (w* 38 t26)))
+        (u11 (w+ t11 (w* 38 t27)))
+        (u12 (w+ t12 (w* 38 t28)))
+        (u13 (w+ t13 (w* 38 t29)))
+        (u14 (w+ t14 (w* 38 t30)))
+        (u15 t15)
+        (v_t0 (w+ u0 65536))
+        (v_c0 (>> v_t0 16))
+        (v_r0 (w- v_t0 (<< v_c0 16)))
+        (v_n1 (w+ u1 (w- v_c0 1)))
+        (v_t1 (w+ v_n1 65536))
+        (v_c1 (>> v_t1 16))
+        (v_r1 (w- v_t1 (<< v_c1 16)))
+        (v_n2 (w+ u2 (w- v_c1 1)))
+        (v_t2 (w+ v_n2 65536))
+        (v_c2 (>> v_t2 16))
+        (v_r2 (w- v_t2 (<< v_c2 16)))
+        (v_n3 (w+ u3 (w- v_c2 1)))
+        (v_t3 (w+ v_n3 65536))
+        (v_c3 (>> v_t3 16))
+        (v_r3 (w- v_t3 (<< v_c3 16)))
+        (v_n4 (w+ u4 (w- v_c3 1)))
+        (v_t4 (w+ v_n4 65536))
+        (v_c4 (>> v_t4 16))
+        (v_r4 (w- v_t4 (<< v_c4 16)))
+        (v_n5 (w+ u5 (w- v_c4 1)))
+        (v_t5 (w+ v_n5 65536))
+        (v_c5 (>> v_t5 16))
+        (v_r5 (w- v_t5 (<< v_c5 16)))
+        (v_n6 (w+ u6 (w- v_c5 1)))
+        (v_t6 (w+ v_n6 65536))
+        (v_c6 (>> v_t6 16))
+        (v_r6 (w- v_t6 (<< v_c6 16)))
+        (v_n7 (w+ u7 (w- v_c6 1)))
+        (v_t7 (w+ v_n7 65536))
+        (v_c7 (>> v_t7 16))
+        (v_r7 (w- v_t7 (<< v_c7 16)))
+        (v_n8 (w+ u8 (w- v_c7 1)))
+        (v_t8 (w+ v_n8 65536))
+        (v_c8 (>> v_t8 16))
+        (v_r8 (w- v_t8 (<< v_c8 16)))
+        (v_n9 (w+ u9 (w- v_c8 1)))
+        (v_t9 (w+ v_n9 65536))
+        (v_c9 (>> v_t9 16))
+        (v_r9 (w- v_t9 (<< v_c9 16)))
+        (v_n10 (w+ u10 (w- v_c9 1)))
+        (v_t10 (w+ v_n10 65536))
+        (v_c10 (>> v_t10 16))
+        (v_r10 (w- v_t10 (<< v_c10 16)))
+        (v_n11 (w+ u11 (w- v_c10 1)))
+        (v_t11 (w+ v_n11 65536))
+        (v_c11 (>> v_t11 16))
+        (v_r11 (w- v_t11 (<< v_c11 16)))
+        (v_n12 (w+ u12 (w- v_c11 1)))
+        (v_t12 (w+ v_n12 65536))
+        (v_c12 (>> v_t12 16))
+        (v_r12 (w- v_t12 (<< v_c12 16)))
+        (v_n13 (w+ u13 (w- v_c12 1)))
+        (v_t13 (w+ v_n13 65536))
+        (v_c13 (>> v_t13 16))
+        (v_r13 (w- v_t13 (<< v_c13 16)))
+        (v_n14 (w+ u14 (w- v_c13 1)))
+        (v_t14 (w+ v_n14 65536))
+        (v_c14 (>> v_t14 16))
+        (v_r14 (w- v_t14 (<< v_c14 16)))
+        (v_n15 (w+ u15 (w- v_c14 1)))
+        (v_t15 (w+ v_n15 65536))
+        (v_c15 (>> v_t15 16))
+        (v_r15 (w- v_t15 (<< v_c15 16)))
+        (v0 (w+ v_r0 (w* 38 (w- v_c15 1))))
+        (v1 v_r1)
+        (v2 v_r2)
+        (v3 v_r3)
+        (v4 v_r4)
+        (v5 v_r5)
+        (v6 v_r6)
+        (v7 v_r7)
+        (v8 v_r8)
+        (v9 v_r9)
+        (v10 v_r10)
+        (v11 v_r11)
+        (v12 v_r12)
+        (v13 v_r13)
+        (v14 v_r14)
+        (v15 v_r15)
+        (w_t0 (w+ v0 65536))
+        (w_c0 (>> w_t0 16))
+        (w_r0 (w- w_t0 (<< w_c0 16)))
+        (w_n1 (w+ v1 (w- w_c0 1)))
+        (w_t1 (w+ w_n1 65536))
+        (w_c1 (>> w_t1 16))
+        (w_r1 (w- w_t1 (<< w_c1 16)))
+        (w_n2 (w+ v2 (w- w_c1 1)))
+        (w_t2 (w+ w_n2 65536))
+        (w_c2 (>> w_t2 16))
+        (w_r2 (w- w_t2 (<< w_c2 16)))
+        (w_n3 (w+ v3 (w- w_c2 1)))
+        (w_t3 (w+ w_n3 65536))
+        (w_c3 (>> w_t3 16))
+        (w_r3 (w- w_t3 (<< w_c3 16)))
+        (w_n4 (w+ v4 (w- w_c3 1)))
+        (w_t4 (w+ w_n4 65536))
+        (w_c4 (>> w_t4 16))
+        (w_r4 (w- w_t4 (<< w_c4 16)))
+        (w_n5 (w+ v5 (w- w_c4 1)))
+        (w_t5 (w+ w_n5 65536))
+        (w_c5 (>> w_t5 16))
+        (w_r5 (w- w_t5 (<< w_c5 16)))
+        (w_n6 (w+ v6 (w- w_c5 1)))
+        (w_t6 (w+ w_n6 65536))
+        (w_c6 (>> w_t6 16))
+        (w_r6 (w- w_t6 (<< w_c6 16)))
+        (w_n7 (w+ v7 (w- w_c6 1)))
+        (w_t7 (w+ w_n7 65536))
+        (w_c7 (>> w_t7 16))
+        (w_r7 (w- w_t7 (<< w_c7 16)))
+        (w_n8 (w+ v8 (w- w_c7 1)))
+        (w_t8 (w+ w_n8 65536))
+        (w_c8 (>> w_t8 16))
+        (w_r8 (w- w_t8 (<< w_c8 16)))
+        (w_n9 (w+ v9 (w- w_c8 1)))
+        (w_t9 (w+ w_n9 65536))
+        (w_c9 (>> w_t9 16))
+        (w_r9 (w- w_t9 (<< w_c9 16)))
+        (w_n10 (w+ v10 (w- w_c9 1)))
+        (w_t10 (w+ w_n10 65536))
+        (w_c10 (>> w_t10 16))
+        (w_r10 (w- w_t10 (<< w_c10 16)))
+        (w_n11 (w+ v11 (w- w_c10 1)))
+        (w_t11 (w+ w_n11 65536))
+        (w_c11 (>> w_t11 16))
+        (w_r11 (w- w_t11 (<< w_c11 16)))
+        (w_n12 (w+ v12 (w- w_c11 1)))
+        (w_t12 (w+ w_n12 65536))
+        (w_c12 (>> w_t12 16))
+        (w_r12 (w- w_t12 (<< w_c12 16)))
+        (w_n13 (w+ v13 (w- w_c12 1)))
+        (w_t13 (w+ w_n13 65536))
+        (w_c13 (>> w_t13 16))
+        (w_r13 (w- w_t13 (<< w_c13 16)))
+        (w_n14 (w+ v14 (w- w_c13 1)))
+        (w_t14 (w+ w_n14 65536))
+        (w_c14 (>> w_t14 16))
+        (w_r14 (w- w_t14 (<< w_c14 16)))
+        (w_n15 (w+ v15 (w- w_c14 1)))
+        (w_t15 (w+ w_n15 65536))
+        (w_c15 (>> w_t15 16))
+        (w_r15 (w- w_t15 (<< w_c15 16)))
+        (w0 (w+ w_r0 (w* 38 (w- w_c15 1))))
+        (w1 w_r1)
+        (w2 w_r2)
+        (w3 w_r3)
+        (w4 w_r4)
+        (w5 w_r5)
+        (w6 w_r6)
+        (w7 w_r7)
+        (w8 w_r8)
+        (w9 w_r9)
+        (w10 w_r10)
+        (w11 w_r11)
+        (w12 w_r12)
+        (w13 w_r13)
+        (w14 w_r14)
+        (w15 w_r15))
+    (tup w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15))
+
+fn fe_sqrn_step(Fe I)->Fe:(@fe_sqr $0)
+fn fe_sqrn(Fe I)->Fe:(fold (range 0 $1) $0 @fe_sqrn_step)
+
+fn fe_pow2523(Fe)->Fe:
+  (let ((x2 (@fe_mul (@fe_sqr $0) $0))
+        (x4 (@fe_mul (@fe_sqrn x2 2) x2))
+        (x5 (@fe_mul (@fe_sqr x4) $0))
+        (x10 (@fe_mul (@fe_sqrn x5 5) x5))
+        (x20 (@fe_mul (@fe_sqrn x10 10) x10))
+        (x40 (@fe_mul (@fe_sqrn x20 20) x20))
+        (x50 (@fe_mul (@fe_sqrn x40 10) x10))
+        (x100 (@fe_mul (@fe_sqrn x50 50) x50))
+        (x200 (@fe_mul (@fe_sqrn x100 100) x100))
+        (x250 (@fe_mul (@fe_sqrn x200 50) x50)))
+    (@fe_mul (@fe_sqrn x250 2) $0))
+
+fn fe_inv(Fe)->Fe:
+  (let ((a3 (@fe_mul (@fe_sqr $0) $0))
+        (p (@fe_pow2523 $0)))
+    (@fe_mul (@fe_sqrn p 3) a3))
+
+fn pack25519_pass(Fe)->Fe:
+  (let ((t0 (.0 $0))
+        (t1 (.1 $0))
+        (t2 (.2 $0))
+        (t3 (.3 $0))
+        (t4 (.4 $0))
+        (t5 (.5 $0))
+        (t6 (.6 $0))
+        (t7 (.7 $0))
+        (t8 (.8 $0))
+        (t9 (.9 $0))
+        (t10 (.10 $0))
+        (t11 (.11 $0))
+        (t12 (.12 $0))
+        (t13 (.13 $0))
+        (t14 (.14 $0))
+        (t15 (.15 $0))
+        (m0_raw (w- t0 0xffed))
+        (m1_raw (w- (w- t1 0xffff) (band (>> m0_raw 16) 1)))
+        (m0 (band m0_raw 0xffff))
+        (m2_raw (w- (w- t2 0xffff) (band (>> m1_raw 16) 1)))
+        (m1 (band m1_raw 0xffff))
+        (m3_raw (w- (w- t3 0xffff) (band (>> m2_raw 16) 1)))
+        (m2 (band m2_raw 0xffff))
+        (m4_raw (w- (w- t4 0xffff) (band (>> m3_raw 16) 1)))
+        (m3 (band m3_raw 0xffff))
+        (m5_raw (w- (w- t5 0xffff) (band (>> m4_raw 16) 1)))
+        (m4 (band m4_raw 0xffff))
+        (m6_raw (w- (w- t6 0xffff) (band (>> m5_raw 16) 1)))
+        (m5 (band m5_raw 0xffff))
+        (m7_raw (w- (w- t7 0xffff) (band (>> m6_raw 16) 1)))
+        (m6 (band m6_raw 0xffff))
+        (m8_raw (w- (w- t8 0xffff) (band (>> m7_raw 16) 1)))
+        (m7 (band m7_raw 0xffff))
+        (m9_raw (w- (w- t9 0xffff) (band (>> m8_raw 16) 1)))
+        (m8 (band m8_raw 0xffff))
+        (m10_raw (w- (w- t10 0xffff) (band (>> m9_raw 16) 1)))
+        (m9 (band m9_raw 0xffff))
+        (m11_raw (w- (w- t11 0xffff) (band (>> m10_raw 16) 1)))
+        (m10 (band m10_raw 0xffff))
+        (m12_raw (w- (w- t12 0xffff) (band (>> m11_raw 16) 1)))
+        (m11 (band m11_raw 0xffff))
+        (m13_raw (w- (w- t13 0xffff) (band (>> m12_raw 16) 1)))
+        (m12 (band m12_raw 0xffff))
+        (m14_raw (w- (w- t14 0xffff) (band (>> m13_raw 16) 1)))
+        (m13 (band m13_raw 0xffff))
+        (m15 (w- (w- t15 0x7fff) (band (>> m14_raw 16) 1)))
+        (b (band (>> m15 16) 1))
+        (m14 (band m14_raw 0xffff)))
+    (sel (== b 0) (tup m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15) $0))
+
+fn pack25519(Fe)->Bytes:
+  (let ((c1 (@car25519 $0))
+        (c2 (@car25519 c1))
+        (c3 (@car25519 c2))
+        (p1 (@pack25519_pass c3))
+        (t (@pack25519_pass p1))
+        (w0 (@u16_le (.0 t)))
+        (w1 (@u16_le (.1 t)))
+        (w2 (@u16_le (.2 t)))
+        (w3 (@u16_le (.3 t)))
+        (w4 (@u16_le (.4 t)))
+        (w5 (@u16_le (.5 t)))
+        (w6 (@u16_le (.6 t)))
+        (w7 (@u16_le (.7 t)))
+        (w8 (@u16_le (.8 t)))
+        (w9 (@u16_le (.9 t)))
+        (w10 (@u16_le (.10 t)))
+        (w11 (@u16_le (.11 t)))
+        (w12 (@u16_le (.12 t)))
+        (w13 (@u16_le (.13 t)))
+        (w14 (@u16_le (.14 t)))
+        (w15 (@u16_le (.15 t)))
+        (q0 (bytes_concat w0 w1))
+        (q1 (bytes_concat w2 w3))
+        (q2 (bytes_concat w4 w5))
+        (q3 (bytes_concat w6 w7))
+        (q4 (bytes_concat w8 w9))
+        (q5 (bytes_concat w10 w11))
+        (q6 (bytes_concat w12 w13))
+        (q7 (bytes_concat w14 w15))
+        (o0 (bytes_concat q0 q1))
+        (o1 (bytes_concat q2 q3))
+        (o2 (bytes_concat q4 q5))
+        (o3 (bytes_concat q6 q7))
+        (h0 (bytes_concat o0 o1))
+        (h1 (bytes_concat o2 o3)))
+    (bytes_concat h0 h1))
+
+fn unpack25519(Bytes)->Fe:
+  (let ((l0 (w+ (@byte_u $0 0) (<< (@byte_u $0 1) 8)))
+        (l1 (w+ (@byte_u $0 2) (<< (@byte_u $0 3) 8)))
+        (l2 (w+ (@byte_u $0 4) (<< (@byte_u $0 5) 8)))
+        (l3 (w+ (@byte_u $0 6) (<< (@byte_u $0 7) 8)))
+        (l4 (w+ (@byte_u $0 8) (<< (@byte_u $0 9) 8)))
+        (l5 (w+ (@byte_u $0 10) (<< (@byte_u $0 11) 8)))
+        (l6 (w+ (@byte_u $0 12) (<< (@byte_u $0 13) 8)))
+        (l7 (w+ (@byte_u $0 14) (<< (@byte_u $0 15) 8)))
+        (l8 (w+ (@byte_u $0 16) (<< (@byte_u $0 17) 8)))
+        (l9 (w+ (@byte_u $0 18) (<< (@byte_u $0 19) 8)))
+        (l10 (w+ (@byte_u $0 20) (<< (@byte_u $0 21) 8)))
+        (l11 (w+ (@byte_u $0 22) (<< (@byte_u $0 23) 8)))
+        (l12 (w+ (@byte_u $0 24) (<< (@byte_u $0 25) 8)))
+        (l13 (w+ (@byte_u $0 26) (<< (@byte_u $0 27) 8)))
+        (l14 (w+ (@byte_u $0 28) (<< (@byte_u $0 29) 8)))
+        (l15 (band (w+ (@byte_u $0 30) (<< (@byte_u $0 31) 8)) 0x7fff)))
+    (tup l0 l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15))
+
+fn is_canonical_fe_bytes(Bytes)->B:
+  (let ((b31 (@byte_u $0 31)))
+    (if (< b31 0x7f)
+      true
+      (if (> b31 0x7f)
+        false
+        (if (!= (@slice_u $0 1 31) b"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+          true
+          (< (@byte_u $0 0) 0xed)))))
+
+fn fe_eq(Fe Fe)->B:(== (@pack25519 $0) (@pack25519 $1))
+fn fe_parity(Fe)->I:(band (@byte_u (@pack25519 $0) 0) 1)
+
+; ============================================================================
+; 5. Extended Twisted Edwards Curve Group Operations (RFC 8032 §5.1.4)
+; ============================================================================
+
+fn ge_id()->Ge:(tup (@fe_zero) (@fe_one) (@fe_one) (@fe_zero))
+
+fn ge_base()->Ge:
+  (let ((bx (@fe_bx))
+        (by (@fe_by)))
+    (tup bx by (@fe_one) (@fe_mul bx by)))
+
+fn ge_add(Ge Ge)->Ge:
+  (let ((px (.0 $0)) (py (.1 $0)) (pz (.2 $0)) (pt (.3 $0))
+        (qx (.0 $1)) (qy (.1 $1)) (qz (.2 $1)) (qt (.3 $1))
+        (a (@fe_mul (@fe_sub py px) (@fe_sub qy qx)))
+        (b (@fe_mul (@fe_add py px) (@fe_add qy qx)))
+        (c (@fe_mul (@fe_mul pt qt) (@fe_d2)))
+        (d (@fe_mul pz (@fe_add qz qz)))
+        (e (@fe_sub b a))
+        (f (@fe_sub d c))
+        (g (@fe_add d c))
+        (h (@fe_add b a)))
+    (tup (@fe_mul e f) (@fe_mul g h) (@fe_mul f g) (@fe_mul e h)))
+
+fn ge_dbl(Ge)->Ge:
+  (let ((x (.0 $0)) (y (.1 $0)) (z (.2 $0))
+        (a (@fe_sqr x))
+        (b (@fe_sqr y))
+        (z2 (@fe_sqr z))
+        (c (@fe_add z2 z2))
+        (h (@fe_add a b))
+        (xpy (@fe_add x y))
+        (e (@fe_sub h (@fe_sqr xpy)))
+        (g (@fe_sub a b))
+        (f (@fe_add c g)))
+    (tup (@fe_mul e f) (@fe_mul g h) (@fe_mul f g) (@fe_mul e h)))
+
+fn ge_tbl_step([Ge] I Ge)->[Ge]:
+  (let ((last (get_or $0 (w- (list_len $0) 1) (@ge_id))))
+    (list_push $0 (@ge_add last $2)))
+
+fn ge_scalarmult_step(Ge I Bytes [Ge])->Ge:
+  (let ((nib_pos (w- 63 $1))
+        (byte_i (>>> nib_pos 1))
+        (shift (<< (band nib_pos 1) 2))
+        (nib (band (>>> (@byte_u $2 byte_i) shift) 15))
+        (q4 (if (== $1 0) $0 (@ge_dbl (@ge_dbl (@ge_dbl (@ge_dbl $0)))))))
+    (if (== nib 0) q4 (@ge_add q4 (get_or $3 nib (@ge_id)))))
+
+fn ge_scalarmult(Ge Bytes)->Ge:
+  (let ((t0 (list Ge (@ge_id) $0 (@ge_dbl $0)))
+        (tbl (fold (range 0 13) t0 @ge_tbl_step $0)))
+    (fold (range 0 64) (@ge_id) @ge_scalarmult_step $1 tbl))
+
+fn ge_pack(Ge)->Bytes:
+  (let ((zi (@fe_inv (.2 $0)))
+        (tx (@fe_mul (.0 $0) zi))
+        (ty (@fe_mul (.1 $0) zi))
+        (packed (@pack25519 ty))
+        (b31 (bxor (@byte_u packed 31) (<< (@fe_parity tx) 7))))
+    (bytes_concat (@slice_u packed 0 31) (@u8_byte b31)))
+
+fn ge_unpack(Bytes)->O<Ge>:
+  (if (!= (bytes_len $0) 32)
+    (none O<Ge>)
+    (let ((b31 (@byte_u $0 31))
+          (x_sign (band (>>> b31 7) 1))
+          (yc (bytes_concat (@slice_u $0 0 31) (@u8_byte (band b31 0x7f)))))
+      (if (! (@is_canonical_fe_bytes yc))
+        (none O<Ge>)
+        (let ((y (@unpack25519 yc))
+              (y2 (@fe_sqr y))
+              (u (@fe_sub y2 (@fe_one)))
+              (v (@fe_add (@fe_mul y2 (@fe_d)) (@fe_one)))
+              (v2 (@fe_sqr v))
+              (v3 (@fe_mul v v2))
+              (uv3 (@fe_mul u v3))
+              (uv7 (@fe_mul uv3 (@fe_sqr v2)))
+              (x0 (@fe_mul uv3 (@fe_pow2523 uv7)))
+              (vx2 (@fe_mul v (@fe_sqr x0)))
+              (eq1 (@fe_eq vx2 u))
+              (eq2 (@fe_eq vx2 (@fe_sub (@fe_zero) u))))
+          (if (! (| eq1 eq2))
+            (none O<Ge>)
+            (let ((x1 (if eq1 x0 (@fe_mul x0 (@fe_sqrt_m1)))))
+              (if (& (@fe_eq x1 (@fe_zero)) (== x_sign 1))
+                (none O<Ge>)
+                (let ((x (if (!= (@fe_parity x1) x_sign) (@fe_sub (@fe_zero) x1) x1)))
+                  (some O<Ge> (tup x y (@fe_one) (@fe_mul x y)))))))))))
+
+; ============================================================================
+; 6. Scalar Reduction Modulo L = 2^252 + 27742317777372353535851937790883648493
+; ============================================================================
+
+fn l_bytes()->Bytes:b"edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"
+
+fn l_limbs()->[I]:
+  (list I
+    0xed 0xd3 0xf5 0x5c 0x1a 0x63 0x12 0x58 0xd6 0x9c 0xf7 0xa2 0xde 0xf9 0xde 0x14
+    0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0x10)
+
+fn scalar_cmp_step(I I Bytes Bytes)->I:
+  (if (!= $0 0)
+    $0
+    (let ((i (w- 31 $1))
+          (sb (@byte_u $2 i))
+          (lb (@byte_u $3 i)))
+      (if (< sb lb) 1 (if (> sb lb) -1 0))))
+
+fn is_canonical_scalar(Bytes)->B:
+  (& (== (bytes_len $0) 32)
+     (== (fold (range 0 32) 0 @scalar_cmp_step $0 (@l_bytes)) 1))
+
+fn mod_l_inner((* [I] I) I I I [I])->(* [I] I):
+  (let ((x (.0 $0))
+        (carry (.1 $0))
+        (j (w+ $2 $1))
+        (xj0 (w- (w+ (get_or x j 0) carry) (w* (w* 16 $3) (get_or $4 $1 0))))
+        (c_next (>> (w+ xj0 128) 8))
+        (xj1 (w- xj0 (<< c_next 8))))
+    (tup (@lset_i x j xj1) c_next))
+
+fn mod_l_outer([I] I [I])->[I]:
+  (let ((i (w- 63 $1))
+        (xi (get_or $0 i 0))
+        (st (fold (range 0 20) (tup $0 0) @mod_l_inner (w- i 32) xi $2))
+        (x1 (.0 st))
+        (im12 (w- i 12))
+        (x2 (@lset_i x1 im12 (w+ (get_or x1 im12 0) (.1 st)))))
+    (@lset_i x2 i 0))
+
+fn mod_l_pass2((* [I] I) I I [I])->(* [I] I):
+  (let ((x (.0 $0))
+        (carry (.1 $0))
+        (xj0 (w- (w+ (get_or x $1 0) carry) (w* $2 (get_or $3 $1 0))))
+        (c_next (>> xj0 8)))
+    (tup (@lset_i x $1 (band xj0 255)) c_next))
+
+fn mod_l_pass3([I] I I [I])->[I]:
+  (@lset_i $0 $1 (w- (get_or $0 $1 0) (w* $2 (get_or $3 $1 0))))
+
+fn mod_l_pack((* [I] Bytes) I)->(* [I] Bytes):
+  (let ((x (.0 $0))
+        (out (.1 $0))
+        (xi (get_or x $1 0))
+        (ip1 (w+ $1 1))
+        (x_next (@lset_i x ip1 (w+ (get_or x ip1 0) (>> xi 8)))))
+    (tup x_next (bytes_concat out (@u8_byte (band xi 255)))))
+
+fn mod_l([I])->Bytes:
+  (let ((ll (@l_limbs))
+        (x1 (fold (range 0 32) $0 @mod_l_outer ll))
+        (q (>> (get_or x1 31 0) 4))
+        (p2 (fold (range 0 32) (tup x1 0) @mod_l_pass2 q ll))
+        (x3 (fold (range 0 32) (.0 p2) @mod_l_pass3 (.1 p2) ll))
+        (pk (fold (range 0 32) (tup x3 b"") @mod_l_pack)))
+    (.1 pk))
+
+fn reduce_init_step(I Bytes)->I:(@byte_u $1 $0)
+
+fn reduce_sha512_mod_l(Bytes)->Bytes:
+  (@mod_l (tabulate 64 @reduce_init_step $0))
+
+fn s_init_step(I Bytes)->I:(if (< $0 32) (@byte_u $1 $0) 0)
+
+fn s_mul_inner([I] I I I Bytes)->[I]:
+  (let ((ij (w+ $2 $1)))
+    (@lset_i $0 ij (w+ (get_or $0 ij 0) (w* $3 (@byte_u $4 $1)))))
+
+fn s_mul_outer([I] I Bytes Bytes)->[I]:
+  (fold (range 0 32) $0 @s_mul_inner $1 (@byte_u $2 $1) $3)
+
+fn compute_s_mod_l(Bytes Bytes Bytes)->Bytes:
+  (let ((x0 (tabulate 64 @s_init_step $0))
+        (x1 (fold (range 0 32) x0 @s_mul_outer $1 $2)))
+    (@mod_l x1))
+
+; ============================================================================
+; 7. RFC 8032 Ed25519 Keygen, Signing, Verification & BAIFAI Domain Signatures
+; ============================================================================
+
+fn clamp_scalar(Bytes)->Bytes:
+  (let ((b0 (band (@byte_u $0 0) 248))
+        (mid (@slice_u $0 1 31))
+        (b31 (bor (band (@byte_u $0 31) 127) 64)))
+    (bytes_concat (bytes_concat (@u8_byte b0) mid) (@u8_byte b31)))
+
+fn ed25519_public_key(Bytes)->R<S,Bytes>:
+  (if (!= (bytes_len $0) 32)
+    (err "E_CRYPTO_SEED: expected 32-byte Ed25519 secret seed")
+    (let ((h (@sha512_bytes $0))
+          (a (@clamp_scalar (@slice_u h 0 32))))
+      (ok (@ge_pack (@ge_scalarmult (@ge_base) a)))))
+
+fn pubkey_fingerprint(Bytes)->R<S,S>:
+  (if (!= (bytes_len $0) 32)
+    (err "E_CRYPTO_PUBKEY: expected 32-byte Ed25519 public key")
+    (let ((pref (bytes_concat (str_to_bytes "BAIFAI2:PUBKEY_ID") b"00"))
+          (dhex (@sha256_hex (bytes_concat pref $0))))
+      (ok (str_concat "ed25519:" (@str_slice_u dhex 0 16)))))
+
+fn ed25519_sign_keypair(Bytes Bytes)->(* Bytes Bytes):
+  (let ((h (@sha512_bytes $0))
+        (a (@clamp_scalar (@slice_u h 0 32)))
+        (prefix (@slice_u h 32 64))
+        (pubkey (@ge_pack (@ge_scalarmult (@ge_base) a)))
+        (r_scalar (@reduce_sha512_mod_l (@sha512_bytes (bytes_concat prefix $1))))
+        (r_bytes (@ge_pack (@ge_scalarmult (@ge_base) r_scalar)))
+        (k_scalar (@reduce_sha512_mod_l
+                    (@sha512_bytes (bytes_concat (bytes_concat r_bytes pubkey) $1))))
+        (s_bytes (@compute_s_mod_l r_scalar k_scalar a)))
+    (tup pubkey (bytes_concat r_bytes s_bytes)))
+
+fn ed25519_sign(Bytes Bytes)->R<S,Bytes>:
+  (if (!= (bytes_len $0) 32)
+    (err "E_CRYPTO_SEED: expected 32-byte Ed25519 secret seed")
+    (ok (.1 (@ed25519_sign_keypair $0 $1))))
+
+fn ed25519_verify(Bytes Bytes Bytes)->B:
+  (if (| (!= (bytes_len $0) 32) (!= (bytes_len $2) 64))
+    false
+    (let ((r_bytes (@slice_u $2 0 32))
+          (s_bytes (@slice_u $2 32 64)))
+      (if (! (@is_canonical_scalar s_bytes))
+        false
+        (match (@ge_unpack $0)
+          ((_) false)
+          ((a_pt)
+            (match (@ge_unpack r_bytes)
+              ((_) false)
+              ((r_pt)
+                (let ((k_scalar (@reduce_sha512_mod_l
+                                  (@sha512_bytes (bytes_concat (bytes_concat r_bytes $0) $1))))
+                      (lhs (@ge_scalarmult (@ge_base) s_bytes))
+                      (ka (@ge_scalarmult a_pt k_scalar))
+                      (rhs (@ge_add r_pt ka)))
+                  (== (@ge_pack lhs) (@ge_pack rhs))))))))))
+
+fn frame_domain_msg(S Bytes)->Bytes:
+  (bytes_concat (bytes_concat (str_to_bytes $0) b"00") $1)
+
+fn sign_domain_message(Bytes S Bytes)->R<S,SigEntry>:
+  (if (!= (bytes_len $0) 32)
+    (err "E_CRYPTO_SEED: expected 32-byte Ed25519 secret seed")
+    (let ((kp (@ed25519_sign_keypair $0 (@frame_domain_msg $1 $2)))
+          (pubkey (.0 kp))
+          (sig (.1 kp))
+          (kid (@pubkey_fingerprint pubkey)?))
+      (ok (tup kid (@hex_encode pubkey) (@hex_encode sig)))))
+
+fn verify_domain_signature(S S S S Bytes)->B:
+  (match (@hex_decode $1)
+    ((_) false)
+    ((pubkey)
+      (if (!= (bytes_len pubkey) 32)
+        false
+        (match (@pubkey_fingerprint pubkey)
+          ((_) false)
+          ((expected_kid)
+            (if (!= $0 expected_kid)
+              false
+              (match (@hex_decode $2)
+                ((_) false)
+                ((sig)
+                  (& (== (bytes_len sig) 64)
+                     (@ed25519_verify pubkey (@frame_domain_msg $3 $4) sig))))))))))
+
+; Helper for length-prefixed receipt hashing (matches src/evolve.rs hash_len_str)
+fn len_prefixed_str(S)->Bytes:
+  (let ((bs (str_to_bytes $0)))
+    (bytes_concat (@u32_le (bytes_len bs)) bs))
+
+; ============================================================================
+; 8. Embedded Cryptographic Test Suite
+; ============================================================================
+
+test test_hex_and_sha256_nist:(do
+  (assert (== (@hex_encode b"") ""))
+  (assert (== (@hex_encode b"deadbeef00ff") "deadbeef00ff"))
+  (assert (== (@hex_decode "  DeAdBeEf00Ff\n") (ok R<S,Bytes> b"deadbeef00ff")))
+  (assert (match (@hex_decode "abc") ((_) true) ((_) false)))
+  (assert (match (@hex_decode "zz") ((_) true) ((_) false)))
+  ; NIST FIPS 180-4 SHA-256 empty, "abc", and 2-block 56-byte message
+  (assert (== (@sha256_hex b"")
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+  (assert (== (@sha256_hex (str_to_bytes "abc"))
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+  (assert (== (@sha256_hex (str_to_bytes "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")))
+
+test test_sha512_nist:(do
+  ; NIST FIPS 180-4 SHA-512 empty, "abc", and 2-block 112-byte message
+  (assert (== (@sha512_hex b"")
+              "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"))
+  (assert (== (@sha512_hex (str_to_bytes "abc"))
+              "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"))
+  (assert (== (@sha512_hex (str_to_bytes "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+              "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909")))
+
+test test_rfc8032_vector1_keygen_sign:(do
+  (let ((sk1 b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        (pk1 b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        (sig1 b"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+    (do
+      (assert (== (@ed25519_public_key sk1) (ok R<S,Bytes> pk1)))
+      (assert (== (@ed25519_sign sk1 b"") (ok R<S,Bytes> sig1))))))
+
+test test_rfc8032_vector1_verify_and_malleability:(do
+  (let ((pk1 b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        (sig1 b"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+        (sig1_s_eq_l (bytes_concat (@slice_u sig1 0 32) b"edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"))
+        (sig1_s_plus_l b"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b"))
+    (do
+      (assert (@ed25519_verify pk1 b"" sig1))
+      (assert (! (@ed25519_verify pk1 b"74616d7065726564" sig1)))
+      ; Reject non-canonical S == L and algebraically equivalent S' == S + L (RFC 8032 §5.1.7)
+      (assert (! (@ed25519_verify pk1 b"" sig1_s_eq_l)))
+      (assert (! (@ed25519_verify pk1 b"" sig1_s_plus_l))))))
+
+test test_rfc8032_vector2_keygen_sign:(do
+  (let ((sk2 b"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+        (pk2 b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+        (sig2 b"92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"))
+    (do
+      (assert (== (@ed25519_public_key sk2) (ok R<S,Bytes> pk2)))
+      (assert (== (@ed25519_sign sk2 b"72") (ok R<S,Bytes> sig2))))))
+
+test test_rfc8032_vector2_verify:(do
+  (let ((pk2 b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+        (sig2 b"92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"))
+    (do
+      (assert (@ed25519_verify pk2 b"72" sig2))
+      (assert (! (@ed25519_verify pk2 b"73" sig2))))))
+
+test test_domain_signature_roundtrip:(do
+  (let ((seed b"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")
+        (payload (str_to_bytes "epoch-transition-payload-v1"))
+        (res (@sign_domain_message seed "BAIFAI2:TEST_DOMAIN" payload)))
+    (match res
+      ((_) (assert false))
+      ((entry)
+        (let ((kid (.0 entry))
+              (pk_hex (.1 entry))
+              (sig_hex (.2 entry)))
+          (assert (@verify_domain_signature kid pk_hex sig_hex "BAIFAI2:TEST_DOMAIN" payload)))))))
+
+test test_domain_signature_tamper_rejection:(do
+  ; Uses valid signature over ("BAIFAI2:POPULATION_MANIFEST", manifest_sha256) and tests 1-bit signature tamper, key_id mismatch, and S >= L
+  (let ((kid "ed25519:f0af2f5a8c11511b")
+        (pk_hex "f5bc5029f45f2918d6539544a8596d7d5afa4d34dd48986b2dc72c0b156d271f")
+        (sig_b b"4cb73f941e7b14160ec98f0c2e4fed543a05bd24f606ee83faae8eddde548aaeb9ee130f03eb51632892ed86dba1a13ed6926a81e9514825991a738511ac0503")
+        (pay (str_to_bytes "b15c5d33ef3aeaee7037280170f2d2c8f06cf1e5709ffb03b56ee3501dd813d3"))
+        ; Flip lowest bit of byte 10 in signature
+        (tampered_sig (bytes_concat
+                        (bytes_concat (@slice_u sig_b 0 10) (@u8_byte (bxor (@byte_u sig_b 10) 1)))
+                        (@slice_u sig_b 11 64)))
+        (tampered_sig_hex (@hex_encode tampered_sig))
+        ; Non-canonical S >= L in domain signature
+        (noncanon_sig_hex (@hex_encode (bytes_concat (@slice_u sig_b 0 32) b"edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"))))
+    (do
+      ; 1-bit signature tamper rejection
+      (assert (! (@verify_domain_signature kid pk_hex tampered_sig_hex "BAIFAI2:POPULATION_MANIFEST" pay)))
+      ; Mismatched key_id rejection
+      (assert (! (@verify_domain_signature "ed25519:0000000000000000" pk_hex (@hex_encode sig_b) "BAIFAI2:POPULATION_MANIFEST" pay)))
+      ; Non-canonical S >= L rejection
+      (assert (! (@verify_domain_signature kid pk_hex noncanon_sig_hex "BAIFAI2:POPULATION_MANIFEST" pay))))))
+
+test test_domain_signature_wrong_domain_and_payload:(do
+  (let ((pk_hex "f5bc5029f45f2918d6539544a8596d7d5afa4d34dd48986b2dc72c0b156d271f")
+        (kid "ed25519:f0af2f5a8c11511b")
+        (sig_hex "4cb73f941e7b14160ec98f0c2e4fed543a05bd24f606ee83faae8eddde548aaeb9ee130f03eb51632892ed86dba1a13ed6926a81e9514825991a738511ac0503")
+        (pay (str_to_bytes "b15c5d33ef3aeaee7037280170f2d2c8f06cf1e5709ffb03b56ee3501dd813d3"))
+        (bad_pay (str_to_bytes "b15c5d33ef3aeaee7037280170f2d2c8f06cf1e5709ffb03b56ee3501dd813d2")))
+    (do
+      ; Wrong domain rejection
+      (assert (! (@verify_domain_signature kid pk_hex sig_hex "BAIFAI2:RECEIPT_SIG" pay)))
+      ; 1-bit/1-nibble payload tamper rejection
+      (assert (! (@verify_domain_signature kid pk_hex sig_hex "BAIFAI2:POPULATION_MANIFEST" bad_pay))))))
+
+test test_real_population_manifest_root_signature:(do
+  (let ((root_kid "ed25519:f0af2f5a8c11511b")
+        (root_pk_hex "f5bc5029f45f2918d6539544a8596d7d5afa4d34dd48986b2dc72c0b156d271f")
+        (root_sig_hex "4cb73f941e7b14160ec98f0c2e4fed543a05bd24f606ee83faae8eddde548aaeb9ee130f03eb51632892ed86dba1a13ed6926a81e9514825991a738511ac0503")
+        (expected_manifest_sha "b15c5d33ef3aeaee7037280170f2d2c8f06cf1e5709ffb03b56ee3501dd813d3")
+        (computed_manifest_sha (@sha256_hex
+                                 (bytes_concat
+                                   (bytes_concat (str_to_bytes "BAIFAI2:POPULATION_STATE") b"00")
+                                   b"7b22736368656d615f76657273696f6e223a312c2265706f6368223a332c22707265765f6d616e69666573745f736861323536223a2232643633306138396234613532376364623361313834336362396332316563376434663939366232323330646132393564653033323738336237363736623330222c226d616e69666573745f736861323536223a22222c227265706f7369746f7279223a226261696661692d6c616e672f626169666169222c226368616d70696f6e5f73747261696e5f6964223a226d61696e40322e302e30222c227361666574795f666c6f6f72223a302e37352c22726571756972655f7369676e65645f7265636569707473223a747275652c2267726164756174696f6e5f706f6c696379223a7b226d696e5f747269616c73223a35302c226d696e5f64697374696e63745f6964656e746974696573223a31302c226d696e5f77696e5f70726f62223a302e39392c226d61785f72656772657373696f6e5f72617465223a302e30327d2c22747275737465645f726f6f745f7075626b657973223a7b22656432353531393a66306166326635613863313135313162223a2266356263353032396634356632393138643635333935343461383539366437643561666134643334646434383938366232646337326330623135366432373166227d2c2267656e6573223a7b227072656c7564652e66697865645f706f696e74223a7b2267656e655f6964223a2267656e652d64643037613161373039666266653730222c22736c7567223a227072656c7564652e66697865645f706f696e74222c22636c617373223a227072656c756465222c226d657461626f6c69635f746178223a302e30303437392c22636f6e74656e745f736861323536223a2264643037613161373039666266653730393831393139356230616633333631353039363961626135663534303936383132386465393764363637393330393534227d2c227072656c7564652e6d6174685f657874223a7b2267656e655f6964223a2267656e652d30666237373664636635363365383062222c22736c7567223a227072656c7564652e6d6174685f657874222c22636c617373223a227072656c756465222c226d657461626f6c69635f746178223a302e3030333735362c22636f6e74656e745f736861323536223a2230666237373664636635363365383062366534346631343738336234616437366338623737393736363432363838656331633361396635353837373163666530227d2c227461637469632e7475706c655f626f756e645f73616d706c696e67223a7b2267656e655f6964223a2267656e652d32633731646331313334393762616438222c22736c7567223a227461637469632e7475706c655f626f756e645f73616d706c696e67222c22636c617373223a2276657269666965725f746163746963222c226d657461626f6c69635f746178223a302e303033342c22636f6e74656e745f736861323536223a2232633731646331313334393762616438303137353835326165646637643338663232356234386664653431393633346262386162376364383931653030306632227d2c227461637469632e7475706c655f7363616c6172697a65223a7b2267656e655f6964223a2267656e652d66626639336164626466363031306362222c22736c7567223a227461637469632e7475706c655f7363616c6172697a65222c22636c617373223a2276657269666965725f746163746963222c226d657461626f6c69635f746178223a302e303033362c22636f6e74656e745f736861323536223a2266626639336164626466363031306362616437333666323536303532636538616632623337323835336562323463613065633838326132623562636262323662227d2c22776972652e7475706c655f756e7061636b223a7b2267656e655f6964223a2267656e652d35633461633966386663343036663535222c22736c7567223a22776972652e7475706c655f756e7061636b222c22636c617373223a22776972655f657874656e73696f6e222c226d657461626f6c69635f746178223a302e303033392c22636f6e74656e745f736861323536223a2235633461633966386663343036663535666332663735353138376130623131306231393035393764373861616264333566353463613963653764663136326231227d2c22776972652e747970655f616c6961736573223a7b2267656e655f6964223a2267656e652d63633164376666633263393762653534222c22736c7567223a22776972652e747970655f616c6961736573222c22636c617373223a22776972655f657874656e73696f6e222c226d657461626f6c69635f746178223a302e303033342c22636f6e74656e745f736861323536223a2263633164376666633263393762653534656462386564643539366334643130316635623438326231373330616234633564313431353866353565663739396235227d7d2c2273747261696e73223a7b226d61696e40322e302e30223a7b2273747261696e5f6964223a226d61696e40322e302e30222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b5d2c22737461747573223a226368616d70696f6e222c22706f73746572696f72223a7b22616c706861223a33382e39313133363933333138343339312c2262657461223a322e3939303634343233303532393138352c22656666696369656e63795f656d61223a2d302e3031323933393831343339353635363235352c226d657461626f6c69635f746178223a302e302c227261775f747269616c73223a34332c226566666563746976655f747269616c73223a34322e34313432313335363233373330392c2264697374696e63745f6964656e746974696573223a32302c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2276322e302e30222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b7072656c7564652e66697865645f706f696e74223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b7072656c7564652e66697865645f706f696e74222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b227072656c7564652e66697865645f706f696e74225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a312e383831382c2262657461223a302e393430392c22656666696369656e63795f656d61223a302e302c226d657461626f6c69635f746178223a302e30303437392c227261775f747269616c73223a302c226566666563746976655f747269616c73223a302e302c2264697374696e63745f6964656e746974696573223a302c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d7072656c7564652d66697865642d706f696e74222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b7072656c7564652e6d6174685f657874223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b7072656c7564652e6d6174685f657874222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b227072656c7564652e6d6174685f657874225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a312e383831382c2262657461223a302e393430392c22656666696369656e63795f656d61223a302e302c226d657461626f6c69635f746178223a302e3030333735362c227261775f747269616c73223a302c226566666563746976655f747269616c73223a302e302c2264697374696e63745f6964656e746974696573223a302c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d7072656c7564652d6d6174682d657874222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b7461637469632e7475706c655f626f756e645f73616d706c696e67223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b7461637469632e7475706c655f626f756e645f73616d706c696e67222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b227461637469632e7475706c655f626f756e645f73616d706c696e67225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a322e363030323031353536303332313731362c2262657461223a312e313932343938343433393637383238332c22656666696369656e63795f656d61223a302e30353839313437343533303833313039382c226d657461626f6c69635f746178223a302e303033342c227261775f747269616c73223a312c226566666563746976655f747269616c73223a312e302c2264697374696e63745f6964656e746974696573223a312c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d7461637469632d7475706c652d626f756e642d73616d706c696e67222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b7461637469632e7475706c655f7363616c6172697a65223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b7461637469632e7475706c655f7363616c6172697a65222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b227461637469632e7475706c655f7363616c6172697a65225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a322e363532333438373536303332313731352c2262657461223a312e313430333531323433393637383238352c22656666696369656e63795f656d61223a302e32313235313437343533303833313131362c226d657461626f6c69635f746178223a302e303033362c227261775f747269616c73223a312c226566666563746976655f747269616c73223a312e302c2264697374696e63745f6964656e746974696573223a312c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d7461637469632d7475706c652d7363616c6172697a65222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b776972652e7475706c655f756e7061636b223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b776972652e7475706c655f756e7061636b222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b22776972652e7475706c655f756e7061636b225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a312e383831382c2262657461223a302e393430392c22656666696369656e63795f656d61223a302e302c226d657461626f6c69635f746178223a302e303033392c227261775f747269616c73223a302c226566666563746976655f747269616c73223a302e302c2264697374696e63745f6964656e746974696573223a302c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d776972652d7475706c652d756e7061636b222c226174746573746174696f6e5f7265717569726564223a747275657d7d2c2273747261696e2f322e302e302b776972652e747970655f616c6961736573223a7b2273747261696e5f6964223a2273747261696e2f322e302e302b776972652e747970655f616c6961736573222c22626173655f76657273696f6e223a22322e302e30222c2267656e6573223a5b22776972652e747970655f616c6961736573225d2c22737461747573223a22616374697665222c22706f73746572696f72223a7b22616c706861223a312e383831382c2262657461223a302e393430392c22656666696369656e63795f656d61223a302e302c226d657461626f6c69635f746178223a302e303033342c227261775f747269616c73223a302c226566666563746976655f747269616c73223a302e302c2264697374696e63745f6964656e746974696573223a302c2272656772657373696f6e5f72617465223a302e307d2c226172746966616374223a7b2272656c656173655f746167223a2273747261696e2d776972652d747970652d616c6961736573222c226174746573746174696f6e5f7265717569726564223a747275657d7d7d2c227369676e617475726573223a5b5d7d"))))
+    (do
+      (assert (== (@pubkey_fingerprint b"f5bc5029f45f2918d6539544a8596d7d5afa4d34dd48986b2dc72c0b156d271f")
+                  (ok R<S,S> root_kid)))
+      (assert (== computed_manifest_sha expected_manifest_sha))
+      (assert (@verify_domain_signature
+                root_kid
+                root_pk_hex
+                root_sig_hex
+                "BAIFAI2:POPULATION_MANIFEST"
+                (str_to_bytes computed_manifest_sha))))))
+
+test test_real_epoch002_signed_receipt:(do
+  ; Real signed receipt: evolution/epochs/epoch-002/receipts/total_showcase_bfc.receipt.json
+  (let ((voter_kid "ed25519:7f9a58a6ea41732e")
+        (voter_pk_hex "904b5fc2ad7837f8ed51e721e88dd58c9d733a447786a90ac71ceffd10f7e792")
+        (voter_sig_hex "54b797eb9743e283cb1ab4d3aab5d41824b24876f339c61aff54e7f02aa449b233a0dd4da7eb6e4078a53c50af3815e3648058548f1ae89bee64f3521bbb080b")
+        (expected_receipt_id "9c3f84917ad937892c1c17329d7afdbaa8dab5a4c1d75191e14e9c73ae57444c")
+        (preimage (bytes_concat
+                    (bytes_concat
+                      (bytes_concat (str_to_bytes "BAIFAI2:RECEIPT_V2") b"00")
+                      (bytes_concat
+                        (@u32_le 1)
+                        (bytes_concat
+                          (@len_prefixed_str "total-showcase-bfc-epoch2")
+                          (@len_prefixed_str "main@2.0.0"))))
+                    (bytes_concat
+                      (bytes_concat
+                        (@u32_le 0)
+                        (@len_prefixed_str "f366dcab1afa8df841c8108d616b9516f7d297c48f3753516f139873d78cc66f"))
+                      (bytes_concat
+                        (bytes_concat
+                          (bytes_concat (@u32_le 19) (@u32_le 18))
+                          (bytes_concat (@u32_le 7) (bytes_concat (@u32_le 11) (@u32_le 0))))
+                        (bytes_concat
+                          (@u64_le 412)
+                          (bytes_concat
+                            (bytes_concat (@u32_le 1) (@u32_le 0))
+                            (bytes_concat (@u32_le 0) (bytes_concat (@u32_le 129) b"01000000"))))))))
+        (computed_receipt_id (@sha256_hex preimage)))
+    (do
+      (assert (== (@pubkey_fingerprint b"904b5fc2ad7837f8ed51e721e88dd58c9d733a447786a90ac71ceffd10f7e792")
+                  (ok R<S,S> voter_kid)))
+      (assert (== computed_receipt_id expected_receipt_id))
+      (assert (@verify_domain_signature
+                voter_kid
+                voter_pk_hex
+                voter_sig_hex
+                "BAIFAI2:RECEIPT_SIG"
+                (str_to_bytes computed_receipt_id))))))

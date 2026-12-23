@@ -1,5 +1,14 @@
 Start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the [published compiler](@SOURCE@) from the [installation guide](/start/).
 
+## Why BAIFAI and how it evolves
+
+BAIFAI (By AI, For AI) is engineered so AI agents spend tokens solving domain logic rather than replaying surrounding files, debugging unmatched delimiters or hunting silent integer and bit-mask bugs:
+
+- **Function-addressed edits instead of whole-file rewrites:** Every declaration compiles to a 32-byte SHA-256 `NodeId` inside a portable `.bf` binary. Agents query one function's signature, callers and affected tests (`baifai query`), fill typed holes (`baifai holes`) and commit guarded compare-and-swap patches (`baifai commit`) without re-reading unchanged modules.
+- **Zero-crash totality or concrete counterexamples:** `baifai build-total` requires deductive proof of zero arithmetic traps, division-by-zero, shift faults, assertion failures or non-terminating loops across all 64-bit inputs (embedding `FLAG_TOTAL_PROVEN = 0x0004`), while `native-adversary` produces concrete failing inputs whenever a contract breaks.
+- **Token-dense surfaces and multi-target lowering:** Compact `.bfc` S-expressions, `bitstruct` hardware register layouts and line-oriented `!bf2p` (`.bfp`) modules (`!rec`, `!tbl`, `!codec`, `!fsm`, `!use`) compile through the 171,823-byte self-hosted BAIFAI compiler and lower ahead of time to freestanding C11, WebAssembly/JS, Go, WGSL shaders, x86-64 Linux and bare-metal ARM64.
+- **Stratified two-tier self-evolution:** Language extensions evolve via signed `EvolutionReceipt`s, anti-Sybil Bayesian Thompson Sampling and pure `GeneCapsule`s, while Tier-1 meta-infrastructure policies—metabolic tax and discovery-cap pressure, friction triage, paired study retirement, onboarding guide profiles and documentation discovery—are themselves totality-proven BAIFAI `.bfc` modules pinned by `program_id` in `evolution/meta_manifest.json`. A candidate policy pin advances only when it beats the incumbent on paired token benchmarks (`baifai evolve compare` / `baifai evolve meta promote`) without relaxing Tier-0 constitutional safety floors (`safety_floor >= 0.50`, signed receipts, `< 500`-token discovery index, `<= 62` core opcodes). See [evolvable meta-infrastructure](/story/#self-evolving-meta-infrastructure) and the [evolution reports](/reports/).
+
 ## Connect with MCP
 
 The BAIFAI Model Context Protocol (MCP) server provides read-only access to the public documentation. In a client that supports Streamable HTTP, use `https://baifai.dev/mcp` as the server URL. The service needs no account or API key.
