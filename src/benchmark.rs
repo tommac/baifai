@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize, Serialize)]
+mod assess;
+pub use assess::assess;
+
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     version: u32,
@@ -23,7 +26,7 @@ struct Plan {
     seeds: Vec<u64>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Arm {
     id: String,
@@ -37,7 +40,7 @@ enum Meter {
     ProviderUsage,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Context {
     Fresh,
@@ -124,6 +127,19 @@ struct Verification {
 struct Cost {
     passed: bool,
     tokens: u64,
+}
+
+#[derive(Serialize)]
+struct Score {
+    plan_sha256: String,
+    plan: Plan,
+    baseline: String,
+    arms: BTreeMap<String, Stats>,
+    comparisons: BTreeMap<String, Value>,
+    trials_per_arm: usize,
+    task_seed_costs: BTreeMap<String, Vec<(String, u64, Cost)>>,
+    population_written: bool,
+    usage_authenticated: bool,
 }
 
 fn invalid(msg: impl Into<String>) -> Diagnostic {
@@ -230,6 +246,17 @@ pub fn compare(
     results: &[u8],
     population: Option<&str>,
 ) -> Result<Value, Diagnostic> {
+    let report = score(plan_bytes, results, population, &mut BTreeSet::new())?;
+    Ok(json!(report))
+}
+
+// Each distinct provider trial may contribute only once, even across models.
+fn score(
+    plan_bytes: &[u8],
+    results: &[u8],
+    population: Option<&str>,
+    provider_evidence: &mut BTreeSet<String>,
+) -> Result<Score, Diagnostic> {
     let plan: Plan =
         serde_json::from_slice(plan_bytes).map_err(|e| invalid(format!("plan: {e}")))?;
     let hash = sha256_hex(plan_bytes);
@@ -259,7 +286,6 @@ pub fn compare(
     let trials: Vec<Trial> =
         serde_json::from_slice(results).map_err(|e| invalid(format!("trials: {e}")))?;
     let mut rows = BTreeMap::new();
-    let mut provider_evidence = BTreeSet::new();
     for r in &trials {
         if r.plan_sha256 != hash || !digest(&r.evidence_sha256) {
             return Err(invalid(
@@ -293,11 +319,11 @@ pub fn compare(
                 let r = rows
                     .remove(&(arm.id.as_str(), task.as_str(), seed))
                     .ok_or_else(|| invalid(format!("missing {} / {task} / seed {seed}", arm.id)))?;
-                observations.push((task, seed, totals.record(r, plan.budget_tokens)?));
+                observations.push((task.clone(), seed, totals.record(r, plan.budget_tokens)?));
             }
         }
-        stats.insert(&arm.id, totals);
-        costs.insert(&arm.id, observations);
+        stats.insert(arm.id.clone(), totals);
+        costs.insert(arm.id.clone(), observations);
     }
     if !rows.is_empty() {
         return Err(invalid("unexpected trial outside the planned matrix"));
@@ -335,7 +361,7 @@ pub fn compare(
             .iter()
             .all(|s| s.verification.as_ref().is_none_or(|v| v.unavailable == 0));
         comparisons.insert(
-            &arm.id,
+            arm.id.clone(),
             json!({
                 "lost":lost, "gained":gained, "matched_successes":wins+ties+losses,
                 "wins":wins, "ties":ties, "losses":losses, "matched_savings_fraction": savings,
@@ -344,10 +370,15 @@ pub fn compare(
             }),
         );
     }
-    Ok(json!({
-        "plan_sha256":hash, "plan":plan, "baseline":baseline, "arms":stats, "comparisons":comparisons,
-        "trials_per_arm":plan.tasks.len()*plan.seeds.len(), "task_seed_costs":costs,
-        "population_written":false,
-        "usage_authenticated":false
-    }))
+    Ok(Score {
+        plan_sha256: hash,
+        baseline: baseline.clone(),
+        arms: stats,
+        comparisons,
+        trials_per_arm: plan.tasks.len() * plan.seeds.len(),
+        task_seed_costs: costs,
+        plan,
+        population_written: false,
+        usage_authenticated: false,
+    })
 }

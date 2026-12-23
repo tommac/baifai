@@ -24,6 +24,7 @@ baifai commit BASE.bf PATCH.json OUT.bf [--verify] [--require-proven]
 baifai sync [--population PATH] [--genes-dir PATH] [--channel adaptive|stable]
 baifai evolve (status | report | propose | quarantine | score | recombine | cluster | replay)
 baifai evolve compare PLAN.json RESULTS.json [--population PATH] [--json]
+baifai evolve assess STUDY.json ROOT [--population PATH] [--json]
 baifai bootstrap [--wire PATH] [--seed PATH] [--stage1 PATH] [--corpus-dir PATH]
                  [--max-steps N] [--output-stage2 PATH] [--json]
 baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]
@@ -32,6 +33,10 @@ baifai serve
 ```
 
 Use [self-build](SELF_HOSTING.md) to compile core flat SSA on the BAIFAI VM. Use `assemble` for the host frontend, including `.bfc` or active gene extensions. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
+
+Use [evolve assess](EVOLUTION.md#review-a-feature-across-models) to compare the same change across model revisions. Read `missing_requirements` before applying a recommendation. The command leaves the signed population unchanged.
+
+For a trailing `)` after a compact function body, `E_COMPACT_SYNTAX` may carry `alias`, `details.body_open` and `details.unexpected`. Each location has one-based `line` and `col` and a zero-based UTF-8 `byte` offset. Use the byte offset for edits. An optional `details.repair` binds `source_sha256`, `byte` and `delete` to the exact rejected bytes including line endings. Discard the suggestion if the digest or expected byte differs. The [local repair command](AGENT_FORMS.md#repair-one-extra-closing-parenthesis) rebuilds and checks the candidate.
 
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 

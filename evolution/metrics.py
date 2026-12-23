@@ -54,7 +54,7 @@ def read_os(checks):
     return totals
 
 
-def measure():
+def measure_core():
     import tiktoken
     require(tiktoken.__version__ == "0.12.0", "install bench/requirements.txt")
     os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(ROOT / "target/tokenizer-cache"))
@@ -78,17 +78,24 @@ def measure():
     cold = first.measure(count)
     baseline = {row["id"] for row in cold["runs"] if row["success"] and len(row["attempts"]) == 1}
     require({"fresh-a", "fresh-b"} <= baseline, "lost a verified first-try program")
+    pilot = json.loads((ROOT / "bench/pilot-results.json").read_text())
+    brief = json.loads((ROOT / "bench/prompts.json").read_text())["guides"]["baifai-brief"]
+    require(count(brief) == pilot["answers"]["baifai-brief"][TOKENIZER]["guide_delta"], "guide drift")
+    metrics = dict(manifest=count(full), discovery=count(index), onboarding=count(brief), guide=count(guide),
+                   compiler_bytes=GUEST.stat().st_size, instructions=len(ops),
+                   first_verified=cold["median"])
+    return metrics, cold
+
+
+def measure():
+    import tiktoken
+    metrics, cold = measure_core()
     # Recompile both unedited signature submissions, invoke the independent OS
     # oracle and reproduce both tokenizer reports and evolve compare scoring.
     subprocess.run([sys.executable, "-B", "bench/os/followup.py"], cwd=ROOT,
                    check=True, stdout=sys.stderr)
     totals = read_os(json.loads((ROOT / "target/bench/os/signature-trial/results.json").read_text()))
-    pilot = json.loads((ROOT / "bench/pilot-results.json").read_text())
-    brief = json.loads((ROOT / "bench/prompts.json").read_text())["guides"]["baifai-brief"]
-    require(count(brief) == pilot["answers"]["baifai-brief"][TOKENIZER]["guide_delta"], "guide drift")
-    metrics = dict(manifest=count(full), discovery=count(index), onboarding=count(brief), guide=count(guide),
-                   os=mean(totals.values()), compiler_bytes=GUEST.stat().st_size, instructions=len(ops),
-                   first_verified=cold["median"])
+    metrics["os"] = mean(totals.values())
     return dict(metrics=metrics, cold=cold, targets=LIMITS, met=budget(metrics), os_totals=totals,
                 guest_sha256=sha(GUEST.read_bytes()), tokenizer=TOKENIZER, tokenizer_version=tiktoken.__version__,
                 meter="visible_text", provider_tokens=None)

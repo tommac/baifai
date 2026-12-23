@@ -5,8 +5,12 @@ import math
 from pathlib import Path
 import re
 import statistics
+import sys
 
 EVOLUTION = Path(__file__).resolve().parents[1] / "evolution"
+sys.path.insert(0, str(EVOLUTION.parent / "bench"))
+from scorecard import COSTS, compare, reviewed
+
 PROVER = "https://github.com/tommac/BAIFAIProver"
 ENC = "o200k_base"
 TARGET_KEYS = ("manifest", "onboarding", "os", "compiler_bytes", "instructions")
@@ -98,15 +102,62 @@ def export_reports(save, published):
         path = "reports/" + report["record"] + ".json"
         save(path, json.dumps(report, indent=2) + "\n")
         index.append(dict(date=report["date"], revision=report["revision"], data="/" + path))
-    save("reports/index.json", json.dumps(dict(targets=targets, snapshots=index), indent=2) + "\n")
-    return snapshots, targets
+    comparison = None
+    if len(snapshots) >= 2:
+        def card(snapshot):
+            data = json.loads((EVOLUTION / "reports" / (snapshot["record"] + ".json")).read_text())
+            return reviewed(data, lambda name: published(name, snapshot["revision"]))
+        comparison = dict(previous=index[1], current=index[0], meter="visible_text",
+                          tokenizer=ENC, changes=compare(card(snapshots[1]), card(snapshots[0])))
+    save("reports/index.json", json.dumps(dict(targets=targets, snapshots=index, comparison=comparison),
+                                         indent=2) + "\n")
+    return snapshots, targets, comparison
 
 
 def kib(size):
     return f"{size / 1024:,.1f}".removesuffix(".0") + " KiB"
 
 
-def render_reports(snapshots, targets, git, companion, icon):
+def render_changes(comparison):
+    if not comparison:
+        return '<section class="changes"><h2 id="changes">First benchmark baseline</h2><p>The next reviewed build will appear alongside this one.</p></section>'
+    before, after = comparison["previous"], comparison["current"]
+    changes = comparison["changes"]
+    counts = {name: sum(r["status"] == name for r in changes.values())
+              for name in ("improved", "regressed", "unchanged", "unpaired")}
+    summary = " · ".join(f"{n} {name}" for name, n in counts.items() if n)
+    if counts["unchanged"] == len(changes):
+        summary = f"All {len(changes)} measurements stayed the same."
+
+    def number(value):
+        if value is None:
+            return "—"
+        return f"{value:,}".removesuffix(".0")
+
+    rows = ""
+    for key, row in changes.items():
+        delta = row["delta"]
+        label = "No match" if delta is None else "Unchanged"
+        if delta:
+            label = f'{delta:+,} ({delta / row["previous"]:+.1%})' if row["previous"] else f"{delta:+,}"
+        rows += f'''<tr><th scope="row">{COSTS[key][0]}<span>{row["unit"]}</span></th>
+<td>{number(row["previous"])}</td><td>{number(row["current"])}</td>
+<td class="{row["status"]}">{label}</td></tr>'''
+    return f'''<section class="changes" aria-labelledby="changes">
+<div><div class="eyebrow">Build comparison</div>
+<h2 id="changes">What changed?</h2>
+<p><strong>{summary}</strong></p>
+<p>We compared <a href="{before["data"]}">{before["revision"][:7]}</a> with
+<a href="{after["data"]}">{after["revision"][:7]}</a> using the same saved submissions.
+Lower values mean less bytecode or fewer visible tokens. If the inputs change, we mark the comparison “No match”.</p>
+<p>Replaying answers checks whether they still work. It cannot tell us how many tokens a new attempt would take.</p>
+<p><a href="/reports/index.json">Download comparison data</a></p></div>
+<table aria-label="Costs across the two latest reviewed builds">
+<thead><tr><th scope="col">Measure</th><th scope="col">Previous</th><th scope="col">Latest</th><th scope="col">Change</th></tr></thead>
+<tbody>{rows}</tbody></table></section>'''
+
+
+def render_reports(snapshots, targets, git, companion, icon, comparison):
     latest = snapshots[0]
     day, rev, prover = latest["date"], latest["revision"], latest["prover_revision"]
     source = git + "/tree/" + rev
@@ -167,6 +218,7 @@ def render_reports(snapshots, targets, git, companion, icon):
 <a href="/reports/{latest["record"]}.json">Latest JSON {icon("down")}</a></div>
 </div></section>
 <div class="wrap reports">
+{render_changes(comparison)}
 <section aria-labelledby="targets">
 <h2 id="targets">Evolution targets</h2>
 <p>The promotion gate enforces size limits on the compact index, first-task guide and compiler. We track the full schema and previous trials alongside them.</p>

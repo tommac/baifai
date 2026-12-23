@@ -11,11 +11,11 @@ use crate::agent::{
 use crate::binary::{read_module, write_module};
 use crate::compiler::Compiler;
 use crate::holes::extract_holes;
-use crate::ir::{Module, NodeKind, VerificationCert};
+use crate::ir::{Module, NodeKind, Type, VerificationCert};
 use crate::source::{module_to_source, symbolic_declaration};
 use crate::verify::{refuted_diagnostics, verify_module, VerifyOptions};
-use crate::vm::{run_tests, VmConfig};
-use crate::wire::{decode_wire_value, module_to_wire_json};
+use crate::vm::{run_tests, RuntimeValue, Vm, VmConfig};
+use crate::wire::{decode_wire_value, hex_to_bytes, module_to_wire_json};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -115,11 +115,13 @@ impl DaemonState {
                 let m = checked.module.unwrap();
                 let pid = m.program_id();
                 let holes = checked.holes;
+                let total_proven = m.total_proven;
                 self.workspaces.insert(ws.clone(), m);
                 Ok(json!({
                     "workspace": ws,
                     "program_id": pid,
                     "holes": holes,
+                    "total_proven": total_proven,
                 }))
             }
 
@@ -263,6 +265,8 @@ impl DaemonState {
                     "tests": tests,
                 }))
             }
+
+            "call_export" => call_export(self.get_ws(self.ws_name(params))?, params),
 
             "eval_candidates" => evaluate_candidates(self.get_ws(self.ws_name(params))?, params),
 
@@ -484,6 +488,52 @@ fn evaluate_candidates(base: &Module, params: &Value) -> Result<Value, Value> {
     Ok(
         json!({"base_program_id":base_id,"best_candidate_index":best,"best_transaction":transaction,"rankings":rankings}),
     )
+}
+
+/// Decode one scalar argument: `{"i64": n}`, `{"bool": b}`, `{"str": s}` or `{"bytes": hex}`.
+fn scalar_arg(ty: &Type, arg: &Value) -> Option<RuntimeValue> {
+    match ty {
+        Type::I64 => arg.get("i64")?.as_i64().map(RuntimeValue::I64),
+        Type::Bool => arg.get("bool")?.as_bool().map(RuntimeValue::Bool),
+        Type::Str => Some(RuntimeValue::str(arg.get("str")?.as_str()?.to_owned())),
+        Type::Bytes => hex_to_bytes(arg.get("bytes")?.as_str()?)
+            .ok()
+            .map(RuntimeValue::bytes),
+        _ => None,
+    }
+}
+
+/// Call one pure exported function of a loaded module with scalar arguments.
+fn call_export(m: &Module, params: &Value) -> Result<Value, Value> {
+    let fail = |message: String| json!({"code": "E_RPC", "message": message});
+    let alias = params.get("alias").and_then(Value::as_str).unwrap_or("");
+    let node = m
+        .aliases
+        .get(alias)
+        .and_then(|id| m.nodes.get(id))
+        .filter(|n| n.kind == NodeKind::Fn && n.effects.is_empty())
+        .ok_or_else(|| fail(format!("no pure exported function '@{alias}'")))?;
+    let args = params.get("args").and_then(Value::as_array);
+    let args = args.map_or(&[][..], Vec::as_slice);
+    let expected = node.params.len();
+    if args.len() != expected {
+        let got = args.len();
+        return Err(fail(format!(
+            "@{alias} takes {expected} arguments, got {got}"
+        )));
+    }
+    let mut values = Vec::with_capacity(expected);
+    for (i, (ty, arg)) in node.params.iter().zip(args).enumerate() {
+        let value = scalar_arg(ty, arg)
+            .ok_or_else(|| fail(format!("argument {i} of @{alias} must be {ty:?}")))?;
+        values.push(value);
+    }
+    let mut cfg = VmConfig::pure_default();
+    cfg.max_steps = 2_000_000;
+    let value = Vm::new(m, cfg, None)
+        .eval_function(node, values)
+        .map_err(|d| json!({"diagnostics": [d]}))?;
+    Ok(json!({"value": value.to_json()}))
 }
 
 pub fn run_stdio_daemon() -> std::io::Result<()> {

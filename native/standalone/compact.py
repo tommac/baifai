@@ -1,11 +1,14 @@
 """Lower Beacon's pure compact syntax to flat BAIFAI v2 wire instructions.
 
-This frontend has no compiler or filesystem dependencies. It accepts prior
-declarations only. The guest still checks the resulting module and emits .bf.
+This frontend uses the adjacent operator table and accepts prior declarations
+only. The guest still checks the resulting module and emits .bf.
 """
 from collections import Counter
+import json
+from pathlib import Path
 import re
 
+OPERATOR_CONTEXTS = json.loads(Path(__file__).with_name("operators.json").read_bytes())
 TYPES = {"S": "str", "I": "i64", "B": "bool"}
 TOKEN = re.compile(r'\s+|;[^\n]*|"[^"\\\x00-\x1f]*"|->|[(){}:]|[^\s(){}:;"]+')
 INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,18})")
@@ -96,6 +99,9 @@ class Region:
 
         require(x and isinstance(x[0], str), "expected operation")
         op, args = x[0], x[1:]
+        context = "test" if self.is_test else "fn"
+        operator = "@" if op.startswith("@") else op
+        require(context in OPERATOR_CONTEXTS.get(operator, ()), f"{op} unavailable in {context}")
         if op == "let":
             bindings, body = args
             local = env.copy()
@@ -159,9 +165,36 @@ class Region:
             return self.emit(types[0], op, *operands)
         if op == "str_concat" and types == ["str", "str"]:
             return self.emit("str", op, *operands)
-        if op == "assert" and self.is_test and types == ["bool"]:
+        if op == "assert" and types == ["bool"]:
             return self.emit("unit", op, *operands)
         raise ValueError(f"unsupported expression or bad arguments for {op}")
+
+    def case_conditions(self, literal, body, ty, selector, seen, env):
+        if isinstance(literal, list):
+            require(len(literal) >= 2, "grouped case needs at least two keys")
+            keys = literal
+        else:
+            keys = [literal]
+        # Match compact lowering's small-result wire format. Never duplicate
+        # nested expressions or large strings for every key in a group.
+        expand = isinstance(body, str) and len(body.strip('"').encode()) <= 32
+        cond = None
+        for item in keys:
+            require(isinstance(item, str) and (item.startswith('"') if ty == "str"
+                    else INTEGER.fullmatch(item)), "wrong case key")
+            key = item if ty == "str" else int(item)
+            require(key not in seen, "duplicate case key")
+            seen.add(key)
+            _, value = self.expr(item, env)
+            _, eq = self.emit("bool", "eq", selector, value)
+            if expand:
+                yield eq
+            elif cond is None:
+                cond = eq
+            else:
+                _, cond = self.emit("bool", "or", cond, eq)
+        if not expand:
+            yield cond
 
     def choose(self, op, args, env):
         require(len(args) >= 3, f"incomplete {op}")
@@ -174,21 +207,15 @@ class Region:
             require(key == "_" and ty in ("i64", "str"), "case requires final default")
         exits, seen = [], set()
         for literal, body in arms:
-            cond = selector
-            if op == "case":
-                require(isinstance(literal, str) and (literal.startswith('"') if ty == "str"
-                        else INTEGER.fullmatch(literal)), "wrong case key")
-                key = literal if ty == "str" else int(literal)
-                require(key not in seen, "duplicate case key")
-                seen.add(key)
-                _, value = self.expr(literal, env)
-                _, cond = self.emit("bool", "eq", selector, value)
-            yes, no = self.block(), self.block()
-            self.end("br", cond, [yes], [no])
-            self.current = yes
-            result = self.expr(body, env)
-            exits.append((self.current, *result))
-            self.current = no
+            conditions = (self.case_conditions(literal, body, ty, selector, seen, env)
+                          if op == "case" else [selector])
+            for cond in conditions:
+                yes, no = self.block(), self.block()
+                self.end("br", cond, [yes], [no])
+                self.current = yes
+                result = self.expr(body, env)
+                exits.append((self.current, *result))
+                self.current = no
         result = self.expr(default, env)
         return self.join([*exits, (self.current, *result)])
 

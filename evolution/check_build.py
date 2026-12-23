@@ -4,8 +4,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.dont_write_bytecode = True
+from native.standalone.compact import lower as standalone_lower
+
 CLI = ROOT / "target/release/baifai"
 OUT = ROOT / "target/baifai/features"
 GUEST = OUT.parent / "rebuilt.bf"
@@ -180,6 +185,16 @@ def web_evidence(rows, result, guest):
     tests = {test["name"] for test in result["tests"] if test["status"] == "passed"}
     required = {"catalog", "isolation", "defaults", "validators", "listener", "delivery", "discovery", "headers"}
     require(required <= tests, f"missing web policy tests: {sorted(required - tests)}")
+    contexts = run("schema")["beacon_operator_contexts"]
+    require(contexts == json.loads((ROOT / "native/standalone/operators.json").read_text())
+            and contexts["assert"] == ["test"] and contexts["case"] == ["fn", "test"],
+            "standalone operator contexts differ from the language schema")
+    wire = subprocess.check_output([CLI, "inspect", "server.bf", "--source", "--no-cache"],
+                                   cwd=OUT, env=env()).rstrip(b"\n")
+    source = (ROOT / "baifaiWbServer/server.bfc").read_bytes()
+    independent = standalone_lower(source.decode())
+    require(wire == json.dumps(independent, sort_keys=True, separators=(",", ":")).encode(),
+            "Beacon compact frontends produced different wire documents")
     invalid = {
         "duplicate": 'fn f(S)->I:(case $0 ("a" 1) ("a" 2) (_ 0))',
         "duplicate_number": "fn f 1:(case $0 (1 1) (01 2) (_ 0))",
@@ -187,6 +202,15 @@ def web_evidence(rows, result, guest):
         "missing_default": "fn f 1:(case $0 (1 1) (2 2))",
         "short_arm": "fn f 1:(case $0 (1) (_ 0))",
         "arm_type": "fn f 1:(case $0 (1 1) (_ false))",
+        "group_overlap": 'fn f(S)->I:(case $0 (("a" "b") 1) ("b" 2) (_ 0))',
+        "group_number": "fn f 1:(case $0 ((1 -0) 1) ((0 2) 2) (_ 0))",
+        "group_mixed": 'fn f 1:(case $0 ((1 "2") 1) (_ 0))',
+        "group_empty": "fn f 1:(case $0 (() 1) (_ 0))",
+        "group_single": "fn f 1:(case $0 ((1) 1) (_ 0))",
+        "group_nested": "fn f 1:(case $0 ((1 (2 3)) 1) (_ 0))",
+        "group_default": "fn f 1:(case $0 ((1 _) 1) (_ 0))",
+        "group_no_default": "fn f 1:(case $0 ((1 2) 1) (3 0))",
+        "assert_in_fn": "fn f()->I:(do (assert true) 1)",
         "map_key": "fn f 1:(get_or (map_new S I) $0 1)",
         "list_index": "fn f 1:(get_or (list I 1) true 0)",
         "wrong_collection": "fn f 1:(get_or $0 0 1)",
@@ -199,6 +223,38 @@ def web_evidence(rows, result, guest):
         "unsafe_pre": 'fn f(S)->I ? (== $0 "hit") = (/ 1 0)',
     }
     failures = {}
+    # Keep the additional calls outside the certified image. Exercise every
+    # production key and the default against the actual representation function.
+    gzip = ["text/html", "text/css", "text/plain", "application/json",
+            "application/javascript", "image/svg+xml"]
+    probes = ['test grouped_delivery:(do']
+    for mime in [*gzip, "application/pdf"]:
+        expected = "gzip" if mime in gzip else "identity"
+        probes.append(f'  (assert (== (@representation 200 "{mime}" 256 true false) "{expected}"))')
+    probes.append('  (assert (== (case 2 ((1 2) (w+ 5 6)) (_ (/ 1 0))) 11)))')
+    (OUT / "grouped.bfc").write_bytes(source + b"\n" + "\n".join(probes).encode() + b"\n")
+    grouped = run("self-build", "grouped.bfc", "grouped.bf", "--compiler", GUEST, "--cross-check")
+    trial = run("run", "grouped.bf", "--no-cache")
+    require(grouped["compiler_sha256"] == guest and grouped["cross_checked"]
+            and trial["program_id"] == grouped["program_id"] and trial["success"]
+            and {t["name"] for t in trial["tests"] if t["status"] == "passed"} ==
+            tests | {"grouped_delivery"}, "grouped delivery failure")
+    # Exercise the actual router as well as the frozen historical failure.
+    last_arm = b"(_ (tup 405 -1 false)))"
+    require(source.count(last_arm) == 1, "update the static_reply error probe")
+    at = source.index(last_arm) + len(last_arm)
+    broken = source[:at] + b")" + source[at:]
+    (OUT / "extra_dispatch_paren.bfc").write_bytes(broken)
+    failure = run_expect_fail("self-build", "extra_dispatch_paren.bfc", "rejected.bf",
+                              "--compiler", GUEST, "--cross-check")
+    diag, = failure["diagnostics"]
+    details = diag["details"]
+    require(diag["code"] == "E_COMPACT_SYNTAX" and diag["alias"] == "static_reply"
+            and details["body_open"]["byte"] == source.index(b"(case $0", source.index(b"fn static_reply"))
+            and details["unexpected"]["byte"] == at
+            and details["repair"] == dict(source_sha256=hashlib.sha256(broken).hexdigest(),
+                                          byte=at, delete=")"), "unexpected delimiter repair")
+    failures["extra_dispatch_paren"] = diag["code"]
     for name, source in {**invalid, **unsafe}.items():
         path = OUT / (name + ".bfc")
         path.write_text("!bf2 rejected\n" + source + "\n")
@@ -210,8 +266,10 @@ def web_evidence(rows, result, guest):
         failures[name] = err["diagnostics"][0]["code"]
         if name in invalid:
             typed = {"invalid_fallback", "arm_type", "map_key", "list_index"}
-            require(failures[name] == ("E_TYPE" if name in typed else "E_COMPACT_SYNTAX"),
-                    (name, failures[name]))
+            expected = "E_TYPE" if name in typed else "E_COMPACT_SYNTAX"
+            if name == "assert_in_fn":
+                expected = "E_ASSERT_CONTEXT"
+            require(failures[name] == expected, (name, failures[name]))
         if name in unsafe:
             require(failures[name] in ("E_COUNTEREXAMPLE", "E_TOTAL_UNPROVEN"),
                     (name, failures[name]))
@@ -235,7 +293,10 @@ test lazy:(do
                 and set(p["tests"]) <= tests and set(p["reject"]) <= failures.keys(), p["feature"])
         p["state"] = "build_verified" if implemented else "proposed"
     require(set(failures) == {k for p in proposals for k in p["reject"]}, "untracked negative case")
-    return dict(unsigned=True, program=result["program_id"], passed_tests=sorted(tests), features=proposals, rejections=failures)
+    return dict(unsigned=True, program=result["program_id"], passed_tests=sorted(tests),
+                features=proposals, rejections=failures, wire_bytes=len(wire),
+                wire_sha256=hashlib.sha256(wire).hexdigest(), gzip_types=gzip,
+                probe_program=grouped["program_id"])
 
 
 def main():
@@ -267,6 +328,8 @@ def main():
         ("examples/total_showcase.bfc", True),
         ("examples/ultra_total.bfc", True),
         ("evolution/features.bfc", True),
+        ("evolution/recovery.bfc", True),
+        ("evolution/model_scope.bfc", True),
         ("examples/packed.bfc", True),
         ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),
@@ -282,6 +345,9 @@ def main():
             require(proof["program_id"] == result["program_id"] and
                     result["tests"] and all(t["status"] == "passed" for t in result["tests"]), source)
             passed_tests = len(result["tests"])
+            if source == "evolution/recovery.bfc":
+                require({t["name"] for t in result["tests"]} == {"rollback", "generations"},
+                        "missing recovery feature tests")
             if source == "baifaiWbServer/server.bfc":
                 web = web_evidence(iterations, result, guest)
         modules[source] = dict(program=proof["program_id"],

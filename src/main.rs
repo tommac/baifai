@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod app_host;
+
 use baifai::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
 };
@@ -44,6 +46,9 @@ struct Cli {
     /// Pretty-print JSON with multi-line indentation (default is token-dense compact JSON).
     #[arg(long, global = true)]
     pretty: bool,
+    /// Cap diagnostic failure witnesses to <40 tokens using `{_len, _sha8}` summaries.
+    #[arg(long, global = true)]
+    ai_brief: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -193,6 +198,15 @@ enum EvolveCommand {
         #[arg(long)]
         population: Option<PathBuf>,
     },
+    /// Review a feature across pinned model revisions. Never changes the population.
+    Assess {
+        study: PathBuf,
+        /// Parent of <model>/<tokenizer>/{plan,results}.json directories.
+        root: PathBuf,
+        /// Required when the study plans pin a signed population.
+        #[arg(long)]
+        population: Option<PathBuf>,
+    },
     /// Run anti-Sybil Union-Find `\sqrt{k}` Bayesian epoch scoring over verified receipts, culling bad strains and graduating winners.
     Score {
         #[arg(long, default_value = "evolution/population.json")]
@@ -308,10 +322,16 @@ enum Command {
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
         genes_dir: PathBuf,
+        /// Additional compiled `.bf` modules available to `!use` directives.
+        #[arg(long = "link")]
+        links: Vec<PathBuf>,
+        /// Reuse content-addressed `NodeId` verification certificates across incremental rebuilds.
+        #[arg(long)]
+        verify_dirty: bool,
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Compile `.bfc` or `.bf2.json` under the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`).
+    /// Compile `.bfc`, `.bfp`, or `.bf2.json` under the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`).
     BuildTotal {
         wire: PathBuf,
         output: PathBuf,
@@ -319,6 +339,20 @@ enum Command {
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
         genes_dir: PathBuf,
+        #[arg(long = "link")]
+        links: Vec<PathBuf>,
+        #[arg(long)]
+        verify_dirty: bool,
+        #[command(flatten)]
+        cache: CacheArgs,
+    },
+    /// Generate zero-drift host & shader bindings (`wasm`, `c11`, `go`, `wgsl`) from a `.bf` module.
+    Bindgen {
+        module: PathBuf,
+        #[arg(long, default_value = "wasm,c11,go,wgsl")]
+        targets: String,
+        #[arg(long)]
+        out: PathBuf,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -488,6 +522,24 @@ enum Command {
     },
     /// Start the stateful in-memory JSON-RPC speculative daemon (`fork`, `eval_candidates`, `evolve_report`).
     Serve,
+    /// Build a 100%-BAIFAI `.bfp` application graph into `FLAG_TOTAL_PROVEN` `.bf` bytecode + 4K HTML5/C11/PS5/WGSL artifacts.
+    AppBuild {
+        entry: PathBuf,
+        out_dir: PathBuf,
+        #[arg(long)]
+        fast: bool,
+        /// HTML page for the application. `/*{{BAIFAI_GUEST}}*/` marks where the guest module goes.
+        #[arg(long)]
+        page_host: Option<PathBuf>,
+    },
+    /// Host a compiled `.bf` multiplayer & WebRTC/FACS live application directly on the Rust BAIFAI Register VM.
+    AppServe {
+        module: PathBuf,
+        #[arg(long)]
+        html: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        addr: String,
+    },
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Diagnostic> {
@@ -705,26 +757,113 @@ fn emit(val: &Value, pretty: bool) {
     println!("{text}");
 }
 
-fn emit_diags(diags: &[Diagnostic], json_output: bool, pretty: bool) -> ExitCode {
+type ImportedBundle = (
+    BTreeMap<String, baifai::ir::Module>,
+    BTreeMap<String, String>,
+);
+
+fn load_imported_modules(
+    wire_path: &Path,
+    bytes: &[u8],
+    explicit_links: &[PathBuf],
+    extra_dir: Option<&Path>,
+) -> Result<ImportedBundle, Vec<Diagnostic>> {
+    let mut map = BTreeMap::new();
+    let mut schemas = BTreeMap::new();
+    let base_dir = wire_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut load_schema_for = |key: &str, found_bf: Option<&Path>| {
+        let rel_bfp = Path::new(key).with_extension("bfp");
+        let mut cands = vec![base_dir.join(&rel_bfp)];
+        if let Some(f) = found_bf {
+            cands.push(f.with_extension("bfp"));
+        }
+        if let Some(ed) = extra_dir {
+            cands.push(ed.join(&rel_bfp));
+        }
+        cands.push(rel_bfp);
+        if let Some(sp) = cands.into_iter().find(|p| p.exists()) {
+            if let Ok(txt) = std::fs::read_to_string(&sp) {
+                schemas.insert(key.to_owned(), txt);
+            }
+        }
+    };
+    for lp in explicit_links {
+        let b = read_bytes(lp).map_err(|d| vec![d])?;
+        let m = decode_module(&b).map_err(|d| vec![d])?;
+        if let Some(fname) = lp.file_name().and_then(|s| s.to_str()) {
+            load_schema_for(fname, Some(lp));
+            map.insert(fname.to_owned(), m.clone());
+        }
+        let full_key = lp.to_string_lossy().into_owned();
+        load_schema_for(&full_key, Some(lp));
+        map.insert(full_key, m);
+    }
+    if let Ok(src) = std::str::from_utf8(bytes) {
+        if baifai::bf2p::needs_bf2p(src) {
+            let uses = baifai::bf2p::extract_use_directives(src).map_err(|d| vec![d])?;
+            for u in uses {
+                if map.contains_key(&u.path) {
+                    load_schema_for(&u.path, None);
+                    continue;
+                }
+                let mut candidates = vec![base_dir.join(&u.path)];
+                if let Some(ed) = extra_dir {
+                    candidates.push(ed.join(&u.path));
+                }
+                candidates.push(PathBuf::from(&u.path));
+                if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+                    let b = read_bytes(&found).map_err(|d| vec![d])?;
+                    let m = decode_module(&b).map_err(|d| vec![d])?;
+                    load_schema_for(&u.path, Some(&found));
+                    map.insert(u.path, m);
+                }
+            }
+        }
+    }
+    Ok((map, schemas))
+}
+
+fn emit_diags(diags: &[Diagnostic], json_output: bool, pretty: bool, ai_brief: bool) -> ExitCode {
+    let transformed: Vec<Diagnostic>;
+    let slice: &[Diagnostic] = if ai_brief {
+        transformed = diags.iter().map(Diagnostic::compact_for_ai).collect();
+        &transformed
+    } else {
+        diags
+    };
     if json_output {
         emit(
             &json!({
                 "success": false,
-                "diagnostics": diags,
+                "diagnostics": slice,
             }),
             pretty,
         );
     } else {
-        for d in diags {
+        for d in slice {
             eprintln!("{}", d.render());
         }
     }
     ExitCode::FAILURE
 }
 
-fn render_check_result(result: &CompileResult, json_output: bool, pretty: bool) -> ExitCode {
+fn render_check_result(
+    result: &CompileResult,
+    json_output: bool,
+    pretty: bool,
+    ai_brief: bool,
+) -> ExitCode {
     if json_output {
-        emit(&result.to_dict(false), pretty);
+        let mut dict = result.to_dict(false);
+        if ai_brief {
+            let compact_ds: Vec<Diagnostic> = result
+                .diagnostics
+                .iter()
+                .map(Diagnostic::compact_for_ai)
+                .collect();
+            dict["diagnostics"] = json!(compact_ds);
+        }
+        emit(&dict, pretty);
     } else if result.success() {
         let m = result.module.as_ref().unwrap();
         println!(
@@ -737,7 +876,12 @@ fn render_check_result(result: &CompileResult, json_output: bool, pretty: bool) 
         );
     } else {
         for d in &result.diagnostics {
-            eprintln!("{}", d.render());
+            let cd = if ai_brief {
+                d.compact_for_ai()
+            } else {
+                d.clone()
+            };
+            eprintln!("{}", cd.render());
         }
     }
     if result.success() {
@@ -750,6 +894,7 @@ fn render_check_result(result: &CompileResult, json_output: bool, pretty: bool) 
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
+    let ai_brief = cli.ai_brief;
     match cli.command {
         Command::Schema { guide, compact } => {
             if let Some(profile) = guide {
@@ -867,6 +1012,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             strict_total,
             genes,
             genes_dir,
+            links,
+            verify_dirty,
             cache,
         } => {
             let bytes = read_bytes(&wire).map_err(|d| vec![d])?;
@@ -879,8 +1026,16 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
 
+            let (imported, schemas) =
+                load_imported_modules(&wire, &bytes, &links, output.parent())?;
             let (mut result, mut exercised_genes) = Compiler::new(cache_path(&output, &cache))
-                .compile_wire_with_genes(&bytes, &output.to_string_lossy(), &loaded_refs);
+                .compile_wire_with_imports_and_schemas(
+                    &bytes,
+                    &output.to_string_lossy(),
+                    &loaded_refs,
+                    &imported,
+                    &schemas,
+                );
 
             if !result.success() {
                 update_session_if_tracking(state_dir, |s| {
@@ -890,7 +1045,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                         *s.diagnostics_encountered.entry(d.code.clone()).or_insert(0) += 1;
                     }
                 });
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             if result.is_partial() && (!allow_partial || strict_total) {
                 let code = if strict_total {
@@ -908,6 +1063,21 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .detail("hole_count", result.holes.len())]);
             }
             let (mut module, guest) = guest_module(result.module.as_ref().unwrap())?;
+            let dirty_cache_path = output.with_extension("vcache.json");
+            if verify_dirty && !cache.no_cache {
+                if let Ok(raw) = std::fs::read(&dirty_cache_path) {
+                    if let Ok(cached_certs) = serde_json::from_slice::<
+                        BTreeMap<baifai::ir::NodeId, VerificationCert>,
+                    >(&raw)
+                    {
+                        for (nid, cert) in cached_certs {
+                            if module.nodes.contains_key(&nid) {
+                                module.certs.insert(nid, cert);
+                            }
+                        }
+                    }
+                }
+            }
             let mut verify_reports = Vec::new();
             if strict_total {
                 let mut vopts = VerifyOptions::strict_total();
@@ -948,6 +1118,11 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
             }
             write_module(&output, &module).map_err(|d| vec![d])?;
+            if verify_dirty && !cache.no_cache && !module.certs.is_empty() {
+                if let Ok(vbytes) = serde_json::to_vec(&module.certs) {
+                    let _ = atomic_write_bytes(&dirty_cache_path, &vbytes);
+                }
+            }
             let avg_bytes = (bytes.len() / module.nodes.len().max(1)) as u32;
             let pid = module.program_id();
             let total_proven = module.total_proven;
@@ -991,10 +1166,13 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             output,
             genes,
             genes_dir,
+            links,
+            verify_dirty,
             cache,
         } => execute(Cli {
             json: json_output,
             pretty,
+            ai_brief,
             command: Command::Assemble {
                 wire,
                 output,
@@ -1003,9 +1181,58 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 strict_total: true,
                 genes,
                 genes_dir,
+                links,
+                verify_dirty,
                 cache,
             },
         }),
+
+        Command::Bindgen {
+            module,
+            targets,
+            out,
+            cache,
+        } => {
+            let checked = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            if !checked.success() {
+                return Ok(render_check_result(&checked, json_output, pretty, ai_brief));
+            }
+            let m = checked.module.as_ref().unwrap();
+            let target_list: Vec<String> = targets
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let generated =
+                baifai::bindgen::generate_bindings(m, &target_list).map_err(|d| vec![d])?;
+            std::fs::create_dir_all(&out)
+                .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+            let mut written = Vec::new();
+            for (fname, content) in &generated {
+                let dest = out.join(fname);
+                atomic_write_bytes(&dest, content.as_bytes()).map_err(|d| vec![d])?;
+                written.push(dest);
+            }
+            if json_output {
+                emit(
+                    &json!({
+                        "success": true,
+                        "program_id": m.program_id(),
+                        "targets": target_list,
+                        "files": written,
+                    }),
+                    pretty,
+                );
+            } else {
+                println!(
+                    "bindgen ok: {} file(s) emitted to {} for program {}",
+                    written.len(),
+                    out.display(),
+                    &m.program_id()[..12]
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
 
         Command::Compact { module, out, cache } => {
             let raw_bytes = read_bytes(&module).map_err(|d| vec![d])?;
@@ -1017,7 +1244,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     .compile_wire(&raw_bytes, &module.to_string_lossy())
             };
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let m = result.module.as_ref().unwrap();
             let bfc_text = module_to_compact_wire(m);
@@ -1072,7 +1299,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
                 result.module = Some(m);
             }
-            Ok(render_check_result(&result, json_output, pretty))
+            Ok(render_check_result(&result, json_output, pretty, ai_brief))
         }
 
         Command::Inspect {
@@ -1083,7 +1310,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         } => {
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             if source {
                 emit(
@@ -1107,7 +1334,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::Holes { module, cache } => {
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let m = result.module.as_ref().unwrap();
             emit(
@@ -1143,7 +1370,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
 
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let mut m = result.module.unwrap();
             let mut opts = VerifyOptions {
@@ -1273,7 +1500,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let result =
                 load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let mut cfg = VmConfig::pure_default().with_io(allow_io);
             cfg.allow_partial = allow_partial;
@@ -1335,7 +1562,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let result =
                 load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let m = result.module.as_ref().unwrap();
             let Some(node) = m.resolve_node(&target) else {
@@ -1373,7 +1600,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         } => {
             let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let q = query(result.module.as_ref().unwrap(), &target).map_err(|d| vec![d])?;
             emit(&q, pretty);
@@ -1413,7 +1640,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     s.assemble_or_patch_attempts += 1;
                     s.failed_check_attempts += 1;
                 });
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             if result.is_partial() && !allow_partial {
                 return Err(vec![Diagnostic::error(
@@ -1488,7 +1715,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     s.assemble_or_patch_attempts += 1;
                     s.failed_check_attempts += 1;
                 });
-                return Ok(render_check_result(&result, json_output, pretty));
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             if result.is_partial() && !allow_partial {
                 return Err(vec![Diagnostic::error(
@@ -1642,13 +1869,28 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let guest = read_bytes(&compiler)
                 .map_err(|d| vec![d.detail("path", compiler.display().to_string())])?;
             let source = read_bytes(&wire).map_err(|d| vec![d])?;
-            let result = baifai::selfhost::self_build(
-                &guest,
-                &source,
-                max_steps,
-                allow_partial,
-                cross_check,
-            );
+            let (imported, schemas) = load_imported_modules(&wire, &source, &[], output.parent())?;
+            let result = if !imported.is_empty() || !schemas.is_empty() {
+                let (checked, _) = Compiler::without_cache().compile_wire_with_imports_and_schemas(
+                    &source,
+                    &wire.to_string_lossy(),
+                    &[],
+                    &imported,
+                    &schemas,
+                );
+                if !checked.success() {
+                    Err(checked.diagnostics)
+                } else {
+                    baifai::selfhost::compile_lowered(
+                        &guest,
+                        checked.module.as_ref().unwrap(),
+                        max_steps,
+                        allow_partial,
+                    )
+                }
+            } else {
+                baifai::selfhost::self_build(&guest, &source, max_steps, allow_partial, cross_check)
+            };
             let mut build = track_guest_build(source.len(), result)?;
             atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;
             build.report["output"] = json!(output);
@@ -1666,6 +1908,28 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
 
         Command::Serve => {
             run_stdio_daemon().map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::AppBuild {
+            entry,
+            out_dir,
+            fast,
+            page_host,
+        } => {
+            let report = app_host::build_baifai_app(&entry, &out_dir, fast, page_host.as_deref())?;
+            if json_output {
+                emit(&report, pretty);
+            } else {
+                println!(
+                    "app-build ok: program {} -> {}",
+                    &report["program_id"].as_str().unwrap_or("")[..12],
+                    report["app_4k_html"].as_str().unwrap_or("")
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::AppServe { module, html, addr } => {
+            app_host::serve_baifai_app(&module, &html, &addr)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -1777,6 +2041,15 @@ fn save_population_update(
         .save(out.unwrap_or(population))
         .map_err(|d| vec![d])?;
     Ok(true)
+}
+
+fn benchmark_population(path: Option<&Path>) -> Result<Option<String>, Vec<Diagnostic>> {
+    path.map(|path| {
+        let m = PopulationManifest::load(path).map_err(|d| vec![d])?;
+        m.verify_integrity(None, None, true)?;
+        Ok(m.manifest_sha256)
+    })
+    .transpose()
 }
 
 fn execute_evolve(
@@ -2086,14 +2359,7 @@ fn execute_evolve(
             results,
             population,
         } => {
-            let population = population
-                .as_deref()
-                .map(|path| {
-                    let m = PopulationManifest::load(path).map_err(|d| vec![d])?;
-                    m.verify_integrity(None, None, true)?;
-                    Ok::<_, Vec<Diagnostic>>(m.manifest_sha256)
-                })
-                .transpose()?;
+            let population = benchmark_population(population.as_deref())?;
             let report = baifai::benchmark::compare(
                 &read_bytes(&plan).map_err(|d| vec![d])?,
                 &read_bytes(&results).map_err(|d| vec![d])?,
@@ -2104,6 +2370,20 @@ fn execute_evolve(
             Ok(ExitCode::SUCCESS)
         }
 
+        EvolveCommand::Assess {
+            study,
+            root,
+            population,
+        } => {
+            let population = benchmark_population(population.as_deref())?;
+            let report = baifai::benchmark::assess(
+                &read_bytes(&study).map_err(|d| vec![d])?,
+                &root,
+                population.as_deref(),
+            )?;
+            emit(&report, pretty);
+            Ok(ExitCode::SUCCESS)
+        }
         EvolveCommand::Score {
             population,
             receipts,
@@ -2231,8 +2511,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let json_output = cli.json;
     let pretty = cli.pretty;
+    let ai_brief = cli.ai_brief;
     match execute(cli) {
         Ok(code) => code,
-        Err(diags) => emit_diags(&diags, json_output, pretty),
+        Err(diags) => emit_diags(&diags, json_output, pretty, ai_brief),
     }
 }

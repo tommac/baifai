@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import BASE, BEACON, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
 from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
 from studies.guest import compile_guest
@@ -148,6 +148,77 @@ def check_os_release():
     print("Checked the OS release links and both models’ visible token counts against all 12 submissions.")
 
 
+def check_adamant_os():
+    home = (OUT/"index.html").read_text()
+    assert 'id="operating-system"' in home and 'href="/adamant/"' in home
+    assert 'href="/adamant/#start-an-instance-on-aws"' in home
+    assert ADAMANT in home and ADAMANT_LIVE in home
+    assert "0 bytes of C, 0 bytes of Rust" in home
+    adamant_page = (OUT/"adamant/index.html").read_text()
+    for expected in (
+        ADAMANT,
+        f"{ADAMANT}/releases/tag/v1.0.1",
+        f"{ADAMANT}/blob/main/cloud/aws/marketplace/cloudformation.yaml",
+        ADAMANT_LIVE,
+        f"{ADAMANT_LIVE}/mcp",
+        "/.well-known/adamant.json",
+        'href="/webserver/"',
+        "deploy_ec2.py --region us-east-1 launch",
+        "adamant_about",
+        "ADMNTACP",
+        "23 typed tools",
+        "ecdsa_secp256r1_sha256",
+        "private_key_exported: false",
+        "117 / 117",
+        "132",
+        "8,229",
+        "Unicorn ARM64",
+        "Physical AWS EC2 Graviton silicon",
+        "audited assembly outside the Lean theorem scope",
+        "Physical Raspberry Pi 3B board startup",
+    ):
+        assert expected in adamant_page, expected
+    os_page = (OUT/"os/index.html").read_text()
+    for expected in (
+        'href="/adamant/"',
+        'href="/webserver/"',
+        'href="/story/#baifai-os"',
+        ADAMANT,
+        ADAMANT_LIVE,
+        "117",
+        "132",
+        "Unicorn ARM64 software emulation",
+        "Physical AWS Graviton hardware",
+        "audited assembly outside the Lean theorem scope",
+    ):
+        assert expected in os_page, expected
+    story = (OUT/"story/index.html").read_text()
+    assert 'id="adamant-os"' in story and 'href="/adamant/"' in story and ADAMANT_LIVE in story
+    llms = (OUT/"llms.txt").read_text()
+    assert f"{BASE}/adamant/" in llms and f"{BASE}/os/" in llms
+    catalog_ids = {d["id"] for d in json.loads((OUT/"agents/catalog.json").read_text())}
+    assert {
+        "/#os-title",
+        "/adamant/",
+        "/adamant/#an-operating-system-with-no-shell",
+        "/adamant/#dual-machine-native-control-planes",
+        "/adamant/#binary-agent-capsule-protocol-acp",
+        "/adamant/#synthetic-plan-9-mcp-portal",
+        "/adamant/#plan-9-and-9front-architecture-for-ai-agents",
+        "/adamant/#zero-key-export-native-tls-13-and-lets-encrypt",
+        "/adamant/#bare-metal-aws-graviton-boot-and-4-level-wx-mmu",
+        "/adamant/#verification-scope-lean-4-proofs-emulation-and-graviton-silicon",
+        "/adamant/#query-the-open-public-adamant-mcp-no-token-required",
+        "/adamant/#start-an-instance-on-aws",
+        "/adamant/#how-adamant-shaped-baifai",
+        "/os/",
+        "/os/#two-operating-system-milestones",
+        "/os/#why-an-operating-system-has-no-shell",
+        "/os/#what-the-proofs-and-checks-cover",
+    } <= catalog_ids
+    print("Checked dedicated /adamant/ project page, homepage band, /os/ overview, proof/hardware scopes and catalog IDs.")
+
+
 def check_reports(companion):
     root = OUT/"reports"
     index = json.loads((root/"index.json").read_text())
@@ -164,6 +235,30 @@ def check_reports(companion):
     latest = json.loads((root/files[0].name).read_text())
     metrics = latest["metrics"]
     home = (OUT/"index.html").read_text()
+    assert '/reports/#changes' in home and '/reports/#changes' in (OUT/"benchmarks/index.html").read_text()
+    assert 'id="changes"' in page
+    comparison = index["comparison"]
+    if len(files) == 1:
+        assert comparison is None
+    else:
+        assert comparison["previous"] == snapshots[1] and comparison["current"] == snapshots[0]
+        assert comparison["meter"] == "visible_text" and comparison["tokenizer"] == "o200k_base"
+        previous = json.loads((root/files[1].name).read_text())
+        def values(report):
+            return {**report["metrics"], "first_cost": report["cold"]["tokens_per_success"],
+                    **report["dictionary"]}
+        assert set(comparison["changes"]) == {"compiler_bytes", "discovery", "manifest", "guide",
+                                              "first_cost", "os", "shared", "standalone"}
+        for key, row in comparison["changes"].items():
+            assert row["current"] == values(latest)[key]
+            if row["delta"] is None:
+                assert row["previous"] is None and row["status"] == "unpaired"
+            else:
+                assert row["previous"] == values(previous)[key]
+                assert row["delta"] == row["current"] - row["previous"]
+                assert row["status"] == ("improved" if row["delta"] < 0 else
+                                         "regressed" if row["delta"] > 0 else "unchanged")
+            assert f'<td class="{row["status"]}">' in page
     assert kib(metrics["compiler_bytes"]) in home and '/reports/' in home
     assert snapshots[0]["data"] in page and '/reports/index.json' in (OUT/"llms.txt").read_text()
     for key in ("manifest", "discovery", "onboarding", "guide", "os"):
@@ -307,6 +402,7 @@ def check():
     check_reports(args.prover)
     pages = {p:Document(p) for p in OUT.rglob("*.html")}
     check_discovery(pages)
+    check_adamant_os()
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:

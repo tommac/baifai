@@ -5,9 +5,12 @@ use crate::diagnostic::Diagnostic;
 use crate::genes::LoadedGene;
 use crate::holes::{extract_holes, HoleBrief};
 use crate::ir::Module;
-use crate::wire::{decode_wire_json, decode_wire_json_with_genes, module_to_wire_json};
+use crate::wire::{
+    decode_wire_json, decode_wire_json_with_imports, decode_wire_json_with_imports_and_schemas,
+    module_to_wire_json,
+};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub struct CompileResult {
@@ -121,7 +124,45 @@ impl Compiler {
         source_name: &str,
         active_genes: &[&LoadedGene],
     ) -> (CompileResult, BTreeSet<String>) {
-        match decode_wire_json_with_genes(json_bytes, active_genes) {
+        self.compile_wire_with_imports(json_bytes, source_name, active_genes, &BTreeMap::new())
+    }
+
+    pub fn compile_wire_with_imports(
+        &self,
+        json_bytes: &[u8],
+        source_name: &str,
+        active_genes: &[&LoadedGene],
+        imported_modules: &BTreeMap<String, Module>,
+    ) -> (CompileResult, BTreeSet<String>) {
+        match decode_wire_json_with_imports(json_bytes, active_genes, imported_modules) {
+            Ok((module, exercised)) => (self.compile_module(module, source_name), exercised),
+            Err(diagnostics) => (
+                CompileResult {
+                    source_name: source_name.to_owned(),
+                    module: None,
+                    diagnostics,
+                    holes: Vec::new(),
+                    cache_stats: CacheStats::default(),
+                },
+                BTreeSet::new(),
+            ),
+        }
+    }
+
+    pub fn compile_wire_with_imports_and_schemas(
+        &self,
+        json_bytes: &[u8],
+        source_name: &str,
+        active_genes: &[&LoadedGene],
+        imported_modules: &BTreeMap<String, Module>,
+        imported_sources: &BTreeMap<String, String>,
+    ) -> (CompileResult, BTreeSet<String>) {
+        match decode_wire_json_with_imports_and_schemas(
+            json_bytes,
+            active_genes,
+            imported_modules,
+            imported_sources,
+        ) {
             Ok((module, exercised)) => (self.compile_module(module, source_name), exercised),
             Err(diagnostics) => (
                 CompileResult {

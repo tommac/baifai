@@ -45,6 +45,42 @@ $b evolve score --receipts evolution/epochs/epoch-002/receipts --json
 
 The existing selection formula uses bytes per node as a proxy. Actual model usage, reconstructed text counts and the compact frontend's lexical counts are distinct measures. Comparison reports are read-only and cannot change signed receipts, population scores or promotion decisions.
 
+### Review a feature across models
+
+`evolve assess` answers two questions. Which tested models spent fewer tokens with a feature? Has a newer model stopped benefiting from a feature that helped its predecessor? The Rust driver checks each trial using the same scorer as `evolve compare`. The [BAIFAI policy](../evolution/model_scope.bfc) decides the scope. Each invocation compiles that policy with the configured guest, cross-checks the bytes and requires the strict totality check and embedded tests to pass.
+
+Run the [OS pilot](../bench/os/README.md) with the [benchmark environment](../bench/README.md#replay-the-fixed-samples). The first command regenerates both arms and saves the review in `target/bench/os/signature-trial/scope.json`. The second command shows how to rescore raw measurements independently.
+
+```sh
+make os-bench
+BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf" target/release/baifai evolve assess \
+  evolution/studies/short-signatures.json target/bench/os/signature-trial --json --pretty
+```
+
+The [short-signature study](../evolution/studies/short-signatures.json) records the rationale, expected effect and acceptance test retrospectively. Both models used fewer visible tokens on the public OS task. Astra went from 843 to 801 and Sol from 838 to 830. The models also changed their implementations. The review lists both as observed beneficiaries and returns `inconclusive`. It needs full provider usage, unseen tasks, multiple tasks and multiple seeds. Recounting an answer with another tokenizer or timing another execution adds no independent trial.
+
+The [two-way rewrite](../bench/os/README.md#separating-syntax-from-implementation) explains the gap between the observed totals. With each implementation held fixed, the six short signatures save exactly 24 answer tokens on both models. Keep this result with the study for the next optimizer. The model doing the programming receives only its assigned prompt. If a future trial gives it retrieved history, include those tokens in its costs.
+
+#### Prepare a prospective study
+
+1. Freeze one change and its reason, prediction and acceptance test before collecting results. Use the example study as the template. Each roster entry has a `current` object with `model`, `tokenizer` and `plan_sha256`. An optional `predecessor` object has the same fields. Pin real revision identifiers and document the upgrade relationship. Use letters, digits, dots, underscores and hyphens for directory names. Every model revision appears once.
+2. Under the input root, put a [paired benchmark](../bench/README.md#run-a-paired-comparison) in each `<model>/<tokenizer>/` directory. Pin the exact bytes of `plan.json` including its final newline. The first arm must match `without`, the second `with`. Use distinct revisions. Keep both arms identical across models, including predecessors. To test retirement, rerun the old feature enabled and disabled on its successors.
+3. Match the plan version, controls digest, ordered tasks and seeds, budget, context, meter and optional population digest across all revisions. Pass `--population PATH` for a pinned manifest. Provider tokenizers can differ across models because the policy compares costs only within a model. Visible text requires a common tokenizer. Use version 2 plans to require successful verification.
+4. Retain every turn and outcome in `results.json`. Include onboarding, retrieved history, repairs, failed attempts and proof work. The command rejects missing trials, stale plan pins and reused provider evidence, even across revisions. It ignores cached summaries. Keep the study and its digest, plans, original results and review together for the next model upgrade.
+
+#### Interpret a review
+
+The initial review threshold is two current models, two held-out tasks and two seeds per task with provider usage. Statistical confidence requires a separate analysis. Both arms must succeed within budget on every current task and seed. A model benefits if the feature saves tokens on at least one task in **every** seed and never costs more on any paired task. A model shows no benefit when the feature never saves tokens. Other complete patterns are mixed.
+
+| Classification | Evidence required | Review action |
+|---|---|---|
+| `universal` | Every current model benefits | Consider the common language or guide for the tested roster |
+| `model_specific` | A strict subset benefits and every other current model shows no benefit | Consider exposing the change only to the listed beneficiaries |
+| `retirement_candidate` | No current model benefits. Every current model has a conclusive predecessor comparison and at least one predecessor benefited | Review withdrawal and backward compatibility before retiring the feature |
+| `inconclusive` | A study requirement is missing, a current pair failed, effects vary across tasks or seeds, or retirement lacks supporting history | Check `missing_requirements` and the per-model trial costs |
+
+`benefit_lost_since_predecessor` records individual transitions even if another model still benefits. No classification selects a strain, removes syntax or authorizes signing. The reports are unsigned. Plan hashes cannot authenticate usage, model identity, chronology or the declaration that tasks were held out. Independently check the private provider and grader records before acting on a recommendation.
+
 ## 4. Constitutional Quarantine & PR Structural Boundary Gate (`baifai evolve quarantine`)
 
 GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quarantine` on configured pull requests and pushes. It also checks the [compiler bootstrap and rebuild](SELF_HOSTING.md). The local quarantine command covers seven areas.

@@ -1360,8 +1360,35 @@ pub fn decode_wire_json_with_genes(
     bytes: &[u8],
     active_genes: &[&crate::genes::LoadedGene],
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    decode_wire_json_with_imports(bytes, active_genes, &BTreeMap::new())
+}
+
+pub fn decode_wire_json_with_imports(
+    bytes: &[u8],
+    active_genes: &[&crate::genes::LoadedGene],
+    imported_modules: &BTreeMap<String, Module>,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    decode_wire_json_with_imports_and_schemas(
+        bytes,
+        active_genes,
+        imported_modules,
+        &BTreeMap::new(),
+    )
+}
+
+pub fn decode_wire_json_with_imports_and_schemas(
+    bytes: &[u8],
+    active_genes: &[&crate::genes::LoadedGene],
+    imported_modules: &BTreeMap<String, Module>,
+    imported_sources: &BTreeMap<String, String>,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
     if !is_json_wire_input(bytes) {
-        return crate::compact::decode_compact_wire_with_genes(bytes, active_genes);
+        return crate::compact::decode_compact_wire_with_imports_and_schemas(
+            bytes,
+            active_genes,
+            imported_modules,
+            imported_sources,
+        );
     }
     let root: Value = serde_json::from_slice(bytes).map_err(|e| {
         vec![Diagnostic::error(

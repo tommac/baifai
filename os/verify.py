@@ -16,6 +16,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "bench/os"))
 from oracle import cases
 from pi3.backend import lower
+from pi3.runtime import check_image
 
 CLI = ROOT / "target/release/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
@@ -43,7 +44,7 @@ def check_target():
     # These entrypoints are called by assembly. Check their arities even if
     # no other guest function references them.
     src = json.loads((OUT / "kernel.json").read_text())
-    abi = {"emit": 2, "initial": 0, "demo": 2, "trial": 2, "step": 4,
+    abi = {"emit": 2, "initial": 0, "demo": 2, "trial": 2, "step": 4, "receive": 3,
            "pending": 2, "journal": 3, "transmit": 2}
     functions = {d["bind"]: d for d in src["declarations"]}
     for name, arity in abi.items():
@@ -93,7 +94,8 @@ def test_vm(native):
     source = (ROOT / "os/kernel.bfc").read_text() + (ROOT / "os/pi3/emitter.bfc").read_text()
     if native:
         require(source == (OUT / "kernel.bfc").read_text(), "kernel changed during build")
-    source += (ROOT / "os/tests.bfc").read_text()
+    fixtures = (ROOT / "os/tests.bfc").read_text()
+    source += fixtures
     for name, checks in tests.items():
         source += f"\ntest check_{name}:(do {' '.join(checks)})\n"
     # Isolate evaluator instructions from the build's recorded session.
@@ -103,9 +105,9 @@ def test_vm(native):
         result = run("run", "test.bf", "--no-cache", "--max-steps", "10000000", cwd=work)
         require(build["cross_checked"] and build["compiler_sha256"] == digest(GUEST)
                 and result["success"] and {t["name"] for t in result["tests"]} ==
-                {"lifecycle", "stale_or_torn", *("check_"+name for name in tests)} and
+                {"lifecycle", "stale_or_torn", "serial", *("check_"+name for name in tests)} and
                 all(t["status"] == "passed" for t in result["tests"]), "guest regression failed")
-    return dict(assertions=sum(map(len, tests.values())), lifecycle=True,
+    return dict(assertions=sum(map(len, tests.values())), fixture_assertions=fixtures.count("(assert "), lifecycle=True,
                 native_words=len(code)//4 if native else None, test_program=build["program_id"])
 
 
@@ -153,7 +155,12 @@ def main():
     OUT.mkdir(exist_ok=True, parents=True)
     report = test_vm(native)
     if native:
-        report.update(feedback(), rejected_native_fixtures=check_target(), image_sha256=digest(OUT / "kernel8.img"), guest_sha256=digest(GUEST))
+        report["runtime"] = check_image((OUT / "kernel.elf").read_bytes(), (OUT / "kernel8.img").read_bytes(),
+                                        json.loads((OUT / "translation.json").read_text()))
+        inputs = ("os/pi3/runtime.py", "os/pi3/backend.py", "os/pi3/image.sh", "os/kernel.bfc", "os/tests.bfc", "os/pi3/emitter.bfc", "os/pi3/boot.S",
+                  "os/pi3/layout.ld", "experiments/pi3/uart.inc", "experiments/pi3/config.txt")
+        report.update(feedback(), rejected_native_fixtures=check_target(), image_sha256=digest(OUT / "kernel8.img"),
+                      guest_sha256=digest(GUEST), inputs={name: digest(ROOT / name) for name in inputs})
         (OUT / "build.json").write_text(json.dumps(report, indent=2) + "\n")
         path = OUT.parent / "baifai-os-pi3.zip"
         # Fix order, timestamp, permissions and storage so independent builds

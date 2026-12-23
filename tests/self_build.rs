@@ -349,6 +349,7 @@ fn assemble_requires_the_guest_and_keeps_the_last_good_output() {
 
 #[test]
 fn packed_transactions_validate_before_publishing_a_word() {
+    use baifai::ir::Type;
     use baifai::vm::{run_tests, RuntimeValue as V, Vm, VmConfig};
 
     let guest = match std::env::var_os("BAIFAI_COMPILER") {
@@ -362,7 +363,15 @@ packed Full(v i64)
 packed Edge(lo u63 sign i1)
 packed Signed(z i4 a i4)
 packed Flags(a B b B)
+adt Outcome = Committed | Guard | Field(I)
+fn explain(Job I I)->(* B Job Outcome):
+  (txn_reason Job $0 (field Job pending $0) code $1 pending false delta $2)
+fn reverse(Job I I)->(* B Job Outcome):
+  (txn_reason Job $0 true delta $2 code $1)
 test extremes:(do
+  (assert (== (@reverse -1 256 64) (tup false -1 (Field 9))))
+  (assert (== (@reverse -1 256 63) (tup false -1 (Field 0))))
+  (assert (== (txn_reason Full -1 true v -1) (tup true -1 Committed)))
   (assert (== (field Full v (txn Full 0 true v -9223372036854775808)) -9223372036854775808))
   (assert (== (txn Edge 0 true sign -1 lo 9223372036854775807) -1))
   (assert (== (field Edge sign -1) -1))
@@ -386,6 +395,8 @@ test extremes:(do
     assert!(tests.iter().all(|t| t.passed()), "{tests:?}");
 
     let checked = module.resolve_node("checked").unwrap();
+    let explain = module.resolve_node("explain").unwrap();
+    let outcome = Type::Sum(vec![Type::Unit, Type::Unit, Type::I64]);
     // Exhaust every signed delta, its two neighboring invalid values, both
     // guard states and unsigned boundaries. Also retain unrelated high bits.
     for old in [-1, -257] {
@@ -401,6 +412,26 @@ test extremes:(do
                     .eval_function(checked, vec![V::I64(old), V::I64(code), V::I64(delta)])
                     .unwrap();
                 assert_eq!(result, V::tuple(vec![V::Bool(commit), V::I64(word)]));
+                let (tag, payload) = if old != -1 {
+                    (1, V::Unit)
+                } else if !(0..256).contains(&code) {
+                    (2, V::I64(0))
+                } else if !(-64..64).contains(&delta) {
+                    (2, V::I64(9))
+                } else {
+                    (0, V::Unit)
+                };
+                let detailed = Vm::new(&module, VmConfig::pure_default(), None)
+                    .eval_function(explain, vec![V::I64(old), V::I64(code), V::I64(delta)])
+                    .unwrap();
+                assert_eq!(
+                    detailed,
+                    V::tuple(vec![
+                        V::Bool(commit),
+                        V::I64(word),
+                        V::sum(tag, outcome.clone(), payload)
+                    ])
+                );
             }
         }
     }
@@ -442,6 +473,16 @@ fn packed_layouts_and_transactions_reject_invalid_inputs() {
         "(txn R $0 true a -1)",
         "(txn_result R $0 true c -3)",
         "(txn_result R $0 true c 2)",
+        "(txn_reason R $0 true c 2)",
+        "(txn_reason R $0 true a 0 a 1)",
+        "(txn_reason R $0 true b 1)",
+        "(txn_reason R $0 1 b false)",
+        "(txn_reason R $0 true x 0)",
+        "(newer 1 0 0)",
+        "(newer 1 0 65)",
+        "(newer 1 0 $0)",
+        "(newer true 0 8)",
+        "(newer 0 false 8)",
         "(cas R $0 0 1 1)",
         "(cas X $0 0 1 1)",
         "(cas P $0 false 1 1)",

@@ -21,18 +21,26 @@ def wire(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+class Rejected(ValueError):
+    """Keep the full compiler response available to local repair tools."""
+
+    def __init__(self, command, result):
+        super().__init__(f"{command} failed: {(result.stdout or result.stderr)[:512]}")
+        self.response = result.stdout
+
+
 def invoke(work, *args):
     result = subprocess.run([CLI, *args, "--json"], cwd=work, text=True,
                             capture_output=True, timeout=120)
     if result.returncode:
-        raise ValueError(f"{args[0]} failed: {(result.stdout or result.stderr)[:512]}")
+        raise Rejected(args[0], result)
     return json.loads(result.stdout)
 
 
 def guest(work, source):
     """Use fresh output paths, never substitute a native build."""
     src = work / ("in.json" if source.lstrip().startswith("{") else "in.bfc")
-    src.write_text(source)
+    src.write_bytes(source.encode())
     binary = work / "out.bf"
     binary.unlink(missing_ok=True)
     build = invoke(work, "self-build", src, binary, "--compiler", GUEST, "--cross-check")
@@ -54,6 +62,49 @@ def prove_and_run(work, evidence):
             and all(x["status"] == "passed" for x in run["tests"])):
         raise ValueError("require proven functions and passing tests")
     evidence.update(proven=len(proof["reports"]), passed=len(run["tests"]))
+
+
+def delete_closer(source, edit):
+    """Offsets are bytes in the exact rejected input, including CRLF."""
+    data = source.encode()
+    at = edit.get("byte")
+    if (edit.get("source_sha256") != sha256(data).hexdigest()
+            or edit.get("delete") != ")" or type(at) is not int
+            or not 0 < at < len(data) or data[at-1:at+1] != b"))"):
+        raise ValueError("stale or invalid delimiter repair")
+    return (data[:at] + data[at+1:]).decode()
+
+
+def repair(work, source):
+    """Try exactly one compiler-suggested edit. Never guess or loop."""
+    try:
+        guest(work, source)
+    except Rejected as failure:
+        errors = json.loads(failure.response).get("diagnostics", [])
+        if len(errors) != 1 or errors[0].get("code") != "E_COMPACT_SYNTAX":
+            raise
+        diagnostic = errors[0]
+        edit = diagnostic.get("details", {}).get("repair")
+        if not edit:
+            raise
+    else:
+        raise ValueError("source already compiles")
+    fixed = delete_closer(source, edit)
+    _, report = guest(work, fixed)
+    alias = diagnostic["alias"]
+    query = invoke(work, "query", "out.bf", alias, "--no-cache")
+    if not query["affected_tests"]:
+        raise ValueError("no tests depend on the repaired function")
+    # The strict gate enables the full set of proof tactics for folds and
+    # opaque comparisons. A bounded pass is insufficient.
+    check = invoke(work, "check", "out.bf", "--strict-total", "--no-cache")
+    run = invoke(work, "run", "out.bf", "--no-cache", "--max-steps", "10000000")
+    if not (check["success"] and check["status"] == "complete" and run["success"]
+            and check["program_id"] == run["program_id"] == report["program_id"]
+            and run["tests"] and all(t["status"] == "passed" for t in run["tests"])):
+        raise ValueError("repair requires strict totality and passing tests")
+    return fixed, dict(report, alias=alias, edit=edit, corrected_sha256=sha256(fixed.encode()).hexdigest(),
+                       strict_total=True, passed=len(run["tests"]))
 
 
 def graph(work, source, alias, change=None):
@@ -283,6 +334,7 @@ def main():
         "select": "Find the fewest source tokens among byte-identical alternatives",
         "graph": "Show one alias, its edges and editable instruction coordinates",
         "edit": "Change one instruction field and require proofs and passing tests",
+        "repair": "Remove one extra closing parenthesis and require a proven, tested guest build",
         "mine": "Extract reusable templates from two or more tested compact modules",
         "expand": "Expand a dictionary-encoded module and require a guest build",
     }.items():
@@ -290,6 +342,8 @@ def main():
         sub.add_argument("input", type=Path)
         if command == "select":
             sub.add_argument("--also", type=Path, action="append", default=[])
+        if command == "repair":
+            sub.add_argument("--brief", action="store_true", help="Omit audit hashes from the reply")
         if command in ("select", "expand"):
             sub.add_argument("--library", type=Path)
             sub.add_argument("--shared", help="Expected SHA-256 of a previously shared library")
@@ -303,13 +357,18 @@ def main():
         if command != "graph":
             sub.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
-    source = args.input.read_text()
+    source = args.input.read_bytes().decode() if args.command == "repair" else args.input.read_text()
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         if args.command == "graph":
             print(wire(graph(work, source, args.alias)))
             return
-        if args.command == "edit":
+        if args.command == "repair":
+            result, report = repair(work, source)
+            if args.brief:
+                report = dict(alias=report["alias"], deleted_byte=report["edit"]["byte"],
+                              strict_total=report["strict_total"], passed=report["passed"])
+        elif args.command == "edit":
             result, report = graph(work, source, args.alias, args.change)
         elif args.command == "expand":
             if args.library or args.shared:
@@ -341,8 +400,8 @@ def main():
             report["tokenizer"] = args.tokenizer
             report["tokenizer_version"] = tiktoken.__version__
         # Never overwrite the caller's source or prior output.
-        with args.output.open("x") as stream:
-            stream.write(result)
+        with args.output.open("xb") as stream:
+            stream.write(result.encode())
         print(wire(report))
 
 

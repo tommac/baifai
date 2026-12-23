@@ -1,0 +1,68 @@
+!bf2 model_scope
+; A pair is (without passed, without tokens, with passed, with tokens).
+; Never subtract or pool token counts across models.
+type Pair = (* B I B I)
+fn observe(I Pair)->I:
+  (let ((signal (if (& (.0 $1) (.2 $1))
+                  (if (< (.3 $1) (.1 $1)) 1 (if (> (.3 $1) (.1 $1)) 2 0))
+                  4)))
+    (bor $0 signal))
+
+; A benefit needs a saving in every seed and no costlier task.
+; A seed with no savings (including ties) contributes bit 2.
+fn repeat(I [Pair])->I:
+  (let ((seen (fold $1 0 @observe)))
+    (bor $0 (if (== seen 0) 2 seen)))
+
+fn effect([[Pair]])->S:
+  (case (fold $0 0 @repeat)
+    (1 "benefit") (2 "no_benefit") (3 "mixed") (_ "incomplete"))
+
+; Each row is (current effect, predecessor effect or "missing").
+; Low bits: 1 benefits, 2 does not, 4 unresolved.
+; High bits: 8 earlier benefit, 16 absent or unresolved history.
+type Lineage = (* S S)
+fn collect(I Lineage)->I:
+  (let ((now (case (.0 $1) ("benefit" 1) ("no_benefit" 2) (_ 4)))
+        (old (case (.1 $1) ("benefit" 8) ("no_benefit" 0) (_ 16))))
+    (bor $0 (bor now old)))
+
+fn require([S] B S)->[S]:(if $1 $0 (list_push $0 $2))
+
+; Return every missing requirement alongside the decision. A historical
+; comparison is necessary only when no current model benefits.
+fn scope([Lineage] B B I I)->(* S [S]):
+  (let ((flags (fold $0 0 @collect))
+        (now (band flags 7))
+        (gaps (|> (list S)
+          (@require $1 "provider_usage")
+          (@require $2 "held_out_tasks")
+          (@require (>= $3 2) "multiple_tasks")
+          (@require (>= $4 2) "multiple_seeds")
+          (@require (>= (list_len $0) 2) "multiple_models")
+          (@require (== (band now 4) 0) "consistent_complete_pairs")
+          (@require (| (!= now 2) (== flags 10)) "matched_history_with_prior_benefit"))))
+    (tup (if (== (list_len gaps) 0)
+           (case now (1 "universal") (3 "model_specific") (2 "retirement_candidate") (_ "inconclusive"))
+           "inconclusive") gaps)))
+
+test paired_costs:
+  (let ((win (list Pair (tup true 15 true 14) (tup true 7 true 7)))
+        (tie (list Pair (tup true 15 true 15)))
+        (loss (list Pair (tup true 15 true 16)))
+        (failed (list Pair (tup true 15 false 1))))
+    (do (assert (== (@effect (list [Pair] win win)) "benefit"))
+        (assert (== (@effect (list [Pair] win tie)) "mixed"))
+        (assert (== (@effect (list [Pair] loss tie)) "no_benefit"))
+        (assert (== (@effect (list [Pair] failed win)) "incomplete"))))
+
+test transitions:
+  (let ((keep (tup "benefit" "missing"))
+        (drop (tup "no_benefit" "benefit"))
+        (unknown (tup "no_benefit" "missing")))
+    (do (assert (== (.0 (@scope (list Lineage keep keep) true true 2 2)) "universal"))
+        (assert (== (.0 (@scope (list Lineage keep drop) true true 2 2)) "model_specific"))
+        (assert (== (.0 (@scope (list Lineage drop drop) true true 2 2)) "retirement_candidate"))
+        (assert (== (.0 (@scope (list Lineage drop unknown) true true 2 2)) "inconclusive"))
+        (assert (== (.0 (@scope (list Lineage keep keep) false true 2 2)) "inconclusive"))
+        (assert (== (list_len (.1 (@scope (list Lineage keep keep) false false 1 1))) 4))))

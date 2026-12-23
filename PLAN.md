@@ -48,6 +48,9 @@ The [pilot](bench/README.md) found that showing a short BAIFAI guide up front sa
 
 ## 3. Evolve the language against the benchmark
 
+- [x] Recover three [archived delimiter errors](docs/AGENT_FORMS.md#recorded-repair-costs) by one checked edit each. Retain the failed sources and measure diagnostic and reply costs.
+- [x] Implement a [guest-built review](docs/EVOLUTION.md#review-a-feature-across-models) of universal, model-specific and retirement candidates. Reproduce the short-signature pilot and leave its scope inconclusive.
+- [ ] Collect a prospective short-signature study with pinned model revisions, full provider totals, multiple held-out tasks and repeated seeds. Repeat the same two arms after model upgrades and check whether any earlier benefit disappears.
 - [ ] Compare the current compiler against one candidate change per experiment. Start with shorter signatures, a minimal machine-readable instruction guide, compact diagnostics and smaller edits through typed holes. Measure each separately so an improvement can be attributed to its cause.
 - [ ] Use disjoint development and held-out suites. Reserve a second unseen suite for release decisions and rotate it as tasks become known. Record compiler and guide revisions separately.
 - [ ] Require no lost tasks, no weaker proof coverage, no new resource violations and a repeatable improvement in tokens per success. Repeat seeded and source-only bootstrap checks. Require new compiler generations to agree byte for byte.
@@ -63,7 +66,20 @@ Prioritize a minimal independently executable runtime with heap and output limit
 - [x] Run the [two-model five-language pilot](bench/os/README.md) and compare short signatures on fresh trials.
 - [x] Run [the Pi 3B image](os/README.md) in CPU emulation. Reassemble the native kernel twice, compare it with the reference, reject damaged code, recover a failed task and replace its worker after exhaustive testing.
 - [x] Generate local evolution drafts linked to the guest-built OS and [iteration evidence](evolution/OS_ITERATIONS.md).
+- [x] Boot a pure-BAIFAI OS + Beacon webserver instance (`0` bytes C, `0` bytes Rust, zero Linux) on physical AWS EC2 Graviton (`arm64` UEFI -> `ExitBootServices`), configure and persist a multi-page website remotely via Streamable HTTP MCP (`POST /mcp`) across cold power-off on two-bank EBS NVMe ([evidence](os/aws/live_aws_evidence.json)), and validate the commercial [AWS Marketplace AMI & CloudFormation package](os/aws/README.md).
+- [ ] Complete AWS Marketplace Seller Portal tax/banking onboarding and publish the commercial BAIFAI OS + Beacon `AmiProduct@1.0` listing for public 1-Click purchase, plus native bare-metal TLS 1.3 (`:443`) and ACPI/PSCI instant shutdown signaling.
 - [ ] Qualify the firmware and peripherals on a physical Pi 3B. Measure complete-board boot time, energy and RAM.
 - [ ] Add a persistent block driver, recovery after real power loss, checked page ownership, process isolation and an external network stack. Test full subsystems under concurrent traces and injected failures.
 - [ ] Move general BAIFAI source lowering and compiler execution onto the target. Validate authenticated boot, upgrade and rollback before retaining a kernel across resets.
 - [ ] Repeat the competition with held-out programming problems, provider totals and repair budgets.
+
+## 6. Urgent open-world 3D & real-time simulation extensions (`P0` / `P1`)
+
+Flagged as **URGENT** from the 9-module, 36,675-token pure-BAIFAI 4K simulation workload, a private game project; full specifications, measured SSA/token witnesses, and acceptance tests live in [`URGENT_LANGUAGE_PROPOSALS.md`](URGENT_LANGUAGE_PROPOSALS.md):
+
+- [ ] **[URGENT P0] `gpu.scene_graph_and_gltf_abi`** — Replace `9,673` `o200k_base` tokens of raw GLSL strings with typed `!mesh`, `!skeleton` (64-bone skinning), `!blend` (52-channel FACS), `!material`, and `!render_pass` IR lowering directly to WebGPU WGSL and PS5 Prospero command buffers.
+- [ ] **[URGENT P0] `sim.ecs_soa_spatial_slab`** — Add linear fixed-capacity SoA entity slabs (`!slab`) plus deterministic `O(1)` spatial hash joins (`slab_spatial_join`) and `slab_map_par` to step `4,096+` concurrent 60 Hz vehicles/NPCs in `<0.4 ms` with zero heap allocations (`active_interior_venue`: `66 -> <=8` SSA ops).
+- [ ] **[URGENT P0] `math.vec_mat_quat_fx`** — Add deterministic Q12/Q16 vector, matrix, quaternion, Swept-AABB/OBB, and CORDIC `fx_sincos_mrad` intrinsics lowered to Wasm SIMD128, AVX2, ARM64 NEON, PS5, and WGSL (`step_vehicle_gta`: `77 -> <=16` SSA ops).
+- [ ] **[URGENT P1] `wire.type_directed_field_resolution`** — Resolve `.field` projections and multi-field `upd` record lenses from inferred static `!rec` types across `!use` module graphs, eliminating `E_COMPACT_SYNTAX` field-name collisions (`step_player_kinematics`: `16 -> <=6` SSA ops).
+- [ ] **[URGENT P1] `selfhost.native_aot_and_dynamic_link`** — AOT-compile `bootstrap/compiler.bf` (`171,823` bytes) to a verified native executable and link pre-proven Section-1 `.bf` dependencies by pinned `program_id`, cutting 9-module incremental rebuilds from `~110 s` below `1.0 s`.
+- [ ] **[URGENT P1] `net.realtime_replication_and_media_abi`** — Add declarative `!replicate` delta-snapshot/rollback netcode codecs (`StageTelemetry.enc`: `54 -> <=8` SSA ops) and capability-typed `net.ws_room` + `media.spatial_webrtc` effects for live standup clubs and 65k-fan stadiums.

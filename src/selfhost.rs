@@ -74,33 +74,52 @@ impl Evaluation {
     }
 }
 
+thread_local! {
+    static CACHED_GUEST_COMPILER: std::cell::RefCell<Option<([u8; 32], Module)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Guest {
     fn load(bytes: &[u8], max_steps: usize) -> Checked<Self> {
-        let module = checked(Compiler::without_cache().compile_bytes(bytes, "compiler.bf"))?;
-        if module.has_holes() || module.nodes.values().any(|n| !n.effects.is_empty()) {
-            return Err(error(
-                "the compiler must be complete and declare no effects",
-            ));
-        }
-        // The VM assumes typed operands. Check the ABI before allowing any calls.
-        use Type::*;
-        let reports = List(Box::new(Tuple(vec![Str, Bool, I64, I64, Str])));
-        for (name, input, output) in [
-            (COMPILE, vec![Bytes], Bytes),
-            (CHECK, vec![Bytes], Str),
-            (ROUNDTRIP, vec![Bytes], Bytes),
-            (TEST, vec![Bytes, Bool, I64], reports),
-        ] {
-            let node = module
-                .resolve_node(name)
-                .ok_or_else(|| error(format!("missing compiler entrypoint {name}")))?;
-            if node.kind != NodeKind::Fn
-                || node.params != input
-                || node.return_type != Sum(vec![Str, output])
-            {
-                return Err(error(format!("incorrect compiler signature for {name}")));
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let cached = CACHED_GUEST_COMPILER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|(d, m)| (*d == digest).then(|| m.clone()))
+        });
+        let module = if let Some(m) = cached {
+            m
+        } else {
+            let module = checked(Compiler::without_cache().compile_bytes(bytes, "compiler.bf"))?;
+            if module.has_holes() || module.nodes.values().any(|n| !n.effects.is_empty()) {
+                return Err(error(
+                    "the compiler must be complete and declare no effects",
+                ));
             }
-        }
+            // The VM assumes typed operands. Check the ABI before allowing any calls.
+            use Type::*;
+            let reports = List(Box::new(Tuple(vec![Str, Bool, I64, I64, Str])));
+            for (name, input, output) in [
+                (COMPILE, vec![Bytes], Bytes),
+                (CHECK, vec![Bytes], Str),
+                (ROUNDTRIP, vec![Bytes], Bytes),
+                (TEST, vec![Bytes, Bool, I64], reports),
+            ] {
+                let node = module
+                    .resolve_node(name)
+                    .ok_or_else(|| error(format!("missing compiler entrypoint {name}")))?;
+                if node.kind != NodeKind::Fn
+                    || node.params != input
+                    || node.return_type != Sum(vec![Str, output])
+                {
+                    return Err(error(format!("incorrect compiler signature for {name}")));
+                }
+            }
+            CACHED_GUEST_COMPILER.with(|slot| {
+                *slot.borrow_mut() = Some((digest, module.clone()));
+            });
+            module
+        };
         Ok(Self {
             module,
             config: VmConfig {

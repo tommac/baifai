@@ -32,6 +32,8 @@ make verify
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
+Every successful compiler rebuild [replays the benchmarks](bench/README.md#after-each-build) and compares costs with the previous run and the latest reviewed release. Read `target/bench/builds/latest.md` for the local comparison. Use `make bench-all` to require the complete suite. [BAIFAI.dev](https://baifai.dev/reports/#changes) compares the two latest reviewed builds.
+
 ## Check compilation and native code
 
 - [Compiler pass certificates](verification/README.md) use BAIFAIProver and Lean to check parser, linker, checker and encoder outputs for each certified build. Run `make semantics` for the seven examples including the compiler. The proof covers extracted SSA under shared operation semantics. General refinement of all guest code against the full VM remains open.
@@ -39,9 +41,13 @@ make verify
 
 ## BAIFAI OS for the Raspberry Pi 3B
 
-Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. It reassembles its BAIFAI native code twice from embedded operation records, checks both copies, and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and a live worker replacement. Physical boot and full on-board source compilation remain open.
+Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. See [card image instructions](os/README.md#build-the-card-image) for `make os-card`. The Pi runs native ARM64 BAIFAI with a small assembly hardware layer and Raspberry Pi firmware. Rust and the test VM stay on the development machine. At boot, the kernel reassembles its native code twice, checks both copies and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and selection between fixed native workers. Physical boot and full on-board source compilation remain open.
 
 Run `make os-bench` for the [two-model benchmark](bench/os/README.md) and signature follow-up. Each build checks signed evolution requests and exercises the optional genes separately. The [OS ledger](evolution/OS_ITERATIONS.md) records new proposals.
+
+## BAIFAI OS + Beacon for AWS Graviton & AWS Marketplace
+
+Run `make os-aws`, `make os-aws-disk`, and `make os-aws-check` for the [bare-metal AWS Graviton UEFI appliance](os/aws/README.md) (`target/os-aws/BOOTAA64.EFI` and `target/baifai-os-aws-arm64.raw`). The server runs 100% BAIFAI OS + Beacon with a minimal AArch64 assembly hardware shim (`0` bytes of C, `0` bytes of Rust, zero Linux): 43 totality-proven BAIFAI functions checked by 58 Lean 4 translation theorems, two-generation boot-time native AArch64 self-reassembly, polling Nitro ENA + EBS NVMe drivers, DHCPv4/ARP/ICMP/IMDSv2 identity bootstrap, and an integrated Streamable HTTP MCP server (`POST /mcp`) so an owner's agent or [`os/aws/ai_configure.py`](os/aws/ai_configure.py) can deploy websites and commit atomically across two power-fail-safe EBS NVMe banks. Physical EC2 `t4g.nano` boot, remote MCP website deployment, and cold power-off persistence are recorded in [`os/aws/live_aws_evidence.json`](os/aws/live_aws_evidence.json), with commercial AWS Marketplace packaging in [`os/aws/marketplace/`](os/aws/marketplace/).
 
 ## Measure agent efficiency
 
@@ -50,6 +56,8 @@ Run `make os-bench` for the [two-model benchmark](bench/os/README.md) and signat
 The [development plan](PLAN.md) prioritizes **tokens per successful task**. Include learning, generated code, feedback, retries and failed attempts. The [first benchmark](bench/README.md) compares BAIFAI, Python, C, Rust and Go on both creation and modification. It measures visible text with two tokenizers. Full model usage remains a separate study.
 
 Run `make bench-check` to replay the fixed programs. With the [tokenizer setup](bench/README.md#replay-the-fixed-samples), `make bench` also reproduces the token counts. Use `baifai evolve compare` for paired reports across language versions.
+
+Use [`baifai evolve assess`](docs/EVOLUTION.md#review-a-feature-across-models) to review a change across model revisions. The guest identifies which models benefit, flags possible retirements and lists missing evidence. `make os-bench` produces the first review in `target/bench/os/signature-trial/scope.json`. The review has no authority to change the signed population.
 
 ## Work with programs
 

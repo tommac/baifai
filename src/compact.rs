@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Span {
     line: usize,
     col: usize,
+    // Absolute UTF-8 offsets cannot be recovered from display columns.
+    byte: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +56,78 @@ fn syntax_err(span: Span, msg: impl Into<String>) -> Diagnostic {
     )
 }
 
+/// Parses decimal, hexadecimal (`0x`/`-0x`, including unsigned 64-bit bit-pattern literals up to `0xffff_ffff_ffff_ffff`),
+/// and binary (`0b`/`-0b`) integer literals with optional `_` digit separators.
+pub fn parse_compact_i64_literal(s: &str) -> Option<i64> {
+    if s.is_empty() || s.starts_with('_') || s.ends_with('_') {
+        return None;
+    }
+    let parse_radix_u64 = |digits: &str, radix: u32| -> Option<u64> {
+        if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') {
+            return None;
+        }
+        let mut clean = String::with_capacity(digits.len());
+        for ch in digits.chars() {
+            if ch == '_' {
+                continue;
+            }
+            if !ch.is_digit(radix) {
+                return None;
+            }
+            clean.push(ch);
+        }
+        if clean.is_empty() {
+            return None;
+        }
+        u64::from_str_radix(&clean, radix).ok()
+    };
+
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return parse_radix_u64(hex, 16).map(|u| u as i64);
+    }
+    if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
+        let u = parse_radix_u64(hex, 16)?;
+        if u == (i64::MIN as u64) {
+            return Some(i64::MIN);
+        }
+        return i64::try_from(u).ok()?.checked_neg();
+    }
+    if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        return parse_radix_u64(bin, 2).map(|u| u as i64);
+    }
+    if let Some(bin) = s.strip_prefix("-0b").or_else(|| s.strip_prefix("-0B")) {
+        let u = parse_radix_u64(bin, 2)?;
+        if u == (i64::MIN as u64) {
+            return Some(i64::MIN);
+        }
+        return i64::try_from(u).ok()?.checked_neg();
+    }
+    if s.contains('_') {
+        let (neg, rest) = match s.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, s),
+        };
+        if rest.is_empty() || rest.starts_with('_') || rest.ends_with('_') {
+            return None;
+        }
+        let mut clean = String::with_capacity(s.len());
+        if neg {
+            clean.push('-');
+        }
+        for ch in rest.chars() {
+            if ch == '_' {
+                continue;
+            }
+            if !ch.is_ascii_digit() {
+                return None;
+            }
+            clean.push(ch);
+        }
+        return clean.parse::<i64>().ok();
+    }
+    s.parse::<i64>().ok()
+}
+
 fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
     let bytes = src.as_bytes();
     let mut pos = 0usize;
@@ -81,7 +155,11 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
             }
             continue;
         }
-        let span = Span { line, col };
+        let span = Span {
+            line,
+            col,
+            byte: pos,
+        };
         match c {
             b'(' => {
                 out.push(Tok {
@@ -101,7 +179,11 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                 while pos < bytes.len() && bytes[pos] == b'?' {
                     out.push(Tok {
                         kind: TokKind::PostfixTry,
-                        span: Span { line, col },
+                        span: Span {
+                            line,
+                            col,
+                            byte: pos,
+                        },
                     });
                     pos += 1;
                     col += 1;
@@ -125,7 +207,11 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                 while pos < bytes.len() && bytes[pos] == b'?' {
                     out.push(Tok {
                         kind: TokKind::PostfixTry,
-                        span: Span { line, col },
+                        span: Span {
+                            line,
+                            col,
+                            byte: pos,
+                        },
                     });
                     pos += 1;
                     col += 1;
@@ -278,6 +364,7 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                         span: Span {
                             line,
                             col: span.col + base_sym.len() + k,
+                            byte: start + base_sym.len() + k,
                         },
                     });
                 }
@@ -339,10 +426,11 @@ impl FormReader {
     }
 
     fn eof_span(&self) -> Span {
-        self.toks
-            .last()
-            .map(|t| t.span)
-            .unwrap_or(Span { line: 1, col: 1 })
+        self.toks.last().map(|t| t.span).unwrap_or(Span {
+            line: 1,
+            col: 1,
+            byte: 0,
+        })
     }
 
     fn next_form(&mut self) -> Result<Form, Diagnostic> {
@@ -507,6 +595,13 @@ enum FieldKind {
     Signed,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TransactionOutput {
+    Word,
+    Status,
+    Reason,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PackedField {
     offset: u32,
@@ -615,6 +710,140 @@ impl TypeEnv {
                 return Err(syntax_err(name.span(), format!("duplicate field '{key}'")));
             }
             offset += field.width;
+        }
+        self.packed.insert(name.clone(), layout);
+        self.aliases.insert(
+            name,
+            TypeAliasDef {
+                tparams: vec![],
+                body: CType::I64,
+            },
+        );
+        Ok(())
+    }
+
+    fn register_bitstruct_specs(
+        &mut self,
+        name: String,
+        specs: &[Form],
+        sp: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.aliases.contains_key(&name)
+            || self.adts.contains_key(&name)
+            || self.packed.contains_key(&name)
+            || matches!(name.as_str(), "U" | "B" | "I" | "Y" | "S")
+            || !matches!(parse_angle_type_str(&name, sp)?, CType::Name(_))
+        {
+            return Err(syntax_err(
+                sp,
+                format!("duplicate or reserved bitstruct type '{name}'"),
+            ));
+        }
+        if specs.is_empty() {
+            return Err(syntax_err(
+                sp,
+                "bitstruct requires at least one '(field lo width)' entry",
+            ));
+        }
+        let mut layout = BTreeMap::new();
+        let mut occupied: u64 = 0;
+        for spec in specs {
+            let Form::Paren(items, fsp) = spec else {
+                return Err(syntax_err(
+                    spec.span(),
+                    "each bitstruct field must be '(field lo width [u|i|B])'",
+                ));
+            };
+            if !matches!(items.len(), 3 | 4) {
+                return Err(syntax_err(
+                    *fsp,
+                    "bitstruct field must be '(field lo width)' or '(field lo width u|i|B)'",
+                ));
+            }
+            let fname = items[0]
+                .as_sym()
+                .ok_or_else(|| syntax_err(items[0].span(), "expected bitstruct field name"))?;
+            let lo = items[1]
+                .as_sym()
+                .and_then(parse_compact_i64_literal)
+                .ok_or_else(|| syntax_err(items[1].span(), "expected integer bit offset"))?;
+            let width = items[2]
+                .as_sym()
+                .and_then(parse_compact_i64_literal)
+                .ok_or_else(|| syntax_err(items[2].span(), "expected integer bit width"))?;
+            if width <= 0 {
+                return Err(syntax_err(
+                    items[2].span(),
+                    "bitstruct field width must be >= 1",
+                ));
+            }
+            if !(0..64).contains(&lo) || width > 64 || lo + width > 64 {
+                return Err(Diagnostic::error(
+                    "E_BITSTRUCT_OVERLAP",
+                    format!(
+                        "line {}, col {}: bitstruct '{name}' field '{fname}' [{}..{}) exceeds 64-bit word",
+                        fsp.line,
+                        fsp.col,
+                        lo,
+                        lo.saturating_add(width)
+                    ),
+                ));
+            }
+            let kind = match items.get(3).and_then(Form::as_sym) {
+                None | Some("u") => FieldKind::Unsigned,
+                Some("i") => FieldKind::Signed,
+                Some("B") => {
+                    if width != 1 {
+                        return Err(syntax_err(
+                            items[3].span(),
+                            "boolean bitstruct field 'B' must have width 1",
+                        ));
+                    }
+                    FieldKind::Boolean
+                }
+                Some(other) => {
+                    return Err(syntax_err(
+                        items[3].span(),
+                        format!("unknown bitstruct field kind '{other}' (expected u, i, or B)"),
+                    ));
+                }
+            };
+            let lo_u32 = lo as u32;
+            let w_u32 = width as u32;
+            let fmask = if w_u32 == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << w_u32) - 1) << lo_u32
+            };
+            if (occupied & fmask) != 0 {
+                return Err(Diagnostic::error(
+                    "E_BITSTRUCT_OVERLAP",
+                    format!(
+                        "line {}, col {}: bitstruct '{name}' field '{fname}' [{}..{}) overlaps an earlier field",
+                        fsp.line,
+                        fsp.col,
+                        lo,
+                        lo + width
+                    ),
+                ));
+            }
+            occupied |= fmask;
+            if layout
+                .insert(
+                    fname.to_owned(),
+                    PackedField {
+                        offset: lo_u32,
+                        width: w_u32,
+                        kind,
+                    },
+                )
+                .is_some()
+            {
+                return Err(syntax_err(
+                    items[0].span(),
+                    format!("duplicate field '{fname}' in bitstruct '{name}'"),
+                ));
+            }
         }
         self.packed.insert(name.clone(), layout);
         self.aliases.insert(
@@ -2585,7 +2814,7 @@ impl<'a> RegionBuilder<'a> {
                         .map_err(|_| syntax_err(*sp, format!("invalid SSA register '{s}'")))?;
                     return Ok(Operand::Reg(idx));
                 }
-                if let Ok(n) = s.parse::<i64>() {
+                if let Some(n) = parse_compact_i64_literal(s) {
                     return Ok(Operand::I64(n));
                 }
                 if let Some(bound) = locals.get(s) {
@@ -2791,7 +3020,7 @@ impl<'a> RegionBuilder<'a> {
         args: &[Form],
         sp: Span,
         locals: &BTreeMap<String, Operand>,
-        with_status: bool,
+        output: TransactionOutput,
     ) -> Result<Operand, Diagnostic> {
         if args.len() < 5 {
             return Err(syntax_err(
@@ -2807,6 +3036,8 @@ impl<'a> RegionBuilder<'a> {
                 "txn requires an i64 word and a boolean guard",
             ));
         }
+        let guard = commit.clone();
+        let mut failed_offset = Operand::I64(0);
         let mut seen = BTreeSet::new();
         let mut next = original.clone();
         for pair in args[3..].chunks(2) {
@@ -2818,17 +3049,38 @@ impl<'a> RegionBuilder<'a> {
                 return Err(syntax_err(key.span(), "duplicate transaction field"));
             }
             let value = self.lower_expr(expression, locals)?;
+            let before = commit.clone();
             let raw = self.checked_field_value(field, value, &mut commit, expression.span())?;
+            // Only a dynamic range check can change commit. Once it is false,
+            // retain the offset of the first field that failed in source order.
+            if output == TransactionOutput::Reason && before != commit {
+                failed_offset = self.emit(
+                    InstOp::Sel(before, Operand::I64(field.offset as i64), failed_offset),
+                    Type::I64,
+                );
+            }
             next = self.replace_field(field, next, raw);
         }
         let word = self.emit(InstOp::Sel(commit.clone(), next, original), Type::I64);
-        if with_status {
-            Ok(self.emit(
+        match output {
+            TransactionOutput::Word => Ok(word),
+            TransactionOutput::Status => Ok(self.emit(
                 InstOp::Tup(vec![commit, word]),
                 Type::Tuple(vec![Type::Bool, Type::I64]),
-            ))
-        } else {
-            Ok(word)
+            )),
+            TransactionOutput::Reason => {
+                // Structural sum: Committed | Guard | Field(bit_offset).
+                let ty = Type::Sum(vec![Type::Unit, Type::Unit, Type::I64]);
+                let ok = self.emit(InstOp::Inj(0, ty.clone(), Operand::Unit), ty.clone());
+                let denied = self.emit(InstOp::Inj(1, ty.clone(), Operand::Unit), ty.clone());
+                let invalid = self.emit(InstOp::Inj(2, ty.clone(), failed_offset), ty.clone());
+                let failure = self.emit(InstOp::Sel(guard, invalid, denied), ty.clone());
+                let reason = self.emit(InstOp::Sel(commit.clone(), ok, failure), ty.clone());
+                Ok(self.emit(
+                    InstOp::Tup(vec![commit, word, reason]),
+                    Type::Tuple(vec![Type::Bool, Type::I64, ty]),
+                ))
+            }
         }
     }
 
@@ -2865,41 +3117,60 @@ impl<'a> RegionBuilder<'a> {
                 exits.push((self.cur_block, result));
                 break;
             }
-            let canonical = match (&ty, literal) {
-                (Type::Str, Form::Str(s, _)) => s.clone(),
-                (Type::I64, Form::Sym(s, _)) => s
-                    .parse::<i64>()
-                    .map_err(|_| syntax_err(*loc, "expected i64 literal"))?
-                    .to_string(),
-                _ => {
-                    return Err(syntax_err(
-                        *loc,
-                        "case keys must be literals matching an i64 or string selector",
-                    ))
+            let keys = match literal {
+                Form::Paren(keys, group) if keys.len() < 2 => {
+                    return Err(syntax_err(*group, "grouped case needs at least two keys"));
                 }
+                Form::Paren(keys, _) => keys.as_slice(),
+                _ => std::slice::from_ref(literal),
             };
-            if !seen.insert(canonical) {
-                return Err(syntax_err(*loc, "duplicate case key"));
+            // Preserve the existing wire for tables of small literal results.
+            // Share every compound arm, so nested groups never multiply its body.
+            let expand = matches!(value, Form::Str(s, _) | Form::Sym(s, _) if s.len() <= 32);
+            for group in keys.chunks(if expand { 1 } else { keys.len() }) {
+                let mut matched = None;
+                for item in group {
+                    let canonical = match (&ty, item) {
+                        (Type::Str, Form::Str(s, _)) => s.clone(),
+                        (Type::I64, Form::Sym(s, _)) => parse_compact_i64_literal(s)
+                            .ok_or_else(|| syntax_err(item.span(), "expected i64 literal"))?
+                            .to_string(),
+                        _ => {
+                            return Err(syntax_err(
+                                item.span(),
+                                "case keys must be literals matching an i64 or string selector",
+                            ))
+                        }
+                    };
+                    if !seen.insert(canonical) {
+                        return Err(syntax_err(item.span(), "duplicate case key"));
+                    }
+                    let operand = self.lower_expr(item, locals)?;
+                    let eq = self.emit(InstOp::Eq(key.clone(), operand), Type::Bool);
+                    matched = Some(match matched {
+                        None => eq,
+                        Some(prev) => self.emit(InstOp::Or(prev, eq), Type::Bool),
+                    });
+                }
+                let cond = matched.expect("nonempty key group");
+                let yes = self.alloc_block(vec![]);
+                let no = self.alloc_block(vec![]);
+                self.blocks[self.cur_block].term = Terminator::Br {
+                    cond,
+                    then_target: BranchTarget {
+                        block: yes as u32,
+                        args: vec![],
+                    },
+                    else_target: BranchTarget {
+                        block: no as u32,
+                        args: vec![],
+                    },
+                };
+                self.cur_block = yes;
+                let result = self.lower_expr(value, locals)?;
+                exits.push((self.cur_block, result));
+                self.cur_block = no;
             }
-            let operand = self.lower_expr(literal, locals)?;
-            let cond = self.emit(InstOp::Eq(key.clone(), operand), Type::Bool);
-            let yes = self.alloc_block(vec![]);
-            let no = self.alloc_block(vec![]);
-            self.blocks[self.cur_block].term = Terminator::Br {
-                cond,
-                then_target: BranchTarget {
-                    block: yes as u32,
-                    args: vec![],
-                },
-                else_target: BranchTarget {
-                    block: no as u32,
-                    args: vec![],
-                },
-            };
-            self.cur_block = yes;
-            let result = self.lower_expr(value, locals)?;
-            exits.push((self.cur_block, result));
-            self.cur_block = no;
         }
         let output = self.operand_type(&exits[0].1);
         let join = self.alloc_block(vec![output.clone()]);
@@ -3166,7 +3437,12 @@ impl<'a> RegionBuilder<'a> {
                 return Ok(last);
             }
             "let" => {
-                exact(2)?;
+                if args.len() < 2 {
+                    return Err(syntax_err(
+                        sp,
+                        "'let' requires '((name expr) ...)' bindings and at least 1 body expression",
+                    ));
+                }
                 let Form::Paren(bindings, bsp) = &args[0] else {
                     return Err(syntax_err(
                         args[0].span(),
@@ -3190,7 +3466,11 @@ impl<'a> RegionBuilder<'a> {
                     let val = self.lower_expr(&pair[1], &sub_locals)?;
                     sub_locals.insert(vname.to_owned(), val);
                 }
-                return self.lower_expr(&args[1], &sub_locals);
+                let mut last = Operand::Unit;
+                for body_expr in &args[1..] {
+                    last = self.lower_expr(body_expr, &sub_locals)?;
+                }
+                return Ok(last);
             }
             "if" => {
                 exact(3)?;
@@ -3733,6 +4013,291 @@ impl<'a> RegionBuilder<'a> {
                 let helper = self.mb.synthesize_u8_list_to_bytes_helper();
                 return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![xs], Type::Bytes));
             }
+            "untag" => {
+                exact(1)?;
+                return self.lower_expr(&args[0], locals);
+            }
+            "rescale" => {
+                exact(3)?;
+                let from_b = args[0]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&k| k <= 30)
+                    .ok_or_else(|| {
+                        syntax_err(args[0].span(), "'rescale' from_bits must be 0..=30")
+                    })?;
+                let to_b = args[1]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&k| k <= 30)
+                    .ok_or_else(|| {
+                        syntax_err(args[1].span(), "'rescale' to_bits must be 0..=30")
+                    })?;
+                let v = self.lower_expr(&args[2], locals)?;
+                match from_b.cmp(&to_b) {
+                    std::cmp::Ordering::Equal => return Ok(v),
+                    std::cmp::Ordering::Greater => {
+                        let sh = (from_b - to_b) as i64;
+                        return Ok(self.emit(InstOp::Shr(v, Operand::I64(sh)), Type::I64));
+                    }
+                    std::cmp::Ordering::Less => {
+                        let factor = 1_i64 << (to_b - from_b);
+                        return Ok(self.emit_saturating_mul(v, Operand::I64(factor)));
+                    }
+                }
+            }
+            "pack4" => {
+                exact(4)?;
+                let mut acc = Operand::I64(0);
+                for (lane, af) in args.iter().enumerate() {
+                    let raw = self.lower_expr(af, locals)?;
+                    let lo_ok =
+                        self.emit(InstOp::Lt(raw.clone(), Operand::I64(-32768)), Type::Bool);
+                    let cl_lo = self.emit(InstOp::Sel(lo_ok, Operand::I64(-32768), raw), Type::I64);
+                    let hi_ok =
+                        self.emit(InstOp::Gt(cl_lo.clone(), Operand::I64(32767)), Type::Bool);
+                    let cl = self.emit(InstOp::Sel(hi_ok, Operand::I64(32767), cl_lo), Type::I64);
+                    let m = self.emit(InstOp::BitAnd(cl, Operand::I64(65535)), Type::I64);
+                    let sh = if lane == 0 {
+                        m
+                    } else {
+                        self.emit(InstOp::Shl(m, Operand::I64((lane * 16) as i64)), Type::I64)
+                    };
+                    acc = if lane == 0 {
+                        sh
+                    } else {
+                        self.emit(InstOp::BitOr(acc, sh), Type::I64)
+                    };
+                }
+                return Ok(acc);
+            }
+            "lane4" => {
+                exact(2)?;
+                let w = self.lower_expr(&args[0], locals)?;
+                let idx = args[1]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&k| k < 4)
+                    .ok_or_else(|| {
+                        syntax_err(args[1].span(), "'lane4' index must be literal 0..=3")
+                    })?;
+                let sh_left = (48 - idx * 16) as i64;
+                let s1 = if sh_left == 0 {
+                    w
+                } else {
+                    self.emit(InstOp::Shl(w, Operand::I64(sh_left)), Type::I64)
+                };
+                return Ok(self.emit(InstOp::Shr(s1, Operand::I64(48)), Type::I64));
+            }
+            "swar_dot4" => {
+                exact(2)?;
+                let u = self.lower_expr(&args[0], locals)?;
+                let v = self.lower_expr(&args[1], locals)?;
+                let mut sum = Operand::I64(0);
+                for idx in 0..4u32 {
+                    let sh = (48 - idx * 16) as i64;
+                    let ul0 = if sh == 0 {
+                        u.clone()
+                    } else {
+                        self.emit(InstOp::Shl(u.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let vl0 = if sh == 0 {
+                        v.clone()
+                    } else {
+                        self.emit(InstOp::Shl(v.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let ul = self.emit(InstOp::Shr(ul0, Operand::I64(48)), Type::I64);
+                    let vl = self.emit(InstOp::Shr(vl0, Operand::I64(48)), Type::I64);
+                    let prod = self.emit(InstOp::WMul(ul, vl), Type::I64);
+                    sum = if idx == 0 {
+                        prod
+                    } else {
+                        self.emit(InstOp::WAdd(sum, prod), Type::I64)
+                    };
+                }
+                return Ok(sum);
+            }
+            "swar_add4_sat" => {
+                exact(2)?;
+                let u = self.lower_expr(&args[0], locals)?;
+                let v = self.lower_expr(&args[1], locals)?;
+                let mut acc = Operand::I64(0);
+                for idx in 0..4u32 {
+                    let sh = (48 - idx * 16) as i64;
+                    let ul0 = if sh == 0 {
+                        u.clone()
+                    } else {
+                        self.emit(InstOp::Shl(u.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let vl0 = if sh == 0 {
+                        v.clone()
+                    } else {
+                        self.emit(InstOp::Shl(v.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let ul = self.emit(InstOp::Shr(ul0, Operand::I64(48)), Type::I64);
+                    let vl = self.emit(InstOp::Shr(vl0, Operand::I64(48)), Type::I64);
+                    let raw = self.emit(InstOp::WAdd(ul, vl), Type::I64);
+                    let lo = self.emit(InstOp::Lt(raw.clone(), Operand::I64(-32768)), Type::Bool);
+                    let c1 = self.emit(InstOp::Sel(lo, Operand::I64(-32768), raw), Type::I64);
+                    let hi = self.emit(InstOp::Gt(c1.clone(), Operand::I64(32767)), Type::Bool);
+                    let cl = self.emit(InstOp::Sel(hi, Operand::I64(32767), c1), Type::I64);
+                    let m = self.emit(InstOp::BitAnd(cl, Operand::I64(65535)), Type::I64);
+                    let sl = if idx == 0 {
+                        m
+                    } else {
+                        self.emit(InstOp::Shl(m, Operand::I64((idx * 16) as i64)), Type::I64)
+                    };
+                    acc = if idx == 0 {
+                        sl
+                    } else {
+                        self.emit(InstOp::BitOr(acc, sl), Type::I64)
+                    };
+                }
+                return Ok(acc);
+            }
+            "swar_lerp4" => {
+                exact(3)?;
+                let u = self.lower_expr(&args[0], locals)?;
+                let v = self.lower_expr(&args[1], locals)?;
+                let t_raw = self.lower_expr(&args[2], locals)?;
+                let t_lo = self.emit(InstOp::Lt(t_raw.clone(), Operand::I64(0)), Type::Bool);
+                let t1 = self.emit(InstOp::Sel(t_lo, Operand::I64(0), t_raw), Type::I64);
+                let t_hi = self.emit(InstOp::Gt(t1.clone(), Operand::I64(4096)), Type::Bool);
+                let t = self.emit(InstOp::Sel(t_hi, Operand::I64(4096), t1), Type::I64);
+                let mut acc = Operand::I64(0);
+                for idx in 0..4u32 {
+                    let sh = (48 - idx * 16) as i64;
+                    let ul0 = if sh == 0 {
+                        u.clone()
+                    } else {
+                        self.emit(InstOp::Shl(u.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let vl0 = if sh == 0 {
+                        v.clone()
+                    } else {
+                        self.emit(InstOp::Shl(v.clone(), Operand::I64(sh)), Type::I64)
+                    };
+                    let ul = self.emit(InstOp::Shr(ul0, Operand::I64(48)), Type::I64);
+                    let vl = self.emit(InstOp::Shr(vl0, Operand::I64(48)), Type::I64);
+                    let diff = self.emit(InstOp::WSub(vl, ul.clone()), Type::I64);
+                    let scaled = self.emit(InstOp::WMul(diff, t.clone()), Type::I64);
+                    let delta = self.emit(InstOp::Shr(scaled, Operand::I64(12)), Type::I64);
+                    let raw = self.emit(InstOp::WAdd(ul, delta), Type::I64);
+                    let lo = self.emit(InstOp::Lt(raw.clone(), Operand::I64(-32768)), Type::Bool);
+                    let c1 = self.emit(InstOp::Sel(lo, Operand::I64(-32768), raw), Type::I64);
+                    let hi = self.emit(InstOp::Gt(c1.clone(), Operand::I64(32767)), Type::Bool);
+                    let cl = self.emit(InstOp::Sel(hi, Operand::I64(32767), c1), Type::I64);
+                    let m = self.emit(InstOp::BitAnd(cl, Operand::I64(65535)), Type::I64);
+                    let sl = if idx == 0 {
+                        m
+                    } else {
+                        self.emit(InstOp::Shl(m, Operand::I64((idx * 16) as i64)), Type::I64)
+                    };
+                    acc = if idx == 0 {
+                        sl
+                    } else {
+                        self.emit(InstOp::BitOr(acc, sl), Type::I64)
+                    };
+                }
+                return Ok(acc);
+            }
+            "bytes_rep" => {
+                exact(3)?;
+                let b_val = self.lower_expr(&args[0], locals)?;
+                let count = self.lower_expr(&args[1], locals)?;
+                let cap = args[2]
+                    .as_sym()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&c| (1..=1_048_576).contains(&c))
+                    .ok_or_else(|| {
+                        syntax_err(
+                            args[2].span(),
+                            "'bytes_rep' max_cap must be literal 1..=1048576",
+                        )
+                    })?;
+                let lut: Vec<u8> = (0u8..=255u8).collect();
+                let lut_op = self.emit(InstOp::ConstBytes(lut), Type::Bytes);
+                let idx = self.emit(InstOp::BitAnd(b_val, Operand::I64(255)), Type::I64);
+                let hi = self.emit(InstOp::WAdd(idx.clone(), Operand::I64(1)), Type::I64);
+                let opt_b_ty = Type::Sum(vec![Type::Unit, Type::Bytes]);
+                let one_opt = self.emit(InstOp::BytesSlice(lut_op, idx, hi), opt_b_ty.clone());
+                let e0 = self.cur_block;
+                let miss0 = self.alloc_block(vec![Type::Unit]);
+                let hit0 = self.alloc_block(vec![Type::Bytes]);
+                let join0 = self.alloc_block(vec![Type::Bytes]);
+                self.blocks[e0].term = Terminator::Match {
+                    scrutinee: one_opt,
+                    arms: vec![
+                        BranchTarget {
+                            block: miss0 as u32,
+                            args: vec![],
+                        },
+                        BranchTarget {
+                            block: hit0 as u32,
+                            args: vec![],
+                        },
+                    ],
+                };
+                self.cur_block = miss0;
+                let empty_b = self.emit(InstOp::ConstBytes(vec![]), Type::Bytes);
+                self.blocks[miss0].term = Terminator::Jmp(BranchTarget {
+                    block: join0 as u32,
+                    args: vec![empty_b],
+                });
+                self.cur_block = hit0;
+                let one_b = self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::Bytes);
+                self.blocks[hit0].term = Terminator::Jmp(BranchTarget {
+                    block: join0 as u32,
+                    args: vec![one_b],
+                });
+                self.cur_block = join0;
+                let mut cur_buf = self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::Bytes);
+                let mut cur_len = 1usize;
+                while cur_len < cap {
+                    cur_buf = self.emit(InstOp::BytesConcat(cur_buf.clone(), cur_buf), Type::Bytes);
+                    cur_len *= 2;
+                }
+                let n_lo = self.emit(InstOp::Lt(count.clone(), Operand::I64(0)), Type::Bool);
+                let n1 = self.emit(InstOp::Sel(n_lo, Operand::I64(0), count), Type::I64);
+                let n_hi = self.emit(InstOp::Gt(n1.clone(), Operand::I64(cap as i64)), Type::Bool);
+                let n_clamped =
+                    self.emit(InstOp::Sel(n_hi, Operand::I64(cap as i64), n1), Type::I64);
+                let sl_opt = self.emit(
+                    InstOp::BytesSlice(cur_buf, Operand::I64(0), n_clamped),
+                    opt_b_ty,
+                );
+                let e1 = self.cur_block;
+                let miss1 = self.alloc_block(vec![Type::Unit]);
+                let hit1 = self.alloc_block(vec![Type::Bytes]);
+                let join1 = self.alloc_block(vec![Type::Bytes]);
+                self.blocks[e1].term = Terminator::Match {
+                    scrutinee: sl_opt,
+                    arms: vec![
+                        BranchTarget {
+                            block: miss1 as u32,
+                            args: vec![],
+                        },
+                        BranchTarget {
+                            block: hit1 as u32,
+                            args: vec![],
+                        },
+                    ],
+                };
+                self.cur_block = miss1;
+                let empty_b2 = self.emit(InstOp::ConstBytes(vec![]), Type::Bytes);
+                self.blocks[miss1].term = Terminator::Jmp(BranchTarget {
+                    block: join1 as u32,
+                    args: vec![empty_b2],
+                });
+                self.cur_block = hit1;
+                let res_b = self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::Bytes);
+                self.blocks[hit1].term = Terminator::Jmp(BranchTarget {
+                    block: join1 as u32,
+                    args: vec![res_b],
+                });
+                self.cur_block = join1;
+                return Ok(self.emit(InstOp::Copy(Operand::BlockParam(0)), Type::Bytes));
+            }
             "bi" | "bi_from_i64" => {
                 exact(1)?;
                 let x = self.lower_expr(&args[0], locals)?;
@@ -4207,12 +4772,82 @@ impl<'a> RegionBuilder<'a> {
                 }
                 return Ok(self.read_field(field, word));
             }
+            "field_offset" => {
+                exact(2)?;
+                let field = self.mb.tenv.packed_field(&args[0], &args[1])?;
+                return Ok(Operand::I64(i64::from(field.offset)));
+            }
+            "putfield" => {
+                if args.len() < 4 || args.len() % 2 != 0 {
+                    return Err(syntax_err(
+                        sp,
+                        "expected (putfield Layout word field value ...)",
+                    ));
+                }
+                let mut word = self.lower_expr(&args[1], locals)?;
+                if self.operand_type(&word) != Type::I64 {
+                    return Err(syntax_err(args[1].span(), "putfield requires an i64 word"));
+                }
+                let mut seen = BTreeSet::new();
+                for pair in args[2..].chunks_exact(2) {
+                    let field = self.mb.tenv.packed_field(&args[0], &pair[0])?;
+                    if !seen.insert(field.offset) {
+                        return Err(syntax_err(pair[0].span(), "duplicate putfield entry"));
+                    }
+                    let mut val = self.lower_expr(&pair[1], locals)?;
+                    if matches!(field.kind, FieldKind::Boolean)
+                        && self.operand_type(&val) == Type::Bool
+                    {
+                        val = self.emit(
+                            InstOp::Sel(val, Operand::I64(1), Operand::I64(0)),
+                            Type::I64,
+                        );
+                    } else if self.operand_type(&val) != Type::I64 {
+                        return Err(syntax_err(
+                            pair[1].span(),
+                            "putfield value must match field type (i64 or bool for B)",
+                        ));
+                    }
+                    word = self.replace_field(field, word, val);
+                }
+                return Ok(word);
+            }
             "cas" => {
                 exact(5)?;
                 return self.lower_cas(args, locals);
             }
-            "txn" | "txn_result" => {
-                return self.lower_transaction(args, sp, locals, head == "txn_result");
+            "txn" | "txn_result" | "txn_reason" => {
+                let output = match head {
+                    "txn" => TransactionOutput::Word,
+                    "txn_result" => TransactionOutput::Status,
+                    _ => TransactionOutput::Reason,
+                };
+                return self.lower_transaction(args, sp, locals, output);
+            }
+            "newer" => {
+                exact(3)?;
+                let width = args[2]
+                    .as_sym()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|n| (1..=64).contains(n))
+                    .ok_or_else(|| {
+                        syntax_err(args[2].span(), "newer width must be a literal in 1..64")
+                    })?;
+                let candidate = self.lower_expr(&args[0], locals)?;
+                let reference = self.lower_expr(&args[1], locals)?;
+                if self.operand_type(&candidate) != Type::I64
+                    || self.operand_type(&reference) != Type::I64
+                {
+                    return Err(syntax_err(sp, "newer requires two i64 counters"));
+                }
+                // Align the half-turn bit of the wrapping difference with the
+                // sign bit. Strict positivity excludes both ties and half-turns.
+                let delta = self.emit(InstOp::WSub(candidate, reference), Type::I64);
+                let aligned = self.emit(
+                    InstOp::Shl(delta, Operand::I64((64 - width) as i64)),
+                    Type::I64,
+                );
+                return Ok(self.emit(InstOp::Gt(aligned, Operand::I64(0)), Type::Bool));
             }
             "bits" | "putbits" => {
                 exact(if head == "bits" { 3 } else { 4 })?;
@@ -4242,6 +4877,20 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let value = self.lower_expr(&args[3], locals)?;
                 return Ok(self.replace_field(field, word, value));
+            }
+            "b2i" => {
+                exact(1)?;
+                let c = self.lower_expr(&args[0], locals)?;
+                if self.operand_type(&c) != Type::Bool {
+                    return Err(Diagnostic::error(
+                        "E_TYPE",
+                        format!(
+                            "line {}, col {}: 'b2i' requires a bool operand",
+                            sp.line, sp.col
+                        ),
+                    ));
+                }
+                return Ok(self.emit(InstOp::Sel(c, Operand::I64(1), Operand::I64(0)), Type::I64));
             }
             "sel" => {
                 exact(3)?;
@@ -5899,7 +6548,7 @@ fn parse_cfg_atom_operand(s: &str, sp: Span) -> Result<Operand, Diagnostic> {
         r.parse::<u32>()
             .map(Operand::Reg)
             .map_err(|_| syntax_err(sp, format!("invalid register '{s}'")))
-    } else if let Ok(n) = s.parse::<i64>() {
+    } else if let Some(n) = parse_compact_i64_literal(s) {
         Ok(Operand::I64(n))
     } else {
         Err(syntax_err(sp, format!("invalid atomic operand '{s}'")))
@@ -6047,18 +6696,107 @@ pub fn decode_compact_wire_with_genes(
     bytes: &[u8],
     active_genes: &[&LoadedGene],
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    decode_compact_wire_with_imports(bytes, active_genes, &BTreeMap::new())
+}
+
+pub fn decode_compact_wire_with_imports(
+    bytes: &[u8],
+    active_genes: &[&LoadedGene],
+    imported_modules: &BTreeMap<String, Module>,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    decode_compact_wire_with_imports_and_schemas(
+        bytes,
+        active_genes,
+        imported_modules,
+        &BTreeMap::new(),
+    )
+}
+
+pub fn decode_compact_wire_with_imports_and_schemas(
+    bytes: &[u8],
+    active_genes: &[&LoadedGene],
+    imported_modules: &BTreeMap<String, Module>,
+    imported_sources: &BTreeMap<String, String>,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
     let src = std::str::from_utf8(bytes).map_err(|e| {
         vec![Diagnostic::error(
             "E_COMPACT_UTF8",
             format!("invalid UTF-8 in .bfc input: {e}"),
         )]
     })?;
-    decode_compact_str_with_genes(src, active_genes).map_err(|d| vec![d])
+    if crate::bf2p::needs_bf2p(src) {
+        let exp =
+            crate::bf2p::preprocess_bf2p_with_schemas(src, imported_modules, imported_sources)?;
+        return decode_compact_str_with_imports(
+            &exp.bfc,
+            active_genes,
+            None,
+            exp.imported_nodes,
+            exp.imported_aliases,
+        )
+        .map_err(|d| vec![d]);
+    }
+    decode_compact_str_with_genes(src, active_genes, None).map_err(|d| vec![d])
+}
+
+// A complete function followed by one more ')' is a common generation error.
+// Only suggest the rightmost adjacent closer, never change the actual input.
+// A single speculative lowering checks the remainder under the same genes.
+fn trailing_paren(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    name: &str,
+    open: Span,
+    close: Span,
+) -> Diagnostic {
+    let location = |s: Span| serde_json::json!({"line":s.line,"col":s.col,"byte":s.byte});
+    let error = syntax_err(close, "unexpected ')'")
+        .alias_opt(Some(name))
+        .detail("body_open", location(open))
+        .detail("unexpected", location(close));
+    // Deleting the closer must not attach a postfix '?' to the body.
+    if !src[..close.byte].ends_with(')') || src[close.byte + 1..].starts_with('?') {
+        return error;
+    }
+    let mut candidate = src.to_owned();
+    candidate.remove(close.byte);
+    let Ok((module, _)) = decode_compact_str_with_genes(&candidate, active_genes, Some(name))
+    else {
+        return error;
+    };
+    let checked = crate::Compiler::without_cache().compile_module(module, "repair candidate");
+    if !checked.success() || checked.is_partial() {
+        return error;
+    }
+    error.detail(
+        "repair",
+        serde_json::json!({
+            "source_sha256": crate::selfhost::sha256_hex(src.as_bytes()),
+            "byte": close.byte, "delete": ")"
+        }),
+    )
 }
 
 fn decode_compact_str_with_genes(
     src: &str,
     active_genes: &[&LoadedGene],
+    repair_target: Option<&str>,
+) -> Result<(Module, BTreeSet<String>), Diagnostic> {
+    decode_compact_str_with_imports(
+        src,
+        active_genes,
+        repair_target,
+        Vec::new(),
+        BTreeMap::new(),
+    )
+}
+
+fn decode_compact_str_with_imports(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    repair_target: Option<&str>,
+    prelinked_nodes: Vec<Node>,
+    prelinked_aliases: BTreeMap<String, NodeId>,
 ) -> Result<(Module, BTreeSet<String>), Diagnostic> {
     let toks = lex_compact(src)?;
     let mut r = FormReader::new(toks);
@@ -6077,13 +6815,42 @@ fn decode_compact_str_with_genes(
     }
 
     while r.peek().is_some() {
+        if matches!(r.peek().map(|t| &t.kind), Some(TokKind::LParen)) {
+            let top_form = r.next_form()?;
+            if let Form::Paren(items, psp) = top_form {
+                if items.first().and_then(Form::as_sym) == Some("bitstruct") {
+                    let Some(name) = items.get(1).and_then(Form::as_sym) else {
+                        return Err(syntax_err(
+                            psp,
+                            "expected '(bitstruct Name (field lo width) ...)'",
+                        ));
+                    };
+                    tenv.register_bitstruct_specs(name.to_owned(), &items[2..], psp)?;
+                    continue;
+                }
+                return Err(syntax_err(
+                    psp,
+                    "unexpected top-level '(...)' form (only '(bitstruct Name ...)' is supported)",
+                ));
+            }
+        }
         let (kw, sp) = r.expect_sym(
-            "top-level declaration ('type', 'packed', 'adt', 'fn', 'test', or 'alias')",
+            "top-level declaration ('type', 'packed', 'bitstruct', 'adt', 'fn', 'test', or 'alias')",
         )?;
         match kw.as_str() {
             "packed" => {
                 let (name, _) = r.expect_sym("packed record name")?;
                 tenv.register_packed(name, r.next_form()?, sp)?;
+            }
+            "bitstruct" => {
+                let (name, _) = r.expect_sym("bitstruct name")?;
+                let Form::Paren(specs, fsp) = r.next_form()? else {
+                    return Err(syntax_err(
+                        sp,
+                        "expected 'bitstruct Name((field lo width) ...)'",
+                    ));
+                };
+                tenv.register_bitstruct_specs(name, &specs, fsp)?;
             }
             "type" => {
                 let (tname, _) = r.expect_sym("type alias name")?;
@@ -6215,6 +6982,18 @@ fn decode_compact_str_with_genes(
                         format!("function '{fname}' is missing '= <body_expr>'"),
                     ));
                 };
+                if repair_target.is_none() {
+                    if let (
+                        Form::Paren(_, open),
+                        Some(Tok {
+                            kind: TokKind::RParen,
+                            span,
+                        }),
+                    ) = (&body_form, r.peek())
+                    {
+                        return Err(trailing_paren(src, active_genes, &fname, *open, *span));
+                    }
+                }
                 let tmpl = FnTemplate {
                     name: fname.clone(),
                     tparams,
@@ -6230,6 +7009,9 @@ fn decode_compact_str_with_genes(
                 if tmpl.tparams.is_empty() {
                     concrete_fns.push(tmpl);
                 } else {
+                    if repair_target == Some(&fname) {
+                        return Err(syntax_err(sp, "repair requires a concrete function"));
+                    }
                     generics.insert(fname, tmpl);
                 }
             }
@@ -6254,6 +7036,11 @@ fn decode_compact_str_with_genes(
             }
             "alias" => {
                 let (aname, _) = r.expect_sym("alias name")?;
+                // A later query by name must identify the repaired definition.
+                // Aliases take effect after lowering, regardless of source order.
+                if repair_target == Some(&aname) {
+                    return Err(syntax_err(sp, "alias rebinds the repair target"));
+                }
                 if !r.eat_sym("=") {
                     return Err(syntax_err(sp, "expected '=' in 'alias name = @target'"));
                 }
@@ -6294,8 +7081,14 @@ fn decode_compact_str_with_genes(
         }
     }
 
-    // Seed prelude gene signatures + concrete module function signatures
+    // Seed prelude gene signatures + binary `!use` imports + concrete module function signatures
     let mut module = Module::new(module_name);
+    for n in prelinked_nodes {
+        module.nodes.insert(n.id, n);
+    }
+    for (al, nid) in prelinked_aliases {
+        module.aliases.insert(al, nid);
+    }
     let prelude_exports: BTreeSet<String> = active_genes
         .iter()
         .filter(|g| g.capsule.class == crate::genes::GeneClass::Prelude)

@@ -4,6 +4,39 @@
 
 Use the [benchmark environment](../bench/README.md) and run `make rebuild` first. The commands below assume that environment is active. They print JSON and refuse to overwrite existing files.
 
+## Repair one extra closing parenthesis
+
+When a compact function ends with an extra `)`, the build still fails with `E_COMPACT_SYNTAX`. The diagnostic names the function and locates the body opener and unexpected closer. The frontend suggests deleting the rightmost adjacent closer only if one new lowering with the same genes yields a complete, statically valid module. It never edits the input.
+
+The repair requires a concrete function whose name still identifies that definition. It skips generic templates, aliases that rebind the name and edits that would attach a postfix `?` to the body.
+
+Try the archived scope policy failure with a fresh output path.
+
+```sh
+python3 evolution/forms.py repair bench/repair/scope.bfc.invalid -o target/scope-fixed.bfc --brief
+```
+
+The tool obtains a fresh diagnostic, checks the source digest and byte, and deletes exactly one ASCII `)`. It cross-checks guest compilation, requires a test that depends on the repaired function, checks strict totality and runs all tests. It writes a new file only on success. Omit `--brief` for digests of the input, output, compiler and program. Test dependency is a static check. Passing tests cannot establish the author's intent.
+
+### Recorded repair costs
+
+`make targets` replays [three rejected submissions](../bench/repair/cases.json). Each corrected file matches its archived SHA-256. The two scope files are successive revisions of one program. The earlier web server is a test fixture only.
+
+| Visible tokens with o200k_base | Full resubmission | Local repair |
+|---|---:|---:|
+| Web dispatch | 2,156 | 1,222 |
+| Scope policy | 1,719 | 1,006 |
+| Scope explanations | 2,042 | 1,168 |
+| Total | 5,917 | 3,396 |
+
+Both columns charge the failed file. Full resubmission adds the original compiler diagnostic and the entire corrected file. Local repair adds the expanded diagnostic, the following command and its brief JSON reply. The replay normalizes paths and interpreter names and counts each message separately.
+
+```sh
+python3 evolution/forms.py repair bad.bfc -o fixed.bfc --brief
+```
+
+The expanded diagnostics alone cost 383 tokens across the three failures, up from 108. A targeted manual edit may cost less. See `target/bench/repair/results.json` for each component under both tokenizers. This retrospective comparison excludes prompts, context replay, tool framing, reasoning and provider totals. It gives no model-specific or universal recommendation.
+
 ## Select by measured cost
 
 ```sh

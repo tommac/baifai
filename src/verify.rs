@@ -51,6 +51,7 @@ impl VerifyOptions {
                 "tactic.adt_scalarize".to_owned(),
                 "tactic.structural_induction".to_owned(),
                 "tactic.tuple_bound_sampling".to_owned(),
+                "tactic.acyclic_select_join_coalescing".to_owned(),
             ]),
             ..Self::default()
         }
@@ -77,26 +78,41 @@ pub struct NodeVerifyReport {
     pub smt2_available: Option<bool>,
 }
 
+static DETECTED_SMT_SOLVER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 pub fn detect_external_smt_solver() -> Option<String> {
-    for bin in ["z3", "bitwuzla", "cvc5"] {
-        let ok = Command::new(bin)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            return Some(bin.to_owned());
-        }
-    }
-    None
+    DETECTED_SMT_SOLVER
+        .get_or_init(|| {
+            for bin in ["z3", "bitwuzla", "cvc5"] {
+                let ok = Command::new(bin)
+                    .arg("--version")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    return Some(bin.to_owned());
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 /// Verifies all pure, hole-free `fn` declarations in `module`, updating `module.certs`.
 /// Processes callees before callers in topological SCC order so higher-order/caller tactics
 /// can inspect already-issued callee `Proven` certificates.
 pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerifyReport> {
-    // A new run must establish all evidence itself, including callee proofs.
+    verify_module_with_trusted_certs(module, opts, &BTreeMap::new())
+}
+
+pub fn verify_module_with_trusted_certs(
+    module: &mut Module,
+    opts: &VerifyOptions,
+    trusted_proven: &BTreeMap<NodeId, VerificationCert>,
+) -> Vec<NodeVerifyReport> {
+    // A new run must establish all evidence itself, reusing only caller-supplied
+    // content-addressed certificates whose transitive callees are also proven.
     module.total_proven = false;
     module.certs.clear();
     let ids: Vec<NodeId> = module
@@ -132,8 +148,39 @@ pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerif
 
     let mut reports = Vec::with_capacity(ordered_ids.len());
     for id in ordered_ids {
-        let node = module.nodes[&id].clone();
         let alias = module.primary_alias(&id).map(str::to_owned);
+        if let Some(cert @ VerificationCert::Proven { .. }) = trusted_proven.get(&id) {
+            let scc_set: BTreeSet<NodeId> = module.nodes[&id]
+                .scc_members
+                .iter()
+                .copied()
+                .chain(std::iter::once(id))
+                .collect();
+            let all_deps_proven = module.nodes[&id].dependencies().into_iter().all(|dep| {
+                if scc_set.contains(&dep) {
+                    matches!(
+                        trusted_proven.get(&dep),
+                        Some(VerificationCert::Proven { .. })
+                    )
+                } else {
+                    matches!(
+                        module.certs.get(&dep),
+                        Some(VerificationCert::Proven { .. })
+                    )
+                }
+            });
+            if all_deps_proven {
+                module.certs.insert(id, cert.clone());
+                reports.push(NodeVerifyReport {
+                    node_id: id.to_hex(),
+                    alias,
+                    certificate: cert.clone(),
+                    smt2_available: None,
+                });
+                continue;
+            }
+        }
+        let node = module.nodes[&id].clone();
         let smt2 = emit_smt2_for_node(module, &node);
         let cert = verify_single_fn(module, &node, smt2.as_deref(), opts);
         module.certs.insert(id, cert.clone());
@@ -201,6 +248,24 @@ pub fn verify_single_fn(
             return VerificationCert::Proven {
                 tier: 1,
                 solver: "native-dbm-zone+tactic.adt_scalarize".to_owned(),
+            };
+        }
+        if opts.enabled_tactics.contains("tactic.adt_scalarize")
+            && try_prove_by_total_ssa_composition(node, module)
+        {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-total-ssa-composition".to_owned(),
+            };
+        }
+        if opts
+            .enabled_tactics
+            .contains("tactic.acyclic_select_join_coalescing")
+            && try_prove_with_dbm_ext(node, true)
+        {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-dbm-zone+tactic.acyclic_select_join_coalescing".to_owned(),
             };
         }
     }
@@ -408,6 +473,89 @@ impl Dbm {
         }
         false
     }
+
+    /// Sound Zone Lattice Least-Upper-Bound (`self ⊔ other`):
+    /// Over-approximates `γ(self) ∪ γ(other)` via pointwise `max` over closed difference bounds,
+    /// intersecting boolean and non-zero facts so no trap or postcondition violation can ever hide.
+    fn join(&self, other: &Self) -> Self {
+        if self.unsat {
+            return other.clone();
+        }
+        if other.unsat {
+            return self.clone();
+        }
+        let mut vars = self.vars.clone();
+        let mut index = self.index.clone();
+        for &sv in &other.vars {
+            index.entry(sv).or_insert_with(|| {
+                let idx = vars.len();
+                vars.push(sv);
+                idx
+            });
+        }
+        let bound_in = |dbm: &Self, u: SymVar, v: SymVar| -> i128 {
+            if u == v {
+                0
+            } else if let (Some(&iu), Some(&iv)) = (dbm.index.get(&u), dbm.index.get(&v)) {
+                dbm.m[iu][iv]
+            } else if v == SymVar::Zero {
+                i128::from(i64::MAX)
+            } else if u == SymVar::Zero {
+                -i128::from(i64::MIN)
+            } else {
+                DBM_INF
+            }
+        };
+        let n = vars.len();
+        let mut m = vec![vec![DBM_INF; n]; n];
+        for i in 0..n {
+            for j in 0..n {
+                m[i][j] = bound_in(self, vars[i], vars[j])
+                    .max(bound_in(other, vars[i], vars[j]))
+                    .min(DBM_INF);
+            }
+        }
+        // Maintain closure through `Zero` when a variable was allocated in only one branch.
+        let row0 = m[0].clone();
+        for (i, row_i) in m.iter_mut().enumerate().skip(1) {
+            let i0 = row_i[0];
+            if i0 < DBM_INF {
+                for (j, mij) in row_i.iter_mut().enumerate() {
+                    if i != j && row0[j] < DBM_INF {
+                        let via_zero = i0 + row0[j];
+                        if via_zero < *mij {
+                            *mij = via_zero;
+                        }
+                    }
+                }
+            }
+        }
+        let mut bool_facts = BTreeMap::new();
+        for (&k, &v) in &self.bool_facts {
+            if other.bool_facts.get(&k) == Some(&v) {
+                bool_facts.insert(k, v);
+            }
+        }
+        let mut non_zero = BTreeSet::new();
+        for &sv in &self.non_zero {
+            if other.non_zero.contains(&sv) {
+                non_zero.insert(sv);
+            }
+        }
+        for (idx, &sv) in vars.iter().enumerate().skip(1) {
+            if -m[0][idx] > 0 || m[idx][0] < 0 {
+                non_zero.insert(sv);
+            }
+        }
+        Self {
+            vars,
+            index,
+            m,
+            bool_facts,
+            non_zero,
+            unsat: false,
+        }
+    }
 }
 
 /// The VM evaluates the function's decreasing measure on entry and every block's
@@ -421,6 +569,35 @@ fn has_unmodeled_checks(node: &Node) -> bool {
             .any(|(_, r)| r.blocks.iter().any(|b| b.inv.is_some()))
 }
 
+fn region_branch_splits(region: &Region) -> usize {
+    let mut splits = 0usize;
+    for b in &region.blocks {
+        for inst in &b.insts {
+            if matches!(inst.op, InstOp::Sel(_, _, _)) {
+                splits += 1;
+            }
+        }
+        if matches!(b.term, Terminator::Br { .. }) {
+            splits += 1;
+        }
+    }
+    splits
+}
+
+fn exec_dbm_region(
+    region: &Region,
+    initial_states: Vec<Dbm>,
+    precise_arith: bool,
+) -> Option<Vec<(Dbm, Operand, u32)>> {
+    if precise_arith && region_branch_splits(region) >= 9 {
+        return sym_exec_region_coalesced(region, initial_states);
+    }
+    match sym_exec_region(region, initial_states.clone(), precise_arith) {
+        Some(out) => Some(out),
+        None if precise_arith => sym_exec_region_coalesced(region, initial_states),
+        None => None,
+    }
+}
 /// Attempts to prove a non-recursive, loop-free, pure function `node` across ALL `2^64` inputs
 /// using path-sensitive DBM Zone abstract interpretation.
 fn try_prove_with_dbm(node: &Node) -> bool {
@@ -463,7 +640,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
     }
 
     if let Some(pre) = &node.pre {
-        let Some(outcomes) = sym_exec_region(pre, pre_states, precise_arith) else {
+        let Some(outcomes) = exec_dbm_region(pre, pre_states, precise_arith) else {
             return false;
         };
         pre_states = outcomes
@@ -490,7 +667,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         .map(|st| project_to_params(st, node.params.len()))
         .collect();
 
-    let Some(body_outcomes) = sym_exec_region(body, clean_entry_states, precise_arith) else {
+    let Some(body_outcomes) = exec_dbm_region(body, clean_entry_states, precise_arith) else {
         return false;
     };
 
@@ -506,7 +683,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         // Bind `$ret` to `ret_op` in a projected param+$ret DBM for `post`
         let post_entry =
             project_to_params_and_ret(&mut body_st, node.params.len(), &ret_op, ret_block);
-        let Some(post_outcomes) = sym_exec_region(post, vec![post_entry], precise_arith) else {
+        let Some(post_outcomes) = exec_dbm_region(post, vec![post_entry], precise_arith) else {
             return false;
         };
         for (mut pst, post_ret_op, post_b) in post_outcomes {
@@ -608,6 +785,128 @@ fn find_reg_def(region: &Region, r: u32) -> Option<(u32, &InstOp)> {
         }
     }
     None
+}
+
+fn is_zero_under_low_mask(
+    op: &Operand,
+    mask: i64,
+    width: u32,
+    region: &Region,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match op {
+        Operand::I64(c) => (*c & mask) == 0,
+        Operand::Reg(r) => {
+            let Some((_, def)) = find_reg_def(region, *r) else {
+                return false;
+            };
+            match def {
+                InstOp::Copy(x) => is_zero_under_low_mask(x, mask, width, region, depth + 1),
+                InstOp::UShr(x, Operand::I64(k)) if ((*k as u32) & 63) == 0 => {
+                    is_zero_under_low_mask(x, mask, width, region, depth + 1)
+                }
+                InstOp::Shl(_, Operand::I64(k)) => ((*k as u32) & 63) >= width,
+                InstOp::BitAnd(_, Operand::I64(m)) => (*m & mask) == 0,
+                InstOp::BitOr(a, b) => {
+                    is_zero_under_low_mask(a, mask, width, region, depth + 1)
+                        && is_zero_under_low_mask(b, mask, width, region, depth + 1)
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Sound 64-bit algebraic reduction for `op & mask` where `mask = (1 << width) - 1` (`1 <= width <= 62`).
+/// Strips identity masks `(x & m)` with `(m & mask) == mask` and disjoint high bitfields `(x | (y << k))`
+/// with `k >= width` so `(bits (putbits w0 16 8 act) 0 16)` recovers `w0 & 0xffff` without losing bounds.
+fn reduce_under_low_mask(
+    op: &Operand,
+    mask: i64,
+    width: u32,
+    region: &Region,
+    depth: usize,
+) -> Operand {
+    if depth > 24 {
+        return op.clone();
+    }
+    let Operand::Reg(r) = op else {
+        return op.clone();
+    };
+    let Some((_, def)) = find_reg_def(region, *r) else {
+        return op.clone();
+    };
+    match def {
+        InstOp::Copy(x) => reduce_under_low_mask(x, mask, width, region, depth + 1),
+        InstOp::UShr(x, Operand::I64(k)) if ((*k as u32) & 63) == 0 => {
+            reduce_under_low_mask(x, mask, width, region, depth + 1)
+        }
+        InstOp::BitAnd(x, Operand::I64(m)) if (*m & mask) == mask => {
+            reduce_under_low_mask(x, mask, width, region, depth + 1)
+        }
+        InstOp::BitAnd(Operand::I64(m), x) if (*m & mask) == mask => {
+            reduce_under_low_mask(x, mask, width, region, depth + 1)
+        }
+        InstOp::BitOr(x, y) => {
+            if is_zero_under_low_mask(y, mask, width, region, 0) {
+                reduce_under_low_mask(x, mask, width, region, depth + 1)
+            } else if is_zero_under_low_mask(x, mask, width, region, 0) {
+                reduce_under_low_mask(y, mask, width, region, depth + 1)
+            } else {
+                op.clone()
+            }
+        }
+        _ => op.clone(),
+    }
+}
+
+fn apply_precise_bitand(
+    st: &mut Dbm,
+    dst_var: usize,
+    a: &Operand,
+    b: &Operand,
+    region: &Region,
+    b_u32: u32,
+) {
+    let pair = match (a, b) {
+        (x, Operand::I64(m)) => Some((x, *m)),
+        (Operand::I64(m), x) => Some((x, *m)),
+        _ => None,
+    };
+    let Some((src, m)) = pair else {
+        return;
+    };
+    if m >= 0 {
+        let um = m as u64;
+        let is_low_mask = um > 0 && um < (u64::MAX >> 1) && (um + 1).is_power_of_two();
+        if is_low_mask {
+            let width = um.count_ones();
+            let base = reduce_under_low_mask(src, m, width, region, 0);
+            if let Some((lo, hi)) = st.bounds(&base, b_u32) {
+                if lo >= 0 && hi <= i128::from(m) {
+                    bind_equiv(st, dst_var, &base, b_u32);
+                    return;
+                }
+            }
+        }
+        st.constrain_diff(0, 0, dst_var, 0, 0);
+        st.constrain_diff(dst_var, 0, 0, 0, i128::from(m));
+    } else {
+        // Negative mask clearing an upper bitfield (e.g. `putbits` `word & !(field_mask << off)`):
+        // if the low `k` bits of `m` are all 1s and `0 <= src < (1 << k)`, `src & m == src`!
+        let low_ones = (!(m as u64)).trailing_zeros();
+        if (1..63).contains(&low_ones) {
+            if let Some((lo, hi)) = st.bounds(src, b_u32) {
+                if lo >= 0 && hi < (1i128 << low_ones) {
+                    bind_equiv(st, dst_var, src, b_u32);
+                }
+            }
+        }
+    }
 }
 
 fn apply_cond(st: &mut Dbm, cond: &Operand, holds: bool, region: &Region, cur_block: u32) {
@@ -886,15 +1185,7 @@ fn sym_exec_region(
                     }
                     InstOp::BitAnd(a, b) => {
                         if precise_arith {
-                            let mask_opt = match (a, b) {
-                                (_, Operand::I64(m)) if *m >= 0 => Some(*m),
-                                (Operand::I64(m), _) if *m >= 0 => Some(*m),
-                                _ => None,
-                            };
-                            if let Some(m) = mask_opt {
-                                st.constrain_diff(0, 0, dst_var, 0, 0);
-                                st.constrain_diff(dst_var, 0, 0, 0, i128::from(m));
-                            }
+                            apply_precise_bitand(&mut st, dst_var, a, b, region, b_u32);
                         }
                         next_states.push(st);
                     }
@@ -966,10 +1257,66 @@ fn sym_exec_region(
                         }
                         next_states.push(st);
                     }
-                    InstOp::BitOr(_, _)
-                    | InstOp::BitXor(_, _)
-                    | InstOp::Shl(_, _)
-                    | InstOp::UShr(_, _) => {
+                    InstOp::BitOr(a, b) => {
+                        if precise_arith {
+                            if let (Some((la, ha)), Some((lb, hb))) =
+                                (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                            {
+                                if la >= 0 && lb >= 0 {
+                                    let lo = la.max(lb);
+                                    let combined = (ha as u64) | (hb as u64);
+                                    let mask_hi = if combined == 0 {
+                                        0
+                                    } else {
+                                        i128::from(u64::MAX >> combined.leading_zeros())
+                                    };
+                                    let hi = mask_hi.min(ha + hb).min(i128::from(i64::MAX));
+                                    st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                    st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::Shl(a, b) => {
+                        if precise_arith {
+                            if let Operand::I64(k) = b {
+                                let shift = (*k as u32) & 63;
+                                if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                    if la >= 0 && ha <= (i128::from(i64::MAX) >> shift) {
+                                        st.constrain_diff(0, 0, dst_var, 0, -(la << shift));
+                                        st.constrain_diff(dst_var, 0, 0, 0, ha << shift);
+                                    }
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::UShr(a, b) => {
+                        if precise_arith {
+                            if let Operand::I64(k) = b {
+                                let shift = (*k as u32) & 63;
+                                if shift == 0 {
+                                    bind_equiv(&mut st, dst_var, a, b_u32);
+                                } else if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                    if la >= 0 && ha <= i128::from(i64::MAX) {
+                                        st.constrain_diff(0, 0, dst_var, 0, -(la >> shift));
+                                        st.constrain_diff(dst_var, 0, 0, 0, ha >> shift);
+                                    } else {
+                                        let max_hi = i128::from((u64::MAX >> shift) as i64);
+                                        st.constrain_diff(0, 0, dst_var, 0, 0);
+                                        st.constrain_diff(dst_var, 0, 0, 0, max_hi);
+                                    }
+                                } else {
+                                    let max_hi = i128::from((u64::MAX >> shift) as i64);
+                                    st.constrain_diff(0, 0, dst_var, 0, 0);
+                                    st.constrain_diff(dst_var, 0, 0, 0, max_hi);
+                                }
+                            }
+                        }
+                        next_states.push(st);
+                    }
+                    InstOp::BitXor(_, _) => {
                         // Total operations: never trap, unconstrained i64 result
                         next_states.push(st);
                     }
@@ -1026,6 +1373,437 @@ fn sym_exec_region(
                     if !st.unsat {
                         bind_block_args(&mut st, b_u32, else_target);
                         worklist.push((else_target.block as usize, st));
+                    }
+                }
+                Terminator::Match { .. } => return None,
+            }
+        }
+    }
+
+    Some(finished)
+}
+
+/// Topological DAG abstract interpretation with DBM Zone Join-Coalescing (`tactic.acyclic_select_join_coalescing`):
+/// - Coalesces sibling `(st_t, st_f)` states immediately after every `sel` diamond (`st_t ⊔ st_f`),
+///   preventing `2^N` path explosion across wide pure routers/dispatchers (`<= 16` states per block).
+/// - Visits each basic block in topological DAG order once, capping per-block disjuncts via `Dbm::join`
+///   while preserving interval/relational invariants, trap checks (`div`/`mod`/overflow/`assert`), and `post`.
+fn sym_exec_region_coalesced(
+    region: &Region,
+    initial_states: Vec<Dbm>,
+) -> Option<Vec<(Dbm, Operand, u32)>> {
+    const MAX_JOIN_DISJUNCTS: usize = 16;
+    let n_blocks = region.blocks.len();
+    if n_blocks == 0 || region.has_back_edge() {
+        return None;
+    }
+
+    let push_capped = |bucket: &mut Vec<Dbm>, st: Dbm| {
+        if st.unsat {
+            return;
+        }
+        if bucket.len() < MAX_JOIN_DISJUNCTS {
+            bucket.push(st);
+        } else if let Some(last) = bucket.last_mut() {
+            *last = last.join(&st);
+        }
+    };
+
+    // Topological block ordering over the acyclic CFG
+    let mut indeg = vec![0usize; n_blocks];
+    for b in &region.blocks {
+        match &b.term {
+            Terminator::Jmp(t) => {
+                let tb = t.block as usize;
+                if tb >= n_blocks {
+                    return None;
+                }
+                indeg[tb] += 1;
+            }
+            Terminator::Br {
+                then_target,
+                else_target,
+                ..
+            } => {
+                let tb = then_target.block as usize;
+                let eb = else_target.block as usize;
+                if tb >= n_blocks || eb >= n_blocks {
+                    return None;
+                }
+                indeg[tb] += 1;
+                indeg[eb] += 1;
+            }
+            Terminator::Match { arms, .. } => {
+                for a in arms {
+                    let ab = a.block as usize;
+                    if ab >= n_blocks {
+                        return None;
+                    }
+                    indeg[ab] += 1;
+                }
+            }
+            Terminator::Ret(_) | Terminator::Trap(_) => {}
+        }
+    }
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..n_blocks).filter(|&i| indeg[i] == 0).collect();
+    let mut topo = Vec::with_capacity(n_blocks);
+    while let Some(u) = queue.pop_front() {
+        topo.push(u);
+        match &region.blocks[u].term {
+            Terminator::Jmp(t) => {
+                let tb = t.block as usize;
+                indeg[tb] -= 1;
+                if indeg[tb] == 0 {
+                    queue.push_back(tb);
+                }
+            }
+            Terminator::Br {
+                then_target,
+                else_target,
+                ..
+            } => {
+                for &tb in &[then_target.block as usize, else_target.block as usize] {
+                    indeg[tb] -= 1;
+                    if indeg[tb] == 0 {
+                        queue.push_back(tb);
+                    }
+                }
+            }
+            Terminator::Match { arms, .. } => {
+                for a in arms {
+                    let ab = a.block as usize;
+                    indeg[ab] -= 1;
+                    if indeg[ab] == 0 {
+                        queue.push_back(ab);
+                    }
+                }
+            }
+            Terminator::Ret(_) | Terminator::Trap(_) => {}
+        }
+    }
+    if topo.len() != n_blocks {
+        return None;
+    }
+
+    let mut incoming: Vec<Vec<Dbm>> = vec![Vec::new(); n_blocks];
+    for st in initial_states {
+        push_capped(&mut incoming[0], st);
+    }
+    let mut finished = Vec::new();
+
+    for b_idx in topo {
+        let mut block_states = std::mem::take(&mut incoming[b_idx]);
+        if block_states.is_empty() {
+            continue;
+        }
+        let block = &region.blocks[b_idx];
+        let b_u32 = b_idx as u32;
+
+        for inst in &block.insts {
+            let mut next_states = Vec::with_capacity(block_states.len());
+            for mut st in block_states {
+                if st.unsat {
+                    continue;
+                }
+                let dst_reg = Operand::Reg(inst.dst);
+                let dst_var = st.var(SymVar::Reg(inst.dst));
+                match &inst.op {
+                    InstOp::Copy(a) => {
+                        bind_equiv(&mut st, dst_var, a, b_u32);
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Add(a, b) => {
+                        let (la, ha) = st.bounds(a, b_u32)?;
+                        let (lb, hb) = st.bounds(b, b_u32)?;
+                        if la + lb < i128::from(i64::MIN) || ha + hb > i128::from(i64::MAX) {
+                            return None;
+                        }
+                        st.constrain_diff(dst_var, 0, 0, 0, (ha + hb).min(i128::from(i64::MAX)));
+                        st.constrain_diff(0, 0, dst_var, 0, -(la + lb).max(i128::from(i64::MIN)));
+                        if let Operand::I64(c) = b {
+                            if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
+                                st.constrain_diff(va, oa + i128::from(*c), dst_var, 0, 0);
+                            }
+                        } else if let Operand::I64(c) = a {
+                            if let Some((vb, ob)) = st.operand_var(b, b_u32) {
+                                st.constrain_diff(dst_var, 0, vb, ob + i128::from(*c), 0);
+                                st.constrain_diff(vb, ob + i128::from(*c), dst_var, 0, 0);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Sub(a, b) => {
+                        let (la, ha) = st.bounds(a, b_u32)?;
+                        let (lb, hb) = st.bounds(b, b_u32)?;
+                        if la - hb < i128::from(i64::MIN) || ha - lb > i128::from(i64::MAX) {
+                            return None;
+                        }
+                        st.constrain_diff(dst_var, 0, 0, 0, (ha - lb).min(i128::from(i64::MAX)));
+                        st.constrain_diff(0, 0, dst_var, 0, -(la - hb).max(i128::from(i64::MIN)));
+                        if let Operand::I64(c) = b {
+                            if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
+                                st.constrain_diff(va, oa - i128::from(*c), dst_var, 0, 0);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Neg(a) => {
+                        let (la, ha) = st.bounds(a, b_u32)?;
+                        if la <= i128::from(i64::MIN) {
+                            return None;
+                        }
+                        st.constrain_diff(dst_var, 0, 0, 0, (-la).min(i128::from(i64::MAX)));
+                        st.constrain_diff(0, 0, dst_var, 0, ha);
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Mul(a, b) => {
+                        let (la, ha) = st.bounds(a, b_u32)?;
+                        let (lb, hb) = st.bounds(b, b_u32)?;
+                        let is_square = a == b
+                            || (st.proves_le_diff(a, b, 0, b_u32)
+                                && st.proves_le_diff(b, a, 0, b_u32));
+                        let (min_p, max_p) = if is_square {
+                            let s1 = la * la;
+                            let s2 = ha * ha;
+                            let lo = if la <= 0 && 0 <= ha { 0 } else { s1.min(s2) };
+                            (lo, s1.max(s2))
+                        } else {
+                            let prods = [la * lb, la * hb, ha * lb, ha * hb];
+                            (*prods.iter().min().unwrap(), *prods.iter().max().unwrap())
+                        };
+                        if min_p < i128::from(i64::MIN) || max_p > i128::from(i64::MAX) {
+                            return None;
+                        }
+                        st.constrain_diff(dst_var, 0, 0, 0, max_p.min(i128::from(i64::MAX)));
+                        st.constrain_diff(0, 0, dst_var, 0, -min_p.max(i128::from(i64::MIN)));
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Div(a, b) | InstOp::Mod(a, b) => {
+                        if !st.proves_non_zero(b, b_u32) {
+                            return None;
+                        }
+                        let (la, _) = st.bounds(a, b_u32)?;
+                        let (lb, hb) = st.bounds(b, b_u32)?;
+                        if la <= i128::from(i64::MIN) && lb <= -1 && -1 <= hb {
+                            return None;
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Lt(_, _)
+                    | InstOp::Le(_, _)
+                    | InstOp::Gt(_, _)
+                    | InstOp::Ge(_, _)
+                    | InstOp::Eq(_, _)
+                    | InstOp::Ne(_, _)
+                    | InstOp::Not(_)
+                    | InstOp::And(_, _)
+                    | InstOp::Or(_, _) => {
+                        if proves_bool_true(&mut st, &dst_reg, region, b_u32) {
+                            st.bool_facts.insert(SymVar::Reg(inst.dst), true);
+                        } else {
+                            let mut pos = st.clone();
+                            apply_cond(&mut pos, &dst_reg, true, region, b_u32);
+                            if pos.unsat {
+                                st.bool_facts.insert(SymVar::Reg(inst.dst), false);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Sel(cond, v_t, v_f) => {
+                        let mut st_t = st.clone();
+                        apply_cond(&mut st_t, cond, true, region, b_u32);
+                        if !st_t.unsat {
+                            bind_equiv(&mut st_t, dst_var, v_t, b_u32);
+                        }
+                        let mut st_f = st;
+                        apply_cond(&mut st_f, cond, false, region, b_u32);
+                        if !st_f.unsat {
+                            bind_equiv(&mut st_f, dst_var, v_f, b_u32);
+                        }
+                        match (!st_t.unsat, !st_f.unsat) {
+                            (true, true) => push_capped(&mut next_states, st_t.join(&st_f)),
+                            (true, false) => push_capped(&mut next_states, st_t),
+                            (false, true) => push_capped(&mut next_states, st_f),
+                            (false, false) => {}
+                        }
+                    }
+                    InstOp::BitAnd(a, b) => {
+                        apply_precise_bitand(&mut st, dst_var, a, b, region, b_u32);
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::BitOr(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            if la >= 0 && lb >= 0 {
+                                let lo = la.max(lb);
+                                let combined = (ha as u64) | (hb as u64);
+                                let mask_hi = if combined == 0 {
+                                    0
+                                } else {
+                                    i128::from(u64::MAX >> combined.leading_zeros())
+                                };
+                                let hi = mask_hi.min(ha + hb).min(i128::from(i64::MAX));
+                                st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                st.constrain_diff(dst_var, 0, 0, 0, hi);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Shl(a, b) => {
+                        if let Operand::I64(k) = b {
+                            let shift = (*k as u32) & 63;
+                            if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                if la >= 0 && ha <= (i128::from(i64::MAX) >> shift) {
+                                    st.constrain_diff(0, 0, dst_var, 0, -(la << shift));
+                                    st.constrain_diff(dst_var, 0, 0, 0, ha << shift);
+                                }
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Shr(a, b) => {
+                        if let Operand::I64(k) = b {
+                            if (0..64).contains(k) {
+                                if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                    let lo = (la >> k).max(i128::from(i64::MIN));
+                                    let hi = (ha >> k).min(i128::from(i64::MAX));
+                                    st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                    st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                }
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::UShr(a, b) => {
+                        if let Operand::I64(k) = b {
+                            let shift = (*k as u32) & 63;
+                            if shift == 0 {
+                                bind_equiv(&mut st, dst_var, a, b_u32);
+                            } else if let Some((la, ha)) = st.bounds(a, b_u32) {
+                                if la >= 0 && ha <= i128::from(i64::MAX) {
+                                    st.constrain_diff(0, 0, dst_var, 0, -(la >> shift));
+                                    st.constrain_diff(dst_var, 0, 0, 0, ha >> shift);
+                                } else {
+                                    let max_hi = i128::from((u64::MAX >> shift) as i64);
+                                    st.constrain_diff(0, 0, dst_var, 0, 0);
+                                    st.constrain_diff(dst_var, 0, 0, 0, max_hi);
+                                }
+                            } else {
+                                let max_hi = i128::from((u64::MAX >> shift) as i64);
+                                st.constrain_diff(0, 0, dst_var, 0, 0);
+                                st.constrain_diff(dst_var, 0, 0, 0, max_hi);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::WAdd(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            if la + lb >= i128::from(i64::MIN) && ha + hb <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, ha + hb);
+                                st.constrain_diff(0, 0, dst_var, 0, -(la + lb));
+                                if let Operand::I64(c) = b {
+                                    if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                        st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
+                                        st.constrain_diff(va, oa + i128::from(*c), dst_var, 0, 0);
+                                    }
+                                } else if let Operand::I64(c) = a {
+                                    if let Some((vb, ob)) = st.operand_var(b, b_u32) {
+                                        st.constrain_diff(dst_var, 0, vb, ob + i128::from(*c), 0);
+                                        st.constrain_diff(vb, ob + i128::from(*c), dst_var, 0, 0);
+                                    }
+                                }
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::WSub(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            if la - hb >= i128::from(i64::MIN) && ha - lb <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, ha - lb);
+                                st.constrain_diff(0, 0, dst_var, 0, -(la - hb));
+                                if let Operand::I64(c) = b {
+                                    if let Some((va, oa)) = st.operand_var(a, b_u32) {
+                                        st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
+                                        st.constrain_diff(va, oa - i128::from(*c), dst_var, 0, 0);
+                                    }
+                                }
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::WMul(a, b) => {
+                        if let (Some((la, ha)), Some((lb, hb))) =
+                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
+                        {
+                            let prods = [la * lb, la * hb, ha * lb, ha * hb];
+                            let min_p = *prods.iter().min().unwrap();
+                            let max_p = *prods.iter().max().unwrap();
+                            if min_p >= i128::from(i64::MIN) && max_p <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, max_p);
+                                st.constrain_diff(0, 0, dst_var, 0, -min_p);
+                            }
+                        }
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::BitXor(_, _) => {
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::ListLen(_)
+                    | InstOp::StrLen(_)
+                    | InstOp::BytesLen(_)
+                    | InstOp::MapLen(_) => {
+                        st.constrain_diff(0, 0, dst_var, 0, 0);
+                        push_capped(&mut next_states, st);
+                    }
+                    InstOp::Assert(cond) => {
+                        if !proves_bool_true(&mut st, cond, region, b_u32) {
+                            return None;
+                        }
+                        apply_cond(&mut st, cond, true, region, b_u32);
+                        if !st.unsat {
+                            push_capped(&mut next_states, st);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            block_states = next_states;
+        }
+
+        for mut st in block_states {
+            if st.unsat {
+                continue;
+            }
+            match &block.term {
+                Terminator::Ret(op) => finished.push((st, op.clone(), b_u32)),
+                Terminator::Trap(_) => return None,
+                Terminator::Jmp(t) => {
+                    bind_block_args(&mut st, b_u32, t);
+                    push_capped(&mut incoming[t.block as usize], st);
+                }
+                Terminator::Br {
+                    cond,
+                    then_target,
+                    else_target,
+                } => {
+                    let mut st_t = st.clone();
+                    apply_cond(&mut st_t, cond, true, region, b_u32);
+                    if !st_t.unsat {
+                        bind_block_args(&mut st_t, b_u32, then_target);
+                        push_capped(&mut incoming[then_target.block as usize], st_t);
+                    }
+                    apply_cond(&mut st, cond, false, region, b_u32);
+                    if !st.unsat {
+                        bind_block_args(&mut st, b_u32, else_target);
+                        push_capped(&mut incoming[else_target.block as usize], st);
                     }
                 }
                 Terminator::Match { .. } => return None,
@@ -1525,6 +2303,71 @@ fn make_refuted_cert(args: &[RuntimeValue], underlying: Diagnostic) -> Verificat
 /// Emits a standalone, standards-compliant SMT-LIB 2.6 (`QF_BV`) counterexample query
 /// for acyclic `Bool`/`I64`/`Unit` functions. `unsat` proves totality & postcondition compliance;
 /// `sat` produces a concrete 64-bit bitvector counterexample model!
+/// Sound linear-time deductive totality proof for acyclic, pure, postcondition-free Flat-SSA functions
+/// composed exclusively of total BAIFAI 2.0 primitives (wrapping/bitwise math, comparisons, mux/branch/match,
+/// tuples/sums, option-returning string/byte/collection ops) and calls to already-`Proven` precondition-free callees.
+fn try_prove_by_total_ssa_composition(node: &Node, module: &Module) -> bool {
+    if node.kind != NodeKind::Fn
+        || !node.effects.is_empty()
+        || node.is_recursive()
+        || node.dec.is_some()
+        || node.pre.is_some()
+        || node.post.is_some()
+        || node.has_holes()
+    {
+        return false;
+    }
+    let Some(body) = &node.body else {
+        return false;
+    };
+    if body.has_back_edge()
+        || body
+            .blocks
+            .iter()
+            .any(|b| b.is_loop || b.inv.is_some() || b.dec.is_some())
+    {
+        return false;
+    }
+    for b in &body.blocks {
+        if matches!(b.term, Terminator::Trap(_)) {
+            return false;
+        }
+        for inst in &b.insts {
+            match &inst.op {
+                InstOp::Add(_, _)
+                | InstOp::Sub(_, _)
+                | InstOp::Mul(_, _)
+                | InstOp::Div(_, _)
+                | InstOp::Mod(_, _)
+                | InstOp::Neg(_)
+                | InstOp::Assert(_)
+                | InstOp::Hole { .. }
+                | InstOp::Emit(_)
+                | InstOp::ClockNow
+                | InstOp::RandI64
+                | InstOp::FsRead(_)
+                | InstOp::NetCall(_, _) => return false,
+                InstOp::Call(target, _) => {
+                    let CallTarget::Node(cid) = target else {
+                        return false;
+                    };
+                    let Some(callee) = module.nodes.get(cid) else {
+                        return false;
+                    };
+                    if !callee.effects.is_empty() || callee.pre.is_some() {
+                        return false;
+                    }
+                    if !matches!(module.certs.get(cid), Some(VerificationCert::Proven { .. })) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
 pub fn emit_smt2_for_node(module: &Module, node: &Node) -> Option<String> {
     if node.kind != NodeKind::Fn
         || node.is_recursive()
@@ -2897,6 +3740,57 @@ fn flatten_adt_type_leaves(ty: &Type, out: &mut Vec<Type>) -> bool {
     }
 }
 
+fn flatten_adt_val_operands(av: &AdtVal, out: &mut Vec<Operand>) -> bool {
+    match av {
+        AdtVal::Scalar(op) => {
+            out.push(op.clone());
+            true
+        }
+        AdtVal::Tuple(xs) => xs.iter().all(|x| flatten_adt_val_operands(x, out)),
+        AdtVal::Sum { tag, variants } => {
+            out.push(tag.clone());
+            variants.iter().all(|v| flatten_adt_val_operands(v, out))
+        }
+        AdtVal::Opaque(_) => false,
+    }
+}
+
+fn rebuild_adt_val_from_block_params(
+    ty: &Type,
+    b: &mut AdtCfgBuilder<'_>,
+    join_sb: usize,
+    bp_idx: &mut u32,
+) -> Option<AdtVal> {
+    match ty.canonicalize() {
+        Type::Unit => {
+            *bp_idx += 1;
+            Some(AdtVal::Scalar(Operand::Unit))
+        }
+        Type::Bool | Type::I64 => {
+            let r = b.emit_in(join_sb, InstOp::Copy(Operand::BlockParam(*bp_idx)));
+            *bp_idx += 1;
+            Some(AdtVal::Scalar(r))
+        }
+        Type::Tuple(items) => {
+            let mut xs = Vec::with_capacity(items.len());
+            for it in &items {
+                xs.push(rebuild_adt_val_from_block_params(it, b, join_sb, bp_idx)?);
+            }
+            Some(AdtVal::Tuple(xs))
+        }
+        Type::Sum(items) => {
+            let tag = b.emit_in(join_sb, InstOp::Copy(Operand::BlockParam(*bp_idx)));
+            *bp_idx += 1;
+            let mut vs = Vec::with_capacity(items.len());
+            for it in &items {
+                vs.push(rebuild_adt_val_from_block_params(it, b, join_sb, bp_idx)?);
+            }
+            Some(AdtVal::Sum { tag, variants: vs })
+        }
+        _ => None,
+    }
+}
+
 fn build_adt_param_val(
     ty: &Type,
     cursor: &mut u32,
@@ -3271,36 +4165,121 @@ impl<'a> AdtCfgBuilder<'a> {
                     )
                 });
                 let dst_reg = inst.dst;
-                let saved_regs = regs.clone();
-                let mut cont_cb = |b: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
-                    let mut next_regs = saved_regs.clone();
-                    next_regs.insert(dst_reg, ret_av);
-                    b.lower_region_from(
-                        region,
-                        b_idx,
-                        idx + 1,
-                        callee_ret_sb,
-                        params,
-                        ret_b,
-                        bps,
-                        next_regs,
-                        depth,
-                        on_ret,
+                let mut callee_exits: Vec<(usize, AdtVal)> = Vec::new();
+                let inlined_ok = {
+                    let mut collect_cb =
+                        |_: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
+                            callee_exits.push((callee_ret_sb, ret_av));
+                            true
+                        };
+                    self.lower_region_from(
+                        c_body,
+                        0,
+                        0,
+                        after_pre_sb,
+                        &f_args,
+                        None,
+                        &[],
+                        BTreeMap::new(),
+                        depth + 1,
+                        &mut collect_cb,
                     )
                 };
-                if self.lower_region_from(
-                    c_body,
-                    0,
-                    0,
-                    after_pre_sb,
-                    &f_args,
-                    None,
-                    &[],
-                    BTreeMap::new(),
-                    depth + 1,
-                    &mut cont_cb,
-                ) {
-                    return true;
+                if inlined_ok {
+                    if callee_exits.is_empty() {
+                        return true;
+                    }
+                    if callee_exits.len() == 1 {
+                        let (callee_ret_sb, ret_av) = callee_exits.pop().unwrap();
+                        regs.insert(dst_reg, ret_av);
+                        return self.lower_region_from(
+                            region,
+                            b_idx,
+                            idx + 1,
+                            callee_ret_sb,
+                            params,
+                            ret_b,
+                            bps,
+                            regs,
+                            depth,
+                            on_ret,
+                        );
+                    }
+                    let mut join_param_tys = Vec::new();
+                    let can_join_exits = !callee_exits.iter().any(|(_, av)| av.contains_opaque())
+                        && flatten_adt_type_leaves(&callee.return_type, &mut join_param_tys);
+                    if can_join_exits {
+                        let mut exit_arg_lists = Vec::with_capacity(callee_exits.len());
+                        let mut all_match = true;
+                        for (_, av) in &callee_exits {
+                            let mut ops = Vec::with_capacity(join_param_tys.len());
+                            if !flatten_adt_val_operands(av, &mut ops)
+                                || ops.len() != join_param_tys.len()
+                            {
+                                all_match = false;
+                                break;
+                            }
+                            exit_arg_lists.push(ops);
+                        }
+                        if all_match {
+                            let join_sb = self.new_block();
+                            self.blocks[join_sb].params = join_param_tys;
+                            let mut bp_cursor = 0u32;
+                            if let Some(joined_av) = rebuild_adt_val_from_block_params(
+                                &callee.return_type,
+                                self,
+                                join_sb,
+                                &mut bp_cursor,
+                            ) {
+                                for ((leaf_sb, _), args_ops) in
+                                    callee_exits.into_iter().zip(exit_arg_lists)
+                                {
+                                    self.blocks[leaf_sb].term =
+                                        Terminator::Jmp(crate::ir::BranchTarget {
+                                            block: join_sb as u32,
+                                            args: args_ops,
+                                        });
+                                }
+                                regs.insert(dst_reg, joined_av);
+                                return self.lower_region_from(
+                                    region,
+                                    b_idx,
+                                    idx + 1,
+                                    join_sb,
+                                    params,
+                                    ret_b,
+                                    bps,
+                                    regs,
+                                    depth,
+                                    on_ret,
+                                );
+                            }
+                        }
+                    }
+                    let saved_regs = regs.clone();
+                    let mut all_cont_ok = true;
+                    for (callee_ret_sb, ret_av) in callee_exits {
+                        let mut next_regs = saved_regs.clone();
+                        next_regs.insert(dst_reg, ret_av);
+                        if !self.lower_region_from(
+                            region,
+                            b_idx,
+                            idx + 1,
+                            callee_ret_sb,
+                            params,
+                            ret_b,
+                            bps,
+                            next_regs,
+                            depth,
+                            on_ret,
+                        ) {
+                            all_cont_ok = false;
+                            break;
+                        }
+                    }
+                    if all_cont_ok {
+                        return true;
+                    }
                 }
                 if let Some((b_snap, r_snap, ep_snap, et_snap, sb_snap)) = snap {
                     self.blocks = b_snap;
@@ -4382,6 +5361,14 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
 /// 4. Requires all effectful `fn` entrypoints to be proven free of arithmetic/contract/explicit traps,
 /// 5. Executes all pure `test` declarations at compile time and requires 100% pass.
 pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> TotalProofReport {
+    verify_total_proof_gate_with_trusted_certs(module, opts, &BTreeMap::new())
+}
+
+pub fn verify_total_proof_gate_with_trusted_certs(
+    module: &mut Module,
+    opts: &VerifyOptions,
+    trusted_proven: &BTreeMap<NodeId, VerificationCert>,
+) -> TotalProofReport {
     let mut diags = Vec::new();
     module.total_proven = false;
 
@@ -4442,8 +5429,11 @@ pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> Tot
     strict_opts
         .enabled_tactics
         .insert("tactic.tuple_bound_sampling".to_owned());
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.acyclic_select_join_coalescing".to_owned());
 
-    let reports = verify_module(module, &strict_opts);
+    let reports = verify_module_with_trusted_certs(module, &strict_opts, trusted_proven);
     diags.extend(refuted_diagnostics(&reports));
 
     let mut total_fn_count = 0usize;

@@ -10,26 +10,15 @@ all: rebuild
 host:
 	cargo build --release --locked
 
-bench-check: verified-bench-check
-	$(PYTHON) bench/pilot.py --check-only
-
-bench: verified-bench
-	$(PYTHON) bench/pilot.py
-
-os-bench-check: rebuild
-	$(PYTHON) bench/os/replay.py --check-only
-	$(PYTHON) bench/os/followup.py --check-only
-	$(PYTHON) bench/os/packed.py --check-only
-
-os-bench: rebuild
-	$(PYTHON) bench/os/replay.py
-	$(PYTHON) bench/os/shorten.py
-	$(PYTHON) bench/os/followup.py
-	$(PYTHON) bench/os/packed.py
+# Share one replay per rebuild, even when several benchmark goals are requested.
+BENCH_GOALS := bench-all bench bench-check os-bench os-bench-check verified-bench verified-bench-check targets
+.PHONY: bench-all
+bench-all bench os-bench os-bench-check verified-bench: rebuild
 
 # Explicit source-only bootstrap for independent reproducibility checks.
 bootstrap: host
 	$(BAIFAI) bootstrap --wire $(SOURCE) --output-stage2 $(OUT)/compiler.bf --json
+	$(MAKE) rebuild
 
 # On a cold checkout the archived guest also has to agree with Stage 0.
 $(OUT)/compiler.bf: | host
@@ -42,6 +31,7 @@ rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
+	$(PYTHON) -B bench/after_build.py $(filter $(BENCH_GOALS),$(MAKECMDGOALS))
 
 verify: rebuild
 	cargo fmt --check
@@ -53,7 +43,7 @@ verify: rebuild
 	$(PYTHON) os/verify.py
 
 ARM_PYTHON ?= python3
-.PHONY: os os-vm os-check
+.PHONY: os os-vm os-check os-card
 os: rebuild
 	sh os/pi3/image.sh
 	$(PYTHON) os/verify.py --image
@@ -63,6 +53,25 @@ os-vm: rebuild
 
 os-check: os
 	$(ARM_PYTHON) os/pi3/check.py
+
+# Supply PI3_CARD_FLAGS=--fetch on the first build to cache pinned firmware.
+os-card: os-check
+	$(PYTHON) -B os/pi3/test_card.py
+	$(PYTHON) -B os/pi3/card.py $(PI3_CARD_FLAGS)
+
+OS_AWS_PYTHON ?= $(if $(wildcard target/os-env/bin/python),target/os-env/bin/python,$(ARM_PYTHON))
+.PHONY: os-aws os-aws-disk os-aws-check os-aws-marketplace-check
+os-aws: $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+	PATH="$$HOME/.elan/bin:$$PATH" python3 -B os/aws/build.py
+
+os-aws-disk: os-aws
+	python3 -B os/aws/disk.py
+
+os-aws-check: os-aws-disk
+	$(OS_AWS_PYTHON) -B os/aws/check.py
+
+os-aws-marketplace-check: os-aws-disk
+	python3 -B os/aws/marketplace/publish.py --check-seller --render-changeset
 
 # Additional gates need Lean and, for compiler replay, the BAIFAIProver checkout.
 BAIFAI_PROVER ?= $(abspath $(if $(wildcard target/BAIFAIProver/.git),target/BAIFAIProver,../BAIFAIProver))
@@ -84,19 +93,15 @@ native-check: os
 	$(PYTHON) -B native/prove.py target/pi3 --source experiments/pi3/kernel.bfc > target/pi3/native.json
 	$(PYTHON) -B native/prove.py target/os --source target/os/kernel.bfc > target/os/native.json
 
-verified-bench-check: rebuild
-	$(PYTHON) -B bench/verified/replay.py --check-only
+verified-bench-check bench-check: rebuild
 	$(PYTHON) -B bench/verified/test_replay.py
 
-verified-bench: rebuild
-	$(PYTHON) -B bench/verified/replay.py
 
 # Publication is a separate, reviewed step. Signing commands run this same
 # pipeline themselves and never import a saved approval.
 .PHONY: targets promotion-gate evolution-report
 targets: rebuild
 	$(PYTHON) -B evolution/metrics.py
-	$(PYTHON) -B evolution/test_forms.py
 	$(PYTHON) -B evolution/test_gate.py
 
 promotion-gate: host

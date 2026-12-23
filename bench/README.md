@@ -2,6 +2,18 @@
 
 The [project plan](../PLAN.md) makes total tokens per successful task the primary efficiency metric. This directory contains a replayable first experiment and the input format for future measurements. The scorer runs locally and has no authority to promote a strain.
 
+## After each build
+
+`make`, `make rebuild`, `make bootstrap` and targets that rebuild the compiler run [the replay](after_build.py) after the two guest builds agree, the compiler tests pass and the evolution checks finish. Building just the host CLI or compiling an individual program does not trigger another compiler build.
+
+The output compares each cost with the previous local run and the newest dated [release report](../evolution/reports/). Full runs use the last complete local baseline. A changed workload, tokenizer or success cohort gets no delta. Smaller byte counts, VM step counts and visible token costs show up as improvements. Machine-dependent OS timings and memory stay in the replay log. Replaying saved submissions measures reproducibility and costs on those inputs. It makes no new model calls.
+
+* Open `target/bench/builds/latest.md` for the table or `latest.json` for the values, guest digest, source revision, working tree status, attempt history and comparison data. Each UTC run directory retains its report and log, including on failure. A failed benchmark fails the build and preserves both prior baselines. A partial run leaves `latest-complete.json` intact.
+* The portable benchmark compiles two short OS submissions with the rebuilt guest and measures the resulting binaries and VM steps across 896 checks each. The packed replay also runs on every rebuild. Install the [tokenizers](#replay-the-fixed-samples), Go, C and the [Lean toolchain](verified/README.md) for the editing, proof, OS, first-program, schema and dictionary comparisons. Only use reviewed fixtures. The native comparisons compile and run local programs.
+* Run `make bench-all` once to populate the two vocabulary caches and require every suite. Ordinary builds work offline and list any missing tools, vocabularies or incompatible historical compiler pins. The explicit `-check` goals skip token scoring. CI requires the full replay, posts the table in its job summary and retains the run history as an artifact.
+
+The [website](https://baifai.dev/reports/#changes) follows the [reviewed publication process](../website/README.md#evolution-reports). Local builds never sign a population or publish a working tree.
+
 ## Verified tasks
 
 The [BAIFAI and Rattle comparison](verified/README.md) uses a separate version 2 matrix for proof-generating tasks. Run `make verified-bench` to score it with both tokenizers or `make verified-bench-check` to replay only the proofs. The combined `make bench` and `make bench-check` targets run both pilots and require elan with Lean 4.37.1. Run `python3 bench/pilot.py --check-only` after `make rebuild` to replay the original matrix alone.

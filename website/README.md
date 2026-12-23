@@ -62,6 +62,8 @@ Follow the [origin rollout and recovery procedure](../baifaiWbServer/README.md#d
 
 ## Evolution reports
 
+The [build comparison](https://baifai.dev/reports/#changes) and the `comparison` field in [the index](https://baifai.dev/reports/index.json) update together from the latest two reviewed snapshots. The renderer and the [local rebuild hook](../bench/README.md#after-each-build) use the same workload checks and delta calculation. Positive cost deltas are regressions. A missing or incompatible measurement has a null delta. Keep the previous snapshot and its Git objects available. The site reads no local benchmark history.
+
 If more than one release lands on a date, the next report receives a four-digit sequence suffix. The [reports hub](https://baifai.dev/reports/) and homepage read the newest reviewed `evolution/reports/YYYY-MM-DD.json`. The build also exports all dated summaries and [a JSON index](https://baifai.dev/reports/index.json). Only aggregate fields are public. Each report links to the measured BAIFAI revision and its independent Prover revision. Keep those Git objects available to the build.
 
 Run `make targets` for a local measurement or `make evolution-report` for the full eligibility check on committed code. Review the resulting measurements, guest digest, signed population, compiler and Pi checks, and first-program attempt history. Publish only the reviewed report for the signed population in the dated directory. Preserve earlier dates. A changed budget needs a new report. Rerun the combined website check above, then release the static files. Generating a report never switches the public site or signs a new population.

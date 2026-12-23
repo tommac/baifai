@@ -87,6 +87,9 @@ The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 
 ```text
 packed Job(code u8 pending B delta i7)
 fn dispatch(Job I I)->Job:(txn Job $0 (field Job pending $0) code $1 pending false delta $2)
+adt Outcome = Committed | Guard | Field(I)
+fn explain(Job I I)->(* B Job Outcome):
+  (txn_reason Job $0 (field Job pending $0) code $1 pending false delta $2)
 
 packed Pair(lo u8 hi u8)
 fn cas 4:(cas Pair $0 $1 $2 $3)
@@ -97,17 +100,26 @@ fn cas 4:(cas Pair $0 $1 $2 $3)
 - `(field Layout name word)` returns a boolean or a zero- or sign-extended i64.
 - `(txn Layout word guard name value ...)` computes one new word. The guard must be boolean. Give each updated field once and use its declared type. All updates commit together if the guard holds and every value fits. Otherwise the result is the original word. Untouched fields and unused bits always survive. Start with zero to construct a record.
 - `(txn_result Layout word guard name value ...)` returns `(* B Layout)` with the commit flag and the resulting word. This distinguishes a successful no-op from rejection.
+- `(txn_reason Layout word guard name value ...)` adds a third result of type `(+ () () I)`. The `Outcome` declaration above names its variants. A successful update returns `Committed`. A false guard always returns `Guard`. Otherwise `Field(offset)` identifies the first out-of-range dynamic value in update order, by the field’s zero-based bit offset in the layout. For `Job`, code starts at 0 and delta at 9. Either rejection returns the original word.
 - `(cas Layout word index expected replacement)` works on layouts with identically typed fields. It updates the zero-based field only if its current value equals the expected value. Invalid indices, mismatches and out-of-range dynamic replacements return the original word.
 
 Wrong types, repeated or unknown fields and out-of-range replacement literals fail during compact lowering. The BAIFAI guest compiles these forms after expansion into existing v2 operations. Arguments evaluate eagerly, even on a false guard. The transaction covers only the returned immutable word. Calls, traps and I/O in argument expressions retain their usual behavior. Shared-memory synchronization and durable storage require separate mechanisms. See [the executable example](../examples/packed.bfc) for rollback and byte replacement.
 
+### Wrapping counters
+
+`(newer candidate reference width)` compares the low bits of two i64 counters. The width must be an integer literal from 1 through 64. The result is true exactly when the forward distance modulo 2^width is positive and less than half a turn. Equal counters and exact half-turns both return false. For seven bits, 0 follows 127, while 64 and 0 are ambiguous in both directions. The [OS journal](../os/kernel.bfc) keeps the first valid record on a tie or an ambiguous comparison. The [recovery tests](../evolution/recovery.bfc) check every seven-bit pair.
+
 ### Checked dispatch and lookup
 
 ```text
-fn allowed(S)->B:(case $0 ("GET" true) ("HEAD" true) (_ false))
+fn allowed(S)->B:(case $0 (("GET" "HEAD") true) (_ false))
 fn read({S I} S)->I:(get_or $0 $1 -1)
 ```
 
 `case` evaluates its selector once. Supply one or more unique string or i64 literals of the selector’s type and finish with a mandatory `(_ fallback)`. Exactly one result expression runs. Numeric spellings of the same key count as duplicates. All arms must produce the same type.
+
+To share one result, group at least two keys in parentheses. Groups can appear alongside individual keys. Keys must be unique across the entire table. Nested groups, mixed types and grouped defaults are errors. Compound result expressions compile once per arm, even in nested tables.
+
+For the standalone Beacon subset, `baifai schema` publishes `beacon_operator_contexts` from the [operator table](../native/standalone/operators.json). Each entry lists the declaration kinds that permit that operator. `@` denotes a call to an earlier function. Both `fn` and `test` permit `case`, while only `test` permits `assert`.
 
 `get_or` accepts a map and a key, or a list and an i64 index. Its last expression runs only for a missing key or an out-of-range index and must return the collection's value type. Both forms lower to v2 control flow before guest compilation. The scalar proof models each string or byte equality as an independent boolean, so it must cover both outcomes. It cannot infer that two comparisons of the same strings agree.

@@ -445,3 +445,34 @@ fn daemon_save_requires_a_real_guest_before_replacing_a_file() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn daemon_calls_exported_functions_with_checked_scalar_arguments() {
+    let mut daemon = daemon_with_guest();
+    let assembled = daemon.handle_request(
+        &json!({"id": 1, "method": "assemble", "params": {"module": {
+            "ir_version": 2,
+            "name": "calls",
+            "declarations": [{
+                "k": "fn", "bind": "add_one", "in": ["i64"], "out": "i64",
+                "body": {"b": [{"i": [[0, "add", "$0", 1]], "t": ["ret", "%0"]}]}
+            }]
+        }}}),
+    );
+    assert_eq!(assembled["ok"], true, "{assembled}");
+    let mut call = |alias: &str, args: serde_json::Value| {
+        daemon.handle_request(&json!({
+            "id": 2, "method": "call_export", "params": {"alias": alias, "args": args}
+        }))
+    };
+    assert_eq!(call("add_one", json!([{"i64": 41}]))["result"]["value"], 42);
+    for (alias, args) in [
+        ("add_one", json!([])),
+        ("add_one", json!([{"bool": true}])),
+        ("missing", json!([])),
+    ] {
+        let failed = call(alias, args);
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert_eq!(failed["error"]["code"], "E_RPC", "{failed}");
+    }
+}

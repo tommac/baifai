@@ -163,6 +163,66 @@ impl Diagnostic {
         self
     }
 
+    /// Produces a `<40`-token bounded AI diagnostic (`--ai-brief`), replacing oversized byte/collection
+    /// witness dumps with `{_len, _sha8}` content digests while preserving failing scalar operands
+    /// and attaching machine-readable `suggested_tactics` on unproven verification goals.
+    pub fn compact_for_ai(&self) -> Self {
+        let summarize_val = |v: &Value| -> Value {
+            match v {
+                Value::String(s) if s.len() > 40 => serde_json::json!({
+                    "_len": s.len(),
+                    "_sha8": crate::bf2p::sha256_prefix8(s.as_bytes()),
+                }),
+                Value::Array(xs) if xs.len() > 4 => serde_json::json!({
+                    "_items": xs.len(),
+                    "_sha8": crate::bf2p::sha256_prefix8(
+                        serde_json::to_string(v).unwrap_or_default().as_bytes()
+                    ),
+                }),
+                Value::Object(m) if m.len() > 4 => serde_json::json!({
+                    "_keys": m.len(),
+                    "_sha8": crate::bf2p::sha256_prefix8(
+                        serde_json::to_string(v).unwrap_or_default().as_bytes()
+                    ),
+                }),
+                other => other.clone(),
+            }
+        };
+
+        let mut out = self.clone();
+        if out.message.len() > 96 {
+            out.message.truncate(93);
+            out.message.push_str("...");
+        }
+        if let Some(w) = &mut out.witness {
+            w.entry_args = w.entry_args.iter().take(4).map(summarize_val).collect();
+            for op in &mut w.operands {
+                op.value = summarize_val(&op.value);
+            }
+            w.operands.truncate(2);
+            w.frame_locals.clear();
+            w.call_stack.truncate(2);
+            for f in &mut w.call_stack {
+                f.args = f.args.iter().take(3).map(summarize_val).collect();
+            }
+        }
+        out.details.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "repair" | "suggested_tactics" | "hole_count" | "first_difference"
+            )
+        });
+        if matches!(out.code.as_str(), "E_TOTAL_UNPROVEN" | "E_UNPROVEN")
+            && !out.details.contains_key("suggested_tactics")
+        {
+            out.details.insert(
+                "suggested_tactics".to_owned(),
+                serde_json::json!(["tactic.tuple_scalarize", "strict-total"]),
+            );
+        }
+        out
+    }
+
     pub fn render(&self) -> String {
         let mut loc = String::new();
         if let Some(alias) = &self.alias {

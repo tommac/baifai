@@ -11,7 +11,7 @@ Clients that support MCP resources can also call `resources/list` and then `reso
 
 The server reads public sections from the same release as this site. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
 
-For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the transport and tools.
+For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
 
 ## Discover the language
 

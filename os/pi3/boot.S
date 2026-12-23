@@ -86,8 +86,8 @@ start:
     mov x23, #0                // boot event index
     ldr x24, =0x3f003004       // BCM2837 system timer CLO
     ldr w25, [x24]
-    mov x26, #0                // number of bytes in the receive buffer
-    mov x27, #0
+    mov x26, #0                // BAIFAI receiver state
+    mov w27, w25               // time of last byte, modulo 2^32
     mov w0, #'S'
     bl putc
 tick:
@@ -103,28 +103,36 @@ tick:
     add x23, x23, #1
     b run
 poll:
-    // SOF 0xba then exactly four bytes. At most five reads per tick.
+    mov x29, #5                // bound reads even under continuous noise
+read_uart:
     ldr w9, [x19, #0x18]
-    tbnz w9, #4, run
-    ldr w9, [x19]
-    tst w9, #0xf00
-    b.ne rx_error
-    cbnz x26, byte
-    cmp w9, #0xba
-    b.ne run
-    mov x26, #1
-    mov x27, #0
-    b poll
-byte:
-    sub x10, x26, #1
-    lsl x10, x10, #3
-    lsl x9, x9, x10
-    orr x27, x27, x9
-    add x26, x26, #1
-    cmp x26, #5
-    b.lo poll
-    mov x28, x27
-rx_error:
+    tbnz w9, #4, idle
+    ldr w1, [x19]              // include framing, break and overrun flags
+    and w1, w1, #0xfff
+    ldr w9, [x24]
+    sub w2, w9, w27
+    mov w27, w9
+    mov x0, x26
+    invoke receive
+    mov x26, x0
+    lsr x9, x26, #32
+    cmp x9, #5
+    b.eq complete
+    subs x29, x29, #1
+    b.ne read_uart
+    b run
+idle:
+    // Expire partial frames even if the timer wraps during a long silence.
+    cbz x26, run
+    mov x0, x26
+    mov w1, #4096
+    ldr w9, [x24]
+    sub w2, w9, w27
+    invoke receive
+    mov x26, x0
+    b run
+complete:
+    mov w28, w26
     mov x26, #0
 run:
     mov x3, #0

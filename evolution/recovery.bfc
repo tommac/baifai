@@ -1,0 +1,28 @@
+!bf2 recovery
+packed Job(code u8 pending B delta i7)
+adt Outcome = Committed | Guard | Field(I)
+
+fn explain(Job I I)->(* B Job Outcome):
+  (txn_reason Job $0 (field Job pending $0) code $1 pending false delta $2)
+
+test rollback:(do
+  (assert (== (@explain 65792 97 -64) (tup true 98401 Committed)))
+  (assert (== (@explain 65536 -1 64) (tup false 65536 Guard)))
+  (assert (== (@explain 65792 -1 64) (tup false 65792 (Field 0))))
+  (assert (== (@explain 65792 97 64) (tup false 65792 (Field 9))))
+  (assert (== (txn_reason Job 0 true code 0) (tup true 0 Committed)))
+  (assert (== (txn_reason Job 0 false pending true) (tup false 0 Guard))))
+
+; The low and high seven bits enumerate every candidate/reference pair.
+fn pair_ok(B I)->B:
+  (let ((a (bits $1 0 7)) (b (bits $1 7 7))
+        (distance (band (w- a b) 127)))
+    (& $0 (== (newer a b 7) (& (> distance 0) (< distance 64)))))
+
+test generations:(do
+  (assert (fold (range 0 16384) true @pair_ok))
+  (assert (newer 128 127 7))
+  (assert (== (newer 1 0 1) false))
+  (assert (newer -9223372036854775808 9223372036854775807 64))
+  (assert (== (newer 0 -9223372036854775808 64) false))
+  (assert (== (newer 9223372036854775807 -9223372036854775808 64) false)))

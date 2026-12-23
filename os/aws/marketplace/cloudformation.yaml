@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  BAIFAI OS 2.0 + Beacon Webserver — Pure BAIFAI Bare-Metal ARM64 UEFI Instance
+  (0 bytes C, 0 bytes Rust) with Streamable HTTP MCP (/mcp) and EBS NVMe Two-Bank Persistence.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "BAIFAI OS Compute & Image"
+        Parameters:
+          - AmiId
+          - InstanceType
+      - Label:
+          default: "Networking & Initial Access"
+        Parameters:
+          - VpcId
+          - SubnetId
+          - HttpIngressCidr
+          - InitialBaifaiToken
+
+Parameters:
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Registered BAIFAI OS 2.0 + Beacon ARM64 UEFI AMI ID.
+  InstanceType:
+    Type: String
+    Default: t4g.nano
+    AllowedValues:
+      - t4g.nano
+      - t4g.micro
+      - t4g.small
+      - t4g.medium
+      - t4g.large
+      - m7g.medium
+      - m7g.large
+      - c7g.medium
+      - c7g.large
+      - c7g.xlarge
+      - c8g.medium
+      - c8g.large
+    Description: AWS Graviton (ARM64 Nitro) EC2 instance type.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC with an Internet Gateway for public HTTP and MCP access.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet inside VpcId.
+  HttpIngressCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+    Description: CIDR allowed to reach Beacon HTTP (:80) and MCP (/mcp).
+  InitialBaifaiToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: >-
+      Optional initial Bearer token (8+ chars) for /mcp and /_baifai/*.
+      Leave blank to use the instance's unique EC2 InstanceId (via Nitro IMDSv2) on first boot.
+
+Conditions:
+  HasCustomToken: !Not [!Equals [!Ref InitialBaifaiToken, ""]]
+
+Resources:
+  BeaconSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: BAIFAI OS + Beacon Bare-Metal HTTP and MCP (:80)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref HttpIngressCidr
+          Description: Beacon HTTP/1.1 and Streamable HTTP MCP (/mcp)
+        - IpProtocol: icmp
+          FromPort: 8
+          ToPort: -1
+          CidrIp: !Ref HttpIngressCidr
+          Description: ICMP Echo Ping
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-beacon-sg"
+        - Key: OS
+          Value: BAIFAI-OS-2.0
+
+  BaifaiOsInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref BeaconSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 1
+            VolumeType: gp3
+            DeleteOnTermination: true
+      UserData: !If
+        - HasCustomToken
+        - !Base64
+          Fn::Sub: |
+            BAIFAI_TOKEN=${InitialBaifaiToken}
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-baifai-os"
+        - Key: OS
+          Value: BAIFAI-OS-2.0
+        - Key: Server
+          Value: Beacon
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID (default Bearer token for /mcp if InitialBaifaiToken was left blank).
+    Value: !Ref BaifaiOsInstance
+  PublicIp:
+    Description: Public IPv4 address of the BAIFAI OS + Beacon server.
+    Value: !GetAtt BaifaiOsInstance.PublicIp
+  WebsiteUrl:
+    Description: Live Beacon HTTP website URL.
+    Value: !Sub "http://${BaifaiOsInstance.PublicIp}/"
+  McpEndpoint:
+    Description: Streamable HTTP Model Context Protocol (JSON-RPC 2.0) configuration endpoint.
+    Value: !Sub "http://${BaifaiOsInstance.PublicIp}/mcp"
+  DiscoveryManifestUrl:
+    Description: Machine-readable BAIFAI OS & MCP capability discovery endpoint.
+    Value: !Sub "http://${BaifaiOsInstance.PublicIp}/.well-known/baifai.json"
+  LlmsGuideUrl:
+    Description: Plain-text agent configuration guide served directly by BAIFAI OS.
+    Value: !Sub "http://${BaifaiOsInstance.PublicIp}/llms.txt"
+  HealthTelemetryUrl:
+    Description: Public bare-metal health, NVMe bank, and language-purity telemetry endpoint.
+    Value: !Sub "http://${BaifaiOsInstance.PublicIp}/_baifai/health"

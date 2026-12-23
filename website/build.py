@@ -25,6 +25,8 @@ if not re.fullmatch("[a-f0-9]{40}", REV):
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
 OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 GIT = "https://github.com/tommac/baifai"
+ADAMANT = "https://github.com/tommac/adamant"
+ADAMANT_LIVE = "https://adamant.baifai.dev"
 BEACON = GIT + "/tree/main/baifaiWbServer"
 BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
@@ -47,6 +49,8 @@ PAGES = {
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
+    "adamant": ("Adamant", "Bare-metal ARM64 cloud operating system, Merkle storage engine and zero-key-export Let's Encrypt TLS 1.3 Beacon runtime written in BAIFAI for AWS Graviton."),
+    "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into Adamant on AWS Graviton."),
     "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
@@ -131,11 +135,11 @@ def beacon_credit():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Docs","examples":"Examples","agents":"For agents","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
-        active = ' aria-current="page"' if path==k else ' class="section"' if path.startswith(k+"/") else ""
+        active = ' aria-current="page"' if path==k else ' class="section"' if (path.startswith(k+"/") or (k=="adamant" and path=="os")) else ""
         nav += f'<a href="/{k}/"{active}>{v}</a>'
     return f'''<!doctype html>
 <html lang="en">
@@ -165,7 +169,7 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
@@ -188,12 +192,13 @@ def home(report):
 <h1>The programming<br>language for <em>AI agents.</em></h1>
 <p>BAIFAI is a typed programming language for AI agents. Edit one instruction, prove a contract and share the result. BAIFAI rebuilds its own compiler in {kib(report["metrics"]["compiler_bytes"])} of bytecode that runs on a host VM.</p>
 <div class="actions"><a class="button primary" href="/start/">Get started {icon("arrow")}</a><a class="button" href="/docs/">{icon("book")} Read the docs</a></div>
-<a class="textlink report-link" href="/reports/">See compiler and token reports {icon("arrow")}</a>
+<a class="textlink report-link" href="/reports/#changes">Compare the latest builds {icon("arrow")}</a>
 </div>
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
-<time datetime="2026-12-21">Dec 21, 2026</time>
+<time datetime="2026-12-22">Dec 22, 2026</time>
+<a href="/adamant/">Adamant: zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
 <a href="/story/#baifai-os">BAIFAI OS for Raspberry Pi {icon("arrow")}</a>
@@ -205,6 +210,18 @@ def home(report):
 <div id="samples">{panels}</div>
 </section>
 <section class="principles"><div class="wrap"><h2>How BAIFAI works</h2><div class="features">{cards}</div></div></section>
+<section class="os-band" id="operating-system" aria-labelledby="os-title"><div class="wrap">
+<div class="os-head">
+<div><div class="eyebrow">Adamant · BAIFAI Operating System</div>
+<h2 id="os-title">Adamant: bare-metal ARM64 cloud OS, built for AI agents.</h2>
+<p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over zero-key-export Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 23-tool Plan 9 namespace portal (<code>/mcp</code>).</p></div>
+<div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Start on AWS {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
+</div>
+<div class="os-cards">
+<article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. A hardware-seeded Plan 9 <code>/factotum</code> enclave holds NIST P-256 and Ed25519 keys (<code>403</code> non-exportable), signs Let's Encrypt CSRs in-enclave and mints attenuated <code>rfork</code> capability seals (<code>404</code> unmounted invisibility).</p></article>
+<article><h3>Merkle CoW, Venti &amp; DB capsules</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, proof-carrying <code>.bf</code> server capsules (<code>/api/*</code>) and Venti <code>/dump</code> snapshots persisted across dual SHA-256 Merkle rings on EBS NVMe.</p></article>
+<article><h3>Open MCP &amp; 1-command AWS boot</h3><p>117 totality-proven BAIFAI functions and 132 Lean 4 theorems back a 4-level <code>W^X</code> MMU (8,229 PTEs). Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
+</div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
 <p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A ray tracer, a compiler and a tiny scheduler have each changed how agents can write and check programs.</p>
 <a class="textlink" href="/story/">Read our story {icon("arrow")}</a></div>
@@ -250,8 +267,8 @@ def docbody(path):
         text = re.sub(r"^## \d+\. ", "## ", text, flags=re.M)
         text = text.replace("member $i$", "member `i`")
         if slug=="language":
-            text = text.replace("../examples/packed.bfc", SOURCE+"/examples/packed.bfc")
-            text = text.replace("../compiler/compiler.bf2.json", SOURCE+"/compiler/compiler.bf2.json").replace("SELF_HOSTING.md", SOURCE+"/docs/SELF_HOSTING.md")
+            text = re.sub(r"\]\(\.\./([^)]+)\)", rf"]({SOURCE}/\1)", text)
+            text = text.replace("SELF_HOSTING.md", SOURCE+"/docs/SELF_HOSTING.md")
             text = text.replace("$2^{64}$","2⁶⁴").replace("$1 \\le k \\le 30$","1 ≤ k ≤ 30").replace("Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics","Compact syntax and intrinsics").replace("  1. **Static","\n    1. **Static").replace("  2. **Dynamic","    2. **Dynamic").replace("  3. **Strict","    3. **Strict")
         if slug=="versioning":
             text = f"These guides target [revision {REV[:7]}]({SOURCE}) of the [public toolchain]({GIT}).\n\n"+text
@@ -320,7 +337,7 @@ def build(prover=None):
     (OUT/"assets/raytracer.png").write_bytes(subprocess.check_output(
         ["git","show",f"{REV}:paper/figures/baifai_raytracer_render.png"],cwd=ROOT))
     export_data(OUT)
-    snapshots, targets = export_reports(save, published)
+    snapshots, targets, comparison = export_reports(save, published)
     for name in SAMPLES:
         save("examples/"+name+".bfc",sample(name)+"\n")
     for name in ("module","diagnostic","patch","gene","population","receipt"):
@@ -332,7 +349,7 @@ def build(prover=None):
     search = []
     for path,(title,desc) in PAGES.items():
         if path == "reports":
-            html = page = render_reports(snapshots, targets, GIT, prover, icon)
+            html = page = render_reports(snapshots, targets, GIT, prover, icon, comparison)
         else:
             html = docbody(path)
             page = doclayout(path,title,html)
@@ -366,6 +383,8 @@ def build(prover=None):
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
+- [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, zero-key-export Let's Encrypt TLS 1.3 Beacon, binary ACP and 23-tool Plan 9 MCP with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
+- [BAIFAI Operating System]({BASE}/os/): overview connecting the Raspberry Pi 3B cooperative kernel and Adamant OS.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).
 - [Pass checks and ARM64 evidence]({BASE}/docs/verification/#compiler-pass-checks) at [revision {CHECKS_REV[:7]}]({CHECKS}).
 - [BAIFAI and Rattle proof costs]({BASE}/benchmarks/verified.json) use the shared Lean specification. Official Rattle verification was unavailable.

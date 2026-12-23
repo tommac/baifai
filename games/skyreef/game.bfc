@@ -1,0 +1,196 @@
+!bf2 skyreef
+; import raytracer
+; Coordinates are (east, up, south). Player coordinates use tracer Q12.
+type V = (* I I I)
+type Hit = (* I V V)
+type State = (* V I B)
+fn abs 1:(sel (< $0 0) (- 0 $0) $0)
+fn max 2:(sel (> $0 $1) $0 $1)
+fn sq 1:(* $0 $0)
+
+; Lattice noise interpolated on an eight-block grid.
+fn hash 3:
+ (let ((k (+ (+ (* $0 113) (* $1 337)) (* $2 7793)))
+       (n (w* (bxor k (<< k 13)) 1597334677)))
+   (band (bxor n (>> n 17)) 65535))
+fn lerp8 3:(+ (* $0 (- 8 $2)) (* $1 $2))
+fn line 3:
+ (let ((x (>> $0 3)))
+   (@lerp8 (band (@hash x $1 $2) 255) (band (@hash (+ x 1) $1 $2) 255) (band $0 7)))
+fn noise 3:
+ (let ((z (>> $1 3)))
+   (- (>> (@lerp8 (@line $0 z $2) (@line $0 (+ z 1) $2) (band $1 7)) 8) 32))
+
+; Elliptical island at x,z with summit and horizontal radii.
+fn hill 7:
+ (let ((dx (- $0 $2)) (dz (- $1 $3)))
+   (- $4 (+ (/ (* 10 (@sq dx)) (@sq $5)) (/ (* 10 (@sq dz)) (@sq $6)))))
+fn ground 3:
+ (let ((home (@max (@hill $0 $1 64 90 16 22 22) (@hill $0 $1 49 65 13 15 16)))
+       (east (@max (@hill $0 $1 87 47 18 17 15) (@hill $0 $1 97 53 24 8 9)))
+       (west (@max (@hill $0 $1 47 27 21 15 13) (@hill $0 $1 36 33 28 8 9)))
+       (rim (@max (@hill $0 $1 17 76 22 10 21) (@hill $0 $1 111 92 17 11 16)))
+       (reef (@max (@hill $0 $1 66 13 14 7 9) (@hill $0 $1 76 64 10 7 6)))
+       (h (@max (@max home east) (@max (@max west rim) reef)))
+       (n (+ (@noise $0 $1 $2) (>> (@noise (* $0 3) (* $1 3) $2) 1))))
+    (@max 2 (+ h (>> (+ n 8) 4))))
+fn shrine(I)->V:
+ (sel (== $0 0) (tup 49 0 65) (sel (== $0 1) (tup 87 0 47) (tup 47 0 27)))
+fn near(I I V)->B:
+ (& (<= (@abs (- $0 (.0 $2))) 5) (<= (@abs (- $1 (.2 $2))) 4))
+
+; Column returns top y, turf/sand, crown color and a wildflower code.
+fn column(I I I)->(* I I I I):
+ (let ((y (@ground $0 $1 $2)) (v (@hash $0 $1 $2))
+       (bare (| (<= y 9) (@near $0 $1 (tup 64 0 86))
+                (@near $0 $1 (@shrine 0)) (@near $0 $1 (@shrine 1)) (@near $0 $1 (@shrine 2))))
+       (tree (& (== (band v 31) 0) (== (band $0 1) 0)))
+       (color (sel (< v 22000) 6 (sel (< v 48000) 5 12)))
+       (flower (sel (< (band (>> v 6) 31) 8) (+ 16 (band (>> v 11) 3)) 0)))
+    (tup y (sel (<= y 9) 7 1) (sel bare 0 (sel tree color 0))
+         (sel (<= y 9) 0 flower)))
+; Depth below the surface, cap, x,y,z. Hollow veins below the grass
+; on the high islands. Lantern deposits mark the roof of each passage.
+fn stratum 5:
+ (if (== $0 0) $1
+  (if (<= $0 2) (sel (== $1 7) 7 13)
+   (if (& (>= $3 10) (<= $3 16))
+    (let ((vein (@noise $2 $4 31)) (base (+ 12 (>> (@noise $2 $4 8) 4))))
+     (sel (< (@abs vein) 7)
+        (sel (<= (@abs (- $3 base)) 1) 0
+          (sel (& (== $3 (+ base 2)) (== (band (@hash $2 $4 9) 7) 0)) 8 14))
+        14))
+    14)))
+; Trunk and four irregular tiers of foliage.
+fn tree 4:
+ (let ((x (@abs $1)) (z (@abs $3)) (pine (== $0 12))
+       (r (sel pine (sel (< $2 5) 2 (sel (< $2 7) 1 0))
+               (sel (== $2 6) 1 (sel (== $2 4) 3 2))))
+       (leaf (& (>= $2 3) (<= $2 (sel pine 7 6))
+                (<= (+ (@sq x) (@sq z)) (+ (@sq r) (sel (== r 0) 0 1))))))
+   (sel (& (== x 0) (== z 0) (< $2 5)) 9 (sel leaf $0 0)))
+; Gate coordinates relative to the pedestal. 10 is a unique sunstone.
+fn gate 3:
+ (let ((x (@abs $0)) (z (@abs $2))
+       (pillar (& (== x 3) (<= z 1) (<= $1 5)))
+       (crown (& (== z 0) (== $1 (- 8 x)) (<= x 3)))
+       (cap (& (== z 0) (== $1 (- 9 x)) (<= x 3))))
+   (sel (& (<= x 4) (<= z 2) (<= $1 0)) 2
+    (sel (& (== x 0) (== z 0) (== $1 2)) 10
+     (sel (& (== x 0) (== z 0) (== $1 1)) 11
+      (sel cap (sel (== x 0) 8 11) (sel crown 2
+       (sel pillar (sel (| (== $1 1) (== $1 5)) 11 (sel (== $1 4) 8 2)) 0)))))))
+
+; Air and cutout wildflowers are passable. Treat the map boundary as solid.
+fn index 3:(+ $0 (+ (<< $2 7) (<< $1 14)))
+fn inside(I I I)->B:
+ (& (>= $0 0) (< $0 128) (>= $1 0) (< $1 48) (>= $2 0) (< $2 128))
+fn cell(y I I I)->I:
+ (if (@inside $1 $2 $3)
+    (match (byte_at $0 (@index $1 $2 $3)) ((_) 15) ((id) (sel (>= id 16) 0 id))) 15)
+fn slab(y I I I)->B:
+ (let ((a (>> (- $1 1160) 12)) (b (>> (+ $1 1160) 12))
+       (c (>> (- $3 1160) 12)) (d (>> (+ $3 1160) 12)) (h (>> $2 12)))
+   (& (== (@cell $0 a h c) 0) (== (@cell $0 b h c) 0)
+      (== (@cell $0 a h d) 0) (== (@cell $0 b h d) 0)))
+fn clear(y I I I)->B:
+ (& (@slab $0 $1 $2 $3) (@slab $0 $1 (+ $2 3650) $3) (@slab $0 $1 (+ $2 7300) $3))
+; 60 Hz. Resolve horizontal axes separately, then snap feet or head to contact.
+fn tick(y V I V I B B)->State:
+ (let ((x (.0 $1)) (y0 (.1 $1)) (z (.2 $1)) (wet (< y0 30100))
+       (floor (! (@clear $0 x (- y0 1) z)))
+       (speed (sel $5 600 (sel wet 220 (sel $6 475 316))))
+       (dx (@fp.mul (.0 $3) speed)) (dz (@fp.mul (.2 $3) speed))
+       (nx (sel (@clear $0 (+ x dx) y0 z) (+ x dx) x))
+       (nz (sel (@clear $0 nx y0 (+ z dz)) (+ z dz) z))
+       (jump (& (> $4 0) (| floor wet)))
+       (dy (sel $5 (* 440 $4) (sel jump 530 (sel wet 98 (@max -1250 (- $2 25))))))
+       (free (@clear $0 nx (+ y0 dy) nz))
+       (stop (sel (< dy 0) (<< (>> y0 12) 12) (- (bor (+ y0 7300) 4095) 7300))))
+    (tup (tup nx (sel free (+ y0 dy) stop) nz) (sel free dy 0) floor))
+
+; First boundary time in Q12 ray distance, with exact tie order X, Y, Z.
+fn crossing 3:
+ (if (== $2 0) 999999
+   (/ (* (- (<< (+ $0 (sel (> $2 0) 1 0)) 12) $1) 4096) $2))
+fn sign 1:(sel (< $0 0) -1 1)
+fn cast(y V V V V I)->Hit ~ $5:
+ (let ((x (.0 $3)) (y0 (.1 $3)) (z (.2 $3)) (id (@cell $0 x y0 z))
+       (tx (@crossing x (.0 $1) (.0 $2))) (ty (@crossing y0 (.1 $1) (.1 $2)))
+       (tz (@crossing z (.2 $1) (.2 $2))))
+   (if (& (> id 0) (< id 15)) (tup id $3 $4)
+    (if (| (== id 15) (== $5 0) (& (> tx 28672) (> ty 28672) (> tz 28672)))
+     (tup 0 $3 $4)
+     (let ((step (sel (& (<= tx ty) (<= tx tz)) (tup (+ x (@sign (.0 $2))) y0 z)
+                  (sel (<= ty tz) (tup x (+ y0 (@sign (.1 $2))) z)
+                                  (tup x y0 (+ z (@sign (.2 $2))))))))
+        (call_self $0 $1 $2 step $3 (- $5 1))))))
+fn pick(y V V)->Hit:
+ (let ((p (tup (>> (.0 $1) 12) (>> (.1 $1) 12) (>> (.2 $1) 12))))
+    (@cast $0 $1 (@vec3.normalize $2) p p 16))
+; A rejected edit returns -1. Protect bedrock, world limits and the player.
+fn edit(V V I I)->I:
+ (let ((x (.0 $1)) (y0 (.1 $1)) (z (.2 $1))
+       (overlap (& (>= (+ (.0 $0) 1160) (<< x 12)) (< (- (.0 $0) 1160) (<< (+ x 1) 12))
+                   (>= (+ (.2 $0) 1160) (<< z 12)) (< (- (.2 $0) 1160) (<< (+ z 1) 12))
+                   (>= (+ (.1 $0) 7300) (<< y0 12)) (< (.1 $0) (<< (+ y0 1) 12))))
+       (place (& (== $2 0) (> $3 0) (<= $3 8) (! overlap)))
+       (mine (& (> $2 0) (< $2 15) (== $3 0))))
+   (sel (& (@inside x y0 z) (> y0 0) (| mine place)) $3 -1))
+fn collect 2:(sel (== $1 10) (+ $0 1) $0)
+
+test optics:
+ (do (assert (== (.2 (@rt.camera_ray_dir 512 448 1024 1024)) -4096))
+     (assert (== (.2 (@rt.sky_color (tup 0 4096 0))) 4096)))
+test garden:
+ (do (assert (> (@ground 64 86 2) 12))
+     (assert (== (.2 (@column 64 86 2)) 0))
+     (assert (== (@gate 0 2 0) 10)) (assert (== (@tree 5 0 2 0) 9))
+     (assert (== (@tree 5 1 4 0) 5)) (assert (== (@tree 5 3 6 1) 0)))
+test ray:
+ (do (let ((h (@pick b"001003" (tup 2048 2048 2048) (tup 4096 0 0))))
+       (do (assert (== (.0 h) 3)) (assert (== (.0 (.1 h)) 2)) (assert (== (.0 (.2 h)) 1))))
+     (assert (== (.0 (@pick b"000000000000000001" (tup 2048 2048 2048) (tup 4096 0 0))) 0))
+     (assert (== (.0 (@pick b"000003" (tup 2048 2048 2048) (tup -4096 0 0))) 0)))
+test building:
+ (let ((p (tup 6144 4096 6144)))
+  (do (assert (== (@edit p (tup 1 2 1) 0 1) -1))
+      (assert (== (@edit p (tup 1 0 1) 1 0) -1))
+      (assert (== (@edit p (tup 1 3 1) 0 4) 4))
+      (assert (== (@edit p (tup 1 3 1) 4 0) 0))
+      (assert (== (@collect 2 10) 3)) (assert (== (@collect 2 8) 2))))
+test depth:
+ (do (assert (== (@stratum 0 1 32 13 32) 1))
+     (assert (== (@stratum 1 1 32 13 32) 13))
+     (assert (== (@stratum 2 7 31 6 31) 7))
+     (assert (== (@stratum 16 1 32 0 32) 14))
+     (assert (== (@cell b"01" -1 0 0) 15))
+     (assert (== (@cell b"01" 0 0 0) 1))
+     (assert (== (@cell b"01" 1 0 0) 15))
+     (assert (== (@edit (tup 0 0 0) (tup 2 48 2) 0 4) -1)))
+
+; Eight empty layers below a solid floor and eight above. Exercise the same
+; read-only byte layout on both the reference VM and the browser adapter.
+fn double_bytes(y I)->y ~ $1:
+ (if (== $1 0) $0 (call_self (bytes_concat $0 $0) (- $1 1)))
+test movement:
+ (let ((air (@double_bytes b"00" 17))
+       (floor (@double_bytes b"01" 14))
+       (field (bytes_concat air (bytes_concat floor air)))
+       (p (tup 2048 36864 2048)) (still (tup 0 0 0))
+       (walk (@tick field p 0 (tup 4096 0 0) 0 false false))
+       (jump (@tick field p 0 still 1 false false))
+       (wall (@tick field (tup 1180 36864 2048) 0 (tup -4096 0 0) 0 false false))
+       (water (@double_bytes air 1))
+       (swim (@tick water (tup 2048 30000 2048) -200 still 0 false false))
+       (hit (@pick field (tup 2048 43008 2048) (tup 0 -4096 0))))
+   (do (assert (.2 walk))
+       (assert (== (.0 (.0 walk)) 2364))
+       (assert (== (.1 (.0 walk)) 36864))
+       (assert (== (.1 jump) 530))
+       (assert (== (.0 (.0 wall)) 1180))
+       (assert (! (@clear field 2048 30000 2048)))
+       (assert (@clear water 2048 30000 2048))
+       (assert (== (.1 swim) 98))
+       (assert (== (.1 (.1 hit)) 8))
+       (assert (== (.1 (.2 hit)) 9))))

@@ -212,3 +212,267 @@ fn verified_trials_charge_unsolved_attempts_proofs_repairs_and_overruns() {
     rows[0]["turns"][1]["output_tokens"] = json!(0);
     bad(&rows);
 }
+
+// These synthetic usage records exercise the policy only. They are never included
+// in the measured study or counted as evidence for a language change.
+mod scope {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Study {
+        root: PathBuf,
+        design: Value,
+    }
+
+    impl Drop for Study {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+
+    impl Study {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("scope-{name}-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let mut study = Self {
+                root,
+                design: json!({
+                    "version":1, "feature":"example", "rationale":"repeated tokens",
+                    "prediction":"fewer tokens", "acceptance_test":"same tasks pass",
+                    "without":"current", "with":"candidate",
+                    "held_out":true, "roster":[]
+                }),
+            };
+            for model in ["a", "b"] {
+                let pin = study.write(model, 50, |_, _| {});
+                study.design["roster"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"current":pin}));
+            }
+            study
+        }
+
+        fn write(
+            &self,
+            model: &str,
+            output: u32,
+            change: impl FnOnce(&mut Value, &mut Value),
+        ) -> Value {
+            let (mut plan, mut results) = fixture();
+            plan["model"] = json!(model);
+            for (i, row) in results.as_array_mut().unwrap().iter_mut().enumerate() {
+                row["evidence_sha256"] = json!(sha256_hex(format!("{model}-{i}").as_bytes()));
+                if row["arm"] == "candidate" {
+                    row["turns"][0]["output_tokens"] = json!(output);
+                }
+            }
+            change(&mut plan, &mut results);
+            let hash = sha256_hex(plan.to_string().as_bytes());
+            for row in results.as_array_mut().unwrap() {
+                row["plan_sha256"] = json!(hash);
+            }
+            let dir = self
+                .root
+                .join(model)
+                .join(plan["tokenizer"].as_str().unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
+            fs::write(dir.join("results.json"), results.to_string()).unwrap();
+            // This forged summary must never enter scoring.
+            fs::write(dir.join("report.json"), "invalid").unwrap();
+            json!({"model":model,"tokenizer":plan["tokenizer"],"plan_sha256":hash})
+        }
+
+        fn run(&self, expected: &str) -> Value {
+            let path = self.root.join("study.json");
+            fs::write(&path, self.design.to_string()).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_baifai"))
+                .args(["evolve", "assess", "--json"])
+                .arg(path)
+                .arg(&self.root)
+                .output()
+                .unwrap();
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            if expected == "reject" {
+                assert!(!output.status.success(), "{report}");
+                assert_eq!(report["diagnostics"][0]["code"], "E_BENCHMARK", "{report}");
+            } else {
+                assert!(output.status.success(), "{report}");
+                assert_eq!(report["classification"], expected, "{report}");
+                assert_eq!(
+                    report["missing_requirements"] != json!([]),
+                    expected == "inconclusive"
+                );
+                assert_eq!(report["advisory_only"], true);
+                assert_eq!(report["population_written"], false);
+                assert_eq!(report["usage_authenticated"], false);
+                assert_eq!(report["policy"]["cross_checked"], true);
+                assert!(report["passed_policy_tests"].as_u64().unwrap() >= 2);
+            }
+            report
+        }
+    }
+
+    #[test]
+    fn scopes_depend_on_every_current_model_and_explicit_history() {
+        let mut s = Study::new("transition");
+        assert_eq!(
+            s.run("universal")["observed_beneficiaries"],
+            json!(["a", "b"])
+        );
+        s.write("b", 110, |_, _| {});
+        assert_eq!(
+            s.run("model_specific")["observed_beneficiaries"],
+            json!(["a"])
+        );
+        s.write("a", 100, |_, _| {});
+        s.run("inconclusive");
+        s.design["roster"][0]["predecessor"] = s.write("old-a", 50, |_, _| {});
+        s.run("inconclusive");
+        s.design["roster"][1]["predecessor"] = s.write("old-b", 100, |_, _| {});
+        assert_eq!(
+            s.run("retirement_candidate")["benefit_lost_since_predecessor"],
+            json!(["a"])
+        );
+        s.write("old-a", 100, |_, _| {});
+        s.run("inconclusive");
+        s.write("old-a", 50, |_, _| {});
+        s.write("a", 100, |_, r| r[0]["outcome"] = json!("failed"));
+        assert_eq!(s.run("inconclusive")["models"]["a"]["effect"], "incomplete");
+        s.write("a", 50, |_, _| {});
+        s.run("model_specific");
+    }
+
+    #[test]
+    fn provider_tokenizers_are_pinned_per_model_and_never_pooled() {
+        let mut s = Study::new("meter");
+        s.design["roster"][1]["current"] = s.write("b", 95, |p, _| {
+            p["tokenizer"] = json!("other");
+        });
+        let result = s.run("universal");
+        assert!(result["matrix"].get("tokenizer").is_none());
+        for (i, id) in ["a", "b"].iter().enumerate() {
+            s.design["roster"][i]["current"] = s.write(id, 50, |p, _| {
+                p["meter"] = json!("visible_text");
+                p["tokenizer"] = json!(format!("tokenizer-{id}"));
+            });
+        }
+        s.run("reject");
+    }
+
+    #[test]
+    fn never_pool_failures_reversals_or_partial_evidence() {
+        let mut s = Study::new("mixed");
+        s.write("a", 50, |_, r| {
+            r[1]["turns"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"phase":"repair","input_tokens":60,"output_tokens":1}))
+        });
+        let results = s.run("inconclusive");
+        assert_eq!(results["models"]["a"]["effect"], "mixed");
+        assert_eq!(
+            results["models"]["a"]["arms"]["candidate"]["total_tokens"],
+            661
+        );
+        s.write("a", 50, |_, r| {
+            r[1]["turns"][0]["input_tokens"] = json!(260)
+        });
+        let results = s.run("inconclusive");
+        assert_eq!(
+            results["models"]["a"]["arms"]["candidate"]["tokens_on_unsolved"],
+            310
+        );
+        s.write("a", 50, |_, r| r[1]["outcome"] = json!("timeout"));
+        s.run("inconclusive");
+        for (i, id) in ["a", "b"].iter().enumerate() {
+            s.design["roster"][i]["current"] = s.write(id, 50, |p, r| {
+                p["version"] = json!(2);
+                for row in r.as_array_mut().unwrap() {
+                    row["outcome"] = json!("verified");
+                    row["turns"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"phase":"proof","input_tokens":5,"output_tokens":5}));
+                }
+                if i == 1 {
+                    r[0]["outcome"] = json!("unavailable");
+                }
+            });
+        }
+        assert_eq!(s.run("inconclusive")["models"]["b"]["effect"], "incomplete");
+    }
+
+    #[test]
+    fn rejects_unmatched_plans_duplicate_evidence_and_absent_models() {
+        let mut s = Study::new("mismatch");
+        s.write("b", 50, |_, r| {
+            r[0]["evidence_sha256"] = json!(sha256_hex(b"a-0").to_uppercase())
+        });
+        s.run("reject");
+        s.write("b", 50, |_, r| {
+            r.as_array_mut().unwrap().pop();
+        });
+        s.run("reject");
+        for (field, value) in [
+            ("/context", json!("fresh")),
+            ("/controls_sha256", json!("b".repeat(64))),
+            ("/arms/1/revision", json!("3")),
+            ("/seeds", json!([22, 11])),
+            ("/meter", json!("visible_text")),
+            ("/budget_tokens", json!(500)),
+        ] {
+            s.design["roster"][1]["current"] =
+                s.write("b", 50, |p, _| *p.pointer_mut(field).unwrap() = value);
+            s.run("reject");
+        }
+        let pin = s.write("b", 50, |_, _| {});
+        s.run("reject"); // stale pin
+        s.design["roster"][1]["current"] = pin;
+        s.design["roster"][0]["predecessor"] = s.design["roster"][1]["current"].clone();
+        s.run("reject");
+        s.design["roster"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("predecessor");
+        fs::remove_file(s.root.join("a/test-v1/results.json")).unwrap();
+        s.run("reject");
+    }
+
+    #[test]
+    fn pilot_or_missing_replication_is_observational_only() {
+        let mut s = Study::new("pilot");
+        s.design["held_out"] = json!(false);
+        assert_eq!(
+            s.run("inconclusive")["missing_requirements"],
+            json!(["held_out_tasks"])
+        );
+        s.design["held_out"] = json!(true);
+        let second = s.design["roster"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(
+            s.run("inconclusive")["missing_requirements"],
+            json!(["multiple_models"])
+        );
+        s.design["roster"].as_array_mut().unwrap().push(second);
+        for factor in ["seeds", "tasks", "meter"] {
+            for (i, id) in ["a", "b"].iter().enumerate() {
+                s.design["roster"][i]["current"] = s.write(id, 50, |p, r| {
+                    if factor == "meter" {
+                        p["meter"] = json!("visible_text");
+                    } else {
+                        p[factor].as_array_mut().unwrap().pop();
+                        r.as_array_mut().unwrap().retain(|row| {
+                            row[if factor == "seeds" { "seed" } else { "task" }] == p[factor][0]
+                        });
+                    }
+                });
+            }
+            assert_eq!(
+                s.run("inconclusive")["observed_beneficiaries"],
+                json!(["a", "b"])
+            );
+        }
+    }
+}

@@ -59,6 +59,9 @@ No socket request can select a function name, load code or invoke the compiler.
    agree. The CLI accepts trusted local core wire JSON for compilation and
    ordinary v2 bytecode for checking and test execution.
 4. [compact.py](compact.py) lowers the compact subset used by Beacon.
+   Its [operator table](operators.json) lists the permitted declaration
+   contexts for each operator. Grouped keys such as `(("GET" "HEAD") 1)`
+   share a result and participate in the same duplicate check as single keys.
    The rebuilt guest compiles that wire document. [beacon.json](beacon.json)
    records the program ID, raw and certified digests and the 11 existing
    totality records. The builder verifies the function IDs and reproduces

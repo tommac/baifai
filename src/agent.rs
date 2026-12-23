@@ -803,6 +803,9 @@ pub fn query(module: &Module, target: &str) -> Result<Value, Diagnostic> {
 
 pub fn language_schema() -> Value {
     let effects: Vec<&str> = Effect::ALL.iter().map(|e| e.as_str()).collect();
+    let beacon_contexts: Value =
+        serde_json::from_str(include_str!("../native/standalone/operators.json"))
+            .expect("valid Beacon operator contexts");
     json!({
         "language": "BAIFAI",
         "language_version": "2.0.0",
@@ -889,12 +892,16 @@ pub fn language_schema() -> Value {
             "certificates": ["proven", "bounded_pass", "refuted"],
             "strict_total_gate": "baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
         },
+        "beacon_operator_contexts": beacon_contexts,
         "compact_wire_intrinsics": [
-            "type", "adt", "fn [T ...]", "fn name 0..8:expr (i64 inputs and result)", "bits", "putbits",
-            "packed", "field", "txn", "txn_result", "cas", "case", "get_or",
+            "type", "adt", "fn[T]", "fn 0..8:e", "bits", "putbits",
+            "packed", "bitstruct", "field", "putfield", "field_offset", "b2i",
+            "txn", "txn_result", "txn_reason", "cas", "newer", "case", "get_or",
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
-            "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes",
-            "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>"
+            "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes", "bytes_rep",
+            "pack4", "lane4", "swar_dot4", "swar_lerp4", "rescale",
+            "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>",
+            "!bf2p", "!rec", "!tbl", "!codec", "!fsm", "!use", "!tag", "upd"
         ],
         "patch_operations": [
             "upsert",
@@ -907,7 +914,7 @@ pub fn language_schema() -> Value {
         "commands": [
             "schema", "assemble", "build-total", "compact", "check", "inspect", "holes",
             "verify", "run", "trace", "query", "graph",
-            "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build"
+            "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build", "bindgen"
         ],
         "self_hosting": {
             "source": "compiler/compiler.bf2.json",
@@ -990,16 +997,13 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
 
     let guide = match profile {
         "first" => {
-            check(
-                &["fn name 0..8:expr (i64 inputs and result)", "clamp", "sadd"],
-                &["add"],
-            )?;
+            check(&["fn 0..8:e", "clamp", "sadd"], &["add"])?;
             "fn f 2:(sadd $0 $1) clamp"
         }
         "int" => {
             check(
                 &[
-                    "fn name 0..8:expr (i64 inputs and result)",
+                    "fn 0..8:e",
                     "clamp",
                     "sadd",
                     "sdiv_or",
@@ -1034,11 +1038,27 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
             check(&[], &["add", "call", "tup", "proj", "inj", "hole"])?;
             r#"{"ir_version":2,"name":"m","type_pool":[{"sum":["str","i64"]}],"declarations":[{"k":"fn","bind":"f","in":["i64"],"out":0,"eff":[],"body":{"b":[{"p":[],"i":[[0,"inj",1,0,"$0"]],"t":["ret","%0"]}]}}]}"#
         }
+        "game" => {
+            check(
+                &[
+                    "!bf2p",
+                    "!rec",
+                    "!tbl",
+                    "!codec",
+                    "!fsm",
+                    "!use",
+                    "upd",
+                    "swar_dot4",
+                ],
+                &["tup", "proj"],
+            )?;
+            "!bf2p m; !rec R(x:I y:I); !fn f(R I)->R %nx = sadd $0.x $1 ret (upd R $0 x %nx)"
+        }
         other => {
             return Err(Diagnostic::error(
                 "E_PROFILE",
                 format!(
-                    "unknown schema guide profile '{other}' (expected first, int, adt, total, or core)"
+                    "unknown schema guide profile '{other}' (expected first, int, adt, total, core, or game)"
                 ),
             ));
         }
@@ -1061,12 +1081,11 @@ pub fn discovery_index(s: &Value) -> Value {
         "language": s["language"],
         "version": s["language_version"],
         "ir": s["ir_version"],
-        "formats": [s["compact_wire_extension"],s["wire_extension"],s["module_extension"]],
+        "formats": [".bfc",".bfp",".bf2.json",".bf"],
         "full": "schema",
-        "guides": ["first", "int", "adt", "total", "core"],
-        "example": "!bf2 m\nfn f 2:(sadd $0 $1)\ntest ok:(assert (== (@f 2 3) 5))",
-        "verify": ["build-total m.bfc m.bf","run m.bf"],
-        "types": s["types"],
+        "guides": ["first", "int", "adt", "total", "core", "game"],
+        "verify": ["build-total","run"],
+        "types": ["unit","bool","i64","bytes","str","tuple","sum","list","map"],
         "ops": s["opcodes"],
         "compact": s["compact_wire_intrinsics"],
         "effects": s["effects"],

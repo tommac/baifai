@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import unittest
 
-from compact import lower
+from compact import OPERATOR_CONTEXTS, lower
 
 
 def program(body):
@@ -19,6 +19,7 @@ class CompactTests(unittest.TestCase):
         self.assertEqual([d["k"] for d in doc["declarations"]].count("fn"), 11)
         self.assertEqual([d["k"] for d in doc["declarations"]].count("test"), 8)
         wire = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(len(wire), 22278)
         # Freeze the independently checked compact lowering, excluding the CLI newline.
         self.assertEqual(hashlib.sha256(wire).hexdigest(),
                          "08fc6b7989c04635c3f1ac5b8d8dcb6fd0f17605ddde5037d0b6d1cc86f1d55f")
@@ -41,6 +42,25 @@ class CompactTests(unittest.TestCase):
         tests = [i for b in blocks for i in b["i"] if i[1] == "eq"]
         self.assertEqual(tests, [[3, "eq", "%1", "%2"], [5, "eq", "%1", "%4"]])
         self.assertEqual(blocks[4]["t"], ["jmp", [5, -1]])
+
+    def test_grouped_case(self):
+        self.assertEqual(program("fn f(I)->I:(case $0 ((-1 2) 3) (_ 4))"),
+                         program("fn f(I)->I:(case $0 (-1 3) (2 3) (_ 4))"))
+        blocks = program('fn f(S)->S:(case (str_concat $0 "/") (("a/" "b/") '
+                         '(str_concat $0 "!")) (_ ""))')
+        ops = [i[1] for block in blocks for i in block["i"]]
+        self.assertEqual(ops.count("str_concat"), 2)
+        self.assertEqual(ops.count("or"), 1)
+        for keys in ("() 3", "(1) 3", "(1 -0) 3) (0 4", "(1 1) 3", "(1 _) 3",
+                     '(1 "s") 3', "(1 (2 3)) 3"):
+            with self.subTest(keys=keys), self.assertRaises(ValueError):
+                program(f"fn f(I)->I:(case $0 ({keys}) (_ 4))")
+
+    def test_operator_contexts(self):
+        self.assertEqual(OPERATOR_CONTEXTS["assert"], ["test"])
+        self.assertEqual(program("test t:(assert true)")[0]["i"], [[0, "assert", True]])
+        with self.assertRaisesRegex(ValueError, "assert unavailable in fn"):
+            program("fn f()->I:(do (assert true) 1)")
 
     def test_rejections(self):
         for text in (

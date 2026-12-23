@@ -105,6 +105,7 @@ def make_benchmarks(snapshot, pilot, checks):
     options="".join(f'<option value="{i}">{x}</option>' for i,x in enumerate(choices))
     heading = ("All five readers predicted every result correctly." if successes==len(LANGS)*n else f"Readers predicted {successes} of {len(LANGS)*n} results correctly.")
     return f'''<p>How much code must an agent read, how often does it get the answer right, and what does it cost to make a change?</p>
+<p><a href="/reports/#changes">Compare BAIFAI’s two latest reviewed builds</a> for changes in compiler size and token costs.</p>
 <div class="stamp"><time datetime="{d['date']}">{title}</time> · <a href="{src}">Revision {rev[:7]}</a> · {len(LANGS)} languages</div>
 <section class="chart" aria-label="Compare five languages">
 <div class="chart-controls"><label>Measure<select id="measure">{options}</select></label>

@@ -42,16 +42,19 @@ jobs:
           else
             ./target/release/baifai evolve quarantine --json --pretty
           fi
-      - name: Verify compiler upgrades and two generations of self-compilation
-        run: |
-          ./target/release/baifai bootstrap --seed examples/selfhost.bf --output-stage2 target/baifai/compiler.bf --json --pretty
-          make rebuild
-          cmp target/baifai/compiler.bf target/baifai/rebuilt.bf
-          python3 os/verify.py
       - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false
+      - uses: ./.github/actions/promotion
+      - name: Verify compiler upgrades and two generations of self-compilation
+        run: |
+          ./target/release/baifai bootstrap --seed examples/selfhost.bf --output-stage2 target/baifai/compiler.bf --json --pretty
+          make bench-all
+          cat target/bench/builds/latest.md >> "$GITHUB_STEP_SUMMARY"
+          target/bench-env/bin/python -B bench/test_after_build.py
+          cmp target/baifai/compiler.bf target/baifai/rebuilt.bf
+          python3 os/verify.py
       - name: Self-build and exercise the standalone BAIFAI VM
         run: |
           make wb-linux
@@ -76,7 +79,6 @@ jobs:
           WB_TEST_SITE="$GITHUB_WORKSPACE/target/website" WB_SOCKET_TEST=1 go test -race -count=1 ./...
       - name: Conformance & Red-Team Security Test Suite
         run: cargo test --release --locked
-      - uses: ./.github/actions/promotion
       - name: Rebuild and independently check eligibility
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -102,6 +104,12 @@ jobs:
             target/bench/forms.json
             target/bench/os/packed.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-history
+          path: target/bench/builds/
+          if-no-files-found: warn
       - name: Attest SLSA build provenance
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v2

@@ -238,6 +238,86 @@ impl RuntimeValue {
     pub fn option_some(inner_ty: Type, val: RuntimeValue) -> Self {
         Self::sum(1, Type::Sum(vec![Type::Unit, inner_ty]), val)
     }
+
+    fn option_none_i64() -> Self {
+        OPT_I64_CACHE.with(|c| c.none.clone())
+    }
+
+    fn option_some_u8(b: u8) -> Self {
+        OPT_I64_CACHE.with(|c| c.some_u8[b as usize].clone())
+    }
+
+    fn option_none_str() -> Self {
+        OPT_STR_CACHE.with(|c| c.none.clone())
+    }
+
+    fn option_some_str(s: String) -> Self {
+        OPT_STR_CACHE.with(|c| Self::Sum {
+            tag: 1,
+            ty: c.ty.clone(),
+            payload: Rc::new(Self::str(s)),
+        })
+    }
+
+    fn option_none_bytes() -> Self {
+        OPT_BYTES_CACHE.with(|c| c.none.clone())
+    }
+
+    fn option_some_bytes(b: Vec<u8>) -> Self {
+        OPT_BYTES_CACHE.with(|c| Self::Sum {
+            tag: 1,
+            ty: c.ty.clone(),
+            payload: Rc::new(Self::bytes(b)),
+        })
+    }
+}
+
+struct OptI64Cache {
+    none: RuntimeValue,
+    some_u8: Vec<RuntimeValue>,
+}
+
+struct OptTyCache {
+    ty: Rc<Type>,
+    none: RuntimeValue,
+}
+
+thread_local! {
+    static OPT_I64_CACHE: OptI64Cache = {
+        let ty = Rc::new(Type::Sum(vec![Type::Unit, Type::I64]));
+        let unit = Rc::new(RuntimeValue::Unit);
+        let none = RuntimeValue::Sum {
+            tag: 0,
+            ty: ty.clone(),
+            payload: unit,
+        };
+        let some_u8 = (0..=255i64)
+            .map(|n| RuntimeValue::Sum {
+                tag: 1,
+                ty: ty.clone(),
+                payload: Rc::new(RuntimeValue::I64(n)),
+            })
+            .collect();
+        OptI64Cache { none, some_u8 }
+    };
+    static OPT_STR_CACHE: OptTyCache = {
+        let ty = Rc::new(Type::Sum(vec![Type::Unit, Type::Str]));
+        let none = RuntimeValue::Sum {
+            tag: 0,
+            ty: ty.clone(),
+            payload: Rc::new(RuntimeValue::Unit),
+        };
+        OptTyCache { ty, none }
+    };
+    static OPT_BYTES_CACHE: OptTyCache = {
+        let ty = Rc::new(Type::Sum(vec![Type::Unit, Type::Bytes]));
+        let none = RuntimeValue::Sum {
+            tag: 0,
+            ty: ty.clone(),
+            payload: Rc::new(RuntimeValue::Unit),
+        };
+        OptTyCache { ty, none }
+    };
 }
 
 #[derive(Clone, Debug, Default)]
@@ -343,9 +423,11 @@ pub enum FnEvalOutcome {
     Failed(Diagnostic),
 }
 
+#[derive(Clone, Copy)]
 struct ActiveFrame {
     node_id: NodeId,
-    args: Vec<RuntimeValue>,
+    args_start: usize,
+    args_len: usize,
     region: &'static str,
     block: u32,
     reg: Option<u32>,
@@ -396,6 +478,9 @@ pub struct Vm<'a> {
     in_contract_depth: usize,
     output: String,
     frames: Vec<ActiveFrame>,
+    call_args_stack: Vec<RuntimeValue>,
+    reg_pool: Vec<Vec<Option<RuntimeValue>>>,
+    bparam_pool: Vec<Vec<RuntimeValue>>,
     trace: ExecutionTrace,
     dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
 }
@@ -413,7 +498,10 @@ impl<'a> Vm<'a> {
             contract_steps: 0,
             in_contract_depth: 0,
             output: String::new(),
-            frames: Vec::new(),
+            frames: Vec::with_capacity(64),
+            call_args_stack: Vec::with_capacity(256),
+            reg_pool: Vec::with_capacity(64),
+            bparam_pool: Vec::with_capacity(128),
             trace: ExecutionTrace::default(),
             dom_cache: BTreeMap::new(),
         }
@@ -498,13 +586,16 @@ impl<'a> Vm<'a> {
     fn build_stack_witness(&self) -> Vec<StackFrameWitness> {
         self.frames
             .iter()
-            .map(|f| StackFrameWitness {
-                node_id: f.node_id.to_hex(),
-                alias: self.module.primary_alias(&f.node_id).map(str::to_owned),
-                args: f.args.iter().map(RuntimeValue::to_json).collect(),
-                region: f.region.to_owned(),
-                block: f.block,
-                reg: f.reg,
+            .map(|f| {
+                let slice = &self.call_args_stack[f.args_start..f.args_start + f.args_len];
+                StackFrameWitness {
+                    node_id: f.node_id.to_hex(),
+                    alias: self.module.primary_alias(&f.node_id).map(str::to_owned),
+                    args: slice.iter().map(RuntimeValue::to_json).collect(),
+                    region: f.region.to_owned(),
+                    block: f.block,
+                    reg: f.reg,
+                }
             })
             .collect()
     }
@@ -532,7 +623,7 @@ impl<'a> Vm<'a> {
         let op_witnesses: Vec<OperandWitness> = operands
             .iter()
             .map(|op| {
-                let val = state.read(op);
+                let val = state.read(&self.call_args_stack, op);
                 OperandWitness {
                     reference: op.to_wire_label(),
                     ty: val.runtime_type().to_json(),
@@ -541,10 +632,12 @@ impl<'a> Vm<'a> {
             })
             .collect();
 
+        let entry_slice =
+            &self.call_args_stack[state.params_start..state.params_start + state.params_len];
         let witness = FailureWitness {
-            entry_args: state.params.iter().map(RuntimeValue::to_json).collect(),
+            entry_args: entry_slice.iter().map(RuntimeValue::to_json).collect(),
             operands: op_witnesses,
-            frame_locals: state.snapshot_locals(),
+            frame_locals: state.snapshot_locals(&self.call_args_stack),
             call_stack: self.build_stack_witness(),
         };
 
@@ -560,22 +653,32 @@ impl<'a> Vm<'a> {
         node: &Node,
         region: &Region,
         region_name: &'static str,
-        params: &[RuntimeValue],
+        params_range: (usize, usize),
         ret_val: Option<&RuntimeValue>,
         caller_dec_for_self: Option<i64>,
     ) -> Result<RuntimeValue, Diagnostic> {
+        let (params_start, params_len) = params_range;
         let reg_len = region.register_count();
+        let mut regs = self.reg_pool.pop().unwrap_or_default();
+        regs.clear();
+        regs.resize(reg_len, None);
+        let mut block_params = self.bparam_pool.pop().unwrap_or_default();
+        block_params.clear();
+        let mut scratch_params = self.bparam_pool.pop().unwrap_or_default();
+        scratch_params.clear();
+
         let mut state = RegionState {
             region_name,
-            params,
+            params_start,
+            params_len,
             ret_val,
-            block_params: Vec::new(),
-            regs: vec![None; reg_len],
+            block_params,
+            regs,
             cur_block: 0,
         };
 
-        let has_loops = region.blocks.iter().any(|b| b.is_loop);
-        let dom = if has_loops {
+        let has_loop_dec = region.blocks.iter().any(|b| b.is_loop && b.dec.is_some());
+        let dom = if has_loop_dec {
             Some(
                 self.dom_cache
                     .entry((node.id, region_name))
@@ -585,7 +688,7 @@ impl<'a> Vm<'a> {
         } else {
             None
         };
-        let mut loop_last_dec: Vec<Option<i64>> = if has_loops {
+        let mut loop_last_dec: Vec<Option<i64>> = if has_loop_dec {
             vec![None; region.blocks.len()]
         } else {
             Vec::new()
@@ -595,11 +698,6 @@ impl<'a> Vm<'a> {
         loop {
             let b_idx = state.cur_block;
             let block = &region.blocks[b_idx];
-            if let Some(top) = self.frames.last_mut() {
-                top.region = region_name;
-                top.block = b_idx as u32;
-                top.reg = None;
-            }
             if self.config.record_trace {
                 self.record_event(TraceEvent::Block {
                     node_id: node.id.to_hex(),
@@ -615,9 +713,6 @@ impl<'a> Vm<'a> {
 
             // Execute flat SSA instructions in block
             for inst in &block.insts {
-                if let Some(top) = self.frames.last_mut() {
-                    top.reg = Some(inst.dst);
-                }
                 self.tick(node, || state.inst_coord(inst), &state)?;
                 let val = self.exec_inst(node, region, inst, &state, caller_dec_for_self)?;
                 state.regs[inst.dst as usize] = Some(val);
@@ -626,7 +721,7 @@ impl<'a> Vm<'a> {
             // Enforce loop invariant & decreasing variant on loop headers
             let bcoord = || Coord::block(region_name, b_idx as u32);
             if let Some(inv_op) = &block.inv {
-                if state.read(inv_op) == RuntimeValue::Bool(false) {
+                if state.read(&self.call_args_stack, inv_op) == RuntimeValue::Bool(false) {
                     return Err(self.fail(
                         node,
                         "E_LOOP_INVARIANT",
@@ -639,7 +734,8 @@ impl<'a> Vm<'a> {
             }
             if block.is_loop {
                 if let Some(dec_op) = &block.dec {
-                    let RuntimeValue::I64(curr_dec) = state.read(dec_op) else {
+                    let RuntimeValue::I64(curr_dec) = state.read(&self.call_args_stack, dec_op)
+                    else {
                         return Err(self.fail(
                             node,
                             "E_RUNTIME",
@@ -697,12 +793,23 @@ impl<'a> Vm<'a> {
             let tcoord = || Coord::term(region_name, b_idx as u32, block.term.name());
             self.tick(node, tcoord, &state)?;
             match &block.term {
-                Terminator::Ret(op) => return Ok(state.read(op)),
+                Terminator::Ret(op) => {
+                    let ret = state.read(&self.call_args_stack, op);
+                    state.regs.clear();
+                    self.reg_pool.push(state.regs);
+                    state.block_params.clear();
+                    self.bparam_pool.push(state.block_params);
+                    scratch_params.clear();
+                    self.bparam_pool.push(scratch_params);
+                    return Ok(ret);
+                }
                 Terminator::Jmp(target) => {
-                    let next_params: Vec<RuntimeValue> =
-                        target.args.iter().map(|a| state.read(a)).collect();
+                    scratch_params.clear();
+                    for a in &target.args {
+                        scratch_params.push(state.read(&self.call_args_stack, a));
+                    }
                     prev_block = Some(b_idx);
-                    state.block_params = next_params;
+                    std::mem::swap(&mut state.block_params, &mut scratch_params);
                     state.cur_block = target.block as usize;
                 }
                 Terminator::Br {
@@ -710,36 +817,46 @@ impl<'a> Vm<'a> {
                     then_target,
                     else_target,
                 } => {
-                    let target = match state.read(cond) {
-                        RuntimeValue::Bool(true) => then_target,
-                        RuntimeValue::Bool(false) => else_target,
+                    let target = match cond {
+                        Operand::Bool(true) => then_target,
+                        Operand::Bool(false) => else_target,
+                        _ => match state.read_ref(&self.call_args_stack, cond) {
+                            Some(RuntimeValue::Bool(true)) => then_target,
+                            Some(RuntimeValue::Bool(false)) => else_target,
+                            _ => {
+                                return Err(self.fail(
+                                    node,
+                                    "E_RUNTIME",
+                                    "non-bool branch condition",
+                                    tcoord(),
+                                    std::slice::from_ref(cond),
+                                    &state,
+                                ));
+                            }
+                        },
+                    };
+                    scratch_params.clear();
+                    for a in &target.args {
+                        scratch_params.push(state.read(&self.call_args_stack, a));
+                    }
+                    prev_block = Some(b_idx);
+                    std::mem::swap(&mut state.block_params, &mut scratch_params);
+                    state.cur_block = target.block as usize;
+                }
+                Terminator::Match { scrutinee, arms } => {
+                    let (tag, payload_val) = match state.read_ref(&self.call_args_stack, scrutinee)
+                    {
+                        Some(RuntimeValue::Sum { tag, payload, .. }) => (*tag, (**payload).clone()),
                         _ => {
                             return Err(self.fail(
                                 node,
                                 "E_RUNTIME",
-                                "non-bool branch condition",
+                                "non-sum match scrutinee",
                                 tcoord(),
-                                std::slice::from_ref(cond),
+                                std::slice::from_ref(scrutinee),
                                 &state,
                             ));
                         }
-                    };
-                    let next_params: Vec<RuntimeValue> =
-                        target.args.iter().map(|a| state.read(a)).collect();
-                    prev_block = Some(b_idx);
-                    state.block_params = next_params;
-                    state.cur_block = target.block as usize;
-                }
-                Terminator::Match { scrutinee, arms } => {
-                    let RuntimeValue::Sum { tag, payload, .. } = state.read(scrutinee) else {
-                        return Err(self.fail(
-                            node,
-                            "E_RUNTIME",
-                            "non-sum match scrutinee",
-                            tcoord(),
-                            std::slice::from_ref(scrutinee),
-                            &state,
-                        ));
                     };
                     let Some(target) = arms.get(tag as usize) else {
                         return Err(self.fail(
@@ -751,13 +868,13 @@ impl<'a> Vm<'a> {
                             &state,
                         ));
                     };
-                    let mut next_params = Vec::with_capacity(1 + target.args.len());
-                    next_params.push((*payload).clone());
+                    scratch_params.clear();
+                    scratch_params.push(payload_val);
                     for a in &target.args {
-                        next_params.push(state.read(a));
+                        scratch_params.push(state.read(&self.call_args_stack, a));
                     }
                     prev_block = Some(b_idx);
-                    state.block_params = next_params;
+                    std::mem::swap(&mut state.block_params, &mut scratch_params);
                     state.cur_block = target.block as usize;
                 }
                 Terminator::Trap(reason) => {
@@ -785,10 +902,11 @@ impl<'a> Vm<'a> {
         caller_dec_for_self: Option<i64>,
     ) -> Result<RuntimeValue, Diagnostic> {
         let coord = || state.inst_coord(inst);
+        let args_stack = &self.call_args_stack;
         let i64_val = |op: &Operand| -> i64 {
             match op {
                 Operand::I64(n) => *n,
-                _ => match state.read_ref(op) {
+                _ => match state.read_ref(args_stack, op) {
                     Some(RuntimeValue::I64(n)) => *n,
                     other => panic!("typechecked VM expected i64, got {other:?}"),
                 },
@@ -797,7 +915,7 @@ impl<'a> Vm<'a> {
         let bool_val = |op: &Operand| -> bool {
             match op {
                 Operand::Bool(b) => *b,
-                _ => match state.read_ref(op) {
+                _ => match state.read_ref(args_stack, op) {
                     Some(RuntimeValue::Bool(b)) => *b,
                     other => panic!("typechecked VM expected bool, got {other:?}"),
                 },
@@ -807,7 +925,7 @@ impl<'a> Vm<'a> {
         match &inst.op {
             InstOp::ConstStr(s) => Ok(RuntimeValue::str(s.clone())),
             InstOp::ConstBytes(b) => Ok(RuntimeValue::bytes(b.clone())),
-            InstOp::Copy(a) => Ok(state.read(a)),
+            InstOp::Copy(a) => Ok(state.read(args_stack, a)),
 
             InstOp::Add(a, b) => i64_val(a)
                 .checked_add(i64_val(b))
@@ -931,8 +1049,8 @@ impl<'a> Vm<'a> {
                 ))
             }
 
-            InstOp::Eq(a, b) => Ok(RuntimeValue::Bool(state.read(a) == state.read(b))),
-            InstOp::Ne(a, b) => Ok(RuntimeValue::Bool(state.read(a) != state.read(b))),
+            InstOp::Eq(a, b) => Ok(RuntimeValue::Bool(state.eq_operands(args_stack, a, b))),
+            InstOp::Ne(a, b) => Ok(RuntimeValue::Bool(!state.eq_operands(args_stack, a, b))),
             InstOp::Lt(a, b) => Ok(RuntimeValue::Bool(i64_val(a) < i64_val(b))),
             InstOp::Le(a, b) => Ok(RuntimeValue::Bool(i64_val(a) <= i64_val(b))),
             InstOp::Gt(a, b) => Ok(RuntimeValue::Bool(i64_val(a) > i64_val(b))),
@@ -943,9 +1061,9 @@ impl<'a> Vm<'a> {
             InstOp::Or(a, b) => Ok(RuntimeValue::Bool(bool_val(a) || bool_val(b))),
             InstOp::Sel(c, t, f) => {
                 if bool_val(c) {
-                    Ok(state.read(t))
+                    Ok(state.read(args_stack, t))
                 } else {
-                    Ok(state.read(f))
+                    Ok(state.read(args_stack, f))
                 }
             }
 
@@ -954,96 +1072,92 @@ impl<'a> Vm<'a> {
                     Ok(RuntimeValue::Unit)
                 } else {
                     Ok(RuntimeValue::tuple(
-                        ops.iter().map(|o| state.read(o)).collect(),
+                        ops.iter().map(|o| state.read(args_stack, o)).collect(),
                     ))
                 }
             }
-            InstOp::Proj(idx, tup) => match state.read_ref(tup) {
+            InstOp::Proj(idx, tup) => match state.read_ref(args_stack, tup) {
                 Some(RuntimeValue::Tuple(items)) => Ok(items[*idx as usize].clone()),
                 _ => unreachable!("checked tuple"),
             },
-            InstOp::Inj(idx, ty, val) => {
-                Ok(RuntimeValue::sum(*idx, ty.canonicalize(), state.read(val)))
-            }
+            InstOp::Inj(idx, ty, val) => Ok(RuntimeValue::sum(
+                *idx,
+                ty.canonicalize(),
+                state.read(args_stack, val),
+            )),
 
-            InstOp::StrLen(s) => match state.read_ref(s) {
+            InstOp::StrLen(s) => match state.read_ref(args_stack, s) {
                 Some(RuntimeValue::Str(text)) => Ok(RuntimeValue::I64(text.len() as i64)),
                 _ => unreachable!(),
             },
-            InstOp::BytesLen(b) => match state.read_ref(b) {
+            InstOp::BytesLen(b) => match state.read_ref(args_stack, b) {
                 Some(RuntimeValue::Bytes(bytes)) => Ok(RuntimeValue::I64(bytes.len() as i64)),
                 _ => unreachable!(),
             },
-            InstOp::StrConcat(a, b) => match (state.read(a), state.read_ref(b)) {
-                (RuntimeValue::Str(mut left), Some(RuntimeValue::Str(right))) => {
-                    Rc::make_mut(&mut left).push_str(right);
-                    Ok(RuntimeValue::Str(left))
+            InstOp::StrConcat(a, b) => {
+                match (state.read(args_stack, a), state.read_ref(args_stack, b)) {
+                    (RuntimeValue::Str(mut left), Some(RuntimeValue::Str(right))) => {
+                        Rc::make_mut(&mut left).push_str(right);
+                        Ok(RuntimeValue::Str(left))
+                    }
+                    _ => unreachable!(),
                 }
-                _ => unreachable!(),
-            },
-            InstOp::BytesConcat(a, b) => match (state.read(a), state.read_ref(b)) {
-                (RuntimeValue::Bytes(mut left), Some(RuntimeValue::Bytes(right))) => {
-                    Rc::make_mut(&mut left).extend_from_slice(right);
-                    Ok(RuntimeValue::Bytes(left))
+            }
+            InstOp::BytesConcat(a, b) => {
+                match (state.read(args_stack, a), state.read_ref(args_stack, b)) {
+                    (RuntimeValue::Bytes(mut left), Some(RuntimeValue::Bytes(right))) => {
+                        Rc::make_mut(&mut left).extend_from_slice(right);
+                        Ok(RuntimeValue::Bytes(left))
+                    }
+                    _ => unreachable!(),
                 }
-                _ => unreachable!(),
-            },
+            }
             InstOp::StrSlice(s, lo, hi) => {
-                let Some(RuntimeValue::Str(text)) = state.read_ref(s) else {
+                let Some(RuntimeValue::Str(text)) = state.read_ref(args_stack, s) else {
                     unreachable!()
                 };
                 let l = i64_val(lo);
                 let h = i64_val(hi);
                 if l < 0 || h < l || (h as usize) > text.len() {
-                    return Ok(RuntimeValue::option_none(Type::Str));
+                    return Ok(RuntimeValue::option_none_str());
                 }
                 match text.get((l as usize)..(h as usize)) {
-                    Some(sub) => Ok(RuntimeValue::option_some(
-                        Type::Str,
-                        RuntimeValue::str(sub.to_owned()),
-                    )),
-                    None => Ok(RuntimeValue::option_none(Type::Str)),
+                    Some(sub) => Ok(RuntimeValue::option_some_str(sub.to_owned())),
+                    None => Ok(RuntimeValue::option_none_str()),
                 }
             }
             InstOp::BytesSlice(b, lo, hi) => {
-                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(b) else {
+                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(args_stack, b) else {
                     unreachable!()
                 };
                 let l = i64_val(lo);
                 let h = i64_val(hi);
                 if l < 0 || h < l || (h as usize) > bytes.len() {
-                    return Ok(RuntimeValue::option_none(Type::Bytes));
+                    return Ok(RuntimeValue::option_none_bytes());
                 }
-                Ok(RuntimeValue::option_some(
-                    Type::Bytes,
-                    RuntimeValue::bytes(bytes[(l as usize)..(h as usize)].to_vec()),
+                Ok(RuntimeValue::option_some_bytes(
+                    bytes[(l as usize)..(h as usize)].to_vec(),
                 ))
             }
             InstOp::ByteAt(b, idx) => {
-                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(b) else {
+                let Some(RuntimeValue::Bytes(bytes)) = state.read_ref(args_stack, b) else {
                     unreachable!()
                 };
                 let i = i64_val(idx);
                 if i < 0 || (i as usize) >= bytes.len() {
-                    Ok(RuntimeValue::option_none(Type::I64))
+                    Ok(RuntimeValue::option_none_i64())
                 } else {
-                    Ok(RuntimeValue::option_some(
-                        Type::I64,
-                        RuntimeValue::I64(i64::from(bytes[i as usize])),
-                    ))
+                    Ok(RuntimeValue::option_some_u8(bytes[i as usize]))
                 }
             }
-            InstOp::StrToBytes(s) => match state.read_ref(s) {
+            InstOp::StrToBytes(s) => match state.read_ref(args_stack, s) {
                 Some(RuntimeValue::Str(text)) => Ok(RuntimeValue::bytes(text.as_bytes().to_vec())),
                 _ => unreachable!(),
             },
-            InstOp::BytesToStr(b) => match state.read_ref(b) {
+            InstOp::BytesToStr(b) => match state.read_ref(args_stack, b) {
                 Some(RuntimeValue::Bytes(bytes)) => match std::str::from_utf8(bytes) {
-                    Ok(s) => Ok(RuntimeValue::option_some(
-                        Type::Str,
-                        RuntimeValue::str(s.to_owned()),
-                    )),
-                    Err(_) => Ok(RuntimeValue::option_none(Type::Str)),
+                    Ok(s) => Ok(RuntimeValue::option_some_str(s.to_owned())),
+                    Err(_) => Ok(RuntimeValue::option_none_str()),
                 },
                 _ => unreachable!(),
             },
@@ -1054,20 +1168,20 @@ impl<'a> Vm<'a> {
             )),
             InstOp::ListOf(ty, ops) => Ok(RuntimeValue::list(
                 ty.canonicalize(),
-                ops.iter().map(|o| state.read(o)).collect(),
+                ops.iter().map(|o| state.read(args_stack, o)).collect(),
             )),
-            InstOp::ListLen(xs) => match state.read_ref(xs) {
+            InstOp::ListLen(xs) => match state.read_ref(args_stack, xs) {
                 Some(RuntimeValue::List(_, items)) => Ok(RuntimeValue::I64(items.len() as i64)),
                 _ => unreachable!(),
             },
-            InstOp::ListPush(xs, v) => match state.read(xs) {
+            InstOp::ListPush(xs, v) => match state.read(args_stack, xs) {
                 RuntimeValue::List(ty, mut items) => {
-                    items.push(state.read(v));
+                    items.push(state.read(args_stack, v));
                     Ok(RuntimeValue::List(ty, items))
                 }
                 _ => unreachable!(),
             },
-            InstOp::ListGet(xs, idx) => match state.read_ref(xs) {
+            InstOp::ListGet(xs, idx) => match state.read_ref(args_stack, xs) {
                 Some(RuntimeValue::List(ty, items)) => {
                     let i = i64_val(idx);
                     if i < 0 {
@@ -1080,11 +1194,11 @@ impl<'a> Vm<'a> {
                 }
                 _ => unreachable!(),
             },
-            InstOp::ListSet(xs, idx, v) => match state.read(xs) {
+            InstOp::ListSet(xs, idx, v) => match state.read(args_stack, xs) {
                 RuntimeValue::List(ty, mut items) => {
                     let i = i64_val(idx);
                     let list_ty = Type::List(Box::new((*ty).clone()));
-                    if i < 0 || !items.set(i as usize, state.read(v)) {
+                    if i < 0 || !items.set(i as usize, state.read(args_stack, v)) {
                         Ok(RuntimeValue::option_none(list_ty))
                     } else {
                         Ok(RuntimeValue::option_some(
@@ -1101,15 +1215,15 @@ impl<'a> Vm<'a> {
                 v.canonicalize(),
                 BTreeMap::new(),
             )),
-            InstOp::MapLen(m) => match state.read_ref(m) {
+            InstOp::MapLen(m) => match state.read_ref(args_stack, m) {
                 Some(RuntimeValue::Map(_, _, entries)) => {
                     Ok(RuntimeValue::I64(entries.len() as i64))
                 }
                 _ => unreachable!(),
             },
-            InstOp::MapGet(m, k) => match state.read_ref(m) {
+            InstOp::MapGet(m, k) => match state.read_ref(args_stack, m) {
                 Some(RuntimeValue::Map(_, vty, entries)) => {
-                    let key = state.read(k);
+                    let key = state.read(args_stack, k);
                     match entries.get(&key) {
                         Some(val) => Ok(RuntimeValue::option_some((**vty).clone(), val.clone())),
                         None => Ok(RuntimeValue::option_none((**vty).clone())),
@@ -1117,22 +1231,23 @@ impl<'a> Vm<'a> {
                 }
                 _ => unreachable!(),
             },
-            InstOp::MapPut(m, k, v) => match state.read(m) {
+            InstOp::MapPut(m, k, v) => match state.read(args_stack, m) {
                 RuntimeValue::Map(kty, vty, mut entries) => {
-                    Rc::make_mut(&mut entries).insert(state.read(k), state.read(v));
+                    Rc::make_mut(&mut entries)
+                        .insert(state.read(args_stack, k), state.read(args_stack, v));
                     Ok(RuntimeValue::Map(kty, vty, entries))
                 }
                 _ => unreachable!(),
             },
-            InstOp::MapDel(m, k) => match state.read(m) {
+            InstOp::MapDel(m, k) => match state.read(args_stack, m) {
                 RuntimeValue::Map(kty, vty, mut entries) => {
-                    let key = state.read(k);
+                    let key = state.read(args_stack, k);
                     Rc::make_mut(&mut entries).remove(&key);
                     Ok(RuntimeValue::Map(kty, vty, entries))
                 }
                 _ => unreachable!(),
             },
-            InstOp::MapKeys(m) => match state.read_ref(m) {
+            InstOp::MapKeys(m) => match state.read_ref(args_stack, m) {
                 Some(RuntimeValue::Map(kty, _, entries)) => Ok(RuntimeValue::List(
                     kty.clone(),
                     PersistentList::from_vec(entries.keys().cloned().collect()),
@@ -1153,13 +1268,29 @@ impl<'a> Vm<'a> {
                         (c, same_scc)
                     }
                 };
-                let args: Vec<RuntimeValue> = arg_ops.iter().map(|o| state.read(o)).collect();
+                if let Some(top) = self.frames.last_mut() {
+                    top.region = state.region_name;
+                    top.block = state.cur_block as u32;
+                    top.reg = Some(inst.dst);
+                }
+                let args_start = self.call_args_stack.len();
+                self.call_args_stack.reserve(arg_ops.len());
+                for o in arg_ops {
+                    let val = state.read(&self.call_args_stack, o);
+                    self.call_args_stack.push(val);
+                }
                 let caller_dec = if is_same_scc {
                     caller_dec_for_self
                 } else {
                     None
                 };
-                self.invoke_fn(callee, args, caller_dec, Some((node, inst, state, arg_ops)))
+                self.invoke_fn(
+                    callee,
+                    args_start,
+                    arg_ops.len(),
+                    caller_dec,
+                    Some((node, inst, state, arg_ops)),
+                )
             }
 
             InstOp::Emit(a) => {
@@ -1175,7 +1306,8 @@ impl<'a> Vm<'a> {
                         )
                         .detail("capability", "io.out"));
                 }
-                self.output.push_str(&state.read(a).display());
+                let disp = state.read(&self.call_args_stack, a).display();
+                self.output.push_str(&disp);
                 self.output.push('\n');
                 Ok(RuntimeValue::Unit)
             }
@@ -1216,16 +1348,13 @@ impl<'a> Vm<'a> {
                 Ok(RuntimeValue::I64(0))
             }
             InstOp::FsRead(key_op) => {
-                let RuntimeValue::Str(key) = state.read(key_op) else {
+                let RuntimeValue::Str(key) = state.read(&self.call_args_stack, key_op) else {
                     unreachable!()
                 };
                 if !self.mocks.mocks.fs.is_empty() {
                     return Ok(match self.mocks.mocks.fs.get(key.as_str()) {
-                        Some(blob) => RuntimeValue::option_some(
-                            Type::Bytes,
-                            RuntimeValue::bytes(blob.clone()),
-                        ),
-                        None => RuntimeValue::option_none(Type::Bytes),
+                        Some(blob) => RuntimeValue::option_some_bytes(blob.clone()),
+                        None => RuntimeValue::option_none_bytes(),
                     });
                 }
                 if !self.config.allowed_capabilities.contains(&Effect::FsRead) {
@@ -1240,10 +1369,10 @@ impl<'a> Vm<'a> {
                         )
                         .detail("capability", "fs.read"));
                 }
-                Ok(RuntimeValue::option_none(Type::Bytes))
+                Ok(RuntimeValue::option_none_bytes())
             }
             InstOp::NetCall(ep_op, payload_op) => {
-                let RuntimeValue::Str(ep) = state.read(ep_op) else {
+                let RuntimeValue::Str(ep) = state.read(&self.call_args_stack, ep_op) else {
                     unreachable!()
                 };
                 if !self.mocks.mocks.net.is_empty() {
@@ -1321,11 +1450,13 @@ impl<'a> Vm<'a> {
     fn invoke_fn(
         &mut self,
         callee: &Node,
-        args: Vec<RuntimeValue>,
+        args_start: usize,
+        args_len: usize,
         caller_dec: Option<i64>,
         caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
         if self.frames.len() >= self.config.max_depth {
+            self.call_args_stack.truncate(args_start);
             if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
                     .fail(
@@ -1349,17 +1480,22 @@ impl<'a> Vm<'a> {
 
         let depth = self.frames.len();
         if self.config.record_trace {
+            let args_json: Vec<Value> = self.call_args_stack[args_start..args_start + args_len]
+                .iter()
+                .map(RuntimeValue::to_json)
+                .collect();
             self.record_event(TraceEvent::Call {
                 depth,
                 node_id: callee.id.to_hex(),
                 alias: self.module.primary_alias(&callee.id).map(str::to_owned),
-                args: args.iter().map(RuntimeValue::to_json).collect(),
+                args: args_json,
             });
         }
 
         self.frames.push(ActiveFrame {
             node_id: callee.id,
-            args: args.clone(),
+            args_start,
+            args_len,
             region: "entry",
             block: 0,
             reg: None,
@@ -1384,11 +1520,17 @@ impl<'a> Vm<'a> {
             if !elide_pre {
                 if let Some(pre) = &callee.pre {
                     self.in_contract_depth += 1;
-                    let pre_res = self.eval_region(callee, pre, "pre", &args, None, None);
+                    let pre_res =
+                        self.eval_region(callee, pre, "pre", (args_start, args_len), None, None);
                     self.in_contract_depth -= 1;
                     let ok = pre_res?;
                     if ok == RuntimeValue::Bool(false) {
-                        let dummy = RegionState::empty_entry("pre", &args);
+                        let dummy = RegionState::empty_entry("pre", args_start, args_len);
+                        let args_json: Vec<Value> = self.call_args_stack
+                            [args_start..args_start + args_len]
+                            .iter()
+                            .map(RuntimeValue::to_json)
+                            .collect();
                         return Err(self
                             .fail(
                                 callee,
@@ -1398,10 +1540,7 @@ impl<'a> Vm<'a> {
                                 &[],
                                 &dummy,
                             )
-                            .detail(
-                                "arguments",
-                                Value::Array(args.iter().map(RuntimeValue::to_json).collect()),
-                            ));
+                            .detail("arguments", Value::Array(args_json)));
                     }
                 }
             }
@@ -1409,14 +1548,15 @@ impl<'a> Vm<'a> {
             // 2. Termination variant (`dec`) check across recursive/SCC edges
             let my_dec = if let Some(dec_reg) = &callee.dec {
                 self.in_contract_depth += 1;
-                let dec_res = self.eval_region(callee, dec_reg, "dec", &args, None, None);
+                let dec_res =
+                    self.eval_region(callee, dec_reg, "dec", (args_start, args_len), None, None);
                 self.in_contract_depth -= 1;
                 let val = dec_res?;
                 let RuntimeValue::I64(d) = val else {
                     unreachable!("checked i64 dec")
                 };
                 if let Some(prev_d) = caller_dec {
-                    let dummy = RegionState::empty_entry("dec", &args);
+                    let dummy = RegionState::empty_entry("dec", args_start, args_len);
                     if d < 0 {
                         return Err(self
                             .fail(
@@ -1453,17 +1593,25 @@ impl<'a> Vm<'a> {
 
             // 3. Body execution
             let body = callee.body.as_ref().expect("checked body");
-            let ret = self.eval_region(callee, body, "body", &args, None, my_dec)?;
+            let ret =
+                self.eval_region(callee, body, "body", (args_start, args_len), None, my_dec)?;
 
             // 4. Postcondition check
             if !elide_post {
                 if let Some(post) = &callee.post {
                     self.in_contract_depth += 1;
-                    let post_res = self.eval_region(callee, post, "post", &args, Some(&ret), None);
+                    let post_res = self.eval_region(
+                        callee,
+                        post,
+                        "post",
+                        (args_start, args_len),
+                        Some(&ret),
+                        None,
+                    );
                     self.in_contract_depth -= 1;
                     let ok = post_res?;
                     if ok == RuntimeValue::Bool(false) {
-                        let dummy = RegionState::empty_entry("post", &args);
+                        let dummy = RegionState::empty_entry("post", args_start, args_len);
                         return Err(self
                             .fail(
                                 callee,
@@ -1482,6 +1630,7 @@ impl<'a> Vm<'a> {
         })();
 
         self.frames.pop();
+        self.call_args_stack.truncate(args_start);
         if self.config.record_trace {
             if let Ok(val) = &outcome {
                 self.record_event(TraceEvent::Return {
@@ -1500,7 +1649,10 @@ impl<'a> Vm<'a> {
         func: &Node,
         args: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, Diagnostic> {
-        self.invoke_fn(func, args, None, None)
+        let args_start = self.call_args_stack.len();
+        let args_len = args.len();
+        self.call_args_stack.extend(args);
+        self.invoke_fn(func, args_start, args_len, None, None)
     }
 
     pub fn exec_test(mut self, test: &Node) -> TestResult {
@@ -1531,14 +1683,15 @@ impl<'a> Vm<'a> {
 
         self.frames.push(ActiveFrame {
             node_id: test.id,
-            args: Vec::new(),
+            args_start: 0,
+            args_len: 0,
             region: "body",
             block: 0,
             reg: None,
         });
 
         let body = test.body.as_ref().expect("checked test body");
-        let res = self.eval_region(test, body, "body", &[], None, None);
+        let res = self.eval_region(test, body, "body", (0, 0), None, None);
         self.frames.pop();
 
         let trace = self.config.record_trace.then_some(self.trace);
@@ -1573,18 +1726,23 @@ impl<'a> Vm<'a> {
         func: &Node,
         args: Vec<RuntimeValue>,
     ) -> (FnEvalOutcome, Option<ExecutionTrace>) {
+        let args_start = self.call_args_stack.len();
+        let args_len = args.len();
+        self.call_args_stack.extend(args);
         if let Some(pre) = &func.pre {
             self.frames.push(ActiveFrame {
                 node_id: func.id,
-                args: args.clone(),
+                args_start,
+                args_len,
                 region: "pre",
                 block: 0,
                 reg: None,
             });
-            let pre_res = self.eval_region(func, pre, "pre", &args, None, None);
+            let pre_res = self.eval_region(func, pre, "pre", (args_start, args_len), None, None);
             self.frames.pop();
             match pre_res {
                 Ok(RuntimeValue::Bool(false)) => {
+                    self.call_args_stack.truncate(args_start);
                     return (
                         FnEvalOutcome::PreRejected,
                         self.config.record_trace.then_some(self.trace),
@@ -1592,6 +1750,7 @@ impl<'a> Vm<'a> {
                 }
                 Ok(_) => {}
                 Err(diag) => {
+                    self.call_args_stack.truncate(args_start);
                     return (
                         FnEvalOutcome::Failed(diag),
                         self.config.record_trace.then_some(self.trace),
@@ -1600,7 +1759,7 @@ impl<'a> Vm<'a> {
             }
         }
 
-        let res = self.invoke_fn(func, args, None, None);
+        let res = self.invoke_fn(func, args_start, args_len, None, None);
         let trace = self.config.record_trace.then_some(self.trace);
         match res {
             Ok(val) => (FnEvalOutcome::Returned(val), trace),
@@ -1611,18 +1770,20 @@ impl<'a> Vm<'a> {
 
 struct RegionState<'a> {
     region_name: &'static str,
-    params: &'a [RuntimeValue],
+    params_start: usize,
+    params_len: usize,
     ret_val: Option<&'a RuntimeValue>,
     block_params: Vec<RuntimeValue>,
     regs: Vec<Option<RuntimeValue>>,
     cur_block: usize,
 }
 
-impl<'a> RegionState<'a> {
-    fn empty_entry(region_name: &'static str, params: &'a [RuntimeValue]) -> Self {
+impl RegionState<'_> {
+    fn empty_entry(region_name: &'static str, params_start: usize, params_len: usize) -> Self {
         Self {
             region_name,
-            params,
+            params_start,
+            params_len,
             ret_val: None,
             block_params: Vec::new(),
             regs: Vec::new(),
@@ -1639,10 +1800,14 @@ impl<'a> RegionState<'a> {
         )
     }
 
-    fn read_ref(&self, op: &Operand) -> Option<&RuntimeValue> {
+    fn read_ref<'b>(
+        &'b self,
+        args_stack: &'b [RuntimeValue],
+        op: &Operand,
+    ) -> Option<&'b RuntimeValue> {
         match op {
             Operand::Unit | Operand::Bool(_) | Operand::I64(_) => None,
-            Operand::Param(i) => Some(&self.params[*i as usize]),
+            Operand::Param(i) => Some(&args_stack[self.params_start + (*i as usize)]),
             Operand::Ret => Some(self.ret_val.expect("$ret bound in post")),
             Operand::BlockParam(i) => Some(&self.block_params[*i as usize]),
             Operand::Reg(r) => Some(
@@ -1653,12 +1818,12 @@ impl<'a> RegionState<'a> {
         }
     }
 
-    fn read(&self, op: &Operand) -> RuntimeValue {
+    fn read(&self, args_stack: &[RuntimeValue], op: &Operand) -> RuntimeValue {
         match op {
             Operand::Unit => RuntimeValue::Unit,
             Operand::Bool(b) => RuntimeValue::Bool(*b),
             Operand::I64(n) => RuntimeValue::I64(*n),
-            Operand::Param(i) => self.params[*i as usize].clone(),
+            Operand::Param(i) => args_stack[self.params_start + (*i as usize)].clone(),
             Operand::Ret => self.ret_val.expect("$ret bound in post").clone(),
             Operand::BlockParam(i) => self.block_params[*i as usize].clone(),
             Operand::Reg(r) => self.regs[*r as usize]
@@ -1668,9 +1833,31 @@ impl<'a> RegionState<'a> {
         }
     }
 
-    fn snapshot_locals(&self) -> BTreeMap<String, Value> {
+    fn eq_operands(&self, args_stack: &[RuntimeValue], a: &Operand, b: &Operand) -> bool {
+        match (a, b) {
+            (Operand::I64(x), Operand::I64(y)) => x == y,
+            (Operand::Bool(x), Operand::Bool(y)) => x == y,
+            (Operand::Unit, Operand::Unit) => true,
+            (Operand::I64(x), other) | (other, Operand::I64(x)) => {
+                matches!(self.read_ref(args_stack, other), Some(RuntimeValue::I64(y)) if x == y)
+            }
+            (Operand::Bool(x), other) | (other, Operand::Bool(x)) => {
+                matches!(self.read_ref(args_stack, other), Some(RuntimeValue::Bool(y)) if x == y)
+            }
+            (Operand::Unit, other) | (other, Operand::Unit) => {
+                matches!(self.read_ref(args_stack, other), Some(RuntimeValue::Unit))
+            }
+            _ => match (self.read_ref(args_stack, a), self.read_ref(args_stack, b)) {
+                (Some(va), Some(vb)) => va == vb,
+                _ => false,
+            },
+        }
+    }
+
+    fn snapshot_locals(&self, args_stack: &[RuntimeValue]) -> BTreeMap<String, Value> {
         let mut map = BTreeMap::new();
-        for (i, v) in self.params.iter().enumerate() {
+        let params = &args_stack[self.params_start..self.params_start + self.params_len];
+        for (i, v) in params.iter().enumerate() {
             map.insert(format!("${i}"), v.to_json());
         }
         if let Some(ret) = self.ret_val {

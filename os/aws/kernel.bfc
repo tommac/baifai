@@ -1,0 +1,471 @@
+!bf2 baifai_aws_os
+
+; ============================================================================
+; BAIFAI OS + Beacon Webserver + AI Configurator for AWS Graviton (ARM64 UEFI)
+; 100% pure, acyclic, single-block BAIFAI functions proven total and lowered
+; directly to native AArch64 machine code (reassembled twice on Graviton at
+; boot via emitter.bfc, with zero C, zero Rust, zero Go, and zero Linux).
+; ============================================================================
+
+; --- 1. OS Executive State, Fair 6-Queue Scheduler, Capabilities & Slots ---
+; State layout (64-bit word):
+;   [0:8]   action       current kernel action for hardware shim
+;   [8:16]  ready        6 queue bits: 1=RX 2=PROTO 4=BEACON 8=NVME 16=IMDS 32=TX
+;   [16:20] cursor       rotating fairness cursor (0..5)
+;   [20:24] boot_stage   0=REBUILD 1=NVME 2=ENA 3=DHCP 4=ARP 5=IMDS 6=LIVE
+;   [24:28] imds_step    0=IDLE 1=PUT_TOK 2=GET_IID 3=GET_UDATA 4=DONE
+;   [28:32] auth_mode    0=NONE 1=IMDS_IID 2=USER_DATA 3=NVME_ROTATED
+;   [32:48] active_gen   15-bit committed NVMe bank generation (0..32767)
+;   [48:56] file_count   committed Beacon catalog file count (0..64)
+;   [56:57] staged_dirty 1 when AI has staged uncommitted file/config edits
+;   [57:58] csp_strict   1 when Beacon strict Content-Security-Policy is active
+;   [58:60] cache_mode   0=max-age=300 1=max-age=3600 2=no-cache 3=immutable
+;   [60:64] health_flags bit0=gen2 bit1=nvme bit2=ena bit3=lease
+
+fn os_initial 0:
+  (putbits (putbits (putbits 0 57 1 1) 60 4 1) 48 8 4)
+
+fn os_action 2:
+  (putbits $0 0 8 $1)
+
+; Six ready bits (0..63). Rotate by cursor (0..5), pick lowest set bit, rotate back.
+fn os_pick 2:
+  (let ((r (band $0 63))
+        (c (sel (< $1 0) 0 (sel (> $1 5) 0 $1)))
+        (dup (bor r (<< r 6)))
+        (rot (>>> dup c))
+        (low (band rot (w- 0 rot)))
+        (back (<< low c)))
+    (band (bor back (>>> back 6)) 63))
+
+; Capability table: 1=ENA_RX 2=NET_PROTO 4=BEACON_READ 8=AI_ADMIN 16=NVME_WRITE 32=ENA_TX
+fn os_grant 2:
+  (let ((ok (sel (== $0 1) 1
+            (sel (== $0 2) 2
+            (sel (== $0 4) 4
+            (sel (== $0 8) 8
+            (sel (== $0 16) 16
+            (sel (== $0 32) 32 0))))))))
+    (sel (== ok $1) ok 0))
+
+; Advance boot_stage & health_flags on hardware bring-up events:
+; $0 = state, $1 = event (1=nvme 2=ena 3=dhcp 4=arp 5=imds_tok 6=imds_iid 7=imds_udata), $2 = ok (0/1)
+fn os_boot_advance 3:
+  (let ((h (bits $0 60 4))
+        (s1 (putbits (putbits $0 20 4 1) 60 4 (sel (== $2 1) (bor h 2) h)))
+        (s2 (putbits (putbits $0 20 4 2) 60 4 (sel (== $2 1) (bor h 4) h)))
+        (s3 (sel (== $2 1) (putbits (putbits $0 20 4 4) 60 4 (bor h 8)) (putbits $0 20 4 3)))
+        (s4 (sel (== $2 1) (putbits (putbits $0 20 4 5) 24 4 1) $0))
+        (s5 (sel (== $2 1) (putbits $0 24 4 2) (putbits (putbits $0 20 4 6) 24 4 4)))
+        (am (bits $0 28 4))
+        (s6 (sel (== $2 1)
+              (putbits (putbits $0 24 4 3) 28 4 (sel (== am 0) 1 am))
+              (putbits (putbits $0 20 4 6) 24 4 4)))
+        (s7 (putbits (putbits (putbits $0 20 4 6) 24 4 4) 28 4 (sel (== $2 1) 2 am))))
+    (sel (== $1 1) s1
+    (sel (== $1 2) s2
+    (sel (== $1 3) s3
+    (sel (== $1 4) s4
+    (sel (== $1 5) s5
+    (sel (== $1 6) s6
+    (sel (== $1 7) s7 $0))))))))
+
+fn slot_alloc 2:
+  (sel (< $1 0) $0 (sel (> $1 63) $0 (bor $0 (<< 1 $1))))
+
+fn slot_free 2:
+  (sel (< $1 0) $0 (sel (> $1 63) $0 (band $0 (bxor -1 (<< 1 $1)))))
+
+; --- 2. Hashing & Two-Bank Checksummed NVMe Persistent Storage ---
+; NVMe Bank Superblock Metadata word:
+;   [0:15]  gen15        wrapping 15-bit commit generation
+;   [15:16] valid        1 = committed, 0 = staging
+;   [16:24] file_count   0..64
+;   [24:48] total_bytes  0..1835008
+;   [48:52] cfg_flags    bit0=csp_strict, bit1..2=cache_mode, bit3=auth_rotated
+;   [52:64] meta_tag     12-bit integrity tag over [0:52]
+
+fn fnv_step 2:
+  (w* (bxor $0 $1) 1099511628211)
+
+fn nvme_meta_tag 1:
+  (let ((a (bits $0 0 12))
+        (b (bits $0 12 12))
+        (c (bits $0 24 12))
+        (d (bits $0 36 12))
+        (e (bits $0 48 4)))
+    (band (bxor 2748 (bxor a (bxor b (bxor c (bxor d (<< e 4)))))) 4095))
+
+fn nvme_meta_pack 4:
+  (let ((raw (putbits (putbits (putbits (putbits (putbits 0 0 15 $0)
+               15 1 (bits $3 0 1))
+               16 8 $1)
+               24 24 $2)
+               48 4 (bits $3 1 4)))
+        (tag (@nvme_meta_tag raw)))
+    (putbits raw 52 12 tag))
+
+fn nvme_meta_valid 2:
+  (let ((v (bits $0 15 1))
+        (fc (bits $0 16 8))
+        (tb (bits $0 24 24))
+        (tag (bits $0 52 12))
+        (want (@nvme_meta_tag $0)))
+    (sel (== v 1)
+      (sel (== $1 1)
+        (sel (<= fc 64)
+          (sel (<= tb 1835008)
+            (sel (== tag want) $0 0) 0) 0) 0) 0))
+
+; Recover active NVMe bank across real power loss / torn writes:
+; Returns 0 (clean boot -> default site), 1 (Bank A), or 2 (Bank B).
+fn nvme_recover 4:
+  (let ((va (@nvme_meta_valid $0 $1))
+        (vb (@nvme_meta_valid $2 $3))
+        (ga (bits va 0 15))
+        (gb (bits vb 0 15)))
+    (sel (== va 0)
+      (sel (== vb 0) 0 2)
+      (sel (== vb 0) 1
+        (sel (newer gb ga 15) 2 1))))
+
+fn nvme_target_bank 1:
+  (sel (== $0 1) 2 1)
+
+fn nvme_next_gen 1:
+  (band (w+ (bits $0 0 15) 1) 32767)
+
+; --- 3. Pure-BAIFAI Network Stack (Ethernet, ARP, IPv4, ICMP, DHCP, TCP) ---
+
+fn csum_add 2:
+  (w+ $0 (w+ (band $1 65535) (bits $1 16 16)))
+
+fn csum_final 1:
+  (let ((f1 (w+ (band $0 65535) (>>> $0 16)))
+        (f2 (w+ (band f1 65535) (>>> f1 16)))
+        (f3 (w+ (band f2 65535) (>>> f2 16))))
+    (band (bxor f3 65535) 65535))
+
+; $0 = ethertype, $1 = dst_mac48, $2 = our_mac48
+; Returns 1 = ARP (0x0806), 2 = IPv4 (0x0800), 0 = DROP
+fn eth_classify 3:
+  (let ((d (bits $1 0 48))
+        (m (bits $2 0 48))
+        (for_us (sel (== d m) 1 (sel (== d 281474976710655) 1 0))))
+    (sel (== for_us 0) 0
+      (sel (== $0 2054) 1
+      (sel (== $0 2048) 2 0))))
+
+; $0 = (valid_hdr<<16) | oper, $1 = sender_ip, $2 = target_ip, $3 = (gw_ip<<32) | our_ip
+; Returns bit0 = send ARP reply, bit1 = learn gw MAC
+fn arp_decide 4:
+  (let ((ok (bits $0 16 1))
+        (op (bits $0 0 16))
+        (our_ip (bits $3 0 32))
+        (gw_ip (bits $3 32 32))
+        (sip (bits $1 0 32))
+        (tip (bits $2 0 32))
+        (reply (sel (== op 1) (sel (!= our_ip 0) (sel (== tip our_ip) 1 0) 0) 0))
+        (learn (sel (!= gw_ip 0) (sel (== sip gw_ip) 2 0) 0)))
+    (sel (== ok 1) (bor reply learn) 0))
+
+; $0 = dst_ip32, $1 = our_ip32, $2 = proto:8
+fn ip4_dst_ok 3:
+  (let ((dip (bits $0 0 32))
+        (oip (bits $1 0 32)))
+    (sel (== dip oip) 1
+    (sel (== dip 4294967295) 1
+    (sel (== oip 0) (sel (== $2 17) 1 0) 0))))
+
+; $0 = (ver:4 << 20) | (ihl:4 << 16) | totlen:16
+; $1 = (csum_ok:1 << 8) | proto:8
+; $2 = dst_ip32, $3 = our_ip32
+; Returns 1 (ICMP), 6 (TCP), 17 (UDP), or 0 (DROP)
+fn ip4_classify 4:
+  (let ((ver (bits $0 20 4))
+        (ihl (bits $0 16 4))
+        (tot (bits $0 0 16))
+        (hlen (<< ihl 2))
+        (proto (bits $1 0 8))
+        (cok (bits $1 8 1))
+        (dok (@ip4_dst_ok $2 $3 proto))
+        (hdr_ok (sel (== ver 4) (sel (>= ihl 5) (sel (>= tot hlen) (sel (== cok 1) dok 0) 0) 0) 0)))
+    (sel (== hdr_ok 0) 0
+      (sel (== proto 1) 1
+      (sel (== proto 6) 6
+      (sel (== proto 17) 17 0)))))
+
+; $0 = (type<<8)|code, $1 = payload_len -> 1 = send Echo Reply, 0 = ignore
+fn icmp_decide 2:
+  (sel (== $0 2048) (sel (>= $1 0) (sel (<= $1 1472) 1 0) 0) 0)
+
+; DHCPv4 client state machine:
+; $0 = state (1=SELECTING 2=REQUESTING 3=BOUND), $1 = dhcp_msg_type (2=OFFER 5=ACK 6=NAK)
+; $2 = pkt_xid32, $3 = our_xid32
+; Returns 0=ignore, 1=restart_discover, 2=send_request, 3=commit_lease
+fn dhcp_decide 4:
+  (let ((same (== (bits $2 0 32) (bits $3 0 32))))
+    (sel same
+      (sel (== $0 1) (sel (== $1 2) 2 0)
+      (sel (== $0 2) (sel (== $1 5) 3 (sel (== $1 6) 1 0)) 0))
+      0))
+
+; Next-hop IPv4 routing on AWS VPC:
+; Broadcast stays broadcast; all VPC / IMDSv2 (169.254.169.254) / internet traffic routes via gw_ip.
+fn ip4_next_hop 4:
+  (let ((dst (bits $0 0 32))
+        (gw (bits $3 0 32)))
+    (sel (== dst 4294967295) 4294967295
+      (sel (!= gw 0) gw dst)))
+
+fn tcp_seq_eq 2:
+  (sel (== (bits $0 0 32) (bits $1 0 32)) 1 0)
+
+fn tcp_seq_old 2:
+  (sel (newer (bits $1 0 32) (bits $0 0 32) 32) 1 0)
+
+; In-order TCP data / FIN handling once ACKed:
+; $0 = st, $1 = is_fin, $2 = is_ack, $3 = payload_len
+fn tcp_est_data 4:
+  (sel (== $2 0) (bor $0 (<< 3 8))
+    (sel (> $3 0)
+      (bor (sel (== $1 1) 0 2) (<< 4 8))
+      (sel (== $1 1) (bor 0 (<< 5 8)) 2)))
+
+; Active TCP connection transition (SYN_RCVD / ESTABLISHED):
+; $0 = [0:8] st | [8:16] flags, $1 = in_order, $2 = is_old, $3 = payload_len
+fn tcp_active_step 4:
+  (let ((st (bits $0 0 8))
+        (fl (bits $0 8 8))
+        (is_rst (bits fl 2 1))
+        (is_syn (bits fl 1 1))
+        (is_fin (bits fl 0 1))
+        (is_ack (bits fl 4 1))
+        (data_res (@tcp_est_data st is_fin is_ack $3)))
+    (sel (== is_rst 1) 0
+    (sel (== is_syn 1)
+      (sel (== $1 1) (bor 1 (<< 2 8)) (bor st (<< 3 8)))
+      (sel (== $1 1) data_res
+        (sel (== $2 1) (bor st (<< 3 8)) st)))))
+
+; Verified TCP Port 80 Server State Machine:
+; $0 = [0:8] state (0=LISTEN 1=SYN_RCVD 2=ESTAB 3=CLOSING) | [8:16] flags | [16:17] port_ok
+; $1 = seg_seq32, $2 = rcv_nxt32, $3 = payload_len
+; Flags: FIN=1 SYN=2 RST=4 PSH=8 ACK=16
+; Returns [0:8] next_state | [8:16] tx_action:
+;   0=NONE 1=RST 2=SYN_ACK 3=ACK 4=HTTP_EVAL 5=FIN_ACK
+fn tcp_server_decide 4:
+  (let ((st (bits $0 0 8))
+        (fl (bits $0 8 8))
+        (pok (bits $0 16 1))
+        (is_rst (bits fl 2 1))
+        (is_syn (bits fl 1 1))
+        (in_order (@tcp_seq_eq $1 $2))
+        (is_old (@tcp_seq_old $1 $2))
+        (pack_listen (sel (== is_rst 1) 0
+                     (sel (== is_syn 1) (bor 1 (<< 2 8)) (<< 1 8))))
+        (pack_active (@tcp_active_step $0 in_order is_old $3)))
+    (sel (== pok 0) (sel (== is_rst 1) 0 (<< 1 8))
+      (sel (== st 0) pack_listen pack_active)))
+
+; Verified TCP Client State Machine for AWS Nitro IMDSv2 (169.254.169.254:80):
+; $0 = [0:8] state (0=IDLE 1=SYN_SENT 2=ESTAB 3=WAIT_CLOSE) | [8:16] flags
+; $1 = seg_seq32, $2 = rcv_nxt32, $3 = payload_len
+; Returns [0:8] next_state | [8:16] client_action:
+;   0=NONE 1=SEND_HTTP_REQ 2=CONSUME_DATA 3=DONE_CLOSE 4=ABORT
+fn tcp_imds_decide 4:
+  (let ((st (bits $0 0 8))
+        (fl (bits $0 8 8))
+        (is_rst (bits fl 2 1))
+        (is_syn (bits fl 1 1))
+        (is_fin (bits fl 0 1))
+        (is_ack (bits fl 4 1))
+        (in_order (@tcp_seq_eq $1 $2)))
+    (sel (== is_rst 1) (<< 4 8)
+      (sel (== st 1)
+        (sel (== is_syn 1) (sel (== is_ack 1) (bor 2 (<< 1 8)) st) st)
+        (sel (== st 2)
+          (sel (== in_order 1)
+            (sel (> $3 0)
+              (bor (sel (== is_fin 1) 0 2) (<< (sel (== is_fin 1) 3 2) 8))
+              (sel (== is_fin 1) (<< 3 8) 2))
+            2)
+          0))))
+
+; --- 4. BAIFAI Beacon Webserver, MCP Server & AI Configuration Policy ---
+; HTTP methods: 1=GET 2=HEAD 3=POST 4=PUT 5=DELETE 6=OPTIONS 0=OTHER
+; Action codes:
+;   1 = STATIC_ASSET     2 = STATIC_REDIRECT   3 = STATIC_404
+;   4 = DISCOVERY_JSON   5 = DISCOVERY_LLMS
+;   10 = ADMIN_HEALTH    11 = ADMIN_UNAUTH     12 = ADMIN_STATUS
+;   13 = ADMIN_PUT_FILE  14 = ADMIN_DEL_FILE   15 = ADMIN_GET_FILE
+;   16 = ADMIN_CONFIG    17 = ADMIN_COMMIT     18 = ADMIN_ROLLBACK
+;   19 = CORS_OPTIONS    20 = MCP_METHOD_ERR   21 = MCP_PUBLIC
+;   22 = MCP_ADMIN       23 = MCP_UNAUTH       24 = MCP_BAD_REQ
+;   30 = METHOD_NOT_ALLOWED  31 = BAD_HTTP
+
+fn beacon_method 1:
+  (sel (< $0 1) 0 (sel (> $0 6) 0 $0))
+
+; Constant-time bearer token check:
+; $0 = has_bearer (0/1), $1 = xor_lo, $2 = xor_hi, $3 = auth_ready (0/1)
+fn beacon_auth 4:
+  (let ((diff (bor $1 $2)))
+    (sel (== $3 1) (sel (== $0 1) (sel (== diff 0) 1 0) 0) 0))
+
+fn beacon_reply_pack 4:
+  (putbits (putbits (putbits (putbits 0 0 16 $0) 16 8 $1) 24 1 $2) 25 3 $3)
+
+fn beacon_conditional 2:
+  (sel (== $0 200) (sel (!= $1 0) 304 200) $0)
+
+; Route `/_baifai/*`:
+; $0 = subpath (1=health 2=status 3=site 4=config 5=commit 6=rollback 0=unknown)
+; $1 = method, $2 = authed (0/1)
+fn beacon_route_admin 3:
+  (let ((m (@beacon_method $1))
+        (body (sel (== m 2) 0 1))
+        (health (sel (== m 1) (@beacon_reply_pack 200 10 1 5)
+                (sel (== m 2) (@beacon_reply_pack 200 10 0 5)
+                (sel (== m 6) (@beacon_reply_pack 204 19 0 5)
+                              (@beacon_reply_pack 405 30 0 5)))))
+        (authed_act
+          (sel (== $0 2)
+            (sel (== m 1) (@beacon_reply_pack 200 12 1 5)
+            (sel (== m 2) (@beacon_reply_pack 200 12 0 5)
+                          (@beacon_reply_pack 405 30 0 5)))
+          (sel (== $0 3)
+            (sel (== m 4) (@beacon_reply_pack 200 13 1 5)
+            (sel (== m 5) (@beacon_reply_pack 200 14 1 5)
+            (sel (== m 1) (@beacon_reply_pack 200 15 1 5)
+            (sel (== m 2) (@beacon_reply_pack 200 15 0 5)
+                          (@beacon_reply_pack 405 30 0 5)))))
+          (sel (== $0 4)
+            (sel (== m 3) (@beacon_reply_pack 200 16 1 5) (@beacon_reply_pack 405 30 0 5))
+          (sel (== $0 5)
+            (sel (== m 3) (@beacon_reply_pack 200 17 1 5) (@beacon_reply_pack 405 30 0 5))
+          (sel (== $0 6)
+            (sel (== m 3) (@beacon_reply_pack 200 18 1 5) (@beacon_reply_pack 405 30 0 5))
+            (@beacon_reply_pack 404 3 body 5))))))))
+    (sel (== $0 1) health
+      (sel (== m 6) (@beacon_reply_pack 204 19 0 5)
+        (sel (== $2 0) (@beacon_reply_pack 401 11 body 5) authed_act))))
+
+; Route `/mcp` (Streamable HTTP Model Context Protocol):
+; $0 = method, $1 = rpc_tool_id (0=invalid, 1..5=public discovery/init/list/health, 6..12=admin tools), $2 = authed
+fn beacon_route_mcp 3:
+  (let ((m (@beacon_method $0)))
+    (sel (== m 6) (@beacon_reply_pack 204 19 0 5)
+    (sel (!= m 3) (@beacon_reply_pack 405 20 1 5)
+    (sel (<= $1 0) (@beacon_reply_pack 400 24 1 5)
+    (sel (== $1 2) (@beacon_reply_pack 202 21 0 5)
+    (sel (<= $1 5) (@beacon_reply_pack 200 21 1 5)
+    (sel (<= $1 12)
+      (sel (== $2 1) (@beacon_reply_pack 200 22 1 5) (@beacon_reply_pack 401 23 1 5))
+      (@beacon_reply_pack 400 24 1 5))))))))
+
+; Route static website & AI discovery (`/*`, `/.well-known/baifai.json`, `/llms.txt`):
+; $0 = method
+; $1 = lookup_flags: bit0=exact_hit bit1=dir_index_hit bit2=is_404_path
+; $2 = etag_match (0=none 1=exact 2=weak 3=wildcard)
+; $3 = discovery_kind (0=none 1=well_known_json 2=llms_txt)
+fn beacon_route_static 4:
+  (let ((m (@beacon_method $0))
+        (hit (bits $1 0 1))
+        (dir_hit (bits $1 1 1))
+        (is_404 (bits $1 2 1))
+        (is_get (sel (== m 1) 1 0))
+        (st200 (@beacon_conditional 200 $2))
+        (body200 (sel (== m 1) (sel (== st200 200) 1 0) 0))
+        (disc_act (sel (== $3 1) 4 5))
+        (disc_prof (sel (== $3 1) 4 2))
+        (static_res
+          (sel (== is_404 1) (@beacon_reply_pack 404 3 is_get 2)
+          (sel (== hit 1)
+            (@beacon_reply_pack st200 1 body200 2)
+            (sel (!= $3 0)
+              (@beacon_reply_pack 200 disc_act is_get disc_prof)
+              (sel (== dir_hit 1)
+                (@beacon_reply_pack 301 2 0 2)
+                (@beacon_reply_pack 404 3 is_get 2)))))))
+    (sel (== m 6) (@beacon_reply_pack 204 19 0 5)
+      (sel (== m 1) static_res
+      (sel (== m 2) static_res
+        (@beacon_reply_pack 405 30 0 2)))))
+
+; Unified Beacon top-level HTTP entry:
+; $0 = endpoint_kind:
+;   0 = malformed HTTP
+;   1 = static / discovery ($2 = lookup_flags | (etag_match<<4), $3 = discovery_kind)
+;   2 = /mcp ($2 = rpc_tool_id, $3 = authed)
+;   3..9 = /_baifai/* ($0 - 3 = subpath 0..6, $3 = authed)
+; $1 = method
+fn beacon_dispatch 4:
+  (sel (== $0 0) (@beacon_reply_pack 400 31 1 5)
+  (sel (== $0 1) (@beacon_route_static $1 (bits $2 0 4) (bits $2 4 4) $3)
+  (sel (== $0 2) (@beacon_route_mcp $1 $2 $3)
+  (sel (<= $0 9) (@beacon_route_admin (w- $0 3) $1 $3)
+    (@beacon_reply_pack 400 31 1 5)))))
+
+; Verified MIME code lookup (1..15, 0 = application/octet-stream)
+fn beacon_mime 1:
+  (sel (< $0 1) 0 (sel (> $0 15) 0 $0))
+
+; Compute Beacon response security & caching header flags:
+; $0 = reply_word, $1 = os_state, $2 = is_tls (0/1)
+; Output bits:
+;   bit0 = X-Content-Type-Options: nosniff
+;   bit1 = Referrer-Policy: strict-origin-when-cross-origin
+;   bit2 = Content-Security-Policy (strict)
+;   bit3 = Strict-Transport-Security
+;   bit4..6 = cache_policy (0=max-age=300 1=max-age=3600 2=no-cache 3=immutable 4=no-store)
+;   bit7 = Access-Control-Allow-Origin: *
+fn beacon_headers 3:
+  (let ((st (bits $0 0 16))
+        (no_store (bits $0 25 1))
+        (prof (bits $0 26 2))
+        (csp_on (bits $1 57 1))
+        (cmode (bits $1 58 2))
+        (is_page (sel (== prof 1) 1 0))
+        (is_api (sel (== prof 2) 1 0))
+        (cache_sel (sel (== no_store 1) 4
+                   (sel (== st 200) cmode
+                   (sel (== st 304) cmode 2))))
+        (b0 1)
+        (b1 (sel (== is_page 1) 2 0))
+        (b2 (sel (== is_page 1) (sel (== csp_on 1) 4 0) 0))
+        (b3 (sel (== $2 1) 8 0))
+        (b7 (sel (== is_api 1) 128 0)))
+    (bor b0 (bor b1 (bor b2 (bor b3 (bor (<< cache_sel 4) b7))))))
+
+; Validate AI file upload (`PUT /_baifai/site/<path>` or MCP `baifai_put_file`):
+; $0 = path_flags (bit0=valid_syntax, bit1=is_replace)
+; $1 = content_len, $2 = current_used_bytes, $3 = current_file_count
+; Returns HTTP status: 200 (updated), 201 (created), 400 (bad path), 413 (file > 512 KiB), 507 (arena/slots full)
+fn site_validate_put 4:
+  (let ((valid_path (bits $0 0 1))
+        (is_replace (bits $0 1 1))
+        (next_used (w+ $2 $1))
+        (slot_ok (sel (== is_replace 1) 1 (sel (< $3 64) 1 0))))
+    (sel (== valid_path 0) 400
+    (sel (< $1 0) 400
+    (sel (> $1 524288) 413
+    (sel (> next_used 1835008) 507
+    (sel (== slot_ok 0) 507
+      (sel (== is_replace 1) 200 201)))))))
+
+; Transactional Beacon configuration update from AI (`POST /_baifai/config` / `baifai_configure`):
+; $0 = os_state, $1 = mask (bit0=set_csp bit1=set_cache bit2=rotate_token), $2 = values (bit0=csp, bit1..2=cache)
+fn site_apply_config 3:
+  (let ((s1 (sel (== (bits $1 0 1) 1) (putbits $0 57 1 (bits $2 0 1)) $0))
+        (s2 (sel (== (bits $1 1 1) 1) (putbits s1 58 2 (bits $2 1 2)) s1))
+        (s3 (sel (== (bits $1 2 1) 1) (putbits s2 28 4 3) s2)))
+    (sel (== (band $1 7) 0) $0 (putbits s3 56 1 1)))
+
+; Atomic two-bank NVMe commit state transition (`POST /_baifai/commit` / `baifai_commit`):
+; $0 = os_state, $1 = (nvme_verify_ok<<1) | nvme_write_ok, $2 = committed_file_count
+fn site_commit_decide 3:
+  (let ((next_gen (@nvme_next_gen (bits $0 32 15))))
+    (sel (== $1 3)
+      (putbits (putbits (putbits (putbits $0 32 16 next_gen) 48 8 $2) 56 1 0) 0 8 67)
+      (putbits $0 0 8 69)))

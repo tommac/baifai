@@ -459,3 +459,243 @@ fn ultra_dense_try_pipe_debruijn_tabulate_scan_recursive_adts_and_bigint_are_tot
             .total_proven
     );
 }
+
+#[test]
+fn delimiter_repair_pins_the_rejected_bytes_and_preserves_the_diagnostic() {
+    // A comment, CRLF, escaped quotes and a non-ASCII string precede the real
+    // error. A source edit computed from the display column would miss it.
+    let bad = "!bf2 x ; ))\r\nfn f(S)->I:(case $0 (\"é\\\")\" 2) (_ (if true 1 0)))) ; ))\r\n";
+    let byte = bad.find(") ;").unwrap();
+    let mut fixed = bad.to_owned();
+    fixed.remove(byte);
+    let pin = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target/baifai/rebuilt.bf"));
+    let guest = std::fs::read(pin).unwrap();
+    let build =
+        |s: &str| baifai::selfhost::self_build(&guest, s.as_bytes(), 5_000_000, false, true);
+    let errors = build(bad).err().expect("invalid input must still fail");
+    assert_eq!(errors.len(), 1);
+    let d = &errors[0];
+    assert_eq!(d.code, "E_COMPACT_SYNTAX");
+    assert_eq!(d.alias.as_deref(), Some("f"));
+    assert_eq!(d.details["body_open"]["byte"], bad.find("(case").unwrap());
+    assert_eq!(d.details["unexpected"]["byte"], byte);
+    assert_eq!(d.details["unexpected"]["line"], 2);
+    assert_eq!(
+        d.details["repair"],
+        serde_json::json!({
+            "byte":byte, "delete":")", "source_sha256":baifai::selfhost::sha256_hex(bad.as_bytes())
+        })
+    );
+    assert_eq!(build(&fixed).unwrap().report["cross_checked"], true);
+}
+
+#[test]
+fn delimiter_repair_never_guesses_through_another_error_or_edits_tests() {
+    for body in [
+        "fn f 1:(w+ $0 1)))",
+        "fn f 1:(w+ $0 1) )",
+        "fn f 1:(w+ $0 1)) fn g 1:(w+ $0 1))",
+        "fn f 1:(w+ $0 1)) fn g 1:false",
+        "fn f 1:(w+ $0 1)) fn g 1:(hole 1 I $0)",
+        "fn f 1:(w+ $0 1))? ",
+        "fn f(O<I>)->O<I>:(some O<O<I>> $0))?",
+        "fn f [T] (T)->T:(if true $0 $0))",
+        "alias f = @g fn f 1:(w+ $0 1)) fn g 1:$0",
+        "fn f 1:(w+ $0 1)) fn g 1:$0 alias f = @g",
+        "fn f 1:(w+ $0 1])",
+        "fn f 1:(w+ $0 1)) extra",
+        "fn f 1:(w+ $0 1)) fn g 1:(",
+        "test t:(assert true))",
+    ] {
+        let d = decode_compact_wire(body.as_bytes()).unwrap_err();
+        assert_eq!(d[0].code, "E_COMPACT_SYNTAX", "{body}");
+        assert!(!d[0].details.contains_key("repair"), "{body}");
+    }
+}
+
+#[test]
+fn dbm_select_join_coalescing_proves_25_tool_router_with_post_and_refutes_traps() {
+    let pin = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target/baifai/rebuilt.bf"));
+    let guest = std::fs::read(pin).expect("rebuilt guest compiler");
+
+    // 25-tool Plan 9 dispatcher with multi-arm helpers, checked `+`, `putbits`, and relational `post`.
+    // Without DBM join-coalescing, 25+ `sel` diamonds (2^25 paths) blow past `MAX_DBM_PATHS = 512`
+    // while `try_prove_by_total_ssa_composition` cannot apply due to `post` and checked `+`.
+    let mut arms = String::from("404");
+    for tool_id in (1..=25).rev() {
+        let code = 200 + (tool_id % 5);
+        arms = format!(
+            "(sel (== $0 {tool_id}) (sel (== (@has_right $1 {tool_id}) 1) (+ {code} 0) 403) {arms})"
+        );
+    }
+    let valid_src = format!(
+        r#"!bf2 plan9_router_25
+fn has_right 2:(case $1 ((1 2 3 4 5) 1) (_ (bits $0 0 1)))
+fn pack_reply 3:(putbits (putbits (band $0 65535) 16 8 (band $1 255)) 24 1 (band $2 1))
+fn agent_tool_decide(I I I)->I ! (& (>= (bits $r 0 16) 200) (<= (bits $r 0 16) 500)):
+  (let ((st {arms})
+        (act (sel (== st 403) 23 (sel (== st 404) 30 21)))
+        (body_ok (sel (== $2 2) 0 1)))
+    (@pack_reply st act body_ok))
+test router_smoke:(do
+  (assert (== (bits (@agent_tool_decide 1 0 1) 0 16) 201))
+  (assert (== (bits (@agent_tool_decide 24 0 1) 0 16) 403))
+  (assert (== (bits (@agent_tool_decide 24 1 1) 0 16) 204))
+  (assert (== (bits (@agent_tool_decide 99 1 1) 0 16) 404)))
+"#
+    );
+
+    let mut m = decode_compact_wire(valid_src.as_bytes()).expect("decode 25-tool router");
+    let chk = Compiler::without_cache().compile_module(m.clone(), "plan9_router_25.bfc");
+    assert!(chk.success(), "{:?}", chk.diagnostics);
+    let rep = verify_total_proof_gate(&mut m, &VerifyOptions::strict_total());
+    assert!(
+        rep.passed,
+        "25-tool router with postcondition should prove total via DBM join-coalescing: {:?}",
+        rep.diagnostics
+    );
+    let (compiled, build) =
+        baifai::selfhost::compile_artifact(&guest, &m).expect("guest cross-check");
+    assert!(compiled.total_proven);
+    assert_eq!(build.report["cross_checked"], true);
+
+    // Negative test 1: Injected `(/ 1 0)` in branch 24 must be refuted (`E_COUNTEREXAMPLE` or unproven).
+    let div0_src = valid_src.replace("(+ 204 0)", "(/ 1 0)");
+    let mut m_div0 = decode_compact_wire(div0_src.as_bytes()).expect("decode div0 router");
+    let rep_div0 = verify_total_proof_gate(&mut m_div0, &VerifyOptions::strict_total());
+    assert!(
+        !rep_div0.passed,
+        "injected (/ 1 0) must never pass build-total"
+    );
+
+    // Negative test 2: Violated `post` (`199 < 200`) in branch 19 must never prove total.
+    let bad_post_src = valid_src.replace(
+        "(== $0 19) (sel (== (@has_right $1 19) 1) (+ 204 0)",
+        "(== $0 19) (sel (== (@has_right $1 19) 1) 199",
+    );
+    let mut m_bad_post =
+        decode_compact_wire(bad_post_src.as_bytes()).expect("decode bad_post router");
+    let rep_bad_post = verify_total_proof_gate(&mut m_bad_post, &VerifyOptions::strict_total());
+    assert!(
+        !rep_bad_post.passed,
+        "violated postcondition (199 < 200) must never pass build-total"
+    );
+}
+
+#[test]
+fn compact_hex_bin_b2i_multi_let_and_bitstruct_match_manual_flat_ssa_bytes() {
+    let pin = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target/baifai/rebuilt.bf"));
+    let guest = std::fs::read(pin).expect("rebuilt guest compiler");
+
+    // 1. Hex (`0x` including u64 bit-patterns), binary (`0b`), `b2i`, and multi-expression `let`
+    // MUST produce byte-for-byte identical `.bf` output to decimal + `(sel c 1 0)` + explicit `(do ...)`.
+    let hex_src = r#"!bf2 adamant_ergonomics
+fn fnv_mix 2:(w* (bxor $0 $1) 0x0100_0193)
+fn fnv64_init 0:0xcbf2_9ce4_8422_2325
+fn psci_reset_sel 1:(sel (== $0 0b0001) 0x8400_0009 0x8400_0008)
+fn tls13_flags 2:(bor (b2i (== $0 0x17)) (<< (b2i (<= $1 0x4000)) 1))
+test rfc8439_and_psci:
+  (let ((a 0x1111_1111)
+        (c 0x9b8d_6f43)
+        (psci (@psci_reset_sel 0b1)))
+    (assert (== a 286331153))
+    (assert (== c 2609737539))
+    (assert (== psci 2214592521))
+    (assert (== (@tls13_flags 23 1024) 0b11)))
+"#;
+
+    let dec_src = r#"!bf2 adamant_ergonomics
+fn fnv_mix 2:(w* (bxor $0 $1) 16777619)
+fn fnv64_init 0:-3750763034362895579
+fn psci_reset_sel 1:(sel (== $0 1) 2214592521 2214592520)
+fn tls13_flags 2:(bor (sel (== $0 23) 1 0) (<< (sel (<= $1 16384) 1 0) 1))
+test rfc8439_and_psci:
+  (let ((a 286331153)
+        (c 2609737539)
+        (psci (@psci_reset_sel 1)))
+    (do
+      (assert (== a 286331153))
+      (assert (== c 2609737539))
+      (assert (== psci 2214592521))
+      (assert (== (@tls13_flags 23 1024) 3))))
+"#;
+
+    let b_hex = baifai::selfhost::self_build(&guest, hex_src.as_bytes(), 20_000_000, false, true)
+        .expect("guest build hex_src");
+    let b_dec = baifai::selfhost::self_build(&guest, dec_src.as_bytes(), 20_000_000, false, true)
+        .expect("guest build dec_src");
+    assert_eq!(
+        b_hex.bytes, b_dec.bytes,
+        "0x/0b literals, b2i, and multi-expr let must compile to byte-identical .bf binary"
+    );
+
+    // 2. `bitstruct` (`Arm64Pte`, `CapMeta`, `CowSuperMeta`, `ExecState`) must lower to identical
+    // content-addressed `NodeId`s as manual `bits`/`putbits` AND expose `field_offset`!
+    let bitstruct_src = r#"!bf2 bitstruct_pte
+(bitstruct Arm64Pte (valid 0 1) (table 1 1) (attr 2 3) (ap 6 2) (af 10 1) (pfn 12 36) (pxn 53 1) (uxn 54 1))
+bitstruct CapMeta((rights 0 16) (kind 16 8) (scope_id 24 16) (epoch 40 16))
+packed RecoveryJob(code u8 pending B delta i7)
+
+fn mmu_pte_wx_ok(Arm64Pte)->B:
+  (let ((v (field Arm64Pte valid $0))
+        (w (== (field Arm64Pte ap $0) 0b01))
+        (x (== (field Arm64Pte pxn $0) 0)))
+    (| (== v 0) (! (& w x))))
+
+fn cap_seal_pack 4:
+  (putfield CapMeta 0 rights $0 kind $1 scope_id $2 epoch $3)
+
+fn delta_bit_offset 0:(field_offset RecoveryJob delta)
+
+test bitstruct_roundtrip:
+  (let ((pte (putfield Arm64Pte 0 valid 1 table 1 attr 4 ap 0b10 af 1 pfn 0x201c0 pxn 0 uxn 1))
+        (cap (@cap_seal_pack 0x00ff 3 42 7)))
+    (assert (@mmu_pte_wx_ok pte))
+    (assert (== (field Arm64Pte pfn pte) 0x201c0))
+    (assert (== (field Arm64Pte uxn pte) 1))
+    (assert (== (field CapMeta scope_id cap) 42))
+    (assert (== (@delta_bit_offset) 9)))
+"#;
+
+    let manual_bits_src = r#"!bf2 bitstruct_pte
+fn mmu_pte_wx_ok(I)->B:
+  (let ((v (bits $0 0 1))
+        (w (== (bits $0 6 2) 1))
+        (x (== (bits $0 53 1) 0)))
+    (| (== v 0) (! (& w x))))
+
+fn cap_seal_pack 4:
+  (putbits (putbits (putbits (putbits 0 0 16 $0) 16 8 $1) 24 16 $2) 40 16 $3)
+"#;
+
+    let mut m_bs = decode_compact_wire(bitstruct_src.as_bytes()).expect("decode bitstruct_src");
+    let m_manual = decode_compact_wire(manual_bits_src.as_bytes()).expect("decode manual_bits_src");
+    assert_eq!(
+        m_bs.aliases["mmu_pte_wx_ok"], m_manual.aliases["mmu_pte_wx_ok"],
+        "bitstruct field reads must produce identical content-addressed NodeId to manual bits"
+    );
+    assert_eq!(
+        m_bs.aliases["cap_seal_pack"], m_manual.aliases["cap_seal_pack"],
+        "bitstruct putfield must produce identical content-addressed NodeId to manual putbits"
+    );
+
+    let rep_bs = verify_total_proof_gate(&mut m_bs, &VerifyOptions::strict_total());
+    assert!(rep_bs.passed, "{:?}", rep_bs.diagnostics);
+    let (_, bs_build) = baifai::selfhost::compile_artifact(&guest, &m_bs).expect("guest bitstruct");
+    assert_eq!(bs_build.report["cross_checked"], true);
+
+    // 3. Reject overlapping and >64-bit bitstructs with `E_BITSTRUCT_OVERLAP`!
+    for bad in [
+        "!bf2 bad\n(bitstruct Overlap (a 0 16) (b 15 8))\nfn f 1:$0\n",
+        "!bf2 bad\nbitstruct TooWide((a 48 17))\nfn f 1:$0\n",
+    ] {
+        let errs = decode_compact_wire(bad.as_bytes()).expect_err("must reject invalid bitstruct");
+        assert_eq!(errs[0].code, "E_BITSTRUCT_OVERLAP", "{bad}");
+    }
+}

@@ -48,7 +48,9 @@ pub const CONSTITUTIONAL_CRATE_ALLOWLIST: &[&str] = &["clap", "serde", "serde_js
 pub const SANDBOXED_CORE_MODULES: &[&str] = &[
     "agent.rs",
     "benchmark.rs",
+    "bf2p.rs",
     "binary.rs",
+    "bindgen.rs",
     "cache.rs",
     "check.rs",
     "compact.rs",
@@ -1912,8 +1914,18 @@ pub const INTEGRATED_CORE_EVOLUTIONS: &[&str] = &[
     "wire.compact_bfc",
     "wire.generics_adts_combinators",
     "wire.literal_case",
+    "wire.grouped_case",
+    "wire.operator_context",
+    "wire.txn_reason",
+    "wire.newer",
     "wire.get_or",
+    "wire.delimiter_context",
     "tactic.opaque_equality",
+    "tactic.acyclic_select_join_coalescing",
+    "tactic.trap_free_totality",
+    "wire.type_directed_field_resolution",
+    "wire.bitstruct_capabilities_and_ptes",
+    "wire.compact_hex_b2i_and_implicit_do",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
