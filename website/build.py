@@ -50,7 +50,7 @@ PAGES = {
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
     "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
-    "adamant": ("Adamant", "Bare-metal ARM64 cloud operating system, Merkle storage engine and zero-key-export Let's Encrypt TLS 1.3 Beacon runtime written in BAIFAI for AWS Graviton."),
+    "adamant": ("Adamant", "Bare-metal ARM64 cloud operating system, Merkle storage engine and Let's Encrypt TLS 1.3 Beacon runtime written in BAIFAI for AWS Graviton."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into Adamant on AWS Graviton."),
     "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
@@ -216,12 +216,12 @@ def home(report):
 <div class="os-head">
 <div><div class="eyebrow">Adamant · BAIFAI Operating System</div>
 <h2 id="os-title">Adamant: bare-metal ARM64 cloud OS, built for AI agents.</h2>
-<p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over zero-key-export Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 23-tool namespace portal (<code>/mcp</code>).</p></div>
+<p>Adamant boots directly from ARM64 UEFI onto AWS Graviton with 0 bytes of C, 0 bytes of Rust and no Linux kernel, interactive shell or SSH port. Humans use the websites, APIs and databases it hosts; AI agents query its open public documentation MCP at <code>https://adamant.baifai.dev/mcp</code> without a token or operate their own instances over Let's Encrypt Native TLS 1.3 (<code>:443</code>) through 64-byte binary state-vector frames (<code>/_acp</code>) and a 23-tool namespace portal (<code>/mcp</code>).</p></div>
 <div class="actions"><a class="button primary" href="/adamant/">Explore Adamant {icon("arrow")}</a><a class="button" href="/adamant/#start-an-instance-on-aws">Start on AWS {icon("arrow")}</a><a class="button" href="{ADAMANT}">{icon("github")} GitHub {icon("up")}</a></div>
 </div>
 <div class="os-cards">
 <article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. The kernel's <code>/factotum</code> service, inspired by Plan 9, holds NIST P-256 and Ed25519 keys, answers requests for a raw private key with <code>403</code>, signs Let's Encrypt certificate requests and issues scoped capability seals. Namespaces outside a seal return <code>404</code>.</p></article>
-<article><h3>Merkle CoW, Venti &amp; DB capsules</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, proof-carrying <code>.bf</code> server capsules (<code>/api/*</code>) and Venti <code>/dump</code> snapshots persisted across dual SHA-256 Merkle rings on EBS NVMe.</p></article>
+<article><h3>Merkle CoW, snapshots &amp; API handlers</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, seven built-in BAIFAI handlers for <code>/api/*</code> routes and read-only <code>/dump</code> snapshots persisted across dual SHA-256 Merkle rings on EBS NVMe.</p></article>
 <article><h3>Open MCP &amp; 1-command AWS boot</h3><p>117 totality-proven BAIFAI functions and 132 Lean 4 theorems back a 4-level <code>W^X</code> MMU (8,229 PTEs). Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
 </div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
@@ -386,7 +386,7 @@ def build(prover=None):
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
 - [Projects]({BASE}/projects/): Adamant OS 1.0, Beacon, Kill the Room (10-module `!bf2p` 4K simulation), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
-- [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, zero-key-export Let's Encrypt TLS 1.3 Beacon, binary ACP and a 23-tool MCP portal with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
+- [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, Let's Encrypt TLS 1.3 Beacon, binary ACP and a 23-tool MCP portal with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
 - [BAIFAI Operating System]({BASE}/os/): overview connecting the Raspberry Pi 3B cooperative kernel and Adamant OS.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).
 - [Pass checks and ARM64 evidence]({BASE}/docs/verification/#compiler-pass-checks) at [revision {CHECKS_REV[:7]}]({CHECKS}).

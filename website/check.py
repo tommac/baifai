@@ -198,6 +198,9 @@ def check_adamant_os():
     assert 'id="adamant-os"' in story and 'href="/adamant/"' in story and ADAMANT_LIVE in story
     llms = (OUT/"llms.txt").read_text()
     assert f"{BASE}/adamant/" in llms and f"{BASE}/os/" in llms
+    projects = (OUT/"projects/index.html").read_text()
+    for text in (home, adamant_page, os_page, story, projects, llms):
+        assert "zero-key-export" not in text and "proof-carrying" not in text
     catalog_ids = {d["id"] for d in json.loads((OUT/"agents/catalog.json").read_text())}
     assert {
         "/#os-title",
