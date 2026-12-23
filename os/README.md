@@ -40,7 +40,7 @@ If the Mac reports no port, check the USB connection and run `ls /dev/cu.*`. If 
 
 New builds include the MIT license in the ZIP. This changes the archive checksum. Use the tagged source above to reproduce the original published ZIP.
 
-From the repository root, use Rust with Cargo, Clang's AArch64 assembler, Make and Python 3.9+. The Rust toolchain must include LLD and objcopy.
+From the repository root, use Rust with Cargo, Clang's AArch64 assembler, Make and Python 3.9+. The repository's own `native/elf_link.py` links the image. CI builds and emulates the image on pull requests to `main`.
 
 ```sh
 make os
