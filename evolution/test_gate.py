@@ -63,7 +63,7 @@ class GateTests(unittest.TestCase):
             dirs.append((os.environ["BAIFAI_PROVER"], os.environ["BAIFAI_PROVER_TARGET"]))
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ), patch.object(
                 gate, "command", side_effect=observe), patch.object(gate, "git", side_effect=[
-                    gate.PIN, "489331b78202ab9aad1726799f3b3ddaca722778", ""]*2), patch.object(
+                    gate.PIN, "714f6aa408ed8e21cb842dfb11f05735118d5260", ""]*2), patch.object(
                 gate, "PROVER", ROOT), patch.object(gate.subprocess, "check_output",
                 return_value=b""), patch.object(gate.subprocess, "run"):
             for n in range(2):

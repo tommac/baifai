@@ -59,7 +59,7 @@ def validate_parent(live):
 
 def pinned_prover(work):
     require(PROVER.is_dir() and git(PROVER, "rev-parse", "HEAD") == PIN
-            and git(PROVER, "rev-parse", "HEAD^{tree}") == "489331b78202ab9aad1726799f3b3ddaca722778"
+            and git(PROVER, "rev-parse", "HEAD^{tree}") == "714f6aa408ed8e21cb842dfb11f05735118d5260"
             and not git(PROVER, "status", "--porcelain", "--untracked-files=all"),
             "missing, modified or unreviewed BAIFAIProver checkout")
     # Execute only files from the immutable tree, excluding ignored Python,
