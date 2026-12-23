@@ -219,6 +219,46 @@ def check_adamant_os():
     print("Checked dedicated /adamant/ project page, homepage band, /os/ overview, proof/hardware scopes and catalog IDs.")
 
 
+def check_projects_and_toolchain():
+    home = (OUT/"index.html").read_text()
+    assert 'href="/projects/"' in home
+    projects_page = (OUT/"projects/index.html").read_text()
+    for expected in (
+        'href="/adamant/"',
+        'href="/webserver/"',
+        "66,393",
+        "127 / 127",
+        "b43d5c492b510f070951b316d0d6f05fa0e70d4e80bd5aa74b9762dcdd9179b6",
+        "URGENT_LANGUAGE_PROPOSALS.md",
+        "games/skyreef",
+        "4,081",
+        "5,760",
+        "18,273",
+        "compiler/compiler.bf2.json",
+        "examples/raytracer.wire.json",
+    ):
+        assert expected in projects_page, expected
+    protocol_page = (OUT/"docs/protocol/index.html").read_text()
+    for expected in ("!bf2p", "bindgen", "app-build", "--ai-brief", "schema"):
+        assert expected in protocol_page, expected
+    story = (OUT/"story/index.html").read_text()
+    assert 'id="skyreef-and-beacon"' in story and 'id="kill-the-room-and-bf2p"' in story
+    assert 'href="/projects/"' in story and 'href="/projects/#skyreef"' in story
+    llms = (OUT/"llms.txt").read_text()
+    assert f"{BASE}/projects/" in llms
+    catalog_ids = {d["id"] for d in json.loads((OUT/"agents/catalog.json").read_text())}
+    assert {
+        "/projects/",
+        "/projects/#cloud-os-and-web-infrastructure",
+        "/projects/#kill-the-room",
+        "/projects/#skyreef",
+        "/projects/#compiler-kernels-and-ray-tracer",
+        "/story/#skyreef-and-beacon",
+        "/story/#kill-the-room-and-bf2p",
+    } <= catalog_ids
+    print("Checked /projects/ showcase, toolchain protocol docs, story entries and project catalog IDs.")
+
+
 def check_reports(companion):
     root = OUT/"reports"
     index = json.loads((root/"index.json").read_text())
@@ -403,6 +443,7 @@ def check():
     pages = {p:Document(p) for p in OUT.rglob("*.html")}
     check_discovery(pages)
     check_adamant_os()
+    check_projects_and_toolchain()
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:

@@ -1,21 +1,22 @@
-The CLI reads compact source (`.bfc`), flat instruction graphs (`.bf2.json`) and binary modules (`.bf`). Add `--json` to request structured results. Add `--pretty` for indented JSON.
+The CLI reads compact source (`.bfc`), arity-prefix Polish modules (`.bfp` / `!bf2p`), flat instruction graphs (`.bf2.json`) and binary modules (`.bf`). Add `--json` to request structured results, `--pretty` for indented JSON, or `--ai-brief` on `check`, `build-total` and `run` for `<40`-token digest witnesses.
 
 ## Command reference
 
 | Command | Purpose |
 | --- | --- |
-| `schema` | Print the language manifest. |
-| `assemble` | Compile compact or JSON source to a checked binary. |
-| `build-total` | Compile with strict totality checks. |
-| `inspect` | Recover the instruction graph or request compact syntax with `--compact`. |
-| `check` | Check types, effects and dominance. Use `--strict-total` for the stricter gate. |
-| `verify` | Request proofs and counterexamples. Use `--require-proven` to reject incomplete proofs. |
-| `run` | Execute the module’s tests under runtime limits. |
-| `trace` | Trace one test by alias or node ID. |
-| `graph` and `query` | Inspect dependencies or a particular node. |
-| `holes` | Extract synthesis briefs for incomplete functions. |
-| `patch` and `commit` | Apply a transaction or combine it with verification and tests. |
-| `serve` | Accept newline-delimited JSON requests over standard input. |
+| `schema` | Print the full manifest, `--compact` discovery index (`<500` tokens) or `--guide <profile>` starter guide. |
+| `bootstrap` and `self-build` | Verify the three-stage self-hosting fixed point or compile source with the guest BAIFAI compiler (`compiler.bf`). |
+| `assemble` | Lower and compile compact, `!bf2p` or JSON source through the guest compiler to a checked `.bf` binary. |
+| `build-total` | Compile through the guest compiler under the strict zero-crash totality gate (`FLAG_TOTAL_PROVEN`). |
+| `bindgen` | Lower a verified `.bf` module to `js` (JS/Wasm), freestanding `c11`, `go` or `wgsl` host bindings. |
+| `app-build` and `app-serve` | Build a multi-module `!bf2p` / `.bfc` interactive application bundle and serve it locally. |
+| `inspect` and `compact` | Recover `.bf2.json`, editable `--source` (`type_pool`) or `--compact` `.bfc` wire. |
+| `check` | Check types, effects and dominance. Use `--strict-total` to re-verify deductive totality on any `.bf` binary. |
+| `verify` | Request proofs and counterexamples. Use `--require-proven` to reject bounded-only passes. |
+| `run` and `trace` | Execute tests on the deterministic Register VM or capture a pure execution trace for one target. |
+| `graph`, `query` and `holes` | Inspect content-addressed dependencies, affected tests or typed-hole synthesis briefs. |
+| `patch`, `commit` and `serve` | Apply commuting CAS transactions, run atomic verify+test commits or start the JSON-RPC synthesis daemon. |
+| `sync` and `evolve` | Sample verified strains, replay signed receipts, audit quarantine gates or compare paired token benchmarks. |
 
 Use `baifai --help` to list all commands or `baifai commit --help` for the arguments to a specific command.
 

@@ -68,6 +68,26 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 <p><a href="/adamant/">Explore the Adamant project</a> · <a href="https://adamant.baifai.dev/">Visit the live Graviton instance</a> · <a href="https://github.com/tommac/adamant">View Adamant on GitHub</a></p>
 </div>
 
+## Voxel worlds and freestanding web infrastructure
+
+<div class="story-line" id="skyreef-and-beacon">
+<time datetime="2026-12-22">December 22, 2026</time>
+<h3>Linking content-addressed game physics and native Linux servers</h3>
+<p><a href="/projects/#skyreef">Skyreef</a> tested whether a browser game could import content-addressed nodes directly from the original ray tracer without copying source. Its <a href="@SOURCE@/games/skyreef/game.bfc"><code>game.bfc</code></a> simulation (<code>4,081</code> final visible <code>o200k_base</code> tokens, <code>5,760</code> with imports, and <code>18,273</code> cumulative tokens across all five revisions including two failed attempts recorded in <a href="@SOURCE@/games/skyreef/attempts.json"><code>attempts.json</code></a>; provider totals unavailable) links 12 camera and sky-gradient functions by <code>NodeId</code>, compiles through <code>rebuilt.bf</code> and lowers ahead of time to 60 Hz JavaScript <code>BigInt</code> ticks for a <code>128 × 48 × 128</code> WebGL 2 archipelago.</p>
+<p>On the server side, <a href="/webserver/">Beacon</a> moved from a host interpreter to freestanding <code>x86-64</code> and <code>ARM64</code> Linux executables (<a href="@SOURCE@/native/linux"><code>native/linux/</code></a>) that serve <code>baifai.dev</code> and its Streamable HTTP documentation tools with 11 totality-proven request-policy functions and no Rust, Go or C standard library at runtime.</p>
+<p><a href="/projects/#skyreef">Build Skyreef locally</a> · <a href="/webserver/">Follow a request through Beacon</a></p>
+</div>
+
+## Arity-prefix Polish wire and a 4K open-world simulation
+
+<div class="story-line" id="kill-the-room-and-bf2p">
+<time datetime="2026-12-23">December 23, 2026</time>
+<h3>Zero closing-parenthesis repairs across 10 linked game modules</h3>
+<p>Nested compact S-expressions caused delimiter mismatches in larger modules—including Skyreef’s first revision. Adding the line-oriented arity-prefix Polish surface (<code>!bf2p</code>, <code>.bfp</code>) with declarative records (<code>!rec</code>), total lookup tables (<code>!tbl</code>), checked binary wire codecs (<code>!codec</code>), finite-state machines (<code>!fsm</code>) and content-addressed imports (<code>!use</code>) let agents write <a href="/projects/#kill-the-room">Kill the Room</a> across 10 binary-linked BAIFAI modules (<code>66,393</code> visible <code>o200k_base</code> tokens; provider totals unavailable) with zero closing-parenthesis repair turns.</p>
+<p>All <code>127 / 127</code> declarations in unified <code>world_sim.bf</code> pass <code>baifai build-total</code> and all 10 module test suites on the self-built guest compiler, while <code>baifai bindgen</code> emits JavaScript/Wasm, freestanding C11/PS5, Go and WGSL bindings alongside the standalone 4K WebGL2/WebGPU bundle. Ahead-of-time native lowering of the 171,823-byte guest compiler and content-addressed proof caching cut incremental multi-module <code>app-build</code> runs from roughly 110 seconds below one second, and the build surfaced six urgent P0/P1 proposals for typed 3D scene graphs, fixed-capacity SoA spatial slabs, fixed-point SIMD math and type-directed field resolution.</p>
+<p><a href="/projects/">Explore all BAIFAI projects</a> · <a href="@SOURCE@/URGENT_LANGUAGE_PROPOSALS.md">Read the 6 simulation proposals</a></p>
+</div>
+
 ## When compact code costs more
 
 The ray tracer took 6,688 tokens in compact form and 9,259 in editable JSON. The archived compiler reversed the result. Its compact form took 198,798 tokens and its editable JSON took 183,526. Both comparisons use the same tokenizer, `o200k_base`.

@@ -245,6 +245,8 @@ func TestSearchRanking(t *testing.T) {
 		"json schemas":                     "/agents/#json-schemas",
 		"reading token costs":              "/benchmarks/#reading",
 		"CLI protocol":                     "/docs/protocol/",
+		"Skyreef":                          "/projects/#skyreef",
+		"Kill the Room":                    "/projects/#kill-the-room",
 	}
 	if _, ok := c.byID["/prover/"]; ok {
 		cases["BAIFAI Prover"] = "/prover/"

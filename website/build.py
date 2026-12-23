@@ -42,6 +42,7 @@ ICONS = """<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 PAGES = {
     "start": ("Get started", "Build the BAIFAI command-line tool and run your first program."),
     "examples": ("Examples", "Try three tested programs in compact BAIFAI syntax."),
+    "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
@@ -135,7 +136,7 @@ def beacon_credit():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Docs","examples":"Examples","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples","projects":"Projects","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
@@ -169,7 +170,7 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
@@ -197,7 +198,8 @@ def home(report):
 <img class="drawing" src="/assets/stack.svg" alt="" width="640" height="460" fetchpriority="high">
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
-<time datetime="2026-12-22">Dec 22, 2026</time>
+<time datetime="2026-12-23">Dec 23, 2026</time>
+<a href="/projects/">Projects in BAIFAI: Kill the Room 4K &amp; Skyreef {icon("arrow")}</a>
 <a href="/adamant/">Adamant: zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
@@ -223,8 +225,8 @@ def home(report):
 <article><h3>Open MCP &amp; 1-command AWS boot</h3><p>117 totality-proven BAIFAI functions and 132 Lean 4 theorems back a 4-level <code>W^X</code> MMU (8,229 PTEs). Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
 </div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
-<p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A ray tracer, a compiler and a tiny scheduler have each changed how agents can write and check programs.</p>
-<a class="textlink" href="/story/">Read our story {icon("arrow")}</a></div>
+<p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A bare-metal cloud OS, a web server, a 10-module 4K open-world simulation, a voxel game, a ray tracer and a self-hosting compiler have each shaped how agents write and prove programs.</p>
+<a class="textlink" href="/projects/">Explore projects {icon("arrow")}</a></div>
 <div><h2>How much does code cost?</h2>
 <p>Compare the tokens agents used to read, write and edit the same functions in BAIFAI, Python, Rust, Go and C. Explore the results alongside time and memory measurements.</p>
 <a class="textlink" href="/benchmarks/">Explore benchmarks {icon("arrow")}</a></div></section>'''
@@ -383,6 +385,7 @@ def build(prover=None):
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
+- [Projects]({BASE}/projects/): Adamant OS 1.0, Beacon, Kill the Room (10-module `!bf2p` 4K simulation), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
 - [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.0 — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, zero-key-export Let's Encrypt TLS 1.3 Beacon, binary ACP and 23-tool Plan 9 MCP with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
 - [BAIFAI Operating System]({BASE}/os/): overview connecting the Raspberry Pi 3B cooperative kernel and Adamant OS.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).

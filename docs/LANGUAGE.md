@@ -123,3 +123,14 @@ To share one result, group at least two keys in parentheses. Groups can appear a
 For the standalone Beacon subset, `baifai schema` publishes `beacon_operator_contexts` from the [operator table](../native/standalone/operators.json). Each entry lists the declaration kinds that permit that operator. `@` denotes a call to an earlier function. Both `fn` and `test` permit `case`, while only `test` permits `assert`.
 
 `get_or` accepts a map and a key, or a list and an i64 index. Its last expression runs only for a missing key or an out-of-range index and must return the collection's value type. Both forms lower to v2 control flow before guest compilation. The scalar proof models each string or byte equality as an independent boolean, so it must cover both outcomes. It cannot infer that two comparisons of the same strings agree.
+
+### Arity-prefix Polish wire (`!bf2p`) and multi-target `bindgen`
+
+Modules starting with `!bf2p <module_name>` use fixed-arity prefix tokens so agents never need to balance nested closing parentheses across large files:
+
+- `!use "dep.bf"`: links exported functions and schemas from an already verified `.bf` binary while preserving its content-addressed `NodeId`s.
+- `!rec Name field:Type ...` and `upd RecVal field val`: declares named product records with functional field lenses.
+- `!tbl Name(Key)->Rec` and `!fsm Name State0 | State1 ...`: declares total lookup tables and checked finite-state transitions.
+- `!codec Name field:u8|u16le|i32le ...`: synthesizes total fixed-width binary encoders and decoders.
+
+Every `!bf2p` module lowers to canonical `.bf` v2 SSA, compiles through the self-hosted BAIFAI guest compiler, and can be exported via `baifai bindgen --target js|c11|go|wgsl` or `baifai app-build`.
