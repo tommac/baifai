@@ -167,5 +167,57 @@
     "current_instructions": 6,
     "projected_instructions": 0,
     "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P2",
+    "node": "os_handle",
+    "node_id": "910ad1909e9b935e66efe9b2cc393da1b3f10c111e835307c749508858c0d07a",
+    "category": "unchecked_host_contract",
+    "name": "wire.host_step_contract",
+    "operation": "declare on an exported function what its host must do with the result (fields of the packed answer, which field is the next state, when to store the disk, when to power off) and emit the host-side decoder from that declaration",
+    "observation": "The agent relay needed a second way into the browser port, os_handle beside os_ui. The rules a host must follow after each call exist only as prose and by example: read a u32 length, take the state, compact it, compare register 200 to know when to store the disk, read register 256 for power. They are now hand-written three times in JavaScript (17 lines in wasm/loader.html, wasm/relay/src/agent.html and wasm/tests/host.mjs), and the test host leaves out the disk and power rules. A missed rule loses commits silently and no BAIFAI check covers it. The relay and page control themselves are JavaScript, outside BAIFAI. Local runs used the unchanged guest-compiled module (sha256 007d2547c58e): 45 end-to-end checks passed on the built bundle and on the dev server. Retained failures: tab takeover relied on a close event that arrived late or not at all, fixed with an explicit message; an unsupported dev-server flag; three wrong test-server configurations; one agent run that failed with 503 because the preceding load test had used up the rate limit. Provider totals for the agent runs: failed run 2 input, 14652 cache-write, 23633 cache-read and 363 output tokens; successful run 14 input, 15934 cache-write, 232518 cache-read and 926 output tokens. After publication, 46 checks passed against the live relay and one agent session over the internet wrote and committed a page (10 input, 17552 cache-write, 142367 cache-read and 590 output tokens). Retained failures from the first live run: a script injected by the hosting proxy, blocked by the page policy and then prevented; a hosted rate limiter that let about 900 requests through, now backed by an exact count per OS; and plain http accepted, now refused. Tokens spent writing the code were not measured.",
+    "acceptance": "Declare the contract once on os_handle and os_ui. The build must emit a JavaScript decoder from it, the three hand-written copies must be replaced by that decoder, a host that skips the store-on-commit step must be reported by the generated check, and wasm/check.py and wasm/relay/test.mjs must still pass.",
+    "current_instructions": 5,
+    "projected_instructions": 5,
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P1",
+    "node": "snap_restore",
+    "node_id": "26c3e054d946452c5e2ed28865d468d2cba38f8aa19d43ebac030467bf0e280a",
+    "category": "missing_effect_check",
+    "name": "effect.append_only_region",
+    "operation": "declare a byte region of a state as append-only, and reject at compile time any function that replaces or shortens it, including a whole-volume copy that contains it",
+    "observation": "The audit ring lies inside the volume that snapshots copy. snap_restore replaces the whole volume, so every audit entry written since the snapshot disappears, while the count and the hash chain in the state go on. Reproduced in Node on the guest-compiled module: after put, snapshot, delete and restore the log reports 5 entries and shows 4, without the delete. Refused writes are not logged either. An agent found this while following a suggested test prompt; the 1217-exchange comparison with ARM64 did not flag it, because it compares two builds and does not state that the log must only grow. The recorded ARM64 traffic (emulation) shows the same loss: 13 entries counted, 12 shown, the delete missing. Fixed by hand in the browser port on 2026-12-23: wasm/ledger.bfc carries the ring over (3 instructions) and logs the restore before its commit. The ARM64 build is unchanged. Nothing in the language would report it if a later function replaced the ring again. Provider totals for that agent run: 38 input, 27293 cache-write, 813762 cache-read and 5809 output tokens.",
+    "acceptance": "Declare the audit ring append-only. The current snap_restore must fail to compile with an error naming the region, a version that carries the ring over must compile, and put, snapshot, delete, restore must leave all 5 entries in the log.",
+    "current_instructions": 14,
+    "projected_instructions": 14,
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P2",
+    "node": "refuse",
+    "node_id": "c13559bd1a669a2b9a21af9bc8624019c0773f4d76b93f9d34cde23de82ccef6",
+    "category": "missing_effect_check",
+    "name": "effect.recorded_refusal",
+    "operation": "declare a policy decision whose negative results must reach a named sink, and reject at compile time any path that answers a refusal without passing it to that sink",
+    "observation": "The browser port of Adamant now logs what it refuses. The kernel modules decide, but the answers are built in wasm/http.bfc, so the log call had to be added by hand at 25 places over MCP, REST and ACP. A place that is forgotten still answers correctly and no BAIFAI check reports it. The new test wasm/tests/audit.mjs covers 23 refusals and finds a missing entry only for the requests it lists. Refusals also needed their own 16 of the 64 entries, because otherwise a caller without rights could push out the record of a change; that rule is a pair of slot numbers which nothing checks. Results on the guest-compiled module (sha256 772b8989b291): 94 log checks passed, and 37 of them fail on the previous module (007d2547c58e); 10 VM and wasm tests agree; 1217 recorded ARM64 exchanges (emulation) are byte-identical when the ARM64 log module is swapped in; 50 checks passed on the published page. Retained failures: six builds stopped on one unbalanced bracket each, although every one was visible at once by counting per function, which is more evidence for the existing proposal to recover at function boundaries; four wrong expectations in the first version of the new test. Token totals were not measured.",
+    "acceptance": "Declare the refusals of agent_tool_decide, admin_route_v2, acp_frame_decide and cfg_ok as recorded in the audit log. wasm/http.bfc must compile as it is, removing any one of the 25 log calls must fail to compile with an error naming the decision and the path, and wasm/check.py must still pass.",
+    "current_instructions": 1,
+    "projected_instructions": 1,
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P2",
+    "node": "log_put",
+    "node_id": "abd09f3e1de564d37a8bd476643192319d11d9fd49a1f89fa3b373272a950c6b",
+    "category": "missing_bound_check",
+    "name": "collection.quota_ring",
+    "operation": "a fixed-size ring whose entries belong to declared classes, each with a guaranteed number of kept entries, so that writes of one class can never evict another below its guarantee",
+    "observation": "Two separately written audit logs for Adamant put refusals and changes into one ring of 64 entries, and in both a caller without rights could push out the record of every change unless a quota was added by hand. The browser port splits the slots 48 to 16. The unreleased ARM64 rewrite, made in another session, limited refusals to one every 8 seconds instead: 70 refusals 9 seconds apart (machine time, emulation) left 64 refusals and no changes, and its test had covered only a burst. A patch that counts the refusals in the ring (22 changed lines of assembly) keeps all changes; with it 82 of 83 security tests pass on that branch, and the remaining one needs the storage branch, where it passes. The patch is handed over, not merged. No Lean or unicorn run was made for it. Retained failures: one run lost to a missing command, three builds stopped by the check of the committed proof files, two wrong expectations in the new tests. Token totals were not measured.",
+    "acceptance": "Declare a ring of 64 with at least 48 entries for changes. A writer that only limits the rate of refusals must fail to compile with an error naming the class that loses its guarantee, wasm/ledger.bfc rewritten on the ring must pass wasm/tests/audit.mjs, and 300 refusals must leave all 48 changes readable.",
+    "current_instructions": 31,
+    "projected_instructions": 12,
+    "implemented_in_signed_population": false
   }
 ]
