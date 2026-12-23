@@ -176,6 +176,8 @@ def check_adamant_os():
         "Physical AWS EC2 Graviton silicon",
         "audited assembly outside the Lean theorem scope",
         "Physical Raspberry Pi 3B board startup",
+        "not a cryptographic MAC",
+        "not affiliated with or endorsed by the Plan 9 Foundation",
     ):
         assert expected in adamant_page, expected
     os_page = (OUT/"os/index.html").read_text()
@@ -203,9 +205,9 @@ def check_adamant_os():
         "/adamant/#an-operating-system-with-no-shell",
         "/adamant/#dual-machine-native-control-planes",
         "/adamant/#binary-agent-capsule-protocol-acp",
-        "/adamant/#synthetic-plan-9-mcp-portal",
-        "/adamant/#plan-9-and-9front-architecture-for-ai-agents",
-        "/adamant/#zero-key-export-native-tls-13-and-lets-encrypt",
+        "/adamant/#synthetic-namespace-mcp-portal",
+        "/adamant/#ideas-adapted-from-plan-9-and-9front",
+        "/adamant/#native-tls-13-and-lets-encrypt",
         "/adamant/#bare-metal-aws-graviton-boot-and-4-level-wx-mmu",
         "/adamant/#verification-scope-lean-4-proofs-emulation-and-graviton-silicon",
         "/adamant/#query-the-open-public-adamant-mcp-no-token-required",

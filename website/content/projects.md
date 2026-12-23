@@ -12,7 +12,7 @@ Every major BAIFAI language change comes from building and verifying real softwa
 
 ## Cloud OS and web infrastructure
 
-- **[Adamant OS 1.0](/adamant/)** eliminates port `22`, `/bin/sh` and POSIX userland on cloud servers. Authorized AI agents operate AWS Graviton instances over zero-key-export Let's Encrypt Native TLS 1.3 (`:443`) using 64-byte binary `ADMNTACP` frames (`/_acp`) or a 23-tool Plan 9 namespace portal (`/mcp`), while anyone can query its open unauthenticated knowledge and telemetry MCP at `https://adamant.baifai.dev/mcp` ([explore Adamant](/adamant/) or [compare both OS generations](/os/)).
+- **[Adamant OS 1.0](/adamant/)** eliminates port `22`, `/bin/sh` and POSIX userland on cloud servers. Authorized AI agents operate AWS Graviton instances over zero-key-export Let's Encrypt Native TLS 1.3 (`:443`) using 64-byte binary `ADMNTACP` frames (`/_acp`) or a 23-tool namespace portal (`/mcp`), while anyone can query its open unauthenticated knowledge and telemetry MCP at `https://adamant.baifai.dev/mcp` ([explore Adamant](/adamant/) or [compare both OS generations](/os/)).
 - **[Beacon](/webserver/)** is the web and Streamable HTTP MCP documentation server written in BAIFAI that powers `baifai.dev`. Compiled by the self-built BAIFAI compiler and linked into freestanding `x86-64` and `ARM64` Linux executables, Beacon owns host/method dispatch, cache validation, security headers and read-only documentation search ([follow a request through Beacon](/webserver/)).
 
 ## Kill the Room
