@@ -37,7 +37,8 @@ use std::process::ExitCode;
 #[command(
     name = "baifai",
     version,
-    about = "BAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain"
+    about = "BAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain",
+    before_help = baifai::brief::GUIDE
 )]
 struct Cli {
     /// Emit machine-structured JSON command results.
@@ -268,7 +269,7 @@ enum EvolveCommand {
 enum Command {
     /// Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`).
     Schema {
-        /// Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`).
+        /// Optional compact signature/operator guide derived from `language_schema()` (`brief` for writing programs in Python; `int`, `adt`, `total`, `core`).
         #[arg(long)]
         guide: Option<String>,
         /// Emit the small machine-readable discovery index. Use schema for the full reference.
@@ -384,6 +385,27 @@ enum Command {
         source: bool,
         #[command(flatten)]
         cache: CacheArgs,
+    },
+    /// Print the part of a `!brief` source file that the named functions depend on, without comments or optional spaces.
+    View {
+        file: PathBuf,
+        /// Functions or constants; none prints the whole file.
+        names: Vec<String>,
+    },
+    /// Print what calls into a `!brief` source file return.
+    Try {
+        file: PathBuf,
+        /// Expressions; none reads `>>> CALL` lines from standard input.
+        calls: Vec<String>,
+        #[arg(long, default_value_t = 2_000_000_000)]
+        max_steps: usize,
+    },
+    /// Replace or add whole functions in a `!brief` source file, then print what its `>>> CALL` lines return.
+    /// `del NAME` takes a definition away. A file that compiles stays as it is if the change does not.
+    Edit {
+        file: PathBuf,
+        /// File with the changed functions; standard input if left out.
+        change: Option<PathBuf>,
     },
     /// Extract self-contained Typed-Hole Synthesis Briefs for parallel subagents.
     Holes {
@@ -1327,6 +1349,102 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     &module_to_wire_json(result.module.as_ref().unwrap()),
                     pretty,
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Command::View { file, names } => {
+            let src = std::fs::read_to_string(&file).map_err(|e| {
+                vec![Diagnostic::error(
+                    "E_IO",
+                    format!("{}: {e}", file.display()),
+                )]
+            })?;
+            let text = baifai::brief::view::view(&src, &names).map_err(brief_failed)?;
+            if json_output {
+                emit(&json!({ "source": text }), pretty);
+            } else {
+                print!("{text}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Command::Try {
+            file,
+            calls,
+            max_steps,
+        } => {
+            let src = std::fs::read_to_string(&file).map_err(|e| {
+                vec![Diagnostic::error(
+                    "E_IO",
+                    format!("{}: {e}", file.display()),
+                )]
+            })?;
+            let calls = if calls.is_empty() {
+                let text = std::io::read_to_string(std::io::stdin())
+                    .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+                baifai::brief::prompts(&text).1
+            } else {
+                calls
+            };
+            print!(
+                "{}",
+                baifai::brief::session(&src, &calls, max_steps).map_err(|d| vec![d])?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Command::Edit { file, change } => {
+            let io = |p: &std::path::Path, e: std::io::Error| {
+                vec![Diagnostic::error("E_IO", format!("{}: {e}", p.display()))]
+            };
+            // A file that does not exist yet starts as an empty module of its name.
+            let src = match std::fs::read_to_string(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let stem = file.file_stem().map_or("m".into(), |s| s.to_string_lossy());
+                    let name: String = stem
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect();
+                    format!("!brief {name}\n")
+                }
+                r => r.map_err(|e| io(&file, e))?,
+            };
+            let new = match &change {
+                Some(p) => std::fs::read_to_string(p).map_err(|e| io(p, e))?,
+                None => std::io::read_to_string(std::io::stdin())
+                    .map_err(|e| io(std::path::Path::new("-"), e))?,
+            };
+            if !baifai::brief::is_brief(&src) {
+                return Err(vec![Diagnostic::error(
+                    "E_BRIEF",
+                    "only !brief files can be edited by function",
+                )]);
+            }
+            let (new, calls) = baifai::brief::prompts(&new);
+            let text = baifai::brief::view::edit(&src, &new).map_err(brief_failed)?;
+            if let Err(mut d) = baifai::brief::compile(&text) {
+                // A file that works is never replaced by one that does not. A new one is kept, so
+                // that only the wrong parts have to be sent again.
+                if !src.trim_end().contains('\n') || baifai::brief::compile(&src).is_err() {
+                    std::fs::write(&file, &text).map_err(|e| io(&file, e))?;
+                    d.message += "\nsaved; send the functions to change";
+                }
+                return Err(vec![d]);
+            }
+            std::fs::write(&file, &text).map_err(|e| io(&file, e))?;
+            let shown = if calls.is_empty() {
+                String::new()
+            } else {
+                baifai::brief::session(&text, &calls, 2_000_000_000).map_err(|d| vec![d])?
+            };
+            if json_output {
+                emit(
+                    &json!({ "success": true, "values": shown.lines().collect::<Vec<_>>() }),
+                    pretty,
+                );
+            } else {
+                print!("saved\n{shown}");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -2505,6 +2623,10 @@ fn execute_evolve(
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn brief_failed(e: baifai::brief::Fail) -> Vec<Diagnostic> {
+    vec![Diagnostic::error("E_BRIEF", e.msg).detail("line", e.line)]
 }
 
 fn main() -> ExitCode {

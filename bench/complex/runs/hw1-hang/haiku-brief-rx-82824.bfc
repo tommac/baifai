@@ -1,0 +1,99 @@
+!brief m
+def rx(pat, s):
+    def parse(i):
+        alts = []
+        cur = []
+        while i < len(pat):
+            c = pat[i]
+            if c == '|':
+                alts.append(cur); cur = []; i += 1
+                continue
+            if c == ')':
+                break
+            if c == '(':
+                sub, i = parse(i + 1)
+                i += 1
+                atom = ('g', sub)
+            elif c == '[':
+                j = i + 1
+                neg = pat[j] == '^'
+                if neg:
+                    j += 1
+                items = []
+                first = True
+                while first or pat[j] != ']':
+                    first = False
+                    if pat[j + 1] == '-' and pat[j + 2] != ']':
+                        items.append((pat[j], pat[j + 2])); j += 3
+                    else:
+                        items.append((pat[j], pat[j])); j += 1
+                i = j + 1
+                atom = ('c', (neg, items))
+            elif c == '.':
+                atom = ('c', (True, [])); i += 1
+            else:
+                atom = ('c', (False, [(c, c)])); i += 1
+            op = None
+            if i < len(pat) and pat[i] in '*+?':
+                op = pat[i]; i += 1
+            cur.append((atom, op))
+        alts.append(cur)
+        return alts, i
+
+    def ok(atom, ch):
+        neg, items = atom[1]
+        if not items:
+            return neg
+        return any(lo <= ch <= hi for lo, hi in items) != neg
+
+    def seq_m(seq, n, i, cont):
+        if n == len(seq):
+            return cont(i)
+        atom, op = seq[n]
+        return rep_m(atom, op, i, lambda j: seq_m(seq, n + 1, j, cont))
+
+    def one_m(atom, i, cont):
+        if atom[0] == 'c':
+            return i < len(s) and ok(atom, s[i]) and cont(i + 1)
+        return any(seq_m(alt, 0, i, cont) for alt in atom[1])
+
+    def rep_m(atom, op, i, cont):
+        if op is None:
+            return one_m(atom, i, cont)
+        if op == '?':
+            return one_m(atom, i, cont) or cont(i)
+        def loop(p, cnt):
+            if one_m(atom, p, lambda e: e > p and loop(e, cnt + 1)):
+                return True
+            return (op == '*' or cnt > 0) and cont(p)
+        return loop(i, 0)
+
+    alts, _ = parse(0)
+    return any(seq_m(alt, 0, 0, lambda j: j == len(s)) for alt in alts)
+test t0:rx("a*b","b")==True
+test t1:rx("a*b","aaab")==True
+test t2:rx("a*b","aab c")==False
+test t3:rx("a*b","")==False
+test t4:rx("(ab|c)+d?","abcabd")==True
+test t5:rx("(ab|c)+d?","d")==False
+test t6:rx("(ab|c)+d?","cc")==True
+test t7:rx("(ab|c)+d?","ababa")==False
+test t8:rx("[a-c0]x[^y]","bxz")==True
+test t9:rx("[a-c0]x[^y]","0xy")==False
+test t10:rx("[a-c0]x[^y]","dxz")==False
+test t11:rx("[a-c0]x[^y]","axx")==True
+test t12:rx(".+\\.","ab\\.")==True
+test t13:rx(".+\\.","ab\\x")==True
+test t14:rx(".+\\.","\\.")==False
+test t15:rx("(a|b*)*c","aabbac")==True
+test t16:rx("(a|b*)*c","c")==True
+test t17:rx("(a|b*)*c","abx")==False
+test t18:rx("x?(y|)z","z")==True
+test t19:rx("x?(y|)z","xyz")==True
+test t20:rx("x?(y|)z","xz")==True
+test t21:rx("x?(y|)z","xx")==False
+test t22:rx("","")==True
+test t23:rx("","a")==False
+test t24:rx("((a|b)c)*","acbc")==True
+test t25:rx("((a|b)c)*","acb")==False
+test t26:rx("((a|b)c)*","")==True

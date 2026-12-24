@@ -1,0 +1,121 @@
+!brief m
+def rx(pat, s):
+    # parse pattern into list of items: each item is (matcher_set_fn, quant) or group alternatives
+    def cls_match(c, ch):
+        return c(ch)
+    def parse_alt(p, i, depth):
+        alts = []
+        seq = []
+        while i < len(p):
+            ch = p[i]
+            if ch == '|' and depth >= 0:
+                alts.append(seq); seq = []; i += 1; continue
+            if ch == ')' and depth > 0:
+                break
+            if ch == '(':
+                subs, i = parse_alt(p, i + 1, depth + 1)
+                i += 1  # skip ')'
+                atom = ('g', subs)
+            elif ch == '[':
+                j = i + 1
+                neg = False
+                if j < len(p) and p[j] == '^':
+                    neg = True; j += 1
+                items = []
+                first = True
+                while first or p[j] != ']':
+                    first = False
+                    if j + 2 < len(p) and p[j+1] == '-' and p[j+2] != ']':
+                        items.append((p[j], p[j+2])); j += 3
+                    else:
+                        items.append((p[j], p[j])); j += 1
+                i = j + 1
+                atom = ('c', neg, items)
+            elif ch == '.':
+                atom = ('c', False, None); i += 1
+            else:
+                atom = ('c', False, [(ch, ch)]); i += 1
+            q = None
+            if i < len(p) and p[i] in '*+?':
+                q = p[i]; i += 1
+            seq.append((atom, q))
+        alts.append(seq)
+        return alts, i
+
+    def single(atom, ch):
+        if atom[0] == 'c':
+            _, neg, items = atom
+            if items is None:
+                return True
+            hit = any(lo <= ch <= hi for lo, hi in items)
+            return hit != neg
+        return None
+
+    alts, _ = parse_alt(pat, 0, 0)
+
+    def match_seq(seq, k, s, pos, cont):
+        # match seq[k:] starting at pos in s; cont(pos) checks continuation
+        if k == len(seq):
+            return cont(pos)
+        atom, q = seq[k]
+        def one(p2, c):
+            return match_seq(seq, k + 1, s, p2, c)
+        def atom_once(pos_, c):
+            # match atom exactly once at pos_, call c(newpos)
+            if atom[0] == 'c':
+                if pos_ < len(s) and single(atom, s[pos_]):
+                    return c(pos_ + 1)
+                return False
+            for alt in atom[1]:
+                if match_seq(alt, 0, s, pos_, c):
+                    return True
+            return False
+        if q is None:
+            return atom_once(pos, lambda p2: one(p2, cont))
+        if q == '?':
+            if atom_once(pos, lambda p2: one(p2, cont)):
+                return True
+            return one(pos, cont)
+        # * or +
+        def star(p0, first):
+            if not first and one(p0, cont):
+                return True
+            return atom_once(p0, lambda p2: p2 != p0 and star(p2, False))
+        if q == '*':
+            return star(pos, True)
+        return atom_once(pos, lambda p2: star(p2, False))
+
+    def match_alts(alts_, pos, cont):
+        for alt in alts_:
+            if match_seq(alt, 0, s, pos, cont):
+                return True
+        return False
+
+    return match_alts(alts, 0, lambda p: p == len(s))
+test t0:rx("a*b","b")==True
+test t1:rx("a*b","aaab")==True
+test t2:rx("a*b","aab c")==False
+test t3:rx("a*b","")==False
+test t4:rx("(ab|c)+d?","abcabd")==True
+test t5:rx("(ab|c)+d?","d")==False
+test t6:rx("(ab|c)+d?","cc")==True
+test t7:rx("(ab|c)+d?","ababa")==False
+test t8:rx("[a-c0]x[^y]","bxz")==True
+test t9:rx("[a-c0]x[^y]","0xy")==False
+test t10:rx("[a-c0]x[^y]","dxz")==False
+test t11:rx("[a-c0]x[^y]","axx")==True
+test t12:rx(".+\\.","ab\\.")==True
+test t13:rx(".+\\.","ab\\x")==True
+test t14:rx(".+\\.","\\.")==False
+test t15:rx("(a|b*)*c","aabbac")==True
+test t16:rx("(a|b*)*c","c")==True
+test t17:rx("(a|b*)*c","abx")==False
+test t18:rx("x?(y|)z","z")==True
+test t19:rx("x?(y|)z","xyz")==True
+test t20:rx("x?(y|)z","xz")==True
+test t21:rx("x?(y|)z","xx")==False
+test t22:rx("","")==True
+test t23:rx("","a")==False
+test t24:rx("((a|b)c)*","acbc")==True
+test t25:rx("((a|b)c)*","acb")==False
+test t26:rx("((a|b)c)*","")==True

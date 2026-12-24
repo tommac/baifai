@@ -997,6 +997,8 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
     };
 
     let guide = match profile {
+        // Not a compact profile: `!brief` source is Python.
+        "brief" => crate::brief::GUIDE,
         "first" => {
             check(&["fn 0..8:e", "clamp", "sadd"], &["add"])?;
             "fn f 2:(sadd $0 $1) clamp"
@@ -1059,7 +1061,7 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
             return Err(Diagnostic::error(
                 "E_PROFILE",
                 format!(
-                    "unknown schema guide profile '{other}' (expected first, int, adt, total, core, or game)"
+                    "unknown schema guide profile '{other}' (expected brief, first, int, adt, total, core, or game)"
                 ),
             ));
         }
@@ -1084,7 +1086,7 @@ pub fn discovery_index(s: &Value) -> Value {
         "ir": s["ir_version"],
         "formats": [".bfc",".bfp",".bf2.json",".bf"],
         "full": "schema",
-        "guides": ["first", "int", "adt", "total", "core", "game"],
+        "guides": ["brief", "first", "int", "adt", "total", "core", "game"],
         "verify": ["build-total","run"],
         "types": ["unit","bool","i64","bytes","str","tuple","sum","list","map"],
         "ops": s["opcodes"],

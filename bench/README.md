@@ -89,6 +89,10 @@ Results are a JSON array with exactly one record per arm, task and seed. A recor
 
 In a retained session, keep tasks in plan order within each seed. Charge initial learning to the first task and charge all repeated context where it occurs. For independent behavior estimates, also run fresh contexts and rotate order across separately frozen plans.
 
+## Larger programs, in BAIFAI and in Python
+
+[The token trials on complex tasks](complex/README.md) compare reading, changing and writing whole programs, with every attempt kept. They need no signed plan and change no population.
+
 ## Tokens to the first verified program
 
 [The plan](first.json) and [oracle](first.py) were frozen before collecting the two [attempt histories](first/). Each fresh session received only the task, a newline and the guide. Both used the same model family and supplied the same answer. The provider build and usage totals were unavailable. This targets lack of prior session context. Pretraining familiarity cannot be excluded.

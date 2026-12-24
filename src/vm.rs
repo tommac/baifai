@@ -79,6 +79,20 @@ impl PersistentList {
         self.len += 1;
     }
 
+    /// Keeps the first `len` elements.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len >= self.len {
+            return;
+        }
+        let outer = Rc::make_mut(&mut self.chunks);
+        outer.truncate(len.div_ceil(LIST_CHUNK_SIZE));
+        if len & LIST_CHUNK_MASK != 0 {
+            let last = outer.last_mut().expect("a chunk for a part of it");
+            Rc::make_mut(last).truncate(len & LIST_CHUNK_MASK);
+        }
+        self.len = len;
+    }
+
     pub fn set(&mut self, idx: usize, val: RuntimeValue) -> bool {
         if idx >= self.len {
             return false;
@@ -331,6 +345,8 @@ pub struct VmConfig {
     pub max_depth: usize,
     pub record_trace: bool,
     pub max_trace_events: usize,
+    /// Run every loop instruction by instruction, even those of `crate::native`.
+    pub interpret_all: bool,
 }
 
 impl VmConfig {
@@ -343,6 +359,7 @@ impl VmConfig {
             max_depth: 1_000,
             record_trace: false,
             max_trace_events: 2_048,
+            interpret_all: false,
         }
     }
 
@@ -535,6 +552,7 @@ pub struct Vm<'a> {
     bparam_pool: Vec<Vec<RuntimeValue>>,
     trace: ExecutionTrace,
     dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
+    natives: crate::native::Known,
 }
 
 static EMPTY_MOCKS: std::sync::OnceLock<TestMocks> = std::sync::OnceLock::new();
@@ -556,6 +574,7 @@ impl<'a> Vm<'a> {
             bparam_pool: Vec::with_capacity(128),
             trace: ExecutionTrace::default(),
             dom_cache: BTreeMap::new(),
+            natives: crate::native::Known::default(),
         }
     }
 
@@ -1573,6 +1592,20 @@ impl<'a> Vm<'a> {
             .detail("limit", self.config.max_depth));
         }
 
+        if !self.config.record_trace && !self.config.interpret_all {
+            if let Some(what) = self.natives.find(callee) {
+                let args = &self.call_args_stack[args_start..args_start + args_len];
+                if let Some((r, steps)) = what.run(args) {
+                    self.call_args_stack.truncate(args_start);
+                    if self.in_contract_depth > 0 {
+                        self.contract_steps += steps;
+                    } else {
+                        self.steps += steps;
+                    }
+                    return Ok(r);
+                }
+            }
+        }
         let depth = self.frames.len();
         if self.config.record_trace {
             let args_json: Vec<Value> = self.call_args_stack[args_start..args_start + args_len]
