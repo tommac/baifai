@@ -32,6 +32,7 @@ rebuild: host $(OUT)/compiler.bf
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
 	$(PYTHON) -B evolution/products/run.py
+	$(PYTHON) -B lineage/lineage.py tip $(OUT)/rebuilt.bf
 	$(PYTHON) -B bench/after_build.py $(filter $(BENCH_GOALS),$(MAKECMDGOALS))
 
 verify: rebuild
@@ -84,6 +85,21 @@ semantics: rebuild
 	$(PYTHON) -B verification/run.py
 	PYTHONPATH="$(BAIFAI_PROVER)/tools" $(PYTHON) -B verification/test_passcheck.py
 	$(PYTHON) -B verification/test_certificates.py
+
+# Check every compiler version back to the first (lineage/README.md). STEP="2 3" checks only those.
+# A rebuild refuses a compiler that isn't recorded. lineage-add NOTE="what changed and why" records it.
+.PHONY: capture lineage lineage-add lineage-test
+capture: host
+	cargo build --release --locked --example capture
+
+lineage: capture
+	$(PYTHON) -B lineage/lineage.py check $(STEP)
+
+lineage-add: capture
+	$(PYTHON) -B lineage/lineage.py add "$$NOTE"
+
+lineage-test: capture
+	$(PYTHON) -B lineage/test_lineage.py
 
 native: rebuild
 	$(PYTHON) -B native/build.py "$(NATIVE_SOURCE)"

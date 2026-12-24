@@ -36,6 +36,7 @@ Every successful compiler rebuild [replays the benchmarks](bench/README.md#after
 
 ## Check compilation and native code
 
+- [Compiler lineage](lineage/README.md) records every compiler version back to the first. `make lineage` checks that each binary is its source, that the version before it builds it, and which functions changed. `make rebuild` refuses a compiler that isn't recorded there. It doesn't show that a version is safe.
 - [Compiler pass certificates](verification/README.md) use BAIFAIProver and Lean to check parser, linker, checker and encoder outputs for each certified build. Run `make semantics` for the seven examples including the compiler. The proof covers extracted SSA under shared operation semantics. General refinement of all guest code against the full VM remains open.
 - [The AArch64 backend](native/README.md) builds a position-independent function library with `make native NATIVE_SOURCE=experiments/pi3/kernel.bfc`. Run `make native-check` for the two linked Pi images. The proof covers the supported straight-line integer functions and their calls. Boot and peripherals remain outside it.
 

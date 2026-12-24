@@ -74,9 +74,11 @@ def _mocks(m):
 class _Rebuild:
     """Construct a parse document or linked module solely from the wire model."""
 
-    def __init__(self, model, linked):
+    def __init__(self, model, linked, order=()):
         self.model, self.linked = model, linked
         self.types, self.index = [], {}
+        for tree in order:
+            self.intern(tree)
         # Guest pool allocation order differs from the binary's pooled layout.
         for kind in ("unit", "bool", "i64", "bytes", "str"):
             self.intern((kind,))
@@ -181,6 +183,21 @@ def canonicalize(source: bytes) -> tuple[dict, dict, dict, bytes]:
     """Independent expected values for witnesses. Never used as build outputs."""
     _, parsed, linked, checked, rows = _expected(source, None)
     return parsed, linked, checked, b"".join(piece for _, piece in rows)
+
+
+def recover(source: bytes, decoded: bytes) -> dict:
+    """The linked module in `decoded`, with its types numbered as `source` numbers them.
+
+    An inspected binary always has a type_pool, in the binary's order. A source
+    without one numbers types as they first appear. Both must use the same types.
+    """
+    tables = []
+    for wire in (source, decoded):
+        rebuilt = _Rebuild(bf.reconstruct(wire)[0], True)
+        rebuilt.result()
+        tables.append(rebuilt.index)
+    bf.require(tables[0].keys() == tables[1].keys(), "decoded module uses other types")
+    return _Rebuild(bf.reconstruct(decoded)[0], True, list(tables[0])).result()
 
 
 def _compare(actual, expected, path):
