@@ -1,0 +1,222 @@
+; What the `baifai` command answers when something is wrong: why a proof is missing, at most 4,096 bytes, and a reply after a crash.
+;   replies BAIFAI CASES      runs every case of the file CASES (tests/replies.txt says how to read one), then random values and damaged files.
+; It works in the folder PROGRAM.d and needs BAIFAI_COMPILER.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type JNode = (* I B I S [I] {S I})
+type Doc = (* [JNode] I)
+; a command: its words, its input, what it must answer
+type Cmd = (* S S S)
+; a case: its name, the module, its commands
+type Case = (* S S [Cmd])
+
+fn s2(S S)->S:(str_concat $0 $1)
+fn s3(S S S)->S:(@s2 $0 (@s2 $1 $2))
+fn s4(S S S S)->S:(@s2 (@s2 $0 $1) (@s2 $2 $3))
+fn s5(S S S S S)->S:(@s2 (@s2 $0 $1) (@s3 $2 $3 $4))
+fn i(I)->S:(i64_to_str $0)
+fn txt(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn part(S I I)->S:(match (str_slice $0 $1 $2) ((_) "") ((s) s))
+fn has(S S)->B:(>= (@find $0 $1 0) 0)
+fn starts(S S)->B:(== (@part $0 0 (str_len $1)) $1)
+; where $1 begins in $0 from $2 on, or -1
+fn find(S S I)->I ? (>= $2 0) ~ (ssub (+ (str_len $0) 1) $2):
+  (if (> (+ $2 (str_len $1)) (str_len $0)) -1
+    (if (== (byte_at (str_to_bytes $0) $2) (byte_at (str_to_bytes $1) 0)) (if (== (@part $0 $2 (+ $2 (str_len $1))) $1) $2 (@find $0 $1 (+ $2 1)))
+      (if (== (str_len $1) 0) $2 (@find $0 $1 (+ $2 1)))))
+; what stands before the first $1 in $0, and after it
+fn cut(S S)->(* S S):(let ((at (@find $0 $1 0))) (if (< at 0) (tup $0 "") (tup (@part $0 0 at) (@part $0 (+ at (str_len $1)) (str_len $0)))))
+fn lines(S)->[S]:(let ((n (- (str_len $0) 1))) (@str_split_char (if (== (@part $0 n (+ n 1)) "\n") (@part $0 0 n) $0) 10))
+
+; ---- cases ----
+fn case0()->Case:(tup "" "" (list Cmd))
+fn cmds_of(Case [Cmd])->Case:(tup (.0 $0) (.1 $0) $1)
+; Lines of a case: "# name", then the module, then commands: "$ words", "< input", what it answers, and "= code", which is the last line of the answer.
+fn line([Case] S)->[Case]:
+  (let ((c (get_or $0 (- (list_len $0) 1) (@case0))) (n (list_len (.2 c))) (k (get_or (.2 c) (- n 1) (tup "" "" ""))) (rest (@s2 (@part $1 2 (str_len $1)) "\n")))
+    (if (@starts $1 "# ") (list_push $0 (tup (@part $1 2 (str_len $1)) "" (list Cmd)))
+      (if (== (list_len $0) 0) $0
+        (@last $0
+          (if (@starts $1 "$ ") (@cmds_of c (list_push (.2 c) (tup rest "" "")))
+            (if (== n 0) (tup (.0 c) (@s3 (.1 c) $1 "\n") (.2 c))
+              (@cmds_of c (@last (.2 c) (if (@starts $1 "< ") (tup (.0 k) (@s2 (.1 k) rest) (.2 k)) (tup (.0 k) (.1 k) (@s3 (.2 k) $1 "\n")))))))))))
+fn last [T]([T] T)->[T]:(match (list_set $0 (- (list_len $0) 1) $1) ((_) $0) ((l) l))
+
+; ---- the command ----
+; what the shell prints for $1 in the folder $0, with the program and the input as $2 and $3
+fn sh(S S S S)->S eff(net):
+  (match (net_call (@s2 (@s5 "@proc:/bin/sh\t-c\tcd \"$0\"; baifai() { \"$B\" \"$@\"; }; B=\"$1\"; { " $1 "; } 2>&1\t" $0 "\t") $2) (str_to_bytes $3)) ((e) (@s2 "sh: " e)) ((o) (@txt o)))
+fn run(S S Cmd)->S eff(net):(@sh $0 (@s2 (@part (.0 $2) 0 (- (str_len (.0 $2)) 1)) "; echo \"= $?\"") $1 (.1 $2))
+; writes the module $2 and compiles it; what is wrong with it
+fn make(S S S)->S eff(fs.write net):
+  (match (fs_write (@s2 $0 "/m.bfc") (str_to_bytes (@s2 "!bf2 m\n" $2)) true) ((e) e)
+    ((_) (let ((o (@run $0 $1 (tup "baifai assemble m.bfc m.bf --json\n" "" "")))) (if (@has o "\n= 0\n") "" (@s2 "does not compile: " o)))))
+
+; ---- what an answer must be ----
+; whether $0 is what $1 says, in which each "…" stands for any text
+fn is(S S)->B:(let ((c (@cut $1 "…"))) (if (@has $1 "…") (if (@starts $0 (.0 c)) (@rest_is (@part $0 (str_len (.0 c)) (str_len $0)) (.1 c) 1000) false) (== $0 $1)))
+fn rest_is(S S I)->B ~ (clamp $2 0 1000):
+  (if (! (@has $1 "…")) (& (>= (str_len $0) (str_len $1)) (== (@part $0 (- (str_len $0) (str_len $1)) (str_len $0)) $1))
+    (let ((c (@cut $1 "…")) (at (@find $0 (.0 c) 0))) (if (| (< at 0) (<= $2 0)) false (@rest_is (@part $0 (+ at (str_len (.0 c))) (str_len $0)) (.1 c) (- $2 1)))))
+fn doc(S)->Doc:(match (@json_parse (str_to_bytes $0)) ((_) (tup (list JNode) -1)) ((d) d))
+fn field(Doc I S)->I:(if (< $1 0) -1 (@j_obj_field (.0 $0) $1 $2))
+fn json(Doc I)->S:(if (< $1 0) "" (@jn_emit 5000000 (.0 $0) $1 false 0))
+fn at(Doc I [S])->S:(@json $0 (fold $2 $1 @field_of $0))
+fn field_of(I S Doc)->I:(@field $2 $0 $1)
+fn kids(Doc S)->[I]:(@j_kids (.0 $0) (.1 $0) $1)
+fn output_size(I I Doc)->I:(+ $0 (str_len (@at $2 $1 (list S "output"))))
+; tests with a diagnostic of their own
+fn failed(I I Doc)->I:(if (< (@field $2 $1 "diagnostic") 0) $0 (+ $0 1))
+fn test_line(S I Doc)->S:(@s5 $0 (@at $2 $1 (list S "name")) (@at $2 $1 (list S "status")) (@at $2 $1 (list S "output")) "\n")
+fn num(Doc S)->I:(let ((v (@field $0 (@field $0 (.1 $0) "omitted") $1))) (if (< v 0) 0 (.2 (get_or (.0 $0) v (tup 0 false 0 "" (list I) (map_new S I))))))
+; The short answer $0 against the whole answer $1. What the reader is not shown must be counted, and the verdict, the tests and what they printed stay as they are.
+fn agree(S S)->S:
+  (let ((s (@doc $0)) (f (@doc $1)) (ts (@kids s "tests")) (tf (@kids f "tests")) (ds (fold ts (list_len (@kids s "diagnostics")) @failed s)) (df (fold tf (list_len (@kids f "diagnostics")) @failed f)) (rs (list_len (@kids s "reports"))) (rf (list_len (@kids f "reports"))))
+    (if (< (.1 s) 0) (if (== $0 $1) "" "is no JSON, and differs with --full")
+      (if (> (- (str_len $0) (fold ts 0 @output_size s)) 4096) "is too long"
+        (if (< (@field s (.1 s) "omitted") 0) (if (== $0 $1) "" "differs with --full, and says nothing about it")
+          (if (<= (str_len $1) (str_len $0)) "is no shorter than with --full"
+            (if (!= (@at s (.1 s) (list S "success")) (@at f (.1 f) (list S "success"))) "has another verdict with --full"
+              (if (!= (fold ts "" @test_line s) (fold tf "" @test_line f)) "has other tests with --full"
+                (if (!= (+ ds (@num s "diagnostics")) df) "does not count the diagnostics it leaves out"
+                  (if (& (== ds 0) (> df 0)) "shows no diagnostic"
+                    (if (!= (+ rs (+ (@num s "proven") (+ (@num s "bounded_pass") (@num s "refuted")))) rf) "does not count the reports it leaves out" ""))))))))))
+
+; ---- one case ----
+; The module without the marks << and >>, and with $1 in place of what stands between them.
+fn unmarked(S)->S:(let ((a (@cut $0 "<<")) (b (@cut (.1 a) ">>"))) (@s3 (.0 a) (.0 b) (.1 b)))
+fn mended(S S)->S:(let ((a (@cut $0 "<<")) (b (@cut (.1 a) ">>"))) (@s3 (.0 a) $1 (.1 b)))
+; the fix in the first diagnostic of an answer
+fn fix(S)->S:(let ((d (@doc (.0 (@cut $0 "\n= ")))) (f (@field d (@field d (get_or (@kids d "diagnostics") 0 -1) "details") "fix"))) (if (< f 0) "" (.3 (get_or (.0 d) f (tup 0 false 0 "" (list I) (map_new S I))))))
+; what is wrong with the answers of command $4 and those after it
+fn answers(S S S [Cmd] I)->S eff(fs.write net) ~ (clamp (- (list_len $3) $4) 0 1000):
+  (match (list_get $3 $4) ((_) "")
+    ((c)
+      (let ((o (@run $0 $1 c)) (json (@has (.0 c) "--json"))
+            (a (if (@is o (.2 c)) "" (@s4 "$ " (.0 c) "answers\n" o)))
+            (b (if (| (! json) (@has (.0 c) "--full")) ""
+                 (let ((w (@agree (.0 (@cut o "\n= ")) (.0 (@cut (@run $0 $1 (tup (@s3 (@part (.0 c) 0 (- (str_len (.0 c)) 1)) " --full" "\n") (.1 c) "")) "\n= "))))) (if (== w "") "" (@s4 "$ " (.0 c) w "\n")))))
+            (d (if (! (& json (@has $2 "<<"))) ""
+                 (let ((m (@make $0 $1 (@mended $2 (@fix o))))) (if (!= m "") (@s2 "with the fix it " m) (let ((p (@run $0 $1 c))) (if (@has p "\n= 0\n") "" (@s2 "the fix is not proven: " p))))))))
+        (@s4 a b d (@answers $0 $1 $2 $3 (+ $4 1))))))
+; what is wrong with the cases from number $1 on
+fn cases([Case] I S S)->S eff(fs.write net) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) "") ((c) (@s2 (@case1 c $2 $3) (@cases $0 (+ $1 1) $2 $3))))
+fn case1(Case S S)->S eff(fs.write net):
+  (let ((m (if (== (.1 $0) "") "" (@make $1 $2 (@unmarked (.1 $0))))) (w (if (== m "") (@answers $1 $2 (.1 $0) (.2 $0) 0) m))) (if (== w "") "" (@s4 "# " (.0 $0) "\n" (@s2 w "\n"))))
+fn count(I Case)->I:(+ $0 (list_len (.2 $1)))
+
+; A caller that takes long to check: `f` may divide by zero after a chain of $0 values, and calls `root`, which is not proven either.
+fn chain(S I)->S:(@s2 $0 (@s4 (@s4 "(v" (@i $1) " (+ (band $" (@i (% $1 3))) (@s3 " " (@i $1) ") (band $") (@i (% (+ $1 1) 3)) " 7))) "))
+fn mixed(S I)->S:(@s4 $0 "(bxor v" (@i $1) " ")
+fn close(S I)->S:(@s2 $0 ")")
+fn waits(I)->S:
+  (@s5 "fn root(S)->I:(+ (str_len $0) 1)\nfn f(I I I S)->I:(let (" (fold (range 0 $0) "" @chain) "(z (@root $3))) (if (== (band (wmul $1 2654435761) 1048575) 77777) (/ 10 (band z "
+    (fold (range 0 $0) "" @mixed) (@s3 "1" (fold (range 0 $0) "" @close) ")) 0))\n"))
+; With 20 values both functions are explained. With 150 the work budget ends before the division, so nothing is claimed about `f` itself.
+fn waiting()->[Case]:
+  (list Case
+    (tup "a caller that is checked in time has its own reason" (@waits 20)
+      (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{\"alias\":\"root\",…\"obligation\":\"overflow\"}…{\"alias\":\"f\",…\"obligation\":\"zero divisor\"}…\n= 1\n")))
+    (tup "a caller that takes too long waits for the function it calls" (@waits 150)
+      (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{\"alias\":\"root\",…\"details\":{\"callers_blocked\":1,…\"message\":\"may overflow: (str_len $0) is 0..MAX, a length\",\"severity\":\"error\"}],\"success\":false}\n= 1\n"))))
+
+; ---- random values ----
+; a number that looks random, from two numbers
+fn mix(I I)->I:(let ((a (wmul (bxor $0 (wmul (w+ $1 1) 0x9E3779B97F4A7C1)) 0xBF58476D1CE4E5B)) (b (wmul (bxor a (ushr a 27)) 0x94D049BB133111E))) (ushr (bxor b (ushr b 31)) 8))
+fn below(I I I)->I:(smod_or (@mix $0 $1) $2 0)
+fn again(S I S)->S:(@s2 $0 $2)
+; One to four bytes a character, one that JSON escapes, and long runs of the same. $1: with another character in it, and sometimes longer
+fn text(I B)->S:
+  (let ((a (fold (range 0 (@below $0 1 400)) "" @again (get_or (list S "a" "b" "é" "✓" "🦀" "\n" "\"") (@below $0 2 7) ""))) (b (fold (range 0 (@below $0 3 40)) "" @letter $0)))
+    (@s4 a (if $1 (get_or (list S "x" "é" "\n") (@below $0 5 3) "") "z") b (if (& $1 (== (@below $0 6 2) 0)) (fold (range 0 (@below $0 4 40)) "" @letter (+ $0 1)) "")))
+fn letter(S I I)->S:(@s2 $0 (get_or (list S "a" "é" "\t" "✓") (@below $2 (+ 10 $1) 4) ""))
+fn hex(S I I I)->S:(@s2 $0 (if (== $1 $3) "ff" (get_or (list S "0a" "00" "c3") (@below $2 $1 3) "")))
+; A value in the form that replies use, often a long one, made from the number $1. $2: with one part changed
+fn value(I I B)->S ~ (* 100 (clamp $0 0 10)):
+  (let ((k (@below $1 0 (if (<= $0 0) 4 8))) (n (if (== k 4) (@below $1 6 5) (@below $1 6 61))) (at (if $2 (@below $1 7 (+ n 1)) -1)))
+    (case k
+      (0 (@i (+ (band (@below $1 8 1099511627776) -2) (if $2 1 0))))
+      (1 (if (!= $2 (== (@below $1 8 2) 0)) "true" "false"))
+      (2 (@json_quote (@text $1 $2)))
+      (3 (let ((l (+ 1 (@below $1 8 300))) (m (if $2 (+ l (@below $1 10 2)) l))) (@s3 "{\"bytes\":\"" (fold (range 0 m) "" @hex $1 (if $2 (@below $1 9 m) -1)) "\"}")))
+      (4 (@s3 "{\"tuple\":[" (@items $0 $1 n at 0) "]}"))
+      (5 (@s5 "{\"tag\":" (@i (@below $1 8 3)) ",\"val\":" (@value (- $0 1) (@mix $1 9) $2) "}"))
+      (6 (@s3 "[" (@items $0 $1 n at 0) "]"))
+      (_ (@s3 "{\"map\":[" (@items $0 $1 n at 0) "]}"))))
+; $2 values, at most 60, from place $4 on; the one at place $3 is changed, or there is one more at the end
+fn items(I I I I I)->S ~ (+ (* 100 (clamp (- $0 1) 0 10)) (- 99 (clamp $4 0 98))):
+  (if (>= $4 (clamp $2 0 60)) (if (== $3 $2) (if (== $2 0) "7" ",7") "")
+    (@s3 (if (== $4 0) "" ",") (@value (- $0 1) (@mix $1 (+ 100 $4)) (== $4 $3)) (@items $0 $1 $2 $3 (+ $4 1))))
+fn comma(S S)->S:(if (== $0 "") $1 (@s3 $0 "," $1))
+; the text $0 without its digests
+fn bare(S S)->S:(@s2 $0 (if (@starts $1 "_sha8\":\"") (@part $1 17 (str_len $1)) $1))
+fn undigested(S)->S:(fold (@split $0 "\"_sha8\":\"" (list S) 100000) "" @s2)
+fn split(S S [S] I)->[S] ~ (clamp $3 0 100000):(if (| (<= $3 0) (! (@has $0 $1))) (list_push $2 $0) (let ((c (@cut $0 $1))) (@split (@part (.1 c) 8 (str_len (.1 c))) $1 (list_push $2 (.0 c)) (- $3 1))))
+; Two values that differ must differ when they are made short, digests aside. (what is wrong, how many were made short)
+fn alike((* S I) I)->(* S I):
+  (let ((a (@value 2 $1 false)) (b (@value 2 $1 true)) (d (@doc (@s5 "[" a "," b "]"))) (vs (tup (.0 d) (@json_sizes (.0 d) 0 (list I)))) (xs (.4 (get_or (.0 d) (.1 d) (tup 0 false 0 "" (list I) (map_new S I))))))
+    (if (== a b) (tup (@s4 (.0 $0) "value " (@i $1) " was not changed\n") (.1 $0)) (fold (list I 0 40 80 160) $0 @alike1 vs (get_or xs 0 -1) (get_or xs 1 -1) $1)))
+fn alike1((* S I) I (* [JNode] [I]) I I I)->(* S I):
+  (let ((x (@undigested (.0 (@shorten 10000000 $2 $3 $4 $1)))) (y (@undigested (.0 (@shorten 10000000 $2 $4 $3 $1)))))
+    (tup (if (& (== x y) (@has x "\"_part\"")) (@s5 (.0 $0) "value " (@i $5) " and its change look alike: " (@s2 x "\n")) (.0 $0)) (+ (.1 $0) (if (@has x "\"_part\"") 1 0))))
+; a diagnostic with values from the number $0
+fn frame(S I I)->S:(@s3 $0 (if (== $1 0) "" ",") (@s3 "{\"alias\":\"f\",\"args\":[" (@value 1 (@mix $2 (+ 50 $1)) false) "],\"block\":1,\"node_id\":\"00\",\"region\":\"body\"}"))
+fn diag(I)->S:
+  (let ((a (@value 2 (@mix $0 1) false)) (b (@value 2 (@mix $0 1) true)))
+    (@s2 (@s5 "{\"alias\":\"f\",\"code\":\"E_TEST_ASSERT\",\"coord\":{\"block\":1,\"op\":\"assert\",\"reg\":2,\"region\":\"body\"},\"details\":{\"expected\":" (@value 1 (@mix $0 2) false) ",\"found\":" (@value 1 (@mix $0 3) false)
+             (@s3 "},\"message\":" (@json_quote (@text (@mix $0 4) false)) ",\"node_id\":\"00\",\"severity\":\"error\",\"witness\":{\"call_stack\":["))
+         (@s2 (@s5 (fold (range 0 (@below $0 5 9)) "" @frame $0) "],\"entry_args\":[" (@value 1 (@mix $0 6) false) "," (@value 1 (@mix $0 7) false))
+              (@s2 (@s5 "],\"frame_locals\":{\"%1\":" a ",\"%2\":" b ",\"%3\":5},\"operands\":[{\"ref\":\"%1\",\"type\":\"str\",\"value\":") (@s4 a "},{\"ref\":\"%2\",\"type\":\"str\",\"value\":" b "}]}}")))))
+fn report(I I)->S:
+  (@s4 "{\"alias\":\"f" (@i $0) "\",\"certificate\":" (if (== (% $0 2) 0) "{\"solver\":\"zone\",\"status\":\"proven\",\"tier\":2}}" "{\"cases_tested\":1000,\"solver\":\"native\",\"status\":\"bounded_pass\",\"unroll_depth\":1}}"))
+fn diag_n(I I)->S:(@diag (@mix $1 (+ 20 $0)))
+fn random_reply(I)->S:
+  (let ((out (@json_quote (fold (range 0 (@below $0 1 900)) "" @again "x"))))
+    (@s2 (@s5 "{\"diagnostics\":[" (fold (map (range 0 (@below $0 2 9)) @diag_n $0) "" @comma) "],\"reports\":[" (fold (map (range 0 (@below $0 3 99)) @report 0) "" @comma) "],\"success\":false,\"tests\":[{\"diagnostic\":")
+         (@s5 (@diag $0) ",\"name\":\"t\",\"output\":" out ",\"status\":\"failed\"},{\"name\":\"u\",\"output\":" (@s2 out ",\"status\":\"passed\"}]}"))))
+fn twins(S I Doc)->S:
+  (let ((o (.4 (get_or (.0 $2) (@field $2 (@field $2 $1 "witness") "operands") (tup 0 false 0 "" (list I) (map_new S I))))))
+    (if (& (== (list_len o) 2) (== (@at $2 (get_or o 0 -1) (list S "value")) (@at $2 (get_or o 1 -1) (list S "value")))) "shows two different operands alike" $0))
+fn bounds((* S I) I)->(* S I):
+  (let ((r (@json_reformat (@random_reply $1) false)) (s (@bounded r false "--full")) (p (@bounded r true "--full")) (long (@json_reformat p true)) (w (fold (list S (@agree s r) (@agree p r) (fold (@kids (@doc s) "diagnostics") "" @twins (@doc s)) (if (> (str_len long) 4096) "is too long on many lines" "")) "" @s2)))
+    (tup (if (== w "") (.0 $0) (@s5 (.0 $0) "reply " (@i $1) " " (@s2 w "\n"))) (+ (.1 $0) (if (== s r) 0 1))))
+
+; ---- files that are no modules ----
+; Damages a copy of the module $0 in up to three places and asks the server to load it.
+fn hurt(Bytes I I)->Bytes:
+  (let ((at (@below $2 (* 2 $1) (bytes_len $0))) (b (u8_list_to_bytes (list I (@below $2 (+ 1 (* 2 $1)) 256)))))
+    (bytes_concat (bytes_concat (@bytes $0 0 at) b) (@bytes $0 (+ at 1) (bytes_len $0))))
+fn bytes(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((b) b))
+; writes the damaged files from number $0 on, up to $1, and gives the requests that load them
+fn damage(I I S Bytes)->S eff(fs.write) ~ (clamp (- $1 $0) 0 100000):
+  (if (>= $0 $1) ""
+    (match (fs_write (@s4 $2 "/x" (@i $0) ".bf") (fold (range 0 (+ 1 (@below $0 999 3))) $3 @hurt $0) true) ((e) e)
+      ((_) (@s2 (@s5 "{\"id\":" (@i $0) ",\"method\":\"load\",\"params\":{\"path\":\"x" (@i $0) ".bf\"}}\n") (@damage (+ $0 1) $1 $2 $3)))))
+; every line gets one answer, which has its number and is either good or an error, and at the end a good module still runs
+fn answer(S I [S])->S:
+  (let ((d (@doc (get_or $2 $1 ""))) (id (@at d (.1 d) (list S "id"))) (ok (@at d (.1 d) (list S "ok"))))
+    (if (& (== id (@i $1)) (| (== ok "true") (& (== ok "false") (>= (@field d (.1 d) "error") 0)))) $0 (@s5 $0 "damaged file " (@i $1) " gets " (@s2 (get_or $2 $1 "no answer") "\n"))))
+fn damaged(S S)->S eff(fs.read fs.write net):
+  (let ((m (@make $0 $1 "fn f(I)->I ? (> $0 0):(/ 10 $0)\ntest t:(assert (== (@f 5) 2))\n")) (n 300))
+    (if (!= m "") m
+      (match (fs_read (@s2 $0 "/m.bf")) ((_) "cannot read m.bf")
+        ((b)
+          (let ((ask (@damage 0 n $0 b)) (o (@run $0 $1 (tup "baifai serve\n" (@s2 ask "{\"id\":300,\"method\":\"load\",\"params\":{\"path\":\"m.bf\"}}\n{\"id\":301,\"method\":\"run\"}\n{\"id\":\n") ""))) (ls (@lines o)))
+            (@s4 (fold (range 0 (+ n 2)) "" @answer ls) (if (@has (get_or ls 301 "") "\"success\":true") "" "the good module does not run\n")
+              (if (@has (get_or ls 302 "") "{\"error\":{\"code\":\"E_RPC_PARSE\",") "" (@s2 "no E_RPC_PARSE for half a request\n" (get_or ls 302 ""))) (if (== (get_or ls 303 "") "= 0") "" "the server did not end with 0\n")))))))
+
+fn cli_main([S])->Out eff(fs.read fs.write net):
+  (let ((no (list_new FW)) (dir (@s2 (match (fs_read "@exe:") ((_) "replies") ((b) (@txt b))) ".d")) (cases (fold (@lines (match (fs_read (get_or $0 2 "")) ((_) "") ((b) (@txt b)))) (list Case) @line)))
+    (match (fs_write (@s2 dir "/") b"" true) ((e) (tup 1 no b"" (str_to_bytes (@s2 e "\n"))))
+      ((_)
+        (let ((b (get_or $0 1 "")) (all (fold (@waiting) cases @add_case)) (w (@cases all 0 dir b)) (v (fold (range 0 200) (tup "" 0) @alike)) (r (fold (range 0 40) (tup "" 0) @bounds)) (x (@damaged dir b))
+              (few (if (| (< (list_len cases) 20) (| (< (.1 v) 100) (< (.1 r) 20))) "too few cases, or too few that were made short\n" "")) (bad (@s5 w (.0 v) (.0 r) x few)))
+          (if (== bad "")
+            (tup 0 no (str_to_bytes (@s5 "ok: " (@i (fold all 0 @count)) " answers, 200 pairs of values, 40 random replies, " "300 damaged files" "\n")) b"")
+            (tup 1 no (str_to_bytes bad) b""))))))
+fn add_case([Case] Case)->[Case]:(list_push $0 $1)
+
+; What the command makes its replies with, and by name every member of the recursive groups among it. These lines come last, and there is no !bf2
+; line, for the reasons that toolchain/driver.bfc gives.
+!use "driver.bf" (@bounded @copy_fields @copy_items @copy_reply @j_emit_arr_loop @j_emit_obj_loop @j_kids @j_obj_field @jn_emit @jn_parse_arr @jn_parse_obj @jn_parse_val @json_parse @json_quote @json_reformat @json_sizes @shares @shorten @shorten_object @some_items @str_split_char)

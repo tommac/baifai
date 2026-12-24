@@ -89,7 +89,7 @@ For pure functions, `verify` checks arithmetic trap-freedom (`E_OVERFLOW`, `E_DI
 
 ## 7. Structured Failure Witnesses
 
-Text `Span`s do not exist in BAIFAI 2.0. Every diagnostic addresses `coord: {region, block, reg, op}` and attaches `details.in_scope` (static) or `witness: {entry_args, operands, frame_locals, call_stack}` (runtime). Failed `assert` instructions automatically decompose their defining comparison register so both evaluated sides appear in `witness.operands`.
+Text `Span`s do not exist in BAIFAI 2.0. Every diagnostic addresses `coord: {region, block, reg, op}` and attaches `details.in_scope` (static) or `witness: {entry_args, operands, frame_locals, call_stack}` (runtime). Failed `assert` instructions automatically decompose their defining comparison register so both evaluated sides appear in `witness.operands`. The command written in BAIFAI [shortens long values](AGENT_PROTOCOL.md#bounded-replies) unless `--full` is given, and has [a reason](AGENT_PROTOCOL.md#why-a-function-is-not-proven) for each function that the strict gate cannot prove.
 
 ## 8. Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics
 

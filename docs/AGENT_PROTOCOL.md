@@ -39,6 +39,36 @@ Use [evolve assess](EVOLUTION.md#review-a-feature-across-models) to compare the 
 
 For a trailing `)` after a compact function body, `E_COMPACT_SYNTAX` may carry `alias`, `details.body_open` and `details.unexpected`. Each location has one-based `line` and `col` and a zero-based UTF-8 `byte` offset. Use the byte offset for edits. An optional `details.repair` binds `source_sha256`, `byte` and `delete` to the exact rejected bytes including line endings. Discard the suggestion if the digest or expected byte differs. The [local repair command](AGENT_FORMS.md#repair-one-extra-closing-parenthesis) rebuilds and checks the candidate.
 
+### Replies of the command written in BAIFAI
+
+`make zero` builds the command from [toolchain/driver.bfc](../toolchain/driver.bfc). When something is wrong, it answers with less than the Rust program does, and with more to act on. The Rust program does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
+
+#### Bounded replies
+
+The diagnostics, witnesses and certificates of a reply take at most 4,096 bytes together. If they are longer, long values are shortened first and whole entries are left out last. A top-level `omitted` then counts what is missing:
+
+```json
+{"omitted": {"proven": 97, "see": "--full", "values": 4}}
+```
+
+`{"_len": 8196, "_from": 8176, "_part": "0123456789abcdefleft", "_sha8": "..."}` stands for a text of 8,196 bytes. `_part` is what the text has from byte `_from` on, or from its start without a `_from`. `_sha8` is the start of the SHA-256 digest of the whole. Lists have `_items` and maps `_keys` instead of `_len`. If two operands were compared, both parts contain the first difference, so different values never look alike.
+
+Proven functions are only counted then, so an empty `reports` or `verification` is no evidence of anything. The first diagnostic, `success` and the exit code always stay, and so does everything else in the reply, such as the output of a test. `--full` prints all of it. Scripts that read every certificate need it. A `serve` request asks for the same with `"full": true` in `params`.
+
+#### Why a function is not proven
+
+`E_TOTAL_UNPROVEN` names the first check that the prover could not show in `details.obligation`, for example `overflow`, `zero divisor`, `index`, `postcondition`, `measure descent` or `path budget`. `coord` is the instruction. `message` has the expression, the range that the prover knows for it and where that range comes from. `details.fix` is one possible change:
+
+```json
+{"alias": "f", "code": "E_TOTAL_UNPROVEN", "coord": {"block": 0, "op": "add", "reg": 1, "region": "body"}, "details": {"fix": "(sadd (str_len $0) 1)", "obligation": "overflow"}, "message": "may overflow: (str_len $0) is 0..MAX, a length", "severity": "error"}
+```
+
+`MIN` and `MAX` are the limits of a signed 64-bit integer. Callers that cannot be proven before this function have no diagnostic of their own. `details.callers_blocked` counts them.
+
+#### Crashes of the compiler
+
+`E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because a value in a program under test grew beyond what it can hold. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or writes its output still ends it with code 3 and one line on standard error.
+
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 
 Transactions conform to `schemas/patch.schema.json`. Agents SHOULD guard edits with fine-grained preconditions:

@@ -1,0 +1,248 @@
+# How this file is read (tests/replies.bfc does it): "# name", a module, then commands for it: "$ command", "< a line of its input", what it answers,
+# and "= exit code". "…" stands for any text. m.bf is the compiled module. What stands between << and >> is replaced by the fix from the answer, and
+# then the same command must succeed. Every answer in JSON is compared with the one that --full gives: the verdict, the tests and what they print
+# must be the same, all that is left out must be counted, and the rest takes at most 4,096 bytes.
+# a possible overflow: what, where, the range of the operand and where it comes from, and a fix that is proven
+fn f(S)->I:<<(+ (str_len $0) 1)>>
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"add","reg":1,"region":"body"},"details":{"fix":"(sadd (str_len $0) 1)","obligation":"overflow"},"message":"may overflow: (str_len $0) is 0..MAX, a length","severity":"error"}],"success":false}
+= 1
+# no input among those that are tried overflows here
+fn f(S I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(+ (str_len $0) 1)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"add","reg":4,"region":"body"},"details":{"fix":"(sadd (str_len $0) 1)","obligation":"overflow"},"message":"may overflow: (str_len $0) is 0..MAX, a length","severity":"error"}],"success":false}
+= 1
+# a difference
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(- 0 $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"sub","reg":3,"region":"body"},"details":{"fix":"(ssub 0 $0)","obligation":"overflow"},"message":"may overflow: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
+# a product
+fn f(I I)->I ? (>= $0 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(* $0 3)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"mul","reg":3,"region":"body"},"details":{"fix":"(smul $0 3)","obligation":"overflow"},"message":"may overflow: $0 is 0..MAX, from the precondition","severity":"error"}],"success":false}
+= 1
+# the range of a quotient
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(+ (/ $0 2) 1)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"add","reg":4,"region":"body"},"details":{"fix":"(sadd (/ $0 2) 1)","obligation":"overflow"},"message":"may overflow: (/ $0 2) is MIN..MAX, an untracked quotient","severity":"error"}],"success":false}
+= 1
+# a zero divisor is not reported as an overflow
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(/ 100 $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"div","reg":3,"region":"body"},"details":{"fix":"(sdiv_or 100 $0 0)","obligation":"zero divisor"},"message":"may divide by zero: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
+# zero before the quotient that overflows
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(/ $1 $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"div","reg":3,"region":"body"},"details":{"fix":"(sdiv_or $1 $0 0)","obligation":"zero divisor"},"message":"may divide by zero: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
+# a length can be zero
+fn f(S I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(/ 9 (str_len $0))>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"div","reg":4,"region":"body"},"details":{"fix":"(sdiv_or 9 (str_len $0) 0)","obligation":"zero divisor"},"message":"may divide by zero: (str_len $0) is 0..MAX, a length","severity":"error"}],"success":false}
+= 1
+# a remainder
+fn f(I I)->I ? (>= $0 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(% 7 $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"mod","reg":3,"region":"body"},"details":{"fix":"(smod_or 7 $0 0)","obligation":"zero divisor"},"message":"may divide by zero: $0 is 0..MAX, from the precondition","severity":"error"}],"success":false}
+= 1
+# only the least number divided by -1 is left
+fn f(I I)->I ? (!= $0 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(/ $1 $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"div","reg":3,"region":"body"},"details":{"fix":"(sdiv_or $1 $0 0)","obligation":"quotient overflow"},"message":"may be MIN / -1: $1 is MIN..MAX, no precondition; $0 is MIN..MAX, from the precondition","severity":"error"}],"success":false}
+= 1
+# a postcondition
+fn f(S I)->I ! (>= $ret 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) (% (str_len $0) 9) 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"ge","reg":0,"region":"post"},"details":{"fix":"return (clamp x 0 9223372036854775807) instead of x","obligation":"postcondition"},"message":"postcondition (>= $ret 0) may fail: $ret is MIN..MAX, from (% (str_len $0) 9) or 0","severity":"error"}],"success":false}
+= 1
+# the precondition of a function that is called
+fn g(I)->I ? (> $0 0):(- $0 1)
+fn f(S I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) (@g (str_len $0)) 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"call","reg":4,"region":"body"},"details":{"fix":"make this call only if that condition holds","obligation":"precondition"},"message":"precondition (> (str_len $0) 0) of @g may fail: (str_len $0) is 0..MAX, a length","severity":"error"}],"success":false}
+= 1
+# a measure that may not become smaller
+fn f(I I)->I ? (>= $0 0) ~ $0:(if (<= $0 0) 0 (@f (if (== (band (wmul $1 2654435761) 1048575) 77777) $0 (- $0 1)) $1))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":5,"op":"call_self","reg":6,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one","obligation":"measure descent"},"message":"the next measure ^0, from $0 or (- $0 1), may not be smaller than this one","severity":"error"}],"success":false}
+= 1
+# a measure too long to quote is named by its register
+fn f(I)->I ~ (clamp $0 0 4611686018427387904):(if (<= $0 0) 0 (@f (shr $0 1)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":2,"op":"call_self","reg":2,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one","obligation":"measure descent"},"message":"the next measure (clamp %1 0 4611686018427387904) may not be smaller than this one","severity":"error"}],"success":false}
+= 1
+# a measure that may become negative
+fn f(I I)->I ~ $0:(if (<= $0 0) 0 (if (== (band (wmul $1 2654435761) 1048575) 77777) (@f (- $0 2) $1) 0))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"call_self","reg":5,"region":"body"},"details":{"fix":"call it only if the next measure is at least 0","obligation":"measure floor"},"message":"the next measure (- $0 2) may be negative: it is -1..MAX-2","severity":"error"}],"success":false}
+= 1
+# an index
+fn f([I] I)->I:(cfg (b0 () (%0 wmul $1 2654435761) (%1 band %0 1048575) (%2 != %1 77777) (br %2 (b1) (b2))) (b1 () (ret 0)) (b2 () (%3 list_get $0 $1) (match %3 (b3) (b4))) (b3 (()) (trap "no")) (b4 (i) (ret ^0)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"trap","region":"body"},"details":{"fix":"return a default here instead of the trap","obligation":"index"},"message":"(list_get $0 $1) may be out of range ($1: no precondition)","severity":"error"}],"success":false}
+= 1
+# a trap
+fn f(I I)->I:(cfg (b0 () (%0 wmul $1 2654435761) (%1 band %0 1048575) (%2 == %1 77777) (br %2 (b1) (b2))) (b1 () (trap "no")) (b2 () (ret 0)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"trap","region":"body"},"details":{"fix":"return a value here, or exclude the case in the precondition","obligation":"trap"},"message":"trap \"no\" may be reached","severity":"error"}],"success":false}
+= 1
+# two functions that call each other
+fn f(I)->I ~ $0:(if (<= $0 0) 0 (@g (- $0 1)))
+fn g(I)->I ~ $0:(if (<= $0 0) 0 (@f (- $0 1)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"callers_blocked":1,"fix":"merge them into one function with a parameter that selects the case","obligation":"mutual recursion"},"message":"the prover does not cover mutual recursion: @f, @g","severity":"error"}],"success":false}
+= 1
+# too many paths: no instruction gets the blame
+fn f(I I I I I I I I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0)) (v2 (if (> $2 0) 1 2)) (v3 (if (> $3 0) 1 2)) (v4 (if (> $4 0) 1 2)) (v5 (if (> $5 0) 1 2)) (v6 (if (> $6 0) 1 2)) (v7 (if (> $7 0) 1 2)) (v8 (if (> $8 0) 1 2)) ) (if (| (> $0 0) (> $1 0)) (/ 10 (+ x y)) (band v2 v8)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic, such as (+ %1 %3), into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+= 1
+# ssub expands into arithmetic behind branches, and the fix says where to put it
+fn less(I I)->I:(ssub $0 $1)
+fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
+fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
+  (match (@pick $1 (get_or $0 (ssub n 2) 0) (get_or $0 (ssub n 1) 0))
+    ((e) (err e)) ((v) (ok (list_push $0 (sadd v (ssub n 3))))))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic, such as (ssub (list_len $0) 2), into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+= 1
+# and that leads to a proof
+fn less(I I)->I:(ssub $0 $1)
+fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
+fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
+  (match (@pick $1 (get_or $0 (@less n 2) 0) (get_or $0 (@less n 1) 0))
+    ((e) (err e)) ((v) (ok (list_push $0 (@more v (@less n 3))))))))
+fn more(I I)->I:(sadd $0 $1)
+$ baifai check --strict-total m.bf --json --no-cache
+{"aliases":4,"cache":{"hits":0,"invalidated":0,"misses":4},"diagnostics":[],"holes":[],"nodes":4,"program_id":"…","source":"m.bf","status":"complete","success":true}
+= 0
+# x and y are both ^0 in the blocks that join them, so they are named by the registers that the block sees
+fn f(I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0))) (if (| (> $0 0) (> $1 0)) (/ 10 (+ x y)) 0))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":7,"op":"div","reg":8,"region":"body"},"details":{"fix":"(sdiv_or 10 (+ %1 %3) 0)","obligation":"zero divisor"},"message":"may divide by zero: (+ %1 %3) is 0","severity":"error"}],"success":false}
+= 1
+# the root comes first, and callers that fail only because of it are a number; own has a problem of its own
+fn a(S)->I:(@b $0)
+fn b(S)->I:(@root $0)
+fn c(S)->I:(sadd (@root $0) 1)
+fn fine(I)->I:(sadd $0 1)
+fn own(S)->I:(+ (@root $0) 2)
+fn root(S)->I:(+ (str_len $0) 1)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"root","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"add","reg":1,"region":"body"},"details":{"callers_blocked":3,"fix":"(sadd (str_len $0) 1)","obligation":"overflow"},"message":"may overflow: (str_len $0) is 0..MAX, a length","severity":"error"},{"alias":"own","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"add","reg":1,"region":"body"},"details":{"fix":"(sadd (@root $0) 2)","obligation":"overflow"},"message":"may overflow: (@root $0) is MIN..MAX, @root has no postcondition","severity":"error"}],"success":false}
+= 1
+$ baifai check --strict-total m.bf --no-cache
+root#body/b0/%1: error[E_TOTAL_UNPROVEN]: may overflow: (str_len $0) is 0..MAX, a length; try: (sadd (str_len $0) 1) (blocks 3 callers)
+own#body/b0/%1: error[E_TOTAL_UNPROVEN]: may overflow: (@root $0) is MIN..MAX, @root has no postcondition; try: (sadd (@root $0) 2)
+= 1
+# a counterexample is better than a reason
+fn f(I)->I:(/ 10 (- $0 $0))
+fn g(I)->I:(@f $0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_COUNTEREXAMPLE","coord":{"block":0,"op":"div","reg":1,"region":"body"},"details":{"callers_blocked":1,"counterexample":[-9223372036854775808],"underlying_code":"E_DIV_ZERO","verification":"refuted"},"message":"integer division by zero in 'div'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[-9223372036854775808],"block":0,"node_id":"…","reg":1,"region":"body"}],"entry_args":[-9223372036854775808],"frame_locals":{"$0":-9223372036854775808,"%0":0},"operands":[{"ref":"10","type":"i64","value":10},{"ref":"%0","type":"i64","value":0}]}}],"success":false}
+= 1
+# two operands of 8 KiB that differ at the end: length, digest and the place where they differ
+fn dbl(S I)->S:(str_concat $0 $0)
+fn big(S)->S:(fold (range 0 9) $0 @dbl)
+test t:(assert (== (str_concat (@big "0123456789abcdef") "left") (str_concat (@big "0123456789abcdef") "right")))
+$ baifai run m.bf --json --no-cache
+{"aliases":5,"cache":{"hits":0,"invalidated":0,"misses":5},"diagnostics":[],"holes":[],"nodes":5,"omitted":{"see":"--full","values":4},"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":9,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcdef","%2":"left","%4":"0123456789abcdef","%6":"right","%8":false},"operands":[{"ref":"%3","type":"str","value":{"_from":8176,"_len":8196,"_part":"0123456789abcdefleft","_sha8":"8828e1f4"}},{"ref":"%7","type":"str","value":{"_from":8176,"_len":8197,"_part":"0123456789abcdefright","_sha8":"01a04688"}}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai run m.bf --no-cache
+FAIL t (… steps)
+0/1 test(s) passed
+t#body/b0/%9: error[E_TEST_ASSERT]: test assertion evaluated to false
+= 1
+# a counterexample with a large value shows the input and both operands
+fn dbl(S I)->S:(str_concat $0 $0)
+fn big(S)->S:(fold (range 0 9) $0 @dbl)
+fn f(I)->I:(/ (str_len (@big "0123456789abcdef")) $0)
+$ baifai verify m.bf --max-cases 8 --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_COUNTEREXAMPLE","coord":{"block":0,"op":"div","reg":3,"region":"body"},"details":{"counterexample":[0],"underlying_code":"E_DIV_ZERO","verification":"refuted"},"message":"integer division by zero in 'div'","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcdef"},"operands":[{"ref":"%2","type":"i64","value":8192},{"ref":"$0","type":"i64","value":0}]}}],"omitted":{"see":"--full","values":1},"program_id":"…","reports":[{"alias":"__comb.fold.dbl.i.s.","certificate":{"cases_tested":8,"solver":"native-adversary","status":"bounded_pass","unroll_depth":1}},{"alias":"__comb.range","certificate":{"cases_tested":7,"solver":"native-adversary","status":"bounded_pass","unroll_depth":1}},{"alias":"big","certificate":{"cases_tested":8,"solver":"native-adversary","status":"bounded_pass","unroll_depth":1}},{"alias":"dbl","certificate":{"cases_tested":8,"solver":"native-adversary","status":"bounded_pass","unroll_depth":1}},{"alias":"f","certificate":{"failure_code":"E_DIV_ZERO","status":"refuted"}}],"success":false}
+= 1
+# what a test prints is never shortened, whether it passes or fails
+fn dbl(S I)->S:(str_concat $0 $0)
+fn big(S)->S:(fold (range 0 9) $0 @dbl)
+test good eff(io.out):(do (emit (@big "0123456789abcde\n")) (assert true))
+test bad eff(io.out):(do (emit (@big "0123456789abcde\n")) (assert (== (@big "0123456789abcdef") "")))
+$ baifai run m.bf --allow-io --json --no-cache
+{"aliases":6,"cache":{"hits":0,"invalidated":0,"misses":6},"diagnostics":[],"holes":[],"nodes":6,"omitted":{"see":"--full","values":2},"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"bad","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":7,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcde\n","%2":null,"%3":"0123456789abcdef","%6":false},"operands":[{"ref":"%4","type":"str","value":{"_len":8192,"_part":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","_sha8":"d281ea21"}},{"ref":"%5","type":"str","value":""}]}},"name":"bad","node_id":"…","output":"0123456789abcde\n0123456789abcde\n…0123456789abcde\n0123456789abcde\n\n","status":"failed","steps":…},{"contract_steps":…,"name":"good","node_id":"…","output":"0123456789abcde\n0123456789abcde\n…0123456789abcde\n0123456789abcde\n\n","status":"passed","steps":…}]}
+= 1
+# a crash is a reply too: 16 TiB of text are more than the interpreter can hold
+fn dbl(S I)->S:(str_concat $0 $0)
+test t:(assert (== (str_len (fold (range 0 40) "0123456789abcdef" @dbl)) 0))
+$ baifai run m.bf --json --no-cache
+{"diagnostics":[{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB","severity":"error"}],"success":false}
+= 101
+$ baifai run m.bf --no-cache
+error[E_INTERNAL]: the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB
+= 101
+# the server answers a request that makes it crash, and goes on with the module it had
+fn dbl(S I)->S:(str_concat $0 $0)
+test t:(assert (== (str_len (fold (range 0 40) "0123456789abcdef" @dbl)) 0))
+$ baifai serve
+< {"id":1,"method":"load","params":{"path":"m.bf"}}
+< {"id":"two","method":"run"}
+< {"id":3,"method":"holes"}
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"…","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"error":{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB","severity":"error"},"id":"two","ok":false}
+{"id":3,"ok":true,"result":{"holes":[],"program_id":"…"}}
+= 0
+# the server keeps to the limit unless the request asks for all
+fn dbl(S I)->S:(str_concat $0 $0)
+fn big(S)->S:(fold (range 0 9) $0 @dbl)
+test t:(assert (== (@big "0123456789abcdef") ""))
+$ baifai serve
+< {"id":1,"method":"load","params":{"path":"m.bf"}}
+< {"id":2,"method":"run"}
+< {"id":3,"method":"run","params":{"full":true}}
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"…","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"id":2,"ok":true,"omitted":{"see":"\"full\": true in params","values":1},"result":{"success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcdef","%3":false},"operands":[{"ref":"%1","type":"str","value":{"_len":8192,"_part":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","_sha8":"d281ea21"}},{"ref":"%2","type":"str","value":""}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}}
+{"id":3,"ok":true,"result":{"success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":4,"region":"body"}],"frame_locals":{"%0":"0123456789abcdef","%1":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","%2":"","%3":false},"operands":[{"ref":"%1","type":"str","value":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef"},{"ref":"%2","type":"str","value":""}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}}
+= 0
+# a program that is wrong is no crash: a test
+test t:(assert (== 1 2))
+$ baifai run m.bf --json --no-cache
+{"aliases":1,"cache":{"hits":0,"invalidated":0,"misses":1},"diagnostics":[],"holes":[],"nodes":1,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":1,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":1,"region":"body"}],"frame_locals":{"%0":false},"operands":[{"ref":"1","type":"i64","value":1},{"ref":"2","type":"i64","value":2}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai verify m.bf --json --no-cache
+{"diagnostics":[],"program_id":"…","reports":[],"success":true}
+= 0
+# a division
+fn f(I)->I:(/ 1 $0)
+test t:(assert (== (@f 0) 2))
+$ baifai run m.bf --json --no-cache
+{"aliases":2,"cache":{"hits":0,"invalidated":0,"misses":2},"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_DIV_ZERO","coord":{"block":0,"op":"div","reg":0,"region":"body"},"message":"integer division by zero in 'div'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[0],"block":0,"node_id":"…","reg":0,"region":"body"}],"entry_args":[0],"frame_locals":{"$0":0},"operands":[{"ref":"1","type":"i64","value":1},{"ref":"$0","type":"i64","value":0}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai verify m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_COUNTEREXAMPLE","coord":{"block":0,"op":"div","reg":0,"region":"body"},"details":{"counterexample":[0],"underlying_code":"E_DIV_ZERO","verification":"refuted"},"message":"integer division by zero in 'div'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[0],"block":0,"node_id":"…","reg":0,"region":"body"}],"entry_args":[0],"frame_locals":{"$0":0},"operands":[{"ref":"1","type":"i64","value":1},{"ref":"$0","type":"i64","value":0}]}}],"program_id":"…","reports":[{"alias":"f","certificate":{"counterexample":[0],"diagnostic":{"alias":"f","code":"E_DIV_ZERO","coord":{"block":0,"op":"div","reg":0,"region":"body"},"details":{"counterexample":[0],"verification":"refuted"},"message":"integer division by zero in 'div'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[0],"block":0,"node_id":"…","reg":0,"region":"body"}],"entry_args":[0],"frame_locals":{"$0":0},"operands":[{"ref":"1","type":"i64","value":1},{"ref":"$0","type":"i64","value":0}]}},"failure_code":"E_DIV_ZERO","status":"refuted"},"node_id":"…","smt2_available":true}],"success":false}
+= 1
+# a precondition
+fn f(I)->I ? (> $0 0):$0
+test t:(assert (== (@f 0) 2))
+$ baifai run m.bf --json --no-cache
+{"aliases":2,"cache":{"hits":0,"invalidated":0,"misses":2},"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_PRECONDITION","coord":{"region":"pre"},"details":{"arguments":[0]},"message":"function precondition evaluated to false","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[0],"block":0,"node_id":"…","region":"pre"}],"entry_args":[0],"frame_locals":{"$0":0}}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai verify m.bf --json --no-cache
+{"diagnostics":[],"program_id":"…","reports":[{"alias":"f","certificate":{"solver":"native-dbm-zone","status":"proven","tier":1},"node_id":"…","smt2_available":true}],"success":true}
+= 0
+# a measure
+fn f(I)->I ~ $0:(if (== $0 0) 0 (@f (- $0 2)))
+test t:(assert (== (@f 3) 0))
+$ baifai run m.bf --json --no-cache
+{"aliases":2,"cache":{"hits":0,"invalidated":0,"misses":1},"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_DEC_NEGATIVE","coord":{"region":"dec"},"details":{"curr_dec":-1,"prev_dec":1},"message":"recursive decreasing variant became negative (-1)","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[3],"block":2,"node_id":"…","reg":2,"region":"body"},{"alias":"f","args":[1],"block":2,"node_id":"…","reg":2,"region":"body"},{"alias":"f","args":[-1],"block":0,"node_id":"…","region":"dec"}],"entry_args":[-1],"frame_locals":{"$0":-1}}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai verify m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_COUNTEREXAMPLE","coord":{"block":2,"op":"sub","reg":1,"region":"body"},"details":{"counterexample":[-9223372036854775808],"underlying_code":"E_OVERFLOW","verification":"refuted"},"message":"signed 64-bit integer overflow in 'sub'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[-9223372036854775808],"block":2,"node_id":"…","reg":1,"region":"body"}],"entry_args":[-9223372036854775808],"frame_locals":{"$0":-9223372036854775808,"%0":false},"operands":[{"ref":"$0","type":"i64","value":-9223372036854775808},{"ref":"2","type":"i64","value":2}]}}],"program_id":"…","reports":[{"alias":"f","certificate":{"counterexample":[-9223372036854775808],"diagnostic":{"alias":"f","code":"E_OVERFLOW","coord":{"block":2,"op":"sub","reg":1,"region":"body"},"details":{"counterexample":[-9223372036854775808],"verification":"refuted"},"message":"signed 64-bit integer overflow in 'sub'","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[-9223372036854775808],"block":2,"node_id":"…","reg":1,"region":"body"}],"entry_args":[-9223372036854775808],"frame_locals":{"$0":-9223372036854775808,"%0":false},"operands":[{"ref":"$0","type":"i64","value":-9223372036854775808},{"ref":"2","type":"i64","value":2}]}},"failure_code":"E_OVERFLOW","status":"refuted"},"node_id":"…","smt2_available":false}],"success":false}
+= 1
+# a trap that is reached
+fn f(I)->I:(cfg (b0 () (trap "no")))
+test t:(assert (== (@f 1) 0))
+$ baifai run m.bf --json --no-cache
+{"aliases":2,"cache":{"hits":0,"invalidated":0,"misses":2},"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_TRAP","coord":{"block":0,"op":"trap","region":"body"},"details":{"reason":"no"},"message":"executed explicit trap: no","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[1],"block":0,"node_id":"…","region":"body"}],"entry_args":[1],"frame_locals":{"$0":1}}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+= 1
+$ baifai verify m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_COUNTEREXAMPLE","coord":{"block":0,"op":"trap","region":"body"},"details":{"counterexample":[-9223372036854775808],"reason":"no","underlying_code":"E_TRAP","verification":"refuted"},"message":"executed explicit trap: no","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[-9223372036854775808],"block":0,"node_id":"…","region":"body"}],"entry_args":[-9223372036854775808],"frame_locals":{"$0":-9223372036854775808}}}],"program_id":"…","reports":[{"alias":"f","certificate":{"counterexample":[-9223372036854775808],"diagnostic":{"alias":"f","code":"E_TRAP","coord":{"block":0,"op":"trap","region":"body"},"details":{"counterexample":[-9223372036854775808],"reason":"no","verification":"refuted"},"message":"executed explicit trap: no","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"f","args":[-9223372036854775808],"block":0,"node_id":"…","region":"body"}],"entry_args":[-9223372036854775808],"frame_locals":{"$0":-9223372036854775808}}},"failure_code":"E_TRAP","status":"refuted"},"node_id":"…","smt2_available":true}],"success":false}
+= 1
