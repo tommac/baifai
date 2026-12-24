@@ -1,6 +1,6 @@
 """Compile the short programs, run every documented call and compare the answer with the one Python gives.
 
-  run.py [NAME ...]     BAIFAI, BAIFAI_COMPILER and SHORT name the three programs; see RESULTS-short.md
+  check.py [NAME ...]     BAIFAI, BAIFAI_COMPILER and SHORT name the three programs; see RESULTS-short.md
 
 This is a test harness. The calls come from the `# >>>` lines of ../pairs/NAME.py. Only the colons of a Python dict
 are changed in a call. Where Python raises an error, the short program has to return a failure.
@@ -14,6 +14,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import pairs as p  # noqa: E402
+os.environ.setdefault("BAIFAI", str(ROOT / "target/release/baifai"))
+os.environ.setdefault("SHORT", str(ROOT / "target/short/short"))
+os.environ.setdefault("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
+from b import tests  # noqa: E402
 from more import MORE  # noqa: E402
 
 BAIFAI = os.environ.get("BAIFAI", str(ROOT / "target/release/baifai"))
@@ -92,6 +96,19 @@ def run(name):
     return name, good, len(calls), bad, steps
 
 
+def own_tests():
+    """The guide's program and the programs in tests/, which carry their own tests."""
+    guide = "\n".join(re.findall(r"^```\n(!b .*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "SHORT.md.b").write_text(guide)
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            files = [Path(d, "SHORT.md.b"), *sorted((HERE / "tests").glob("*.b"))]
+            found = list(pool.map(tests, files))
+    bad = [f"{f.name}: {r if isinstance(r, str) else [t for t in r if not t[2]]}" for f, r in zip(files, found) if isinstance(r, str) or not all(t[2] for t in r)]
+    print(f"{'guide and tests/':22} {sum(len(r) for r in found if not isinstance(r, str))} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
 if __name__ == "__main__":
     names = sys.argv[1:] or sorted(f.stem for f in HERE.glob("*.b"))
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
@@ -100,4 +117,4 @@ if __name__ == "__main__":
         print(f"{name:22} {good} of {all_} answers equal Python's  ({steps:,} steps)")
         for b in bad:
             print("   ", b)
-    sys.exit(any(r[3] for r in results))
+    sys.exit(bool(any(r[3] for r in results) or not sys.argv[1:] and own_tests()))

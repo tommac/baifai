@@ -1,4 +1,4 @@
-"""Calls that count.py and run.py make besides the documented ones: every function is reached, and some calls have to fail."""
+"""Calls that count.py and check.py make besides the documented ones: every function is reached, and some calls have to fail."""
 
 MORE = {
     "life_grid": ["blank_grid(3, 2)", "normalize(GLIDER)", 'place(blank_grid(4, 4), [".#", "##"], 1, 2)', "detect_period(GLIDER, 3)",

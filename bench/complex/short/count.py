@@ -1,6 +1,6 @@
 """Visible tokens of programs in the short form against Python that is written just as tightly.
 
-  count.py            needs tiktoken. A test harness. run.py compiles and runs the short programs.
+  count.py            needs tiktoken. A test harness. check.py compiles and runs the short programs.
 
 The tight Python lives outside this repository, in the folder TIGHT names (~/code/baifai-python-reference/short). It makes
 the same simplifications as the short program and must still give what the program in pairs/ gives.

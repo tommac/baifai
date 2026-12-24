@@ -1,0 +1,70 @@
+{
+ "topic": "double-entry bookkeeping: postings, balances, trial balance, errors",
+ "rejected": [],
+ "spec": "Double-entry bookkeeping module. All functions are pure; arguments are never modified.\n\nSHARED RULES\n`entries` is a list of (id, postings). id is any text, possibly empty. postings is a list, possibly empty, of (account, side, amount): text, text, whole number.\n\nAn account is valid if it is one or more segments joined by single colons, each segment being one or more characters from A-Z, a-z, 0-9, and the first segment is exactly Assets, Liabilities, Equity, Income or Expenses (the type). A type alone is valid. Everything is case-sensitive; nothing is trimmed.\n\nA side is valid if exactly \"D\" (debit) or \"C\" (credit). An amount is valid from 1 to 1000000000 inclusive.\n\n1. check_entries(entries) returns a list of text: the errors, or an empty list. It never fails. Process entries in order; i is the entry's position, j the posting's position within its entry, both counted from 1. For each entry append, in this order:\na) If any earlier entry, faulty or not, has the same id: \"E{i}: duplicate id\". This does not suppress b or c.\nb) For each posting in order, only the first that applies: \"E{i}.{j}: bad account\", \"E{i}.{j}: bad side\", \"E{i}.{j}: bad amount\".\nc) Only if b added nothing for this entry, the first that applies: with fewer than two postings, \"E{i}: too few postings\"; if total debits differ from total credits, \"E{i}: off by {n}\", where n is debits minus credits, in plain decimal with a leading \"-\" if negative and no plus sign.\nBraces mark substitutions and are not output.\n\n2. balances(entries, rollup) returns a map from account to whole number. rollup is a truth value. It fails if check_entries(entries) is not empty. For types Assets and Expenses a balance is debits minus credits; for the other types, credits minus debits. It may be negative. If rollup is false, each posting counts only toward its own account. If true, it counts once toward its own account and once toward every ancestor (each shorter leading run of whole segments, down to the type alone). The keys are exactly the accounts counted toward, including those with balance zero. Map order is irrelevant.\n\n3. trial_balance(entries, depth, hide_zero) returns a list of (name, debit, credit): text, whole number, whole number. It fails if depth is less than 1 or check_entries(entries) is not empty. Shorten each posting's account to its first `depth` segments (unchanged if it has fewer) and group by the result. For each group, net is debits minus credits, whatever the type. The row is (name, net, 0) if net is positive, (name, 0, -net) if negative, (name, 0, 0) if zero. If hide_zero is true, omit zero rows. Order rows by type: Assets, Liabilities, Equity, Income, Expenses; within a type, by name, comparing character codes left to right, a prefix coming first (digits < colon < capitals < small letters). Finally always append (\"TOTAL\", sum of debit column, sum of credit column), even when there are no other rows.",
+ "calls": [
+  "check_entries([])",
+  "check_entries([(\"a\", [(\"Assets:Cash\", \"D\", 1000000000), (\"Equity\", \"C\", 1000000000)]), (\"a\", [(\"Assets:Cash\", \"D\", 5), (\"Income:Sales\", \"C\", 8)]), (\"A\", [(\"Expenses:Rent\", \"D\", 9), (\"Assets:Cash\", \"C\", 2)])])",
+  "check_entries([(\"x\", [(\"assets:Cash\", \"X\", 0), (\"Assets::Cash\", \"D\", 5), (\"Assets:Cash\", \"d\", 0), (\"Assets:Cash\", \"D\", 0), (\"Income\", \"C\", 1000000001), (\"Income\", \"C\", 7)]), (\"x\", [(\"Assets:Petty Cash\", \"D\", 5)]), (\"y\", [(\"Assets:\", \"D\", 5), (\"\", \"C\", 5), (\"Equity\", \"C\", -3)])])",
+  "check_entries([(\"\", []), (\"\", [(\"Assets\", \"D\", 5)]), (\"z\", [(\"Liabilities:Loan2\", \"C\", 5), (\"Assets\", \"D\", 5)])])",
+  "balances([(\"1\", [(\"Assets:Bank:Main\", \"D\", 500), (\"Equity:Capital\", \"C\", 500)]), (\"2\", [(\"Expenses:Rent\", \"D\", 700), (\"Assets:Bank:Main\", \"C\", 700)]), (\"3\", [(\"Liabilities:Card\", \"D\", 40), (\"Income:Sales\", \"C\", 40)])], False)",
+  "balances([(\"1\", [(\"Assets:Bank:Main\", \"D\", 500), (\"Assets:Bank\", \"D\", 20), (\"Equity:Capital\", \"C\", 520)]), (\"2\", [(\"Assets:Cash\", \"D\", 60), (\"Assets:Bank:Main\", \"C\", 60)]), (\"3\", [(\"Income:Sales:Web\", \"C\", 30), (\"Income:Sales:Shop\", \"D\", 30)])], True)",
+  "balances([(\"1\", [(\"Assets:Cash\", \"D\", 10), (\"Income:Sales\", \"C\", 9)])], False)",
+  "trial_balance([(\"1\", [(\"Expenses:Rent\", \"D\", 300), (\"Assets:Cash:Till\", \"C\", 300)]), (\"2\", [(\"Assets:Cash1\", \"D\", 900), (\"Equity:Capital\", \"C\", 900)]), (\"3\", [(\"Assets:Cash\", \"D\", 50), (\"Income:Sales\", \"C\", 50)]), (\"4\", [(\"Assets:Cash:Till\", \"D\", 80), (\"Liabilities:Loan\", \"C\", 80)]), (\"5\", [(\"Assets:CashBox\", \"D\", 5), (\"Assets:bank\", \"C\", 5)])], 3, False)",
+  "trial_balance([(\"1\", [(\"Assets:Bank:Main\", \"D\", 400), (\"Income:Sales:Web\", \"C\", 400)]), (\"2\", [(\"Assets:Bank:Spare\", \"C\", 150), (\"Expenses\", \"D\", 150)]), (\"3\", [(\"Liabilities:Card:Visa\", \"C\", 25), (\"Liabilities:Card:Amex\", \"D\", 25)])], 2, False)",
+  "trial_balance([(\"1\", [(\"Assets:Bank:Main\", \"D\", 400), (\"Income:Sales:Web\", \"C\", 400)]), (\"2\", [(\"Liabilities:Card:Visa\", \"C\", 25), (\"Liabilities:Card:Amex\", \"D\", 25)])], 1, True)",
+  "trial_balance([], 1, True)",
+  "trial_balance([(\"1\", [(\"Assets:Cash\", \"D\", 10), (\"Equity\", \"C\", 10)])], 0, False)"
+ ],
+ "answers": [
+  [
+   "ok",
+   "()"
+  ],
+  [
+   "ok",
+   "('E2: duplicate id', 'E2: off by -3', 'E3: off by 7')"
+  ],
+  [
+   "ok",
+   "('E1.1: bad account', 'E1.2: bad account', 'E1.3: bad side', 'E1.4: bad amount', 'E1.5: bad amount', 'E2: duplicate id', 'E2.1: bad account', 'E3.1: bad account', 'E3.2: bad account', 'E3.3: bad amount')"
+  ],
+  [
+   "ok",
+   "('E1: too few postings', 'E2: duplicate id', 'E2: too few postings')"
+  ],
+  [
+   "ok",
+   "{'Assets:Bank:Main': -200, 'Equity:Capital': 500, 'Expenses:Rent': 700, 'Liabilities:Card': -40, 'Income:Sales': 40}"
+  ],
+  [
+   "ok",
+   "{'Assets': 520, 'Assets:Bank': 460, 'Assets:Bank:Main': 440, 'Equity': 520, 'Equity:Capital': 520, 'Assets:Cash': 60, 'Income': 0, 'Income:Sales': 0, 'Income:Sales:Web': 30, 'Income:Sales:Shop': -30}"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "(('Assets:Cash', 50, 0), ('Assets:Cash1', 900, 0), ('Assets:Cash:Till', 0, 220), ('Assets:CashBox', 5, 0), ('Assets:bank', 0, 5), ('Liabilities:Loan', 0, 80), ('Equity:Capital', 0, 900), ('Income:Sales', 0, 50), ('Expenses:Rent', 300, 0), ('TOTAL', 1255, 1255))"
+  ],
+  [
+   "ok",
+   "(('Assets:Bank', 250, 0), ('Liabilities:Card', 0, 0), ('Income:Sales', 0, 400), ('Expenses', 150, 0), ('TOTAL', 400, 400))"
+  ],
+  [
+   "ok",
+   "(('Assets', 400, 0), ('Income', 0, 400), ('TOTAL', 400, 400))"
+  ],
+  [
+   "ok",
+   "(('TOTAL', 0, 0),)"
+  ],
+  [
+   "fails",
+   ""
+  ]
+ ],
+ "disputed": 0
+}
