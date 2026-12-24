@@ -48,9 +48,9 @@ The BAIFAI text was rewritten by a script as if a feature existed, and counted a
 - 128 of 130 steps for `fold`, `map` and `filter` are used once. Each needs a name, a signature and its surroundings passed as arguments.
 - What remains is the way the programs work: they pass whole states from step to step, handle text byte by byte and address fields by number.
 
-## Loading a library is not safe yet
+## Loading a library
 
-A `!bf2` file can name a compiled library with `!use "lib.bf" *`. The compiler then drops every declaration of the file itself without a message. A file whose only test is `(assert false)` is reported as total-proven, and `run` prints `0/0 test(s) passed`. This is the open row "Source text dropped without a diagnostic" in the [ledger](../../evolution/ITERATIONS.md). Compiled modules also leave out generic functions, so a library cannot offer one sort for every type.
+A `!bf2` file could name a compiled library with `!use "lib.bf" *`, but the compiler then dropped every declaration of the file itself without a message. A file whose only test was `(assert false)` was reported as total-proven. Such a file is refused since 2026-12-24. Two things are still missing for a library: plain declarations beside `!use`, and generic functions, which compiled modules leave out, so that one sort can serve every type.
 
 ## Run it again
 

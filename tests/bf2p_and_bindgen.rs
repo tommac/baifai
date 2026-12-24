@@ -204,6 +204,49 @@ fn bf2p_multi_declaration_error_recovery_and_ai_brief_witness_cap() {
     );
 }
 
+/// A false test behind `!use` or a header used to vanish, and the rest was reported as total-proven.
+#[test]
+fn nothing_behind_a_directive_is_left_out() {
+    use baifai::compact::decode_compact_wire_with_imports_and_schemas;
+    let build = |src: &str, mods: &BTreeMap<String, baifai::ir::Module>| {
+        decode_compact_wire_with_imports_and_schemas(src.as_bytes(), &[], mods, &BTreeMap::new())
+    };
+    let lib = "!bf2 lib\nfn twice(I)->I:(sadd $0 $0)\nfn half(I)->I:(sdiv_or $0 2 0)\n";
+    let (lib, _) = build(lib, &BTreeMap::new()).expect("the library");
+    let mods = BTreeMap::from([("lib.bf".to_owned(), lib)]);
+    for (src, word) in [
+        (
+            "!bf2 a\n!use \"lib.bf\" *\ntest t:(assert false)\n",
+            "line 3: 'test'",
+        ),
+        (
+            "!bf2 a\n!use \"lib.bf\" (@twice)\nfn f(I)->I:(nonsense $0)\n",
+            "line 3: 'fn'",
+        ),
+        (
+            "!bf2 a\nfn f(I)->I:(nonsense $0)\n!use \"lib.bf\" *\n",
+            "line 2: 'fn'",
+        ),
+        (
+            "!use \"lib.bf\" *\ntest t:(assert false)\n",
+            "line 2: 'test'",
+        ),
+        (
+            "!bf2p a\ntest t:(assert false)\n!use \"lib.bf\" *\n",
+            "line 2: 'test'",
+        ),
+    ] {
+        let errors = build(src, &mods).expect_err(src);
+        assert!(
+            errors.iter().any(|d| d.message.contains(word)),
+            "{src}: {errors:?}"
+        );
+    }
+    let good = "!bf2p a\n!use \"lib.bf\" (@twice)\n!fn four(I)->I\n  ret @twice @twice $0\n";
+    let (good, _) = build(good, &mods).expect("declarations that start with '!'");
+    assert!(good.aliases.contains_key("four") && good.aliases.contains_key("twice"));
+}
+
 #[test]
 fn bf2p_type_directed_field_resolution_across_use_imports_and_nested_upd_fusion() {
     use baifai::compact::decode_compact_wire_with_imports_and_schemas;
