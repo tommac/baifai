@@ -7,7 +7,7 @@ This is the reference for exact semantics. To learn to write BAIFAI, read the [l
 A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeId, Node>`)** from **mutable external symbol bindings (`aliases: BTreeMap<String, NodeId>`)** and **non-semantic verification certificates (`certs`)**.
 
 - Declaration kinds (`k`): `"fn"` and `"test"`.
-- Semantic identity (`NodeId`): 32-byte SHA-256 digest over alpha-canonical structural bytes. Register numbering (`%0..%R-1`), declaration ordering, module name, and external alias names do not alter standalone `NodeId`s.
+- Semantic identity (`NodeId`): 32-byte SHA-256 digest over alpha-canonical structural bytes. Register numbering (`%0..%R-1`), declaration ordering, module name, and external alias names do not alter standalone `NodeId`s. A `.bf` file must number the registers of each region `0..R-1` in listed order; see [BINARY.md](BINARY.md).
 - Mutual recursion forms a Strongly Connected Component (SCC) ordered by neutral structural pre-fingerprints refined via 1-dimensional Weisfeiler–Lehman (1-WL) iterative color refinement when local pre-fingerprints tie (with exact 1-WL graph-automorphism twins tie-breaking on batch-unique `bind` names); each member receives `NodeId_i = SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || i)`.
 
 ## 2. Structural Type Universe

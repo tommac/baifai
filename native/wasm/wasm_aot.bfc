@@ -288,14 +288,21 @@ fn r_blocks_n(Bytes I I [Blk] I)->(+ S (* [Blk] I I)) ~ (clamp $2 0 1000000):
                (.2 rins))))
         (_ (err "E_MODULE_DECODE: invalid terminator tag")))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn r_dense_b((* B I) Blk)->(* B I):(fold (.1 $1) $0 @r_dense_i)
+fn r_dense([Blk])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
+
 ; Returns (blocks, next offset, register count); an absent region has no blocks.
 fn r_opt_region(Bytes I)->(+ S (* [Blk] I I)):
   (let ((rp (@r_u8 $0 $1)?))
     (if (== (.0 rp) 0)
       (ok (tup (list Blk) (.1 rp) 0))
       (if (== (.0 rp) 1)
-        (let ((rn (@r_uleb $0 (.1 rp))?))
-          (@r_blocks_n $0 (.1 rn) (.0 rn) (list Blk) 0))
+        (let ((rn (@r_uleb $0 (.1 rp))?)
+              (rb (@r_blocks_n $0 (.1 rn) (.0 rn) (list Blk) 0)?))
+          (if (@r_dense (.0 rb)) (ok rb) (err "E_MODULE_DECODE: registers are not numbered in listed order")))
         (err "E_MODULE_DECODE: invalid region presence byte"))))
 
 fn r_nids_n(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 1000000):

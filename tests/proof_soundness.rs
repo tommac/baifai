@@ -377,6 +377,11 @@ fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
     let decoders = [
         ("native", include_str!("../toolchain/native.bfc"), "decode"),
         (
+            "wasm",
+            include_str!("../native/wasm/wasm_aot.bfc"),
+            "decode_bf",
+        ),
+        (
             "verifier",
             include_str!("../toolchain/verifier.bfc"),
             "decode_bf_module",
