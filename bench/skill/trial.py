@@ -9,7 +9,7 @@
 The arms get the same task, `baifai` and tools, in an empty project. They differ only in how they learn of the guide:
   link      AGENTS.md names the web address of the guide
   command   AGENTS.md names `baifai guide`
-  skill     no AGENTS.md; the skill of plugins/baifai is installed in .claude/skills
+  skill     no AGENTS.md; the skill (SKILL.md beside this file) is installed in .claude/skills
   skill-web the same, but this `baifai` has no `guide`, like the one on main today, so the skill falls back to the web address
 Tasks, reference answers and hidden cases are those of bench/complex (oracle.py).
 The `baifai` of the trial is target/release/baifai with target/baifai/rebuilt.bf. A script in front of it sends `baifai guide` to
@@ -87,7 +87,7 @@ def agent(a, model, prompt, arm, name):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d).resolve(); w = d / "work"; w.mkdir(); (d / "bin").mkdir(); (d / "bin/baifai").symlink_to(outside().with_name("baifai-without" if arm == "skill-web" else "baifai"))
         if arm in RULES: (w / "AGENTS.md").write_text(RULES[arm])
-        if arm.startswith("skill"): shutil.copytree(ROOT / "plugins/baifai/skills/baifai", w / ".claude/skills/baifai")
+        if arm.startswith("skill"): (w / ".claude/skills/baifai").mkdir(parents=True); shutil.copy(HERE / "SKILL.md", w / ".claude/skills/baifai/SKILL.md")
         cmd = [*BOX, "claude", "-p", "--model", MODELS[model], "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--tools", ",".join(TOOLS), "--allowedTools", *ALLOW, "--disallowedTools", *DENY,
                "--permission-mode", "acceptEdits", "--append-system-prompt", "You work without a person to ask.", "--output-format", "stream-json", "--verbose", "--effort", a.effort]
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "BAIFAI"))}

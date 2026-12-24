@@ -12,16 +12,10 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 **To read or write BAIFAI code, start with the [language guide](docs/GUIDE.md).** It covers the whole compact language, and `make guide` checks every program in it. It is also [on the web](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
-**To use BAIFAI in your own project, give your agent the [skill](plugins/baifai/skills/baifai/SKILL.md).** It sends the agent to the guide before it writes a line, and says what a proof covers. In Claude Code:
+**To use BAIFAI in your own project, tell your agent where the guide is.** Add this to your `AGENTS.md`:
 
 ```text
-/plugin install baifai --marketplace tommac/baifai
-```
-
-For another agent that reads `SKILL.md`, copy the folder `plugins/baifai/skills/baifai` to where it looks for skills, often `.agents/skills/`. For one that reads only `AGENTS.md`, add this to yours:
-
-```text
-This project has BAIFAI code (`.bfc`, `.bfp`). Before you read or write it, read the language guide: run `baifai guide` alone, so that it isn't cut off. If there is no such command, save https://baifai.dev/docs/guide.txt to a file with curl and read the file. Check it with `baifai build-total FILE.bfc FILE.bf --json`.
+This project has BAIFAI code (`.bfc`, `.bfp`). Before you read or write it, read the language guide: https://baifai.dev/docs/guide.txt. Check it with `baifai build-total FILE.bfc FILE.bf --json`.
 ```
 
 This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't copy it.

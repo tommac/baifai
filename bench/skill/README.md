@@ -6,10 +6,36 @@ BAIFAI is new, so an agent in another project has to read the [guide](../../docs
 |---|---|
 | `link` | `AGENTS.md` with the address `https://baifai.dev/docs/guide.txt` |
 | `command` | the same `AGENTS.md`, naming `baifai guide` instead |
-| `skill` | no `AGENTS.md`; the [skill](../../plugins/baifai/skills/baifai/SKILL.md) in `.claude/skills` |
+| `skill` | no `AGENTS.md`; the [skill](SKILL.md) in `.claude/skills` |
 | `skill-web` | the same skill, but `baifai` has no `guide`, so the agent falls back to the web address |
 
 `baifai guide` is [toolchain/guide.bfc](../../toolchain/guide.bfc). The `baifai` on `main` is still the Rust program, which doesn't have it, and no Rust is added any more. In the trial a script in front of `baifai` sends `guide` to the compiled module. `skill-web` is what a user of the skill gets until the command written in BAIFAI replaces the Rust one.
+
+## Result
+
+Held-out trial of 2026-12-24, 96 runs, 24 per arm. The [checksums](FROZEN.txt) were taken before it started.
+
+| Arm | Passed | Proven | Total tokens per run | Against `link`, paired by task (95% interval) | Cost per run |
+|---|---|---|---|---|---|
+| `link` | 23 of 24 | 20 | 1,425,859 | | $0.40 |
+| `command` | 23 of 24 | 18 | 530,610 | -49% (-60% to -36%) | $0.26 |
+| `skill` | 21 of 24 | 19 | 680,370 | -42% (-56% to -24%) | $0.26 |
+| `skill-web` | 21 of 24 | 18 | 1,052,130 | -31% (-49% to +3%) | $0.29 |
+
+**By the rule, `command` ships. `skill` and `skill-web` don't,** because they pass less often than `link`. No arm had a false claim.
+
+- The skill's three failures and `skill-web`'s three don't point to the skill's text. Sonnet failed `fifo` in both arms by writing `wait a 3 missing` where the reference has `wait a 3`; the task's `log "wait SKU missing"` can be read both ways. Without the word both programs pass every hidden case and are proven. The four others are Haiku's: a program saved in a subfolder, a question instead of a program, and two programs with a wrong case. Two runs of 24 can be chance, but the rule was written first and stands.
+- Haiku proved less with `command` (2 of 8) than with `link` (4 of 8), and spent 71% fewer tokens. Sonnet and Opus proved all 8 in every arm.
+- Two runs were hurt by the harness. Counted by the rule, neither changes the verdict:
+  - `sonnet link rx` was stopped while it waited in a loop for its own extra test. Its program passes all hidden cases. It counts as failed and as costly as the dearest Sonnet run, which makes `link` look dearer. Without this task for Sonnet, `command` takes 48% fewer tokens, `skill` 39% and `skill-web` 26%.
+  - `haiku command rx` failed because grading took longer than 120 s on a busy computer. Graded again with a limit of 560 s it passes, after 266 s.
+- In nine runs on other work (`runs/other`: Lisp, Python and a proof), no agent opened the skill.
+
+**Limits.** One run per task, arm and model; one maker's models, at low effort; small tasks that start from an empty folder. The `command` arm used the script described above, not a `baifai` with the command built in. An `AGENTS.md` that names the command and gives the address as a second choice wasn't tested.
+
+**Cost.** $28.30 for the held-out runs and $8.43 for practice and `other`, as Claude Code reports it.
+
+The skill was also a Claude Code plugin until this result. The commit that froze the trial has its files, and it loaded as a plugin there. A new trial of the skill needs new held-out tasks or more runs, fixed before it starts, and a clearer `fifo`.
 
 ## Protocol
 

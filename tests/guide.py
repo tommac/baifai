@@ -3,7 +3,7 @@
     guide.py            compile and run every program in the guide, and look for operators it leaves out
     guide.py --live     compare the committed guide with what baifai.dev gives a reader on the web and over MCP
 
-The first also checks the two ways to the guide: `baifai guide` (toolchain/guide.bfc) and the skill in plugins/baifai.
+The first also checks `baifai guide` (toolchain/guide.bfc), which gives an agent the same text in pieces that it sees whole.
 
 A block marked bfc or bfp has to pass the strict gate and its own tests. A block marked "refuse CODE" has to be
 refused with that code. One marked "tested" has to pass its tests without a proof; when the gate learns to prove it,
@@ -24,10 +24,8 @@ CLI = ROOT / "target/release/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SITE = "https://baifai.dev"
 COMMAND = ROOT / "toolchain/guide.bfc"
-SKILL = ROOT / "plugins/baifai/skills/baifai/SKILL.md"
 # Claude Code shows an agent 30,000 characters of what a command prints and puts the rest in a file.
 SHOWN = 29_500
-COMMANDS = ("assemble", "build-total", "run")
 # Second names for an operator. The guide shows the first name in a program.
 SAME = {
     "add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "wadd": "w+", "wsub": "w-", "wmul": "w*",
@@ -177,14 +175,13 @@ def command(questions):
     return {tuple(names): json.loads(shown[f"shown_{i}"])["tuple"] for i, names in enumerate(questions)}
 
 
-def check_ways():
-    """`baifai guide` must give everything, in pieces an agent sees whole, and the skill must say only what is so."""
-    text, skill, problems = GUIDE.read_text(), SKILL.read_text(), []
+def check_command():
+    """`baifai guide` must give everything, in pieces that an agent sees whole."""
+    text, problems = GUIDE.read_text(), []
     titles = re.findall(r"^## (.*)$", text, re.M)
     section = {t: "## " + t + rest for t, rest in zip(titles, re.split(r"^## .*$", text, flags=re.M)[1:])}
-    named = {tuple(m.split()) for m in re.findall(r"`baifai guide ([^`]+)`", skill)}
     # Every section by the first word of its title, whether or not the usual answer has it.
-    answers = command([(), ("all",), *sorted(named | {(t.split()[0].strip(":,"),) for t in titles})])
+    answers = command([(), ("all",), *sorted({(t.split()[0].strip(":,"),) for t in titles})])
     fine, usual = answers.pop(())
     left_out = [t for t in titles if section[t] not in usual]
     if not fine or len(usual) > SHOWN:
@@ -198,14 +195,9 @@ def check_ways():
     for names, (fine, part) in answers.items():
         if not fine or not any(part.startswith(section[t]) for t in titles):
             problems.append(f"`baifai guide {' '.join(names)}` finds no section")
-    head = re.match(r"---\nname: (.*)\ndescription: (.*)\n---\n", skill)
-    if not head or head[1] != SKILL.parent.name or len(head[2]) > 1024:
-        problems.append("the skill needs a name like its folder and a description of at most 1,024 characters")
-    if missing := [c for c in re.findall(r"`baifai ([a-z-]+)", skill) if c != "guide" and c not in COMMANDS]:
-        problems.append(f"the skill names commands that baifai doesn't have: {', '.join(missing)}")
     if problems:
-        raise SystemExit("The ways to the guide are wrong:\n  " + "\n  ".join(problems))
-    print(f"baifai guide: {len(usual)} characters at once, {len(left_out)} sections by name; the skill agrees")
+        raise SystemExit("`baifai guide` is wrong:\n  " + "\n  ".join(problems))
+    print(f"baifai guide: {len(usual)} characters at once, {len(left_out)} sections by name")
 
 
 def fetch(path, body=None):
@@ -250,6 +242,6 @@ if __name__ == "__main__":
         live()
     else:
         with ThreadPoolExecutor(1) as beside:
-            ways = beside.submit(check_ways)
+            command_too = beside.submit(check_command)
             check()
-            ways.result()
+            command_too.result()
