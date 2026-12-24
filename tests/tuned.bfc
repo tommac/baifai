@@ -1,0 +1,471 @@
+!bf2 tuned_check
+; The hand-tuned routines in toolchain/native_rt.bfc (tuned.X does the work of ref.X) against the plain functions they stand for. This one source
+; is built twice, with them and with `native --plain`; both programs make the same random calls and print a number made from every result.
+; `tuned FIRST LAST` runs those cases; make backend-check compares the two outputs. The functions are the ones of dripstone/dripstone.bfc.
+; the reference functions
+type Sk = (* [I] B)
+type Ps = (* [I] [I] [I])
+type Col = (* I [I] I [I] [I])
+type Coll = (* [I] [I] [Bytes] {Bytes I} I {Bytes Col} I)
+type Xw = (* [I] [I] I [I] Coll)
+type Dc = (* [I] [Bytes] [I] Xw)
+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((v) v))
+fn sl(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn by(S)->Bytes:(str_to_bytes $0)
+fn lut()->Bytes:b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+fn b1(I)->Bytes:(let ((v (band $0 255))) (@sl (@lut) v (+ v 1)))
+fn c2(Bytes Bytes)->Bytes:(bytes_concat $0 $1)
+fn c3(Bytes Bytes Bytes)->Bytes:(bytes_concat (bytes_concat $0 $1) $2)
+fn c4(Bytes Bytes Bytes Bytes)->Bytes:(bytes_concat (bytes_concat (bytes_concat $0 $1) $2) $3)
+fn u16(Bytes I)->I:(bor (@at $0 $1) (shl (@at $0 (+ $1 1)) 8))
+fn u32(Bytes I)->I:
+  (let ((a (match (byte_at $0 $1) ((_) 0) ((v) v)))
+        (b (match (byte_at $0 (+ $1 1)) ((_) 0) ((v) v)))
+        (c (match (byte_at $0 (+ $1 2)) ((_) 0) ((v) v)))
+        (d (match (byte_at $0 (+ $1 3)) ((_) 0) ((v) v))))
+    (bor (bor a (shl b 8)) (bor (shl c 16) (shl d 24))))
+fn u64(Bytes I)->I:(bor (@u32 $0 $1) (shl (@u32 $0 (+ $1 4)) 32))
+fn p16(I)->Bytes:(bytes_concat (@b1 $0) (@b1 (ushr $0 8)))
+fn p32(I)->Bytes:(bytes_concat (@p16 $0) (@p16 (ushr $0 16)))
+fn p64(I)->Bytes:(bytes_concat (@p32 $0) (@p32 (ushr $0 32)))
+fn e32(I)->Bytes:(@c4 (@b1 (ushr $0 24)) (@b1 (ushr $0 16)) (@b1 (ushr $0 8)) (@b1 $0))
+fn e64(I)->Bytes:(bytes_concat (@e32 (ushr $0 32)) (@e32 $0))
+fn d32(Bytes I)->I:(bor (bor (shl (@at $0 $1) 24) (shl (@at $0 (+ $1 1)) 16)) (bor (shl (@at $0 (+ $1 2)) 8) (@at $0 (+ $1 3))))
+fn d64(Bytes I)->I:(bor (shl (@d32 $0 $1) 32) (@d32 $0 (+ $1 4)))
+fn i2(I)->Bytes:(str_to_bytes (i64_to_str $0))
+fn imin(I I)->I:(if (< $0 $1) $0 $1)
+fn imax(I I)->I:(if (> $0 $1) $0 $1)
+fn k0({Bytes ()})->Bytes:(get_or (map_keys $0) 0 b"")
+fn blt(Bytes Bytes)->B:
+  (if (== $0 $1) false (== (@k0 (map_put (map_put (map_new Bytes ()) $0 null) $1 null)) $0))
+fn h4(Bytes I I I I I I)->I ~ (clamp (- $2 $1) 0 4294967296):
+  (if (< (- $2 $1) 32) (@h64s $0 $1 $2 (@hmix (@hmix (@hmix $3 $4) $5) $6))
+    (@h4 $0 (+ $1 32) $2 (@hmix $3 (@u64 $0 $1)) (@hmix $4 (@u64 $0 (+ $1 8))) (@hmix $5 (@u64 $0 (+ $1 16))) (@hmix $6 (@u64 $0 (+ $1 24)))))
+fn h64(Bytes I I I)->I:      ; of the bytes from $1 to $2, starting with $3; from 64 bytes on in four lanes
+  (if (if (| (< $1 0) (> $2 (bytes_len $0))) true (< (- $2 $1) 64)) (@h64s $0 $1 $2 $3) (@h4 $0 $1 $2 $3 (@hmix $3 1) (@hmix $3 2) (@hmix $3 3)))
+fn h64s(Bytes I I I)->I:(cfg
+  (b0 () (%0 - $2 $1) (jmp (b1 %0 $1 $3)))
+  (b1 (i i i) loop dec=^0 (%1 lt ^0 8) (br %1 (b11 ^0 ^1 ^2) (b2 ^0 ^1 ^2)))
+  (b2 (i i i) (%2 copy ^0) (%3 copy ^1) (%4 copy ^2) (%5 byte_at $0 %3) (match %5 (b12) (b3)))
+  (b3 (i) (%10 copy ^0) (%11 + %3 1) (%12 byte_at $0 %11) (match %12 (b12) (b4)))
+  (b4 (i) (%13 shl ^0 8) (%14 bor %10 %13) (%15 + %3 2) (%16 byte_at $0 %15) (match %16 (b12) (b5)))
+  (b5 (i) (%17 shl ^0 16) (%18 bor %14 %17) (%19 + %3 3) (%20 byte_at $0 %19) (match %20 (b12) (b6)))
+  (b6 (i) (%21 shl ^0 24) (%22 bor %18 %21) (%23 + %3 4) (%24 byte_at $0 %23) (match %24 (b12) (b7)))
+  (b7 (i) (%25 shl ^0 32) (%26 bor %22 %25) (%27 + %3 5) (%28 byte_at $0 %27) (match %28 (b12) (b8)))
+  (b8 (i) (%29 shl ^0 40) (%30 bor %26 %29) (%31 + %3 6) (%32 byte_at $0 %31) (match %32 (b12) (b9)))
+  (b9 (i) (%33 shl ^0 48) (%34 bor %30 %33) (%35 + %3 7) (%36 byte_at $0 %35) (match %36 (b12) (b10)))
+  (b10 (i) (%37 shl ^0 56) (%38 bor %34 %37) (%39 call @hmix %4 %38) (%40 - %2 8) (%41 + %3 8) (jmp (b1 %40 %41 %39)))
+  (b11 (i i i) (%42 call @htail $0 ^1 ^0 ^2) (ret %42))
+  (b12 (unit) (ret 0)))
+fn hmix(I I)->I:(let ((h (w* (bxor $0 $1) -7046029254386353131))) (bxor h (ushr h 29)))
+fn htail(Bytes I I I)->I ~ (clamp $2 0 8):
+  (if (<= $2 0) $3 (@htail $0 (+ $1 1) (- $2 1) (@hmix $3 (+ (@at $0 $1) 2))))
+fn hexv(I)->I:(if (& (>= $0 48) (<= $0 57)) (- $0 48) (if (& (>= $0 97) (<= $0 102)) (- $0 87) (if (& (>= $0 65) (<= $0 70)) (- $0 55) -1)))
+fn hex4(Bytes I)->I:
+  (let ((a (@hexv (@at $0 $1))) (b (@hexv (@at $0 (+ $1 1)))) (c (@hexv (@at $0 (+ $1 2)))) (d (@hexv (@at $0 (+ $1 3)))))
+    (if (< (bor (bor a b) (bor c d)) 0) -1 (bor (bor (shl a 12) (shl b 8)) (bor (shl c 4) d))))
+fn escn(Bytes I)->I:
+  (case (@at $0 (+ $1 1))
+    ((34 92 47 98 102 110 114 116) 2)
+    (117 (if (< (@hex4 $0 (+ $1 2)) 0) 0 6))
+    (_ 0))
+fn send(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b9) (b2 ^0 ^1)))
+  (b2 (i i) (%3 copy ^0) (%4 copy ^1) (%5 byte_at $0 ^1) (match %5 (b10) (b3)))
+  (b3 (i) (%6 copy ^0) (%7 eq ^0 34) (br %7 (b8) (b4)))
+  (b4 () (%8 eq %6 92) (br %8 (b6) (b5)))
+  (b5 () (%9 lt %6 32) (%10 - %3 1) (%11 + %4 1) (br %9 (b9) (b1 %10 %11)))
+  (b6 () (%12 call @escn $0 %4) (%13 le %12 0) (%14 - %3 %12) (%15 + %4 %12) (br %13 (b9) (b7)))
+  (b7 () (jmp (b1 %14 %15)))
+  (b8 () (ret %4))
+  (b9 () (ret -1))
+  (b10 (unit) (ret -1)))
+fn digs(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 ge %3 48) (%5 le %3 57) (%6 and %4 %5) (br %6 (b3 ^0 ^1) (b4 ^1)))
+  (b3 (i i) (%7 - ^0 1) (%8 + ^1 1) (jmp (b1 %7 %8)))
+  (b4 (i) (ret ^0)))
+fn idx(Bytes I I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 eq %3 $2) (br %4 (b5 ^1) (b3 ^0 ^1)))
+  (b3 (i i) (%5 - ^0 1) (%6 + ^1 1) (jmp (b1 %5 %6)))
+  (b4 () (ret -1))
+  (b5 (i) (ret ^0)))
+fn rsv(I)->Bytes:b""
+fn hexd(I)->Bytes:(@sl (@by "0123456789abcdef") (band $0 15) (+ (band $0 15) 1))
+fn esc1(I)->Bytes:
+  (case $0 (34 (@by "\\\"")) (92 (@by "\\\\")) (10 (@by "\\n")) (9 (@by "\\t")) (13 (@by "\\r"))
+    (_ (@c3 (@by "\\u00") (@hexd (ushr $0 4)) (@hexd $0))))
+fn jesc(Bytes)->Bytes:(cfg
+  (b0 () (%0 bytes_len $0) (jmp (b1 %0 0 0 $0)))
+  (b1 (i i i y) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 copy ^3) (%5 le ^0 0) (br %5 (b5) (b2)))
+  (b2 () (%6 call @at $0 %2) (%7 lt %6 32) (%8 eq %6 34) (%9 or %7 %8) (%10 eq %6 92) (%11 or %9 %10) (%12 - %1 1) (%13 + %2 1) (br %11 (b3) (b4)))
+  (b3 () (%14 eq %3 0) (%15 const_bytes b"") (%16 sel %14 %15 %4) (%17 call @sl $0 %3 %2) (%18 call @esc1 %6) (%19 call @c3 %16 %17 %18) (jmp (b1 %12 %13 %13 %19)))
+  (b4 () (jmp (b1 %12 %13 %3 %4)))
+  (b5 () (%20 eq %3 0) (br %20 (b6) (b7)))
+  (b6 () (ret $0))
+  (b7 () (%21 call @sl $0 %3 %0) (%22 bytes_concat %4 %21) (ret %22)))
+fn jqw(Bytes Bytes Bytes)->Bytes:(@c3 $0 (@jesc $1) $2)
+fn DEL()->I:-9000000000000000000
+fn NUL()->I:-8000000000000000000
+fn STR()->I:2305843009213693952
+fn RAW()->I:4611686018427387904
+fn E18()->I:1000000000000000000
+fn fill(I I [I])->[I] ~ (clamp $0 0 4294967296):(if (<= $0 0) $2 (@fill (- $0 1) $1 (list_push $2 $1)))
+fn mvals({Bytes I} Bytes I)->[I]:(@mvl $0 (map_keys $0) 0 $1 $2 (list_new I))
+fn mvl({Bytes I} [Bytes] I Bytes I [I])->[I] ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (match (list_get $1 $2) ((_) $5)
+    ((k) (if (<= $4 0) $5 (if (@blt k $3) (@mvl $0 $1 (+ $2 1) $3 $4 $5) (@mvl $0 $1 (+ $2 1) $3 (- $4 1) (list_push $5 (get_or $0 k 0)))))))
+fn rnm({Bytes I} [Bytes] [I] I)->{Bytes I} ~ (clamp (- (list_len $2) $3) 0 4294967296):
+  (match (list_get $2 $3) ((_) $0) ((c) (@rnm (map_put $0 (get_or $1 (band c 4294967295) b"") $3) $1 $2 (+ $3 1))))
+fn iset([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((l) l))      ; for lists that a loop holds alone: every call must hand over the last use
+fn tpst([I] I I)->[I]:(if (< $1 0) $0 (match (list_set $0 $1 $2) ((_) $0) ((l) l)))      ; for lists kept in tuples
+fn dfd(Dc Bytes I I I)->I ~ (clamp $4 0 4294967296):
+  (let ((s (get_or (.0 $0) $3 0)))
+    (if (| (== s 0) (<= $4 0)) (- -1 $3)
+      (if (if (== (band (bxor s $2) 9223372032559808512) 0) (== (get_or (.1 $0) (- (band s 4294967295) 1) b"") $1) false) (- (band s 4294967295) 1)
+        (@dfd $0 $1 $2 (band (+ $3 1) (- (list_len (.0 $0)) 1)) (- $4 1)))))
+fn drp([I] I I)->I ~ (clamp $2 0 4294967296):(if (| (== (get_or $0 $1 0) 0) (<= $2 0)) $1 (@drp $0 (band (+ $1 1) (- (list_len $0) 1)) (- $2 1)))
+fn dtx([Bytes] I)->Bytes:(get_or $0 (band $1 2305843009213693951) b"")
+fn skp(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((c (@at $0 $1)))
+    (if (>= $1 (bytes_len $0)) (if (<= $2 0) $1 -1)
+      (if (== c 34) (let ((e (@send $0 (+ $1 1)))) (if (< e $1) -1 (if (<= $2 0) (+ e 1) (@skp $0 (+ e 1) $2))))
+        (if (| (== c 91) (== c 123)) (@skp $0 (+ $1 1) (+ $2 1))
+          (if (| (== c 93) (== c 125)) (if (<= $2 0) $1 (if (== $2 1) (+ $1 1) (@skp $0 (+ $1 1) (- $2 1))))
+            (if (& (== c 44) (<= $2 0)) $1 (@skp $0 (+ $1 1) $2)))))))
+fn mbv(Bytes I Bytes)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (if (!= (@at $0 $1) 34) -1
+    (let ((e (@send $0 (+ $1 1))))
+      (if (< e $1) -1
+        (if (== (@sl $0 $1 (+ e 1)) $2) (+ e 2)
+          (let ((z (@skp $0 (+ e 2) 0))) (if (if (< z 0) true (!= (@at $0 z) 44)) -1 (@mbv $0 (+ z 1) $2)))))))
+fn kdf([I] [Bytes] Bytes I I I)->I ~ (clamp $5 0 4294967296):
+  (let ((s (get_or $0 $4 0)))
+    (if (| (== s 0) (<= $5 0)) -1
+      (if (if (== (band (bxor s $3) 9223372032559808512) 0) (== (get_or $1 (- (band s 4294967295) 1) b"") $2) false) (- (band s 4294967295) 1)
+        (@kdf $0 $1 $2 $3 (band (+ $4 1) (- (list_len $0) 1)) (- $5 1)))))
+fn kdt([I] [Bytes] Bytes I)->I:(let ((h (@h64 $2 0 (bytes_len $2) 5)) (n (list_len $0)) (r (@kdf $0 $1 $2 h (band h (- n 1)) n))) (if (< r 0) -9223372036854775807 (+ $3 r)))
+fn knm(Bytes I I I I I)->(* I I) ~ (clamp (- $2 $1) 0 4294967296):
+  (if (>= $1 $2) (if (== $4 0) (tup 0 -1) (tup $3 (if (< $5 0) 0 $5)))
+    (let ((c (@at $0 $1)))
+      (if (& (>= c 48) (<= c 57)) (if (>= $4 18) (tup 0 -1) (@knm $0 (+ $1 1) $2 (+ (* $3 10) (- c 48)) (+ $4 1) (if (< $5 0) -1 (+ $5 1))))
+        (if (& (== c 46) (& (< $5 0) (> $4 0))) (@knm $0 (+ $1 1) $2 $3 $4 0) (tup 0 -1)))))
+fn kcl(Bytes I I [I] [Bytes])->I:
+  (if (< $1 0) -8000000000000000000
+    (let ((c (@at $0 $1)) (z (@skp $0 $1 0)) (no -9223372036854775807))
+      (if (< z 0) no
+        (case c (110 -8000000000000000000) (102 -7999999999999999999) (116 -7999999999999999998)
+          (34 (let ((t (@sl $0 (+ $1 1) (- z 1)))) (if (>= (@idx t 0 92) 0) no (@kdt $3 $4 t 2305843009213693952))))
+          ((91 123) (@kdt $3 $4 (@sl $0 $1 z) 4611686018427387904))
+          (_ (let ((g (== c 45)) (r (@knm $0 (if g (+ $1 1) $1) z 0 0 -1)) (m (.0 r)) (k (.1 r)))
+            (if (| (< k 0) (> k $2)) no (if (>= m (@p10 (- 18 (- $2 k)))) no (let ((v (* m (@p10 (- $2 k))))) (if g (- 0 v) v))))))))))
+fn cbk([Bytes] [I] [Bytes] [I] Bytes I I I)->(* [I] I I) ~ (clamp (- (list_len $0) $5) 0 4294967296):
+  (match (list_get $0 $5) ((_) (tup $1 $7 $5))
+    ((d) (let ((c (if (| (< $6 0) (> $6 9)) -9223372036854775807 (if (== d b"") -9000000000000000000 (@kcl d (if (== (@at d 0) 123) (@mbv d 1 $4) -1) $6 $3 $2)))))
+      (if (== c -9223372036854775807) (tup $1 $7 $5)
+        (@cbk $0 (list_push $1 c) $2 $3 $4 (+ $5 1) $6 (bor $7 (if (>= c 4611686018427387904) 1 (if (>= c 2305843009213693952) 4 (if (> c -1000000000000000000) 2 0)))))))))
+fn kds([I] [Bytes] Bytes I I I)->I ~ (clamp $5 0 4294967296):
+  (let ((s (get_or $0 $4 0)))
+    (if (| (== s 0) (<= $5 0)) (- -1 $4)
+      (if (if (== (band (bxor s $3) 9223372032559808512) 0) (== (get_or $1 (- (band s 4294967295) 1) b"") $2) false) (- (band s 4294967295) 1)
+        (@kds $0 $1 $2 $3 (band (+ $4 1) (- (list_len $0) 1)) (- $5 1)))))
+fn vlq(Bytes [I] [Bytes] [I] [I] [I] [I] [Bytes] I I I Bytes I B I I)->(* [I] [Bytes] [I] [I] [I] [I] [Bytes] I I) ~ (clamp (- $14 $10) 0 4294967296):
+  (let ((o (@u32 $0 (+ $9 (* 4 $10)))) (a (+ o 6)) (e (+ a (@u16 $0 o))) (z (+ e (@u32 $0 (+ o 2)))) (n (- e 9)) (stop (tup $1 $2 $3 $4 $5 $6 $7 $8 $10)))
+    (if (if (| (>= $10 $14) (| (> z (bytes_len $0)) (| (< n (+ a 5)) (>= (* 2 (list_len $2)) (list_len $1))))) true (| (> (bytes_len $11) (- e a)) (!= (@sl $0 a (+ a (bytes_len $11))) $11))) stop
+      (let ((q (w- 9223372036854775807 (@d64 $0 (+ n 1)))) (m (@sl $0 (+ a 5) n)))
+        (if (| (> q $12) (if $13 (>= (@idx m 0 47) 0) false)) (@vlq $0 $1 $2 $3 $4 $5 $6 $7 $8 $9 (+ $10 1) $11 $12 $13 $14 $15)
+          (let ((h (@h64 m 0 (bytes_len m) 5)) (k (list_len $1)) (p (@kds $1 $2 m h (band h (- k 1)) k)) (r (if (< p 0) 0 (band (get_or $4 p 0) 4294967295))))
+            (if (> r 0) (if (< q (get_or $6 (- r 1) 0)) (@vlq $0 $1 $2 $3 $4 $5 $6 $7 $8 $9 (+ $10 1) $11 $12 $13 $14 $15) stop)
+              (let ((v (@sl $0 e z)) (id (if (< p 0) (list_len $2) p)))
+                (@vlq $0 (if (< p 0) (match (list_set $1 (- -1 p) (bor (band h 9223372032559808512) (+ id 1))) ((_) $1) ((l) l)) $1) (if (< p 0) (list_push $2 m) $2) (if (< p 0) (list_push $3 h) $3)
+                  (@rset $4 id (bor $15 (+ (list_len $5) 1))) (list_push $5 (+ 2305843009213693952 id)) (list_push $6 q) (list_push $7 v) (+ $8 (b2i (!= v b""))) $9 (+ $10 1) $11 $12 $13 $14 $15))))))))
+fn hsh(I I)->I:(band (ushr (w* $0 -7046029254386353131) 32) (- $1 1))
+fn rset([I] I I)->[I]:(if (< $1 (list_len $0)) (@tpst $0 $1 $2) (list_push (@pad0 $0 $1) $2))
+fn pad0([I] I)->[I] ~ (clamp (- $1 (list_len $0)) 0 4294967296):(if (>= (list_len $0) $1) $0 (@pad0 (list_push $0 0) $1))
+fn has1([I] I I)->B ~ (clamp (- (list_len $0) $2) 0 100000):(match (list_get $0 $2) ((_) false) ((v) (if (== v $1) true (@has1 $0 $1 (+ $2 1)))))
+fn ntl(Bytes I)->B:(let ((n (bytes_len $0))) (if (| (<= n $1) (> n (+ $1 18))) false (if (!= (@digs $0 $1) n) false (| (!= (@at $0 $1) 48) (== n (+ $1 1))))))
+fn nlt(Bytes Bytes)->B:
+  (let ((m (bytes_len $0)) (n (bytes_len $1)) (dg (| (& (>= (@at $0 (- m 1)) 48) (<= (@at $0 (- m 1)) 57)) (& (>= (@at $1 (- n 1)) 48) (<= (@at $1 (- n 1)) 57)))) (p (if dg (+ (@idx $0 0 47) 1) 0)))
+    (if (if (> p 1) (== (@sl $0 0 p) (@sl $1 0 p)) false)
+      (let ((a (@ntl $0 p)) (b (@ntl $1 p))) (if (& a (& b (!= m n))) (< m n) (if (== a b) (@blt $0 $1) a)))
+      (@blt $0 $1)))
+fn sall([Bytes] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((d) (@sall $0 (+ $1 1) (if (== d b"") $2 (list_push $2 $1)))))
+fn ccmp([Bytes] I I)->I:
+  (if (== $1 $2) 0 (if (| (< $1 (@STR)) (| (< $2 (@STR)) (!= (>= $1 (@RAW)) (>= $2 (@RAW))))) (if (< $1 $2) -1 1) (if (@nlt (@dtx $0 $1) (@dtx $0 $2)) -1 1)))
+fn rcmp([Bytes] [Sk] I I I)->I ~ (clamp (- (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) 0) ((k) (let ((c (@ccmp $0 (get_or (.0 k) $3 0) (get_or (.0 k) $4 0)))) (if (== c 0) (@rcmp $0 $1 (+ $2 1) $3 $4) (if (.1 k) (- 0 c) c)))))
+fn mg2([Bytes] [Sk] [I] I I I I [I])->[I] ~ (clamp (+ (- $4 $3) (- $6 $5)) 0 4294967296):      ; merge [$3,$4) and [$5,$6) of $2
+  (if (& (>= $3 $4) (>= $5 $6)) $7
+    (let ((a (get_or $2 $3 0)) (b (get_or $2 $5 0)) (l (if (>= $3 $4) false (if (>= $5 $6) true (<= (@rcmp $0 $1 0 a b) 0)))))
+      (if l (@mg2 $0 $1 $2 (+ $3 1) $4 $5 $6 (list_push $7 a)) (@mg2 $0 $1 $2 $3 $4 (+ $5 1) $6 (list_push $7 b)))))
+fn mgp([Bytes] [Sk] [I] I I [I])->[I] ~ (clamp (- (list_len $2) $4) 0 4294967296):      ; one pass over runs of length $3
+  (let ((n (list_len $2)) (m (@imin n (+ $4 $3))) (e (@imin n (+ m $3)))) (if (| (>= $4 n) (<= $3 0)) $5 (@mgp $0 $1 $2 $3 (@imax e (+ $4 1)) (@mg2 $0 $1 $2 $4 m m e $5))))
+fn msw([Bytes] [Sk] [I] I)->[I] ~ (clamp (- (list_len $2) $3) 0 4294967296):(if (>= $3 (list_len $2)) $2 (@msw $0 $1 (@mgp $0 $1 $2 $3 0 (list_new I)) (* 2 (@imax 1 $3))))
+fn take([I] I I [I])->[I] ~ (clamp (- $2 $1) 0 4294967296):(if (>= $1 $2) $3 (match (list_get $0 $1) ((_) $3) ((v) (@take $0 (+ $1 1) $2 (list_push $3 v)))))
+fn OVF()->I:2000000000000000000        ; a sum past 18 digits: above every number, below every text
+fn plnm(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (match (byte_at $0 $1) ((_) (> $1 0)) ((c) (if (| (| (& (>= c 97) (<= c 122)) (& (>= c 45) (<= c 57))) (| (& (>= c 65) (<= c 90)) (== c 95))) (@plnm $0 (+ $1 1)) false)))
+fn p10(I)->I ~ (clamp $0 0 18):(if (<= $0 0) 1 (w* 10 (@p10 (- (clamp $0 0 18) 1))))
+fn iabs(I)->I:(if (< $0 0) (w- 0 $0) $0)
+fn lc(I)->I:(if (& (>= $0 65) (<= $0 90)) (+ $0 32) $0)
+fn cia(Bytes Bytes I)->B:(cfg
+  (b0 () (%0 bytes_len $1) (jmp (b1 %0 0)))
+  (b1 (i i) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 le ^0 0) (br %3 (b3) (b2)))
+  (b2 () (%4 + $2 %2) (%5 call @at $0 %4) (%6 call @lc %5) (%7 call @at $1 %2) (%8 call @lc %7) (%9 eq %6 %8) (%10 - %1 1) (%11 + %2 1) (br %9 (b1 %10 %11) (b4)))
+  (b3 () (ret true))
+  (b4 () (ret false)))
+fn cih(Bytes Bytes)->B:(cfg
+  (b0 () (%0 bytes_len $0) (%1 bytes_len $1) (%2 - %0 %1) (%3 + %2 1) (jmp (b1 %3 0)))
+  (b1 (i i) loop dec=^0 (%4 copy ^0) (%5 copy ^1) (%6 le ^0 0) (br %6 (b4) (b2)))
+  (b2 () (%7 call @cia $0 $1 %5) (br %7 (b3) (b5)))
+  (b3 () (ret true))
+  (b4 () (ret false))
+  (b5 () (%8 - %4 1) (%9 + %5 1) (jmp (b1 %8 %9))))
+fn idc(I)->B:(| (| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90))) (| (& (>= $0 48) (<= $0 57)) (| (== $0 95) (| (== $0 36) (>= $0 128)))))
+fn idn1(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(if (@idc (@at $0 $1)) (@idn1 $0 (+ $1 1)) $1)
+fn MSK()->I:2305843009213693951
+fn gat([I] [I] I [I])->[I] ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) $3) ((i) (@gat $0 $1 (+ $2 1) (list_push $3 (get_or $0 i 0)))))
+fn nnl([I] I [I] [I])->(* [I] [I]) ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) (tup $2 $3)) ((c) (if (== c (@NUL)) (@nnl $0 (+ $1 1) $2 $3) (@nnl $0 (+ $1 1) (list_push $2 $1) (list_push $3 c)))))
+fn nn1([I] [I] I [I] [I])->(* [I] [I]) ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) (tup $3 $4)) ((c) (if (== c (@NUL)) (@nn1 $0 $1 (+ $2 1) $3 $4) (@nn1 $0 $1 (+ $2 1) (list_push $3 (get_or $0 $2 0)) (list_push $4 c)))))
+fn loc([I] [I] I)->I:(if (< $2 (@STR)) 0 (if (>= $2 (@RAW)) (get_or $1 (band $2 (@MSK)) 0) (get_or $0 (band $2 (@MSK)) 0)))
+fn lcs([I] I [I] [I] I [I] B)->(* [I] B) ~ (clamp (- (list_len $0) $1) 0 4294967296):      ; collections the cells point into; is any place unknown?
+  (match (list_get $0 $1) ((_) (tup $5 $6))
+    ((c) (if (< c (@STR)) (@lcs $0 (+ $1 1) $2 $3 $4 $5 $6)
+      (let ((l (@loc $2 $3 c)) (n (shr l 32)))
+        (if (<= l 0) (@lcs $0 (+ $1 1) $2 $3 $4 $5 (| $6 (== l 0))) (if (== n $4) (@lcs $0 (+ $1 1) $2 $3 $4 $5 $6) (@lcs $0 (+ $1 1) $2 $3 n (if (@has1 $5 n 0) $5 (list_push $5 n)) $6)))))))
+fn und(I)->I:(if (== $0 (@DEL)) (@NUL) $0)
+fn fg1([I] [I] [I] I I [I])->[I] ~ (clamp (- (list_len $0) $4) 0 4294967296):      ; every cell points into one collection: cells, places, column, least cell of the kind
+  (match (list_get $0 $4) ((_) $5) ((c) (@fg1 $0 $1 $2 $3 (+ $4 1) (list_push $5 (if (| (< c $3) (& (== $3 (@STR)) (>= c (@RAW)))) (@NUL) (let ((l (band (get_or $1 (band c (@MSK)) 0) 4294967295))) (if (== l 0) (@NUL) (@und (get_or $2 (- l 1) 0)))))))))
+fn spl([I] [I] [I] [I] I I I [I] [I] I)->(* [I] [I]) ~ (clamp $9 0 4611686018427387904):      ; rows, cells, places, elements; at, end within a list
+  (if (< $5 $6) (let ((c (get_or $3 $5 0))) (if (== c (@NUL)) (@spl $0 $1 $2 $3 $4 (+ $5 1) $6 $7 $8 (- $9 1)) (@spl $0 $1 $2 $3 $4 (+ $5 1) $6 (list_push $7 (get_or $0 (- $4 1) 0)) (list_push $8 c) (- $9 1))))
+    (match (list_get $1 $4) ((_) (tup $7 $8))
+      ((c) (let ((l (if (< c (@RAW)) 0 (- (get_or $2 (band c (@MSK)) 0) 1))))
+        (if (< l 0) (@spl $0 $1 $2 $3 (+ $4 1) 0 0 (list_push $7 (get_or $0 $4 0)) (list_push $8 c) (- $9 1))
+          (if (< c (@RAW)) (@spl $0 $1 $2 $3 (+ $4 1) 0 0 (if (== c (@NUL)) $7 (list_push $7 (get_or $0 $4 0))) (if (== c (@NUL)) $8 (list_push $8 c)) (- $9 1))
+            (@spl $0 $1 $2 $3 (+ $4 1) (shr l 24) (+ (shr l 24) (band l 16777215)) $7 $8 (- $9 1))))))))
+fn num(I)->B:(& (< $0 (@E18)) (> $0 (- 0 (@E18))))
+fn addx(I I)->I:(let ((s (+ $0 $1))) (if (@num s) s (@OVF)))
+fn cok(S [Bytes] I I)->B:      ; do two cells of equal decimals compare as asked? Missing values, and a number against text, only differ.
+  (if (== $0 "=") (== $2 $3) (if (| (== $2 (@NUL)) (== $3 (@NUL))) false
+    (if (== $0 "~") (@cih (@ctt $1 $2) (@ctt $1 $3)) (if (!= (>= $2 (@STR)) (>= $3 (@STR))) false (let ((c (@ccmp $1 $2 $3))) (case $0 ("<" (< c 0)) ("<=" (<= c 0)) (">" (> c 0)) (_ (>= c 0))))))))
+fn ctt([Bytes] I)->Bytes:(if (>= $1 (@STR)) (@dtx $0 $1) (if (@num $1) (@i2 $1) b""))
+fn bl(B)->I:(if $0 (+ (@NUL) 2) (+ (@NUL) 1))
+fn tru(I)->B:(& (> $0 (+ (@NUL) 1)) (!= $0 0))
+fn cp0(S [Bytes] [I] [I] I [I])->[I] ~ (clamp (- (list_len $2) $4) 0 4294967296):(match (list_get $2 $4) ((_) $5) ((a) (@cp0 $0 $1 $2 $3 (+ $4 1) (list_push $5 (@bl (@cok $0 $1 a (get_or $3 $4 0)))))))
+fn cpa(S [Bytes] [I] [I] I I I I)->B ~ (clamp (* (+ 1 (- $5 $4)) (+ 1 (- $7 $6))) 0 4611686018427387904):
+  (if (| (>= $4 $5) (>= $6 $7)) false (if (@cpb $0 $1 (get_or $2 $4 0) $3 $6 $7) true (@cpa $0 $1 $2 $3 (+ $4 1) $5 $6 $7)))
+fn cpb(S [Bytes] I [I] I I)->B ~ (clamp (- $5 $4) 0 4611686018427387904):(if (>= $4 $5) false (if (@cok $0 $1 $2 (get_or $3 $4 0)) true (@cpb $0 $1 $2 $3 (+ $4 1) $5)))
+fn cps1(S [Bytes] [I] [I] [I] [I] [I] [I] I I [I])->[I] ~ (clamp (- $9 $8) 0 4294967296):      ; starts, cells and row map of both sides (an empty map: the row itself)
+  (if (>= $8 $9) $10
+    (let ((a (if (== (list_len $6) 0) $8 (get_or $6 $8 0))) (b (if (== (list_len $7) 0) $8 (get_or $7 $8 0)))) (@cps1 $0 $1 $2 $3 $4 $5 $6 $7 (+ $8 1) $9 (list_push $10 (@bl (@cpa $0 $1 $3 $5 (get_or $2 a 0) (get_or $2 (+ a 1) 0) (get_or $4 b 0) (get_or $4 (+ b 1) 0)))))))
+fn ph(I I)->I:(w+ (w* $0 -7046029254386353131) $1)
+fn pfd([I] [I] [I] I I I I)->I ~ (clamp $6 0 4294967296):(let ((s (get_or $0 $5 0))) (if (| (== s 0) (<= $6 0)) (- -1 $5) (if (& (== (get_or $1 (- s 1) 0) $3) (== (get_or $2 (- s 1) 0) $4)) (- s 1) (@pfd $0 $1 $2 $3 $4 (band (+ $5 1) (- (list_len $0) 1)) (- $6 1)))))
+fn prh([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((a) (let ((n (list_len $3)) (p (@drp $3 (@hsh (@ph a (get_or $1 $2 0)) n) n))) (match (list_set $3 p (+ $2 1)) ((_) $3) ((l) (@prh $0 $1 (+ $2 1) l))))))
+fn pad([I] [I] I Ps)->Ps ~ (clamp (- (list_len $0) $2) 0 4294967296):
+  (match (list_get $0 $2) ((_) $3)
+    ((a) (let ((b (get_or $1 $2 0)) (n (list_len (.0 $3))) (h (@pfd (.0 $3) (.1 $3) (.2 $3) a b (@hsh (@ph a b) n) n)))
+      (if (>= h 0) (@pad $0 $1 (+ $2 1) $3)
+        (let ((x (list_push (.1 $3) a)) (y (list_push (.2 $3) b)) (k (list_len x)) (s (@tpst (.0 $3) (- -1 h) k)))
+          (@pad $0 $1 (+ $2 1) (tup (if (< (* 2 k) n) s (@prh x y 0 (@fill (* 4 n) 0 (list_new I)))) x y)))))))
+fn pd1([I] [I] I [I] [I] [I])->Ps ~ (clamp (- (list_len $0) $2) 0 4294967296):
+  (match (list_get $0 $2) ((_) (tup $3 $4 $5))
+    ((a) (let ((b (get_or $1 $2 0)) (n (list_len $3)) (h (@pfd $3 $4 $5 a b (@hsh (@ph a b) n) n)))
+      (if (>= h 0) (@pd1 $0 $1 (+ $2 1) $3 $4 $5)
+        (let ((x (list_push $4 a)) (y (list_push $5 b)) (k (list_len x)) (s (@iset $3 (- -1 h) k)))
+          (@pd1 $0 $1 (+ $2 1) (if (< (* 2 k) n) s (@prh x y 0 (@fill (* 4 n) 0 (list_new I)))) x y))))))
+fn cn1([I] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((r) (@cn1 $0 (+ $1 1) (@iset $2 r (+ 1 (get_or $2 r 0))))))
+fn plc([I] I [I] [I])->[I] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $3) ((r) (let ((p (get_or $2 r 0))) (@plc $0 (+ $1 1) (@iset $2 r (+ p 1)) (@iset $3 p $1)))))
+fn cnl([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((r) (@cnl $0 $1 (+ $2 1) (if (== (get_or $1 $2 0) (@NUL)) $3 (@iset $3 r (+ 1 (get_or $3 r 0)))))))
+fn sml([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((r) (let ((c (get_or $1 $2 0)) (o (get_or $3 r 0))) (@sml $0 $1 (+ $2 1) (if (@num c) (@iset $3 r (if (== o (@OVF)) o (@addx o c))) (if (== c (@OVF)) (@iset $3 r c) $3))))))
+fn cn2([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((r) (@cn2 $0 $1 (+ $2 1) (if (< (@iabs (get_or $1 $2 0)) (@STR)) (@iset $3 r (+ 1 (get_or $3 r 0))) $3))))
+fn anl([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((r) (@anl $0 $1 (+ $2 1) (if (@tru (get_or $1 $2 0)) (@iset $3 r (+ (@NUL) 2)) $3))))
+fn prb([I] [I] [I] [I] [I] [I] I I [I] [I] I)->(* [I] [I]) ~ (clamp $10 0 4611686018427387904):
+  (if (> $7 0) (let ((e (- $7 1)) (h (== (get_or $4 e 0) (get_or $0 $6 0)))) (if h (@prb $0 $1 $2 $3 $4 $5 $6 (get_or $3 e 0) (list_push $8 (get_or $1 $6 0)) (list_push $9 (get_or $5 e 0)) (- $10 1)) (@prb $0 $1 $2 $3 $4 $5 $6 (get_or $3 e 0) $8 $9 (- $10 1))))
+    (if (<= $6 0) (tup $8 $9) (let ((c (get_or $0 (- $6 1) 0))) (@prb $0 $1 $2 $3 $4 $5 (- $6 1) (if (== c (@NUL)) 0 (get_or $2 (@hsh c (list_len $2)) 0)) $8 $9 (- $10 1)))))
+fn rev([I] I [I])->[I] ~ (clamp $1 0 4294967296):(if (<= $1 0) $2 (@rev $0 (- $1 1) (list_push $2 (get_or $0 (- $1 1) 0))))
+fn pos([I] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((c) (@pos $0 (+ $1 1) (if (@tru c) (list_push $2 $1) $2))))
+fn ck1([I] I I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((c) (@ck1 $0 $1 (+ $2 1) (list_push $3 (@bl (== c $1))))))
+fn pix([I] [I] I [I] [I] [I] [I])->(* [I] I) ~ (clamp (- (list_len $0) $2) 0 4294967296):      ; slots, first and second of the pairs, numbers
+  (match (list_get $0 $2) ((_) (tup $6 (list_len $4)))
+    ((a) (let ((b (get_or $1 $2 0)) (n (list_len $3)) (h (@pfd $3 $4 $5 a b (@hsh (@ph a b) n) n)))
+      (if (>= h 0) (@pix $0 $1 (+ $2 1) $3 $4 $5 (list_push $6 h))
+        (let ((x (list_push $4 a)) (y (list_push $5 b)) (k (list_len x)) (s (@iset $3 (- -1 h) k)))
+          (@pix $0 $1 (+ $2 1) (if (< (* 2 k) n) s (@prh x y 0 (@fill (* 4 n) 0 (list_new I)))) x y (list_push $6 (- k 1))))))))
+fn lge({Bytes Bytes} Bytes I I)->{Bytes Bytes} ~ (clamp (- $3 $2) 0 4294967296):
+  (if (< (- $3 $2) 6) $0
+    (let ((k (+ $2 6)) (v (+ k (@u16 $1 $2))) (e (+ v (@u32 $1 (+ $2 2))))) (@lge (map_put $0 (@sl $1 k v) (@sl $1 v e)) $1 e $3)))
+fn lgm({Bytes Bytes} Bytes I I)->{Bytes Bytes} ~ (clamp (- $3 $2) 0 4294967296):
+  (if (>= $2 $3) $0
+    (let ((a (+ $2 32)) (e (@imax a (+ a (@u32 $1 (+ $2 16)))))) (@lgm (@lge $0 $1 a e) $1 e $3)))
+fn wds(Bytes [I] I)->Bytes ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) $0) ((x) (@wds (@c2 $0 (@p64 x)) $1 (+ $2 1))))      ; the words of a list behind $0
+fn ints(Bytes I I [I])->[I] ~ (clamp $2 0 4294967296):(if (<= $2 0) $3 (@ints $0 (+ $1 8) (- $2 1) (list_push $3 (@u64 $0 $1))))      ; $2 words from byte $1 on, behind $3
+fn sls([Bytes] [I] I [Bytes])->[Bytes] ~ (clamp (- (list_len $1) $2) 0 4294967296):      ; the texts that words from $2 on stand for
+  (match (list_get $1 $2) ((_) $3) ((w) (let ((o (band (ushr w 29) 536870911))) (@sls $0 $1 (+ $2 1) (list_push $3 (@sl (get_or $0 (ushr w 58) b"") o (+ o (band w 536870911))))))))
+fn lols(Bytes [I] I [[I]])->[[I]] ~ (clamp (- (list_len $1) $2) 0 4294967296):      ; lists of words, each given by place << 29 | how many
+  (match (list_get $1 $2) ((_) $3) ((w) (@lols $0 $1 (+ $2 1) (list_push $3 (@ints $0 (band (ushr w 29) 536870911) (band w 536870911) (list_new I))))))
+fn xw0()->Xw:(tup (list_new I) (list_new I) 0 (list_new I) (@coll0 1073741823))
+fn coll0(I)->Coll:(tup (list_new I) (list_new I) (list_new Bytes) (map_new Bytes I) 0 (map_new Bytes Col) $0)
+; ---- random calls; each line: case number, then a number made from the result of each function ----
+fn r1(I)->I:(let ((a (bxor $0 (shl $0 13))) (b (bxor a (ushr a 7)))) (bxor b (shl b 17)))
+fn rk(I I)->I ~ (clamp $1 0 100):(if (<= $1 0) $0 (@rk (@r1 $0) (- $1 1)))
+; number below $1 from state $0, the $2-th one
+fn rb(I I I)->I:(let ((v (ushr (@rk (w+ (w* $0 6364136223846793005) (w+ (w* $2 1442695040888963407) 99)) 2) 11))) (% v (@imax $1 1)))
+fn mx(I I)->I:(w+ (w* (bxor $0 (ushr $0 23)) 1099511628211) $1)
+fn hb1(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(match (byte_at $0 $1) ((_) $2) ((c) (@hb1 $0 (+ $1 1) (@mx $2 (+ c 1)))))
+fn hb(I Bytes)->I:(@mx (@hb1 $1 0 $0) (bytes_len $1))
+fn hi1([I] I I)->I ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((c) (@hi1 $0 (+ $1 1) (@mx $2 c))))
+fn hi(I [I])->I:(@mx (@hi1 $1 0 $0) (list_len $1))
+fn hy1([Bytes] I I)->I ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((c) (@hy1 $0 (+ $1 1) (@hb $2 c))))
+fn hy(I [Bytes])->I:(@mx (@hy1 $1 0 $0) (list_len $1))
+fn cs(I)->Bytes:(case $0 (0 b"22") (1 b"5c") (2 b"7b") (3 b"7d") (4 b"5b") (5 b"5d") (6 b"2c") (7 b"3a") (8 b"61") (9 b"62") (10 b"75") (11 b"30") (12 b"31") (13 b"39") (14 b"2e") (15 b"2d") (16 b"0a") (17 b"00") (18 b"ff") (19 b"2f") (20 b"41") (21 b"65") (22 b"74") (23 b"6e") (24 b"66") (25 b"20") (26 b"80") (27 b"21") (_ b"63"))
+; $1 random bytes; $3 the first $3 kinds after kind $4
+fn rs(I I I I I Bytes)->Bytes ~ (clamp $1 0 100000):(if (<= $1 0) $5 (@rs $0 (- $1 1) (+ $2 1) $3 $4 (bytes_concat $5 (@cs (+ $4 (@rb $0 $3 $2))))))
+fn rt(I I I I I)->Bytes:(@rs $0 (@rb $0 (+ $1 1) $4) (* 1000 (+ $4 1)) $2 $3 b"")
+fn rl(I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $3 (@rl $0 (- $1 1) (+ $2 1) (list_push $3 (- (@rb $0 1000 $2) 500))))
+fn rm(I I I {Bytes I})->{Bytes I} ~ (clamp $1 0 100000):(if (<= $1 0) $3 (@rm $0 (- $1 1) (+ $2 1) (map_put $3 (@rt $0 12 4 8 (+ 50 $2)) $2)))
+fn ry(I I I I [Bytes])->[Bytes] ~ (clamp $1 0 100000):(if (<= $1 0) $4 (@ry $0 (- $1 1) (+ $2 1) $3 (list_push $4 (@rt $0 $3 5 8 (+ 200 $2)))))
+fn rc(I I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $4 (@rc $0 (- $1 1) (+ $2 1) $3 (list_push $4 (+ 2305843009213693952 (@rb $0 $3 (+ 400 $2))))))
+; a value, sometimes broken
+fn jv(I I)->Bytes:
+  (let ((k (@rb $0 16 $1)) (n (@i2 (@rb $0 100000 (+ $1 1)))) (t (@rt $0 10 4 8 (+ $1 2))))
+    (case k ((0 1 2) n) ((3 4) (bytes_concat (bytes_concat n b"2e") (@i2 (@rb $0 100 (+ $1 3))))) (5 (bytes_concat b"2d" n)) (6 (str_to_bytes "null")) (7 (str_to_bytes "true")) (8 (str_to_bytes "false"))
+      ((9 10 11) (@wq t)) (12 (bytes_concat b"5b" (bytes_concat (@wq t) (bytes_concat b"2c315d" b"")))) (13 (bytes_concat b"7b" (bytes_concat (@wq t) (bytes_concat b"3a" (bytes_concat n b"7d"))))) (14 (@rt $0 8 28 0 (+ $1 5))) (_ (bytes_concat n (@i2 (@rb $0 1000000000000000000 (+ $1 6)))))))
+fn wq(Bytes)->Bytes:(bytes_concat b"22" (bytes_concat $0 b"22"))
+fn ob(I I I Bytes)->Bytes ~ (clamp $1 0 100):
+  (if (<= $1 0) (bytes_concat $3 b"7d") (@ob $0 (- $1 1) (+ $2 20) (bytes_concat $3 (bytes_concat (if (== $3 b"7b") b"" b"2c") (bytes_concat (@wq (@cs (+ 8 (@rb $0 4 $2)))) (bytes_concat b"3a" (@jv $0 (+ $2 1))))))))
+fn od(I I I [Bytes])->[Bytes] ~ (clamp $1 0 100000):
+  (if (<= $1 0) $3 (@od $0 (- $1 1) (+ $2 200) (list_push $3 (if (== (@rb $0 12 $2) 0) b"" (if (== (@rb $0 15 $2) 1) (@rt $0 30 28 0 $2) (@ob $0 (+ 1 (@rb $0 4 (+ $2 1))) (+ $2 2) b"7b"))))))
+type TX = (* [I] [Bytes] [I])
+fn tx1(TX Bytes)->TX:
+  (let ((h (@h64 $1 0 (bytes_len $1) 5)) (n (list_len (.0 $0))) (p (@kds (.0 $0) (.1 $0) $1 h (band h (- n 1)) n)))
+    (if (>= p 0) $0 (tup (match (list_set (.0 $0) (- -1 p) (bor (band h 9223372032559808512) (+ (list_len (.1 $0)) 1))) ((_) (.0 $0)) ((l) l)) (list_push (.1 $0) $1) (list_push (.2 $0) h))))
+fn txs(TX [Bytes] I)->TX ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $0) ((t) (@txs (@tx1 $0 t) $1 (+ $2 1))))
+fn tx0(I)->TX:(tup (@fill $0 0 (list_new I)) (list_new Bytes) (list_new I))
+; log records with random entries; sometimes cut or with a wrong length
+fn le(I I I Bytes)->Bytes ~ (clamp $1 0 100000):
+  (if (<= $1 0) $3 (let ((k (@rt $0 14 4 8 (+ $2 1))) (v (@rt $0 9 28 0 (+ $2 2)))) (@le $0 (- $1 1) (+ $2 7) (bytes_concat (bytes_concat (bytes_concat $3 (@p16 (bytes_len k))) (bytes_concat (@p32 (bytes_len v)) k)) v))))
+fn lr(I I I Bytes)->Bytes ~ (clamp $1 0 100000):
+  (if (<= $1 0) $3 (let ((e (@le $0 (@rb $0 9 $2) (+ $2 1) b""))) (@lr $0 (- $1 1) (+ $2 100) (bytes_concat $3 (bytes_concat (bytes_concat (bytes_concat (@p64 $0) (@p64 $2)) (@p64 (+ (bytes_len e) (if (& (== $1 1) (== (@rb $0 5 $2) 0)) 3 0)))) (bytes_concat (@p64 7) e))))))
+fn hm1({Bytes Bytes} [Bytes] I I)->I ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $3) ((k) (@hm1 $0 $1 (+ $2 1) (@hb (@hb $3 k) (get_or $0 k b"")))))
+fn hn1({Bytes I} [Bytes] I I)->I ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $3) ((k) (@hn1 $0 $1 (+ $2 1) (@mx (@hb $3 k) (get_or $0 k -1)))))
+; a sorted file: map from key to value, then the bytes and the offsets
+fn fm(I I I {Bytes Bytes})->{Bytes Bytes} ~ (clamp $1 0 100000):
+  (if (<= $1 0) $3 (@fm $0 (- $1 1) (+ $2 5)
+    (map_put $3 (bytes_concat (bytes_concat (if (== (@rb $0 25 $2) 0) b"65" b"64") (@e32 (if (== (@rb $0 25 $2) 1) 2 1))) (bytes_concat (bytes_concat (@rt $0 6 (if (== (@rb $0 6 (+ $2 1)) 0) 12 3) 8 (+ $2 2)) b"00") (@e64 (- 9223372036854775807 (@rb $0 60 (+ $2 3))))))
+      (if (== (@rb $0 7 (+ $2 4)) 0) b"" (@rt $0 20 6 8 (+ $2 6))))))
+type FI = (* Bytes Bytes)
+fn ff({Bytes Bytes} [Bytes] I FI)->FI ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) $3) ((k) (let ((v (get_or $0 k b""))) (@ff $0 $1 (+ $2 1) (tup (bytes_concat (.0 $3) (bytes_concat (bytes_concat (@p16 (bytes_len k)) (@p32 (bytes_len v))) (bytes_concat k v))) (bytes_concat (.1 $3) (@p32 (bytes_len (.0 $3)))))))))
+fn cv(I)->I:(let ((b (@rt $0 60 28 0 1)) (n (bytes_len b)) (i (- (@rb $0 (+ n 7) 2) 3)) (j (- (@rb $0 (+ n 7) 3) 3)) (w (@rk (w+ $0 77) 3)))
+  (let ((a (@mx (@mx (@mx (@u16 b i) (@u32 b i)) (@mx (@u64 b i) (@d32 b i))) (@d64 b i))))
+    (let ((c (@hb (@hb (@hb (@hb a (@p32 w)) (@p64 w)) (@e32 w)) (@e64 w))))
+      (@mx (@mx c (@h64 b i j w)) (@h64 b 0 n 5)))))
+fn cq(I)->I:(let ((b (@rt $0 60 28 0 1)) (q (@rt $0 60 (+ 2 (@rb $0 8 9)) 8 4)) (n (bytes_len b)) (i (- (@rb $0 (+ n 7) 2) 3)))
+  (let ((t (bytes_concat (bytes_concat q b"5c22") (bytes_concat (@rt $0 9 5 8 5) (bytes_concat b"5c7534316141" (bytes_concat (@rt $0 9 28 0 6) b"22")))))) 
+    (@mx (@mx (@mx (@idx b i (- (@rb $0 259 5) 1)) (@idx b i (@at (@cs (@rb $0 28 6)) 0))) (@mx (@send b i) (@send t 0))) (@send t (@rb $0 20 7)))))
+fn cb2(I)->I:(let ((a (@rt $0 20 3 8 1)) (b (@rt $0 20 3 8 2)) (c (@sl a 0 (@rb $0 (+ (bytes_len a) 1) 3)))) (+ (b2i (@blt a b)) (+ (* 2 (b2i (@blt b a))) (+ (* 4 (b2i (@blt a c))) (* 8 (b2i (@blt c a)))))))
+fn cf(I)->I:(let ((l (@rl $0 (@rb $0 30 1) 5 (list_new I))) (n (- (@rb $0 40 2) 3)) (r (@fill n 7 l)) (r2 (@fill (@rb $0 20 3) 9 l)) (m (@rm $0 (case (@rb $0 4 14) (0 (@rb $0 300 4)) (_ (@rb $0 60 4))) 5 (map_new Bytes I))))
+  (@hi (@hi (@hi (@hi 1 r) r2) (list_push (list_push r 5) 6)) (@mvals m (@rt $0 12 4 8 6) (- (case (@rb $0 4 15) (0 400) (_ (@rb $0 30 7))) 2))))
+fn cn(I)->I:(let ((m (@rm $0 (@rb $0 30 1) 5 (map_new Bytes I))) (t (@ry $0 (@rb $0 60 2) 5 12 (list_new Bytes))) (c (@rc $0 (@rb $0 90 3) 5 (+ (list_len t) 2) (list_new I)))
+    (r (@rnm (if (== (@rb $0 3 5) 0) (map_new Bytes I) m) t c (- (@rb $0 40 4) 4)))) (@hn1 m (map_keys m) 0 (@hn1 r (map_keys r) 0 (map_len r))))
+fn cl(I)->I:(let ((b (@lr $0 (@rb $0 7 1) 5 b"")) (c (@lr (+ $0 1) (@rb $0 3 2) 5 b"")) (r (@lgm (map_new Bytes Bytes) b 0 (bytes_len b))) (s (@lgm r c 0 (bytes_len c))) (u (@lgm r b 0 (- (bytes_len b) (@rb $0 9 4)))))
+  (@hm1 r (map_keys r) 0 (@hm1 s (map_keys s) 0 (@hm1 u (map_keys u) 0 (map_len s)))))
+fn cc(I)->I:(let ((ds (@od $0 (+ 1 (@rb $0 12 1)) 5 (list_new Bytes))) (d (@txs (@tx0 256) (@ry $0 60 5 3 (list_new Bytes)) 0)) (l (@rl $0 (@rb $0 20 2) 5 (list_new I))) (k (@wq (@cs (+ 8 (@rb $0 4 3)))))
+    (r (@cbk ds l (.1 d) (.0 d) k (- (@rb $0 6 4) 1) (- (@rb $0 13 5) 1) (@rb $0 8 6))) (r2 (@cbk ds (.0 r) (.1 d) (.0 d) k (+ (.2 r) 1) 6 (.1 r))) (r3 (@cbk ds (.0 r2) (.1 d) (.0 d) k (+ (.2 r2) 1) 9 (.1 r2))))
+  (@hi (@hi (@hi (@mx (@mx (.1 r3) (.2 r3)) (@mx (.1 r2) (.2 r2))) (.0 r)) (.0 r2)) (.0 r3)))
+fn cw(I)->I:(let ((m (@fm $0 (@rb $0 60 1) 5 (map_new Bytes Bytes))) (f (@ff m (map_keys m) 0 (tup b"" (@rt $0 9 28 0 3)))) (n (map_len m)) (o (- (bytes_len (.1 f)) (* 4 n))) (d (@txs (@tx0 (shl 8 (@rb $0 5 9))) (@ry $0 (@rb $0 6 4) 5 2 (list_new Bytes)) 0))
+    (z (list_len (.1 d))) (pl (if (== (@rb $0 3 11) 0) (@rl $0 z 900 (list_new I)) (list_new I))) (e (list_new I)) (g (tup (.0 f) o))
+    (r (@vlq (.0 g) (.0 d) (.1 d) (.2 d) pl e (@rl $0 (@rb $0 4 12) 700 e) (list_new Bytes) 3 o (@rb $0 3 5) (bytes_concat b"64" (@e32 1)) (@rb $0 70 6) (== (@rb $0 2 7) 0) (- n (@rb $0 4 8)) (shl 3 32))))
+  (@hy (@hi (@hi (@hi (@hi (@hy (@hi (@mx (.7 r) (.8 r)) (.0 r)) (.1 r)) (.2 r)) (.3 r)) (.4 r)) (.5 r)) (.6 r)))
+; ---- columns ----
+; a cell: kind by $2-th random number, small numbers below $3
+fn ce(I I I)->I:(let ((v (@rb $0 $2 (+ $1 1)))) (case (@rb $0 14 $1) ((0 1) (@NUL)) (2 (@DEL)) (3 (+ (@NUL) 1)) (4 (+ (@NUL) 2)) ((5 6 7) (+ (@STR) v)) ((8 9) (+ (@RAW) v)) (10 (@OVF)) (11 (- 0 v)) (_ v)))
+fn cel1(I I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $4 (@cel1 $0 (- $1 1) (+ $2 2) $3 (list_push $4 (@ce $0 $2 $3))))
+fn nm1(I I I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $5 (@nm1 $0 (- $1 1) (+ $2 1) $3 $4 (list_push $5 (+ $4 (@rb $0 $3 $2)))))
+fn cel2(I I I)->[I]:(@cel1 $0 (@rb $0 40 $1) (+ (* 1000 $1) 1) $2 (list_new I))
+fn nm2(I I I I)->[I]:(@nm1 $0 (@rb $0 40 $1) (+ (* 1000 $1) 1) $2 $3 (list_new I))
+; other versions of a list: $1 changes
+fn var([I] I I)->[I] ~ (clamp $1 0 100):(if (<= $1 0) $0 (@var (match (list_set $0 (@rb $2 (+ (list_len $0) 1) $1) (@ce $2 (+ $1 500) 9)) ((_) $0) ((l) l)) (- $1 1) $2))
+fn h2(I (* [I] [I]))->I:(@hi (@hi $0 (.0 $1)) (.1 $1))
+fn h3(I Ps)->I:(@hi (@hi (@hi $0 (.0 $1)) (.1 $1)) (.2 $1))
+fn fr(I I)->I:(let ((k (@rb $0 6 $1))) (if (> k 3) 0 (- k 1)))
+fn ga(I)->I:
+  (let ((a (@cel2 $0 1 30)) (b (if (== (@rb $0 2 90) 0) (@cel2 $0 2 9) (@var a 5 $0))) (c (if (== (@rb $0 2 91) 0) (@cel2 $0 3 9) (@var b 3 (+ $0 1)))) (i (@nm2 $0 4 45 -2)) (o (if (== (@rb $0 3 92) 0) (@var a 2 (+ $0 2)) (list_new I))) (v (@var i 4 $0)))
+    (let ((x (@hi (@hi (@hi 1 (@gat a i (@fr $0 93) o)) (@gat a b (@fr $0 94) o)) (@gat i v 0 o))) (y (@hi (@hi 2 (@fg1 a v c (if (== (@rb $0 2 95) 0) (@STR) (@RAW)) (@fr $0 96) o)) (@fg1 a b c (@STR) 0 a)))
+          (z (@hi (@hi 3 (@rev a (- (@rb $0 45 97) 1) o)) (@take a (@fr $0 98) (@rb $0 45 99) o))))
+      (@mx (@h2 (@h2 (@mx (@mx x y) z) (@nn1 a b (@fr $0 100) o c)) (@nn1 i a 0 o o)) (@h2 (@hi (@hi (@hi 4 a) b) c) (@nnl a (@fr $0 101) o b)))))
+fn gb(I)->I:
+  (let ((a (@cel2 $0 1 30)) (r (@nm2 $0 2 14 -1)) (o (@nm1 $0 12 5000 9 0 (list_new I))) (p (@nm2 $0 3 41 -1)) (q (if (== (@rb $0 2 90) 0) (@nm2 $0 4 20 0) (@var a 3 $0))) (w (@var r 3 $0)) (f (@fr $0 91)) (n (@nm1 $0 30 6000 5 -2 (list_new I))) (n2 (@shl3 n 0 (list_new I))))
+    (let ((l (@lcs a f n2 (@var n2 2 $0) -1 (list_new I) (== f 1))) (l2 (@lcs a 0 (@var a 1 $0) n2 3 o false)))
+      (let ((x (@hi (@hi (@mx (b2i (.1 l)) (b2i (.1 l2))) (.0 l)) (.0 l2))) (y (@hi (@hi (@hi 5 (@ck1 a (get_or a 3 5) f o)) (@plc r f p (@fill (@rb $0 40 92) 0 (list_new I)))) (@plc w 0 r w)))
+            (z (@hi (@hi (@hi 6 (@pos a f o)) (@sall (@ry $0 (@rb $0 20 93) 5 3 (list_new Bytes)) f o)) (@cn1 r f o))))
+        (@mx (@mx x y) (@hi (@hi (@hi (@hi (@hi z (@cnl r a f o)) (@cn2 r q f o)) (@sml r q f o)) (@anl r a f o)) (@sml w r 0 w))))))
+fn shl3([I] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) $2) ((v) (@shl3 $0 (+ $1 1) (list_push $2 (if (< v 1) v (+ (shl v 32) $1))))))
+fn gc(I)->I:
+  (let ((m (+ 2 (@rb $0 30 90))) (a (@nm1 $0 (@rb $0 130 91) 1000 m 0 (list_new I))) (b (@nm1 $0 (- (list_len a) (@rb $0 3 92)) 3000 3 0 (list_new I))) (b2 (@var a 3 $0)) (e (list_new I)) (t (@fill 64 0 e)) (f (@fr $0 93)))
+    (let ((p (@pd1 a b f t e e)) (p2 (@pad b2 a 0 p)) (p3 (@pd1 b a 0 (.0 p) (.1 p) (.2 p))) (x (@pix a b f (.0 p2) (.1 p2) (.2 p2) b)) (y (@pix a b2 0 t e e e)))
+      (@mx (@mx (@h3 (@h3 (@h3 (@hi (@hi 7 (.0 x)) (.0 y)) p) p2) p3) (.1 x)) (@mx (.1 y) (@hi 8 (@prh a b f (@fill (shl 1 (@rb $0 9 94)) 0 e)))))))
+fn gd(I)->I:
+  (let ((a (@cel2 $0 1 6)) (r (@nm2 $0 2 99 0)) (b (@cel2 $0 3 6)) (v (if (== (@rb $0 2 90) 0) (@nm2 $0 4 99 0) (@var b 2 $0))) (e (list_new I)) (o (@nm2 $0 5 9 0)) (n (shl 1 (@rb $0 7 91))) (hx (@chn b 0 (@fill n 0 e) e)) (k (+ (list_len a) (- (@rb $0 3 92) 1)))
+        (pl (@pls 40 $0 e)))
+    (@mx (@h2 (@h2 9 (@prb a r (.0 hx) (.1 hx) b v k 0 e o 1000000000000)) (@prb a b (.0 hx) (.1 hx) b a k 0 o o 1000000000000)) (@h2 (@h2 10 (@spl r a pl (@cel2 $0 6 9) 0 0 0 e o 1000000000000)) (@spl a (@var a 2 $0) pl a (@rb $0 5 93) 1 3 o e 1000000000000))))
+fn chn([I] I [I] [I])->(* [I] [I]) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (tup $2 $3)) ((c) (let ((h (band (ushr (w* c -7046029254386353131) 32) (- (list_len $2) 1)))) (@chn $0 (+ $1 1) (match (list_set $2 h (+ $1 1)) ((_) $2) ((l) l)) (list_push $3 (match (list_get $2 h) ((_) 0) ((v) v)))))))
+fn pls(I I [I])->[I] ~ (clamp $0 0 100):(if (<= $0 0) $2 (@pls (- $0 1) $1 (list_push $2 (if (== (@rb $1 3 $0) 0) (@rb $1 3 (+ $0 50)) (+ (+ (shl (@rb $1 30 (+ $0 60)) 24) (@rb $1 6 (+ $0 70))) 1)))))
+fn ge(I)->I:(@hb (@hb (@hb (@hb 11 (@i2 $0)) (@i2 (@rb $0 1000 1))) (@i2 (- 0 (@rb $0 100000 2)))) (@i2 (if (== (@rb $0 9 3) 0) (w- 0 (shl 1 63)) (- 10 (@rb $0 20 4)))))
+; ---- names and replies ----
+fn rch(I I)->I:(case (@rb $0 5 $1) (0 (@rb $0 256 (+ $1 1))) (1 (case (@rb $0 6 (+ $1 2)) (0 34) (1 92) (2 10) (3 9) (4 13) (_ 31))) (2 (+ 44 (@rb $0 16 (+ $1 3)))) (3 (+ 62 (@rb $0 36 (+ $1 3)))) (_ (+ 95 (@rb $0 29 (+ $1 3)))))
+fn rby(I I I Bytes)->Bytes ~ (clamp $1 0 1000):(if (<= $1 0) $3 (@rby $0 (- $1 1) (+ $2 5) (bytes_concat $3 (@b1 (@rch $0 $2)))))
+fn nmx(I I)->Bytes:(@rby $0 (@rb $0 3 $1) (+ 7000 (* 5 (@rb $0 4 (+ $1 1)))) b"")
+fn dcx(I I (* [I] [Bytes] [I]))->(* [I] [Bytes] [I]) ~ (clamp $1 0 100):
+  (if (<= $1 0) $2 (let ((k (@nmx $0 (* 9 $1))) (h (* 4294967296 (@rb $0 3 (* 9 $1)))) (n (list_len (.0 $2))) (r (@dfd (tup (.0 $2) (.1 $2) (.2 $2) (@xw0)) k h (% (shr h 32) n) n)))
+    (if (>= r 0) (@dcx $0 (- $1 1) $2) (@dcx $0 (- $1 1) (match (list_set (.0 $2) (- -1 r) (+ h (+ (list_len (.1 $2)) 1))) ((_) $2) ((l) (tup l (list_push (.1 $2) k) (.2 $2))))))))
+fn gg(I)->I:
+  (let ((a (@rby $0 (@rb $0 60 7000) 7100 b"")) (b (@rby $0 (@rb $0 9 7001) 7500 b"")) (d (@dcx $0 14 (tup (@fill (shl 1 (+ 4 (@rb $0 2 7002))) 0 (list_new I)) (list_new Bytes) (list_new I)))) (p (- (@rb $0 12 7003) 1)))
+    (@hy (@hi (@mx (@mx (@mx (@mx (@hb (@hb 12 (@jesc a)) (bytes_concat (@jesc b) a)) (b2i (@plnm b 0))) (b2i (@plnm (@by "Az09-./_x") p))) (@idn1 b p)) (@idn1 (@by "ab$_9 zz") p)) (.0 d)) (.1 d)))
+; ---- lists of words inside a file ----
+; a place, half of them multiples of 8
+fn pl8(I I I)->I:(let ((v (- (@rb $0 $1 $2) 9))) (if (== (@rb $0 2 (+ $2 1)) 0) v (* 8 (shr v 3))))
+fn wsx(I I I I I [I])->[I] ~ (clamp $1 0 1000):      ; words: source below $3, place below $4 at most
+  (if (<= $1 0) $5 (@wsx $0 (- $1 1) (+ $2 9) $3 $4 (list_push $5 (bor (shl (@rb $0 (@imax 1 $3) (+ $2 1)) 58) (bor (shl (@imax 0 (@pl8 $0 $4 (+ $2 2))) 29) (@rb $0 12 (+ $2 5)))))))
+fn hz(I [[I]] I)->I ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $0) ((l) (@hz (@hi $0 l) $1 (+ $2 1))))
+fn gh(I)->I:
+  (let ((b (@rby $0 (@rb $0 400 8000) 8100 b"")) (n (bytes_len b)) (e (list_new I)) (l (@rl $0 (@rb $0 9 8003) 8010 e)) (w (@rk (w+ $0 77) 3)) (i (@pl8 $0 (+ n 20) 8004)) (j (@pl8 $0 (+ n 20) 8006)) (t (@ry $0 (@rb $0 5 8008) 8020 60 (list_new Bytes))) (y (list_push (list_new [I]) l)))
+    (@hz (@hy (@hb (@hi (@hi (@mx (@h64 b i j w) (@h64 b 0 n 5)) (@ints b i (- (@rb $0 60 8009) 3) e)) (@ints b j (@rb $0 9 8011) l)) (@wds (@sl b 0 9) l (- (@rb $0 12 8012) 2))) (@sls t (@wsx $0 (@rb $0 9 8013) 9000 6 70 e) (@rb $0 4 8014) (@sl1 t)))
+      (@lols b (@wsx $0 (@rb $0 9 8015) 9500 1 n e) (@rb $0 3 8016) (if (== (@rb $0 2 8017) 0) y (list_new [I]))) 0))
+; ---- comparing and sorting ----
+; a text: a name with a number, or anything
+fn zqt(I I)->Bytes:
+  (let ((d (@i2 (@rb $0 (case (@rb $0 3 $1) (0 12) (1 120) (_ 100000)) (+ $1 1)))))
+    (case (@rb $0 7 (+ $1 2)) (0 (bytes_concat b"656d702f" d)) (1 (bytes_concat b"656d702f" d)) (2 (bytes_concat b"64657074732f" d)) (3 (bytes_concat b"656d702f30" d)) (4 d)
+      (5 (@rt $0 40 28 0 (+ 300 $1))) (_ (bytes_concat b"656d702f" (@rt $0 5 28 0 (+ 300 $1))))))
+fn zqs(I I I [Bytes])->[Bytes] ~ (clamp $1 0 1000):(if (<= $1 0) $3 (@zqs $0 (- $1 1) (+ $2 7) (list_push $3 (@zqt $0 $2))))
+; a cell: missing, true, false, a number, a text of $2, one as it is stored, too large
+fn zqc(I I I)->I:
+  (let ((n (+ $2 1)) (r (@rb $0 n (+ $1 1))))
+    (case (@rb $0 9 $1) (0 (@NUL)) (1 (+ (@NUL) (+ 1 (@rb $0 2 (+ $1 2))))) (2 (- (@rb $0 7 (+ $1 3)) 3)) (3 (- (@rb $0 2000 (+ $1 3)) 900)) (4 (if (== (@rb $0 9 (+ $1 4)) 0) (@OVF) r)) (5 (+ (@RAW) r)) (_ (+ (@STR) r))))
+fn zql(I I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $4 (@zql $0 (- $1 1) (+ $2 5) $3 (list_push $4 (@zqc $0 $2 $3))))
+fn zqo(I)->S:(case $0 (0 "=") (1 "<") (2 "<=") (3 ">") (4 ">=") (_ "~"))
+; starts of $1 rows
+fn zqb(I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $3 (@zqb $0 (- $1 1) (+ $2 1) (list_push $3 (+ (get_or $3 (- (list_len $3) 1) 0) (@rb $0 4 $2)))))
+fn zqk(I I I I [Sk])->[Sk] ~ (clamp $1 0 100):(if (<= $1 0) $4 (@zqk $0 (- $1 1) (+ $2 3000) $3 (list_push $4 (tup (@zql $0 (- 60 (@rb $0 9 $2)) (+ $2 10) $3 (list_new I)) (== (@rb $0 2 (+ $2 1)) 0)))))
+fn zqi(I I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $3 (@zqi $0 (- $1 1) (+ $2 1) (list_push $3 (@rb $0 62 $2))))
+fn gi(I)->I:
+  (let ((nt (@rb $0 14 8100)) (t (@zqs $0 nt 8200 (list_new Bytes))) (e (list_new I)) (a (@zql $0 (@rb $0 40 8101) 9000 nt e)) (b (@zql $0 (@rb $0 40 8102) 9500 nt e)) (x (@zqc $0 9900 nt)) (y (@zqc $0 9910 nt)) (p (@zqt $0 9920)) (q (@zqt $0 9930)) (o (@zqo (@rb $0 6 8103)))
+        (n (@rb $0 9 8104)) (s1 (@zqb $0 12 8400 (list_push e 0))) (s2 (@zqb $0 12 8420 (list_push e 0))) (w (@rt $0 60 28 0 8440)) (f (@rb $0 (+ 1 (bytes_len w)) 8442)) (u (@sl w f (+ f (@rb $0 5 8443)))))
+    (let ((h (@mx (@mx (@mx 13 (@ccmp t x y)) (@mx (b2i (@nlt p q)) (b2i (@nlt q p)))) (@mx (b2i (@cih w u)) (b2i (@cih u w))))) (h1 (@hi (@hi h (@cp0 o t a b (@rb $0 3 8105) (if (== n 0) a e))) (@cps1 o t s1 a s2 b (if (== (@rb $0 2 8106) 0) e (@zqi $0 9 8460 e)) (if (== (@rb $0 2 8107) 0) e (@zqi $0 9 8480 e)) (@rb $0 3 8108) (@rb $0 13 8109) e))))
+      (let ((h2 (@mx (@mx h1 (b2i (@cpa o t a b (@rb $0 5 8110) (@rb $0 45 8111) (@rb $0 5 8112) (@rb $0 45 8113)))) (b2i (@cpb o t x b (@rb $0 5 8114) (@rb $0 45 8115))))))
+        (@hi (@mx h2 (b2i (@cok o t x y))) (@msw t (@zqk $0 (@rb $0 4 8116) 20000 nt (list_new Sk)) (@zqi $0 (@rb $0 60 8117) 8500 e) 1)))))
+fn sl1([Bytes])->[Bytes]:(if (== (band (list_len $0) 1) 0) (list_new Bytes) (list_push (list_new Bytes) (get_or $0 0 b"")))
+fn row(I Bytes I)->Bytes:(bytes_concat $1 (bytes_concat b"20" (@i2 $2)))
+fn ca(I)->Bytes:
+  (let ((s (@rk (w+ (w* $0 7046029254386353131) 1234567) 4)))
+    (bytes_concat (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@row 0 (@i2 $0) (@cv s)) (@cq s)) (@cb2 s)) (@cf s)) (@cn s)) (@cl s)) (@cc s)) (@cw s)) (@ga s)) (@gb s)) (@gc s)) (@gd s)) (@ge s)) (@gg s)) (@gh s)) (@gi s)) b"0a"))
+fn go(I I Bytes)->Bytes ~ (clamp (- $1 $0) 0 100000000):(if (>= $0 $1) $2 (@go (+ $0 1) $1 (bytes_concat $2 (@ca $0))))
+fn pn(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 100):(match (byte_at $0 $1) ((_) $2) ((c) (@pn $0 (+ $1 1) (+ (* $2 10) (- c 48)))))
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):
+  (let ((a (@pn (str_to_bytes (get_or $0 1 "0")) 0 0)) (b (@pn (str_to_bytes (get_or $0 2 "9")) 0 0))) (tup 0 (list_new (* S Bytes)) (@go a b b"") b""))
