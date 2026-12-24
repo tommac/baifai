@@ -69,6 +69,7 @@ PAGES = {
     "examples": ("Examples", "Try three tested programs in compact BAIFAI syntax."),
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
+    "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -121,6 +122,16 @@ def save(path, text):
     dst = OUT / path
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text, encoding="utf8")
+
+def guide():
+    """The committed language guide. It follows main, because its examples pass the current compiler (tests/guide.py)."""
+    return published("docs/GUIDE.md", "HEAD")
+
+def guide_page():
+    # The page and the MCP sections show no fence marks, so say in words which programs are refused.
+    text = guide().split("\n", 1)[1]
+    text = re.sub(r"^```bfc refuse (E_[A-Z_]+)$", r"The compiler refuses this with `\1`:\n\n```bfc", text, flags=re.M)
+    return re.sub(r"^```bfc tested$", "Tested, not proven:\n\n```bfc", text, flags=re.M)
 
 def sample(name):
     return (HERE/"examples"/(name+".bfc")).read_text().rstrip()
@@ -247,7 +258,8 @@ def home(report):
 </section>
 <section class="wrap demo" aria-labelledby="demo-title">
 <div class="lesson"><h2 id="demo-title">BAIFAI by example</h2>
-<div id="choices">{tabs}</div></div>
+<div id="choices">{tabs}</div>
+<a class="textlink" href="/docs/guide/">Learn to read and write BAIFAI code {icon("arrow")}</a></div>
 <div id="samples">{panels}</div>
 </section>
 <section class="principles"><div class="wrap"><h2>How BAIFAI works</h2><div class="features">{cards}</div></div></section>
@@ -295,13 +307,15 @@ def docbody(path):
         return make_benchmarks(data, json.loads(pilot), CHECKS)
     if path=="docs":
         links = "".join(f'<a href="/{p}/"><strong>{t} {icon("arrow")}</strong><span>{d}</span></a>' for p,(t,d) in PAGES.items() if p!=path)
-        return f'<p>BAIFAI 2.0.0 uses a typed instruction graph and a portable binary format. Start with a small program, or jump to a reference.</p><div class="toc">{links}</div>'
+        return f'<p>BAIFAI 2.0.0 uses a typed instruction graph and a portable binary format. To code in it, read the <a href="/docs/guide/">language guide</a>. Or start with a small program and jump to a reference.</p><div class="toc">{links}</div>'
     if path=="examples":
         parts = ['<p>Each example includes the output from a run with BAIFAI 2.0.0. <a href="/start/">Install the CLI</a>, then save the source file and run the commands from its directory.</p>']
         for name,(title,_,desc) in SAMPLES.items():
             parts.append(f'<section id="{name}"><h2>{title}</h2><p>{desc}</p>{editor(name)}<a class="textlink" download href="/examples/{name}.bfc">{icon("down")} Download {name}.bfc</a>')
             parts.append(markdown_page(f"```sh\nbaifai build-total {name}.bfc {name}.bf\nbaifai run {name}.bf --allow-io\n```")+"</section>")
         return "".join(parts)
+    if path=="docs/guide":
+        return markdown_page(guide_page())
     slug = path.split("/")[-1]
     if slug in ("language","binary","versioning"):
         text = published(f"docs/{slug.upper()}.md").split("\n",1)[1]
@@ -395,6 +409,7 @@ def build(prover=None):
         save(file,published(file))
     save("docs/language.json",published("docs/language.json"))
     save("docs/discovery.json",published("docs/discovery.json"))
+    save("docs/guide.txt",guide())
     save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home(snapshots[0])))
     search = []
     for path,(title,desc) in PAGES.items():
@@ -436,7 +451,11 @@ def build(prover=None):
 
 ### Shelves
 
-"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## Start here
+"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## Learn to read and write BAIFAI
+
+- [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
+
+## Start here
 
 - [BAIFAI]({BASE}/) introduces the language, compiler and worked examples.
 - [Documentation]({BASE}/docs/) links to the language and toolchain references.

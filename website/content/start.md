@@ -39,4 +39,4 @@ baifai run hello.bf --allow-io
 
 The first command creates a checked binary module. The second grants permission to print the greeting. You should see **Hello, BAIFAI** in the test output.
 
-Try changing the name in the test and rerunning both commands. Next, [add a contract](/examples/#bounds) or [inspect the binary format](/docs/binary/).
+Try changing the name in the test and rerunning both commands. The [language guide](/docs/guide/) has every form and operator. Next, [add a contract](/examples/#bounds) or [inspect the binary format](/docs/binary/).

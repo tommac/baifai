@@ -1,5 +1,6 @@
 # BAIFAI engineering rules
 
+- Before you read or write BAIFAI (`.bfc`, `.bfp`), read the [language guide](docs/GUIDE.md). When you change syntax, an operator, a limit, a diagnostic or a command, change the guide in the same commit. `make guide` compiles its programs and is part of `make rebuild`. After a change reaches `main`, [publish it](website/README.md#the-language-guide).
 - Follow the [charter](docs/CHARTER.md) when goals conflict. A false proof comes before every other task.
 - Compile and rebuild BAIFAI with BAIFAI. Use the guest compiler for deliverables, Pi images, tests and benchmark submissions. Keep the native host for bootstrap, compact lowering, independent cross-checks, proof and execution. Fail if the guest build fails. Never substitute host output.
 - Every coding iteration, including a successful one, must recommend a concrete BAIFAI language improvement. Record the observation, proposal and acceptance test in the evolution feedback ledger. Check implementation status against build evidence. Keep unsigned proposals separate from signed population changes.

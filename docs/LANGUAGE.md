@@ -1,5 +1,7 @@
 # BAIFAI 2.0 — Language, SSA, Verification, and Evaluation Semantics
 
+This is the reference for exact semantics. To learn to write BAIFAI, read the [language guide](https://baifai.dev/docs/guide/) ([source](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md)).
+
 ## 1. Content-Addressed Module Model
 
 A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeId, Node>`)** from **mutable external symbol bindings (`aliases: BTreeMap<String, NodeId>`)** and **non-semantic verification certificates (`certs`)**.
