@@ -33,6 +33,11 @@ patch {bf} {o}/base.json {o}/a.bf --no-cache
 patch {o}/holes.bf {o}/filled.json {o}/a.bf --no-cache
 patch {o}/holes.bf {o}/block.json {o}/a.bf --no-cache
 patch {o}/holes.bf {o}/region.json {o}/a.bf --no-cache
+faults examples/core.bf --no-cache
+faults examples/total_showcase.bf --limit 30 --no-cache
+faults examples/total_showcase.bf --limit 20 --proof --no-cache
+faults examples/holes.bf --no-cache
+faults examples/core.bf --limit x
 bootstrap --output-stage2 {o}/boot.bf
 verify {bf} --emit-smt2 --no-cache
 run {bf} --trace --no-cache

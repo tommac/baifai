@@ -6830,6 +6830,299 @@ fn emit_smt2_json_bf(Bytes)->(+ S S):
         (ok (@cat5 "{\"program_id\":" (@json_str pid)
               ",\"queries\":[" (@join_strs (.1 qs) 0 "," "") "]}")))))
 
+; ============================================================================
+; 10. Planted Faults (`baifai faults`)
+; ============================================================================
+
+; One change in the body of a function: function, block, instruction or -1 for the end of the block, operation, operands.
+; The operand of the end of a block is what it tests or returns.
+type Fault = (* Bytes I I I [Opd])
+
+fn other_operator(I)->I:
+  (case $0 (16 17) (17 16) (22 23) (23 22) (34 35) (35 34) (36 37) (37 36) (32 33) (33 32) (39 40) (40 39) (25 26) (26 25) (28 29) ((29 30) 28) (38 3) (_ -1))
+
+; a different constant, or the operand itself if it is none
+fn other_constant(Opd)->Opd:
+  (case (.0 $0) (1 (tup 1 (w- 1 (.1 $0)))) (2 (tup 2 (w+ (.1 $0) 1))) (_ $0))
+
+; the fault $2 with each constant among the operands $0 changed in turn
+fn constant_faults([Opd] I Fault [Fault])->[Fault] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((o)
+      (let ((c (@other_constant o)))
+        (@constant_faults $0 (+ $1 1) $2
+          (if (== c o) $3
+            (list_push $3 (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (match (list_set $0 $1 c) ((_) $0) ((os) os)))))))))
+
+fn inst_faults([HInst] I Bytes I [Fault])->[Fault] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $4)
+    ((ins)
+      (let ((op (@other_operator (.1 ins)))
+            (swapped (if (< op 0) $4 (list_push $4 (tup $2 $3 $1 op (.7 ins))))))
+        (@inst_faults $0 (+ $1 1) $2 $3 (@constant_faults (.7 ins) 0 (tup $2 $3 $1 (.1 ins) (.7 ins)) swapped)))))
+
+; A check that always passes is a missing check.
+fn decided([Fault] I Bytes I Opd)->[Fault]:
+  (if (== $4 (tup 1 $1)) $0 (list_push $0 (tup $2 $3 -1 2 (list Opd (tup 1 $1)))))
+
+; every way to change one operator or constant of the function $2, or to decide one check
+fn body_faults([HBlk] I Bytes [Fault])->[Fault] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((b)
+      (let ((v (.1 (.5 b)))
+            (fs (@inst_faults (.4 b) 0 $2 $1 $3)))
+        (@body_faults $0 (+ $1 1) $2
+          (case (.0 (.5 b))
+            (0 (@constant_faults (list Opd v) 0 (tup $2 $1 -1 0 (list Opd v)) fs))
+            (2 (@decided (@decided fs 1 $2 $1 v) 0 $2 $1 v))
+            (_ fs))))))
+
+fn end_with(Term Fault)->Term:
+  (tup (.0 $0) (get_or (.4 $1) 0 (.1 $0)) (.2 $0) (.3 $0))
+
+; The machine and the prover have their own forms of a body, with the same blocks and instructions.
+fn plant_in_machine([HBlk] Fault)->[HBlk]:
+  (match (list_get $0 (.1 $1))
+    ((_) $0)
+    ((b)
+      (let ((nb (match (list_get (.4 b) (.2 $1))
+                  ((_) (tup (.0 b) (.1 b) (.2 b) (.3 b) (.4 b) (@end_with (.5 b) $1)))
+                  ((i) (tup (.0 b) (.1 b) (.2 b) (.3 b)
+                         (match (list_set (.4 b) (.2 $1) (tup (.0 i) (.3 $1) (.2 i) (.3 i) (.4 i) (.5 i) (.6 i) (.4 $1))) ((_) (.4 b)) ((is) is))
+                         (.5 b))))))
+        (match (list_set $0 (.1 $1) nb) ((_) $0) ((bs) bs)))))
+
+fn plant_in_prover([Blk] Fault)->[Blk]:
+  (match (list_get $0 (.1 $1))
+    ((_) $0)
+    ((b)
+      (let ((nb (match (list_get (.4 b) (.2 $1))
+                  ((_) (tup (.0 b) (.1 b) (.2 b) (.3 b) (.4 b) (@end_with (.5 b) $1)))
+                  ((i) (tup (.0 b) (.1 b) (.2 b) (.3 b)
+                         (match (list_set (.4 b) (.2 $1) (tup (.0 i) (.3 $1) (.2 i) (.3 i) (.4 i) (.5 i) (.4 $1))) ((_) (.4 b)) ((is) is))
+                         (.5 b))))))
+        (match (list_set $0 (.1 $1) nb) ((_) $0) ((bs) bs)))))
+
+fn body_of(HNode)->[HBlk]:
+  (match (.3 (.6 $0)) ((_) (list HBlk)) ((bs) bs))
+
+; $0 with the fault $1. The id of the function stays, so its callers need no change.
+fn faulty_machine(HModule Fault)->HModule:
+  (match (map_get (.3 $0) (.0 $1))
+    ((_) $0)
+    ((n)
+      (let ((r (.6 n))
+            (n2 (tup (.0 n) (.1 n) (.2 n) (.3 n) (.4 n) (.5 n)
+                  (tup (.0 r) (.1 r) (.2 r) (some HRegn (@plant_in_machine (@body_of n) $1))) (.7 n))))
+        (tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) (.0 $1) n2) (.4 $0) (.5 $0) (.6 $0)))))
+
+fn faulty_function(NodeRec Fault)->NodeRec:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0)
+    (tup (.0 (.9 $0)) (@plant_in_prover (.1 (.9 $0)) $1)) (.10 $0))
+
+fn note_call({Bytes [Bytes]} Bytes Bytes)->{Bytes [Bytes]}:
+  (map_put $0 $1 (list_push (get_or $0 $1 (list Bytes)) $2))
+
+; the functions and tests that call each function
+fn callers_loop([Bytes] I {Bytes NodeRec} {Bytes [Bytes]})->{Bytes [Bytes]} ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((id)
+      (@callers_loop $0 (+ $1 1) $2
+        (match (map_get $2 id) ((_) $3) ((n) (fold (@node_dependencies n) $3 @note_call id))))))
+
+fn note_reached((* [Bytes] {Bytes B}) Bytes)->(* [Bytes] {Bytes B}):
+  (match (map_get (.1 $0) $1) ((_) (tup (list_push (.0 $0) $1) (map_put (.1 $0) $1 true))) ((_) $0))
+
+; The functions $0 and all that call them, directly or not. $2: which have been added, $4: how many functions there are
+fn reached([Bytes] I {Bytes B} {Bytes [Bytes]} I)->{Bytes B} ? (>= $1 0) ~ (ssub $4 $1):
+  (match (list_get $0 $1)
+    ((_) $2)
+    ((id)
+      (let ((r (fold (get_or $3 id (list Bytes)) (tup $0 $2) @note_reached)))
+        (if (>= $1 $4) $2 (@reached (.0 r) (+ $1 1) (.1 r) $3 $4)))))
+
+fn affected_by(HModule {Bytes [Bytes]} Bytes)->{Bytes B}:
+  (@reached (list Bytes $2) 0 (map_put (map_new Bytes B) $2 true) $1 (map_len (.3 $0)))
+
+fn is_a_test(B Bytes {Bytes HNode})->B:
+  (if $0 true (match (map_get $2 $1) ((_) false) ((n) (== (.1 n) 1))))
+
+; the faults of all functions that a test reaches, and the names of those that none does
+fn all_faults([Bytes] I HModule {Bytes [Bytes]} [Fault] [S])->(* [Fault] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (tup $4 $5))
+    ((id)
+      (let ((name (@get_primary_alias (.6 $2) id)))
+        (match (map_get (.3 $2) id)
+          ((_) (tup $4 $5))
+          ((n)
+            (if (| (!= (.1 n) 0) (@str_starts_with name "__")) (@all_faults $0 (+ $1 1) $2 $3 $4 $5)
+              (if (fold (map_keys (@affected_by $2 $3 id)) false @is_a_test (.3 $2))
+                (@all_faults $0 (+ $1 1) $2 $3 (@body_faults (@body_of n) 0 id $4) $5)
+                (@all_faults $0 (+ $1 1) $2 $3 $4 (list_push $5 name)))))))))
+
+fn shown_operand(Opd {I S})->S:
+  (let ((n (i64_to_str (.1 $0))))
+    (case (.0 $0)
+      (0 "()") (1 (if (== (.1 $0) 0) "false" "true")) (2 n) (3 (str_concat "$" n)) (4 "$ret") (5 (str_concat "^" n))
+      (_ (get_or $1 (.1 $0) (str_concat "%" n)))))
+
+fn shown_step(S Opd {I S})->S:
+  (if (== $0 "") (@shown_operand $1 $2) (@cat3 $0 " " (@shown_operand $1 $2)))
+
+; the instruction $1 with the operation $2 and the operands $3 as an expression of the parameters
+fn shown_inst({Bytes S} HInst I [Opd] {I S})->S:
+  (@cat5 "("
+    (if (== $2 96) (case (.2 $1) (0 (str_concat "@" (@get_primary_alias $0 (.6 $1)))) (1 "@self") (_ "call_scc")) (@opcode_name_u $2))
+    " " (fold $3 "" @shown_step $4) ")")
+
+fn is_shown(B Opd {I S})->B:
+  (if (== (.0 $1) 6) (match (map_get $2 (.1 $1)) ((_) false) ((_) $0)) $0)
+
+fn show_inst({I S} HInst {Bytes S})->{I S}:
+  (if (match (map_get $0 (.0 $1)) ((_) (fold (.7 $1) true @is_shown $0)) ((_) false))
+    (let ((t (@shown_inst $2 $1 (.1 $1) (.7 $1) $0)))
+      (map_put $0 (.0 $1) (if (<= (str_len t) 60) t (str_concat "%" (i64_to_str (.0 $1))))))
+    $0)
+
+fn show_block({I S} HBlk {Bytes S})->{I S}:(fold (.4 $1) $0 @show_inst $2)
+
+; The text of every register. A block may stand before one that it takes registers from, so it goes on until nothing is added.
+fn shown_registers([HBlk] {Bytes S} {I S} I)->{I S} ~ (clamp $3 0 100000):
+  (let ((r (fold $0 $2 @show_block $1)))
+    (if (| (<= $3 0) (== (map_len r) (map_len $2))) r (@shown_registers $0 $1 r (- $3 1))))
+
+; what the fault $1 changes, before and after
+fn fault_texts(HModule Fault)->(* S S):
+  (match (map_get (.3 $0) (.0 $1))
+    ((_) (tup "" ""))
+    ((n)
+      (let ((body (@body_of n))
+            (regs (@shown_registers body (.6 $0) (map_new I S) 100000)))
+        (match (list_get body (.1 $1))
+          ((_) (tup "" ""))
+          ((b)
+            (match (list_get (.4 b) (.2 $1))
+              ((_)
+                (let ((if_ (if (== (.3 $1) 2) "if " "")))
+                  (tup (str_concat if_ (@shown_operand (.1 (.5 b)) regs))
+                       (str_concat if_ (@shown_operand (get_or (.4 $1) 0 (tup 0 0)) regs)))))
+              ((i)
+                (tup (@shown_inst (.6 $0) i (.1 i) (.7 i) regs)
+                     (@shown_inst (.6 $0) i (.3 $1) (.4 $1) regs)))))))))
+
+; What stays the same for all faults: module for the machine and for the prover, callers, steps for a test, certificates and
+; pure functions, callees first (none if no proof is wanted), tactics
+type TestExecOut = (* B S I I S (+ U Diag) S)
+type Bench = (* HModule ModRec {Bytes [Bytes]} I {Bytes Cert} [Bytes] {S B})
+
+fn a_test_fails(HModule Bench [HNode] I)->B ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) false)
+    ((t)
+      (let ((s (.7 (.1 $1))) (st (.3 s)))
+        (if (.0 (@vm_exec_one_test_doms $0 (tup false true false false (.3 $1) 1000 false) (tup (.1 st) (.2 st)) (.1 s) (.2 s) t))
+          (@a_test_fails $0 $1 $2 (+ $3 1))
+          true))))
+
+fn is_proven({Bytes Cert} Bytes)->B:
+  (match (map_get $0 $1) ((_) false) ((c) (== (.0 c) 0)))
+
+; Proves the functions among $2 that the fault affects again, on top of the certificates of the others: true if one that was proven
+; before is not now
+fn a_proof_fails(ModRec Bench [Bytes] I {Bytes B})->B ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) false)
+    ((id)
+      (match (map_get $4 id)
+        ((_) (@a_proof_fails $0 $1 $2 (+ $3 1) $4))
+        ((_)
+          (let ((m (.0 (@verify_ordered_fns (list Bytes id) 0 $0 1024 250000 (.6 $1) "" (map_new S S) (map_new Bytes (* Cert B))))))
+            (if (& (@is_proven (.4 $1) id) (! (@is_proven (.5 m) id))) true
+              (@a_proof_fails m $1 $2 (+ $3 1) $4)))))))
+
+fn drop_cert({Bytes Cert} Bytes)->{Bytes Cert}:(map_del $0 $1)
+
+; 1: a test notices the fault $1, 2: only the proof does, 0: nothing does
+fn who_notices(Bench Fault)->I:
+  (let ((h (@faulty_machine (.0 $0) $1))
+        (affected (@affected_by (.0 $0) (.2 $0) (.0 $1)))
+        (m (.1 $0))
+        (s (.7 m)))
+    (if (@a_test_fails h $0 (@collect_ordered_tests h true affected) 0) 1
+      (match (map_get (.3 m) (.0 $1))
+        ((_) 0)
+        ((n)
+          (if (@a_proof_fails
+                (tup (.0 m) (.1 m) (.2 m) (map_put (.3 m) (.0 $1) (@faulty_function n $1)) (.4 m)
+                     (fold (map_keys affected) (.4 $0) @drop_cert) false (tup h (.1 s) (.2 s) (.3 s)))
+                $0 (.5 $0) 0 affected)
+            2 0)))))
+
+; tried, noticed by tests, noticed by proof, the others as JSON and as text
+type Noticed = (* I I I [S] S)
+
+fn try_faults(Bench [Fault] I I Noticed)->Noticed ? (& (>= $2 0) (> $3 0)) ~ (clamp (ssub (list_len $1) $2) 0 9223372036854775807):
+  (match (list_get $1 $2)
+    ((_) $4)
+    ((f)
+      (let ((w (@who_notices $0 f)) (r $4) (n (+ (.0 r) 1)))
+        (@try_faults $0 $1 (sadd $2 $3) $3
+          (case w
+            (1 (tup n (w+ (.1 r) 1) (.2 r) (.3 r) (.4 r)))
+            (2 (tup n (.1 r) (w+ (.2 r) 1) (.3 r) (.4 r)))
+            (_
+              (let ((t (@fault_texts (.0 $0) f)) (name (@get_primary_alias (.6 (.0 $0)) (.0 f))))
+                (tup n (.1 r) (.2 r)
+                  (list_push (.3 r)
+                    (@cat5 "{\"after\":" (@json_str (.1 t)) ",\"before\":" (@json_str (.0 t))
+                      (@cat5 ",\"block\":" (i64_to_str (.1 f)) ",\"function\":" (@json_str name)
+                        (if (< (.2 f) 0) "}" (@cat3 ",\"inst\":" (i64_to_str (.2 f)) "}")))))
+                  (@cat5 (.4 r) "  " name ": " (@cat4 (.0 t) " -> " (.1 t) "\n"))))))))))
+
+; the most steps of a test, and the names of the tests that failed
+fn first_runs((* I S) TestExecOut)->(* I S):
+  (tup (clamp (.2 $1) (.0 $0) 9223372036854775807) (if (.0 $1) (.1 $0) (@cat3 (.1 $0) (if (== (.1 $0) "") "" ", ") (.1 $1))))
+
+fn json_name([S] S)->[S]:(list_push $0 (@json_str $1))
+
+; Plants one fault at a time, at most $1 spread evenly over the module, and tells which ones no test notices, and with $2 no proof
+; either. A test may take $3 steps. Returns a refusal, or the report as JSON and as text.
+fn plant_faults_bf(Bytes I B I)->(+ S (* S S)):
+  (let ((m (@decode_bf_module $0)?)
+        (s (.7 m)) (h (.0 s)) (st (.3 s))
+        (ids (map_keys (.3 h)))
+        (tests (@collect_ordered_tests h false (map_new Bytes B)))
+        (rx (@run_tests_exec_loop h (tup false false false false $3 1000 false) (tup (.1 st) (.2 st)) (.1 s) (.2 s) tests (list_len tests)))
+        (runs (fold (.4 rx) (tup 0 "") @first_runs)))
+    (if (== (list_len tests) 0) (err "E_FAULTS_BASELINE: the module has no test that could notice a fault")
+      (if (! (.0 rx)) (err (str_concat "E_FAULTS_BASELINE: tests fail before any fault is planted: " (.1 runs)))
+        (let ((tactics (@strict_total_tactics (list S)))
+              (provable (& $2 (== (list_len (.0 (@strict_scan_pre_diags ids 0 (.3 m) (.4 m) (list S) 0))) 0)))
+              (fns (if provable (@callees_first m (@filter_verifiable_fns ids 0 (.3 m) (list Bytes))) (list Bytes)))
+              (proofs (if provable (.5 (.0 (@run_module_verification m 1024 250000 tactics "" (map_new S S)))) (map_new Bytes Cert)))
+              (callers (@callers_loop ids 0 (.3 m) (map_new Bytes [Bytes])))
+              (fs (@all_faults ids 0 h callers (list Fault) (list S)))
+              (possible (list_len (.0 fs)))
+              (limit (clamp $1 1 9223372036854775807))
+              ; A fault can keep a loop from ending. Ten times the usual work is enough to tell.
+              (steps (clamp $3 0 (sadd (smul (.0 runs) 10) 1000)))
+              (step (clamp (+ (/ possible limit) (if (== (% possible limit) 0) 0 1)) 1 9223372036854775807))
+              (r (@try_faults (tup h m callers steps proofs fns tactics) (.0 fs) 0 step (tup 0 0 0 (list S) ""))))
+          (ok (tup
+            (@cat5 "{\"noticed_by_proof\":" (i64_to_str (.2 r)) ",\"noticed_by_tests\":" (i64_to_str (.1 r))
+              (@cat5 ",\"possible\":" (i64_to_str possible) ",\"success\":true,\"tried\":" (i64_to_str (.0 r))
+                (@cat5 ",\"unnoticed\":[" (@join_strs (.3 r) 0 "," "") "],\"untested\":["
+                  (@join_strs (fold (.1 fs) (list S) @json_name) 0 "," "") "]}")))
+            (@cat5 (i64_to_str (.0 r)) " of " (i64_to_str possible) " possible faults tried: "
+              (@cat5 (i64_to_str (.1 r)) " noticed by tests, " (i64_to_str (.2 r)) " by proof, "
+                (@cat4 (i64_to_str (list_len (.3 r))) " by nothing\n" (.4 r)
+                  (if (== (list_len (.1 fs)) 0) "" (@cat3 "no test reaches: " (@join_strs (.1 fs) 0 ", " "") "\n")))))))))))
+
 ; Embedded Pure Self-Tests
 test verifier_i128_sha256_and_dbm_self_check:(do
   (assert (== (@bytes_to_hex (@sha256_digest (str_to_bytes "abc")))

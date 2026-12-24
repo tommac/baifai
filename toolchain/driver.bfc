@@ -1615,6 +1615,22 @@ fn cmd_run([S] B B B)->CliOut eff(fs.read net):
                         ((_) (tup code (list FileWrite) (.2 rr) ""))
                         ((p) (tup code (list FileWrite) (.2 rr) (@test_failures (.0 p) (@j_kids (.0 p) (.1 p) "tests") 0 ""))))))))))))
 
+; Plants one fault at a time and lists the ones that no test notices, or with --proof neither a test nor the strict gate.
+fn cmd_faults([S] B B B)->CliOut eff(fs.read net):
+  (let ((pos (@positional_args $0 0 (list S)))
+        (mod_p (get_or pos 0 ""))
+        (limit (match (@parse_i64_str (@flag_val $0 0 "--limit" "300")) ((_) 300) ((v) v)))
+        (steps (match (@parse_i64_str (@flag_val $0 0 "--max-steps" "1000000")) ((_) 1000000) ((v) v))))
+    (match (@read_file mod_p)
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
+      ((bf)
+        (match (@check_bf_named_json bf mod_p false)
+          ((ce) (@render_check_out ce $1 $2 $3))
+          ((_)
+            (match (@plant_faults_bf bf limit (@has_flag $0 0 "--proof") steps)
+              ((fe) (@finish_err fe "E_FAULTS_BASELINE" $1 $2 $3))
+              ((r) (tup 0 (list FileWrite) (if $1 (str_concat (@json_reformat (.0 r) $2) "\n") (.1 r)) ""))))))))
+
 fn cmd_trace([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
@@ -3262,7 +3278,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
 ; The commands of the group $0: "" is the program itself, and the name of any other group ends in a space.
 fn commands(S)->[S]:
   (case $0
-    ("" (list S "schema" "sync" "evolve" "assemble" "build-total" "bindgen" "compact" "check" "inspect" "holes" "verify" "run" "trace" "query"
+    ("" (list S "schema" "sync" "evolve" "assemble" "build-total" "bindgen" "compact" "check" "inspect" "holes" "verify" "faults" "run" "trace" "query"
                 "graph" "patch" "commit" "bootstrap" "self-build" "serve" "app-build" "app-serve"))
     ("evolve " (list S "keygen" "gate" "sign-manifest" "verify-manifest" "status" "report" "propose" "quarantine" "compare" "assess" "score"
                        "recombine" "replay" "cluster" "meta"))
@@ -3285,6 +3301,7 @@ fn usage(S)->S:
       ("inspect" (str_concat "<MODULE> [--compact] [--source]" cache))
       ("holes" (str_concat "<MODULE>" cache))
       ("verify" (@cat3 "<MODULE> [--emit-smt2] [--smt-solver PROGRAM] [--max-cases N] [--require-proven] [--write-certs]" genes cache))
+      ("faults" (str_concat "<MODULE> [--limit N] [--proof] [--max-steps N]" cache))
       ("run" (str_concat "<MODULE> [--allow-io] [--allow-partial] [--trust-verified-contracts] [--trace] [--max-steps N] [--max-depth N]" cache))
       ("trace" (str_concat "<MODULE> <TARGET> [--allow-io] [--allow-partial] [--trust-verified-contracts] [--max-steps N] [--max-depth N]" cache))
       ("query" (str_concat "<MODULE> <TARGET>" cache))
@@ -3519,6 +3536,7 @@ fn run_command(S [S] B B B)->CliOut eff(fs.read net rand):
     ("inspect"     (@cmd_inspect $1 $2 $3 $4))
     ("holes"       (@cmd_holes $1 $2 $3 $4))
     ("verify"      (@cmd_verify $1 $2 $3 $4))
+    ("faults"      (@cmd_faults $1 $2 $3 $4))
     ("run"         (@cmd_run $1 $2 $3 $4))
     ("trace"       (@cmd_trace $1 $2 $3 $4))
     ("query"       (@cmd_query $1 $2 $3 $4))
@@ -3678,5 +3696,5 @@ test driver_json_and_codec_self_test:(do
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @score_epoch @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
-!use "verifier.bf" (@emit_smt2_json_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
+!use "verifier.bf" (@emit_smt2_json_bf @plant_faults_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@check_bf_named_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)
