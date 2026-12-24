@@ -203,7 +203,7 @@ def publish(out, base, repo, paper):
             if path == "/prover/reader/":
                 text = READER
             if path.startswith("/library/") and path != "/library/":
-                # A shelf lists 25 programs. The file link of each repeats its name twice and costs tokens; library.json has it.
+                # The file path of each program repeats its name and costs tokens; library.json has it.
                 text = re.sub(r"(?m)^(Proven total|Tested) · .*$", r"\1", text)
             label = title
             if "#" in key:
