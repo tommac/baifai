@@ -186,3 +186,125 @@ fn methods_and_exceptions_from_helpers() {
     .unwrap();
     assert_eq!(out, "!brief t\nclass A:\n    def f(self):\n        # new\n        return self.g()\n    def g(self): return 2\n    def h(self): return 3\n");
 }
+
+/// Programs whose results were printed by Python 3.13.
+fn as_python(src: &str, calls: &str, want: &str) {
+    let calls: Vec<&str> = calls.lines().map(|l| &l[4..]).collect();
+    assert_eq!(show(src, &calls), want.lines().collect::<Vec<_>>());
+}
+
+/// A caught exception handed to a function, `isinstance` and `repr` of one.
+#[test]
+fn caught_exceptions_in_functions() {
+    as_python(
+        r##"class Bad(Exception):
+    def __init__(self, code, detail):
+        super().__init__(code)
+        self.code = code
+        self.detail = detail
+class Worse(Bad): pass
+def error_dict(e): return {"error": e.args[0], "detail": e.args[1]}
+def fields(name, e):
+    out = [name, e.code, e.detail, str(e), type(e).__name__, repr(e), isinstance(e, Worse), isinstance(e, (KeyError, Bad))]
+    return out
+def deep(e): return error_dict(e)
+def a(x):
+    try:
+        if x == 1: raise ValueError("big", x)
+        if x == 2: raise KeyError(x, "k")
+        return x
+    except (ValueError, KeyError) as e: return error_dict(e), deep(e), isinstance(e, KeyError), repr(e), f"{e!r} {e}"
+def b(x):
+    try:
+        if x == 1: raise Bad("c", 5)
+        if x == 2: raise Worse("d", [6])
+        raise RuntimeError()
+    except Bad as err: return fields("f", err)
+    except Exception as ex: return repr(ex), isinstance(ex, Exception), isinstance(ex, ValueError), str(ex) == ""
+def twice(e, e2): return str(e) + str(e2) + e.args[0]
+def c(x):
+    try: raise ValueError("p")
+    except ValueError as one:
+        try: raise TypeError("q")
+        except TypeError as two: return twice(one, two) + twice(two, one)
+"##,
+        r##">>> a(1)
+>>> a(2)
+>>> a(3)
+>>> b(1)
+>>> b(2)
+>>> b(3)
+>>> c(0)"##,
+        r##"({'error': 'big', 'detail': 1}, {'error': 'big', 'detail': 1}, False, "ValueError('big', 1)", "ValueError('big', 1) ('big', 1)")
+({'error': 2, 'detail': 'k'}, {'error': 2, 'detail': 'k'}, True, "KeyError(2, 'k')", "KeyError(2, 'k') (2, 'k')")
+3
+['f', 'c', 5, 'c', 'Bad', "Bad('c')", False, True]
+['f', 'd', [6], 'd', 'Worse', "Worse('d')", True, True]
+('RuntimeError()', True, False, True)
+'pqpqpq'"##,
+    );
+}
+
+/// Methods of a class that are named like those of a pattern, a text or a match.
+#[test]
+fn methods_named_like_built_in_ones() {
+    as_python(
+        r##"import re
+WORD = re.compile(r"[a-z]+")
+class F:
+    def __init__(self, n, d=1): self.n, self.d = n, d
+    def mul(self, o): return F(self.n * o.n, self.d * o.d)
+    def sub(self, o): return F(self.n * o.d - o.n * self.d, self.d * o.d)
+    def add(self, o): return F(self.n * o.d + o.n * self.d, self.d * o.d)
+    def match(self, o): return self.n * o.d == o.n * self.d
+    def search(self, s): return WORD.search(s).group() + WORD.sub("_", s) + re.sub("b", "c", s)
+    def format(self): return "{}/{}".format(self.n, self.d)
+    def split(self): return [self.n, self.d]
+    def group(self, k): return [self.n] * k
+    def start(self): return self.n
+def f(a, b):
+    rem = F(a)
+    for i in range(b): rem = rem.sub(F(i).mul(F(1, 2)))
+    s = {1}; s.add(2)
+    m = WORD.search("  abc")
+    return rem.format(), rem.add(F(1)).split(), "a b".split(), rem.match(rem), rem.search("ab1"), len(s), m.group(), m.start(), rem.group(2), rem.start(), WORD.match("1") is None
+"##,
+        r##">>> f(7, 3)"##,
+        r##"('44/8', [52, 8], ['a', 'b'], True, 'ab_1ac1', 2, 'abc', 2, [44, 44], 44, True)"##,
+    );
+}
+
+/// Python converts no more than 4,300 digits between text and integers.
+#[test]
+fn integers_as_text_have_a_limit() {
+    as_python(
+        r##"def p(s):
+    try: return int(s) % 1000
+    except ValueError: return "bad"
+def q(n):
+    try: return len(str(10 ** n))
+    except ValueError: return "bad"
+def r(n):
+    try: return len(f"{10 ** n}") + len(repr([10 ** n]))
+    except ValueError: return "bad"
+def h(n): return len(hex(10 ** n)), len(bin(7 ** n)), 10 ** n > 5, 10 ** n % 77
+"##,
+        r##">>> p("9" * 4300), p("9" * 4301), p("0" * 5000 + "5"), p("-" + "9" * 4300), p("9_" * 4299 + "9"), p(" 12 ")
+>>> q(4299), q(4300), q(100)
+>>> r(4299), r(4300)
+>>> h(5000)
+>>> p("0" * 19 + "5"), p("0" * 4300), p("0" * 4301)"##,
+        r##"(999, 'bad', 'bad', 1, 999, 12)
+(4300, 'bad', 101)
+(8602, 'bad')
+(4155, 14039, True, 23)
+(5, 0, 'bad')"##,
+    );
+}
+
+/// Reading a long text by position must not walk it every time.
+#[test]
+fn long_texts_are_read_in_time() {
+    let src = "def f(n):\n s = 'aé' * n\n k = 0\n for i in range(len(s)):\n  if s[i] == 'a' and s[i:i + 2] == 'aé': k += 1\n return k\n";
+    assert_eq!(show(src, &["f(20000)"]), ["20000"]);
+}

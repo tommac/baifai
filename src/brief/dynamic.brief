@@ -351,7 +351,10 @@ _d_repr(v):
  t,i,s=v
  if t==0: return "None"
  if t==1: return "True" if i!=0 else "False"
- if t==2: return str(i) if s=="" else ("-" if i<0 else "")+s
+ if t==2:
+  if s=="": return str(i)
+  assert len(s)<=4300,"!ValueError"
+  return ("-" if i<0 else "")+s
  if t==3:
   q='"' if "'" in s and '"' not in s else "'"
   s=s.replace("\\","\\\\").replace("\n","\\n").replace("\t","\\t").replace("\r","\\r")
@@ -504,6 +507,10 @@ _d_excm(m):
  return (3,0,"") if len(x)==0 else x[0] if len(x)==1 else a
 _d_excr(k,i,m): return _d_exc(k,i,_d_excm(m))
 _d_excsr(k,i,m): return _d_excs(k,i,_d_excm(m))
+_d_excrepr(k,i,m):
+ assert not i
+ a=[_d_repr(x) for x in _d_seq(_d_excargs(m))]
+ return 3,0,k+"("+", ".join(a)+")"
 _d_excargs(m): return _d_at(m[1],(3,0,"args")) if m[0]==6 else _d_new(5,[m])
 _d_c_base(a,b): return 3,0,_b_base(a,_d_i(b))
 _d_c_bisect(l,v,r):
@@ -792,104 +799,24 @@ _d_gt(a,b): return _d_lt(b,a)
 _d_ge(a,b): return _d_le(b,a)
 # An integer beyond 64 bits is (2, sign, decimal digits). Parts are base 10^9, lowest first.
 _b_small(v): return v[2]==""
-_b_parts(v):
- t,i,s=v
- r=[]
- if s=="":
-  while i!=0:
-   m=i%1000000000 if i>0 else (1000000000-i%1000000000)%1000000000
-   r.append(m)
-   i=(i-m)//1000000000 if i>0 else (i+m)//1000000000
-  return r
- e=len(s)
- while e>0:
-  r.append(int(s[max(0,e-9):e]))
-  e-=9
- return r
 _b_sign(v): return -1 if v[1]<0 else 1
-_b_make(g,r):
- n=len(r)
- while n>0 and r[n-1]==0: n-=1
- if n==0: return 2,0,""
- if n<3 or n==3 and r[2]<9:
-  i=0
-  for k in range(n): i=i*1000000000+r[n-1-k]
-  return 2,g*i,""
- q=[str(r[n-1])]
- for k in range(1,n): q.append(str(r[n-1-k]).zfill(9))
- s="".join(q)
- if len(s)==19 and s<=("9223372036854775807" if g>0 else "9223372036854775808"):
-  if s=="9223372036854775808": return 2,-9223372036854775808,""
-  return 2,g*int(s),""
- return 2,g,s
-_b_cmp(x,y):
- if len(x)!=len(y): return -1 if len(x)<len(y) else 1
- for k in range(len(x)-1,-1,-1):
-  if x[k]!=y[k]: return -1 if x[k]<y[k] else 1
- return 0
-_b_plus(x,y):
- r=[];c=0
- for k in range(max(len(x),len(y))):
-  c+=(x[k] if k<len(x) else 0)+(y[k] if k<len(y) else 0)
-  r.append(c%1000000000);c=c//1000000000
- if c>0: r.append(c)
- return r
-_b_minus(x,y):
- r=[];c=0
- for k in range(len(x)):
-  c+=x[k]-(y[k] if k<len(y) else 0)
-  r.append(c%1000000000);c=c//1000000000
- while len(r)>0 and r[-1]==0: r.pop()
- return r
-_b_times(x,y):
- r=[0]*(len(x)+len(y))
- for i in range(len(x)):
-  c=0;u=x[i]
-  for j in range(len(y)):
-   c+=r[i+j]+u*y[j]
-   r[i+j]=c%1000000000;c=c//1000000000
-  r[i+len(y)]=c
- while len(r)>0 and r[-1]==0: r.pop()
- return r
-_b_divide(x,y):
- if len(y)==1:
-  q=[0]*len(x);c=0
-  for k in range(len(x)-1,-1,-1):
-   c=c*1000000000+x[k]
-   q[k]=c//y[0];c=c%y[0]
-  return q,[c] if c>0 else []
- f=1000000000//(y[-1]+1)
- x=_b_times(x,[f]);y=_b_times(y,[f])
- q=[0]*len(x);r=[0][:0]
- for k in range(len(x)-1,-1,-1):
-  r=([x[k]]+r) if len(r)>0 or x[k]>0 else r
-  g=0
-  if len(r)>=len(y):
-   g=r[-1]//y[-1] if len(r)==len(y) else min(999999999,(r[-1]*1000000000+r[-2])//y[-1])
-   z=_b_times(y,[g]) if g>0 else [0][:0]
-   while _b_cmp(z,r)>0:
-    g-=1
-    z=_b_minus(z,y)
-   r=_b_minus(r,z)
-  q[k]=g
- return q,_b_divide(r,[f])[0] if f>1 else r
 _b_add(a,b,flip):
  g=_b_sign(a);h=_b_sign(b)*flip
- x=_b_parts(a);y=_b_parts(b)
- if g==h: return _b_make(g,_b_plus(x,y))
- return _b_make(g,_b_minus(x,y)) if _b_cmp(x,y)>=0 else _b_make(h,_b_minus(y,x))
-_b_mul(a,b): return _b_make(_b_sign(a)*_b_sign(b),_b_times(_b_parts(a),_b_parts(b)))
+ x=$bparts(a);y=$bparts(b)
+ if g==h: return $bmake(g,$bplus(x,y))
+ return $bmake(g,$bminus(x,y)) if $bcmp(x,y)>=0 else $bmake(h,$bminus(y,x))
+_b_mul(a,b): return $bmake(_b_sign(a)*_b_sign(b),$btimes($bparts(a),$bparts(b)))
 _b_divmod(a,b):
  assert b[1]!=0,"!ZeroDivisionError"
- g=_b_sign(a);h=_b_sign(b);y=_b_parts(b)
- q,r=_b_divide(_b_parts(a),y)
+ g=_b_sign(a);h=_b_sign(b);y=$bparts(b)
+ q,r=$bdivide($bparts(a),y)
  while len(r)>0 and r[-1]==0: r.pop()
- if len(r)>0 and g!=h: return _b_make(-1,_b_plus(q,[1])),_b_make(h,_b_minus(y,r))
- return _b_make(g*h,q),_b_make(h,r)
+ if len(r)>0 and g!=h: return $bmake(-1,$bplus(q,[1])),$bmake(h,$bminus(y,r))
+ return $bmake(g*h,q),$bmake(h,r)
 _b_lt(a,b):
  g=_b_sign(a);h=_b_sign(b)
  if g!=h: return g<h
- return _b_cmp(_b_parts(a),_b_parts(b))==0-g
+ return $bcmp($bparts(a),$bparts(b))==0-g
 _b_bits(op,a,b):
  r=(2,0,"");w=(2,1,"");c=(2,1073741824,"")
  while a[2]!="" or b[2]!="" or a[1]<-1 or a[1]>0 or b[1]<-1 or b[1]>0:
@@ -907,8 +834,8 @@ _b_parse(s):
  if s[0]=="-" or s[0]=="+": s=s[1:]
  assert s[0]!="_" and s[-1]!="_" and "__" not in s,"!ValueError"
  s=s.replace("_","")
- assert s.isdigit(),"!ValueError"
- return _b_make(g,_b_parts((2,1,s)))
+ assert s.isdigit() and len(s)<=4300,"!ValueError"
+ return $bmake(g,$bparts((2,1,s)))
 _b_pow(a,n):
  assert n>=0,"!$Unsupported"
  r=(2,1,"")

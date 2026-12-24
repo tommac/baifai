@@ -42,7 +42,7 @@ A program that would behave differently from Python should be an error at compil
 
 - Special methods other than `__init__`, classes that extend a built-in type, `@dataclass`, `namedtuple`, the module `fractions`, `with`, `async`, `**` parameters, `deque(maxlen=)`.
 - A method used as a value, unless it is `self.name` with a fixed number of arguments, as in `self.chain(self.term, ops)`.
-- An exception that is made and kept. A helper that returns one works if every use is `raise helper(...)`.
+- An exception that is made and kept. A helper that returns one works if every use is `raise helper(...)`, and a helper that takes a caught one, as in `return report(e)`, if it never gets anything else.
 - A keyword argument that a library function does not have here, such as `print(sep=)`. It is never ignored.
 - Arithmetic and comparisons with floats, `/` and `math` functions that return floats.
 - `datetime.datetime`, `date.today()`, `timedelta` below a day, and years beyond 9999 as in Python.

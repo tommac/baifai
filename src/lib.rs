@@ -18,6 +18,7 @@ pub mod hash;
 pub mod holes;
 pub mod ir;
 mod native;
+mod native_text;
 pub mod selfhost;
 pub mod serve;
 pub mod source;

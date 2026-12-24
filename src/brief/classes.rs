@@ -38,6 +38,17 @@ type Toks = [(Tok, u32)];
 /// Methods of built-in types: `x.pop()` may mean either.
 const BUILT_IN: &str = " append extend insert pop remove clear index count sort reverse copy get items keys values update setdefault popitem add discard union intersection difference symmetric_difference issubset issuperset isdisjoint intersection_update difference_update split rsplit join strip lstrip rstrip startswith endswith find rfind rindex replace upper lower title capitalize swapcase casefold center ljust rjust zfill splitlines partition rpartition isdigit isalpha isalnum isspace isupper islower isdecimal isnumeric isidentifier isprintable translate encode decode format match search fullmatch findall finditer sub group groups groupdict start end span popleft appendleft rotate most_common elements move_to_end expandtabs removeprefix removesuffix total bit_length bit_count ";
 
+/// Methods of a compiled pattern.
+const PATTERN: [&str; 7] = [
+    "match",
+    "search",
+    "fullmatch",
+    "findall",
+    "finditer",
+    "sub",
+    "subn",
+];
+
 fn word(t: &Toks, i: usize) -> &str {
     match t.get(i) {
         Some((Tok::Name(n), _)) => n,
@@ -381,6 +392,17 @@ impl Parser {
     }
 
     /// `e.name` where the program has classes, at what follows the name.
+    /// Is there `name = re.compile(` in the program?
+    fn compiled(&self, name: &str) -> bool {
+        let t = &self.toks;
+        let op = |i: usize, o: &str| matches!(t.get(i), Some((Tok::Op(p), _)) if *p == o);
+        (0..t.len()).any(|i| {
+            word(t, i) == name
+                && op(i + 1, "=")
+                && (word(t, i + 2) == "re" && word(t, i + 4) == "compile"
+                    || word(t, i + 2) == "compile" && op(i + 3, "("))
+        })
+    }
     pub(super) fn member_of(&mut self, line: u32, e: E, m: &str) -> Res<Result<E, E>> {
         if self.objects.all.is_empty() {
             return Ok(Err(e));
@@ -446,6 +468,17 @@ impl Parser {
                 by.entry(o.to_owned()).or_default().push(c.clone());
                 kind = k;
             }
+        }
+        // Patterns are known by name, and only a text in its place is formatted.
+        let named = m == "format" || PATTERN.contains(&m);
+        let known = match &e.k {
+            K::Name(n) => m != "format" && (n == "re" || self.compiled(n)),
+            K::Str(_) => m == "format",
+            K::Call(f, ..) => f == "re.compile",
+            _ => false,
+        };
+        if call && named && known {
+            return Ok(Err(e));
         }
         if by.is_empty() || !call && kind != Kind::Property {
             if self.objects.fields.contains(m) && (!call || !BUILT_IN.contains(&format!(" {m} "))) {
@@ -521,13 +554,25 @@ impl Parser {
             })
         };
         // `self` is an object of the class, never a set or a list.
-        let mut rest = if name != "self" && BUILT_IN.contains(&format!(" {m} ")) {
+        let mut rest = if name != "self" && !named && BUILT_IN.contains(&format!(" {m} ")) {
             Some(arm(self, None)?)
         } else {
             None
         };
         for (f, classes) in by {
             let v = arm(self, Some(&f))?;
+            // With another number of arguments it is the built-in method.
+            if let (true, Kind::Plain, Some(n), K::Call(_, xs, ks)) = (
+                rest.is_some(),
+                kind,
+                self.objects.all[&f].takes.get(m),
+                &v.k,
+            ) {
+                let plain = ks.is_empty() && !xs.iter().any(|x| matches!(x.k, K::Star(_)));
+                if plain && xs.len() != n + 1 {
+                    continue;
+                }
+            }
             rest = Some(match rest {
                 None => v,
                 Some(other) => {

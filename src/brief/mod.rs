@@ -371,7 +371,8 @@ fn session_once(src: &str, steps: &[String], max_steps: usize) -> Result<String,
     };
     // A mark before every step tells which one ended the run.
     const MARK: &str = "\u{1}";
-    let marked = |text: String| format!(" print(\"\\x01\")\n{text}");
+    // Written as it is: an escape would say that the program may hold text beyond ASCII.
+    let marked = |text: String| format!(" print(\"{MARK}\")\n{text}");
     let mut lines: Vec<String> = steps.iter().map(|s| marked(step(s))).collect();
     let mut module = match compile(&program(&lines)) {
         Ok(m) => m,

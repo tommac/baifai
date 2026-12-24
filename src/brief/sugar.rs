@@ -1975,6 +1975,12 @@ impl Sugar {
                 Ok(self.c(line, &n, xs))
             }
             ("$kname", 1) if !self.dynamic => Ok(xs.pop().unwrap()),
+            ("repr", 1) if matches!(&xs[0].k, K::Call(f, ..) if f == "$excr") => {
+                match xs.pop().map(|x| x.k) {
+                    Some(K::Call(_, xs, _)) => Ok(self.c(line, "$excrepr", xs)),
+                    _ => unreachable!(),
+                }
+            }
             ("$exc" | "$excs" | "$kind" | "$kname", _) => Ok(self.c(line, &n, xs)),
             ("$excr" | "$excsr" | "$excargs", _) if self.dynamic => Ok(self.c(line, &n, xs)),
             ("$excr" | "$excsr" | "$excargs", _) => {
@@ -3333,8 +3339,28 @@ pub fn plain(n: &str) -> Option<(&'static str, &'static str, char)> {
         "$find" => ("_find3", "ssii", 'i'),
         "$rfind" => ("_rfind3", "ssii", 'i'),
         "$num" => ("_num", "is", 's'),
+        "$bparts" => ("_bparts", "v", 'l'),
+        "$bmake" => ("_bmake", "il", 'v'),
+        "$bcmp" => ("_bcmp", "ll", 'i'),
+        "$bplus" => ("_bplus", "ll", 'l'),
+        "$bminus" => ("_bminus", "ll", 'l'),
+        "$btimes" => ("_btimes", "ll", 'l'),
+        "$bdivide" => ("_bdivide", "ll", 'q'),
         _ => return None,
     })
+}
+/// The type a letter in `plain` stands for.
+pub fn plain_type(c: char) -> super::infer::Ty {
+    use super::infer::{list, Ty};
+    match c {
+        'i' => Ty::Int,
+        's' => Ty::Str,
+        'l' => list(Ty::Int),
+        // A value that carries its type, and a pair of lists.
+        'v' => Ty::Tup(vec![Ty::Int, Ty::Int, Ty::Str]),
+        'q' => Ty::Tup(vec![list(Ty::Int), list(Ty::Int)]),
+        _ => Ty::Bool,
+    }
 }
 
 pub fn tail(ss: &[S]) -> bool {

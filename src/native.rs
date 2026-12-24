@@ -5,13 +5,18 @@
 //! body: a function whose instructions differ in any way from the ones listed here is interpreted.
 //! Names play no part. The result is the one the loop would compute; a case in which the loop would
 //! stop with an error is left to the loop.
+//!
+//! The same holds for a few functions on text and on large integers, which are known by the hash
+//! that names them: a position in a text counts characters, so finding one walks the text.
 
 use crate::hash::canonical_node_bytes;
 use crate::ir::{InstOp, Node, NodeId, NodeKind, Type};
+use crate::native_text::{Exact, Texts};
 use crate::vm::{PersistentList, RuntimeValue};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Native {
@@ -25,6 +30,8 @@ pub(crate) enum Native {
     Join,
     /// `(xs)`: `xs` backwards.
     Reverse,
+    /// One function of the library, whatever it does with its arguments.
+    Exact(Exact),
 }
 
 /// SHA-256 of `shape` for the bodies that `src/brief/lib.brief` compiles to.
@@ -53,15 +60,37 @@ const SHAPES: [(Native, &str); 5] = [
 
 /// What has been found out about the functions of a module.
 #[derive(Default)]
-pub(crate) struct Known(BTreeMap<NodeId, Option<Native>>);
+pub(crate) struct Known {
+    names: HashMap<NodeId, Option<Native>, BuildHasherDefault<FirstBytes>>,
+    pub(crate) texts: Texts,
+}
+
+/// The name of a node is a hash already.
+#[derive(Default)]
+pub(crate) struct FirstBytes(u64);
+
+impl Hasher for FirstBytes {
+    fn write(&mut self, bytes: &[u8]) {
+        if let Some(b) = bytes.first_chunk() {
+            self.0 = u64::from_le_bytes(*b);
+        }
+    }
+    fn write_usize(&mut self, _: usize) {}
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 impl Known {
     pub(crate) fn find(&mut self, f: &Node) -> Option<Native> {
-        // Nearly every function fails here, before anything is looked up.
-        if !matches!((f.params.first(), &f.return_type), (Some(a @ Type::List(_)), b) if a == b) {
-            return None;
-        }
-        *self.0.entry(f.id).or_insert_with(|| {
+        *self.names.entry(f.id).or_insert_with(|| {
+            if let Some(e) = Exact::find(&f.id) {
+                return Some(Native::Exact(e));
+            }
+            if !matches!((f.params.first(), &f.return_type), (Some(a @ Type::List(_)), b) if a == b)
+            {
+                return None;
+            }
             let shape = shape(f)?;
             SHAPES.iter().find(|s| s.1 == shape).map(|s| s.0)
         })
@@ -108,7 +137,14 @@ fn shape(f: &Node) -> Option<String> {
 
 impl Native {
     /// The result and its price in steps, or nothing where the loop has to decide.
-    pub(crate) fn run(self, args: &[RuntimeValue]) -> Option<(RuntimeValue, usize)> {
+    pub(crate) fn run(
+        self,
+        args: &[RuntimeValue],
+        texts: &mut Texts,
+    ) -> Option<(RuntimeValue, usize)> {
+        if let Native::Exact(e) = self {
+            return e.run(args, texts);
+        }
         let RuntimeValue::List(of, xs) = args.first()? else {
             return None;
         };
@@ -118,6 +154,7 @@ impl Native {
             _ => None,
         };
         let r = match self {
+            Native::Exact(_) => return None,
             Native::Slice => {
                 let (a, b, k) = (number(1)?, number(2)?, number(3)?);
                 if k == 1 && a == 0 && (0..=len as i64).contains(&b) {
@@ -186,6 +223,7 @@ impl Native {
 mod tests {
     use super::*;
     use crate::vm::{run_selected_tests, VmConfig};
+    use std::collections::BTreeMap;
 
     // `KIND` is static or dynamic, `ONE` the text of an element.
     const PROGRAM: &str = r"!brief t KIND

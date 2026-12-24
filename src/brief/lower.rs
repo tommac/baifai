@@ -3001,16 +3001,11 @@ impl<'a> Lower<'a> {
             }
             _ if super::sugar::plain(n).is_some() => {
                 let (f, args, _) = super::sugar::plain(n).unwrap();
-                let ty = |c: char| {
-                    if c == 'i' {
-                        Ty::Int
-                    } else if c == 's' {
-                        Ty::Str
-                    } else {
-                        Ty::Bool
-                    }
-                };
-                let args: Vec<_> = v.iter().cloned().zip(args.chars().map(ty)).collect();
+                let ts = args.chars().zip(&ts).map(|(c, t)| match c {
+                    'l' | 'v' => t.clone(),
+                    _ => super::sugar::plain_type(c),
+                });
+                let args: Vec<_> = v.iter().cloned().zip(ts).collect();
                 self.lib_call(f, &args)?.0
             }
             "$base" => {

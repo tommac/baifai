@@ -71,7 +71,12 @@ pub fn rewrite(funs: &mut Vec<Fun>, ids: usize) -> Res<Names> {
         f.ret = None;
         for p in &mut f.params {
             // Known here, also where nothing calls the function.
-            p.1 = Some(value.clone());
+            // The parts of a caught exception stay as they are.
+            p.1 = Some(match &p.0 {
+                n if n.ends_with("$k") => Ann::Str,
+                n if n.ends_with("$i") => Ann::Bool,
+                _ => value.clone(),
+            });
             if let Some(v) = p.2.take() {
                 p.2 = Some(d.x(v)?);
             }
@@ -499,6 +504,7 @@ impl Dyn {
             }
             "$excr" => self.c(line, "_d_excr", xs),
             "$excsr" => self.c(line, "_d_excsr", xs),
+            "$excrepr" => self.c(line, "_d_excrepr", xs),
             "$excargs" => self.c(line, "_d_excargs", xs),
             _ if super::sugar::plain(n).is_some() => {
                 let (_, args, ret) = super::sugar::plain(n).unwrap();
@@ -514,7 +520,7 @@ impl Dyn {
                     _ => self.number(line, v),
                 }
             }
-            "$is" => {
+            "$is" | "$kind" => {
                 let c = self.cond(E {
                     id: 0,
                     line,

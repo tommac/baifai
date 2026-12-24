@@ -847,15 +847,7 @@ impl<'a> Infer<'a> {
             }
             _ if super::sugar::plain(n).is_some() => {
                 let (_, args, ret) = super::sugar::plain(n).unwrap();
-                let ty = |c: char| {
-                    if c == 'i' {
-                        Int
-                    } else if c == 's' {
-                        Str
-                    } else {
-                        Bool
-                    }
-                };
+                let ty = super::sugar::plain_type;
                 for (t, c) in ts.iter().zip(args.chars()) {
                     self.unify(t, &ty(c), line)?;
                 }

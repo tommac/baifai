@@ -1595,7 +1595,7 @@ impl<'a> Vm<'a> {
         if !self.config.record_trace && !self.config.interpret_all {
             if let Some(what) = self.natives.find(callee) {
                 let args = &self.call_args_stack[args_start..args_start + args_len];
-                if let Some((r, steps)) = what.run(args) {
+                if let Some((r, steps)) = what.run(args, &mut self.natives.texts) {
                     self.call_args_stack.truncate(args_start);
                     if self.in_contract_depth > 0 {
                         self.contract_steps += steps;

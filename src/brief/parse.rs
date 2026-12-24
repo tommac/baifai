@@ -593,7 +593,7 @@ impl Parser {
             _ => None,
         };
         let classes: Vec<_> = (0..toks.len()).filter_map(class).collect();
-        let toks = raises::rewrite(toks, &classes);
+        let toks = raises::pass_parts(raises::rewrite(toks, &classes));
         let word = |i: usize| {
             if let Some((Tok::Name(n), _)) = toks.get(i) {
                 n.as_str()
@@ -1226,9 +1226,50 @@ impl Parser {
         let Tok::Name(n) = self.at(0).clone() else {
             return None;
         };
+        // A part of one, handed to a function.
+        if let Some(base) = raises::PARTS.iter().find_map(|p| n.strip_suffix(p)) {
+            let i = self.caught.iter().rposition(|c| c.0 == base)?;
+            self.caught[i].1 = true;
+            self.pos += 1;
+            return Some(self.mk(line, K::Name(n)));
+        }
         let is = |p: &Self, i: usize, w: &str| {
             matches!(p.at(i), Tok::Name(m) if m == w) || matches!(p.at(i), Tok::Op(o) if *o == w)
         };
+        if n == "isinstance" && is(self, 1, "(") && is(self, 3, ",") {
+            let Tok::Name(e) = self.at(2).clone() else {
+                return None;
+            };
+            let i = self.caught.iter().rposition(|c| c.0 == e)?;
+            let mut classes = Vec::new();
+            let mut k = 4;
+            while !is(self, k, ")") {
+                match self.at(k) {
+                    Tok::Name(n) => classes.push(n.clone()),
+                    Tok::Op("(" | "," | ".") => {}
+                    _ => return None,
+                }
+                k += 1;
+            }
+            if is(self, 4, "(") {
+                k += 1;
+            }
+            if !is(self, k, ")") {
+                return None;
+            }
+            self.caught[i].1 = true;
+            self.pos += k + 1;
+            if classes
+                .iter()
+                .any(|c| c == "Exception" || c == "BaseException")
+            {
+                return Some(self.mk(line, K::Bool(true)));
+            }
+            let names = self.descendants(&classes);
+            let names = self.mk(line, K::Str(names));
+            let kind = self.mk(line, K::Name(format!("{e}$k")));
+            return Some(self.mk(line, K::Call("$kind".into(), vec![kind, names], vec![])));
+        }
         let (at, used, kind) = if n == "type"
             && is(self, 1, "(")
             && is(self, 3, ")")
@@ -1737,7 +1778,15 @@ impl Parser {
             self.funs[i].ret = Some(self.ann()?);
         }
         self.want(":")?;
+        // A parameter that is a caught exception.
+        let parts = self.funs[i].params.iter();
+        let given: Vec<_> = parts
+            .filter_map(|p| p.0.strip_suffix("$k").map(str::to_owned))
+            .collect();
+        let before = self.caught.len();
+        self.caught.extend(given.into_iter().map(|n| (n, false)));
         let body = self.suite()?;
+        self.caught.truncate(before);
         self.close(i, body);
         Ok(i)
     }
