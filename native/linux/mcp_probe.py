@@ -86,6 +86,7 @@ def exercise(sock, site):
     assert sorted(t["name"] for t in tools) == ["fetch", "search"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True
+        assert entry["title"] and entry["annotations"]["title"] == entry["title"]
         assert entry["inputSchema"]["type"] == "object" and entry["outputSchema"]["type"] == "object"
 
     catalog = json.loads((site / "agents/catalog.json").read_bytes())

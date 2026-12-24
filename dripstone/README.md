@@ -148,6 +148,23 @@ Fresh agents got only the manual and tasks in plain English, ran nothing, and we
 
 A task counts only when the reply and the stored data match the reference exactly. No failed attempt in these rounds damaged existing data. In round 1 most misses were things the manual did not say. In round 2 two misses were two agents dropping the dashes from a text, two were a correct answer by another route, and three were wrong: two sorts and one backwards walk. Both forms are now accepted or explained. The agents all came from one model family, the samples are small, and round 3 was aimed at known problems, so its score is not an estimate of general use.
 
+### Against SQL
+
+Other fresh agents got the same 30 one-request tasks for either Dripstone or SQLite, whose schema already had versions, history, full-text search and retry keys. Again only first attempts count. The table shows 5 sessions per model and database.
+
+| | Tasks right | Request tokens per session | All tokens per session |
+|---|---:|---:|---:|
+| Small model, Dripstone | 142 of 150 | 407 | 6,485 |
+| Small model, SQL | 149 of 150 | 947 | 12,301 |
+| Mid-size model, Dripstone | 148 of 150 | 395 | 5,123 |
+| Mid-size model, SQL | 147 of 150 | 972 | 6,985 |
+
+- **SQL was slightly more accurate.** Over three such runs Dripstone got 870 of 900 right and SQL 883.
+- **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were the misplaced guard described above.
+- **Ten relational tasks through a tool:** both got 40 of 40. Dripstone needed 83 calls against 65 and about 7% more tokens in all.
+
+The models come from one family and the data held only 12 tickets. On larger data Dripstone would probably need more tokens for relational tasks, because it has no joins. The [full comparison](../bench/dripstone/README.md) has every request, the misses and the limits.
+
 ## Speed
 
 Apple M4 Pro, 20,000 documents of about 25 words, medians over three runs on a machine busy with other work. SQLite 3 runs inside the measuring process with an FTS5 index, in WAL mode with `synchronous=full`. Dripstone is a separate process behind a pipe.

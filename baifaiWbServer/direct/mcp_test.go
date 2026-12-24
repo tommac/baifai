@@ -64,7 +64,11 @@ func TestMCPClient(t *testing.T) {
 			if err != nil || len(list.Tools) != 2 {
 				t.Fatal("expected search and fetch", err)
 			}
+			titles := map[string]string{"search": "Search BAIFAI documentation", "fetch": "Fetch a BAIFAI section"}
 			for _, tool := range list.Tools {
+				if want := titles[tool.Name]; want == "" || tool.Title != want || tool.Annotations.Title != want {
+					t.Fatalf("%s has title %q and annotation title %q", tool.Name, tool.Title, tool.Annotations.Title)
+				}
 				if !tool.Annotations.ReadOnlyHint || tool.OutputSchema == nil {
 					t.Fatal(tool.Name)
 				}
