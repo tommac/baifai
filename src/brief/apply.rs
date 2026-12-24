@@ -15,6 +15,10 @@ const BUILTINS: [&str; 17] = [
     "list", "tuple", "set", "divmod", "pow",
 ];
 
+pub(super) fn is_function(name: &str) -> bool {
+    BUILTINS.contains(&name)
+}
+
 /// What a parameter stands for in a copy.
 #[derive(Clone, Debug)]
 enum Given {

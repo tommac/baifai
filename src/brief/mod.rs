@@ -394,6 +394,7 @@ fn session_once(src: &str, steps: &[String], max_steps: usize) -> Result<String,
     let mut config = VmConfig::pure_default().with_io(true);
     config.max_steps = max_steps;
     config.max_depth = 4000;
+    config.lean = true;
     loop {
         let node = module.resolve_node("shown_t").expect("the test just added");
         let only = BTreeSet::from([node.id]);
