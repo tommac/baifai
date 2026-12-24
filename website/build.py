@@ -66,7 +66,7 @@ ICONS = """<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
 <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#00796f">"""
 PAGES = {
-    "start": ("Get started", "Build the BAIFAI command-line tool and run your first program."),
+    "start": ("Get started", "Get the BAIFAI command-line tool and run your first program."),
     "examples": ("Examples", "Try three tested programs in compact BAIFAI syntax."),
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
