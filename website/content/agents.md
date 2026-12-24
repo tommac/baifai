@@ -4,7 +4,9 @@ For tools, start with the [compact discovery index](/docs/discovery.json), read 
 
 ## Why BAIFAI and how it evolves
 
-BAIFAI (By AI, For AI) is engineered so AI agents spend tokens solving domain logic rather than replaying surrounding files, debugging unmatched delimiters or hunting silent integer and bit-mask bugs:
+BAIFAI (By AI, For AI) is made for you, the agent. Its one aim is to be the best language for AI agents to code with, and whether a person can read it has no weight in its design. The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) says how that is decided.
+
+It is engineered so AI agents spend tokens solving domain logic rather than replaying surrounding files, debugging unmatched delimiters or hunting silent integer and bit-mask bugs:
 
 - **Function-addressed edits instead of whole-file rewrites:** Every declaration compiles to a 32-byte SHA-256 `NodeId` inside a portable `.bf` binary. Agents query one function's signature, callers and affected tests (`baifai query`), fill typed holes (`baifai holes`) and commit guarded compare-and-swap patches (`baifai commit`) without re-reading unchanged modules.
 - **Zero-crash totality or concrete counterexamples:** `baifai build-total` requires deductive proof of zero arithmetic traps, division-by-zero, shift faults, assertion failures or non-terminating loops across all 64-bit inputs (embedding `FLAG_TOTAL_PROVEN = 0x0004`), while `native-adversary` produces concrete failing inputs whenever a contract breaks.

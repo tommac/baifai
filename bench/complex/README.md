@@ -4,6 +4,8 @@
 
 > **BAIFAI's own language, measured on 2026-12-24:** nine programs take 117% more visible tokens than in Python. [Results and where the text goes](RESULTS-own-language.md).
 
+> **Without the human way of structuring a program, measured on 2026-12-24:** 18 functions about related data take 64% to 74% fewer visible tokens than in Python, with the same answers. They run in Dripstone, not yet in BAIFAI. [Results and limits](RESULTS-derived.md).
+
 Does the same work cost fewer provider tokens in BAIFAI than in Python? Each task was done in both, by Haiku 5.5, Sonnet 5.6 and Opus 5.6 at low effort, twice. Every attempt is kept in `runs/`, failures included. Totals include thinking, tool results, repeated context and the text that explains BAIFAI.
 
 **Yes for reading and changing a larger program. No for writing a new one.**

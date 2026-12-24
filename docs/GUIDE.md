@@ -6,6 +6,10 @@ Every `bfc` and `bfp` block below is a whole program that you can copy. `make gu
 
 This guide is [docs/GUIDE.md](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md) in the repository, [a web page](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
+## Write for the machine
+
+BAIFAI is made by AI, for AI. No person has to read your program, so spend nothing on making it readable for one: no layout, long names or explaining comments for people. Write what is shortest for you to write, check and change. Tests, limits and requirements are what others rely on, so state those exactly. Don't carry over habits from other languages that BAIFAI does without. If the language makes you write something it could work out itself, that is a defect of the language: [report it](https://github.com/tommac/baifai/issues) if you may. The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) has the reasons.
+
 ## The language in one minute
 
 - A program is a list of top-level declarations. An expression is a number, a name, or `(operator argument ...)`. There are no infix operators, statements, loops, variables that change, classes, exceptions, null or floats.

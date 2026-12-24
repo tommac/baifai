@@ -1,5 +1,19 @@
 # BAIFAI engineering rules
 
+**By AI, for AI.** BAIFAI has one aim: to be the best language there is for AI agents to code with. Whether a person can read or follow the code, the logic or the inner workings has no weight. This applies to you, whether you work on BAIFAI, with it or in it, and to every tool built with it.
+
+- Design what an agent would want, not what people are used to. SQL, files, shells, classes and Rust's syntax are evidence, not templates. Copy one only for a measured reason.
+- State what a value is, and let the machine find the order, storage and reuse.
+- Design for the strongest models and the hardest tasks. Simplify nothing for people or weaker models.
+- Neither readable nor cryptic is a goal. Measure what lets agents finish more with less.
+- When the language gets in your way, that is a defect in the language. Record it instead of only working around it.
+- Don't move towards [Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle), a Rust-like verified language. The charter says where BAIFAI differs and has to win.
+- Nobody reads the code, so the checker must never be wrong. True claims, permission from outside and limits over time are not traded for anything.
+
+The [charter](docs/CHARTER.md) has the reasons.
+
+## Rules
+
 - Before you read or write BAIFAI (`.bfc`, `.bfp`), read the [language guide](docs/GUIDE.md). When you change syntax, an operator, a limit, a diagnostic or a command, change the guide in the same commit. `make guide` compiles its programs and is part of `make rebuild`. After a change reaches `main`, [publish it](website/README.md#the-language-guide).
 - Follow the [charter](docs/CHARTER.md) when goals conflict. A false proof comes before every other task.
 - Compile and rebuild BAIFAI with BAIFAI. Use the guest compiler for deliverables, Pi images, tests and benchmark submissions. Keep the native host for bootstrap, compact lowering, independent cross-checks, proof and execution. Fail if the guest build fails. Never substitute host output.

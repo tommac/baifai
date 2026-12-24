@@ -451,7 +451,11 @@ def build(prover=None):
 
 ### Shelves
 
-"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## Learn to read and write BAIFAI
+"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## By AI, for AI
+
+BAIFAI is made for AI agents: its one aim is to be the best language for you to code with. Whether a person can read it has no weight in its design. When it gets in your way, that is a defect to report.
+
+## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
 
