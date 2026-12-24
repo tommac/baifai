@@ -226,6 +226,20 @@ $(DRIP)/dripstone.bf $(DRIP)/check.bf $(DRIP)/grade.bf $(DRIP)/files.bf $(DRIP)/
 $(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test $(DRIP)/tuned $(DRIP)/maps: $(DRIP)/%: $(DRIP)/%.bf $(NATIVE)
 	$(call NATIVE_BUILD,,$<)
 
+# The compiler for the short form (bench/complex/RESULTS-short.md), built by the guest like the programs above.
+SHORT := target/short
+.PHONY: short short-check
+short: $(SHORT)/short
+$(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: toolchain/%.bfc $(OUT)/rebuilt.bf
+	mkdir -p $(SHORT)
+	$(call GUEST_BUILD,$<,$@.new)
+	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
+	mv $@.new $@
+$(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
+	$(call NATIVE_BUILD,,$<)
+short-check: $(SHORT)/short $(SHORT)/short_lib.bf
+	$(PYTHON) -B bench/complex/short/run.py
+
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault,$<)

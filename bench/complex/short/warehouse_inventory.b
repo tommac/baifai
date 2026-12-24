@@ -56,10 +56,10 @@ fulfillment_rate(items lines)
   (sum(done shipped) sum(done requested))
 
 inventory_report(items)
-  emit "SKU | Item | Stock | Target | Pack"
+  say "SKU | Item | Stock | Target | Pack"
   for items
     status = "REORDER" if on_hand <= reorder_point else "OK"
-    emit "\n{sku} | {name} | {on_hand} {status} | {reorder_point} | {pack_size}"
+    say "{sku} | {name} | {on_hand} {status} | {reorder_point} | {pack_size}"
 
 STOCK = [Item("A10" "Notebook" 18 12 6) Item("B20" "Pencil box" 7 10 5) Item("C30" "Ink bottle" 3 4 2)]
 ORDER = [OrderLine("A10" 8) OrderLine("B20" 9) OrderLine("C30" 2)]
