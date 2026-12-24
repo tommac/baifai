@@ -12,21 +12,32 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 import pairs as p  # noqa: E402
+from more import MORE  # noqa: E402
 
 BAIFAI = os.environ.get("BAIFAI", str(ROOT / "target/release/baifai"))
 SHORT = os.environ.get("SHORT", str(ROOT / "target/short/short"))
 
 
-# Calls of functions that no documented call reaches
-MORE = {
-    "life_grid": ["blank_grid(3, 2)", "normalize(GLIDER)", 'place(blank_grid(4, 4), [".#", "##"], 1, 2)', "detect_period(GLIDER, 3)",
-                  "normalize(blank_grid(2, 2))", 'make_grid(["##", "#"])', 'make_grid(["#x"])'],
-    "warehouse_inventory": ["packs_needed(7, 3)", "packs_needed(1, 0)", 'receive_stock(STOCK, {"Z": 1})', 'allocate_order(STOCK, [OrderLine("A10", 0)])'],
-}
+def cells(x, kinds):
+    """The tree that a list of cells stands for, written as Python's tuples: ("variable", "A")."""
+    v = x[0].get("val")
+    parts = v["tuple"] if isinstance(v, dict) else [v]
+    name, fields = kinds[x[0]["tag"]]
+    out, at = [], 1
+    for f, part in zip(fields, parts):
+        if f in "ab":
+            out.append(cells(x[at:at + part], kinds))
+            at += part
+        else:
+            out.append(value(part))
+    return tuple(out if name == "Two" else [name.lower(), *out])
 
 
 def value(x):
+    if isinstance(x, list) and KINDS and x and isinstance(x[0], dict) and "tag" in x[0]:
+        return cells(x, KINDS)
     if isinstance(x, list):
         return tuple(map(value, x))
     if not isinstance(x, dict):
@@ -35,17 +46,22 @@ def value(x):
         return tuple(map(value, x["tuple"]))
     if "map" in x:
         d = {value(k): value(v) for k, v in x["map"]}
-        return tuple(d) if d and set(d.values()) == {None} else d
+        return tuple(d) if set(d.values()) <= {None} else d  # an empty set and an empty map look the same
     return None if x["tag"] == 0 else value(x["val"])
+
+
+KINDS = []  # the variants of a program's tree type, whose parts called a and b are trees
 
 
 def run(name):
     source, g = p.python(name)
     calls = re.findall(r"^# >>> (.*)$", source, re.M) + MORE.get(name, [])
     text = (HERE / f"{name}.b").read_text()
+    if name == "boolean_logic":
+        KINDS[:] = [(v.split()[0], v.split()[1:]) for v in re.search(r"^one \w+ = (.*)$", text, re.M)[1].split("|")]
     with tempfile.TemporaryDirectory() as d:
         b, bfc, bf = (f"{d}/{name}.{e}" for e in ("b", "bfc", "bf"))
-        shows = [re.sub(r'(["\w]):', r"\1", c) for c in calls]
+        shows = [re.sub(r'\(\((".*?")\)\)', r"([\1])", re.sub(r'(["\w)]):', r"\1", c).replace("True", "true").replace("False", "false")) for c in calls]
         Path(b).write_text(text + "\n" + "\n".join("show " + c for c in shows) + "\n")
         for cmd in ([SHORT, str(ROOT / "toolchain/short_lib.bfc"), b, bfc], [BAIFAI, "assemble", bfc, bf]):
             r = subprocess.run(cmd, capture_output=True, text=True)
@@ -76,11 +92,12 @@ def run(name):
     return name, good, len(calls), bad, steps
 
 
-names = sys.argv[1:] or sorted(f.stem for f in HERE.glob("*.b"))
-with concurrent.futures.ThreadPoolExecutor(5) as pool:
-    results = list(pool.map(run, names))
-for name, good, all_, bad, steps in results:
-    print(f"{name:22} {good} of {all_} answers equal Python's  ({steps:,} steps)")
-    for b in bad:
-        print("   ", b)
-sys.exit(any(r[3] for r in results))
+if __name__ == "__main__":
+    names = sys.argv[1:] or sorted(f.stem for f in HERE.glob("*.b"))
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        results = list(pool.map(run, names))
+    for name, good, all_, bad, steps in results:
+        print(f"{name:22} {good} of {all_} answers equal Python's  ({steps:,} steps)")
+        for b in bad:
+            print("   ", b)
+    sys.exit(any(r[3] for r in results))
