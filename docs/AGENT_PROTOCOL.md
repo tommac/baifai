@@ -53,7 +53,7 @@ The diagnostics, witnesses and certificates of a reply take at most 4,096 bytes 
 
 `{"_len": 8196, "_from": 8176, "_part": "0123456789abcdefleft", "_sha8": "..."}` stands for a text of 8,196 bytes. `_part` is what the text has from byte `_from` on, or from its start without a `_from`. `_sha8` is the start of the SHA-256 digest of the whole. Lists have `_items` and maps `_keys` instead of `_len`. If two operands were compared, both parts contain the first difference, so different values never look alike.
 
-Proven functions are only counted then, so an empty `reports` or `verification` is no evidence of anything. The first diagnostic, `success` and the exit code always stay, and so does everything else in the reply, such as the output of a test. `--full` prints all of it. Scripts that read every certificate need it. A `serve` request asks for the same with `"full": true` in `params`.
+Proven functions are only counted then, so an empty `reports` or `verification` is no evidence of anything. The first diagnostic, `success` and the exit code always stay, and so does everything else in the reply, such as the output of a test or the steps of `trace`. `--full` prints all of it. Scripts that read every certificate need it. A `serve` request asks for the same with `"full": true` in `params`.
 
 #### Why a function is not proven
 
