@@ -22,10 +22,10 @@ Visible `o200k_base` tokens without comments and blank lines. The tight Python u
 [toolchain/short.bfc](../../toolchain/short.bfc) turns the short form into `!bf2` source, which the guest compiler builds. Compiler and library are BAIFAI only.
 
 - **No types are written.** Each function is made once for each list of argument types that a call gives it. A function that no test reaches is an error.
-- **Failures can't be overlooked.** Every function returns a result or a failure: an unmet `need`, a missing key or place, the smallest of nothing, a division by zero, a recursion that is too deep, a loop without an end. Callers pass it on without a word in the source.
+- **Failures can't be overlooked.** Every function returns a result or a failure: an unmet `need`, a missing key or place, the smallest of nothing, a division by zero, a recursion that is too deep, a loop without an end. The failure names the line and the key. Callers pass it on without a word in the source.
 - **The current element's fields are names**, and list functions take an expression: `sum(done shipped)`, `keep(items on_hand < 5)`, `sort(items -price name)`.
 - **Trees** are declared with `one Tree = Leaf | Node a b` and taken apart with `match`, which must cover every case.
-- The strict gate proves the [library](../../toolchain/short_lib.bfc), 179 functions, free of traps. The programs themselves are tested, not proven.
+- The strict gate proves the [library](../../toolchain/short_lib.bfc), 183 functions, free of traps. The programs themselves are tested, not proven.
 
 ## What was tried
 
