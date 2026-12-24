@@ -1066,8 +1066,12 @@ fn ql(Bytes I I I I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 429496729
         (if (== c 39) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) b"27"))
           (if (> (@escn $0 e) 0) (let ((u (@une $0 e))) (@ql $0 (+ e (.1 u)) (+ e (.1 u)) $3 $4 (@c3 $5 (@sl $0 $2 e) (.0 u)))) (@ql $0 (+ e 1) $2 $3 $4 $5)))
         (if (@qend $0 (+ e 1) $3) (ok (tup (@jq (@c2 $5 (@sl $0 $2 e))) (+ e 1)))
+          (if (& (| (== $3 1) (== $3 2)) (@vat $0 (@sp $0 (+ e 1)))) (err (tup (@sp $0 (+ e 1)) (@vmsg $0 (@sp $0 (+ e 1)))))
           (if (& (== c q) (== (@qend $0 (+ e 2) $3) false)) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) (@b1 q)))
-            (@ql $0 (+ e 1) $2 $3 $4 $5))))))
+            (@ql $0 (+ e 1) $2 $3 $4 $5)))))))
+; Is the word at $1 just @version? Checks belong to names, so anywhere else this is a check in the wrong place and never text.
+fn vat(Bytes I)->B:(let ((d (@digs $0 (+ $1 1))) (c (@at $0 d))) (& (& (== (@at $0 $1) 64) (> d (+ $1 1))) (| (<= c 32) (== c 44))))
+fn vmsg(Bytes I)->S:(@str (@c5 (@by "a version check goes right after the name: NAME") (@sl $0 $1 (@imin (@digs $0 (+ $1 1)) (+ $1 20))) (@by "; if ") (@sl $0 $1 (@imin (@digs $0 (+ $1 1)) (+ $1 20))) (@by " is part of the text, quote the text")))
 fn isq1(Bytes I)->B:(let ((c (@at $0 $1))) (| (== c 34) (== c 39)))
 ; Does [$1,$2) hold a space and later a : or = ?
 fn gap(Bytes I I)->B:(let ((s (@nxt $0 $1 b"2009"))) (if (>= s $2) false (< (@nxt $0 s b"3a3d") $2)))
@@ -1078,8 +1082,8 @@ fn rval(Bytes I I I)->(+ PE PV) ~ (- 300 (* 3 (clamp $3 0 90))):
       ((34 39) (@ql $0 (+ $1 1) (+ $1 1) $2 $1 b""))
       (123 (@rsq $0 $1 $3 true))
       (91 (@rsq $0 $1 $3 false))
-      (_ (let ((x (@tk $0 $1)) (e (case $2 (0 (@trr $0 $1 (@nxt $0 $1 b"2c7d5d0a"))) (1 (if (== (@at $0 (- x 1)) 44) (- x 1) x)) (4 (@imin x (@nxt $0 $1 b"7c"))) (_ (@trr $0 $1 (@nxt $0 $1 b"0a"))))))
-        (if (<= e $1) (err (tup $1 "a value is missing here; empty text is ''")) (if (& (!= $2 2) (== (@at $0 (- e 1)) 59)) (err (tup $1 "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (if (if (== $2 0) (@gap $0 $1 e) false) (err (tup $1 "a comma is missing here, or quote text that contains a space and : or =")) (ok (tup (@sc (@sl $0 $1 e)) e)))))))))
+      (_ (let ((x (@tk $0 $1)) (e (case $2 (0 (@trr $0 $1 (@nxt $0 $1 b"2c7d5d0a"))) (1 (if (== (@at $0 (- x 1)) 44) (- x 1) x)) (4 (@imin x (@nxt $0 $1 b"7c"))) (_ (@trr $0 $1 (@nxt $0 $1 b"0a"))))) (g (if (| (== $2 1) (== $2 2)) (if (@vat $0 $1) $1 (@atv $0 $1 e 0)) -1)))
+        (if (>= g 0) (err (tup (@lw $0 $1 (@imax g (+ $1 1))) (@vmsg $0 g))) (if (<= e $1) (err (tup $1 "a value is missing here; empty text is ''")) (if (& (!= $2 2) (== (@at $0 (- e 1)) 59)) (err (tup $1 "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (if (if (== $2 0) (@gap $0 $1 e) false) (err (tup $1 "a comma is missing here, or quote text that contains a space and : or =")) (ok (tup (@sc (@sl $0 $1 e)) e))))))))))
 fn rmb(Bytes I I B)->(+ PE PV) ~ (- 298 (* 3 (clamp $2 0 90))):
   (if $3
     (let ((e (@nxt $0 $1 b"3a3d2c7d0a")) (k (if (@isq1 $0 $1) (@ql $0 (+ $1 1) (+ $1 1) 5 $1 b"") (ok (+ PE PV) (tup (@jq (@sl $0 $1 (@trr $0 $1 e))) e)))?) (c (@ws $0 (.1 k))) (h (@at $0 c))
@@ -1105,10 +1109,18 @@ type Nm = (* Bytes I I)                  ; name as JSON, version or -1, end
 fn nm(Bytes I)->(+ PE Nm):
   (let ((p (@sp $0 $1)) (e (@tk $0 p)) (z (@at $0 (- e 1))) (f (if (== z 44) (- e 1) e)) (a (@atv $0 p f 0)))
     (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here"))
+      (if (@vat $0 p) (err (tup p (@vmsg $0 p)))
       (if (@isq1 $0 p)
-        (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (g (.1 q)) (y (if (== (@at $0 g) 64) (@digs $0 (+ g 1)) g))) (ok (tup (.0 q) (@jint (@sl $0 (+ g 1) y) -1) y)))
+        (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (g (.1 q)) (y (if (== (@at $0 g) 64) (@digs $0 (+ g 1)) g)) (v (@jint (@sl $0 (+ g 1) y) -1))) (if (& (> y g) (< v 0)) (err (tup g (@badv))) (ok (tup (.0 q) v y))))
         (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;"))
-          (ok (tup (@jq (@sl $0 p (if (< a 0) f a))) (if (< a 0) -1 (@jint (@sl $0 (+ a 1) f) -1)) e))))))
+          (let ((v (if (< a 0) -1 (@jint (@sl $0 (+ a 1) f) -1)))) (if (| (== (@at $0 (- f 1)) 64) (& (>= a 0) (< v 0))) (err (tup p (@badv))) (ok (tup (@jq (@sl $0 p (if (< a 0) f a))) v e)))))))))
+fn badv()->S:"a version check is @ and a version number right after the name: NAME@3"
+; A name in a statement that cannot check versions.
+fn nv(Bytes I)->(+ PE PV):(let ((k (@nm $0 $1)?)) (if (< (.1 k) 0) (ok (tup (.0 k) (.2 k))) (err (tup (@sp $0 $1) "no version check is possible here, only in put, set, add and del: use the plain name, or quote a name that ends this way"))))
+; A retry key or an author: any word, kept whole.
+fn wtx(Bytes I)->(+ PE PV):
+  (let ((p (@sp $0 $1)) (e (@tk $0 p)) (z (@at $0 (- e 1))) (f (if (== z 44) (- e 1) e)))
+    (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here")) (if (@isq1 $0 p) (@ql $0 (+ p 1) (+ p 1) 3 p b"") (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (ok (tup (@jq (@sl $0 p f)) e))))))
 ; A field name: (text, end).
 fn fnm(Bytes I)->(+ PE PV):
   (if (@isq1 $0 $1) (let ((q (@ql $0 (+ $1 1) (+ $1 1) 3 $1 b"")?)) (ok (tup (@js (.0 q)) (.1 q))))
@@ -1125,9 +1137,10 @@ fn isp(Bytes I)->B:
 fn prs(Bytes I Bytes Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
   (let ((p (@sp $0 $1)))
     (if (@eos $0 p) (ok (tup $2 p))
+      (if (@vat $0 p) (err (tup p (@vmsg $0 p)))
       (let ((f (@pair $0 p)?) (k (.0 f)) (v (.1 f)))
         (if (== $3 b"") (match (@jset $2 b"3d" k v) ((_) (err (tup p "this field sits inside a value that is not an object"))) ((o) (@prs $0 (@imax (.2 f) (+ p 1)) o $3)))
-          (@prs $0 (@imax (.2 f) (+ p 1)) (@c5 $2 (if (== $2 b"") b"5b" b"2c5b") (@jq $3) b"2c" (@c4 (@jq k) b"2c" v b"5d")) $3)))))
+          (@prs $0 (@imax (.2 f) (+ p 1)) (@c5 $2 (if (== $2 b"") b"5b" b"2c5b") (@jq $3) b"2c" (@c4 (@jq k) b"2c" v b"5d")) $3))))))
 fn alts(Bytes I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
   (let ((v (@rval $0 $1 4 0)?) (e (.1 v)) (o (@c3 $2 b"2c" (.0 v)))) (if (& (== (@at $0 e) 124) (> e $1)) (@alts $0 (+ e 1) o) (ok (tup o e))))
 fn isc(Bytes I)->B:(if (@isq1 $0 $1) true (let ((e (@nxt $0 $1 b"3d3c3e217e2c20090a0d")) (c (@at $0 (@sp $0 e)))) (& (> e $1) (>= (@idx b"3d3c3e217e" 0 c) 0))))
@@ -1215,19 +1228,20 @@ fn stm(Bytes I S I)->(+ PE Op1):
       (("get" "read") (@names $0 p "get" b"" 0))
       (("scan" "list" "ls" "query" "select") (@scan1 $0 p "")) ("count" (@scan1 $0 p "count"))
       (("find" "search") (let ((e (@nxt $0 p b"0a"))) (if (@eos $0 p) (err (tup p "find needs words")) (@fnd1 $0 p e (@nul) (@nul) 2))))
-      (("link" "unlink") (let ((a (@nm $0 p)?) (r (@nm $0 (.2 a))?) (b (@nm $0 (.2 r))?)) (@op1 $2 (@c5 (.0 a) b"2c" (.0 r) b"2c" (.0 b)) (.2 b))))
+      (("link" "unlink") (let ((a (@nv $0 p)?) (r (@nv $0 (.1 a))?) (b (@nv $0 (.1 r))?)) (@op1 $2 (@c5 (.0 a) b"2c" (.0 r) b"2c" (.0 b)) (.1 b))))
       ("walk" (let ((_s (if (== (@at $0 p) 60) (err (+ PE I) (tup p "the name comes first: walk NAME <REL")) (ok (+ PE I) 0))?) (a (@nm $0 p)?) (q (@sp $0 (.2 a))) (w (@word $0 q)) (r (if (| (@eos $0 q) (| (== w "depth") (== w "limit"))) (ok (+ PE Nm) (tup (@nul) -1 (.2 a))) (@nm $0 q))?) (d (@kwd $0 (.2 r) "depth" 1)?) (l (@kwd $0 (.1 d) "limit" 50)?))
         (@op1 "walk" (@c5 (.0 a) b"2c" (.0 r) b"2c" (@c3 (@i2 (.0 d)) b"2c" (@i2 (.0 l)))) (.1 l))))
-      ("vec" (let ((k (@nm $0 p)?) (v (@rval $0 (@sp $0 (.2 k)) 2 0)?)) (@op1 "vec" (@c3 (.0 k) b"2c" (.0 v)) (.1 v))))
+      ("vec" (let ((k (@nv $0 p)?) (v (@rval $0 (@sp $0 (.1 k)) 2 0)?)) (@op1 "vec" (@c3 (.0 k) b"2c" (.0 v)) (.1 v))))
       ("near" (let ((v (@rval $0 p 1 0)?) (l (@kwd $0 (.1 v) "limit" 10)?)) (@op1 "near" (@c3 (.0 v) b"2c" (@i2 (.0 l))) (.1 l))))
       (("hist" "history") (let ((k (@nm $0 p)?) (l (@kwd $0 (.2 k) "limit" 10)?)) (@op1 "hist" (@c3 (.0 k) b"2c" (@i2 (.0 l))) (.1 l))))
       ("log" (let ((s (@num1 $0 p)?) (l (@kwd $0 (.1 s) "limit" 50)?)) (@op1 "log" (@c3 (@i2 (.0 s)) b"2c" (@i2 (.0 l))) (.1 l))))
       ("wait" (let ((s (@num1 $0 p)?) (m (@num1 $0 (.1 s))?)) (@op1 "wait" (@c3 (@i2 (.0 s)) b"2c" (@i2 (.0 m))) (.1 m))))
-      (("fork" "drop") (let ((k (@nm $0 p)?)) (@op1 $2 (if (< (.1 k) 0) (.0 k) (@c3 (.0 k) b"2c" (@i2 (.1 k)))) (.2 k))))
-      ("merge" (let ((k (@nm $0 p)?) (q (@sp $0 (.2 k)))) (if (@eos $0 q) (@op1 $2 (.0 k) q) (@op1 $2 (@c3 (.0 k) b"2c" (@jq (@by (@word $0 q)))) (@tk $0 q)))))
+      ("drop" (let ((k (@nv $0 p)?)) (@op1 $2 (.0 k) (.1 k))))
+      ("fork" (let ((k (@nm $0 p)?)) (@op1 $2 (if (< (.1 k) 0) (.0 k) (@c3 (.0 k) b"2c" (@i2 (.1 k)))) (.2 k))))
+      ("merge" (let ((k (@nv $0 p)?) (q (@sp $0 (.1 k)))) (if (@eos $0 q) (@op1 $2 (.0 k) q) (@op1 $2 (@c3 (.0 k) b"2c" (@jq (@by (@word $0 q)))) (@tk $0 q)))))
       ("trim" (let ((s (@num1 $0 p)?)) (@op1 $2 (@i2 (.0 s)) (.1 s))))
       (("stat" "check" "help") (@op1 $2 b"" p))
-      ("on" (let ((k (@nm $0 p)?)) (@set1 "b" (.0 k) (.2 k)))) (("id" "by") (let ((k (@nm $0 p)?)) (@set1 $2 (.0 k) (.2 k)))) (("at" "max") (let ((s (@num1 $0 p)?)) (@set1 $2 (@i2 (.0 s)) (.1 s))))
+      ("on" (let ((k (@nv $0 p)?)) (@set1 "b" (.0 k) (.1 k)))) (("id" "by") (let ((k (@wtx $0 p)?)) (@set1 $2 (.0 k) (.1 k)))) (("at" "max") (let ((s (@num1 $0 p)?)) (@set1 $2 (@i2 (.0 s)) (.1 s))))
       (_ (err (tup $1 "not a statement; a line starts with put set add del get scan count find link unlink walk vec near hist log wait fork merge drop trim stat check help, or a setting: on at id by max; text of several lines needs put NAME <<END")))))
 ; {field:value} as additions.
 fn o2e(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
@@ -1239,13 +1253,13 @@ fn cmp1(Bytes I Cs)->(+ PE Cs) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
     (if (>= p (bytes_len $0)) (ok $2)
       (if (== (@at $0 p) 35) (@cmp1 $0 (@imax (@nxt $0 p b"0a") (+ p 1)) $2)
         (let ((o (@stm $0 p (@word $0 p) e)?) (z (.2 o)) (s (== (.1 o) 0)) (k (@sl (.0 o) 1 (@idx (.0 o) 0 58)))
-              (_c (if (@eos $0 z) (ok (+ PE I) 0) (err (+ PE I) (tup (@sp $0 z) "unexpected text after a complete statement; one statement a line, and text with spaces needs quotes")))?)
+              (_c (if (@eos $0 z) (ok (+ PE I) 0) (err (+ PE I) (tup (@sp $0 z) (if (@vat $0 (@sp $0 z)) (@vmsg $0 (@sp $0 z)) "unexpected text after a complete statement; one statement a line, and text with spaces needs quotes"))))?)
               (_d (if (& s (| (!= (.0 $2) b"") (@mbr (.1 $2) k))) (err (+ PE I) (tup p "on, at, id, by and max cover the whole request: give each once, before the first statement; for another branch send another request")) (ok (+ PE I) 0))?))
           (@cmp1 $0 (@imax z (+ p 1)) (if s (tup (.0 $2) (@c2 (.1 $2) (.0 o)) (.2 $2)) (tup (@c3 (.0 $2) (if (== (.0 $2) b"") b"" b"2c") (.0 o)) (.1 $2) (@rep p (.1 o) (.2 $2)))))))))
 ; Replies: every document prints as name@version value.
 fn safe(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
   (match (byte_at $0 $1) ((_) (> $1 0)) ((c) (if (| (<= c 32) (| (== c 34) (== c 39))) false (@safe $0 (+ $1 1)))))
-fn bq(Bytes)->Bytes:(if (!= (@at $0 0) 34) $0 (let ((t (@js $0)) (n (bytes_len t))) (if (& (@safe t 0) (& (< (@atv t 0 n 0) 0) (< (@idx b"2a2c3b" 0 (@at t (- n 1))) 0))) t $0)))
+fn bq(Bytes)->Bytes:(if (!= (@at $0 0) 34) $0 (let ((t (@js $0)) (n (bytes_len t))) (if (& (@safe t 0) (& (& (< (@atv t 0 n 0) 0) (== (@vat t 0) false)) (< (@idx b"2a2c3b40" 0 (@at t (- n 1))) 0))) t $0)))
 ; Elements of row $0 from $1 on; $2 of them are names.
 fn cols([Bytes] I I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
   (match (list_get $0 $1) ((_) $3) ((e) (@cols $0 (+ $1 1) $2 (@c3 $3 (if (== $1 0) b"" b"20") (if (< $1 $2) (@bq e) e)))))

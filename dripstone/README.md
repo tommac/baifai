@@ -63,7 +63,7 @@ It is built around how models write:
 
 - **One way to say each thing, in words they already know.** Over 18 common tasks it takes 168 tokens, against 309 for the JSON form below and 353 for SQL.
 - **Forgiving where the meaning is clear.** `put` also answers to `insert`, `status = 'done'` to `status=done`, `sort -pri` to `order by pri desc`. An apostrophe inside `'don't stop'` needs no escape.
-- **Strict where a guess could lose data.** A `;` after a field value, a missing comma, an unclosed bracket or two branches in one request are refused, never stored as text. One slip still gets through: `set task/1 status=done@3` stores the text `done@3` and checks no version. The guard belongs after the name, as in `task/1@3`.
+- **Strict where a guess could lose data.** A `;` after a field value, a missing comma, an unclosed bracket or two branches in one request are refused, never stored as text. So is a version check in the wrong place: `set task/1 status=done@3`, `put task/1 @3 status=done` and `del task/1 @3` change nothing and answer that it goes after the name, `task/1@3`. Unquoted text that ends in `@` and a number is refused for the same reason; `pkg='react@18'` stores it. An earlier version stored such a check as text, or ignored it.
 - **An error says what would have been right**, and a failed version guard already contains the current value, so the retry needs no extra read.
 - **Nothing is cut silently.** A list that stops early ends with how to continue.
 - `sum` is exact to 18 digits or says `"over 18 digits"`. `avg` is rounded to six more decimals than its input.
@@ -114,7 +114,7 @@ BAIFAI cannot yet produce a program without C. Underneath this database are:
 - `scan` filters, sorts and totals, and `near`, read every candidate: there are no secondary indexes. A value over about 1 KB is cut in a `scan` row; read it with `get`.
 - No network listener, user accounts or encryption. File permissions are the only access control.
 - Built and tested only on macOS on Apple silicon.
-- `baifai verify` does not certify the whole program. Of 379 functions it proves 17, finds no fault in 147 and reports 215 counterexamples: 199 overflows and 16 recursions that do not shrink, at argument values the program never passes on purpose. Hostile requests, including the largest and smallest integers, triggered none of them.
+- `baifai verify` does not certify the whole program. Of 384 functions it proves 18, finds no fault in 147 and reports 219 counterexamples: 204 overflows and 15 recursions that do not shrink, at argument values the program never passes on purpose. Hostile requests, including the largest and smallest integers, triggered none of them.
 
 ## Tests
 
@@ -128,13 +128,13 @@ make dripstone-check
 | model | random writes, guards, branches, trims and reads of the past, checked against a model |
 | procs, stale | processes race on one counter; an open process follows 12 log replacements |
 | damage | flips one bit anywhere: it must be reported or harmless |
-| lang | 41 programs in the language against exact replies, including every kind of refusal |
+| lang | 64 programs in the language against exact replies, 35 of them refusals |
 | query | random filters, totals, orders and groups, checked against a model |
 | lfuzz, fuzz, proto | damaged programs and requests; every op, MCP and errors against exact replies |
 
-All 25 cases pass. Of ten bugs planted in the language, seven were caught at first; three cases were added and all ten are caught now. All seven planted in the storage code are caught too. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
+All 25 cases pass. Of 21 bugs planted in the language, 17 were caught at first; cases were added and all 21 are caught now. Of seven planted in the storage code, six were caught in every run. The seventh, deleting an old log without renaming it first, was caught in 1 of 10 runs, because two processes have to meet at the right moment: that step has no reliable test yet. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
 
-A separate comparison outside this repository ran 54,234 random statements on the finished build against an independent model, with no difference. It had found four real faults on the way, among them sort keys that were always empty.
+A separate comparison outside this repository ran 23,472 random statements on this build against an independent model, with no difference. Some of them put a version check in the wrong place, and each of those was refused. It had found four real faults on the way, among them sort keys that were always empty.
 
 ### Agents writing it from the manual
 
@@ -160,7 +160,7 @@ Other fresh agents got the same 30 one-request tasks for either Dripstone or SQL
 | Mid-size model, SQL | 147 of 150 | 972 | 6,985 |
 
 - **SQL was slightly more accurate.** Over three such runs Dripstone got 870 of 900 right and SQL 883.
-- **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were the misplaced guard described above.
+- **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were a misplaced version check, which is refused since then. The comparison has not been repeated.
 - **Ten relational tasks through a tool:** both got 40 of 40. Dripstone needed 83 calls against 65 and about 7% more tokens in all.
 
 The models come from one family and the data held only 12 tickets. On larger data Dripstone would probably need more tokens for relational tasks, because it has no joins. The [full comparison](../bench/dripstone/README.md) has every request, the misses and the limits.

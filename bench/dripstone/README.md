@@ -42,7 +42,7 @@ Two more sets of 5 sessions per model and database used new task orders and the 
 ## Why tasks were missed
 
 - **Two sessions without thinking.** In 2 of 15 Haiku sessions with Dripstone the provider reports no thinking tokens. They scored 22 and 18 of 30. They hold 20 of Dripstone's 30 misses and all 9 damaging writes. No SQL session skipped thinking, so this does not show how SQL would do without it.
-- **A guard in the wrong place, 5 of the 9 damaging writes.** `set ticket/5 status=waiting@1` stores the text `waiting@1` and drops the guard, with no error.
+- **A guard in the wrong place, 5 of the 9 damaging writes.** `set ticket/5 status=waiting@1` stores the text `waiting@1` and drops the guard, with no error. Dripstone refuses this since 23 December 2026; these results are from before that.
 - **`show` after `find`, 1 miss.** `find webhook in article/ limit 5 show title` treats `show title` as search words, ignores the limit and returns ten matches.
 - **A text block inside a field, 2 misses.** `body=<<END` is refused. Nothing was written.
 - **Version 1 of a record, 5 Sonnet misses.** `hist ticket/4` was sent where `at 1` was asked for. The right version was in the reply among others.
