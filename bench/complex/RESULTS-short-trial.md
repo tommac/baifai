@@ -25,6 +25,22 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 2. **Thinking.** It isn't shown, but output minus visible text gives about 500 (Opus) to 1,000 (Sonnet) tokens more than for Python.
 3. **The guide**, 1,200 visible tokens, read again on every turn.
 
+| s4 | the guide says: write the program at once, without a draft | Sonnet | python-now | 6 of 6 | 2.0 | 1,309 | 20,122 |
+| s4 | | Sonnet | short | 6 of 6 | 2.2 | 1,806 | 26,356 |
+| s4 | | Opus | python-now | 6 of 6 | 2.0 | 1,584 | 13,816 |
+| s4 | | Opus | short | 6 of 6 | 2.2 | 2,044 | 19,013 |
+| s4-brief-guide | 833 instead of 1,257 visible tokens of guide | Sonnet | short | 4 of 6 | 3.5 | 2,330 | 42,272 |
+| s4-brief-guide | stopped being useful after two runs | Opus | short | 2 of 2 | 3.5 | 2,649 | 30,414 |
+
+`python-now` is `python-tip` with the same new sentence.
+
+## What s4 showed
+
+- **One sentence saved more than any change of the language so far.** "Write the program at once, without a draft or a check in your head" cut the output of the short form by 22% (Opus) and 23% (Sonnet). It also cut Python's, by 20% and 16%.
+- **The short form still needs 28% (Opus) and 38% (Sonnet) more output than Python with the same advice.**
+- **A guide can be too short.** With a third less text agents wrote longer programs, needed more turns and failed twice, both times because `index(xs x)` built a map where Python's gives a place. `index` now means the place, and `dict` builds the map.
+- **A guide can't pay for itself in one small program.** It takes about 1,700 provider tokens and is read on every turn, while the whole Python program costs about 900. Learning has to be spread over more work, or over code that is long enough to save more than that when it is read.
+
 ## What s3 showed
 
 Compared with `python-tip` of s2, the short form still needs 33% more output tokens with Opus and 50% more with Sonnet. In s2 it was 58% and 101%. Eleven of twelve runs of s3 compiled their first program or needed one small repair, so repairs hardly count any more. Thinking and the guide remain.

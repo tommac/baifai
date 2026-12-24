@@ -45,6 +45,7 @@ SOLVE = "{}\n\nWrite this module in Python: plain functions, lists, tuples, dict
 ASK = "{spec}\n\nWrite this module as {file}. Check that it works. When it does, reply with only: done."
 TEXT = {"python": "\nWrite it in Python; a function fails by raising ValueError. One shell command can write {file} from standard input and then run `python3 -c` to print the results of some calls.",
         "python-tip": "\nNobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
+        "python-now": "\nWrite the program at once, without a draft or a check in your head: Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
         "short": "\nWrite it in the language that is described below. The command `b {file}` compiles it and runs its tests. One shell command can write {file} from standard input and then run `b {file}`.\n\n{guide}"}
 
 
@@ -129,7 +130,7 @@ def box_works():
 def trial(a, arm, k, x, rep):
     f = RUNS / a.dir / f"short-{a.model}-{arm}-{k}-{rep}.json"
     if f.exists(): return
-    name = k + (".b" if arm == "short" else ".py"); prompt = ASK.format(spec=x["spec"], file=name) + (TEXT["python"] if arm == "python-tip" else "") + TEXT[arm].format(file=name, guide=GUIDE.read_text())
+    name = k + (".b" if arm == "short" else ".py"); prompt = ASK.format(spec=x["spec"], file=name) + (TEXT["python"] if arm.startswith("python-") else "") + TEXT[arm].format(file=name, guide=GUIDE.read_text())
     with tempfile.TemporaryDirectory() as d:
         d = Path(d).resolve(); w = d / "work"; w.mkdir(); box(d)
         cmd = [*BOX, "claude", "-p", "--model", MODELS[a.model], "--safe-mode", "--no-session-persistence", "--tools", "Bash,Read,Edit,Write", "--allowedTools", *ALLOW, "Bash(b:*)", "--system-prompt", "You are a careful programmer.",
@@ -174,8 +175,9 @@ def score(dirs):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("cmd"); p.add_argument("group", nargs="+"); p.add_argument("--dir", default="s1"); p.add_argument("--model", default="sonnet"); p.add_argument("--reps", default="0")
-    p.add_argument("--arm", default="python,python-tip,short"); p.add_argument("--effort", default="low"); p.add_argument("--jobs", type=int, default=6); a = p.parse_args()
+    p.add_argument("--arm", default="python,python-tip,short"); p.add_argument("--effort", default="low"); p.add_argument("--guide", help="another text than docs/SHORT.md"); p.add_argument("--jobs", type=int, default=6); a = p.parse_args()
     if a.cmd == "score": sys.exit(score(a.group))
+    if a.guide: GUIDE = Path(a.guide)
     T = TOPICS[a.group[0]]; TASKS.mkdir(exist_ok=True)
     if a.cmd == "make":
         with cf.ThreadPoolExecutor(6) as ex:

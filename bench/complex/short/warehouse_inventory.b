@@ -8,7 +8,7 @@ item_map(items)
     need on_hand >= 0 and reorder_point >= 0 "inventory levels cannot be negative"
     need pack_size > 0 "pack size must be positive"
   need unique(items sku) "duplicate SKU"
-  index(items sku)
+  dict(items sku)
 
 validate_order(lines)
   need all(lines quantity > 0) "order quantities must be positive"
@@ -23,7 +23,7 @@ allocate_order(items lines)
     emit Allocation(sku quantity shipped quantity - shipped)
 
 stock_after_order(items lines)
-  shipped = index(allocate_order(items lines) sku shipped)
+  shipped = dict(allocate_order(items lines) sku shipped)
   map(sort(items sku) (sku on_hand - shipped.get(sku 0)))
 
 packs_needed(quantity pack_size)
