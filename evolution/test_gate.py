@@ -19,7 +19,7 @@ class GateTests(unittest.TestCase):
 
     def test_budget_is_strict(self):
         good = dict(manifest=1240, onboarding=43, os=815.5, discovery=499, guide=19,
-                    compiler_bytes=262143, instructions=62)
+                    compiler_bytes=262143, instructions=65)
         self.assertFalse(budget(good)["os"])
         for key in ("discovery", "guide", "compiler_bytes", "instructions"):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -63,7 +63,7 @@ class GateTests(unittest.TestCase):
             dirs.append((os.environ["BAIFAI_PROVER"], os.environ["BAIFAI_PROVER_TARGET"]))
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ), patch.object(
                 gate, "command", side_effect=observe), patch.object(gate, "git", side_effect=[
-                    gate.PIN, "714f6aa408ed8e21cb842dfb11f05735118d5260", ""]*2), patch.object(
+                    gate.PIN, "f28d344a9043b2065dbf770e1c952e4b5a1267cc", ""]*2), patch.object(
                 gate, "PROVER", ROOT), patch.object(gate.subprocess, "check_output",
                 return_value=b""), patch.object(gate.subprocess, "run"):
             for n in range(2):
