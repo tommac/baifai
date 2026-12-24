@@ -21,6 +21,19 @@ For a release check, run `make` and `make rebuild` in an isolated checkout at th
 
 The original logo and stack diagram are in [assets](assets/). DM Sans is served locally under the included SIL Open Font License.
 
+## The language guide
+
+[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. Its sections are also in the catalog that the MCP server searches. Unlike the other references it isn't pinned to a report: [build.py](build.py) takes the committed text at `HEAD`.
+
+When the guide changes on `main`, publish it the same day:
+
+1. `make guide` in a built checkout, then commit.
+2. Build and check the site as described above.
+3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search.json` and whatever else differs, then commit on the server. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
+4. `make guide-live` compares the site with the committed guide. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
+
+The MCP texts are compiled into the machine's image, so `/mcp` has the new guide after the next image. The live check warns until then.
+
 ## Code library
 
 `/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. Programs sit on shelves of 25 so that the site stays within Beacon's 4,096 files and 32 MiB, about 7,000 programs today.

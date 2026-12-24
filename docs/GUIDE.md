@@ -1,0 +1,719 @@
+# How to read and write BAIFAI code
+
+Learn BAIFAI here if you are an AI that has to read or write BAIFAI code and has never seen it. This guide has the complete syntax of the compact source language, `.bfc`: every form, type and operator, with example programs. The part up to "Repetition" is enough to code most programs in BAIFAI. The rest is reference.
+
+Every `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one with the current BAIFAI compiler and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet. The check also fails if an operator of the language is missing here.
+
+This guide is [docs/GUIDE.md](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md) in the repository, [a web page](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
+
+## The language in one minute
+
+- A program is a list of top-level declarations. An expression is a number, a name, or `(operator argument ...)`. There are no infix operators, statements, loops, variables that change, classes, exceptions, null or floats.
+- Parameters have no names. A function's first parameter is `$0`, the next `$1`. `let` gives names to values.
+- Call a function of the module with `@`: `(@area 3 4)`. Built-in operators have no `@`: `(sadd 1 2)`.
+- Every value is immutable. `list_push` and `map_put` return a new value.
+- Repetition is `fold`, `map`, `filter`, or a recursive function with a measure that shrinks.
+- Whatever can be missing or fail returns a sum type, which you take apart with `match`.
+- Tests are part of the program. The compiler can also prove that no input makes a function overflow, divide by zero or run forever.
+
+```bfc
+!bf2 invoice
+; A semicolon starts a comment.
+type Line = (* S I I)                     ; name, quantity, price in cents
+
+fn line_total(Line)->I:(smul (.1 $0) (.2 $0))
+fn add_line(I Line)->I:(sadd $0 (@line_total $1))
+fn total([Line])->I:(fold $0 0 @add_line)
+fn describe([Line])->S:
+  (let ((n (list_len $0))
+        (cents (@total $0)))
+    (str_concat (i64_to_str n) (str_concat " lines, " (i64_to_str cents))))
+
+test totals:(do
+  (assert (== (@total (list_new Line)) 0))
+  (assert (== (@total (list Line (tup "pen" 3 120) (tup "ink" 1 550))) 910))
+  (assert (== (@describe (list Line (tup "pen" 3 120))) "1 lines, 360")))
+```
+
+## Build, prove and run
+
+```sh
+baifai build-total invoice.bfc invoice.bf --json   # compile, prove every function, run the pure tests
+baifai run invoice.bf --json                       # run the tests
+```
+
+In a checkout of the repository the command is `target/release/baifai`; `make rebuild` builds it.
+
+- Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it.
+- `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
+- A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps or nested calls, not that it is wrong.
+- `run` executes only `test` declarations. Tests that print, read files or use the network need `--allow-io`, unless the test supplies mocks.
+- A test may take 100,000 steps and 1,000 nested calls. Raise that with `--max-steps N` and `--max-depth N`.
+- `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
+
+## Declarations: functions, types and tests
+
+| Form | Meaning |
+|---|---|
+| `!bf2 name` or `module name` | Header. Put it first. |
+| `fn name(T0 T1)->R:body` | Function. `=` works like `:`. Without `->R` it returns `U`. |
+| `fn name 2:body` | Short for `(I I)->I`. Any digit from 0 to 8. |
+| `fn name[A B](A B)->A:body` | Generic. `'0` and `'1` in the types do the same without the list of names. |
+| `type Name = T` | Another name for a type. |
+| `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |
+| `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |
+| `test name:body` | Test without parameters. |
+| `alias other = @name` | Second name for users of the compiled module. Inside the module call `@name`. |
+
+Types with named variants, 2 to 255 of them, are declared like this. For a generic one the type is `Reply<S>`, and a value names it too: `(Done [S] "a" 1)`, `(Wait [S])`. "Expressions" has examples.
+
+```text
+adt Shape = Circle(I) | Rect(I I) | Dot
+adt Reply [T] = Wait | Done(T I)
+```
+
+Between the types and the body a function can have these, in this order of use:
+
+```text
+fn name(T0 T1)->R eff(io.out fs.read) ~ MEASURE ? PRECONDITION ! POSTCONDITION : body
+```
+
+- `eff(...)` lists the effects that the function and everything it calls can have (see "Effects").
+- `~` is the measure of a recursive function (see "Repetition"). `?` is what callers must guarantee, `!` what the function guarantees, where `$ret` or `$r` is the result (see "Arithmetic and proofs").
+
+Order in the file doesn't matter: a function can call one that is declared later. Two functions can't have the same name. There is no overloading and no default argument.
+
+## Types and literals
+
+| Type | Also written | Literal or constructor |
+|---|---|---|
+| `U` | `()`, `unit` | `()` |
+| `B` | `b`, `bool` | `true` `false` |
+| `I` | `i`, `i64` | `42` `-7` `1_000_000` `0xff` `0b1010`, always signed 64-bit |
+| `S` | `str` | `"text"` with `\n \r \t \\ \" \0` and no other escapes. UTF-8. |
+| `Bytes` | `y`, `Y`, `bytes` | `b"48690a"`, always hexadecimal digits |
+| `[T]` | `L<T>` | `(list T a b c)`, `(list_new T)` |
+| `{K V}` | `M<K,V>` | `(map_new K V)`, then `map_put` |
+| `(* A B)` | `P<A,B>` | `(tup a b)`; read a part with `(.0 t)`, `(.1 t)` |
+| `(+ A B)` | `S<A,B>` | `(inj 0 (+ A B) a)`, or `ok`, `err`, `some`, `none` |
+| `O<T>` | `(+ () T)` | `(some x)`, `none` |
+| `R<E,T>` | `(+ E T)` | `(ok x)`, `(err e)`. The error type comes first. |
+| `BigInt` | `bi` | `(bi 5)` |
+
+Types are structural: two types with the same structure are the same type, whatever they are called. Inside `<...>` write commas, no spaces and no brackets: an optional list is `(+ () [I])`, not `O<[I]>`, and a list or an error text is `(+ S [I])`, built with `(ok (+ S [I]) xs)`. `==` and `!=` compare whole values of any type, also lists, maps, tuples and sums. `<`, `<=`, `>` and `>=` take only `I`.
+
+`(ok x)`, `(err e)`, `(some x)` and `none` without a type build the *return type of the function they stand in*. In a test or for another type name it: `(ok R<S,I> 3)`, `(none O<I>)`.
+
+```bfc
+!bf2 values
+fn swap[A B]((* A B))->(* B A):(tup (.1 $0) (.0 $0))
+fn first_or(['0] '0)->'0:(get_or $0 0 $1)
+fn parse(S)->R<S,I>:
+  (case $0
+    ("one" (ok 1))
+    (("two" "pair") (ok 2))
+    (_ (err (str_concat "not a number: " $0))))
+
+test literals:(do
+  (assert (== 0xff 255))
+  (assert (== (@swap (tup 1 "a")) (tup "a" 1)))
+  (assert (== (@first_or (list_new S) "none") "none"))
+  (assert (== (@parse "pair") (ok R<S,I> 2)))
+  (assert (== (@parse "x") (err R<S,I> "not a number: x")))
+  (assert (== (list I 1 2) (list_push (list I 1) 2))))
+```
+
+## Expressions
+
+| Form | Meaning |
+|---|---|
+| `(let ((a e1) (b e2)) body)` | Names, in order: `e2` can use `a`. Mind the double parenthesis. |
+| `(if c a b)` | Always three arguments. Only the chosen branch runs. |
+| `(sel c a b)` | The same choice, but both values are computed. |
+| `(case x (1 a) ((2 3) b) (_ c))` | Choice by integer or string literals. The last arm must be `_`. |
+| `(match x (pattern body) ...)` | One arm for every variant of a sum. |
+| `(do e1 e2 e3)` | Evaluates all and returns the last. |
+| `(@g x)?` | If the result is the first variant (error or none), return it from this function now. Otherwise the value. `(try (@g x))` is the same. |
+
+**Pipeline.** `(|> x (f a) g)` means `(g (f x a))`: each step gets the value so far as its first argument.
+
+**Match.** With a named `adt` the patterns are the variant names, in any order. For any other sum the arms go by position, first variant first, and a pattern is only the names in parentheses: `((_) ...)` ignores the value, `((v) ...)` names it, `((a b) ...)` takes a tuple apart. Patterns don't nest and can't contain literals. There is no default arm.
+
+```bfc
+!bf2 choose
+adt Shape = Circle(I) | Rect(I I) | Dot
+
+fn area(Shape)->I:
+  (match $0
+    ((Rect w h) (smul w h))
+    ((Circle r) (smul 3 (smul r r)))
+    (Dot 0))
+
+; list_get returns O<I>: arm one is "nothing there", arm two has the value.
+fn third([I])->I:(match (list_get $0 2) ((_) -1) ((v) v))
+
+fn half(I)->R<S,I>:(if (== (band $0 1) 0) (ok (>> $0 1)) (err "odd"))
+fn quarter(I)->R<S,I>:(let ((h (@half $0)?)) (@half h))
+
+test chosen:(do
+  (assert (== (@area (Rect 3 4)) 12))
+  (assert (== (@area Dot) 0))
+  (assert (== (@third (list I 7 8 9)) 9))
+  (assert (== (@third (list I 7)) -1))
+  (assert (== (@quarter 12) (ok R<S,I> 3)))
+  (assert (== (@quarter 6) (err R<S,I> "odd"))))
+```
+
+```bfc
+!bf2 generic_variants
+adt Reply [T] = Wait | Done(T I)
+fn answer(I)->Reply<S>:(if (== $0 0) (Wait [S]) (Done [S] "abc" $0))
+fn size(Reply<S>)->I:(match $0 (Wait 0) ((Done text extra) (sadd (str_len text) extra)))
+test sizes:(do (assert (== (@size (@answer 4)) 7)) (assert (== (@answer 0) (Wait [S]))))
+```
+
+**`&` and `|` don't short-circuit.** They compute all their arguments, and so do `sel` and every function call. Guard a risky expression with `if`, `match` or a checked operator.
+
+```bfc refuse E_DIV_ZERO
+!bf2 eager
+fn bad(I)->B:(& (!= $0 0) (> (/ 100 $0) 3))
+```
+
+```bfc
+!bf2 guarded
+fn good(I)->B:(if (== $0 0) false (> (sdiv_or 100 $0 0) 3))
+fn larger(I I)->I:(sel (> $0 $1) $0 $1)     ; both values are harmless here
+test guarded:(do
+  (assert (== (@good 0) false))
+  (assert (== (@good 20) true))
+  (assert (== (@larger 3 8) 8)))
+```
+
+## Repetition: loops, folds and recursion
+
+Use a combinator when there is one. The function gets the element first (for `fold` and `scan` the accumulator first, then the element), then the extra arguments, which are how a step sees anything but its element. There are no lambdas or closures: pass a function of the module by name.
+
+| Form | Result |
+|---|---|
+| `(range start count)` | `count` integers from `start`. **The second argument is a count, not an end.** Zero or less gives an empty list. |
+| `(map xs @f extra ...)` | `(@f x extra ...)` for each |
+| `(filter xs @p extra ...)` | the elements for which `@p` is true |
+| `(fold xs init @f extra ...)` | `acc = (@f acc x extra ...)`, from the left |
+| `(scan xs init @f extra ...)` | all the accumulators of that fold, without `init` |
+| `(tabulate n @f extra ...)` | `(@f 0)` to `(@f n-1)` |
+
+```bfc
+!bf2 loops
+fn square(I)->I:(smul $0 $0)
+fn above(I I)->B:(> $0 $1)
+fn plus(I I)->I:(sadd $0 $1)
+fn pick(I I [I])->I:(sadd $0 (get_or $2 $1 0))
+; The sum of the elements at even positions: fold over the positions and carry the list along.
+fn evens([I])->I:(fold (filter (range 0 (list_len $0)) @even) 0 @pick $0)
+fn even(I)->B:(== (band $0 1) 0)
+
+test combinators:(do
+  (assert (== (range 5 3) (list I 5 6 7)))
+  (assert (== (map (range 1 3) @square) (list I 1 4 9)))
+  (assert (== (filter (range 0 5) @above 2) (list I 3 4)))
+  (assert (== (scan (range 1 4) 0 @plus) (list I 1 3 6 10)))
+  (assert (== (tabulate 4 @square) (list I 0 1 4 9)))
+  (assert (== (|> (range 1 3) (map @square) (fold 0 @plus)) 14))
+  (assert (== (@evens (list I 10 20 30)) 40)))
+```
+
+A combinator needs a function, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a "done" flag in a tuple, or recurse.
+
+**Recursion.** A function that calls itself needs a measure after `~`: an `I` that is never negative and is smaller at every call. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. At the bottom the function must not call itself any more.
+
+```bfc
+!bf2 recursion
+fn index_from([I] I I)->I ~ (ssub (list_len $0) $2) ? (>= $2 0):
+  (match (list_get $0 $2)
+    ((_) -1)
+    ((x) (if (== x $1) $2 (@index_from $0 $1 (+ $2 1)))))
+fn index_of([I] I)->I:(@index_from $0 $1 0)
+
+; The clamp changes nothing, but it shows the prover that the measure $1 shrinks.
+fn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):
+  (if (<= $1 0) $0 (@gcd $1 (clamp (smod_or $0 $1 0) 0 (ssub $1 1))))
+
+test found:(do
+  (assert (== (@index_of (list I 4 5 6) 6) 2))
+  (assert (== (@index_of (list I 4 5 6) 9) -1))
+  (assert (== (@gcd 48 36) 12)))
+```
+
+```bfc refuse E_DIVERGE
+!bf2 no_measure
+fn count_down(I)->I:(if (<= $0 0) 0 (@count_down (- $0 1)))
+```
+
+```bfc refuse E_DEC_NOT_DECREASING
+!bf2 measure_stands_still
+fn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0)))
+```
+
+The gate can't prove every correct recursion. It doesn't yet manage one that still works on the result of the call, or functions that call each other in a circle. A loop that really has no bound declares `eff(diverge)` instead of a measure, and so does everything that calls it. Such programs build with `assemble`:
+
+```bfc tested
+!bf2 not_proven
+fn power(I I)->I ~ $1 ? (>= $1 0):(if (== $1 0) 1 (smul $0 (@power $0 (- $1 1))))
+fn even(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) true (@odd (- $0 1)))
+fn odd(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) false (@even (- $0 1)))
+fn next_multiple(I I)->I eff(diverge):(if (== (smod_or $0 $1 0) 0) $0 (@next_multiple (sadd $0 1) $1))
+
+test tested:(do (assert (== (@power 2 10) 1024)) (assert (@even 10)))
+test unbounded eff(diverge):(assert (== (@next_multiple 10 7) 14))
+```
+
+`power` passes the gate as a fold that carries the result along:
+
+```bfc
+!bf2 proven
+fn times(I I I)->I:(smul $0 $2)
+fn power(I I)->I:(fold (range 0 $1) 1 @times $0)
+test proven:(assert (== (@power 2 10) 1024))
+```
+
+**Trees.** An `adt` can contain itself. Take it apart with `cata`, which works from the leaves up: in each arm the names of the recursive parts are already *results*. The second argument is the value for an empty tree and fixes the result type.
+
+```bfc
+!bf2 trees
+adt Expr = Num(I) | Neg(Expr) | Add(Expr Expr)
+fn eval(Expr I)->I:
+  (cata $0 0
+    ((Num n) (smul n $1))
+    ((Neg a) (ssub 0 a))
+    ((Add a b) (sadd a b)))
+test scaled:(assert (== (@eval (Add (Num 4) (Neg (Num 1))) 10) 30))
+```
+
+A recursive `adt` can't be generic, and the recursion must be direct: `Node([Tree])` is refused. For such data keep the nodes in a list and refer to them by position.
+
+## Arithmetic and proofs
+
+Three families, and the choice matters:
+
+| Operators | On overflow | Use when |
+|---|---|---|
+| `sadd` `ssub` `smul` | stay at the largest or smallest value | default |
+| `+` `-` `*` `/` `%`, `(neg x)` or `(- x)` | stop the program (a trap) | the values are known to be small and you prove it |
+| `w+` `w-` `w*` | wrap around | hashes, checksums, bit tricks |
+
+- `(sdiv_or a b fallback)` and `(smod_or a b fallback)` return the fallback for division by zero and for the one quotient that overflows.
+- Division rounds towards zero: `(/ -7 2)` is `-3` and `(% -7 2)` is `-1`. `>>` rounds down: `(>> -7 1)` is `-4`.
+- `(clamp x lo hi)` limits a value and is the easiest way to give the prover a bound.
+- There are no floats. Use cents, thousandths or fixed point: `(mul_shr a b k)` is `a*b` shifted right by `k` without overflow in between, `k` a literal from 1 to 30.
+
+```bfc
+!bf2 arithmetic
+fn mean([I])->I:(sdiv_or (fold $0 0 @plus) (list_len $0) 0)
+fn plus(I I)->I:(sadd $0 $1)
+fn percent(I)->I ! (& (>= $ret 0) (<= $ret 100)):(clamp $0 0 100)
+; + can't overflow here: the precondition bounds both arguments.
+fn midpoint(I I)->I ? (& (>= $0 0) (<= $0 1000000) (>= $1 0) (<= $1 1000000)):(/ (+ $0 $1) 2)
+fn middle_percent(I I)->I:(@midpoint (@percent $0) (@percent $1))
+
+test numbers:(do
+  (assert (== (@mean (list I 1 2 6)) 3))
+  (assert (== (@mean (list_new I)) 0))
+  (assert (== (sadd 9223372036854775807 1) 9223372036854775807))
+  (assert (== (w+ 9223372036854775807 1) -9223372036854775808))
+  (assert (== (/ -7 2) -3))
+  (assert (== (% -7 2) -1))
+  (assert (== (>> -7 1) -4))
+  (assert (== (>>> -1 60) 15))
+  (assert (== (- 5) (neg 5)))
+  (assert (== (- (* 6 7) 2) 40))
+  (assert (== (w- 1 (w* 2 3)) -5))
+  (assert (== (mul_shr 6144 8192 12) (mul_shr_q12 6144 8192)))
+  (assert (== (@middle_percent 40 500) 70)))
+```
+
+A bare `+` on arguments that can be anything is refused, with the input that breaks it:
+
+```bfc refuse E_OVERFLOW
+!bf2 unbounded
+fn next(I)->I:(+ $0 1)
+```
+
+A caller has to meet the precondition, and the gate checks that it does:
+
+```bfc refuse E_PRECONDITION
+!bf2 unmet
+fn root(I)->I ? (>= $0 0):$0
+fn caller(I)->I:(@root $0)
+```
+
+A postcondition can be any `B` over the arguments and the result, also over a sum: `! (match $ret ((_) true) ((v) (>= v 0)))`. It states *what* is guaranteed. A proof without one shows only that the function never traps and always ends, not that its answer is right. Keep the tests.
+
+**When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** try these in order:
+
+1. Move arithmetic out of the long function into helpers of one line, such as `minus` below. `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into several branches wherever they stand, and the prover follows at most 512 paths through a function. But it accepts a function of any length at once if it has no arithmetic of its own except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
+2. Replace `+ - * / %` with the saturating or checked form, or `clamp` the inputs.
+3. For recursion, make the measure the work that remains, or use a `fold`.
+4. Give a helper a postcondition if its caller needs to know something about the result.
+
+```bfc
+!bf2 calculator
+fn minus(I I)->I:(ssub $0 $1)
+fn compute(S I I)->R<S,I>:
+  (case $0
+    ("+" (ok (sadd $1 $2)))
+    ("-" (ok (ssub $1 $2)))
+    ("/" (if (== $2 0) (err "division by zero") (ok (sdiv_or $1 $2 0))))
+    (_ (err (str_concat "unknown operator " $0))))
+fn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))
+fn take([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep $0)
+; Replaces the last two numbers of the stack by the result. With ssub in place of @minus the gate gives up.
+fn apply([I] S)->(+ S [I]):
+  (let ((n (list_len $0)))
+    (if (< n 2)
+      (err (str_concat "missing operand for " $1))
+      (match (@compute $1 (get_or $0 (@minus n 2) 0) (get_or $0 (@minus n 1) 0))
+        ((e) (err e))
+        ((v) (ok (list_push (@take $0 (@minus n 2)) v))))))
+test applied:(do
+  (assert (== (@apply (list I 5 9 2) "-") (ok (+ S [I]) (list I 5 7))))
+  (assert (== (@apply (list I 1 0) "/") (err (+ S [I]) "division by zero")))
+  (assert (== (@apply (list I 1) "+") (err (+ S [I]) "missing operand for +"))))
+```
+
+**Large numbers.** `BigInt` has no limit: `bi`, `bi+`, `bi-`, `bi*`, `bi_neg`, `bi_cmp` (-1, 0 or 1), `bi==`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi_to_str`.
+
+```bfc
+!bf2 large
+fn times(BigInt I)->BigInt:(bi* $0 (bi $1))
+fn factorial(I)->S:(bi_to_str (fold (range 1 $0) (bi 1) @times))
+test large:(do
+  (assert (== (@factorial 25) "15511210043330985984000000"))
+  (assert (bi< (bi 2) (bi+ (bi 2) (bi 1))))
+  (assert (bi> (bi 2) (bi- (bi 2) (bi 1))))
+  (assert (bi== (bi_neg (bi 2)) (bi -2)))
+  (assert (& (bi<= (bi 2) (bi 2)) (bi>= (bi 2) (bi 2))))
+  (assert (== (bi_cmp (bi 1) (bi 2)) -1)))
+```
+
+## Effects: input, output and mocks
+
+A function without `eff` is pure. One that has an effect, or calls a function that has it, must list it. Contracts and measures must be pure.
+
+| Operator | Effect | Result |
+|---|---|---|
+| `(emit x)` | `io.out` | `()`. Prints any value and a line break. |
+| `(fs_read path)` | `fs.read` | `O<Bytes>`: none if it can't be read |
+| `(fs_write path bytes replace)` | `fs.write` | `R<S,B>`: false if the name is taken and `replace` is false |
+| `(fs_rename from to)` | `fs.write` | `R<S,B>`: false if `from` doesn't exist |
+| `(fs_remove path)` | `fs.write` | `R<S,B>`: false if it didn't exist |
+| `(net_call endpoint bytes)` | `net` | `R<S,Bytes>` |
+| `(clock_now)` | `clock` | `I` |
+| `(rand_i64)` | `rand` | `I` |
+
+A test can supply the outside world with `mocks` and then needs neither permission nor the `eff`. Mocked `clock` and `rand` values are used in order. Mocked files and replies are `Bytes`. With an `fs` mock, writes change the mock.
+
+```bfc
+!bf2 outside
+fn load(S)->R<S,Bytes> eff(fs.read):
+  (match (fs_read $0) ((_) (err (str_concat "missing " $0))) ((b) (ok b)))
+fn save(S Bytes)->R<S,B> eff(fs.write):(fs_write $0 $1 true)
+fn stamp()->I eff(clock):(clock_now)
+fn dice()->I eff(rand):(sadd 1 (band (rand_i64) 3))
+fn ask(S)->R<S,Bytes> eff(net):(net_call "api" (str_to_bytes $0))
+fn greet(S)->U eff(io.out):(emit (str_concat "Hello, " $0))
+
+test files mocks((fs ("a.txt" b"4869"))):(do
+  (assert (== (@load "a.txt") (ok R<S,Bytes> (str_to_bytes "Hi"))))
+  (assert (== (@load "b.txt") (err R<S,Bytes> "missing b.txt")))
+  (assert (== (@save "b.txt" b"01") (ok R<S,B> true)))
+  (assert (== (@load "b.txt") (ok R<S,Bytes> b"01")))
+  (assert (== (fs_rename "b.txt" "c.txt") (ok R<S,B> true)))
+  (assert (== (fs_remove "b.txt") (ok R<S,B> false))))
+test world mocks((clock 100 200) (rand 7) (net ("api" b"6f6b"))):(do
+  (assert (== (@stamp) 100))
+  (assert (== (@stamp) 200))
+  (assert (== (@dice) 4))
+  (assert (== (@ask "x") (ok R<S,Bytes> (str_to_bytes "ok")))))
+test prints eff(io.out):(@greet "BAIFAI")
+```
+
+```bfc refuse E_EFFECT
+!bf2 undeclared
+fn shout(S)->U:(emit $0)
+```
+
+Only programs built with the native backend write to a real disk. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
+
+## Lists, maps, text and bytes
+
+| Operator | Result |
+|---|---|
+| `(list_len xs)` `(map_len m)` | `I` |
+| `(list_get xs i)` `(map_get m k)` | `O<T>`: none if it isn't there |
+| `(get_or xs i d)` `(get_or m k d)` | the element, or `d` |
+| `(list_push xs x)` | a list with `x` at the end |
+| `(list_set xs i x)` | `O<[T]>`: none if `i` is out of range |
+| `(map_put m k v)` `(map_del m k)` | a map |
+| `(map_keys m)` | the keys in ascending order |
+| `(str_len s)` `(bytes_len b)` | the length **in bytes**, for text too |
+| `(str_concat a b)` `(bytes_concat a b)` | exactly two arguments |
+| `(str_slice s from to)` `(bytes_slice b from to)` | `O<S>`, `O<Bytes>`: bytes `from` up to but not including `to`. None if out of range, or if it cuts a character in two. |
+| `(byte_at b i)` | `O<I>`, 0 to 255. For text use `str_to_bytes` first. |
+| `(str_to_bytes s)` | `Bytes` |
+| `(bytes_to_str b)` | `O<S>`: none if it isn't UTF-8 |
+| `(i64_to_str n)` | decimal text |
+| `(u8_list_to_bytes xs)` | `Bytes` from a list of 0 to 255 |
+| `(bytes_rep byte n max)` | `n` equal bytes, at most `max`, a literal up to 1048576 |
+
+There is no operator for joining lists, taking a part of one, splitting, searching or sorting. These short functions are proven and can be copied:
+
+```bfc
+!bf2 toolbox
+fn push(['0] '0)->['0]:(list_push $0 $1)
+fn append(['0] ['0])->['0]:(fold $1 $0 @push)
+
+fn slice_step(['0] I ['0])->['0]:(match (list_get $2 $1) ((_) $0) ((x) (list_push $0 x)))
+; $2 elements of $0 from position $1. Without the last element: (@slice xs 0 (ssub (list_len xs) 1))
+fn slice(['0] I I)->['0]:(fold (range $1 $2) (list_new '0) @slice_step $0)
+
+fn insert_step((* [I] B) I I)->(* [I] B):
+  (if (& (! (.1 $0)) (< $2 $1))
+    (tup (list_push (list_push (.0 $0) $2) $1) true)
+    (tup (list_push (.0 $0) $1) (.1 $0)))
+fn insert([I] I)->[I]:
+  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))
+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))
+fn sort([I])->[I]:(fold $0 (list_new I) @insert)
+
+fn join_step(S S S)->S:(if (== $0 "") $1 (str_concat $0 (str_concat $2 $1)))
+fn join([S] S)->S:(fold $0 "" @join_step $1)
+
+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+; $0 is a pair: the parts so far, and where the current part starts
+fn split_step((* [S] I) I Bytes I)->(* [S] I):
+  (if (== (@byte $2 $1) $3)
+    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))
+    $0)
+fn split(S I)->[S]:
+  (let ((b (str_to_bytes $0))
+        (n (bytes_len b))
+        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))
+    (list_push (.0 r) (@text b (.1 r) n)))
+
+fn digit_step(O<I> I Bytes)->O<I>:
+  (let ((acc $0?) (c (byte_at $2 $1)?))
+    (if (& (>= c 48) (<= c 57)) (some (sadd (smul acc 10) (ssub c 48))) none))
+fn digits(S)->O<I>:
+  (let ((b (str_to_bytes $0)))
+    (if (== (bytes_len b) 0) none (fold (range 0 (bytes_len b)) (some 0) @digit_step b)))
+
+fn count({S I} S)->{S I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))
+fn counts([S])->{S I}:(fold $0 (map_new S I) @count)
+
+test toolbox:(do
+  (assert (== (@append (list I 1) (list I 2 3)) (list I 1 2 3)))
+  (assert (== (@slice (list S "a" "b" "c") 1 2) (list S "b" "c")))
+  (assert (== (@slice (list I 1 2) 1 9) (list I 2)))
+  (assert (== (@sort (list I 3 1 2 1)) (list I 1 1 2 3)))
+  (assert (== (@join (list S "a" "b" "c") ", ") "a, b, c"))
+  (assert (== (@split "a,b,,c" 44) (list S "a" "b" "" "c")))
+  (assert (== (@digits "0420") (some O<I> 420)))
+  (assert (== (@digits "4x") (none O<I>))))
+test maps:(let ((m (@counts (list S "b" "a" "b"))))
+  (do
+    (assert (== (map_keys m) (list S "a" "b")))
+    (assert (== (map_get m "b") (some O<I> 2)))
+    (assert (== (map_len (map_del m "b")) 1))))
+test text_is_bytes:(do
+  (assert (== (str_len "é") 2))
+  (assert (== (str_slice "hello" 1 3) (some O<S> "el")))
+  (assert (== (str_slice "é" 0 1) (none O<S>)))
+  (assert (== (bytes_to_str b"ff") (none O<S>)))
+  (assert (== (list_set (list I 1 2) 5 0) (none (+ () [I]))))
+  (assert (== (bytes_concat b"01" (bytes_rep 255 2 16)) (u8_list_to_bytes (list I 1 255 255)))))
+```
+
+This `sort` compares every pair, which is right for short lists. The [code library](https://github.com/tommac/baifai-library) has faster ones.
+
+## Bits and packed words
+
+`band` `bor` `bxor` `<<` `>>` (keeps the sign) `>>>` (fills with zeros). A shift distance counts modulo 64, so `(<< 1 64)` is 1.
+
+| Form | Meaning |
+|---|---|
+| `(bits w offset width)` | unsigned field; offset and width are literals |
+| `(putbits w offset width v)` | the word with that field replaced by the low bits of `v` |
+| `(field Layout name w)` | one field of a `packed` or `bitstruct` layout |
+| `(putfield Layout w name v ...)` | the word with fields replaced |
+| `(field_offset Layout name)` | the lowest bit of the field |
+| `(txn Layout w guard name v ...)` | all updates if the guard holds and every value fits, otherwise the old word |
+| `(txn_result ...)` `(txn_reason ...)` | the same with a flag, or with the reason for a refusal |
+| `(cas Layout w index expected new)` | replace one of several equal fields if it has the expected value |
+| `(newer a b width)` | is counter `a` ahead of `b`, when both wrap at `width` bits? |
+| `(b2i c)` | 1 or 0 |
+
+Fields are `u1` to `u63`, `i1` to `i64` for signed numbers and `B` for a boolean.
+
+```bfc
+!bf2 words
+packed Job(code u8 pending B delta i7)
+packed Pair(lo u8 hi u8)
+bitstruct Page((valid 0 1 B) (frame 12 36))
+
+fn make(I I)->Job:(txn Job 0 true code $0 pending true delta $1)
+fn flagged(I)->(* B Job):(txn_result Job 0 true code $0)
+fn why(I)->(* B Job (+ () () I)):(txn_reason Job 0 true code $0)   ; done, guard false, or field that didn't fit
+fn popcount(I)->I:(fold (range 0 64) 0 @bit $0)
+fn bit(I I I)->I:(sadd $0 (band (>>> $2 $1) 1))
+
+test words:(do
+  (assert (== (field Job delta (@make 200 -3)) -3))
+  (assert (field Job pending (@make 200 -3)))
+  (assert (== (@make 256 0) 0))
+  (assert (== (@flagged 256) (tup false 0)))
+  (assert (== (@why 256) (tup false 0 (inj 2 (+ () () I) 0))))
+  (assert (== (cas Pair 0x0201 1 2 9) 0x0901))
+  (assert (== (field Page frame (putfield Page 0 valid true frame 5)) 5))
+  (assert (== (field_offset Page frame) 12))
+  (assert (== (bits 0xabcd 4 8) 0xbc))
+  (assert (== (putbits 0xabcd 4 8 0) 0xa00d))
+  (assert (newer 0 127 7))
+  (assert (== (bxor (bor 12 (<< 1 1)) 6) 8))
+  (assert (== (<< 1 64) 1))
+  (assert (== (@popcount 255) 8))
+  (assert (== (b2i true) 1)))
+```
+
+For four signed 16-bit numbers in one word: `(pack4 a b c d)`, `(lane4 w i)`, `(swar_add4_sat u v)`, `(swar_dot4 u v)`, `(swar_lerp4 u v t)`. `(rescale from to x)` changes the number of fraction bits of a fixed-point value.
+
+```bfc
+!bf2 lanes
+fn blend(I I I)->I:(swar_lerp4 $0 $1 $2)
+test lanes:(do
+  (assert (== (lane4 (pack4 1 -2 3 4) 1) -2))
+  (assert (== (swar_dot4 (pack4 1 2 3 4) (pack4 10 20 30 40)) 300))
+  (assert (== (lane4 (swar_add4_sat (pack4 32767 1 0 0) (pack4 1 1 0 0)) 0) 32767))
+  (assert (== (@blend (pack4 5 5 5 5) (pack4 9 9 9 9) 0) (pack4 5 5 5 5)))
+  (assert (== (rescale 12 8 4096) 256)))
+```
+
+## Errors: when it doesn't compile
+
+| Code | Usual cause |
+|---|---|
+| `E_COMPACT_SYNTAX` `unknown operator or expression head 'f'` | `@` is missing before a function of the module, or there is no such operator |
+| `E_COMPACT_SYNTAX` `unbound identifier` | parameters are `$0`, `$1`, not names |
+| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is the right one. |
+| `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
+| `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
+| `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says |
+| `E_NAME` | a function that doesn't exist, or `$1` in a function with one parameter |
+| `E_DIVERGE` | recursion without `~` |
+| `E_EFFECT` | an effect is missing in `eff(...)`, of the function or of the test |
+| `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
+| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Move arithmetic into helpers of one line: see "Arithmetic and proofs". `BoundedPass` in the message only says how many inputs were tried. |
+| `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
+| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N` |
+| `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
+
+Habits from other languages that fail here:
+
+```bfc refuse E_COMPACT_SYNTAX
+!bf2 missing_at
+fn twice(I)->I:(smul $0 2)
+fn use(I)->I:(twice $0)
+```
+
+```bfc refuse E_COMPACT_SYNTAX
+!bf2 named_parameter
+fn twice(x I)->I:(smul x 2)
+```
+
+```bfc refuse E_RETURN
+!bf2 option_as_value
+fn first([I])->I:(list_get $0 0)
+```
+
+```bfc refuse E_NAME
+!bf2 operator_as_function
+fn total([I])->I:(fold $0 0 sadd)
+```
+
+## Style
+
+- Give functions names that say what they do. Put one idea in a function. Short functions are easier to prove, and their parentheses are easier to count: build after each one you add.
+- Test the empty case, zero, a negative number and the largest value, not only the usual case. Work out expected values independently of the code.
+- Prefer `fold` with an extra argument to recursion, and `case` to nested `if`.
+- Return `R<S,T>` with a text that says what is wrong, not a special number.
+- Aim for a program that `build-total` accepts, and say so when one is only tested.
+
+## Other forms: prefix, instructions and holes
+
+One program can be written in four ways. All lower to the same instructions, and `.bf` identifies a function by the hash of its content.
+
+| Extension | What it is |
+|---|---|
+| `.bfc` | compact source, this guide |
+| `.bfp` | the same language in prefix form without most parentheses, with records |
+| `.bf2.json` | the typed instruction graph as JSON |
+| `.bf` | the compiled binary |
+
+`baifai compact FILE.bf` prints any module as `.bfc`. `baifai inspect FILE.bf --source` prints it as JSON.
+
+**Prefix form.** It starts with `!bf2p`. Declarations are `!fn` and `!test`. Operators have a fixed number of arguments, so they need no parentheses. `%x = ...` names a value, `ret` returns, `req` asserts. `pre` and `post` replace `?` and `!`; `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
+
+```bfp
+!bf2p shop
+!tag Cents I
+!rec Item(id:I price:Cents sold:B)
+!tbl Rate(tier:I -> percent:I bonus:Cents) [
+  1  5   0
+  2  10  50
+  _  0   0
+]
+!codec Packet(id:u16 delta:i16 flags:u8)
+!fsm Order [Open Paid Sent] [
+  (Open 1 -> Paid)
+  (Paid 2 -> Sent)
+]
+
+!fn discount(Item I)->Item
+  %rate = @Rate.get $1
+  %off = sadd sdiv_or smul $0.price %rate.percent 100 0 %rate.bonus
+  ret (upd $0 price (clamp (ssub $0.price %off) 0 1000000))
+
+!test shop
+  %item = (mk Item 7 1000 false)
+  req == (.price (@discount %item 2)) 850
+  req == (@Packet.dec (@Packet.enc (mk Packet 513 -42 9))) (some O<Packet> (mk Packet 513 -42 9))
+  %step = @Order.step (@Order.Open) 1
+  req .0 %step
+  req == .1 %step (@Order.Paid)
+```
+
+`!use "other.bf" (@name ...)` links functions of a compiled module; build with `--link other.bf`.
+
+**Instructions.** In a body, `(cfg (b0 () ... ) ...)` writes the blocks directly: `%0` is a register, `^0` a block parameter, only basic operators such as `+` or `w+` are allowed, and a block ends in `ret`, `jmp`, `br`, `match` or `trap`. A block that is jumped back to is a `loop` with a measure. You need this only to read the output of `compact`, or for a loop whose exact instructions matter.
+
+```bfc tested
+!bf2 blocks
+fn sum_to(I)->I ? (& (>= $0 0) (<= $0 1000)):
+  (cfg
+    (b0 () (jmp (b1 0 0)))
+    (b1 (I I) loop dec=%0 (%0 - $0 ^0) (%1 < ^0 $0) (br %1 (b2 ^0 ^1) (b3 ^1)))
+    (b2 (I I) (%2 + ^0 1) (%3 w+ ^1 %2) (jmp (b1 %2 %3)))
+    (b3 (I) (ret ^0)))
+test summed:(assert (== (@sum_to 4) 10))
+```
+
+**Holes.** `(hole 0 I $0)` stands for a missing expression of type `I`, with hints. `baifai assemble --allow-partial` accepts it and `baifai holes` describes what is missing. `build-total` refuses it.
+
+[The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, `call_scc`, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
+
+## More
+
+- [Language reference](https://baifai.dev/docs/language/): exact semantics, effects, proof coverage and packed records.
+- [Command line, JSON source, patches](https://baifai.dev/docs/protocol/) and [shorter edits](https://github.com/tommac/baifai/blob/main/docs/AGENT_FORMS.md).
+- [Code library](https://github.com/tommac/baifai-library): a thousand checked programs.
+- `baifai schema` prints every opcode, effect and command of the version you have.

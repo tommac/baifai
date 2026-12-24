@@ -2,6 +2,8 @@
 
 > The BAIFAI side of these trials was ordinary Python, compiled by a front end called `!brief`. That front end and its commands `view`, `try` and `edit` were removed on 2026-12-24: the project shows what BAIFAI can do as its own language. The results stay as they were measured. They say nothing about programs written in BAIFAI's own source forms. To run the harness again, build commit `2badde3`, the last one that has it.
 
+> **BAIFAI's own language, measured on 2026-12-24:** nine programs take 117% more visible tokens than in Python. [Results and where the text goes](RESULTS-own-language.md).
+
 Does the same work cost fewer provider tokens in BAIFAI than in Python? Each task was done in both, by Haiku 5.5, Sonnet 5.6 and Opus 5.6 at low effort, twice. Every attempt is kept in `runs/`, failures included. Totals include thinking, tool results, repeated context and the text that explains BAIFAI.
 
 **Yes for reading and changing a larger program. No for writing a new one.**

@@ -10,6 +10,8 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 **BAIFAI** means *By AI, For AI*. An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
 
+**To read or write BAIFAI code, start with the [language guide](docs/GUIDE.md).** It covers the whole compact language, and `make guide` checks every program in it. It is also [on the web](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
+
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
@@ -30,6 +32,7 @@ make verify
 
 - `make` creates `target/release/baifai` and `target/baifai/compiler.bf`.
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
+- `make guide` compiles and runs every program in the [language guide](docs/GUIDE.md) and fails if it leaves out an operator. `make rebuild` includes it.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
 Every successful compiler rebuild [replays the benchmarks](bench/README.md#after-each-build) and compares costs with the previous run and the latest reviewed release. Read `target/bench/builds/latest.md` for the local comparison. Use `make bench-all` to require the complete suite. [BAIFAI.dev](https://baifai.dev/reports/#changes) compares the two latest reviewed builds.

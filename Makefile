@@ -33,7 +33,17 @@ rebuild: host $(OUT)/compiler.bf
 	$(PYTHON) evolution/profiles.py
 	$(PYTHON) -B evolution/products/run.py
 	$(PYTHON) -B lineage/lineage.py tip $(OUT)/rebuilt.bf
+	$(PYTHON) -B tests/guide.py
 	$(PYTHON) -B bench/after_build.py $(filter $(BENCH_GOALS),$(MAKECMDGOALS))
+
+# The language guide (docs/GUIDE.md) must be true and complete for this compiler. rebuild runs this too.
+.PHONY: guide guide-live
+guide: $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+	$(PYTHON) -B tests/guide.py
+
+# Does baifai.dev serve the committed guide?
+guide-live:
+	$(PYTHON) -B tests/guide.py --live
 
 verify: rebuild
 	cargo fmt --check
