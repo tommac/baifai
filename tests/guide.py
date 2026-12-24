@@ -14,7 +14,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/GUIDE.md"
@@ -148,12 +147,16 @@ def check():
 
 
 def fetch(path, body=None):
-    headers = {"User-Agent": "baifai-guide-check", "Accept": "application/json, text/event-stream, text/plain"}
+    # curl, because the server speaks only TLS 1.3 and the Python that comes with macOS does not.
+    command = ["curl", "-sS", "--fail", "--max-time", "60", "-A", "baifai-guide-check",
+               "-H", "Accept: application/json, text/event-stream, text/plain", SITE + path]
     if body is not None:
-        headers.update({"Content-Type": "application/json", "MCP-Protocol-Version": "2025-06-18"})
-        body = json.dumps(body).encode()
-    with urllib.request.urlopen(urllib.request.Request(SITE + path, body, headers), timeout=60) as reply:
-        return reply.read().decode()
+        command += ["-H", "Content-Type: application/json", "-H", "MCP-Protocol-Version: 2025-06-18",
+                    "--data-binary", json.dumps(body)]
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode:
+        raise SystemExit(f"{SITE}{path}: {done.stderr.decode().strip()}")
+    return done.stdout.decode()
 
 
 def ask(tool, **arguments):
