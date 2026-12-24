@@ -1708,12 +1708,15 @@ fn rsq(Bytes I I B)->(+ PE PV) ~ (- 299 (* 3 (clamp $2 0 90))):(cfg
 fn atv(Bytes I I I)->I ~ (clamp (- $2 $1) 0 1000000000):
   (if (<= $2 $1) -1 (let ((c (@at $0 (- $2 1)))) (if (& (>= c 48) (<= c 57)) (@atv $0 $1 (- $2 1) (+ $3 1)) (if (& (== c 64) (& (> $3 0) (> (- $2 1) $1))) (- $2 1) -1))))
 type Nm = (* Bytes I I)                  ; name as JSON, version or -1, end
+; Where a name in quotes ends, whose closing quote or version ends at $1: a comma behind it separates, as behind a plain name. Whatever else touches it is refused; put would store it as text.
+fn aft(Bytes I)->(+ PE I):
+  (let ((c (@at $0 $1))) (if (== c 44) (ok (+ $1 1)) (if (| (<= c 32) (>= (@idx b"5b7b28" 0 c) 0)) (ok $1) (err (tup $1 "a space or a comma is missing here, after the name in quotes")))))
 fn nm(Bytes I)->(+ PE Nm):
   (let ((p (@sp $0 $1)) (e (@tk $0 p)) (z (@at $0 (- e 1))) (f (if (== z 44) (- e 1) e)) (a (@atv $0 p f 0)))
     (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here"))
       (if (@vat $0 p) (err (tup p (@vmsg $0 p)))
       (if (@isq1 $0 p)
-        (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (g (.1 q)) (y (if (== (@at $0 g) 64) (@digs $0 (+ g 1)) g)) (v (@jint (@sl $0 (+ g 1) y) -1))) (if (& (> y g) (< v 0)) (err (tup g (@badv))) (ok (tup (.0 q) v y))))
+        (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (g (.1 q)) (y (if (== (@at $0 g) 64) (@digs $0 (+ g 1)) g)) (v (@jint (@sl $0 (+ g 1) y) -1))) (if (& (> y g) (< v 0)) (err (tup g (@badv))) (let ((w (@aft $0 y)?)) (ok (tup (.0 q) v w)))))
         (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;"))
           (let ((v (if (< a 0) -1 (@jint (@sl $0 (+ a 1) f) -1)))) (if (| (== (@at $0 (- f 1)) 64) (& (>= a 0) (< v 0))) (err (tup p (@badv))) (ok (tup (@jq (@sl $0 p (if (< a 0) f a))) v e)))))))))
 fn badv()->S:"a version check is @ and a version number right after the name: NAME@3"
@@ -1722,7 +1725,7 @@ fn nv(Bytes I)->(+ PE PV):(let ((k (@nm $0 $1)?)) (if (< (.1 k) 0) (ok (tup (.0 
 ; A retry key or an author: any word, kept whole.
 fn wtx(Bytes I)->(+ PE PV):
   (let ((p (@sp $0 $1)) (e (@tk $0 p)) (z (@at $0 (- e 1))) (f (if (== z 44) (- e 1) e)))
-    (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here")) (if (@isq1 $0 p) (@ql $0 (+ p 1) (+ p 1) 3 p b"") (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (ok (tup (@jq (@sl $0 p f)) e))))))
+    (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here")) (if (@isq1 $0 p) (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (w (@aft $0 (.1 q))?)) (ok (tup (.0 q) w))) (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (ok (tup (@jq (@sl $0 p f)) e))))))
 ; A field name: (text, end).
 fn fnm(Bytes I)->(+ PE PV):
   (if (@isq1 $0 $1) (let ((q (@ql $0 (+ $1 1) (+ $1 1) 3 $1 b"")?)) (ok (tup (@js (.0 q)) (.1 q))))
@@ -1818,7 +1821,7 @@ fn names(Bytes I S Bytes I)->(+ PE Op1) ~ (clamp (- (bytes_len $0) $1) 0 4294967
 ; put's value: field=value pairs, JSON, a quoted text, <<END text up to a line END, or plain text to the end of the line.
 fn putv(Bytes I)->(+ PE PV):
   (let ((c (@at $0 $1)))
-    (if (@eos $0 $1) (err (tup $1 "put needs a value: field=value ..., JSON, or text"))
+    (if (| (@eos $0 $1) (== c 44)) (err (tup $1 (if (== c 44) "this comma would become part of the text: put it right after the name or leave it out, and quote text that begins with a comma" "put needs a value: field=value ..., JSON, or text")))
       (if (@isp $0 $1) (@prs $0 $1 b"7b7d" b"")
         (if (== (@sl $0 $1 (+ $1 2)) b"3c3c")
           (let ((e (@tk $0 $1)) (l (@nxt $0 e b"0a")) (z (@hend $0 l (@c2 b"0a" (@sl $0 (+ $1 2) e))))) (if (< z 0) (err (tup $1 "the line that ends this text is missing")) (ok (tup (@jq (@sl $0 (+ l 1) (@imax z (+ l 1)))) (+ z (- e (+ $1 1)))))))
