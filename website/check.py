@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import hashlib
+import os
 import statistics
 import struct
 import subprocess
@@ -15,10 +16,10 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, OS_REV, OUT, ROOT, SAMPLES, build, published
 from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
-from studies.guest import compile_guest
+from studies import guest
 from reports import EVOLUTION, kib, public_snapshot
 
 
@@ -496,6 +497,12 @@ def check():
     print("Checked internal links, anchors, JSON, SVG, sitemap and search index.")
     if args.exe:
         exe = args.exe.resolve()
+        # The examples need the compiler of the published revision. The pin in guest.py belongs to the
+        # published study, which replays at an older revision, so that file stays as it is.
+        guest.COMPILER = json.loads(CURRENT_REPORT.read_text())["guest_sha256"]
+        lineage = json.loads((ROOT/"lineage/lineage.json").read_text())["versions"]
+        assert guest.COMPILER in {v["binary_sha256"] for v in lineage}, guest.COMPILER
+        os.environ["BAIFAI_COMPILER"] = str(exe.parents[1]/"baifai/rebuilt.bf")
         with tempfile.TemporaryDirectory() as tmp:
             def cli(*args):
                 return subprocess.check_output([exe, *args], cwd=tmp)
@@ -504,7 +511,7 @@ def check():
             for name,(_,output,_) in SAMPLES.items():
                 src = OUT/"examples"/(name+".bfc")
                 dst = Path(tmp)/(name+".bf")
-                compile_guest(exe, src, dst, prove=True)
+                guest.compile_guest(exe, src, dst, prove=True)
                 cli("check", dst, "--strict-total")
                 result = json.loads(cli("run",dst,"--allow-io","--json"))
                 assert result["success"] and result["tests"][0]["output"].strip()==output
