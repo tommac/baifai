@@ -61,6 +61,19 @@ def own_tests():
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
+    return bad + refused()
+
+
+def refused():
+    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error."""
+    cases = [l.split(" => ") for l in (HERE / "tests/refused.txt").read_text().splitlines()]
+    with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(5) as pool:
+        files = [Path(d, f"{i}.b") for i in range(len(cases))]
+        for f, (e, _) in zip(files, cases):
+            f.write_text(f"!b refused\nshow {e}\n")
+        found = list(pool.map(tests, files))
+    bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not r.startswith("line 2: ") or want not in r]
+    print(f"{'refused programs':22} {len(cases) - len(bad)} of {len(cases)} give the expected error", *bad, sep="\n    " if bad else " ")
     return bad
 
 

@@ -3,7 +3,7 @@
 
   trial.py make GROUP                                        specifications and hidden tests, in tasks/
   trial.py run GROUP --dir D [--model M] [--reps 0-1] [--arm python,short]
-  trial.py score D [D ...]
+  trial.py score D[:ARM,ARM] [D ...]                         some arms of a trial only, to compare trials
 
 The specification names no language. An agent gets it, a shell and, for the short form, docs/SHORT.md in the prompt. All of
 that is charged: learning, failed attempts and repairs. The hidden tests stay outside its box."""
@@ -150,7 +150,7 @@ def trial(a, arm, k, x, rep):
 
 def score(dirs):
     import tiktoken
-    e = tiktoken.get_encoding("o200k_base"); rs = [json.loads(f.read_text()) for d in dirs for f in sorted((RUNS / d).glob("short-*.json"))]
+    e = tiktoken.get_encoding("o200k_base"); rs = [r for d in dirs for f in sorted((RUNS / d.split(":")[0]).glob("short-*.json")) for r in [json.loads(f.read_text())] if r["arm"] in (d.split(":")[1].split(",") if ":" in d else [r["arm"]])]
     tot = lambda r: sum(r["usage"].values()); fresh = lambda r: tot(r) - r["usage"]["cache_read"]; output = lambda r: r["usage"]["output"]
     # Tests are left out of the program: Python agents check with commands instead.
     size = lambda r: len(e.encode("\n".join(l for l in r["final"].split("\n") if l.strip() and not l.startswith(("? ", "show ")))))

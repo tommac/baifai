@@ -20,7 +20,12 @@ fn j7(S S S S S S S)->S:(@j3 (@j5 $0 $1 $2 $3 $4) $5 $6)
 fn n2s(I)->S:(i64_to_str $0)
 fn bat(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((b) b))
 fn cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
-fn bad(I S)->S:(@j4 "line " (@n2s $0) ": " $1)
+fn bad(I S)->S:(@j4 "line " (@n2s $0) ": " (@shown $1))
+; without the marks that `marked` gives
+fn shown(S)->S:
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)) (r (fold (range 1 (- n 1)) (tup "" 0) @shown1 b))) (if (== (.1 r) 0) $0 (str_concat (.0 r) (@cut b (.1 r) n))))
+fn shown1((* S I) I Bytes)->(* S I):
+  (let ((d (@bat $2 (- $1 1)))) (if (& (== (@bat $2 $1) 94) (| (@alpha d) (@digit d))) (tup (str_concat (.0 $0) (@cut $2 (.1 $0) $1)) (+ $1 1)) $0))
 fn has([S] S)->B:(fold $0 false @has1 $1)
 fn has1(B S S)->B:(if $0 true (== $1 $2))
 fn add([S] S)->[S]:(if (@has $0 $1) $0 (list_push $0 $1))
@@ -63,7 +68,13 @@ fn lex(Bytes I I I I [Tk] [Ln])->(+ S [Ln]) eff(diverge):
                 (d (if (| (== c 40) (== c 91) (== c 123)) (+ $4 1) (if (| (== c 41) (== c 93) (== c 125)) (- $4 1) $4))))
             (if (< e 0) (err (@bad $2 "a text has no closing quote"))
               (if (< d 0) (err (@bad $2 "a closing bracket too many"))
-                (@lex $0 e $2 ind d (list_push $5 (tup k (if (== k 3) (@cut $0 (+ $1 1) (- e 1)) (@cut $0 $1 e)) (| (== $1 0) pre) (@is_blank (@bat $0 e)))) $6))))))))
+                (@lex $0 e $2 ind d (list_push $5 (tup k (if (== k 3) (@cut $0 (+ $1 1) (- e 1)) (if (== k 1) (@marked (@cut $0 $1 e)) (@cut $0 $1 e))) (| (== $1 0) pre) (@is_blank (@bat $0 e)))) $6))))))))
+; a name that the compiler or !bf2 gives to something else gets a mark that no program can write
+fn marked(S)->S eff(diverge):
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)) (c (@bat b 0)) (d (@bat b 1)))
+    (if (| (@has (list S "S" "I" "B" "U" "Bytes" "cli_main") $0)
+        (| (& (& (== d 95) (> n 2)) (@has (list S "l" "r" "t" "v") (@cut b 0 1)))
+        (| (& (& (@digit d) (== (@num_end b 1) n)) (| (== c 108) (== c 106))) (| (& (== c 95) (> n 1)) (== (@cut b 0 5) "test_"))))) (str_concat $0 "^") $0))
 fn line_end(Bytes I)->I eff(diverge):(if (| (>= $1 (bytes_len $0)) (== (@bat $0 $1) 10)) $1 (@line_end $0 (+ $1 1)))
 fn line_start(Bytes I)->I eff(diverge):(if (| (<= $1 0) (== (@bat $0 (- $1 1)) 10)) $1 (@line_start $0 (- $1 1)))
 
@@ -240,11 +251,11 @@ fn arms([Ln] I [Nd] I [I] I)->(+ S Ps) eff(diverge):
     (if (< (.0 l) $3) (ok (@nd $2 "match" "" $4 $1 $5))
       (if (| (> (.0 l) $3) (< k 1)) (err (@bad (.1 l) "expected a case such as `Name a b:`"))
         (let ((b (@suite $0 $1 k $2)?) (m (@nd (.0 b) "arm" (@name_list ts 0 k) (list I (.2 b)) (.1 b) (.1 l)))) (@arms $0 (.1 m) (.0 m) $3 (list_push $4 (.2 m)) $5)))))
-; x = pop(xs) takes the last element out of the variable xs, pop(xs 0) the first
+; x = pop(xs) takes the last element out of the variable xs, pop(xs i) the one at place i, pop(m k) the value of a key
 fn popped(Ps I)->Ps:
   (let ((ns (.0 $0)) (z (tup "" "" (list_new I) 0)) (n (get_or ns (.2 $0) z)) (c (get_or ns (get_or (.2 n) 0 -1) z)) (q (get_or (.2 c) 0 -1)) (front (> (list_len (.2 c)) 1)) (no (list_new I)))
     (if (& (== (.0 c) "call") (== (.1 c) "pop"))
-      (let ((a (@nd ns "call" (if front "first" "last") (list I q) 0 $1)) (l (@nd (.0 a) (.0 n) (.1 n) (list I (.2 a)) 0 $1)) (cu (@nd (.0 l) "call" (if front "rest" "upto") (list I q) 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
+      (let ((args (if front (list I q (get_or (.2 c) 1 -1)) (list I q))) (a (@nd ns "call" (if front "pop1" "last") args 0 $1)) (l (@nd (.0 a) (.0 n) (.1 n) (list I (.2 a)) 0 $1)) (cu (@nd (.0 l) "call" (if front "pop2" "upto") args 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
         (@nd (.0 st) "block" "" (list I (.2 l) (.2 st)) (.1 $0) $1))
       (if (& (== (.0 n) "expr") (== (.0 c) "call")) (case (.1 c)
         (("del" "sort" "rev") (if (| (== (.0 (@node0 ns q)) "name") (| (== (.0 (@node0 ns q)) "idx") (== (.0 (@node0 ns q)) "fld"))) (let ((st (@nd ns "set" "=" (list I q (get_or (.2 n) 0 -1)) (.1 $0) $1))) (@nd (.0 st) "self" "" (list I (.2 st) (.2 $0)) (.1 $0) $1)) $0))
@@ -285,14 +296,26 @@ fn uni2({S S} S S I)->(+ S {S S}) ~ $3:
 fn uni1({S S} [S] [S] I I)->(+ S {S S}) ~ $4:
   (if (| (>= $3 (list_len $1)) (<= $4 0)) (ok $0)
     (let ((s (@uni2 $0 (get_or $1 $3 "") (get_or $2 $3 "") (- $4 1))?)) (@uni1 s $1 $2 (+ $3 1) (- $4 1))))
-fn show({S S} S)->S:(@settle (map_new S S) (@full $0 $1) "?")
+fn show({S S} S)->S:(@typed (@settle (map_new S S) (@full $0 $1) "?") 99)
+; a type in the words of the guide
+fn typed(S I)->S ~ $1:
+  (let ((ps (@tparts $0)) (h (get_or ps 0 "")) (k (- $1 1)))
+    (if (<= $1 0) "..."
+      (case h
+        ("I" "int") ("S" "text") ("B" "bool") (("" "()" "U") "nothing")
+        ("[" (@j3 "[" (@typed (get_or ps 1 "") k) "]"))
+        ("{" (if (== (get_or ps 2 "") "U") (@j3 "set of " (@typed (get_or ps 1 "") k) "") (@j5 "{" (@typed (get_or ps 1 "") k) " " (@typed (get_or ps 2 "") k) "}")))
+        ("+" (@j3 (@typed (get_or ps 2 "") k) " or " (if (== (get_or ps 1 "") "()") "none" (@typed (get_or ps 1 "") k))))
+        ("*" (@j3 "(" (@typed1 ps 1 "" k) ")"))
+        (_ h))))
+fn typed1([S] I S I)->S ~ $3:(if (| (>= $1 (list_len $0)) (<= $3 0)) $2 (@typed1 $0 (+ $1 1) (@j3 $2 (if (== $2 "") "" " ") (@typed (get_or $0 $1 "") (- $3 1))) (- $3 1)))
 ; $1 with every type variable replaced; $2 stands for one that stayed unknown
 fn settle({S S} S S)->S:
   (let ((b (str_to_bytes $1)) (n (bytes_len b)) (r (fold (range 0 n) (tup (list_new S) 0 false) @settle1 b $0 $2)) (t (@cut b (.1 r) n)))
     (@joins (list_push (.0 r) (if (.2 r) (@settle2 $0 t $2) t)) ""))
 fn settle1((* [S] I B) I Bytes {S S} S)->(* [S] I B):
   (let ((c (@bat $2 $1)) (t (@cut $2 (.1 $0) $1)))
-    (if (.2 $0) (if (| (@alpha c) (| (@digit c) (== c 46))) $0 (tup (list_push (.0 $0) (@settle2 $3 t $4)) $1 (== c 0)))
+    (if (.2 $0) (if (| (@alpha c) (| (@digit c) (| (== c 46) (== c 94)))) $0 (tup (list_push (.0 $0) (@settle2 $3 t $4)) $1 (== c 0)))
       (if (== c 0) (tup (list_push (.0 $0) t) $1 true) $0)))
 fn settle2({S S} S S)->S:(let ((t (@full $0 $1))) (if (@is_var t) $2 (@settle0 t $2)))
 ; the same for a type that is already followed to its end
@@ -301,7 +324,7 @@ fn settle0(S S)->S:
     (@joins (list_push (.0 r) (if (.2 r) $1 (@cut b (.1 r) n))) ""))
 fn settle3((* [S] I B) I Bytes S)->(* [S] I B):
   (let ((c (@bat $2 $1)))
-    (if (.2 $0) (if (| (@alpha c) (| (@digit c) (== c 46))) $0 (tup (list_push (.0 $0) $3) $1 (== c 0)))
+    (if (.2 $0) (if (| (@alpha c) (| (@digit c) (| (== c 46) (== c 94)))) $0 (tup (list_push (.0 $0) $3) $1 (== c 0)))
       (if (== c 0) (tup (list_push (.0 $0) (@cut $2 (.1 $0) $1)) $1 true) $0)))
 
 ; ---- state ----
@@ -465,7 +488,7 @@ fn shower(St S I)->(* St S) ~ $2:
           (if (> (list_len vs) 0)
             (let ((a (@show_arms s vs 0 "" n f))) (tup (@put_out (.0 a) (@j7 fn "(@" n "_t $0 10000)\nfn " n (@j3 "_t(" t " I)->S ~ $1:(if (<= $1 0) \"...\" (let ((v__m $0)) (match (@l_first v__m 0) ((_) \"\") ((v__c) (match v__c") (@j3 (.1 a) "))))" ")"))) n))
             (if (> (list_len fs) 0)
-              (let ((a (@show_parts s (map fs @fvar2 t) 0 "" f))) (tup (@put_out (.0 a) (@j7 fn "(@l_sh_tup \"" t "\" (list S" (.1 a) "))" "")) n))
+              (let ((a (@show_parts s (map fs @fvar2 t) 0 "" f))) (tup (@put_out (.0 a) (@j7 fn "(@l_sh_tup \"" (@shown t) "\" (list S" (.1 a) "))" "")) n))
               (case (@head s t)
                 ("[" (let ((a (@shower s (get_or ps 0 "I") f))) (tup (@put_out (.0 a) (@j5 fn "(@l_sh_list (map $0 @" (.1 a) "))" "")) n)))
                 ("{" (let ((k (get_or ps 0 "I")) (v (get_or ps 1 "I")) (a (@shower s k f)) (b (@shower (.0 a) v f)))
@@ -480,7 +503,7 @@ fn show_parts(St [S] I S I)->(* St S) ~ $4:
 fn show_arms(St [S] I S S I)->(* St S) ~ $5:
   (if (| (>= $2 (list_len $1)) (<= $5 0)) (tup $0 $3)
     (let ((w (get_or $1 $2 "")) (fs (@variant $0 w)) (n (- (list_len fs) 1)) (ws (fold (range 0 n) (list S w) @part_name)) (ps (fold (range 1 n) (tup "" "" "1") @arm_part $0 ws fs "v__m")) (a (@show_cell $0 fs 1 "" (@j3 $4 " " w) (- $5 1))))
-      (@show_arms (.0 a) $1 (+ $2 1) (@j7 $3 " ((" w (.0 ps) (@j3 ") (let (" (.1 ps) "(v__u 0)) (@l_sh_tup \"") w (@j3 "\" (list S" (.1 a) "))))")) $4 (- $5 1))))
+      (@show_arms (.0 a) $1 (+ $2 1) (@j7 $3 " ((" w (.0 ps) (@j3 ") (let (" (.1 ps) "(v__u 0)) (@l_sh_tup \"") (@shown w) (@j3 "\" (list S" (.1 a) "))))")) $4 (- $5 1))))
 fn part_name([S] I)->[S]:(list_push $0 (str_concat "_p" (@n2s $1)))
 fn show_cell(St [S] I S S I)->(* St S) ~ $5:
   (if (| (>= $2 (list_len $1)) (<= $5 0)) (tup $0 $3)
@@ -543,6 +566,7 @@ fn cx_fld(Ex S I)->(+ S Ex):
   (let ((o (@open $0)) (s (.0 o)) (t (.2 o)) (i (if (@digit (@bat (str_to_bytes $1) 0)) (@number $1) (@at_name (@fields s t) $1))))
     (if (& (>= i 0) (< i (@width s t))) (ok (tup s (@j5 "(." (@n2s i) " " (.1 o) ")") (@item_type s t i)))
       (err (@bad $2 (@j5 "a value of type " (@show (.3 s) t) " has no part '" $1 "'")))))
+fn is_set(Ex)->B:(& (== (@head (.0 $0) (.2 $0)) "{") (== (@head (.0 $0) (@part (.0 $0) (.2 $0) 2)) "U"))
 fn cx_idx(Ex [Vr] I I)->(+ S Ex) eff(diverge):
   (let ((o (@open $0)) (i (@cx (.0 o) $1 $2)?) (s (.0 i)) (t (.2 o)) (h (@head s t)))
     (case h
@@ -592,7 +616,8 @@ fn simple_args(St [Vr] [I] I [S] S I)->(+ S (* St S)) eff(diverge):
   (if (>= $3 (list_len $2)) (ok (tup $0 $5))
     (let ((x0 (@open (@cx $0 $1 (get_or $2 $3 -1))?)) (want (get_or $4 $3 "")) (chars (& (== (@head (.0 x0) (.2 x0)) "S") (== (@head (.0 x0) want) "["))) (x (if chars (tup (.0 x0) (@j3 "(@l_chars " (.1 x0) ")") "[S]") (if (& (== (@head (.0 x0) (.2 x0)) "{") (== (@head (.0 x0) want) "[")) (tup (.0 x0) (@j3 "(map_keys " (.1 x0) ")") (@j3 "[" (@part (.0 x0) (.2 x0) 1) "]")) x0))) (f (@fit (.0 x) $6 (.1 x) (.2 x) want)?))
       (@simple_args (.0 f) $1 $2 (+ $3 1) $4 (@j3 $5 " " (.1 f)) $6)))
-fn arity(S I I I)->(+ S B):(if (== $1 $2) (ok true) (err (@bad $3 (@j5 "'" $0 "' takes " (@n2s $2) (@j3 " values, not " (@n2s $1) "")))))
+fn takes(S I I I)->S:(@bad $3 (@j5 "'" $0 "' takes " (@n2s $2) (@j3 (if (== $2 1) " value, not " " values, not ") (@n2s $1) "")))
+fn arity(S I I I)->(+ S B):(if (== $1 $2) (ok true) (err (@takes $0 $1 $2 $3)))
 ; the smaller or larger of single values
 fn cx_least(Ex [Vr] [I] I S I)->(+ S Ex) eff(diverge):
   (if (>= $3 (list_len $2)) (ok $0)
@@ -606,6 +631,7 @@ fn cx_call(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
       (if (> (list_len (get_or (.2 s) $2 no)) 0)
         (let ((fs (get_or (.2 s) $2 no)) (_ (@arity $2 n (list_len fs) $4)?) (r (@simple_args s $1 $3 0 (map fs @field_var $2) "" $4)?)) (ok (tup (.0 r) (@j3 "(tup" (.1 r) ")") $2)))
         (if (& (== n 0) (!= $2 "set")) (err (@bad $4 (@j3 "'" $2 "' needs a value")))
+          (if (> n (@most $2)) (err (@takes $2 n (@most $2) $4))
           (case $2
             ("len" (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x)))) (case h ("[" (ok (@wrap x "(list_len " ")" "I"))) ("{" (ok (@wrap x "(map_len " ")" "I"))) ("S" (ok (@wrap x "(@l_len " ")" "I"))) (_ (err (@bad $4 (@j3 "a value of type " (@show (.3 (.0 x)) (.2 x)) " has no length")))))))
             ("map" (if (== n 1) (err (@bad $4 "map needs a list and a value for its elements")) (@each s $1 a (@drop $3 1) "map" $4)))
@@ -626,12 +652,21 @@ fn cx_call(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
             ("join" (let ((x (@open (@cx s $1 a)?)) (nums (== (@tyof (.0 x) (@part (.0 x) (.2 x) 1)) "I")) (r (@simple_args s $1 $3 0 (list S (if nums "[I]" "[S]") "S") "" $4)?)) (ok (tup (.0 r) (@j3 (if nums "(@l_join_i" "(@l_join") (.1 r) (if (== n 1) " \"\")" ")")) "S"))))
             ("find" (let ((x (@open (@cx s $1 a)?))) (if (== (@head (.0 x) (.2 x)) "S") (@library $0 $1 $2 $3 $4) (@library $0 $1 "place" $3 $4))))
             ("str" (@text_of (@open (@cx s $1 a)?) $4))
+            ("pop1" (let ((x (@open (@cx s $1 a)?)))
+              (if (@is_set x) (if (== (.1 (@node (.0 x) b)) "0") (ok (@wrap x "(try (@l_first (map_keys " (@j3 ") " (@line (.0 x)) "))") (@part (.0 x) (.2 x) 1))) (err (@bad $4 "a set has no places: pop(s 0) takes its smallest element, del(s x) takes out x")))
+                (@cx_idx x $1 b $4))))
+            (("pop2" "del") (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x))))
+              (if (& (== $2 "pop2") (@is_set x)) (ok (@wrap x "(@l_rest_set " ")" (.2 x)))
+                (if (!= n 2) (err (@bad $4 "del needs a map and a key, a set and an element, or a list and a place"))
+                (let ((i (@cx (.0 x) $1 b)?) (k (@fit (.0 i) $4 (.1 i) (.2 i) (if (== h "[") "I" (@part (.0 i) (.2 x) 1)))?)) (ok (tup (.0 k) (@j5 (if (== h "[") "(@l_drop " "(map_del ") (.1 x) " " (.1 k) ")") (.2 x))))))))
             (("rest" "upto") (let ((x (@open (@cx s $1 a)?))) (ok (@wrap x (@j3 "(@l_" $2 (if (== (@head (.0 x) (.2 x)) "{") "_set " " ")) ")" (.2 x)))))
             ("int" (let ((x (@open (@cx s $1 a)?))) (case (@head (.0 x) (.2 x)) ("S" (ok (@wrap x "(try (@l_int " (@j3 " " (@line s) "))") "I"))) ("B" (ok (@wrap x "(if " " 1 0)" "I"))) ("I" (ok x)) (_ (err (@bad $4 "int needs text"))))))
             ("get" (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x))) (x2 (if (== h "S") (@wrap x "(@l_chars " ")" "[S]") x)) (k (@cx (.0 x2) $1 b)?) (mp (== h "{")) (k2 (@fit (.0 k) $4 (.1 k) (.2 k) (if mp (@part (.0 k) (.2 x) 1) "I"))?) (t (@part (.0 k2) (.2 x2) (if mp 2 1))))
               (if (== n 2) (ok (tup (.0 k2) (@j7 (if mp "(map_get " "(list_get ") (.1 x2) " " (.1 k2) ")" "" "") (@opt t)))
                 (let ((d (@cx (.0 k2) $1 (get_or $3 2 -1))?) (d2 (@fit (.0 d) $4 (.1 d) (.2 d) t)?)) (ok (tup (.0 d2) (@j7 "(get_or " (.1 x2) " " (.1 k2) " " (.1 d2) ")") t))))))
-            (_ (@library $0 $1 $2 $3 $4))))))))
+            (_ (@library $0 $1 $2 $3 $4)))))))))
+; how many values the functions take that look at their arguments one by one; the others count them elsewhere
+fn most(S)->I:(case $0 (("len" "int" "str" "rest" "upto") 1) (("pop1" "pop2" "del") 2) ("get" 3) (_ 999999))
 fn library(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
   (let ((g (@sig $2 (str_concat "g" (@n2s (.6 $0))))))
     (if (== (.1 g) "") (err (@bad $4 (@j3 "unknown function '" $2 "'")))
@@ -687,7 +722,7 @@ fn like_before1((* St B) S S S)->(* St B):
   (let ((b (str_to_bytes $1)) (n (str_len $2))) (if (| (.1 $0) (!= (@cut b 0 n) $2)) $0 (match (@uni (.3 (.0 $0)) $3 (@j3 "(* " (@cut b n (bytes_len b)) ")")) ((_) $0) ((u) (tup (@with_sub (.0 $0) u) true)))))
 fn call_fn(St S [S] [S] I [Vr])->(+ S Ex) eff(diverge):
   (let ((ts (@joins $3 " ")) (test (| (@starts_t (.2 (@vr $5 0))) (@recursive $0 $1)))) (@call_fn2 (if (& test (@open_type $0 (@j3 "(* " ts ")"))) (@like_before $0 $1 ts) $0) $1 $2 $3 $4 $5))
-fn starts_t(S)->B:(== (@cut (str_to_bytes $0) 0 2) "t_")
+fn starts_t(S)->B:(& (== (@cut (str_to_bytes $0) 0 2) "t_") (@digit (@bat (str_to_bytes $0) (- (str_len $0) 1))))
 fn call_fn2(St S [S] [S] I [Vr])->(+ S Ex) eff(diverge):
   (let ((ts (@joins (@full1 (.3 $0) $3 0 (list_new S) 99999) " ")) (key (@j3 $1 ":" ts)) (old (get_or (.4 $0) key (tup "" ""))) (args (str_concat (@joins $2 " ") (@fuel $0 $1 $5))) (rec (@recursive $0 $1)))
     (if (!= (.0 old) "") (ok (tup $0 (@j5 "(try (@" (.0 old) " " args "))") (.1 old)))
@@ -819,7 +854,7 @@ fn cb2(St [Vr] [I] I Cx)->(+ S (* St S)) eff(diverge):
       (case (.0 n)
         ("expr" (let ((e (@cx $0 $1 a)?))
           (if (& (& end (== (.0 $4) 0)) (! (@known "_out" $1))) (@leaf_value e $4 ln)
-          (if (& (! (@has (list S "none" "first" "last") (.1 (@node $0 a)))) (| (!= (.0 (@node $0 a)) "call") (< (get_or (.1 $0) (.1 (@node $0 a)) -1) 0))) (err (@bad ln "nothing uses the value of this line")) (@wrapped (@j3 "(do " (.1 e) " ") (@cb (.0 e) $1 $2 nx $4)? ")")))))
+          (if (& (! (@has (list S "none" "pop1" "last") (.1 (@node $0 a)))) (| (!= (.0 (@node $0 a)) "call") (< (get_or (.1 $0) (.1 (@node $0 a)) -1) 0))) (err (@bad ln "nothing uses the value of this line")) (@wrapped (@j3 "(do " (.1 e) " ") (@cb (.0 e) $1 $2 nx $4)? ")")))))
         ; sort(xs) alone changes xs, at the end of a function it is the value
         ("self" (@cb $0 $1 (@cat (list I (if (& (& end (== (.0 $4) 0)) (! (@known "_out" $1))) b a)) (@drop $2 nx)) 0 $4))
         ("ret" (@leaf_value (@cx $0 $1 a)? $4 ln))
@@ -1015,13 +1050,18 @@ fn any_one(B S)->B:(| $0 (@is_var $1))
 fn part_types({S S} S {S [S]} {S S})->{S S}:
   (if (@is_var $1) (if (== (@bat (str_to_bytes $1) 1) 58) (fold (@drop (get_or $2 $1 (list_new S)) 1) $0 @part_type (@cut (str_to_bytes $1) 2 (str_len $1)) $3) $0) (fold (get_or $2 $1 (list_new S)) $0 @part_type $1 $3))
 fn part_type({S S} S S {S S})->{S S}:(let ((v (@fvar $2 $1)) (t (@full $3 v))) (if (fold (range 0 (str_len t)) false @open_type1 (str_to_bytes t)) $0 (map_put $0 v t)))
+; what the values of trees and records that are written out anywhere say about the types of their parts, before any function is made
+fn scan(St I)->St eff(diverge):
+  (let ((n (@node $0 $1)))
+    (if (>= $1 (list_len (.0 $0))) $0
+      (if (& (== (.0 n) "call") (| (> (list_len (@variant $0 (.1 n))) 0) (> (list_len (get_or (.2 $0) (.1 n) (list_new S))) 0))) (match (@cx $0 (list_new Vr) $1) ((_) (@scan $0 (+ $1 1))) ((x) (@scan (.0 x) (+ $1 1)))) (@scan $0 (+ $1 1)))))
 ; $0 the source, $1 the functions named l_ as !bf2 source without a header
 fn compile(S S)->(+ S S) eff(diverge):
   (let ((ls (@lex (str_to_bytes $0) 0 1 -1 0 (list_new Tk) (list_new Ln))?) (h (.2 (@ln_at ls 0))))
     (if (| (!= (@tx h 0) "!") (!= (@tx h 1) "b")) (err "line 1: a program starts with `!b name`")
-      (let ((s0 (tup (list_new Nd) (map_new S I) (map_new S [S]) (map_new S S) (map_new S (* S S)) (list_new S) 0 0)) (t (@top ls 1 (tup s0 (list_new (* I I S))))?) (s1 (@make_tests (.0 t) (.1 t) 0 (list_new I))?)
+      (let ((s0 (tup (list_new Nd) (map_new S I) (map_new S [S]) (map_new S S) (map_new S (* S S)) (list_new S) 0 0)) (t0 (@top ls 1 (tup s0 (list_new (* I I S))))?) (seen (@scan (.0 t0) 0)) (t (tup (@with_sub (.0 t0) (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))) (s1 (@make_tests (.0 t) (.1 t) 0 (list_new I))?)
             ; which parts of a tree are trees has to be known where the first one is made: a second time through with the types of the parts
-            (s2 (if (fold (map_keys (.2 s1)) false @any_one) (@make_tests (@with_sub (.0 t) (fold (map_keys (.2 s1)) (map_new S S) @part_types (.2 s1) (.3 s1))) (.1 t) 0 (list_new I))? s1)) (un (fold (map_keys (.1 s2)) (list_new S) @unused (.4 s2))) (s (@main s2 (.1 t) (if (> (list_len un) 0) (@j3 " \"no test or show reaches: " (@joins un " ") "\"") ""))))
+            (s2 (if (fold (map_keys (.2 s1)) false @any_one) (@make_tests (@with_sub (.0 t) (fold (map_keys (.2 s1)) (.3 (.0 t)) @part_types (.2 s1) (.3 s1))) (.1 t) 0 (list_new I))? s1)) (un (fold (map_keys (.1 s2)) (list_new S) @unused (.4 s2))) (s (@main s2 (.1 t) (if (> (list_len un) 0) (@j3 " \"no test or show reaches: " (@joins un " ") "\"") ""))))
         (if (== (list_len (.1 t)) 0) (err "no tests: write lines such as `? f(1) == 2`") (ok (@settle (.3 s) (@j7 "!bf2 " (@tx h 2) "\n" (fold (map_keys (.2 s)) "" @rec_type (.2 s) (.3 s)) (@joins (.5 s) "\n") "\n" $1) "I"))))))
 fn load(S)->(+ S S) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "can't read " $0))) ((b) (match (bytes_to_str b) ((_) (err (str_concat "not UTF-8: " $0))) ((s) (ok s)))))
 ; the library without its header and its tests
