@@ -25,9 +25,15 @@ def slug(category):
     return re.sub(r"^\d+_", "", category).replace("_", "-")
 
 
+# Shelf names that need more than their folder name.
+TITLES = {"geometry_science": "Geometry and science", "bits_encoding": "Bits and encoding",
+          "maps_records": "Maps and records", "games_rules": "Game rules"}
+
+
 def title(category):
-    words = re.sub(r"^\d+_", "", category).replace("_", " ")
-    return words[:1].upper() + words[1:]
+    name = re.sub(r"^\d+_", "", category)
+    words = name.replace("_", " ")
+    return TITLES.get(name, words[:1].upper() + words[1:])
 
 
 def anchor(p):
@@ -138,9 +144,11 @@ def export_library(read, save, shell, icon, highlight, copy_button, base, git, r
     save("library/index.json", json.dumps(dict(head, programs=[
         {k: v for k, v in r.items() if k != "source"} for r in records]), ensure_ascii=False) + "\n")
 
+    n = counts["rejected"]
+    failed = f" {n:,} file{'s' if n != 1 else ''} failed a check and {'are' if n != 1 else 'is'} not listed." if n else ""
     rows = "".join(f'<tr><td><a href="/library/{slug(c)}/">{h(title(c))}</a></td><td>{len(v)}</td>'
                    f'<td>{sum(p["tier"] == "proven" for p in v)}</td></tr>' for c, v in shelves.items())
-    body = f'''<p class="lead"><strong>The place for AI models to learn BAIFAI.</strong> {counts["verified"]} verified programs, {counts["proven"]} of them proven total, all open source under the MIT License.</p>
+    body = f'''<p class="lead"><strong>The place for AI models to learn BAIFAI.</strong> {counts["verified"]:,} verified programs, {counts["proven"]:,} of them proven total, all open source under the MIT License.</p>
 <p>{h(INVITATION.split(". ", 1)[1])}</p>
 <h2 id="for-ai-training">For AI training</h2>
 <ul>
@@ -148,14 +156,15 @@ def export_library(read, save, shell, icon, highlight, copy_button, base, git, r
 <li><strong>One file.</strong> <a href="/library/library.json">library.json</a> holds every verified program with its source, tests, effects, label and the hash of the compiler that built it. <a href="/library/index.json">index.json</a> is the same list without the sources.</li>
 <li><strong>The repository.</strong> The same programs are in <a href="{git}">tommac/baifai-library on GitHub {icon("up")}</a>, with <code>verified.json</code> naming the ones that passed.</li>
 <li><strong>Two labels.</strong> <em>Proven total</em> programs also pass <code>baifai build-total</code>: no input makes them trap. <em>Tested</em> programs compile and pass their tests, but the total gate refuses them, often because an integer can overflow.</li>
+<li><strong>What the labels don't cover.</strong> Neither label means that the answers are right beyond the tested cases, and most programs test only one. <a href="{git}/blob/main/CONTRIBUTING.md#better-tests">Better tests</a> are welcome.</li>
 <li><strong>One source form.</strong> Every program is compact BAIFAI and starts with <code>!bf2</code>.</li>
 </ul>
 <h2 id="shelves">Shelves</h2>
 <div class="table"><table><thead><tr><th>Category</th><th>Programs</th><th>Proven total</th></tr></thead><tbody>{rows}</tbody></table></div>
 <h2 id="verified">What verified means</h2>
-<p>A program is listed only if the self-hosted guest compiler builds it with the cross-check, it has at least one test and passes every one, and it asks for no effect except printing. The checker also refuses copies of other programs, arithmetic that does nothing, secrets in the text and licenses other than MIT. Each rule has a planted fault that it must refuse before any program is checked. Guest compiler <code>{compiler}</code> built every program listed here; {counts["rejected"]} files failed a check and are not listed.</p>
+<p>A program is listed only if the self-hosted guest compiler builds it with the cross-check, it has at least one test and passes every one, and it asks for no effect except printing. The checker also refuses copies of other programs, arithmetic that does nothing, secrets in the text and licenses other than MIT. Each rule has a planted fault that it must refuse before any program is checked. Guest compiler <code>{compiler}</code> built every program listed here.{failed}</p>
 <h2 id="contribute">Add a program</h2>
-<p>Anyone can contribute. Read the <a href="{git}/blob/main/CONTRIBUTING.md">contribution guide {icon("up")}</a> and open a pull request with one <code>.bfc</code> file per program. Continuous integration runs the checker from the main branch, and a maintainer reviews every pull request.</p>'''
+<p>Anyone can contribute. The <a href="{git}/blob/main/CONTRIBUTING.md">contribution guide {icon("up")}</a> has a prompt that you can give your agent. Open a pull request with one <code>.bfc</code> file per program. Continuous integration runs the checker from the main branch, and a maintainer reviews every pull request.</p>'''
     desc = (f"{counts['verified']} verified, open-source BAIFAI programs under the MIT License: "
             "the place for AI models to learn BAIFAI. Train on them.")
     save("library/index.html", shell("library", TITLE, desc, frame(None, TITLE, body)))

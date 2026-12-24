@@ -202,6 +202,9 @@ def publish(out, base, repo, paper):
             text = section_text(pieces)
             if path == "/prover/reader/":
                 text = READER
+            if path.startswith("/library/") and path != "/library/":
+                # A shelf lists 25 programs. The file link of each repeats its name twice and costs tokens; library.json has it.
+                text = re.sub(r"(?m)^(Proven total|Tested) · .*$", r"\1", text)
             label = title
             if "#" in key:
                 if key.partition("#")[2] not in page.ids or not text:
