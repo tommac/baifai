@@ -491,6 +491,94 @@ fn a_function_outside_its_own_group_is_refused() {
     run_decoders(&decoders, &[(good, 1), (bad, 0)]);
 }
 
+/// The VM and checker written in BAIFAI walked 4,096 calls deep and called the rest equal: two types or
+/// two values that differ only below that were the same. The table that holds them bounds the walk now.
+#[test]
+fn types_and_values_that_differ_only_far_down_are_not_equal() {
+    // Two chains of lists in one table: entry i holds entry i - 2, and entries 0 and 1 are the ends.
+    const LEVELS: usize = 4_200;
+    let run = || {
+        let source = include_str!("../toolchain/vm_host.bfc");
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "vm_host.bfc");
+        assert!(result.success(), "{:?}", result.diagnostics);
+        let module = result.module.unwrap();
+        let limits = VmConfig {
+            max_steps: 50_000_000,
+            max_depth: 40_000,
+            ..VmConfig::pure_default()
+        };
+        let call = |function: &str, args| {
+            let node = module.resolve_node(function).unwrap();
+            let mut vm = Vm::new(&module, limits.clone(), None);
+            let reply = vm.eval_function(node, args);
+            reply.unwrap_or_else(|d| panic!("{function}: {}", d.render()))
+        };
+        let int = RuntimeValue::I64;
+        let ints = |items: Vec<i64>| {
+            RuntimeValue::list(
+                Type::I64,
+                items.into_iter().map(RuntimeValue::I64).collect(),
+            )
+        };
+        let table = |entry: &dyn Fn(usize) -> RuntimeValue, parameter: &str| {
+            let node = module.resolve_node(parameter).unwrap();
+            let Type::List(kind) = &node.params[0] else {
+                panic!("{parameter}");
+            };
+            RuntimeValue::list((**kind).clone(), (0..LEVELS * 2).map(entry).collect())
+        };
+        let last = LEVELS as i64 * 2 - 1;
+        for (second_end, equal) in [(2, true), (3, false)] {
+            // Kinds 2 and 3 are `I` and `Bytes`, and 18 is a list.
+            let types = table(
+                &|i| match i {
+                    0 => RuntimeValue::tuple(vec![int(2), ints(vec![])]),
+                    1 => RuntimeValue::tuple(vec![int(second_end), ints(vec![])]),
+                    _ => RuntimeValue::tuple(vec![int(18), ints(vec![i as i64 - 2])]),
+                },
+                "types_eq",
+            );
+            let reply = call("types_eq", vec![types, int(last - 1), int(last)]);
+            assert!(reply == RuntimeValue::Bool(equal), "types, {equal}");
+
+            // A handle is a slot times two, or an integer times two plus one. Kind 7 is a list.
+            let pairs = Type::Tuple(vec![Type::I64, Type::I64]);
+            let values = table(
+                &|i| {
+                    let item = match i {
+                        0 => 2 * 2 + 1,
+                        1 => second_end * 2 + 1,
+                        _ => (i as i64 - 2) * 2,
+                    };
+                    RuntimeValue::tuple(vec![
+                        int(7),
+                        int(0),
+                        int(0),
+                        int(0),
+                        RuntimeValue::str(String::new()),
+                        RuntimeValue::bytes(vec![]),
+                        ints(vec![item]),
+                        RuntimeValue::list(pairs.clone(), vec![]),
+                    ])
+                },
+                "val_eq",
+            );
+            let (first, second) = ((last - 1) * 2, last * 2);
+            let reply = call("val_eq", vec![values.clone(), int(first), int(second)]);
+            assert!(reply == RuntimeValue::Bool(equal), "values, {equal}");
+            let entry = RuntimeValue::tuple(vec![int(first), int(1)]);
+            let map = RuntimeValue::list(pairs, vec![entry]);
+            let RuntimeValue::Tuple(found) = call("vm_map_bsearch", vec![values, map, int(second)])
+            else {
+                panic!("vm_map_bsearch");
+            };
+            assert!(found[0] == RuntimeValue::Bool(equal), "map key, {equal}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 30);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
 /// The gate accepts a function that acts only if it requires the operator's permission function.
 #[test]
 fn an_effect_needs_the_permission_function_that_the_operator_names() {
