@@ -45,6 +45,45 @@ guide: $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
 guide-live:
 	$(PYTHON) -B tests/guide.py --live
 
+# The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz.
+# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. Another system needs
+# its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
+SYSTEM ?= $(shell uname -sm | tr ' ' -)
+TRIPLE_Darwin-arm64 := aarch64-apple-darwin
+TRIPLE_Darwin-x86_64 := x86_64-apple-darwin
+TRIPLE_Linux-aarch64 := aarch64-unknown-linux-musl
+TRIPLE_Linux-x86_64 := x86_64-unknown-linux-musl
+TRIPLE = $(or $(TRIPLE_$(SYSTEM)),$(error no download for $(SYSTEM)))
+DOWNLOAD := target/download
+PACK = $(DOWNLOAD)/$(SYSTEM)/baifai
+PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf)
+CRATES := $(or $(CARGO_HOME),$(HOME)/.cargo)/registry/src
+AS_ROOT := $(if $(findstring bsdtar,$(shell tar --version)),--uid 0 --gid 0,--owner=0 --group=0) --numeric-owner
+.PHONY: download download-check
+download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+	RUSTFLAGS="--remap-path-prefix=$(HOME)=/build --remap-path-prefix=$(CURDIR)=/baifai $(if $(findstring Linux,$(SYSTEM)),-Clinker=rust-lld)" \
+		CARGO_PROFILE_RELEASE_STRIP=symbols \
+		cargo build --release --locked --target $(TRIPLE) --target-dir $(DOWNLOAD)/build
+	mkdir -p $(PACK)/bin $(PACK)/baifai
+	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
+	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
+	install -m 755 $(DOWNLOAD)/build/$(TRIPLE)/release/baifai $(PACK)/bin/baifai
+	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
+	set -e; rust=$$(rustc --print sysroot)/share/doc/rust; \
+	{ cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat $$rust/COPYRIGHT $$rust/LICENSE-MIT; \
+	cargo tree --locked -e normal,no-proc-macro --prefix none --format '{p}' --target $(TRIPLE) | grep -v '^baifai ' \
+		| sort -u | while read -r name version rest; do \
+			printf '\n== %s %s\n\n' $$name $$version; \
+			cat $(CRATES)/*/$$name-$${version#v}/LICENSE-MIT 2>/dev/null \
+				|| cat $(CRATES)/*/$$name-$${version#v}/LICENSE || exit 1; done; } > $(PACK)/LICENSES.txt
+	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
+	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
+		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
+
+# Unpack the download outside this repository and follow its README with only the system's own commands.
+download-check:
+	$(PYTHON) -B tests/download.py $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz
+
 verify: rebuild
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings

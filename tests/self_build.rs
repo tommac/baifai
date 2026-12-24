@@ -129,6 +129,43 @@ fn failed_bootstrap_and_failed_build_preserve_previous_output() {
     std::fs::remove_file(out).unwrap();
 }
 
+/// The layout of a download: `bin/baifai` next to `baifai/compiler.bf`, called
+/// through a link from a folder on the search path.
+#[cfg(unix)]
+#[test]
+fn a_linked_command_finds_the_compiler_of_its_own_download() {
+    let dir = std::env::temp_dir().join(format!("baifai-download-{}", std::process::id()));
+    for part in ["bin", "baifai", "path"] {
+        std::fs::create_dir_all(dir.join(part)).unwrap();
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_baifai"), dir.join("bin/baifai")).unwrap();
+    std::fs::write(dir.join("baifai/compiler.bf"), compiler()).unwrap();
+    std::fs::write(
+        dir.join("hello.bfc"),
+        "!bf2 hello\nfn greet(S)->S:(str_concat \"Hello, \" $0)\ntest run eff(io.out):(emit (@greet \"BAIFAI\"))\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("../bin/baifai", dir.join("path/baifai")).unwrap();
+    let build = || {
+        let output = Command::new(dir.join("path/baifai"))
+            .args(["--json", "build-total", "hello.bfc", "hello.bf"])
+            .current_dir(&dir)
+            .env_remove("BAIFAI_COMPILER")
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), response)
+    };
+    let (ok, response) = build();
+    assert!(ok, "{response}");
+    std::fs::remove_file(dir.join("baifai/compiler.bf")).unwrap();
+    let (ok, response) = build();
+    assert!(!ok);
+    let message = response["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("baifai/compiler.bf"), "{message}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn compiler_refines_tied_mutual_recursion_independently_of_source_order() {
     let guest = compiler();

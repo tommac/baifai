@@ -291,7 +291,8 @@ pub fn compile_lowered(
 }
 
 /// Resolve the same compiler for interactive and batch builds. An explicit
-/// pin takes precedence, even when the file is missing or incompatible.
+/// pin takes precedence, even when the file is missing or incompatible. Links
+/// are followed first, so a link to an unpacked download finds its compiler.
 pub fn configured_compiler() -> Checked<Vec<u8>> {
     use std::path::PathBuf;
     let path = std::env::var_os("BAIFAI_COMPILER")
@@ -299,15 +300,21 @@ pub fn configured_compiler() -> Checked<Vec<u8>> {
         .or_else(|| {
             std::env::current_exe()
                 .ok()?
+                .canonicalize()
+                .ok()?
                 .parent()?
                 .parent()
                 .map(|p| p.join("baifai/compiler.bf"))
         })
         .unwrap_or_else(|| PathBuf::from("target/baifai/compiler.bf"));
     std::fs::read(&path).map_err(|e| {
-        vec![Diagnostic::error("E_IO", e.to_string())
+        let message = format!("the compiler {}: {e}", path.display());
+        vec![Diagnostic::error("E_IO", message)
             .detail("compiler", path.display().to_string())
-            .detail("hint", "run make or set BAIFAI_COMPILER")]
+            .detail(
+                "hint",
+                "keep the downloaded folder together, run make or set BAIFAI_COMPILER",
+            )]
     })
 }
 
