@@ -67,8 +67,9 @@ class Document(HTMLParser):
 
 
 # What one Adamant machine holds: COW_INODE_MAX and COW_ARENA_CAP in tools/default_fs.py of tommac/adamant. Each file
-# takes a multiple of 8 bytes. Changes on the running machine use the same space, so a site has to leave some free.
-MACHINE_FILES, MACHINE_BYTES, FREE_FILES, FREE_BYTES = 128, 0x5E0000, 4, 256*1024
+# takes a multiple of 8 bytes. The site also grows on the running machine between two images: by 4 files and 158,005 bytes in
+# one afternoon of 24 December 2026. So a site has to leave some free.
+MACHINE_FILES, MACHINE_BYTES, FREE_FILES, FREE_BYTES = 128, 0x5E0000, 10, 512*1024
 # The Prover pages come from another repository and are absent without --prover, as on GitHub. Count them anyway.
 PROVER_FILES, PROVER_BYTES = 13, 1_800_000
 
