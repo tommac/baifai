@@ -1094,9 +1094,14 @@ fn get_map_ii_id({I I} I)->I:(get_or $0 $1 $1)
 fn get_map_sb({S Bytes} S)->Bytes:(get_or $0 $1 b"")
 fn get_map_node({Bytes Node} Bytes)->Node:(get_or $0 $1 (@default_node))
 
-fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp $0 0 1000000):
+; Steps that a walk over a table of n entries can need: each level takes two calls and refers to an earlier entry. A walk that still runs out
+; stops the program, because any answer would be a guess.
+fn walk_steps(I)->I:(w+ (w* (clamp $0 0 100000000000) 2) 16)
+fn walk_ended()->I:(/ 1 0)
+
+fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp $0 0 1000000000000):
   (if (| (<= $0 8) (< $2 0))
-    b"ff"
+    (if (< $2 0) b"ff" (@u8_byte (@walk_ended)))
     (let ((te (get_or $1 $2 (@default_type_ent)))
           (k (.0 te))
           (cs (.1 te)))
@@ -1114,7 +1119,7 @@ fn hash_ty_bytes(I [TypeEnt] I)->Bytes ~ (clamp $0 0 1000000):
                 (@hash_ty_bytes (w- $0 1) $1 (@get_i cs 1)))
               b"ff"))))))
 
-fn hash_ty_children_loop(I [TypeEnt] [I] I Bytes)->Bytes ~ (clamp $0 0 1000000):
+fn hash_ty_children_loop(I [TypeEnt] [I] I Bytes)->Bytes ~ (clamp $0 0 1000000000000):
   (cfg
     (b0 ()
       (%0 @pos_or0 $3)
@@ -1192,17 +1197,17 @@ fn hash_inst_bytes([TypeEnt] Inst)->Bytes:
             (2 (bytes_concat b"02" (@len_prefixed_bytes bv)))
             (48 (bytes_concat b"30" (@hash_opds_vec ops)))
             (49 (@bcat3 b"31" (@u32_le imm) (@hash_opd_bytes (@get_opd ops 0))))
-            (50 (@bcat4 b"32" (@u32_le imm) (@hash_ty_bytes 4096 $0 ty1) (@hash_opd_bytes (@get_opd ops 0))))
-            (80 (bytes_concat b"50" (@hash_ty_bytes 4096 $0 ty1)))
-            (81 (@bcat3 b"51" (@hash_ty_bytes 4096 $0 ty1) (@hash_opds_vec ops)))
-            (86 (@bcat3 b"56" (@hash_ty_bytes 4096 $0 ty1) (@hash_ty_bytes 4096 $0 ty2)))
+            (50 (@bcat4 b"32" (@u32_le imm) (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty1) (@hash_opd_bytes (@get_opd ops 0))))
+            (80 (bytes_concat b"50" (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty1)))
+            (81 (@bcat3 b"51" (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty1) (@hash_opds_vec ops)))
+            (86 (@bcat3 b"56" (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty1) (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty2)))
             (96
               (if (== imm 0)
                 (@bcat3 b"6000" bv (@hash_opds_vec ops))
                 (if (== imm 1)
                   (bytes_concat b"6001" (@hash_opds_vec ops))
                   (@bcat3 b"6002" (@u32_le ty1) (@hash_opds_vec ops)))))
-            (127 (@bcat4 b"7f" (@u32_le imm) (@hash_ty_bytes 4096 $0 ty1) (@hash_opds_vec ops)))
+            (127 (@bcat4 b"7f" (@u32_le imm) (@hash_ty_bytes (@walk_steps (list_len $0)) $0 ty1) (@hash_opds_vec ops)))
             (_ (@hash_opds_raw_loop ops (list_len ops) (@u8_byte op))))))
     (bytes_concat (@u32_le dst) op_bytes))
 
@@ -1522,7 +1527,7 @@ fn hash_insts_loop([TypeEnt] [Inst] I Bytes)->Bytes:
 fn hash_one_block([TypeEnt] Block)->Bytes:
   (let ((ps (.0 $1))
         (ins (.4 $1))
-        (h0 (@hash_ty_children_loop 4096 $0 ps (list_len ps) (@u32_le (list_len ps))))
+        (h0 (@hash_ty_children_loop (@walk_steps (list_len $0)) $0 ps (list_len ps) (@u32_le (list_len ps))))
         (h1 (@bcat4 h0 (@u8_byte (if (.1 $1) 1 0)) (@hash_opt_opd (.2 $1)) (@hash_opt_opd (.3 $1))))
         (h2 (@hash_insts_loop $0 ins (list_len ins) (bytes_concat h1 (@u32_le (list_len ins))))))
     (bytes_concat h2 (@hash_term_bytes (.5 $1))))
@@ -1621,8 +1626,8 @@ fn canonical_node_bytes([TypeEnt] Node)->Bytes:
   (let ((ps (.2 $1))
         (regs (.6 $1))
         (h0 (@bcat3 b"424149464149323a53545255435400" (@u8_byte (.1 $1)) (@u32_le (list_len ps))))
-        (h1 (@hash_ty_children_loop 4096 $0 ps (list_len ps) h0))
-        (h2 (@bcat3 h1 (@hash_ty_bytes 4096 $0 (.3 $1)) (@u8_byte (.4 $1))))
+        (h1 (@hash_ty_children_loop (@walk_steps (list_len $0)) $0 ps (list_len ps) h0))
+        (h2 (@bcat3 h1 (@hash_ty_bytes (@walk_steps (list_len $0)) $0 (.3 $1)) (@u8_byte (.4 $1))))
         (h3 (@bcat4
               (@hash_opt_region $0 (.0 regs))
               (@hash_opt_region $0 (.1 regs))
@@ -3155,13 +3160,13 @@ fn types_display_list(I [TypeEnt] [I] I)->[S] ~ (clamp $0 0 1000000):
 fn types_eq([TypeEnt] I I)->B:
   (if (== $1 $2) true
     (if (| (< $1 0) (< $2 0)) false
-      (== (@hash_ty_bytes 4096 $0 $1) (@hash_ty_bytes 4096 $0 $2))))
+      (== (@hash_ty_bytes (@walk_steps (list_len $0)) $0 $1) (@hash_ty_bytes (@walk_steps (list_len $0)) $0 $2))))
 
 fn types_compatible([TypeEnt] I I)->B:
   (| (< $1 0) (| (< $2 0) (@types_eq $0 $1 $2)))
 
-fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp $0 0 1000000):
-  (if (<= $0 8) false
+fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp $0 0 1000000000000):
+  (if (<= $0 8) (== (@walk_ended) 0)
     (if (< $2 0) true
       (let ((te (@get_type_ent $1 $2))
             (k (.0 te))
@@ -3170,7 +3175,7 @@ fn type_contains_unknown(I [TypeEnt] I)->B ~ (clamp $0 0 1000000):
           (if (<= k 4) false
             (@types_contain_unknown_loop (w- $0 1) $1 cs (list_len cs)))))))
 
-fn types_contain_unknown_loop(I [TypeEnt] [I] I)->B ~ (clamp $0 0 1000000):
+fn types_contain_unknown_loop(I [TypeEnt] [I] I)->B ~ (clamp $0 0 1000000000000):
   (cfg
     (b0 ()
       (%0 @pos_or0 $3)
@@ -3207,11 +3212,15 @@ fn build_type_index_loop([TypeEnt] I)->{Bytes I}:
       (br %2 b2 b3))
     (b2 () (ret %101))
     (b3 ()
-      (%3 @hash_ty_bytes 4096 $0 %100)
+      (%910 list_len $0)
+      (%911 @walk_steps %910)
+      (%3 @hash_ty_bytes %911 $0 %100)
       (%4 map_get %101 %3)
       (match %4 b4 b5))
     (b4 (U)
-      (%5 @hash_ty_bytes 4096 $0 %100)
+      (%912 list_len $0)
+      (%913 @walk_steps %912)
+      (%5 @hash_ty_bytes %913 $0 %100)
       (%6 map_put %101 %5 %100)
       (%7 w+ %100 1)
       (%8 w- $1 %7)
@@ -3228,13 +3237,13 @@ fn intern_type(TypePool I [I])->(* TypePool I):
     (tup $0 -1)
     (let ((actual_k (if (& (== $1 16) (== (list_len $2) 0)) 0 $1))
           (actual_cs (if (& (== $1 16) (== (list_len $2) 0)) (list I) $2)))
-      (if (@types_contain_unknown_loop 4096 (.0 $0) actual_cs (list_len actual_cs))
+      (if (@types_contain_unknown_loop (@walk_steps (list_len (.0 $0))) (.0 $0) actual_cs (list_len actual_cs))
         (let ((new_idx (list_len (.0 $0)))
               (new_ts (list_push (.0 $0) (tup actual_k actual_cs))))
           (tup (tup new_ts (.1 $0)) new_idx))
         (let ((cand_ts (list_push (.0 $0) (tup actual_k actual_cs)))
               (cand_idx (list_len (.0 $0)))
-              (hb (@hash_ty_bytes 4096 cand_ts cand_idx)))
+              (hb (@hash_ty_bytes (@walk_steps (list_len cand_ts)) cand_ts cand_idx)))
           (match (map_get (.1 $0) hb)
             ((_) (tup (tup cand_ts (map_put (.1 $0) hb cand_idx)) cand_idx))
             ((existing) (tup $0 existing)))))))
@@ -4657,7 +4666,7 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
         (let ((r0 (@chk_expect_opd $0 o0 tby $2 $3 $4 $5 $6 $7 $8 $9)))
           (tup (.0 r0) tos 0)))
       (80
-        (let ((ctx1 (if (@type_contains_unknown 4096 (.0 (.4 $0)) ty1)
+        (let ((ctx1 (if (@type_contains_unknown (@walk_steps (list_len (.0 (.4 $0)))) (.0 (.4 $0)) ty1)
                       (@chk_push_diag $0 (@diag_with_coord (@mk_diag "E_MODULE_SHAPE" "Unknown type in list_new") $9))
                       $0))
               (ri (@chk_intern_ty ctx1 18 (list I ty1))))
@@ -4860,7 +4869,7 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
                         (let ((msg (str_concat "duplicate hole_id " (str_concat (i64_to_str imm) " inside the same node")))
                               (d (@diag_with_detail (@diag_with_coord (@mk_diag "E_DUPLICATE_HOLE" msg) $9) "hole_id" (i64_to_str imm))))
                           (@chk_push_diag $0 d)))))
-              (ctx2 (if (@type_contains_unknown 4096 (.0 (.4 ctx1)) ty1)
+              (ctx2 (if (@type_contains_unknown (@walk_steps (list_len (.0 (.4 ctx1)))) (.0 (.4 ctx1)) ty1)
                       (@chk_push_diag ctx1 (@diag_with_coord (@mk_diag "E_MODULE_SHAPE" "Unknown type in typed hole") $9))
                       ctx1))
               (rs (@chk_resolve_opds_loop ctx2 ops (list_len ops) $2 $3 $4 $5 $6 $7 $8 $9)))
@@ -4942,7 +4951,9 @@ fn chk_prescan_blocks(ChkCtx [Block] I S)->(* ChkCtx {I RegDef}):
       (%6 list_len %5)
       (%7 proj 4 %101)
       (%8 proj 0 %7)
-      (%9 @types_contain_unknown_loop 4096 %8 %5 %6)
+      (%910 list_len %8)
+      (%911 @walk_steps %910)
+      (%9 @types_contain_unknown_loop %911 %8 %5 %6)
       (br %9 b4 b5))
     (b4 ()
       (%12 @mk_unk_bparam_diag $3 %100)
@@ -5234,7 +5245,7 @@ fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
         (types0 (.0 $2))
         (ps (.2 $1))
         (ret_ty (.3 $1))
-        (sig_unk (| (@type_contains_unknown 4096 types0 ret_ty) (@types_contain_unknown_loop 4096 types0 ps (list_len ps))))
+        (sig_unk (| (@type_contains_unknown (@walk_steps (list_len types0)) types0 ret_ty) (@types_contain_unknown_loop (@walk_steps (list_len types0)) types0 ps (list_len ps))))
         (ctx1 (if sig_unk
                 (@chk_push_diag ctx0 (@diag_with_coord (@mk_diag "E_MODULE_SHAPE" "Unknown type cannot appear in node signature") (@mk_coord_region "sig")))
                 ctx0))
@@ -6428,7 +6439,7 @@ fn val_bytes([ValSlot] I)->Bytes:(.5 (@get_val_slot $0 (>>> $1 1)))
 fn val_kind([ValSlot] I)->I:
   (if (!= (band $1 1) 0) 2 (.0 (@get_val_slot $0 (>>> $1 1))))
 
-fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp $0 0 1000000):
+fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp $0 0 1000000000000):
   (cfg
     (b0 ()
       (%0 @pos_or0 $4)
@@ -6446,19 +6457,14 @@ fn val_cmp_list_loop(I [ValSlot] [I] [I] I)->I ~ (clamp $0 0 1000000):
       (%4 @val_cmp %900 $1 %2 %3)
       (%5 != %4 0)
       (br %5 b4 b5))
-    (b4 ()
-      (%6 @get_i $2 %100)
-      (%7 @get_i $3 %100)
-      (%901 w- $0 1)
-      (%8 @val_cmp %901 $1 %6 %7)
-      (ret %8))
+    (b4 () (ret %4))
     (b5 ()
       (%9 w+ %100 1)
       (%10 w- $4 %9)
       (%11 @pos_or0 %10)
       (jmp (b1 %9 %11))))
 
-fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 1000000):
+fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 1000000000000):
   (cfg
     (b0 ()
       (%0 @pos_or0 $4)
@@ -6478,14 +6484,7 @@ fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 100000
       (%6 @val_cmp %900 $1 %4 %5)
       (%7 != %6 0)
       (br %7 b4 b5))
-    (b4 ()
-      (%8 @get_pair $2 %100)
-      (%9 @get_pair $3 %100)
-      (%10 proj 0 %8)
-      (%11 proj 0 %9)
-      (%901 w- $0 1)
-      (%12 @val_cmp %901 $1 %10 %11)
-      (ret %12))
+    (b4 () (ret %6))
     (b5 ()
       (%13 @get_pair $2 %100)
       (%14 @get_pair $3 %100)
@@ -6495,14 +6494,7 @@ fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 100000
       (%17 @val_cmp %902 $1 %15 %16)
       (%18 != %17 0)
       (br %18 b6 b7))
-    (b6 ()
-      (%19 @get_pair $2 %100)
-      (%20 @get_pair $3 %100)
-      (%21 proj 1 %19)
-      (%22 proj 1 %20)
-      (%903 w- $0 1)
-      (%23 @val_cmp %903 $1 %21 %22)
-      (ret %23))
+    (b6 () (ret %17))
     (b7 ()
       (%24 w+ %100 1)
       (%25 w- $4 %24)
@@ -6511,9 +6503,9 @@ fn val_cmp_pairs_loop(I [ValSlot] [(* I I)] [(* I I)] I)->I ~ (clamp $0 0 100000
 
 fn i64_cmp_val(I I)->I:(if (== $0 $1) 0 (if (< $0 $1) -1 1))
 
-fn val_cmp(I [ValSlot] I I)->I ~ (clamp $0 0 1000000):
+fn val_cmp(I [ValSlot] I I)->I ~ (clamp $0 0 1000000000000):
   (if (| (<= $0 8) (== $2 $3))
-    0
+    (if (== $2 $3) 0 (@walk_ended))
     (if (& (!= (band $2 1) 0) (!= (band $3 1) 0))
       (@i64_cmp_val (>> $2 1) (>> $3 1))
       (let ((k1 (@val_kind $1 $2))
@@ -6554,7 +6546,7 @@ fn val_cmp(I [ValSlot] I I)->I ~ (clamp $0 0 1000000):
                     (c (@val_cmp_pairs_loop (w- $0 1) $1 ps1 ps2 mn)))
                 (if (!= c 0) c (@i64_cmp_val n1 n2)))))))))
 
-fn val_eq([ValSlot] I I)->B:(== (@val_cmp 4096 $0 $1 $2) 0)
+fn val_eq([ValSlot] I I)->B:(== (@val_cmp (@walk_steps (list_len $0)) $0 $1 $2) 0)
 
 ; --- O(log N) Sorted-Pair Map Operations ---
 
@@ -6584,7 +6576,9 @@ fn vm_map_bsearch_loop([ValSlot] [(* I I)] I I I)->(* B I):
       (%6 w+ %100 %5)
       (%7 @get_pair $1 %6)
       (%8 proj 0 %7)
-      (%9 @val_cmp 4096 $0 %8 $2)
+      (%910 list_len $0)
+      (%911 @walk_steps %910)
+      (%9 @val_cmp %911 $0 %8 $2)
       (%10 == %9 0)
       (br %10 b4 b5))
     (b4 ()
@@ -6599,7 +6593,9 @@ fn vm_map_bsearch_loop([ValSlot] [(* I I)] I I I)->(* B I):
       (%17 w+ %100 %16)
       (%18 @get_pair $1 %17)
       (%19 proj 0 %18)
-      (%20 @val_cmp 4096 $0 %19 $2)
+      (%912 list_len $0)
+      (%913 @walk_steps %912)
+      (%20 @val_cmp %913 $0 %19 $2)
       (%21 < %20 0)
       (%22 w+ %17 1)
       (%23 sel %21 %22 %100)
