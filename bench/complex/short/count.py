@@ -1,6 +1,6 @@
 """Visible tokens of programs in the short form against Python that is written just as tightly.
 
-  count.py            needs tiktoken. A test harness; the short form has no compiler yet, so only the Python runs.
+  count.py            needs tiktoken. A test harness. run.py compiles and runs the short programs.
 
 The Python next to each .b file makes the same simplifications. It must still give what the program in pairs/ gives.
 """
