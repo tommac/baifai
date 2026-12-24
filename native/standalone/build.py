@@ -72,7 +72,7 @@ def bootstrap():
     require(module == second, "VM decoder mismatch")
     run("./baifai", "compile", SOURCE, "compiler.bf")
     compiler = (OUT/"compiler.bf").read_bytes()
-    require(sha(compiler) == "4542965b0d9f24e64b836ee3ffa89f052a994f8381b8c882ae52fd8ca6906fe0",
+    require(sha(compiler) == "e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb",
             "maintained compiler changed, requalify the backend and guest ABI")
     print("BAIFAI fixed point", len(first), sha(first), flush=True)
     return dict(vm_sha256=sha(first), vm_source_sha256=sha(source), compiler_sha256=sha(compiler))

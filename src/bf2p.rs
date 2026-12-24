@@ -1826,9 +1826,8 @@ fn polish_operator_arity(
         "!" | "not" => ("!", 1),
         "neg" | "b2i" | "copy" | "ok" | "err" | "some" | "try" | "i64_to_str"
         | "u8_list_to_bytes" | "bi" | "bi_to_str" | "str_len" | "bytes_len" | "str_to_bytes"
-        | "bytes_to_str" | "list_len" | "map_len" | "map_keys" | "emit" | "fs_read" | "untag" => {
-            (sym, 1)
-        }
+        | "bytes_to_str" | "list_len" | "map_len" | "map_keys" | "emit" | "fs_read"
+        | "fs_remove" | "untag" => (sym, 1),
         "sadd" => ("@__bf2p_sadd", 2),
         "ssub" => ("@__bf2p_ssub", 2),
         "smul" => ("@__bf2p_smul", 2),
@@ -1836,13 +1835,13 @@ fn polish_operator_arity(
         | "bi<" | "bi==" | "<<" | ">>" | ">>>" | "band" | "bor" | "bxor" | "==" | "!=" | "<"
         | "<=" | ">" | ">=" | "&" | "|" | "mul_shr_q12" | "swar_dot4" | "swar_add4_sat"
         | "lane4" | "byte_at" | "str_concat" | "bytes_concat" | "list_push" | "list_get"
-        | "map_get" | "map_del" | "net_call" => (sym, 2),
+        | "map_get" | "map_del" | "net_call" | "fs_rename" => (sym, 2),
         "?" | "sel" => ("sel", 3),
         "clamp" => ("@__bf2p_clamp", 3),
         "sdiv_or" => ("@__bf2p_sdiv", 3),
         "smod_or" => ("@__bf2p_smod", 3),
         "if" | "mul_shr" | "bits" | "newer" | "get_or" | "str_slice" | "bytes_slice"
-        | "list_set" | "map_put" | "swar_lerp4" | "bytes_rep" | "rescale" => (sym, 3),
+        | "list_set" | "map_put" | "fs_write" | "swar_lerp4" | "bytes_rep" | "rescale" => (sym, 3),
         "putbits" | "pack4" => (sym, 4),
         "cas" => ("cas", 5),
         _ => return Ok(None),

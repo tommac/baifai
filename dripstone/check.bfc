@@ -1,0 +1,246 @@
+!bf2 dripstone_check
+; Dripstone's own tests. `check` runs every case, six at a time, on the dripstone binary beside it and on `fault`, the same program
+; built with a disk that can die or fail at any one step (runtime/baifai_fault.h).
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type Jb = (* S S I)                      ; database binary, scratch directory, seed
+type RR = (+ S S)                        ; what failed | what was shown
+
+fn by(S)->Bytes:(str_to_bytes $0)
+fn str(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((v) v))
+fn sl(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn i2(I)->S:(i64_to_str $0)
+fn s2(S S)->S:(str_concat $0 $1)
+fn s3(S S S)->S:(@s2 (@s2 $0 $1) $2)
+fn s4(S S S S)->S:(@s2 (@s2 $0 $1) (@s2 $2 $3))
+fn s5(S S S S S)->S:(@s2 (@s4 $0 $1 $2 $3) $4)
+fn s6(S S S S S S)->S:(@s2 (@s4 $0 $1 $2 $3) (@s2 $4 $5))
+fn at2(S I)->I:(@at (@by $0) $1)
+; Next index of byte $2 at or after $1, else the length.
+fn to(Bytes I I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 le ^0 0) (br %4 (b4) (b2)))
+  (b2 () (%5 call @at $0 %3) (%6 eq %5 $2) (br %6 (b4) (b3)))
+  (b3 () (%7 - %2 1) (%8 + %3 1) (jmp (b1 %7 %8)))
+  (b4 () (ret %3)))
+fn int1(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (let ((c (@at $0 $1))) (if (| (< c 48) (> c 57)) $2 (@int1 $0 (+ $1 1) (w+ (w* $2 10) (- c 48)))))
+fn num(S)->I:(@int1 (@by $0) 0 0)
+; Every unsigned integer in a text.
+fn ints(Bytes I [I])->[I] ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (let ((c (@at $0 $1)))
+    (if (< c 0) $2
+      (if (| (< c 48) (> c 57)) (@ints $0 (+ $1 1) $2)
+        (let ((v (@int1 $0 $1 0))) (@ints $0 (+ $1 (str_len (@i2 v))) (list_push $2 v))))))
+fn lines(Bytes I [Bytes])->[Bytes] ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (>= $1 (bytes_len $0)) $2 (let ((e (@to $0 $1 10))) (@lines $0 (+ e 1) (list_push $2 (@sl $0 $1 e)))))
+fn has1(Bytes Bytes I)->B ~ (clamp (- (bytes_len $0) $2) 0 1000000000):
+  (let ((e (+ $2 (bytes_len $1)))) (if (> e (bytes_len $0)) false (if (== (@sl $0 $2 e) $1) true (@has1 $0 $1 (+ $2 1)))))
+fn has(Bytes S)->B:(@has1 $0 (@by $1) 0)
+; Stateless random number below $3 for seed $0 and position ($1, $2).
+fn rnd(I I I I)->I:
+  (let ((a (w* (w+ (w* $0 -7046029254386353131) (w+ (w* $1 6364136223846793005) $2)) -4658895280553007687)) (b (w* (bxor a (ushr a 32)) -7723592293110705685)))
+    (% (ushr (bxor b (ushr b 29)) 2) (@max1 $3)))
+fn max1(I)->I:(if (< $0 1) 1 $0)
+
+fn env(S)->S eff(fs.read):(match (fs_read (@s2 "@env:" $0)) ((_) "") ((b) (@str b)))
+fn px(S Bytes)->(+ S Bytes) eff(net):(net_call (@s2 "@proc:" $0) $1)
+fn ls(S)->[Bytes] eff(fs.read):(match (fs_read (@s2 "@dir:" $0)) ((_) (list_new Bytes)) ((b) (@lines b 0 (list_new Bytes))))
+fn put(S Bytes)->(+ S Bytes) eff(net):(@px (@s2 "/bin/dd\tstatus=none\tof=" $0) $1)
+; Run the database once: directory, extra environment (tab-separated, may be empty), request lines.
+fn db(Jb S S S)->(+ S Bytes) eff(net):
+  (@px (@s6 "/usr/bin/env\t" $2 (if (== $2 "") "" "\t") (.0 $0) "\t" $1) (@by $3))
+fn dbx(Jb S S S)->Bytes eff(net):(match (@db $0 $1 $2 $3) ((e) (@by (@s2 "exit: " e))) ((b) b))
+fn want(S Bytes S)->(+ S S):(if (== (@str $1) $2) (ok "") (err (@s6 $0 ": wanted " $2 " but got " (@str (@sl $1 0 (if (> (bytes_len $1) 600) 600 (bytes_len $1)))) "")))
+
+; ---- a disk that dies or fails at one step ----
+fn col([Bytes] I)->S:(@str (get_or $0 $1 b""))
+fn dirof(S I)->S ~ (clamp $1 0 100000):(if (<= $1 0) "" (if (== (@at2 $0 $1) 47) (@str (@sl (@by $0) 0 $1)) (@dirof $0 (- $1 1))))
+fn dir(S)->S:(@dirof $0 (str_len $0))
+fn wl(I I S)->S ~ (clamp (- (+ $1 1) $0) 0 1000):
+  (if (> $0 $1) $2 (@wl (+ $0 1) $1 (@s6 $2 "[[\"put\",\"k0\"," (@i2 $0) "],[\"put\",\"k1\"," (@i2 $0) "],[\"link\",\"a\",\"at\",\"x\"]]\n")))
+; Acknowledged requests and the last of them.
+fn acks([Bytes] I I I)->(* I I) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (tup $2 $3)) ((l) (if (@has l "\"r\":[") (@acks $0 (+ $1 1) (+ $2 1) (+ $1 1)) (@acks $0 (+ $1 1) $2 $3))))
+; Every request writes its number to two names. $0: what a new process reads; true when it is one whole commit, no older than the last
+; acknowledged one, with at most one commit more than was acknowledged.
+fn whole([I] (* I I))->B:
+  (let ((n (get_or $0 0 -1)) (x (get_or $0 2 0)) (d (- n (.0 $1))))
+    (& (| (== d 0) (& (== d 1) (>= x (.1 $1)))) (if (== n 0) (== (list_len $0) 1) (& (== $0 (list I n n x n x)) (>= x (.1 $1))))))
+fn left([Bytes] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) false) ((b) (| (== (@at b 0) 46) (== (@at b 0) 120))))
+; Request 1-14 with step $1 hit in mode $2: k = killed before it, a = killed after it, e = it fails. Then read, write on, read again.
+fn cut1(Jb I S)->(+ S I) eff(fs.read net):
+  (let ((c (@s4 (.1 $0) "/" (@i2 $1) $2)) (d (@s2 c "/db"))
+        (o (@px (@s6 (@s4 "/usr/bin/env\tBAIFAI_FS_FLUSH=os\tDRIPSTONE_LOG=900\tDRIPSTONE_DIR=" d "\tBF_FS_COUNT=" c) "/n\tBF_FS_FAULT=" (@i2 $1) " " $2 (@s3 "\t/bin/sh\t-c\texec 2>/dev/null; \"$0\" serve; :\t" (@dir (.0 $0)) "/fault")) (@by (@wl 1 14 "")))?))
+    (if (== $1 0) (ok (@num (@str (match (fs_read (@s2 c "/n")) ((_) b"") ((b) b)))))
+      (let ((a (@acks (@lines o 0 (list_new Bytes)) 0 0 0)) (z (@dbx $0 d "BAIFAI_FS_FLUSH=os" "[[\"get\",\"k0\"],[\"get\",\"k1\"],[\"check\"]]\n")) (is (@ints1 z)) (at1 (@s5 "step " (@i2 $1) $2 ": " ""))
+            (_e (if (& (@has z "\"ok\"]}") (@whole is a)) (ok (+ S I) 0) (err (+ S I) (@s6 at1 (@i2 (.0 a)) " acknowledged, last " (@i2 (.1 a)) ", found " (@str z))))?)
+            (y (@dbx $0 d "DRIPSTONE_LOG=1\tBAIFAI_FS_FLUSH=os" "[[\"put\",\"z\",0]]\n[[\"put\",\"z\",1]]\n")) (v (@i2 (+ (get_or is 0 0) 2)))
+            (_f (@want at1 (@dbx $0 d "" "[[\"get\",\"z\"],[\"check\"]]\n") (@s5 "{\"n\":" v ",\"r\":[[" v ",1],\"ok\"]}\n"))?)
+            (_g (if (@left (@ls d) 0) (err (+ S I) (@s2 at1 "temporary names left behind")) (ok (+ S I) 0))?) (_r (@px (@s2 "/bin/rm\t-rf\t" c) b"")?))
+        (ok (- (get_or is 0 0) (.0 a))))))
+fn ints1(Bytes)->[I]:(@ints $0 0 (list_new I))
+fn cuts(Jb I I I)->(+ S I) eff(fs.read net) ~ (clamp (- (+ $2 8) $1) 0 100000):
+  (if (>= $1 $2) (ok $3) (let ((x (@cut1 $0 (+ (/ $1 3) 1) (case (% $1 3) (0 "k") (1 "a") (_ "e")))?)) (@cuts $0 (+ $1 8) $2 (+ $3 x))))
+; Each step in each mode; seeds 1-8 share them out.
+fn crash(Jb)->RR eff(fs.read net):
+  (let ((n (@cut1 $0 0 "k")?) (w (@cuts $0 (- (.2 $0) 1) (* 3 n) 0)?)) (ok (@s5 "an eighth of " (@i2 (* 3 n)) " faults, " (@i2 w) " whole unacknowledged commits found")))
+
+; ---- random requests against a model ----
+type Bm = {S (* I S)}                    ; key -> version, value
+type Mo = (* I {S Bm} [{S Bm}] S S I)    ; seq, branches, snapshot per seq, requests, expected replies, floor
+fn br({S Bm} S)->Bm:(get_or $0 $1 (map_new S (* I S)))
+fn say(Mo S S)->Mo:(tup (.0 $0) (.1 $0) (.2 $0) (@s3 (.3 $0) $1 "\n") (@s3 (.4 $0) $2 "\n") (.5 $0))
+fn com(Mo {S Bm} S S)->Mo:(let ((q (+ (.0 $0) 1))) (@say (tup q $1 (list_push (.2 $0) $1) (.3 $0) (.4 $0) (.5 $0)) $2 (@s5 "{\"n\":" (@i2 q) ",\"r\":[" $3 "]}")))
+fn ans(Mo S)->S:(@s5 "{\"n\":" (@i2 (.0 $0)) ",\"r\":[" $1 "]}")
+fn cell(Bm S)->S:(match (map_get $0 $1) ((_) "null") ((v) (@s5 "[" (@i2 (.0 v)) "," (.1 v) "]")))
+fn rows(Bm [S] I S S)->S ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) $4)
+    ((k) (@rows $0 $1 (+ $2 1) $3 (if (== (@sl (@by k) 0 (bytes_len (@by $3))) (@by $3)) (let ((v (get_or $0 k (tup 0 "")))) (@s6 $4 (if (== $4 "") "[\"" ",[\"") k "\"," (@i2 (.0 v)) (@s3 "," (.1 v) "]"))) $4))))
+fn val(I I)->S:(case (@rnd $0 $1 9 4) (0 (@i2 (@rnd $0 $1 10 1000000))) (1 (@s3 "\"w" (@i2 (@rnd $0 $1 10 50)) " text \\\"q\\\"\"")) (2 (@s3 "{\"a\":[" (@i2 $1) ",null],\"b\":\"é\"}")) (_ (@s3 "[\"" (@pad (@rnd $0 $1 11 5) "abcdefghijklmnopqrstuvwxyz0123456789") "\"]")))
+fn pad(I S)->S ~ (clamp $0 0 100):(if (<= $0 0) $1 (@pad (- $0 1) (@s2 $1 $1)))
+fn mstep(I I Mo)->Mo:
+  (let ((bs (map_keys (.1 $2))) (b (get_or bs (@rnd $0 $1 1 (list_len bs)) "main")) (m (@br (.1 $2) b)) (k (@s2 "k/" (@i2 (@rnd $0 $1 2 25)))) (k2 (@s2 "k/" (@i2 (@rnd $0 $1 3 25)))) (q (+ (.0 $2) 1)) (qs (@i2 q)) (v (@val $0 $1)) (o (@s3 "{\"b\":\"" b "\",\"o\":[")))
+    (case (@rnd $0 $1 4 10)
+      ((0 1 2) (@com $2 (map_put (.1 $2) b (map_put m k (tup q v))) (@s6 o "[\"put\",\"" k "\"," v "]]}") qs))
+      (3 (let ((g (match (map_get m k) ((_) 0) ((x) (.0 x)))) (wr (== (@rnd $0 $1 5 3) 0)) (r (@s6 o "[\"put\",\"" k "\"," v (@s3 "," (@i2 (if wr (+ g 1) g)) "]]}"))))
+        (if wr (@say $2 r (@s6 "{\"e\":[0,\"CAS\",\"" k "\"," (match (map_get m k) ((_) "0,null") ((x) (@s3 (@i2 (.0 x)) "," (.1 x)))) "],\"n\":" (@s2 (@i2 (.0 $2)) "}")))
+          (@com $2 (map_put (.1 $2) b (map_put m k (tup q v))) r qs))))
+      (4 (let ((n (map_put m k (tup q v))) (live (match (map_get n k2) ((_) false) ((_) true)))) (@com $2 (map_put (.1 $2) b (map_del n k2)) (@s6 o "[\"put\",\"" k "\"," v (@s3 "],[\"del\",\"" k2 "\"]]}")) (@s3 qs "," (if live qs "null")))))
+      (5 (if (== (% $0 2) 0) (let ((f (+ (.5 $2) (@rnd $0 $1 7 (- q (.5 $2)))))) (@com (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $2) f) (.1 $2) (@s3 "[[\"trim\"," (@i2 f) "]]") (@i2 f))) (if (>= (list_len bs) 5) $2 (let ((n (@s2 "b" (@i2 $1)))) (@com $2 (map_put (.1 $2) n m) (@s4 o "[\"fork\",\"" n "\"]]}") qs)))))
+      (6 (let ((t (+ (.5 $2) (@rnd $0 $1 6 (- q (.5 $2))))) (p (get_or (.2 $2) t (map_new S Bm)))) (match (map_get p b) ((_) $2) ((h) (@say $2 (@s6 o "[\"get\",\"" k "\"],[\"scan\",\"k/1\"]],\"at\":" (@i2 t) "}") (@ans $2 (@s4 (@cell h k) ",[[" (@rows h (map_keys h) 0 "k/1" "") "],null]")))))))
+      (7 (@say $2 (@s2 o "[\"scan\",\"\",1000]],\"max\":9000000}") (@ans $2 (@s3 "[[" (@rows m (map_keys m) 0 "" "") "],null]"))))
+      (_ (@say $2 (@s5 o "[\"get\",\"" k "\"],[\"check\"]" "]}") (@ans $2 (@s2 (@cell m k) ",\"ok\""))))))
+fn mrun(I I I Mo)->Mo ~ (clamp (- $2 $1) 0 100000):(if (>= $1 $2) $3 (@mrun $0 (+ $1 1) $2 (@mstep $0 $1 $3)))
+fn diff([Bytes] [Bytes] [Bytes] I)->S ~ (clamp (- (list_len $1) $3) 0 100000):
+  (match (list_get $1 $3) ((_) "extra output") ((w) (let ((g (get_or $2 $3 b"6e6f7468696e67"))) (if (== w g) (@diff $0 $1 $2 (+ $3 1)) (@s6 (@col $0 $3) " wanted " (@str w) " got " (@str g) "")))))
+fn same(S S Bytes)->(+ S S):(if (== (@str $2) $1) (ok "") (err (@diff (@lines (@by $0) 0 (list_new Bytes)) (@lines (@by $1) 0 (list_new Bytes)) (@lines $2 0 (list_new Bytes)) 0)))
+; Rounds of 30 requests, each in a new process, with a flush every few commits.
+fn mloop(Jb I I Mo)->(+ S Mo) eff(net) ~ (clamp (- $2 $1) 0 1000):
+  (if (>= $1 $2) (ok $3)
+    (let ((m (@mrun (.2 $0) (* $1 30) (* (+ $1 1) 30) (tup (.0 $3) (.1 $3) (.2 $3) "" "" (.5 $3)))) (_x (@same (.3 m) (.4 m) (@dbx $0 (@s2 (.1 $0) "/db") (@s2 "DRIPSTONE_LOG=" (@i2 (+ 600 (* 1500 (@rnd (.2 $0) $1 12 3))))) (.3 m)))?)) (@mloop $0 (+ $1 1) $2 m)))
+fn model(Jb)->RR eff(net):
+  (let ((z (map_put (map_new S Bm) "main" (map_new S (* I S)))) (m (@mloop $0 0 8 (tup 0 z (list {S Bm} z) "" "" 0))?)) (ok (@s3 "240 requests over 8 processes, " (@i2 (.0 m)) " commits")))
+
+; ---- races ----
+; One guarded increment: read the counter, write it back with its version, start over if another process got there first.
+fn bump(Jb S S I I)->(+ S I) eff(net) ~ (clamp $4 0 1000000):
+  (if (<= $3 0) (ok $4) (if (<= $4 0) (err "no progress")
+    (let ((g (@ints (@db $0 $1 "DRIPSTONE_LOG=700" "[[\"get\",\"ctr\"]]\n")? 0 (list_new I))) (z (@db $0 $1 "DRIPSTONE_LOG=700" (@s6 "[[\"put\",\"ctr\"," (@i2 (+ (get_or g 2 0) 1)) "," (@i2 (get_or g 1 0)) "],[\"put\",\"" (@s4 $2 "/" (@i2 $3) "\",1]]\n")))?))
+      (if (@has z "\"r\":[") (@bump $0 $1 $2 (- $3 1) (- $4 1)) (if (@has z "\"CAS\"") (@bump $0 $1 $2 $3 (- $4 1)) (err (@str z)))))))
+fn procs(Jb)->RR eff(fs.read net):
+  (let ((d (@s2 (.1 $0) "/db")) (exe (match (fs_read "@exe:") ((_) "") ((b) (@str b)))) (_x (@px (@s6 "/usr/bin/xargs\t-P\t5\t-n\t1\t" exe "\tbump\t" (.0 $0) "\t" d) (@by "a\nb\nc\nd\ne\n"))?))
+    (@want "counter" (@dbx $0 d "" "[[\"get\",\"ctr\"],[\"check\"]]\n") "{\"n\":60,\"r\":[[60,60],\"ok\"]}\n")? (ok "5 processes, 60 guarded increments, none lost"))
+
+; A process that stays open must notice when others have replaced its log, several times over.
+fn stale(Jb)->RR eff(fs.read net):
+  (let ((d (@s2 (.1 $0) "/db")) (exe (match (fs_read "@exe:") ((_) "") ((b) (@str b)))) (_a (@dbx $0 d "" "[[\"put\",\"v\",0]]\n"))
+        (o (@px (@s6 "/usr/bin/xargs\t-P\t2\t-n\t1\t" exe "\thold\t" (.0 $0) "\t" d) (@by "wait\npush\n"))?))
+    (if (@has o "[13,12],\"ok\"]}") (ok "an open process followed 12 log replacements") (err (@s2 "stale read: " (@str o)))))
+fn hold(Jb S S)->Bytes eff(net):
+  (if (== $2 "wait") (@dbx $0 $1 "" "[[\"get\",\"v\"]]\n[[\"wait\",12,9000]]\n[[\"get\",\"v\"],[\"check\"]]\n")
+    (let ((_z (@px "/bin/sleep\t0.4" b"")) (_p (@dbx $0 $1 "DRIPSTONE_LOG=1" (@puts 1 "")))) b""))
+fn puts(I S)->S ~ (clamp (- 20 $0) 0 20):(if (> $0 12) $1 (@puts (+ $0 1) (@s4 $1 "[[\"put\",\"v\"," (@i2 $0) "]]\n")))
+
+; ---- damage, protocol, hostile input ----
+fn files(S [Bytes] I [S])->[S] eff(fs.read) ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) $3)
+    ((n) (let ((p (@s3 $0 "/" (@str n))) (c (@at n 0)))
+      (@files $0 $1 (+ $2 1) (if (== c 100) (@files2 p (@ls p) 0 $3) (if (| (== c 109) (== c 114)) (list_push $3 p) $3))))))
+fn files2(S [Bytes] I [S])->[S] ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) $3) ((n) (@files2 $0 $1 (+ $2 1) (if (& (>= (@at n 0) 49) (<= (@at n 0) 57)) (list_push $3 (@s3 $0 "/" (@str n))) $3))))
+fn flips(Jb S [S] Bytes I I)->(+ S I) eff(fs.read net) ~ (clamp $4 0 1000):
+  (if (<= $4 0) (ok $5)
+    (let ((f (get_or $2 (@rnd (.2 $0) $4 1 (list_len $2)) "")) (b (match (fs_read f) ((_) b"") ((x) x))) (o (@rnd (.2 $0) $4 2 (bytes_len b))) (c (bxor (@at b o) (shl 1 (@rnd (.2 $0) $4 3 8))))
+          (_w (@put f (bytes_concat (bytes_concat (@sl b 0 o) (@byte c)) (@sl b (+ o 1) (bytes_len b))))?) (z (@dbx $0 $1 "" "{\"o\":[[\"check\"],[\"scan\",\"\",1000]],\"max\":9000000}\n")) (_r (@put f b)?) (bad (@has z "CORRUPT")))
+      (if (| bad (== z $3)) (@flips $0 $1 $2 $3 (- $4 1) (+ $5 (if bad 1 0))) (err (@s5 "wrong answer after damage to " f " at byte " (@i2 o) "")))))
+fn byte(I)->Bytes:(@sl b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff" $0 (+ $0 1))
+fn damage(Jb)->RR eff(fs.read net):
+  (let ((d (@s2 (.1 $0) "/db")) (_a (@dbx $0 d "DRIPSTONE_LOG=1500" (@wl 1 25 ""))) (w (@dbx $0 d "" "{\"o\":[[\"check\"],[\"scan\",\"\",1000]],\"max\":9000000}\n")) (n (@flips $0 d (@files d (@ls d) 0 (list_new S)) w 40 0)?))
+    (ok (@s3 "40 flipped bits: " (@i2 n) " reported, the rest harmless")))
+fn pairs([Bytes] I S S)->(* S S) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (tup $2 $3)) ((q) (@pairs $0 (+ $1 2) (@s3 $2 (@str q) "\n") (let ((a (@col $0 (+ $1 1)))) (if (== a "-") $3 (@s3 $3 a "\n"))))))
+fn proto(Jb)->RR eff(net):
+  (let ((p (@pairs (@lines (@by (@SCRIPT)) 0 (list_new Bytes)) 0 "" ""))
+        (_a (@same (.0 p) (.1 p) (match (@px (@s4 "/usr/bin/env\tDRIPSTONE_DIR=" (.1 $0) "/s\t" (@s2 (.0 $0) "\tserve")) (@by (.0 p))) ((e) (@by e)) ((b) b)))?) (_b (@same (.0 p) (.1 p) (@dbx $0 (@s2 (.1 $0) "/b") "DRIPSTONE_LOG=1" (.0 p)))?))
+    (ok "every op, MCP, retry ids and errors: served and batched"))
+fn mut(I I Bytes I)->Bytes ~ (clamp $3 0 10):
+  (if (<= $3 0) $2
+    (let ((n (bytes_len $2)) (o (@rnd $0 $1 $3 (+ n 1))) (h (@sl $2 0 o)) (c (@rnd $0 $1 (+ $3 20) 5)) (e (+ o (if (< o n) (+ 1 (@rnd $0 $1 (+ $3 40) (if (< (- n o) 6) (- n o) 6))) 0))) (t (@sl $2 (if (< c 3) o e) n)))
+      (@mut $0 $1 (bytes_concat (bytes_concat h (case c (0 b"5b5b5b5b") (1 b"22") (2 b"5c753132") (3 b"") (_ (@byte (+ 32 (@rnd $0 $1 (+ $3 60) 224)))))) t) (- $3 1))))
+fn fzl(I [Bytes] I Bytes)->Bytes ~ (clamp $2 0 100000):
+  (if (<= $2 0) $3 (let ((q (get_or $1 (* 2 (@rnd $0 $2 0 (/ (list_len $1) 2))) b"5b5d"))) (@fzl $0 $1 (- $2 1) (bytes_concat $3 (bytes_concat (bytes_concat b"7b226f223a" (@mut $0 $2 q (+ 1 (@rnd $0 $2 99 3)))) b"7d0a")))))
+fn allj([Bytes] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) true) ((l) (if (& (== (@sl l 0 2) b"7b22") (== (@at l (- (bytes_len l) 1)) 125)) (@allj $0 (+ $1 1)) false)))
+fn fuzz(Jb)->RR eff(net):
+  (let ((d (@s2 (.1 $0) "/db")) (o (@lines (@px (@s3 (.0 $0) "\t" d) (@fzl (.2 $0) (@lines (@by (@SCRIPT)) 0 (list_new Bytes)) 400 b""))? 0 (list_new Bytes))))
+    (if (| (!= (list_len o) 400) (== (@allj o 0) false)) (err (@s2 "400 requests, replies: " (@i2 (list_len o))))
+      (if (@has (@dbx $0 d "" "[[\"check\"]]\n") "[\"ok\"]") (ok "400 damaged requests, 400 replies, store intact") (err "store damaged"))))
+; Request, then its exact reply; "-" = no reply.
+fn SCRIPT()->S:"[[\"put\",\"a\",1,0],[\"put\",\"b\",{\"n\":1,\"t\":\"red fox\"}]]\n{\"n\":1,\"r\":[1,1]}\n[[\"put\",\"a\",2,7]]\n{\"e\":[0,\"CAS\",\"a\",1,1],\"n\":1}\n[[\"get\",\"a\"],[\"get\",\"zz\"]]\n{\"n\":1,\"r\":[[1,1],null]}\n{\"o\":[[\"get\",\"a\"]],\"at\":0}\n{\"n\":1,\"r\":[null]}\n[[\"fork\",\"x\"]]\n{\"n\":2,\"r\":[2]}\n{\"o\":[[\"put\",\"a\",5],[\"del\",\"b\"]],\"b\":\"x\"}\n{\"n\":3,\"r\":[3,3]}\n[[\"put\",\"a\",3]]\n{\"n\":4,\"r\":[4]}\n[[\"merge\",\"x\"]]\n{\"e\":[0,\"CONFLICT\",[\"a\"]],\"n\":4}\n[[\"merge\",\"x\",\"child\"],[\"get\",\"a\"],[\"get\",\"b\"]]\n{\"n\":5,\"r\":[2,[5,5],null]}\n[[\"patch\",\"p\",{\"q\":1}],[\"patch\",\"p\",{\"q\":null,\"z\":[1]}],[\"get\",\"p\"]]\n{\"n\":6,\"r\":[6,6,[6,{\"z\":[1]}]]}\n{\"o\":[[\"put\",\"once\",1]],\"id\":\"j1\"}\n{\"n\":7,\"r\":[7]}\n{\"o\":[[\"put\",\"once\",2]],\"id\":\"j1\"}\n{\"dup\":true,\"n\":7,\"r\":[7]}\n[[\"link\",\"a\",\"r\",\"b\"],[\"walk\",\"a\",\"r\"],[\"walk\",\"b\",\"<r\"]]\n{\"n\":8,\"r\":[8,[[\"a\",\"r\",\"b\"]],[[\"a\",\"r\",\"b\"]]]}\n[[\"vec\",\"a\",[1,0]],[\"vec\",\"p\",[0,1]],[\"near\",[1,0.1],1]]\n{\"n\":9,\"r\":[9,9,[[\"a\",995,\"5\"]]]}\n[[\"put\",\"d1\",\"quick red foxes\"],[\"find\",\"fox\"],[\"find\",\"qui* red\"]]\n{\"n\":10,\"r\":[10,[],[[\"d1\",30,\"\\\"quick red foxes\\\"\"]]]}\n[[\"put\",\"big\",\"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\"]]\n{\"n\":11,\"r\":[11]}\n{\"o\":[[\"get\",\"big\"]],\"max\":100}\n{\"n\":11,\"r\":[[11,{\"$cut\":202,\"head\":\"\\\"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678\"}]]}\n[[\"get\",\"big\",0,5],[\"scan\",\"d\"],[\"scan\",\"\",2]]\n{\"n\":11,\"r\":[[11,\"\\\"0123\",202],[[[\"d1\",10,\"quick red foxes\"]],null],[[[\"a\",5,5],[\"big\",11,\"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\"]],\"d1\"]]}\n[[\"trim\",4],[\"check\"]]\n{\"n\":12,\"r\":[4,\"ok\"]}\n{\"o\":[[\"put\",\"a\",1]],\"at\":5}\n{\"e\":[0,\"READONLY\",\"requests with at cannot write; fork from that seq instead\"],\"n\":12}\n[[\"put\",\"\",1]]\n{\"e\":[0,\"KEY\",\"name must be a string of 1-512 bytes without control characters\"],\"n\":12}\n{nope\n{\"e\":[-1,\"SYNTAX\",\"request is not one valid JSON value of at most 32 MB\"]}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"db\",\"arguments\":{\"o\":[[\"get\",\"a\"]]}}}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"n\\\":12,\\\"r\\\":[[5,5]]}\"}],\"isError\":false}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n-\n{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"result\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"nope\"}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"error\":{\"code\":-32601,\"message\":\"unknown method\"}}\n[[\"drop\",\"x\"]]\n{\"e\":[0,\"BRANCH\",\"x\",[\"main\"]],\"n\":12}\n[[\"unlink\",\"a\",\"r\",\"b\"],[\"walk\",\"a\",null]]\n{\"n\":13,\"r\":[13,[]]}\n[[\"fork\",\"y\"],[\"fork\",\"y\"]]\n{\"e\":[1,\"EXISTS\",\"y\"],\"n\":13}\n{\"o\":[[\"put\",\"m\",1]],\"b\":\"none\"}\n{\"e\":[-1,\"BRANCH\",\"none\",[\"main\"]],\"n\":13}\n[[\"put\",\"a\",1],[\"zap\"]]\n{\"e\":[1,\"OP\",\"unknown op; known: get put patch edit del scan find hist log wait link unlink walk vec near fork merge drop trim stat check help\",\"zap\"],\"n\":13}\n[[\"get\",\"a\"]]\n{\"n\":13,\"r\":[[5,5]]}\n{\"q\":\"get a\\nput b 'x y'\"}\n{\"t\":\"a@5 5\\nb@14\\n\"}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"db\",\"arguments\":{\"q\":\"get b\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"b@14 \\\"x y\\\"\\n\"}],\"isError\":false}}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"db\",\"arguments\":{\"q\":\"put b@1 2\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"! CAS b@14 \\\"x y\\\" (line 1, nothing was written)\\n\"}],\"isError\":true}}\n[[\"put\",\"b\",{ \"x\" : 1 }],[\"get\",\"b\"],[\"edit\",\"b\",[[\"+\",\"x\",2]]]]\n{\"n\":15,\"r\":[15,[15,{\"x\":1}],[15,{\"x\":3}]]}\n"
+
+; ---- the request language ----
+; Position of text $1 in $0 from $2 on, else the length.
+fn ix(Bytes Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 bytes_len $1) (%2 - %0 $2) (jmp (b1 %2 $2)))
+  (b1 (i i) loop dec=^0 (%3 copy ^0) (%4 copy ^1) (%5 le ^0 0) (br %5 (b3) (b2)))
+  (b2 () (%6 + %4 %1) (%7 call @sl $0 %4 %6) (%8 eq %7 $1) (%9 - %3 1) (%10 + %4 1) (br %8 (b4) (b1 %9 %10)))
+  (b3 () (ret %0))
+  (b4 () (ret %4)))
+; Run program $1 as one process on directory $2: its reply, then its exit code.
+fn ask(S Bytes S)->(+ S Bytes) eff(net):(@px (@s4 "/bin/sh\t-c\t\"$0\" \"$1\"; echo $?\t" $0 "\t" $2) $1)
+; Program, "= what it shows", exact reply; an error reply exits with 1.
+fn lng(Jb Bytes I I)->(+ S I) eff(net) ~ (clamp (- (bytes_len $1) $2) 0 1000000000):
+  (if (>= $2 (bytes_len $1)) (ok $3)
+    (let ((z (@ix $1 (@by "--\n") $2)) (c (@sl $1 $2 z)) (m (+ (@ix c (@by "\n= ") 0) 1)) (e (@to c m 10)) (w (@sl c (+ e 1) (bytes_len c))) (o (@ask (.0 $0) (@sl c 0 m) (@s2 (.1 $0) "/db"))?)
+          (_a (@want (@str (@sl c (+ m 2) e)) o (@s2 (@str w) (if (== (@at w 0) 33) "1\n" "0\n")))?))
+      (@lng $0 $1 (+ z 3) (+ $3 1))))
+fn lang(Jb)->RR eff(net):(let ((n (@lng $0 (@by (@LANG)) 0 0)?)) (ok (@s2 (@i2 n) " programs, exact replies")))
+; Damaged programs: an answer or a refusal, never a crash, and the store stays whole.
+fn lfz(Jb Bytes I I)->(+ S I) eff(net) ~ (clamp $2 0 100000):
+  (if (<= $2 0) (ok $3)
+    (let ((n (bytes_len $1)) (a (@to $1 (@rnd (.2 $0) $2 200 (- n 400)) 10)) (z (@to $1 (+ a (+ 1 (@rnd (.2 $0) $2 201 160))) 10)) (q (@mut (.2 $0) $2 (@sl $1 (+ a 1) z) (@rnd (.2 $0) $2 202 4))) (o (@ask (.0 $0) q (@s2 (.1 $0) "/db"))?) (k (bytes_len o)) (x (@at o (- k 2))) (bad (== (@sl o 0 2) b"2120")))
+      (if (| (& (== x 48) (== bad false)) (& (== x 49) bad)) (@lfz $0 $1 (- $2 1) (+ $3 (if bad 1 0))) (err (@s4 "program " (@str q) " got " (@str o))))))
+fn lfuzz(Jb)->RR eff(net):
+  (let ((n (@lfz $0 (@by (@LANG)) 300 0)?) (z (@ask (.0 $0) (@by "check") (@s2 (.1 $0) "/db"))?) (_a (@want "after damaged programs" z "ok\n0\n")?)) (ok (@s2 "300 damaged programs, store intact, refused " (@i2 n))))
+; Random rows; every query must agree with one pass over them.
+type Qm = (* I I {S S} {S I})            ; matches, sum, rows in order, group counts
+fn qdoc(I I S)->S ~ (clamp (- 80 $1) 0 80):(if (>= $1 80) $2 (@qdoc $0 (+ $1 1) (@s2 $2 (@s6 "put q/" (@i2 $1) " n=" (@i2 (- (@rnd $0 $1 300 60) 20)) " g=" (@s2 (@i2 (@rnd $0 $1 301 4)) "\n")))))
+fn qm(I I I Qm)->Qm ~ (clamp (- 80 $1) 0 80):
+  (if (>= $1 80) $3
+    (let ((v (- (@rnd $0 $1 300 60) 20)) (g (@i2 (@rnd $0 $1 301 4))) (k (@s2 "q/" (@i2 $1))))
+      (@qm $0 (+ $1 1) $2 (if (< v $2) $3 (tup (+ (.0 $3) 1) (+ (.1 $3) v) (map_put (.2 $3) (@s2 (@i2 (- 200 v)) k) (@s4 k "@1 " (@i2 v) "\n")) (map_put (.3 $3) g (+ (get_or (.3 $3) g 0) 1)))))))
+fn top({S S} [S] I S)->S ~ (clamp (- 5 $2) 0 5):(if (>= $2 5) $3 (match (list_get $1 $2) ((_) $3) ((k) (@top $0 $1 (+ $2 1) (@s2 $3 (get_or $0 k ""))))))
+fn grps({S I} [S] I S)->S ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $3) ((k) (@grps $0 $1 (+ $2 1) (@s5 $3 k " " (@i2 (get_or $0 k 0)) "\n"))))
+fn qrun(Jb I)->(+ S I) eff(net) ~ (clamp $1 0 1000):
+  (if (<= $1 0) (ok 0)
+    (let ((x (- (@rnd (.2 $0) $1 302 64) 21)) (s (@s3 "scan q/ n>=" (@i2 x) " ")) (m (@qm (.2 $0) 0 x (tup 0 0 (map_new S S) (map_new S I)))) (none1 (== (.0 m) 0))
+          (o (@ask (.0 $0) (@by (@s6 s "count\n" s "sum n\n" s (@s3 "sort -n limit 5 show n\n" s "count by g"))) (@s2 (.1 $0) "/db"))?)
+          (_a (@want s o (@s5 (@s4 (@i2 (.0 m)) "\n" (@i2 (.1 m)) "\n") (if none1 "none\n" (@top (.2 m) (map_keys (.2 m)) 0 "")) (if (> (.0 m) 5) (@s2 (@i2 (- (.0 m) 5)) " more; raise limit or max, or show fewer fields\n") "") (if none1 "none\n" (@grps (.3 m) (map_keys (.3 m)) 0 "")) "0\n"))?))
+      (@qrun $0 (- $1 1))))
+fn query(Jb)->RR eff(net):
+  (let ((_a (@ask (.0 $0) (@by (@qdoc (.2 $0) 0 "")) (@s2 (.1 $0) "/db"))?) (_b (@qrun $0 60)?)) (ok "60 random filters: counts, sums, top 5 and groups agree"))
+fn LANG()->S:"put t/1 title='fix login' status=open pri=3 tags=[auth]\nput t/2 {title: \"don't stop\", status: blocked, pri: 5, owner: {name: ann}}\nput t/3 title='O'Brien's report, v2' status=done pri=1.5 zip=007\n= every value form\nt/1@1\nt/2@1\nt/3@1\n--\nget t/1, t/2 t/3 t/9\n= names may be separated by commas\nt/1@1 {\"title\":\"fix login\",\"status\":\"open\",\"pri\":3,\"tags\":[\"auth\"]}\nt/2@1 {\"title\":\"don't stop\",\"status\":\"blocked\",\"pri\":5,\"owner\":{\"name\":\"ann\"}}\nt/3@1 {\"title\":\"O'Brien's report, v2\",\"status\":\"done\",\"pri\":1.5,\"zip\":\"007\"}\nt/9 none\n--\nput n/a Call Bob back, he's waiting\nput n/b <<END\nline \"one\"\n  it's two\nEND\nput 'n/c d' 'say ''hi'' now'\nput n/e {\"a\":[1,-2.5e+3,\"\\u00e9\"],\"b\":{}}\nget n/a n/b \"n/c d\" n/e\n= text, long text, odd names, strict JSON\nn/a@2\nn/b@2\n\"n/c d\"@2\nn/e@2\nn/a@2 \"Call Bob back, he's waiting\"\nn/b@2 \"line \\\"one\\\"\\n  it's two\"\n\"n/c d\"@2 \"say 'hi' now\"\nn/e@2 {\"a\":[1,-2.5e+3,\"é\"],\"b\":{}}\n--\nset t/1 status=done owner.name=bob\nadd t/1 visits=1 tags=urgent\nset t/1 tags=null\nadd t/8 hits=2\nget t/1\n= edits\nt/1@3\nt/1@3 {\"visits\":1,\"tags\":[\"auth\",\"urgent\"]}\nt/1@3\nt/8@3 {\"hits\":2} new\nt/1@3 {\"title\":\"fix login\",\"status\":\"done\",\"pri\":3,\"owner\":{\"name\":\"bob\"},\"visits\":1}\n--\nadd t/8 hits=0.1\nadd t/8 hits=0.2\n= decimal sums are exact\nt/8@4 {\"hits\":2.1}\nt/8@4 {\"hits\":2.3}\n--\nset t/1@1 pri=9\n= a stale version is refused with the current value\n! CAS t/1@3 {\"title\":\"fix login\",\"status\":\"done\",\"pri\":3,\"owner\":{\"name\":\"bob\"},\"visits\":1} (line 1, nothing was written)\n--\nget t/1\nput t/7@0 x=1\nput t/1@0 x=1\n= create only when absent; the whole request fails\n! CAS t/1@3 {\"title\":\"fix login\",\"status\":\"done\",\"pri\":3,\"owner\":{\"name\":\"bob\"},\"visits\":1} (line 3, nothing was written)\n--\nput t/7@0 x=1\nset t/7@5 x=2\ndel t/8 t/8\n= a guard sees earlier lines of its own request\nt/7@5\nt/7@5\nt/8 deleted\nt/8 none\n--\ndel t/7@4\n= guarded delete\n! CAS t/7@5 {\"x\":2} (line 1, nothing was written)\n--\nscan t/ status=done|blocked pri>=1.5 title~O sort -pri limit 2 show title,pri\n= filter, sort, limit, projection\nt/2@1 \"don't stop\" 5\nt/1@3 \"fix login\" 3\n1 more; raise limit or max, or show fewer fields\n--\nscan t/* where status = 'done' and pri < 3\nscan t/ owner.name=bob show owner.name, nope\nscan t/ status!=done show status\nscan t/ status=none\nscan t/ owner=null show pri\n= conditions\nt/3@1 {\"title\":\"O'Brien's report, v2\",\"status\":\"done\",\"pri\":1.5,\"zip\":\"007\"}\nt/1@3 \"bob\" null\nt/2@1 \"blocked\"\nt/7@5 null\nnone\nt/3@1 1.5\nt/7@5 null\n--\nscan t/ limit 1 show pri\nscan t/ from t/2 limit 1 show pri\n= paging\nt/1@3 3\nmore: repeat with from t/2\nt/2@1 5\nmore: repeat with from t/3\n--\nscan t/ newest limit 2 show x\nscan t/ sort status desc, -pri show pri\nscan t/ sort x -pri show pri\n= order by version and by two fields\nt/7@5 2\nt/1@3 null\n2 more; raise limit or max, or show fewer fields\nt/1@3 3\nt/3@1 1.5\nt/2@1 5\nt/7@5 null\nt/2@1 5\nt/1@3 3\nt/3@1 1.5\nt/7@5 null\n--\ncount t/\nscan t/ count by status\nscan t/ sum pri\nscan t/ avg pri by status\nscan t/ max pri status=done\nscan t/ min title\nscan t/ sum pri by status sort -sum limit 1\nscan zz/ count\nscan zz/ avg x\nscan zz/ count by x\n= aggregates\n4\nnull 1\nblocked 1\ndone 2\n9.5\nnull null\nblocked 5\ndone 2.25\n3\n\"O'Brien's report, v2\"\nblocked 5\n0\nnull\nnone\n--\nfind \"stop\"\nfind bob waiting in n/ limit 3\n= text search\nt/2 34 {\"title\":\"don't stop\",\"status\":\"blocked\",\"pri\":5,\"owner\":{\"name\":\"ann\"}}\nn/a 68 \"Call Bob back, he's waiting\"\n--\nlink t/1 blocks t/2\nlink t/2 blocks t/3\nwalk t/1 blocks depth 2\nwalk t/3 <blocks\nunlink t/1 blocks t/2\nwalk t/1\n= links\nok\nok\nt/1 blocks t/2\nt/2 blocks t/3\nt/2 blocks t/3\nok\nnone\n--\nvec t/1 [1,0,0]\nvec t/2 [0,1,0]\nnear [0.9,0.1,0] limit 1\n= vectors\nok\nok\nt/1 994 {\"title\":\"fix login\",\"status\":\"done\",\"pri\":3,\"owner\":{\"name\":\"bob\"},\"visits\":1}\n--\nid job-1\nadd t/7 x=5\n= a keyed request\nt/7@8 {\"x\":7}\n--\nid job-1\nadd t/7 x=5\n= its retry does not run again\nalready done; its reply was:\nt/7@8 {\"x\":7}\n--\nat 3\nget t/1 t/7\n= the past\nt/1@3 {\"title\":\"fix login\",\"status\":\"done\",\"pri\":3,\"owner\":{\"name\":\"bob\"},\"visits\":1}\nt/7 none\n--\nat 3\nput t/1 x=1\n= the past is read only\n! READONLY requests with at cannot write; fork from that seq instead (line 2, nothing was written)\n--\nfork try\n= a branch\nok\n--\non try\nset t/7 x=1\n= written on the branch\nt/7@10\n--\nget t/7\n= and not on main\nt/7@8 {\"x\":7}\n--\nmerge try\nget t/7\n= merged\nmerged 1\nt/7@11 {\"x\":1}\n--\non main\nput a 1\non try\nput b 2\n= settings cover the whole request\n! SYNTAX line 3 at `on try`: on, at, id, by and max cover the whole request: give each once, before the first statement; for another branch send another request (nothing was written)\n--\nput a 1\non try\n= a late setting\n! SYNTAX line 2 at `on try`: on, at, id, by and max cover the whole request: give each once, before the first statement; for another branch send another request (nothing was written)\n--\nput u/1 {a: null, b: [null]}\nscan u/ a~nul\nscan u/ b~nul\nscan u/ a=null show b\ndel u/1\n= nothing contains nothing\nu/1@12\nnone\nnone\nu/1@12 [null]\nu/1 deleted\n--\nset t/1 status=done;\n= a semicolon is not stored by accident\n! SYNTAX line 1 at `done;`: ; is not part of the language: start the next statement on a new line, or quote text that ends in ; (nothing was written)\n--\nwalk <blocks t/2\n= arguments the wrong way round\n! SYNTAX line 1 at `<blocks t/2`: the name comes first: walk NAME <REL (nothing was written)\n--\nput t/1 title=fix the login\n= unquoted text\n! SYNTAX line 1 at `the login`: expected field=value; text with spaces needs quotes: field='two words' (nothing was written)\n--\nput t/1 {a: 1\n= an open bracket is never stored as text\n! SYNTAX line 1 at `{a: 1`: this bracket is never closed (nothing was written)\n--\nput t/1 {a: 1 b: 2}\n= a missing comma\n! SYNTAX line 1 at `1 b: 2}`: a comma is missing here, or quote text that contains a space and : or = (nothing was written)\n--\nget t/1\nfetch t/2\n= an unknown verb\n! SYNTAX line 2 at `fetch t/2`: not a statement; a line starts with put set add del get scan count find link unlink walk vec near hist log wait fork merge drop trim stat check help, or a setting: on at id by max; text of several lines needs put NAME <<END (nothing was written)\n--\nscan t/ status=open or pri>2\n= or\n! SYNTAX line 1 at `or pri>2`: or works inside one field, as in status=open|blocked; otherwise use two scans (nothing was written)\n--\nscan t/ count sum pri\n= one result a line\n! SYNTAX line 1 at `sum pri`: this is given twice; use one scan line for each result (nothing was written)\n--\nscan t/ count sort -pri\n= sorting a single number\n! ARGS groups sort by the group field or by the result, as in: sum total by customer sort -sum (line 1, nothing was written)\n--\nadd t/1 title=1\n= add needs a number or a list\n! TYPE title fix login add works on lists and on numbers of up to 18 digits; use set (line 1, nothing was written)\n--\nput m/1 n=1\nput m/2 n=-2.5\nput m/3 n=1\nput m/4 n=10000000001.5\nscan m/ avg n n<100\nscan m/ avg n n>-2\nscan m/ avg n n<0\n= means are rounded\nm/1@13\nm/2@13\nm/3@13\nm/4@13\n-0.1666667\n3333333334.5\n-2.5\n--\nput s/1 n=999999999999999.5\nput s/2 n=0.0001\nscan s/ sum n\n= a sum is exact or refused\ns/1@14\ns/2@14\n\"over 18 digits\"\n--\ncheck\n= whole\nok\n--\n"
+
+; ---- runner ----
+fn case1(S Jb)->RR eff(fs.read net):(case $0 ("model" (@model $1)) ("crash" (@crash $1)) ("procs" (@procs $1)) ("stale" (@stale $1)) ("damage" (@damage $1)) ("proto" (@proto $1)) ("fuzz" (@fuzz $1)) ("lang" (@lang $1)) ("lfuzz" (@lfuzz $1)) ("query" (@query $1)) (_ (err "no such case")))
+fn one(S S S)->Out eff(fs.read net clock):
+  (let ((e (@to (@by $2) 0 58)) (n (@str (@sl (@by $2) 0 e))) (d (@s4 $1 "/" n (@str (@sl (@by $2) (+ e 1) (str_len $2))))) (t (clock_now)) (_m (@px (@s2 "/bin/mkdir\t-p\t" d) b""))
+        (r (@case1 n (tup $0 d (@int1 (@by $2) (+ e 1) 0)))) (ms (@s3 " " (@i2 (- (clock_now) t)) " ms: ")))
+    (match r ((x) (tup 0 (list_new FW) (@by (@s5 "FAIL " $2 ms x "\n")) b"")) ((x) (tup 0 (list_new FW) (@by (@s5 "ok " $2 ms x "\n")) b""))))
+fn JOBS()->S:"crash:1\ncrash:2\ncrash:3\ncrash:4\ncrash:5\ncrash:6\ncrash:7\ncrash:8\nmodel:1\nmodel:2\nmodel:3\nmodel:4\nprocs:1\nprocs:2\nstale:1\ndamage:1\ndamage:2\nfuzz:1\nfuzz:2\nproto:1\nlang:1\nlfuzz:1\nlfuzz:2\nquery:1\nquery:2\n"
+fn oks([Bytes] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) $2) ((l) (@oks $0 (+ $1 1) (+ $2 (if (== (@sl l 0 3) b"6f6b20") 1 0)))))
+fn all(S)->(+ S Out) eff(fs.read net):
+  (let ((exe (match (fs_read "@exe:") ((_) (err (+ S S) "no executable path")) ((b) (ok (+ S S) (@str b))))?) (h (@dir exe)) (t (@s3 h "/check-tmp-" (@i2 (match (fs_read "@rand:32") ((_) 0) ((b) (+ (+ 1 (@at b 0)) (+ (* 256 (@at b 1)) (* 65536 (@at b 2)))))))))
+        (_m (@px (@s2 "/bin/mkdir\t" t) b"")?) (jobs (if (== $0 "") (@JOBS) (@s2 $0 "\n")))
+        (o (@px (@s6 "/usr/bin/xargs\t-P\t6\t-n\t1\t" exe "\tone\t" h "/dripstone\t" t) (@by jobs))?) (l (@lines o 0 (list_new Bytes))) (n (list_len (@lines (@by jobs) 0 (list_new Bytes)))) (k (@oks l 0 0)) (_r (if (== k n) (@px (@s2 "/bin/rm\t-rf\t" t) b"")? b"")))
+    (ok (tup (if (== k n) 0 1) (list_new FW) (bytes_concat o (@by (@s4 (@i2 k) "/" (@i2 n) " passed\n"))) b"")))
+fn cli_main([S])->Out eff(fs.read net clock):
+  (let ((a (get_or $0 1 "")))
+    (case a
+      ("one" (@one (get_or $0 2 "") (get_or $0 3 "") (get_or $0 4 "")))
+      ("bump" (match (@bump (tup (get_or $0 2 "") "" 0) (get_or $0 3 "") (get_or $0 4 "") 12 5000) ((e) (tup 1 (list_new FW) (@by e) b"")) ((_) (tup 0 (list_new FW) b"" b""))))
+      ("hold" (tup 0 (list_new FW) (@hold (tup (get_or $0 2 "") "" 0) (get_or $0 3 "") (get_or $0 4 "")) b""))
+      (_ (match (@all a) ((e) (tup 1 (list_new FW) (@by (@s2 e "\n")) b"")) ((r) r)))))
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] Bytes):(tup $0 (list_new FW) b"")

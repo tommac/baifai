@@ -48,7 +48,8 @@ type TraceSt = (* [S] {S I} I B)
 ; VmCfg: (allow_io, allow_partial, trust_verified_contracts, record_trace, max_steps, max_depth)
 type VmCfg = (* B B B B I I)
 ; VmSt: (arena, tpool_types, tpool_idx, steps, csteps, cdepth, output, mock_cur:(clock_idx,rand_idx), frames, trace)
-type VmSt = (* [ValSlot] [TypeEnt] {Bytes I} I I I S (* I I) [Frame] TraceSt)
+type FsNew = {S (+ U Bytes)}  ; names written or removed since the test started
+type VmSt = (* [ValSlot] [TypeEnt] {Bytes I} I I I S (* I I FsNew) [Frame] TraceSt)
 type EvalRes = (+ (* Diag VmSt) (* I VmSt))
 
 ; --- Serve Daemon State ---
@@ -2199,13 +2200,13 @@ fn r_inst(Bytes I I [S] [Bytes])->(+ Diag (* Inst I)):
       (2
         (let ((rb (@r_blob_idx $0 p1 $4)?))
           (ok (tup (tup dst 2 0 0 0 "" (.0 rb) eo) (.1 rb)))))
-      ((3 21 38 64 65 71 72 82 87 91 112 115 120)
+      ((3 21 38 64 65 71 72 82 87 91 112 115 119 120)
         (let ((ra (@r_operands_n_loop $0 p1 1)?))
           (ok (tup (tup dst op 0 0 0 "" eb (.0 ra)) (.1 ra)))))
-      ((16 17 18 19 20 22 23 24 25 26 27 28 29 30 32 33 34 35 36 37 39 40 66 67 70 83 84 88 90 116)
+      ((16 17 18 19 20 22 23 24 25 26 27 28 29 30 32 33 34 35 36 37 39 40 66 67 70 83 84 88 90 116 118)
         (let ((ra (@r_operands_n_loop $0 p1 2)?))
           (ok (tup (tup dst op 0 0 0 "" eb (.0 ra)) (.1 ra)))))
-      ((41 68 69 85 89)
+      ((41 68 69 85 89 117)
         (let ((ra (@r_operands_n_loop $0 p1 3)?))
           (ok (tup (tup dst op 0 0 0 "" eb (.0 ra)) (.1 ra)))))
       (48
@@ -2516,7 +2517,7 @@ fn r_one_node(Bytes I I [S] [Bytes] Bytes B)->(+ Diag (* Node Bytes I)):
                 (rrt (@r_type_ref bs (.1 rps) $2)?)
                 (ref (@r_u8 bs (.1 rrt))?)
                 (eff (.0 ref)))
-            (if (!= (band eff (bxor 255 0x3f)) 0)
+            (if (!= (band eff (bxor 255 0x7f)) 0)
               (err (@decode_err "unknown effect bitmask"))
               (let ((rsc_n (@r_count bs (.1 ref))?)
                     (rsc (@r_nids_n_loop bs (.1 rsc_n) (.0 rsc_n))?)
@@ -2962,7 +2963,8 @@ fn effect_names_list(I)->[S]:
         (e3 (if (!= (band $0 4) 0) (list_push e2 "fs.read") e2))
         (e4 (if (!= (band $0 8) 0) (list_push e3 "clock") e3))
         (e5 (if (!= (band $0 16) 0) (list_push e4 "rand") e4)))
-    (if (!= (band $0 32) 0) (list_push e5 "net") e5))
+    (if (!= (band $0 64) 0) (list_push (if (!= (band $0 32) 0) (list_push e5 "net") e5) "fs.write")
+      (if (!= (band $0 32) 0) (list_push e5 "net") e5)))
 
 fn str_list_to_json_loop([S] I)->[S]:
   (cfg
@@ -3263,6 +3265,7 @@ fn opcode_name_u(I)->S:
     (86 "map_new") (87 "map_len") (88 "map_get") (89 "map_put") (90 "map_del") (91 "map_keys")
     (96 "call")
     (112 "emit") (113 "clock_now") (114 "rand_i64") (115 "fs_read") (116 "net_call")
+    (117 "fs_write") (118 "fs_rename") (119 "fs_remove")
     (120 "assert") (127 "hole")
     (_ "unknown"))
 
@@ -4826,6 +4829,12 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
         (let ((r0 (@chk_expect_opd $0 o0 ts $2 $3 $4 $5 $6 $7 $8 $9))
               (r1 (@chk_expect_opd (.0 r0) o1 tby $2 $3 $4 $5 $6 $7 $8 $9)))
           (tup (.0 r1) trsb 32)))
+      ((117 118 119)
+        (let ((r0 (@chk_expect_opd $0 o0 ts $2 $3 $4 $5 $6 $7 $8 $9))
+              (c1 (if (== op 119) (.0 r0) (.0 (@chk_expect_opd (.0 r0) o1 (if (== op 117) tby ts) $2 $3 $4 $5 $6 $7 $8 $9))))
+              (c2 (if (== op 117) (.0 (@chk_expect_opd c1 o2 tb $2 $3 $4 $5 $6 $7 $8 $9)) c1))
+              (ri (@chk_intern_ty c2 17 (list I ts tb))))
+          (tup (.0 ri) (.1 ri) 64)))
       (120
         (let ((r0 (@chk_expect_opd $0 o0 tb $2 $3 $4 $5 $6 $7 $8 $9))
               (ctx1 (.0 r0))
@@ -5276,10 +5285,10 @@ fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
               (mock_mask (if (== (.1 $1) 1)
                            (bor
                              (bor (match (.0 mks) ((_) 0) ((_) 8)) (match (.1 mks) ((_) 0) ((_) 16)))
-                             (bor (if (> (map_len (.2 mks)) 0) 4 0) (if (> (map_len (.3 mks)) 0) 32 0)))
+                             (bor (if (> (map_len (.2 mks)) 0) 68 0) (if (> (map_len (.3 mks)) 0) 32 0)))
                            0))
-              (beff (band beff0 (bxor 63 mock_mask)))
-              (unperm (band beff (bxor 63 eff_decl)))
+              (beff (band beff0 (bxor 127 mock_mask)))
+              (unperm (band beff (bxor 127 eff_decl)))
               (c8 (if (!= unperm 0)
                     (let ((un_list (@effect_names_list unperm))
                           (msg (str_concat "body uses undeclared effect(s): " (@str_join_comma_loop un_list (list_len un_list))))
@@ -6351,7 +6360,7 @@ fn arena_init(PrimTys)->[ValSlot]:
     (@arena_init_u8_loop a0 256 tu toi))
 
 fn vm_state_new(TypePool PrimTys)->VmSt:
-  (tup (@arena_init $1) (.0 $0) (.1 $0) 0 0 0 "" (tup 0 0) (list Frame) (tup (list S) (map_new S I) 0 false))
+  (tup (@arena_init $1) (.0 $0) (.1 $0) 0 0 0 "" (tup 0 0 (map_new S (+ U Bytes))) (list Frame) (tup (list S) (map_new S I) 0 false))
 
 fn vm_push_slot(VmSt ValSlot)->(* VmSt I):
   (let ((ar (.0 $0))
@@ -7532,7 +7541,7 @@ fn vm_next_clock(VmSt Mocks)->(* (+ U I) VmSt):
             (cidx (.0 mc))
             (n (list_len seq))
             (val (if (<= n 0) 0 (@get_i seq (if (< cidx (w- n 1)) cidx (w- n 1)))))
-            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (w+ cidx 1) (.1 mc)) (.8 $0) (.9 $0))))
+            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (w+ cidx 1) (.1 mc) (.2 mc)) (.8 $0) (.9 $0))))
         (tup (some (+ U I) val) st1))))
 
 fn vm_next_rand(VmSt Mocks)->(* (+ U I) VmSt):
@@ -7543,8 +7552,27 @@ fn vm_next_rand(VmSt Mocks)->(* (+ U I) VmSt):
             (ridx (.1 mc))
             (n (list_len seq))
             (val (if (<= n 0) 0 (@get_i seq (if (< ridx (w- n 1)) ridx (w- n 1)))))
-            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (.0 mc) (w+ ridx 1)) (.8 $0) (.9 $0))))
+            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (.0 mc) (w+ ridx 1) (.2 mc)) (.8 $0) (.9 $0))))
         (tup (some (+ U I) val) st1))))
+
+fn fs_look(FsNew {S Bytes} S)->(+ U Bytes):(match (map_get $0 $2) ((_) (map_get $1 $2)) ((c) c))
+fn fs_path_ok(S)->B:(match (byte_at (str_to_bytes $0) 0) ((_) false) ((c) (!= c 64)))
+; The host contract of fs_write (117), fs_rename (118) and fs_remove (119) on mocked files, whose names are exact keys.
+fn fs_change(FsNew {S Bytes} I S S Bytes B)->(+ S (* FsNew B)):
+  (let ((p (str_to_bytes $3))
+        (old (@fs_look $0 $1 $3))
+        (here (match old ((_) false) ((_) true)))
+        (bad "E_PATH: not a writable path")
+        (gone (none (+ U Bytes))))
+    (if (| (! (@fs_path_ok $3)) (& (== $2 118) (! (@fs_path_ok $4)))) (err bad)
+      (if (== $2 117)
+        (if (& (> (bytes_len $5) 0) (== (match (byte_at p (- (bytes_len p) 1)) ((_) 0) ((c) c)) 47)) (err bad)
+          (if (& here (! $6)) (ok (tup $0 false)) (ok (tup (map_put $0 $3 (some (+ U Bytes) $5)) true))))
+        (if (! here) (ok (tup $0 false))
+          (if (== $2 119) (ok (tup (map_put $0 $3 gone) true))
+            (match (@fs_look $0 $1 $4)
+              ((_) (ok (tup (map_put (map_put $0 $3 gone) $4 old) true)))
+              ((_) (err "E_EXISTS: target name is taken"))))))))
 
 fn find_inst_by_dst_in_insts([Inst] I I)->(+ U Inst):
   (cfg
@@ -8064,7 +8092,7 @@ fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp
                 (key (@val_str (.0 st1) (.1 rk)))
                 (fs_map (.2 mocks)))
             (if (> (map_len fs_map) 0)
-              (match (map_get fs_map key)
+              (match (@fs_look (.2 (.7 st1)) fs_map key)
                 ((_)
                   (let ((rv (@vm_mk_sum st1 0 tob 0)))
                     (ok (tup (.1 rv) (.0 rv)))))
@@ -8092,6 +8120,29 @@ fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp
                     (ok (tup (.1 rv) (.0 rv))))))
               (let ((fp (@vm_fail st1 $2 $3 "E_CAPABILITY" "capability 'net' not granted and no test mock provided" (@mk_coord_inst (.0 $6) (.5 $6) dst "net_call") (list Opd o0 o1) $6))
                     (d1 (@diag_with_detail (.0 fp) "capability" "\"net\"")))
+                (err (tup d1 (.1 fp)))))))
+        ((117 118 119)
+          (let ((ra (@vm_read_opd $1 $6 o0 prims))
+                (rb (@vm_read_opd (.0 ra) $6 o1 prims))
+                (rc (@vm_read_opd (.0 rb) $6 o2 prims))
+                (st1 (.0 rc))
+                (ar (.0 st1)))
+            (if (> (map_len (.2 mocks)) 0)
+              (let ((mc (.7 st1))
+                    (ri (@vm_intern_ty st1 17 (list I (.4 prims) (.1 prims)))))
+                (match (@fs_change (.2 mc) (.2 mocks) op (@val_str ar (.1 ra)) (if (== op 118) (@val_str ar (.1 rb)) "")
+                         (if (== op 117) (@val_bytes ar (.1 rb)) b"") (if (== op 117) (@val_bool ar (.1 rc)) false))
+                  ((e)
+                    (let ((rs (@vm_mk_str (.0 ri) e prims))
+                          (rv (@vm_mk_sum (.0 rs) 0 (.1 ri) (.1 rs))))
+                      (ok (tup (.1 rv) (.0 rv)))))
+                  ((d)
+                    (let ((s2 (.0 ri))
+                          (s3 (tup (.0 s2) (.1 s2) (.2 s2) (.3 s2) (.4 s2) (.5 s2) (.6 s2) (tup (.0 mc) (.1 mc) (.0 d)) (.8 s2) (.9 s2)))
+                          (rv (@vm_mk_sum s3 1 (.1 ri) (@bool_h (.1 d)))))
+                      (ok (tup (.1 rv) (.0 rv)))))))
+              (let ((fp (@vm_fail st1 $2 $3 "E_CAPABILITY" "capability 'fs.write' not granted and no test mock provided" (@mk_coord_inst (.0 $6) (.5 $6) dst (@opcode_name_u op)) ops $6))
+                    (d1 (@diag_with_detail (.0 fp) "capability" "\"fs.write\"")))
                 (err (tup d1 (.1 fp)))))))
         (120
           (let ((rc (@vm_read_opd $1 $6 o0 prims))

@@ -42,10 +42,23 @@ Every executable region (`pre`, `post`, `dec`, `body`) contains one or more basi
 
 ## 4. Effects, Capabilities, and Test Mocks
 
-Effects: `"diverge"`, `"io.out"`, `"fs.read"`, `"clock"`, `"rand"`, `"net"`.
+Effects: `"diverge"`, `"io.out"`, `"fs.read"`, `"fs.write"`, `"clock"`, `"rand"`, `"net"`.
+
+`fs.write` has three instructions. Each returns `(+ str bool)` and returns only after the change is on the drive:
+
+| Instruction | True | False |
+|---|---|---|
+| `fs_write(path, bytes, replace)` | the whole file is stored under that name | `replace` is false and the name is taken; nothing changed |
+| `fs_rename(from, to)` | moved to a free name | `from` does not exist |
+| `fs_remove(path)` | removed (a file or an empty directory) | it did not exist |
+
+- A name never shows part of a file, and of several processes creating one name exactly one gets true. A path that ends in `/` with empty bytes makes a directory. Parent directories are not created.
+- Errors start with a code: `E_PATH`, `E_EXISTS` (the new name is taken), `E_IO` and `E_NOT_EMPTY` mean nothing changed. `E_UNSURE` means the name is in place but the last flush failed. Without the capability the program traps with `E_CAPABILITY`.
+- Only the C host ([baifai_fs.h](../runtime/baifai_fs.h)) writes to a disk. `BAIFAI_FS_FLUSH=os` skips the drive's own cache: faster, and safe when the process dies, but not when the power does. `fs_remove` is not flushed.
 
 - Contracts (`pre`, `post`, `dec`) MUST be pure (`eff = []`) and terminating.
 - `test` declarations MAY attach `"mocks": {"clock": [...], "rand": [...], "fs": {...}, "net": {...}}`, discharging mocked capability effects deterministically without host permissions.
+- A non-empty `fs` mock also serves `fs.write`: writes change the mock and later reads see them. Names are exact keys. `@dir:` listings in a mock do not follow writes.
 
 ## 5. First-Class Typed Holes (`hole`)
 

@@ -5145,6 +5145,30 @@ impl<'a> RegionBuilder<'a> {
                     Type::Sum(vec![Type::Str, Type::Bytes]),
                 ));
             }
+            "fs_write" => {
+                exact(3)?;
+                let p = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                let r = self.lower_expr(&args[2], locals)?;
+                return Ok(self.emit(
+                    InstOp::FsWrite(p, b, r),
+                    Type::Sum(vec![Type::Str, Type::Bool]),
+                ));
+            }
+            "fs_rename" => {
+                exact(2)?;
+                let a = self.lower_expr(&args[0], locals)?;
+                let b = self.lower_expr(&args[1], locals)?;
+                return Ok(self.emit(
+                    InstOp::FsRename(a, b),
+                    Type::Sum(vec![Type::Str, Type::Bool]),
+                ));
+            }
+            "fs_remove" => {
+                exact(1)?;
+                let p = self.lower_expr(&args[0], locals)?;
+                return Ok(self.emit(InstOp::FsRemove(p), Type::Sum(vec![Type::Str, Type::Bool])));
+            }
             "assert" => {
                 exact(1)?;
                 let c = self.lower_expr(&args[0], locals)?;
@@ -6381,6 +6405,16 @@ impl<'a> RegionBuilder<'a> {
             "rand_i64" => Ok(RawInstOp::Resolved(InstOp::RandI64)),
             "fs_read" => Ok(RawInstOp::Resolved(InstOp::FsRead(op_arg(0)?))),
             "net_call" => Ok(RawInstOp::Resolved(InstOp::NetCall(op_arg(0)?, op_arg(1)?))),
+            "fs_write" => Ok(RawInstOp::Resolved(InstOp::FsWrite(
+                op_arg(0)?,
+                op_arg(1)?,
+                op_arg(2)?,
+            ))),
+            "fs_rename" => Ok(RawInstOp::Resolved(InstOp::FsRename(
+                op_arg(0)?,
+                op_arg(1)?,
+            ))),
+            "fs_remove" => Ok(RawInstOp::Resolved(InstOp::FsRemove(op_arg(0)?))),
             "assert" => Ok(RawInstOp::Resolved(InstOp::Assert(op_arg(0)?))),
             "hole" => {
                 let hid = args
@@ -7307,6 +7341,7 @@ fn parse_optional_effects(r: &mut FormReader) -> Result<Effects, Diagnostic> {
                 "clock" => Effect::Clock,
                 "rand" => Effect::Rand,
                 "net" => Effect::Net,
+                "fs.write" => Effect::FsWrite,
                 other => return Err(syntax_err(it.span(), format!("unknown effect '{other}'"))),
             };
             effs.insert(e);

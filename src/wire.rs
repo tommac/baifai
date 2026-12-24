@@ -225,7 +225,7 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
         "add" | "sub" | "mul" | "div" | "mod" | "wadd" | "wsub" | "wmul" | "bit_and" | "bit_or"
         | "bit_xor" | "shl" | "shr" | "ushr" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and"
         | "or" | "str_concat" | "bytes_concat" | "byte_at" | "list_push" | "list_get"
-        | "map_get" | "map_del" | "net_call" => {
+        | "map_get" | "map_del" | "net_call" | "fs_rename" => {
             exact(2)?;
             let a = parse_operand(&args[0])?;
             let b = parse_operand(&args[1])?;
@@ -260,12 +260,13 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
                 "map_get" => InstOp::MapGet(a, b),
                 "map_del" => InstOp::MapDel(a, b),
                 "net_call" => InstOp::NetCall(a, b),
+                "fs_rename" => InstOp::FsRename(a, b),
                 _ => unreachable!(),
             };
             RawInstOp::Resolved(resolved)
         }
         "neg" | "not" | "str_len" | "bytes_len" | "str_to_bytes" | "bytes_to_str" | "list_len"
-        | "map_len" | "map_keys" | "emit" | "fs_read" | "assert" => {
+        | "map_len" | "map_keys" | "emit" | "fs_read" | "fs_remove" | "assert" => {
             exact(1)?;
             let a = parse_operand(&args[0])?;
             let resolved = match op_name {
@@ -280,12 +281,13 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
                 "map_keys" => InstOp::MapKeys(a),
                 "emit" => InstOp::Emit(a),
                 "fs_read" => InstOp::FsRead(a),
+                "fs_remove" => InstOp::FsRemove(a),
                 "assert" => InstOp::Assert(a),
                 _ => unreachable!(),
             };
             RawInstOp::Resolved(resolved)
         }
-        "sel" | "str_slice" | "bytes_slice" | "list_set" | "map_put" => {
+        "sel" | "str_slice" | "bytes_slice" | "list_set" | "map_put" | "fs_write" => {
             exact(3)?;
             let a = parse_operand(&args[0])?;
             let b = parse_operand(&args[1])?;
@@ -296,6 +298,7 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
                 "bytes_slice" => InstOp::BytesSlice(a, b, c),
                 "list_set" => InstOp::ListSet(a, b, c),
                 "map_put" => InstOp::MapPut(a, b, c),
+                "fs_write" => InstOp::FsWrite(a, b, c),
                 _ => unreachable!(),
             };
             RawInstOp::Resolved(resolved)

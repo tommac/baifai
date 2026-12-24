@@ -2463,7 +2463,10 @@ fn try_prove_by_total_ssa_composition(node: &Node, module: &Module) -> bool {
                 | InstOp::ClockNow
                 | InstOp::RandI64
                 | InstOp::FsRead(_)
-                | InstOp::NetCall(_, _) => return false,
+                | InstOp::NetCall(_, _)
+                | InstOp::FsWrite(_, _, _)
+                | InstOp::FsRename(_, _)
+                | InstOp::FsRemove(_) => return false,
                 InstOp::Call(target, _) => {
                     let CallTarget::Node(cid) = target else {
                         return false;
