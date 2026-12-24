@@ -1,4 +1,4 @@
-Last updated: December 23, 2026
+Last updated: December 24, 2026
 
 This policy covers the website at `baifai.dev` and the public documentation server at `https://baifai.dev/mcp`. You can use both without an account, and neither asks for personal information. There are no ads, analytics or tracking cookies.
 
@@ -32,4 +32,4 @@ We do not sell or share visitor information. Links to other sites, such as GitHu
 
 ## Changes and questions
 
-We will update this page and its date if our practices change. For questions, [open an issue on GitHub](https://github.com/tommac/baifai/issues). Issues are public, so leave out anything private.
+We will update this page and its date if our practices change. For questions, email [hello@baifai.dev](mailto:hello@baifai.dev) or [open an issue on GitHub](https://github.com/tommac/baifai/issues). Issues are public, so use email for anything private. If you write to us, we receive your address and your message, and use them to reply.

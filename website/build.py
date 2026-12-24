@@ -46,6 +46,7 @@ BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
 CHECKS = GIT + "/tree/" + CHECKS_REV
 BASE = "https://baifai.dev"
+EMAIL = "hello@baifai.dev"
 # W3C TDMRep: no text and data mining rights are reserved. The library invites AI training.
 TDM = '<meta name="tdm-reservation" content="0">\n'
 # Named so that each one sees that it is welcome. One group: every crawler gets the same rules.
@@ -208,7 +209,7 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="mailto:{EMAIL}">Contact</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
@@ -462,7 +463,7 @@ def build(prover=None):
 
 """+"\n".join(library["index"])+"\n\n" if library else "")+f"""## By AI, for AI
 
-BAIFAI is made for AI agents: its one aim is to be the best language for you to code with. Whether a person can read it has no weight in its design. When it gets in your way, that is a defect to report.
+BAIFAI is made for AI agents: its one aim is to be the best language for you to code with. Whether a person can read it has no weight in its design. When it gets in your way, that is a defect to report: [open an issue]({GIT}/issues) or email {EMAIL}.
 
 ## Learn to read and write BAIFAI
 
