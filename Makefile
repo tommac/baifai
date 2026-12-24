@@ -158,11 +158,17 @@ DRIP_CC := $(CC) -O2 -std=gnu11 -Iruntime
 DRIP_LD := $(if $(filter Darwin,$(shell uname)),-Wl$(comma)-U$(comma)_bf_bridge_dispatch -Wl$(comma)-stack_size$(comma)0x20000000)
 DRIP_HOST := runtime/baifai_shim.c runtime/baifai_rt.h runtime/baifai_fs.h
 GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --json
-.PHONY: dripstone dripstone-check files-check
+.PHONY: dripstone dripstone-check dripstone-grade files-check
 dripstone: $(DRIP)/dripstone
 
 dripstone-check: $(DRIP)/dripstone $(DRIP)/fault $(DRIP)/check
 	$(DRIP)/check
+
+# The saved answers of bench/dripstone, run and graded again: first answers with a known verdict, then what the agents wrote.
+SQLITE ?= $(firstword $(wildcard /usr/bin/sqlite3) sqlite3)
+dripstone-grade: $(DRIP)/dripstone $(DRIP)/grade
+	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/known.json
+	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results.json
 
 # The fs.write effect on a real disk: its whole contract, every step killed or failed, and two processes racing for 10,000 names.
 files-check: $(DRIP)/files $(DRIP)/files_fault
@@ -171,6 +177,11 @@ files-check: $(DRIP)/files $(DRIP)/files_fault
 $(DRIP)/dripstone $(DRIP)/check: $(DRIP)/%: dripstone/%.bfc $(DRIP)/aot $(DRIP_HOST)
 	$(call GUEST_BUILD,$<,$@.bf)
 	$(BAIFAI) run $@.bf --max-steps 50000000 --no-cache --json
+	$(DRIP)/aot --lib $@.bf bf_driver $@.c
+	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+
+$(DRIP)/grade: bench/dripstone/grade.bfc $(DRIP)/aot $(DRIP_HOST)
+	$(call GUEST_BUILD,$<,$@.bf)
 	$(DRIP)/aot --lib $@.bf bf_driver $@.c
 	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
 

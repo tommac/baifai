@@ -1,0 +1,27 @@
+CREATE TABLE customer(id TEXT PRIMARY KEY, name TEXT NOT NULL, plan TEXT NOT NULL, -- free, pro, enterprise
+  seats INTEGER, country TEXT, email TEXT, version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE staff(id TEXT PRIMARY KEY, name TEXT NOT NULL, team TEXT, shift TEXT, version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE ticket(id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, -- open, waiting, closed
+  priority INTEGER, -- 1 to 5, 5 is most urgent
+  customer_id TEXT REFERENCES customer(id), assignee_id TEXT REFERENCES staff(id), hours REAL, version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE ticket_tag(ticket_id INTEGER REFERENCES ticket(id) ON DELETE CASCADE, tag TEXT, PRIMARY KEY(ticket_id, tag));
+CREATE TABLE ticket_link(from_id INTEGER REFERENCES ticket(id) ON DELETE CASCADE, rel TEXT, -- blocks, duplicate_of
+  to_id INTEGER REFERENCES ticket(id) ON DELETE CASCADE, PRIMARY KEY(from_id, rel, to_id));
+CREATE TABLE article(id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT, version INTEGER NOT NULL DEFAULT 1);
+CREATE VIRTUAL TABLE article_fts USING fts5(title, body, content='article', content_rowid='id'); -- kept current by triggers
+CREATE TABLE credit(customer_id TEXT PRIMARY KEY REFERENCES customer(id), balance REAL NOT NULL, version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE history(seq INTEGER PRIMARY KEY, entity TEXT, entity_id TEXT, version INTEGER, data TEXT, changed_at TEXT); -- triggers add the row as JSON after every insert and update, so it also holds the current version
+CREATE TABLE request_key(key TEXT PRIMARY KEY); -- keys of requests that must not run twice
+CREATE TRIGGER customer_ai AFTER INSERT ON customer BEGIN INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('customer',NEW.id,NEW.version,json_object('id',NEW.id,'name',NEW.name,'plan',NEW.plan,'seats',NEW.seats,'country',NEW.country,'email',NEW.email),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER customer_au AFTER UPDATE ON customer BEGIN UPDATE customer SET version=OLD.version+1 WHERE id=NEW.id; INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('customer',NEW.id,OLD.version+1,json_object('id',NEW.id,'name',NEW.name,'plan',NEW.plan,'seats',NEW.seats,'country',NEW.country,'email',NEW.email),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER staff_ai AFTER INSERT ON staff BEGIN INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('staff',NEW.id,NEW.version,json_object('id',NEW.id,'name',NEW.name,'team',NEW.team,'shift',NEW.shift),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER staff_au AFTER UPDATE ON staff BEGIN UPDATE staff SET version=OLD.version+1 WHERE id=NEW.id; INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('staff',NEW.id,OLD.version+1,json_object('id',NEW.id,'name',NEW.name,'team',NEW.team,'shift',NEW.shift),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER ticket_ai AFTER INSERT ON ticket BEGIN INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('ticket',NEW.id,NEW.version,json_object('id',NEW.id,'title',NEW.title,'status',NEW.status,'priority',NEW.priority,'customer_id',NEW.customer_id,'assignee_id',NEW.assignee_id,'hours',NEW.hours),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER ticket_au AFTER UPDATE ON ticket BEGIN UPDATE ticket SET version=OLD.version+1 WHERE id=NEW.id; INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('ticket',NEW.id,OLD.version+1,json_object('id',NEW.id,'title',NEW.title,'status',NEW.status,'priority',NEW.priority,'customer_id',NEW.customer_id,'assignee_id',NEW.assignee_id,'hours',NEW.hours),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER article_ai AFTER INSERT ON article BEGIN INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('article',NEW.id,NEW.version,json_object('id',NEW.id,'title',NEW.title,'body',NEW.body),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER article_au AFTER UPDATE ON article BEGIN UPDATE article SET version=OLD.version+1 WHERE id=NEW.id; INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('article',NEW.id,OLD.version+1,json_object('id',NEW.id,'title',NEW.title,'body',NEW.body),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER credit_ai AFTER INSERT ON credit BEGIN INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('credit',NEW.customer_id,NEW.version,json_object('customer_id',NEW.customer_id,'balance',NEW.balance),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER credit_au AFTER UPDATE ON credit BEGIN UPDATE credit SET version=OLD.version+1 WHERE customer_id=NEW.customer_id; INSERT INTO history(entity,entity_id,version,data,changed_at) VALUES('credit',NEW.customer_id,OLD.version+1,json_object('customer_id',NEW.customer_id,'balance',NEW.balance),strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+CREATE TRIGGER article_fi AFTER INSERT ON article BEGIN INSERT INTO article_fts(rowid,title,body) VALUES(NEW.id,NEW.title,NEW.body); END;
+CREATE TRIGGER article_fd AFTER DELETE ON article BEGIN INSERT INTO article_fts(article_fts,rowid,title,body) VALUES('delete',OLD.id,OLD.title,OLD.body); END;
+CREATE TRIGGER article_fu AFTER UPDATE OF title,body ON article BEGIN INSERT INTO article_fts(article_fts,rowid,title,body) VALUES('delete',OLD.id,OLD.title,OLD.body); INSERT INTO article_fts(rowid,title,body) VALUES(NEW.id,NEW.title,NEW.body); END;

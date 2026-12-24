@@ -20,7 +20,7 @@ The [BAIFAI and Rattle comparison](verified/README.md) uses a separate version 2
 
 ## Dripstone against SQL
 
-The [database comparison](dripstone/README.md) gave agents the same tasks with Dripstone's request language and with SQL on SQLite. It records accuracy and provider tokens on first attempts. It is a fixed record with no replay, and no build runs it.
+The [database comparison](dripstone/README.md) gave agents the same tasks with Dripstone's request language and with SQL on SQLite. It records accuracy and provider tokens on first attempts. Run `make dripstone-grade` to run the saved answers again and check every verdict. It calls no model, and ordinary builds do not include it.
 
 ## Pilot results
 

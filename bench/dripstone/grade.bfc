@@ -1,0 +1,329 @@
+!bf2 dripstone_grade
+; Runs every saved request again on a fresh copy of the starting data and grades it against key.json. See README.md.
+; grade DRIPSTONE SQLITE3 DIRECTORY RESULTS: exit 0 when every verdict agrees with the one in RESULTS.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type Num = (* B I)                       ; is it a number | in millionths
+type Cell = (* B S)                      ; is it text | the text, or the JSON as written
+type St = {S S}                          ; every record, field, list item and link -> its value
+type Cx = (* S S S S)                    ; dripstone, sqlite3, directory of prepared databases, directory of the database in use
+type V = (* B B B)                       ; right | data damaged | right rows among others
+
+fn by(S)->Bytes:(str_to_bytes $0)
+fn str(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((v) v))
+fn sl(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn i2(I)->S:(i64_to_str $0)
+fn s2(S S)->S:(str_concat $0 $1)
+fn s3(S S S)->S:(@s2 (@s2 $0 $1) $2)
+fn s4(S S S S)->S:(@s2 (@s2 $0 $1) (@s2 $2 $3))
+fn s5(S S S S S)->S:(@s2 (@s4 $0 $1 $2 $3) $4)
+fn s6(S S S S S S)->S:(@s2 (@s4 $0 $1 $2 $3) (@s2 $4 $5))
+fn pre(S S)->B:(== (@sl (@by $0) 0 (str_len $1)) (@by $1))
+; Next index of byte $2 at or after $1, else the length.
+fn to(Bytes I I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 le ^0 0) (br %4 (b4) (b2)))
+  (b2 () (%5 call @at $0 %3) (%6 eq %5 $2) (br %6 (b4) (b3)))
+  (b3 () (%7 - %2 1) (%8 + %3 1) (jmp (b1 %7 %8)))
+  (b4 () (ret %3)))
+; Text up to byte $1, and the text after it.
+fn cut(S I)->(* S S):(let ((b (@by $0)) (i (@to b 0 $1))) (tup (@str (@sl b 0 i)) (@str (@sl b (+ i 1) (bytes_len b)))))
+fn split(Bytes I I [S])->[S] ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (if (>= $1 (bytes_len $0)) $3 (let ((e (@to $0 $1 $2))) (@split $0 (+ e 1) $2 (list_push $3 (@str (@sl $0 $1 e))))))
+fn lines(Bytes)->[S]:(@split $0 0 10 (list_new S))
+fn words(S)->[S]:(@split (@by $0) 0 32 (list_new S))
+
+; ---- JSON, kept as the bytes that spell it ----
+fn ws(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(let ((c (@at $0 $1))) (if (if (< c 0) false (<= c 32)) (@ws $0 (+ $1 1)) $1))
+; End of the string whose text starts at $1, or -1.
+fn qe(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(let ((c (@at $0 $1))) (if (< c 0) -1 (if (== c 34) (+ $1 1) (@qe $0 (+ $1 (if (== c 92) 2 1))))))
+fn dig(I)->B:(& (>= $0 48) (<= $0 57))
+fn ne(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((c (@at $0 $1))) (if (| (@dig c) (| (| (== c 43) (== c 45)) (| (== c 46) (| (== c 69) (== c 101))))) (@ne $0 (+ $1 1)) $1))
+fn lit(Bytes I S)->I:(let ((e (+ $1 (str_len $2)))) (if (== (@sl $0 $1 e) (@by $2)) e -1))
+; End of the value at $1, or -1 when there is none.
+fn ve(Bytes I)->I ~ (* 2 (clamp (- (bytes_len $0) $1) 0 4294967296)):
+  (let ((c (@at $0 $1)))
+    (case c
+      (34 (@qe $0 (+ $1 1)))
+      (123 (@me $0 (@ws $0 (+ $1 1)) 125 true))
+      (91 (@me $0 (@ws $0 (+ $1 1)) 93 true))
+      (116 (@lit $0 $1 "true"))
+      (102 (@lit $0 $1 "false"))
+      (110 (@lit $0 $1 "null"))
+      (_ (if (| (== c 45) (@dig c)) (@ne $0 (+ $1 1)) -1))))
+; End of the members from $1 on, closed by byte $2; $3: may it close here?
+fn me(Bytes I I B)->I ~ (+ 1 (* 2 (clamp (- (bytes_len $0) $1) 0 4294967296))):
+  (if (if $3 (== (@at $0 $1) $2) false) (+ $1 1)
+    (let ((k (if (== $2 93) $1 (if (== (@at $0 $1) 34) (@qe $0 (+ $1 1)) -1)))
+          (n (if (< k 0) -1 (@ws $0 k)))
+          (v (if (== $2 93) $1 (if (< n 0) -1 (if (== (@at $0 n) 58) (@ws $0 (+ n 1)) -1))))
+          (e (if (< v 0) -1 (@ve $0 v)))
+          (z (if (< e 0) -1 (@ws $0 e)))
+          (c (if (< z 0) -1 (@at $0 z))))
+      (if (< c 0) -1 (if (== c $2) (+ z 1) (if (== c 44) (@me $0 (@ws $0 (+ z 1)) $2 false) -1)))))
+; The items of an array; of an object, each name and then its value.
+fn kids1(Bytes I [Bytes])->[Bytes] ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((i (@ws $0 $1)) (c (@at $0 i)))
+    (if (| (== c 44) (== c 58)) (@kids1 $0 (+ i 1) $2)
+      (let ((e (if (| (< c 0) (| (== c 93) (== c 125))) -1 (@ve $0 i)))) (if (<= e i) $2 (@kids1 $0 e (list_push $2 (@sl $0 i e)))))))
+fn kids(Bytes)->[Bytes]:(@kids1 $0 1 (list_new Bytes))
+fn el([Bytes] I)->Bytes:(get_or $0 $1 b"")
+fn fld1([Bytes] Bytes I)->Bytes ~ (clamp (- (list_len $0) $2) 0 4294967296):
+  (match (list_get $0 $2) ((_) b"") ((k) (if (== k $1) (@el $0 (+ $2 1)) (@fld1 $0 $1 (+ $2 2)))))
+; Field $1 of an object, or empty.
+fn fld(Bytes S)->Bytes:(@fld1 (@kids $0) (@by (@s3 "\"" $1 "\"")) 0)
+fn hex(Bytes I I I)->I ~ (clamp $2 0 4):(if (<= $2 0) $3 (let ((c (@at $0 $1))) (@hex $0 (+ $1 1) (- $2 1) (+ (* 16 $3) (if (< c 58) (- c 48) (- (bor c 32) 87))))))
+fn utf(I)->Bytes:
+  (if (< $0 128) (u8_list_to_bytes (list I $0))
+    (if (< $0 2048) (u8_list_to_bytes (list I (+ 192 (/ $0 64)) (+ 128 (% $0 64)))) (u8_list_to_bytes (list I (+ 224 (/ $0 4096)) (+ 128 (% (/ $0 64) 64)) (+ 128 (% $0 64))))))
+; Resolve the escapes from $1 on. A character written as a surrogate pair is not resolved.
+fn unq(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((e (@to $0 $1 92)) (o (bytes_concat $2 (@sl $0 $1 e))) (c (@at $0 (+ e 1))))
+    (if (>= e (bytes_len $0)) o
+      (if (== c 117) (@unq $0 (+ e 6) (bytes_concat o (@utf (@hex $0 (+ e 2) 4 0))))
+        (@unq $0 (+ e 2) (bytes_concat o (@utf (case c (110 10) (116 9) (114 13) (98 8) (102 12) (_ c))))))))
+fn txt(Bytes)->S:(@str (@unq (@sl $0 1 (- (bytes_len $0) 1)) 0 b""))
+fn isq(Bytes)->B:(== (@at $0 0) 34)
+fn yes(Bytes)->B:(== $0 (@by "true"))
+
+fn digs(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(if (@dig (@at $0 $1)) (@digs $0 (+ $1 1)) $1)
+fn whole(Bytes I I I)->I ~ (clamp (- $2 $1) 0 100):(if (>= $1 $2) $3 (@whole $0 (+ $1 1) $2 (+ (* $3 10) (- (@at $0 $1) 48))))
+fn frac(Bytes I I I)->I ~ (clamp $2 0 6):
+  (let ((c (@at $0 $1)) (d (if (@dig c) (- c 48) 0))) (if (<= $2 0) (+ $3 (if (>= d 5) 1 0)) (@frac $0 (+ $1 1) (- $2 1) (+ (* $3 10) d))))
+; A decimal number, rounded to millionths. One with an exponent or more than 12 digits before the point is compared as text.
+fn num(S)->Num:
+  (let ((b (@by $0)) (neg (== (@at b 0) 45)) (i (if neg 1 0)) (p (@digs b i)) (n (bytes_len b)) (no (tup false 0)))
+    (if (| (== p i) (> (- p i) 12)) no
+      (let ((good (| (== p n) (& (== (@at b p) 46) (== (@digs b (+ p 1)) n)))) (v (+ (* 1000000 (@whole b i p 0)) (@frac b (+ p 1) 6 0)))) (if good (tup true (if neg (- 0 v) v)) no))))
+; One spelling for each value, so that 2.50 and 2.5 are the same.
+fn canon(Bytes)->S:(if (@isq $0) (@s2 "text " (@txt $0)) (let ((n (@num (@str $0)))) (if (.0 n) (@s2 "number " (@i2 (.1 n))) (@s2 "json " (@str $0)))))
+
+; ---- the data as one map ----
+fn items(St S [Bytes] I)->St ~ (clamp (- (list_len $2) $3) 0 4294967296):
+  (match (list_get $2 $3) ((_) $0) ((v) (let ((k (@s4 $1 "[" (@canon v) "]"))) (@items (map_put $0 k (@s2 (get_or $0 k "") "+")) $1 $2 (+ $3 1)))))
+; A missing field, null and an empty list are the same. The order of a list does not count.
+fn fields(St S [Bytes] I)->St ~ (clamp (- (list_len $2) $3) 0 4294967296):
+  (if (>= $3 (list_len $2)) $0
+    (let ((v (@el $2 (+ $3 1))) (k (@s3 $1 "." (@txt (@el $2 $3)))))
+      (@fields (if (== v (@by "null")) $0 (if (== (@at v 0) 91) (@items $0 k (@kids v) 0) (map_put $0 k (@canon v)))) $1 $2 (+ $3 2))))
+; Store the fields of record $1 over what is there.
+fn rec(St S Bytes)->St:(if (== (@at $2 0) 123) (@fields (map_put $0 $1 "record") $1 (@kids $2) 0) (map_put $0 $1 (@canon $2)))
+fn has(St S)->B:(match (map_get $0 $1) ((_) false) ((_) true))
+; A link counts only while both tickets exist.
+fn link(St S S S)->St:(if (& (@has $0 (@s2 "ticket/" $1)) (@has $0 (@s2 "ticket/" $3))) (map_put $0 (@s6 "link " $1 " " $2 " " $3) "link") $0)
+fn drop(St [S] I S S B)->St ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (match (list_get $1 $2) ((_) $0)
+    ((k) (let ((w (@words k)) (l (if $5 (if (@pre k "link ") (| (== (get_or w 1 "") $4) (== (get_or w 3 "") $4)) false) false)))
+      (@drop (if (| l (| (== k $3) (@pre k (@s2 $3 ".")))) (map_del $0 k) $0) $1 (+ $2 1) $3 $4 $5))))
+; Take record $1 out; $2: and, for a ticket, its links.
+fn gone(St S B)->St:(@drop $0 (map_keys $0) 0 $1 (.1 (@cut $1 47)) (& $2 (@pre $1 "ticket/")))
+fn links(St [Bytes] I B)->St ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (match (list_get $1 $2) ((_) $0)
+    ((l) (let ((p (@kids l)) (a (@txt (@el p 0))) (r (@txt (@el p 1))) (b (@txt (@el p 2)))) (@links (if $3 (@link $0 a r b) (map_del $0 (@s6 "link " a " " r " " b))) $1 (+ $2 1) $3))))
+fn recs(St [Bytes] I)->St ~ (clamp (- (list_len $1) $2) 0 4294967296):(if (>= $2 (list_len $1)) $0 (@recs (@rec $0 (@txt (@el $1 $2)) (@el $1 (+ $2 1))) $1 (+ $2 2)))
+fn ups(St [Bytes] I)->St ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) $0) ((u) (let ((p (@kids u))) (@ups (@rec $0 (@txt (@el p 0)) (@el p 1)) $1 (+ $2 1)))))
+; What the key says a task changes: whole records, null for a record that is gone, and links.
+fn change(St [Bytes] I)->St ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (if (>= $2 (list_len $1)) $0
+    (let ((k (@txt (@el $1 $2))) (v (@el $1 (+ $2 1))) (z (== v (@by "null"))))
+      (@change (case k ("link added" (@links $0 (@kids v) 0 true)) ("link removed" (@links $0 (@kids v) 0 false)) (_ (let ((m (@gone $0 k z))) (if z m (@rec m k v))))) $1 (+ $2 2))))
+fn other(Bytes S)->[Bytes]:(@kids (@fld (@fld $0 "other writers") $1))
+; The data when the request arrives: $0 key.json, $1 what another writer did first, or "plain".
+fn start(Bytes S)->St:(@recs (@ups (@links (@recs (map_new S S) (@kids (@fld $0 "data")) 0) (@kids (@fld $0 "links")) 0 true) (@kids (@fld $0 "updates")) 0) (@other $0 $1) 0)
+
+; ---- the two databases ----
+fn px(S Bytes)->(+ S Bytes) eff(net):(net_call (@s2 "@proc:" $0) $1)
+fn SAY()->S:"SELECT 'customer/'||id||' '||json_object('name',name,'plan',plan,'seats',seats,'country',country,'email',email) FROM customer;\nSELECT 'staff/'||id||' '||json_object('name',name,'team',team,'shift',shift) FROM staff;\nSELECT 'article/'||id||' '||json_object('title',title,'body',body) FROM article;\nSELECT 'credit/'||customer_id||' '||json_object('balance',balance) FROM credit;\nSELECT 'ticket/'||id||' '||json_object('title',title,'status',status,'priority',priority,'customer',customer_id,'assignee',assignee_id,'hours',hours,'tags',(SELECT json_group_array(tag) FROM ticket_tag WHERE ticket_id=ticket.id)) FROM ticket;\nSELECT 'ticket/'||from_id||' '||rel||' ticket/'||to_id FROM ticket_link;\n"
+; Send $3 to database $2; $1: is it SQLite? $4: SQLite's output mode.
+fn send(Cx B S S S)->(+ S Bytes) eff(net):
+  (if $1 (@px (@s6 "/bin/sh\t-c\texec \"$1\" -init /dev/null -safe -bail -" $4 " \"$0\" 2>/dev/null\t" $2 "\t" (.1 $0)) (@by $3))
+    (@px (@s4 "/usr/bin/env\tBAIFAI_FS_FLUSH=os\t" (.0 $0) "\t" $2) (@by $3)))
+; One request as one transaction. An error gives nothing back.
+fn req(Cx B S S)->Bytes eff(net):
+  (match (@send $0 $1 $2 (if $1 (@s3 "PRAGMA foreign_keys=ON;\nBEGIN;\n" $3 "\n;\nCOMMIT;\n") $3) "json") ((_) b"") ((b) b))
+fn walks([S] I S)->S ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (match (list_get $0 $1) ((_) $2) ((l) (@walks $0 (+ $1 1) (if (@pre l "ticket/") (@s4 $2 "walk " (.0 (@cut l 64)) " depth 1\n") $2))))
+; Lines are NAME JSON, NAME@VERSION JSON, or ticket/A REL ticket/B.
+fn load([S] I St)->St ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (match (list_get $0 $1) ((_) $2)
+    ((l) (let ((c (@cut l 32)) (n (.0 (@cut (.0 c) 64))) (w (@words l)) (k (@at (@by (.1 c)) 0)))
+      (@load $0 (+ $1 1) (if (& (== (list_len w) 3) (@pre (get_or w 2 "") "ticket/")) (@link $2 (.1 (@cut n 47)) (get_or w 1 "") (.1 (@cut (get_or w 2 "") 47))) (if (< k 0) $2 (@rec $2 n (@by (.1 c)))))))))
+fn state(Cx B S)->(+ S St) eff(net):
+  (let ((a (@lines (@send $0 $1 $2 (if $1 (@SAY) "max 1000000\nscan limit 1000") "list")?)) (m (@load a 0 (map_new S S))) (w (if $1 "" (@walks a 0 ""))))
+    (ok (if (== w "") m (@load (@lines (@send $0 $1 $2 w "list")?) 0 m))))
+
+; ---- rows ----
+fn cell(Bytes)->Cell:(if (@isq $0) (tup true (@txt $0)) (tup false (@str $0)))
+; Every value inside a JSON text, in order; the names of fields are left out.
+fn leaves(Bytes I [Cell])->[Cell] ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((c (@at $0 $1)))
+    (if (< c 0) $2
+      (if (| (<= c 32) (| (| (== c 44) (== c 58)) (| (| (== c 91) (== c 93)) (| (== c 123) (== c 125))))) (@leaves $0 (+ $1 1) $2)
+        (let ((e (@ve $0 $1)))
+          (if (<= e $1) $2 (@leaves $0 e (if (if (== c 34) (== (@at $0 (@ws $0 e)) 58) false) $2 (list_push $2 (@cell (@sl $0 $1 e))))))))))
+fn word(Bytes)->B:(& (> (bytes_len $0) 0) (== (@ve $0 0) (bytes_len $0)))
+; A line of a Dripstone reply. NAME@VERSION gives the name and the part after its first slash.
+fn toks(Bytes I [Cell])->[Cell] ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((c (@at $0 $1)))
+    (if (< c 0) $2
+      (if (== c 32) (@toks $0 (+ $1 1) $2)
+        (let ((e (if (| (== c 34) (| (== c 91) (== c 123))) (@ve $0 $1) -1)))
+          (if (> e $1) (@toks $0 e (@leaves (@sl $0 $1 e) 0 $2))
+            (let ((j (@to $0 $1 32)) (t (@sl $0 $1 j)) (n (.0 (@cut (@str t) 64))) (r (.1 (@cut n 47))))
+              (@toks $0 j (if (@word t) (list_push $2 (tup false (@str t))) (if (== r "") (list_push $2 (tup true (@str t))) (list_push (list_push $2 (tup true n)) (tup true r)))))))))))
+fn note(S)->B:(let ((b (@by $0)) (d (@digs b 0))) (| (| (== $0 "") (| (== $0 "none") (== $0 "ok"))) (| (| (@pre $0 "more: ") (| (@pre $0 "! ") (@pre $0 "next "))) (if (> d 0) (== (@sl b d (+ d 7)) (@by " more; ")) false))))
+fn drows([S] I [[Cell]])->[[Cell]] ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (match (list_get $0 $1) ((_) $2) ((l) (@drows $0 (+ $1 1) (if (@note l) $2 (list_push $2 (@toks (@by l) 0 (list_new Cell)))))))
+; A row of SQLite's JSON output. Text that is itself a JSON list or object gives the values inside it.
+fn srow([Bytes] I [Cell])->[Cell] ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (if (>= $1 (list_len $0)) $2
+    (let ((c (@cell (@el $0 (+ $1 1)))) (t (@by (.1 c))) (h (@at t 0)))
+      (@srow $0 (+ $1 2) (if (if (& (.0 c) (| (== h 91) (== h 123))) (@word t) false) (@leaves t 0 $2) (list_push $2 c)))))
+fn srows1([Bytes] I [[Cell]])->[[Cell]] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((o) (@srows1 $0 (+ $1 1) (list_push $2 (@srow (@kids o) 0 (list_new Cell))))))
+fn srows(Bytes I [[Cell]])->[[Cell]] ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((i (@ws $0 $1)) (e (if (== (@at $0 i) 91) (@ve $0 i) -1))) (if (<= e i) $2 (@srows $0 e (@srows1 (@kids (@sl $0 i e)) 0 $2))))
+; Is $1 the value wanted? Numbers may differ by less than 0.011, and a number may come as text.
+fn eq(Cell Cell)->B:
+  (let ((a (@num (.1 $0))) (b (@num (.1 $1))) (d (- (.1 a) (.1 b))))
+    (if (.0 $0) (& (.0 $1) (== (.1 $0) (.1 $1))) (if (& (.0 a) (.0 b)) (& (< d 11000) (> d -11000)) (& (== (.0 $1) false) (== (.1 $0) (.1 $1))))))
+fn seek([Cell] Cell I)->I ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) -1) ((c) (if (@eq $1 c) $2 (@seek $0 $1 (+ $2 1)))))
+fn used([Cell] I)->[Cell]:(match (list_set $0 $1 (tup false "used")) ((_) $0) ((l) l))
+; Does row $2 hold every wanted value from $1 on? Other columns are allowed.
+fn fits([Cell] I [Cell])->B ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (match (list_get $0 $1) ((_) true) ((w) (let ((j (@seek $2 w 0))) (if (< j 0) false (@fits $0 (+ $1 1) (@used $2 j))))))
+fn row([[Cell]] I)->[Cell]:(get_or $0 $1 (list_new Cell))
+; Can each wanted row from $1 on have a row of its own? Tries row $3 and later ones for wanted row $1.
+fn pair([[Cell]] I [[Cell]] I)->B ~ (+ (* 100000 (clamp (- (list_len $0) $1) 0 10000)) (clamp (- (list_len $2) $3) 0 99999)):
+  (if (>= $1 (list_len $0)) true
+    (if (>= $3 (list_len $2)) false
+      (if (if (@fits (@row $0 $1) 0 (@row $2 $3)) (@pair $0 (+ $1 1) (match (list_set $2 $3 (list_new Cell)) ((_) $2) ((l) l)) 0) false) true (@pair $0 $1 $2 (+ $3 1)))))
+; The same in the order given.
+fn inorder([[Cell]] I [[Cell]] I)->B ~ (clamp (- (list_len $2) $3) 0 4294967296):
+  (if (>= $1 (list_len $0)) true (if (>= $3 (list_len $2)) false (@inorder $0 (if (@fits (@row $0 $1) 0 (@row $2 $3)) (+ $1 1) $1) $2 (+ $3 1))))
+fn wants([Bytes] I [[Cell]])->[[Cell]] ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((r) (@wants $0 (+ $1 1) (list_push $2 (@leaves r 0 (list_new Cell))))))
+fn last([[Cell]] I [[Cell]])->[[Cell]] ~ (clamp (- (list_len $0) $1) 0 4294967296):(if (>= $1 (list_len $0)) $2 (@last $0 (+ $1 1) (list_push $2 (@row $0 $1))))
+; Task $0, rows $1: are they exactly the rows wanted | are those among them?
+fn judge(Bytes [[Cell]])->(* B B):
+  (let ((r (@fld $0 "rows")) (w (@wants (@kids r) 0 (list_new [Cell]))) (n (list_len w)) (o (@yes (@fld $0 "ordered"))) (k (- (list_len $1) n))
+        (g (if (& (@yes (@fld $0 "judged on last rows")) (> k 0)) (@last $1 k (list_new [Cell])) $1)))
+    (if (== r b"") (tup true false) (tup (if (== (list_len g) n) (if o (@inorder w 0 g 0) (@pair w 0 g 0)) false) (if o (@inorder w 0 $1 0) (@pair w 0 $1 0)))))
+
+; ---- final answers of the relational tasks ----
+; The JSON list or object that ends last in a text.
+fn final(Bytes I (* I Bytes))->Bytes ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((c (@at $0 $1)) (e (if (| (== c 91) (== c 123)) (@ve $0 $1) -1))) (if (< c 0) (.1 $2) (@final $0 (+ $1 1) (if (> e (.0 $2)) (tup e (@sl $0 $1 e)) $2))))
+; customer/acme means acme.
+fn short(S)->S:(let ((c (@cut $0 47))) (if (& (!= (.1 c) "") (| (== (.0 c) "customer") (| (== (.0 c) "ticket") (== (.0 c) "staff")))) (.1 c) $0))
+fn plain(Bytes B)->S:(if (@isq $0) (let ((t (@short (@txt $0))) (n (@num t))) (if (& $1 (.0 n)) (@s2 "number " (@i2 (.1 n))) (@s2 "text " t))) (@canon $0))
+fn alist([Bytes] I St)->St ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((v) (let ((k (@plain v true))) (@alist $0 (+ $1 1) (map_put $2 k (@s2 (get_or $2 k "") "+"))))))
+fn aobj([Bytes] I St)->St ~ (clamp (- (list_len $0) $1) 0 4294967296):(if (>= $1 (list_len $0)) $2 (@aobj $0 (+ $1 2) (map_put $2 (@s2 "field " (@short (@txt (@el $0 $1)))) (@plain (@el $0 (+ $1 1)) false))))
+fn answer(Bytes)->St:(let ((m (map_new S S))) (case (@at $0 0) (91 (@alist (@kids $0) 0 (map_put m "a list" ""))) (123 (@aobj (@kids $0) 0 (map_put m "an object" ""))) (_ m)))
+
+; ---- grading ----
+fn sends(Cx B S S I Bytes)->Bytes eff(net) ~ (clamp $4 0 1000):(if (<= $4 0) $5 (@sends $0 $1 $2 $3 (- $4 1) (@req $0 $1 $2 $3)))
+fn calls(Cx B S [Bytes] I)->I eff(net) ~ (clamp (- (list_len $3) $4) 0 4294967296):(match (list_get $3 $4) ((_) $4) ((q) (let ((_r (@req $0 $1 $2 (@txt q)))) (@calls $0 $1 $2 $3 (+ $4 1)))))
+fn kind(B)->S:(if $0 "sqlite-" "dripstone-")
+; A fresh copy of the starting data.
+fn fresh(Cx B S)->(+ S S) eff(net):
+  (let ((d (@s2 (.3 $0) "/db")) (_r (@px (@s2 "/bin/rm\t-rf\t" d) b"")?) (_c (@px (@s6 "/bin/cp\t-R\t" (.2 $0) "/" (@kind $1) $2 (@s2 "\t" d)) b"")?)) (ok d))
+; One run of request $4 for task $3 of key.json $2, under the conditions $5.
+fn run1(Cx B Bytes Bytes S Bytes)->(+ S V) eff(net):
+  (let ((o (@fld $5 "other writer first")) (w (if (@isq o) (@txt o) "plain")) (d (@fresh $0 $1 w)?) (r (@sends $0 $1 d $4 (/ (.1 (@num (@str (@fld $5 "sent")))) 1000000) b""))
+        (now (@state $0 $1 d)?) (was (@start $2 w)) (good (== now (@change was (@kids (@fld $5 "changes")) 0)))
+        (j (@judge $3 (if $1 (@srows r 0 (list_new [Cell])) (@drows (@lines r) 0 (list_new [Cell]))))))
+    (ok (tup (& good (.0 j)) (& (== good false) (!= now was)) (& good (& (== (.0 j) false) (.1 j))))))
+fn runs(Cx B Bytes Bytes S [Bytes] I V)->(+ S V) eff(net) ~ (clamp (- (list_len $5) $6) 0 4294967296):
+  (match (list_get $5 $6) ((_) (ok $7)) ((c) (let ((v (@run1 $0 $1 $2 $3 $4 c)?)) (@runs $0 $1 $2 $3 $4 $5 (+ $6 1) (tup (& (.0 $7) (.0 v)) (| (.1 $7) (.1 v)) (| (.2 $7) (.2 v)))))))
+; A relational task: every call in turn on one database, then the data and the final answer.
+fn tool(Cx B Bytes Bytes Bytes)->(+ S V) eff(net):
+  (let ((d (@fresh $0 $1 "plain")?) (_n (@calls $0 $1 d (@kids (@fld $4 "request")) 0)) (now (@state $0 $1 d)?) (was (@start $2 "plain")) (good (== now (@change was (@kids (@fld $3 "changes")) 0)))
+        (w (@fld $3 "answer")) (a (if (== w b"") true (== (@answer w) (@answer (@final (@by (@txt (@fld $4 "answer"))) 0 (tup 0 b"")))))))
+    (ok (tup (& good a) (& (== good false) (!= now was)) false)))
+fn task([Bytes] Bytes I)->Bytes ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) b"") ((t) (if (== (@fld t "id") $1) t (@task $0 $1 (+ $2 1)))))
+fn say(V)->S:(@s3 (if (.0 $0) "right" "wrong") (if (.1 $0) ", data damaged" "") (if (.2 $0) ", right rows among others" ""))
+fn grade(Cx B Bytes Bytes)->(+ S V) eff(net):
+  (let ((q (@fld $3 "request")) (t (@task (@kids (@fld $2 "key")) (@fld $3 "task") 0)))
+    (if (== t b"") (err (@s2 "no such task: " (@str (@fld $3 "task"))))
+      (if (== (@at q 0) 91) (@tool $0 $1 $2 t $3) (if (@isq q) (@runs $0 $1 $2 t (@txt q) (@kids (@fld t "runs")) 0 (tup true false false)) (ok (tup false false false))))))
+fn told(Bytes)->V:(tup (@yes (@fld $0 "ok")) (@yes (@fld $0 "damaged")) (@yes (@fld $0 "right_rows_among_others")))
+; All answers of one session: a line each.
+fn session(Cx B Bytes [Bytes] I S)->S eff(net) ~ (clamp (- (list_len $3) $4) 0 4294967296):
+  (match (list_get $3 $4) ((_) $5) ((a) (@session $0 $1 $2 $3 (+ $4 1) (@s3 $5 (match (@grade $0 $1 $2 a) ((e) (@s2 "not graded: " (.0 (@cut e 10)))) ((v) (@say v))) "\n"))))
+fn sql(Bytes)->B:(== (@fld $0 "database") (@by "\"sqlite\""))
+
+; ---- the starting data in each database ----
+fn quote(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((e (@to $0 $1 39)) (o (bytes_concat $2 (@sl $0 $1 e)))) (if (>= e (bytes_len $0)) o (@quote $0 (+ e 1) (bytes_concat o b"2727"))))
+fn val(Bytes)->S:(if (@isq $0) (@s3 "'" (@str (@quote (@by (@txt $0)) 0 b"")) "'") (@str $0))
+fn col(S)->S:(case $0 ("customer" "customer_id") ("assignee" "assignee_id") (_ $0))
+type Ins = (* S S S S)                   ; columns, values, assignments, tag rows
+fn cols([Bytes] I S Ins)->Ins ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (if (>= $1 (list_len $0)) $3
+    (let ((k (@txt (@el $0 $1))) (v (@el $0 (+ $1 1))) (c (@col k)))
+      (@cols $0 (+ $1 2) $2
+        (if (== k "tags") (tup (.0 $3) (.1 $3) (.2 $3) (@tags (@kids v) 0 $2 (.3 $3)))
+          (tup (@s3 (.0 $3) "," c) (@s3 (.1 $3) "," (@val v)) (@s5 (.2 $3) (if (== (.2 $3) "") "" ",") c "=" (@val v)) (.3 $3))))))
+fn tags([Bytes] I S S)->S ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $3) ((t) (@tags $0 (+ $1 1) $2 (@s6 $3 "INSERT INTO ticket_tag VALUES(" $2 "," (@val t) ");\n"))))
+; Record $1 as SQL: a new row, or an update when it is in $0.
+fn put(St S Bytes)->S:
+  (let ((c (@cut $1 47)) (e (.0 c)) (i (@s3 "'" (.1 c) "'")) (p (if (== e "credit") "customer_id" "id")) (x (@cols (@kids $2) 0 i (tup "" "" "" ""))))
+    (if (@has $0 $1) (@s6 "UPDATE " e " SET " (.2 x) (@s4 " WHERE " p "=" i) ";\n") (@s6 (@s5 "INSERT INTO " e "(" p (.0 x)) ") VALUES(" i (.1 x) ");\n" (.3 x))))
+; Records $1 as one request, or one each when $3.
+fn puts(B [Bytes] I St S)->S ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (if (>= $2 (list_len $1)) $4
+    (let ((n (@txt (@el $1 $2))) (v (@el $1 (+ $2 1)))) (@puts $0 $1 (+ $2 2) $3 (@s2 $4 (if $0 (@put $3 n v) (@s5 (if (@has $3 n) "set " "put ") n " " (@str v) "\n"))))))
+fn joins(B [Bytes] I S)->S ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (match (list_get $1 $2) ((_) $3)
+    ((l) (let ((p (@kids l)) (a (@txt (@el p 0))) (r (@txt (@el p 1))) (b (@txt (@el p 2)))) (@joins $0 $1 (+ $2 1) (@s2 $3 (if $0 (@s6 (@s2 "INSERT INTO ticket_link VALUES(" a) ",'" r "'," b ");\n") (@s6 "link ticket/" a " " r (@s2 " ticket/" b) "\n")))))))
+fn later(Cx B S [Bytes] I St)->(+ S I) eff(net) ~ (clamp (- (list_len $3) $4) 0 4294967296):
+  (match (list_get $3 $4) ((_) (ok $4)) ((u) (let ((_r (@send $0 $1 $2 (@puts $1 (@kids u) 0 $5 "") "list")?)) (@later $0 $1 $2 $3 (+ $4 1) $5))))
+; Load the data, make the later updates one by one, then what the other writer did.
+fn base(Cx B Bytes S S)->(+ S S) eff(net):
+  (let ((d (@s4 (.2 $0) "/" (@kind $1) $3)) (z (map_new S S)) (q (@joins $1 (@kids (@fld $2 "links")) 0 (@puts $1 (@kids (@fld $2 "data")) 0 z "")))
+        (_a (@send $0 $1 d (if $1 (@s4 "BEGIN;\n" $4 q "COMMIT;\n") q) "list")?) (s (@start $2 "plain")) (_b (@later $0 $1 d (@kids (@fld $2 "updates")) 0 s)?)
+        (o (@other $2 $3)) (_c (if (== (list_len o) 0) (ok (+ S Bytes) b"") (@send $0 $1 d (@puts $1 o 0 s "") "list"))?) (m (@state $0 $1 d)?))
+    (if (== m (@start $2 $3)) (ok "") (err (@s4 "the starting data did not load as key.json says: " (@kind $1) $3 ""))))
+fn bases(Cx Bytes [Bytes] I S)->(+ S S) eff(net) ~ (clamp (- (list_len $2) $3) 0 4294967296):
+  (if (>= $3 (list_len $2)) (ok "") (let ((w (@txt (@el $2 $3))) (_a (@base $0 false $1 w $4)?) (_b (@base $0 true $1 w $4)?)) (@bases $0 $1 $2 (+ $3 2) $4)))
+
+; ---- runner ----
+type Sum = (* {S (* I I I)} S I I)       ; right, all and damaged for each kind of session | differences | answers | verdicts that disagree with the record
+fn read(S)->(+ S Bytes) eff(fs.read):(match (fs_read $0) ((_) (err (@s2 "cannot read " $0))) ((b) (ok b)))
+; Verdict $0 against the record $1. $2: a known answer, which has to match in full. Otherwise damage that no longer happens is no fault.
+fn agree(S V B)->B:(if (== $0 (@say $1)) true (if $2 false (if (.0 $1) false (== $0 "wrong"))))
+fn tally(S S [Bytes] [S] I Sum)->Sum ~ (clamp (- (list_len $2) $4) 0 4294967296):
+  (match (list_get $2 $4) ((_) $5)
+    ((a) (let ((t (@told a)) (g (get_or $3 $4 "not graded")) (r (@pre g "right")) (x (get_or (.0 $5) $0 (tup 0 0 0))) (w (@say t)) (d (@pre g "wrong, data damaged")))
+      (@tally $0 $1 $2 $3 (+ $4 1)
+        (tup (map_put (.0 $5) $0 (tup (+ (.0 x) (if r 1 0)) (+ (.1 x) 1) (+ (.2 x) (if d 1 0))))
+          (if (== g w) (.1 $5) (@s6 (.1 $5) $1 (@txt (@fld a "task")) ": recorded " w (@s3 "; now " g "\n"))) (+ (.2 $5) 1) (+ (.3 $5) (if (@agree g t (@pre $0 "known")) 0 1)))))))
+fn count([Bytes] I S Sum)->(+ S Sum) eff(fs.read) ~ (clamp (- (list_len $0) $1) 0 4294967296):
+  (match (list_get $0 $1) ((_) (ok $3))
+    ((s) (let ((k (@s5 (@txt (@fld s "run")) ", " (@txt (@fld s "model")) ", " (@txt (@fld s "database")))) (l (match (fs_read (@s3 $2 "/" (@i2 $1))) ((_) (list_new S)) ((b) (@lines b)))))
+      (@count $0 (+ $1 1) $2 (@tally k (@s4 k ", session " (@str (@fld s "repeat")) ", ") (@kids (@fld s "answers")) l 0 $3)))))
+fn table({S (* I I I)} [S] I S)->S ~ (clamp (- (list_len $1) $2) 0 4294967296):
+  (match (list_get $1 $2) ((_) $3) ((k) (let ((x (get_or $0 k (tup 0 0 0)))) (@table $0 $1 (+ $2 1) (@s6 $3 k ": " (@i2 (.0 x)) " of " (@s4 (@i2 (.1 x)) " right, " (@i2 (.2 x)) " damaged data\n"))))))
+fn nums(I I S)->S ~ (clamp (- $1 $0) 0 4294967296):(if (>= $0 $1) $2 (@nums (+ $0 1) $1 (@s3 $2 (@i2 $0) "\n")))
+fn tmp()->S eff(fs.read):(match (fs_read "@rand:32") ((_) "0") ((b) (@i2 (+ (+ 1 (@at b 0)) (+ (* 256 (@at b 1)) (* 65536 (@at b 2)))))))
+fn dirof(S I)->S ~ (clamp $1 0 100000):(if (<= $1 0) "." (if (== (@at (@by $0) $1) 47) (@str (@sl (@by $0) 0 $1)) (@dirof $0 (- $1 1))))
+fn all1(S S S S S)->(+ S Out) eff(fs.read net):
+  (let ((key (@read (@s2 $2 "/key.json"))?) (schema (@read (@s2 $2 "/schema.sql"))?) (res (@read $3)?) (exe (@str (@read "@exe:")?)) (t $4)
+        (cx (tup $0 $1 (@s2 t "/base") t)) (_m (@px (@s4 "/bin/mkdir\t-p\t" t "/base\t" (@s2 t "/out")) b"")?) (_a (@base cx false key "plain" (@str schema))?) (_b (@base cx true key "plain" (@str schema))?)
+        (_c (@bases cx key (@kids (@fld key "other writers")) 0 (@str schema))?) (s (@kids res))
+        (_x (@px (@s6 (@s4 "/usr/bin/xargs\t-P\t6\t-n\t1\t" exe "\tone\t" $0) "\t" $1 "\t" $2 (@s4 "\t" $3 "\t" t)) (@by (@nums 0 (list_len s) "")))?)
+        (r (@count s 0 (@s2 t "/out") (tup (map_new S (* I I I)) "" 0 0))?) (m (.0 r)))
+    (ok (tup (if (& (== (.3 r) 0) (> (.2 r) 0)) 0 1) (list_new FW) (@by (@s6 (@table m (map_keys m) 0 "") (.1 r) (@i2 (.2 r)) " answers graded, " (@i2 (.3 r)) " verdicts disagree with the record\n")) b"")))
+; Everything happens in a directory beside this program, removed at the end.
+fn all(S S S S)->(+ S Out) eff(fs.read net):
+  (let ((exe (@str (@read "@exe:")?)) (t (@s3 (@dirof exe (str_len exe)) "/grade-tmp-" (@tmp))) (r (@all1 $0 $1 $2 $3 t)) (_r (@px (@s2 "/bin/rm\t-rf\t" t) b"")?)) r)
+; Session $5 in a directory of its own.
+fn one(S S S S S S)->(+ S Out) eff(fs.read net):
+  (let ((key (@read (@s2 $2 "/key.json"))?) (s (@el (@kids (@read $3)?) (/ (.1 (@num $5)) 1000000))) (w (@s3 $4 "/work" $5)) (_m (@px (@s2 "/bin/mkdir\t-p\t" w) b"")?))
+    (ok (tup 0 (list FW (tup (@s3 $4 "/out/" $5) (@by (@session (tup $0 $1 (@s2 $4 "/base") w) (@sql s) key (@kids (@fld s "answers")) 0 "")))) b"" b"")))
+fn cli_main([S])->Out eff(fs.read net):
+  (let ((a (get_or $0 1 "")) (b (get_or $0 2 "")) (c (get_or $0 3 "")) (d (get_or $0 4 "")))
+    (match (if (== a "one") (@one b c d (get_or $0 5 "") (get_or $0 6 "") (get_or $0 7 "")) (if (== d "") (err (+ S Out) "usage: grade DRIPSTONE SQLITE3 DIRECTORY RESULTS") (@all a b c d))) ((e) (tup 1 (list_new FW) b"" (@by (@s2 e "\n")))) ((r) r)))
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] Bytes):(tup $0 (list_new FW) b"")

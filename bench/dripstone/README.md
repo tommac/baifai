@@ -60,9 +60,25 @@ In all 16 relational sessions where Dripstone agents had to read and then write 
 - The database part of the prompt was 634 `o200k_base` tokens for Dripstone and 433 for SQL. The provider counted both full prompts about the same.
 - Branches, vectors, waiting and authors were not tested.
 
+## Grade it again
+
+```sh
+make dripstone-grade
+```
+
+This needs `make rebuild` to have run once, and an `sqlite3` with FTS5 (`SQLITE=/path/to/sqlite3` picks one; only 3.51.0 on macOS was tried). No model is called. [grade.bfc](grade.bfc), written in BAIFAI, runs every saved request again on a fresh copy of the starting data and compares the reply and the data with the [answer key](key.json). It fails when a verdict disagrees with the record. It takes about half a minute.
+
+- It first grades [173 requests with a known verdict](known.json), 88 of them wrong on purpose. Each has to match in full.
+- On the Dripstone build the agents used, it gives the recorded verdict for all 1,880 answers, damage included. The recorded verdicts come from a separate grader, written in Python before the agents ran.
+- On the current build every answer is still right or wrong as recorded. The five misplaced guards are now refused, so they are listed as wrong without damage.
+- 17 bugs were planted in the grader. The known answers caught 12 at first. Cases were added, and all 17 are caught now.
+- Token counts and prices are not computed again.
+
 ## Files
 
 - [results.json](results.json) holds all 140 sessions: every request as written, its verdict, the token counts and the list price. A missed task also has the reason and the start of the reply. Failed and skipped tasks are included. No session failed to run. The total is 1,057,386 provider tokens and $1.61 at list price, without 4 short wiring checks.
-- [key.json](key.json) holds the starting data, the change another writer made first in the guarded tasks, and the expected rows and changes for each task. In `changes`, null means the record is gone.
-- The Dripstone binary had SHA-256 `3fc2ca24e2d7ad12e023c882f681dc0173261b0b661e46d4f3a1e3207675cc61`.
-- The provider records and the grading scripts are kept outside this repository, so the grading cannot be replayed from here. `evidence_sha256` is the digest of each session's provider record. After the freeze the grader gained one extra count, `right_rows_among_others`. The original grader gives the same verdict for all 1,798 answers it can grade.
+- [key.json](key.json) holds the starting data, two later updates, the change another writer made first in the guarded tasks, and the expected rows and changes for each task. In `changes`, null means the record is gone.
+- [schema.sql](schema.sql) is the SQLite schema with its triggers. The prompt shows the tables without the triggers.
+- [feedback.json](feedback.json) holds the change to BAIFAI that writing the grader suggests.
+- The Dripstone binary the agents' requests ran on had SHA-256 `3fc2ca24e2d7ad12e023c882f681dc0173261b0b661e46d4f3a1e3207675cc61`.
+- The provider records are kept outside this repository. `evidence_sha256` is the digest of each session's record. After the freeze the first grader gained one extra count, `right_rows_among_others`. As it was before, it gives the same verdict for all 1,798 one-request answers.
