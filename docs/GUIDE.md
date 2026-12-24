@@ -646,10 +646,12 @@ fn total([I])->I:(fold $0 0 sadd)
 
 ## Style
 
-- Give functions names that say what they do. Put one idea in a function. Short functions are easier to prove, and their parentheses are easier to count: build after each one you add.
+- Give a function the shortest name by which you or the next agent can find it and tell it from the others. It doesn't have to explain the function: the types, contract and tests do.
+- Put one idea in a function, and build after each one you add. Short functions are easier to prove, and a surplus `)` shows up at once.
+- Write a comment only for what the code can't state, such as the source of a constant.
 - Test the empty case, zero, a negative number and the largest value, not only the usual case. Work out expected values independently of the code.
 - Prefer `fold` with an extra argument to recursion, and `case` to nested `if`.
-- Return `R<S,T>` with a text that says what is wrong, not a special number.
+- Report a failure as `R<S,T>`, with the exact cause in the text, not as a special number. The caller needs it to correct its input.
 - Aim for a program that `build-total` accepts, and say so when one is only tested.
 
 ## Other forms: prefix, instructions and holes
