@@ -31,6 +31,8 @@ fn l_rest_set({'0 '1})->{'0 '1}:(match (list_get (map_keys $0) 0) ((_) $0) ((k) 
 fn l_upto_set({'0 '1})->{'0 '1}:(match (list_get (map_keys $0) (ssub (map_len $0) 1)) ((_) $0) ((k) (map_del $0 k)))
 fn l_enum1([(* I '0)] '0)->[(* I '0)]:(list_push $0 (tup (list_len $0) $1))
 fn l_enum(['0])->[(* I '0)]:(fold $0 (list_new (* I '0)) @l_enum1)
+fn l_enum3([(* I '0)] '0 I)->[(* I '0)]:(list_push $0 (tup (sadd (list_len $0) $2) $1))
+fn l_enum2(['0] I)->[(* I '0)]:(fold $0 (list_new (* I '0)) @l_enum3 $1)
 fn l_pairs1([(* '0 '1)] '0 {'0 '1})->[(* '0 '1)]:(match (map_get $2 $1) ((_) $0) ((v) (list_push $0 (tup $1 v))))
 fn l_pairs({'0 '1})->[(* '0 '1)]:(fold (map_keys $0) (list_new (* '0 '1)) @l_pairs1 $0)
 fn l_vals1(['1] '0 {'0 '1})->['1]:(match (map_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
@@ -45,6 +47,19 @@ fn l_find1(I I ['0] '0)->I:(if (>= $0 0) $0 (match (list_get $2 $1) ((_) $0) ((v
 fn l_sure(I I)->(+ S I):(if (< $0 0) (err (@l_on $1 "the element isn't there")) (ok $0))
 fn l_find_in(['0] '0)->I:(fold (range 0 (list_len $0)) -1 @l_find1 ['0] $0 $1)
 fn l_every1(['0] I ['0] I)->['0]:(if (== (smod_or $1 $3 1) 0) (@l_cut1 $0 $1 $2) $0)
+; xs[a:b:c] as in Python; ..806 and ..807 stand for a start and an end that are left out
+fn l_from_end(I I I)->I:(let ((p (@l_place $0 $2))) (if (== $0 $1) (if (== $1 9223372036854775806) (ssub $2 1) -1) (if (< p -1) -1 (if (>= p $2) (ssub $2 1) p))))
+fn l_back(['0] I I)->['0]:(@l_rev (@l_cut2 $0 (sadd $2 1) (sadd $1 1)))
+fn l_step(['0] I I I I)->(+ S ['0]):
+  (if (== $3 0) (err (@l_on $4 "a step of 0"))
+    (if (> $3 0) (ok (@l_every (@l_cut $0 (if (== $1 9223372036854775806) 0 $1) $2) $3))
+      (ok (@l_every (@l_back $0 (@l_from_end $1 9223372036854775806 (list_len $0)) (@l_from_end $2 9223372036854775807 (list_len $0))) (ssub 0 $3)))))
+; range(a b step) as in Python
+fn l_range1([I] I I I)->[I]:(list_push $0 (sadd $2 (smul $1 $3)))
+fn l_steps(I I)->I:(if (<= $0 0) 0 (sadd (sdiv_or (ssub $0 1) $1 0) 1))
+fn l_range2(I I I)->[I]:(fold (range 0 $1) (list_new I) @l_range1 $0 $2)
+fn l_range(I I I I)->(+ S [I]):
+  (if (== $2 0) (err (@l_on $3 "a step of 0")) (ok (@l_range2 $0 (if (> $2 0) (@l_steps (ssub $1 $0) $2) (@l_steps (ssub $0 $1) (ssub 0 $2))) $2)))
 fn l_every(['0] I)->['0]:(fold (range 0 (list_len $0)) (list_new '0) @l_every1 $0 $1)
 fn l_product2([['0]] '0 ['0])->[['0]]:(list_push $0 (list_push $2 $1))
 fn l_product1([['0]] ['0] ['0])->[['0]]:(fold $2 $0 @l_product2 $1)
@@ -84,6 +99,9 @@ fn l_all([B])->B:(fold $0 true @l_all1)
 fn l_any1(B B)->B:(| $0 $1)
 fn l_any([B])->B:(fold $0 false @l_any1)
 fn l_count1(I B)->I:(if $1 (sadd $0 1) $0)
+fn l_count_v1(I '0 '0)->I:(if (== $1 $2) (sadd $0 1) $0)
+fn l_count_v(['0] '0)->I:(fold $0 0 @l_count_v1 $1)
+fn l_count_s(S S)->I:(if (== $1 "") (sadd (@l_len $0) 1) (ssub (list_len (@l_split $0 $1)) 1))
 fn l_count([B])->I:(fold $0 0 @l_count1)
 fn l_sum1(I I)->I:(sadd $0 $1)
 fn l_sum([I])->I:(fold $0 0 @l_sum1)
@@ -141,7 +159,7 @@ fn l_blank(I)->B:(| (== $0 32) (& (>= $0 9) (<= $0 13)))
 fn l_words1((* [S] I) I Bytes)->(* [S] I):
   (if (@l_blank (@l_byte $2 $1)) (tup (if (> $1 (.1 $0)) (list_push (.0 $0) (@l_part $2 (.1 $0) $1)) (.0 $0)) (sadd $1 1)) $0)
 fn l_words(S)->[S]:(let ((b (str_to_bytes (str_concat $0 " ")))) (.0 (fold (range 0 (bytes_len b)) (tup (list_new S) 0) @l_words1 b)))
-fn l_every_s(S I)->S:(@l_join (@l_every (@l_chars $0) $1) "")
+fn l_step_s(S I I I I)->(+ S S):(match (@l_step (@l_chars $0) $1 $2 $3 $4) ((e) (err e)) ((v) (ok (@l_join v ""))))
 ; names and numbers, the signs listed in $1, and every other character that isn't blank
 fn l_sign(I S Bytes I)->I:(if (& (== $0 0) (== (bytes_slice $2 $3 (sadd $3 (str_len $1))) (some (+ () Bytes) (str_to_bytes $1)))) (str_len $1) $0)
 fn l_tokens1((* [S] I I) I Bytes [S])->(* [S] I I):
@@ -186,10 +204,10 @@ test lists:(do
   (assert (== (@l_cut (list I 1 2 3 4) 1 -1) (list I 2 3))) (assert (== (@l_cut (list I 1 2) -9 9) (list I 1 2))) (assert (== (@l_cut (list I 1 2) 2 1) (list_new I)))
   (assert (== (@l_at (list I 5 6) -1 7) (ok (+ S I) 6))) (assert (== (@l_at (list I 5 6) 2 7) (err (+ S I) "line 7: no place 2"))) (assert (== (@l_put (list I 5 6) -2 1 7) (ok (+ S [I]) (list I 1 6))))
   (assert (== (@l_rev (list I 1 2 3)) (list I 3 2 1))) (assert (== (@l_zip (list I 1 2 3) (list S "a" "b")) (list (* I S) (tup 1 "a") (tup 2 "b")))) (assert (== (@l_rep (list I 0 1) 2) (list I 0 1 0 1)))
-  (assert (== (@l_flat (list [I] (list I 1) (list I 2 3))) (list I 1 2 3))) (assert (== (@l_enum (list S "x")) (list (* I S) (tup 0 "x")))) (assert (@l_in (list I 1 2) 2)))
+  (assert (== (@l_flat (list [I] (list I 1) (list I 2 3))) (list I 1 2 3))) (assert (== (@l_enum (list S "x")) (list (* I S) (tup 0 "x")))) (assert (== (@l_enum2 (list S "x") 3) (list (* I S) (tup 3 "x")))) (assert (@l_in (list I 1 2) 2)))
 test parts:(do
   (assert (== (@l_tokens "a1<->!b_ ->(é)" "<-> ->") (list S "a1" "<->" "!" "b_" "->" "(" "é" ")"))) (assert (== (@l_tokens " " "") (list_new S))) (assert (== (@l_find_in (list I 4 5 5) 5) 1)) (assert (== (@l_find_in (list I 4) 5) -1))
-  (assert (== (@l_product (list I 0 1) 2) (list [I] (list I 0 0) (list I 0 1) (list I 1 0) (list I 1 1)))) (assert (== (@l_product (list I 0 1) 0) (list [I] (list_new I)))) (assert (== (@l_every_s "abcde" 2) "ace")))
+  (assert (== (@l_product (list I 0 1) 2) (list [I] (list I 0 0) (list I 0 1) (list I 1 0) (list I 1 1)))) (assert (== (@l_product (list I 0 1) 0) (list [I] (list_new I)))) (assert (== (@l_step_s "abcde" 0 9 2 7) (ok (+ S S) "ace"))) (assert (== (@l_step (list I 1 2 3) 9223372036854775806 9223372036854775807 -1 7) (ok (+ S [I]) (list I 3 2 1)))))
 test joined:(let ((a (map_put (map_new I S) 1 "a")) (b (map_put (map_put (map_new I S) 1 "b") 2 "c"))) (do
   (assert (== (@l_merge a b) b)) (assert (== (@l_minus b a) (map_put (map_new I S) 2 "c"))) (assert (== (@l_minus a a) (map_new I S)))))
 test order:(do
@@ -204,6 +222,6 @@ test texts:(do
   (assert (== (@l_chars "aé€😀b") (list S "a" "é" "€" "😀" "b"))) (assert (== (@l_split "a, b,, c" ", ") (list S "a" "b," "c"))) (assert (== (@l_split "" ",") (list S ""))) (assert (== (@l_find "éab" "b") 2)) (assert (== (@l_find "ab" "c") -1))
   (assert (== (@l_words "  a bc \n d") (list S "a" "bc" "d"))) (assert (== (@l_trim "  a b \n") "a b")) (assert (== (@l_lines "a\n\nb\n") (list S "a" "" "b"))) (assert (== (@l_replace "aXbX" "X" "--") "a--b--"))
   (assert (== (@l_pad "é" 3) "  é")) (assert (== (@l_pad "ab" -4) "ab  ")) (assert (== (@l_upper "azé1") "AZé1")) (assert (== (@l_lower "AZ[") "az[")) (assert (== (@l_int " -42" 7) (ok (+ S I) -42))) (assert (== (@l_int "4x" 7) (err (+ S I) "line 7: not a number: '4x'")))
-  (assert (== (@l_int "" 7) (err (+ S I) "line 7: not a number: ''"))) (assert (@l_starts "abc" "ab")) (assert (@l_ends "abc" "bc")) (assert (! (@l_ends "c" "bc"))) (assert (@l_alpha "aZ")) (assert (== (@l_sure 2 7) (ok (+ S I) 2))) (assert (== (@l_drop (list I 1 2 3) 1) (list I 1 3))) (assert (== (@l_drop (list I 1 2 3) -1) (list I 1 2))) (assert (== (@l_drop (list I 1) 4) (list I 1))) (assert (== (@l_char "abc" -1 7) (ok (+ S S) "c"))) (assert (== (@l_char "aéb" 1 7) (ok (+ S S) "é"))) (assert (== (@l_char "ab" 2 7) (err (+ S S) "line 7: no place 2"))) (assert (== (@l_len "aéb") 3)) (assert (== (@l_cut_s "abc" -2 9) "bc")) (assert (== (@l_cut_s "abc" 2 1) "")) (assert (@l_alnum "a0Z")) (assert (! (@l_alnum "a_"))) (assert (! (@l_digits "")))
+  (assert (== (@l_int "" 7) (err (+ S I) "line 7: not a number: ''"))) (assert (@l_starts "abc" "ab")) (assert (@l_ends "abc" "bc")) (assert (! (@l_ends "c" "bc"))) (assert (@l_alpha "aZ")) (assert (== (@l_count_s "abab" "ab") 2)) (assert (== (@l_count_v (list I 1 2 1) 1) 2)) (assert (== (@l_sure 2 7) (ok (+ S I) 2))) (assert (== (@l_drop (list I 1 2 3) 1) (list I 1 3))) (assert (== (@l_drop (list I 1 2 3) -1) (list I 1 2))) (assert (== (@l_drop (list I 1) 4) (list I 1))) (assert (== (@l_char "abc" -1 7) (ok (+ S S) "c"))) (assert (== (@l_char "aéb" 1 7) (ok (+ S S) "é"))) (assert (== (@l_char "ab" 2 7) (err (+ S S) "line 7: no place 2"))) (assert (== (@l_len "aéb") 3)) (assert (== (@l_cut_s "abc" -2 9) "bc")) (assert (== (@l_cut_s "abc" 2 1) "")) (assert (@l_alnum "a0Z")) (assert (! (@l_alnum "a_"))) (assert (! (@l_digits "")))
   (assert (== (@l_ord "€" 7) (ok (+ S I) 8364))) (assert (== (@l_ord "😀" 7) (ok (+ S I) 128512))) (assert (== (@l_chr 128512 7) (ok (+ S S) "😀"))) (assert (== (@l_chr 55296 7) (err (+ S S) "line 7: no such character"))) (assert (== (@l_cut_s "aéb" 1 9) "éb"))
   (assert (== (@l_join (list S "" "a" "") ",") ",a,")) (assert (== (@l_set_s "abc" 1 "é" 7) (ok (+ S S) "aéc"))) (assert (== (@l_len "é😀") 2)))

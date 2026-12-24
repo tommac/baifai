@@ -1,6 +1,6 @@
 # New programs in the short form: a trial with agents that never saw it
 
-`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s3`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
+`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s6-F2`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
 
 The three development tasks (`library`, `tiles`, `ledger`) are used to find what the form lacks, so their numbers show progress, not proof. The proof needs the eight tasks held back in `trial.py`.
 
@@ -30,9 +30,40 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 | s4 | | Opus | python-now | 6 of 6 | 2.0 | 1,584 | 13,816 |
 | s4 | | Opus | short | 6 of 6 | 2.2 | 2,044 | 19,013 |
 | s4-brief-guide | 833 instead of 1,257 visible tokens of guide | Sonnet | short | 4 of 6 | 3.5 | 2,330 | 42,272 |
-| s4-brief-guide | stopped being useful after two runs | Opus | short | 2 of 2 | 3.5 | 2,649 | 30,414 |
+| s4-brief-guide | | Opus | short | 6 of 6 | 3.7 | 3,103 | 33,596 |
+| s5 | a denser example, blocks as values, Python's names for everything they fit | Sonnet | short | 4 of 6 | 2.5 | 1,777 | 30,880 |
+| s5 | | Opus | short | 6 of 6 | 2.3 | 2,083 | 20,778 |
+| s6-E1 | slices with a step, `keep` on maps, `else if`, `fail`; the guide says: begin with the command that writes the file | Sonnet | short | 6 of 6 | 2.2 | 1,676 | 26,507 |
+| s6-E1 | | Opus | short | 6 of 6 | 2.2 | 1,884 | 18,902 |
+| s6-E2 | as E1, and the guide says that one short check for each main function is enough | Sonnet | python-one | 6 of 6 | 2.0 | 1,026 | 19,406 |
+| s6-E2 | | Sonnet | short | 6 of 6 | 2.7 | 1,357 | 31,526 |
+| s6-E2 | | Opus | python-one | 6 of 6 | 2.0 | 1,160 | 12,293 |
+| s6-E2 | | Opus | short | 6 of 6 | 2.2 | 1,846 | 18,734 |
+| s6-F2 | the guide's example only prints, and shows a chain of list functions; `range` and `enumerate` as in Python | Sonnet | short | 6 of 6 | 2.8 | 1,288 | 33,683 |
+| s6-F2 | | Opus | short | 6 of 6 | 2.2 | 1,626 | 18,621 |
 
-`python-now` is `python-tip` with the same new sentence.
+`python-now` is `python-tip` with the same new sentence. `python-one` is Python with the advice of s6-E2. The F2 row has no Python runs of its own; it is compared with those of s6-E2, because the advice is the same.
+
+## Reading
+
+`bench/complex/short/reading.py` shows an agent a program and asks for the results of calls, without running anything. Runs are in `runs/r1`. Every answer was right in both languages, with both models.
+
+| What is on the sheet | Model | Python: input + output | Short form: input + output | All tokens |
+|---|---|---:|---:|---:|
+| one program | Opus | 2,127 + 87 | 3,660 + 162 | +72.9% |
+| nine programs | Opus | 11,789 + 434 | 11,689 + 511 | -0.2% |
+| nine programs | Sonnet | 11,791 + 603 | 11,692 + 822 | +0.9% |
+
+The sheet for the short form includes the whole guide. So reading breaks even at about nine programs, 7,000 visible tokens of Python; a longer project should be cheaper, which isn't measured yet. The form needs more thinking: 398 tokens against 321 with Opus, 714 against 501 with Sonnet.
+
+## What s5 and s6 showed
+
+- **The gap in output is +40% (Opus) and +25% (Sonnet), and it isn't closed.** With guide E2 it was +58% and +32%. Compared with s4 the picture is mixed: Opus was at +28% there, because Python gained more from the new advice (1,584 to 1,160) than the short form did (2,044 to 1,626).
+- **For the first time a model writes shorter programs in the short form than in Python:** 566 visible tokens against 580 with Opus. Sonnet still writes 646 against 543.
+- **Agents copy the example, not the advice.** With an example that ends in six `?` tests Opus wrote 390 to 565 tokens of tests, although the guide asked for one short check. With an example that only prints it wrote 173 to 400. Python's checks take 96 to 138.
+- **What is left:** with Opus about 270 tokens of thinking and 150 visible tokens of checks, which together are the whole gap. With Sonnet programs that are 100 visible tokens longer, 85 tokens of thinking, and three small repairs in six runs: `due+1..n` without blanks, `f(s) =` above its body. The compiler takes both now.
+- **Both failed runs of s5 were the compiler's fault.** `keep(m k v: v > 0)` gave a list of pairs where the agent expected a map, and `path[::-1]` gave the whole list in its old order. Both have Python's meaning now; `tests/slices.b` compares 1,400 slices with Python's.
+- **Total tokens stay 50% to 70% above Python's**, because of the guide of about 1,500 visible tokens that is read on every turn.
 
 ## What s4 showed
 

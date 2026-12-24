@@ -55,4 +55,6 @@ def value(text, named={}):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file(): sys.exit("usage: b FILE.b compiles the program and runs its `?` and `show` lines")
-    r = tests(sys.argv[1]); print(r); m = re.search(r"(\d+) of (\d+) tests pass$", r); sys.exit(not m or m[1] != m[2])
+    r = tests(sys.argv[1]); print(r)
+    # A `show` that prints a failure isn't an error. Compile errors and failed tests start with their line.
+    sys.exit(bool(re.search(r"^(line \d+: |defect in the compiler|no end after|stopped: )", r, re.M)))

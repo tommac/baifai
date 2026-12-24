@@ -46,6 +46,7 @@ ASK = "{spec}\n\nWrite this module as {file}. Check that it works. When it does,
 TEXT = {"python": "\nWrite it in Python; a function fails by raising ValueError. One shell command can write {file} from standard input and then run `python3 -c` to print the results of some calls.",
         "python-tip": "\nNobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
         "python-now": "\nWrite the program at once, without a draft or a check in your head: Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
+        "python-one": "\nBegin with the command that writes the file: no plan, no draft, no check in your head. Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names, dense lines, each rule stated once. One short printed call for each main function is enough as a check.",
         "short": "\nWrite it in the language that is described below. The command `b {file}` compiles it and runs its tests. One shell command can write {file} from standard input and then run `b {file}`.\n\n{guide}"}
 
 
@@ -145,7 +146,7 @@ def trial(a, arm, k, x, rep):
     m = list(r.get("modelUsage", {}).values()); s = lambda n: sum(v.get(n, 0) for v in m)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"kind": "short", "model": a.model, "effort": a.effort, "arm": arm, "task": k, "rep": rep, "passed": not bad and bool(r), "error": bad, "prompt": prompt, "turns": r.get("num_turns"), "cost_usd": r.get("total_cost_usd"),
-        "usage": {"input": s("inputTokens"), "cache_read": s("cacheReadInputTokens"), "cache_write": s("cacheCreationInputTokens"), "output": s("outputTokens")}, "thinking_chars": thought, "steps": clean(steps), "reply": clean(r.get("result")), "final": end}, indent=1, ensure_ascii=False) + "\n")
+        "usage": {"input": s("inputTokens"), "cache_read": s("cacheReadInputTokens"), "cache_write": s("cacheCreationInputTokens"), "output": s("outputTokens")}, "thinking_chars": thought, "thinking": (r.get("usage") or {}).get("output_tokens_details", {}).get("thinking_tokens"), "steps": clean(steps), "reply": clean(r.get("result")), "final": end}, indent=1, ensure_ascii=False) + "\n")
     print(a.model, arm, k, rep, "passed" if not bad and r else f"FAILED {bad[:200]}", r.get("num_turns"), "turns", s("outputTokens"), "output", flush=True)
 
 

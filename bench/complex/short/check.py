@@ -51,7 +51,7 @@ def run(name):
 
 
 def own_tests():
-    """The guide's program and the programs in tests/, which carry their own tests."""
+    """The guide's program, which prints what tests/guide_prints.txt holds, and the programs in tests/, which carry their own tests."""
     guide = "\n".join(re.findall(r"^```\n(!b .*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
     with tempfile.TemporaryDirectory() as d:
         Path(d, "SHORT.md.b").write_text(guide)
@@ -59,7 +59,8 @@ def own_tests():
             files = [Path(d, "SHORT.md.b"), *sorted((HERE / "tests").glob("*.b"))]
             found = list(pool.map(tests, files))
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
-    bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
+    bad = [f"{f.name}: {r}" for f, r, m in list(zip(files, found, count))[1:] if not m or m[1] != m[2]]
+    if found[0].strip() != (HERE / "tests/guide_prints.txt").read_text().strip(): bad.append(f"the guide's program prints\n{found[0]}")
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
     return bad + refused()
 
