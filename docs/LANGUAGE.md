@@ -96,6 +96,7 @@ The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 
 - **Type Aliases & Named ADTs:** `type Pair = (* i i)` and `adt Result [T E] = Ok(T) | Err(E)` lower directly to canonical structural `Tuple` and `Sum` types with exhaustive out-of-order variant `match`.
 - **Parametric Generics:** `fn swap [A B] (A B) -> (* B A) = (tup $1 $0)` monomorphizes with zero runtime boxing overhead and prefix type inference.
 - **Total Collection Combinators:** `(range start count)`, `(map xs @fn ...env)`, `(filter xs @pred ...env)`, and `(fold xs init @step ...env)` synthesize structural-induction-proven loop nodes.
+- **Bytes and text:** `(bytes_to_str b)` returns `(+ unit S)`: the text when `b` is valid UTF-8, else none. It refuses truncated and overlong forms and surrogates. `(str_slice s lo hi)` counts bytes and returns none when an end would split a character. `Bytes` never becomes `S` without this check, so keep the result of an arbitrary byte transform in `Bytes`. `(str_to_bytes s)` is always safe.
 - **Total Arithmetic, Wide Fixed-Point, & Formatting Intrinsics:** `(sadd a b)`, `(ssub a b)`, `(smul a b)`, `(sdiv_or a b fb)`, `(smod_or a b fb)`, `(clamp x lo hi)`, limb-decomposed wide fixed-point `(mul_shr a b k)` / `(mul_shr_q12 a b)` ($1 \le k \le 30$), `(i64_to_str x)` (19-digit structural fold covering `0`, negatives, `i64::MAX`, and `i64::MIN`), and `(u8_list_to_bytes xs)` (256-byte LUT binary byte-buffer packer) all earn deductive `Proven` certificates under `baifai build-total`.
 
 ### Integer kernels

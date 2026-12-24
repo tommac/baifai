@@ -195,6 +195,38 @@ def proof_controls(guest):
     return verdicts
 
 
+def library_evidence(rows, results, guest):
+    """Code library proposals that are implemented: named passing tests, and programs to refuse."""
+    checks = {
+        "core.checked_utf8": dict(
+            source="evolution/utf8.bfc",
+            tests={"empty", "ascii", "two_bytes", "three_bytes", "four_bytes", "last_code_point", "isolated_ff",
+                   "ff_inside", "lone_continuation", "truncated_two", "truncated_three", "truncated_four",
+                   "overlong", "surrogate", "above_last", "slice_whole_char", "slice_splits_char"},
+            refuse={"returned": ("fn f(Bytes)->S:(bytes_to_str $0)", "E_RETURN"),
+                    "joined": ('fn f(Bytes)->S:(str_concat "a" $0)', "E_TYPE")}),
+    }
+    registry = {p["proposal_id"]: p for p in
+                json.loads((ROOT / "evolution/code_library_feedback.json").read_text())["proposals"]}
+    status = {r["iteration"]: r["status"] for r in rows}
+    report = {}
+    for proposal, check in checks.items():
+        entry = registry[proposal]
+        require("implemented" in entry["implementation_status"] and
+                "implemented" in status[entry["ledger_iteration"]], f"{proposal} is not marked implemented")
+        names = {t["name"] for t in results[check["source"]]["tests"]}
+        require(names == check["tests"], f"{proposal}: tests changed: {sorted(names ^ check['tests'])}")
+        refused = {}
+        for name, (source, code) in check["refuse"].items():
+            path = OUT / f"library_{proposal.replace('.', '_')}_{name}.bfc"
+            path.write_text(f"!bf2 refused\n{source}\n")
+            failure = run_expect_fail("self-build", path, "rejected.bf", "--compiler", GUEST, "--cross-check")
+            refused[name] = failure["diagnostics"][0]["code"]
+            require(refused[name] == code, (proposal, name, refused[name]))
+        report[proposal] = dict(guest_sha256=guest, tests=sorted(names), refused=refused)
+    return report
+
+
 def web_evidence(rows, result, guest):
     """Reconcile local proposals with today's guest execution, without issuing votes."""
     proposals = json.loads((ROOT / "evolution/web_feedback.json").read_text())
@@ -346,13 +378,14 @@ def main():
     iterations = parse_iterations()
     code_library_feedback = validate_code_library_feedback(ROOT, iterations)
     code_library_feedback["negative_checks"] = self_test_code_library_feedback(ROOT, iterations)
-    modules = {}
+    modules, results = {}, {}
     for source, has_tests in (
         ("examples/total_showcase.bfc", True),
         ("examples/ultra_total.bfc", True),
         ("evolution/features.bfc", True),
         ("evolution/recovery.bfc", True),
         ("evolution/model_scope.bfc", True),
+        ("evolution/utf8.bfc", True),
         ("examples/packed.bfc", True),
         ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),
@@ -368,6 +401,7 @@ def main():
             require(proof["program_id"] == result["program_id"] and
                     result["tests"] and all(t["status"] == "passed" for t in result["tests"]), source)
             passed_tests = len(result["tests"])
+            results[source] = result
             if source == "evolution/recovery.bfc":
                 require({t["name"] for t in result["tests"]} == {"rollback", "generations"},
                         "missing recovery feature tests")
@@ -379,6 +413,7 @@ def main():
                                proven=len(proof["verification"]),
                                passed=passed_tests)
 
+    code_library_feedback["implemented"] = library_evidence(iterations, results, guest)
     iteration_checks = check_iteration_evidence(guest, iterations)
 
     report = dict(
