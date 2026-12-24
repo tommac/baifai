@@ -194,3 +194,110 @@ fn runtime_rechecks_untrusted_certificate_claims_before_contract_elision() {
         "{response}"
     );
 }
+
+#[test]
+fn strict_gate_keeps_every_known_verdict() {
+    let controls: serde_json::Value =
+        serde_json::from_str(include_str!("../evolution/proof_controls.json")).unwrap();
+    let strict = VerifyOptions {
+        smt_solver: None,
+        ..VerifyOptions::strict_total()
+    };
+    for (list, sound) in [("refuse", false), ("accept", true)] {
+        let cases = controls[list].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = &case["name"];
+            let mut module = checked(&format!(
+                "!bf2 control\n{}\n",
+                case["source"].as_str().unwrap()
+            ));
+            let proof = verify_total_proof_gate(&mut module, &strict);
+            assert_eq!(proof.passed, sound, "{list}: {name}");
+            assert_eq!(module.total_proven, sound, "{list}: {name}");
+            if !sound {
+                let code = proof.diagnostics[0].code.as_str();
+                let expected = case["expect"].as_array().unwrap();
+                assert!(expected.iter().any(|e| e == code), "{name}: {code}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_solver_cannot_prove_a_contract_that_no_tested_input_meets() {
+    use std::os::unix::fs::PermissionsExt;
+    // The built-in tactics can't see that one bit is never both 0 and 1. A solver can, and it
+    // then answers `unsat` whatever the body does.
+    let solver = std::env::temp_dir().join(format!("baifai-unsat-{}", std::process::id()));
+    std::fs::write(&solver, "#!/bin/sh\ncat >/dev/null\necho unsat\n").unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let opts = VerifyOptions {
+        smt_solver: Some(solver.to_str().unwrap().to_owned()),
+        ..VerifyOptions::strict_total()
+    };
+    let gate = |pre: &str| {
+        let source =
+            format!("!bf2 m\nfn f(I)->I ? {pre} :(/ 1 (- (band $0 1) (band (w+ $0 1) 1)))");
+        verify_total_proof_gate(&mut checked(&source), &opts).passed
+    };
+    let (empty, satisfiable) = (
+        gate("(& (== (band $0 1) 0) (== (band $0 1) 1))"),
+        gate("(== (band $0 1) 0)"),
+    );
+    std::fs::remove_file(&solver).unwrap();
+    assert!(!empty);
+    assert!(satisfiable);
+}
+
+/// `toolchain/verifier.bfc` repeats the host verifier in BAIFAI, once with the same mistakes.
+#[test]
+fn baifai_verifier_agrees_with_the_host_on_every_known_verdict() {
+    // It loops by recursion, which needs more stack than a test thread has.
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(compare_verifiers)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn compare_verifiers() {
+    let source = include_str!("../toolchain/verifier.bfc");
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), "verifier.bfc");
+    assert!(result.success(), "{:?}", result.diagnostics);
+    let verifier = result.module.unwrap();
+    let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
+    let limits = VmConfig {
+        max_steps: 500_000_000,
+        max_depth: 20_000,
+        ..VmConfig::pure_default()
+    };
+    let controls: serde_json::Value =
+        serde_json::from_str(include_str!("../evolution/proof_controls.json")).unwrap();
+    for (list, sound) in [("refuse", false), ("accept", true)] {
+        for case in controls[list].as_array().unwrap() {
+            let name = &case["name"];
+            let module = checked(&format!(
+                "!bf2 control\n{}\n",
+                case["source"].as_str().unwrap()
+            ));
+            let bytes = baifai::binary::encode_module(&module).unwrap();
+            let reply = Vm::new(&verifier, limits.clone(), None)
+                .eval_function(gate, vec![RuntimeValue::bytes(bytes)])
+                .unwrap_or_else(|d| panic!("{name}: {}", d.render()));
+            // `(+ S (* Bytes S))`: the report of a refusal, or the certified module and its report.
+            let RuntimeValue::Sum { tag, payload, .. } = reply else {
+                panic!("{name}: {reply:?}");
+            };
+            assert_eq!(tag == 1, sound, "{list}: {name}: {payload:?}");
+            if let RuntimeValue::Str(report) = &*payload {
+                let report: serde_json::Value = serde_json::from_str(report).unwrap();
+                let code = &report["diagnostics"][0]["code"];
+                let expected = case["expect"].as_array().unwrap();
+                assert!(expected.contains(code), "{name}: {code}");
+            }
+        }
+    }
+}

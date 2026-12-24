@@ -28,12 +28,12 @@ def tools():
     array = dict(type=["null", "array"], items=obj(**citation))
     flags = dict(destructiveHint=False, idempotentHint=True, openWorldHint=False, readOnlyHint=True)
     return [
-        dict(name="fetch", annotations=flags,
+        dict(name="fetch", title="Fetch a BAIFAI section", annotations=dict(flags, title="Fetch a BAIFAI section"),
              description="Fetch the complete public BAIFAI section matching one search result ID, "
                          "including its canonical URL.",
              inputSchema=obj(id=dict(type="string", description="Exact section ID returned by search")),
              outputSchema=obj(**citation, text=string)),
-        dict(name="search", annotations=flags,
+        dict(name="search", title="Search BAIFAI documentation", annotations=dict(flags, title="Search BAIFAI documentation"),
              description="Search public BAIFAI language, CLI, examples, benchmarks and Prover documentation. "
                          "Returns up to eight section IDs, titles and citation URLs.",
              inputSchema=obj(query=dict(type="string", description="Words or a phrase to find in the BAIFAI documentation")),

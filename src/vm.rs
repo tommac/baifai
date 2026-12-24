@@ -433,10 +433,20 @@ struct ActiveFrame {
     reg: Option<u32>,
 }
 
+const FS_BAD_PATH: &str = "E_PATH: not a writable path";
+
+enum FsChange {
+    Write(String, Vec<u8>, bool),
+    Rename(String, String),
+    Remove(String),
+}
+
 struct MockCursor<'a> {
     mocks: &'a TestMocks,
     clock_idx: usize,
     rand_idx: usize,
+    /// Names written (`Some`) or removed (`None`) since the test started.
+    fs: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl<'a> MockCursor<'a> {
@@ -445,6 +455,48 @@ impl<'a> MockCursor<'a> {
             mocks,
             clock_idx: 0,
             rand_idx: 0,
+            fs: BTreeMap::new(),
+        }
+    }
+
+    fn file(&self, name: &str) -> Option<&Vec<u8>> {
+        match self.fs.get(name) {
+            Some(changed) => changed.as_ref(),
+            None => self.mocks.fs.get(name),
+        }
+    }
+
+    /// The host contract of `fs_write`, `fs_rename` and `fs_remove` on the mocked files.
+    /// Names are exact keys: the mock neither requires nor moves the contents of a directory.
+    fn fs_change(&mut self, op: FsChange) -> Result<bool, &'static str> {
+        let ok = |p: &str| !p.is_empty() && !p.starts_with('@');
+        match op {
+            FsChange::Write(p, b, _) if !ok(&p) || (p.ends_with('/') && !b.is_empty()) => {
+                Err(FS_BAD_PATH)
+            }
+            FsChange::Write(p, b, replace) => {
+                let free = replace || self.file(&p).is_none();
+                if free {
+                    self.fs.insert(p, Some(b));
+                }
+                Ok(free)
+            }
+            FsChange::Rename(a, b) if !ok(&a) || !ok(&b) => Err(FS_BAD_PATH),
+            FsChange::Rename(a, b) => match self.file(&a).cloned() {
+                None => Ok(false),
+                Some(_) if self.file(&b).is_some() => Err("E_EXISTS: target name is taken"),
+                Some(v) => {
+                    self.fs.insert(a, None);
+                    self.fs.insert(b, Some(v));
+                    Ok(true)
+                }
+            },
+            FsChange::Remove(p) if !ok(&p) => Err(FS_BAD_PATH),
+            FsChange::Remove(p) => {
+                let had = self.file(&p).is_some();
+                self.fs.insert(p, None);
+                Ok(had)
+            }
         }
     }
 
@@ -1352,7 +1404,7 @@ impl<'a> Vm<'a> {
                     unreachable!()
                 };
                 if !self.mocks.mocks.fs.is_empty() {
-                    return Ok(match self.mocks.mocks.fs.get(key.as_str()) {
+                    return Ok(match self.mocks.file(key.as_str()) {
                         Some(blob) => RuntimeValue::option_some_bytes(blob.clone()),
                         None => RuntimeValue::option_none_bytes(),
                     });
@@ -1398,6 +1450,49 @@ impl<'a> Vm<'a> {
                         state,
                     )
                     .detail("capability", "net"))
+            }
+            InstOp::FsWrite(_, _, _) | InstOp::FsRename(_, _) | InstOp::FsRemove(_) => {
+                let sum_ty = Type::Sum(vec![Type::Str, Type::Bool]);
+                let args: Vec<RuntimeValue> = inst
+                    .op
+                    .operands()
+                    .into_iter()
+                    .map(|o| state.read(&self.call_args_stack, o))
+                    .collect();
+                let done = if !self.mocks.mocks.fs.is_empty() {
+                    let text = |i: usize| match &args[i] {
+                        RuntimeValue::Str(s) => s.to_string(),
+                        _ => unreachable!(),
+                    };
+                    self.mocks.fs_change(match &inst.op {
+                        InstOp::FsWrite(_, _, _) => match (&args[1], &args[2]) {
+                            (RuntimeValue::Bytes(b), RuntimeValue::Bool(r)) => {
+                                FsChange::Write(text(0), b.to_vec(), *r)
+                            }
+                            _ => unreachable!(),
+                        },
+                        InstOp::FsRename(_, _) => FsChange::Rename(text(0), text(1)),
+                        _ => FsChange::Remove(text(0)),
+                    })
+                } else if self.config.allowed_capabilities.contains(&Effect::FsWrite) {
+                    Err("E_IO: this VM has no file system")
+                } else {
+                    let ops: Vec<Operand> = inst.op.operands().into_iter().cloned().collect();
+                    return Err(self
+                        .fail(
+                            node,
+                            "E_CAPABILITY",
+                            "capability 'fs.write' not granted and no test mock provided",
+                            coord(),
+                            &ops,
+                            state,
+                        )
+                        .detail("capability", "fs.write"));
+                };
+                Ok(match done {
+                    Ok(b) => RuntimeValue::sum(1, sum_ty, RuntimeValue::Bool(b)),
+                    Err(e) => RuntimeValue::sum(0, sum_ty, RuntimeValue::str(e.to_owned())),
+                })
             }
 
             InstOp::Assert(cond_op) => {

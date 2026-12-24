@@ -1,0 +1,1599 @@
+!bf2 dripstone
+; Dripstone: a database for agents. One ordered, versioned, crash-safe map; every feature is a key layout.
+; Pure core (sections 1-7) + effect shell (8-9). Runs on the stock host runtime/baifai_shim.c.
+; Key   = tag(1) branch(4 BE) name 00 ~seq(8 BE)   newest version first; empty value = tombstone
+; Tags  = d doc | t term 01 doc | l a 01 rel 01 b | r reverse link | v vector | s stats | b branch | i request id | f floor
+; Tag c = c branch(4 BE) seq(8 BE) -> commit record
+
+type KV = (* Bytes Bytes)
+type Map = {Bytes Bytes}
+type Tab = (* Map [Bytes])              ; sealed memtable, its sorted keys
+type Run = (* I Bytes I I)              ; id, file bytes, entries, offset-table position
+type Man = (* I I I I [I])              ; generation, log id, seq in runs, compacted floor, run ids
+type Wal = (* S I I I I)                ; log directory, last record, chain sum, last seq, bytes
+type St = (* Man S [Run] Wal [Tab] Map Bytes)      ; manifest, root path, runs, log, sealed, active, pending log
+type Ch = [(* I I)]                     ; branch chain: (branch, newest visible seq), nearest first
+type Ver = (* I Bytes I)                ; seq (0 = none), value, chain level
+type Tx = (* St Bytes I I Bytes I)      ; store, ~seq suffix, doc delta, length delta, changes, byte budget
+type Args = [(* I I)]                   ; argument spans in the request
+type R = (+ Bytes (* Tx Bytes))         ; error JSON | (tx, result JSON)
+
+; ---- 1. bytes ----
+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((v) v))
+fn sl(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn str(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn by(S)->Bytes:(str_to_bytes $0)
+fn lut()->Bytes:b"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+fn b1(I)->Bytes:(let ((v (band $0 255))) (@sl (@lut) v (+ v 1)))
+fn c2(Bytes Bytes)->Bytes:(bytes_concat $0 $1)
+fn c3(Bytes Bytes Bytes)->Bytes:(bytes_concat (bytes_concat $0 $1) $2)
+fn c4(Bytes Bytes Bytes Bytes)->Bytes:(bytes_concat (bytes_concat (bytes_concat $0 $1) $2) $3)
+fn c5(Bytes Bytes Bytes Bytes Bytes)->Bytes:(bytes_concat (@c4 $0 $1 $2 $3) $4)
+fn u16(Bytes I)->I:(bor (@at $0 $1) (shl (@at $0 (+ $1 1)) 8))
+fn u32(Bytes I)->I:
+  (let ((a (match (byte_at $0 $1) ((_) 0) ((v) v)))
+        (b (match (byte_at $0 (+ $1 1)) ((_) 0) ((v) v)))
+        (c (match (byte_at $0 (+ $1 2)) ((_) 0) ((v) v)))
+        (d (match (byte_at $0 (+ $1 3)) ((_) 0) ((v) v))))
+    (bor (bor a (shl b 8)) (bor (shl c 16) (shl d 24))))
+fn u64(Bytes I)->I:(bor (@u32 $0 $1) (shl (@u32 $0 (+ $1 4)) 32))
+fn p16(I)->Bytes:(bytes_concat (@b1 $0) (@b1 (ushr $0 8)))
+fn p32(I)->Bytes:(bytes_concat (@p16 $0) (@p16 (ushr $0 16)))
+fn p64(I)->Bytes:(bytes_concat (@p32 $0) (@p32 (ushr $0 32)))
+fn e32(I)->Bytes:(@c4 (@b1 (ushr $0 24)) (@b1 (ushr $0 16)) (@b1 (ushr $0 8)) (@b1 $0))
+fn e64(I)->Bytes:(bytes_concat (@e32 (ushr $0 32)) (@e32 $0))
+fn d32(Bytes I)->I:(bor (bor (shl (@at $0 $1) 24) (shl (@at $0 (+ $1 1)) 16)) (bor (shl (@at $0 (+ $1 2)) 8) (@at $0 (+ $1 3))))
+fn d64(Bytes I)->I:(bor (shl (@d32 $0 $1) 32) (@d32 $0 (+ $1 4)))
+fn TOP()->I:9223372036854775807
+fn inv(I)->Bytes:(@e64 (w- (@TOP) $0))
+fn pre(Bytes Bytes)->B:(== (@sl $0 0 (bytes_len $1)) $1)
+fn i2(I)->Bytes:(str_to_bytes (i64_to_str $0))
+fn imin(I I)->I:(if (< $0 $1) $0 $1)
+fn imax(I I)->I:(if (> $0 $1) $0 $1)
+
+; The language has no order on bytes. A map does, so two inserts are a comparison.
+fn k0({Bytes ()})->Bytes:(get_or (map_keys $0) 0 b"")
+fn blt(Bytes Bytes)->B:
+  (if (== $0 $1) false (== (@k0 (map_put (map_put (map_new Bytes ()) $0 null) $1 null)) $0))
+
+; Checksum: one bijective step per 8-byte word, so any single changed word is always caught.
+fn h64(Bytes I I I)->I:(cfg
+  (b0 () (%0 - $2 $1) (jmp (b1 %0 $1 $3)))
+  (b1 (i i i) loop dec=^0 (%1 lt ^0 8) (br %1 (b11 ^0 ^1 ^2) (b2 ^0 ^1 ^2)))
+  (b2 (i i i) (%2 copy ^0) (%3 copy ^1) (%4 copy ^2) (%5 byte_at $0 %3) (match %5 (b12) (b3)))
+  (b3 (i) (%10 copy ^0) (%11 + %3 1) (%12 byte_at $0 %11) (match %12 (b12) (b4)))
+  (b4 (i) (%13 shl ^0 8) (%14 bor %10 %13) (%15 + %3 2) (%16 byte_at $0 %15) (match %16 (b12) (b5)))
+  (b5 (i) (%17 shl ^0 16) (%18 bor %14 %17) (%19 + %3 3) (%20 byte_at $0 %19) (match %20 (b12) (b6)))
+  (b6 (i) (%21 shl ^0 24) (%22 bor %18 %21) (%23 + %3 4) (%24 byte_at $0 %23) (match %24 (b12) (b7)))
+  (b7 (i) (%25 shl ^0 32) (%26 bor %22 %25) (%27 + %3 5) (%28 byte_at $0 %27) (match %28 (b12) (b8)))
+  (b8 (i) (%29 shl ^0 40) (%30 bor %26 %29) (%31 + %3 6) (%32 byte_at $0 %31) (match %32 (b12) (b9)))
+  (b9 (i) (%33 shl ^0 48) (%34 bor %30 %33) (%35 + %3 7) (%36 byte_at $0 %35) (match %36 (b12) (b10)))
+  (b10 (i) (%37 shl ^0 56) (%38 bor %34 %37) (%39 call @hmix %4 %38) (%40 - %2 8) (%41 + %3 8) (jmp (b1 %40 %41 %39)))
+  (b11 (i i i) (%42 call @htail $0 ^1 ^0 ^2) (ret %42))
+  (b12 (unit) (ret 0)))
+fn hmix(I I)->I:(let ((h (w* (bxor $0 $1) -7046029254386353131))) (bxor h (ushr h 29)))
+fn htail(Bytes I I I)->I ~ (clamp $2 0 8):
+  (if (<= $2 0) $3 (@htail $0 (+ $1 1) (- $2 1) (@hmix $3 (+ (@at $0 $1) 2))))
+
+; ---- 2. JSON: values stay raw text end to end; one strict pass validates ----
+fn ws(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 eq %3 32) (%5 eq %3 9) (%6 or %4 %5) (%7 eq %3 13) (%8 or %6 %7) (%9 eq %3 10) (%10 or %8 %9) (br %10 (b3 ^0 ^1) (b4 ^1)))
+  (b3 (i i) (%11 - ^0 1) (%12 + ^1 1) (jmp (b1 %11 %12)))
+  (b4 (i) (ret ^0)))
+fn hexv(I)->I:(if (& (>= $0 48) (<= $0 57)) (- $0 48) (if (& (>= $0 97) (<= $0 102)) (- $0 87) (if (& (>= $0 65) (<= $0 70)) (- $0 55) -1)))
+fn hex4(Bytes I)->I:
+  (let ((a (@hexv (@at $0 $1))) (b (@hexv (@at $0 (+ $1 1)))) (c (@hexv (@at $0 (+ $1 2)))) (d (@hexv (@at $0 (+ $1 3)))))
+    (if (< (bor (bor a b) (bor c d)) 0) -1 (bor (bor (shl a 12) (shl b 8)) (bor (shl c 4) d))))
+; Length of the escape at a backslash, 0 if malformed.
+fn escn(Bytes I)->I:
+  (case (@at $0 (+ $1 1))
+    ((34 92 47 98 102 110 114 116) 2)
+    (117 (if (< (@hex4 $0 (+ $1 2)) 0) 0 6))
+    (_ 0))
+; Index of the closing quote for a string body starting at $1, or -1.
+fn send(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b9) (b2 ^0 ^1)))
+  (b2 (i i) (%3 copy ^0) (%4 copy ^1) (%5 byte_at $0 ^1) (match %5 (b10) (b3)))
+  (b3 (i) (%6 copy ^0) (%7 eq ^0 34) (br %7 (b8) (b4)))
+  (b4 () (%8 eq %6 92) (br %8 (b6) (b5)))
+  (b5 () (%9 lt %6 32) (%10 - %3 1) (%11 + %4 1) (br %9 (b9) (b1 %10 %11)))
+  (b6 () (%12 call @escn $0 %4) (%13 le %12 0) (%14 - %3 %12) (%15 + %4 %12) (br %13 (b9) (b7)))
+  (b7 () (jmp (b1 %14 %15)))
+  (b8 () (ret %4))
+  (b9 () (ret -1))
+  (b10 (unit) (ret -1)))
+fn digs(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 ge %3 48) (%5 le %3 57) (%6 and %4 %5) (br %6 (b3 ^0 ^1) (b4 ^1)))
+  (b3 (i i) (%7 - ^0 1) (%8 + ^1 1) (jmp (b1 %7 %8)))
+  (b4 (i) (ret ^0)))
+fn jnum(Bytes I)->I:
+  (let ((a (if (== (@at $0 $1) 45) (+ $1 1) $1)) (b (@digs $0 a)))
+    (if (| (== a b) (& (== (@at $0 a) 48) (> b (+ a 1)))) -1
+      (let ((c (if (== (@at $0 b) 46) (let ((x (@digs $0 (+ b 1)))) (if (== x (+ b 1)) -1 x)) b)))
+        (if (< c 0) -1
+          (if (== (bor (@at $0 c) 32) 101)
+            (let ((s (@at $0 (+ c 1))) (d (if (| (== s 43) (== s 45)) (+ c 2) (+ c 1))) (x (@digs $0 d))) (if (== x d) -1 x))
+            c)))))
+fn lit(Bytes I Bytes)->I:(let ((e (+ $1 (bytes_len $2)))) (if (== (@sl $0 $1 e) $2) e -1))
+; End of the JSON value at $1 (no leading space), or -1. Depth-limited.
+fn jv(Bytes I I)->I ~ (- 300 (* 3 (clamp $2 0 90))):
+  (if (| (< $2 0) (>= $2 64)) -1
+    (case (@at $0 $1)
+      (34 (let ((e (@send $0 (+ $1 1)))) (if (< e 0) -1 (+ e 1))))
+      (123 (@jseq $0 (+ $1 1) $2 true))
+      (91 (@jseq $0 (+ $1 1) $2 false))
+      (116 (@lit $0 $1 b"74727565"))
+      (102 (@lit $0 $1 b"66616c7365"))
+      (110 (@lit $0 $1 b"6e756c6c"))
+      (_ (@jnum $0 $1))))
+; One member: position after its value, or -1.
+fn jm(Bytes I I B)->I ~ (- 298 (* 3 (clamp $2 0 90))):
+  (if (| (< $2 0) (>= $2 64)) -1
+    (if $3
+      (if (!= (@at $0 $1) 34) -1
+        (let ((e (@send $0 (+ $1 1))))
+          (if (< e 0) -1
+            (let ((c (@ws $0 (+ e 1))))
+              (if (!= (@at $0 c) 58) -1 (@jv $0 (@ws $0 (+ c 1)) (+ $2 1)))))))
+      (@jv $0 $1 (+ $2 1))))
+fn jseq(Bytes I I B)->I ~ (- 299 (* 3 (clamp $2 0 90))):(cfg
+  (b0 () (%0 call @ws $0 $1) (%1 call @at $0 %0) (%2 sel $3 125 93) (%3 eq %1 %2) (%4 + %0 1) (br %3 (b8 %4) (b1)))
+  (b1 () (%5 bytes_len $0) (%6 - %5 %0) (jmp (b2 %6 %0)))
+  (b2 (i i) loop dec=^0 (%7 copy ^0) (%8 copy ^1) (%9 le ^0 0) (br %9 (b9) (b3)))
+  (b3 () (%10 call @jm $0 %8 $2 $3) (%11 lt %10 0) (br %11 (b9) (b4)))
+  (b4 () (%12 call @ws $0 %10) (%13 call @at $0 %12) (%14 + %12 1) (%15 eq %13 %2) (br %15 (b8 %14) (b5)))
+  (b5 () (%16 eq %13 44) (br %16 (b6) (b9)))
+  (b6 () (%17 call @ws $0 %14) (%18 - %17 %8) (%19 - %7 %18) (%20 le %18 0) (br %20 (b9) (b7)))
+  (b7 () (jmp (b2 %19 %17)))
+  (b8 (i) (ret ^0))
+  (b9 () (ret -1)))
+; Whole text is exactly one JSON value.
+fn jok(Bytes)->B:
+  (let ((e (@jv $0 (@ws $0 0) 0))) (if (< e 0) false (== (@ws $0 e) (bytes_len $0))))
+; Drop whitespace between JSON tokens, so a stored value is always one line.
+fn mini(Bytes)->Bytes:(cfg
+  (b0 () (%0 bytes_len $0) (%1 const_bytes b"") (%2 const_bytes b"2220090a0d") (jmp (b1 %0 0 0 %1)))
+  (b1 (i i i y) loop dec=^0 (%3 copy ^1) (%4 copy ^2) (%5 copy ^3) (%6 call @nxt $0 %3 %2) (%7 ge %6 %0) (br %7 (b5) (b2)))
+  (b2 () (%8 call @at $0 %6) (%9 eq %8 34) (%10 + %6 1) (br %9 (b3) (b4)))
+  (b3 () (%11 call @send $0 %10) (%12 lt %11 0) (%13 sel %12 %6 %11) (%14 + %13 1) (%15 - %0 %14) (jmp (b1 %15 %14 %4 %5)))
+  (b4 () (%16 call @sl $0 %4 %6) (%17 bytes_concat %5 %16) (%18 - %0 %10) (jmp (b1 %18 %10 %10 %17)))
+  (b5 () (%19 call @sl $0 %4 %0) (%20 bytes_concat %5 %19) (ret %20)))
+; Walk validated containers: (key start, key end, value start, value end, next member or -1).
+type Mem = (* I I I I I)
+fn first(Bytes I)->I:(let ((p (@ws $0 (+ $1 1))) (c (@at $0 p))) (if (| (== c 125) (== c 93)) -1 p))
+fn mem(Bytes I B)->Mem:
+  (let ((ke (if $2 (+ (@send $0 (+ $1 1)) 1) $1))
+        (vs (if $2 (@ws $0 (+ (@ws $0 ke) 1)) $1))
+        (ve (@jv $0 vs 0))
+        (q (@ws $0 (@imax ve 0))))
+    (tup $1 ke vs ve (if (& (>= ve 0) (== (@at $0 q) 44)) (@ws $0 (+ q 1)) -1)))
+; Value position of field $2 (raw quoted key) in the object at $1, or -1.
+fn jf(Bytes I Bytes)->I:(if (!= (@at $0 $1) 123) -1 (@jfl $0 (@first $0 $1) $2))
+fn jfl(Bytes I Bytes)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (%2 + %1 1) (jmp (b1 %2 $1)))
+  (b1 (i i) loop dec=^0 (%3 copy ^0) (%4 copy ^1) (%5 lt ^1 0) (%6 le ^0 0) (%7 or %5 %6) (br %7 (b4) (b2)))
+  (b2 () (%8 call @mem $0 %4 true) (%9 proj 0 %8) (%10 proj 1 %8) (%11 call @sl $0 %9 %10) (%12 eq %11 $2) (br %12 (b5) (b3)))
+  (b3 () (%13 proj 4 %8) (%14 - %13 %4) (%15 - %3 %14) (%16 call @imin %15 %3) (%17 - %3 1) (%18 call @imin %16 %17) (jmp (b1 %18 %13)))
+  (b4 () (ret -1))
+  (b5 () (%19 proj 2 %8) (ret %19)))
+fn raw(Bytes I)->Bytes:(if (< $1 0) b"" (let ((e (@jv $0 $1 0))) (if (< e 0) b"" (@sl $0 $1 e))))
+; Integer value; fallback when absent or not an integer.
+fn dval(Bytes I I I)->I:(cfg
+  (b0 () (%0 - $2 $1) (jmp (b1 %0 $1 $3)))
+  (b1 (i i i) loop dec=^0 (%1 le ^0 0) (br %1 (b3 ^2) (b2 ^0 ^1 ^2)))
+  (b2 (i i i) (%2 call @at $0 ^1) (%3 - %2 48) (%4 w* ^2 10) (%5 w+ %4 %3) (%6 - ^0 1) (%7 + ^1 1) (jmp (b1 %6 %7 %5)))
+  (b3 (i) (ret ^0)))
+fn jint(Bytes I)->I:
+  (let ((n (bytes_len $0)) (g (== (@at $0 0) 45)) (s (if g 1 0)))
+    (if (| (== n s) (| (> n 18) (!= (@digs $0 s) n))) $1
+      (let ((v (@dval $0 s n 0))) (if g (- 0 v) v))))
+; UTF-8 for a code point; lone surrogates become U+FFFD.
+fn utf(I)->Bytes:
+  (if (< $0 128) (@b1 $0)
+    (if (< $0 2048) (@c2 (@b1 (bor 192 (ushr $0 6))) (@b1 (bor 128 (band $0 63))))
+      (if (& (>= $0 55296) (< $0 57344)) b"efbfbd"
+        (if (< $0 65536) (@c3 (@b1 (bor 224 (ushr $0 12))) (@b1 (bor 128 (band (ushr $0 6) 63))) (@b1 (bor 128 (band $0 63))))
+          (@c4 (@b1 (bor 240 (ushr $0 18))) (@b1 (bor 128 (band (ushr $0 12) 63))) (@b1 (bor 128 (band (ushr $0 6) 63))) (@b1 (bor 128 (band $0 63))))))))
+; Next byte equal to $2 at or after $1, or -1.
+fn idx(Bytes I I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 eq %3 $2) (br %4 (b5 ^1) (b3 ^0 ^1)))
+  (b3 (i i) (%5 - ^0 1) (%6 + ^1 1) (jmp (b1 %5 %6)))
+  (b4 () (ret -1))
+  (b5 (i) (ret ^0)))
+; (bytes, escape length) for the escape at $1; joins surrogate pairs.
+fn une(Bytes I)->(* Bytes I):
+  (case (@at $0 (+ $1 1))
+    (98 (tup b"08" 2)) (102 (tup b"0c" 2)) (110 (tup b"0a" 2)) (114 (tup b"0d" 2)) (116 (tup b"09" 2))
+    (117 (let ((h (@hex4 $0 (+ $1 2))))
+      (if (& (& (>= h 55296) (< h 56320)) (& (== (@at $0 (+ $1 6)) 92) (== (@at $0 (+ $1 7)) 117)))
+        (let ((l (@hex4 $0 (+ $1 8))))
+          (if (& (>= l 56320) (< l 57344)) (tup (@utf (+ 65536 (bor (shl (- h 55296) 10) (- l 56320)))) 12) (tup b"efbfbd" 6)))
+        (tup (@utf h) 6))))
+    (_ (tup (@sl $0 (+ $1 1) (+ $1 2)) 2)))
+fn unl(Bytes I Bytes)->Bytes:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (%2 + %1 1) (jmp (b1 %2 $1 $2)))
+  (b1 (i i y) loop dec=^0 (%3 copy ^0) (%4 copy ^1) (%5 copy ^2) (%6 call @idx $0 ^1 92) (%7 lt %6 0) (%8 le ^0 0) (%9 or %7 %8) (br %9 (b3) (b2)))
+  (b2 () (%10 call @sl $0 %4 %6) (%11 call @une $0 %6) (%12 proj 0 %11) (%13 proj 1 %11) (%14 call @c3 %5 %10 %12) (%15 + %6 %13) (%16 - %15 %4) (%17 - %3 %16) (%18 - %3 1) (%19 call @imin %17 %18) (jmp (b1 %19 %15 %14)))
+  (b3 () (%20 call @sl $0 %4 %0) (%21 bytes_concat %5 %20) (ret %21)))
+; Decoded text of a raw JSON string; b"" when it is not a string.
+fn js(Bytes)->Bytes:
+  (if (!= (@at $0 0) 34) b""
+    (let ((r (@sl $0 1 (- (bytes_len $0) 1)))) (if (< (@idx r 0 92) 0) r (@unl r 0 b""))))
+fn hexd(I)->Bytes:(@sl (@by "0123456789abcdef") (band $0 15) (+ (band $0 15) 1))
+fn esc1(I)->Bytes:
+  (case $0 (34 (@by "\\\"")) (92 (@by "\\\\")) (10 (@by "\\n")) (9 (@by "\\t")) (13 (@by "\\r"))
+    (_ (@c3 (@by "\\u00") (@hexd (ushr $0 4)) (@hexd $0))))
+; JSON-escape bytes: params (remaining, position, segment start, output).
+fn jesc(Bytes)->Bytes:(cfg
+  (b0 () (%0 bytes_len $0) (jmp (b1 %0 0 0 $0)))
+  (b1 (i i i y) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 copy ^3) (%5 le ^0 0) (br %5 (b5) (b2)))
+  (b2 () (%6 call @at $0 %2) (%7 lt %6 32) (%8 eq %6 34) (%9 or %7 %8) (%10 eq %6 92) (%11 or %9 %10) (%12 - %1 1) (%13 + %2 1) (br %11 (b3) (b4)))
+  (b3 () (%14 eq %3 0) (%15 const_bytes b"") (%16 sel %14 %15 %4) (%17 call @sl $0 %3 %2) (%18 call @esc1 %6) (%19 call @c3 %16 %17 %18) (jmp (b1 %12 %13 %13 %19)))
+  (b4 () (jmp (b1 %12 %13 %3 %4)))
+  (b5 () (%20 eq %3 0) (br %20 (b6) (b7)))
+  (b6 () (ret $0))
+  (b7 () (%21 call @sl $0 %3 %0) (%22 bytes_concat %4 %21) (ret %22)))
+fn jq(Bytes)->Bytes:(@c3 b"22" (@jesc $0) b"22")
+
+; ---- 3. sorted runs and memtables ----
+fn kat([Bytes] I)->Bytes:(get_or $0 $1 b"")
+fn rat(Run I)->I:(@u32 (.1 $0) (+ (.3 $0) (* 4 $1)))
+fn rk(Run I)->Bytes:(let ((o (@rat $0 $1)) (p (+ o 6))) (@sl (.1 $0) p (+ p (@u16 (.1 $0) o))))
+fn rv(Run I)->Bytes:
+  (let ((b (.1 $0)) (o (@rat $0 $1)) (p (+ (+ o 6) (@u16 b o)))) (@sl b p (+ p (@u32 b (+ o 2)))))
+adt Src = T(Tab) | F(Run)
+fn sn(Src)->I:(match $0 ((T t) (list_len (.1 t))) ((F r) (.2 r)))
+fn sk(Src I)->Bytes:(match $0 ((T t) (@kat (.1 t) $1)) ((F r) (@rk r $1)))
+fn sv(Src I)->Bytes:(match $0 ((T t) (get_or (.0 t) (@kat (.1 t) $1) b"")) ((F r) (@rv r $1)))
+; First index whose key is not below $1.
+fn lb(Src Bytes)->I:(@lbr $0 $1 0 (@sn $0))
+; The same within $3 entries from $2.
+fn lbr(Src Bytes I I)->I:(cfg
+  (b0 () (jmp (b1 $3 $2)))
+  (b1 (i i) loop dec=^0 (%1 le ^0 0) (br %1 (b5 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%2 shr ^0 1) (%3 + ^1 %2) (%4 call @sk $0 %3) (%5 call @blt %4 $1) (br %5 (b3 ^0) (b4 ^1)))
+  (b3 (i) (%6 - ^0 %2) (%7 - %6 1) (%8 + %3 1) (jmp (b1 %7 %8)))
+  (b4 (i) (jmp (b1 %2 ^0)))
+  (b5 (i) (ret ^0)))
+; The same for a key known to lie at or after entry $2: doubling steps, then a search of the last step.
+fn glb(Src Bytes I)->I:(cfg
+  (b0 () (%0 call @sn $0) (%1 - %0 $2) (jmp (b1 %1 $2 1)))
+  (b1 (i i i) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 copy ^2) (%5 lt %2 %4) (br %5 (b4 %2) (b2)))
+  (b2 () (%6 + %3 %4) (%7 - %6 1) (%8 call @sk $0 %7) (%9 call @blt %8 $1) (%10 - %4 1) (br %9 (b3) (b4 %10)))
+  (b3 () (%11 - %2 %4) (%12 + %4 %4) (jmp (b1 %11 %6 %12)))
+  (b4 (i) (%13 call @lbr $0 $1 %3 ^0) (ret %13)))
+fn tab(Map)->Tab:(tup $0 (map_keys $0))
+; Every source, oldest first. A later source wins on an equal key (same batch, rewritten).
+fn srcs(St)->[Src]:(list_push (@srt (.4 $0) 0 (@srr (.2 $0) 0 (list_new Src))) (T (@tab (.5 $0))))
+fn srr([Run] I [Src])->[Src] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((r) (@srr $0 (+ $1 1) (list_push $2 (F r)))))
+fn srt([Tab] I [Src])->[Src] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((r) (@srt $0 (+ $1 1) (list_push $2 (T r)))))
+fn skl([Src] I Bytes Map)->Map ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $3)
+    ((s) (let ((i (@lb s $2)))
+      (@skl $0 (+ $1 1) $2 (if (>= i (@sn s)) $3 (map_put $3 (@sk s i) (@sv s i)))))))
+; The one read primitive: smallest entry at or above a key across the whole store.
+fn seek(St Bytes)->KV:
+  (let ((m (@skl (@srcs $0) 0 $1 (map_new Bytes Bytes))) (k (get_or (map_keys m) 0 b""))) (tup k (get_or m k b"")))
+; The same through a cursor (one position per source) that only moves forward: (positions, entry).
+fn skc([Src] I Bytes Map [I] [I])->(* Map [I]) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (tup $3 $5))
+    ((s) (let ((i (@glb s $2 (get_or $4 $1 0))))
+      (@skc $0 (+ $1 1) $2 (if (>= i (@sn s)) $3 (map_put $3 (@sk s i) (@sv s i))) $4 (list_push $5 i)))))
+fn seekc([Src] [I] Bytes)->(* [I] KV):
+  (let ((r (@skc $0 0 $2 (map_new Bytes Bytes) $1 (list_new I))) (m (.0 r)) (k (get_or (map_keys m) 0 b""))) (tup (.1 r) (tup k (get_or m k b""))))
+; All entries under a prefix, unmerged; $4 bounds the count per source.
+fn rgs(Src I Bytes [KV] I)->[KV]:(cfg
+  (b0 () (%0 call @sn $0) (%1 - %0 $1) (%2 call @imin %1 $4) (jmp (b1 %2 $1 $3)))
+  (b1 (i i [KV]) loop dec=^0 (%3 le ^0 0) (br %3 (b4 ^2) (b2 ^0 ^1 ^2)))
+  (b2 (i i [KV]) (%4 call @sk $0 ^1) (%5 call @pre %4 $2) (br %5 (b3 ^0 ^1 ^2) (b4 ^2)))
+  (b3 (i i [KV]) (%6 call @sv $0 ^1) (%7 tup %4 %6) (%8 list_push ^2 %7) (%9 - ^0 1) (%10 + ^1 1) (jmp (b1 %9 %10 %8)))
+  (b4 ([KV]) (ret ^0)))
+fn rng([Src] I Bytes [KV] I)->[KV] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $3) ((s) (@rng $0 (+ $1 1) $2 (@rgs s (@lb s $2) $2 $3 $4) $4)))
+
+; ---- 4. versions and branches ----
+fn seqof(St)->I:(.3 (.3 $0))
+fn sth(St [Tab] Map Bytes)->St:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) $1 $2 $3)
+fn ent(Bytes Bytes)->Bytes:(@c4 (@p16 (bytes_len $0)) (@p32 (bytes_len $1)) $0 $1)
+fn mput(St Bytes Bytes Bytes)->St:
+  (let ((m (map_put (.5 $0) $1 $2)))
+    (if (>= (map_len m) 1024) (@sth $0 (list_push (.4 $0) (@tab m)) (map_new Bytes Bytes) $3) (@sth $0 (.4 $0) m $3)))
+; The memtable keeps slices of the pending log, never of $1 or $2: those may lie in a run that compaction unmaps.
+fn wr(St Bytes Bytes)->St:
+  (let ((b (@c4 (.6 $0) (@c2 (@p16 (bytes_len $1)) (@p32 (bytes_len $2))) $1 $2)) (n (bytes_len b)) (v (- n (bytes_len $2))))
+    (@mput $0 (@sl b (- v (bytes_len $1)) v) (@sl b v n) b))
+fn pk(Bytes I Bytes)->Bytes:(@c4 $0 (@e32 $1) $2 b"00")
+; Newest version of prefix $1 at or below seq $2.
+fn vis(St Bytes I)->(* I Bytes):
+  (let ((e (@seek $0 (@c2 $1 (@inv $2)))) (k (.0 e)) (n (bytes_len $1)))
+    (if (& (== (bytes_len k) (+ n 8)) (@pre k $1)) (tup (w- (@TOP) (@d64 k n)) (.1 e)) (tup 0 b"")))
+fn cv(St Bytes Ch Bytes)->Ver:(@cvl $0 $1 $2 $3 0)
+fn cvl(St Bytes Ch Bytes I)->Ver ~ (clamp (- (list_len $2) $4) 0 64):
+  (match (list_get $2 $4) ((_) (tup 0 b"" -1))
+    ((c) (let ((r (@vis $0 (@pk $1 (.0 c) $3) (.1 c))))
+      (if (> (.0 r) 0) (tup (.0 r) (.1 r) $4) (@cvl $0 $1 $2 $3 (+ $4 1))))))
+; Smallest name with any version at or above raw probe $3, across the chain; b"" when none.
+fn nk(St Bytes Ch Bytes I Bytes)->Bytes ~ (clamp (- (list_len $2) $4) 0 64):
+  (match (list_get $2 $4) ((_) $5)
+    ((c) (let ((h (@c2 $1 (@e32 (.0 c)))) (k (.0 (@seek $0 (@c2 h $3)))) (u (@sl k 5 (- (bytes_len k) 9))))
+      (@nk $0 $1 $2 $3 (+ $4 1) (if (@pre k h) (if (| (== $5 b"") (@blt u $5)) u $5) $5)))))
+fn MAIN()->Ch:(list (* I I) (tup 0 (@TOP)))
+; Branch record = chain of (id, seq) pairs, nearest first, after its own fork point.
+fn chd(Bytes I Ch)->Ch ~ (clamp (- (bytes_len $0) $1) 0 1000):
+  (if (>= $1 (bytes_len $0)) $2 (@chd $0 (+ $1 12) (list_push $2 (tup (@u32 $0 $1) (@u64 $0 (+ $1 4))))))
+fn che(Ch I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100):
+  (match (list_get $0 $1) ((_) $2) ((c) (@che $0 (+ $1 1) (@c3 $2 (@p32 (.0 c)) (@p64 (.1 c))))))
+fn chat(Ch I I Ch)->Ch ~ (clamp (- (list_len $0) $1) 0 100):
+  (match (list_get $0 $1) ((_) $3) ((c) (@chat $0 (+ $1 1) $2 (list_push $3 (tup (.0 c) (@imin (.1 c) $2))))))
+fn floor(St)->I:(let ((r (@vis $0 (@pk b"66" 0 b"") (@TOP)))) (if (== (.1 r) b"") 0 (@u64 (.1 r) 0)))
+
+; ---- 5. text index ----
+fn cls()->Bytes:b"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001010101010101010101000000000000000202020202020202020202020202020202020202020202020202000300000000010101010101010101010101010101010101010101010101010100000000000101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+; Next word at or after $1: (start or -1, end, has uppercase). Skips JSON escapes.
+fn tok(Bytes I)->(* I I B):(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (%2 call @cls) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%3 copy ^0) (%4 copy ^1) (%5 le ^0 0) (br %5 (b9) (b2)))
+  (b2 () (%6 call @at $0 %4) (%7 call @at %2 %6) (%8 - %3 1) (%9 + %4 1) (%10 eq %7 0) (br %10 (b1 %8 %9) (b3)))
+  (b3 () (%11 eq %7 3) (%12 eq %7 2) (br %11 (b4) (b5 %3 %4 %12)))
+  (b4 () (%13 call @at $0 %9) (%14 eq %13 117) (%15 sel %14 6 2) (%16 - %3 %15) (%17 call @imax %16 0) (%18 + %4 %15) (jmp (b1 %17 %18)))
+  (b5 (i i b) loop dec=^0 (%19 copy ^0) (%20 copy ^1) (%21 copy ^2) (%22 le ^0 0) (br %22 (b8) (b6)))
+  (b6 () (%23 call @at $0 %20) (%24 call @at %2 %23) (%25 eq %24 1) (%26 eq %24 2) (%27 or %25 %26) (%28 or %21 %26) (%29 - %19 1) (%30 + %20 1) (br %27 (b7) (b8)))
+  (b7 () (jmp (b5 %29 %30 %28)))
+  (b8 () (%31 tup %4 %20 %21) (ret %31))
+  (b9 () (%32 tup -1 0 false) (ret %32)))
+fn low(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 4096):
+  (match (byte_at $0 $1) ((_) $2)
+    ((c) (@low $0 (+ $1 1) (bytes_concat $2 (@b1 (if (& (>= c 65) (<= c 90)) (+ c 32) c))))))
+; Term form of a word: at most 40 bytes, lower case, no plural s.
+fn term(Bytes (* I I B))->Bytes:
+  (let ((w (@sl $0 (.0 $1) (@imin (.1 $1) (+ (.0 $1) 40)))) (l (if (.2 $1) (@low w 0 b"") w)) (n (bytes_len l)))
+    (if (& (> n 3) (& (== (@at l (- n 1)) 115) (!= (@at l (- n 2)) 115))) (@sl l 0 (- n 1)) l))
+type Bag = (* {Bytes I} I)              ; term -> frequency, total length
+fn terms(Bytes Bag I)->Bag:(cfg
+  (b0 () (%0 bytes_len $0) (%1 + %0 1) (jmp (b1 %1 0 $1)))
+  (b1 (i i Bag) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 copy ^2) (%5 call @tok $0 ^1) (%6 proj 0 %5) (%7 lt %6 0) (%8 proj 1 %4) (%9 ge %8 20000) (%10 or %7 %9) (br %10 (b3) (b2)))
+  (b2 () (%11 call @term $0 %5) (%12 call @bag1 %4 %11 $2) (%13 proj 1 %5) (%14 - %13 %3) (%15 - %2 %14) (jmp (b1 %15 %13 %12)))
+  (b3 () (ret %4)))
+fn bag1(Bag Bytes I)->Bag:
+  (let ((m (.0 $0)) (f (get_or m $1 0)))
+    (if (& (== f 0) (>= (map_len m) 4000)) $0 (tup (map_put m $1 (+ f $2)) (+ (.1 $0) $2))))
+fn bag0()->Bag:(tup (map_new Bytes I) 0)
+; A document's terms: its name counts double.
+fn doct(Bytes Bytes)->Bag:(if (== $1 b"") (@bag0) (@terms $1 (@terms $0 (@bag0) 2) 1))
+fn blen(I)->I ~ (clamp $0 0 4611686018427387904):(if (<= $0 0) 0 (+ 1 (@blen (shr $0 1))))
+; Length as a one-byte float: exponent, two mantissa bits.
+fn flo(I)->I:(if (< $0 4) (@imax $0 0) (let ((e (- (@blen $0) 3))) (bor (shl (+ e 1) 2) (band (shr $0 e) 3))))
+fn unf(I)->I:(if (< $0 4) $0 (shl (+ 4 (band $0 3)) (- (shr $0 2) 1)))
+fn pval(Bag Bytes)->Bytes:
+  (let ((f (get_or (.0 $0) $1 0))) (if (== f 0) b"" (@c2 (@b1 (@imin f 255)) (@b1 (@flo (.1 $0))))))
+; Write postings that differ: terms $6 of old bag $3 / new bag $4 for document $2.
+fn post(St I Bytes Bag Bag Bytes [Bytes] I)->St:(cfg
+  (b0 () (%0 list_len $6) (%1 - %0 $7) (jmp (b1 %1 $7 $0)))
+  (b1 (i i St) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 copy ^2) (%5 le ^0 0) (br %5 (b3) (b2)))
+  (b2 () (%6 call @kat $6 %3) (%7 call @post1 %4 $1 $2 $3 $4 $5 %6) (%8 - %2 1) (%9 + %3 1) (jmp (b1 %8 %9 %7)))
+  (b3 () (ret %4)))
+fn post1(St I Bytes Bag Bag Bytes Bytes)->St:
+  (let ((a (@pval $3 $6)) (b (@pval $4 $6)))
+    (if (== a b) $0 (@wr $0 (@c2 (@pk b"74" $1 (@c3 $6 b"01" $2)) $5) b)))
+fn bid(Ch)->I:(match (list_get $0 0) ((_) 0) ((c) (.0 c)))
+fn chg(Bytes Bytes Bytes)->Bytes:(@c4 $0 $1 (@p16 (bytes_len $2)) $2)
+fn tst(Tx St)->Tx:(tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+; Set document $2 to raw JSON $3 (b"" deletes) and keep its index exact.
+fn dput(Tx Ch Bytes Bytes)->Tx:
+  (let ((st (.0 $0)) (x (.1 $0)) (n (@bid $1))
+        (old (.1 (@cv st b"64" $1 $2)))
+        (a (@doct $2 old)) (b (@doct $2 $3))
+        (s1 (@wr st (@c2 (@pk b"64" n $2) x) $3))
+        (s2 (@post s1 n $2 a b x (map_keys (.0 b)) 0))
+        (s3 (@post s2 n $2 a b x (map_keys (.0 a)) 0)))
+    (tup s3 x
+      (+ (.2 $0) (- (b2i (!= $3 b"")) (b2i (!= old b""))))
+      (+ (.3 $0) (- (.1 b) (.1 a)))
+      (@chg (.4 $0) (if (== $3 b"") b"64" b"70") $2) (.5 $0)))
+
+; Scored search. Candidates live in 128 small maps because a map insert copies the map.
+type Cnd = {I {Bytes (* I Bytes)}}      ; bucket -> term 01 doc -> (priority, posting)
+type Sco = {I {Bytes I}}
+fn bkt(Bytes)->I:(let ((n (bytes_len $0))) (band (+ (@at $0 (- n 1)) (* 7 (@at $0 (- n 2)))) 127))
+fn cadd(Cnd Bytes I Bytes)->Cnd:
+  (let ((h (@bkt $1)) (m (get_or $0 h (map_new Bytes (* I Bytes)))))
+    (if (> (.0 (get_or m $1 (tup -1 b""))) $2) $0 (map_put $0 h (map_put m $1 (tup $2 $3)))))
+; Fold postings of one chain level; nearer levels and newer versions win.
+fn cfold([KV] I I I Cnd)->Cnd:(cfg
+  (b0 () (%0 list_len $0) (jmp (b1 %0 0 $4)))
+  (b1 (i i Cnd) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 le ^0 0) (br %4 (b3) (b2)))
+  (b2 () (%5 call @cf1 $0 %2 $1 $2 $3 %3) (%6 - %1 1) (%7 + %2 1) (jmp (b1 %6 %7 %5)))
+  (b3 () (ret %3)))
+fn cf1([KV] I I I I Cnd)->Cnd:
+  (let ((e (get_or $0 $1 (tup b"" b""))) (k (.0 e)) (n (bytes_len k)) (q (w- (@TOP) (@d64 k (- n 8)))))
+    (if (> q $3) $5 (@cadd $5 (@sl k 5 (- n 9)) (bor (shl (- 60 $2) 56) q) (.1 e))))
+fn cgat([Src] Ch I Bytes Cnd Bytes I)->Cnd ~ (clamp (- (list_len $1) $2) 0 64):
+  (match (list_get $1 $2) ((_) $4)
+    ((c) (@cgat $0 $1 (+ $2 1) $3
+      (@cfold (@rng $0 0 (@c3 $5 (@e32 (.0 c)) $3) (list_new KV) $6) $2 (.1 c) 0 $4) $5 $6)))
+; log2 in 1/16 steps.
+fn lg(I)->I:(if (<= $0 1) 0 (let ((e (- (@blen $0) 1)) (m (if (>= e 4) (shr $0 (- e 4)) (shl $0 (- 4 e))))) (+ (* 16 e) (- m 16))))
+fn clive(Cnd [I] I I)->I ~ (clamp (- (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) $3)
+    ((h) (let ((m (get_or $0 h (map_new Bytes (* I Bytes))))) (@clive $0 $1 (+ $2 1) (+ $3 (@cl1 m (map_keys m) 0 0))))))
+fn cl1({Bytes (* I Bytes)} [Bytes] I I)->I ~ (clamp (- (list_len $1) $2) 0 1000000):
+  (match (list_get $1 $2) ((_) $3)
+    ((k) (@cl1 $0 $1 (+ $2 1) (if (== (.1 (get_or $0 k (tup 0 b""))) b"") $3 (+ $3 1)))))
+; BM25 with k1=1.2 b=0.75 in integers: (idf, average length).
+fn bm(Bytes I I)->I:
+  (let ((f (@at $0 0)) (d (@unf (@at $0 1))))
+    (/ (* (* $1 f) 2200) (+ (* 1000 f) (+ 300 (/ (* 900 (@imin d 1000000)) (@imax $2 1))))))
+fn sadd1(Sco Bytes I)->Sco:
+  (let ((h (@bkt $1)) (m (get_or $0 h (map_new Bytes I)))) (map_put $0 h (map_put m $1 (+ (get_or m $1 0) $2))))
+fn sfold(Cnd [I] I I I Bytes Sco)->Sco ~ (clamp (- (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) $6)
+    ((h) (let ((m (get_or $0 h (map_new Bytes (* I Bytes))))) (@sfold $0 $1 (+ $2 1) $3 $4 $5 (@sf1 m (map_keys m) 0 $3 $4 $5 $6)))))
+fn sf1({Bytes (* I Bytes)} [Bytes] I I I Bytes Sco)->Sco ~ (clamp (- (list_len $1) $2) 0 1000000):
+  (match (list_get $1 $2) ((_) $6)
+    ((k) (let ((p (.1 (get_or $0 k (tup 0 b"")))) (d (@sl k (+ (@idx k 0 1) 1) (bytes_len k))))
+      (@sf1 $0 $1 (+ $2 1) $3 $4 $5 (if (| (== p b"") (== (@pre d $5) false)) $6 (@sadd1 $6 d (@bm p $3 $4)))))))
+; Bounded best list keyed by (-score, name).
+type Top = {(* I Bytes) ()}
+fn topi(Top I Bytes I)->Top:
+  (let ((m (map_put $0 (tup (- 0 $1) $2) null)))
+    (if (<= (map_len m) $3) m (map_del m (get_or (map_keys m) $3 (tup 0 b"")))))
+fn topf(Sco [I] I I Top)->Top ~ (clamp (- (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) $4)
+    ((h) (let ((m (get_or $0 h (map_new Bytes I)))) (@topf $0 $1 (+ $2 1) $3 (@top1 m (map_keys m) 0 $3 $4)))))
+fn top1({Bytes I} [Bytes] I I Top)->Top ~ (clamp (- (list_len $1) $2) 0 1000000):
+  (match (list_get $1 $2) ((_) $4) ((k) (@top1 $0 $1 (+ $2 1) $3 (@topi $4 (get_or $0 k 0) k $3))))
+; Query terms; a word followed by * matches by prefix.
+fn qts(Bytes I [Bytes])->[Bytes] ~ (clamp (- (+ (bytes_len $0) 1) $1) 0 1000000):
+  (let ((t (@tok $0 $1)))
+    (if (| (< (.0 t) 0) (>= (list_len $2) 32)) $2
+      (let ((st (== (@at $0 (.1 t)) 42)) (w (@sl $0 (.0 t) (.1 t))))
+        (@qts $0 (.1 t) (list_push $2 (if st (@low w 0 b"") (@c2 (@term $0 t) b"01")))))))
+fn stats(St Ch)->(* I I):(let ((v (.1 (@cv $0 b"73" $1 b"")))) (tup (@u64 v 0) (@u64 v 8)))
+fn srch(St [Src] Ch [Bytes] I (* I I) Bytes Sco)->Sco ~ (clamp (- (list_len $3) $4) 0 64):
+  (match (list_get $3 $4) ((_) $7)
+    ((q) (let ((c (@cgat $1 $2 0 q (map_new I {Bytes (* I Bytes)}) b"74" 50000)) (hs (map_keys c)) (df (@clive c hs 0 0)) (n (@imax (.0 $5) df))
+               (idf (- (@lg (/ (* 16 (+ n 1)) (+ df 1))) 60)))
+      (@srch $0 $1 $2 $3 (+ $4 1) $5 $6 (@sfold c hs 0 idf (/ (.1 $5) (@imax (.0 $5) 1)) $6 $7)))))
+
+; ---- 6. operations: (tx, chain, request, args) -> error | (tx, result) ----
+fn aw(Bytes Args I)->Bytes:
+  (match (list_get $1 $2) ((_) b"") ((s) (let ((r (@sl $0 (.0 s) (.1 s)))) (if (== r b"6e756c6c") b"" r))))
+fn as(Bytes Args I)->Bytes:(@js (@aw $0 $1 $2))
+fn ai(Bytes Args I I)->I:(@jint (@aw $0 $1 $2) $3)
+fn clean(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 600):
+  (match (byte_at $0 $1) ((_) true) ((c) (if (< c 32) false (@clean $0 (+ $1 1)))))
+fn kok(Bytes)->B:(let ((n (bytes_len $0))) (if (| (< n 1) (> n 512)) false (@clean $0 0)))
+fn bad(S)->R:(err R (@by $0))
+fn ekey()->R:(@bad "\"KEY\",\"name must be a string of 1-512 bytes without control characters\"")
+fn yes(Tx Bytes)->R:
+  (ok R (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (@imax 0 (- (.5 $0) (bytes_len $1)))) $1))
+fn nseq(Tx)->I:(+ (@seqof (.0 $0)) 1)
+fn nul()->Bytes:b"6e756c6c"
+; Largest cut at or below $1 on a UTF-8 boundary.
+fn ub(Bytes I I)->I ~ (clamp $2 0 4):
+  (if (| (<= $2 0) (!= (band (@at $0 $1) 192) 128)) $1 (@ub $0 (@imax 0 (- $1 1)) (- $2 1)))
+fn part(Bytes I I)->Bytes:
+  (let ((n (bytes_len $0)) (a (@ub $0 (clamp $1 0 n) 4)) (z (@ub $0 (clamp (+ a (clamp $2 0 1000000000)) a n) 4)))
+    (@jq (@sl $0 a (@imax a z))))
+; A value, or its head when it does not fit the budget.
+fn fit(Bytes I)->Bytes:
+  (if (<= (bytes_len $0) $1) $0
+    (@c5 (@by "{\"$cut\":") (@i2 (bytes_len $0)) (@by ",\"head\":") (@part $0 0 (@imax 60 (- $1 80))) b"7d"))
+fn gd(Tx Ch Bytes)->Ver:(@cv (.0 $0) b"64" $1 $2)
+fn cur(Ver)->I:(if (== (.1 $0) b"") 0 (.0 $0))
+fn vj(Ver I)->Bytes:(if (== (.1 $0) b"") (@nul) (@fit (.1 $0) $1))
+; Expected-version guard: b"" passes, else the error carries the current state so a retry needs no read.
+fn cas(Tx Ver Bytes Bytes)->Bytes:
+  (if (== $3 b"") b""
+    (if (== (@jint $3 -1) (@cur $1)) b""
+      (@c3 (@c2 (@by "\"CAS\",") (@jq $2)) (@c3 b"2c" (@i2 (@cur $1)) b"2c") (@vj $1 (.5 $0)))))
+
+fn oget(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)))
+    (if (== (@kok k) false) (@ekey)
+      (let ((at1 (@ai $2 $3 3 -1)) (v (@gd $0 (if (< at1 0) $1 (@chat $1 0 at1 (list_new (* I I)))) k)))
+        (if (& (>= at1 0) (< at1 (@floor (.0 $0)))) (err R (@c2 (@by "\"GONE\",\"history starts at version\",") (@i2 (@floor (.0 $0)))))
+        (if (== (.1 v) b"") (@yes $0 (@nul))
+          (let ((h (@c3 b"5b" (@i2 (.0 v)) b"2c")))
+            (if (== (@aw $2 $3 1) b"") (@yes $0 (@c3 h (@fit (.1 v) (.5 $0)) b"5d"))
+              (@yes $0 (@c5 h (@part (.1 v) (@imax 0 (@ai $2 $3 1 0)) (@imin (@ai $2 $3 2 2000) (.5 $0))) b"2c" (@i2 (bytes_len (.1 v))) b"5d")))))))))
+fn oset(Tx Ch Bytes Bytes Ver Bytes)->R:
+  (let ((e (@cas $0 $4 $2 $5)))
+    (if (!= e b"") (err R e) (@yes (@dput $0 $1 $2 $3) (@i2 (@nseq $0)))))
+fn oput(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)))
+    (if (== (@kok k) false) (@ekey)
+      (match (list_get $3 1) ((_) (@bad "\"ARGS\",\"put needs a value; use del to remove\""))
+        ((s) (@oset $0 $1 k (@sl $2 (.0 s) (.1 s)) (@gd $0 $1 k) (@aw $2 $3 2))))))
+fn odel(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)))
+    (if (== (@kok k) false) (@ekey)
+      (let ((v (@gd $0 $1 k)) (e (@cas $0 v k (@aw $2 $3 1))))
+        (if (!= e b"") (err R e)
+          (if (== (.1 v) b"") (@yes $0 (@nul)) (@yes (@dput $0 $1 k b"") (@i2 (@nseq $0))))))))
+; Shallow merge: fields of patch $1 replace fields of $0; null removes.
+fn pcat(Bytes Bytes Bytes)->Bytes:(@c5 $0 (if (== (bytes_len $0) 1) b"" b"2c") $1 b"3a" $2)
+fn pa(Bytes I Bytes Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) $3
+    (let ((m (@mem $0 $1 true)) (k (@sl $0 (.0 m) (.1 m))) (w (@raw $2 (@jf $2 0 k)))
+          (o (if (== w b"") (@pcat $3 k (@sl $0 (.2 m) (.3 m))) (if (== w (@nul)) $3 (@pcat $3 k w)))))
+      (if (<= (.4 m) $1) o (@pa $0 (.4 m) $2 o))))
+fn pb(Bytes I Bytes Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) $3
+    (let ((m (@mem $0 $1 true)) (k (@sl $0 (.0 m) (.1 m))) (w (@sl $0 (.2 m) (.3 m)))
+          (o (if (| (== w (@nul)) (>= (@jf $2 0 k) 0)) $3 (@pcat $3 k w))))
+      (if (<= (.4 m) $1) o (@pb $0 (.4 m) $2 o))))
+fn opatch(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)) (p (@aw $2 $3 1)))
+    (if (== (@kok k) false) (@ekey)
+      (if (!= (@at p 0) 123) (@bad "\"ARGS\",\"patch needs an object\"")
+        (let ((v (@gd $0 $1 k)) (o (if (== (.1 v) b"") b"7b7d" (.1 v))))
+          (if (!= (@at o 0) 123) (@bad "\"TYPE\",\"stored value is not an object; use put\"")
+            (@oset $0 $1 k (@c2 (@pb p (@first p 0) o (@pa o (@first o 0) p b"7b")) b"7d") v (@aw $2 $3 2)))))))
+; Up to 160 bytes around the first query word.
+fn hits(Bytes (* I I B) [Bytes] I)->B ~ (clamp (- (list_len $2) $3) 0 64):
+  (match (list_get $2 $3) ((_) false)
+    ((q) (let ((n (- (bytes_len q) 1)) (x (== (@at q n) 1)) (t (@term $0 $1)))
+      (if (if x (== t (@sl q 0 n)) (@pre t q)) true (@hits $0 $1 $2 (+ $3 1))))))
+fn fpos(Bytes [Bytes])->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 + %0 1) (jmp (b1 %1 0)))
+  (b1 (i i) loop dec=^0 (%2 copy ^0) (%3 copy ^1) (%4 call @tok $0 ^1) (%5 proj 0 %4) (%6 lt %5 0) (br %6 (b4 0) (b2)))
+  (b2 () (%7 call @hits $0 %4 $1 0) (br %7 (b4 %5) (b3)))
+  (b3 () (%8 proj 1 %4) (%9 - %8 %3) (%10 - %2 %9) (jmp (b1 %10 %8)))
+  (b4 (i) (ret ^0)))
+fn snip(Bytes [Bytes])->Bytes:
+  (if (<= (bytes_len $0) 160) (@jq $0) (@part $0 (@imax 0 (- (@fpos $0 $1) 40)) 160))
+fn frow(Tx Ch [(* I Bytes)] I [Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $2) $3) 0 10000):
+  (match (list_get $2 $3) ((_) (@c2 $6 b"5d"))
+    ((t) (let ((k (.1 t)) (row (@c5 (if (== $3 0) b"5b5b" b"2c5b") (@jq k) (@c3 b"2c" (@i2 (- 0 (.0 t))) b"2c") (@snip (.1 (@gd $0 $1 k)) $4) b"5d")))
+      (if (& (> (bytes_len row) $5) (> $3 0)) (@c2 $6 b"5d") (@frow $0 $1 $2 (+ $3 1) $4 (- $5 (bytes_len row)) (@c2 $6 row))))))
+fn rows(Tx Ch Top [Bytes])->R:
+  (if (== (map_len $2) 0) (@yes $0 b"5b5d") (@yes $0 (@frow $0 $1 (map_keys $2) 0 $3 (.5 $0) b"")))
+fn ofind(Tx Ch Bytes Args)->R:
+  (let ((q (@qts (@as $2 $3 0) 0 (list_new Bytes))) (st (.0 $0)))
+    (if (== (list_len q) 0) (@bad "\"ARGS\",\"find needs words\"")
+      (let ((s (@srch st (@srcs st) $1 q 0 (@stats st $1) (@as $2 $3 2) (map_new I {Bytes I}))))
+        (@rows $0 $1 (@topf s (map_keys s) 0 (clamp (@ai $2 $3 1 10) 1 200) (map_new (* I Bytes) ())) q))))
+
+; Commit record: time(8) author-length(2) author changes...
+fn cmt(St I I)->Bytes:
+  (let ((k (@c3 b"63" (@e32 $1) (@e64 $2))) (e (@seek $0 k))) (if (== (.0 e) k) (.1 e) b""))
+fn who(Bytes)->Bytes:(@c3 (@i2 (@u64 $0 0)) b"2c" (@jq (@sl $0 10 (+ 10 (@u16 $0 8)))))
+fn hil(St Ch Bytes I I I I Bytes)->Bytes ~ (clamp (+ $5 (- (list_len $1) $3)) 0 100000):
+  (match (list_get $1 $3) ((_) (@c2 $7 b"5d"))
+    ((c) (let ((r (@vis $0 (@pk b"64" (.0 c) $2) (@imin $4 (.1 c)))))
+      (if (== (.0 r) 0) (@hil $0 $1 $2 (+ $3 1) (@TOP) $5 $6 $7)
+        (let ((row (@c4 (if (== $7 b"5b") b"5b" b"2c5b") (@c3 (@i2 (.0 r)) b"2c" (@who (@cmt $0 (.0 c) (.0 r)))) b"2c"
+                     (@c2 (if (== (.1 r) b"") (@nul) (@fit (.1 r) 600)) b"5d"))))
+          (if (| (<= $5 0) (& (> (bytes_len row) $6) (!= $7 b"5b"))) (@c2 $7 b"5d")
+            (@hil $0 $1 $2 $3 (- (.0 r) 1) (- $5 1) (- $6 (bytes_len row)) (@c2 $7 row))))))))
+fn ohist(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)))
+    (if (== (@kok k) false) (@ekey) (@yes $0 (@hil (.0 $0) $1 k 0 (@TOP) (clamp (@ai $2 $3 1 10) 1 1000) (.5 $0) b"5b"))))
+fn cl(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (>= (+ $1 3) (bytes_len $0)) (@c2 $2 b"5d")
+    (let ((n (@u16 $0 (+ $1 1))) (e (+ (+ $1 3) n)))
+      (@cl $0 e (@c4 $2 (if (== $2 b"5b") (@by "[\"") (@by ",[\"")) (@sl $0 $1 (+ $1 1)) (@c3 (@by "\",") (@jq (@sl $0 (+ $1 3) e)) b"5d")))))
+; Commits after $2 on one branch -> [rows, position to resume from].
+fn lol(St I I I I Bytes)->Bytes ~ (clamp $3 0 100000):
+  (let ((h (@c2 b"63" (@e32 $1))) (e (@seek $0 (@c2 h (@e64 (+ $2 1))))) (k (.0 e)))
+    (if (| (<= $3 0) (== (@pre k h) false)) (@c4 $5 b"5d2c" (@i2 (if (@pre k h) $2 (@imax $2 (@seqof $0)))) b"5d")
+      (let ((s (@d64 k 5)) (v (.1 e)) (n (bytes_len v))
+            (row (@c5 (if (== $5 b"5b5b") b"5b" b"2c5b") (@c3 (@i2 s) b"2c" (@who v)) b"2c" (@cl v (+ 10 (@u16 v 8)) b"5b") b"5d")))
+        (if (& (> (bytes_len row) $4) (!= $5 b"5b5b")) (@c4 $5 b"5d2c" (@i2 $2) b"5d")
+          (@lol $0 $1 s (- $3 1) (- $4 (bytes_len row)) (@c2 $5 row))))))
+fn olog(Tx Ch Bytes Args)->R:
+  (@yes $0 (@lol (.0 $0) (@bid $1) (@imax 0 (@ai $2 $3 0 0)) (clamp (@ai $2 $3 1 50) 1 1000) (.5 $0) b"5b5b"))
+
+; Branches.
+fn bget(St Bytes)->Ch:(let ((r (.1 (@vis $0 (@pk b"62" 0 $1) (@TOP))))) (@chd r 0 (list_new (* I I))))
+fn bnl(St Bytes Bytes I)->Bytes ~ (clamp $3 0 1000):
+  (let ((k (@nk $0 b"62" (@MAIN) $1 0 b"")))
+    (if (| (== k b"") (<= $3 0)) $2
+      (@bnl $0 (@c2 k b"01") (if (== (list_len (@bget $0 k)) 0) $2 (@c3 $2 b"2c" (@jq k))) (- $3 1))))
+fn bnames(St)->Bytes:(@c3 (@by "[\"main\"") (@bnl $0 b"" b"" 1000) b"5d")
+fn ebr(St Bytes)->Bytes:(@c4 (@by "\"BRANCH\",") (@jq $1) b"2c" (@bnames $0))
+fn ofork(Tx Ch Bytes Args)->R:
+  (let ((n (@as $2 $3 0)) (st (.0 $0)) (id (@nseq $0)) (cut (@ai $2 $3 1 id)))
+    (if (== (@kok n) false) (@ekey)
+      (if (| (== n (@by "main")) (> (list_len (@bget st n)) 0)) (err R (@c2 (@by "\"EXISTS\",") (@jq n)))
+        (if (| (>= (list_len $1) 16) (>= id 4294967295)) (@bad "\"LIMIT\",\"branches nest at most 16 deep\"")
+          (if (| (< cut (@floor st)) (> cut id)) (@bad "\"GONE\",\"fork point is outside kept history\"")
+            (@yes (@tst $0 (@wr st (@c2 (@pk b"62" 0 n) (.1 $0)) (@che (@chat $1 0 cut (list (* I I) (tup id (@TOP)))) 0 b""))) (@i2 id)))))))
+fn odrop(Tx Ch Bytes Args)->R:
+  (let ((n (@as $2 $3 0)) (st (.0 $0)) (c (@bget st n)))
+    (if (== (list_len c) 0) (err R (@ebr st n))
+      (if (== (@bid c) (@bid $1)) (@bad "\"ARGS\",\"cannot drop the branch in use\"")
+        (@yes (@tst $0 (@wr st (@c2 (@pk b"62" 0 n) (.1 $0)) b"")) b"74727565"))))
+; Merge walk: (tx, target, child level, child fork seq, probe, policy, conflicts, count) -> (tx, conflicts, count)
+type Mg = (* Tx Bytes I)
+fn mgd(Mg Ch Ch I Bytes Bytes I)->Mg ~ (clamp $6 0 100000000):
+  (let ((tx (.0 $0)) (st (.0 tx)) (k (@nk st b"64" $2 $4 0 b"")))
+    (if (| (== k b"") (<= $6 0)) $0
+      (let ((v (.1 (@cv st b"64" $2 k))) (t (@cv st b"64" $1 k)) (clash (& (> (.0 t) $3) (!= (.1 t) v)))
+            (g (if (& clash (== $5 b"")) (tup tx (@c3 (.1 $0) b"2c" (@jq k)) (.2 $0))
+                 (if (| (== (.1 t) v) (& clash (== $5 (@by "parent")))) $0 (tup (@dput tx $1 k v) (.1 $0) (+ (.2 $0) 1))))))
+        (@mgd g $1 $2 $3 (@c2 k b"01") $5 (- $6 1)))))
+; Links and vectors carry no conflicts: the child's newest value wins.
+fn mgx(Mg Ch Ch Bytes Bytes I)->Mg ~ (clamp $5 0 100000000):
+  (let ((tx (.0 $0)) (st (.0 tx)) (k (@nk st $3 $2 $4 0 b"")))
+    (if (| (== k b"") (<= $5 0)) $0
+      (@mgx (tup (@tst tx (@wr st (@c2 (@pk $3 (@bid $1) k) (.1 tx)) (.1 (@cv st $3 $2 k)))) (.1 $0) (+ (.2 $0) (if (== $3 b"72") 0 1)))
+        $1 $2 $3 (@c2 k b"01") (- $5 1))))
+fn omerge(Tx Ch Bytes Args)->R:
+  (let ((n (@as $2 $3 0)) (pol (@as $2 $3 1)) (st (.0 $0)) (c (@bget st n)) (up (get_or c 1 (tup -1 0)))
+        (one (list (* I I) (tup (@bid c) (@TOP)))) (f (.1 up)) (z 100000000))
+    (if (== (list_len c) 0) (err R (@ebr st n))
+      (if (!= (.0 up) (@bid $1)) (@bad "\"ARGS\",\"merge from the branch it was forked from\"")
+        (let ((g (@mgd (tup $0 b"" 0) $1 one f b"" pol z)))
+          (if (!= (.1 g) b"") (err R (@c3 (@by "\"CONFLICT\",[") (@sl (.1 g) 1 (@imin (bytes_len (.1 g)) 4000)) b"5d"))
+            (let ((h (@mgx (@mgx (@mgx g $1 one b"6c" b"" z) $1 one b"72" b"" z) $1 one b"76" b"" z)) (tx (.0 h)))
+              (@yes (@tst tx (@wr (.0 tx) (@c2 (@pk b"62" 0 n) (.1 tx)) b"")) (@i2 (.2 h)))))))))
+
+; Links: facts (a, rel, b), readable from both ends.
+fn olink(Tx Ch Bytes Args Bytes)->R:
+  (let ((a (@as $2 $3 0)) (r (@as $2 $3 1)) (b (@as $2 $3 2)) (n (@bid $1)) (x (.1 $0)))
+    (if (== (& (& (@kok a) (@kok r)) (@kok b)) false) (@ekey)
+      (@yes (@tst $0 (@wr (@wr (.0 $0) (@c2 (@pk b"6c" n (@c5 a b"01" r b"01" b)) x) $4) (@c2 (@pk b"72" n (@c5 b b"01" r b"01" a)) x) $4)) (@i2 (@nseq $0)))))
+type Wk = (* Bytes {Bytes ()} [Bytes] I)  ; output, visited, frontier, edges left
+fn wke(St Ch Bytes Bytes Bytes Wk I)->Wk ~ (clamp $6 0 10000):
+  (let ((k (@nk $0 $2 $1 $4 0 b"")))
+    (if (| (| (== k b"") (== (@pre k $3) false)) (| (<= $6 0) (<= (.3 $5) 0))) $5
+      (if (== (.1 (@cv $0 $2 $1 k)) b"") (@wke $0 $1 $2 $3 (@c2 k b"01") $5 (- $6 1))
+        (let ((i (@idx k 0 1)) (j (@idx k (+ i 1) 1)) (a (@sl k 0 i)) (b (@sl k (+ j 1) (bytes_len k))) (r (@jq (@sl k (+ i 1) j)))
+              (f (== $2 b"6c")) (seen (match (map_get (.1 $5) b) ((_) false) ((_) true)))
+              (o (@c5 (if (== (.0 $5) b"5b") b"5b" b"2c5b") (@jq (if f a b)) (@c3 b"2c" r b"2c") (@jq (if f b a)) b"5d")))
+          (@wke $0 $1 $2 $3 (@c2 k b"01")
+            (tup (@c2 (.0 $5) o) (map_put (.1 $5) b null) (if seen (.2 $5) (list_push (.2 $5) b)) (- (.3 $5) 1)) (- $6 1))))))
+fn wkn(St Ch Bytes Bytes [Bytes] I Wk)->Wk ~ (clamp (- (list_len $4) $5) 0 100000):
+  (match (list_get $4 $5) ((_) $6)
+    ((a) (let ((p (@c3 a b"01" (if (== $3 b"") b"" (@c2 $3 b"01"))))) (@wkn $0 $1 $2 $3 $4 (+ $5 1) (@wke $0 $1 $2 p p $6 10000)))))
+fn wkd(St Ch Bytes Bytes I Wk)->Wk ~ (clamp $4 0 16):
+  (if (| (<= $4 0) (== (list_len (.2 $5)) 0)) $5
+    (@wkd $0 $1 $2 $3 (- $4 1) (@wkn $0 $1 $2 $3 (.2 $5) 0 (tup (.0 $5) (.1 $5) (list_new Bytes) (.3 $5)))))
+fn owalk(Tx Ch Bytes Args)->R:
+  (let ((a (@as $2 $3 0)) (r (@as $2 $3 1)) (rv (== (@at r 0) 60)))
+    (if (== (@kok a) false) (@ekey)
+      (@yes $0 (@c2 (.0 (@wkd (.0 $0) $1 (if rv b"72" b"6c") (if rv (@sl r 1 (bytes_len r)) r) (clamp (@ai $2 $3 2 1) 1 16)
+        (tup b"5b" (map_put (map_new Bytes ()) a null) (list Bytes a) (clamp (@ai $2 $3 3 50) 1 1000)))) b"5d"))))
+
+; ---- 7. vectors, upkeep, request executor ----
+fn pop()->Bytes:b"00010102010202030102020302030304010202030203030402030304030404050102020302030304020303040304040502030304030404050304040504050506010202030203030402030304030404050203030403040405030404050405050602030304030404050304040504050506030404050405050604050506050606070102020302030304020303040304040502030304030404050304040504050506020303040304040503040405040505060304040504050506040505060506060702030304030404050304040504050506030404050405050604050506050606070304040504050506040505060506060704050506050606070506060706070708"
+fn p10(I)->I ~ (clamp $0 0 18):(if (<= $0 0) 1 (w* 10 (@p10 (- (clamp $0 0 18) 1))))
+; Number text as fixed point 1e-9: params (text, position, mantissa, decimals or -1, digits).
+fn fxl(Bytes I I I I)->I ~ (clamp (- (bytes_len $0) $1) 0 400):
+  (let ((c (@at $0 $1)))
+    (if (& (>= c 48) (<= c 57))
+      (if (>= $4 17) (@fxl $0 (+ $1 1) $2 $3 $4)
+        (@fxl $0 (+ $1 1) (+ (* 10 $2) (- c 48)) (if (>= $3 0) (+ $3 1) $3) (if (== $2 0) $4 (+ $4 1))))
+      (if (== c 46) (@fxl $0 (+ $1 1) $2 0 $4)
+        (let ((x (if (== (bor c 32) 101) (@jint (@sl $0 (+ $1 (if (== (@at $0 (+ $1 1)) 43) 2 1)) (bytes_len $0)) 0) 0))
+              (e (+ (- (clamp x -400 400) (@imax $3 0)) 9)))
+          (if (>= e 0) (if (> (+ e $4) 15) (if (== $2 0) 0 1000000000000000) (* $2 (@p10 e))) (if (< e -18) 0 (/ $2 (@p10 (- 0 e)))))))))
+fn fx(Bytes)->I:(if (> (bytes_len $0) 60) 0 (if (== (@at $0 0) 45) (- 0 (@fxl $0 1 0 -1 0)) (@fxl $0 0 0 -1 0)))
+fn nums(Bytes I [I] I)->[I]:(cfg
+  (b0 () (jmp (b1 4097 $1 $2 $3)))
+  (b1 (i i [I] i) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 lt ^1 0) (%5 le ^0 0) (%6 or %4 %5) (br %6 (b3) (b2)))
+  (b2 () (%7 call @mem $0 %2 false) (%8 proj 2 %7) (%9 proj 3 %7) (%10 call @sl $0 %8 %9) (%11 call @fx %10) (%12 list_push %3 %11) (%13 proj 4 %7) (%14 - %1 1) (jmp (b1 %14 %13 %12 0)))
+  (b3 () (ret %3)))
+fn iabs(I)->I:(if (< $0 0) (w- 0 $0) $0)
+fn vmax([I] I I)->I ~ (clamp (- (list_len $0) $1) 0 5000):
+  (match (list_get $0 $1) ((_) $2) ((v) (@vmax $0 (+ $1 1) (@imax $2 (@iabs v)))))
+fn isq(I I I)->I ~ (clamp $2 0 64):
+  (if (<= $2 0) $1 (let ((t (bor $1 (shl 1 (- $2 1))))) (@isq $0 (if (<= (* t t) $0) t $1) (- $2 1))))
+; Quantize to int8: (sign bits, bytes, sum of squares, partial sign byte).
+fn vq([I] I I (* Bytes Bytes I I))->(* Bytes Bytes I I) ~ (clamp (- (list_len $0) $1) 0 5000):
+  (match (list_get $0 $1) ((_) $3)
+    ((v) (let ((q (/ (* v 127) $2)) (a (bor (shl (.3 $3) 1) (b2i (> q 0)))) (e (== (band $1 7) 7)))
+      (@vq $0 (+ $1 1) $2 (tup (if e (@c2 (.0 $3) (@b1 a)) (.0 $3)) (@c2 (.1 $3) (@b1 q)) (+ (.2 $3) (* q q)) (if e 0 (band a 255)))))))
+; Stored vector: dims(2) 100*norm(4) sign-bits int8s; dims is a multiple of 8, padded with zeros.
+fn pad8([I])->[I] ~ (band (- 0 (list_len $0)) 7):(if (== (band (list_len $0) 7) 0) $0 (@pad8 (list_push $0 0)))
+fn venc(Bytes)->Bytes:
+  (let ((v (@pad8 (@nums $0 (@first $0 0) (list_new I) 0))) (n (list_len v)) (m (@vmax v 0 0)))
+    (if (| (== m 0) (> n 4096)) b""
+      (let ((q (@vq v 0 m (tup b"" b"" 0 0)))) (@c4 (@p16 n) (@p32 (@isq (* (.2 q) 10000) 0 31)) (.0 q) (.1 q)))))
+fn ham(Bytes Bytes I)->I:(cfg
+  (b0 () (%0 call @pop) (jmp (b1 $2 6 0)))
+  (b1 (i i i) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 le ^0 0) (br %4 (b3) (b2)))
+  (b2 () (%5 call @at $0 %2) (%6 call @at $1 %2) (%7 bxor %5 %6) (%8 call @at %0 %7) (%9 + %3 %8) (%10 - %1 1) (%11 + %2 1) (jmp (b1 %10 %11 %9)))
+  (b3 () (ret %3)))
+fn s8(I)->I:(- (bxor $0 128) 128)
+fn dot(Bytes Bytes I I)->I:(cfg
+  (b0 () (jmp (b1 $2 $3 0)))
+  (b1 (i i i) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 le ^0 0) (br %4 (b3) (b2)))
+  (b2 () (%5 call @at $0 %2) (%6 bxor %5 128) (%7 - %6 128) (%8 call @at $1 %2) (%9 bxor %8 128) (%10 - %9 128) (%11 * %7 %10) (%12 + %3 %11) (%13 - %1 1) (%14 + %2 1) (jmp (b1 %13 %14 %12)))
+  (b3 () (ret %3)))
+; Cosine times 1000.
+fn cosm(Bytes Bytes)->I:
+  (let ((n (@u16 $0 0)) (d (@dot $0 $1 n (+ 6 (/ n 8)))))
+    (/ (* d 10000000) (@imax 1 (* (@u32 $0 2) (@u32 $1 2)))))
+fn vtop({Bytes (* I Bytes)} [Bytes] I Bytes B I Top)->Top ~ (clamp (- (list_len $1) $2) 0 1000000):
+  (match (list_get $1 $2) ((_) $6)
+    ((k) (let ((v (.1 (get_or $0 k (tup 0 b"")))) (n (@u16 $3 0)))
+      (@vtop $0 $1 (+ $2 1) $3 $4 $5
+        (if (| (== v b"") (!= (@u16 v 0) n)) $6 (@topi $6 (+ 1000000 (if $4 (@cosm $3 v) (- n (@ham $3 v (/ n 8))))) k $5))))))
+fn vall(Cnd [I] I Bytes B I Top)->Top ~ (clamp (- (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) $6)
+    ((h) (let ((m (get_or $0 h (map_new Bytes (* I Bytes))))) (@vall $0 $1 (+ $2 1) $3 $4 $5 (@vtop m (map_keys m) 0 $3 $4 $5 $6)))))
+fn vre(Tx Ch Bytes [(* I Bytes)] I I Top)->Top ~ (clamp (- (list_len $3) $4) 0 100000):
+  (match (list_get $3 $4) ((_) $6)
+    ((t) (@vre $0 $1 $2 $3 (+ $4 1) $5 (@topi $6 (+ 1000000 (@cosm $2 (.1 (@cv (.0 $0) b"76" $1 (.1 t))))) (.1 t) $5))))
+fn tnew()->Top:(map_new (* I Bytes) ())
+fn unb(Top [(* I Bytes)] I Top)->Top ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) $3) ((t) (@unb $0 $1 (+ $2 1) (map_put $3 (tup (+ (.0 t) 1000000) (.1 t)) null))))
+fn ovec(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)) (a (@aw $2 $3 1)) (v (if (== (@at a 0) 91) (@venc a) b"")))
+    (if (== (@kok k) false) (@ekey)
+      (if (& (== v b"") (!= a b"")) (@bad "\"ARGS\",\"vector must be an array of 1-4096 numbers, not all zero\"")
+        (@yes (@tst $0 (@wr (.0 $0) (@c2 (@pk b"76" (@bid $1) k) (.1 $0)) v)) (@i2 (@nseq $0))))))
+fn onear(Tx Ch Bytes Args)->R:
+  (let ((a (@aw $2 $3 0)) (q (if (== (@at a 0) 91) (@venc a) b"")) (l (clamp (@ai $2 $3 1 10) 1 200)))
+    (if (== q b"") (@bad "\"ARGS\",\"near needs an array of numbers\"")
+      (let ((c (@cgat (@srcs (.0 $0)) $1 0 b"" (map_new I {Bytes (* I Bytes)}) b"76" 1000000)) (hs (map_keys c)) (exact (< (@u16 q 0) 128))
+            (t (@vall c hs 0 q exact (if exact l (@imax 64 (* 8 l))) (@tnew)))
+            (u (if exact t (@vre $0 $1 q (map_keys t) 0 l (@tnew)))))
+        (@rows $0 $1 (@unb u (map_keys u) 0 (@tnew)) (list_new Bytes)))))
+
+; ---- queries: conditions, sorting, projection, aggregates ----
+; Decimal arithmetic on JSON numbers, exact or refused: (fits, mantissa, decimals).
+fn dc(Bytes)->(* B I I):
+  (let ((n (bytes_len $0)) (g (== (@at $0 0) 45)) (s (if g 1 0)) (a (@digs $0 s)) (b (if (== (@at $0 a) 46) (@digs $0 (+ a 1)) a)) (d (@c2 (@sl $0 s a) (@sl $0 (+ a 1) b)))
+        (x (if (>= b n) 0 (@jint (@sl $0 (+ b (if (== (@at $0 (+ b 1)) 43) 2 1)) n) 99))) (k (- (@imax 0 (- (- b a) 1)) x)) (z (@imax 0 (- 0 k))) (l (bytes_len d)))
+    (if (| (== a s) (| (> (+ l z) 18) (| (> k 18) (> n 60)))) (tup false 0 0)
+      (let ((m (* (@dval d 0 l 0) (@p10 z)))) (tup true (if g (- 0 m) m) (@imax 0 k)))))
+fn dfm(I I)->Bytes ~ (clamp $1 0 30):
+  (if (& (> $1 0) (== (% $0 10) 0)) (@dfm (/ $0 10) (- $1 1))
+    (if (<= $1 0) (@i2 $0)
+      (let ((d (@i2 (@iabs $0))) (p (@c2 (@sl (@by "0000000000000000000000000") 0 (@imax 0 (- (+ $1 1) (bytes_len d)))) d)) (n (- (bytes_len p) $1)))
+        (@c4 (if (< $0 0) b"2d" b"") (@sl p 0 n) b"2e" (@sl p n (bytes_len p))))))
+; Sum of two JSON numbers, b"" when it would not be exact.
+fn dadd(Bytes Bytes)->Bytes:
+  (let ((a (@dc $0)) (b (@dc $1)) (t (@imax (.2 a) (.2 b))) (x (- t (.2 a))) (y (- t (.2 b))))
+    (if (& (& (.0 a) (.0 b)) (& (< (@iabs (.1 a)) (@p10 (- 18 x))) (< (@iabs (.1 b)) (@p10 (- 18 y)))))
+      (@dfm (+ (* (.1 a) (@p10 x)) (* (.1 b) (@p10 y))) t) b""))
+fn cpl(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000):
+  (match (byte_at $0 $1) ((_) $2) ((c) (@cpl $0 (+ $1 1) (@c2 $2 (@b1 (- 255 c))))))
+fn lz(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 1000):(if (== (@at $0 $1) 48) (@lz $0 (+ $1 1)) $1)
+fn tz(Bytes I)->I ~ (clamp $1 0 1000):(if (<= $1 0) 0 (if (== (@at $0 (- $1 1)) 48) (@tz $0 (- $1 1)) $1))
+; Bytes that sort as the JSON value does: null, false, true, numbers by value, strings, the rest. Absent counts as null.
+fn okey(Bytes)->Bytes:
+  (let ((c (@at $0 0)))
+    (if (== c 34) (@c2 b"20" (@js $0))
+      (if (| (== $0 b"") (== c 110)) b"01" (if (== c 102) b"05" (if (== c 116) b"06"
+        (if (| (== c 123) (| (== c 91) (> (bytes_len $0) 900))) (@c2 b"30" $0)
+          (let ((n (bytes_len $0)) (s (if (== c 45) 1 0)) (a (@digs $0 s)) (b (if (== (@at $0 a) 46) (@digs $0 (+ a 1)) a)) (d (@c2 (@sl $0 s a) (@sl $0 (+ a 1) b)))
+                (x (if (>= b n) 0 (@jint (@sl $0 (+ b (if (== (@at $0 (+ b 1)) 43) 2 1)) n) 0))) (i (@lz d 0)) (v (@sl d i (@tz d (bytes_len d)))) (k (@c2 (@e32 (+ 1073741824 (+ (- (- a s) i) (clamp x -100000 100000)))) v)))
+            (if (== v b"") b"11" (if (== s 1) (@c3 b"10" (@cpl k 0 b"") b"ff") (@c3 b"12" k b"00"))))))))))
+fn txt(Bytes)->Bytes:(if (== (@at $0 0) 34) (@js $0) $0)
+fn lc(I)->I:(if (& (>= $0 65) (<= $0 90)) (+ $0 32) $0)
+; $1 occurs in $0 at $2, ignoring ASCII case.
+fn cia(Bytes Bytes I)->B:(cfg
+  (b0 () (%0 bytes_len $1) (jmp (b1 %0 0)))
+  (b1 (i i) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 le ^0 0) (br %3 (b3) (b2)))
+  (b2 () (%4 + $2 %2) (%5 call @at $0 %4) (%6 call @lc %5) (%7 call @at $1 %2) (%8 call @lc %7) (%9 eq %6 %8) (%10 - %1 1) (%11 + %2 1) (br %9 (b1 %10 %11) (b4)))
+  (b3 () (ret true))
+  (b4 () (ret false)))
+fn cih(Bytes Bytes)->B:(cfg
+  (b0 () (%0 bytes_len $0) (%1 bytes_len $1) (%2 - %0 %1) (%3 + %2 1) (jmp (b1 %3 0)))
+  (b1 (i i) loop dec=^0 (%4 copy ^0) (%5 copy ^1) (%6 le ^0 0) (br %6 (b4) (b2)))
+  (b2 () (%7 call @cia $0 $1 %5) (br %7 (b3) (b5)))
+  (b3 () (ret true))
+  (b4 () (ret false))
+  (b5 () (%8 - %4 1) (%9 + %5 1) (jmp (b1 %8 %9))))
+; Position of a dotted field path in the value at $1; $ is the value itself.
+fn jp(Bytes I Bytes)->I ~ (clamp (bytes_len $2) 0 100000):
+  (if (== $2 b"24") $1
+    (let ((r (@jf $0 $1 (@jq $2))) (d (@idx $2 0 46)))
+      (if (| (>= r 0) (< d 0)) r
+        (let ((q (@jf $0 $1 (@jq (@sl $2 0 d))))) (if (< q 0) -1 (@jp $0 q (@sl $2 (+ d 1) (bytes_len $2))))))))
+fn gp(Bytes Bytes)->Bytes:(@raw $0 (@jp $0 0 $1))
+type Cd = (* Bytes S [Bytes])            ; field path, operator, alternatives
+fn ceq(Bytes Bytes)->B:
+  (if (== $0 $1) true (let ((a (@okey $0)) (b (@okey $1))) (if (== a b) true (if (| (== (@at a 0) (@at b 0)) (| (== a b"01") (== b b"01"))) false (== (@txt $0) (@txt $1))))))
+fn t0(Bytes S Bytes)->B:
+  (case $1 ("=" (@ceq $0 $2)) ("~" (if (== (@okey $0) b"01") false (@cih (@txt $0) (@txt $2))))
+    (_ (let ((a (@okey $0)) (b (@okey $2)))
+      (if (!= (shr (@at a 0) 2) (shr (@at b 0) 2)) false (case $1 ("<" (@blt a b)) (">" (@blt b a)) ("<=" (== (@blt b a) false)) (_ (== (@blt a b) false)))))))
+; A list matches when one of its members does.
+fn tl(Bytes I S Bytes)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) false (let ((m (@mem $0 $1 false))) (if (@t0 (@sl $0 (.2 m) (.3 m)) $2 $3) true (if (<= (.4 m) $1) false (@tl $0 (.4 m) $2 $3)))))
+fn ta(Bytes S [Bytes] I)->B ~ (clamp (- (list_len $2) $3) 0 100000):
+  (match (list_get $2 $3) ((_) false)
+    ((v) (if (if (& (== (@at $0 0) 91) (!= (@at v 0) 91)) (@tl $0 (@first $0 0) $1 v) (@t0 $0 $1 v)) true (@ta $0 $1 $2 (+ $3 1)))))
+fn cds([Cd] I Bytes)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) true)
+    ((c) (let ((g (@gp $2 (.0 c)))) (if (if (== (.1 c) "!=") (== (@ta g "=" (.2 c) 0) false) (@ta g (.1 c) (.2 c) 0)) (@cds $0 (+ $1 1) $2) false))))
+fn els(Bytes I [Bytes])->[Bytes] ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) $2 (let ((m (@mem $0 $1 false)) (l (list_push $2 (@sl $0 (.2 m) (.3 m))))) (if (<= (.4 m) $1) l (@els $0 (.4 m) l))))
+fn el(Bytes)->[Bytes]:(if (!= (@at $0 0) 91) (list_new Bytes) (@els $0 (@first $0 0) (list_new Bytes)))
+fn strs([Bytes] I [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) $2) ((s) (@strs $0 (+ $1 1) (list_push $2 (@js s)))))
+; Conditions from [[field, operator, value...]...], or from {field:value} for equality.
+fn cda([Bytes] I [Cd])->[Cd] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((c) (let ((e (@el c))) (@cda $0 (+ $1 1) (list_push $2 (tup (@js (get_or e 0 b"")) (@str (@js (get_or e 1 b""))) (@rst e 2 (list_new Bytes))))))))
+fn rst([Bytes] I [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) $2) ((s) (@rst $0 (+ $1 1) (list_push $2 s))))
+fn cdo(Bytes I [Cd])->[Cd] ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) $2 (let ((m (@mem $0 $1 true)) (l (list_push $2 (tup (@js (@sl $0 (.0 m) (.1 m))) "=" (list Bytes (@sl $0 (.2 m) (.3 m))))))) (if (<= (.4 m) $1) l (@cdo $0 (.4 m) l))))
+fn cdl(Bytes)->[Cd]:(case (@at $0 0) (91 (@cda (@el $0) 0 (list_new Cd))) (123 (@cdo $0 (@first $0 0) (list_new Cd))) (_ (list_new Cd)))
+type Qy = (* Bytes [Cd] [Bytes] [Bytes] I S Bytes Bytes)     ; prefix, conditions, sort fields (- = descending, @ = version), fields shown, limit, aggregate, its field, group field
+type Qs = (* Bytes I I Bytes Map Bytes {Bytes (* I Bytes)})   ; rows, rows left, bytes left, stopped at, sorted rows, last sort key kept, groups
+fn shw(Bytes [Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) (@c2 $3 b"5d")) ((f) (let ((g (@gp $0 f))) (@shw $0 $1 (+ $2 1) (@c3 $3 (if (== $2 0) b"" b"2c") (if (== g b"") (@nul) (@fit g 600)))))))
+fn qrow(Qy Bytes I Bytes)->Bytes:
+  (@c5 b"5b" (@jq $1) (@c3 b"2c" (@i2 $2) b"2c") (if (== (list_len (.3 $0)) 0) (@fit $3 600) (@shw $3 (.3 $0) 0 b"5b")) b"5d")
+fn lastk(Map)->Bytes:(let ((k (map_keys $0))) (get_or k (- (list_len k) 1) b""))
+; Bytes that sort as the listed fields ask; $2 is the version, $3 the value.
+fn ord(B Bytes)->Bytes:(let ((o (@okey $1)) (k (@sl o 0 (@imin 200 (bytes_len o))))) (if $0 (@c2 (@cpl k 0 b"") b"ff") (@c2 k b"00")))
+fn desc(Bytes)->(* B Bytes):(if (== (@at $0 0) 45) (tup true (@sl $0 1 (bytes_len $0))) (tup false $0))
+fn skey([Bytes] I I Bytes Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $4) ((f) (let ((d (@desc f))) (@skey $0 (+ $1 1) $2 $3 (@c2 $4 (@ord (.0 d) (if (== (.1 d) b"40") (@i2 $2) (@gp $3 (.1 d)))))))))
+; Take one matching document into the result.
+fn qv(Qy Qs Bytes I Bytes)->Qs:
+  (if (== (@cds (.1 $0) 0 $4) false) $1
+    (let ((s $1))
+      (if (!= (.5 $0) "")
+        (let ((g (if (== (.7 $0) b"") b"" (let ((r (@gp $4 (.7 $0)))) (if (== r b"") (@nul) r)))) (x (if (== (.6 $0) b"") b"" (@gp $4 (.6 $0)))) (o (get_or (.6 s) g (tup 0 b""))) (a (.1 o)) (num (.0 (@dc x)))
+              (use (case (.5 $0) ("count" (| (== (.6 $0) b"") (& (!= x b"") (!= x (@nul))))) (("sum" "avg") num) (_ (& (!= x b"") (!= x (@nul))))))
+              (b (if (== use false) a (case (.5 $0) ("count" a) (("sum" "avg") (if (== (.0 o) 0) x (if (== a b"") b"" (@dadd a x)))) ("min" (if (| (== a b"") (@blt (@okey x) (@okey a))) x a)) (_ (if (| (== a b"") (@blt (@okey a) (@okey x))) x a))))))
+          (if (> (map_len (.6 s)) 1000) (tup (.0 s) (.1 s) (.2 s) b"00" (.4 s) (.5 s) (.6 s))
+            (tup (.0 s) (.1 s) (.2 s) b"" (.4 s) b"" (map_put (.6 s) g (tup (+ (.0 o) (b2i use)) b)))))
+        (if (> (list_len (.2 $0)) 0)
+          (let ((u (@c2 (@skey (.2 $0) 0 $3 $4 b"") $2)) (full (>= (map_len (.4 s)) (.4 $0))) (l (- (.1 s) 1)))
+            (if (if full (== (@blt u (.5 s)) false) false) (tup (.0 s) l (.2 s) b"" (.4 s) (.5 s) (.6 s))
+              (let ((m (map_put (if full (map_del (.4 s) (.5 s)) (.4 s)) u (@qrow $0 $2 $3 $4)))) (tup (.0 s) l (.2 s) b"" m (@lastk m) (.6 s)))))
+          (let ((r (@qrow $0 $2 $3 $4)) (n (bytes_len r)))
+            (if (| (<= (.1 s) 0) (& (> n (.2 s)) (!= (.0 s) b""))) (tup (.0 s) 0 0 $2 (.4 s) b"" (.6 s))
+              (tup (@c3 (.0 s) (if (== (.0 s) b"") b"" b"2c") r) (- (.1 s) 1) (- (.2 s) n) b"" (.4 s) b"" (.6 s))))))))
+fn qstop(Qs Bytes)->Qs:(tup (.0 $0) 0 0 $1 (.4 $0) (.5 $0) (.6 $0))
+; Every visible document from probe $3 on; $5 bounds the visits.
+fn qsc(St Ch Qy Bytes Qs I)->Qs ~ (clamp $5 0 100000000):
+  (let ((k (@nk $0 b"64" $1 $3 0 b"")))
+    (if (| (== k b"") (== (@pre k (.0 $2)) false)) $4
+      (if (<= $5 0) (@qstop $4 k)
+        (let ((v (@cv $0 b"64" $1 k)) (s (if (== (.1 v) b"") $4 (@qv $2 $4 k (.0 v) (.1 v)))))
+          (if (!= (.3 s) b"") s (@qsc $0 $1 $2 (@c2 k b"01") s (- $5 1)))))))
+; The same on a branch with no parent, in one forward pass. Keys: $2 probe, $3 prefix; $4 newest visible seq.
+fn qs1([Src] [I] Bytes Bytes I Qy Qs I)->Qs ~ (clamp $7 0 100000000):
+  (let ((c (@seekc $0 $1 $2)) (e (.1 c)) (k (.0 e)) (n (- (bytes_len k) 8)))
+    (if (== (@pre k $3) false) $6
+      (let ((q (w- (@TOP) (@d64 k n))) (nx (@c2 (@sl k 0 (- n 1)) b"01")) (nm (@sl k 5 (- n 1))))
+        (if (<= $7 0) (@qstop $6 nm)
+          (if (> q $4)
+            (let ((h (@sl k 0 n)) (c2 (@seekc $0 (.0 c) (@c2 h (@inv $4)))) (k2 (.0 (.1 c2)))) (@qs1 $0 (.0 (if (@pre k2 h) c2 c)) (if (@pre k2 h) k2 nx) $3 $4 $5 $6 (- $7 1)))
+            (let ((s (if (== (.1 e) b"") $6 (@qv $5 $6 nm q (.1 e))))) (if (!= (.3 s) b"") s (@qs1 $0 (.0 c) nx $3 $4 $5 s (- $7 1)))))))))
+; $0 / $1 with $2 decimals in $0: six more where 18 digits allow it, rounded.
+fn mean(I I I)->Bytes:
+  (let ((a (@iabs $0)) (j (clamp (- 18 (bytes_len (@i2 a))) 0 6)) (q (/ (+ (* 2 (* a (@p10 j))) $1) (* 2 (@imax 1 $1))))) (@dfm (if (< $0 0) (- 0 q) q) (+ $2 j)))
+fn qval(S (* I Bytes))->Bytes:
+  (case $0 ("count" (@i2 (.0 $1))) ("sum" (if (== (.0 $1) 0) b"30" (if (== (.1 $1) b"") (@by "\"over 18 digits\"") (.1 $1))))
+    ("avg" (let ((d (@dc (.1 $1)))) (if (== (.0 $1) 0) (@nul) (if (== (.0 d) false) (@by "\"over 18 digits\"") (@mean (.1 d) (.0 $1) (.2 d))))))
+    (_ (if (== (.1 $1) b"") (@nul) (.1 $1))))
+fn qgr(S {Bytes (* I Bytes)} [Bytes] I B B Map)->Map ~ (clamp (- (list_len $2) $3) 0 100000):
+  (match (list_get $2 $3) ((_) $6)
+    ((g) (let ((v (@qval $0 (get_or $1 g (tup 0 b""))))) (@qgr $0 $1 $2 (+ $3 1) $4 $5 (map_put $6 (@c2 (@ord $5 (if $4 v g)) g) (@c5 b"5b" g b"2c" v b"5d"))))))
+; Rows in key order: rows, how many there are beyond the limit.
+fn qso(Map [Bytes] I I I Bytes)->(* Bytes I) ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) (tup $5 0))
+    ((k) (let ((r (get_or $0 k b""))) (if (| (<= $4 0) (& (> (bytes_len r) $3) (> $2 0))) (tup $5 (- (list_len $1) $2)) (@qso $0 $1 (+ $2 1) (- $3 (bytes_len r)) (- $4 1) (@c3 $5 (if (== $2 0) b"" b"2c") r))))))
+; ["scan", prefix, limit?, from?, {field:value}?] or ["scan", prefix, {where, sort, show, limit, from, agg, of, by}].
+fn oscan(Tx Ch Bytes Args)->R:
+  (let ((p (@as $2 $3 0)) (o (@aw $2 $3 1)) (ob (== (@at o 0) 123)) (h (@hd o 0)) (af (if ob (@js (@fld o h "\"from\"")) (@as $2 $3 2))) (w (if ob (@fld o h "\"where\"") (@aw $2 $3 3)))
+        (so0 (@fld o h "\"sort\"")) (so (if (== (@at so0 0) 34) (list Bytes (@js so0)) (@strs (@el so0) 0 (list_new Bytes)))) (ns (list_len so)) (ag (@str (@js (@fld o h "\"agg\"")))) (of (@js (@fld o h "\"of\""))) (gb (@js (@fld o h "\"by\""))) (whole (| (> ns 0) (!= ag "")))
+        (d (@desc (get_or so 0 b""))) (byv (& (> ns 0) (& (!= (.1 d) gb) (| (== (.1 d) (@by ag)) (== (.1 d) of))))) (sh (@strs (@el (@fld o h "\"show\"")) 0 (list_new Bytes)))
+        (_a (if (& (!= w b"") (& (!= (@at w 0) 123) (!= (@at w 0) 91))) (@bad "\"ARGS\",\"filter must be an object\"")
+          (if (& (== ag "") (!= gb b"")) (@bad "\"ARGS\",\"by needs count, sum, avg, min or max\"")
+          (if (& (!= ag "") (> (list_len sh) 0)) (@bad "\"ARGS\",\"show does not go with count, sum, avg, min or max\"")
+          (if (& (& (!= ag "") (> ns 0)) (| (> ns 1) (| (== gb b"") (== (| byv (== (.1 d) gb)) false)))) (@bad "\"ARGS\",\"groups sort by the group field or by the result, as in: sum total by customer sort -sum\"")
+          (@yes $0 b"")))))?)
+        (lm (if ob (@jint (@fld o h "\"limit\"") (if (== ag "") 50 1000)) (@ai $2 $3 1 50))) (f (if (| (== af b"") (@blt af p)) p af)) (hh (@c2 b"64" (@e32 (@bid $1)))) (vs (if whole 100000000 20000))
+        (q (tup p (@cdl w) so sh (clamp lm 1 (if whole 1000 10000)) ag of gb))
+        (s0 (tup b"" (.4 q) (.5 $0) b"" (map_new Bytes Bytes) b"" (map_new Bytes (* I Bytes))))
+        (s (if (== (list_len $1) 1) (@qs1 (@srcs (.0 $0)) (list_new I) (@c2 hh f) (@c2 hh p) (.1 (get_or $1 0 (tup 0 0))) q s0 vs) (@qsc (.0 $0) $1 q f s0 vs))))
+    (if (& whole (!= (.3 s) b"")) (@bad "\"LIMIT\",\"more than 1000 groups; group by a field with fewer values\"")
+      (@yes $0 (if (& (!= ag "") (== gb b"")) (@qval ag (get_or (.6 s) b"" (tup 0 b"")))
+        (if (!= ag "") (let ((m (@qgr ag (.6 s) (map_keys (.6 s)) 0 byv (.0 d) (map_new Bytes Bytes)))) (@c3 b"5b" (.0 (@qso m (map_keys m) 0 (.5 $0) (.4 q) b"")) b"5d"))
+          (if (> ns 0) (let ((r (@qso (.4 s) (map_keys (.4 s)) 0 (.5 $0) 1000 b"")) (x (+ (.1 r) (@imax 0 (- 0 (.1 s)))))) (@c4 b"5b5b" (.0 r) (@by "],null") (if (== x 0) b"5d" (@c3 b"2c" (@i2 x) b"5d"))))
+            (@c5 b"5b5b" (.0 s) b"5d2c" (if (== (.3 s) b"") (@nul) (@jq (.3 s))) b"5d")))))))
+; ---- field edits ----
+fn mrg(Bytes Bytes)->Bytes:(@c2 (@pb $1 (@first $1 0) $0 (@pa $0 (@first $0 0) $1 b"7b")) b"7d")
+; Add to a number, append to a list; b"" when neither fits.
+fn padd(Bytes Bytes)->Bytes:
+  (let ((c (@at $0 0)) (n (.0 (@dc $1))))
+    (if (| (== $0 b"") (== c 110)) (if n $1 (@c3 b"5b" $1 b"5d"))
+      (if (== c 91) (@c4 (@sl $0 0 (- (bytes_len $0) 1)) (if (< (@first $0 0) 0) b"" b"2c") $1 b"5d") (if (& n (| (== c 45) (& (>= c 48) (<= c 57)))) (@dadd $0 $1) b""))))
+; One edit of the object $0: operator, path, value.
+fn jset(Bytes Bytes Bytes Bytes)->(+ Bytes Bytes) ~ (clamp (bytes_len $2) 0 100000):
+  (let ((l (@jf $0 0 (@jq $2))) (d (@idx $2 0 46)))
+    (if (| (>= l 0) (< d 0))
+      (let ((n (if (== $1 b"2b") (@padd (@raw $0 l) $3) $3)))
+        (if (== n b"") (err (@c5 (@by "\"TYPE\",") (@jq $2) (@by ",") (@raw $0 l) (@by ",\"add works on lists and on numbers of up to 18 digits; use set\""))) (ok (@mrg $0 (@c5 b"7b" (@jq $2) b"3a" n b"7d")))))
+      (let ((k (@jq (@sl $2 0 d))) (r (@raw $0 (@jf $0 0 k))) (c (if (| (== r b"") (== r (@nul))) b"7b7d" r)))
+        (if (!= (@at c 0) 123) (err (@c5 (@by "\"TYPE\",") k b"2c" r (@by ",\"not an object, so it has no fields to change\"")))
+          (let ((n (@jset c $1 (@sl $2 (+ d 1) (bytes_len $2)) $3)?)) (ok (@mrg $0 (@c5 b"7b" k b"3a" n b"7d"))))))))
+; Apply edits; $3 collects the fields that were added to, with their new values.
+fn eds([Bytes] I Bytes Bytes)->(+ Bytes (* Bytes Bytes)) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (ok (tup $2 $3)))
+    ((x) (let ((e (@el x)) (op (@js (get_or e 0 b""))) (p (@js (get_or e 1 b""))) (n (@jset $2 op p (get_or e 2 (@nul)))?))
+      (@eds $0 (+ $1 1) n (if (== op b"2b") (@mrg $3 (@c5 b"7b" (@jq p) b"3a" (@gp n p) b"7d")) $3)))))
+; ["edit", name, [["=" or "+", path, value]...], ver?] -> ver, or [ver, {added fields}, "new" when it did not exist].
+fn oedit(Tx Ch Bytes Args)->R:
+  (let ((k (@as $2 $3 0)))
+    (if (== (@kok k) false) (@ekey)
+      (let ((v (@gd $0 $1 k)) (o (if (== (.1 v) b"") b"7b7d" (.1 v))) (g (@cas $0 v k (@aw $2 $3 2))))
+        (if (!= g b"") (err R g)
+          (if (!= (@at o 0) 123) (@bad "\"TYPE\",\"stored value is not an object; use put\"")
+            (match (@eds (@el (@aw $2 $3 1)) 0 o b"7b7d") ((e) (err R e))
+              ((r) (let ((n (@i2 (@nseq $0)))) (@yes (@dput $0 $1 k (.0 r)) (if (& (== (.1 r) b"7b7d") (!= (.1 v) b"")) n (@c5 b"5b" n b"2c" (.1 r) (if (== (.1 v) b"") (@by ",\"new\"]") b"5d"))))))))))))
+
+; Newest versions at or below the floor stay readable; everything they shadow may be compacted away.
+fn minf(St Bytes I I)->I ~ (clamp $3 0 100000):
+  (let ((k (@nk $0 b"62" (@MAIN) $1 0 b"")) (c (@bget $0 k)))
+    (if (| (== k b"") (<= $3 0)) $2 (@minf $0 (@c2 k b"01") (match (list_get c (- (list_len c) 1)) ((_) $2) ((u) (@imin $2 (.1 u)))) (- $3 1))))
+fn otrim(Tx Ch Bytes Args)->R:
+  (let ((s (@ai $2 $3 0 -1)) (st (.0 $0)) (m (@minf st b"" (@seqof st) 100000)))
+    (if (| (< s (@floor st)) (> s m)) (err R (@c3 (@by "\"ARGS\",\"trim takes a seq between the kept floor and the oldest open fork\",") (@c3 (@i2 (@floor st)) b"2c" (@i2 m)) b""))
+      (@yes (@tst $0 (@wr st (@c2 (@pk b"66" 0 b"") (.1 $0)) (@p64 s))) (@i2 s))))
+fn rok(Run)->B:
+  (let ((b (.1 $0)) (z (- (bytes_len b) 32))) (& (== (@h64 b 0 z 7) (@u64 b (+ z 16))) (== (+ (.3 $0) (* 4 (.2 $0))) z)))
+fn ckl([Run] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((r) (@ckl $0 (+ $1 1) (if (@rok r) $2 (@c3 $2 (if (== $2 b"") b"" b"2c") (@i2 (.0 r)))))))
+fn ocheck(Tx)->R:
+  (let ((x (@ckl (.2 (.0 $0)) 0 b"")))
+    (if (== x b"") (@yes $0 (@by "\"ok\"")) (err R (@c3 (@by "\"CORRUPT\",[") x b"5d"))))
+fn rsz([Run] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((r) (@rsz $0 (+ $1 1) (+ $2 (bytes_len (.1 r))))))
+fn ostat(Tx Ch)->R:
+  (let ((st (.0 $0)) (s (@stats st $1)))
+    (@yes $0 (@c4 (@c4 (@by "{\"seq\":") (@i2 (@seqof st)) (@by ",\"docs\":") (@i2 (+ (.0 s) (.2 $0))))
+      (@c4 (@by ",\"floor\":") (@i2 (@floor st)) (@by ",\"branches\":") (@bnames st))
+      (@c4 (@by ",\"runs\":") (@i2 (list_len (.2 st))) (@by ",\"bytes\":") (@i2 (+ (@rsz (.2 st) 0 0) (.4 (.3 st))))) b"7d")))
+fn CARD()->S:"Dripstone keeps JSON documents by name. Send statements, one a line. A request is one atomic commit: all of it happens or none, and later lines see earlier ones.\nput task/1 title='fix login' status=open pri=3 tags=[auth]   create or replace; also put NAME {json}, or put NAME any text up to the end of the line\nput note/1 <<END   text of several lines follows, up to a line that is only END\nset task/1 status=done owner.name=ann   change fields, keep the rest; =null removes a field\nadd task/1 visits=1 tags=urgent   add to a number (-1 subtracts), append to a list; starts what is missing\nget task/1 task/2   |   del task/1   |   hist task/1\nscan task/ status=open|blocked pri>2 title~login|crash sort -pri,title limit 5 show title,pri   names that start with task/. Tests: = != > >= < <= and ~ (contains, any case); a|b means either; owner=null finds a missing field. -pri is highest first; newest instead of sort is last changed first; from NAME continues a list that was cut\nscan order/ paid=true sum total by customer sort -sum limit 2   also avg F, min F, max F, count; by is optional\nfind refund policy in note/ limit 5   full text, best first\nlink a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b)\nvec NAME [numbers]   |   near [numbers] limit 5\nlog VERSION   changes after it   |   wait VERSION MS   the same, once there are any\nfork NAME   |   merge NAME   |   drop NAME   |   trim VERSION   |   stat   |   check\nNAME@7 in put, set, add or del: only if it is still at version 7; NAME@0: only if absent.\nFirst lines may be: on BRANCH, at VERSION (read the whole store as it was), id KEY (a retry with the same key is not run twice), by WHO, max BYTES.\nQuote text that has spaces: 'like this'. Replies are NAME@VERSION value, or NAME none. Errors start with ! and change nothing."
+fn isw(S)->B:(case $0 (("put" "patch" "edit" "del" "link" "unlink" "vec" "fork" "merge" "drop" "trim") true) (_ false))
+fn spans(Bytes I [(* I I)] I)->Args ~ (clamp $3 0 32):
+  (if (| (< $1 0) (<= $3 0)) $2
+    (let ((m (@mem $0 $1 false))) (@spans $0 (.4 m) (list_push $2 (tup (.2 m) (.3 m))) (- $3 1))))
+fn drop1(Args I Args)->Args ~ (clamp (- (list_len $0) $1) 0 64):
+  (match (list_get $0 $1) ((_) $2) ((s) (@drop1 $0 (+ $1 1) (list_push $2 s))))
+fn opn(Bytes I)->S:(if (!= (@at $0 $1) 91) "" (let ((p (@first $0 $1))) (if (< p 0) "" (@str (@js (@raw $0 p))))))
+fn run1(Tx Ch Bytes I B)->R:
+  (let ((s (@spans $2 (if (== (@at $2 $3) 91) (@first $2 $3) -1) (list_new (* I I)) 32)) (a (@drop1 s 1 (list_new (* I I)))) (n (@opn $2 $3)))
+    (if (& $4 (@isw n)) (@bad "\"READONLY\",\"requests with at cannot write; fork from that seq instead\"")
+      (case n
+        ("get" (@oget $0 $1 $2 a)) ("put" (@oput $0 $1 $2 a)) ("patch" (@opatch $0 $1 $2 a)) ("edit" (@oedit $0 $1 $2 a)) ("del" (@odel $0 $1 $2 a))
+        ("scan" (@oscan $0 $1 $2 a)) ("find" (@ofind $0 $1 $2 a)) ("hist" (@ohist $0 $1 $2 a)) (("log" "wait") (@olog $0 $1 $2 a))
+        ("link" (@olink $0 $1 $2 a b"01")) ("unlink" (@olink $0 $1 $2 a b"")) ("walk" (@owalk $0 $1 $2 a))
+        ("vec" (@ovec $0 $1 $2 a)) ("near" (@onear $0 $1 $2 a))
+        ("fork" (@ofork $0 $1 $2 a)) ("merge" (@omerge $0 $1 $2 a)) ("drop" (@odrop $0 $1 $2 a))
+        ("trim" (@otrim $0 $1 $2 a)) ("stat" (@ostat $0 $1)) ("check" (@ocheck $0)) ("help" (@yes $0 (@jq (@by (@CARD)))))
+        (_ (err R (@c2 (@by "\"OP\",\"unknown op; known: get put patch edit del scan find hist log wait link unlink walk vec near fork merge drop trim stat check help\",") (@jq (@by n))))))))
+; Run ops from position $3: error (index, body) or (tx, joined results).
+fn opl(Tx Ch Bytes I I Bytes B)->(+ (* I Bytes) (* Tx Bytes)) ~ (clamp (- (bytes_len $2) $3) 0 1000000000):
+  (if (| (< $3 0) (>= $4 100000)) (if (< $3 0) (ok (tup $0 $5)) (err (tup $4 (@by "\"LIMIT\",\"at most 100000 ops per request\""))))
+    (let ((m (@mem $2 $3 false)))
+      (match (@run1 $0 $1 $2 (.2 m) $6) ((e) (err (tup $4 e)))
+        ((r) (let ((o (if (== $4 0) (@c2 b"5b" (.1 r)) (@c3 $5 b"2c" (.1 r)))))
+          (if (<= (.4 m) $3) (ok (tup (.0 r) o)) (@opl (.0 r) $1 $2 (.4 m) (+ $4 1) o $6)))))))
+; Ops in any shape a model sends: array of ops, one bare op, or either as a JSON string. -> (text, position, bare)
+fn oarr(Bytes I)->(* Bytes I B):
+  (if (< $1 0) (tup b"" -1 false)
+    (let ((q (== (@at $0 $1) 34)) (t (if q (@js (@raw $0 $1)) $0)) (p (if q (@ws t 0) $1)))
+      (if (| (& q (== (@jok t) false)) (!= (@at t p) 91)) (tup b"" -1 false)
+        (let ((f (@first t p))) (tup t p (if (< f 0) false (== (@at t f) 34)))))))
+fn anyw(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) false
+    (let ((m (@mem $0 $1 false))) (if (@isw (@opn $0 (.2 m))) true (if (<= (.4 m) $1) false (@anyw $0 (.4 m))))))
+fn writes((* Bytes I B))->B:
+  (let ((o $0)) (if (< (.1 o) 0) false (if (.2 o) (@isw (@opn (.0 o) (.1 o))) (@anyw (.0 o) (@first (.0 o) (.1 o))))))
+fn fail(St I Bytes)->(* St Bytes B):(tup $0 (@c5 (@by "{\"e\":[") (@i2 $1) b"2c" $2 (@c3 (@by "],\"n\":") (@i2 (@seqof $0)) b"7d")) true)
+; Members of the object at a position, read in one pass: raw key -> value span; the first of equal keys wins.
+type Hd = {Bytes (* I I)}
+fn hd1(Bytes I Hd I)->Hd ~ (clamp $3 0 64):
+  (if (| (< $1 0) (<= $3 0)) $2
+    (let ((m (@mem $0 $1 true)) (k (@sl $0 (.0 m) (.1 m))))
+      (@hd1 $0 (.4 m) (match (map_get $2 k) ((_) (map_put $2 k (tup (.2 m) (.3 m)))) ((_) $2)) (- $3 1))))
+fn hd(Bytes I)->Hd:(if (!= (@at $0 $1) 123) (map_new Bytes (* I I)) (@hd1 $0 (@first $0 $1) (map_new Bytes (* I I)) 64))
+fn hp0(Hd S)->I:(.0 (get_or $0 (@by $1) (tup -1 -1)))
+fn fld(Bytes Hd S)->Bytes:(let ((p (get_or $1 (@by $2) (tup 0 0))) (r (@sl $0 (.0 p) (.1 p)))) (if (== r (@nul)) b"" r))
+; Execute the request object at $2. Pure: a store with a non-empty pending log must be committed.
+fn exec(St Bytes Hd I (* Bytes I B))->(* St Bytes B):
+  (let ((o $4) (br (@js (@fld $1 $2 "\"b\""))) (atq (@jint (@fld $1 $2 "\"at\"") -1))
+        (mx (clamp (@jint (@fld $1 $2 "\"max\"") 16000) 200 4000000)) (id (@js (@fld $1 $2 "\"id\""))) (au (@js (@fld $1 $2 "\"by\"")))
+        (sq (@seqof $0)) (ro (>= atq 0))
+        (c0 (if (| (== br b"") (== br (@by "main"))) (@MAIN) (@bget $0 br))) (ch (if ro (@chat c0 0 atq (list_new (* I I))) c0))
+        (dup (if (| (== id b"") (== (@kok id) false)) b"" (.1 (@vis $0 (@pk b"69" 0 id) (@TOP))))))
+    (if (< (.1 o) 0) (@fail $0 -1 (@by "\"SYNTAX\",\"send {\\\"o\\\":[[op,args...],...]}; op help lists the ops\""))
+      (if (== (list_len ch) 0) (@fail $0 -1 (@ebr $0 br))
+        (if (& ro (< atq (@floor $0))) (@fail $0 -1 (@c2 (@by "\"GONE\",") (@i2 (@floor $0))))
+          (if (| (& (!= id b"") (== (@kok id) false)) (> (bytes_len au) 512)) (@fail $0 -1 (@by "\"ARGS\",\"id and by are strings of at most 512 bytes\""))
+            (if (!= dup b"") (tup $0 (@c2 (@by "{\"dup\":true,") (@sl dup 1 (bytes_len dup))) false)
+              (let ((tx (tup $0 (@inv (+ sq 1)) 0 0 b"" mx))
+                    (res (if (.2 o) (match (@run1 tx ch (.0 o) (.1 o) ro) ((e) (err (+ (* I Bytes) (* Tx Bytes)) (tup 0 e))) ((r) (ok (+ (* I Bytes) (* Tx Bytes)) (tup (.0 r) (@c2 b"5b" (.1 r))))))
+                           (@opl tx ch (.0 o) (@first (.0 o) (.1 o)) 0 b"5b" ro))))
+                (match res ((e) (@fail $0 (.0 e) (.1 e)))
+                  ((r) (let ((t (.0 r)) (s1 (.0 t)))
+                    (if (== (.6 s1) b"") (tup $0 (@c5 (@by "{\"n\":") (@i2 sq) (@by ",\"r\":") (.1 r) b"5d7d") false)
+                      (let ((b (@bid ch)) (n (+ sq 1)) (z (@stats $0 ch)) (rep (@c5 (@by "{\"n\":") (@i2 n) (@by ",\"r\":") (.1 r) b"5d7d"))
+                            (s2 (@wr s1 (@c3 b"63" (@e32 b) (@e64 n)) (@c4 (@p64 $3) (@p16 (bytes_len au)) au (.4 t))))
+                            (s3 (if (& (== (.2 t) 0) (== (.3 t) 0)) s2
+                                  (@wr s2 (@c2 (@pk b"73" b b"") (.1 t)) (@c2 (@p64 (+ (.0 z) (.2 t))) (@p64 (+ (.1 z) (.3 t))))))))
+                        (tup (if (== id b"") s3 (@wr s3 (@c2 (@pk b"69" 0 id) (.1 t))
+                               (if (<= (bytes_len rep) 4000) rep (@c3 (@by "{\"n\":") (@i2 n) (@by ",\"r\":null}"))))) rep false)))))))))))))
+
+; ---- the request language: one statement a line, compiled to the JSON ops above; replies print in the same notation ----
+type PE = (* I S)                        ; position, what is wrong and what would be right
+type PV = (* Bytes I)                    ; JSON, end
+fn sp(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 eq %3 32) (%5 eq %3 9) (%6 or %4 %5) (%7 eq %3 13) (%8 or %6 %7) (br %8 (b3 ^0 ^1) (b4 ^1)))
+  (b3 (i i) (%9 - ^0 1) (%10 + ^1 1) (jmp (b1 %9 %10)))
+  (b4 (i) (ret ^0)))
+; End of the word at $1.
+fn tk(Bytes I)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 gt %3 32) (br %4 (b3 ^0 ^1) (b4 ^1)))
+  (b3 (i i) (%5 - ^0 1) (%6 + ^1 1) (jmp (b1 %5 %6)))
+  (b4 (i) (ret ^0)))
+; First byte at or after $1 that occurs in $2, or the length.
+fn nxt(Bytes I Bytes)->I:(cfg
+  (b0 () (%0 bytes_len $0) (%1 - %0 $1) (jmp (b1 %1 $1)))
+  (b1 (i i) loop dec=^0 (%2 le ^0 0) (br %2 (b4 ^1) (b2 ^0 ^1)))
+  (b2 (i i) (%3 call @at $0 ^1) (%4 call @idx $2 0 %3) (%5 ge %4 0) (br %5 (b4 ^1) (b3 ^0 ^1)))
+  (b3 (i i) (%6 - ^0 1) (%7 + ^1 1) (jmp (b1 %6 %7)))
+  (b4 (i) (ret ^0)))
+fn eos(Bytes I)->B:(let ((p (@sp $0 $1))) (| (>= p (bytes_len $0)) (== (@at $0 p) 10)))
+fn trr(Bytes I I)->I ~ (clamp (- $2 $1) 0 1000000000):(if (<= $2 $1) $1 (if (<= (@at $0 (- $2 1)) 32) (@trr $0 $1 (- $2 1)) $2))
+; An unquoted token: a number, true, false and null mean themselves, the rest is text.
+fn sc(Bytes)->Bytes:(if (if (>= (@idx b"225b7b" 0 (@at $0 0)) 0) false (== (@jv $0 0 0) (bytes_len $0))) $0 (@jq $0))
+; May a value end at $1? $2: 0 inside brackets, 1 word, 2 line, 3 anywhere, 4 condition, 5 field name inside brackets.
+fn qend(Bytes I I)->B:
+  (case $2 (3 true) (2 (@eos $0 $1)) ((0 5) (let ((p (@ws $0 $1))) (| (>= p (bytes_len $0)) (>= (@idx (if (== $2 0) b"2c7d5d" b"3a3d") 0 (@at $0 p)) 0)))) (_ (let ((c (@at $0 $1))) (| (<= c 32) (| (== c 44) (== c 124))))))
+; Quoted text: (source, position, start of the plain segment, where, opening quote, output). A quote closes only where a value can end, so
+; apostrophes and inner quotes need no escape. JSON escapes work; any other backslash stands for itself; raw newlines are kept.
+fn ql(Bytes I I I I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((q (@at $0 $4)) (e (@nxt $0 $1 (@c2 (@b1 q) b"5c"))) (c (@at $0 (+ e 1))))
+    (if (>= e (bytes_len $0)) (err (tup $4 "this quote is never closed"))
+      (if (== (@at $0 e) 92)
+        (if (== c 39) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) b"27"))
+          (if (> (@escn $0 e) 0) (let ((u (@une $0 e))) (@ql $0 (+ e (.1 u)) (+ e (.1 u)) $3 $4 (@c3 $5 (@sl $0 $2 e) (.0 u)))) (@ql $0 (+ e 1) $2 $3 $4 $5)))
+        (if (@qend $0 (+ e 1) $3) (ok (tup (@jq (@c2 $5 (@sl $0 $2 e))) (+ e 1)))
+          (if (& (== c q) (== (@qend $0 (+ e 2) $3) false)) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) (@b1 q)))
+            (@ql $0 (+ e 1) $2 $3 $4 $5))))))
+fn isq1(Bytes I)->B:(let ((c (@at $0 $1))) (| (== c 34) (== c 39)))
+; Does [$1,$2) hold a space and later a : or = ?
+fn gap(Bytes I I)->B:(let ((s (@nxt $0 $1 b"2009"))) (if (>= s $2) false (< (@nxt $0 s b"3a3d") $2)))
+; A value: JSON, or the same with bare words, 'single quotes' and bare field names.
+fn rval(Bytes I I I)->(+ PE PV) ~ (- 300 (* 3 (clamp $3 0 90))):
+  (if (>= $3 60) (err (tup $1 "nested too deep"))
+    (case (@at $0 $1)
+      ((34 39) (@ql $0 (+ $1 1) (+ $1 1) $2 $1 b""))
+      (123 (@rsq $0 $1 $3 true))
+      (91 (@rsq $0 $1 $3 false))
+      (_ (let ((x (@tk $0 $1)) (e (case $2 (0 (@trr $0 $1 (@nxt $0 $1 b"2c7d5d0a"))) (1 (if (== (@at $0 (- x 1)) 44) (- x 1) x)) (4 (@imin x (@nxt $0 $1 b"7c"))) (_ (@trr $0 $1 (@nxt $0 $1 b"0a"))))))
+        (if (<= e $1) (err (tup $1 "a value is missing here; empty text is ''")) (if (& (!= $2 2) (== (@at $0 (- e 1)) 59)) (err (tup $1 "; is not part of the language: start the next statement on a new line, or quote text that ends in ;")) (if (if (== $2 0) (@gap $0 $1 e) false) (err (tup $1 "a comma is missing here, or quote text that contains a space and : or =")) (ok (tup (@sc (@sl $0 $1 e)) e)))))))))
+fn rmb(Bytes I I B)->(+ PE PV) ~ (- 298 (* 3 (clamp $2 0 90))):
+  (if $3
+    (let ((e (@nxt $0 $1 b"3a3d2c7d0a")) (k (if (@isq1 $0 $1) (@ql $0 (+ $1 1) (+ $1 1) 5 $1 b"") (ok (+ PE PV) (tup (@jq (@sl $0 $1 (@trr $0 $1 e))) e)))?) (c (@ws $0 (.1 k))) (h (@at $0 c))
+          (_c (if (| (== h 58) (== h 61)) (ok (+ PE I) 0) (err (+ PE I) (tup $1 "expected field:value inside { }")))?) (v (@rval $0 (@ws $0 (+ c 1)) 0 (+ $2 1))?))
+      (ok (tup (@c3 (.0 k) b"3a" (.0 v)) (@ws $0 (.1 v)))))
+    (let ((v (@rval $0 $1 0 (+ $2 1))?)) (ok (tup (.0 v) (@ws $0 (.1 v))))))
+fn rsq(Bytes I I B)->(+ PE PV) ~ (- 299 (* 3 (clamp $2 0 90))):(cfg
+  (b0 () (%0 + $1 1) (%1 call @ws $0 %0) (%2 call @at $0 %1) (%3 sel $3 125 93) (%4 eq %2 %3) (%5 call @at $0 $1) (%6 call @b1 %5) (%7 + %1 1) (%8 bytes_len $0) (%9 - %8 %1) (br %4 (b7 %6 %7) (b1 %9 %1 %6)))
+  (b1 (i i y) loop dec=^0 (%10 copy ^0) (%11 copy ^1) (%12 copy ^2) (%13 le ^0 0) (br %13 (b8) (b2)))
+  (b2 () (%14 call @rmb $0 %11 $2 $3) (match %14 (b9) (b3)))
+  (b3 (PV) (%15 proj 0 ^0) (%16 proj 1 ^0) (%17 bytes_concat %12 %15) (%18 call @at $0 %16) (%19 + %16 1) (%20 eq %18 %3) (br %20 (b7 %17 %19) (b4)))
+  (b4 () (%21 eq %18 44) (br %21 (b5) (b10)))
+  (b5 () (%22 call @ws $0 %19) (%23 call @at $0 %22) (%24 eq %23 %3) (%25 + %22 1) (br %24 (b7 %17 %25) (b6)))
+  (b6 () (%26 const_bytes b"2c") (%27 bytes_concat %17 %26) (%28 - %22 %11) (%29 - %10 %28) (jmp (b1 %29 %22 %27)))
+  (b7 (y i) (%30 call @b1 %3) (%31 bytes_concat ^0 %30) (%32 tup %31 ^1) (%33 inj 1 (+ PE PV) %32) (ret %33))
+  (b8 () (%34 const_str "this bracket is never closed") (%35 tup $1 %34) (%36 inj 0 (+ PE PV) %35) (ret %36))
+  (b9 (PE) (%37 inj 0 (+ PE PV) ^0) (ret %37))
+  (b10 () (%38 const_str "expected a comma or the closing bracket; quote text that contains , } or ]") (%39 le %18 0) (%40 const_str "this bracket is never closed") (%41 sel %39 %40 %38) (%42 sel %39 $1 %16) (%43 tup %42 %41) (%44 inj 0 (+ PE PV) %43) (ret %44)))
+; Position of the @ when the word [$1,$2) ends in @version, else -1.
+fn atv(Bytes I I I)->I ~ (clamp (- $2 $1) 0 1000000000):
+  (if (<= $2 $1) -1 (let ((c (@at $0 (- $2 1)))) (if (& (>= c 48) (<= c 57)) (@atv $0 $1 (- $2 1) (+ $3 1)) (if (& (== c 64) (& (> $3 0) (> (- $2 1) $1))) (- $2 1) -1))))
+type Nm = (* Bytes I I)                  ; name as JSON, version or -1, end
+fn nm(Bytes I)->(+ PE Nm):
+  (let ((p (@sp $0 $1)) (e (@tk $0 p)) (z (@at $0 (- e 1))) (f (if (== z 44) (- e 1) e)) (a (@atv $0 p f 0)))
+    (if (| (@eos $0 p) (<= f p)) (err (tup p "a name is missing here"))
+      (if (@isq1 $0 p)
+        (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?) (g (.1 q)) (y (if (== (@at $0 g) 64) (@digs $0 (+ g 1)) g))) (ok (tup (.0 q) (@jint (@sl $0 (+ g 1) y) -1) y)))
+        (if (== z 59) (err (tup p "; is not part of the language: start the next statement on a new line, or quote text that ends in ;"))
+          (ok (tup (@jq (@sl $0 p (if (< a 0) f a))) (if (< a 0) -1 (@jint (@sl $0 (+ a 1) f) -1)) e))))))
+; A field name: (text, end).
+fn fnm(Bytes I)->(+ PE PV):
+  (if (@isq1 $0 $1) (let ((q (@ql $0 (+ $1 1) (+ $1 1) 3 $1 b"")?)) (ok (tup (@js (.0 q)) (.1 q))))
+    (let ((e (@nxt $0 $1 b"3d3c3e217e2c20090a0d"))) (if (<= e $1) (err (tup $1 "a field name is missing here")) (ok (tup (@sl $0 $1 e) e)))))
+; field=value: (field, JSON, end).
+fn pair(Bytes I)->(+ PE (* Bytes Bytes I)):
+  (let ((f (@fnm $0 $1)?) (e (.1 f)) (o (@sp $0 e)) (_c (if (& (== (@at $0 o) 61) (!= (@at $0 (+ o 1)) 61)) (ok (+ PE I) 0) (err (+ PE I) (tup $1 "expected field=value; text with spaces needs quotes: field='two words'")))?)
+        (v (@rval $0 (if (> o e) (@sp $0 (+ o 1)) (+ o 1)) 1 0)?))
+    (ok (tup (.0 f) (.0 v) (.1 v))))
+; Does put's value start like field=value?
+fn isp(Bytes I)->B:
+  (let ((c (@lc (@at $0 $1))) (e (@nxt $0 $1 b"3d3c3e217e2c20090a0d3a28")) (o (@sp $0 e))) (if (& (& (>= c 97) (<= c 122)) (> e $1)) (& (== (@at $0 o) 61) (!= (@at $0 (+ o 1)) 61)) (| (== c 95) false)))
+; Pairs up to the end of the line: built into the object $2, or listed as edits under operator $3.
+fn prs(Bytes I Bytes Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((p (@sp $0 $1)))
+    (if (@eos $0 p) (ok (tup $2 p))
+      (let ((f (@pair $0 p)?) (k (.0 f)) (v (.1 f)))
+        (if (== $3 b"") (match (@jset $2 b"3d" k v) ((_) (err (tup p "this field sits inside a value that is not an object"))) ((o) (@prs $0 (@imax (.2 f) (+ p 1)) o $3)))
+          (@prs $0 (@imax (.2 f) (+ p 1)) (@c5 $2 (if (== $2 b"") b"5b" b"2c5b") (@jq $3) b"2c" (@c4 (@jq k) b"2c" v b"5d")) $3)))))
+fn alts(Bytes I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((v (@rval $0 $1 4 0)?) (e (.1 v)) (o (@c3 $2 b"2c" (.0 v)))) (if (& (== (@at $0 e) 124) (> e $1)) (@alts $0 (+ e 1) o) (ok (tup o e))))
+fn isc(Bytes I)->B:(if (@isq1 $0 $1) true (let ((e (@nxt $0 $1 b"3d3c3e217e2c20090a0d")) (c (@at $0 (@sp $0 e)))) (& (> e $1) (>= (@idx b"3d3c3e217e" 0 c) 0))))
+; field OP value|value -> [field,op,value...]
+fn cnd(Bytes I)->(+ PE PV):
+  (let ((f (@fnm $0 $1)?) (o (@sp $0 (.1 f))) (c (@at $0 o)) (d (@at $0 (+ o 1))) (two (| (== d 61) (& (== c 60) (== d 62)))) (n (case c (61 "=") (33 "!=") (126 "~") (60 (if (== d 61) "<=" (if (== d 62) "!=" "<"))) (62 (if (== d 61) ">=" ">")) (_ "")))
+        (_c (if (| (== n "") (& (== c 33) (!= d 61))) (err (+ PE I) (tup $1 "expected a condition such as field=value or field>5")) (ok (+ PE I) 0))?) (v (@alts $0 (@sp $0 (+ o (if two 2 1))) b"")?))
+    (ok (tup (@c5 b"5b" (@jq (.0 f)) b"2c" (@jq (@by n)) (@c2 (.0 v) b"5d")) (.1 v))))
+fn word(Bytes I)->S:(@str (@low (@sl $0 $1 (@imin (@tk $0 $1) (+ $1 40))) 0 b""))
+; Is member $1 among the members $0?
+fn mbr(Bytes Bytes)->B:(match (map_get (@hd (@c3 (@by "{\"\":0") $0 b"7d") 0) $1) ((_) false) ((_) true))
+; Sort fields: a, -b, c desc
+fn srt1(Bytes I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((b (@sp $0 $1)) (g (== (@at $0 b) 45)) (f (@fnm $0 (if g (+ b 1) b))?) (r (@sp $0 (.1 f))) (d (@word $0 r)) (dd (| (== d "desc") (== d "desc,"))) (aa (| (== d "asc") (== d "asc,"))) (e (if (| dd aa) (if (== (@at $0 (- (@tk $0 r) 1)) 44) (- (@tk $0 r) 1) (@tk $0 r)) (.1 f))) (c (@sp $0 e))
+        (o (@c3 $2 (if (== $2 b"") b"" b"2c") (@jq (@c2 (if (| g dd) b"2d" b"") (.0 f))))))
+    (if (& (== (@at $0 c) 44) (> c $1)) (@srt1 $0 (+ c 1) o) (if (& (== (@at $0 c) 45) (& (> c $1) (> (@at $0 (+ c 1)) 57))) (@srt1 $0 c o) (ok (tup o e)))))
+type Qp = (* Bytes Bytes Bytes I)        ; conditions, other options as JSON members, words shown, end
+fn opt(Bytes S Bytes)->Bytes:(@c5 $0 b"2c" (@jq (@by $1)) b"3a" $2)
+fn flds(Bytes I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((f (@fnm $0 (@sp $0 $1))?) (e (@sp $0 (.1 f))) (o (@c3 $2 (if (== $2 b"") b"" b"2c") (@jq (.0 f))))) (if (& (== (@at $0 e) 44) (> e $1)) (@flds $0 (+ e 1) o) (ok (tup o (.1 f)))))
+fn num1(Bytes I)->(+ PE (* I I)):
+  (let ((p (@sp $0 $1)) (e (@tk $0 p)) (v (@jint (@sl $0 p e) -1))) (if (< v 0) (err (tup p "a whole number belongs here")) (ok (tup v e))))
+; What follows a scan's prefix.
+fn qp(Bytes I Qp)->(+ PE Qp) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((p (@sp $0 $1)) (w (@word $0 p)) (e (@tk $0 p)) (n (@sp $0 e)) (m $2) (z (@imax e (+ p 1))))
+    (if (@eos $0 p) (ok (tup (.0 m) (.1 m) (.2 m) p))
+      (if (@isc $0 p) (let ((c (@cnd $0 p)?)) (@qp $0 (@imax (.1 c) (+ p 1)) (tup (@c3 (.0 m) (if (== (.0 m) b"") b"" b"2c") (.0 c)) (.1 m) (.2 m) 0)))
+        (if (@mbr (.1 m) (@jq (@by (case w (("order" "newest") "sort") ("fields" "show") (("count" "sum" "avg" "min" "max") "agg") (_ w))))) (err (tup p "this is given twice; use one scan line for each result")) (case w
+          (("where" "and" "," "|" "group" "then") (@qp $0 z m))
+          (("sort" "order") (let ((v (@srt1 $0 (if (== (@word $0 n) "by") (@tk $0 n) e) b"")?)) (@qp $0 (@imax (.1 v) z) (tup (.0 m) (@opt (.1 m) "sort" (@c3 b"5b" (.0 v) b"5d")) (.2 m) 0))))
+          ("newest" (@qp $0 z (tup (.0 m) (@opt (.1 m) "sort" (@by "[\"-@\"]")) (.2 m) 0)))
+          ("or" (err (tup p "or works inside one field, as in status=open|blocked; otherwise use two scans")))
+          (("show" "fields") (let ((f (@flds $0 e b"")?)) (@qp $0 (@imax (.1 f) z) (tup (.0 m) (@opt (.1 m) "show" (@c3 b"5b" (.0 f) b"5d")) (.0 f) 0))))
+          ("limit" (let ((v (@num1 $0 e)?)) (@qp $0 (@imax (.1 v) z) (tup (.0 m) (@opt (.1 m) "limit" (@i2 (.0 v))) (.2 m) 0))))
+          ("from" (let ((v (@nm $0 e)?)) (@qp $0 (@imax (.2 v) z) (tup (.0 m) (@opt (.1 m) "from" (.0 v)) (.2 m) 0))))
+          ("by" (let ((f (@fnm $0 n)?)) (@qp $0 (@imax (.1 f) z) (tup (.0 m) (@opt (.1 m) "by" (@jq (.0 f))) (.2 m) 0))))
+          ("count" (@qp $0 z (tup (.0 m) (@opt (.1 m) "agg" (@jq (@by w))) (.2 m) 0)))
+          (("sum" "avg" "min" "max") (let ((f (@fnm $0 n)?)) (@qp $0 (@imax (.1 f) z) (tup (.0 m) (@opt (@opt (.1 m) "agg" (@jq (@by w))) "of" (@jq (.0 f))) (.2 m) 0))))
+          (_ (err (tup p "not a condition (field=value, > >= < <= != ~) nor one of: sort newest show limit from count sum avg min max by"))))))))
+type Op1 = (* Bytes I I)                 ; ops joined by commas (or one setting), how many (0 = setting), end
+fn op1(S Bytes I)->(+ PE Op1):(ok (tup (@c5 b"5b" (@jq (@by $0)) (if (== $1 b"") b"" b"2c") $1 b"5d") 1 $2))
+fn star(Bytes)->Bytes:(let ((n (bytes_len $0))) (if (== (@at $0 (- n 2)) 42) (@c2 (@sl $0 0 (- n 2)) b"22") $0))
+fn scan1(Bytes I S)->(+ PE Op1):
+  (let ((p (@sp $0 $1)) (w (@word $0 p)) (none1 (if (@eos $0 p) true (if (@isc $0 p) (== (@isq1 $0 p) false) (case w (("where" "sort" "order" "show" "limit" "from" "count" "sum" "avg" "min" "max") true) (_ false))))) (k (if none1 (ok (+ PE Nm) (tup b"2222" -1 p)) (@nm $0 p))?)
+        (q (@qp $0 (.2 k) (tup b"" (if (== $2 "") b"" (@opt b"" "agg" (@jq (@by $2)))) b"" 0))?))
+    (@op1 "scan" (@c5 (@star (.0 k)) (@by ",{\"where\":[") (.0 q) b"5d" (@c2 (.1 q) b"7d")) (.3 q)))
+fn ver(I)->Bytes:(if (< $0 0) (@nul) (@i2 $0))
+; get and del take several names; a get name ending in * is a scan.
+fn names(Bytes I S Bytes I)->(+ PE Op1) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((p (@sp $0 $1)))
+    (if (& (@eos $0 p) (> $4 0)) (ok (tup $3 $4 p))
+      (let ((k (@nm $0 p)?) (e (.2 k)) (n (@sp $0 e)) (st (& (== $2 "get") (& (!= (@star (.0 k)) (.0 k)) (== (@isq1 $0 p) false)))) (fr (& (== $2 "get") (== (@word $0 n) "from"))) (v (if fr (@num1 $0 (@tk $0 n)) (ok (+ PE (* I I)) (tup 0 e)))?)
+            (o (if st (@c3 (@by "[\"scan\",") (@star (.0 k)) (@by ",{\"where\":[]}]"))
+                 (@c5 b"5b" (@jq (@by $2)) b"2c" (.0 k) (@c3 b"2c" (if (== $2 "del") (@ver (.1 k)) (if fr (@c4 (@i2 (.0 v)) (@by ",4000000,") (@ver (.1 k)) b"") (@c2 (@by "null,null,") (@ver (.1 k))))) b"5d")))))
+        (@names $0 (@imax (.1 v) (+ p 1)) $2 (@c3 $3 (if (== $4 0) b"" b"2c") o) (+ $4 1)))))
+; put's value: field=value pairs, JSON, a quoted text, <<END text up to a line END, or plain text to the end of the line.
+fn putv(Bytes I)->(+ PE PV):
+  (let ((c (@at $0 $1)))
+    (if (@eos $0 $1) (err (tup $1 "put needs a value: field=value ..., JSON, or text"))
+      (if (@isp $0 $1) (@prs $0 $1 b"7b7d" b"")
+        (if (== (@sl $0 $1 (+ $1 2)) b"3c3c")
+          (let ((e (@tk $0 $1)) (l (@nxt $0 e b"0a")) (z (@hend $0 l (@c2 b"0a" (@sl $0 (+ $1 2) e))))) (if (< z 0) (err (tup $1 "the line that ends this text is missing")) (ok (tup (@jq (@sl $0 (+ l 1) (@imax z (+ l 1)))) (+ z (- e (+ $1 1)))))))
+          (@rval $0 $1 2 0)))))
+fn hend(Bytes I Bytes)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((e (+ $1 (bytes_len $2)))) (if (>= $1 (bytes_len $0)) -1 (if (& (== (@sl $0 $1 e) $2) (@eos $0 e)) $1 (@hend $0 (@nxt $0 (+ $1 1) b"0a") $2))))
+; Start of the last word in [$1,$2).
+fn lw(Bytes I I)->I ~ (clamp (- $2 $1) 0 1000000000):(if (<= $2 $1) $1 (if (<= (@at $0 (- $2 1)) 32) $2 (@lw $0 $1 (- $2 1))))
+; find: words, then "in prefix/" and "limit n" in either order.
+fn fnd1(Bytes I I Bytes Bytes I)->(+ PE Op1) ~ (clamp $5 0 3):
+  (let ((e (@trr $0 $1 $2)) (b (@lw $0 $1 e)) (a (@trr $0 $1 b)) (k (@lw $0 $1 a)) (w (@str (@sl $0 k a))) (x (@sl $0 b e)) (l (@at x (- (bytes_len x) 1))))
+    (if (& (> $5 0) (& (== w "limit") (>= (@jint x -1) 0))) (@fnd1 $0 $1 k x $4 (- $5 1))
+      (if (& (> $5 0) (& (== w "in") (| (== l 47) (== l 42)))) (@fnd1 $0 $1 k $3 (@star (@jq x)) (- $5 1))
+        (@op1 "find" (@c5 (@jq (if (& (@isq1 $0 $1) (== (@at $0 (- e 1)) (@at $0 $1))) (@sl $0 (+ $1 1) (- e 1)) (@sl $0 $1 e))) b"2c" $3 b"2c" $4) (@imax (@nxt $0 $1 b"0a") $2)))))
+fn kwd(Bytes I S I)->(+ PE (* I I)):(let ((p (@sp $0 $1))) (if (== (@word $0 p) $2) (@num1 $0 (@tk $0 p)) (ok (+ PE (* I I)) (tup $3 $1))))
+fn set1(S Bytes I)->(+ PE Op1):(ok (tup (@c4 b"2c" (@jq (@by $0)) b"3a" $1) 0 $2))
+fn stm(Bytes I S I)->(+ PE Op1):
+  (let ((p (@sp $0 $3)))
+    (case $2
+      (("put" "save" "insert" "create") (let ((k (@nm $0 p)?) (v (@putv $0 (@sp $0 (.2 k)))?)) (@op1 "put" (@c5 (.0 k) b"2c" (.0 v) b"2c" (@ver (.1 k))) (.1 v))))
+      (("set" "update" "patch" "add" "incr" "append" "push")
+        (let ((k (@nm $0 p)?) (a (case $2 (("set" "update" "patch") b"3d") (_ b"2b"))) (q (@sp $0 (.2 k))) (_c (if (@eos $0 q) (err (+ PE I) (tup q "expected field=value")) (ok (+ PE I) 0))?))
+          (if (== (@at $0 q) 123) (let ((v (@rval $0 q 2 0)?)) (@op1 (if (== a b"3d") "patch" "edit") (@c5 (.0 k) b"2c" (if (== a b"3d") (.0 v) (@c3 b"5b" (@o2e (.0 v) (@first (.0 v) 0) b"") b"5d")) b"2c" (@ver (.1 k))) (.1 v)))
+            (let ((v (@prs $0 q b"" a)?)) (@op1 "edit" (@c5 (.0 k) (@by ",[") (.0 v) (@by "],") (@ver (.1 k))) (.1 v))))))
+      (("del" "delete" "rm" "remove") (@names $0 p "del" b"" 0))
+      (("get" "read") (@names $0 p "get" b"" 0))
+      (("scan" "list" "ls" "query" "select") (@scan1 $0 p "")) ("count" (@scan1 $0 p "count"))
+      (("find" "search") (let ((e (@nxt $0 p b"0a"))) (if (@eos $0 p) (err (tup p "find needs words")) (@fnd1 $0 p e (@nul) (@nul) 2))))
+      (("link" "unlink") (let ((a (@nm $0 p)?) (r (@nm $0 (.2 a))?) (b (@nm $0 (.2 r))?)) (@op1 $2 (@c5 (.0 a) b"2c" (.0 r) b"2c" (.0 b)) (.2 b))))
+      ("walk" (let ((_s (if (== (@at $0 p) 60) (err (+ PE I) (tup p "the name comes first: walk NAME <REL")) (ok (+ PE I) 0))?) (a (@nm $0 p)?) (q (@sp $0 (.2 a))) (w (@word $0 q)) (r (if (| (@eos $0 q) (| (== w "depth") (== w "limit"))) (ok (+ PE Nm) (tup (@nul) -1 (.2 a))) (@nm $0 q))?) (d (@kwd $0 (.2 r) "depth" 1)?) (l (@kwd $0 (.1 d) "limit" 50)?))
+        (@op1 "walk" (@c5 (.0 a) b"2c" (.0 r) b"2c" (@c3 (@i2 (.0 d)) b"2c" (@i2 (.0 l)))) (.1 l))))
+      ("vec" (let ((k (@nm $0 p)?) (v (@rval $0 (@sp $0 (.2 k)) 2 0)?)) (@op1 "vec" (@c3 (.0 k) b"2c" (.0 v)) (.1 v))))
+      ("near" (let ((v (@rval $0 p 1 0)?) (l (@kwd $0 (.1 v) "limit" 10)?)) (@op1 "near" (@c3 (.0 v) b"2c" (@i2 (.0 l))) (.1 l))))
+      (("hist" "history") (let ((k (@nm $0 p)?) (l (@kwd $0 (.2 k) "limit" 10)?)) (@op1 "hist" (@c3 (.0 k) b"2c" (@i2 (.0 l))) (.1 l))))
+      ("log" (let ((s (@num1 $0 p)?) (l (@kwd $0 (.1 s) "limit" 50)?)) (@op1 "log" (@c3 (@i2 (.0 s)) b"2c" (@i2 (.0 l))) (.1 l))))
+      ("wait" (let ((s (@num1 $0 p)?) (m (@num1 $0 (.1 s))?)) (@op1 "wait" (@c3 (@i2 (.0 s)) b"2c" (@i2 (.0 m))) (.1 m))))
+      (("fork" "drop") (let ((k (@nm $0 p)?)) (@op1 $2 (if (< (.1 k) 0) (.0 k) (@c3 (.0 k) b"2c" (@i2 (.1 k)))) (.2 k))))
+      ("merge" (let ((k (@nm $0 p)?) (q (@sp $0 (.2 k)))) (if (@eos $0 q) (@op1 $2 (.0 k) q) (@op1 $2 (@c3 (.0 k) b"2c" (@jq (@by (@word $0 q)))) (@tk $0 q)))))
+      ("trim" (let ((s (@num1 $0 p)?)) (@op1 $2 (@i2 (.0 s)) (.1 s))))
+      (("stat" "check" "help") (@op1 $2 b"" p))
+      ("on" (let ((k (@nm $0 p)?)) (@set1 "b" (.0 k) (.2 k)))) (("id" "by") (let ((k (@nm $0 p)?)) (@set1 $2 (.0 k) (.2 k)))) (("at" "max") (let ((s (@num1 $0 p)?)) (@set1 $2 (@i2 (.0 s)) (.1 s))))
+      (_ (err (tup $1 "not a statement; a line starts with put set add del get scan count find link unlink walk vec near hist log wait fork merge drop trim stat check help, or a setting: on at id by max; text of several lines needs put NAME <<END")))))
+; {field:value} as additions.
+fn o2e(Bytes I Bytes)->Bytes ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (if (< $1 0) $2 (let ((m (@mem $0 $1 true)) (o (@c5 $2 (if (== $2 b"") (@by "[\"+\",") (@by ",[\"+\",")) (@sl $0 (.0 m) (.1 m)) b"2c" (@c2 (@sl $0 (.2 m) (.3 m)) b"5d")))) (if (<= (.4 m) $1) o (@o2e $0 (.4 m) o))))
+fn rep(I I [I])->[I] ~ (clamp $1 0 100000):(if (<= $1 0) $2 (@rep $0 (- $1 1) (list_push $2 $0)))
+type Cs = (* Bytes Bytes [I])            ; ops, settings, statement position of each op
+fn cmp1(Bytes I Cs)->(+ PE Cs) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((p (@ws $0 $1)) (e (@tk $0 p)))
+    (if (>= p (bytes_len $0)) (ok $2)
+      (if (== (@at $0 p) 35) (@cmp1 $0 (@imax (@nxt $0 p b"0a") (+ p 1)) $2)
+        (let ((o (@stm $0 p (@word $0 p) e)?) (z (.2 o)) (s (== (.1 o) 0)) (k (@sl (.0 o) 1 (@idx (.0 o) 0 58)))
+              (_c (if (@eos $0 z) (ok (+ PE I) 0) (err (+ PE I) (tup (@sp $0 z) "unexpected text after a complete statement; one statement a line, and text with spaces needs quotes")))?)
+              (_d (if (& s (| (!= (.0 $2) b"") (@mbr (.1 $2) k))) (err (+ PE I) (tup p "on, at, id, by and max cover the whole request: give each once, before the first statement; for another branch send another request")) (ok (+ PE I) 0))?))
+          (@cmp1 $0 (@imax z (+ p 1)) (if s (tup (.0 $2) (@c2 (.1 $2) (.0 o)) (.2 $2)) (tup (@c3 (.0 $2) (if (== (.0 $2) b"") b"" b"2c") (.0 o)) (.1 $2) (@rep p (.1 o) (.2 $2)))))))))
+; Replies: every document prints as name@version value.
+fn safe(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
+  (match (byte_at $0 $1) ((_) (> $1 0)) ((c) (if (| (<= c 32) (| (== c 34) (== c 39))) false (@safe $0 (+ $1 1)))))
+fn bq(Bytes)->Bytes:(if (!= (@at $0 0) 34) $0 (let ((t (@js $0)) (n (bytes_len t))) (if (& (@safe t 0) (& (< (@atv t 0 n 0) 0) (< (@idx b"2a2c3b" 0 (@at t (- n 1))) 0))) t $0)))
+; Elements of row $0 from $1 on; $2 of them are names.
+fn cols([Bytes] I I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $3) ((e) (@cols $0 (+ $1 1) $2 (@c3 $3 (if (== $1 0) b"" b"20") (if (< $1 $2) (@bq e) e)))))
+; Version, time and author of a commit; then its changes in words.
+fn whn([Bytes])->Bytes:(let ((w (get_or $0 2 b""))) (@c4 (get_or $0 0 b"") b"20" (get_or $0 1 b"") (if (== w b"2222") b"" (@c2 (@by " by ") (@bq w)))))
+fn chl([Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) (if (== $1 0) (@by " no documents") $2))
+    ((c) (let ((e (@el c))) (@chl $0 (+ $1 1) (@c4 $2 (if (== $1 0) b"" b"2c") (@by (if (== (get_or e 0 b"") b"226422") " del " " put ")) (@bq (get_or e 1 b"")))))))
+fn line(S Bytes [Bytes] B)->Bytes:
+  (case $0
+    ("scan" (let ((v (get_or $2 2 b""))) (@c5 (@bq (get_or $2 0 b"")) b"40" (get_or $2 1 b"") b"20" (if $3 (@cols (@el v) 0 0 b"") v))))
+    ("hist" (@c5 (@bq $1) b"40" (@whn $2) b"20" (get_or $2 3 b""))) (("find" "near") (@c5 (@bq (get_or $2 0 b"")) b"20" (get_or $2 1 b"") b"20" (@js (get_or $2 2 b"")))) (("log" "wait") (@c3 b"40" (@whn $2) (@chl (@el (get_or $2 3 b"")) 0 b""))) ("walk" (@cols $2 0 3 b"")) (_ (@cols $2 0 1 b"")))
+fn lines(S Bytes [Bytes] I B Bytes)->Bytes ~ (clamp (- (list_len $2) $3) 0 100000):
+  (match (list_get $2 $3) ((_) (if (== $3 0) (@by "none\n") $5)) ((r) (@lines $0 $1 $2 (+ $3 1) $4 (@c3 $5 (@line $0 $1 (@el r) $4) b"0a"))))
+fn prn(Bytes Bytes)->Bytes:
+  (let ((a (@el $0)) (v (@str (@js (get_or a 0 b"")))) (k (get_or a 1 b"")) (n (@bq k)) (r (@el $1)) (r0 (get_or r 0 b"")) (nl b"0a") (no (== $1 (@nul))))
+    (case v
+      (("put" "patch" "edit") (if (== (list_len r) 0) (@c4 n b"40" $1 nl) (@c5 n b"40" r0 (if (== (get_or r 1 b"") b"7b7d") b"" (@c2 b"20" (get_or r 1 b""))) (if (> (list_len r) 2) (@by " new\n") nl))))
+      ("del" (@c2 n (@by (if no " none\n" " deleted\n"))))
+      ("get" (if no (@c2 n (@by " none\n")) (@c5 n b"40" r0 b"20" (@c3 (get_or r 1 b"") (if (> (list_len r) 2) (@c2 (@by " of bytes ") (get_or r 2 b"")) b"") nl))))
+      ("scan" (let ((o (get_or a 2 b"7b7d")) (h (@hd o 0)))
+        (if (!= (@fld o h "\"agg\"") b"") (if (== (@fld o h "\"by\"") b"") (@c2 $1 nl) (@lines "" k r 0 false b""))
+          (let ((x (get_or r 1 (@nul)))) (@c3 (@lines v k (@el r0) 0 (!= (@fld o h "\"show\"") b"") b"") (if (== x (@nul)) b"" (@c3 (@by "more: repeat with from ") (@bq x) nl)) (match (list_get r 2) ((_) b"") ((d) (@c2 d (@by " more; raise limit or max, or show fewer fields\n")))))))))
+      (("find" "near" "walk" "hist") (@lines v k r 0 false b""))
+      (("log" "wait") (@c4 (@lines v k (@el r0) 0 false b"") (@by "next ") (get_or r 1 b"") nl))
+      (("link" "unlink" "vec" "fork" "drop" "trim") (@by "ok\n")) ("merge" (@c3 (@by "merged ") $1 nl)) (_ (@c2 (if (== (@at $1 0) 34) (@js $1) $1) nl))))
+fn prl([Bytes] [Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 1000000):
+  (match (list_get $1 $2) ((_) $3) ((r) (@prl $0 $1 (+ $2 1) (@c2 $3 (@prn (get_or $0 $2 b"5b5d") r)))))
+fn lno(Bytes I I I)->I ~ (clamp (- $2 $1) 0 4294967296):(let ((e (@idx $0 $1 10))) (if (| (< e 0) (>= e $2)) $3 (@lno $0 (+ e 1) $2 (+ $3 1))))
+fn etx([Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000):(match (list_get $0 $1) ((_) $2) ((e) (@etx $0 (+ $1 1) (@c3 $2 b"20" (@txt e)))))
+; An error reply; $1 is the source, $2 the statement positions.
+fn prx(Bytes Bytes [I])->Bytes:
+  (let ((e (@el $0)) (i (@jint (get_or e 0 b"") -1)) (c (@js (get_or e 1 b""))) (n (@bq (get_or e 2 b""))) (w (match (list_get $2 i) ((_) b"") ((p) (@c3 (@by "line ") (@i2 (@lno $1 0 p 1)) (@by ", ")))))
+        (m (if (== c (@by "CAS")) (if (== (get_or e 3 b"") b"30") (@c3 b"20" n (@by " none")) (@c5 b"20" n b"40" (get_or e 3 b"") (@c2 b"20" (get_or e 4 b"")))) (@etx e 2 b""))))
+    (@c5 (@by "! ") c m (@by " (") (@c2 w (@by "nothing was written)\n"))))
+fn synx(Bytes PE)->Bytes:
+  (let ((p (.0 $1)) (e (@imin (@nxt $0 p b"0a") (+ p 40))) (s (@sl $0 p (@ub $0 e 4))))
+    (@c5 (@by "! SYNTAX line ") (@i2 (@lno $0 0 p 1)) (if (== s b"") b"" (@c3 (@by " at `") s b"60")) (@c2 (@by ": ") (@by (.1 $1))) (@by " (nothing was written)\n")))
+
+; ---- 8. effect shell: one publish primitive, no locks ----
+; Root: m<g> manifest of generation g | d<id> its log | r<id> run | x<id> retired log.   id = generation<<36 | random
+; Log: 0 marker | 1.. records.   Every file is immutable once named.
+; fs_write publishes a record, flushed to the drive, only if its number is free and its directory still exists, so a commit lands
+; exactly once and on the exact state it was computed from. A seal record ends a log and names the next. Log ids never repeat, records
+; are never deleted from a live log, and fs_rename retires a whole log at once, so a stale process can neither read nor write a dead one.
+fn a1(S I)->S:(str_concat $0 (i64_to_str $1))
+fn s3(S S S)->S:(str_concat (str_concat $0 $1) $2)
+fn env(S S)->S eff(fs.read):(match (fs_read (str_concat "@env:" $0)) ((_) $1) ((b) (if (== b b"") $1 (@str b))))
+fn there(S)->B eff(fs.read):(match (fs_read $0) ((_) false) ((_) true))
+fn rnd()->(+ S I) eff(fs.read):(match (fs_read "@rand:32") ((_) (err "IO: no random source")) ((b) (ok (band (@u64 b 0) 68719476735))))
+fn newid(I)->(+ S I) eff(fs.read):(ok (bor (shl $0 36) (@rnd)?))
+fn ldir(St)->S:(.0 (.3 $0))
+fn rec(St I)->S:(@a1 (str_concat (@ldir $0) "/") $1)
+fn root(St S I)->S:(@a1 (@s3 (.1 $0) "/" $1) $2)
+; Publish record $1 as the next number: true = landed, false = another process moved the log on.
+fn pub(St Bytes)->(+ S B) eff(fs.read fs.write):
+  (match (fs_write (@rec $0 (+ (.1 (.3 $0)) 1)) $1 false)
+    ((e) (if (== (@there (@rec $0 0)) false) (ok false)
+      (err (str_concat (if (== (@at (@by e) 2) 85) "outcome unknown, retry with the same id: " "nothing was committed: ") e))))
+    ((b) (ok b)))
+; Record: "DRPR" kind(4) sum(8) nonce(8) seq(8) payload. The sum chains from the previous record. Kind 0 commit, 1 seal.
+fn enc(St I I I Bytes)->Bytes:
+  (let ((b (@c3 (@p64 $2) (@p64 $3) $4))) (@c4 (@by "DRPR") (@p32 $1) (@p64 (@h64 b 0 (bytes_len b) (@hmix (.2 (.3 $0)) $1))) b))
+fn rok1(St Bytes)->B:
+  (let ((n (bytes_len $1))) (if (< n 32) false (& (== (@sl $1 0 4) (@by "DRPR")) (== (@h64 $1 16 n (@hmix (.2 (.3 $0)) (@u32 $1 4))) (@u64 $1 8)))))
+type W = (* Bytes Bytes I)               ; entries, offset table, count
+fn wad(W Bytes Bytes)->W:
+  (tup (@c4 (.0 $0) (@c2 (@p16 (bytes_len $1)) (@p32 (bytes_len $2))) $1 $2) (@c2 (.1 $0) (@p32 (bytes_len (.0 $0)))) (+ (.2 $0) 1))
+type Fl = (* I B {I ()})                 ; floor, merging every run, live branches
+type Ms = (* {Bytes I} [I] W Bytes B)    ; heads, positions, output, current name, floor version seen
+; Offer the head of source $3; on an equal key the later source wins and the loser advances.
+fn hp([Src] {Bytes I} [I] I I)->(* {Bytes I} [I]) ~ (clamp $4 0 1000000000):
+  (let ((s (get_or $0 $3 (T (@tab (map_new Bytes Bytes))))) (p (get_or $2 $3 0)))
+    (if (| (>= p (@sn s)) (<= $4 0)) (tup $1 $2)
+      (let ((k (@sk s p)) (j (get_or $1 k -1)) (lo (if (< j 0) -1 (@imin j $3))) (m (map_put $1 k (@imax j $3))))
+        (if (< lo 0) (tup m $2) (@hp $0 m (@inc $2 lo) lo (- $4 1))))))
+fn inc([I] I)->[I]:(match (list_set $0 $1 (+ (get_or $0 $1 0) 1)) ((_) $0) ((l) l))
+; Keep an entry? A version is dead once a newer version of its name is at or below the floor.
+fn keep(Fl Bytes Bytes Bytes B)->(* B B):
+  (let ((t (@at $1 0)) (b (@d32 $1 1)) (n (- (bytes_len $1) 8)) (f (.0 $0)))
+    (if (& (!= b 0) (match (map_get (.2 $0) b) ((_) true) ((_) false))) (tup false false)
+      (if (== t 99) (tup (> (@d64 $1 5) f) false)
+        (let ((q (w- (@TOP) (@d64 $1 n))) (seen (& $4 (== (@sl $1 0 n) $3))))
+          (if (> q f) (tup true seen)
+            (tup (& (== seen false) (& (!= t 105) (| (!= $2 b"") (| (== (.1 $0) false) (!= b 0))))) true))))))
+fn mstep([Src] Fl Ms)->Ms:
+  (let ((k (get_or (map_keys (.0 $2)) 0 b"")) (i (get_or (.0 $2) k 0)) (s (get_or $0 i (T (@tab (map_new Bytes Bytes)))))
+        (v (@sv s (get_or (.1 $2) i 0))) (h (@hp $0 (map_del (.0 $2) k) (@inc (.1 $2) i) i 1000000000))
+        (d (@keep $1 k v (.3 $2) (.4 $2))))
+    (tup (.0 h) (.1 h) (if (.0 d) (@wad (.2 $2) k v) (.2 $2)) (@sl k 0 (- (bytes_len k) 8)) (.1 d)))
+fn mlp([Src] Fl Ms I)->Ms:(cfg
+  (b0 () (jmp (b1 $3 $2)))
+  (b1 (i Ms) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 proj 0 ^1) (%4 map_len %3) (%5 eq %4 0) (%6 le ^0 0) (%7 or %5 %6) (br %7 (b3) (b2)))
+  (b2 () (%8 call @mstep $0 $1 %2) (%9 - %1 1) (jmp (b1 %9 %8)))
+  (b3 () (ret %2)))
+fn hpi([Src] I {Bytes I} [I])->(* {Bytes I} [I]) ~ (clamp (- (list_len $0) $1) 0 1000000):
+  (if (>= $1 (list_len $0)) (tup $2 $3) (let ((h (@hp $0 $2 $3 $1 1000000000))) (@hpi $0 (+ $1 1) (.0 h) (.1 h))))
+fn zero(Src)->I:0
+fn ntot([Src] I I)->I ~ (clamp (- (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) $2) ((s) (@ntot $0 (+ $1 1) (+ $2 (@sn s)))))
+; Merge sources into one run image: entries, offset table, count(4) "DRP1" table(8) sum(8) footer-sum(8).
+fn mk([Src] Fl)->(* Bytes I):
+  (let ((h (@hpi $0 0 (map_new Bytes I) (map $0 @zero)))
+        (w (.2 (@mlp $0 $1 (tup (.0 h) (.1 h) (tup b"" b"" 0) b"" false) (+ (@ntot $0 0 0) 1)))) (to (bytes_len (.0 w))) (b (@c2 (.0 w) (.1 w)))
+        (f (@c4 (@p32 (.2 w)) (@by "DRP1") (@p64 to) (@p64 (@h64 b 0 (bytes_len b) 7)))))
+    (tup (@c3 b f (@p64 (@h64 f 0 24 11))) (.2 w)))
+fn rmap(I Bytes)->(+ S Run):
+  (let ((b $1) (z (- (bytes_len b) 32)))
+    (if (< z 0) (err (@a1 "CORRUPT: short run r" $0))
+      (if (| (!= (@sl b (+ z 4) (+ z 8)) (@by "DRP1")) (| (!= (@h64 (@sl b z (+ z 24)) 0 24 11) (@u64 b (+ z 24))) (!= (+ (@u64 b (+ z 8)) (* 4 (@u32 b z))) z)))
+        (err (@a1 "CORRUPT: bad footer in run r" $0))
+        (ok (tup $0 b (@u32 b z) (@u64 b (+ z 8)))))))
+fn ids([I] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((i) (@ids $0 (+ $1 1) (@c2 $2 (@p64 i)))))
+fn menc(Man)->Bytes:
+  (let ((b (@c4 (@c2 (@by "DRPM") (@p32 (list_len (.4 $0)))) (@c2 (@p64 (.0 $0)) (@p64 (.1 $0))) (@c2 (@p64 (.2 $0)) (@p64 (.3 $0))) (@ids (.4 $0) 0 b""))))
+    (@c2 b (@p64 (@h64 b 0 (bytes_len b) 13))))
+fn idd(Bytes I I [I])->[I] ~ (clamp $2 0 100000):(if (<= $2 0) $3 (@idd $0 (+ $1 8) (- $2 1) (list_push $3 (@u64 $0 $1))))
+fn mdec(Bytes)->(+ S Man):
+  (let ((n (@u32 $0 4)) (z (+ 40 (* 8 n))))
+    (if (| (!= (@sl $0 0 4) (@by "DRPM")) (| (!= (bytes_len $0) (+ z 8)) (!= (@h64 $0 0 z 13) (@u64 $0 z)))) (err "CORRUPT: manifest M")
+      (ok (tup (@u64 $0 8) (@u64 $0 16) (@u64 $0 24) (@u64 $0 32) (@idd $0 40 n (list_new I))))))
+fn rfind([Run] I I)->Run ~ (clamp (- (list_len $0) $2) 0 100000):
+  (match (list_get $0 $2) ((_) (tup -1 b"" 0 0)) ((r) (if (== (.0 r) $1) r (@rfind $0 $1 (+ $2 1)))))
+fn has([I] I I)->B ~ (clamp (- (list_len $0) $2) 0 100000):
+  (match (list_get $0 $2) ((_) false) ((i) (if (== i $1) true (@has $0 $1 (+ $2 1)))))
+; Runs by id, reusing those already in memory. "GONE" = a newer generation has replaced this one.
+fn rls(St [I] I [Run])->(+ S [Run]) eff(fs.read) ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) (ok $3))
+    ((i) (let ((o (@rfind (.2 $0) i 0))
+               (r (if (== (.0 o) i) o (@rmap i (match (fs_read (@root $0 "r" i)) ((_) (err (+ S Bytes) "GONE")) ((b) (ok (+ S Bytes) b)))?)?)))
+      (@rls $0 $1 (+ $2 1) (list_push $3 r)))))
+fn rents(St Bytes I I)->St:(cfg
+  (b0 () (%0 - $3 $2) (jmp (b1 %0 $2 $0)))
+  (b1 (i i St) loop dec=^0 (%1 copy ^0) (%2 copy ^1) (%3 copy ^2) (%4 lt ^0 6) (br %4 (b3) (b2)))
+  (b2 () (%5 call @u16 $1 %2) (%6 + %2 2) (%7 call @u32 $1 %6) (%8 + %2 6) (%9 + %8 %5) (%10 + %9 %7) (%11 call @sl $1 %8 %9) (%12 call @sl $1 %9 %10) (%13 const_bytes b"") (%14 call @mput %3 %11 %12 %13) (%15 - $3 %10) (%16 call @imax %15 0) (jmp (b1 %16 %10 %14)))
+  (b3 () (ret %3)))
+; Commits a sealer had to carry over: seq(8) length(4) entries.
+fn cry(St Bytes I)->St ~ (clamp (- (bytes_len $1) $2) 0 4294967296):
+  (if (> (+ $2 12) (bytes_len $1)) $0
+    (let ((p (+ $2 12)) (e (+ p (@imax 0 (@u32 $1 (+ $2 8))))) (t (@rents $0 $1 p (@imin e (bytes_len $1)))) (w (.3 t)))
+      (@cry (tup (.0 t) (.1 t) (.2 t) (tup (.0 w) (.1 w) (.2 w) (@u64 $1 $2) (.4 w)) (.4 t) (.5 t) b"") $1 e)))
+fn mpay(Man Bytes)->Bytes:(let ((b (@c2 (@menc $0) $1))) (@c2 b (@p64 (@h64 b 0 (bytes_len b) 19))))
+; Enter the generation described by a manifest payload.
+fn load(St Bytes)->(+ S St) eff(fs.read):
+  (let ((z (- (bytes_len $1) 8)) (_c (if (| (< z 48) (!= (@h64 $1 0 z 19) (@u64 $1 z))) (err (+ S I) "CORRUPT: manifest") (ok (+ S I) 0))?)
+        (h (+ 48 (* 8 (@u32 $1 4)))) (m (@mdec (@sl $1 0 (@imin h z)))?) (rs (@rls $0 (.4 m) 0 (list_new Run))?))
+    (ok (@cry (tup m (.1 $0) rs (tup (@root $0 "d" (.1 m)) 0 (@hmix (.1 m) 17) (.2 m) 0) (list_new Tab) (map_new Bytes Bytes) b"") (@sl $1 h z) 0)))
+fn wal(St I I I)->St:(let ((w (.3 $0))) (tup (.0 $0) (.1 $0) (.2 $0) (tup (.0 w) (+ (.1 w) 1) $1 $2 (+ (.4 w) $3)) (.4 $0) (.5 $0) b""))
+; Apply the next record.
+fn ap(St Bytes)->(+ S St) eff(fs.read):
+  (if (== (@rok1 $0 $1) false) (err (str_concat "CORRUPT: log record " (@rec $0 (+ (.1 (.3 $0)) 1))))
+    (if (== (@u32 $1 4) 1) (@load $0 (@sl $1 32 (bytes_len $1)))
+      (if (!= (@u64 $1 24) (+ (@seqof $0) 1)) (err (str_concat "CORRUPT: log sequence " (@rec $0 (+ (.1 (.3 $0)) 1))))
+        (ok (@wal (@rents $0 $1 32 (bytes_len $1)) (@u64 $1 8) (@u64 $1 24) (bytes_len $1))))))
+; 0 = current, 1 = moved on, 2 = this log is gone. The marker is read after the record, so 0 is true at the first read.
+fn step(St)->(+ S (* I St)) eff(fs.read):
+  (match (fs_read (@rec $0 (+ (.1 (.3 $0)) 1)))
+    ((_) (ok (tup (if (@there (@rec $0 0)) 0 2) $0)))
+    ((b) (match (@ap $0 b) ((e) (if (== e "GONE") (ok (tup 2 $0)) (err e))) ((s) (ok (tup 1 s))))))
+fn adv(St)->(+ S (* I St)) eff(fs.read):(cfg
+  (b0 () (jmp (b1 1000000000 $0)))
+  (b1 (i St) loop dec=^0 (%1 copy ^0) (%2 call @step ^1) (match %2 (b5) (b2)))
+  (b2 ((* I St)) (%3 copy ^0) (%4 proj 0 ^0) (%5 proj 1 ^0) (%6 eq %4 1) (%7 gt %1 0) (%8 and %6 %7) (br %8 (b3) (b4)))
+  (b3 () (%9 - %1 1) (jmp (b1 %9 %5)))
+  (b4 () (%10 inj 1 (+ S (* I St)) %3) (ret %10))
+  (b5 (s) (%11 inj 0 (+ S (* I St)) ^0) (ret %11)))
+; Fold over a directory listing: highest manifest number, or -2 if there is data but no manifest.
+fn top(St Bytes I I)->I eff(fs.read) ~ (clamp (- (bytes_len $1) $2) 0 100000000):
+  (let ((e (@idx $1 $2 10)))
+    (if (< e 0) $3
+      (let ((c (@at $1 $2)) (i (@jint (@sl $1 (+ $2 1) e) -1)))
+        (@top $0 $1 (+ e 1) (if (& (== c 109) (> i 0)) (@imax $3 i)
+          (if (& (== $3 -1) (& (> i 0) (| (== c 114) (& (== c 100) (@there (str_concat (@root $0 "d" i) "/1")))))) -2 $3))))))
+fn mark(St I)->(+ S B) eff(fs.write):
+  (let ((d (str_concat (@root $0 "d" $1) "/")) (_a (fs_write d b"" true)?)) (fs_write (str_concat d "0") (@by "DRPD") true))
+; Name generation manifest m<g>. Losing the race is fine: every candidate for one number is equal or was never sealed.
+fn mput1(St Man Bytes)->(+ S B) eff(fs.write):(fs_write (@root $0 "m" (.0 $1)) $2 false)
+; Make directory $0 and its parents.
+fn mkp(S I)->(+ S B) eff(fs.write) ~ (clamp (- (str_len $0) $1) 0 4096):
+  (let ((e (@idx (@by $0) $1 47)))
+    (if (< e 0) (fs_write (str_concat $0 "/") b"" false) (let ((_a (fs_write (@str (@sl (@by $0) 0 (+ e 1))) b"" false))) (@mkp $0 (+ e 1)))))
+fn nost(S)->St:(tup (tup 0 0 0 0 (list_new I)) $0 (list_new Run) (tup "" 0 0 0 0) (list_new Tab) (map_new Bytes Bytes) b"")
+; Find the newest generation, or create the first. Returns an unopened store when a file vanished meanwhile: look again.
+fn find1(St)->(+ S St) eff(fs.read fs.write):
+  (let ((ls (match (fs_read (str_concat "@dir:" (.1 $0))) ((_) (let ((_m (@mkp (.1 $0) 0)?)) b"")) ((b) b))) (g (@top $0 ls 0 -1)) (no (@nost (.1 $0))))
+    (if (== g -2) (err (str_concat "CORRUPT: data but no manifest in " (.1 $0)))
+      (if (== g -1) (let ((d (@newid 1)?) (_a (@mark $0 d)?) (m (tup 1 d 0 0 (list_new I))) (_b (@mput1 $0 m (@mpay m b""))?)) (ok no))
+        (match (fs_read (@root $0 "m" g)) ((_) (ok no)) ((b) (match (@load $0 b) ((e) (if (== e "GONE") (ok no) (err (@a1 (str_concat e " m") g)))) ((s) (ok s))))))))
+; Catch up with every other process.
+fn sync1(St I)->(+ S St) eff(fs.read fs.write) ~ (clamp $1 0 100):
+  (let ((a (if (== (@ldir $0) "") (tup 2 $0) (@adv $0)?)))
+    (if (!= (.0 a) 2) (ok (.1 a))
+      (if (<= $1 0) (err (str_concat "CORRUPT: a listed file is missing in " (.1 $0))) (@sync1 (@find1 $0)? (- $1 1)))))
+fn lvc(Ch I {I ()})->{I ()} ~ (clamp (- (list_len $0) $1) 0 64):
+  (match (list_get $0 $1) ((_) $2) ((c) (@lvc $0 (+ $1 1) (map_put $2 (.0 c) null))))
+; Branch ids still readable: each open branch and every ancestor it reads through, dropped or not.
+fn lvl(St Bytes {I ()} I)->{I ()} ~ (clamp $3 0 1000000):
+  (let ((k (@nk $0 b"62" (@MAIN) $1 0 b"")))
+    (if (| (== k b"") (<= $3 0)) $2 (@lvl $0 (@c2 k b"01") (@lvc (@bget $0 k) 0 $2) (- $3 1))))
+fn live(St)->{I ()}:(@lvl $0 b"" (map_new I ()) 1000000)
+; Merge the memtable with each run up to twice what is already being merged; with every run once the floor has moved.
+fn bys([Run] I {(* I I) ()})->{(* I I) ()} ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $2) ((r) (@bys $0 (+ $1 1) (map_put $2 (tup (bytes_len (.1 r)) (.0 r)) null))))
+fn pck([(* I I)] I I B [I])->[I] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $4)
+    ((x) (if (| (> (+ $2 (.0 x)) 200000000) (& (== $3 false) (> (.0 x) (* 2 $2)))) $4
+      (@pck $0 (+ $1 1) (+ $2 (.0 x)) $3 (list_push $4 (.1 x))))))
+fn sel1([Run] I [I] [Src])->[Src] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $3) ((r) (@sel1 $0 (+ $1 1) $2 (if (@has $2 (.0 r) 0) (list_push $3 (F r)) $3))))
+fn less([I] I [I] [I])->[I] ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $3) ((i) (@less $0 (+ $1 1) $2 (if (@has $2 i 0) $3 (list_push $3 i)))))
+fn oks([Run] [I] I)->B ~ (clamp (- (list_len $1) $2) 0 100000):
+  (match (list_get $1 $2) ((_) true) ((i) (if (@rok (@rfind $0 i 0)) (@oks $0 $1 (+ $2 1)) false)))
+; Names to delete once generation $1 is in place. Dead logs are renamed first, which also flushes the new manifest's name. At most 50 names a call.
+; The dot names are temporaries of killed processes; a live writer that loses one only repeats its flush.
+fn swp(St Bytes I [S])->I eff(fs.read fs.write) ~ (clamp (- (bytes_len $1) $2) 0 100000000):
+  (let ((e (@idx $1 $2 10)) (m (.0 $0)))
+    (if (| (< e 0) (>= (list_len $3) 50)) (@rml $3 0)
+      (let ((c (@at $1 $2)) (i (@jint (@sl $1 (+ $2 1) e) -1)) (old (<= (shr i 36) (.0 m))) (x (@root $0 "x" i)))
+        (if (& (== c 100) (& (> i 0) (& old (!= i (.1 m)))))
+          (let ((_v (fs_rename (@root $0 "d" i) x))) (@swp $0 $1 (+ e 1) (list_push $3 x)))
+          (@swp $0 $1 (+ e 1)
+            (if (| (| (== c 120) (== c 46)) (| (& (== c 109) (& (> i 0) (< i (.0 m)))) (& (== c 114) (& (> i 0) (& old (== (@has (.4 m) i 0) false))))))
+              (list_push $3 (@s3 (.1 $0) "/" (@str (@sl $1 $2 e)))) $3))))))
+fn rml([S] I)->I eff(fs.read fs.write) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) $1)
+    ((p) (let ((_a (match (fs_read (str_concat "@dir:" p)) ((_) 0) ((b) (@rmc p b 0)))) (_b (fs_remove p))) (@rml $0 (+ $1 1)))))
+fn rmc(S Bytes I)->I eff(fs.write) ~ (clamp (- (bytes_len $1) $2) 0 100000000):
+  (let ((e (@idx $1 $2 10))) (if (< e 0) 0 (let ((_a (fs_remove (@s3 $0 "/" (@str (@sl $1 $2 e)))))) (@rmc $0 $1 (+ e 1)))))
+fn sweep(St)->I eff(fs.read fs.write):(@swp $0 (match (fs_read (str_concat "@dir:" (.1 $0))) ((_) b"") ((b) b)) 0 (list_new S))
+; End this log in favour of manifest $1. Commits that got in first are carried into the new generation.
+fn seal(St Man Bytes Run I)->(+ S St) eff(fs.read fs.write) ~ (clamp $4 0 100000):
+  (let ((p (@mpay $1 $2)) (r (@enc $0 1 (@rnd)? (@seqof $0) p)))
+    (if (@pub $0 r)?
+      (let ((s (@load (tup (.0 $0) (.1 $0) (list_push (.2 $0) $3) (.3 $0) (.4 $0) (.5 $0) b"") p)?) (_a (match (@mput1 s $1 p) ((_) 0) ((_) (@sweep s))))) (ok s))
+      (match (fs_read (@rec $0 (+ (.1 (.3 $0)) 1)))
+        ((_) (ok $0))
+        ((b) (if (| (== (@u32 b 4) 1) (<= $4 0)) (ok $0)
+          (let ((s (@ap $0 b)?) (e (@sl b 32 (bytes_len b)))) (@seal s $1 (@c4 $2 (@p64 (@seqof s)) (@p32 (bytes_len e)) e) $3 (- $4 1))))))))
+; Memtables and small runs -> one new run, then a new generation. Nobody waits: other processes keep reading and committing.
+fn flush(St)->(+ S St) eff(fs.read fs.write):
+  (let ((m (.0 $0)) (g (+ (.0 m) 1)) (rs (.2 $0)) (f (@floor $0)) (full (> f (.3 m)))
+        (p (@pck (map_keys (@bys rs 0 (map_new (* I I) ()))) 0 (@imax 1 (.4 (.3 $0))) full (list_new I))) (all (== (list_len p) (list_len rs))))
+    (if (== (@oks rs p 0) false) (err "CORRUPT: a run failed its checksum; the originals were kept")
+      (let ((x (@mk (list_push (@srt (.4 $0) 0 (@sel1 rs 0 p (list_new Src))) (T (@tab (.5 $0)))) (tup f all (@live $0)))) (id (@newid g)?)
+            (_w (if (if (== (.1 x) 0) true (fs_write (@root $0 "r" id) (.0 x) false)?) (ok (+ S I) 0) (err (+ S I) "IO: run name taken"))?) (d (@newid g)?) (_d (@mark $0 d)?) (l (@less (.4 m) 0 p (list_new I))))
+        (@seal $0 (tup g d (@seqof $0) (if full f (.3 m)) (if (== (.1 x) 0) l (list_push l id))) b"" (@rmap id (.0 x))? 100000))))
+fn commit(St)->(+ S (* B St)) eff(fs.read fs.write):
+  (let ((q (+ (@seqof $0) 1)) (r (@enc $0 0 (@rnd)? q (.6 $0))))
+    (if (@pub $0 r)? (ok (tup true (@wal $0 (@u64 r 8) q (bytes_len r)))) (ok (tup false $0))))
+; The commit that crosses a threshold pays for the flush, so processes do not repeat each other's work.
+fn due(St St I)->B:
+  (let ((a (.3 $0)) (b (.3 $1)))
+    (| (| (> (/ (.1 b) 512) (/ (.1 a) 512)) (> (/ (.4 b) $2) (/ (.4 a) $2))) (| (> (/ (list_len (.4 $1)) 8) (/ (list_len (.4 $0)) 8)) (> (@floor $1) (@floor $0)))))
+
+; ---- 9. protocol: JSON lines, or MCP on the same stream ----
+type Out = (* St Bytes)                  ; store, reply
+fn wt(St Bytes Hd I I I)->(+ S St) eff(fs.read fs.write net clock) ~ (clamp $5 0 100000):
+  (let ((s (@sync1 $0 50)?) (br (@js (@fld $1 $2 "\"b\""))) (c (if (| (== br b"") (== br (@by "main"))) (@MAIN) (@bget s br)))
+        (h (@c2 b"63" (@e32 (@bid c)))))
+    (if (| (| (<= $5 0) (>= (clock_now) $4)) (| (== (list_len c) 0) (@pre (.0 (@seek s (@c2 h (@e64 (+ $3 1))))) h))) (ok s)
+      (let ((_z (net_call "@proc:/bin/sleep\t0.05" b""))) (@wt s $1 $2 $3 $4 (- $5 1)))))
+; Compute against the newest state, then publish. Losing the race means computing again, so version guards always hold.
+fn go(St Bytes Hd I)->(+ S (* St Bytes B)) eff(fs.read fs.write net clock) ~ (clamp $3 0 100000):
+  (let ((s (@sync1 $0 50)?) (r (@exec s $1 $2 (clock_now) (@oarr $1 (@hp0 $2 "\"o\"")))))
+    (if (== (.6 (.0 r)) b"") (ok (tup (.0 r) (.1 r) (.2 r)))
+      (let ((c (@commit (.0 r))?) (n (.1 c)))
+        (if (.0 c) (ok (tup (if (@due s n (@imax 1 (@jint (@by (@env "DRIPSTONE_LOG" "")) 1048576))) (match (@flush n) ((_) n) ((x) x)) n) (.1 r) (.2 r)))
+          (if (<= $3 0) (err "BUSY: other writers kept winning; retry") (@go s $1 $2 (- $3 1)))))))
+fn go0(St Bytes Hd)->(+ S (* St Bytes B)) eff(fs.read fs.write net clock):
+  (let ((o (@oarr $1 (@hp0 $2 "\"o\""))) (p (if (< (.1 o) 0) -1 (if (.2 o) (.1 o) (@first (.0 o) (.1 o)))))
+        (sp (if (& (>= p 0) (== (@opn (.0 o) p) "wait")) (@spans (.0 o) (@first (.0 o) p) (list_new (* I I)) 4) (list_new (* I I))))
+        (s (if (== (list_len sp) 0) $0 (let ((ms (clamp (@ai (.0 o) sp 2 10000) 0 55000))) (@wt $0 $1 $2 (@imax 0 (@ai (.0 o) sp 1 0)) (+ (clock_now) ms) (/ ms 50))?))))
+    (@go s $1 $2 1000))
+fn req(St Bytes Hd)->(* St Bytes B) eff(fs.read fs.write net clock):
+  (match (@go0 $0 $1 $2) ((e) (tup $0 (@c3 (@by "{\"e\":[-1,\"IO\",") (@jq (@by e)) (@by "]}")) true)) ((r) r))
+; Run a program in the request language: (store, reply text, is error).
+fn prog(St Bytes)->(* St Bytes B) eff(fs.read fs.write net clock):
+  (match (if (if (> (bytes_len $1) 33554432) true (match (bytes_to_str $1) ((_) true) ((_) false))) (err (+ PE Cs) (tup 0 "a request is UTF-8 text of at most 32 MB")) (@cmp1 $1 0 (tup b"" b"" (list_new I)))) ((e) (tup $0 (@synx $1 e) true))
+    ((c) (let ((o (@c3 b"5b" (.0 c) b"5d")) (j (@c4 (@by "{\"o\":") o (.1 c) b"7d")) (r (@req $0 j (@hd j 0))) (a (.1 r)) (h (@hd a 0)))
+      (if (.2 r) (tup (.0 r) (@prx (@fld a h "\"e\"") $1 (.2 c)) true)
+        (tup (.0 r) (@c2 (if (== (@fld a h "\"dup\"") b"") b"" (@by "already done; its reply was:\n")) (@prl (@el o) (@el (@fld a h "\"r\"")) 0 b"")) false)))))
+fn isj(Bytes)->B:(let ((c (@at $0 (@ws $0 0)))) (| (== c 123) (== c 91)))
+fn rpc(Bytes Bytes Bytes)->Bytes:(@c5 (@by "{\"jsonrpc\":\"2.0\",\"id\":") $0 $1 $2 b"7d")
+fn TOOL()->Bytes:
+  (@c3 (@by "{\"tools\":[{\"name\":\"db\",\"description\":") (@jq (@by (@CARD)))
+    (@by ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"description\":\"statements, one a line\"}},\"required\":[\"q\"]}}]}"))
+fn mcp(St Bytes Hd)->Out eff(fs.read fs.write net clock):
+  (let ((ip (get_or $2 b"22696422" (tup 0 0))) (id (@sl $1 (.0 ip) (.1 ip))) (m (@str (@js (@fld $1 $2 "\"method\"")))) (pp (@hd $1 (@imax 0 (@hp0 $2 "\"params\"")))) (res (@by ",\"result\":")))
+    (if (== id b"") (tup $0 b"")
+      (case m
+        ("initialize" (let ((v (@fld $1 pp "\"protocolVersion\"")))
+          (tup $0 (@rpc id res (@c3 (@by "{\"protocolVersion\":") (if (== v b"") (@by "\"2025-06-18\"") v) (@by ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dripstone\",\"version\":\"1.0.0\"}}"))))))
+        ("ping" (tup $0 (@rpc id res b"7b7d")))
+        ("tools/list" (tup $0 (@rpc id res (@TOOL))))
+        ("tools/call" (let ((a (@hp0 pp "\"arguments\"")))
+          (if (| (!= (@fld $1 pp "\"name\"") (@by "\"db\"")) (!= (@at $1 a) 123)) (tup $0 (@rpc id (@by ",\"error\":") (@by "{\"code\":-32602,\"message\":\"call tool db with arguments {q:statements}\"}")))
+            (let ((ah (@hd $1 a)) (q (@js (@fld $1 ah "\"q\""))) (r (if (== q b"") (@req $0 $1 ah) (@prog $0 q))))
+              (tup (.0 r) (@rpc id res (@c5 (@by "{\"content\":[{\"type\":\"text\",\"text\":") (@jq (.1 r)) (@by "}],\"isError\":") (@by (if (.2 r) "true" "false")) b"7d")))))))
+        (_ (tup $0 (@rpc id (@by ",\"error\":") (@by "{\"code\":-32601,\"message\":\"unknown method\"}")))))))
+; One line in, one line out (b"" = no reply).
+fn serve(St Bytes)->Out eff(fs.read fs.write net clock):
+  (if (== (@isj $1) false) (let ((r (@prog $0 $1))) (tup (.0 r) (.1 r)))
+    (if (if (> (bytes_len $1) 33554432) true (match (bytes_to_str $1) ((_) true) ((_) (== (@jok $1) false)))) (tup $0 (@by "{\"e\":[-1,\"SYNTAX\",\"request is not one valid JSON value of at most 32 MB\"]}"))
+      (let ((l (@mini $1)) (h (if (== (@at l 0) 91) (map_put (map_new Bytes (* I I)) b"226f22" (tup 0 (bytes_len l))) (@hd l 0))))
+        (if (>= (@hp0 h "\"jsonrpc\"") 0) (@mcp $0 l h)
+          (let ((q (@js (@fld l h "\"q\""))) (r (if (== q b"") (@req $0 l h) (@prog $0 q)))) (tup (.0 r) (if (== q b"") (.1 r) (@c3 (@by "{\"t\":") (@jq (.1 r)) b"7d"))))))))
+; ---- entry points for BAIFAI's stock host: it calls these and prints the reply; the file list it could write stays empty ----
+type FW = (* S Bytes)
+fn at0(S)->St:(let ((b (@by $0)) (c (@at b 0))) (@nost (if (| (== c 47) (== c 46)) $0 (str_concat "./" $0))))
+fn trimr(Bytes I)->Bytes ~ (clamp $1 0 4294967296):
+  (if (<= $1 0) b"" (let ((c (@at $0 (- $1 1)))) (if (| (== c 10) (== c 13)) (@trimr $0 (- $1 1)) (@sl $0 0 $1))))
+fn ln1(St Bytes)->Out eff(fs.read fs.write net clock):
+  (let ((l (@trimr $1 (bytes_len $1)))) (if (== l b"") (tup $0 b"") (let ((r (@serve $0 l))) (tup (.0 r) (if (== (.1 r) b"") b"" (@c2 (.1 r) b"0a"))))))
+fn serve_init()->St eff(fs.read):(@at0 (@env "DRIPSTONE_DIR" ".dripstone"))
+fn serve_line(St S)->(* St [FW] Bytes) eff(fs.read fs.write net clock):
+  (let ((r (@ln1 $0 (@by $1)))) (tup (.0 r) (list_new FW) (.1 r)))
+fn eol(Bytes I)->I:(let ((e (@idx $0 $1 10))) (if (< e 0) (bytes_len $0) e))
+fn batch(St Bytes)->Out eff(fs.read fs.write net clock):(cfg
+  (b0 () (%0 bytes_len $1) (%1 const_bytes b"") (jmp (b1 %0 0 $0 %1)))
+  (b1 (i i St y) loop dec=^0 (%3 copy ^1) (%4 copy ^2) (%5 copy ^3) (%7 le ^0 0) (br %7 (b3) (b2)))
+  (b2 () (%8 call @eol $1 %3) (%9 call @sl $1 %3 %8) (%10 call @ln1 %4 %9) (%11 proj 0 %10) (%12 proj 1 %10) (%13 call @c2 %5 %12) (%14 + %8 1) (%15 call @imin %14 %0) (%16 - %0 %15) (jmp (b1 %16 %15 %11 %13)))
+  (b3 () (%17 tup %4 %5) (ret %17)))
+; An argument, or stdin that is not JSON, is one program.
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write net clock):
+  (let ((n (list_len $0)) (d (get_or $0 1 "")))
+    (if (| (| (< n 2) (> n 3)) (| (== d "") (== (@at (@by d) 0) 45)))
+      (tup 2 (list_new FW) b"" (@by "usage: dripstone DIR 'STATEMENTS'    run them as one commit; 'help' prints the manual\n       dripstone DIR < FILE          the same from stdin\n       dripstone serve               MCP, or one request a line, on stdio; the store is $DRIPSTONE_DIR, or .dripstone\n"))
+      (let ((q (if (== n 3) (@by (get_or $0 2 "")) (match (fs_read "-") ((_) b"") ((b) b)))) (s (@at0 d)))
+        (if (| (@isj q) (>= (@ws q 0) (bytes_len q))) (let ((r (if (== n 3) (@ln1 s q) (@batch s q)))) (tup (if (& (== n 3) (== (@sl (.1 r) 0 4) b"7b226522")) 1 0) (list_new FW) (.1 r) b""))
+          (let ((r (@prog s q))) (tup (b2i (.2 r)) (list_new FW) (.1 r) b""))))))
+
+; ---- 10. checks run by the compiler toolchain ----
+test disk mocks((fs ("db/d7/0" b"00") ("db/m1" b"00") ("db/.w1" b"00"))):(do
+  (let ((n (@nost "db")) (s (tup (tup 2 0 0 0 (list_new I)) "db" (.2 n) (tup "db/d7" 0 0 0 0) (.4 n) (.5 n) b"")))
+    (do (assert (== (@pub s b"61") (ok (+ S B) true))) (assert (== (@pub s b"62") (ok (+ S B) false))) (assert (== (fs_read "db/d7/1") (some (+ U Bytes) b"61")))
+      (assert (== (@swp s (@by ".w1\nm1\nm2\n") 0 (list_new S)) 2)) (assert (== (@there "db/m1") false)))))
+test json:(do
+  (assert (== (@jok (@by "{\"a\":[1,-2.5e+3,\"\\u00e9\"],\"b\":{}}")) true))
+  (assert (== (list B (@jok (@by "{\"a\":}")) (@jok (@by "[1,]")) (@jok (@by "01")) (@jok (@by "[1] 2")) (@jok (@by "\"\\x\""))) (list B false false false false false)))
+  (assert (== (@js (@by "\"a\\n\\u00e9\\ud83d\\ude00\"")) b"610ac3a9f09f9880"))
+  (assert (== (@jq b"610a22") (@by "\"a\\n\\\"\""))))
+test manifest:(do
+  (let ((m (tup 9 8 7 6 (list I 3 5)))) (assert (== (@mdec (@menc m)) (ok (+ S Man) m)))))
+test store:(do
+  (let ((t (@wr (@wr (@wr (@nost "") b"6101" b"31") b"6103" b"33") b"6102" b"32")))
+    (do (assert (== (.0 (@seek t b"6102")) b"6102")) (assert (== (.1 (@seek t b"610201")) b"33")) (assert (== (.0 (@seek t b"62")) b"")))))
+test words:(do
+  (assert (== (@term (@by "The Parsers") (@tok (@by "The Parsers") 3)) (@by "parser")))
+  (assert (== (@unf (@flo 1000)) 896)))

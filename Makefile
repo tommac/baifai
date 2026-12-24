@@ -149,3 +149,55 @@ NATIVE_BUNDLE ?= target/native-bundle
 beacon-native: standalone
 	$(PYTHON) -B baifaiWbServer/package.py "$(NATIVE_SITE)" "$(NATIVE_BUNDLE)"
 	$(PYTHON) -B native/linux/build.py "$(NATIVE_BUNDLE)"
+
+# Dripstone (dripstone/README.md): the guest compiles it, BAIFAI's own C11 backend lowers it, and BAIFAI's stock host runs it.
+# Needs target/release/baifai and $(OUT)/rebuilt.bf from `make rebuild`. Any guest failure or mismatch stops the build.
+comma := ,
+DRIP := target/dripstone
+DRIP_CC := $(CC) -O2 -std=gnu11 -Iruntime
+DRIP_LD := $(if $(filter Darwin,$(shell uname)),-Wl$(comma)-U$(comma)_bf_bridge_dispatch -Wl$(comma)-stack_size$(comma)0x20000000)
+DRIP_HOST := runtime/baifai_shim.c runtime/baifai_rt.h runtime/baifai_fs.h
+GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --json
+.PHONY: dripstone dripstone-check files-check
+dripstone: $(DRIP)/dripstone
+
+dripstone-check: $(DRIP)/dripstone $(DRIP)/fault $(DRIP)/check
+	$(DRIP)/check
+
+# The fs.write effect on a real disk: its whole contract, every step killed or failed, and two processes racing for 10,000 names.
+files-check: $(DRIP)/files $(DRIP)/files_fault
+	BAIFAI_FS_FLUSH=os $(DRIP)/files
+
+$(DRIP)/dripstone $(DRIP)/check: $(DRIP)/%: dripstone/%.bfc $(DRIP)/aot $(DRIP_HOST)
+	$(call GUEST_BUILD,$<,$@.bf)
+	$(BAIFAI) run $@.bf --max-steps 50000000 --no-cache --json
+	$(DRIP)/aot --lib $@.bf bf_driver $@.c
+	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+
+$(DRIP)/files: tests/files.bfc $(DRIP)/aot $(DRIP_HOST)
+	$(call GUEST_BUILD,$<,$@.bf)
+	$(DRIP)/aot --lib $@.bf bf_driver $@.c
+	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+
+# The same programs on a disk that can be told to fail, or to kill the process, at any one step.
+$(DRIP)/fault: $(DRIP)/dripstone runtime/baifai_fault.h
+	$(DRIP_CC) -DBF_FS_FAULT runtime/baifai_shim.c $<.c $(DRIP_LD) -o $@
+
+$(DRIP)/files_fault: $(DRIP)/files runtime/baifai_fault.h
+	$(DRIP_CC) -DBF_FS_FAULT runtime/baifai_shim.c $<.c $(DRIP_LD) -o $@
+
+# The backend is built from tracked source and must reproduce itself: stage 2 and stage 3 output have to match.
+$(DRIP)/aot: toolchain/c11_aot.bfc runtime/c11_aot_cli.c runtime/baifai_rt.h $(OUT)/rebuilt.bf
+	mkdir -p $@0
+	$(call GUEST_BUILD,$<,$@.bf)
+	{ cat $<; echo; echo 'fn selfhost.compile_wire_to_bf(Bytes)->(+ S Bytes):(ok (str_to_bytes (@compile_bf_to_c11_library $$0 "bf_aot")?))'; } > $@0.bfc
+	$(call GUEST_BUILD,$@0.bfc,$@0.bf)
+	$(BAIFAI) bindgen $@0.bf --targets aot-compiler --out $@0
+	$(DRIP_CC) -w -I$@0 $@0/*.c -o $@1
+	$@1 $@.bf $@1.c
+	$(DRIP_CC) -w runtime/c11_aot_cli.c $@1.c -o $@2
+	$@2 --lib $@.bf bf_aot $@2.c
+	$(DRIP_CC) -w runtime/c11_aot_cli.c $@2.c -o $@3
+	$@3 --lib $@.bf bf_aot $@3.c
+	cmp $@2.c $@3.c
+	mv $@3 $@

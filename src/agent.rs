@@ -871,6 +871,7 @@ pub fn language_schema() -> Value {
             "map_new", "map_len", "map_get", "map_put", "map_del", "map_keys",
             "call", "call_self", "call_scc",
             "emit", "clock_now", "rand_i64", "fs_read", "net_call",
+            "fs_write", "fs_rename", "fs_remove",
             "assert", "hole"
         ],
         "terminators": ["ret", "jmp", "br", "match", "trap"],

@@ -1,0 +1,34 @@
+; Durable files: fs_write names complete bytes atomically and answers false when another writer already has the name.
+; Tests run on the in-memory `fs` mock, which writes change; the first entry only turns the mock on.
+fn claim(S Bytes)->(+ S B) eff(fs.write):(fs_write $0 $1 false)
+fn save(S Bytes)->(+ S B) eff(fs.write):(fs_write $0 $1 true)
+; Append a record as the next free number, however many others are appending.
+fn append(S Bytes I)->(+ S I) eff(fs.write) ~ (clamp (- 1000 $2) 0 1000):
+  (if (>= $2 1000) (err "full") (if (@claim (str_concat $0 (i64_to_str $2)) $1)? (ok $2) (@append $0 $1 (+ $2 1))))
+fn is((+ S B) B)->B:(match $0 ((_) false) ((b) (== b $1)))
+fn fails((+ S B) S)->B:(match $0 ((e) (== e $1)) ((_) false))
+fn holds(S Bytes)->B eff(fs.read):(match (fs_read $0) ((_) false) ((b) (== b $1)))
+fn absent(S)->B eff(fs.read):(match (fs_read $0) ((_) true) ((_) false))
+
+test create_once mocks((fs ("@on:" b""))):(do
+  (assert (@absent "a")) (assert (@is (@claim "a" b"01") true)) (assert (@holds "a" b"01"))
+  (assert (@is (@claim "a" b"02") false)) (assert (@holds "a" b"01"))
+  (assert (@is (@save "a" b"03") true)) (assert (@holds "a" b"03")))
+test append_takes_next_free mocks((fs ("log/0" b"aa") ("log/1" b"bb"))):(do
+  (assert (== (match (@append "log/" b"cc" 0) ((_) -1) ((n) n)) 2)) (assert (@holds "log/2" b"cc"))
+  (assert (== (match (@append "log/" b"dd" 0) ((_) -1) ((n) n)) 3)) (assert (@holds "log/0" b"aa")))
+test rename_never_overwrites mocks((fs ("a" b"01") ("b" b"02"))):(do
+  (assert (@fails (fs_rename "a" "b") "E_EXISTS: target name is taken")) (assert (@holds "b" b"02"))
+  (assert (@fails (fs_rename "a" "a") "E_EXISTS: target name is taken"))
+  (assert (@is (fs_rename "a" "c") true)) (assert (@absent "a")) (assert (@holds "c" b"01"))
+  (assert (@is (fs_rename "a" "d") false)) (assert (@absent "d")))
+test remove_reports_absence mocks((fs ("a" b"01"))):(do
+  (assert (@is (fs_remove "a") true)) (assert (@is (fs_remove "a") false)) (assert (@absent "a"))
+  (assert (@is (@claim "a" b"") true)) (assert (@holds "a" b"")))
+test bad_names mocks((fs ("@on:" b""))):(do
+  (assert (@fails (@save "" b"01") "E_PATH: not a writable path"))
+  (assert (@fails (@save "@env:HOME" b"01") "E_PATH: not a writable path"))
+  (assert (@fails (fs_remove "@on:") "E_PATH: not a writable path"))
+  (assert (@fails (fs_rename "a" "@b") "E_PATH: not a writable path"))
+  (assert (@fails (@save "d/" b"01") "E_PATH: not a writable path"))
+  (assert (@is (@claim "d/" b"") true)) (assert (@is (@claim "d/" b"") false)))

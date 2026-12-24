@@ -242,6 +242,8 @@ pub enum Effect {
     Rand,
     #[serde(rename = "net")]
     Net,
+    #[serde(rename = "fs.write")]
+    FsWrite,
 }
 
 impl Effect {
@@ -253,6 +255,7 @@ impl Effect {
             Self::Clock => "clock",
             Self::Rand => "rand",
             Self::Net => "net",
+            Self::FsWrite => "fs.write",
         }
     }
 
@@ -264,16 +267,18 @@ impl Effect {
             Self::Clock => 0x08,
             Self::Rand => 0x10,
             Self::Net => 0x20,
+            Self::FsWrite => 0x40,
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Diverge,
         Self::IoOut,
         Self::FsRead,
         Self::Clock,
         Self::Rand,
         Self::Net,
+        Self::FsWrite,
     ];
 }
 
@@ -284,7 +289,7 @@ pub fn effects_to_bits(effects: &Effects) -> u8 {
 }
 
 pub fn effects_from_bits(bits: u8) -> Result<Effects, String> {
-    let valid_mask = 0x3f_u8;
+    let valid_mask = 0x7f_u8;
     if bits & !valid_mask != 0 {
         return Err(format!("unknown effect bitmask 0x{bits:02x}"));
     }
@@ -422,6 +427,12 @@ pub enum InstOp {
     RandI64,
     FsRead(Operand),
     NetCall(Operand, Operand),
+    /// `(path, bytes, replace)`: durable and atomic. `ok false` means the name was taken.
+    FsWrite(Operand, Operand, Operand),
+    /// `(from, to)`: durable, never overwrites. `ok false` means `from` is absent.
+    FsRename(Operand, Operand),
+    /// One file or empty directory. `ok false` means it was absent.
+    FsRemove(Operand),
 
     // Test Assertion & First-Class Typed Hole
     Assert(Operand),
@@ -495,6 +506,9 @@ impl InstOp {
             Self::RandI64 => "rand_i64",
             Self::FsRead(_) => "fs_read",
             Self::NetCall(_, _) => "net_call",
+            Self::FsWrite(_, _, _) => "fs_write",
+            Self::FsRename(_, _) => "fs_rename",
+            Self::FsRemove(_) => "fs_remove",
             Self::Assert(_) => "assert",
             Self::Hole { .. } => "hole",
         }
@@ -522,6 +536,7 @@ impl InstOp {
             | Self::MapKeys(a)
             | Self::Emit(a)
             | Self::FsRead(a)
+            | Self::FsRemove(a)
             | Self::Assert(a) => vec![a],
             Self::Add(a, b)
             | Self::Sub(a, b)
@@ -552,12 +567,14 @@ impl InstOp {
             | Self::ListGet(a, b)
             | Self::MapGet(a, b)
             | Self::MapDel(a, b)
-            | Self::NetCall(a, b) => vec![a, b],
+            | Self::NetCall(a, b)
+            | Self::FsRename(a, b) => vec![a, b],
             Self::Sel(a, b, c)
             | Self::StrSlice(a, b, c)
             | Self::BytesSlice(a, b, c)
             | Self::ListSet(a, b, c)
-            | Self::MapPut(a, b, c) => vec![a, b, c],
+            | Self::MapPut(a, b, c)
+            | Self::FsWrite(a, b, c) => vec![a, b, c],
             Self::Tup(ops)
             | Self::ListOf(_, ops)
             | Self::Call(_, ops)
@@ -626,6 +643,9 @@ impl InstOp {
             Self::RandI64 => Self::RandI64,
             Self::FsRead(a) => Self::FsRead(r(a)),
             Self::NetCall(a, b) => Self::NetCall(r(a), r(b)),
+            Self::FsWrite(a, b, c) => Self::FsWrite(r(a), r(b), r(c)),
+            Self::FsRename(a, b) => Self::FsRename(r(a), r(b)),
+            Self::FsRemove(a) => Self::FsRemove(r(a)),
             Self::Assert(a) => Self::Assert(r(a)),
             Self::Hole { hole_id, ty, hints } => Self::Hole {
                 hole_id: *hole_id,

@@ -1,0 +1,68 @@
+# Dripstone's request language against SQL
+
+Do agents get more tasks right, for fewer tokens, with [Dripstone](../../dripstone/README.md) or with SQL on SQLite 3.51.0? This was run on 2026-12-23. The [rules](RULES.md), [prompts](prompts/), [tasks](tasks.json) and [answer key](key.json) were fixed before any agent ran. Speed was not measured.
+
+## Result
+
+SQL was slightly more accurate. Dripstone needed far fewer tokens for single requests. On relational tasks both got everything right.
+
+| First attempts, 5 sessions of 30 tasks each | Tasks right | Request tokens per session | Provider tokens per session, in + out | List price per session |
+|---|---:|---:|---:|---:|
+| claude-haiku-5-5, Dripstone | 142 of 150 | 407 | 6,485 | $0.0022 |
+| claude-haiku-5-5, SQL | 149 of 150 | 947 | 12,301 | $0.0051 |
+| claude-sonnet-5-6, Dripstone | 148 of 150 | 395 | 5,123 | $0.0304 |
+| claude-sonnet-5-6, SQL | 147 of 150 | 972 | 6,985 | $0.0482 |
+
+Request tokens are `o200k_base` counts of the requests as written. Provider tokens include the prompt and thinking.
+
+| By group, both models | Dripstone | SQL |
+|---|---:|---:|
+| A, ordinary reads and writes | 196 of 200 | 196 of 200 |
+| B, safety: version guards, retries, history | 94 of 100 | 100 of 100 |
+| C, relational, with a tool and any number of calls | 40 of 40 | 40 of 40 |
+
+| Relational tasks, 2 repeats of 10 | Calls per repeat | Request tokens | Provider tokens |
+|---|---:|---:|---:|
+| claude-haiku-5-5, Dripstone | 23.5 | 258 | 82,657 |
+| claude-haiku-5-5, SQL | 18.5 | 759 | 76,888 |
+| claude-sonnet-5-6, Dripstone | 18.0 | 377 | 69,355 |
+| claude-sonnet-5-6, SQL | 14.0 | 706 | 65,100 |
+
+## Runs added after seeing the results
+
+Two more sets of 5 sessions per model and database used new task orders and the same tasks, prompts and rules. `repeat` was meant to switch thinking off, but the models ignored the setting, so it is an ordinary repeat. `low effort` asked for low effort.
+
+| All three runs, 900 tasks per database | Dripstone | SQL |
+|---|---:|---:|
+| Tasks right | 870 (96.7%) | 883 (98.1%) |
+| Without A03, whose wording was ambiguous | 843 of 870 (96.9%) | 866 of 870 (99.5%) |
+| The same, only sessions where the model thought | 805 of 812 (99.1%) | 866 of 870 (99.5%) |
+| Wrong writes that damaged data | 9 | 0 |
+
+## Why tasks were missed
+
+- **Two sessions without thinking.** In 2 of 15 Haiku sessions with Dripstone the provider reports no thinking tokens. They scored 22 and 18 of 30. They hold 20 of Dripstone's 30 misses and all 9 damaging writes. No SQL session skipped thinking, so this does not show how SQL would do without it.
+- **A guard in the wrong place, 5 of the 9 damaging writes.** `set ticket/5 status=waiting@1` stores the text `waiting@1` and drops the guard, with no error.
+- **`show` after `find`, 1 miss.** `find webhook in article/ limit 5 show title` treats `show title` as search words, ignores the limit and returns ten matches.
+- **A text block inside a field, 2 misses.** `body=<<END` is refused. Nothing was written.
+- **Version 1 of a record, 5 Sonnet misses.** `hist ticket/4` was sent where `at 1` was asked for. The right version was in the reply among others.
+- **A03, 13 SQL and 3 Dripstone misses.** "Show everything stored about customers acme and zen" also fits their credit and tickets, which the key counts as wrong. That is a fault in the task, and it costs SQL more.
+- **SQL's other 4 misses.** Two skipped tasks, one wrong alias in a full-text query and one search limited to the body.
+
+In all 16 relational sessions where Dripstone agents had to read and then write (C06, C07, C08, C10), they guarded the write with the version, unasked.
+
+## Limits
+
+- Two models from one family, one set of 30 + 10 tasks and 12 tickets of data. Misses cluster in sessions, so the task counts are not independent. The gap of 2 points in the planned run is too small to rank the two on accuracy.
+- The tasks were easy for SQL. It got everything in the planned run apart from A03. Harder tasks could separate the two more.
+- With 12 tickets, reading everything costs little. On relational tasks with real amounts of data Dripstone would have to send much more to the agent. This was not tested.
+- The SQLite schema came with version columns, history triggers, a full-text index and a retry-key table already built. Dripstone has these built in. That work was not charged to SQLite.
+- The database part of the prompt was 634 `o200k_base` tokens for Dripstone and 433 for SQL. The provider counted both full prompts about the same.
+- Branches, vectors, waiting and authors were not tested.
+
+## Files
+
+- [results.json](results.json) holds all 140 sessions: every request as written, its verdict, the token counts and the list price. A missed task also has the reason and the start of the reply. Failed and skipped tasks are included. No session failed to run. The total is 1,057,386 provider tokens and $1.61 at list price, without 4 short wiring checks.
+- [key.json](key.json) holds the starting data, the change another writer made first in the guarded tasks, and the expected rows and changes for each task. In `changes`, null means the record is gone.
+- The Dripstone binary had SHA-256 `3fc2ca24e2d7ad12e023c882f681dc0173261b0b661e46d4f3a1e3207675cc61`.
+- The provider records and the grading scripts are kept outside this repository, so the grading cannot be replayed from here. `evidence_sha256` is the digest of each session's provider record. After the freeze the grader gained one extra count, `right_rows_among_others`. The original grader gives the same verdict for all 1,798 answers it can grade.

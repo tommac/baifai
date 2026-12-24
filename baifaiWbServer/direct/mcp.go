@@ -40,13 +40,15 @@ func documentation(ctx context.Context, call exchange) (*mcp.Server, error) {
 		Logger:       slog.New(slog.DiscardHandler),
 	})
 	closed := false
-	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed, DestructiveHint: &closed}
-	mcp.AddTool(server, &mcp.Tool{Name: "search", Description: "Search public BAIFAI language, CLI, examples, benchmarks and Prover documentation. Returns up to eight section IDs, titles and citation URLs.", Annotations: readOnly},
+	readOnly := func(title string) *mcp.ToolAnnotations {
+		return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed, DestructiveHint: &closed}
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "search", Title: "Search BAIFAI documentation", Description: "Search public BAIFAI language, CLI, examples, benchmarks and Prover documentation. Returns up to eight section IDs, titles and citation URLs.", Annotations: readOnly("Search BAIFAI documentation")},
 		func(_ context.Context, _ *mcp.CallToolRequest, in searchInput) (*mcp.CallToolResult, matches, error) {
 			found, err := c.search(in.Query)
 			return nil, found, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "fetch", Description: "Fetch the complete public BAIFAI section matching one search result ID, including its canonical URL.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "fetch", Title: "Fetch a BAIFAI section", Description: "Fetch the complete public BAIFAI section matching one search result ID, including its canonical URL.", Annotations: readOnly("Fetch a BAIFAI section")},
 		func(_ context.Context, _ *mcp.CallToolRequest, in fetchInput) (*mcp.CallToolResult, document, error) {
 			e, ok := c.byID[in.ID]
 			if !ok {

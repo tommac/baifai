@@ -395,6 +395,21 @@ impl HashBuf {
                 self.operand(a);
                 self.operand(b);
             }
+            InstOp::FsWrite(a, b, c) => {
+                self.u8(0x75);
+                self.operand(a);
+                self.operand(b);
+                self.operand(c);
+            }
+            InstOp::FsRename(a, b) => {
+                self.u8(0x76);
+                self.operand(a);
+                self.operand(b);
+            }
+            InstOp::FsRemove(a) => {
+                self.u8(0x77);
+                self.operand(a);
+            }
             InstOp::Assert(a) => {
                 self.u8(0x78);
                 self.operand(a);

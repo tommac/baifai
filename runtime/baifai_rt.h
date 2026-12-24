@@ -88,6 +88,9 @@ typedef struct bf_rt_ctx {
     bf_val_t (*on_rand)(void *ud);
     bf_val_t (*on_fs_read)(const char *path, uint32_t len, void *ud);
     bf_val_t (*on_net_call)(const char *url, uint32_t ulen, const uint8_t *body, uint32_t blen, void *ud);
+    bf_val_t (*on_fs_write)(bf_val_t path, bf_val_t data, int replace, void *ud);
+    bf_val_t (*on_fs_rename)(bf_val_t from, bf_val_t to, void *ud);
+    bf_val_t (*on_fs_remove)(bf_val_t path, void *ud);
     void *ud;
 } bf_rt_ctx_t;
 
@@ -708,6 +711,18 @@ BF_UNUSED static bf_val_t bf_op_fs_read(bf_val_t path) {
 BF_UNUSED static bf_val_t bf_op_net_call(bf_val_t url, bf_val_t body) {
     if (g_bf_rt.on_net_call) return g_bf_rt.on_net_call((const char *)url.ptr, url.len, (const uint8_t *)body.ptr, body.len, g_bf_rt.ud);
     bf_trap("E_CAPABILITY", "net capability denied");
+}
+BF_UNUSED static bf_val_t bf_op_fs_write(bf_val_t path, bf_val_t data, bf_val_t replace) {
+    if (g_bf_rt.on_fs_write) return g_bf_rt.on_fs_write(path, data, replace.i != 0, g_bf_rt.ud);
+    bf_trap("E_CAPABILITY", "fs.write capability denied");
+}
+BF_UNUSED static bf_val_t bf_op_fs_rename(bf_val_t from, bf_val_t to) {
+    if (g_bf_rt.on_fs_rename) return g_bf_rt.on_fs_rename(from, to, g_bf_rt.ud);
+    bf_trap("E_CAPABILITY", "fs.write capability denied");
+}
+BF_UNUSED static bf_val_t bf_op_fs_remove(bf_val_t path) {
+    if (g_bf_rt.on_fs_remove) return g_bf_rt.on_fs_remove(path, g_bf_rt.ud);
+    bf_trap("E_CAPABILITY", "fs.write capability denied");
 }
 BF_UNUSED static bf_val_t bf_op_hole(uint32_t hid) {
     (void)hid;

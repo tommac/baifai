@@ -294,6 +294,7 @@ impl NodeChecker<'_> {
             }
             if !self.node.mocks.fs.is_empty() {
                 body_effects.remove(&Effect::FsRead);
+                body_effects.remove(&Effect::FsWrite);
             }
             if !self.node.mocks.net.is_empty() {
                 body_effects.remove(&Effect::Net);
@@ -2079,6 +2080,96 @@ impl NodeChecker<'_> {
                     BTreeSet::from([Effect::Net]),
                 )
             }
+            InstOp::FsWrite(path, bytes, replace) => {
+                self.expect_operand_type(
+                    path,
+                    &Type::Str,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                self.expect_operand_type(
+                    bytes,
+                    &Type::Bytes,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                self.expect_operand_type(
+                    replace,
+                    &Type::Bool,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                (
+                    Type::Sum(vec![Type::Str, Type::Bool]),
+                    BTreeSet::from([Effect::FsWrite]),
+                )
+            }
+            InstOp::FsRename(from, to) => {
+                self.expect_operand_type(
+                    from,
+                    &Type::Str,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                self.expect_operand_type(
+                    to,
+                    &Type::Str,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                (
+                    Type::Sum(vec![Type::Str, Type::Bool]),
+                    BTreeSet::from([Effect::FsWrite]),
+                )
+            }
+            InstOp::FsRemove(path) => {
+                self.expect_operand_type(
+                    path,
+                    &Type::Str,
+                    region,
+                    region_name,
+                    dom,
+                    regs,
+                    b_idx,
+                    i_idx,
+                    allow_ret,
+                    coord,
+                );
+                (
+                    Type::Sum(vec![Type::Str, Type::Bool]),
+                    BTreeSet::from([Effect::FsWrite]),
+                )
+            }
             InstOp::Assert(cond) => {
                 self.expect_operand_type(
                     cond,
@@ -2270,6 +2361,9 @@ pub fn infer_region_types(
                         .unwrap_or(Type::Unknown)
                 }
                 InstOp::NetCall(_, _) => Type::Sum(vec![Type::Str, Type::Bytes]),
+                InstOp::FsWrite(_, _, _) | InstOp::FsRename(_, _) | InstOp::FsRemove(_) => {
+                    Type::Sum(vec![Type::Str, Type::Bool])
+                }
                 InstOp::Emit(_) | InstOp::Assert(_) => Type::Unit,
                 InstOp::Hole { ty, .. } => ty.canonicalize(),
             };

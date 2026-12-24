@@ -748,7 +748,7 @@ fn bf_bin_op_name(I)->S:
     (66 "str_concat") (67 "bytes_concat") (70 "byte_at")
     (83 "list_push") (84 "list_get")
     (88 "map_get") (90 "map_del")
-    (116 "net_call")
+    (116 "net_call") (118 "fs_rename")
     (_ ""))
 
 fn bf_un_op_name(I)->S:
@@ -756,12 +756,12 @@ fn bf_un_op_name(I)->S:
     (3 "copy") (21 "neg") (38 "not")
     (64 "str_len") (65 "bytes_len") (71 "str_to_bytes") (72 "bytes_to_str")
     (82 "list_len") (87 "map_len") (91 "map_keys")
-    (112 "emit") (115 "fs_read") (120 "assert")
+    (112 "emit") (115 "fs_read") (119 "fs_remove") (120 "assert")
     (_ ""))
 
 fn bf_tri_op_name(I)->S:
   (case $0
-    (41 "sel") (68 "str_slice") (69 "bytes_slice") (85 "list_set") (89 "map_put")
+    (41 "sel") (68 "str_slice") (69 "bytes_slice") (85 "list_set") (89 "map_put") (117 "fs_write")
     (_ ""))
 
 fn bf_read_inst(Bytes I [I] [S] [Bytes])->(+ S (* RInst I)):
@@ -1263,8 +1263,9 @@ fn eff_names_list(I)->[S]:
         (e2 (if (!= (band $0 4) 0) (list_push e1 "fs.read") e1))
         (e3 (if (!= (band $0 8) 0) (list_push e2 "clock") e2))
         (e4 (if (!= (band $0 16) 0) (list_push e3 "rand") e3))
-        (e5 (if (!= (band $0 32) 0) (list_push e4 "net") e4)))
-    e5)
+        (e5 (if (!= (band $0 32) 0) (list_push e4 "net") e4))
+        (e6 (if (!= (band $0 64) 0) (list_push e5 "fs.write") e5)))
+    e6)
 
 fn fmt_i64_strs([I] I [S])->[S] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $2
@@ -3235,15 +3236,15 @@ fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
                                   ((bs) (ok (tup $0 (tup dst "const_bytes" 0 0 0 "" bs (list Op))))))
                                 (err (@syntax_err sp "'const_bytes' expects b\"...\"")))))))
                       (("copy" "str_len" "bytes_len" "str_to_bytes" "bytes_to_str"
-                        "list_len" "map_len" "map_keys" "emit" "fs_read" "assert")
+                        "list_len" "map_len" "map_keys" "emit" "fs_read" "fs_remove" "assert")
                         (let ((a (@cfg_op_at fa ch 2 opn sp)?))
                           (ok (tup $0 (@mk_inst dst opn (list Op a))))))
                       (("str_concat" "bytes_concat" "byte_at" "list_push" "list_get"
-                        "map_get" "map_del" "net_call")
+                        "map_get" "map_del" "net_call" "fs_rename")
                         (let ((a (@cfg_op_at fa ch 2 opn sp)?)
                               (b (@cfg_op_at fa ch 3 opn sp)?))
                           (ok (tup $0 (@mk_inst dst opn (list Op a b))))))
-                      (("sel" "str_slice" "bytes_slice" "list_set" "map_put")
+                      (("sel" "str_slice" "bytes_slice" "list_set" "map_put" "fs_write")
                         (let ((a (@cfg_op_at fa ch 2 opn sp)?)
                               (b (@cfg_op_at fa ch 3 opn sp)?)
                               (c (@cfg_op_at fa ch 4 opn sp)?))
@@ -5024,6 +5025,27 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (rn (@tp_sum (.0 (.0 (.0 rb))) (list I 5 4)))
                 (rs1 (@rs_with_ms (.0 rb) (@ms_with_tp (.0 (.0 rb)) (.0 rn)))))
             (ok (@rs_emit rs1 "net_call" (list Op (.1 ra) (.1 rb)) (.1 rn)))))
+        ("fs_write"
+          (let ((_c (@check_arity $1 ac 3 $3)?)
+                (ra (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+                (rb (@lower_expr (.0 ra) (get_or $2 2 0) $4 f1)?)
+                (rc (@lower_expr (.0 rb) (get_or $2 3 0) $4 f1)?)
+                (rn (@tp_sum (.0 (.0 (.0 rc))) (list I 5 2)))
+                (rs1 (@rs_with_ms (.0 rc) (@ms_with_tp (.0 (.0 rc)) (.0 rn)))))
+            (ok (@rs_emit rs1 "fs_write" (list Op (.1 ra) (.1 rb) (.1 rc)) (.1 rn)))))
+        ("fs_rename"
+          (let ((_c (@check_arity $1 ac 2 $3)?)
+                (ra (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+                (rb (@lower_expr (.0 ra) (get_or $2 2 0) $4 f1)?)
+                (rn (@tp_sum (.0 (.0 (.0 rb))) (list I 5 2)))
+                (rs1 (@rs_with_ms (.0 rb) (@ms_with_tp (.0 (.0 rb)) (.0 rn)))))
+            (ok (@rs_emit rs1 "fs_rename" (list Op (.1 ra) (.1 rb)) (.1 rn)))))
+        ("fs_remove"
+          (let ((_c (@check_arity $1 ac 1 $3)?)
+                (ra (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+                (rn (@tp_sum (.0 (.0 (.0 ra))) (list I 5 2)))
+                (rs1 (@rs_with_ms (.0 ra) (@ms_with_tp (.0 (.0 ra)) (.0 rn)))))
+            (ok (@rs_emit rs1 "fs_remove" (list Op (.1 ra)) (.1 rn)))))
         ("assert"
           (if (== (.6 $0) false)
             (err (@diag_at "E_ASSERT_CONTEXT" $3 "'assert' is only permitted inside 'test' declarations"))
@@ -5206,6 +5228,7 @@ fn parse_eff_items([FNode] [I] I I)->(+ S I) ~ (if (> (list_len $1) $2) (ssub (l
           ("clock"   (@parse_eff_items $0 $1 (+ $2 1) (bor $3 8)))
           ("rand"    (@parse_eff_items $0 $1 (+ $2 1) (bor $3 16)))
           ("net"     (@parse_eff_items $0 $1 (+ $2 1) (bor $3 32)))
+          ("fs.write" (@parse_eff_items $0 $1 (+ $2 1) (bor $3 64)))
           (_ (err (@syntax_err sp (@cat3 "unknown effect '" (.1 sy) "'"))))))))
 
 fn parse_opt_effects([Tok] I [FNode])->(+ S (* [FNode] I I)):

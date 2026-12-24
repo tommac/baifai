@@ -54,17 +54,17 @@ For compact input, `self-build` uses host lowering, sends the resulting core sou
 
 ## Tested revision
 
-These measurements apply to the source with SHA-256 `c583f7d9379c0a9c5d17d1ca4d95e36d811ea60bb085b976bd6f7081e6a7e63c`. Recompute them after edits with `bootstrap --seed examples/selfhost.bf --json`.
+These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318792090d495b301c279716bf783c5ef880bf97`. Recompute them after edits with `bootstrap --seed examples/selfhost.bf --json`.
 
 | Measurement | Value |
 |---|---|
-| Source, expanded for the old compiler | 885,402 bytes |
-| Maintained source, 110 shared type entries | 434,755 bytes |
-| Compiler | 182 nodes, 183 aliases, 0 holes, 0 declared effects |
-| Executable size | 171,823 bytes |
-| One self-compilation | 123,290,305 VM steps and 628,199 contract steps |
-| Binary SHA-256 | `4542965b0d9f24e64b836ee3ffa89f052a994f8381b8c882ae52fd8ca6906fe0` |
-| Program ID | `f285962d7af953062aa85851f7383983b22979d6531cfa1579ecd629ea94c51b` |
+| Source, expanded for the old compiler | 898,107 bytes |
+| Maintained source, 111 shared type entries | 444,439 bytes |
+| Compiler | 185 nodes, 186 aliases, 0 holes, 0 declared effects |
+| Executable size | 175,630 bytes |
+| One self-compilation | 126,173,920 VM steps and 639,965 contract steps |
+| Binary SHA-256 | `e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb` |
+| Program ID | `ba3381b63177506f8b635c9616c8117d9264a296852677ccd5f2d47039d634c2` |
 
 ## Trust and proof coverage
 
@@ -74,7 +74,7 @@ The fixed point demonstrates reproducibility on these inputs. It cannot establis
 target/release/baifai verify target/baifai/compiler.bf --no-cache --max-cases 256 --json
 ```
 
-With the built-in verifier and no additional tactics or external solver, 5 functions were proven and 173 passed 256 bounded cases each. There were no refutations. The four remaining nodes are passing tests. The compiler does **not** satisfy the strict totality gate. The published 179-node compiler in `examples/` remains a separate historical fixture.
+With the built-in verifier and no additional tactics or external solver, 5 functions were proven and 176 passed 256 bounded cases each. There were no refutations. The four remaining nodes are passing tests. The compiler does **not** satisfy the strict totality gate. The published 179-node compiler in `examples/` remains a separate historical fixture.
 
 ## Priorities for machine-generated programs
 
