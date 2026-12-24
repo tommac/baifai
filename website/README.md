@@ -38,6 +38,8 @@ The MCP texts are compiled into the machine's image, so `/mcp` has the new guide
 
 `/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. Programs sit on shelves of 25 so that the site stays within Beacon's 4,096 files and 32 MiB, about 7,000 programs today.
 
+The library pages need a new server image. `library.json`, `index.json` and some shelf pages are larger than the 128 KiB that the running machine accepts for one file. Until that image runs, build with `BAIFAI_LIBRARY_REV=` (empty) for single-file updates of the live site. Otherwise the menu links to a page that isn't there.
+
 ## Production pages and icons
 
 For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. The companion must be a clean checkout of the revision in [prover.lock](../evolution/prover.lock). The build refuses any other, because a sibling checkout may be on another branch. From this checkout run the following with the absolute path to the pinned executable.

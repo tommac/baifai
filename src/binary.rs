@@ -1093,6 +1093,7 @@ impl<'a> Decoder<'a> {
             1 => {
                 let bcount = self.count()?;
                 let mut blocks = Vec::with_capacity(bcount.min(4096));
+                let mut next_reg = 0u32;
                 for _ in 0..bcount {
                     let pcount = self.count()?;
                     let mut params = Vec::with_capacity(pcount.min(256));
@@ -1117,7 +1118,17 @@ impl<'a> Decoder<'a> {
                     let icount = self.count()?;
                     let mut insts = Vec::with_capacity(icount.min(4096));
                     for _ in 0..icount {
-                        insts.push(self.inst(types, strings, blobs)?);
+                        let inst = self.inst(types, strings, blobs)?;
+                        // A node id counts registers in listed order. A file with other numbers
+                        // would share that id, and a backend that counts would run another program.
+                        if inst.dst != next_reg {
+                            return Err(decode_err(format!(
+                                "register %{} is listed where %{next_reg} belongs",
+                                inst.dst
+                            )));
+                        }
+                        next_reg += 1;
+                        insts.push(inst);
                     }
                     let term = match self.u8()? {
                         0 => Terminator::Ret(self.operand()?),

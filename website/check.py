@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, OS_REV, OUT, ROOT, SAMPLES, build, published
+from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, EMAIL, OS_REV, OUT, ROOT, SAMPLES, build, published
 from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
 from studies import guest
@@ -448,6 +448,8 @@ def check_discovery(pages):
         assert credit.count(f'<a href="{BEACON}"') == 1, file
         assert "Powered by <strong>Beacon</strong>" in credit
         assert "(a web server written in BAIFAI)" in credit
+        # The Reader has its own layout, without the footer menu.
+        assert file == OUT/"prover/reader/index.html" or f'<a href="mailto:{EMAIL}">Contact</a>' in html, file
         if file == OUT/"404.html":
             assert "noindex" in html and "application/ld+json" not in html
             continue
@@ -485,6 +487,8 @@ def check():
     pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text()))
     for p,doc in pages.items():
         for link in doc.links:
+            if link == "mailto:"+EMAIL:
+                continue
             u = urlsplit(link)
             if u.scheme == "https" and u.hostname != "baifai.dev":
                 continue
