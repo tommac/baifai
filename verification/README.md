@@ -9,9 +9,9 @@ whole region table. The guest compiler itself is one of the inputs.
 
 Use Python 3.9+, Rust, zstd and elan with the companion's Lean toolchain
 (4.37.1 for these results). The companion is
-[BAIFAIProver](https://baifai.dev/prover/). The [promotion gate](../evolution/gate.py) uses
-the revision in [prover.lock](../evolution/prover.lock). Its public main branch works too, and so
-does a revision that builds with a C compiler instead of Cargo.
+[BAIFAIProver](https://baifai.dev/prover/) at the revision in
+[prover.lock](../evolution/prover.lock). A revision that does not pin the compiler in use is
+refused.
 Full replay requires that separate checkout. It can remain read-only.
 The first recording needs about 1.5 GiB of free space. Existing recordings
 are replayed and audited on subsequent runs.
