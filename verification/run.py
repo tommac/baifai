@@ -74,10 +74,10 @@ def prepare():
     claims = lean(ROOT / "verification/Preservation.lean",
                   output=(ROOT / "verification", OUT / "Preservation.olean"))
     bf.require(len(claims) == 4, "incomplete proof inventory")
-    # The audited Pipeline.exact_current is for the maintained compiler only.
+    # The audited Pipeline.exact_latest is for this compiler only.
     os.environ["BAIFAIPROVER"] = str(P)
     driver.bind_pilot(formal)
-    bf.require(GUEST.read_bytes() == bf.encode((PROVER / "fixtures/current.bf2.json").read_bytes()),
+    bf.require(GUEST.read_bytes() == bf.encode((PROVER / "fixtures/latest.bf2.json").read_bytes()),
                "guest outside the pinned BAIFAIProver entry proof")
 
 
