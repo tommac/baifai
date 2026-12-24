@@ -107,8 +107,11 @@ def prepare():
     import passes
     os.environ["BAIFAIPROVER"] = str(P)
     driver.bind_pilot(PROVER / "formal")
-    # The Prover pins only the compilers it was released with. Prove the entry of
-    # the one in use, then let its pass index accept that compiler.
+    # The audited Pipeline.exact_latest is for this compiler only. Another one needs a
+    # reviewed Prover revision first, also when its entry has the same shape.
+    bf.require(GUEST.read_bytes() == bf.encode((PROVER / "fixtures/latest.bf2.json").read_bytes()),
+               "guest outside the pinned BAIFAIProver entry proof")
+    # Prove the entry again with the model here, then let the pass index accept it.
     folder = OUT / "guest"
     folder.mkdir(exist_ok=True)
     prove_entry(folder, COMPILER.read_bytes(), GUEST.read_bytes())
