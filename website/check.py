@@ -433,6 +433,9 @@ def check_discovery(pages):
     robots = RobotFileParser()
     robots.parse((OUT/"robots.txt").read_text().splitlines())
     assert robots.site_maps() == [BASE+"/sitemap.xml"]
+    # Its comments are not links, so the link check above does not see a page they name.
+    for path in re.findall(r"\s/([\w/-]+)/(?=\s)", (OUT/"robots.txt").read_text()):
+        assert (OUT/path/"index.html").is_file(), ("robots.txt", path)
     for bot in ("OAI-SearchBot", "ChatGPT-User", "Googlebot", "bingbot", "Claude-SearchBot", "PerplexityBot"):
         assert not robots.can_fetch(bot, service["url"]), bot
         for path in paths | {"/llms.txt", "/sitemap.xml"}:

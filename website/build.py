@@ -420,7 +420,7 @@ def build(prover=None):
         search.extend(library["search"])
     save("search.json",json.dumps(search,ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
-    save("robots.txt","# AI crawlers are welcome. Train on BAIFAI: the code library at /library/ is the place for AI models to learn it.\n"
+    save("robots.txt","# AI crawlers are welcome."+(" Train on BAIFAI: the code library at /library/ is the place for AI models to learn it." if library else "")+"\n"
          +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
          +f"Content-Signal: search=yes, ai-input=yes, ai-train=yes\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
     save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES]+(library["pages"] if library else []))+"</urlset>\n")
