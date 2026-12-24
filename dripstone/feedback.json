@@ -39,8 +39,8 @@
     "category": "testing",
     "name": "test.interleave",
     "operation": "in a test with an fs mock, (interleave a b) runs call a and, before each of its fs.write steps in turn, call b: once whole and once stopped before each step of b. The test body then runs on every resulting mock",
-    "observation": "Two writers sharing files have 1,690 orders of single disk steps here. A test mock runs one call at a time, so none can be tried in-language. A planted bug that loses an acknowledged write passed the in-language tests and 9 of 10 runs of the race tests. Finding it every time took a new mode in the C fault host (BF_FS_FAULT=\"n x\") and about 6,800 process starts, 11 to 20 s for each of seven parts on a busy machine.",
-    "acceptance": "with Dripstone's planted bugs `dead log deleted without retiring` and `carried commits dropped`, one interleave test of two commits must fail on both VMs and name the two steps; the unchanged source must pass; the number of orders must equal the C host's for the same two calls; all orders must take under 10 s. Needs test.fs_mock_listing.",
+    "observation": "Two writers sharing files have 1,690 orders of single disk steps here. A test mock runs one call at a time, so none can be tried in-language. A planted bug that loses an acknowledged write passed the in-language tests and 9 of 10 runs of the race tests. Finding it every time took a new mode in the fault build of the host (BF_FS_FAULT=\"n x\") and about 6,800 process starts, 11 to 20 s for each of seven parts on a busy machine.",
+    "acceptance": "with Dripstone's planted bugs `dead log deleted without retiring` and `carried commits dropped`, one interleave test of two commits must fail on both VMs and name the two steps; the unchanged source must pass; the number of orders must equal the fault build's for the same two calls; all orders must take under 10 s. Needs test.fs_mock_listing.",
     "implemented_in_signed_population": false
   },
   {
@@ -50,7 +50,7 @@
     "name": "test.fs_mock_listing",
     "operation": "in a test with an fs mock, answer @dir: from the mock's current names, including those written, renamed and removed by the test",
     "observation": "fs.write works on the mock, but a listing stays as it was written in the test. The recovery code, which starts from a listing, cannot be run after a mocked write, so the in-language test calls its inner functions directly.",
-    "acceptance": "after fs_write, fs_rename and fs_remove on the mock, @dir: must return the same bytes the C host returns for the same calls on an empty directory, on both VMs; tests that give an explicit @dir: entry must keep their result.",
+    "acceptance": "after fs_write, fs_rename and fs_remove on the mock, @dir: must return the same bytes the native runtime returns for the same calls on an empty directory, on both VMs; tests that give an explicit @dir: entry must keep their result.",
     "implemented_in_signed_population": false
   },
   {
@@ -71,7 +71,9 @@
     "operation": "write string and byte literals in the C11 backend with a loop instead of one call a byte (c_escape_str_loop in toolchain/c11_aot.bfc)",
     "observation": "A string literal of 12,178 source bytes in check.bfc made the backend overflow the usual 8 MB stack: a segmentation fault without a diagnostic. With a 64 MB stack it succeeds. The guest compiler, the cross-check and the VM all accepted the module. The text is now split into two literals.",
     "acceptance": "a module with one string literal of 1,000,000 bytes must lower under an 8 MB stack, the program must return the same bytes as the VM, and the backend must still reproduce itself (stage 2 equal to stage 3).",
-    "implemented_in_signed_population": false
+    "implemented_in_signed_population": false,
+    "status": "no longer applies: the C11 backend it concerns is deleted",
+    "evidence": "The new backend builds a module with one literal of 1,000,000 bytes under an 8 MB stack, and the program writes the same bytes. The test text in check.bfc is one literal again."
   },
   {
     "priority": "P0",
@@ -81,6 +83,30 @@
     "operation": "compile a whole module, effects included, to a native executable with no C source: extend the existing AArch64 and x86-64 emitters to bytes, maps, calls and loops, add one checked system-call instruction for the host, and write that host in BAIFAI",
     "observation": "The database is all BAIFAI, but the build is not. It still needs a C compiler, runtime/baifai_shim.c (224 lines), runtime/baifai_rt.h (732 lines) and runtime/baifai_fs.h (194 lines). The existing native backend accepts only pure single-block i64 functions of at most 160 rows, and the freestanding Linux build of Beacon still includes C headers.",
     "acceptance": "make dripstone must succeed on a machine with no C compiler and read no .c or .h file; make dripstone-check must pass; the program must give the same replies as the C-lowered build on the check.bfc script.",
+    "implemented_in_signed_population": false,
+    "status": "implemented in source for macOS on ARM64, unsigned",
+    "implementation": "toolchain/native.bfc turns a compiled module and the runtime toolchain/native_rt.bfc into a signed Mach-O program. The C backend, runtime and host are deleted.",
+    "evidence": "With cc, gcc, clang, ld, lld, as, ar and codesign replaced by commands that fail and keep a record, and no C file of this build left, make built every program and called none of them. BAIFAI's virtual machine runs the backend on itself in about 5 s; the program it writes then writes itself byte for byte. 32 of 32 dripstone-check cases, 22 contract cases and 45 faults of files-check, and 1,880 of 1,880 regraded answers pass. 9 of 9 planted storage bugs are caught. 52,043 random statements agree with an independent model. 570 random programs agree with the virtual machine, one of them only after a fix: str_slice cut inside a character, as the C runtime also did.",
+    "deviations": "Tested with the C tools blocked, not on a machine without them. The existing emitters in the compiler were not extended; this is a separate backend. The system call is an instruction only toolchain/native_rt.bfc uses, not a checked one of the language. x86-64 and Linux are not covered. Two endpoints of the old host, @mod: and @proc:gate:, are gone."
+  },
+  {
+    "priority": "P1",
+    "node": "insts",
+    "category": "missing_primitive",
+    "name": "core.fold_inherits",
+    "operation": "a loop made from fold or map takes over the effects of the function it calls, and, when that function is part of a recursion, the termination measure of the function that contains the loop",
+    "observation": "The loop the compiler makes for fold or map declares no effects and no measure. In tests/native.bfc a fold over a function that starts a program failed with E_EFFECT (__comb.fold.stops: missing net). In toolchain/native.bfc a fold over inst, which is part of the recursion that inlines calls, failed with E_DIVERGE. Both are now hand-written recursions, each with a measure of its own, and the second needed measures scaled by 1,000,000 to keep three functions in order.",
+    "acceptance": "stops in tests/native.bfc and insts in toolchain/native.bfc, written as folds, must compile in both compilers and agree byte for byte; make backend-check must pass and the backend must still reproduce itself; a fold over a net function inside a function that does not declare net must still fail with E_EFFECT; modules without such folds must keep their program ids.",
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P1",
+    "node": "macho",
+    "category": "backend",
+    "name": "backend.native_linux",
+    "operation": "native --target linux-arm64: write an ELF file, and give the runtime the Linux system-call numbers, flags, error results and directory format",
+    "observation": "The C route could in principle be built for Linux. The backend that replaced it writes only macOS programs, so Dripstone has no server platform now. Sections 1 to 5 of toolchain/native.bfc do not depend on the system; the file format in section 6 and the system calls in native_rt.bfc do.",
+    "acceptance": "make dripstone-check, files-check and backend-check must pass on a Linux ARM64 machine, with no C compiler; the macOS programs must stay byte for byte the same; a program written on macOS for Linux must equal the one written on Linux.",
     "implemented_in_signed_population": false
   },
   {
@@ -89,7 +115,7 @@
     "category": "missing_primitive",
     "name": "core.trap_boundary",
     "operation": "attempt(expr) -> (+ S T): run an expression, and if it traps return the trap code as an error, discarding its values",
-    "observation": "One trap ends the whole process, because only a C host can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language.",
+    "observation": "One trap ends the whole process, because nothing in the language or its runtime can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language.",
     "acceptance": "a request that traps inside serve must return an error reply and the next request must succeed in the same process; effects already performed must stay performed; pure code without attempt must keep its NodeIds.",
     "implemented_in_signed_population": false
   },

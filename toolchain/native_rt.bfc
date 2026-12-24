@@ -1,0 +1,483 @@
+!bf2 native_rt
+; What a native program needs at run time: memory, text, lists, maps, a garbage collector, files and processes. No C, no library.
+; toolchain/native.bfc compiles this file with the program. It puts one machine instruction, or a few, in place of each raw.* call; the
+; bodies given here only keep the functions apart. It also keeps every call, in order, so raw.* functions declare no effects.
+; A function that takes and returns only numbers never starts a collection; others may on entry. So an address (raw.at, raw.al) is taken only
+; inside the argument list of a function of numbers. `~ 0` marks a loop whose end is not checked: the backend trusts this file.
+;
+; One value is one 64-bit word. unit, bool, i64: the number. tuple: address of its words. sum: address of its tag and payload.
+; bytes, str, list, map: own 1 bit | length 29 bits | place 34 bits, counted from raw.base. own: the elements belong to a buffer with
+; [used u32][room u32] before them, and may grow in place while length == used. A map is sorted pairs of words.
+; Heap: 0 the numbers below, 4096 the program's constants, then two halves of 8 GiB, of which the collector fills one at a time.
+; Numbers at raw.base + 0 half in use, 8 server state, 16 its type, 24 argc, 32 argv, 40 envp, 48 own path, 56 type table, 64 forwarding
+; table, 72 its next free entry, 80 and 88 bounds of the half being emptied, 96 second result of a system call, 104 temporary names used,
+; 112 file steps taken (test builds), 120 end of the half in use, 2048 scratch.
+
+fn raw.base()->I:9001
+fn raw.hp()->I:9002
+fn raw.sethp(I)->I:(wadd $0 9003)
+fn raw.setlim(I)->I:(wadd $0 9004)
+fn raw.fp()->I:9005
+fn raw.ld8(I)->I:(wadd $0 9006)
+fn raw.ld4(I)->I:(wadd $0 9007)
+fn raw.ld1(I)->I:(wadd $0 9008)
+fn raw.st8(I I)->I:(wadd (wmul $0 $1) 9009)
+fn raw.st4(I I)->I:(wadd (wmul $0 $1) 9010)
+fn raw.st1(I I)->I:(wadd (wmul $0 $1) 9011)
+; to from count
+fn raw.copy(I I I)->I:(wadd (wmul $0 (wmul $1 $2)) 9012)
+; -1, 0 or 1 for $2 bytes at $0 and at $1
+fn raw.cmp(I I I)->I:(wadd (wmul $0 (wmul $1 $2)) 9013)
+; system call $0 with five arguments, and 0 for a sixth; a negative result is the error number
+fn raw.svc(I I I I I I)->I:(wadd (wmul $0 (wmul $1 (wmul $2 (wmul $3 (wmul $4 $5))))) 9014)
+fn raw.at(Bytes)->I:(wadd (bytes_len $0) 9015)
+fn raw.al([Bytes])->I:(wadd (list_len $0) 9016)
+fn raw.wb(Bytes)->I:(wadd (bytes_len $0) 9017)
+fn raw.ws(S)->I:(wadd (str_len $0) 9018)
+fn raw.bw(I)->Bytes:(if (== $0 9019) b"" b"9019")
+fn raw.sw(I)->S:(if (== $0 9020) "" "9020")
+; the program's cli_main, serve_init and serve_line; the server state stays at raw.base + 8
+fn raw.cli([S])->(* I [(* S Bytes)] Bytes Bytes):(tup 9021 (list_new (* S Bytes)) b"" b"")
+fn raw.init()->I:9022
+fn raw.line(S)->(* [(* S Bytes)] Bytes):(tup (list_new (* S Bytes)) b"9023")
+; does the program have serve_line?
+fn raw.has()->B:(== 9024 9024)
+
+; ---- memory ----
+fn G(I)->I:(wadd (@raw.base) $0)
+fn g(I)->I:(@raw.ld8 (@G $0))
+fn sg(I I)->I:(@raw.st8 (@G $0) $1)
+fn at(I)->I:(wadd (@raw.base) (band $0 0x3ffffffff))
+fn len(I)->I:(band (ushr $0 34) 0x1fffffff)
+fn seq(I I I)->I:(bor (shl $0 63) (bor (shl $1 34) (wsub $2 (@raw.base))))
+fn alloc(I)->I:
+  (let ((p (@raw.hp)) (q (wadd p (band (wadd $0 7) -8)))) (if (> q (@g 120)) (@trap 11) (let ((_h (@raw.sethp q))) p)))
+; room, used, bytes for each element -> address of the first
+fn buf(I I I)->I:(let ((p (@alloc (wadd 8 (wmul $0 $2)))) (_a (@raw.st4 p $1)) (_b (@raw.st4 (wadd p 4) $0))) (wadd p 8))
+fn used(I)->I:(@raw.ld4 (wsub (@at $0) 8))
+fn room(I)->I:(@raw.ld4 (wsub (@at $0) 4))
+; can $0, $1 long, grow in place to $2?
+fn fits(I I I)->B:(if (>= $0 0) false (if (!= (@used $0) $1) false (<= $2 (@room $0))))
+fn cat(I I)->I:
+  (let ((a (@len $0)) (b (@len $1)) (n (wadd a b)))
+    (if (== b 0) $0
+      (if (> n 268435456) (@trap 12)
+        (if (@fits $0 a n)
+          (let ((_a (@raw.st4 (wsub (@at $0) 8) n)) (_b (@raw.copy (wadd (@at $0) a) (@at $1) b))) (@seq 1 n (@at $0)))
+          (let ((p (@buf (if (< n 32) 64 (if (> n 134217728) 268435456 (wmul n 2))) n 1)) (_a (@raw.copy p (@at $0) a)) (_b (@raw.copy (wadd p a) (@at $1) b)))
+            (@seq 1 n p))))))
+fn push(I I)->I:
+  (let ((n (@len $0)) (m (wadd n 1)))
+    (if (@fits $0 n m)
+      (let ((_a (@raw.st4 (wsub (@at $0) 8) m)) (_b (@raw.st8 (wadd (@at $0) (wmul n 8)) $1))) (@seq 1 m (@at $0)))
+      (let ((p (@buf (if (< m 4) 8 (wmul m 2)) m 8)) (_a (@raw.copy p (@at $0) (wmul n 8))) (_b (@raw.st8 (wadd p (wmul n 8)) $1))) (@seq 1 m p))))
+; -1: no such element
+fn set(I I I)->I:
+  (let ((n (@len $0)))
+    (if (| (< $1 0) (>= $1 n)) -1
+      (let ((p (@buf n n 8)) (_a (@raw.copy p (@at $0) (wmul n 8))) (_b (@raw.st8 (wadd p (wmul $1 8)) $2))) (@seq 1 n p))))
+
+; ---- text and order ----
+fn u8c(I)->B:(== (band (@raw.ld1 $0) 192) 128)
+fn u8ok(I I)->B ~ 0:
+  (if (>= $0 $1) true
+    (if (== (band (@raw.ld8 $0) -9187201950435737472) 0) (@u8ok (wadd $0 8) $1)
+      (let ((c (@raw.ld1 $0)) (d (@raw.ld1 (wadd $0 1))) (l (wsub $1 $0)))
+        (if (< c 128) (@u8ok (wadd $0 1) $1)
+          (if (< c 194) false
+            (if (< c 224) (if (& (> l 1) (@u8c (wadd $0 1))) (@u8ok (wadd $0 2) $1) false)
+              (if (< c 240)
+                (if (& (& (> l 2) (& (@u8c (wadd $0 1)) (@u8c (wadd $0 2)))) (& (| (!= c 224) (>= d 160)) (| (!= c 237) (< d 160)))) (@u8ok (wadd $0 3) $1) false)
+                (if (& (& (& (< c 245) (> l 3)) (& (@u8c (wadd $0 1)) (& (@u8c (wadd $0 2)) (@u8c (wadd $0 3))))) (& (| (!= c 240) (>= d 144)) (| (!= c 244) (< d 144))))
+                  (@u8ok (wadd $0 4) $1) false))))))))
+; the same word as text, -1 if it is not UTF-8
+fn b2s(I)->I:(if (@u8ok (@at $0) (wadd (@at $0) (@len $0))) $0 -1)
+; does a character start, or the text end, at byte $1?
+fn cut0(I I)->B:(if (== $1 (@len $0)) true (! (@u8c (wadd (@at $0) $1))))
+fn sslice(I I I)->I:(let ((s (@bslice $0 $1 $2))) (if (== s -1) -1 (if (if (@cut0 $0 $1) (@cut0 $0 $2) false) s -1)))
+fn bslice(I I I)->I:(if (| (< $1 0) (| (< $2 $1) (> $2 (@len $0)))) -1 (bor (shl (wsub $2 $1) 34) (wadd (band $0 0x3ffffffff) $1)))
+fn beq(I I)->I:
+  (if (!= (@len $0) (@len $1)) 0 (if (== (@raw.cmp (@at $0) (@at $1) (@len $0)) 0) 1 0))
+fn sgn(I I)->I:(if (< $0 $1) -1 (if (> $0 $1) 1 0))
+fn min(I I)->I:(if (< $0 $1) $0 $1)
+fn cmpb(I I)->I:
+  (let ((c (@raw.cmp (@at $0) (@at $1) (@min (@len $0) (@len $1))))) (if (!= c 0) c (@sgn (@len $0) (@len $1))))
+; Type record: kind u32, count u32, then the types inside, u32 each.
+fn ty(I)->I:(wadd (@g 56) (@raw.ld4 (wadd (@g 56) (wmul $0 4))))
+fn kid(I I)->I:(@raw.ld4 (wadd $0 (wadd 8 (wmul $1 4))))
+; -1, 0 or 1 for two values of type $0
+fn cmp(I I I)->I ~ 0:
+  (if (== $1 $2) 0
+    (let ((t (@ty $0)))
+      (case (@raw.ld4 t)
+        (0 0) ((1 2) (@sgn $1 $2)) ((3 4) (@cmpb $1 $2))
+        (16 (@cmpt t $1 $2 0 (@raw.ld4 (wadd t 4))))
+        (17 (let ((a (@raw.ld8 $1)) (b (@raw.ld8 $2))) (if (!= a b) (@sgn a b) (@cmp (@kid t a) (@raw.ld8 (wadd $1 8)) (@raw.ld8 (wadd $2 8))))))
+        (18 (@cmpl (@kid t 0) (@kid t 0) (@at $1) (@at $2) (@min (@len $1) (@len $2)) (@sgn (@len $1) (@len $2))))
+        (_ (@cmpl (@kid t 0) (@kid t 1) (@at $1) (@at $2) (wmul 2 (@min (@len $1) (@len $2))) (@sgn (@len $1) (@len $2)))))))
+fn cmpt(I I I I I)->I ~ 0:
+  (if (>= $3 $4) 0
+    (let ((c (@cmp (@kid $0 $3) (@raw.ld8 (wadd $1 (wmul $3 8))) (@raw.ld8 (wadd $2 (wmul $3 8)))))) (if (!= c 0) c (@cmpt $0 $1 $2 (wadd $3 1) $4))))
+; $4 words at $2 and $3, of type $0 and $1 by turns; $5 if all are equal
+fn cmpl(I I I I I I)->I ~ 0:
+  (if (<= $4 0) $5 (let ((c (@cmp $0 (@raw.ld8 $2) (@raw.ld8 $3)))) (if (!= c 0) c (@cmpl $1 $0 (wadd $2 8) (wadd $3 8) (wsub $4 1) $5))))
+
+; ---- maps: $0 is the type of the map ----
+; place of key $2 between pairs $3 and $4 of those at $1, or -1 - the place where it belongs
+fn find(I I I I I)->I ~ 0:
+  (if (>= $3 $4) (wsub -1 $3)
+    (let ((m (ushr (wadd $3 $4) 1)) (c (@cmp $0 (@raw.ld8 (wadd $1 (wmul m 16))) $2)))
+      (if (== c 0) m (if (< c 0) (@find $0 $1 $2 (wadd m 1) $4) (@find $0 $1 $2 $3 m)))))
+fn look(I I I)->I:(@find (@kid (@ty $0) 0) (@at $1) $2 0 (@len $1))
+; address of the value, or 0
+fn mget(I I I)->I:(let ((i (@look $0 $1 $2))) (if (< i 0) 0 (wadd (@at $1) (wadd 8 (wmul i 16)))))
+fn mput(I I I I)->I:
+  (let ((i (@look $0 $1 $2)) (n (@len $1)) (p (@at $1)))
+    (if (>= i 0)
+      (let ((q (@alloc (wmul n 16))) (_a (@raw.copy q p (wmul n 16))) (_b (@raw.st8 (wadd q (wadd 8 (wmul i 16))) $3))) (@seq 0 n q))
+      (let ((k (wmul 16 (wsub -1 i))) (q (@alloc (wadd 16 (wmul n 16)))) (_a (@raw.copy q p k)) (_b (@raw.st8 (wadd q k) $2)) (_c (@raw.st8 (wadd q (wadd k 8)) $3))
+            (_d (@raw.copy (wadd q (wadd k 16)) (wadd p k) (wsub (wmul n 16) k)))) (@seq 0 (wadd n 1) q))))
+fn mdel(I I I)->I:
+  (let ((i (@look $0 $1 $2)) (n (@len $1)) (p (@at $1)))
+    (if (< i 0) $1
+      (let ((k (wmul i 16)) (q (@alloc (wmul n 16))) (_a (@raw.copy q p k)) (_b (@raw.copy (wadd q k) (wadd p (wadd k 16)) (wsub (wmul (wsub n 1) 16) k)))) (@seq 0 (wsub n 1) q))))
+fn mkeys(I)->I:(let ((n (@len $0)) (q (@buf n n 8)) (_a (@keys q (@at $0) n))) (@seq 1 n q))
+fn keys(I I I)->I ~ 0:(if (<= $2 0) 0 (let ((_a (@raw.st8 $0 (@raw.ld8 $1)))) (@keys (wadd $0 8) (wadd $1 16) (wsub $2 1))))
+
+; ---- collector: copies what the stack and the server state still reach into the other half ----
+; A frame holds its values, by type, from address + 24; the word at + 16 says where its list of types is: count u32, then one u32 each.
+fn half(I)->I:(@G (if (== $0 0) 0x4000000 0x204000000))
+fn gc()->I:
+  (let ((a (@g 0)) (top (@raw.hp)) (h (if (== a (@half 0)) 1 0)) (b (@half h))
+        (n (band (wadd (wsub top a) 65535) -65536)) (f (@map 0 (wadd n 0x100000000) 0x1042)))
+    (if (< f 0) (@trap 11)
+      (let ((_a (@sg 80 a)) (_b (@sg 88 top)) (_c (@sg 64 f)) (_d (@sg 72 (wadd f n))) (_e (@sg 0 b)) (_f (@raw.sethp b)) (_g (@sg 120 (wadd b 0x1fbf00000)))
+            (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_i (@frames (@raw.fp)))
+            (_j (@raw.svc 73 f (wadd n 0x100000000) 0 0 0)) (_k (@map a n 0x1052)) (l (wsub (@raw.hp) b)))
+        (@raw.setlim (wadd b (@min 0x1fb000000 (wadd l (if (< l 0x4000000) 0x4000000 l))))))))
+fn map(I I I)->I:(@sys6 197 $0 $1 3 $2 -1)
+fn frames(I)->I ~ 0:
+  (if (== $0 0) 0
+    (let ((d (@G (@raw.ld8 (wadd $0 16)))) (_a (if (== d (@raw.base)) 0 (@roots (wadd $0 24) (wadd d 4) (@raw.ld4 d))))) (@frames (@raw.ld8 $0))))
+fn roots(I I I)->I ~ 0:
+  (if (<= $2 0) 0 (let ((_a (@raw.st8 $0 (@gcv (@raw.ld4 $1) (@raw.ld8 $0))))) (@roots (wadd $0 8) (wadd $1 4) (wsub $2 1))))
+fn old(I)->B:(& (>= $0 (@g 80)) (< $0 (@g 88)))
+; where the table keeps the new place of what was at $0
+fn fwd(I)->I:(wadd (@g 64) (wsub (band $0 -8) (@g 80)))
+fn gcv(I I)->I ~ 0:
+  (let ((t (@ty $0)))
+    (case (@raw.ld4 t)
+      ((0 1 2) $1)
+      ((3 4) (@gcq 1 0 0 $1))
+      (16 (@gct t $1 (@raw.ld4 (wadd t 4))))
+      (17 (if (== (@old $1) false) $1
+            (let ((n (@raw.ld8 (@fwd $1))))
+              (if (!= n 0) n
+                (let ((p (@alloc 16)) (_a (@raw.st8 (@fwd $1) p)) (k (@raw.ld8 $1)) (_b (@raw.st8 p k)) (_c (@raw.st8 (wadd p 8) (@gcv (@kid t k) (@raw.ld8 (wadd $1 8)))))) p)))))
+      (18 (@gcq 8 (@kid t 0) (@kid t 0) $1))
+      (_ (@gcq 16 (@kid t 0) (@kid t 1) $1))))
+fn gct(I I I)->I ~ 0:
+  (if (== (@old $1) false) $1
+    (let ((n (@raw.ld8 (@fwd $1))))
+      (if (!= n 0) n (let ((p (@alloc (wmul $2 8))) (_a (@raw.st8 (@fwd $1) p)) (_b (@gctk $0 $1 p 0 $2))) p))))
+fn gctk(I I I I I)->I ~ 0:
+  (if (>= $3 $4) 0
+    (let ((o (wmul $3 8)) (_a (@raw.st8 (wadd $2 o) (@gcv (@kid $0 $3) (@raw.ld8 (wadd $1 o)))))) (@gctk $0 $1 $2 (wadd $3 1) $4)))
+; Sequence $3 of elements of $0 bytes. Two values with one place and length, or one buffer, stay one: entries [value][new place][next].
+fn gcq(I I I I)->I ~ 0:
+  (if (== (@len $3) 0) 0
+    (let ((p (@at $3)))
+      (if (== (@old p) false) $3
+        (let ((own (ushr $3 63)) (key (if (== own 1) (bor (shl 1 63) (band $3 0x3ffffffff)) $3)) (h (@chain (@raw.ld8 (@fwd p)) key)))
+          (if (!= h 0) (@seq own (@len $3) h)
+            (let ((n (if (== own 1) (@used $3) (@len $3))) (r (if (== own 1) (@room $3) 0)) (r2 (if (<= r (wmul n 2)) r (if (< n 8) 8 n)))
+                  (q (if (== own 1) (@buf r2 n $0) (@alloc (wmul n $0)))) (e (@g 72)) (_a (@sg 72 (wadd e 24)))
+                  (_b (@raw.st8 e key)) (_c (@raw.st8 (wadd e 8) q)) (_d (@raw.st8 (wadd e 16) (@raw.ld8 (@fwd p)))) (_e (@raw.st8 (@fwd p) e))
+                  (_f (@raw.copy q p (wmul n $0))) (_g (if (== $0 1) 0 (@gcl $1 $2 q (ushr (wmul n $0) 3)))))
+              (@seq own (@len $3) q)))))))
+fn chain(I I)->I ~ 0:(if (== $0 0) 0 (if (== (@raw.ld8 $0) $1) (@raw.ld8 (wadd $0 8)) (@chain (@raw.ld8 (wadd $0 16)) $1)))
+fn gcl(I I I I)->I ~ 0:
+  (if (<= $3 0) 0 (let ((_a (@raw.st8 $2 (@gcv $0 (@raw.ld8 $2))))) (@gcl $1 $0 (wadd $2 8) (wsub $3 1))))
+
+; ---- the end of a run ----
+fn quit(I)->I:(@raw.svc 1 $0 0 0 0 0)
+fn wall(I I I)->I ~ 0:
+  (if (<= $2 0) 0 (let ((k (@raw.svc 4 $0 $1 $2 0 0))) (if (> k 0) (@wall $0 (wadd $1 k) (wsub $2 k)) (if (== k -4) (@wall $0 $1 $2) (if (== k 0) -28 k)))))
+fn say(I S)->I:(let ((w (@raw.ws $1))) (@wall $0 (@at w) (@len w)))
+fn TRAPS(I)->S:
+  (case $0
+    (1 "E_OVERFLOW: i64 overflow") (2 "E_DIV_ZERO: division by zero") (3 "E_PRECONDITION: precondition violated") (4 "E_POSTCONDITION: postcondition violated")
+    (5 "E_LOOP_INVARIANT: loop invariant violated") (6 "E_DEC_NEGATIVE: termination measure < 0") (7 "E_DEC_NOT_DECREASING: termination measure did not decrease")
+    (8 "E_TEST_ASSERT: assertion failed") (9 "E_STACK: too many nested calls") (10 "E_HOLE_REACHED: unfilled typed hole reached at runtime")
+    (11 "E_HEAP_LIMIT: out of memory") (_ "E_HEAP_LIMIT: byte sequence exceeds 256 MiB"))
+fn trap(I)->I:(let ((_l (@raw.setlim -1)) (_a (@say 2 (@TRAPS $0))) (_b (@say 2 "\n"))) (@quit 3))
+fn utrap(I)->I:(let ((_a (@say 2 "E_TRAP: ")) (_b (@wall 2 (@at $0) (@len $0))) (_c (@say 2 "\n"))) (@quit 3))
+
+; ---- system calls (macOS, ARM64) ----
+fn sys6(I I I I I I)->I:(@raw.svc $0 $1 $2 $3 $4 $5)
+fn sc(I I I I)->I:(@raw.svc $0 $1 $2 $3 0 0)
+fn bcat(Bytes Bytes)->Bytes:(bytes_concat $0 $1)
+fn by(S)->Bytes:(str_to_bytes $0)
+; name for the system: text and a zero byte
+fn cs(Bytes)->Bytes:(@bcat $0 b"00")
+fn cs1(S)->Bytes:(@cs (@by $0))
+fn zlen(I I)->I ~ 0:(if (== (@raw.ld1 (wadd $0 $1)) 0) $1 (@zlen $0 (wadd $1 1)))
+; the text at an address, copied into a value
+fn mem(I I)->I:(let ((p (@alloc $1)) (_a (@raw.copy p $0 $1))) (@seq 0 $1 p))
+fn zstr(I)->I:(@mem $0 (@zlen $0 0))
+; place in the environment of the entry that starts with the $1 bytes at $0 (name and =), from place $2 on, or 0
+fn envs(I I I)->I ~ 0:(if (== (@raw.ld8 $2) 0) 0 (if (== (@pfx (@raw.ld8 $2) $0 $1) 1) $2 (@envs $0 $1 (wadd $2 8))))
+fn pfx(I I I)->I ~ 0:(if (<= $2 0) 1 (if (!= (@raw.ld1 $0) (@raw.ld1 $1)) 0 (@pfx (wadd $0 1) (wadd $1 1) (wsub $2 1))))
+; address of its text, or 0
+fn genv(I I)->I:(let ((e (@envs $0 $1 (@g 40)))) (if (== e 0) 0 (wadd (@raw.ld8 e) $1)))
+; the same for a constant
+fn env(I)->I:(@genv (@at $0) (@len $0))
+; takes the entry at place $0 out
+fn unenv(I)->I ~ 0:(let ((n (@raw.ld8 (wadd $0 8))) (_a (@raw.st8 $0 n))) (if (== n 0) 0 (@unenv (wadd $0 8))))
+; reads to the end into buffer $1: the value, or -1
+fn slurp(I I)->I ~ 0:
+  (let ((n (@len $1)) (p (@at $1)) (r (@room $1)))
+    (if (== n r)
+      (if (>= n 268435456) (@trap 12) (let ((q (@buf (@min 268435456 (wmul n 2)) n 1)) (_a (@raw.copy q p n))) (@slurp $0 (@seq 1 n q))))
+      (let ((k (@raw.svc 3 $0 (wadd p n) (wsub r n) 0 0)))
+        (if (== k -4) (@slurp $0 $1) (if (< k 0) -1 (if (== k 0) $1 (let ((_a (@raw.st4 (wsub p 8) (wadd n k)))) (@slurp $0 (@seq 1 (wadd n k) p)))))))))
+; all of open file $0; its size is the first guess
+fn whole(I)->I:
+  (let ((s (@raw.svc 339 $0 (@G 2048) 0 0 0)) (z (if (< s 0) 0 (@raw.ld8 (@G 2144)))) (r (if (| (<= z 0) (> z 268435455)) 65536 (wadd z 1)))) (@slurp $0 (@seq 1 0 (@buf r 0 1))))
+fn close(I)->I:(@sc 6 $0 0 0)
+
+; ---- reading: files, and names that start with @ ----
+type OB = (+ () Bytes)
+fn none()->OB:(err OB ())
+fn some1(Bytes)->OB:(if (== (@raw.wb $0) -1) (@none) (ok OB $0))
+fn sl(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((b) b))
+fn b0(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+fn pre(Bytes S)->B:(== (@sl $0 0 (str_len $1)) (@by $1))
+fn ld2(I)->I:(band (@raw.ld4 $0) 65535)
+fn open(Bytes I)->I:(let ((p (@cs $0))) (@sc 5 (@raw.at p) $1 0))
+fn read(S)->OB:
+  (let ((b (@by $0)) (n (bytes_len b)))
+    (if (>= n 1024) (@none)
+      (if (@pre b "@env:")
+        (let ((k (@bcat (@sl b 5 n) b"3d")) (a (@genv (@raw.at k) (bytes_len k)))) (if (== a 0) (@none) (ok OB (@raw.bw (@zstr a)))))
+        (if (== $0 "@exe:") (ok OB (@raw.bw (@ownpath (@G 2048))))
+          (if (== $0 "@rand:32") (if (< (@sc 500 (@G 2048) 32 0) 0) (@none) (ok OB (@raw.bw (@mem (@G 2048) 32))))
+            (if (@pre b "@dir:") (@dir (@sl b 5 n))
+              (if (== $0 "-") (@some1 (@raw.bw (@whole 0)))
+                (let ((f (@open b 0x1000000))) (if (< f 0) (@none) (let ((w (@raw.bw (@whole f))) (_c (@close f))) (@some1 w)))))))))))
+; own path without links: F_GETPATH on the open file
+fn ownpath(I)->I:
+  (let ((p (wadd (@g 48) 16)) (f (@sc 5 p 0x1000000 0)))
+    (if (< f 0) (@zstr p) (let ((r (@sc 92 f 50 $0)) (_c (@close f))) (@zstr (if (< r 0) p $0)))))
+; names in a directory, in byte order, one a line
+fn dir(Bytes)->OB:
+  (let ((f (@open $0 0x1100000)))
+    (if (< f 0) (@none)
+      (let ((l (@ents f (@raw.bw (@seq 0 65536 (@alloc 65536))) (list_new Bytes))) (_c (@close f)) (n (list_len l)) (_s (@sort (@raw.al l) (@alloc (wmul n 8)) n)))
+        (ok OB (fold l b"" @line)))))
+fn line(Bytes Bytes)->Bytes:(bytes_concat (bytes_concat $0 $1) b"0a")
+fn ents(I Bytes [Bytes])->[Bytes] ~ 0:
+  (let ((k (@raw.svc 344 $0 (@raw.at $1) 65536 (@G 2040) 0))) (if (<= k 0) $2 (@ents $0 $1 (@ent $1 0 k $2))))
+; entry: 16 bytes, its length u16, length of the name u16, kind u8, name
+fn ent(Bytes I I [Bytes])->[Bytes] ~ 0:
+  (if (>= $1 $2) $3
+    (let ((r (@ld2 (wadd (@raw.at $0) (wadd $1 16)))) (n (@ld2 (wadd (@raw.at $0) (wadd $1 18)))) (m (@raw.bw (@mem (wadd (@raw.at $0) (wadd $1 21)) n))))
+      (@ent $0 (wadd $1 r) $2 (if (| (== m b"2e") (== m b"2e2e")) $3 (list_push $3 m)))))
+; sorts $2 texts at $0 with as much room at $1
+fn sort(I I I)->I ~ 0:
+  (if (< $2 2) 0
+    (let ((h (ushr $2 1)) (k (wmul h 8)) (_a (@sort $0 $1 h)) (_b (@sort (wadd $0 k) $1 (wsub $2 h))) (_c (@raw.copy $1 $0 (wmul $2 8))) (m (wadd $1 k)))
+      (@merge $0 $1 m m (wadd $1 (wmul $2 8)))))
+fn merge(I I I I I)->I ~ 0:
+  (if (== $1 $2) (@raw.copy $0 $3 (wsub $4 $3))
+    (if (== $3 $4) (@raw.copy $0 $1 (wsub $2 $1))
+      (let ((a (@raw.ld8 $1)) (b (@raw.ld8 $3)))
+        (if (<= (@cmpb a b) 0) (let ((_a (@raw.st8 $0 a))) (@merge (wadd $0 8) (wadd $1 8) $2 $3 $4))
+          (let ((_b (@raw.st8 $0 b))) (@merge (wadd $0 8) $1 $2 (wadd $3 8) $4))))))
+
+fn clock()->I:(let ((_a (@sc 116 (@G 2048) 0 0))) (wadd (wmul (@g 2048) 1000) (div (@raw.ld4 (@G 2056)) 1000)))
+fn rand()->I:(let ((_a (@sc 500 (@G 2048) 8 0))) (@g 2048))
+fn emit(S)->I:(if (== $0 "") 0 (let ((_a (@say 1 $0))) (@say 1 "\n")))
+
+; ---- other programs: "@proc:" and the arguments, separated by tabs; $1 is its input, the result its output ----
+type SB = (+ S Bytes)
+fn net(S Bytes)->SB:
+  (let ((b (@by $0)) (n (bytes_len b)))
+    (if (== (@pre b "@proc:") false) (err SB "E_CAPABILITY: unsupported endpoint")
+      (let ((v (@cs (@sl b 6 n))) (w (@raw.bw (@run (@raw.at v) (wadd (@raw.at v) (wsub n 6)) (@raw.at $1) (bytes_len $1)))) (s (@raw.ld4 (@G 2048))))
+        (if (== (@raw.wb w) -1) (err SB "E_IO: cannot start it")
+          (if (== s 0) (ok SB w) (err SB (if (== (bytes_len w) 0) "E_PROC" (@raw.sw (@raw.wb w)))))))))
+; both ends of a pipe: read | write << 32
+fn pipe()->I:(let ((r (@sc 42 0 0 0))) (if (< r 0) r (bor r (shl (@g 96) 32))))
+fn fork()->I:(let ((p (@sc 2 0 0 0))) (if (== (@g 96) 1) 0 p))
+fn run(I I I I)->I:
+  (let ((v (@alloc 520)) (c (@args $0 $1 v 0)) (p (@pipe)) (q (@pipe)) (pr (band p 0xffffffff)) (pw (ushr p 32)) (qr (band q 0xffffffff)) (qw (ushr q 32)))
+    (if (| (== c 0) (| (< p 0) (< q 0))) -1
+      (let ((k (@fork)))
+        (if (== k 0)
+          (let ((_a (@sc 90 pr 0 0)) (_b (@sc 90 qw 1 0)) (_c (@close pr)) (_d (@close pw)) (_e (@close qr)) (_f (@close qw))) (@exec v))
+          (let ((_a (@close pr)) (_b (@close qw)) (_c (@wall pw $2 $3)) (_d (@close pw)) (w (@whole qr)) (_e (@close qr)) (_f (@wait k))) (if (< k 0) -1 w))))))
+fn wait(I)->I ~ 0:(if (== (@raw.svc 7 $0 (@G 2048) 0 0 0) -4) (@wait $0) 0)
+; Splits the text between $0 and $1 at tabs, in place: at most 63 addresses at $2, then 0. Returns how many.
+fn args(I I I I)->I ~ 0:
+  (let ((p (wadd $2 (wmul $3 8))))
+    (if (| (>= $0 $1) (| (== $3 63) (== (@raw.ld1 $0) 0))) (let ((_a (@raw.st8 p 0))) $3)
+      (if (== (@raw.ld1 $0) 9) (@args (wadd $0 1) $1 $2 $3)
+        (let ((e (@word $0 $1)) (_a (@raw.st8 p $0)) (_b (@raw.st1 e 0))) (@args (wadd e 1) $1 $2 (wadd $3 1))))))
+fn word(I I)->I ~ 0:(if (>= $0 $1) $1 (let ((c (@raw.ld1 $0))) (if (| (== c 9) (== c 0)) $0 (@word (wadd $0 1) $1))))
+fn has(I I)->B ~ 0:(let ((c (@raw.ld1 $0))) (if (== c $1) true (if (== c 0) false (@has (wadd $0 1) $1))))
+fn exec(I)->I:
+  (let ((p (@raw.ld8 $0)) (w (@raw.ws "PATH=")) (e (@env w)) (d (@raw.wb b"2f7573722f62696e3a2f62696e3a2f7573722f7362696e3a2f7362696e00")))
+    (if (@has p 47) (let ((_a (@sc 59 p $0 (@g 40)))) (@raw.svc 1 127 0 0 0 0)) (@paths (if (== e 0) (@at d) e) p $0 (@alloc 4096))))
+; tries name $1 in each directory of the list at $0
+fn paths(I I I I)->I ~ 0:
+  (let ((n (@colon $0 0)) (l (@zlen $1 0)))
+    (if (> (wadd n l) 4000) (@raw.svc 1 127 0 0 0 0)
+      (let ((_a (@raw.copy $3 $0 n)) (_b (@raw.st1 (wadd $3 n) 47)) (_c (@raw.copy (wadd $3 (wadd n 1)) $1 (wadd l 1))) (_d (@sc 59 $3 $2 (@g 40))))
+        (if (== (@raw.ld1 (wadd $0 n)) 0) (@raw.svc 1 127 0 0 0 0) (@paths (wadd $0 (wadd n 1)) $1 $2 $3)))))
+fn colon(I I)->I ~ 0:(let ((c (@raw.ld1 (wadd $0 $1)))) (if (| (== c 0) (== c 58)) $1 (@colon $0 (wadd $1 1))))
+
+; ---- writing: a change is on the drive, not in its cache, when it is reported ----
+; F_FULLFSYNC does that; BAIFAI_FS_FLUSH=os stops at the system, which survives a killed process but not a power cut.
+type SO = (+ S B)
+fn errs(I)->S:
+  (case $0
+    (1 "Operation not permitted") (2 "No such file or directory") (5 "Input/output error") (9 "Bad file descriptor") (13 "Permission denied") (17 "File exists")
+    (18 "Cross-device link") (20 "Not a directory") (21 "Is a directory") (22 "Invalid argument") (24 "Too many open files") (27 "File too large")
+    (28 "No space left on device") (30 "Read-only file system") (62 "Too many levels of symbolic links") (63 "File name too long") (66 "Directory not empty")
+    (69 "Disc quota exceeded") (_ (str_concat "error " (i64_to_str $0))))
+; $2 is a negative error number, or 0
+fn bad(S S I)->SO:(err SO (str_concat (str_concat (str_concat $0 ": ") $1) (if (== $2 0) "" (str_concat ": " (@errs (wsub 0 $2))))))
+fn osonly()->B:(let ((w (@raw.ws "BAIFAI_FS_FLUSH=")) (o (@raw.ws "os")) (e (@env w))) (if (== e 0) false (if (== (@zlen e 0) 2) (== (@raw.cmp e (@at o) 2) 0) false)))
+fn flush(I)->I:
+  (if (@osonly) (@sc 95 $0 0 0) (let ((r (@sc 92 $0 51 0))) (if (| (== r -45) (| (== r -22) (== r -25))) (@sc 95 $0 0 0) r)))
+; contents reach the drive no later than anything flushed after them: F_BARRIERFSYNC
+fn order(I)->I:(if (@osonly) (@flush $0) (if (== (@sc 92 $0 85 0) 0) 0 (@flush $0)))
+; rename that fails instead of overwriting
+fn renx(I I)->I:
+  (let ((r (@raw.svc 488 -2 $0 -2 $1 4)))
+    (if (| (== r -45) (| (== r -22) (== r -78))) (let ((l (@sc 9 $0 $1 0)) (_u (if (== l 0) (@sc 10 $0 0 0) 0))) l) r))
+; One step of a change: a system call, or 1001 flush, 1002 order, 1003 rename to a free name. Test builds replace `step` with `fault.step`.
+fn act(I I I I)->I:(case $0 (1001 (@flush $1)) (1002 (@order $1)) (1003 (@renx $1 $2)) (_ (@sc $0 $1 $2 $3)))
+fn step(I I I I)->I:(@act $0 $1 $2 $3)
+fn lstat(Bytes)->I:(@sc 340 (@raw.at $0) (@G 2048) 0)
+fn isdir()->B:(== (band (@raw.ld4 (@G 2052)) 61440) 16384)
+fn okp(Bytes)->B:
+  (let ((n (bytes_len $0))) (if (| (== n 0) (>= n 984)) false (if (== (@b0 $0 0) 64) false (== (@word0 (@raw.at $0) n) n))))
+fn word0(I I)->I:(@z0 $0 0 $1)
+fn z0(I I I)->I ~ 0:(if (>= $1 $2) $2 (if (== (@raw.ld1 (wadd $0 $1)) 0) $1 (@z0 $0 (wadd $1 1) $2)))
+; directory that holds the last name; a slash at the end belongs to the name
+fn trim(Bytes I)->I ~ 0:(if (<= $1 1) $1 (if (== (@b0 $0 (- $1 1)) 47) (@trim $0 (- $1 1)) $1))
+fn cut(Bytes I)->I ~ 0:(if (<= $1 0) 0 (if (== (@b0 $0 (- $1 1)) 47) $1 (@cut $0 (- $1 1))))
+fn parent(Bytes)->Bytes:(let ((n (@cut $0 (@trim $0 (bytes_len $0))))) (if (== n 0) b"2e" (@sl $0 0 (@trim $0 n))))
+fn odir(Bytes)->I:(@open $0 0x1100000)
+; Flushes the directory that was open before the change, and its successor if the path at $1 now leads elsewhere.
+fn flushd(I I)->I:
+  (let ((r (@step 1001 $0 0 0)) (a (@sc 339 $0 (@G 2048) 0)) (b (@sc 338 $1 (@G 2304) 0)))
+    (if (< r 0) r
+      (if (| (< a 0) (< b 0)) 0
+        (if (& (== (@g 2056) (@g 2312)) (== (@raw.ld4 (@G 2048)) (@raw.ld4 (@G 2304)))) 0
+          (let ((f (@sc 5 $1 0x1100000 0))) (if (< f 0) 0 (let ((q (@flush f)) (_c (@close f))) q)))))))
+fn fin(I Bytes)->SO:
+  (let ((d (@cs $1)) (e (@flushd $0 (@raw.at d))) (_c (@close $0))) (if (< e 0) (@bad "E_UNSURE" "named, but a power cut may undo it" e) (ok SO true)))
+fn tmp(Bytes S)->Bytes:
+  (let ((n (wadd (@g 104) 1)) (_s (@sg 104 n))) (@cs (@bcat $0 (@by (str_concat (str_concat $1 (i64_to_str (@sc 20 0 0 0))) (str_concat "." (i64_to_str n)))))))
+fn new(Bytes I)->(* I Bytes) ~ 0:
+  (let ((t (@tmp $0 "/.w")) (f (@step 5 (@raw.at t) 0x1000a01 438))) (if (& (== f -17) (> $1 1)) (@new $0 (- $1 1)) (tup f t)))
+fn wsteps(I I I)->I ~ 0:
+  (if (<= $2 0) 0 (let ((k (@step 4 $0 $1 $2))) (if (> k 0) (@wsteps $0 (wadd $1 k) (wsub $2 k)) (if (== k -4) (@wsteps $0 $1 $2) (if (== k 0) -28 k)))))
+fn write(S Bytes B)->SO:
+  (let ((b (@by $0)) (n (bytes_len b)) (d (== (@b0 b (- n 1)) 47)))
+    (if (| (== (@okp b) false) (& d (> (bytes_len $1) 0))) (@bad "E_PATH" "not a writable path" 0)
+      (let ((p (@cs b)) (dir (@parent b)))
+        (if (if $2 false (== (@lstat p) 0)) (ok SO false)
+          (let ((f (@odir dir))) (if (< f 0) (@bad "E_IO" "parent directory" f) (if d (@mkd f dir p $2) (@file f dir p $1 $2))))))))
+fn mkd(I Bytes Bytes B)->SO:
+  (let ((r (@step 136 (@raw.at $2) 511 0)))
+    (if (>= r 0) (@fin $0 $1)
+      (let ((s (@sc 338 (@raw.at $2) (@G 2048) 0)) (h (if (< s 0) false (@isdir))) (_c (@close $0))) (if (& (== r -17) (| h (== $3 false))) (ok SO $3) (@bad "E_IO" "make directory" r)))))
+fn file(I Bytes Bytes Bytes B)->SO:
+  (let ((t (@new $1 100)) (f (.0 t)))
+    (if (< f 0) (let ((_c (@close $0))) (@bad "E_IO" "create" f))
+      (let ((a (@wsteps f (@raw.at $3) (bytes_len $3))) (b (if (< a 0) a (@step 1002 f 0 0))) (c (@close f)) (d (if (< b 0) b c))
+            (e (if (< d 0) d (@step (if $4 128 1003) (@raw.at (.1 t)) (@raw.at $2) 0))))
+        (if (>= e 0) (@fin $0 $1)
+          (let ((_u (@sc 10 (@raw.at (.1 t)) 0 0)) (_c (@close $0))) (if (& (== e -17) (== $4 false)) (ok SO false) (@bad "E_IO" "write; the name is unchanged" e)))))))
+fn rename(S S)->SO:
+  (let ((a (@by $0)) (b (@by $1)))
+    (if (| (== (@okp a) false) (== (@okp b) false)) (@bad "E_PATH" "not a writable path" 0)
+      (let ((p (@cs a)) (q (@cs b)) (da (@parent a)) (db (@parent b)))
+        (if (== (@lstat p) -2) (ok SO false)
+          (if (== a b) (@bad "E_EXISTS" "target name is taken" 0)
+            (let ((f (@odir da)) (g (@odir db)))
+              (if (| (< f 0) (< g 0)) (let ((_a (@close f)) (_b (@close g))) (@bad "E_IO" "parent directory" (if (< f 0) f g)))
+                (let ((r (@step 1003 (@raw.at p) (@raw.at q) 0)) (z (@ren2 r f g da db p)) (_a (@close f)) (_b (@close g))) z))))))))
+fn ren2(I I I Bytes Bytes Bytes)->SO:
+  (if (< $0 0)
+    (if (| (== $0 -17) (== $0 -66)) (@bad "E_EXISTS" "target name is taken" 0) (if (if (== $0 -2) (== (@lstat $5) -2) false) (ok SO false) (@bad "E_IO" "rename" $0)))
+    (let ((a (@cs $3)) (b (@cs $4)) (e (@flushd $2 (@raw.at b))) (h (if (| (< e 0) (== $3 $4)) e (@flushd $1 (@raw.at a)))))
+      (if (< h 0) (@bad "E_UNSURE" "renamed, but a power cut may undo it" h) (ok SO true))))
+; One file, link or empty directory. The removal is not flushed: a power cut may bring the name back.
+fn remove(S)->SO:
+  (let ((b (@by $0)))
+    (if (== (@okp b) false) (@bad "E_PATH" "not a writable path" 0)
+      (let ((p (@cs b)) (s (@lstat p)) (d (@isdir)))
+        (if (< s 0) (if (| (== s -2) (== s -20)) (ok SO false) (@bad "E_IO" "remove" s))
+          (let ((r (@step (if d 137 10) (@raw.at p) 0 0)))
+            (if (>= r 0) (ok SO true) (if (== r -2) (ok SO false) (if (| (== r -66) (== r -17)) (@bad "E_NOT_EMPTY" "directory has entries" 0) (@bad "E_IO" "remove" r)))))))))
+
+; ---- test builds: BF_FS_FAULT="n mode" acts on the n-th step of the process, counted from 1 ----
+; k kills it before the step, a after it, e fails the step with EIO and leaves the disk alone, x first runs the shell command in BF_FS_RUN and
+; waits: all it does lands exactly between two steps of this process. BF_FS_COUNT=path gets the number of steps at the end.
+fn die()->I:(@sc 37 (@sc 20 0 0 0) 9 0)
+fn fault.step(I I I I)->I:
+  (let ((n (wadd (@g 112) 1)) (_a (@sg 112 n)) (w (@raw.ws "BF_FS_FAULT=")) (e (@env w)) (m (if (== e 0) 0 (@mode e 0 n))) (_k (if (== m 107) (@die) 0)) (_x (if (== m 120) (@fault.run w) 0)))
+    (if (== m 101) -5 (let ((r (@act $0 $1 $2 $3)) (_d (if (== m 97) (@die) 0))) r)))
+; the letter after number $2 and a space, 0 after another number
+fn mode(I I I)->I ~ 0:
+  (let ((c (@raw.ld1 $0))) (if (& (>= c 48) (<= c 57)) (@mode (wadd $0 1) (wadd (wmul $1 10) (wsub c 48)) $2) (if (& (== $1 $2) (== c 32)) (@raw.ld1 (wadd $0 1)) 0)))
+; the command chooses its own fault
+fn fault.run(I)->I:
+  (let ((_u (@unenv (@envs (@at $0) (@len $0) (@g 40)))) (w (@raw.ws "BF_FS_RUN=")) (c (@env w)) (s (@raw.wb b"2f62696e2f73680000000000")) (o (@raw.wb b"2d630000")) (v (@alloc 32))
+        (_a (@raw.st8 v (@at s))) (_b (@raw.st8 (wadd v 8) (@at o))) (_c (@raw.st8 (wadd v 16) c)) (_d (@raw.st8 (wadd v 24) 0)))
+    (if (== c 0) 0 (let ((k (@fork))) (if (== k 0) (@exec v) (@wait k)))))
+fn fault.quit(I)->I:
+  (let ((n (@g 112)) (t (i64_to_str n)) (w (@raw.ws "BF_FS_COUNT=")) (e (@env w)))
+    (if (| (== e 0) (== n 0)) (@raw.svc 1 $0 0 0 0 0) (let ((f (@sc 5 e 0x601 438)) (_a (@say f t))) (@raw.svc 1 $0 0 0 0 0))))
+
+; ---- the program ----
+fn argv(I I [S])->[S] ~ 0:(if (>= $0 $1) $2 (@argv (wadd $0 1) $1 (list_push $2 (@raw.sw (@zstr (@raw.ld8 (wadd (@g 32) (wmul $0 8))))))))
+fn out(I Bytes)->I:(@wall $0 (@raw.at $1) (bytes_len $1))
+; the files a program returns: directories as needed, then a temporary name and a rename. 0 or an error number.
+fn apply([(* S Bytes)] I)->I ~ 0:
+  (match (list_get $0 $1) ((_) 0) ((x) (let ((r (@save (@by (.0 x)) (.1 x)))) (if (< r 0) r (@apply $0 (wadd $1 1))))))
+fn save(Bytes Bytes)->I:
+  (let ((_d (@dirs $0 1)) (t (@tmp $0 ".tmp.")) (p (@cs $0)) (f (@sc 5 (@raw.at t) 0x1000a01 420)))
+    (if (< f 0) f
+      (let ((a (@out f $1)) (b (@sc 95 f 0 0)) (c (@close f)) (e (@min a (@min b c))) (r (if (< e 0) e (@sc 128 (@raw.at t) (@raw.at p) 0))) (_u (if (< r 0) (@sc 10 (@raw.at t) 0 0) 0))) r)))
+fn dirs(Bytes I)->I ~ 0:
+  (let ((c (@b0 $0 $1))) (if (< c 0) 0 (let ((_m (if (== c 47) (@mkdir (@sl $0 0 $1)) 0))) (@dirs $0 (wadd $1 1)))))
+fn mkdir(Bytes)->I:(let ((p (@cs $0))) (@sc 136 (@raw.at p) 493 0))
+fn main()->I ~ 0:
+  (let ((_a (@raw.st8 (@G 2048) 1)) (_b (@raw.st8 (@G 2056) 0)) (_c (@raw.st8 (@G 2064) 0)) (_s (@sc 46 25 (@G 2048) 0)) (a (@argv 0 (@g 24) (list_new S))))
+    (if (& (@raw.has) (== (get_or a 1 "") "serve")) (let ((_i (@raw.init))) (@serve b"" 0))
+      (let ((r (@raw.cli a)) (e (@apply (.1 r) 0)) (_e (if (< e 0) (@say 2 "E_IO: atomic write failed\n") 0)) (_o (@out 1 (.2 r))) (_p (@out 2 (.3 r)))) (if (< e 0) 1 (.0 r)))))
+; Lines of input, one at a time: $0 what was read, $1 where the next line starts.
+fn serve(Bytes I)->I ~ 0:
+  (let ((n (bytes_len $0)) (k (@nl (wadd (@raw.at $0) $1) (wadd (@raw.at $0) $1) (wadd (@raw.at $0) n))))
+    (if (> k 0) (if (@one (@sl $0 $1 (wadd $1 k))) (@serve $0 (wadd $1 k)) 0)
+      (let ((s (@spare (@raw.wb $0))) (r (if s $0 (@sl $0 $1 n))) (m (@raw.bw (@more (@raw.wb r)))) (o (if s $1 0)))
+        (if (== (bytes_len m) (bytes_len r)) (if (> n $1) (let ((_o (@one (@sl $0 $1 n)))) 0) 0) (@serve m o)))))
+fn one(Bytes)->B:(let ((r (@raw.line (@raw.sw (@raw.wb $0)))) (e (@apply (.0 r) 0)) (_o (if (< e 0) 0 (@out 1 (.1 r))))) (>= e 0))
+fn spare(I)->B:(@fits $0 (@len $0) (wadd (@len $0) 4096))
+; what one read of the input adds to $0
+fn more(I)->I ~ 0:
+  (let ((n (@len $0)) (s (@spare $0)) (r (if s (@room $0) (if (> n 134217728) (@trap 12) (if (< n 32768) 65536 (wmul n 2))))) (p (if s (@at $0) (@buf r n 1))) (_c (if s 0 (@raw.copy p (@at $0) n)))
+        (k (@raw.svc 3 0 (wadd p n) (wsub r n) 0 0)))
+    (if (== k -4) (@more (@seq 1 n p)) (let ((m (wadd n (if (< k 0) 0 k))) (_u (@raw.st4 (wsub p 8) m))) (@seq 1 m p))))
+; bytes from $0 to the end of the line that starts there, newline included, looking from $1 to $2; 0: no newline
+fn nl(I I I)->I ~ 0:
+  (if (>= $1 $2) 0
+    (let ((x (bxor (@raw.ld8 $1) 0x0a0a0a0a0a0a0a0a)))
+      (if (== (band (band (wsub x 0x0101010101010101) (bxor x -1)) -9187201950435737472) 0) (@nl $0 (wadd $1 8) $2) (@nl1 $0 $1 $2))))
+fn nl1(I I I)->I ~ 0:(if (>= $1 $2) 0 (if (== (@raw.ld1 $1) 10) (wadd (wsub $1 $0) 1) (@nl1 $0 (wadd $1 1) $2)))

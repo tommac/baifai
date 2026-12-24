@@ -63,7 +63,7 @@ Effects: `"diverge"`, `"io.out"`, `"fs.read"`, `"fs.write"`, `"clock"`, `"rand"`
 
 - A name never shows part of a file, and of several processes creating one name exactly one gets true. A path that ends in `/` with empty bytes makes a directory. Parent directories are not created.
 - Errors start with a code: `E_PATH`, `E_EXISTS` (the new name is taken), `E_IO` and `E_NOT_EMPTY` mean nothing changed. `E_UNSURE` means the name is in place but the last flush failed. Without the capability the program traps with `E_CAPABILITY`.
-- Only the C host ([baifai_fs.h](../runtime/baifai_fs.h)) writes to a disk. `BAIFAI_FS_FLUSH=os` skips the drive's own cache: faster, and safe when the process dies, but not when the power does. `fs_remove` is not flushed.
+- Only programs built with [native.bfc](../toolchain/native.bfc), for macOS on ARM64, write to a disk; the runtime is [native_rt.bfc](../toolchain/native_rt.bfc). `BAIFAI_FS_FLUSH=os` skips the drive's own cache: faster, and safe when the process dies, but not when the power does. `fs_remove` is not flushed.
 
 - Contracts (`pre`, `post`, `dec`) MUST be pure (`eff = []`) and terminating.
 - `test` declarations MAY attach `"mocks": {"clock": [...], "rand": [...], "fs": {...}, "net": {...}}`, discharging mocked capability effects deterministically without host permissions.

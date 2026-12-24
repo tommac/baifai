@@ -8,7 +8,7 @@ A database for AI agents, written entirely in BAIFAI, with a request language of
 make dripstone
 ```
 
-This needs `make rebuild` to have run once. The BAIFAI guest compiler builds the source, BAIFAI's own C11 backend lowers it, and the result is linked with BAIFAI's stock host. The build stops on any guest failure. The binary is `target/dripstone/dripstone`.
+This needs a Mac with Apple silicon, and `make rebuild` to have run once. The BAIFAI guest compiler builds the source. BAIFAI's own backend, [native.bfc](../toolchain/native.bfc), then writes the program, together with BAIFAI's own runtime, [native_rt.bfc](../toolchain/native_rt.bfc). No C compiler, assembler or linker takes part. The build stops on any guest failure. The binary is `target/dripstone/dripstone`.
 
 ```bash
 target/dripstone/dripstone ./mydb "put task/1 title='fix login' status=open"
@@ -95,25 +95,26 @@ Every 512 commits or 1 MB, the log is merged into sorted files and a new log sta
 
 ## What is not BAIFAI
 
-BAIFAI cannot yet produce a program without C. Underneath this database are:
+The database, its tests, the backend that turns them into programs and the runtime inside those programs are all BAIFAI. There is no C, and nothing is linked in: the program talks to macOS directly. What remains outside:
 
-- BAIFAI's own runtime: [baifai_shim.c](../runtime/baifai_shim.c) (224 lines), [baifai_rt.h](../runtime/baifai_rt.h) (732 lines) and [baifai_fs.h](../runtime/baifai_fs.h) (194 lines), plus a C compiler.
-- One system tool, `/bin/sleep`, used by `wait`. Reading and writing no longer start any other program.
+- **To build:** `make`, a few shell tools, and BAIFAI's bootstrap host `target/release/baifai`, which is written in Rust. It runs the guest compiler, checks its output against its own, and runs the backend once on itself. The program that comes out must then write exactly the same program.
+- **To run:** `/bin/sleep`, used by `wait`. [feedback.json](feedback.json) proposes the BAIFAI change that would remove it.
 
-[feedback.json](feedback.json) proposes the BAIFAI changes that would remove both.
+The backend writes programs for macOS on ARM64 and nothing else. The C it replaced could in principle have been built for Linux, though that was never tried.
 
 ## Guarantees and limits
 
-- **A reply to a write means it is on the drive.** On macOS that includes flushing the drive's own cache; on Linux it is `fsync` on the file and its directory. Every point where a process can die or a disk call can fail is tested. A real power cut is not, and the Linux path has never run.
+- **A reply to a write means it is on the drive.** That includes flushing the drive's own cache. Every point where a process can die or a disk call can fail is tested. A real power cut is not.
 - `BAIFAI_FS_FLUSH=os` makes a write about ten times faster. Commits then survive a crash of the process, but a power cut can lose the latest ones.
 - Every file has a checksum. Log and manifest checksums are verified when read. Data files are verified by `check` and before each merge, **not on each read**.
-- **Each process keeps the whole store in memory.** A 29 MB store used 435 MB.
+- **Each process keeps the whole store in memory.** A 35 MB store used 100 MB after opening it and counting its documents, and up to 253 MB while loading.
 - The commit that triggers a merge waits for it: up to 1.2 seconds while loading 20,000 documents, and longer for larger stores.
 - If BAIFAI traps, the process exits and the client must restart it. On a full disk it may also exit without replying. In both cases stored data stays intact. Send an `id` so that a retry cannot write twice.
 - Limits: names 512 bytes, requests 32 MB and 100,000 ops, JSON depth 64, branches 16 deep, vectors 4,096 numbers.
 - `scan` filters, sorts and totals, and `near`, read every candidate: there are no secondary indexes. A value over about 1 KB is cut in a `scan` row; read it with `get`.
 - No network listener, user accounts or encryption. File permissions are the only access control.
-- Built and tested only on macOS on Apple silicon.
+- Runs only on macOS on Apple silicon.
+- The backend is new. It is tested against BAIFAI's virtual machine, not proved correct.
 - `baifai verify` does not certify the whole program. Of 384 functions it proves 18, finds no fault in 147 and reports 219 counterexamples: 204 overflows and 15 recursions that do not shrink, at argument values the program never passes on purpose. Hostile requests, including the largest and smallest integers, triggered none of them.
 
 ## Tests
@@ -133,9 +134,11 @@ make dripstone-check
 | query | random filters, totals, orders and groups, checked against a model |
 | lfuzz, fuzz, proto | damaged programs and requests; every op, MCP and errors against exact replies |
 
-All 32 cases pass. Of 21 bugs planted in the language, 17 were caught at first; cases were added and all 21 are caught now. All nine planted in the storage code are caught. One of them, deleting an old log without renaming it first, loses a write that was reported as done; until `order` was added it was caught in only 1 of 10 runs. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
+All 32 cases pass on the C-free build, in about 30 seconds; the C build took 59. Of 21 bugs planted in the language, 17 were caught at first; cases were added and all 21 are caught now. All nine planted in the storage code are caught, on this build too. One of them, deleting an old log without renaming it first, loses a write that was reported as done; until `order` was added it was caught in only 1 of 10 runs. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
 
-A separate comparison outside this repository ran 23,472 random statements on this build against an independent model, with no difference. Some of them put a version check in the wrong place, and each of those was refused. It had found four real faults on the way, among them sort keys that were always empty.
+`make backend-check` tests the backend and runtime ([native.bfc](../tests/native.bfc)): the answers must match the virtual machine's, 27 programs must stop with the right error, and values must survive repeated memory collection. Of 14 bugs planted there it catches 12. The other two only waste memory. Outside this repository, 570 random programs were run on the virtual machine and as machine code, normally and while collecting memory after every kilobyte. One differed: slicing a text in the middle of a character. The C runtime had the same fault. It is fixed, and that program now agrees.
+
+A separate comparison outside this repository ran 52,043 random statements on this build against an independent model, with no difference. Some of them put a version check in the wrong place, and each of those was refused. Earlier runs had found four real faults, among them sort keys that were always empty.
 
 ### Agents writing it from the manual
 
@@ -168,18 +171,19 @@ The models come from one family and the data held only 12 tickets. On larger dat
 
 ## Speed
 
-Apple M4 Pro, 20,000 documents of about 25 words, medians over three runs on a machine busy with other work. SQLite 3 runs inside the measuring process with an FTS5 index, in WAL mode with `synchronous=full`. Dripstone is a separate process behind a pipe.
+Apple M4 Pro, 20,000 documents of about 25 words. Each cell shows the lowest and highest of three runs, on a machine busy with other work. SQLite 3 runs inside the measuring process with an FTS5 index, in WAL mode with `synchronous=full` and `fullfsync=on`. Dripstone is a separate process behind a pipe. "C build" is the same source built the old way, through C and `cc -O2`.
 
-| | Dripstone | SQLite |
-|---|---:|---:|
-| Load, documents per second | 1,729 to 1,835 | 108,081 |
-| One `get` | 115 to 174 µs | 5 µs |
-| `scan`, 50 rows | 377 to 647 µs | 16 µs |
-| Filter all documents | 130 to 140 ms | 3.3 ms |
-| Count in groups | 115 ms | 5.2 ms |
-| `find`, one word | 548 to 1,080 µs | 165 µs |
-| One write, safe against a power cut | 5.1 ms | 0.41 ms |
-| One write, safe against a crash only | 0.31 to 0.65 ms | 0.05 ms |
-| Disk | 29 MB | not measured |
+| | Dripstone | C build | SQLite |
+|---|---:|---:|---:|
+| Load, documents per second | 1,888 to 6,131 | 646 to 1,777 | 26,020 to 42,646 |
+| One `get` | 50 to 134 µs | 111 to 302 µs | 6 to 7 µs |
+| `scan`, 50 rows | 165 to 501 µs | 462 to 966 µs | 70 to 76 µs |
+| Filter all documents | 43 to 60 ms | 177 to 303 ms | 4.9 to 5.4 ms |
+| Count in groups | 38 to 57 ms | 191 to 524 ms | 7.2 to 9.0 ms |
+| `find`, one word | 245 to 561 µs | 889 to 1,535 µs | 193 to 206 µs |
+| One write, safe against a power cut | 5.4 to 6.2 ms | 6.0 to 6.7 ms | 0.40 to 1.81 ms |
+| One write, safe against a crash only | 0.32 to 0.67 ms | 0.55 to 0.59 ms | not measured |
+| Peak memory while loading | 253 MB | 544 MB | not measured |
+| Disk | 35 MB | 35 MB | 13 MB |
 
-SQLite is much faster at everything measured. A safe write is slow because each commit is a new file with its own directory entry to flush, where SQLite appends to one that is already open. Send many statements in one request.
+Loading was measured without flushing the drive cache, except for SQLite. SQLite is still faster at everything measured. A safe write is slow because each commit is a new file with its own directory entry to flush, where SQLite appends to one that is already open. Send many statements in one request.

@@ -150,15 +150,14 @@ beacon-native: standalone
 	$(PYTHON) -B baifaiWbServer/package.py "$(NATIVE_SITE)" "$(NATIVE_BUNDLE)"
 	$(PYTHON) -B native/linux/build.py "$(NATIVE_BUNDLE)"
 
-# Dripstone (dripstone/README.md): the guest compiles it, BAIFAI's own C11 backend lowers it, and BAIFAI's stock host runs it.
+# Dripstone (dripstone/README.md): the guest compiles it, and BAIFAI's own backend (toolchain/native.bfc) turns the result and BAIFAI's own
+# runtime (toolchain/native_rt.bfc) into a program. No C compiler, assembler or linker takes part. It writes programs for macOS on ARM64 only.
 # Needs target/release/baifai and $(OUT)/rebuilt.bf from `make rebuild`. Any guest failure or mismatch stops the build.
-comma := ,
 DRIP := target/dripstone
-DRIP_CC := $(CC) -O2 -std=gnu11 -Iruntime
-DRIP_LD := $(if $(filter Darwin,$(shell uname)),-Wl$(comma)-U$(comma)_bf_bridge_dispatch -Wl$(comma)-stack_size$(comma)0x20000000)
-DRIP_HOST := runtime/baifai_shim.c runtime/baifai_rt.h runtime/baifai_fs.h
-GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --json
-.PHONY: dripstone dripstone-check dripstone-grade files-check
+NATIVE := $(DRIP)/native $(DRIP)/native_rt.bf
+GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --max-steps 3000000000 --json
+NATIVE_BUILD = $(DRIP)/native $(1) $(2) $(DRIP)/native_rt.bf $@.new && chmod +x $@.new && mv $@.new $@
+.PHONY: dripstone dripstone-check dripstone-grade files-check backend-check
 dripstone: $(DRIP)/dripstone
 
 dripstone-check: $(DRIP)/dripstone $(DRIP)/fault $(DRIP)/check
@@ -174,41 +173,39 @@ dripstone-grade: $(DRIP)/dripstone $(DRIP)/grade
 files-check: $(DRIP)/files $(DRIP)/files_fault
 	BAIFAI_FS_FLUSH=os $(DRIP)/files
 
-$(DRIP)/dripstone $(DRIP)/check: $(DRIP)/%: dripstone/%.bfc $(DRIP)/aot $(DRIP_HOST)
-	$(call GUEST_BUILD,$<,$@.bf)
-	$(BAIFAI) run $@.bf --max-steps 50000000 --no-cache --json
-	$(DRIP)/aot --lib $@.bf bf_driver $@.c
-	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+# The backend and runtime: the answers the virtual machine gives, every trap, deep recursion and memory collected many times over.
+backend-check: $(DRIP)/native_test
+	$(DRIP)/native_test
 
-$(DRIP)/grade: bench/dripstone/grade.bfc $(DRIP)/aot $(DRIP_HOST)
-	$(call GUEST_BUILD,$<,$@.bf)
-	$(DRIP)/aot --lib $@.bf bf_driver $@.c
-	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+$(DRIP)/dripstone.bf $(DRIP)/check.bf: $(DRIP)/%.bf: dripstone/%.bfc
+$(DRIP)/grade.bf: bench/dripstone/grade.bfc
+$(DRIP)/files.bf: tests/files.bfc
+$(DRIP)/native_test.bf: tests/native.bfc
+$(DRIP)/native.bf $(DRIP)/native_rt.bf: $(DRIP)/%.bf: toolchain/%.bfc
+$(DRIP)/dripstone.bf $(DRIP)/check.bf $(DRIP)/grade.bf $(DRIP)/files.bf $(DRIP)/native_test.bf $(DRIP)/native.bf $(DRIP)/native_rt.bf: $(OUT)/rebuilt.bf
+	mkdir -p $(DRIP)
+	$(call GUEST_BUILD,$(filter %.bfc,$^),$@.new)
+	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
+	mv $@.new $@
 
-$(DRIP)/files: tests/files.bfc $(DRIP)/aot $(DRIP_HOST)
-	$(call GUEST_BUILD,$<,$@.bf)
-	$(DRIP)/aot --lib $@.bf bf_driver $@.c
-	$(DRIP_CC) -Wall -Wextra runtime/baifai_shim.c $@.c $(DRIP_LD) -o $@
+$(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test: $(DRIP)/%: $(DRIP)/%.bf $(NATIVE)
+	$(call NATIVE_BUILD,,$<)
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
-$(DRIP)/fault: $(DRIP)/dripstone runtime/baifai_fault.h
-	$(DRIP_CC) -DBF_FS_FAULT runtime/baifai_shim.c $<.c $(DRIP_LD) -o $@
+$(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)
+	$(call NATIVE_BUILD,--fault,$<)
 
-$(DRIP)/files_fault: $(DRIP)/files runtime/baifai_fault.h
-	$(DRIP_CC) -DBF_FS_FAULT runtime/baifai_shim.c $<.c $(DRIP_LD) -o $@
+$(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
+	$(call NATIVE_BUILD,--fault,$<)
 
-# The backend is built from tracked source and must reproduce itself: stage 2 and stage 3 output have to match.
-$(DRIP)/aot: toolchain/c11_aot.bfc runtime/c11_aot_cli.c runtime/baifai_rt.h $(OUT)/rebuilt.bf
-	mkdir -p $@0
-	$(call GUEST_BUILD,$<,$@.bf)
-	{ cat $<; echo; echo 'fn selfhost.compile_wire_to_bf(Bytes)->(+ S Bytes):(ok (str_to_bytes (@compile_bf_to_c11_library $$0 "bf_aot")?))'; } > $@0.bfc
-	$(call GUEST_BUILD,$@0.bfc,$@0.bf)
-	$(BAIFAI) bindgen $@0.bf --targets aot-compiler --out $@0
-	$(DRIP_CC) -w -I$@0 $@0/*.c -o $@1
-	$@1 $@.bf $@1.c
-	$(DRIP_CC) -w runtime/c11_aot_cli.c $@1.c -o $@2
-	$@2 --lib $@.bf bf_aot $@2.c
-	$(DRIP_CC) -w runtime/c11_aot_cli.c $@2.c -o $@3
-	$@3 --lib $@.bf bf_aot $@3.c
-	cmp $@2.c $@3.c
-	mv $@3 $@
+# The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
+$(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc toolchain/native_boot.bfc
+	@test "$$(uname -sm)" = "Darwin arm64" || { echo "toolchain/native.bfc writes programs for macOS on ARM64 only" >&2; exit 1; }
+	{ cat toolchain/native.bfc; sed -e "s/@APP@/$$(xxd -p $(DRIP)/native.bf | tr -d '\n')/" -e "s/@RUNTIME@/$$(xxd -p $(DRIP)/native_rt.bf | tr -d '\n')/" toolchain/native_boot.bfc; } > $@0.bfc
+	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
+	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
+	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
+	chmod +x $@1
+	$@1 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
+	cmp $@1 $@2
+	mv $@1 $@
