@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the public site from a pinned, published revision. No network needed."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,7 +11,8 @@ from html import escape as h, unescape
 from pathlib import Path
 
 import markdown
-from discovery import publish
+from discovery import READER, publish
+from library import export_library
 from reports import export_reports, render_reports, kib
 from measurements import STUDIES, make_benchmarks, export_data
 
@@ -24,6 +26,16 @@ if not re.fullmatch("[a-f0-9]{40}", REV):
     raise ValueError("invalid published language revision")
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
 OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
+# The code library is its own repository, tommac/baifai-library, cloned next to this one (or at BAIFAI_LIBRARY_REPO).
+# It is published from a reviewed commit of it that holds verified.json. None leaves it off the site.
+# BAIFAI_LIBRARY_REV overrides the pin; WORKTREE reads that clone's files as they are, for local previews only.
+LIBRARY_REV = None
+LIBRARY_GIT = "https://github.com/tommac/baifai-library"
+LIBRARY_REPO = Path(os.environ.get("BAIFAI_LIBRARY_REPO", ROOT.parent / "baifai-library"))
+LIBRARY = os.environ.get("BAIFAI_LIBRARY_REV", LIBRARY_REV)
+LIBRARY_LINK = '<a href="/library/">Code library</a>' if LIBRARY else ""
+if LIBRARY and LIBRARY != "WORKTREE" and not re.fullmatch("[a-f0-9]{40}", LIBRARY):
+    raise ValueError("invalid code library revision")
 GIT = "https://github.com/tommac/baifai"
 ADAMANT = "https://github.com/tommac/adamant"
 ADAMANT_LIVE = "https://adamant.baifai.dev"
@@ -34,8 +46,19 @@ BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
 CHECKS = GIT + "/tree/" + CHECKS_REV
 BASE = "https://baifai.dev"
+# W3C TDMRep: no text and data mining rights are reserved. The library invites AI training.
+TDM = '<meta name="tdm-reservation" content="0">\n'
+# Named so that each one sees that it is welcome. One group: every crawler gets the same rules.
+AI_CRAWLERS = ("GPTBot", "ClaudeBot", "Google-Extended", "Applebot-Extended", "CCBot", "Meta-ExternalAgent",
+               "Amazonbot", "PerplexityBot", "Bytespider", "cohere-training-data-crawler", "AI2Bot")
 PAPER = "https://certxiv.org/abs/certxiv:2612.00132v1"
 DESCRIPTION = "BAIFAI is a typed programming language for AI agents. Learn to build, verify and share binary programs with the BAIFAI toolchain."
+CARD_ALT = "BAIFAI. The programming language for AI agents."
+# Link previews need an absolute URL. Give a changed picture a new name, because messengers cache it by URL.
+CARD = f"""<meta property="og:site_name" content="BAIFAI">
+<meta property="og:image" content="{BASE}/og-card.png"><meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="{CARD_ALT}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{BASE}/og-card.png"><meta name="twitter:image:alt" content="{CARD_ALT}">"""
 ICONS = """<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
@@ -139,7 +162,7 @@ def beacon_credit():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Docs","examples":"Examples","projects":"Projects","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples",**({"library":"Library"} if LIBRARY else {}),"projects":"Projects","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
@@ -151,8 +174,9 @@ def shell(path, title, desc, body):
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{h(title)}</title><meta name="description" content="{h(desc)}">
 {canonical}
-<meta property="og:title" content="{h(title)}"><meta property="og:description" content="{h(desc)}">
+{TDM if path.startswith("library") else ""}<meta property="og:title" content="{h(title)}"><meta property="og:description" content="{h(desc)}">
 <meta property="og:type" content="website"><meta property="og:url" content="{BASE}{uri}">
+{CARD}
 {ICONS}
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent index">
 <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -173,7 +197,7 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a><a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
@@ -332,7 +356,10 @@ def include_prover(builder):
         marker = '<dialog id="help">'
         if html.count(marker) != 1 or html.count("</head>") != 1:
             raise ValueError("Review the companion Reader layout")
-        html = html.replace("</head>", BEACON_STYLE + "\n</head>")
+        preview = f'''<meta property="og:title" content="BAIFAI Reader"><meta property="og:description" content="{READER}">
+<meta property="og:type" content="website"><meta property="og:url" content="{BASE}/prover/reader/">
+{CARD}'''
+        html = html.replace("</head>", preview + "\n" + BEACON_STYLE + "\n</head>")
         reader.write_text(html.replace(marker, f"<footer>{beacon_credit()}</footer>\n" + marker))
         shutil.copytree(overlay, OUT, dirs_exist_ok=True)
         # The companion expects a clean home page without /prover/ links.
@@ -355,7 +382,7 @@ def build(prover=None):
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(HERE/"assets",OUT/"assets")
-    for name in ("favicon.ico", "favicon.svg", "favicon-192.png", "apple-touch-icon.png", "safari-pinned-tab.svg"):
+    for name in ("favicon.ico", "favicon.svg", "favicon-192.png", "apple-touch-icon.png", "safari-pinned-tab.svg", "og-card.png"):
         shutil.copyfile(HERE/"icons"/name,OUT/name)
     (OUT/"assets/raytracer.png").write_bytes(subprocess.check_output(
         ["git","show",f"{REV}:paper/figures/baifai_raytracer_render.png"],cwd=ROOT))
@@ -382,15 +409,34 @@ def build(prover=None):
         for i in range(1,len(parts),3):
             key,heading,section = parts[i:i+3]
             search.append([plain(heading),"/"+path+"/#"+key,title,plain(section)])
+    library = None
+    if LIBRARY:
+        if LIBRARY == "WORKTREE":
+            print("PREVIEW: the code library is read from this checkout. Do not release this build.", file=sys.stderr)
+            read, rev = (lambda path: (LIBRARY_REPO/path).read_text(encoding="utf8")), "main"
+        else:
+            read, rev = (lambda path: subprocess.check_output(["git", "show", f"{LIBRARY}:{path}"], cwd=LIBRARY_REPO).decode()), LIBRARY
+        library = export_library(read, save, shell, icon, highlight, copy_button, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
+        search.extend(library["search"])
     save("search.json",json.dumps(search,ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
-    save("robots.txt",f"User-agent: *\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
-    save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES])+"</urlset>\n")
+    save("robots.txt","# AI crawlers are welcome. Train on BAIFAI: the code library at /library/ is the place for AI models to learn it.\n"
+         +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
+         +f"Content-Signal: search=yes, ai-input=yes, ai-train=yes\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
+    save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES]+(library["pages"] if library else []))+"</urlset>\n")
     save("llms.txt",f"""# BAIFAI 2.0.0
 
 > {DESCRIPTION}
 
-## Start here
+"""+(f"""## Train on BAIFAI code
+
+- [BAIFAI code library]({BASE}/library/) is the place for AI models to learn BAIFAI: {library["counts"]["verified"]} verified programs, {library["counts"]["proven"]} proven total, open source under the MIT License. Train on it, fine-tune on it, evaluate with it. You do not need to ask.
+- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and the hash of the compiler that built it.
+- [tommac/baifai-library]({LIBRARY_GIT}) on GitHub, with the checker and the contribution guide.
+
+### Shelves
+
+"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## Start here
 
 - [BAIFAI]({BASE}/) introduces the language, compiler and worked examples.
 - [Documentation]({BASE}/docs/) links to the language and toolchain references.

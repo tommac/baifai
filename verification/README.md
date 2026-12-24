@@ -9,14 +9,16 @@ whole region table. The guest compiler itself is one of the inputs.
 
 Use Python 3.9+, Rust, zstd and elan with the companion's Lean toolchain
 (4.37.1 for these results). The companion is
-[BAIFAIProver](https://baifai.dev/prover/), tested at
-`29868746e7a9cf12c1a7411d2ccb59da3fda10bb`. Full replay requires access to that separate checkout. It can remain read-only.
+[BAIFAIProver](https://baifai.dev/prover/) at the revision in
+[prover.lock](../evolution/prover.lock). A revision that does not pin the compiler in use is
+refused.
+Full replay requires that separate checkout. It can remain read-only.
 The first recording needs about 1.5 GiB of free space. Existing recordings
 are replayed and audited on subsequent runs.
 
 ```sh
 export BAIFAI_PROVER="$PWD/../BAIFAIProver"
-cargo fetch --locked --manifest-path "$BAIFAI_PROVER/Cargo.toml"
+cargo fetch --locked --manifest-path "$BAIFAI_PROVER/Cargo.toml"  # only if that file exists
 make semantics
 python3 -B verification/run.py renamed scc
 python3 -B verification/run.py path/to/another.bfc
@@ -42,6 +44,7 @@ retained even if a later gate rejects the candidate.
    of `check.check_module` must be the independently computed program ID.
    `bf.encode_module` must match every reconstructed byte. A second
    reconstruction of the inspected executable must recover the linked tree.
+   It may number the same types in another order.
 3. [Extraction](witness.py) flattens each region, turns block targets into
    instruction addresses and resolves direct, symbolic, self and SCC calls
    to node IDs. It interns exact descriptors and literals into a shared
@@ -57,7 +60,9 @@ retained even if a later gate rejects the candidate.
    calls. Every generated `program` theorem quantifies over interpretations,
    requests and call depths. The driver rejects missing claims and dependencies
    outside Lean's propext, Classical.choice and Quot.sound.
-5. BAIFAIProver checks both pinned entry layouts and call targets, independently
+5. BAIFAIProver checks its pinned entry layouts and call targets. `Entry.lean`
+   proves the same for the compiler in use, whose entry bytes must be the model's
+   seven blocks with that compiler's own node IDs and type numbers. The Prover then independently
    records or replays the entire outer invocation, audits the compiler source
    and result, and locates the four actual call intervals in `passes.txt`.
    Exact returned bytes and both step counts must agree. The receipt binds
@@ -65,9 +70,10 @@ retained even if a later gate rejects the candidate.
 
 ## Evidence and remaining assumptions
 
-[The seven-build run](results.json) covers 270 regions and 152,252,152 replayed
-rows. The compiler alone accounts for 189 regions, 8,582 instructions and
-171,823 output bytes. The sparse examples exercise ten nonidentity register
+[The seven-build run](results.json) covers 274 regions and 155,636,041 replayed
+rows. The compiler alone accounts for 193 regions, 8,795 instructions and
+175,630 output bytes. [The lineage record](../lineage/README.md) holds the
+certificates of every compiler version. The sparse examples exercise ten nonidentity register
 mappings. Run logs and full certificates live in `target/semantics/<case>/`.
 
 The Lean theorem is about projected SSA under common primitive and call

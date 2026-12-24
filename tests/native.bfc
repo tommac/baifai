@@ -1,0 +1,141 @@
+!bf2 native_check
+; The backend and runtime (toolchain/native.bfc, native_rt.bfc) against BAIFAI's virtual machine. EXPECT holds what the virtual machine answers:
+; `baifai run` checks it there, and this program checks it again as machine code. Then it starts itself once for each trap, calls itself
+; a million deep, and collects memory many times over while old values stay in use.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type R = (+ I S)
+type T = (* I S [I])
+fn MIN()->I:(w- -9223372036854775807 1)
+fn i(I)->S:(i64_to_str $0)
+fn b(B)->S:(if $0 "t" "f")
+fn s2(S S)->S:(str_concat $0 $1)
+fn s3(S S S)->S:(@s2 (@s2 $0 $1) $2)
+fn str(Bytes)->S:(match (bytes_to_str $0) ((_) "?") ((s) s))
+
+; ---- one function an operation, so that the operands are not constants ----
+fn add(I I)->I:(+ $0 $1)
+fn sub(I I)->I:(- $0 $1)
+fn mul(I I)->I:(* $0 $1)
+fn div(I I)->I:(/ $0 $1)
+fn mod(I I)->I:(% $0 $1)
+fn ngt(I)->I:(neg $0)
+fn inc(I)->I:(+ $0 1)
+fn dcr(I)->I:(+ $0 -1)
+fn div0(I)->I:(/ $0 0)
+fn divm(I)->I:(/ $0 -1)
+fn modm(I)->I:(% $0 -1)
+fn bits(S I I)->S:(@s2 $0 (@s3 (@s3 (@i (w+ $1 $2)) " " (@i (w- $1 $2))) (@s3 " " (@i (w* $1 $2)) " ") (@s3 (@s3 (@i (band $1 $2)) " " (@i (bor $1 $2))) (@s3 " " (@i (bxor $1 $2)) " ") (@s3 (@s3 (@i (shl $1 $2)) " " (@i (shr $1 $2))) (@s3 " " (@i (ushr $1 $2)) " ") (@s3 (@b (< $1 $2)) (@b (>= $1 $2)) (@s2 (@b (== $1 $2)) "\n"))))))
+fn bitr(S I [I])->S:(fold $2 $0 @bits $1)
+
+; ---- contracts, measures and recursion ----
+fn pre(I) -> I ? (> $0 5) : (w* $0 2)
+fn post(I) -> I ! (> $ret 5) : (w* $0 2)
+fn both(S I) -> S ? (> $1 0) ! (< (str_len $ret) 8) : (str_concat $0 (i64_to_str $1))
+fn down(I I)->I ~ $0:(if (== $0 0) $1 (@down (w- $0 1) (w+ $1 3)))
+fn stay(I I)->I ~ $0:(if (== $1 0) $0 (@stay $0 (w- $1 1)))
+fn below(I I)->I ~ $0:(if (== $1 0) $0 (@below (w- $0 1) (w- $1 1)))
+fn deep(I)->I ~ $0:(if (<= $0 0) 0 (w+ 1 (@deep (w- $0 1))))
+fn deepl(I)->[I] ~ $0:(if (<= $0 0) (list I) (list_push (@deepl (w- $0 1)) $0))
+fn ev(I)->B ~ $0:(if (== $0 0) true (@od (w- $0 1)))
+fn od(I)->B ~ $0:(if (== $0 0) false (@ev (w- $0 1)))
+fn same(I)->B ~ $0:(if (== $0 3) true (@same2 $0))
+fn same2(I)->B ~ $0:(if (== $0 0) false (@same (w- $0 1)))
+fn cnt(I) -> I = (cfg (b0 () (jmp (b1 $0 0))) (b1 (i i) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 == %0 0) (br %2 b2 b3)) (b2 () (ret %1)) (b3 () (%3 w- %0 1) (%4 w+ %1 %0) (jmp (b1 %3 %4))))
+fn cst(I) -> I = (cfg (b0 () (jmp (b1 $0 0))) (b1 (i i) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 == %1 9) (br %2 b2 b3)) (b2 () (ret %1)) (b3 () (%4 w+ %1 1) (jmp (b1 %0 %4))))
+fn cin(I) -> I = (cfg (b0 () (jmp (b1 $0 0))) (b1 (i i) loop dec=^0 inv=%5 (%0 copy ^0) (%1 copy ^1) (%5 < %1 20) (%2 == %0 0) (br %2 b2 b3)) (b2 () (ret %1)) (b3 () (%3 w- %0 1) (%4 w+ %1 7) (jmp (b1 %3 %4))))
+; values that change places from one round to the next: three numbers, two texts, sixteen arguments
+fn rot(I I I I) -> I = (cfg (b0 () (jmp (b1 $0 $1 $2 $3))) (b1 (i i i i) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 copy ^2) (%3 copy ^3) (%4 == %0 0) (br %4 b2 b3)) (b2 () (%5 w* %1 100) (%6 w* %2 10) (%7 w+ %5 %6) (%8 w+ %7 %3) (ret %8)) (b3 () (%9 w- %0 1) (jmp (b1 %9 %2 %3 %1))))
+fn swp(I S S) -> S = (cfg (b0 () (jmp (b1 $0 $1 $2))) (b1 (i s s) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 copy ^2) (%4 == %0 0) (br %4 b2 b3)) (b2 () (%5 str_concat %1 %2) (ret %5)) (b3 () (%9 w- %0 1) (%10 const_str "!") (%11 str_concat %2 %10) (jmp (b1 %9 %11 %1))))
+fn many(I I I I I I I I I I I I I I I I)->I ~ $0:(if (<= $0 0) (w+ (w* $1 3) (w+ $15 (w* $13 7))) (@many (w- $0 1) $2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 $13 $14 $15 $1))
+fn manys(I S S S S S S S S S S S S S)->S ~ $0:(if (<= $0 0) (str_concat $1 (str_concat $13 $12)) (@manys (w- $0 1) $2 $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 (str_concat $13 "x") $1))
+fn mine(I) -> I = (cfg (b0 () (trap "E_MINE: own text, é")))
+fn dbl(S I)->S ~ $1:(if (<= $1 0) $0 (@dbl (str_concat $0 $0) (w- $1 1)))
+
+; ---- text, bytes, lists, maps and options ----
+fn cut(S S I I)->S:(match (str_slice $1 $2 $3) ((_) (@s2 $0 "-|")) ((s) (@s3 $0 s "|")))
+fn cuth(S I S I)->S:(@cut $0 $2 $3 $1)
+fn cutl(S I S)->S:(fold (range -1 10) $0 @cuth1 $2 $1)
+fn cuth1(S I S I)->S:(@cut $0 $2 $3 $1)
+fn cuts(S)->S:(fold (range -1 10) "" @cutl $0)
+fn utf(S Bytes)->S:(match (bytes_to_str $1) ((_) (@s2 $0 "-|")) ((s) (@s3 $0 s "|")))
+fn at(S I Bytes)->S:(@s3 $0 (match (byte_at $2 $1) ((_) "-") ((c) (@i c))) " ")
+fn part(S I Bytes)->S:(@s3 $0 (match (bytes_slice $2 1 $1) ((_) "-") ((c) (@i (bytes_len c)))) " ")
+fn cnd(I R)->S:(match (if (> $0 3) $1 (ok R "q")) ((n) (i64_to_str (w+ n $0))) ((s) (str_concat s s)))
+fn put({S I} I)->{S I}:(map_put $0 (@i (band (w* $1 7919) 1023)) $1)
+fn del({S I} I)->{S I}:(map_del $0 (@i (w* $1 3)))
+fn key(S S {S I})->S:(@s3 $0 $1 (@s3 "=" (@i (get_or $2 $1 -1)) " "))
+fn mpi({I S} I)->{I S}:(map_put $0 (w* $1 (if (== (band $1 1) 0) 4294967296 -5)) (@i $1))
+fn kyi(S I {I S})->S:(@s3 $0 (@i $1) (@s3 "=" (get_or $2 $1 "?") " "))
+fn lst(S I)->S:(@s3 $0 (@i $1) ",")
+fn lset([I] I)->[I]:(match (list_set $0 $1 77) ((_) (list_push $0 -1)) ((l) l))
+fn eqs(S (* T T))->S:(@s3 $0 (@b (== (.0 $1) (.1 $1))) (@b (!= (.0 $1) (.1 $1))))
+fn half([I])->[I]:(list_push $0 5)
+
+; ---- memory: values that live through many collections ----
+fn mk([T] I)->[T]:(list_push $0 (tup $1 (@i $1) (list I $1 (+ $1 1))))
+fn sum(I T)->I:(+ (+ $0 (.0 $1)) (+ (str_len (.1 $1)) (get_or (.2 $1) 1 0)))
+fn mpt({S I} I)->{S I}:(map_put $0 (@i $1) $1)
+fn chk(I I {S I})->I:(+ $0 (if (== (get_or $2 (@i $1) -1) $1) 0 1))
+fn hsh(I I Bytes)->I:(match (byte_at $2 $1) ((_) -1) ((c) (band (w+ (w* $0 31) c) 0xffffffff)))
+fn hs(Bytes)->I:(fold (range 0 (bytes_len $0)) 7 @hsh $0)
+fn grow(Bytes I)->Bytes:(bytes_concat $0 (str_to_bytes (@i $1)))
+fn mem(I)->S:
+  (let ((a (fold (range 0 $0) (list T) @mk)) (m (fold (range 0 (/ $0 8)) (map_new S I) @mpt)) (x (fold (range 0 $0) b"" @grow)) (s1 (fold a 0 @sum)) (h (@hs x)))
+    (@s3 (@s3 (@i s1) " " (@i (fold (range 0 (/ $0 8)) 0 @chk m))) (@s3 " " (@i (map_len m)) " ") (@s3 (@i h) (@s3 " " (@i (bytes_len x)) " ") (@i (fold a 0 @sum)))))
+; leaves numbers behind on the stack that look like long texts in either half of the memory: a collection must not follow them
+fn dirt(I I I I I I)->I ~ $0:(if (<= $0 0) 0 (let ((r (@dirt (w- $0 1) $2 $3 $4 $5 $1))) (bxor r (bxor $1 (bxor $2 (bxor $3 (bxor $4 $5)))))))
+fn long(I)->I:(bor (shl 268435455 34) $0)
+fn round(I I S)->I:
+  (let ((d (@dirt 300 (@long 0x4000100) (@long 0x4000200) (@long 0x4000300) (@long 0x4004000) (@long 0x4100000)))) (if (& (>= d 0) (== (@mem 2000) $2)) $0 (+ $0 1)))
+
+fn ONES()->[I]:(list I 0 1 -1 7 63 64 -64 4095 4096 -4097 65536 2147483648 -2147483649 4294967295 4611686018427387904 9223372036854775807 (@MIN))
+fn line(S S)->S:(@s3 $0 $1 "\n")
+fn run()->S:
+  (fold (list S
+    (@i (@hs (str_to_bytes (fold (@ONES) "" @bitr (@ONES)))))
+    (@i (@add 9223372036854775807 0)) (@i (@sub 0 -9223372036854775807)) (@i (@mul 4294967296 2147483647)) (@i (@mul (@MIN) 1)) (@i (@mul -3037000499 3037000500))
+    (@i (@div -7 2)) (@i (@mod -7 2)) (@i (@mod 7 -2)) (@i (@div (@MIN) 1)) (@i (@modm 5)) (@i (@ngt 5)) (@i (@divm 5)) (@i (@dcr 5))
+    (@i (@pre 6)) (@i (@post 3)) (@both "ab" 12) (@i (@down 900 0)) (@i (@stay 5 0)) (@i (@below 2 2)) (@i (@deep 900)) (@i (list_len (@deepl 900))) (@b (@ev 900)) (@b (@ev 901)) (@b (@same 3))
+    (@i (@cnt 1000)) (@i (@cin 2)) (@i (@rot 0 1 2 3)) (@i (@rot 1 1 2 3)) (@i (@rot 2 1 2 3)) (@i (@rot 3 1 2 3)) (@swp 0 "a" "b") (@swp 5 "a" "b")
+    (@i (@many 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)) (@i (@many 7 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)) (@manys 9 "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m") (@i (str_len (@dbl "ab" 12)))
+    (@cuts "aé日🙂") (@cuts "") (fold (list Bytes b"" b"61" b"c3a9" b"c3" b"a9" b"e697a5" b"e697" b"eda080" b"f09f9982" b"f4908080" b"c080" b"ff" b"e08080" b"7f" b"c280") "" @utf)
+    (fold (range -2 5) "" @at b"00ff10") (fold (range -2 5) "" @part b"00ff10") (@cnd 1 (err R 4)) (@cnd 9 (err R 4)) (@cnd 9 (ok R "z"))
+    (let ((m (fold (range 0 60) (map_new S I) @put)) (d (fold (range 0 200) m @del))) (@s3 (fold (map_keys m) "" @key m) "/ " (fold (map_keys d) "" @key d)))
+    (let ((m (fold (range 0 12) (map_new I S) @mpi))) (fold (map_keys m) "" @kyi m))
+    (let ((a (list I 1 2 3)) (p (@half a)) (q (@half a)) (r (@lset a 1)) (s (@lset a 9))) (fold (list [I] a p q r s) "" @lists))
+    (fold (list (* T T) (tup (tup 1 "a" (list I 1)) (tup 1 "a" (list I 1))) (tup (tup 1 "a" (list I 1)) (tup 1 "a" (list I 2))) (tup (tup 1 "a" (list I)) (tup 1 "b" (list I))) (tup (tup 1 "" (list I 1)) (tup 1 "" (list I 1 2)))) "" @eqs)
+    (@mem 300)) "" @line)
+fn lists(S [I])->S:(@s3 $0 (fold $1 "" @lst) "; ")
+
+; ---- what must stop the program, and how ----
+fn inf(I)->I eff(diverge):(w+ 1 (@inf (w+ $0 1)))
+fn TRAPS()->[S]:(list S "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_OVERFLOW" "E_DIV_ZERO" "E_DIV_ZERO" "E_DIV_ZERO"
+  "E_PRECONDITION" "E_POSTCONDITION" "E_PRECONDITION" "E_POSTCONDITION" "E_DEC_NEGATIVE" "E_DEC_NEGATIVE" "E_DEC_NOT_DECREASING" "E_DEC_NOT_DECREASING" "E_DEC_NEGATIVE" "E_DEC_NOT_DECREASING" "E_LOOP_INVARIANT"
+  "E_TRAP" "E_STACK" "E_HEAP_LIMIT")
+fn stop(I)->S eff(diverge):
+  (case $0
+    (0 (@i (@add 9223372036854775807 1))) (1 (@i (@sub (@MIN) 1))) (2 (@i (@mul 4294967296 2147483648))) (3 (@i (@mul -1 (@MIN)))) (4 (@i (@inc 9223372036854775807))) (5 (@i (@dcr (@MIN)))) (6 (@i (@div (@MIN) -1)))
+    (7 (@i (@modm (@MIN)))) (8 (@i (@ngt (@MIN)))) (9 (@i (@divm (@MIN)))) (10 (@i (@div 7 0))) (11 (@i (@mod 7 0))) (12 (@i (@div0 5)))
+    (13 (@i (@pre 5))) (14 (@i (@post 2))) (15 (@both "ab" 0)) (16 (@both "ab" 1234567)) (17 (@i (@down -5 0))) (18 (@i (@below 1 3))) (19 (@i (@stay 5 1))) (20 (@b (@same 5))) (21 (@i (@cnt -1))) (22 (@i (@cst 5))) (23 (@i (@cin 5)))
+    (24 (@i (@mine 0))) (25 (@i (@inf 0))) (_ (@i (str_len (@dbl "ab" 40)))))
+fn num(I I Bytes)->I:(match (byte_at $2 $1) ((_) $0) ((c) (+ (* (clamp $0 0 1000) 10) (- c 48))))
+fn head(S I)->S:(match (str_slice $0 0 $1) ((_) $0) ((s) s))
+fn exe()->S eff(fs.read):(match (fs_read "@exe:") ((_) "") ((b) (@str b)))
+; starts this program again: what it writes, and the code it ends with after "="
+fn again(I S)->S eff(net):
+  (match (net_call (@s2 (@s3 "@proc:/bin/sh\t-c\t\"$0\" stop \"$1\" 2>&1; echo \"=$?\"\t" $1 "\t") (@i $0)) b"") ((e) e) ((o) (@str o)))
+; what is wrong with trap $0 and those after it
+fn stops(I S)->S eff(net) ~ (clamp (- 100 $0) 0 100):
+  (match (list_get (@TRAPS) $0) ((_) "")
+    ((c) (let ((o (@again $0 $1)) (n (str_len o)) (ok (& (== (@head o (+ (str_len c) 1)) (@s2 c ":")) (== (match (str_slice o (- n 3) n) ((_) "") ((s) s)) "=3\n"))))
+      (@s2 (if ok "" (@s3 (@s3 "trap " (@i $0) " is not ") c (@s2 " but " o))) (@stops (+ $0 1) $1)))))
+fn all()->S eff(diverge fs.read net):
+  (@s3 (if (== (@run) (@EXPECT)) "" (@s3 "different answers:\n" (@run) "\n")) (@stops 0 (@exe))
+    (@s2 (if (== (@deep 1000000) 1000000) "" "deep recursion\n") (if (== (fold (range 0 40) 0 @round (@mem 2000)) 0) "" "memory\n")))
+fn cli_main([S])->Out eff(diverge fs.read net):
+  (let ((no (list_new FW)))
+    (if (== (get_or $0 1 "") "stop") (let ((a (str_to_bytes (get_or $0 2 "")))) (tup 0 no (str_to_bytes (@stop (fold (range 0 (bytes_len a)) 0 @num a))) b""))
+      (let ((r (@all))) (if (== r "") (tup 0 no (str_to_bytes (@s3 "ok: " (@i (list_len (@TRAPS))) " traps, deep calls, memory\n")) b"") (tup 1 no (str_to_bytes r) b"")))))
+fn EXPECT()->S:"1302769383\n9223372036854775807\n9223372036854775807\n9223372032559808512\n-9223372036854775808\n-9223372033963249500\n-3\n-1\n1\n-9223372036854775808\n0\n-5\n-5\n4\n12\n6\nab12\n2700\n5\n0\n900\n900\nt\nf\nt\n500500\n14\n123\n231\n312\n123\nab\nb!!!a!!\n109\n66\njihx\n8192\n-|-|-|-|-|-|-|-|-|-|-||a|-|aé|-|-|aé日|-|-|-|-||-|é|-|-|é日|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-||-|-|日|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-||-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\n-|-|-|-|-|-|-|-|-|-|-||-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\n|a|é|-|-|日|-|-|🙂|-|-|-|-|||\n- - 0 255 16 \n- - - 0 1 \nqq\n13\nzz\n0=0 1=15 137=7 138=22 139=37 140=52 2=30 205=3 206=18 207=33 208=48 274=14 275=29 276=44 277=59 3=45 342=10 343=25 344=40 345=55 410=6 411=21 412=36 413=51 478=2 479=17 480=32 481=47 547=13 548=28 549=43 550=58 615=9 616=24 617=39 618=54 683=5 684=20 685=35 686=50 69=11 70=26 71=41 72=56 751=1 752=16 753=31 754=46 820=12 821=27 822=42 823=57 888=8 889=23 890=38 891=53 956=4 957=19 958=34 959=49 / 1=15 137=7 139=37 140=52 2=30 205=3 206=18 208=48 274=14 275=29 277=59 343=25 344=40 410=6 412=36 413=51 478=2 479=17 481=47 547=13 548=28 550=58 615=9 616=24 617=39 618=54 683=5 684=20 685=35 686=50 70=26 71=41 751=1 752=16 753=31 754=46 820=12 821=27 822=42 823=57 888=8 889=23 890=38 891=53 956=4 957=19 958=34 959=49 \n-55=11 -45=9 -35=7 -25=5 -15=3 -5=1 0=0 8589934592=2 17179869184=4 25769803776=6 34359738368=8 42949672960=10 \n1,2,3,; 1,2,3,5,; 1,2,3,5,; 1,77,3,; 1,2,3,-1,; \ntfftftft\n90790 0 37 4124669443 790 90790\n"
+test answers:(assert (== (@run) (@EXPECT)))

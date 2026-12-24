@@ -40,6 +40,15 @@ Every executable region (`pre`, `post`, `dec`, `body`) contains one or more basi
   2. **Dynamic Runtime Decrease Check (`baifai run`):** Every recursive call and loop back-edge evaluates `dec` dynamically and traps unless `0 <= next_dec < prev_dec` (`E_DEC_NEGATIVE`, `E_DEC_NOT_DECREASING`).
   3. **Strict totality gate** (`baifai build-total` or `baifai check --strict-total`). Reject holes and divergence. Require a proof under the declared preconditions for every pure function, check effectful functions for supported arithmetic and contract traps, and run pure tests. Refuse a precondition shown to admit no input (`E_PRE_UNSAT`) and a module with no function to prove and no pure test to run (`E_EMPTY_MODULE`). Only a successful strict build sets `FLAG_TOTAL_PROVEN`. A bounded pass is insufficient. Host resources and effect availability remain runtime concerns.
 
+### What the strict gate can prove
+
+- **Recursion.** A function that calls itself is proven by induction on its `dec` measure. The proof assumes the function's own contract at a self call only after showing `0 <= next < current` and the precondition there. It covers counted recursion and recursion over a list or bytes, such as `~ (ssub (list_len $0) $1)`. Every function it calls must be proven first. Mutual recursion, contracts that call their own function and hand-written block loops are not covered.
+- **Folds.** `(fold xs init @step)` keeps what `@step` guarantees: the result is the initial value or satisfies the postcondition of a step. If `@step` has a precondition that doesn't mention the element, the fold requires it of the initial value unless the list is empty, and each step has to restore it. A step that needs something of its element is refused.
+- **Effects.** The result of an effect can be any value of its type, and two identical reads can differ. A function with effects passes if it is safe for all of them. A missing capability remains the host's decision.
+- **Permission.** `--guard EFFECT=FN` (repeatable, for example `--guard net=@may_send`) refuses a module in which a function performs that effect without a precondition that implies a call of `FN` with at least one argument taken from its parameters (`E_EFFECT_UNGUARDED`). Callers then have to prove the permission or ask for it. The condition must stand alone or be joined with `&`. An unknown or impure guard is `E_GUARD_UNKNOWN`. Review the guard itself: the gate shows that it was asked, not that its answer is wise.
+
+A proof that needs too much work ends as unproven. The limit counts work and not time, so the verdict doesn't depend on the machine.
+
 ## 4. Effects, Capabilities, and Test Mocks
 
 Effects: `"diverge"`, `"io.out"`, `"fs.read"`, `"fs.write"`, `"clock"`, `"rand"`, `"net"`.
@@ -54,7 +63,7 @@ Effects: `"diverge"`, `"io.out"`, `"fs.read"`, `"fs.write"`, `"clock"`, `"rand"`
 
 - A name never shows part of a file, and of several processes creating one name exactly one gets true. A path that ends in `/` with empty bytes makes a directory. Parent directories are not created.
 - Errors start with a code: `E_PATH`, `E_EXISTS` (the new name is taken), `E_IO` and `E_NOT_EMPTY` mean nothing changed. `E_UNSURE` means the name is in place but the last flush failed. Without the capability the program traps with `E_CAPABILITY`.
-- Only the C host ([baifai_fs.h](../runtime/baifai_fs.h)) writes to a disk. `BAIFAI_FS_FLUSH=os` skips the drive's own cache: faster, and safe when the process dies, but not when the power does. `fs_remove` is not flushed.
+- Only programs built with [native.bfc](../toolchain/native.bfc), for macOS on ARM64, write to a disk; the runtime is [native_rt.bfc](../toolchain/native_rt.bfc). `BAIFAI_FS_FLUSH=os` skips the drive's own cache: faster, and safe when the process dies, but not when the power does. `fs_remove` is not flushed.
 
 - Contracts (`pre`, `post`, `dec`) MUST be pure (`eff = []`) and terminating.
 - `test` declarations MAY attach `"mocks": {"clock": [...], "rand": [...], "fs": {...}, "net": {...}}`, discharging mocked capability effects deterministically without host permissions.
@@ -81,8 +90,6 @@ For pure functions, `verify` checks arithmetic trap-freedom (`E_OVERFLOW`, `E_DI
 Text `Span`s do not exist in BAIFAI 2.0. Every diagnostic addresses `coord: {region, block, reg, op}` and attaches `details.in_scope` (static) or `witness: {entry_args, operands, frame_locals, call_stack}` (runtime). Failed `assert` instructions automatically decompose their defining comparison register so both evaluated sides appear in `witness.operands`.
 
 ## 8. Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics
-
-A `.bfc` file that starts with `!brief NAME` holds ordinary Python instead. See [Writing BAIFAI programs in Python](BRIEF.md).
 
 The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 IR (`baifai assemble FILE.bfc OUT.bf`, `baifai build-total FILE.bfc OUT.bf`, and `baifai compact MODULE.bf`):
 

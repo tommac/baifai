@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use baifai::ir::{Module, VerificationCert};
+use baifai::faults::plant_faults;
+use baifai::ir::{Effect, Module, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
@@ -255,15 +256,20 @@ fn a_solver_cannot_prove_a_contract_that_no_tested_input_meets() {
 #[test]
 fn baifai_verifier_agrees_with_the_host_on_every_known_verdict() {
     // It loops by recursion, which needs more stack than a test thread has.
-    std::thread::Builder::new()
-        .stack_size(512 << 20)
-        .spawn(compare_verifiers)
-        .unwrap()
-        .join()
-        .unwrap();
+    let threads: Vec<_> = (0..VERIFIER_THREADS)
+        .map(|part| {
+            let thread = std::thread::Builder::new().stack_size(512 << 20);
+            thread.spawn(move || compare_verifiers(part)).unwrap()
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
 }
 
-fn compare_verifiers() {
+const VERIFIER_THREADS: usize = 4;
+
+fn compare_verifiers(part: usize) {
     let source = include_str!("../toolchain/verifier.bfc");
     let result = Compiler::without_cache().compile_wire(source.as_bytes(), "verifier.bfc");
     assert!(result.success(), "{:?}", result.diagnostics);
@@ -277,21 +283,35 @@ fn compare_verifiers() {
     let controls: serde_json::Value =
         serde_json::from_str(include_str!("../evolution/proof_controls.json")).unwrap();
     for (list, sound) in [("refuse", false), ("accept", true)] {
-        for case in controls[list].as_array().unwrap() {
+        let cases = controls[list].as_array().unwrap().iter();
+        for case in cases.skip(part).step_by(VERIFIER_THREADS) {
             let name = &case["name"];
             let module = checked(&format!(
                 "!bf2 control\n{}\n",
                 case["source"].as_str().unwrap()
             ));
             let bytes = baifai::binary::encode_module(&module).unwrap();
-            let reply = Vm::new(&verifier, limits.clone(), None)
-                .eval_function(gate, vec![RuntimeValue::bytes(bytes)])
-                .unwrap_or_else(|d| panic!("{name}: {}", d.render()));
+            // It may know fewer proofs than the host. Once it learns one, the mark has to go.
+            // Until then it samples inputs for a long time, which says nothing new.
+            let weaker = case["guest_verifier"] == "unproven";
+            let limits = VmConfig {
+                max_steps: if weaker { 20_000_000 } else { limits.max_steps },
+                ..limits.clone()
+            };
+            let reply = Vm::new(&verifier, limits, None)
+                .eval_function(gate, vec![RuntimeValue::bytes(bytes)]);
+            if weaker && matches!(&reply, Err(d) if d.code == "E_RESOURCE") {
+                continue;
+            }
+            let reply = reply.unwrap_or_else(|d| panic!("{name}: {}", d.render()));
             // `(+ S (* Bytes S))`: the report of a refusal, or the certified module and its report.
             let RuntimeValue::Sum { tag, payload, .. } = reply else {
                 panic!("{name}: {reply:?}");
             };
-            assert_eq!(tag == 1, sound, "{list}: {name}: {payload:?}");
+            assert_eq!(tag == 1, sound && !weaker, "{list}: {name}: {payload:?}");
+            if weaker {
+                continue;
+            }
             if let RuntimeValue::Str(report) = &*payload {
                 let report: serde_json::Value = serde_json::from_str(report).unwrap();
                 let code = &report["diagnostics"][0]["code"];
@@ -300,4 +320,265 @@ fn compare_verifiers() {
             }
         }
     }
+}
+
+/// The gate accepts a function that acts only if it requires the operator's permission function.
+#[test]
+fn an_effect_needs_the_permission_function_that_the_operator_names() {
+    let may = "fn may(I I)->B:(& (== $0 7) (<= $1 500))\n";
+    let gate = |pre: &str, guard: &str| {
+        let source = format!(
+            "!bf2 m\n{may}fn send(I I)->(+ S Bytes) eff(net) {pre}:(net_call \"pay\" (str_to_bytes \"x\"))\n"
+        );
+        let opts = VerifyOptions {
+            guards: vec![(Effect::Net, guard.to_owned())],
+            ..VerifyOptions::strict_total()
+        };
+        let proof = verify_total_proof_gate(&mut checked(&source), &opts);
+        let codes: Vec<_> = proof.diagnostics.iter().map(|d| d.code.clone()).collect();
+        assert_eq!(proof.passed, codes.is_empty());
+        (codes, proof.guarded.len())
+    };
+    for pre in ["? (@may $0 $1)", "? (& (> $1 0) (@may $0 $1))"] {
+        assert_eq!(gate(pre, "@may"), (vec![], 1), "{pre}");
+    }
+    for pre in [
+        "",
+        "? (> $1 0)",
+        "? (@may 7 7)",
+        "? (! (@may $0 $1))",
+        "? (| (@may $0 $1) (> $1 0))",
+        "? (if (> $1 0) (@may $0 $1) true)",
+    ] {
+        let refused = (vec!["E_EFFECT_UNGUARDED".to_owned()], 0);
+        assert_eq!(gate(pre, "@may"), refused, "{pre}");
+    }
+    let unknown = (vec!["E_GUARD_UNKNOWN".to_owned()], 0);
+    assert_eq!(gate("? (@may $0 $1)", "@send"), unknown);
+    assert_eq!(gate("? (@may $0 $1)", "@absent"), unknown);
+}
+
+#[test]
+fn planted_faults_show_what_tests_and_proofs_would_miss() {
+    let source = |test: &str| {
+        format!(
+            "!bf2 m
+fn pay(I I)->I ? (& (>= $0 0) (<= $0 5000)) ! (& (>= $ret 0) (<= $ret 5000)):(if (& (>= $1 0) (<= $1 100)) (let ((n (+ $0 $1))) (if (<= n 5000) n $0)) $0)
+fn free(I)->I:(w+ $0 1)
+fn day([I])->I ! (<= $ret 5000):(fold $0 0 @pay)
+test cap:{test}\n"
+        )
+    };
+    let plant = |test: &str, proof| {
+        let module = checked(&source(test));
+        plant_faults(&module, &VmConfig::pure_default(), 1_000, proof).unwrap()
+    };
+    let tested = "(assert (== (@day (list I 100 60 -5 101)) 160))";
+    let tests_only = plant(tested, false);
+    assert_eq!(tests_only.untested, ["free"]);
+    assert_eq!(tests_only.tried, tests_only.possible);
+    assert!(tests_only.noticed_by_tests > 0);
+    // Nothing tests the cap itself, so a missing check goes unnoticed until the proof fails.
+    let missing_cap = |f: &baifai::faults::Fault| {
+        f.function == "pay" && f.before == "if (le (add $0 $1) 5000)" && f.after == "if true"
+    };
+    assert!(tests_only.unnoticed.iter().any(missing_cap));
+    let with_proof = plant(tested, true);
+    assert!(with_proof.noticed_by_proof > 0);
+    assert!(!with_proof.unnoticed.iter().any(missing_cap));
+    // Without assertions, only a broken contract is left to notice anything.
+    let silent = plant("(do (@day (list I 1 60)) ())", false);
+    assert!(silent.unnoticed.len() > tests_only.unnoticed.len());
+    // A module that fails already, or has no test, can't measure anything.
+    let baseline = |text: &str| {
+        plant_faults(&checked(text), &VmConfig::pure_default(), 10, false).unwrap_err()
+    };
+    assert_eq!(baseline(&source("(assert false)")), ["cap"]);
+    assert!(baseline("!bf2 m\nfn f(I)->I:$0\n").is_empty());
+}
+
+/// `toolchain/compact.bfc` repeats the host's lowering in BAIFAI.
+#[test]
+fn both_frontends_give_a_fold_the_precondition_of_its_step() {
+    // It loops by recursion, which needs more stack than a test thread has.
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(|| {
+            let source = include_str!("../toolchain/compact.bfc");
+            let result = Compiler::without_cache().compile_wire(source.as_bytes(), "compact.bfc");
+            assert!(result.success(), "{:?}", result.diagnostics);
+            let frontend = result.module.unwrap();
+            let lower = frontend.resolve_node("lower_bfc").unwrap();
+            let limits = VmConfig {
+                max_steps: 500_000_000,
+                max_depth: 20_000,
+                ..VmConfig::pure_default()
+            };
+            for (inherits, step, call) in [
+                (
+                    true,
+                    "fn s(I I)->I ? (& (>= $0 0) (<= $0 9)):$0",
+                    "(fold $0 0 @s)",
+                ),
+                (
+                    true,
+                    "fn s(I I I)->I ? (if (> $2 0) (< $0 $2) (== $0 0)):$0",
+                    "(fold $0 0 @s 5)",
+                ),
+                (
+                    true,
+                    "fn ok(I)->B:(> $0 0)\nfn s(I I)->I ? (@ok $0):$0",
+                    "(fold $0 1 @s)",
+                ),
+                (false, "fn s(I I)->I ? (> $1 0):$0", "(fold $0 0 @s)"),
+                (false, "fn s(I I)->I:$0", "(fold $0 0 @s)"),
+            ] {
+                let source = format!("!bf2 m\n{step}\nfn f([I])->I:{call}\n");
+                let host = checked(&source);
+                let is_fold = |name: &&String| name.starts_with("__comb.fold.");
+                let fold = host.aliases.keys().find(is_fold).unwrap();
+                let node = host.resolve_node(fold).unwrap();
+                assert_eq!(node.pre.is_some(), inherits, "{source}");
+                let reply = Vm::new(&frontend, limits.clone(), None)
+                    .eval_function(lower, vec![RuntimeValue::str(source.clone())])
+                    .unwrap_or_else(|d| panic!("{}", d.render()));
+                let RuntimeValue::Sum {
+                    tag: 1, payload, ..
+                } = reply
+                else {
+                    panic!("{source}: {reply:?}");
+                };
+                let RuntimeValue::Str(wire) = &*payload else {
+                    panic!("{payload:?}");
+                };
+                let guest = baifai::wire::decode_wire_json(wire.as_bytes()).unwrap();
+                assert_eq!(guest.program_id(), host.program_id(), "{source}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A loop of a toolchain module, its arguments for a start index, and what it returns from 0.
+type LongLoop = (
+    &'static str,
+    fn(i64) -> Vec<RuntimeValue>,
+    fn() -> RuntimeValue,
+);
+
+fn strings(range: std::ops::Range<i64>) -> RuntimeValue {
+    let items = range.map(|i| RuntimeValue::str(i.to_string())).collect();
+    RuntimeValue::list(Type::Str, items)
+}
+
+fn numbers(range: std::ops::Range<i64>) -> RuntimeValue {
+    RuntimeValue::list(Type::I64, range.map(RuntimeValue::I64).collect())
+}
+
+/// Runs loops over 10,002 elements. While their measures were capped at 10,000 or less, they
+/// stopped with `E_DEC_NOT_DECREASING` before the first element.
+fn loops_run_past_the_old_caps(source: &'static str, loops: &'static [LongLoop]) {
+    // A cap on the elements that remain is wrong at some length, whichever loop it belongs to.
+    assert!(!source.contains("~ (clamp (- (list_len "));
+    let between_indexes = |rest: &str| rest[1..].starts_with(" $");
+    assert!(!source.split("~ (clamp (- $").skip(1).any(between_indexes));
+    let run = move || {
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "module.bfc");
+        assert!(result.success(), "{:?}", result.diagnostics);
+        let module = result.module.unwrap();
+        let limits = VmConfig {
+            max_steps: 5_000_000,
+            max_depth: 20_000,
+            ..VmConfig::pure_default()
+        };
+        for (name, args, expected) in loops {
+            let node = module.resolve_node(name).unwrap();
+            let call =
+                |start| Vm::new(&module, limits.clone(), None).eval_function(node, args(start));
+            let reply = call(0).unwrap_or_else(|d| panic!("{name}: {}", d.render()));
+            assert!(reply == expected(), "{name}");
+            // A negative index never was a valid start. Now the contract says so.
+            assert_eq!(call(-1).unwrap_err().code, "E_PRECONDITION", "{name}");
+        }
+    };
+    // The loops are recursions, which need more stack than a test thread has.
+    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
+fn evolve_loops_take_more_than_ten_thousand_elements() {
+    loops_run_past_the_old_caps(
+        include_str!("../toolchain/evolve.bfc"),
+        &[
+            (
+                "concat_str_lists",
+                |start| vec![strings(0..1), strings(1..10_003), RuntimeValue::I64(start)],
+                || strings(0..10_003),
+            ),
+            (
+                "list_take_i",
+                |start| {
+                    let bounds = [start, 10_002].map(RuntimeValue::I64);
+                    let mut args = vec![numbers(0..10_005)];
+                    args.extend(bounds);
+                    args.push(numbers(0..0));
+                    args
+                },
+                || numbers(0..10_002),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn verifier_loops_take_more_than_ten_thousand_elements() {
+    fn bounds(n: usize) -> RuntimeValue {
+        let none = [
+            RuntimeValue::Bool(false),
+            RuntimeValue::I64(0),
+            RuntimeValue::I64(0),
+        ];
+        let ty = Type::Tuple(vec![Type::Bool, Type::I64, Type::I64]);
+        RuntimeValue::list(ty, vec![RuntimeValue::tuple(none.to_vec()); n])
+    }
+    loops_run_past_the_old_caps(
+        include_str!("../toolchain/verifier.bfc"),
+        &[
+            (
+                "append_str_list",
+                |start| vec![strings(0..1), strings(1..10_003), RuntimeValue::I64(start)],
+                || strings(0..10_003),
+            ),
+            (
+                "empty_bounds_n",
+                |start| {
+                    vec![
+                        RuntimeValue::I64(10_002),
+                        RuntimeValue::I64(start),
+                        bounds(0),
+                    ]
+                },
+                || bounds(10_002),
+            ),
+        ],
+    );
+}
+
+/// Checking the postcondition at every exit of `b` is too costly, so this proof needs the rollback.
+/// `toolchain/verifier.bfc` does not find it, which keeps the case out of `proof_controls.json`.
+#[test]
+fn a_costly_postcondition_still_reaches_the_rollback() {
+    let sum = (2..=7).fold("(if (> $0 1) 1 2)".to_owned(), |sum, i| {
+        format!("(+ {sum} (if (> $0 {i}) 1 2))")
+    });
+    let source = format!(
+        "!bf2 m\nfn a(I)->I:(if (> $0 0) 1 2)\n\
+         fn b(I)->O<S>:(if (> $0 1) (none O<S>) (if (> $0 2) (some \"x\") \
+         (if (> $0 3) (none O<S>) (some \"y\"))))\n\
+         fn f(I I)->I ! (> {sum} 0) :(let ((s (@b $0))) (/ 10 (@a $1)))"
+    );
+    let proof = verify_total_proof_gate(&mut checked(&source), &VerifyOptions::strict_total());
+    assert!(proof.passed, "{:?}", proof.diagnostics);
 }

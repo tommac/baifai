@@ -583,7 +583,10 @@ impl InstOp {
     }
 
     pub fn remap_regs(&self, map: &BTreeMap<u32, u32>) -> Self {
-        let r = |op: &Operand| op.remap_reg(map);
+        self.map_operands(&|op| op.remap_reg(map))
+    }
+
+    pub fn map_operands(&self, r: &dyn Fn(&Operand) -> Operand) -> Self {
         match self {
             Self::ConstStr(s) => Self::ConstStr(s.clone()),
             Self::ConstBytes(b) => Self::ConstBytes(b.clone()),
@@ -669,10 +672,10 @@ pub struct BranchTarget {
 }
 
 impl BranchTarget {
-    pub fn remap_regs(&self, map: &BTreeMap<u32, u32>) -> Self {
+    pub fn map_operands(&self, r: &dyn Fn(&Operand) -> Operand) -> Self {
         Self {
             block: self.block,
-            args: self.args.iter().map(|op| op.remap_reg(map)).collect(),
+            args: self.args.iter().map(r).collect(),
         }
     }
 }
@@ -743,21 +746,25 @@ impl Terminator {
     }
 
     pub fn remap_regs(&self, map: &BTreeMap<u32, u32>) -> Self {
+        self.map_operands(&|op| op.remap_reg(map))
+    }
+
+    pub fn map_operands(&self, r: &dyn Fn(&Operand) -> Operand) -> Self {
         match self {
-            Self::Ret(op) => Self::Ret(op.remap_reg(map)),
-            Self::Jmp(t) => Self::Jmp(t.remap_regs(map)),
+            Self::Ret(op) => Self::Ret(r(op)),
+            Self::Jmp(t) => Self::Jmp(t.map_operands(r)),
             Self::Br {
                 cond,
                 then_target,
                 else_target,
             } => Self::Br {
-                cond: cond.remap_reg(map),
-                then_target: then_target.remap_regs(map),
-                else_target: else_target.remap_regs(map),
+                cond: r(cond),
+                then_target: then_target.map_operands(r),
+                else_target: else_target.map_operands(r),
             },
             Self::Match { scrutinee, arms } => Self::Match {
-                scrutinee: scrutinee.remap_reg(map),
-                arms: arms.iter().map(|a| a.remap_regs(map)).collect(),
+                scrutinee: r(scrutinee),
+                arms: arms.iter().map(|a| a.map_operands(r)).collect(),
             },
             Self::Trap(reason) => Self::Trap(reason.clone()),
         }

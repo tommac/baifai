@@ -5705,10 +5705,77 @@ fn slice_int_jobs([MonoJob] I I [MonoJob])->[MonoJob] ~ (if (> $2 $1) (ssub $2 $
     (@slice_int_jobs $0 (+ $1 1) $2
       (list_push $3 (get_or $0 $1 (tup (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)) (map_new S I) "" 0)))))
 
+; A fold runs its step on the initial value unless the list is empty, so it requires "the list is
+; empty, or the step's precondition holds for the initial value". `fold_precondition` in
+; `src/compact.rs` does the same, and both must build the same program ids.
+; The step takes (acc element ...rest) and the fold (list initial ...rest), and two registers and
+; one block come first.
+fn fp_op(Op)->Op:
+  (if (== (.0 $0) 3) (@op_param (if (== (.1 $0) 0) 1 (.1 $0)))
+    (if (== (.0 $0) 6) (@op_reg (+ (.1 $0) 2)) $0))
+
+fn fp_ops([Op])->[Op]:(map $0 @fp_op)
+
+fn fp_opt((* B Op))->(* B Op):(tup (.0 $0) (@fp_op (.1 $0)))
+
+fn fp_inst(RInst)->RInst:
+  (tup (+ (.0 $0) 2) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (@fp_ops (.7 $0)))
+
+fn fp_tgt(BrTgt)->BrTgt:(tup (+ (.0 $0) 1) (@fp_ops (.1 $0)))
+
+fn fp_block(RBlock)->RBlock:
+  (let ((t (.5 $0)))
+    (tup (.0 $0) (.1 $0) (@fp_opt (.2 $0)) (@fp_opt (.3 $0)) (map (.4 $0) @fp_inst)
+         (tup (.0 t) (@fp_op (.1 t)) (@fp_tgt (.2 t)) (@fp_tgt (.3 t)) (map (.4 t) @fp_tgt) (.5 t))))
+
+; True for an operand that names the element, about which nothing is known for a whole list.
+fn fp_bad_op(B Op)->B:(| $0 (& (== (.0 $1) 3) (== (.1 $1) 1)))
+
+fn fp_bad_tgt(B BrTgt)->B:(fold (.1 $1) $0 @fp_bad_op)
+
+fn fp_bad_inst(B RInst)->B:
+  (fold (.7 $1) (| $0 (| (== (.1 $1) "call_self") (== (.1 $1) "call_scc"))) @fp_bad_op)
+
+fn fp_bad_block(B RBlock)->B:
+  (let ((t (.5 $1))
+        (own (@fp_bad_op (@fp_bad_op (@fp_bad_op $0 (.1 (.2 $1))) (.1 (.3 $1))) (.1 t)))
+        (tgts (fold (.4 t) (@fp_bad_tgt (@fp_bad_tgt own (.2 t)) (.3 t)) @fp_bad_tgt)))
+    (fold (.4 $1) tgts @fp_bad_inst))
+
+fn fp_step_pre([RNode] S I)->OptReg ~ (if (> (list_len $0) $2) (ssub (list_len $0) $2) 0):
+  (match (list_get $0 $2)
+    ((_) (@no_reg))
+    ((nd) (if (& (.0 nd) (== (str_concat "@" (.1 nd)) $1)) (.8 nd)
+            (@fp_step_pre $0 $1 (+ $2 1)))))
+
+fn fold_precondition(RNode [RNode])->OptReg:
+  (if (== (@str_starts_with (.1 $0) "__comb.fold.") false) (@no_reg)
+    (match (list_get (.1 (.10 $0)) 4)
+      ((_) (@no_reg))
+      ((b4) (match (list_get (.4 b4) 0)
+        ((_) (@no_reg))
+        ((call)
+          (let ((pre (@fp_step_pre $1 (.5 call) 0))
+                (blocks (.1 pre)))
+            (if (| (== (.0 pre) false) (fold blocks false @fp_bad_block)) (@no_reg)
+              (let ((b0 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))
+                          (list RInst
+                            (@mk_inst 0 "list_len" (list Op (@op_param 0)))
+                            (@mk_inst 1 "gt" (list Op (@op_reg 0) (@op_i64 0))))
+                          (@tm_br (@op_reg 1) 1 (list Op) (+ (list_len blocks) 1) (list Op))))
+                    (last (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))
+                            (list RInst) (@tm_ret (@op_bool true))))
+                    (all (fold (map blocks @fp_block) (list RBlock b0) @fp_push)))
+                (tup true (list_push all last))))))))))
+
+fn fp_push([RBlock] RBlock)->[RBlock]:(list_push $0 $1)
+
 fn append_comb_nodes([S] I {S RNode} [RNode])->[RNode] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $3
     (let ((nd (get_or $2 (get_or $0 $1 "") (tup false "" 0 (list I) 1 0 (list S) (@no_reg) (@no_reg) (@no_reg) (@no_reg) (@empty_mocks)))))
-      (@append_comb_nodes $0 (+ $1 1) $2 (list_push $3 nd))))
+      (@append_comb_nodes $0 (+ $1 1) $2
+        (list_push $3 (tup (.0 nd) (.1 nd) (.2 nd) (.3 nd) (.4 nd) (.5 nd) (.6 nd) (.7 nd)
+                           (@fold_precondition nd $3) (.9 nd) (.10 nd) (.11 nd))))))
 
 fn has_gene_slug([(* S Bytes)] I S)->B ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) false

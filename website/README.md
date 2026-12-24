@@ -21,6 +21,10 @@ For a release check, run `make` and `make rebuild` in an isolated checkout at th
 
 The original logo and stack diagram are in [assets](assets/). DM Sans is served locally under the included SIL Open Font License.
 
+## Code library
+
+`/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. Programs sit on shelves of 25 so that the site stays within Beacon's 4,096 files and 32 MiB, about 7,000 programs today.
+
 ## Production pages and icons
 
 For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. From this checkout run the following with the absolute path to the pinned executable.
@@ -32,6 +36,8 @@ python3 -B website/check.py "$PINNED_CLI" --prover ../BAIFAIProver/website/build
 This builds the base, applies the companion in a temporary directory, sets the Reader’s favicon links and checks the combined output. Compare against the active release before publishing. Review any changes to companion sources or publication inputs separately.
 
 The small-size mark in [icons/favicon.svg](icons/favicon.svg) uses a 32-unit grid. The header uses its own [logo](assets/mark.svg). Browser icons, the Apple touch icon and Safari pinned-tab mask are served from the root. The binary exports are included for offline builds. To regenerate them after changing the vector, run `node website/pack-icons.mjs` with `rsvg-convert` from librsvg installed. Keep the pinned-tab silhouette in sync.
+
+Messengers and social sites show [icons/og-card.png](icons/og-card.png) for a shared link. `pack-icons.mjs` renders it from `og-card.svg`, whose text is DM Sans converted to outlines. Keep it at 1200 × 630 and under 100 KB. Messengers cache the picture by URL, so give a changed one a new name in `CARD` in [build.py](build.py) and in the check.
 
 ## Updating the story and results
 

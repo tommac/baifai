@@ -5,9 +5,13 @@ Labels intern complete operands and instruction descriptors without hashing.
 """
 import json
 from pathlib import Path
+import re
 
 import correspondence as bf
 import passcheck
+
+# Offsets of the three one-byte type indexes in the pipeline model's entry record.
+RESULT_TYPE, DOC_TYPE, MODULE_TYPE = 39, 110, 177
 
 
 def swaps(registers):
@@ -87,13 +91,43 @@ def actions(model, name, region, labels):
     return lean_list(lines)
 
 
+def entry(source, image):
+    """State the entry of one compiler image in the pinned pipeline model.
+
+    The IDs come from the source. The bytes and type indexes come from the image.
+    A different sequence of blocks, calls or registers makes the theorem false.
+    """
+    model, rows = bf.verify(source, image)
+    name = "selfhost.compile_wire_to_bf"
+    start = 0
+    for label, data in rows:
+        if re.fullmatch(rf'declarations\[\d+\] "{re.escape(name)}" node_id and body size \d+', label):
+            break
+        start += len(data)
+    else:
+        raise ValueError("compiler has no entry")
+    raw = image[start:start + 36 + int.from_bytes(image[start + 32:start + 36], "little")]
+    fields = dict(zip(("entry", "parse", "link", "check", "encode"),
+                      (name, "wire.parse_document", "hash.integrate_wire_doc",
+                       "check.check_module", "bf.encode_module")))
+    layout = [f"{key} := {list(model.ids[value])}" for key, value in fields.items()]
+    layout += [f"resultTy := {raw[RESULT_TYPE]}", f"docTy := {raw[DOC_TYPE]}",
+               f"moduleTy := {raw[MODULE_TYPE]}"]
+    return "\n".join(["import Preservation", "open BAIFAIProver BAIFAIProver.Validated",
+                      "set_option maxRecDepth 8192", "set_option maxHeartbeats 1000000",
+                      f"def raw : Pipeline.Bytes := {list(raw)}", "def layout : Layout where",
+                      *("  " + row for row in layout),
+                      "theorem entry : record layout = raw := by decide +kernel",
+                      "#print axioms entry"]) + "\n"
+
+
 def emit(folder: Path, source, parsed, linked, checked, binary, decoded):
     model, _ = bf.verify(source, binary)
     original = passcheck.canonicalize(source)[0]
     # Inspect the guest bytes, then require the recovered document to re-encode
     # exactly. Bind all metadata as well as the actions projected into Lean.
     bf.verify(decoded, binary)
-    recovered = passcheck.canonicalize(decoded)[1]
+    recovered = passcheck.recover(source, decoded)
     passcheck._compare(recovered, linked, "decoded module")
     stages = [regions(original, False), regions(parsed, False),
               regions(linked, True), regions(recovered, True)]

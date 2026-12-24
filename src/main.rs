@@ -17,8 +17,9 @@ use baifai::evolve::{
     CounterfactualWitness, EvolutionReceipt, FrictionAssessment, FrictionProposal,
     PopulationManifest, Rng64, SessionTelemetry, SyncChannel, TaskFit,
 };
+use baifai::faults::plant_faults;
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
-use baifai::ir::VerificationCert;
+use baifai::ir::{Effect, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
@@ -37,8 +38,7 @@ use std::process::ExitCode;
 #[command(
     name = "baifai",
     version,
-    about = "BAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain",
-    before_help = baifai::brief::GUIDE
+    about = "BAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain"
 )]
 struct Cli {
     /// Emit machine-structured JSON command results.
@@ -269,7 +269,7 @@ enum EvolveCommand {
 enum Command {
     /// Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`).
     Schema {
-        /// Optional compact signature/operator guide derived from `language_schema()` (`brief` for writing programs in Python; `int`, `adt`, `total`, `core`).
+        /// Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`).
         #[arg(long)]
         guide: Option<String>,
         /// Emit the small machine-readable discovery index. Use schema for the full reference.
@@ -318,6 +318,9 @@ enum Command {
         /// Enforce Zero-Crash Proof-Carrying Total Gate (forbids holes/diverge, requires 100% deductive Proven & passing tests, embeds FLAG_TOTAL_PROVEN).
         #[arg(long)]
         strict_total: bool,
+        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -336,6 +339,10 @@ enum Command {
     BuildTotal {
         wire: PathBuf,
         output: PathBuf,
+        /// Require permission for an effect: `net=@may_send` refuses a function that performs `net`
+        /// unless its precondition calls `@may_send` with its own arguments. An id pins the function.
+        #[arg(long = "guard", value_name = "EFFECT=FN", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         #[arg(long = "gene")]
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
@@ -371,6 +378,9 @@ enum Command {
         /// Also enforce the Zero-Crash Proof-Carrying Total Gate on this `.bf` module.
         #[arg(long)]
         strict_total: bool,
+        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -385,27 +395,6 @@ enum Command {
         source: bool,
         #[command(flatten)]
         cache: CacheArgs,
-    },
-    /// Print the part of a `!brief` source file that the named functions depend on, without comments or optional spaces.
-    View {
-        file: PathBuf,
-        /// Functions or constants; none prints the whole file.
-        names: Vec<String>,
-    },
-    /// Print what calls into a `!brief` source file return.
-    Try {
-        file: PathBuf,
-        /// Expressions; none reads `>>> CALL` lines from standard input.
-        calls: Vec<String>,
-        #[arg(long, default_value_t = 2_000_000_000)]
-        max_steps: usize,
-    },
-    /// Replace or add whole functions in a `!brief` source file, then print what its `>>> CALL` lines return.
-    /// `del NAME` takes a definition away. A file that compiles stays as it is if the change does not.
-    Edit {
-        file: PathBuf,
-        /// File with the changed functions; standard input if left out.
-        change: Option<PathBuf>,
     },
     /// Extract self-contained Typed-Hole Synthesis Briefs for parallel subagents.
     Holes {
@@ -450,6 +439,20 @@ enum Command {
         max_steps: usize,
         #[arg(long, default_value_t = 1_000)]
         max_depth: usize,
+        #[command(flatten)]
+        cache: CacheArgs,
+    },
+    /// Plant one fault at a time and list the ones that no test notices.
+    Faults {
+        module: PathBuf,
+        /// Most faults to try, spread evenly over the functions that some test reaches.
+        #[arg(long, default_value_t = 300)]
+        limit: usize,
+        /// Give a fault that all tests miss to the strict gate as well.
+        #[arg(long)]
+        proof: bool,
+        #[arg(long, default_value_t = 1_000_000)]
+        max_steps: usize,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -913,6 +916,17 @@ fn render_check_result(
     }
 }
 
+fn parse_guard(text: &str) -> Result<(Effect, String), String> {
+    let (effect, guard) = text
+        .split_once('=')
+        .ok_or("expected EFFECT=FN, such as net=@may_send")?;
+    let effect = Effect::ALL
+        .into_iter()
+        .find(|e| *e != Effect::Diverge && e.as_str() == effect)
+        .ok_or_else(|| format!("unknown effect '{effect}'"))?;
+    Ok((effect, guard.to_owned()))
+}
+
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
@@ -1032,6 +1046,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             allow_partial,
             verify,
             strict_total,
+            guards,
             genes,
             genes_dir,
             links,
@@ -1101,11 +1116,14 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
             }
             let mut verify_reports = Vec::new();
+            let mut guarded = Vec::new();
             if strict_total {
                 let mut vopts = VerifyOptions::strict_total();
                 vopts.enabled_tactics.extend(active_tactics.clone());
+                vopts.guards = guards;
                 let gate = verify_total_proof_gate(&mut module, &vopts);
                 verify_reports = gate.reports;
+                guarded = gate.guarded;
                 if !gate.passed {
                     update_session_if_tracking(state_dir, |s| {
                         s.assemble_or_patch_attempts += 1;
@@ -1168,6 +1186,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 if verify || strict_total {
                     obj.insert("verification".to_owned(), json!(verify_reports));
                 }
+                if !guarded.is_empty() {
+                    obj.insert("guarded".to_owned(), json!(guarded));
+                }
                 emit(&payload, pretty);
             } else {
                 let m = result.module.as_ref().unwrap();
@@ -1186,6 +1207,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::BuildTotal {
             wire,
             output,
+            guards,
             genes,
             genes_dir,
             links,
@@ -1201,6 +1223,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 allow_partial: false,
                 verify: true,
                 strict_total: true,
+                guards,
                 genes,
                 genes_dir,
                 links,
@@ -1310,12 +1333,17 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::Check {
             module,
             strict_total,
+            guards,
             cache,
         } => {
             let mut result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if result.success() && strict_total {
                 let mut m = result.module.take().unwrap();
-                let gate = verify_total_proof_gate(&mut m, &VerifyOptions::strict_total());
+                let opts = VerifyOptions {
+                    guards,
+                    ..VerifyOptions::strict_total()
+                };
+                let gate = verify_total_proof_gate(&mut m, &opts);
                 if !gate.passed {
                     return Err(gate.diagnostics);
                 }
@@ -1349,108 +1377,6 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     &module_to_wire_json(result.module.as_ref().unwrap()),
                     pretty,
                 );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-
-        Command::View { file, names } => {
-            let src = std::fs::read_to_string(&file).map_err(|e| {
-                vec![Diagnostic::error(
-                    "E_IO",
-                    format!("{}: {e}", file.display()),
-                )]
-            })?;
-            let text = baifai::brief::view::view(&src, &names).map_err(brief_failed)?;
-            if json_output {
-                emit(&json!({ "source": text }), pretty);
-            } else {
-                print!("{text}");
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-
-        Command::Try {
-            file,
-            calls,
-            max_steps,
-        } => {
-            let src = std::fs::read_to_string(&file).map_err(|e| {
-                vec![Diagnostic::error(
-                    "E_IO",
-                    format!("{}: {e}", file.display()),
-                )]
-            })?;
-            let calls = if calls.is_empty() {
-                let text = std::io::read_to_string(std::io::stdin())
-                    .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
-                baifai::brief::prompts(&text).1
-            } else {
-                calls
-            };
-            print!(
-                "{}",
-                baifai::brief::session(&src, &calls, max_steps).map_err(|d| vec![d])?
-            );
-            Ok(ExitCode::SUCCESS)
-        }
-
-        Command::Edit { file, change } => {
-            let io = |p: &std::path::Path, e: std::io::Error| {
-                vec![Diagnostic::error("E_IO", format!("{}: {e}", p.display()))]
-            };
-            // A file that does not exist yet starts as an empty module of its name.
-            let src = match std::fs::read_to_string(&file) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let stem = file.file_stem().map_or("m".into(), |s| s.to_string_lossy());
-                    let name: String = stem
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                        .collect();
-                    format!("!brief {name}\n")
-                }
-                r => r.map_err(|e| io(&file, e))?,
-            };
-            let new = match &change {
-                Some(p) => std::fs::read_to_string(p).map_err(|e| io(p, e))?,
-                None => std::io::read_to_string(std::io::stdin())
-                    .map_err(|e| io(std::path::Path::new("-"), e))?,
-            };
-            if !baifai::brief::is_brief(&src) {
-                return Err(vec![Diagnostic::error(
-                    "E_BRIEF",
-                    "only !brief files can be edited by function",
-                )]);
-            }
-            let (new, calls) = baifai::brief::prompts(&new);
-            let text = baifai::brief::view::edit(&src, &new).map_err(brief_failed)?;
-            if let Err(mut d) = baifai::brief::compile(&text) {
-                // A file that works is never replaced by one that does not. A new one is kept, so
-                // that only the wrong parts have to be sent again.
-                if !src.trim_end().contains('\n') || baifai::brief::compile(&src).is_err() {
-                    std::fs::write(&file, &text).map_err(|e| io(&file, e))?;
-                    d.message += "\nsaved; send the functions to change";
-                }
-                return Err(vec![d]);
-            }
-            std::fs::write(&file, &text).map_err(|e| io(&file, e))?;
-            let shown = if calls.is_empty() {
-                String::new()
-            } else {
-                let (shown, wide) = baifai::brief::session_wide(&text, &calls, 2_000_000_000)
-                    .map_err(|d| vec![d])?;
-                // The saved program computes what was just shown.
-                if let Some(wide) = wide {
-                    std::fs::write(&file, wide).map_err(|e| io(&file, e))?;
-                }
-                shown
-            };
-            if json_output {
-                emit(
-                    &json!({ "success": true, "values": shown.lines().collect::<Vec<_>>() }),
-                    pretty,
-                );
-            } else {
-                print!("saved\n{shown}");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1609,6 +1535,56 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             } else {
                 ExitCode::FAILURE
             })
+        }
+
+        Command::Faults {
+            module,
+            limit,
+            proof,
+            max_steps,
+            cache,
+        } => {
+            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let Some(m) = result.module.as_ref().filter(|_| result.success()) else {
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
+            };
+            let config = VmConfig {
+                max_steps,
+                ..VmConfig::pure_default()
+            };
+            let report = plant_faults(m, &config, limit, proof).map_err(|failing| {
+                let message = if failing.is_empty() {
+                    "the module has no test that could notice a fault".to_owned()
+                } else {
+                    format!(
+                        "tests fail before any fault is planted: {}",
+                        failing.join(", ")
+                    )
+                };
+                vec![Diagnostic::error("E_FAULTS_BASELINE", message)]
+            })?;
+            if json_output {
+                let mut payload = serde_json::to_value(&report).unwrap();
+                let obj = payload.as_object_mut().unwrap();
+                obj.insert("success".to_owned(), json!(true));
+                emit(&payload, pretty);
+            } else {
+                println!(
+                    "{} of {} possible faults tried: {} noticed by tests, {} by proof, {} by nothing",
+                    report.tried,
+                    report.possible,
+                    report.noticed_by_tests,
+                    report.noticed_by_proof,
+                    report.unnoticed.len()
+                );
+                for f in &report.unnoticed {
+                    println!("  {}: {} -> {}", f.function, f.before, f.after);
+                }
+                if !report.untested.is_empty() {
+                    println!("no test reaches: {}", report.untested.join(", "));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
         }
 
         Command::Run {
@@ -2629,10 +2605,6 @@ fn execute_evolve(
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-fn brief_failed(e: baifai::brief::Fail) -> Vec<Diagnostic> {
-    vec![Diagnostic::error("E_BRIEF", e.msg).detail("line", e.line)]
 }
 
 fn main() -> ExitCode {

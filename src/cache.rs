@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const CACHE_SCHEMA: u32 = 2;
+/// Raise this whenever the checker or the prover starts refusing modules it used to accept.
+const CACHE_SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CacheEntry {

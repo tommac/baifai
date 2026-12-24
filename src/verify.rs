@@ -19,9 +19,11 @@ use crate::ir::{
 use crate::vm::{FnEvalOutcome, RuntimeValue, Vm, VmConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub struct VerifyOptions {
@@ -29,6 +31,8 @@ pub struct VerifyOptions {
     pub max_steps_per_case: usize,
     pub smt_solver: Option<String>,
     pub enabled_tactics: BTreeSet<String>,
+    /// Effects that need permission, each with the function that decides, as `@name` or an id.
+    pub guards: Vec<(crate::ir::Effect, String)>,
 }
 
 impl Default for VerifyOptions {
@@ -38,6 +42,7 @@ impl Default for VerifyOptions {
             max_steps_per_case: 250_000,
             smt_solver: detect_external_smt_solver(),
             enabled_tactics: BTreeSet::new(),
+            guards: Vec::new(),
         }
     }
 }
@@ -52,6 +57,7 @@ impl VerifyOptions {
                 "tactic.structural_induction".to_owned(),
                 "tactic.tuple_bound_sampling".to_owned(),
                 "tactic.acyclic_select_join_coalescing".to_owned(),
+                "tactic.measure_induction".to_owned(),
             ]),
             ..Self::default()
         }
@@ -66,7 +72,19 @@ pub struct TotalProofReport {
     pub verified_effectful_fn_count: usize,
     pub passed_compile_time_tests: usize,
     pub reports: Vec<NodeVerifyReport>,
+    /// Functions that perform a guarded effect and require its permission function.
+    #[serde(default)]
+    pub guarded: Vec<GuardedFn>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GuardedFn {
+    pub effect: String,
+    pub guard: String,
+    pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeVerifyReport {
@@ -111,6 +129,27 @@ pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerif
     verify_module_with_trusted_certs(module, opts, &BTreeMap::new())
 }
 
+/// Orders functions so that each comes after those it calls. Mutual recursion stays together.
+fn callees_first(module: &Module, ids: &[NodeId]) -> Vec<NodeId> {
+    let id_to_idx: BTreeMap<NodeId, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut edges = vec![Vec::new(); ids.len()];
+    for (i, id) in ids.iter().enumerate() {
+        for dep in module.nodes[id].dependencies() {
+            if dep != *id {
+                if let Some(&dep_idx) = id_to_idx.get(&dep) {
+                    edges[i].push(dep_idx);
+                }
+            }
+        }
+    }
+    // `tarjan_sccs` emits sink SCCs (callees) before source SCCs (callers).
+    crate::hash::tarjan_sccs(ids.len(), &edges)
+        .into_iter()
+        .flat_map(|scc| scc.into_iter().map(|idx| ids[idx]))
+        .collect()
+}
+
 pub fn verify_module_with_trusted_certs(
     module: &mut Module,
     opts: &VerifyOptions,
@@ -132,24 +171,7 @@ pub fn verify_module_with_trusted_certs(
         })
         .collect();
 
-    let id_to_idx: BTreeMap<NodeId, usize> =
-        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-    let mut edges = vec![Vec::new(); ids.len()];
-    for (i, id) in ids.iter().enumerate() {
-        for dep in module.nodes[id].dependencies() {
-            if dep != *id {
-                if let Some(&dep_idx) = id_to_idx.get(&dep) {
-                    edges[i].push(dep_idx);
-                }
-            }
-        }
-    }
-    // `tarjan_sccs` emits sink SCCs (callees) before source SCCs (callers).
-    let sccs = crate::hash::tarjan_sccs(ids.len(), &edges);
-    let ordered_ids: Vec<NodeId> = sccs
-        .into_iter()
-        .flat_map(|scc| scc.into_iter().map(|idx| ids[idx]))
-        .collect();
+    let ordered_ids = callees_first(module, &ids);
 
     let mut reports = Vec::with_capacity(ordered_ids.len());
     for id in ordered_ids {
@@ -222,7 +244,7 @@ fn deductive_proof(
         }
     };
     type Tactic<'a> = (&'static str, bool, &'a dyn Fn() -> Proof);
-    let tactics: [Tactic<'_>; 6] = [
+    let tactics: [Tactic<'_>; 7] = [
         (
             "native-structural-induction",
             enabled("tactic.structural_induction"),
@@ -251,6 +273,11 @@ fn deductive_proof(
             "native-dbm-zone+tactic.acyclic_select_join_coalescing",
             !finite_domain && enabled("tactic.acyclic_select_join_coalescing"),
             &|| try_prove_with_dbm_ext(node, true),
+        ),
+        (
+            "native-measure-induction",
+            !finite_domain && enabled("tactic.measure_induction"),
+            &|| try_prove_by_measure_induction(node, module),
         ),
     ];
     for (solver, applies, prove) in tactics {
@@ -398,6 +425,9 @@ pub fn verify_single_fn(
 const DBM_INF: i128 = i128::MAX / 8;
 const MAX_DBM_PATHS: usize = 512;
 const MAX_DBM_BLOCK_VISITS: usize = 4096;
+/// Matrix entries that one attempt at induction may visit. It bounds the time without a clock, so
+/// that the verdict is the same on every machine.
+const INDUCTION_WORK: u64 = 10_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SymVar {
@@ -431,6 +461,19 @@ struct Dbm {
     bool_facts: BTreeMap<SymVar, bool>,
     non_zero: BTreeSet<SymVar>,
     unsat: bool,
+    /// Set only by induction: relate exact sums to their operands and to each other, and count
+    /// down this shared budget, so that a hopeless attempt ends.
+    work: Option<Rc<Cell<u64>>>,
+    sums: Vec<ExactSum>,
+}
+
+/// `x = a + b`, or `x = a - b`, computed without overflow. Operands are `(variable, offset)`.
+#[derive(Clone, Copy, Debug)]
+struct ExactSum {
+    x: usize,
+    a: (usize, i128),
+    b: (usize, i128),
+    minus: bool,
 }
 
 impl Dbm {
@@ -444,6 +487,8 @@ impl Dbm {
             bool_facts: BTreeMap::new(),
             non_zero: BTreeSet::new(),
             unsat: false,
+            work: None,
+            sums: Vec::new(),
         }
     }
 
@@ -487,9 +532,20 @@ impl Dbm {
         }
     }
 
+    /// Counts one pass over the matrix. Returns false once the budget is used up.
+    fn spend(&self) -> bool {
+        let Some(work) = &self.work else {
+            return true;
+        };
+        let cost = self.vars.len() * self.vars.len();
+        work.set(work.get().saturating_sub(cost as u64));
+        work.get() > 0
+    }
+
     /// Incremental shortest-path closure after tightening edge `(u, v)`.
     fn close_edge(&mut self, u: usize, v: usize) {
         let n = self.vars.len();
+        self.spend();
         let uv = self.m[u][v];
         for i in 0..n {
             let iu = self.m[i][u];
@@ -513,6 +569,104 @@ impl Dbm {
                 return;
             }
         }
+    }
+
+    /// A zone holds only bounds on `v - w`, so `n - i` and `n - (i + 1)` look unrelated.
+    /// For exact sums, `(a - b) - (c - d) = (a - c) + (d - b)`, and both terms have a bound.
+    /// The caller must know that `x` didn't wrap.
+    fn relate_exact_sum(&mut self, x: usize, a: &Operand, b: &Operand, minus: bool, block: u32) {
+        if self.work.is_none() || self.unsat {
+            return;
+        }
+        let (Some(a), Some(b)) = (self.operand_var(a, block), self.operand_var(b, block)) else {
+            return;
+        };
+        let sum = ExactSum { x, a, b, minus };
+        let (x, zero) = ((x, 0), (0, 0));
+        let gap = |p, q| self.gap(p, q);
+        let add = |p: Option<i128>, q: Option<i128>| Some(p? + q?);
+        let mut facts = Vec::new();
+        if minus {
+            facts.push((x, a, gap(zero, b)));
+            facts.push((a, x, gap(b, zero)));
+        } else {
+            for (one, other) in [(a, b), (b, a)] {
+                facts.push((x, one, gap(other, zero)));
+                facts.push((one, x, gap(zero, other)));
+            }
+        }
+        for old in self.sums.iter().filter(|old| old.minus == minus) {
+            let y = (old.x, 0);
+            if minus {
+                facts.push((x, y, add(gap(a, old.a), gap(old.b, b))));
+                facts.push((y, x, add(gap(old.a, a), gap(b, old.b))));
+            } else {
+                for (c, d) in [(old.a, old.b), (old.b, old.a)] {
+                    facts.push((x, y, add(gap(a, c), gap(b, d))));
+                    facts.push((y, x, add(gap(c, a), gap(d, b))));
+                }
+            }
+        }
+        for (p, q, bound) in facts {
+            if let Some(bound) = bound {
+                self.constrain_diff(p.0, p.1, q.0, q.1, bound);
+            }
+        }
+        self.sums.push(sum);
+    }
+
+    /// The largest possible `p - q`.
+    fn gap(&self, p: (usize, i128), q: (usize, i128)) -> Option<i128> {
+        let bound = self.m[p.0][q.0];
+        (bound < DBM_INF).then(|| bound + p.1 - q.1)
+    }
+
+    /// Bounds on the mathematical value of `a + b` or `a - b`, before any wrapping.
+    /// With relational facts, a guard such as `a <= MAX - b` also shows that `a + b` fits.
+    fn sum_range(
+        &mut self,
+        a: &Operand,
+        b: &Operand,
+        minus: bool,
+        block: u32,
+    ) -> Option<(i128, i128)> {
+        let (la, ha) = self.bounds(a, block)?;
+        let (lb, hb) = self.bounds(b, block)?;
+        let (mut lo, mut hi) = if minus {
+            (la - hb, ha - lb)
+        } else {
+            (la + lb, ha + hb)
+        };
+        if self.work.is_none() {
+            return Some((lo, hi));
+        }
+        let (a, b) = (self.operand_var(a, block)?, self.operand_var(b, block)?);
+        // `p - q + c` equals the sum. A difference is that already.
+        let mut equal = |p, q, c: i128| {
+            hi = hi.min(self.gap(p, q).map_or(hi, |d| d + c));
+            lo = lo.max(self.gap(q, p).map_or(lo, |d| c - d));
+        };
+        if minus {
+            equal(a, b, 0);
+        }
+        for old in &self.sums {
+            let x = (old.x, 0);
+            // `x = c - b`, so `a + b = a - x + c`. `x = c + b`, so `a - b = a - x + c`.
+            let pairs = if minus {
+                vec![(a, b)]
+            } else {
+                vec![(a, b), (b, a)]
+            };
+            for (one, other) in pairs {
+                if old.minus != minus && old.a.0 == 0 && old.b == other {
+                    equal(one, x, old.a.1);
+                }
+                if minus && !old.minus && old.b.0 == 0 && old.a == other {
+                    equal(one, x, old.b.1);
+                }
+            }
+        }
+        Some((lo, hi))
     }
 
     /// Returns `(lo, hi)` bounds of `op` in `i128` (`lo <= op <= hi`).
@@ -657,6 +811,8 @@ impl Dbm {
             bool_facts,
             non_zero,
             unsat: false,
+            work: self.work.clone(),
+            sums: Vec::new(), // They name variables by the old positions.
         }
     }
 }
@@ -692,12 +848,24 @@ fn exec_dbm_region(
     initial_states: Vec<Dbm>,
     precise_arith: bool,
 ) -> Option<Vec<(Dbm, Operand, u32)>> {
-    if precise_arith && region_branch_splits(region) >= 9 {
+    // Joining paths forgets which index check led to an element, so induction tries exact paths first.
+    let work = initial_states.first().and_then(|st| st.work.clone());
+    let exact_first = work.is_some();
+    let refill = || {
+        if let Some(work) = &work {
+            work.set(INDUCTION_WORK);
+        }
+    };
+    refill();
+    if precise_arith && !exact_first && region_branch_splits(region) >= 9 {
         return sym_exec_region_coalesced(region, initial_states);
     }
     match sym_exec_region(region, initial_states.clone(), precise_arith) {
         Some(out) => Some(out),
-        None if precise_arith => sym_exec_region_coalesced(region, initial_states),
+        None if precise_arith => {
+            refill();
+            sym_exec_region_coalesced(region, initial_states)
+        }
         None => None,
     }
 }
@@ -718,6 +886,10 @@ fn try_prove_with_dbm(node: &Node) -> Proof {
 }
 
 fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> Proof {
+    try_prove_with_zones(node, precise_arith, false)
+}
+
+fn try_prove_with_zones(node: &Node, precise_arith: bool, relational: bool) -> Proof {
     // Only acyclic self-contained pure functions without external calls or loops
     if node.is_recursive() || has_unmodeled_checks(node) {
         return Proof::Unproven;
@@ -746,6 +918,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> Proof {
 
     // 1. Symbolically execute `pre` (or start with unconstrained DBM) to collect feasible entry DBMs
     let mut pre_states = vec![Dbm::new()];
+    pre_states[0].work = relational.then(Rc::default);
     for (i, p) in node.params.iter().enumerate() {
         if *p == Type::I64 {
             pre_states[0].var(SymVar::Param(i as u32));
@@ -814,6 +987,7 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> Proof {
 
 fn project_to_params(st: &Dbm, param_count: usize) -> Dbm {
     let mut out = Dbm::new();
+    out.work.clone_from(&st.work);
     for i in 0..param_count {
         out.var(SymVar::Param(i as u32));
     }
@@ -1063,6 +1237,14 @@ fn apply_cond(st: &mut Dbm, cond: &Operand, holds: bool, region: &Region, cur_bl
             apply_cond(st, a, false, region, def_b);
             apply_cond(st, b, false, region, def_b);
         }
+        // One of them is false. If it can't be one, it is the other.
+        (InstOp::And(a, b), false) if st.work.is_some() => {
+            if proves_bool_true(st, a, region, def_b) {
+                apply_cond(st, b, false, region, def_b);
+            } else if proves_bool_true(st, b, region, def_b) {
+                apply_cond(st, a, false, region, def_b);
+            }
+        }
         // a < b  <=>  a - b <= -1
         (InstOp::Lt(a, b), true)
         | (InstOp::Gt(b, a), true)
@@ -1177,6 +1359,9 @@ fn sym_exec_region(
                 if st.unsat {
                     continue;
                 }
+                if !st.spend() {
+                    return None;
+                }
                 let dst_reg = Operand::Reg(inst.dst);
                 let dst_var = st.var(SymVar::Reg(inst.dst));
                 match &inst.op {
@@ -1185,13 +1370,13 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::Add(a, b) => {
-                        let (la, ha) = st.bounds(a, b_u32)?;
-                        let (lb, hb) = st.bounds(b, b_u32)?;
-                        if la + lb < i128::from(i64::MIN) || ha + hb > i128::from(i64::MAX) {
+                        let (lo, hi) = st.sum_range(a, b, false, b_u32)?;
+                        if lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX) {
                             return None;
                         }
-                        st.constrain_diff(dst_var, 0, 0, 0, (ha + hb).min(i128::from(i64::MAX)));
-                        st.constrain_diff(0, 0, dst_var, 0, -(la + lb).max(i128::from(i64::MIN)));
+                        st.constrain_diff(dst_var, 0, 0, 0, hi);
+                        st.constrain_diff(0, 0, dst_var, 0, -lo);
+                        st.relate_exact_sum(dst_var, a, b, false, b_u32);
                         if let Operand::I64(c) = b {
                             if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                 st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
@@ -1206,13 +1391,13 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::Sub(a, b) => {
-                        let (la, ha) = st.bounds(a, b_u32)?;
-                        let (lb, hb) = st.bounds(b, b_u32)?;
-                        if la - hb < i128::from(i64::MIN) || ha - lb > i128::from(i64::MAX) {
+                        let (lo, hi) = st.sum_range(a, b, true, b_u32)?;
+                        if lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX) {
                             return None;
                         }
-                        st.constrain_diff(dst_var, 0, 0, 0, (ha - lb).min(i128::from(i64::MAX)));
-                        st.constrain_diff(0, 0, dst_var, 0, -(la - hb).max(i128::from(i64::MIN)));
+                        st.constrain_diff(dst_var, 0, 0, 0, hi);
+                        st.constrain_diff(0, 0, dst_var, 0, -lo);
+                        st.relate_exact_sum(dst_var, a, b, true, b_u32);
                         if let Operand::I64(c) = b {
                             if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                 st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
@@ -1322,12 +1507,11 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::WAdd(a, b) => {
-                        if let (Some((la, ha)), Some((lb, hb))) =
-                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
-                        {
-                            if la + lb >= i128::from(i64::MIN) && ha + hb <= i128::from(i64::MAX) {
-                                st.constrain_diff(dst_var, 0, 0, 0, ha + hb);
-                                st.constrain_diff(0, 0, dst_var, 0, -(la + lb));
+                        if let Some((lo, hi)) = st.sum_range(a, b, false, b_u32) {
+                            if lo >= i128::from(i64::MIN) && hi <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                st.relate_exact_sum(dst_var, a, b, false, b_u32);
                                 if let Operand::I64(c) = b {
                                     if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                         st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
@@ -1344,12 +1528,11 @@ fn sym_exec_region(
                         next_states.push(st);
                     }
                     InstOp::WSub(a, b) => {
-                        if let (Some((la, ha)), Some((lb, hb))) =
-                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
-                        {
-                            if la - hb >= i128::from(i64::MIN) && ha - lb <= i128::from(i64::MAX) {
-                                st.constrain_diff(dst_var, 0, 0, 0, ha - lb);
-                                st.constrain_diff(0, 0, dst_var, 0, -(la - hb));
+                        if let Some((lo, hi)) = st.sum_range(a, b, true, b_u32) {
+                            if lo >= i128::from(i64::MIN) && hi <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                st.relate_exact_sum(dst_var, a, b, true, b_u32);
                                 if let Operand::I64(c) = b {
                                     if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                         st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
@@ -1623,6 +1806,9 @@ fn sym_exec_region_coalesced(
                 if st.unsat {
                     continue;
                 }
+                if !st.spend() {
+                    return None;
+                }
                 let dst_reg = Operand::Reg(inst.dst);
                 let dst_var = st.var(SymVar::Reg(inst.dst));
                 match &inst.op {
@@ -1631,13 +1817,13 @@ fn sym_exec_region_coalesced(
                         push_capped(&mut next_states, st);
                     }
                     InstOp::Add(a, b) => {
-                        let (la, ha) = st.bounds(a, b_u32)?;
-                        let (lb, hb) = st.bounds(b, b_u32)?;
-                        if la + lb < i128::from(i64::MIN) || ha + hb > i128::from(i64::MAX) {
+                        let (lo, hi) = st.sum_range(a, b, false, b_u32)?;
+                        if lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX) {
                             return None;
                         }
-                        st.constrain_diff(dst_var, 0, 0, 0, (ha + hb).min(i128::from(i64::MAX)));
-                        st.constrain_diff(0, 0, dst_var, 0, -(la + lb).max(i128::from(i64::MIN)));
+                        st.constrain_diff(dst_var, 0, 0, 0, hi);
+                        st.constrain_diff(0, 0, dst_var, 0, -lo);
+                        st.relate_exact_sum(dst_var, a, b, false, b_u32);
                         if let Operand::I64(c) = b {
                             if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                 st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
@@ -1652,13 +1838,13 @@ fn sym_exec_region_coalesced(
                         push_capped(&mut next_states, st);
                     }
                     InstOp::Sub(a, b) => {
-                        let (la, ha) = st.bounds(a, b_u32)?;
-                        let (lb, hb) = st.bounds(b, b_u32)?;
-                        if la - hb < i128::from(i64::MIN) || ha - lb > i128::from(i64::MAX) {
+                        let (lo, hi) = st.sum_range(a, b, true, b_u32)?;
+                        if lo < i128::from(i64::MIN) || hi > i128::from(i64::MAX) {
                             return None;
                         }
-                        st.constrain_diff(dst_var, 0, 0, 0, (ha - lb).min(i128::from(i64::MAX)));
-                        st.constrain_diff(0, 0, dst_var, 0, -(la - hb).max(i128::from(i64::MIN)));
+                        st.constrain_diff(dst_var, 0, 0, 0, hi);
+                        st.constrain_diff(0, 0, dst_var, 0, -lo);
+                        st.relate_exact_sum(dst_var, a, b, true, b_u32);
                         if let Operand::I64(c) = b {
                             if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                 st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
@@ -1818,12 +2004,11 @@ fn sym_exec_region_coalesced(
                         push_capped(&mut next_states, st);
                     }
                     InstOp::WAdd(a, b) => {
-                        if let (Some((la, ha)), Some((lb, hb))) =
-                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
-                        {
-                            if la + lb >= i128::from(i64::MIN) && ha + hb <= i128::from(i64::MAX) {
-                                st.constrain_diff(dst_var, 0, 0, 0, ha + hb);
-                                st.constrain_diff(0, 0, dst_var, 0, -(la + lb));
+                        if let Some((lo, hi)) = st.sum_range(a, b, false, b_u32) {
+                            if lo >= i128::from(i64::MIN) && hi <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                st.relate_exact_sum(dst_var, a, b, false, b_u32);
                                 if let Operand::I64(c) = b {
                                     if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                         st.constrain_diff(dst_var, 0, va, oa + i128::from(*c), 0);
@@ -1840,12 +2025,11 @@ fn sym_exec_region_coalesced(
                         push_capped(&mut next_states, st);
                     }
                     InstOp::WSub(a, b) => {
-                        if let (Some((la, ha)), Some((lb, hb))) =
-                            (st.bounds(a, b_u32), st.bounds(b, b_u32))
-                        {
-                            if la - hb >= i128::from(i64::MIN) && ha - lb <= i128::from(i64::MAX) {
-                                st.constrain_diff(dst_var, 0, 0, 0, ha - lb);
-                                st.constrain_diff(0, 0, dst_var, 0, -(la - hb));
+                        if let Some((lo, hi)) = st.sum_range(a, b, true, b_u32) {
+                            if lo >= i128::from(i64::MIN) && hi <= i128::from(i64::MAX) {
+                                st.constrain_diff(dst_var, 0, 0, 0, hi);
+                                st.constrain_diff(0, 0, dst_var, 0, -lo);
+                                st.relate_exact_sum(dst_var, a, b, true, b_u32);
                                 if let Operand::I64(c) = b {
                                     if let Some((va, oa)) = st.operand_var(a, b_u32) {
                                         st.constrain_diff(dst_var, 0, va, oa - i128::from(*c), 0);
@@ -3827,7 +4011,7 @@ fn extract_list_element_validator_bounds(module: &Module, elem_ty: &Type) -> Opt
 // + Zero-Crash Proof-Carrying Total Compilation Gate (`verify_total_proof_gate`)
 // ============================================================================
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum AdtVal {
     Scalar(Operand),
     Tuple(Vec<AdtVal>),
@@ -3836,17 +4020,36 @@ enum AdtVal {
         variants: Vec<AdtVal>,
     },
     /// Opaque verified value (`List`, `Map`, `Str`, `Bytes`) returned by or passed to an
-    /// unconditionally `Proven` (`pre == None`) total combinator/function.
-    Opaque(Type),
+    /// unconditionally `Proven` (`pre == None`) total combinator/function. The operand is its
+    /// length, where known: reading one value's length twice has to give one number.
+    Opaque(Type, Option<Operand>),
 }
 
 impl AdtVal {
     fn contains_opaque(&self) -> bool {
         match self {
             Self::Scalar(_) => false,
-            Self::Opaque(_) => true,
+            Self::Opaque(..) => true,
             Self::Tuple(xs) => xs.iter().any(Self::contains_opaque),
             Self::Sum { variants, .. } => variants.iter().any(Self::contains_opaque),
+        }
+    }
+
+    /// True if two equal descriptions always mean the same value. A list, string or map has its
+    /// own length parameter only when it was named as a whole, so that parameter identifies it.
+    fn is_identified(&self) -> bool {
+        match self {
+            Self::Scalar(_) => true,
+            Self::Tuple(xs) => xs.iter().all(Self::is_identified),
+            Self::Sum { variants, .. } => variants.iter().all(Self::is_identified),
+            Self::Opaque(_, len) => matches!(len, Some(Operand::Param(_))),
+        }
+    }
+
+    fn without_length(self) -> Self {
+        match self {
+            Self::Opaque(ty, _) => Self::Opaque(ty, None),
+            other => other,
         }
     }
 }
@@ -3878,7 +4081,7 @@ fn flatten_adt_val_operands(av: &AdtVal, out: &mut Vec<Operand>) -> bool {
             out.push(tag.clone());
             variants.iter().all(|v| flatten_adt_val_operands(v, out))
         }
-        AdtVal::Opaque(_) => false,
+        AdtVal::Opaque(..) => false,
     }
 }
 
@@ -3947,8 +4150,33 @@ fn build_adt_param_val(
             }
             Some(AdtVal::Sum { tag, variants })
         }
-        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque(canon)),
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => {
+            Some(AdtVal::Opaque(canon, None))
+        }
         Type::Unknown => None,
+    }
+}
+
+/// Gives every list, string, byte string and map inside a value a parameter for its length.
+fn name_lengths(value: &mut AdtVal, cursor: &mut u32, lengths: &mut Vec<Operand>) {
+    match value {
+        AdtVal::Scalar(_) => {}
+        AdtVal::Tuple(parts) => {
+            for part in parts {
+                name_lengths(part, cursor, lengths);
+            }
+        }
+        AdtVal::Sum { variants, .. } => {
+            for variant in variants {
+                name_lengths(variant, cursor, lengths);
+            }
+        }
+        AdtVal::Opaque(_, len) => {
+            let name = Operand::Param(*cursor);
+            *cursor += 1;
+            lengths.push(name.clone());
+            *len = Some(name);
+        }
     }
 }
 
@@ -3975,7 +4203,9 @@ fn default_adt_val(ty: &Type) -> Option<AdtVal> {
                 variants,
             })
         }
-        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => Some(AdtVal::Opaque(canon)),
+        Type::Str | Type::Bytes | Type::List(_) | Type::Map(_, _) => {
+            Some(AdtVal::Opaque(canon, None))
+        }
         Type::Unknown => None,
     }
 }
@@ -3987,8 +4217,21 @@ struct AdtCfgBuilder<'a> {
     extra_params: Vec<Type>,
     base_param_count: u32,
     extra_tag_bounds: Vec<(Operand, usize)>,
+    /// Lengths among the parameters. None is negative.
+    lengths: Vec<Operand>,
     allow_effect_ops: bool,
     prefer_modular_proven: bool,
+    /// Replace a call by its proven contract: check what it requires, assume what it guarantees.
+    contracts: bool,
+    /// The function under proof and its measure on entry. A self call has to go below it.
+    own: Option<(&'a Node, Operand)>,
+    /// Results of pure calls by contract. The same function gives the same arguments the same result.
+    results: Vec<(NodeId, Vec<AdtVal>, AdtVal)>,
+    /// Text and byte constants by their type and contents.
+    constants: Vec<(Type, Vec<u8>, AdtVal)>,
+    /// Where the calls being inlined return, innermost last. Undoing blocks undoes these too:
+    /// a leftover exit would name blocks and registers that now mean something else.
+    exits: Vec<(usize, AdtVal)>,
     step_budget: usize,
 }
 
@@ -4006,8 +4249,14 @@ impl<'a> AdtCfgBuilder<'a> {
             extra_params: Vec::new(),
             base_param_count,
             extra_tag_bounds: Vec::new(),
+            lengths: Vec::new(),
             allow_effect_ops,
             prefer_modular_proven,
+            contracts: false,
+            own: None,
+            results: Vec::new(),
+            constants: Vec::new(),
+            exits: Vec::new(),
             step_budget: 0,
         }
     }
@@ -4021,7 +4270,261 @@ impl<'a> AdtCfgBuilder<'a> {
                 return av;
             }
         }
-        AdtVal::Opaque(ty.canonicalize())
+        AdtVal::Opaque(ty.canonicalize(), None)
+    }
+
+    /// Any value of the type. With contracts on, the lengths inside it are named.
+    fn fresh(&mut self, ty: &Type) -> AdtVal {
+        let mut value = self.alloc_unconstrained_ret(ty);
+        if self.contracts {
+            let mut cursor = self.base_param_count + self.extra_params.len() as u32;
+            let before = self.lengths.len();
+            name_lengths(&mut value, &mut cursor, &mut self.lengths);
+            let named = self.lengths.len() - before;
+            self.extra_params
+                .extend(std::iter::repeat_n(Type::I64, named));
+        }
+        value
+    }
+
+    /// The option that `list_get` and `byte_at` return: an element exactly when `0 <= i < len`.
+    fn element_at(&mut self, sb: usize, i: Operand, len: Operand, element: AdtVal) -> AdtVal {
+        let from_start = self.emit_in(sb, InstOp::Ge(i.clone(), Operand::I64(0)));
+        let before_end = self.emit_in(sb, InstOp::Lt(i, len));
+        let inside = self.emit_in(sb, InstOp::And(from_start, before_end));
+        let tag = self.emit_in(sb, InstOp::Sel(inside, Operand::I64(1), Operand::I64(0)));
+        AdtVal::Sum {
+            tag,
+            variants: vec![AdtVal::Scalar(Operand::Unit), element],
+        }
+    }
+
+    fn jump(&mut self, from: usize, to: usize) {
+        self.blocks[from].term = Terminator::Jmp(crate::ir::BranchTarget {
+            block: to as u32,
+            args: vec![],
+        });
+    }
+
+    fn branch(&mut self, from: usize, cond: Operand, yes: usize, no: usize) {
+        let to = |block: usize| crate::ir::BranchTarget {
+            block: block as u32,
+            args: vec![],
+        };
+        self.blocks[from].term = Terminator::Br {
+            cond,
+            then_target: to(yes),
+            else_target: to(no),
+        };
+    }
+
+    /// Continues only where `cond` holds. The other branch returns with nothing left to prove,
+    /// so the caller must know that it cannot happen.
+    fn assume(&mut self, sb: usize, cond: Operand) -> usize {
+        let holds = self.new_block();
+        let impossible = self.new_block();
+        self.branch(sb, cond, holds, impossible);
+        holds
+    }
+
+    /// Evaluates a contract region from block `sb` and uses its result at the end of every path.
+    /// Returns the block where the paths meet again.
+    fn with_contract(
+        &mut self,
+        region: &Region,
+        sb: usize,
+        args: &[AdtVal],
+        ret: Option<&AdtVal>,
+        depth: usize,
+        use_result: &mut dyn FnMut(&mut Self, usize, Operand) -> usize,
+    ) -> Option<usize> {
+        // A contract that calls its own function, or checks something inside a block, is not modeled.
+        let modeled = region.blocks.iter().all(|b| {
+            !b.is_loop
+                && b.inv.is_none()
+                && b.insts.iter().all(|i| {
+                    !matches!(
+                        i.op,
+                        InstOp::Call(CallTarget::SelfNode | CallTarget::Scc(_), _)
+                    )
+                })
+        });
+        if !modeled {
+            return None;
+        }
+        let meet = self.new_block();
+        let mut at_end = |b: &mut Self, leaf: usize, value: AdtVal| {
+            let AdtVal::Scalar(value) = value else {
+                return false;
+            };
+            let end = use_result(b, leaf, value);
+            b.jump(end, meet);
+            true
+        };
+        self.lower_region_from(
+            region,
+            0,
+            0,
+            sb,
+            args,
+            ret,
+            &[],
+            BTreeMap::new(),
+            depth + 1,
+            &mut at_end,
+        )
+        .then_some(meet)
+    }
+
+    fn require(
+        &mut self,
+        pre: Option<&Region>,
+        sb: usize,
+        args: &[AdtVal],
+        depth: usize,
+    ) -> Option<usize> {
+        let Some(pre) = pre else { return Some(sb) };
+        self.with_contract(pre, sb, args, None, depth, &mut |b, leaf, holds| {
+            b.emit_in(leaf, InstOp::Assert(holds));
+            leaf
+        })
+    }
+
+    fn suppose(
+        &mut self,
+        contract: Option<&Region>,
+        sb: usize,
+        args: &[AdtVal],
+        ret: Option<&AdtVal>,
+        depth: usize,
+    ) -> Option<usize> {
+        let Some(contract) = contract else {
+            return Some(sb);
+        };
+        self.with_contract(contract, sb, args, ret, depth, &mut |b, leaf, holds| {
+            b.assume(leaf, holds)
+        })
+    }
+
+    /// Replaces a call by its contract. For the function under proof this is the induction
+    /// hypothesis, and it may be used only after showing `0 <= next < previous` for the measure,
+    /// which is also what the VM checks on every recursive call.
+    fn call_by_contract(
+        &mut self,
+        callee: &Node,
+        args: &[AdtVal],
+        sb: usize,
+        previous: Option<&Operand>,
+        depth: usize,
+    ) -> Option<(usize, AdtVal)> {
+        let mut sb = self.require(callee.pre.as_ref(), sb, args, depth)?;
+        if let Some(previous) = previous {
+            let dec = callee.dec.as_ref()?;
+            sb = self.with_contract(dec, sb, args, None, depth, &mut |b, leaf, next| {
+                let floor = b.emit_in(leaf, InstOp::Ge(next.clone(), Operand::I64(0)));
+                b.emit_in(leaf, InstOp::Assert(floor));
+                let down = b.emit_in(leaf, InstOp::Lt(next, previous.clone()));
+                b.emit_in(leaf, InstOp::Assert(down));
+                leaf
+            })?;
+        }
+        let ret = self.result_of(callee, args);
+        sb = self.suppose(callee.post.as_ref(), sb, args, Some(&ret), depth)?;
+        if let Some(step) = fold_step(callee).and_then(|id| self.module.nodes.get(&id)) {
+            sb = self.fold_result(step, args, &ret, sb, depth)?;
+        }
+        Some((sb, ret))
+    }
+
+    fn result_of(&mut self, callee: &Node, args: &[AdtVal]) -> AdtVal {
+        let repeatable = callee.effects.is_empty() && args.iter().all(AdtVal::is_identified);
+        let known = self
+            .results
+            .iter()
+            .find(|(id, before, _)| repeatable && *id == callee.id && before == args);
+        if let Some((_, _, ret)) = known {
+            return ret.clone();
+        }
+        let ret = self.fresh(&callee.return_type);
+        if repeatable {
+            self.results.push((callee.id, args.to_vec(), ret.clone()));
+        }
+        ret
+    }
+
+    fn constant(&mut self, ty: Type, contents: &[u8]) -> AdtVal {
+        if !self.contracts {
+            return AdtVal::Opaque(ty, None);
+        }
+        let known = self
+            .constants
+            .iter()
+            .find(|(t, c, _)| *t == ty && c == contents);
+        if let Some((_, _, value)) = known {
+            return value.clone();
+        }
+        let value = self.fresh(&ty);
+        self.constants.push((ty, contents.to_vec(), value.clone()));
+        value
+    }
+
+    /// What a proven fold returns: its initial value, or a result of the step function.
+    fn fold_result(
+        &mut self,
+        step: &Node,
+        args: &[AdtVal],
+        ret: &AdtVal,
+        sb: usize,
+        depth: usize,
+    ) -> Option<usize> {
+        let (Some(post), [_, init, env @ ..]) = (&step.post, args) else {
+            return Some(sb);
+        };
+        let untouched = self.fresh(&Type::Bool);
+        let AdtVal::Scalar(untouched) = untouched else {
+            return None;
+        };
+        let (unchanged, stepped, meet) = (self.new_block(), self.new_block(), self.new_block());
+        self.branch(sb, untouched, unchanged, stepped);
+        let mut same = Vec::new();
+        self.equal_parts(unchanged, ret, init, &mut same);
+        let end = same
+            .into_iter()
+            .fold(unchanged, |sb, part| self.assume(sb, part));
+        self.jump(end, meet);
+        let step_args = self.any_step_args(step, None, env);
+        let end = self.suppose(step.pre.as_ref(), stepped, &step_args, None, depth)?;
+        let end = self.suppose(Some(post), end, &step_args, Some(ret), depth)?;
+        self.jump(end, meet);
+        Some(meet)
+    }
+
+    /// Conditions that follow from `a == b`. Leaving one out only weakens what is known.
+    fn equal_parts(&mut self, sb: usize, a: &AdtVal, b: &AdtVal, out: &mut Vec<Operand>) {
+        match (a, b) {
+            (AdtVal::Scalar(Operand::Unit), _) | (_, AdtVal::Scalar(Operand::Unit)) => {}
+            (AdtVal::Scalar(x), AdtVal::Scalar(y))
+            | (AdtVal::Sum { tag: x, .. }, AdtVal::Sum { tag: y, .. })
+            | (AdtVal::Opaque(_, Some(x)), AdtVal::Opaque(_, Some(y))) => {
+                out.push(self.emit_in(sb, InstOp::Eq(x.clone(), y.clone())));
+            }
+            (AdtVal::Tuple(xs), AdtVal::Tuple(ys)) if xs.len() == ys.len() => {
+                for (x, y) in xs.iter().zip(ys) {
+                    self.equal_parts(sb, x, y, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Arguments of a step function: an accumulator, any element, and the unchanging rest.
+    fn any_step_args(&mut self, step: &Node, acc: Option<&AdtVal>, env: &[AdtVal]) -> Vec<AdtVal> {
+        let acc = acc.cloned().unwrap_or_else(|| self.fresh(&step.params[0]));
+        let element = self.fresh(&step.params[1]);
+        [acc, element]
+            .into_iter()
+            .chain(env.iter().cloned())
+            .collect()
     }
 
     fn new_block(&mut self) -> usize {
@@ -4076,7 +4579,15 @@ impl<'a> AdtCfgBuilder<'a> {
                     variants: vars,
                 })
             }
-            (AdtVal::Opaque(t1), AdtVal::Opaque(_)) => Some(AdtVal::Opaque(t1.clone())),
+            (AdtVal::Opaque(t1, l1), AdtVal::Opaque(_, l2)) => {
+                let len = match (l1, l2) {
+                    (Some(a), Some(b)) => {
+                        Some(self.emit_in(sb, InstOp::Sel(cond.clone(), a.clone(), b.clone())))
+                    }
+                    _ => None,
+                };
+                Some(AdtVal::Opaque(t1.clone(), len))
+            }
             _ => None,
         }
     }
@@ -4086,7 +4597,7 @@ impl<'a> AdtCfgBuilder<'a> {
             // Opaque text and byte strings have no arithmetic model. Give
             // each comparison its own unknown boolean so both paths must
             // be safe, even when two comparisons would be correlated.
-            (AdtVal::Opaque(x), AdtVal::Opaque(y))
+            (AdtVal::Opaque(x, _), AdtVal::Opaque(y, _))
                 if x == y && matches!(x, Type::Str | Type::Bytes) =>
             {
                 match self.alloc_unconstrained_ret(&Type::Bool) {
@@ -4161,7 +4672,7 @@ impl<'a> AdtCfgBuilder<'a> {
         region: &Region,
         b_idx: usize,
         inst_idx: usize,
-        cur_sb: usize,
+        mut cur_sb: usize,
         params: &[AdtVal],
         ret_b: Option<&AdtVal>,
         bps: &[AdtVal],
@@ -4191,11 +4702,35 @@ impl<'a> AdtCfgBuilder<'a> {
                 }
             };
 
+            if let (true, InstOp::Call(CallTarget::SelfNode, args)) = (self.contracts, &inst.op) {
+                // Contracts never call their own function here, and a recursive callee is never
+                // inlined, so this can only be a self call of the function under proof.
+                let Some((own, previous)) = self.own.clone() else {
+                    return false;
+                };
+                let Some(args) = args
+                    .iter()
+                    .map(|a| get_av(a, &regs))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
+                let Some((next, ret_av)) =
+                    self.call_by_contract(own, &args, cur_sb, Some(&previous), depth)
+                else {
+                    return false;
+                };
+                cur_sb = next;
+                regs.insert(inst.dst, ret_av);
+                continue;
+            }
+
             if let InstOp::Call(CallTarget::Node(cid), args) = &inst.op {
                 let Some(callee) = self.module.nodes.get(cid) else {
                     return false;
                 };
-                if !callee.effects.is_empty() || callee.has_holes() {
+                let acts = !callee.effects.is_empty();
+                if callee.has_holes() || (acts && !(self.contracts && self.allow_effect_ops)) {
                     return false;
                 }
                 let mut f_args = Vec::with_capacity(args.len());
@@ -4217,17 +4752,33 @@ impl<'a> AdtCfgBuilder<'a> {
                 let mut ret_test_leaves = Vec::new();
                 let ret_is_scalarizable =
                     flatten_adt_type_leaves(&callee.return_type, &mut ret_test_leaves);
+                let callee_proven = matches!(
+                    self.module.certs.get(cid),
+                    Some(VerificationCert::Proven { .. })
+                );
+                // Inlining doesn't show that the callee keeps its own postcondition.
+                if self.contracts && !callee_proven {
+                    return false;
+                }
                 if (self.prefer_modular_proven
                     || has_opaque_arg
                     || callee_has_loop
                     || callee.is_recursive()
-                    || !ret_is_scalarizable)
-                    && callee.pre.is_none()
-                    && matches!(
-                        self.module.certs.get(cid),
-                        Some(VerificationCert::Proven { .. })
-                    )
+                    || !ret_is_scalarizable
+                    || acts)
+                    && (self.contracts || callee.pre.is_none())
+                    && callee_proven
                 {
+                    if self.contracts {
+                        let Some((next, ret_av)) =
+                            self.call_by_contract(callee, &f_args, cur_sb, None, depth)
+                        else {
+                            return false;
+                        };
+                        cur_sb = next;
+                        regs.insert(inst.dst, ret_av);
+                        continue;
+                    }
                     let ret_av = self.alloc_unconstrained_ret(&callee.return_type);
                     regs.insert(inst.dst, ret_av);
                     continue;
@@ -4288,15 +4839,19 @@ impl<'a> AdtCfgBuilder<'a> {
                         self.next_reg,
                         self.extra_params.clone(),
                         self.extra_tag_bounds.clone(),
+                        self.lengths.clone(),
+                        self.results.len(),
+                        self.constants.len(),
+                        self.exits.len(),
                         self.step_budget,
                     )
                 });
                 let dst_reg = inst.dst;
-                let mut callee_exits: Vec<(usize, AdtVal)> = Vec::new();
+                let first_exit = self.exits.len();
                 let inlined_ok = {
                     let mut collect_cb =
-                        |_: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
-                            callee_exits.push((callee_ret_sb, ret_av));
+                        |b: &mut Self, callee_ret_sb: usize, ret_av: AdtVal| -> bool {
+                            b.exits.push((callee_ret_sb, ret_av));
                             true
                         };
                     self.lower_region_from(
@@ -4312,6 +4867,7 @@ impl<'a> AdtCfgBuilder<'a> {
                         &mut collect_cb,
                     )
                 };
+                let mut callee_exits = self.exits.split_off(first_exit);
                 if inlined_ok {
                     if callee_exits.is_empty() {
                         return true;
@@ -4408,12 +4964,37 @@ impl<'a> AdtCfgBuilder<'a> {
                         return true;
                     }
                 }
-                if let Some((b_snap, r_snap, ep_snap, et_snap, sb_snap)) = snap {
+                if let Some((
+                    b_snap,
+                    r_snap,
+                    ep_snap,
+                    et_snap,
+                    len_snap,
+                    n_ret,
+                    n_const,
+                    n_exit,
+                    sb_snap,
+                )) = snap
+                {
                     self.blocks = b_snap;
                     self.next_reg = r_snap;
                     self.extra_params = ep_snap;
                     self.extra_tag_bounds = et_snap;
+                    self.lengths = len_snap;
+                    self.results.truncate(n_ret);
+                    self.constants.truncate(n_const);
+                    self.exits.truncate(n_exit);
                     self.step_budget = sb_snap;
+                    if self.contracts {
+                        let Some((next, ret_av)) =
+                            self.call_by_contract(callee, &f_args, cur_sb, None, depth)
+                        else {
+                            return false;
+                        };
+                        cur_sb = next;
+                        regs.insert(inst.dst, ret_av);
+                        continue;
+                    }
                     let ret_av = self.alloc_unconstrained_ret(&callee.return_type);
                     regs.insert(inst.dst, ret_av);
                     continue;
@@ -4423,21 +5004,23 @@ impl<'a> AdtCfgBuilder<'a> {
 
             let lowered: Option<AdtVal> = match &inst.op {
                 InstOp::Copy(a) => get_av(a, &regs),
-                InstOp::ConstStr(_) => Some(AdtVal::Opaque(Type::Str)),
-                InstOp::ConstBytes(_) => Some(AdtVal::Opaque(Type::Bytes)),
+                InstOp::ConstStr(s) => Some(self.constant(Type::Str, s.as_bytes())),
+                InstOp::ConstBytes(b) => Some(self.constant(Type::Bytes, b)),
                 InstOp::StrConcat(a, b) => {
                     if get_av(a, &regs).is_none() || get_av(b, &regs).is_none() {
                         return false;
                     }
-                    Some(AdtVal::Opaque(Type::Str))
+                    Some(AdtVal::Opaque(Type::Str, None))
                 }
                 InstOp::BytesConcat(a, b) => {
                     if get_av(a, &regs).is_none() || get_av(b, &regs).is_none() {
                         return false;
                     }
-                    Some(AdtVal::Opaque(Type::Bytes))
+                    Some(AdtVal::Opaque(Type::Bytes, None))
                 }
-                InstOp::StrToBytes(s) => get_av(s, &regs).map(|_| AdtVal::Opaque(Type::Bytes)),
+                InstOp::StrToBytes(s) => {
+                    get_av(s, &regs).map(|_| AdtVal::Opaque(Type::Bytes, None))
+                }
                 InstOp::StrSlice(s, lo, hi) => {
                     if get_av(s, &regs).is_none()
                         || get_sc(lo, &regs).is_none()
@@ -4463,60 +5046,91 @@ impl<'a> AdtCfgBuilder<'a> {
                     Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::Str])))
                 }
                 InstOp::ByteAt(b, idx) => {
-                    if get_av(b, &regs).is_none() || get_sc(idx, &regs).is_none() {
+                    let (Some(bytes), Some(i)) = (get_av(b, &regs), get_sc(idx, &regs)) else {
                         return false;
-                    }
-                    Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::I64])))
+                    };
+                    Some(match bytes {
+                        AdtVal::Opaque(_, Some(len)) => {
+                            let byte = self.alloc_unconstrained_ret(&Type::I64);
+                            if let AdtVal::Scalar(byte) = &byte {
+                                self.extra_tag_bounds.push((byte.clone(), 256));
+                            }
+                            self.element_at(cur_sb, i, len, byte)
+                        }
+                        _ => self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, Type::I64])),
+                    })
                 }
                 InstOp::StrLen(s)
                 | InstOp::BytesLen(s)
                 | InstOp::ListLen(s)
-                | InstOp::MapLen(s) => {
-                    if get_av(s, &regs).is_none() {
-                        return false;
-                    }
-                    Some(self.alloc_unconstrained_ret(&Type::I64))
-                }
-                InstOp::ListNew(ety) => {
-                    Some(AdtVal::Opaque(Type::List(Box::new(ety.canonicalize()))))
-                }
-                InstOp::MapNew(kty, vty) => Some(AdtVal::Opaque(Type::Map(
-                    Box::new(kty.canonicalize()),
-                    Box::new(vty.canonicalize()),
-                ))),
+                | InstOp::MapLen(s) => match get_av(s, &regs) {
+                    Some(AdtVal::Opaque(_, Some(len))) => Some(AdtVal::Scalar(len)),
+                    Some(_) => Some(self.alloc_unconstrained_ret(&Type::I64)),
+                    None => return false,
+                },
+                InstOp::ListNew(ety) => Some(AdtVal::Opaque(
+                    Type::List(Box::new(ety.canonicalize())),
+                    self.contracts.then_some(Operand::I64(0)),
+                )),
+                InstOp::MapNew(kty, vty) => Some(AdtVal::Opaque(
+                    Type::Map(Box::new(kty.canonicalize()), Box::new(vty.canonicalize())),
+                    self.contracts.then_some(Operand::I64(0)),
+                )),
                 InstOp::ListOf(ety, ops) => {
                     for o in ops {
                         if get_av(o, &regs).is_none() {
                             return false;
                         }
                     }
-                    Some(AdtVal::Opaque(Type::List(Box::new(ety.canonicalize()))))
+                    Some(AdtVal::Opaque(
+                        Type::List(Box::new(ety.canonicalize())),
+                        self.contracts.then_some(Operand::I64(ops.len() as i64)),
+                    ))
                 }
-                InstOp::ListPush(xs, v) | InstOp::MapDel(xs, v) => {
+                InstOp::ListPush(xs, v) => {
                     let Some(x_av) = get_av(xs, &regs) else {
                         return false;
                     };
                     if get_av(v, &regs).is_none() {
                         return false;
                     }
-                    Some(x_av)
+                    Some(match x_av {
+                        AdtVal::Opaque(ty, Some(len)) => {
+                            let longer = self.emit_in(cur_sb, InstOp::WAdd(len, Operand::I64(1)));
+                            AdtVal::Opaque(ty, Some(longer))
+                        }
+                        other => other,
+                    })
+                }
+                InstOp::MapDel(m, k) => {
+                    let Some(m_av) = get_av(m, &regs) else {
+                        return false;
+                    };
+                    if get_av(k, &regs).is_none() {
+                        return false;
+                    }
+                    Some(m_av.without_length())
                 }
                 InstOp::ListGet(xs, idx) => match (get_av(xs, &regs), get_sc(idx, &regs)) {
-                    (Some(AdtVal::Opaque(Type::List(ety))), Some(_)) => {
+                    (Some(AdtVal::Opaque(Type::List(ety), Some(len))), Some(i)) => {
+                        let element = self.fresh(&ety);
+                        Some(self.element_at(cur_sb, i, len, element))
+                    }
+                    (Some(AdtVal::Opaque(Type::List(ety), None)), Some(_)) => {
                         Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, *ety])))
                     }
                     _ => return false,
                 },
                 InstOp::ListSet(xs, idx, v) => {
                     match (get_av(xs, &regs), get_sc(idx, &regs), get_av(v, &regs)) {
-                        (Some(AdtVal::Opaque(lty @ Type::List(_))), Some(_), Some(_)) => {
+                        (Some(AdtVal::Opaque(lty @ Type::List(_), _)), Some(_), Some(_)) => {
                             Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, lty])))
                         }
                         _ => return false,
                     }
                 }
                 InstOp::MapGet(m, k) => match (get_av(m, &regs), get_av(k, &regs)) {
-                    (Some(AdtVal::Opaque(Type::Map(_, vty))), Some(_)) => {
+                    (Some(AdtVal::Opaque(Type::Map(_, vty), _)), Some(_)) => {
                         Some(self.alloc_unconstrained_ret(&Type::Sum(vec![Type::Unit, *vty])))
                     }
                     _ => return false,
@@ -4528,15 +5142,37 @@ impl<'a> AdtCfgBuilder<'a> {
                     if get_av(k, &regs).is_none() || get_av(v, &regs).is_none() {
                         return false;
                     }
-                    Some(m_av)
+                    Some(m_av.without_length())
                 }
                 InstOp::MapKeys(m) => match get_av(m, &regs) {
-                    Some(AdtVal::Opaque(Type::Map(kty, _))) => {
-                        Some(AdtVal::Opaque(Type::List(kty)))
+                    Some(AdtVal::Opaque(Type::Map(kty, _), len)) => {
+                        Some(AdtVal::Opaque(Type::List(kty), len))
                     }
                     _ => return false,
                 },
                 InstOp::Emit(_) if self.allow_effect_ops => Some(AdtVal::Scalar(Operand::Unit)),
+                // The world may answer with any value of the type. A capability that was not
+                // granted stops the program, but that is a decision of the host.
+                InstOp::ClockNow | InstOp::RandI64 if self.allow_effect_ops => {
+                    Some(self.fresh(&Type::I64))
+                }
+                op @ (InstOp::FsRead(_)
+                | InstOp::NetCall(_, _)
+                | InstOp::FsWrite(_, _, _)
+                | InstOp::FsRename(_, _)
+                | InstOp::FsRemove(_))
+                    if self.allow_effect_ops =>
+                {
+                    if op.operands().iter().any(|o| get_av(o, &regs).is_none()) {
+                        return false;
+                    }
+                    let answer = match op {
+                        InstOp::FsRead(_) => vec![Type::Unit, Type::Bytes],
+                        InstOp::NetCall(_, _) => vec![Type::Str, Type::Bytes],
+                        _ => vec![Type::Str, Type::Bool],
+                    };
+                    Some(self.fresh(&Type::Sum(answer)))
+                }
                 InstOp::Tup(ops) => {
                     let mut items = Vec::with_capacity(ops.len());
                     for o in ops {
@@ -5118,32 +5754,33 @@ fn try_prove_with_adt_cfg_mode(
     if node.effects.contains(&crate::ir::Effect::Diverge) {
         return Proof::Unproven;
     }
-
-    let mut flat_params = Vec::new();
-    let mut param_avs = Vec::with_capacity(node.params.len());
-    let mut tag_bounds = Vec::new();
-    let mut cursor = 0u32;
-    for p in &node.params {
-        let mut p_leaves = Vec::new();
-        if flatten_adt_type_leaves(p, &mut p_leaves) {
-            let Some(av) = build_adt_param_val(p, &mut cursor, &mut tag_bounds) else {
-                return Proof::Unproven;
-            };
-            flat_params.extend(p_leaves);
-            param_avs.push(av);
-        } else {
-            param_avs.push(AdtVal::Opaque(p.canonicalize()));
-        }
-    }
-
-    // 1. Build scalar `flat_body` FIRST so any modular `Proven` callee calls allocate their
-    // unconstrained return `extra_params` before we finalize `flat_params` & `flat_pre`!
-    let Some(body) = &node.body else {
-        return Proof::Unproven;
+    let mode = FlatMode {
+        allow_effect_ops,
+        prefer_modular_proven,
+        contracts: false,
     };
-    let mut body_builder =
-        AdtCfgBuilder::new(module, cursor, allow_effect_ops, prefer_modular_proven);
-    let body_entry = body_builder.new_block();
+    prove_flat(node, module, mode, &mut |b, entry, params| {
+        lower_body_and_post(b, node, entry, params)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct FlatMode {
+    allow_effect_ops: bool,
+    prefer_modular_proven: bool,
+    contracts: bool,
+}
+
+/// Lowers the body from block `entry` and checks the postcondition at every return.
+fn lower_body_and_post(
+    b: &mut AdtCfgBuilder<'_>,
+    node: &Node,
+    entry: usize,
+    params: &[AdtVal],
+) -> bool {
+    let Some(body) = &node.body else {
+        return false;
+    };
     let mut body_ret_cb = |b: &mut AdtCfgBuilder<'_>, leaf_sb: usize, ret_av: AdtVal| -> bool {
         if let Some(post) = &node.post {
             let mut post_cb =
@@ -5160,7 +5797,7 @@ fn try_prove_with_adt_cfg_mode(
                 0,
                 0,
                 leaf_sb,
-                &param_avs,
+                params,
                 Some(&ret_av),
                 &[],
                 BTreeMap::new(),
@@ -5172,42 +5809,91 @@ fn try_prove_with_adt_cfg_mode(
             true
         }
     };
-    if !body_builder.lower_region_from(
+    b.lower_region_from(
         body,
         0,
         0,
-        body_entry,
-        &param_avs,
+        entry,
+        params,
         None,
         &[],
         BTreeMap::new(),
         0,
         &mut body_ret_cb,
-    ) {
+    )
+}
+
+/// Flattens the parameters of `node`, lets `build` write what has to be shown as asserts in
+/// straight-line scalar code, and proves that code under the precondition of `node`.
+fn prove_flat<'a>(
+    node: &Node,
+    module: &'a Module,
+    mode: FlatMode,
+    build: &mut dyn FnMut(&mut AdtCfgBuilder<'a>, usize, &[AdtVal]) -> bool,
+) -> Proof {
+    let mut flat_params = Vec::new();
+    let mut param_avs = Vec::with_capacity(node.params.len());
+    let mut tag_bounds = Vec::new();
+    let mut cursor = 0u32;
+    for p in &node.params {
+        let mut p_leaves = Vec::new();
+        if flatten_adt_type_leaves(p, &mut p_leaves) {
+            let Some(av) = build_adt_param_val(p, &mut cursor, &mut tag_bounds) else {
+                return Proof::Unproven;
+            };
+            flat_params.extend(p_leaves);
+            param_avs.push(av);
+        } else {
+            param_avs.push(AdtVal::Opaque(p.canonicalize(), None));
+        }
+    }
+    let mut lengths = Vec::new();
+    if mode.contracts {
+        for value in &mut param_avs {
+            name_lengths(value, &mut cursor, &mut lengths);
+        }
+        flat_params.resize(cursor as usize, Type::I64);
+    }
+
+    // 1. Build scalar `flat_body` FIRST so any modular `Proven` callee calls allocate their
+    // unconstrained return `extra_params` before we finalize `flat_params` & `flat_pre`!
+    let mut body_builder = AdtCfgBuilder::new(
+        module,
+        cursor,
+        mode.allow_effect_ops,
+        mode.prefer_modular_proven,
+    );
+    body_builder.contracts = mode.contracts;
+    let body_entry = body_builder.new_block();
+    if !build(&mut body_builder, body_entry, &param_avs) {
         return Proof::Unproven;
     }
 
     flat_params.extend(body_builder.extra_params);
     tag_bounds.extend(body_builder.extra_tag_bounds);
+    lengths.extend(body_builder.lengths);
     let total_flat_cursor = flat_params.len() as u32;
 
     // 2. Build scalar `flat_pre` (conjoining Sum tag domain invariants `0 <= $tag < k`)
     let mut pre_builder =
-        AdtCfgBuilder::new(module, total_flat_cursor, false, prefer_modular_proven);
+        AdtCfgBuilder::new(module, total_flat_cursor, false, mode.prefer_modular_proven);
+    pre_builder.contracts = mode.contracts;
     let pre_entry = pre_builder.new_block();
-    let mut tag_cond: Option<Operand> = None;
+    let mut domain = Vec::new();
     for (tag_op, k) in &tag_bounds {
         let ge0 = pre_builder.emit_in(pre_entry, InstOp::Ge(tag_op.clone(), Operand::I64(0)));
         let ltk = pre_builder.emit_in(
             pre_entry,
             InstOp::Lt(tag_op.clone(), Operand::I64(*k as i64)),
         );
-        let ok = pre_builder.emit_in(pre_entry, InstOp::And(ge0, ltk));
-        tag_cond = Some(match tag_cond {
-            None => ok,
-            Some(acc) => pre_builder.emit_in(pre_entry, InstOp::And(acc, ok)),
-        });
+        domain.push(pre_builder.emit_in(pre_entry, InstOp::And(ge0, ltk)));
     }
+    for len in lengths {
+        domain.push(pre_builder.emit_in(pre_entry, InstOp::Ge(len, Operand::I64(0))));
+    }
+    let tag_cond = domain
+        .into_iter()
+        .reduce(|acc, ok| pre_builder.emit_in(pre_entry, InstOp::And(acc, ok)));
 
     let flat_pre = if let Some(pre) = &node.pre {
         let mut pre_ret_cb = |b: &mut AdtCfgBuilder<'_>, leaf_sb: usize, val: AdtVal| -> bool {
@@ -5266,7 +5952,142 @@ fn try_prove_with_adt_cfg_mode(
         scc_members: vec![],
     };
 
-    try_prove_with_dbm_ext(&synth, true)
+    try_prove_with_zones(&synth, true, mode.contracts)
+}
+
+/// Proves a function by induction on its measure, and lets it use the contracts of the functions
+/// it calls (`tactic.measure_induction`).
+///
+/// For a function with precondition `P`, postcondition `Q` and measure `D`, assume for every `y`
+/// with `P(y)` and `0 <= D(y) < D(x)` that `f(y)` returns without a trap and satisfies `Q`.
+/// It remains to show, for every `x` with `P(x)`, that the body doesn't trap, that each self call
+/// meets `P` and `0 <= D(y) < D(x)`, and that the result satisfies `Q`. The VM enforces the same
+/// three conditions at run time. Mutual recursion and loops written as blocks are not covered.
+fn try_prove_by_measure_induction(node: &Node, module: &Module) -> Proof {
+    if node.effects.contains(&crate::ir::Effect::Diverge) || node.has_holes() {
+        return Proof::Unproven;
+    }
+    let allow_effect_ops = !node.effects.is_empty();
+    if let Some(step) = fold_step(node) {
+        return prove_fold_contract(node, step, module);
+    }
+    let block_checks = node.regions().into_iter().any(|(_, r)| {
+        r.blocks
+            .iter()
+            .any(|b| b.is_loop || b.inv.is_some() || b.dec.is_some())
+    });
+    let calls_itself = |region: &Region| {
+        region.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i.op, InstOp::Call(CallTarget::SelfNode, _)))
+        })
+    };
+    let calls = |region: &Region| {
+        region.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i.op, InstOp::Call(CallTarget::Node(_), _)))
+        })
+    };
+    let contract_recursion = [&node.pre, &node.post, &node.dec]
+        .into_iter()
+        .flatten()
+        .any(calls_itself);
+    if !node.scc_members.is_empty()
+        || block_checks
+        || contract_recursion
+        || (node.is_recursive() && node.dec.is_none())
+    {
+        return Proof::Unproven;
+    }
+    let Some(own) = module.nodes.get(&node.id) else {
+        return Proof::Unproven;
+    };
+    for prefer_modular_proven in [true, false] {
+        let mode = FlatMode {
+            allow_effect_ops,
+            prefer_modular_proven,
+            contracts: true,
+        };
+        let proof = prove_flat(node, module, mode, &mut |b, entry, params| {
+            // The precondition holds here. Its calls and those of the body share their results.
+            let Some(mut entry) = b.suppose(
+                node.pre.as_ref().filter(|p| calls(p)),
+                entry,
+                params,
+                None,
+                0,
+            ) else {
+                return false;
+            };
+            if let Some(dec) = &node.dec {
+                let AdtVal::Scalar(measure) = b.fresh(&Type::I64) else {
+                    return false;
+                };
+                let named = b.with_contract(dec, entry, params, None, 0, &mut |b, leaf, value| {
+                    let same = b.emit_in(leaf, InstOp::Eq(measure.clone(), value));
+                    b.assume(leaf, same)
+                });
+                let Some(after) = named else {
+                    return false;
+                };
+                entry = after;
+                b.own = Some((own, measure));
+            }
+            lower_body_and_post(b, node, entry, params)
+        });
+        if proof != Proof::Unproven {
+            return proof;
+        }
+    }
+    Proof::Unproven
+}
+
+/// Proves a generated fold whose step function has a precondition `P(acc, element, rest)`.
+/// The loop runs over any list, so `P` has to hold for every element: first for the initial
+/// value if the list isn't empty, then for each result of a step that itself met `P`.
+fn prove_fold_contract(node: &Node, step: NodeId, module: &Module) -> Proof {
+    let Some(step) = module.nodes.get(&step) else {
+        return Proof::Unproven;
+    };
+    if node.post.is_some()
+        || has_unmodeled_checks(node)
+        || !matches!(
+            module.certs.get(&step.id),
+            Some(VerificationCert::Proven { .. })
+        )
+    {
+        return Proof::Unproven;
+    }
+    let mode = FlatMode {
+        allow_effect_ops: !node.effects.is_empty(),
+        prefer_modular_proven: true,
+        contracts: true,
+    };
+    prove_flat(node, module, mode, &mut |b, entry, params| {
+        let [AdtVal::Opaque(_, Some(len)), init, env @ ..] = params else {
+            return false;
+        };
+        let mut steps = || -> Option<usize> {
+            let pre = step.pre.as_ref();
+            let not_empty = b.emit_in(entry, InstOp::Gt(len.clone(), Operand::I64(0)));
+            let sb = b.assume(entry, not_empty);
+            let first = b.any_step_args(step, Some(init), env);
+            let sb = b.require(pre, sb, &first, 0)?;
+            let earlier = b.any_step_args(step, None, env);
+            let sb = b.suppose(pre, sb, &earlier, None, 0)?;
+            let acc = b.fresh(&step.return_type);
+            let sb = b.suppose(step.post.as_ref(), sb, &earlier, Some(&acc), 0)?;
+            let next = b.any_step_args(step, Some(&acc), env);
+            b.require(pre, sb, &next, 0)
+        };
+        let Some(end) = steps() else {
+            return false;
+        };
+        b.blocks[end].term = Terminator::Ret(Operand::Bool(true));
+        true
+    })
 }
 
 fn try_prove_with_adt_cfg_scalarizer(node: &Node, module: &Module) -> Proof {
@@ -5363,12 +6184,55 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
             && done.term == Terminator::Ret(Bp(0));
     }
 
-    // Pattern B: Total `map` / `fold` / `filter` over `$0: List(T)` (6 blocks: b0_entry, b1_loop, b2_get, b3_none, b4_some, b5_done)
-    let Some(Type::List(elem_ty)) = node.params.first().map(Type::canonicalize) else {
+    let Some(b4) = list_loop_step(node) else {
         return false;
     };
-    if body.blocks.len() != 6 {
+
+    // Check `b4` (`^0: elem_ty, ^1: idx, ^2: acc_ty`): every instruction is either a `Call` to an
+    // unconditionally `Proven` (`pre == None`, pure) step function, `ListPush`, `Sel`, or `add(^1, 1)`!
+    let mut saw_idx_inc: Option<u32> = None;
+    for inst in &b4.insts {
+        match &inst.op {
+            InstOp::Call(CallTarget::Node(step_id), _) => {
+                let Some(step_fn) = module.nodes.get(step_id) else {
+                    return false;
+                };
+                if !step_fn.effects.is_empty()
+                    || step_fn.pre.is_some()
+                    || !matches!(
+                        module.certs.get(step_id),
+                        Some(VerificationCert::Proven { .. })
+                    )
+                {
+                    return false;
+                }
+            }
+            InstOp::ListPush(_, _) | InstOp::Sel(_, _, _) | InstOp::Copy(_) => {}
+            InstOp::Add(Operand::BlockParam(1), Operand::I64(1)) => {
+                saw_idx_inc = Some(inst.dst);
+            }
+            _ => return false,
+        }
+    }
+    let Some(inc_dst) = saw_idx_inc else {
         return false;
+    };
+    matches!(
+        &b4.term,
+        Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2 && t.args[0] == Operand::Reg(inc_dst)
+    )
+}
+
+/// The step block of a generated `map`, `fold` or `filter` over `$0: List(T)`, if the function is
+/// one. Its six blocks are entry, loop, get, none, some and done. Contracts and the step itself
+/// are left to the caller.
+fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
+    let body = node.body.as_ref()?;
+    let Some(Type::List(elem_ty)) = node.params.first().map(Type::canonicalize) else {
+        return None;
+    };
+    if body.blocks.len() != 6 {
+        return None;
     }
     let b0 = &body.blocks[0];
     let b1 = &body.blocks[1];
@@ -5378,12 +6242,10 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
     let b5 = &body.blocks[5];
     let acc_ty = node.return_type.canonicalize();
 
-    let Some(len_reg) = b0.insts.iter().find_map(|i| match &i.op {
+    let len_reg = b0.insts.iter().find_map(|i| match &i.op {
         InstOp::ListLen(Operand::Param(0)) => Some(i.dst),
         _ => None,
-    }) else {
-        return false;
-    };
+    })?;
     let b0_total = b0.insts.iter().all(|i| {
         matches!(
             i.op,
@@ -5441,46 +6303,35 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
         && b5.insts.is_empty()
         && b5.term == Terminator::Ret(Operand::BlockParam(0));
 
-    if !(b0_total && b1_ok && b2_ok && b3_ok && b5_ok) {
-        return false;
-    }
+    (b0_total
+        && b1_ok
+        && b2_ok
+        && b3_ok
+        && b5_ok
+        && b4.params == [(*elem_ty).clone(), Type::I64, acc_ty]
+        && !b4.is_loop)
+        .then_some(b4)
+}
 
-    // Check `b4` (`^0: elem_ty, ^1: idx, ^2: acc_ty`): every instruction is either a `Call` to an
-    // unconditionally `Proven` (`pre == None`, pure) step function, `ListPush`, `Sel`, or `add(^1, 1)`!
-    if b4.params != [(*elem_ty).clone(), Type::I64, acc_ty] || b4.is_loop {
-        return false;
-    }
-    let mut saw_idx_inc: Option<u32> = None;
-    for inst in &b4.insts {
-        match &inst.op {
-            InstOp::Call(CallTarget::Node(step_id), _) => {
-                let Some(step_fn) = module.nodes.get(step_id) else {
-                    return false;
-                };
-                if !step_fn.effects.is_empty()
-                    || step_fn.pre.is_some()
-                    || !matches!(
-                        module.certs.get(step_id),
-                        Some(VerificationCert::Proven { .. })
-                    )
-                {
-                    return false;
-                }
-            }
-            InstOp::ListPush(_, _) | InstOp::Sel(_, _, _) | InstOp::Copy(_) => {}
-            InstOp::Add(Operand::BlockParam(1), Operand::I64(1)) => {
-                saw_idx_inc = Some(inst.dst);
-            }
-            _ => return false,
-        }
-    }
-    let Some(inc_dst) = saw_idx_inc else {
-        return false;
+/// The step function of a generated `fold`: `acc = step(acc, element, ...rest)` for each element.
+fn fold_step(node: &Node) -> Option<NodeId> {
+    use Operand::{BlockParam, Param, Reg, I64};
+    let step = list_loop_step(node)?;
+    let [call, next] = step.insts.as_slice() else {
+        return None;
     };
-    matches!(
-        &b4.term,
-        Terminator::Jmp(t) if t.block == 1 && t.args.len() == 2 && t.args[0] == Operand::Reg(inc_dst)
-    )
+    let InstOp::Call(CallTarget::Node(id), args) = &call.op else {
+        return None;
+    };
+    let entry = &node.body.as_ref()?.blocks[0];
+    let rest = (2..node.params.len()).map(|i| Param(i as u32));
+    let passes = [BlockParam(2), BlockParam(0)].into_iter().chain(rest);
+    (args.iter().cloned().eq(passes)
+        && next.op == InstOp::Add(BlockParam(1), I64(1))
+        && matches!(&entry.term, Terminator::Jmp(t) if t.args == [I64(0), Param(1)])
+        && matches!(&step.term, Terminator::Jmp(t)
+            if t.block == 1 && t.args == [Reg(next.dst), Reg(call.dst)]))
+    .then_some(*id)
 }
 
 /// Enforces the Zero-Crash Proof-Carrying Total Compilation Gate (`--strict-total` / `build-total`):
@@ -5541,6 +6392,7 @@ pub fn verify_total_proof_gate_with_trusted_certs(
             verified_effectful_fn_count: 0,
             passed_compile_time_tests: 0,
             reports: Vec::new(),
+            guarded: Vec::new(),
             diagnostics: diags,
         };
     }
@@ -5561,6 +6413,9 @@ pub fn verify_total_proof_gate_with_trusted_certs(
     strict_opts
         .enabled_tactics
         .insert("tactic.acyclic_select_join_coalescing".to_owned());
+    strict_opts
+        .enabled_tactics
+        .insert("tactic.measure_induction".to_owned());
 
     let reports = verify_module_with_trusted_certs(module, &strict_opts, trusted_proven);
     diags.extend(refuted_diagnostics(&reports));
@@ -5595,28 +6450,53 @@ pub fn verify_total_proof_gate_with_trusted_certs(
                     );
                 }
             }
-        } else if !node.effects.contains(&crate::ir::Effect::Diverge) {
-            let (code, message) = match try_prove_with_adt_cfg_scalarizer_ext(node, module, true) {
-                Proof::Proven => {
-                    verified_effectful_fn_count += 1;
-                    continue;
-                }
-                Proof::PreUnsat => (
-                    E_PRE_UNSAT,
-                    "no input satisfies the precondition, so there is nothing to prove",
-                ),
-                Proof::Unproven => (
-                    "E_TOTAL_UNPROVEN_EFFECT_FN",
-                    "strict total mode could not prove effectful function free of arithmetic/contract traps",
-                ),
-            };
-            diags.push(
-                Diagnostic::error(code, message)
-                    .node(id.to_hex())
-                    .alias_opt(module.primary_alias(id)),
-            );
         }
     }
+
+    // Callers of an effectful function rely on its contract, so it has to be proven before them.
+    // These proofs assume that the host grants the effect, so the module doesn't keep them.
+    let effectful: Vec<NodeId> = module
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.kind == NodeKind::Fn && !n.effects.is_empty())
+        .map(|(&id, _)| id)
+        .collect();
+    for id in callees_first(module, &effectful) {
+        let node = &module.nodes[&id];
+        let mut proof = try_prove_with_adt_cfg_scalarizer_ext(node, module, true);
+        if proof == Proof::Unproven {
+            proof = try_prove_by_measure_induction(node, module);
+        }
+        let (code, message) = match proof {
+            Proof::Proven => {
+                verified_effectful_fn_count += 1;
+                let cert = VerificationCert::Proven {
+                    tier: 1,
+                    solver: "native-effects".to_owned(),
+                };
+                module.certs.insert(id, cert);
+                continue;
+            }
+            Proof::PreUnsat => (
+                E_PRE_UNSAT,
+                "no input satisfies the precondition, so there is nothing to prove",
+            ),
+            Proof::Unproven => (
+                "E_TOTAL_UNPROVEN_EFFECT_FN",
+                "strict total mode could not prove effectful function free of arithmetic/contract traps",
+            ),
+        };
+        diags.push(
+            Diagnostic::error(code, message)
+                .node(id.to_hex())
+                .alias_opt(module.primary_alias(&id)),
+        );
+    }
+    for id in effectful {
+        module.certs.remove(&id);
+    }
+
+    let guarded = check_guards(module, &opts.guards, &mut diags);
 
     let mut passed_tests = 0usize;
     if diags.is_empty() {
@@ -5656,8 +6536,117 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         verified_effectful_fn_count,
         passed_compile_time_tests: passed_tests,
         reports,
+        guarded,
         diagnostics: diags,
     }
+}
+
+/// Every function that performs a guarded effect itself must require the permission function, so
+/// that no caller passes this gate, or the VM's own check, without a positive decision. This shows
+/// that the decision was made. Whether its arguments describe the action is left to the reader,
+/// who gets the list of these functions.
+fn check_guards(
+    module: &Module,
+    guards: &[(crate::ir::Effect, String)],
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<GuardedFn> {
+    let mut found = Vec::new();
+    for (effect, guard) in guards {
+        let name = guard.trim_start_matches('@');
+        let decides = module.resolve_node(name).filter(|n| {
+            n.kind == NodeKind::Fn && n.effects.is_empty() && n.return_type == Type::Bool
+        });
+        let Some(decides) = decides else {
+            diags.push(Diagnostic::error(
+                "E_GUARD_UNKNOWN",
+                format!(
+                    "'{guard}' guards {}, but the module has no pure function of that name that returns a bool",
+                    effect.as_str()
+                ),
+            ));
+            continue;
+        };
+        for (id, node) in &module.nodes {
+            let acts = node.body.as_ref().is_some_and(|body| {
+                body.blocks
+                    .iter()
+                    .any(|b| b.insts.iter().any(|i| performs(&i.op) == Some(*effect)))
+            });
+            if node.kind != NodeKind::Fn || !acts {
+                continue;
+            }
+            let alias = module.primary_alias(id);
+            if node
+                .pre
+                .as_ref()
+                .is_some_and(|pre| requires_call(pre, decides.id))
+            {
+                found.push(GuardedFn {
+                    effect: effect.as_str().to_owned(),
+                    guard: decides.id.to_hex(),
+                    node_id: id.to_hex(),
+                    alias: alias.map(str::to_owned),
+                });
+                continue;
+            }
+            diags.push(
+                Diagnostic::error(
+                    "E_EFFECT_UNGUARDED",
+                    format!(
+                        "this function performs {} and its precondition doesn't require '{guard}' of its own arguments",
+                        effect.as_str()
+                    ),
+                )
+                .node(id.to_hex())
+                .alias_opt(alias),
+            );
+        }
+    }
+    found
+}
+
+/// The effect an instruction performs itself. Calls are judged in the function they reach.
+fn performs(op: &InstOp) -> Option<crate::ir::Effect> {
+    use crate::ir::Effect;
+    Some(match op {
+        InstOp::Emit(_) => Effect::IoOut,
+        InstOp::ClockNow => Effect::Clock,
+        InstOp::RandI64 => Effect::Rand,
+        InstOp::FsRead(_) => Effect::FsRead,
+        InstOp::NetCall(_, _) => Effect::Net,
+        InstOp::FsWrite(_, _, _) | InstOp::FsRename(_, _) | InstOp::FsRemove(_) => Effect::FsWrite,
+        _ => return None,
+    })
+}
+
+/// True if the region can only return true when a call of `guard` did. The call must depend on a
+/// parameter, or one fixed question would permit everything.
+fn requires_call(region: &Region, guard: NodeId) -> bool {
+    fn definition<'r>(region: &'r Region, op: &Operand) -> Option<&'r InstOp> {
+        match op {
+            Operand::Reg(r) => find_reg_def(region, *r).map(|(_, op)| op),
+            _ => None,
+        }
+    }
+    fn uses_param(region: &Region, op: &Operand) -> bool {
+        matches!(op, Operand::Param(_))
+            || definition(region, op)
+                .is_some_and(|def| def.operands().iter().any(|o| uses_param(region, o)))
+    }
+    fn implies(region: &Region, op: &Operand, guard: NodeId) -> bool {
+        match definition(region, op) {
+            Some(InstOp::And(a, b)) => implies(region, a, guard) || implies(region, b, guard),
+            Some(InstOp::Call(CallTarget::Node(id), args)) => {
+                *id == guard && args.iter().any(|a| uses_param(region, a))
+            }
+            _ => false,
+        }
+    }
+    let mut returns = region.blocks.iter().filter_map(|b| match &b.term {
+        Terminator::Ret(op) => Some(op),
+        _ => None,
+    });
+    returns.all(|op| *op == Operand::Bool(false) || implies(region, op, guard))
 }
 
 #[cfg(test)]

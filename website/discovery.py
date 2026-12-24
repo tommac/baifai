@@ -7,6 +7,9 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 
+READER = "Read BAIFAI compiler instructions in plain English and follow recorded examples in BAIFAI Reader."
+
+
 class Sections(HTMLParser):
     """Keep visible prose, examples and source links. Omit site chrome and scripts."""
 
@@ -39,7 +42,7 @@ class Sections(HTMLParser):
             return
         if tag in ("nav", "aside", "script", "style", "button", "svg", "dialog", "noscript") or (
                 "hidden" in a or a.get("aria-hidden") == "true" or
-                "mobile-docs" in a.get("class", "").split()):
+                {"mobile-docs", "no-catalog"} & set(a.get("class", "").split())):
             self.skip, self.depth = tag, 1
             return
         if self.pre is not None:
@@ -147,10 +150,22 @@ def markup(base, path, title, description, repo, paper):
             items.append(("Documentation", base+"/docs/"))
         if path == "/prover/reader/":
             items.append(("BAIFAI Prover", base+"/prover/"))
+        if path.startswith("/library/") and path != "/library/":
+            items.append(("Code library", base+"/library/"))
         items.append((title, url))
         page["breadcrumb"] = {"@type":"BreadcrumbList", "itemListElement":[
             {"@type":"ListItem","position":i,"name":label,"item":link}
             for i,(label,link) in enumerate(items,1)]}
+    if path == "/library/":
+        # Say in the page's own metadata that the library is open training data.
+        graph.append({"@type": "Dataset", "@id": base+"/library/#dataset", "name": "BAIFAI code library",
+                      "description": description, "url": url, "isAccessibleForFree": True,
+                      "license": "https://opensource.org/license/mit", "usageInfo": url+"#for-ai-training",
+                      "keywords": ["BAIFAI", "source code", "AI training data", "verified programs"],
+                      "about": {"@id": language["@id"]},
+                      "publisher": {"@type": "Person", "name": "Tom Maciejewski"},
+                      "distribution": [{"@type": "DataDownload", "encodingFormat": "application/json",
+                                        "contentUrl": base+"/library/library.json"}]})
     data = json.dumps({"@context":"https://schema.org", "@graph":graph}, ensure_ascii=False,
                       separators=(",", ":")).replace("<", "\\u003c")
     return (f'<script type="application/ld+json">{data}</script>\n'
@@ -169,11 +184,10 @@ def publish(out, base, repo, paper):
     for path, file in sorted(public.items()):
         html = file.read_text()
         if path == "/prover/reader/":
-            intro = "Read BAIFAI compiler instructions in plain English and follow recorded examples in BAIFAI Reader."
-            html = html.replace("</head>", f'<meta name="description" content="{escape(intro)}">\n</head>')
+            html = html.replace("</head>", f'<meta name="description" content="{escape(READER)}">\n</head>')
             # The reader uses an empty title as its loading state. Keep the
             # description outside that element until the selected module is ready.
-            html = html.replace("<main>", f"<main>\n<noscript><p>{escape(intro)}</p></noscript>")
+            html = html.replace("<main>", f"<main>\n<noscript><p>{escape(READER)}</p></noscript>")
         page = Sections(html, path, base)
         title, = re.findall(r"<title>(.*?)</title>", html)
         desc, = re.findall(r'<meta name="description" content="([^"]+)">', html)
@@ -187,7 +201,7 @@ def publish(out, base, repo, paper):
         for key, pieces in page.sections:
             text = section_text(pieces)
             if path == "/prover/reader/":
-                text = intro
+                text = READER
             label = title
             if "#" in key:
                 if key.partition("#")[2] not in page.ids or not text:

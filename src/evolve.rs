@@ -1305,6 +1305,7 @@ fn measure_usage(module: &mut crate::ir::Module, enabled_tactics: &BTreeSet<Stri
         max_cases: 256,
         max_steps_per_case: 250_000,
         smt_solver: None,
+        guards: Vec::new(),
     };
     let v_reports = verify_module(module, &vopts);
     let mut proven = 0u32;

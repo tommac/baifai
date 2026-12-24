@@ -64,6 +64,23 @@ class PassValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "trailing bytes"):
             self.validate()
 
+    def test_recovered_type_numbers(self):
+        """An inspected binary may number its types differently. It may not use other types."""
+        source = {"ir_version": 2, "name": "types", "declarations": [
+            {"k": "fn", "bind": "first", "in": [{"tuple": ["i64", "bool"]}, {"list": "i64"}], "out": "i64", "eff": [],
+             "body": {"b": [{"p": [], "i": [[0, "proj", 0, "$0"]], "t": ["ret", "%0"]}]}}]}
+        decoded = dict(source, type_pool=[{"list": "i64"}, {"tuple": ["i64", "bool"]}])
+        source, decoded = (json.dumps(x).encode() for x in (source, decoded))
+        linked = passcheck.canonicalize(source)[1]
+        self.assertNotEqual(passcheck.canonicalize(decoded)[1], linked)
+        self.assertEqual(passcheck.recover(source, decoded), linked)
+        for old, new in ((b'"bool"', b'"str"'), (b'{"list": "i64"}', b'{"list": "bool"}')):
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "other types"):
+                passcheck.recover(source, decoded.replace(old, new))
+        swapped = json.loads(decoded)
+        swapped["declarations"][0]["in"].reverse()  # The same types in other places.
+        self.assertNotEqual(passcheck.recover(source, json.dumps(swapped).encode()), linked)
+
     def test_duplicate_wire_key(self):
         self.source = self.source.replace(b"{", b'{"ir_version": 2,', 1)
         with self.assertRaisesRegex(ValueError, "duplicate JSON key"):

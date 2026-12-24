@@ -4,7 +4,7 @@
 ; (`!use`, `!tag`, `!rec`, `!tbl`, `!codec`, `!fsm`, `!bitstruct`, `!packed`, `!fn`, `!test`).
 ; Replaces `src/bf2p.rs` with zero Rust dependencies.
 
-type PTok = (* S I B)
+type PTok = (* S I B B)
 type UseDir = (* S S [S] I)
 type BfFnSig = (* B [S] S)
 type BfModInfo = (* S {S Bytes} {Bytes BfFnSig})
@@ -694,6 +694,7 @@ fn scan_sym_end(Bytes I I I)->I ~ (if (> $3 $2) (ssub $3 $2) 0):
             $2
             (@scan_sym_end $0 $1 (+ $2 1) $3))))))
 
+; a token: its text, its line, whether it starts the line, whether it is a word that touches a `)` before it
 fn lex_bf2p_step(Bytes I I I B [PTok])->(+ S (* I I B [PTok])):
   (let ((b (@b_at $0 $1)))
     (if (== b 10)
@@ -705,17 +706,17 @@ fn lex_bf2p_step(Bytes I I I B [PTok])->(+ S (* I I B [PTok])):
           (let ((at_start (== $4 false)))
             (if (| (== b 40) (== b 41) (== b 91) (== b 93) (== b 123) (== b 125) (== b 58))
               (if (& (== b 58) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 58))
-                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "::" $3 at_start))))
+                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "::" $3 at_start false))))
                 (let ((ch_s (@b_to_s (@b_slice $0 $1 (+ $1 1)))))
-                  (ok (tup (+ $1 1) $3 true (list_push $5 (tup ch_s $3 at_start))))))
+                  (ok (tup (+ $1 1) $3 true (list_push $5 (tup ch_s $3 at_start false))))))
               (if (& (== b 45) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 62))
-                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "->" $3 at_start))))
+                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "->" $3 at_start false))))
                 (if (& (== b 98) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 34))
                   (let ((qend (@scan_bstr_end $0 (+ $1 2) $2)))
                     (if (< qend 0)
                       (err (@err_at $3 "unterminated byte literal"))
                       (let ((lit (@b_to_s (@b_slice $0 $1 (+ qend 1)))))
-                        (ok (tup (+ qend 1) $3 true (list_push $5 (tup lit $3 at_start)))))))
+                        (ok (tup (+ qend 1) $3 true (list_push $5 (tup lit $3 at_start false)))))))
                   (if (& (<= (+ $1 3) $2) (== b 34) (== (@b_at $0 (+ $1 1)) 34) (== (@b_at $0 (+ $1 2)) 34))
                     (let ((tr (@scan_triple_str $0 (+ $1 3) $2 $3)))
                       (if (== (.0 tr) false)
@@ -723,18 +724,18 @@ fn lex_bf2p_step(Bytes I I I B [PTok])->(+ S (* I I B [PTok])):
                         (let ((inner (@b_to_s (@b_slice $0 (+ $1 3) (.1 tr))))
                               (norm (@compact_quote inner)))
                           (ok (tup (+ (.1 tr) 3) (.2 tr) true
-                                   (list_push $5 (tup norm $3 at_start)))))))
+                                   (list_push $5 (tup norm $3 at_start false)))))))
                     (if (== b 34)
                       (let ((sr (@scan_str_end $0 (+ $1 1) $2 $3)))
                         (if (== (.0 sr) false)
                           (err (@err_at (.2 sr) "unterminated string literal"))
                           (let ((lit (@b_to_s (@b_slice $0 $1 (.1 sr)))))
                             (ok (tup (.1 sr) (.2 sr) true
-                                     (list_push $5 (tup lit $3 at_start)))))))
+                                     (list_push $5 (tup lit $3 at_start false)))))))
                       (let ((send (@scan_sym_end $0 $1 $1 $2))
                             (sym (@b_to_s (@b_slice $0 $1 send))))
                         (ok (tup send $3 true
-                                 (list_push $5 (tup sym $3 at_start)))))))))))))))
+                                 (list_push $5 (tup sym $3 at_start (& (> $1 0) (== (@b_at $0 (- $1 1)) 41)))))))))))))))))
 
 fn lex_bf2p(S)->(+ S [PTok]):
   (cfg
@@ -771,7 +772,7 @@ fn lex_bf2p(S)->(+ S [PTok]):
       (%19 inj 1 (+ S [PTok]) %18)
       (ret %19)))
 
-fn tok_at([PTok] I)->PTok:(get_or $0 $1 (tup "" 1 false))
+fn tok_at([PTok] I)->PTok:(get_or $0 $1 (tup "" 1 false false))
 
 fn read_use_syms([PTok] I I [S] I)->(+ S (* [S] I)) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (err (@err_at $4 "unclosed '(' in '!use' symbol list"))
@@ -915,7 +916,7 @@ fn spaced_toks_loop([PTok] I I S)->S ~ (if (> $2 $1) (ssub $2 $1) 0):
         (let ((prev (.0 (@tok_at $0 (- $1 1))))
               (need_sp (& (!= prev "(") (!= prev "[") (!= prev "::")
                           (!= cur ")") (!= cur "]") (!= cur "::")
-                          (== (& (== prev ")") (== cur "?")) false)))
+                          (== (& (.3 (@tok_at $0 $1)) (== cur "?")) false)))
               (nxt (if need_sp (@cat3 $3 " " cur) (str_concat $3 cur))))
           (@spaced_toks_loop $0 (+ $1 1) $2 nxt)))))
 

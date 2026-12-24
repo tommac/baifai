@@ -99,7 +99,7 @@ fn hex_nib(I)->S:
     (0 "0") (1 "1") (2 "2") (3 "3") (4 "4") (5 "5") (6 "6") (7 "7")
     (8 "8") (9 "9") (10 "a") (11 "b") (12 "c") (13 "d") (14 "e") (_ "f"))
 
-fn bytes_to_hex_loop(Bytes I I S)->S ~ (clamp (- $2 $1) 0 1048576):
+fn bytes_to_hex_loop(Bytes I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (let ((b (match (byte_at $0 $1) ((_) 0) ((v) v))))
       (@bytes_to_hex_loop $0 (+ $1 1) $2
@@ -108,7 +108,7 @@ fn bytes_to_hex_loop(Bytes I I S)->S ~ (clamp (- $2 $1) 0 1048576):
 fn bytes_to_hex(Bytes)->S:
   (@bytes_to_hex_loop $0 0 (bytes_len $0) "")
 
-fn json_esc_loop(Bytes I I S)->S ~ (clamp (- $2 $1) 0 1048576):
+fn json_esc_loop(Bytes I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (str_concat $3 "\"")
     (let ((b (match (byte_at $0 $1) ((_) 0) ((v) v)))
           (chunk
@@ -131,18 +131,18 @@ fn json_str(S)->S:
   (let ((bs (str_to_bytes $0)))
     (@json_esc_loop bs 0 (bytes_len bs) "\""))
 
-fn join_strs([S] I S S)->S ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn join_strs([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((item (get_or $0 $1 ""))
           (next (if (== $1 0) item (@cat3 $3 $2 item))))
       (@join_strs $0 (+ $1 1) $2 next)))
 
-fn str_list_contains([S] I S)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn str_list_contains([S] I S)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (== (get_or $0 $1 "") $2) true
       (@str_list_contains $0 (+ $1 1) $2)))
 
-fn bytes_lt_loop(Bytes Bytes I I)->B ~ (clamp (- $3 $2) 0 1048576):
+fn bytes_lt_loop(Bytes Bytes I I)->B ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) (< (bytes_len $0) (bytes_len $1))
     (let ((a (match (byte_at $0 $2) ((_) 0) ((v) v)))
           (b (match (byte_at $1 $2) ((_) 0) ((v) v))))
@@ -325,7 +325,7 @@ fn rotr32(I I)->I:
   (let ((w (band $0 4294967295)))
     (band (bor (ushr w $1) (shl w (- 32 $1))) 4294967295))
 
-fn sha256_zero_pad(I I Bytes)->Bytes ~ (clamp (- $0 $1) 0 64):
+fn sha256_zero_pad(I I Bytes)->Bytes ? (>= $1 0) ~ (ssub $0 $1):
   (if (>= $1 $0) $2
     (@sha256_zero_pad $0 (+ $1 1) (bytes_concat $2 (@byte1 0))))
 
@@ -379,7 +379,7 @@ fn sha256_rounds(I [I] [I] I I I I I I I I)->(* I I I I I I I I) ~ (clamp (- 64 
         $8
         $9)))
 
-fn sha256_blocks(Bytes I I [I] I I I I I I I I)->Bytes ~ (clamp (- $2 $1) 0 67108864):
+fn sha256_blocks(Bytes I I [I] I I I I I I I I)->Bytes ? (>= $1 0) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2)
     (@bcat4
       (bytes_concat (@u32_be $4) (@u32_be $5))
@@ -454,7 +454,7 @@ fn default_node()->NodeRec:
     (@default_mocks))
 
 ; Region alpha-canonicalization (`Region::canonicalize()` in `src/ir.rs:766-824`)
-fn canon_scan_insts([Inst] I {I I} I)->(* B {I I} I) ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn canon_scan_insts([Inst] I {I I} I)->(* B {I I} I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2 $3)
     (let ((ins (get_or $0 $1 (@default_inst)))
           (dst (.0 ins)))
@@ -462,7 +462,7 @@ fn canon_scan_insts([Inst] I {I I} I)->(* B {I I} I) ~ (clamp (- (list_len $0) $
         ((_) (@canon_scan_insts $0 (+ $1 1) (map_put $2 dst $3) (+ $3 1)))
         ((_) (tup false $2 $3)))))
 
-fn canon_scan_blks([Blk] I {I I} I)->(* B {I I} I) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn canon_scan_blks([Blk] I {I I} I)->(* B {I I} I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2 $3)
     (let ((blk (get_or $0 $1 (@default_blk)))
           (sc (@canon_scan_insts (.4 blk) 0 $2 $3)))
@@ -473,24 +473,24 @@ fn canon_chk_opd(Opd {I I})->B:
   (if (!= (.0 $0) 6) true
     (match (map_get $1 (.1 $0)) ((_) false) ((_) true)))
 
-fn canon_chk_opds([Opd] I {I I})->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn canon_chk_opds([Opd] I {I I})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (if (== (@canon_chk_opd (get_or $0 $1 (tup 0 0)) $2) false) false
       (@canon_chk_opds $0 (+ $1 1) $2)))
 
-fn canon_chk_edges([Edge] I {I I})->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn canon_chk_edges([Edge] I {I I})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((e (get_or $0 $1 (tup 0 (list Opd)))))
       (if (== (@canon_chk_opds (.1 e) 0 $2) false) false
         (@canon_chk_edges $0 (+ $1 1) $2))))
 
-fn canon_chk_insts([Inst] I {I I})->B ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn canon_chk_insts([Inst] I {I I})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ins (get_or $0 $1 (@default_inst))))
       (if (== (@canon_chk_opds (.6 ins) 0 $2) false) false
         (@canon_chk_insts $0 (+ $1 1) $2))))
 
-fn canon_chk_blks([Blk] I {I I})->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn canon_chk_blks([Blk] I {I I})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((blk (get_or $0 $1 (@default_blk)))
           (inv (.2 blk))
@@ -510,18 +510,18 @@ fn remap_opd(Opd {I I})->Opd:
   (if (!= (.0 $0) 6) $0
     (tup 6 (get_or $1 (.1 $0) (.1 $0))))
 
-fn remap_opds([Opd] I {I I} [Opd])->[Opd] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn remap_opds([Opd] I {I I} [Opd])->[Opd] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@remap_opds $0 (+ $1 1) $2
       (list_push $3 (@remap_opd (get_or $0 $1 (tup 0 0)) $2))))
 
-fn remap_edges([Edge] I {I I} [Edge])->[Edge] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn remap_edges([Edge] I {I I} [Edge])->[Edge] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((e (get_or $0 $1 (tup 0 (list Opd)))))
       (@remap_edges $0 (+ $1 1) $2
         (list_push $3 (tup (.0 e) (@remap_opds (.1 e) 0 $2 (list Opd)))))))
 
-fn remap_insts([Inst] I {I I} [Inst])->[Inst] ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn remap_insts([Inst] I {I I} [Inst])->[Inst] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((ins (get_or $0 $1 (@default_inst)))
           (ndst (get_or $2 (.0 ins) (.0 ins)))
@@ -529,7 +529,7 @@ fn remap_insts([Inst] I {I I} [Inst])->[Inst] ~ (clamp (- (list_len $0) $1) 0 10
                   (@remap_opds (.6 ins) 0 $2 (list Opd)))))
       (@remap_insts $0 (+ $1 1) $2 (list_push $3 nins))))
 
-fn remap_blks([Blk] I {I I} [Blk])->[Blk] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn remap_blks([Blk] I {I I} [Blk])->[Blk] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((blk (get_or $0 $1 (@default_blk)))
           (inv (.2 blk))
@@ -580,7 +580,7 @@ fn hash_ty_rec([TypeEnt] I I)->Bytes ~ (clamp $2 0 4096):
 
 fn hash_ty([TypeEnt] I)->Bytes:(@hash_ty_rec $0 $1 512)
 
-fn hash_ty_seq([TypeEnt] [I] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 100000):
+fn hash_ty_seq([TypeEnt] [I] I Bytes)->Bytes ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (@hash_ty_seq $0 $1 (+ $2 1) (bytes_concat $3 (@hash_ty $0 (get_or $1 $2 0)))))
 
@@ -595,7 +595,7 @@ fn hash_opd(Opd)->Bytes:
       (5 (bytes_concat (@byte1 5) (@u32_le v)))
       (_ (bytes_concat (@byte1 6) (@u32_le v)))))
 
-fn hash_opds_loop([Opd] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn hash_opds_loop([Opd] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@hash_opds_loop $0 (+ $1 1) (bytes_concat $2 (@hash_opd (get_or $0 $1 (tup 0 0))))))
 
@@ -640,7 +640,7 @@ fn hash_inst([TypeEnt] Inst)->Bytes:
             (_ (@bcat3 (@u32_le xa) (@hash_ty $0 xb) (@hash_opds ops))))))
     (bytes_concat hdr pay))
 
-fn hash_insts([TypeEnt] [Inst] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 1000000):
+fn hash_insts([TypeEnt] [Inst] I Bytes)->Bytes ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (@hash_insts $0 $1 (+ $2 1)
       (bytes_concat $3 (@hash_inst $0 (get_or $1 $2 (@default_inst))))))
@@ -648,7 +648,7 @@ fn hash_insts([TypeEnt] [Inst] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 1
 fn hash_edge(Edge)->Bytes:
   (bytes_concat (@u32_le (.0 $0)) (@hash_opds (.1 $0)))
 
-fn hash_edges([Edge] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn hash_edges([Edge] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@hash_edges $0 (+ $1 1) (bytes_concat $2 (@hash_edge (get_or $0 $1 (tup 0 (list Opd)))))))
 
@@ -664,7 +664,7 @@ fn hash_term(Term)->Bytes:
            (@hash_edges es 0 (@u32_le (list_len es)))))
       (_ (bytes_concat (@byte1 4) (@hash_str_pref rs)))))
 
-fn hash_blks([TypeEnt] [Blk] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 100000):
+fn hash_blks([TypeEnt] [Blk] I Bytes)->Bytes ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((b (get_or $1 $2 (@default_blk)))
           (ps (.0 b))
@@ -682,7 +682,7 @@ fn hash_opt_region([TypeEnt] OptRegn)->Bytes:
     (let ((cb (@canonicalize_blks (.1 $1))))
       (@hash_blks $0 cb 0 (bytes_concat (@byte1 1) (@u32_le (list_len cb))))))
 
-fn hash_i64_seq([I] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn hash_i64_seq([I] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@hash_i64_seq $0 (+ $1 1) (bytes_concat $2 (@i64_le (get_or $0 $1 0)))))
 
@@ -691,7 +691,7 @@ fn hash_opt_i64_seq((* B [I]))->Bytes:
     (let ((xs (.1 $0)))
       (@hash_i64_seq xs 0 (bytes_concat (@byte1 1) (@u32_le (list_len xs))))))
 
-fn hash_mock_map([S] I {S Bytes} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn hash_mock_map([S] I {S Bytes} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((k (get_or $0 $1 ""))
           (v (get_or $2 k (@empty_bytes)))
@@ -724,12 +724,12 @@ fn compute_standalone_node_id([TypeEnt] NodeRec)->Bytes:
   (let ((dom (bytes_concat (str_to_bytes "BAIFAI2:NODE") (@byte1 0))))
     (@sha256_digest (bytes_concat dom (@canonical_node_bytes $0 $1))))
 
-fn scc_hash_members([TypeEnt] [NodeRec] I Bytes)->Bytes ~ (clamp (- (list_len $1) $2) 0 10000):
+fn scc_hash_members([TypeEnt] [NodeRec] I Bytes)->Bytes ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((cb (@canonical_node_bytes $0 (get_or $1 $2 (@default_node)))))
       (@scc_hash_members $0 $1 (+ $2 1) (bytes_concat $3 (@hash_bytes_pref cb)))))
 
-fn scc_member_ids_loop(Bytes I I [Bytes])->[Bytes] ~ (clamp (- $1 $2) 0 10000):
+fn scc_member_ids_loop(Bytes I I [Bytes])->[Bytes] ? (>= $2 0) ~ (ssub $1 $2):
   (if (>= $2 $1) $3
     (let ((dom (bytes_concat (str_to_bytes "BAIFAI2:SCC_MEMBER") (@byte1 0)))
           (mid (@sha256_digest (@bcat3 dom $0 (@u32_le $2)))))
@@ -742,7 +742,7 @@ fn compute_scc_node_ids([TypeEnt] [NodeRec])->[Bytes]:
         (scc_id (@sha256_digest buf)))
     (@scc_member_ids_loop scc_id n 0 (list Bytes)))
 
-fn collect_scc_nodes([Bytes] I {Bytes NodeRec} [Bytes] [NodeRec])->(+ S [NodeRec]) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn collect_scc_nodes([Bytes] I {Bytes NodeRec} [Bytes] [NodeRec])->(+ S [NodeRec]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok $4)
     (let ((mid (get_or $0 $1 (@empty_bytes))))
       (match (map_get $2 mid)
@@ -751,7 +751,7 @@ fn collect_scc_nodes([Bytes] I {Bytes NodeRec} [Bytes] [NodeRec])->(+ S [NodeRec
                 (err "E_NODE_HASH_MISMATCH: inconsistent scc_members")
                 (@collect_scc_nodes $0 (+ $1 1) $2 $3 (list_push $4 nd)))))))
 
-fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $3 nid (@default_node)))
@@ -771,11 +771,11 @@ fn verify_module_hashes(ModRec)->(+ S B):
   (let ((nids (map_keys (.3 $0))))
     (@verify_hashes_loop nids 0 (.1 $0) (.3 $0)))
 
-fn prog_id_nodes([Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn prog_id_nodes([Bytes] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@prog_id_nodes $0 (+ $1 1) (bytes_concat $2 (get_or $0 $1 (@empty_bytes)))))
 
-fn prog_id_aliases([S] I {S Bytes} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn prog_id_aliases([S] I {S Bytes} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((al (get_or $0 $1 ""))
           (id (get_or $2 al (@empty_bytes))))
@@ -790,7 +790,7 @@ fn compute_program_id(ModRec)->S:
         (b2 (@prog_id_aliases aks 0 (.4 $0) (bytes_concat b1 (@u32_le (list_len aks))))))
     (@bytes_to_hex (@sha256_digest b2)))
 
-fn primary_alias_loop([S] I {S Bytes} Bytes)->(* B S) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn primary_alias_loop([S] I {S Bytes} Bytes)->(* B S) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup false "")
     (let ((al (get_or $0 $1 "")))
       (if (== (get_or $2 al (@empty_bytes)) $3)
@@ -801,12 +801,12 @@ fn primary_alias({S Bytes} Bytes)->(* B S):
   (@primary_alias_loop (map_keys $0) 0 $0 $1)
 
 ; Hole checks
-fn insts_have_holes([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn insts_have_holes([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (== (.1 (get_or $0 $1 (@default_inst))) 127) true
       (@insts_have_holes $0 (+ $1 1))))
 
-fn blks_have_holes([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_holes([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@insts_have_holes (.4 (get_or $0 $1 (@default_blk))) 0) true
       (@blks_have_holes $0 (+ $1 1))))
@@ -820,7 +820,7 @@ fn node_has_holes(NodeRec)->B:
         (| (@opt_regn_has_holes (.8 $0))
            (@opt_regn_has_holes (.9 $0)))))
 
-fn nodes_have_holes([Bytes] I {Bytes NodeRec})->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn nodes_have_holes([Bytes] I {Bytes NodeRec})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@node_has_holes (get_or $2 (get_or $0 $1 (@empty_bytes)) (@default_node))) true
       (@nodes_have_holes $0 (+ $1 1) $2)))
@@ -1215,7 +1215,7 @@ fn str_contains_at(Bytes Bytes I)->B:
     ((_) false)
     ((sl) (== sl $1)))
 
-fn str_find_loop(Bytes Bytes I I)->I ~ (clamp (- $3 $2) 0 1048576):
+fn str_find_loop(Bytes Bytes I I)->I ? (>= $2 0) ~ (ssub $3 $2):
   (if (> $2 (- $3 (bytes_len $1))) -1
     (if (@str_contains_at $0 $1 $2) $2
       (@str_find_loop $0 $1 (+ $2 1) $3)))
@@ -1251,7 +1251,7 @@ fn r_certs_sec(Bytes I I {Bytes NodeRec} {Bytes Cert})->(+ S (* {Bytes Cert} I))
                    (ct (try (@parse_cert_raw (.0 rr)))))
                (@r_certs_sec $0 (.1 rr) (- $2 1) $3 (map_put $4 nid ct)))))))
 
-fn check_header_total_loop([Bytes] I {Bytes NodeRec} {Bytes Cert})->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn check_header_total_loop([Bytes] I {Bytes NodeRec} {Bytes Cert})->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node))))
@@ -1374,11 +1374,11 @@ fn enc_intern_ty_rec([TypeEnt] I EncPools I)->EncPools ~ (clamp $3 0 4096):
 fn enc_intern_ty([TypeEnt] I EncPools)->EncPools:
   (@enc_intern_ty_rec $0 $1 $2 512)
 
-fn enc_intern_tys([TypeEnt] [I] I EncPools)->EncPools ~ (clamp (- (list_len $1) $2) 0 100000):
+fn enc_intern_tys([TypeEnt] [I] I EncPools)->EncPools ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (@enc_intern_tys $0 $1 (+ $2 1) (@enc_intern_ty $0 (get_or $1 $2 0) $3)))
 
-fn enc_collect_insts([TypeEnt] [Inst] I EncPools)->EncPools ~ (clamp (- (list_len $1) $2) 0 1000000):
+fn enc_collect_insts([TypeEnt] [Inst] I EncPools)->EncPools ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((ins (get_or $1 $2 (@default_inst)))
           (op (.1 ins))
@@ -1397,7 +1397,7 @@ fn enc_collect_insts([TypeEnt] [Inst] I EncPools)->EncPools ~ (clamp (- (list_le
                         $3)))))))
       (@enc_collect_insts $0 $1 (+ $2 1) p1)))
 
-fn enc_collect_blks([TypeEnt] [Blk] I EncPools)->EncPools ~ (clamp (- (list_len $1) $2) 0 100000):
+fn enc_collect_blks([TypeEnt] [Blk] I EncPools)->EncPools ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((b (get_or $1 $2 (@default_blk)))
           (p1 (@enc_intern_tys $0 (.0 b) 0 $3))
@@ -1411,14 +1411,14 @@ fn enc_collect_blks([TypeEnt] [Blk] I EncPools)->EncPools ~ (clamp (- (list_len 
 fn enc_collect_opt_reg([TypeEnt] OptRegn EncPools)->EncPools:
   (if (.0 $1) (@enc_collect_blks $0 (.1 $1) 0 $2) $2)
 
-fn enc_collect_mock_map([S] I {S Bytes} EncPools)->EncPools ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_collect_mock_map([S] I {S Bytes} EncPools)->EncPools ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((k (get_or $0 $1 ""))
           (v (get_or $2 k (@empty_bytes)))
           (p1 (tup (.0 $3) (.1 $3) (map_put (.2 $3) k 1) (map_put (.3 $3) v 1))))
       (@enc_collect_mock_map $0 (+ $1 1) $2 p1)))
 
-fn enc_collect_nodes([TypeEnt] [Bytes] I {Bytes NodeRec} EncPools)->EncPools ~ (clamp (- (list_len $1) $2) 0 100000):
+fn enc_collect_nodes([TypeEnt] [Bytes] I {Bytes NodeRec} EncPools)->EncPools ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $4
     (let ((nd (get_or $3 (get_or $1 $2 (@empty_bytes)) (@default_node)))
           (p1 (@enc_intern_tys $0 (.2 nd) 0 $4))
@@ -1432,26 +1432,26 @@ fn enc_collect_nodes([TypeEnt] [Bytes] I {Bytes NodeRec} EncPools)->EncPools ~ (
           (p8 (@enc_collect_mock_map (map_keys (.3 mk)) 0 (.3 mk) p7)))
       (@enc_collect_nodes $0 $1 (+ $2 1) $3 p8)))
 
-fn enc_collect_aliases([S] I {S I})->{S I} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_collect_aliases([S] I {S I})->{S I} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@enc_collect_aliases $0 (+ $1 1) (map_put $2 (get_or $0 $1 "") 1)))
 
-fn number_str_keys([S] I {S I} Bytes)->(* {S I} Bytes) ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn number_str_keys([S] I {S I} Bytes)->(* {S I} Bytes) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $2 $3)
     (let ((s (get_or $0 $1 "")))
       (@number_str_keys $0 (+ $1 1) (map_put $2 s $1) (bytes_concat $3 (@enc_raw_str s)))))
 
-fn number_blob_keys([Bytes] I {Bytes I} Bytes)->(* {Bytes I} Bytes) ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn number_blob_keys([Bytes] I {Bytes I} Bytes)->(* {Bytes I} Bytes) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $2 $3)
     (let ((b (get_or $0 $1 (@empty_bytes))))
       (@number_blob_keys $0 (+ $1 1) (map_put $2 b $1) (bytes_concat $3 (@enc_raw_bytes b)))))
 
-fn enc_type_kids([I] I {I I} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000):
+fn enc_type_kids([I] I {I I} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((cid (get_or $0 $1 0)))
       (@enc_type_kids $0 (+ $1 1) $2 (bytes_concat $3 (@enc_uleb (get_or $2 cid 0))))))
 
-fn enc_types_sec([TypeEnt] I {I I} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_types_sec([TypeEnt] I {I I} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((ent (get_or $0 $1 (tup 0 (list I))))
           (tag (.0 ent))
@@ -1477,7 +1477,7 @@ fn enc_opd(Opd)->Bytes:
       (5 (bytes_concat (@byte1 6) (@enc_uleb v)))
       (_ (bytes_concat (@byte1 7) (@enc_uleb v)))))
 
-fn enc_opds_loop([Opd] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_opds_loop([Opd] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@enc_opds_loop $0 (+ $1 1) (bytes_concat $2 (@enc_opd (get_or $0 $1 (tup 0 0))))))
 
@@ -1487,7 +1487,7 @@ fn enc_opds([Opd])->Bytes:
 fn enc_edge(Edge)->Bytes:
   (bytes_concat (@enc_uleb (.0 $0)) (@enc_opds (.1 $0)))
 
-fn enc_edges([Edge] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_edges([Edge] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@enc_edges $0 (+ $1 1) (bytes_concat $2 (@enc_edge (get_or $0 $1 (tup 0 (list Opd)))))))
 
@@ -1529,12 +1529,12 @@ fn enc_inst(Inst EncPools)->Bytes:
             (_ (@bcat3 (@enc_uleb xa) (@enc_uleb (get_or tmap xb 0)) (@enc_opds ops))))))
     (bytes_concat hdr pay))
 
-fn enc_insts([Inst] I EncPools Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn enc_insts([Inst] I EncPools Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@enc_insts $0 (+ $1 1) $2
       (bytes_concat $3 (@enc_inst (get_or $0 $1 (@default_inst)) $2))))
 
-fn enc_blks([Blk] I EncPools Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_blks([Blk] I EncPools Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((b (get_or $0 $1 (@default_blk)))
           (ps (.0 b))
@@ -1566,7 +1566,7 @@ fn enc_opt_reg(OptRegn EncPools)->Bytes:
     (let ((cb (@canonicalize_blks (.1 $0))))
       (@enc_blks cb 0 $1 (bytes_concat (@byte1 1) (@enc_uleb (list_len cb))))))
 
-fn enc_scc_list([Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 10000):
+fn enc_scc_list([Bytes] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@enc_scc_list $0 (+ $1 1) (bytes_concat $2 (get_or $0 $1 (@empty_bytes)))))
 
@@ -1575,7 +1575,7 @@ fn enc_opt_i64s((* B [I]))->Bytes:
     (let ((xs (.1 $0)))
       (@hash_i64_seq xs 0 (bytes_concat (@byte1 1) (@enc_uleb (list_len xs))))))
 
-fn enc_mock_pairs([S] I {S Bytes} EncPools Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_mock_pairs([S] I {S Bytes} EncPools Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((k (get_or $0 $1 ""))
           (v (get_or $2 k (@empty_bytes)))
@@ -1597,7 +1597,7 @@ fn enc_mocks(Mocks EncPools)->Bytes:
           (@enc_mock_pairs fks 0 (.2 $0) $1 (@enc_uleb (list_len fks)))
           (@enc_mock_pairs nks 0 (.3 $0) $1 (@enc_uleb (list_len nks)))))))
 
-fn enc_nodes_sec([Bytes] I {Bytes NodeRec} EncPools Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_nodes_sec([Bytes] I {Bytes NodeRec} EncPools Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
@@ -1617,7 +1617,7 @@ fn enc_nodes_sec([Bytes] I {Bytes NodeRec} EncPools Bytes)->Bytes ~ (clamp (- (l
           (entry (@bcat3 nid (@u32_le (bytes_len body)) body)))
       (@enc_nodes_sec $0 (+ $1 1) $2 $3 (bytes_concat $4 entry))))
 
-fn enc_aliases_sec([S] I {S Bytes} {S I} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_aliases_sec([S] I {S Bytes} {S I} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((al (get_or $0 $1 ""))
           (id (get_or $2 al (@empty_bytes)))
@@ -1636,7 +1636,7 @@ fn cert_to_json(Cert)->S:
         (@cat5 "{\"status\":\"refuted\",\"failure_code\":" (@json_str sa)
           ",\"counterexample\":" (.3 $0) (@cat3 ",\"diagnostic\":" (@diag_to_json (.4 $0)) "}")))))
 
-fn enc_certs_loop([Bytes] I {Bytes Cert} {S Bytes} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
+fn enc_certs_loop([Bytes] I {Bytes Cert} {S Bytes} Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (ct (get_or $2 nid (@cert 1 0 "native-adversary")))
@@ -1694,11 +1694,11 @@ fn tj_pop_scc(I [I] {I B} [I])->(* [I] {I B} [I]) ~ (clamp (list_len $1) 0 10000
       (if (== w $0) (tup rem os1 scc1)
         (@tj_pop_scc $0 rem os1 scc1))))
 
-fn slice_i_prefix([I] I I [I])->[I] ~ (clamp (- $2 $1) 0 100000):
+fn slice_i_prefix([I] I I [I])->[I] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (@slice_i_prefix $0 (+ $1 1) $2 (list_push $3 (get_or $0 $1 0))))
 
-fn slice_pair_prefix([(* I I)] I I [(* I I)])->[(* I I)] ~ (clamp (- $2 $1) 0 100000):
+fn slice_pair_prefix([(* I I)] I I [(* I I)])->[(* I I)] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (@slice_pair_prefix $0 (+ $1 1) $2 (list_push $3 (get_or $0 $1 (tup 0 0)))))
 
@@ -1748,7 +1748,7 @@ fn tj_dfs(I [[I]] [(* I I)] TjState I)->TjState ~ (clamp $4 0 2000000):
                   st_pop)))
           (@tj_dfs $0 $1 rest_frames st_up (- $4 1))))))
 
-fn tj_outer(I I [[I]] TjState I)->[[I]] ~ (clamp (- $0 $1) 0 100000):
+fn tj_outer(I I [[I]] TjState I)->[[I]] ? (>= $1 0) ~ (ssub $0 $1):
   (if (>= $1 $0) (.5 $3)
     (match (map_get (.1 $3) $1)
       ((_)
@@ -1763,7 +1763,7 @@ fn tj_outer(I I [[I]] TjState I)->[[I]] ~ (clamp (- $0 $1) 0 100000):
           (@tj_outer $0 (+ $1 1) $2 st1 $4)))
       ((_) (@tj_outer $0 (+ $1 1) $2 $3 $4))))
 
-fn count_edges([[I]] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):
+fn count_edges([[I]] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@count_edges $0 (+ $1 1) (+ $2 (list_len (get_or $0 $1 (list I))))))
 
@@ -1778,18 +1778,18 @@ fn tarjan_sccs(I [[I]])->[[I]]:
 fn term_targets(Term)->[I]:
   (@edge_targets_loop (.2 $0) 0 (list I))
 
-fn edge_targets_loop([Edge] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn edge_targets_loop([Edge] I [I])->[I] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@edge_targets_loop $0 (+ $1 1) (list_push $2 (.0 (get_or $0 $1 (tup 0 (list Opd)))))))
 
-fn push_unseen_blks([I] {I B} [I] I I I)->(* [I] {I B}) ~ (clamp (- (list_len $2) $3) 0 10000):
+fn push_unseen_blks([I] {I B} [I] I I I)->(* [I] {I B}) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (tup $0 $1)
     (let ((dst (get_or $2 $3 0)))
       (if (| (< dst 0) (| (>= dst $5) (| (== dst $4) (get_or $1 dst false))))
         (@push_unseen_blks $0 $1 $2 (+ $3 1) $4 $5)
         (@push_unseen_blks (list_push $0 dst) (map_put $1 dst true) $2 (+ $3 1) $4 $5))))
 
-fn bfs_cfg([Blk] [I] I {I B} I)->{I B} ~ (clamp (- (list_len $0) $2) 0 100000):
+fn bfs_cfg([Blk] [I] I {I B} I)->{I B} ? (>= $2 0) ~ (ssub (list_len $0) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((cur (get_or $1 $2 0))
           (succs (@term_targets (.5 (get_or $0 cur (@default_blk)))))
@@ -1803,12 +1803,12 @@ fn cfg_can_reach([Blk] I I)->B:
         (let ((vis (@bfs_cfg $0 (list I $1) 0 (map_put (map_new I B) $1 true) -1)))
           (get_or vis $2 false)))))
 
-fn targets_can_reach([Blk] [I] I I)->B ~ (clamp (- (list_len $1) $2) 0 10000):
+fn targets_can_reach([Blk] [I] I I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) false
     (if (@cfg_can_reach $0 (get_or $1 $2 0) $3) true
       (@targets_can_reach $0 $1 (+ $2 1) $3)))
 
-fn blks_have_back_edge([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_back_edge([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (let ((ts (@term_targets (.5 (get_or $0 $1 (@default_blk))))))
       (if (@targets_can_reach $0 ts 0 $1) true
@@ -1826,7 +1826,7 @@ fn is_dom_back_edge([Blk] I I)->B:
           (== (get_or reach_skip $1 false) false)))))
 
 ; Node dependency & self/SCC recursion helpers
-fn collect_insts_deps([Inst] I Bytes [Bytes] {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn collect_insts_deps([Inst] I Bytes [Bytes] {Bytes B})->{Bytes B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((ins (get_or $0 $1 (@default_inst)))
           (m1 (if (== (.1 ins) 96)
@@ -1839,7 +1839,7 @@ fn collect_insts_deps([Inst] I Bytes [Bytes] {Bytes B})->{Bytes B} ~ (clamp (- (
                 $4)))
       (@collect_insts_deps $0 (+ $1 1) $2 $3 m1)))
 
-fn collect_blks_deps([Blk] I Bytes [Bytes] {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn collect_blks_deps([Blk] I Bytes [Bytes] {Bytes B})->{Bytes B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((b (get_or $0 $1 (@default_blk)))
           (m1 (@collect_insts_deps (.4 b) 0 $2 $3 $4)))
@@ -1857,13 +1857,13 @@ fn node_dependencies(NodeRec)->[Bytes]:
         (m3 (@collect_opt_reg_deps (.9 $0) nid scc m2)))
     (map_keys m3))
 
-fn insts_have_self_or_scc([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn insts_have_self_or_scc([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (let ((ins (get_or $0 $1 (@default_inst))))
       (if (& (== (.1 ins) 96) (| (== (.2 ins) 1) (== (.2 ins) 2))) true
         (@insts_have_self_or_scc $0 (+ $1 1)))))
 
-fn blks_have_self_or_scc([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_self_or_scc([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@insts_have_self_or_scc (.4 (get_or $0 $1 (@default_blk))) 0) true
       (@blks_have_self_or_scc $0 (+ $1 1))))
@@ -1878,7 +1878,7 @@ fn node_is_recursive(NodeRec)->B:
            (| (@opt_regn_has_self_or_scc (.8 $0))
               (@opt_regn_has_self_or_scc (.9 $0))))))
 
-fn blks_have_inv([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_inv([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (.0 (.2 (get_or $0 $1 (@default_blk)))) true
       (@blks_have_inv $0 (+ $1 1))))
@@ -1894,12 +1894,12 @@ fn has_unmodeled_checks(NodeRec)->B:
               (@opt_regn_has_inv (.9 $0))))))
 
 ; Static Totality, Assert-Context, and Loop Dominance Checker (`src/check.rs`)
-fn insts_have_assert([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn insts_have_assert([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (== (.1 (get_or $0 $1 (@default_inst))) 120) true
       (@insts_have_assert $0 (+ $1 1))))
 
-fn blks_have_assert([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_assert([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@insts_have_assert (.4 (get_or $0 $1 (@default_blk))) 0) true
       (@blks_have_assert $0 (+ $1 1))))
@@ -1907,14 +1907,14 @@ fn blks_have_assert([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
 fn opt_regn_has_assert(OptRegn)->B:
   (if (.0 $0) (@blks_have_assert (.1 $0) 0) false)
 
-fn bfs_push_no_back([Blk] I [I] I [I] {I B})->(* [I] {I B}) ~ (clamp (- (list_len $2) $3) 0 10000):
+fn bfs_push_no_back([Blk] I [I] I [I] {I B})->(* [I] {I B}) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (tup $4 $5)
     (let ((v (get_or $2 $3 0)))
       (if (| (< v 0) (| (>= v (list_len $0)) (| (@is_dom_back_edge $0 $1 v) (get_or $5 v false))))
         (@bfs_push_no_back $0 $1 $2 (+ $3 1) $4 $5)
         (@bfs_push_no_back $0 $1 $2 (+ $3 1) (list_push $4 v) (map_put $5 v true)))))
 
-fn bfs_no_back([Blk] [I] I {I B})->{I B} ~ (clamp (- (list_len $0) $2) 0 100000):
+fn bfs_no_back([Blk] [I] I {I B})->{I B} ? (>= $2 0) ~ (ssub (list_len $0) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((u (get_or $1 $2 0))
           (ts (@term_targets (.5 (get_or $0 u (@default_blk)))))
@@ -1928,7 +1928,7 @@ fn can_reach_no_back_edges([Blk] I I)->B:
         (let ((vis (@bfs_no_back $0 (list I $1) 0 (map_put (map_new I B) $1 true))))
           (get_or vis $2 false)))))
 
-fn check_cfg_edges_loop([Blk] I [I] I B)->(+ S B) ~ (clamp (- (list_len $2) $3) 0 10000):
+fn check_cfg_edges_loop([Blk] I [I] I B)->(+ S B) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (ok true)
     (let ((dst (get_or $2 $3 0))
           (n (list_len $0)))
@@ -1945,7 +1945,7 @@ fn check_cfg_edges_loop([Blk] I [I] I B)->(+ S B) ~ (clamp (- (list_len $2) $3) 
             (err "E_UNSTRUCTURED_LOOP: irreducible non-dominating cycle in CFG")
             (@check_cfg_edges_loop $0 $1 $2 (+ $3 1) $4))))))
 
-fn check_cfg_blks_loop([Blk] I B)->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn check_cfg_blks_loop([Blk] I B)->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((ts (@term_targets (.5 (get_or $0 $1 (@default_blk)))))
           (_e (try (@check_cfg_edges_loop $0 $1 ts 0 $2))))
@@ -1960,18 +1960,18 @@ fn check_opt_reg_cfg(OptRegn B)->(+ S B):
           (err "E_ENTRY_PARAMS: entry block b0 cannot declare block parameters")
           (@check_cfg_blks_loop blks 0 $1)))))
 
-fn build_id_idx_map([Bytes] I {Bytes I})->{Bytes I} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn build_id_idx_map([Bytes] I {Bytes I})->{Bytes I} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@build_id_idx_map $0 (+ $1 1) (map_put $2 (get_or $0 $1 (@empty_bytes)) $1)))
 
-fn map_deps_to_indices([Bytes] I {Bytes I} I [I] B)->(* [I] B) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn map_deps_to_indices([Bytes] I {Bytes I} I [I] B)->(* [I] B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $4 $5)
     (let ((d (get_or $0 $1 (@empty_bytes))))
       (match (map_get $2 d)
         ((_) (@map_deps_to_indices $0 (+ $1 1) $2 $3 $4 $5))
         ((di) (@map_deps_to_indices $0 (+ $1 1) $2 $3 (list_push $4 di) (| $5 (== di $3)))))))
 
-fn build_all_adj([Bytes] I {Bytes NodeRec} {Bytes I} [[I]] {I B})->(* [[I]] {I B}) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn build_all_adj([Bytes] I {Bytes NodeRec} {Bytes I} [[I]] {I B})->(* [[I]] {I B}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $4 $5)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
@@ -1981,13 +1981,13 @@ fn build_all_adj([Bytes] I {Bytes NodeRec} {Bytes I} [[I]] {I B})->(* [[I]] {I B
         (list_push $4 (.0 mr))
         (if (.1 mr) (map_put $5 $1 true) $5))))
 
-fn mark_scc_members([I] I [Bytes] {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn mark_scc_members([I] I [Bytes] {Bytes B})->{Bytes B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((idx (get_or $0 $1 0))
           (nid (get_or $2 idx (@empty_bytes))))
       (@mark_scc_members $0 (+ $1 1) $2 (map_put $3 nid true))))
 
-fn collect_cyclic_nodes([[I]] I [Bytes] {I B} {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn collect_cyclic_nodes([[I]] I [Bytes] {I B} {Bytes B})->{Bytes B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((scc (get_or $0 $1 (list I)))
           (is_cyc (| (> (list_len scc) 1)
@@ -1995,7 +1995,7 @@ fn collect_cyclic_nodes([[I]] I [Bytes] {I B} {Bytes B})->{Bytes B} ~ (clamp (- 
           (m1 (if is_cyc (@mark_scc_members scc 0 $2 $4) $4)))
       (@collect_cyclic_nodes $0 (+ $1 1) $2 $3 m1)))
 
-fn check_static_nodes([Bytes] I {Bytes NodeRec} {Bytes B})->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn check_static_nodes([Bytes] I {Bytes NodeRec} {Bytes B})->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
@@ -2084,7 +2084,7 @@ fn dbm_no_bound(I128)->B:
   (| (> (.0 $0) 1152921504606846975) (& (== (.0 $0) 1152921504606846975) (== (.1 $0) -1)))
 
 ; row $1, which is $0, with at least $2 cells
-fn dbm_pad([I128] I I)->[I128] ~ (clamp (- $2 (list_len $0)) 0 10000):
+fn dbm_pad([I128] I I)->[I128] ~ (if (> $2 (list_len $0)) (ssub $2 (list_len $0)) 0):
   (let ((n (list_len $0)))
     (if (>= n $2) $0 (@dbm_pad (list_push $0 (@dbm_none $1 n)) $1 $2)))
 
@@ -2128,7 +2128,7 @@ fn dbm_set_cell([[I128]] I I I128)->[[I128]]:
       ((_) $0)
       ((nrow) (match (list_set $0 $1 nrow) ((_) $0) ((nm) nm)))))
 
-fn dbm_close_col([I128] [I128] I I I128 I [I128] B)->(* [I128] B) ~ (clamp (- $3 $2) 0 10000):
+fn dbm_close_col([I128] [I128] I I I128 I [I128] B)->(* [I128] B) ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) (tup $6 $7)
     (let ((old_ij (match (list_get $0 $2) ((_) (@dbm_none $5 $2)) ((c) c)))
           (val (match (list_get $1 $2)
@@ -2142,7 +2142,7 @@ fn dbm_close_col([I128] [I128] I I I128 I [I128] B)->(* [I128] B) ~ (clamp (- $3
 
 ; The first column from $2 to $3 where row $5, which is $0, gets a tighter bound by way of row $1 at the cost $4; $3 if there is none.
 ; Most rows stay as they are, so this looks before anything is built.
-fn dbm_first_better([I128] [I128] I I I128 I)->I ~ (clamp (- $3 $2) 0 10000):
+fn dbm_first_better([I128] [I128] I I I128 I)->I ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) $3
     (match (list_get $1 $2)
       ((_) $3)
@@ -2157,7 +2157,7 @@ fn dbm_first_better([I128] [I128] I I I128 I)->I ~ (clamp (- $3 $2) 0 10000):
           (if better $2 (@dbm_first_better $0 $1 (+ $2 1) $3 $4 $5))))))
 
 ; $0: the matrix, $1: the row, $2: how many, $3 and $4: column and bound of the new cell, $5: the row it leads to, with its diagonal
-fn dbm_close_rows([[I128]] I I I I128 [I128] [[I128]] B)->(* [[I128]] B) ~ (clamp (- $2 $1) 0 10000):
+fn dbm_close_rows([[I128]] I I I I128 [I128] [[I128]] B)->(* [[I128]] B) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (tup $6 $7)
     (let ((row_i (get_or $0 $1 (list I128)))
           (iu (match (list_get row_i $3) ((_) (@dbm_none $1 $3)) ((c) c))))
@@ -2194,7 +2194,7 @@ fn dbm_set_nonzero(Dbm SymVar)->Dbm:
 ; Moves a bound that rests on zero past it for every variable known to be non-zero.
 ; Each bound leaves zero at most once, so `2n` productive passes reach the fixpoint,
 ; and there `unsat` is exact for these facts (`Dbm::exclude_zeros` in `src/verify.rs`).
-fn dbm_exclude_zeros_pass(Dbm [SymVar] I B)->(* Dbm B) ~ (clamp (- (list_len $1) $2) 0 100000):
+fn dbm_exclude_zeros_pass(Dbm [SymVar] I B)->(* Dbm B) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (| (.5 $0) (>= $2 (list_len $1))) (tup $0 $3)
     (match (map_get (.1 $0) (get_or $1 $2 (tup 0 0 0)))
       ((_) (@dbm_exclude_zeros_pass $0 $1 (+ $2 1) $3))
@@ -2250,7 +2250,7 @@ fn dbm_proves_non_zero(Dbm Opd I)->(* B Dbm):
           (tup false st2)))))
 
 ; Sound DBM Zone Least-Upper-Bound (`Dbm::join` in `src/verify.rs:480-558`)
-fn dbm_merge_vars([SymVar] I [SymVar] {SymVar I})->(* [SymVar] {SymVar I}) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_merge_vars([SymVar] I [SymVar] {SymVar I})->(* [SymVar] {SymVar I}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $2 $3)
     (let ((sv (get_or $0 $1 (tup 0 0 0))))
       (match (map_get $3 sv)
@@ -2268,7 +2268,7 @@ fn dbm_bound_in(Dbm SymVar SymVar)->I128:
                  (if (== $1 (tup 0 0 0)) (@i128_neg_i64_min) (@dbm_inf))))
           ((iv) (@dbm_cell (.2 $0) iu iv))))))
 
-fn dbm_join_row(Dbm Dbm [SymVar] SymVar I I [I128])->[I128] ~ (clamp (- $5 $4) 0 10000):
+fn dbm_join_row(Dbm Dbm [SymVar] SymVar I I [I128])->[I128] ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) $6
     (let ((sv_j (get_or $2 $4 (tup 0 0 0)))
           (b1 (@dbm_bound_in $0 $3 sv_j))
@@ -2276,13 +2276,13 @@ fn dbm_join_row(Dbm Dbm [SymVar] SymVar I I [I128])->[I128] ~ (clamp (- $5 $4) 0
           (mx (@i128_min (@i128_max b1 b2) (@dbm_inf))))
       (@dbm_join_row $0 $1 $2 $3 (+ $4 1) $5 (list_push $6 mx))))
 
-fn dbm_join_mat(Dbm Dbm [SymVar] I I [[I128]])->[[I128]] ~ (clamp (- $4 $3) 0 10000):
+fn dbm_join_mat(Dbm Dbm [SymVar] I I [[I128]])->[[I128]] ? (>= $3 0) ~ (ssub $4 $3):
   (if (>= $3 $4) $5
     (let ((sv_i (get_or $2 $3 (tup 0 0 0)))
           (row (@dbm_join_row $0 $1 $2 sv_i 0 $4 (list I128))))
       (@dbm_join_mat $0 $1 $2 (+ $3 1) $4 (list_push $5 row))))
 
-fn dbm_via_zero_col([I128] [I128] I128 I I I [I128])->[I128] ~ (clamp (- $5 $4) 0 10000):
+fn dbm_via_zero_col([I128] [I128] I128 I I I [I128])->[I128] ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) $6
     (let ((mij (get_or $0 $4 (@dbm_inf)))
           (r0j (get_or $1 $4 (@dbm_inf)))
@@ -2291,7 +2291,7 @@ fn dbm_via_zero_col([I128] [I128] I128 I I I [I128])->[I128] ~ (clamp (- $5 $4) 
                  mij)))
       (@dbm_via_zero_col $0 $1 $2 $3 (+ $4 1) $5 (list_push $6 val))))
 
-fn dbm_via_zero_rows([[I128]] [I128] I I [[I128]])->[[I128]] ~ (clamp (- $3 $2) 0 10000):
+fn dbm_via_zero_rows([[I128]] [I128] I I [[I128]])->[[I128]] ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) $4
     (let ((ri (get_or $0 $2 (list I128)))
           (i0 (get_or ri 0 (@dbm_inf)))
@@ -2300,7 +2300,7 @@ fn dbm_via_zero_rows([[I128]] [I128] I I [[I128]])->[[I128]] ~ (clamp (- $3 $2) 
                  ri)))
       (@dbm_via_zero_rows $0 $1 (+ $2 1) $3 (list_push $4 nri))))
 
-fn dbm_intersect_bools([SymVar] I {SymVar B} {SymVar B} {SymVar B})->{SymVar B} ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_intersect_bools([SymVar] I {SymVar B} {SymVar B} {SymVar B})->{SymVar B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((k (get_or $0 $1 (tup 0 0 0)))
           (v (get_or $2 k false)))
@@ -2310,7 +2310,7 @@ fn dbm_intersect_bools([SymVar] I {SymVar B} {SymVar B} {SymVar B})->{SymVar B} 
                 (@dbm_intersect_bools $0 (+ $1 1) $2 $3 (map_put $4 k v))
                 (@dbm_intersect_bools $0 (+ $1 1) $2 $3 $4))))))
 
-fn dbm_intersect_nz([SymVar] I [[I128]] [I128] {SymVar B} {SymVar B} {SymVar B})->{SymVar B} ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_intersect_nz([SymVar] I [[I128]] [I128] {SymVar B} {SymVar B} {SymVar B})->{SymVar B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $6
     (let ((sv (get_or $0 $1 (tup 0 0 0)))
           (both (& (get_or $4 sv false) (get_or $5 sv false)))
@@ -2335,12 +2335,12 @@ fn dbm_join(Dbm Dbm)->Dbm:
         (tup vars imap m1 bfs nzs false))))
 
 ; Region register definition lookup map `{reg_id -> (block_idx, Inst)}`
-fn build_reg_defs_insts([Inst] I I {I (* I Inst)})->{I (* I Inst)} ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn build_reg_defs_insts([Inst] I I {I (* I Inst)})->{I (* I Inst)} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((ins (get_or $0 $1 (@default_inst))))
       (@build_reg_defs_insts $0 (+ $1 1) $2 (map_put $3 (.0 ins) (tup $2 ins)))))
 
-fn build_reg_defs_blks([Blk] I {I (* I Inst)})->{I (* I Inst)} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn build_reg_defs_blks([Blk] I {I (* I Inst)})->{I (* I Inst)} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((b (get_or $0 $1 (@default_blk))))
       (@build_reg_defs_blks $0 (+ $1 1) (@build_reg_defs_insts (.4 b) 0 $1 $2))))
@@ -2568,7 +2568,7 @@ fn proves_bool_true_rec(Dbm Opd {I (* I Inst)} I I)->(* B Dbm) ~ (clamp (- 24 $4
 fn proves_bool_true(Dbm Opd {I (* I Inst)} I)->(* B Dbm):
   (@proves_bool_true_rec $0 $1 $2 $3 0)
 
-fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ~ (clamp (- (list_len $3) $4) 0 10000):
+fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) $0
     (let ((vr (@dbm_var $0 (tup 3 $2 $4)))
           (st1 (@dbm_bind_equiv (.1 vr) (.0 vr) (get_or $3 $4 (tup 0 0)) $1)))
@@ -2856,7 +2856,7 @@ fn dbm_step_inst(Dbm Inst {I (* I Inst)} I B B)->(* B [Dbm]):
         (_ (tup false (list Dbm))))))
 
 ; Worklist & Coalesced Region Symbolic Execution (`src/verify.rs:1035-1815`)
-fn dbm_append_states([Dbm] [Dbm] I B)->[Dbm] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn dbm_append_states([Dbm] [Dbm] I B)->[Dbm] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (let ((st (get_or $1 $2 (@dbm_new))))
       (if (.5 st)
@@ -2868,13 +2868,13 @@ fn dbm_append_states([Dbm] [Dbm] I B)->[Dbm] ~ (clamp (- (list_len $1) $2) 0 100
             (@dbm_append_states upd $1 (+ $2 1) $3))
           (@dbm_append_states (list_push $0 st) $1 (+ $2 1) $3)))))
 
-fn dbm_step_states_one([Dbm] I Inst {I (* I Inst)} I B B [Dbm])->(* B [Dbm]) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_step_states_one([Dbm] I Inst {I (* I Inst)} I B B [Dbm])->(* B [Dbm]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $7)
     (let ((sr (@dbm_step_inst (get_or $0 $1 (@dbm_new)) $2 $3 $4 $5 $6)))
       (if (== (.0 sr) false) (tup false (list Dbm))
         (@dbm_step_states_one $0 (+ $1 1) $2 $3 $4 $5 $6 (@dbm_append_states $7 (.1 sr) 0 $6)))))
 
-fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B)->(* B [Dbm]) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B)->(* B [Dbm]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2)
     (let ((sr (@dbm_step_states_one $2 0 (get_or $0 $1 (@default_inst)) $3 $4 $5 $6 (list Dbm))))
       (if (== (.0 sr) false) (tup false (list Dbm))
@@ -2882,11 +2882,11 @@ fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B)->(* B [Dbm]) ~ (clamp
           (tup false (list Dbm))
           (@dbm_exec_blk_insts $0 (+ $1 1) (.1 sr) $3 $4 $5 $6)))))
 
-fn slice_wl_prefix([(* I Dbm)] I I [(* I Dbm)])->[(* I Dbm)] ~ (clamp (- $2 $1) 0 10000):
+fn slice_wl_prefix([(* I Dbm)] I I [(* I Dbm)])->[(* I Dbm)] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (@slice_wl_prefix $0 (+ $1 1) $2 (list_push $3 (get_or $0 $1 (tup 0 (@dbm_new))))))
 
-fn dbm_term_worklist([Dbm] I Term I {I (* I Inst)} [(* I Dbm)] [DbmExit])->(* B [(* I Dbm)] [DbmExit]) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_term_worklist([Dbm] I Term I {I (* I Inst)} [(* I Dbm)] [DbmExit])->(* B [(* I Dbm)] [DbmExit]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $5 $6)
     (let ((st (get_or $0 $1 (@dbm_new))))
       (if (.5 st)
@@ -2928,7 +2928,7 @@ fn sym_exec_wl([Blk] {I (* I Inst)} [(* I Dbm)] [DbmExit] B I)->(* B [DbmExit]) 
                     (if (== (.0 tr) false) (tup false (list DbmExit))
                       (@sym_exec_wl $0 $1 (.1 tr) (.2 tr) $4 nv)))))))))))
 
-fn dbm_init_wl([Dbm] I [(* I Dbm)])->[(* I Dbm)] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_init_wl([Dbm] I [(* I Dbm)])->[(* I Dbm)] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@dbm_init_wl $0 (+ $1 1) (list_push $2 (tup 0 (get_or $0 $1 (@dbm_new))))))
 
@@ -2937,25 +2937,25 @@ fn sym_exec_region([Blk] [Dbm] B)->(* B [DbmExit]):
     (@sym_exec_wl $0 (@build_reg_defs $0) (@dbm_init_wl $1 0 (list (* I Dbm))) (list DbmExit) $2 0))
 
 ; Topological DAG Join-Coalesced DBM Execution (`sym_exec_region_coalesced` in `src/verify.rs:1391`)
-fn dag_add_indeg([I] I {I I} I)->(* B {I I}) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dag_add_indeg([I] I {I I} I)->(* B {I I}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2)
     (let ((tb (get_or $0 $1 0)))
       (if (| (< tb 0) (>= tb $3)) (tup false $2)
         (@dag_add_indeg $0 (+ $1 1) (map_put $2 tb (+ (get_or $2 tb 0) 1)) $3))))
 
-fn dag_indegs([Blk] I {I I})->(* B {I I}) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn dag_indegs([Blk] I {I I})->(* B {I I}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2)
     (let ((ts (@term_targets (.5 (get_or $0 $1 (@default_blk)))))
           (r (@dag_add_indeg ts 0 $2 (list_len $0))))
       (if (== (.0 r) false) r
         (@dag_indegs $0 (+ $1 1) (.1 r)))))
 
-fn dag_zero_queue(I I {I I} [I])->[I] ~ (clamp (- $0 $1) 0 100000):
+fn dag_zero_queue(I I {I I} [I])->[I] ? (>= $1 0) ~ (ssub $0 $1):
   (if (>= $1 $0) $3
     (@dag_zero_queue $0 (+ $1 1) $2
       (if (== (get_or $2 $1 0) 0) (list_push $3 $1) $3)))
 
-fn dag_dec_succs([I] I {I I} [I])->(* {I I} [I]) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dag_dec_succs([I] I {I I} [I])->(* {I I} [I]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $2 $3)
     (let ((tb (get_or $0 $1 0))
           (nd (- (get_or $2 tb 0) 1))
@@ -2963,7 +2963,7 @@ fn dag_dec_succs([I] I {I I} [I])->(* {I I} [I]) ~ (clamp (- (list_len $0) $1) 0
           (q1 (if (== nd 0) (list_push $3 tb) $3)))
       (@dag_dec_succs $0 (+ $1 1) m1 q1)))
 
-fn dag_topo_bfs([Blk] [I] I {I I} [I])->[I] ~ (clamp (- (list_len $0) $2) 0 100000):
+fn dag_topo_bfs([Blk] [I] I {I I} [I])->[I] ? (>= $2 0) ~ (ssub (list_len $0) $2):
   (if (>= $2 (list_len $1)) $4
     (let ((u (get_or $1 $2 0))
           (ts (@term_targets (.5 (get_or $0 u (@default_blk)))))
@@ -2976,7 +2976,7 @@ fn dbm_push_bucket({I [Dbm]} I Dbm)->{I [Dbm]}:
           (upd (@dbm_append_states cur (list Dbm $2) 0 true)))
       (map_put $0 $1 upd)))
 
-fn dbm_term_coalesced([Dbm] I Term I {I (* I Inst)} {I [Dbm]} [DbmExit])->(* B {I [Dbm]} [DbmExit]) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn dbm_term_coalesced([Dbm] I Term I {I (* I Inst)} {I [Dbm]} [DbmExit])->(* B {I [Dbm]} [DbmExit]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $5 $6)
     (let ((st (get_or $0 $1 (@dbm_new))))
       (if (.5 st)
@@ -2999,7 +2999,7 @@ fn dbm_term_coalesced([Dbm] I Term I {I (* I Inst)} {I [Dbm]} [DbmExit])->(* B {
                  (@dbm_term_coalesced $0 (+ $1 1) $2 $3 $4 inc2 $6)))
             (_ (tup false $5 $6)))))))
 
-fn sym_exec_topo_loop([Blk] {I (* I Inst)} [I] I {I [Dbm]} [DbmExit])->(* B [DbmExit]) ~ (clamp (- (list_len $2) $3) 0 100000):
+fn sym_exec_topo_loop([Blk] {I (* I Inst)} [I] I {I [Dbm]} [DbmExit])->(* B [DbmExit]) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (tup true $5)
     (let ((b_idx (get_or $2 $3 0))
           (bstates (get_or $4 b_idx (list Dbm))))
@@ -3024,12 +3024,12 @@ fn sym_exec_region_coalesced([Blk] [Dbm])->(* B [DbmExit]):
                     (inc0 (map_put (map_new I [Dbm]) 0 b0)))
                 (@sym_exec_topo_loop $0 (@build_reg_defs $0) topo 0 inc0 (list DbmExit)))))))))
 
-fn count_inst_sels([Inst] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):
+fn count_inst_sels([Inst] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@count_inst_sels $0 (+ $1 1)
       (+ $2 (if (== (.1 (get_or $0 $1 (@default_inst))) 41) 1 0))))
 
-fn region_branch_splits_loop([Blk] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):
+fn region_branch_splits_loop([Blk] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((b (get_or $0 $1 (@default_blk)))
           (s1 (@count_inst_sels (.4 b) 0 $2))
@@ -3044,16 +3044,16 @@ fn exec_dbm_region([Blk] [Dbm] B)->(* B [DbmExit]):
         (if $2 (@sym_exec_region_coalesced $0 $1) r))))
 
 ; DBM Parameter & Return Projection (`src/verify.rs:702-767`)
-fn dbm_alloc_params(Dbm [I] I)->Dbm ~ (clamp (- (list_len $1) $2) 0 1000):
+fn dbm_alloc_params(Dbm [I] I)->Dbm ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (let ((st1 (if (== (get_or $1 $2 0) 2) (.1 (@dbm_var $0 (tup 1 $2 0))) $0)))
       (@dbm_alloc_params st1 $1 (+ $2 1))))
 
-fn dbm_alloc_all_params(Dbm I I)->Dbm ~ (clamp (- $1 $2) 0 1000):
+fn dbm_alloc_all_params(Dbm I I)->Dbm ? (>= $2 0) ~ (ssub $1 $2):
   (if (>= $2 $1) $0
     (@dbm_alloc_all_params (.1 (@dbm_var $0 (tup 1 $2 0))) $1 (+ $2 1)))
 
-fn dbm_copy_param_rels_j(Dbm Dbm I I I I)->Dbm ~ (clamp (- $4 $3) 0 1000):
+fn dbm_copy_param_rels_j(Dbm Dbm I I I I)->Dbm ? (>= $3 0) ~ (ssub $4 $3):
   (if (>= $3 $4) $1
     (match (map_get (.1 $0) (tup 1 $3 0))
       ((_) (@dbm_copy_param_rels_j $0 $1 $2 (+ $3 1) $4 $5))
@@ -3067,7 +3067,7 @@ fn dbm_copy_param_rels_j(Dbm Dbm I I I I)->Dbm ~ (clamp (- $4 $3) 0 1000):
                     s1)))
           (@dbm_copy_param_rels_j $0 s2 $2 (+ $3 1) $4 $5)))))
 
-fn dbm_copy_param_rels_i(Dbm Dbm I I)->Dbm ~ (clamp (- $3 $2) 0 1000):
+fn dbm_copy_param_rels_i(Dbm Dbm I I)->Dbm ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) $1
     (let ((sv_i (tup 1 $2 0)))
       (match (map_get (.1 $0) sv_i)
@@ -3081,7 +3081,7 @@ fn dbm_copy_param_rels_i(Dbm Dbm I I)->Dbm ~ (clamp (- $3 $2) 0 1000):
                 (s4 (@dbm_copy_param_rels_j $0 s3 oi 0 $3 si)))
             (@dbm_copy_param_rels_i $0 s4 (+ $2 1) $3))))))
 
-fn dbm_copy_param_bools([SymVar] I {SymVar B} Dbm)->Dbm ~ (clamp (- (list_len $0) $1) 0 1000):
+fn dbm_copy_param_bools([SymVar] I {SymVar B} Dbm)->Dbm ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((k (get_or $0 $1 (tup 0 0 0))))
       (if (== (.0 k) 1)
@@ -3093,7 +3093,7 @@ fn project_to_params(Dbm I)->Dbm:
         (out1 (@dbm_copy_param_rels_i $0 out0 0 $1)))
     (@dbm_copy_param_bools (map_keys (.3 $0)) 0 (.3 $0) out1))
 
-fn dbm_copy_ret_rels(Dbm Dbm I I I I)->Dbm ~ (clamp (- $5 $4) 0 1000):
+fn dbm_copy_ret_rels(Dbm Dbm I I I I)->Dbm ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) $1
     (match (map_get (.1 $0) (tup 1 $4 0))
       ((_) (@dbm_copy_ret_rels $0 $1 $2 $3 (+ $4 1) $5))
@@ -3130,19 +3130,19 @@ fn project_to_params_and_ret(Dbm I Opd I)->Dbm:
         (kb (@eval_known_bool st2 $2 $3)))
     (if (.0 kb) (@dbm_set_bool out1 (tup 2 0 0) (.1 kb)) out1))
 
-fn filter_pre_exits([DbmExit] I {I (* I Inst)} [Dbm])->[Dbm] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn filter_pre_exits([DbmExit] I {I (* I Inst)} [Dbm])->[Dbm] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st1 (@dbm_exclude_zeros (@apply_cond (.0 ex) (.1 ex) true $2 (.2 ex)))))
       (@filter_pre_exits $0 (+ $1 1) $2
         (if (.5 st1) $3 (list_push $3 st1)))))
 
-fn project_states_to_params([Dbm] I I [Dbm])->[Dbm] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn project_states_to_params([Dbm] I I [Dbm])->[Dbm] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@project_states_to_params $0 (+ $1 1) $2
       (list_push $3 (@project_to_params (get_or $0 $1 (@dbm_new)) $2))))
 
-fn check_post_exits([DbmExit] I {I (* I Inst)})->B ~ (clamp (- (list_len $0) $1) 0 10000):
+fn check_post_exits([DbmExit] I {I (* I Inst)})->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st (.0 ex)))
@@ -3152,7 +3152,7 @@ fn check_post_exits([DbmExit] I {I (* I Inst)})->B ~ (clamp (- (list_len $0) $1)
           (@check_post_exits $0 (+ $1 1) $2)
           false))))
 
-fn verify_body_exits_post([DbmExit] I I [Blk] {I (* I Inst)} B)->B ~ (clamp (- (list_len $0) $1) 0 10000):
+fn verify_body_exits_post([DbmExit] I I [Blk] {I (* I Inst)} B)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st (.0 ex)))
@@ -3165,19 +3165,19 @@ fn verify_body_exits_post([DbmExit] I I [Blk] {I (* I Inst)} B)->B ~ (clamp (- (
               (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5)
               false))))))
 
-fn types_all_scalar([I] I)->B ~ (clamp (- (list_len $0) $1) 0 1000):
+fn types_all_scalar([I] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((t (get_or $0 $1 99)))
       (if (| (== t 0) (| (== t 1) (== t 2)))
         (@types_all_scalar $0 (+ $1 1))
         false)))
 
-fn insts_have_call([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000000):
+fn insts_have_call([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (== (.1 (get_or $0 $1 (@default_inst))) 96) true
       (@insts_have_call $0 (+ $1 1))))
 
-fn blks_have_call([Blk] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):
+fn blks_have_call([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (@insts_have_call (.4 (get_or $0 $1 (@default_blk))) 0) true
       (@blks_have_call $0 (+ $1 1))))
@@ -3230,7 +3230,7 @@ fn try_prove_with_dbm(NodeRec)->I:
 ;   2. `dec(args)` is trap-free and proven `0 <= dec(args) < EntryDec`,
 ;   3. Assumes inductive `post(args, dst)` on the recursive call result,
 ;   4. Verifies all arithmetic/assert traps and `post(params, ret)` at all exits!
-fn project_to_call_args_loop(Dbm Dbm [Opd] I I)->Dbm ~ (clamp (- (list_len $2) $3) 0 1000):
+fn project_to_call_args_loop(Dbm Dbm [Opd] I I)->Dbm ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) $1
     (let ((arg (get_or $2 $3 (tup 0 0)))
           (bd (@dbm_bounds $0 arg $4))
@@ -3247,7 +3247,7 @@ fn project_to_call_args_loop(Dbm Dbm [Opd] I I)->Dbm ~ (clamp (- (list_len $2) $
           (out3 (if (.0 kb) (@dbm_set_bool out2 (tup 1 $3 0) (.1 kb)) out2)))
       (@project_to_call_args_loop st0 out3 $2 (+ $3 1) $4)))
 
-fn check_rec_dec_exits([DbmExit] I I128)->B ~ (clamp (- (list_len $0) $1) 0 10000):
+fn check_rec_dec_exits([DbmExit] I I128)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st (.0 ex)))
@@ -3301,13 +3301,13 @@ fn dbm_check_self_call(NodeRec Dbm I [Opd] I)->(* B [Dbm]):
                 (let ((vrd (@dbm_var st0 (tup 4 $2 0))))
                   (tup true (list Dbm (.1 vrd)))))))))))
 
-fn dbm_step_rec_call_states(NodeRec [Dbm] I I [Opd] I [Dbm])->(* B [Dbm]) ~ (clamp (- (list_len $1) $2) 0 10000):
+fn dbm_step_rec_call_states(NodeRec [Dbm] I I [Opd] I [Dbm])->(* B [Dbm]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $6)
     (let ((r (@dbm_check_self_call $0 (get_or $1 $2 (@dbm_new)) $3 $4 $5)))
       (if (== (.0 r) false) (tup false (list Dbm))
         (@dbm_step_rec_call_states $0 $1 (+ $2 1) $3 $4 $5 (@dbm_append_states $6 (.1 r) 0 false)))))
 
-fn dbm_exec_rec_insts(NodeRec [Inst] I [Dbm] {I (* I Inst)} I)->(* B [Dbm]) ~ (clamp (- (list_len $1) $2) 0 100000):
+fn dbm_exec_rec_insts(NodeRec [Inst] I [Dbm] {I (* I Inst)} I)->(* B [Dbm]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $3)
     (let ((ins (get_or $1 $2 (@default_inst)))
           (is_self_call (& (== (.1 ins) 96)
@@ -3338,7 +3338,7 @@ fn sym_exec_rec_wl(NodeRec [Blk] {I (* I Inst)} [(* I Dbm)] [DbmExit] I)->(* B [
                 (if (== (.0 tr) false) (tup false (list DbmExit))
                   (@sym_exec_rec_wl $0 $1 $2 (.1 tr) (.2 tr) nv)))))))))
 
-fn bind_entry_dec_exits([DbmExit] I I [Dbm])->[Dbm] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn bind_entry_dec_exits([DbmExit] I I [Dbm])->[Dbm] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st (.0 ex)))
@@ -3391,7 +3391,7 @@ fn try_prove_inductive_dec_self_rec(NodeRec)->I:
                     (if (.0 br) 1 0))))))))))
 
 ; Precondition interval extraction (`extract_pre_intervals` in `src/verify.rs:1834-1880`)
-fn union_param_bounds([Dbm] I I B I128 I128)->(* B I128 I128) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn union_param_bounds([Dbm] I I B I128 I128)->(* B I128 I128) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $4 $5)
     (let ((bd (@dbm_bounds (get_or $0 $1 (@dbm_new)) (tup 3 $2) 0)))
       (if (== (.0 bd) false)
@@ -3400,7 +3400,7 @@ fn union_param_bounds([Dbm] I I B I128 I128)->(* B I128 I128) ~ (clamp (- (list_
           (@union_param_bounds $0 (+ $1 1) $2 true (@i128_min $4 (.1 bd)) (@i128_max $5 (.2 bd)))
           (@union_param_bounds $0 (+ $1 1) $2 true (.1 bd) (.2 bd))))))
 
-fn extract_pre_params_loop([I] I [Dbm] [(* B I I)])->[(* B I I)] ~ (clamp (- (list_len $0) $1) 0 1000):
+fn extract_pre_params_loop([I] I [Dbm] [(* B I I)])->[(* B I I)] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (if (!= (get_or $0 $1 0) 2)
       (@extract_pre_params_loop $0 (+ $1 1) $2 (list_push $3 (tup false 0 0)))
@@ -3410,7 +3410,7 @@ fn extract_pre_params_loop([I] I [Dbm] [(* B I I)])->[(* B I I)] ~ (clamp (- (li
                    (tup false 0 0))))
         (@extract_pre_params_loop $0 (+ $1 1) $2 (list_push $3 ent)))))
 
-fn empty_bounds_n(I I [(* B I I)])->[(* B I I)] ~ (clamp (- $0 $1) 0 1000):
+fn empty_bounds_n(I I [(* B I I)])->[(* B I I)] ? (>= $1 0) ~ (ssub $0 $1):
   (if (>= $1 $0) $2
     (@empty_bounds_n $0 (+ $1 1) (list_push $2 (tup false 0 0))))
 
@@ -3443,7 +3443,7 @@ fn is_cert_proven({Bytes Cert} Bytes)->B:
     ((ct) (== (.0 ct) 0)))
 
 ; 7A. `try_prove_by_total_ssa_composition` (`src/verify.rs:2309-2369`)
-fn total_ssa_insts_ok(ModRec [Inst] I)->B ~ (clamp (- (list_len $1) $2) 0 1000000):
+fn total_ssa_insts_ok(ModRec [Inst] I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) true
     (let ((ins (get_or $1 $2 (@default_inst)))
           (op (.1 ins)))
@@ -3465,7 +3465,7 @@ fn total_ssa_insts_ok(ModRec [Inst] I)->B ~ (clamp (- (list_len $1) $2) 0 100000
                     (@total_ssa_insts_ok $0 $1 (+ $2 1)))))))
           (@total_ssa_insts_ok $0 $1 (+ $2 1))))))
 
-fn total_ssa_blks_ok(ModRec [Blk] I)->B ~ (clamp (- (list_len $1) $2) 0 100000):
+fn total_ssa_blks_ok(ModRec [Blk] I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) true
     (let ((b (get_or $1 $2 (@default_blk))))
       (if (| (.1 b) (| (.0 (.2 b)) (| (.0 (.3 b)) (== (.0 (.5 b)) 4))))
@@ -3489,7 +3489,7 @@ fn try_prove_by_total_ssa_composition(ModRec NodeRec)->B:
         (@total_ssa_blks_ok $0 bs 0))))
 
 ; 7B. `try_prove_structural_combinator` (`src/verify.rs:5149-5355`)
-fn tabulate_args_ok([Opd] I I)->B ~ (clamp (- $2 $1) 0 1000):
+fn tabulate_args_ok([Opd] I I)->B ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) true
     (if (!= (get_or $0 $1 (tup 0 0)) (tup 3 $1)) false
       (@tabulate_args_ok $0 (+ $1 1) $2)))
@@ -3580,14 +3580,14 @@ fn check_combinator_pattern_a(ModRec NodeRec [Blk])->B:
                 (& (== (.0 dtm) 0)
                    (== (.1 dtm) (tup 5 0)))))))))))))))))))))))))))))))))))))))))
 
-fn find_list_len_p0([Inst] I)->(* B I) ~ (clamp (- (list_len $0) $1) 0 1000):
+fn find_list_len_p0([Inst] I)->(* B I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup false 0)
     (let ((ins (get_or $0 $1 (@default_inst))))
       (if (& (== (.1 ins) 82) (== (.6 ins) (list Opd (tup 3 0))))
         (tup true (.0 ins))
         (@find_list_len_p0 $0 (+ $1 1)))))
 
-fn b0_insts_total([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000):
+fn b0_insts_total([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ins (get_or $0 $1 (@default_inst)))
           (op (.1 ins)))
@@ -3596,7 +3596,7 @@ fn b0_insts_total([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 1000):
         (@b0_insts_total $0 (+ $1 1))
         false)))
 
-fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $3)
     (let ((ins (get_or $1 $2 (@default_inst)))
           (op (.1 ins)))
@@ -3836,7 +3836,7 @@ fn fb_mux_flat(I FlatBuilder Opd I I)->(* B I FlatBuilder) ~ (clamp $0 0 4096):
                 (tup true (.0 al) (.1 al)))))
           (tup false 0 $1)))))
 
-fn fb_insts_trap_free([Inst] I)->B ~ (clamp (- (list_len $0) $1) 0 10000):
+fn fb_insts_trap_free([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((op (.1 (get_or $0 $1 (@default_inst)))))
       (if (| (& (>= op 16) (<= op 21)) (== op 96))
@@ -3854,7 +3854,7 @@ fn fb_lookup_op(FlatBuilder Opd [I] (* B I) [I] {I I})->(* B I FlatBuilder):
       (5 (match (list_get $4 v) ((_) (tup false 0 $0)) ((id) (tup true id $0))))
       (_ (match (map_get $5 v) ((_) (tup false 0 $0)) ((id) (tup true id $0))))))
 
-fn fb_lookup_ops(FlatBuilder [Opd] I [I] (* B I) [I] {I I} [I] B)->(* B [I] B FlatBuilder) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn fb_lookup_ops(FlatBuilder [Opd] I [I] (* B I) [I] {I I} [I] B)->(* B [I] B FlatBuilder) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $7 $8 $0)
     (let ((r (@fb_lookup_op $0 (get_or $1 $2 (tup 0 0)) $3 $4 $5 $6)))
       (if (== (.0 r) false) (tup false $7 $8 (.2 r))
@@ -4016,7 +4016,7 @@ fn fb_eval_region(I ModRec FlatBuilder [Blk] [I] (* B I) B I)->(* B I FlatBuilde
     (tup false 0 $2)
     (@fb_step_blocks (- $0 1) $1 $2 $3 0 $4 $5 (list I) (map_new I I) $6 $7 0))
 
-fn fb_build_params([TypeEnt] [I] I [I] [I] FlatBuilder I)->(* B [I] [I] FlatBuilder I) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn fb_build_params([TypeEnt] [I] I [I] [I] FlatBuilder I)->(* B [I] [I] FlatBuilder I) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $3 $4 $5 $6)
     (let ((pt (get_or $1 $2 0))
           (fl (@flatten_type_leaves 512 $0 pt $3)))
@@ -4025,12 +4025,12 @@ fn fb_build_params([TypeEnt] [I] I [I] [I] FlatBuilder I)->(* B [I] [I] FlatBuil
           (if (== (.0 bv) false) (tup false (.1 fl) $4 (.2 bv) (.3 bv))
             (@fb_build_params $0 $1 (+ $2 1) (.1 fl) (list_push $4 (.1 bv)) (.2 bv) (.3 bv)))))))
 
-fn fb_emit_asserts(FlatBuilder [Opd] I)->FlatBuilder ~ (clamp (- (list_len $1) $2) 0 10000):
+fn fb_emit_asserts(FlatBuilder [Opd] I)->FlatBuilder ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (let ((em (@fb_emit $0 120 (list Opd (get_or $1 $2 (tup 1 1))))))
       (@fb_emit_asserts (.1 em) $1 (+ $2 1))))
 
-fn fb_conjoin_obs(FlatBuilder [Opd] I Opd)->(* Opd FlatBuilder) ~ (clamp (- (list_len $1) $2) 0 10000):
+fn fb_conjoin_obs(FlatBuilder [Opd] I Opd)->(* Opd FlatBuilder) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup $3 $0)
     (let ((em (@fb_emit $0 39 (list Opd $3 (get_or $1 $2 (tup 1 1))))))
       (@fb_conjoin_obs (.1 em) $1 (+ $2 1) (.0 em))))
@@ -4297,7 +4297,7 @@ fn rebuild_adt_from_bps(I I AdtBuilder I I)->(* B I AdtBuilder I) ~ (clamp $0 0 
                     (tup true (.0 al) (.1 al) (.3 rl)))))
               (tup false 0 $2 $4)))))))
 
-fn append_i_list([I] [I] I)->[I] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn append_i_list([I] [I] I)->[I] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@append_i_list (list_push $0 (get_or $1 $2 0)) $1 (+ $2 1)))
 
@@ -4404,7 +4404,7 @@ fn adt_lookup_op(AdtBuilder Opd [I] (* B I) [I] {I I})->(* B I AdtBuilder):
       (5 (match (list_get $4 v) ((_) (tup false 0 $0)) ((id) (tup true id $0))))
       (_ (match (map_get $5 v) ((_) (tup false 0 $0)) ((id) (tup true id $0))))))
 
-fn adt_lookup_ops(AdtBuilder [Opd] I [I] (* B I) [I] {I I} [I] B)->(* B [I] B AdtBuilder) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn adt_lookup_ops(AdtBuilder [Opd] I [I] (* B I) [I] {I I} [I] B)->(* B [I] B AdtBuilder) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $7 $8 $0)
     (let ((r (@adt_lookup_op $0 (get_or $1 $2 (tup 0 0)) $3 $4 $5 $6)))
       (if (== (.0 r) false) (tup false $7 $8 (.2 r))
@@ -4419,7 +4419,7 @@ fn adt_lookup_sc(AdtBuilder Opd [I] (* B I) [I] {I I})->(* B Opd AdtBuilder):
           (tup true (.1 nd) (.2 r))
           (tup false (tup 0 0) (.2 r))))))
 
-fn adt_build_inj_variants([I] I I I AdtBuilder [I])->(* B [I] AdtBuilder) ~ (clamp (- (list_len $0) $1) 0 256):
+fn adt_build_inj_variants([I] I I I AdtBuilder [I])->(* B [I] AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $5 $4)
     (if (== $1 $2)
       (@adt_build_inj_variants $0 (+ $1 1) $2 $3 $4 (list_push $5 $3))
@@ -4427,7 +4427,7 @@ fn adt_build_inj_variants([I] I I I AdtBuilder [I])->(* B [I] AdtBuilder) ~ (cla
         (if (== (.0 dv) false) (tup false $5 (.2 dv))
           (@adt_build_inj_variants $0 (+ $1 1) $2 $3 (.2 dv) (list_push $5 (.1 dv)))))))
 
-fn adt_wire_pre_exits([(* I I)] I I AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn adt_wire_pre_exits([(* I I)] I I AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $3)
     (let ((ex (get_or $0 $1 (tup 0 0)))
           (lsb (.0 ex))
@@ -4437,12 +4437,12 @@ fn adt_wire_pre_exits([(* I I)] I I AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (l
               (ab1 (@adt_set_term (.1 em) lsb (tup 1 (tup 0 0) (list Edge (tup $2 (list Opd))) ""))))
           (@adt_wire_pre_exits $0 (+ $1 1) $2 ab1)))))
 
-fn adt_exits_any_opaque(AdtBuilder [(* I I)] I)->B ~ (clamp (- (list_len $1) $2) 0 10000):
+fn adt_exits_any_opaque(AdtBuilder [(* I I)] I)->B ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) false
     (if (@adt_contains_opaque 512 $0 (.1 (get_or $1 $2 (tup 0 0)))) true
       (@adt_exits_any_opaque $0 $1 (+ $2 1))))
 
-fn adt_collect_exit_arg_lists(AdtBuilder [(* I I)] I I [[Opd]])->(* B [[Opd]]) ~ (clamp (- (list_len $1) $2) 0 10000):
+fn adt_collect_exit_arg_lists(AdtBuilder [(* I I)] I I [[Opd]])->(* B [[Opd]]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $4)
     (let ((av_id (.1 (get_or $1 $2 (tup 0 0))))
           (fl (@flatten_adt_val_operands 512 $0 av_id (list Opd))))
@@ -4450,14 +4450,14 @@ fn adt_collect_exit_arg_lists(AdtBuilder [(* I I)] I I [[Opd]])->(* B [[Opd]]) ~
         (tup false $4)
         (@adt_collect_exit_arg_lists $0 $1 (+ $2 1) $3 (list_push $4 (.1 fl))))))
 
-fn adt_wire_join_exits([(* I I)] [[Opd]] I I AdtBuilder)->AdtBuilder ~ (clamp (- (list_len $0) $2) 0 10000):
+fn adt_wire_join_exits([(* I I)] [[Opd]] I I AdtBuilder)->AdtBuilder ? (>= $2 0) ~ (ssub (list_len $0) $2):
   (if (>= $2 (list_len $0)) $4
     (let ((lsb (.0 (get_or $0 $2 (tup 0 0))))
           (aops (get_or $1 $2 (list Opd)))
           (ab1 (@adt_set_term $4 lsb (tup 1 (tup 0 0) (list Edge (tup $3 aops)) ""))))
       (@adt_wire_join_exits $0 $1 (+ $2 1) $3 ab1)))
 
-fn append_exit_list([(* I I)] [(* I I)] I)->[(* I I)] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn append_exit_list([(* I I)] [(* I I)] I)->[(* I I)] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@append_exit_list (list_push $0 (get_or $1 $2 (tup 0 0))) $1 (+ $2 1)))
 
@@ -4847,7 +4847,7 @@ fn adt_lower_region_from(I ModRec AdtBuilder [Blk] I I I [I] (* B I) [I] {I I} I
           ((blk)
             (@adt_lower_insts_from (- $0 1) $1 (.1 tb) $3 $4 (.4 blk) $5 $6 $7 $8 $9 $10 $11))))))
 
-fn adt_init_params([I] I AdtBuilder [I] [I] [(* Opd I)] I)->(* B [I] [I] [(* Opd I)] AdtBuilder I) ~ (clamp (- (list_len $0) $1) 0 1000):
+fn adt_init_params([I] I AdtBuilder [I] [I] [(* Opd I)] I)->(* B [I] [I] [(* Opd I)] AdtBuilder I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $3 $4 $5 $2 $6)
     (let ((pt (get_or $0 $1 0))
           (fl (@flatten_adt_type_leaves 512 (.0 $2) pt (list I))))
@@ -4858,7 +4858,7 @@ fn adt_init_params([I] I AdtBuilder [I] [I] [(* Opd I)] I)->(* B [I] [I] [(* Opd
         (let ((al (@adt_alloc_opaque $2 pt)))
           (@adt_init_params $0 (+ $1 1) (.1 al) $3 (list_push $4 (.0 al)) $5 $6)))))
 
-fn adt_finish_post_exits([(* I I)] I AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn adt_finish_post_exits([(* I I)] I AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2)
     (let ((ex (get_or $0 $1 (tup 0 0)))
           (psb (.0 ex))
@@ -4868,7 +4868,7 @@ fn adt_finish_post_exits([(* I I)] I AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (
               (ab1 (@adt_set_term (.1 em) psb (tup 0 (tup 1 1) (list Edge) ""))))
           (@adt_finish_post_exits $0 (+ $1 1) ab1)))))
 
-fn adt_finish_body_exits(ModRec NodeRec [I] [(* I I)] I AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (list_len $3) $4) 0 10000):
+fn adt_finish_body_exits(ModRec NodeRec [I] [(* I I)] I AdtBuilder)->(* B AdtBuilder) ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) (tup true $5)
     (let ((ex (get_or $3 $4 (tup 0 0)))
           (lsb (.0 ex))
@@ -4882,11 +4882,11 @@ fn adt_finish_body_exits(ModRec NodeRec [I] [(* I I)] I AdtBuilder)->(* B AdtBui
         (let ((ab1 (@adt_set_term $5 lsb (tup 0 (tup 1 1) (list Edge) ""))))
           (@adt_finish_body_exits $0 $1 $2 $3 (+ $4 1) ab1)))))
 
-fn append_tag_bounds([(* Opd I)] [(* Opd I)] I)->[(* Opd I)] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn append_tag_bounds([(* Opd I)] [(* Opd I)] I)->[(* Opd I)] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@append_tag_bounds (list_push $0 (get_or $1 $2 (tup (tup 0 0) 0))) $1 (+ $2 1)))
 
-fn adt_emit_tag_bounds([(* Opd I)] I I AdtBuilder (* B Opd))->(* (* B Opd) AdtBuilder) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn adt_emit_tag_bounds([(* Opd I)] I I AdtBuilder (* B Opd))->(* (* B Opd) AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $4 $3)
     (let ((tb (get_or $0 $1 (tup (tup 0 0) 0)))
           (e_ge (@adt_emit_in $3 $2 37 (list Opd (.0 tb) (tup 2 0))))
@@ -4897,7 +4897,7 @@ fn adt_emit_tag_bounds([(* Opd I)] I I AdtBuilder (* B Opd))->(* (* B Opd) AdtBu
           (@adt_emit_tag_bounds $0 (+ $1 1) $2 (.1 e_and) (tup true (.0 e_and))))
         (@adt_emit_tag_bounds $0 (+ $1 1) $2 (.1 e_ok) (tup true (.0 e_ok))))))
 
-fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $3)
     (let ((ex (get_or $0 $1 (tup 0 0)))
           (lsb (.0 ex))
@@ -4987,23 +4987,23 @@ fn insert_const_neighbors({I B} I)->{I B}:
         (s3 (if (< $1 9223372036854775807) (map_put s2 (+ $1 1) true) s2)))
     s3)
 
-fn collect_opds_consts([Opd] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 10000):
+fn collect_opds_consts([Opd] I {I B})->{I B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((o (get_or $0 $1 (tup 0 0)))
           (s1 (if (== (.0 o) 2) (@insert_const_neighbors $2 (.1 o)) $2)))
       (@collect_opds_consts $0 (+ $1 1) s1)))
 
-fn collect_edges_consts([Edge] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 10000):
+fn collect_edges_consts([Edge] I {I B})->{I B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((e (get_or $0 $1 (tup 0 (list Opd)))))
       (@collect_edges_consts $0 (+ $1 1) (@collect_opds_consts (.1 e) 0 $2))))
 
-fn collect_insts_consts([Inst] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn collect_insts_consts([Inst] I {I B})->{I B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((ins (get_or $0 $1 (@default_inst))))
       (@collect_insts_consts $0 (+ $1 1) (@collect_opds_consts (.6 ins) 0 $2))))
 
-fn collect_blks_consts([Blk] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn collect_blks_consts([Blk] I {I B})->{I B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (let ((b (get_or $0 $1 (@default_blk)))
           (s1 (@collect_insts_consts (.4 b) 0 $2))
@@ -5015,7 +5015,7 @@ fn collect_blks_consts([Blk] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 100
 fn collect_opt_reg_consts(OptRegn {I B})->{I B}:
   (if (.0 $0) (@collect_blks_consts (.1 $0) 0 $1) $1)
 
-fn seed_base_consts([I] I {I B})->{I B} ~ (clamp (- (list_len $0) $1) 0 64):
+fn seed_base_consts([I] I {I B})->{I B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@seed_base_consts $0 (+ $1 1) (map_put $2 (get_or $0 $1 0) true)))
 
@@ -5037,21 +5037,21 @@ fn alloc_i64_range_loop(I I VmSt [I] I)->(* [I] VmSt) ~ (clamp (+ (- $1 $0) 1) 0
       (if (== $0 $1) (tup out1 (.1 av))
         (@alloc_i64_range_loop (+ $0 1) $1 (.1 av) out1 $4))))
 
-fn cart_append_one([I] [I] I [[I]])->[[I]] ~ (clamp (- (list_len $1) $2) 0 5000):
+fn cart_append_one([I] [I] I [[I]])->[[I]] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (@cart_append_one $0 $1 (+ $2 1) (list_push $3 (list_push $0 (get_or $1 $2 0)))))
 
-fn cart_extend_grid([[I]] I [I] [[I]])->[[I]] ~ (clamp (- (list_len $0) $1) 0 5000):
+fn cart_extend_grid([[I]] I [I] [[I]])->[[I]] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@cart_extend_grid $0 (+ $1 1) $2
       (@cart_append_one (get_or $0 $1 (list I)) $2 0 $3)))
 
-fn alloc_tup_rows([[I]] I VmSt [I])->(* [I] VmSt) ~ (clamp (- (list_len $0) $1) 0 5000):
+fn alloc_tup_rows([[I]] I VmSt [I])->(* [I] VmSt) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $2)
     (let ((at (@vm_alloc_tup $2 (get_or $0 $1 (list I)))))
       (@alloc_tup_rows $0 (+ $1 1) (.1 at) (list_push $3 (.0 at)))))
 
-fn alloc_sum_dom(I [I] I VmSt [I] I)->(* [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 5000):
+fn alloc_sum_dom(I [I] I VmSt [I] I)->(* [I] VmSt) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup $4 $3)
     (let ((as (@vm_alloc_sum $3 $0 (get_or $1 $2 0) $5)))
       (@alloc_sum_dom $0 $1 (+ $2 1) (.1 as) (list_push $4 (.0 as)) $5)))
@@ -5105,7 +5105,7 @@ fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt)->(* B [I] VmSt) ~ (clamp $0
                 (@exact_dom_sum_loop (- $0 1) $1 kids 0 (list I) $4 $2)
                 (tup false (list I) $4))))))))
 
-fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt)->(* B I [[I]] VmSt) ~ (clamp (- (list_len $1) $3) 0 1000):
+fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt)->(* B I [[I]] VmSt) ? (>= $3 0) ~ (ssub (list_len $1) $3):
   (if (>= $3 (list_len $1)) (tup true $4 $5 $6)
     (let ((pt (get_or $1 $3 0))
           (bd (get_or $2 $3 (tup false 0 0)))
@@ -5117,7 +5117,7 @@ fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt)->(* B I [[I]] VmS
               (if (> ntot 4096) (tup false 0 $5 (.2 dr))
                 (@check_finite_axes $0 $1 $2 (+ $3 1) ntot (list_push $5 (.1 dr)) (.2 dr)))))))))
 
-fn build_axes_grid([[I]] I [[I]])->[[I]] ~ (clamp (- (list_len $0) $1) 0 1000):
+fn build_axes_grid([[I]] I [[I]])->[[I]] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@build_axes_grid $0 (+ $1 1) (@cart_extend_grid $2 0 (get_or $0 $1 (list I)) (list [I]))))
 
@@ -5134,7 +5134,7 @@ fn bn_from_scalar_opt([BoundNode] (* B I I))->(* I [BoundNode]):
     (@bn_alloc $0 (tup 1 true (.1 $1) (.2 $1) (list I)))
     (tup 0 $0))
 
-fn bn_fallback_trees([(* B I I)] I [BoundNode] [I])->(* [I] [BoundNode]) ~ (clamp (- (list_len $0) $1) 0 1000):
+fn bn_fallback_trees([(* B I I)] I [BoundNode] [I])->(* [I] [BoundNode]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $2)
     (let ((r (@bn_from_scalar_opt $2 (get_or $0 $1 (tup false 0 0)))))
       (@bn_fallback_trees $0 (+ $1 1) (.1 r) (list_push $3 (.0 r)))))
@@ -5181,12 +5181,12 @@ fn build_bound_tree_leaves(I [TypeEnt] I [(* B I I)] I [BoundNode])->(* I I [Bou
               (tup (.0 al) (.1 rl) (.1 al)))
             (tup 0 $4 $5))))))
 
-fn any_bound_present([(* B I I)] I)->B ~ (clamp (- (list_len $0) $1) 0 1000):
+fn any_bound_present([(* B I I)] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) false
     (if (.0 (get_or $0 $1 (tup false 0 0))) true
       (@any_bound_present $0 (+ $1 1))))
 
-fn scan_list_validator_nodes(ModRec [Bytes] I I [I] [BoundNode])->(* B I [BoundNode]) ~ (clamp (- (list_len $1) $2) 0 100000):
+fn scan_list_validator_nodes(ModRec [Bytes] I I [I] [BoundNode])->(* B I [BoundNode]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup false 0 $5)
     (let ((cand (get_or (.3 $0) (get_or $1 $2 (@empty_bytes)) (@default_node))))
       (if (& (== (.1 cand) 0)
@@ -5222,7 +5222,7 @@ fn extract_list_elem_validator_bounds(ModRec I [BoundNode])->(* B I [BoundNode])
     (if (== (.0 fl) false) (tup false 0 $2)
       (@scan_list_validator_nodes $0 (map_keys (.3 $0)) 0 $1 (.1 fl) $2)))
 
-fn fuzzer_prep_params([TypeEnt] [I] I [I] [I] FlatBuilder I B)->(* [I] [I] FlatBuilder I B) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn fuzzer_prep_params([TypeEnt] [I] I [I] [I] FlatBuilder I B)->(* [I] [I] FlatBuilder I B) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup $3 $4 $5 $6 $7)
     (let ((pt (get_or $1 $2 0))
           (tag (.0 (@type_ent_get $0 pt)))
@@ -5235,7 +5235,7 @@ fn fuzzer_prep_params([TypeEnt] [I] I [I] [I] FlatBuilder I B)->(* [I] [I] FlatB
             (@fuzzer_prep_params $0 $1 (+ $2 1) $3 (list_push $4 0) $5 $6 (| $7 (== tag 18)))))
         (@fuzzer_prep_params $0 $1 (+ $2 1) $3 (list_push $4 0) $5 $6 (| $7 (== tag 18))))))
 
-fn fuzzer_assemble_trees(ModRec [I] I [(* B I I)] [(* B I I)] I [BoundNode] [I])->(* [I] [BoundNode]) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn fuzzer_assemble_trees(ModRec [I] I [(* B I I)] [(* B I I)] I [BoundNode] [I])->(* [I] [BoundNode]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup $7 $6)
     (let ((pt (get_or $1 $2 0))
           (ent (@type_ent_get (.1 $0) pt))
@@ -5388,13 +5388,13 @@ fn gen_value_with_bt(I [TypeEnt] [BoundNode] I I [I] I VmSt)->(* I I VmSt) ~ (cl
               (tup (.0 al) (.1 gl) (.1 al)))
             (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $5 $6 $7))))))
 
-fn gen_args_row([TypeEnt] [BoundNode] [I] [I] I [I] I VmSt [I])->(* [I] I VmSt) ~ (clamp (- (list_len $2) $4) 0 1000):
+fn gen_args_row([TypeEnt] [BoundNode] [I] [I] I [I] I VmSt [I])->(* [I] I VmSt) ? (>= $4 0) ~ (ssub (list_len $2) $4):
   (if (>= $4 (list_len $2)) (tup $8 $6 $7)
     (let ((g (@gen_value_with_bt 2048 $0 $1 (get_or $2 $4 0) (get_or $3 $4 0) $5 $6 $7)))
       (@gen_args_row $0 $1 $2 $3 (+ $4 1) $5 (.1 g) (.2 g) (list_push $8 (.0 g)))))
 
 ; constants between $2 and $3, then the small numbers between them
-fn sweep_consts([I] I I I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn sweep_consts([I] I I I [I])->[I] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((c (get_or $0 $1 0)))
       (@sweep_consts $0 (+ $1 1) $2 $3 (if (& (>= c $2) (<= c $3)) (list_push $4 c) $4))))
@@ -5419,7 +5419,7 @@ fn undecided(NodeRec Diag)->B:(& (== (.0 $1) "E_RESOURCE") (== (band (.4 $0) 1) 
 
 ; Outcome: (kind, inputs admitted by the precondition, cert) where 0=every input was tried, 1=a sample was tried, 2=refuted
 ; $2: the machine that holds the inputs, $3: the inputs, $4: the next one, $5: most steps for each, $6: admitted so far, $7: was one undecided?
-fn eval_exhaustive_grid(Search NodeRec VmSt [[I]] I I I B)->(* I I Cert) ~ (clamp (- (list_len $3) $4) 0 10000):
+fn eval_exhaustive_grid(Search NodeRec VmSt [[I]] I I I B)->(* I I Cert) ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) (tup (if $7 1 0) $6 (@cert 1 $6 ""))
     (let ((args (get_or $3 $4 (list I)))
           (res (@search_eval $0 $2 (.0 $1) args $5 false))
@@ -5432,7 +5432,7 @@ type Pool = (* [TypeEnt] [BoundNode] [I] [I] [I])
 
 ; Input $4 of $5: first the numbers $3 for a single parameter, then drawn with the random state $6. Each is made when its turn comes
 ; and starts from a machine that has run nothing, so only one is in memory. $7: most steps for each, $8: admitted so far
-fn eval_samples(Search NodeRec Pool [I] I I I I I)->(* I I Cert) ~ (clamp (- $5 $4) 0 9223372036854775807):
+fn eval_samples(Search NodeRec Pool [I] I I I I I)->(* I I Cert) ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) (tup 1 $8 (@cert 1 $8 ""))
     (let ((g (if (< $4 (list_len $3))
                (let ((v (@vm_alloc_i64 (.3 $0) (get_or $3 $4 0) (get_or (.2 $2) 0 0)))) (tup (list I (.0 v)) $6 (.1 v)))
@@ -5493,7 +5493,7 @@ fn infer_opd_tid(NodeRec [I] Opd {I I} B)->I:
       (5 (get_or $1 v -1))
       (_ (get_or $3 v -1))))
 
-fn infer_blk_insts_types(ModRec NodeRec [I] [Inst] I B {I I})->{I I} ~ (clamp (- (list_len $3) $4) 0 100000):
+fn infer_blk_insts_types(ModRec NodeRec [I] [Inst] I B {I I})->{I I} ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) $6
     (let ((ins (get_or $3 $4 (@default_inst)))
           (op (.1 ins))
@@ -5518,7 +5518,7 @@ fn infer_blk_insts_types(ModRec NodeRec [I] [Inst] I B {I I})->{I I} ~ (clamp (-
               (_ -1))))
       (@infer_blk_insts_types $0 $1 $2 $3 (+ $4 1) $5 (map_put $6 (.0 ins) tid))))
 
-fn infer_region_types_loop(ModRec NodeRec [Blk] I B {I I})->{I I} ~ (clamp (- (list_len $2) $3) 0 10000):
+fn infer_region_types_loop(ModRec NodeRec [Blk] I B {I I})->{I I} ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) $5
     (let ((b (get_or $2 $3 (@default_blk)))
           (m1 (@infer_blk_insts_types $0 $1 (.0 b) (.4 b) 0 $4 $5)))
@@ -5541,13 +5541,13 @@ fn smt_op_expr(Opd [S] (* B S) [S] {I S})->(* B S):
       (5 (match (list_get $3 v) ((_) (tup false "")) ((s) (tup true s))))
       (_ (match (map_get $4 v) ((_) (tup false "")) ((s) (tup true s))))))
 
-fn smt_ops_exprs([Opd] I [S] (* B S) [S] {I S} [S])->(* B [S]) ~ (clamp (- (list_len $0) $1) 0 1000):
+fn smt_ops_exprs([Opd] I [S] (* B S) [S] {I S} [S])->(* B [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $6)
     (let ((r (@smt_op_expr (get_or $0 $1 (tup 0 0)) $2 $3 $4 $5)))
       (if (== (.0 r) false) (tup false $6)
         (@smt_ops_exprs $0 (+ $1 1) $2 $3 $4 $5 (list_push $6 (.1 r))))))
 
-fn smt_inc_conds([(* S [S])] I [S])->[S] ~ (clamp (- (list_len $0) $1) 0 1000):
+fn smt_inc_conds([(* S [S])] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@smt_inc_conds $0 (+ $1 1) (list_push $2 (.0 (get_or $0 $1 (tup "false" (list S)))))))
 
@@ -5557,7 +5557,7 @@ fn smt_bp_mux_rev([(* S [S])] I I S)->S ~ (clamp (+ $1 1) 0 1000):
           (val (get_or (.1 inc) $2 "false")))
       (@smt_bp_mux_rev $0 (- $1 1) $2 (@cat5 "(ite " (.0 inc) " " val (str_concat " " (str_concat $3 ")"))))))
 
-fn smt_define_bps(S I [I] I [(* S [S])] [S] S)->(* B [S] S) ~ (clamp (- (list_len $2) $3) 0 1000):
+fn smt_define_bps(S I [I] I [(* S [S])] [S] S)->(* B [S] S) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (tup true $5 $6)
     (let ((pty (get_or $2 $3 -1))
           (sr (@smt_sort_tid pty)))
@@ -5568,7 +5568,7 @@ fn smt_define_bps(S I [I] I [(* S [S])] [S] S)->(* B [S] S) ~ (clamp (- (list_le
               (line (@cat5 "(define-fun " bps " () " (.1 sr) (@cat3 " " expr ")\n"))))
           (@smt_define_bps $0 $1 $2 (+ $3 1) $4 (list_push $5 bps) (str_concat $6 line))))))
 
-fn smt_guard_traps(S [S] I [S])->[S] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn smt_guard_traps(S [S] I [S])->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (@smt_guard_traps $0 $1 (+ $2 1)
       (list_push $3 (@cat5 "(and " $0 " " (get_or $1 $2 "false") ")"))))
@@ -5777,7 +5777,7 @@ fn smt_lower_region(I S [Blk] NodeRec ModRec [S] (* B S) S)->(* B S [S] S) ~ (cl
                   (line (@cat5 "(define-fun " fsym " () " (.1 rs) (@cat3 " " rexpr ")\n"))))
               (tup true fsym (.1 lr) (str_concat (.3 lr) line))))))))
 
-fn smt_declare_params([I] I [S] S)->(* B [S] S) ~ (clamp (- (list_len $0) $1) 0 1000):
+fn smt_declare_params([I] I [S] S)->(* B [S] S) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup true $2 $3)
     (let ((pt (get_or $0 $1 -1))
           (sr (@smt_sort_tid pt)))
@@ -5786,7 +5786,7 @@ fn smt_declare_params([I] I [S] S)->(* B [S] S) ~ (clamp (- (list_len $0) $1) 0 
               (line (@cat5 "(declare-const " sym " " (.1 sr) ")\n")))
           (@smt_declare_params $0 (+ $1 1) (list_push $2 sym) (str_concat $3 line))))))
 
-fn append_str_list([S] [S] I)->[S] ~ (clamp (- (list_len $1) $2) 0 10000):
+fn append_str_list([S] [S] I)->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@append_str_list (list_push $0 (get_or $1 $2 "")) $1 (+ $2 1)))
 
@@ -5842,12 +5842,12 @@ fn emit_smt2_for_node(ModRec NodeRec)->(* B S):
 fn is_ws_byte(I)->B:
   (| (== $0 32) (| (== $0 9) (| (== $0 10) (== $0 13))))
 
-fn trim_ws_lo(Bytes I I)->I ~ (clamp (- $2 $1) 0 1048576):
+fn trim_ws_lo(Bytes I I)->I ? (& (>= $1 0) (>= $2 0)) ! (>= $ret 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $2
     (let ((b (match (byte_at $0 $1) ((_) 0) ((v) v))))
       (if (@is_ws_byte b) (@trim_ws_lo $0 (+ $1 1) $2) $1)))
 
-fn trim_ws_hi(Bytes I I)->I ~ (clamp (- $2 $1) 0 1048576):
+fn trim_ws_hi(Bytes I I)->I ? (>= $1 0) ~ (ssub $2 $1):
   (if (<= $2 $1) $1
     (let ((b (match (byte_at $0 (- $2 1)) ((_) 0) ((v) v))))
       (if (@is_ws_byte b) (@trim_ws_hi $0 $1 (- $2 1)) $2)))
@@ -5860,7 +5860,7 @@ fn trim_str(S)->S:
       ((_) "")
       ((sl) (match (bytes_to_str sl) ((_) "") ((s) s)))))
 
-fn parse_hex_u64_loop(Bytes I I I)->(* B I) ~ (clamp (- $2 $1) 0 64):
+fn parse_hex_u64_loop(Bytes I I I)->(* B I) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (tup true $3)
     (let ((b (match (byte_at $0 $1) ((_) -1) ((v) v)))
           (d (if (& (>= b 48) (<= b 57)) (- b 48)
@@ -5869,7 +5869,7 @@ fn parse_hex_u64_loop(Bytes I I I)->(* B I) ~ (clamp (- $2 $1) 0 64):
       (if (< d 0) (tup false 0)
         (@parse_hex_u64_loop $0 (+ $1 1) $2 (bor (shl $3 4) d)))))
 
-fn parse_bin_u64_loop(Bytes I I I)->(* B I) ~ (clamp (- $2 $1) 0 128):
+fn parse_bin_u64_loop(Bytes I I I)->(* B I) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (tup true $3)
     (let ((b (match (byte_at $0 $1) ((_) -1) ((v) v))))
       (if (| (< b 48) (> b 49)) (tup false 0)
@@ -5886,7 +5886,7 @@ fn parse_smt_bv64(S)->(* B I):
             (if (== b1 98) (@parse_bin_u64_loop bs 2 n 0)
               (tup false 0)))))))
 
-fn parse_smt_model_loop(S [I] I VmSt [I] I)->(* B [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn parse_smt_model_loop(S [I] I VmSt [I] I)->(* B [I] VmSt) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (tup true $4 $3)
     (let ((needle (@cat3 "(p_" (i64_to_str $2) " "))
           (pos (@str_find $0 needle)))
@@ -5937,7 +5937,7 @@ fn eval_smt_outcome(ModRec NodeRec S S I)->(* B Cert):
 ; 9. Module Verification Orchestration, Strict-Total Proof Gate, & Public API
 ; ============================================================================
 
-fn build_tactic_set([S] I {S B})->{S B} ~ (clamp (- (list_len $0) $1) 0 1000):
+fn build_tactic_set([S] I {S B})->{S B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@build_tactic_set $0 (+ $1 1) (map_put $2 (get_or $0 $1 "") true)))
 
@@ -6018,7 +6018,7 @@ fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
                           (@cert 1 (.1 adv) slbl)))))))))))))
 
 ; Topological SCC ordering over verifiable `fn` nodes (`src/verify.rs:118-148`)
-fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
@@ -6026,7 +6026,7 @@ fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ~ (clamp (-
           (keep (& (== (.1 nd) 0) (& pure_io (! (@node_has_holes nd))))))
       (@filter_verifiable_fns $0 (+ $1 1) $2 (if keep (list_push $3 nid) $3))))
 
-fn map_fn_deps([Bytes] I Bytes {Bytes I} [I])->[I] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn map_fn_deps([Bytes] I Bytes {Bytes I} [I])->[I] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((d (get_or $0 $1 (@empty_bytes))))
       (if (== d $2)
@@ -6035,24 +6035,24 @@ fn map_fn_deps([Bytes] I Bytes {Bytes I} [I])->[I] ~ (clamp (- (list_len $0) $1)
           ((_) (@map_fn_deps $0 (+ $1 1) $2 $3 $4))
           ((di) (@map_fn_deps $0 (+ $1 1) $2 $3 (list_push $4 di)))))))
 
-fn build_fn_edges([Bytes] I {Bytes NodeRec} {Bytes I} [[I]])->[[I]] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn build_fn_edges([Bytes] I {Bytes NodeRec} {Bytes I} [[I]])->[[I]] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $4
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (deps (@node_dependencies (get_or $2 nid (@default_node))))
           (es (@map_fn_deps deps 0 nid $3 (list I))))
       (@build_fn_edges $0 (+ $1 1) $2 $3 (list_push $4 es))))
 
-fn flatten_scc_nids_one([I] I [Bytes] [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 10000):
+fn flatten_scc_nids_one([I] I [Bytes] [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@flatten_scc_nids_one $0 (+ $1 1) $2
       (list_push $3 (get_or $2 (get_or $0 $1 0) (@empty_bytes)))))
 
-fn flatten_sccs_to_nids([[I]] I [Bytes] [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):
+fn flatten_sccs_to_nids([[I]] I [Bytes] [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (@flatten_sccs_to_nids $0 (+ $1 1) $2
       (@flatten_scc_nids_one (get_or $0 $1 (list I)) 0 $2 $3)))
 
-fn verify_ordered_fns([Bytes] I ModRec I I {S B} S {S S} {Bytes (* Cert B)})->(* ModRec {Bytes (* Cert B)}) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn verify_ordered_fns([Bytes] I ModRec I I {S B} S {S S} {Bytes (* Cert B)})->(* ModRec {Bytes (* Cert B)}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $2 $8)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or (.3 $2) nid (@default_node)))
@@ -6083,7 +6083,7 @@ fn make_diag_json(S S Bytes {S Bytes} S)->S:
       ",\"message\":" (@json_str $1)
       (@cat4 nid_kv al_kv dt_kv "}")))
 
-fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(* [S] I I I [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(* [S] I I I [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $4 $5 $6 $7 $8)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nh (@bytes_to_hex nid))
@@ -6110,7 +6110,7 @@ fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(*
       (@format_node_reports $0 (+ $1 1) $2 $3 (list_push $4 rjs) np nb nr diags1)))
 
 ; Strict-Total pre-checks, post-checks, and compile-time pure test execution
-fn strict_scan_pre_diags([Bytes] I {Bytes NodeRec} {S Bytes} [S] I)->(* [S] I) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn strict_scan_pre_diags([Bytes] I {Bytes NodeRec} {S Bytes} [S] I)->(* [S] I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $4 $5)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
@@ -6127,7 +6127,7 @@ fn strict_scan_pre_diags([Bytes] I {Bytes NodeRec} {S Bytes} [S] I)->(* [S] I) ~
 
 ; Every pure function needs a proof, and one that touches the outside needs a proof that nothing but the outside can fail.
 ; Returns (pure functions proven, others proven, diagnostics).
-fn strict_check_all_fns_proven([Bytes] I ModRec I I [S])->(* I I [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn strict_check_all_fns_proven([Bytes] I ModRec I I [S])->(* I I [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $4 $5)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or (.3 $2) nid (@default_node)))
@@ -6153,7 +6153,7 @@ fn strict_check_all_fns_proven([Bytes] I ModRec I I [S])->(* I I [S]) ~ (clamp (
                     (@make_diag_json "E_TOTAL_UNPROVEN_EFFECT_FN"
                       "strict total mode could not prove effectful function free of arithmetic/contract traps" nid al ""))))))))))
 
-fn pure_tests([Bytes] I {Bytes NodeRec} {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 100000):
+fn pure_tests([Bytes] I {Bytes NodeRec} {Bytes B})->{Bytes B} ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $3
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node))))
@@ -6264,7 +6264,7 @@ fn verify_module_bf(Bytes I I [S])->(+ S (* Bytes S)):
   (@verify_with_smt_outcomes_bf $0 $1 $2 $3 "" (map_new S S))
 
 ; Public Export 5 & 6: Canonical `QF_BV` SMT-LIB 2.6 Query Emission (`baifai verify --emit-smt2`)
-fn collect_smt2_queries([Bytes] I ModRec [S] [S])->(* [S] [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn collect_smt2_queries([Bytes] I ModRec [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $4)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or (.3 $2) nid (@default_node)))

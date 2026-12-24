@@ -29,6 +29,7 @@ class Document(HTMLParser):
         self.ids = set()
         self.titles = 0
         self.icons = []
+        self.preview = []
         self.feed(path.read_text())
         assert self.titles == 1, path
         assert self.icons == [
@@ -38,9 +39,19 @@ class Document(HTMLParser):
             ("apple-touch-icon", "/apple-touch-icon.png", "180x180"),
             ("mask-icon", "/safari-pinned-tab.svg", None),
         ], path
+        # A shared link shows no picture without these. Previews need absolute URLs.
+        preview = dict(self.preview)
+        assert len(preview) == len(self.preview), path
+        assert preview["og:image"] == preview["twitter:image"] == BASE+"/og-card.png", path
+        assert (preview["og:image:width"], preview["og:image:height"]) == ("1200","630"), path
+        assert preview["twitter:card"] == "summary_large_image", path
+        assert all(preview[k] for k in ("og:title","og:description","og:url","og:image:alt")), path
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        key = attrs.get("property") or attrs.get("name") or ""
+        if tag == "meta" and key.startswith(("og:","twitter:")):
+            self.preview.append((key,attrs["content"]))
         if tag == "link" and "icon" in attrs.get("rel", ""):
             self.icons.append((attrs["rel"],attrs["href"],attrs.get("sizes")))
         if tag == "h1":
@@ -335,14 +346,18 @@ def check_reports(companion):
 
 
 def check_icons():
-    def png(data,size):
+    def png(data,width,height=None):
         assert data.startswith(b"\x89PNG\r\n\x1a\n")
-        assert struct.unpack_from(">II",data,16) == (size,size)
+        assert struct.unpack_from(">II",data,16) == (width,height or width)
 
     touch = (OUT/"apple-touch-icon.png").read_bytes()
     png(touch,180)
     assert touch[25] == 2 and b"tRNS" not in touch
     png((OUT/"favicon-192.png").read_bytes(),192)
+    card = (OUT/"og-card.png").read_bytes()
+    png(card,1200,630)
+    # Adamant receives a request in 128 KiB, and a preview should load quickly.
+    assert len(card) <= 100_000
     ico = (OUT/"favicon.ico").read_bytes()
     assert struct.unpack_from("<HHH",ico) == (0,1,3)
     for index,size in enumerate((16,32,48)):
@@ -350,7 +365,7 @@ def check_icons():
         assert (width,height,planes,bits) == (size,size,1,32)
         assert offset + length <= len(ico)
         png(ico[offset:offset+length],size)
-    print("Checked favicon sizes, ICO frames and opaque touch icon.")
+    print("Checked favicon sizes, ICO frames, opaque touch icon and link preview picture.")
 
 
 def check_discovery(pages):
