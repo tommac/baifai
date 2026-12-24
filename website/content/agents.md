@@ -17,7 +17,7 @@ The BAIFAI Model Context Protocol (MCP) server provides read-only access to the 
 
 1. Call `search` with a query such as `{"query":"typed holes"}`. Each result includes an ID, title and citation URL.
 2. Pass the exact ID to `fetch`, for example `{"id":"/agents/#inspect-a-typed-hole"}`. Cite the returned URL when you use the text.
-3. To write code, read the sections of `/docs/guide/`. Fetching that ID returns the list of them.
+3. To write code, fetch `/docs/guide/`. It returns the list of the language guide’s sections. A server released before the guide does not have it. Then read [the text file](/docs/guide.txt).
 
 Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
 
