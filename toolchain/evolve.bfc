@@ -2564,7 +2564,7 @@ fn check_proposals_cf_loop([Proposal] I)->(+ S B) ? (>= $1 0) ~ (ssub (list_len 
   (if (>= $1 (list_len $0)) (ok true)
     (let ((w (.3 (get_or $0 $1 (tup "" false "" (tup 0 "" "null" 0))))))
       (if (>= (.3 w) (.0 w))
-        (err "E_RECEIPT_COUNTERFACTUAL: additional proposal projected_inst_count >= current_inst_count")
+        (err (@cat3 "E_RECEIPT_COUNTERFACTUAL: additional proposal '" (.1 w) "' projected_inst_count must be strictly less than current_inst_count"))
         (@check_proposals_cf_loop $0 (+ $1 1)))))
 
 ; what a checked receipt signature is filed under: the receipt's digest $0 as well, or a signature copied from another receipt would pass
@@ -2573,35 +2573,35 @@ fn receipt_sig_key(S SigEntry)->S:
 
 fn verify_receipt_fields_core(ReceiptRec B B {S B} B)->(+ S B):
   (if (!= (.0 $0) 1)
-    (err "E_RECEIPT_VERSION: unsupported receipt_version; expected 1")
+    (err (@cat3 "E_RECEIPT_VERSION: unsupported receipt_version " (i64_to_str (.0 $0)) "; expected 1"))
     (if (== (str_len (@str_trim (.2 $0))) 0)
       (err "E_RECEIPT_IDENTITY: submitter_id must not be empty")
       (let ((exp_id (@receipt_digest $0)))
         (if (!= (.1 $0) exp_id)
-          (err (@cat5 "E_RECEIPT_TAMPERED: declared '" (.1 $0) "' != computed '" exp_id "'"))
+          (err (@cat5 "E_RECEIPT_TAMPERED: receipt_id mismatch: declared '" (.1 $0) "', computed '" exp_id "'"))
           (let ((up (.5 $0))
                 (st (.6 $0))
                 (a (.7 $0)))
             (if (== (@is_hex64 (.0 up)) false)
-              (err "E_RECEIPT_PROGRAM_ID: final_program_id is not 64-hex")
+              (err (@cat3 "E_RECEIPT_PROGRAM_ID: final_program_id '" (.0 up) "' is not a valid 64-hex SHA-256 digest"))
               (if (> (.2 up) (.1 up))
-                (err "E_RECEIPT_IMPOSSIBLE_PROOF: fn_node_count > node_count")
-                (if (> (+ (+ (.3 up) (.4 up)) (.5 up)) (.2 up))
-                  (err "E_RECEIPT_IMPOSSIBLE_PROOF: proven+bounded+refuted > fn_node_count")
+                (err (@cat5 "E_RECEIPT_IMPOSSIBLE_PROOF: fn_node_count (" (i64_to_str (.2 up)) ") exceeds total node_count (" (i64_to_str (.1 up)) ")"))
+                (if (> (sadd (sadd (.3 up) (.4 up)) (.5 up)) (.2 up))
+                  (err (@cat5 "E_RECEIPT_IMPOSSIBLE_PROOF: proven+bounded+refuted (" (i64_to_str (sadd (sadd (.3 up) (.4 up)) (.5 up))) ") exceeds fn_node_count (" (i64_to_str (.2 up)) ")"))
                   (if (| (== (.0 st) 0) (> (.1 st) (.0 st)))
-                    (err "E_RECEIPT_IMPOSSIBLE_TELEMETRY: invalid check/attempt ratio")
+                    (err "E_RECEIPT_IMPOSSIBLE_TELEMETRY: invalid failed_check_attempts / assemble_or_patch_attempts ratio")
                     (if (& (.5 a) (>= (.3 (.6 a)) (.0 (.6 a))))
-                      (err "E_RECEIPT_COUNTERFACTUAL: projected_inst_count >= current_inst_count")
+                      (err "E_RECEIPT_COUNTERFACTUAL: counterfactual projected_inst_count must be strictly less than current_inst_count")
                       (let ((_ (@check_proposals_cf_loop (.7 a) 0)?))
                         (if (.8 $0)
                           (let ((se (.9 $0))
                                 (_ (@check_sig_entry_format se)?)
                                 (ok_sig (if $4 (get_or $3 (@receipt_sig_key exp_id se) false) $2)))
                             (if (== ok_sig false)
-                              (err "E_CRYPTO_BAD_SIGNATURE: receipt Ed25519 signature verification failed")
+                              (err (@cat3 "E_CRYPTO_BAD_SIGNATURE: Ed25519 signature verification failed for key '" (.0 se) "'"))
                               (ok true)))
                           (if $1
-                            (err "E_RECEIPT_UNSIGNED: receipt missing required Ed25519 voter signature")
+                            (err (@cat3 "E_RECEIPT_UNSIGNED: receipt '" (.1 $0) "' is missing required Ed25519 voter signature"))
                             (ok true))))))))))))))
 
 fn strain_allowed_gene_ids([S] I {S GeneCatEntry} [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -2616,12 +2616,12 @@ fn check_exercised_genes_loop([S] I [S] S)->(+ S B) ? (>= $1 0) ~ (ssub (list_le
     (let ((gid (get_or $0 $1 "")))
       (if (@list_has_str $2 gid)
         (@check_exercised_genes_loop $0 (+ $1 1) $2 $3)
-        (err (@cat5 "E_RECEIPT_UNAUTHORIZED_GENE: gene '" gid "' not in strain '" $3 "'")))))
+        (err (@cat5 "E_RECEIPT_UNAUTHORIZED_GENE: receipt claims exercised gene '" gid "' which is not part of strain '" $3 "'")))))
 
 fn verify_receipt_against_pop(ReceiptRec PopManifest B B {S B} B)->(+ S B):
   (let ((_ (@verify_receipt_fields_core $0 $2 $3 $4 $5)?))
     (match (map_get (.11 $1) (.3 $0))
-      ((_) (err (@cat3 "E_RECEIPT_UNKNOWN_STRAIN: unknown strain '" (.3 $0) "'")))
+      ((_) (err (@cat3 "E_RECEIPT_UNKNOWN_STRAIN: strain '" (.3 $0) "' is not registered in population manifest")))
       ((strain)
         (let ((allowed (@strain_allowed_gene_ids (.2 strain) 0 (.10 $1) (list S))))
           (@check_exercised_genes_loop (.4 $0) 0 allowed (.3 $0))))))
@@ -2655,17 +2655,19 @@ fn encode_proposals_loop([Proposal] I S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1
           (next (if (== $1 0) (str_concat $2 el) (@cat3 $2 "," el))))
       (@encode_proposals_loop $0 (+ $1 1) next)))
 
+fn encode_usage(UsageProofRec)->S:
+  (str_concat
+        (@cat6 "{\"final_program_id\":" (@j_str_lit (.0 $0))
+               ",\"node_count\":" (i64_to_str (.1 $0))
+               ",\"fn_node_count\":" (i64_to_str (.2 $0)))
+        (str_concat
+          (@cat6 ",\"verified_proven_nodes\":" (i64_to_str (.3 $0))
+                 ",\"verified_bounded_nodes\":" (i64_to_str (.4 $0))
+                 ",\"verified_refuted_nodes\":" (i64_to_str (.5 $0)))
+          (@cat3 ",\"total_vm_steps\":" (i64_to_str (.6 $0)) "}")))
+
 fn encode_receipt(ReceiptRec)->S:
-  (let ((up (.5 $0))
-        (up_s (str_concat
-                (@cat6 "{\"final_program_id\":" (@j_str_lit (.0 up))
-                       ",\"node_count\":" (i64_to_str (.1 up))
-                       ",\"fn_node_count\":" (i64_to_str (.2 up)))
-                (str_concat
-                  (@cat6 ",\"verified_proven_nodes\":" (i64_to_str (.3 up))
-                         ",\"verified_bounded_nodes\":" (i64_to_str (.4 up))
-                         ",\"verified_refuted_nodes\":" (i64_to_str (.5 up)))
-                  (@cat3 ",\"total_vm_steps\":" (i64_to_str (.6 up)) "}"))))
+  (let ((up_s (@encode_usage (.5 $0)))
         (st (.6 $0))
         (st_s (str_concat
                 (@cat4 "{\"assemble_or_patch_attempts\":" (i64_to_str (.0 st))
@@ -2706,13 +2708,16 @@ fn bf_has_node_ref(BfInspect S)->B:
         false))
     ((_) true))
 
+fn not_better(S Witness)->S:
+  (@cat6 "E_RECEIPT_COUNTERFACTUAL: " $0 " projected_inst_count (" (i64_to_str (.3 $1)) ") must improve upon current_inst_count (" (str_concat (i64_to_str (.0 $1)) ")"))
+
 fn check_prop_nodes_in_bf([Proposal] I BfInspect)->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((p (get_or $0 $1 (tup "" false "" (tup 0 "" "null" 0)))))
       (if (& (.1 p) (== (@bf_has_node_ref $2 (.2 p)) false))
-        (err (@cat3 "E_RECEIPT_WITNESS: additional proposal node_id '" (.2 p) "' missing in module"))
+        (err (@cat4 "E_RECEIPT_WITNESS: additional proposal node_id '" (.2 p) "' does not exist in target module " (.0 $2)))
         (if (>= (.3 (.3 p)) (.0 (.3 p)))
-          (err "E_RECEIPT_COUNTERFACTUAL: projected_inst_count >= current_inst_count")
+          (err (@not_better (@cat3 "additional proposal '" (.1 (.3 p)) "'") (.3 p)))
           (@check_prop_nodes_in_bf $0 (+ $1 1) $2)))))
 
 ; Public Entrypoint: build_receipt(module_bf, session_json, submitter_id, assessment_json,
@@ -2732,9 +2737,9 @@ fn build_receipt(Bytes Bytes S Bytes S S B S)->(+ S S):
         (ajp (@json_parse $3)?)
         (asmt (@parse_assessment_node (.1 ajp) (.0 ajp))?))
     (if (& (.3 asmt) (== (@bf_has_node_ref bf (.4 asmt)) false))
-      (err (@cat3 "E_RECEIPT_WITNESS: friction_node_id '" (.4 asmt) "' missing in module"))
+      (err (@cat4 "E_RECEIPT_WITNESS: friction_node_id '" (.4 asmt) "' does not exist in target module " (.0 bf)))
       (if (& (.5 asmt) (>= (.3 (.6 asmt)) (.0 (.6 asmt))))
-        (err "E_RECEIPT_COUNTERFACTUAL: projected_inst_count >= current_inst_count")
+        (err (@not_better "counterfactual" (.6 asmt)))
         (let ((_ (@check_prop_nodes_in_bf (.7 asmt) 0 bf)?)
               (up (tup (.0 bf) (.2 bf) (.3 bf) (.6 bf) (.7 bf) (.8 bf) vsteps))
               (st (tup (if (< att 1) 1 att) fatt cex wavg))
@@ -2775,14 +2780,15 @@ fn replay_receipt(Bytes Bytes Bytes Bytes B B I)->(+ S S):
         (bf (@inspect_bf_module $1)?)
         (up (.5 r)))
     (if (!= (.0 bf) (.0 up))
-      (err (@cat5 "E_RECEIPT_WITNESS_MISMATCH: program_id '" (.0 bf) "' != '" (.0 up) "'"))
+      (err (@cat5 "E_RECEIPT_WITNESS_MISMATCH: witness program_id '" (.0 bf) "' does not match receipt final_program_id '" (.0 up) "'"))
       (if (| (!= (.2 bf) (.1 up))
              (| (!= (.3 bf) (.2 up))
-                (| (& (!= (band (.1 bf) 2) 0)
-                      (| (!= (.6 bf) (.3 up))
-                         (| (!= (.7 bf) (.4 up)) (!= (.8 bf) (.5 up)))))
+                (| (| (!= (.6 bf) (.3 up))
+                      (| (!= (.7 bf) (.4 up)) (!= (.8 bf) (.5 up))))
                    (> $6 (.6 up)))))
-        (err "E_RECEIPT_WITNESS_MISMATCH: module counts or minimum VM steps disagree with receipt")
+        (err (@cat5 "{\"code\":\"E_RECEIPT_WITNESS_MISMATCH\",\"details\":{\"claimed\":" (@encode_usage up)
+                    ",\"observed\":" (@encode_usage (tup (.0 bf) (.2 bf) (.3 bf) (.6 bf) (.7 bf) (.8 bf) $6))
+                    "},\"message\":\"module counts or minimum VM steps disagree with receipt\",\"severity\":\"error\"}"))
         (ok (str_concat
               (@cat4 "{\"success\":true,\"receipt_id\":" (@j_str_lit (.1 r))
                      ",\"program_id\":" (@j_str_lit (.0 up)))

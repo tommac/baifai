@@ -703,6 +703,31 @@ fn read_node_step((+ S (* [NodeRec] {Bytes I} I B B)) I Bytes)->(+ S (* [NodeRec
                 (nimpure (| (.3 cur) (!= effs 0))))
             (ok (tup (list_push (.0 cur) nd) (map_put (.1 cur) nid $1) p_end nimpure nholes)))))))
 
+; the names of the effects $0 from the bit $1 on, as Rust prints them
+fn effect_words(I I S)->S ~ (clamp (ssub 7 $1) 0 7):
+  (match (list_get (list S "Diverge" "IoOut" "FsRead" "Clock" "Rand" "Net" "FsWrite") $1)
+    ((_) $2)
+    ((w) (@effect_words $0 (w+ $1 1) (if (== (band $0 (shl 1 (band $1 7))) 0) $2 (if (== $2 "") w (@cat3 $2 ", " w))))))
+
+fn effects_loop([NodeRec] I)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) "")
+    ((n) (if (| (.1 n) (== (.4 n) 0)) (@effects_loop $0 (+ $1 1))
+           (@cat5 "function #" (@hex_encode (.0 n)) " declares effects {" (@effect_words (.4 n) 0 "") "}"))))
+
+fn pure_tests_loop([NodeRec] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $2)
+    ((n) (@pure_tests_loop $0 (+ $1 1) (if (& (.1 n) (== (.4 n) 0)) (list_push $2 (@hex_encode (.0 n))) $2))))
+
+; Public: the ids of the tests of a module that have no effects
+fn pure_tests(Bytes)->[S]:
+  (match (@decode_bf $0) ((_) (list S)) ((m) (@pure_tests_loop (.6 m) 0 (list S))))
+
+; Public: the first function of a module that declares effects, in words, or ""
+fn effects_of_functions(Bytes)->S:
+  (match (@decode_bf $0) ((_) "") ((m) (@effects_loop (.6 m) 0)))
+
 fn read_alias_step((+ S (* [(* S Bytes)] I)) I Bytes [StrEnt] {Bytes I})->(+ S (* [(* S Bytes)] I)):
   (let ((cur $0?)
         (rsi (@r_uleb $2 (.1 cur))?)
@@ -2873,9 +2898,12 @@ fn emit_target_step((+ S (* [FileOut] {S B})) S ModRec)->(+ S (* [FileOut] {S B}
                   (ok (tup f1 (map_put seen "app4k" true)))))
               (err (@cat3 "E_BINDGEN_TARGET: unknown bindgen target '" $1 "' (expected wasm, c11, go, wgsl, or app4k)"))))))))
 
+fn first_impure([NodeRec] I)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) "") ((n) (if (== (.4 n) 0) (@first_impure $0 (+ $1 1)) (@hex_encode (.0 n)))))
+
 fn check_pure_complete(ModRec)->(+ S B):
   (if (.9 $0)
-    (err "E_BINDGEN_IMPURE: baifai bindgen requires a pure guest module without effects")
+    (err (@cat3 "E_BINDGEN_IMPURE: baifai bindgen requires a pure guest module; node " (@first_impure (.6 $0) 0) " declares effects"))
     (if (.10 $0)
       (err "E_BINDGEN_PARTIAL: baifai bindgen requires a complete module without holes")
       (ok true)))

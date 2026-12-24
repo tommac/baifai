@@ -577,7 +577,6 @@ fn verifier_loops_take_more_than_ten_thousand_elements() {
 }
 
 /// Checking the postcondition at every exit of `b` is too costly, so this proof needs the rollback.
-/// `toolchain/verifier.bfc` does not find it, which keeps the case out of `proof_controls.json`.
 #[test]
 fn a_costly_postcondition_still_reaches_the_rollback() {
     let sum = (2..=7).fold("(if (> $0 1) 1 2)".to_owned(), |sum, i| {

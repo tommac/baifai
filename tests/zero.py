@@ -6,9 +6,9 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), and the session file after each command of SESSION. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
-import argparse, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, signal, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILES = ["experiments/pi3/kernel.bfc", "baifaiWbServer/server.bfc", "compiler/compiler.bf2.json", "tests/files.bfc", "bench/dripstone/grade.bfc",
@@ -28,11 +28,16 @@ schema --guide core
 query {bf} cas --no-cache
 patch examples/holes.bf examples/fill-factorial-hole.patch.json {o}/a.bf --no-cache
 commit {o}/holes.bf examples/fill-factorial-hole.patch.json {o}/b.bf --no-cache
+patch {bf} {o}/unmet.json {o}/a.bf --no-cache
+patch {bf} {o}/base.json {o}/a.bf --no-cache
+patch {o}/holes.bf {o}/filled.json {o}/a.bf --no-cache
+patch {o}/holes.bf {o}/block.json {o}/a.bf --no-cache
+patch {o}/holes.bf {o}/region.json {o}/a.bf --no-cache
 bootstrap --output-stage2 {o}/boot.bf
 verify {bf} --emit-smt2 --no-cache
 run {bf} --trace --no-cache
 bindgen {bf} --out {o}/bind --no-cache
-sync --population evolution/population.json --state-dir {o}
+sync --population evolution/population.json --state-dir {o} --seed 3
 evolve status
 evolve verify-manifest
 evolve quarantine
@@ -41,9 +46,54 @@ evolve cluster --population evolution/population.json --receipts {o}/changed --m
 evolve cluster --population evolution/population.json --receipts {o}/copied --min-identities 3
 evolve score --receipts evolution/epochs/epoch-002/receipts --population evolution/population.json --out {o}/pop.json
 evolve score --receipts {o}/changed --population evolution/population.json --out {o}/pop.json
-evolve score --receipts {o}/copied --population evolution/population.json --out {o}/pop.json"""
-STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)":\d+')
-PERCENT = re.compile(rb'(_pct":-?\d+\.\d{1,2})\d*')  # BAIFAI has no floating point and gives two decimals
+evolve score --receipts {o}/copied --population evolution/population.json --out {o}/pop.json
+evolve report {bf} --fit minor-friction --friction-category x --out {o}/r.json
+evolve report {bf} --friction-node nosuch
+evolve replay evolution/epochs/epoch-002/receipts/total_showcase_bfc.receipt.json examples/total_showcase.bf
+evolve replay evolution/epochs/epoch-002/receipts/total_showcase_bfc.receipt.json {bf}
+evolve replay {o}/changed/b.receipt.json examples/total_showcase.bf
+evolve propose genes/prelude.math_ext
+evolve propose genes/wire.type_aliases --dry-run
+evolve propose {o}/genes/types/prelude.two
+evolve propose {o}/genes/hash/prelude.two
+evolve propose {o}/genes/tactic/tactic.x
+assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/types --gene prelude.math_ext
+assemble examples/packed.bfc {o}/a.bf --no-cache --gene nosuch
+verify {bf} --no-cache --require-proven
+check {bf} --strict-total --no-cache --guard net=@may
+check {bf} --guard net=@may
+check {bf} --limit 3
+check {bf} other --no-cache
+run {bf} --max-steps -1
+bindgen {bf}
+run
+check --help
+evolve --help
+nosuch
+--version"""
+# a gene whose function returns a boolean where it promises an i64; its identity is right, so only the types are wrong
+ILL_TYPED = bytes.fromhex("4241494641490002000000006f000000cbf655867aaa2249c91c6c7929533b6a2db1ca31e49ebd95ac5704c9a4da0626020000000167010201057374642e6600015efbc5c8f73e9f38e445aab429fffaf2a259414715e06047a8941200b19694931800000000010000000000000001010000010020040003010007000001005efbc5c8f73e9f38e445aab429fffaf2a259414715e06047a8941200b1969493")
+SKETCH = "math.factorial_sketch"
+PATCHES = {
+    "unmet": {"expect_aliases": {"cas": None, "nosuch": "0" * 64, "encode": "#" + "1" * 64, "decode": "12"}, "expect_holes": [{"target": "nosuch", "hole_id": 0}, {"target": "cas", "hole_id": 7}], "operations": []},
+    "base": {"base_program_id": "0" * 64, "operations": []},
+    "filled": {"operations": [{"op": "fill_hole", "target": SKETCH, "hole_id": 5, "insts": [], "result": 1}]},
+    "block": {"operations": [{"op": "patch_block", "target": SKETCH, "block": 77, "replacement": {"p": [], "i": [], "t": ["ret", 1]}}]},
+    "region": {"operations": [{"op": "patch_block", "target": SKETCH, "region": "post", "block": 0, "replacement": {"p": [], "i": [], "t": ["ret", True]}}]},
+}
+SESSION = """sync --population population.json --seed 7
+assemble packed.bfc a.bf --no-cache
+assemble wrong.bfc a.bf --no-cache
+build-total wrong.bfc a.bf --no-cache
+build-total packed.bfc a.bf --no-cache
+run a.bf --no-cache
+verify core.bf --no-cache
+patch holes.bf fill-factorial-hole.patch.json p.bf --no-cache
+commit holes.bf fill-factorial-hole.patch.json p.bf --no-cache --verify --run-affected
+commit core.bf fill-factorial-hole.patch.json p.bf --no-cache
+assemble packed.bfc a.bf --no-cache --gene nosuch"""
+STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)": ?\d+')
+PERCENT = re.compile(rb'(_pct": ?-?\d+\.\d{1,2})\d*')  # BAIFAI has no floating point and gives two decimals
 
 
 STYLES = {"json": ["--json"], "text": [], "pretty": ["--json", "--pretty"], "brief": ["--json", "--ai-brief"], "brief-text": ["--ai-brief"]}
@@ -54,11 +104,11 @@ def styled(argv):
     return [y for x in argv for y in (style if x == "--json" else [x])]
 
 
-def run(argv, limit):
+def run(argv, limit, cwd=ROOT):
     """exit code, output, errors and processor seconds; other work on the machine changes the wall clock, so the limit is in processor time too"""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         cap = lambda: resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(limit), math.ceil(limit) + 1))
-        child = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=err, preexec_fn=cap)
+        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, preexec_fn=cap)
         _, status, used = os.wait4(child.pid, 0)
         child.returncode = code = os.waitstatus_to_exitcode(status)
         out.seek(0), err.seek(0)
@@ -78,6 +128,41 @@ def verdict(rust, free):
     return "OUTPUT"
 
 
+def genes(folder):
+    """folders with one gene each that has to be refused"""
+    program = "8d9c9e31b4dc795c86728120d7f95ca97a032d182ef3da3f18d1278f257a18c8"
+    for name, slug, kind, exports, payload, identity in (("types", "prelude.two", "prelude", ["std.f"], ILL_TYPED, program), ("hash", "prelude.two", "prelude", ["std.f"], ILL_TYPED, "0"),
+                                                         ("tactic", "tactic.x", "verifier_tactic", ["tactic.nope"], None, "tactic.x")):
+        text = lambda b: len(b).to_bytes(4, "little") + b
+        digest = hashlib.sha256(b"BAIFAI2:GENE\0" + kind.encode() + b"\0" + len(exports).to_bytes(4, "little") + b"".join(text(e.encode()) for e in exports) + text(identity.encode())).hexdigest()
+        gene = {"gene_id": "gene-" + digest[:16], "content_sha256": digest, "slug": slug, "class": kind, "description": "", "exports": exports, "metabolic": {"schema_tokens": 1, "payload_bytes": 1}}
+        at = folder / name / slug
+        at.mkdir(parents=True)
+        if payload:
+            (at / "p.bf").write_bytes(payload)
+            gene["payload_file"] = "p.bf"
+        (at / "gene.json").write_text(json.dumps(gene))
+
+
+def session(rust, free, limit):
+    """a series of commands in a folder with a session: the session file after each of them, but for the steps, which a compiled program does not count"""
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        places = [pathlib.Path(t).resolve() / n for n in ("rust", "free")]
+        for at in places:
+            shutil.copytree(ROOT / "genes", at / "genes")
+            for f in ("evolution/population.json", "examples/packed.bfc", "examples/holes.bf", "examples/core.bf", "examples/fill-factorial-hole.patch.json"):
+                shutil.copy(ROOT / f, at)
+            (at / "wrong.bfc").write_text("!bf2 m\nfn f(I)->I:(+ $0 true)\n")
+        for line in SESSION.splitlines():
+            done = [run(styled([program, *line.split(), "--json"]), limit, at) for program, at in zip((rust, free), places)]
+            files = [re.sub(rb'"total_vm_steps": \d+', b"", (at / ".baifai-session.json").read_bytes()) for at in places]
+            why = [n for n, same in (("exit", done[0][0] == done[1][0]), ("output", verdict(*done) in ("same", "steps")), ("session", files[0] == files[1])) if not same]
+            bad += bool(why)
+            print(f"{'DIFFERENT' if why else 'same':10} exit {done[0][0]}/{done[1][0]}  session: {line}  {' '.join(why)}", flush=True)
+    return bad
+
+
 def others(rust, free, guest, limit, only):
     """the remaining commands, each in a folder of its own that is compared afterwards; `changed` holds a good receipt
     and one whose signature was altered, `copied` the same with the signature of the good one"""
@@ -95,16 +180,23 @@ def others(rust, free, guest, limit, only):
                     (o / folder).mkdir()
                     (o / folder / "a.receipt.json").write_text(texts[0])
                     (o / folder / "b.receipt.json").write_text(texts[1].replace(other["signature"]["signature_hex"], value))
+                genes(o / "genes")
+                for name, patch in PATCHES.items():
+                    (o / f"{name}.json").write_text(json.dumps(patch))
                 if "{bf}" in line:
                     run([rust, "self-build", "examples/packed.bfc", str(o / "in.bf"), "--compiler", guest], limit)
                 done = run(styled([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"]), limit)
                 plain = lambda b: STEPS.sub(b"", b.replace(str(o).encode(), b"{o}"))
-                got.append((done[0], plain(done[1]), plain(done[2]), {str(p.relative_to(o)): plain(p.read_bytes()) for p in sorted(o.rglob("*")) if p.is_file()}))
+                content = lambda p: json.loads(p.read_bytes()) if p.suffix == ".json" else plain(p.read_bytes())
+                got.append((done[0], plain(done[1]), plain(done[2]), {str(p.relative_to(o)): content(p) for p in sorted(o.rglob("*")) if p.is_file()}))
         r, f = got
+        if r[0] == f[0] == 2 or r[0] == f[0] == 0 and "--help" in line:  # how to call a command, in the words of each program
+            r, f = ((x[0], b"", b"", x[3]) for x in (r, f))
         why = [n for n, x, y in zip(("exit", "output", "errors"), r, f) if x != y] + sorted(k for k in {*r[3], *f[3]} if r[3].get(k) != f[3].get(k))
         bad += bool(why)
         print(f"{'DIFFERENT' if why else 'same':10} exit {r[0]}/{f[0]}  {line}  {' '.join(why)}", flush=True)
-    print("different:", bad, "of", len(OTHERS.splitlines()))
+    bad += 0 if only else session(rust, free, limit)
+    print("different:", bad, "of", len(OTHERS.splitlines()) + len(SESSION.splitlines()))
     return 1 if bad else 0
 
 

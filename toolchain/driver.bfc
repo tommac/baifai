@@ -22,6 +22,7 @@ fn cat3(S S S)->S:(str_concat $0 (str_concat $1 $2))
 fn cat4(S S S S)->S:(str_concat (str_concat $0 $1) (str_concat $2 $3))
 fn cat5(S S S S S)->S:(str_concat (str_concat $0 $1) (@cat3 $2 $3 $4))
 fn cat6(S S S S S S)->S:(str_concat (@cat3 $0 $1 $2) (@cat3 $3 $4 $5))
+fn cat7(S S S S S S S)->S:(str_concat (@cat6 $0 $1 $2 $3 $4 $5) $6)
 
 fn b_at(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((b) b))
 fn b_slice(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((s) s))
@@ -250,7 +251,13 @@ fn parse_i64_str(S)->(+ S I):
             (ok (w- 0 mag))))
         (@parse_u64_loop bs 0 n 0))))
 
-; how much smaller $0 is than $1, in percent with two decimals; negative when it is larger
+; how much smaller $0 is than $1, in percent with one decimal; negative when it is larger
+fn fmt_pct_10x(I I)->S:
+  (if (<= $1 0) "0.0"
+    (let ((d (- $1 $0)) (tenths (/ (w+ (w* (if (< d 0) (- 0 d) d) 2000) $1) (w* $1 2))))
+      (@cat4 (if (& (< d 0) (> tenths 0)) "-" "") (i64_to_str (/ tenths 10)) "." (i64_to_str (% tenths 10)))))
+
+; the same with two decimals
 fn fmt_pct_100x(I I)->S:
   (if (<= $1 0) "0.0"
     (let ((d (- $1 $0))
@@ -617,29 +624,121 @@ fn refused_source(S S)->S:
       "source" (@json_quote $1))
     "status" "\"invalid\"")
 
-fn format_human_diags_loop([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1)) $3
-    (let ((did (get_or $1 $2 0))
-          (code (@j_str_or $0 did "code" "E_ERROR"))
-          (msg (@j_str_or $0 did "message" "error"))
-          (al (@j_str_or $0 did "alias" ""))
-          (loc (if (> (str_len al) 0) (@cat3 " (" al ")") ""))
-          (ln (@cat5 "error[" code "]" loc (str_concat ": " (str_concat msg "\n")))))
-      (@format_human_diags_loop $0 $1 (+ $2 1) (str_concat $3 ln))))
+; where the diagnostic $1 points: a function, a region of it, a block and a register
+fn diag_place([JNode] I)->S:
+  (let ((al (@j_str_or $0 $1 "alias" "")) (id (@j_str_or $0 $1 "node_id" "")) (cf (@j_obj_field $0 $1 "coord"))
+        (who (if (!= al "") al (if (> (bytes_len (str_to_bytes id)) 12) (@s_slice id 0 12) id))))
+    (if (< cf 0) who
+      (let ((b (@j_obj_field $0 cf "block")) (r (@j_obj_field $0 cf "reg")))
+        (@cat5 who (if (== who "") "" "#") (@j_str_or $0 cf "region" "")
+               (if (< b 0) "" (str_concat "/b" (i64_to_str (@j_int_or $0 cf "block" 0))))
+               (if (< r 0) "" (str_concat "/%" (i64_to_str (@j_int_or $0 cf "reg" 0))))))))
 
-fn finish_err(S S B B)->CliOut:
-  (let ((rep (@wrap_err_report $0 $1)))
+fn diag_line([JNode] I)->S:
+  (let ((at (@diag_place $0 $1)))
+    (@cat6 (if (== at "") "" (str_concat at ": ")) (@j_str_or $0 $1 "severity" "error") "[" (@j_str_or $0 $1 "code" "E_ERROR") "]: "
+           (str_concat (@j_str_or $0 $1 "message" "") "\n")))
+
+fn diag_lines_loop([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $3)
+    ((d) (@diag_lines_loop $0 $1 (+ $2 1) (str_concat $3 (@diag_line $0 d)))))
+
+; the diagnostics of the report $0 as text, one on each line
+fn diag_lines(S)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) (str_concat $0 "\n"))
+    ((p) (@diag_lines_loop (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 "")))
+
+; the elements of the list in field $2 of $1, or none
+fn j_kids([JNode] I S)->[I]:
+  (let ((f (@j_obj_field $0 $1 $2)))
+    (if (< f 0) (list I) (let ((nd (@j_at $0 f))) (if (== (.0 nd) 4) (.4 nd) (list I)))))
+
+; --ai-brief: a long value becomes its size and the first eight digits of its SHA-256
+fn brief_value([JNode] I)->S:
+  (let ((nd (@j_at $0 $1)) (k (.0 nd))
+        (n (case k (3 (bytes_len (str_to_bytes (.3 nd)))) (4 (list_len (.4 nd))) (5 (map_len (.5 nd))) (_ 0)))
+        (full (@jn_emit 5000000 $0 $1 false 0)))
+    (if (<= n (if (== k 3) 40 4)) full
+      (@cat6 "{\"" (case k (3 "_len") (4 "_items") (_ "_keys")) "\":" (i64_to_str n) ",\"_sha8\":\""
+             (str_concat (@s_slice (@sha256_hex (str_to_bytes (if (== k 3) (.3 nd) full))) 0 8) "\"}"))))
+
+; the first $3 of the values $1, in short
+fn brief_values([JNode] [I] I I [S])->S ? (>= $2 0) ~ (ssub $3 $2):
+  (match (if (>= $2 $3) (none O<I>) (list_get $1 $2))
+    ((_) (@cat3 "[" (@join_strs $4 0 "," "") "]"))
+    ((v) (@brief_values $0 $1 (+ $2 1) $3 (list_push $4 (@brief_value $0 v)))))
+
+; the first two of the records $1, whose field $3 holds a value, or for "args" values
+fn brief_records([JNode] [I] I S [S])->S ? (>= $2 0) ~ (ssub 2 $2):
+  (match (if (>= $2 2) (none O<I>) (list_get $1 $2))
+    ((_) (@cat3 "[" (@join_strs $4 0 "," "") "]"))
+    ((r)
+      (let ((f (@j_obj_field $0 r $3)))
+        (@brief_records $0 $1 (+ $2 1) $3
+          (list_push $4
+            (if (< f 0) (@jn_emit 5000000 $0 r false 0)
+              (@json_obj_set_raw (@jn_emit 5000000 $0 r false 0) $3
+                (if (== $3 "args") (@brief_values $0 (@j_kids $0 r $3) 0 3 (list S)) (@brief_value $0 f)))))))))
+
+fn brief_witness([JNode] I)->S:
+  (let ((args (@brief_values $0 (@j_kids $0 $1 "entry_args") 0 4 (list S)))
+        (ops (@brief_records $0 (@j_kids $0 $1 "operands") 0 "value" (list S)))
+        (calls (@brief_records $0 (@j_kids $0 $1 "call_stack") 0 "args" (list S)))
+        (w1 (if (== args "[]") "{}" (@cat3 "{\"entry_args\":" args "}")))
+        (w2 (if (== ops "[]") w1 (@json_obj_set_raw w1 "operands" ops))))
+    (if (== calls "[]") w2 (@json_obj_set_raw w2 "call_stack" calls)))
+
+; at most $1 bytes of the text $0, without cutting a character
+fn text_head(S I)->S ~ (clamp $1 0 1000000):
+  (if (<= $1 0) "" (if (== (band (@b_at (str_to_bytes $0) $1) 192) 128) (@text_head $0 (- $1 1)) (@s_slice $0 0 $1)))
+
+fn brief_fields([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) $4)
+    ((k)
+      (let ((f (@j_obj_field $0 $1 k)) (msg (@j_str_or $0 $1 "message" ""))
+            (v (case k
+                 ("message" (@json_quote (if (> (bytes_len (str_to_bytes msg)) 96) (str_concat (@text_head msg 93) "...") msg)))
+                 ("witness" (@brief_witness $0 f))
+                 (_ (@jn_emit 5000000 $0 f false 0)))))
+        (@brief_fields $0 $1 $2 (+ $3 1) (if (== k "details") $4 (list_push $4 (@cat3 (@json_quote k) ":" v)))))))
+
+fn brief_details([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) $4)
+    ((k)
+      (let ((f (if (< $1 0) -1 (@j_obj_field $0 $1 k))))
+        (@brief_details $0 $1 $2 (+ $3 1) (if (< f 0) $4 (list_push $4 (@cat3 (@json_quote k) ":" (@jn_emit 5000000 $0 f false 0))))))))
+
+; a diagnostic with little enough in it for a model that reads many
+fn brief_diag([JNode] I)->S:
+  (let ((code (@j_str_or $0 $1 "code" "")) (df (@j_obj_field $0 $1 "details"))
+        (keep (@brief_details $0 df (list S "first_difference" "hole_count" "repair" "suggested_tactics") 0 (list S)))
+        (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (< (if (< df 0) -1 (@j_obj_field $0 df "suggested_tactics")) 0)))
+        (all (if hint (list_push keep "\"suggested_tactics\":[\"tactic.tuple_scalarize\",\"strict-total\"]") keep))
+        (fs (@brief_fields $0 $1 (map_keys (.5 (@j_at $0 $1))) 0 (list S))))
+    (@cat3 "{" (@join_strs (if (== (list_len all) 0) fs (list_push fs (@cat3 "\"details\":{" (@join_strs all 0 "," "") "}"))) 0 "," "") "}"))
+
+fn brief_diags([JNode] [I] I [S])->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (@cat3 "[" (@join_strs $3 0 "," "") "]"))
+    ((d) (@brief_diags $0 $1 (+ $2 1) (list_push $3 (@brief_diag $0 d)))))
+
+; the report $0, with short diagnostics if $1
+fn brief_report(S B)->S:
+  (if (! $1) $0
+    (match (@json_parse (str_to_bytes $0))
+      ((_) $0)
+      ((p) (@json_obj_set_raw $0 "diagnostics" (@brief_diags (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 (list S))))))
+
+; the answer to a command that failed with $0, a diagnostic or a report with some; $2: as JSON, $3: on many lines, $4: in short
+fn finish_err(S S B B B)->CliOut:
+  (let ((rep (@brief_report (@wrap_err_report $0 $1) $4)))
     (if $2
       (tup 1 (list FileWrite) (str_concat (@json_reformat rep $3) "\n") "")
-      (match (@json_parse (str_to_bytes rep))
-        ((_) (tup 1 (list FileWrite) "" (str_concat $0 "\n")))
-        ((p)
-          (let ((dfid (@j_obj_field (.0 p) (.1 p) "diagnostics"))
-                (dnd (if (>= dfid 0) (@j_at (.0 p) dfid) (@j_default)))
-                (txt (if (== (.0 dnd) 4)
-                       (@format_human_diags_loop (.0 p) (.4 dnd) 0 "")
-                       (str_concat $0 "\n"))))
-            (tup 1 (list FileWrite) "" txt))))))
+      (tup 1 (list FileWrite) "" (@diag_lines rep))))
 
 fn finish_ok_json(S [FileWrite] B)->CliOut:
   (tup 0 $1 (str_concat (@json_reformat $0 $2) "\n") "")
@@ -694,43 +793,126 @@ fn resolve_configured_compiler()->(+ S Bytes) eff(fs.read):
 
 ; --- Gene Catalog & Active Strain Resolution ---
 
-fn load_one_gene(S S)->(+ S GeneRec) eff(fs.read):
-  (let ((gdir (@path_join $0 $1))
-        (gpath (@path_join gdir "gene.json"))
-        (raw (try (@read_file gpath)))
-        (jp (try (match (@json_parse raw)
-              ((e) (err (+ S (* [JNode] I)) (@mk_diag_json "E_GENE_SCHEMA" e)))
-              ((p) (ok (+ S (* [JNode] I)) p)))))
-        (ar (.0 jp))
-        (rid (.1 jp))
-        (slug (@j_str_or ar rid "slug" $1))
-        (gid (@j_str_or ar rid "gene_id" ""))
-        (gcls (@j_str_or ar rid "class" ""))
-        (sha (@j_str_or ar rid "content_sha256" ""))
-        (exps (@j_obj_str_list ar rid "exports"))
-        (pfile (@j_str_or ar rid "payload_file" ""))
-        (pbytes (if (> (str_len pfile) 0) (try (@read_file (@path_join gdir pfile))) b"")))
-    (ok (tup slug gid gcls sha exps pbytes raw)))
+; ---- genes: every check of a gene happens before anything uses it ----
 
-fn load_genes_catalog_loop(S [S] I {S GeneRec} [S])->(+ S (* {S GeneRec} Bytes)) eff(fs.read net) ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1))
-    (ok (tup $3 (str_to_bytes (@cat3 "[" (@join_strs $4 0 "," "") "]"))))
-    (let ((entry (get_or $1 $2 ""))
-          (gjson_p (@path_join (@path_join $0 entry) "gene.json")))
-      (if (== (@file_exists gjson_p) false)
-        (@load_genes_catalog_loop $0 $1 (+ $2 1) $3 $4)
-        (let ((gr (try (@load_one_gene $0 entry)))
-              (gjs (match (bytes_to_str (.6 gr)) ((_) "{}") ((s) s)))
-              (phex (@hex_encode (.5 gr)))
-              (prov (if (& (== (.2 gr) "prelude") (> (bytes_len (.5 gr)) 0))
-                      (match (@verify_total_proof_gate_bf (.5 gr)) ((_) false) ((_) true))
-                      true))
-              (item (@cat6 "{\"gene_json\":" gjs ",\"payload_bf_hex\":" (@json_quote phex)
-                           ",\"verifier_proven\":" (if prov "true}" "false}"))))
-          (@load_genes_catalog_loop $0 $1 (+ $2 1) (map_put $3 (.0 gr) gr) (list_push $4 item))))))
+fn gene_error(S S)->(+ S Bytes):(err (@mk_diag_json $0 $1))
+
+; the certificate $1 in the words of Rust's debug output, for a function that needed a proof
+fn debug_cert([JNode] I)->S:
+  (if (< $1 0) "None"
+    (@cat7 "Some(BoundedPass { cases_tested: " (i64_to_str (@j_int_or $0 $1 "cases_tested" 0)) ", unroll_depth: " (i64_to_str (@j_int_or $0 $1 "unroll_depth" 0))
+           ", solver: " (@json_quote (@j_str_or $0 $1 "solver" "")) " })"))
+
+; the certificate of the function $2 in the reports $1, or -1
+fn cert_of([JNode] [I] S I)->I ? (>= $3 0) ~ (ssub (list_len $1) $3):
+  (match (list_get $1 $3)
+    ((_) -1)
+    ((r) (if (== (@j_str_or $0 r "node_id" "") $2) (@j_obj_field $0 r "certificate") (@cert_of $0 $1 $2 (+ $3 1)))))
+
+; "" when each export $4 of the gene $5 has a proof in the reports $1; $2, $3: the graph with the aliases
+fn unproven_export([JNode] [I] [JNode] I [S] S I)->S ? (>= $6 0) ~ (ssub (list_len $4) $6):
+  (match (list_get $4 $6)
+    ((_) "")
+    ((e)
+      (let ((c (@cert_of $0 $1 (@j_str_or $2 $3 e "") 0)))
+        (if (& (>= c 0) (== (@j_str_or $0 c "status" "") "proven")) (@unproven_export $0 $1 $2 $3 $4 $5 (+ $6 1))
+          (@cat6 "prelude gene '" $5 "' export '" e "' must be deductively Proven, got " (@debug_cert $0 c))))))
+
+fn missing_export([JNode] I [S] I)->S ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3) ((_) "") ((e) (if (< (@j_obj_field $0 $1 e) 0) e (@missing_export $0 $1 $2 (+ $3 1)))))
+
+fn gene_identity_error(S S S (* S S) B)->S:
+  (@cat5 "{\"code\":\"E_GENE_HASH\",\"details\":{\"expected_gene_id\":" (@json_quote (.0 $3)) ",\"expected_sha256\":" (@json_quote (.1 $3))
+         (@cat3 "},\"message\":"
+                (@json_quote (@cat7 (@cat3 $0 " gene '" $1) (if $4 "' identity mismatch: expected (" "' hash mismatch: expected (") (.0 $3) ", " (.1 $3) ")" (if $4 (@cat3 ", found " $2 "") "")))
+                ",\"severity\":\"error\"}"))
+
+; The program $0 of the prelude gene $1 with the exports $2 and the identity ($3, $4), in the file $5: the program when it may be linked.
+; The types are checked before the proofs, which take well typed programs for granted.
+fn check_prelude(Bytes S [S] S S S)->(+ S Bytes):
+  (match (@compute_bf_program_id $0)
+    ((_) (match (@check_bf_named_json $0 $5 false) ((e) (err (@only_diagnostics e))) ((_) (@gene_error "E_MODULE_DECODE" "the gene cannot be read"))))
+    ((pid)
+      (let ((id (@compute_gene_identity "prelude" $2 (str_to_bytes pid))))
+        (if (| (!= $3 (.0 id)) (!= $4 (.1 id)))
+          (err (@gene_identity_error "prelude" $1 (@cat5 "(" $3 ", " $4 ")") id true))
+          (match (@check_bf_named_json $0 $5 false)
+            ((e) (err (@only_diagnostics e)))
+            ((checked)
+              (let ((g (try (@json_parse (str_to_bytes (try (@graph_bf_json $0))))))
+                    (names (@j_obj_field (.0 g) (.1 g) "aliases"))
+                    (effects (@effects_of_functions $0))
+                    (lost (@missing_export (.0 g) names $2 0)))
+                (if (> (@j_int_or (.0 g) (.1 g) "hole_count" 0) 0)
+                  (@gene_error "E_GENE_SANDBOX" (@cat3 "prelude gene '" $1 "' cannot contain unfilled typed holes"))
+                  (if (!= effects "")
+                    (@gene_error "E_GENE_SANDBOX" (@cat4 "prelude gene '" $1 "' violates zero-authority sandbox: " effects))
+                    (if (!= lost "")
+                      (@gene_error "E_GENE_EXPORT" (@cat5 "prelude gene '" $1 "' is missing declared export alias '" lost "'"))
+                      (let ((v (.1 (try (@verify_module_bf $0 1024 250000 (list S)))))
+                            (r (try (@json_parse (str_to_bytes v))))
+                            (unproven (@unproven_export (.0 r) (@j_kids (.0 r) (.1 r) "reports") (.0 g) names $2 $1 0)))
+                        (if (! (@j_bool_or (.0 r) (.1 r) "success" false)) (err (@only_diagnostics v))
+                          (if (!= unproven "") (@gene_error "E_GENE_UNPROVEN" unproven) (ok $0))))))))))))))
+
+fn first_unknown([S] [S] I)->S ? (>= $2 0) ~ (ssub (list_len $0) $2):
+  (match (list_get $0 $2) ((_) "") ((e) (if (@list_has_str_loop $1 0 e) (@first_unknown $0 $1 (+ $2 1)) e)))
+
+; a gene that only turns on something this program has: $0 what it is called, $1 its class, $2 what there is, $3 the code of an unknown export
+fn check_builtin(S S [S] S S [S] S S)->(+ S Bytes):
+  (let ((unknown (@first_unknown $5 $2 0)) (id (@compute_gene_identity $1 $5 (str_to_bytes $4))))
+    (if (!= unknown "") (@gene_error $3 (@cat5 "unknown " (if (== $1 "verifier_tactic") "verifier tactic" "wire extension") " export '" unknown "'"))
+      (if (| (!= $6 (.0 id)) (!= $7 (.1 id))) (err (@gene_identity_error $0 $4 "" id false)) (ok b""))))
+
+; the gene in the folder $0, after all its checks
+fn load_one_gene(S)->(+ S GeneRec) eff(fs.read net):
+  (let ((path (@path_join $0 "gene.json"))
+        (raw (try (match (fs_read path) ((_) (@gene_error "E_GENE_IO" (str_concat "failed reading " path))) ((b) (ok (+ S Bytes) b)))))
+        (jp (try (match (@json_parse raw)
+              ((e) (err (+ S (* [JNode] I)) (@mk_diag_json "E_GENE_MANIFEST" (@cat4 "invalid gene.json in " $0 ": " e))))
+              ((p) (ok (+ S (* [JNode] I)) p)))))
+        (a (.0 jp)) (r (.1 jp))
+        (slug (@j_str_or a r "slug" "")) (id (@j_str_or a r "gene_id" "")) (class (@j_str_or a r "class" "")) (sha (@j_str_or a r "content_sha256" ""))
+        (exports (@j_obj_str_list a r "exports")) (file (@j_str_or a r "payload_file" "")) (at (@path_join $0 file))
+        (shape (match (@validate_gene_capsule raw b"" true) ((e) (if (@str_starts_with e "E_GENE_MANIFEST") e "")) ((_) ""))))
+    (if (!= shape "") (err (@mk_diag_from_err shape "E_GENE_MANIFEST"))
+      (if (== (list_len exports) 0) (err (@mk_diag_json "E_GENE_SHAPE" (@cat3 "gene '" slug "' must declare at least one export")))
+        (let ((program
+                (try (case class
+                  ("verifier_tactic" (@check_builtin "tactic" class (list S "tactic.tuple_scalarize" "tactic.tuple_bound_sampling") "E_GENE_UNKNOWN_TACTIC" slug exports id sha))
+                  ("wire_extension" (@check_builtin "wire-extension" class (list S "wire.type_aliases" "wire.tuple_unpack") "E_GENE_UNKNOWN_EXTENSION" slug exports id sha))
+                  (_
+                    (if (== file "") (@gene_error "E_GENE_SHAPE" (@cat3 "prelude gene '" slug "' requires 'payload_file'"))
+                      (match (fs_read at)
+                        ((_) (@gene_error "E_GENE_IO" (str_concat "failed reading gene payload " at)))
+                        ((b)
+                          (if (@str_ends_with file ".bf") (@check_prelude b slug exports id sha at)
+                            (match (@selfhost.compile_wire_to_bf b)
+                              ((e) (err (+ S Bytes) (@only_diagnostics (@rich_wire_failure_json b at e))))
+                              ((bf) (@check_prelude bf slug exports id sha at)))))))))))
+              (_ (try (match (@validate_gene_capsule raw program true) ((e) (err (+ S S) (@mk_diag_from_err e "E_GENE"))) ((v) (ok (+ S S) v))))))
+          (ok (tup slug id class sha exports program raw))))))
+
+; the diagnostics of the refusal $0, one or several, with a comma after each list but the last
+fn more_diagnostics(S S)->S:
+  (let ((all (@extract_json_field_raw $1 "diagnostics" (@cat3 "[" $1 "]"))) (inner (@s_slice all 1 (w- (bytes_len (str_to_bytes all)) 1))))
+    (if (== $0 "") inner (@cat3 $0 "," inner)))
+
+; every gene of the folder $0; $3: by name, $4: for the evolution, $5: what the refused ones got
+fn load_genes_catalog_loop(S [S] I {S GeneRec} [S] S)->(+ S (* {S GeneRec} Bytes)) eff(fs.read net) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (if (== $5 "") (ok (tup $3 (str_to_bytes (@cat3 "[" (@join_strs $4 0 "," "") "]")))) (err (@cat3 "{\"success\":false,\"diagnostics\":[" $5 "]}"))))
+    ((entry)
+      (let ((dir (@path_join $0 entry)))
+        (if (! (@file_exists (@path_join dir "gene.json"))) (@load_genes_catalog_loop $0 $1 (+ $2 1) $3 $4 $5)
+          (match (@load_one_gene dir)
+            ((e) (@load_genes_catalog_loop $0 $1 (+ $2 1) $3 $4 (@more_diagnostics $5 e)))
+            ((g)
+              (let ((item (@cat5 "{\"gene_json\":" (match (bytes_to_str (.6 g)) ((_) "{}") ((s) s)) ",\"payload_bf_hex\":" (@json_quote (@hex_encode (.5 g))) ",\"verifier_proven\":true}")))
+                (@load_genes_catalog_loop $0 $1 (+ $2 1) (map_put $3 (.0 g) g) (list_push $4 item) $5))))))))
 
 fn load_genes_catalog(S)->(+ S (* {S GeneRec} Bytes)) eff(fs.read net):
-  (@load_genes_catalog_loop $0 (@list_dir $0) 0 (map_new S GeneRec) (list S))
+  (@load_genes_catalog_loop $0 (@list_dir $0) 0 (map_new S GeneRec) (list S) "")
 
 fn check_active_genes_loop(S [S] I {S GeneRec} {S S} [(* S Bytes)] [S])->(+ S (* [(* S Bytes)] [S])) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (ok (tup $5 $6))
@@ -879,11 +1061,21 @@ fn load_use_deps_loop([JNode] [I] I S S {S Bytes} {S S})->(+ S (* {S Bytes} {S S
             (let ((s1 (@try_load_bfp_schema upath "" $3 $4 $6)))
               (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 $5 s1)))))))
 
+; where the first character from $1 on starts that is not UTF-8
+fn first_bad_utf8(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1)
+    ((_) $1)
+    ((b)
+      (let ((n (+ $1 (if (< b 128) 1 (if (< b 224) 2 (if (< b 240) 3 4))))))
+        (match (bytes_slice $0 $1 n)
+          ((_) $1)
+          ((c) (match (bytes_to_str c) ((_) $1) ((_) (@first_bad_utf8 $0 n))))))))
+
 fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
   (let ((base_dir (if (== $0 "-") "." (@path_dir $0)))
         (out_dir (@path_dir $2))
         (src_str (try (match (bytes_to_str $1)
-                   ((_) (err (+ S S) (@mk_diag_json "E_WIRE" "source is not valid UTF-8")))
+                   ((_) (err (+ S S) (@mk_diag_json "E_COMPACT_UTF8" (str_concat "invalid UTF-8 in .bfc input: invalid utf-8 sequence of 1 bytes from index " (i64_to_str (@first_bad_utf8 $1 0))))))
                    ((s) (ok (+ S S) s)))))
         (trimmed (@str_trim src_str))
         (is_json (@str_starts_with trimmed "{"))
@@ -941,11 +1133,11 @@ fn build_guest_report_json(Bytes Bytes Bytes I I B B S)->S eff(net):
 ; ============================================================================
 
 fn cmd_schema([S] B B B)->CliOut eff(net):
-  (let ((compact (@list_has_str_loop $0 0 "--compact"))
+  (let ((compact (@has_flag $0 0 "--compact"))
         (guide (@flag_val $0 0 "--guide" "")))
     (if (> (str_len guide) 0)
       (match (@schema_guide_json guide $2)
-        ((e) (@finish_err e "E_GUIDE_PROFILE" $1 $2))
+        ((e) (@finish_err e "E_GUIDE_PROFILE" $1 $2 $3))
         ((gj)
           (if $1
             (@finish_ok_json gj (list FileWrite) $2)
@@ -956,13 +1148,13 @@ fn cmd_schema([S] B B B)->CliOut eff(net):
         (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
         (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2)))))
 
-fn render_check_out(S B B)->CliOut:
+fn render_check_out(S B B B)->CliOut:
   (match (@json_parse (str_to_bytes $0))
     ((_) (tup 1 (list FileWrite) (if $1 (str_concat $0 "\n") "") (if $1 "" (str_concat $0 "\n"))))
     ((p)
       (let ((ok_b (@j_bool_or (.0 p) (.1 p) "success" false)))
         (if $1
-          (tup (if ok_b 0 1) (list FileWrite) (str_concat (@json_reformat $0 $2) "\n") "")
+          (tup (if ok_b 0 1) (list FileWrite) (str_concat (@json_reformat (@brief_report $0 $3) $2) "\n") "")
           (if ok_b
             (let ((st (@j_str_or (.0 p) (.1 p) "status" "complete"))
                   (nd (@j_int_or (.0 p) (.1 p) "nodes" 0))
@@ -973,73 +1165,69 @@ fn render_check_out(S B B)->CliOut:
                   (msg (@cat6 "ok (" st "): " (i64_to_str nd) " node(s), "
                          (@cat6 (i64_to_str al) " alias(es), " (i64_to_str hc) " hole(s); program " (@s_slice pid 0 12) "\n"))))
               (tup 0 (list FileWrite) msg ""))
-            (@finish_err $0 "E_CHECK" false false))))))
+            (@finish_err $0 "E_CHECK" false false $3))))))
 
 fn cmd_check([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (strict (@list_has_str_loop $0 0 "--strict-total"))
+        (strict (@has_flag $0 0 "--strict-total"))
         (asked (@flag_vals $0 0 "--guard" (list S))))
-    (if (== (str_len mod_p) 0)
-      (@finish_err "check requires <MODULE.bf>" "E_CLI" $1 $2)
-    (if (& (== strict false) (> (list_len asked) 0))
-      (@finish_err "--guard needs --strict-total" "E_CLI" $1 $2)
     (match (@guards_loop asked 0 (list (* S S)))
-      ((ge) (@finish_err ge "E_CLI" $1 $2))
+      ((ge) (@finish_err ge "E_CLI" $1 $2 $3))
       ((guards)
       (match (@read_file mod_p)
-        ((e) (@finish_err e "E_IO" $1 $2))
+        ((e) (@finish_err e "E_IO" $1 $2 $3))
         ((bf)
           (match (@check_bf_named_json bf mod_p false)
-            ((ce) (@render_check_out ce $1 $2))
+            ((ce) (@render_check_out ce $1 $2 $3))
             ((cj)
               (if (== strict false)
-                (@render_check_out cj $1 $2)
+                (@render_check_out cj $1 $2 $3)
                 (match (@guarded_gate bf (list S) guards)
-                      ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2))
-                      ((_) (@render_check_out cj $1 $2)))))))))))))
+                      ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2 $3))
+                      ((_) (@render_check_out cj $1 $2 $3)))))))))))
 
 fn cmd_inspect([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (is_cmp (@list_has_str_loop $0 0 "--compact"))
-        (is_src (@list_has_str_loop $0 0 "--source")))
+        (is_cmp (@has_flag $0 0 "--compact"))
+        (is_src (@has_flag $0 0 "--source")))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@check_bf_named_json bf mod_p false)
-          ((ce) (@render_check_out ce $1 $2))
+          ((ce) (@render_check_out ce $1 $2 $3))
           ((_)
             (if is_src
               (match (@inspect_source_json bf $2)
-                ((e) (@finish_err e "E_INSPECT" $1 $2))
+                ((e) (@finish_err e "E_INSPECT" $1 $2 $3))
                 ((s) (tup 0 (list FileWrite) (str_concat (@json_reformat s $2) "\n") "")))
               (if is_cmp
                 (match (@decompile_bf_to_compact bf)
-                  ((e) (@finish_err e "E_COMPACT" $1 $2))
+                  ((e) (@finish_err e "E_COMPACT" $1 $2 $3))
                   ((s) (tup 0 (list FileWrite) s "")))
                 (match (@inspect_wire_json bf $2)
-                  ((e) (@finish_err e "E_INSPECT" $1 $2))
+                  ((e) (@finish_err e "E_INSPECT" $1 $2 $3))
                   ((s) (tup 0 (list FileWrite) (str_concat (@json_reformat s $2) "\n") ""))))))))))
 
 fn cmd_holes([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 "")))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@holes_bf_json bf)
-          ((he) (@render_check_out he $1 $2))
+          ((he) (@render_check_out he $1 $2 $3))
           ((hj) (@finish_ok_json hj (list FileWrite) $2))))))
 
 fn cmd_graph([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 "")))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@graph_bf_json bf)
-          ((ge) (@finish_err ge "E_MODULE_DECODE" $1 $2))
+          ((ge) (@finish_err ge "E_MODULE_DECODE" $1 $2 $3))
           ((gj) (@finish_ok_json gj (list FileWrite) $2))))))
 
 fn cmd_query([S] B B B)->CliOut eff(fs.read net):
@@ -1047,10 +1235,10 @@ fn cmd_query([S] B B B)->CliOut eff(fs.read net):
         (mod_p (get_or pos 0 ""))
         (tgt (get_or pos 1 "")))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@query_bf_json bf tgt)
-          ((qe) (@finish_err qe "E_QUERY_TARGET" $1 $2))
+          ((qe) (@finish_err qe "E_QUERY_TARGET" $1 $2 $3))
           ((qj) (@finish_ok_json qj (list FileWrite) $2))))))
 
 fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
@@ -1058,7 +1246,7 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
         (mod_p (get_or pos 0 ""))
         (out_p (@flag_val $0 0 "--out" "")))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((raw)
         (let ((is_bf (& (>= (bytes_len raw) 7) (== (@b_slice raw 0 7) (bytes_concat (str_to_bytes "BAIFAI") b"00"))))
               (bf_res
@@ -1074,16 +1262,16 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
                             ((ge) (err (+ S Bytes) (@rich_wire_failure_json (str_to_bytes (.0 lw)) mod_p ge)))
                             ((gb) (ok (+ S Bytes) (.0 gb)))))))))))
           (match bf_res
-            ((be) (@finish_err be "E_COMPACT" $1 $2))
+            ((be) (@finish_err be "E_COMPACT" $1 $2 $3))
             ((bf)
               (match (@check_bf_named_json bf mod_p false)
-                ((ce) (@render_check_out ce $1 $2))
+                ((ce) (@render_check_out ce $1 $2 $3))
                 ((cj)
                   (match (@decompile_bf_to_compact bf)
-                    ((de) (@finish_err de "E_COMPACT" $1 $2))
+                    ((de) (@finish_err de "E_COMPACT" $1 $2 $3))
                     ((bfc_s)
                       (match (@inspect_wire_json bf false)
-                        ((we) (@finish_err we "E_INSPECT" $1 $2))
+                        ((we) (@finish_err we "E_INSPECT" $1 $2 $3))
                         ((v2_s)
                           (let ((v2_tok (@count_wire_tokens v2_s))
                                 (bfc_tok (@count_wire_tokens bfc_s))
@@ -1112,51 +1300,47 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
                               (if (== has_out false)
                                 (tup 0 writes bfc_s "")
                                 (tup 0 writes (@cat6 "wrote " out_p " (" (i64_to_str bfc_b) " B, "
-                                                (@cat4 (i64_to_str bfc_tok) " tokens; -" tpct "% tokens vs .bf2.json)\n")) ""))))))))))))))))
+                                                (@cat4 (i64_to_str bfc_tok) " tokens; -" (@fmt_pct_10x bfc_tok v2_tok) "% tokens vs .bf2.json)\n")) ""))))))))))))))))
 
 fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (wire_p (get_or pos 0 ""))
         (out_p (get_or pos 1 ""))
-        (allow_part (if $4 false (@list_has_str_loop $0 0 "--allow-partial")))
-        (do_verify (if $4 true (@list_has_str_loop $0 0 "--verify")))
-        (strict (if $4 true (@list_has_str_loop $0 0 "--strict-total")))
+        (allow_part (if $4 false (@has_flag $0 0 "--allow-partial")))
+        (do_verify (if $4 true (@has_flag $0 0 "--verify")))
+        (strict (if $4 true (@has_flag $0 0 "--strict-total")))
         (genes_dir (@flag_val $0 0 "--genes-dir" "genes"))
         (extra_genes (@flag_vals $0 0 "--gene" (list S)))
         (links (@flag_vals $0 0 "--link" (list S)))
         (asked (@flag_vals $0 0 "--guard" (list S))))
-    (if (| (== (str_len wire_p) 0) (== (str_len out_p) 0))
-      (@finish_err "assemble requires <WIRE> <OUTPUT>" "E_CLI" $1 $2)
-    (if (& (== strict false) (> (list_len asked) 0))
-      (@finish_err "--guard needs --strict-total" "E_CLI" $1 $2)
     (match (@guards_loop asked 0 (list (* S S)))
-      ((gx) (@finish_err gx "E_CLI" $1 $2))
+      ((gx) (@finish_err gx "E_CLI" $1 $2 $3))
       ((guards)
       (match (@read_file wire_p)
-        ((e) (@finish_err e "E_IO" $1 $2))
+        ((e) (@finish_err e "E_IO" $1 $2 $3))
         ((raw_in)
           (match (@resolve_active_genes genes_dir "." extra_genes)
-            ((ge) (@finish_err ge "E_GENE" $1 $2))
+            ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
             ((rg)
               (let ((gcat (.0 rg))
                     (gslugs (.1 rg))
                     (gwires (.2 rg))
                     (tactics (.3 rg)))
                 (match (@lower_input_to_wire wire_p raw_in out_p links gwires)
-                  ((le) (@finish_err (if (@str_contains le "E_COMPACT_") (@refused_source le out_p) le) "E_COMPACT_SYNTAX" $1 $2))
+                  ((le) (@finish_err (if (@str_contains le "E_COMPACT_") (@refused_source le out_p) le) "E_COMPACT_SYNTAX" $1 $2 $3))
                   ((lw)
                     (match (@resolve_configured_compiler)
-                      ((ce) (@finish_err ce "E_IO" $1 $2))
+                      ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                       ((comp_bf)
                         (let ((wbytes (str_to_bytes (.0 lw))))
                           (match (@guest_compile_wire comp_bf wbytes 500000000)
-                            ((ge) (@finish_err (@rich_wire_failure_json wbytes out_p ge) "E_CHECK" $1 $2))
+                            ((ge) (@finish_err (@rich_wire_failure_json wbytes out_p ge) "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((raw_bf (.0 gb))
                                     (c_steps (.1 gb))
                                     (k_steps (.2 gb)))
                                 (match (@check_bf_named_json raw_bf out_p false)
-                                  ((ce) (@render_check_out ce $1 $2))
+                                  ((ce) (@render_check_out ce $1 $2 $3))
                                   ((chk_j)
                                     (let ((jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                                           (is_part (if (>= (.1 jp) 0) (== (@j_str_or (.0 jp) (.1 jp) "status" "complete") "partial") false))
@@ -1169,7 +1353,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                          "},\"message\":"
                                                          (str_concat (@json_quote (@cat3 "module contains " (i64_to_str hcnt) " unfilled typed hole(s)"))
                                                                      ",\"severity\":\"error\"}"))))
-                                          (@finish_err ed ecode $1 $2))
+                                          (@finish_err ed ecode $1 $2 $3))
                                         ; Cross-check canonical lowered wire -> guest
                                         (let ((can_w (match (@inspect_source_json raw_bf false) ((_) wbytes) ((cs) (str_to_bytes cs))))
                                               (guest_j (@build_guest_report_json comp_bf can_w raw_bf c_steps k_steps true false ""))
@@ -1190,7 +1374,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                                   (err (+ S (* Bytes B S S)) (.1 vp)))))))
                                                     (ok (+ S (* Bytes B S S)) (tup raw_bf false "" "[]"))))))
                                           (match ver_res
-                                            ((ve) (@finish_err (@only_diagnostics ve) "E_VERIFY" $1 $2))
+                                            ((ve) (@finish_err (@only_diagnostics ve) "E_VERIFY" $1 $2 $3))
                                             ((vok)
                                               (let ((fin_bf (.0 vok))
                                                     (tp (.1 vok))
@@ -1218,7 +1402,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                     (tup 0 writes
                                                       (@cat6 "ok (" st tpl "): wrote " (i64_to_str nd)
                                                              (@cat5 " node(s) to " out_p "; program " (@s_slice pid 0 12) "\n"))
-                                                      "")))))))))))))))))))))))))))))
+                                                      "")))))))))))))))))))))))))))
 
 fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
   (match (@verify_strict_total_bf $0 $1)
@@ -1267,7 +1451,8 @@ fn smt_queries_to_map_loop([JNode] [I] I [S])->S ? (>= $2 0) ~ (ssub (list_len $
           (kv (@cat3 (@json_quote key) ":" (@json_quote scr))))
       (@smt_queries_to_map_loop $0 $1 (+ $2 1) (list_push $3 kv))))
 
-fn check_require_proven_loop([JNode] [I] I [S])->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
+; The functions of the reports $1 without a proof, as diagnostics; $4: for `commit`, which says it in its own words and without the alias.
+fn check_require_proven_loop([JNode] [I] I [S] B)->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
     (let ((rid (get_or $1 $2 0))
           (al (@j_str_or $0 rid "alias" ""))
@@ -1276,12 +1461,19 @@ fn check_require_proven_loop([JNode] [I] I [S])->[S] ? (>= $2 0) ~ (ssub (list_l
           (cf (@j_obj_field $0 rid "certificate"))
           (st (if (>= cf 0) (@j_str_or $0 cf "status" "") "")))
       (if (| (== st "proven") (== st "refuted"))
-        (@check_require_proven_loop $0 $1 (+ $2 1) $3)
+        (@check_require_proven_loop $0 $1 (+ $2 1) $3 $4)
         (let ((d (@cat6 "{\"code\":\"E_UNPROVEN\",\"message\":"
-                        (@json_quote (@cat3 "function '" lbl "' achieved bounded_pass rather than full deductive proof (--require-proven)"))
+                        (@json_quote (@cat4 "function '" lbl (if $4 "' was not deductively proven" "' achieved bounded_pass rather than full deductive proof") " (--require-proven)"))
                         ",\"node_id\":" (@json_quote nid) ",\"severity\":\"error\""
-                        (if (> (str_len al) 0) (@cat3 ",\"alias\":" (@json_quote al) "}") "}"))))
-          (@check_require_proven_loop $0 $1 (+ $2 1) (list_push $3 d))))))
+                        (if (& (! $4) (> (str_len al) 0)) (@cat3 ",\"alias\":" (@json_quote al) "}") "}"))))
+          (@check_require_proven_loop $0 $1 (+ $2 1) (list_push $3 d) $4)))))
+
+; the report $0 of `verify`, failed because of the diagnostics $1 as well
+fn with_diagnostics(S [S])->S:
+  (if (== (list_len $1) 0) $0
+    (let ((old (@extract_json_field_raw $0 "diagnostics" "[]")) (more (str_concat (@join_strs $1 0 "," "") "]")))
+      (@json_obj_set_raw (@json_obj_set_raw $0 "success" "false") "diagnostics"
+        (if (== old "[]") (str_concat "[" more) (@cat3 (@s_slice old 0 (- (bytes_len (str_to_bytes old)) 1)) "," more)))))
 
 ; how many of the reports $1, from $2 on, hold a proof; $3: so far
 fn count_proven([JNode] [I] I I)->I ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -1291,27 +1483,78 @@ fn count_proven([JNode] [I] I I)->I ? (>= $2 0) ~ (ssub (list_len $1) $2):
       (let ((c (@j_obj_field $0 r "certificate")))
         (@count_proven $0 $1 (+ $2 1) (if (& (>= c 0) (== (@j_str_or $0 c "status" "") "proven")) (+ $3 1) $3)))))
 
+; a JSON value as Rust's {:?} shows it, which is how `verify` has always printed a counterexample
+fn debug_json(I [JNode] I)->S ~ (clamp $0 0 100000):
+  (if (<= $0 0) "..."
+    (let ((nd (@j_at $1 $2)))
+      (case (.0 nd)
+        (0 "Null")
+        (1 (if (.1 nd) "Bool(true)" "Bool(false)"))
+        (2 (@cat3 "Number(" (@jn_emit 1 $1 $2 false 0) ")"))
+        (3 (@cat3 "String(" (@debug_str (.3 nd)) ")"))
+        (4 (str_concat "Array " (@debug_list (- $0 1) $1 (.4 nd) 0 (list S))))
+        (_ (str_concat "Object " (@debug_object (- $0 1) $1 (.5 nd) (map_keys (.5 nd)) 0 (list S)))))))
+
+fn debug_list(I [JNode] [I] I [S])->S ~ (clamp $0 0 100000):
+  (match (if (<= $0 0) (none O<I>) (list_get $2 $3))
+    ((_) (@cat3 "[" (@join_strs $4 0 ", " "") "]"))
+    ((v) (@debug_list (- $0 1) $1 $2 (+ $3 1) (list_push $4 (@debug_json (- $0 1) $1 v)))))
+
+fn debug_object(I [JNode] {S I} [S] I [S])->S ~ (clamp $0 0 100000):
+  (match (if (<= $0 0) (none O<S>) (list_get $3 $4))
+    ((_) (@cat3 "{" (@join_strs $5 0 ", " "") "}"))
+    ((k) (@debug_object (- $0 1) $1 $2 $3 (+ $4 1) (list_push $5 (@cat3 (@debug_str k) ": " (@debug_json (- $0 1) $1 (get_or $2 k 0)))))))
+
+fn debug_bytes(Bytes I Bytes)->Bytes ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1)
+    ((_) $2)
+    ((c)
+      (@debug_bytes $0 (+ $1 1)
+        (bytes_concat $2
+          (case c
+            (0 b"5c30") (9 b"5c74") (10 b"5c6e") (13 b"5c72") (34 b"5c22") (92 b"5c5c")
+            (_ (if (| (< c 32) (== c 127)) (str_to_bytes (@cat3 "\\u{" (if (< c 16) (@hex_nib c) (str_concat (@hex_nib (>>> c 4)) (@hex_nib c))) "}"))
+                 (@u8_byte c))))))))
+
+fn debug_str(S)->S:
+  (match (bytes_to_str (@debug_bytes (str_to_bytes $0) 0 b"")) ((_) "") ((s) (@cat3 "\"" s "\"")))
+
+; the reports $1 of `verify`, one on each line
+fn verdict_lines([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $3)
+    ((r)
+      (let ((al (@j_str_or $0 r "alias" "")) (who (if (== al "") (@s_slice (@j_str_or $0 r "node_id" "") 0 12) al))
+            (c (@j_obj_field $0 r "certificate")) (solver (@j_str_or $0 c "solver" "")))
+        (@verdict_lines $0 $1 (+ $2 1)
+          (str_concat $3
+            (case (@j_str_or $0 c "status" "")
+              ("proven" (@cat6 "PROVEN  " who " [tier " (i64_to_str (@j_int_or $0 c "tier" 0)) ": " (str_concat solver "]\n")))
+              ("refuted" (@cat6 "REFUTED " who " [" (@j_str_or $0 c "failure_code" "") "] cex="
+                                (str_concat (@debug_list 100000 $0 (@j_kids $0 c "counterexample") 0 (list S)) "\n")))
+              (_ (@cat6 "BOUNDED " who " [" (i64_to_str (@j_int_or $0 c "cases_tested" 0)) " cases: " (str_concat solver "]\n")))))))))
+
 fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (emit_smt (@list_has_str_loop $0 0 "--emit-smt2"))
-        (req_prov (@list_has_str_loop $0 0 "--require-proven"))
-        (wr_certs (@list_has_str_loop $0 0 "--write-certs"))
+        (emit_smt (@has_flag $0 0 "--emit-smt2"))
+        (req_prov (@has_flag $0 0 "--require-proven"))
+        (wr_certs (@has_flag $0 0 "--write-certs"))
         (max_cases (match (@parse_i64_str (@flag_val $0 0 "--max-cases" "1024")) ((_) 1024) ((v) v)))
         (genes_dir (@flag_val $0 0 "--genes-dir" "genes"))
         (extra_genes (@flag_vals $0 0 "--gene" (list S))))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@check_bf_named_json bf mod_p false)
-          ((ce) (@render_check_out ce $1 $2))
+          ((ce) (@render_check_out ce $1 $2 $3))
           ((_)
             (match (@resolve_active_genes genes_dir "." extra_genes)
-              ((ge) (@finish_err ge "E_GENE" $1 $2))
+              ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
               ((rg)
                 (let ((tactics (.3 rg)))
                   (match (@verify_module_bf bf max_cases 250000 tactics)
-                        ((ve) (@finish_err ve "E_VERIFY" $1 $2))
+                        ((ve) (@finish_err ve "E_VERIFY" $1 $2 $3))
                         ((vp)
                           (let ((cert_bf (.0 vp))
                                 (vrep0 (.1 vp))
@@ -1319,17 +1562,9 @@ fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
                                 (ok0 (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" false) false))
                                 (rf (if (>= (.1 vjp) 0) (@j_obj_field (.0 vjp) (.1 vjp) "reports") -1))
                                 (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
-                                (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S)) (list S)))
+                                (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S) false) (list S)))
                                 (ok_fin (& ok0 (== (list_len unp) 0)))
-                                (vrep1 (if (> (list_len unp) 0)
-                                         (let ((p1 (@json_obj_set_raw vrep0 "success" "false"))
-                                               (df (@j_obj_field (.0 vjp) (.1 vjp) "diagnostics"))
-                                               (old_d (if (>= df 0) (@jn_emit 500000 (.0 vjp) df false 0) "[]"))
-                                               (merged (if (== old_d "[]")
-                                                         (@cat3 "[" (@join_strs unp 0 "," "") "]")
-                                                         (@cat4 (@s_slice old_d 0 (- (str_len old_d) 1)) "," (@join_strs unp 0 "," "") "]"))))
-                                           (@json_obj_set_raw p1 "diagnostics" merged))
-                                         vrep0))
+                                (vrep1 (@with_diagnostics vrep0 unp))
                                 (vrep2 (if emit_smt
                                          (match (@emit_smt2_json_bf bf)
                                            ((_) (@json_obj_set_raw vrep1 "smt2" "{}"))
@@ -1343,47 +1578,57 @@ fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
                                                    (@json_obj_set_raw vrep1 "smt2" smap))))))
                                          vrep1))
                                 (writes (if (& wr_certs ok_fin) (list FileWrite (tup mod_p cert_bf)) (list FileWrite))))
-                            (tup (if ok_fin 0 1) writes (str_concat (@json_reformat vrep2 $2) "\n") ""))))))))))))
+                            (if (| $1 emit_smt)
+                              (tup (if ok_fin 0 1) writes (str_concat (@json_reformat vrep2 $2) "\n") "")
+                              (tup (if ok_fin 0 1) writes (@verdict_lines (.0 vjp) rarr 0 "") (@diag_lines vrep2))))))))))))))
+
+; the diagnostics of the tests $1 that failed, one on each line
+fn test_failures([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $3)
+    ((t) (let ((d (@j_obj_field $0 t "diagnostic"))) (@test_failures $0 $1 (+ $2 1) (if (< d 0) $3 (str_concat $3 (@diag_line $0 d)))))))
 
 fn cmd_run([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (aio (@list_has_str_loop $0 0 "--allow-io"))
-        (ap (@list_has_str_loop $0 0 "--allow-partial"))
-        (tvc (@list_has_str_loop $0 0 "--trust-verified-contracts"))
-        (trc (@list_has_str_loop $0 0 "--trace"))
+        (aio (@has_flag $0 0 "--allow-io"))
+        (ap (@has_flag $0 0 "--allow-partial"))
+        (tvc (@has_flag $0 0 "--trust-verified-contracts"))
+        (trc (@has_flag $0 0 "--trace"))
         (ms (match (@parse_i64_str (@flag_val $0 0 "--max-steps" "100000")) ((_) 100000) ((v) v)))
         (md (match (@parse_i64_str (@flag_val $0 0 "--max-depth" "1000")) ((_) 1000) ((v) v))))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf0)
         (let ((bf_run
                 (if tvc
                   (match (@verify_module_bf bf0 1024 250000 (list S)) ((_) bf0) ((vp) (.0 vp)))
                   bf0)))
           (match (@run_bf_opts_json bf_run mod_p aio ap tvc trc ms md)
-                ((ce) (@render_check_out ce $1 $2))
+                ((ce) (@render_check_out ce $1 $2 $3))
                 ((rr)
                   (let ((ok_b (.0 rr))
                         (code (if ok_b 0 1)))
                     (if $1
                       (tup code (list FileWrite) (str_concat (@json_reformat (.1 rr) $2) "\n") "")
-                      (tup code (list FileWrite) (.2 rr) "")))))))))
+                      (match (@json_parse (str_to_bytes (.1 rr)))
+                        ((_) (tup code (list FileWrite) (.2 rr) ""))
+                        ((p) (tup code (list FileWrite) (.2 rr) (@test_failures (.0 p) (@j_kids (.0 p) (.1 p) "tests") 0 ""))))))))))))
 
 fn cmd_trace([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
         (tgt (get_or pos 1 ""))
-        (aio (@list_has_str_loop $0 0 "--allow-io"))
-        (ap (@list_has_str_loop $0 0 "--allow-partial"))
-        (tvc (@list_has_str_loop $0 0 "--trust-verified-contracts"))
+        (aio (@has_flag $0 0 "--allow-io"))
+        (ap (@has_flag $0 0 "--allow-partial"))
+        (tvc (@has_flag $0 0 "--trust-verified-contracts"))
         (ms (match (@parse_i64_str (@flag_val $0 0 "--max-steps" "100000")) ((_) 100000) ((v) v)))
         (md (match (@parse_i64_str (@flag_val $0 0 "--max-depth" "1000")) ((_) 1000) ((v) v))))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
         (match (@trace_bf_opts_json bf tgt aio ap tvc ms md)
-              ((te) (@finish_err te "E_QUERY_TARGET" $1 $2))
+              ((te) (@finish_err te "E_QUERY_TARGET" $1 $2 $3))
               ((tr)
                 (tup (if (.0 tr) 0 1) (list FileWrite) (str_concat (@json_reformat (.1 tr) $2) "\n") ""))))))
 
@@ -1400,16 +1645,14 @@ fn cmd_bindgen([S] B B B)->CliOut eff(fs.read net):
         (mod_p (get_or pos 0 ""))
         (targets (@flag_val $0 0 "--targets" "wasm,c11,go,wgsl"))
         (out_d (@flag_val $0 0 "--out" "")))
-    (if (| (== (str_len mod_p) 0) (== (str_len out_d) 0))
-      (@finish_err "bindgen requires <MODULE.bf> --out <DIR>" "E_CLI" $1 $2)
       (match (@read_file mod_p)
-        ((e) (@finish_err e "E_IO" $1 $2))
+        ((e) (@finish_err e "E_IO" $1 $2 $3))
         ((bf)
           (match (@check_bf_named_json bf mod_p false)
-            ((ce) (@render_check_out ce $1 $2))
+            ((ce) (@render_check_out ce $1 $2 $3))
             ((cj)
               (match (@emit_bindgen_files bf targets)
-                    ((ge) (@finish_err ge "E_BINDGEN" $1 $2))
+                    ((ge) (@finish_err ge "E_BINDGEN" $1 $2 $3))
                     ((fls)
                       (let ((pf (@prefix_files_loop fls 0 out_d (list FileWrite) (list S)))
                             (pid (@extract_json_field_raw cj "program_id" "\"\""))
@@ -1419,7 +1662,8 @@ fn cmd_bindgen([S] B B B)->CliOut eff(fs.read net):
                                             ",\"program_id\":" pid
                                             ",\"success\":true,\"targets\":" (str_concat t_arr "}"))))
                             (@finish_ok_json rep (.0 pf) $2))
-                          (tup 0 (.0 pf) (@cat4 "bindgen ok: " (i64_to_str (list_len (.1 pf))) " file(s) emitted to " (str_concat out_d "\n")) "")))))))))))
+                          (tup 0 (.0 pf) (@cat6 "bindgen ok: " (i64_to_str (list_len (.1 pf))) " file(s) emitted to " out_d " for program "
+                                             (str_concat (@s_slice pid 1 13) "\n")) ""))))))))))
 
 fn split_csv_trim([S] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
@@ -1431,38 +1675,38 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
         (mod_p (get_or pos 0 ""))
         (tx_p (get_or pos 1 ""))
         (out_p (get_or pos 2 ""))
-        (allow_part (@list_has_str_loop $0 0 "--allow-partial"))
-        (do_ver (if $4 (@list_has_str_loop $0 0 "--verify") false))
-        (req_prov (if $4 (@list_has_str_loop $0 0 "--require-proven") false))
-        (run_aff (if $4 (@list_has_str_loop $0 0 "--run-affected") false))
-        (aio (if $4 (@list_has_str_loop $0 0 "--allow-io") false))
+        (allow_part (@has_flag $0 0 "--allow-partial"))
+        (do_ver (if $4 (@has_flag $0 0 "--verify") false))
+        (req_prov (if $4 (@has_flag $0 0 "--require-proven") false))
+        (run_aff (if $4 (@has_flag $0 0 "--run-affected") false))
+        (aio (if $4 (@has_flag $0 0 "--allow-io") false))
         (genes_dir (@flag_val $0 0 "--genes-dir" "genes"))
         (extra_genes (@flag_vals $0 0 "--gene" (list S))))
     (match (@read_file mod_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((base_bf)
         (match (@read_file tx_p)
-          ((e) (@finish_err e "E_IO" $1 $2))
+          ((e) (@finish_err e "E_IO" $1 $2 $3))
           ((tx_b)
             (match (@patch_to_wire_json base_bf tx_b)
-                  ((pe) (@finish_err pe "E_PATCH" $1 $2))
+                  ((pe) (@finish_err pe "E_PATCH" $1 $2 $3))
                   ((pw)
                     (let ((wire_s (.0 pw))
                           (sum_s (.1 pw)))
                       (match (@resolve_configured_compiler)
-                        ((ce) (@finish_err ce "E_IO" $1 $2))
+                        ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                         ((comp_bf)
                           (match (@guest_compile_wire comp_bf (str_to_bytes wire_s) 500000000)
-                            ((ge) (@finish_err (@rich_wire_failure_json (str_to_bytes wire_s) out_p ge) "E_CHECK" $1 $2))
+                            ((ge) (@finish_err (@rich_wire_failure_json (str_to_bytes wire_s) out_p ge) "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((patched_bf (.0 gb)))
                                 (match (@check_bf_named_json patched_bf out_p false)
-                                  ((ce) (@render_check_out ce $1 $2))
+                                  ((ce) (@render_check_out ce $1 $2 $3))
                                   ((chk_j)
                                     (let ((jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                                           (is_part (if (>= (.1 jp) 0) (== (@j_str_or (.0 jp) (.1 jp) "status" "complete") "partial") false)))
                                       (if (& is_part (== allow_part false))
-                                        (@finish_err "E_PARTIAL_MODULE: patched module still contains typed holes; pass --allow-partial" "E_PARTIAL_MODULE" $1 $2)
+                                        (@finish_err (@cat3 "E_PARTIAL_MODULE: " (if $4 "committed" "patched") " module still contains typed holes; pass --allow-partial") "E_PARTIAL_MODULE" $1 $2 $3)
                                         (let ((vres
                                                 (if (| do_ver req_prov)
                                                   (match (@resolve_active_genes genes_dir "." extra_genes)
@@ -1475,20 +1719,19 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
                                                                     (vok (@j_bool_or (.0 vjp) (.1 vjp) "success" false))
                                                                     (rf (@j_obj_field (.0 vjp) (.1 vjp) "reports"))
                                                                     (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
-                                                                    (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S)) (list S))))
+                                                                    (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S) true) (list S))))
                                                                 (if (& vok (== (list_len unp) 0))
                                                                   (ok (+ S (* Bytes S)) (tup (.0 vp) (@extract_json_field_raw (.1 vp) "reports" "[]")))
-                                                                  (err (+ S (* Bytes S))
-                                                                    (if (> (list_len unp) 0) (@cat3 "[" (@join_strs unp 0 "," "") "]") (.1 vp)))))))))
+                                                                  (err (+ S (* Bytes S)) (@only_diagnostics (@with_diagnostics (.1 vp) unp)))))))))
                                                   (ok (+ S (* Bytes S)) (tup patched_bf "[]")))))
                                           (match vres
-                                            ((ve) (@finish_err ve "E_VERIFY" $1 $2))
+                                            ((ve) (@finish_err ve "E_VERIFY" $1 $2 $3))
                                             ((vok)
                                               (let ((sjp (match (@json_parse (str_to_bytes sum_s)) ((_) (tup (list JNode) -1)) ((p) p)))
                                                     (aff (if (>= (.1 sjp) 0) (@j_obj_str_list (.0 sjp) (.1 sjp) "affected_tests") (list S)))
                                                     (tres
                                                       (if (& run_aff (> (list_len aff) 0))
-                                                        (match (@run_bf_selected_json patched_bf aff aio allow_part false false 100000 1000)
+                                                        (match (@run_bf_selected_json (.0 vok) aff aio allow_part false false 100000 1000)
                                                               ((te) (err (+ S S) te))
                                                               ((trp)
                                                                 (if (.0 trp)
@@ -1496,32 +1739,40 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
                                                                   (err (+ S S) (.1 trp)))))
                                                         (ok (+ S S) "[]"))))
                                                 (match tres
-                                                  ((te) (@finish_err te "E_TEST_ASSERT" $1 $2))
+                                                  ((te) (@finish_err te "E_TEST_ASSERT" $1 $2 $3))
                                                   ((t_arr)
-                                                    (let ((writes (list FileWrite (tup out_p patched_bf)))
+                                                    (let ((writes (list FileWrite (tup out_p (.0 vok))))
                                                           (p1 (@json_obj_set_raw chk_j "output" (@json_quote out_p)))
                                                           (p2 (if do_ver (@json_obj_set_raw p1 "verification" (.1 vok)) p1))
                                                           (p3 (if run_aff (@json_obj_set_raw p2 "tests" t_arr) p2)))
                                                       (if $1
                                                         (@finish_ok_json p3 writes $2)
-                                                        (tup 0 writes (@cat3 "ok: wrote " out_p "\n") ""))))))))))))))))))))))))))
+                                                        (let ((cp (match (@json_parse (str_to_bytes p3)) ((_) (tup (list JNode) -1)) ((p) p)))
+                                                              (st (@j_str_or (.0 cp) (.1 cp) "status" "")) (nodes (i64_to_str (@j_int_or (.0 cp) (.1 cp) "nodes" 0)))
+                                                              (count (list_len (@j_kids (.0 cp) (.1 cp) "tests")))
+                                                              (to (@cat4 out_p "; program " (@s_slice (@j_str_or (.0 cp) (.1 cp) "program_id" "") 0 12) "\n")))
+                                                          (tup 0 writes
+                                                            (if $4
+                                                              (@cat6 "committed (" st "): " nodes " node(s), "
+                                                                     (@cat5 (i64_to_str (match (@json_parse (str_to_bytes (.1 vok))) ((_) 0) ((r) (list_len (.4 (@j_at (.0 r) (.1 r))))))) " verified, " (i64_to_str count) " affected test(s) passed -> " to))
+                                                              (@cat5 "ok (" st "): patched " nodes (str_concat " node(s) -> " to))) "")))))))))))))))))))))))))))
 
 fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (wire_p (get_or pos 0 ""))
         (out_p (get_or pos 1 ""))
         (comp_p (@flag_val $0 0 "--compiler" "target/baifai/compiler.bf"))
-        (allow_part (@list_has_str_loop $0 0 "--allow-partial"))
-        (xcheck (@list_has_str_loop $0 0 "--cross-check"))
+        (allow_part (@has_flag $0 0 "--allow-partial"))
+        (xcheck (@has_flag $0 0 "--cross-check"))
         (ms (match (@parse_i64_str (@flag_val $0 0 "--max-steps" "500000000")) ((_) 500000000) ((v) v))))
     (match (@read_file comp_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((comp_bf)
         (match (@read_file wire_p)
-          ((e) (@finish_err e "E_IO" $1 $2))
+          ((e) (@finish_err e "E_IO" $1 $2 $3))
           ((raw_src)
             (match (@lower_input_to_wire wire_p raw_src out_p (list S) (list (* S Bytes)))
-              ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2))
+              ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2 $3))
               ((lw)
                 (let ((is_cmp (.1 lw))
                       (w0 (str_to_bytes (.0 lw)))
@@ -1539,25 +1790,25 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                                 (ok (+ S (* Bytes Bytes)) (tup can_w (.0 rb))))))
                           (ok (+ S (* Bytes Bytes)) (tup w0 b"")))))
                   (match ref_res
-                    ((re) (@finish_err (@only_diagnostics re) "E_CHECK" $1 $2))
+                    ((re) (@finish_err (@only_diagnostics re) "E_CHECK" $1 $2 $3))
                     ((rp)
                       (let ((fin_wire (.0 rp))
                             (ref_bf (.1 rp)))
                         (match (@guest_compile_wire comp_bf fin_wire ms)
-                          ((ge) (@finish_err (@only_diagnostics (@rich_wire_failure_json fin_wire wire_p ge)) "E_SELFHOST" $1 $2))
+                          ((ge) (@finish_err (@only_diagnostics (@rich_wire_failure_json fin_wire wire_p ge)) "E_SELFHOST" $1 $2 $3))
                           ((gb)
                             (let ((out_bf (.0 gb))
                                   (c_steps (.1 gb))
                                   (k_steps (.2 gb)))
                               (match (@check_bf_named_json out_bf "guest output" false)
-                                ((ce) (@render_check_out ce $1 $2))
+                                ((ce) (@render_check_out ce $1 $2 $3))
                                 ((chk_j)
                                   (let ((jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                                         (is_part (if (>= (.1 jp) 0) (== (@j_str_or (.0 jp) (.1 jp) "status" "complete") "partial") false)))
                                     (if (& is_part (== allow_part false))
-                                      (@finish_err "E_PARTIAL_MODULE: guest output contains typed holes" "E_PARTIAL_MODULE" $1 $2)
+                                      (@finish_err "E_PARTIAL_MODULE: guest output contains typed holes" "E_PARTIAL_MODULE" $1 $2 $3)
                                       (if (& (> (bytes_len ref_bf) 0) (!= ref_bf out_bf))
-                                        (@finish_err "E_BOOTSTRAP_MISMATCH: host and guest builds differ" "E_BOOTSTRAP_MISMATCH" $1 $2)
+                                        (@finish_err "E_BOOTSTRAP_MISMATCH: host and guest builds differ" "E_BOOTSTRAP_MISMATCH" $1 $2 $3)
                                         (let ((src_sha (if is_cmp (@sha256_hex raw_src) ""))
                                               (rep0 (@build_guest_report_json comp_bf fin_wire out_bf c_steps k_steps (| is_cmp xcheck) is_part src_sha))
                                               (rep1 (@json_obj_set_raw rep0 "output" (@json_quote out_p)))
@@ -1629,24 +1880,24 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
         (out_s2 (@flag_val $0 0 "--output-stage2" ""))
         (ms (match (@parse_i64_str (@flag_val $0 0 "--max-steps" "500000000")) ((_) 500000000) ((v) v))))
     (match (@read_file wire_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((cwire)
         (let ((pin_res (if (> (str_len stage1_p) 0) (@read_file stage1_p) (ok (+ S Bytes) b"")))
               (seed_res (if (> (str_len seed_p) 0) (@read_file seed_p) (ok (+ S Bytes) b""))))
           (match pin_res
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pin_bf)
               (match seed_res
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((seed_bf)
                   (let ((s0_res
                           ; Stage 0: assemble cwire with linked host/guest reference first
                           (@selfhost.compile_wire_to_bf cwire)))
                     (match s0_res
-                      ((e) (@finish_err e "E_BOOTSTRAP" $1 $2))
+                      ((e) (@finish_err e "E_BOOTSTRAP" $1 $2 $3))
                       ((stage0_bf)
                         (if (& (> (bytes_len pin_bf) 0) (!= pin_bf stage0_bf))
-                          (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 1 pin differs from Stage 0" "E_BOOTSTRAP_MISMATCH" $1 $2)
+                          (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 1 pin differs from Stage 0" "E_BOOTSTRAP_MISMATCH" $1 $2 $3)
                           (let ((seed_step
                                   (if (> (bytes_len seed_bf) 0)
                                     (match (@expand_type_pool_json cwire)
@@ -1663,29 +1914,29 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
                                                     (ok (+ S (* Bytes S I)) (tup (.0 sb) sj (.1 sb)))))))))
                                     (ok (+ S (* Bytes S I)) (tup stage0_bf "null" 0)))))
                             (match seed_step
-                              ((se) (@finish_err se "E_BOOTSTRAP" $1 $2))
+                              ((se) (@finish_err se "E_BOOTSTRAP" $1 $2 $3))
                               ((sp)
                                 (let ((s1_bf (.0 sp))
                                       (seed_j (.1 sp))
                                       (steps0 (.2 sp)))
                                   (match (@guest_compile_wire s1_bf cwire ms)
-                                    ((e2) (@finish_err e2 "E_BOOTSTRAP" $1 $2))
+                                    ((e2) (@finish_err e2 "E_BOOTSTRAP" $1 $2 $3))
                                     ((s2)
                                       (let ((s2_bf (.0 s2)))
                                         (if (!= s1_bf s2_bf)
-                                          (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 1 and Stage 2 differ" "E_BOOTSTRAP_MISMATCH" $1 $2)
+                                          (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 1 and Stage 2 differ" "E_BOOTSTRAP_MISMATCH" $1 $2 $3)
                                           (match (@guest_compile_wire s2_bf cwire ms)
-                                            ((e3) (@finish_err e3 "E_BOOTSTRAP" $1 $2))
+                                            ((e3) (@finish_err e3 "E_BOOTSTRAP" $1 $2 $3))
                                             ((s3)
                                               (let ((s3_bf (.0 s3)))
                                                 (if (!= s2_bf s3_bf)
-                                                  (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 2 and Stage 3 differ" "E_BOOTSTRAP_MISMATCH" $1 $2)
+                                                  (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 2 and Stage 3 differ" "E_BOOTSTRAP_MISMATCH" $1 $2 $3)
                                                   ; Run compiler internal tests + self-check + self-roundtrip + corpus!
                                                   (match (@run_bf_opts_json s2_bf "stage2" false false false false ms 1000)
-                                                        ((te) (@finish_err te "E_BOOTSTRAP" $1 $2))
+                                                        ((te) (@finish_err te "E_BOOTSTRAP" $1 $2 $3))
                                                         ((trp)
                                                           (if (== (.0 trp) false)
-                                                            (@finish_err "E_BOOTSTRAP: compiler failed its internal tests" "E_BOOTSTRAP" $1 $2)
+                                                            (@finish_err "E_BOOTSTRAP: compiler failed its internal tests" "E_BOOTSTRAP" $1 $2 $3)
                                                             (let ((pid (@extract_json_field_raw (.1 trp) "program_id" "\"\""))
                                                                   (pid_raw (match (@json_parse (str_to_bytes (.1 trp))) ((_) "") ((p) (@j_str_or (.0 p) (.1 p) "program_id" ""))))
                                                                   (ncnt (match (@json_parse (str_to_bytes (.1 trp))) ((_) 0) ((p) (@j_int_or (.0 p) (.1 p) "nodes" 0))))
@@ -1698,9 +1949,9 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
                                                                   (rt_bf (match (@selfhost.roundtrip_bf s2_bf) ((_) b"") ((b) b)))
                                                                   (rt_r (@since c1)))
                                                               (if (| (!= sc_pid pid_raw) (!= rt_bf s2_bf))
-                                                                (@finish_err "E_BOOTSTRAP: Stage 2 self-check or self-roundtrip failed" "E_BOOTSTRAP" $1 $2)
+                                                                (@finish_err "E_BOOTSTRAP: Stage 2 self-check or self-roundtrip failed" "E_BOOTSTRAP" $1 $2 $3)
                                                                 (match (@bootstrap_corpus_check_loop s2_bf (list S "core" "io" "holes" "raytracer") 0 corpus_d ms (list S) (list S))
-                                                                  ((ce) (@finish_err ce "E_BOOTSTRAP_MISMATCH" $1 $2))
+                                                                  ((ce) (@finish_err ce "E_BOOTSTRAP_MISMATCH" $1 $2 $3))
                                                                   ((cp)
                                                                     (let ((s2_sha (@sha256_hex s2_bf))
                                                                           (w_sha (@sha256_hex cwire))
@@ -1810,22 +2061,20 @@ fn cmd_app_build([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (entry_p (get_or pos 0 ""))
         (out_d (get_or pos 1 "")))
-    (if (| (== (str_len entry_p) 0) (== (str_len out_d) 0))
-      (@finish_err "app-build requires <ENTRY.bfp> <OUT_DIR>" "E_CLI" $1 $2)
       (match (@resolve_configured_compiler)
-        ((ce) (@finish_err ce "E_IO" $1 $2))
+        ((ce) (@finish_err ce "E_IO" $1 $2 $3))
         ((comp_bf)
           (match (@collect_topo_bfp 500 entry_p (list S) (list S))
-            ((te) (@finish_err te "E_APP_BUILD" $1 $2))
+            ((te) (@finish_err te "E_APP_BUILD" $1 $2 $3))
             ((tp)
               (match (@app_build_modules_loop (.1 tp) 0 out_d comp_bf (map_new S Bytes) (map_new S S) (list FileWrite) (list S) b"" "" "")
-                ((me) (@finish_err me "E_APP_BUILD" $1 $2))
+                ((me) (@finish_err me "E_APP_BUILD" $1 $2 $3))
                 ((mr)
                   (let ((root_bf (.2 mr))
                         (root_path (.3 mr))
                         (root_pid (.4 mr)))
                     (match (@emit_app_bundle root_bf)
-                          ((ge) (@finish_err ge "E_APP_BUILD" $1 $2))
+                          ((ge) (@finish_err ge "E_APP_BUILD" $1 $2 $3))
                           ((fls)
                             (let ((pf (@prefix_files_loop fls 0 out_d (.0 mr) (list S)))
                                   (html_p (@path_join out_d "KillTheRoom4K.html"))
@@ -1838,11 +2087,11 @@ fn cmd_app_build([S] B B B)->CliOut eff(fs.read net):
                                                 ",\"success\":true" "}"))))
                               (if $1
                                 (@finish_ok_json rep (.0 pf) $2)
-                                (tup 0 (.0 pf) (@cat4 "app-build ok: program " (@s_slice root_pid 0 12) " -> " (str_concat html_p "\n")) ""))))))))))))))
+                                (tup 0 (.0 pf) (@cat4 "app-build ok: program " (@s_slice root_pid 0 12) " -> " (str_concat html_p "\n")) "")))))))))))))
 
 ; This program starts no other language. `app-serve` waits for connections, and BAIFAI has no effect for that yet.
 fn cmd_app_serve([S] B B B)->CliOut:
-  (@finish_err (@mk_diag_json "E_UNAVAILABLE" "app-serve is not available: BAIFAI has no way to listen on a socket yet. runtime/app_serve_transport.py is an external tool that serves the module when it is started by itself") "E_UNAVAILABLE" $1 $2)
+  (@finish_err (@mk_diag_json "E_UNAVAILABLE" "app-serve is not available: BAIFAI has no way to listen on a socket yet. runtime/app_serve_transport.py is an external tool that serves the module when it is started by itself") "E_UNAVAILABLE" $1 $2 $3)
 
 ; ============================================================================
 ; 7. Evolution & Tier-1 Meta-Infrastructure Commands (`sync`, `evolve ...`)
@@ -1935,6 +2184,28 @@ fn load_receipts_jsonl_loop([S] I [S] {S B})->(+ S (* Bytes {S B})) eff(net) ? (
           (known (@check_receipt_sig (str_to_bytes ln) $3)))
       (@load_receipts_jsonl_loop $0 (+ $1 1) (list_push $2 ln) known)))
 
+; the fields $2 of the object $1 that are there, from $3 on, in this order and one on each line
+fn fields_in_order([JNode] I [S] I S)->S ? (>= $3 0) ~ (ssub (list_len $2) $3):
+  (match (list_get $2 $3)
+    ((_) (str_concat $4 "\n}\n"))
+    ((k)
+      (let ((f (@j_obj_field $0 $1 k)))
+        (@fields_in_order $0 $1 $2 (+ $3 1)
+          (if (< f 0) $4 (@cat6 $4 (if (== $4 "") "{\n  " ",\n  ") (@json_quote k) ": " (@jn_emit 5000000 $0 f true 1) ""))))))
+
+; ---- the session: what was built and refused since `sync`, for the receipts of the evolution ----
+
+; the session of the strain $0 with the active genes $1, a JSON list
+fn new_session(S S)->S:
+  (@cat5 "{\"active_genes\":" $1 ",\"assemble_or_patch_attempts\":0,\"counterexamples_caught_by_verify\":0,\"diagnostics_encountered\":{},\"failed_check_attempts\":0,\"genes_exercised\":[],\"strain_id\":"
+         (@json_quote $0) ",\"total_vm_steps\":0,\"wire_bytes_per_node_avg\":0}")
+
+fn session_text(S)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) $0)
+    ((p) (@fields_in_order (.0 p) (.1 p) (list S "strain_id" "active_genes" "genes_exercised" "assemble_or_patch_attempts" "failed_check_attempts" "diagnostics_encountered"
+           "counterexamples_caught_by_verify" "total_vm_steps" "wire_bytes_per_node_avg" "last_program_id") 0 "")))
+
 fn cmd_sync([S] B B B)->CliOut eff(fs.read net rand):
   (let ((pop_p (@flag_val $0 0 "--population" "evolution/population.json"))
         (genes_d (@flag_val $0 0 "--genes-dir" "genes"))
@@ -1944,34 +2215,35 @@ fn cmd_sync([S] B B B)->CliOut eff(fs.read net rand):
         (seed_v (if has_seed (match (@parse_i64_str seed_s) ((_) 42) ((v) v)) (rand_i64)))
         (state_d (@flag_val $0 0 "--state-dir" "."))
         (tpk (@flag_val $0 0 "--trusted-pubkey" ""))
-        (allow_un (@list_has_str_loop $0 0 "--allow-unsigned")))
+        (allow_un (@has_flag $0 0 "--allow-unsigned")))
     (match (@read_file pop_p)
-      ((e) (@finish_err e "E_IO" $1 $2))
+      ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((pop_b)
         (match (@load_genes_catalog genes_d)
-          ((ge) (@finish_err ge "E_GENE" $1 $2))
+          ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
           ((cat)
             (match (@verify_pop_manifest_sigs_map pop_b)
-              ((se) (@finish_err se "E_CRYPTO" $1 $2))
+              ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
               ((smap)
                 (match (@verify_manifest_sigs pop_b (.1 cat) tpk (== allow_un false) smap)
-                  ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2))
+                  ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2 $3))
                   ((_)
                     (match (@sync_select pop_b (.1 cat) chan seed_v allow_un true)
-                      ((se) (@finish_err se "E_EVOLVE" $1 $2))
+                      ((se) (@finish_err se "E_EVOLVE" $1 $2 $3))
                       ((sel_j)
                         (let ((chosen_j (@extract_json_field_raw sel_j "selected_strain" "{}"))
                               (sjp (match (@json_parse (str_to_bytes chosen_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                               (sid (if (>= (.1 sjp) 0) (@j_str_or (.0 sjp) (.1 sjp) "strain_id" "main@2.0.0") "main@2.0.0"))
                               (ag_j (@extract_json_field_raw chosen_j "active_genes" "[]"))
-                              (sess_j (@cat5 "{\"active_genes\":" ag_j ",\"assemble_or_patch_attempts\":0,\"counterexamples_caught_by_verify\":0,\"diagnostics_encountered\":{},\"failed_check_attempts\":0,\"genes_exercised\":[],\"last_program_id\":null,\"strain_id\":"
-                                             (@json_quote sid) ",\"total_vm_steps\":0,\"wire_bytes_per_node_avg\":0}\n"))
+                              (strain (@fields_in_order (.0 sjp) (.1 sjp) (list S "strain_id" "channel" "active_genes" "pinned_gene_hashes" "manifest_sha256" "selection_reason") 0 ""))
+                              (session (@session_text (@new_session sid ag_j)))
                               (writes (list FileWrite
-                                        (tup (@path_join state_d ".baifai-strain.json") (str_to_bytes (str_concat (@json_reformat chosen_j true) "\n")))
-                                        (tup (@path_join state_d ".baifai-session.json") (str_to_bytes sess_j)))))
+                                        (tup (@path_join state_d ".baifai-strain.json") (str_to_bytes strain))
+                                        (tup (@path_join state_d ".baifai-session.json") (str_to_bytes session)))))
                           (if $1
-                            (@finish_ok_json sel_j writes $2)
-                            (tup 0 writes (@cat3 "synced strain '" sid "'\n") ""))))))))))))))
+                            (@finish_ok_json (@json_obj_set_raw sel_j "attestation" "null") writes $2)
+                            (tup 0 writes (@cat6 "synced strain '" sid "' [genes: Array " (@debug_list 100000 (.0 sjp) (@j_kids (.0 sjp) (.1 sjp) "active_genes") 0 (list S))
+                                             "] (" (str_concat (@j_str_or (.0 sjp) (.1 sjp) "selection_reason" "") ")\n")) ""))))))))))))))
 
 ; The checks that authorize a population change are written in Python, so make or GitHub starts them. Until there is a way to hand
 ; their evidence over that can be trusted as much as a run by this program, nothing is authorized here.
@@ -2124,27 +2396,27 @@ fn cmd_evolve_meta([S] B B B)->CliOut eff(fs.read net):
     (case sub
       ("verify"
         (match (@read_file mm_p)
-          ((e) (@finish_err e "E_IO" $1 $2))
+          ((e) (@finish_err e "E_IO" $1 $2 $3))
           ((mm_b)
             (match (@resolve_configured_compiler)
-              ((ce) (@finish_err ce "E_IO" $1 $2))
+              ((ce) (@finish_err ce "E_IO" $1 $2 $3))
               ((comp_bf)
                 (match (@build_meta_capsules_bundle mm_b comp_bf)
-                  ((be) (@finish_err be "E_META" $1 $2))
+                  ((be) (@finish_err be "E_META" $1 $2 $3))
                   ((caps_b)
                     (let ((csha (@sha256_hex comp_bf)))
                       (match (@meta_verify mm_b (str_to_bytes csha) caps_b)
-                        ((ve) (@finish_err ve "E_META" $1 $2))
+                        ((ve) (@finish_err ve "E_META" $1 $2 $3))
                         ((vj) (@finish_ok_json vj (list FileWrite) $2)))))))))))
       ("backlog"
         (match (@read_file mm_p)
-          ((e) (@finish_err e "E_IO" $1 $2))
+          ((e) (@finish_err e "E_IO" $1 $2 $3))
           ((mm_b)
             (match (@read_file mf_p)
-              ((e) (@finish_err e "E_IO" $1 $2))
+              ((e) (@finish_err e "E_IO" $1 $2 $3))
               ((mf_b)
                 (match (@meta_backlog mm_b mf_b)
-                  ((be) (@finish_err be "E_META" $1 $2))
+                  ((be) (@finish_err be "E_META" $1 $2 $3))
                   ((bj) (@finish_ok_json bj (list FileWrite) $2))))))))
       ("record"
         (let ((pos (@positional_args rest 0 (list S)))
@@ -2152,16 +2424,16 @@ fn cmd_evolve_meta([S] B B B)->CliOut eff(fs.read net):
               (out_p (@flag_val rest 0 "--out" mf_p))
               (obs_res (if (@str_starts_with arg0 "@") (@read_file (@s_slice arg0 1 (str_len arg0))) (ok (+ S Bytes) (str_to_bytes arg0)))))
           (match obs_res
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((obs_b)
               (match (@read_file mm_p)
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((mm_b)
                   (match (@read_file mf_p)
-                    ((e) (@finish_err e "E_IO" $1 $2))
+                    ((e) (@finish_err e "E_IO" $1 $2 $3))
                     ((mf_b)
                       (match (@meta_record mm_b mf_b obs_b)
-                        ((re) (@finish_err re "E_META" $1 $2))
+                        ((re) (@finish_err re "E_META" $1 $2 $3))
                         ((rj)
                           (let ((upd (@extract_json_field_raw rj "updated_ledger" "{}"))
                                 (writes (list FileWrite (tup out_p (str_to_bytes (str_concat (@json_reformat upd true) "\n"))))))
@@ -2175,40 +2447,40 @@ fn cmd_evolve_meta([S] B B B)->CliOut eff(fs.read net):
               (pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
               (out_p (@flag_val rest 0 "--out" mm_p)))
           (match (@read_file mm_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((mm_b)
               (match (@read_file cand_p)
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((cand_src)
                   (match (@read_file plan_p)
-                    ((e) (@finish_err e "E_IO" $1 $2))
+                    ((e) (@finish_err e "E_IO" $1 $2 $3))
                     ((plan_b)
                       (match (@read_file res_p)
-                        ((e) (@finish_err e "E_IO" $1 $2))
+                        ((e) (@finish_err e "E_IO" $1 $2 $3))
                         ((res_b)
                           (match (@verified_pop_sha pop_p)
-                            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2))
+                            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2 $3))
                             ((psha)
                               (match (@resolve_configured_compiler)
-                                ((ce) (@finish_err ce "E_IO" $1 $2))
+                                ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                                 ((comp_bf)
                                   (let ((cs_str (match (bytes_to_str cand_src) ((_) "") ((s) s))))
                                     (match (@lower_bfc cs_str)
-                                      ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2))
+                                      ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2 $3))
                                       ((ws)
                                         (match (@guest_compile_wire comp_bf (str_to_bytes ws) 500000000)
-                                          ((ge) (@finish_err ge "E_SELFHOST" $1 $2))
+                                          ((ge) (@finish_err ge "E_SELFHOST" $1 $2 $3))
                                           ((gb)
                                             (match (@strict_gate (.0 gb) (list S))
-                                                  ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2))
+                                                  ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2 $3))
                                                   ((vp)
                                                     (match (@meta_promote mm_b cid cand_src (.0 gb) (.0 vp) plan_b res_b psha 750000 479 62)
-                                                      ((pe) (@finish_err pe "E_META_PROMOTE_REJECTED" $1 $2))
+                                                      ((pe) (@finish_err pe "E_META_PROMOTE_REJECTED" $1 $2 $3))
                                                       ((pj)
                                                         (let ((upd (@extract_json_field_raw pj "updated_meta_manifest" "{}"))
                                                               (writes (list FileWrite (tup out_p (str_to_bytes (str_concat (@json_reformat upd true) "\n"))))))
                                                           (@finish_ok_json pj writes $2)))))))))))))))))))))))))
-      (_ (@finish_err (@cat3 "unknown evolve meta subcommand '" sub "'") "E_CLI" $1 $2))))
+      (_ (@finish_err (@cat3 "unknown evolve meta subcommand '" sub "'") "E_CLI" $1 $2 $3))))
 
 fn sign_receipt_with_key(Bytes Bytes S Bytes B S S S)->(+ S S) eff(fs.read net):
   (let ((kf (try (@load_keyfile $5)))
@@ -2222,6 +2494,62 @@ fn verify_pop_if_nonempty(Bytes)->(+ S S) eff(net):
     (let ((smap (try (@verify_pop_manifest_sigs_map $0))))
       (@verify_manifest_sigs $0 b"" "" true smap)))
 
+; What the module $0 itself shows of its use: (the module with the certificates found here, the steps of its pure tests).
+; What the file says about its own proofs counts for nothing. $1: the tactics of its strain, $2: its name in a refusal.
+fn measured(Bytes [S] S)->(+ S (* Bytes I)) eff(net):
+  (let ((_ (try (match (@check_bf_named_json $0 $2 false) ((e) (err (+ S S) (@only_diagnostics e))) ((c) (ok (+ S S) c)))))
+        (v (try (@verify_module_bf $0 256 250000 $1)))
+        (tests (@pure_tests $0)))
+    (if (== (list_len tests) 0) (ok (tup (.0 v) 0))
+      (let ((r (try (@run_bf_selected_json $0 tests false false false false 100000 1000)))
+            (p (try (@json_parse (str_to_bytes (.1 r))))))
+        (ok (tup (.0 v) (@sum_steps (.0 p) (@j_kids (.0 p) (.1 p) "tests") 0 0))))))
+
+fn tactics_of([S] I {S GeneRec} [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((slug)
+      (let ((g (get_or $2 slug (tup "" "" "" "" (list S) b"" b""))))
+        (@tactics_of $0 (+ $1 1) $2 (if (== (.2 g) "verifier_tactic") (@list_extend_unique $3 (.4 g) 0) $3)))))
+
+; the genes of the strain that the receipt $1 names, in the population $0
+fn strain_genes(Bytes Bytes)->[S]:
+  (match (@json_parse $0)
+    ((_) (list S))
+    ((p)
+      (let ((name (match (@json_parse $1) ((_) "") ((r) (@j_str_or (.0 r) (.1 r) "strain_id" ""))))
+            (all (@j_obj_field (.0 p) (.1 p) "strains")) (one (if (< all 0) -1 (@j_obj_field (.0 p) all name))))
+        (if (< one 0) (list S) (@j_obj_str_list (.0 p) one "genes")))))
+
+; the JSON text of an option $0, read from a file after "@"; $1 when the option is not there, $2: what it is
+fn json_argument(S S S)->(+ S S) eff(fs.read):
+  (if (== $0 "") (ok $1)
+    (let ((text (try (if (@str_starts_with $0 "@")
+                  (match (bytes_to_str (try (@read_file (@s_slice $0 1 (str_len $0)))))
+                    ((_) (err (+ S S) (@mk_diag_json "E_IO" "stream did not contain valid UTF-8")))
+                    ((t) (ok (+ S S) t)))
+                  (ok (+ S S) $0)))))
+      (match (@json_parse (str_to_bytes text))
+        ((e) (err (@mk_diag_json "E_RECEIPT_COUNTERFACTUAL" (@cat4 "invalid " $2 " JSON: " e))))
+        ((_) (ok text)))))
+
+; For a receipt about the module $0: (the module with the certificates found here, the session of the folder $1 with at least the steps
+; of the pure tests, the counterfactual $3, the other proposals $4)
+fn report_inputs(Bytes S S S S)->(+ S (* Bytes Bytes S S)) eff(fs.read net):
+  (let ((genes (try (@resolve_active_genes $2 $1 (list S))))
+        (cf (try (@json_argument $3 "null" "counterfactual")))
+        (more (try (@json_argument $4 "[]" "additional_proposals")))
+        (m (try (@measured $0 (.3 genes) "receipt_target.bf")))
+        (session (match (bytes_to_str (@session_or_new $1)) ((_) "{}") ((s) s)))
+        (before (match (@json_parse (str_to_bytes session)) ((_) 0) ((p) (@j_int_or (.0 p) (.1 p) "total_vm_steps" 0))))
+        (steps (if (> (.1 m) before) (.1 m) before)))
+    (ok (tup (.0 m) (str_to_bytes (@json_obj_set_raw session "total_vm_steps" (i64_to_str steps))) cf more)))
+
+fn replayed(Bytes Bytes Bytes (* {S GeneRec} Bytes) B)->(+ S S) eff(net):
+  (match (@measured $1 (@tactics_of (@strain_genes $2 $0) 0 (.0 $3) (list S)) "witness.bf")
+    ((e) (match (@replay_receipt $0 $1 $2 (.1 $3) true $4 0) ((r) (err (if (@str_contains r "E_RECEIPT_WITNESS_MISMATCH") e r))) ((_) (err e))))
+    ((m) (@replay_receipt $0 (.0 m) $2 (.1 $3) true $4 (.1 m))))
+
 fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
   (let ((sub (get_or $0 0 ""))
         (rest (@tail_args $0 1 (list S))))
@@ -2230,15 +2558,15 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
       ("keygen"
         (let ((out_p (@flag_val rest 0 "--out" "")))
           (if (== (str_len out_p) 0)
-            (@finish_err "keygen requires --out <KEYFILE>" "E_CLI" $1 $2)
+            (@finish_err "keygen requires --out <KEYFILE>" "E_CLI" $1 $2 $3)
             (match (fs_read "@rand:32")
-              ((_) (@finish_err "failed reading /dev/urandom" "E_CRYPTO" $1 $2))
+              ((_) (@finish_err "failed reading /dev/urandom" "E_CRYPTO" $1 $2 $3))
               ((seed)
                 (match (@ed25519_public_key seed)
-                      ((pe) (@finish_err pe "E_CRYPTO" $1 $2))
+                      ((pe) (@finish_err pe "E_CRYPTO" $1 $2 $3))
                       ((pk_b)
                         (match (@pubkey_fingerprint pk_b)
-                          ((fe) (@finish_err fe "E_CRYPTO" $1 $2))
+                          ((fe) (@finish_err fe "E_CRYPTO" $1 $2 $3))
                           ((kid)
                             (let ((pk_hex (@hex_encode pk_b))
                                   (sk_hex (@hex_encode seed))
@@ -2254,27 +2582,27 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
       ("gate"
         (let ((pop_p (@flag_val rest 0 "--population" "evolution/population.json")))
           (match (@read_file pop_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (match (@run_promotion_gate pop_b)
-                ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2))
+                ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2 $3))
                 ((gj) (@finish_ok_json gj (list FileWrite) $2)))))))
       ("sign-manifest"
         (let ((pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
               (sk_p (@flag_val rest 0 "--signing-key" ""))
-              (reg_root (@list_has_str_loop rest 0 "--register-trusted-root"))
+              (reg_root (@has_flag rest 0 "--register-trusted-root"))
               (out_p (@flag_val rest 0 "--out" pop_p)))
           (match (@read_file pop_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (match (@load_keyfile sk_p)
-                ((ke) (@finish_err ke "E_CRYPTO" $1 $2))
+                ((ke) (@finish_err ke "E_CRYPTO" $1 $2 $3))
                 ((kf)
                   (match (@sign_population_bytes pop_b (.2 kf) reg_root)
-                    ((se) (@finish_err se "E_CRYPTO" $1 $2))
+                    ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                     ((sg)
                       (match (@run_promotion_gate (.0 sg))
-                        ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2))
+                        ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2 $3))
                         ((_)
                           (let ((s_str (match (bytes_to_str (.0 sg)) ((_) "{}") ((s) s)))
                                 (jp (match (@json_parse (.0 sg)) ((_) (tup (list JNode) -1)) ((p) p)))
@@ -2293,50 +2621,43 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (genes_d (@flag_val rest 0 "--genes-dir" "genes"))
               (tpk (@flag_val rest 0 "--trusted-pubkey" "")))
           (match (@read_file pop_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (match (@load_genes_catalog genes_d)
-                ((ge) (@finish_err ge "E_GENE" $1 $2))
+                ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
                 ((cat)
                   (match (@verify_pop_manifest_sigs_map pop_b)
-                    ((se) (@finish_err se "E_CRYPTO" $1 $2))
+                    ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                     ((smap)
                       (match (@verify_manifest_sigs pop_b (.1 cat) tpk true smap)
-                        ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2))
+                        ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2 $3))
                         ((vj) (@finish_ok_json vj (list FileWrite) $2)))))))))))
       ("status"
         (let ((state_d (@flag_val rest 0 "--state-dir" "."))
               (pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
               (pop_b (match (fs_read pop_p) ((_) b"") ((b) b)))
               (st_b (match (fs_read (@path_join state_d ".baifai-strain.json")) ((_) b"") ((b) b)))
-              (ss_b (match (fs_read (@path_join state_d ".baifai-session.json")) ((_) b"") ((b) b))))
+              (ss_b (@session_or_new state_d)))
           (match (@evolve_status pop_b st_b ss_b)
-            ((se) (@finish_err se "E_EVOLVE" $1 $2))
+            ((se) (@finish_err se "E_EVOLVE" $1 $2 $3))
             ((sj) (@finish_ok_json sj (list FileWrite) $2)))))
       ("propose"
         (let ((pos (@positional_args rest 0 (list S)))
               (gdir (get_or pos 0 ""))
               (repo (@flag_val rest 0 "--repo" "baifai-lang/baifai"))
-              (sub_pr (@list_has_str_loop rest 0 "--submit-pr"))
-              (dry (@list_has_str_loop rest 0 "--dry-run"))
-              (gpath (@path_join gdir "gene.json")))
-          (match (@read_file gpath)
-            ((e) (@finish_err e "E_IO" $1 $2))
-            ((raw_g)
-              (let ((jp (match (@json_parse raw_g) ((_) (tup (list JNode) -1)) ((p) p)))
-                    (pf (if (>= (.1 jp) 0) (@j_str_or (.0 jp) (.1 jp) "payload_file" "") ""))
-                    (pbytes (if (> (str_len pf) 0) (match (fs_read (@path_join gdir pf)) ((_) b"") ((b) b)) b""))
-                    (prov (if (> (bytes_len pbytes) 0)
-                            (match (@verify_total_proof_gate_bf pbytes) ((_) false) ((_) true))
-                            true)))
-                (match (@propose_gene raw_g pbytes prov (if (| sub_pr dry) repo "") true)
-                  ((pe) (@finish_err pe "E_GENE" $1 $2))
-                  ((pj) (@finish_ok_json pj (list FileWrite) $2))))))))
+              (dry (@has_flag rest 0 "--dry-run"))
+              (g (@load_one_gene gdir)))
+          (match g
+            ((e) (@finish_err e "E_GENE" $1 $2 $3))
+            ((gr)
+              (match (@propose_gene (.6 gr) (.5 gr) true repo dry)
+                ((pe) (@finish_err pe "E_GENE" $1 $2 $3))
+                ((pj) (@finish_ok_json pj (list FileWrite) $2)))))))
       ("report"
         (let ((pos (@positional_args rest 0 (list S)))
               (mod_p (get_or pos 0 ""))
               (submitter (@flag_val rest 0 "--submitter" "local-agent"))
-              (fit (@flag_val rest 0 "--fit" "optimal"))
+              (fit (case (@flag_val rest 0 "--fit" "optimal") ("minor-friction" "minor_friction") ("friction-encountered" "friction_encountered") ("regression-or-defect" "regression_or_defect") (_ "optimal")))
               (fcat (@flag_val rest 0 "--friction-category" ""))
               (fnode (@flag_val rest 0 "--friction-node" ""))
               (cf_arg (@flag_val rest 0 "--counterfactual" ""))
@@ -2344,40 +2665,35 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (sk_p (@flag_val rest 0 "--signing-key" ""))
               (state_d (@flag_val rest 0 "--state-dir" "."))
               (out_p (@flag_val rest 0 "--out" ""))
-              (do_sub (| (@list_has_str_loop rest 0 "--submit") (@list_has_str_loop rest 0 "--dry-run")))
+              (do_sub (| (@has_flag rest 0 "--submit") (@has_flag rest 0 "--dry-run")))
               (repo (@flag_val rest 0 "--repo" "baifai-lang/baifai")))
           (match (@read_file mod_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((mod_b)
-              (let ((sess_b (match (fs_read (@path_join state_d ".baifai-session.json"))
-                              ((_) (str_to_bytes "{\"strain_id\":\"main@2.0.0\",\"assemble_or_patch_attempts\":1,\"failed_check_attempts\":0,\"total_vm_steps\":500}"))
-                              ((b) b)))
-                    (cf_s (if (@str_starts_with cf_arg "@")
-                            (match (fs_read (@s_slice cf_arg 1 (str_len cf_arg))) ((_) "null") ((b) (match (bytes_to_str b) ((_) "null") ((s) s))))
-                            (if (> (str_len cf_arg) 0) cf_arg "null")))
-                    (ex_s (if (@str_starts_with ex_arg "@")
-                            (match (fs_read (@s_slice ex_arg 1 (str_len ex_arg))) ((_) "[]") ((b) (match (bytes_to_str b) ((_) "[]") ((s) s))))
-                            (if (> (str_len ex_arg) 0) ex_arg "[]")))
+              (match (@report_inputs mod_b state_d (@flag_val rest 0 "--genes-dir" "genes") cf_arg ex_arg)
+                ((ie) (@finish_err ie "E_RECEIPT" $1 $2 $3))
+                ((in)
+              (let ((sess_b (.1 in)) (cf_s (.2 in)) (ex_s (.3 in))
                     (ass_j (str_concat
                              (@cat6 "{\"additional_proposals\":" ex_s
                                     ",\"counterfactual\":" cf_s
                                     ",\"fit_for_task\":" (@json_quote fit))
                              (@cat5 ",\"friction_category\":" (if (> (str_len fcat) 0) (@json_quote fcat) "null")
                                     ",\"friction_node_id\":" (if (> (str_len fnode) 0) (@json_quote fnode) "null") "}"))))
-                (match (@build_receipt mod_b sess_b submitter (str_to_bytes ass_j) "" "" do_sub repo)
-                  ((re) (@finish_err re "E_RECEIPT" $1 $2))
+                (match (@build_receipt (.0 in) sess_b submitter (str_to_bytes ass_j) "" "" do_sub repo)
+                  ((re) (@finish_err re "E_RECEIPT" $1 $2 $3))
                   ((rj0)
                     (let ((signed_res
                             (if (== (str_len sk_p) 0)
                               (ok (+ S S) rj0)
-                              (@sign_receipt_with_key mod_b sess_b submitter (str_to_bytes ass_j) do_sub sk_p repo rj0))))
+                              (@sign_receipt_with_key (.0 in) sess_b submitter (str_to_bytes ass_j) do_sub sk_p repo rj0))))
                       (match signed_res
-                        ((se) (@finish_err se "E_CRYPTO" $1 $2))
+                        ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                         ((rj)
                           (let ((writes (if (> (str_len out_p) 0)
                                           (list FileWrite (tup out_p (str_to_bytes (str_concat (@json_reformat rj true) "\n"))))
                                           (list FileWrite))))
-                            (@finish_ok_json rj writes $2))))))))))))
+                            (@finish_ok_json rj writes $2))))))))))))))
       ("quarantine"
         (let ((root_d (@flag_val rest 0 "--root" "."))
               (pr_br (@flag_val rest 0 "--pr-branch" ""))
@@ -2386,27 +2702,27 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (shim_b (match (fs_read (@path_join root_d "runtime/baifai_shim.c")) ((_) b"") ((b) b)))
               (shim_s (match (bytes_to_str shim_b) ((_) "") ((s) s))))
           (match (@read_file (@path_join root_d "evolution/population.json"))
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (match (@read_file (@path_join root_d "evolution/meta_manifest.json"))
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((mm_b)
                   (match (@load_genes_catalog (@path_join root_d "genes"))
-                    ((ge) (@finish_err ge "E_GENE" $1 $2))
+                    ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
                     ((cat)
                       (match (@verify_pop_manifest_sigs_map pop_b)
-                        ((se) (@finish_err se "E_CRYPTO" $1 $2))
+                        ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                         ((smap)
                           (let ((msig_ok (match (@verify_manifest_sigs pop_b (.1 cat) "" true smap)
                                            ((_) false) ((_) true))))
                             (match (@collect_all_epoch_receipts_loop root_d rfiles 0 (list S) true)
-                              ((re) (@finish_err re "E_RECEIPT" $1 $2))
+                              ((re) (@finish_err re "E_RECEIPT" $1 $2 $3))
                               ((recs)
                                 (match (@resolve_configured_compiler)
-                                  ((ce) (@finish_err ce "E_IO" $1 $2))
+                                  ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                                   ((comp_bf)
                                     (match (@build_meta_capsules_bundle mm_b comp_bf)
-                                      ((me) (@finish_err me "E_META" $1 $2))
+                                      ((me) (@finish_err me "E_META" $1 $2 $3))
                                       ((mcaps_b)
                                         (let ((csha (@sha256_hex comp_bf))
                                               (pop_s (match (bytes_to_str pop_b) ((_) "{}") ((s) s)))
@@ -2430,7 +2746,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                                                               ",\"repo_files\":" (@j_encode_str_arr rfiles)
                                                               (str_concat ",\"shim_c_source\":" (@cat3 (@json_quote shim_s) ",\"zero_rust_mode\":true" "}")))))))
                                           (match (@quarantine_audit (str_to_bytes q_j))
-                                            ((qe) (@finish_err qe "E_QUARANTINE" $1 $2))
+                                            ((qe) (@finish_err qe "E_QUARANTINE" $1 $2 $3))
                                             ((qj)
                                               (if $1
                                                 (@finish_ok_json qj (list FileWrite) $2)
@@ -2441,16 +2757,16 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (res_p (get_or pos 1 ""))
               (pop_p (@flag_val rest 0 "--population" "")))
           (match (@verified_pop_sha pop_p)
-            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2))
+            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2 $3))
             ((psha)
               (match (@read_file plan_p)
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((plan_b)
                   (match (@read_file res_p)
-                    ((e) (@finish_err e "E_IO" $1 $2))
+                    ((e) (@finish_err e "E_IO" $1 $2 $3))
                     ((res_b)
                       (match (@benchmark_compare plan_b res_b psha)
-                        ((be) (@finish_err be "E_BENCHMARK" $1 $2))
+                        ((be) (@finish_err be "E_BENCHMARK" $1 $2 $3))
                         ((bj) (@finish_ok_json bj (list FileWrite) $2)))))))))))
       ("assess"
         (let ((pos (@positional_args rest 0 (list S)))
@@ -2458,32 +2774,32 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (root_p (get_or pos 1 ""))
               (pop_p (@flag_val rest 0 "--population" "")))
           (match (@verified_pop_sha pop_p)
-            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2))
+            ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2 $3))
             ((psha)
               (match (@read_file study_p)
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((study_b)
                   (match (@load_study_trials_bundle study_b root_p)
-                    ((te) (@finish_err te "E_BENCHMARK" $1 $2))
+                    ((te) (@finish_err te "E_BENCHMARK" $1 $2 $3))
                     ((trials_b)
                       (match (@benchmark_assess study_b trials_b psha)
-                        ((ae) (@finish_err ae "E_BENCHMARK" $1 $2))
+                        ((ae) (@finish_err ae "E_BENCHMARK" $1 $2 $3))
                         ((aj) (@finish_ok_json aj (list FileWrite) $2)))))))))))
       ("score"
         (let ((pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
               (rec_p (@flag_val rest 0 "--receipts" ""))
               (out_p (@flag_val rest 0 "--out" ""))
-              (auto_p (@list_has_str_loop rest 0 "--auto-promote"))
+              (auto_p (@has_flag rest 0 "--auto-promote"))
               (sk_p (@flag_val rest 0 "--signing-key" "")))
           (match (@read_file pop_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (let ((was_signed (@pop_has_signatures pop_b)))
                 (match (@load_receipts_bundle rec_p)
-                  ((re) (@finish_err re "E_RECEIPT_PARSE" $1 $2))
+                  ((re) (@finish_err re "E_RECEIPT_PARSE" $1 $2 $3))
                   ((rb)
                     (match (@score_epoch pop_b (.0 rb) auto_p (.1 rb))
-                      ((se) (@finish_err se "E_EVOLVE" $1 $2))
+                      ((se) (@finish_err se "E_EVOLVE" $1 $2 $3))
                       ((sj)
                         (let ((upd_s (@extract_json_field_raw sj "updated_population" "{}"))
                               (rep_s (@extract_json_field_raw sj "report" "{}"))
@@ -2491,10 +2807,10 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                                           (@run_promotion_gate (str_to_bytes upd_s))
                                           (ok (+ S S) "{}"))))
                           (match gate_chk
-                            ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2))
+                            ((ge) (@finish_err ge "E_EVOLUTION_GATE" $1 $2 $3))
                             ((_)
                               (match (@save_population_update (str_to_bytes upd_s) pop_p out_p sk_p was_signed)
-                                ((we) (@finish_err we "E_UNSIGNED_UPDATE" $1 $2))
+                                ((we) (@finish_err we "E_UNSIGNED_UPDATE" $1 $2 $3))
                                 ((wp)
                                   (let ((out_j (@json_obj_set_raw rep_s "population_written" (if (.0 wp) "true" "false"))))
                                     (@finish_ok_json out_j (.1 wp) $2))))))))))))))))
@@ -2506,19 +2822,19 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (out_p (@flag_val rest 0 "--out" ""))
               (sk_p (@flag_val rest 0 "--signing-key" "")))
           (match (@read_file pop_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (let ((was_signed (@pop_has_signatures pop_b)))
                 (match (@load_genes_catalog genes_d)
-                  ((ge) (@finish_err ge "E_GENE" $1 $2))
+                  ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
                   ((cat)
                     (match (@recombine_population pop_b (.1 cat) min_wp max_n)
-                      ((re) (@finish_err re "E_EVOLVE" $1 $2))
+                      ((re) (@finish_err re "E_EVOLVE" $1 $2 $3))
                       ((rj)
                         (let ((upd_s (@extract_json_field_raw rj "updated_population" "{}"))
                               (rep_s (@extract_json_field_raw rj "report" "{}")))
                           (match (@save_population_update (str_to_bytes upd_s) pop_p out_p sk_p was_signed)
-                            ((we) (@finish_err we "E_UNSIGNED_UPDATE" $1 $2))
+                            ((we) (@finish_err we "E_UNSIGNED_UPDATE" $1 $2 $3))
                             ((wp)
                               (let ((out_j (@json_obj_set_raw rep_s "population_written" (if (.0 wp) "true" "false"))))
                                 (@finish_ok_json out_j (.1 wp) $2))))))))))))))
@@ -2529,26 +2845,26 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
               (genes_d (@flag_val rest 0 "--genes-dir" "genes")))
           (match (@read_file rec_p)
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((rec_b)
               (match (@read_file mod_p)
-                ((e) (@finish_err e "E_IO" $1 $2))
+                ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((mod_b)
                   (match (@read_file pop_p)
-                    ((e) (@finish_err e "E_IO" $1 $2))
+                    ((e) (@finish_err e "E_IO" $1 $2 $3))
                     ((pop_b)
                       (match (@load_genes_catalog genes_d)
-                        ((ge) (@finish_err ge "E_GENE" $1 $2))
+                        ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
                         ((cat)
                           (match (@verify_pop_manifest_sigs_map pop_b)
-                            ((se) (@finish_err se "E_CRYPTO" $1 $2))
+                            ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                             ((smap)
                               (match (@verify_manifest_sigs pop_b (.1 cat) "" true smap)
-                                ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2))
+                                ((ve) (@finish_err ve "E_SUPPLY_CHAIN" $1 $2 $3))
                                 ((_)
                                   (let ((rsig_ok (@verify_receipt_sig_one rec_b)))
-                                    (match (@replay_receipt rec_b mod_b pop_b (.1 cat) true rsig_ok 500)
-                                      ((re) (@finish_err re "E_RECEIPT" $1 $2))
+                                    (match (@replayed rec_b mod_b pop_b cat rsig_ok)
+                                      ((re) (@finish_err re "E_RECEIPT" $1 $2 $3))
                                       ((rj) (@finish_ok_json rj (list FileWrite) $2))))))))))))))))))
       ("cluster"
         (let ((pop_p (@flag_val rest 0 "--population" ""))
@@ -2558,20 +2874,20 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (out_bkl (@flag_val rest 0 "--out-backlog" ""))
               (pop_res (if (> (str_len pop_p) 0) (@read_file pop_p) (ok (+ S Bytes) b""))))
           (match pop_res
-            ((e) (@finish_err e "E_IO" $1 $2))
+            ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (let ((pop_chk (@verify_pop_if_nonempty pop_b)))
                 (match pop_chk
-                  ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2))
+                  ((pe) (@finish_err pe "E_SUPPLY_CHAIN" $1 $2 $3))
                   ((_)
                     (match (@load_genes_catalog genes_d)
-                      ((ge) (@finish_err ge "E_GENE" $1 $2))
+                      ((ge) (@finish_err ge "E_GENE" $1 $2 $3))
                       ((cat)
                         (match (@load_receipts_bundle rec_p)
-                          ((re) (@finish_err re "E_RECEIPT_PARSE" $1 $2))
+                          ((re) (@finish_err re "E_RECEIPT_PARSE" $1 $2 $3))
                           ((rb)
                             (match (@cluster_friction (.0 rb) (.1 cat) pop_b min_id (.1 rb))
-                              ((ce) (@finish_err ce "E_EVOLVE" $1 $2))
+                              ((ce) (@finish_err ce "E_EVOLVE" $1 $2 $3))
                               ((cj)
                                 (let ((doc_s (@extract_json_field_raw cj "feedback_backlog_doc" "{}"))
                                       (writes (if (> (str_len out_bkl) 0)
@@ -2582,7 +2898,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                                       (rej_s (@extract_json_field_raw cj "rejected_by_population" "0"))
                                       (clean_j (@cat6 "{\"backlog\":" bkl_s ",\"clusters\":" clusters_s ",\"rejected_by_population\":" (str_concat rej_s "}"))))
                                   (@finish_ok_json clean_j writes $2)))))))))))))))
-      (_ (@finish_err (@cat3 "unknown evolve subcommand '" sub "'") "E_CLI" $1 $2))))
+      (_ (@finish_err (@cat3 "unknown evolve subcommand '" sub "'") "E_CLI" $1 $2 $3))))
 
 ; ============================================================================
 ; 8. Stateful In-Memory Speculative JSON-RPC Daemon (`serve_init` & `serve_line`)
@@ -2940,120 +3256,399 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                         (_ (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC_METHOD" (@cat3 "unknown daemon method '" meth "'"))))))))))))))))
 
 ; ============================================================================
-; 9. CLI Argument Parsing, `cli_main` Router & Embedded Self-Tests
+; 9. What Each Command Takes, `cli_main` & Embedded Self-Tests
 ; ============================================================================
 
-fn is_value_flag(S)->B:
+; The commands of the group $0: "" is the program itself, and the name of any other group ends in a space.
+fn commands(S)->[S]:
   (case $0
-    (("--guide" "--cache" "--population" "--genes-dir" "--channel" "--seed"
-      "--state-dir" "--trusted-pubkey" "--verify-binary" "--gene" "--link" "--guard"
-      "--targets" "--out" "--smt-solver" "--max-cases" "--max-steps" "--max-depth"
-      "--stage1" "--wire" "--corpus-dir" "--output-stage2" "--compiler"
-      "--html" "--addr" "--signing-key" "--submitter" "--fit" "--friction-category"
-      "--friction-node" "--counterfactual" "--additional-proposals" "--repo"
-      "--root" "--pr-branch" "--changed-file" "--receipts" "--min-win-prob"
-      "--max-new" "--min-identities" "--out-backlog" "--manifest" "--feedback"
-      "--plan" "--results") true)
-    (_ false))
+    ("" (list S "schema" "sync" "evolve" "assemble" "build-total" "bindgen" "compact" "check" "inspect" "holes" "verify" "run" "trace" "query"
+                "graph" "patch" "commit" "bootstrap" "self-build" "serve" "app-build" "app-serve"))
+    ("evolve " (list S "keygen" "gate" "sign-manifest" "verify-manifest" "status" "report" "propose" "quarantine" "compare" "assess" "score"
+                       "recombine" "replay" "cluster" "meta"))
+    ("evolve meta " (list S "verify" "backlog" "record" "promote"))
+    (_ (list S)))
+
+; What the command $0 takes, as its help shows it. The arguments are checked against the same text. <A> has to be there, [--a] and [--a KIND] may be
+; left out, --a KIND without brackets has to be there, and what ends in "..." may be repeated. KIND is N for a whole number, X for a decimal one,
+; a|b for one of these words, FILE or DIR for a path, EFFECT=FN for a permission; anything else stands for any text.
+fn usage(S)->S:
+  (let ((cache " [--cache FILE] [--no-cache]") (genes " [--gene NAME]... [--genes-dir DIR]") (pop "[--population FILE]"))
+    (case $0
+      ("schema" "[--guide NAME] [--compact]")
+      ("sync" (str_concat pop " [--genes-dir DIR] [--channel adaptive|stable] [--seed N] [--state-dir DIR] [--trusted-pubkey HEX] [--allow-unsigned] [--verify-binary FILE] [--dry-run-attestation]"))
+      ("assemble" (@cat3 "<WIRE> <OUTPUT> [--allow-partial] [--verify] [--strict-total] [--guard EFFECT=FN]... [--link FILE]... [--verify-dirty]" genes cache))
+      ("build-total" (@cat3 "<WIRE> <OUTPUT> [--guard EFFECT=FN]... [--link FILE]... [--verify-dirty]" genes cache))
+      ("bindgen" (str_concat "<MODULE> --out DIR [--targets LIST]" cache))
+      ("compact" (str_concat "<MODULE> [--out FILE]" cache))
+      ("check" (str_concat "<MODULE> [--strict-total] [--guard EFFECT=FN]..." cache))
+      ("inspect" (str_concat "<MODULE> [--compact] [--source]" cache))
+      ("holes" (str_concat "<MODULE>" cache))
+      ("verify" (@cat3 "<MODULE> [--emit-smt2] [--smt-solver PROGRAM] [--max-cases N] [--require-proven] [--write-certs]" genes cache))
+      ("run" (str_concat "<MODULE> [--allow-io] [--allow-partial] [--trust-verified-contracts] [--trace] [--max-steps N] [--max-depth N]" cache))
+      ("trace" (str_concat "<MODULE> <TARGET> [--allow-io] [--allow-partial] [--trust-verified-contracts] [--max-steps N] [--max-depth N]" cache))
+      ("query" (str_concat "<MODULE> <TARGET>" cache))
+      ("graph" "<MODULE>")
+      ("patch" (str_concat "<MODULE> <TRANSACTION> <OUTPUT> [--allow-partial]" cache))
+      ("commit" (@cat3 "<MODULE> <TRANSACTION> <OUTPUT> [--verify] [--require-proven] [--run-affected] [--allow-io] [--allow-partial]" genes cache))
+      ("bootstrap" "[--stage1 FILE] [--seed FILE] [--wire FILE] [--corpus-dir DIR] [--output-stage2 FILE] [--max-steps N]")
+      ("self-build" "<WIRE> <OUTPUT> [--compiler FILE] [--allow-partial] [--cross-check] [--max-steps N]")
+      ("app-build" "<ENTRY> <OUT_DIR> [--fast] [--page-host FILE]")
+      ("app-serve" "<MODULE> --html FILE [--addr ADDRESS]")
+      ("evolve keygen" "--out FILE")
+      ("evolve gate" pop)
+      ("evolve sign-manifest" (str_concat pop " --signing-key FILE [--register-trusted-root] [--out FILE]"))
+      ("evolve verify-manifest" (str_concat pop " [--genes-dir DIR] [--trusted-pubkey HEX]"))
+      ("evolve status" (str_concat pop " [--state-dir DIR]"))
+      ("evolve report" "<MODULE> [--submitter NAME] [--fit optimal|minor-friction|friction-encountered|regression-or-defect] [--friction-category TEXT] [--friction-node TEXT] [--counterfactual JSON] [--additional-proposals JSON] [--signing-key FILE] [--state-dir DIR] [--genes-dir DIR] [--out FILE] [--submit] [--repo NAME] [--dry-run]")
+      ("evolve propose" "<GENE_DIR> [--repo NAME] [--submit-pr] [--dry-run]")
+      ("evolve quarantine" "[--root DIR] [--pr-branch NAME] [--changed-file NAME]...")
+      ("evolve compare" (str_concat "<PLAN> <RESULTS> " pop))
+      ("evolve assess" (str_concat "<STUDY> <ROOT> " pop))
+      ("evolve score" (str_concat pop " --receipts FILE [--out FILE] [--auto-promote] [--signing-key FILE]"))
+      ("evolve recombine" (str_concat pop " [--genes-dir DIR] [--min-win-prob X] [--max-new N] [--out FILE] [--signing-key FILE]"))
+      ("evolve replay" (str_concat "<RECEIPT> <MODULE> [--genes-dir DIR] " pop))
+      ("evolve cluster" (str_concat pop " --receipts FILE [--min-identities N] [--genes-dir DIR] [--out-backlog FILE]"))
+      ("evolve meta verify" "[--manifest FILE]")
+      ("evolve meta backlog" "[--manifest FILE] [--feedback FILE]")
+      ("evolve meta record" "<OBSERVATION> [--manifest FILE] [--feedback FILE] [--out FILE]")
+      ("evolve meta promote" (str_concat "<CAPSULE> <CANDIDATE> --plan FILE --results FILE [--manifest FILE] [--out FILE] " pop))
+      (_ "")))
+
+fn usage_line(S)->S:(@cat5 "baifai " $0 " " (@usage $0) "\n")
+
+fn usage_lines([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((c)
+      (let ((name (str_concat $2 c)) (inner (@commands (str_concat name " "))))
+        (@usage_lines $0 (+ $1 1) $2 (@cat3 $3 "  " (if (== (list_len inner) 0) (@usage_line name) (@cat3 "baifai " name " COMMAND\n")))))))
+
+; the help of a command, or of a group
+fn help(S)->S:
+  (let ((inner (@commands $0)))
+    (if (== (list_len inner) 0)
+      (@cat3 "Usage: " (@usage_line $0) "\nWith every command: [--json] [--pretty] [--ai-brief]\n")
+      (@cat3 (if (== $0 "") "baifai 2.0.0: compiler, prover and machine for the BAIFAI language\n\n" "")
+             (@usage_lines inner 0 $0 "Commands:\n")
+             "\nWith every command: [--json] [--pretty] [--ai-brief]\n")))
+
+; what is wrong with the arguments of the command $1
+fn usage_error(S S)->CliOut:
+  (tup 2 (list FileWrite) "" (@cat5 "error: " $0 "\n\n" (if (== (list_len (@commands $1)) 0) (str_concat "Usage: " (@usage_line $1)) "") "For more information, try '--help'.\n"))
+
+; (the arguments that have to be there, the options with the KIND of their value, the options that have to be there)
+type Takes = (* [S] {S S} [S])
+
+; reads a usage text, split into words
+fn takes_loop([S] I Takes)->Takes ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $2)
+    ((w)
+      (let ((n (str_len w)) (next (get_or $0 (+ $1 1) "")) (end (@find_byte_loop (str_to_bytes next) 0 (str_len next) 93)))
+        (if (@str_starts_with w "<") (@takes_loop $0 (+ $1 1) (tup (list_push (.0 $2) w) (.1 $2) (.2 $2)))
+          (if (@str_starts_with w "--") (@takes_loop $0 (+ $1 2) (tup (.0 $2) (map_put (.1 $2) w next) (list_push (.2 $2) w)))
+            (if (== n 0) (@takes_loop $0 (+ $1 1) $2)
+              (if (== (@b_at (str_to_bytes w) (- n 1)) 93)
+                (@takes_loop $0 (+ $1 1) (tup (.0 $2) (map_put (.1 $2) (@s_slice w 1 (- n 1)) "") (.2 $2)))
+                (@takes_loop $0 (+ $1 2)
+                  (tup (.0 $2) (map_put (.1 $2) (@s_slice w 1 n) (str_concat (@s_slice next 0 end) (@s_slice next (+ end 1) (str_len next)))) (.2 $2))))))))))
+
+fn takes(S)->Takes:
+  (let ((none (map_put (map_put (map_put (map_new S S) "--json" "") "--pretty" "") "--ai-brief" "")))
+    (@takes_loop (@str_split_char (@usage $0) 32) 0 (tup (list S) none (list S))))
+
+fn zeros_end(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (if (>= $1 (bytes_len $0)) $1 (if (== (@b_at $0 $1) 48) (@zeros_end $0 (+ $1 1)) $1))
+
+; The digits of the whole number $0, which fits in 64 bits. A limit above the largest number of BAIFAI means that number; $1: a seed, of which every bit counts.
+fn whole_number(S B)->(+ S S):
+  (let ((bs (str_to_bytes $0)) (n (bytes_len bs)) (at (if (== (@b_at bs 0) 43) 1 0)))
+    (if (>= at n) (err "expected a whole number")
+      (match (@parse_u64_loop bs at n 0)
+        ((_) (err "expected a whole number"))
+        ((_)
+          (let ((z (@zeros_end bs at)) (d (if (>= z n) b"30" (@b_slice bs z n))) (k (bytes_len d)) (most (str_to_bytes "9223372036854775807")))
+            (if (| (> k 20) (& (== k 20) (@bytes_lt_loop (str_to_bytes "18446744073709551615") d 0))) (err "number too large")
+              (if (& (! $1) (| (> k 19) (& (== k 19) (@bytes_lt_loop most d 0)))) (ok "9223372036854775807")
+                (ok (@s_slice $0 (- n k) n)))))))))
+
+fn is_decimal(Bytes I B B)->B ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (if (>= $1 (bytes_len $0)) $2
+    (let ((c (@b_at $0 $1)))
+      (if (& (>= c 48) (<= c 57)) (@is_decimal $0 (+ $1 1) true $3)
+        (if (& (== c 46) (! $3)) (@is_decimal $0 (+ $1 1) $2 true)
+          (if (& (== $1 0) (| (== c 43) (== c 45))) (@is_decimal $0 1 $2 $3) false)))))
+
+; the value $1 of the option $2 of the kind $0, as the commands expect it
+fn checked_value(S S S)->(+ S S):
+  (let ((wrong (@cat5 "invalid value '" $1 "' for '" $2 "': ")))
+    (case $0
+      ("N" (match (@whole_number $1 (== $2 "--seed")) ((e) (err (str_concat wrong e))) ((v) (ok v))))
+      ("X" (if (@is_decimal (str_to_bytes $1) 0 false false) (ok $1) (err (str_concat wrong "expected a decimal number"))))
+      (("FILE" "DIR") (if (== $1 "") (err (@cat3 "a value is required for '" $2 "'")) (ok $1)))
+      ("EFFECT=FN" (match (@guards_loop (list S $1) 0 (list (* S S))) ((e) (err e)) ((_) (ok $1))))
+      (_ (if (& (@str_contains $0 "|") (! (@list_has_str_loop (@str_split_char $0 124) 0 $1))) (err (@cat3 wrong "expected " $0)) (ok $1)))))
+
+; (options as --a or --a=VALUE, the other arguments, the names of the options)
+type Given = (* [S] [S] {S B})
+
+; Reads the arguments $0 from $1 on. No text for a mistake: the help is asked for.
+fn given_loop([S] I Takes Given)->(+ S Given) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (ok $3))
+    ((a)
+      (if (| (== a "--help") (== a "-h")) (err "")
+        (if (== a "--") (@given_rest $0 (+ $1 1) $2 $3)
+          (if (| (== a "-") (! (@str_starts_with a "-")))
+            (if (== a "") (err "an argument is empty")
+              (if (>= (list_len (.1 $3)) (list_len (.0 $2))) (err (@cat3 "unexpected argument '" a "' found"))
+                (@given_loop $0 (+ $1 1) $2 (tup (.0 $3) (list_push (.1 $3) a) (.2 $3)))))
+            (let ((eq (@split_eq_flag a)) (name (.1 eq)))
+              (match (map_get (.1 $2) name)
+                ((_) (err (@cat3 "unexpected argument '" name "' found")))
+                ((k)
+                  (let ((many (@str_ends_with k "...")) (kind (if many (@s_slice k 0 (- (str_len k) 3)) k)) (seen (map_put (.2 $3) name true)))
+                    (if (& (! many) (== (get_or (.2 $3) name false) true)) (err (@cat3 "the argument '" name "' cannot be used multiple times"))
+                      (if (== kind "")
+                        (if (.0 eq) (err (@cat5 "unexpected value '" (.2 eq) "' for '" name "' found"))
+                          (@given_loop $0 (+ $1 1) $2 (tup (list_push (.0 $3) name) (.1 $3) seen)))
+                        (let ((v (if (.0 eq) (.2 eq) (get_or $0 (+ $1 1) "--"))) (used (if (.0 eq) 1 2)))
+                          (if (& (! (.0 eq)) (& (@str_starts_with v "-") (!= v "-"))) (err (@cat3 "a value is required for '" name "'"))
+                            (match (@checked_value kind v name)
+                              ((e) (err e))
+                              ((x) (@given_loop $0 (+ $1 used) $2 (tup (list_push (.0 $3) (@cat3 name "=" x)) (.1 $3) seen)))))))))))))))))
+
+; the arguments after "--", none of which is an option
+fn given_rest([S] I Takes Given)->(+ S Given) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (ok $3))
+    ((a) (if (>= (list_len (.1 $3)) (list_len (.0 $2))) (err (@cat3 "unexpected argument '" a "' found"))
+           (@given_rest $0 (+ $1 1) $2 (tup (.0 $3) (list_push (.1 $3) a) (.2 $3))))))
+
+fn missing_options([S] I {S B} S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) $3) ((o) (@missing_options $0 (+ $1 1) $2 (if (get_or $2 o false) $3 (@cat3 $3 "\n  " o)))))
+
+; what the command $0 with the arguments $2 lacks, or which options exclude each other
+fn incomplete(S Takes Given)->S:
+  (let ((seen (.2 $2)) (n (list_len (.1 $2))) (args (@join_strs (@tail_args (.0 $1) (if (> n (list_len (.0 $1))) 0 n) (list S)) 0 "\n  " ""))
+        (lacks (str_concat (if (== args "") "" (str_concat "\n  " args)) (@missing_options (.2 $1) 0 seen "")))
+        (compact (get_or seen "--compact" false)))
+    (if (!= lacks "") (str_concat "the following required arguments were not provided:" lacks)
+      (if (& compact (get_or seen "--source" false)) "the argument '--source' cannot be used with '--compact'"
+        (if (& compact (get_or seen "--guide" false)) "the argument '--compact' cannot be used with '--guide'"
+          (if (& (get_or seen "--guard" false) (& (!= $0 "build-total") (! (get_or seen "--strict-total" false)))) "--guard needs --strict-total" "")))))
+
+; An option that the program knows and cannot act on is refused, because its user counts on what it does.
+fn unavailable({S B})->S:
+  (if (get_or $0 "--smt-solver" false) "--smt-solver is not available: this program starts no other program. --emit-smt2 prints the queries for a solver"
+    (if (get_or $0 "--verify-binary" false) "--verify-binary is not available: this program starts no other program, and the attestation is checked with gh"
+      (if (get_or $0 "--page-host" false) "--page-host is not available in this program yet"
+        (if (& (! (get_or $0 "--dry-run" false)) (| (get_or $0 "--submit-pr" false) (get_or $0 "--submit" false)))
+          "sending to GitHub is not available: this program starts no other program, and it is done with gh. --dry-run shows what would be sent" ""))))
+
+; Finds the command in $0 from $1 on, in the group $2, after the options $3: (its name, where its arguments start, those options).
+; Without one, the answer to give instead.
+fn command_loop([S] I S [S])->(+ CliOut (* S I [S])) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (err (tup 2 (list FileWrite) "" (@help $2))))
+    ((a)
+      (case a
+        (("--json" "--pretty" "--ai-brief")
+          (if (@list_has_str_loop $3 0 a) (err (@usage_error (@cat3 "the argument '" a "' cannot be used multiple times") $2))
+            (@command_loop $0 (+ $1 1) $2 (list_push $3 a))))
+        (("--help" "-h") (err (tup 0 (list FileWrite) (@help $2) "")))
+        ("help" (err (@help_loop $0 (+ $1 1) $2)))
+        (_
+          (if (& (== $2 "") (| (== a "--version") (== a "-V"))) (err (tup 0 (list FileWrite) "baifai 2.0.0\n" ""))
+            (if (@str_starts_with a "-") (err (@usage_error (@cat3 "unexpected argument '" a "' found") $2))
+              (if (! (@list_has_str_loop (@commands $2) 0 a)) (err (@usage_error (@cat3 "unrecognized subcommand '" a "'") $2))
+                (let ((name (str_concat $2 a)) (group (str_concat name " ")))
+                  (if (> (list_len (@commands group)) 0) (@command_loop $0 (+ $1 1) group $3)
+                    (ok (tup name (+ $1 1) $3)))))))))))
+
+; the help for the command that the words of $0 from $1 on name, in the group $2
+fn help_loop([S] I S)->CliOut ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (tup 0 (list FileWrite) (@help $2) ""))
+    ((a)
+      (if (! (@list_has_str_loop (@commands $2) 0 a)) (@usage_error (@cat3 "unrecognized subcommand '" a "'") $2)
+        (let ((name (str_concat $2 a)) (group (str_concat name " ")))
+          (@help_loop $0 (+ $1 1) (if (> (list_len (@commands group)) 0) group name))))))
 
 fn split_eq_flag(S)->(* B S S):
-  (let ((bs (str_to_bytes $0))
-        (ix (@find_byte_loop bs 0 (bytes_len bs) 61)))
-    (if (| (== (@str_starts_with $0 "--") false) (< ix 2))
-      (tup false $0 "")
-      (tup true (@s_slice $0 0 ix) (@s_slice $0 (+ ix 1) (bytes_len bs)))))
+  (let ((bs (str_to_bytes $0)) (ix (@find_byte_loop bs 0 (bytes_len bs) 61)))
+    (if (< ix 0) (tup false $0 "") (tup true (@s_slice $0 0 ix) (@s_slice $0 (+ ix 1) (bytes_len bs)))))
+
+; The commands get their arguments as (@command_args): options as --a or --a=VALUE, then "--", then the rest.
+fn has_flag([S] I S)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) false) ((a) (if (== a "--") false (if (== a $2) true (@has_flag $0 (+ $1 1) $2)))))
 
 fn flag_val([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) $3
-    (let ((a (get_or $0 $1 "")))
-      (if (== a $2)
-        (if (< (+ $1 1) (list_len $0)) (get_or $0 (+ $1 1) $3) $3)
-        (let ((eq (@split_eq_flag a)))
-          (if (& (.0 eq) (== (.1 eq) $2)) (.2 eq)
-            (@flag_val $0 (+ $1 1) $2 $3))))))
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((a) (if (== a "--") $3 (let ((eq (@split_eq_flag a))) (if (& (.0 eq) (== (.1 eq) $2)) (.2 eq) (@flag_val $0 (+ $1 1) $2 $3))))))
 
-fn flag_vals([S] I S [S])->[S] ? (>= $1 0) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $3
-    (let ((a (get_or $0 $1 "")))
-      (if (== a $2)
-        (if (< (+ $1 1) (list_len $0))
-          (@flag_vals $0 (+ $1 2) $2 (list_push $3 (get_or $0 (+ $1 1) "")))
-          $3)
-        (let ((eq (@split_eq_flag a)))
-          (if (& (.0 eq) (== (.1 eq) $2))
-            (@flag_vals $0 (+ $1 1) $2 (list_push $3 (.2 eq)))
-            (@flag_vals $0 (+ $1 1) $2 $3))))))
+fn flag_vals([S] I S [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $3)
+    ((a) (if (== a "--") $3
+           (let ((eq (@split_eq_flag a))) (@flag_vals $0 (+ $1 1) $2 (if (& (.0 eq) (== (.1 eq) $2)) (list_push $3 (.2 eq)) $3))))))
 
-fn positional_args([S] I [S])->[S] ? (>= $1 0) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $2
-    (let ((a (get_or $0 $1 "")))
-      (if (== a "--")
-        (@tail_args $0 (+ $1 1) $2)
-        (if (| (== a "-") (== (@str_starts_with a "-") false))
-          (@positional_args $0 (+ $1 1) (list_push $2 a))
-          (let ((eq (@split_eq_flag a)))
-            (if (.0 eq)
-              (@positional_args $0 (+ $1 1) $2)
-              (if (@is_value_flag a)
-                (@positional_args $0 (+ $1 2) $2)
-                (@positional_args $0 (+ $1 1) $2))))))))
+fn positional_args([S] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) $2) ((a) (if (== a "--") (@tail_args $0 (+ $1 1) $2) (@positional_args $0 (+ $1 1) $2))))
 
 fn tail_args([S] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
     (@tail_args $0 (+ $1 1) (list_push $2 (get_or $0 $1 ""))))
 
-fn strip_globals_loop([S] I B B B [S])->(* B B B [S]) ? (>= $1 0) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup $2 $3 $4 $5)
-    (let ((a (get_or $0 $1 "")))
-      (if (== a "--json") (@strip_globals_loop $0 (+ $1 1) true $3 $4 $5)
-        (if (== a "--pretty") (@strip_globals_loop $0 (+ $1 1) $2 true $4 $5)
-          (if (== a "--ai-brief") (@strip_globals_loop $0 (+ $1 1) $2 $3 true $5)
-            (if (== a "--no-cache") (@strip_globals_loop $0 (+ $1 1) $2 $3 $4 $5)
-              (if (== a "--cache") (@strip_globals_loop $0 (+ $1 2) $2 $3 $4 $5)
-                (@strip_globals_loop $0 (+ $1 1) $2 $3 $4 (list_push $5 a)))))))))
+; $0: the name of the command and, after a space, that of the command in the group
+fn command_args(S Given)->[S]:
+  (@tail_args (.1 $1) 0 (list_push (@tail_args (.0 $1) 0 (@tail_args (@str_split_char $0 32) 1 (list S))) "--"))
 
-fn help_text()->S:
-  (str_concat
-    "baifai 2.0.0 - Zero-Rust AI-native Flat-SSA, SMT-verified, self-evolving binary language toolchain\n\n"
-    "Commands: schema, sync, evolve, assemble, build-total, bindgen, compact, check, inspect, holes, verify, run, trace, query, graph, patch, commit, bootstrap, self-build, serve, app-build, app-serve\n")
+; the command $0 with the arguments $1; $2: the answer as JSON, $3: on many lines, $4: with short diagnostics
+fn run_command(S [S] B B B)->CliOut eff(fs.read net rand):
+  (case $0
+    ("schema"      (@cmd_schema $1 $2 $3 $4))
+    ("sync"        (@cmd_sync $1 $2 $3 $4))
+    ("assemble"    (@cmd_assemble_core $1 $2 $3 $4 false))
+    ("build-total" (@cmd_assemble_core $1 $2 $3 $4 true))
+    ("bindgen"     (@cmd_bindgen $1 $2 $3 $4))
+    ("compact"     (@cmd_compact $1 $2 $3 $4))
+    ("check"       (@cmd_check $1 $2 $3 $4))
+    ("inspect"     (@cmd_inspect $1 $2 $3 $4))
+    ("holes"       (@cmd_holes $1 $2 $3 $4))
+    ("verify"      (@cmd_verify $1 $2 $3 $4))
+    ("run"         (@cmd_run $1 $2 $3 $4))
+    ("trace"       (@cmd_trace $1 $2 $3 $4))
+    ("query"       (@cmd_query $1 $2 $3 $4))
+    ("graph"       (@cmd_graph $1 $2 $3 $4))
+    ("patch"       (@cmd_patch_or_commit $1 $2 $3 $4 false))
+    ("commit"      (@cmd_patch_or_commit $1 $2 $3 $4 true))
+    ("bootstrap"   (@cmd_bootstrap $1 $2 $3 $4))
+    ("self-build"  (@cmd_self_build $1 $2 $3 $4))
+    ("serve"       (@usage_error "serve has to be the first argument" $0))
+    ("app-build"   (@cmd_app_build $1 $2 $3 $4))
+    ("app-serve"   (@cmd_app_serve $1 $2 $3 $4))
+    (_             (@cmd_evolve $1 $2 $3 $4)))
+
+; What a command did, for the session: (builds, refused builds, refuted functions, codes of the refusals, genes used, program or "", its bytes per node or -1, steps)
+type Did = (* I I I [S] [S] S I I)
+
+fn codes_loop([JNode] [I] I [S])->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2) ((_) $3) ((d) (@codes_loop $0 $1 (+ $2 1) (list_push $3 (@j_str_or $0 d "code" "")))))
+
+fn count_refuted([JNode] [I] I I)->I ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $3)
+    ((r)
+      (let ((c (@j_obj_field $0 r "certificate")))
+        (@count_refuted $0 $1 (+ $2 1) (if (& (>= c 0) (== (@j_str_or $0 c "status" "") "refuted")) (w+ $3 1) $3)))))
+
+; the genes whose tactics the proofs in the report $1 name, for `verify` with the arguments $0
+fn genes_of_proofs([S] S)->[S] eff(fs.read net):
+  (match (@resolve_active_genes (@flag_val $0 0 "--genes-dir" "genes") "." (@flag_vals $0 0 "--gene" (list S)))
+    ((_) (list S))
+    ((g) (@detect_exercised_genes_loop (.1 g) 0 (.0 g) "" $1 (list S))))
+
+; What the command $0 with the arguments $1 did, from its answer $2 in JSON. A command that did not get as far as a build did nothing.
+fn sum_steps([JNode] [I] I I)->I ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2) ((_) $3) ((t) (@sum_steps $0 $1 (+ $2 1) (sadd $3 (@j_int_or $0 t "steps" 0)))))
+
+fn what_was_done(S [S] S)->Did eff(fs.read net):
+  (let ((nothing (tup 0 0 0 (list S) (list S) "" -1 0)))
+    (match (@json_parse (str_to_bytes $2))
+      ((_) nothing)
+      ((p)
+        (let ((a (.0 p)) (r (.1 p)) (codes (@codes_loop a (@j_kids a r "diagnostics") 0 (list S))) (first (get_or codes 0 ""))
+              (checked (>= (@j_obj_field a r "status") 0)) (pid (@j_str_or a r "program_id" ""))
+              (early (| (== first "E_IO") (| (@str_starts_with first "E_GENE") (| (@str_starts_with first "E_SUPPLY") (| (== first "E_PARTIAL_MODULE") (== first "E_TOTAL_PARTIAL_FORBIDDEN"))))))
+              (nodes (@j_int_or a r "nodes" (@j_int_or a r "node_count" 0)))
+              (size (match (fs_read (get_or (@positional_args $1 0 (list S)) 0 (@flag_val $1 0 "--wire" "compiler/compiler.bf2.json"))) ((_) 0) ((b) (bytes_len b))))
+              (each (/ size (if (< nodes 1) 1 nodes))))
+          (case $0
+            ("verify" (tup 0 0 (@count_refuted a (@j_kids a r "reports") 0 0) (list S) (@genes_of_proofs $1 $2) "" -1 0))
+            ("run" (tup 0 0 0 (list S) (list S) "" -1 (@sum_steps a (@j_kids a r "tests") 0 0)))
+            (_
+              (if (@j_bool_or a r "success" false)
+                (case $0
+                  (("patch" "commit") (tup 1 0 0 (list S) (list S) pid -1 0))
+                  (_ (tup 1 0 0 (list S) (@j_obj_str_list a r "genes_exercised") pid each 0)))
+                (if early nothing
+                  (case $0
+                    (("patch" "commit") (if checked (tup 1 1 0 (list S) (list S) "" -1 0) nothing))
+                    ("build-total" (tup 1 1 0 (if checked codes (list S)) (list S) "" -1 0))
+                    ("assemble" (if (| checked (@has_flag $1 0 "--strict-total")) (tup 1 1 0 (if checked codes (list S)) (list S) "" -1 0)
+                                  (tup 1 0 (list_len codes) (list S) (list S) "" -1 0)))
+                    (_ (tup 1 1 0 codes (list S) "" -1 0)))))))))))
+
+fn count_codes(S [S] I)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $0)
+    ((c)
+      (let ((had (match (@json_parse (str_to_bytes $0)) ((_) 0) ((p) (@j_int_or (.0 p) (.1 p) c 0)))))
+        (@count_codes (@json_obj_set_raw $0 c (i64_to_str (w+ had 1))) $1 (+ $2 1)))))
+
+fn session_with(S Did)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) $0)
+    ((p)
+      (let ((a (.0 p)) (r (.1 p))
+            (s1 (@json_obj_set_raw $0 "assemble_or_patch_attempts" (i64_to_str (w+ (@j_int_or a r "assemble_or_patch_attempts" 0) (.0 $1)))))
+            (s2 (@json_obj_set_raw s1 "failed_check_attempts" (i64_to_str (w+ (@j_int_or a r "failed_check_attempts" 0) (.1 $1)))))
+            (s3 (@json_obj_set_raw s2 "counterexamples_caught_by_verify" (i64_to_str (w+ (@j_int_or a r "counterexamples_caught_by_verify" 0) (.2 $1)))))
+            (s4 (@json_obj_set_raw s3 "diagnostics_encountered" (@count_codes (@extract_json_field_raw $0 "diagnostics_encountered" "{}") (.3 $1) 0)))
+            (s5 (@json_obj_set_raw s4 "genes_exercised" (@j_encode_str_arr (@sort_unique_strs (@list_extend_unique (@j_obj_str_list a r "genes_exercised") (.4 $1) 0)))))
+            (s6 (if (== (.5 $1) "") s5 (@json_obj_set_raw s5 "last_program_id" (@json_quote (.5 $1)))))
+            (s7 (@json_obj_set_raw s6 "total_vm_steps" (i64_to_str (sadd (@j_int_or a r "total_vm_steps" 0) (.7 $1))))))
+        (if (< (.6 $1) 0) s7 (@json_obj_set_raw s7 "wire_bytes_per_node_avg" (i64_to_str (.6 $1)))))))
+
+; the session file as it was, or a new one for the strain that `sync` chose; none when neither is there
+fn current_session(S)->O<S> eff(fs.read):
+  (let ((strain (match (fs_read (@path_join $0 ".baifai-strain.json")) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s)))))
+        (fresh (@new_session (match (@json_parse (str_to_bytes strain)) ((_) "main@2.0.0") ((p) (@j_str_or (.0 p) (.1 p) "strain_id" "main@2.0.0")))
+                             (@extract_json_field_raw strain "active_genes" "[]"))))
+    (match (fs_read (@path_join $0 ".baifai-session.json"))
+      ((_) (if (== strain "") (none O<S>) (some fresh)))
+      ((b)
+        (match (bytes_to_str b)
+          ((_) (some fresh))
+          ((s) (match (@json_parse b)
+                 ((_) (some fresh))
+                 ((p) (some (if (< (@j_obj_field (.0 p) (.1 p) "strain_id") 0) fresh s)))))))))
+
+; the same, and an empty one for the first strain when there is none
+fn session_or_new(S)->Bytes eff(fs.read):
+  (str_to_bytes (match (@current_session $0) ((_) (@new_session "main@2.0.0" "[]")) ((s) s)))
+
+; Runs a command and notes in the session, if there is one, what it did. The note comes from the answer in JSON, so a session costs a second run
+; when the answer is wanted as text. Nothing is written before a command has ended.
+fn run_noted(S [S] B B B)->CliOut eff(fs.read net rand):
+  (match (case $0 (("assemble" "build-total" "verify" "run" "patch" "commit" "bootstrap" "self-build") (@current_session ".")) (_ (none O<S>)))
+    ((_) (@run_command $0 $1 $2 $3 $4))
+    ((session)
+      (let ((out (@run_command $0 $1 true false false))
+            (shown (if (& $2 (& (! $3) (! $4))) out (@run_command $0 $1 $2 $3 $4)))
+            (after (@session_text (@session_with session (@what_was_done $0 $1 (.2 out))))))
+        (tup (.0 shown) (list_push (.1 shown) (tup ".baifai-session.json" (str_to_bytes after))) (.2 shown) (.3 shown)))))
 
 fn cli_main([S])->CliOut eff(fs.read net rand):
-  (let ((g (@strip_globals_loop $0 1 false false false (list S)))
-        (json_out (.0 g))
-        (pretty (.1 g))
-        (ai_brief (.2 g))
-        (args (.3 g))
-        (cmd (get_or args 0 ""))
-        (rest (@tail_args args 1 (list S))))
-    (if (| (== cmd "--version") (== cmd "-V"))
-      (tup 0 (list FileWrite) "baifai 2.0.0\n" "")
-      (if (| (== (str_len cmd) 0) (| (== cmd "--help") (| (== cmd "-h") (== cmd "help"))))
-        (tup 0 (list FileWrite) (@help_text) "")
-        (if (@list_has_str_loop rest 0 "--help")
-          (tup 0 (list FileWrite) (@help_text) "")
-          (case cmd
-            ("schema"      (@cmd_schema rest json_out pretty ai_brief))
-            ("sync"        (@cmd_sync rest json_out pretty ai_brief))
-            ("evolve"      (@cmd_evolve rest json_out pretty ai_brief))
-            ("assemble"    (@cmd_assemble_core rest json_out pretty ai_brief false))
-            ("build-total" (@cmd_assemble_core rest json_out pretty ai_brief true))
-            ("bindgen"     (@cmd_bindgen rest json_out pretty ai_brief))
-            ("compact"     (@cmd_compact rest json_out pretty ai_brief))
-            ("check"       (@cmd_check rest json_out pretty ai_brief))
-            ("inspect"     (@cmd_inspect rest json_out pretty ai_brief))
-            ("holes"       (@cmd_holes rest json_out pretty ai_brief))
-            ("verify"      (@cmd_verify rest json_out pretty ai_brief))
-            ("run"         (@cmd_run rest json_out pretty ai_brief))
-            ("trace"       (@cmd_trace rest json_out pretty ai_brief))
-            ("query"       (@cmd_query rest json_out pretty ai_brief))
-            ("graph"       (@cmd_graph rest json_out pretty ai_brief))
-            ("patch"       (@cmd_patch_or_commit rest json_out pretty ai_brief false))
-            ("commit"      (@cmd_patch_or_commit rest json_out pretty ai_brief true))
-            ("bootstrap"   (@cmd_bootstrap rest json_out pretty ai_brief))
-            ("self-build"  (@cmd_self_build rest json_out pretty ai_brief))
-            ("app-build"   (@cmd_app_build rest json_out pretty ai_brief))
-            ("app-serve"   (@cmd_app_serve rest json_out pretty ai_brief))
-            (_ (@finish_err (@cat3 "unknown subcommand '" cmd "'") "E_CLI" json_out pretty)))))))
+  (match (@command_loop $0 1 "" (list S))
+    ((answer) answer)
+    ((c)
+      (let ((name (.0 c)) (need (@takes name)))
+        (match (@given_loop $0 (.1 c) need (tup (list S) (list S) (map_new S B)))
+          ((e) (if (== e "") (tup 0 (list FileWrite) (@help name) "") (@usage_error e name)))
+          ((g)
+            (let ((bad (@incomplete name need g))
+                  (json_out (| (get_or (.2 g) "--json" false) (@list_has_str_loop (.2 c) 0 "--json")))
+                  (pretty (| (get_or (.2 g) "--pretty" false) (@list_has_str_loop (.2 c) 0 "--pretty")))
+                  (ai_brief (| (get_or (.2 g) "--ai-brief" false) (@list_has_str_loop (.2 c) 0 "--ai-brief")))
+                  (cannot (@unavailable (.2 g)))
+                  (rest (@command_args name g)))
+              (if (!= bad "") (@usage_error bad name)
+                (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
+                  (@run_noted name rest json_out pretty ai_brief)))))))))
 
 test driver_json_and_codec_self_test:(do
   (assert (== (@path_dir "target/release/baifai") "target/release"))
@@ -3078,10 +3673,10 @@ test driver_json_and_codec_self_test:(do
 !use "vm_host.bf" *
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
 !use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
-!use "bindgen_app.bf" (@compute_bf_program_id @emit_app_bundle @emit_bindgen_files)
+!use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)
 !use "cli_core.bf" (@inspect_source_json @inspect_wire_json @patch_to_wire_json @schema_compact_json @schema_full_json @schema_guide_json)
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
-!use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @score_epoch @sync_select @verify_manifest @verify_manifest_sigs)
+!use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @score_epoch @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
 !use "verifier.bf" (@emit_smt2_json_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@check_bf_named_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)

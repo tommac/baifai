@@ -61,7 +61,8 @@ type KnownCall = (* Bytes [I] I)
 ; What induction adds to the builder:
 ; (calls are replaced by proven contracts, lengths among the parameters, the function under proof with its measure on entry,
 ;  results of pure calls, text and byte constants by type and contents)
-type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)])
+; and, without induction too, the function whose postcondition every return outside a call has to meet, or no bytes
+type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes)
 ; AdtCfgBuilder state:
 ; (types, tmap, aarena, blocks, next_reg, extra_params, base_param_count, extra_tag_bounds, allow_effect_ops, prefer_modular_proven, allow_opaque_eq, step_budget, contracts)
 type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
@@ -2580,7 +2581,7 @@ fn apply_precise_bitand(Dbm I Opd Opd {I (* I Inst)} I)->Dbm:
       (let ((src (if (== (.0 $3) 2) $2 $3))
             (m (if (== (.0 $3) 2) (.1 $3) (.1 $2))))
         (if (>= m 0)
-          (let ((is_lm (& (> m 0) (& (< m 9223372036854775807) (== (band (+ m 1) m) 0)))))
+          (let ((is_lm (& (> m 0) (& (< m 9223372036854775807) (== (band (w+ m 1) m) 0)))))
             (if is_lm
               (let ((w (@popcount64 m))
                     (rd (@reduce_under_low_mask src $5 m w $4 0))
@@ -4037,7 +4038,7 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->I:
 ; 7D. `tactic.adt_scalarize` + `tactic.opaque_equality` (`AdtCfgBuilder` in `src/verify.rs:3703-5145`)
 fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B)->AdtBuilder:
   (tup $0 $1 $2 (list Blk) 0 (list I) $3 (list (* Opd I)) $4 $5 $6 0
-    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I))))
+    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes)))
 
 fn adt_with_contracts(AdtBuilder Contracts)->AdtBuilder:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) $1)
@@ -4277,7 +4278,7 @@ fn adt_name_lengths(I AdtBuilder I I)->(* I AdtBuilder I) ~ (clamp $0 0 4096):
               (al (@adt_alloc_node $1 (tup 3 len (.2 nd) (list I))))
               (c (.12 (.1 al))))
           (tup (.0 al)
-               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c)))
+               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c) (.5 c)))
                (+ $3 1)))
         (let ((r (@adt_name_list (- $0 1) $1 (.3 nd) 0 $3 (list I)))
               (al (@adt_alloc_node (.1 r) (tup (.0 nd) (.1 nd) (.2 nd) (.0 r)))))
@@ -4315,7 +4316,7 @@ fn adt_constant(AdtBuilder I Bytes)->(* B I AdtBuilder):
             (ab (.1 v))
             (c (.12 ab)))
         (tup true (.0 v)
-          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))))) ab)))))
+          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))) (.5 c))) ab)))))
 
 ; The option that `list_get` and `byte_at` return: element $4 exactly when `0 <= i < len`.
 fn adt_element_at(AdtBuilder I Opd Opd I)->(* B I AdtBuilder):
@@ -4389,7 +4390,7 @@ fn adt_result_of(AdtBuilder NodeRec [I])->(* I AdtBuilder):
       (let ((v (@adt_fresh $0 (.3 $1)))
             (c (.12 (.1 v))))
         (if again
-          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c))))
+          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c) (.5 c))))
           v))))
 
 ; Conditions that follow from `a == b`. Leaving one out only weakens what is known.
@@ -4645,6 +4646,18 @@ fn adt_lower_match_arms(I ModRec AdtBuilder [Blk] Opd [I] [Edge] I I [I] (* B I)
                   (@adt_lower_match_arms (- $0 1) $1 (.2 r) $3 $4 $5 $6 (+ $7 1) nxt_sb $9 $10 $11 $12 $13
                     (@append_exit_list $14 (.1 r) 0))))))))))
 
+; A return of the function under proof from block $3 with parameters $4 and result $5. Its postcondition is checked here and not
+; after the whole body, so that a check that costs too much still lets the callers go back from an inlined call to its contract.
+fn adt_return(I ModRec AdtBuilder I [I] I)->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
+  (let ((none (list (* I I)))
+        (post (.8 (get_or (.3 $1) (.5 (.12 $2)) (@default_node)))))
+    (if (== (.0 post) false) (tup true none (@adt_set_term $2 $3 (tup 0 (tup 1 1) (list Edge) "")))
+      (if (<= $0 0) (tup false none $2)
+        (let ((qr (@adt_lower_region_from (- $0 1) $1 $2 (.1 post) 0 0 $3 $4 (tup true $5) (list I) (map_new I I) 1)))
+          (if (== (.0 qr) false) (tup false none (.2 qr))
+            (let ((fp (@adt_finish_post_exits (.1 qr) 0 (.2 qr))))
+              (tup (.0 fp) none (.1 fp))))))))
+
 fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
   (if (<= $0 0) (tup false (list (* I I)) $2)
     (let ((tk (.0 $4))
@@ -4653,7 +4666,8 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
       (case tk
         (0 (let ((rv (@adt_lookup_op $2 top $6 $7 $8 $9)))
              (if (== (.0 rv) false) (tup false (list (* I I)) (.2 rv))
-               (tup true (list (* I I) (tup $5 (.1 rv))) (.2 rv)))))
+               (if (| (> $10 0) (== (bytes_len (.5 (.12 (.2 rv)))) 0)) (tup true (list (* I I) (tup $5 (.1 rv))) (.2 rv))
+                 (@adt_return (- $0 1) $1 (.2 rv) $5 $6 (.1 rv))))))
         (4 (tup true (list (* I I)) (@adt_set_term $2 $5 (tup 4 (tup 0 0) (list Edge) (.3 $4)))))
         (1 (let ((e0 (get_or es 0 (tup 0 (list Opd))))
                  (rl (@adt_lookup_ops $2 (.1 e0) 0 $6 $7 $8 $9 (list I) false)))
@@ -5130,20 +5144,6 @@ fn adt_finish_post_exits([(* I I)] I AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~
               (ab1 (@adt_set_term (.1 em) psb (tup 0 (tup 1 1) (list Edge) ""))))
           (@adt_finish_post_exits $0 (+ $1 1) ab1)))))
 
-fn adt_finish_body_exits(ModRec NodeRec [I] [(* I I)] I AdtBuilder)->(* B AdtBuilder) ? (>= $4 0) ~ (ssub (list_len $3) $4):
-  (if (>= $4 (list_len $3)) (tup true $5)
-    (let ((ex (get_or $3 $4 (tup 0 0)))
-          (lsb (.0 ex))
-          (rv (.1 ex)))
-      (if (.0 (.8 $1))
-        (let ((qr (@adt_lower_region_from 500000 $0 $5 (.1 (.8 $1)) 0 0 lsb $2 (tup true rv) (list I) (map_new I I) 1)))
-          (if (== (.0 qr) false) (tup false (.2 qr))
-            (let ((fp (@adt_finish_post_exits (.1 qr) 0 (.2 qr))))
-              (if (== (.0 fp) false) fp
-                (@adt_finish_body_exits $0 $1 $2 $3 (+ $4 1) (.1 fp))))))
-        (let ((ab1 (@adt_set_term $5 lsb (tup 0 (tup 1 1) (list Edge) ""))))
-          (@adt_finish_body_exits $0 $1 $2 $3 (+ $4 1) ab1)))))
-
 fn append_tag_bounds([(* Opd I)] [(* Opd I)] I)->[(* Opd I)] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@append_tag_bounds (list_push $0 (get_or $1 $2 (tup (tup 0 0) 0))) $1 (+ $2 1)))
@@ -5189,9 +5189,10 @@ fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder
 ; Lowers the body from block $4 and checks the postcondition at every return.
 fn adt_body_and_post(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (if (== (.0 (.9 $1)) false) (tup false $3)
-    (let ((br (@adt_lower_region_from 500000 $0 $3 (.1 (.9 $1)) 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0)))
-      (if (== (.0 br) false) (tup false (.2 br))
-        (@adt_finish_body_exits $0 $1 $2 (.1 br) 0 (.2 br)))))
+    (let ((c (.12 $3))
+          (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1))))
+          (br (@adt_lower_region_from 500000 $0 ab (.1 (.9 $1)) 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0)))
+      (tup (.0 br) (.2 br))))
 
 ; The function under proof with its precondition and, if it has one, a name for its measure on entry.
 ; The precondition holds here. Its calls and those of the body share their results.
@@ -5208,7 +5209,7 @@ fn adt_body_by_induction(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
               (c (.12 ab)))
           (if (== (.0 named) false) (tup false ab)
             (@adt_body_and_post $0 $1 $2
-              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c)))
+              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c)))
               (.1 named)))))))
 
 ; A generated fold whose step function has a precondition `P(acc, element, rest)`. The loop runs over any list, so `P` has to hold
