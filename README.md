@@ -101,6 +101,8 @@ target/release/baifai run examples/raytracer.bf \
 
 Agents and toolchains can query `target/release/baifai schema` for the machine-readable manifest.
 
+The [charter](docs/CHARTER.md) says what BAIFAI is for and which goal wins in a conflict.
+
 1. [`docs/AGENT_INDEX.md`](docs/AGENT_INDEX.md) — Normative entry points and operational workflow.
 2. [`docs/LANGUAGE.md`](docs/LANGUAGE.md) — Types, flat SSA instructions, algebraic effects, contracts, and totality (`dec`).
 3. [`docs/BINARY.md`](docs/BINARY.md) — Exact `.bf` v2 binary container and alpha-invariant Tarjan-SCC SHA-256 hashing.

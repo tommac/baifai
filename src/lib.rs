@@ -13,6 +13,7 @@ pub mod compiler;
 pub mod crypto;
 pub mod diagnostic;
 pub mod evolve;
+pub mod faults;
 pub mod genes;
 pub mod hash;
 pub mod holes;

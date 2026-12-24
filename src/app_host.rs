@@ -59,7 +59,7 @@ fn collect_topo_bfp(
 
 /// Raise this whenever the strict gate starts refusing programs it used to accept.
 /// A cached module keeps its verdict, so an old cache would keep a withdrawn proof.
-const APP_BUILD_CACHE_VERSION: u32 = 2;
+const APP_BUILD_CACHE_VERSION: u32 = 3;
 static AOT_TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

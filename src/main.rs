@@ -17,8 +17,9 @@ use baifai::evolve::{
     CounterfactualWitness, EvolutionReceipt, FrictionAssessment, FrictionProposal,
     PopulationManifest, Rng64, SessionTelemetry, SyncChannel, TaskFit,
 };
+use baifai::faults::plant_faults;
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
-use baifai::ir::VerificationCert;
+use baifai::ir::{Effect, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
@@ -318,6 +319,9 @@ enum Command {
         /// Enforce Zero-Crash Proof-Carrying Total Gate (forbids holes/diverge, requires 100% deductive Proven & passing tests, embeds FLAG_TOTAL_PROVEN).
         #[arg(long)]
         strict_total: bool,
+        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -336,6 +340,10 @@ enum Command {
     BuildTotal {
         wire: PathBuf,
         output: PathBuf,
+        /// Require permission for an effect: `net=@may_send` refuses a function that performs `net`
+        /// unless its precondition calls `@may_send` with its own arguments. An id pins the function.
+        #[arg(long = "guard", value_name = "EFFECT=FN", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         #[arg(long = "gene")]
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
@@ -371,6 +379,9 @@ enum Command {
         /// Also enforce the Zero-Crash Proof-Carrying Total Gate on this `.bf` module.
         #[arg(long)]
         strict_total: bool,
+        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, String)>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -450,6 +461,20 @@ enum Command {
         max_steps: usize,
         #[arg(long, default_value_t = 1_000)]
         max_depth: usize,
+        #[command(flatten)]
+        cache: CacheArgs,
+    },
+    /// Plant one fault at a time and list the ones that no test notices.
+    Faults {
+        module: PathBuf,
+        /// Most faults to try, spread evenly over the functions that some test reaches.
+        #[arg(long, default_value_t = 300)]
+        limit: usize,
+        /// Give a fault that all tests miss to the strict gate as well.
+        #[arg(long)]
+        proof: bool,
+        #[arg(long, default_value_t = 1_000_000)]
+        max_steps: usize,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -913,6 +938,17 @@ fn render_check_result(
     }
 }
 
+fn parse_guard(text: &str) -> Result<(Effect, String), String> {
+    let (effect, guard) = text
+        .split_once('=')
+        .ok_or("expected EFFECT=FN, such as net=@may_send")?;
+    let effect = Effect::ALL
+        .into_iter()
+        .find(|e| *e != Effect::Diverge && e.as_str() == effect)
+        .ok_or_else(|| format!("unknown effect '{effect}'"))?;
+    Ok((effect, guard.to_owned()))
+}
+
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
@@ -1032,6 +1068,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             allow_partial,
             verify,
             strict_total,
+            guards,
             genes,
             genes_dir,
             links,
@@ -1101,11 +1138,14 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
             }
             let mut verify_reports = Vec::new();
+            let mut guarded = Vec::new();
             if strict_total {
                 let mut vopts = VerifyOptions::strict_total();
                 vopts.enabled_tactics.extend(active_tactics.clone());
+                vopts.guards = guards;
                 let gate = verify_total_proof_gate(&mut module, &vopts);
                 verify_reports = gate.reports;
+                guarded = gate.guarded;
                 if !gate.passed {
                     update_session_if_tracking(state_dir, |s| {
                         s.assemble_or_patch_attempts += 1;
@@ -1168,6 +1208,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 if verify || strict_total {
                     obj.insert("verification".to_owned(), json!(verify_reports));
                 }
+                if !guarded.is_empty() {
+                    obj.insert("guarded".to_owned(), json!(guarded));
+                }
                 emit(&payload, pretty);
             } else {
                 let m = result.module.as_ref().unwrap();
@@ -1186,6 +1229,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::BuildTotal {
             wire,
             output,
+            guards,
             genes,
             genes_dir,
             links,
@@ -1201,6 +1245,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 allow_partial: false,
                 verify: true,
                 strict_total: true,
+                guards,
                 genes,
                 genes_dir,
                 links,
@@ -1310,12 +1355,17 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::Check {
             module,
             strict_total,
+            guards,
             cache,
         } => {
             let mut result = load_checked(&module, &cache).map_err(|d| vec![d])?;
             if result.success() && strict_total {
                 let mut m = result.module.take().unwrap();
-                let gate = verify_total_proof_gate(&mut m, &VerifyOptions::strict_total());
+                let opts = VerifyOptions {
+                    guards,
+                    ..VerifyOptions::strict_total()
+                };
+                let gate = verify_total_proof_gate(&mut m, &opts);
                 if !gate.passed {
                     return Err(gate.diagnostics);
                 }
@@ -1609,6 +1659,56 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             } else {
                 ExitCode::FAILURE
             })
+        }
+
+        Command::Faults {
+            module,
+            limit,
+            proof,
+            max_steps,
+            cache,
+        } => {
+            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let Some(m) = result.module.as_ref().filter(|_| result.success()) else {
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
+            };
+            let config = VmConfig {
+                max_steps,
+                ..VmConfig::pure_default()
+            };
+            let report = plant_faults(m, &config, limit, proof).map_err(|failing| {
+                let message = if failing.is_empty() {
+                    "the module has no test that could notice a fault".to_owned()
+                } else {
+                    format!(
+                        "tests fail before any fault is planted: {}",
+                        failing.join(", ")
+                    )
+                };
+                vec![Diagnostic::error("E_FAULTS_BASELINE", message)]
+            })?;
+            if json_output {
+                let mut payload = serde_json::to_value(&report).unwrap();
+                let obj = payload.as_object_mut().unwrap();
+                obj.insert("success".to_owned(), json!(true));
+                emit(&payload, pretty);
+            } else {
+                println!(
+                    "{} of {} possible faults tried: {} noticed by tests, {} by proof, {} by nothing",
+                    report.tried,
+                    report.possible,
+                    report.noticed_by_tests,
+                    report.noticed_by_proof,
+                    report.unnoticed.len()
+                );
+                for f in &report.unnoticed {
+                    println!("  {}: {} -> {}", f.function, f.before, f.after);
+                }
+                if !report.untested.is_empty() {
+                    println!("no test reaches: {}", report.untested.join(", "));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
         }
 
         Command::Run {

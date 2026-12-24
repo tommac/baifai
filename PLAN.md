@@ -1,5 +1,7 @@
 # BAIFAI development plan
 
+The [charter](docs/CHARTER.md) ranks the goals. A sound claim and outside authority come before cost.
+
 ## Primary objective
 
 Minimize the number of model tokens required to deliver working, verified software. Count everything consumed on the way to a correct result. A shorter answer that fails more often can be more expensive.

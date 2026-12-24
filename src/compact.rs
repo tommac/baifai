@@ -7213,7 +7213,8 @@ fn decode_compact_str_with_imports(
     }
 
     // Append any synthesized total collection combinators (`__comb.*`)
-    for (_, comb_node) in std::mem::take(&mut mb.synthesized_combinators) {
+    for (_, mut comb_node) in std::mem::take(&mut mb.synthesized_combinators) {
+        comb_node.pre = fold_precondition(&comb_node, &raw_nodes);
         raw_nodes.push(comb_node);
     }
 
@@ -7251,6 +7252,117 @@ fn decode_compact_str_with_imports(
     }
 
     Ok((module, exercised_genes))
+}
+
+/// A fold runs its step on the initial value unless the list is empty, so it requires "the list is
+/// empty, or the step's precondition holds for the initial value". It gets no precondition if the
+/// step has none, or has one about the element, which nothing here can promise for a whole list.
+/// `toolchain/compact.bfc` does the same, and both must build the same program ids.
+fn fold_precondition(fold: &RawNode, nodes: &[RawNode]) -> Option<RawRegion> {
+    if !fold.bind.as_ref()?.starts_with("__comb.fold.") {
+        return None;
+    }
+    let step = fold.body.as_ref()?.blocks.iter().find_map(|b| {
+        b.insts.iter().find_map(|i| match &i.op {
+            RawInstOp::Call(RawCallTarget::Alias(step), _) => Some(step),
+            _ => None,
+        })
+    })?;
+    let pre = nodes
+        .iter()
+        .find(|n| n.bind.as_ref() == Some(step))?
+        .pre
+        .as_ref()?;
+
+    // The step takes `(acc, element, ...rest)` and the fold `(list, initial, ...rest)`.
+    // Two registers and one block come first.
+    let about_element = std::cell::Cell::new(false);
+    let operand = |op: &Operand| match op {
+        Operand::Param(0) => Operand::Param(1),
+        Operand::Param(1) => {
+            about_element.set(true);
+            Operand::Param(1)
+        }
+        Operand::Reg(r) => Operand::Reg(r + 2),
+        other => other.clone(),
+    };
+    let to = |t: &BranchTarget| BranchTarget {
+        block: t.block + 1,
+        args: t.args.clone(),
+    };
+    let block = |insts, term| RawBlock {
+        params: vec![],
+        is_loop: false,
+        inv: None,
+        dec: None,
+        insts,
+        term,
+    };
+    let jump = |block: usize| BranchTarget {
+        block: block as u32,
+        args: vec![],
+    };
+    let empty = pre.blocks.len() + 1;
+    let mut blocks = vec![block(
+        vec![
+            RawInst {
+                dst: 0,
+                op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
+            },
+            RawInst {
+                dst: 1,
+                op: RawInstOp::Resolved(InstOp::Gt(Operand::Reg(0), Operand::I64(0))),
+            },
+        ],
+        Terminator::Br {
+            cond: Operand::Reg(1),
+            then_target: jump(1),
+            else_target: jump(empty),
+        },
+    )];
+    for b in &pre.blocks {
+        let mut insts = Vec::with_capacity(b.insts.len());
+        for inst in &b.insts {
+            let op = match &inst.op {
+                RawInstOp::Resolved(op) => RawInstOp::Resolved(op.map_operands(&operand)),
+                RawInstOp::Call(RawCallTarget::SelfNode | RawCallTarget::Scc(_), _) => return None,
+                RawInstOp::Call(target, args) => {
+                    RawInstOp::Call(target.clone(), args.iter().map(operand).collect())
+                }
+            };
+            insts.push(RawInst {
+                dst: inst.dst + 2,
+                op,
+            });
+        }
+        let term = match b.term.map_operands(&operand) {
+            Terminator::Jmp(t) => Terminator::Jmp(to(&t)),
+            Terminator::Br {
+                cond,
+                then_target,
+                else_target,
+            } => Terminator::Br {
+                cond,
+                then_target: to(&then_target),
+                else_target: to(&else_target),
+            },
+            Terminator::Match { scrutinee, arms } => Terminator::Match {
+                scrutinee,
+                arms: arms.iter().map(to).collect(),
+            },
+            other => other,
+        };
+        blocks.push(RawBlock {
+            params: b.params.clone(),
+            is_loop: b.is_loop,
+            inv: b.inv.as_ref().map(operand),
+            dec: b.dec.as_ref().map(operand),
+            insts,
+            term,
+        });
+    }
+    blocks.push(block(vec![], Terminator::Ret(Operand::Bool(true))));
+    (!about_element.get()).then_some(RawRegion { blocks })
 }
 
 fn lower_fn_template(

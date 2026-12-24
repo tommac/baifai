@@ -887,6 +887,7 @@ pub fn language_schema() -> Value {
                 "native-dbm-zone",
                 "native-adt-cfg-scalarizer",
                 "native-structural-induction",
+                "native-measure-induction",
                 "native-adversary"
             ],
             "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
@@ -914,7 +915,7 @@ pub fn language_schema() -> Value {
         ],
         "commands": [
             "schema", "assemble", "build-total", "compact", "check", "inspect", "holes",
-            "verify", "run", "trace", "query", "graph",
+            "verify", "faults", "run", "trace", "query", "graph",
             "patch", "commit", "serve", "sync", "evolve", "bootstrap", "self-build", "bindgen"
         ],
         "self_hosting": {
