@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 from native.standalone.compact import lower as standalone_lower
+from evolution.check_code_library_feedback import (
+    iteration_rows, self_test as self_test_code_library_feedback,
+    validate as validate_code_library_feedback)
 
 CLI = ROOT / "target/release/baifai"
 OUT = ROOT / "target/baifai/features"
@@ -41,16 +44,7 @@ def run_expect_fail(*args):
 
 
 def parse_iterations():
-    lines = [line.strip() for line in (ROOT / "evolution/ITERATIONS.md").read_text().splitlines()
-             if line.strip().startswith("|")]
-    require(len(lines) >= 3, "ITERATIONS.md table is missing entries")
-    rows = []
-    for line in lines[2:]:
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        require(len(cells) == 4 and all(cells), f"malformed ITERATIONS.md row: {line}")
-        rows.append(dict(iteration=cells[0], evidence=cells[1],
-                         proposal_and_test=cells[2], status=cells[3]))
-    return rows
+    return iteration_rows(ROOT)
 
 
 def check_active_genes_on_guest(guest_sha):
@@ -350,6 +344,8 @@ def main():
     controls = proof_controls(guest)
 
     iterations = parse_iterations()
+    code_library_feedback = validate_code_library_feedback(ROOT, iterations)
+    code_library_feedback["negative_checks"] = self_test_code_library_feedback(ROOT, iterations)
     modules = {}
     for source, has_tests in (
         ("examples/total_showcase.bfc", True),
@@ -394,6 +390,7 @@ def main():
         receipts=len(receipts),
         local_iterations=iterations,
         iteration_checks=iteration_checks,
+        code_library_feedback=code_library_feedback,
         proof_controls=controls,
         web=web,
     )
