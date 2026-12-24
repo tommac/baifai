@@ -229,7 +229,7 @@ impl Stats {
             );
         }
         self.tokens_per_success =
-            (self.passed != 0).then(|| self.total_tokens as f64 / self.passed as f64);
+            (self.passed != 0).then_some(self.total_tokens as f64 / self.passed as f64);
         if let Some(v) = &mut self.verification {
             v.unavailable += usize::from(trial.outcome == Outcome::Unavailable);
             v.verified_tasks = self.passed;
@@ -352,7 +352,7 @@ fn score(
                 }
             }
         }
-        let savings = (base_total != 0).then(|| 1.0 - candidate_total as f64 / base_total as f64);
+        let savings = (base_total != 0).then_some(1.0 - candidate_total as f64 / base_total as f64);
         let cheaper = stats[&arm.id]
             .tokens_per_success
             .zip(stats[baseline].tokens_per_success)
