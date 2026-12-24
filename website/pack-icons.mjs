@@ -1,4 +1,4 @@
-// Refresh the binary exports after editing icons/favicon.svg. Requires librsvg.
+// Refresh the binary exports after editing icons/favicon.svg or icons/og-card.svg. Requires librsvg.
 import {execFileSync} from 'node:child_process';
 import {readFileSync, writeFileSync} from 'node:fs';
 
@@ -12,6 +12,10 @@ function render(size, source = svg) {
 // The device supplies its own corner mask.
 writeFileSync(path('apple-touch-icon.png'), render(180, svg.replace(/ rx="[^"]+"/, '')));
 writeFileSync(path('favicon-192.png'), render(192));
+
+// The picture that messengers and social sites show for a shared link.
+writeFileSync(path('og-card.png'), execFileSync('rsvg-convert', ['--width', '1200', '--height', '630'],
+                                                {input: readFileSync(path('og-card.svg'))}));
 
 // Store each independently rendered PNG at native resolution in the ICO.
 const sizes = [16, 32, 48];

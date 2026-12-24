@@ -37,6 +37,8 @@ This builds the base, applies the companion in a temporary directory, sets the R
 
 The small-size mark in [icons/favicon.svg](icons/favicon.svg) uses a 32-unit grid. The header uses its own [logo](assets/mark.svg). Browser icons, the Apple touch icon and Safari pinned-tab mask are served from the root. The binary exports are included for offline builds. To regenerate them after changing the vector, run `node website/pack-icons.mjs` with `rsvg-convert` from librsvg installed. Keep the pinned-tab silhouette in sync.
 
+Messengers and social sites show [icons/og-card.png](icons/og-card.png) for a shared link. `pack-icons.mjs` renders it from `og-card.svg`, whose text is DM Sans converted to outlines. Keep it at 1200 × 630 and under 100 KB. Messengers cache the picture by URL, so give a changed one a new name in `CARD` in [build.py](build.py) and in the check.
+
 ## Updating the story and results
 
 The compiler and ARM64 build records and the two-task proof pilot use the separate `CHECKS_REV` pin in [build.py](build.py). Keep both this revision and `REV` in local Git history. The build publishes the pilot verbatim at `/benchmarks/verified.json`. Check the proof scope, platform, attempt history, token totals and official toolchain status before changing that pin. The five-language comparison retains its own data and protocol.
