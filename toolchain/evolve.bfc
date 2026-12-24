@@ -51,7 +51,7 @@ fn hex_nib_val(I)->I:
     (if (& (>= $0 97) (<= $0 102)) (- $0 87)
       (if (& (>= $0 65) (<= $0 70)) (- $0 55) -1)))
 
-fn bytes_to_hex_loop(Bytes I I S)->S ~ (clamp (- $2 $1) 0 67108864):
+fn bytes_to_hex_loop(Bytes I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (let ((b (@byte_u $0 $1)))
       (@bytes_to_hex_loop $0 (+ $1 1) $2
@@ -60,7 +60,7 @@ fn bytes_to_hex_loop(Bytes I I S)->S ~ (clamp (- $2 $1) 0 67108864):
 fn bytes_to_hex(Bytes)->S:
   (@bytes_to_hex_loop $0 0 (bytes_len $0) "")
 
-fn hex_to_bytes_loop(Bytes I I Bytes)->(+ S Bytes) ~ (clamp (- $2 $1) 0 67108864):
+fn hex_to_bytes_loop(Bytes I I Bytes)->(+ S Bytes) ? (>= $1 0) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (ok $3)
     (let ((hi (@hex_nib_val (@byte_u $0 $1)))
           (lo (@hex_nib_val (@byte_u $0 (+ $1 1)))))
@@ -72,13 +72,13 @@ fn hex_to_bytes_loop(Bytes I I Bytes)->(+ S Bytes) ~ (clamp (- $2 $1) 0 67108864
 fn is_ws_byte(I)->B:
   (| (== $0 32) (| (== $0 9) (| (== $0 10) (== $0 13))))
 
-fn trim_lo(Bytes I I)->I ~ (clamp (- $2 $1) 0 67108864):
+fn trim_lo(Bytes I I)->I ? (& (>= $1 0) (>= $2 0)) ! (>= $ret 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $2
     (if (@is_ws_byte (@byte_u $0 $1))
       (@trim_lo $0 (+ $1 1) $2)
       $1))
 
-fn trim_hi(Bytes I I)->I ~ (clamp (- $2 $1) 0 67108864):
+fn trim_hi(Bytes I I)->I ? (>= $1 0) ~ (ssub $2 $1):
   (if (<= $2 $1) $1
     (if (@is_ws_byte (@byte_u $0 (- $2 1)))
       (@trim_hi $0 $1 (- $2 1))
@@ -99,7 +99,7 @@ fn hex_to_bytes(S)->(+ S Bytes):
       (err "E_CRYPTO_HEX: odd-length hex string")
       (@hex_to_bytes_loop bs 0 n b"")))
 
-fn is_hex_loop(Bytes I I)->B ~ (clamp (- $2 $1) 0 67108864):
+fn is_hex_loop(Bytes I I)->B ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) true
     (if (< (@hex_nib_val (@byte_u $0 $1)) 0) false
       (@is_hex_loop $0 (+ $1 1) $2)))
@@ -109,7 +109,7 @@ fn is_hex64(S)->B:
     (if (!= (bytes_len bs) 64) false
       (@is_hex_loop bs 0 64)))
 
-fn to_lower_loop(Bytes I I Bytes)->Bytes ~ (clamp (- $2 $1) 0 67108864):
+fn to_lower_loop(Bytes I I Bytes)->Bytes ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (let ((b (@byte_u $0 $1))
           (lb (if (& (>= b 65) (<= b 90)) (+ b 32) b)))
@@ -145,7 +145,7 @@ fn str_strip_prefix(S S)->S:
       (match (bytes_to_str (@bslice_u bs pn (bytes_len bs))) ((_) "") ((s) s)))
     $0)
 
-fn replace_char_loop(Bytes I I I I Bytes)->Bytes ~ (clamp (- $2 $1) 0 67108864):
+fn replace_char_loop(Bytes I I I I Bytes)->Bytes ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $5
     (let ((b (@byte_u $0 $1))
           (nb (if (== b $3) $4 b)))
@@ -187,7 +187,7 @@ fn list_has_str_loop([S] I S)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
 fn list_has_str([S] S)->B:
   (@list_has_str_loop $0 0 $1)
 
-fn bytes_le_loop(Bytes Bytes I I)->B ~ (clamp (- $3 $2) 0 67108864):
+fn bytes_le_loop(Bytes Bytes I I)->B ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) (<= (bytes_len $0) (bytes_len $1))
     (let ((a (@byte_u $0 $2))
           (b (@byte_u $1 $2)))
@@ -277,7 +277,7 @@ fn sha256_rounds(I [I] [I] (* I I I I I I I I))->(* I I I I I I I I) ~ (clamp (-
           (ne (band (w+ d t1) 4294967295)))
       (@sha256_rounds (+ $0 1) $1 $2 (tup na a b c ne e f g))))
 
-fn sha256_blocks(Bytes I I [I] (* I I I I I I I I))->(* I I I I I I I I) ~ (clamp (- $2 $1) 0 67108864):
+fn sha256_blocks(Bytes I I [I] (* I I I I I I I I))->(* I I I I I I I I) ? (>= $1 0) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $4
     (let ((w (@sha256_w_ext 16 (@sha256_w_init $0 $1 0 (list I))))
           (st (@sha256_rounds 0 $3 w $4))
@@ -341,7 +341,7 @@ fn nat_trim([I])->[I] ~ (clamp (list_len $0) 0 4096):
         (@nat_trim (@list_take_i $0 0 (- n 1) (list I)))
         $0)))
 
-fn list_take_i([I] I I [I])->[I] ~ (clamp (- $2 $1) 0 4096):
+fn list_take_i([I] I I [I])->[I] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
     (@list_take_i $0 (+ $1 1) $2 (list_push $3 (get_or $0 $1 0))))
 
@@ -379,7 +379,7 @@ fn nat_add([I] [I])->[I]:
         (mx (if (> na nb) na nb)))
     (@nat_trim (@nat_add_loop $0 $1 0 mx 0 (list I))))
 
-fn nat_sub_loop([I] [I] I I I [I])->[I] ~ (clamp (- $3 $2) 0 4096):
+fn nat_sub_loop([I] [I] I I I [I])->[I] ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) $5
     (let ((d (- (- (get_or $0 $2 0) (get_or $1 $2 0)) $4))
           (nb (if (< d 0) 1 0))
@@ -652,7 +652,7 @@ fn f64_sqrt(I)->I:
           (@round_pack53 0 (>> ee 1) (.0 sr) (.1 sr))))))
 
 ; Parse decimal / scientific JSON float string -> exact IEEE-754 f64 bits
-fn parse_dec_digits_loop(Bytes I I [I] I B I)->(+ S (* [I] I I)) ~ (clamp (- $2 $1) 0 67108864):
+fn parse_dec_digits_loop(Bytes I I [I] I B I)->(+ S (* [I] I I)) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2)
     (if (== $6 0) (err "E_JSON_NUM: missing digits") (ok (tup $3 $4 $1)))
     (let ((b (@byte_u $0 $1)))
@@ -664,7 +664,7 @@ fn parse_dec_digits_loop(Bytes I I [I] I B I)->(+ S (* [I] I I)) ~ (clamp (- $2 
           (@parse_dec_digits_loop $0 (+ $1 1) $2 $3 $4 true $6)
           (ok (tup $3 $4 $1))))))
 
-fn parse_signed_i64_loop(Bytes I I I I)->(+ S I) ~ (clamp (- $2 $1) 0 67108864):
+fn parse_signed_i64_loop(Bytes I I I I)->(+ S I) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2)
     (if (== $4 0) (err "E_JSON_NUM: empty exponent") (ok $3))
     (let ((b (@byte_u $0 $1)))
@@ -1007,7 +1007,7 @@ fn j_get([JNode] I)->JNode:(get_or $0 $1 (@j_empty_node))
 fn j_push([JNode] I I S [I] {S I} B)->(* I [JNode]):
   (tup (list_len $0) (list_push $0 (tup $1 $2 $3 $4 $5 $6)))
 
-fn j_skip_ws(Bytes I I)->I ~ (clamp (- $2 $1) 0 67108864):
+fn j_skip_ws(Bytes I I)->I ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $2
     (if (@is_ws_byte (@byte_u $0 $1))
       (@j_skip_ws $0 (+ $1 1) $2)
@@ -1036,7 +1036,7 @@ fn j_read_u4(Bytes I I)->(+ S I):
         (err "E_JSON: invalid \\uXXXX hex")
         (ok (bor (bor (shl d0 12) (shl d1 8)) (bor (shl d2 4) d3))))))
 
-fn j_parse_str_loop(Bytes I I I Bytes)->(+ S (* S I)) ~ (clamp (- $2 $1) 0 67108864):
+fn j_parse_str_loop(Bytes I I I Bytes)->(+ S (* S I)) ? (>= $1 0) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (err "E_JSON: unterminated string")
     (let ((b (@byte_u $0 $1)))
       (if (< b 32) (err "E_JSON: unescaped control char in string")
@@ -1067,7 +1067,7 @@ fn j_parse_str_loop(Bytes I I I Bytes)->(+ S (* S I)) ~ (clamp (- $2 $1) 0 67108
                     (if (< ch 0) (err "E_JSON: invalid string escape")
                       (@j_parse_str_loop $0 (+ $1 2) $2 (+ $1 2) (bytes_concat pre (@u8_b ch)))))))))))))
 
-fn j_parse_string(Bytes I I)->(+ S (* S I)):
+fn j_parse_string(Bytes I I)->(+ S (* S I)) ? (>= $1 0):
   (if (| (>= $1 $2) (!= (@byte_u $0 $1) 34))
     (err "E_JSON: expected '\"'")
     (@j_parse_str_loop $0 (+ $1 1) $2 (+ $1 1) b""))
@@ -1076,14 +1076,14 @@ fn is_num_char(I)->B:
   (| (& (>= $0 48) (<= $0 57))
      (| (== $0 45) (| (== $0 43) (| (== $0 46) (| (== $0 101) (== $0 69))))))
 
-fn j_scan_num(Bytes I I B)->(* I B) ~ (clamp (- $2 $1) 0 67108864):
+fn j_scan_num(Bytes I I B)->(* I B) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (tup $1 $3)
     (let ((b (@byte_u $0 $1)))
       (if (@is_num_char b)
         (@j_scan_num $0 (+ $1 1) $2 (| $3 (| (== b 46) (| (== b 101) (== b 69)))))
         (tup $1 $3))))
 
-fn parse_exact_i64_loop(Bytes I I B I)->(+ S I) ~ (clamp (- $2 $1) 0 67108864):
+fn parse_exact_i64_loop(Bytes I I B I)->(+ S I) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (ok $4)
     (let ((b (@byte_u $0 $1)))
       (if (| (< b 48) (> b 57)) (err "E_JSON: invalid integer token")
@@ -1105,7 +1105,7 @@ fn parse_exact_i64(S)->(+ S I):
         (if (>= p0 n) (err "E_JSON: bare '-'")
           (@parse_exact_i64_loop bs p0 n neg 0)))))
 
-fn j_parse_number(Bytes I I [JNode])->(+ S (* I I [JNode])):
+fn j_parse_number(Bytes I I [JNode])->(+ S (* I I [JNode])) ? (>= $1 0):
   (let ((sc (@j_scan_num $0 $1 $2 false))
         (end (.0 sc))
         (is_flt (.1 sc))
@@ -1124,7 +1124,7 @@ fn j_parse_number(Bytes I I [JNode])->(+ S (* I I [JNode])):
             (let ((pushed (@j_push $3 2 iv raw (list I) (map_new S I) false)))
               (ok (tup (.0 pushed) end (.1 pushed)))))))))
 
-fn j_parse_arr_loop(Bytes I I [I] [JNode])->(+ S (* I I [JNode])) ~ (+ (* (clamp (- (+ $2 1) $1) 0 67108864) 2) 1):
+fn j_parse_arr_loop(Bytes I I [I] [JNode])->(+ S (* I I [JNode])) ? (>= $1 0) ~ (+ (* (clamp (- (+ $2 1) $1) 0 67108864) 2) 1):
   (let ((rv (@j_parse_val $0 $1 $2 $4)?)
         (cid (.0 rv))
         (p1 (@j_skip_ws $0 (.1 rv) $2))
@@ -1139,7 +1139,7 @@ fn j_parse_arr_loop(Bytes I I [I] [JNode])->(+ S (* I I [JNode])) ~ (+ (* (clamp
             (@j_parse_arr_loop $0 (@j_skip_ws $0 (+ p1 1) $2) $2 xs1 ar1)
             (err "E_JSON: expected ',' or ']' in array"))))))
 
-fn j_parse_obj_loop(Bytes I I {S I} B [JNode])->(+ S (* I I [JNode])) ~ (+ (* (clamp (- (+ $2 1) $1) 0 67108864) 2) 1):
+fn j_parse_obj_loop(Bytes I I {S I} B [JNode])->(+ S (* I I [JNode])) ? (>= $1 0) ~ (+ (* (clamp (- (+ $2 1) $1) 0 67108864) 2) 1):
   (let ((rk (@j_parse_string $0 $1 $2)?)
         (key (.0 rk))
         (p1 (@j_skip_ws $0 (.1 rk) $2)))
@@ -1160,7 +1160,7 @@ fn j_parse_obj_loop(Bytes I I {S I} B [JNode])->(+ S (* I I [JNode])) ~ (+ (* (c
                 (@j_parse_obj_loop $0 (@j_skip_ws $0 (+ p2 1) $2) $2 mp1 dup ar1)
                 (err "E_JSON: expected ',' or '}' in object"))))))))
 
-fn j_parse_val(Bytes I I [JNode])->(+ S (* I I [JNode])) ~ (* (clamp (- (+ $2 1) $1) 0 67108864) 2):
+fn j_parse_val(Bytes I I [JNode])->(+ S (* I I [JNode])) ? (>= $1 0) ~ (* (clamp (- (+ $2 1) $1) 0 67108864) 2):
   (let ((p (@j_skip_ws $0 $1 $2)))
     (if (>= p $2) (err "E_JSON: unexpected EOF")
       (let ((b (@byte_u $0 p)))
@@ -1207,7 +1207,7 @@ fn json_parse(Bytes)->(+ S (* I [JNode])):
       (ok (tup (.0 rv) (.2 rv)))))
 
 ; RFC 8259 String Escaper & Canonical Compact JSON Serializer
-fn json_esc_loop(Bytes I I I S)->S ~ (clamp (- $2 $1) 0 67108864):
+fn json_esc_loop(Bytes I I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2)
     (let ((tail (match (bytes_to_str (@bslice_u $0 $3 $2)) ((_) "") ((s) s))))
       (@cat3 $4 tail "\""))
@@ -3791,13 +3791,13 @@ fn benchmark_compare(Bytes Bytes S)->(+ S S):
                  ",\"trials_per_arm\":" (i64_to_str tpa)
                  ",\"usage_authenticated\":false}"))))
 
-fn build_seed_pairs_inner([CostObs] [CostObs] I I [BenchPair])->[BenchPair] ~ (clamp (- $3 $2) 0 10000):
+fn build_seed_pairs_inner([CostObs] [CostObs] I I [BenchPair])->[BenchPair] ? (>= $2 0) ~ (ssub $3 $2):
   (if (>= $2 $3) $4
     (let ((a (get_or $0 $2 (tup "" 0 false 0)))
           (b (get_or $1 $2 (tup "" 0 false 0))))
       (@build_seed_pairs_inner $0 $1 (+ $2 1) $3 (list_push $4 (tup (.2 a) (.3 a) (.2 b) (.3 b))))))
 
-fn build_seed_pairs_outer([CostObs] [CostObs] I I I [[BenchPair]])->[[BenchPair]] ~ (clamp (- $4 $2) 0 10000):
+fn build_seed_pairs_outer([CostObs] [CostObs] I I I [[BenchPair]])->[[BenchPair]] ? (& (>= $2 0) (| (> $3 0) (>= $2 $4))) ~ (if (> $4 $2) (ssub $4 $2) 0):
   (if (>= $2 $4) $5
     (let ((end (+ $2 $3))
           (row (@build_seed_pairs_inner $0 $1 $2 end (list BenchPair))))
@@ -3821,7 +3821,7 @@ fn is_safe_component(S)->B:
     (if (| (== n 0) (| (== $0 ".") (== $0 ".."))) false
       (@is_safe_comp_loop bs 0 n)))
 
-fn is_safe_comp_loop(Bytes I I)->B ~ (clamp (- $2 $1) 0 67108864):
+fn is_safe_comp_loop(Bytes I I)->B ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) true
     (let ((b (@byte_u $0 $1))
           (ok_b (| (& (>= b 48) (<= b 57))
@@ -4438,7 +4438,7 @@ fn is_slug_char(I)->B:
         (| (& (>= $0 97) (<= $0 122))
            (| (== $0 46) (| (== $0 95) (== $0 45))))))
 
-fn is_valid_gene_slug_loop(Bytes I I)->B ~ (clamp (- $2 $1) 0 67108864):
+fn is_valid_gene_slug_loop(Bytes I I)->B ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) true
     (if (== (@is_slug_char (@byte_u $0 $1)) false) false
       (@is_valid_gene_slug_loop $0 (+ $1 1) $2)))

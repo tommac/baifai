@@ -460,47 +460,110 @@ fn both_frontends_give_a_fold_the_precondition_of_its_step() {
         .unwrap();
 }
 
-/// Appends a list of 10,002 strings with a loop from a toolchain module. While its measure was
-/// capped at 10,000, the loop stopped with `E_DEC_NOT_DECREASING` before the first element.
-fn appends_a_long_list(source: &'static str, append: &'static str) {
-    // A list measure with a cap is wrong at some length, whichever function it belongs to.
-    assert!(!source.contains("~ (clamp (- (list_len "), "{append}");
+/// A loop of a toolchain module, its arguments for a start index, and what it returns from 0.
+type LongLoop = (
+    &'static str,
+    fn(i64) -> Vec<RuntimeValue>,
+    fn() -> RuntimeValue,
+);
+
+fn strings(range: std::ops::Range<i64>) -> RuntimeValue {
+    let items = range.map(|i| RuntimeValue::str(i.to_string())).collect();
+    RuntimeValue::list(Type::Str, items)
+}
+
+fn numbers(range: std::ops::Range<i64>) -> RuntimeValue {
+    RuntimeValue::list(Type::I64, range.map(RuntimeValue::I64).collect())
+}
+
+/// Runs loops over 10,002 elements. While their measures were capped at 10,000 or less, they
+/// stopped with `E_DEC_NOT_DECREASING` before the first element.
+fn loops_run_past_the_old_caps(source: &'static str, loops: &'static [LongLoop]) {
+    // A cap on the elements that remain is wrong at some length, whichever loop it belongs to.
+    assert!(!source.contains("~ (clamp (- (list_len "));
+    let between_indexes = |rest: &str| rest[1..].starts_with(" $");
+    assert!(!source.split("~ (clamp (- $").skip(1).any(between_indexes));
     let run = move || {
         let result = Compiler::without_cache().compile_wire(source.as_bytes(), "module.bfc");
         assert!(result.success(), "{:?}", result.diagnostics);
         let module = result.module.unwrap();
-        let append = module.resolve_node(append).unwrap();
         let limits = VmConfig {
             max_steps: 5_000_000,
             max_depth: 20_000,
             ..VmConfig::pure_default()
         };
-        let strings = |range: std::ops::Range<usize>| {
-            let items = range.map(|i| RuntimeValue::str(i.to_string())).collect();
-            RuntimeValue::list(Type::Str, items)
-        };
-        let call = |start: i64| {
-            let args = vec![strings(0..1), strings(1..10_003), RuntimeValue::I64(start)];
-            Vm::new(&module, limits.clone(), None).eval_function(append, args)
-        };
-        let joined = call(0).unwrap_or_else(|d| panic!("{}", d.render()));
-        assert!(joined == strings(0..10_003));
-        // A negative index never was a valid start. Now the contract says so.
-        assert_eq!(call(-1).unwrap_err().code, "E_PRECONDITION");
+        for (name, args, expected) in loops {
+            let node = module.resolve_node(name).unwrap();
+            let call =
+                |start| Vm::new(&module, limits.clone(), None).eval_function(node, args(start));
+            let reply = call(0).unwrap_or_else(|d| panic!("{name}: {}", d.render()));
+            assert!(reply == expected(), "{name}");
+            // A negative index never was a valid start. Now the contract says so.
+            assert_eq!(call(-1).unwrap_err().code, "E_PRECONDITION", "{name}");
+        }
     };
-    // The loop is a recursion, which needs more stack than a test thread has.
+    // The loops are recursions, which need more stack than a test thread has.
     let thread = std::thread::Builder::new().stack_size(512 << 20);
     thread.spawn(run).unwrap().join().unwrap();
 }
 
 #[test]
 fn evolve_loops_take_more_than_ten_thousand_elements() {
-    appends_a_long_list(include_str!("../toolchain/evolve.bfc"), "concat_str_lists");
+    loops_run_past_the_old_caps(
+        include_str!("../toolchain/evolve.bfc"),
+        &[
+            (
+                "concat_str_lists",
+                |start| vec![strings(0..1), strings(1..10_003), RuntimeValue::I64(start)],
+                || strings(0..10_003),
+            ),
+            (
+                "list_take_i",
+                |start| {
+                    let bounds = [start, 10_002].map(RuntimeValue::I64);
+                    let mut args = vec![numbers(0..10_005)];
+                    args.extend(bounds);
+                    args.push(numbers(0..0));
+                    args
+                },
+                || numbers(0..10_002),
+            ),
+        ],
+    );
 }
 
 #[test]
 fn verifier_loops_take_more_than_ten_thousand_elements() {
-    appends_a_long_list(include_str!("../toolchain/verifier.bfc"), "append_str_list");
+    fn bounds(n: usize) -> RuntimeValue {
+        let none = [
+            RuntimeValue::Bool(false),
+            RuntimeValue::I64(0),
+            RuntimeValue::I64(0),
+        ];
+        let ty = Type::Tuple(vec![Type::Bool, Type::I64, Type::I64]);
+        RuntimeValue::list(ty, vec![RuntimeValue::tuple(none.to_vec()); n])
+    }
+    loops_run_past_the_old_caps(
+        include_str!("../toolchain/verifier.bfc"),
+        &[
+            (
+                "append_str_list",
+                |start| vec![strings(0..1), strings(1..10_003), RuntimeValue::I64(start)],
+                || strings(0..10_003),
+            ),
+            (
+                "empty_bounds_n",
+                |start| {
+                    vec![
+                        RuntimeValue::I64(10_002),
+                        RuntimeValue::I64(start),
+                        bounds(0),
+                    ]
+                },
+                || bounds(10_002),
+            ),
+        ],
+    );
 }
 
 /// Checking the postcondition at every exit of `b` is too costly, so this proof needs the rollback.
