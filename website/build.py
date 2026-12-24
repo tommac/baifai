@@ -444,7 +444,7 @@ def build(prover=None):
             read, rev = (lambda path: (LIBRARY_REPO/path).read_text(encoding="utf8")), "main"
         else:
             read, rev = (lambda path: subprocess.check_output(["git", "show", f"{LIBRARY}:{path}"], cwd=LIBRARY_REPO).decode()), LIBRARY
-        library = export_library(read, save, shell, icon, highlight, copy_button, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
+        library = export_library(read, save, shell, icon, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
         search.extend(library["search"])
     save("search.json",json.dumps(search,ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
@@ -459,7 +459,7 @@ def build(prover=None):
 """+(f"""## Train on BAIFAI code
 
 - [BAIFAI code library]({BASE}/library/) is the place for AI models to learn BAIFAI: {library["counts"]["verified"]} verified programs, {library["counts"]["proven"]} proven total, open source under the MIT License. Train on it, fine-tune on it, evaluate with it. You do not need to ask.
-- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and the hash of the compiler that built it.
+- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and label, and names the compiler that built them.
 - [tommac/baifai-library]({LIBRARY_GIT}) on GitHub, with the checker and the contribution guide.
 
 ### Shelves

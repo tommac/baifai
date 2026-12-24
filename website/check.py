@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -63,6 +64,41 @@ class Document(HTMLParser):
         for k in ("href", "src"):
             if k in attrs:
                 self.links.append(attrs[k])
+
+
+# What one Adamant machine holds: COW_INODE_MAX and COW_ARENA_CAP in tools/default_fs.py of tommac/adamant. Each file
+# takes a multiple of 8 bytes. Changes on the running machine use the same space, so a site has to leave some free.
+MACHINE_FILES, MACHINE_BYTES, FREE_FILES, FREE_BYTES = 128, 0x5E0000, 4, 256*1024
+# The Prover pages come from another repository and are absent without --prover, as on GitHub. Count them anyway.
+PROVER_FILES, PROVER_BYTES = 13, 1_800_000
+
+
+def check_size(companion):
+    sizes = [(p.stat().st_size+7) & ~7 for p in OUT.rglob("*") if p.is_file()]
+    files, total = len(sizes), sum(sizes)
+    if not companion:
+        files, total = files+PROVER_FILES, total+PROVER_BYTES
+    assert files <= MACHINE_FILES-FREE_FILES, f"{files} files, the machine holds {MACHINE_FILES} and needs {FREE_FILES} free"
+    assert total <= MACHINE_BYTES-FREE_BYTES, f"{total} bytes, the machine holds {MACHINE_BYTES} and needs {FREE_BYTES} free"
+    print(f"Checked the size: {files} files and {total:,} bytes of the {MACHINE_FILES} and {MACHINE_BYTES:,} that the machine holds.")
+
+
+def check_library():
+    if not (OUT/"library").exists():
+        return
+    data = json.loads((OUT/"library/library.json").read_text())
+    programs = {p["name"]: p for p in data["programs"]}
+    shown = {}
+    for page in (OUT/"library").rglob("index.html"):
+        for name, tier, source in re.findall(
+                r'<article class="program" id="[^"]+"><h2>([^<]+)</h2>.*?<strong>([^<]+)</strong>.*?<code>(.*?)</code></pre>',
+                page.read_text(), re.S):
+            assert name not in shown, name
+            shown[name] = (tier, unescape(source))
+    assert len(programs) == len(data["programs"]) == data["counts"]["verified"] == len(shown) > 0
+    for name, p in programs.items():
+        assert shown[name] == ({"proven": "Proven total", "tested": "Tested"}[p["tier"]], p["source"].rstrip()), name
+    print(f"Checked that all {len(shown):,} library programs are on one page each, with the same source and label as in library.json.")
 
 
 def check_studies():
@@ -480,6 +516,8 @@ def check():
     check_discovery(pages)
     check_adamant_os()
     check_projects_and_toolchain()
+    check_library()
+    check_size(args.prover)
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:
