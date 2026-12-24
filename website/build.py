@@ -29,7 +29,7 @@ OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 # The code library is its own repository, tommac/baifai-library, cloned next to this one (or at BAIFAI_LIBRARY_REPO).
 # It is published from a reviewed commit of it that holds verified.json. None leaves it off the site.
 # BAIFAI_LIBRARY_REV overrides the pin; WORKTREE reads that clone's files as they are, for local previews only.
-LIBRARY_REV = None
+LIBRARY_REV = "482898a5f160cd4a4128fbf8e7c32ceb7d32ba84"
 LIBRARY_GIT = "https://github.com/tommac/baifai-library"
 LIBRARY_REPO = Path(os.environ.get("BAIFAI_LIBRARY_REPO", ROOT.parent / "baifai-library"))
 LIBRARY = os.environ.get("BAIFAI_LIBRARY_REV", LIBRARY_REV)
@@ -173,7 +173,7 @@ def beacon_credit():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Docs","examples":"Examples",**({"library":"Library"} if LIBRARY else {}),"projects":"Projects","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples",**({"library":"Library"} if LIBRARY else {}),"projects":"Projects","agents":"Agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
@@ -208,12 +208,15 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}/blob/main/CONTRIBUTING.md">Contribute {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
 <div id="matches" aria-live="polite"></div></dialog>
 </body></html>'''
+
+def library_news():
+    return f'<a href="/library/">A library of over 1,000 checked programs for AI training {icon("arrow")}</a>\n' if LIBRARY else ""
 
 def home(report):
     tabs,panels = "", ""
@@ -237,7 +240,7 @@ def home(report):
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-23">Dec 23, 2026</time>
-<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
+{library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
 <a href="/projects/">Projects in BAIFAI: Kill the Room 4K &amp; Skyreef {icon("arrow")}</a>
 <a href="/adamant/">Adamant (experimental): zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
