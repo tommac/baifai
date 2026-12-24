@@ -1,0 +1,885 @@
+; Says why the strict gate could not prove a function (`tool.why_unproven`).
+;
+; A proof stops at the first check it cannot show. For each function that is left, the last tactic runs once more on flat code that notes where each of
+; its parts comes from (`adt_at` in `verifier.bfc`). That leads from the failed check back to an instruction of the author's function. Nothing here
+; decides a verdict: the gate has failed before it asks, and the assumptions made here never leave this module.
+
+; The types of `verifier.bfc`
+type I128 = (* I I)
+type TypeEnt = (* I [I])
+type Opd = (* I I)
+type Edge = (* I [Opd])
+type Inst = (* I I I I S Bytes [Opd])
+type Term = (* I Opd [Edge] S)
+type Blk = (* [I] B (* B Opd) (* B Opd) [Inst] Term)
+type OptRegn = (* B [Blk])
+type Mocks = (* (* B [I]) (* B [I]) {S Bytes} {S Bytes})
+type NodeRec = (* Bytes I [I] I I [Bytes] OptRegn OptRegn OptRegn OptRegn Mocks)
+type HInst = (* I I I I I S Bytes [Opd])
+type HBlk = (* [I] B (+ U Opd) (+ U Opd) [HInst] Term)
+type HRegn = (+ U [HBlk])
+type HMocks = (* (+ U [I]) (+ U [I]) {S Bytes} {S Bytes})
+type HNode = (* Bytes I [I] I I [Bytes] (* HRegn HRegn HRegn HRegn) HMocks)
+type HModule = (* S I [TypeEnt] {Bytes HNode} {S Bytes} {Bytes (* I S)} {Bytes S})
+type Diag = (* S S S S (* B S I I S) S {S S})
+type ValSlot = (* I I I I S Bytes [I] [(* I I)])
+type VmSt = (* [ValSlot] [TypeEnt] {Bytes I} I I I S (* I I {S (+ U Bytes)}) [(* Bytes [I] S I I)] (* [S] {S I} I B))
+type Search = (* HModule (* I I I I I I I I I) {Bytes [[B]]} VmSt)
+type Cert = (* I I S S Diag)
+type ModRec = (* S [TypeEnt] {TypeEnt I} {Bytes NodeRec} {S Bytes} {Bytes Cert} B Search)
+type SymVar = (* I I I)
+type ExactSum = (* I (* I I128) (* I I128) B)
+type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum])
+type DbmExit = (* Dbm Opd I)
+type AdtNode = (* I Opd I [I])
+type KnownCall = (* Bytes [I] I)
+type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S)
+type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
+
+; An instruction of the module: function, region (0 dec, 1 pre, 2 post, 3 body), block, register. The register -1 is the end of the block.
+type Place = (* Bytes I I I)
+; The calls that lead to a place, outermost first, and the place itself, which is number .1 of them, or -1 if there is none. A text about it is for
+; block .2: only there `^0` names its own parameter.
+type Trace = (* [Place] I I)
+; What a branch passes to a block: from where, the value, and whether that is only part of the value, as in the arm of a match
+type Passed = (* Trace Opd B)
+; What went wrong, where as JSON or "", the message, one possible fix. No obligation: nothing to say.
+type Reason = (* S S S S)
+; A failed check: flat code, the types of its parameters, what the proof knew, the block and the register (-1: its end) of the check, whether paths were
+; joined, and the place it stands for
+type Failure = (* [Blk] [I] Dbm I I B Trace)
+; One more attempt at a proof: 0 it holds, 1 it fails, 2 its budget is used up; how much the reason says about the function itself, from 0, the most, to
+; 4, nothing; and the reason
+type Attempt = (* I I Reason)
+; The module, the same with the regions numbered in the texts at the ends of their blocks and all failing functions but one assumed to be proven, and
+; that function
+type Case = (* ModRec ModRec NodeRec)
+; What is known of the failing functions: the ones to blame for each, itself or callees that it waits for, and the reasons of those to blame that weren't
+; refuted
+type Blame = (* {Bytes {Bytes B}} {Bytes Reason})
+
+; Room for one quoted expression. Most messages stay below the 96 bytes that `--ai-brief` keeps.
+fn WHY_ROOM()->I:36
+
+; ============================================================================
+; 1. Places
+; ============================================================================
+
+fn why_region(NodeRec I)->[Blk]:(.1 (case $1 (0 (.6 $0)) (1 (.7 $0)) (2 (.8 $0)) (_ (.9 $0))))
+fn why_region_name(I)->S:(case $0 (0 "dec") (1 "pre") (2 "post") (_ "body"))
+fn why_node(ModRec Bytes)->NodeRec:(get_or (.3 $0) $1 (@default_node))
+
+fn why_no_place()->Place:(tup (@empty_bytes) 3 0 -1)
+fn why_at(Trace)->Place:(get_or (.0 $0) (.1 $0) (@why_no_place))
+; the trace up to its place $1
+fn why_up_to([Place] I)->Trace:(tup $0 $1 (.2 (get_or $0 $1 (@why_no_place))))
+fn why_trace([Place])->Trace:(@why_up_to $0 (- (list_len $0) 1))
+fn why_caller(Trace)->Trace:(@why_up_to (.0 $0) (ssub (.1 $0) 1))
+
+; the same calls, ending at register $2 of block $1
+fn why_moved(Trace I I)->Trace:
+  (let ((p (@why_at $0)))
+    (match (list_set (.0 $0) (.1 $0) (tup (.0 p) (.1 p) $1 $2)) ((_) $0) ((ps) (tup ps (.1 $0) (.2 $0)))))
+
+fn why_blks(ModRec Trace)->[Blk]:(let ((p (@why_at $1))) (@why_region (@why_node $0 (.0 p)) (.1 p)))
+
+; an instruction that does nothing, for one that isn't there
+fn why_none()->Inst:(tup -1 0 0 0 "" (@empty_bytes) (list Opd))
+fn why_opd([Opd] I)->Opd:(get_or $0 $1 (tup 0 0))
+
+; the instruction of register $2, and its block or -1
+fn why_def([Blk] I I)->(* I Inst) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (tup -1 (@why_none)))
+    ((b) (let ((d (@inst_of_reg (.4 b) 0 $2))) (if (.0 d) (tup $1 (.1 d)) (@why_def $0 (+ $1 1) $2)))))
+
+fn why_def_of([Blk] Opd)->(* I Inst):(if (== (.0 $1) 6) (@why_def $0 0 (.1 $1)) (tup -1 (@why_none)))
+
+fn why_inst(ModRec Trace)->Inst:(let ((r (.3 (@why_at $1)))) (if (< r 0) (@why_none) (.1 (@why_def (@why_blks $0 $1) 0 r))))
+
+; the end of the block, unless the place is an instruction: its kind is -1 then
+fn why_term(ModRec Trace)->Term:
+  (let ((p (@why_at $1)) (no (tup -1 (tup 0 0) (list Edge) "")))
+    (if (>= (.3 p) 0) no (match (list_get (@why_blks $0 $1) (.2 p)) ((_) no) ((b) (.5 b)))))
+
+; the instruction that computes an operand, or a trace without a place
+fn why_definition(ModRec Trace Opd)->Trace:
+  (let ((d (@why_def_of (@why_blks $0 $1) $2)))
+    (if (< (.0 d) 0) (tup (.0 $1) -1 (.2 $1)) (@why_moved $1 (.0 d) (.1 $2))))
+
+fn why_defining(ModRec Trace Opd)->Inst:(.1 (@why_def_of (@why_blks $0 $1) $2))
+
+; The name of an operand. The parameter of another block has none.
+fn why_operand(Trace Opd)->S:
+  (if (& (== (.0 $1) 5) (| (< (.1 $0) 0) (!= (.2 (@why_at $0)) (.2 $0)))) "" (@shown_operand $1 (map_new I S)))
+
+; one branch $1 of the end $2 of a block, which is at $3, if it leads to block $4 and passes its parameter $5
+fn why_pass([Passed] Edge Term Trace I I)->[Passed]:
+  (let ((arm (== (.0 $2) 3)) (part (& arm (== $5 0))))
+    (if (!= (.0 $1) $4) $0
+      (if part (list_push $0 (tup $3 (.1 $2) true))
+        (match (list_get (.1 $1) (if arm (ssub $5 1) $5)) ((_) $0) ((v) (list_push $0 (tup $3 v false)))))))
+
+fn why_passes([Blk] I Trace I I [Passed])->[Passed] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $5)
+    ((b) (@why_passes $0 (+ $1 1) $2 $3 $4 (fold (.2 (.5 b)) $5 @why_pass (.5 b) (@why_moved $2 $1 -1) $3 $4))))
+
+; What the branches to this block pass as its parameter $2. The first parameter of an arm of a match stands for part of the matched value.
+fn why_passed(ModRec Trace I)->[Passed]:(@why_passes (@why_blks $0 $1) 0 $1 (.2 (@why_at $1)) $2 (list Passed))
+
+fn why_passed_at([Passed] I)->Passed:(get_or $0 $1 (tup (@why_trace (list Place)) (tup -1 0) false))
+fn why_passed_inst(ModRec [Passed] I)->Inst:(let ((p (@why_passed_at $1 $2))) (@why_defining $0 (.0 p) (.1 p)))
+fn why_passed_from(ModRec [Passed] I)->Trace:(let ((p (@why_passed_at $1 $2))) (@why_definition $0 (.0 p) (.1 p)))
+
+; `sadd` and the like, by what the five branches of their expansion pass
+fn why_joined_intrinsic(ModRec Trace [Passed])->(* S Trace [Opd]):
+  (let ((no (tup "" $1 (list Opd)))
+        (v0 (.1 (@why_passed_at $2 0))) (v1 (.1 (@why_passed_at $2 1))) (v2 (.1 (@why_passed_at $2 2))) (v3 (.1 (@why_passed_at $2 3)))
+        (i0 (@why_passed_inst $0 $2 0)) (i1 (@why_passed_inst $0 $2 1)) (i2 (@why_passed_inst $0 $2 2)) (i3 (@why_passed_inst $0 $2 3))
+        (five (== (list_len $2) 5))
+        (op (.1 i1)) (a (@why_opd (.6 i1) 0)) (b (@why_opd (.6 i1) 1))
+        (limits (& (== v0 (tup 2 9223372036854775807)) (& (== v2 a) (== v3 (tup 2 -9223372036854775808)))))
+        (two (list_push (list_push (list Opd) (@why_opd (.6 i0) 0)) (@why_opd (.6 i0) 1))))
+    (if (& (& five limits) (& (| (== op 22) (== op 23)) (== (.1 (@why_passed_inst $0 $2 4)) op)))
+      (tup (if (== op 22) "sadd" "ssub") (@why_passed_from $0 $2 1) (list Opd a b))
+      (if (& five (& (== (.1 i0) 19) (& (== op 19) (& (== (.1 i3) 17) (== (@why_opd (.6 i3) 0) (tup 2 0))))))
+        (tup "sdiv_or" (@why_passed_from $0 $2 0) (list_push two v2))
+        (if (& five (& (== (.1 i0) 20) (& (== op 20) (& (== (.1 i3) 0) (== v3 (tup 2 0))))))
+          (tup "smod_or" (@why_passed_from $0 $2 0) (list_push two v2))
+          (if (& (== op 41) (& (== b (tup 2 9223372036854775807)) (& (== (.1 i2) 17) (== (@why_opd (.6 i2) 0) (tup 2 0)))))
+            (let ((product (@why_opd (.6 i1) 2))
+                  (from (@why_definition $0 (@why_passed_from $0 $2 1) product))
+                  (m (@why_inst $0 from)))
+              (if (== (.1 m) 24) (tup "smul" from (.6 m)) no))
+            no)))))
+
+; `(clamp x lo hi)` selects twice.
+fn why_clamp(ModRec Trace Opd)->(* S Trace [Opd]):
+  (let ((no (tup "" $1 (list Opd)))
+        (upper (@why_definition $0 $1 $2)) (u (.6 (@why_inst $0 upper))) (inner (@why_opd u 2)))
+    (if (!= (.1 (@why_inst $0 upper)) 41) no
+      (let ((lower (@why_definition $0 upper inner)) (l (.6 (@why_inst $0 lower)))
+            (above (@why_defining $0 upper (@why_opd u 0))) (below (@why_defining $0 lower (@why_opd l 0))))
+        (if (& (== (.1 (@why_inst $0 lower)) 41)
+               (& (& (== (.1 above) 36) (== (.6 above) (list Opd inner (@why_opd u 1))))
+                  (& (== (.1 below) 34) (== (.6 below) (list Opd (@why_opd l 2) (@why_opd l 1))))))
+          (tup "clamp" lower (list Opd (@why_opd l 2) (@why_opd l 1) (@why_opd u 1)))
+          no))))
+
+; The total intrinsic behind a value or "", where its arguments are used, and the arguments. The frontend expands it into branches and selections that the
+; author never wrote.
+fn why_intrinsic(ModRec Trace Opd)->(* S Trace [Opd]):
+  (case (.0 $2)
+    (5 (@why_joined_intrinsic $0 $1 (@why_passed $0 $1 (.1 $2))))
+    (6 (@why_clamp $0 $1 $2))
+    (_ (tup "" $1 (list Opd))))
+
+; What a parameter or result in a contract stands for where the contract is checked: (known, there, the value)
+fn why_meaning(ModRec Trace Opd)->(* B Trace Opd):
+  (let ((up (@why_caller $1)) (no (tup false $1 $2)))
+    (if (| (== (.1 (@why_at $1)) 3) (< (.1 up) 0)) no
+      (case (.0 $2)
+        (3 (let ((c (@why_inst $0 up)))
+             (if (!= (.1 c) 96) no (match (list_get (.6 c) (.1 $2)) ((_) no) ((v) (tup true up v))))))
+        (4 (let ((t (@why_term $0 up))) (if (== (.0 t) 0) (tup true up (.1 t)) no)))
+        (_ no))))
+
+; ============================================================================
+; 2. Texts
+; ============================================================================
+
+fn why_slice(S I I)->S:(match (str_slice $0 $1 $2) ((_) "") ((s) s))
+fn why_starts(S S)->B:(== (@why_slice $0 0 (str_len $1)) $1)
+fn why_rest(S I)->S:(@why_slice $0 $1 (str_len $0))
+
+; whether the frontend wrote this function, for `fold`, `sadd` and the like
+fn why_generated(ModRec Bytes)->B:(@why_starts (.1 (@primary_alias (.4 $0) $1)) "__")
+
+fn why_name(ModRec Bytes)->S:
+  (let ((al (@primary_alias (.4 $0) $1)) (kind (@why_rest (.1 al) 7)) (dot (@str_find kind ".")))
+    (if (! (.0 al)) (str_concat "#" (@why_slice (@bytes_to_hex $1) 0 8))
+      (if (@why_starts (.1 al) "__comb.") (str_concat "this " (if (< dot 0) kind (@why_slice kind 0 dot)))
+        (str_concat "@" (.1 al)))))
+
+fn why_hex(I S)->S ~ (clamp $0 0 1114112):(if (<= $0 0) $1 (@why_hex (>>> $0 4) (str_concat (@hex_nib (band $0 15)) $1)))
+
+; Text in which every byte can be read. Quoted strings and names could hold any character, and `--ai-brief` cuts messages at a byte.
+fn why_ascii(Bytes I I S)->S ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1)
+    ((_) (str_concat $3 (match (bytes_slice $0 $2 (bytes_len $0)) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s))))))
+    ((c)
+      (if (& (>= c 32) (< c 127)) (@why_ascii $0 (+ $1 1) $2 $3)
+        (let ((n (if (< c 192) 1 (if (< c 224) 2 (if (< c 240) 3 4))))
+              (code (fold (range 1 (- n 1)) (if (== n 1) c (band c (>> 127 n))) @why_code $0 $1))
+              (before (match (bytes_slice $0 $2 $1) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s))))))
+          (@why_ascii $0 (sadd $1 n) (sadd $1 n) (@cat5 $3 before "\\u{" (@why_hex code "") "}"))))))
+
+fn why_code(I I Bytes I)->I:(bor (<< $0 6) (band (match (byte_at $2 (sadd $3 $1)) ((_) 0) ((c) c)) 63))
+
+fn why_quoted(Bytes I I S)->S ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1)
+    ((_) (@cat3 $3 (match (bytes_slice $0 $2 (bytes_len $0)) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s)))) "\""))
+    ((c)
+      (let ((e (case c (10 "\\n") (13 "\\r") (9 "\\t") (92 "\\\\") (34 "\\\"") (0 "\\0") (_ "")))
+            (before (if (== e "") "" (match (bytes_slice $0 $2 $1) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s)))))))
+        (if (== e "") (@why_quoted $0 (+ $1 1) $2 $3)
+          (@why_quoted $0 (+ $1 1) (+ $1 1) (@cat3 $3 before e))))))
+
+fn why_quote(S)->S:(@why_quoted (str_to_bytes $0) 0 0 "\"")
+
+fn why_types(I [TypeEnt] [I] I S)->S ~ (clamp $0 0 1000):
+  (match (list_get $2 $3)
+    ((_) $4)
+    ((t) (if (<= $0 0) $4 (@why_types (- $0 1) $1 $2 (+ $3 1) (@cat3 $4 " " (@why_type (- $0 1) $1 t))))))
+
+fn why_type(I [TypeEnt] I)->S ~ (clamp $0 0 1000):
+  (if (<= $0 0) "?"
+    (let ((t (@type_ent_get $1 $2)) (of (get_or (.1 t) 0 0)))
+      (case (.0 t)
+        (0 "u") (1 "b") (2 "i") (3 "y") (4 "s")
+        (18 (@cat3 "[" (@why_type (- $0 1) $1 of) "]"))
+        (19 (@cat5 "{" (@why_type (- $0 1) $1 of) " " (@why_type (- $0 1) $1 (get_or (.1 t) 1 0)) "}"))
+        (_ (@cat3 (if (== (.0 t) 16) "(*" "(+") (@why_types (- $0 1) $1 (.1 t) 0 "") ")")))))
+
+fn why_head(I)->S:
+  (case $0
+    (16 "+") (17 "-") (18 "*") (19 "/") (20 "%") (22 "w+") (23 "w-") (24 "w*") (25 "band") (26 "bor") (27 "bxor") (28 "<<") (29 ">>") (30 ">>>")
+    (32 "==") (33 "!=") (34 "<") (35 "<=") (36 ">") (37 ">=") (38 "!") (39 "&") (40 "|") (_ (@opcode_name_u $0)))
+
+fn why_word(S S)->S:(@cat3 $0 " " $1)
+
+; instruction $1 of function $2 with the texts $3 of its operands, as an expression of the compact form
+fn why_shown(ModRec Inst Bytes [S])->S:
+  (let ((op (.1 $1)) (n (i64_to_str (.2 $1))) (ty (@why_type 1000 (.1 $0) (.2 $1))) (ty2 (@why_type 1000 (.1 $0) (.3 $1)))
+        (callee (@primary_alias (.4 $0) (.5 $1))))
+    (case op
+      (1 (@why_quote (.4 $1)))
+      (2 (@cat3 "b\"" (@bytes_to_hex (.5 $1)) "\""))
+      (_ (@cat4 "("
+           (case op
+             (49 (str_concat "proj " n)) (50 (@cat4 "inj " n " " ty2)) (80 (str_concat "list_new " ty)) (81 (str_concat "list " ty))
+             (86 (@cat4 "map_new " ty " " ty2))
+             (96 (if (== (.2 $1) 1) (@why_name $0 $2) (str_concat (if (.0 callee) "@" "#") (if (.0 callee) (.1 callee) (@bytes_to_hex (.5 $1))))))
+             (_ (@why_head op)))
+           (fold $3 "" @why_word) ")"))))
+
+; The texts of the operands $3 from $4 on, with room for $5 bytes: 0 too long, 1 one of them has no name here, 2 fine
+fn why_parts(I ModRec Trace [Opd] I I I [S])->(* I [S]) ~ (clamp $0 0 100000):
+  (match (list_get $3 $4)
+    ((_) (tup 2 $7))
+    ((o)
+      (if (| (<= $0 0) (< $5 0)) (tup 0 $7)
+        (let ((t (@why_text (- $0 1) $1 $2 o $5 $6)))
+          (if (! (.0 t)) (tup 0 $7)
+            (if (== (.1 t) "") (tup 1 $7)
+              (@why_parts (- $0 1) $1 $2 $3 (+ $4 1) (- (- $5 (str_len (.1 t))) 1) $6 (list_push $7 (.1 t)))))))))
+
+; The expression behind an operand, $5 levels deep, if it takes at most $4 bytes. Contracts are shown in terms of the call they are checked for.
+fn why_text(I ModRec Trace Opd I I)->(* B S) ~ (clamp $0 0 100000):
+  (if (<= $0 0) (tup false "")
+    (let ((mean (if (== (.0 $3) 3) (@why_meaning $1 $2 $3) (tup false $2 $3))))
+      (if (.0 mean) (@why_text (- $0 1) $1 (.1 mean) (.2 mean) $4 $5)
+        (let ((own (@why_operand $2 $3))
+              (known (if (> $5 0) (@why_intrinsic $1 $2 $3) (tup "" $2 (list Opd))))
+              (def (@why_definition $1 $2 $3)))
+          (if (!= (.0 known) "")
+            (let ((ps (@why_parts (- $0 1) $1 (.1 known) (.2 known) 0 (- (- $4 (str_len (.0 known))) 3) (- $5 1) (list S))))
+              (case (.0 ps) (0 (tup false "")) (1 (tup true own)) (_ (tup true (@cat4 "(" (.0 known) (fold (.1 ps) "" @why_word) ")")))))
+            (if (| (<= $5 0) (< (.1 def) 0)) (tup (<= (str_len own) $4) own)
+              (let ((ins (@why_inst $1 def)))
+                (if (== (.1 ins) 3)
+                  (let ((t (@why_text (- $0 1) $1 def (@why_opd (.6 ins) 0) $4 (- $5 1))))
+                    (if (& (.0 t) (== (.1 t) "")) (tup true own) t))
+                  (let ((ps (@why_parts (- $0 1) $1 def (.6 ins) 0 $4 (- $5 1) (list S))))
+                    (if (== (.0 ps) 0) (tup false "")
+                      (if (== (.0 ps) 1) (tup true own)
+                        (if (> (str_len (.4 ins)) $4) (tup false "")
+                          (let ((t (@why_shown $1 ins (.0 (@why_at def)) (.1 ps))))
+                            (tup (<= (str_len t) $4) t))))))))))))))
+
+fn why_expr_within(I ModRec Trace Opd)->S ~ (clamp $0 0 100):
+  (let ((t (@why_text 100000 $1 $2 $3 (@WHY_ROOM) $0)))
+    (if (.0 t) (.1 t) (if (<= $0 0) (@why_operand $2 $3) (@why_expr_within (- $0 1) $1 $2 $3))))
+
+; the expression behind an operand, or just the operand if that takes too many bytes
+fn why_expr(ModRec Trace Opd)->S:(@why_expr_within 4 $0 $1 $2)
+
+; Whether an expression names no register or block parameter, so that the author can write it
+fn why_is_source(Bytes I)->B ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1)
+    ((_) true)
+    ((c)
+      (let ((next (match (byte_at $0 (+ $1 1)) ((_) 0) ((d) d))))
+        (if (& (| (== c 37) (== c 94)) (& (>= next 48) (<= next 57))) false (@why_is_source $0 (+ $1 1))))))
+
+fn why_constant(Opd)->B:(<= (.0 $0) 2)
+
+; ============================================================================
+; 3. Ranges and Where They Come From
+; ============================================================================
+
+fn why_limit_text(I)->S:
+  (let ((up (w- $0 -9223372036854775808)) (down (w- 9223372036854775807 $0)))
+    (if (== up 0) "MIN"
+      (if (== down 0) "MAX"
+        (if (& (> up 0) (< up 1000)) (str_concat "MIN+" (i64_to_str up))
+          (if (& (> down 0) (< down 1000)) (str_concat "MAX-" (i64_to_str down)) (i64_to_str $0))))))
+
+fn why_range_text(I128 I128)->S:
+  (let ((lo (@why_limit_text (@i128_clamp_i64 $0))) (hi (@why_limit_text (@i128_clamp_i64 $1))))
+    (if (== lo hi) lo (@cat3 lo ".." hi)))
+
+; whether operand $3 of flat code, used in block $4, is a number
+fn why_is_int(I [Blk] [I] Opd I)->B ~ (clamp $0 0 100000):
+  (case (.0 $3)
+    (2 true)
+    (3 (== (get_or $2 (.1 $3) 0) 2))
+    (5 (== (get_or (.0 (get_or $1 $4 (@default_blk))) (.1 $3) 0) 2))
+    (6 (let ((d (@why_def_of $1 $3)) (op (.1 (.1 d))))
+         (if (| (< (.0 d) 0) (<= $0 0)) false
+           (case op
+             (3 (@why_is_int (- $0 1) $1 $2 (@why_opd (.6 (.1 d)) 0) (.0 d)))
+             (41 (@why_is_int (- $0 1) $1 $2 (@why_opd (.6 (.1 d)) 1) (.0 d)))
+             (_ (| (< op 32) (> op 40)))))))
+    (_ false))
+
+; what the proof knew about operand $1 of the flat code in block $2
+fn why_range(Failure Opd I)->(* B I128 I128):
+  (let ((b (@dbm_bounds (.2 $0) $1 $2)))
+    (tup (if (.0 b) (@why_is_int 100000 (.0 $0) (.1 $0) $1 $2) false) (.1 b) (.2 b)))
+
+fn why_result_of(ModRec Bytes)->S:
+  (if (.0 (.8 (@why_node $0 $1))) (str_concat "from the postcondition of " (@why_name $0 $1))
+    (str_concat (@why_name $0 $1) " has no postcondition"))
+
+fn why_uses(B Inst Opd)->B:(if $0 true (fold (.6 $1) false @why_same $2))
+fn why_same(B Opd Opd)->B:(| $0 (== $1 $2))
+fn why_blk_uses(B Blk Opd)->B:(fold (.4 $1) $0 @why_uses $2)
+
+fn why_open_operands([Opd] Opd)->[Opd]:(if (@why_constant $1) $0 (list_push $0 $1))
+
+fn why_values([S] Passed ModRec)->[S]:
+  (let ((v (@why_expr $2 (.0 $1) (.1 $1)))) (if (fold $0 false @why_same_text v) $0 (list_push $0 v)))
+fn why_same_text(B S S)->B:(| $0 (== $1 $2))
+
+; Where the range of an operand comes from. $4: any number is possible.
+fn why_source(I ModRec Trace Opd B)->S ~ (clamp $0 0 100):
+  (let ((mean (@why_meaning $1 $2 $3)) (at (@why_at $2)) (a (if $4 "an untracked " "a ")))
+    (if (<= $0 0) ""
+      (if (.0 mean) (@why_source (- $0 1) $1 (.1 mean) (.2 mean) $4)
+        (if (< (.1 $2) 0) ""
+          (if (!= (.0 (@why_intrinsic $1 $2 $3)) "") (str_concat "from " (@why_expr $1 $2 $3))
+            (case (.0 $3)
+              ; The contract of a step function that a fold calls with its own last result has no caller.
+              (3 (if (& (== (.1 at) 1) (<= (.1 $3) 1)) (if (== (.1 $3) 0) (@why_result_of $1 (.0 at)) "any element")
+                   (if (fold (.1 (.7 (@why_node $1 (.0 at)))) false @why_blk_uses $3) "from the precondition" "no precondition")))
+              (5 (let ((ps (@why_passed $1 $2 (.1 $3))) (only (@why_passed_at ps 0)))
+                   (if (& (== (list_len ps) 1) (! (.2 only))) (@why_source (- $0 1) $1 (.0 only) (.1 only) $4)
+                     (let ((vs (fold ps (list S) @why_values $1)) (text (@join_strs vs 0 " or " "")))
+                       (if (| (> (str_len text) (@WHY_ROOM)) (fold vs false @why_same_text "")) "from several branches"
+                         (str_concat "from " text))))))
+              (_ (let ((def (@why_definition $1 $2 $3)) (ins (@why_inst $1 def)) (ops (.6 ins))
+                       (open (fold ops (list Opd) @why_open_operands)))
+                   (case (.1 ins)
+                     (0 "")
+                     ((64 65 82 87) (str_concat a "length"))
+                     (19 (str_concat a "quotient"))
+                     (20 (str_concat a "remainder"))
+                     ((25 26 27 28 29 30) (str_concat a "bit operation"))
+                     ((22 23 24) "it may wrap")
+                     (96 (case (.2 ins) (0 (@why_result_of $1 (.5 ins))) (1 (@why_result_of $1 (.0 (@why_at def)))) (_ "")))
+                     (113 "the clock")
+                     (114 "a random number")
+                     (_ (let ((one (@why_constant (@why_opd ops 1))) (two (@why_constant (@why_opd ops 2))))
+                          (if (& (== (.1 ins) 41) (!= one two)) (@why_source (- $0 1) $1 def (@why_opd ops (if one 2 1)) $4)
+                            (if (== (list_len open) 1) (@why_source (- $0 1) $1 def (@why_opd open 0) $4) "")))))))))))))
+
+fn why_source_of(ModRec Trace Opd B)->S:(@why_source 7 $0 $1 $2 $3)
+
+; the facts so far, and one more: (expression, what is known of it)
+fn why_fact([(* S S)] (* Opd Opd) ModRec Failure Trace I)->[(* S S)]:
+  (let ((r (@why_range $3 (.1 $1) $5)))
+    (if (| (! (.0 r)) (@why_constant (.0 $1))) $0
+      (let ((x (@why_expr $2 $4 (.0 $1)))
+            (any (& (@i128_eq (.1 r) (@i128_i64_min)) (@i128_eq (.2 r) (@i128_i64_max))))
+            (from (@why_source_of $2 $4 (.0 $1) any))
+            (bare (if (@why_starts from "from ") (@why_rest from 5) from))
+            (range (@why_range_text (.1 r) (.2 r)))
+            (f (tup x (if (| (== bare "") (== bare x)) range (@cat3 range ", " from)))))
+        (if (fold $0 false @why_same_fact f) $0 (list_push $0 f)))))
+
+fn why_same_fact(B (* S S) (* S S))->B:(| $0 (== $1 $2))
+fn why_fact_text(S (* S S))->S:(@cat4 $0 (if (== $0 ": ") "" "; ") (str_concat (.0 $1) " is ") (.1 $1))
+
+; `X is LO..HI, SOURCE` for each pair of an operand and what it is in the flat code, unless it is a constant
+fn why_known(ModRec Failure Trace [(* Opd Opd)] I)->S:
+  (let ((fs (fold $3 (list (* S S)) @why_fact $0 $1 $2 $4)) (f0 (get_or fs 0 (tup "" ""))) (f1 (get_or fs 1 (tup "" ""))))
+    (if (== (list_len fs) 0) ""
+      (if (& (== (list_len fs) 2) (== (.1 f0) (.1 f1))) (@cat5 ": " (.0 f0) " and " (.0 f1) (str_concat " are " (.1 f0)))
+        (fold fs ": " @why_fact_text))))
+
+fn why_pairs([Opd] [Opd] I [(* Opd Opd)])->[(* Opd Opd)] ? (>= $2 0) ~ (ssub (list_len $0) $2):
+  (match (list_get $0 $2)
+    ((_) $3)
+    ((a) (match (list_get $1 $2) ((_) $3) ((b) (@why_pairs $0 $1 (+ $2 1) (list_push $3 (tup a b)))))))
+
+; ============================================================================
+; 4. What Went Wrong
+; ============================================================================
+
+fn why_nothing()->Reason:(tup "" "" "" "")
+
+fn why_coord_json(I I I S)->S:
+  (@cat5 "{\"region\":" (@json_str (@why_region_name $0)) (if (< $1 0) "" (str_concat ",\"block\":" (i64_to_str $1)))
+    (if (< $2 0) "" (str_concat ",\"reg\":" (i64_to_str $2))) (if (== $3 "") "}" (@cat3 ",\"op\":" (@json_str $3) "}")))
+
+fn why_place_json(ModRec Trace)->S:
+  (let ((p (@why_at $1)) (i (@why_inst $0 $1)) (t (@why_term $0 $1)))
+    (if (if (< (.3 p) 0) (< (.0 t) 0) (== (.1 i) 0)) ""
+      (@why_coord_json (.1 p) (.2 p) (.3 p) (if (< (.3 p) 0) (@term_name_u (.0 t)) (@inst_name (.1 i) (.2 i))))))
+
+; The innermost position inside function $2 itself. A contract is checked at its call.
+fn why_coord_from(ModRec Trace Bytes)->S ~ (clamp (sadd (.1 $1) 1) 0 9223372036854775807):
+  (let ((p (@why_at $1)))
+    (if (< (.1 $1) 0) ""
+      (if (& (== (.0 p) $2) (>= (.1 p) 2)) (@why_place_json $0 $1) (@why_coord_from $0 (@why_caller $1) $2))))
+
+fn why_coord(Case Trace)->S:(@why_coord_from (.0 $0) $1 (.0 (.2 $0)))
+
+fn why_inside(Case Trace S)->S:
+  (let ((id (.0 (@why_at $1)))) (if (== id (.0 (.2 $0))) $2 (@cat4 "in " (@why_name (.0 $0) id) ": " $2)))
+
+fn why_arithmetic(Case Failure)->Reason:
+  (let ((m (.0 $0)) (t (.6 $1)) (ins (@why_inst m t)) (flat (.1 (@why_def (.0 $1) 0 (.4 $1)))) (op (.1 ins))
+        (xs (.6 ins)) (ys (.6 flat))
+        (divides (| (== op 19) (== op 20)))
+        (zero (& divides (! (.0 (@dbm_proves_non_zero (.2 $1) (@why_opd ys 1) (.3 $1))))))
+        (all (@why_pairs xs ys 0 (list (* Opd Opd))))
+        (known (@why_known m $1 t (if zero (list (* Opd Opd) (tup (@why_opd xs 1) (@why_opd ys 1))) all) (.3 $1)))
+        (a (@why_expr m t (@why_opd xs 0))) (b (@why_expr m t (@why_opd xs 1))) (ab (@cat3 a " " b)))
+    (if (| (== op 0) (!= op (.1 flat))) (@why_nothing) ; The prover added this step itself.
+      (tup (if zero "zero divisor" (if divides "quotient overflow" "overflow"))
+           (@why_coord $0 t)
+           (@why_inside $0 t (str_concat (if zero "may divide by zero" (if divides "may be MIN / -1" "may overflow")) known))
+           (case op
+             (16 (@cat3 "(sadd " ab ")")) (17 (@cat3 "(ssub " ab ")")) (18 (@cat3 "(smul " ab ")"))
+             (19 (@cat3 "(sdiv_or " ab " 0)")) (20 (@cat3 "(smod_or " ab " 0)"))
+             (_ "limit the operand in the precondition")))))
+
+; The first part of a conjunction that the proof could not show: in the module, in flat code, and its block there
+fn why_open_part(I [Blk] Failure {I (* I Inst)} Opd Opd I)->(* Opd Opd I) ~ (clamp $0 0 100000):
+  (let ((own (.1 (@why_def_of $1 $4))) (flat (@why_def_of (.0 $2) $5)))
+    (if (| (<= $0 0) (| (!= (.1 own) 39) (!= (.1 (.1 flat)) 39))) (tup $4 $5 $6)
+      (let ((part (if (.0 (@proves_bool_true (.2 $2) (@why_opd (.6 (.1 flat)) 0) $3 (.0 flat))) 1 0)))
+        (@why_open_part (- $0 1) $1 $2 $3 (@why_opd (.6 own) part) (@why_opd (.6 (.1 flat)) part) (.0 flat)))))
+
+; `LO HI` for a result that has to meet condition $0, if $1 to $2 is what it can be now
+fn why_post_limit(Inst I128 I128)->S:
+  (let ((n (@i128_from_i64 (.1 (@why_opd (.6 $0) 1)))) (one (@i128_from_i64 1))
+        (r (case (.1 $0)
+             (37 (tup n $2)) (36 (tup (@i128_add n one) $2)) (35 (tup $1 n)) (34 (tup $1 (@i128_sub n one)))
+             (_ (tup one (@i128_from_i64 0))))))
+    (if (& (& (== (@why_opd (.6 $0) 0) (tup 4 0)) (== (.0 (@why_opd (.6 $0) 1)) 2))
+           (& (@i128_le (.0 r) (.1 r)) (& (@i128_ge (.0 r) (@i128_i64_min)) (@i128_le (.1 r) (@i128_i64_max)))))
+      (@cat3 (i64_to_str (@i128_clamp_i64 (.0 r))) " " (i64_to_str (@i128_clamp_i64 (.1 r)))) ""))
+
+; what to do about postcondition $2, if the result can be $3
+fn why_fix_post(ModRec Trace Opd (* B I128 I128))->S:
+  (let ((ret (@why_meaning $0 $1 (tup 4 0)))
+        (ins (@why_defining $0 (.1 ret) (.2 ret)))
+        (limit (@why_post_limit (@why_defining $0 $1 $2) (if (.0 $3) (.1 $3) (@i128_i64_min)) (if (.0 $3) (.2 $3) (@i128_i64_max))))
+        (x (@why_expr $0 (.1 ret) (.2 ret))))
+    (if (& (.0 ret) (& (== (.1 ins) 96) (== (.2 ins) 0)))
+      (if (@why_generated $0 (.5 ins)) (@cat3 "write " (@why_name $0 (.5 ins)) " as recursion (~) with this postcondition")
+        (@cat3 "give " (@why_name $0 (.5 ins)) " this postcondition"))
+      (if (| (! (.0 ret)) (== limit "")) "require more in the precondition, or return another value here"
+        (if (@why_is_source (str_to_bytes x) 0) (@cat5 "(clamp " x " " limit ")")
+          (@cat3 "return (clamp x " limit ") instead of x")))))
+
+fn why_measure(Case Failure Opd Opd)->Reason:
+  (let ((m (.0 $0)) (t (.6 $1))
+        (x (@why_expr m t $2)) (from (@why_source_of m t $2 true))
+        (next (if (| (@why_is_source (str_to_bytes x) 0) (| (== from "") (== from (str_concat "from " x)))) x (@cat4 x ", " from ",")))
+        (check (@why_def_of (.0 $1) $3))
+        (r (@why_range $1 (@why_opd (.6 (.1 check)) 0) (.0 check))))
+    (if (< (.0 check) 0) (@why_nothing)
+      (if (== (.1 (.1 check)) 37)
+        (tup "measure floor" (@why_coord $0 t)
+          (@cat4 "the next measure " next " may be negative" (if (.0 r) (str_concat ": it is " (@why_range_text (.1 r) (.2 r))) ""))
+          "call it only if the next measure is at least 0")
+        (tup "measure descent" (@why_coord $0 t) (@cat3 "the next measure " next " may not be smaller than this one")
+          "call it only while the measure is above 0, with a smaller one"))))
+
+fn why_condition(Case Failure)->Reason:
+  (let ((m (.0 $0)) (t (.6 $1)) (at (@why_at t)) (ins (@why_inst m t)) (end (@why_term m t))
+        (check (.1 (@why_def (.0 $1) 0 (.4 $1))))
+        (checked (if (== (.1 ins) 120) (@why_opd (.6 ins) 0) (.1 end))))
+    (if (| (!= (.1 check) 120) (& (!= (.1 ins) 120) (!= (.0 end) 0))) (@why_nothing)
+      (if (== (.1 at) 0) (@why_measure $0 $1 checked (@why_opd (.6 check) 0))
+        (let ((defs (@build_reg_defs (.0 $1)))
+              (o (@why_open_part 100000 (@why_blks m t) $1 defs checked (@why_opd (.6 check) 0) (.3 $1)))
+              (cond (.0 o))
+              (def (@why_definition m t cond)) (own (@why_inst m def)) (flat (@why_def_of (.0 $1) (.1 o)))
+              (known
+                (if (& (>= (.1 def) 0) (>= (.0 flat) 0))
+                  (if (== (@inst_name (.1 own) (.2 own)) (@inst_name (.1 (.1 flat)) (.2 (.1 flat))))
+                    (@why_known m $1 def (@why_pairs (.6 own) (.6 (.1 flat)) 0 (list (* Opd Opd))) (.0 flat)) "")
+                  (@why_known m $1 t (list (* Opd Opd) (tup cond (.1 o))) (.2 o))))
+              (part (@why_expr m t cond))
+              (name (@why_name m (.0 at)))
+              (place (@why_place_json m def))
+              (here (@why_coord $0 t)))
+          (case (.1 at)
+            (2 (tup "postcondition" (if (== place "") here place) (@cat4 "postcondition " part " may fail" known)
+                 (@why_fix_post m t cond
+                   (if (| (< (.0 flat) 0) (== (list_len (.6 (.1 flat))) 0)) (tup false (@i128_from_i64 0) (@i128_from_i64 0))
+                     (@why_range $1 (@why_opd (.6 (.1 flat)) 0) (.0 flat))))))
+            (1 (if (> (.1 t) 0)
+                 (tup "precondition" here (@cat5 "precondition " part " of " name (str_concat " may fail" known)) "make this call only if that condition holds")
+                 (tup "precondition" "" (@cat4 name " may break its own precondition " part known)
+                   (@cat3 "give " name " a postcondition that implies its precondition"))))
+            (_ (tup "assertion" here (@why_inside $0 t (@cat4 "assert " part " may fail" known)) "require it in the precondition")))))))
+
+; where the option is computed whose first arm leads to block $4
+fn why_lookup(ModRec [Blk] I Trace I)->Trace ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (tup (.0 $3) -1 (.2 $3)))
+    ((b)
+      (let ((t (.5 b)) (def (@why_definition $0 (@why_moved $3 $2 -1) (.1 t))))
+        (if (& (== (.0 t) 3) (& (== (.0 (get_or (.2 t) 0 (tup -1 (list Opd)))) $4) (>= (.1 def) 0))) def
+          (@why_lookup $0 $1 (+ $2 1) $3 $4)))))
+
+fn why_trap(Case Failure)->Reason:
+  (let ((m (.0 $0)) (t (.6 $1)) (at (@why_at t)) (end (@why_term m t))
+        ; A trap behind a failed `list_get` or `byte_at` is about the index.
+        (get (@why_lookup m (@why_blks m t) 0 t (.2 at)))
+        (ins (@why_inst m get)) (index (@why_opd (.6 ins) 1)))
+    (if (& (>= (.1 get) 0) (| (== (.1 ins) 84) (== (.1 ins) 70)))
+      (let ((from (@why_source_of m get index true)))
+        (tup "index" (@why_coord $0 t)
+          (@why_inside $0 t
+            (@cat3 (@why_expr m get (tup 6 (.3 (@why_at get)))) " may be out of range"
+              (if (== from "") "" (@cat5 " (" (@why_expr m get index) ": " from ")"))))
+          "return a default here instead of the trap"))
+      (if (!= (.0 end) 4) (@why_nothing)
+        (tup "trap" (@why_coord $0 t) (@why_inside $0 t (@cat3 "trap " (@why_quote (.3 end)) " may be reached"))
+          "return a value here, or exclude the case in the precondition"))))
+
+fn why_loop(S)->Reason:
+  (tup "loop" $0 "the prover does not cover this loop" "write it as a fold, or as recursion with a measure (~)")
+
+; an instruction of the same form that cannot trap, for arithmetic that can
+fn why_total(Inst)->Inst:
+  (if (& (>= (.1 $0) 16) (<= (.1 $0) 21)) (tup (.0 $0) 22 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0)) $0)
+fn why_total_blk(Blk)->Blk:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map (.4 $0) @why_total) (.5 $0))
+
+fn why_body_at(NodeRec I)->Trace:(@why_trace (list Place (tup (.0 $0) 3 $1 -1)))
+
+; The first value from parameter $4 of block $3 on that a total intrinsic computes. The branches of its expansion meet in a block that gets it as its parameter.
+fn why_first_expanded(I ModRec NodeRec I I)->(* I Opd) ~ (clamp $0 0 1000000):
+  (match (list_get (if (<= $0 0) (list Blk) (.1 (.9 $2))) $3)
+    ((_) (tup -1 (tup 0 0)))
+    ((b)
+      (if (>= $4 (list_len (.0 b))) (@why_first_expanded (- $0 1) $1 $2 (+ $3 1) 0)
+        (if (!= (.0 (@why_intrinsic $1 (@why_body_at $2 $3) (tup 5 $4))) "") (tup $3 (tup 5 $4))
+          (@why_first_expanded (- $0 1) $1 $2 $3 (+ $4 1))))))
+
+fn why_first_plain((* I Opd) Inst I)->(* I Opd):
+  (if (& (< (.0 $0) 0) (& (>= (.1 $1) 16) (<= (.1 $1) 21))) (tup $2 (tup 6 (.0 $1))) $0)
+fn why_first_plain_from([Blk] I)->(* I Opd) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (tup -1 (tup 0 0)))
+    ((b) (let ((f (fold (.4 b) (tup -1 (tup 0 0)) @why_first_plain $1))) (if (>= (.0 f) 0) f (@why_first_plain_from $0 (+ $1 1))))))
+
+; Without arithmetic of its own, a function that calls proven ones is often proven by its form alone, whatever its number of paths. `sadd`, `ssub` and the
+; like expand into arithmetic.
+fn why_paths(Case)->Reason:
+  (let ((nd (.2 $0)) (bs (.1 (.9 nd)))
+        (without (tup (.0 nd) (.1 nd) (.2 nd) (.3 nd) (.4 nd) (.5 nd) (.6 nd) (.7 nd) (.8 nd) (tup (.0 (.9 nd)) (map bs @why_total_blk)) (.10 nd)))
+        (expanded (@why_first_expanded 1000000 (.0 $0) nd 0 0))
+        (first (if (>= (.0 expanded) 0) expanded (@why_first_plain_from bs 0))))
+    (tup "path budget" "" "more paths through its branches and calls than the prover follows"
+      (if (& (>= (.0 first) 0) (@try_prove_by_total_ssa_composition (.1 $0) without))
+        (@cat3 "move its arithmetic, such as " (@why_expr (.0 $0) (@why_body_at nd (.0 first)) (.1 first)) ", into proven functions without a precondition")
+        "move some of them into a function with a postcondition")))
+
+fn why_not_covered(Case Trace)->Reason:
+  (let ((i (@why_inst (.0 $0) $1)))
+    (tup "form" (@why_coord $0 $1)
+      (@cat3 "the prover does not cover "
+        (if (< (.1 $1) 0) "this function"
+          (if (!= (.1 i) 0) (@inst_name (.1 i) (.2 i)) (if (== (.1 (@why_at $1)) 3) "this branch" "this contract")))
+        " here")
+      "move this part into its own function with a postcondition"))
+
+fn why_excluded_reason(S S S)->Reason:(tup $0 "" $1 $2)
+fn why_names([S] Bytes ModRec)->[S]:(list_push $0 (@why_name $2 $1))
+; a function that has a precondition, among those that are called
+fn why_strict((* B Bytes) Bytes ModRec)->(* B Bytes):(if (| (.0 $0) (! (.0 (.7 (@why_node $2 $1))))) $0 (tup true $1))
+fn why_loop_head([Blk] I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) -1) ((b) (if (.1 b) $1 (@why_loop_head $0 (+ $1 1)))))
+fn why_loop_place(NodeRec I)->S ~ (clamp (- 4 $1) 0 4):
+  (if (| (< $1 0) (>= $1 4)) ""
+    (let ((h (@why_loop_head (@why_region $0 $1) 0))) (if (>= h 0) (@why_coord_json $1 h -1 "") (@why_loop_place $0 (+ $1 1)))))
+
+; Forms of recursion and iteration that induction on a measure does not cover, in the order of `try_prove_by_measure_induction`
+fn why_excluded(ModRec NodeRec)->Reason:
+  (let ((dec (.1 (.6 $1))) (pre (.1 (.7 $1))) (post (.1 (.8 $1)))
+        (strict (if (@why_generated $0 (.0 $1)) (fold (@node_dependencies $1) (tup false (@empty_bytes)) @why_strict $0) (tup false (@empty_bytes))))
+        (name (@why_name $0 (.1 strict))))
+    (if (> (list_len (.5 $1)) 0)
+      (@why_excluded_reason "mutual recursion"
+        (str_concat "the prover does not cover mutual recursion: " (@join_strs (fold (.5 $1) (list S) @why_names $0) 0 ", " ""))
+        "merge them into one function with a parameter that selects the case")
+      (if (| (| (@blks_check_inside dec 0) (@blks_check_inside pre 0)) (| (@blks_check_inside post 0) (@blks_check_inside (.1 (.9 $1)) 0)))
+        ; `map`, `filter` and `tabulate` pass any element to their function.
+        (if (.0 strict)
+          (@why_excluded_reason "precondition" (str_concat name " gets any element here, but has a precondition")
+            (@cat3 "let " name " accept every value, without a precondition"))
+          (@why_loop (@why_loop_place $1 0)))
+        (if (| (@blks_call_kind dec 0 1 1) (| (@blks_call_kind pre 0 1 1) (@blks_call_kind post 0 1 1)))
+          (@why_excluded_reason "recursive contract" "the prover does not cover a contract that calls its own function" "state the contract without that call")
+          (if (& (@node_is_recursive $1) (! (.0 (.6 $1))))
+            (@why_excluded_reason "measure" "recursion without a measure" "add a measure (~) that shrinks in every recursive call")
+            (@why_nothing))))))
+
+; Functions of few inputs are run on each of them, and not proven otherwise.
+fn why_steps()->Reason:
+  (tup "step limit" "" "it is run on each of its few inputs, and one of them takes too many steps"
+    "allow more inputs in the precondition, so that it is proven for all at once")
+
+; ============================================================================
+; 5. Another Attempt at a Proof
+; ============================================================================
+
+fn why_digit(I I Bytes)->I:(sadd (smul $0 10) (match (byte_at $2 $1) ((_) 48) ((c) (- c 48))))
+; the number in the seven digits from $1 on, which start at 1000000
+fn why_digits(S I)->I:(- (fold (range $1 7) 0 @why_digit (str_to_bytes $0)) 1000000)
+
+; The places in a text of `adt_at`, for the regions numbered by `why_numbered`
+fn why_places(S I [Bytes] [Place])->[Place] ? (>= $1 0) ~ (ssub (str_len $0) $1):
+  (if (>= $1 (str_len $0)) $3
+    (let ((region (@why_digits $0 $1)))
+      (@why_places $0 (sadd $1 21) $2
+        (if (< region 0) $3
+          (list_push $3 (tup (get_or $2 (/ region 4) (@empty_bytes)) (% region 4) (@why_digits $0 (sadd $1 7)) (- (@why_digits $0 (sadd $1 14)) 1)))))))
+
+fn why_trace_of(Case S)->Trace:(@why_trace (@why_places $1 0 (map_keys (.3 (.0 $0))) (list Place)))
+
+fn why_numbered_blk(Blk S)->Blk:
+  (let ((t (.5 $0))) (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (tup (.0 t) (.1 t) (.2 t) $1)))
+fn why_numbered_region(OptRegn I)->OptRegn:(tup (.0 $0) (map (.1 $0) @why_numbered_blk (i64_to_str (+ 1000000 $1))))
+
+fn why_numbered({Bytes NodeRec} [Bytes] I)->{Bytes NodeRec} ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) $0)
+    ((id)
+      (let ((nd (get_or $0 id (@default_node))) (k (* $2 4)))
+        (@why_numbered
+          (map_put $0 id (tup (.0 nd) (.1 nd) (.2 nd) (.3 nd) (.4 nd) (.5 nd) (@why_numbered_region (.6 nd) k) (@why_numbered_region (.7 nd) (+ k 1))
+                              (@why_numbered_region (.8 nd) (+ k 2)) (@why_numbered_region (.9 nd) (+ k 3)) (.10 nd)))
+          $1 (+ $2 1)))))
+
+; Exact paths know more, so their failed check says more, unless they ran out of budget: (worked, exits or where it got stuck, paths were joined)
+; $2: `flat_work`
+fn why_run([Blk] [Dbm] I)->(* B [DbmExit] B):
+  (let ((r (@sym_exec_region $0 $1 true $2)))
+    (if (.0 r) (tup true (.1 r) false)
+      (let ((j (@sym_exec_region_coalesced $0 $1 $2)) (e (get_or (.1 r) 0 (tup (@dbm_new) (tup 0 0) 0))))
+        (if (.0 j) (tup true (.1 j) false)
+          (if (== (.0 (.1 e)) 1) (tup false (.1 j) true) (tup false (.1 r) false))))))
+
+; A check $1 that failed in the flat code $2 of function $3
+fn why_stuck(Case (* B [DbmExit] B) [Blk] NodeRec)->Attempt:
+  (match (list_get (.1 $1) 0)
+    ((_) (tup 1 3 (@why_not_covered $0 (@why_trace (list Place)))))
+    ((e)
+      (let ((b (get_or $2 (.2 e) (@default_blk))) (k (.0 (.1 e))) (reg (if (== k 6) (.1 (.1 e)) -1))
+            (ins (.1 (@inst_of_reg (.4 b) 0 reg)))
+            (t (@why_trace_of $0 (if (== k 6) (.4 ins) (.3 (.5 b)))))
+            (f (tup $2 (.2 $3) (.0 e) (.2 e) reg (.2 $1) t))
+            (op (.1 ins)))
+        (if (== k 1) (tup (if (== (.1 (.1 e)) -1) 2 1) 2 (@why_paths $0))
+          (let ((r (if (== k 6)
+                     (if (& (>= op 16) (<= op 21)) (@why_arithmetic $0 f) (if (== op 120) (@why_condition $0 f) (@why_nothing)))
+                     (if (== (.0 (.5 b)) 4) (@why_trap $0 f) (@why_nothing)))))
+            (if (== (.0 r) "") (tup 1 3 (@why_not_covered $0 t))
+              ; Checks in the function itself come before those in inlined calls.
+              (tup 1 (if (& (> (.1 t) 0) (== (.1 (@why_at t)) 3)) 1 0)
+                (if (.2 $1)
+                  (tup (.0 r) (.1 r) (str_concat (.2 r) " (joined, too many paths)") "move some branches into a function with a postcondition")
+                  r))))))))
+
+; `try_prove_with_zones` for the flat code of a function, which has no postcondition of its own. $2: `flat_work`
+fn why_flat(Case NodeRec I)->Attempt:
+  (let ((holds (tup 0 0 (@why_nothing)))
+        (start (list Dbm (@dbm_alloc_params (@dbm_with_work (@dbm_new) 0) (.2 $1) 0)))
+        (pre (.1 (.7 $1)))
+        (p (if (.0 (.7 $1)) (@why_run pre start $2) (tup true (list DbmExit) false))))
+    (if (! (@types_all_scalar (.2 $1) 0)) (tup 1 4 (@why_nothing))
+      (if (! (.0 p)) (@why_stuck $0 p pre $1)
+        (let ((states (if (.0 (.7 $1)) (@filter_pre_exits (.1 p) 0 (@build_reg_defs pre) (list Dbm)) start)))
+          (if (== (list_len states) 0) holds
+            (let ((r (@why_run (.1 (.9 $1)) (@project_states_to_params states 0 (list_len (.2 $1)) (list Dbm)) $2)))
+              (if (.0 r) holds (@why_stuck $0 r (.1 (.9 $1)) $1))))))))
+
+; Why function $1 could not be made flat. What the builder noted last is where it gave up.
+fn why_not_flat(Case AdtBuilder)->Attempt:
+  (let ((t (@why_trace_of $0 (.6 (.12 $1)))) (c (@why_inst (.0 $0) t)) (cal (@why_node (.0 $0) (.5 c))) (call (& (== (.1 c) 96) (== (.2 c) 0)))
+        (loops (| (@blks_have_back_edge (.1 (.7 cal)) 0) (| (@blks_have_back_edge (.1 (.8 cal)) 0) (@blks_have_back_edge (.1 (.9 cal)) 0)))))
+    (if (<= (.11 $1) 0) (tup 1 2 (@why_paths $0))
+      (if (& (== (.1 c) 96) (>= (.1 t) 7))
+        (tup 1 2 (tup "call depth" (@why_coord $0 t) "calls nested more than 7 deep" "give one of the inner functions a postcondition"))
+        (if (& call loops) (tup 1 2 (@why_loop (@why_coord $0 t))) (tup 1 3 (@why_not_covered $0 t))))))
+
+; $1: prefer contracts to inlined calls, $2 and $3: $5 and $6 of `flatten_fn`
+fn why_attempt(Case B I B)->Attempt:
+  (let ((f (@flatten_fn (.1 $0) (@why_node (.1 $0) (.0 (.2 $0))) (!= (.4 (.2 $0)) 0) $1 true $2 $3 "000000000000000000000")))
+    (if (.0 f) (@why_flat $0 (.1 f) (@flat_work $2 $3)) (@why_not_flat $0 (.2 f))))
+
+; the attempt that says most about the function itself
+fn why_clearest(Attempt Attempt)->Attempt:
+  (if (| (== (.0 $0) 0) (== (.0 $1) 0)) (tup 0 0 (@why_nothing))
+    (let ((best (if (< (.1 $1) (.1 $0)) $1 $0))) (tup (if (| (== (.0 $0) 2) (== (.0 $1) 2)) 2 1) (.1 best) (.2 best))))
+
+fn why_named_attempt(Case Attempt)->Attempt:
+  (if (& (!= (.0 $1) 0) (== (.1 $1) 4)) (tup (.0 $1) 3 (@why_not_covered $0 (@why_trace (list Place)))) $1)
+
+; `prove_by_induction_with` budget $2. Inlined calls are exact. Contracts help where inlining takes too long. A function that waits for a callee ($1) needs
+; no second attempt if the first one leaves the outcome open.
+fn why_induction(Case B B)->Attempt:
+  (let ((by_contract (@why_attempt $0 true 1 $2)))
+    (if (| (== (.0 by_contract) 0) (& $1 (== (.0 by_contract) 2))) by_contract
+      (@why_clearest (@why_attempt $0 false 1 $2) by_contract)))
+
+; What another attempt at a proof says, now that everything the function calls is proven. Induction covers what the other tactics do, and only it has a
+; budget. Without one, a caller that never got past its callees before could take minutes and gigabytes now.
+fn why_outcome(Case B)->Attempt:
+  (let ((m (.1 $0)) (nd (@why_node m (.0 (.2 $0)))) (step (@fold_step (.1 m) nd)) (ex (@why_excluded (.0 $0) (.2 $0))) (none (tup 1 4 (@why_nothing))))
+    (if (| (@try_prove_structural_combinator m nd) (@try_prove_by_total_ssa_composition m nd)) (tup 0 0 (@why_nothing))
+      (if (.0 step)
+        (@why_named_attempt $0
+          (if (| (.0 (.8 nd)) (| (@has_unmodeled_checks nd) (! (@is_cert_proven (.5 m) (.1 step))))) none (@why_attempt $0 true 2 false)))
+        (if (!= (.0 ex) "") (tup 1 0 ex)
+          ; The gate gives a function that halves a number another attempt with the larger budget.
+          (let ((a (@why_induction $0 $1 false)) (halves (& (.0 (.6 nd)) (@blks_halve (.1 (.9 nd)) 0))))
+            (@why_named_attempt $0
+              (if (| (== (.0 a) 0) (| (! halves) (& $1 (== (.0 a) 2)))) a (@why_induction $0 $1 true))))))))
+
+; ============================================================================
+; 6. Whom to Blame
+; ============================================================================
+
+fn why_set(Bytes)->{Bytes B}:(map_put (map_new Bytes B) $0 true)
+fn why_add({Bytes B} Bytes)->{Bytes B}:(map_put $0 $1 true)
+fn why_inherit({Bytes B} Bytes {Bytes {Bytes B}})->{Bytes B}:
+  (match (map_get $2 $1) ((_) $0) ((roots) (if (== (map_len $0) 0) roots (fold (map_keys roots) $0 @why_add))))
+fn why_in(B Bytes {Bytes B})->B:(if $0 (match (map_get $2 $1) ((_) false) ((_) true)) false)
+fn why_has({Bytes B} Bytes)->B:(@why_in true $1 $0)
+
+; a member of the same group that stands for it already: The prover covers no mutual recursion, so one report is enough
+fn why_group((* B Bytes) Bytes {Bytes {Bytes B}} {Bytes B})->(* B Bytes):
+  (if (| (.0 $0) (@why_has $3 $1)) $0
+    (match (map_get $2 $1) ((_) $0) ((roots) (if (@why_has roots $1) (tup true $1) $0))))
+
+fn why_with_certs(ModRec {Bytes Cert})->ModRec:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) $1 (.6 $0) (.7 $0))
+
+; Whom to blame for function $1, once it is known for its callees. $2: the module, $3: the numbered module, $4: refuted functions.
+fn why_blame(Blame Bytes ModRec ModRec {Bytes B})->Blame:
+  (let ((nd (@why_node $2 $1)) (own (@why_set $1))
+        (c (tup $2 (@why_with_certs $3 (map_del (.5 $3) $1)) nd))
+        (inherited (fold (@node_dependencies nd) (map_new Bytes B) @why_inherit (.0 $0)))
+        (waits (> (map_len inherited) 0))
+        (group (fold (.5 nd) (tup false (@empty_bytes)) @why_group (.0 $0) $4)))
+    (if (@why_has $4 $1)
+      ; An input that fails is worth more than a reason, so only another one replaces it.
+      (tup (map_put (.0 $0) $1
+             (if (if (& waits (fold (map_keys inherited) true @why_in $4)) (== (.0 (@why_outcome c true)) 0) false) inherited own))
+           (.1 $0))
+      (if (.0 group) (tup (map_put (.0 $0) $1 (@why_set (.1 group))) (.1 $0))
+        (let ((o (@why_outcome c waits)))
+          (if (& waits (!= (.0 o) 1)) (tup (map_put (.0 $0) $1 inherited) (.1 $0))
+            (tup (map_put (.0 $0) $1 own) (map_put (.1 $0) $1 (if (== (.0 o) 0) (@why_steps) (.2 o)))))))))
+
+; The call in region $3 of function $1 or after it that leads to function $2, directly or through generated functions, as JSON or ""
+fn why_call_in(I [Inst] I ModRec Bytes I I)->S ~ (clamp $0 0 1000000):
+  (match (list_get $1 $2)
+    ((_) "")
+    ((i)
+      (if (<= $0 0) ""
+        (if (& (& (== (.1 i) 96) (== (.2 i) 0))
+               (if (== (.5 i) $4) true (if (@why_generated $3 (.5 i)) (!= (@why_call_to (- $0 1) $3 (.5 i) $4 0 0) "") false)))
+          (@why_coord_json $5 $6 (.0 i) "call")
+          (@why_call_in (- $0 1) $1 (+ $2 1) $3 $4 $5 $6)))))
+
+fn why_call_to(I ModRec Bytes Bytes I I)->S ~ (clamp $0 0 1000000):
+  (if (| (<= $0 0) (>= $4 4)) ""
+    (match (list_get (@why_region (@why_node $1 $2) $4) $5)
+      ((_) (@why_call_to (- $0 1) $1 $2 $3 (+ $4 1) 0))
+      ((b)
+        (let ((c (@why_call_in (- $0 1) (.4 b) 0 $1 $3 $4 $5)))
+          (if (!= c "") c (@why_call_to (- $0 1) $1 $2 $3 $4 (+ $5 1)))))))
+
+; the first of the callers with a call that leads to function $2: (its id or none, the call)
+fn why_owner((* Bytes S) Bytes Bytes ModRec)->(* Bytes S):
+  (if (!= (.1 $0) "") $0 (tup $1 (@why_call_to 1000000 $3 $1 $2 0 0)))
+
+fn why_blocked([Bytes] Bytes Bytes {Bytes {Bytes B}})->[Bytes]:
+  (if (& (!= $1 $2) (@why_has (get_or $3 $1 (map_new Bytes B)) $2)) (list_push $0 $1) $0)
+
+fn why_written([Bytes] Bytes ModRec)->[Bytes]:(if (@why_generated $2 $1) $0 (list_push $0 $1))
+
+; the reason $2 of function $1, reported at the call $3 of an author's function if the frontend wrote $1
+fn why_json(ModRec Bytes Reason (* Bytes S))->S:
+  (let ((own (== (.1 $3) "")) (named (if own $1 (.0 $3))) (place (if own (.1 $2) (.1 $3))) (al (@primary_alias (.4 $0) named)))
+    (@cat5 "{\"code\":" (@json_str (if (== (.4 (@why_node $0 $1)) 0) "E_TOTAL_UNPROVEN" "E_TOTAL_UNPROVEN_EFFECT_FN"))
+      ",\"severity\":\"error\",\"message\":" (@json_str (@why_ascii (str_to_bytes (.2 $2)) 0 0 ""))
+      (@cat5 (if (.0 al) (str_concat ",\"alias\":" (@json_str (.1 al))) (str_concat ",\"node_id\":" (@json_str (@bytes_to_hex named))))
+        (if (== place "") "" (str_concat ",\"coord\":" place))
+        (@cat4 ",\"details\":{\"obligation\":" (@json_str (.0 $2)) ",\"fix\":" (@json_str (.3 $2))) "}}" "")))
+
+; What to report: the function whose own diagnostic to repeat, or none and a diagnostic as JSON, and how many callers wait for it
+type Report = (* Bytes S I)
+
+; $1: a failing function, $2: the module, $3: failing functions that an author wrote, $4: refuted ones
+fn why_report([Report] Bytes ModRec [Bytes] {Bytes B} Blame)->[Report]:
+  (if (! (@why_has (get_or (.0 $5) $1 (map_new Bytes B)) $1)) $0
+    (let ((blocked (fold $3 (list Bytes) @why_blocked $1 (.0 $5)))
+          ; The author wrote the fold, not the function behind it.
+          (no (tup (@empty_bytes) ""))
+          (owner (if (@why_generated $2 $1) (fold $3 (fold blocked no @why_owner $1 $2) @why_owner $1 $2) no))
+          (shown (if (== (.1 owner) "") false (@why_has (get_or (.0 $5) (.0 owner) (map_new Bytes B)) $1)))
+          (waiting (- (list_len blocked) (if shown 1 0))))
+      (if (@why_has $4 $1)
+        (list_push $0 (tup (if (& (!= (.1 owner) "") (@why_has $4 (.0 owner))) (.0 owner) $1) "" waiting))
+        (match (map_get (.1 $5) $1)
+          ((_) $0) ; Every one to blame that isn't refuted has a reason.
+          ((r) (list_push $0 (tup (@empty_bytes) (@why_json $2 $1 r owner) waiting)))))))
+
+fn why_refuted({Bytes B} (* Bytes B))->{Bytes B}:(if (.1 $1) (map_put $0 (.0 $1) true) $0)
+fn why_assumed({Bytes Cert} (* Bytes B))->{Bytes Cert}:(map_put $0 (.0 $1) (@cert 0 1 "assumed"))
+fn why_proven({Bytes Cert} Bytes {Bytes NodeRec})->{Bytes Cert}:
+  (if (== (.1 (get_or $2 $1 (@default_node))) 0) (map_put $0 $1 (@cert 0 1 "assumed")) $0)
+fn why_id((* Bytes B))->Bytes:(.0 $0)
+; refuted functions ($2: 0), other pure ones (1), and all with effects (2)
+fn why_of_kind([Bytes] (* Bytes B) I ModRec)->[Bytes]:
+  (let ((k (if (!= (.4 (@why_node $3 (.0 $1))) 0) 2 (if (.1 $1) 0 1)))) (if (== k $2) (list_push $0 (.0 $1)) $0))
+
+; One diagnostic for each function that fails on its own, with a count of the callers that wait for it. $1 lists every function that the gate did not prove
+; and whether it was refuted, those with effects last and after the ones they call. All others are proven. Roots come before their callers.
+fn why_unproven_bf(Bytes [(* Bytes B)])->[Report]:
+  (match (@decode_bf_module $0)
+    ((_) (list Report))
+    ((m)
+      (let ((ids (map_keys (.3 m)))
+            (numbered (tup (.0 m) (.1 m) (.2 m) (@why_numbered (.3 m) ids 0) (.4 m) (fold ids (map_new Bytes Cert) @why_proven (.3 m)) (.6 m) (.7 m)))
+            (refuted (fold $1 (map_new Bytes B) @why_refuted))
+            (pure (@callees_first m (fold $1 (list Bytes) @why_of_kind 1 m)))
+            (order (fold (fold $1 (list Bytes) @why_of_kind 2 m) (fold pure (fold $1 (list Bytes) @why_of_kind 0 m) @why_push) @why_push))
+            (blame (fold (@callees_first m order) (tup (map_new Bytes {Bytes B}) (map_new Bytes Reason)) @why_blame m numbered refuted)))
+        (fold order (list Report) @why_report m (fold order (list Bytes) @why_written m) refuted blame))))
+
+fn why_push([Bytes] Bytes)->[Bytes]:(list_push $0 $1)
+
+!use "verifier.bf" *

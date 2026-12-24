@@ -581,6 +581,366 @@ fn j_encode_str_arr([S])->S:
   (@cat3 "[" (@join_strs (@j_encode_str_arr_loop $0 0 (list S)) 0 "," "") "]")
 
 ; ============================================================================
+; 3. Replies of Bounded Length
+; ============================================================================
+
+; The diagnostics, witnesses and certificates of one reply take at most this many bytes together. An agent pays for every token it reads, so --full has
+; to ask for more.
+fn REPLY_LIMIT()->I:4096
+
+; the nodes of a reply, and how many bytes the JSON of each of them takes
+type Values = (* [JNode] [I])
+
+fn add_item_size(I I [I])->I:(+ $0 (+ (get_or $2 $1 0) 1))
+fn add_field_size(I S {S I} [I])->I:(+ $0 (+ (str_len (@json_quote $1)) (+ (get_or $3 (get_or $2 $1 -1) 0) 2)))
+
+; the parser puts the parts of a value before the value itself
+fn json_sizes([JNode] I [I])->[I] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $2)
+    ((nd)
+      (@json_sizes $0 (+ $1 1)
+        (list_push $2
+          (case (.0 nd)
+            (3 (str_len (@json_quote (.3 nd))))
+            (4 (if (== (list_len (.4 nd)) 0) 2 (fold (.4 nd) 1 @add_item_size $2)))
+            (5 (if (== (map_len (.5 nd)) 0) 2 (fold (map_keys (.5 nd)) 1 @add_field_size (.5 nd) $2)))
+            (_ (str_len (@jn_emit 1 $0 $1 false 0))))))))
+
+fn json_of(Values I)->S:(@jn_emit 5000000 (.0 $0) $1 false 0)
+fn list_text([S])->S:(@cat3 "[" (@join_strs $0 0 "," "") "]")
+fn add_field_text(S S {S S})->S:(@cat5 $0 (if (== $0 "") "" ",") (@json_quote $1) ":" (get_or $2 $1 "null"))
+fn object_text({S S})->S:(@cat3 "{" (fold (map_keys $0) "" @add_field_text $0) "}")
+
+fn same_value(Values I I)->B:
+  (if (| (< $2 0) (!= (get_or (.1 $0) $1 0) (get_or (.1 $0) $2 0))) false (== (@json_of $0 $1) (@json_of $0 $2)))
+
+; how many values at the start of $1 and $2 are the same
+fn same_items(Values [I] [I] I)->I ? (>= $3 0) ~ (ssub (list_len $1) $3):
+  (match (list_get $1 $3)
+    ((_) $3)
+    ((v) (if (@same_value $0 v (get_or $2 $3 -1)) (@same_items $0 $1 $2 (+ $3 1)) $3)))
+
+fn same_bytes(Bytes Bytes I)->I ? (>= $2 0) ~ (ssub (bytes_len $0) $2):
+  (if (| (>= $2 (bytes_len $0)) (>= $2 (bytes_len $1))) $2 (if (== (@b_at $0 $2) (@b_at $1 $2)) (@same_bytes $0 $1 (+ $2 1)) $2))
+
+; where the character of the text $0 begins that the byte $1 belongs to
+fn char_start(Bytes I)->I ~ (clamp $1 0 67108864):
+  (if (<= $1 0) 0
+    (if (>= $1 (bytes_len $0)) (bytes_len $0)
+      (if (== (band (@b_at $0 $1) 192) 128) (@char_start $0 (- $1 1)) $1)))
+
+; What remains of a long value: the length $1 under the name $0, the part $4, which starts at $3, and the digest of the bytes $2 of the whole
+fn part_of_value(S I Bytes I S)->S:
+  (@cat5 (if (> $3 0) (@cat3 "{\"_from\":" (i64_to_str $3) ",\"") "{\"") $0 (@cat4 "\":" (i64_to_str $1) ",\"_part\":" $4)
+         ",\"_sha8\":\"" (str_concat (@s_slice (@sha256_hex $2) 0 8) "\"}"))
+
+fn part_of_text(S S I)->S:
+  (let ((b (str_to_bytes $0)) (same (@same_bytes b (str_to_bytes $1) 0)) (from (@char_start b (- same 16))) (to (@char_start b (+ from $2))))
+    (@part_of_value "_len" (bytes_len b) b from (@json_quote (@s_slice $0 from to))))
+
+; the same for bytes, in hexadecimal digits: $0 as text, $1 decoded, $2 what they were compared with
+fn part_of_bytes(S Bytes S I)->S:
+  (let ((same (/ (@same_bytes (str_to_bytes $0) (str_to_bytes $2) 0) 2)) (from (if (< same 8) 0 (- same 8))) (n (bytes_len $1)) (to (+ from (/ $3 2))))
+    (@part_of_value "_len" n $1 from (@json_quote (@s_slice $0 (* from 2) (* (if (< to n) to n) 2)))))
+
+fn field_id(S {S I})->I:(get_or $1 $0 -1)
+fn nth_name(I [S])->S:(get_or $1 $0 "")
+fn put_field_text({S S} I [S] [S])->{S S}:(map_put $0 (get_or $2 $1 "") (get_or $3 $1 "null"))
+
+; The value $2 in about $4 bytes: (its JSON, whether anything of it is missing). Of a long text or list a part remains, with the length and the digest of
+; the whole: {"_len":9000,"_part":"...","_sha8":"..."}, or _items or _keys for a length that does not count bytes. The part starts at _from, or at the
+; beginning. If the value was compared with the value $3, the part contains the first difference, so two different values never look the same.
+fn shorten(I Values I I I)->(* S B) ~ (clamp $0 0 10000000):
+  (let ((nd (@j_at (.0 $1) $2)))
+    (if (| (<= $0 0) (| (< (.0 nd) 3) (<= (get_or (.1 $1) $2 0) (+ $4 64)))) (tup (@json_of $1 $2) false)
+      (let ((room (if (< $4 24) 24 $4)) (o (if (@same_value $1 $2 $3) (@j_default) (@j_at (.0 $1) $3))) (xs (.4 nd)) (n (list_len xs)))
+        (case (.0 nd)
+          (3 (tup (@part_of_text (.3 nd) (if (== (.0 o) 3) (.3 o) "") room) true))
+          (4
+            (if (<= n 4)
+              (let ((few (@shares (- $0 1) $1 xs (.4 o) 0 room (list S) false))) (tup (@list_text (.0 few)) (.1 few)))
+              (let ((same (@same_items $1 xs (.4 o) 0)) (from (if (< same n) same (- n 1))))
+                (tup (@part_of_value "_items" n (str_to_bytes (@json_of $1 $2)) from
+                       (@list_text (@some_items (- $0 1) $1 xs (.4 o) from room (/ room 4) (list S))))
+                  true))))
+          (_ (@shorten_object (- $0 1) $1 $2 (.5 o) room))))))
+
+fn shorten_object(I Values I {S I} I)->(* S B) ~ (clamp $0 0 10000000):
+  (let ((f (.5 (@j_at (.0 $1) $2))) (n (map_len f)) (hex (@j_str_or (.0 $1) $2 "bytes" "")))
+    (match (if (& (== n 1) (!= hex "")) (@hex_decode hex) (err R<S,Bytes> ""))
+      ((_)
+        (let ((names (map (range 0 (if (< n 4) n 4)) @nth_name (map_keys f)))
+              (few (@shares (- $0 1) $1 (map names @field_id f) (map names @field_id $3) 0 $4 (list S) false))
+              (part (@object_text (fold (range 0 (list_len names)) (map_new S S) @put_field_text names (.0 few)))))
+          (if (<= n 4) (tup part (.1 few)) (tup (@part_of_value "_keys" n (str_to_bytes (@json_of $1 $2)) 0 part) true))))
+      ((b) (tup (@cat3 "{\"bytes\":" (@part_of_bytes hex b (.3 (@j_at (.0 $1) (get_or $3 "bytes" -1))) $4) "}") true))))
+
+; The values $2 from $4 on in $5 bytes together, each compared with the one of $3 at the same place. Of so few each has a meaning of its own, like the
+; arguments of a call, so all are shown. What one doesn't need goes to the next.
+fn shares(I Values [I] [I] I I [S] B)->(* [S] B) ~ (clamp $0 0 10000000):
+  (match (if (<= $0 0) (none O<I>) (list_get $2 $4))
+    ((_) (tup $6 $7))
+    ((v)
+      (let ((s (@shorten (- $0 1) $1 v (get_or $3 $4 -1) (/ $5 (- (list_len $2) $4)))) (left (- $5 (str_len (.0 s)))))
+        (@shares (- $0 1) $1 $2 $3 (+ $4 1) (if (< left 0) 0 left) (list_push $6 (.0 s)) (| $7 (.1 s))))))
+
+; as many of the values $2 from $4 on as fit in $5 bytes, each in $6, and at least one
+fn some_items(I Values [I] [I] I I I [S])->[S] ~ (clamp $0 0 10000000):
+  (match (if (<= $0 0) (none O<I>) (list_get $2 $4))
+    ((_) $7)
+    ((v)
+      (let ((s (.0 (@shorten (- $0 1) $1 v (get_or $3 $4 -1) $6))) (left (- $5 (+ (str_len s) 1))))
+        (if (& (< left 0) (> (list_len $7) 0)) $7
+          (@some_items (- $0 1) $1 $2 $3 (+ $4 1) (if (< left 0) 0 left) $6 (list_push $7 s))))))
+
+; a text in at most $1 bytes: a longer one keeps its beginning and its end
+fn cut_text(S I)->S:
+  (if (<= (str_len $0) $1) $0
+    (let ((b (str_to_bytes $0)) (n (bytes_len b)))
+      (@cat3 (@s_slice $0 0 (@char_start b (/ (* $1 2) 3))) " ... " (@s_slice $0 (@char_start b (+ (- n (/ $1 4)) 3)) n))))
+
+; While a reply is made short: (shown on many lines, bytes for one value, bytes for all that is still to come, a diagnostic is shown already, how much is
+; left out by kind)
+type Budget = (* B I I B {S I})
+; the fields of a part as JSON, and the budget after it
+type Short = (* {S S} Budget)
+
+fn one_more({S I} S)->{S I}:(map_put $0 $1 (+ (get_or $0 $1 0) 1))
+fn left_out(Budget S)->Budget:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (@one_more (.4 $0) $1))
+fn no_fields(Budget)->Short:(tup (map_new S S) $0)
+fn with_field(Short S (* S Budget))->Short:(tup (map_put (.0 $0) $1 (.0 $2)) (.1 $2))
+fn with_part(Short S Short)->Short:(@with_field $0 $1 (tup (@object_text (.0 $2)) (.1 $2)))
+
+fn line_breaks(I I Bytes)->I:(if (== (@b_at $2 $1) 10) (+ $0 1) $0)
+; how many bytes the part $1 takes in the reply; on many lines, with four levels of indentation
+fn bytes_in_reply(B S)->I:
+  (if (! $0) (+ (str_len $1) 1)
+    (let ((b (str_to_bytes (@json_reformat $1 true)))) (+ (bytes_len b) (* 8 (+ 1 (fold (range 0 (bytes_len b)) 0 @line_breaks b))))))
+
+; whether there is room for the part $1, and the budget after it
+fn keep_part(Budget S)->(* B Budget):
+  (let ((left (- (.2 $0) (@bytes_in_reply (.0 $0) $1))))
+    (if (< left 0) (tup false $0) (tup true (tup (.0 $0) (.1 $0) left (.3 $0) (.4 $0)))))
+
+; the value $1, which was compared with $2, in about $3 bytes
+fn short_value(Values I I I Budget)->(* S Budget):
+  (let ((s (@shorten 10000000 $0 $1 $2 $3))) (tup (.0 s) (if (.1 s) (@left_out $4 "values") $4)))
+
+fn short_detail(Short S Values I)->Short:
+  (let ((ar (.0 $2)) (other (case $1 ("expected" "found") ("found" "expected") (_ ""))))
+    (@with_field $0 $1 (@short_value $2 (@j_obj_field ar $3 $1) (if (== other "") -1 (@j_obj_field ar $3 other)) (.1 (.1 $0)) (.1 $0))))
+
+fn short_operands(Values [I] I [S] Budget)->(* [S] Budget) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (tup $3 $4))
+    ((o)
+      (let ((ar (.0 $0)) (other (if (== (list_len $1) 2) (@j_obj_field ar (get_or $1 (- 1 $2) -1) "value") -1))
+            (v (@short_value $0 (@j_obj_field ar o "value") other (.1 $4) $4))
+            (ty (.0 (@shorten 10000000 $0 (@j_obj_field ar o "type") -1 80))))
+        (@short_operands $0 $1 (+ $2 1)
+          (list_push $3 (@cat6 "{\"ref\":" (@json_of $0 (@j_obj_field ar o "ref")) ",\"type\":" ty ",\"value\":" (str_concat (.0 v) "}"))) (.1 v)))))
+
+fn is_operand(B I [JNode] S)->B:(| $0 (== (@j_str_or $2 $1 "ref" "") $3))
+
+; what little there is room for of the values in the frame that failed; $3: the frame, $4: the operands, which are shown already
+fn short_local(Short S Values I [I])->Short:
+  (let ((v (@j_obj_field (.0 $2) $3 $1)))
+    (if (fold $4 false @is_operand (.0 $2) $1) $0
+      (if (& (< (map_len (.0 $0)) 8) (<= (get_or (.1 $2) v 0) 24)) (@with_field $0 $1 (tup (@json_of $2 v) (.1 $0)))
+        (tup (.0 $0) (@left_out (.1 $0) "values")))))
+
+fn short_frame_field(Short S Values I I)->Short:
+  (let ((ar (.0 $2)) (v (@j_obj_field ar $3 $1)))
+    (if (& (== $1 "node_id") (>= (@j_obj_field ar $3 "alias") 0)) $0
+      (if (!= $1 "args") (@with_field $0 $1 (tup (@json_of $2 v) (.1 $0)))
+        (if (@same_value $2 v $4) $0 (@with_field $0 $1 (@short_value $2 v -1 24 (.1 $0)))))))
+
+; The first and the last three of the frames $1. A single one is the place that the diagnostic names itself. $5: the arguments of the first
+fn short_frames(Values [I] I [S] Budget I)->(* [S] Budget) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (if (== (list_len $1) 1) (none O<I>) (list_get $1 $2))
+    ((_) (tup $3 $4))
+    ((f)
+      (let ((n (list_len $1)))
+        (if (& (> $2 0) (<= (+ $2 4) n))
+          (@short_frames $0 $1 (+ $2 1) (if (== $2 1) (list_push $3 (@cat3 "{\"omitted\":" (i64_to_str (- n 4)) "}")) $3) $4 $5)
+          (let ((s (fold (map_keys (.5 (@j_at (.0 $0) f))) (@no_fields $4) @short_frame_field $0 f $5)))
+            (@short_frames $0 $1 (+ $2 1) (list_push $3 (@object_text (.0 s))) (.1 s) $5))))))
+
+fn with_some(Short S (* S Budget))->Short:(if (| (== (.0 $2) "[]") (== (.0 $2) "{}")) (tup (.0 $0) (.1 $2)) (@with_field $0 $1 $2))
+
+; The operands and the input that failed, each once, and a little of the frames in between. $2: the input if the diagnostic has it already
+fn short_witness(Values I I Budget)->Short:
+  (let ((ar (.0 $0)) (ops (@j_kids ar $1 "operands")) (o (@short_operands $0 ops 0 (list S) $3))
+        (w1 (@with_some (@no_fields $3) "operands" (tup (@list_text (.0 o)) (.1 o))))
+        (args (@j_obj_field ar $1 "entry_args"))
+        (w2 (if (| (!= (.0 (@j_at ar args)) 4) (@same_value $0 args $2)) w1 (@with_some w1 "entry_args" (@short_value $0 args -1 (.1 $3) (.1 w1)))))
+        (locals (@j_obj_field ar $1 "frame_locals"))
+        (l (fold (map_keys (.5 (@j_at ar locals))) (@no_fields (.1 w2)) @short_local $0 locals ops))
+        (w3 (@with_some w2 "frame_locals" (tup (@object_text (.0 l)) (.1 l))))
+        (c (@short_frames $0 (@j_kids ar $1 "call_stack") 0 (list S) (.1 w3) args)))
+    (@with_some w3 "call_stack" (tup (@list_text (.0 c)) (.1 c))))
+
+fn short_field(Short S Values I)->Short:
+  (let ((ar (.0 $2)) (v (@j_obj_field ar $3 $1)) (nd (@j_at ar v)) (b (.1 $0))
+        (as (case $1 ("node_id" (if (>= (@j_obj_field ar $3 "alias") 0) 1 0)) ("message" (if (== (.0 nd) 3) 2 0)) ("witness" 3)
+                     ("details" (if (== (.0 nd) 5) 4 0)) (_ 0))))
+    (case as
+      (0 (@with_field $0 $1 (@short_value $2 v -1 (.1 b) b)))
+      (1 $0)
+      (2 (let ((m (@cut_text (.3 nd) 240))) (@with_field $0 $1 (tup (@json_quote m) (if (== m (.3 nd)) b (@left_out b "values"))))))
+      (3 (@with_part $0 $1 (@short_witness $2 v (@j_obj_field ar (@j_obj_field ar $3 "details") "counterexample") b)))
+      (_ (@with_part $0 $1 (fold (map_keys (.5 nd)) (@no_fields b) @short_detail $2 v)))))
+
+fn short_diagnostic(Values I Budget)->Short:(fold (map_keys (.5 (@j_at (.0 $0) $1))) (@no_fields $2) @short_field $0 $1)
+
+; without the field $1 if there is no room for it. What happened and where matters more than the values.
+fn drop_field(Short S)->Short:
+  (if (| (== (get_or (.0 $0) $1 "") "") (<= (@bytes_in_reply (.0 (.1 $0)) (@object_text (.0 $0))) (.2 (.1 $0)))) $0
+    (tup (map_del (.0 $0) $1) (@left_out (.1 $0) "values")))
+
+; the diagnostic $1, or "" if there is no room for it; the first is always shown
+fn keep_diagnostic(Values I Budget)->(* S Budget):
+  (let ((d (@drop_field (@drop_field (@short_diagnostic $0 $1 $2) "witness") "details")) (text (@object_text (.0 d))) (k (@keep_part (.1 d) text)) (b (.1 k)))
+    (if (| (.0 k) (! (.3 b))) (tup text (tup (.0 b) (.1 b) (.2 b) true (.4 b)))
+      (tup "" (@left_out b "diagnostics"))))
+
+; $4: the diagnostics beside the certificate say why it is refuted
+fn short_certificate_field(Short S Values I B)->Short:
+  (let ((v (@j_obj_field (.0 $2) $3 $1)) (b (.1 $0)))
+    (if (& $4 (| (== $1 "diagnostic") (== $1 "counterexample"))) $0
+      (if (== $1 "diagnostic") (@with_part $0 $1 (@short_diagnostic $2 v b)) (@with_field $0 $1 (@short_value $2 v -1 (.1 b) b)))))
+
+fn short_certificate(Values I B Budget)->(* S Budget):
+  (let ((s (fold (map_keys (.5 (@j_at (.0 $0) $1))) (@no_fields $3) @short_certificate_field $0 $1 $2))) (tup (@object_text (.0 s)) (.1 s)))
+
+fn keep_certificate(Values I Budget)->(* S Budget):
+  (let ((c (@short_certificate $0 $1 false $2)) (k (@keep_part (.1 c) (.0 c))))
+    (if (.0 k) (tup (.0 c) (.1 k))
+      (tup (@cat3 "{\"status\":" (@json_of $0 (@j_obj_field (.0 $0) $1 "status")) "}") (@left_out (.1 k) "certificates"))))
+
+; the certificate of a function with its name, or "". The reader needs to know what is not proven, so proofs are only counted.
+fn keep_report(Values I B Budget)->(* S Budget):
+  (let ((ar (.0 $0)) (cf (@j_obj_field ar $1 "certificate")) (status (@j_str_or ar cf "status" ""))
+        (what (if (| (== status "proven") (== status "bounded_pass")) status "refuted"))
+        (name (if (>= (@j_obj_field ar $1 "alias") 0) "alias" "node_id")) (id (@j_obj_field ar $1 name)))
+    (if (< id 0) (tup "" $3)
+      (let ((c (@short_certificate $0 cf $2 $3))
+            (text (@object_text (map_put (map_put (map_new S S) name (@json_of $0 id)) "certificate" (.0 c))))
+            (k (@keep_part (.1 c) text)))
+        (if (& (!= what "proven") (.0 k)) (tup text (.1 k)) (tup "" (@left_out (.1 c) what))))))
+
+fn has_field(B I [JNode] S)->B:(& $0 (>= (@j_obj_field $2 $1 $3) 0))
+
+; What the field $2 of the object $1 is: 1 a diagnostic, 2 a certificate, 3 a list of diagnostics, 4 a list of functions with their certificates, 0 no evidence
+fn evidence_kind([JNode] I S)->I:
+  (let ((v (@j_obj_field $0 $1 $2)) (xs (.4 (@j_at $0 v))) (many (== (.0 (@j_at $0 v)) 4)))
+    (case $2
+      ("diagnostic" (if (>= (@j_obj_field $0 v "code") 0) 1 0))
+      ("certificate" (if (>= (@j_obj_field $0 v "status") 0) 2 0))
+      ("cert" (if (== (@j_str_or $0 v "status" "") "refuted") 2 0))   ; the list of the functions of a module names what certificate each has
+      ("diagnostics" (if (& many (fold xs true @has_field $0 "code")) 3 0))
+      (("reports" "verification") (if (& many (fold xs true @has_field $0 "certificate")) 4 0))
+      (_ 0)))
+
+fn keep_diagnostics((* [S] Budget) I Values)->(* [S] Budget):
+  (let ((d (@keep_diagnostic $2 $1 (.1 $0)))) (tup (if (== (.0 d) "") (.0 $0) (list_push (.0 $0) (.0 d))) (.1 d)))
+fn keep_reports((* [S] Budget) I Values B)->(* [S] Budget):
+  (let ((d (@keep_report $2 $1 $3 (.1 $0)))) (tup (if (== (.0 d) "") (.0 $0) (list_push (.0 $0) (.0 d))) (.1 d)))
+
+; the reply at $2 with short evidence, or without evidence if not $3
+fn copy_reply(I Values I B Budget)->(* S Budget) ~ (clamp $0 0 10000000):
+  (let ((nd (@j_at (.0 $1) $2)))
+    (if (| (<= $0 0) (< (.0 nd) 4)) (tup (@json_of $1 $2) $4)
+      (if (== (.0 nd) 4)
+        (let ((r (@copy_items (- $0 1) $1 (.4 nd) 0 $3 (list S) $4))) (tup (@list_text (.0 r)) (.1 r)))
+        (let ((r (@copy_fields (- $0 1) $1 $2 (map_keys (.5 nd)) 0 $3 (@no_fields $4)))) (tup (@object_text (.0 r)) (.1 r))))))
+
+fn copy_items(I Values [I] I B [S] Budget)->(* [S] Budget) ~ (clamp $0 0 10000000):
+  (match (if (<= $0 0) (none O<I>) (list_get $2 $3))
+    ((_) (tup $5 $6))
+    ((v) (let ((c (@copy_reply (- $0 1) $1 v $4 $6))) (@copy_items (- $0 1) $1 $2 (+ $3 1) $4 (list_push $5 (.0 c)) (.1 c)))))
+
+fn copy_fields(I Values I [S] I B Short)->Short ~ (clamp $0 0 10000000):
+  (match (if (<= $0 0) (none O<S>) (list_get $3 $4))
+    ((_) $6)
+    ((key)
+      (let ((ar (.0 $1)) (v (@j_obj_field ar $2 key)) (b (.1 $6)) (kind (@evidence_kind ar $2 key)) (none_yet (tup (list S) b)))
+        (@copy_fields (- $0 1) $1 $2 $3 (+ $4 1) $5
+          (if (== kind 0) (@with_field $6 key (@copy_reply (- $0 1) $1 v $5 b))
+            (if (! $5) (if (< kind 3) $6 (@with_field $6 key (tup "[]" b)))
+              (case kind
+                (1 (let ((d (@keep_diagnostic $1 v b))) (if (== (.0 d) "") (tup (.0 $6) (.1 d)) (@with_field $6 key d))))
+                (2 (@with_field $6 key (@keep_certificate $1 v b)))
+                (_ (let ((r (if (== kind 3) (fold (.4 (@j_at ar v)) none_yet @keep_diagnostics $1)
+                              (fold (.4 (@j_at ar v)) none_yet @keep_reports $1 (> (list_len (@j_kids ar $2 "diagnostics")) 0)))))
+                     (@with_field $6 key (tup (@list_text (.0 r)) (.1 r))))))))))))
+
+fn shown_size(S B)->I:(str_len (if $1 (@json_reformat $0 true) $0))
+fn count_text({S S} S {S I})->{S S}:(map_put $0 $1 (i64_to_str (get_or $2 $1 0)))
+
+; Gives less and less room until the evidence of the reply at $1 fits. $3: how to see all of it, $4: bytes for one value, $5: bytes for all of them, where
+; 10000 stands for any number, $6: what the rest of the reply takes, $7: the limit
+fn fit_reply(Values I B S I I I I)->S ~ (clamp (+ $4 $5) 0 20000):
+  (let ((r (@copy_fields 10000000 $0 $1 (map_keys (.5 (@j_at (.0 $0) $1))) 0 true (@no_fields (tup $2 $4 (if (== $5 10000) 4611686018427387904 $5) false (map_new S I)))))
+        (gone (.4 (.1 r))) (omitted (map_put (fold (map_keys gone) (map_new S S) @count_text gone) "see" (@json_quote $3)))
+        (text (@object_text (map_put (.0 r) "omitted" (@object_text omitted)))))
+    (if (| (<= (- (@shown_size text $2) $6) $7) (& (<= $4 40) (== $5 0))) text
+      (@fit_reply $0 $1 $2 $3 (if (> $4 40) (/ $4 2) $4) (if (> $4 40) $5 (if (== $5 10000) (- $7 128) (/ $5 2))) $6 $7)))
+
+; The reply $0 as it is shown, on many lines if $1. If its diagnostics, witnesses and certificates take more than the limit together, they become short, and
+; "omitted" counts what is missing and says how to see it ($2). Nothing else changes, least of all the output of a program.
+fn bounded(S B S)->S:
+  (if (<= (str_len $0) (@REPLY_LIMIT)) $0
+    (match (@json_parse (str_to_bytes $0))
+      ((_) $0)
+      ((p)
+        (let ((v (tup (.0 p) (@json_sizes (.0 p) 0 (list I)))) (nothing (tup $1 0 0 false (map_new S I)))
+              (rest (@shown_size (.0 (@copy_reply 10000000 v (.1 p) false nothing)) $1)))
+          (if (| (!= (.0 (@j_at (.0 p) (.1 p))) 5) (<= (- (str_len $0) rest) (@REPLY_LIMIT))) $0
+            (@json_reformat (@fit_reply v (.1 p) $1 $2 160 10000 rest (- (@REPLY_LIMIT) (if (< rest 2048) rest 2048))) $1))))))
+
+; The same limit for the lines of an answer in text: (bytes that are left, the lines to show by their place, how much is left out by kind)
+type Lines = (* I {I S} {S I})
+
+; $3: 0 the lines $2 are diagnostics; else they are certificates, and only those that are no proofs count (1) or only the proofs (2)
+fn keep_line(Lines I [S] I)->Lines:
+  (let ((line (get_or $2 $1 "")) (proof (@str_starts_with line "PROVEN ")) (short (@cut_text line 1024)) (left (- (.0 $0) (+ (str_len short) 1)))
+        (what (if (== $3 0) "diagnostics" (if proof "proven" (if (@str_starts_with line "REFUTED ") "refuted" "bounded_pass")))))
+    (if (& (> $3 0) (!= proof (== $3 2))) $0
+      (if (< left 0) (tup (.0 $0) (.1 $0) (@one_more (.2 $0) what))
+        (tup left (map_put (.1 $0) $1 short) (if (== short line) (.2 $0) (@one_more (.2 $0) "values"))))))
+
+fn keep_lines([S] I I {S I})->Lines:(fold (range 0 (- (list_len $0) 1)) (tup $2 (map_new I S) $3) @keep_line $0 $1)
+fn add_line(S I {I S})->S:(@cat3 $0 (get_or $2 $1 "") "\n")
+fn lines_text({I S})->S:(fold (map_keys $0) "" @add_line $0)
+fn add_count(S S {S I})->S:(@cat5 $0 (if (== $0 "") "" ", ") (i64_to_str (get_or $2 $1 0)) " " $1)
+
+; What the command $0 printed as text: $1, and $2 about what failed. `verify` prints its certificates in $1, and what is not proven comes before the proofs
+; when there is no room for all.
+fn limited_text(S S S)->(* S S):
+  (let ((certs (if (== $0 "verify") (@str_split_char $1 10) (list S))) (errs (@str_split_char $2 10))
+        (e (@keep_lines errs 0 (@REPLY_LIMIT) (map_new S I)))
+        (a (@keep_lines certs 1 (.0 e) (.2 e)))
+        (b (@keep_lines certs 2 (.0 a) (.2 a)))
+        (gone (.2 b)))
+    (if (== (map_len gone) 0) (tup $1 $2)
+      (tup (if (== $0 "verify") (@lines_text (fold (map_keys (.1 b)) (.1 a) @put_line (.1 b))) $1)
+           (@cat4 (@lines_text (.1 e)) "omitted: " (fold (map_keys gone) "" @add_count gone) ", see --full\n"))))
+
+fn put_line({I S} I {I S})->{I S}:(map_put $0 $1 (get_or $2 $1 ""))
+
+; the answer $0 in JSON with its line break, on many lines if $1
+fn limited_json(S B)->S:
+  (let ((whole (@s_slice $0 0 (- (str_len $0) 1))) (short (@bounded whole $1 "--full"))) (if (== short whole) $0 (str_concat short "\n")))
+
+; What the command $1 answers, within the limit. $2: in JSON, $3: on many lines
+fn limited(CliOut S B B)->CliOut:
+  (let ((json (case $1 (("trace" "query" "graph" "holes") true) (_ $2)))   ; these have no other form
+        (t (@limited_text (if json "" $1) (.2 $0) (.3 $0))))
+    (tup (.0 $0) (.1 $0) (if json (@limited_json (.2 $0) $3) (.0 t)) (.1 t)))
+
+; ============================================================================
 ; 4. Diagnostics, AI-Brief Compression & Filesystem / Session Helpers
 ; ============================================================================
 
@@ -640,9 +1000,10 @@ fn diag_place([JNode] I)->S:
                (if (< r 0) "" (str_concat "/%" (i64_to_str (@j_int_or $0 cf "reg" 0))))))))
 
 fn diag_line([JNode] I)->S:
-  (let ((at (@diag_place $0 $1)))
+  (let ((at (@diag_place $0 $1)) (more (@j_obj_field $0 $1 "details")) (fix (@j_str_or $0 more "fix" "")) (callers (@j_int_or $0 more "callers_blocked" 0)))
     (@cat6 (if (== at "") "" (str_concat at ": ")) (@j_str_or $0 $1 "severity" "error") "[" (@j_str_or $0 $1 "code" "E_ERROR") "]: "
-           (str_concat (@j_str_or $0 $1 "message" "") "\n")))
+           (@cat4 (@j_str_or $0 $1 "message" "") (if (== fix "") "" (str_concat "; try: " fix))
+                  (if (== callers 0) "" (@cat3 " (blocks " (i64_to_str callers) " callers)")) "\n")))
 
 fn diag_lines_loop([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (match (list_get $1 $2)
@@ -720,8 +1081,9 @@ fn brief_details([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3)
 ; a diagnostic with little enough in it for a model that reads many
 fn brief_diag([JNode] I)->S:
   (let ((code (@j_str_or $0 $1 "code" "")) (df (@j_obj_field $0 $1 "details"))
-        (keep (@brief_details $0 df (list S "first_difference" "hole_count" "repair" "suggested_tactics") 0 (list S)))
-        (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (< (if (< df 0) -1 (@j_obj_field $0 df "suggested_tactics")) 0)))
+        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "repair" "suggested_tactics") 0 (list S)))
+        (told (>= (@j_obj_field $0 df "suggested_tactics") 0)) (fix (>= (@j_obj_field $0 df "fix") 0))
+        (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (! (| told fix))))
         (all (if hint (list_push keep "\"suggested_tactics\":[\"tactic.tuple_scalarize\",\"strict-total\"]") keep))
         (fs (@brief_fields $0 $1 (map_keys (.5 (@j_at $0 $1))) 0 (list S))))
     (@cat3 "{" (@join_strs (if (== (list_len all) 0) fs (list_push fs (@cat3 "\"details\":{" (@join_strs all 0 "," "") "}"))) 0 "," "") "}"))
@@ -1480,13 +1842,55 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
 
 fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
   (match (@verify_strict_total_bf $0 $1)
-    ((e) (err (@only_diagnostics e)))
+    ((e) (err (@explained $0 e)))
     ((v) (ok v)))
 
 fn guarded_gate(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
   (match (@verify_guarded_bf $0 $1 $2)
-    ((e) (err (@only_diagnostics e)))
+    ((e) (err (@explained $0 e)))
     ((v) (ok v)))
+
+; A function without a proof: its id, whether an input refutes it, and its diagnostic in the report of the gate
+type Failed = (* Bytes B I)
+
+fn is_refutation(S)->B:(| (== $0 "E_COUNTEREXAMPLE") (== $0 "E_PRE_UNSAT"))
+fn is_about_fn(S)->B:(| (@is_refutation $0) (| (== $0 "E_TOTAL_UNPROVEN") (== $0 "E_TOTAL_UNPROVEN_EFFECT_FN")))
+fn node_of([JNode] I)->Bytes:(match (@hex_decode (@j_str_or $0 $1 "node_id" "")) ((_) b"") ((id) id))
+
+fn add_refuted([Bytes] I [JNode])->[Bytes]:
+  (let ((c (@j_obj_field $2 $1 "certificate")))
+    (if (< c 0) $0 (if (== (@j_str_or $2 c "status" "") "refuted") (list_push $0 (@node_of $2 $1)) $0)))
+
+; Diagnostic number $1 of the list $3. The refuted functions $4 come first, in their order: a counterexample names the function in which it failed, which
+; can be another one.
+fn add_failed([Failed] I [JNode] [I] [Bytes])->[Failed]:
+  (let ((d (get_or $3 $1 0)) (code (@j_str_or $2 d "code" "")))
+    (if (@is_about_fn code) (list_push $0 (tup (match (list_get $4 $1) ((_) (@node_of $2 d)) ((id) id)) (@is_refutation code) d)) $0))
+
+fn failed_fn(Failed)->(* Bytes B):(tup (.0 $0) (.1 $0))
+fn diag_of(S Failed [JNode] Bytes)->S:(if (== $0 "") (if (== (.0 $1) $3) (@jn_emit 5000000 $2 (.2 $1) false 0) "") $0)
+
+fn add_reason([S] (* Bytes S I) [JNode] [Failed])->[S]:
+  (let ((d (if (== (.1 $1) "") (fold $3 "" @diag_of $2 (.0 $1)) (.1 $1))))
+    (list_push $0
+      (if (== (.2 $1) 0) (@json_reformat d false)
+        (@json_obj_set_raw d "details" (@json_obj_set_raw (@extract_json_field_raw d "details" "{}") "callers_blocked" (i64_to_str (.2 $1)))))))
+
+fn add_other_diag([S] I [JNode])->[S]:(if (@is_about_fn (@j_str_or $2 $1 "code" "")) $0 (list_push $0 (@jn_emit 5000000 $2 $1 false 0)))
+
+fn list_in([JNode] I S)->[I]:(let ((f (@j_obj_field $0 $1 $2))) (if (< f 0) (list I) (.4 (@j_at $0 f))))
+
+; Report $1 of a gate that refused module $0, with a reason for each function that has no proof. This only words the refusal: nothing here can undo it.
+fn explained(Bytes S)->S:
+  (match (@json_parse (str_to_bytes $1))
+    ((_) (@only_diagnostics $1))
+    ((p)
+      (let ((ds (@list_in (.0 p) (.1 p) "diagnostics"))
+            (refuted (fold (@list_in (.0 p) (.1 p) "reports") (list Bytes) @add_refuted (.0 p)))
+            (failed (fold (range 0 (list_len ds)) (list Failed) @add_failed (.0 p) ds refuted)))
+        (if (== (list_len failed) 0) (@only_diagnostics $1)
+          (@cat3 "{\"success\":false,\"diagnostics\":["
+            (@join_strs (fold ds (fold (@why_unproven_bf $0 (map failed @failed_fn)) (list S) @add_reason (.0 p) failed) @add_other_diag (.0 p)) 0 "," "") "]}")))))
 
 ; The permission functions of `--guard EFFECT=FN`, as (effect, function). A guard that says nothing must not pass for one that does.
 fn guards_loop([S] I [(* S S)])->(+ S [(* S S)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -3245,7 +3649,18 @@ fn rpc_report(Bytes [JNode] I)->(+ S S) eff(net):
                 ((r) (ok r)))))))
       (_ (err (@rpc_code "E_RPC" (@cat3 "unknown variant `" fit "`, expected one of `optimal`, `minor_friction`, `friction_encountered`, `regression_or_defect`")))))))
 
+; whether the request $0 asks for the whole answer, however long
+fn asks_for_all(S)->B:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) false)
+    ((p) (@j_bool_or (.0 p) (@j_obj_field (.0 p) (.1 p) "params") "full" false)))
+
+; answers one line with one line, which keeps to the limit unless the request asks for all
 fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
+  (let ((r (@serve_request $0 $1)) (text (@s_slice (.2 r) 0 (- (str_len (.2 r)) 1))) (short (@bounded text false "\"full\": true in params")))
+    (if (| (== short text) (@asks_for_all $1)) r (tup (.0 r) (.1 r) (str_concat short "\n"))))
+
+fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
   (let ((trimmed (@str_trim $1)))
     (if (== (str_len trimmed) 0)
       (tup $0 (list FileWrite) "")
@@ -3512,10 +3927,10 @@ fn VERSION()->S:"2.0.1"
 fn help(S)->S:
   (let ((inner (@commands $0)))
     (if (== (list_len inner) 0)
-      (@cat3 "Usage: " (@usage_line $0) "\nWith every command: [--json] [--pretty] [--ai-brief]\n")
+      (@cat3 "Usage: " (@usage_line $0) "\nWith every command: [--json] [--pretty] [--ai-brief] [--full]\n")
       (@cat3 (if (== $0 "") (@cat3 "baifai " (@VERSION) ": compiler, prover and machine for the BAIFAI language\n\n") "")
              (@usage_lines inner 0 $0 "Commands:\n")
-             "\nWith every command: [--json] [--pretty] [--ai-brief]\n")))
+             "\nWith every command: [--json] [--pretty] [--ai-brief] [--full]\n")))
 
 ; what is wrong with the arguments of the command $1
 fn usage_error(S S)->CliOut:
@@ -3539,7 +3954,7 @@ fn takes_loop([S] I Takes)->Takes ? (>= $1 0) ~ (ssub (list_len $0) $1):
                   (tup (.0 $2) (map_put (.1 $2) (@s_slice w 1 n) (str_concat (@s_slice next 0 end) (@s_slice next (+ end 1) (str_len next)))) (.2 $2))))))))))
 
 fn takes(S)->Takes:
-  (let ((none (map_put (map_put (map_put (map_new S S) "--json" "") "--pretty" "") "--ai-brief" "")))
+  (let ((none (map_put (map_put (map_put (map_put (map_new S S) "--json" "") "--pretty" "") "--ai-brief" "") "--full" "")))
     (@takes_loop (@str_split_char (@usage $0) 32) 0 (tup (list S) none (list S))))
 
 fn zeros_end(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
@@ -3638,7 +4053,7 @@ fn command_loop([S] I S [S])->(+ CliOut (* S I [S])) ? (>= $1 0) ~ (ssub (list_l
     ((_) (err (tup 2 (list FileWrite) "" (@help $2))))
     ((a)
       (case a
-        (("--json" "--pretty" "--ai-brief")
+        (("--json" "--pretty" "--ai-brief" "--full")
           (if (@list_has_str_loop $3 0 a) (err (@usage_error (@cat3 "the argument '" a "' cannot be used multiple times") $2))
             (@command_loop $0 (+ $1 1) $2 (list_push $3 a))))
         (("--help" "-h") (err (tup 0 (list FileWrite) (@help $2) "")))
@@ -3837,13 +4252,14 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
                   (json_out (| (get_or (.2 g) "--json" false) (@list_has_str_loop (.2 c) 0 "--json")))
                   (pretty (| (get_or (.2 g) "--pretty" false) (@list_has_str_loop (.2 c) 0 "--pretty")))
                   (ai_brief (| (get_or (.2 g) "--ai-brief" false) (@list_has_str_loop (.2 c) 0 "--ai-brief")))
+                  (full (| (get_or (.2 g) "--full" false) (@list_has_str_loop (.2 c) 0 "--full")))
                   (cannot (@unavailable (.2 g)))
                   (rest (@command_args name g)))
               (if (!= bad "") (@usage_error bad name)
                 (if (match (fs_read "@env:BAIFAI_MAX_MEMORY") ((_) false) ((size) (! (@is_memory_size size))))
                   (@finish_err (@mk_diag_json "E_CLI" "BAIFAI_MAX_MEMORY must be a whole number of MiB") "E_CLI" json_out pretty ai_brief)
                   (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
-                    (@run_noted name rest json_out pretty ai_brief))))))))))
+                    (let ((r (@run_noted name rest json_out pretty ai_brief))) (if full r (@limited r name json_out pretty))))))))))))
 
 test driver_json_and_codec_self_test:(do
   (assert (== (@path_dir "target/release/baifai") "target/release"))
@@ -3866,6 +4282,7 @@ test driver_json_and_codec_self_test:(do
 !use "evolve.bf" *
 !use "verifier.bf" *
 !use "vm_host.bf" *
+!use "why.bf" *
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
 !use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
 !use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)
@@ -3875,3 +4292,4 @@ test driver_json_and_codec_self_test:(do
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
 !use "verifier.bf" (@emit_smt2_json_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@call_export_json @check_bf_named_json @check_unfinished_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @refused_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)
+!use "why.bf" (@why_unproven_bf)

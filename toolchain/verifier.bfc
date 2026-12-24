@@ -62,8 +62,9 @@ type KnownCall = (* Bytes [I] I)
 ; What induction adds to the builder:
 ; (calls are replaced by proven contracts, lengths among the parameters, the function under proof with its measure on entry,
 ;  results of pure calls, text and byte constants by type and contents)
-; and, without induction too, the function whose postcondition every return outside a call has to meet, or no bytes
-type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes)
+; and, without induction too, the function whose postcondition every return outside a call has to meet, or no bytes,
+; and where the code comes from that is written next (`adt_at`), or "" if nobody asked
+type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes S)
 ; AdtCfgBuilder state:
 ; (types, tmap, aarena, blocks, next_reg, extra_params, base_param_count, extra_tag_bounds, allow_effect_ops, prefer_modular_proven, allow_opaque_eq, blocks that may still be unrolled, contracts)
 type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
@@ -3007,18 +3008,19 @@ fn dbm_append_states([Dbm] [Dbm] I B)->[Dbm] ? (>= $2 0) ~ (ssub (list_len $1) $
             (@dbm_append_states upd $1 (+ $2 1) $3))
           (@dbm_append_states (list_push $0 st) $1 (+ $2 1) $3)))))
 
-; $7: the work that is left. All states of one attempt draw on it in turn.
+; $7: the work that is left. All states of one attempt draw on it in turn. If this fails, it returns the state before the failed check,
+; and instead of the work the register of the instruction, or -1 if the work ran out.
 fn dbm_step_states_one([Dbm] I Inst {I (* I Inst)} I B B I [Dbm])->(* B [Dbm] I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
     ((_) (tup true $8 $7))
     ((st0)
       (let ((w1 (@work_left $7 (list_len (.0 st0)))))
-        (if (== w1 0) (tup false (list Dbm) 0)
+        (if (== w1 0) (tup false (list Dbm st0) -1)
           (let ((st (@dbm_with_work st0 w1))
                 (sr (@dbm_step_inst st $2 $3 $4 $5 $6))
                 (out (.1 sr))
                 (w2 (.6 (get_or out (- (list_len out) 1) st))))
-            (if (== (.0 sr) false) (tup false (list Dbm) 0)
+            (if (== (.0 sr) false) (tup false (list Dbm st) (.0 $2))
               (@dbm_step_states_one $0 (+ $1 1) $2 $3 $4 $5 $6 w2 (@dbm_append_states $8 out 0 $6))))))))
 
 fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B I)->(* B [Dbm] I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -3026,9 +3028,14 @@ fn dbm_exec_blk_insts([Inst] I [Dbm] {I (* I Inst)} I B B I)->(* B [Dbm] I) ? (>
     ((_) (tup true $2 $7))
     ((ins)
       (let ((sr (@dbm_step_states_one $2 0 ins $3 $4 $5 $6 $7 (list Dbm))))
-        (if (| (== (.0 sr) false) (& (== $6 false) (> (list_len (.1 sr)) 512)))
-          (tup false (list Dbm) 0)
-          (@dbm_exec_blk_insts $0 (+ $1 1) (.1 sr) $3 $4 $5 $6 (.2 sr))))))
+        (if (== (.0 sr) false) sr
+          (if (& (== $6 false) (> (list_len (.1 sr)) 512)) (tup false (.1 sr) -2)
+            (@dbm_exec_blk_insts $0 (+ $1 1) (.1 sr) $3 $4 $5 $6 (.2 sr)))))))
+
+; What an execution that failed returns in place of its exits, for `why.bfc`: the state before the failed check, the instruction as (6 register),
+; (0 0) for the end of the block or (1 n) if the work (-1) or the paths (-2) ran out, and the block.
+fn dbm_stuck([Dbm] I I)->[DbmExit]:
+  (list DbmExit (tup (get_or $0 0 (@dbm_new)) (if (< $1 0) (tup 1 $1) (tup 6 $1)) $2))
 
 fn slice_wl_prefix([(* I Dbm)] I I [(* I Dbm)])->[(* I Dbm)] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) $3
@@ -3056,7 +3063,7 @@ fn dbm_term_worklist([Dbm] I Term I {I (* I Inst)} [(* I Dbm)] [DbmExit] I)->(* 
                      (at_f (if (.5 st_f) st_f (@dbm_bind_block_args st_f $3 ef)))
                      (wl2 (if (.5 st_f) wl1 (list_push wl1 (tup (.0 ef) at_f)))))
                  (@dbm_term_worklist $0 (+ $1 1) $2 $3 $4 wl2 $6 (.6 at_f))))
-            (_ (tup false $5 $6 0)))))))
+            (_ (tup false $5 (list DbmExit (tup st (tup 0 0) $3)) 0)))))))
 
 fn sym_exec_wl([Blk] {I (* I Inst)} [(* I Dbm)] [DbmExit] B I I)->(* B [DbmExit]) ~ (clamp (- 4097 $5) 0 4097):
   (if (== (list_len $2) 0) (tup true $3)
@@ -3069,12 +3076,12 @@ fn sym_exec_wl([Blk] {I (* I Inst)} [(* I Dbm)] [DbmExit] B I I)->(* B [DbmExit]
         (if (.5 st)
           (@sym_exec_wl $0 $1 wl_rest $3 $4 $5 $6)
           (let ((nv (+ $5 1)))
-            (if (> nv 4096) (tup false (list DbmExit))
+            (if (> nv 4096) (tup false (@dbm_stuck (list Dbm st) -2 b_idx))
               (let ((blk (get_or $0 b_idx (@default_blk)))
                     (ir (@dbm_exec_blk_insts (.4 blk) 0 (list Dbm st) $1 b_idx $4 false $6)))
-                (if (== (.0 ir) false) (tup false (list DbmExit))
+                (if (== (.0 ir) false) (tup false (@dbm_stuck (.1 ir) (.2 ir) b_idx))
                   (let ((tr (@dbm_term_worklist (.1 ir) 0 (.5 blk) b_idx $1 wl_rest $3 (.2 ir))))
-                    (if (== (.0 tr) false) (tup false (list DbmExit))
+                    (if (== (.0 tr) false) (tup false (.2 tr))
                       (@sym_exec_wl $0 $1 (.1 tr) (.2 tr) $4 nv (.3 tr))))))))))))
 
 fn dbm_init_wl([Dbm] I [(* I Dbm)])->[(* I Dbm)] ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -3147,7 +3154,7 @@ fn dbm_term_coalesced([Dbm] I Term I {I (* I Inst)} {I [Dbm]} [DbmExit] I)->(* B
                      (at_f (if (.5 st_f) st_f (@dbm_bind_block_args st_f $3 ef)))
                      (inc2 (if (.5 st_f) inc1 (@dbm_push_bucket inc1 (.0 ef) at_f))))
                  (@dbm_term_coalesced $0 (+ $1 1) $2 $3 $4 inc2 $6 (.6 at_f))))
-            (_ (tup false $5 $6 0)))))))
+            (_ (tup false $5 (list DbmExit (tup st (tup 0 0) $3)) 0)))))))
 
 fn sym_exec_topo_loop([Blk] {I (* I Inst)} [I] I {I [Dbm]} [DbmExit] I)->(* B [DbmExit]) ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (if (>= $3 (list_len $2)) (tup true $5)
@@ -3157,9 +3164,9 @@ fn sym_exec_topo_loop([Blk] {I (* I Inst)} [I] I {I [Dbm]} [DbmExit] I)->(* B [D
         (@sym_exec_topo_loop $0 $1 $2 (+ $3 1) $4 $5 $6)
         (let ((blk (get_or $0 b_idx (@default_blk)))
               (ir (@dbm_exec_blk_insts (.4 blk) 0 bstates $1 b_idx true true $6)))
-          (if (== (.0 ir) false) (tup false (list DbmExit))
+          (if (== (.0 ir) false) (tup false (@dbm_stuck (.1 ir) (.2 ir) b_idx))
             (let ((tr (@dbm_term_coalesced (.1 ir) 0 (.5 blk) b_idx $1 (map_del $4 b_idx) $5 (.2 ir))))
-              (if (== (.0 tr) false) (tup false (list DbmExit))
+              (if (== (.0 tr) false) (tup false (.2 tr))
                 (@sym_exec_topo_loop $0 $1 $2 (+ $3 1) (.1 tr) (.2 tr) (.3 tr)))))))))
 
 fn sym_exec_region_coalesced([Blk] [Dbm] I)->(* B [DbmExit]):
@@ -4117,9 +4124,9 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->I:
                           (@try_prove_with_dbm synth)))))))))))))
 
 ; 7D. `tactic.adt_scalarize` + `tactic.opaque_equality` (`AdtCfgBuilder` in `src/verify.rs:3703-5145`)
-fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B I)->AdtBuilder:
+fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B I S)->AdtBuilder:
   (tup $0 $1 $2 (list Blk) 0 (list I) $3 (list (* Opd I)) $4 $5 $6 $8
-    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes)))
+    (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes) $9))
 
 fn adt_with_contracts(AdtBuilder Contracts)->AdtBuilder:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) $1)
@@ -4164,10 +4171,29 @@ fn adt_set_params(AdtBuilder I [I])->AdtBuilder:
         (nb (tup $2 (.1 b) (.2 b) (.3 b) (.4 b) (.5 b))))
     (@adt_set_blk $0 $1 nb))
 
+; `why.bfc` proves a function again to say why that fails, and has to know which instruction each part of the flat code stands for. For that it
+; numbers the regions in the unused texts at the ends of their blocks, and starts with a text here. Then each flat instruction, each end of a path and
+; each trap keeps a text of 21 digits for every call that leads to it: 7 for the region, 7 for the block and 7 for the register. No proof reads it.
+; $1: the end of block $2, $3: a register or -1 for the end itself, $4: how many calls deep
+fn adt_at(AdtBuilder Term I I I)->AdtBuilder:
+  (let ((c (.12 $0)))
+    (if (== (.6 c) "") $0
+      (let ((calls (match (str_slice (.6 c) 0 (* 21 (clamp $4 0 7))) ((_) "") ((s) s))))
+        (@adt_from $0 (@cat4 calls (.3 $1) (i64_to_str (+ 1000000 (clamp $2 0 8999999))) (i64_to_str (+ 1000001 (clamp $3 -1 8999998))))))))
+
+fn adt_from(AdtBuilder S)->AdtBuilder:
+  (let ((c (.12 $0)))
+    (if (== (.6 c) $1) $0
+      (@adt_with_contracts $0 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c) $1))))
+
+; what follows is written for the path that ends in block $1
+fn adt_from_exit(AdtBuilder I)->AdtBuilder:
+  (@adt_from $0 (.3 (.5 (get_or (.3 $0) $1 (@default_blk)))))
+
 fn adt_emit_in(AdtBuilder I I [Opd])->(* Opd AdtBuilder):
   (let ((dst (.4 $0))
         (b (get_or (.3 $0) $1 (@default_blk)))
-        (ins (tup dst $2 0 0 "" (@empty_bytes) $3))
+        (ins (tup dst $2 0 0 (.6 (.12 $0)) (@empty_bytes) $3))
         (nb (tup (.0 b) (.1 b) (.2 b) (.3 b) (list_push (.4 b) ins) (.5 b)))
         (nbs (match (list_set (.3 $0) $1 nb) ((_) (.3 $0)) ((xs) xs))))
     (tup (tup 6 dst)
@@ -4359,7 +4385,7 @@ fn adt_name_lengths(I AdtBuilder I I)->(* I AdtBuilder I) ~ (clamp $0 0 4096):
               (al (@adt_alloc_node $1 (tup 3 len (.2 nd) (list I))))
               (c (.12 (.1 al))))
           (tup (.0 al)
-               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c) (.5 c)))
+               (@adt_with_contracts (.1 al) (tup (.0 c) (list_push (.1 c) len) (.2 c) (.3 c) (.4 c) (.5 c) (.6 c)))
                (+ $3 1)))
         (let ((r (@adt_name_list (- $0 1) $1 (.3 nd) 0 $3 (list I)))
               (al (@adt_alloc_node (.1 r) (tup (.0 nd) (.1 nd) (.2 nd) (.0 r)))))
@@ -4397,7 +4423,7 @@ fn adt_constant(AdtBuilder I Bytes)->(* B I AdtBuilder):
             (ab (.1 v))
             (c (.12 ab)))
         (tup true (.0 v)
-          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))) (.5 c))) ab)))))
+          (if (.0 c) (@adt_with_contracts ab (tup true (.1 c) (.2 c) (.3 c) (list_push (.4 c) (tup $1 $2 (.0 v))) (.5 c) (.6 c))) ab)))))
 
 ; The option that `list_get` and `byte_at` return: element $4 exactly when `0 <= i < len`.
 fn adt_element_at(AdtBuilder I Opd Opd I)->(* B I AdtBuilder):
@@ -4471,7 +4497,7 @@ fn adt_result_of(AdtBuilder NodeRec [I])->(* I AdtBuilder):
       (let ((v (@adt_fresh $0 (.3 $1)))
             (c (.12 (.1 v))))
         (if again
-          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c) (.5 c))))
+          (tup (.0 v) (@adt_with_contracts (.1 v) (tup (.0 c) (.1 c) (.2 c) (list_push (.3 c) (tup (.0 $1) $2 (.0 v))) (.4 c) (.5 c) (.6 c))))
           v))))
 
 ; Conditions that follow from `a == b`. Leaving one out only weakens what is known.
@@ -4617,7 +4643,7 @@ fn adt_wire_pre_exits([(* I I)] I I AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~ 
           (lsb (.0 ex))
           (nd (@adt_get_node $3 (.1 ex))))
       (if (!= (.0 nd) 0) (tup false $3)
-        (let ((em (@adt_emit_in $3 lsb 120 (list Opd (.1 nd))))
+        (let ((em (@adt_emit_in (@adt_from_exit $3 lsb) lsb 120 (list Opd (.1 nd))))
               (ab1 (@adt_set_term (.1 em) lsb (tup 1 (tup 0 0) (list Edge (tup $2 (list Opd))) ""))))
           (@adt_wire_pre_exits $0 (+ $1 1) $2 ab1)))))
 
@@ -4670,19 +4696,20 @@ fn adt_use_contract([(* I I)] I I I Opd AdtBuilder)->(* B AdtBuilder) ? (>= $1 0
     ((_) (tup true $5))
     ((ex)
       (let ((leaf (.0 ex))
-            (nd (@adt_get_node $5 (.1 ex)))
+            (ab (@adt_from_exit $5 leaf))
+            (nd (@adt_get_node ab (.1 ex)))
             (v (.1 nd)))
-        (if (!= (.0 nd) 0) (tup false $5)
+        (if (!= (.0 nd) 0) (tup false ab)
           (let ((end
                   (case $3
-                    (0 (tup leaf (.1 (@adt_emit_in $5 leaf 120 (list Opd v)))))
-                    (1 (@adt_assume $5 leaf v))
-                    (2 (let ((floor (@adt_emit_in $5 leaf 37 (list Opd v (tup 2 0))))
+                    (0 (tup leaf (.1 (@adt_emit_in ab leaf 120 (list Opd v)))))
+                    (1 (@adt_assume ab leaf v))
+                    (2 (let ((floor (@adt_emit_in ab leaf 37 (list Opd v (tup 2 0))))
                              (a1 (@adt_emit_in (.1 floor) leaf 120 (list Opd (.0 floor))))
                              (down (@adt_emit_in (.1 a1) leaf 34 (list Opd v $4)))
                              (a2 (@adt_emit_in (.1 down) leaf 120 (list Opd (.0 down)))))
                          (tup leaf (.1 a2))))
-                    (_ (let ((same (@adt_emit_in $5 leaf 32 (list Opd $4 v)))) (@adt_assume (.1 same) leaf (.0 same)))))))
+                    (_ (let ((same (@adt_emit_in ab leaf 32 (list Opd $4 v)))) (@adt_assume (.1 same) leaf (.0 same)))))))
             (@adt_use_contract $0 (+ $1 1) $2 $3 $4 (@adt_jump (.1 end) (.0 end) $2)))))))
 
 ; The number $1 is at least 0 and below 256.
@@ -4747,6 +4774,9 @@ fn adt_return(I ModRec AdtBuilder I [I] I)->(* B [(* I I)] AdtBuilder) ~ (clamp 
             (let ((fp (@adt_finish_post_exits (.1 qr) 0 (.2 qr))))
               (tup (.0 fp) none (.1 fp))))))))
 
+fn adt_note_exit(AdtBuilder I)->AdtBuilder:
+  (if (== (.6 (.12 $0)) "") $0 (@adt_set_term $0 $1 (tup 0 (tup 1 1) (list Edge) (.6 (.12 $0)))))
+
 fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
   (if (<= $0 0) (tup false (list (* I I)) $2)
     (let ((tk (.0 $4))
@@ -4755,9 +4785,9 @@ fn adt_lower_term(I ModRec AdtBuilder [Blk] Term I [I] (* B I) [I] {I I} I)->(* 
       (case tk
         (0 (let ((rv (@adt_lookup_op $2 top $6 $7 $8 $9)))
              (if (== (.0 rv) false) (tup false (list (* I I)) (.2 rv))
-               (if (| (> $10 0) (== (bytes_len (.5 (.12 (.2 rv)))) 0)) (tup true (list (* I I) (tup $5 (.1 rv))) (.2 rv))
+               (if (| (> $10 0) (== (bytes_len (.5 (.12 (.2 rv)))) 0)) (tup true (list (* I I) (tup $5 (.1 rv))) (@adt_note_exit (.2 rv) $5))
                  (@adt_return (- $0 1) $1 (.2 rv) $5 $6 (.1 rv))))))
-        (4 (tup true (list (* I I)) (@adt_set_term $2 $5 (tup 4 (tup 0 0) (list Edge) (.3 $4)))))
+        (4 (tup true (list (* I I)) (@adt_set_term $2 $5 (tup 4 (tup 0 0) (list Edge) (if (== (.6 (.12 $2)) "") (.3 $4) (.6 (.12 $2)))))))
         (1 (let ((e0 (get_or es 0 (tup 0 (list Opd))))
                  (rl (@adt_lookup_ops $2 (.1 e0) 0 $6 $7 $8 $9 (list I) false)))
              (if (== (.0 rl) false) (tup false (list (* I I)) (.3 rl))
@@ -5109,25 +5139,26 @@ fn adt_lower_insts_from(I ModRec AdtBuilder [Blk] I [Inst] I I [I] (* B I) [I] {
     (let ((blk (get_or $3 $4 (@default_blk)))
           (own (.2 (.12 $2))))
       (if (>= $6 (list_len $5))
-        (@adt_lower_term (- $0 1) $1 $2 $3 (.5 blk) $7 $8 $9 $10 $11 $12)
+        (@adt_lower_term (- $0 1) $1 (@adt_at $2 (.5 blk) $4 -1 $12) $3 (.5 blk) $7 $8 $9 $10 $11 $12)
         (let ((ins (get_or $5 $6 (@default_inst)))
-              (dst (.0 ins)))
+              (dst (.0 ins))
+              (ab (@adt_at $2 (.5 blk) $4 dst $12)))
           (if (!= (.1 ins) 96)
-            (let ((sr (@adt_lower_inst_step $2 ins $8 $9 $10 $11 $7)))
+            (let ((sr (@adt_lower_inst_step ab ins $8 $9 $10 $11 $7)))
               (if (== (.0 sr) false) (tup false (list (* I I)) (.2 sr))
                 (@adt_lower_insts_from (- $0 1) $1 (.2 sr) $3 $4 $5 (+ $6 1) $7 $8 $9 $10 (map_put $11 dst (.1 sr)) $12)))
             ; Contracts never call their own function here, and a recursive callee is never inlined, so a self call can only be
             ; one of the function under proof.
-            (if (| (> (.2 ins) 1) (& (== (.2 ins) 1) (== (.0 own) false))) (tup false (list (* I I)) $2)
+            (if (| (> (.2 ins) 1) (& (== (.2 ins) 1) (== (.0 own) false))) (tup false (list (* I I)) ab)
               (let ((self (== (.2 ins) 1))
                     (cid (if self (.1 own) (.5 ins)))
-                    (con (.0 (.12 $2))))
+                    (con (.0 (.12 ab))))
                 (match (map_get (.3 $1) cid)
-                  ((_) (tup false (list (* I I)) $2))
+                  ((_) (tup false (list (* I I)) ab))
                   ((cal)
-                    (if (& (== self false) (| (@node_has_holes cal) (& (!= (.4 cal) 0) (! (& con (.8 $2))))))
-                      (tup false (list (* I I)) $2)
-                      (let ((rl (@adt_lookup_ops $2 (.6 ins) 0 $8 $9 $10 $11 (list I) false)))
+                    (if (& (== self false) (| (@node_has_holes cal) (& (!= (.4 cal) 0) (! (& con (.8 ab))))))
+                      (tup false (list (* I I)) ab)
+                      (let ((rl (@adt_lookup_ops ab (.6 ins) 0 $8 $9 $10 $11 (list I) false)))
                         (if (== (.0 rl) false) (tup false (list (* I I)) (.3 rl))
                           (if self
                             (@adt_after_contract (- $0 1) $1 (.3 rl) $3 $4 $5 $6 $7 $8 $9 $10 $11 $12 cal (.1 rl) (tup true (.2 own)))
@@ -5227,7 +5258,7 @@ fn adt_finish_post_exits([(* I I)] I AdtBuilder)->(* B AdtBuilder) ? (>= $1 0) ~
           (psb (.0 ex))
           (nd (@adt_get_node $2 (.1 ex))))
       (if (!= (.0 nd) 0) (tup false $2)
-        (let ((em (@adt_emit_in $2 psb 120 (list Opd (.1 nd))))
+        (let ((em (@adt_emit_in (@adt_from_exit $2 psb) psb 120 (list Opd (.1 nd))))
               (ab1 (@adt_set_term (.1 em) psb (tup 0 (tup 1 1) (list Edge) ""))))
           (@adt_finish_post_exits $0 (+ $1 1) ab1)))))
 
@@ -5277,7 +5308,7 @@ fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder
 fn adt_body_and_post(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (if (== (.0 (.9 $1)) false) (tup false $3)
     (let ((c (.12 $3))
-          (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1))))
+          (ab (@adt_with_contracts $3 (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.0 $1) (.6 c))))
           (br (@adt_lower_region_from 500000 $0 ab (.1 (.9 $1)) 0 0 $4 $2 (tup false 0) (list I) (map_new I I) 0)))
       (tup (.0 br) (.2 br))))
 
@@ -5296,7 +5327,7 @@ fn adt_body_by_induction(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
               (c (.12 ab)))
           (if (== (.0 named) false) (tup false ab)
             (@adt_body_and_post $0 $1 $2
-              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c)))
+              (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c) (.6 c)))
               (.1 named)))))))
 
 ; A generated fold whose step function has a precondition `P(acc, element, rest)`. The loop runs over any list, so `P` has to hold
@@ -5323,34 +5354,35 @@ fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
                         (r4 (@adt_contract 500000 $0 (.1 next) (.7 step) (.1 r3) (.0 next) none 0 0 u)))
                     (tup (.0 r4) (@adt_set_term (.2 r4) (.1 r4) (tup 0 (tup 1 1) (list Edge) ""))))))))))))
 
-; Flattens the parameters of a function, writes what has to be shown as asserts in straight-line scalar code, and proves that code
+; Flattens the parameters of a function and writes what has to be shown as asserts in straight-line scalar code, which has to be proven
 ; under the precondition. $2: effects may answer, $3: prefer a proven certificate over inlining, $5: 0 the body, 1 the body by
 ; induction, 2 a fold by the contract of its step. Induction uses the contracts of the functions that are called.
 ; $6: the larger budget. A function may be unrolled into 2,048 blocks, or 16,384, and each region may visit 10,000,000 cells, or a
-; hundred times as many.
-fn prove_flat(ModRec NodeRec B B B I B)->I:
+; hundred times as many (`flat_work`). $7: where the code comes from (`adt_at`), or "".
+; Returns (worked, the flat function, the builder that failed if it didn't).
+fn flatten_fn(ModRec NodeRec B B B I B S)->(* B NodeRec AdtBuilder):
   (let ((con (> $5 0))
         (steps (if $6 16384 2048))
-        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con steps))
+        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con steps $7))
         (ip (@adt_init_params (.2 $1) 0 ab0 (list I) (list I) (list (* Opd I)) 0)))
-    (if (== (.0 ip) false) 0
+    (if (== (.0 ip) false) (tup false $1 (.4 ip))
       (let ((nl (if con (@adt_name_list 4096 (.4 ip) (.2 ip) 0 (.5 ip) (list I)) (tup (.2 ip) (.4 ip) (.5 ip))))
             (param_avs (.0 nl))
             (ab_init (.1 nl))
             (cursor (.2 nl))
             (flat_params0 (@push_i64_types (.1 ip) (- cursor (.5 ip))))
-            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con steps) (.12 ab_init)))
+            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con steps $7) (.12 ab_init)))
             (be (@adt_new_blk bb0))
             (fb (case $5
                   (0 (@adt_body_and_post $0 $1 param_avs (.1 be) (.0 be)))
                   (1 (@adt_body_by_induction $0 $1 param_avs (.1 be) (.0 be)))
                   (_ (@adt_fold_contract $0 $1 param_avs (.1 be) (.0 be))))))
-        (if (== (.0 fb) false) 0
+        (if (== (.0 fb) false) (tup false $1 (.1 fb))
           (let ((bb_fin (.1 fb))
                 (flat_params1 (@append_i_list flat_params0 (.5 bb_fin) 0))
                 (tag_bounds1 (@append_tag_bounds (.3 ip) (.7 bb_fin) 0))
                 (tot_cur (list_len flat_params1))
-                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps))
+                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps $7))
                 (pe (@adt_new_blk pb0))
                 (tb_res (@adt_emit_tag_bounds tag_bounds1 0 (.0 pe) (.1 pe) (list Opd)))
                 (ln_res (@adt_emit_lengths (.1 (.12 bb_fin)) 0 (.0 pe) (.1 tb_res) (.0 tb_res)))
@@ -5368,14 +5400,21 @@ fn prove_flat(ModRec NodeRec B B B I B)->I:
                       (let ((pb2 (@adt_set_term pb1 (.0 pe) (tup 0 (.1 tag_cond) (list Edge) ""))))
                         (tup true (tup true (.3 pb2)) pb2))
                       (tup true (tup false (list Blk)) pb1)))))
-            (if (== (.0 pre_res) false) 0
+            (if (== (.0 pre_res) false) (tup false $1 (.2 pre_res))
               (let ((flat_params2 (@append_i_list flat_params1 (.5 (.2 pre_res)) 0))
                     (synth (tup (.0 $1) 0 flat_params2 1 0 (list Bytes)
                                 (tup false (list Blk)) (.1 pre_res)
                                 (tup false (list Blk))
                                 (tup true (.3 bb_fin))
                                 (@default_mocks))))
-                (@try_prove_with_zones synth true (if con (if $6 1000000000 10000000) -1)))))))))
+                (tup true synth (.2 pre_res)))))))))
+
+; how many cells of the matrix each region may visit, or -1 if there is no limit, as without induction
+fn flat_work(I B)->I:(if (> $0 0) (if $1 1000000000 10000000) -1)
+
+fn prove_flat(ModRec NodeRec B B B I B)->I:
+  (let ((flat (@flatten_fn $0 $1 $2 $3 $4 $5 $6 "")))
+    (if (.0 flat) (@try_prove_with_zones (.1 flat) true (@flat_work $5 $6)) 0))
 
 fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
   (if (| (@node_is_recursive $1)

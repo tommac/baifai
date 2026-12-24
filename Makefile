@@ -99,7 +99,7 @@ CLI := target/cli
 CLI_SEED ?= $(BAIFAI)
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
-CLI_PARTS := bf2p bindgen_app cli_core compact ed25519 evolve verifier vm_host
+CLI_PARTS := bf2p bindgen_app cli_core compact ed25519 evolve verifier vm_host why
 CLI_BUILD = $(1) self-build $< $@ --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json
 .PHONY: zero
 zero: $(CLI)/baifai
@@ -118,9 +118,11 @@ $(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
-# the verifier runs its test inputs on the machine of vm_host
+# the verifier runs its test inputs on the machine of vm_host, and why asks the verifier again
 $(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf
 $(CLI)/2/verifier.bf: $(CLI)/2/vm_host.bf
+$(CLI)/1/why.bf: $(CLI)/1/verifier.bf
+$(CLI)/2/why.bf: $(CLI)/2/verifier.bf
 $(CLI)/1/driver.bf: $(CLI)/1/driver.bfc $(CLI_PARTS:%=$(CLI)/1/%.bf)
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
