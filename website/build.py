@@ -339,7 +339,16 @@ def doclayout(path,title,body):
 def plain(html):
     return " ".join(unescape(re.sub(r"<[^>]+>"," ",html)).split())
 
+def pinned_prover(builder):
+    """Refuse a companion that is not the committed state of the Prover revision this project pins."""
+    repo = Path(builder).resolve().parent
+    pin = (ROOT/"evolution/prover.lock").read_text().strip()
+    git = lambda *args: subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+    if git("rev-parse", "HEAD") != pin or git("status", "--porcelain"):
+        raise ValueError(f"The Prover companion must be a clean checkout of {pin}: {repo}")
+
 def include_prover(builder):
+    pinned_prover(builder)
     """Apply the separately maintained companion without writing to its checkout."""
     with tempfile.TemporaryDirectory() as tmp:
         overlay = Path(tmp)/"prover-overlay"

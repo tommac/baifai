@@ -27,10 +27,12 @@ The original logo and stack diagram are in [assets](assets/). DM Sans is served 
 
 ## Production pages and icons
 
-For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. From this checkout run the following with the absolute path to the pinned executable.
+For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. The companion must be a clean checkout of the revision in [prover.lock](../evolution/prover.lock). The build refuses any other, because a sibling checkout may be on another branch. From this checkout run the following with the absolute path to the pinned executable.
 
 ```sh
-python3 -B website/check.py "$PINNED_CLI" --prover ../BAIFAIProver/website/build.py
+git clone https://github.com/tommac/BAIFAIProver target/prover-companion
+git -C target/prover-companion checkout --detach "$(cat evolution/prover.lock)"
+python3 -B website/check.py "$PINNED_CLI" --prover target/prover-companion/website/build.py
 ```
 
 This builds the base, applies the companion in a temporary directory, sets the Reader’s favicon links and checks the combined output. Compare against the active release before publishing. Review any changes to companion sources or publication inputs separately.
