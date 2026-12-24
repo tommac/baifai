@@ -1,6 +1,6 @@
 # BAIFAI, short form
 
-Like Python, with these differences. Blanks separate arguments, list items, and keys and values. A two-sided operator has a blank on both sides; `f(`, `xs[` and a leading `-` have none, so `f(a -b)` has two arguments.
+Read it as Python without commas: blanks separate arguments, list items, and keys and values. A two-sided operator has a blank on both sides; `f(`, `xs[` and a leading `-` have none, so `f(a -b)` has two arguments.
 
 ```
 !b shop                              ; name of the program; a comment
@@ -18,36 +18,43 @@ buy(items name count=1)              ; the last expression is the value
 report(items)
   for i x in items                   ; place and element; over a map: key and value
     say "{i + 1}. {x.name}"          ; the function's value is the text of all lines
+total(orders)
+  t = 0
+  for (id lines) in orders           ; brackets take a tuple apart
+    for name price n in lines: t += price * n     ; three names do so too
+  t
 depth(t)
   match t
     Leaf n: 0
     Node a b: 1 + max(depth(a) depth(b))
-words_by_size(text)
+by_size(text)
   sizes = {}
-  for w in words(text): sizes[len(w)] += [w] ; a missing key counts as 0, "" or []
+  for w in words(text): sizes[len(w)] += [w]      ; a missing key counts as 0, "" or []
   sizes
-first_over(xs limit)
-  i = 0
-  while i < len(xs)
-    if xs[i] > limit: ret i          ; ret leaves the function
-    i += 1
-  none
+climb(up x)                          ; {child parent}
+  path = []
+  while x != none
+    path += x                        ; adds one element
+    x = up.get(x)
+  path
 
 ITEMS = [Item("pen" 120 4) Item("ink" 300 0)]
-? gross(100) == 120                  ; a test
-? sum(ITEMS price * stock) == 480
-? map(buy(ITEMS "pen" 3) stock) == [1 0]
+show gross(100)                      ; prints the value: 120
+? sum(ITEMS price * stock) == 480    ; a test
 ? buy(ITEMS "ink") fails "only 0"    ; the failure's text contains this
+? map(buy(ITEMS "pen" 3) stock) == [1 0]
 ? report(ITEMS) == "1. pen\n2. ink"
+? total([(7 [("pen" 120 2) ("ink" 300 1)])]) == 540
 ? depth(Node(Leaf(1) Node(Leaf(2) Leaf(3)))) == 2
-? words_by_size("a bc d") == {1 ["a" "d"] 2 ["bc"]}
-? first_over([1 5] 9) == none
-? sort(ITEMS -price name)[0].name == "ink"
+? by_size("a bc d") == {1 ["a" "d"] 2 ["bc"]}
+? climb({1 2 2 3} 1) == [1 2 3]
 ```
 
-- **Tests give the types.** Write none. A function that no test reaches is an error. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; any type but its own may be `none`.
-- **No exceptions.** A failed `need COND "text"`, a missing key or place, `min` of nothing or a division by zero fails the caller too, up to the test.
-- **Values never change in place**, only variables do: `p.x = 1`, `m[k] += 1`, `x = pop(xs)` (last), `pop(xs 0)`. A parameter you change stays the same for the caller: return it. `xs += x` adds one element, `xs += ys` joins.
-- **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all` `any` `count(xs cond)`, `sum` `min` `max` `unique(xs e)`, `sort(xs key key)`, `index(xs key value)` a map, `group(xs key)` lists by key. In an expression `.0` is `it.0`. Name the element to nest: `map(xs x: keep(ys it > x))`.
-- **Others**: len set(xs) join(xs sep) str int abs get(m k default) keys vals pairs del(m k) zip rev first last flat find(xs x) (-1 if absent) replace split words lines trim upper lower starts ends pad(text width) (left; negative: right) alpha digits ord chr tokens(text "<= ->") product(xs n). Also as `x.f(y)`.
-- `1..n` includes n, `0..<n` doesn't. `do n: ...` repeats. `xs[a:b]`, `xs[-1]`, `a if c else b`, `x in xs`, `0 <= x < n`, `and or not`, `//` and `%` as in Python. Tuples add by part. `xs + ys`, `xs * n`; sets and maps `+` and `-`. Sets and maps are in ascending order. No floats, classes, `lambda`, `break`, `continue` or functions as values.
+- **Calls in tests give the types**, so write none. A function that no `?` or `show` reaches isn't compiled. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.
+- **No exceptions.** A failed `need COND "text"`, a missing key or place, `min` of nothing or a division by zero fails the caller too, up to the test. `return x` leaves a function early.
+- **Only variables change, never values.** `p.x = 1`, `m[k] += 1`, `xs += x` (one element, also `xs += [x]`; `xs += ys` joins lists of one type), `x = pop(xs)` (last), `pop(xs 0)`, `del(m k)`, `sort(xs)`. The caller doesn't see changes to a parameter: give it back.
+- **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max unique(xs e)`, `sort(xs key key)`, `index(xs key value)` a map, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.
+- **Others**: len set(xs) join(xs sep) str int abs min(a b) max(a b) get(m k default) keys vals pairs zip rev first last flat find(xs x) (-1 if absent) replace split words lines trim upper lower starts ends pad(text width) (left; negative: right) alpha digits alnum (ASCII; false for "") ord chr tokens(text "<= ->") product(xs n). Also as `x.f(y)`.
+- As in Python: `//` `%`, slices, `a if c else b`, `in`, `not in`, `0 <= x < n`, `and or not`, empty and 0 are false, `xs + ys`, `xs * n`, order of tuples and lists. `1..n` includes n, `0..<n` doesn't. `do n: ...` repeats. Tuples add by part; sets and maps have `+` and `-` and are in ascending order. No floats, classes, `break`, `continue` or functions as values.
+
+Nobody reads the code: no comments, short names. Check with a few `show` lines, which cost less than tests, that reach every rule.

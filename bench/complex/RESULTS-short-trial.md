@@ -1,0 +1,26 @@
+# New programs in the short form: a trial with agents that never saw it
+
+`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1`, `runs/s2` and later; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
+
+The three development tasks (`library`, `tiles`, `ledger`) are used to find what the form lacks, so their numbers show progress, not proof. The proof needs the eight tasks held back in `trial.py`.
+
+Arms: `python` is plain Python. `python-tip` is Python with the same advice that the guide of the short form gives: no comments, short names, print a few results.
+
+| Trial | What changed before it | Model | Arm | Passed | Turns | Output tokens | Total tokens |
+|---|---|---|---|---:|---:|---:|---:|
+| s1 | first version of the guide | Sonnet | python | 3 of 3 | 2.0 | 1,738 | 20,813 |
+| s1 | | Sonnet | short | 2 of 3 | 3.0 | 3,076 | 39,429 |
+| s1 | | Opus | python | 3 of 3 | 2.0 | 2,395 | 14,624 |
+| s1 | | Opus | short | 3 of 3 | 4.7 | 4,479 | 53,096 |
+| s2 | types of values read before they are filled, `+= [x]`, brackets in loop headers, `show` | Sonnet | python-tip | 6 of 6 | 2.3 | 1,562 | 24,282 |
+| s2 | | Sonnet | short | 6 of 6 | 3.8 | 3,165 | 51,264 |
+| s2 | | Opus | python-tip | 6 of 6 | 2.0 | 1,988 | 14,681 |
+| s2 | | Opus | short | 6 of 6 | 3.5 | 3,376 | 34,540 |
+
+**The short form isn't cheaper yet for one new small program.** What an agent writes in its first command is about as long as with Python: 948 to 1,374 visible tokens against 891 to 1,298. The difference comes from three things:
+
+1. **Repairs.** Seven of twelve runs of s2 worked on the first attempt. Each of the others met a gap in the compiler: a variable set on some paths only, `(a b) = x`, `return`, a slice `s[0..<k]`, functions without a test, or a time limit that counted other programs' work. All are closed.
+2. **Thinking.** It isn't shown, but output minus visible text gives about 500 (Opus) to 1,000 (Sonnet) tokens more than for Python.
+3. **The guide**, 1,200 visible tokens, read again on every turn.
+
+Claude's own tokenizer favours the form more than `o200k_base` does: 1.31 to 1.44 provider tokens per visible token, against 1.40 to 1.58 for Python.
