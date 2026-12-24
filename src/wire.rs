@@ -2084,8 +2084,8 @@ pub fn node_to_json(node: &Node, module: &Module) -> Value {
         }
         m.insert("mocks".to_owned(), Value::Object(mocks_obj));
     }
-    if let Some(cert) = module.certs.get(&node.id) {
-        m.insert("cert".to_owned(), json!(cert));
+    if let Some(cert) = module.certificate_reply(&node.id) {
+        m.insert("cert".to_owned(), cert);
     }
     Value::Object(m)
 }
