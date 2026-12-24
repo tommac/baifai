@@ -21,7 +21,11 @@
     "operation": "fs_append(path, at, bytes) -> (+ S B) under fs.write: if the file is exactly `at` bytes long, append the bytes, flush them to the drive and return true; if it has another length, change nothing and return false. The host may keep the file open between calls. A torn tail after a crash is the caller's to detect, so it needs no temporary name.",
     "observation": "fs_write can only create or replace a whole file, so every commit is a new file plus a flushed directory entry: 5.1 ms on an Apple M4 Pro. SQLite appends to an open log and commits in 0.41 ms on the same machine with its own drive-cache flush (fullfsync=1), 12 times faster for the same promise.",
     "acceptance": "with the log kept in one file per generation, the median single write must fall below 1 ms with the drive cache flushed; two processes appending at the same length 10,000 times must each time have exactly one winner; make dripstone-check must pass with every append killed before, during and after its write.",
-    "implemented_in_signed_population": false
+    "implemented_in_signed_population": false,
+    "status": "implemented in source for macOS on ARM64 under other names, unsigned; the 1 ms limit is not met",
+    "implementation": "native_rt.bfc: fs_write \"@log:OFF:PATH\" appends only when the written end is OFF, under a file lock, and one flush serves every append before it; \"@tail:END:PATH\" cuts a torn end. The virtual machines do not have it.",
+    "evidence": "make dripstone-check passes with every step killed or failed (735 faults) and 2,229 orders of two writers. A single write with the drive flushed takes 4.1 to 4.8 ms, against 4.0 to 5.0 ms for SQLite 3.55.0 with fullfsync=1 on the same machine; without the drive flush 29 to 31 us against 31 to 90 us.",
+    "deviations": "The flush of the drive alone takes about 4 ms here, for both databases, so 1 ms cannot be reached with it. The race of 10,000 appends was not run in that form."
   },
   {
     "priority": "P1",
@@ -39,8 +43,8 @@
     "category": "testing",
     "name": "test.interleave",
     "operation": "in a test with an fs mock, (interleave a b) runs call a and, before each of its fs.write steps in turn, call b: once whole and once stopped before each step of b. The test body then runs on every resulting mock",
-    "observation": "Two writers sharing files have 1,690 orders of single disk steps here. A test mock runs one call at a time, so none can be tried in-language. A planted bug that loses an acknowledged write passed the in-language tests and 9 of 10 runs of the race tests. Finding it every time took a new mode in the C fault host (BF_FS_FAULT=\"n x\") and about 6,800 process starts, 11 to 20 s for each of seven parts on a busy machine.",
-    "acceptance": "with Dripstone's planted bugs `dead log deleted without retiring` and `carried commits dropped`, one interleave test of two commits must fail on both VMs and name the two steps; the unchanged source must pass; the number of orders must equal the C host's for the same two calls; all orders must take under 10 s. Needs test.fs_mock_listing.",
+    "observation": "Two writers sharing files have 1,690 orders of single disk steps here. A test mock runs one call at a time, so none can be tried in-language. A planted bug that loses an acknowledged write passed the in-language tests and 9 of 10 runs of the race tests. Finding it every time took a new mode in the fault build of the host (BF_FS_FAULT=\"n x\") and about 6,800 process starts, 11 to 20 s for each of seven parts on a busy machine.",
+    "acceptance": "with Dripstone's planted bugs `dead log deleted without retiring` and `carried commits dropped`, one interleave test of two commits must fail on both VMs and name the two steps; the unchanged source must pass; the number of orders must equal the fault build's for the same two calls; all orders must take under 10 s. Needs test.fs_mock_listing.",
     "implemented_in_signed_population": false
   },
   {
@@ -50,7 +54,7 @@
     "name": "test.fs_mock_listing",
     "operation": "in a test with an fs mock, answer @dir: from the mock's current names, including those written, renamed and removed by the test",
     "observation": "fs.write works on the mock, but a listing stays as it was written in the test. The recovery code, which starts from a listing, cannot be run after a mocked write, so the in-language test calls its inner functions directly.",
-    "acceptance": "after fs_write, fs_rename and fs_remove on the mock, @dir: must return the same bytes the C host returns for the same calls on an empty directory, on both VMs; tests that give an explicit @dir: entry must keep their result.",
+    "acceptance": "after fs_write, fs_rename and fs_remove on the mock, @dir: must return the same bytes the native runtime returns for the same calls on an empty directory, on both VMs; tests that give an explicit @dir: entry must keep their result.",
     "implemented_in_signed_population": false
   },
   {
@@ -71,7 +75,9 @@
     "operation": "write string and byte literals in the C11 backend with a loop instead of one call a byte (c_escape_str_loop in toolchain/c11_aot.bfc)",
     "observation": "A string literal of 12,178 source bytes in check.bfc made the backend overflow the usual 8 MB stack: a segmentation fault without a diagnostic. With a 64 MB stack it succeeds. The guest compiler, the cross-check and the VM all accepted the module. The text is now split into two literals.",
     "acceptance": "a module with one string literal of 1,000,000 bytes must lower under an 8 MB stack, the program must return the same bytes as the VM, and the backend must still reproduce itself (stage 2 equal to stage 3).",
-    "implemented_in_signed_population": false
+    "implemented_in_signed_population": false,
+    "status": "no longer applies: the C11 backend it concerns is deleted",
+    "evidence": "The new backend builds a module with one literal of 1,000,000 bytes under an 8 MB stack, and the program writes the same bytes. The test text in check.bfc is one literal again."
   },
   {
     "priority": "P0",
@@ -81,6 +87,30 @@
     "operation": "compile a whole module, effects included, to a native executable with no C source: extend the existing AArch64 and x86-64 emitters to bytes, maps, calls and loops, add one checked system-call instruction for the host, and write that host in BAIFAI",
     "observation": "The database is all BAIFAI, but the build is not. It still needs a C compiler, runtime/baifai_shim.c (224 lines), runtime/baifai_rt.h (732 lines) and runtime/baifai_fs.h (194 lines). The existing native backend accepts only pure single-block i64 functions of at most 160 rows, and the freestanding Linux build of Beacon still includes C headers.",
     "acceptance": "make dripstone must succeed on a machine with no C compiler and read no .c or .h file; make dripstone-check must pass; the program must give the same replies as the C-lowered build on the check.bfc script.",
+    "implemented_in_signed_population": false,
+    "status": "implemented in source for macOS on ARM64, unsigned",
+    "implementation": "toolchain/native.bfc turns a compiled module and the runtime toolchain/native_rt.bfc into a signed Mach-O program. The C backend, runtime and host are deleted.",
+    "evidence": "With cc, gcc, clang, ld, lld, as, ar and codesign replaced by commands that fail and keep a record, and no C file of this build left, make built every program and called none of them. BAIFAI's virtual machine runs the backend on itself in about 5 s; the program it writes then writes itself byte for byte. 32 of 32 dripstone-check cases, 22 contract cases and 45 faults of files-check, and 1,880 of 1,880 regraded answers pass. 9 of 9 planted storage bugs are caught. 52,043 random statements agree with an independent model. 570 random programs agree with the virtual machine, one of them only after a fix: str_slice cut inside a character, as the C runtime also did.",
+    "deviations": "Tested with the C tools blocked, not on a machine without them. The existing emitters in the compiler were not extended; this is a separate backend. The system call is an instruction only toolchain/native_rt.bfc uses, not a checked one of the language. x86-64 and Linux are not covered. Two endpoints of the old host, @mod: and @proc:gate:, are gone."
+  },
+  {
+    "priority": "P1",
+    "node": "insts",
+    "category": "missing_primitive",
+    "name": "core.fold_inherits",
+    "operation": "a loop made from fold or map takes over the effects of the function it calls, and, when that function is part of a recursion, the termination measure of the function that contains the loop",
+    "observation": "The loop the compiler makes for fold or map declares no effects and no measure. In tests/native.bfc a fold over a function that starts a program failed with E_EFFECT (__comb.fold.stops: missing net). In toolchain/native.bfc a fold over inst, which is part of the recursion that inlines calls, failed with E_DIVERGE. Both are now hand-written recursions, each with a measure of its own, and the second needed measures scaled by 1,000,000 to keep three functions in order.",
+    "acceptance": "stops in tests/native.bfc and insts in toolchain/native.bfc, written as folds, must compile in both compilers and agree byte for byte; make backend-check must pass and the backend must still reproduce itself; a fold over a net function inside a function that does not declare net must still fail with E_EFFECT; modules without such folds must keep their program ids.",
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P1",
+    "node": "macho",
+    "category": "backend",
+    "name": "backend.native_linux",
+    "operation": "native --target linux-arm64: write an ELF file, and give the runtime the Linux system-call numbers, flags, error results and directory format",
+    "observation": "The C route could in principle be built for Linux. The backend that replaced it writes only macOS programs, so Dripstone has no server platform now. Sections 1 to 5 of toolchain/native.bfc do not depend on the system; the file format in section 6 and the system calls in native_rt.bfc do.",
+    "acceptance": "make dripstone-check, files-check and backend-check must pass on a Linux ARM64 machine, with no C compiler; the macOS programs must stay byte for byte the same; a program written on macOS for Linux must equal the one written on Linux.",
     "implemented_in_signed_population": false
   },
   {
@@ -89,7 +119,7 @@
     "category": "missing_primitive",
     "name": "core.trap_boundary",
     "operation": "attempt(expr) -> (+ S T): run an expression, and if it traps return the trap code as an error, discarding its values",
-    "observation": "One trap ends the whole process, because only a C host can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language.",
+    "observation": "One trap ends the whole process, because nothing in the language or its runtime can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language.",
     "acceptance": "a request that traps inside serve must return an error reply and the next request must succeed in the same process; effects already performed must stay performed; pure code without attempt must keep its NodeIds.",
     "implemented_in_signed_population": false
   },
@@ -111,7 +141,10 @@
     "operation": "bytes_lt and bytes_cmp on Bytes and Str (unsigned lexicographic, the order maps already use), and bytes_u32/bytes_u64 little-endian loads",
     "observation": "A database is ordered bytes, but < accepts only i64. The one way to order two byte strings is to insert both into a map and read the first key: 152 ns a comparison, against 55 ns for a call, a slice and an equality test (Apple M4 Pro, -O2). Binary search over sorted runs dominates reads: lb was 1,599 of 2,052 samples in a 50-row scan before a galloping cursor cut the number of comparisons. Reading an 8-byte integer takes eight byte_at matches.",
     "acceptance": "blt defined as bytes_lt must agree with the map-based definition on 100,000 random pairs including empty, prefix and high-bit cases; make dripstone-check must pass unchanged; the median of 100 gets in one request must fall by at least 30% on the same machine.",
-    "implemented_in_signed_population": false
+    "implemented_in_signed_population": false,
+    "status": "worked around in the backend, no language primitive",
+    "implementation": "toolchain/native.bfc replaces the map-based comparison, recognised by content, by one that compares eight bytes at a time (tuned.blt in native_rt.bfc). The source and the virtual machines are unchanged.",
+    "evidence": "8,000 random cases agree with the plain function (make backend-check). A single get fell from 66.7 to 14.7 us in evolution/products, all changes together."
   },
   {
     "priority": "P1",
@@ -132,5 +165,39 @@
     "observation": "168 of 177 recorded failed compiler runs, across dripstone.bfc and check.bfc, were one surplus closing bracket each, reported one per run. A script removed exactly the byte the compiler named and rebuilt. Extends the surplus-bracket evidence already in the ledger. In the next iteration 95 of 101 recorded failed runs, of 179, had the same cause.",
     "acceptance": "A copy of dripstone.bfc with one surplus closer added to each of 20 functions must yield 20 diagnostics in one run, and deleting the 20 named bytes must restore the original NodeIds.",
     "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P0",
+    "node": "if",
+    "category": "missing_primitive",
+    "name": "core.lazy_bool",
+    "operation": "&& and || on bool: the right side is evaluated only if the left side does not decide. Lower to the existing if, so that no verifier or backend changes. Keep & and | as they are.",
+    "observation": "& and | evaluate both sides. A guard such as 'in range and then read' has to be written as nested ifs: dripstone.bfc has 192 conditions of the form (if (if a b false) ...). Where the plain & was used by mistake the result was right but slow, because the costly side ran every time.",
+    "acceptance": "(&& false (== (/ 1 0) 0)) is false and (|| true (== (/ 1 0) 0)) is true on both virtual machines and in machine code. Rewriting the 192 conditions must leave the bytes of the compiled program unchanged and the source shorter, and make dripstone-check must pass.",
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P1",
+    "node": "wal",
+    "category": "missing_primitive",
+    "name": "core.record_update",
+    "operation": "(with T I V): a copy of tuple T with field I replaced by V. Several pairs may follow. The type stays the same; an index outside the tuple is refused by the compiler.",
+    "observation": "Changing one field of a tuple means writing all the others out again. dripstone.bfc does so in 111 places and copies 589 fields by hand. Adding a field to the store record meant editing every one of them, and two fields of equal type written in the wrong order compile without a word.",
+    "acceptance": "(with (tup 1 2 3) 1 9) equals (tup 1 9 3). Rewriting the 111 places must leave the compiled program's answers unchanged and remove at least 500 field copies. A planted swap of two fields of equal type in one of them must become impossible to write.",
+    "implemented_in_signed_population": false
+  },
+  {
+    "priority": "P1",
+    "node": "tune",
+    "category": "backend",
+    "name": "backend.tuned_by_content",
+    "operation": "A runtime may hold ref.X, a plain function, and tuned.X, a faster one with the same type. The backend uses tuned.X for any program function whose content equals ref.X.",
+    "observation": "Hot loops over bytes and lists need registers and raw loads that the language does not offer, but changing the database source for them would tie it to one machine.",
+    "acceptance": "Both versions agree on 8,000 random cases; a changed function silently loses nothing but speed, and the build check names it; make dripstone-check passes with and without the tuned routines.",
+    "implemented_in_signed_population": false,
+    "status": "implemented in source for macOS on ARM64, unsigned",
+    "implementation": "tune in toolchain/native.bfc; 60 routines in toolchain/native_rt.bfc; tests/tuned.bfc.",
+    "evidence": "make backend-check: 8,000 cases equal, 60 of 60 in use. Four planted faults in the comparing and sorting routines were all seen. Changing one engine function was reported by name. dripstone-check was run with the tuned routines only.",
+    "deviations": "The equality of the two versions is tested, not proved."
   }
 ]

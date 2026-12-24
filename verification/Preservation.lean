@@ -86,6 +86,25 @@ theorem pipeline {D M : Type} (a : Pipeline.API D M)
   obtain ⟨order, d, m, n, p, l, c, e⟩ := (Pipeline.success_iff a x y log).mp run
   exact ⟨order, all_prefixes (validated d m n p l c e)⟩
 
+/-- The Prover's entry layout fixes the type index of a linked module at 32,
+which is where the first two compilers have it. Later compilers may move it. -/
+structure Layout extends Pipeline.Layout where
+  moduleTy : Nat
+
+def blockBytes (l : Layout) : Pipeline.Block → Pipeline.Bytes
+  | .check bad good =>
+    [1,l.moduleTy,0,2, 5,3,6,0] ++ Pipeline.call 6 l.check [7,5] ++ Pipeline.branch 6 bad good
+  | block => Pipeline.blockBytes l.toLayout block
+
+/-- The bytes of an entry function that runs `Pipeline.code`. -/
+def record (l : Layout) : Pipeline.Bytes :=
+  let body := [0,1,7,l.resultTy,0,0,0,0,0,1,Pipeline.code.length] ++
+    Pipeline.code.flatMap (blockBytes l) ++ [0]
+  l.entry ++ [body.length % 256, body.length / 256,0,0] ++ body
+
+theorem record_pinned (l : Pipeline.Layout) : record ⟨l, 32⟩ = Pipeline.record l := by
+  simp [record, Pipeline.record, Pipeline.code, blockBytes, Pipeline.blockBytes]
+
 /-- Resolve each node and region to its index in the extracted manifest.
 The environment can call any other region, including itself, using one less
 unit of call depth. Instruction fuel is local to each invocation. -/
@@ -154,6 +173,7 @@ theorem library_correct {xs ys : Library V} (h : Compatible xs ys)
     exact dispatch h _ _ _ _
 
 #print axioms library_correct
+#print axioms record_pinned
 
 #print axioms all_prefixes
 #print axioms returns_iff

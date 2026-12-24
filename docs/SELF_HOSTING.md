@@ -66,6 +66,10 @@ These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318
 | Binary SHA-256 | `e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb` |
 | Program ID | `ba3381b63177506f8b635c9616c8117d9264a296852677ccd5f2d47039d634c2` |
 
+## Every version back to the first
+
+[lineage/](../lineage/README.md) records each compiler version with its source, binary, changed functions and Lean certificate. `make lineage` checks the whole chain and `make lineage STEP=3` checks one step. `make rebuild` fails if the compiler it built isn't the newest recorded version. After an intended change run `make lineage-add NOTE="what changed and why"`.
+
 ## Trust and proof coverage
 
 The fixed point demonstrates reproducibility on these inputs. It cannot establish compiler correctness on all programs. Both routes execute on the Rust VM. The native host also supplies the CLI, file access, resource enforcement, static validation, compact `.bfc` lowering, formal verification and gene management. The self-built artifact runs on a VM and does not rebuild a native Rust executable.

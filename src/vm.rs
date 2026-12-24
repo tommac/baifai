@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod fast;
+mod lean;
+
 const LIST_CHUNK_BITS: usize = 8;
 const LIST_CHUNK_SIZE: usize = 1 << LIST_CHUNK_BITS;
 const LIST_CHUNK_MASK: usize = LIST_CHUNK_SIZE - 1;
@@ -93,6 +96,14 @@ impl PersistentList {
         self.len = len;
     }
 
+    fn get_mut(&mut self, idx: usize) -> Option<&mut RuntimeValue> {
+        if idx >= self.len {
+            return None;
+        }
+        let outer = Rc::make_mut(&mut self.chunks);
+        Rc::make_mut(&mut outer[idx >> LIST_CHUNK_BITS]).get_mut(idx & LIST_CHUNK_MASK)
+    }
+
     pub fn set(&mut self, idx: usize, val: RuntimeValue) -> bool {
         if idx >= self.len {
             return false;
@@ -147,7 +158,7 @@ pub enum RuntimeValue {
     I64(i64),
     Bytes(Rc<Vec<u8>>),
     Str(Rc<String>),
-    Tuple(Rc<Vec<RuntimeValue>>),
+    Tuple(Rc<[RuntimeValue]>),
     Sum {
         tag: u32,
         ty: Rc<Type>,
@@ -170,7 +181,7 @@ impl RuntimeValue {
         if items.is_empty() {
             Self::Unit
         } else {
-            Self::Tuple(Rc::new(items))
+            Self::Tuple(items.into())
         }
     }
 
@@ -347,6 +358,8 @@ pub struct VmConfig {
     pub max_trace_events: usize,
     /// Run every loop instruction by instruction, even those of `crate::native`.
     pub interpret_all: bool,
+    /// Run functions the leaner way of `lean`. Errors then come without a witness.
+    pub lean: bool,
 }
 
 impl VmConfig {
@@ -360,6 +373,7 @@ impl VmConfig {
             record_trace: false,
             max_trace_events: 2_048,
             interpret_all: false,
+            lean: false,
         }
     }
 
@@ -553,6 +567,7 @@ pub struct Vm<'a> {
     trace: ExecutionTrace,
     dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
     natives: crate::native::Known,
+    lean: lean::Lean<'a>,
 }
 
 static EMPTY_MOCKS: std::sync::OnceLock<TestMocks> = std::sync::OnceLock::new();
@@ -575,6 +590,7 @@ impl<'a> Vm<'a> {
             trace: ExecutionTrace::default(),
             dom_cache: BTreeMap::new(),
             natives: crate::native::Known::default(),
+            lean: lean::Lean::default(),
         }
     }
 
@@ -1569,7 +1585,21 @@ impl<'a> Vm<'a> {
         caller_dec: Option<i64>,
         caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
-        if self.frames.len() >= self.config.max_depth {
+        if self.config.lean && self.in_contract_depth == 0 {
+            return self.lean(callee.id, args_start);
+        }
+        self.interpret_fn(callee, args_start, args_len, caller_dec, caller_site)
+    }
+
+    fn interpret_fn(
+        &mut self,
+        callee: &Node,
+        args_start: usize,
+        args_len: usize,
+        caller_dec: Option<i64>,
+        caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
+    ) -> Result<RuntimeValue, Diagnostic> {
+        if self.frames.len() + self.lean.depth >= self.config.max_depth {
             self.call_args_stack.truncate(args_start);
             if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
