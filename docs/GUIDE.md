@@ -228,7 +228,7 @@ test combinators:(do
 
 A combinator needs a function, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a "done" flag in a tuple, or recurse.
 
-**Recursion.** A function that calls itself needs a measure after `~`: an `I` that is never negative and is smaller at every call. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. At the bottom the function must not call itself any more.
+**Recursion.** A function that calls itself needs a measure after `~`: an `I` that is never negative and is smaller at every call. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. A number that is divided by 2 or more is its own measure. For an interval from `$1` to `$2` it is `(ssub $2 $1)`, or `(ssub (+ $2 1) $1)` if `$2` belongs to it. Never cap a measure: above the cap it stands still. At the bottom the function must not call itself any more.
 
 ```bfc
 !bf2 recursion
@@ -238,6 +238,12 @@ fn index_from([I] I I)->I ~ (ssub (list_len $0) $2) ? (>= $2 0):
     ((x) (if (== x $1) $2 (@index_from $0 $1 (+ $2 1)))))
 fn index_of([I] I)->I:(@index_from $0 $1 0)
 
+; The first position whose value is at least $3. The middle written this way can't overflow.
+fn lower_in([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
+  (if (>= $1 $2) $1
+    (let ((m (+ $1 (/ (- $2 $1) 2))))
+      (if (< (get_or $0 m 0) $3) (@lower_in $0 (+ m 1) $2 $3) (@lower_in $0 $1 m $3))))
+
 ; The clamp changes nothing, but it shows the prover that the measure $1 shrinks.
 fn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):
   (if (<= $1 0) $0 (@gcd $1 (clamp (smod_or $0 $1 0) 0 (ssub $1 1))))
@@ -245,6 +251,7 @@ fn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):
 test found:(do
   (assert (== (@index_of (list I 4 5 6) 6) 2))
   (assert (== (@index_of (list I 4 5 6) 9) -1))
+  (assert (== (@lower_in (list I 2 4 6) 0 3 5) 2))
   (assert (== (@gcd 48 36) 12)))
 ```
 
