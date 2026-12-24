@@ -1,4 +1,3 @@
-!bf2 verifier
 ; Pure 62-opcode BAIFAI Two-Tier Formal Verifier and Strict-Total Proof Gate
 ; (`baifai verify` and `baifai build-total` / `check --strict-total`), matching `src/verify.rs`.
 
@@ -16,14 +15,23 @@ type Blk = (* [I] B (* B Opd) (* B Opd) [Inst] Term)
 type OptRegn = (* B [Blk])
 type Mocks = (* (* B [I]) (* B [I]) {S Bytes} {S Bytes})
 type NodeRec = (* Bytes I [I] I I [Bytes] OptRegn OptRegn OptRegn OptRegn Mocks)
-type Cert = (* I I S S S)
-type ModRec = (* S [TypeEnt] {TypeEnt I} {Bytes NodeRec} {S Bytes} {Bytes Cert} B)
 
-; Embedded Register VM runtime value arena entry:
-; kind: 0=Unit, 1=Bool(i), 2=I64(i), 3=Bytes(b), 4=Str(s), 5=Tuple(ids), 6=Sum(tag=i, [pay_id]), 7=List(ids), 8=Map(pairs)
-type VmVal = (* I I S Bytes [I] [(* I I)])
-; VM execution state: (arena, steps, contract_steps, max_steps, contract_depth, depth, max_depth)
-type VmSt = (* [VmVal] I I I I I I)
+; The machine that runs candidate inputs is the one of `vm_host.bfc`, and these are its types.
+type HInst = (* I I I I I S Bytes [Opd])
+type HBlk = (* [I] B (+ U Opd) (+ U Opd) [HInst] Term)
+type HRegn = (+ U [HBlk])
+type HMocks = (* (+ U [I]) (+ U [I]) {S Bytes} {S Bytes})
+type HNode = (* Bytes I [I] I I [Bytes] (* HRegn HRegn HRegn HRegn) HMocks)
+type HModule = (* S I [TypeEnt] {Bytes HNode} {S Bytes} {Bytes (* I S)} {Bytes S})
+; Diag: (code, message, node_id, alias, coord, witness_json, details_json_map)
+type Diag = (* S S S S (* B S I I S) S {S S})
+type ValSlot = (* I I I I S Bytes [I] [(* I I)])
+type VmSt = (* [ValSlot] [TypeEnt] {Bytes I} I I I S (* I I {S (+ U Bytes)}) [(* Bytes [I] S I I)] (* [S] {S I} I B))
+type Search = (* HModule (* I I I I I I I I I) {Bytes [[B]]} VmSt)
+
+; Cert: (status: 0=proven,1=bounded pass,2=refuted; tier or cases; solver or failure code; counterexample_json; diagnostic of a refutation)
+type Cert = (* I I S S Diag)
+type ModRec = (* S [TypeEnt] {TypeEnt I} {Bytes NodeRec} {S Bytes} {Bytes Cert} B Search)
 
 ; DBM symbolic variable: (kind, a, b)
 ; kind: 0=Zero, 1=Param(a), 2=Ret, 3=BlockParam(block=a, idx=b), 4=Reg(a), 5=EntryDec
@@ -133,11 +141,6 @@ fn str_list_contains([S] I S)->B ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) false
     (if (== (get_or $0 $1 "") $2) true
       (@str_list_contains $0 (+ $1 1) $2)))
-
-fn bytes_list_contains([Bytes] I Bytes)->B ~ (clamp (- (list_len $0) $1) 0 100000):
-  (if (>= $1 (list_len $0)) false
-    (if (== (get_or $0 $1 (@empty_bytes)) $2) true
-      (@bytes_list_contains $0 (+ $1 1) $2)))
 
 fn bytes_lt_loop(Bytes Bytes I I)->B ~ (clamp (- $3 $2) 0 1048576):
   (if (>= $2 $3) (< (bytes_len $0) (bytes_len $1))
@@ -282,9 +285,18 @@ fn u128_rem_loop(I128 I128 I I128)->I128 ~ (clamp (+ $2 1) 0 129):
           (r2 (if (@u128_lt r1 $1) r1 (@i128_sub r1 $1))))
       (@u128_rem_loop $0 $1 (- $2 1) r2)))
 
+; the remainder so far and 32 more bits, by a divisor of at most 2^31
+fn rem32(I I I)->I:(% (bor (shl $0 32) (band $1 4294967295)) $2)
+
 fn u128_rem(I128 I128)->I128:
-  (if (& (== (.0 $1) 0) (== (.1 $1) 0)) (tup 0 0)
-    (@u128_rem_loop $0 $1 127 (tup 0 0)))
+  (let ((m (.1 $1)))
+    (if (& (== (.0 $1) 1) (== m 0)) (tup 0 (.1 $0))
+      (if (!= (.0 $1) 0) (@u128_rem_loop $0 $1 127 (tup 0 0))
+        (if (== m 0) (tup 0 0)
+          (if (& (> m 0) (<= m 2147483648))
+            (let ((a (@rem32 (@rem32 0 (ushr (.0 $0) 32) m) (.0 $0) m)))
+              (tup 0 (@rem32 (@rem32 a (ushr (.1 $0) 32) m) (.1 $0) m)))
+            (@u128_rem_loop $0 $1 127 (tup 0 0)))))))
 
 ; SplitMix64 deterministic PRNG matching `src/verify.rs:1892-1918`
 fn sm64_next(I)->(* I I):
@@ -750,7 +762,7 @@ fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ~ (clamp (- 
           (@verify_hashes_loop $0 (+ $1 1) $2 $3))
         (if (< (list_len scc) 2)
           (err "E_NODE_HASH_MISMATCH: singleton scc_members")
-          (let ((mbs (@collect_scc_nodes scc 0 $3 scc (list NodeRec))?))
+          (let ((mbs (try (@collect_scc_nodes scc 0 $3 scc (list NodeRec)))))
             (if (!= (@compute_scc_node_ids $2 mbs) scc)
               (err "E_NODE_HASH_MISMATCH: SCC digest mismatch")
               (@verify_hashes_loop $0 (+ $1 1) $2 $3)))))))
@@ -823,21 +835,21 @@ fn r_u8(Bytes I)->(+ S (* I I)):
     ((b) (ok (tup b (+ $1 1)))))
 
 fn r_u16(Bytes I)->(+ S (* I I)):
-  (let ((b0 (@r_u8 $0 $1)?)
-        (b1 (@r_u8 $0 (.1 b0))?))
+  (let ((b0 (try (@r_u8 $0 $1)))
+        (b1 (try (@r_u8 $0 (.1 b0)))))
     (ok (tup (bor (.0 b0) (shl (.0 b1) 8)) (.1 b1))))
 
 fn r_u32(Bytes I)->(+ S (* I I)):
-  (let ((b0 (@r_u8 $0 $1)?)
-        (b1 (@r_u8 $0 (.1 b0))?)
-        (b2 (@r_u8 $0 (.1 b1))?)
-        (b3 (@r_u8 $0 (.1 b2))?))
+  (let ((b0 (try (@r_u8 $0 $1)))
+        (b1 (try (@r_u8 $0 (.1 b0))))
+        (b2 (try (@r_u8 $0 (.1 b1))))
+        (b3 (try (@r_u8 $0 (.1 b2)))))
     (ok (tup (bor (.0 b0) (bor (shl (.0 b1) 8) (bor (shl (.0 b2) 16) (shl (.0 b3) 24))))
              (.1 b3))))
 
 fn r_i64(Bytes I)->(+ S (* I I)):
-  (let ((lo (@r_u32 $0 $1)?)
-        (hi (@r_u32 $0 (.1 lo))?))
+  (let ((lo (try (@r_u32 $0 $1)))
+        (hi (try (@r_u32 $0 (.1 lo)))))
     (ok (tup (bor (band (.0 lo) 4294967295) (shl (.0 hi) 32)) (.1 hi))))
 
 fn r_slice(Bytes I I)->(+ S (* Bytes I)):
@@ -849,7 +861,7 @@ fn r_slice(Bytes I I)->(+ S (* Bytes I)):
 
 fn r_uleb_step(Bytes I I I)->(+ S (* I I)) ~ (clamp (- 5 $2) 0 5):
   (if (>= $2 5) (err "E_MODULE_DECODE: unterminated uleb128")
-    (let ((rb (@r_u8 $0 $1)?)
+    (let ((rb (try (@r_u8 $0 $1)))
           (c (.0 rb))
           (np (.1 rb)))
       (if (& (== $2 4) (!= (band c 240) 0)) (err "E_MODULE_DECODE: uleb128 overflow")
@@ -861,7 +873,7 @@ fn r_uleb(Bytes I)->(+ S (* I I)):(@r_uleb_step $0 $1 0 0)
 
 fn r_sleb_step(Bytes I I I)->(+ S (* I I)) ~ (clamp (- 10 $2) 0 10):
   (if (>= $2 10) (err "E_MODULE_DECODE: unterminated sleb64")
-    (let ((rb (@r_u8 $0 $1)?)
+    (let ((rb (try (@r_u8 $0 $1)))
           (c (.0 rb))
           (np (.1 rb))
           (sh (* 7 $2)))
@@ -878,307 +890,307 @@ fn r_sleb_step(Bytes I I I)->(+ S (* I I)) ~ (clamp (- 10 $2) 0 10):
 fn r_sleb(Bytes I)->(+ S (* I I)):(@r_sleb_step $0 $1 0 0)
 
 fn r_raw_bytes(Bytes I)->(+ S (* Bytes I)):
-  (let ((rn (@r_uleb $0 $1)?))
+  (let ((rn (try (@r_uleb $0 $1))))
     (@r_slice $0 (.1 rn) (.0 rn)))
 
 fn r_raw_str(Bytes I)->(+ S (* S I)):
-  (let ((rr (@r_raw_bytes $0 $1)?))
+  (let ((rr (try (@r_raw_bytes $0 $1))))
     (match (bytes_to_str (.0 rr))
       ((_) (err "E_MODULE_DECODE: invalid UTF-8 in binary payload"))
       ((s) (ok (tup s (.1 rr))))))
 
 fn r_type_ref([I] Bytes I)->(+ S (* I I)):
-  (let ((ri (@r_uleb $1 $2)?))
+  (let ((ri (try (@r_uleb $1 $2))))
     (match (list_get $0 (.0 ri))
       ((_) (err "E_MODULE_DECODE: out-of-bounds TypeIdx"))
       ((tid) (ok (tup tid (.1 ri))))))
 
 fn r_type_refs_n([I] Bytes I I [I])->(+ S (* [I] I)) ~ (clamp $3 0 100000):
   (if (<= $3 0) (ok (tup $4 $2))
-    (let ((rt (@r_type_ref $0 $1 $2)?))
+    (let ((rt (try (@r_type_ref $0 $1 $2))))
       (@r_type_refs_n $0 $1 (.1 rt) (- $3 1) (list_push $4 (.0 rt)))))
 
 fn r_types_table(Bytes I I [TypeEnt] {TypeEnt I} [I])->(+ S (* [TypeEnt] {TypeEnt I} [I] I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $3 $4 $5 $1))
-    (let ((rt (@r_u8 $0 $1)?)
+    (let ((rt (try (@r_u8 $0 $1)))
           (tag (.0 rt))
           (p1 (.1 rt)))
       (if (& (>= tag 0) (<= tag 4))
         (let ((in_r (@type_pool_intern $3 $4 tag (list I))))
           (@r_types_table $0 p1 (- $2 1) (.1 in_r) (.2 in_r) (list_push $5 (.0 in_r))))
         (if (| (== tag 16) (== tag 17))
-          (let ((ra (@r_uleb $0 p1)?)
+          (let ((ra (try (@r_uleb $0 p1)))
                 (ar (.0 ra))
                 (min_a (if (== tag 17) 2 1)))
             (if (| (< ar min_a) (> ar 255))
               (err "E_MODULE_DECODE: invalid tuple/sum arity in TypeTable")
-              (let ((rk (@r_type_refs_n $5 $0 (.1 ra) ar (list I))?)
+              (let ((rk (try (@r_type_refs_n $5 $0 (.1 ra) ar (list I))))
                     (in_r (@type_pool_intern $3 $4 tag (.0 rk))))
                 (@r_types_table $0 (.1 rk) (- $2 1) (.1 in_r) (.2 in_r) (list_push $5 (.0 in_r))))))
           (if (== tag 18)
-            (let ((rk (@r_type_refs_n $5 $0 p1 1 (list I))?)
+            (let ((rk (try (@r_type_refs_n $5 $0 p1 1 (list I))))
                   (in_r (@type_pool_intern $3 $4 18 (.0 rk))))
               (@r_types_table $0 (.1 rk) (- $2 1) (.1 in_r) (.2 in_r) (list_push $5 (.0 in_r))))
             (if (== tag 19)
-              (let ((rk (@r_type_refs_n $5 $0 p1 2 (list I))?)
+              (let ((rk (try (@r_type_refs_n $5 $0 p1 2 (list I))))
                     (in_r (@type_pool_intern $3 $4 19 (.0 rk))))
                 (@r_types_table $0 (.1 rk) (- $2 1) (.1 in_r) (.2 in_r) (list_push $5 (.0 in_r))))
               (err "E_MODULE_DECODE: unknown type tag")))))))
 
 fn r_str_pool(Bytes I I [S])->(+ S (* [S] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((rs (@r_raw_str $0 $1)?))
+    (let ((rs (try (@r_raw_str $0 $1))))
       (@r_str_pool $0 (.1 rs) (- $2 1) (list_push $3 (.0 rs)))))
 
 fn r_blob_pool(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((rb (@r_raw_bytes $0 $1)?))
+    (let ((rb (try (@r_raw_bytes $0 $1))))
       (@r_blob_pool $0 (.1 rb) (- $2 1) (list_push $3 (.0 rb)))))
 
 fn r_pool_str([S] Bytes I)->(+ S (* S I)):
-  (let ((ri (@r_uleb $1 $2)?))
+  (let ((ri (try (@r_uleb $1 $2))))
     (match (list_get $0 (.0 ri))
       ((_) (err "E_MODULE_DECODE: out-of-bounds StrIdx"))
       ((s) (ok (tup s (.1 ri))))))
 
 fn r_pool_blob([Bytes] Bytes I)->(+ S (* Bytes I)):
-  (let ((ri (@r_uleb $1 $2)?))
+  (let ((ri (try (@r_uleb $1 $2))))
     (match (list_get $0 (.0 ri))
       ((_) (err "E_MODULE_DECODE: out-of-bounds BlobIdx"))
       ((b) (ok (tup b (.1 ri))))))
 
 fn r_opd(Bytes I)->(+ S (* Opd I)):
-  (let ((rt (@r_u8 $0 $1)?)
+  (let ((rt (try (@r_u8 $0 $1)))
         (tag (.0 rt))
         (p1 (.1 rt)))
     (case tag
       (0 (ok (tup (tup 0 0) p1)))
       (1 (ok (tup (tup 1 0) p1)))
       (2 (ok (tup (tup 1 1) p1)))
-      (3 (let ((rv (@r_sleb $0 p1)?)) (ok (tup (tup 2 (.0 rv)) (.1 rv)))))
-      (4 (let ((rv (@r_uleb $0 p1)?)) (ok (tup (tup 3 (.0 rv)) (.1 rv)))))
+      (3 (let ((rv (try (@r_sleb $0 p1)))) (ok (tup (tup 2 (.0 rv)) (.1 rv)))))
+      (4 (let ((rv (try (@r_uleb $0 p1)))) (ok (tup (tup 3 (.0 rv)) (.1 rv)))))
       (5 (ok (tup (tup 4 0) p1)))
-      (6 (let ((rv (@r_uleb $0 p1)?)) (ok (tup (tup 5 (.0 rv)) (.1 rv)))))
-      (7 (let ((rv (@r_uleb $0 p1)?)) (ok (tup (tup 6 (.0 rv)) (.1 rv)))))
+      (6 (let ((rv (try (@r_uleb $0 p1)))) (ok (tup (tup 5 (.0 rv)) (.1 rv)))))
+      (7 (let ((rv (try (@r_uleb $0 p1)))) (ok (tup (tup 6 (.0 rv)) (.1 rv)))))
       (_ (err "E_MODULE_DECODE: unknown operand tag"))))
 
 fn r_opds_n(Bytes I I [Opd])->(+ S (* [Opd] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((ro (@r_opd $0 $1)?))
+    (let ((ro (try (@r_opd $0 $1))))
       (@r_opds_n $0 (.1 ro) (- $2 1) (list_push $3 (.0 ro)))))
 
 fn r_opds_vec(Bytes I)->(+ S (* [Opd] I)):
-  (let ((rn (@r_uleb $0 $1)?))
+  (let ((rn (try (@r_uleb $0 $1))))
     (@r_opds_n $0 (.1 rn) (.0 rn) (list Opd)))
 
 fn r_edge(Bytes I)->(+ S (* Edge I)):
-  (let ((rb (@r_uleb $0 $1)?)
-        (ra (@r_opds_vec $0 (.1 rb))?))
+  (let ((rb (try (@r_uleb $0 $1)))
+        (ra (try (@r_opds_vec $0 (.1 rb)))))
     (ok (tup (tup (.0 rb) (.0 ra)) (.1 ra))))
 
 fn r_edges_n(Bytes I I [Edge])->(+ S (* [Edge] I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((re (@r_edge $0 $1)?))
+    (let ((re (try (@r_edge $0 $1))))
       (@r_edges_n $0 (.1 re) (- $2 1) (list_push $3 (.0 re)))))
 
 fn r_inst(Bytes I [I] [S] [Bytes])->(+ S (* Inst I)):
-  (let ((rd (@r_uleb $0 $1)?)
+  (let ((rd (try (@r_uleb $0 $1)))
         (dst (.0 rd))
-        (rc (@r_u8 $0 (.1 rd))?)
+        (rc (try (@r_u8 $0 (.1 rd))))
         (op (.0 rc))
         (p1 (.1 rc))
         (eb (@empty_bytes)))
     (case op
-      (1 (let ((rs (@r_pool_str $3 $0 p1)?))
+      (1 (let ((rs (try (@r_pool_str $3 $0 p1))))
            (ok (tup (tup dst 1 0 0 (.0 rs) eb (list Opd)) (.1 rs)))))
-      (2 (let ((rb (@r_pool_blob $4 $0 p1)?))
+      (2 (let ((rb (try (@r_pool_blob $4 $0 p1))))
            (ok (tup (tup dst 2 0 0 "" (.0 rb) (list Opd)) (.1 rb)))))
       ((3 21 38 64 65 71 72 82 87 91 112 115 119 120)
-        (let ((ra (@r_opds_n $0 p1 1 (list Opd))?))
+        (let ((ra (try (@r_opds_n $0 p1 1 (list Opd)))))
           (ok (tup (tup dst op 0 0 "" eb (.0 ra)) (.1 ra)))))
       ((16 17 18 19 20 22 23 24 25 26 27 28 29 30 32 33 34 35 36 37 39 40 66 67 70 83 84 88 90 116 118)
-        (let ((ra (@r_opds_n $0 p1 2 (list Opd))?))
+        (let ((ra (try (@r_opds_n $0 p1 2 (list Opd)))))
           (ok (tup (tup dst op 0 0 "" eb (.0 ra)) (.1 ra)))))
       ((41 68 69 85 89 117)
-        (let ((ra (@r_opds_n $0 p1 3 (list Opd))?))
+        (let ((ra (try (@r_opds_n $0 p1 3 (list Opd)))))
           (ok (tup (tup dst op 0 0 "" eb (.0 ra)) (.1 ra)))))
       (48
-        (let ((ra (@r_opds_vec $0 p1)?))
+        (let ((ra (try (@r_opds_vec $0 p1))))
           (ok (tup (tup dst 48 0 0 "" eb (.0 ra)) (.1 ra)))))
       (49
-        (let ((rx (@r_uleb $0 p1)?)
-              (ra (@r_opds_n $0 (.1 rx) 1 (list Opd))?))
+        (let ((rx (try (@r_uleb $0 p1)))
+              (ra (try (@r_opds_n $0 (.1 rx) 1 (list Opd)))))
           (ok (tup (tup dst 49 (.0 rx) 0 "" eb (.0 ra)) (.1 ra)))))
       (50
-        (let ((rx (@r_uleb $0 p1)?)
-              (rt (@r_type_ref $2 $0 (.1 rx))?)
-              (ra (@r_opds_n $0 (.1 rt) 1 (list Opd))?))
+        (let ((rx (try (@r_uleb $0 p1)))
+              (rt (try (@r_type_ref $2 $0 (.1 rx))))
+              (ra (try (@r_opds_n $0 (.1 rt) 1 (list Opd)))))
           (ok (tup (tup dst 50 (.0 rx) (.0 rt) "" eb (.0 ra)) (.1 ra)))))
       (80
-        (let ((rt (@r_type_ref $2 $0 p1)?))
+        (let ((rt (try (@r_type_ref $2 $0 p1))))
           (ok (tup (tup dst 80 (.0 rt) 0 "" eb (list Opd)) (.1 rt)))))
       (81
-        (let ((rt (@r_type_ref $2 $0 p1)?)
-              (ra (@r_opds_vec $0 (.1 rt))?))
+        (let ((rt (try (@r_type_ref $2 $0 p1)))
+              (ra (try (@r_opds_vec $0 (.1 rt)))))
           (ok (tup (tup dst 81 (.0 rt) 0 "" eb (.0 ra)) (.1 ra)))))
       (86
-        (let ((rk (@r_type_ref $2 $0 p1)?)
-              (rv (@r_type_ref $2 $0 (.1 rk))?))
+        (let ((rk (try (@r_type_ref $2 $0 p1)))
+              (rv (try (@r_type_ref $2 $0 (.1 rk)))))
           (ok (tup (tup dst 86 (.0 rk) (.0 rv) "" eb (list Opd)) (.1 rv)))))
       (96
-        (let ((rk (@r_u8 $0 p1)?)
+        (let ((rk (try (@r_u8 $0 p1)))
               (ck (.0 rk))
               (p2 (.1 rk)))
           (if (== ck 0)
-            (let ((rid (@r_slice $0 p2 32)?)
-                  (ra (@r_opds_vec $0 (.1 rid))?))
+            (let ((rid (try (@r_slice $0 p2 32)))
+                  (ra (try (@r_opds_vec $0 (.1 rid)))))
               (ok (tup (tup dst 96 0 0 "" (.0 rid) (.0 ra)) (.1 ra))))
             (if (== ck 1)
-              (let ((ra (@r_opds_vec $0 p2)?))
+              (let ((ra (try (@r_opds_vec $0 p2))))
                 (ok (tup (tup dst 96 1 0 "" eb (.0 ra)) (.1 ra))))
               (if (== ck 2)
-                (let ((ry (@r_uleb $0 p2)?)
-                      (ra (@r_opds_vec $0 (.1 ry))?))
+                (let ((ry (try (@r_uleb $0 p2)))
+                      (ra (try (@r_opds_vec $0 (.1 ry)))))
                   (ok (tup (tup dst 96 2 (.0 ry) "" eb (.0 ra)) (.1 ra))))
                 (err "E_MODULE_DECODE: unknown call target tag"))))))
       ((113 114)
         (ok (tup (tup dst op 0 0 "" eb (list Opd)) p1)))
       (127
-        (let ((rh (@r_uleb $0 p1)?)
-              (rt (@r_type_ref $2 $0 (.1 rh))?)
-              (ra (@r_opds_vec $0 (.1 rt))?))
+        (let ((rh (try (@r_uleb $0 p1)))
+              (rt (try (@r_type_ref $2 $0 (.1 rh))))
+              (ra (try (@r_opds_vec $0 (.1 rt)))))
           (ok (tup (tup dst 127 (.0 rh) (.0 rt) "" eb (.0 ra)) (.1 ra)))))
       (_ (err "E_MODULE_DECODE: unknown instruction opcode"))))
 
 fn r_insts_n(Bytes I I [I] [S] [Bytes] [Inst])->(+ S (* [Inst] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $6 $1))
-    (let ((ri (@r_inst $0 $1 $3 $4 $5)?))
+    (let ((ri (try (@r_inst $0 $1 $3 $4 $5))))
       (@r_insts_n $0 (.1 ri) (- $2 1) $3 $4 $5 (list_push $6 (.0 ri)))))
 
 fn r_opt_flag_opd(Bytes I B)->(+ S (* (* B Opd) I)):
   (if $2
-    (let ((ro (@r_opd $0 $1)?)) (ok (tup (tup true (.0 ro)) (.1 ro))))
+    (let ((ro (try (@r_opd $0 $1)))) (ok (tup (tup true (.0 ro)) (.1 ro))))
     (ok (tup (tup false (tup 0 0)) $1)))
 
 fn r_blocks_n(Bytes I I [I] [S] [Bytes] [Blk])->(+ S (* [Blk] I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $6 $1))
-    (let ((rpc (@r_uleb $0 $1)?)
-          (rps (@r_type_refs_n $3 $0 (.1 rpc) (.0 rpc) (list I))?)
-          (rf (@r_u8 $0 (.1 rps))?)
+    (let ((rpc (try (@r_uleb $0 $1)))
+          (rps (try (@r_type_refs_n $3 $0 (.1 rpc) (.0 rpc) (list I))))
+          (rf (try (@r_u8 $0 (.1 rps))))
           (bflags (.0 rf)))
       (if (!= (band bflags 248) 0)
         (err "E_MODULE_DECODE: unknown block flags")
         (let ((is_lp (!= (band bflags 1) 0))
-              (rinv (@r_opt_flag_opd $0 (.1 rf) (!= (band bflags 2) 0))?)
-              (rdec (@r_opt_flag_opd $0 (.1 rinv) (!= (band bflags 4) 0))?)
-              (ric (@r_uleb $0 (.1 rdec))?)
-              (rins (@r_insts_n $0 (.1 ric) (.0 ric) $3 $4 $5 (list Inst))?)
-              (rtk (@r_u8 $0 (.1 rins))?)
+              (rinv (try (@r_opt_flag_opd $0 (.1 rf) (!= (band bflags 2) 0))))
+              (rdec (try (@r_opt_flag_opd $0 (.1 rinv) (!= (band bflags 4) 0))))
+              (ric (try (@r_uleb $0 (.1 rdec))))
+              (rins (try (@r_insts_n $0 (.1 ric) (.0 ric) $3 $4 $5 (list Inst))))
+              (rtk (try (@r_u8 $0 (.1 rins))))
               (tk (.0 rtk))
               (p3 (.1 rtk)))
           (case tk
-            (0 (let ((ro (@r_opd $0 p3)?))
+            (0 (let ((ro (try (@r_opd $0 p3))))
                  (@r_blocks_n $0 (.1 ro) (- $2 1) $3 $4 $5
                    (list_push $6 (tup (.0 rps) is_lp (.0 rinv) (.0 rdec) (.0 rins)
                      (tup 0 (.0 ro) (list Edge) ""))))))
-            (1 (let ((re (@r_edges_n $0 p3 1 (list Edge))?))
+            (1 (let ((re (try (@r_edges_n $0 p3 1 (list Edge)))))
                  (@r_blocks_n $0 (.1 re) (- $2 1) $3 $4 $5
                    (list_push $6 (tup (.0 rps) is_lp (.0 rinv) (.0 rdec) (.0 rins)
                      (tup 1 (tup 0 0) (.0 re) ""))))))
-            (2 (let ((ro (@r_opd $0 p3)?)
-                     (re (@r_edges_n $0 (.1 ro) 2 (list Edge))?))
+            (2 (let ((ro (try (@r_opd $0 p3)))
+                     (re (try (@r_edges_n $0 (.1 ro) 2 (list Edge)))))
                  (@r_blocks_n $0 (.1 re) (- $2 1) $3 $4 $5
                    (list_push $6 (tup (.0 rps) is_lp (.0 rinv) (.0 rdec) (.0 rins)
                      (tup 2 (.0 ro) (.0 re) ""))))))
-            (3 (let ((ro (@r_opd $0 p3)?)
-                     (rk (@r_uleb $0 (.1 ro))?)
-                     (re (@r_edges_n $0 (.1 rk) (.0 rk) (list Edge))?))
+            (3 (let ((ro (try (@r_opd $0 p3)))
+                     (rk (try (@r_uleb $0 (.1 ro))))
+                     (re (try (@r_edges_n $0 (.1 rk) (.0 rk) (list Edge)))))
                  (@r_blocks_n $0 (.1 re) (- $2 1) $3 $4 $5
                    (list_push $6 (tup (.0 rps) is_lp (.0 rinv) (.0 rdec) (.0 rins)
                      (tup 3 (.0 ro) (.0 re) ""))))))
-            (4 (let ((rs (@r_pool_str $4 $0 p3)?))
+            (4 (let ((rs (try (@r_pool_str $4 $0 p3))))
                  (@r_blocks_n $0 (.1 rs) (- $2 1) $3 $4 $5
                    (list_push $6 (tup (.0 rps) is_lp (.0 rinv) (.0 rdec) (.0 rins)
                      (tup 4 (tup 0 0) (list Edge) (.0 rs)))))))
             (_ (err "E_MODULE_DECODE: unknown terminator tag")))))))
 
 fn r_opt_region(Bytes I [I] [S] [Bytes])->(+ S (* OptRegn I)):
-  (let ((rp (@r_u8 $0 $1)?))
+  (let ((rp (try (@r_u8 $0 $1))))
     (if (== (.0 rp) 0)
       (ok (tup (tup false (list Blk)) (.1 rp)))
       (if (== (.0 rp) 1)
-        (let ((rbc (@r_uleb $0 (.1 rp))?)
-              (rbs (@r_blocks_n $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list Blk))?))
+        (let ((rbc (try (@r_uleb $0 (.1 rp))))
+              (rbs (try (@r_blocks_n $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list Blk)))))
           (ok (tup (tup true (.0 rbs)) (.1 rbs))))
         (err "E_MODULE_DECODE: invalid optional region tag"))))
 
 fn r_nids_n(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((rs (@r_slice $0 $1 32)?))
+    (let ((rs (try (@r_slice $0 $1 32))))
       (@r_nids_n $0 (.1 rs) (- $2 1) (list_push $3 (.0 rs)))))
 
 fn r_mock_i64s_n(Bytes I I [I])->(+ S (* [I] I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $3 $1))
-    (let ((rx (@r_i64 $0 $1)?))
+    (let ((rx (try (@r_i64 $0 $1))))
       (@r_mock_i64s_n $0 (.1 rx) (- $2 1) (list_push $3 (.0 rx)))))
 
 fn r_mock_opt_i64s(Bytes I)->(+ S (* (* B [I]) I)):
-  (let ((rp (@r_u8 $0 $1)?))
+  (let ((rp (try (@r_u8 $0 $1))))
     (if (== (.0 rp) 0) (ok (tup (tup false (list I)) (.1 rp)))
       (if (== (.0 rp) 1)
-        (let ((rn (@r_uleb $0 (.1 rp))?)
-              (rxs (@r_mock_i64s_n $0 (.1 rn) (.0 rn) (list I))?))
+        (let ((rn (try (@r_uleb $0 (.1 rp))))
+              (rxs (try (@r_mock_i64s_n $0 (.1 rn) (.0 rn) (list I)))))
           (ok (tup (tup true (.0 rxs)) (.1 rxs))))
         (err "E_MODULE_DECODE: invalid mock seq tag"))))
 
 fn r_mock_map(Bytes I I [S] [Bytes] {S Bytes})->(+ S (* {S Bytes} I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $5 $1))
-    (let ((rk (@r_pool_str $3 $0 $1)?)
-          (rv (@r_pool_blob $4 $0 (.1 rk))?))
+    (let ((rk (try (@r_pool_str $3 $0 $1)))
+          (rv (try (@r_pool_blob $4 $0 (.1 rk)))))
       (@r_mock_map $0 (.1 rv) (- $2 1) $3 $4 (map_put $5 (.0 rk) (.0 rv)))))
 
 fn r_mocks(Bytes I [S] [Bytes])->(+ S (* Mocks I)):
-  (let ((rp (@r_u8 $0 $1)?))
+  (let ((rp (try (@r_u8 $0 $1))))
     (if (== (.0 rp) 0)
       (ok (tup (@default_mocks) (.1 rp)))
       (if (== (.0 rp) 1)
-        (let ((rc (@r_mock_opt_i64s $0 (.1 rp))?)
-              (rr (@r_mock_opt_i64s $0 (.1 rc))?)
-              (rfn (@r_uleb $0 (.1 rr))?)
-              (rfm (@r_mock_map $0 (.1 rfn) (.0 rfn) $2 $3 (map_new S Bytes))?)
-              (rnn (@r_uleb $0 (.1 rfm))?)
-              (rnm (@r_mock_map $0 (.1 rnn) (.0 rnn) $2 $3 (map_new S Bytes))?))
+        (let ((rc (try (@r_mock_opt_i64s $0 (.1 rp))))
+              (rr (try (@r_mock_opt_i64s $0 (.1 rc))))
+              (rfn (try (@r_uleb $0 (.1 rr))))
+              (rfm (try (@r_mock_map $0 (.1 rfn) (.0 rfn) $2 $3 (map_new S Bytes))))
+              (rnn (try (@r_uleb $0 (.1 rfm))))
+              (rnm (try (@r_mock_map $0 (.1 rnn) (.0 rnn) $2 $3 (map_new S Bytes)))))
           (ok (tup (tup (.0 rc) (.0 rr) (.0 rfm) (.0 rnm)) (.1 rnm))))
         (err "E_MODULE_DECODE: invalid mocks tag"))))
 
 fn r_nodes_table(Bytes I I [I] [S] [Bytes] B Bytes {Bytes NodeRec})->(+ S (* {Bytes NodeRec} I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $8 $1))
-    (let ((rid (@r_slice $0 $1 32)?)
+    (let ((rid (try (@r_slice $0 $1 32)))
           (nid (.0 rid)))
       (if (& $6 (! (@bytes_lt $7 nid)))
         (err "E_MODULE_DECODE: Node Table is not strictly sorted by NodeId")
-        (let ((rbl (@r_u32 $0 (.1 rid))?)
-              (rbs (@r_slice $0 (.1 rbl) (.0 rbl))?)
+        (let ((rbl (try (@r_u32 $0 (.1 rid))))
+              (rbs (try (@r_slice $0 (.1 rbl) (.0 rbl))))
               (bs (.0 rbs))
               (next_pos (.1 rbs))
-              (rk (@r_u8 bs 0)?)
+              (rk (try (@r_u8 bs 0)))
               (kind (.0 rk)))
           (if (> kind 1)
             (err "E_MODULE_DECODE: unknown node kind")
-            (let ((rpc (@r_uleb bs (.1 rk))?)
-                  (rps (@r_type_refs_n $3 bs (.1 rpc) (.0 rpc) (list I))?)
-                  (rrt (@r_type_ref $3 bs (.1 rps))?)
-                  (ref (@r_u8 bs (.1 rrt))?)
+            (let ((rpc (try (@r_uleb bs (.1 rk))))
+                  (rps (try (@r_type_refs_n $3 bs (.1 rpc) (.0 rpc) (list I))))
+                  (rrt (try (@r_type_ref $3 bs (.1 rps))))
+                  (ref (try (@r_u8 bs (.1 rrt))))
                   (eff (.0 ref)))
               (if (!= (band eff 128) 0)
                 (err "E_MODULE_DECODE: unknown effect bitmask")
-                (let ((rsn (@r_uleb bs (.1 ref))?)
-                      (rsc (@r_nids_n bs (.1 rsn) (.0 rsn) (list Bytes))?)
-                      (r0 (@r_opt_region bs (.1 rsc) $3 $4 $5)?)
-                      (r1 (@r_opt_region bs (.1 r0) $3 $4 $5)?)
-                      (r2 (@r_opt_region bs (.1 r1) $3 $4 $5)?)
-                      (r3 (@r_opt_region bs (.1 r2) $3 $4 $5)?)
-                      (rmk (@r_mocks bs (.1 r3) $4 $5)?))
+                (let ((rsn (try (@r_uleb bs (.1 ref))))
+                      (rsc (try (@r_nids_n bs (.1 rsn) (.0 rsn) (list Bytes))))
+                      (r0 (try (@r_opt_region bs (.1 rsc) $3 $4 $5)))
+                      (r1 (try (@r_opt_region bs (.1 r0) $3 $4 $5)))
+                      (r2 (try (@r_opt_region bs (.1 r1) $3 $4 $5)))
+                      (r3 (try (@r_opt_region bs (.1 r2) $3 $4 $5)))
+                      (rmk (try (@r_mocks bs (.1 r3) $4 $5))))
                   (if (!= (.1 rmk) (bytes_len bs))
                     (err "E_MODULE_DECODE: trailing bytes inside encoded node entry")
                     (let ((nd (tup nid kind (.0 rps) (.0 rrt) eff (.0 rsc)
@@ -1188,11 +1200,11 @@ fn r_nodes_table(Bytes I I [I] [S] [Bytes] B Bytes {Bytes NodeRec})->(+ S (* {By
 
 fn r_aliases_dir(Bytes I I [S] {Bytes NodeRec} B S {S Bytes})->(+ S (* {S Bytes} I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $7 $1))
-    (let ((rs (@r_pool_str $3 $0 $1)?)
+    (let ((rs (try (@r_pool_str $3 $0 $1)))
           (al (.0 rs)))
       (if (& $5 (! (@bytes_lt (str_to_bytes $6) (str_to_bytes al))))
         (err "E_MODULE_DECODE: Alias Directory is not strictly sorted")
-        (let ((rid (@r_slice $0 (.1 rs) 32)?)
+        (let ((rid (try (@r_slice $0 (.1 rs) 32)))
               (tid (.0 rid)))
           (match (map_get $4 tid)
             ((_) (err "E_MODULE_DECODE: alias targets missing NodeId"))
@@ -1222,21 +1234,21 @@ fn parse_cert_raw(Bytes)->(+ S Cert):
         (err "E_MODULE_DECODE: invalid certificate JSON")
         (if (>= (@str_find s "\"proven\"") 0)
           (let ((t (if (>= (@str_find s "\"tier\":2") 0) 2 1)))
-            (ok (tup 0 t "embedded" "[]" "")))
+            (ok (@cert 0 t "embedded")))
           (if (>= (@str_find s "\"bounded_pass\"") 0)
-            (ok (tup 1 0 "embedded" "[]" ""))
+            (ok (@cert 1 0 "embedded"))
             (if (>= (@str_find s "\"refuted\"") 0)
-              (ok (tup 2 0 "E_COUNTEREXAMPLE" "[]" "embedded refutation"))
+              (ok (tup 2 0 "E_COUNTEREXAMPLE" "[]" (@mk_diag "E_COUNTEREXAMPLE" "embedded refutation")))
               (err "E_MODULE_DECODE: unrecognized certificate status")))))))
 
 fn r_certs_sec(Bytes I I {Bytes NodeRec} {Bytes Cert})->(+ S (* {Bytes Cert} I)) ~ (clamp $2 0 100000):
   (if (<= $2 0) (ok (tup $4 $1))
-    (let ((rid (@r_slice $0 $1 32)?)
+    (let ((rid (try (@r_slice $0 $1 32)))
           (nid (.0 rid)))
       (match (map_get $3 nid)
         ((_) (err "E_MODULE_DECODE: certificate targets missing NodeId"))
-        ((_) (let ((rr (@r_raw_bytes $0 (.1 rid))?)
-                   (ct (@parse_cert_raw (.0 rr))?))
+        ((_) (let ((rr (try (@r_raw_bytes $0 (.1 rid))))
+                   (ct (try (@parse_cert_raw (.0 rr)))))
                (@r_certs_sec $0 (.1 rr) (- $2 1) $3 (map_put $4 nid ct)))))))
 
 fn check_header_total_loop([Bytes] I {Bytes NodeRec} {Bytes Cert})->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
@@ -1256,51 +1268,52 @@ fn check_header_total_loop([Bytes] I {Bytes NodeRec} {Bytes Cert})->(+ S B) ~ (c
 fn decode_bf_module(Bytes)->(+ S ModRec):
   (if (> (bytes_len $0) 67108864) (err "E_MODULE_SIZE: module exceeds 64 MiB")
     (if (< (bytes_len $0) 48) (err "E_MODULE_TRUNCATED: module header < 48 bytes")
-      (let ((rm (@r_slice $0 0 7)?)
-            (rv (@r_u8 $0 7)?))
+      (let ((rm (try (@r_slice $0 0 7)))
+            (rv (try (@r_u8 $0 7))))
         (if (!= (.0 rm) (u8_list_to_bytes (list I 66 65 73 70 65 73 0)))
           (err "E_MODULE_MAGIC: invalid BAIFAI module magic")
           (if (!= (.0 rv) 2)
             (err "E_MODULE_VERSION: unsupported binary format version")
-            (let ((rfl (@r_u16 $0 8)?)
+            (let ((rfl (try (@r_u16 $0 8)))
                   (flags (.0 rfl))
-                  (rrs (@r_u16 $0 10)?)
-                  (rpl (@r_u32 $0 12)?))
+                  (rrs (try (@r_u16 $0 10)))
+                  (rpl (try (@r_u32 $0 12))))
               (if (!= (band flags 65528) 0)
                 (err "E_MODULE_DECODE: unknown container flags")
                 (if (!= (.0 rrs) 0)
                   (err "E_MODULE_DECODE: non-zero reserved header field")
                   (if (!= (+ 48 (.0 rpl)) (bytes_len $0))
                     (err "E_MODULE_LENGTH: payload length mismatch")
-                    (let ((h_sha (.0 (@r_slice $0 16 32)?))
-                          (pay (.0 (@r_slice $0 48 (.0 rpl))?)))
+                    (let ((h_sha (.0 (try (@r_slice $0 16 32))))
+                          (pay (.0 (try (@r_slice $0 48 (.0 rpl))))))
                       (if (!= (@sha256_digest pay) h_sha)
                         (err "E_MODULE_INTEGRITY: SHA-256 integrity mismatch")
-                        (let ((rir (@r_u32 pay 0)?))
+                        (let ((rir (try (@r_u32 pay 0))))
                           (if (!= (.0 rir) 2)
                             (err "E_IR_VERSION: unsupported IR version")
-                            (let ((rnm (@r_raw_str pay 4)?)
-                                  (rtc (@r_uleb pay (.1 rnm))?)
+                            (let ((rnm (try (@r_raw_str pay 4)))
+                                  (rtc (try (@r_uleb pay (.1 rnm))))
                                   (tp0 (@type_pool_init))
-                                  (rtt (@r_types_table pay (.1 rtc) (.0 rtc) (.0 tp0) (.1 tp0) (list I))?)
-                                  (rsc (@r_uleb pay (.3 rtt))?)
-                                  (rst (@r_str_pool pay (.1 rsc) (.0 rsc) (list S))?)
-                                  (rbc (@r_uleb pay (.1 rst))?)
-                                  (rbl (@r_blob_pool pay (.1 rbc) (.0 rbc) (list Bytes))?)
-                                  (rnc (@r_uleb pay (.1 rbl))?)
-                                  (rnd (@r_nodes_table pay (.1 rnc) (.0 rnc) (.2 rtt) (.0 rst) (.0 rbl) false (@empty_bytes) (map_new Bytes NodeRec))?)
-                                  (rac (@r_uleb pay (.1 rnd))?)
-                                  (ral (@r_aliases_dir pay (.1 rac) (.0 rac) (.0 rst) (.0 rnd) false "" (map_new S Bytes))?)
+                                  (rtt (try (@r_types_table pay (.1 rtc) (.0 rtc) (.0 tp0) (.1 tp0) (list I))))
+                                  (rsc (try (@r_uleb pay (.3 rtt))))
+                                  (rst (try (@r_str_pool pay (.1 rsc) (.0 rsc) (list S))))
+                                  (rbc (try (@r_uleb pay (.1 rst))))
+                                  (rbl (try (@r_blob_pool pay (.1 rbc) (.0 rbc) (list Bytes))))
+                                  (rnc (try (@r_uleb pay (.1 rbl))))
+                                  (rnd (try (@r_nodes_table pay (.1 rnc) (.0 rnc) (.2 rtt) (.0 rst) (.0 rbl) false (@empty_bytes) (map_new Bytes NodeRec))))
+                                  (rac (try (@r_uleb pay (.1 rnd))))
+                                  (ral (try (@r_aliases_dir pay (.1 rac) (.0 rac) (.0 rst) (.0 rnd) false "" (map_new S Bytes))))
                                   (rcs
                                     (if (!= (band flags 2) 0)
-                                      (let ((rcc (@r_uleb pay (.1 ral))?))
-                                        (@r_certs_sec pay (.1 rcc) (.0 rcc) (.0 rnd) (map_new Bytes Cert))?)
+                                      (let ((rcc (try (@r_uleb pay (.1 ral)))))
+                                        (try (@r_certs_sec pay (.1 rcc) (.0 rcc) (.0 rnd) (map_new Bytes Cert))))
                                       (tup (map_new Bytes Cert) (.1 ral)))))
                               (if (!= (.1 rcs) (bytes_len pay))
                                 (err "E_MODULE_DECODE: trailing bytes in binary payload")
                                 (let ((hdr_total (!= (band flags 4) 0))
-                                      (m (tup (.0 rnm) (.0 rtt) (.1 rtt) (.0 rnd) (.0 ral) (.0 rcs) hdr_total))
-                                      (_vh (@verify_module_hashes m)?)
+                                      (sr (try (match (@search_open $0) ((d) (err (+ S Search) (@cat3 (.0 d) ": " (.1 d)))) ((x) (ok (+ S Search) x)))))
+                                      (m (tup (.0 rnm) (.0 rtt) (.1 rtt) (.0 rnd) (.0 ral) (.0 rcs) hdr_total sr))
+                                      (_vh (try (@verify_module_hashes m)))
                                       (act_part (@module_has_holes m))
                                       (hdr_part (!= (band flags 1) 0)))
                                   (if (!= act_part hdr_part)
@@ -1308,7 +1321,7 @@ fn decode_bf_module(Bytes)->(+ S ModRec):
                                     (if hdr_total
                                       (if act_part
                                         (err "E_MODULE_DECODE: TOTAL_PROVEN flag on partial module")
-                                        (let ((_vt (@check_header_total_loop (map_keys (.0 rnd)) 0 (.0 rnd) (.0 rcs))?))
+                                        (let ((_vt (try (@check_header_total_loop (map_keys (.0 rnd)) 0 (.0 rnd) (.0 rcs)))))
                                           (ok m)))
                                       (ok m)))))))))))))))))))
 
@@ -1611,31 +1624,23 @@ fn enc_aliases_sec([S] I {S Bytes} {S I} Bytes)->Bytes ~ (clamp (- (list_len $0)
           (ent (bytes_concat (@enc_uleb (get_or $3 al 0)) id)))
       (@enc_aliases_sec $0 (+ $1 1) $2 $3 (bytes_concat $4 ent))))
 
-fn cert_to_json(Cert Bytes {S Bytes})->S:
+fn cert_to_json(Cert)->S:
   (let ((st (.0 $0))
         (na (.1 $0))
-        (sa (.2 $0))
-        (cex (.3 $0))
-        (msg (.4 $0)))
+        (sa (.2 $0)))
     (if (== st 0)
       (@cat5 "{\"status\":\"proven\",\"tier\":" (i64_to_str na) ",\"solver\":" (@json_str sa) "}")
       (if (== st 1)
         (@cat5 "{\"status\":\"bounded_pass\",\"cases_tested\":" (i64_to_str na)
           ",\"unroll_depth\":1,\"solver\":" (@json_str sa) "}")
-        (let ((pa (@primary_alias $2 $1))
-              (al_kv (if (.0 pa) (@cat3 ",\"alias\":" (@json_str (.1 pa)) "") ""))
-              (diag (@cat5 "{\"severity\":\"error\",\"code\":" (@json_str sa)
-                      ",\"message\":" (@json_str msg)
-                      (@cat4 ",\"node_id\":" (@json_str (@bytes_to_hex $1)) al_kv
-                        (@cat3 ",\"details\":{\"counterexample\":" cex ",\"verification\":\"refuted\"}}")))))
-          (@cat5 "{\"status\":\"refuted\",\"failure_code\":" (@json_str sa)
-            ",\"counterexample\":" cex (@cat3 ",\"diagnostic\":" diag "}"))))))
+        (@cat5 "{\"status\":\"refuted\",\"failure_code\":" (@json_str sa)
+          ",\"counterexample\":" (.3 $0) (@cat3 ",\"diagnostic\":" (@diag_to_json (.4 $0)) "}")))))
 
 fn enc_certs_loop([Bytes] I {Bytes Cert} {S Bytes} Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) $4
     (let ((nid (get_or $0 $1 (@empty_bytes)))
-          (ct (get_or $2 nid (tup 1 0 "native-adversary" "[]" "")))
-          (js (@cert_to_json ct nid $3))
+          (ct (get_or $2 nid (@cert 1 0 "native-adversary")))
+          (js (@cert_to_json ct))
           (ent (bytes_concat nid (@enc_raw_str js))))
       (@enc_certs_loop $0 (+ $1 1) $2 $3 (bytes_concat $4 ent))))
 
@@ -1943,7 +1948,7 @@ fn check_cfg_edges_loop([Blk] I [I] I B)->(+ S B) ~ (clamp (- (list_len $2) $3) 
 fn check_cfg_blks_loop([Blk] I B)->(+ S B) ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((ts (@term_targets (.5 (get_or $0 $1 (@default_blk)))))
-          (_e (@check_cfg_edges_loop $0 $1 ts 0 $2)?))
+          (_e (try (@check_cfg_edges_loop $0 $1 ts 0 $2))))
       (@check_cfg_blks_loop $0 (+ $1 1) $2)))
 
 fn check_opt_reg_cfg(OptRegn B)->(+ S B):
@@ -2013,10 +2018,10 @@ fn check_static_nodes([Bytes] I {Bytes NodeRec} {Bytes B})->(+ S B) ~ (clamp (- 
             (err "E_DIVERGE: recursive function lacks dec termination region")
             (if (== (.0 (.9 nd)) false)
               (err "E_BODY: declaration has no body region")
-              (let ((_c0 (@check_opt_reg_cfg (.6 nd) false)?)
-                    (_c1 (@check_opt_reg_cfg (.7 nd) false)?)
-                    (_c2 (@check_opt_reg_cfg (.8 nd) false)?)
-                    (_c3 (@check_opt_reg_cfg (.9 nd) allow_div)?))
+              (let ((_c0 (try (@check_opt_reg_cfg (.6 nd) false)))
+                    (_c1 (try (@check_opt_reg_cfg (.7 nd) false)))
+                    (_c2 (try (@check_opt_reg_cfg (.8 nd) false)))
+                    (_c3 (try (@check_opt_reg_cfg (.9 nd) allow_div))))
                 (@check_static_nodes $0 (+ $1 1) $2 $3))))))))
 
 fn check_static_totality(ModRec)->(+ S B):
@@ -2028,594 +2033,35 @@ fn check_static_totality(ModRec)->(+ S B):
     (@check_static_nodes nids 0 (.3 $0) cyc))
 
 ; ============================================================================
-; 5. Embedded Pure 62-Opcode Register VM (Exhaustion, Fuzzing, Pure Tests)
+; 5. Inputs for the Machine of `vm_host.bfc`
 ; ============================================================================
 
-fn vm_unit_val()->VmVal:
-  (tup 0 0 "" (@empty_bytes) (list I) (list (* I I)))
+; A new value and the machine that holds it. The last number of each is the value's type in that machine.
+fn vm_alloc(VmSt ValSlot)->(* I VmSt):
+  (let ((r (@vm_push_slot $0 $1))) (tup (.1 r) (.0 r)))
 
-fn vm_arena_init()->[VmVal]:
-  (let ((eb (@empty_bytes))
-        (ei (list I))
-        (ep (list (* I I))))
-    (list VmVal
-      (tup 0 0 "" eb ei ep)
-      (tup 1 0 "" eb ei ep)
-      (tup 1 1 "" eb ei ep)))
+fn vm_alloc_i64(VmSt I I)->(* I VmSt):
+  (if (@is_inline_i64 $1) (tup (@inline_i64_h $1) $0)
+    (@vm_alloc $0 (tup 2 $1 0 $2 "" (@empty_bytes) (list I) (list (* I I)))))
 
-fn vm_st_init([VmVal] I I)->VmSt:
-  (tup $0 0 0 $1 0 0 $2)
+fn vm_alloc_bytes(VmSt Bytes I)->(* I VmSt):
+  (@vm_alloc $0 (tup 3 0 0 $2 "" $1 (list I) (list (* I I))))
 
-fn vm_val_get(VmSt I)->VmVal:
-  (get_or (.0 $0) $1 (@vm_unit_val))
-
-fn vm_alloc(VmSt VmVal)->(* I VmSt):
-  (let ((ar (.0 $0))
-        (id (list_len ar)))
-    (tup id (tup (list_push ar $1) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
-
-fn vm_alloc_bool(VmSt B)->(* I VmSt):
-  (tup (if $1 2 1) $0)
-
-fn vm_alloc_i64(VmSt I)->(* I VmSt):
-  (@vm_alloc $0 (tup 2 $1 "" (@empty_bytes) (list I) (list (* I I))))
-
-fn vm_alloc_bytes(VmSt Bytes)->(* I VmSt):
-  (@vm_alloc $0 (tup 3 0 "" $1 (list I) (list (* I I))))
-
-fn vm_alloc_str(VmSt S)->(* I VmSt):
-  (@vm_alloc $0 (tup 4 0 $1 (@empty_bytes) (list I) (list (* I I))))
+fn vm_alloc_str(VmSt S I)->(* I VmSt):
+  (@vm_alloc $0 (tup 4 0 0 $2 $1 (@empty_bytes) (list I) (list (* I I))))
 
 fn vm_alloc_tup(VmSt [I])->(* I VmSt):
   (if (== (list_len $1) 0) (tup 0 $0)
-    (@vm_alloc $0 (tup 5 0 "" (@empty_bytes) $1 (list (* I I)))))
+    (@vm_alloc $0 (tup 5 0 0 -1 "" (@empty_bytes) $1 (list (* I I)))))
 
-fn vm_alloc_sum(VmSt I I)->(* I VmSt):
-  (@vm_alloc $0 (tup 6 $1 "" (@empty_bytes) (list I $2) (list (* I I))))
+fn vm_alloc_sum(VmSt I I I)->(* I VmSt):
+  (@vm_alloc $0 (tup 6 $1 $2 $3 "" (@empty_bytes) (list I) (list (* I I))))
 
-fn vm_alloc_list(VmSt [I])->(* I VmSt):
-  (@vm_alloc $0 (tup 7 0 "" (@empty_bytes) $1 (list (* I I))))
+fn vm_alloc_list(VmSt [I] I I)->(* I VmSt):
+  (@vm_alloc $0 (tup 7 $2 0 $3 "" (@empty_bytes) $1 (list (* I I))))
 
-fn vm_alloc_map(VmSt [(* I I)])->(* I VmSt):
-  (@vm_alloc $0 (tup 8 0 "" (@empty_bytes) (list I) $1))
-
-fn vm_alloc_opt_none(VmSt)->(* I VmSt):
-  (@vm_alloc_sum $0 0 0)
-
-fn vm_alloc_opt_some(VmSt I)->(* I VmSt):
-  (@vm_alloc_sum $0 1 $1)
-
-fn vm_add_cdepth(VmSt I)->VmSt:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (+ (.4 $0) $1) (.5 $0) (.6 $0))
-
-fn vm_add_depth(VmSt I)->VmSt:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (+ (.5 $0) $1) (.6 $0))
-
-fn vm_tick(VmSt)->(+ (* S S) VmSt):
-  (if (> (.4 $0) 0)
-    (let ((cs (+ (.2 $0) 1))
-          (ms (clamp (.3 $0) 0 100000000))
-          (cap (if (> (* ms 8) 500000) (* ms 8) 500000)))
-      (if (> cs cap)
-        (err (tup "E_RESOURCE" "contract evaluation step budget exceeded"))
-        (ok (tup (.0 $0) (.1 $0) cs (.3 $0) (.4 $0) (.5 $0) (.6 $0)))))
-    (let ((ns (+ (.1 $0) 1)))
-      (if (> ns (.3 $0))
-        (err (tup "E_RESOURCE" "execution exceeded step limit"))
-        (ok (tup (.0 $0) ns (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))
-
-; Total structural comparison (`RuntimeValue::cmp` in `src/vm.rs`)
-fn vm_cmp_list_loop([VmVal] [I] [I] I I I)->I ~ (+ (* (clamp $5 0 64) 1000000) (clamp (- $4 $3) 0 999998)):
-  (if (| (<= $5 0) (>= $3 $4))
-    (let ((la (list_len $1)) (lb (list_len $2)))
-      (if (== la lb) 0 (if (< la lb) -1 1)))
-    (let ((c (@vm_val_cmp $0 (get_or $1 $3 0) (get_or $2 $3 0) (- $5 1))))
-      (if (!= c 0) c
-        (@vm_cmp_list_loop $0 $1 $2 (+ $3 1) $4 $5))))
-
-fn vm_cmp_map_loop([VmVal] [(* I I)] [(* I I)] I I I)->I ~ (+ (* (clamp $5 0 64) 1000000) (clamp (- $4 $3) 0 999998)):
-  (if (| (<= $5 0) (>= $3 $4))
-    (let ((la (list_len $1)) (lb (list_len $2)))
-      (if (== la lb) 0 (if (< la lb) -1 1)))
-    (let ((pa (get_or $1 $3 (tup 0 0)))
-          (pb (get_or $2 $3 (tup 0 0)))
-          (ck (@vm_val_cmp $0 (.0 pa) (.0 pb) (- $5 1))))
-      (if (!= ck 0) ck
-        (let ((cv (@vm_val_cmp $0 (.1 pa) (.1 pb) (- $5 1))))
-          (if (!= cv 0) cv
-            (@vm_cmp_map_loop $0 $1 $2 (+ $3 1) $4 $5))))))
-
-fn vm_val_cmp([VmVal] I I I)->I ~ (+ (* (clamp $3 0 64) 1000000) 999999):
-  (if (| (<= $3 0) (== $1 $2)) 0
-    (let ((va (get_or $0 $1 (@vm_unit_val)))
-          (vb (get_or $0 $2 (@vm_unit_val)))
-          (ka (.0 va))
-          (kb (.0 vb)))
-      (if (!= ka kb) (if (< ka kb) -1 1)
-        (case ka
-          (0 0)
-          ((1 2) (if (== (.1 va) (.1 vb)) 0 (if (< (.1 va) (.1 vb)) -1 1)))
-          (3 (if (== (.3 va) (.3 vb)) 0 (if (@bytes_lt (.3 va) (.3 vb)) -1 1)))
-          (4 (if (== (.2 va) (.2 vb)) 0
-               (if (@bytes_lt (str_to_bytes (.2 va)) (str_to_bytes (.2 vb))) -1 1)))
-          ((5 7)
-            (let ((la (list_len (.4 va)))
-                  (lb (list_len (.4 vb)))
-                  (m (clamp (if (< la lb) la lb) 0 999998)))
-              (@vm_cmp_list_loop $0 (.4 va) (.4 vb) 0 m $3)))
-          (6 (if (!= (.1 va) (.1 vb))
-               (if (< (.1 va) (.1 vb)) -1 1)
-               (@vm_val_cmp $0 (get_or (.4 va) 0 0) (get_or (.4 vb) 0 0) (- $3 1))))
-          (_ (let ((la (list_len (.5 va)))
-                   (lb (list_len (.5 vb)))
-                   (m (clamp (if (< la lb) la lb) 0 999998)))
-               (@vm_cmp_map_loop $0 (.5 va) (.5 vb) 0 m $3)))))))
-
-; Persistent sorted map helpers over `[(* I I)]`
-fn vm_map_get_loop([VmVal] [(* I I)] I I)->(* B I) ~ (clamp (- (list_len $1) $2) 0 100000):
-  (if (>= $2 (list_len $1)) (tup false 0)
-    (let ((p (get_or $1 $2 (tup 0 0)))
-          (c (@vm_val_cmp $0 (.0 p) $3 32)))
-      (if (== c 0) (tup true (.1 p))
-        (if (> c 0) (tup false 0)
-          (@vm_map_get_loop $0 $1 (+ $2 1) $3)))))
-
-fn vm_map_put_loop([VmVal] [(* I I)] I I I B [(* I I)])->[(* I I)] ~ (clamp (- (list_len $1) $2) 0 100000):
-  (if (>= $2 (list_len $1))
-    (if $5 $6 (list_push $6 (tup $3 $4)))
-    (let ((p (get_or $1 $2 (tup 0 0))))
-      (if $5
-        (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push $6 p))
-        (let ((c (@vm_val_cmp $0 (.0 p) $3 32)))
-          (if (== c 0)
-            (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push $6 (tup $3 $4)))
-            (if (> c 0)
-              (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push (list_push $6 (tup $3 $4)) p))
-              (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 false (list_push $6 p))))))))
-
-fn vm_map_del_loop([VmVal] [(* I I)] I I [(* I I)])->[(* I I)] ~ (clamp (- (list_len $1) $2) 0 100000):
-  (if (>= $2 (list_len $1)) $4
-    (let ((p (get_or $1 $2 (tup 0 0))))
-      (if (== (@vm_val_cmp $0 (.0 p) $3 32) 0)
-        (@vm_map_del_loop $0 $1 (+ $2 1) $3 $4)
-        (@vm_map_del_loop $0 $1 (+ $2 1) $3 (list_push $4 p)))))
-
-fn vm_map_keys_loop([(* I I)] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 100000):
-  (if (>= $1 (list_len $0)) $2
-    (@vm_map_keys_loop $0 (+ $1 1) (list_push $2 (.0 (get_or $0 $1 (tup 0 0))))))
-
-; JSON serialization of `VmVal` for counterexamples (`RuntimeValue::to_json` in `src/vm.rs:210`)
-fn vm_vals_json_loop([VmVal] [I] I [S] I)->[S] ~ (+ (* (clamp $4 0 32) 1000000) (clamp (- (clamp (list_len $1) 0 999998) $2) 0 999998)):
-  (if (| (<= $4 0) (>= $2 (clamp (list_len $1) 0 999998))) $3
-    (@vm_vals_json_loop $0 $1 (+ $2 1)
-      (list_push $3 (@vm_val_to_json $0 (get_or $1 $2 0) (- $4 1)))
-      $4))
-
-fn vm_pairs_json_loop([VmVal] [(* I I)] I [S] I)->[S] ~ (+ (* (clamp $4 0 32) 1000000) (clamp (- (clamp (list_len $1) 0 999998) $2) 0 999998)):
-  (if (| (<= $4 0) (>= $2 (clamp (list_len $1) 0 999998))) $3
-    (let ((p (get_or $1 $2 (tup 0 0)))
-          (kj (@vm_val_to_json $0 (.0 p) (- $4 1)))
-          (vj (@vm_val_to_json $0 (.1 p) (- $4 1))))
-      (@vm_pairs_json_loop $0 $1 (+ $2 1)
-        (list_push $3 (@cat5 "[" kj "," vj "]"))
-        $4)))
-
-fn vm_val_to_json([VmVal] I I)->S ~ (+ (* (clamp $2 0 32) 1000000) 999999):
-  (if (<= $2 0) "null"
-    (let ((v (get_or $0 $1 (@vm_unit_val)))
-          (k (.0 v)))
-      (case k
-        (0 "null")
-        (1 (if (!= (.1 v) 0) "true" "false"))
-        (2 (i64_to_str (.1 v)))
-        (3 (@cat3 "{\"bytes\":" (@json_str (@bytes_to_hex (.3 v))) "}"))
-        (4 (@json_str (.2 v)))
-        (5 (let ((xs (@vm_vals_json_loop $0 (.4 v) 0 (list S) $2)))
-             (@cat3 "{\"tuple\":[" (@join_strs xs 0 "," "") "]}")))
-        (6 (@cat5 "{\"tag\":" (i64_to_str (.1 v)) ",\"val\":"
-             (@vm_val_to_json $0 (get_or (.4 v) 0 0) (- $2 1)) "}"))
-        (7 (let ((xs (@vm_vals_json_loop $0 (.4 v) 0 (list S) $2)))
-             (@cat3 "[" (@join_strs xs 0 "," "") "]")))
-        (_ (let ((ps (@vm_pairs_json_loop $0 (.5 v) 0 (list S) $2)))
-             (@cat3 "{\"map\":[" (@join_strs ps 0 "," "") "]}"))))))
-
-fn vm_args_to_json([VmVal] [I])->S:
-  (let ((xs (@vm_vals_json_loop $0 $1 0 (list S) 24)))
-    (@cat3 "[" (@join_strs xs 0 "," "") "]"))
-
-; Checked i64 arithmetic inside VM (returns `(+ (* S S) I)` without trapping host!)
-fn vm_chk_add(I I)->(+ (* S S) I):
-  (let ((r (w+ $0 $1))
-        (sa (< $0 0))
-        (sb (< $1 0))
-        (sr (< r 0)))
-    (if (& (== sa sb) (!= sa sr))
-      (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in add"))
-      (ok r)))
-
-fn vm_chk_sub(I I)->(+ (* S S) I):
-  (let ((r (w- $0 $1))
-        (sa (< $0 0))
-        (sb (< $1 0))
-        (sr (< r 0)))
-    (if (& (!= sa sb) (!= sa sr))
-      (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in sub"))
-      (ok r)))
-
-fn vm_chk_mul(I I)->(+ (* S S) I):
-  (let ((p (@i128_mul (@i128_from_i64 $0) (@i128_from_i64 $1))))
-    (if (| (@i128_lt p (@i128_i64_min)) (@i128_gt p (@i128_i64_max)))
-      (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in mul"))
-      (ok (.1 p))))
-
-fn vm_chk_neg(I)->(+ (* S S) I):
-  (if (== $0 -9223372036854775808)
-    (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in neg"))
-    (ok (w- 0 $0)))
-
-fn vm_chk_div(I I)->(+ (* S S) I):
-  (if (== $1 0)
-    (err (tup "E_DIV_ZERO" "integer division by zero in div"))
-    (if (& (== $0 -9223372036854775808) (== $1 -1))
-      (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in div"))
-      (ok (sdiv_or $0 $1 0))))
-
-fn vm_chk_mod(I I)->(+ (* S S) I):
-  (if (== $1 0)
-    (err (tup "E_DIV_ZERO" "integer division by zero in mod"))
-    (if (& (== $0 -9223372036854775808) (== $1 -1))
-      (err (tup "E_OVERFLOW" "signed 64-bit integer overflow in mod"))
-      (ok (smod_or $0 $1 0))))
-
-; Operand lookup in VM frame
-fn vm_read_opd(Opd [I] I [I] {I I} VmSt)->(* I VmSt):
-  (let ((k (.0 $0)) (v (.1 $0)))
-    (case k
-      (0 (tup 0 $5))
-      (1 (tup (if (!= v 0) 2 1) $5))
-      (2 (@vm_alloc_i64 $5 v))
-      (3 (tup (get_or $1 v 0) $5))
-      (4 (tup $2 $5))
-      (5 (tup (get_or $3 v 0) $5))
-      (_ (tup (get_or $4 v 0) $5))))
-
-fn vm_read_opds([Opd] I [I] I [I] {I I} VmSt [I])->(* [I] VmSt) ~ (clamp (- (list_len $0) $1) 0 10000):
-  (if (>= $1 (list_len $0)) (tup $7 $6)
-    (let ((rv (@vm_read_opd (get_or $0 $1 (tup 0 0)) $2 $3 $4 $5 $6)))
-      (@vm_read_opds $0 (+ $1 1) $2 $3 $4 $5 (.1 rv) (list_push $7 (.0 rv)))))
-
-; Fast direct i64/bool operand evaluation avoiding arena allocation when constant
-fn vm_opd_i64(Opd [I] I [I] {I I} VmSt)->I:
-  (let ((k (.0 $0)) (v (.1 $0)))
-    (if (== k 2) v
-      (let ((vid (case k
-                   (3 (get_or $1 v 0))
-                   (4 $2)
-                   (5 (get_or $3 v 0))
-                   (_ (get_or $4 v 0)))))
-        (.1 (@vm_val_get $5 vid)))))
-
-fn vm_opd_bool(Opd [I] I [I] {I I} VmSt)->B:
-  (let ((k (.0 $0)) (v (.1 $0)))
-    (if (== k 1) (!= v 0)
-      (let ((vid (case k
-                   (3 (get_or $1 v 0))
-                   (4 $2)
-                   (5 (get_or $3 v 0))
-                   (_ (get_or $4 v 0)))))
-        (!= (.1 (@vm_val_get $5 vid)) 0))))
-
-fn vm_err_iv(S S)->(+ (* S S) (* I VmSt)):(err (tup $0 $1))
-fn vm_err_b(S S)->(+ (* S S) B):(err (tup $0 $1))
-fn vm_err_map(S S)->(+ (* S S) {I I}):(err (tup $0 $1))
-fn vm_err_st(S S)->(+ (* S S) VmSt):(err (tup $0 $1))
-fn vm_err_ds(S S)->(+ (* S S) (* (* B I) VmSt)):(err (tup $0 $1))
-
-; Mutually-recursive `vm_eval_region` & `vm_invoke_fn` with strict fuel decrease `~ (clamp $0 0 200000000)`
-fn vm_eval_insts(I ModRec NodeRec [Inst] I [I] I [I] {I I} (* B I) VmSt)->(+ (* S S) (* {I I} VmSt)) ~ (clamp $0 0 200000000):
-  (if (<= $0 0) (err (tup "E_RESOURCE" "VM instruction fuel exhausted"))
-    (if (>= $4 (list_len $3)) (ok (tup $8 $10))
-      (let ((st1 (@vm_tick $10)?)
-            (ins (get_or $3 $4 (@default_inst)))
-            (dst (.0 ins))
-            (op (.1 ins))
-            (xa (.2 ins))
-            (xb (.3 ins))
-            (ops (.6 ins))
-            (o0 (get_or ops 0 (tup 0 0)))
-            (o1 (get_or ops 1 (tup 0 0)))
-            (o2 (get_or ops 2 (tup 0 0)))
-            (sr
-              (case op
-                (1 (@vm_alloc_str st1 (.4 ins)))
-                (2 (@vm_alloc_bytes st1 (.5 ins)))
-                (3 (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                (16 (let ((r (@vm_chk_add (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (17 (let ((r (@vm_chk_sub (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (18 (let ((r (@vm_chk_mul (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (19 (let ((r (@vm_chk_div (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (20 (let ((r (@vm_chk_mod (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (21 (let ((r (@vm_chk_neg (@vm_opd_i64 o0 $5 $6 $7 $8 st1))?))
-                      (@vm_alloc_i64 st1 r)))
-                (22 (@vm_alloc_i64 st1 (w+ (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (23 (@vm_alloc_i64 st1 (w- (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (24 (@vm_alloc_i64 st1 (w* (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (25 (@vm_alloc_i64 st1 (band (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (26 (@vm_alloc_i64 st1 (bor (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (27 (@vm_alloc_i64 st1 (bxor (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (28 (@vm_alloc_i64 st1 (shl (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (band (@vm_opd_i64 o1 $5 $6 $7 $8 st1) 63))))
-                (29 (@vm_alloc_i64 st1 (shr (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (band (@vm_opd_i64 o1 $5 $6 $7 $8 st1) 63))))
-                (30 (@vm_alloc_i64 st1 (ushr (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (band (@vm_opd_i64 o1 $5 $6 $7 $8 st1) 63))))
-                (32 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra))))
-                      (@vm_alloc_bool (.1 rb) (== (@vm_val_cmp (.0 (.1 rb)) (.0 ra) (.0 rb) 32) 0))))
-                (33 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra))))
-                      (@vm_alloc_bool (.1 rb) (!= (@vm_val_cmp (.0 (.1 rb)) (.0 ra) (.0 rb) 32) 0))))
-                (34 (@vm_alloc_bool st1 (< (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (35 (@vm_alloc_bool st1 (<= (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (36 (@vm_alloc_bool st1 (> (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (37 (@vm_alloc_bool st1 (>= (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
-                (38 (@vm_alloc_bool st1 (! (@vm_opd_bool o0 $5 $6 $7 $8 st1))))
-                (39 (@vm_alloc_bool st1 (& (@vm_opd_bool o0 $5 $6 $7 $8 st1) (@vm_opd_bool o1 $5 $6 $7 $8 st1))))
-                (40 (@vm_alloc_bool st1 (| (@vm_opd_bool o0 $5 $6 $7 $8 st1) (@vm_opd_bool o1 $5 $6 $7 $8 st1))))
-                (41 (if (@vm_opd_bool o0 $5 $6 $7 $8 st1)
-                      (@vm_read_opd o1 $5 $6 $7 $8 st1)
-                      (@vm_read_opd o2 $5 $6 $7 $8 st1)))
-                (48 (let ((rs (@vm_read_opds ops 0 $5 $6 $7 $8 st1 (list I))))
-                      (@vm_alloc_tup (.1 rs) (.0 rs))))
-                (49 (let ((rt (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (tv (@vm_val_get (.1 rt) (.0 rt))))
-                      (tup (get_or (.4 tv) xa 0) (.1 rt))))
-                (50 (let ((rp (@vm_read_opd o0 $5 $6 $7 $8 st1)))
-                      (@vm_alloc_sum (.1 rp) xa (.0 rp))))
-                (64 (let ((rs (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (sv (.2 (@vm_val_get (.1 rs) (.0 rs)))))
-                      (@vm_alloc_i64 (.1 rs) (str_len sv))))
-                (65 (let ((rb (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (bv (.3 (@vm_val_get (.1 rb) (.0 rb)))))
-                      (@vm_alloc_i64 (.1 rb) (bytes_len bv))))
-                (66 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra)))
-                          (sa (.2 (@vm_val_get (.1 rb) (.0 ra))))
-                          (sb (.2 (@vm_val_get (.1 rb) (.0 rb)))))
-                      (@vm_alloc_str (.1 rb) (str_concat sa sb))))
-                (67 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra)))
-                          (ba (.3 (@vm_val_get (.1 rb) (.0 ra))))
-                          (bb (.3 (@vm_val_get (.1 rb) (.0 rb)))))
-                      (@vm_alloc_bytes (.1 rb) (bytes_concat ba bb))))
-                (68 (let ((rs (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (sv (.2 (@vm_val_get (.1 rs) (.0 rs))))
-                          (lo (@vm_opd_i64 o1 $5 $6 $7 $8 (.1 rs)))
-                          (hi (@vm_opd_i64 o2 $5 $6 $7 $8 (.1 rs))))
-                      (match (str_slice sv lo hi)
-                        ((_) (@vm_alloc_opt_none (.1 rs)))
-                        ((sub) (let ((as (@vm_alloc_str (.1 rs) sub)))
-                                 (@vm_alloc_opt_some (.1 as) (.0 as)))))))
-                (69 (let ((rb (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (bv (.3 (@vm_val_get (.1 rb) (.0 rb))))
-                          (lo (@vm_opd_i64 o1 $5 $6 $7 $8 (.1 rb)))
-                          (hi (@vm_opd_i64 o2 $5 $6 $7 $8 (.1 rb))))
-                      (match (bytes_slice bv lo hi)
-                        ((_) (@vm_alloc_opt_none (.1 rb)))
-                        ((sub) (let ((ab (@vm_alloc_bytes (.1 rb) sub)))
-                                 (@vm_alloc_opt_some (.1 ab) (.0 ab)))))))
-                (70 (let ((rb (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (bv (.3 (@vm_val_get (.1 rb) (.0 rb))))
-                          (ix (@vm_opd_i64 o1 $5 $6 $7 $8 (.1 rb))))
-                      (match (byte_at bv ix)
-                        ((_) (@vm_alloc_opt_none (.1 rb)))
-                        ((b) (let ((ai (@vm_alloc_i64 (.1 rb) b)))
-                               (@vm_alloc_opt_some (.1 ai) (.0 ai)))))))
-                (71 (let ((rs (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (sv (.2 (@vm_val_get (.1 rs) (.0 rs)))))
-                      (@vm_alloc_bytes (.1 rs) (str_to_bytes sv))))
-                (72 (let ((rb (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (bv (.3 (@vm_val_get (.1 rb) (.0 rb)))))
-                      (match (bytes_to_str bv)
-                        ((_) (@vm_alloc_opt_none (.1 rb)))
-                        ((s) (let ((as (@vm_alloc_str (.1 rb) s)))
-                               (@vm_alloc_opt_some (.1 as) (.0 as)))))))
-                (80 (@vm_alloc_list st1 (list I)))
-                (81 (let ((rs (@vm_read_opds ops 0 $5 $6 $7 $8 st1 (list I))))
-                      (@vm_alloc_list (.1 rs) (.0 rs))))
-                (82 (let ((rl (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (xs (.4 (@vm_val_get (.1 rl) (.0 rl)))))
-                      (@vm_alloc_i64 (.1 rl) (list_len xs))))
-                (83 (let ((rl (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rv (@vm_read_opd o1 $5 $6 $7 $8 (.1 rl)))
-                          (xs (.4 (@vm_val_get (.1 rv) (.0 rl)))))
-                      (@vm_alloc_list (.1 rv) (list_push xs (.0 rv)))))
-                (84 (let ((rl (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (xs (.4 (@vm_val_get (.1 rl) (.0 rl))))
-                          (ix (@vm_opd_i64 o1 $5 $6 $7 $8 (.1 rl))))
-                      (match (list_get xs ix)
-                        ((_) (@vm_alloc_opt_none (.1 rl)))
-                        ((el) (@vm_alloc_opt_some (.1 rl) el)))))
-                (85 (let ((rl (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rv (@vm_read_opd o2 $5 $6 $7 $8 (.1 rl)))
-                          (xs (.4 (@vm_val_get (.1 rv) (.0 rl))))
-                          (ix (@vm_opd_i64 o1 $5 $6 $7 $8 (.1 rv))))
-                      (match (list_set xs ix (.0 rv))
-                        ((_) (@vm_alloc_opt_none (.1 rv)))
-                        ((nxs) (let ((nl (@vm_alloc_list (.1 rv) nxs)))
-                                 (@vm_alloc_opt_some (.1 nl) (.0 nl)))))))
-                (86 (@vm_alloc_map st1 (list (* I I))))
-                (87 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (ps (.5 (@vm_val_get (.1 rm) (.0 rm)))))
-                      (@vm_alloc_i64 (.1 rm) (list_len ps))))
-                (88 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
-                          (ps (.5 (@vm_val_get (.1 rk) (.0 rm))))
-                          (fd (@vm_map_get_loop (.0 (.1 rk)) ps 0 (.0 rk))))
-                      (if (.0 fd)
-                        (@vm_alloc_opt_some (.1 rk) (.1 fd))
-                        (@vm_alloc_opt_none (.1 rk)))))
-                (89 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
-                          (rv (@vm_read_opd o2 $5 $6 $7 $8 (.1 rk)))
-                          (ps (.5 (@vm_val_get (.1 rv) (.0 rm))))
-                          (nps (@vm_map_put_loop (.0 (.1 rv)) ps 0 (.0 rk) (.0 rv) false (list (* I I)))))
-                      (@vm_alloc_map (.1 rv) nps)))
-                (90 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
-                          (ps (.5 (@vm_val_get (.1 rk) (.0 rm))))
-                          (nps (@vm_map_del_loop (.0 (.1 rk)) ps 0 (.0 rk) (list (* I I)))))
-                      (@vm_alloc_map (.1 rk) nps)))
-                (91 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (ps (.5 (@vm_val_get (.1 rm) (.0 rm)))))
-                      (@vm_alloc_list (.1 rm) (@vm_map_keys_loop ps 0 (list I)))))
-                (96 (let ((ra (@vm_read_opds ops 0 $5 $6 $7 $8 st1 (list I)))
-                          (c_args (.0 ra))
-                          (st2 (.1 ra))
-                          (callee_info
-                            (if (== xa 1)
-                              (tup $2 true)
-                              (if (== xa 2)
-                                (let ((sid (get_or (.5 $2) xb (@empty_bytes))))
-                                  (tup (get_or (.3 $1) sid (@default_node)) true))
-                                (let ((cid (.5 ins))
-                                      (same (| (== cid (.0 $2)) (@bytes_list_contains (.5 $2) 0 cid))))
-                                  (tup (get_or (.3 $1) cid (@default_node)) same)))))
-                          (c_dec (if (.1 callee_info) $9 (tup false 0))))
-                      (@wvm_invoke_fn (- $0 1) $1 (.0 callee_info) c_args c_dec st2)?))
-                ((112 113 114 115 116 117 118 119)
-                  (@vm_err_iv "E_CAPABILITY" "host capability denied during pure verification")?)
-                (120 (if (@vm_opd_bool o0 $5 $6 $7 $8 st1)
-                       (tup 0 st1)
-                       (@vm_err_iv "E_TEST_ASSERT" "test assertion evaluated to false")?))
-                (_ (@vm_err_iv "E_HOLE_REACHED" "unfilled typed hole reached at runtime")?))))
-        (@vm_eval_insts (- $0 1) $1 $2 $3 (+ $4 1) $5 $6 $7
-          (map_put $8 dst (.0 sr)) $9 (.1 sr)))))
-
-fn wvm_eval_region(I ModRec NodeRec [Blk] [I] I [I] (* B I) I (* B I) {I I} {I I} VmSt)->(+ (* S S) (* I VmSt)) ~ (clamp $0 0 200000000):
-  (if (<= $0 0) (err (tup "E_RESOURCE" "VM block fuel exhausted"))
-    (let ((blk (get_or $3 $8 (@default_blk)))
-          (ir (@vm_eval_insts (- $0 1) $1 $2 (.4 blk) 0 $4 $5 $6 $11 $7 $12)?)
-          (regs (.0 ir))
-          (st1 (.1 ir))
-          (inv (.2 blk))
-          (_ci
-            (if (.0 inv)
-              (if (@vm_opd_bool (.1 inv) $4 $5 $6 regs st1) true
-                (@vm_err_b "E_LOOP_INVARIANT" "loop invariant failed")?)
-              true))
-          (ldmap
-            (if (& (.1 blk) (.0 (.3 blk)))
-              (let ((cur_d (@vm_opd_i64 (.1 (.3 blk)) $4 $5 $6 regs st1)))
-                (if (& (.0 $9) (@is_dom_back_edge $3 (.1 $9) $8))
-                  (if (< cur_d 0)
-                    (@vm_err_map "E_DEC_NEGATIVE" "loop termination variant became negative")?
-                    (match (map_get $10 $8)
-                      ((_) (map_put $10 $8 cur_d))
-                      ((prev_d)
-                        (if (>= cur_d prev_d)
-                          (@vm_err_map "E_DEC_NOT_DECREASING" "loop termination variant did not decrease")?
-                          (map_put $10 $8 cur_d)))))
-                  (map_put $10 $8 cur_d)))
-              $10))
-          (st2 (@vm_tick st1)?)
-          (tm (.5 blk))
-          (tk (.0 tm))
-          (top (.1 tm))
-          (es (.2 tm)))
-      (case tk
-        (0 (ok (@vm_read_opd top $4 $5 $6 regs st2)))
-        (1 (let ((e0 (get_or es 0 (tup 0 (list Opd))))
-                 (nbp (@vm_read_opds (.1 e0) 0 $4 $5 $6 regs st2 (list I))))
-             (@wvm_eval_region (- $0 1) $1 $2 $3 $4 $5 (.0 nbp) $7 (.0 e0) (tup true $8) ldmap regs (.1 nbp))))
-        (2 (let ((c (@vm_opd_bool top $4 $5 $6 regs st2))
-                 (ed (get_or es (if c 0 1) (tup 0 (list Opd))))
-                 (nbp (@vm_read_opds (.1 ed) 0 $4 $5 $6 regs st2 (list I))))
-             (@wvm_eval_region (- $0 1) $1 $2 $3 $4 $5 (.0 nbp) $7 (.0 ed) (tup true $8) ldmap regs (.1 nbp))))
-        (3 (let ((rs (@vm_read_opd top $4 $5 $6 regs st2))
-                 (sv (@vm_val_get (.1 rs) (.0 rs)))
-                 (tag (.1 sv))
-                 (pay (get_or (.4 sv) 0 0)))
-             (match (list_get es tag)
-               ((_) (err (tup "E_RUNTIME" "match tag out of arms range")))
-               ((arm)
-                 (let ((nbp (@vm_read_opds (.1 arm) 0 $4 $5 $6 regs (.1 rs) (list I pay))))
-                   (@wvm_eval_region (- $0 1) $1 $2 $3 $4 $5 (.0 nbp) $7 (.0 arm) (tup true $8) ldmap regs (.1 nbp)))))))
-        (_ (err (tup "E_TRAP" (str_concat "executed explicit trap: " (.3 tm))))))))
-
-fn wvm_invoke_fn(I ModRec NodeRec [I] (* B I) VmSt)->(+ (* S S) (* I VmSt)) ~ (clamp $0 0 200000000):
-  (if (<= $0 0) (err (tup "E_RESOURCE" "VM call fuel exhausted"))
-    (if (>= (.5 $5) (.6 $5))
-      (err (tup "E_RESOURCE" "call depth exceeded limit"))
-      (let ((st_in (@vm_add_depth $5 1))
-            (st_after_pre
-              (if (.0 (.7 $2))
-                (let ((stc (@vm_add_cdepth st_in 1))
-                      (pr (@wvm_eval_region (- $0 1) $1 $2 (.1 (.7 $2)) $3 0 (list I) (tup false 0) 0 (tup false 0) (map_new I I) (map_new I I) stc)?)
-                      (stc2 (@vm_add_cdepth (.1 pr) -1)))
-                  (if (== (.1 (@vm_val_get stc2 (.0 pr))) 0)
-                    (@vm_err_st "E_PRECONDITION" "function precondition evaluated to false")?
-                    stc2))
-                st_in))
-            (ds
-              (if (.0 (.6 $2))
-                (let ((stc (@vm_add_cdepth st_after_pre 1))
-                      (dr (@wvm_eval_region (- $0 1) $1 $2 (.1 (.6 $2)) $3 0 (list I) (tup false 0) 0 (tup false 0) (map_new I I) (map_new I I) stc)?)
-                      (stc2 (@vm_add_cdepth (.1 dr) -1))
-                      (d (.1 (@vm_val_get stc2 (.0 dr)))))
-                  (if (.0 $4)
-                    (if (< d 0)
-                      (@vm_err_ds "E_DEC_NEGATIVE" "recursive decreasing variant became negative")?
-                      (if (>= d (.1 $4))
-                        (@vm_err_ds "E_DEC_NOT_DECREASING" "recursive decreasing variant did not decrease")?
-                        (tup (tup true d) stc2)))
-                    (tup (tup true d) stc2)))
-                (tup (tup false 0) st_after_pre)))
-            (my_dec (.0 ds))
-            (st_after_dec (.1 ds))
-            (br (@wvm_eval_region (- $0 1) $1 $2 (.1 (.9 $2)) $3 0 (list I) my_dec 0 (tup false 0) (map_new I I) (map_new I I) st_after_dec)?)
-            (ret_id (.0 br))
-            (st_after_body (.1 br))
-            (st_done
-              (if (.0 (.8 $2))
-                (let ((stc (@vm_add_cdepth st_after_body 1))
-                      (qr (@wvm_eval_region (- $0 1) $1 $2 (.1 (.8 $2)) $3 ret_id (list I) (tup false 0) 0 (tup false 0) (map_new I I) (map_new I I) stc)?)
-                      (stc2 (@vm_add_cdepth (.1 qr) -1)))
-                  (if (== (.1 (@vm_val_get stc2 (.0 qr))) 0)
-                    (@vm_err_st "E_POSTCONDITION" "function postcondition evaluated to false")?
-                    stc2))
-                st_after_body)))
-        (ok (tup ret_id (@vm_add_depth st_done -1))))))
-
-; Direct verifier evaluation (`Vm::eval_function_for_verify` in `src/vm.rs:1724-1768`):
-; Returns `(outcome_kind, err_code, err_msg)`:
-;   0 = PreRejected (inadmissible test input)
-;   1 = Returned cleanly (pre + body + post all passed)
-;   2 = Failed(err_code, err_msg)
-fn vm_eval_fn_for_verify(ModRec NodeRec [I] [VmVal] I I)->(* I S S):
-  (let ((st0 (@vm_st_init $3 $4 $5))
-        (fuel (+ (* (clamp $4 0 20000000) 8) 2000000)))
-    (if (.0 (.7 $1))
-      (match (@wvm_eval_region fuel $0 $1 (.1 (.7 $1)) $2 0 (list I) (tup false 0) 0 (tup false 0) (map_new I I) (map_new I I) st0)
-        ((er) (tup 2 (.0 er) (.1 er)))
-        ((pr)
-          (if (== (.1 (@vm_val_get (.1 pr) (.0 pr))) 0)
-            (tup 0 "" "")
-            (match (@wvm_invoke_fn fuel $0 $1 $2 (tup false 0) (.1 pr))
-              ((er2) (tup 2 (.0 er2) (.1 er2)))
-              ((_) (tup 1 "" ""))))))
-      (match (@wvm_invoke_fn fuel $0 $1 $2 (tup false 0) st0)
-        ((er) (tup 2 (.0 er) (.1 er)))
-        ((_) (tup 1 "" "")))))
-
-fn vm_run_pure_test(ModRec NodeRec I)->(* B Bytes S S):
-  (let ((st0 (@vm_st_init (@vm_arena_init) $2 512))
-        (fuel (+ (* (clamp $2 0 20000000) 4) 2000000)))
-    (match (@wvm_eval_region fuel $0 $1 (.1 (.9 $1)) (list I) 0 (list I) (tup false 0) 0 (tup false 0) (map_new I I) (map_new I I) st0)
-      ((er) (tup false (.0 $1) (.0 er) (.1 er)))
-      ((_) (tup true (.0 $1) "" ""))))
+fn vm_alloc_map(VmSt [(* I I)] I I I)->(* I VmSt):
+  (@vm_alloc $0 (tup 8 $2 $3 $4 "" (@empty_bytes) (list I) $1))
 
 ; ============================================================================
 ; 6. Tier-1B Difference-Bound Matrix (DBM Zone Abstract Domain: `v_i - v_j <= c`)
@@ -2630,16 +2076,17 @@ fn dbm_new()->Dbm:
          (map_new SymVar B)
          false))
 
-fn dbm_append_inf_rows([[I128]] I [[I128]])->[[I128]] ~ (clamp (- (list_len $0) $1) 0 10000):
-  (if (>= $1 (list_len $0)) $2
-    (@dbm_append_inf_rows $0 (+ $1 1)
-      (list_push $2 (list_push (get_or $0 $1 (list I128)) (@dbm_inf)))))
+; A row of the matrix may end early: a cell that is not there is 0 on the diagonal and has no bound elsewhere. Row 0 is always complete.
+; So a new variable costs two cells, not a whole row and column, and the collector has little to walk through.
+fn dbm_none(I I)->I128:(if (== $0 $1) (@i128_zero) (@dbm_inf))
 
-fn dbm_make_new_row(I I I [I128])->[I128] ~ (clamp (- $0 $1) 0 10000):
-  (if (>= $1 $0) $3
-    (let ((val (if (== $1 $2) (@i128_zero)
-                 (if (== $1 0) (@i128_i64_max) (@dbm_inf)))))
-      (@dbm_make_new_row $0 (+ $1 1) $2 (list_push $3 val))))
+fn dbm_no_bound(I128)->B:
+  (| (> (.0 $0) 1152921504606846975) (& (== (.0 $0) 1152921504606846975) (== (.1 $0) -1)))
+
+; row $1, which is $0, with at least $2 cells
+fn dbm_pad([I128] I I)->[I128] ~ (clamp (- $2 (list_len $0)) 0 10000):
+  (let ((n (list_len $0)))
+    (if (>= n $2) $0 (@dbm_pad (list_push $0 (@dbm_none $1 n)) $1 $2)))
 
 fn dbm_var(Dbm SymVar)->(* I Dbm):
   (match (map_get (.1 $0) $1)
@@ -2648,12 +2095,9 @@ fn dbm_var(Dbm SymVar)->(* I Dbm):
             (idx (list_len vars))
             (vars1 (list_push vars $1))
             (imap1 (map_put (.1 $0) $1 idx))
-            (m_ext (@dbm_append_inf_rows (.2 $0) 0 (list [I128])))
-            (r0 (get_or m_ext 0 (list I128)))
-            (r0_upd (match (list_set r0 idx (@i128_neg_i64_min)) ((_) r0) ((nr) nr)))
-            (m_ext2 (match (list_set m_ext 0 r0_upd) ((_) m_ext) ((nm) nm)))
-            (new_row (@dbm_make_new_row (+ idx 1) 0 idx (list I128)))
-            (m1 (list_push m_ext2 new_row)))
+            (r0 (list_push (get_or (.2 $0) 0 (list I128)) (@i128_neg_i64_min)))
+            (m0 (match (list_set (.2 $0) 0 r0) ((_) (.2 $0)) ((nm) nm)))
+            (m1 (list_push m0 (list I128 (@i128_i64_max)))))
         (tup idx (tup vars1 imap1 m1 (.3 $0) (.4 $0) (.5 $0)))))
     ((idx) (tup idx $0)))
 
@@ -2676,36 +2120,55 @@ fn dbm_operand_var(Dbm Opd I)->(* B I I128 Dbm):
           (tup true (.0 vr) (@i128_zero) (.1 vr))))))
 
 fn dbm_cell([[I128]] I I)->I128:
-  (get_or (get_or $0 $1 (list I128)) $2 (@dbm_inf))
+  (match (list_get (get_or $0 $1 (list I128)) $2) ((_) (@dbm_none $1 $2)) ((c) c))
 
 fn dbm_set_cell([[I128]] I I I128)->[[I128]]:
-  (let ((row (get_or $0 $1 (list I128))))
+  (let ((row (@dbm_pad (get_or $0 $1 (list I128)) $1 (+ $2 1))))
     (match (list_set row $2 $3)
       ((_) $0)
       ((nrow) (match (list_set $0 $1 nrow) ((_) $0) ((nm) nm)))))
 
 fn dbm_close_col([I128] [I128] I I I128 I [I128] B)->(* [I128] B) ~ (clamp (- $3 $2) 0 10000):
   (if (>= $2 $3) (tup $6 $7)
-    (let ((old_ij (get_or $0 $2 (@dbm_inf)))
-          (vj (get_or $1 $2 (@dbm_inf))))
-      (if (@i128_ge vj (@dbm_inf))
-        (let ((neg_diag (& (== $5 $2) (@i128_lt old_ij (@i128_zero)))))
-          (@dbm_close_col $0 $1 (+ $2 1) $3 $4 $5 (list_push $6 old_ij) (| $7 neg_diag)))
-        (let ((cand (@i128_add $4 vj))
-              (val (if (@i128_lt cand old_ij) cand old_ij))
-              (neg_diag (& (== $5 $2) (@i128_lt val (@i128_zero)))))
-          (@dbm_close_col $0 $1 (+ $2 1) $3 $4 $5 (list_push $6 val) (| $7 neg_diag))))))
+    (let ((old_ij (match (list_get $0 $2) ((_) (@dbm_none $5 $2)) ((c) c)))
+          (val (match (list_get $1 $2)
+                 ((_) old_ij)
+                 ((vj)
+                   (if (@dbm_no_bound vj) old_ij
+                     (let ((cand (@i128_add $4 vj)))
+                       (if (@i128_lt cand old_ij) cand old_ij))))))
+          (neg_diag (& (== $5 $2) (< (.0 val) 0))))
+      (@dbm_close_col $0 $1 (+ $2 1) $3 $4 $5 (list_push $6 val) (| $7 neg_diag))))
 
+; The first column from $2 to $3 where row $5, which is $0, gets a tighter bound by way of row $1 at the cost $4; $3 if there is none.
+; Most rows stay as they are, so this looks before anything is built.
+fn dbm_first_better([I128] [I128] I I I128 I)->I ~ (clamp (- $3 $2) 0 10000):
+  (if (>= $2 $3) $3
+    (match (list_get $1 $2)
+      ((_) $3)
+      ((vj)
+        (let ((lo (w+ (.1 $4) (.1 vj)))
+              (hi (w+ (w+ (.0 $4) (.0 vj)) (if (@u64_lt lo (.1 vj)) 1 0)))
+              (better
+                (if (@dbm_no_bound vj) false
+                  (match (list_get $0 $2)
+                    ((_) (| (!= $5 $2) (< hi 0)))
+                    ((old) (| (< hi (.0 old)) (& (== hi (.0 old)) (@u64_lt lo (.1 old)))))))))
+          (if better $2 (@dbm_first_better $0 $1 (+ $2 1) $3 $4 $5))))))
+
+; $0: the matrix, $1: the row, $2: how many, $3 and $4: column and bound of the new cell, $5: the row it leads to, with its diagonal
 fn dbm_close_rows([[I128]] I I I I128 [I128] [[I128]] B)->(* [[I128]] B) ~ (clamp (- $2 $1) 0 10000):
   (if (>= $1 $2) (tup $6 $7)
     (let ((row_i (get_or $0 $1 (list I128)))
-          (iu (get_or row_i $3 (@dbm_inf))))
-      (if (@i128_ge iu (@dbm_inf))
-        (let ((diag (get_or row_i $1 (@i128_zero)))
-              (neg (| $7 (@i128_lt diag (@i128_zero)))))
+          (iu (match (list_get row_i $3) ((_) (@dbm_none $1 $3)) ((c) c))))
+      (if (@dbm_no_bound iu)
+        (let ((neg (match (list_get row_i $1) ((_) $7) ((d) (| $7 (< (.0 d) 0))))))
           (@dbm_close_rows $0 (+ $1 1) $2 $3 $4 $5 (list_push $6 row_i) neg))
         (let ((iu_uv (@i128_add iu $4))
-              (cr (@dbm_close_col row_i $5 0 $2 iu_uv $1 (list I128) $7)))
+              (li (list_len row_i))
+              (lv (list_len $5))
+              (cr (if (>= (@dbm_first_better row_i $5 0 lv iu_uv $1) lv) (tup row_i $7)
+                    (@dbm_close_col row_i $5 0 (if (< li lv) lv li) iu_uv $1 (list I128) $7))))
           (@dbm_close_rows $0 (+ $1 1) $2 $3 $4 $5 (list_push $6 (.0 cr)) (.1 cr))))))
 
 fn dbm_constrain_diff(Dbm I I128 I I128 I128)->Dbm:
@@ -2715,7 +2178,7 @@ fn dbm_constrain_diff(Dbm I I128 I I128 I128)->Dbm:
       (if (! (@i128_lt rhs cur)) $0
         (let ((m1 (@dbm_set_cell (.2 $0) $1 $3 rhs))
               (n (list_len (.0 $0)))
-              (row_v (get_or m1 $3 (list I128)))
+              (row_v (@dbm_pad (get_or m1 $3 (list I128)) $3 (+ $3 1)))
               (cr (@dbm_close_rows m1 0 n $1 rhs row_v (list [I128]) false)))
           (tup (.0 $0) (.1 $0) (.0 cr) (.3 $0) (.4 $0) (| (.5 $0) (.1 cr)))))))
 
@@ -5510,7 +4973,8 @@ fn try_prove_with_adt_cfg_scalarizer_ext(ModRec NodeRec B B)->I:
 
 fn u64_mod_pos(I I)->I:
   (if (<= $1 0) 0
-    (.1 (@u128_rem (tup 0 $0) (tup 0 $1))))
+    (if (>= $0 0) (% $0 $1)
+      (.1 (@u128_rem (tup 0 $0) (tup 0 $1)))))
 
 fn node_seed_u64(Bytes)->I:
   (match (@r_i64 $0 0)
@@ -5566,12 +5030,12 @@ fn collect_i64_constants_set(NodeRec)->{I B}:
     (@collect_opt_reg_consts (.9 $0) s3))
 
 ; Tier-1A: Exact finite domain enumeration (`exact_domain_values` in `src/verify.rs:1968-2015`)
-fn alloc_i64_range_loop(I I VmSt [I])->(* [I] VmSt) ~ (clamp (+ (- $1 $0) 1) 0 256):
+fn alloc_i64_range_loop(I I VmSt [I] I)->(* [I] VmSt) ~ (clamp (+ (- $1 $0) 1) 0 256):
   (if (> $0 $1) (tup $3 $2)
-    (let ((av (@vm_alloc_i64 $2 $0))
+    (let ((av (@vm_alloc_i64 $2 $0 $4))
           (out1 (list_push $3 (.0 av))))
       (if (== $0 $1) (tup out1 (.1 av))
-        (@alloc_i64_range_loop (+ $0 1) $1 (.1 av) out1))))
+        (@alloc_i64_range_loop (+ $0 1) $1 (.1 av) out1 $4))))
 
 fn cart_append_one([I] [I] I [[I]])->[[I]] ~ (clamp (- (list_len $1) $2) 0 5000):
   (if (>= $2 (list_len $1)) $3
@@ -5587,10 +5051,10 @@ fn alloc_tup_rows([[I]] I VmSt [I])->(* [I] VmSt) ~ (clamp (- (list_len $0) $1) 
     (let ((at (@vm_alloc_tup $2 (get_or $0 $1 (list I)))))
       (@alloc_tup_rows $0 (+ $1 1) (.1 at) (list_push $3 (.0 at)))))
 
-fn alloc_sum_dom(I [I] I VmSt [I])->(* [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 5000):
+fn alloc_sum_dom(I [I] I VmSt [I] I)->(* [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 5000):
   (if (>= $2 (list_len $1)) (tup $4 $3)
-    (let ((as (@vm_alloc_sum $3 $0 (get_or $1 $2 0))))
-      (@alloc_sum_dom $0 $1 (+ $2 1) (.1 as) (list_push $4 (.0 as)))))
+    (let ((as (@vm_alloc_sum $3 $0 (get_or $1 $2 0) $5)))
+      (@alloc_sum_dom $0 $1 (+ $2 1) (.1 as) (list_push $4 (.0 as)) $5)))
 
 fn exact_dom_tup_loop(I [TypeEnt] [I] I [[I]] VmSt)->(* B [[I]] VmSt) ~ (clamp $0 0 1024):
   (if (<= $0 0) (tup false $4 $5)
@@ -5604,7 +5068,7 @@ fn exact_dom_tup_loop(I [TypeEnt] [I] I [[I]] VmSt)->(* B [[I]] VmSt) ~ (clamp $
               (@exact_dom_tup_loop (- $0 1) $1 $2 (+ $3 1)
                 (@cart_extend_grid $4 0 dom (list [I])) st1)))))))
 
-fn exact_dom_sum_loop(I [TypeEnt] [I] I [I] VmSt)->(* B [I] VmSt) ~ (clamp $0 0 1024):
+fn exact_dom_sum_loop(I [TypeEnt] [I] I [I] VmSt I)->(* B [I] VmSt) ~ (clamp $0 0 1024):
   (if (<= $0 0) (tup false $4 $5)
     (if (>= $3 (list_len $2)) (tup true $4 $5)
       (let ((dr (@exact_domain_values (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $5)))
@@ -5613,8 +5077,8 @@ fn exact_dom_sum_loop(I [TypeEnt] [I] I [I] VmSt)->(* B [I] VmSt) ~ (clamp $0 0 
                 (st1 (.2 dr)))
             (if (> (+ (list_len $4) (list_len dom)) 4096)
               (tup false $4 st1)
-              (let ((as (@alloc_sum_dom $3 dom 0 st1 $4)))
-                (@exact_dom_sum_loop (- $0 1) $1 $2 (+ $3 1) (.0 as) (.1 as)))))))))
+              (let ((as (@alloc_sum_dom $3 dom 0 st1 $4 $6)))
+                (@exact_dom_sum_loop (- $0 1) $1 $2 (+ $3 1) (.0 as) (.1 as) $6))))))))
 
 fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt)->(* B [I] VmSt) ~ (clamp $0 0 1024):
   (if (<= $0 0) (tup false (list I) $4)
@@ -5622,14 +5086,14 @@ fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt)->(* B [I] VmSt) ~ (clamp $0
           (tag (.0 ent))
           (kids (.1 ent)))
       (if (== tag 0) (tup true (list I 0) $4)
-        (if (== tag 1) (tup true (list I 1 2) $4)
+        (if (== tag 1) (tup true (list I 2 4) $4)
           (if (== tag 2)
             (if (== (.0 $3) false) (tup false (list I) $4)
               (let ((lo (.1 $3))
                     (hi (.2 $3))
                     (cnt (@i128_add (@i128_sub (@i128_from_i64 hi) (@i128_from_i64 lo)) (tup 0 1))))
                 (if (& (@i128_ge cnt (tup 0 1)) (@i128_le cnt (tup 0 128)))
-                  (let ((ar (@alloc_i64_range_loop lo hi $4 (list I))))
+                  (let ((ar (@alloc_i64_range_loop lo hi $4 (list I) $2)))
                     (tup true (.0 ar) (.1 ar)))
                   (tup false (list I) $4))))
             (if (& (== tag 16) (<= (list_len kids) 4))
@@ -5638,7 +5102,7 @@ fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt)->(* B [I] VmSt) ~ (clamp $0
                   (let ((ar (@alloc_tup_rows (.1 tr) 0 (.2 tr) (list I))))
                     (tup true (.0 ar) (.1 ar)))))
               (if (== tag 17)
-                (@exact_dom_sum_loop (- $0 1) $1 kids 0 (list I) $4)
+                (@exact_dom_sum_loop (- $0 1) $1 kids 0 (list I) $4 $2)
                 (tup false (list I) $4))))))))
 
 fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt)->(* B I [[I]] VmSt) ~ (clamp (- (list_len $1) $3) 0 1000):
@@ -5829,7 +5293,7 @@ fn gen_map_plain(I [TypeEnt] I I I I [I] I VmSt [(* I I)])->(* [(* I I)] I VmSt)
   (if (| (<= $0 0) (>= $5 $4)) (tup $9 $7 $8)
     (let ((gk (@gen_value_for_type (- $0 1) $1 $2 (tup false 0 0) $6 $7 $8))
           (gv (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $6 (.1 gk) (.2 gk)))
-          (nps (@vm_map_put_loop (.0 (.2 gv)) $9 0 (.0 gk) (.0 gv) false (list (* I I)))))
+          (nps (@vm_map_put_pairs (.0 (.2 gv)) $9 (.0 gk) (.0 gv))))
       (@gen_map_plain (- $0 1) $1 $2 $3 $4 (+ $5 1) $6 (.1 gv) (.2 gv) nps)))
 
 fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp $0 0 8192):
@@ -5840,8 +5304,8 @@ fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp
       (case tag
         (0 (tup 0 $5 $6))
         (1 (let ((nx (@sm64_next $5))
-                 (ab (@vm_alloc_bool $6 (== (band (.0 nx) 1) 1))))
-             (tup (.0 ab) (.1 nx) (.1 ab))))
+                 (b (== (band (.0 nx) 1) 1)))
+             (tup (if b 4 2) (.1 nx) $6)))
         (2 (let ((lo (if (.0 $3) (.1 $3) -9223372036854775808))
                  (hi (if (.0 $3) (.2 $3) 9223372036854775807))
                  (n1 (@sm64_next $5))
@@ -5851,18 +5315,18 @@ fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp
                      (idx (@u64_mod_pos (.0 n2) clen))
                      (c (get_or $4 idx 0)))
                  (if (& (>= c lo) (<= c hi))
-                   (let ((av (@vm_alloc_i64 $6 c)))
+                   (let ((av (@vm_alloc_i64 $6 c $2)))
                      (tup (.0 av) (.1 n2) (.1 av)))
                    (let ((rr (@sm64_range (.1 n2) lo hi))
-                         (av (@vm_alloc_i64 $6 (.0 rr))))
+                         (av (@vm_alloc_i64 $6 (.0 rr) $2)))
                      (tup (.0 av) (.1 rr) (.1 av)))))
                (let ((rr (@sm64_range (.1 n1) lo hi))
-                     (av (@vm_alloc_i64 $6 (.0 rr))))
+                     (av (@vm_alloc_i64 $6 (.0 rr) $2)))
                  (tup (.0 av) (.1 rr) (.1 av))))))
         (4 (let ((nx (@sm64_next $5))
                  (ix (@u64_mod_pos (.0 nx) 5))
                  (s (case ix (0 "") (1 "a") (2 "baifai") (3 "0") (_ "utf8-✓")))
-                 (as (@vm_alloc_str $6 s)))
+                 (as (@vm_alloc_str $6 s $2)))
              (tup (.0 as) (.1 nx) (.1 as))))
         (3 (let ((nx (@sm64_next $5))
                  (ix (@u64_mod_pos (.0 nx) 4))
@@ -5871,7 +5335,7 @@ fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp
                        (1 (@byte1 0))
                        (2 (@byte1 255))
                        (_ (u8_list_to_bytes (list I 222 173 190 239)))))
-                 (ab (@vm_alloc_bytes $6 bs)))
+                 (ab (@vm_alloc_bytes $6 bs $2)))
              (tup (.0 ab) (.1 nx) (.1 ab))))
         (16 (let ((gt (@gen_tup_plain (- $0 1) $1 kids 0 $4 $5 $6 (list I)))
                   (at (@vm_alloc_tup (.2 gt) (.0 gt))))
@@ -5879,17 +5343,17 @@ fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp
         (17 (let ((nx (@sm64_next $5))
                   (vt (@u64_mod_pos (.0 nx) (list_len kids)))
                   (gp (@gen_value_for_type (- $0 1) $1 (get_or kids vt 0) (tup false 0 0) $4 (.1 nx) $6))
-                  (as (@vm_alloc_sum (.2 gp) vt (.0 gp))))
+                  (as (@vm_alloc_sum (.2 gp) vt (.0 gp) $2)))
               (tup (.0 as) (.1 gp) (.1 as))))
         (18 (let ((nx (@sm64_next $5))
                   (ln (@u64_mod_pos (.0 nx) 4))
                   (gl (@gen_list_plain (- $0 1) $1 (get_or kids 0 0) ln 0 $4 (.1 nx) $6 (list I)))
-                  (al (@vm_alloc_list (.2 gl) (.0 gl))))
+                  (al (@vm_alloc_list (.2 gl) (.0 gl) (get_or kids 0 0) $2)))
               (tup (.0 al) (.1 gl) (.1 al))))
         (19 (let ((nx (@sm64_next $5))
                   (ln (@u64_mod_pos (.0 nx) 4))
                   (gm (@gen_map_plain (- $0 1) $1 (get_or kids 0 0) (get_or kids 1 0) ln 0 $4 (.1 nx) $6 (list (* I I))))
-                  (am (@vm_alloc_map (.2 gm) (.0 gm))))
+                  (am (@vm_alloc_map (.2 gm) (.0 gm) (get_or kids 0 0) (get_or kids 1 0) $2)))
               (tup (.0 am) (.1 gm) (.1 am))))
         (_ (tup 0 $5 $6)))))
 
@@ -5920,7 +5384,7 @@ fn gen_value_with_bt(I [TypeEnt] [BoundNode] I I [I] I VmSt)->(* I I VmSt) ~ (cl
             (let ((nx (@sm64_next $6))
                   (ln (@u64_mod_pos (.0 nx) 4))
                   (gl (@gen_list_bt (- $0 1) $1 $2 (get_or kids 0 0) (get_or (.4 bn) 0 0) ln 0 $5 (.1 nx) $7 (list I)))
-                  (al (@vm_alloc_list (.2 gl) (.0 gl))))
+                  (al (@vm_alloc_list (.2 gl) (.0 gl) (get_or kids 0 0) $3)))
               (tup (.0 al) (.1 gl) (.1 al)))
             (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $5 $6 $7))))))
 
@@ -5929,85 +5393,79 @@ fn gen_args_row([TypeEnt] [BoundNode] [I] [I] I [I] I VmSt [I])->(* [I] I VmSt) 
     (let ((g (@gen_value_with_bt 2048 $0 $1 (get_or $2 $4 0) (get_or $3 $4 0) $5 $6 $7)))
       (@gen_args_row $0 $1 $2 $3 (+ $4 1) $5 (.1 g) (.2 g) (list_push $8 (.0 g)))))
 
-fn sweep_1p_consts([I] I I I VmSt [[I]])->(* [[I]] VmSt) ~ (clamp (- (list_len $0) $1) 0 10000):
-  (if (>= $1 (list_len $0)) (tup $5 $4)
+; constants between $2 and $3, then the small numbers between them
+fn sweep_consts([I] I I I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 10000):
+  (if (>= $1 (list_len $0)) $4
     (let ((c (get_or $0 $1 0)))
-      (if (& (>= c $2) (<= c $3))
-        (let ((av (@vm_alloc_i64 $4 c)))
-          (@sweep_1p_consts $0 (+ $1 1) $2 $3 (.1 av) (list_push $5 (list I (.0 av)))))
-        (@sweep_1p_consts $0 (+ $1 1) $2 $3 $4 $5))))
+      (@sweep_consts $0 (+ $1 1) $2 $3 (if (& (>= c $2) (<= c $3)) (list_push $4 c) $4))))
 
-fn sweep_1p_small(I I I VmSt [[I]])->(* [[I]] VmSt) ~ (clamp (- 31 $0) 0 32):
-  (if (> $0 30) (tup $4 $3)
-    (if (& (>= $0 $1) (<= $0 $2))
-      (let ((av (@vm_alloc_i64 $3 $0)))
-        (@sweep_1p_small (+ $0 1) $1 $2 (.1 av) (list_push $4 (list I (.0 av)))))
-      (@sweep_1p_small (+ $0 1) $1 $2 $3 $4)))
+fn sweep_small(I I I [I])->[I] ~ (clamp (- 31 $0) 0 32):
+  (if (> $0 30) $3
+    (@sweep_small (+ $0 1) $1 $2 (if (& (>= $0 $1) (<= $0 $2)) (list_push $3 $0) $3)))
 
-fn gen_prng_candidates([TypeEnt] [BoundNode] [I] [I] [I] I I VmSt [[I]])->(* [[I]] VmSt) ~ (clamp (- $5 (list_len $8)) 0 100000):
-  (if (>= (list_len $8) $5) (tup $8 $7)
-    (let ((gr (@gen_args_row $0 $1 $2 $3 0 $4 $6 $7 (list I))))
-      (@gen_prng_candidates $0 $1 $2 $3 $4 $5 (.1 gr) (.2 gr) (list_push $8 (.0 gr)))))
+fn no_diag()->Diag:(@mk_diag "" "")
 
-fn make_refuted_cert([VmVal] [I] S S)->Cert:
-  (tup 2 0 $2 (@vm_args_to_json $0 $1) $3)
+; a certificate without a counterexample
+fn cert(I I S)->Cert:(tup $0 $1 $2 "[]" (@no_diag))
 
-; Replay finite grid (`ExhaustedAll` / `PassedSample` / `Refuted`):
-; Outcome tuple: `(kind, count, cert)` where `0=ExhaustedAll, 1=PassedSample, 2=Refuted`
-fn eval_exhaustive_grid(ModRec NodeRec [[I]] I [VmVal] I I B)->(* I I Cert) ~ (clamp (- (list_len $2) $3) 0 10000):
-  (if (>= $3 (list_len $2))
-    (tup (if $7 1 0) $6 (tup 1 $6 "native-adversary" "[]" ""))
-    (let ((args (get_or $2 $3 (list I)))
-          (res (@vm_eval_fn_for_verify $0 $1 args $4 $5 128))
-          (rk (.0 res)))
-      (if (== rk 0)
-        (@eval_exhaustive_grid $0 $1 $2 (+ $3 1) $4 $5 $6 $7)
-        (if (== rk 1)
-          (@eval_exhaustive_grid $0 $1 $2 (+ $3 1) $4 $5 (+ $6 1) $7)
-          (if (& (== (.1 res) "E_RESOURCE") (== (band (.4 $1) 1) 0))
-            (@eval_exhaustive_grid $0 $1 $2 (+ $3 1) $4 $5 $6 true)
-            (tup 2 $6 (@make_refuted_cert $4 args (.1 res) (.2 res))))))))
+; The function $2 fails on the arguments $3, which are in the machine $1, with at most $4 steps: once more, for the full description.
+fn refuted_cert(Search VmSt Bytes [I] I)->Cert:
+  (let ((cex (@search_args_json $1 $3))
+        (d (.1 (@search_eval $0 $1 $2 $3 $4 true))))
+    (tup 2 0 (.0 d) cex (@diag_with_detail (@diag_with_detail d "counterexample" cex) "verification" "\"refuted\"")))
 
-fn eval_fuzzer_candidates(ModRec NodeRec [[I]] I [VmVal] I I)->(* I I Cert) ~ (clamp (- (list_len $2) $3) 0 100000):
-  (if (>= $3 (list_len $2))
-    (tup 1 $6 (tup 1 $6 "native-adversary" "[]" ""))
-    (let ((args (get_or $2 $3 (list I)))
-          (res (@vm_eval_fn_for_verify $0 $1 args $4 $5 128))
-          (rk (.0 res)))
-      (if (== rk 0)
-        (@eval_fuzzer_candidates $0 $1 $2 (+ $3 1) $4 $5 $6)
-        (if (== rk 1)
-          (@eval_fuzzer_candidates $0 $1 $2 (+ $3 1) $4 $5 (+ $6 1))
-          (if (& (== (.1 res) "E_RESOURCE") (== (band (.4 $1) 1) 0))
-            (@eval_fuzzer_candidates $0 $1 $2 (+ $3 1) $4 $5 $6)
-            (tup 2 $6 (@make_refuted_cert $4 args (.1 res) (.2 res))))))))
+; A resource limit leaves an input undecided, unless the function may diverge.
+fn undecided(NodeRec Diag)->B:(& (== (.0 $1) "E_RESOURCE") (== (band (.4 $0) 1) 0))
 
+; Outcome: (kind, inputs admitted by the precondition, cert) where 0=every input was tried, 1=a sample was tried, 2=refuted
+; $2: the machine that holds the inputs, $3: the inputs, $4: the next one, $5: most steps for each, $6: admitted so far, $7: was one undecided?
+fn eval_exhaustive_grid(Search NodeRec VmSt [[I]] I I I B)->(* I I Cert) ~ (clamp (- (list_len $3) $4) 0 10000):
+  (if (>= $4 (list_len $3)) (tup (if $7 1 0) $6 (@cert 1 $6 ""))
+    (let ((args (get_or $3 $4 (list I)))
+          (res (@search_eval $0 $2 (.0 $1) args $5 false))
+          (k (.0 res)))
+      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $6 (@refuted_cert $0 $2 (.0 $1) args $5))
+        (@eval_exhaustive_grid $0 $1 $2 $3 (+ $4 1) $5 (if (== k 1) (+ $6 1) $6) (| $7 (== k 2))))))
+
+; What inputs are drawn from: (types, bound trees, parameter types, bound tree of each parameter, constants)
+type Pool = (* [TypeEnt] [BoundNode] [I] [I] [I])
+
+; Input $4 of $5: first the numbers $3 for a single parameter, then drawn with the random state $6. Each is made when its turn comes
+; and starts from a machine that has run nothing, so only one is in memory. $7: most steps for each, $8: admitted so far
+fn eval_samples(Search NodeRec Pool [I] I I I I I)->(* I I Cert) ~ (clamp (- $5 $4) 0 9223372036854775807):
+  (if (>= $4 $5) (tup 1 $8 (@cert 1 $8 ""))
+    (let ((g (if (< $4 (list_len $3))
+               (let ((v (@vm_alloc_i64 (.3 $0) (get_or $3 $4 0) (get_or (.2 $2) 0 0)))) (tup (list I (.0 v)) $6 (.1 v)))
+               (@gen_args_row (.0 $2) (.1 $2) (.2 $2) (.3 $2) 0 (.4 $2) $6 (.3 $0) (list I))))
+          (res (@search_eval $0 (.2 g) (.0 $1) (.0 g) $7 false))
+          (k (.0 res)))
+      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $8 (@refuted_cert $0 (.2 g) (.0 $1) (.0 g) $7))
+        (@eval_samples $0 $1 $2 $3 (+ $4 1) $5 (.1 g) $7 (if (== k 1) (+ $8 1) $8)))))
+
+; the types and the function's parameter types as the machine numbers them
+fn search_types(ModRec)->[TypeEnt]:(.1 (.3 (.7 $0)))
+fn search_params(ModRec NodeRec)->[I]:(.2 (@get_map_node (.3 (.0 (.7 $0))) (.0 $1)))
+
+; $2: bounds of the parameters, $3: how many inputs, $4: most steps for each, $5: also use the bounds inside tuples and lists
 fn run_adversarial_search(ModRec NodeRec [(* B I I)] I I B)->(* I I Cert):
-  (let ((st0 (@vm_st_init (@vm_arena_init) $4 128))
-        (fa (@check_finite_axes (.1 $0) (.2 $1) $2 0 1 (list [I]) st0)))
+  (let ((sr (.7 $0))
+        (ps (@search_params $0 $1))
+        (fa (@check_finite_axes (@search_types $0) ps $2 0 1 (list [I]) (.3 sr))))
     (if (.0 fa)
-      (let ((grid (@build_axes_grid (.2 fa) 0 (list [I] (list I)))))
-        (@eval_exhaustive_grid $0 $1 grid 0 (.0 (.3 fa)) $4 0 false))
+      (@eval_exhaustive_grid sr $1 (.3 fa) (@build_axes_grid (.2 fa) 0 (list [I] (list I))) 0 $4 0 false)
       (let ((bt_info (if $5
                        (@extract_nested_fuzzer_bounds $0 $1 $2)
                        (@bn_fallback_trees $2 0 (@bn_init) (list I))))
-            (tree_ids (.0 bt_info))
-            (bn_ar (.1 bt_info))
-            (cset0 (@collect_i64_constants_set $1))
-            (cset1 (@bn_collect_list_endpoints 2048 bn_ar tree_ids 0 cset0))
-            (consts (map_keys cset1))
-            (st1 (@vm_st_init (@vm_arena_init) $4 128))
-            (init_cands
+            (consts (map_keys (@bn_collect_list_endpoints 2048 (.1 bt_info) (.0 bt_info) 0 (@collect_i64_constants_set $1))))
+            (sweep
               (if (== (.2 $1) (list I 2))
                 (let ((b0 (get_or $2 0 (tup false 0 0)))
                       (lo (if (.0 b0) (.1 b0) -9223372036854775808))
-                      (hi (if (.0 b0) (.2 b0) 9223372036854775807))
-                      (sw1 (@sweep_1p_consts consts 0 lo hi st1 (list [I]))))
-                  (@sweep_1p_small 0 lo hi (.1 sw1) (.0 sw1)))
-                (tup (list [I]) st1)))
-            (seed (@node_seed_u64 (.0 $1)))
-            (gen_c (@gen_prng_candidates (.1 $0) bn_ar (.2 $1) tree_ids consts $3 seed (.1 init_cands) (.0 init_cands))))
-        (@eval_fuzzer_candidates $0 $1 (.0 gen_c) 0 (.0 (.1 gen_c)) $4 0))))
+                      (hi (if (.0 b0) (.2 b0) 9223372036854775807)))
+                  (@sweep_small 0 lo hi (@sweep_consts consts 0 lo hi (list I))))
+                (list I)))
+            (n (list_len sweep)))
+        (@eval_samples sr $1 (tup (@search_types $0) (.1 bt_info) ps (.0 bt_info) consts) sweep 0 (if (> n $3) n $3) (@node_seed_u64 (.0 $1)) $4 0))))
 
 ; 8B. Tier-2 Canonical SMT-LIB 2.6 (`QF_BV`) Query Lowering & Model Replay (`src/verify.rs:2371-2912`)
 fn bv64_hex_loop(I I S)->S ~ (clamp (- 16 $1) 0 16):
@@ -6428,7 +5886,7 @@ fn parse_smt_bv64(S)->(* B I):
             (if (== b1 98) (@parse_bin_u64_loop bs 2 n 0)
               (tup false 0)))))))
 
-fn parse_smt_model_loop(S [I] I VmSt [I])->(* B [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 1000):
+fn parse_smt_model_loop(S [I] I VmSt [I] I)->(* B [I] VmSt) ~ (clamp (- (list_len $1) $2) 0 1000):
   (if (>= $2 (list_len $1)) (tup true $4 $3)
     (let ((needle (@cat3 "(p_" (i64_to_str $2) " "))
           (pos (@str_find $0 needle)))
@@ -6443,18 +5901,18 @@ fn parse_smt_model_loop(S [I] I VmSt [I])->(* B [I] VmSt) ~ (clamp (- (list_len 
                   (raw_s (@trim_str (match (bytes_to_str raw_b) ((_) "") ((s) s))))
                   (ty (get_or $1 $2 -1)))
               (if (== ty 0)
-                (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 0))
+                (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 0) $5)
                 (if (== ty 1)
                   (if (== raw_s "true")
-                    (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 2))
+                    (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 4) $5)
                     (if (== raw_s "false")
-                      (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 1))
+                      (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 2) $5)
                       (tup false $4 $3)))
                   (if (== ty 2)
                     (let ((pv (@parse_smt_bv64 raw_s)))
                       (if (== (.0 pv) false) (tup false $4 $3)
-                        (let ((av (@vm_alloc_i64 $3 (.1 pv))))
-                          (@parse_smt_model_loop $0 $1 (+ $2 1) (.1 av) (list_push $4 (.0 av))))))
+                        (let ((av (@vm_alloc_i64 $3 (.1 pv) $5)))
+                          (@parse_smt_model_loop $0 $1 (+ $2 1) (.1 av) (list_push $4 (.0 av)) $5))))
                     (tup false $4 $3))))))))))
 
 fn eval_smt_outcome(ModRec NodeRec S S I)->(* B Cert):
@@ -6464,17 +5922,16 @@ fn eval_smt_outcome(ModRec NodeRec S S I)->(* B Cert):
                        (sl (match (bytes_slice bs 0 nl) ((_) (@empty_bytes)) ((x) x))))
                    (@trim_str (match (bytes_to_str sl) ((_) "") ((s) s)))))))
     (if (== first "unsat")
-      (tup true (tup 0 2 (str_concat "smt2:" $2) "[]" ""))
+      (tup true (@cert 0 2 (str_concat "smt2:" $2)))
       (if (== first "sat")
-        (let ((st0 (@vm_st_init (@vm_arena_init) $4 128))
-              (pm (@parse_smt_model_loop $3 (.2 $1) 0 st0 (list I))))
-          (if (== (.0 pm) false) (tup false (tup 1 0 "" "[]" ""))
-            (let ((ar (.0 (.2 pm)))
-                  (ev (@vm_eval_fn_for_verify $0 $1 (.1 pm) ar $4 128)))
+        (let ((sr (.7 $0))
+              (pm (@parse_smt_model_loop $3 (.2 $1) 0 (.3 sr) (list I) (.2 (.1 sr)))))
+          (if (== (.0 pm) false) (tup false (@cert 1 0 ""))
+            (let ((ev (@search_eval sr (.2 pm) (.0 $1) (.1 pm) $4 false)))
               (if (== (.0 ev) 2)
-                (tup true (@make_refuted_cert ar (.1 pm) (.1 ev) (.2 ev)))
-                (tup false (tup 1 0 "" "[]" ""))))))
-        (tup false (tup 1 0 "" "[]" "")))))
+                (tup true (@refuted_cert sr (.2 pm) (.0 $1) (.1 pm) $4))
+                (tup false (@cert 1 0 ""))))))
+        (tup false (@cert 1 0 "")))))
 
 ; ============================================================================
 ; 9. Module Verification Orchestration, Strict-Total Proof Gate, & Public API
@@ -6496,7 +5953,8 @@ fn strict_total_tactics([S])->{S B}:
 
 ; A contract that admits no input is a mistake in the contract. Nothing was proven.
 fn pre_unsat_cert()->Cert:
-  (tup 2 0 "E_PRE_UNSAT" "[]" "no input satisfies the precondition, so there is nothing to prove")
+  (tup 2 0 "E_PRE_UNSAT" "[]"
+    (@diag_with_detail (@mk_diag "E_PRE_UNSAT" "no input satisfies the precondition, so there is nothing to prove") "verification" "\"refuted\""))
 
 ; Runs the deductive tactics in order of cost and returns the verdict with the tactic behind it.
 ; Exhausting a finite domain (`$3`) is exact, so only the structural tactic runs for one.
@@ -6509,7 +5967,7 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
           (let ((p_tup (if (get_or $2 "tactic.tuple_scalarize" false) (@try_prove_with_tuple_scalarize $0 $1) 0)))
             (if (!= p_tup 0) (tup p_tup "native-dbm-zone+tactic.tuple_scalarize")
               (let ((has_adt (get_or $2 "tactic.adt_scalarize" false))
-                    (p_adt (if (| has_adt (get_or $2 "tactic.opaque_equality" false))
+                    (p_adt (if has_adt
                              (@try_prove_with_adt_cfg_scalarizer_ext $0 $1 false true) 0)))
                 (if (!= p_adt 0) (tup p_adt "native-dbm-zone+tactic.adt_scalarize")
                   (if (if has_adt (@try_prove_by_total_ssa_composition $0 $1) false)
@@ -6523,8 +5981,7 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
 
 fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
   (let ((pbounds (@extract_pre_intervals $1))
-        (st_tmp (@vm_st_init (@vm_arena_init) 1000 16))
-        (fa (@check_finite_axes (.1 $0) (.2 $1) pbounds 0 1 (list [I]) st_tmp))
+        (fa (@check_finite_axes (@search_types $0) (@search_params $0 $1) pbounds 0 1 (list [I]) (.3 (.7 $0))))
         (ded (@deductive_proof $0 $1 $5 (.0 fa)))
         (has_tbs (get_or $5 "tactic.tuple_bound_sampling" false)))
     (if (== (.0 ded) 2) (@pre_unsat_cert)
@@ -6532,38 +5989,40 @@ fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
         ; The tactics and the VM are separate implementations. A concrete failure overrules a
         ; proof, so a mistake in a tactic can't certify a program that traps.
         (let ((chk (@run_adversarial_search $0 $1 pbounds (if (< $3 256) $3 256) (if (< $4 500) $4 500) has_tbs)))
-          (if (& (== (.0 chk) 2) (!= (.2 (.2 chk)) "E_RESOURCE")) (.2 chk)
-            (tup 0 1 (.1 ded) "[]" "")))
+          (if (& (== (.0 chk) 2) (!= (.2 (.2 chk)) "E_RESOURCE"))
+            (let ((c (.2 chk)))
+              (tup 2 0 (.2 c) (.3 c) (@diag_with_detail (.4 c) "overruled_proof" (@json_str (.1 ded)))))
+            (@cert 0 1 (.1 ded))))
         (let ((adv (@run_adversarial_search $0 $1 pbounds $3 $4 has_tbs))
               (admits_none (& (.0 (.7 $1)) (== (.1 adv) 0))))
           (if (== (.0 adv) 2) (.2 adv)
             (if (== (.0 adv) 0)
               (if admits_none (@pre_unsat_cert)
-                (tup 0 1 (@cat3 "native-exhaustive(" (i64_to_str (.1 adv)) ")") "[]" ""))
+                (@cert 0 1 (@cat3 "native-exhaustive(" (i64_to_str (.1 adv)) ")")))
               (let ((late (@try_prove_with_dbm $1)))
-                (if (== late 1) (tup 0 1 "native-dbm-zone" "[]" "")
+                (if (== late 1) (@cert 0 1 "native-dbm-zone")
                   (if (== late 2) (@pre_unsat_cert)
                     (let ((nh (@bytes_to_hex (.0 $1)))
                           (smt_try
                             (if (.0 $2)
                               (match (map_get $7 nh)
-                                ((_) (tup false (tup 1 0 "" "[]" "")))
+                                ((_) (tup false (@cert 1 0 "")))
                                 ((sout) (@eval_smt_outcome $0 $1 $6 sout $4)))
-                              (tup false (tup 1 0 "" "[]" "")))))
+                              (tup false (@cert 1 0 "")))))
                       ; `unsat` also covers a precondition that excludes every input. Accept the
                       ; proof only if the search found an input that the precondition admits.
                       (if (& (.0 smt_try) (! (& (== (.0 (.1 smt_try)) 0) admits_none))) (.1 smt_try)
                         (let ((slbl (if has_tbs
                                       "native-adversary+tactic.tuple_bound_sampling"
                                       "native-adversary")))
-                          (tup 1 (.1 adv) slbl "[]" "")))))))))))))
+                          (@cert 1 (.1 adv) slbl)))))))))))))
 
 ; Topological SCC ordering over verifiable `fn` nodes (`src/verify.rs:118-148`)
 fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) $3
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node)))
-          (pure_io (== (band (.4 nd) 62) 0))
+          (pure_io (== (band (.4 nd) -2) 0))  ; no effect but `diverge`
           (keep (& (== (.1 nd) 0) (& pure_io (! (@node_has_holes nd))))))
       (@filter_verifiable_fns $0 (+ $1 1) $2 (if keep (list_push $3 nid) $3))))
 
@@ -6600,12 +6059,12 @@ fn verify_ordered_fns([Bytes] I ModRec I I {S B} S {S S} {Bytes (* Cert B)})->(*
           (smt (@emit_smt2_for_node $2 nd))
           (ct (@verify_single_fn $2 nd smt $3 $4 $5 $6 $7))
           (certs1 (map_put (.5 $2) nid ct))
-          (mod1 (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $2) certs1 false))
+          (mod1 (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $2) certs1 false (.7 $2)))
           (rmap1 (map_put $8 nid (tup ct (.0 smt)))))
       (@verify_ordered_fns $0 (+ $1 1) mod1 $3 $4 $5 $6 $7 rmap1)))
 
 fn run_module_verification(ModRec I I {S B} S {S S})->(* ModRec {Bytes (* Cert B)}):
-  (let ((m_clean (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (map_new Bytes Cert) false))
+  (let ((m_clean (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (map_new Bytes Cert) false (.7 $0)))
         (vids (@filter_verifiable_fns (map_keys (.3 m_clean)) 0 (.3 m_clean) (list Bytes)))
         (imap (@build_id_idx_map vids 0 (map_new Bytes I)))
         (edges (@build_fn_edges vids 0 (.3 m_clean) imap (list [I])))
@@ -6630,10 +6089,10 @@ fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(*
           (nh (@bytes_to_hex nid))
           (pa (@primary_alias $3 nid))
           (al_kv (if (.0 pa) (@cat3 ",\"alias\":" (@json_str (.1 pa)) "") ""))
-          (ent (get_or $2 nid (tup (tup 1 0 "native-adversary" "[]" "") false)))
+          (ent (get_or $2 nid (tup (@cert 1 0 "native-adversary") false)))
           (ct (.0 ent))
           (smt_ok (.1 ent))
-          (cjs (@cert_to_json ct nid $3))
+          (cjs (@cert_to_json ct))
           (rjs (@cat5 "{\"node_id\":" (@json_str nh) al_kv
                  ",\"certificate\":" (@cat4 cjs ",\"smt2_available\":" (if smt_ok "true" "false") "}")))
           (st (.0 ct))
@@ -6641,13 +6100,12 @@ fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(*
           (nb (+ $6 (if (== st 1) 1 0)))
           (nr (+ $7 (if (== st 2) 1 0)))
           (diags1 (if (== st 2)
-                    (let ((det (@cat5 "{\"counterexample\":" (.3 ct)
-                                 ",\"underlying_code\":" (@json_str (.2 ct))
-                                 ",\"verification\":\"refuted\"}")))
+                    (let ((d (.4 ct)))
                       (list_push $8
-                        (if (== (.2 ct) "E_PRE_UNSAT")
-                          (@make_diag_json "E_PRE_UNSAT" (.4 ct) nid $3 "{\"verification\":\"refuted\"}")
-                          (@make_diag_json "E_COUNTEREXAMPLE" (.4 ct) nid $3 det))))
+                        (@diag_to_json
+                          (if (== (.2 ct) "E_PRE_UNSAT")
+                            (@diag_with_node d nh (if (.0 pa) (.1 pa) ""))
+                            (tup "E_COUNTEREXAMPLE" (.1 d) (.2 d) (.3 d) (.4 d) (.5 d) (map_put (.6 d) "underlying_code" (@json_str (.2 ct))))))))
                     $8)))
       (@format_node_reports $0 (+ $1 1) $2 $3 (list_push $4 rjs) np nb nr diags1)))
 
@@ -6664,44 +6122,42 @@ fn strict_scan_pre_diags([Bytes] I {Bytes NodeRec} {S Bytes} [S] I)->(* [S] I) ~
           (d2 (if (!= (band (.4 nd) 1) 0)
                 (list_push d1 (@make_diag_json "E_TOTAL_DIVERGE_FORBIDDEN"
                                 "strict total mode forbids 'diverge' effect; all functions and tests must be provably terminating" nid $3 ""))
-                d1))
-          (d3 (if (& (== (.1 nd) 0) (!= (band (.4 nd) 62) 0))
-                (list_push d2 (@make_diag_json "E_TOTAL_UNPROVEN_EFFECT_FN"
-                                "strict total mode forbids host I/O effects on functions" nid $3 ""))
-                d2)))
-      (@strict_scan_pre_diags $0 (+ $1 1) $2 $3 d3 nfn)))
+                d1)))
+      (@strict_scan_pre_diags $0 (+ $1 1) $2 $3 d2 nfn)))
 
-fn strict_check_all_fns_proven([Bytes] I {Bytes NodeRec} {Bytes Cert} {S Bytes} I [S])->(* I [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
-  (if (>= $1 (list_len $0)) (tup $5 $6)
+; Every pure function needs a proof, and one that touches the outside needs a proof that nothing but the outside can fail.
+; Returns (pure functions proven, others proven, diagnostics).
+fn strict_check_all_fns_proven([Bytes] I ModRec I I [S])->(* I I [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (if (>= $1 (list_len $0)) (tup $3 $4 $5)
+    (let ((nid (get_or $0 $1 (@empty_bytes)))
+          (nd (get_or (.3 $2) nid (@default_node)))
+          (al (.4 $2)))
+      (if (!= (.1 nd) 0)
+        (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 $5)
+        (if (== (.4 nd) 0)
+          (let ((ct (get_or (.5 $2) nid (@cert 3 0 "")))
+                (st (.0 ct))
+                (got (if (== st 1)
+                       (@cat5 "Some(BoundedPass { cases_tested: " (i64_to_str (.1 ct)) ", unroll_depth: 1, solver: " (@json_str (.2 ct)) " })")
+                       "None")))
+            (@strict_check_all_fns_proven $0 (+ $1 1) $2 (if (== st 0) (+ $3 1) $3) $4
+              (if (| (== st 0) (== st 2)) $5
+                (list_push $5 (@make_diag_json "E_TOTAL_UNPROVEN"
+                                (@cat3 "strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got " got ")") nid al "")))))
+          (let ((p (@try_prove_with_adt_cfg_scalarizer_ext $2 nd true true)))
+            (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 (if (== p 1) (+ $4 1) $4)
+              (if (== p 1) $5
+                (list_push $5
+                  (if (== p 2)
+                    (@make_diag_json "E_PRE_UNSAT" "no input satisfies the precondition, so there is nothing to prove" nid al "")
+                    (@make_diag_json "E_TOTAL_UNPROVEN_EFFECT_FN"
+                      "strict total mode could not prove effectful function free of arithmetic/contract traps" nid al ""))))))))))
+
+fn pure_tests([Bytes] I {Bytes NodeRec} {Bytes B})->{Bytes B} ~ (clamp (- (list_len $0) $1) 0 100000):
+  (if (>= $1 (list_len $0)) $3
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $2 nid (@default_node))))
-      (if (!= (.1 nd) 0)
-        (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 $5 $6)
-        (match (map_get $3 nid)
-          ((_)
-            (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 $5
-              (list_push $6 (@make_diag_json "E_TOTAL_UNPROVEN"
-                              "strict total mode requires deductive Proven certificate on every function" nid $4 ""))))
-          ((ct)
-            (if (== (.0 ct) 0)
-              (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 (+ $5 1) $6)
-              (if (== (.0 ct) 2)
-                (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 $5 $6)
-                (@strict_check_all_fns_proven $0 (+ $1 1) $2 $3 $4 $5
-                  (list_push $6 (@make_diag_json "E_TOTAL_UNPROVEN"
-                                  "strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs" nid $4 ""))))))))))
-
-fn strict_run_pure_tests([Bytes] I ModRec I [S])->(* I [S]) ~ (clamp (- (list_len $0) $1) 0 100000):
-  (if (>= $1 (list_len $0)) (tup $3 $4)
-    (let ((nid (get_or $0 $1 (@empty_bytes)))
-          (nd (get_or (.3 $2) nid (@default_node))))
-      (if (! (& (== (.1 nd) 1) (== (.4 nd) 0)))
-        (@strict_run_pure_tests $0 (+ $1 1) $2 $3 $4)
-        (let ((tr (@vm_run_pure_test $2 nd 10000000)))
-          (if (.0 tr)
-            (@strict_run_pure_tests $0 (+ $1 1) $2 (+ $3 1) $4)
-            (@strict_run_pure_tests $0 (+ $1 1) $2 $3
-              (list_push $4 (@make_diag_json (.2 tr) (.3 tr) nid (.4 $2) ""))))))))
+      (@pure_tests $0 (+ $1 1) $2 (if (& (== (.1 nd) 1) (== (.4 nd) 0)) (map_put $3 nid true) $3))))
 
 fn split_err_code_msg(S)->(* S S):
   (let ((pos (@str_find $0 ": ")))
@@ -6717,7 +6173,7 @@ fn decode_err_report_json(S)->S:
         (dj (@make_diag_json (.0 cm) (.1 cm) (@empty_bytes) (map_new S Bytes) "")))
     (@cat3 "{\"passed\":false,\"success\":false,\"total_proven\":false,\"diagnostics\":[" dj "],\"reports\":[]}"))
 
-fn format_total_gate_report(B S I I I [S] [S])->S:
+fn format_total_gate_report(B S I I I I [S] [S])->S:
   (let ((bstr (if $0 "true" "false")))
     (@cat5 "{\"passed\":" bstr
       ",\"success\":" bstr
@@ -6725,9 +6181,10 @@ fn format_total_gate_report(B S I I I [S] [S])->S:
         ",\"program_id\":" (@json_str $1)
         (@cat5 ",\"total_fn_count\":" (i64_to_str $2)
           ",\"proven_pure_fn_count\":" (i64_to_str $3)
-          (@cat5 ",\"verified_effectful_fn_count\":0,\"passed_compile_time_tests\":" (i64_to_str $4)
-            ",\"reports\":[" (@join_strs $5 0 "," "")
-            (@cat3 "],\"diagnostics\":[" (@join_strs $6 0 "," "") "]}"))))))
+          (@cat3 ",\"verified_effectful_fn_count\":" (i64_to_str $4)
+            (@cat5 ",\"passed_compile_time_tests\":" (i64_to_str $5)
+              ",\"reports\":[" (@join_strs $6 0 "," "")
+              (@cat3 "],\"diagnostics\":[" (@join_strs $7 0 "," "") "]}")))))))
 
 ; Public Export 1: Strict-Total Proof Gate (`baifai build-total` / `check --strict-total`)
 ; Signature: `verify_strict_total_bf(bf_bytes: Bytes, active_tactics: [S]) -> (+ S (* Bytes S))`
@@ -6742,19 +6199,20 @@ fn verify_strict_total_bf(Bytes [S])->(+ S (* Bytes S)):
                 (nids (map_keys (.3 m0)))
                 (pre_sc (@strict_scan_pre_diags nids 0 (.3 m0) (.4 m0) (list S) 0)))
             (if (> (list_len (.0 pre_sc)) 0)
-              (err (@format_total_gate_report false pid (.1 pre_sc) 0 0 (list S) (.0 pre_sc)))
+              (err (@format_total_gate_report false pid (.1 pre_sc) 0 0 0 (list S) (.0 pre_sc)))
               (let ((tset (@strict_total_tactics $1))
                     (vr (@run_module_verification m0 1024 250000 tset "" (map_new S S)))
                     (m1 (.0 vr))
                     (rmap (.1 vr))
                     (rkeys (map_keys rmap))
                     (fr (@format_node_reports rkeys 0 rmap (.4 m1) (list S) 0 0 0 (list S)))
-                    (chk (@strict_check_all_fns_proven nids 0 (.3 m1) (.5 m1) (.4 m1) 0 (.4 fr)))
+                    (chk (@strict_check_all_fns_proven nids 0 m1 0 0 (.4 fr)))
                     (proven_cnt (.0 chk))
-                    (diags1 (.1 chk)))
+                    (io_cnt (.1 chk))
+                    (diags1 (.2 chk)))
                 (if (> (list_len diags1) 0)
-                  (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt 0 (.0 fr) diags1))
-                  (let ((tr (@strict_run_pure_tests nids 0 m1 0 diags1))
+                  (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1))
+                  (let ((tr (@search_tests (.7 m1) (@pure_tests nids 0 (.3 m1) (map_new Bytes B)) 10000000))
                         (passed_t (.0 tr))
                         (nothing (& (== (list_len (.1 tr)) 0) (& (== (.1 pre_sc) 0) (== passed_t 0))))
                         (diags2 (if nothing
@@ -6763,10 +6221,10 @@ fn verify_strict_total_bf(Bytes [S])->(+ S (* Bytes S)):
                                     (@empty_bytes) (.4 m0) ""))
                                   (.1 tr))))
                     (if (> (list_len diags2) 0)
-                      (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt passed_t (.0 fr) diags2))
-                      (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) true))
+                      (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) diags2))
+                      (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) true (.7 m1)))
                             (bf_out (@encode_bf_module m_cert))
-                            (rep (@format_total_gate_report true pid (.1 pre_sc) proven_cnt passed_t (.0 fr) (list S))))
+                            (rep (@format_total_gate_report true pid (.1 pre_sc) proven_cnt io_cnt passed_t (.0 fr) (list S))))
                         (ok (tup bf_out rep)))))))))))))
 
 ; Public Export 2: 1-arg Strict-Total Proof Gate convenience entrypoint
@@ -6792,18 +6250,12 @@ fn verify_with_smt_outcomes_bf(Bytes I I [S] S {S S})->(+ S (* Bytes S)):
                 (rmap (.1 vr))
                 (rkeys (map_keys rmap))
                 (fr (@format_node_reports rkeys 0 rmap (.4 m1) (list S) 0 0 0 (list S)))
-                (np (.1 fr))
-                (nb (.2 fr))
-                (nr (.3 fr))
-                (ok_b (== nr 0))
+                (ok_b (== (.3 fr) 0))
                 (bf_out (@encode_bf_module m1))
                 (rep (@cat5 "{\"success\":" (if ok_b "true" "false")
                        ",\"program_id\":" (@json_str pid)
-                       (@cat5 ",\"proven\":" (i64_to_str np)
-                         ",\"bounded_pass\":" (i64_to_str nb)
-                         (@cat5 ",\"refuted\":" (i64_to_str nr)
-                           ",\"reports\":[" (@join_strs (.0 fr) 0 "," "")
-                           (@cat3 "],\"diagnostics\":[" (@join_strs (.4 fr) 0 "," "") "]}"))))))
+                       (@cat3 ",\"reports\":[" (@join_strs (.0 fr) 0 "," "")
+                         (@cat3 "],\"diagnostics\":[" (@join_strs (.4 fr) 0 "," "") "]}")))))
             (ok (tup bf_out rep)))))))
 
 ; Public Export 4: Two-Tier Native Verifier (`baifai verify`)
@@ -6864,3 +6316,5 @@ test verifier_i128_sha256_and_dbm_self_check:(do
     (assert (@i128_eq (.1 bd) (@i128_from_i64 5)))
     (assert (@i128_eq (.2 bd) (@i128_from_i64 10)))
     (assert (.0 (@dbm_proves_non_zero d2 (tup 3 0) 0)))))
+
+!use "vm_host.bf" *

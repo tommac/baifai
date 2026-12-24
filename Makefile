@@ -69,6 +69,9 @@ $(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
+# the verifier runs its test inputs on the machine of vm_host
+$(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf
+$(CLI)/2/verifier.bf: $(CLI)/2/vm_host.bf
 $(CLI)/1/driver.bf: $(CLI)/1/driver.bfc $(CLI_PARTS:%=$(CLI)/1/%.bf)
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)

@@ -250,14 +250,13 @@ fn parse_i64_str(S)->(+ S I):
             (ok (w- 0 mag))))
         (@parse_u64_loop bs 0 n 0))))
 
+; how much smaller $0 is than $1, in percent with two decimals; negative when it is larger
 fn fmt_pct_100x(I I)->S:
   (if (<= $1 0) "0.0"
-    (let ((rem (if (>= $0 $1) 0 (- $1 $0)))
-          (scaled (/ (w* rem 10000) $1))
-          (whole (/ scaled 100))
-          (frac (% scaled 100))
-          ( pad (if (< frac 10) "0" "")))
-      (@cat4 (i64_to_str whole) "." pad (i64_to_str frac))))
+    (let ((d (- $1 $0))
+          (scaled (/ (w* (if (< d 0) (- 0 d) d) 10000) $1))
+          (frac (% scaled 100)))
+      (@cat5 (if (& (< d 0) (> scaled 0)) "-" "") (i64_to_str (/ scaled 100)) "." (if (< frac 10) "0" "") (i64_to_str frac))))
 
 ; ============================================================================
 ; 2. JSON Parser, Manipulator & Compact / Pretty Serializer (`JNode`)
@@ -608,6 +607,16 @@ fn wrap_err_report(S S)->S:
         (@cat3 "{\"diagnostics\":" t ",\"success\":false}")
         (@cat3 "{\"diagnostics\":[" (@mk_diag_from_err t $1) "],\"success\":false}"))))
 
+; the report on a source $0 that cannot be read as a module: a check that found nothing in $1 but the error
+fn refused_source(S S)->S:
+  (@json_obj_set_raw
+    (@json_obj_set_raw
+      (@json_obj_set_raw
+        (@json_obj_set_raw (@wrap_err_report $0 "E_COMPACT_SYNTAX") "cache" "{\"hits\":0,\"invalidated\":0,\"misses\":0}")
+        "holes" "[]")
+      "source" (@json_quote $1))
+    "status" "\"invalid\"")
+
 fn format_human_diags_loop([JNode] [I] I S)->S ~ (clamp (- (list_len $1) $2) 0 10000):
   (if (>= $2 (list_len $1)) $3
     (let ((did (get_or $1 $2 0))
@@ -652,11 +661,6 @@ fn read_exe_path()->S eff(fs.read):
   (match (fs_read "@exe:")
     ((_) "target/release/baifai")
     ((b) (match (bytes_to_str b) ((_) "target/release/baifai") ((s) s))))
-
-fn read_cwd()->S eff(fs.read):
-  (match (fs_read "@cwd:")
-    ((_) ".")
-    ((b) (match (bytes_to_str b) ((_) ".") ((s) s))))
 
 fn list_dir(S)->[S] eff(fs.read):
   (match (fs_read (str_concat "@dir:" $0))
@@ -882,6 +886,9 @@ fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read n
                    ((_) (err (+ S S) (@mk_diag_json "E_WIRE" "source is not valid UTF-8")))
                    ((s) (ok (+ S S) s)))))
         (trimmed (@str_trim src_str))
+        (_ (try (if (@str_starts_with trimmed "!brief")
+                  (err (+ S U) (@mk_diag_json "E_UNAVAILABLE" "`!brief` sources are not available in this program"))
+                  (ok (+ S U) unit))))
         (is_json (@str_starts_with trimmed "{"))
         (lnk (try (@load_explicit_links_loop $3 0 base_dir out_dir (map_new S Bytes) (map_new S S))))
         (imp0 (.0 lnk))
@@ -985,7 +992,7 @@ fn cmd_check([S] B B B)->CliOut eff(fs.read net):
             ((cj)
               (if (== strict false)
                 (@render_check_out cj $1 $2)
-                (match (@verify_strict_total_bf bf (list S))
+                (match (@strict_gate bf (list S))
                       ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2))
                       ((_) (@render_check_out cj $1 $2))))))))))
 
@@ -1127,7 +1134,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                     (gwires (.2 rg))
                     (tactics (.3 rg)))
                 (match (@lower_input_to_wire wire_p raw_in out_p links gwires)
-                  ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2))
+                  ((le) (@finish_err (if (@str_contains le "E_COMPACT_") (@refused_source le out_p) le) "E_COMPACT_SYNTAX" $1 $2))
                   ((lw)
                     (match (@resolve_configured_compiler)
                       ((ce) (@finish_err ce "E_IO" $1 $2))
@@ -1155,15 +1162,11 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                                      ",\"severity\":\"error\"}"))))
                                           (@finish_err ed ecode $1 $2))
                                         ; Cross-check canonical lowered wire -> guest
-                                        (let ((can_w (if (.1 lw)
-                                                       (match (@inspect_source_json raw_bf false)
-                                                         ((_) wbytes)
-                                                         ((cs) (str_to_bytes cs)))
-                                                       wbytes))
+                                        (let ((can_w (match (@inspect_source_json raw_bf false) ((_) wbytes) ((cs) (str_to_bytes cs))))
                                               (guest_j (@build_guest_report_json comp_bf can_w raw_bf c_steps k_steps true false ""))
                                               (ver_res
                                                 (if strict
-                                                  (match (@verify_strict_total_bf raw_bf tactics)
+                                                  (match (@strict_gate raw_bf tactics)
                                                         ((ve) (err (+ S (* Bytes B S)) ve))
                                                         ((vp) (ok (+ S (* Bytes B S)) (tup (.0 vp) true (.1 vp)))))
                                                   (if do_verify
@@ -1171,14 +1174,14 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                           ((ve) (err (+ S (* Bytes B S)) ve))
                                                           ((vp)
                                                             (match (@json_parse (str_to_bytes (.1 vp)))
-                                                              ((_) (ok (+ S (* Bytes B S)) (tup (.0 vp) false (.1 vp))))
+                                                              ((_) (err (+ S (* Bytes B S)) (.1 vp)))
                                                               ((vjp)
-                                                                (if (@j_bool_or (.0 vjp) (.1 vjp) "success" true)
+                                                                (if (@j_bool_or (.0 vjp) (.1 vjp) "success" false)
                                                                   (ok (+ S (* Bytes B S)) (tup (.0 vp) false (.1 vp)))
                                                                   (err (+ S (* Bytes B S)) (.1 vp)))))))
                                                     (ok (+ S (* Bytes B S)) (tup raw_bf false ""))))))
                                           (match ver_res
-                                            ((ve) (@finish_err ve "E_VERIFY" $1 $2))
+                                            ((ve) (@finish_err (@only_diagnostics ve) "E_VERIFY" $1 $2))
                                             ((vok)
                                               (let ((fin_bf (.0 vok))
                                                     (tp (.1 vok))
@@ -1206,6 +1209,16 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                       (@cat6 "ok (" st tpl "): wrote " (i64_to_str nd)
                                                              (@cat5 " node(s) to " out_p "; program " (@s_slice pid 0 12) "\n"))
                                                       ""))))))))))))))))))))))))))
+
+fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
+  (match (@verify_strict_total_bf $0 $1)
+    ((e) (err (@only_diagnostics e)))
+    ((v) (ok v)))
+
+; a build that is refused reports why, without the report of what was proven on the way
+fn only_diagnostics(S)->S:
+  (let ((d (@extract_json_field_raw $0 "diagnostics" "")))
+    (if (== d "") $0 (@cat3 "{\"success\":false,\"diagnostics\":" d "}")))
 
 fn extract_json_field_raw(S S S)->S:
   (match (@json_parse (str_to_bytes $0))
@@ -1241,6 +1254,14 @@ fn check_require_proven_loop([JNode] [I] I [S])->[S] ~ (clamp (- (list_len $1) $
                         (if (> (str_len al) 0) (@cat3 ",\"alias\":" (@json_quote al) "}") "}"))))
           (@check_require_proven_loop $0 $1 (+ $2 1) (list_push $3 d))))))
 
+; how many of the reports $1, from $2 on, hold a proof; $3: so far
+fn count_proven([JNode] [I] I I)->I ~ (clamp (- (list_len $1) $2) 0 10000):
+  (match (list_get $1 $2)
+    ((_) $3)
+    ((r)
+      (let ((c (@j_obj_field $0 r "certificate")))
+        (@count_proven $0 $1 (+ $2 1) (if (& (>= c 0) (== (@j_str_or $0 c "status" "") "proven")) (+ $3 1) $3)))))
+
 fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
@@ -1266,7 +1287,7 @@ fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
                           (let ((cert_bf (.0 vp))
                                 (vrep0 (.1 vp))
                                 (vjp (match (@json_parse (str_to_bytes vrep0)) ((_) (tup (list JNode) -1)) ((p) p)))
-                                (ok0 (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" true) true))
+                                (ok0 (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" false) false))
                                 (rf (if (>= (.1 vjp) 0) (@j_obj_field (.0 vjp) (.1 vjp) "reports") -1))
                                 (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
                                 (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S)) (list S)))
@@ -1422,7 +1443,7 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
                                                             ((ve) (err (+ S (* Bytes S)) ve))
                                                             ((vp)
                                                               (let ((vjp (match (@json_parse (str_to_bytes (.1 vp))) ((_) (tup (list JNode) -1)) ((p) p)))
-                                                                    (vok (@j_bool_or (.0 vjp) (.1 vjp) "success" true))
+                                                                    (vok (@j_bool_or (.0 vjp) (.1 vjp) "success" false))
                                                                     (rf (@j_obj_field (.0 vjp) (.1 vjp) "reports"))
                                                                     (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
                                                                     (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S)) (list S))))
@@ -1489,12 +1510,12 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                                 (ok (+ S (* Bytes Bytes)) (tup can_w (.0 rb))))))
                           (ok (+ S (* Bytes Bytes)) (tup w0 b"")))))
                   (match ref_res
-                    ((re) (@finish_err re "E_CHECK" $1 $2))
+                    ((re) (@finish_err (@only_diagnostics re) "E_CHECK" $1 $2))
                     ((rp)
                       (let ((fin_wire (.0 rp))
                             (ref_bf (.1 rp)))
                         (match (@guest_compile_wire comp_bf fin_wire ms)
-                          ((ge) (@finish_err (@rich_wire_failure_json fin_wire wire_p ge) "E_SELFHOST" $1 $2))
+                          ((ge) (@finish_err (@only_diagnostics (@rich_wire_failure_json fin_wire wire_p ge)) "E_SELFHOST" $1 $2))
                           ((gb)
                             (let ((out_bf (.0 gb))
                                   (c_steps (.1 gb))
@@ -1736,7 +1757,7 @@ fn app_build_modules_loop([S] I S Bytes {S Bytes} {S S} [FileWrite] [S] Bytes S 
                 ((ge) (err (+ S (* Bytes I I)) (@rich_wire_failure_json (str_to_bytes wire_s) bfp ge)))
                 ((x) (ok (+ S (* Bytes I I)) x)))))
           (raw_bf (.0 gb))
-          (vr_raw (@verify_strict_total_bf raw_bf (list S)))
+          (vr_raw (@strict_gate raw_bf (list S)))
           (vp (try vr_raw))
           (cert_bf (.0 vp))
           (vjp (match (@json_parse (str_to_bytes (.1 vp))) ((_) (tup (list JNode) -1)) ((p) p)))
@@ -1790,17 +1811,9 @@ fn cmd_app_build([S] B B B)->CliOut eff(fs.read net):
                                 (@finish_ok_json rep (.0 pf) $2)
                                 (tup 0 (.0 pf) (@cat4 "app-build ok: program " (@s_slice root_pid 0 12) " -> " (str_concat html_p "\n")) ""))))))))))))))
 
-fn cmd_app_serve([S] B B B)->CliOut eff(fs.read net):
-  (let ((pos (@positional_args $0 0 (list S)))
-        (mod_p (get_or pos 0 ""))
-        (html_p (@flag_val $0 0 "--html" ""))
-        (addr (@flag_val $0 0 "--addr" "127.0.0.1:8787"))
-        (exe_p (@read_exe_path))
-        (ep (@cat4 "@proc:python3\truntime/app_serve_transport.py\t--baifai\t" exe_p "\t--module\t"
-                   (@cat5 mod_p "\t--html\t" html_p "\t--addr\t" addr))))
-    (match (net_call ep b"")
-      ((e) (@finish_err e "E_APP_SERVE" $1 $2))
-      ((b) (tup 0 (list FileWrite) (match (bytes_to_str b) ((_) "") ((s) s)) ""))))
+; This program starts no other language. `app-serve` waits for connections, and BAIFAI has no effect for that yet.
+fn cmd_app_serve([S] B B B)->CliOut:
+  (@finish_err (@mk_diag_json "E_UNAVAILABLE" "app-serve is not available: BAIFAI has no way to listen on a socket yet. runtime/app_serve_transport.py is an external tool that serves the module when it is started by itself") "E_UNAVAILABLE" $1 $2)
 
 ; ============================================================================
 ; 7. Evolution & Tier-1 Meta-Infrastructure Commands (`sync`, `evolve ...`)
@@ -1840,7 +1853,7 @@ fn verify_receipt_sig_one(Bytes)->B eff(net):
       (match (@json_parse $0)
         ((_) false)
         ((p)
-          (let ((sf (@j_obj_field (.0 p) (.1 p) "voter_signature")))
+          (let ((sf (@j_obj_field (.0 p) (.1 p) "signature")))
             (if (< sf 0) false
               (let ((kid (@j_str_or (.0 p) sf "key_id" ""))
                     (pk (@j_str_or (.0 p) sf "public_key_hex" ""))
@@ -1928,6 +1941,8 @@ fn cmd_sync([S] B B B)->CliOut eff(fs.read net rand):
                             (@finish_ok_json sel_j writes $2)
                             (tup 0 writes (@cat3 "synced strain '" sid "'\n") ""))))))))))))))
 
+; The checks that authorize a population change are written in Python, so make or GitHub starts them. Until there is a way to hand
+; their evidence over that can be trusted as much as a run by this program, nothing is authorized here.
 fn run_promotion_gate(Bytes)->(+ S S) eff(fs.read net):
   (let ((cat (try (@load_genes_catalog "genes")))
         (_ (try (@verify_manifest $0 (.1 cat) "" false true)))
@@ -1937,32 +1952,7 @@ fn run_promotion_gate(Bytes)->(+ S S) eff(fs.read net):
         (msha (@j_str_or (.0 jp) (.1 jp) "manifest_sha256" "")))
     (if (!= msha csha)
       (err (@mk_diag_json "E_EVOLUTION_GATE" "missing candidate digest"))
-      (let ((exe_p (@read_exe_path))
-            (cwd_p (@read_cwd))
-            (exp_exe (@path_join cwd_p "target/release/baifai")))
-        (if (| (== (@file_exists "evolution/gate.py") false)
-               (| (== (@file_exists "evolution/prover.lock") false)
-                  (!= exe_p exp_exe)))
-          (err (@mk_diag_json "E_EVOLUTION_GATE" "run the release CLI from its matching BAIFAI checkout"))
-          (let ((py (if (@file_exists "target/bench-env/bin/python") "target/bench-env/bin/python" "python3"))
-                (lock_b (try (@read_file "evolution/prover.lock")))
-                (lock_s (@str_trim (match (bytes_to_str lock_b) ((_) "") ((s) s))))
-                (ep (@cat3 "@proc:gate:" py "\t-B\tevolution/gate.py")))
-            (match (net_call ep $0)
-              ((_) (err (@mk_diag_json "E_EVOLUTION_GATE" "promotion checks failed. No population change authorized")))
-              ((out_b)
-                (match (@json_parse out_b)
-                  ((_) (err (@mk_diag_json "E_EVOLUTION_GATE" "invalid promotion evidence")))
-                  ((gp)
-                    (let ((gf (@j_obj_field (.0 gp) (.1 gp) "gate"))
-                          (elig (if (>= gf 0) (@j_bool_or (.0 gp) gf "eligible" false) false))
-                          (gsha (if (>= gf 0) (@j_str_or (.0 gp) gf "manifest_sha256" "") ""))
-                          (rows (if (>= gf 0) (@j_int_or (.0 gp) gf "rows" 0) 0))
-                          (regs (if (>= gf 0) (@j_int_or (.0 gp) gf "regions" 0) 0))
-                          (prev (@j_str_or (.0 gp) (.1 gp) "prover_revision" "")))
-                      (if (& elig (& (== gsha msha) (& (== prev lock_s) (& (> rows 0) (> regs 0)))))
-                        (ok (match (bytes_to_str out_b) ((_) "{}") ((s) s)))
-                        (err (@mk_diag_json "E_EVOLUTION_GATE" "missing, stale or mismatched promotion evidence")))))))))))))
+      (err (@mk_diag_json "E_EVOLUTION_GATE" "the promotion checks, evolution/gate.py, are an external tool that this program does not start. No population change authorized"))))
 
 fn load_keyfile(S)->(+ S (* S S Bytes)) eff(fs.read net):
   (let ((raw (try (@read_file $0)))
@@ -2032,7 +2022,7 @@ fn build_meta_caps_loop([JNode] {S I} [S] I Bytes [S])->(+ S [S]) eff(fs.read ne
           (wire_s (try (@lower_bfc src_s)))
           (gb (try (@guest_compile_wire $4 (str_to_bytes wire_s) 500000000)))
           (guest_bf (.0 gb))
-          (vr_raw (@verify_strict_total_bf guest_bf (list S)))
+          (vr_raw (@strict_gate guest_bf (list S)))
           (vp (try vr_raw))
           (cert_bf (.0 vp))
           (item (str_concat
@@ -2177,7 +2167,7 @@ fn cmd_evolve_meta([S] B B B)->CliOut eff(fs.read net):
                                         (match (@guest_compile_wire comp_bf (str_to_bytes ws) 500000000)
                                           ((ge) (@finish_err ge "E_SELFHOST" $1 $2))
                                           ((gb)
-                                            (match (@verify_strict_total_bf (.0 gb) (list S))
+                                            (match (@strict_gate (.0 gb) (list S))
                                                   ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2))
                                                   ((vp)
                                                     (match (@meta_promote mm_b cid cand_src (.0 gb) (.0 vp) plan_b res_b psha 750000 479 62)
@@ -2610,13 +2600,13 @@ fn eval_one_candidate(Bytes Bytes [JNode] I I B B)->(* B B I I I I S) eff(fs.rea
                     (let ((complete (!= (@j_str_or (.0 cjp) (.1 cjp) "status" "complete") "partial"))
                           (pid (@j_str_or (.0 cjp) (.1 cjp) "program_id" ""))
                           (ncnt (@j_int_or (.0 cjp) (.1 cjp) "nodes" 0))
-                          (vp (match (@verify_module_bf cbf 1024 250000 (list S)) ((_) (tup cbf "{}")) ((x) x)))
+                          (vp (match (@verify_module_bf cbf 1024 250000 (list S)) ((_) (tup cbf "{\"success\":false}")) ((x) x)))
                           (vjp (match (@json_parse (str_to_bytes (.1 vp))) ((_) (tup (list JNode) -1)) ((p) p)))
-                          (v_clean (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" true) true))
-                          (n_prov (if (>= (.1 vjp) 0) (@j_int_or (.0 vjp) (.1 vjp) "proven" 0) 0))
-                          (n_bnd (if (>= (.1 vjp) 0) (@j_int_or (.0 vjp) (.1 vjp) "bounded_pass" 0) 0))
-                          (n_ref (if (>= (.1 vjp) 0) (@j_int_or (.0 vjp) (.1 vjp) "refuted" 0) 0))
-                          (unprov (+ n_bnd n_ref))
+                          (v_clean (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" false) false))
+                          (vreps (if (>= (.1 vjp) 0) (@j_obj_field (.0 vjp) (.1 vjp) "reports") -1))
+                          (vlist (if (>= vreps 0) (.4 (@j_at (.0 vjp) vreps)) (list I)))
+                          (n_prov (@count_proven (.0 vjp) vlist 0 0))
+                          (unprov (- (list_len vlist) n_prov))
                           (v_reps (@extract_json_field_raw (.1 vp) "reports" "[]"))
                           (trp (match (@run_bf_opts_json cbf "candidate" false $6 false false 100000 1000) ((_) (tup false "{}" "")) ((x) x)))
                           (t_ok (.0 trp))
@@ -3031,6 +3021,8 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
             ("self-build"  (@cmd_self_build rest json_out pretty ai_brief))
             ("app-build"   (@cmd_app_build rest json_out pretty ai_brief))
             ("app-serve"   (@cmd_app_serve rest json_out pretty ai_brief))
+            (("view" "try" "edit")
+              (@finish_err (@mk_diag_json "E_UNAVAILABLE" (@cat3 "'" cmd "' works on `!brief` sources, which are not available in this program")) "E_UNAVAILABLE" json_out pretty))
             (_ (@finish_err (@cat3 "unknown subcommand '" cmd "'") "E_CLI" json_out pretty)))))))
 
 test driver_json_and_codec_self_test:(do
