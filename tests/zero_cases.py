@@ -1,0 +1,220 @@
+"""Cases of tests/zero.py that need more than a command line: requests for `serve`, apps to build and token studies. A test harness, not part of the product."""
+import copy, hashlib, json, shutil, subprocess
+
+FILLED = {"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}], "operations": [{"op": "fill_hole", "target": "math.factorial_sketch", "hole_id": 0, "insts": [[99, "mul", "$0", "%2"]], "result": "%99"}]}
+
+
+def first(core):
+    """every method once, with what it needs, without it and with a wrong value"""
+    return [
+        ["schema", {}],
+        ["nosuch", {}],
+        ["load", {}],
+        ["load", {"path": "examples/holes.bf"}],
+        ["load", {"path": "nosuch.bf"}],
+        ["load", {"path": "examples/core.bf", "workspace": "c"}],
+        ["source", {"workspace": "c"}],
+        ["inspect", {"workspace": "c"}],
+        ["holes", {}],
+        ["graph", {"workspace": "c"}],
+        ["query", {"workspace": "c", "target": "math.clamp"}],
+        ["query", {"workspace": "c"}],
+        ["query", {"workspace": "c", "target": "zz"}],
+        ["fork", {"from": "c", "to": "d"}],
+        ["fork", {"from": "c"}],
+        ["fork", {"from": "q", "to": "d"}],
+        ["run", {"workspace": "d"}],
+        ["run", {"workspace": "d", "trace": True}],
+        ["run", {}],
+        ["run", {"allow_partial": True}],
+        ["verify", {"workspace": "d"}],
+        ["eval_candidates", {"candidates": [FILLED, {"operations": []}, 5, {"operations": [{"op": "remove_alias", "alias": "nosuch"}]}]}],
+        ["eval_candidates", {}],
+        ["eval_candidates", {"candidates": [FILLED], "require_proven": True}],
+        ["patch", {"transaction": FILLED}],
+        ["patch", {"transaction": FILLED}],
+        ["patch", {}],
+        ["run", {}],
+        ["verify", {}],
+        ["call_export", {"workspace": "c", "export": "math.clamp", "args": [5, 1, 3]}],
+        ["call_export", {"workspace": "c"}],
+        ["call_export", {"workspace": "c", "export": "zz", "args": []}],
+        ["assemble", {"workspace": "e", "module": core}],
+        ["assemble", {"workspace": "e", "module": {"a": 1}}],
+        ["assemble", {}],
+        ["run", {"workspace": "e"}],
+        ["save", {"workspace": "e", "path": "{o}/saved.bf"}],
+        ["save", {"workspace": "e"}],
+        ["save", {"workspace": "zz", "path": "x"}],
+        ["evolve_report", {"workspace": "c"}],
+        ["evolve_report", {"workspace": "c", "submitter_id": "x", "assessment": {"fit_for_task": "minor-friction"}}],
+        ["evolve_report", {"workspace": "zz"}],
+    ]
+
+
+def second(full):
+    """candidates that weaken a promise or a test, scalar arguments and wrong shapes of a patch"""
+    core = {d['bind']: d for d in full['declarations']}
+    def d(name,**k): x=copy.deepcopy(core[name]); x.update(k); return x
+    def up(*ds,**k): return {"operations":[{"op":"upsert","declaration":x} for x in ds],**k}
+    def drop(name,*ks): return {k:v for k,v in core[name].items() if k not in ks}
+    q=[["load",{"path":"examples/core.bf"}]]
+    ab=core['math.abs']; cl=core['math.clamp']
+    always={"b":[{"i":[],"p":[],"t":["ret",True]}]}
+    fast=d('math.sum_to',body={"b":[{"i":[[0,"add","$0",1],[1,"mul","$0","%0"],[2,"div","%1",2]],"p":[],"t":["ret","%2"]}]})
+    wrong=d('math.sum_to',body={"b":[{"i":[],"p":[],"t":["ret",5050]}]})
+    t=d('test.loop_sum',body={"b":[{"i":[],"p":[],"t":["ret",None]}]})
+    extra={"k":"fn","bind":"extra.one","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"i":[[0,"add","$0",1]],"p":[],"t":["ret","%0"]}]}}
+    extra2={"k":"fn","bind":"extra.two","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"i":[],"p":[],"t":["ret","$0"]}]}}
+    newtest={"k":"test","bind":"test.new","in":[],"out":"unit","eff":[],"body":{"b":[{"i":[],"p":[],"t":["ret",None]}]}}
+    badtype=d('math.abs',body={"b":[{"i":[],"p":[],"t":["ret",True]}]})
+    cands=[up(fast),up(wrong),up(drop('math.abs','post')),up(d('math.abs',post=always)),up(d('math.abs',pre=always)),up(t),up(newtest),up(extra),up(extra2),up(extra,extra2),
+      {"operations":[]},{"operations":[{"op":"remove_alias","alias":"math.abs"}]},{"operations":[{"op":"set_alias","alias":"math.abs","target":"math.factorial"}]},{"operations":[{"op":"set_alias","alias":"other","target":"math.abs"}]},
+      {"operations":[{"op":"remove_alias","alias":"test.loop_sum"}]},{"operations":[{"op":"set_alias","alias":"math.abs","target":"test.loop_sum"}]},up(badtype),up(d('math.abs',body={"b":[{"i":[[0,"hole",0,"i64"]],"p":[],"t":["ret","%0"]}]})),
+      {"base_program_id":"0"*64,"operations":[]},{"expected_program_id":"0"*64,"operations":[]},{"expected_aliases":{"zz":"0"},"operations":[]},{"operations":[],"gc":5},{"operations":[],"gc":False}]
+    for o in ({},{"verify":False},{"require_proven":True},{"require_proven":True,"verify":False},{"allow_partial":True},{"verify":"x"}): q.append(["eval_candidates",{"candidates":cands,**o}])
+    q+= [["eval_candidates",{"candidates":[]}],["eval_candidates",{"candidates":5}]]
+    notests={"ir_version":2,"name":"n","declarations":[core['math.abs']]}
+    q+=[["assemble",{"workspace":"n","module":notests}],["eval_candidates",{"workspace":"n","candidates":[{"operations":[]},up(extra)]}]]
+    for a,args in (("math.clamp",[{"i64":5},{"i64":1},{"i64":3}]),("math.clamp",[{"i64":5}]),("math.clamp",[5,1,3]),("math.clamp",[{"i64":True},{"i64":1},{"i64":3}]),("math.factorial",[{"i64":10}]),("math.factorial",[{"i64":-3}]),("math.factorial",[{"i64":30}]),("math.sum_to",[{"i64":2000000}]),("math.sum_to",[{"i64":99999}]),("test.arithmetic",[]),("nosuch",[]),("math.abs",[{"i64":-9223372036854775808}]),("math.abs",[{"i64":9223372036854775808}]),("math.abs",[{"i64":1.5}])):
+        q.append(["call_export",{"alias":a,"args":args}])
+    q.append(["call_export",{"alias":"math.abs","args":7}]); q.append(["call_export",{"alias":"math.abs"}])
+    ret=lambda *i,r: {"b":[{"i":list(i),"p":[],"t":["ret",r]}]}
+    types={"ir_version":2,"name":"ty","declarations":[
+     {"k":"fn","bind":"s","in":["str","bytes","bool"],"out":"str","eff":[],"body":ret(r="$0")},{"k":"fn","bind":"b","in":["bytes"],"out":"bytes","eff":[],"body":ret(r="$0")},{"k":"fn","bind":"o","in":["bool"],"out":"bool","eff":[],"body":ret(r="$0")},
+     {"k":"fn","bind":"l","in":[{"list":{"tuple":["i64","bool"]}}],"out":"i64","eff":[],"body":ret(r=1)},{"k":"fn","bind":"m","in":[{"map":["str",{"sum":["unit","bytes"]}]}],"out":"i64","eff":[],"body":ret(r=1)},{"k":"fn","bind":"u","in":["unit"],"out":"unit","eff":[],"body":ret(r="$0")},
+     {"k":"fn","bind":"t","in":["i64","str"],"out":{"tuple":["i64","str"]},"eff":[],"body":ret([0,"tup","$0","$1"],r="%0")},{"k":"fn","bind":"e","in":["str"],"out":"unit","eff":["io.out"],"body":ret([0,"emit","$0"],r=None)}]}
+    q.append(["assemble",{"workspace":"t","module":types}])
+    S,B,O,I=lambda v:{"str":v},lambda v:{"bytes":v},lambda v:{"bool":v},lambda v:{"i64":v}
+    for a,args in (("s",[S("hé\"\n"),B("00ff"),O(True)]),("s",[S("x"),B("0"),O(True)]),("s",[S("x"),B("zz"),O(True)]),("s",[S("x"),B(""),O(1)]),("s",[I(1),B(""),O(True)]),("b",[B("00FF")]),("b",[B("")]),("b",[S("00")]),("o",[O(False)]),("o",[None]),("l",[I(1)]),("m",[I(1)]),("u",[None]),("u",[{"unit":None}]),("t",[I(-1),S("")]),("e",[S("x")])):
+        q.append(["call_export",{"workspace":"t","alias":a,"args":args}])
+    H="math.factorial_sketch"; q.append(["load",{"path":"examples/holes.bf"}])
+    fill=lambda **k: {"op":"fill_hole","target":H,"hole_id":0,"insts":[],"result":1,**k}
+    shapes=[{"operations":[fill(hole_id=-1)]},{"operations":[fill(hole_id=4294967296)]},{"operations":[fill(hole_id="0")]},{"operations":[fill(insts=5)]},{"operations":[fill(target=None)]},{"operations":[5]},{"operations":[{}]},{"operations":[{"op":5}]},{"operations":[{"op":"set_alias","alias":"x"}]},{"operations":[{"op":"set_alias","target":"x"}]},
+     {"operations":[{"op":"set_alias","alias":5,"target":H}]},{"operations":[{"op":"upsert"}]},{"operations":[{"op":"upsert","declaration":5}]},{"operations":[{"op":"upsert_batch","declarations":{}}]},{"operations":[{"op":"upsert","declaration":extra,"preserve_old_callers":1}]},{"operations":[{"op":"patch_block","target":H,"block":0}]},{"operations":[{"op":"patch_block","target":H,"block":0,"replacement":{},"region":4}]},
+     {"operations":[],"expect_holes":[5]},{"operations":[],"expect_holes":[{"target":H}]},{"operations":[],"expect_holes":[{"hole_id":0}]},{"operations":[],"expect_holes":None},{"operations":[],"expect_aliases":None},{"operations":[],"expect_aliases":{"a":5}},{"operations":[],"expect_aliases":{"a":None}},{"operations":[],"base_program_id":5},{"operations":[],"base_program_id":None},{"operations":None},
+     {"expect_holes":[{"target":"nosuch","hole_id":0}],"operations":[{"op":"zz"}]},{"operations":[fill(result=True)]},{"operations":[fill(result="%77")]},{"operations":[fill(result={"a":1})]},{"operations":[fill(insts=[[99,"nosuch",1]])]},{"operations":[fill(insts=[5])]}]
+    blk=lambda **k: {"operations":[{"op":"patch_block","target":H,"block":0,"replacement":{"p":[],"i":[],"t":["ret",1]},**k}]}
+    shapes+=[blk(),blk(replacement={"p":[],"i":[],"t":["ret",True]}),blk(replacement={"p":[],"i":[[0,"call","@nosuch"]],"t":["ret",1]}),blk(replacement={"p":[],"i":[[0,"zz"]],"t":["ret",1]}),blk(replacement={"p":[],"i":[]}),blk(replacement={"p":["i64"],"i":[],"t":["ret","^0"]}),blk(target="nosuch"),
+     {"operations":[{"op":"upsert","declaration":{**extra,"body":{"b":[{"i":[[0,"call","@nosuch","$0"]],"p":[],"t":["ret","%0"]}]}}}]},{"operations":[{"op":"upsert","declaration":{**extra,"out":"zz"}}]},{"operations":[{"op":"upsert","declaration":{**extra,"eff":["net"]}}]},{"operations":[{"op":"upsert","declaration":{**extra,"body":{"b":[{"i":[[0,"call","@math.factorial_sketch",True]],"p":[],"t":["ret","%0"]}]}}}]},
+     {"operations":[fill(insts=[[99,"call","@nosuch",1]],result="%99")]},{"operations":[fill(insts=[[99,"call","@math.factorial_sketch",1]],result="%99")]},{"operations":[{"op":"remove_alias","alias":H}]},{"operations":[{"op":"set_alias","alias":"","target":H}]}]
+    for x in shapes: q.append(["patch",{"transaction":x}])
+    q.append(["eval_candidates",{"candidates":shapes}]); q.append(["source",{}]); q.append(["evolve_report",{"assessment":{"fit_for_task":"optimal","friction_node_id":"nosuch"}}]); q.append(["evolve_report",{"assessment":5}]); q.append(["query",{"target":5}]); q.append(["holes",{"workspace":5}])
+    return q
+
+
+def requests(rust, cwd):
+    core = json.loads(subprocess.run([rust, "inspect", "examples/core.bf", "--source"], cwd=cwd, capture_output=True).stdout)
+    lines = lambda q: "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(q)) + 'nonsense\n[1]\n{"id":9}\n'
+    return {"methods": lines(first(core)), "patches": lines(second(core))}
+
+
+DEP = """!bf2p dep_math
+!rec Pair(a:I b:I)
+!fn pair_sum(Pair)->I
+  ret sadd $0.a $0.b
+!fn app_title()->S
+  ret "Two modules"
+!fn app_default_resolution()->(* I I)
+  ret tup2 3840 2160
+!fn app_ui_css()->S
+  ret "body{margin:0}"
+!fn app_vertex_shader()->S
+  ret "void main(){}"
+!fn app_fragment_shader()->S
+  ret "void main(){}"
+!fn app_key_scene_count()->I
+  ret 1
+!fn app_key_scene_preset(I)->(* S S I I I I I B I I)
+  ret (tup "S0" "C0" 0 0 0 0 0 false 70 0)
+!test dep_math_ok
+  req == (@pair_sum (mk Pair 12 30)) 42
+"""
+APP = """!bf2p root_app
+!use "dep_math.bf" (@pair_sum @app_title @app_default_resolution @app_ui_css @app_vertex_shader @app_fragment_shader @app_key_scene_count @app_key_scene_preset)
+!fn app_eval(I I)->I
+  %p = (mk Pair $0 $1)
+  ret @pair_sum %p
+!test root_app_ok
+  req == (@app_eval 19 23) 42
+"""
+# what is done to the two files before each build in the same folder: nothing twice, so that the second takes everything from the cache, then a change in each file, a failed test and a type error
+APPS = [("new", {}), ("again", {}), ("app changed", {"root_app": ("19 23", "20 22")}), ("part changed", {"dep_math": ("12 30", "11 31")}), ("back", {"dep_math": ("11 31", "12 30")}),
+        ("failed test", {"dep_math": ("12 30", "12 31")}), ("wrong type", {"dep_math": ("sadd $0.a $0.b", "true")}), ("mended", {"dep_math": ("  ret true\n!fn app_title", "  ret sadd $0.a $0.b\n!fn app_title"), "root_app": ("nosuch", "nosuch")})]
+
+
+sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+
+
+def fixture():
+    plan = {"version": 1, "model": "local-model-1", "tokenizer": "test-v1", "meter": "provider_usage", "context": "retained", "budget_tokens": 300, "controls_sha256": "a" * 64,
+            "arms": [{"id": "current", "revision": "1"}, {"id": "candidate", "revision": "2"}], "tasks": ["build", "edit"], "seeds": [11, 22]}
+    rows = [{"plan_sha256": "", "arm": arm, "task": task, "seed": seed, "evidence_sha256": sha(f"{arm}-{task}-{seed}"), "outcome": "passed",
+             "turns": [{"phase": "generation" if task == "build" else "modification", "input_tokens": 100, "output_tokens": 50 if arm == "candidate" else 100, "cached_input_tokens": 80, "reasoning_tokens": 20, "guide_tokens": 12}]}
+            for seed in (11, 22) for task in ("build", "edit") for arm in ("current", "candidate")]
+    return plan, rows
+
+
+def put(at, value):
+    """a change of the value found on the path `at`; Ellipsis removes it"""
+    def change(plan, rows):
+        *way, last = at
+        x = {"plan": plan, "rows": rows}
+        for k in way:
+            x = x[k]
+        if value is ...:
+            del x[last]
+        else:
+            x[last] = value
+    return change
+
+
+def proofs(plan, rows):
+    plan["version"] = 2
+    for r in rows:
+        r["outcome"] = "verified"
+        r["turns"].append({"phase": "proof", "input_tokens": 5, "output_tokens": 5})
+
+
+TURN = ("rows", 1, "turns", 0)
+COMPARE = {"as it is": [], "repair": [lambda p, r: r[1]["turns"].append({"phase": "repair", "input_tokens": 25, "output_tokens": 5})], "timeout": [put(("rows", 1, "outcome"), "timeout")],
+           "over budget": [put((*TURN, "input_tokens"), 280)], "one row less": [put(("rows", 7), ...)], "wrong seed": [put(("rows", 0, "seed"), 33)], "no turns": [put(("rows", 1, "turns"), [])],
+           "guide too long": [put((*TURN, "guide_tokens"), 101)], "negative": [put((*TURN, "output_tokens"), -1)], "huge": [put((*TURN, "input_tokens"), 5000000000)], "huge budget": [put(("plan", "budget_tokens"), 5000000000)], "outcome": [put(("rows", 1, "outcome"), "skipped")], "proofs": [proofs],
+           "proof unavailable": [proofs, put(("rows", 5, "outcome"), "unavailable")], "visible text": [put(("plan", "meter"), "visible_text")], "no model": [put(("plan", "model"), ...)], "extra field": [put(("plan", "extra"), 1)],
+           "same evidence": [put(("rows", 0, "evidence_sha256"), sha("candidate-build-11"))], "one seed": [put(("plan", "seeds"), [11])], "population": [put(("plan", "population_sha256"), "c" * 64)]}
+# the changes of the runs with model a, those with model b, and those of the design
+ASSESS = {"universal": ([], [], {}), "one model": ([], [put((*TURN, "output_tokens"), 110)], {}), "failed": ([put(("rows", 0, "outcome"), "failed")], [], {}), "timeout": ([put(("rows", 1, "outcome"), "timeout")], [], {}),
+          "proofs": ([proofs], [proofs], {}), "other meter": ([], [put(("plan", "tokenizer"), "other")], {}), "other budget": ([], [put(("plan", "budget_tokens"), 500)], {}), "one row less": ([], [put(("rows", 7), ...)], {}),
+          "pilot": ([], [], {"held_out": False}), "no prediction": ([], [], {"prediction": ...}), "nobody": ([], [], {"roster": []}), "absent": ([], [], {"roster": [{"current": {"model": "z", "tokenizer": "t", "plan_sha256": "0" * 64}}]}),
+          "unknown arm": ([], [], {"with": "nosuch"}), "not a list": ([], [], {"roster": 5})}
+
+
+def trials(folder, model, changes):
+    plan, rows = copy.deepcopy(fixture())
+    plan["model"] = model
+    for i, r in enumerate(rows):
+        r["evidence_sha256"] = sha(f"{model}-{i}")
+    for change in changes:
+        change(plan, rows)
+    text = json.dumps(plan)
+    for r in rows:
+        r["plan_sha256"] = sha(text)
+    at = folder / model / plan["tokenizer"]
+    at.mkdir(parents=True)
+    (at / "plan.json").write_text(text), (at / "results.json").write_text(json.dumps(rows))
+    return {"model": model, "tokenizer": plan["tokenizer"], "plan_sha256": sha(text)}
+
+
+def studies(folder):
+    """name and command line of each study, written to `folder`"""
+    for name, changes in COMPARE.items():
+        at = folder / "compare" / name.replace(" ", "-")
+        trials(at, "m", changes)
+        where = next((at / "m").iterdir())
+        yield "compare " + name, ["evolve", "compare", str(where / "plan.json"), str(where / "results.json")]
+    for name, (a, b, design) in ASSESS.items():
+        at = folder / "assess" / name.replace(" ", "-")
+        value = {"version": 1, "feature": "example", "rationale": "repeated tokens", "prediction": "fewer tokens", "acceptance_test": "same tasks pass", "without": "current", "with": "candidate", "held_out": True,
+                 "roster": [{"current": trials(at, m, c)} for m, c in (("a", a), ("b", b))], **design}
+        (at / "study.json").write_text(json.dumps({k: v for k, v in value.items() if v is not ...}))
+        yield "assess " + name, ["evolve", "assess", str(at / "study.json"), str(at)]

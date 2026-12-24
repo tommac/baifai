@@ -2038,11 +2038,6 @@ fn query_json (Bytes S B) -> R<S,S> =
 ; 7. Commuting CAS `patch` Transactions (`patch_to_wire_json`)
 ; ----------------------------------------------------------------------------
 
-fn json_get_either ({S I} S S) -> O<I> =
-  (match (map_get $0 $1)
-    ((_) (map_get $0 $2))
-    ((idx) (some O<I> idx)))
-
 fn join_step (S S) -> S =
   (str_concat $0 $1)
 
@@ -2081,9 +2076,12 @@ fn check_cas_alias_step ([S] S (* [JsonNode] {S I} {S Y})) -> [S] =
                                   (@alias_details $1 (@json_quote_str e_hex) (@json_quote_str f_hex))))))))))))
 
 ; the message of an error like "E_PATCH: message"
-fn without_code (S) -> S =
+fn without_code (S) -> S = (@after $0 9)
+
+; the text $0 from the byte $1 on
+fn after (S I) -> S =
   (let ((b (str_to_bytes $0)))
-    (match (bytes_to_str (@bin.slice_u b 9 (bytes_len b))) ((_) $0) ((t) t)))
+    (match (bytes_to_str (@bin.slice_u b $1 (bytes_len b))) ((_) $0) ((t) t)))
 
 fn json_kind_step (B S (* [JsonNode] {S I})) -> B =
   (let ((k (.0 (@json.node_u (.0 $2) (@ir.map_str_i64_get (.1 $2) $1)))))
@@ -2282,6 +2280,16 @@ fn replace_single_node (CoreMod Node Node {Y B}) -> (* CoreMod {Y B}) =
             (cm2 (tup (.0 $0) (.1 $0) nds2 als2 certs1)))
         (@propagate_replacements cm2 (map_put (map_new Y Y) old_id new_id) touched1))))
 
+; a refusal without its code
+fn reason (S) -> S = (if (@is_wire_refusal (str_to_bytes $0)) (@after $0 8) $0)
+fn is_wire_refusal (Y) -> B =
+  (match (bytes_slice $0 0 8) ((_) false) ((b) (== b b"455f574952453a20")))
+
+fn fill_error ((R S (* [Inst] [TypeEntry] {TypeEntry I}))) -> (R S (* [Inst] [TypeEntry] {TypeEntry I})) =
+  (match $0
+    ((e) (if (@is_wire_refusal (str_to_bytes e)) (err (str_concat "E_PATCH: fill_hole inst: " (@reason e))) (err e)))
+    ((v) (ok v)))
+
 fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* CoreMod {Y B})) =
   (let ((t_idx (match (map_get $3 "target") ((_) -1) ((i) i)))
         (h_idx (match (map_get $3 "hole_id") ((_) -1) ((i) i)))
@@ -2290,21 +2298,21 @@ fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* Co
       (err "E_PATCH: fill_hole requires 'target', 'hole_id', and 'result'")
       (let ((tn (@json.node_u $2 t_idx))
             (tname (if (== (.0 tn) 3) (.2 tn) ""))
-            (hid (@wire.parse_u32_json $2 h_idx)?)
-            (res_op (@wire.parse_operand $2 r_idx)?))
+            (hid (@wire.parse_u32_json $2 h_idx)?))
         (match (@resolve_node_in_mod $0 tname)
           ((_) (err (str_concat "E_PATCH_TARGET: fill_hole target '" (str_concat tname "' not found"))))
           ((old_node)
             (if (> (list_len (.6 old_node)) 0)
               (err "E_PATCH: fill_hole on a mutual-recursion SCC member requires upsert_batch")
-              (let ((inst_jidxs (match (map_get $3 "insts")
+              (let ((res_op (match (@wire.parse_operand $2 r_idx) ((e) (err (R S (* I I)) (str_concat "E_PATCH: fill_hole result: " (@reason e)))) ((o) (ok (R S (* I I)) o)))?)
+                    (inst_jidxs (match (map_get $3 "insts")
                                   ((_) (list_new I))
                                   ((ii) (let ((ijn (@json.node_u $2 ii)))
                                           (if (== (.0 ijn) 4) (.3 ijn) (list_new I))))))
                     (tps0 (.1 $0))
                     (tpm0 (@build_tp_map tps0))
-                    (ist (fold inst_jidxs (ok (R S (* [Inst] [TypeEntry] {TypeEntry I})) (tup (list_new Inst) tps0 tpm0))
-                           @parse_fill_inst_step (tup $2 $4 (.3 $0) (.0 old_node)))?)
+                    (ist (@fill_error (fold inst_jidxs (ok (R S (* [Inst] [TypeEntry] {TypeEntry I})) (tup (list_new Inst) tps0 tpm0))
+                           @parse_fill_inst_step (tup $2 $4 (.3 $0) (.0 old_node))))?)
                     (pinsts (.0 ist))
                     (tps1 (.1 ist))
                     (s0 (@splice_hole_opt_reg (.7 old_node) hid pinsts res_op))
@@ -2372,6 +2380,7 @@ fn apply_patch_block_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* 
 
 fn parse_upsert_decl_step ((R S (* [Node] [TypeEntry] {TypeEntry I})) I (* [JsonNode] {S (* I I)})) -> (R S (* [Node] [TypeEntry] {TypeEntry I})) =
   (let ((st (? $0))
+        (_ (if (== (.0 (@json.node_u (.0 $2) $1)) 5) (ok (R S U) ()) (err (R S U) "E_WIRE: declaration must be a JSON object"))?)
         (p (@wire.parse_decl (.0 $2) $1 (.1 st) (.2 st) (.1 $2))?))
     (ok (tup (list_push (.0 st) (.0 p)) (.1 p) (.2 p))))
 
@@ -2560,18 +2569,162 @@ fn gc_unreachable (CoreMod) -> CoreMod =
         (certs2 (fold (.4 $0) (list_new CertEntry) @retain_cert_step reach)))
     (tup (.0 $0) (.1 $0) nds2 (.3 $0) certs2))
 
+; --- The shape of a transaction ---
+; All of it is checked before any of it is applied, and refused in the words of the Rust program.
+
+fn json_shown (JsonNode) -> S =
+  (case (.0 $0)
+    (0 "null")
+    (1 (if (== (.1 $0) 0) "boolean `false`" "boolean `true`"))
+    (2 (@join_texts (list S "integer `" (i64_to_str (.1 $0)) "`")))
+    (3 (str_concat "string " (@json_quote_str (.2 $0))))
+    (4 "sequence")
+    (_ "map"))
+
+; the value $0 has the kind $1, which a refusal calls $2
+fn want_kind (JsonNode I S) -> (R S U) =
+  (if (== (.0 $0) $1) (ok (R S U) ())
+    (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: invalid type: " (@json_shown $0) ", expected " $2))))
+
+; the value $1 of the field $0, wherever that field may be
+fn want_field (S JsonNode) -> (R S U) =
+  (case $0
+    (("hole_id" "block")
+      (if (& (== (.0 $1) 2) (| (< (.1 $1) 0) (> (.1 $1) 4294967295)))
+        (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: invalid value: " (@json_shown $1) ", expected u32")))
+        (@want_kind $1 2 "u32")))
+    (("target" "alias" "region") (@want_kind $1 3 "a string"))
+    (("preserve_old_callers" "gc") (@want_kind $1 1 "a boolean"))
+    (("insts" "declarations" "operations" "expect_holes") (@want_kind $1 4 "a sequence"))
+    ("expect_aliases" (@want_kind $1 5 "a map"))
+    ("base_program_id" (if (== (.0 $1) 0) (ok (R S U) ()) (@want_kind $1 3 "a string")))
+    (_ (ok (R S U) ())))
+
+fn want_field_step ((R S U) S (* [JsonNode] {S I} [S])) -> (R S U) =
+  (let ((_ (? $0)))
+    (if (fold (.2 $2) false @is_text_step $1)
+      (@want_field $1 (@json.node_u (.0 $2) (@ir.map_str_i64_get (.1 $2) $1)))
+      (ok (R S U) ())))
+
+fn is_text_step (B S S) -> B = (| $0 (== $1 $2))
+
+fn want_present_step ((R S U) S {S I}) -> (R S U) =
+  (let ((_ (? $0)))
+    (match (map_get $2 $1)
+      ((_) (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: missing field `" $1 "`"))))
+      ((_) (ok (R S U) ()))))
+
+; the object $1 has the fields $2 and may have the fields $3; others are ignored
+fn want_fields ([JsonNode] {S I} [S] [S]) -> (R S U) =
+  (let ((known (fold $3 $2 @push_text_step))
+        (_ (fold (map_keys $1) (ok (R S U) ()) @want_field_step (tup $0 $1 known))?))
+    (fold $2 (ok (R S U) ()) @want_present_step $1))
+
+fn push_text_step ([S] S) -> [S] = (list_push $0 $1)
+
+fn want_operation_step ((R S U) I [JsonNode]) -> (R S U) =
+  (let ((_ (? $0))
+        (node (@json.node_u $2 $1))
+        (_ (@want_kind node 5 "internally tagged enum PatchOperation")?)
+        (of (.4 node)))
+    (match (map_get of "op")
+      ((_) (err (R S U) "E_PATCH_SHAPE: missing field `op`"))
+      ((o)
+        (let ((name (@json.node_u $2 o))
+              (_ (@want_kind name 3 "variant identifier")?))
+          (case (.2 name)
+            ("upsert" (@want_fields $2 of (list S "declaration") (list S "preserve_old_callers")))
+            ("upsert_batch" (@want_fields $2 of (list S "declarations") (list S "preserve_old_callers")))
+            ("fill_hole" (@want_fields $2 of (list S "target" "hole_id" "result") (list S "insts")))
+            ("patch_block" (@want_fields $2 of (list S "target" "block" "replacement") (list S "region")))
+            ("set_alias" (@want_fields $2 of (list S "alias" "target") (list S)))
+            ("remove_alias" (@want_fields $2 of (list S "alias") (list S)))
+            (_ (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: unknown variant `" (.2 name)
+                                               "`, expected one of `upsert`, `upsert_batch`, `fill_hole`, `patch_block`, `set_alias`, `remove_alias`")))))))))
+
+fn want_hole_step ((R S U) I [JsonNode]) -> (R S U) =
+  (let ((_ (? $0))
+        (node (@json.node_u $2 $1))
+        (_ (@want_kind node 5 "struct HoleExpectation")?))
+    (@want_fields $2 (.4 node) (list S "target" "hole_id") (list S)))
+
+fn want_alias_step ((R S U) S (* [JsonNode] {S I})) -> (R S U) =
+  (let ((_ (? $0))
+        (node (@json.node_u (.0 $2) (@ir.map_str_i64_get (.1 $2) $1))))
+    (if (== (.0 node) 0) (ok (R S U) ()) (@want_kind node 3 "a string")))
+
+; the elements of the list $1 of the transaction $0, none when the field is not there
+fn listed ({S I} S [JsonNode]) -> [I] =
+  (match (map_get $0 $1) ((_) (list I)) ((i) (.3 (@json.node_u $2 i))))
+
+fn want_transaction (JsonNode [JsonNode]) -> (R S U) =
+  (let ((_ (@want_kind $0 5 "struct PatchTransaction")?)
+        (of (.4 $0))
+        (_ (@want_fields $1 of (list S "operations") (list S "base_program_id" "expect_aliases" "expect_holes" "gc"))?)
+        (names (match (map_get of "expect_aliases") ((_) (map_new S I)) ((i) (.4 (@json.node_u $1 i)))))
+        (_ (fold (map_keys names) (ok (R S U) ()) @want_alias_step (tup $1 names))?)
+        (_ (fold (@listed of "expect_holes" $1) (ok (R S U) ()) @want_hole_step $1)?))
+    (fold (@listed of "operations" $1) (ok (R S U) ()) @want_operation_step $1))
+
+; --- What a candidate for a patch may not change ---
+
+fn count_text_step ({S I} Y (* CoreMod (* [I] [JsonNode]))) -> {S I} =
+  (match (map_get (.2 (.0 $2)) $1)
+    ((_) $0)
+    ((node)
+      (if (!= (.2 node) 1) $0
+        (let ((text (.1 (@declared node (.0 $2) (.1 $2)))))
+          (map_put $0 text (w+ (get_or $0 text 0) 1))))))
+
+; the declaration of the node $0 with its calls by name: (what a caller may rely on, all of it)
+fn declared (Node CoreMod (* [I] [JsonNode])) -> (* S S) =
+  (let ((p (@node_to_jnode (.1 $2) $0 (.3 $1) (map_new Y Y) (.0 $2) (map_new I I) true))
+        (all (@json.node_u (.1 p) (.0 p)))
+        (part (@j_obj (.1 p) (fold (list S "bind" "body" "dec" "mocks") (.4 all) @without_key_step))))
+    (tup (@json_emit (.1 part) (.0 part) false 0) (@json_emit (.1 p) (.0 p) false 0)))
+
+fn without_key_step ({S I} S) -> {S I} = (map_del $0 $1)
+
+fn promise_step ((* {S S} {S S}) S (* CoreMod (* [I] [JsonNode]))) -> (* {S S} {S S}) =
+  (match (map_get (.2 (.0 $2)) (get_or (.3 (.0 $2)) $1 b""))
+    ((_) $0)
+    ((node)
+      (if (!= (.2 node) 0) $0
+        (let ((text (.0 (@declared node (.0 $2) (.1 $2))))
+              (goal (| (@node_has_holes node) (| (@region_is_there (.8 node)) (@region_is_there (.9 node))))))
+          (tup (if goal (map_put (.0 $0) $1 text) (.0 $0)) (map_put (.1 $0) $1 text))))))
+
+fn region_is_there (OptRegion) -> B = (match $0 ((_) false) ((_) true))
+
+fn counted_text_step (S S {S I}) -> S =
+  (@join_texts (list S $0 (i64_to_str (get_or $2 $1 0)) " " $1 "\n"))
+
+fn count_fn_step (I Y {Y Node}) -> I =
+  (match (map_get $2 $1) ((_) $0) ((n) (if (== (.2 n) 0) (w+ $0 1) $0)))
+
+; (the tests, {alias of a function with a hole or a contract: its types, effects and contract}, {the same for every alias of a function}, the number of functions)
+fn promises_bf (Bytes) -> (R S (* S {S S} {S S} I)) =
+  (let ((m (@decode_and_check_full $0)?)
+        (cm (.0 m))
+        (at (tup cm (@types_to_jnodes (list_new JsonNode) (.1 cm))))
+        (tests (fold (map_keys (.2 cm)) (map_new S I) @count_text_step at))
+        (goals (fold (map_keys (.3 cm)) (tup (map_new S S) (map_new S S)) @promise_step at)))
+    (ok (tup (fold (map_keys tests) "" @counted_text_step tests) (.0 goals) (.1 goals)
+             (fold (map_keys (.2 cm)) 0 @count_fn_step (.2 cm)))))
+
 fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
   (let ((base_m (@bf_decode_full $0)?)
         (base_cm (.0 base_m))
         (base_pid (@hash.program_id base_cm))
-        (tx_p (@json.parse $1)?)
+        (tx_p (match (@json.parse $1) ((e) (err (R S (* I [JsonNode])) (str_concat "E_PATCH_SHAPE: " (@after e 8)))) ((p) (ok (R S (* I [JsonNode])) p)))?)
         (tx_root (.0 tx_p))
         (arena (.1 tx_p))
-        (tx_node (@json.node_u arena tx_root)))
+        (tx_node (@json.node_u arena tx_root))
+        (_ (@want_transaction tx_node arena)?))
     (if (!= (.0 tx_node) 5)
       (err "E_PATCH: patch transaction must be a JSON object")
       (let ((mp (.4 tx_node))
-            (_ (match (@json_get_either mp "base_program_id" "expected_program_id")
+            (_ (match (map_get mp "base_program_id")
                  ((_) (ok R<S,U> ()))
                  ((pidx)
                    (let ((pn (@json.node_u arena pidx)))
@@ -2583,7 +2736,7 @@ fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
                            (ok R<S,U> ())
                            (err R<S,U> (@patch_diag "E_BASE_MISMATCH" "patch base_program_id does not match loaded module"
                                          (@join_texts (list S "\"expected\":" (@json_quote_str (.2 pn)) ",\"found\":" (@json_quote_str base_pid)))))))))))?)
-            (bad_aliases (match (@json_get_either mp "expect_aliases" "expected_aliases")
+            (bad_aliases (match (map_get mp "expect_aliases")
                  ((_) (ok (R S [S]) (list S)))
                  ((aidx)
                    (let ((an (@json.node_u arena aidx)))
@@ -2595,7 +2748,7 @@ fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
                            (err (R S [S]) "E_PATCH: expect_aliases value must be string or null")
                            (ok (R S [S]) (fold (map_keys (.4 an)) (list S) @check_cas_alias_step
                              (tup arena (.4 an) (.3 base_cm))))))))))?)
-            (unmet (match (@json_get_either mp "expect_holes" "expected_open_holes")
+            (unmet (match (map_get mp "expect_holes")
                  ((_) (ok (R S [S]) bad_aliases))
                  ((hidx)
                    (let ((hn (@json.node_u arena hidx)))
@@ -2621,7 +2774,6 @@ fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
             (cm_raw (.0 patched_st))
             (touched (.1 patched_st))
             (cm_fin (if do_gc (@gc_unreachable cm_raw) cm_raw))
-            (_ (@check.check_module cm_fin)?)
             (wire_json (@emit_coremod_source_json cm_fin false)?)
             (new_pid (@hash.program_id cm_fin))
             (hst (fold (map_keys (.2 cm_fin)) (tup (list_new I) (list_new JsonNode)) @extract_mod_holes_step cm_fin))

@@ -1289,6 +1289,10 @@ fn j_expect_i64([JNode] I S)->(+ S I):
   (let ((nd (@j_get $0 $1)))
     (if (!= (.0 nd) 2) (err (str_concat $2 ": expected integer")) (ok (.1 nd))))
 
+; the field $1 of what $0 names: a code, or a code with a place
+fn place(S S)->S:
+  (@cat3 $0 (if (> (list_len (@str_split_char $0 58)) 1) "." ": ") $1)
+
 fn j_expect_u64([JNode] I S)->(+ S I):
   (let ((v (@j_expect_i64 $0 $1 $2)?))
     (if (< v 0) (err (str_concat $2 ": expected non-negative integer")) (ok v)))
@@ -1305,7 +1309,7 @@ fn j_expect_arr([JNode] I S)->(+ S [I]):
 
 fn j_req_str([JNode] {S I} S S)->(+ S S):
   (let ((id (@j_req_field $1 $2 $3)?))
-    (@j_expect_str $0 id (@cat3 $3 "." $2)))
+    (@j_expect_str $0 id (@place $3 $2)))
 
 fn j_opt_str([JNode] {S I} S S)->(+ S (* B S)):
   (match (map_get $1 $2)
@@ -1313,7 +1317,7 @@ fn j_opt_str([JNode] {S I} S S)->(+ S (* B S)):
     ((id)
       (let ((nd (@j_get $0 id)))
         (if (== (.0 nd) 0) (ok (tup false ""))
-          (let ((s (@j_expect_str $0 id (@cat3 $3 "." $2))?))
+          (let ((s (@j_expect_str $0 id (@place $3 $2))?))
             (ok (tup true s)))))))
 
 fn j_def_str([JNode] {S I} S S S)->(+ S S):
@@ -1322,16 +1326,16 @@ fn j_def_str([JNode] {S I} S S S)->(+ S S):
 
 fn j_req_bool([JNode] {S I} S S)->(+ S B):
   (let ((id (@j_req_field $1 $2 $3)?))
-    (@j_expect_bool $0 id (@cat3 $3 "." $2)))
+    (@j_expect_bool $0 id (@place $3 $2)))
 
 fn j_def_bool([JNode] {S I} S B S)->(+ S B):
   (match (map_get $1 $2)
     ((_) (ok $3))
-    ((id) (@j_expect_bool $0 id (@cat3 $4 "." $2))))
+    ((id) (@j_expect_bool $0 id (@place $4 $2))))
 
 fn j_req_u64([JNode] {S I} S S)->(+ S I):
   (let ((id (@j_req_field $1 $2 $3)?))
-    (@j_expect_u64 $0 id (@cat3 $3 "." $2)))
+    (@j_expect_u64 $0 id (@place $3 $2)))
 
 fn j_opt_u64([JNode] {S I} S S)->(+ S (* B I)):
   (match (map_get $1 $2)
@@ -1339,7 +1343,7 @@ fn j_opt_u64([JNode] {S I} S S)->(+ S (* B I)):
     ((id)
       (let ((nd (@j_get $0 id)))
         (if (== (.0 nd) 0) (ok (tup false 0))
-          (let ((v (@j_expect_u64 $0 id (@cat3 $3 "." $2))?))
+          (let ((v (@j_expect_u64 $0 id (@place $3 $2))?))
             (ok (tup true v)))))))
 
 fn j_def_u64([JNode] {S I} S I S)->(+ S I):
@@ -1348,7 +1352,7 @@ fn j_def_u64([JNode] {S I} S I S)->(+ S I):
 
 fn j_req_f64([JNode] {S I} S S)->(+ S I):
   (let ((id (@j_req_field $1 $2 $3)?))
-    (@j_expect_f64 $0 id (@cat3 $3 "." $2)))
+    (@j_expect_f64 $0 id (@place $3 $2)))
 
 fn j_str_arr_loop([JNode] [I] I [S] S)->(+ S [S]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (ok $3)
@@ -1357,15 +1361,15 @@ fn j_str_arr_loop([JNode] [I] I [S] S)->(+ S [S]) ? (>= $2 0) ~ (ssub (list_len 
 
 fn j_req_str_arr([JNode] {S I} S S)->(+ S [S]):
   (let ((id (@j_req_field $1 $2 $3)?)
-        (xs (@j_expect_arr $0 id (@cat3 $3 "." $2))?))
-    (@j_str_arr_loop $0 xs 0 (list S) (@cat3 $3 "." $2)))
+        (xs (@j_expect_arr $0 id (@place $3 $2))?))
+    (@j_str_arr_loop $0 xs 0 (list S) (@place $3 $2)))
 
 fn j_def_str_arr([JNode] {S I} S S)->(+ S [S]):
   (match (map_get $1 $2)
     ((_) (ok (list S)))
     ((id)
-      (let ((xs (@j_expect_arr $0 id (@cat3 $3 "." $2))?))
-        (@j_str_arr_loop $0 xs 0 (list S) (@cat3 $3 "." $2)))))
+      (let ((xs (@j_expect_arr $0 id (@place $3 $2))?))
+        (@j_str_arr_loop $0 xs 0 (list S) (@place $3 $2)))))
 
 fn j_encode_str_list([S])->S:
   (str_concat "[" (str_concat (@j_encode_str_list_loop $0 0 "") "]"))
@@ -3352,10 +3356,9 @@ fn cluster_friction(Bytes Bytes Bytes I {S B})->(+ S S):
           (@cat4 items_s ",\"feedback_backlog_doc\":" backlog_doc "}"))))
 
 ; ============================================================================
-; 8. Paired Benchmarks (`evolve compare` & `evolve assess` + `model_scope.bfc`)
+; 8. Paired Benchmarks (`evolve compare` & `evolve assess`)
 ; ============================================================================
 type BenchPair = (* B I B I)
-type BenchLineage = (* S S)
 
 fn ms_observe(I BenchPair)->I:
   (let ((sig (if (& (.0 $1) (.2 $1))
@@ -3378,31 +3381,6 @@ fn ms_fold_seeds([[BenchPair]] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
 fn model_effect([[BenchPair]])->S:
   (case (@ms_fold_seeds $0 0 0)
     (1 "benefit") (2 "no_benefit") (3 "mixed") (_ "incomplete"))
-
-fn ms_collect_loop([BenchLineage] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) $2
-    (let ((ln (get_or $0 $1 (tup "" "missing")))
-          (now (case (.0 ln) ("benefit" 1) ("no_benefit" 2) (_ 4)))
-          (old (case (.1 ln) ("benefit" 8) ("no_benefit" 0) (_ 16))))
-      (@ms_collect_loop $0 (+ $1 1) (bor $2 (bor now old)))))
-
-fn ms_req([S] B S)->[S]:(if $1 $0 (list_push $0 $2))
-
-fn model_scope([BenchLineage] B B I I)->(* S [S]):
-  (let ((flags (@ms_collect_loop $0 0 0))
-        (now (band flags 7))
-        (g0 (list S))
-        (g1 (@ms_req g0 $1 "provider_usage"))
-        (g2 (@ms_req g1 $2 "held_out_tasks"))
-        (g3 (@ms_req g2 (>= $3 2) "multiple_tasks"))
-        (g4 (@ms_req g3 (>= $4 2) "multiple_seeds"))
-        (g5 (@ms_req g4 (>= (list_len $0) 2) "multiple_models"))
-        (g6 (@ms_req g5 (== (band now 4) 0) "consistent_complete_pairs"))
-        (gaps (@ms_req g6 (| (!= now 2) (== flags 10)) "matched_history_with_prior_benefit"))
-        (cls (if (== (list_len gaps) 0)
-               (case now (1 "universal") (3 "model_specific") (2 "retirement_candidate") (_ "inconclusive"))
-               "inconclusive")))
-    (tup cls gaps))
 
 ; PlanRec = (version, model, tokenizer, meter, context, controls_sha, has_pop_sha, pop_sha,
 ;            budget_tokens, arms_list, tasks_list, seeds_list)
@@ -3473,7 +3451,7 @@ fn parse_plan(Bytes)->(+ S (* S PlanRec)):
         (err "E_BENCHMARK: invalid meter")
         (if (& (!= ctx "fresh") (!= ctx "retained"))
           (err "E_BENCHMARK: invalid context")
-          (if (| (== bud 0)
+          (if (| (| (== bud 0) (> bud 4294967295))
                  (| (== (str_len (@str_trim model)) 0)
                     (| (== (str_len (@str_trim tok)) 0)
                        (| (== (@is_hex64 ctrl) false)
@@ -3498,8 +3476,10 @@ fn parse_turns_loop([JNode] [I] I [TurnRec])->(+ S [TurnRec]) ? (>= $2 0) ~ (ssu
           (gt (@j_def_u64 $0 m "guide_tokens" 0 "E_BENCHMARK")?))
       (if (case ph (("learning" "generation" "modification" "repair" "proof") false) (_ true))
         (err "E_BENCHMARK: invalid turn phase")
+        (if (| (> it 4294967295) (| (> ot 4294967295) (| (> (.1 ct) 4294967295) (| (> (.1 rt) 4294967295) (> gt 4294967295)))))
+          (err "E_BENCHMARK: more tokens in a turn than a u32 holds")
         (@parse_turns_loop $0 $1 (+ $2 1)
-          (list_push $3 (tup ph it ot (.0 ct) (.1 ct) (.0 rt) (.1 rt) gt))))))
+          (list_push $3 (tup ph it ot (.0 ct) (.1 ct) (.0 rt) (.1 rt) gt)))))))
 
 fn parse_trials_loop([JNode] [I] I [TrialRec])->(+ S [TrialRec]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (ok $3)
@@ -3596,7 +3576,7 @@ fn score_arm_tasks(S I [S] I {S TrialRec} I ArmStats [CostObs])->(+ S (* {S Tria
     (let ((task (get_or $2 $3 ""))
           (rkey (@cat5 $0 "\t" task "\t" (i64_to_str $1))))
       (match (map_get $4 rkey)
-        ((_) (err (@cat5 "E_BENCHMARK: missing " $0 " / " task "")))
+        ((_) (err (@cat6 "E_BENCHMARK: missing " $0 " / " task " / seed " (i64_to_str $1))))
         ((tr)
           (let ((rec (@record_trial_into_stats $6 tr $5)?))
             (@score_arm_tasks $0 $1 $2 (+ $3 1) (map_del $4 rkey) $5 (.0 rec) (list_push $7 (.1 rec))))))))
@@ -3854,7 +3834,7 @@ fn parse_pin_node([JNode] I)->(+ S PinRec):
     (if (| (== (@is_safe_component mod_s) false)
            (| (== (@is_safe_component tok_s) false)
               (== (@is_hex64 psha) false)))
-      (err "E_BENCHMARK: invalid model revision or plan pin")
+      (err "E_BENCHMARK: invalid or repeated model revision or plan pin")
       (ok (tup mod_s tok_s psha))))
 
 fn parse_roster_loop([JNode] [I] I [S] [RosterRow] [PinRec])->(+ S (* [RosterRow] [PinRec])) ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -3863,7 +3843,7 @@ fn parse_roster_loop([JNode] [I] I [S] [RosterRow] [PinRec])->(+ S (* [RosterRow
           (cur (@parse_pin_node $0 (@j_req_field m "current" "E_BENCHMARK")?)?)
           (c_lo (@str_to_lower (.0 cur))))
       (if (@list_has_str $3 c_lo)
-        (err "E_BENCHMARK: repeated model in study roster")
+        (err "E_BENCHMARK: invalid or repeated model revision or plan pin")
         (let ((s1 (list_push $3 c_lo))
               (p1 (list_push $5 cur)))
           (match (map_get m "predecessor")
@@ -3872,83 +3852,19 @@ fn parse_roster_loop([JNode] [I] I [S] [RosterRow] [PinRec])->(+ S (* [RosterRow
               (let ((pred (@parse_pin_node $0 pid)?)
                     (p_lo (@str_to_lower (.0 pred))))
                 (if (@list_has_str s1 p_lo)
-                  (err "E_BENCHMARK: repeated model in study roster")
+                  (err "E_BENCHMARK: invalid or repeated model revision or plan pin")
                   (@parse_roster_loop $0 $1 (+ $2 1) (list_push s1 p_lo)
                     (list_push $4 (tup cur true pred)) (list_push p1 pred))))))))))
 
-fn parse_trials_dir_bundle(Bytes)->(+ S {S (* Bytes Bytes)}):
-  (let ((jp (@json_parse $0)?)
-        (arr (@j_expect_arr (.1 jp) (.0 jp) "E_BENCHMARK: model_trials")?))
-    (@parse_trials_dir_loop (.1 jp) arr 0 (map_new S (* Bytes Bytes))))
+; The files of one pin: (the plan, the results, the file that is not there or "").
+type PinFiles = (* Bytes Bytes S)
+; What the trials say: (the design that all models share, {model: (its report up to the effect, and from there on)}, {model: its pairs, as `effect` of the policy takes them}).
+type Measured = (* PlanRec {S (* S S)} {S S})
+; (the text, without, with, held out, the roster, all pins)
+type Study = (* S S S B [RosterRow] [PinRec])
 
-fn extract_raw_or_hex([JNode] {S I} S S)->(+ S Bytes):
-  (match (map_get $1 $3)
-    ((_)
-      (let ((raw (@j_req_str $0 $1 $2 "E_BENCHMARK")?))
-        (ok (str_to_bytes raw))))
-    ((hid)
-      (let ((hs (@j_expect_str $0 hid "E_BENCHMARK")?))
-        (@hex_to_bytes hs))))
-
-fn parse_trials_dir_loop([JNode] [I] I {S (* Bytes Bytes)})->(+ S {S (* Bytes Bytes)}) ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1)) (ok $3)
-    (let ((m (@j_expect_obj $0 (get_or $1 $2 0) "E_BENCHMARK: model_trial")?)
-          (mod_s (@j_req_str $0 m "model" "E_BENCHMARK")?)
-          (tok_s (@j_req_str $0 m "tokenizer" "E_BENCHMARK")?)
-          (pb (@extract_raw_or_hex $0 m "plan_raw" "plan_hex")?)
-          (rb (@extract_raw_or_hex $0 m "results_raw" "results_hex")?)
-          (dkey (@cat3 mod_s "/" tok_s)))
-      (@parse_trials_dir_loop $0 $1 (+ $2 1) (map_put $3 dkey (tup pb rb)))))
-
-fn assess_pins_loop([PinRec] I {S (* Bytes Bytes)} S S S [S] B S PlanRec {S S} {S S})->(+ S (* PlanRec {S S} {S S})) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) (ok (tup $9 $10 $11))
-    (let ((pin (get_or $0 $1 (tup "" "" "")))
-          (dkey (@cat3 (.0 pin) "/" (.1 pin))))
-      (match (map_get $2 dkey)
-        ((_) (err (@cat3 "E_BENCHMARK: missing trial inputs for " dkey "")))
-        ((prb)
-          (let ((sc (@score_benchmark_core (.0 prb) (.1 prb) $3 $6)?)
-                (p (.1 sc))
-                (a0 (get_or (.9 p) 0 (tup "" "")))
-                (a1 (get_or (.9 p) 1 (tup "" ""))))
-            (if (| (!= (.0 sc) (.2 pin))
-                   (| (!= (.1 p) (.0 pin))
-                      (| (!= (.2 p) (.1 pin))
-                         (| (!= (list_len (.9 p)) 2)
-                            (| (!= (.0 a0) $4)
-                               (| (!= (.0 a1) $5)
-                                  (@str_eq_ci (.1 a0) (.1 a1))))))))
-              (err (@cat3 "E_BENCHMARK: wrong plan, model or arms for " (.0 pin) ""))
-              (let ((is_prov (== (.3 p) "provider_usage"))
-                    (mkey (@encode_plan_rec p false (== is_prov false))))
-                (if (& $7 (!= mkey $8))
-                  (err (@cat3 "E_BENCHMARK: unmatched controls for " (.0 pin) ""))
-                  (let ((eff (@score_effect_for_two_arm p (.4 sc))?)
-                        (rsha (@sha256_hex (.1 prb)))
-                        (mjson
-                          (str_concat
-                            (@cat6 "{\"arms\":" (@encode_arms_stats_map (.2 sc) (map_keys (.2 sc)) 0 "{")
-                                   ",\"comparison\":" (get_or (.3 sc) $5 "null")
-                                   ",\"effect\":" (@j_str_lit eff))
-                            (@cat5 ",\"results_sha256\":" (@j_str_lit rsha)
-                                   ",\"task_seed_costs\":" (@encode_costs_map (.4 sc) (map_keys (.4 sc)) 0 "{") "}"))))
-                    (@assess_pins_loop $0 (+ $1 1) $2 $3 $4 $5 (.5 sc) true mkey p
-                      (map_put $10 (.0 pin) mjson) (map_put $11 (.0 pin) eff)))))))))))
-
-fn collect_lineages_loop([RosterRow] I {S S} [BenchLineage] [S] [S])->(* [BenchLineage] [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) (tup $3 $4 $5)
-    (let ((row (get_or $0 $1 (tup (tup "" "" "") false (tup "" "" ""))))
-          (cmod (.0 (.0 row)))
-          (ceff (get_or $2 cmod "incomplete"))
-          (peff (if (.1 row) (get_or $2 (.0 (.2 row)) "missing") "missing"))
-          (nb (if (== ceff "benefit") (list_push $4 cmod) $4))
-          (nl (if (& (== peff "benefit") (== ceff "no_benefit")) (list_push $5 cmod) $5)))
-      (@collect_lineages_loop $0 (+ $1 1) $2 (list_push $3 (tup ceff peff)) nb nl)))
-
-; Public Entrypoint: benchmark_assess(study_bytes, model_trials_bundle_json, opt_population_sha) -> (+ S S)
-fn benchmark_assess(Bytes Bytes S)->(+ S S):
-  (let ((ssha (@sha256_hex $0))
-        (jp (@json_parse $0)?)
+fn parse_study(Bytes)->(+ S Study):
+  (let ((jp (match (@json_parse $0) ((e) (err (+ S (* I [JNode])) (str_concat "E_BENCHMARK: study: " e))) ((p) (ok (+ S (* I [JNode])) p)))?)
         (ar (.1 jp))
         (allowed (list S "version" "feature" "rationale" "prediction" "acceptance_test" "held_out" "without" "with" "roster"))
         (mp (@j_expect_strict_obj ar (.0 jp) allowed "E_BENCHMARK: study")?)
@@ -3960,35 +3876,112 @@ fn benchmark_assess(Bytes Bytes S)->(+ S S):
         (held (@j_req_bool ar mp "held_out" "E_BENCHMARK")?)
         (wout (@j_req_str ar mp "without" "E_BENCHMARK")?)
         (with_a (@j_req_str ar mp "with" "E_BENCHMARK")?)
-        (r_ids (@j_expect_arr ar (@j_req_field mp "roster" "E_BENCHMARK")? "E_BENCHMARK: roster")?)
-        (rost (@parse_roster_loop ar r_ids 0 (list S) (list RosterRow) (list PinRec))?))
+        (r_ids (@j_expect_arr ar (@j_req_field mp "roster" "E_BENCHMARK")? "E_BENCHMARK: roster")?))
     (if (| (!= ver 1)
-           (| (== (list_len (.0 rost)) 0)
+           (| (== (list_len r_ids) 0)
               (| (== (str_len (@str_trim feat)) 0)
                  (| (== (str_len (@str_trim rat)) 0)
                     (| (== (str_len (@str_trim pred)) 0)
                        (== (str_len (@str_trim acc)) 0))))))
       (err "E_BENCHMARK: missing study design or unsupported study version")
-      (let ((tdir (@parse_trials_dir_bundle $1)?)
-            (dummy_p (tup 1 "" "" "visible_text" "fresh" "" false "" 1 (list (* S S)) (list S) (list I)))
-            (ap (@assess_pins_loop (.1 rost) 0 tdir $2 wout with_a (list S) false "" dummy_p (map_new S S) (map_new S S))?)
-            (mat (.0 ap))
-            (is_prov (== (.3 mat) "provider_usage"))
-            (lin (@collect_lineages_loop (.0 rost) 0 (.2 ap) (list BenchLineage) (list S) (list S)))
-            (dec (@model_scope (.0 lin) is_prov held (list_len (.10 mat)) (list_len (.11 mat))))
-            (mat_json (@encode_plan_rec mat false (== is_prov false)))
-            (study_canon (@json_encode_node ar (.0 jp))))
-        (ok (str_concat
-              (str_concat
-                (@cat6 "{\"advisory_only\":true,\"benefit_lost_since_predecessor\":" (@j_encode_str_list (.2 lin))
-                       ",\"classification\":" (@j_str_lit (.0 dec))
-                       ",\"matrix\":" mat_json)
-                (@cat6 ",\"missing_requirements\":" (@j_encode_str_list (.1 dec))
-                       ",\"models\":" (@encode_raw_json_map (.1 ap) (map_keys (.1 ap)) 0 "{")
-                       ",\"observed_beneficiaries\":" (@j_encode_str_list (.1 lin))))
-              (@cat5 ",\"population_written\":false,\"study\":" study_canon
-                     ",\"study_sha256\":" (@j_str_lit ssha)
-                     ",\"usage_authenticated\":false}"))))))
+      (let ((rost (@parse_roster_loop ar r_ids 0 (list S) (list RosterRow) (list PinRec))?))
+        (ok (tup (@json_encode_node ar (.0 jp)) wout with_a held (.0 rost) (.1 rost))))))
+
+; Public Entrypoint: the pins of a study, (model, tokenizer, digest of the plan) each, in the order in which they are scored
+fn study_pins(Bytes)->(+ S [PinRec]):
+  (let ((st (@parse_study $0)?)) (ok (.5 st)))
+
+; the refusal $0 of the trials of the model $1
+fn refused_trials(S S)->S:
+  (let ((msg (if (@str_starts_with $0 "E_BENCHMARK: ") (match (str_slice $0 13 (str_len $0)) ((_) $0) ((t) t)) $0)))
+    (@cat5 "{\"code\":\"E_BENCHMARK\",\"details\":{\"model\":" (@j_str_lit $1) "},\"message\":" (@j_str_lit msg) ",\"severity\":\"error\"}"))
+
+fn pair_text(S BenchPair)->S:
+  (let ((b (@cat5 "{\"tuple\":[" (if (.0 $1) "true," "false,") (i64_to_str (.1 $1)) (if (.2 $1) ",true," ",false,") (str_concat (i64_to_str (.3 $1)) "]}"))))
+    (if (== $0 "") b (@cat3 $0 "," b)))
+fn seed_text(S [BenchPair])->S:(@cat5 $0 (if (== $0 "") "" ",") "[" (fold $1 "" @pair_text) "]")
+
+fn assess_pins_loop([PinRec] I {S PinFiles} S S S [S] B S Measured)->(+ S Measured) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) (ok $9)
+    (let ((pin (get_or $0 $1 (tup "" "" "")))
+          (files (get_or $2 (@cat3 (.0 pin) "/" (.1 pin)) (tup b"" b"" "plan.json"))))
+      (if (!= (.2 files) "") (err (@cat5 "E_BENCHMARK: " (.0 pin) " / " (.2 files) ": No such file or directory (os error 2)"))
+        (match (@score_benchmark_core (.0 files) (.1 files) $3 $6)
+          ((e) (err (@refused_trials e (.0 pin))))
+          ((sc)
+            (let ((p (.1 sc))
+                  (a0 (get_or (.9 p) 0 (tup "" "")))
+                  (a1 (get_or (.9 p) 1 (tup "" ""))))
+              (if (| (!= (.0 sc) (.2 pin))
+                     (| (!= (.1 p) (.0 pin))
+                        (| (!= (.2 p) (.1 pin))
+                           (| (!= (list_len (.9 p)) 2)
+                              (| (!= (.0 a0) $4)
+                                 (| (!= (.0 a1) $5)
+                                    (@str_eq_ci (.1 a0) (.1 a1))))))))
+                (err (str_concat "E_BENCHMARK: wrong plan, model or arms for " (.0 pin)))
+                (let ((mkey (@encode_plan_rec p false (!= (.3 p) "provider_usage"))))
+                  (if (& $7 (!= mkey $8))
+                    (err (str_concat "E_BENCHMARK: unmatched controls for " (.0 pin)))
+                    (let ((ca (get_or (.4 sc) $4 (list CostObs)))
+                          (cb (get_or (.4 sc) $5 (list CostObs)))
+                          (seeds (@build_seed_pairs_outer ca cb 0 (list_len (.10 p)) (list_len ca) (list [BenchPair])))
+                          (before (@cat5 "{\"arms\":" (@encode_arms_stats_map (.2 sc) (map_keys (.2 sc)) 0 "{")
+                                         ",\"comparison\":" (get_or (.3 sc) $5 "null") ",\"effect\":"))
+                          (after (@cat5 ",\"results_sha256\":" (@j_str_lit (@sha256_hex (.1 files)))
+                                        ",\"task_seed_costs\":" (@encode_costs_map (.4 sc) (map_keys (.4 sc)) 0 "{") "}")))
+                      (@assess_pins_loop $0 (+ $1 1) $2 $3 $4 $5 (.5 sc) true mkey
+                        (tup p (map_put (.1 $9) (.0 pin) (tup before after))
+                               (map_put (.2 $9) (.0 pin) (@cat3 "[[" (fold seeds "" @seed_text) "]]"))))))))))))))
+
+; Public Entrypoint: every planned trial of the study $0 scored, from the files $1 by "model/tokenizer". $2: the digest of the signed population, or "".
+fn assess_trials(Bytes {S PinFiles} S)->(+ S Measured):
+  (let ((st (@parse_study $0)?)
+        (nothing (tup 1 "" "" "visible_text" "fresh" "" false "" 1 (list (* S S)) (list S) (list I))))
+    (@assess_pins_loop (.5 st) 0 $1 $2 (.1 st) (.2 st) (list S) false "" (tup nothing (map_new S (* S S)) (map_new S S))))
+
+; (the current and earlier effect of each row, the models with a benefit, those that lost it)
+fn collect_lineages_loop([RosterRow] I {S S} [S] [S] [S])->(* [S] [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) (tup $3 $4 $5)
+    (let ((row (get_or $0 $1 (tup (tup "" "" "") false (tup "" "" ""))))
+          (cmod (.0 (.0 row)))
+          (ceff (get_or $2 cmod "incomplete"))
+          (peff (if (.1 row) (get_or $2 (.0 (.2 row)) "missing") "missing"))
+          (nb (if (== ceff "benefit") (list_push $4 cmod) $4))
+          (nl (if (& (== peff "benefit") (== ceff "no_benefit")) (list_push $5 cmod) $5)))
+      (@collect_lineages_loop $0 (+ $1 1) $2 (list_push $3 (@cat5 "{\"tuple\":[" (@j_str_lit ceff) "," (@j_str_lit peff) "]}")) nb nl)))
+
+fn listed_text(S S)->S:(if (== $0 "") $1 (@cat3 $0 "," $1))
+
+; Public Entrypoint: what `scope` of the policy decides on, from the study $0, what its trials say $1 and the effects $2 that the policy found
+fn scope_arguments(Bytes Measured {S S})->(+ S S):
+  (let ((st (@parse_study $0)?)
+        (lin (@collect_lineages_loop (.4 st) 0 $2 (list S) (list S) (list S))))
+    (ok (@cat6 "[[" (fold (.0 lin) "" @listed_text) (if (== (.3 (.0 $1)) "provider_usage") "],true," "],false,") (if (.3 st) "true," "false,")
+               (@cat3 (i64_to_str (list_len (.10 (.0 $1)))) "," (i64_to_str (list_len (.11 (.0 $1))))) "]")))
+
+fn model_text(S S (* {S (* S S)} {S S}))->S:
+  (let ((r (get_or (.0 $2) $1 (tup "" ""))))
+    (@listed_text $0 (@cat5 (@j_str_lit $1) ":" (.0 r) (@j_str_lit (get_or (.1 $2) $1 "")) (.1 r))))
+
+; Public Entrypoint: the report. $3: the decision `{"tuple":[classification,[missing requirements]]}`, $4: how the policy was built, $5, $6: its proven functions and passed tests
+fn assess_report(Bytes Measured {S S} S S I I)->(+ S S):
+  (let ((st (@parse_study $0)?)
+        (mat (.0 $1))
+        (lin (@collect_lineages_loop (.4 st) 0 $2 (list S) (list S) (list S)))
+        (dp (@json_parse (str_to_bytes $3))?)
+        (dm (@j_expect_obj (.1 dp) (.0 dp) "E_BENCHMARK")?)
+        (df (@j_req_field dm "tuple" "E_BENCHMARK")?)
+        (dec (@j_expect_arr (.1 dp) df "E_BENCHMARK")?)
+        (part (@cat6 "{\"advisory_only\":true,\"benefit_lost_since_predecessor\":" (@j_encode_str_list (.2 lin))
+                     ",\"classification\":" (@json_encode_node (.1 dp) (get_or dec 0 0))
+                     ",\"matrix\":" (@encode_plan_rec mat false (!= (.3 mat) "provider_usage"))))
+        (part2 (@cat6 ",\"missing_requirements\":" (@json_encode_node (.1 dp) (get_or dec 1 0))
+                      ",\"models\":{" (fold (map_keys (.1 $1)) "" @model_text (tup (.1 $1) $2))
+                      "},\"observed_beneficiaries\":" (@j_encode_str_list (.1 lin))))
+        (part3 (@cat6 ",\"passed_policy_tests\":" (i64_to_str $6) ",\"policy\":" $4 ",\"population_written\":false,\"proven_functions\":" (i64_to_str $5)))
+        (part4 (@cat5 ",\"study\":" (.0 st) ",\"study_sha256\":" (@j_str_lit (@sha256_hex $0)) ",\"usage_authenticated\":false}")))
+    (ok (@cat4 part part2 part3 part4)))
 
 ; ============================================================================
 ; 9. Tier-1 Evolvable Meta-Infrastructure (`meta verify/backlog/record/promote`)
@@ -4128,6 +4121,15 @@ fn parse_capsule_artifacts_bundle(Bytes)->(+ S {S (* Bytes Bytes Bytes)}):
   (let ((jp (@json_parse $0)?)
         (arr (@j_expect_arr (.1 jp) (.0 jp) "E_META_BUNDLE")?))
     (@parse_cap_art_loop (.1 jp) arr 0 (map_new S (* Bytes Bytes Bytes))))
+
+fn extract_raw_or_hex([JNode] {S I} S S)->(+ S Bytes):
+  (match (map_get $1 $3)
+    ((_)
+      (let ((raw (@j_req_str $0 $1 $2 "E_BENCHMARK")?))
+        (ok (str_to_bytes raw))))
+    ((hid)
+      (let ((hs (@j_expect_str $0 hid "E_BENCHMARK")?))
+        (@hex_to_bytes hs))))
 
 fn parse_cap_art_loop([JNode] [I] I {S (* Bytes Bytes Bytes)})->(+ S {S (* Bytes Bytes Bytes)}) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (ok $3)

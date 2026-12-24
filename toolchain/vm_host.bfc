@@ -9172,6 +9172,64 @@ fn eval_export(Bytes S S B B I I)->(+ S (* S S I I)):
                                             (rj (@val_to_json 4096 (.0 stf) (.0 okr))))
                                         (ok (tup rj (.6 stf) (.3 stf) (.4 stf))))))))))))))))))))))
 
+; A type as Rust prints it, which is how `serve` names one.
+fn type_debug(I [TypeEnt] I)->S ~ (clamp $0 0 1000):
+  (if (<= $0 0) "Unknown"
+    (let ((te (@get_type_ent $1 $2)) (cs (.1 te)))
+      (case (.0 te)
+        (0 "Unit") (1 "Bool") (2 "I64") (3 "Bytes") (4 "Str")
+        (16 (@cat3 "Tuple([" (@type_debugs (- $0 1) $1 cs 0 "") "])"))
+        (17 (@cat3 "Sum([" (@type_debugs (- $0 1) $1 cs 0 "") "])"))
+        (18 (@cat3 "List(" (@type_debug (- $0 1) $1 (@get_i cs 0)) ")"))
+        (19 (@cat5 "Map(" (@type_debug (- $0 1) $1 (@get_i cs 0)) ", " (@type_debug (- $0 1) $1 (@get_i cs 1)) ")"))
+        (_ "Unknown"))))
+
+fn type_debugs(I [TypeEnt] [I] I S)->S ~ (clamp $0 0 1000):
+  (if (<= $0 0) $4
+    (match (list_get $2 $3)
+      ((_) $4)
+      ((t) (@type_debugs (- $0 1) $1 $2 (w+ $3 1) (@cat3 $4 (if (== $3 0) "" ", ") (@type_debug (- $0 1) $1 t))))))
+
+; The arguments `{"i64": n}`, `{"bool": b}`, `{"str": s}` and `{"bytes": hex}` in the list $2 of JSON texts, as eval_export takes them. $1: the types that the function $4 wants.
+fn scalar_args([TypeEnt] [I] [S] I S [S])->(+ S [S]) ? (>= $3 0) ~ (ssub (list_len $1) $3):
+  (match (list_get $1 $3)
+    ((_) (ok $5))
+    ((ty)
+      (let ((k (.0 (@get_type_ent $0 ty)))
+            (p (match (@json_parse (str_to_bytes (get_or $2 $3 "null"))) ((_) (tup -1 (list JNode))) ((p) p)))
+            (arg (@jnode_u (.1 p) (.0 p)))
+            (name (case k (1 "bool") (2 "i64") (3 "bytes") (4 "str") (_ "")))
+            (at (if (== (.0 arg) 5) (@get_map_i (.4 arg) name) -1))
+            (v (@jnode_u (.1 p) at))
+            (kind (if (< at 0) -1 (.0 v)))
+            (text (case k
+                    (1 (if (== kind 1) (if (== (.1 v) 0) "false" "true") ""))
+                    (2 (if (== kind 2) (i64_to_str (.1 v)) ""))
+                    (3 (if (== kind 3) (match (@hex_decode (.2 v)) ((_) "") ((_) (@json_str (.2 v)))) ""))
+                    (4 (if (== kind 3) (@json_str (.2 v)) ""))
+                    (_ ""))))
+        (if (== text "")
+          (err (@cat5 "argument " (i64_to_str $3) " of @" $4 (str_concat " must be " (@type_debug 1000 $0 ty))))
+          (@scalar_args $0 $1 $2 (+ $3 1) $4 (list_push $5 text))))))
+
+; `call_export` of `serve`: the pure function with the alias $1 of the module $0, called with the scalar arguments $2, a JSON text each. Both results are JSON.
+fn call_export_json(Bytes S [S])->(+ S S):
+  (match (@decode_bf_module $0)
+    ((d) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json d) "]}")))
+    ((m)
+      (let ((f (@get_map_node (.3 m) (@get_map_sb (.4 m) $1)))
+            (refuse "{\"code\":\"E_RPC\",\"message\":"))
+        (if (| (== (bytes_len (.0 f)) 0) (| (!= (.1 f) 0) (!= (.4 f) 0)))
+          (err (@cat3 refuse (@json_str (@cat3 "no pure exported function '@" $1 "'")) "}"))
+          (if (!= (list_len $2) (list_len (.2 f)))
+            (err (@cat3 refuse (@json_str (@cat5 "@" $1 " takes " (i64_to_str (list_len (.2 f))) (str_concat " arguments, got " (i64_to_str (list_len $2))))) "}"))
+            (match (@scalar_args (.2 m) (.2 f) $2 0 $1 (list S))
+              ((e) (err (@cat3 refuse (@json_str e) "}")))
+              ((texts)
+                (match (@eval_export $0 $1 (@json_arr texts) false false 2000000 1000)
+                  ((e) (err (@cat3 "{\"diagnostics\":[" e "]}")))
+                  ((v) (ok (@cat3 "{\"value\":" (.0 v) "}")))))))))))
+
 ; Decode one [Bytes] argument for eval_guest_fn guided by parameter TypeEnt:
 ;   Bytes -> raw arg_bytes directly!
 ;   Str   -> JSON string if valid JSON string, else raw UTF-8 string!

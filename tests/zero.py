@@ -6,9 +6,11 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), and the session file after each command of SESSION. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, and token studies. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
 import argparse, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile
+
+import zero_cases
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILES = ["experiments/pi3/kernel.bfc", "baifaiWbServer/server.bfc", "compiler/compiler.bf2.json", "tests/files.bfc", "bench/dripstone/grade.bfc",
@@ -57,6 +59,10 @@ evolve report {bf} --friction-node nosuch
 evolve replay evolution/epochs/epoch-002/receipts/total_showcase_bfc.receipt.json examples/total_showcase.bf
 evolve replay evolution/epochs/epoch-002/receipts/total_showcase_bfc.receipt.json {bf}
 evolve replay {o}/changed/b.receipt.json examples/total_showcase.bf
+evolve keygen --out {o}/key.json
+evolve recombine --out {o}/pop.json
+evolve recombine --min-win-prob 0.01 --max-new 9 --out {o}/pop.json
+evolve recombine --max-new 0 --genes-dir nosuch
 evolve propose genes/prelude.math_ext
 evolve propose genes/wire.type_aliases --dry-run
 evolve propose {o}/genes/types/prelude.two
@@ -98,7 +104,7 @@ commit holes.bf fill-factorial-hole.patch.json p.bf --no-cache --verify --run-af
 commit core.bf fill-factorial-hole.patch.json p.bf --no-cache
 assemble packed.bfc a.bf --no-cache --gene nosuch"""
 STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)": ?\d+')
-PERCENT = re.compile(rb'(_pct": ?-?\d+\.\d{1,2})\d*')  # BAIFAI has no floating point and gives two decimals
+PERCENT = re.compile(rb'(_pct": ?-?\d+)\.(\d+)')  # BAIFAI has no floating point and gives two decimals
 
 
 STYLES = {"json": ["--json"], "text": [], "pretty": ["--json", "--pretty"], "brief": ["--json", "--ai-brief"], "brief-text": ["--ai-brief"]}
@@ -127,7 +133,7 @@ def verdict(rust, free):
         return "EXIT %s/%s" % (rust[0], free[0])
     if rust[1:3] == free[1:3]:
         return "same"
-    for name, pattern, text in (("steps", STEPS, b""), ("decimals", PERCENT, rb"\1")):
+    for name, pattern, text in (("steps", STEPS, b""), ("decimals", PERCENT, lambda m: m[1] + b"." + (m[2] + b"0")[:2])):
         if all(pattern.sub(text, a) == pattern.sub(text, b) for a, b in zip(rust[1:3], free[1:3])):
             return name
     return "OUTPUT"
@@ -168,6 +174,76 @@ def session(rust, free, limit):
     return bad
 
 
+def daemon(rust, free, limit):
+    """the answers of `serve` to the same requests, one by one; the words of a refusal by the parser and the steps are left out"""
+    bad = total = 0
+    for name, lines in zero_cases.requests(rust, ROOT).items():
+        got = []
+        for program in (rust, free):
+            with tempfile.TemporaryDirectory(prefix="zero-") as o:
+                r = subprocess.run([program, "serve"], cwd=ROOT, input=lines.replace("{o}", o).encode(), capture_output=True, timeout=limit)
+                got.append((r.returncode, [STEPS.sub(b"", x.replace(o.encode(), b"{o}")) for x in r.stdout.splitlines()], r.stderr, {p.name: p.read_bytes() for p in pathlib.Path(o).iterdir()}))
+        r, f = got
+        same_ends = (r[0], r[2], r[3], len(r[1])) == (f[0], f[2], f[3], len(f[1]))
+        print(f"{'same' if same_ends else 'DIFFERENT':10} serve {name}: {len(r[1])} answers, exit codes, files", flush=True)
+        bad += not same_ends
+        for i, (x, y) in enumerate(zip(r[1], f[1])):
+            total += 1
+            if x != y:
+                codes = [re.findall(rb'"(?:code|ok|eligible|rejected|valid)":[^,}]*', z) for z in (x, y)]
+                bad += codes[0] != codes[1]
+                print(f"{'words' if codes[0] == codes[1] else 'DIFFERENT':10} serve {name} {(lines.splitlines()[i])[:150]}", flush=True)
+    return bad, total
+
+
+def apps(rust, free, limit):
+    """`app-build` in one folder again and again, so that the cache counts; the modules it reports and the cache file"""
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        at = [pathlib.Path(t).resolve() / n / "app" for n in ("rust", "free")]
+        text = {"dep_math": zero_cases.DEP, "root_app": zero_cases.APP}
+        for name, changes in zero_cases.APPS:
+            for file, (old, new) in changes.items():
+                text[file] = text[file].replace(old, new)
+            got = []
+            for program, o in zip((rust, free), at):
+                o.mkdir(parents=True, exist_ok=True)
+                for file, x in text.items():
+                    (o / f"{file}.bfp").write_text(x)
+                r = run([program, "app-build", str(o / "root_app.bfp"), str(o / "out"), "--json"], limit)
+                try:
+                    report = json.loads(r[1] or r[2])
+                except ValueError:
+                    report = {"text": (r[1] + r[2]).decode(errors="replace")}
+                cache = o / "out/.baifai-app-cache.json"
+                keep = json.loads(cache.read_bytes()) if cache.exists() else {}
+                got.append((r[0], report.get("modules"), report.get("cached"), [d["code"] for d in report.get("diagnostics", [])], sorted(keep), keep.get("modules"), keep.get("root_program_id")))
+            same = got[0] == got[1]
+            bad += not same
+            print(f"{'same' if same else 'DIFFERENT':10} exit {got[0][0]}/{got[1][0]}  app-build: {name}" + ("" if same else f"\n    {got[0]}\n    {got[1]}"), flush=True)
+    return bad, len(zero_cases.APPS)
+
+
+def studies(rust, free, limit):
+    bad = total = 0
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        for name, argv in zero_cases.studies(pathlib.Path(t).resolve()):
+            r, f = (run([program, *argv, "--json"], limit) for program in (rust, free))
+            code = lambda x: re.findall(rb'"code": ?"[^"]*"', x[1] + x[2])
+            why = "same" if r[:3] == f[:3] else "steps" if verdict(r, f) == "steps" else "words" if r[0] == f[0] != 0 and code(r) == code(f) else "DIFFERENT"
+            total, bad = total + 1, bad + (why == "DIFFERENT")
+            print(f"{why:10} exit {r[0]}/{f[0]}  {name}" + ("" if why in ("same", "steps") else f"\n    {(r[1] + r[2])[:300]}\n    {(f[1] + f[2])[:300]}"), flush=True)
+    return bad, total
+
+
+def policy():
+    """the program carries a copy of the text of evolution/model_scope.bfc, because BAIFAI cannot take a constant from a file"""
+    line = next(x for x in (ROOT / "toolchain/driver.bfc").read_text().splitlines() if x.startswith("fn SCOPE_POLICY()->S:"))
+    same = json.loads(line.split(":", 1)[1].strip()) == (ROOT / "evolution/model_scope.bfc").read_text()
+    print("same      " if same else "DIFFERENT ", "copy of evolution/model_scope.bfc in the program", flush=True)
+    return not same, 1
+
+
 def others(rust, free, guest, limit, only):
     """the remaining commands, each in a folder of its own that is compared afterwards; `changed` holds a good receipt
     and one whose signature was altered, `copied` the same with the signature of the good one"""
@@ -192,7 +268,9 @@ def others(rust, free, guest, limit, only):
                     run([rust, "self-build", "examples/packed.bfc", str(o / "in.bf"), "--compiler", guest], limit)
                 done = run(styled([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"]), limit)
                 plain = lambda b: STEPS.sub(b"", b.replace(str(o).encode(), b"{o}"))
-                content = lambda p: json.loads(p.read_bytes()) if p.suffix == ".json" else plain(p.read_bytes())
+                if "keygen" in line:  # a new key each time
+                    plain = lambda b: re.sub(rb"[0-9a-f]{16,}", b"", b.replace(str(o).encode(), b"{o}"))
+                content = lambda p: json.loads(plain(p.read_bytes()) if "keygen" in line else p.read_bytes()) if p.suffix == ".json" else plain(p.read_bytes())
                 got.append((done[0], plain(done[1]), plain(done[2]), {str(p.relative_to(o)): content(p) for p in sorted(o.rglob("*")) if p.is_file()}))
         r, f = got
         if r[0] == f[0] == 2 or r[0] == f[0] == 0 and "--help" in line:  # how to call a command, in the words of each program
@@ -200,8 +278,12 @@ def others(rust, free, guest, limit, only):
         why = [n for n, x, y in zip(("exit", "output", "errors"), r, f) if x != y] + sorted(k for k in {*r[3], *f[3]} if r[3].get(k) != f[3].get(k))
         bad += bool(why)
         print(f"{'DIFFERENT' if why else 'same':10} exit {r[0]}/{f[0]}  {line}  {' '.join(why)}", flush=True)
-    bad += 0 if only else session(rust, free, limit)
-    print("different:", bad, "of", len(OTHERS.splitlines()) + len(SESSION.splitlines()))
+    count = len(OTHERS.splitlines())
+    if not only:
+        bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), policy()):
+            bad, count = bad + more[0], count + more[1]
+    print("different:", bad, "of", count)
     return 1 if bad else 0
 
 
