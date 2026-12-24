@@ -6764,11 +6764,6 @@ pub fn decode_compact_wire_with_imports_and_schemas(
             format!("invalid UTF-8 in .bfc input: {e}"),
         )]
     })?;
-    if crate::brief::is_brief(src) {
-        return crate::brief::compile(src)
-            .map(|m| (m, BTreeSet::new()))
-            .map_err(|d| vec![d]);
-    }
     if crate::bf2p::needs_bf2p(src) {
         let exp =
             crate::bf2p::preprocess_bf2p_with_schemas(src, imported_modules, imported_sources)?;

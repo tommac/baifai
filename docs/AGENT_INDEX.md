@@ -28,7 +28,6 @@ Read or query artifacts in this order:
 11. `schemas/gene.schema.json`: `genes/<slug>/gene.json` capsule validation.
 12. `schemas/receipt.schema.json`: post-task `EvolutionReceipt` validation.
 13. `docs/language.json`: generated output of `baifai schema`; machine discovery manifest.
-14. `docs/BRIEF.md`: programs written as ordinary Python (`!brief`), with `baifai edit` and `baifai view`.
 
 ## Executable examples
 
