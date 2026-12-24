@@ -9,9 +9,9 @@ whole region table. The guest compiler itself is one of the inputs.
 
 Use Python 3.9+, Rust, zstd and elan with the companion's Lean toolchain
 (4.37.1 for these results). The companion is
-[BAIFAIProver](https://baifai.dev/prover/), tested at the public revision
-`ba0b0fda54a34dd7db16ff4a34cfa872cd456b61`, which builds with Cargo, and at
-`a4aa77c7704c7818c3571572fd5a1e510a7f66d4`, which builds with a C compiler.
+[BAIFAIProver](https://baifai.dev/prover/). The [promotion gate](../evolution/gate.py) uses
+the revision in [prover.lock](../evolution/prover.lock). Its public main branch works too, and so
+does a revision that builds with a C compiler instead of Cargo.
 Full replay requires that separate checkout. It can remain read-only.
 The first recording needs about 1.5 GiB of free space. Existing recordings
 are replayed and audited on subsequent runs.
@@ -60,7 +60,7 @@ retained even if a later gate rejects the candidate.
    calls. Every generated `program` theorem quantifies over interpretations,
    requests and call depths. The driver rejects missing claims and dependencies
    outside Lean's propext, Classical.choice and Quot.sound.
-5. BAIFAIProver checks its two pinned entry layouts and call targets. `Entry.lean`
+5. BAIFAIProver checks its pinned entry layouts and call targets. `Entry.lean`
    proves the same for the compiler in use, whose entry bytes must be the model's
    seven blocks with that compiler's own node IDs and type numbers. The Prover then independently
    records or replays the entire outer invocation, audits the compiler source

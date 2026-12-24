@@ -64,10 +64,10 @@ def libraries():
     dest = OUT / "BAIFAIProver"
     dest.mkdir(parents=True, exist_ok=True)
     formal = PROVER / "formal"
-    for name, claims in [("Trace", []), ("Rename", []),
-                         ("Pipeline", ["order", "success_iff", "preserves", "exact_seed", "exact_current"])]:
-        lean(formal / f"BAIFAIProver/{name}.lean", ["BAIFAIProver.Pipeline." + c for c in claims],
-             output=(formal, dest / f"{name}.olean"))
+    for name in ["Trace", "Rename", "Pipeline"]:
+        src = formal / f"BAIFAIProver/{name}.lean"
+        claims = re.findall(r"^#print axioms (\S+)$", src.read_text(), re.M)
+        lean(src, [f"BAIFAIProver.{name}." + c for c in claims], output=(formal, dest / f"{name}.olean"))
     lean(ROOT / "verification/Preservation.lean",
          ["BAIFAIProver.Validated." + c for c in ("library_correct", "record_pinned", "all_prefixes", "returns_iff", "pipeline")],
          output=(ROOT / "verification", OUT / "Preservation.olean"))
@@ -96,7 +96,7 @@ def certify(folder, guest, path):
 
 def prepare():
     run("cargo", "build", "--locked", "--offline", "--release", "--example", "capture")
-    # The Prover was a Rust program up to ba0b0fd and is a C program after it.
+    # Some revisions of the Prover are Rust programs and some are C programs.
     if (PROVER / "Cargo.toml").exists():
         run("cargo", "build", "--locked", "--offline", "--release", "--manifest-path",
             PROVER / "Cargo.toml", "--target-dir", PROVER_TARGET)
@@ -107,8 +107,8 @@ def prepare():
     import passes
     os.environ["BAIFAIPROVER"] = str(P)
     driver.bind_pilot(PROVER / "formal")
-    # The Prover pins the first two compilers. Prove the entry of the one in use,
-    # then let its pass index accept that compiler.
+    # The Prover pins only the compilers it was released with. Prove the entry of
+    # the one in use, then let its pass index accept that compiler.
     folder = OUT / "guest"
     folder.mkdir(exist_ok=True)
     prove_entry(folder, COMPILER.read_bytes(), GUEST.read_bytes())

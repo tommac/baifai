@@ -90,10 +90,10 @@ def prover():
     default = ROOT / "target/BAIFAIProver"
     path = Path(os.environ.get("BAIFAI_PROVER") or
                 (default if default.exists() else ROOT.parent / "BAIFAIProver")).resolve()
-    for name, digest in parse(LEDGER.read_bytes())["prover"].items():
+    for name, reviewed in parse(LEDGER.read_bytes())["prover"].items():
         require((path / name).is_file(),
                 f"no BAIFAIProver at {path}. Clone https://github.com/tommac/BAIFAIProver there or set BAIFAI_PROVER")
-        require(sha((path / name).read_bytes()) == digest, f"{path / name} is not the reviewed file")
+        require(sha((path / name).read_bytes()) in reviewed, f"{path / name} is not a reviewed file")
     os.environ["BAIFAI_PROVER"] = str(path)
     for extra in (path / "tools", ROOT / "verification"):
         if str(extra) not in sys.path:
