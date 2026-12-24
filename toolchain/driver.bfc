@@ -4261,6 +4261,19 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
                   (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
                     (let ((r (@run_noted name rest json_out pretty ai_brief))) (if full r (@limited r name json_out pretty))))))))))))
 
+; What is printed when this program itself faults, with the text of the fault $1. It is no verdict on a module, and never a success. $0: the arguments, or "serve"
+; and the line of input that led to it; the runtime calls this function in place of the answer that did not come, and `serve` goes on.
+fn cli_crash([S] S)->CliOut:
+  (let ((d (@mk_diag_json "E_INTERNAL" (str_concat "the compiler crashed, so this says nothing about the program: " $1))) (has (map (list S "--json" "--pretty") @is_among $0)))
+    (match (if (== (get_or $0 1 "") "serve") (list_get $0 2) (none O<S>))
+      ((_) (let ((r (@finish_err d "E_INTERNAL" (get_or has 0 false) (get_or has 1 false) false))) (tup 101 (.1 r) (.2 r) (.3 r))))
+      ((line) (tup 101 (list FileWrite) (@rpc_err (@request_id line) d) ""))))
+fn is_among(S [S])->B:(@list_has_str_loop $1 0 $0)
+fn request_id(S)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) "null")
+    ((p) (let ((f (@j_obj_field (.0 p) (.1 p) "id"))) (if (< f 0) "null" (@jn_emit 1000 (.0 p) f false 0)))))
+
 test driver_json_and_codec_self_test:(do
   (assert (== (@path_dir "target/release/baifai") "target/release"))
   (assert (== (@path_stem "games/demo_app.bfp") "demo_app"))

@@ -1,8 +1,10 @@
 !bf2 native
 ; Backend: a checked BAIFAI module in, a signed macOS ARM64 program out. No C, assembler or linker takes part.
 ;   native [--fault|--names|--plain] APP.bf RUNTIME.bf OUT
-; RUNTIME.bf is toolchain/native_rt.bfc, compiled. APP.bf has cli_main and may have serve_init and serve_line. --fault puts the runtime's
-; fault.step and fault.quit in place of step and quit: a disk that fails, or kills the program, at a chosen step.
+; RUNTIME.bf is toolchain/native_rt.bfc, compiled. APP.bf has cli_main and may have serve_init and serve_line, and cli_crash([S] S):
+; what a fault in one of these prints, given the arguments, or "serve" and the line of input, and the text of the fault. Without it a fault prints
+; its text and ends the program with 3. --fault puts the runtime's fault.step and fault.quit in place of step and quit: a disk that fails, or kills
+; the program, at a chosen step.
 ;
 ; Steps: read both modules | lower each function that can be reached to a few simple operations | give each value a register or a place in
 ; the frame | write instructions | put them in a Mach-O file and sign it.
@@ -342,7 +344,7 @@ fn decode(Bytes)->(+ S Mod):
 ; V: an operand (kind value type). 3 a word, 4 argument, 5 result of the function, 7 value, 8 address raw.base + value, 9 register, 0 absent.
 ; J: an operation (value it defines, opcode, x, y, operands). Opcodes of the module format, of which few are left, and:
 ;   130 option of an operand that is not -1 | 131 option of the word at an address that is not 0 | 200 value of register x | 201 set register x | 202 a number that is a sequence from here on
-;   205-207 load 8, 4, 1 bytes | 208-210 store 8, 4, 1 bytes | 215 216 load, store 8 bytes that are shared | 217 zero bits below the lowest one | 218 bytes the other way round | 219 220 which of 16 bytes a JSON text must escape, are the one given: 4 bits each | 221 copy 16 bytes | 211 copy | 212 compare bytes | 213 system call | 214 address of a sequence
+;   205-207 load 8, 4, 1 bytes | 208-210 store 8, 4, 1 bytes | 215 216 load, store 8 bytes that are shared | 217 zero bits below the lowest one | 218 bytes the other way round | 219 220 which of 16 bytes a JSON text must escape, are the one given: 4 bits each | 221 copy 16 bytes | 230 return y from the function whose frame is at x | 211 copy | 212 compare bytes | 213 system call | 214 address of a sequence
 ;   96 call function x; y: 0 it has no termination measure, 1 pass ours, 2 pass none
 type V = (* I I I)
 type J = (* I I I I [V])
@@ -500,11 +502,15 @@ fn raw(FS Cx FE I [V] I)->FS:
       (27 (@jp $0 218 0 0 $4 2))
       ((28 29) (@jp $0 (+ $3 191) 0 0 $4 2))
       (30 (@nil (@jt $0 221 0 0 $4 0) 2))
+      (31 (@nil (@jt $0 230 0 0 $4 0) 2))
+      (32 (@nil (@jt $0 201 25 0 $4 0) 2))
+      (33 (let ((k (@named $1 "app.cli_crash"))) (if (< k 0) (@al $0 (tup 3 0 $5)) (@jp $0 96 k (@passes $1 k) $4 $5))))
       (25 (@nil (@jt $0 216 0 0 $4 0) 2))
-      (_ (@al $0 (tup 3 (if (>= (@named $1 "app.serve_line") 0) 1 0) 1)))))
+      (_ (@al $0 (tup 3 (if (>= (@named $1 (if (== $3 34) "app.cli_crash" "app.serve_line")) 0) 1 0) 1)))))
 fn passes(Cx I)->I:(if (> (list_len (get_or (.4 (@node $0 $1)) 0 (list Blk))) 0) 2 0)
 fn raws()->[S]:
-  (list S "raw.base" "raw.hp" "raw.sethp" "raw.setlim" "raw.fp" "raw.ld8" "raw.ld4" "raw.ld1" "raw.st8" "raw.st4" "raw.st1" "raw.copy" "raw.cmp" "raw.svc" "raw.at" "raw.al" "raw.wb" "raw.ws" "raw.bw" "raw.sw" "raw.cli" "raw.init" "raw.line" "raw.has" "raw.lda8" "raw.stl8" "raw.ctz" "raw.rev" "raw.q16" "raw.eq16" "raw.cp16")
+  (list S "raw.base" "raw.hp" "raw.sethp" "raw.setlim" "raw.fp" "raw.ld8" "raw.ld4" "raw.ld1" "raw.st8" "raw.st4" "raw.st1" "raw.copy" "raw.cmp" "raw.svc" "raw.at" "raw.al" "raw.wb" "raw.ws" "raw.bw" "raw.sw" "raw.cli" "raw.init" "raw.line" "raw.has" "raw.lda8" "raw.stl8" "raw.ctz" "raw.rev" "raw.q16" "raw.eq16" "raw.cp16"
+    "raw.back" "raw.setsl" "raw.crash" "raw.hasc")
 
 fn tyof(I [I])->I:(@n $1 $0)
 fn edge(Edge FS FE)->E:(tup (.0 $0) (map (.1 $0) @vo $1 $2))
@@ -778,7 +784,7 @@ fn compare()->[I]:
 ; one operation
 fn oper([I] I X [J])->[I]:
   (let ((j (@jat $1 $3)) (op (.1 j)) (d (.0 j)) (v (.4 j)) (v0 (@a v 0)) (v1 (@a v 1)) (v2 (@a v 2)) (x $2) (k (list_len v)) (dead (< (@pv x d) 0)))
-    (if (& dead (case op ((16 17 18 19 20 21 96 120 127 201 208 209 210 211 213 216 221) false) (_ true))) $0
+    (if (& dead (case op ((16 17 18 19 20 21 96 120 127 201 208 209 210 211 213 216 221 230) false) (_ true))) $0
       (case op
         (16 (@unless x (@sum x $0 j 0xAB000000 0xEB000000) 6 1))
         (17 (@unless x (@sum x $0 j 0xEB000000 0xAB000000) 6 1))
@@ -825,6 +831,7 @@ fn oper([I] I X [J])->[I]:
         (220 (@sd x (@w (@ws (@w (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0x3DC00000 (shl (@rg x v0 16) 5))) (bor 0x4E010C01 (shl (@rg x v1 17) 5))) (list I 0x6E218C01 0x0F0C8421)) (bor 0x9E660020 (@dr x d))) d))
         (221 (@w (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0x3DC00000 (shl (@rg x v1 17) 5))) (bor 0x3D800000 (shl (@rg x v0 16) 5))))
         (216 (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0xC89FFC00 (bor (shl (@rg x v0 16) 5) (@rg x v1 17)))))
+        (230 (@ws (@lf x (@lf x $0 v0 16) v1 0) (list I 0xA9407A1D 0x910003BF 0xD65F03C0)))
         (211 (@ws (@lf x (@lf x (@lf x $0 v0 15) v1 16) v2 17) (@copy)))
         (212 (@sd x (@mov (@ws (@lf x (@lf x (@lf x $0 v0 15) v1 16) v2 17) (@compare)) (@dr x d) 16) d))
         (213 (let ((c (@ws (@lf x (@move x $0 v (list I -1 0 1 2 3 4 5)) v0 16) (list I 0xD2800005 0xD4001001 0xDA803400 0xF9003381))) (p (@pv x d)))

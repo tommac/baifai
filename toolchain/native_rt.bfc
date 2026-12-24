@@ -15,7 +15,8 @@
 ; for files that are read where they lie; the first 64 KiB there keep the open logs and the list of those files (see `side`).
 ; Numbers at raw.base + 0 half in use, 8 server state, 16 its type, 24 argc, 32 argv, 40 envp, 48 own path, 56 type table, 64 forwarding
 ; table, 72 its next free entry, 80 and 88 bounds of the half being emptied, 96 second result of a system call, 104 temporary names used,
-; 112 file steps taken (test builds), 120 end of the half in use, 128 is `side` there, 136 number of uses of logs, 2048 scratch.
+; 112 file steps taken (test builds), 120 end of the half in use, 128 is `side` there, 136 number of uses of logs, 200 the frame that a fault returns from,
+; or 0, 208 the text of a fault, or 0, 2048 scratch.
 
 fn raw.base()->I:9001
 fn raw.hp()->I:9002
@@ -58,6 +59,12 @@ fn raw.q16(I)->I:(wadd $0 9029)
 fn raw.eq16(I I)->I:(wadd (wmul $0 $1) 9030)
 ; 16 bytes to $0 from $1
 fn raw.cp16(I I)->I:(wadd (wmul $0 $1) 9031)
+; ends the function whose frame is at $0, and all those it called; it returns $1
+fn raw.back(I I)->I:(wadd (wmul $0 $1) 9040)
+fn raw.setsl(I)->I:(wadd $0 9041)
+; the program's cli_crash, and whether it has one
+fn raw.crash([S] S)->(* I [(* S Bytes)] Bytes Bytes):(tup 9042 (list_new (* S Bytes)) b"" b"")
+fn raw.hasc()->B:(== 9043 9043)
 
 ; ---- memory ----
 fn G(I)->I:(wadd (@raw.base) $0)
@@ -265,7 +272,7 @@ fn gc()->I:
       (let ((_a (@sg 80 a)) (_b (@sg 88 top)) (_c (@sg 64 f)) (_d (@sg 72 (wadd f n))) (_e (@sg 0 b)) (_f (@raw.sethp b)) (_g (@sg 120 (wadd b 0x17bf00000)))
             (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_i (@frames (@raw.fp)))
             (_j (@raw.svc 73 f (wadd n 0x100000000) 0 0 0)) (_k (if (<= n 0x8000000) 0 (@map (wadd a 0x8000000) (wsub n 0x8000000) 0x1052))) (l (wsub (@raw.hp) b)))
-        (let ((_l (@unmap 0 0))) (@raw.setlim (wadd b (@min 0x17b000000 (wadd l (if (< l 0x4000000) 0x4000000 l)))))))))
+        (let ((_l (@unmap 0 0)) (_m (@sg 88 0))) (@raw.setlim (wadd b (@min 0x17b000000 (wadd l (if (< l 0x4000000) 0x4000000 l)))))))))
 fn map(I I I)->I:(@sys6 197 $0 $1 3 $2 -1)
 fn frames(I)->I ~ 0:
   (if (== $0 0) 0
@@ -367,8 +374,14 @@ fn TRAPS(I)->S:
     (5 "E_LOOP_INVARIANT: loop invariant violated") (6 "E_DEC_NEGATIVE: termination measure < 0") (7 "E_DEC_NOT_DECREASING: termination measure did not decrease")
     (8 "E_TEST_ASSERT: assertion failed") (9 "E_STACK: too many nested calls") (10 "E_HOLE_REACHED: unfilled typed hole reached at runtime")
     (11 "E_HEAP_LIMIT: out of memory") (_ "E_HEAP_LIMIT: byte sequence exceeds 256 MiB"))
-fn trap(I)->I:(let ((_l (@raw.setlim -1)) (_a (@say 2 (@TRAPS $0))) (_b (@say 2 "\n"))) (@quit 3))
-fn utrap(I)->I:(let ((_a (@say 2 "E_TRAP: ")) (_b (@wall 2 (@at $0) (@len $0))) (_c (@say 2 "\n"))) (@quit 3))
+; A fault. Nothing is collected from here on, and the last 64 MiB of the half may be used. If the program has cli_crash, `run.cli` or `run.line` returns, and
+; cli_crash makes the reply; else, or if that faults too, the text is all there is.
+fn trap(I)->I:(let ((_l (@raw.setlim -1)) (_m (@sg 120 (wadd (@g 0) 0x17ff00000)))) (@run.fault "" (@TRAPS $0)))
+fn utrap(I)->I:(let ((_l (@raw.setlim -1))) (@run.fault "E_TRAP: " (@raw.sw $0)))
+fn run.fault(S S)->I:
+  (let ((f (@g 200)) (t (@g 208)))
+    (if (== f 0) (let ((_t (if (== t 0) 0 (let ((_a (@wall 2 (@at t) (@len t)))) (@say 2 "\n")))) (_a (@say 2 $0)) (_b (@say 2 $1)) (_c (@say 2 "\n"))) (@quit 3))
+      (let ((_a (@sg 200 0)) (_b (@sg 208 (@raw.ws (str_concat $0 $1))))) (@raw.back f 0))))
 
 ; ---- system calls (macOS, ARM64) ----
 fn sys6(I I I I I I)->I:(@raw.svc $0 $1 $2 $3 $4 $5)
@@ -721,14 +734,26 @@ fn mkdir(Bytes)->I:(let ((p (@cs $0))) (@sc 136 (@raw.at p) 493 0))
 fn main()->I ~ 0:
   (let ((_a (@raw.st8 (@G 2048) 1)) (_b (@raw.st8 (@G 2056) 0)) (_c (@raw.st8 (@G 2064) 0)) (_s (@sc 46 25 (@G 2048) 0)) (a (@argv 0 (@g 24) (list_new S))))
     (if (& (@raw.has) (== (get_or a 1 "") "serve")) (let ((_i (@raw.init))) (@serve b"" 0))
-      (let ((r (@raw.cli a)) (e (@apply (.1 r) 0)) (_e (if (< e 0) (@say 2 "E_IO: atomic write failed\n") 0)) (_o (@out 1 (.2 r))) (_p (@out 2 (.3 r)))) (if (< e 0) 1 (.0 r)))))
+      (let ((c (@run.cli a)) (t (@g 208))) (if (== t 0) c (@run.done (@raw.crash a (@raw.sw t)))))))
+; `if` keeps these two functions from being put in line, where they would have no frame of their own.
+fn run.cli([S])->I:(let ((_f (if (@raw.hasc) (@sg 200 (@raw.fp)) 0)) (r (@raw.cli $0)) (_g (@sg 200 0))) (@run.done r))
+fn run.line(Bytes)->I:
+  (let ((_f (if (@raw.hasc) (@sg 200 (@raw.fp)) 0)) (r (@raw.line (@raw.sw (@raw.wb $0)))) (_g (@sg 200 0)) (e (@apply (.0 r) 0)) (_o (if (< e 0) 0 (@out 1 (.1 r))))) (if (< e 0) 0 1))
+; writes what a command returned, and gives the exit code
+fn run.done((* I [(* S Bytes)] Bytes Bytes))->I:
+  (let ((e (@apply (.1 $0) 0)) (_e (if (< e 0) (@say 2 "E_IO: atomic write failed\n") 0)) (_o (@out 1 (.2 $0))) (_p (@out 2 (.3 $0)))) (if (< e 0) 1 (.0 $0)))
+; After a fault line $0 gets the answer that cli_crash has for it, and the server goes on with the state it had before that line. A fault within
+; the collector (88 is not 0) leaves no state to go on with.
+fn run.on(Bytes)->B:
+  (let ((r (@raw.crash (list S "" "serve" (@raw.sw (@raw.wb $0))) (@raw.sw (@g 208)))) (_o (@out 1 (.2 r))) (_q (if (== (@g 88) 0) 0 (@quit (.0 r))))
+        (_t (@sg 208 0)) (_m (@sg 120 (wadd (@g 0) 0x17bf00000))) (_s (@raw.setsl (wsub (@raw.fp) 0x1fe00000))) (_l (@raw.setlim 0))) true)
 ; Lines of input, one at a time: $0 what was read, $1 where the next line starts.
 fn serve(Bytes I)->I ~ 0:
   (let ((n (bytes_len $0)) (k (@nl (wadd (@raw.at $0) $1) (wadd (@raw.at $0) $1) (wadd (@raw.at $0) n))))
     (if (> k 0) (if (@one (@sl $0 $1 (wadd $1 k))) (@serve $0 (wadd $1 k)) 0)
       (let ((s (@spare (@raw.wb $0))) (r (if s $0 (@sl $0 $1 n))) (m (@raw.bw (@more (@raw.wb r)))) (o (if s $1 0)))
         (if (== (bytes_len m) (bytes_len r)) (if (> n $1) (let ((_o (@one (@sl $0 $1 n)))) 0) 0) (@serve m o)))))
-fn one(Bytes)->B:(let ((r (@raw.line (@raw.sw (@raw.wb $0)))) (e (@apply (.0 r) 0)) (_o (if (< e 0) 0 (@out 1 (.1 r))))) (>= e 0))
+fn one(Bytes)->B:(let ((r (@run.line $0))) (if (== (@g 208) 0) (> r 0) (@run.on $0)))
 fn spare(I)->B:(@fits $0 (@len $0) (wadd (@len $0) 4096))
 ; what one read of the input adds to $0
 fn more(I)->I ~ 0:
