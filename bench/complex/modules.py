@@ -34,7 +34,8 @@ def js(t):
 def run(src, calls):
     """Results of the calls, each on a fresh copy of the module. An exception gives its name."""
     code = "import json,sys\nsrc,calls=json.load(sys.stdin)\nout=[]\nfor c in calls:\n g={}\n try:exec(src,g);out.append(repr(eval(c,g)))\n except Exception as e:out.append('!'+type(e).__name__)\nprint(json.dumps(out))"
-    box = "(version 1)(allow default)(deny network*)(deny file-write*)"
+    # No network, no writing, no signals, and nothing of the user's to read but this Python.
+    box = f'(version 1)(allow default)(deny network*)(deny file-write*)(deny signal)(deny file-read-data (subpath "{pathlib.Path.home()}"))(allow file-read-data (subpath "{pathlib.Path(sys.prefix).resolve()}"))'
     p = subprocess.run(["sandbox-exec", "-p", box, sys.executable, "-I", "-c", code], input=json.dumps([src, calls]), capture_output=True, text=True, timeout=60)
     return json.loads(p.stdout)
 def same(a, b):

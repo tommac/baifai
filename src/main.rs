@@ -1436,7 +1436,13 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let shown = if calls.is_empty() {
                 String::new()
             } else {
-                baifai::brief::session(&text, &calls, 2_000_000_000).map_err(|d| vec![d])?
+                let (shown, wide) = baifai::brief::session_wide(&text, &calls, 2_000_000_000)
+                    .map_err(|d| vec![d])?;
+                // The saved program computes what was just shown.
+                if let Some(wide) = wide {
+                    std::fs::write(&file, wide).map_err(|e| io(&file, e))?;
+                }
+                shown
             };
             if json_output {
                 emit(

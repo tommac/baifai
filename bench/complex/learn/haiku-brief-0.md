@@ -1,0 +1,10 @@
+- Run everything from the module directory. `baifai edit` takes a relative file name and creates the file on first use.
+- Send each whole module in one heredoc, `baifai edit NAME.bfc <<'EOF'`, with a quoted delimiter so backslashes, `$` and quotes reach the file unchanged. Add `>>>` lines at the end to see results.
+- To fix a module later, resend only the changed functions. If a change does not compile, the file stays as it was, so read the message before continuing.
+- Use only `def`, `class`, constants and standard-library imports. Put imports at the top. `datetime`, `calendar` and `itertools` worked.
+- Use `//` for integer division. A bare `/` produces a float, which is forbidden.
+- `bool` is a subclass of `int`. Test `type(x) is int` when bools must be excluded. For dict or set keys, use `(type(v), v)`, because `1 == True` and they hash alike.
+- `sorted(..., reverse=True)` keeps input order for equal keys. For multi-key ordering, run one stable sort per key, least significant first.
+- Return error values exactly as the spec gives them. The check compares exact dict shapes and list order.
+- Python's default recursion limit is about 1000. Prefer loops when input can be long, especially in backtracking matchers and tree walks. I did not test long inputs.
+- Run `check NAME` after each module and fix only what it reports.

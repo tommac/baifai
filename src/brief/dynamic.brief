@@ -11,11 +11,15 @@ _d_t(v):
  t,i,s=v
  if t<3: return i!=0
  if t==3: return len(s)>0
+ if t==16: return i!=0
+ if t==17: return s.strip("-0.")!=""
  if t<6: return len(_d_lists[i])>0
  if t<8: return len(_d_dicts[i][0])>0
  return True
 _d_i(v):
+ assert v[0]!=17,"!$Float"
  assert v[0]==2 or v[0]==1
+ assert v[2]=="","!OverflowError"
  return v[1]
 _d_s(v):
  assert v[0]==3
@@ -31,7 +35,8 @@ _d_key(v):
   r=[(7,len(_d_dicts[i][0]),"")]
   for x in sorted(_d_dicts[i][0]): r=r+x
   return r
- assert t<4 or t==10 or t==11 or t==14
+ assert t!=17,"!$Float"
+ assert t<4 or t==10 or t==11 or t>13
  return [(2 if t==1 else t,i,s)]
 _d_dict(kv,kind,tmpl):
  _d_dicts.append(({},[],kind,tmpl))
@@ -108,7 +113,7 @@ _d_seq(v):
  num=t==7
  for k,x in _d_rows(i):
   r.append(k)
-  if k[0]!=2: num=False
+  if k[0]!=2 or k[2]!="": num=False
  return sorted(r) if num else r
 _d_len(v):
  t,i,s=v
@@ -125,7 +130,10 @@ _d_un(v,n,star):
 _d_eq(a,b):
  t,i,s=a
  u,j,z=b
- if t>0 and t<3 and u>0 and u<3: return i==j
+ if t>0 and t<3 and u>0 and u<3: return i==j and s==z
+ if t==17 or u==17:
+  if t==u and s==z: return True
+  if t>0 and t<3 or u>0 and u<3 or t==u: return _d_float(a,b)
  if t!=u: return False
  if t==3: return s==z
  if t==0 or i==j: return True
@@ -166,9 +174,11 @@ _d_same(a,b):
 _d_lt(a,b):
  t,i,s=a
  u,j,z=b
- if t>0 and t<3 and u>0 and u<3: return i<j
- assert t==u and t>2 and t<8 and t!=6
+ if t>0 and t<3 and u>0 and u<3: return i<j if s=="" and z=="" else _b_lt(a,b)
+ if t==17 or u==17: return _d_float(a,b)
+ assert t==u and t>2 and (t<8 and t!=6 or t==15 or t==16)
  if t==3: return s<z
+ if t>14: return i<j
  if t==7: return len(_d_dicts[i][0])<len(_d_dicts[j][0]) and _d_le(a,b)
  n=min(len(_d_lists[i]),len(_d_lists[j]))
  for k in range(n):
@@ -191,7 +201,11 @@ _d_in(x,c):
 _d_add(a,b):
  t,i,s=a
  u,j,z=b
- if t>0 and t<3 and u>0 and u<3: return 2,i+j,""
+ if t>0 and t<3 and u>0 and u<3:
+  if i<4611686018427387904 and i>-4611686018427387904 and j<4611686018427387904 and j>-4611686018427387904 and s=="" and z=="": return 2,i+j,""
+  return _b_add(a,b,1)
+ if t==15 or t==16: return _t_add(a,b,1)
+ assert t!=17 and u!=17,"!$Float"
  assert t==u and t>2 and t<6
  if t==3: return 3,0,s+z
  assert s==z
@@ -213,7 +227,13 @@ _d_sub(a,b):
   for k,v in _d_rows(a[1]):
    if not _d_has(b[1],k): r.append(k)
   return _d_set(r)
- return 2,_d_i(a)-_d_i(b),""
+ t,i,s=a
+ u,j,z=b
+ if t==15 or t==16: return _t_add(a,b,-1)
+ assert t!=17 and u!=17,"!$Float"
+ assert t>0 and t<3 and u>0 and u<3
+ if i<4611686018427387904 and i>-4611686018427387904 and j<4611686018427387904 and j>-4611686018427387904 and s=="" and z=="": return 2,i-j,""
+ return _b_add(a,b,-1)
 _d_rep(a,n):
  if a[0]==3: return 3,0,a[2]*n
  assert a[0]==4 or a[0]==5
@@ -221,20 +241,47 @@ _d_rep(a,n):
  for q in range(n): r=r+_d_lists[a[1]]
  return _d_new(a[0],r)
 _d_mul(a,b):
+ if a[0]==16: return _t_delta(a[1]*_d_i(b))
+ if b[0]==16: return _t_delta(b[1]*_d_i(a))
+ assert a[0]!=17 and b[0]!=17,"!$Float"
  if a[0]>2: return _d_rep(a,_d_i(b))
  if b[0]>2: return _d_rep(b,_d_i(a))
- return 2,_d_i(a)*_d_i(b),""
-_d_div(a,b): return 2,_d_i(a)//_d_i(b),""
-_d_mod(a,b): return 2,_d_i(a)%_d_i(b),""
-_d_pow(a,b): return 2,_d_i(a)**_d_i(b),""
-_d_shl(a,b): return 2,_d_i(a)<<_d_i(b),""
-_d_shr(a,b): return 2,_d_i(a)>>_d_i(b),""
+ t,i,s=a
+ u,j,z=b
+ assert t>0 and u>0
+ if s=="" and z=="" and (i<2147483648 and i>-2147483648 and j<2147483648 and j>-2147483648 or i==0 or j==0 or i>-9223372036854775808 and j>-9223372036854775808 and abs(i)<=9223372036854775807//abs(j)): return 2,i*j,""
+ return _b_mul(a,b)
+_d_div(a,b):
+ if a[0]==16 and b[0]==16: return 2,a[1]//b[1],""
+ if a[2]=="" and b[2]=="" and (a[1]>-9223372036854775808 or b[1]!=-1): return 2,_d_i(a)//_d_i(b),""
+ assert a[0]>0 and a[0]<3 and b[0]>0 and b[0]<3
+ return _b_divmod(a,b)[0]
+_d_mod(a,b):
+ if a[0]==16 and b[0]==16: return 16,a[1]%b[1],""
+ if a[2]=="" and b[2]=="" and b[1]!=-1: return 2,_d_i(a)%_d_i(b),""
+ assert a[0]>0 and a[0]<3 and b[0]>0 and b[0]<3
+ return _b_divmod(a,b)[1]
+_d_pow(a,b):
+ assert a[0]>0 and a[0]<3
+ return _b_pow((2,a[1],a[2]),_d_i(b))
+_d_shl(a,b):
+ n=_d_i(b)
+ assert n>=0,"!ValueError"
+ return _d_mul(a,_b_pow((2,2,""),n))
+_d_shr(a,b):
+ n=_d_i(b)
+ assert n>=0,"!ValueError"
+ if n<63 and a[2]=="": return 2,_d_i(a)>>n,""
+ return _d_div(a,_b_pow((2,2,""),n))
 _d_and(a,b):
  if a[0]==7:
   r=[]
   for k,v in _d_rows(a[1]):
    if _d_in(k,b): r.append(k)
   return _d_set(r)
+ if a[2]!="" or b[2]!="":
+  assert a[0]>0 and a[0]<3 and b[0]>0 and b[0]<3
+  return _b_bits(0,a,b)
  return 1 if a[0]==1 and b[0]==1 else 2,_d_i(a)&_d_i(b),""
 _d_or(a,b):
  if a[0]==7 or a[0]==6:
@@ -242,12 +289,20 @@ _d_or(a,b):
   c=_d_shallow(a)
   for k,v in _d_rows(b[1]): _d_put(c[1],k,v)
   return c
+ if a[2]!="" or b[2]!="":
+  assert a[0]>0 and a[0]<3 and b[0]>0 and b[0]<3
+  return _b_bits(1,a,b)
  return 1 if a[0]==1 and b[0]==1 else 2,_d_i(a)|_d_i(b),""
 _d_xor(a,b):
  if a[0]==7: return _d_or(_d_sub(a,b),_d_sub(b,a))
+ if a[2]!="" or b[2]!="":
+  assert a[0]>0 and a[0]<3 and b[0]>0 and b[0]<3
+  return _b_bits(2,a,b)
  return 1 if a[0]==1 and b[0]==1 else 2,_d_i(a)^_d_i(b),""
-_d_neg(a): return 2,0-_d_i(a),""
-_d_inv(a): return 2,-1-_d_i(a),""
+_d_neg(a):
+ if a[0]==17: return 17,0,a[2][1:] if a[2][0]=="-" else "-"+a[2]
+ return _d_sub((a[0] if a[0]==16 else 2,0,""),a)
+_d_inv(a): return _d_sub((2,-1,""),a)
 _d_idx(v,k):
  t,i,s=v
  if t==4 or t==5: return _d_lists[i][_d_i(k)]
@@ -291,12 +346,12 @@ _d_c_splice(v,a,b,y):
  n=_d_len(v)
  lo=_d_lim(a,0,n,0,n);hi=max(lo,_d_lim(b,n,n,0,n))
  return _d_new(4,_d_lists[v[1]][:lo]+_d_seq(y)+_d_lists[v[1]][hi:])
-_d_str(v): return v[2] if v[0]==3 else _d_repr(v)
+_d_str(v): return v[2] if v[0]==3 else _t_str(v[0],v[1],v[2]) if v[0]>14 else _d_repr(v)
 _d_repr(v):
  t,i,s=v
  if t==0: return "None"
  if t==1: return "True" if i!=0 else "False"
- if t==2: return str(i)
+ if t==2: return str(i) if s=="" else ("-" if i<0 else "")+s
  if t==3:
   q='"' if "'" in s and '"' not in s else "'"
   s=s.replace("\\","\\\\").replace("\n","\\n").replace("\t","\\t").replace("\r","\\r")
@@ -310,6 +365,7 @@ _d_repr(v):
  if t==7: return "{"+", ".join([_d_repr(k) for k in _d_seq(v)])+"}" if len(_d_dicts[i][0])>0 else "set()"
  if t==12: return "<iterator>"
  if t==14: return "<"+s+" object>"
+ if t>14: return _t_repr(t,i,s)
  if t==11: return "<class '"+("frozenset" if i==13 else "NoneType" if i==0 else _d_typename(v)[2])+"'>"
  return "<function>" if t==10 else "<match>"
 _d_bytes(x):
@@ -342,11 +398,15 @@ _d_c_tag(f):
 _d_c_cap(f,i): return _d_lists[f[1]][_d_i(i)]
 _d_c_callable(v): return _d_b(v[0]==10)
 _d_c_len(v): return 2,_d_len(v),""
-_d_c_int(v): return 2,int(v[2]) if v[0]==3 else _d_i(v),""
+_d_c_int(v):
+ assert v[0]!=17,"!$Float"
+ if v[0]==3: return _b_parse(v[2])
+ if v[0]==2: return v
+ return 2,_d_i(v),""
 _d_c_str(v): return 3,0,_d_str(v)
 _d_c_repr(v): return 3,0,_d_repr(v)
 _d_c_bool(v): return _d_b(_d_t(v))
-_d_c_abs(v): return 2,abs(_d_i(v)),""
+_d_c_abs(v): return _d_neg(v) if v[1]<0 else _d_add(v,(16 if v[0]==16 else 2,0,""))
 _d_c_ord(v): return 2,ord(_d_s(v)),""
 _d_c_chr(v): return 3,0,chr(_d_i(v))
 _d_c_list(v): return _d_new(4,_d_seq(v))
@@ -399,7 +459,7 @@ _d_c_sort(v,ks,down):
  x=_d_seq(v);k=_d_seq(ks);n=len(x);w=1;d=_d_t(down)
  ints=n>0;strs=n>0
  for q in k:
-  if q[0]!=2: ints=False
+  if q[0]!=2 or q[2]!="": ints=False
   if q[0]!=3: strs=False
  o=[]
  if ints or strs:
@@ -419,8 +479,19 @@ _d_c_sort(v,ks,down):
   o=y;w=w*2
  return _d_new(4,[x[i] for i in o])
 _d_c_tdiv(a,b): return 2,$tdiv(_d_i(a),_d_i(b)),""
-_d_c_gcd(a,b): return 2,gcd(_d_i(a),_d_i(b)),""
-_d_c_isqrt(a): return 2,isqrt(_d_i(a)),""
+_d_c_gcd(a,b):
+ while a[2]!="" or b[2]!="":
+  if b[1]==0: return _d_c_abs(a)
+  a,b=b,_d_mod(a,b)
+ return 2,gcd(_d_i(a),_d_i(b)),""
+_d_c_isqrt(a):
+ if a[2]=="": return 2,isqrt(_d_i(a)),""
+ assert a[1]>0,"!ValueError"
+ x=_b_pow((2,10,""),len(a[2])//2+1)
+ while True:
+  y=_d_div(_d_add(x,_d_div(a,x)),(2,2,""))
+  if not _d_lt(y,x): return x
+  x=y
 _d_c_atob(a,b): return 2,$atob(_d_s(a),_d_i(b)),""
 _d_exc(k,i,m): return 3,0,$exc(k,i,_d_str(m),_d_repr(m))
 _d_excs(k,i,m): return 3,0,$excs(k,i,_d_str(m),_d_repr(m))
@@ -434,7 +505,7 @@ _d_excm(m):
 _d_excr(k,i,m): return _d_exc(k,i,_d_excm(m))
 _d_excsr(k,i,m): return _d_excs(k,i,_d_excm(m))
 _d_excargs(m): return _d_at(m[1],(3,0,"args")) if m[0]==6 else _d_new(5,[m])
-_d_c_base(a,b): return 3,0,$base(_d_i(a),_d_i(b))
+_d_c_base(a,b): return 3,0,_b_base(a,_d_i(b))
 _d_c_bisect(l,v,r):
  x=_d_seq(l);a=0;b=len(x);q=_d_t(r)
  while a<b:
@@ -466,7 +537,7 @@ _d_c_csv(l):
 _d_c_ss(s,a,b): return 3,0,$ss(_d_s(s),_d_i(a),_d_i(b))
 _d_is(v,names):
  for n in names.split(" "):
-  if n==["NoneType","bool","int","str","list","tuple","dict","set","Match","","","","","",""][v[0]] or n=="int" and v[0]==1 and "!" not in names or n=="frozenset" and v[0]==7: return True
+  if n==["NoneType","bool","int","str","list","tuple","dict","set","Match","","","","","","","date","timedelta","float"][v[0]] or n=="int" and v[0]==1 and "!" not in names or n=="frozenset" and v[0]==7: return True
  return False
 _d_match(s,c): return 8,_d_new(4,[(2,i,"") for i in c])[1],s
 _d_rxone(p,n,s,at,look):
@@ -719,3 +790,270 @@ _d_typename(v):
  return 3,0,["NoneType","bool","int","str","list","tuple","dict","set"][v[1]]
 _d_gt(a,b): return _d_lt(b,a)
 _d_ge(a,b): return _d_le(b,a)
+# An integer beyond 64 bits is (2, sign, decimal digits). Parts are base 10^9, lowest first.
+_b_small(v): return v[2]==""
+_b_parts(v):
+ t,i,s=v
+ r=[]
+ if s=="":
+  while i!=0:
+   m=i%1000000000 if i>0 else (1000000000-i%1000000000)%1000000000
+   r.append(m)
+   i=(i-m)//1000000000 if i>0 else (i+m)//1000000000
+  return r
+ e=len(s)
+ while e>0:
+  r.append(int(s[max(0,e-9):e]))
+  e-=9
+ return r
+_b_sign(v): return -1 if v[1]<0 else 1
+_b_make(g,r):
+ n=len(r)
+ while n>0 and r[n-1]==0: n-=1
+ if n==0: return 2,0,""
+ if n<3 or n==3 and r[2]<9:
+  i=0
+  for k in range(n): i=i*1000000000+r[n-1-k]
+  return 2,g*i,""
+ q=[str(r[n-1])]
+ for k in range(1,n): q.append(str(r[n-1-k]).zfill(9))
+ s="".join(q)
+ if len(s)==19 and s<=("9223372036854775807" if g>0 else "9223372036854775808"):
+  if s=="9223372036854775808": return 2,-9223372036854775808,""
+  return 2,g*int(s),""
+ return 2,g,s
+_b_cmp(x,y):
+ if len(x)!=len(y): return -1 if len(x)<len(y) else 1
+ for k in range(len(x)-1,-1,-1):
+  if x[k]!=y[k]: return -1 if x[k]<y[k] else 1
+ return 0
+_b_plus(x,y):
+ r=[];c=0
+ for k in range(max(len(x),len(y))):
+  c+=(x[k] if k<len(x) else 0)+(y[k] if k<len(y) else 0)
+  r.append(c%1000000000);c=c//1000000000
+ if c>0: r.append(c)
+ return r
+_b_minus(x,y):
+ r=[];c=0
+ for k in range(len(x)):
+  c+=x[k]-(y[k] if k<len(y) else 0)
+  r.append(c%1000000000);c=c//1000000000
+ while len(r)>0 and r[-1]==0: r.pop()
+ return r
+_b_times(x,y):
+ r=[0]*(len(x)+len(y))
+ for i in range(len(x)):
+  c=0;u=x[i]
+  for j in range(len(y)):
+   c+=r[i+j]+u*y[j]
+   r[i+j]=c%1000000000;c=c//1000000000
+  r[i+len(y)]=c
+ while len(r)>0 and r[-1]==0: r.pop()
+ return r
+_b_divide(x,y):
+ if len(y)==1:
+  q=[0]*len(x);c=0
+  for k in range(len(x)-1,-1,-1):
+   c=c*1000000000+x[k]
+   q[k]=c//y[0];c=c%y[0]
+  return q,[c] if c>0 else []
+ f=1000000000//(y[-1]+1)
+ x=_b_times(x,[f]);y=_b_times(y,[f])
+ q=[0]*len(x);r=[0][:0]
+ for k in range(len(x)-1,-1,-1):
+  r=([x[k]]+r) if len(r)>0 or x[k]>0 else r
+  g=0
+  if len(r)>=len(y):
+   g=r[-1]//y[-1] if len(r)==len(y) else min(999999999,(r[-1]*1000000000+r[-2])//y[-1])
+   z=_b_times(y,[g]) if g>0 else [0][:0]
+   while _b_cmp(z,r)>0:
+    g-=1
+    z=_b_minus(z,y)
+   r=_b_minus(r,z)
+  q[k]=g
+ return q,_b_divide(r,[f])[0] if f>1 else r
+_b_add(a,b,flip):
+ g=_b_sign(a);h=_b_sign(b)*flip
+ x=_b_parts(a);y=_b_parts(b)
+ if g==h: return _b_make(g,_b_plus(x,y))
+ return _b_make(g,_b_minus(x,y)) if _b_cmp(x,y)>=0 else _b_make(h,_b_minus(y,x))
+_b_mul(a,b): return _b_make(_b_sign(a)*_b_sign(b),_b_times(_b_parts(a),_b_parts(b)))
+_b_divmod(a,b):
+ assert b[1]!=0,"!ZeroDivisionError"
+ g=_b_sign(a);h=_b_sign(b);y=_b_parts(b)
+ q,r=_b_divide(_b_parts(a),y)
+ while len(r)>0 and r[-1]==0: r.pop()
+ if len(r)>0 and g!=h: return _b_make(-1,_b_plus(q,[1])),_b_make(h,_b_minus(y,r))
+ return _b_make(g*h,q),_b_make(h,r)
+_b_lt(a,b):
+ g=_b_sign(a);h=_b_sign(b)
+ if g!=h: return g<h
+ return _b_cmp(_b_parts(a),_b_parts(b))==0-g
+_b_bits(op,a,b):
+ r=(2,0,"");w=(2,1,"");c=(2,1073741824,"")
+ while a[2]!="" or b[2]!="" or a[1]<-1 or a[1]>0 or b[1]<-1 or b[1]>0:
+  a,x=_b_divmod(a,c)
+  b,y=_b_divmod(b,c)
+  z=x[1]&y[1] if op==0 else x[1]|y[1] if op==1 else x[1]^y[1]
+  r=_b_add(r,_b_mul(w,(2,z,"")),1)
+  w=_b_mul(w,c)
+ e=a[1]&b[1] if op==0 else a[1]|b[1] if op==1 else a[1]^b[1]
+ return _b_add(r,w,-1) if e!=0 else r
+_b_parse(s):
+ s=s.strip()
+ if len(s)<19: return 2,int(s),""
+ g=-1 if s[0]=="-" else 1
+ if s[0]=="-" or s[0]=="+": s=s[1:]
+ assert s[0]!="_" and s[-1]!="_" and "__" not in s,"!ValueError"
+ s=s.replace("_","")
+ assert s.isdigit(),"!ValueError"
+ return _b_make(g,_b_parts((2,1,s)))
+_b_pow(a,n):
+ assert n>=0,"!$Unsupported"
+ r=(2,1,"")
+ while n>0:
+  if n%2==1: r=_d_mul(r,a)
+  n=n//2
+  if n>0: a=_d_mul(a,a)
+ return r
+_b_commas(s):
+ g="-" if s[0]=="-" else ""
+ if g!="": s=s[1:]
+ r=""
+ while len(s)>3:
+  r=","+s[len(s)-3:]+r
+  s=s[:len(s)-3]
+ return g+s+r
+_b_base(v,b):
+ if v[2]=="" and v[1]>-9223372036854775808: return $base(abs(v[1]),b)
+ w=28 if b==2 else 9 if b==8 else 7
+ c=(2,b**w,"");r="";v=_d_c_abs(v)
+ while v[1]!=0:
+  v,m=_b_divmod(v,c)
+  r=$base(m[1],b).zfill(w)+r
+ return r.lstrip("0")
+_b_num(v,f):
+ if v[2]=="" and v[1]>-9223372036854775808: return $num(_d_i(v),f)
+ assert v[0]==2
+ b=2 if "b" in f else 8 if "o" in f else 16 if "x" in f or "X" in f else 10
+ s=_d_repr(v).lstrip("-") if b==10 else _b_base(v,b)
+ assert "_" not in f and ("," not in f or b==10),"!$Unsupported"
+ if "," in f: s=_b_commas(s)
+ if "#" in f and b!=10: s=("0b" if b==2 else "0o" if b==8 else "0x")+s
+ if "X" in f: s=s.upper()
+ return ("-" if v[1]<0 else "+" if "+" in f else " " if " " in f else "")+s
+_b_powmod(a,n,m):
+ if a[2]=="" and n[2]=="" and m[2]=="" and m[1]<2147483648 and m[1]>0: return 2,$powmod(_d_i(a),_d_i(n),m[1]),""
+ assert n[1]>=0,"!$Unsupported"
+ r=_d_mod((2,1,""),m);a=_d_mod(a,m)
+ while n[1]>0:
+  n,k=_b_divmod(n,(2,2,""))
+  if k[1]==1: r=_d_mod(_d_mul(r,a),m)
+  a=_d_mod(_d_mul(a,a),m)
+ return r
+_b_length(v):
+ v=_d_c_abs(v);n=0
+ while v[2]!="":
+  v=_b_divmod(v,(2,1073741824,""))[0]
+  n+=30
+ return 2,n+$bits(_d_i(v)),""
+# A date, tag 15, is its ordinal, and a timedelta, tag 16, its days. Tag 17 is a float: only its text.
+_t_days(y): return y*365+y//4-y//100+y//400
+_t_leap(y): return y%4==0 and (y%100!=0 or y%400==0)
+_t_month(y,m): return 29 if m==2 and _t_leap(y) else 28 if m==2 else 30 if m==4 or m==6 or m==9 or m==11 else 31
+_t_before(y,m): return (0 if m<3 else (1 if _t_leap(y) else 0)-2)+(367*m-362)//12
+_t_ymd(n):
+ y=(n-1)*400//146097+1
+ while _t_days(y-1)>=n: y-=1
+ while _t_days(y)<n: y+=1
+ d=n-_t_days(y-1);m=12
+ while _t_before(y,m)>=d: m-=1
+ return y,m,d-_t_before(y,m)
+_t_make(y,m,d):
+ assert y>0 and y<10000 and m>0 and m<13 and d>0 and d<=_t_month(y,m),"!ValueError"
+ return 15,_t_days(y-1)+_t_before(y,m)+d,""
+_t_ord(n):
+ assert n>0 and n<3652060,"!OverflowError"
+ return 15,n,""
+_t_iso(n):
+ y,m,d=_t_ymd(n)
+ return f"{y:04d}-{m:02d}-{d:02d}"
+_t_delta(n):
+ assert n<1000000000 and n>-1000000000,"!OverflowError"
+ return 16,n,""
+_t_add(a,b,g):
+ if a[0]==15 and b[0]==16: return _t_ord(a[1]+g*b[1])
+ if a[0]==16 and b[0]==15 and g==1: return _t_ord(a[1]+b[1])
+ if a[0]==15 and b[0]==15 and g==-1: return 16,a[1]-b[1],""
+ assert a[0]==16 and b[0]==16,"!TypeError"
+ return _t_delta(a[1]+g*b[1])
+_d_float(a,b):
+ assert a[0]!=17 and b[0]!=17,"!$Float"
+ return False
+_d_c_float(s): return 17,0,s[2]
+_d_c_date(y,m,d): return _t_make(_d_i(y),_d_i(m),_d_i(d))
+_d_c_dateof(v):
+ x=_d_seq(v)
+ assert len(x)==3,"!TypeError"
+ return _d_c_date(x[0],x[1],x[2])
+_d_c_delta(n): return _t_delta(_d_i(n))
+_d_c_dateord(n):
+ assert _d_i(n)>0 and _d_i(n)<3652060,"!ValueError"
+ return 15,n[1],""
+_d_c_dateiso(v):
+ assert v[0]==3,"!TypeError"
+ s=v[2]
+ assert "W" not in s,"!$Unsupported"
+ if len(s)==10 and s[4]=="-" and s[7]=="-": s=s[:4]+s[5:7]+s[8:]
+ assert len(s)==8 and s.isascii() and s.isdigit(),"!ValueError"
+ return _t_make(int(s[:4]),int(s[4:6]),int(s[6:]))
+_d_c_datepart(v,p):
+ if v[0]==16 and p[2]=="days": return 2,v[1],""
+ assert v[0]==15 and p[2]!="days","!AttributeError"
+ y,m,d=_t_ymd(v[1])
+ return 2,y if p[2]=="year" else m if p[2]=="month" else d,""
+_d_c_datereplace(v,a,b,c):
+ assert v[0]==15,"!TypeError"
+ y,m,d=_t_ymd(v[1])
+ return _t_make(y if a[0]==0 else _d_i(a),m if b[0]==0 else _d_i(b),d if c[0]==0 else _d_i(c))
+_d_c_isleap(y): return _d_b(_t_leap(_d_i(y)))
+_d_c_monthrange(a,b):
+ y=_d_i(a);m=_d_i(b)
+ assert m>0 and m<13,"!ValueError"
+ assert y>0 and y<10000,"!$Unsupported"
+ return _d_new(5,[(2,(_t_make(y,m,1)[1]+6)%7,""),(2,_t_month(y,m),"")])
+_t_of(v):
+ assert v[0]==15,"!AttributeError"
+ return v[1]
+_d_m_isoformat(v): return 3,0,_t_iso(_t_of(v))
+_d_m_toordinal(v): return 2,_t_of(v),""
+_d_m_weekday(v): return 2,(_t_of(v)+6)%7,""
+_d_m_isoweekday(v): return 2,(_t_of(v)+6)%7+1,""
+_d_m_isocalendar(v):
+ n=_t_of(v);w=(n+6)%7
+ y,m,d=_t_ymd(n-w+3) if n-w+3<3652060 else (10000,1,1)
+ return _d_new(5,[(2,y,""),(2,(n-w+3-_t_days(y-1)-1)//7+1,""),(2,w+1,"")])
+_d_m_strftime(v,f):
+ n=_t_of(v);s=_d_s(f);r="";i=0
+ y,m,d=_t_ymd(n)
+ w=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][(n+6)%7]
+ t=["January","February","March","April","May","June","July","August","September","October","November","December"][m-1]
+ while i<len(s):
+  c=s[i];i+=1
+  if c=="%":
+   assert i<len(s),"!$Unsupported"
+   c=s[i];i+=1
+   assert c in "YmdjBbAay%" and (c!="Y" or y>999),"!$Unsupported"
+   c=str(y) if c=="Y" else f"{m:02d}" if c=="m" else f"{d:02d}" if c=="d" else f"{n-_t_days(y-1):03d}" if c=="j" else t if c=="B" else t[:3] if c=="b" else w if c=="A" else w[:3] if c=="a" else f"{y%100:02d}" if c=="y" else c
+  r+=c
+ return 3,0,r
+_t_repr(t,i,s):
+ if t==17: return s
+ if t==16: return "datetime.timedelta("+(f"days={i}" if i!=0 else "0")+")"
+ y,m,d=_t_ymd(i)
+ return f"datetime.date({y}, {m}, {d})"
+_t_str(t,i,s):
+ if t==15: return _t_iso(i)
+ if t==17: return s
+ return ("" if i==0 else "1 day, " if i==1 else "-1 day, " if i==-1 else f"{i} days, ")+"0:00:00"

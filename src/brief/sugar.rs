@@ -1834,6 +1834,22 @@ impl Sugar {
                 let xs = self.xs(xs)?;
                 Ok(self.c(line, "$typeof", xs))
             }
+            ("$big", 1) if self.dynamic => Ok(self.c(line, "$big", xs)),
+            (
+                "$float" | "$date" | "$dateof" | "$delta" | "$dateord" | "$dateiso" | "$datepart"
+                | "$datereplace" | "$isleap" | "$monthrange",
+                _,
+            ) if self.dynamic => {
+                let xs = self.xs(xs)?;
+                Ok(self.c(line, &n, xs))
+            }
+            ("$float", _) => err(line, "no floats: scale to integers"),
+            (
+                "$date" | "$dateof" | "$delta" | "$dateord" | "$dateiso" | "$datepart"
+                | "$datereplace" | "$isleap" | "$monthrange",
+                _,
+            ) => err(line, "dates need types at run time"),
+            ("$big", _) => err(line, "an integer beyond 64 bits needs types at run time"),
             ("$isa", 2) if self.dynamic => {
                 let xs = self.xs(xs)?;
                 Ok(self.c(line, "$isa", xs))
@@ -1867,7 +1883,7 @@ impl Sugar {
                         },
                     ))
                 }
-                _ => err(line, "no floats: scale to 64-bit integers"),
+                _ => err(line, "no floats: scale to integers"),
             },
             ("int" | "floor" | "ceil", 1) if matches!(xs[0].k, K::Bin("/", ..)) => {
                 let K::Bin(_, a, b) = xs.pop().unwrap().k else {
@@ -1890,14 +1906,13 @@ impl Sugar {
             }
             ("bin" | "hex" | "oct", 1) => {
                 let a = self.x(xs.pop().unwrap())?;
-                let (p, b) = match n.as_str() {
-                    "bin" => ("0b", 2),
-                    "oct" => ("0o", 8),
-                    _ => ("0x", 16),
+                let f = match n.as_str() {
+                    "bin" => "#b",
+                    "oct" => "#o",
+                    _ => "#x",
                 };
-                let b = self.int(line, b);
-                let (p, d) = (self.text(line, p), self.c(line, "$base", vec![a, b]));
-                Ok(self.e(line, K::Bin("+", Box::new(p), Box::new(d))))
+                let f = self.text(line, f);
+                Ok(self.c(line, "$num", vec![a, f]))
             }
             ("format", 2) if matches!(xs[1].k, K::Str(_)) => {
                 let K::Str(f) = xs.pop().unwrap().k else {
@@ -2376,13 +2391,17 @@ impl Sugar {
         mut xs: Vec<E>,
         mut ks: Vec<(String, E)>,
     ) -> Res<E> {
-        if let K::Name(n) = &r.k {
-            if let Some((p, f)) = self.patterns.get(n).cloned() {
-                let (p, f) = (self.text(line, &p), self.e(line, K::Name(f)));
-                xs.insert(0, p);
-                ks.push(("$flags".into(), f));
-                return self.regex(line, &m, xs, ks);
-            }
+        // `P.match(s)` of a variable, and `re.compile("a").match(s)`.
+        let pattern = match &r.k {
+            K::Name(n) => self.patterns.get(n).cloned(),
+            K::Call(c, a, b) if c == "re.compile" => Some(self.pattern(line, a, b)?),
+            _ => None,
+        };
+        if let Some((p, f)) = pattern {
+            let (p, f) = (self.text(line, &p), self.e(line, K::Name(f)));
+            xs.insert(0, p);
+            ks.push(("$flags".into(), f));
+            return self.regex(line, &m, xs, ks);
         }
         if m == "$call" {
             return self.choose(line, r, xs);

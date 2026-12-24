@@ -184,3 +184,92 @@ What cost BAIFAI tokens:
 - **Haiku** needs half as many turns with BAIFAI and so fewer tokens in total, but writes 27% more output. The same advice in Python (`python-tip`) gives the larger saving.
 
 These 12 topics are development material from now on.
+
+## Learning trial nl1, 2026-12-24, fifth freeze
+
+12 unseen topics, 2 repetitions, 3 models, effort low, 288 runs. Before it, two agents per model and language practised on 8 other modules and wrote at most 300 words of notes. The `-notes` arms got those notes. **Not evidence that BAIFAI is cheaper than Python.**
+
+- Question 1, both with notes: Haiku -27.1% (-48.5 to +2.9), Sonnet +2.1% (-9.1 to +15.7), Opus +56.0% (+11.8 to +127.0). No model shows a saving that is certain, and Opus shows a certain extra cost.
+- Question 2, do notes help: no certain effect for BAIFAI in any model. For Python they saved Sonnet 14.5% (-25.8 to -1.0). For Haiku they pointed the other way in both languages.
+- Practice cost (total tokens, mean of two sessions): Haiku 1,137,355 in BAIFAI and 1,167,206 in Python, Sonnet 375,260 and 265,956, Opus 271,667 and 266,596. Where notes saved anything on average, 39 to 138 programs earn it back.
+- Right programs: 143 of 144 in BAIFAI, 144 of 144 in Python. The missing one is an Opus run without recorded usage. The guest compiler built all 144 BAIFAI programs exactly as the host did.
+
+Where the extra tokens went, looked at after the trial, so a lead and not a result. In 27 of 144 BAIFAI runs the agent met something `!brief` could not do, or left no usage. Means of total tokens:
+
+| Model | Runs that met a gap | Their mean | Other BAIFAI runs | Their mean | All Python runs |
+| --- | --- | --- | --- | --- | --- |
+| Haiku | 11 | 164,340 | 37 | 73,635 | 100,279 |
+| Sonnet | 5 | 88,488 | 43 | 25,528 | 28,917 |
+| Opus | 11 | 97,796 | 37 | 27,022 | 22,799 |
+
+The mean of the 11 Opus runs leaves out the one without usage. The groups hold different tasks, so the last two means are not a fair comparison. Gaps: the limit of 2,000,000,000 interpreted steps (`cron`, `units`, `huff`, `deps`, `chess`), the module `fractions` (`loan`, `units`), special methods such as `__mul__`, and methods or fields of the agent's own classes that the compiler did not find, such as `.sub()` and `.args` (`units`), and a 64-bit overflow in a built program (`huff`). The notes of the practice sessions could not warn of them, because no practice module met them.
+
+```
+no usage recorded: opus brief cron 1, counted as 186940 tokens
+
+create haiku: means per task
+  arm          runs passed  turns  total tokens  not cached  output  cost USD
+  brief          24     24    4.0        101824       37352   17471    0.0134
+  brief-notes    24     24    3.7         87020       39029   17690    0.0136
+  python         24     24    5.7         88830       30794   14340    0.0110
+  python-notes   24     24    6.5        111728       36458   16233    0.0129
+  brief against python, total tokens: -14.5%, 95% interval -44.3% to +35.9%, lower on 9 of 12
+  brief against python, not cached: +16.3%, 95% interval +0.6% to +36.0%, lower on 3 of 12
+  brief against python, output: +16.5%, 95% interval +0.9% to +36.1%, lower on 3 of 12
+  brief-notes against python-notes, total tokens: -27.1%, 95% interval -48.5% to +2.9%, lower on 9 of 12
+  brief-notes against python-notes, not cached: +3.7%, 95% interval -10.3% to +21.2%, lower on 6 of 12
+  brief-notes against python-notes, output: +4.9%, 95% interval -10.2% to +24.5%, lower on 6 of 12
+  brief-notes against python, total tokens: -4.4%, 95% interval -33.5% to +34.7%, lower on 6 of 12
+  brief-notes against python, not cached: +23.1%, 95% interval +6.7% to +44.9%, lower on 3 of 12
+  brief-notes against python, output: +18.8%, 95% interval +2.3% to +40.9%, lower on 3 of 12
+  brief-notes against brief, total tokens: +11.8%, 95% interval -20.6% to +40.9%, lower on 2 of 12
+  brief-notes against brief, not cached: +5.9%, 95% interval -3.5% to +15.8%, lower on 3 of 12
+  brief-notes against brief, output: +2.0%, 95% interval -7.8% to +12.4%, lower on 4 of 12
+  python-notes against python, total tokens: +31.1%, 95% interval -0.1% to +71.4%, lower on 4 of 12
+  python-notes against python, not cached: +18.8%, 95% interval +5.8% to +32.2%, lower on 3 of 12
+  python-notes against python, output: +13.3%, 95% interval +0.7% to +26.8%, lower on 4 of 12
+
+create opus: means per task
+  arm          runs passed  turns  total tokens  not cached  output  cost USD
+  brief          24     23    3.5         50602       14602    5402    0.1705
+  brief-notes    24     24    3.2         39594       14706    5085    0.1836
+  python         24     24    3.0         23767       11193    4769    0.1493
+  python-notes   24     24    2.2         21832       10983    4059    0.1387
+  brief against python, total tokens: +49.0%, 95% interval -2.1% to +134.6%, lower on 6 of 12
+  brief against python, not cached: +17.6%, 95% interval -4.5% to +49.4%, lower on 6 of 12
+  brief against python, output: +5.9%, 95% interval -10.5% to +28.9%, lower on 6 of 12
+  brief-notes against python-notes, total tokens: +56.0%, 95% interval +11.8% to +127.0%, lower on 3 of 12
+  brief-notes against python-notes, not cached: +31.0%, 95% interval +12.8% to +55.6%, lower on 2 of 12
+  brief-notes against python-notes, output: +23.0%, 95% interval +3.9% to +48.5%, lower on 3 of 12
+  brief-notes against python, total tokens: +42.8%, 95% interval +14.8% to +86.1%, lower on 2 of 12
+  brief-notes against python, not cached: +28.6%, 95% interval +15.5% to +47.0%, lower on 1 of 12
+  brief-notes against python, output: +4.1%, 95% interval -7.2% to +19.9%, lower on 8 of 12
+  brief-notes against brief, total tokens: -4.1%, 95% interval -35.6% to +39.3%, lower on 5 of 12
+  brief-notes against brief, not cached: +9.3%, 95% interval -10.5% to +30.5%, lower on 3 of 12
+  brief-notes against brief, output: -1.7%, 95% interval -16.8% to +13.8%, lower on 5 of 12
+  python-notes against python, total tokens: -8.4%, 95% interval -22.1% to +8.7%, lower on 7 of 12
+  python-notes against python, not cached: -1.9%, 95% interval -8.1% to +5.1%, lower on 6 of 12
+  python-notes against python, output: -15.4%, 95% interval -21.3% to -8.7%, lower on 10 of 12
+
+create sonnet: means per task
+  arm          runs passed  turns  total tokens  not cached  output  cost USD
+  brief          24     24    3.0         36946        8307    3075    0.0545
+  brief-notes    24     24    2.2         27226        8886    2852    0.0545
+  python         24     24    2.7         31515        8642    3515    0.0579
+  python-notes   24     24    2.8         26320        8965    2731    0.0540
+  brief against python, total tokens: +2.8%, 95% interval -21.1% to +42.3%, lower on 7 of 12
+  brief against python, not cached: -9.2%, 95% interval -22.3% to +10.3%, lower on 9 of 12
+  brief against python, output: -17.1%, 95% interval -29.6% to +1.2%, lower on 9 of 12
+  brief-notes against python-notes, total tokens: +2.1%, 95% interval -9.1% to +15.7%, lower on 6 of 12
+  brief-notes against python-notes, not cached: -0.3%, 95% interval -8.0% to +7.0%, lower on 7 of 12
+  brief-notes against python-notes, output: +4.1%, 95% interval -2.3% to +11.2%, lower on 5 of 12
+  brief-notes against python, total tokens: -12.7%, 95% interval -25.5% to +1.3%, lower on 6 of 12
+  brief-notes against python, not cached: +3.0%, 95% interval -2.9% to +9.4%, lower on 5 of 12
+  brief-notes against python, output: -18.8%, 95% interval -23.0% to -14.2%, lower on 11 of 12
+  brief-notes against brief, total tokens: -15.1%, 95% interval -36.7% to +6.6%, lower on 5 of 12
+  brief-notes against brief, not cached: +13.5%, 95% interval -6.6% to +31.7%, lower on 2 of 12
+  brief-notes against brief, output: -2.1%, 95% interval -19.9% to +14.3%, lower on 5 of 12
+  python-notes against python, total tokens: -14.5%, 95% interval -25.8% to -1.0%, lower on 8 of 12
+  python-notes against python, not cached: +3.3%, 95% interval -5.5% to +12.1%, lower on 4 of 12
+  python-notes against python, output: -22.0%, 95% interval -28.4% to -15.6%, lower on 11 of 12
+```

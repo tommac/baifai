@@ -421,8 +421,89 @@ pub fn view(src: &str, names: &[String]) -> Res<String> {
     Ok(out)
 }
 
+/// Puts `def f(self)` that stands alone into its class. Gives the new source and the rest of the change.
+/// The class is the one that has the method already, or else the only one of the file.
+fn methods(src: &str, change: &str) -> Res<(String, String)> {
+    let mut src = src.to_owned();
+    let text = &change[header(change)..];
+    let mut rest = String::new();
+    for n in chunks(text)? {
+        let mine = &text[n.from..n.to];
+        let h = head(&n);
+        let name = h.strip_prefix("def ").map_or("", first);
+        let own = h.get(4 + name.len()..).is_some_and(|x| {
+            x.strip_prefix("(self")
+                .is_some_and(|x| x.starts_with([',', ')']))
+        });
+        let base = header(&src);
+        let cs = chunks(&src[base..])?;
+        let top = cs.iter().any(|c| function(&head(c)) == Some(name));
+        if name.is_empty() || !own || top {
+            rest.push_str(mine);
+            continue;
+        }
+        // Classes with a body of their own lines, and where the method is.
+        let mut found = Vec::new();
+        for c in cs.iter().filter(|c| first(&head(c)) == "class") {
+            let ls = lines(&src[base + c.from..base + c.to])?;
+            let Some(k) = ls.iter().position(|l| first(&l.0.text) == "class") else {
+                continue;
+            };
+            let Some(depth) = ls.get(k + 1).map(|l| l.0.depth).filter(|d| *d > 0) else {
+                continue;
+            };
+            let at = ls.iter().position(|l| {
+                l.0.depth == depth
+                    && l.0.text.starts_with("def ")
+                    && function(&l.0.text) == Some(name)
+            });
+            let place = at.map(|at| {
+                let mut a = at;
+                while ls[a - 1].0.depth == depth && ls[a - 1].0.text.starts_with('@') {
+                    a -= 1;
+                }
+                let z = (at + 1..ls.len()).find(|i| ls[*i].0.depth <= depth);
+                (ls[a].1, ls[z.unwrap_or(ls.len()) - 1].2)
+            });
+            let end = ls[ls.len() - 1].2;
+            found.push((base + c.from, depth, place, end));
+        }
+        if found.iter().any(|f| f.2.is_some()) {
+            found.retain(|f| f.2.is_some());
+        }
+        let [(from, depth, place, end)] = found[..] else {
+            rest.push_str(mine);
+            continue;
+        };
+        // Only the starts of logical lines move: text in quotes stays as it is.
+        let mut body = String::new();
+        let mut done = 0;
+        for l in lines(mine)? {
+            // Comments between them move too.
+            for x in mine[done..l.1].split_inclusive('\n') {
+                if !x.trim().is_empty() {
+                    body.push_str(&" ".repeat(depth));
+                }
+                body.push_str(x);
+            }
+            body.push_str(&" ".repeat(depth));
+            body.push_str(&mine[l.1..l.2]);
+            done = l.2;
+        }
+        body.push_str(&mine[done..]);
+        let body = ended(body.trim_start_matches('\n'));
+        let (a, z) = place.unwrap_or((end, end));
+        let before = &src[..from + a];
+        let line = if before.ends_with('\n') { "" } else { "\n" };
+        let after = src[from + z..].trim_start_matches('\n');
+        src = format!("{before}{line}{body}{after}");
+    }
+    Ok((src, rest))
+}
+
 /// Puts definitions into a file: one with a known name replaces the old one, others are added.
 pub fn edit(src: &str, change: &str) -> Res<String> {
+    let (src, change) = &methods(src, change)?;
     let base = header(src);
     let cs = chunks(&src[base..])?;
     let new = chunks(&change[header(change)..])?;

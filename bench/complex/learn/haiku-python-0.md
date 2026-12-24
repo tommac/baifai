@@ -1,0 +1,10 @@
+- Work dir is the one `check` uses. Name the file `NAME.py` there, then run `check NAME` once it's written. Only `ok` means done.
+- Python is 3.9.6. No `match`, no `X | Y` type hints, no `str | None`. `datetime.date.fromisoformat` works.
+- `bool` is an `int` subclass. Test `isinstance(v, bool)` first, or use `type(v) is int` where bools must be excluded.
+- Sort keys: `sorted(..., reverse=True)` keeps ties in input order. For mixed ascending and descending keys, do one stable sort per key, least significant first.
+- Lexicographic tie-breaks over paths: a label-setting search (Dijkstra on `(cost, len, path)`) gives the exact best. Fewer-cost prefixes dominate.
+- Graph walks over large inputs: write Tarjan or DFS iteratively. The default recursion limit is 1000. Recursive matchers may need `sys.setrecursionlimit` at import.
+- Parsers: keep positions as indices and convert to line/col only when reporting. Check error precedence in the spec's order, not the order you happen to scan.
+- Chunk big date ranges rather than enumerating from the start each time.
+- Fractions of a spec may be ambiguous, such as the shape of characters versus code points in AST ranges. Pick the reading that matches the spec's wording, then move on.
+- Don't edit other files in the directory. Don't commit unless asked.

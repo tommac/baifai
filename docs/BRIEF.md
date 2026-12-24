@@ -30,21 +30,28 @@ The meaning is the same in all three. Text counts characters, not bytes, wheneve
 
 ## What is there
 
-Functions, nested functions, generators, iterators, comprehensions, `try`, `match`, f-strings, slices, sets, dicts, exceptions of your own with fields and `__str__`, classes with methods, constants, inheritance, `super()`, `@property` and `@staticmethod`, `re`, `collections`, `itertools`, `functools`, `heapq`, `bisect`, `math` on integers, `string`, `textwrap`, `csv`, `html`, `copy` and `operator`.
+Functions, nested functions, generators, iterators, comprehensions, `try`, `match`, f-strings, slices, sets, dicts, exceptions of your own with fields and `__str__`, classes with methods, constants, inheritance, `super()`, `@property` and `@staticmethod`, `re`, `collections`, `itertools`, `functools`, `heapq`, `bisect`, `math` on integers, `string`, `textwrap`, `csv`, `html`, `copy` and `operator`. From `datetime`: `date` and `timedelta` in days. From `calendar`: `monthrange` and `isleap`.
+
+Integers have no limit where values carry their types, and `try` and `edit` run the lines after `>>>` that way. A program that `assemble` built with static types has 64 bits and stops with an overflow instead of giving a wrong number. Write `!brief NAME dynamic` in the first line where a built program needs larger numbers.
+
+A float can be passed, stored, printed and asked for its type, which is enough to test how a function rejects it. It does not compute.
 
 ## What is refused
 
 A program that would behave differently from Python should be an error at compile time or a loud failure at run time.
 
-- Special methods other than `__init__`, classes that extend a built-in type, `@dataclass`, `namedtuple`, methods used as values, `with`, `async`, `**` parameters, `deque(maxlen=)`.
+- Special methods other than `__init__`, classes that extend a built-in type, `@dataclass`, `namedtuple`, the module `fractions`, `with`, `async`, `**` parameters, `deque(maxlen=)`.
+- A method used as a value, unless it is `self.name` with a fixed number of arguments, as in `self.chain(self.term, ops)`.
+- An exception that is made and kept. A helper that returns one works if every use is `raise helper(...)`.
 - A keyword argument that a library function does not have here, such as `print(sep=)`. It is never ignored.
-- Floats, `/` and `math` functions that return floats. Integers have 64 bits, and going beyond them stops the program with an overflow.
+- Arithmetic and comparisons with floats, `/` and `math` functions that return floats.
+- `datetime.datetime`, `date.today()`, `timedelta` below a day, and years beyond 9999 as in Python.
 - Regular expressions that are not known when compiling. A constant, a sum of constants or an f-string of constants is fine.
 - Keyword arguments to a function that was stored in a variable or a table. `f = min if up else max` is fine.
 - Unicode spaces, and a few characters whose upper or lower case has a different length, such as `ß`.
 - Modules not listed above, if the program uses them.
 
-Known differences: a function prints as `<function>`, an object as `<Name object>`, an iterator as `<iterator>`. Recursion stops at 4,000 calls, not 1,000. `is` treats equal text as the same object. A generator is computed as a whole, and module-level state starts fresh in every test and every `edit`.
+Known differences: a function prints as `<function>`, an object as `<Name object>`, an iterator as `<iterator>`. Recursion stops at 4,000 calls, not 1,000. `is` treats equal text as the same object. The first part of `monthrange` prints as a number; new versions of Python print `calendar.MONDAY`. A generator is computed as a whole, and module-level state starts fresh in every test and every `edit`.
 
 ## Checks
 

@@ -6,6 +6,10 @@ use super::{err, Res};
 
 #[path = "classes.rs"]
 mod classes;
+#[path = "dates.rs"]
+mod dates;
+#[path = "raises.rs"]
+mod raises;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -120,18 +124,45 @@ pub fn lex(src: &str, first_line: u32) -> Res<Vec<(Tok, u32)>> {
                         (Ok(m), Ok(e)) => 10i64.checked_pow(e).and_then(|p| m.checked_mul(p)),
                         _ => None,
                     }
-                } else if t == "9223372036854775808" {
-                    Some(i64::MIN)
                 } else {
                     t.parse().ok()
                 };
                 if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    return err(line, "no floats: scale to 64-bit integers");
+                    // A value of its own, for a test that passes one. It does not compute.
+                    i += 1;
+                    while b.get(i).is_some_and(u8::is_ascii_digit) {
+                        i += 1;
+                    }
+                    let t = src[s..i].trim_start_matches('0').trim_end_matches('0');
+                    let (a, z) = t.split_once('.').unwrap_or((t, ""));
+                    let or = |x: &str| if x.is_empty() { "0" } else { x }.to_owned();
+                    if t.len() > 16 || a.is_empty() && z.starts_with("0000") {
+                        return err(line, "no floats: scale to integers");
+                    }
+                    out.extend([
+                        (Tok::Name("$float".into()), line),
+                        (Tok::Op("("), line),
+                        (Tok::Str(or(a) + "." + &or(z)), line),
+                        (Tok::Op(")"), line),
+                    ]);
+                    continue;
                 }
-                let Some(v) = v else {
-                    return err(line, format!("integer '{t}' is not a 64-bit literal"));
+                // Beyond 64 bits: decimal text.
+                let big = match (t.strip_prefix("0x"), t.strip_prefix("0b")) {
+                    (Some(h), _) => u128::from_str_radix(h, 16).ok().map(|n| n.to_string()),
+                    (_, Some(h)) => u128::from_str_radix(h, 2).ok().map(|n| n.to_string()),
+                    _ => t.bytes().all(|c| c.is_ascii_digit()).then(|| t.clone()),
                 };
-                out.push((Tok::Int(v), line));
+                match (v, big) {
+                    (Some(v), _) => out.push((Tok::Int(v), line)),
+                    (None, Some(t)) => out.extend([
+                        (Tok::Name("$big".into()), line),
+                        (Tok::Op("("), line),
+                        (Tok::Str(t.trim_start_matches('0').to_owned()), line),
+                        (Tok::Op(")"), line),
+                    ]),
+                    _ => return err(line, format!("integer '{t}' is not supported")),
+                }
             }
             b'"' | b'\'' => i = string(src, i, &mut line, "", &mut out)?,
             _ if c.is_ascii_alphabetic() || c == b'_' || c == b'$' => {
@@ -425,6 +456,8 @@ pub struct Parser {
     kinds_vary: bool,
     /// Classes of objects.
     objects: classes::Classes,
+    /// Names that stand for dates.
+    dates: dates::Dates,
     /// What the exception classes define: `__init__`, `__str__` and constants.
     shapes: BTreeMap<String, [bool; 3]>,
     /// Exceptions carry fields or several arguments: `$m` is a dict of them, `args` among them.
@@ -551,6 +584,16 @@ fn fields_in(s: &str, me: &str) -> String {
 impl Parser {
     pub fn new(src: &str, first_line: u32) -> Res<Self> {
         let toks = renamed(lex(src, first_line)?);
+        let class = |i: usize| match &toks[i..] {
+            [(Tok::Name(c), _), (Tok::Name(n), _), (Tok::Op("("), _), (Tok::Name(b), _), ..]
+                if c == "class" =>
+            {
+                Some((n.clone(), b.clone()))
+            }
+            _ => None,
+        };
+        let classes: Vec<_> = (0..toks.len()).filter_map(class).collect();
+        let toks = raises::rewrite(toks, &classes);
         let word = |i: usize| {
             if let Some((Tok::Name(n), _)) = toks.get(i) {
                 n.as_str()
@@ -594,6 +637,7 @@ impl Parser {
             }
         }
         let objects = classes::survey(&toks, |_| false);
+        let dates = dates::find(&toks);
         // Where the second argument of an `isinstance` is neither a type nor a class.
         let kinds_vary = (0..toks.len()).any(|i| {
             word(i) == "isinstance" && op(i + 1, "(") && {
@@ -614,6 +658,8 @@ impl Parser {
                     && op(k + 2, ")")
                     && !n.is_empty()
                     && !TYPES.contains(&n)
+                    && !dates.contains_key(n)
+                    && n != "float"
                     && !objects.has(n)
                     && !n.ends_with("Match")
             }
@@ -621,6 +667,7 @@ impl Parser {
         Ok(Self {
             kinds_vary,
             objects,
+            dates,
             shapes,
             rich: rich && kinds,
             toks,
@@ -1521,9 +1568,14 @@ impl Parser {
     }
 
     fn import(&mut self) -> Res<()> {
+        let from = self.is_kw("from");
         self.pos += 1;
         let m = self.name()?;
+        if from && matches!(m.as_str(), "datetime" | "calendar") {
+            return self.date_import(&m);
+        }
         if !(is_module(&m)
+            || self.dates.contains_key(&m)
             || matches!(
                 m.as_str(),
                 "typing" | "__future__" | "dataclasses" | "operator"
@@ -1547,16 +1599,20 @@ impl Parser {
             self.pos += 1;
         }
         names.retain(|n| !matches!(n.as_str(), "import" | "as"));
-        for i in self.pos..self.toks.len() {
-            let member = matches!(self.toks[i - 1].0, Tok::Op("."));
-            if matches!(&self.toks[i].0, Tok::Name(n) if !member && names.contains(n)) {
-                return err(
-                    self.toks[i].1,
-                    format!("module '{module}' is not available"),
-                );
-            }
+        match self.used(&names) {
+            Some((line, _)) => err(line, format!("module '{module}' is not available")),
+            None => Ok(()),
         }
-        Ok(())
+    }
+    /// The first use of one of these names from here on.
+    fn used(&self, names: &[String]) -> Option<(u32, String)> {
+        (self.pos..self.toks.len()).find_map(|i| match &self.toks[i] {
+            (Tok::Name(n), line) if names.contains(n) => {
+                let member = matches!(self.toks[i - 1].0, Tok::Op("."));
+                (!member).then(|| (*line, n.clone()))
+            }
+            _ => None,
+        })
     }
 
     /// `def f(` or `f(...):` / `f(...)->T:` at the start of a statement.
@@ -2563,11 +2619,17 @@ impl Parser {
             if self.eat(op) {
                 let a = self.unary()?;
                 return Ok(match (op, &a.k) {
-                    ("-", K::Int(n)) => E {
+                    ("-", K::Int(n)) if *n != i64::MIN => E {
                         k: K::Int(n.wrapping_neg()),
                         ..a
                     },
                     ("+", _) => a,
+                    ("-", K::Call(f, xs, _))
+                        if f == "$big"
+                            && matches!(&xs[0].k, K::Str(s) if s == "9223372036854775808") =>
+                    {
+                        self.mk(line, K::Int(i64::MIN))
+                    }
                     _ => self.mk(line, K::Un(op_static(op), Box::new(a))),
                 });
             }
@@ -2609,6 +2671,13 @@ impl Parser {
         };
         loop {
             let line = self.line();
+            if let K::Name(n) = &e.k {
+                let n = n.clone();
+                if let Some(d) = self.date_call(line, &n)? {
+                    e = d;
+                    continue;
+                }
+            }
             if self.is("(") {
                 if let K::If(_, a, b) = &e.k {
                     if let (K::Name(a), K::Name(b)) = (&a.k, &b.k) {
@@ -2641,7 +2710,13 @@ impl Parser {
                         continue;
                     }
                 }
-                e = self.mk(line, K::Call(n, xs, ks));
+                e = if n == "object" && xs.is_empty() && ks.is_empty() {
+                    // A value that is only itself.
+                    let name = self.mk(line, K::Str(n));
+                    self.mk(line, K::Call("$object".into(), vec![name], ks))
+                } else {
+                    self.mk(line, K::Call(n, xs, ks))
+                };
             } else if self.eat("[") {
                 e = self.index(e, line)?;
             } else if self.eat(".") {
@@ -2660,6 +2735,13 @@ impl Parser {
                         continue;
                     }
                 }
+                e = match self.date_part(line, e, &m)? {
+                    Ok(done) => {
+                        e = done;
+                        continue;
+                    }
+                    Err(e) => e,
+                };
                 e = match self.member_of(line, e, &m)? {
                     Ok(done) => {
                         e = done;
@@ -3043,6 +3125,7 @@ impl Parser {
             p.caught = std::mem::take(&mut self.caught);
             p.rich = self.rich;
             p.objects = self.objects.clone();
+            p.dates = self.dates.clone();
             p.kinds_vary = self.kinds_vary;
             let e = p.tuple_expr()?;
             if !matches!(p.at(0), Tok::Newline) {

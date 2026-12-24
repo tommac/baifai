@@ -6,12 +6,12 @@
 
 Both agents start in a directory with the same program, get the same request and may use a shell, Read, Edit and Write.
 They decide themselves what to read and how to check. The BAIFAI prompt also explains its three commands, and that text is charged."""
-import argparse, collections, concurrent.futures as cf, json, math, os, pathlib, random, statistics as st, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures as cf, json, math, os, pathlib, random, statistics as st, shutil, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
 from large import DIR, jobs
 from private import clean
 from modules import brief, run, same
-from run import BAIFAI, BOX, HERE, MODELS
+from run import BAIFAI, BOX, HERE, MODELS, outside
 ASK = "In {file}: {request} Check that it works. When it does, reply with only: done."
 TOOLS = ("\n{file} is BAIFAI, which accepts Python syntax. `baifai view {file} NAME` prints the code that NAME depends on. `baifai edit {file}` reads whole functions from standard input and replaces or adds them; "
          "lines such as `>>> f(1)` after them print results.")
@@ -20,7 +20,7 @@ def trial(a, arm, k, i, src, x, rep):
     f = HERE / "runs" / a.dir / f"agent-{a.model}-{arm}-{k}{i}-{rep}.json"
     if f.exists(): return
     with tempfile.TemporaryDirectory() as d:
-        d = pathlib.Path(d).resolve(); w = d / "work"; w.mkdir(); (d / "bin").mkdir(); (d / "bin/baifai").symlink_to(BAIFAI)
+        d = pathlib.Path(d).resolve(); w = d / "work"; w.mkdir(); (d / "bin").mkdir(); (d / "bin/baifai").symlink_to(outside())
         name = k + (".py" if arm == "python" else ".bfc"); (w / name).write_text(("" if arm == "python" else f"!brief {k}\n") + src)
         prompt = ASK.format(file=name, request=x["request"]) + (TOOLS.format(file=name) if arm == "brief" else "")
         cmd = [*BOX, "claude", "-p", "--model", MODELS[a.model], "--safe-mode", "--no-session-persistence", "--tools", "Bash,Read,Edit,Write", "--allowedTools", *ALLOW, "--system-prompt", "You are a careful programmer.", "--output-format", "stream-json", "--verbose", "--effort", a.effort]

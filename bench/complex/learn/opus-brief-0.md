@@ -1,0 +1,8 @@
+- Write the whole module, plus its `>>>` lines, in one `baifai edit` with a quoted heredoc. You need no preparation: skip `--help`, and don't view the file afterwards.
+- The language really is ordinary Python. These all worked: `re`, `heapq`, `datetime`, classes, custom exceptions with `try`/`except`, nested functions, lambdas, comprehensions, `while ... else`, unpacking and `%` formatting. The help text says integers have 64 bits, but larger ones (10**45) worked, so don't work around that.
+- The one rejection I met was a bound method used as a value, such as `self.chain(self.term, ops)`: `error[E_BRIEF]: call the method 'term' where it is needed`. Call methods directly, even if that means two similar loops. Passing ordinary functions and lambdas (`key=_key`) is fine.
+- After an error in a new file, the source is still saved, but the `>>>` lines don't run. Resend only the corrected definition, and repeat the `>>>` lines.
+- A class counts as one definition: resend all of it. Sending only the changed methods drops the others. Plain functions can be sent singly, so prefer them where a class isn't needed.
+- A line `del NAME` in the edit input removes a definition.
+- Without `check`, the `>>>` lines are your only test. Work out the expected results from the spec first, then put about 5 dense calls in that same edit. Pack many cases into one call with a list comprehension, such as `[f(x) for x in [...]]`. Aim them at the spec's odd clauses: which error wins, empty inputs, ties, inclusive bounds, True versus 1. Skip ordinary cases.
+- If the results are right, stop.

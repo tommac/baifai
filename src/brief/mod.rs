@@ -42,7 +42,7 @@ pub(crate) fn err<T>(line: u32, msg: impl Into<String>) -> Res<T> {
 /// All that a writer of `!brief` programs needs to know.
 pub const GUIDE: &str = "\
 Programs are ordinary Python: FILE.bfc holds functions, classes, constants and imports from the
-standard library. No floats; integers have 64 bits. These two commands are all you need:
+standard library. No floats. These two commands are all you need:
   baifai edit FILE.bfc       saves the functions on standard input, creating the file if there is
                              none, and prints the results of `>>> f(1)` lines that follow them
   baifai view FILE.bfc NAME  prints a function and everything it needs
@@ -329,6 +329,11 @@ pub fn prompts(text: &str) -> (String, Vec<String>) {
 /// expression prints its value or the exception it ends with. A step that does not compile says
 /// so in its place, and the others still run.
 pub fn session(src: &str, steps: &[String], max_steps: usize) -> Result<String, Diagnostic> {
+    session_wide(src, steps, max_steps).map(|r| r.0)
+}
+type Wide = (String, Option<String>);
+/// As `session`. Where the steps left 64 bits, also the source that computes beyond them.
+pub fn session_wide(src: &str, steps: &[String], max_steps: usize) -> Result<Wide, Diagnostic> {
     // Deep recursion of the program is recursion of the VM. It must reach the VM's own limit, which
     // reports an error, before it reaches the end of the stack, which ends the process.
     const STACK: usize = 1 << 30;
@@ -342,7 +347,19 @@ pub fn session(src: &str, steps: &[String], max_steps: usize) -> Result<String, 
     })
 }
 
-fn run_session(src: &str, steps: &[String], max_steps: usize) -> Result<String, Diagnostic> {
+fn run_session(src: &str, steps: &[String], max_steps: usize) -> Result<Wide, Diagnostic> {
+    let out = session_once(src, steps, max_steps)?;
+    // Static types stop at 64 bits. Types at run time go on as Python does.
+    let head = src.trim_start().lines().next().unwrap_or("");
+    if out.contains("error: E_OVERFLOW") && head.split_whitespace().count() < 3 {
+        let wide = src.replacen(head, &format!("{head} dynamic"), 1);
+        if let Ok(out) = session_once(&wide, steps, max_steps) {
+            return Ok((out, Some(wide)));
+        }
+    }
+    Ok((out, None))
+}
+fn session_once(src: &str, steps: &[String], max_steps: usize) -> Result<String, Diagnostic> {
     use crate::vm::{run_selected_tests, VmConfig};
     use std::fmt::Write;
     let program = |lines: &[String]| {
@@ -392,6 +409,7 @@ fn run_session(src: &str, steps: &[String], max_steps: usize) -> Result<String, 
             Some((_, "E_UNSUPPORTED_CHARACTER")) => {
                 "this value or character is not supported here".into()
             }
+            Some((_, "E_FLOAT")) => "no floats: scale to integers".into(),
             Some((_, why)) => why.to_owned(),
             None if d.message.starts_with("call depth") => {
                 format!("RecursionError: {}", d.message)

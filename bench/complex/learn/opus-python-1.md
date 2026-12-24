@@ -1,0 +1,13 @@
+- **One command:** write the module with a quoted heredoc (`cat > name.py <<'EOF'`) and run a short assert script in the same command. All 8 modules here passed the first time this way, with no exploration, separate test files or rereading. Without `check`, assert only the few spec sentences you find easiest to misread, with expected values worked out from the spec, not from your output. If it passes, stop.
+- **Before writing:** go through the spec once for order words ("first", "before", "then", "even if"). Make the code's check order match them literally. Most of the difficulty is there, not in the algorithms.
+- **Python traps these specs aim at:**
+  - `True == 1`, also as dict keys and in `in`. `isinstance(True, int)` is true. Compare through a type-tagged key such as `(rank, value)`.
+  - `\d`, `isdigit`, `strip()`, `split()` and `int()` accept more than ASCII digits or the named whitespace. Use `[0-9]`, `strip(" ")` and `fullmatch` (`$` allows a trailing newline).
+  - `//` and `%` floor. For truncation, use `abs` and restore the sign.
+  - `sort(reverse=True)` keeps ties in input order; reversing the list afterwards does not.
+- **Recursion:** input can be deep or long (nesting, reference chains, backtracking). Use an explicit stack unless the spec bounds the depth.
+- **State:** immutable state (tuples, linked `(item, rest)` pairs) makes backtracking and "unchanged on error" free. Otherwise, detect every fault before changing anything.
+- **Endless or huge ranges:** compute a horizon first. Include items outside the window that can still affect it.
+- **"Best by several criteria":** use one tuple in the stated order and `min`. Check that extending two candidates keeps their order before discarding one.
+- **Copies:** return fresh lists and dicts, never the arguments' own.
+- **Skip:** validation of input the spec calls undefined or always

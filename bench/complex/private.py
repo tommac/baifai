@@ -9,9 +9,16 @@ PATH = re.compile(re.escape(HOME) + r"(/[^\s\"'`:;,)\\]*)?")
 def path(m):
     p = m[1] or ""
     return "~" + p if not p or p.startswith("/code/baifai") and ".." not in p else "~/(other path)"
+LISTS = re.compile(r"(?:^|[|;&(`]|\$\()\s*(?:sudo )?(?:pgrep|lsof|launchctl|ps(?= +-?[aefAuxowp]+\b)|top(?= +-l))\b", re.M)    # commands that list what else runs
 def clean(x):
     if isinstance(x, str): return PATH.sub(path, PROCESS.sub("(process)", x)).replace(NAME, "USER")
-    if isinstance(x, list): return [clean(y) for y in x]
+    if isinstance(x, list):
+        # A result follows its command.
+        out = [clean(y) for y in x]; cmd = ""
+        for y in out:
+            if isinstance(y, dict) and "tool" in y: cmd = str(y.get("input"))
+            elif isinstance(y, dict) and set(y) == {"result"} and LISTS.search(cmd) and y["result"]: y["result"] = "(lists programs of the computer)"
+        return out
     if isinstance(x, dict): return {k: clean(v) for k, v in x.items()}
     return x
 if __name__ == "__main__":

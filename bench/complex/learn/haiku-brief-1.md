@@ -1,0 +1,9 @@
+- Save each module from its own directory with `baifai edit NAME.bfc <<'EOF'` and a closing `EOF`. The quoted delimiter keeps backslashes intact. No source line may be exactly `EOF`.
+- The file is ordinary Python, but no floats: avoid `/` and float literals and use `//`. Standard imports such as `datetime` and `calendar` work. Integers of 1000 digits work.
+- Lines starting `>>>` are not Python. Put them after the functions. `saved` prints, then each result. You have no hidden tests, so use them to check spec examples, especially error cases.
+- Write the whole module in one edit. For fixes, resend only the changed functions.
+- Name private helpers with a leading `_`. Public names must match the spec exactly.
+- Recursion worked on short inputs, but I did not measure its limit. Use loops for long repeats.
+- Wrap commands with a time limit. Bare `baifai` and `baifai --help` blocked for me, and `timeout` is not installed. `perl -e 'alarm 120; exec @ARGV' baifai edit ...` worked.
+- Don't `cat` the `baifai` or `check` files. They are binaries and flood the output.
+- Where the spec gives an order of checks, keep that order. The first failing check must win, and errors must be raised before any rows or items are processed.

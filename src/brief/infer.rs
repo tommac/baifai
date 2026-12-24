@@ -904,7 +904,7 @@ impl<'a> Infer<'a> {
                     format!("{n}() is not needed: every value has one static type"),
                 )
             }
-            "float" | "round" => return err(line, "no floats: scale to 64-bit integers"),
+            "float" | "round" => return err(line, "no floats: scale to integers"),
             _ => return err(line, format!("unknown function '{n}'")),
         })
     }

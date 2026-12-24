@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 from agent import ALLOW
 from private import clean
 from modules import brief, code, js, run, same
-from run import BAIFAI, BOX, HERE, MODELS, ask
+from run import BAIFAI, BOX, HERE, MODELS, ask, outside
 DIR = HERE / "new"
 TOPICS = {
  "dev": {"stock": "a warehouse stock ledger: lots, reservations, expiry, picking order",
@@ -36,7 +36,20 @@ TOPICS = {
            "asm": "a small stack machine: assembler with labels, interpreter, errors",
            "tourn": "a round-robin tournament: schedule, points, tie-breaks",
            "tax": "payslips: tax brackets, allowances, rounding, yearly totals",
-           "goban": "a Go board: moves, captures, ko, territory"}}
+           "goban": "a Go board: moves, captures, ko, territory"},
+ # The exam of the learning test. Fixed before any practice.
+ "held3": {"chess": "chess positions: board notation, legal moves, check, mate and stalemate",
+           "loan": "loan schedules: instalments, interest by days, early repayment, rounding",
+           "seat": "theatre seating: adjacent seats, holds that expire, price zones, refunds",
+           "csvio": "a CSV reader and writer: quoting, column types, error positions",
+           "cron": "cron expressions: parsing, matching, next run times",
+           "units": "unit conversion with exact fractions: parsing, dimensions, formatting",
+           "huff": "Huffman coding: code tables with fixed tie rules, encoding, decoding, errors",
+           "deps": "package dependencies: version ranges, resolution order, conflicts",
+           "bids": "auctions: reserve prices, proxy bids, increments, ties, settlement",
+           "cross": "a crossword grid: numbering, word placement, validation, clue lists",
+           "meter": "electricity billing: meter readings with rollover, tiers, time-of-use tariffs",
+           "dungeon": "a turn-based dungeon on a grid: movement, doors and keys, line of sight, monsters"}}
 SPEC = ("Write the specification of a small Python module: {}. It has three public functions that share rules, take and return plain data (dicts, lists, tuples, strings, integers, booleans, None) and need about 120 lines to implement. "
         "No floats, input or output, randomness or clock; standard library only. State every rule, order, format and edge case so exactly that two programmers who never meet get identical results. At most 450 words. "
         'Then give twelve calls with literal arguments that together exercise every rule. Reply with only JSON: {{"spec":"...","calls":["name(...)", ...]}}')
@@ -44,7 +57,12 @@ SOLVE = "{}\n\nWrite this module. Reply with only the source."
 ASK = "{spec}\n\nWrite this module as {file}. Check that it works. When it does, reply with only: done."
 TEXT = {"python": "",
         "python-tip": "\nOne shell command can write {file} from standard input and then run `python3 -c` to print the results of some calls.",
-        "brief": "\n{file} holds ordinary Python without floats; integers have 64 bits. BAIFAI compiles it. This installed command is all you need. It saves the source, checks it and prints the results of the `>>>` lines:\nbaifai edit {file} <<'EOF'\n(source)\n>>> f(1)\nEOF\nTo change it later, send only the functions that change."}
+        "brief": "\n{file} holds ordinary Python without floats. This installed command saves it, checks it and prints the results of the `>>>` lines:\nbaifai edit {file} <<'EOF'\n(source)\n>>> f(1)\nEOF\nTo change it later, send only the functions that change."}
+NOTES = "\nNotes from someone who practised with other modules of this kind:\n{}"
+def text(arm, k, rep, model):
+    """What an arm says after the task. A `-notes` arm adds what a practice session of the same model wrote."""
+    base = arm.removesuffix("-notes"); name = k + (".bfc" if base == "brief" else ".py")
+    return TEXT[base].format(file=name) + (NOTES.format((HERE / "learn" / f"{model}-{base}-{rep}.md").read_text().strip()) if arm != base else "")
 def make(k, topic):
     f = DIR / f"{k}.json"
     if f.exists(): return json.loads(f.read_text())
@@ -63,10 +81,10 @@ def make(k, topic):
 def trial(a, arm, k, x, rep):
     f = HERE / "runs" / a.dir / f"create-{a.model}-{arm}-{k}-{rep}.json"
     if f.exists(): return
-    py = arm != "brief"
+    py = not arm.startswith("brief")
     with tempfile.TemporaryDirectory() as d:
-        d = pathlib.Path(d).resolve(); w = d / "work"; w.mkdir(); (d / "bin").mkdir(); (d / "bin/baifai").symlink_to(BAIFAI)
-        name = k + (".py" if py else ".bfc"); prompt = ASK.format(spec=x["spec"], file=name) + TEXT[arm].format(file=name)
+        d = pathlib.Path(d).resolve(); w = d / "work"; w.mkdir(); (d / "bin").mkdir(); (d / "bin/baifai").symlink_to(outside())
+        name = k + (".py" if py else ".bfc"); prompt = ASK.format(spec=x["spec"], file=name) + text(arm, k, rep, a.model)
         cmd = [*BOX, "claude", "-p", "--model", MODELS[a.model], "--safe-mode", "--no-session-persistence", "--tools", "Bash,Read,Edit,Write", "--allowedTools", *ALLOW, "--system-prompt", "You are a careful programmer.", "--output-format", "stream-json", "--verbose", "--effort", a.effort]
         try: out = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=w, timeout=900, env={**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}).stdout
         except subprocess.TimeoutExpired as e: out = (e.stdout or b"").decode()
@@ -90,10 +108,10 @@ def score(dirs, finished):
         by = collections.defaultdict(lambda: collections.defaultdict(list))
         for r in rs:
             if r["model"] == model: by[r["arm"]][r["task"]].append(r)
-        print(f"\ncreate {model}: means per task\n  {'arm':10} runs passed  turns  total tokens  not cached  output  cost USD")
+        print(f"\ncreate {model}: means per task\n  {'arm':12} runs passed  turns  total tokens  not cached  output  cost USD")
         for arm, t in by.items():
-            v = [r for xs in t.values() for r in xs]; print(f"  {arm:10} {len(v):4} {sum(r['passed'] for r in v):6} {st.mean(r['turns'] or 0 for r in v):6.1f} {st.mean(map(tot, v)):13.0f} {st.mean(map(fresh, v)):11.0f} {st.mean(map(output, v)):7.0f} {st.mean(r['cost_usd'] or 0 for r in v):9.4f}")
-        for a, b in (("brief", "python"), ("brief", "python-tip"), ("python-tip", "python")):
+            v = [r for xs in t.values() for r in xs]; print(f"  {arm:12} {len(v):4} {sum(r['passed'] for r in v):6} {st.mean(r['turns'] or 0 for r in v):6.1f} {st.mean(map(tot, v)):13.0f} {st.mean(map(fresh, v)):11.0f} {st.mean(map(output, v)):7.0f} {st.mean(r['cost_usd'] or 0 for r in v):9.4f}")
+        for a, b in (("brief", "python"), ("brief", "python-tip"), ("python-tip", "python"), ("brief-notes", "python-notes"), ("brief-notes", "python"), ("brief-notes", "brief"), ("python-notes", "python")):
             for what, g in (("total tokens", tot), ("not cached", fresh), ("output", output)):
                 keys = sorted(set(by[a]) & set(by[b])); d = [math.log(st.mean(map(g, by[a][q])) / st.mean(map(g, by[b][q]))) for q in keys]
                 if len(d) < 2: continue

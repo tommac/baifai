@@ -1,0 +1,12 @@
+- Python is 3.9.6. Avoid `match`, `X | Y` annotations and `dict | dict`.
+- Write the whole module in one `Write` call. Test with `python3 -c` on cases you derive from the spec. There is no `check`.
+- `bool` is an `int` subclass. Test `isinstance(v, bool)` before `int`. For equality that distinguishes `True` from `1`, use `type(a) is type(b) and a == b`.
+- Accept lists and tuples where the spec says either. Use `isinstance(x, (list, tuple))`, never `== []`.
+- Never mutate arguments. Copy with `dict(row)`, `list(stack)`, `[...]`.
+- `sorted(reverse=True)` keeps ties in input order. For mixed ascending and descending keys, run one stable sort per key, least significant first.
+- `//` floors. "Truncate toward zero" needs `abs()` and a sign fix.
+- The default recursion limit is 1000. Use an explicit stack for deep walks, such as graph traversal or chains of cell references. A recursive matcher with deep input needs `sys.setrecursionlimit`.
+- Use `datetime.date` for calendar validity and `calendar.monthrange` for month lengths.
+- Return exactly the shapes given: dict keys, list versus tuple, string versus int for times. Check errors in the stated order; "first failing check wins" is literal.
+- When a spec is ambiguous, choose the reading that fits the named types and examples. Put the assumption in a comment at the top of the module.
+- Don't re-read files you just wrote.

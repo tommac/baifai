@@ -4,7 +4,7 @@
 //! so names share objects and values change type exactly as in Python. Every operation turns into a
 //! call to `dynamic.brief`, which is itself ordinary typed `!brief`; nothing below needs to know.
 
-use super::parse::{Fun, Parser, E, K, S, SK};
+use super::parse::{Ann, Fun, Parser, E, K, S, SK};
 use super::sugar::{visit, Names, Sugar};
 use super::{err, Res};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,11 +65,13 @@ pub fn rewrite(funs: &mut Vec<Fun>, ids: usize) -> Res<Names> {
             globals.insert(name);
         }
     }
+    let value = Ann::Tup(vec![Ann::Int, Ann::Int, Ann::Str]);
     for f in funs.iter_mut() {
         let body = std::mem::take(&mut f.body);
         f.ret = None;
         for p in &mut f.params {
-            p.1 = None;
+            // Known here, also where nothing calls the function.
+            p.1 = Some(value.clone());
             if let Some(v) = p.2.take() {
                 p.2 = Some(d.x(v)?);
             }
@@ -349,6 +351,13 @@ impl Dyn {
                 );
                 self.c(line, "_d_dict", vec![l, z, n])
             }
+            K::Bin(_, a, b)
+                if [&a, &b]
+                    .iter()
+                    .any(|x| matches!(&x.k, K::Call(n, ..) if n == "$float")) =>
+            {
+                return err(line, "no floats: scale to integers")
+            }
             K::Bin(op, a, b) => {
                 let (a, b) = (self.x(*a)?, self.x(*b)?);
                 self.c(line, operator(op), vec![a, b])
@@ -461,6 +470,22 @@ impl Dyn {
             "$typeof" => self.of(line, "_d_typeof", xs)?,
             "$typename" => self.of(line, "_d_typename", xs)?,
             "$type" => self.c(line, "_d_type", xs),
+            // Library functions that also take integers beyond 64 bits.
+            "$big" => self.c(line, "_b_parse", xs),
+            "$num" => {
+                let f = xs.pop().unwrap();
+                let v = self.x(xs.pop().unwrap())?;
+                let s = self.c(line, "_b_num", vec![v, f]);
+                self.c(line, "_d_w", vec![s])
+            }
+            "$powmod" => {
+                let xs = self.xs(xs)?;
+                self.c(line, "_b_powmod", xs)
+            }
+            "$bits" => {
+                let xs = self.xs(xs)?;
+                self.c(line, "_b_length", xs)
+            }
             "$object" => self.c(line, "_d_object", xs),
             "$isa" => {
                 let c = self.of(line, "_d_isa", xs)?;
@@ -532,7 +557,7 @@ impl Dyn {
                 let l = self.list(line, xs)?;
                 self.c(line, &format!("_d_c_{n}"), vec![l])
             }
-            "float" | "round" | "sqrt" => return err(line, "no floats: scale to 64-bit integers"),
+            "float" | "round" | "sqrt" => return err(line, "no floats: scale to integers"),
             _ => {
                 let f = format!("_d_c_{}", n.trim_start_matches('$'));
                 match self.arity.get(&f) {

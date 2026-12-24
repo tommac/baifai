@@ -1130,6 +1130,11 @@ impl<'a> Lower<'a> {
             }
             SK::Raise(kind) => {
                 // Not an exception of Python: no handler may take it for one.
+                if kind == "$Float!" {
+                    self.end(Terminator::Trap("E_FLOAT".into()));
+                    self.after_end();
+                    return Ok(());
+                }
                 if kind == "$Unsupported!" {
                     self.end(Terminator::Trap("E_UNSUPPORTED_CHARACTER".into()));
                     self.after_end();

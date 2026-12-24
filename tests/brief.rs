@@ -89,7 +89,7 @@ fn what_has_no_equal_meaning_is_refused() {
             "from decimal import Decimal\ndef f(x): return Decimal(x)\n",
             "decimal",
         ),
-        ("def f(): return 1.5\n", "float"),
+        ("def f(x): return x * 1.5\n", "float"),
         ("def _d_add(a): return a\n", "reserved"),
         ("def f(): return '\u{a0}'.split()\n", "U+00A0"),
     ] {
@@ -119,4 +119,70 @@ fn the_guest_compiler_builds_the_same_bytes() {
         assert_eq!(build.report["cross_checked"], true);
         assert_eq!(build.bytes, host);
     }
+}
+
+/// Integers go on beyond 64 bits, dates and `object()` work, and a float is only a value.
+#[test]
+fn integers_dates_and_floats() {
+    let src = "!brief m\nfrom datetime import date, timedelta\nNONE = object()\n\
+        def fact(n): return 1 if n < 2 else n * fact(n - 1)\n\
+        def due(s, n): return f\"{date.fromisoformat(s) + timedelta(days=n)}\"\n\
+        def kind(x): return 'none' if x is NONE else 'int' if isinstance(x, int) else 'other'\n\
+        def unused(s): return s.isupper() or ord(s) ** 2\n";
+    let steps = [
+        "fact(25)",
+        "fact(25) // fact(24) - 2**70",
+        "-7**30 % 10**20",
+        "hex(-2**65), bin(-5), f'{10**21:,}'",
+        "due('2024-02-28', 2)",
+        "date(2024, 3, 1) - date(2024, 2, 1)",
+        "date(2023, 2, 29)",
+        "[kind(x) for x in (1, 1.5, NONE, 2**80)]",
+        "1.5 * 2",
+    ];
+    let steps: Vec<String> = steps.iter().map(|s| s.to_string()).collect();
+    let shown = baifai::brief::session(src, &steps, 200_000_000).unwrap();
+    let want = [
+        "15511210043330985984000000",
+        "-1180591620717411303399",
+        "59709307741912136751",
+        "('-0x20000000000000000', '-0b101', '1,000,000,000,000,000,000,000')",
+        "'2024-03-01'",
+        "datetime.timedelta(days=29)",
+        "ValueError",
+        "['int', 'other', 'none', 'int']",
+        "error: no floats: scale to integers",
+    ];
+    assert_eq!(shown.lines().collect::<Vec<_>>(), want);
+}
+
+/// `self.term` as a value, a helper that returns the exception to raise, and methods sent alone.
+#[test]
+fn methods_and_exceptions_from_helpers() {
+    let src = "class Bad(Exception): pass\n\
+        def fail(k, i): return Bad(f'{k}{i}')\n\
+        class P:\n def __init__(self, s): self.s, self.i = s, 0\n \
+        def take(self):\n  self.i += 1\n  return self.s[self.i - 1:self.i]\n \
+        def chain(self, sub, op):\n  v = sub()\n  while self.s[self.i:self.i + 1] == op:\n   self.take()\n   v = (op, v, sub())\n  return v\n \
+        def add(self): return self.chain(self.mul, '+')\n \
+        def mul(self): return self.chain(self.one, '*')\n \
+        def one(self):\n  c = self.take()\n  if not c.isdigit(): raise fail(c, self.i) from None\n  return int(c)\n\
+        def parse(s):\n try: return P(s).add()\n except Bad as e: return str(e)\n";
+    let shown = show(src, &["parse('1+2*3+4')", "parse('1+x')", "parse('')"]);
+    assert_eq!(shown, ["('+', ('+', 1, ('*', 2, 3)), 4)", "'x3'", "'1'"]);
+    // An exception that is kept, or a method of a variable that changes, has no meaning here.
+    assert!(
+        refused("def f(a): return ValueError(a)\ndef g():\n e = f(1)\n raise e\n")
+            .contains("ValueError")
+    );
+    assert!(
+        refused("class A:\n def m(self): return 1\ndef f(x):\n g = x.m\n return g()\n")
+            .contains("where it is needed")
+    );
+    let out = view::edit(
+        "!brief t\nclass A:\n    def f(self):\n        return 1\n    def g(self): return 2\n",
+        "def f(self):\n    # new\n    return self.g()\ndef h(self): return 3\n",
+    )
+    .unwrap();
+    assert_eq!(out, "!brief t\nclass A:\n    def f(self):\n        # new\n        return self.g()\n    def g(self): return 2\n    def h(self): return 3\n");
 }

@@ -14,6 +14,8 @@ pub struct Class {
     base: String,
     /// Method names, and whether they are static or properties.
     methods: BTreeMap<String, Kind>,
+    /// How many arguments a method takes after `self`, if that is one number.
+    takes: BTreeMap<String, usize>,
     consts: BTreeSet<String>,
 }
 
@@ -39,6 +41,12 @@ const BUILT_IN: &str = " append extend insert pop remove clear index count sort 
 fn word(t: &Toks, i: usize) -> &str {
     match t.get(i) {
         Some((Tok::Name(n), _)) => n,
+        _ => "",
+    }
+}
+fn name_of(e: &E) -> &str {
+    match &e.k {
+        K::Name(n) => n,
         _ => "",
     }
 }
@@ -91,6 +99,21 @@ fn parts(class: &Toks) -> Vec<&Toks> {
     out
 }
 
+/// The number of parameters after the first, at the bracket. None if a call may vary it.
+fn arguments(p: &Toks) -> Option<usize> {
+    let (mut depth, mut n) = (0, 0);
+    for k in 0..closed(p, 0) {
+        match p[k].0 {
+            Tok::Op("(" | "[" | "{") => depth += 1,
+            Tok::Op(")" | "]" | "}") => depth -= 1,
+            Tok::Op("=" | "*" | "**" | "/") if depth == 1 => return None,
+            Tok::Op(",") if depth == 1 && !op(p, k + 1, ")") => n += 1,
+            _ => {}
+        }
+    }
+    Some(n)
+}
+
 /// What the classes of a program define. `plain` tells a class of objects from an exception.
 pub fn survey(toks: &Toks, plain: impl Fn(&str) -> bool) -> Classes {
     let mut c = Classes::default();
@@ -123,6 +146,9 @@ pub fn survey(toks: &Toks, plain: impl Fn(&str) -> bool) -> Classes {
             let at = if op(p, 0, "@") { 3 } else { 0 };
             if word(p, at) == "def" {
                 class.methods.insert(word(p, at + 1).to_owned(), kind);
+                if let Some(n) = arguments(&p[at + 2..]) {
+                    class.takes.insert(word(p, at + 1).to_owned(), n);
+                }
             } else if op(p, 1, "=") || op(p, 1, ":") {
                 class.consts.insert(word(p, 0).to_owned());
                 c.fields.insert(word(p, 0).to_owned());
@@ -427,6 +453,27 @@ impl Parser {
                 return Ok(Ok(self.mk(line, K::Idx(Box::new(e), Box::new(k)))));
             }
             if !by.is_empty() {
+                // `self.term` as a value is a function that calls it.
+                let mut takes = by.keys().map(|c| self.objects.all[c].takes.get(m));
+                let first = takes.next().flatten().copied();
+                let same = takes.all(|n| n.copied() == first);
+                if let (Some(n), true, "self") = (first, same, name_of(&e)) {
+                    let id = |s: String| (Tok::Name(s), line);
+                    let o = |s| (Tok::Op(s), line);
+                    let args = || {
+                        (0..n).flat_map(|k| {
+                            let comma = (k > 0).then_some(o(","));
+                            comma.into_iter().chain([id(format!("$b{k}"))])
+                        })
+                    };
+                    let mut new = vec![o("("), id("lambda".into())];
+                    new.extend(args());
+                    new.extend([o(":"), id("self".into()), o("."), id(m.into()), o("(")]);
+                    new.extend(args());
+                    new.extend([o(")"), o(")")]);
+                    self.toks.splice(self.pos..self.pos, new);
+                    return Ok(Ok(self.atom()?));
+                }
                 return err(line, format!("call the method '{m}' where it is needed"));
             }
             return Ok(Err(e));
@@ -473,7 +520,8 @@ impl Parser {
                 None => p.mk(line, K::Meth(Box::new(o), m.to_owned(), xs, ks)),
             })
         };
-        let mut rest = if BUILT_IN.contains(&format!(" {m} ")) {
+        // `self` is an object of the class, never a set or a list.
+        let mut rest = if name != "self" && BUILT_IN.contains(&format!(" {m} ")) {
             Some(arm(self, None)?)
         } else {
             None

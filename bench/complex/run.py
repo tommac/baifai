@@ -6,7 +6,7 @@
 The table and statistics of stored trials: writescore.py. Reading and changing programs: large.py and agent.py.
 New programs written by an agent with tools: create.py.
 """
-import argparse, concurrent.futures as cf, copy, hashlib, json, os, pathlib, re, subprocess, sys, tempfile, time
+import argparse, concurrent.futures as cf, copy, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -14,8 +14,13 @@ sys.path.insert(0, str(HERE))
 import oracle
 # Agents with a shell run in this box: they can stop their own programs and no others. In runs/nh2 an agent's
 # `pkill -f 'baifai edit x' -n` ended six other agents and helper processes of the user's applications.
-BOX = ["sandbox-exec", "-p", "(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))"]
+BOX = ["sandbox-exec", "-p", "(version 1)(allow default)(deny signal)(allow signal (target same-sandbox))" + "".join(f'(deny file-read* (subpath "{d}"))' for d in {ROOT, ROOT.parents[2] if ROOT.parent.name == "worktrees" else ROOT})]
 BAIFAI = os.environ.get("BAIFAI", str(ROOT / "target/release/baifai"))
+def outside():
+    """BAIFAI where an agent in the box can read it."""
+    d = pathlib.Path(tempfile.gettempdir()) / f"baifai-{hashlib.sha256(pathlib.Path(BAIFAI).read_bytes()).hexdigest()[:12]}"; f = d / "baifai"; d.mkdir(exist_ok=True)
+    if not f.exists(): t = d / f"new{os.getpid()}-{threading.get_ident()}"; shutil.copy(BAIFAI, t); subprocess.run([t, "--version"], capture_output=True); t.rename(f)
+    return f
 MODELS = {"sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5", "opus": "claude-opus-5-6"}
 TASKS = json.loads((HERE / "tasks.json").read_text())
 SYSTEM = "You are a careful programmer."
