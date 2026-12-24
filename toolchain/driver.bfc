@@ -1846,24 +1846,27 @@ fn verify_sig_jobs_loop([JNode] [I] I [S])->[S] eff(net) ~ (clamp (- (list_len $
           (kv (@cat3 (@json_quote sig) ":" (if ok_s "true" "false"))))
       (@verify_sig_jobs_loop $0 $1 (+ $2 1) (list_push $3 kv))))
 
-fn verify_receipt_sig_one(Bytes)->B eff(net):
+; the receipt $0's signature, filed in $1 with whether it is good
+fn check_receipt_sig(Bytes {S B})->{S B} eff(net):
   (match (@compute_receipt_digest $0)
-    ((_) false)
-    ((rid_hex)
+    ((_) $1)
+    ((rid)
       (match (@json_parse $0)
-        ((_) false)
+        ((_) $1)
         ((p)
           (let ((sf (@j_obj_field (.0 p) (.1 p) "signature")))
-            (if (< sf 0) false
-              (let ((kid (@j_str_or (.0 p) sf "key_id" ""))
-                    (pk (@j_str_or (.0 p) sf "public_key_hex" ""))
-                    (sig (@j_str_or (.0 p) sf "signature_hex" "")))
-                (@verify_domain_signature kid pk sig "BAIFAI2:RECEIPT_SIG" (str_to_bytes rid_hex)))))))))
+            (if (< sf 0) $1
+              (let ((se (tup (@j_str_or (.0 p) sf "key_id" "") (@j_str_or (.0 p) sf "public_key_hex" "") (@j_str_or (.0 p) sf "signature_hex" ""))))
+                (map_put $1 (@receipt_sig_key rid se) (@verify_domain_signature (.0 se) (.1 se) (.2 se) "BAIFAI2:RECEIPT_SIG" (str_to_bytes rid))))))))))
 
-fn load_receipts_bundle(S)->(+ S (* Bytes B)) eff(fs.read net):
+fn verify_receipt_sig_one(Bytes)->B eff(net):
+  (let ((known (@check_receipt_sig $0 (map_new S B))))
+    (match (list_get (map_keys known) 0) ((_) false) ((k) (get_or known k false))))
+
+fn load_receipts_bundle(S)->(+ S (* Bytes {S B})) eff(fs.read net):
   (let ((dir_ents (@list_dir $0)))
     (if (> (list_len dir_ents) 0)
-      (@load_receipts_dir_loop $0 dir_ents 0 (list S) true)
+      (@load_receipts_dir_loop $0 dir_ents 0 (list S) (map_new S B))
       (let ((raw (try (@read_file $0)))
             (txt (match (bytes_to_str raw) ((_) "") ((s) (@str_trim s)))))
         (if (@str_starts_with txt "[")
@@ -1871,21 +1874,21 @@ fn load_receipts_bundle(S)->(+ S (* Bytes B)) eff(fs.read net):
             ((e) (err (@mk_diag_json "E_RECEIPT_PARSE" e)))
             ((p)
               (let ((arr (.4 (@j_at (.0 p) (.1 p))))
-                    (all_ok (@verify_receipt_arr_sigs (.0 p) arr 0 true)))
+                    (all_ok (@verify_receipt_arr_sigs (.0 p) arr 0 (map_new S B))))
                 (ok (tup (str_to_bytes txt) all_ok)))))
           (if (@str_starts_with txt "{")
             (if (@str_contains txt "\n{")
-              (@load_receipts_jsonl_loop (@split_lines txt) 0 (list S) true)
-              (ok (tup (str_to_bytes (@cat3 "[" txt "]")) (@verify_receipt_sig_one (str_to_bytes txt)))))
-            (ok (tup (str_to_bytes "[]") true)))))))
+              (@load_receipts_jsonl_loop (@split_lines txt) 0 (list S) (map_new S B))
+              (ok (tup (str_to_bytes (@cat3 "[" txt "]")) (@check_receipt_sig (str_to_bytes txt) (map_new S B)))))
+            (ok (tup (str_to_bytes "[]") (map_new S B))))))))
 
-fn verify_receipt_arr_sigs([JNode] [I] I B)->B eff(net) ~ (clamp (- (list_len $1) $2) 0 10000):
+fn verify_receipt_arr_sigs([JNode] [I] I {S B})->{S B} eff(net) ~ (clamp (- (list_len $1) $2) 0 10000):
   (if (>= $2 (list_len $1)) $3
     (let ((s (@jn_emit 100000 $0 (get_or $1 $2 0) false 0))
-          (ok1 (@verify_receipt_sig_one (str_to_bytes s))))
-      (@verify_receipt_arr_sigs $0 $1 (+ $2 1) (& $3 ok1))))
+          (known (@check_receipt_sig (str_to_bytes s) $3)))
+      (@verify_receipt_arr_sigs $0 $1 (+ $2 1) known)))
 
-fn load_receipts_dir_loop(S [S] I [S] B)->(+ S (* Bytes B)) eff(fs.read net) ~ (clamp (- (list_len $1) $2) 0 10000):
+fn load_receipts_dir_loop(S [S] I [S] {S B})->(+ S (* Bytes {S B})) eff(fs.read net) ~ (clamp (- (list_len $1) $2) 0 10000):
   (if (>= $2 (list_len $1))
     (ok (tup (str_to_bytes (@cat3 "[" (@join_strs $3 0 "," "") "]")) $4))
     (let ((fnm (get_or $1 $2 "")))
@@ -1893,15 +1896,15 @@ fn load_receipts_dir_loop(S [S] I [S] B)->(+ S (* Bytes B)) eff(fs.read net) ~ (
         (@load_receipts_dir_loop $0 $1 (+ $2 1) $3 $4)
         (let ((rb (try (@read_file (@path_join $0 fnm))))
               (rs (match (bytes_to_str rb) ((_) "{}") ((s) s)))
-              (ok1 (@verify_receipt_sig_one rb)))
-          (@load_receipts_dir_loop $0 $1 (+ $2 1) (list_push $3 rs) (& $4 ok1))))))
+              (known (@check_receipt_sig rb $4)))
+          (@load_receipts_dir_loop $0 $1 (+ $2 1) (list_push $3 rs) known)))))
 
-fn load_receipts_jsonl_loop([S] I [S] B)->(+ S (* Bytes B)) eff(net) ~ (clamp (- (list_len $0) $1) 0 10000):
+fn load_receipts_jsonl_loop([S] I [S] {S B})->(+ S (* Bytes {S B})) eff(net) ~ (clamp (- (list_len $0) $1) 0 10000):
   (if (>= $1 (list_len $0))
     (ok (tup (str_to_bytes (@cat3 "[" (@join_strs $2 0 "," "") "]")) $3))
     (let ((ln (get_or $0 $1 ""))
-          (ok1 (@verify_receipt_sig_one (str_to_bytes ln))))
-      (@load_receipts_jsonl_loop $0 (+ $1 1) (list_push $2 ln) (& $3 ok1))))
+          (known (@check_receipt_sig (str_to_bytes ln) $3)))
+      (@load_receipts_jsonl_loop $0 (+ $1 1) (list_push $2 ln) known)))
 
 fn cmd_sync([S] B B B)->CliOut eff(fs.read net rand):
   (let ((pop_p (@flag_val $0 0 "--population" "evolution/population.json"))
@@ -3052,6 +3055,6 @@ test driver_json_and_codec_self_test:(do
 !use "cli_core.bf" (@inspect_source_json @inspect_wire_json @patch_to_wire_json @schema_compact_json @schema_full_json @schema_guide_json)
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
-!use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @recombine_population @replay_receipt @score_epoch @sync_select @verify_manifest @verify_manifest_sigs)
+!use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @score_epoch @sync_select @verify_manifest @verify_manifest_sigs)
 !use "verifier.bf" (@emit_smt2_json_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@check_bf_named_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)

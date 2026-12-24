@@ -2567,6 +2567,10 @@ fn check_proposals_cf_loop([Proposal] I)->(+ S B) ~ (clamp (- (list_len $0) $1) 
         (err "E_RECEIPT_COUNTERFACTUAL: additional proposal projected_inst_count >= current_inst_count")
         (@check_proposals_cf_loop $0 (+ $1 1)))))
 
+; what a checked receipt signature is filed under: the receipt's digest $0 as well, or a signature copied from another receipt would pass
+fn receipt_sig_key(S SigEntry)->S:
+  (@cat5 $0 "/" (.1 $1) "/" (@cat3 (.0 $1) "/" (.2 $1)))
+
 fn verify_receipt_fields_core(ReceiptRec B B {S B} B)->(+ S B):
   (if (!= (.0 $0) 1)
     (err "E_RECEIPT_VERSION: unsupported receipt_version; expected 1")
@@ -2592,7 +2596,7 @@ fn verify_receipt_fields_core(ReceiptRec B B {S B} B)->(+ S B):
                         (if (.8 $0)
                           (let ((se (.9 $0))
                                 (_ (@check_sig_entry_format se)?)
-                                (ok_sig (if $4 (get_or $3 (.2 se) false) $2)))
+                                (ok_sig (if $4 (get_or $3 (@receipt_sig_key exp_id se) false) $2)))
                             (if (== ok_sig false)
                               (err "E_CRYPTO_BAD_SIGNATURE: receipt Ed25519 signature verification failed")
                               (ok true)))
@@ -3072,10 +3076,11 @@ fn run_score_epoch(PopManifest [ReceiptRec] B B {S B} B)->(* PopManifest S):
     (tup m_out rep_json))
 
 ; Public Entrypoint: score_epoch(pop_bytes, receipts_bundle_bytes, auto_promote, sigs_verified) -> (+ S S)
-fn score_epoch(Bytes Bytes B B)->(+ S S):
+; $3: the receipt signatures that were checked, by receipt_sig_key
+fn score_epoch(Bytes Bytes B {S B})->(+ S S):
   (let ((m (@parse_population_raw $0)?)
         (rs (@parse_receipts_bundle $1)?)
-        (res (@run_score_epoch m rs $2 $3 (map_new S B) false)))
+        (res (@run_score_epoch m rs $2 false $3 true)))
     (ok (@cat5 "{\"report\":" (.1 res)
                ",\"updated_population\":" (@encode_population_manifest (.0 res) false) "}")))
 
@@ -3204,16 +3209,16 @@ fn add_proposals_to_buckets([Proposal] I I [S] {S Bucket})->{S Bucket} ~ (clamp 
               (b1 (tup cat gname ids1 (+ (.3 b0) 1) (+ (.4 b0) sav) nds1)))
           (@add_proposals_to_buckets $0 (+ $1 1) $2 (list_push $3 bkey) (map_put $4 bkey b1))))))
 
-fn cluster_filter_bind([ReceiptRec] I B PopManifest B [S] [ReceiptRec] [I] UF I)->(* [ReceiptRec] [I] UF I) ~ (clamp (- (list_len $0) $1) 0 100000):
+fn cluster_filter_bind([ReceiptRec] I B PopManifest {S B} [S] [ReceiptRec] [I] UF I)->(* [ReceiptRec] [I] UF I) ~ (clamp (- (list_len $0) $1) 0 100000):
   (if (>= $1 (list_len $0)) (tup $6 $7 $8 $9)
     (let ((r (get_or $0 $1 (tup 1 "" "" "" (list S) (tup "" 0 0 0 0 0 0) (tup 1 0 0 0) (tup "optimal" false "" false "" false (tup 0 "" "null" 0) (list Proposal)) false (tup "" "" "") false "")))
           (pop_ok (if $2
-                    (match (@verify_receipt_against_pop r $3 true $4 (map_new S B) false) ((_) false) ((_) true))
+                    (match (@verify_receipt_against_pop r $3 true false $4 true) ((_) false) ((_) true))
                     true)))
       (if (== pop_ok false)
         (@cluster_filter_bind $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 (+ $9 1))
         (if (| (== (@usage_is_non_trivial (.5 r)) false)
-               (| (match (@verify_receipt_fields_core r false $4 (map_new S B) false) ((_) true) ((_) false))
+               (| (match (@verify_receipt_fields_core r false false $4 true) ((_) true) ((_) false))
                   (@list_has_str $5 (.1 r))))
           (@cluster_filter_bind $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 $9)
           (let ((ub (@uf_bind_receipt $8 r)))
@@ -3315,13 +3320,14 @@ fn encode_clusters_and_backlog([Bucket] I I {S GeneCatEntry} [S] [S] I I I)->(* 
         (+ $6 (.3 life)) (+ $7 (.4 life)) (+ $8 (.5 life)))))
 
 ; Public Entrypoint: cluster_friction(receipts_bundle, genes_bundle, opt_pop_bytes, min_identities, sigs_verified) -> (+ S S)
-fn cluster_friction(Bytes Bytes Bytes I B)->(+ S S):
+; the caller has checked the signatures of the population $2; $4: the receipt signatures that were checked, by receipt_sig_key
+fn cluster_friction(Bytes Bytes Bytes I {S B})->(+ S S):
   (let ((rs (@parse_receipts_bundle $0)?)
         (gb (@parse_genes_bundle $1)?)
         (has_pop (> (bytes_len $2) 0))
         (pop (if has_pop (@parse_population_raw $2)?
                (tup 1 0 "" "" "" "" 0 true (tup 50 10 0 0) (map_new S S) (map_new S GeneCatEntry) (map_new S StrainRec) (list S) (list SigEntry))))
-        (_ (if has_pop (@verify_pop_core pop false (map_new S GeneCatEntry) "" true $4 (map_new S B) false)? true))
+        (_ (if has_pop (@verify_pop_core pop false (map_new S GeneCatEntry) "" true true (map_new S B) false)? true))
         (fb (@cluster_filter_bind rs 0 has_pop pop $4 (list S) (list ReceiptRec) (list I) (@uf_new) 0))
         (bmap (@accumulate_buckets (.0 fb) (.1 fb) 0 (.2 fb) (map_new S Bucket)))
         (sorted (@sort_buckets_loop bmap (map_keys bmap) 0 (list Bucket)))

@@ -37,7 +37,10 @@ evolve verify-manifest
 evolve quarantine
 evolve cluster --population evolution/population.json --receipts evolution/epochs/epoch-002/receipts --min-identities 3
 evolve cluster --population evolution/population.json --receipts {o}/changed --min-identities 3
-evolve score --receipts evolution/epochs/epoch-002/receipts --population evolution/population.json --out {o}/pop.json"""
+evolve cluster --population evolution/population.json --receipts {o}/copied --min-identities 3
+evolve score --receipts evolution/epochs/epoch-002/receipts --population evolution/population.json --out {o}/pop.json
+evolve score --receipts {o}/changed --population evolution/population.json --out {o}/pop.json
+evolve score --receipts {o}/copied --population evolution/population.json --out {o}/pop.json"""
 STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)":\d+')
 PERCENT = re.compile(rb'(_pct":-?\d+\.\d{1,2})\d*')  # BAIFAI has no floating point and gives two decimals
 
@@ -67,7 +70,8 @@ def verdict(rust, free):
 
 
 def others(rust, free, guest, limit, only):
-    """the remaining commands, each in a folder of its own that is compared afterwards; `changed` holds a receipt whose signature was altered"""
+    """the remaining commands, each in a folder of its own that is compared afterwards; `changed` holds a good receipt
+    and one whose signature was altered, `copied` the same with the signature of the good one"""
     bad = 0
     for line in [x for x in OTHERS.splitlines() if only in x]:
         got = []
@@ -75,9 +79,13 @@ def others(rust, free, guest, limit, only):
             with tempfile.TemporaryDirectory(prefix="zero-") as o:
                 o = pathlib.Path(o).resolve()
                 (o / "holes.bf").write_bytes((ROOT / "examples/holes.bf").read_bytes())
-                (o / "changed").mkdir()
-                receipt = (ROOT / "evolution/epochs/epoch-002/receipts/selfhost_bootstrap.receipt.json").read_text()
-                (o / "changed/a.receipt.json").write_text(re.sub(r'("signature_hex": ")(.)', lambda m: m[1] + ("0" if m[2] != "0" else "1"), receipt))
+                texts = [(ROOT / f"evolution/epochs/epoch-002/receipts/{n}.receipt.json").read_text() for n in ("selfhost_bootstrap", "total_showcase_bfc")]
+                good, other = (json.loads(t) for t in texts)
+                for folder, value in (("changed", ("0" if other["signature"]["signature_hex"][0] != "0" else "1") + other["signature"]["signature_hex"][1:]),
+                                      ("copied", good["signature"]["signature_hex"])):
+                    (o / folder).mkdir()
+                    (o / folder / "a.receipt.json").write_text(texts[0])
+                    (o / folder / "b.receipt.json").write_text(texts[1].replace(other["signature"]["signature_hex"], value))
                 if "{bf}" in line:
                     run([rust, "self-build", "examples/packed.bfc", str(o / "in.bf"), "--compiler", guest], limit)
                 done = run([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"], limit)
