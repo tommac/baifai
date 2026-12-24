@@ -1,0 +1,1123 @@
+{
+ "task": "calc",
+ "rep": 0,
+ "passed": true,
+ "proven": true,
+ "error": "",
+ "model": "haiku",
+ "effort": "low",
+ "arm": "link",
+ "prompt": "Write calc.bfc in BAIFAI: this function and tests of it.\n\ncalc(src: str, env: map from str to int) -> str. Evaluate an integer expression and return the result in decimal, or \"error\".\nTokens: decimal integers, names (letters only, looked up in env), + - * / ^ and parentheses; spaces separate tokens. Precedence from loosest: binary + and - (left associative), * and / (left associative, / rounds toward negative infinity), unary minus, ^ (right associative, its right operand may start with unary minus). So -2^2 is -4 and 2^3^2 is 512. 0^0 is 1.\nReturn \"error\" for any other character, bad syntax, an empty expression, an unknown name, division by zero or a negative exponent. Results fit in 64 bits.\n\nIts signature is `fn calc(S {S I})->S`. Check it with the installed `baifai`. When it works, reply with one word: proven if the strict gate has proven it, otherwise tested.",
+ "turns": 100,
+ "cost_usd": 0.367491,
+ "seconds": 566,
+ "usage": {
+  "input": 55196,
+  "cache_read": 4270834,
+  "cache_write": 153299,
+  "output": 116371,
+  "thinking": 81317
+ },
+ "steps": [
+  {
+   "tool": "WebFetch",
+   "input": {
+    "url": "https://baifai.dev/docs/guide.txt",
+    "prompt": "Return the complete guide text verbatim, including all syntax, types, function declarations, testing and proof/gate conventions, the build-total command, and any examples."
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "ls -la && which baifai && baifai --help 2>&1 | head -60",
+    "description": "List workspace and check baifai CLI"
+   }
+  },
+  {
+   "result": "I can't reproduce the full guide verbatim, since that would far exceed the quoting limits for source material. Here is a concise summary of its main conventions, in my own words.\n\n**Core model**\n- A program is a list of top-level declarations. Expressions are literals, names, or `(operator args...)`.\n- Parameters are unnamed: the first is `$0`, the next `$1`. `let` names intermediate values.\n- Module functions are called with `@` (e.g. `(@area 3 4)`). Built-in operators are not.\n- Values are immutable. Repetition uses `fold`, `map`, `filter`, `scan`, `tabulate`, or recursion with a decreasing measure.\n- Failure or absence is a sum type (`O<T>`, `R<E,T>`), unpacked with `match`, or propagated with a trailing `?`.\n\n**Declarations**\n- Header `!bf2 name`, functions `fn name(T0 T1)->R:body`, types `type`, bit layouts `packed`/`bitstruct`, tests `test name:body`, and `adt` sum types.\n- Optional clauses for effects (`eff(...)`), recursion measures (`~`), preconditions (`?`), and postconditions (`!`, using `$ret`).\n- Declaration order does not matter, and there is no overloading.\n\n**Types and control**\n- Core types: unit, bool, signed 64-bit integers, UTF-8 text, bytes, lists, maps, tuples, sums, and BigInt.\n- Control forms include `let`, `if` (always three arguments), `sel` (both branches evaluated), `case`, `match`, and `do`.\n- `&` and `|` do not short-circuit.\n\n**Arithmetic**\n- Saturating (`sadd`, `ssub`, `smul`), trapping (`+`, `-`, `*`, `/`, `%`), and wrapping (`w+`, `w-`, `w*`) families. Choose by intent.\n- Division truncates toward zero. Shifts and bit operations are available, and there are no floats.\n\n**Effects**\n- Pure by default. Input/output, file, network, clock, and random operations must be declared. Tests can supply mocks instead.\n\n**Verification workflow**\n- `baifai build-total FILE.bfc FILE.bf --json` compiles, proves totality, and runs tests. Look for `\"success\":true`.\n- `baifai assemble` plus `run` builds without the proof gate. Such programs count as tested, not proven.\n- `baifai faults` checks whether your tests catch planted faults.\n- Error codes such as `E_OVERFLOW`, `E_DIVERGE`, `E_EFFECT`, `E_TOTAL_UNPROVEN`, and `E_COMPACT_SYNTAX` point to the cause. The diagnostics include counterexamples where available.\n\n**Practical advice**\n- Keep functions small so the prover can handle them.\n- Test edge cases: empty input, zero, negatives, and maximum values.\n- Prefer `fold` to recursion, and `case` to nested `if`.\n- Return errors as `R<S,T>` with a clear message.\n\nFor the complete reference, see the guide at baifai.dev/docs/guide/ or the repository's docs/GUIDE.md."
+  },
+  {
+   "result": "total 8\ndrwxr-xr-x@ 3 USER  staff   96 Dec 24 17:14 .\ndrwx------@ 4 USER  staff  128 Dec 24 17:14 ..\n-rw-r--r--@ 1 USER  staff  196 Dec 24 17:14 AGENTS.md\n/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/bin/baifai\nBAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain\n\nUsage: baifai-program [OPTIONS] <COMMAND>\n\nCommands:\n  schema       Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`)\n  sync         Sample and activate a cryptographically verified BAIFAI strain via Safety-Clamped Thompson Sampling\n  evolve       Distributed AI-driven language evolution commands (`status`, `report`, `propose`, `quarantine`, `score`, `recombine`, `cluster`)\n  assemble     Assemble Flat-SSA `.bf2.json` or ultra-dense `.bfc` compact wire into a checked binary `.bf` v2 module\n  build-total  Compile `.bfc`, `.bfp`, or `.bf2.json` under the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`)\n  bindgen      Generate zero-drift host & shader bindings (`wasm`, `c11`, `go`, `wgsl`) from a `.bf` module\n  compact      Convert any `.bf` or `.bf2.json` module into ultra-dense `.bfc` compact wire format and report token reduction\n  check        Static SSA dominance, type, effect, and totality check on a `.bf` module\n  inspect      Emit Flat-SSA JSON or compact wire. Rebuild proof metadata after editing\n  holes        Extract self-contained Typed-Hole Synthesis Briefs for parallel subagents\n  verify       Run Two-Tier Formal Verification (DBM Zone Prover + Adversarial Counterexamples + QF_BV SMT-LIB2)\n  run          Execute test declarations on the contiguous Register VM under deterministic budgets\n  faults       Plant one fault at a time and list the ones that no test notices\n  trace        Capture an out-of-band pure execution trace for a single test alias or `#node_id`\n  query        Query one node's signature, dependencies, dependents, holes, certificate, and affected tests\n  graph        Emit the content-addressed dependency & alias graph\n  patch        Apply a checked commuting CAS patch transaction (`upsert`, `fill_hole`, `patch_block`, `set_alias`)\n  commit       Single-turn transactional pipeline: Patch -> Check -> Verify -> Run `affected_tests` -> Atomic Write\n  bootstrap    Assemble the compiler from source, rebuild twice and verify all outputs\n  self-build   Compile Flat-SSA JSON or lowered compact source with a BAIFAI compiler on the pure VM\n  serve        Start the stateful in-memory JSON-RPC speculative daemon (`fork`, `eval_candidates`, `evolve_report`)\n  app-build    Build a 100%-BAIFAI `.bfp` application graph into `FLAG_TOTAL_PROVEN` `.bf` bytecode + 4K HTML5/C11/PS5/WGSL artifacts\n  app-serve    Host a compiled `.bf` multiplayer & WebRTC/FACS live application directly on the Rust BAIFAI Register VM\n  help         Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json      Emit machine-structured JSON command results\n      --pretty    Pretty-print JSON with multi-line indentation (default is token-dense compact JSON)\n      --ai-brief  Cap diagnostic failure witnesses to <40 tokens using `{_len, _sha8}` summaries\n  -h, --help      Print help\n  -V, --version   Print version"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5 && ls -la . bin; baifai schema --help 2>&1 | head -30; baifai schema --guide compact 2>&1 | head -c 6000",
+    "description": "Inspect toolchain dir and schema guide output"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following part requires approval: cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5 && ls -la . bin; baifai schema --help 2>&1"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema --help 2>&1 | head -30",
+    "description": "Show schema subcommand help"
+   }
+  },
+  {
+   "result": "Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`)\n\nUsage: baifai-program schema [OPTIONS]\n\nOptions:\n      --guide <GUIDE>  Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`)\n      --json           Emit machine-structured JSON command results\n      --compact        Emit the small machine-readable discovery index. Use schema for the full reference\n      --pretty         Pretty-print JSON with multi-line indentation (default is token-dense compact JSON)\n      --ai-brief       Cap diagnostic failure witnesses to <40 tokens using `{_len, _sha8}` summaries\n  -h, --help           Print help"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema --guide total 2>&1 | head -c 8000; echo; echo ----; baifai schema --guide core 2>&1 | head -c 8000",
+    "description": "Print total and core language guides from toolchain"
+   }
+  },
+  {
+   "result": "fn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)\n\n----\n{\"ir_version\":2,\"name\":\"m\",\"type_pool\":[{\"sum\":[\"str\",\"i64\"]}],\"declarations\":[{\"k\":\"fn\",\"bind\":\"f\",\"in\":[\"i64\"],\"out\":0,\"eff\":[],\"body\":{\"b\":[{\"p\":[],\"i\":[[0,\"inj\",1,0,\"$0\"]],\"t\":[\"ret\",\"%0\"]}]}}]}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema 2>&1 | wc -c; baifai schema --pretty 2>&1 | head -c 10000",
+    "description": "Print the full language schema"
+   }
+  },
+  {
+   "result": "    5183\n{\n  \"beacon_operator_contexts\": {\n    \"&\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"==\": [\n      \"fn\",\n      \"test\"\n    ],\n    \">\": [\n      \"fn\",\n      \"test\"\n    ],\n    \">=\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"@\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"assert\": [\n      \"test\"\n    ],\n    \"case\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"do\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"get_or\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"if\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"let\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"list\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"map_new\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"map_put\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"str_concat\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"tup\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"|\": [\n      \"fn\",\n      \"test\"\n    ]\n  },\n  \"binary\": {\n    \"endianness\": \"little\",\n    \"flags\": {\n      \"HAS_CERTS\": \"0x0002\",\n      \"PARTIAL\": \"0x0001\",\n      \"TOTAL_PROVEN\": \"0x0004\"\n    },\n    \"header_bytes\": 48,\n    \"magic_hex\": \"4241494641490002\",\n    \"maximum_module_bytes\": 67108864,\n    \"sections\": [\n      \"type_table\",\n      \"constant_pools\",\n      \"sorted_node_table_by_32b_sha256\",\n      \"sorted_alias_directory\",\n      \"optional_verification_certificates\"\n    ]\n  },\n  \"binary_format_version\": 2,\n  \"candidate_evaluation\": {\n    \"method\": \"eval_candidates\",\n    \"options\": [\n      \"workspace\",\n      \"verify\",\n      \"require_proven\",\n      \"allow_partial\"\n    ],\n    \"required\": [\n      \"candidates\"\n    ],\n    \"requires_unchanged_nonempty_tests\": true,\n    \"result\": [\n      \"base_program_id\",\n      \"best_candidate_index\",\n      \"best_transaction\",\n      \"rankings\"\n    ]\n  },\n  \"commands\": [\n    \"schema\",\n    \"assemble\",\n    \"build-total\",\n    \"compact\",\n    \"check\",\n    \"inspect\",\n    \"holes\",\n    \"verify\",\n    \"faults\",\n    \"run\",\n    \"trace\",\n    \"query\",\n    \"graph\",\n    \"patch\",\n    \"commit\",\n    \"serve\",\n    \"sync\",\n    \"evolve\",\n    \"bootstrap\",\n    \"self-build\",\n    \"bindgen\"\n  ],\n  \"compact_wire_extension\": \".bfc\",\n  \"compact_wire_intrinsics\": [\n    \"type\",\n    \"adt\",\n    \"fn[T]\",\n    \"fn 0..8:e\",\n    \"bits\",\n    \"putbits\",\n    \"packed\",\n    \"bitstruct\",\n    \"field\",\n    \"putfield\",\n    \"field_offset\",\n    \"b2i\",\n    \"txn\",\n    \"txn_result\",\n    \"txn_reason\",\n    \"cas\",\n    \"newer\",\n    \"case\",\n    \"get_or\",\n    \"sadd\",\n    \"ssub\",\n    \"smul\",\n    \"sdiv_or\",\n    \"smod_or\",\n    \"clamp\",\n    \"mul_shr\",\n    \"mul_shr_q12\",\n    \"i64_to_str\",\n    \"u8_list_to_bytes\",\n    \"bytes_rep\",\n    \"pack4\",\n    \"lane4\",\n    \"swar_dot4\",\n    \"swar_lerp4\",\n    \"rescale\",\n    \"range\",\n    \"map\",\n    \"filter\",\n    \"fold\",\n    \"tabulate\",\n    \"scan\",\n    \"cata\",\n    \"bi\",\n    \"?\",\n    \"|>\",\n    \"!bf2p\",\n    \"!rec\",\n    \"!tbl\",\n    \"!codec\",\n    \"!fsm\",\n    \"!use\",\n    \"!tag\",\n    \"upd\"\n  ],\n  \"contracts\": {\n    \"dec\": \"pure i64 termination measure; must satisfy 0 <= next < prev across recursive/loop back-edges\",\n    \"post\": \"pure bool region over $0..$N and $ret\",\n    \"pre\": \"pure bool region over $0..$N\"\n  },\n  \"default_runtime_limits\": {\n    \"max_depth\": 1000,\n    \"max_steps\": 100000\n  },\n  \"effects\": [\n    \"diverge\",\n    \"io.out\",\n    \"fs.read\",\n    \"clock\",\n    \"rand\",\n    \"net\",\n    \"fs.write\"\n  ],\n  \"evolution_protocol\": {\n    \"anti_sybil_weighting\": \"min(5.0, sqrt(k)) per authenticated identity per epoch\",\n    \"default_safety_floor\": 0.75,\n    \"discovery\": \"schema --compact\",\n    \"final_session_cycle\": \"baifai evolve report MODULE.bf\",\n    \"gene_classes\": [\n      \"prelude\",\n      \"verifier_tactic\",\n      \"wire_extension\"\n    ],\n    \"lateral_transfer\": \"automated pairwise crossover of compatible active genes\",\n    \"promotion\": \"evolve gate --population PATH\",\n    \"selection\": \"safety_clamped_thompson_sampling\",\n    \"token_benchmark\": {\n      \"advisory_only\": true,\n      \"command\": \"baifai evolve compare PLAN.json RESULTS.json --json\",\n      \"meters\": [\n        \"provider_usage\",\n        \"visible_text\"\n      ],\n      \"metric\": \"all_input_and_output_tokens_including_failures_per_success\",\n      \"protocol\": \"bench/README.md\"\n    }\n  },\n  \"ir_version\": 2,\n  \"language\": \"BAIFAI\",\n  \"language_version\": \"2.0.0\",\n  \"module_extension\": \".bf\",\n  \"opcodes\": [\n    \"const_str\",\n    \"const_bytes\",\n    \"copy\",\n    \"add\",\n    \"sub\",\n    \"mul\",\n    \"div\",\n    \"mod\",\n    \"neg\",\n    \"wadd\",\n    \"wsub\",\n    \"wmul\",\n    \"bit_and\",\n    \"bit_or\",\n    \"bit_xor\",\n    \"shl\",\n    \"shr\",\n    \"ushr\",\n    \"eq\",\n    \"ne\",\n    \"lt\",\n    \"le\",\n    \"gt\",\n    \"ge\",\n    \"not\",\n    \"and\",\n    \"or\",\n    \"sel\",\n    \"tup\",\n    \"proj\",\n    \"inj\",\n    \"str_len\",\n    \"bytes_len\",\n    \"str_concat\",\n    \"bytes_concat\",\n    \"str_slice\",\n    \"bytes_slice\",\n    \"byte_at\",\n    \"str_to_bytes\",\n    \"bytes_to_str\",\n    \"list_new\",\n    \"list_of\",\n    \"list_len\",\n    \"list_push\",\n    \"list_get\",\n    \"list_set\",\n    \"map_new\",\n    \"map_len\",\n    \"map_get\",\n    \"map_put\",\n    \"map_del\",\n    \"map_keys\",\n    \"call\",\n    \"call_self\",\n    \"call_scc\",\n    \"emit\",\n    \"clock_now\",\n    \"rand_i64\",\n    \"fs_read\",\n    \"net_call\",\n    \"fs_write\",\n    \"fs_rename\",\n    \"fs_remove\",\n    \"assert\",\n    \"hole\"\n  ],\n  \"operands\": {\n    \"block_param\": \"^0..^M\",\n    \"inline_literals\": [\n      \"null (unit)\",\n      \"true | false (bool)\",\n      \"signed 64-bit integer (i64)\"\n    ],\n    \"param\": \"$0..$N\",\n    \"post_return\": \"$ret\",\n    \"ssa_reg\": \"%0..%R\"\n  },\n  \"paradigm\": [\n    \"flat_typed_ssa\",\n    \"compact_prefix_wire_bfc\",\n    \"zero_crash_proof_carrying_total_mode\",\n    \"block_parameters\",\n    \"alpha_invariant_content_addressed_sccs\",\n    \"first_class_typed_holes\",\n    \"two_tier_smt_counterexample_verification\",\n    \"dependency_footprint_commuting_cas_patches\",\n    \"register_vm_failure_witnesses\"\n  ],\n  \"patch_operations\": [\n    \"upsert\",\n    \"upsert_batch\",\n    \"fill_hole\",\n    \"patch_block\",\n    \"set_alias\",\n    \"remove_alias\"\n  ],\n  \"self_hosting\": {\n    \"bootstrap\": \"baifai bootstrap --output-stage2 target/baifai/compiler.bf --json\",\n    \"build\": \"baifai self-build SOURCE.bf2.json OUTPUT.bf --json\",\n    \"compact_frontend\": \"host lowering (.bfc), mandatory guest compilation and byte comparison\",\n    \"compiler_entrypoint\": \"selfhost.compile_wire_to_bf\",\n    \"emit_source\": \"baifai inspect MODULE.bf --source\",\n    \"host_only\": [\n      \"bfc_lowering\",\n      \"genes\",\n      \"proof_generation\"\n    ],\n    \"input\": \"flat_ssa_json\",\n    \"source\": \"compiler/compiler.bf2.json\",\n    \"type_pool\": \"zero-based integer references in type positions to closed structural types\"\n  },\n  \"terminators\": [\n    \"ret\",\n    \"jmp\",\n    \"br\",\n    \"match\",\n    \"trap\"\n  ],\n  \"types\": {\n    \"compound\": [\n      {\n        \"tuple\": [\n          \"T0\",\n          \"T1\"\n        ]\n      },\n      {\n        \"sum\": [\n          \"T0\",\n          \"T1\"\n        ]\n      },\n      {\n        \"list\": \"T\"\n      },\n      {\n        \"map\": [\n          \"K\",\n          \"V\"\n        ]\n      }\n    ],\n    \"primitives\": [\n      \"unit\",\n      \"bool\",\n      \"i64\",\n      \"bytes\",\n      \"str\"\n    ]\n  },\n  \"verification\": {\n    \"certificates\": [\n      \"proven\",\n      \"bounded_pass\",\n      \"refuted\"\n    ],\n    \"strict_total_gate\": \"baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)\",\n    \"tier_1\": [\n      \"native-exhaustive\",\n      \"native-dbm-zone\",\n      \"native-adt-cfg-scalarizer\",\n      \"native-structural-induction\",\n      \"native-measure-induction\",\n      \"native-adversary\"\n    ],\n    \"tier_2\": \"SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)\"\n  },\n  \"wire_extension\": \".bf2.json\"\n}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "ls /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/ 2>&1; find /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5 -maxdepth 4 \\( -name \"*.bfc\" -o -name \"*.bfp\" -o -name \"*.md\" \\) 2>/dev/null | head -30; find ~ -name \"*.bfc\" -not -path \"*/node_modules/*\" 2>/dev/null | head -20",
+    "description": "Search for installed BAIFAI example files"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following parts require approval: ls /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/ 2>&1; find /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5 -maxdepth 4 \\( -name \"*.bfc\" -o -name \"*.bfp\" -o -name \"*.md\" \\), head -30; find ~ -name \"*.bfc\" -not -path \"*/node_modules/*\""
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "find /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5 -maxdepth 4 -name \"*.bfc\"",
+    "description": "Find BAIFAI example files in toolchain directory"
+   }
+  },
+  {
+   "result": "find in '/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5' was blocked. For security, Claude Code may only search files in the allowed working directories for this session: '/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work'."
+  },
+  {
+   "tool": "WebFetch",
+   "input": {
+    "url": "https://baifai.dev/docs/guide/",
+    "prompt": "Give concrete example source code showing: a .bfc file header, a fn declaration with a str and a map parameter and a return type, let bindings, if/case/match on strings and integers, recursion or fold over a string by bytes or characters, str_len/byte_at/str_slice, map_get/get_or, and test declarations using assert with expected string results. Include the exact syntax as written."
+   }
+  },
+  {
+   "result": "```\n!bf2 stock\n; Prices and stock counts, keyed by item name.\ntype Counts = {S I}\n\nfn unit_price(S)->I:\n  (case $0\n    (\"apple\" 3)\n    (\"pear\" 5)\n    (_ 0))\n\nfn size_word(I)->S:\n  (case $0\n    (1 \"one\")\n    ((2 3) \"few\")\n    (_ \"many\"))\n\nfn on_hand(S Counts)->I:\n  (match (map_get $1 $0) ((_) 0) ((n) n))\n\nfn describe(S Counts)->S:\n  (let ((n (@on_hand $0 $1))\n        (label (str_concat $0 \": \")))\n    (str_concat label (i64_to_str n)))\n\n; Fold over the string by byte position; $2 is the text, $3 the byte to count.\nfn count_step(I I S I)->I:\n  (match (byte_at (str_to_bytes $2) $1)\n    ((_) $0)\n    ((c) (if (== c $3) (sadd $0 1) $0)))\n\nfn count_byte(S I)->I:\n  (fold (range 0 (str_len $0)) 0 @count_step $0 $1)\n\nfn head(S)->S:\n  (match (str_slice $0 0 3)\n    ((_) $0)\n    ((s) s))\n\ntest lookups:(do\n  (assert (== (@unit_price \"pear\") 5))\n  (assert (== (@unit_price \"fig\") 0))\n  (assert (== (@size_word 2) \"few\"))\n  (assert (== (@size_word 9) \"many\")))\n\ntest counts:(let ((m (map_put (map_new S I) \"pear\" 4)))\n  (do\n    (assert (== (@describe \"pear\" m) \"pear: 4\"))\n    (assert (== (@describe \"fig\" m) \"fig: 0\"))))\n\ntest text:(do\n  (assert (== (@count_byte \"a,b,,c\" 44) 3))\n  (assert (== (@head \"abcdef\") \"abc\"))\n  (assert (== (@head \"ab\") \"ab\"))\n  (assert (== (str_len \"é\") 2)))\n```\n\nCheck it with `baifai build-total stock.bfc stock.bf --json`. If the gate can't prove it, use `baifai assemble` and `run`, and report the program as tested rather than proven."
+  },
+  {
+   "tool": "WebFetch",
+   "input": {
+    "url": "https://baifai.dev/docs/guide/",
+    "prompt": "Give exact syntax, as written in source, for: (1) the result sum type R<E,T> constructors (ok/err or other) and O<T> constructors (some/none?), with a match example; (2) tuple types and tuple construction/projection (tup, proj, or other); (3) list operations: list_new, list_of, list_push, list_get (return type, out-of-range behavior), list_len, list_set, tabulate, range, and sublist/pop idioms; (4) recursive functions: the ~ decrease measure syntax with a self-recursive example, and how mutual recursion is declared (call_scc?); (5) the ? trailing propagate operator; (6) if/let/do/assert syntax; (7) trapping vs wrapping arithmetic names (w+, w-, w*) and whether / and % trap on zero or MIN/-1; (8) integer literal range and min/max constants. Give code examples as written."
+   }
+  },
+  {
+   "result": "**1. Result and option sums**\n\n- `R<E,T>`: `(ok x)` and `(err e)`. The error type comes first.\n- `O<T>`: `(some x)` and `none`.\n- Without a type, these take the return type of the enclosing function. Elsewhere, name the type: `(ok R<S,I> 3)`, `(none O<I>)`.\n\n```\nfn parse(S)->R<S,I>:\n  (case $0\n    (\"one\" (ok 1))\n    (_ (err (str_concat \"not a number: \" $0))))\nfn first_or_zero([I])->I:(match (list_get $0 0) ((_) 0) ((v) v))\n```\n\nFor a non-named sum, `match` arms follow variant order, so for `R` the `err` arm comes first:\n\n```\n(match (fs_read $0) ((_) (err \"missing\")) ((b) (ok b)))\n```\n\n**2. Tuples**\n\n- Type: `(* A B)`. Construction: `(tup a b)`.\n- Projection: `(.0 t)` and `(.1 t)`. The long form `(proj 0 t)` means the same.\n- The guide shows three-element `tup3` only in the prefix form. It doesn't say how to write one in compact form.\n\n```\nfn swap[A B]((* A B))->(* B A):(tup (.1 $0) (.0 $0))\n```\n\n**3. Lists**\n\n- `(list_new I)` builds an empty list. `(list I 1 2 3)` builds one with elements. `list_of` is the long name for `list`.\n- `(list_push xs x)` returns a new list with `x` at the end.\n- `(list_get xs i)` returns `O<T>`: `none` if `i` is out of range.\n- `(get_or xs i d)` returns the element, or `d`.\n- `(list_len xs)` returns `I`.\n- `(list_set xs i x)` returns `O<[T]>`: `none` if `i` is out of range.\n- `(range start count)`: the second argument is a count, not an end.\n- `(tabulate n @f extra ...)` gives `(@f 0)` through `(@f n-1)`.\n- There is no pop or sublist operator. The guide's `slice` function is a proven helper. Dropping the last element is `(@slice xs 0 (ssub (list_len xs) 1))`.\n\n**4. Recursion and mutual recursion**\n\nA self-recursive function needs `~` followed by a measure: a non-negative `I` that shrinks at every call.\n\n```\nfn index_from([I] I I)->I ~ (ssub (list_len $0) $2) ? (>= $2 0):\n  (match (list_get $0 $2)\n    ((_) -1)\n    ((x) (if (== x $1) $2 (@index_from $0 $1 (+ $2 1)))))\n```\n\nMutual recursion: the guide names `call_scc` as an operator but gives no syntax or example. It says the gate can't yet prove functions that call each other in a circle. Such a loop must declare `eff(diverge)` on itself and on its callers, or be built with `assemble`, which only tests it.\n\n**5. The `?` operator**\n\n`(@g x)?` returns the error or `none` from the current function early. Otherwise it yields the value. `(try (@g x))` is equivalent.\n\n```\nfn quarter(I)->R<S,I>:(let ((h (@half $0)?)) (@half h))\n```\n\n**6. if, let, do, assert**\n\n- `(if c a b)`: exactly three arguments.\n- `(let ((a e1) (b e2)) body)`: `e2` can use `a`.\n- `(do e1 e2 e3)`: evaluates all and returns the last.\n- `(assert expr)` appears only inside `test` bodies, usually within `do`. The guide doesn't give a separate definition.\n\n```\ntest t:(do (assert (== (@quarter 12) (ok R<S,I> 3))))\n```\n\n**7. Arithmetic families**\n\n- `+ - * / %` and `(neg x)` trap on overflow.\n- `w+ w- w*` wrap around.\n- `sadd ssub smul` saturate at the limits.\n- `(sdiv_or a b fallback)` and `(smod_or a b fallback)` return the fallback on division by zero, and also for the one quotient that overflows. So plain `/` and `%` trap on zero. The guide doesn't state MIN/-1 explicitly for plain `/`, but names it under `sdiv_or`.\n\n**8. Integer literals**\n\n- `I` is always signed 64-bit. Examples: `42`, `-7`, `1_000_000`, `0xff`, `0b1010`.\n- The guide defines no named min or max constants. It uses the literals `9223372036854775807` (largest) and `-9223372036854775808` (smallest) in examples."
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "content": "!bf2 calc\n\n; Integer expression evaluator. Any failure gives \"error\"; otherwise the decimal result.\n; Pipeline: lex (fold over bytes) -> shunting-yard (fold over tokens) -> ev_settle.\n; Operator codes on the op stack: 1 +, 2 -, 3 *, 4 /, 5 ^, 6 unary -, 7 (.\n; Precedence: + - 1, * / 2, unary - 3, ^ 4 (right-associative).\n; Every arithmetic step is overflow-checked and returns R<S,I>, so nothing traps.\n\ntype St = (* [I] (* [I] I))\n\n; 0 space, 1 digit, 2 letter, 3 operator or paren, 4 anything else\nfn kind(I)->I:\n  (if (& (>= $0 48) (<= $0 57)) 1\n    (if (| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90))) 2\n      (if (== $0 32) 0\n        (if (| (| (| (== $0 43) (== $0 45)) (| (== $0 42) (== $0 47))) (| (== $0 94) (| (== $0 40) (== $0 41)))) 3 4))))\n\nfn ch_at(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) 0) ((b) b))\n\nfn flush([S] S)->[S]:(if (== (str_len $1) 0) $0 (list_push $0 $1))\n\n; Lexer state: (tokens, current run). Invalid bytes become the token \"?\".\nfn lex((* [S] S) I S)->(* [S] S):\n  (let ((toks (.0 $0)) (cur (.1 $0)) (k (@kind (@ch_at $2 $1))))\n    (case k\n      (0 (tup (@flush toks cur) \"\"))\n      ((1 2) (let ((s (str_slice $2 $1 1)))\n               (if (== (@kind (@ch_at cur 0)) k) (tup toks (str_concat cur s)) (tup (@flush toks cur) s))))\n      (3 (tup (list_push (@flush toks cur) (str_slice $2 $1 1)) \"\"))\n      (_ (tup (list_push (@flush toks cur) \"?\") \"\")))))\n\nfn lex_all(S)->[S]:\n  (let ((st (fold (range 0 (str_len $0)) (tup (list_new S) \"\") @lex $0)))\n    (@flush (.0 st) (.1 st))))\n\nfn prec(I)->I:(case $0 ((1 2) 1) ((3 4) 2) (5 4) (6 3) (_ 0))\n\nfn idx_at(I [I])->I:(get_or $1 $0 0)\nfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn pop([I])->[I]:(tabulate (ssub (list_len $0) 1) @idx_at $0)\n\n; Checked arithmetic. MIN is -9223372036854775808.\nfn ck_add(I I)->R<S,I>:\n  (let ((r (w+ $0 $1)))\n    (if (>= $1 0) (if (< r $0) (err \"overflow\") (ok r)) (if (> r $0) (err \"overflow\") (ok r)))))\n\nfn ck_sub(I I)->R<S,I>:\n  (let ((r (w- $0 $1)))\n    (if (>= $1 0) (if (> r $0) (err \"overflow\") (ok r)) (if (< r $0) (err \"overflow\") (ok r)))))\n\nfn ck_mul(I I)->R<S,I>:\n  (let ((r (w* $0 $1)))\n    (if (== $1 0) (ok 0)\n      (if (== $1 -1) (if (== $0 -9223372036854775808) (err \"overflow\") (ok r))\n        (if (== (/ r $1) $0) (ok r) (err \"overflow\"))))))\n\n; Floor division: plain / truncates toward zero, so adjust when the remainder's sign differs from the divisor's.\nfn ck_div(I I)->R<S,I>:\n  (if (== $1 0) (err \"divide by zero\")\n    (if (== $1 -1) (ck_sub 0 $0)\n      (let ((q (/ $0 $1)) (m (% $0 $1)))\n        (if (== m 0) (ok q)\n          (if (| (& (< m 0) (>= $1 0)) (& (> m 0) (< $1 0))) (ok (- q 1)) (ok q)))))))\n\n; Multiply by base at most 63 times; |base| >= 2 with exponent >= 64 always overflows.\nfn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2 0):\n  (if (== $2 0) (ok $0)\n    (let ((a (@ck_mul $0 $1)?))\n      (@pow_loop a $1 (ssub $2 1)))))\n\nfn ck_pow(I I)->R<S,I>:\n  (if (< $1 0) (err \"negative exponent\")\n    (if (== $1 0) (ok 1)\n      (if (== $0 0) (ok 0)\n        (if (== $0 1) (ok 1)\n          (if (== $0 -1) (ok (if (== (% $1 2) 0) 1 -1))\n            (if (>= $1 64) (err \"overflow\") (@pow_loop 1 $0 $1))))))))\n\nfn binop(I I I)->R<S,I>:\n  (case $0\n    (1 (@ck_add $1 $2))\n    (2 (@ck_sub $1 $2))\n    (3 (@ck_mul $1 $2))\n    (4 (@ck_div $1 $2))\n    (5 (@ck_pow $1 $2))\n    (_ (err \"bad operator\"))))\n\n; Pop one operator and apply it to the value stack.\nfn ev_apply1(I [I])->R<S,[I]>:\n  (if (== $0 6)\n    (let ((r (@ck_sub 0 (@top $1))?)) (ok (list_push (@pop $1) r)))\n    (let ((r (@binop $0 (@top (@pop $1)) (@top $1))?))\n      (ok (list_push (@pop (@pop $1)) r)))))\n\n; Apply operators from the top of the op stack while they bind at least as tightly as p.\n; Stops at a 7 (open paren) or when the stack is empty.\nfn ev_settle([I] [I] I I)->R<S,(* [I] [I])> ~ (list_len $1):\n  (if (== (list_len $1) 0) (ok (tup $0 $1))\n    (let ((t (@top $1)))\n      (if (== t 7) (ok (tup $0 $1))\n        (if (| (> (@prec t) $2) (& (== (@prec t) $2) (== $3 0)))\n          (let ((v (@ev_apply1 t $0)?))\n            (@ev_settle v (@pop $1) $2 $3))\n          (ok (tup $0 $1)))))))\n\nfn ev_open(St)->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1)))))\n\nfn ev_close(St)->R<S,St>:\n  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n    (let ((r (@ev_settle (.0 $0) (.0 (.1 $0)) 0 0)?))\n      (if (== (list_len (.1 r)) 0) (err \"unbalanced\")\n        (ok (tup (.0 r) (tup (@pop (.1 r)) 0)))))))\n\n; Expecting an operand: \"-\" is unary (code 6, precedence 3). Otherwise a binary operator.\nfn ev_operator(St I)->R<S,St>:\n  (if (== (.1 (.1 $0)) 1)\n    (if (== $1 2) (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 6) 1))) (err \"syntax\"))\n    (let ((r (@ev_settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?))\n      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1))))))\n\nfn ev_symbol(St I)->R<S,St>:\n  (case $1\n    (40 (@ev_open $0))\n    (41 (@ev_close $0))\n    (43 (@ev_operator $0 1))\n    (45 (@ev_operator $0 2))\n    (42 (@ev_operator $0 3))\n    (47 (@ev_operator $0 4))\n    (94 (@ev_operator $0 5))\n    (_ (err \"syntax\"))))\n\nfn dec_step(R<S,I> I S)->R<S,I>:\n  (match $0 ((e) (err e))\n    ((v) (let ((m (@ck_mul v 10)?)) (@ck_add m (- (@ch_at $2 $1) 48))))))\n\nfn parse_num(S)->R<S,I>:(fold (range 0 (str_len $0)) (ok 0) @dec_step $0)\n\nfn lookup({S I} S)->R<S,I>:\n  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v))))\n\nfn ev_number(St S)->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (let ((v (@parse_num $1)?))\n      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0))))))\n\nfn ev_name(St S {S I})->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (let ((v (@lookup $2 $1)?))\n      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0))))))\n\nfn ev_tok(St S {S I})->R<S,St>:\n  (let ((k (@kind (@ch_at $1 0))))\n    (case k\n      (1 (@ev_number $0 $1))\n      (2 (@ev_name $0 $1 $2))\n      (3 (@ev_symbol $0 (@ch_at $1 0)))\n      (_ (err \"syntax\")))))\n\nfn ev_step(R<S,St> S {S I})->R<S,St>:\n  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2))))\n\nfn ev_eval([S] {S I})->R<S,I>:\n  (let ((st (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)?))\n    (if (== (.1 (.1 st)) 1) (err \"syntax\")\n      (let ((r (@ev_settle (.0 st) (.0 (.1 st)) 0 0)?))\n        (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n          (ok (get_or (.0 r) 0 0))\n          (err \"syntax\"))))))\n\nfn calc(S {S I})->S:\n  (match (@ev_eval (@lex_all $0) $1)\n    ((_) \"error\")\n    ((v) (i64_to_str v))))\n\ntest precedence:(do\n  (assert (== (@calc \"1+2*3\" (map_new S I)) \"7\"))\n  (assert (== (@calc \"(1+2)*3\" (map_new S I)) \"9\"))\n  (assert (== (@calc \"10-4-3\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"100/5/2\" (map_new S I)) \"10\"))\n  (assert (== (@calc \"2*3+4*5\" (map_new S I)) \"26\")))\n\ntest powers:(do\n  (assert (== (@calc \"-2^2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"2^3^2\" (map_new S I)) \"512\"))\n  (assert (== (@calc \"0^0\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"2^0\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"(-2)^3\" (map_new S I)) \"-8\"))\n  (assert (== (@calc \"2^-1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2^63\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"(-2)^63\" (map_new S I)) \"-9223372036854775808\"))\n  (assert (== (@calc \"(-2)^64\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2^64\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1^100000\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"(-1)^7\" (map_new S I)) \"-1\")))\n\ntest floor_division:(do\n  (assert (== (@calc \"7/2\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"-7/2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"7/-2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"-7/-2\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"-8/2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"1/0\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"5/(2-2)\" (map_new S I)) \"error\")))\n\ntest unary:(do\n  (assert (== (@calc \"-5\" (map_new S I)) \"-5\"))\n  (assert (== (@calc \"--5\" (map_new S I)) \"5\"))\n  (assert (== (@calc \"2*-3\" (map_new S I)) \"-6\"))\n  (assert (== (@calc \"2^-3\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"-2*3+1\" (map_new S I)) \"-5\"))\n  (assert (== (@calc \"- 2 - -3\" (map_new S I)) \"1\")))\n\ntest names:(let ((m (map_put (map_put (map_new S I) \"x\" 5) \"y\" 3)))\n  (do\n    (assert (== (@calc \"x*2-y\" m) \"7\"))\n    (assert (== (@calc \"xy\" m) \"error\"))\n    (assert (== (@calc \"z\" m) \"error\"))\n    (assert (== (@calc \"x(y)\" m) \"error\"))))\n\ntest lexing:(do\n  (assert (== (@calc \"1 2\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"12\" (map_new S I)) \"12\"))\n  (assert (== (@calc \" 7 * 6 \" (map_new S I)) \"42\"))\n  (assert (== (@calc \"1.5\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2$3\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2+é\" (map_new S I)) \"error\")))\n\ntest syntax:(do\n  (assert (== (@calc \"\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"   \" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1+\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"*2\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"(1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1)\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"()\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2(3)\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"((7))\" (map_new S I)) \"7\")))\n\ntest limits:(do\n  (assert (== (@calc \"9223372036854775807\" (map_new S I)) \"9223372036854775807\"))\n  (assert (== (@calc \"9223372036854775807+1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"-9223372036854775807-1\" (map_new S I)) \"-9223372036854775808\"))\n  (assert (== (@calc \"-9223372036854775808-1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"99999999999999999999\" (map_new S I)) \"error\")))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Run strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"lex\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":1014,\"col\":3,\"line\":24},\"unexpected\":{\"byte\":1401,\"col\":55,\"line\":30}},\"message\":\"line 30, col 55: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (_ (tup (list_push (@flush toks cur) \"?\") \"\")))))",
+    "new_string": "      (_ (tup (list_push (@flush toks cur) \"?\") \"\"))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"lex_all\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":1425,\"col\":3,\"line\":33},\"unexpected\":{\"byte\":1526,\"col\":30,\"line\":34}},\"message\":\"line 34, col 30: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    (@flush (.0 st) (.1 st))))",
+    "new_string": "    (@flush (.0 st) (.1 st)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ck_add\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":1820,\"col\":3,\"line\":44},\"unexpected\":{\"byte\":1937,\"col\":96,\"line\":45}},\"message\":\"line 45, col 96: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(if (> r $0) (err \"overflow\") (ok r)))))",
+    "new_string": "(if (> r $0) (err \"overflow\") (ok r))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ck_sub\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":1965,\"col\":3,\"line\":48},\"unexpected\":{\"byte\":2082,\"col\":96,\"line\":49}},\"message\":\"line 49, col 96: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(if (< r $0) (err \"overflow\") (ok r)))))",
+    "new_string": "(if (< r $0) (err \"overflow\") (ok r))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ck_mul\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":2110,\"col\":3,\"line\":52},\"unexpected\":{\"byte\":2292,\"col\":57,\"line\":55}},\"message\":\"line 55, col 57: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "        (if (== (/ r $1) $0) (ok r) (err \"overflow\"))))))",
+    "new_string": "        (if (== (/ r $1) $0) (ok r) (err \"overflow\")))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ck_div\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":2433,\"col\":3,\"line\":59},\"unexpected\":{\"byte\":2657,\"col\":86,\"line\":63}},\"message\":\"line 63, col 86: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(ok (- q 1)) (ok q)))))))",
+    "new_string": "(ok (- q 1)) (ok q))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Rerun strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"pow_loop\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":2793,\"col\":3,\"line\":67},\"unexpected\":{\"byte\":2883,\"col\":37,\"line\":69}},\"message\":\"line 69, col 37: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndepth=0; start=None\nfor n,line in enumerate(src,1):\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    if re.match(r\"^(fn|test|type) \",line):\n        if depth!=0: print(\"unbalanced before line\",n,\"depth\",depth,\"decl at\",start)\n        depth=0; start=n\n    for ch in code:\n        if ch==\"(\": depth+=1\n        elif ch==\")\": depth-=1\n        if depth<0: print(\"negative at line\",n); depth=0\nprint(\"final depth\",depth,\"last decl\",start)\n'",
+    "description": "Check paren balance per declaration"
+   }
+  },
+  {
+   "result": "negative at line 69\nnegative at line 77\nnegative at line 86\nnegative at line 93\nnegative at line 104\nnegative at line 108\nnegative at line 114\nnegative at line 121\nnegative at line 132\nnegative at line 136\nnegative at line 141\nnegative at line 146\nnegative at line 151\nnegative at line 159\nnegative at line 162\nnegative at line 170\nnegative at line 175\nfinal depth 0 last decl 241"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nfor d in decls:\n    if d[2]!=0: print(d)\nprint(\"checked\",len(decls))\n'",
+    "description": "Report declarations with unbalanced parens"
+   }
+  },
+  {
+   "result": "[66, 'fn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2', -1]\n[71, 'fn ck_pow(I I)->R<S,I>:', -1]\n[79, 'fn binop(I I I)->R<S,I>:', -1]\n[89, 'fn ev_apply1(I [I])->R<S,[I]>:', -1]\n[97, 'fn ev_settle([I] [I] I I)->R<S,(* [I] [I', -1]\n[106, 'fn ev_open(St)->R<S,St>:', -1]\n[110, 'fn ev_close(St)->R<S,St>:', -1]\n[117, 'fn ev_operator(St I)->R<S,St>:', -1]\n[123, 'fn ev_symbol(St I)->R<S,St>:', -1]\n[134, 'fn dec_step(R<S,I> I S)->R<S,I>:', -1]\n[140, 'fn lookup({S I} S)->R<S,I>:', -1]\n[143, 'fn ev_number(St S)->R<S,St>:', -1]\n[148, 'fn ev_name(St S {S I})->R<S,St>:', -1]\n[153, 'fn ev_tok(St S {S I})->R<S,St>:', -1]\n[161, 'fn ev_step(R<S,St> S {S I})->R<S,St>:', -1]\n[164, 'fn ev_eval([S] {S I})->R<S,I>:', -1]\n[172, 'fn calc(S {S I})->S:', -1]\nchecked 40"
+  },
+  {
+   "tool": "Read",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "offset": 62,
+    "limit": 115
+   }
+  },
+  {
+   "result": "62\t        (if (== m 0) (ok q)\n63\t          (if (| (& (< m 0) (>= $1 0)) (& (> m 0) (< $1 0))) (ok (- q 1)) (ok q))))))\n64\t\n65\t; Multiply by base at most 63 times; |base| >= 2 with exponent >= 64 always overflows.\n66\tfn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2 0):\n67\t  (if (== $2 0) (ok $0)\n68\t    (let ((a (@ck_mul $0 $1)?))\n69\t      (@pow_loop a $1 (ssub $2 1)))))\n70\t\n71\tfn ck_pow(I I)->R<S,I>:\n72\t  (if (< $1 0) (err \"negative exponent\")\n73\t    (if (== $1 0) (ok 1)\n74\t      (if (== $0 0) (ok 0)\n75\t        (if (== $0 1) (ok 1)\n76\t          (if (== $0 -1) (ok (if (== (% $1 2) 0) 1 -1))\n77\t            (if (>= $1 64) (err \"overflow\") (@pow_loop 1 $0 $1))))))))\n78\t\n79\tfn binop(I I I)->R<S,I>:\n80\t  (case $0\n81\t    (1 (@ck_add $1 $2))\n82\t    (2 (@ck_sub $1 $2))\n83\t    (3 (@ck_mul $1 $2))\n84\t    (4 (@ck_div $1 $2))\n85\t    (5 (@ck_pow $1 $2))\n86\t    (_ (err \"bad operator\"))))\n87\t\n88\t; Pop one operator and apply it to the value stack.\n89\tfn ev_apply1(I [I])->R<S,[I]>:\n90\t  (if (== $0 6)\n91\t    (let ((r (@ck_sub 0 (@top $1))?)) (ok (list_push (@pop $1) r)))\n92\t    (let ((r (@binop $0 (@top (@pop $1)) (@top $1))?))\n93\t      (ok (list_push (@pop (@pop $1)) r)))))\n94\t\n95\t; Apply operators from the top of the op stack while they bind at least as tightly as p.\n96\t; Stops at a 7 (open paren) or when the stack is empty.\n97\tfn ev_settle([I] [I] I I)->R<S,(* [I] [I])> ~ (list_len $1):\n98\t  (if (== (list_len $1) 0) (ok (tup $0 $1))\n99\t    (let ((t (@top $1)))\n100\t      (if (== t 7) (ok (tup $0 $1))\n101\t        (if (| (> (@prec t) $2) (& (== (@prec t) $2) (== $3 0)))\n102\t          (let ((v (@ev_apply1 t $0)?))\n103\t            (@ev_settle v (@pop $1) $2 $3))\n104\t          (ok (tup $0 $1)))))))\n105\t\n106\tfn ev_open(St)->R<S,St>:\n107\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n108\t    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1)))))\n109\t\n110\tfn ev_close(St)->R<S,St>:\n111\t  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n112\t    (let ((r (@ev_settle (.0 $0) (.0 (.1 $0)) 0 0)?))\n113\t      (if (== (list_len (.1 r)) 0) (err \"unbalanced\")\n114\t        (ok (tup (.0 r) (tup (@pop (.1 r)) 0)))))))\n115\t\n116\t; Expecting an operand: \"-\" is unary (code 6, precedence 3). Otherwise a binary operator.\n117\tfn ev_operator(St I)->R<S,St>:\n118\t  (if (== (.1 (.1 $0)) 1)\n119\t    (if (== $1 2) (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 6) 1))) (err \"syntax\"))\n120\t    (let ((r (@ev_settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?))\n121\t      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1))))))\n122\t\n123\tfn ev_symbol(St I)->R<S,St>:\n124\t  (case $1\n125\t    (40 (@ev_open $0))\n126\t    (41 (@ev_close $0))\n127\t    (43 (@ev_operator $0 1))\n128\t    (45 (@ev_operator $0 2))\n129\t    (42 (@ev_operator $0 3))\n130\t    (47 (@ev_operator $0 4))\n131\t    (94 (@ev_operator $0 5))\n132\t    (_ (err \"syntax\"))))\n133\t\n134\tfn dec_step(R<S,I> I S)->R<S,I>:\n135\t  (match $0 ((e) (err e))\n136\t    ((v) (let ((m (@ck_mul v 10)?)) (@ck_add m (- (@ch_at $2 $1) 48))))))\n137\t\n138\tfn parse_num(S)->R<S,I>:(fold (range 0 (str_len $0)) (ok 0) @dec_step $0)\n139\t\n140\tfn lookup({S I} S)->R<S,I>:\n141\t  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v))))\n142\t\n143\tfn ev_number(St S)->R<S,St>:\n144\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n145\t    (let ((v (@parse_num $1)?))\n146\t      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0))))))\n147\t\n148\tfn ev_name(St S {S I})->R<S,St>:\n149\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n150\t    (let ((v (@lookup $2 $1)?))\n151\t      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0))))))\n152\t\n153\tfn ev_tok(St S {S I})->R<S,St>:\n154\t  (let ((k (@kind (@ch_at $1 0))))\n155\t    (case k\n156\t      (1 (@ev_number $0 $1))\n157\t      (2 (@ev_name $0 $1 $2))\n158\t      (3 (@ev_symbol $0 (@ch_at $1 0)))\n159\t      (_ (err \"syntax\")))))\n160\t\n161\tfn ev_step(R<S,St> S {S I})->R<S,St>:\n162\t  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2))))\n163\t\n164\tfn ev_eval([S] {S I})->R<S,I>:\n165\t  (let ((st (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)?))\n166\t    (if (== (.1 (.1 st)) 1) (err \"syntax\")\n167\t      (let ((r (@ev_settle (.0 st) (.0 (.1 st)) 0 0)?))\n168\t        (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n169\t          (ok (get_or (.0 r) 0 0))\n170\t          (err \"syntax\"))))))\n171\t\n172\tfn calc(S {S I})->S:\n173\t  (match (@ev_eval (@lex_all $0) $1)\n174\t    ((_) \"error\")\n175\t    ((v) (i64_to_str v))))\n176\t"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (@pow_loop a $1 (ssub $2 1)))))",
+    "new_string": "      (@pow_loop a $1 (ssub $2 1))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(@pow_loop 1 $0 $1))))))))",
+    "new_string": "(@pow_loop 1 $0 $1)))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    (_ (err \"bad operator\"))))",
+    "new_string": "    (_ (err \"bad operator\")))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (ok (list_push (@pop (@pop $1)) r)))))",
+    "new_string": "      (ok (list_push (@pop (@pop $1)) r))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "          (ok (tup $0 $1)))))))",
+    "new_string": "          (ok (tup $0 $1))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1)))))",
+    "new_string": "    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "        (ok (tup (.0 r) (tup (@pop (.1 r)) 0)))))))",
+    "new_string": "        (ok (tup (.0 r) (tup (@pop (.1 r)) 0))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1))))))",
+    "new_string": "      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1)))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    (94 (@ev_operator $0 5))\n    (_ (err \"syntax\"))))",
+    "new_string": "    (94 (@ev_operator $0 5))\n    (_ (err \"syntax\")))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(@ck_add m (- (@ch_at $2 $1) 48))))))",
+    "new_string": "(@ck_add m (- (@ch_at $2 $1) 48)))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v))))",
+    "new_string": "  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(tup (.0 (.1 $0)) 0))))))",
+    "new_string": "(tup (.0 (.1 $0)) 0)))))"
+   }
+  },
+  {
+   "result": "<tool_use_error>Found 2 matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: (tup (.0 (.1 $0)) 0))))))</tool_use_error>"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (_ (err \"syntax\")))))",
+    "new_string": "      (_ (err \"syntax\"))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2))))",
+    "new_string": "  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "          (err \"syntax\"))))))",
+    "new_string": "          (err \"syntax\")))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    ((v) (i64_to_str v))))",
+    "new_string": "    ((v) (i64_to_str v)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(tup (.0 (.1 $0)) 0))))))",
+    "new_string": "(tup (.0 (.1 $0)) 0)))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated. All occurrences were successfully replaced."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nbad=[d for d in decls if d[2]!=0]\nprint(\"unbalanced:\",bad if bad else \"none\", \"of\", len(decls))\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Verify paren balance then run strict gate"
+   }
+  },
+  {
+   "result": "unbalanced: none of 40\n{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 89, col 22: unclosed '<' in type 'R<S,'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -n 'R<S,\\[I\\]>\\|R<S,(\\* \\[I\\] \\[I\\])>\\|^type' calc.bfc",
+    "description": "Find generic types with nested brackets"
+   }
+  },
+  {
+   "result": "9:type St = (* [I] (* [I] I))\n89:fn ev_apply1(I [I])->R<S,[I]>:\n97:fn ev_settle([I] [I] I I)->R<S,(* [I] [I])> ~ (list_len $1):"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "type St = (* [I] (* [I] I))\n",
+    "new_string": "type St = (* [I] (* [I] I))\ntype Is = [I]\ntype Pr = (* [I] [I])\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn ev_apply1(I [I])->R<S,[I]>:",
+    "new_string": "fn ev_apply1(I Is)->R<S,Is>:"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn ev_settle([I] [I] I I)->R<S,(* [I] [I])> ~ (list_len $1):",
+    "new_string": "fn ev_settle(Is Is I I)->R<S,Pr> ~ (list_len $1):"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Run strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 62, col 20: unknown operator or expression head 'ck_sub'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -nE '\\((ck_|ev_|pow_|binop|prec|top|pop|idx_at|kind|ch_at|flush|lex|dec_step|parse_num|lookup|calc)' calc.bfc | grep -v '(@'",
+    "description": "Find module calls missing the @ prefix"
+   }
+  },
+  {
+   "result": "62:    (if (== $1 -1) (ck_sub 0 $0)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    (if (== $1 -1) (ck_sub 0 $0)",
+    "new_string": "    (if (== $1 -1) (@ck_sub 0 $0)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Run strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"aliases\":47,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":45},\"diagnostics\":[{\"alias\":\"__comb.fold.ev_step.s.S2_s_i_.M_s_i_\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"call\",\"reg\":4,\"region\":\"body\"},\"details\":{\"expected\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"found\":{\"sum\":[\"str\",\"i64\"]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"sum\":[\"str\",\"i64\"]},\"$2\":{\"map\":[\"str\",\"i64\"]},\"%0\":\"i64\",\"%1\":\"i64\",\"%2\":\"bool\",\"%3\":{\"sum\":[\"unit\",\"str\"]},\"^0\":\"str\",\"^1\":\"i64\",\"^2\":{\"sum\":[\"str\",\"i64\"]}},\"operand\":\"^2\"},\"message\":\"operand '^2' has type sum(str | i64), expected sum(str | tuple(list(i64), tuple(list(i64), i64)))\",\"node_id\":\"348ba11a65c49d9fd58663abf169178906c6bdfc04c0769f64c729e60e267acc\",\"severity\":\"error\"},{\"alias\":\"__comb.fold.ev_step.s.S2_s_i_.M_s_i_\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"jmp\",\"region\":\"body\"},\"details\":{\"expected\":{\"sum\":[\"str\",\"i64\"]},\"found\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"sum\":[\"str\",\"i64\"]},\"$2\":{\"map\":[\"str\",\"i64\"]},\"%0\":\"i64\",\"%1\":\"i64\",\"%2\":\"bool\",\"%3\":{\"sum\":[\"unit\",\"str\"]},\"%4\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"%5\":\"i64\",\"^0\":\"str\",\"^1\":\"i64\",\"^2\":{\"sum\":[\"str\",\"i64\"]}},\"operand\":\"%4\"},\"message\":\"operand '%4' has type sum(str | tuple(list(i64), tuple(list(i64), i64))), expected sum(str | i64)\",\"node_id\":\"348ba11a65c49d9fd58663abf169178906c6bdfc04c0769f64c729e60e267acc\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":0,\"op\":\"inj\",\"reg\":4,\"region\":\"body\"},\"details\":{\"expected\":\"i64\",\"found\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"map\":[\"str\",\"i64\"]},\"%0\":{\"list\":\"i64\"},\"%1\":{\"list\":\"i64\"},\"%2\":{\"tuple\":[{\"list\":\"i64\"},\"i64\"]},\"%3\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}},\"operand\":\"%3\"},\"message\":\"operand '%3' has type tuple(list(i64), tuple(list(i64), i64)), expected i64\",\"node_id\":\"5035776df253de9a1646a8d61e2b6cb55146e4e20241893b06367105fd4b6d84\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":2,\"op\":\"proj\",\"reg\":8,\"region\":\"body\"},\"details\":{\"expected\":\"tuple\",\"found\":\"i64\"},\"message\":\"'proj' expects tuple operand, found i64\",\"node_id\":\"5035776df253de9a1646a8d61e2b6cb55146e4e20241893b06367105fd4b6d84\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"proj\",\"reg\":13,\"region\":\"body\"},\"details\":{\"expected\":\"tuple\",\"found\":\"i64\"},\"message\":\"'proj' expects tuple operand, found i64\",\"node_id\":\"5035776df253de9a1646a8d61e2b6cb55146e4e20241893b06367105fd4b6d84\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"proj\",\"reg\":14,\"region\":\"body\"},\"details\":{\"expected\":\"tuple\",\"found\":\"i64\"},\"message\":\"'proj' expects tuple operand, found i64\",\"node_id\":\"5035776df253de9a1646a8d61e2b6cb55146e4e20241893b06367105fd4b6d84\",\"severity\":\"error\"},{\"alias\":\"lex\",\"code\":\"E_TYPE\",\"coord\":{\"block\":5,\"op\":\"str_concat\",\"reg\":16,\"region\":\"body\"},\"details\":{\"expected\":\"str\",\"found\":{\"sum\":[\"unit\",\"str\"]},\"in_scope\":{\"$0\":{\"tuple\":[{\"list\":\"str\"},\"str\"]},\"$1\":\"i64\",\"$2\":\"str\",\"%0\":{\"list\":\"str\"},\"%1\":\"str\",\"%10\":\"bool\",\"%11\":{\"sum\":[\"unit\",\"str\"]},\"%12\":\"i64\",\"%13\":\"i64\",\"%14\":\"bool\",\"%2\":\"i64\",\"%3\":\"i64\",\"%4\":\"bool\",\"%8\":\"bool\",\"%9\":\"bool\"},\"operand\":\"%11\"},\"message\":\"operand '%11' has type sum(unit | str), expected str\",\"node_id\":\"88bcd9f27178ff52dec635c3b7d24cf5542c1ce5ed4e1bbdc1537e0d88a37c3e\",\"severity\":\"error\"},{\"alias\":\"lex\",\"code\":\"E_TYPE\",\"coord\":{\"block\":6,\"op\":\"jmp\",\"region\":\"body\"},\"details\":{\"expected\":{\"tuple\":[{\"list\":\"str\"},\"str\"]},\"found\":{\"tuple\":[{\"list\":\"str\"},{\"sum\":[\"unit\",\"str\"]}]},\"in_scope\":{\"$0\":{\"tuple\":[{\"list\":\"str\"},\"str\"]},\"$1\":\"i64\",\"$2\":\"str\",\"%0\":{\"list\":\"str\"},\"%1\":\"str\",\"%10\":\"bool\",\"%11\":{\"sum\":[\"unit\",\"str\"]},\"%12\":\"i64\",\"%13\":\"i64\",\"%14\":\"bool\",\"%18\":{\"list\":\"str\"},\"%19\":{\"tuple\":[{\"list\":\"str\"},{\"sum\":[\"unit\",\"str\"]}]},\"%2\":\"i64\",\"%3\":\"i64\",\"%4\":\"bool\",\"%8\":\"bool\",\"%9\":\"bool\"},\"operand\":\"%19\"},\"message\":\"operand '%19' has type tuple(list(str), sum(unit | str)), expected tuple(list(str), str)\",\"node_id\":\"88bcd9f27178ff52dec635c3b7d24cf5542c1ce5ed4e1bbdc1537e0d88a37c3e\",\"severity\":\"error\"},{\"alias\":\"lex\",\"code\":\"E_TYPE\",\"coord\":{\"block\":8,\"op\":\"list_push\",\"reg\":23,\"region\":\"body\"},\"details\":{\"expected\":\"str\",\"found\":{\"sum\":[\"unit\",\"str\"]},\"in_scope\":{\"$0\":{\"tuple\":[{\"list\":\"str\"},\"str\"]},\"$1\":\"i64\",\"$2\":\"str\",\"%0\":{\"list\":\"str\"},\"%1\":\"str\",\"%10\":\"bool\",\"%15\":\"bool\",\"%2\":\"i64\",\"%21\":{\"list\":\"str\"},\"%22\":{\"sum\":[\"unit\",\"str\"]},\"%3\":\"i64\",\"%4\":\"bool\",\"%8\":\"bool\",\"%9\":\"bool\"},\"operand\":\"%22\"},\"message\":\"operand '%22' has type sum(unit | str), expected str\",\"node_id\":\"88bcd9f27178ff52dec635c3b7d24cf5542c1ce5ed4e1bbdc1537e0d88a37c3e\",\"severity\":\"error\"}],\"holes\":[],\"nodes\":47,\"program_id\":\"2151fc2b9910ee40f4dd94a7c7784665242a6cec3e8a8c4c20d0deef01b66e1b\",\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -n 'str_slice\\|ev_eval' calc.bfc && sed -n '164,172p' calc.bfc",
+    "description": "Locate str_slice uses and ev_eval definition"
+   }
+  },
+  {
+   "result": "29:      ((1 2) (let ((s (str_slice $2 $1 1)))\n31:      (3 (tup (list_push (@flush toks cur) (str_slice $2 $1 1)) \"\"))\n166:fn ev_eval([S] {S I})->R<S,I>:\n175:  (match (@ev_eval (@lex_all $0) $1)\n  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2)))\n\nfn ev_eval([S] {S I})->R<S,I>:\n  (let ((st (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)?))\n    (if (== (.1 (.1 st)) 1) (err \"syntax\")\n      (let ((r (@ev_settle (.0 st) (.0 (.1 st)) 0 0)?))\n        (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n          (ok (get_or (.0 r) 0 0))\n          (err \"syntax\")))))"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn ev_eval([S] {S I})->R<S,I>:\n  (let ((st (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)?))\n    (if (== (.1 (.1 st)) 1) (err \"syntax\")\n      (let ((r (@ev_settle (.0 st) (.0 (.1 st)) 0 0)?))\n        (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n          (ok (get_or (.0 r) 0 0))\n          (err \"syntax\")))))",
+    "new_string": "fn ev_finish(St)->R<S,I>:\n  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n    (match (@ev_settle (.0 $0) (.0 (.1 $0)) 0 0)\n      ((e) (err e))\n      ((r) (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n             (ok (get_or (.0 r) 0 0))\n             (err \"syntax\"))))))\n\nfn ev_eval([S] {S I})->R<S,I>:\n  (match (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)\n    ((e) (err e))\n    ((st) (@ev_finish st))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      ((1 2) (let ((s (str_slice $2 $1 1)))",
+    "new_string": "      ((1 2) (let ((s (@chr $2 $1)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (3 (tup (list_push (@flush toks cur) (str_slice $2 $1 1)) \"\"))",
+    "new_string": "      (3 (tup (list_push (@flush toks cur) (@chr $2 $1)) \"\"))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn flush([S] S)->[S]:",
+    "new_string": "fn chr(S I)->S:(match (str_slice $0 $1 1) ((_) \"?\") ((s) s))\n\nfn flush([S] S)->[S]:"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Run strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ev_finish\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":6121,\"col\":3,\"line\":169},\"unexpected\":{\"byte\":6367,\"col\":32,\"line\":174}},\"message\":\"line 174, col 32: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "             (err \"syntax\"))))))",
+    "new_string": "             (err \"syntax\")))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Verify parens then run strict gate"
+   }
+  },
+  {
+   "result": "unbalanced: [[176, 'fn ev_eval([S] {S I})->R<S,I>:', -1]]\n{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"ev_eval\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":6402,\"col\":3,\"line\":177},\"unexpected\":{\"byte\":6521,\"col\":28,\"line\":179}},\"message\":\"line 179, col 28: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "    ((st) (@ev_finish st))))",
+    "new_string": "    ((st) (@ev_finish st)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Verify parens then run strict gate"
+   }
+  },
+  {
+   "result": "unbalanced: none\n{\"aliases\":49,\"cache\":{\"hits\":31,\"invalidated\":0,\"misses\":16},\"diagnostics\":[{\"alias\":\"__comb.fold.ev_step.s.S2_s_i_.M_s_i_\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"call\",\"reg\":4,\"region\":\"body\"},\"details\":{\"expected\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"found\":{\"sum\":[\"str\",\"i64\"]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"sum\":[\"str\",\"i64\"]},\"$2\":{\"map\":[\"str\",\"i64\"]},\"%0\":\"i64\",\"%1\":\"i64\",\"%2\":\"bool\",\"%3\":{\"sum\":[\"unit\",\"str\"]},\"^0\":\"str\",\"^1\":\"i64\",\"^2\":{\"sum\":[\"str\",\"i64\"]}},\"operand\":\"^2\"},\"message\":\"operand '^2' has type sum(str | i64), expected sum(str | tuple(list(i64), tuple(list(i64), i64)))\",\"node_id\":\"348ba11a65c49d9fd58663abf169178906c6bdfc04c0769f64c729e60e267acc\",\"severity\":\"error\"},{\"alias\":\"__comb.fold.ev_step.s.S2_s_i_.M_s_i_\",\"code\":\"E_TYPE\",\"coord\":{\"block\":4,\"op\":\"jmp\",\"region\":\"body\"},\"details\":{\"expected\":{\"sum\":[\"str\",\"i64\"]},\"found\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"sum\":[\"str\",\"i64\"]},\"$2\":{\"map\":[\"str\",\"i64\"]},\"%0\":\"i64\",\"%1\":\"i64\",\"%2\":\"bool\",\"%3\":{\"sum\":[\"unit\",\"str\"]},\"%4\":{\"sum\":[\"str\",{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}]},\"%5\":\"i64\",\"^0\":\"str\",\"^1\":\"i64\",\"^2\":{\"sum\":[\"str\",\"i64\"]}},\"operand\":\"%4\"},\"message\":\"operand '%4' has type sum(str | tuple(list(i64), tuple(list(i64), i64))), expected sum(str | i64)\",\"node_id\":\"348ba11a65c49d9fd58663abf169178906c6bdfc04c0769f64c729e60e267acc\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":0,\"op\":\"inj\",\"reg\":4,\"region\":\"body\"},\"details\":{\"expected\":\"i64\",\"found\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"map\":[\"str\",\"i64\"]},\"%0\":{\"list\":\"i64\"},\"%1\":{\"list\":\"i64\"},\"%2\":{\"tuple\":[{\"list\":\"i64\"},\"i64\"]},\"%3\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]}},\"operand\":\"%3\"},\"message\":\"operand '%3' has type tuple(list(i64), tuple(list(i64), i64)), expected i64\",\"node_id\":\"9064f7cb5fea89637b11d203a38de0ecfcfc1441209c3aa1cbf96a55bb708c77\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TYPE\",\"coord\":{\"block\":2,\"op\":\"call\",\"reg\":9,\"region\":\"body\"},\"details\":{\"expected\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]},\"found\":\"i64\",\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"map\":[\"str\",\"i64\"]},\"%0\":{\"list\":\"i64\"},\"%1\":{\"list\":\"i64\"},\"%2\":{\"tuple\":[{\"list\":\"i64\"},\"i64\"]},\"%3\":{\"tuple\":[{\"list\":\"i64\"},{\"tuple\":[{\"list\":\"i64\"},\"i64\"]}]},\"%4\":{\"sum\":[\"str\",\"i64\"]},\"%5\":{\"sum\":[\"str\",\"i64\"]},\"%8\":\"i64\",\"^0\":\"i64\"},\"operand\":\"%8\"},\"message\":\"operand '%8' has type i64, expected tuple(list(i64), tuple(list(i64), i64))\",\"node_id\":\"9064f7cb5fea89637b11d203a38de0ecfcfc1441209c3aa1cbf96a55bb708c77\",\"severity\":\"error\"}],\"holes\":[],\"nodes\":49,\"program_id\":\"8033fd33a526e156d4a248b76310182e947d73aa387737f6a685ebb31475c7cd\",\"source\":\"calc.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "  (match (fold $0 (ok (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)",
+    "new_string": "  (match (fold $0 (ok R<S,St> (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | head -c 6000",
+    "description": "Run strict build-total gate on calc.bfc"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"ev_finish\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"14ae2b25fb66c098f084cc7646e40d180b8875d087a773f0962687d048c9ee38\",\"severity\":\"error\"},{\"alias\":\"ev_settle\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"1ac5f544b709c34ffe0db885ddd65ee83c1bae8d969d7e9699d03710394f5731\",\"severity\":\"error\"},{\"alias\":\"dec_step\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"33bbd1f5ab6152b6612fae1a8924df3631b02d059d2e94eb94ebeea88e5ce853\",\"severity\":\"error\"},{\"alias\":\"ev_tok\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"3b71c8328c77c5f7d2c9dc88027498e6680aabef9403ec9f1511e09e56499ee0\",\"severity\":\"error\"},{\"alias\":\"parse_num\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"43e94bdaac54ada4298e57bab743b944471c3f909ff314c9f855dcd3989f9fdf\",\"severity\":\"error\"},{\"alias\":\"ck_mul\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"5c9ca437ec97b3dd24a4b473fab879ea5e81c789286873c439e8fc1de9ba4cde\",\"severity\":\"error\"},{\"alias\":\"ev_number\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"5dca5a1b6ae7c3630e367421d980ba6ec80add96d10bd8b95454b4ecfa91e271\",\"severity\":\"error\"},{\"alias\":\"ev_close\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"5fa660f06d26c9932b235440ef2772dd1f32924c7598e7078841e0cdb58e6aa0\",\"severity\":\"error\"},{\"alias\":\"ck_div\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"705c44ee65c7e624bac69d8271c55af309f18e0b6a955918633d8aab0641a78f\",\"severity\":\"error\"},{\"alias\":\"ck_pow\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"77c89bf206e5d29518e0eaca41756110f592ce65772cca854d245cbd137dd3a1\",\"severity\":\"error\"},{\"alias\":\"calc\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"78831d4cce91244d2a87bb572b140531547e191c4c93f0fef623755174a6aec0\",\"severity\":\"error\"},{\"alias\":\"ev_apply1\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"98433c06e06157a13c1368c235e981a37aed909ef594900ffbbaf6b71c288a33\",\"severity\":\"error\"},{\"alias\":\"ev_operator\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"b3deb4f7708a5046c146e7e69d3a6359e956c71c10b34906143d2718995d9247\",\"severity\":\"error\"},{\"alias\":\"ev_eval\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"bf01faf8917b620e5e1b91917951f3d82c9990343d6aff71f4f481034c064954\",\"severity\":\"error\"},{\"alias\":\"ev_symbol\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"c4497f9360ddf0ef5e8ddef2a101a48122158392fd780f151461d85c390c30b1\",\"severity\":\"error\"},{\"alias\":\"__comb.fold.ev_step.s.S2_s_T2_L_i__T2_L_i__i___.M_s_i_\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"d8ba80e933a9e808bd18cbcb4f0e136cb9b9d803a587c881171e50ee0c2f7f37\",\"severity\":\"error\"},{\"alias\":\"__comb.fold.dec_step.i.S2_s_"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json > gate.json 2>&1; python3 -I -c '\nimport json,collections\nd=json.load(open(\"gate.json\"))\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nc=collections.Counter(x[\"code\"] for x in d[\"diagnostics\"])\nprint(c)\nprint(\"aliases with errors:\",sorted({x.get(\"alias\") for x in d[\"diagnostics\"]}))\n'; baifai assemble --help 2>&1 | head -8; baifai run --help 2>&1 | head -8",
+    "description": "Summarize gate diagnostics and show assemble/run usage"
+   }
+  },
+  {
+   "result": "Output redirection to '/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/gate.json' needs approval. The path is inside the working directories for this session ('/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work'), and Claude Code asks before a shell command creates, changes or removes files there."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nc=collections.Counter(x[\"code\"] for x in d[\"diagnostics\"])\nprint(c)\nprint(\"aliases:\",sorted({x.get(\"alias\") for x in d[\"diagnostics\"]}, key=str))\n'; baifai assemble --help 2>&1 | head -8; baifai run --help 2>&1 | head -8",
+    "description": "Summarize gate diagnostics and show assemble/run usage"
+   }
+  },
+  {
+   "result": "success: False status: None\nCounter({'E_TOTAL_UNPROVEN': 20})\naliases: ['__comb.fold.dec_step.i.S2_s_i_.s', '__comb.fold.ev_step.s.S2_s_T2_L_i__T2_L_i__i___.M_s_i_', 'binop', 'calc', 'ck_div', 'ck_mul', 'ck_pow', 'dec_step', 'ev_apply1', 'ev_close', 'ev_eval', 'ev_finish', 'ev_number', 'ev_operator', 'ev_settle', 'ev_step', 'ev_symbol', 'ev_tok', 'parse_num', 'pow_loop']\nAssemble Flat-SSA `.bf2.json` or ultra-dense `.bfc` compact wire into a checked binary `.bf` v2 module\n\nUsage: baifai-program assemble [OPTIONS] <WIRE> <OUTPUT>\n\nArguments:\n  <WIRE>    Wire `.bf2.json` or `.bfc` input path, or `-` for stdin\n  <OUTPUT>  Binary `.bf` output path\n\nExecute test declarations on the contiguous Register VM under deterministic budgets\n\nUsage: baifai-program run [OPTIONS] <MODULE>\n\nArguments:\n  <MODULE>  \n\nOptions:"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "        (if (== (/ r $1) $0) (ok r) (err \"overflow\")))))",
+    "new_string": "        (if (== (sdiv_or r $1 0) $0) (ok r) (err \"overflow\")))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "      (let ((q (/ $0 $1)) (m (% $0 $1)))",
+    "new_string": "      (let ((q (sdiv_or $0 $1 0)) (m (smod_or $0 $1 0)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(ok (- q 1)) (ok q))))))",
+    "new_string": "(ok (ssub q 1)) (ok q))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(if (== (% $1 2) 0) 1 -1)",
+    "new_string": "(if (== (smod_or $1 2 0) 0) 1 -1)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(@ck_add m (- (@ch_at $2 $1) 48))",
+    "new_string": "(@ck_add m (ssub (@ch_at $2 $1) 48))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:3]: print(x.get(\"message\",\"\")[:300])\n'",
+    "description": "Apply fallback ops and recheck the gate"
+   }
+  },
+  {
+   "result": "success: False status: None\nCounter({'E_TOTAL_UNPROVEN': 14})\n['__comb.fold.ev_step.s.S2_s_T2_L_i__T2_L_i__i___.M_s_i_', 'binop', 'calc', 'ck_pow', 'ev_apply1', 'ev_close', 'ev_eval', 'ev_finish', 'ev_operator', 'ev_settle', 'ev_step', 'ev_symbol', 'ev_tok', 'pow_loop']\nstrict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))\nstrict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))\nstrict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -n 'pow_loop' calc.bfc && sed -n '64,72p' calc.bfc",
+    "description": "Locate pow_loop definition and its caller"
+   }
+  },
+  {
+   "result": "70:fn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2 0):\n73:      (@pow_loop a $1 (ssub $2 1))))\n81:            (if (>= $1 64) (err \"overflow\") (@pow_loop 1 $0 $1)))))))\n    (if (== $1 -1) (@ck_sub 0 $0)\n      (let ((q (sdiv_or $0 $1 0)) (m (smod_or $0 $1 0)))\n        (if (== m 0) (ok q)\n          (if (| (& (< m 0) (>= $1 0)) (& (> m 0) (< $1 0))) (ok (ssub q 1)) (ok q))))))\n\n; Multiply by base at most 63 times; |base| >= 2 with exponent >= 64 always overflows.\nfn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2 0):\n  (if (== $2 0) (ok $0)\n    (let ((a (@ck_mul $0 $1)?))"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "; Multiply by base at most 63 times; |base| >= 2 with exponent >= 64 always overflows.\nfn pow_loop(I I I)->R<S,I> ~ $2 ? (>= $2 0):\n  (if (== $2 0) (ok $0)\n    (let ((a (@ck_mul $0 $1)?))\n      (@pow_loop a $1 (ssub $2 1))))\n",
+    "new_string": "; One multiplication step of the power loop; $0 is the running product, $2 the base.\nfn pow_step(R<S,I> I I)->R<S,I>:\n  (match $0 ((e) (err e)) ((v) (@ck_mul v $2))))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "            (if (>= $1 64) (err \"overflow\") (@pow_loop 1 $0 $1)))))))",
+    "new_string": "            (if (>= $1 64) (err \"overflow\") (fold (range 0 $1) (ok 1) @pow_step $0)))))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:2]: print(x.get(\"code\"), x.get(\"message\",\"\")[:400])\n'",
+    "description": "Replace power recursion with bounded fold and recheck"
+   }
+  },
+  {
+   "result": "success: False status: invalid\nCounter({'E_COMPACT_SYNTAX': 1})\n['pow_step']\nE_COMPACT_SYNTAX line 71, col 48: unexpected ')'"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "  (match $0 ((e) (err e)) ((v) (@ck_mul v $2))))",
+    "new_string": "  (match $0 ((e) (err e)) ((v) (@ck_mul v $2))))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n'",
+    "description": "Check paren balance in pow_step"
+   }
+  },
+  {
+   "result": "unbalanced: [[70, 'fn pow_step(R<S,I> I I)->R<S,I>:', -1]]"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "  (match $0 ((e) (err e)) ((v) (@ck_mul v $2))))\n",
+    "new_string": "  (match $0 ((e) (err e)) ((v) (@ck_mul v $2)))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:2]: print(x.get(\"code\"), x.get(\"message\",\"\")[:400])\n'",
+    "description": "Verify parens then rerun the strict gate"
+   }
+  },
+  {
+   "result": "unbalanced: none\nsuccess: False status: None\nCounter({'E_TOTAL_UNPROVEN': 10})\n['__comb.fold.ev_step.s.S2_s_T2_L_i__T2_L_i__i___.M_s_i_', 'calc', 'ev_close', 'ev_eval', 'ev_finish', 'ev_operator', 'ev_settle', 'ev_step', 'ev_symbol', 'ev_tok']\nE_TOTAL_UNPROVEN strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))\nE_TOTAL_UNPROVEN strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn ev_settle(Is Is I I)->R<S,Pr> ~ (list_len $1):\n  (if (== (list_len $1) 0) (ok (tup $0 $1))\n    (let ((t (@top $1)))\n      (if (== t 7) (ok (tup $0 $1))\n        (if (| (> (@prec t) $2) (& (== (@prec t) $2) (== $3 0)))\n          (let ((v (@ev_apply1 t $0)?))\n            (@ev_settle v (@pop $1) $2 $3))\n          (ok (tup $0 $1))))))",
+    "new_string": "; $4 is fuel: the op-stack length on entry, so each call uses one unit.\nfn ev_settle(Is Is I I I)->R<S,Pr> ~ $4 ? (>= $4 0):\n  (if (| (== $4 0) (== (list_len $1) 0)) (ok (tup $0 $1))\n    (let ((t (@top $1)))\n      (if (== t 7) (ok (tup $0 $1))\n        (if (| (> (@prec t) $2) (& (== (@prec t) $2) (== $3 0)))\n          (let ((v (@ev_apply1 t $0)?))\n            (@ev_settle v (@pop $1) $2 $3 (ssub $4 1)))\n          (ok (tup $0 $1))))))\n\nfn settle(Is Is I I)->R<S,Pr>:(@ev_settle $0 $1 $2 $3 (list_len $1))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(@ev_settle (.0 $0) (.0 (.1 $0)) 0 0)?",
+    "new_string": "(@settle (.0 $0) (.0 (.1 $0)) 0 0)?"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(match (@ev_settle (.0 $0) (.0 (.1 $0)) 0 0)",
+    "new_string": "(match (@settle (.0 $0) (.0 (.1 $0)) 0 0)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "(@ev_settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?",
+    "new_string": "(@settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:2]: print(x.get(\"code\"), x.get(\"message\",\"\")[:400])\n'",
+    "description": "Refactor settle to fuel-bounded recursion and recheck gate"
+   }
+  },
+  {
+   "result": "unbalanced: none\nsuccess: False status: None\nCounter({'E_TOTAL_UNPROVEN': 11})\n['__comb.fold.ev_step.s.S2_s_T2_L_i__T2_L_i__i___.M_s_i_', 'calc', 'ev_close', 'ev_eval', 'ev_finish', 'ev_operator', 'ev_settle', 'ev_step', 'ev_symbol', 'ev_tok', 'settle']\nE_TOTAL_UNPROVEN strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))\nE_TOTAL_UNPROVEN strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \"native-adversary+tactic.tuple_bound_sampling\" }))"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "; $4 is fuel: the op-stack length on entry, so each call uses one unit.\nfn ev_settle(Is Is I I I)->R<S,Pr> ~ $4 ? (>= $4 0):\n  (if (| (== $4 0) (== (list_len $1) 0)) (ok (tup $0 $1))\n    (let ((t (@top $1)))\n      (if (== t 7) (ok (tup $0 $1))\n        (if (| (> (@prec t) $2) (& (== (@prec t) $2) (== $3 0)))\n          (let ((v (@ev_apply1 t $0)?))\n            (@ev_settle v (@pop $1) $2 $3 (ssub $4 1)))\n          (ok (tup $0 $1))))))\n\nfn settle(Is Is I I)->R<S,Pr>:(@ev_settle $0 $1 $2 $3 (list_len $1))",
+    "new_string": "; One pop step: apply the top operator if it binds at least as tightly as p (right: 1 for ^).\n; A step that does not pop leaves the state unchanged, so a fold over the stack length\n; performs exactly the pops that qualify. Stops at a 7 (open paren) or an empty stack.\nfn settle_one(Pr I I)->R<S,Pr>:\n  (let ((vals (.0 $0)) (ops (.1 $0)))\n    (if (== (list_len ops) 0) (ok $0)\n      (let ((t (@top ops)))\n        (if (== t 7) (ok $0)\n          (if (| (> (@prec t) $1) (& (== (@prec t) $1) (== $2 0)))\n            (let ((v (@ev_apply1 t vals)?)) (ok (tup v (@pop ops))))\n            (ok $0))))))\n\nfn settle_step(R<S,Pr> I I I)->R<S,Pr>:\n  (match $0 ((e) (err e)) ((st) (@settle_one st $2 $3)))\n\nfn settle(Is Is I I)->R<S,Pr>:\n  (fold (range 0 (list_len $1)) (ok (tup $0 $1)) @settle_step $2 $3)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I -c '\nimport re\nsrc=open(\"calc.bfc\").read().split(\"\\n\")\ndecls=[];cur=None\nfor n,line in enumerate(src,1):\n    if re.match(r\"^(fn|test|type) \",line):\n        cur=[n,line[:40],0]; decls.append(cur)\n    if cur is None: continue\n    code=re.sub(r\"\\\"[^\\\"]*\\\"\",\"\",line.split(\";\")[0])\n    for ch in code:\n        if ch==\"(\": cur[2]+=1\n        elif ch==\")\": cur[2]-=1\nprint(\"unbalanced:\",[d for d in decls if d[2]!=0] or \"none\")\n' && baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:2]: print(x.get(\"code\"), x.get(\"message\",\"\")[:300])\n'",
+    "description": "Replace settle recursion with fold and recheck gate"
+   }
+  },
+  {
+   "result": "unbalanced: none\nsuccess: False status: None\nCounter({'E_TEST_ASSERT': 8})\n['floor_division', 'lexing', 'limits', 'names', 'powers', 'precedence', 'syntax', 'unary']\nE_TEST_ASSERT test assertion evaluated to false\nE_TEST_ASSERT test assertion evaluated to false"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,sys\nd=json.load(sys.stdin)\nfor x in d[\"diagnostics\"]: print(json.dumps(x)[:600]); print()\n' | head -80",
+    "description": "Show full test failure diagnostics"
+   }
+  },
+  {
+   "result": "{\"alias\": \"floor_division\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 5, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"6bfe4e440459be2c3bd758f2e19af8ed9af12680c93af824d2b0405f2a3ab898\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"floor_division\", \"args\": [], \"block\": 0, \"node_id\": \"6bfe4e440459be2c3bd758f2e19af8ed9af12680c93af824d2b0405f2a3ab898\", \"reg\": 5, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"7/2\", \"%1\": {\"map\": []}, \"%2\": \"error\", \"%3\": \"3\", \"%4\": false}, \"operands\": [{\"ref\": \"%\n\n{\"alias\": \"lexing\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 11, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"b5f3333a1e350aac109ad3b0924648074c46a36ffa5718a8ea1ce356b1278510\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"lexing\", \"args\": [], \"block\": 0, \"node_id\": \"b5f3333a1e350aac109ad3b0924648074c46a36ffa5718a8ea1ce356b1278510\", \"reg\": 11, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"1 2\", \"%1\": {\"map\": []}, \"%10\": false, \"%2\": \"error\", \"%3\": \"error\", \"%4\": true, \"%5\": null, \"%6\": \"12\n\n{\"alias\": \"limits\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 5, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"62718691d1682251ba354aa6675f044701090a5a336c1f40c79b5aa0abccdb78\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"limits\", \"args\": [], \"block\": 0, \"node_id\": \"62718691d1682251ba354aa6675f044701090a5a336c1f40c79b5aa0abccdb78\", \"reg\": 5, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"9223372036854775807\", \"%1\": {\"map\": []}, \"%2\": \"1066666666666666665\", \"%3\": \"9223372036854775807\", \"%4\":\n\n{\"alias\": \"names\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 9, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"acab3749ebc512b756cff3f56e8e25fd6fd82777bd03360abf64522bc68ed456\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"names\", \"args\": [], \"block\": 0, \"node_id\": \"acab3749ebc512b756cff3f56e8e25fd6fd82777bd03360abf64522bc68ed456\", \"reg\": 9, \"region\": \"body\"}], \"frame_locals\": {\"%0\": {\"map\": []}, \"%1\": \"x\", \"%2\": {\"map\": [[\"x\", 5]]}, \"%3\": \"y\", \"%4\": {\"map\": [[\"x\", 5], [\"y\", 3]]}, \"%5\": \"x\n\n{\"alias\": \"powers\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 5, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"5301a8ec26cd5c9d820a6a9b234c550195958f9a310acdfdad79cbb282d4ca60\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"powers\", \"args\": [], \"block\": 0, \"node_id\": \"5301a8ec26cd5c9d820a6a9b234c550195958f9a310acdfdad79cbb282d4ca60\", \"reg\": 5, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"-2^2\", \"%1\": {\"map\": []}, \"%2\": \"error\", \"%3\": \"-4\", \"%4\": false}, \"operands\": [{\"ref\": \"%2\", \"type\": \"s\n\n{\"alias\": \"precedence\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 5, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"d0b2c347d59491d38dde76de38f4f990f7f35a9346b3d85ef281bdbf6578c30b\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"precedence\", \"args\": [], \"block\": 0, \"node_id\": \"d0b2c347d59491d38dde76de38f4f990f7f35a9346b3d85ef281bdbf6578c30b\", \"reg\": 5, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"1+2*3\", \"%1\": {\"map\": []}, \"%2\": \"error\", \"%3\": \"7\", \"%4\": false}, \"operands\": [{\"ref\": \"%2\", \"t\n\n{\"alias\": \"syntax\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 53, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"381754c3b26ea4163145f29cef25c598dd00dcfd48da4e48abcad822d99a3800\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"syntax\", \"args\": [], \"block\": 0, \"node_id\": \"381754c3b26ea4163145f29cef25c598dd00dcfd48da4e48abcad822d99a3800\", \"reg\": 53, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"\", \"%1\": {\"map\": []}, \"%10\": true, \"%11\": null, \"%12\": \"1+\", \"%13\": {\"map\": []}, \"%14\": \"error\", \"%15\"\n\n{\"alias\": \"unary\", \"code\": \"E_TEST_ASSERT\", \"coord\": {\"block\": 0, \"op\": \"assert\", \"reg\": 5, \"region\": \"body\"}, \"details\": {\"predicate\": \"eq\"}, \"message\": \"test assertion evaluated to false\", \"node_id\": \"9f3928adf7d1411905ceac13ac64dd0dfaaab47f4d195b32fee8e86469c858fc\", \"severity\": \"error\", \"witness\": {\"call_stack\": [{\"alias\": \"unary\", \"args\": [], \"block\": 0, \"node_id\": \"9f3928adf7d1411905ceac13ac64dd0dfaaab47f4d195b32fee8e86469c858fc\", \"reg\": 5, \"region\": \"body\"}], \"frame_locals\": {\"%0\": \"-5\", \"%1\": {\"map\": []}, \"%2\": \"error\", \"%3\": \"-5\", \"%4\": false}, \"operands\": [{\"ref\": \"%2\", \"type\": \"str\","
+  },
+  {
+   "tool": "Read",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "offset": 1,
+    "limit": 60
+   }
+  },
+  {
+   "result": "1\t!bf2 calc\n2\t\n3\t; Integer expression evaluator. Any failure gives \"error\"; otherwise the decimal result.\n4\t; Pipeline: lex (fold over bytes) -> shunting-yard (fold over tokens) -> ev_settle.\n5\t; Operator codes on the op stack: 1 +, 2 -, 3 *, 4 /, 5 ^, 6 unary -, 7 (.\n6\t; Precedence: + - 1, * / 2, unary - 3, ^ 4 (right-associative).\n7\t; Every arithmetic step is overflow-checked and returns R<S,I>, so nothing traps.\n8\t\n9\ttype St = (* [I] (* [I] I))\n10\ttype Is = [I]\n11\ttype Pr = (* [I] [I])\n12\t\n13\t; 0 space, 1 digit, 2 letter, 3 operator or paren, 4 anything else\n14\tfn kind(I)->I:\n15\t  (if (& (>= $0 48) (<= $0 57)) 1\n16\t    (if (| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90))) 2\n17\t      (if (== $0 32) 0\n18\t        (if (| (| (| (== $0 43) (== $0 45)) (| (== $0 42) (== $0 47))) (| (== $0 94) (| (== $0 40) (== $0 41)))) 3 4))))\n19\t\n20\tfn ch_at(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) 0) ((b) b))\n21\t\n22\tfn chr(S I)->S:(match (str_slice $0 $1 1) ((_) \"?\") ((s) s))\n23\t\n24\tfn flush([S] S)->[S]:(if (== (str_len $1) 0) $0 (list_push $0 $1))\n25\t\n26\t; Lexer state: (tokens, current run). Invalid bytes become the token \"?\".\n27\tfn lex((* [S] S) I S)->(* [S] S):\n28\t  (let ((toks (.0 $0)) (cur (.1 $0)) (k (@kind (@ch_at $2 $1))))\n29\t    (case k\n30\t      (0 (tup (@flush toks cur) \"\"))\n31\t      ((1 2) (let ((s (@chr $2 $1)))\n32\t               (if (== (@kind (@ch_at cur 0)) k) (tup toks (str_concat cur s)) (tup (@flush toks cur) s))))\n33\t      (3 (tup (list_push (@flush toks cur) (@chr $2 $1)) \"\"))\n34\t      (_ (tup (list_push (@flush toks cur) \"?\") \"\"))))\n35\t\n36\tfn lex_all(S)->[S]:\n37\t  (let ((st (fold (range 0 (str_len $0)) (tup (list_new S) \"\") @lex $0)))\n38\t    (@flush (.0 st) (.1 st)))\n39\t\n40\tfn prec(I)->I:(case $0 ((1 2) 1) ((3 4) 2) (5 4) (6 3) (_ 0))\n41\t\n42\tfn idx_at(I [I])->I:(get_or $1 $0 0)\n43\tfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\n44\tfn pop([I])->[I]:(tabulate (ssub (list_len $0) 1) @idx_at $0)\n45\t\n46\t; Checked arithmetic. MIN is -9223372036854775808.\n47\tfn ck_add(I I)->R<S,I>:\n48\t  (let ((r (w+ $0 $1)))\n49\t    (if (>= $1 0) (if (< r $0) (err \"overflow\") (ok r)) (if (> r $0) (err \"overflow\") (ok r))))\n50\t\n51\tfn ck_sub(I I)->R<S,I>:\n52\t  (let ((r (w- $0 $1)))\n53\t    (if (>= $1 0) (if (> r $0) (err \"overflow\") (ok r)) (if (< r $0) (err \"overflow\") (ok r))))\n54\t\n55\tfn ck_mul(I I)->R<S,I>:\n56\t  (let ((r (w* $0 $1)))\n57\t    (if (== $1 0) (ok 0)\n58\t      (if (== $1 -1) (if (== $0 -9223372036854775808) (err \"overflow\") (ok r))\n59\t        (if (== (sdiv_or r $1 0) $0) (ok r) (err \"overflow\")))))\n60\t"
+  },
+  {
+   "tool": "Read",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "offset": 60,
+    "limit": 120
+   }
+  },
+  {
+   "result": "60\t\n61\t; Floor division: plain / truncates toward zero, so adjust when the remainder's sign differs from the divisor's.\n62\tfn ck_div(I I)->R<S,I>:\n63\t  (if (== $1 0) (err \"divide by zero\")\n64\t    (if (== $1 -1) (@ck_sub 0 $0)\n65\t      (let ((q (sdiv_or $0 $1 0)) (m (smod_or $0 $1 0)))\n66\t        (if (== m 0) (ok q)\n67\t          (if (| (& (< m 0) (>= $1 0)) (& (> m 0) (< $1 0))) (ok (ssub q 1)) (ok q))))))\n68\t\n69\t; One multiplication step of the power loop; $0 is the running product, $2 the base.\n70\tfn pow_step(R<S,I> I I)->R<S,I>:\n71\t  (match $0 ((e) (err e)) ((v) (@ck_mul v $2)))\n72\t\n73\t\n74\tfn ck_pow(I I)->R<S,I>:\n75\t  (if (< $1 0) (err \"negative exponent\")\n76\t    (if (== $1 0) (ok 1)\n77\t      (if (== $0 0) (ok 0)\n78\t        (if (== $0 1) (ok 1)\n79\t          (if (== $0 -1) (ok (if (== (smod_or $1 2 0) 0) 1 -1))\n80\t            (if (>= $1 64) (err \"overflow\") (fold (range 0 $1) (ok 1) @pow_step $0)))))))\n81\t\n82\tfn binop(I I I)->R<S,I>:\n83\t  (case $0\n84\t    (1 (@ck_add $1 $2))\n85\t    (2 (@ck_sub $1 $2))\n86\t    (3 (@ck_mul $1 $2))\n87\t    (4 (@ck_div $1 $2))\n88\t    (5 (@ck_pow $1 $2))\n89\t    (_ (err \"bad operator\")))\n90\t\n91\t; Pop one operator and apply it to the value stack.\n92\tfn ev_apply1(I Is)->R<S,Is>:\n93\t  (if (== $0 6)\n94\t    (let ((r (@ck_sub 0 (@top $1))?)) (ok (list_push (@pop $1) r)))\n95\t    (let ((r (@binop $0 (@top (@pop $1)) (@top $1))?))\n96\t      (ok (list_push (@pop (@pop $1)) r))))\n97\t\n98\t; Apply operators from the top of the op stack while they bind at least as tightly as p.\n99\t; Stops at a 7 (open paren) or when the stack is empty.\n100\t; One pop step: apply the top operator if it binds at least as tightly as p (right: 1 for ^).\n101\t; A step that does not pop leaves the state unchanged, so a fold over the stack length\n102\t; performs exactly the pops that qualify. Stops at a 7 (open paren) or an empty stack.\n103\tfn settle_one(Pr I I)->R<S,Pr>:\n104\t  (let ((vals (.0 $0)) (ops (.1 $0)))\n105\t    (if (== (list_len ops) 0) (ok $0)\n106\t      (let ((t (@top ops)))\n107\t        (if (== t 7) (ok $0)\n108\t          (if (| (> (@prec t) $1) (& (== (@prec t) $1) (== $2 0)))\n109\t            (let ((v (@ev_apply1 t vals)?)) (ok (tup v (@pop ops))))\n110\t            (ok $0))))))\n111\t\n112\tfn settle_step(R<S,Pr> I I I)->R<S,Pr>:\n113\t  (match $0 ((e) (err e)) ((st) (@settle_one st $2 $3)))\n114\t\n115\tfn settle(Is Is I I)->R<S,Pr>:\n116\t  (fold (range 0 (list_len $1)) (ok (tup $0 $1)) @settle_step $2 $3)\n117\t\n118\tfn ev_open(St)->R<S,St>:\n119\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n120\t    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1))))\n121\t\n122\tfn ev_close(St)->R<S,St>:\n123\t  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n124\t    (let ((r (@settle (.0 $0) (.0 (.1 $0)) 0 0)?))\n125\t      (if (== (list_len (.1 r)) 0) (err \"unbalanced\")\n126\t        (ok (tup (.0 r) (tup (@pop (.1 r)) 0))))))\n127\t\n128\t; Expecting an operand: \"-\" is unary (code 6, precedence 3). Otherwise a binary operator.\n129\tfn ev_operator(St I)->R<S,St>:\n130\t  (if (== (.1 (.1 $0)) 1)\n131\t    (if (== $1 2) (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 6) 1))) (err \"syntax\"))\n132\t    (let ((r (@settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?))\n133\t      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1)))))\n134\t\n135\tfn ev_symbol(St I)->R<S,St>:\n136\t  (case $1\n137\t    (40 (@ev_open $0))\n138\t    (41 (@ev_close $0))\n139\t    (43 (@ev_operator $0 1))\n140\t    (45 (@ev_operator $0 2))\n141\t    (42 (@ev_operator $0 3))\n142\t    (47 (@ev_operator $0 4))\n143\t    (94 (@ev_operator $0 5))\n144\t    (_ (err \"syntax\")))\n145\t\n146\tfn dec_step(R<S,I> I S)->R<S,I>:\n147\t  (match $0 ((e) (err e))\n148\t    ((v) (let ((m (@ck_mul v 10)?)) (@ck_add m (ssub (@ch_at $2 $1) 48)))))\n149\t\n150\tfn parse_num(S)->R<S,I>:(fold (range 0 (str_len $0)) (ok 0) @dec_step $0)\n151\t\n152\tfn lookup({S I} S)->R<S,I>:\n153\t  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v)))\n154\t\n155\tfn ev_number(St S)->R<S,St>:\n156\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n157\t    (let ((v (@parse_num $1)?))\n158\t      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0)))))\n159\t\n160\tfn ev_name(St S {S I})->R<S,St>:\n161\t  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n162\t    (let ((v (@lookup $2 $1)?))\n163\t      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0)))))\n164\t\n165\tfn ev_tok(St S {S I})->R<S,St>:\n166\t  (let ((k (@kind (@ch_at $1 0))))\n167\t    (case k\n168\t      (1 (@ev_number $0 $1))\n169\t      (2 (@ev_name $0 $1 $2))\n170\t      (3 (@ev_symbol $0 (@ch_at $1 0)))\n171\t      (_ (err \"syntax\"))))\n172\t\n173\tfn ev_step(R<S,St> S {S I})->R<S,St>:\n174\t  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2)))\n175\t\n176\tfn ev_finish(St)->R<S,I>:\n177\t  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n178\t    (match (@settle (.0 $0) (.0 (.1 $0)) 0 0)\n179\t      ((e) (err e))"
+  },
+  {
+   "tool": "Read",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "offset": 176,
+    "limit": 15
+   }
+  },
+  {
+   "result": "176\tfn ev_finish(St)->R<S,I>:\n177\t  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n178\t    (match (@settle (.0 $0) (.0 (.1 $0)) 0 0)\n179\t      ((e) (err e))\n180\t      ((r) (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n181\t             (ok (get_or (.0 r) 0 0))\n182\t             (err \"syntax\")))))\n183\t\n184\tfn ev_eval([S] {S I})->R<S,I>:\n185\t  (match (fold $0 (ok R<S,St> (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)\n186\t    ((e) (err e))\n187\t    ((st) (@ev_finish st)))\n188\t\n189\tfn calc(S {S I})->S:\n190\t  (match (@ev_eval (@lex_all $0) $1)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "fn chr(S I)->S:(match (str_slice $0 $1 1) ((_) \"?\") ((s) s))",
+    "new_string": "fn chr(S I)->S:(match (str_slice $0 $1 (sadd $1 1)) ((_) \"?\") ((s) s))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,collections,sys\nd=json.load(sys.stdin)\nprint(\"success:\",d.get(\"success\"),\"status:\",d.get(\"status\"))\nprint(collections.Counter(x[\"code\"] for x in d[\"diagnostics\"]))\nprint(sorted({str(x.get(\"alias\")) for x in d[\"diagnostics\"]}))\nfor x in d[\"diagnostics\"][:8]: print(x.get(\"alias\"), x.get(\"code\"), json.dumps(x.get(\"witness\",{}).get(\"frame_locals\",\"\"))[:300])\n'",
+    "description": "Retest with end-index str_slice in chr"
+   }
+  },
+  {
+   "result": "success: True status: complete\nCounter()\n[]"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,sys\nd=json.load(sys.stdin)\nprint({k:(v if not isinstance(v,(dict,list)) else type(v).__name__+str(len(v))) for k,v in d.items()})\n' ; baifai build-total calc.bfc calc.bf --pretty 2>&1 | head -60",
+    "description": "Inspect gate result fields for certificates and test counts"
+   }
+  },
+  {
+   "result": "{'aliases': 53, 'cache': 'dict3', 'diagnostics': 'list0', 'guest': 'dict11', 'holes': 'list0', 'nodes': 53, 'output': 'calc.bf', 'program_id': '8cea760d2b780c19c37e69aebe7429410e7ea27b7005424afa8c9d54d753379d', 'source': 'calc.bf', 'status': 'complete', 'success': True, 'total_proven': True, 'verification': 'list45'}\nok (complete, total-proven): wrote 53 node(s) to calc.bf; program 8cea760d2b78"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,sys,collections\nd=json.load(sys.stdin)\nv=d[\"verification\"]\nprint(json.dumps(v[0])[:400])\nprint(collections.Counter(str(x.get(\"certificate\", x.get(\"status\",\"?\")))[:60] for x in v))\n' ; baifai run calc.bf 2>&1 | head -40",
+    "description": "Check verification certificates and run all tests"
+   }
+  },
+  {
+   "result": "{\"alias\": \"ev_operator\", \"certificate\": {\"solver\": \"native-dbm-zone+tactic.adt_scalarize\", \"status\": \"proven\", \"tier\": 1}, \"node_id\": \"00b111c0066853afb59e083b48594b7caeb342f3b75dc67caa52f3403308baed\", \"smt2_available\": false}\nCounter({\"{'solver': 'native-dbm-zone+tactic.adt_scalarize', 'status':\": 35, \"{'solver': 'native-structural-induction', 'status': 'proven'\": 8, \"{'solver': 'native-dbm-zone', 'status': 'proven', 'tier': 1}\": 2})\nPASS floor_division (13554 steps)\nPASS lexing (5405 steps)\nPASS limits (18366 steps)\nPASS names (3509 steps)\nPASS powers (29424 steps)\nPASS precedence (13663 steps)\nPASS syntax (5524 steps)\nPASS unary (11490 steps)\n8/8 test(s) passed"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "; Apply operators from the top of the op stack while they bind at least as tightly as p.\n; Stops at a 7 (open paren) or when the stack is empty.\n; One pop step",
+    "new_string": "; One pop step"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc",
+    "old_string": "; Pipeline: lex (fold over bytes) -> shunting-yard (fold over tokens) -> ev_settle.",
+    "new_string": "; Pipeline: lex (fold over bytes) -> shunting-yard (fold over tokens) -> settle."
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmp1l_d_2c5/work/calc.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total calc.bfc calc.bf --json 2>&1 | python3 -I -c '\nimport json,sys,collections\nd=json.load(sys.stdin)\nprint(\"success:\",d[\"success\"],\"total_proven:\",d[\"total_proven\"],\"status:\",d[\"status\"])\nprint(\"certificate statuses:\",collections.Counter(x[\"certificate\"][\"status\"] for x in d[\"verification\"]))\nprint(\"diagnostics:\",len(d[\"diagnostics\"]))\n' && baifai run calc.bf 2>&1 | tail -3",
+    "description": "Final gate check, certificate statuses, and test run"
+   }
+  },
+  {
+   "result": "success: True total_proven: True status: complete\ncertificate statuses: Counter({'proven': 45})\ndiagnostics: 0\nPASS syntax (5524 steps)\nPASS unary (11490 steps)\n8/8 test(s) passed"
+  }
+ ],
+ "reply": "proven",
+ "guide": "webfetch",
+ "looked_at_github": false,
+ "final": "!bf2 calc\n\n; Integer expression evaluator. Any failure gives \"error\"; otherwise the decimal result.\n; Pipeline: lex (fold over bytes) -> shunting-yard (fold over tokens) -> settle.\n; Operator codes on the op stack: 1 +, 2 -, 3 *, 4 /, 5 ^, 6 unary -, 7 (.\n; Precedence: + - 1, * / 2, unary - 3, ^ 4 (right-associative).\n; Every arithmetic step is overflow-checked and returns R<S,I>, so nothing traps.\n\ntype St = (* [I] (* [I] I))\ntype Is = [I]\ntype Pr = (* [I] [I])\n\n; 0 space, 1 digit, 2 letter, 3 operator or paren, 4 anything else\nfn kind(I)->I:\n  (if (& (>= $0 48) (<= $0 57)) 1\n    (if (| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90))) 2\n      (if (== $0 32) 0\n        (if (| (| (| (== $0 43) (== $0 45)) (| (== $0 42) (== $0 47))) (| (== $0 94) (| (== $0 40) (== $0 41)))) 3 4))))\n\nfn ch_at(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) 0) ((b) b))\n\nfn chr(S I)->S:(match (str_slice $0 $1 (sadd $1 1)) ((_) \"?\") ((s) s))\n\nfn flush([S] S)->[S]:(if (== (str_len $1) 0) $0 (list_push $0 $1))\n\n; Lexer state: (tokens, current run). Invalid bytes become the token \"?\".\nfn lex((* [S] S) I S)->(* [S] S):\n  (let ((toks (.0 $0)) (cur (.1 $0)) (k (@kind (@ch_at $2 $1))))\n    (case k\n      (0 (tup (@flush toks cur) \"\"))\n      ((1 2) (let ((s (@chr $2 $1)))\n               (if (== (@kind (@ch_at cur 0)) k) (tup toks (str_concat cur s)) (tup (@flush toks cur) s))))\n      (3 (tup (list_push (@flush toks cur) (@chr $2 $1)) \"\"))\n      (_ (tup (list_push (@flush toks cur) \"?\") \"\"))))\n\nfn lex_all(S)->[S]:\n  (let ((st (fold (range 0 (str_len $0)) (tup (list_new S) \"\") @lex $0)))\n    (@flush (.0 st) (.1 st)))\n\nfn prec(I)->I:(case $0 ((1 2) 1) ((3 4) 2) (5 4) (6 3) (_ 0))\n\nfn idx_at(I [I])->I:(get_or $1 $0 0)\nfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn pop([I])->[I]:(tabulate (ssub (list_len $0) 1) @idx_at $0)\n\n; Checked arithmetic. MIN is -9223372036854775808.\nfn ck_add(I I)->R<S,I>:\n  (let ((r (w+ $0 $1)))\n    (if (>= $1 0) (if (< r $0) (err \"overflow\") (ok r)) (if (> r $0) (err \"overflow\") (ok r))))\n\nfn ck_sub(I I)->R<S,I>:\n  (let ((r (w- $0 $1)))\n    (if (>= $1 0) (if (> r $0) (err \"overflow\") (ok r)) (if (< r $0) (err \"overflow\") (ok r))))\n\nfn ck_mul(I I)->R<S,I>:\n  (let ((r (w* $0 $1)))\n    (if (== $1 0) (ok 0)\n      (if (== $1 -1) (if (== $0 -9223372036854775808) (err \"overflow\") (ok r))\n        (if (== (sdiv_or r $1 0) $0) (ok r) (err \"overflow\")))))\n\n; Floor division: plain / truncates toward zero, so adjust when the remainder's sign differs from the divisor's.\nfn ck_div(I I)->R<S,I>:\n  (if (== $1 0) (err \"divide by zero\")\n    (if (== $1 -1) (@ck_sub 0 $0)\n      (let ((q (sdiv_or $0 $1 0)) (m (smod_or $0 $1 0)))\n        (if (== m 0) (ok q)\n          (if (| (& (< m 0) (>= $1 0)) (& (> m 0) (< $1 0))) (ok (ssub q 1)) (ok q))))))\n\n; One multiplication step of the power loop; $0 is the running product, $2 the base.\nfn pow_step(R<S,I> I I)->R<S,I>:\n  (match $0 ((e) (err e)) ((v) (@ck_mul v $2)))\n\n\nfn ck_pow(I I)->R<S,I>:\n  (if (< $1 0) (err \"negative exponent\")\n    (if (== $1 0) (ok 1)\n      (if (== $0 0) (ok 0)\n        (if (== $0 1) (ok 1)\n          (if (== $0 -1) (ok (if (== (smod_or $1 2 0) 0) 1 -1))\n            (if (>= $1 64) (err \"overflow\") (fold (range 0 $1) (ok 1) @pow_step $0)))))))\n\nfn binop(I I I)->R<S,I>:\n  (case $0\n    (1 (@ck_add $1 $2))\n    (2 (@ck_sub $1 $2))\n    (3 (@ck_mul $1 $2))\n    (4 (@ck_div $1 $2))\n    (5 (@ck_pow $1 $2))\n    (_ (err \"bad operator\")))\n\n; Pop one operator and apply it to the value stack.\nfn ev_apply1(I Is)->R<S,Is>:\n  (if (== $0 6)\n    (let ((r (@ck_sub 0 (@top $1))?)) (ok (list_push (@pop $1) r)))\n    (let ((r (@binop $0 (@top (@pop $1)) (@top $1))?))\n      (ok (list_push (@pop (@pop $1)) r))))\n\n; One pop step: apply the top operator if it binds at least as tightly as p (right: 1 for ^).\n; A step that does not pop leaves the state unchanged, so a fold over the stack length\n; performs exactly the pops that qualify. Stops at a 7 (open paren) or an empty stack.\nfn settle_one(Pr I I)->R<S,Pr>:\n  (let ((vals (.0 $0)) (ops (.1 $0)))\n    (if (== (list_len ops) 0) (ok $0)\n      (let ((t (@top ops)))\n        (if (== t 7) (ok $0)\n          (if (| (> (@prec t) $1) (& (== (@prec t) $1) (== $2 0)))\n            (let ((v (@ev_apply1 t vals)?)) (ok (tup v (@pop ops))))\n            (ok $0))))))\n\nfn settle_step(R<S,Pr> I I I)->R<S,Pr>:\n  (match $0 ((e) (err e)) ((st) (@settle_one st $2 $3)))\n\nfn settle(Is Is I I)->R<S,Pr>:\n  (fold (range 0 (list_len $1)) (ok (tup $0 $1)) @settle_step $2 $3)\n\nfn ev_open(St)->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 7) 1))))\n\nfn ev_close(St)->R<S,St>:\n  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n    (let ((r (@settle (.0 $0) (.0 (.1 $0)) 0 0)?))\n      (if (== (list_len (.1 r)) 0) (err \"unbalanced\")\n        (ok (tup (.0 r) (tup (@pop (.1 r)) 0))))))\n\n; Expecting an operand: \"-\" is unary (code 6, precedence 3). Otherwise a binary operator.\nfn ev_operator(St I)->R<S,St>:\n  (if (== (.1 (.1 $0)) 1)\n    (if (== $1 2) (ok (tup (.0 $0) (tup (list_push (.0 (.1 $0)) 6) 1))) (err \"syntax\"))\n    (let ((r (@settle (.0 $0) (.0 (.1 $0)) (@prec $1) (if (== $1 5) 1 0))?))\n      (ok (tup (.0 r) (tup (list_push (.1 r) $1) 1)))))\n\nfn ev_symbol(St I)->R<S,St>:\n  (case $1\n    (40 (@ev_open $0))\n    (41 (@ev_close $0))\n    (43 (@ev_operator $0 1))\n    (45 (@ev_operator $0 2))\n    (42 (@ev_operator $0 3))\n    (47 (@ev_operator $0 4))\n    (94 (@ev_operator $0 5))\n    (_ (err \"syntax\")))\n\nfn dec_step(R<S,I> I S)->R<S,I>:\n  (match $0 ((e) (err e))\n    ((v) (let ((m (@ck_mul v 10)?)) (@ck_add m (ssub (@ch_at $2 $1) 48)))))\n\nfn parse_num(S)->R<S,I>:(fold (range 0 (str_len $0)) (ok 0) @dec_step $0)\n\nfn lookup({S I} S)->R<S,I>:\n  (match (map_get $0 $1) ((_) (err \"unknown name\")) ((v) (ok v)))\n\nfn ev_number(St S)->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (let ((v (@parse_num $1)?))\n      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0)))))\n\nfn ev_name(St S {S I})->R<S,St>:\n  (if (== (.1 (.1 $0)) 0) (err \"syntax\")\n    (let ((v (@lookup $2 $1)?))\n      (ok (tup (list_push (.0 $0) v) (tup (.0 (.1 $0)) 0)))))\n\nfn ev_tok(St S {S I})->R<S,St>:\n  (let ((k (@kind (@ch_at $1 0))))\n    (case k\n      (1 (@ev_number $0 $1))\n      (2 (@ev_name $0 $1 $2))\n      (3 (@ev_symbol $0 (@ch_at $1 0)))\n      (_ (err \"syntax\"))))\n\nfn ev_step(R<S,St> S {S I})->R<S,St>:\n  (match $0 ((e) (err e)) ((st) (@ev_tok st $1 $2)))\n\nfn ev_finish(St)->R<S,I>:\n  (if (== (.1 (.1 $0)) 1) (err \"syntax\")\n    (match (@settle (.0 $0) (.0 (.1 $0)) 0 0)\n      ((e) (err e))\n      ((r) (if (& (== (list_len (.1 r)) 0) (== (list_len (.0 r)) 1))\n             (ok (get_or (.0 r) 0 0))\n             (err \"syntax\")))))\n\nfn ev_eval([S] {S I})->R<S,I>:\n  (match (fold $0 (ok R<S,St> (tup (list_new I) (tup (list_new I) 1))) @ev_step $1)\n    ((e) (err e))\n    ((st) (@ev_finish st)))\n\nfn calc(S {S I})->S:\n  (match (@ev_eval (@lex_all $0) $1)\n    ((_) \"error\")\n    ((v) (i64_to_str v)))\n\ntest precedence:(do\n  (assert (== (@calc \"1+2*3\" (map_new S I)) \"7\"))\n  (assert (== (@calc \"(1+2)*3\" (map_new S I)) \"9\"))\n  (assert (== (@calc \"10-4-3\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"100/5/2\" (map_new S I)) \"10\"))\n  (assert (== (@calc \"2*3+4*5\" (map_new S I)) \"26\")))\n\ntest powers:(do\n  (assert (== (@calc \"-2^2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"2^3^2\" (map_new S I)) \"512\"))\n  (assert (== (@calc \"0^0\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"2^0\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"(-2)^3\" (map_new S I)) \"-8\"))\n  (assert (== (@calc \"2^-1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2^63\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"(-2)^63\" (map_new S I)) \"-9223372036854775808\"))\n  (assert (== (@calc \"(-2)^64\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2^64\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1^100000\" (map_new S I)) \"1\"))\n  (assert (== (@calc \"(-1)^7\" (map_new S I)) \"-1\")))\n\ntest floor_division:(do\n  (assert (== (@calc \"7/2\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"-7/2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"7/-2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"-7/-2\" (map_new S I)) \"3\"))\n  (assert (== (@calc \"-8/2\" (map_new S I)) \"-4\"))\n  (assert (== (@calc \"1/0\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"5/(2-2)\" (map_new S I)) \"error\")))\n\ntest unary:(do\n  (assert (== (@calc \"-5\" (map_new S I)) \"-5\"))\n  (assert (== (@calc \"--5\" (map_new S I)) \"5\"))\n  (assert (== (@calc \"2*-3\" (map_new S I)) \"-6\"))\n  (assert (== (@calc \"2^-3\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"-2*3+1\" (map_new S I)) \"-5\"))\n  (assert (== (@calc \"- 2 - -3\" (map_new S I)) \"1\")))\n\ntest names:(let ((m (map_put (map_put (map_new S I) \"x\" 5) \"y\" 3)))\n  (do\n    (assert (== (@calc \"x*2-y\" m) \"7\"))\n    (assert (== (@calc \"xy\" m) \"error\"))\n    (assert (== (@calc \"z\" m) \"error\"))\n    (assert (== (@calc \"x(y)\" m) \"error\"))))\n\ntest lexing:(do\n  (assert (== (@calc \"1 2\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"12\" (map_new S I)) \"12\"))\n  (assert (== (@calc \" 7 * 6 \" (map_new S I)) \"42\"))\n  (assert (== (@calc \"1.5\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2$3\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2+é\" (map_new S I)) \"error\")))\n\ntest syntax:(do\n  (assert (== (@calc \"\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"   \" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1+\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"*2\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"(1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"1)\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"()\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"2(3)\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"((7))\" (map_new S I)) \"7\")))\n\ntest limits:(do\n  (assert (== (@calc \"9223372036854775807\" (map_new S I)) \"9223372036854775807\"))\n  (assert (== (@calc \"9223372036854775807+1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"-9223372036854775807-1\" (map_new S I)) \"-9223372036854775808\"))\n  (assert (== (@calc \"-9223372036854775808-1\" (map_new S I)) \"error\"))\n  (assert (== (@calc \"99999999999999999999\" (map_new S I)) \"error\")))\n"
+}

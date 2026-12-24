@@ -12,6 +12,20 @@ Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 
 
 **To read or write BAIFAI code, start with the [language guide](docs/GUIDE.md).** It covers the whole compact language, and `make guide` checks every program in it. It is also [on the web](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
+**To use BAIFAI in your own project, give your agent the [skill](plugins/baifai/skills/baifai/SKILL.md).** It sends the agent to the guide before it writes a line, and says what a proof covers. In Claude Code:
+
+```text
+/plugin install baifai --marketplace tommac/baifai
+```
+
+For another agent that reads `SKILL.md`, copy the folder `plugins/baifai/skills/baifai` to where it looks for skills, often `.agents/skills/`. For one that reads only `AGENTS.md`, add this to yours:
+
+```text
+This project has BAIFAI code (`.bfc`, `.bfp`). Before you read or write it, read the language guide: run `baifai guide` alone, so that it isn't cut off. If there is no such command, save https://baifai.dev/docs/guide.txt to a file with curl and read the file. Check it with `baifai build-total FILE.bfc FILE.bf --json`.
+```
+
+This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't copy it.
+
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.

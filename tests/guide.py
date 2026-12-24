@@ -3,6 +3,8 @@
     guide.py            compile and run every program in the guide, and look for operators it leaves out
     guide.py --live     compare the committed guide with what baifai.dev gives a reader on the web and over MCP
 
+The first also checks the two ways to the guide: `baifai guide` (toolchain/guide.bfc) and the skill in plugins/baifai.
+
 A block marked bfc or bfp has to pass the strict gate and its own tests. A block marked "refuse CODE" has to be
 refused with that code. One marked "tested" has to pass its tests without a proof; when the gate learns to prove it,
 this check asks for the mark to go. All use the guest compiler named by BAIFAI_COMPILER, or target/baifai/rebuilt.bf.
@@ -14,12 +16,18 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/GUIDE.md"
 CLI = ROOT / "target/release/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SITE = "https://baifai.dev"
+COMMAND = ROOT / "toolchain/guide.bfc"
+SKILL = ROOT / "plugins/baifai/skills/baifai/SKILL.md"
+# Claude Code shows an agent 30,000 characters of what a command prints and puts the rest in a file.
+SHOWN = 29_500
+COMMANDS = ("assemble", "build-total", "run")
 # Second names for an operator. The guide shows the first name in a program.
 SAME = {
     "add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "wadd": "w+", "wsub": "w-", "wmul": "w*",
@@ -89,12 +97,16 @@ def codes(result):
 def check():
     text = GUIDE.read_text()
     problems, shown, passed, unproven, refused, tests = [], set(), 0, 0, 0, 0
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
+        first = {}
+        for line, kind, code, source in blocks(text):
+            path = Path(folder) / f"block{line}.{kind}"
+            path.write_text(source)
+            first[line] = pool.submit(baifai, "build-total", path, path.with_suffix(".bf"), "--no-cache")
         for line, kind, code, source in blocks(text):
             here = f"docs/GUIDE.md:{line}"
             path = Path(folder) / f"block{line}.{kind}"
-            path.write_text(source)
-            built = baifai("build-total", path, path.with_suffix(".bf"), "--no-cache")
+            built = first[line].result()
             if code == "tested":
                 if built["success"] or codes(built) - {"E_TOTAL_UNPROVEN", "E_TOTAL_DIVERGE_FORBIDDEN"}:
                     problems.append(f"{here}: marked as tested, but the gate says "
@@ -146,6 +158,56 @@ def check():
           f"all {len(operators() - SKIP)} operator names covered")
 
 
+def command(questions):
+    """What `baifai guide NAMES` prints for each question, computed by the module that the command links: (is it an answer?, text)."""
+    source = COMMAND.read_text().replace("@GUIDE@", GUIDE.read_bytes().hex())
+    for i, names in enumerate(questions):
+        ask = "(list S " + " ".join(json.dumps(n) for n in names) + ")" if names else "(list_new S)"
+        source += f'\ntest shown_{i} eff(io.out):(match (@guide_command {ask}) ((e) (emit (tup false e))) ((s) (emit (tup true s))))\n'
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "guide.bfc"
+        path.write_text(source)
+        built = baifai("build-total", path, path.with_suffix(".bf"), "--no-cache")
+        if not built["success"]:
+            raise SystemExit(f"toolchain/guide.bfc: {built['diagnostics'][0]['code']}: {built['diagnostics'][0]['message']}")
+        ran = baifai("run", path.with_suffix(".bf"), "--allow-io", "--no-cache", "--max-steps", "100000000")
+    if not ran["success"]:
+        raise SystemExit(f"toolchain/guide.bfc: its tests fail: {json.dumps(ran)[:600]}")
+    shown = {t["name"]: t.get("output") for t in ran["tests"]}
+    return {tuple(names): json.loads(shown[f"shown_{i}"])["tuple"] for i, names in enumerate(questions)}
+
+
+def check_ways():
+    """`baifai guide` must give everything, in pieces an agent sees whole, and the skill must say only what is so."""
+    text, skill, problems = GUIDE.read_text(), SKILL.read_text(), []
+    titles = re.findall(r"^## (.*)$", text, re.M)
+    section = {t: "## " + t + rest for t, rest in zip(titles, re.split(r"^## .*$", text, flags=re.M)[1:])}
+    named = {tuple(m.split()) for m in re.findall(r"`baifai guide ([^`]+)`", skill)}
+    # Every section by the first word of its title, whether or not the usual answer has it.
+    answers = command([(), ("all",), *sorted(named | {(t.split()[0].strip(":,"),) for t in titles})])
+    fine, usual = answers.pop(())
+    left_out = [t for t in titles if section[t] not in usual]
+    if not fine or len(usual) > SHOWN:
+        problems.append(f"`baifai guide` prints {len(usual)} characters, and an agent sees at most {SHOWN} at once: "
+                        "name another section in guide_rare")
+    for title in left_out:
+        if f"\n  {title}\n" not in usual:
+            problems.append(f"`baifai guide` leaves out the section '{title}' without saying so")
+    if answers.pop(("all",)) != [True, text]:
+        problems.append("`baifai guide all` is not docs/GUIDE.md")
+    for names, (fine, part) in answers.items():
+        if not fine or not any(part.startswith(section[t]) for t in titles):
+            problems.append(f"`baifai guide {' '.join(names)}` finds no section")
+    head = re.match(r"---\nname: (.*)\ndescription: (.*)\n---\n", skill)
+    if not head or head[1] != SKILL.parent.name or len(head[2]) > 1024:
+        problems.append("the skill needs a name like its folder and a description of at most 1,024 characters")
+    if missing := [c for c in re.findall(r"`baifai ([a-z-]+)", skill) if c != "guide" and c not in COMMANDS]:
+        problems.append(f"the skill names commands that baifai doesn't have: {', '.join(missing)}")
+    if problems:
+        raise SystemExit("The ways to the guide are wrong:\n  " + "\n  ".join(problems))
+    print(f"baifai guide: {len(usual)} characters at once, {len(left_out)} sections by name; the skill agrees")
+
+
 def fetch(path, body=None):
     # curl, because the server speaks only TLS 1.3 and the Python that comes with macOS does not.
     command = ["curl", "-sS", "--fail", "--max-time", "60", "-A", "baifai-guide-check",
@@ -184,4 +246,10 @@ def live():
 
 
 if __name__ == "__main__":
-    live() if sys.argv[1:] == ["--live"] else check()
+    if sys.argv[1:] == ["--live"]:
+        live()
+    else:
+        with ThreadPoolExecutor(1) as beside:
+            ways = beside.submit(check_ways)
+            check()
+            ways.result()

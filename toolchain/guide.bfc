@@ -1,0 +1,73 @@
+!bf2 guide
+; `baifai guide [SECTION ...]`: the language guide that belongs to this compiler, docs/GUIDE.md, which the Makefile puts in place of @GUIDE@.
+; Every name starts with guide_, because toolchain/driver.bfc links this module into the command. Without a section it leaves out the sections in `rare` and says so: an agent's shell shows about 30,000 characters, and the whole guide is longer.
+
+fn guide_push([I] I)->[I]:(list_push $0 $1)
+fn guide_byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 10) ((c) c))
+fn guide_cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
+fn guide_before(I)->I:(ssub $0 1)
+fn guide_after(I I)->I:(sadd $0 $1)
+fn guide_length(Bytes)->I:(bytes_len $0)
+; the start of the text and of every line that begins with "## "
+fn guide_mark([I] I Bytes)->[I]:
+  (if (& (== (@guide_byte $2 (@guide_before $1)) 10) (== (@guide_cut $2 $1 (@guide_after $1 3)) "## ")) (@guide_push $0 $1) $0)
+fn guide_marks(Bytes)->[I]:(fold (range 0 (@guide_length $0)) (list I 0) @guide_mark $0)
+fn guide_part([S] I Bytes [I])->[S]:
+  (list_push $0 (@guide_cut $2 (get_or $3 $1 0) (get_or $3 (@guide_after $1 1) (@guide_length $2))))
+; the text before the first section, then every section with its heading
+fn guide_parts(S)->[S]:
+  (let ((b (str_to_bytes $0)) (m (@guide_marks b))) (fold (range 0 (list_len m)) (list_new S) @guide_part b m))
+
+fn guide_line_step((* I B) I Bytes)->(* I B):(if (| (.1 $0) (== (@guide_byte $2 $1) 10)) (tup (.0 $0) true) (tup $1 false))
+; the heading of a section without "## "
+fn guide_title(S)->S:
+  (let ((b (str_to_bytes $0)) (e (fold (range 0 (@guide_length b)) (tup 0 false) @guide_line_step b)))
+    (@guide_cut b 3 (@guide_after (.0 e) 1)))
+
+fn guide_lower_step([I] I Bytes)->[I]:
+  (let ((c (@guide_byte $2 $1))) (@guide_push $0 (if (& (>= c 65) (<= c 90)) (bor c 32) c)))
+fn guide_lower(S)->Bytes:(let ((b (str_to_bytes $0))) (u8_list_to_bytes (fold (range 0 (@guide_length b)) (list_new I) @guide_lower_step b)))
+fn guide_at(B I Bytes Bytes)->B:
+  (| $0 (match (bytes_slice $2 $1 (@guide_after $1 (@guide_length $3))) ((_) false) ((s) (== s $3))))
+; does $0 contain $1, capitals or not?
+fn guide_has(S S)->B:(let ((b (@guide_lower $0))) (fold (range 0 (@guide_length b)) false @guide_at b (@guide_lower $1)))
+fn guide_any(B S S)->B:(if $0 true (@guide_has $1 $2))
+fn guide_named(B S S)->B:(if $0 true (@guide_has $2 $1))
+
+fn guide_rare()->[S]:(list S "Effects: " "Bits and " "Other forms: ")
+fn guide_join(S S)->S:(str_concat $0 $1)
+fn guide_wanted(S S [S])->S:(if (fold $2 false @guide_named (@guide_title $1)) (str_concat $0 $1) $0)
+fn guide_usual(S S)->S:(if (fold (@guide_rare) false @guide_named (@guide_title $1)) $0 (str_concat $0 $1))
+fn guide_line(S S)->S:(str_concat $0 (str_concat "  " (str_concat (@guide_title $1) "\n")))
+fn guide_line_rare(S S)->S:(if (fold (@guide_rare) false @guide_named (@guide_title $1)) (@guide_line $0 $1) $0)
+fn guide_sections([S])->[S]:(fold (range 1 (@guide_before (list_len $0))) (list_new S) @guide_keep $0)
+fn guide_keep([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+fn guide_known(O<S> S [S])->O<S>:(match $0 ((_) (if (fold $2 false @guide_in_title $1) none (some $1))) ((s) (some s)))
+fn guide_in_title(B S S)->B:(if $0 true (@guide_has (@guide_title $1) $2))
+
+; $0 the names, $1 the guide. The error says which name is unknown and which sections there are.
+fn guide_answer([S] S)->R<S,S>:
+  (let ((parts (@guide_parts $1)) (sections (@guide_sections parts)))
+    (if (== (list_len $0) 0)
+      (ok (str_concat (fold sections (get_or parts 0 "") @guide_usual)
+        (str_concat "\n## Not shown\n\n`baifai guide NAME` prints a section by a word of its title, `baifai guide all` the whole guide.\n\n" (fold sections "" @guide_line_rare))))
+      (if (== $0 (list S "all")) (ok $1)
+        (match (fold $0 (none O<S>) @guide_known sections)
+          ((_) (ok (fold sections "" @guide_wanted $0)))
+          ((name) (err (str_concat "no section of the guide has this in its title: " (str_concat name (str_concat "\nSections:\n" (fold sections "" @guide_line))))))))))
+
+fn guide_text()->S:(match (bytes_to_str b"@GUIDE@") ((_) "") ((s) s))
+; what the command prints for the sections $0, or an error
+fn guide_command([S])->R<S,S>:(@guide_answer $0 (@guide_text))
+
+test sections:(let ((g "# T\nabc\n## Lists, maps\nl\n## Bits and words\nw\n## Errors: x\ne\n"))
+  (do
+    (assert (== (@guide_parts g) (list S "# T\nabc\n" "## Lists, maps\nl\n" "## Bits and words\nw\n" "## Errors: x\ne\n")))
+    (assert (== (@guide_title "## Lists, maps\nl\n") "Lists, maps"))
+    (assert (== (@guide_answer (list S "MAPS" "err") g) (ok R<S,S> "## Lists, maps\nl\n## Errors: x\ne\n")))
+    (assert (== (@guide_answer (list S "all") g) (ok R<S,S> g)))
+    (assert (== (@guide_answer (list S "bits" "zz") g) (err R<S,S> "no section of the guide has this in its title: zz\nSections:\n  Lists, maps\n  Bits and words\n  Errors: x\n")))
+    (assert (@guide_has "Errors: x" "x"))
+    (assert (! (@guide_has "" "x")))))
+test usual:(let ((g "a\n## Lists\nl\n## Bits and words\nw\n"))
+  (assert (== (@guide_answer (list_new S) g) (ok R<S,S> "a\n## Lists\nl\n\n## Not shown\n\n`baifai guide NAME` prints a section by a word of its title, `baifai guide all` the whole guide.\n\n  Bits and words\n"))))
