@@ -230,6 +230,53 @@ fn dominance_exhaustiveness_totality_and_batched_diagnostics() {
     assert!(codes.contains(&"E_DIVERGE".to_owned()));
 }
 
+/// The strict gate used to certify the last program here, and `(@g 987654300777)` then stopped
+/// the VM. The guest compiler refuses its source, so it can't stand in `proof_controls.json`.
+#[test]
+fn a_dominator_with_a_higher_index_is_typed_first() {
+    let check = |blocks: &str, rest: &str| {
+        let src = format!("!bf2 order\nfn f(I)->I:(cfg {blocks})\n{rest}");
+        let result = Compiler::without_cache().compile_wire(src.as_bytes(), "order.bfc");
+        result.diagnostics.first().map(|d| d.code.clone())
+    };
+    let add = "(b0 () (jmp b2)) (b1 () (%1 w+ %0 1) (ret %1))";
+    let bool_in_b2 = "(b2 () (%0 == $0 0) (jmp b1))";
+    let int_in_b2 = "(b2 () (%0 w+ $0 7) (jmp b1))";
+    let wrong_add = check(&format!("{add} {bool_in_b2}"), "");
+    assert_eq!(wrong_add.as_deref(), Some("E_TYPE"));
+    assert_eq!(check(&format!("{add} {int_in_b2}"), ""), None);
+    let one_input = "(b0 () (%9 == $0 987654300777) (br %9 b3 b2)) (b1 () (ret %0)) \
+                     (b2 () (ret 7)) (b3 () (%0 == $0 0) (jmp b1))";
+    let false_proof = check(one_input, "fn g(I)->I:(w+ (@f $0) 1)\n");
+    assert_eq!(false_proof.as_deref(), Some("E_RETURN"));
+}
+
+/// Contracts and measures are regions of their own. In each, b1 adds 1 to the `%0` of b2.
+#[test]
+fn contracts_and_measures_type_dominators_first_too() {
+    let regions = [
+        ("pre", json!([1, "gt", "%0", 5])),
+        ("post", json!([1, "ge", "$ret", "%0"])),
+        ("dec", json!([1, "wadd", "%0", 1])),
+    ];
+    for (region, use_of_0) in regions {
+        for (op, code) in [("eq", Some("E_TYPE")), ("wadd", None)] {
+            let mut f = json!({"k": "fn", "bind": "f", "in": ["i64"], "out": "i64",
+                "body": {"b": [{"t": ["ret", "$0"]}]}});
+            f[region] = json!({"b": [
+                {"t": ["jmp", [2]]},
+                {"i": [use_of_0], "t": ["ret", "%1"]},
+                {"i": [[0, op, "$0", 0]], "t": ["jmp", [1]]}
+            ]});
+            let doc = json!({"ir_version": 2, "name": "regions", "declarations": [f]});
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            let result = Compiler::without_cache().compile_wire(&bytes, "regions.bf2.json");
+            let first = result.diagnostics.first().map(|d| d.code.as_str());
+            assert_eq!(first, code, "{region} {op}");
+        }
+    }
+}
+
 #[test]
 fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
     let module = compile_wire_ok(&json!({
