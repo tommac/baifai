@@ -176,6 +176,31 @@ def check_iteration_evidence(guest_sha, iterations):
     )
 
 
+def proof_controls(guest):
+    """The strict gate must refuse programs known to trap or claim nothing, and keep sound proofs."""
+    controls = json.loads((ROOT / "evolution/proof_controls.json").read_text())
+    refuse, accept = controls["refuse"], controls["accept"]
+    require(refuse and accept, "proof controls are missing")
+    verdicts = {}
+    for case, sound in [(c, False) for c in refuse] + [(c, True) for c in accept]:
+        name = f"control_{'accept' if sound else 'refuse'}_{case['name']}"
+        require(name not in verdicts, f"duplicate proof control: {name}")
+        path = OUT / (name + ".bfc")
+        path.write_text("!bf2 control\n" + case["source"] + "\n")
+        # A program that doesn't compile says nothing about the gate.
+        built = run("self-build", path, path.with_suffix(".bf"), "--compiler", GUEST, "--cross-check")
+        require(built["compiler_sha256"] == guest and built["cross_checked"], name)
+        if sound:
+            proof = run("build-total", path, path.with_suffix(".bf"), "--no-cache")
+            require(proof["total_proven"], f"sound proof lost: {name}")
+            verdicts[name] = "total_proven"
+        else:
+            err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")
+            verdicts[name] = err["diagnostics"][0]["code"]
+            require(verdicts[name] in case["expect"], (name, verdicts[name]))
+    return verdicts
+
+
 def web_evidence(rows, result, guest):
     """Reconcile local proposals with today's guest execution, without issuing votes."""
     proposals = json.loads((ROOT / "evolution/web_feedback.json").read_text())
@@ -322,6 +347,8 @@ def main():
 
     exercised_genes = check_active_genes_on_guest(guest)
 
+    controls = proof_controls(guest)
+
     iterations = parse_iterations()
     modules = {}
     for source, has_tests in (
@@ -367,11 +394,13 @@ def main():
         receipts=len(receipts),
         local_iterations=iterations,
         iteration_checks=iteration_checks,
+        proof_controls=controls,
         web=web,
     )
     (OUT / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Reconciled {len(cluster['backlog'])} signed requests ({len(receipts)} receipts) "
           f"and {len(iterations)} local iteration entries on guest {guest[:12]}")
+    print(f"{len(controls)} proof controls kept their verdict")
     print(json.dumps(modules))
 
 

@@ -78,6 +78,11 @@ pub struct NodeVerifyReport {
     pub smt2_available: Option<bool>,
 }
 
+/// No input satisfies the precondition. A gate must not count such a function as proven.
+const E_PRE_UNSAT: &str = "E_PRE_UNSAT";
+/// The module declares nothing that a gate could prove or test.
+const E_EMPTY_MODULE: &str = "E_EMPTY_MODULE";
+
 static DETECTED_SMT_SOLVER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 pub fn detect_external_smt_solver() -> Option<String> {
@@ -195,6 +200,117 @@ pub fn verify_module_with_trusted_certs(
     reports
 }
 
+/// Budget of the search that double-checks a proof. It added 8% to the prover's CPU time
+/// and caught a deliberately broken mask tactic in 182 of 200 single-function modules.
+/// Few steps suffice: a counted loop over a sampled 10^18 bound would exhaust any budget.
+const PROOF_CHECK_CASES: usize = 256;
+const PROOF_CHECK_STEPS: usize = 500;
+
+/// Runs the deductive tactics in order of cost. Returns the outcome and the tactic behind it.
+fn deductive_proof(
+    module: &Module,
+    node: &Node,
+    finite_domain: bool,
+    opts: &VerifyOptions,
+) -> (Proof, &'static str) {
+    let enabled = |tactic: &str| opts.enabled_tactics.contains(tactic);
+    let holds = |yes: bool| {
+        if yes {
+            Proof::Proven
+        } else {
+            Proof::Unproven
+        }
+    };
+    type Tactic<'a> = (&'static str, bool, &'a dyn Fn() -> Proof);
+    let tactics: [Tactic<'_>; 6] = [
+        (
+            "native-structural-induction",
+            enabled("tactic.structural_induction"),
+            &|| holds(try_prove_structural_combinator(node, module)),
+        ),
+        // Exhausting a finite domain is exact, so the tactics below don't run for one.
+        ("native-dbm-zone", !finite_domain, &|| {
+            try_prove_with_dbm(node)
+        }),
+        (
+            "native-dbm-zone+tactic.tuple_scalarize",
+            !finite_domain && enabled("tactic.tuple_scalarize"),
+            &|| try_prove_with_tuple_scalarize_tactic(node, module, 0),
+        ),
+        (
+            "native-dbm-zone+tactic.adt_scalarize",
+            !finite_domain && enabled("tactic.adt_scalarize"),
+            &|| try_prove_with_adt_cfg_scalarizer(node, module),
+        ),
+        (
+            "native-total-ssa-composition",
+            !finite_domain && enabled("tactic.adt_scalarize"),
+            &|| holds(try_prove_by_total_ssa_composition(node, module)),
+        ),
+        (
+            "native-dbm-zone+tactic.acyclic_select_join_coalescing",
+            !finite_domain && enabled("tactic.acyclic_select_join_coalescing"),
+            &|| try_prove_with_dbm_ext(node, true),
+        ),
+    ];
+    for (solver, applies, prove) in tactics {
+        if applies {
+            let proof = prove();
+            if proof != Proof::Unproven {
+                return (proof, solver);
+            }
+        }
+    }
+    (Proof::Unproven, "")
+}
+
+/// The tactics and the VM are separate implementations. A concrete failure overrules a proof,
+/// so a mistake in a tactic is less likely to certify a program that traps. This is a backstop:
+/// sampling misses rare inputs, and only a sound tactic rules those out.
+fn confirm_proof(
+    module: &Module,
+    node: &Node,
+    param_bounds: &[Option<(i64, i64)>],
+    opts: &VerifyOptions,
+    solver: &str,
+) -> VerificationCert {
+    let check = VerifyOptions {
+        max_cases: opts.max_cases.min(PROOF_CHECK_CASES),
+        max_steps_per_case: opts.max_steps_per_case.min(PROOF_CHECK_STEPS),
+        ..opts.clone()
+    };
+    match run_adversarial_search(module, node, param_bounds, &check) {
+        AdversarialOutcome::Refuted(VerificationCert::Refuted {
+            failure_code,
+            counterexample,
+            diagnostic,
+        }) if failure_code != "E_RESOURCE" => VerificationCert::Refuted {
+            failure_code,
+            counterexample,
+            diagnostic: Box::new(diagnostic.detail("overruled_proof", solver)),
+        },
+        _ => VerificationCert::Proven {
+            tier: 1,
+            solver: solver.to_owned(),
+        },
+    }
+}
+
+/// A contract that admits no input is a mistake in the contract. Nothing was proven.
+fn unsatisfiable_pre_cert() -> VerificationCert {
+    VerificationCert::Refuted {
+        failure_code: E_PRE_UNSAT.to_owned(),
+        counterexample: vec![],
+        diagnostic: Box::new(
+            Diagnostic::error(
+                E_PRE_UNSAT,
+                "no input satisfies the precondition, so there is nothing to prove",
+            )
+            .detail("verification", "refuted"),
+        ),
+    }
+}
+
 pub fn verify_single_fn(
     module: &Module,
     node: &Node,
@@ -204,78 +320,33 @@ pub fn verify_single_fn(
     // Extract initial parameter interval constraints implied by `pre` (if any)
     let param_bounds = extract_pre_intervals(node);
 
-    // Step 1: Fast deductive proof checks (<1ms) BEFORE running 1,024-sample VM fuzzing so
-    // total loop combinators like `range(start, count)` don't waste step budgets on 10^18-count samples!
-    if opts.enabled_tactics.contains("tactic.structural_induction")
-        && try_prove_structural_combinator(node, module)
-    {
-        return VerificationCert::Proven {
-            tier: 1,
-            solver: "native-structural-induction".to_owned(),
-        };
-    }
-
     // Check if Tier-1A exact finite-domain exhaustion applies (`<= 4,096` states, e.g. `factorial(0..=20)`),
     // otherwise check Tier-1B DBM Zone & Scalarizer provers before Tier-1C random fuzzing!
-    let finite_card: Option<usize> =
-        node.params
-            .iter()
-            .enumerate()
-            .try_fold(1usize, |acc, (i, p)| {
-                let dom = exact_domain_values(p, param_bounds[i])?;
-                let next = acc.saturating_mul(dom.len());
-                (next <= 4_096).then_some(next)
-            });
+    let finite_domain = node
+        .params
+        .iter()
+        .enumerate()
+        .try_fold(1usize, |acc, (i, p)| {
+            let dom = exact_domain_values(p, param_bounds[i])?;
+            let next = acc.saturating_mul(dom.len());
+            (next <= 4_096).then_some(next)
+        })
+        .is_some();
 
-    if finite_card.is_none() {
-        if try_prove_with_dbm(node) {
-            return VerificationCert::Proven {
-                tier: 1,
-                solver: "native-dbm-zone".to_owned(),
-            };
-        }
-        if opts.enabled_tactics.contains("tactic.tuple_scalarize")
-            && try_prove_with_tuple_scalarize_tactic(node, module, 0)
-        {
-            return VerificationCert::Proven {
-                tier: 1,
-                solver: "native-dbm-zone+tactic.tuple_scalarize".to_owned(),
-            };
-        }
-        if opts.enabled_tactics.contains("tactic.adt_scalarize")
-            && try_prove_with_adt_cfg_scalarizer(node, module)
-        {
-            return VerificationCert::Proven {
-                tier: 1,
-                solver: "native-dbm-zone+tactic.adt_scalarize".to_owned(),
-            };
-        }
-        if opts.enabled_tactics.contains("tactic.adt_scalarize")
-            && try_prove_by_total_ssa_composition(node, module)
-        {
-            return VerificationCert::Proven {
-                tier: 1,
-                solver: "native-total-ssa-composition".to_owned(),
-            };
-        }
-        if opts
-            .enabled_tactics
-            .contains("tactic.acyclic_select_join_coalescing")
-            && try_prove_with_dbm_ext(node, true)
-        {
-            return VerificationCert::Proven {
-                tier: 1,
-                solver: "native-dbm-zone+tactic.acyclic_select_join_coalescing".to_owned(),
-            };
-        }
+    // Step 1: Fast deductive proof checks (<1ms) BEFORE running 1,024-sample VM fuzzing.
+    let (proof, solver) = deductive_proof(module, node, finite_domain, opts);
+    match proof {
+        Proof::PreUnsat => return unsatisfiable_pre_cert(),
+        Proof::Proven => return confirm_proof(module, node, &param_bounds, opts, solver),
+        Proof::Unproven => {}
     }
 
     // Step 2: Run Tier-1A exact finite-domain exhaustion / Tier-1C adversarial boundary + property fuzzer
-    let adv = run_adversarial_search(module, node, &param_bounds, opts);
-    if let AdversarialOutcome::Refuted(cert) = adv {
-        return cert;
-    }
-    let tested_cases = match adv {
+    let tested_cases = match run_adversarial_search(module, node, &param_bounds, opts) {
+        AdversarialOutcome::Refuted(cert) => return cert,
+        AdversarialOutcome::ExhaustedAll(0) if node.pre.is_some() => {
+            return unsatisfiable_pre_cert();
+        }
         AdversarialOutcome::ExhaustedAll(n) => {
             return VerificationCert::Proven {
                 tier: 1,
@@ -283,21 +354,28 @@ pub fn verify_single_fn(
             };
         }
         AdversarialOutcome::PassedSample(n) => n,
-        AdversarialOutcome::Refuted(_) => unreachable!(),
     };
 
-    // Fallback DBM check if `finite_card` was `Some` yet non-exhaustive
-    if try_prove_with_dbm(node) {
-        return VerificationCert::Proven {
-            tier: 1,
-            solver: "native-dbm-zone".to_owned(),
-        };
+    // Fallback DBM check if the domain was finite yet a resource limit stopped its exhaustion
+    match try_prove_with_dbm(node) {
+        Proof::Proven => {
+            return VerificationCert::Proven {
+                tier: 1,
+                solver: "native-dbm-zone".to_owned(),
+            };
+        }
+        Proof::PreUnsat => return unsatisfiable_pre_cert(),
+        Proof::Unproven => {}
     }
 
     // Step 3: Tier-2 External SMT-LIB 2.6 (`QF_BV`) solver (when available and node lowers to QF_BV)
     if let (Some(solver_bin), Some(query)) = (&opts.smt_solver, smt2_query) {
-        if let Some(cert) = run_external_smt(module, node, solver_bin, query, opts) {
-            return cert;
+        match run_external_smt(module, node, solver_bin, query, opts) {
+            // `unsat` also covers a precondition that excludes every input. Accept the proof
+            // only if the search found an input that the precondition admits.
+            Some(VerificationCert::Proven { .. }) if node.pre.is_some() && tested_cases == 0 => {}
+            Some(cert) => return cert,
+            None => {}
         }
     }
 
@@ -474,6 +552,31 @@ impl Dbm {
         false
     }
 
+    /// Moves a bound that rests on zero past it for every variable known to be non-zero.
+    /// Afterwards `unsat` is exact for these facts: assigning each variable its upper
+    /// bound meets every difference constraint, and no non-zero variable gets zero.
+    fn exclude_zeros(&mut self) {
+        let vars: Vec<usize> = self
+            .non_zero
+            .iter()
+            .filter_map(|sv| self.index.get(sv).copied())
+            .collect();
+        let mut changed = true;
+        while changed && !self.unsat {
+            changed = false;
+            for &v in &vars {
+                if self.m[v][0] == 0 {
+                    self.constrain_diff(v, 0, 0, 0, -1);
+                    changed = true;
+                }
+                if self.m[0][v] == 0 && !self.unsat {
+                    self.constrain_diff(0, 0, v, 0, -1);
+                    changed = true;
+                }
+            }
+        }
+    }
+
     /// Sound Zone Lattice Least-Upper-Bound (`self ⊔ other`):
     /// Over-approximates `γ(self) ∪ γ(other)` via pointwise `max` over closed difference bounds,
     /// intersecting boolean and non-zero facts so no trap or postcondition violation can ever hide.
@@ -598,34 +701,44 @@ fn exec_dbm_region(
         None => None,
     }
 }
+
+/// Result of a deductive tactic. A precondition that excludes every input makes any
+/// body and postcondition hold, so it is reported as such and never as a proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    Proven,
+    PreUnsat,
+    Unproven,
+}
+
 /// Attempts to prove a non-recursive, loop-free, pure function `node` across ALL `2^64` inputs
 /// using path-sensitive DBM Zone abstract interpretation.
-fn try_prove_with_dbm(node: &Node) -> bool {
+fn try_prove_with_dbm(node: &Node) -> Proof {
     try_prove_with_dbm_ext(node, false)
 }
 
-fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
+fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> Proof {
     // Only acyclic self-contained pure functions without external calls or loops
     if node.is_recursive() || has_unmodeled_checks(node) {
-        return false;
+        return Proof::Unproven;
     }
     for (i, p) in node.params.iter().enumerate() {
         if !matches!(p, Type::I64 | Type::Bool | Type::Unit) {
             let _ = i;
-            return false;
+            return Proof::Unproven;
         }
     }
     if !matches!(node.return_type, Type::I64 | Type::Bool | Type::Unit) {
-        return false;
+        return Proof::Unproven;
     }
     for (_, r) in node.regions() {
         if r.has_back_edge() || r.has_holes() {
-            return false;
+            return Proof::Unproven;
         }
         for b in &r.blocks {
             for inst in &b.insts {
                 if matches!(inst.op, InstOp::Call(_, _)) {
-                    return false;
+                    return Proof::Unproven;
                 }
             }
         }
@@ -641,25 +754,25 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
 
     if let Some(pre) = &node.pre {
         let Some(outcomes) = exec_dbm_region(pre, pre_states, precise_arith) else {
-            return false;
+            return Proof::Unproven;
         };
         pre_states = outcomes
             .into_iter()
             .filter_map(|(mut st, ret_op, b_idx)| {
                 apply_cond(&mut st, &ret_op, true, pre, b_idx);
+                st.exclude_zeros();
                 (!st.unsat).then_some(st)
             })
             .collect();
     }
 
     if pre_states.is_empty() {
-        // Vacuously true precondition
-        return true;
+        return Proof::PreUnsat;
     }
 
     // 2. Symbolically execute `body` from every admissible `pre` DBM state, checking VC-Trap!
     let Some(body) = &node.body else {
-        return false;
+        return Proof::Unproven;
     };
     // Clear `%reg` and `^block_param` facts from `pre` before entering `body`!
     let clean_entry_states: Vec<Dbm> = pre_states
@@ -668,12 +781,12 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         .collect();
 
     let Some(body_outcomes) = exec_dbm_region(body, clean_entry_states, precise_arith) else {
-        return false;
+        return Proof::Unproven;
     };
 
     // 3. For every feasible `body` return state, verify `post` holds!
     let Some(post) = &node.post else {
-        return true;
+        return Proof::Proven;
     };
 
     for (mut body_st, ret_op, ret_block) in body_outcomes {
@@ -684,19 +797,19 @@ fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> bool {
         let post_entry =
             project_to_params_and_ret(&mut body_st, node.params.len(), &ret_op, ret_block);
         let Some(post_outcomes) = exec_dbm_region(post, vec![post_entry], precise_arith) else {
-            return false;
+            return Proof::Unproven;
         };
         for (mut pst, post_ret_op, post_b) in post_outcomes {
             if pst.unsat {
                 continue;
             }
             if !proves_bool_true(&mut pst, &post_ret_op, post, post_b) {
-                return false;
+                return Proof::Unproven;
             }
         }
     }
 
-    true
+    Proof::Proven
 }
 
 fn project_to_params(st: &Dbm, param_count: usize) -> Dbm {
@@ -824,43 +937,47 @@ fn is_zero_under_low_mask(
 /// Sound 64-bit algebraic reduction for `op & mask` where `mask = (1 << width) - 1` (`1 <= width <= 62`).
 /// Strips identity masks `(x & m)` with `(m & mask) == mask` and disjoint high bitfields `(x | (y << k))`
 /// with `k >= width` so `(bits (putbits w0 16 8 act) 0 16)` recovers `w0 & 0xffff` without losing bounds.
+/// Returns the reduced operand with the block that owns it: `^i` names a different
+/// variable in every block, so the caller must not read it in the block of the mask.
 fn reduce_under_low_mask(
     op: &Operand,
+    block: u32,
     mask: i64,
     width: u32,
     region: &Region,
     depth: usize,
-) -> Operand {
+) -> (Operand, u32) {
+    let unreduced = || (op.clone(), block);
     if depth > 24 {
-        return op.clone();
+        return unreduced();
     }
     let Operand::Reg(r) = op else {
-        return op.clone();
+        return unreduced();
     };
-    let Some((_, def)) = find_reg_def(region, *r) else {
-        return op.clone();
+    let Some((def_b, def)) = find_reg_def(region, *r) else {
+        return unreduced();
     };
     match def {
-        InstOp::Copy(x) => reduce_under_low_mask(x, mask, width, region, depth + 1),
+        InstOp::Copy(x) => reduce_under_low_mask(x, def_b, mask, width, region, depth + 1),
         InstOp::UShr(x, Operand::I64(k)) if ((*k as u32) & 63) == 0 => {
-            reduce_under_low_mask(x, mask, width, region, depth + 1)
+            reduce_under_low_mask(x, def_b, mask, width, region, depth + 1)
         }
         InstOp::BitAnd(x, Operand::I64(m)) if (*m & mask) == mask => {
-            reduce_under_low_mask(x, mask, width, region, depth + 1)
+            reduce_under_low_mask(x, def_b, mask, width, region, depth + 1)
         }
         InstOp::BitAnd(Operand::I64(m), x) if (*m & mask) == mask => {
-            reduce_under_low_mask(x, mask, width, region, depth + 1)
+            reduce_under_low_mask(x, def_b, mask, width, region, depth + 1)
         }
         InstOp::BitOr(x, y) => {
             if is_zero_under_low_mask(y, mask, width, region, 0) {
-                reduce_under_low_mask(x, mask, width, region, depth + 1)
+                reduce_under_low_mask(x, def_b, mask, width, region, depth + 1)
             } else if is_zero_under_low_mask(x, mask, width, region, 0) {
-                reduce_under_low_mask(y, mask, width, region, depth + 1)
+                reduce_under_low_mask(y, def_b, mask, width, region, depth + 1)
             } else {
-                op.clone()
+                unreduced()
             }
         }
-        _ => op.clone(),
+        _ => unreduced(),
     }
 }
 
@@ -885,10 +1002,10 @@ fn apply_precise_bitand(
         let is_low_mask = um > 0 && um < (u64::MAX >> 1) && (um + 1).is_power_of_two();
         if is_low_mask {
             let width = um.count_ones();
-            let base = reduce_under_low_mask(src, m, width, region, 0);
-            if let Some((lo, hi)) = st.bounds(&base, b_u32) {
+            let (base, base_b) = reduce_under_low_mask(src, b_u32, m, width, region, 0);
+            if let Some((lo, hi)) = st.bounds(&base, base_b) {
                 if lo >= 0 && hi <= i128::from(m) {
-                    bind_equiv(st, dst_var, &base, b_u32);
+                    bind_equiv(st, dst_var, &base, base_b);
                     return;
                 }
             }
@@ -2921,6 +3038,13 @@ pub fn refuted_diagnostics(reports: &[NodeVerifyReport]) -> Vec<Diagnostic> {
         } = &r.certificate
         {
             let mut d = (**diagnostic).clone();
+            if failure_code == E_PRE_UNSAT {
+                // There is no input to show. Keep the code that names the mistake.
+                d.node_id = Some(r.node_id.clone());
+                d.alias.clone_from(&r.alias);
+                out.push(d);
+                continue;
+            }
             d.code = "E_COUNTEREXAMPLE".to_owned();
             d.details
                 .insert("underlying_code".to_owned(), json!(failure_code));
@@ -3394,29 +3518,29 @@ impl<'a> ScalarBuilder<'a> {
     }
 }
 
-fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: usize) -> bool {
+fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: usize) -> Proof {
     if node.is_recursive()
         || !node.effects.is_empty()
         || node.has_holes()
         || has_unmodeled_checks(node)
     {
-        return false;
+        return Proof::Unproven;
     }
     let mut flat_params = Vec::new();
     let mut param_fvs = Vec::with_capacity(node.params.len());
     let mut cursor = 0u32;
     for p in &node.params {
         if !flatten_type_leaves(p, &mut flat_params) {
-            return false;
+            return Proof::Unproven;
         }
         let Some(fv) = build_param_flat_val(p, &mut cursor) else {
-            return false;
+            return Proof::Unproven;
         };
         param_fvs.push(fv);
     }
     let mut ret_leaves = Vec::new();
     if !flatten_type_leaves(&node.return_type, &mut ret_leaves) {
-        return false;
+        return Proof::Unproven;
     }
 
     // 1. Flatten `pre`
@@ -3424,7 +3548,7 @@ fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: u
         let mut pb = ScalarBuilder::new(module);
         let Some(FlatVal::Scalar(pre_ret)) = pb.eval_region_flat(pre, &param_fvs, None, true, 0)
         else {
-            return false;
+            return Proof::Unproven;
         };
         for obligation in std::mem::take(&mut pb.obligations) {
             pb.emit(InstOp::Assert(obligation));
@@ -3445,17 +3569,17 @@ fn try_prove_with_tuple_scalarize_tactic(node: &Node, module: &Module, _depth: u
 
     // 2. Flatten `body` (collecting all inlined callee `pre` obligations!) and inline `post`!
     let Some(body) = &node.body else {
-        return false;
+        return Proof::Unproven;
     };
     let mut bb = ScalarBuilder::new(module);
     let Some(body_fv) = bb.eval_region_flat(body, &param_fvs, None, true, 0) else {
-        return false;
+        return Proof::Unproven;
     };
     if let Some(post) = &node.post {
         let Some(FlatVal::Scalar(post_ok)) =
             bb.eval_region_flat(post, &param_fvs, Some(&body_fv), true, 0)
         else {
-            return false;
+            return Proof::Unproven;
         };
         bb.obligations.push(post_ok);
     }
@@ -4969,9 +5093,11 @@ fn try_prove_with_adt_cfg_scalarizer_ext(
     node: &Node,
     module: &Module,
     allow_effect_ops: bool,
-) -> bool {
-    try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, true)
-        || try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, false)
+) -> Proof {
+    match try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, true) {
+        Proof::Unproven => try_prove_with_adt_cfg_mode(node, module, allow_effect_ops, false),
+        proof => proof,
+    }
 }
 
 fn try_prove_with_adt_cfg_mode(
@@ -4979,15 +5105,15 @@ fn try_prove_with_adt_cfg_mode(
     module: &Module,
     allow_effect_ops: bool,
     prefer_modular_proven: bool,
-) -> bool {
+) -> Proof {
     if node.is_recursive() || node.has_holes() || has_unmodeled_checks(node) {
-        return false;
+        return Proof::Unproven;
     }
     if !allow_effect_ops && !node.effects.is_empty() {
-        return false;
+        return Proof::Unproven;
     }
     if node.effects.contains(&crate::ir::Effect::Diverge) {
-        return false;
+        return Proof::Unproven;
     }
 
     let mut flat_params = Vec::new();
@@ -4998,7 +5124,7 @@ fn try_prove_with_adt_cfg_mode(
         let mut p_leaves = Vec::new();
         if flatten_adt_type_leaves(p, &mut p_leaves) {
             let Some(av) = build_adt_param_val(p, &mut cursor, &mut tag_bounds) else {
-                return false;
+                return Proof::Unproven;
             };
             flat_params.extend(p_leaves);
             param_avs.push(av);
@@ -5010,7 +5136,7 @@ fn try_prove_with_adt_cfg_mode(
     // 1. Build scalar `flat_body` FIRST so any modular `Proven` callee calls allocate their
     // unconstrained return `extra_params` before we finalize `flat_params` & `flat_pre`!
     let Some(body) = &node.body else {
-        return false;
+        return Proof::Unproven;
     };
     let mut body_builder =
         AdtCfgBuilder::new(module, cursor, allow_effect_ops, prefer_modular_proven);
@@ -5055,7 +5181,7 @@ fn try_prove_with_adt_cfg_mode(
         0,
         &mut body_ret_cb,
     ) {
-        return false;
+        return Proof::Unproven;
     }
 
     flat_params.extend(body_builder.extra_params);
@@ -5104,7 +5230,7 @@ fn try_prove_with_adt_cfg_mode(
             0,
             &mut pre_ret_cb,
         ) {
-            return false;
+            return Proof::Unproven;
         }
         Some(Region {
             blocks: pre_builder.blocks,
@@ -5140,7 +5266,7 @@ fn try_prove_with_adt_cfg_mode(
     try_prove_with_dbm_ext(&synth, true)
 }
 
-fn try_prove_with_adt_cfg_scalarizer(node: &Node, module: &Module) -> bool {
+fn try_prove_with_adt_cfg_scalarizer(node: &Node, module: &Module) -> Proof {
     try_prove_with_adt_cfg_scalarizer_ext(node, module, false)
 }
 
@@ -5467,18 +5593,25 @@ pub fn verify_total_proof_gate_with_trusted_certs(
                 }
             }
         } else if !node.effects.contains(&crate::ir::Effect::Diverge) {
-            if try_prove_with_adt_cfg_scalarizer_ext(node, module, true) {
-                verified_effectful_fn_count += 1;
-            } else {
-                diags.push(
-                    Diagnostic::error(
-                        "E_TOTAL_UNPROVEN_EFFECT_FN",
-                        "strict total mode could not prove effectful function free of arithmetic/contract traps",
-                    )
+            let (code, message) = match try_prove_with_adt_cfg_scalarizer_ext(node, module, true) {
+                Proof::Proven => {
+                    verified_effectful_fn_count += 1;
+                    continue;
+                }
+                Proof::PreUnsat => (
+                    E_PRE_UNSAT,
+                    "no input satisfies the precondition, so there is nothing to prove",
+                ),
+                Proof::Unproven => (
+                    "E_TOTAL_UNPROVEN_EFFECT_FN",
+                    "strict total mode could not prove effectful function free of arithmetic/contract traps",
+                ),
+            };
+            diags.push(
+                Diagnostic::error(code, message)
                     .node(id.to_hex())
                     .alias_opt(module.primary_alias(id)),
-                );
-            }
+            );
         }
     }
 
@@ -5501,6 +5634,13 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         }
     }
 
+    if diags.is_empty() && total_fn_count == 0 && passed_tests == 0 {
+        diags.push(Diagnostic::error(
+            E_EMPTY_MODULE,
+            "strict total mode found no function to prove and no pure test to run",
+        ));
+    }
+
     let passed = diags.is_empty();
     if passed {
         module.total_proven = true;
@@ -5514,5 +5654,36 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         passed_compile_time_tests: passed_tests,
         reports,
         diagnostics: diags,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_concrete_failure_overrules_a_wrong_proof() {
+        let checked = |source: &str| {
+            let result = crate::Compiler::without_cache().compile_wire(source.as_bytes(), "t.bfc");
+            result.module.unwrap()
+        };
+        let confirm = |module: &Module| {
+            let node = module.resolve_node("f").unwrap();
+            let opts = VerifyOptions::strict_total();
+            confirm_proof(module, node, &[None], &opts, "wrong-tactic")
+        };
+        // Claim a proof for a function that divides by zero, as a broken tactic would.
+        let VerificationCert::Refuted {
+            failure_code,
+            diagnostic,
+            ..
+        } = confirm(&checked("module m\nfn f(i)->i = (/ 10 $0)"))
+        else {
+            panic!("the wrong proof was kept");
+        };
+        assert_eq!(failure_code, "E_DIV_ZERO");
+        assert_eq!(diagnostic.details["overruled_proof"], "wrong-tactic");
+        let sound = checked("module m\nfn f(i)->i = (w+ 10 $0)");
+        assert!(matches!(confirm(&sound), VerificationCert::Proven { .. }));
     }
 }

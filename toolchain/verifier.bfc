@@ -2728,6 +2728,29 @@ fn dbm_set_bool(Dbm SymVar B)->Dbm:
 fn dbm_set_nonzero(Dbm SymVar)->Dbm:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 true) (.5 $0))
 
+; Moves a bound that rests on zero past it for every variable known to be non-zero.
+; Each bound leaves zero at most once, so `2n` productive passes reach the fixpoint,
+; and there `unsat` is exact for these facts (`Dbm::exclude_zeros` in `src/verify.rs`).
+fn dbm_exclude_zeros_pass(Dbm [SymVar] I B)->(* Dbm B) ~ (clamp (- (list_len $1) $2) 0 100000):
+  (if (| (.5 $0) (>= $2 (list_len $1))) (tup $0 $3)
+    (match (map_get (.1 $0) (get_or $1 $2 (tup 0 0 0)))
+      ((_) (@dbm_exclude_zeros_pass $0 $1 (+ $2 1) $3))
+      ((v)
+        (let ((at_hi (@i128_eq (@dbm_cell (.2 $0) v 0) (@i128_zero)))
+              (s1 (if at_hi (@dbm_constrain_diff $0 v (@i128_zero) 0 (@i128_zero) (tup -1 -1)) $0))
+              (at_lo (@i128_eq (@dbm_cell (.2 s1) 0 v) (@i128_zero)))
+              (s2 (if at_lo (@dbm_constrain_diff s1 0 (@i128_zero) v (@i128_zero) (tup -1 -1)) s1)))
+          (@dbm_exclude_zeros_pass s2 $1 (+ $2 1) (| $3 (| at_hi at_lo)))))))
+
+fn dbm_exclude_zeros_loop(Dbm [SymVar] I)->Dbm ~ (clamp $2 0 200001):
+  (if (| (.5 $0) (<= $2 0)) $0
+    (let ((r (@dbm_exclude_zeros_pass $0 $1 0 false)))
+      (if (.1 r) (@dbm_exclude_zeros_loop (.0 r) $1 (- $2 1)) (.0 r))))
+
+fn dbm_exclude_zeros(Dbm)->Dbm:
+  (let ((ks (map_keys (.4 $0))))
+    (@dbm_exclude_zeros_loop $0 ks (clamp (sadd (smul (list_len ks) 2) 1) 0 200001)))
+
 fn dbm_bounds(Dbm Opd I)->(* B I128 I128 Dbm):
   (let ((ov (@dbm_operand_var $0 $1 $2)))
     (if (== (.0 ov) false)
@@ -2896,31 +2919,34 @@ fn is_zero_under_low_mask(Opd I I {I (* I Inst)} I)->B ~ (clamp (- 17 $4) 0 17):
                            (@is_zero_under_low_mask a1 $1 $2 $3 (+ $4 1)))
                         false)))))))))))
 
-fn reduce_under_low_mask(Opd I I {I (* I Inst)} I)->Opd ~ (clamp (- 25 $4) 0 25):
-  (if (| (> $4 24) (!= (.0 $0) 6)) $0
-    (match (map_get $3 (.1 $0))
-      ((_) $0)
+; Returns the reduced operand with the block that owns it: `^i` names a different
+; variable in every block, so the caller must not read it in the block of the mask.
+fn reduce_under_low_mask(Opd I I I {I (* I Inst)} I)->(* Opd I) ~ (clamp (- 25 $5) 0 25):
+  (if (| (> $5 24) (!= (.0 $0) 6)) (tup $0 $1)
+    (match (map_get $4 (.1 $0))
+      ((_) (tup $0 $1))
       ((df)
-        (let ((ins (.1 df))
+        (let ((db (.0 df))
+              (ins (.1 df))
               (op (.1 ins))
               (ops (.6 ins))
               (a0 (get_or ops 0 (tup 0 0)))
               (a1 (get_or ops 1 (tup 0 0))))
           (if (== op 3)
-            (@reduce_under_low_mask a0 $1 $2 $3 (+ $4 1))
+            (@reduce_under_low_mask a0 db $2 $3 $4 (+ $5 1))
             (if (& (== op 30) (& (== (.0 a1) 2) (== (band (.1 a1) 63) 0)))
-              (@reduce_under_low_mask a0 $1 $2 $3 (+ $4 1))
-              (if (& (== op 25) (& (== (.0 a1) 2) (== (band (.1 a1) $1) $1)))
-                (@reduce_under_low_mask a0 $1 $2 $3 (+ $4 1))
-                (if (& (== op 25) (& (== (.0 a0) 2) (== (band (.1 a0) $1) $1)))
-                  (@reduce_under_low_mask a1 $1 $2 $3 (+ $4 1))
+              (@reduce_under_low_mask a0 db $2 $3 $4 (+ $5 1))
+              (if (& (== op 25) (& (== (.0 a1) 2) (== (band (.1 a1) $2) $2)))
+                (@reduce_under_low_mask a0 db $2 $3 $4 (+ $5 1))
+                (if (& (== op 25) (& (== (.0 a0) 2) (== (band (.1 a0) $2) $2)))
+                  (@reduce_under_low_mask a1 db $2 $3 $4 (+ $5 1))
                   (if (== op 26)
-                    (if (@is_zero_under_low_mask a1 $1 $2 $3 0)
-                      (@reduce_under_low_mask a0 $1 $2 $3 (+ $4 1))
-                      (if (@is_zero_under_low_mask a0 $1 $2 $3 0)
-                        (@reduce_under_low_mask a1 $1 $2 $3 (+ $4 1))
-                        $0))
-                    $0)))))))))
+                    (if (@is_zero_under_low_mask a1 $2 $3 $4 0)
+                      (@reduce_under_low_mask a0 db $2 $3 $4 (+ $5 1))
+                      (if (@is_zero_under_low_mask a0 $2 $3 $4 0)
+                        (@reduce_under_low_mask a1 db $2 $3 $4 (+ $5 1))
+                        (tup $0 $1)))
+                    (tup $0 $1))))))))))
 
 fn dbm_bind_equiv(Dbm I Opd I)->Dbm:
   (let ((ov (@dbm_operand_var $0 $2 $3))
@@ -2943,11 +2969,13 @@ fn apply_precise_bitand(Dbm I Opd Opd {I (* I Inst)} I)->Dbm:
           (let ((is_lm (& (> m 0) (& (< m 9223372036854775807) (== (band (+ m 1) m) 0)))))
             (if is_lm
               (let ((w (@popcount64 m))
-                    (base (@reduce_under_low_mask src m w $4 0))
-                    (bd (@dbm_bounds $0 base $5))
+                    (rd (@reduce_under_low_mask src $5 m w $4 0))
+                    (base (.0 rd))
+                    (base_b (.1 rd))
+                    (bd (@dbm_bounds $0 base base_b))
                     (st1 (.3 bd)))
                 (if (& (.0 bd) (& (@i128_ge (.1 bd) (@i128_zero)) (@i128_le (.2 bd) (@i128_from_i64 m))))
-                  (@dbm_bind_equiv st1 $1 base $5)
+                  (@dbm_bind_equiv st1 $1 base base_b)
                   (let ((s_a (@dbm_constrain_diff st1 0 (@i128_zero) $1 (@i128_zero) (@i128_zero))))
                     (@dbm_constrain_diff s_a $1 (@i128_zero) 0 (@i128_zero) (@i128_from_i64 m)))))
               (let ((s_a (@dbm_constrain_diff $0 0 (@i128_zero) $1 (@i128_zero) (@i128_zero))))
@@ -3642,7 +3670,7 @@ fn project_to_params_and_ret(Dbm I Opd I)->Dbm:
 fn filter_pre_exits([DbmExit] I {I (* I Inst)} [Dbm])->[Dbm] ~ (clamp (- (list_len $0) $1) 0 10000):
   (if (>= $1 (list_len $0)) $3
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
-          (st1 (@apply_cond (.0 ex) (.1 ex) true $2 (.2 ex))))
+          (st1 (@dbm_exclude_zeros (@apply_cond (.0 ex) (.1 ex) true $2 (.2 ex)))))
       (@filter_pre_exits $0 (+ $1 1) $2
         (if (.5 st1) $3 (list_push $3 st1)))))
 
@@ -3698,18 +3726,20 @@ fn opt_regn_ok_for_raw_dbm(OptRegn)->B:
          (& (! (@blks_have_holes bs 0))
             (! (@blks_have_call bs 0))))))
 
-; `try_prove_with_dbm_ext` matching `src/verify.rs:607-700`
-fn try_prove_with_dbm_ext(NodeRec B)->B:
-  (if (| (@node_is_recursive $0) (@has_unmodeled_checks $0)) false
-    (if (== (@types_all_scalar (.2 $0) 0) false) false
+; `try_prove_with_dbm_ext` in `src/verify.rs`. Like every tactic that reads a precondition
+; it returns 0 = unproven, 1 = proven or 2 = the precondition excludes every input. The last
+; makes any body and postcondition hold, so it is never a proof.
+fn try_prove_with_dbm_ext(NodeRec B)->I:
+  (if (| (@node_is_recursive $0) (@has_unmodeled_checks $0)) 0
+    (if (== (@types_all_scalar (.2 $0) 0) false) 0
       (let ((rt (.3 $0)))
-        (if (! (| (== rt 0) (| (== rt 1) (== rt 2)))) false
+        (if (! (| (== rt 0) (| (== rt 1) (== rt 2)))) 0
           (if (! (& (@opt_regn_ok_for_raw_dbm (.6 $0))
                     (& (@opt_regn_ok_for_raw_dbm (.7 $0))
                        (& (@opt_regn_ok_for_raw_dbm (.8 $0))
                           (@opt_regn_ok_for_raw_dbm (.9 $0))))))
-            false
-            (if (== (.0 (.9 $0)) false) false
+            0
+            (if (== (.0 (.9 $0)) false) 0
               (let ((init (@dbm_alloc_params (@dbm_new) (.2 $0) 0))
                     (pre_res
                       (if (.0 (.7 $0))
@@ -3718,17 +3748,17 @@ fn try_prove_with_dbm_ext(NodeRec B)->B:
                           (if (== (.0 pr) false) (tup false (list Dbm))
                             (tup true (@filter_pre_exits (.1 pr) 0 (@build_reg_defs pb) (list Dbm)))))
                         (tup true (list Dbm init)))))
-                (if (== (.0 pre_res) false) false
-                  (if (== (list_len (.1 pre_res)) 0) true
+                (if (== (.0 pre_res) false) 0
+                  (if (== (list_len (.1 pre_res)) 0) 2
                     (let ((pcount (list_len (.2 $0)))
                           (clean (@project_states_to_params (.1 pre_res) 0 pcount (list Dbm)))
                           (br (@exec_dbm_region (.1 (.9 $0)) clean $1)))
-                      (if (== (.0 br) false) false
-                        (if (== (.0 (.8 $0)) false) true
+                      (if (== (.0 br) false) 0
+                        (if (== (.0 (.8 $0)) false) 1
                           (let ((qb (.1 (.8 $0))))
-                            (@verify_body_exits_post (.1 br) 0 pcount qb (@build_reg_defs qb) $1))))))))))))))
+                            (if (@verify_body_exits_post (.1 br) 0 pcount qb (@build_reg_defs qb) $1) 1 0))))))))))))))
 
-fn try_prove_with_dbm(NodeRec)->B:
+fn try_prove_with_dbm(NodeRec)->I:
   (@try_prove_with_dbm_ext $0 false)
 
 ; Sound Inductive Self-Recursion DBM Prover for `dec`-annotated pure scalar functions:
@@ -3862,7 +3892,7 @@ fn bind_entry_dec_exits([DbmExit] I I [Dbm])->[Dbm] ~ (clamp (- (list_len $0) $1
               (p3 (@dbm_copy_ret_rels st1 p2 ed edp 0 $2)))
           (@bind_entry_dec_exits $0 (+ $1 1) $2 (list_push $3 p3))))))
 
-fn try_prove_inductive_dec_self_rec(NodeRec)->B:
+fn try_prove_inductive_dec_self_rec(NodeRec)->I:
   (if (| (> (list_len (.5 $0)) 0)
          (| (== (.0 (.6 $0)) false)
             (| (.0 (.8 $0))
@@ -3870,14 +3900,14 @@ fn try_prove_inductive_dec_self_rec(NodeRec)->B:
                   (| (@opt_regn_has_inv (.7 $0))
                      (| (@opt_regn_has_inv (.9 $0))
                         (== (.0 (.9 $0)) false)))))))
-    false
+    0
     (if (| (== (@types_all_scalar (.2 $0) 0) false)
            (! (| (== (.3 $0) 0) (| (== (.3 $0) 1) (== (.3 $0) 2)))))
-      false
+      0
       (if (| (! (@opt_regn_ok_for_raw_dbm (.6 $0)))
              (| (! (@opt_regn_ok_for_raw_dbm (.7 $0)))
                 (@blks_have_back_edge (.1 (.9 $0)) 0)))
-        false
+        0
         (let ((init (@dbm_alloc_params (@dbm_new) (.2 $0) 0))
               (pre_res
                 (if (.0 (.7 $0))
@@ -3886,16 +3916,16 @@ fn try_prove_inductive_dec_self_rec(NodeRec)->B:
                     (if (== (.0 pr) false) (tup false (list Dbm))
                       (tup true (@filter_pre_exits (.1 pr) 0 (@build_reg_defs pb) (list Dbm)))))
                   (tup true (list Dbm init)))))
-          (if (== (.0 pre_res) false) false
-            (if (== (list_len (.1 pre_res)) 0) true
+          (if (== (.0 pre_res) false) 0
+            (if (== (list_len (.1 pre_res)) 0) 2
               (let ((pcount (list_len (.2 $0)))
                     (clean (@project_states_to_params (.1 pre_res) 0 pcount (list Dbm)))
                     (dr (@sym_exec_region (.1 (.6 $0)) clean true)))
-                (if (== (.0 dr) false) false
+                (if (== (.0 dr) false) 0
                   (let ((with_ed (@bind_entry_dec_exits (.1 dr) 0 pcount (list Dbm)))
                         (bb (.1 (.9 $0)))
                         (br (@sym_exec_rec_wl $0 bb (@build_reg_defs bb) (@dbm_init_wl with_ed 0 (list (* I Dbm))) (list DbmExit) 0)))
-                    (.0 br))))))))))
+                    (if (.0 br) 1 0))))))))))
 
 ; Precondition interval extraction (`extract_pre_intervals` in `src/verify.rs:1834-1880`)
 fn union_param_bounds([Dbm] I I B I128 I128)->(* B I128 I128) ~ (clamp (- (list_len $0) $1) 0 10000):
@@ -4542,17 +4572,17 @@ fn fb_conjoin_obs(FlatBuilder [Opd] I Opd)->(* Opd FlatBuilder) ~ (clamp (- (lis
     (let ((em (@fb_emit $0 39 (list Opd $3 (get_or $1 $2 (tup 1 1))))))
       (@fb_conjoin_obs (.1 em) $1 (+ $2 1) (.0 em))))
 
-fn try_prove_with_tuple_scalarize(ModRec NodeRec)->B:
+fn try_prove_with_tuple_scalarize(ModRec NodeRec)->I:
   (if (| (@node_is_recursive $1)
          (| (!= (.4 $1) 0)
             (| (@node_has_holes $1)
                (| (@has_unmodeled_checks $1)
                   (== (.0 (.9 $1)) false)))))
-    false
+    0
     (let ((bp (@fb_build_params (.1 $0) (.2 $1) 0 (list I) (list I) (@fb_new false) 0)))
-      (if (== (.0 bp) false) false
+      (if (== (.0 bp) false) 0
         (let ((rl (@flatten_type_leaves 512 (.1 $0) (.3 $1) (list I))))
-          (if (== (.0 rl) false) false
+          (if (== (.0 rl) false) 0
             (let ((flat_params (.1 bp))
                   (param_fvs (.2 bp))
                   (fb_base (.3 bp))
@@ -4567,9 +4597,9 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->B:
                                              (.2 fb_p) (tup 0 (.1 pnd) (list Edge) ""))))
                                 (tup true (tup true (list Blk b0))))))))
                       (tup true (tup false (list Blk))))))
-              (if (== (.0 pre_res) false) false
+              (if (== (.0 pre_res) false) 0
                 (let ((br (@fb_eval_region 100000 $0 fb_base (.1 (.9 $1)) param_fvs (tup false 0) true 0)))
-                  (if (== (.0 br) false) false
+                  (if (== (.0 br) false) 0
                     (let ((post_res
                             (if (.0 (.8 $1))
                               (let ((qr (@fb_eval_region 100000 $0 (.2 br) (.1 (.8 $1)) param_fvs (tup true (.1 br)) true 0)))
@@ -4578,7 +4608,7 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->B:
                                     (if (!= (.0 qnd) 0) (tup false (.2 qr))
                                       (tup true (@fb_push_ob (.2 qr) (.1 qnd)))))))
                               (tup true (.2 br)))))
-                      (if (== (.0 post_res) false) false
+                      (if (== (.0 post_res) false) 0
                         (let ((fb_b (.1 post_res))
                               (obs (.3 fb_b))
                               (cj (if (== (list_len obs) 0)
@@ -5417,17 +5447,17 @@ fn adt_finish_outer_pre_exits([(* I I)] I (* B Opd) AdtBuilder)->(* B AdtBuilder
           (let ((ab1 (@adt_set_term $3 lsb (tup 0 (.1 nd) (list Edge) ""))))
             (@adt_finish_outer_pre_exits $0 (+ $1 1) $2 ab1))))))
 
-fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->B:
+fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
   (if (| (@node_is_recursive $1)
          (| (@node_has_holes $1)
             (| (@has_unmodeled_checks $1)
                (| (!= (band (.4 $1) 1) 0)
                   (| (& (== $2 false) (!= (.4 $1) 0))
                      (== (.0 (.9 $1)) false))))))
-    false
+    0
     (let ((ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4))
           (ip (@adt_init_params (.2 $1) 0 ab0 (list I) (list I) (list (* Opd I)) 0)))
-      (if (== (.0 ip) false) false
+      (if (== (.0 ip) false) 0
         (let ((flat_params0 (.1 ip))
               (param_avs (.2 ip))
               (tag_bounds0 (.3 ip))
@@ -5436,9 +5466,9 @@ fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->B:
               (bb0 (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4))
               (be (@adt_new_blk bb0))
               (br (@adt_lower_region_from 500000 $0 (.1 be) (.1 (.9 $1)) 0 0 (.0 be) param_avs (tup false 0) (list I) (map_new I I) 0)))
-          (if (== (.0 br) false) false
+          (if (== (.0 br) false) 0
             (let ((fb (@adt_finish_body_exits $0 $1 param_avs (.1 br) 0 (.2 br))))
-              (if (== (.0 fb) false) false
+              (if (== (.0 fb) false) 0
                 (let ((bb_fin (.1 fb))
                       (flat_params1 (@append_i_list flat_params0 (.5 bb_fin) 0))
                       (tag_bounds1 (@append_tag_bounds tag_bounds0 (.7 bb_fin) 0))
@@ -5459,7 +5489,7 @@ fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->B:
                             (let ((pb2 (@adt_set_term pb1 (.0 pe) (tup 0 (.1 tag_cond) (list Edge) ""))))
                               (tup true (tup true (.3 pb2)) pb2))
                             (tup true (tup false (list Blk)) pb1)))))
-                  (if (== (.0 pre_res) false) false
+                  (if (== (.0 pre_res) false) 0
                     (let ((flat_params2 (@append_i_list flat_params1 (.5 (.2 pre_res)) 0))
                           (synth (tup (.0 $1) 0 flat_params2 1 0 (list Bytes)
                                       (tup false (list Blk)) (.1 pre_res)
@@ -5468,9 +5498,9 @@ fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->B:
                                       (@default_mocks))))
                       (@try_prove_with_dbm_ext synth true)))))))))))
 
-fn try_prove_with_adt_cfg_scalarizer_ext(ModRec NodeRec B B)->B:
-  (| (@try_prove_with_adt_cfg_mode $0 $1 $2 true $3)
-     (@try_prove_with_adt_cfg_mode $0 $1 $2 false $3))
+fn try_prove_with_adt_cfg_scalarizer_ext(ModRec NodeRec B B)->I:
+  (let ((p (@try_prove_with_adt_cfg_mode $0 $1 $2 true $3)))
+    (if (!= p 0) p (@try_prove_with_adt_cfg_mode $0 $1 $2 false $3)))
 
 
 ; ============================================================================
@@ -6464,55 +6494,69 @@ fn strict_total_tactics([S])->{S B}:
                 "tactic.opaque_equality")))
     (@build_tactic_set $0 0 (@build_tactic_set base 0 (map_new S B))))
 
+; A contract that admits no input is a mistake in the contract. Nothing was proven.
+fn pre_unsat_cert()->Cert:
+  (tup 2 0 "E_PRE_UNSAT" "[]" "no input satisfies the precondition, so there is nothing to prove")
+
+; Runs the deductive tactics in order of cost and returns the verdict with the tactic behind it.
+; Exhausting a finite domain (`$3`) is exact, so only the structural tactic runs for one.
+fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
+  (if (if (get_or $2 "tactic.structural_induction" false) (@try_prove_structural_combinator $0 $1) false)
+    (tup 1 "native-structural-induction")
+    (if $3 (tup 0 "")
+      (let ((p_dbm (@try_prove_with_dbm $1)))
+        (if (!= p_dbm 0) (tup p_dbm "native-dbm-zone")
+          (let ((p_tup (if (get_or $2 "tactic.tuple_scalarize" false) (@try_prove_with_tuple_scalarize $0 $1) 0)))
+            (if (!= p_tup 0) (tup p_tup "native-dbm-zone+tactic.tuple_scalarize")
+              (let ((has_adt (get_or $2 "tactic.adt_scalarize" false))
+                    (p_adt (if (| has_adt (get_or $2 "tactic.opaque_equality" false))
+                             (@try_prove_with_adt_cfg_scalarizer_ext $0 $1 false true) 0)))
+                (if (!= p_adt 0) (tup p_adt "native-dbm-zone+tactic.adt_scalarize")
+                  (if (if has_adt (@try_prove_by_total_ssa_composition $0 $1) false)
+                    (tup 1 "native-total-ssa-composition")
+                    (let ((p_join (if (get_or $2 "tactic.acyclic_select_join_coalescing" false)
+                                    (@try_prove_with_dbm_ext $1 true) 0)))
+                      (if (!= p_join 0) (tup p_join "native-dbm-zone+tactic.acyclic_select_join_coalescing")
+                        (let ((p_ind (if (get_or $2 "tactic.inductive_dec" false)
+                                       (@try_prove_inductive_dec_self_rec $1) 0)))
+                          (tup p_ind (if (== p_ind 0) "" "native-dbm-zone+tactic.inductive_dec"))))))))))))))
+
 fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
   (let ((pbounds (@extract_pre_intervals $1))
-        (has_ind (get_or $5 "tactic.structural_induction" false)))
-    (if (& has_ind (@try_prove_structural_combinator $0 $1))
-      (tup 0 1 "native-structural-induction" "[]" "")
-      (let ((st_tmp (@vm_st_init (@vm_arena_init) 1000 16))
-            (fa (@check_finite_axes (.1 $0) (.2 $1) pbounds 0 1 (list [I]) st_tmp))
-            (ded_cert
-              (if (.0 fa)
-                (tup false (tup 1 0 "" "[]" ""))
-                (if (@try_prove_with_dbm $1)
-                  (tup true (tup 0 1 "native-dbm-zone" "[]" ""))
-                  (if (& (get_or $5 "tactic.tuple_scalarize" false)
-                         (@try_prove_with_tuple_scalarize $0 $1))
-                    (tup true (tup 0 1 "native-dbm-zone+tactic.tuple_scalarize" "[]" ""))
-                    (if (& (| (get_or $5 "tactic.adt_scalarize" false)
-                              (get_or $5 "tactic.opaque_equality" false))
-                           (@try_prove_with_adt_cfg_scalarizer_ext $0 $1 false true))
-                      (tup true (tup 0 1 "native-dbm-zone+tactic.adt_scalarize" "[]" ""))
-                      (if (& (get_or $5 "tactic.adt_scalarize" false)
-                             (@try_prove_by_total_ssa_composition $0 $1))
-                        (tup true (tup 0 1 "native-total-ssa-composition" "[]" ""))
-                        (if (& (get_or $5 "tactic.acyclic_select_join_coalescing" false)
-                               (@try_prove_with_dbm_ext $1 true))
-                          (tup true (tup 0 1 "native-dbm-zone+tactic.acyclic_select_join_coalescing" "[]" ""))
-                          (if (& (get_or $5 "tactic.inductive_dec" false)
-                                 (@try_prove_inductive_dec_self_rec $1))
-                            (tup true (tup 0 1 "native-dbm-zone+tactic.inductive_dec" "[]" ""))
-                            (tup false (tup 1 0 "" "[]" "")))))))))))
-        (if (.0 ded_cert) (.1 ded_cert)
-          (let ((has_tbs (get_or $5 "tactic.tuple_bound_sampling" false))
-                (adv (@run_adversarial_search $0 $1 pbounds $3 $4 has_tbs)))
-            (if (== (.0 adv) 2) (.2 adv)
-              (if (== (.0 adv) 0)
-                (tup 0 1 (@cat3 "native-exhaustive(" (i64_to_str (.1 adv)) ")") "[]" "")
-                (if (@try_prove_with_dbm $1)
-                  (tup 0 1 "native-dbm-zone" "[]" "")
-                  (let ((nh (@bytes_to_hex (.0 $1)))
-                        (smt_try
-                          (if (.0 $2)
-                            (match (map_get $7 nh)
-                              ((_) (tup false (tup 1 0 "" "[]" "")))
-                              ((sout) (@eval_smt_outcome $0 $1 $6 sout $4)))
-                            (tup false (tup 1 0 "" "[]" "")))))
-                    (if (.0 smt_try) (.1 smt_try)
-                      (let ((slbl (if has_tbs
-                                    "native-adversary+tactic.tuple_bound_sampling"
-                                    "native-adversary")))
-                        (tup 1 (.1 adv) slbl "[]" ""))))))))))))
+        (st_tmp (@vm_st_init (@vm_arena_init) 1000 16))
+        (fa (@check_finite_axes (.1 $0) (.2 $1) pbounds 0 1 (list [I]) st_tmp))
+        (ded (@deductive_proof $0 $1 $5 (.0 fa)))
+        (has_tbs (get_or $5 "tactic.tuple_bound_sampling" false)))
+    (if (== (.0 ded) 2) (@pre_unsat_cert)
+      (if (== (.0 ded) 1)
+        ; The tactics and the VM are separate implementations. A concrete failure overrules a
+        ; proof, so a mistake in a tactic can't certify a program that traps.
+        (let ((chk (@run_adversarial_search $0 $1 pbounds (if (< $3 256) $3 256) (if (< $4 500) $4 500) has_tbs)))
+          (if (& (== (.0 chk) 2) (!= (.2 (.2 chk)) "E_RESOURCE")) (.2 chk)
+            (tup 0 1 (.1 ded) "[]" "")))
+        (let ((adv (@run_adversarial_search $0 $1 pbounds $3 $4 has_tbs))
+              (admits_none (& (.0 (.7 $1)) (== (.1 adv) 0))))
+          (if (== (.0 adv) 2) (.2 adv)
+            (if (== (.0 adv) 0)
+              (if admits_none (@pre_unsat_cert)
+                (tup 0 1 (@cat3 "native-exhaustive(" (i64_to_str (.1 adv)) ")") "[]" ""))
+              (let ((late (@try_prove_with_dbm $1)))
+                (if (== late 1) (tup 0 1 "native-dbm-zone" "[]" "")
+                  (if (== late 2) (@pre_unsat_cert)
+                    (let ((nh (@bytes_to_hex (.0 $1)))
+                          (smt_try
+                            (if (.0 $2)
+                              (match (map_get $7 nh)
+                                ((_) (tup false (tup 1 0 "" "[]" "")))
+                                ((sout) (@eval_smt_outcome $0 $1 $6 sout $4)))
+                              (tup false (tup 1 0 "" "[]" "")))))
+                      ; `unsat` also covers a precondition that excludes every input. Accept the
+                      ; proof only if the search found an input that the precondition admits.
+                      (if (& (.0 smt_try) (! (& (== (.0 (.1 smt_try)) 0) admits_none))) (.1 smt_try)
+                        (let ((slbl (if has_tbs
+                                      "native-adversary+tactic.tuple_bound_sampling"
+                                      "native-adversary")))
+                          (tup 1 (.1 adv) slbl "[]" "")))))))))))))
 
 ; Topological SCC ordering over verifiable `fn` nodes (`src/verify.rs:118-148`)
 fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ~ (clamp (- (list_len $0) $1) 0 100000):
@@ -6600,7 +6644,10 @@ fn format_node_reports([Bytes] I {Bytes (* Cert B)} {S Bytes} [S] I I I [S])->(*
                     (let ((det (@cat5 "{\"counterexample\":" (.3 ct)
                                  ",\"underlying_code\":" (@json_str (.2 ct))
                                  ",\"verification\":\"refuted\"}")))
-                      (list_push $8 (@make_diag_json "E_COUNTEREXAMPLE" (.4 ct) nid $3 det)))
+                      (list_push $8
+                        (if (== (.2 ct) "E_PRE_UNSAT")
+                          (@make_diag_json "E_PRE_UNSAT" (.4 ct) nid $3 "{\"verification\":\"refuted\"}")
+                          (@make_diag_json "E_COUNTEREXAMPLE" (.4 ct) nid $3 det))))
                     $8)))
       (@format_node_reports $0 (+ $1 1) $2 $3 (list_push $4 rjs) np nb nr diags1)))
 
@@ -6709,7 +6756,12 @@ fn verify_strict_total_bf(Bytes [S])->(+ S (* Bytes S)):
                   (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt 0 (.0 fr) diags1))
                   (let ((tr (@strict_run_pure_tests nids 0 m1 0 diags1))
                         (passed_t (.0 tr))
-                        (diags2 (.1 tr)))
+                        (nothing (& (== (list_len (.1 tr)) 0) (& (== (.1 pre_sc) 0) (== passed_t 0))))
+                        (diags2 (if nothing
+                                  (list_push (.1 tr) (@make_diag_json "E_EMPTY_MODULE"
+                                    "strict total mode found no function to prove and no pure test to run"
+                                    (@empty_bytes) (.4 m0) ""))
+                                  (.1 tr))))
                     (if (> (list_len diags2) 0)
                       (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt passed_t (.0 fr) diags2))
                       (let ((m_cert (tup (.0 m1) (.1 m1) (.2 m1) (.3 m1) (.4 m1) (.5 m1) true))
