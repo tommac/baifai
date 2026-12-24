@@ -302,12 +302,12 @@ impl Parser {
             }
         }
         // def Name(params): self_ = object; constants; __init__(self_, params); return self_
-        let mut put = |ts: Vec<Tok>| out.extend(ts.into_iter().map(|t| (t, line)));
+        // Parameters keep their lines: a default is known by where it was written.
+        let mut given = Vec::new();
         let init = self
             .objects
             .method(&name, "__init__")
             .map(|m| m.0.to_owned());
-        put(vec![id("def"), id(&name), Tok::Op("(")]);
         let mut names = Vec::new();
         if let Some(o) = &init {
             let from = (0..self.toks.len())
@@ -320,10 +320,7 @@ impl Parser {
                 }
                 let params = &p[3..closed(p, 2) - 1];
                 let mut k = 1 + usize::from(op(params, 1, ","));
-                put(params[k.min(params.len())..]
-                    .iter()
-                    .map(|t| t.0.clone())
-                    .collect());
+                given.extend_from_slice(&params[k.min(params.len())..]);
                 while k < params.len() {
                     let star = op(params, k, "*");
                     let n = word(params, k + usize::from(star)).to_owned();
@@ -347,6 +344,9 @@ impl Parser {
                 }
             }
         }
+        out.extend([id("def"), id(&name), Tok::Op("(")].map(|t| (t, line)));
+        out.append(&mut given);
+        let mut put = |ts: Vec<Tok>| out.extend(ts.into_iter().map(|t| (t, line)));
         put(vec![Tok::Op(")"), Tok::Op(":"), Tok::Newline, Tok::Indent]);
         put(vec![
             id("self_"),

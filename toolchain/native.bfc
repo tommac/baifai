@@ -1,6 +1,6 @@
 !bf2 native
 ; Backend: a checked BAIFAI module in, a signed macOS ARM64 program out. No C, assembler or linker takes part.
-;   native [--fault] APP.bf RUNTIME.bf OUT
+;   native [--fault|--names|--plain] APP.bf RUNTIME.bf OUT
 ; RUNTIME.bf is toolchain/native_rt.bfc, compiled. APP.bf has cli_main and may have serve_init and serve_line. --fault puts the runtime's
 ; fault.step and fault.quit in place of step and quit: a disk that fails, or kills the program, at a chosen step.
 ;
@@ -335,7 +335,7 @@ fn decode(Bytes)->(+ S Mod):
 ; V: an operand (kind value type). 3 a word, 4 argument, 5 result of the function, 7 value, 8 address raw.base + value, 9 register, 0 absent.
 ; J: an operation (value it defines, opcode, x, y, operands). Opcodes of the module format, of which few are left, and:
 ;   130 option of an operand that is not -1 | 131 option of the word at an address that is not 0 | 200 value of register x | 201 set register x | 202 a number that is a sequence from here on
-;   205-207 load 8, 4, 1 bytes | 208-210 store 8, 4, 1 bytes | 211 copy | 212 compare bytes | 213 system call | 214 address of a sequence
+;   205-207 load 8, 4, 1 bytes | 208-210 store 8, 4, 1 bytes | 215 216 load, store 8 bytes that are shared | 217 zero bits below the lowest one | 218 bytes the other way round | 219 220 which of 16 bytes a JSON text must escape, are the one given: 4 bits each | 221 copy 16 bytes | 211 copy | 212 compare bytes | 213 system call | 214 address of a sequence
 ;   96 call function x; y: 0 it has no termination measure, 1 pass ours, 2 pass none
 type V = (* I I I)
 type J = (* I I I I [V])
@@ -453,7 +453,7 @@ fn inst(FS Inst Cx FE)->FS ~ (+ (* 1000000 (clamp (.6 $3) 0 64)) 1):
       (90 (@hp $2 $0 "mdel" (list V (@i64 t0) v0 v1) t0))
       (91 (let ((t (@ity $0 (tup 18 (list I (@kid $0 t0 0)))))) (@hp $2 (.0 t) "mkeys" v (.1 t))))
       (96 (let ((id (if (== x 0) (.4 $1) (if (== x 1) b"" (get_or (.3 (@node $2 (.3 $3))) y b"")))) (r (get_or (.4 m) id -1)))
-            (if (>= r 0) (@raw $0 $2 $3 r v (if (== x 1) o (@outty $2 (get_or (.3 m) id -1))))
+            (if (>= r 0) (let ((t (if (== x 1) o (@outty $2 (get_or (.3 m) id -1))))) (if (== (.0 $3) 0) (@jp $0 96 r 0 v t) (@raw $0 $2 $3 r v t)))
               (let ((t (if (== x 1) (.3 $3) (get_or (.3 m) id -1)))) (@fcall $0 $2 $3 (if (< t 0) (@bug 4) t) v)))))
       (112 (@nil (@hc $2 $0 "emit" v 2) 0))
       (113 (@hp $2 $0 "clock" v 2))
@@ -488,10 +488,16 @@ fn raw(FS Cx FE I [V] I)->FS:
               (let ((t (@outty $1 k)) (s1 (@jt $0 205 0 0 st (@outty $1 j))) (s2 (@jt s1 96 k (@passes $1 k) (list V (@lv s1) v0) t)) (r (list V (@lv s2)))
                     (s3 (@jt s2 49 0 0 r (@kid s2 t 0))) (s4 (@jt s3 208 0 0 (list V (tup 8 8 2) (@lv s3)) 0)) (s5 (@jt s4 49 1 0 r (@kid s2 t 1))) (s6 (@jt s5 49 2 0 r (@kid s2 t 2))))
                 (@jp s6 48 0 0 (list V (@lv s5) (@lv s6)) $5)))))
+      (24 (@jp $0 215 0 0 $4 2))
+      (26 (@jp $0 217 0 0 $4 2))
+      (27 (@jp $0 218 0 0 $4 2))
+      ((28 29) (@jp $0 (+ $3 191) 0 0 $4 2))
+      (30 (@nil (@jt $0 221 0 0 $4 0) 2))
+      (25 (@nil (@jt $0 216 0 0 $4 0) 2))
       (_ (@al $0 (tup 3 (if (>= (@named $1 "app.serve_line") 0) 1 0) 1)))))
 fn passes(Cx I)->I:(if (> (list_len (get_or (.4 (@node $0 $1)) 0 (list Blk))) 0) 2 0)
 fn raws()->[S]:
-  (list S "raw.base" "raw.hp" "raw.sethp" "raw.setlim" "raw.fp" "raw.ld8" "raw.ld4" "raw.ld1" "raw.st8" "raw.st4" "raw.st1" "raw.copy" "raw.cmp" "raw.svc" "raw.at" "raw.al" "raw.wb" "raw.ws" "raw.bw" "raw.sw" "raw.cli" "raw.init" "raw.line" "raw.has")
+  (list S "raw.base" "raw.hp" "raw.sethp" "raw.setlim" "raw.fp" "raw.ld8" "raw.ld4" "raw.ld1" "raw.st8" "raw.st4" "raw.st1" "raw.copy" "raw.cmp" "raw.svc" "raw.at" "raw.al" "raw.wb" "raw.ws" "raw.bw" "raw.sw" "raw.cli" "raw.init" "raw.line" "raw.has" "raw.lda8" "raw.stl8" "raw.ctz" "raw.rev" "raw.q16" "raw.eq16" "raw.cp16")
 
 fn tyof(I [I])->I:(@n $1 $0)
 fn edge(Edge FS FE)->E:(tup (.0 $0) (map (.1 $0) @vo $1 $2))
@@ -658,6 +664,8 @@ fn lf(X [I] V I)->[I]:(@mov (@ld $0 $1 $2 $3) $3 (@rg $0 $2 $3))
 fn dr(X I)->I:(let ((p (@pv $0 $1))) (if (& (>= p 0) (< p 32)) p 16))
 fn sd(X [I] I)->[I]:(let ((p (@pv $0 $2))) (if (< p 32) $1 (@w $1 (@ls (.0 $0) 0xF9000000 16 p))))
 fn small12(V)->B:(& (== (.0 $0) 3) (& (> (.1 $0) -4096) (< (.1 $0) 4096)))
+; which power of two is it, up to 2^31? -1: none
+fn pow2(V)->I:(if (& (== (.0 $0) 3) (& (& (> (.1 $0) 1) (< (.1 $0) 0x80000000)) (== (band (.1 $0) (- (clamp (.1 $0) 1 0x80000000) 1)) 0))) (@low (.1 $0)) -1)
 fn mask(V)->B:(& (== (.0 $0) 3) (& (> (.1 $0) 0) (== (band (.1 $0) (w+ (.1 $0) 1)) 0)))
 fn wid(I I)->I ~ (clamp (- 63 $1) 0 63):(if (| (== $0 0) (>= $1 63)) $1 (@wid (ushr $0 1) (+ $1 1)))
 ; two operands to one result with instruction $3
@@ -716,7 +724,9 @@ fn argp(I)->I:(if (< $0 12) $0 (+ 1048576 (- $0 12)))
 fn pass(X [I] J)->[I]:
   (let ((c (@move $0 $1 (.4 $2) (map (range 0 (list_len (.4 $2))) @argp))) (d (.5 (.0 $0)))) (case (.3 $2) (0 c) (1 (if (== d 12) c (@w c (@ls (.0 $0) 0xF9400000 12 d)))) (_ (@imm c 12 -1))))
 fn entry(X I)->I:(get_or (.6 (.0 $0)) $1 -1)
-fn call(X [I] J)->[I]:(let ((c (@w (@pass $0 $1 $2) (@lab 0x94000000 (@entry $0 (.2 $2))))) (p (@pv $0 (.0 $2)))) (if (< p 0) c (if (< p 32) (@mov c p 0) (@w c (@ls (.0 $0) 0xF9000000 0 p)))))
+; list_push goes through a short way first, see `quick`.
+fn target(X I)->I:(let ((l (@entry $0 $1)) (t (.10 (.0 $0)))) (if (== l (@n t 4)) (@n t 5) l))
+fn call(X [I] J)->[I]:(let ((c (@w (@pass $0 $1 $2) (@lab 0x94000000 (@target $0 (.2 $2))))) (p (@pv $0 (.0 $2)))) (if (< p 0) c (if (< p 32) (@mov c p 0) (@w c (@ls (.0 $0) 0xF9000000 0 p)))))
 
 ; -- options: code that finds out, then under condition `has` there is one, and `got` puts what it holds into x16
 fn probe(X [I] J)->[I]:
@@ -731,7 +741,18 @@ fn got(X [I] J)->[I]:
     (case (.1 $2)
       (130 (@mov $1 16 (@rg $0 p 16)))
       (131 (@w $1 (bor 0xF9400010 (shl (@rg $0 p 16) 5))))
-      (_ (@w (@w (@w $1 (bor 0xD3408411 (shl (@rg $0 p 15) 5))) (@r3 0x8B000000 28 17 17)) (@r3 (if (== (.1 $2) 70) 0x38606800 0xF8607800) (@rg $0 q 16) 17 16)))))
+      (_ (let ((c (@w (@w $1 (bor 0xD3408411 (shl (@rg $0 p 15) 5))) (@r3 0x8B000000 28 17 17))))
+           (@w (if (== (.1 $2) 70) c (@ws c (list I 0x360000F1 0xF85FF229 0x36000089 0xA9BF7BFD (@lab 0x94000000 (@n (.10 (.0 $0)) 3)) 0xA8C17BFD 0xAA0903F1))) (@r3 (if (== (.1 $2) 70) 0x38606800 0xF8607800) (@rg $0 q 16) 17 16))))))
+; Reached from there when a list is an old version: x17 its cell + 1 -> x9 its elements, no other register is changed. $1 is the label of `rr`.
+fn pair(I I I)->I:(let ((r (get_or (list I 0x0400 0x0C02 0x1404 0x1C06 0x2808 0x300B 0x380D 0x400F 0x5013 0x5815 0x6017) $0 0))) (bor $1 (bor (shl (* 2 $0) 15) (bor 0x3E0 (band r 0x7C1F)))))
+fn old(I)->[I]:
+  (@ws (@ws (@ws (list I -1 0xD10343FF) (map (range 0 11) @pair 0xA9000000 0)) (list I 0xF9005BFE 0xD1000620 0x9280000C (@lab 0x94000000 $0) 0xAA0003E9))
+    (@ws (map (range 0 11) @pair 0xA9400000 0) (list I 0xF9405BFE 0x910343FF 0xD65F03C0)))
+; The element x1 behind the list x0 when nobody else has the list, it is no old version and there is room; all else is for `push` at label $0.
+;   tbz x0 63 slow | x17 = its elements | tbnz w17 0 slow | x16 = its length | w9 = elements used, slow if not x16 | slow if no room | w9 + 1 is used | store | x0 + 1 long
+fn quick(I)->[I]:
+  (list I -1 0xB6F80220 0xD3408411 0x8B110391 0x370001D1 0xD362F810 0xB85F8229 0x6B10013F 0x54000141 0xB85FC22A 0x6B0A013F 0x540000E2 0x11000529 0xB81F8229 0xF8307A21 0xD2C00089 0x8B090000 0xD65F03C0
+    (@lab 0x14000000 $0))
 ; $1 forward by $2 words under condition $3
 fn skip([I] I I)->[I]:(@w $0 (bor 0x54000000 (bor (shl $1 5) $2)))
 fn build(X [I] J)->[I]:
@@ -750,7 +771,7 @@ fn compare()->[I]:
 ; one operation
 fn oper([I] I X [J])->[I]:
   (let ((j (@jat $1 $3)) (op (.1 j)) (d (.0 j)) (v (.4 j)) (v0 (@a v 0)) (v1 (@a v 1)) (v2 (@a v 2)) (x $2) (k (list_len v)) (dead (< (@pv x d) 0)))
-    (if (& dead (case op ((16 17 18 19 20 21 96 120 127 201 208 209 210 211 213) false) (_ true))) $0
+    (if (& dead (case op ((16 17 18 19 20 21 96 120 127 201 208 209 210 211 213 216 221) false) (_ true))) $0
       (case op
         (16 (@unless x (@sum x $0 j 0xAB000000 0xEB000000) 6 1))
         (17 (@unless x (@sum x $0 j 0xEB000000 0xAB000000) 6 1))
@@ -763,7 +784,7 @@ fn oper([I] I X [J])->[I]:
         (21 (@sd x (@unless x (@w (@ld x $0 v0 16) (@r3 0xEB000000 (@rg x v0 16) 31 (@dr x d))) 6 1) d))
         (22 (@sum x $0 j 0x8B000000 0xCB000000))
         (23 (@sum x $0 j 0xCB000000 0x8B000000))
-        (24 (@two x $0 j 0x9B007C00))
+        (24 (let ((k (@pow2 v1))) (if (< k 0) (@two x $0 j 0x9B007C00) (@field x $0 j 0xD3400000 (- 64 k) (- 63 k)))))
         (25 (if (@mask v1) (@field x $0 j 0xD3400000 0 (- (@wid (.1 v1) 0) 1)) (@two x $0 j 0x8A000000)))
         (26 (@two x $0 j 0xAA000000))
         (27 (@two x $0 j 0xCA000000))
@@ -788,6 +809,15 @@ fn oper([I] I X [J])->[I]:
         (202 (@sd x (@mov (@ld x $0 v0 16) (@dr x d) (@rg x v0 16)) d))
         ((205 206 207) (@sd x (@w (@ld x $0 v0 16) (bor (case op (205 0xF9400000) (206 0xB9400000) (_ 0x39400000)) (bor (shl (@rg x v0 16) 5) (@dr x d)))) d))
         ((208 209 210) (@w (@ld x (@ld x $0 v0 16) v1 17) (bor (case op (208 0xF9000000) (209 0xB9000000) (_ 0x39000000)) (bor (shl (@rg x v0 16) 5) (@rg x v1 17)))))
+        (215 (@sd x (@w (@ld x $0 v0 16) (bor 0xC8DFFC00 (bor (shl (@rg x v0 16) 5) (@dr x d)))) d))
+        (217 (@sd x (@w (@w (@ld x $0 v0 16) (bor 0xDAC00010 (shl (@rg x v0 16) 5))) (bor 0xDAC01200 (@dr x d))) d))
+        (218 (@sd x (@w (@ld x $0 v0 16) (bor 0xDAC00C00 (bor (shl (@rg x v0 16) 5) (@dr x d)))) d))
+        ; ldr q0; movi and cmeq with 34, with 92, movi 32 and cmhi; orr orr; shrn #4; fmov
+        (219 (@sd x (@w (@ws (@w (@ld x $0 v0 16) (bor 0x3DC00000 (shl (@rg x v0 16) 5))) (list I 0x4F01E441 0x6E218C01 0x4F02E782 0x6E228C02 0x4F01E403 0x6E203463 0x4EA21C21 0x4EA31C21 0x0F0C8421)) (bor 0x9E660020 (@dr x d))) d))
+        ; ldr q0; dup; cmeq; shrn; fmov
+        (220 (@sd x (@w (@ws (@w (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0x3DC00000 (shl (@rg x v0 16) 5))) (bor 0x4E010C01 (shl (@rg x v1 17) 5))) (list I 0x6E218C01 0x0F0C8421)) (bor 0x9E660020 (@dr x d))) d))
+        (221 (@w (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0x3DC00000 (shl (@rg x v1 17) 5))) (bor 0x3D800000 (shl (@rg x v0 16) 5))))
+        (216 (@w (@ld x (@ld x $0 v0 16) v1 17) (bor 0xC89FFC00 (bor (shl (@rg x v0 16) 5) (@rg x v1 17)))))
         (211 (@ws (@lf x (@lf x (@lf x $0 v0 15) v1 16) v2 17) (@copy)))
         (212 (@sd x (@mov (@ws (@lf x (@lf x (@lf x $0 v0 15) v1 16) v2 17) (@compare)) (@dr x d) 16) d))
         (213 (let ((c (@ws (@lf x (@move x $0 v (list I -1 0 1 2 3 4 5)) v0 16) (list I 0xD2800005 0xD4001001 0xDA803400 0xF9003381))) (p (@pv x d)))
@@ -841,7 +871,7 @@ fn blockc([I] I X)->[I]:
         (_ (@w (@imm c 0 (.1 (.6 k))) (@lab 0x94000000 (@n (.10 p) 2)))))))
 
 ; ---- 5. Functions ----
-; types, labels of functions, labels of gc, trap, utrap, nodes
+; types, labels of functions, labels of gc, trap, utrap, old, nodes
 type EN = (* [Ty] {I I} [I] Cx)
 fn nor()->R:(tup (list I) (list K))
 fn rat([R] I)->R:(get_or $0 $1 (@nor))
@@ -908,7 +938,7 @@ fn start(I I I I [I])->[I]:
         (d (@ws (@w (@ws (@w c 0x10000010) (@im2 17 (- $0 (* 4 (list_len c))))) 0x8B110210) (@ws (@im2 17 $1) (@copy))))
         (e (@w (@imm (@ws d (list I 0xD2A08011 0x8B11039B 0x8B11037A 0x910003F9)) 17 0x1fe00000) 0xCB110339))
         (f (@sti (@w (@sti (@sti (@sti (@sti (@imm (@sti e 27 0) 16 $3) 16 16) 19 24) 20 32) 21 40) 0xF94002D0) 16 48))
-        (h (@sti (@w (@imm (@sti (@w (@ws f (@im2 17 $2)) 0x8B110390) 16 56) 17 0x1fbf00000) 0x8B110370) 16 120)))
+        (h (@sti (@w (@imm (@sti (@w (@ws f (@im2 17 $2)) 0x8B110390) 16 56) 17 0x17bf00000) 0x8B110370) 16 120)))
     (@ws h (list I 0xAA1F03FD (@lab 0x94000000 (@n $4 0)) (@lab 0x94000000 (@n $4 1)))))
 fn typo((* Bytes I) Ty)->(* Bytes I):(tup (@le4 (.0 $0) (.1 $0)) (+ (.1 $0) (+ 8 (* 4 (list_len (.1 $1))))))
 fn typr(Bytes Ty)->Bytes:(@cat (@le4 (@le4 $0 (.0 $1)) (list_len (.1 $1))) (@les (.1 $1)))
@@ -978,31 +1008,40 @@ fn aid((* Bytes Bytes) S)->B:(== (@text (.0 $0)) $1)
 fn find(Bytes (* Bytes Bytes) S)->Bytes:(if (@aid $1 $2) (.1 $1) $0)
 ; calls of function $2 go to function $3
 fn turn({Bytes I} [(* Bytes Bytes)] S S)->{Bytes I}:(map_put $0 (fold $1 b"" @find $2) (get_or $0 (fold $1 b"" @find $3) (@bug 8)))
+; which function of the runtime does the work of a function with that hash: tuned.X that of ref.X
+fn tune({Bytes I} (* Bytes Bytes) [(* Bytes Bytes)] {Bytes I})->{Bytes I}:
+  (if (!= (@slice (.0 $1) 0 4) b"7265662e") $0
+    (let ((h (fold $2 b"" @find (@text (bytes_concat b"74756e65642e" (@slice (.0 $1) 4 (bytes_len (.0 $1)))))))) (if (== h b"") $0 (map_put $0 (.1 $1) (get_or $3 h -1)))))
 fn enter((* {I I} I) F)->(* {I I} I):(tup (map_put (.0 $0) (.0 $1) (.1 $0)) (+ (.1 $0) (@nlab $1)))
-fn build2(Mod Mod B)->Bytes:
+; for a profiler: where each function starts in the file, and its name
+fn nameof({I S} S {S I})->{I S}:(let ((k (get_or $2 $1 -1))) (if (< k 0) $0 (map_put $0 k $1)))
+fn nmline(Bytes F {I I} [I] I {I S})->Bytes:
+  (@cat3 $0 (str_to_bytes (str_concat (i64_to_str (+ 1024 (* 4 (@n $3 (@labof (.0 $1) $2))))) (str_concat " " (get_or $5 (.0 $1) "?")))) b"0a")
+fn build2(Mod Mod I)->Bytes:
   (let ((fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
         (t0 (fold (.0 $0) (tup fs1 (list I)) @num)) (t1 (fold (.0 $1) (tup (.0 t0) (list I)) @num)) (z (list I))
         (d0 (fold (.1 $0) (tup z (@zeros b"" 16)) @lay)) (d1 (fold (.2 $0) (tup z (.1 d0)) @lay)) (d2 (fold (.1 $1) (tup z (.1 d1)) @lay)) (d3 (fold (.2 $1) (tup z (.1 d2)) @lay))
         (na (list_len (.3 $0))) (ia (.0 (fold (.3 $0) (tup (map_new Bytes I) 0) @index))) (ir (.0 (fold (.3 $1) (tup (map_new Bytes I) na) @index)))
-        (is (if $2 (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
-        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (map_new Bytes I)) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
+        (is (if (== $2 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
+        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== $2 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
               (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia)))
-        (roots (map (list S "main" "quit" "gc" "trap" "utrap") @rtn cx)) (r (@reach (.0 t1) cx (fold roots (tup z (map_new I B)) @visit) 0 (list F))) (fns (.1 r)) (tys (.0 (.0 r)))
-        (ent (.0 (fold fns (tup (map_new I I) 0) @enter))) (ls (map roots @labof ent)) (e (fold fns (tup z (.1 d3)) @emit (tup tys ent (list I (@n ls 2) (@n ls 3) (@n ls 4)) cx)))
+        (roots (map (list S "main" "quit" "gc" "trap" "utrap" "rr" "push") @rtn cx)) (r (@reach (.0 t1) cx (fold roots (tup z (map_new I B)) @visit) 0 (list F))) (fns (.1 r)) (tys (.0 (.0 r)))
+        (en (fold fns (tup (map_new I I) 0) @enter)) (ent (.0 en)) (ls (map roots @labof ent)) (e0 (fold fns (tup z (.1 d3)) @emit (tup tys ent (list I (@n ls 2) (@n ls 3) (@n ls 4) (.1 en) (@n ls 6) (+ (.1 en) 1)) cx))) (e (tup (@ws (@ws (.0 e0) (@old (@n ls 5))) (@quick (@n ls 6))) (.1 e0)))
         (d4 (@zeros (.1 e) (band (- 0 (bytes_len (.1 e))) 15))) (d5 (@cat d4 (@types tys))) (data (@zeros d5 (band (- 0 (bytes_len d5)) 15))) (si (get_or (.3 cx) "app.serve_init" -1)) (st (if (< si 0) 0 (@outty cx si)))
         (w0 (@start 0 0 0 st ls)) (len (.1 (fold (.0 e) (tup z (list_len w0)) @pos))) (size (@up (* 4 len) 16)) (all (@ws (@start size (bytes_len data) (+ 4096 (bytes_len d4)) st ls) (.0 e))) (lb (.0 (fold all (tup z 0) @pos)))
         (code (.0 (fold all (tup b"" 0) @fix lb))))
-    (if (> (bytes_len data) 0x3f00000) (@name "" (@bug 9)) (@macho (@zeros code (- size (bytes_len code))) data)))
+    (if (== $2 2) (fold fns b"" @nmline ent lb 0 (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
+    (if (> (bytes_len data) 0x3f00000) (@name "" (@bug 9)) (@macho (@zeros code (- size (bytes_len code))) data))))
 fn wn([Node] Node)->[Node]:(list_push $0 $1)
 fn rtn(S Cx)->I:(@rt $1 $0)
 fn labof(I {I I})->I:(get_or $1 $0 -1)
-fn native(Bytes Bytes B)->(+ S Bytes):
+fn native(Bytes Bytes I)->(+ S Bytes):
   (let ((a (@decode $0)?) (r (@decode $1)?)) (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (ok (@build2 a r $2))))
 fn load(S)->(+ S Bytes) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "E_IO: cannot read " $0))) ((b) (ok b)))
-fn make(S S B)->(+ S Bytes) eff(fs.read):(let ((a (@load $0)?) (r (@load $1)?)) (@native a r $2))
+fn make(S S I)->(+ S Bytes) eff(fs.read):(let ((a (@load $0)?) (r (@load $1)?)) (@native a r $2))
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):
-  (let ((f (== (get_or $0 1 "") "--fault")) (k (if f 2 1)))
-    (if (!= (list_len $0) (+ k 3)) (tup 1 (list FW) b"" (str_to_bytes "usage: native [--fault] APP.bf RUNTIME.bf OUT\n"))
+  (let ((f (case (get_or $0 1 "") ("--fault" 1) ("--names" 2) ("--plain" 3) (_ 0))) (k (if (> f 0) 2 1)))
+    (if (!= (list_len $0) (+ k 3)) (tup 1 (list FW) b"" (str_to_bytes "usage: native [--fault|--names|--plain] APP.bf RUNTIME.bf OUT\n"))
       (match (@make (get_or $0 k "") (get_or $0 (+ k 1) "") f)
         ((e) (tup 1 (list FW) b"" (str_to_bytes (str_concat e "\n"))))
         ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))

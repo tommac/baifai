@@ -61,9 +61,11 @@ const SHAPES: [(Native, &str); 5] = [
 /// What has been found out about the functions of a module.
 #[derive(Default)]
 pub(crate) struct Known {
-    names: HashMap<NodeId, Option<Native>, BuildHasherDefault<FirstBytes>>,
+    names: HashMap<NodeId, Option<Native>, ByFirstBytes>,
     pub(crate) texts: Texts,
 }
+
+pub(crate) type ByFirstBytes = BuildHasherDefault<FirstBytes>;
 
 /// The name of a node is a hash already.
 #[derive(Default)]

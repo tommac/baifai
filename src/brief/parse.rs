@@ -440,6 +440,8 @@ pub struct Parser {
     pub ids: usize,
     pub funs: Vec<Fun>,
     cur: Option<usize>,
+    /// Defaults that have a variable of their own: line and tokens, name.
+    kept: Vec<((u32, String), String)>,
     /// Functions that use `yield`.
     gens: std::collections::BTreeSet<usize>,
     spread: bool,
@@ -675,6 +677,7 @@ impl Parser {
             ids: 0,
             funs: Vec::new(),
             cur: None,
+            kept: Vec::new(),
             gens: Default::default(),
             spread: false,
             values: false,
@@ -960,6 +963,75 @@ impl Parser {
                     show(self.at(0))
                 ),
             );
+        }
+    }
+
+    /// A default is computed once, where its `def` stands. One that could come out differently
+    /// at a call gets a variable: a global, or one of the function around, set before the `def`.
+    /// The tokens from `from` on are the ones of the default.
+    fn once(&mut self, name: &str, from: usize, d: E) -> E {
+        let me = self.cur;
+        let around = me.and_then(|i| self.funs[i].parent);
+        if self.steady(&d, around.is_some()) || !self.values && is_table(&d, &self.funs) {
+            return d;
+        }
+        let line = d.line;
+        // A class passes the default on to the function that makes its objects.
+        let key = (line, format!("{name} {:?}", &self.toks[from..self.pos]));
+        let known = self.kept.iter().find(|k| around.is_none() && k.0 == key);
+        if let Some((_, name)) = known {
+            let name = K::Name(name.clone());
+            return self.mk(line, name);
+        }
+        let taken = |n: &str| {
+            self.toks
+                .iter()
+                .any(|t| matches!(&t.0, Tok::Name(m) if m == n))
+        };
+        let mut n = self.kept.len() + 1;
+        while taken(&format!("_kept{n}")) {
+            n += 1;
+        }
+        let name = format!("_kept{n}");
+        self.kept.push((key, name.clone()));
+        let v = self.mk(line, K::Name(name.clone()));
+        if around.is_none() {
+            self.cur = None;
+            let k = self.open(name, line, false);
+            self.constant(k, d);
+        } else {
+            let to = self.mk(line, K::Name(name));
+            let k = SK::Assign(vec![to], d);
+            self.before.push(S { line, k });
+        }
+        self.cur = me;
+        v
+    }
+    /// Is this the same at every call, wherever it is computed?
+    fn steady(&self, e: &E, inner: bool) -> bool {
+        match &e.k {
+            K::Int(_) | K::Str(_) | K::Bytes(_) | K::Bool(_) | K::Unit | K::None => true,
+            K::Lambda(..) => true,
+            K::Un(_, x) => !matches!(x.k, K::Name(_)) && self.steady(x, inner),
+            K::Tup(xs) => xs.iter().all(|x| self.steady(x, inner)),
+            K::Name(n) => {
+                let known = self.funs.iter().find(|f| f.name == *n && !f.test);
+                let set = |i: usize| matches!(&self.toks[i].0, Tok::Name(m) if m == n);
+                let global = |i: usize| matches!(&self.toks[i].0, Tok::Name(g) if g == "global");
+                let changed = || {
+                    (0..self.toks.len()).filter(|i| global(*i)).any(|i| {
+                        (i..self.toks.len())
+                            .take_while(|k| !matches!(self.toks[*k].0, Tok::Newline))
+                            .any(set)
+                    })
+                };
+                match known {
+                    Some(f) if !f.constant => true,
+                    Some(_) => !inner && !changed(),
+                    None => !inner || super::apply::is_function(n) || self.objects.has(n),
+                }
+            }
+            _ => false,
         }
     }
 
@@ -1765,7 +1837,9 @@ impl Parser {
                 None
             };
             let d = if self.eat("=") {
-                Some(self.expr()?)
+                let from = self.pos;
+                let d = self.expr()?;
+                Some(self.once(&p, from, d))
             } else {
                 None
             };
@@ -1785,7 +1859,9 @@ impl Parser {
             .collect();
         let before = self.caught.len();
         self.caught.extend(given.into_iter().map(|n| (n, false)));
+        let defaults = std::mem::take(&mut self.before);
         let body = self.suite()?;
+        self.before = defaults;
         self.caught.truncate(before);
         self.close(i, body);
         Ok(i)

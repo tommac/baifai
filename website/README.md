@@ -21,6 +21,10 @@ For a release check, run `make` and `make rebuild` in an isolated checkout at th
 
 The original logo and stack diagram are in [assets](assets/). DM Sans is served locally under the included SIL Open Font License.
 
+## Code library
+
+`/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. Programs sit on shelves of 25 so that the site stays within Beacon's 4,096 files and 32 MiB, about 7,000 programs today.
+
 ## Production pages and icons
 
 For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. From this checkout run the following with the absolute path to the pinned executable.

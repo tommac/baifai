@@ -308,3 +308,135 @@ fn long_texts_are_read_in_time() {
     let src = "def f(n):\n s = 'aé' * n\n k = 0\n for i in range(len(s)):\n  if s[i] == 'a' and s[i:i + 2] == 'aé': k += 1\n return k\n";
     assert_eq!(show(src, &["f(20000)"]), ["20000"]);
 }
+
+/// A default value is made once, when `def` runs, and kept from call to call.
+#[test]
+fn defaults_are_made_once() {
+    as_python(
+        r##"N = []
+M = 3
+def keep(n, m=N):
+    m.append(n)
+    return m
+def new(n, m=[]):
+    m.append(n)
+    return m
+def num(n, m=M):
+    return n + m
+def change():
+    global M
+    M = 10
+    return num(1), M
+def cnt(k, d={}):
+    d[k] = d.get(k, 0) + 1
+    return dict(d)
+def memo(n, m={}):
+    if n < 2:
+        return n
+    if n not in m:
+        m[n] = memo(n - 1) + memo(n - 2)
+    return m[n]
+def two(a=[], b=[]):
+    a.append(1)
+    return a, b
+def twice(x):
+    return 2 * x
+def called(n, m=twice(3)):
+    return n + m
+def ap(x, f=twice):
+    return f(x)
+def ap2(x, key=lambda v: -v):
+    return key(x)
+def ap3(xs, key=len):
+    return [key(x) for x in xs]
+def both(x, t=(N, M), u=-M, names=["p", "q"]):
+    return x in names, t[1], u
+"##,
+        r##">>> keep(1), keep(2), len(N)
+>>> keep(3) == N, len(N)
+>>> new(1)
+>>> new(2), new(3, []), new(4)
+>>> num(1), change(), num(1), num(1, 1)
+>>> cnt("a"), cnt("b"), cnt("a"), cnt("a", {}), cnt("a")
+>>> memo(300), memo(100, {})
+>>> two(), two()
+>>> called(1), called(1, 1), ap(3), ap(3, abs), ap2(3), ap3(["a", "bcd"])
+>>> both("p"), both("z")"##,
+        r##"([1, 2], [1, 2], 2)
+(True, 3)
+[1]
+([1, 2, 4], [3], [1, 2, 4])
+(4, (4, 10), 4, 2)
+({'a': 1}, {'a': 1, 'b': 1}, {'a': 2, 'b': 1}, {'a': 1}, {'a': 3, 'b': 1})
+(222232244629420445529739893461909967206666939096499764990979600, 354224848179261915075)
+(([1, 1], []), ([1, 1], []))
+(7, 2, 6, 3, -3, [1, 3])
+((True, 3, -3), (False, 3, -3))"##,
+    );
+}
+
+/// The same for functions inside functions, in loops and in classes.
+#[test]
+fn nested_and_class_defaults() {
+    as_python(
+        r##"def inner():
+    def f(n, m=[]):
+        m.append(n)
+        return list(m)
+    return f(1), f(2)
+def early():
+    k = 3
+    def f(n, m=k):
+        return n + m
+    k = 5
+    return f(1), f(2), k
+def size():
+    k = [3]
+    def f(n, m=len(k)):
+        return n + m
+    k.append(5)
+    return f(1), f(2)
+def loop():
+    fs = []
+    for i in range(3):
+        def f(x, i=i):
+            return x + i
+        fs.append(f)
+    return [f(10) for f in fs]
+def own():
+    fs = []
+    for i in range(3):
+        def f(x, acc=[]):
+            acc.append(x + i)
+            return acc
+        fs.append(f)
+        f(100)
+    return [f(10) for f in fs]
+class K:
+    def __init__(self, xs=[], n=1):
+        self.xs = xs
+        self.n = n
+    def add(self, x):
+        self.xs.append(x)
+        return len(self.xs)
+class L(K):
+    pass
+class M(K):
+    def __init__(self):
+        super().__init__()
+def ks():
+    a = K(); b = K(); c = L(); d = M()
+    return a.add(1), b.add(2), c.add(3), d.add(4), a.xs, K([7]).xs
+"##,
+        r##">>> inner(), inner()
+>>> early(), size()
+>>> loop(), own()
+>>> ks()
+>>> ks()"##,
+        r##"(([1], [1, 2]), ([1], [1, 2]))
+((4, 5, 5), (2, 3))
+([10, 11, 12], [[100, 12], [101, 12], [102, 12]])
+(1, 2, 3, 4, [1, 2, 3, 4], [7])
+(5, 6, 7, 8, [1, 2, 3, 4, 1, 2, 3, 4], [7])"##,
+    );
+}

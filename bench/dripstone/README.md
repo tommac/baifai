@@ -2,6 +2,8 @@
 
 Do agents get more tasks right, for fewer tokens, with [Dripstone](../../dripstone/README.md) or with SQL on SQLite 3.51.0? This was run on 2026-12-23. The [rules](RULES.md), [prompts](prompts/), [tasks](tasks.json) and [answer key](key.json) were fixed before any agent ran. Speed was not measured.
 
+Harder questions, with joins and recursion in one statement, were tested later: [relationship questions](joins/README.md). This page is about single requests to the first version.
+
 ## Result
 
 SQL was slightly more accurate. Dripstone needed far fewer tokens for single requests. On relational tasks both got everything right.

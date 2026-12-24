@@ -190,26 +190,38 @@ files-check: $(DRIP)/files $(DRIP)/files_fault
 	BAIFAI_FS_FLUSH=os $(DRIP)/files
 
 # The backend and runtime: the answers the virtual machine gives, every trap, deep recursion and memory collected many times over.
-backend-check: $(DRIP)/native_test
+# The hand-tuned routines must give what the plain functions give in 8,000 random cases, every one of them must be in use in the database (one that no
+# longer matches its function by content is left out), and maps must agree with sorted lists.
+TUNED_PARTS := 0 2000 4000 6000
+backend-check: $(DRIP)/native_test $(DRIP)/tuned $(DRIP)/tuned_plain $(DRIP)/maps $(DRIP)/dripstone
 	$(DRIP)/native_test
+	for i in $(TUNED_PARTS); do { $(DRIP)/tuned $$i $$((i+2000)) > $(DRIP)/tuned.$$i.out; $(DRIP)/tuned_plain $$i $$((i+2000)) > $(DRIP)/plain.$$i.out; } & done; wait
+	for i in $(TUNED_PARTS); do test "$$(wc -l < $(DRIP)/plain.$$i.out)" -eq 2000 && cmp $(DRIP)/tuned.$$i.out $(DRIP)/plain.$$i.out || exit 1; done
+	$(DRIP)/native --names $(DRIP)/dripstone.bf $(DRIP)/native_rt.bf $(DRIP)/dripstone.names
+	@for f in $$(sed -n 's/^fn tuned\.\([A-Za-z0-9_]*\).*/\1/p' toolchain/native_rt.bfc); do ! grep -q " app\.$$f$$" $(DRIP)/dripstone.names || { echo "tuned.$$f no longer matches the function $$f"; exit 1; }; done
+	$(DRIP)/maps 0 10
 
 $(DRIP)/dripstone.bf $(DRIP)/check.bf: $(DRIP)/%.bf: dripstone/%.bfc
 $(DRIP)/grade.bf: bench/dripstone/grade.bfc
 $(DRIP)/files.bf: tests/files.bfc
 $(DRIP)/native_test.bf: tests/native.bfc
+$(DRIP)/tuned.bf $(DRIP)/maps.bf: $(DRIP)/%.bf: tests/%.bfc
 $(DRIP)/native.bf $(DRIP)/native_rt.bf: $(DRIP)/%.bf: toolchain/%.bfc
-$(DRIP)/dripstone.bf $(DRIP)/check.bf $(DRIP)/grade.bf $(DRIP)/files.bf $(DRIP)/native_test.bf $(DRIP)/native.bf $(DRIP)/native_rt.bf: $(OUT)/rebuilt.bf
+$(DRIP)/dripstone.bf $(DRIP)/check.bf $(DRIP)/grade.bf $(DRIP)/files.bf $(DRIP)/native_test.bf $(DRIP)/tuned.bf $(DRIP)/maps.bf $(DRIP)/native.bf $(DRIP)/native_rt.bf: $(OUT)/rebuilt.bf
 	mkdir -p $(DRIP)
 	$(call GUEST_BUILD,$(filter %.bfc,$^),$@.new)
 	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
 	mv $@.new $@
 
-$(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test: $(DRIP)/%: $(DRIP)/%.bf $(NATIVE)
+$(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test $(DRIP)/tuned $(DRIP)/maps: $(DRIP)/%: $(DRIP)/%.bf $(NATIVE)
 	$(call NATIVE_BUILD,,$<)
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault,$<)
+
+$(DRIP)/tuned_plain: $(DRIP)/tuned.bf $(NATIVE)
+	$(call NATIVE_BUILD,--plain,$<)
 
 $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault,$<)
