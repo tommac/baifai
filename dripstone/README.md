@@ -127,12 +127,13 @@ make dripstone-check
 | crash | kills the process before and after every disk step, and makes every step fail: 549 faults |
 | model | random writes, guards, branches, trims and reads of the past, checked against a model |
 | procs, stale | processes race on one counter; an open process follows 12 log replacements |
+| order | every step of a writer that replaces the log, with a second writer run or killed at each of its own steps in between: 1,690 orders, none left to timing |
 | damage | flips one bit anywhere: it must be reported or harmless |
 | lang | 64 programs in the language against exact replies, 35 of them refusals |
 | query | random filters, totals, orders and groups, checked against a model |
 | lfuzz, fuzz, proto | damaged programs and requests; every op, MCP and errors against exact replies |
 
-All 25 cases pass. Of 21 bugs planted in the language, 17 were caught at first; cases were added and all 21 are caught now. Of seven planted in the storage code, six were caught in every run. The seventh, deleting an old log without renaming it first, was caught in 1 of 10 runs, because two processes have to meet at the right moment: that step has no reliable test yet. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
+All 32 cases pass. Of 21 bugs planted in the language, 17 were caught at first; cases were added and all 21 are caught now. All nine planted in the storage code are caught. One of them, deleting an old log without renaming it first, loses a write that was reported as done; until `order` was added it was caught in only 1 of 10 runs. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
 
 A separate comparison outside this repository ran 23,472 random statements on this build against an independent model, with no difference. Some of them put a version check in the wrong place, and each of those was refused. It had found four real faults on the way, among them sort keys that were always empty.
 
