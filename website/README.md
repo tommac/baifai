@@ -17,7 +17,7 @@ target/site-env/bin/python -m http.server 8715 --bind 127.0.0.1 --directory targ
 
 Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It reads the release references and JSON schemas with `git show` at the public commit pinned by the newest reviewed report in [build.py](build.py). That commit must be available locally. Edits to unpublished compiler and schema files do not change the public reference.
 
-For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. Review the protocol, verification notes, pinned compiler digest and guest build path when changing revisions.
+For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. The check takes it from that checkout’s `target/baifai/rebuilt.bf` and refuses it unless its digest is the one in the newest report and [the compiler lineage](../lineage/README.md) records it. The digest in [studies/guest.py](studies/guest.py) belongs to the published study, which replays at an older revision. Leave it as it is. Review the protocol and verification notes when changing revisions.
 
 The original logo and stack diagram are in [assets](assets/). DM Sans is served locally under the included SIL Open Font License.
 
@@ -40,10 +40,12 @@ The MCP texts are compiled into the machine's image, so `/mcp` has the new guide
 
 ## Production pages and icons
 
-For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. From this checkout run the following with the absolute path to the pinned executable.
+For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. The companion must be a clean checkout of the revision in [prover.lock](../evolution/prover.lock). The build refuses any other, because a sibling checkout may be on another branch. From this checkout run the following with the absolute path to the pinned executable.
 
 ```sh
-python3 -B website/check.py "$PINNED_CLI" --prover ../BAIFAIProver/website/build.py
+git clone https://github.com/tommac/BAIFAIProver target/prover-companion
+git -C target/prover-companion checkout --detach "$(cat evolution/prover.lock)"
+python3 -B website/check.py "$PINNED_CLI" --prover target/prover-companion/website/build.py
 ```
 
 This builds the base, applies the companion in a temporary directory, sets the Reader’s favicon links and checks the combined output. Compare against the active release before publishing. Review any changes to companion sources or publication inputs separately.
