@@ -6,9 +6,9 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, and token studies. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, and modules with blocks in another order. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
-import argparse, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile
+import argparse, base64, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile
 
 import zero_cases
 
@@ -236,6 +236,22 @@ def studies(rust, free, limit):
     return bad, total
 
 
+def reordered(rust, free, limit):
+    """a register has to have its type before the block that uses it is checked, in whatever order the blocks are listed"""
+    bad = total = 0
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        for name, text in zero_cases.REORDERED.items():
+            path = pathlib.Path(t) / "a.bf"
+            path.write_bytes(base64.b85decode(text))
+            for argv in (["check"], ["check", "--strict-total"], ["verify"], ["run"]):
+                r, f = (run([program, argv[0], str(path), *argv[1:], "--json", "--no-cache"], limit) for program in (rust, free))
+                right = (r[0] == 0) == name.endswith("wadd")
+                why = "same" if r[:3] == f[:3] and right else "DIFFERENT"
+                total, bad = total + 1, bad + (why != "same")
+                print(f"{why:10} exit {r[0]}/{f[0]}  {' '.join(argv)}, blocks in another order: {name}" + ("" if right else "  Rust WRONG"), flush=True)
+    return bad, total
+
+
 def policy():
     """the program carries a copy of the text of evolution/model_scope.bfc, because BAIFAI cannot take a constant from a file"""
     line = next(x for x in (ROOT / "toolchain/driver.bfc").read_text().splitlines() if x.startswith("fn SCOPE_POLICY()->S:"))
@@ -281,7 +297,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0

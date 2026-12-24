@@ -1,5 +1,5 @@
 """Cases of tests/zero.py that need more than a command line: requests for `serve`, apps to build and token studies. A test harness, not part of the product."""
-import copy, hashlib, json, shutil, subprocess
+import copy, hashlib, json, subprocess
 
 FILLED = {"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}], "operations": [{"op": "fill_hole", "target": "math.factorial_sketch", "hole_id": 0, "insts": [[99, "mul", "$0", "%2"]], "result": "%99"}]}
 
@@ -218,3 +218,18 @@ def studies(folder):
                  "roster": [{"current": trials(at, m, c)} for m, c in (("a", a), ("b", b))], **design}
         (at / "study.json").write_text(json.dumps({k: v for k, v in value.items() if v is not ...}))
         yield "assess " + name, ["evolve", "assess", str(at / "study.json"), str(at)]
+
+
+# Modules in which block 1 uses a register of block 2, in base 85, from the sources in tests/compiler.rs. The compiler refuses to write them.
+# With `eq` the register is a boolean where an i64 is needed, so each check has to refuse; with `wadd` it is an i64.
+REORDERED = {
+    "body eq": "LP1GJK}i4t00000fdBviyCfN2KhiF23v%o)z42(bp11}6u3R5mn<74tL=P0P0ssI21#fa>WpV)m0Rd(J0q?*}JLj`POyuf>jb=n?i^y0VF9o*N0CLT54nnkt&ME)^000310000000034000010ssI20RR>U0RsU52LJ#70RbQc00RI40RR920Pny|JLj`POyuf>jb=n?i^y0VF9o*N0CLT54nnkt&H",
+    "pre eq": "LP1GJK}i4t00000hyVZp43nXO?PMONt2<)5+BK>erm|qHK9X{ANzf@rC0>|E0ssI21#fa>WpV)m0Rd(J0V#dEbRslv_}!<&@;O!hZe$^l%;?~_1{7}qk<sk1+%W(E00031000000RsR4009C300031BnJTl1po&C00032AOrvd00992009920000400031DSf+iA~bIJ-KWFyIaU5{WFe5u=-{{p6mI~L(d@9?",
+    "post eq": "LP1GJK}i4t00000hX4Qo;_z-<7FfC_$kbLRc1)RDcVsHySOtob6EpBNUbods0ssI21#fa>WpV)m0Rd(J0seV?nYHn+60*5?|0?QQ`)hFL5wt3bA1!(oGq4jL$1nf@0003100000009F4000330000103`(n0RRU800032AOrvd009920RaF2000C400990d3~9+@vjoHxp@C7>RS72aOV-UDvBR1dKNRV6CTF",
+    "dec eq": "LP1GJK}i4t00000hyVZp$#*Jv)3?wN6!w-I3hDgN=6RnLHk<~Fagf42<og0i0ssI21#fa>WpV)m0Rd(J0i#eic|X$tWFWXGi?g>bqQwBgH0i9q!30#DZ}xn7oiP9a00031000010{{R30RjL30096N2LS^C00#g70099Y1ONj70RaF2009920000400031qfj?_KhpqYAh;-tv$rmy#Q?!H>8!rN1XP`G_I!Dr",
+    "body wadd": "LP1GJK}i4t00000fdBvi>o|`{KCIeR6mNhK;PkFp_JNej|2*I|r_wEqv*NV!0ssI21#fa>WpV)m0Rd(J0qZv~zkEsi0CJ)hdzulK`YweGE^B&S5owMn;9@Rl8!7+*000310000000034000010ssI20RR>U0RsU52LJ#70Ra{S00RI40RR920P8m}zkEsi0CJ)hdzulK`YweGE^B&S5owMn;9@Rl8v",
+    "pre wadd": "LP1GJK}i4t00000hyVZpgx;w?1wX@DV?i-eVMQHUWfZBDz;DSqQS<|mOr$l10ssI21#fa>WpV)m0Rd(J0Yk~U$O-$x(Da1s%yTREI8On#aub0~Knjx`q^N_&8ZiI>00031000000RsR4009C300031BnJTl1po&C0003276bqT00992009920000400031L&>_x3H!p(^n~lob1U~aPXV@a6M;=Y3X>hAsDs8D",
+    "post wadd": "LP1GJK}i4t00000hX4QoXE9(A4ksvvi-yK_{|%Vp-e9bDY%N?R6gUpOb@27E0ssI21#fa>WpV)m0Rd(J0pgC&W@*@BeH#x-NKpV?9rg+eJ^6BaJRFas+g{j<3@`uy0003100000009F4000330000103`(n0RRU80003276bqT009920RaF2000C40098vj?ZRk*kXMf4@yW;09_sS3JN{>a(X-*kE7dO*ozD",
+    "dec wadd": "LP1GJK}i4t00000hyVZpO1LBG7go(%5Nf7b<0+v?yh`J;@O=orB}8>@*i#%L0ssI21#fa>WpV)m0Rd(J0k^uap=0X!b8Ej4ALa7uSQKdsgq(~H5s6vS!-HTOl`#MS00031000010{{R30RjL30096N2LS^C00#g70099O1ONj70RaF2009920000400031x4N*QW9s;GYrha5<?`xS6ln{DoQw_;iCNOagJ2t#",
+    "one input": "LP1GJK}i4t000006#)PMUe!82#?d&S9h5d&<dwxm#4>Km>HTf;Cs$PvxtttM0ssI21#fa>WpV)m0s&?LX8;08pmfM|9iORc>}}gi7&>$3`>JxhO+Ve$E_pK^y$Mt~000000RR91000000R#X50RSKb00ZgBqNd**0tWyC00IC2000070RR9100RdA0099Y1ONj70RaF2;AF&F13P|C(~oSsIaqi04&;OXkbq%_q<WkLd2mDaJ^%m!00961000000099200IDD07;;9$aEc_scP(P+e;WabLac2a=cAH-PJC6GakJOQ~?A40Tu@U0|5XB0RRF3NuYGdbRD0mYV2*>OBgzH=liO1yiGsd)h>B69=!=v0pMiBS_3<NPt%WVyE#~Q_73EO|B!%ThopL(1bJ{n_5",
+}

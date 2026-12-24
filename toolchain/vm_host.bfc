@@ -5181,7 +5181,19 @@ fn chk_one_block(ChkCtx [Block] S I [[B]] {I RegDef} I B B I)->(* ChkCtx {I RegD
                   (tup (@chk_push_diag ctx4 d) regs1 eff1)))))))
       (_ (tup ctx3 regs1 eff1))))
 
-fn chk_blocks_loop(ChkCtx [Block] I S I [[B]] {I RegDef} B B)->(* ChkCtx {I RegDef} I):
+fn dom_count_step(I B)->I:(if $1 (w+ $0 1) $0)
+fn dom_rank_step({I I} I [[B]] I)->{I I}:
+  (map_put $0 (w+ (w* (fold (@get_blist $2 $1) 0 @dom_count_step) $3) $1) $1)
+
+; Blocks with fewer dominators first, so each block follows the blocks that dominate it. A
+; dominator can have a higher index, and a register without a type yet passes as any type.
+fn dom_order([[B]] I)->[I]:
+  (let ((ranks (fold (range 0 $1) (map_new I I) @dom_rank_step $0 $1)))
+    (map (map_keys ranks) @dom_rank_block ranks))
+fn dom_rank_block(I {I I})->I:(get_or $1 $0 0)
+
+; $9 is the order in which the blocks are checked.
+fn chk_blocks_loop(ChkCtx [Block] I S I [[B]] {I RegDef} B B [I])->(* ChkCtx {I RegDef} I):
   (cfg
     (b0 ()
       (%0 @pos_or0 $2)
@@ -5198,7 +5210,8 @@ fn chk_blocks_loop(ChkCtx [Block] I S I [[B]] {I RegDef} B B)->(* ChkCtx {I RegD
       (%2 tup %101 %102 %103)
       (ret %2))
     (b3 ()
-      (%3 @chk_one_block %101 $1 $3 $4 $5 %102 %100 $7 $8 %103)
+      (%10 @get_i $9 %100)
+      (%3 @chk_one_block %101 $1 $3 $4 $5 %102 %10 $7 $8 %103)
       (%4 proj 0 %3)
       (%5 proj 1 %3)
       (%6 proj 2 %3)
@@ -5218,7 +5231,7 @@ fn chk_region_full(ChkCtx [Block] S I B B)->(* ChkCtx {I RegDef} [[B]] I):
             (dom_pair (@compute_dominators $1))
             (dom (.1 dom_pair))
             (pre_pair (@chk_prescan_blocks ctx1 $1 nb $2))
-            (rb (@chk_blocks_loop (.0 pre_pair) $1 nb $2 $3 dom (.1 pre_pair) $4 $5)))
+            (rb (@chk_blocks_loop (.0 pre_pair) $1 nb $2 $3 dom (.1 pre_pair) $4 $5 (@dom_order dom nb))))
         (tup (.0 rb) (.1 rb) dom (.2 rb)))))
 
 fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
