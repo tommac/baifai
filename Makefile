@@ -43,6 +43,40 @@ verify: rebuild
 	cmp $(OUT)/compiler.bf $(OUT)/rebuilt.bf
 	$(PYTHON) os/verify.py
 
+# The baifai command itself, all BAIFAI: toolchain/driver.bfc joins the parts with `!use`, and BAIFAI's own backend turns the one module into a
+# program. No Rust, C compiler, assembler or linker takes part once CLI_SEED, the baifai that starts the build, is a program made here. The first
+# stage is built by the seed; it then builds everything again, and both stages must be the same bytes. macOS on ARM64 only.
+CLI := target/cli
+CLI_SEED ?= $(BAIFAI)
+CLI_BACKEND ?= target/dripstone/native
+CLI_RUNTIME ?= target/dripstone/native_rt.bf
+CLI_PARTS := bf2p bindgen_app cli_core compact ed25519 evolve verifier vm_host
+CLI_BUILD = $(1) self-build $< $@ --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json
+.PHONY: zero
+zero: $(CLI)/baifai
+
+$(CLI)/baifai: $(CLI)/2/baifai
+	for f in $(CLI_PARTS:=.bf) driver.bf baifai; do cmp $(CLI)/1/$$f $(CLI)/2/$$f || exit 1; done
+	cp $< $@.new && mv $@.new $@
+	$@ --version
+
+$(CLI)/1/driver.bfc $(CLI)/2/driver.bfc: toolchain/driver.bfc $(OUT)/rebuilt.bf
+	mkdir -p $(@D)
+	cp $(OUT)/rebuilt.bf $(@D)/compiler.bf
+	sed "s/@COMPILER@/$$(shasum -a 256 $(OUT)/rebuilt.bf | cut -c1-64)/" $< > $@
+
+$(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
+	$(call CLI_BUILD,$(CLI_SEED))
+$(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
+	$(call CLI_BUILD,$(CLI)/1/baifai)
+$(CLI)/1/driver.bf: $(CLI)/1/driver.bfc $(CLI_PARTS:%=$(CLI)/1/%.bf)
+	$(call CLI_BUILD,$(CLI_SEED))
+$(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
+	$(call CLI_BUILD,$(CLI)/1/baifai)
+
+$(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
 ARM_PYTHON ?= python3
 .PHONY: os os-vm os-check os-card
 os: rebuild
