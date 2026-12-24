@@ -7,6 +7,9 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin
 
 
+READER = "Read BAIFAI compiler instructions in plain English and follow recorded examples in BAIFAI Reader."
+
+
 class Sections(HTMLParser):
     """Keep visible prose, examples and source links. Omit site chrome and scripts."""
 
@@ -181,11 +184,10 @@ def publish(out, base, repo, paper):
     for path, file in sorted(public.items()):
         html = file.read_text()
         if path == "/prover/reader/":
-            intro = "Read BAIFAI compiler instructions in plain English and follow recorded examples in BAIFAI Reader."
-            html = html.replace("</head>", f'<meta name="description" content="{escape(intro)}">\n</head>')
+            html = html.replace("</head>", f'<meta name="description" content="{escape(READER)}">\n</head>')
             # The reader uses an empty title as its loading state. Keep the
             # description outside that element until the selected module is ready.
-            html = html.replace("<main>", f"<main>\n<noscript><p>{escape(intro)}</p></noscript>")
+            html = html.replace("<main>", f"<main>\n<noscript><p>{escape(READER)}</p></noscript>")
         page = Sections(html, path, base)
         title, = re.findall(r"<title>(.*?)</title>", html)
         desc, = re.findall(r'<meta name="description" content="([^"]+)">', html)
@@ -199,7 +201,7 @@ def publish(out, base, repo, paper):
         for key, pieces in page.sections:
             text = section_text(pieces)
             if path == "/prover/reader/":
-                text = intro
+                text = READER
             label = title
             if "#" in key:
                 if key.partition("#")[2] not in page.ids or not text:

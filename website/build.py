@@ -11,7 +11,7 @@ from html import escape as h, unescape
 from pathlib import Path
 
 import markdown
-from discovery import publish
+from discovery import READER, publish
 from library import export_library
 from reports import export_reports, render_reports, kib
 from measurements import STUDIES, make_benchmarks, export_data
@@ -53,6 +53,12 @@ AI_CRAWLERS = ("GPTBot", "ClaudeBot", "Google-Extended", "Applebot-Extended", "C
                "Amazonbot", "PerplexityBot", "Bytespider", "cohere-training-data-crawler", "AI2Bot")
 PAPER = "https://certxiv.org/abs/certxiv:2612.00132v1"
 DESCRIPTION = "BAIFAI is a typed programming language for AI agents. Learn to build, verify and share binary programs with the BAIFAI toolchain."
+CARD_ALT = "BAIFAI. The programming language for AI agents."
+# Link previews need an absolute URL. Give a changed picture a new name, because messengers cache it by URL.
+CARD = f"""<meta property="og:site_name" content="BAIFAI">
+<meta property="og:image" content="{BASE}/og-card.png"><meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="{CARD_ALT}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{BASE}/og-card.png"><meta name="twitter:image:alt" content="{CARD_ALT}">"""
 ICONS = """<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
@@ -170,6 +176,7 @@ def shell(path, title, desc, body):
 {canonical}
 {TDM if path.startswith("library") else ""}<meta property="og:title" content="{h(title)}"><meta property="og:description" content="{h(desc)}">
 <meta property="og:type" content="website"><meta property="og:url" content="{BASE}{uri}">
+{CARD}
 {ICONS}
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent index">
 <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -349,7 +356,10 @@ def include_prover(builder):
         marker = '<dialog id="help">'
         if html.count(marker) != 1 or html.count("</head>") != 1:
             raise ValueError("Review the companion Reader layout")
-        html = html.replace("</head>", BEACON_STYLE + "\n</head>")
+        preview = f'''<meta property="og:title" content="BAIFAI Reader"><meta property="og:description" content="{READER}">
+<meta property="og:type" content="website"><meta property="og:url" content="{BASE}/prover/reader/">
+{CARD}'''
+        html = html.replace("</head>", preview + "\n" + BEACON_STYLE + "\n</head>")
         reader.write_text(html.replace(marker, f"<footer>{beacon_credit()}</footer>\n" + marker))
         shutil.copytree(overlay, OUT, dirs_exist_ok=True)
         # The companion expects a clean home page without /prover/ links.
@@ -372,7 +382,7 @@ def build(prover=None):
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(HERE/"assets",OUT/"assets")
-    for name in ("favicon.ico", "favicon.svg", "favicon-192.png", "apple-touch-icon.png", "safari-pinned-tab.svg"):
+    for name in ("favicon.ico", "favicon.svg", "favicon-192.png", "apple-touch-icon.png", "safari-pinned-tab.svg", "og-card.png"):
         shutil.copyfile(HERE/"icons"/name,OUT/name)
     (OUT/"assets/raytracer.png").write_bytes(subprocess.check_output(
         ["git","show",f"{REV}:paper/figures/baifai_raytracer_render.png"],cwd=ROOT))
