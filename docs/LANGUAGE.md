@@ -91,8 +91,6 @@ Text `Span`s do not exist in BAIFAI 2.0. Every diagnostic addresses `coord: {reg
 
 ## 8. Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics
 
-A `.bfc` file that starts with `!brief NAME` holds ordinary Python instead. See [Writing BAIFAI programs in Python](BRIEF.md).
-
 The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 IR (`baifai assemble FILE.bfc OUT.bf`, `baifai build-total FILE.bfc OUT.bf`, and `baifai compact MODULE.bf`):
 
 - **Type Aliases & Named ADTs:** `type Pair = (* i i)` and `adt Result [T E] = Ok(T) | Err(E)` lower directly to canonical structural `Tuple` and `Sum` types with exhaustive out-of-order variant `match`.

@@ -11,9 +11,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-mod fast;
-mod lean;
-
 const LIST_CHUNK_BITS: usize = 8;
 const LIST_CHUNK_SIZE: usize = 1 << LIST_CHUNK_BITS;
 const LIST_CHUNK_MASK: usize = LIST_CHUNK_SIZE - 1;
@@ -82,28 +79,6 @@ impl PersistentList {
         self.len += 1;
     }
 
-    /// Keeps the first `len` elements.
-    pub(crate) fn truncate(&mut self, len: usize) {
-        if len >= self.len {
-            return;
-        }
-        let outer = Rc::make_mut(&mut self.chunks);
-        outer.truncate(len.div_ceil(LIST_CHUNK_SIZE));
-        if len & LIST_CHUNK_MASK != 0 {
-            let last = outer.last_mut().expect("a chunk for a part of it");
-            Rc::make_mut(last).truncate(len & LIST_CHUNK_MASK);
-        }
-        self.len = len;
-    }
-
-    fn get_mut(&mut self, idx: usize) -> Option<&mut RuntimeValue> {
-        if idx >= self.len {
-            return None;
-        }
-        let outer = Rc::make_mut(&mut self.chunks);
-        Rc::make_mut(&mut outer[idx >> LIST_CHUNK_BITS]).get_mut(idx & LIST_CHUNK_MASK)
-    }
-
     pub fn set(&mut self, idx: usize, val: RuntimeValue) -> bool {
         if idx >= self.len {
             return false;
@@ -158,7 +133,7 @@ pub enum RuntimeValue {
     I64(i64),
     Bytes(Rc<Vec<u8>>),
     Str(Rc<String>),
-    Tuple(Rc<[RuntimeValue]>),
+    Tuple(Rc<Vec<RuntimeValue>>),
     Sum {
         tag: u32,
         ty: Rc<Type>,
@@ -181,7 +156,7 @@ impl RuntimeValue {
         if items.is_empty() {
             Self::Unit
         } else {
-            Self::Tuple(items.into())
+            Self::Tuple(Rc::new(items))
         }
     }
 
@@ -356,10 +331,6 @@ pub struct VmConfig {
     pub max_depth: usize,
     pub record_trace: bool,
     pub max_trace_events: usize,
-    /// Run every loop instruction by instruction, even those of `crate::native`.
-    pub interpret_all: bool,
-    /// Run functions the leaner way of `lean`. Errors then come without a witness.
-    pub lean: bool,
 }
 
 impl VmConfig {
@@ -372,8 +343,6 @@ impl VmConfig {
             max_depth: 1_000,
             record_trace: false,
             max_trace_events: 2_048,
-            interpret_all: false,
-            lean: false,
         }
     }
 
@@ -566,8 +535,6 @@ pub struct Vm<'a> {
     bparam_pool: Vec<Vec<RuntimeValue>>,
     trace: ExecutionTrace,
     dom_cache: BTreeMap<(NodeId, &'static str), Rc<Vec<BTreeSet<usize>>>>,
-    natives: crate::native::Known,
-    lean: lean::Lean<'a>,
 }
 
 static EMPTY_MOCKS: std::sync::OnceLock<TestMocks> = std::sync::OnceLock::new();
@@ -589,8 +556,6 @@ impl<'a> Vm<'a> {
             bparam_pool: Vec::with_capacity(128),
             trace: ExecutionTrace::default(),
             dom_cache: BTreeMap::new(),
-            natives: crate::native::Known::default(),
-            lean: lean::Lean::default(),
         }
     }
 
@@ -1585,21 +1550,7 @@ impl<'a> Vm<'a> {
         caller_dec: Option<i64>,
         caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
-        if self.config.lean && self.in_contract_depth == 0 {
-            return self.lean(callee.id, args_start);
-        }
-        self.interpret_fn(callee, args_start, args_len, caller_dec, caller_site)
-    }
-
-    fn interpret_fn(
-        &mut self,
-        callee: &Node,
-        args_start: usize,
-        args_len: usize,
-        caller_dec: Option<i64>,
-        caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
-    ) -> Result<RuntimeValue, Diagnostic> {
-        if self.frames.len() + self.lean.depth >= self.config.max_depth {
+        if self.frames.len() >= self.config.max_depth {
             self.call_args_stack.truncate(args_start);
             if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
@@ -1622,20 +1573,6 @@ impl<'a> Vm<'a> {
             .detail("limit", self.config.max_depth));
         }
 
-        if !self.config.record_trace && !self.config.interpret_all {
-            if let Some(what) = self.natives.find(callee) {
-                let args = &self.call_args_stack[args_start..args_start + args_len];
-                if let Some((r, steps)) = what.run(args, &mut self.natives.texts) {
-                    self.call_args_stack.truncate(args_start);
-                    if self.in_contract_depth > 0 {
-                        self.contract_steps += steps;
-                    } else {
-                        self.steps += steps;
-                    }
-                    return Ok(r);
-                }
-            }
-        }
         let depth = self.frames.len();
         if self.config.record_trace {
             let args_json: Vec<Value> = self.call_args_stack[args_start..args_start + args_len]
