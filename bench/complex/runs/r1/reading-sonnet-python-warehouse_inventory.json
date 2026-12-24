@@ -1,0 +1,61 @@
+{
+ "model": "sonnet",
+ "effort": "low",
+ "arm": "python",
+ "sheet": "warehouse_inventory",
+ "right": [
+  true,
+  true,
+  true
+ ],
+ "usage": {
+  "input": 2341,
+  "output": 192,
+  "thinking": 88
+ },
+ "prompt": "# warehouse_inventory\nfrom collections import namedtuple\nItem = namedtuple(\"Item\", \"sku name on_hand reorder_point pack_size\")\nOrderLine = namedtuple(\"OrderLine\", \"sku quantity\")\nAllocation = namedtuple(\"Allocation\", \"sku requested shipped backordered\")\ndef need(ok, message):\n    if not ok:\n        raise ValueError(message)\ndef item_map(items):\n    for i in items:\n        need(i.on_hand >= 0 and i.reorder_point >= 0, \"inventory levels cannot be negative\")\n        need(i.pack_size > 0, \"pack size must be positive\")\n    index = {i.sku: i for i in items}\n    need(len(index) == len(items), \"duplicate SKU\")\n    return index\ndef validate_order(lines):\n    need(all(l.quantity > 0 for l in lines), \"order quantities must be positive\")\n    need(len({l.sku for l in lines}) == len(lines), \"combine duplicate order lines first\")\ndef allocate_order(items, lines):\n    stock = item_map(items)\n    validate_order(lines)\n    out = []\n    for sku, quantity in lines:\n        need(sku in stock, f\"unknown SKU {sku}\")\n        shipped = min(quantity, stock[sku].on_hand)\n        out.append(Allocation(sku, quantity, shipped, quantity - shipped))\n    return out\ndef stock_after_order(items, lines):\n    shipped = {a.sku: a.shipped for a in allocate_order(items, lines)}\n    return [(i.sku, i.on_hand - shipped.get(i.sku, 0)) for i in items]\ndef packs_needed(quantity, pack_size):\n    need(quantity >= 0 and pack_size > 0, \"invalid pack calculation\")\n    return (quantity + pack_size - 1) // pack_size\ndef reorder_plan(items, reserved):\n    plan = []\n    for i in items:\n        shortage = i.reorder_point - i.on_hand + reserved.get(i.sku, 0)\n        if shortage > 0:\n            packs = packs_needed(shortage, i.pack_size)\n            plan.append((i.sku, packs, packs * i.pack_size))\n    return plan\ndef receive_stock(items, deliveries):\n    inventory = item_map(items)\n    for sku, quantity in deliveries.items():\n        need(sku in inventory, f\"unknown SKU {sku}\")\n        need(quantity >= 0, \"delivery quantities cannot be negative\")\n        i = inventory[sku]\n        inventory[sku] = i._replace(on_hand=i.on_hand + quantity)\n    return [inventory[sku] for sku in sorted(inventory)]\ndef stock_valuation(items, unit_costs):\n    need(all(i.sku in unit_costs for i in items), \"missing cost\")\n    need(all(c >= 0 for c in unit_costs.values()), \"unit costs cannot be negative\")\n    lines = [(i.sku, i.on_hand * unit_costs[i.sku]) for i in items]\n    return lines, sum(v for _, v in lines)\ndef fulfillment_rate(items, lines):\n    done = allocate_order(items, lines)\n    return sum(a.shipped for a in done), sum(a.requested for a in done)\ndef inventory_report(items):\n    lines = [\"SKU | Item | Stock | Target | Pack\"]\n    for i in items:\n        status = \"REORDER\" if i.on_hand <= i.reorder_point else \"OK\"\n        lines.append(f\"{i.sku} | {i.name} | {i.on_hand} {status} | {i.reorder_point} | {i.pack_size}\")\n    return \"\\n\".join(lines)\nSTOCK = [Item(\"A10\", \"Notebook\", 18, 12, 6), Item(\"B20\", \"Pencil box\", 7, 10, 5), Item(\"C30\", \"Ink bottle\", 3, 4, 2)]\nORDER = [OrderLine(\"A10\", 8), OrderLine(\"B20\", 9), OrderLine(\"C30\", 2)]\nCOSTS = {\"A10\": 325, \"B20\": 450, \"C30\": 275}\n\nWhat do these calls give? Work it out by reading; nothing can be run.\n\n1. packs_needed(7, 3)\n2. reorder_plan(STOCK, {\"A10\": 8, \"B20\": 9, \"C30\": 2})\n3. receive_stock(STOCK, {\"B20\": 10, \"C30\": 4})\n\nReply with only a JSON array that has one answer for each call, in order. Write lists, tuples and records as arrays, maps as objects, and \"error\" where a call fails.",
+ "want": [
+  3,
+  [
+   [
+    "A10",
+    1,
+    6
+   ],
+   [
+    "B20",
+    3,
+    15
+   ],
+   [
+    "C30",
+    2,
+    4
+   ]
+  ],
+  [
+   [
+    "A10",
+    "Notebook",
+    18,
+    12,
+    6
+   ],
+   [
+    "B20",
+    "Pencil box",
+    17,
+    10,
+    5
+   ],
+   [
+    "C30",
+    "Ink bottle",
+    7,
+    4,
+    2
+   ]
+  ]
+ ],
+ "reply": "[3, [[\"A10\", 1, 6], [\"B20\", 3, 15], [\"C30\", 2, 4]], [[\"A10\", \"Notebook\", 18, 12, 6], [\"B20\", \"Pencil box\", 17, 10, 5], [\"C30\", \"Ink bottle\", 7, 4, 2]]]"
+}

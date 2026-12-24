@@ -24,7 +24,7 @@ rep(n)
 ? (1 2) + (3 4) == (4 6)
 ? unique([1 2 1]) == false
 ? unique([(1 2) (1 3)] .1)
-? index([P(1 2) P(3 4)] x y) == {1 2 3 4}
+? dict([P(1 2) P(3 4)] x y) == {1 2 3 4}
 ? group([1 2 3 4] it % 2) == {0 [2 4] 1 [1 3]}
 ? map([1 2] x: count([1 2 3] it > x)) == [2 1]
 ? get({"a" 1} "b" 0) == 0
@@ -59,3 +59,6 @@ rep(n)
 ? tokens("a<=b" "<=") == ["a" "<=" "b"]
 ? not (1 == 2 or 3 < 2)
 ? keep([3 1 2] it > 1).sort() == [2 3]
+? index(["a" "b"] "b") == 1
+? "abc".index("c") == 2
+? index([1] 2) fails "isn't there"
