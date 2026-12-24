@@ -1651,9 +1651,14 @@ fn eos(Bytes I)->B:(let ((p (@sp $0 $1))) (| (>= p (bytes_len $0)) (== (@at $0 p
 fn trr(Bytes I I)->I ~ (clamp (- $2 $1) 0 1000000000):(if (<= $2 $1) $1 (if (<= (@at $0 (- $2 1)) 32) (@trr $0 $1 (- $2 1)) $2))
 ; An unquoted token: a number, true, false and null mean themselves, the rest is text.
 fn sc(Bytes)->Bytes:(if (if (>= (@idx b"225b7b" 0 (@at $0 0)) 0) false (== (@jv $0 0 0) (bytes_len $0))) $0 (@jq $0))
-; May a value end at $1? $2: 0 inside brackets, 1 word, 2 line, 3 anywhere, 4 condition, 5 field name inside brackets.
+; 'x'or n=4 and 'x'and (...): the word right behind the quote at $1 - 1 goes on with the condition, unless that quote stands inside a text, as in 'Palme d'or 1994': there is another one
+; and nothing before it compares.
+fn qan(Bytes I)->B:
+  (let ((e (@idn $0 $1)) (w (@low (@sl $0 $1 (@imin e (+ $1 4))) 0 b""))) (if (| (== w b"6f72") (== w b"616e64")) (let ((n (@nxt $0 e (@b1 (@at $0 (- $1 1)))))) (| (>= n (bytes_len $0)) (< (@nxt $0 e b"3d3c3e7e") n))) false))
+; May a value end at $1, right behind a quote? $2: 0 inside brackets, 1 word, 2 line, 3 name, 4 condition, 5 field name inside brackets, 6 expression. Names and expressions go on
+; with a sign or a space, so a quote before a letter, a digit or another quote is part of the text.
 fn qend(Bytes I I)->B:
-  (case $2 (3 true) (2 (@eos $0 $1)) ((0 5) (let ((p (@ws $0 $1))) (| (>= p (bytes_len $0)) (>= (@idx (if (== $2 0) b"2c7d5d" b"3a3d") 0 (@at $0 p)) 0)))) (_ (let ((c (@at $0 $1))) (| (<= c 32) (| (== c 44) (== c 124))))))
+  (case $2 ((3 6) (let ((c (@at $0 $1))) (if (@quo c) false (if (@idc c) (if (== $2 6) (@qan $0 $1) false) true)))) (2 (@eos $0 $1)) ((0 5) (let ((p (@ws $0 $1))) (| (>= p (bytes_len $0)) (>= (@idx (if (== $2 0) b"2c7d5d" b"3a3d") 0 (@at $0 p)) 0)))) (_ (let ((c (@at $0 $1))) (| (<= c 32) (| (== c 44) (== c 124))))))
 ; Quoted text: (source, position, start of the plain segment, where, opening quote, output). A quote closes only where a value can end, so
 ; apostrophes and inner quotes need no escape. JSON escapes work; any other backslash stands for itself; raw newlines are kept.
 fn ql(Bytes I I I I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
@@ -1664,7 +1669,7 @@ fn ql(Bytes I I I I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 429496729
           (if (> (@escn $0 e) 0) (let ((u (@une $0 e))) (@ql $0 (+ e (.1 u)) (+ e (.1 u)) $3 $4 (@c3 $5 (@sl $0 $2 e) (.0 u)))) (@ql $0 (+ e 1) $2 $3 $4 $5)))
         (if (@qend $0 (+ e 1) $3) (ok (tup (@jq (@c2 $5 (@sl $0 $2 e))) (+ e 1)))
           (if (& (| (== $3 1) (== $3 2)) (@vat $0 (@sp $0 (+ e 1)))) (err (tup (@sp $0 (+ e 1)) (@vmsg $0 (@sp $0 (+ e 1)))))
-          (if (& (== c q) (== (@qend $0 (+ e 2) $3) false)) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) (@b1 q)))
+          (if (& (== c q) (== (@qend $0 (+ e 2) (if (== $3 6) 3 $3)) false)) (@ql $0 (+ e 2) (+ e 2) $3 $4 (@c3 $5 (@sl $0 $2 e) (@b1 q)))
             (@ql $0 (+ e 1) $2 $3 $4 $5)))))))
 ; Is the word at $1 just @version? Checks belong to names, so anywhere else this is a check in the wrong place and never text.
 fn vat(Bytes I)->B:(let ((d (@digs $0 (+ $1 1))) (c (@at $0 d))) (& (& (== (@at $0 $1) 64) (> d (+ $1 1))) (| (<= c 32) (== c 44))))
@@ -1929,7 +1934,7 @@ fn pal(Bytes As I I I I)->(+ PE As) ~ (+ 9 (* 16 (clamp (- (bytes_len $0) $2) 0 
 fn cnx(Bytes I I)->B ~ (clamp (- (bytes_len $0) $1) 0 1000000000):
   (let ((c (@at $0 $1)) (n (+ $1 1)))
     (if (>= $1 (bytes_len $0)) false
-      (if (@quo c) (match (@ql $0 n n 3 $1 b"") ((_) false) ((q) (if (> (.1 q) $1) (@cnx $0 (.1 q) $2) false)))
+      (if (@quo c) (match (@ql $0 n n 6 $1 b"") ((_) false) ((q) (if (> (.1 q) $1) (@cnx $0 (.1 q) $2) false)))
         (if (| (== c 40) (== c 91)) (@cnx $0 n (+ $2 1)) (if (| (== c 41) (== c 93)) (if (<= $2 0) false (@cnx $0 n (- $2 1)))
           (if (> $2 0) (@cnx $0 n $2)
             (if (| (== c 124) (| (== c 44) (== c 10))) false (if (== c 32) (let ((p (@sp $0 $1)) (d (@at $0 p))) (& (| (== d 61) (| (== d 62) (== d 33))) (== (@at $0 (- p 1)) 32)))
@@ -1943,7 +1948,7 @@ fn aex(Bytes I I B)->B:
 ; Right side of a comparison: a plain word is text, everything that looks like a path or a call is worked out.
 fn pvl(Bytes As I I)->(+ PE As) ~ (+ 8 (* 16 (clamp (- (bytes_len $0) $2) 0 1000000000))):
   (let ((p (if (== $3 1) (@ws $0 $2) $2)) (c (@at $0 p)) (e (@idn $0 p)) (f (@at $0 e)) (w (@sl $0 p e)) (num (| (& (>= c 48) (<= c 57)) (& (== c 45) (@isn (@sl $0 (+ p 1) (+ p 2)))))) (z (if num (@jv $0 p 0) -1)) (y (@at $0 z)))
-    (if (@quo c) (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?)) (ok (@nmk $1 0 0 0 0 (.0 q) (.1 q))))
+    (if (@quo c) (let ((q (@ql $0 (+ p 1) (+ p 1) 6 p b"")?)) (ok (@nmk $1 0 0 0 0 (.0 q) (.1 q))))
       (if (if (if (| (>= (@idx b"5e40283c" 0 c) 0) (& (== c 46) (== (@isn (@sl $0 (+ p 1) (+ p 2))) false))) true
             (if (> e p) (if (if (== f 40) (| (@isfn (@alf w)) (@dclf $1 w)) (& (== f 47) (== (@at $0 (+ e 1)) 91))) true (& (!= f 47) (& (| (== f 46) (>= (@idx b"2a2b2f25" 0 f) 0)) (match (map_get (.3 $1) w) ((_) false) ((_) true)))))
               (if (> z p) (| (>= (@idx b"2a2b2f25" 0 y) 0) (& (== $3 1) (<= y 32))) false))) true (@aex $0 p (if (> z p) z (@pth $0 p p)) (> z p)))
@@ -1970,7 +1975,7 @@ fn pu(Bytes As I I)->(+ PE As) ~ (+ 5 (* 16 (clamp (- (bytes_len $0) $2) 0 10000
         (64 (@ps $0 (@aend cur (+ p 1)) $3 -1 -1))
         (46 (if (| (== d 40) (| (@quo d) (> (@idn $0 (+ p 1)) (+ p 1)))) (@ps $0 cur $3 -1 -1) (@ps $0 (@aend cur (+ p 1)) $3 -1 -1)))
         (60 (if (@isrv $0 p) (@ps $0 cur $3 -1 -1) (err (tup p "a reverse step is written <collection/field, as in <order/customer"))))
-        ((34 39) (let ((q (@ql $0 (+ p 1) (+ p 1) 3 p b"")?)) (ok (@nmk $1 0 0 0 0 (.0 q) (.1 q)))))
+        ((34 39) (let ((q (@ql $0 (+ p 1) (+ p 1) 6 p b"")?)) (ok (@nmk $1 0 0 0 0 (.0 q) (.1 q)))))
         (_ (if (& (>= c 48) (<= c 57)) (let ((dz (@dte $0 p)) (z (if (> dz p) dz (@jv $0 p 0)))) (if (> dz p) (ok (@nmk $1 0 0 0 0 (@jq (@sl $0 p dz)) dz)) (if (<= z p) (err (tup p "this is not a number")) (ok (@nmk $1 0 0 0 0 (@sl $0 p z) z)))))
           (if (<= e p) (err (tup p "a field, a path or a value belongs here"))
             (if (== f 40)
@@ -2003,13 +2008,13 @@ fn ps(Bytes As I I I)->(+ PE As) ~ (+ 4 (* 16 (clamp (- (bytes_len $0) (.2 $1)) 
   (let ((p (.2 $1)) (c (@at $0 p)) (d (@at $0 (+ p 1))) (a (.1 $1)) (e (@idn $0 (+ p 1))) (k (list_len (.0 $1))))
     (case c
       (46 (if (== d 64) (@ps $0 (@aend $1 (+ p 2)) $2 $3 $4) (if (if (== d 60) (@isrv $0 (+ p 1)) false) (@ps $0 (@aend $1 (+ p 1)) $2 $3 $4) (if (== d 40) (let ((r (@ptu $0 $1 (+ p 2))?)) (@ps $0 (@nmk r 6 a (.1 r) 0 b"" (.2 r)) $2 a (list_len (.0 r))))
-        (if (@quo d) (let ((q (@ql $0 (+ p 2) (+ p 2) 3 (+ p 1) b"")?)) (@ps $0 (@nmk $1 3 a 0 0 (@js (.0 q)) (.1 q)) $2 a k))
+        (if (@quo d) (let ((q (@ql $0 (+ p 2) (+ p 2) 6 (+ p 1) b"")?)) (@ps $0 (@nmk $1 3 a 0 0 (@js (.0 q)) (.1 q)) $2 a k))
           (if (<= e (+ p 1)) (ok $1) (if (if (== (@at $0 e) 40) (& (@isfn (@alf (@sl $0 (+ p 1) e))) (== (@dclf $1 (@sl $0 (+ p 1) e)) false)) false)
             (let ((fw (@alf (@sl $0 (+ p 1) e))) (em (== (@at $0 (@ws $0 (+ e 1))) 41)) (r (if em (ok (+ PE As) (@aend $1 (@ws $0 (+ e 1)))) (@pls $0 $1 (+ e 1) 1 -1 -1))?) (z (@exp1 $0 (.2 r) 41 "expected , or ) here")?) (l (if em r (@lnk r a (.1 r) (.1 r) (.2 r)))) (g (if em false (| (@isag fw) (== fw b"756e6971")))) (h (if g (@nmk r 9 (.1 r) 0 0 fw z) r))) (if g (@ps $0 (@nmk h 6 a (.1 h) 0 b"" z) $2 -1 -1) (@ps $0 (@nmk l 9 a 0 0 fw z) $2 -1 -1)))
             (if (if (== (@at $0 e) 40) (@dclf $1 (@sl $0 (+ p 1) e)) false) (let ((r (@pls $0 $1 (+ e 1) 1 -1 -1)?) (z (@exp1 $0 (.2 r) 41 "expected , or ) here")?) (o (@ag1 r z))) (@ps $0 (@nmk o 15 a (.1 o) 0 (@sl $0 (+ p 1) e) z) $2 -1 -1))
               (@ps $0 (@nmk $1 3 a 0 0 (@sl $0 (+ p 1) e) e) $2 a k)))))))))
       (60 (if (== (@isrv $0 p) false) (ok $1)
-        (let ((x (@at $0 (+ e 1))) (g (@idn $0 (+ e 1))) (q (if (@quo x) (@ql $0 (+ e 2) (+ e 2) 3 (+ e 1) b"") (ok (+ PE PV) (tup b"" 0)))?)
+        (let ((x (@at $0 (+ e 1))) (g (@idn $0 (+ e 1))) (q (if (@quo x) (@ql $0 (+ e 2) (+ e 2) 6 (+ e 1) b"") (ok (+ PE PV) (tup b"" 0)))?)
               (r (if (== x 40) (@ptu $0 $1 (+ e 2)) (ok (+ PE As) (if (@quo x) (@nmk $1 2 0 0 0 (@js (.0 q)) (.1 q)) (@nmk $1 2 0 0 0 (@sl $0 (+ e 1) g) g))))?))
           (@ps $0 (@nmk r 4 a (.1 r) 0 (@sl $0 (+ p 1) (+ e 1)) (.2 r)) $2 a (list_len (.0 r))))))
       (91 (let ((r (@pit $0 $1 (+ p 1) 2 -1 -1)?) (z (@nmk r 5 a (.1 r) 0 b"" (.2 r)))) (if (== (@at $0 (.2 z)) 40) (let ((r (@ptu $0 z (+ (.2 z) 1))?)) (@ps $0 (@nmk r 6 (.1 z) (.1 r) 0 b"" (.2 r)) $2 (.1 z) (list_len (.0 r)))) (@ps $0 z $2 $3 $4))))

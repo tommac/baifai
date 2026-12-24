@@ -109,7 +109,7 @@ SQL follows every path and adds up; Dripstone works each part out once. A questi
 It is built around how models write:
 
 - **One way to say each thing, in words they already know.** Over 18 common tasks it takes 168 tokens, against 309 for the JSON form below and 353 for SQL. Statements for hard relationship questions are 33% to 47% as long as in SQL.
-- **Forgiving where the meaning is clear.** `put` also answers to `insert`, `status = 'done'` to `status=done`, `sort -pri` to `order by pri desc`. An apostrophe inside `'don't stop'` needs no escape.
+- **Forgiving where the meaning is clear.** `put` also answers to `insert`, `status = 'done'` to `status=done`, `sort -pri` to `order by pri desc`. An apostrophe inside `'don't stop'` needs no escape, in names too. Before a space or a sign it needs one, `\'`, because there it ends the text.
 - **Strict where a guess could lose data.** A `;` after a field value, a missing comma, an unclosed bracket or two branches in one request are refused, never stored as text. So is a version check in the wrong place: `set task/1 status=done@3`, `put task/1 @3 status=done` and `del task/1 @3` change nothing and answer that it goes after the name, `task/1@3`. Unquoted text that ends in `@` and a number is refused for the same reason; `pkg='react@18'` stores it. An earlier version stored such a check as text, or ignored it.
 - **An error says what would have been right**, and a failed version guard already contains the current value, so the retry needs no extra read.
 - **Nothing is cut silently.** A list that stops early ends with how to continue.
@@ -182,7 +182,8 @@ make dripstone-check
 | procs, stale | processes race on one counter; an open process follows 12 log replacements |
 | order | every step of a writer that replaces the log, with a second writer run or killed at each of its own steps in between: 2,229 orders, none left to timing |
 | damage | flips one bit anywhere: it must be reported or harmless |
-| lang | 64 programs in the language against exact replies, 35 of them refusals |
+| lang | 67 programs in the language against exact replies, 34 of them refusals |
+| quotes | 400 texts full of quotes at each of 17 places that take a text or a name, written as they are and in JSON: both must mean the same |
 | query | random filters, totals, orders and groups, checked against a model |
 | joins | 222 statements with joins, recursion and ranking, compared with SQLite's answers to the same questions |
 | ways | the same question by two ways: from stored columns and from the documents, now, at an earlier version, after undone commits and page by page |
@@ -190,7 +191,7 @@ make dripstone-check
 | keys | keys that would be ignored are refused; a store of the earlier version is left alone |
 | lfuzz, fuzz, proto | damaged programs and requests; every op, MCP and errors against exact replies |
 
-All 44 cases pass. They take a few minutes on a busy machine, most of it in `order`. Faults were planted to test the tests. In earlier versions there were 21 in the language and nine in the storage code, and cases were added until all were caught. In this one there were seven in the stored columns and one in the ranking rule, and all eight were caught. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
+All 46 cases pass. They take a few minutes on a busy machine, most of it in `order`. Faults were planted to test the tests. In earlier versions there were 21 in the language and nine in the storage code, and cases were added until all were caught. In this one there were seven in the stored columns and one in the ranking rule, and all eight were caught. Seven in how a quote ends were caught too. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
 
 `make backend-check` tests the backend and runtime ([native.bfc](../tests/native.bfc)): the answers must match the virtual machine's, 27 programs must stop with the right error, and values must survive repeated memory collection. The hand-tuned routines must agree with the plain ones in 8,000 random cases, and every one of them must still be in use. Of 14 bugs planted there it catches 12. The other two only waste memory. Outside this repository, 570 random programs were run on the virtual machine and as machine code, normally and while collecting memory after every kilobyte. One differed: slicing a text in the middle of a character. The C runtime had the same fault. It is fixed, and that program now agrees.
 
