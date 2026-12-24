@@ -32,6 +32,6 @@ The optional JSON `type_pool` is a source feature. Its indices disappear before 
 ## 3. Cryptographic Content Identity Verification
 
 - **Standalone Node:** `SHA256("BAIFAI2:NODE\0" || canonical_node_bytes)`.
-- **Mutual-Recursion SCC:** `SccId = SHA256("BAIFAI2:SCC\0" || count || member_0 || ...)`; member $i$ receives `SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || u32le(i))`.
+- **Mutual-Recursion SCC:** `SccId = SHA256("BAIFAI2:SCC\0" || count || member_0 || ...)`; member $i$ receives `SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || u32le(i))`. A node that lists `scc_members` must be one of them; a file where it is not is refused with `E_NODE_HASH_MISMATCH`, because only the listed members are hashed.
 - **`program_id`:** `SHA256("BAIFAI2:PROGRAM\0" || sorted_node_ids || sorted_alias_bindings)`.
 - On `decode_module`, every `NodeId` in Section 3 is recomputed and verified (`E_NODE_HASH_MISMATCH` on tampering). Because Section 3 and Section 4 are canonically sorted, declaration order in `.bf2.json` never alters `.bf` output bytes.

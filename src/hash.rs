@@ -594,6 +594,10 @@ pub fn verify_module_hashes(module: &Module) -> Result<(), String> {
             if node.scc_members.len() < 2 {
                 return Err(format!("invalid singleton scc_members on node {id}"));
             }
+            // Only the members are hashed, so a node outside its own list would keep any id.
+            if !node.scc_members.contains(id) {
+                return Err(format!("node {id} is not in its own scc_members"));
+            }
             if verified_sccs.contains_key(&node.scc_members) {
                 continue;
             }

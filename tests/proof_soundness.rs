@@ -2,6 +2,7 @@
 
 use baifai::binary::{decode_module, encode_module};
 use baifai::faults::plant_faults;
+use baifai::hash::compute_scc_node_ids;
 use baifai::ir::{Effect, Module, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
@@ -402,8 +403,13 @@ fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
             "decode_bf_into_tpool",
         ),
     ];
-    let threads = decoders.map(|(name, source, function)| {
-        let files = [(good.clone(), 1), (bad.clone(), 0)];
+    run_decoders(&decoders, &[(good, 1), (bad, 0)]);
+}
+
+/// Runs each BAIFAI decoder on the files; tag 1 is a module and tag 0 a refusal.
+fn run_decoders(decoders: &[(&'static str, &'static str, &'static str)], files: &[(Vec<u8>, u32)]) {
+    let threads = decoders.iter().map(|&(name, source, function)| {
+        let files = files.to_vec();
         let run = move || {
             let result = Compiler::without_cache().compile_wire(source.as_bytes(), "decoder.bfc");
             assert!(result.success(), "{name}: {:?}", result.diagnostics);
@@ -435,9 +441,54 @@ fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
             .spawn(run)
             .unwrap()
     });
-    for thread in threads {
+    for thread in threads.collect::<Vec<_>>() {
         thread.join().unwrap();
     }
+}
+
+/// A function in a group is hashed with the members that the group lists. One that named a group without
+/// being a member was hashed nowhere, so it could carry any id with any body: two programs with one id
+/// returned 41 and 68, and a stored verdict for an id could come from another function.
+#[test]
+fn a_function_outside_its_own_group_is_refused() {
+    let source = |k| {
+        format!(
+            "!bf2 m\nfn a(B)->I:(if $0 1 2)\nfn b(B)->I:(if $0 3 4)\nfn g(B)->I:(if $0 {k} 0)\n"
+        )
+    };
+    let mut good = checked(&source(41));
+    let old = ["a", "b"].map(|name| good.aliases[name]);
+    let mut members = old.map(|id| good.nodes.remove(&id).unwrap());
+    let ids = compute_scc_node_ids(&members);
+    for ((name, member), id) in ["a", "b"].iter().zip(&mut members).zip(&ids) {
+        (member.id, member.scc_members) = (*id, ids.clone());
+        good.nodes.insert(*id, member.clone());
+        good.aliases.insert((*name).to_owned(), *id);
+    }
+    let other = checked(&source(68));
+    let mut forged = other.nodes[&other.aliases["g"]].clone();
+    (forged.id, forged.scc_members) = (good.aliases["g"], ids);
+    let mut bad = good.clone();
+    bad.nodes.insert(forged.id, forged);
+    assert_eq!(good.program_id(), bad.program_id());
+
+    let (good, bad) = (encode_module(&good).unwrap(), encode_module(&bad).unwrap());
+    assert!(decode_module(&good).is_ok());
+    let refusal = decode_module(&bad).unwrap_err();
+    assert_eq!(refusal.code, "E_NODE_HASH_MISMATCH", "{}", refusal.message);
+    let decoders = [
+        (
+            "verifier",
+            include_str!("../toolchain/verifier.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "vm_host",
+            include_str!("../toolchain/vm_host.bfc"),
+            "decode_bf_module",
+        ),
+    ];
+    run_decoders(&decoders, &[(good, 1), (bad, 0)]);
 }
 
 /// The gate accepts a function that acts only if it requires the operator's permission function.
