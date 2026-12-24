@@ -624,6 +624,12 @@ fn r_block_step((+ S (* [Blk] I I I B)) I Bytes)->(+ S (* [Blk] I I I B)):
                       (.1 rs) (.2 rins) max_bp hh))))
         (_ (err "E_MODULE_DECODE: invalid terminator tag")))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn r_dense_b((* B I) Blk)->(* B I):(fold (.4 $1) $0 @r_dense_i)
+fn r_dense([Blk])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
+
 fn r_opt_region(Bytes I)->(+ S (* Regn I B)):
   (let ((rp (@r_u8 $0 $1)?))
     (if (== (.0 rp) 0)
@@ -631,7 +637,8 @@ fn r_opt_region(Bytes I)->(+ S (* Regn I B)):
       (if (== (.0 rp) 1)
         (let ((rn (@r_count $0 (.1 rp))?)
               (rb (fold (range 0 (.0 rn)) (ok (+ S (* [Blk] I I I B)) (tup (list Blk) (.1 rn) 0 0 false)) @r_block_step $0)?))
-          (ok (tup (tup true (.2 rb) (.3 rb) (.0 rb)) (.1 rb) (.4 rb))))
+          (if (@r_dense (.0 rb)) (ok (tup (tup true (.2 rb) (.3 rb) (.0 rb)) (.1 rb) (.4 rb)))
+            (err "E_MODULE_DECODE: registers are not numbered in listed order")))
         (err "E_MODULE_DECODE: invalid region presence byte"))))
 
 fn r_nid_step((+ S (* [Bytes] I)) I Bytes)->(+ S (* [Bytes] I)):

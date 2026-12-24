@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+use baifai::binary::{decode_module, encode_module};
 use baifai::faults::plant_faults;
 use baifai::ir::{Effect, Module, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
+use sha2::{Digest, Sha256};
 
 fn checked(src: &str) -> Module {
     let result = Compiler::without_cache().compile_wire(src.as_bytes(), "soundness.bfc");
@@ -319,6 +321,117 @@ fn compare_verifiers(part: usize) {
                 assert!(expected.contains(code), "{name}: {code}");
             }
         }
+    }
+}
+
+/// `toolchain/verifier.bfc` compares up to 999,998 elements of a list. With 8 in place of that number
+/// it certified `f`, whose lists differ in the ninth element. An undecided comparison has to stop it.
+#[test]
+fn a_comparison_that_reaches_its_limit_is_no_answer() {
+    let run = || {
+        let source = include_str!("../toolchain/verifier.bfc").replace("999998", "8");
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "verifier.bfc");
+        assert!(result.success(), "{:?}", result.diagnostics);
+        let verifier = result.module.unwrap();
+        let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
+        for (length, certified) in [(7, true), (9, false)] {
+            let same = " 1".repeat(length - 1);
+            let module = checked(&format!(
+                "!bf2 m\nfn f(B)->I:(if (== (list I{same} (if $0 1 {})) (list I{same} 1)) 1 (/ 1 0))\n",
+                if certified { 1 } else { 2 }
+            ));
+            let limits = VmConfig {
+                max_steps: 500_000_000,
+                max_depth: 20_000,
+                ..VmConfig::pure_default()
+            };
+            let bytes = RuntimeValue::bytes(encode_module(&module).unwrap());
+            let reply = Vm::new(&verifier, limits, None).eval_function(gate, vec![bytes]);
+            let Ok(RuntimeValue::Sum { tag, .. }) = reply else {
+                panic!("{length}: {reply:?}");
+            };
+            assert_eq!(tag == 1, certified, "{length}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers has
+/// the same id. The checker and the VM followed the numbers, the native backend counted, and `f(0)` was
+/// 41 for one and 68 for the other. The encoders never write such a file, so the test changes the bytes.
+#[test]
+fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
+    let module = checked("!bf2 m\nfn f(I)->I:(cfg (b0 () (%0 w+ $0 41) (%1 w+ $0 68) (ret %0)))\n");
+    let good = encode_module(&module).unwrap();
+    // Register, `w+`, argument 0, the number; then `ret` and its register.
+    let listed = [0, 22, 4, 0, 3, 41, 1, 22, 4, 0, 3, 196, 0, 0, 7, 0];
+    let at = good.windows(16).position(|w| w == listed).unwrap();
+    let mut bad = good.clone();
+    (bad[at], bad[at + 6], bad[at + 15]) = (1, 0, 1);
+    let digest = Sha256::digest(&bad[48..]);
+    bad[16..48].copy_from_slice(&digest);
+    assert!(decode_module(&good).is_ok());
+    assert_eq!(decode_module(&bad).unwrap_err().code, "E_MODULE_DECODE");
+
+    let decoders = [
+        ("native", include_str!("../toolchain/native.bfc"), "decode"),
+        (
+            "verifier",
+            include_str!("../toolchain/verifier.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "vm_host",
+            include_str!("../toolchain/vm_host.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "bindgen",
+            include_str!("../toolchain/bindgen_app.bfc"),
+            "decode_bf",
+        ),
+        (
+            "compact",
+            include_str!("../toolchain/compact.bfc"),
+            "decode_bf_into_tpool",
+        ),
+    ];
+    let threads = decoders.map(|(name, source, function)| {
+        let files = [(good.clone(), 1), (bad.clone(), 0)];
+        let run = move || {
+            let result = Compiler::without_cache().compile_wire(source.as_bytes(), "decoder.bfc");
+            assert!(result.success(), "{name}: {:?}", result.diagnostics);
+            let module = result.module.unwrap();
+            let call = |function: &str, args| {
+                let node = module.resolve_node(function).unwrap();
+                let limits = VmConfig {
+                    max_steps: 50_000_000,
+                    max_depth: 20_000,
+                    ..VmConfig::pure_default()
+                };
+                Vm::new(&module, limits, None)
+                    .eval_function(node, args)
+                    .unwrap()
+            };
+            for (bytes, expected) in files {
+                let mut args = vec![RuntimeValue::bytes(bytes)];
+                if name == "compact" {
+                    args.push(call("tp_new", vec![]));
+                }
+                let RuntimeValue::Sum { tag, payload, .. } = call(function, args) else {
+                    panic!("{name}");
+                };
+                assert_eq!(tag, expected, "{name}: {payload:?}");
+            }
+        };
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn(run)
+            .unwrap()
+    });
+    for thread in threads {
+        thread.join().unwrap();
     }
 }
 

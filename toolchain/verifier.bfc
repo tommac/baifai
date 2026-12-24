@@ -1102,6 +1102,12 @@ fn r_blocks_n(Bytes I I [I] [S] [Bytes] [Blk])->(+ S (* [Blk] I)) ~ (clamp $2 0 
                      (tup 4 (tup 0 0) (list Edge) (.0 rs)))))))
             (_ (err "E_MODULE_DECODE: unknown terminator tag")))))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn r_dense_b((* B I) Blk)->(* B I):(fold (.4 $1) $0 @r_dense_i)
+fn r_dense([Blk])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
+
 fn r_opt_region(Bytes I [I] [S] [Bytes])->(+ S (* OptRegn I)):
   (let ((rp (@r_u8 $0 $1)?))
     (if (== (.0 rp) 0)
@@ -1109,7 +1115,8 @@ fn r_opt_region(Bytes I [I] [S] [Bytes])->(+ S (* OptRegn I)):
       (if (== (.0 rp) 1)
         (let ((rbc (@r_uleb $0 (.1 rp))?)
               (rbs (@r_blocks_n $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list Blk))?))
-          (ok (tup (tup true (.0 rbs)) (.1 rbs))))
+          (if (@r_dense (.0 rbs)) (ok (tup (tup true (.0 rbs)) (.1 rbs)))
+            (err "E_MODULE_DECODE: registers are not numbered in listed order")))
         (err "E_MODULE_DECODE: invalid optional region tag"))))
 
 fn r_nids_n(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 100000):
@@ -2104,29 +2111,32 @@ fn vm_tick(VmSt)->(+ (* S S) VmSt):
         (err (tup "E_RESOURCE" "execution exceeded step limit"))
         (ok (tup (.0 $0) ns (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))
 
-; Total structural comparison (`RuntimeValue::cmp` in `src/vm.rs`)
-fn vm_cmp_list_loop([VmVal] [I] [I] I I I)->I ~ (+ (* (clamp $5 0 64) 1000000) (clamp (- $4 $3) 0 999998)):
-  (if (| (<= $5 0) (>= $3 $4))
+; Total structural comparison (`RuntimeValue::cmp` in `src/vm.rs`): -1, 0 or 1, and 2 when a limit ran out first. A 2 answers nothing, so
+; `vm_cmp` stops with E_RESOURCE. A part stands before its whole in the arena, so the arena's length is depth enough.
+fn vm_cmp_list_loop([VmVal] [I] [I] I I I)->I ~ (+ (* (clamp $5 0 1000000) 1000000) (clamp (- $4 $3) 0 999998)):
+  (if (>= $3 $4)
     (let ((la (list_len $1)) (lb (list_len $2)))
-      (if (== la lb) 0 (if (< la lb) -1 1)))
+      (if (< $4 (if (< la lb) la lb)) 2 (if (== la lb) 0 (if (< la lb) -1 1))))
+    (if (<= $5 0) 2
     (let ((c (@vm_val_cmp $0 (get_or $1 $3 0) (get_or $2 $3 0) (- $5 1))))
       (if (!= c 0) c
-        (@vm_cmp_list_loop $0 $1 $2 (+ $3 1) $4 $5))))
+        (@vm_cmp_list_loop $0 $1 $2 (+ $3 1) $4 $5)))))
 
-fn vm_cmp_map_loop([VmVal] [(* I I)] [(* I I)] I I I)->I ~ (+ (* (clamp $5 0 64) 1000000) (clamp (- $4 $3) 0 999998)):
-  (if (| (<= $5 0) (>= $3 $4))
+fn vm_cmp_map_loop([VmVal] [(* I I)] [(* I I)] I I I)->I ~ (+ (* (clamp $5 0 1000000) 1000000) (clamp (- $4 $3) 0 999998)):
+  (if (>= $3 $4)
     (let ((la (list_len $1)) (lb (list_len $2)))
-      (if (== la lb) 0 (if (< la lb) -1 1)))
+      (if (< $4 (if (< la lb) la lb)) 2 (if (== la lb) 0 (if (< la lb) -1 1))))
+    (if (<= $5 0) 2
     (let ((pa (get_or $1 $3 (tup 0 0)))
           (pb (get_or $2 $3 (tup 0 0)))
           (ck (@vm_val_cmp $0 (.0 pa) (.0 pb) (- $5 1))))
       (if (!= ck 0) ck
         (let ((cv (@vm_val_cmp $0 (.1 pa) (.1 pb) (- $5 1))))
           (if (!= cv 0) cv
-            (@vm_cmp_map_loop $0 $1 $2 (+ $3 1) $4 $5))))))
+            (@vm_cmp_map_loop $0 $1 $2 (+ $3 1) $4 $5)))))))
 
-fn vm_val_cmp([VmVal] I I I)->I ~ (+ (* (clamp $3 0 64) 1000000) 999999):
-  (if (| (<= $3 0) (== $1 $2)) 0
+fn vm_val_cmp([VmVal] I I I)->I ~ (+ (* (clamp $3 0 1000000) 1000000) 999999):
+  (if (== $1 $2) 0 (if (<= $3 0) 2
     (let ((va (get_or $0 $1 (@vm_unit_val)))
           (vb (get_or $0 $2 (@vm_unit_val)))
           (ka (.0 va))
@@ -2149,34 +2159,39 @@ fn vm_val_cmp([VmVal] I I I)->I ~ (+ (* (clamp $3 0 64) 1000000) 999999):
           (_ (let ((la (list_len (.5 va)))
                    (lb (list_len (.5 vb)))
                    (m (clamp (if (< la lb) la lb) 0 999998)))
-               (@vm_cmp_map_loop $0 (.5 va) (.5 vb) 0 m $3)))))))
+               (@vm_cmp_map_loop $0 (.5 va) (.5 vb) 0 m $3))))))))
+
+fn vm_cmp([VmVal] I I)->(+ (* S S) I):
+  (let ((c (@vm_val_cmp $0 $1 $2 (clamp (list_len $0) 0 1000000))))
+    (if (== c 2) (err (tup "E_RESOURCE" "a comparison ran out of its limit")) (ok c)))
 
 ; Persistent sorted map helpers over `[(* I I)]`
-fn vm_map_get_loop([VmVal] [(* I I)] I I)->(* B I) ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1)) (tup false 0)
+fn vm_map_get_loop([VmVal] [(* I I)] I I)->(+ (* S S) (* B I)) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (if (>= $2 (list_len $1)) (ok (tup false 0))
     (let ((p (get_or $1 $2 (tup 0 0)))
-          (c (@vm_val_cmp $0 (.0 p) $3 32)))
-      (if (== c 0) (tup true (.1 p))
-        (if (> c 0) (tup false 0)
+          (c (@vm_cmp $0 (.0 p) $3)?))
+      (if (== c 0) (ok (tup true (.1 p)))
+        (if (> c 0) (ok (tup false 0))
           (@vm_map_get_loop $0 $1 (+ $2 1) $3)))))
 
-fn vm_map_put_loop([VmVal] [(* I I)] I I I B [(* I I)])->[(* I I)] ? (>= $2 0) ~ (ssub (list_len $1) $2):
+fn vm_map_put_loop([VmVal] [(* I I)] I I I B [(* I I)])->(+ (* S S) [(* I I)]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1))
-    (if $5 $6 (list_push $6 (tup $3 $4)))
+    (ok (if $5 $6 (list_push $6 (tup $3 $4))))
     (let ((p (get_or $1 $2 (tup 0 0))))
       (if $5
         (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push $6 p))
-        (let ((c (@vm_val_cmp $0 (.0 p) $3 32)))
+        (let ((c (@vm_cmp $0 (.0 p) $3)?))
           (if (== c 0)
             (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push $6 (tup $3 $4)))
             (if (> c 0)
               (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 true (list_push (list_push $6 (tup $3 $4)) p))
               (@vm_map_put_loop $0 $1 (+ $2 1) $3 $4 false (list_push $6 p))))))))
 
-fn vm_map_del_loop([VmVal] [(* I I)] I I [(* I I)])->[(* I I)] ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1)) $4
-    (let ((p (get_or $1 $2 (tup 0 0))))
-      (if (== (@vm_val_cmp $0 (.0 p) $3 32) 0)
+fn vm_map_del_loop([VmVal] [(* I I)] I I [(* I I)])->(+ (* S S) [(* I I)]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (if (>= $2 (list_len $1)) (ok $4)
+    (let ((p (get_or $1 $2 (tup 0 0)))
+          (c (@vm_cmp $0 (.0 p) $3)?))
+      (if (== c 0)
         (@vm_map_del_loop $0 $1 (+ $2 1) $3 $4)
         (@vm_map_del_loop $0 $1 (+ $2 1) $3 (list_push $4 p)))))
 
@@ -2352,11 +2367,13 @@ fn vm_eval_insts(I ModRec NodeRec [Inst] I [I] I [I] {I I} (* B I) VmSt)->(+ (* 
                 (29 (@vm_alloc_i64 st1 (shr (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (band (@vm_opd_i64 o1 $5 $6 $7 $8 st1) 63))))
                 (30 (@vm_alloc_i64 st1 (ushr (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (band (@vm_opd_i64 o1 $5 $6 $7 $8 st1) 63))))
                 (32 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra))))
-                      (@vm_alloc_bool (.1 rb) (== (@vm_val_cmp (.0 (.1 rb)) (.0 ra) (.0 rb) 32) 0))))
+                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra)))
+                          (c (@vm_cmp (.0 (.1 rb)) (.0 ra) (.0 rb))?))
+                      (@vm_alloc_bool (.1 rb) (== c 0))))
                 (33 (let ((ra (@vm_read_opd o0 $5 $6 $7 $8 st1))
-                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra))))
-                      (@vm_alloc_bool (.1 rb) (!= (@vm_val_cmp (.0 (.1 rb)) (.0 ra) (.0 rb) 32) 0))))
+                          (rb (@vm_read_opd o1 $5 $6 $7 $8 (.1 ra)))
+                          (c (@vm_cmp (.0 (.1 rb)) (.0 ra) (.0 rb))?))
+                      (@vm_alloc_bool (.1 rb) (!= c 0))))
                 (34 (@vm_alloc_bool st1 (< (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
                 (35 (@vm_alloc_bool st1 (<= (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
                 (36 (@vm_alloc_bool st1 (> (@vm_opd_i64 o0 $5 $6 $7 $8 st1) (@vm_opd_i64 o1 $5 $6 $7 $8 st1))))
@@ -2453,7 +2470,7 @@ fn vm_eval_insts(I ModRec NodeRec [Inst] I [I] I [I] {I I} (* B I) VmSt)->(+ (* 
                 (88 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
                           (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
                           (ps (.5 (@vm_val_get (.1 rk) (.0 rm))))
-                          (fd (@vm_map_get_loop (.0 (.1 rk)) ps 0 (.0 rk))))
+                          (fd (@vm_map_get_loop (.0 (.1 rk)) ps 0 (.0 rk))?))
                       (if (.0 fd)
                         (@vm_alloc_opt_some (.1 rk) (.1 fd))
                         (@vm_alloc_opt_none (.1 rk)))))
@@ -2461,12 +2478,12 @@ fn vm_eval_insts(I ModRec NodeRec [Inst] I [I] I [I] {I I} (* B I) VmSt)->(+ (* 
                           (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
                           (rv (@vm_read_opd o2 $5 $6 $7 $8 (.1 rk)))
                           (ps (.5 (@vm_val_get (.1 rv) (.0 rm))))
-                          (nps (@vm_map_put_loop (.0 (.1 rv)) ps 0 (.0 rk) (.0 rv) false (list (* I I)))))
+                          (nps (@vm_map_put_loop (.0 (.1 rv)) ps 0 (.0 rk) (.0 rv) false (list (* I I)))?))
                       (@vm_alloc_map (.1 rv) nps)))
                 (90 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
                           (rk (@vm_read_opd o1 $5 $6 $7 $8 (.1 rm)))
                           (ps (.5 (@vm_val_get (.1 rk) (.0 rm))))
-                          (nps (@vm_map_del_loop (.0 (.1 rk)) ps 0 (.0 rk) (list (* I I)))))
+                          (nps (@vm_map_del_loop (.0 (.1 rk)) ps 0 (.0 rk) (list (* I I)))?))
                       (@vm_alloc_map (.1 rk) nps)))
                 (91 (let ((rm (@vm_read_opd o0 $5 $6 $7 $8 st1))
                           (ps (.5 (@vm_val_get (.1 rm) (.0 rm)))))
@@ -5829,7 +5846,9 @@ fn gen_map_plain(I [TypeEnt] I I I I [I] I VmSt [(* I I)])->(* [(* I I)] I VmSt)
   (if (| (<= $0 0) (>= $5 $4)) (tup $9 $7 $8)
     (let ((gk (@gen_value_for_type (- $0 1) $1 $2 (tup false 0 0) $6 $7 $8))
           (gv (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $6 (.1 gk) (.2 gk)))
-          (nps (@vm_map_put_loop (.0 (.2 gv)) $9 0 (.0 gk) (.0 gv) false (list (* I I)))))
+          (nps (match (@vm_map_put_loop (.0 (.2 gv)) $9 0 (.0 gk) (.0 gv) false (list (* I I)))
+                 ((_) $9)
+                 ((m) m))))
       (@gen_map_plain (- $0 1) $1 $2 $3 $4 (+ $5 1) $6 (.1 gv) (.2 gv) nps)))
 
 fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp $0 0 8192):

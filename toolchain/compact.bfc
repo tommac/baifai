@@ -887,13 +887,20 @@ fn bf_read_blocks(Bytes I I [I] [S] [Bytes] [RBlock])->(+ S (* [RBlock] I)) ~ (i
           (blk (tup (.0 rps) is_lp (.0 iv) (.0 dc) (.0 ris) (.0 rtm))))
       (@bf_read_blocks $0 (.1 rtm) (- $2 1) $3 $4 $5 (list_push $6 blk))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn bf_dense_i((* B I) RInst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn bf_dense_b((* B I) RBlock)->(* B I):(fold (.4 $1) $0 @bf_dense_i)
+fn bf_dense([RBlock])->B:(.0 (fold $0 (tup true 0) @bf_dense_b))
+
 fn bf_read_opt_reg(Bytes I [I] [S] [Bytes])->(+ S (* OptReg I)):
   (let ((rf (@bf_u8 $0 $1)?))
     (if (== (.0 rf) 0)
       (ok (tup (@no_reg) (.1 rf)))
       (let ((rbc (@bf_uleb $0 (.1 rf))?)
             (rbs (@bf_read_blocks $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list RBlock))?))
-        (ok (tup (tup true (.0 rbs)) (.1 rbs))))))
+        (if (@bf_dense (.0 rbs)) (ok (tup (tup true (.0 rbs)) (.1 rbs)))
+          (err ".bf registers are not numbered in listed order")))))
 
 fn bf_read_i64s(Bytes I I [I])->(+ S (* [I] I)) ~ (if (> $2 0) $2 0):
   (if (<= $2 0) (ok (tup $3 $1))

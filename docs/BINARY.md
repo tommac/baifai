@@ -21,7 +21,7 @@ Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (s
 1. **Header Metadata:** `ir_version: u32le` (`2`), `module_name` (`uleb128` byte length + UTF-8).
 2. **Section 1 — Type Table:** Bottom-up topologically deduplicated structural types (`0x00..0x04` primitives; `0x10` `Tuple`, `0x11` `Sum`, `0x12` `List`, `0x13` `Map`), guaranteeing child `TypeIdx < parent_idx`.
 3. **Section 2 — Constant Pools:** Deduplicated sorted UTF-8 String Pool (`StrIdx`) and Byte Blob Pool (`BlobIdx`).
-4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions (`0..R-1` canonical registers).
+4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions. In each region the registers are numbered `0..R-1` in listed order. The `NodeId` covers them that way, so a decoder refuses any other numbering with `E_MODULE_DECODE`.
 5. **Section 4 — Sorted Alias Directory:** Strictly ascending `(alias_str_idx, NodeId: 32B)` pairs.
 6. **Section 5 — Optional Certificates:** Present iff `flags & 0x0002 != 0`; caches `VerificationCert` per `NodeId` without affecting semantic hashes.
 
