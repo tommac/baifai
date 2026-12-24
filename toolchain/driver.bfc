@@ -978,9 +978,15 @@ fn render_check_out(S B B)->CliOut:
 fn cmd_check([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (strict (@list_has_str_loop $0 0 "--strict-total")))
+        (strict (@list_has_str_loop $0 0 "--strict-total"))
+        (asked (@flag_vals $0 0 "--guard" (list S))))
     (if (== (str_len mod_p) 0)
       (@finish_err "check requires <MODULE.bf>" "E_CLI" $1 $2)
+    (if (& (== strict false) (> (list_len asked) 0))
+      (@finish_err "--guard needs --strict-total" "E_CLI" $1 $2)
+    (match (@guards_loop asked 0 (list (* S S)))
+      ((ge) (@finish_err ge "E_CLI" $1 $2))
+      ((guards)
       (match (@read_file mod_p)
         ((e) (@finish_err e "E_IO" $1 $2))
         ((bf)
@@ -989,9 +995,9 @@ fn cmd_check([S] B B B)->CliOut eff(fs.read net):
             ((cj)
               (if (== strict false)
                 (@render_check_out cj $1 $2)
-                (match (@strict_gate bf (list S))
+                (match (@guarded_gate bf (list S) guards)
                       ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2))
-                      ((_) (@render_check_out cj $1 $2))))))))))
+                      ((_) (@render_check_out cj $1 $2)))))))))))))
 
 fn cmd_inspect([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
@@ -1117,9 +1123,15 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
         (strict (if $4 true (@list_has_str_loop $0 0 "--strict-total")))
         (genes_dir (@flag_val $0 0 "--genes-dir" "genes"))
         (extra_genes (@flag_vals $0 0 "--gene" (list S)))
-        (links (@flag_vals $0 0 "--link" (list S))))
+        (links (@flag_vals $0 0 "--link" (list S)))
+        (asked (@flag_vals $0 0 "--guard" (list S))))
     (if (| (== (str_len wire_p) 0) (== (str_len out_p) 0))
       (@finish_err "assemble requires <WIRE> <OUTPUT>" "E_CLI" $1 $2)
+    (if (& (== strict false) (> (list_len asked) 0))
+      (@finish_err "--guard needs --strict-total" "E_CLI" $1 $2)
+    (match (@guards_loop asked 0 (list (* S S)))
+      ((gx) (@finish_err gx "E_CLI" $1 $2))
+      ((guards)
       (match (@read_file wire_p)
         ((e) (@finish_err e "E_IO" $1 $2))
         ((raw_in)
@@ -1163,20 +1175,20 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                               (guest_j (@build_guest_report_json comp_bf can_w raw_bf c_steps k_steps true false ""))
                                               (ver_res
                                                 (if strict
-                                                  (match (@strict_gate raw_bf tactics)
-                                                        ((ve) (err (+ S (* Bytes B S)) ve))
-                                                        ((vp) (ok (+ S (* Bytes B S)) (tup (.0 vp) true (.1 vp)))))
+                                                  (match (@guarded_gate raw_bf tactics guards)
+                                                        ((ve) (err (+ S (* Bytes B S S)) ve))
+                                                        ((vp) (ok (+ S (* Bytes B S S)) (tup (.0 vp) true (.1 vp) (.2 vp)))))
                                                   (if do_verify
                                                     (match (@verify_module_bf raw_bf 1024 250000 tactics)
-                                                          ((ve) (err (+ S (* Bytes B S)) ve))
+                                                          ((ve) (err (+ S (* Bytes B S S)) ve))
                                                           ((vp)
                                                             (match (@json_parse (str_to_bytes (.1 vp)))
-                                                              ((_) (err (+ S (* Bytes B S)) (.1 vp)))
+                                                              ((_) (err (+ S (* Bytes B S S)) (.1 vp)))
                                                               ((vjp)
                                                                 (if (@j_bool_or (.0 vjp) (.1 vjp) "success" false)
-                                                                  (ok (+ S (* Bytes B S)) (tup (.0 vp) false (.1 vp)))
-                                                                  (err (+ S (* Bytes B S)) (.1 vp)))))))
-                                                    (ok (+ S (* Bytes B S)) (tup raw_bf false ""))))))
+                                                                  (ok (+ S (* Bytes B S S)) (tup (.0 vp) false (.1 vp) "[]"))
+                                                                  (err (+ S (* Bytes B S S)) (.1 vp)))))))
+                                                    (ok (+ S (* Bytes B S S)) (tup raw_bf false "" "[]"))))))
                                           (match ver_res
                                             ((ve) (@finish_err (@only_diagnostics ve) "E_VERIFY" $1 $2))
                                             ((vok)
@@ -1196,8 +1208,9 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                         (p5 (if (| do_verify strict)
                                                               (let ((r_arr (@extract_json_field_raw vrep_s "reports" "[]")))
                                                                 (@json_obj_set_raw p4 "verification" r_arr))
-                                                              p4)))
-                                                    (@finish_ok_json p5 writes $2))
+                                                              p4))
+                                                        (p6 (if (== (.3 vok) "[]") p5 (@json_obj_set_raw p5 "guarded" (.3 vok)))))
+                                                    (@finish_ok_json p6 writes $2))
                                                   (let ((st (if is_part "partial" "complete"))
                                                         (nd (if (>= (.1 jp) 0) (@j_int_or (.0 jp) (.1 jp) "nodes" 0) 0))
                                                         (pid (if (>= (.1 jp) 0) (@j_str_or (.0 jp) (.1 jp) "program_id" "000000000000") "000000000000"))
@@ -1205,12 +1218,31 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                     (tup 0 writes
                                                       (@cat6 "ok (" st tpl "): wrote " (i64_to_str nd)
                                                              (@cat5 " node(s) to " out_p "; program " (@s_slice pid 0 12) "\n"))
-                                                      ""))))))))))))))))))))))))))
+                                                      "")))))))))))))))))))))))))))))
 
 fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
   (match (@verify_strict_total_bf $0 $1)
     ((e) (err (@only_diagnostics e)))
     ((v) (ok v)))
+
+fn guarded_gate(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
+  (match (@verify_guarded_bf $0 $1 $2)
+    ((e) (err (@only_diagnostics e)))
+    ((v) (ok v)))
+
+; The permission functions of `--guard EFFECT=FN`, as (effect, function). A guard that says nothing must not pass for one that does.
+fn guards_loop([S] I [(* S S)])->(+ S [(* S S)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (ok $2))
+    ((g)
+      (let ((bs (str_to_bytes g))
+            (at (@find_byte_loop bs 0 (bytes_len bs) 61))
+            (effect (if (< at 0) "" (@s_slice g 0 at))))
+        (if (< at 0) (err (@cat3 "invalid value '" g "' for '--guard <EFFECT=FN>': expected EFFECT=FN, such as net=@may_send"))
+          (case effect
+            (("io.out" "fs.read" "clock" "rand" "net" "fs.write")
+              (@guards_loop $0 (+ $1 1) (list_push $2 (tup effect (@s_slice g (+ at 1) (bytes_len bs))))))
+            (_ (err (@cat5 "invalid value '" g "' for '--guard <EFFECT=FN>': unknown effect '" effect "'"))))))))
 
 ; a build that is refused reports why, without the report of what was proven on the way
 fn only_diagnostics(S)->S:
@@ -2914,7 +2946,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
 fn is_value_flag(S)->B:
   (case $0
     (("--guide" "--cache" "--population" "--genes-dir" "--channel" "--seed"
-      "--state-dir" "--trusted-pubkey" "--verify-binary" "--gene" "--link"
+      "--state-dir" "--trusted-pubkey" "--verify-binary" "--gene" "--link" "--guard"
       "--targets" "--out" "--smt-solver" "--max-cases" "--max-steps" "--max-depth"
       "--stage1" "--wire" "--corpus-dir" "--output-stage2" "--compiler"
       "--html" "--addr" "--signing-key" "--submitter" "--fit" "--friction-category"
@@ -3051,5 +3083,5 @@ test driver_json_and_codec_self_test:(do
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@benchmark_assess @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @score_epoch @sync_select @verify_manifest @verify_manifest_sigs)
-!use "verifier.bf" (@emit_smt2_json_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
+!use "verifier.bf" (@emit_smt2_json_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@check_bf_named_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)

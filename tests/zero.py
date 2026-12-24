@@ -2,6 +2,7 @@
 """Compare the BAIFAI-built `baifai` with the Rust one: same bytes, same output, same exit code.
 
     python3 tests/zero.py FREE RUST [--controls | --files GLOB [--sample N] | --others] [--guest COMPILER.bf] [--only TEXT] [--commands self-build,verify,...] [--limit PROCESSOR_SECONDS] [--jobs N]
+        [--style text]
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
@@ -43,6 +44,14 @@ evolve score --receipts {o}/changed --population evolution/population.json --out
 evolve score --receipts {o}/copied --population evolution/population.json --out {o}/pop.json"""
 STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)":\d+')
 PERCENT = re.compile(rb'(_pct":-?\d+\.\d{1,2})\d*')  # BAIFAI has no floating point and gives two decimals
+
+
+STYLES = {"json": ["--json"], "text": [], "pretty": ["--json", "--pretty"], "brief": ["--json", "--ai-brief"], "brief-text": ["--ai-brief"]}
+style = STYLES["json"]
+
+
+def styled(argv):
+    return [y for x in argv for y in (style if x == "--json" else [x])]
 
 
 def run(argv, limit):
@@ -88,7 +97,7 @@ def others(rust, free, guest, limit, only):
                     (o / folder / "b.receipt.json").write_text(texts[1].replace(other["signature"]["signature_hex"], value))
                 if "{bf}" in line:
                     run([rust, "self-build", "examples/packed.bfc", str(o / "in.bf"), "--compiler", guest], limit)
-                done = run([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"], limit)
+                done = run(styled([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"]), limit)
                 plain = lambda b: STEPS.sub(b"", b.replace(str(o).encode(), b"{o}"))
                 got.append((done[0], plain(done[1]), plain(done[2]), {str(p.relative_to(o)): plain(p.read_bytes()) for p in sorted(o.rglob("*")) if p.is_file()}))
         r, f = got
@@ -105,7 +114,10 @@ def main():
     ap.add_argument("--guest", default="target/baifai/rebuilt.bf"), ap.add_argument("--only", default=""), ap.add_argument("--limit", type=float, default=50)
     ap.add_argument("--jobs", type=int, default=4), ap.add_argument("--commands", default=",".join(["self-build", *ON_MODULE, *ON_SOURCE])), ap.add_argument("--keep", default="")
     ap.add_argument("--controls", action="store_true"), ap.add_argument("--files", default=""), ap.add_argument("--sample", type=int, default=0), ap.add_argument("--others", action="store_true")
+    ap.add_argument("--style", choices=STYLES, default="json", help="how the programs are asked to print")
     a = ap.parse_args()
+    global style
+    style = STYLES[a.style]
     free, rust, guest = (str(pathlib.Path(p).resolve()) for p in (a.free, a.rust, a.guest))
     os.environ["BAIFAI_COMPILER"] = guest
     names = [f for pat in ("*.bfc", "*.bfp", "*.bf2.json", "*.wire.json") for f in sorted(glob.glob("examples/" + pat, root_dir=ROOT))] if sys.version_info >= (3, 10) else \
@@ -136,7 +148,7 @@ def main():
             path.unlink(missing_ok=True)
             if tag == "free" and "self-build" not in commands:
                 break
-            got[tag] = run([program, "self-build", name, str(path), "--compiler", guest, "--max-steps", "3000000000", "--json"], a.limit)
+            got[tag] = run([program, "self-build", name, str(path), "--compiler", guest, "--max-steps", "3000000000", *style], a.limit)
             if path.exists():
                 path.replace(out / f"{key}.{tag}.bf")
                 got[tag + " bytes"] = (out / f"{key}.{tag}.bf").read_bytes()
@@ -153,15 +165,15 @@ def main():
         got = []
         for program in (rust, free):
             made.unlink(missing_ok=True)
-            got.append(run([program, *argv], a.limit) + (made.read_bytes() if made.exists() else None,))
+            got.append(run(styled([program, *argv]), a.limit) + (made.read_bytes() if made.exists() else None,))
         r, f = got
         v = verdict(r, f)
         if r[4] != f[4] and "slow" not in v.lower():
             v = "BYTES"
         if name in known and command == "build-total":
             for tag, x in (("Rust", r), ("BAIFAI", f)):
-                code = None if x[0] == 0 else json.loads(x[1] or x[2])["diagnostics"][0]["code"]
-                if code not in known[name]:
+                code = None if x[0] == 0 or style[:1] != ["--json"] else json.loads(x[1] or x[2])["diagnostics"][0]["code"]
+                if style[:1] == ["--json"] and code not in known[name]:
                     v = f"{tag} WRONG: {code}"
         if v not in ("same", "both slow", "decimals"):
             for tag, x in (("rust", r), ("free", f)):

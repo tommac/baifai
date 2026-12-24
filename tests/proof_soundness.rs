@@ -5,11 +5,29 @@ use baifai::ir::{Effect, Module, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
+use std::collections::BTreeMap;
 
 fn checked(src: &str) -> Module {
     let result = Compiler::without_cache().compile_wire(src.as_bytes(), "soundness.bfc");
     assert!(result.success(), "{:?}", result.diagnostics);
     result.module.unwrap()
+}
+
+/// A part of the toolchain, with the one part that others may use.
+fn toolchain(source: &str) -> Module {
+    let compile = |source: &str, name: &str, linked: &BTreeMap<String, Module>| {
+        let compiler = Compiler::without_cache();
+        let result = compiler.compile_wire_with_imports(source.as_bytes(), name, &[], linked);
+        assert!(result.0.success(), "{:?}", result.0.diagnostics);
+        result.0.module.unwrap()
+    };
+    let mut linked = BTreeMap::new();
+    if source.contains("!use \"vm_host.bf\"") {
+        let host = include_str!("../toolchain/vm_host.bfc");
+        let host = compile(host, "vm_host.bfc", &linked);
+        linked.insert("vm_host.bf".to_owned(), host);
+    }
+    compile(source, "module.bfc", &linked)
 }
 
 fn options() -> VerifyOptions {
@@ -270,10 +288,7 @@ fn baifai_verifier_agrees_with_the_host_on_every_known_verdict() {
 const VERIFIER_THREADS: usize = 4;
 
 fn compare_verifiers(part: usize) {
-    let source = include_str!("../toolchain/verifier.bfc");
-    let result = Compiler::without_cache().compile_wire(source.as_bytes(), "verifier.bfc");
-    assert!(result.success(), "{:?}", result.diagnostics);
-    let verifier = result.module.unwrap();
+    let verifier = toolchain(include_str!("../toolchain/verifier.bfc"));
     let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
     let limits = VmConfig {
         max_steps: 500_000_000,
@@ -404,10 +419,7 @@ fn both_frontends_give_a_fold_the_precondition_of_its_step() {
     std::thread::Builder::new()
         .stack_size(512 << 20)
         .spawn(|| {
-            let source = include_str!("../toolchain/compact.bfc");
-            let result = Compiler::without_cache().compile_wire(source.as_bytes(), "compact.bfc");
-            assert!(result.success(), "{:?}", result.diagnostics);
-            let frontend = result.module.unwrap();
+            let frontend = toolchain(include_str!("../toolchain/compact.bfc"));
             let lower = frontend.resolve_node("lower_bfc").unwrap();
             let limits = VmConfig {
                 max_steps: 500_000_000,
@@ -484,9 +496,7 @@ fn loops_run_past_the_old_caps(source: &'static str, loops: &'static [LongLoop])
     let between_indexes = |rest: &str| rest[1..].starts_with(" $");
     assert!(!source.split("~ (clamp (- $").skip(1).any(between_indexes));
     let run = move || {
-        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "module.bfc");
-        assert!(result.success(), "{:?}", result.diagnostics);
-        let module = result.module.unwrap();
+        let module = toolchain(source);
         let limits = VmConfig {
             max_steps: 5_000_000,
             max_depth: 20_000,
