@@ -1,0 +1,141 @@
+{
+ "task": "votes.final_order",
+ "model": "opus",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.43175240000000004,
+ "seconds": 69,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 121802,
+  "cache_write": 31438,
+  "output": 7792,
+  "thinking": 2524
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,159 @@\n+!bf2 final_order\n+type Bal = (* [S] I)\n+type St = (* [S] [S] B)\n+type Out = (+ S (+ () [S]))\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+fn dec(I)->I:(ssub $0 1)\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn trim_step((* I I) I Bytes)->(* I I):\n+  (if (== (@byte $2 $1) 32) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (@plus $1 1)))\n+fn trim(S)->S:\n+  (let ((b (str_to_bytes $0))\n+        (r (fold (range 0 (bytes_len b)) (tup -1 0) @trim_step b)))\n+    (@text b (.0 r) (.1 r)))\n+fn split_step((* [S] I) I Bytes)->(* [S] I):\n+  (if (== (@byte $2 $1) 62)\n+    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (@plus $1 1))\n+    $0)\n+fn split(S)->[S]:\n+  (let ((b (str_to_bytes $0))\n+        (n (bytes_len b))\n+        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b)))\n+    (list_push (.0 r) (@text b (.1 r) n)))\n+\n+fn letter(B I)->B:(& $0 (>= $1 97) (<= $1 122))\n+fn cand((+ S {S I}) S)->(+ S {S I}):\n+  (let ((m $0?))\n+    (if (| (== $1 \"\") (! (fold (str_to_bytes $1) true @letter)))\n+      (err (str_concat \"bad candidate: \" $1))\n+      (match (map_get m $1)\n+        ((_) (ok (map_put m $1 0)))\n+        ((_) (err (str_concat \"duplicate candidate: \" $1))))))\n+fn cands([S])->(+ S {S I}):\n+  (if (== (list_len $0) 0) (err \"no candidates\")\n+    (fold $0 (ok (+ S {S I}) (map_new S I)) @cand))\n+\n+fn piece((+ S [S]) S {S I})->(+ S [S]):\n+  (let ((acc $0?) (p (@trim $1)))\n+    (match (map_get $2 p)\n+      ((_) (err (str_concat \"not a candidate: \" p)))\n+      ((_) (ok (list_push acc p)))))\n+; Repeats stay in: they can't change the first continuing name.\n+fn ranking(S {S I})->(+ S [S]):\n+  (if (== (@trim $0) \"\") (ok (list_new S))\n+    (fold (@split $0) (ok (+ S [S]) (list_new S)) @piece $1))\n+fn load((+ S [Bal]) S {S I} {S I})->(+ S [Bal]):\n+  (let ((acc $0?) (r (@ranking $1 $3)?) (w (get_or $2 $1 0)))\n+    (if (< w 0) (err (str_concat \"negative weight: \" $1))\n+      (ok (list_push acc (tup r w))))))\n+\n+fn first(O<S> S {S I})->O<S>:\n+  (match $0\n+    ((_) (match (map_get $2 $1) ((_) none) ((_) (some $1))))\n+    ((c) (some c)))\n+fn give({S I} Bal)->{S I}:\n+  (match (fold (.0 $1) (none O<S>) @first $0)\n+    ((_) $0)\n+    ((c) (map_put $0 c (@plus (get_or $0 c 0) (.1 $1)))))\n+fn zero({S I} S)->{S I}:(map_put $0 $1 0)\n+fn tally([S] [Bal])->{S I}:(fold $1 (fold $0 (map_new S I) @zero) @give)\n+fn add_of(I S {S I})->I:(@plus $0 (get_or $2 $1 0))\n+fn active([S] {S I})->I:(fold $0 0 @add_of $1)\n+\n+fn ins_step((* [S] B) S S {S I})->(* [S] B):\n+  (if (& (! (.1 $0)) (< (get_or $3 $1 0) (get_or $3 $2 0)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn ins([S] S {S I})->[S]:\n+  (let ((r (fold $0 (tup (list_new S) false) @ins_step $1 $2)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+; Stable, strongest first: a tie keeps the order of the round before.\n+fn sort([S] {S I})->[S]:(fold $0 (list_new S) @ins $1)\n+\n+fn push([S] S)->[S]:(list_push $0 $1)\n+fn append([S] [S])->[S]:(fold $1 $0 @push)\n+fn other(S S)->B:(!= $0 $1)\n+; a > b - a, for a in 0..b: twice a could overflow\n+fn major(I I)->B:(> $0 (ssub $1 $0))\n+; State: continuing from strongest, eliminated from latest, finished\n+fn round(St I [Bal])->St:\n+  (if (.2 $0) $0\n+    (let ((m (@tally (.0 $0) $2))\n+          (o (@sort (.0 $0) m))\n+          (n (list_len o)))\n+      (if (| (== n 1) (@major (get_or m (get_or o 0 \"\") 0) (@active o m)))\n+        (tup o (.1 $0) true)\n+        (let ((x (get_or o (@dec n) \"\")))\n+          (tup (filter o @other x) (@append (list S x) (.1 $0)) false)))))\n+\n+fn final_order([S] {S I})->(+ S (+ () [S])):\n+  (let ((set (@cands $0)?)\n+        (bs (fold (map_keys $1) (ok (+ S [Bal]) (list_new Bal)) @load $1 set)?))\n+    (if (== (@active $0 (@tally $0 bs)) 0) (ok (none (+ () [S])))\n+      (let ((r (fold (range 0 (list_len $0)) (tup $0 (list_new S) false) @round bs)))\n+        (ok (some (+ () [S]) (@append (.0 r) (.1 r))))))))\n+\n+fn is_err(Out)->B:(match $0 ((_) true) ((_) false))\n+fn one(S I)->{S I}:(map_put (map_new S I) $0 $1)\n+fn is(Out [S])->B:(== $0 (ok Out (some (+ () [S]) $1)))\n+fn nothing(Out)->B:(== $0 (ok Out (none (+ () [S]))))\n+\n+test candidates:(let ((e (map_new S I))) (do\n+  (assert (@is_err (@final_order (list_new S) e)))\n+  (assert (@is_err (@final_order (list S \"a\" \"b\" \"a\") e)))\n+  (assert (@is_err (@final_order (list S \"a\" \"\") e)))\n+  (assert (@is_err (@final_order (list S \"aB\") e)))\n+  (assert (@is_err (@final_order (list S \"a`\") e)))\n+  (assert (@is_err (@final_order (list S \"a{\") e)))\n+  (assert (@is_err (@final_order (list S \"é\") e)))\n+  (assert (@is_err (@final_order (list S \"a \") e)))\n+  (assert (@nothing (@final_order (list S \"az\") e)))))\n+test ballots:(let ((c (list S \"a\" \"b\"))) (do\n+  (assert (@is_err (@final_order c (@one \"a\" -1))))\n+  (assert (@is_err (@final_order c (@one \"\" -1))))\n+  (assert (@is_err (@final_order c (@one \"c\" 0))))\n+  (assert (@is_err (@final_order c (@one \"a>\" 1))))\n+  (assert (@is_err (@final_order c (@one \">a\" 1))))\n+  (assert (@is_err (@final_order c (@one \"a> >b\" 1))))\n+  (assert (@is_err (@final_order c (@one \">\" 0))))\n+  (assert (@is_err (@final_order c (@one \"a b\" 1))))\n+  (assert (@is_err (@final_order c (@one \"\\ta\" 1))))\n+  (assert (@is_err (@final_order c (@one \"a>é\" 1))))\n+  (assert (@is_err (@final_order c (map_put (@one \"a\" 5) \"b>x\" 0))))\n+  (assert (@nothing (@final_order c (@one \"a\" 0))))\n+  (assert (@nothing (@final_order c (map_put (@one \"\" 4) \"   \" 5))))\n+  (assert (@is (@final_order c (@one \"  b  >a > b\" 1)) (list S \"b\" \"a\")))))\n+test single:(assert (@is (@final_order (list S \"a\") (@one \"a\" 1)) (list S \"a\")))\n+; 4 3 2: c goes, its votes make b win 5 to 4\n+test transfer:(assert (@is\n+  (@final_order (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>c>b\" 2))\n+  (list S \"b\" \"a\" \"c\")))\n+; Majority at once: the rest by tally, then by position\n+test majority:(assert (@is\n+  (@final_order (list S \"a\" \"b\" \"c\" \"d\") (map_put (map_put (@one \"d\" 9) \"c\" 2) \"\" 90))\n+  (list S \"d\" \"c\" \"a\" \"b\")))\n+; Exactly half is no majority; the later one is weaker\n+test tie:(assert (@is (@final_order (list S \"b\" \"a\") (map_put (@one \"a\" 2) \"b\" 2)) (list S \"b\" \"a\")))\n+; a 3, b 4, c 2, d 5: c goes to a, then a b d are 5 4 5, b exhausts, a d tie 5 5, round 1 has a weaker\n+test history:(assert (@is\n+  (@final_order (list S \"a\" \"b\" \"c\" \"d\") (map_put (map_put (map_put (@one \"a\" 3) \"b\" 4) \"c>a\" 2) \"d\" 5))\n+  (list S \"d\" \"a\" \"b\" \"c\")))\n+; a 4, b 3, c 2, d 1, e 6. d to c: 4 3 3 6, the tie b c goes back to round 1, so c goes, to b: 4 6 6\n+; a goes, b e tie 6 6, round 2 has b weaker\n+test previous:(assert (@is\n+  (@final_order (list S \"a\" \"c\" \"b\" \"d\" \"e\")\n+    (map_put (map_put (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>b\" 2) \"d>c>b\" 1) \"e\" 6))\n+  (list S \"e\" \"b\" \"a\" \"c\" \"d\")))\n+; Round 1: a 3, b 2, c 1, d 6. c to b: a 3, b 3, d 6: b is weaker by round 1 though later rounds tie\n+; Round 1: a 5, b 4, c 2, d 1, e 8: d to b, c to b: the latest difference counts, not the first\n+test latest:(assert (@is\n+  (@final_order (list S \"a\" \"b\" \"c\" \"d\" \"e\")\n+    (map_put (map_put (map_put (map_put (map_put (@one \"a\" 5) \"b\" 4) \"d>b\" 2) \"c>a\" 3) \"e\" 9) \"\" 1))\n+  (list S \"e\" \"a\" \"b\" \"c\" \"d\")))\n+test large:(do\n+  (assert (@is (@final_order (list S \"a\" \"b\") (map_put (@one \"b\" 9223372036854775806) \"a\" 1)) (list S \"b\" \"a\")))\n+  (assert (@is\n+    (@final_order (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4611686018427387903) \"b\" 4611686018427387902) \"c>b\" 2))\n+    (list S \"b\" \"a\" \"c\"))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 113,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 470,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-      (ok (list_push acc (tup r w))))))\n+      (ok (list_push acc (tup r w)))))\n@@ -149,2 +149 @@\n-; Round 1: a 3, b 2, c 1, d 6. c to b: a 3, b 3, d 6: b is weaker by round 1 though later rounds tie\n-; Round 1: a 5, b 4, c 2, d 1, e 8: d to b, c to b: the latest difference counts, not the first\n+; a 5, b 4, c 3, d 2, e 9; then a 5, b 6; then a 7, b 7: round 2 decides, not round 1\n@@ -153,2 +152,2 @@\n-    (map_put (map_put (map_put (map_put (map_put (@one \"a\" 5) \"b\" 4) \"d>b\" 2) \"c>a\" 3) \"e\" 9) \"\" 1))\n-  (list S \"e\" \"a\" \"b\" \"c\" \"d\")))\n+    (map_put (map_put (map_put (map_put (map_put (map_put (@one \"a\" 5) \"b\" 4) \"d>b\" 2) \"c>a\" 2) \"c>b\" 1) \"e\" 9) \"\" 1))\n+  (list S \"e\" \"b\" \"a\" \"c\" \"d\")))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 113,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.13,
+   "bytes": 794,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -96 +96 @@\n-        (ok (some (+ () [S]) (@append (.0 r) (.1 r))))))))\n+        (ok (some (+ () [S]) (@append (.0 r) (.1 r)))))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.24,
+   "bytes": 6347,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.13,
+   "bytes": 794,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -158,0 +159,4 @@\n+fn stop(I)->{S I}:(map_put (map_put (map_put (@one \"d\" $0) \"a\" 3) \"b\" 2) \"c>b\" 2)\n+test stops:(do\n+  (assert (@is (@final_order (list S \"a\" \"b\" \"c\" \"d\") (@stop 8)) (list S \"d\" \"a\" \"b\" \"c\")))\n+  (assert (@is (@final_order (list S \"a\" \"b\" \"c\" \"d\") (@stop 7)) (list S \"d\" \"b\" \"a\" \"c\"))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.03,
+   "bytes": 1984,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "faults",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.34,
+   "bytes": 5707,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 final_order\ntype Bal = (* [S] I)\ntype St = (* [S] [S] B)\ntype Out = (+ S (+ () [S]))\n\nfn plus(I I)->I:(sadd $0 $1)\nfn dec(I)->I:(ssub $0 1)\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn trim_step((* I I) I Bytes)->(* I I):\n  (if (== (@byte $2 $1) 32) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (@plus $1 1)))\nfn trim(S)->S:\n  (let ((b (str_to_bytes $0))\n        (r (fold (range 0 (bytes_len b)) (tup -1 0) @trim_step b)))\n    (@text b (.0 r) (.1 r)))\nfn split_step((* [S] I) I Bytes)->(* [S] I):\n  (if (== (@byte $2 $1) 62)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (@plus $1 1))\n    $0)\nfn split(S)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn letter(B I)->B:(& $0 (>= $1 97) (<= $1 122))\nfn cand((+ S {S I}) S)->(+ S {S I}):\n  (let ((m $0?))\n    (if (| (== $1 \"\") (! (fold (str_to_bytes $1) true @letter)))\n      (err (str_concat \"bad candidate: \" $1))\n      (match (map_get m $1)\n        ((_) (ok (map_put m $1 0)))\n        ((_) (err (str_concat \"duplicate candidate: \" $1))))))\nfn cands([S])->(+ S {S I}):\n  (if (== (list_len $0) 0) (err \"no candidates\")\n    (fold $0 (ok (+ S {S I}) (map_new S I)) @cand))\n\nfn piece((+ S [S]) S {S I})->(+ S [S]):\n  (let ((acc $0?) (p (@trim $1)))\n    (match (map_get $2 p)\n      ((_) (err (str_concat \"not a candidate: \" p)))\n      ((_) (ok (list_push acc p)))))\n; Repeats stay in: they can't change the first continuing name.\nfn ranking(S {S I})->(+ S [S]):\n  (if (== (@trim $0) \"\") (ok (list_new S))\n    (fold (@split $0) (ok (+ S [S]) (list_new S)) @piece $1))\nfn load((+ S [Bal]) S {S I} {S I})->(+ S [Bal]):\n  (let ((acc $0?) (r (@ranking $1 $3)?) (w (get_or $2 $1 0)))\n    (if (< w 0) (err (str_concat \"negative weight: \" $1))\n      (ok (list_push acc (tup r w)))))\n\nfn first(O<S> S {S I})->O<S>:\n  (match $0\n    ((_) (match (map_get $2 $1) ((_) none) ((_) (some $1))))\n    ((c) (some c)))\nfn give({S I} Bal)->{S I}:\n  (match (fold (.0 $1) (none O<S>) @first $0)\n    ((_) $0)\n    ((c) (map_put $0 c (@plus (get_or $0 c 0) (.1 $1)))))\nfn zero({S I} S)->{S I}:(map_put $0 $1 0)\nfn tally([S] [Bal])->{S I}:(fold $1 (fold $0 (map_new S I) @zero) @give)\nfn add_of(I S {S I})->I:(@plus $0 (get_or $2 $1 0))\nfn active([S] {S I})->I:(fold $0 0 @add_of $1)\n\nfn ins_step((* [S] B) S S {S I})->(* [S] B):\n  (if (& (! (.1 $0)) (< (get_or $3 $1 0) (get_or $3 $2 0)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn ins([S] S {S I})->[S]:\n  (let ((r (fold $0 (tup (list_new S) false) @ins_step $1 $2)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n; Stable, strongest first: a tie keeps the order of the round before.\nfn sort([S] {S I})->[S]:(fold $0 (list_new S) @ins $1)\n\nfn push([S] S)->[S]:(list_push $0 $1)\nfn append([S] [S])->[S]:(fold $1 $0 @push)\nfn other(S S)->B:(!= $0 $1)\n; a > b - a, for a in 0..b: twice a could overflow\nfn major(I I)->B:(> $0 (ssub $1 $0))\n; State: continuing from strongest, eliminated from latest, finished\nfn round(St I [Bal])->St:\n  (if (.2 $0) $0\n    (let ((m (@tally (.0 $0) $2))\n          (o (@sort (.0 $0) m))\n          (n (list_len o)))\n      (if (| (== n 1) (@major (get_or m (get_or o 0 \"\") 0) (@active o m)))\n        (tup o (.1 $0) true)\n        (let ((x (get_or o (@dec n) \"\")))\n          (tup (filter o @other x) (@append (list S x) (.1 $0)) false)))))\n\nfn final_order([S] {S I})->(+ S (+ () [S])):\n  (let ((set (@cands $0)?)\n        (bs (fold (map_keys $1) (ok (+ S [Bal]) (list_new Bal)) @load $1 set)?))\n    (if (== (@active $0 (@tally $0 bs)) 0) (ok (none (+ () [S])))\n      (let ((r (fold (range 0 (list_len $0)) (tup $0 (list_new S) false) @round bs)))\n        (ok (some (+ () [S]) (@append (.0 r) (.1 r)))))))\n\nfn is_err(Out)->B:(match $0 ((_) true) ((_) false))\nfn one(S I)->{S I}:(map_put (map_new S I) $0 $1)\nfn is(Out [S])->B:(== $0 (ok Out (some (+ () [S]) $1)))\nfn nothing(Out)->B:(== $0 (ok Out (none (+ () [S]))))\n\ntest candidates:(let ((e (map_new S I))) (do\n  (assert (@is_err (@final_order (list_new S) e)))\n  (assert (@is_err (@final_order (list S \"a\" \"b\" \"a\") e)))\n  (assert (@is_err (@final_order (list S \"a\" \"\") e)))\n  (assert (@is_err (@final_order (list S \"aB\") e)))\n  (assert (@is_err (@final_order (list S \"a`\") e)))\n  (assert (@is_err (@final_order (list S \"a{\") e)))\n  (assert (@is_err (@final_order (list S \"é\") e)))\n  (assert (@is_err (@final_order (list S \"a \") e)))\n  (assert (@nothing (@final_order (list S \"az\") e)))))\ntest ballots:(let ((c (list S \"a\" \"b\"))) (do\n  (assert (@is_err (@final_order c (@one \"a\" -1))))\n  (assert (@is_err (@final_order c (@one \"\" -1))))\n  (assert (@is_err (@final_order c (@one \"c\" 0))))\n  (assert (@is_err (@final_order c (@one \"a>\" 1))))\n  (assert (@is_err (@final_order c (@one \">a\" 1))))\n  (assert (@is_err (@final_order c (@one \"a> >b\" 1))))\n  (assert (@is_err (@final_order c (@one \">\" 0))))\n  (assert (@is_err (@final_order c (@one \"a b\" 1))))\n  (assert (@is_err (@final_order c (@one \"\\ta\" 1))))\n  (assert (@is_err (@final_order c (@one \"a>é\" 1))))\n  (assert (@is_err (@final_order c (map_put (@one \"a\" 5) \"b>x\" 0))))\n  (assert (@nothing (@final_order c (@one \"a\" 0))))\n  (assert (@nothing (@final_order c (map_put (@one \"\" 4) \"   \" 5))))\n  (assert (@is (@final_order c (@one \"  b  >a > b\" 1)) (list S \"b\" \"a\")))))\ntest single:(assert (@is (@final_order (list S \"a\") (@one \"a\" 1)) (list S \"a\")))\n; 4 3 2: c goes, its votes make b win 5 to 4\ntest transfer:(assert (@is\n  (@final_order (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>c>b\" 2))\n  (list S \"b\" \"a\" \"c\")))\n; Majority at once: the rest by tally, then by position\ntest majority:(assert (@is\n  (@final_order (list S \"a\" \"b\" \"c\" \"d\") (map_put (map_put (@one \"d\" 9) \"c\" 2) \"\" 90))\n  (list S \"d\" \"c\" \"a\" \"b\")))\n; Exactly half is no majority; the later one is weaker\ntest tie:(assert (@is (@final_order (list S \"b\" \"a\") (map_put (@one \"a\" 2) \"b\" 2)) (list S \"b\" \"a\")))\n; a 3, b 4, c 2, d 5: c goes to a, then a b d are 5 4 5, b exhausts, a d tie 5 5, round 1 has a weaker\ntest history:(assert (@is\n  (@final_order (list S \"a\" \"b\" \"c\" \"d\") (map_put (map_put (map_put (@one \"a\" 3) \"b\" 4) \"c>a\" 2) \"d\" 5))\n  (list S \"d\" \"a\" \"b\" \"c\")))\n; a 4, b 3, c 2, d 1, e 6. d to c: 4 3 3 6, the tie b c goes back to round 1, so c goes, to b: 4 6 6\n; a goes, b e tie 6 6, round 2 has b weaker\ntest previous:(assert (@is\n  (@final_order (list S \"a\" \"c\" \"b\" \"d\" \"e\")\n    (map_put (map_put (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>b\" 2) \"d>c>b\" 1) \"e\" 6))\n  (list S \"e\" \"b\" \"a\" \"c\" \"d\")))\n; a 5, b 4, c 3, d 2, e 9; then a 5, b 6; then a 7, b 7: round 2 decides, not round 1\ntest latest:(assert (@is\n  (@final_order (list S \"a\" \"b\" \"c\" \"d\" \"e\")\n    (map_put (map_put (map_put (map_put (map_put (map_put (@one \"a\" 5) \"b\" 4) \"d>b\" 2) \"c>a\" 2) \"c>b\" 1) \"e\" 9) \"\" 1))\n  (list S \"e\" \"b\" \"a\" \"c\" \"d\")))\ntest large:(do\n  (assert (@is (@final_order (list S \"a\" \"b\") (map_put (@one \"b\" 9223372036854775806) \"a\" 1)) (list S \"b\" \"a\")))\n  (assert (@is\n    (@final_order (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4611686018427387903) \"b\" 4611686018427387902) \"c>b\" 2))\n    (list S \"b\" \"a\" \"c\"))))\nfn stop(I)->{S I}:(map_put (map_put (map_put (@one \"d\" $0) \"a\" 3) \"b\" 2) \"c>b\" 2)\ntest stops:(do\n  (assert (@is (@final_order (list S \"a\" \"b\" \"c\" \"d\") (@stop 8)) (list S \"d\" \"a\" \"b\" \"c\")))\n  (assert (@is (@final_order (list S \"a\" \"b\" \"c\" \"d\") (@stop 7)) (list S \"d\" \"b\" \"a\" \"c\"))))\n"
+}

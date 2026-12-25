@@ -1,0 +1,170 @@
+{
+ "task": "brackets.evaluate",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 22,
+ "cost_usd": 0.05048355000000001,
+ "seconds": 222,
+ "reply": "accepted",
+ "usage": {
+  "input": 42,
+  "cache_read": 1269935,
+  "cache_write": 69725,
+  "output": 47670,
+  "thinking": 38658
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,181 @@\n+!bf2 formula\n+\n+adt Tok = Val(I) | Op(I) | Bad\n+type PS = (* [I] [I] B B)\n+type LS = (* [Tok] Bytes)\n+\n+fn lim_ok(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n+fn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn is_name_start(I)->B:(| (& (>= $0 65) (<= $0 90)) (| (& (>= $0 97) (<= $0 122)) (== $0 95)))\n+fn is_name_char(I)->B:(| (@is_name_start $0) (@is_digit $0))\n+fn sym(I)->I:(case $0 (43 1) (45 2) (42 3) (47 4) (37 5) (94 6) (40 0) (41 8) (_ -1))\n+fn one(I)->Bytes:(u8_list_to_bytes (list I $0))\n+fn first(Bytes)->I:(match (byte_at $0 0) ((_) 0) ((c) c))\n+\n+; Numbers: saturating steps keep the value above 1000000000 once it gets there.\n+fn num_step(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n+fn num_of(Bytes)->I:(fold $0 0 @num_step)\n+fn num_tok(Bytes)->Tok:(let ((v (@num_of $0))) (if (@lim_ok v) (Val v) Bad))\n+fn name_tok(Bytes {S I})->Tok:\n+  (match (bytes_to_str $0)\n+    ((_) Bad)\n+    ((s) (match (map_get $1 s) ((_) Bad) ((v) (if (@lim_ok v) (Val v) Bad))))))\n+fn tok_of(Bytes {S I})->Tok:\n+  (if (@is_digit (@first $0)) (@num_tok $0) (@name_tok $0 $1))\n+fn flush([Tok] Bytes {S I})->[Tok]:\n+  (if (== (bytes_len $1) 0) $0 (list_push $0 (@tok_of $1 $2))))\n+\n+; $0 is the tokens so far and the pending run of letters, digits or underscores.\n+fn lex_step(LS I {S I})->LS:\n+  (let ((toks (.0 $0)) (pend (.1 $0)))\n+    (if (@is_digit $1) (tup toks (bytes_concat pend (@one $1)))\n+    (if (@is_name_start $1)\n+      (if (| (== (bytes_len pend) 0) (@is_name_start (@first pend)))\n+        (tup toks (bytes_concat pend (@one $1)))\n+        (tup (@flush toks pend $2) (@one $1)))\n+    (if (>= (@sym $1) 0) (tup (list_push (@flush toks pend $2) (Op (@sym $1))) b\"\")\n+    (if (== $1 32) (tup (@flush toks pend $2) b\"\")\n+      (tup (list_push (@flush toks pend $2) Bad) b\"\"))))))\n+fn lex(Bytes {S I})->[Tok]:\n+  (let ((r (fold $0 (tup (list_new Tok) b\"\") @lex_step $1)))\n+    (@flush (.0 r) (.1 r) $1))\n+\n+; Operator codes on the stack: 0 is '(', 1 +, 2 -, 3 *, 4 /, 5 %, 6 ^, 7 unary minus.\n+fn prec(I)->I:(case $0 (1 1) (2 1) (3 2) (4 2) (5 2) (6 4) (7 3) (_ 0))\n+; An incoming operator reduces the stack while the top is at least this strong. ^ is right-grouping.\n+fn thr(I)->I:(if (== $0 6) 5 (@prec $0))\n+fn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn lastv([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\n+fn dropv([I])->[I]:(fold (range 0 (ssub (list_len $0) 1)) (list_new I) @keep $0)\n+\n+; Floor division and modulo; the caller has checked that b is not 0.\n+fn sdivf(I I)->I:\n+  (let ((q (sdiv_or $0 $1 0)))\n+    (if (& (!= (ssub $0 (smul q $1)) 0) (< (smul $0 $1) 0)) (ssub q 1) q))\n+fn floor_div(I I)->O<I>:(if (== $1 0) none (some (@sdivf $0 $1)))\n+fn floor_mod(I I)->O<I>:(if (== $1 0) none (some (ssub $0 (smul $1 (@sdivf $0 $1)))))\n+fn times(I I I)->I:(smul $0 $2)\n+fn pow_i(I I)->O<I>:\n+  (if (< $1 0) none\n+  (if (== $1 0) (some 1)\n+  (if (== $0 0) (some 0)\n+  (if (== $0 1) (some 1)\n+  (if (== $0 -1) (some (if (== (band $1 1) 0) 1 -1))\n+  (if (>= $1 30) none\n+    (some (fold (range 0 $1) 1 @times $0))))))))\n+fn raw_op(I I I)->O<I>:\n+  (case $0\n+    (1 (some (sadd $1 $2)))\n+    (2 (some (ssub $1 $2)))\n+    (3 (some (smul $1 $2)))\n+    (4 (@floor_div $1 $2))\n+    (5 (@floor_mod $1 $2))\n+    (_ (@pow_i $1 $2))))\n+fn bin_apply(I I I)->O<I>:\n+  (match (@raw_op $0 $1 $2) ((_) none) ((v) (if (@lim_ok v) (some v) none)))\n+\n+fn failed(PS)->PS:(tup (.0 $0) (.1 $0) (.2 $0) true)\n+\n+; Pops the top operator and applies it to the value stack.\n+fn reduce_once(PS)->PS:\n+  (let ((k (@lastv (.1 $0))) (os2 (@dropv (.1 $0))) (vs (.0 $0)))\n+    (if (< (list_len vs) (if (== k 7) 1 2))\n+      (@failed $0)\n+      (if (== k 7)\n+        (tup (list_push (@dropv vs) (ssub 0 (@lastv vs))) os2 (.2 $0) (.3 $0))\n+        (let ((b (@lastv vs)) (a (@lastv (@dropv vs))) (rest (@dropv (@dropv vs))))\n+          (match (@bin_apply k a b)\n+            ((_) (@failed $0))\n+            ((v) (tup (list_push rest v) os2 (.2 $0) (.3 $0))))))))\n+fn reduce_iter(PS I I)->PS:\n+  (if (.3 $0) $0\n+  (if (== (list_len (.1 $0)) 0) $0\n+  (if (< (@prec (@lastv (.1 $0))) $2) $0\n+    (@reduce_once $0))))\n+fn reduce_while(PS I)->PS:(fold (range 0 (list_len (.1 $0))) $0 @reduce_iter $1)\n+\n+fn close(PS)->PS:\n+  (let ((r (@reduce_while $0 1)))\n+    (if (.3 r) r\n+      (if (& (> (list_len (.1 r)) 0) (== (@lastv (.1 r)) 0))\n+        (tup (.0 r) (@dropv (.1 r)) false false)\n+        (@failed r))))\n+fn binary(PS I)->PS:\n+  (let ((r (@reduce_while $0 (@thr $1))))\n+    (if (.3 r) r (tup (.0 r) (list_push (.1 r) $1) true false))))\n+fn op_step(PS I)->PS:\n+  (case $1\n+    (0 (if (.2 $0) (tup (.0 $0) (list_push (.1 $0) 0) true (.3 $0)) (@failed $0)))\n+    (8 (if (.2 $0) (@failed $0) (@close $0)))\n+    (_ (if (.2 $0)\n+         (if (== $1 2) (tup (.0 $0) (list_push (.1 $0) 7) true (.3 $0)) (@failed $0))\n+         (@binary $0 $1)))))\n+\n+fn parse_step(PS Tok)->PS:\n+  (if (.3 $0) $0\n+    (match $1\n+      ((Val v) (if (.2 $0) (tup (list_push (.0 $0) v) (.1 $0) false false) (@failed $0)))\n+      ((Op c) (@op_step $0 c))\n+      (Bad (@failed $0)))))\n+\n+fn finish(PS)->(+ S I):\n+  (let ((r (@reduce_while $0 1)))\n+    (if (| (.3 r) (| (.2 r) (| (> (list_len (.1 r)) 0) (!= (list_len (.0 r)) 1))))\n+      (err \"bad formula\")\n+      (ok (@lastv (.0 r))))))\n+\n+fn evaluate(S {S I})->(+ S I):\n+  (@finish (fold (@lex (str_to_bytes $0) $1) (tup (list_new I) (list_new I) true false) @parse_step)))\n+\n+test values:(do\n+  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok (+ S I) 7)))\n+  (assert (== (@evaluate \"007\" (map_new S I)) (ok (+ S I) 7)))\n+  (assert (== (@evaluate \"00\" (map_new S I)) (ok (+ S I) 0)))\n+  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok (+ S I) 1000000000)))\n+  (assert (== (@evaluate \"1000000001\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1000000000+1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1000000000+0\" (map_new S I)) (ok (+ S I) 1000000000)))\n+  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok (+ S I) 512)))\n+  (assert (== (@evaluate \"(2^3)^2\" (map_new S I)) (ok (+ S I) 64)))\n+  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok (+ S I) -4)))\n+  (assert (== (@evaluate \"2^-1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok (+ S I) 536870912)))\n+  (assert (== (@evaluate \"2^30\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"2^0^0\" (map_new S I)) (ok (+ S I) 2)))\n+  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok (+ S I) 1)))\n+  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok (+ S I) -1)))\n+  (assert (== (@evaluate \"1-2-3\" (map_new S I)) (ok (+ S I) -4)))\n+  (assert (== (@evaluate \"8/4/2\" (map_new S I)) (ok (+ S I) 1)))\n+  (assert (== (@evaluate \"--3\" (map_new S I)) (ok (+ S I) 3)))\n+  (assert (== (@evaluate \"2--3\" (map_new S I)) (ok (+ S I) 5)))\n+  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok (+ S I) -6)))\n+  (assert (== (@evaluate \"-2*3\" (map_new S I)) (ok (+ S I) -6)))\n+  (assert (== (@evaluate \"7/2\" (map_new S I)) (ok (+ S I) 3)))\n+  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok (+ S I) -4)))\n+  (assert (== (@evaluate \"7/-2\" (map_new S I)) (ok (+ S I) -4)))\n+  (assert (== (@evaluate \"-7%3\" (map_new S I)) (ok (+ S I) 2)))\n+  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok (+ S I) -2)))\n+  (assert (== (@evaluate \"1/0\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"5%0\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \" \" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1 2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1\\t+2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"(1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1)\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"()\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"+1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1+\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"*2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1a\" (map_new S I)) (err (+ S I) \"bad formula\")))\n+  (assert (== (@evaluate \"1+2 )\" (map_new S I)) (err (+ S I) \"bad formula\"))))\n+test variables:(let ((m (map_put (map_put (map_new S I) \"x\" 5) \"z\" 1000000001)))\n+  (do\n+    (assert (== (@evaluate \"x*x-1\" m) (ok (+ S I) 24)))\n+    (assert (== (@evaluate \"_a1\" m) (err (+ S I) \"bad formula\")))\n+    (assert (== (@evaluate \"y\" m) (err (+ S I) \"bad formula\")))\n+    (assert (== (@evaluate \"X\" m) (err (+ S I) \"bad formula\")))\n+    (assert (== (@evaluate \"z\" m) (err (+ S I) \"bad formula\")))\n+    (assert (== (@evaluate \"x^-1\" m) (err (+ S I) \"bad formula\")))))\n+test names:(let ((m (map_put (map_new S I) \"_a1\" 4)))\n+  (assert (== (@evaluate \"_a1^2\" m) (ok (+ S I) 16))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -22 +22 @@\n-    ((s) (match (map_get $1 s) ((_) Bad) ((v) (if (@lim_ok v) (Val v) Bad))))))\n+    ((s) (match (map_get $1 s) ((_) Bad) ((v) (if (@lim_ok v) (Val v) Bad)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -26 +26 @@\n-  (if (== (bytes_len $1) 0) $0 (list_push $0 (@tok_of $1 $2))))\n+  (if (== (bytes_len $1) 0) $0 (list_push $0 (@tok_of $1 $2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -73 +73 @@\n-    (_ (@pow_i $1 $2))))\n+    (_ (@pow_i $1 $2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -105 +105 @@\n-    (if (.3 r) r (tup (.0 r) (list_push (.1 r) $1) true false))))\n+    (if (.3 r) r (tup (.0 r) (list_push (.1 r) $1) true false)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 350,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -112 +112 @@\n-         (@binary $0 $1)))))\n+         (@binary $0 $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -119 +119 @@\n-      (Bad (@failed $0)))))\n+      (Bad (@failed $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 469,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -125 +125 @@\n-      (ok (@lastv (.0 r))))))\n+      (ok (@lastv (.0 r)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.2,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -128 +128 @@\n-  (@finish (fold (@lex (str_to_bytes $0) $1) (tup (list_new I) (list_new I) true false) @parse_step)))\n+  (@finish (fold (@lex (str_to_bytes $0) $1) (tup (list_new I) (list_new I) true false) @parse_step))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.03,
+   "bytes": 723,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 formula\n\nadt Tok = Val(I) | Op(I) | Bad\ntype PS = (* [I] [I] B B)\ntype LS = (* [Tok] Bytes)\n\nfn lim_ok(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\nfn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\nfn is_name_start(I)->B:(| (& (>= $0 65) (<= $0 90)) (| (& (>= $0 97) (<= $0 122)) (== $0 95)))\nfn is_name_char(I)->B:(| (@is_name_start $0) (@is_digit $0))\nfn sym(I)->I:(case $0 (43 1) (45 2) (42 3) (47 4) (37 5) (94 6) (40 0) (41 8) (_ -1))\nfn one(I)->Bytes:(u8_list_to_bytes (list I $0))\nfn first(Bytes)->I:(match (byte_at $0 0) ((_) 0) ((c) c))\n\n; Numbers: saturating steps keep the value above 1000000000 once it gets there.\nfn num_step(I I)->I:(sadd (smul $0 10) (ssub $1 48))\nfn num_of(Bytes)->I:(fold $0 0 @num_step)\nfn num_tok(Bytes)->Tok:(let ((v (@num_of $0))) (if (@lim_ok v) (Val v) Bad))\nfn name_tok(Bytes {S I})->Tok:\n  (match (bytes_to_str $0)\n    ((_) Bad)\n    ((s) (match (map_get $1 s) ((_) Bad) ((v) (if (@lim_ok v) (Val v) Bad)))))\nfn tok_of(Bytes {S I})->Tok:\n  (if (@is_digit (@first $0)) (@num_tok $0) (@name_tok $0 $1))\nfn flush([Tok] Bytes {S I})->[Tok]:\n  (if (== (bytes_len $1) 0) $0 (list_push $0 (@tok_of $1 $2)))\n\n; $0 is the tokens so far and the pending run of letters, digits or underscores.\nfn lex_step(LS I {S I})->LS:\n  (let ((toks (.0 $0)) (pend (.1 $0)))\n    (if (@is_digit $1) (tup toks (bytes_concat pend (@one $1)))\n    (if (@is_name_start $1)\n      (if (| (== (bytes_len pend) 0) (@is_name_start (@first pend)))\n        (tup toks (bytes_concat pend (@one $1)))\n        (tup (@flush toks pend $2) (@one $1)))\n    (if (>= (@sym $1) 0) (tup (list_push (@flush toks pend $2) (Op (@sym $1))) b\"\")\n    (if (== $1 32) (tup (@flush toks pend $2) b\"\")\n      (tup (list_push (@flush toks pend $2) Bad) b\"\"))))))\nfn lex(Bytes {S I})->[Tok]:\n  (let ((r (fold $0 (tup (list_new Tok) b\"\") @lex_step $1)))\n    (@flush (.0 r) (.1 r) $1))\n\n; Operator codes on the stack: 0 is '(', 1 +, 2 -, 3 *, 4 /, 5 %, 6 ^, 7 unary minus.\nfn prec(I)->I:(case $0 (1 1) (2 1) (3 2) (4 2) (5 2) (6 4) (7 3) (_ 0))\n; An incoming operator reduces the stack while the top is at least this strong. ^ is right-grouping.\nfn thr(I)->I:(if (== $0 6) 5 (@prec $0))\nfn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn lastv([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn dropv([I])->[I]:(fold (range 0 (ssub (list_len $0) 1)) (list_new I) @keep $0)\n\n; Floor division and modulo; the caller has checked that b is not 0.\nfn sdivf(I I)->I:\n  (let ((q (sdiv_or $0 $1 0)))\n    (if (& (!= (ssub $0 (smul q $1)) 0) (< (smul $0 $1) 0)) (ssub q 1) q))\nfn floor_div(I I)->O<I>:(if (== $1 0) none (some (@sdivf $0 $1)))\nfn floor_mod(I I)->O<I>:(if (== $1 0) none (some (ssub $0 (smul $1 (@sdivf $0 $1)))))\nfn times(I I I)->I:(smul $0 $2)\nfn pow_i(I I)->O<I>:\n  (if (< $1 0) none\n  (if (== $1 0) (some 1)\n  (if (== $0 0) (some 0)\n  (if (== $0 1) (some 1)\n  (if (== $0 -1) (some (if (== (band $1 1) 0) 1 -1))\n  (if (>= $1 30) none\n    (some (fold (range 0 $1) 1 @times $0))))))))\nfn raw_op(I I I)->O<I>:\n  (case $0\n    (1 (some (sadd $1 $2)))\n    (2 (some (ssub $1 $2)))\n    (3 (some (smul $1 $2)))\n    (4 (@floor_div $1 $2))\n    (5 (@floor_mod $1 $2))\n    (_ (@pow_i $1 $2)))\nfn bin_apply(I I I)->O<I>:\n  (match (@raw_op $0 $1 $2) ((_) none) ((v) (if (@lim_ok v) (some v) none)))\n\nfn failed(PS)->PS:(tup (.0 $0) (.1 $0) (.2 $0) true)\n\n; Pops the top operator and applies it to the value stack.\nfn reduce_once(PS)->PS:\n  (let ((k (@lastv (.1 $0))) (os2 (@dropv (.1 $0))) (vs (.0 $0)))\n    (if (< (list_len vs) (if (== k 7) 1 2))\n      (@failed $0)\n      (if (== k 7)\n        (tup (list_push (@dropv vs) (ssub 0 (@lastv vs))) os2 (.2 $0) (.3 $0))\n        (let ((b (@lastv vs)) (a (@lastv (@dropv vs))) (rest (@dropv (@dropv vs))))\n          (match (@bin_apply k a b)\n            ((_) (@failed $0))\n            ((v) (tup (list_push rest v) os2 (.2 $0) (.3 $0))))))))\nfn reduce_iter(PS I I)->PS:\n  (if (.3 $0) $0\n  (if (== (list_len (.1 $0)) 0) $0\n  (if (< (@prec (@lastv (.1 $0))) $2) $0\n    (@reduce_once $0))))\nfn reduce_while(PS I)->PS:(fold (range 0 (list_len (.1 $0))) $0 @reduce_iter $1)\n\nfn close(PS)->PS:\n  (let ((r (@reduce_while $0 1)))\n    (if (.3 r) r\n      (if (& (> (list_len (.1 r)) 0) (== (@lastv (.1 r)) 0))\n        (tup (.0 r) (@dropv (.1 r)) false false)\n        (@failed r))))\nfn binary(PS I)->PS:\n  (let ((r (@reduce_while $0 (@thr $1))))\n    (if (.3 r) r (tup (.0 r) (list_push (.1 r) $1) true false)))\nfn op_step(PS I)->PS:\n  (case $1\n    (0 (if (.2 $0) (tup (.0 $0) (list_push (.1 $0) 0) true (.3 $0)) (@failed $0)))\n    (8 (if (.2 $0) (@failed $0) (@close $0)))\n    (_ (if (.2 $0)\n         (if (== $1 2) (tup (.0 $0) (list_push (.1 $0) 7) true (.3 $0)) (@failed $0))\n         (@binary $0 $1))))\n\nfn parse_step(PS Tok)->PS:\n  (if (.3 $0) $0\n    (match $1\n      ((Val v) (if (.2 $0) (tup (list_push (.0 $0) v) (.1 $0) false false) (@failed $0)))\n      ((Op c) (@op_step $0 c))\n      (Bad (@failed $0))))\n\nfn finish(PS)->(+ S I):\n  (let ((r (@reduce_while $0 1)))\n    (if (| (.3 r) (| (.2 r) (| (> (list_len (.1 r)) 0) (!= (list_len (.0 r)) 1))))\n      (err \"bad formula\")\n      (ok (@lastv (.0 r)))))\n\nfn evaluate(S {S I})->(+ S I):\n  (@finish (fold (@lex (str_to_bytes $0) $1) (tup (list_new I) (list_new I) true false) @parse_step))\n\ntest values:(do\n  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok (+ S I) 7)))\n  (assert (== (@evaluate \"007\" (map_new S I)) (ok (+ S I) 7)))\n  (assert (== (@evaluate \"00\" (map_new S I)) (ok (+ S I) 0)))\n  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok (+ S I) 1000000000)))\n  (assert (== (@evaluate \"1000000001\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1000000000+1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1000000000+0\" (map_new S I)) (ok (+ S I) 1000000000)))\n  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok (+ S I) 512)))\n  (assert (== (@evaluate \"(2^3)^2\" (map_new S I)) (ok (+ S I) 64)))\n  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok (+ S I) -4)))\n  (assert (== (@evaluate \"2^-1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok (+ S I) 536870912)))\n  (assert (== (@evaluate \"2^30\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"2^0^0\" (map_new S I)) (ok (+ S I) 2)))\n  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok (+ S I) 1)))\n  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok (+ S I) -1)))\n  (assert (== (@evaluate \"1-2-3\" (map_new S I)) (ok (+ S I) -4)))\n  (assert (== (@evaluate \"8/4/2\" (map_new S I)) (ok (+ S I) 1)))\n  (assert (== (@evaluate \"--3\" (map_new S I)) (ok (+ S I) 3)))\n  (assert (== (@evaluate \"2--3\" (map_new S I)) (ok (+ S I) 5)))\n  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok (+ S I) -6)))\n  (assert (== (@evaluate \"-2*3\" (map_new S I)) (ok (+ S I) -6)))\n  (assert (== (@evaluate \"7/2\" (map_new S I)) (ok (+ S I) 3)))\n  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok (+ S I) -4)))\n  (assert (== (@evaluate \"7/-2\" (map_new S I)) (ok (+ S I) -4)))\n  (assert (== (@evaluate \"-7%3\" (map_new S I)) (ok (+ S I) 2)))\n  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok (+ S I) -2)))\n  (assert (== (@evaluate \"1/0\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"5%0\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \" \" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1 2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1\\t+2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"(1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1)\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"()\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"+1\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1+\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"*2\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1a\" (map_new S I)) (err (+ S I) \"bad formula\")))\n  (assert (== (@evaluate \"1+2 )\" (map_new S I)) (err (+ S I) \"bad formula\"))))\ntest variables:(let ((m (map_put (map_put (map_new S I) \"x\" 5) \"z\" 1000000001)))\n  (do\n    (assert (== (@evaluate \"x*x-1\" m) (ok (+ S I) 24)))\n    (assert (== (@evaluate \"_a1\" m) (err (+ S I) \"bad formula\")))\n    (assert (== (@evaluate \"y\" m) (err (+ S I) \"bad formula\")))\n    (assert (== (@evaluate \"X\" m) (err (+ S I) \"bad formula\")))\n    (assert (== (@evaluate \"z\" m) (err (+ S I) \"bad formula\")))\n    (assert (== (@evaluate \"x^-1\" m) (err (+ S I) \"bad formula\")))))\ntest names:(let ((m (map_put (map_new S I) \"_a1\" 4)))\n  (assert (== (@evaluate \"_a1^2\" m) (ok (+ S I) 16))))\n"
+}

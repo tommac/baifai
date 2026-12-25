@@ -21,3 +21,32 @@ Written on 2026-12-25, before any held-out task had run.
 - Reported beside it, by the same method: refusals for want of a proof, tokens, cost and bytes of replies per accepted file. Also how many files are accepted and how many answer all hidden calls.
 - A run that is stopped after 40 minutes has no usage. It counts as costly as the dearest run of its model. A run that the service ends with an error is kept as `.error-N` and started again.
 - Every run is kept in `runs/`, with each file that was checked, as the change from the one before.
+
+## Results
+
+Scored once, on 2026-12-25, after all 192 runs. No run was stopped or repeated.
+
+**No difference in attempts is shown.** Agents had 4.76 refusals per accepted file with the new replies and 6.01 with the old ones. That is 20.8% fewer, but the interval reaches from 41.7% fewer to 4.4% more. 96 of the 120 refusals saved come from one task, `brackets.evaluate`. Ten tasks had fewer with the new replies and six had more.
+
+| Per accepted file | old | new | difference | 95% interval |
+|---|---|---|---|---|
+| **Refusals** | 6.01 | 4.76 | −20.8% | −41.7% to +4.4% |
+| Refusals for want of a proof | 1.14 | 0.46 | −59.6% | −84.7% to +8.1% |
+| Total tokens | 903,499 | 560,599 | −38.0% | −58.0% to −10.3% |
+| Output tokens | 24,085 | 21,288 | −11.6% | −24.6% to +0.9% |
+| Cost in USD | 0.272 | 0.247 | −9.3% | −18.3% to −0.9% |
+| Bytes of replies | 37,941 | 14,624 | −61.5% | −82.0% to −37.3% |
+
+Agents spend fewer tokens with the new replies. That comes from Haiku, whose runs are the longest. The rule above is about all models together, so the rows for one model are only a hint:
+
+| Model | Refusals, old and new | difference | Total tokens, old and new | difference |
+|---|---|---|---|---|
+| Haiku 5.5 | 11.53, 7.34 | −36.3% (−59.2% to −2.1%) | 2,203,278, 1,171,487 | −46.8% (−67.1% to −14.6%) |
+| Sonnet 5.6 | 4.44, 4.53 | +2.1% (−24.5% to +36.1%) | 306,108, 288,242 | −5.8% (−24.0% to +17.7%) |
+| Opus 5.6 | 2.06, 2.41 | +16.7% (−17.9% to +61.2%) | 201,111, 222,068 | +10.4% (−6.5% to +30.1%) |
+
+The gate accepted all 192 files in the end. All hidden calls were right in 96 of 96 files with the old replies and in 95 of 96 with the new ones. In the other, Haiku's `parking.log` gave a wrong answer to one of three calls.
+
+**What is left.** Looked at after the score: the first error of a refused version was `E_COMPACT_SYNTAX` in 405 of 577 cases with the old replies and in 380 of 457 with the new ones. The new command says the same as the old one there. 613 of the 733 different syntax errors in the transcripts are one closing bracket too many. Better reasons for missing proofs can't change that, and Opus never lacked a proof here.
+
+**Limits.** Three models of one maker, effort low, and one kind of task: a single function of a small module. The new command was the one of commit 6276f3e. Later commits gave it a memory limit and a second assembler; the answers in [tests/replies.txt](../../tests/replies.txt) that it had then are unchanged.

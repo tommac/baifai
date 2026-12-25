@@ -1,0 +1,100 @@
+{
+ "task": "bus.next_departure",
+ "model": "opus",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 10,
+ "cost_usd": 0.37899400000000005,
+ "seconds": 50,
+ "reply": "accepted",
+ "usage": {
+  "input": 16,
+  "cache_read": 177170,
+  "cache_write": 28662,
+  "output": 5710,
+  "thinking": 1061
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 245,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,118 @@\n+!bf2 next_departure\n+type Line = (* [S] [I] [S])\n+type Hit = (* S S I)\n+type Res = (+ S (+ () (* S S I)))\n+\n+fn digit(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) (if (& (>= c 48) (<= c 57)) (w- c 48) -1)))\n+fn two(Bytes I I)->I:\n+  (let ((a (@digit $0 $1)) (b (@digit $0 $2)))\n+    (if (| (< a 0) (< b 0)) -1 (w+ (w* a 10) b)))\n+; Minutes, or -1 if malformed\n+fn parse(S)->I:\n+  (let ((b (str_to_bytes $0)) (h (@two b 0 1)) (m (@two b 3 4)))\n+    (if (& (== (bytes_len b) 5) (== (get_or b 2 0) 58) (>= h 0) (<= h 23) (>= m 0) (<= m 59))\n+      (w+ (w* h 60) m) -1))\n+fn pad(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\n+fn hour(I)->I:(sdiv_or $0 60 0)\n+fn minute(I)->I:(smod_or $0 60 0)\n+fn show(I)->S:(str_concat (@pad (@hour $0)) (str_concat \":\" (@pad (@minute $0))))\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+fn minus(I I)->I:(ssub $0 $1)\n+fn late(I I)->I:(let ((x (@minus $0 $1))) (if (> x 0) x 0))\n+fn mark({S B} S)->{S B}:(map_put $0 $1 true)\n+fn set([S])->{S B}:(fold $0 (map_new S B) @mark)\n+fn leg_ok(B I)->B:(& $0 (>= $1 1))\n+; Last start in minutes, -2 once one is malformed or not later than the one before\n+fn rise(I S)->I:(let ((p (@parse $1))) (if (& (!= $0 -2) (> p $0)) p -2))\n+fn delay_ok(B S {S I} {S B})->B:(& $0 (get_or $3 $1 false) (>= (get_or $2 $1 -2) -1))\n+fn check(Line {S I})->S:\n+  (let ((s (.0 $0)) (n (list_len s)) (names (@set s)))\n+    (if (< n 2) \"fewer than 2 stops\"\n+    (if (get_or names \"\" false) \"empty stop\"\n+    (if (!= (map_len names) n) \"repeated stop\"\n+    (if (!= (@plus (list_len (.1 $0)) 1) n) \"wrong number of legs\"\n+    (if (! (fold (.1 $0) true @leg_ok)) \"leg below 1\"\n+    (if (== (fold (.2 $0) -1 @rise) -2) \"bad starts\"\n+    (if (! (fold (map_keys $1) true @delay_ok $1 (@set (.2 $0)))) \"bad delays\"\n+      \"\"))))))))\n+\n+fn find(I I [S] S)->I:(if (== (get_or $2 $1 \"\") $3) $1 $0)\n+fn add_leg(I I [I])->I:(@plus $0 (get_or $2 $1 0))\n+; $0 best so far (start, actual time; -1 = none), $1 start, $2 delays, $3 offset, $4 stop index, $5 time\n+fn step((* S I) S {S I} I I I)->(* S I):\n+  (let ((d (get_or $2 $1 0))\n+        (a (@plus (@plus (@parse $1) $3) (@late d $4)))\n+        (b (.1 $0)))\n+    (if (& (!= d -1) (>= a $5) (| (== b -1) (< a b))) (tup $1 a) $0))\n+\n+fn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n+  (let ((e (@check $0 $1))\n+        (t (@parse $3))\n+        (n (list_len (.0 $0)))\n+        (i (fold (range 0 n) -1 @find (.0 $0) $2)))\n+    (if (!= e \"\") (err e)\n+    (if (< t 0) (err \"malformed time\")\n+    (if (< i 0) (err \"stop not on the line\")\n+    (if (== (@plus i 1) n) (err \"last stop\")\n+      (let ((off (fold (range 0 i) 0 @add_leg (.1 $0)))\n+            (r (fold (.2 $0) (tup \"\" -1) @step $1 off i t)))\n+        (if (== (.1 r) -1) (ok (none O<Hit>))\n+          (ok (some O<Hit> (tup (.0 r) (@show (.1 r)) (@minus (.1 r) t)))))))))))\n+\n+fn line()->Line:(tup (list S \"A\" \"B\" \"C\") (list I 10 5) (list S \"08:00\" \"08:10\" \"23:58\"))\n+fn no()->{S I}:(map_new S I)\n+fn hit(S S I)->Res:(ok Res (some O<Hit> (tup $0 $1 $2)))\n+fn fails(Res)->B:(match $0 ((e) (!= e \"\")) ((v) false))\n+fn stops([S] [I])->B:(@fails (@next_departure (tup $0 $1 (list_new S)) (@no) \"A\" \"08:00\"))\n+fn starts([S])->B:(@fails (@next_departure (tup (list S \"A\" \"B\") (list I 1) $0) (@no) \"A\" \"08:00\"))\n+fn at(S)->B:(@fails (@next_departure (@line) (@no) \"A\" $0))\n+fn late_by(S I)->B:(@fails (@next_departure (@line) (map_put (@no) $0 $1) \"A\" \"08:00\"))\n+\n+test found:(do\n+  (assert (== (@next_departure (@line) (@no) \"A\" \"08:00\") (@hit \"08:00\" \"08:00\" 0)))\n+  (assert (== (@next_departure (@line) (@no) \"A\" \"08:01\") (@hit \"08:10\" \"08:10\" 9)))\n+  (assert (== (@next_departure (@line) (@no) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@line) (@no) \"B\" \"23:59\") (@hit \"23:58\" \"24:08\" 9)))\n+  (assert (== (@next_departure (@line) (@no) \"A\" \"23:59\") (ok Res (none O<Hit>))))\n+  (assert (== (@next_departure (tup (list S \"A\" \"B\") (list I 1) (list_new S)) (@no) \"A\" \"00:00\") (ok Res (none O<Hit>)))))\n+test delayed:(do\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" -1) \"A\" \"07:00\") (@hit \"08:10\" \"08:10\" 70)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 10) \"A\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 12) \"A\" \"08:00\") (@hit \"08:10\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 12) \"A\" \"08:11\") (@hit \"08:00\" \"08:12\" 1)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 5) \"B\" \"08:11\") (@hit \"08:00\" \"08:14\" 3)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 1) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@line) (map_put (@no) \"23:58\" 6000) \"A\" \"23:59\") (@hit \"23:58\" \"123:58\" 5999))))\n+test third_stop:(assert (==\n+  (@next_departure (tup (list S \"A\" \"B\" \"C\" \"D\") (list I 10 5 7) (list S \"08:00\")) (map_put (@no) \"08:00\" 5) \"C\" \"08:00\")\n+  (@hit \"08:00\" \"08:18\" 18)))\n+test bad_line:(do\n+  (assert (@stops (list_new S) (list_new I)))\n+  (assert (@stops (list S \"A\") (list_new I)))\n+  (assert (@stops (list S \"A\" \"\") (list I 1)))\n+  (assert (@stops (list S \"A\" \"B\" \"A\") (list I 1 1)))\n+  (assert (@stops (list S \"A\" \"B\") (list_new I)))\n+  (assert (@stops (list S \"A\" \"B\") (list I 1 1)))\n+  (assert (@stops (list S \"A\" \"B\") (list I 0)))\n+  (assert (! (@stops (list S \"A\" \"B\") (list I 1))))\n+  (assert (@starts (list S \"08:00\" \"08:00\")))\n+  (assert (@starts (list S \"08:01\" \"08:00\" \"09:00\")))\n+  (assert (@starts (list S \"8:00\")))\n+  (assert (@starts (list S \"08:00\" \"bad\" \"09:00\")))\n+  (assert (! (@starts (list S \"00:00\" \"23:59\")))))\n+test bad_arguments:(do\n+  (assert (@at \"24:00\"))\n+  (assert (@at \"08:60\"))\n+  (assert (@at \"08-00\"))\n+  (assert (@at \"08:000\"))\n+  (assert (@at \"\"))\n+  (assert (@at \"0a:00\"))\n+  (assert (@at \"08:0/\"))\n+  (assert (@at \"é:00\"))\n+  (assert (@late_by \"09:00\" 1))\n+  (assert (@late_by \"08:00\" -2))\n+  (assert (! (@late_by \"08:00\" -1)))\n+  (assert (@fails (@next_departure (@line) (@no) \"X\" \"08:00\")))\n+  (assert (@fails (@next_departure (@line) (@no) \"\" \"08:00\")))\n+  (assert (@fails (@next_departure (@line) (@no) \"C\" \"08:00\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.16,
+   "bytes": 800,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -13 +13 @@\n-    (if (& (== (bytes_len b) 5) (== (get_or b 2 0) 58) (>= h 0) (<= h 23) (>= m 0) (<= m 59))\n+    (if (& (== (bytes_len b) 5) (== (byte_at b 2) (some O<I> 58)) (>= h 0) (<= h 23) (>= m 0) (<= m 59))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.03,
+   "bytes": 1056,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "faults",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.58,
+   "bytes": 7476,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.14,
+   "bytes": 800,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -94 +94 @@\n-  (assert (@stops (list S \"A\" \"B\" \"A\") (list I 1 1)))\n+  (assert (@stops (list S \"A\" \"B\" \"B\") (list I 1 1)))\n@@ -110,0 +111,3 @@\n+  (assert (@at \"0::00\"))\n+  (assert (@at \"a1:00\"))\n+  (assert (@at \"/9:00\"))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1056,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 next_departure\ntype Line = (* [S] [I] [S])\ntype Hit = (* S S I)\ntype Res = (+ S (+ () (* S S I)))\n\nfn digit(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) (if (& (>= c 48) (<= c 57)) (w- c 48) -1)))\nfn two(Bytes I I)->I:\n  (let ((a (@digit $0 $1)) (b (@digit $0 $2)))\n    (if (| (< a 0) (< b 0)) -1 (w+ (w* a 10) b)))\n; Minutes, or -1 if malformed\nfn parse(S)->I:\n  (let ((b (str_to_bytes $0)) (h (@two b 0 1)) (m (@two b 3 4)))\n    (if (& (== (bytes_len b) 5) (== (byte_at b 2) (some O<I> 58)) (>= h 0) (<= h 23) (>= m 0) (<= m 59))\n      (w+ (w* h 60) m) -1))\nfn pad(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\nfn hour(I)->I:(sdiv_or $0 60 0)\nfn minute(I)->I:(smod_or $0 60 0)\nfn show(I)->S:(str_concat (@pad (@hour $0)) (str_concat \":\" (@pad (@minute $0))))\n\nfn plus(I I)->I:(sadd $0 $1)\nfn minus(I I)->I:(ssub $0 $1)\nfn late(I I)->I:(let ((x (@minus $0 $1))) (if (> x 0) x 0))\nfn mark({S B} S)->{S B}:(map_put $0 $1 true)\nfn set([S])->{S B}:(fold $0 (map_new S B) @mark)\nfn leg_ok(B I)->B:(& $0 (>= $1 1))\n; Last start in minutes, -2 once one is malformed or not later than the one before\nfn rise(I S)->I:(let ((p (@parse $1))) (if (& (!= $0 -2) (> p $0)) p -2))\nfn delay_ok(B S {S I} {S B})->B:(& $0 (get_or $3 $1 false) (>= (get_or $2 $1 -2) -1))\nfn check(Line {S I})->S:\n  (let ((s (.0 $0)) (n (list_len s)) (names (@set s)))\n    (if (< n 2) \"fewer than 2 stops\"\n    (if (get_or names \"\" false) \"empty stop\"\n    (if (!= (map_len names) n) \"repeated stop\"\n    (if (!= (@plus (list_len (.1 $0)) 1) n) \"wrong number of legs\"\n    (if (! (fold (.1 $0) true @leg_ok)) \"leg below 1\"\n    (if (== (fold (.2 $0) -1 @rise) -2) \"bad starts\"\n    (if (! (fold (map_keys $1) true @delay_ok $1 (@set (.2 $0)))) \"bad delays\"\n      \"\"))))))))\n\nfn find(I I [S] S)->I:(if (== (get_or $2 $1 \"\") $3) $1 $0)\nfn add_leg(I I [I])->I:(@plus $0 (get_or $2 $1 0))\n; $0 best so far (start, actual time; -1 = none), $1 start, $2 delays, $3 offset, $4 stop index, $5 time\nfn step((* S I) S {S I} I I I)->(* S I):\n  (let ((d (get_or $2 $1 0))\n        (a (@plus (@plus (@parse $1) $3) (@late d $4)))\n        (b (.1 $0)))\n    (if (& (!= d -1) (>= a $5) (| (== b -1) (< a b))) (tup $1 a) $0))\n\nfn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n  (let ((e (@check $0 $1))\n        (t (@parse $3))\n        (n (list_len (.0 $0)))\n        (i (fold (range 0 n) -1 @find (.0 $0) $2)))\n    (if (!= e \"\") (err e)\n    (if (< t 0) (err \"malformed time\")\n    (if (< i 0) (err \"stop not on the line\")\n    (if (== (@plus i 1) n) (err \"last stop\")\n      (let ((off (fold (range 0 i) 0 @add_leg (.1 $0)))\n            (r (fold (.2 $0) (tup \"\" -1) @step $1 off i t)))\n        (if (== (.1 r) -1) (ok (none O<Hit>))\n          (ok (some O<Hit> (tup (.0 r) (@show (.1 r)) (@minus (.1 r) t)))))))))))\n\nfn line()->Line:(tup (list S \"A\" \"B\" \"C\") (list I 10 5) (list S \"08:00\" \"08:10\" \"23:58\"))\nfn no()->{S I}:(map_new S I)\nfn hit(S S I)->Res:(ok Res (some O<Hit> (tup $0 $1 $2)))\nfn fails(Res)->B:(match $0 ((e) (!= e \"\")) ((v) false))\nfn stops([S] [I])->B:(@fails (@next_departure (tup $0 $1 (list_new S)) (@no) \"A\" \"08:00\"))\nfn starts([S])->B:(@fails (@next_departure (tup (list S \"A\" \"B\") (list I 1) $0) (@no) \"A\" \"08:00\"))\nfn at(S)->B:(@fails (@next_departure (@line) (@no) \"A\" $0))\nfn late_by(S I)->B:(@fails (@next_departure (@line) (map_put (@no) $0 $1) \"A\" \"08:00\"))\n\ntest found:(do\n  (assert (== (@next_departure (@line) (@no) \"A\" \"08:00\") (@hit \"08:00\" \"08:00\" 0)))\n  (assert (== (@next_departure (@line) (@no) \"A\" \"08:01\") (@hit \"08:10\" \"08:10\" 9)))\n  (assert (== (@next_departure (@line) (@no) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@line) (@no) \"B\" \"23:59\") (@hit \"23:58\" \"24:08\" 9)))\n  (assert (== (@next_departure (@line) (@no) \"A\" \"23:59\") (ok Res (none O<Hit>))))\n  (assert (== (@next_departure (tup (list S \"A\" \"B\") (list I 1) (list_new S)) (@no) \"A\" \"00:00\") (ok Res (none O<Hit>)))))\ntest delayed:(do\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" -1) \"A\" \"07:00\") (@hit \"08:10\" \"08:10\" 70)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 10) \"A\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 12) \"A\" \"08:00\") (@hit \"08:10\" \"08:10\" 10)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 12) \"A\" \"08:11\") (@hit \"08:00\" \"08:12\" 1)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 5) \"B\" \"08:11\") (@hit \"08:00\" \"08:14\" 3)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"08:00\" 1) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@line) (map_put (@no) \"23:58\" 6000) \"A\" \"23:59\") (@hit \"23:58\" \"123:58\" 5999))))\ntest third_stop:(assert (==\n  (@next_departure (tup (list S \"A\" \"B\" \"C\" \"D\") (list I 10 5 7) (list S \"08:00\")) (map_put (@no) \"08:00\" 5) \"C\" \"08:00\")\n  (@hit \"08:00\" \"08:18\" 18)))\ntest bad_line:(do\n  (assert (@stops (list_new S) (list_new I)))\n  (assert (@stops (list S \"A\") (list_new I)))\n  (assert (@stops (list S \"A\" \"\") (list I 1)))\n  (assert (@stops (list S \"A\" \"B\" \"B\") (list I 1 1)))\n  (assert (@stops (list S \"A\" \"B\") (list_new I)))\n  (assert (@stops (list S \"A\" \"B\") (list I 1 1)))\n  (assert (@stops (list S \"A\" \"B\") (list I 0)))\n  (assert (! (@stops (list S \"A\" \"B\") (list I 1))))\n  (assert (@starts (list S \"08:00\" \"08:00\")))\n  (assert (@starts (list S \"08:01\" \"08:00\" \"09:00\")))\n  (assert (@starts (list S \"8:00\")))\n  (assert (@starts (list S \"08:00\" \"bad\" \"09:00\")))\n  (assert (! (@starts (list S \"00:00\" \"23:59\")))))\ntest bad_arguments:(do\n  (assert (@at \"24:00\"))\n  (assert (@at \"08:60\"))\n  (assert (@at \"08-00\"))\n  (assert (@at \"08:000\"))\n  (assert (@at \"\"))\n  (assert (@at \"0a:00\"))\n  (assert (@at \"0::00\"))\n  (assert (@at \"a1:00\"))\n  (assert (@at \"/9:00\"))\n  (assert (@at \"08:0/\"))\n  (assert (@at \"é:00\"))\n  (assert (@late_by \"09:00\" 1))\n  (assert (@late_by \"08:00\" -2))\n  (assert (! (@late_by \"08:00\" -1)))\n  (assert (@fails (@next_departure (@line) (@no) \"X\" \"08:00\")))\n  (assert (@fails (@next_departure (@line) (@no) \"\" \"08:00\")))\n  (assert (@fails (@next_departure (@line) (@no) \"C\" \"08:00\"))))\n"
+}

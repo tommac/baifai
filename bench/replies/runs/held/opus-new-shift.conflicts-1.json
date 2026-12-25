@@ -1,0 +1,101 @@
+{
+ "task": "shift.conflicts",
+ "model": "opus",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 6,
+ "cost_usd": 0.3416602,
+ "seconds": 45,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 89581,
+  "cache_write": 28228,
+  "output": 4894,
+  "thinking": 1798
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 457,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,75 @@\n+!bf2 conflicts\n+type H = (* S I I)\n+type E = (* S S I I)\n+type A = (* [E] S I)                      ; entries, current name, latest end so far\n+\n+fn bad(H)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440))\n+fn count({H I} H)->{H I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))\n+fn min(I I)->I:(if (< $0 $1) $0 $1)\n+fn max(I I)->I:(if (< $0 $1) $1 $0)\n+fn close(I I I)->B:(& (> $1 $0) (< (ssub $1 $0) $2))\n+fn last([E])->O<E>:(list_get $0 (ssub (list_len $0) 1))\n+fn swap([E] E)->[E]:(match (list_set $0 (ssub (list_len $0) 1) $1) ((_) $0) ((l) l))\n+; Adds the overlap $2..$3 of $1, joined to the last entry if it reaches $2\n+fn lap([E] S I I)->[E]:\n+  (let ((x (tup $1 \"overlap\" $2 $3)))\n+    (match (@last $0)\n+      ((_) (list_push $0 x))\n+      ((n k f t) (if (& (== n $1) (== k \"overlap\") (>= t $2))\n+        (@swap $0 (tup n k f (@max t $3)))\n+        (list_push $0 x))))))\n+; Shifts arrive by name, then start\n+fn step(A H I)->A:\n+  (let ((o (.0 $0)) (m (.2 $0)) (n (.0 $1)) (s (.1 $1)) (e (.2 $1)))\n+    (if (!= n (.1 $0)) (tup o n e)\n+      (if (< s m) (tup (@lap o n s (@min e m)) n (@max e m))\n+        (if (@close m s $2) (tup (list_push o (tup n \"rest\" m s)) n e)\n+          (tup o n e)))))\n+fn again(A I H I)->A:(@step $0 $2 $3)\n+fn each(A H {H I} I)->A:(fold (range 0 (get_or $2 $1 0)) $0 @again $1 $3)\n+fn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n+  (if (< $1 0) (err \"min_rest is negative\")\n+    (if (> (list_len (filter $0 @bad)) 0) (err \"invalid shift\")\n+      (let ((m (fold $0 (map_new H I) @count)))\n+        (ok (.0 (fold (map_keys m) (tup (list_new E) \"\" 0) @each m $1))))))\n+\n+fn is([H] I [E])->B:(== (@conflicts $0 $1) (ok (+ S [E]) $2))\n+fn fails([H] I)->B:(match (@conflicts $0 $1) ((_) true) ((_) false))\n+\n+test invalid:(do\n+  (assert (@fails (list_new H) -1))\n+  (assert (@fails (list H (tup \"a\" 0 5) (tup \"\" 0 5)) 0))\n+  (assert (@fails (list H (tup \"a\" -1 5)) 0))\n+  (assert (@fails (list H (tup \"a\" 5 5)) 0))\n+  (assert (@fails (list H (tup \"a\" 5 4)) 0))\n+  (assert (@fails (list H (tup \"a\" 0 1441)) 0))\n+  (assert (@fails (list H (tup \"a\" 0 9223372036854775807)) 0))\n+  (assert (@is (list H (tup \"a\" 0 1440)) 0 (list_new E)))\n+  (assert (@is (list_new H) 0 (list_new E))))\n+test rest:(do\n+  (assert (@is (list H (tup \"a\" 20 30) (tup \"a\" 0 10)) 10 (list_new E)))\n+  (assert (@is (list H (tup \"a\" 20 30) (tup \"a\" 0 10)) 11 (list E (tup \"a\" \"rest\" 10 20))))\n+  (assert (@is (list H (tup \"a\" 10 30) (tup \"a\" 0 10)) 99 (list_new E)))\n+  (assert (@is (list H (tup \"a\" 0 50) (tup \"a\" 10 20) (tup \"a\" 55 60)) 9\n+    (list E (tup \"a\" \"overlap\" 10 20) (tup \"a\" \"rest\" 50 55))))\n+  (assert (@is (list H (tup \"a\" 0 10) (tup \"b\" 12 20) (tup \"A\" 5 9) (tup \"a \" 11 12)) 99 (list_new E)))\n+  (assert (@is (list H (tup \"a\" 0 10) (tup \"a\" 9223372036854775800 9223372036854775807)) 9223372036854775807\n+    (list E (tup \"a\" \"rest\" 10 9223372036854775800)))))\n+test overlap:(do\n+  (assert (@is (list H (tup \"a\" 0 9) (tup \"a\" 0 9)) 0 (list E (tup \"a\" \"overlap\" 0 9))))\n+  (assert (@is (list H (tup \"a\" 0 9) (tup \"a\" 0 9) (tup \"a\" 0 9)) 0 (list E (tup \"a\" \"overlap\" 0 9))))\n+  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 10 20) (tup \"a\" 5 10)) 0 (list E (tup \"a\" \"overlap\" 5 20))))\n+  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 5 20) (tup \"a\" 6 8)) 0 (list E (tup \"a\" \"overlap\" 5 20))))\n+  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 5 9) (tup \"a\" 10 12)) 0\n+    (list E (tup \"a\" \"overlap\" 5 9) (tup \"a\" \"overlap\" 10 12))))\n+  (assert (@is (list H (tup \"a\" 0 10) (tup \"a\" 5 20) (tup \"a\" 15 30)) 0\n+    (list E (tup \"a\" \"overlap\" 5 10) (tup \"a\" \"overlap\" 15 20))))\n+  (assert (@is (list H (tup \"a\" 0 5) (tup \"a\" 8 12) (tup \"a\" 8 10)) 4\n+    (list E (tup \"a\" \"rest\" 5 8) (tup \"a\" \"overlap\" 8 10)))))\n+test order:(do\n+  (assert (@is (list H (tup \"b\" 0 9) (tup \"b\" 0 9) (tup \"ab\" 100 109) (tup \"ab\" 100 109) (tup \"a\" 200 209) (tup \"a\" 200 209)\n+      (tup \"Z\" 9 10) (tup \"Z\" 9 10) (tup \"😀\" 0 1) (tup \"😀\" 0 1) (tup \"~\" 0 1) (tup \"~\" 0 1) (tup \"é\" 0 1) (tup \"é\" 0 1))\n+    0 (list E (tup \"Z\" \"overlap\" 9 10) (tup \"a\" \"overlap\" 200 209) (tup \"ab\" \"overlap\" 100 109) (tup \"b\" \"overlap\" 0 9)\n+      (tup \"é\" \"overlap\" 0 1) (tup \"~\" \"overlap\" 0 1) (tup \"😀\" \"overlap\" 0 1))))\n+  (assert (@is (list H (tup \"a\" 100 109) (tup \"a\" 20 30) (tup \"a\" 9 12) (tup \"a\" 1000 1001)) 900\n+    (list E (tup \"a\" \"rest\" 12 20) (tup \"a\" \"rest\" 30 100) (tup \"a\" \"rest\" 109 1000)))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 111,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.07,
+   "bytes": 4770,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -20 +20 @@\n-        (list_push $0 x))))))\n+        (list_push $0 x)))))\n@@ -71 +71 @@\n-      (tup \"Z\" 9 10) (tup \"Z\" 9 10) (tup \"😀\" 0 1) (tup \"😀\" 0 1) (tup \"~\" 0 1) (tup \"~\" 0 1) (tup \"é\" 0 1) (tup \"é\" 0 1))\n+      (tup \"Z\" 9 10) (tup \"Z\" 9 10) (tup \"😀\" 0 1) (tup \"😀\" 0 1) (tup \"～\" 0 1) (tup \"～\" 0 1) (tup \"é\" 0 1) (tup \"é\" 0 1))\n@@ -73 +73 @@\n-      (tup \"é\" \"overlap\" 0 1) (tup \"~\" \"overlap\" 0 1) (tup \"😀\" \"overlap\" 0 1))))\n+      (tup \"é\" \"overlap\" 0 1) (tup \"～\" \"overlap\" 0 1) (tup \"😀\" \"overlap\" 0 1))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.09,
+   "bytes": 9519,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 876,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.06,
+   "bytes": 4770,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 conflicts\ntype H = (* S I I)\ntype E = (* S S I I)\ntype A = (* [E] S I)                      ; entries, current name, latest end so far\n\nfn bad(H)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440))\nfn count({H I} H)->{H I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))\nfn min(I I)->I:(if (< $0 $1) $0 $1)\nfn max(I I)->I:(if (< $0 $1) $1 $0)\nfn close(I I I)->B:(& (> $1 $0) (< (ssub $1 $0) $2))\nfn last([E])->O<E>:(list_get $0 (ssub (list_len $0) 1))\nfn swap([E] E)->[E]:(match (list_set $0 (ssub (list_len $0) 1) $1) ((_) $0) ((l) l))\n; Adds the overlap $2..$3 of $1, joined to the last entry if it reaches $2\nfn lap([E] S I I)->[E]:\n  (let ((x (tup $1 \"overlap\" $2 $3)))\n    (match (@last $0)\n      ((_) (list_push $0 x))\n      ((n k f t) (if (& (== n $1) (== k \"overlap\") (>= t $2))\n        (@swap $0 (tup n k f (@max t $3)))\n        (list_push $0 x)))))\n; Shifts arrive by name, then start\nfn step(A H I)->A:\n  (let ((o (.0 $0)) (m (.2 $0)) (n (.0 $1)) (s (.1 $1)) (e (.2 $1)))\n    (if (!= n (.1 $0)) (tup o n e)\n      (if (< s m) (tup (@lap o n s (@min e m)) n (@max e m))\n        (if (@close m s $2) (tup (list_push o (tup n \"rest\" m s)) n e)\n          (tup o n e)))))\nfn again(A I H I)->A:(@step $0 $2 $3)\nfn each(A H {H I} I)->A:(fold (range 0 (get_or $2 $1 0)) $0 @again $1 $3)\nfn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n  (if (< $1 0) (err \"min_rest is negative\")\n    (if (> (list_len (filter $0 @bad)) 0) (err \"invalid shift\")\n      (let ((m (fold $0 (map_new H I) @count)))\n        (ok (.0 (fold (map_keys m) (tup (list_new E) \"\" 0) @each m $1))))))\n\nfn is([H] I [E])->B:(== (@conflicts $0 $1) (ok (+ S [E]) $2))\nfn fails([H] I)->B:(match (@conflicts $0 $1) ((_) true) ((_) false))\n\ntest invalid:(do\n  (assert (@fails (list_new H) -1))\n  (assert (@fails (list H (tup \"a\" 0 5) (tup \"\" 0 5)) 0))\n  (assert (@fails (list H (tup \"a\" -1 5)) 0))\n  (assert (@fails (list H (tup \"a\" 5 5)) 0))\n  (assert (@fails (list H (tup \"a\" 5 4)) 0))\n  (assert (@fails (list H (tup \"a\" 0 1441)) 0))\n  (assert (@fails (list H (tup \"a\" 0 9223372036854775807)) 0))\n  (assert (@is (list H (tup \"a\" 0 1440)) 0 (list_new E)))\n  (assert (@is (list_new H) 0 (list_new E))))\ntest rest:(do\n  (assert (@is (list H (tup \"a\" 20 30) (tup \"a\" 0 10)) 10 (list_new E)))\n  (assert (@is (list H (tup \"a\" 20 30) (tup \"a\" 0 10)) 11 (list E (tup \"a\" \"rest\" 10 20))))\n  (assert (@is (list H (tup \"a\" 10 30) (tup \"a\" 0 10)) 99 (list_new E)))\n  (assert (@is (list H (tup \"a\" 0 50) (tup \"a\" 10 20) (tup \"a\" 55 60)) 9\n    (list E (tup \"a\" \"overlap\" 10 20) (tup \"a\" \"rest\" 50 55))))\n  (assert (@is (list H (tup \"a\" 0 10) (tup \"b\" 12 20) (tup \"A\" 5 9) (tup \"a \" 11 12)) 99 (list_new E)))\n  (assert (@is (list H (tup \"a\" 0 10) (tup \"a\" 9223372036854775800 9223372036854775807)) 9223372036854775807\n    (list E (tup \"a\" \"rest\" 10 9223372036854775800)))))\ntest overlap:(do\n  (assert (@is (list H (tup \"a\" 0 9) (tup \"a\" 0 9)) 0 (list E (tup \"a\" \"overlap\" 0 9))))\n  (assert (@is (list H (tup \"a\" 0 9) (tup \"a\" 0 9) (tup \"a\" 0 9)) 0 (list E (tup \"a\" \"overlap\" 0 9))))\n  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 10 20) (tup \"a\" 5 10)) 0 (list E (tup \"a\" \"overlap\" 5 20))))\n  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 5 20) (tup \"a\" 6 8)) 0 (list E (tup \"a\" \"overlap\" 5 20))))\n  (assert (@is (list H (tup \"a\" 0 30) (tup \"a\" 5 9) (tup \"a\" 10 12)) 0\n    (list E (tup \"a\" \"overlap\" 5 9) (tup \"a\" \"overlap\" 10 12))))\n  (assert (@is (list H (tup \"a\" 0 10) (tup \"a\" 5 20) (tup \"a\" 15 30)) 0\n    (list E (tup \"a\" \"overlap\" 5 10) (tup \"a\" \"overlap\" 15 20))))\n  (assert (@is (list H (tup \"a\" 0 5) (tup \"a\" 8 12) (tup \"a\" 8 10)) 4\n    (list E (tup \"a\" \"rest\" 5 8) (tup \"a\" \"overlap\" 8 10)))))\ntest order:(do\n  (assert (@is (list H (tup \"b\" 0 9) (tup \"b\" 0 9) (tup \"ab\" 100 109) (tup \"ab\" 100 109) (tup \"a\" 200 209) (tup \"a\" 200 209)\n      (tup \"Z\" 9 10) (tup \"Z\" 9 10) (tup \"😀\" 0 1) (tup \"😀\" 0 1) (tup \"～\" 0 1) (tup \"～\" 0 1) (tup \"é\" 0 1) (tup \"é\" 0 1))\n    0 (list E (tup \"Z\" \"overlap\" 9 10) (tup \"a\" \"overlap\" 200 209) (tup \"ab\" \"overlap\" 100 109) (tup \"b\" \"overlap\" 0 9)\n      (tup \"é\" \"overlap\" 0 1) (tup \"～\" \"overlap\" 0 1) (tup \"😀\" \"overlap\" 0 1))))\n  (assert (@is (list H (tup \"a\" 100 109) (tup \"a\" 20 30) (tup \"a\" 9 12) (tup \"a\" 1000 1001)) 900\n    (list E (tup \"a\" \"rest\" 12 20) (tup \"a\" \"rest\" 30 100) (tup \"a\" \"rest\" 109 1000)))))\n"
+}

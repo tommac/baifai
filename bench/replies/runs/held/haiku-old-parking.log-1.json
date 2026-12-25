@@ -1,0 +1,152 @@
+{
+ "task": "parking.log",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 17,
+ "cost_usd": 0.03882392999999999,
+ "seconds": 175,
+ "reply": "accepted",
+ "usage": {
+  "input": 22,
+  "cache_read": 529333,
+  "cache_write": 67607,
+  "output": 40014,
+  "thinking": 33035
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 338,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,116 @@\n+module parking\n+\n+type State = (* [I] {S (* I I)} [S])\n+\n+fn limit(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n+\n+fn price_step(I (* I I) I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn price_at([(* I I)] I)->I:(fold $0 0 @price_step $1)\n+\n+fn period_add(I I I I [(* I I)])->I:\n+  (if (< $1 $2) (sadd $0 (@price_at $4 (% (sadd $3 (smul 60 $1)) 1440))) $0)\n+fn period_sum(I I [(* I I)])->I:(fold (range 0 24) 0 @period_add $0 $1 $2)\n+\n+fn blocks(I)->I:(sadd (/ $0 60) (if (== (% $0 60) 0) 0 1))\n+fn fee_of(I I [(* I I)] I)->I:\n+  (sadd (smul (/ $0 24) (@limit (@period_sum 24 $1 $2) $3))\n+        (@limit (@period_sum (% $0 24) $1 $2) $3))\n+fn fee(I I [(* I I)] I)->I:\n+  (if (<= (ssub $1 $0) 15) 0 (@fee_of (@blocks (ssub $1 $0)) (% $0 1440) $2 $3))\n+\n+fn rises([(* I I)] I)->B:\n+  (match (list_get $0 $1)\n+    ((_) false)\n+    ((t) (match (list_get $0 (ssub $1 1)) ((_) false) ((p) (> (.0 t) (.0 p))))))\n+fn rise_step(B I [(* I I)])->B:(& $0 (@rises $2 $1))\n+fn span_step(B (* I I))->B:(& $0 (& (& (>= (.0 $1) 0) (<= (.0 $1) 1439)) (>= (.1 $1) 0)))\n+fn tariffs_ok([(* I I)])->B:\n+  (& (match (list_get $0 0) ((_) false) ((t) (== (.0 t) 0)))\n+     (& (fold (range 1 (ssub (list_len $0) 1)) true @rise_step $0)\n+        (fold $0 true @span_step)))\n+\n+fn cap_step(B I)->B:(& $0 (>= $1 0))\n+fn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_step))\n+fn zero_step([I] I)->[I]:(list_push $0 0)\n+fn zeros([I])->[I]:(fold $0 (list_new I) @zero_step)\n+\n+fn action_ok(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\n+fn plate_step(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\n+fn plate_ok(S)->B:(& (> (bytes_len (str_to_bytes $0)) 0) (fold (str_to_bytes $0) true @plate_step))\n+fn event_step((* B I) (* I S S))->(* B I):\n+  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (action_ok (.1 $1)) (plate_ok (.2 $1))))) (.0 $1))\n+fn events_ok([(* I S S)])->B:(.0 (fold $0 (tup true 0) @event_step))\n+\n+fn put_text(State S)->State:(tup (.0 $0) (.1 $0) (list_push (.2 $0) $1))\n+fn set_at([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n+fn free_step(I I [I] [I])->I:(if (>= $0 0) $0 (if (< (get_or $2 $1 0) (get_or $3 $1 0)) $1 -1))\n+fn find_free([I] [I])->I:(fold (range 0 (list_len $1)) -1 @free_step $0 $1)\n+fn entry_text(S I B)->S:(str_concat $0 (str_concat \" L\" (str_concat (i64_to_str (sadd $1 1)) (if $2 \" FULL\" \"\"))))\n+fn seat(State S I I [I])->State:\n+  (let ((occ (set_at (.0 $0) $3 (sadd (get_or (.0 $0) $3 0) 1))))\n+    (tup occ\n+         (map_put (.1 $0) $1 (tup $3 $2))\n+         (list_push (.2 $0) (entry_text $1 $3 (== (get_or occ $3 0) (get_or $4 $3 0))))))\n+fn admit(State S I [I])->State:\n+  (let ((idx (@find_free (.0 $0) $3)))\n+    (if (< idx 0) (@put_text $0 (str_concat $1 \" REFUSED\")) (@seat $0 $1 $2 idx $3)))\n+fn arrive(State S I [I])->State:\n+  (match (map_get (.1 $0) $1)\n+    ((_) (@admit $0 $1 $2 $3))\n+    ((_) (@put_text $0 (str_concat $1 \" DUPLICATE\")))))\n+fn settle(State S I (* I I) [(* I I)] I)->State:\n+  (tup (set_at (.0 $0) (.0 $3) (ssub (get_or (.0 $0) (.0 $3) 0) 1))\n+       (map_del (.1 $0) $1)\n+       (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (i64_to_str (@fee (.1 $3) $2 $4 $5)))))))\n+fn leave(State S I [(* I I)] I)->State:\n+  (match (map_get (.1 $0) $1)\n+    ((_) (@put_text $0 (str_concat $1 \" UNKNOWN\")))\n+    ((e) (@settle $0 $1 $2 e $3 $4))))\n+fn step(State (* I S S) [I] [(* I I)] I)->State:\n+  (if (== (.1 $1) \"in\") (@arrive $0 (.2 $1) (.0 $1) $2) (@leave $0 (.2 $1) (.0 $1) $3 $4))\n+\n+fn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n+  (if (& (@tariffs_ok $1) (& (>= $2 0) (& (@levels_ok $0) (@events_ok $3))))\n+    (ok (.2 (fold $3 (tup (@zeros $0) (map_new S (* I I)) (list_new S)) @step $0 $1 $2)))\n+    (err \"invalid arguments\"))\n+\n+test basic:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0\n+                             (list (* I S S) (tup 0 \"in\" \"AB1\") (tup 30 \"in\" \"CD2\") (tup 60 \"in\" \"AB1\")\n+                                   (tup 100 \"out\" \"AB1\") (tup 110 \"out\" \"CD2\") (tup 120 \"in\" \"CD2\")))\n+                       (ok (+ S [S]) (list S \"AB1 L1 FULL\" \"CD2 REFUSED\" \"AB1 DUPLICATE\" \"AB1 PAID 20\" \"CD2 UNKNOWN\" \"CD2 L1 FULL\"))))\n+\n+test zero_capacity_skipped:(assert (== (@log (list I 0 2) (list (* I I) (tup 0 10)) 0\n+                                             (list (* I S S) (tup 0 \"in\" \"A1\") (tup 1 \"in\" \"B2\") (tup 2 \"in\" \"C3\")))\n+                                       (ok (+ S [S]) (list S \"A1 L2\" \"B2 L2 FULL\" \"C3 REFUSED\"))))\n+\n+test short_stays_free:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0\n+                                        (list (* I S S) (tup 5 \"in\" \"A1\") (tup 5 \"out\" \"A1\") (tup 20 \"in\" \"Z9\") (tup 35 \"out\" \"Z9\")))\n+                                  (ok (+ S [S]) (list S \"A1 L1 FULL\" \"A1 PAID 0\" \"Z9 L1 FULL\" \"Z9 PAID 0\"))))\n+\n+test tariff_changes:(assert (== (@log (list I 1) (list (* I I) (tup 0 5) (tup 600 9)) 0\n+                                      (list (* I S S) (tup 540 \"in\" \"T1\") (tup 720 \"out\" \"T1\")))\n+                                (ok (+ S [S]) (list S \"T1 L1 FULL\" \"T1 PAID 23\"))))\n+\n+test cap_per_period:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 15\n+                                      (list (* I S S) (tup 0 \"in\" \"C1\") (tup 1441 \"out\" \"C1\")))\n+                                (ok (+ S [S]) (list S \"C1 L1 FULL\" \"C1 PAID 25\"))))\n+\n+test midnight_wrap:(assert (== (@log (list I 1) (list (* I I) (tup 0 1) (tup 1200 4)) 0\n+                                     (list (* I S S) (tup 1380 \"in\" \"M1\") (tup 1500 \"out\" \"M1\")))\n+                               (ok (+ S [S]) (list S \"M1 L1 FULL\" \"M1 PAID 5\"))))\n+\n+test refused_arguments:(do\n+  (assert (== (@log (list I 1) (list_new (* I I)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 5 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 1) (tup 0 2)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 1440 1)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 -1)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) -1 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list_new I) (list (* I I) (tup 0 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I -1) (list (* I I) (tup 0 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup -1 \"in\" \"A1\"))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 10 \"in\" \"A1\") (tup 5 \"in\" \"B1\"))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"enter\" \"A1\"))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"\"))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"a1\"))) (err (+ S [S]) \"invalid arguments\")))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"A-1\"))) (err (+ S [S]) \"invalid arguments\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -60 +60 @@\n-    ((_) (@put_text $0 (str_concat $1 \" DUPLICATE\")))))\n+    ((_) (@put_text $0 (str_concat $1 \" DUPLICATE\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 337,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -64 +64 @@\n-       (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (i64_to_str (@fee (.1 $3) $2 $4 $5)))))))\n+       (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (i64_to_str (@fee (.1 $3) $2 $4 $5))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 221,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -68 +68 @@\n-    ((e) (@settle $0 $1 $2 e $3 $4))))\n+    ((e) (@settle $0 $1 $2 e $3 $4)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 252,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -116 +116 @@\n-  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"A-1\"))) (err (+ S [S]) \"invalid arguments\")))))\n+  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"A-1\"))) (err (+ S [S]) \"invalid arguments\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 249,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -41 +41 @@\n-  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (action_ok (.1 $1)) (plate_ok (.2 $1))))) (.0 $1))\n+  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@action_ok (.1 $1)) (@plate_ok (.2 $1))))) (.0 $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.51,
+   "bytes": 10844,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-  (let ((occ (set_at (.0 $0) $3 (sadd (get_or (.0 $0) $3 0) 1))))\n+  (let ((occ (@set_at (.0 $0) $3 (sadd (get_or (.0 $0) $3 0) 1))))\n@@ -53 +53 @@\n-         (list_push (.2 $0) (entry_text $1 $3 (== (get_or occ $3 0) (get_or $4 $3 0))))))\n+         (list_push (.2 $0) (@entry_text $1 $3 (== (get_or occ $3 0) (get_or $4 $3 0))))))\n@@ -62 +62 @@\n-  (tup (set_at (.0 $0) (.0 $3) (ssub (get_or (.0 $0) (.0 $3) 0) 1))\n+  (tup (@set_at (.0 $0) (.0 $3) (ssub (get_or (.0 $0) (.0 $3) 0) 1))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1401,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.62,
+   "bytes": 10844,
+   "codes": {}
+  }
+ ],
+ "final": "module parking\n\ntype State = (* [I] {S (* I I)} [S])\n\nfn limit(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n\nfn price_step(I (* I I) I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn price_at([(* I I)] I)->I:(fold $0 0 @price_step $1)\n\nfn period_add(I I I I [(* I I)])->I:\n  (if (< $1 $2) (sadd $0 (@price_at $4 (% (sadd $3 (smul 60 $1)) 1440))) $0)\nfn period_sum(I I [(* I I)])->I:(fold (range 0 24) 0 @period_add $0 $1 $2)\n\nfn blocks(I)->I:(sadd (/ $0 60) (if (== (% $0 60) 0) 0 1))\nfn fee_of(I I [(* I I)] I)->I:\n  (sadd (smul (/ $0 24) (@limit (@period_sum 24 $1 $2) $3))\n        (@limit (@period_sum (% $0 24) $1 $2) $3))\nfn fee(I I [(* I I)] I)->I:\n  (if (<= (ssub $1 $0) 15) 0 (@fee_of (@blocks (ssub $1 $0)) (% $0 1440) $2 $3))\n\nfn rises([(* I I)] I)->B:\n  (match (list_get $0 $1)\n    ((_) false)\n    ((t) (match (list_get $0 (ssub $1 1)) ((_) false) ((p) (> (.0 t) (.0 p))))))\nfn rise_step(B I [(* I I)])->B:(& $0 (@rises $2 $1))\nfn span_step(B (* I I))->B:(& $0 (& (& (>= (.0 $1) 0) (<= (.0 $1) 1439)) (>= (.1 $1) 0)))\nfn tariffs_ok([(* I I)])->B:\n  (& (match (list_get $0 0) ((_) false) ((t) (== (.0 t) 0)))\n     (& (fold (range 1 (ssub (list_len $0) 1)) true @rise_step $0)\n        (fold $0 true @span_step)))\n\nfn cap_step(B I)->B:(& $0 (>= $1 0))\nfn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_step))\nfn zero_step([I] I)->[I]:(list_push $0 0)\nfn zeros([I])->[I]:(fold $0 (list_new I) @zero_step)\n\nfn action_ok(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\nfn plate_step(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\nfn plate_ok(S)->B:(& (> (bytes_len (str_to_bytes $0)) 0) (fold (str_to_bytes $0) true @plate_step))\nfn event_step((* B I) (* I S S))->(* B I):\n  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@action_ok (.1 $1)) (@plate_ok (.2 $1))))) (.0 $1))\nfn events_ok([(* I S S)])->B:(.0 (fold $0 (tup true 0) @event_step))\n\nfn put_text(State S)->State:(tup (.0 $0) (.1 $0) (list_push (.2 $0) $1))\nfn set_at([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\nfn free_step(I I [I] [I])->I:(if (>= $0 0) $0 (if (< (get_or $2 $1 0) (get_or $3 $1 0)) $1 -1))\nfn find_free([I] [I])->I:(fold (range 0 (list_len $1)) -1 @free_step $0 $1)\nfn entry_text(S I B)->S:(str_concat $0 (str_concat \" L\" (str_concat (i64_to_str (sadd $1 1)) (if $2 \" FULL\" \"\"))))\nfn seat(State S I I [I])->State:\n  (let ((occ (@set_at (.0 $0) $3 (sadd (get_or (.0 $0) $3 0) 1))))\n    (tup occ\n         (map_put (.1 $0) $1 (tup $3 $2))\n         (list_push (.2 $0) (@entry_text $1 $3 (== (get_or occ $3 0) (get_or $4 $3 0))))))\nfn admit(State S I [I])->State:\n  (let ((idx (@find_free (.0 $0) $3)))\n    (if (< idx 0) (@put_text $0 (str_concat $1 \" REFUSED\")) (@seat $0 $1 $2 idx $3)))\nfn arrive(State S I [I])->State:\n  (match (map_get (.1 $0) $1)\n    ((_) (@admit $0 $1 $2 $3))\n    ((_) (@put_text $0 (str_concat $1 \" DUPLICATE\"))))\nfn settle(State S I (* I I) [(* I I)] I)->State:\n  (tup (@set_at (.0 $0) (.0 $3) (ssub (get_or (.0 $0) (.0 $3) 0) 1))\n       (map_del (.1 $0) $1)\n       (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (i64_to_str (@fee (.1 $3) $2 $4 $5))))))\nfn leave(State S I [(* I I)] I)->State:\n  (match (map_get (.1 $0) $1)\n    ((_) (@put_text $0 (str_concat $1 \" UNKNOWN\")))\n    ((e) (@settle $0 $1 $2 e $3 $4)))\nfn step(State (* I S S) [I] [(* I I)] I)->State:\n  (if (== (.1 $1) \"in\") (@arrive $0 (.2 $1) (.0 $1) $2) (@leave $0 (.2 $1) (.0 $1) $3 $4))\n\nfn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n  (if (& (@tariffs_ok $1) (& (>= $2 0) (& (@levels_ok $0) (@events_ok $3))))\n    (ok (.2 (fold $3 (tup (@zeros $0) (map_new S (* I I)) (list_new S)) @step $0 $1 $2)))\n    (err \"invalid arguments\"))\n\ntest basic:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0\n                             (list (* I S S) (tup 0 \"in\" \"AB1\") (tup 30 \"in\" \"CD2\") (tup 60 \"in\" \"AB1\")\n                                   (tup 100 \"out\" \"AB1\") (tup 110 \"out\" \"CD2\") (tup 120 \"in\" \"CD2\")))\n                       (ok (+ S [S]) (list S \"AB1 L1 FULL\" \"CD2 REFUSED\" \"AB1 DUPLICATE\" \"AB1 PAID 20\" \"CD2 UNKNOWN\" \"CD2 L1 FULL\"))))\n\ntest zero_capacity_skipped:(assert (== (@log (list I 0 2) (list (* I I) (tup 0 10)) 0\n                                             (list (* I S S) (tup 0 \"in\" \"A1\") (tup 1 \"in\" \"B2\") (tup 2 \"in\" \"C3\")))\n                                       (ok (+ S [S]) (list S \"A1 L2\" \"B2 L2 FULL\" \"C3 REFUSED\"))))\n\ntest short_stays_free:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0\n                                        (list (* I S S) (tup 5 \"in\" \"A1\") (tup 5 \"out\" \"A1\") (tup 20 \"in\" \"Z9\") (tup 35 \"out\" \"Z9\")))\n                                  (ok (+ S [S]) (list S \"A1 L1 FULL\" \"A1 PAID 0\" \"Z9 L1 FULL\" \"Z9 PAID 0\"))))\n\ntest tariff_changes:(assert (== (@log (list I 1) (list (* I I) (tup 0 5) (tup 600 9)) 0\n                                      (list (* I S S) (tup 540 \"in\" \"T1\") (tup 720 \"out\" \"T1\")))\n                                (ok (+ S [S]) (list S \"T1 L1 FULL\" \"T1 PAID 23\"))))\n\ntest cap_per_period:(assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 15\n                                      (list (* I S S) (tup 0 \"in\" \"C1\") (tup 1441 \"out\" \"C1\")))\n                                (ok (+ S [S]) (list S \"C1 L1 FULL\" \"C1 PAID 25\"))))\n\ntest midnight_wrap:(assert (== (@log (list I 1) (list (* I I) (tup 0 1) (tup 1200 4)) 0\n                                     (list (* I S S) (tup 1380 \"in\" \"M1\") (tup 1500 \"out\" \"M1\")))\n                               (ok (+ S [S]) (list S \"M1 L1 FULL\" \"M1 PAID 5\"))))\n\ntest refused_arguments:(do\n  (assert (== (@log (list I 1) (list_new (* I I)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 5 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 1) (tup 0 2)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 1440 1)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 -1)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) -1 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list_new I) (list (* I I) (tup 0 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I -1) (list (* I I) (tup 0 10)) 0 (list_new (* I S S))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup -1 \"in\" \"A1\"))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 10 \"in\" \"A1\") (tup 5 \"in\" \"B1\"))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"enter\" \"A1\"))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"\"))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"a1\"))) (err (+ S [S]) \"invalid arguments\")))\n  (assert (== (@log (list I 1) (list (* I I) (tup 0 10)) 0 (list (* I S S) (tup 0 \"in\" \"A-1\"))) (err (+ S [S]) \"invalid arguments\"))))\n"
+}

@@ -1,0 +1,84 @@
+{
+ "task": "votes.final_order",
+ "model": "sonnet",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.215807,
+ "seconds": 39,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 172190,
+  "cache_write": 35371,
+  "output": 5708,
+  "thinking": 1798
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 351,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,144 @@\n+!bf2 final_order\n+type Ballot = (* [S] I)\n+\n+fn eq_step(B S S)->B:(if (== $1 $2) true $0)\n+fn has([S] S)->B:(fold $0 false @eq_step $1)\n+\n+fn letter(B I)->B:(& $0 (>= $1 97) (<= $1 122))\n+fn name_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @letter))\n+fn cand_step((* [S] B) S)->(* [S] B):\n+  (tup (list_push (.0 $0) $1) (& (.1 $0) (@name_ok $1) (! (@has (.0 $0) $1))))\n+fn cands_ok([S])->B:(& (> (list_len $0) 0) (.1 (fold $0 (tup (list_new S) true) @cand_step)))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn next(I)->I:(sadd $0 1)\n+\n+; state: first non-space position or -1, position after the last non-space\n+fn trim_step((* I I) I Bytes)->(* I I):\n+  (if (== (@byte $2 $1) 32) $0\n+    (tup (if (< (.0 $0) 0) $1 (.0 $0)) (@next $1)))\n+fn trim(S)->S:\n+  (let ((b (str_to_bytes $0))\n+        (r (fold (range 0 (bytes_len b)) (tup -1 0) @trim_step b)))\n+    (if (< (.0 r) 0) \"\" (@text b (.0 r) (.1 r))))\n+\n+fn split_step((* [S] I) I Bytes)->(* [S] I):\n+  (if (== (@byte $2 $1) 62)\n+    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (@next $1))\n+    $0)\n+fn split(S)->[S]:\n+  (let ((b (str_to_bytes $0))\n+        (n (bytes_len b))\n+        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b)))\n+    (list_push (.0 r) (@text b (.1 r) n)))\n+\n+fn piece_step((* [S] B) S [S])->(* [S] B):\n+  (let ((p (@trim $1)))\n+    (tup (list_push (.0 $0) p) (& (.1 $0) (@has $2 p))))\n+fn parse([S] S)->(+ S [S]):\n+  (if (== (@trim $1) \"\")\n+    (ok (list_new S))\n+    (let ((r (fold (@split $1) (tup (list_new S) true) @piece_step $0)))\n+      (if (.1 r) (ok (.0 r)) (err \"bad ballot\"))))\n+\n+fn ballot_step((+ S [(* [S] I)]) S [S] {S I})->(+ S [(* [S] I)]):\n+  (let ((acc $0?)\n+        (w (get_or $3 $1 0)))\n+    (if (< w 0)\n+      (err (+ S [(* [S] I)]) \"negative weight\")\n+      (match (@parse $2 $1)\n+        ((e) (err (+ S [(* [S] I)]) e))\n+        ((r) (ok (+ S [(* [S] I)]) (list_push acc (tup r w))))))))\n+\n+fn pick_step(S S [S])->S:(if (& (== $0 \"\") (@has $2 $1)) $1 $0)\n+fn add(I I)->I:(sadd $0 $1)\n+fn count_step({S I} (* [S] I) [S])->{S I}:\n+  (let ((c (fold (.0 $1) \"\" @pick_step $2)))\n+    (if (== c \"\") $0 (map_put $0 c (@add (get_or $0 c 0) (.1 $1)))))\n+fn zero({S I} S)->{S I}:(map_put $0 $1 0)\n+fn tally([S] [(* [S] I)])->{S I}:\n+  (fold $1 (fold $0 (map_new S I) @zero) @count_step $0)\n+\n+fn sum_step(I S {S I})->I:(@add $0 (get_or $2 $1 0))\n+fn active([S] {S I})->I:(fold $0 0 @sum_step $1)\n+fn rest(I I)->I:(ssub $0 $1)\n+fn major_step(B S {S I} I)->B:\n+  (let ((t (get_or $2 $1 0)))\n+    (if (> t (@rest $3 t)) true $0))\n+fn last_round([S] {S I})->B:\n+  (if (== (list_len $0) 1) true (fold $0 false @major_step $1 (@active $0 $1)))\n+\n+; true if $2 is weaker than $3, given that $2 is later in the candidates\n+fn weak_step(B {S I} S S)->B:\n+  (let ((a (get_or $1 $2 0))\n+        (b (get_or $1 $3 0)))\n+    (if (== a b) $0 (< a b)))\n+fn weakest_step(S S [{S I}])->S:\n+  (if (== $0 \"\") $1\n+    (if (fold $2 true @weak_step $1 $0) $1 $0))\n+\n+fn differs(S S)->B:(!= $0 $1)\n+\n+; state: continuing, tallies of the rounds, counting finished, removed (weakest first).\n+; After the last round the history is frozen and removing the weakest orders the rest.\n+fn round_step((* [S] [{S I}] B [S]) I [(* [S] I)])->(* [S] [{S I}] B [S]):\n+  (let ((cont (.0 $0))\n+        (done (.2 $0))\n+        (t (@tally cont $2))\n+        (hist (if done (.1 $0) (list_push (.1 $0) t)))\n+        (fin (if done true (@last_round cont t)))\n+        (w (fold cont \"\" @weakest_step hist)))\n+    (tup (filter cont @differs w) hist fin (list_push (.3 $0) w)))\n+\n+fn back_step([S] I [S])->[S]:\n+  (list_push $0 (get_or $2 (@rest (@rest (list_len $2) 1) $1) \"\"))\n+fn reverse([S])->[S]:(fold (range 0 (list_len $0)) (list_new S) @back_step $0)\n+\n+fn order([S] [(* [S] I)])->[S]:\n+  (let ((r (fold (range 0 (list_len $0)) (tup $0 (list_new {S I}) false (list_new S)) @round_step $1)))\n+    (@reverse (.3 r)))\n+\n+fn final_order([S] {S I})->(+ S (+ () [S])):\n+  (if (! (@cands_ok $0))\n+    (err \"bad candidates\")\n+    (match (fold (map_keys $1) (ok (+ S [(* [S] I)]) (list_new (* [S] I))) @ballot_step $0 $1)\n+      ((e) (err e))\n+      ((bs) (if (== (@active $0 (@tally $0 bs)) 0)\n+              (ok (none (+ () [S])))\n+              (ok (some (@order $0 bs)))))))\n+\n+fn yes([S] {S I} [S])->B:(== (@final_order $0 $1) (ok (+ S (+ () [S])) (some (+ () [S]) $2)))\n+fn nothing([S] {S I})->B:(== (@final_order $0 $1) (ok (+ S (+ () [S])) (none (+ () [S]))))\n+fn fails([S] {S I})->B:(match (@final_order $0 $1) ((_) true) ((_) false))\n+fn one(S I)->{S I}:(map_put (map_new S I) $0 $1)\n+\n+test bad_candidates:(do\n+  (assert (@fails (list_new S) (map_new S I)))\n+  (assert (@fails (list S \"a\" \"a\") (map_new S I)))\n+  (assert (@fails (list S \"A\") (map_new S I)))\n+  (assert (@fails (list S \"\") (map_new S I))))\n+test bad_ballots:(let ((c (list S \"a\" \"b\")))\n+  (do\n+    (assert (@fails c (@one \"a\" -1)))\n+    (assert (@fails c (@one \"c\" 0)))\n+    (assert (@fails c (@one \"a>\" 0)))\n+    (assert (@fails c (@one \"a b\" 1)))\n+    (assert (@fails c (@one \">\" 1)))))\n+test nothing:(let ((c (list S \"a\" \"b\")))\n+  (do\n+    (assert (@nothing c (map_new S I)))\n+    (assert (@nothing c (@one \"  \" 5)))\n+    (assert (@nothing c (@one \"a\" 0)))))\n+test single:(assert (@yes (list S \"a\") (@one \" a > a \" 1) (list S \"a\")))\n+test majority_orders_rest:\n+  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"c\" 5) \"b\" 2) \"a\" 1) (list S \"c\" \"b\" \"a\")))\n+test tie_later_weaker:\n+  (assert (@yes (list S \"a\" \"b\") (map_put (@one \"a\" 1) \"b\" 1) (list S \"a\" \"b\")))\n+test transfer:\n+  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>b\" 2) (list S \"b\" \"a\" \"c\")))\n+; a and b tie in round 2; round 1 decides\n+test earlier_round:\n+  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 3) \"b\" 4) \"c>a\" 1) (list S \"b\" \"a\" \"c\")))\n+test huge:\n+  (assert (@yes (list S \"a\" \"b\") (@one \"b\" 9223372036854775807) (list S \"b\" \"a\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 248,
+   "codes": {
+    "E_DUPLICATE": 1
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-        ((r) (ok (+ S [(* [S] I)]) (list_push acc (tup r w))))))))\n+        ((r) (ok (+ S [(* [S] I)]) (list_push acc (tup r w)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 1875,
+   "codes": {
+    "E_TYPE": 2
+   },
+   "file": "--- \n+++ \n@@ -128 +128 @@\n-test nothing:(let ((c (list S \"a\" \"b\")))\n+test no_result:(let ((c (list S \"a\" \"b\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "final_order.bfc",
+    "final_order.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.31,
+   "bytes": 12815,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -109 +109 @@\n-              (ok (some (@order $0 bs)))))))\n+              (ok (some (+ () [S]) (@order $0 bs)))))))\n"
+  }
+ ],
+ "final": "!bf2 final_order\ntype Ballot = (* [S] I)\n\nfn eq_step(B S S)->B:(if (== $1 $2) true $0)\nfn has([S] S)->B:(fold $0 false @eq_step $1)\n\nfn letter(B I)->B:(& $0 (>= $1 97) (<= $1 122))\nfn name_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @letter))\nfn cand_step((* [S] B) S)->(* [S] B):\n  (tup (list_push (.0 $0) $1) (& (.1 $0) (@name_ok $1) (! (@has (.0 $0) $1))))\nfn cands_ok([S])->B:(& (> (list_len $0) 0) (.1 (fold $0 (tup (list_new S) true) @cand_step)))\n\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn next(I)->I:(sadd $0 1)\n\n; state: first non-space position or -1, position after the last non-space\nfn trim_step((* I I) I Bytes)->(* I I):\n  (if (== (@byte $2 $1) 32) $0\n    (tup (if (< (.0 $0) 0) $1 (.0 $0)) (@next $1)))\nfn trim(S)->S:\n  (let ((b (str_to_bytes $0))\n        (r (fold (range 0 (bytes_len b)) (tup -1 0) @trim_step b)))\n    (if (< (.0 r) 0) \"\" (@text b (.0 r) (.1 r))))\n\nfn split_step((* [S] I) I Bytes)->(* [S] I):\n  (if (== (@byte $2 $1) 62)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (@next $1))\n    $0)\nfn split(S)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn piece_step((* [S] B) S [S])->(* [S] B):\n  (let ((p (@trim $1)))\n    (tup (list_push (.0 $0) p) (& (.1 $0) (@has $2 p))))\nfn parse([S] S)->(+ S [S]):\n  (if (== (@trim $1) \"\")\n    (ok (list_new S))\n    (let ((r (fold (@split $1) (tup (list_new S) true) @piece_step $0)))\n      (if (.1 r) (ok (.0 r)) (err \"bad ballot\"))))\n\nfn ballot_step((+ S [(* [S] I)]) S [S] {S I})->(+ S [(* [S] I)]):\n  (let ((acc $0?)\n        (w (get_or $3 $1 0)))\n    (if (< w 0)\n      (err (+ S [(* [S] I)]) \"negative weight\")\n      (match (@parse $2 $1)\n        ((e) (err (+ S [(* [S] I)]) e))\n        ((r) (ok (+ S [(* [S] I)]) (list_push acc (tup r w)))))))\n\nfn pick_step(S S [S])->S:(if (& (== $0 \"\") (@has $2 $1)) $1 $0)\nfn add(I I)->I:(sadd $0 $1)\nfn count_step({S I} (* [S] I) [S])->{S I}:\n  (let ((c (fold (.0 $1) \"\" @pick_step $2)))\n    (if (== c \"\") $0 (map_put $0 c (@add (get_or $0 c 0) (.1 $1)))))\nfn zero({S I} S)->{S I}:(map_put $0 $1 0)\nfn tally([S] [(* [S] I)])->{S I}:\n  (fold $1 (fold $0 (map_new S I) @zero) @count_step $0)\n\nfn sum_step(I S {S I})->I:(@add $0 (get_or $2 $1 0))\nfn active([S] {S I})->I:(fold $0 0 @sum_step $1)\nfn rest(I I)->I:(ssub $0 $1)\nfn major_step(B S {S I} I)->B:\n  (let ((t (get_or $2 $1 0)))\n    (if (> t (@rest $3 t)) true $0))\nfn last_round([S] {S I})->B:\n  (if (== (list_len $0) 1) true (fold $0 false @major_step $1 (@active $0 $1)))\n\n; true if $2 is weaker than $3, given that $2 is later in the candidates\nfn weak_step(B {S I} S S)->B:\n  (let ((a (get_or $1 $2 0))\n        (b (get_or $1 $3 0)))\n    (if (== a b) $0 (< a b)))\nfn weakest_step(S S [{S I}])->S:\n  (if (== $0 \"\") $1\n    (if (fold $2 true @weak_step $1 $0) $1 $0))\n\nfn differs(S S)->B:(!= $0 $1)\n\n; state: continuing, tallies of the rounds, counting finished, removed (weakest first).\n; After the last round the history is frozen and removing the weakest orders the rest.\nfn round_step((* [S] [{S I}] B [S]) I [(* [S] I)])->(* [S] [{S I}] B [S]):\n  (let ((cont (.0 $0))\n        (done (.2 $0))\n        (t (@tally cont $2))\n        (hist (if done (.1 $0) (list_push (.1 $0) t)))\n        (fin (if done true (@last_round cont t)))\n        (w (fold cont \"\" @weakest_step hist)))\n    (tup (filter cont @differs w) hist fin (list_push (.3 $0) w)))\n\nfn back_step([S] I [S])->[S]:\n  (list_push $0 (get_or $2 (@rest (@rest (list_len $2) 1) $1) \"\"))\nfn reverse([S])->[S]:(fold (range 0 (list_len $0)) (list_new S) @back_step $0)\n\nfn order([S] [(* [S] I)])->[S]:\n  (let ((r (fold (range 0 (list_len $0)) (tup $0 (list_new {S I}) false (list_new S)) @round_step $1)))\n    (@reverse (.3 r)))\n\nfn final_order([S] {S I})->(+ S (+ () [S])):\n  (if (! (@cands_ok $0))\n    (err \"bad candidates\")\n    (match (fold (map_keys $1) (ok (+ S [(* [S] I)]) (list_new (* [S] I))) @ballot_step $0 $1)\n      ((e) (err e))\n      ((bs) (if (== (@active $0 (@tally $0 bs)) 0)\n              (ok (none (+ () [S])))\n              (ok (some (+ () [S]) (@order $0 bs)))))))\n\nfn yes([S] {S I} [S])->B:(== (@final_order $0 $1) (ok (+ S (+ () [S])) (some (+ () [S]) $2)))\nfn nothing([S] {S I})->B:(== (@final_order $0 $1) (ok (+ S (+ () [S])) (none (+ () [S]))))\nfn fails([S] {S I})->B:(match (@final_order $0 $1) ((_) true) ((_) false))\nfn one(S I)->{S I}:(map_put (map_new S I) $0 $1)\n\ntest bad_candidates:(do\n  (assert (@fails (list_new S) (map_new S I)))\n  (assert (@fails (list S \"a\" \"a\") (map_new S I)))\n  (assert (@fails (list S \"A\") (map_new S I)))\n  (assert (@fails (list S \"\") (map_new S I))))\ntest bad_ballots:(let ((c (list S \"a\" \"b\")))\n  (do\n    (assert (@fails c (@one \"a\" -1)))\n    (assert (@fails c (@one \"c\" 0)))\n    (assert (@fails c (@one \"a>\" 0)))\n    (assert (@fails c (@one \"a b\" 1)))\n    (assert (@fails c (@one \">\" 1)))))\ntest no_result:(let ((c (list S \"a\" \"b\")))\n  (do\n    (assert (@nothing c (map_new S I)))\n    (assert (@nothing c (@one \"  \" 5)))\n    (assert (@nothing c (@one \"a\" 0)))))\ntest single:(assert (@yes (list S \"a\") (@one \" a > a \" 1) (list S \"a\")))\ntest majority_orders_rest:\n  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"c\" 5) \"b\" 2) \"a\" 1) (list S \"c\" \"b\" \"a\")))\ntest tie_later_weaker:\n  (assert (@yes (list S \"a\" \"b\") (map_put (@one \"a\" 1) \"b\" 1) (list S \"a\" \"b\")))\ntest transfer:\n  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 4) \"b\" 3) \"c>b\" 2) (list S \"b\" \"a\" \"c\")))\n; a and b tie in round 2; round 1 decides\ntest earlier_round:\n  (assert (@yes (list S \"a\" \"b\" \"c\") (map_put (map_put (@one \"a\" 3) \"b\" 4) \"c>a\" 1) (list S \"b\" \"a\" \"c\")))\ntest huge:\n  (assert (@yes (list S \"a\" \"b\") (@one \"b\" 9223372036854775807) (list S \"b\" \"a\")))\n"
+}

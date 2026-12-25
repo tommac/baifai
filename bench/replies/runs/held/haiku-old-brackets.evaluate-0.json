@@ -1,0 +1,1863 @@
+{
+ "task": "brackets.evaluate",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 192,
+ "cost_usd": 1.6963365700000002,
+ "seconds": 1472,
+ "reply": "accepted",
+ "usage": {
+  "input": 218,
+  "cache_read": 20869091,
+  "cache_write": 308064,
+  "output": 241445,
+  "thinking": 147382
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,195 @@\n+!bf2 evaluate\n+\n+adt Tok = Num(I) | Nam(S) | Op(I) | Bad\n+adt Pend = Idle | Digits(I) | Word(I)\n+type Mach = (* [I] [I] B)\n+\n+fn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n+fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n+fn last([I] I)->I:(get_or $0 (ssub (list_len $0) 1) $1)\n+fn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+fn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n+\n+fn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\n+fn floor_div(I I)->I:(let ((q (sdiv_or $0 $1 0))) (if (@adjust $0 $1 (ssub $0 (smul $1 q))) (ssub q 1) q))\n+fn floor_mod(I I)->I:(let ((r (ssub $0 (smul $1 (sdiv_or $0 $1 0))))) (if (@adjust $0 $1 r) (sadd r $1) r))\n+fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n+fn power(I I)->(+ S I):\n+  (if (< $1 0) (err \"negative exponent\")\n+  (if (== $1 0) (ok 1)\n+  (if (== $0 0) (ok 0)\n+  (if (== $0 1) (ok 1)\n+  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 40) (err \"out of range\")\n+  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n+fn arith(I I I)->(+ S I):\n+  (if (! (& (@fits $1) (@fits $2))) (err \"out of range\")\n+  (case $0\n+    (43 (@fit (sadd $1 $2)))\n+    (45 (@fit (ssub $1 $2)))\n+    (42 (@fit (smul $1 $2)))\n+    (47 (if (== $2 0) (err \"division by zero\") (@fit (@floor_div $1 $2))))\n+    (37 (if (== $2 0) (err \"division by zero\") (@fit (@floor_mod $1 $2))))\n+    (94 (@power $1 $2))\n+    (_ (@fit (ssub 0 $2))))))\n+\n+fn reduce_top(Mach)->(+ S Mach):\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n+    (if (< n need) (err \"missing operand\")\n+      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n+        ((e) (err e))\n+        ((v) (ok (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+fn wants(Mach I B)->B:(let ((pr (@prec (@last (.1 $0) 40)))) (if $2 (> pr $1) (>= pr $1)))\n+fn reduce_step((+ S Mach) I I B)->(+ S Mach):\n+  (match $0 ((e) $0) ((m) (if (@wants m $2 $3) (@reduce_top m) $0)))\n+fn reduce_all(Mach I B)->(+ S Mach):(fold (range 0 (list_len (.1 $0))) (ok (+ S Mach) $0) @reduce_step $1 $2)\n+\n+fn binary(Mach I)->(+ S Mach):\n+  (match (@reduce_all $0 (@prec $1) (== $1 94))\n+    ((e) (err e))\n+    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true)))))\n+fn close(Mach)->(+ S Mach):\n+  (match (@reduce_all $0 1 false)\n+    ((e) (err e))\n+    ((m) (if (== (list_len (.1 m)) 0) (err \"unmatched )\")\n+      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false))))))\n+fn operator(Mach I)->(+ S Mach):\n+  (case $1\n+    (40 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 40) true)) (err \"unexpected (\")))\n+    (41 (if (.2 $0) (err \"missing operand\") (@close $0)))\n+    (45 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 126) true)) (@binary $0 45)))\n+    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1)))))\n+fn push_operand(Mach I)->(+ S Mach):\n+  (if (.2 $0) (ok (tup (list_push (.0 $0) $1) (.1 $0) false)) (err \"operator expected\"))\n+fn apply_one(Mach Tok {S I})->(+ S Mach):\n+  (match $1\n+    ((Num v) (@push_operand $0 v))\n+    ((Nam s) (match (map_get $2 s)\n+      ((_) (err (str_concat \"unknown name \" s)))\n+      ((v) (if (@fits v) (@push_operand $0 v) (err \"out of range\")))))\n+    ((Op c) (@operator $0 c))\n+    (Bad (err \"bad token\"))))\n+fn apply_tok((+ S Mach) Tok {S I})->(+ S Mach):\n+  (match $0 ((e) $0) ((m) (@apply_one m $1 $2))))\n+fn finish(Mach)->(+ S I):\n+  (if (.2 $0) (err \"missing operand\")\n+    (match (@reduce_all $0 1 false)\n+      ((e) (err e))\n+      ((m) (if (== (list_len (.1 m)) 0)\n+        (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"missing operator\"))\n+        (err \"unmatched (\")))))\n+fn run([Tok] {S I})->(+ S I):\n+  (match (fold $0 (ok (+ S Mach) (tup (list_new I) (list_new I) true)) @apply_tok $1)\n+    ((e) (err e))\n+    ((m) (@finish m))))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n+fn text(Bytes I I)->S:\n+  (match (bytes_slice $0 $1 $2)\n+    ((_) \"\")\n+    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\n+fn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\n+fn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\n+fn cont(Pend I)->B:\n+  (match $0\n+    (Idle false)\n+    ((Digits s) (== $1 1))\n+    ((Word s) (| (== $1 1) (== $1 2))))\n+fn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n+  (match (.1 $0)\n+    (Idle $0)\n+    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n+    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\n+fn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n+  (let ((k (@cls (@byte $2 $1))))\n+    (if (@cont (.1 $0) k) $0\n+      (let ((f (@flush $0 $2 $1)))\n+        (case k\n+          (1 (tup (.0 f) (Digits $1)))\n+          (2 (tup (.0 f) (Word $1)))\n+          (3 f)\n+          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n+          (_ (tup (list_push (.0 f) Bad) Idle)))))))\n+fn tokens(Bytes)->[Tok]:\n+  (let ((n (bytes_len $0)))\n+    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n))))\n+\n+fn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n+\n+fn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\n+\n+test precedence:(do\n+  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n+  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n+  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n+  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n+\n+test unary:(do\n+  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n+  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n+  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n+  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n+\n+test division:(do\n+  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n+  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n+  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n+\n+test powers:(do\n+  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n+  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n+  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n+  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n+\n+test limits:(do\n+  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n+  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n+\n+test names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n+  (do\n+    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n+    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n+    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n+    (assert (@failed (@evaluate \"A\" v)))\n+    (assert (@failed (@evaluate \"zz\" v)))\n+    (assert (@failed (@evaluate \"1a\" v)))\n+    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n+    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n+\n+test malformed:(do\n+  (assert (@failed (@evaluate \"\" (map_new S I))))\n+  (assert (@failed (@evaluate \"()\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -36 +36 @@\n-    (_ (@fit (ssub 0 $2))))))\n+    (_ (@fit (ssub 0 $2)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true)))))\n+    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true))))\n@@ -57 +57 @@\n-      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false))))))\n+      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -63 +63 @@\n-    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1)))))\n+    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.05,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -73 +73 @@\n-    (Bad (err \"bad token\"))))\n+    (Bad (err \"bad token\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -75,0 +76 @@\n+\n@@ -86 +87 @@\n-    ((m) (@finish m))))\n+    ((m) (@finish m)))\n@@ -115 +116 @@\n-          (_ (tup (list_push (.0 f) Bad) Idle)))))))\n+          (_ (tup (list_push (.0 f) Bad) Idle))))))\n@@ -118 +119 @@\n-    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n))))\n+    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 2.53,
+   "bytes": 6031,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 16
+   },
+   "file": "--- \n+++ \n@@ -75 +75 @@\n-  (match $0 ((e) $0) ((m) (@apply_one m $1 $2))))\n+  (match $0 ((e) $0) ((m) (@apply_one m $1 $2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 2.72,
+   "bytes": 6031,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 16
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 464,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -16,2 +16,2 @@\n-fn floor_div(I I)->I:(let ((q (sdiv_or $0 $1 0))) (if (@adjust $0 $1 (ssub $0 (smul $1 q))) (ssub q 1) q))\n-fn floor_mod(I I)->I:(let ((r (ssub $0 (smul $1 (sdiv_or $0 $1 0))))) (if (@adjust $0 $1 r) (sadd r $1) r))\n+fn floor_div(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(let ((q (/ $0 $1))) (if (@adjust $0 $1 (- $0 (* $1 q))) (- q 1) q))\n+fn floor_mod(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(let ((r (- $0 (* $1 (/ $0 $1))))) (if (@adjust $0 $1 r) (+ r $1) r))\n@@ -28 +28,2 @@\n-  (if (! (& (@fits $1) (@fits $2))) (err \"out of range\")\n+  (if (! (& (@fits $1) (@fits $2))) (err \"out of range\") (@arith_ok $0 $1 $2))\n+fn arith_ok(I I I)->(+ S I) ? (& (@fits $1) (@fits $2)):\n@@ -30,3 +31,3 @@\n-    (43 (@fit (sadd $1 $2)))\n-    (45 (@fit (ssub $1 $2)))\n-    (42 (@fit (smul $1 $2)))\n+    (43 (@fit (+ $1 $2)))\n+    (45 (@fit (- $1 $2)))\n+    (42 (@fit (* $1 $2)))\n@@ -36 +37 @@\n-    (_ (@fit (ssub 0 $2)))))\n+    (_ (@fit (- 0 $2)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.81,
+   "bytes": 6397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 17
+   },
+   "file": "--- \n+++ \n@@ -37 +37 @@\n-    (_ (@fit (- 0 $2)))))\n+    (_ (@fit (- 0 $2))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.85,
+   "bytes": 6397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 17
+   },
+   "file": "--- \n+++ \n@@ -16,2 +16,2 @@\n-fn floor_div(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(let ((q (/ $0 $1))) (if (@adjust $0 $1 (- $0 (* $1 q))) (- q 1) q))\n-fn floor_mod(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(let ((r (- $0 (* $1 (/ $0 $1))))) (if (@adjust $0 $1 r) (+ r $1) r))\n+fn floor_div(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (- (/ $0 $1) 1) (/ $0 $1))\n+fn floor_mod(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (+ (% $0 $1) $1) (% $0 $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.95,
+   "bytes": 5659,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 15
+   },
+   "file": "--- \n+++ \n@@ -16,2 +16,2 @@\n-fn floor_div(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (- (/ $0 $1) 1) (/ $0 $1))\n-fn floor_mod(I I)->I ? (& (@fits $0) (@fits $1) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (+ (% $0 $1) $1) (% $0 $1))\n+fn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1))\n+fn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.8,
+   "bytes": 5660,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 15
+   },
+   "file": "--- \n+++ \n@@ -28,2 +28,2 @@\n-  (if (! (& (@fits $1) (@fits $2))) (err \"out of range\") (@arith_ok $0 $1 $2))\n-fn arith_ok(I I I)->(+ S I) ? (& (@fits $1) (@fits $2)):\n+  (if (! (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))) (err \"out of range\") (@arith_ok $0 $1 $2))\n+fn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.72,
+   "bytes": 6394,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 17
+   },
+   "file": "--- \n+++ \n@@ -28 +28,3 @@\n-  (if (! (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))) (err \"out of range\") (@arith_ok $0 $1 $2))\n+  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n+    (@arith_ok $0 $1 $2)\n+    (err \"out of range\"))\n@@ -31,5 +33,5 @@\n-    (43 (@fit (+ $1 $2)))\n-    (45 (@fit (- $1 $2)))\n-    (42 (@fit (* $1 $2)))\n-    (47 (if (== $2 0) (err \"division by zero\") (@fit (@floor_div $1 $2))))\n-    (37 (if (== $2 0) (err \"division by zero\") (@fit (@floor_mod $1 $2))))\n+    (43 (@add_ok $1 $2))\n+    (45 (@sub_ok $1 $2))\n+    (42 (@mul_ok $1 $2))\n+    (47 (@div_ok $1 $2))\n+    (37 (@mod_ok $1 $2))\n@@ -37,0 +40,7 @@\n+fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n+fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n+fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n+fn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (== $1 0) (err \"division by zero\") (@fit (@floor_div $0 $1)))\n+fn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (== $1 0) (err \"division by zero\") (@fit (@floor_mod $0 $1)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.79,
+   "bytes": 6394,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 17
+   },
+   "file": "--- \n+++ \n@@ -44 +44 @@\n-  (if (== $1 0) (err \"division by zero\") (@fit (@floor_div $0 $1)))\n+  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n@@ -46 +46 @@\n-  (if (== $1 0) (err \"division by zero\") (@fit (@floor_mod $0 $1)))\n+  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.08,
+   "bytes": 761,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 2
+   },
+   "file": "--- \n+++ \n@@ -1,206 +1,4 @@\n-!bf2 evaluate\n-\n-adt Tok = Num(I) | Nam(S) | Op(I) | Bad\n-adt Pend = Idle | Digits(I) | Word(I)\n-type Mach = (* [I] [I] B)\n-\n-fn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n-fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n-fn last([I] I)->I:(get_or $0 (ssub (list_len $0) 1) $1)\n-fn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n-fn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\n-fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n-fn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n-\n-fn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\n-fn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1))\n-fn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1))\n-fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n-fn power(I I)->(+ S I):\n-  (if (< $1 0) (err \"negative exponent\")\n-  (if (== $1 0) (ok 1)\n-  (if (== $0 0) (ok 0)\n-  (if (== $0 1) (ok 1)\n-  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n-  (if (> $1 40) (err \"out of range\")\n-  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n-fn arith(I I I)->(+ S I):\n-  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n-    (@arith_ok $0 $1 $2)\n-    (err \"out of range\"))\n-fn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n-  (case $0\n-    (43 (@add_ok $1 $2))\n-    (45 (@sub_ok $1 $2))\n-    (42 (@mul_ok $1 $2))\n-    (47 (@div_ok $1 $2))\n-    (37 (@mod_ok $1 $2))\n-    (94 (@power $1 $2))\n-    (_ (@fit (- 0 $2))))\n-fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n-fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n-fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n-fn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n-  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n-fn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n-  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n-\n-fn reduce_top(Mach)->(+ S Mach):\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n-    (if (< n need) (err \"missing operand\")\n-      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n-        ((e) (err e))\n-        ((v) (ok (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n-fn wants(Mach I B)->B:(let ((pr (@prec (@last (.1 $0) 40)))) (if $2 (> pr $1) (>= pr $1)))\n-fn reduce_step((+ S Mach) I I B)->(+ S Mach):\n-  (match $0 ((e) $0) ((m) (if (@wants m $2 $3) (@reduce_top m) $0)))\n-fn reduce_all(Mach I B)->(+ S Mach):(fold (range 0 (list_len (.1 $0))) (ok (+ S Mach) $0) @reduce_step $1 $2)\n-\n-fn binary(Mach I)->(+ S Mach):\n-  (match (@reduce_all $0 (@prec $1) (== $1 94))\n-    ((e) (err e))\n-    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true))))\n-fn close(Mach)->(+ S Mach):\n-  (match (@reduce_all $0 1 false)\n-    ((e) (err e))\n-    ((m) (if (== (list_len (.1 m)) 0) (err \"unmatched )\")\n-      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false)))))\n-fn operator(Mach I)->(+ S Mach):\n-  (case $1\n-    (40 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 40) true)) (err \"unexpected (\")))\n-    (41 (if (.2 $0) (err \"missing operand\") (@close $0)))\n-    (45 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 126) true)) (@binary $0 45)))\n-    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1))))\n-fn push_operand(Mach I)->(+ S Mach):\n-  (if (.2 $0) (ok (tup (list_push (.0 $0) $1) (.1 $0) false)) (err \"operator expected\"))\n-fn apply_one(Mach Tok {S I})->(+ S Mach):\n-  (match $1\n-    ((Num v) (@push_operand $0 v))\n-    ((Nam s) (match (map_get $2 s)\n-      ((_) (err (str_concat \"unknown name \" s)))\n-      ((v) (if (@fits v) (@push_operand $0 v) (err \"out of range\")))))\n-    ((Op c) (@operator $0 c))\n-    (Bad (err \"bad token\")))\n-fn apply_tok((+ S Mach) Tok {S I})->(+ S Mach):\n-  (match $0 ((e) $0) ((m) (@apply_one m $1 $2)))\n-\n-fn finish(Mach)->(+ S I):\n-  (if (.2 $0) (err \"missing operand\")\n-    (match (@reduce_all $0 1 false)\n-      ((e) (err e))\n-      ((m) (if (== (list_len (.1 m)) 0)\n-        (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"missing operator\"))\n-        (err \"unmatched (\")))))\n-fn run([Tok] {S I})->(+ S I):\n-  (match (fold $0 (ok (+ S Mach) (tup (list_new I) (list_new I) true)) @apply_tok $1)\n-    ((e) (err e))\n-    ((m) (@finish m)))\n-\n-fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n-fn text(Bytes I I)->S:\n-  (match (bytes_slice $0 $1 $2)\n-    ((_) \"\")\n-    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n-fn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\n-fn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\n-fn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\n-fn cont(Pend I)->B:\n-  (match $0\n-    (Idle false)\n-    ((Digits s) (== $1 1))\n-    ((Word s) (| (== $1 1) (== $1 2))))\n-fn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n-  (match (.1 $0)\n-    (Idle $0)\n-    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n-    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\n-fn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n-  (let ((k (@cls (@byte $2 $1))))\n-    (if (@cont (.1 $0) k) $0\n-      (let ((f (@flush $0 $2 $1)))\n-        (case k\n-          (1 (tup (.0 f) (Digits $1)))\n-          (2 (tup (.0 f) (Word $1)))\n-          (3 f)\n-          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n-          (_ (tup (list_push (.0 f) Bad) Idle))))))\n-fn tokens(Bytes)->[Tok]:\n-  (let ((n (bytes_len $0)))\n-    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n-\n-fn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n-\n-fn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\n-\n-test precedence:(do\n-  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n-  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n-  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n-  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n-  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n-  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n-  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n-\n-test unary:(do\n-  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n-  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n-  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n-  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n-  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n-  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n-\n-test division:(do\n-  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n-  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n-  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n-\n-test powers:(do\n-  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n-  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n-  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n-  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n-  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n-  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n-  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n-\n-test limits:(do\n-  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n-  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n-  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n-  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n-\n-test names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n-  (do\n-    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n-    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n-    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n-    (assert (@failed (@evaluate \"A\" v)))\n-    (assert (@failed (@evaluate \"zz\" v)))\n-    (assert (@failed (@evaluate \"1a\" v)))\n-    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n-    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n-\n-test malformed:(do\n-  (assert (@failed (@evaluate \"\" (map_new S I))))\n-  (assert (@failed (@evaluate \"()\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n+!bf2 scratch\n+fn fd(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(/ $0 $1)\n+fn dv(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (@fd $0 $1) 0)\n+fn dv2(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (== $1 0) 0 (@fd $0 $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.22,
+   "bytes": 766,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 2
+   },
+   "file": "--- \n+++ \n@@ -1,0 +2 @@\n+fn dv_inline(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (/ $0 $1) 0)\n@@ -3,2 +4,2 @@\n-fn dv(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (@fd $0 $1) 0)\n-fn dv2(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (== $1 0) 0 (@fd $0 $1))\n+fn dv_pre(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(@fd $0 $1)\n+fn dv_ok(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (@fd $0 $1) 0)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.97,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -1,5 +1,206 @@\n-!bf2 scratch\n-fn dv_inline(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (/ $0 $1) 0)\n-fn fd(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(/ $0 $1)\n-fn dv_pre(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000) (!= $1 0)):(@fd $0 $1)\n-fn dv_ok(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (@fd $0 $1) 0)\n+!bf2 evaluate\n+\n+adt Tok = Num(I) | Nam(S) | Op(I) | Bad\n+adt Pend = Idle | Digits(I) | Word(I)\n+type Mach = (* [I] [I] B)\n+\n+fn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n+fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n+fn last([I] I)->I:(get_or $0 (ssub (list_len $0) 1) $1)\n+fn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+fn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n+\n+fn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\n+fn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1)) 0)\n+fn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1)) 0)\n+fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n+fn power(I I)->(+ S I):\n+  (if (< $1 0) (err \"negative exponent\")\n+  (if (== $1 0) (ok 1)\n+  (if (== $0 0) (ok 0)\n+  (if (== $0 1) (ok 1)\n+  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 40) (err \"out of range\")\n+  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n+fn arith(I I I)->(+ S I):\n+  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n+    (@arith_ok $0 $1 $2)\n+    (err \"out of range\"))\n+fn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n+  (case $0\n+    (43 (@add_ok $1 $2))\n+    (45 (@sub_ok $1 $2))\n+    (42 (@mul_ok $1 $2))\n+    (47 (@div_ok $1 $2))\n+    (37 (@mod_ok $1 $2))\n+    (94 (@power $1 $2))\n+    (_ (@fit (- 0 $2))))\n+fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n+fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n+fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n+fn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n+fn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n+\n+fn reduce_top(Mach)->(+ S Mach):\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n+    (if (< n need) (err \"missing operand\")\n+      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n+        ((e) (err e))\n+        ((v) (ok (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+fn wants(Mach I B)->B:(let ((pr (@prec (@last (.1 $0) 40)))) (if $2 (> pr $1) (>= pr $1)))\n+fn reduce_step((+ S Mach) I I B)->(+ S Mach):\n+  (match $0 ((e) $0) ((m) (if (@wants m $2 $3) (@reduce_top m) $0)))\n+fn reduce_all(Mach I B)->(+ S Mach):(fold (range 0 (list_len (.1 $0))) (ok (+ S Mach) $0) @reduce_step $1 $2)\n+\n+fn binary(Mach I)->(+ S Mach):\n+  (match (@reduce_all $0 (@prec $1) (== $1 94))\n+    ((e) (err e))\n+    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true))))\n+fn close(Mach)->(+ S Mach):\n+  (match (@reduce_all $0 1 false)\n+    ((e) (err e))\n+    ((m) (if (== (list_len (.1 m)) 0) (err \"unmatched )\")\n+      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false)))))\n+fn operator(Mach I)->(+ S Mach):\n+  (case $1\n+    (40 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 40) true)) (err \"unexpected (\")))\n+    (41 (if (.2 $0) (err \"missing operand\") (@close $0)))\n+    (45 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 126) true)) (@binary $0 45)))\n+    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1))))\n+fn push_operand(Mach I)->(+ S Mach):\n+  (if (.2 $0) (ok (tup (list_push (.0 $0) $1) (.1 $0) false)) (err \"operator expected\"))\n+fn apply_one(Mach Tok {S I})->(+ S Mach):\n+  (match $1\n+    ((Num v) (@push_operand $0 v))\n+    ((Nam s) (match (map_get $2 s)\n+      ((_) (err (str_concat \"unknown name \" s)))\n+      ((v) (if (@fits v) (@push_operand $0 v) (err \"out of range\")))))\n+    ((Op c) (@operator $0 c))\n+    (Bad (err \"bad token\")))\n+fn apply_tok((+ S Mach) Tok {S I})->(+ S Mach):\n+  (match $0 ((e) $0) ((m) (@apply_one m $1 $2)))\n+\n+fn finish(Mach)->(+ S I):\n+  (if (.2 $0) (err \"missing operand\")\n+    (match (@reduce_all $0 1 false)\n+      ((e) (err e))\n+      ((m) (if (== (list_len (.1 m)) 0)\n+        (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"missing operator\"))\n+        (err \"unmatched (\")))))\n+fn run([Tok] {S I})->(+ S I):\n+  (match (fold $0 (ok (+ S Mach) (tup (list_new I) (list_new I) true)) @apply_tok $1)\n+    ((e) (err e))\n+    ((m) (@finish m)))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n+fn text(Bytes I I)->S:\n+  (match (bytes_slice $0 $1 $2)\n+    ((_) \"\")\n+    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\n+fn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\n+fn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\n+fn cont(Pend I)->B:\n+  (match $0\n+    (Idle false)\n+    ((Digits s) (== $1 1))\n+    ((Word s) (| (== $1 1) (== $1 2))))\n+fn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n+  (match (.1 $0)\n+    (Idle $0)\n+    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n+    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\n+fn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n+  (let ((k (@cls (@byte $2 $1))))\n+    (if (@cont (.1 $0) k) $0\n+      (let ((f (@flush $0 $2 $1)))\n+        (case k\n+          (1 (tup (.0 f) (Digits $1)))\n+          (2 (tup (.0 f) (Word $1)))\n+          (3 f)\n+          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n+          (_ (tup (list_push (.0 f) Bad) Idle))))))\n+fn tokens(Bytes)->[Tok]:\n+  (let ((n (bytes_len $0)))\n+    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n+\n+fn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n+\n+fn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\n+\n+test precedence:(do\n+  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n+  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n+  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n+  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n+\n+test unary:(do\n+  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n+  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n+  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n+  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n+\n+test division:(do\n+  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n+  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n+  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n+\n+test powers:(do\n+  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n+  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n+  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n+  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n+\n+test limits:(do\n+  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n+  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n+\n+test names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n+  (do\n+    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n+    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n+    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n+    (assert (@failed (@evaluate \"A\" v)))\n+    (assert (@failed (@evaluate \"zz\" v)))\n+    (assert (@failed (@evaluate \"1a\" v)))\n+    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n+    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n+\n+test malformed:(do\n+  (assert (@failed (@evaluate \"\" (map_new S I))))\n+  (assert (@failed (@evaluate \"()\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -5 +5 @@\n-type Mach = (* [I] [I] B)\n+type Mach = (* [I] [I] I)\n@@ -48 +48,2 @@\n-fn reduce_top(Mach)->(+ S Mach):\n+fn bad(Mach)->Mach:(tup (.0 $0) (.1 $0) 2)\n+fn reduce_top(Mach)->Mach:\n@@ -50 +51 @@\n-    (if (< n need) (err \"missing operand\")\n+    (if (< n need) (@bad $0)\n@@ -52,2 +53,2 @@\n-        ((e) (err e))\n-        ((v) (ok (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+        ((e) (@bad $0))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n@@ -55,14 +56,13 @@\n-fn reduce_step((+ S Mach) I I B)->(+ S Mach):\n-  (match $0 ((e) $0) ((m) (if (@wants m $2 $3) (@reduce_top m) $0)))\n-fn reduce_all(Mach I B)->(+ S Mach):(fold (range 0 (list_len (.1 $0))) (ok (+ S Mach) $0) @reduce_step $1 $2)\n-\n-fn binary(Mach I)->(+ S Mach):\n-  (match (@reduce_all $0 (@prec $1) (== $1 94))\n-    ((e) (err e))\n-    ((m) (ok (tup (.0 m) (list_push (.1 m) $1) true))))\n-fn close(Mach)->(+ S Mach):\n-  (match (@reduce_all $0 1 false)\n-    ((e) (err e))\n-    ((m) (if (== (list_len (.1 m)) 0) (err \"unmatched )\")\n-      (ok (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) false)))))\n-fn operator(Mach I)->(+ S Mach):\n+fn reduce_step(Mach I I B)->Mach:\n+  (if (== (.2 $0) 2) $0 (if (@wants $0 $2 $3) (@reduce_top $0) $0))\n+fn reduce_all(Mach I B)->Mach:(fold (range 0 (list_len (.1 $0))) $0 @reduce_step $1 $2)\n+\n+fn binary(Mach I)->Mach:\n+  (let ((m (@reduce_all $0 (@prec $1) (== $1 94))))\n+    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1))))\n+fn close(Mach)->Mach:\n+  (let ((m (@reduce_all $0 1 false)))\n+    (if (== (.2 m) 2) m\n+      (if (== (list_len (.1 m)) 0) (@bad m)\n+        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0)))))\n+fn operator(Mach I)->Mach:\n@@ -70,7 +70,7 @@\n-    (40 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 40) true)) (err \"unexpected (\")))\n-    (41 (if (.2 $0) (err \"missing operand\") (@close $0)))\n-    (45 (if (.2 $0) (ok (tup (.0 $0) (list_push (.1 $0) 126) true)) (@binary $0 45)))\n-    (_ (if (.2 $0) (err \"missing operand\") (@binary $0 $1))))\n-fn push_operand(Mach I)->(+ S Mach):\n-  (if (.2 $0) (ok (tup (list_push (.0 $0) $1) (.1 $0) false)) (err \"operator expected\"))\n-fn apply_one(Mach Tok {S I})->(+ S Mach):\n+    (40 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 40) 1) (@bad $0)))\n+    (41 (if (== (.2 $0) 1) (@bad $0) (@close $0)))\n+    (45 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 126) 1) (@binary $0 45)))\n+    (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\n+fn push_operand(Mach I)->Mach:\n+  (if (== (.2 $0) 1) (tup (list_push (.0 $0) $1) (.1 $0) 0) (@bad $0))\n+fn apply_one(Mach Tok {S I})->Mach:\n@@ -80,2 +80,2 @@\n-      ((_) (err (str_concat \"unknown name \" s)))\n-      ((v) (if (@fits v) (@push_operand $0 v) (err \"out of range\")))))\n+      ((_) (@bad $0))\n+      ((v) (if (@fits v) (@push_operand $0 v) (@bad $0)))))\n@@ -83,4 +83,2 @@\n-    (Bad (err \"bad token\")))\n-fn apply_tok((+ S Mach) Tok {S I})->(+ S Mach):\n-  (match $0 ((e) $0) ((m) (@apply_one m $1 $2)))\n-\n+    (Bad (@bad $0))))\n+fn apply_tok(Mach Tok {S I})->Mach:(if (== (.2 $0) 2) $0 (@apply_one $0 $1 $2))\n@@ -88,6 +86,6 @@\n-  (if (.2 $0) (err \"missing operand\")\n-    (match (@reduce_all $0 1 false)\n-      ((e) (err e))\n-      ((m) (if (== (list_len (.1 m)) 0)\n-        (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"missing operator\"))\n-        (err \"unmatched (\")))))\n+  (if (!= (.2 $0) 0) (err \"malformed formula\")\n+    (let ((m (@reduce_all $0 1 false)))\n+      (if (!= (.2 m) 0) (err \"malformed formula\")\n+        (if (== (list_len (.1 m)) 0)\n+          (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"malformed formula\"))\n+          (err \"unmatched (\")))))\n@@ -95,3 +93 @@\n-  (match (fold $0 (ok (+ S Mach) (tup (list_new I) (list_new I) true)) @apply_tok $1)\n-    ((e) (err e))\n-    ((m) (@finish m)))\n+  (@finish (fold $0 (tup (list_new I) (list_new I) 1) @apply_tok $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -62 +62 @@\n-    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1))))\n+    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1)))\n@@ -67 +67 @@\n-        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0)))))\n+        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0))))\n@@ -73 +73 @@\n-    (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\n+    (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))\n@@ -83,0 +84 @@\n+\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.15,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -83 +83 @@\n-    (Bad (@bad $0))))\n+    (Bad (@bad $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_A_noarith.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -52,3 +52 @@\n-      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n-        ((e) (@bad $0))\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+      (tup (@take_n vals (ssub n need)) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_B_val.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.04,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -52 +52,2 @@\n-      (tup (@take_n vals (ssub n need)) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@val (@arith c (get_or vals (ssub n 2) 0) (@last vals 0)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+fn val((+ S I))->I:(match $0 ((e) 0) ((v) v))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_C_stub.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.98,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -27,4 +27 @@\n-fn arith(I I I)->(+ S I):\n-  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n-    (@arith_ok $0 $1 $2)\n-    (err \"out of range\"))\n+fn arith(I I I)->(+ S I):(ok $2)\n@@ -52,2 +49,3 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@val (@arith c (get_or vals (ssub n 2) 0) (@last vals 0)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n-fn val((+ S I))->I:(match $0 ((e) 0) ((v) v))\n+      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n+        ((e) (@bad $0))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_D_power.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.09,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -19,9 +19,5 @@\n-fn power(I I)->(+ S I):\n-  (if (< $1 0) (err \"negative exponent\")\n-  (if (== $1 0) (ok 1)\n-  (if (== $0 0) (ok 0)\n-  (if (== $0 1) (ok 1)\n-  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n-  (if (> $1 40) (err \"out of range\")\n-  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n-fn arith(I I I)->(+ S I):(ok $2)\n+fn power(I I)->(+ S I):(ok $0)\n+fn arith(I I I)->(+ S I):\n+  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n+    (@arith_ok $0 $1 $2)\n+    (err \"out of range\"))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_C_stub.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.84,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -19,5 +19,9 @@\n-fn power(I I)->(+ S I):(ok $0)\n-fn arith(I I I)->(+ S I):\n-  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n-    (@arith_ok $0 $1 $2)\n-    (err \"out of range\"))\n+fn power(I I)->(+ S I):\n+  (if (< $1 0) (err \"negative exponent\")\n+  (if (== $1 0) (ok 1)\n+  (if (== $0 0) (ok 0)\n+  (if (== $0 1) (ok 1)\n+  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 40) (err \"out of range\")\n+  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n+fn arith(I I I)->(+ S I):(ok $2)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_D_power.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.05,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -19,9 +19,5 @@\n-fn power(I I)->(+ S I):\n-  (if (< $1 0) (err \"negative exponent\")\n-  (if (== $1 0) (ok 1)\n-  (if (== $0 0) (ok 0)\n-  (if (== $0 1) (ok 1)\n-  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n-  (if (> $1 40) (err \"out of range\")\n-  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n-fn arith(I I I)->(+ S I):(ok $2)\n+fn power(I I)->(+ S I):(ok $0)\n+fn arith(I I I)->(+ S I):\n+  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n+    (@arith_ok $0 $1 $2)\n+    (err \"out of range\"))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_A_lists_only.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.68,
+   "bytes": 4476,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -19 +19,8 @@\n-fn power(I I)->(+ S I):(ok $0)\n+fn power(I I)->(+ S I):\n+  (if (< $1 0) (err \"negative exponent\")\n+  (if (== $1 0) (ok 1)\n+  (if (== $0 0) (ok 0)\n+  (if (== $0 1) (ok 1)\n+  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 40) (err \"out of range\")\n+  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n@@ -45,3 +52 @@\n-      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n-        ((e) (@bad $0))\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+      (tup (@take_n vals (ssub n need)) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_F_const_arith.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.58,
+   "bytes": 4260,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52,3 @@\n-      (tup (@take_n vals (ssub n need)) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (match (@arith 43 1 2)\n+        ((e) (@bad $0))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_G_no_last.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.06,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (need 2))\n@@ -52 +52 @@\n-      (match (@arith 43 1 2)\n+      (match (@arith 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_H_sym_op.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.67,
+   "bytes": 4430,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (match (@arith 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))\n+      (match (@arith (@last (.1 $0) 40) 1 2)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_I_sym_a.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.57,
+   "bytes": 4332,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (match (@arith (@last (.1 $0) 40) 1 2)\n+      (match (@arith 43 (get_or vals 0 0) 2)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_J_sym_b.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.66,
+   "bytes": 4434,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (match (@arith 43 (get_or vals 0 0) 2)\n+      (match (@arith 43 1 (@last vals 0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_K_sym_n.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.68,
+   "bytes": 4332,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (match (@arith 43 1 (@last vals 0))\n+      (match (@arith 43 n 2)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_P1_no_take.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.65,
+   "bytes": 4404,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (need 2))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n@@ -52 +52 @@\n-      (match (@arith 43 n 2)\n+      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n@@ -54 +54 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+        ((v) (tup (list_push vals v) (.1 $0) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_P2_take_vals.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.62,
+   "bytes": 4416,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push vals v) (.1 $0) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (.1 $0) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_P3_take_ops.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.62,
+   "bytes": 4476,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (.1 $0) (.2 $0))))))\n+        ((v) (tup (list_push vals v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Q1_both_const_ops.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.72,
+   "bytes": 4286,
+   "codes": {
+    "E_TEST_ASSERT": 5
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push vals v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) 0) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Q2_both_const_vals.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.59,
+   "bytes": 4476,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) 0) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals 1) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Q3_both_sym_same.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.78,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-        ((v) (tup (list_push (@take_n vals 1) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub n need)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_R1_helper_push.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.6,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54,2 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub n need)) (.2 $0))))))\n+        ((v) (tup (@push_take vals (ssub n need) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+fn push_take([I] I I)->[I]:(list_push (@take_n $0 $1) $2)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -5 +5 @@\n-type Mach = (* [I] [I] I)\n+adt Mach = Run([I] I [I] I I) | Fail\n@@ -9,3 +8,0 @@\n-fn last([I] I)->I:(get_or $0 (ssub (list_len $0) 1) $1)\n-fn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n-fn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\n@@ -48 +45,3 @@\n-fn bad(Mach)->Mach:(tup (.0 $0) (.1 $0) 2)\n+fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) (list_push $0 $2)) ((xs) xs))\n+fn otop([I] I)->I:(get_or $0 (ssub $1 1) 40)\n+fn oheight(Mach)->I:(match $0 (Fail 0) ((Run vs vh os oh ex) oh))\n@@ -50,11 +49,16 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@last (.1 $0) 40)) (need (if (== c 126) 1 2)))\n-    (if (< n need) (@bad $0)\n-      (match (@arith c (get_or vals (ssub n 2) 0) (@last vals 0))\n-        ((e) (@bad $0))\n-        ((v) (tup (@push_take vals (ssub n need) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n-fn push_take([I] I I)->[I]:(list_push (@take_n $0 $1) $2)\n-fn wants(Mach I B)->B:(let ((pr (@prec (@last (.1 $0) 40)))) (if $2 (> pr $1) (>= pr $1)))\n-fn reduce_step(Mach I I B)->Mach:\n-  (if (== (.2 $0) 2) $0 (if (@wants $0 $2 $3) (@reduce_top $0) $0))\n-fn reduce_all(Mach I B)->Mach:(fold (range 0 (list_len (.1 $0))) $0 @reduce_step $1 $2)\n-\n+  (match $0\n+    (Fail Fail)\n+    ((Run vs vh os oh ex)\n+      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n+        (if (< vh need) Fail\n+          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n+            ((e) Fail)\n+            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex))))))))\n+fn wants(Mach I B)->B:\n+  (match $0\n+    (Fail false)\n+    ((Run vs vh os oh ex)\n+      (let ((pr (@prec (@otop os oh))))\n+        (if $2 (> pr $1) (>= pr $1))))))\n+fn reduce_step(Mach I I B)->Mach:(if (@wants $0 $2 $3) (@reduce_top $0) $0)\n+fn reduce_all(Mach I B)->Mach:(fold (range 0 (@oheight $0)) $0 @reduce_step $1 $2)\n@@ -62,2 +66,3 @@\n-  (let ((m (@reduce_all $0 (@prec $1) (== $1 94))))\n-    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1)))\n+  (match (@reduce_all $0 (@prec $1) (== $1 94))\n+    (Fail Fail)\n+    ((Run vs vh os oh ex) (Run vs vh (@put os oh $1) (sadd oh 1) 1))))\n@@ -65,4 +70,3 @@\n-  (let ((m (@reduce_all $0 1 false)))\n-    (if (== (.2 m) 2) m\n-      (if (== (list_len (.1 m)) 0) (@bad m)\n-        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0))))\n+  (match (@reduce_all $0 1 false)\n+    (Fail Fail)\n+    ((Run vs vh os oh ex) (if (== oh 0) Fail (Run vs vh os (ssub oh 1) 0)))))\n@@ -70,5 +74,8 @@\n-  (case $1\n-    (40 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 40) 1) (@bad $0)))\n-    (41 (if (== (.2 $0) 1) (@bad $0) (@close $0)))\n-    (45 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 126) 1) (@binary $0 45)))\n-    (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))\n+  (match $0\n+    (Fail Fail)\n+    ((Run vs vh os oh ex)\n+      (case $1\n+        (40 (if (== ex 1) (Run vs vh (@put os oh 40) (sadd oh 1) 1) Fail))\n+        (41 (if (== ex 1) Fail (@close $0)))\n+        (45 (if (== ex 1) (Run vs vh (@put os oh 126) (sadd oh 1) 1) (@binary $0 45)))\n+        (_ (if (== ex 1) Fail (@binary $0 $1)))))))\n@@ -76 +83,3 @@\n-  (if (== (.2 $0) 1) (tup (list_push (.0 $0) $1) (.1 $0) 0) (@bad $0))\n+  (match $0\n+    (Fail Fail)\n+    ((Run vs vh os oh ex) (if (== ex 1) (Run (@put vs vh $1) (sadd vh 1) os oh 0) Fail))))\n@@ -81,2 +90,2 @@\n-      ((_) (@bad $0))\n-      ((v) (if (@fits v) (@push_operand $0 v) (@bad $0)))))\n+      ((_) Fail)\n+      ((v) (if (@fits v) (@push_operand $0 v) Fail))))\n@@ -84,3 +93,2 @@\n-    (Bad (@bad $0)))\n-\n-fn apply_tok(Mach Tok {S I})->Mach:(if (== (.2 $0) 2) $0 (@apply_one $0 $1 $2))\n+    (Bad Fail)))\n+fn apply_tok(Mach Tok {S I})->Mach:(@apply_one $0 $1 $2)\n@@ -88,6 +96,9 @@\n-  (if (!= (.2 $0) 0) (err \"malformed formula\")\n-    (let ((m (@reduce_all $0 1 false)))\n-      (if (!= (.2 m) 0) (err \"malformed formula\")\n-        (if (== (list_len (.1 m)) 0)\n-          (if (== (list_len (.0 m)) 1) (ok (@last (.0 m) 0)) (err \"malformed formula\"))\n-          (err \"unmatched (\")))))\n+  (match $0\n+    (Fail (err \"malformed formula\"))\n+    ((Run vs vh os oh ex)\n+      (if (== ex 1) (err \"malformed formula\")\n+        (match (@reduce_all $0 1 false)\n+          (Fail (err \"malformed formula\"))\n+          ((Run vs2 vh2 os2 oh2 ex2)\n+            (if (!= oh2 0) (err \"unmatched (\")\n+              (if (== vh2 1) (ok (get_or vs2 0 0)) (err \"malformed formula\")))))))))\n@@ -95 +106 @@\n-  (@finish (fold $0 (tup (list_new I) (list_new I) 1) @apply_tok $1))\n+  (@finish (fold $0 (Run (list_new I) 0 (list_new I) 0 1) @apply_tok $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -56 +56 @@\n-            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex))))))))\n+            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -62 +62 @@\n-        (if $2 (> pr $1) (>= pr $1))))))\n+        (if $2 (> pr $1) (>= pr $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -68,0 +69 @@\n+\n@@ -72 +73 @@\n-    ((Run vs vh os oh ex) (if (== oh 0) Fail (Run vs vh os (ssub oh 1) 0)))))\n+    ((Run vs vh os oh ex) (if (== oh 0) Fail (Run vs vh os (ssub oh 1) 0))))\n@@ -81 +82 @@\n-        (_ (if (== ex 1) Fail (@binary $0 $1)))))))\n+        (_ (if (== ex 1) Fail (@binary $0 $1))))))\n@@ -85 +86 @@\n-    ((Run vs vh os oh ex) (if (== ex 1) (Run (@put vs vh $1) (sadd vh 1) os oh 0) Fail))))\n+    ((Run vs vh os oh ex) (if (== ex 1) (Run (@put vs vh $1) (sadd vh 1) os oh 0) Fail)))\n@@ -93,0 +95 @@\n+\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -68 +68 @@\n-    ((Run vs vh os oh ex) (Run vs vh (@put os oh $1) (sadd oh 1) 1))))\n+    ((Run vs vh os oh ex) (Run vs vh (@put os oh $1) (sadd oh 1) 1)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 464,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -94 +94 @@\n-    (Bad Fail)))\n+    (Bad Fail))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 24.27,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -106 +106 @@\n-              (if (== vh2 1) (ok (get_or vs2 0 0)) (err \"malformed formula\")))))))))\n+              (if (== vh2 1) (ok (get_or vs2 0 0)) (err \"malformed formula\"))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_V1_const.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.4,
+   "bytes": 4476,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52,5 +52 @@\n-      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n-        (if (< vh need) Fail\n-          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n-            ((e) Fail)\n-            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))))\n+      Fail))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_V2_adt_only.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.4,
+   "bytes": 4688,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      Fail))\n+      (Run vs (ssub vh 1) os (ssub oh 1) ex)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_V3_put_only.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.45,
+   "bytes": 4688,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (Run vs (ssub vh 1) os (ssub oh 1) ex)))\n+      (Run (@put vs (ssub vh 1) 5) (ssub vh 1) os (ssub oh 1) ex)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_V4_arith_sym.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 36.53,
+   "bytes": 4404,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (Run (@put vs (ssub vh 1) 5) (ssub vh 1) os (ssub oh 1) ex)))\n+      (match (@arith (@otop os oh) (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0)) ((e) Fail) ((v) (Run vs vh os oh ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_W1_need2.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 27.25,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -52 +52,5 @@\n-      (match (@arith (@otop os oh) (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0)) ((e) Fail) ((v) (Run vs vh os oh ex)))))\n+      (let ((c (@otop os oh)))\n+        (if (< vh 2) Fail\n+          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n+            ((e) Fail)\n+            ((v) (Run (@put vs (ssub vh 2) v) (ssub vh 1) os (ssub oh 1) ex)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_W2_no_arith.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 27.21,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -52,5 +52,3 @@\n-      (let ((c (@otop os oh)))\n-        (if (< vh 2) Fail\n-          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n-            ((e) Fail)\n-            ((v) (Run (@put vs (ssub vh 2) v) (ssub vh 1) os (ssub oh 1) ex)))))))\n+      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n+        (if (< vh need) Fail\n+          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_W3_full.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 36.61,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54,3 @@\n-          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n+          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n+            ((e) Fail)\n+            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_X1_sym_index_nobranch.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.54,
+   "bytes": 4628,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52,5 +52 @@\n-      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n-        (if (< vh need) Fail\n-          (match (@arith c (get_or vs (ssub vh 2) 0) (get_or vs (ssub vh 1) 0))\n-            ((e) Fail)\n-            ((v) (Run (@put vs (ssub vh need) v) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))))\n+      (Run (@put vs (ssub vh 2) 5) (ssub vh 1) os (ssub oh 1) ex)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_X2_branch_const_index.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.54,
+   "bytes": 4688,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (Run (@put vs (ssub vh 2) 5) (ssub vh 1) os (ssub oh 1) ex)))\n+      (if (< vh 2) Fail (Run (@put vs 1 5) (ssub vh 1) os (ssub oh 1) ex))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_X3_branch_sym_index.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.55,
+   "bytes": 4628,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (if (< vh 2) Fail (Run (@put vs 1 5) (ssub vh 1) os (ssub oh 1) ex))))\n+      (if (< vh 2) Fail (Run (@put vs (ssub vh 2) 5) (ssub vh 1) os (ssub oh 1) ex))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_X4_put_plain_list.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.47,
+   "bytes": 4688,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -52 +52 @@\n-      (if (< vh 2) Fail (Run (@put vs (ssub vh 2) 5) (ssub vh 1) os (ssub oh 1) ex))))\n+      (if (< vh 2) Fail (Run (list_push vs 5) (ssub vh 1) os (ssub oh 1) ex))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Y0_base.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 31.99,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -52 +52,3 @@\n-      (if (< vh 2) Fail (Run (list_push vs 5) (ssub vh 1) os (ssub oh 1) ex))))\n+      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n+        (if (< vh need) Fail\n+          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Y1_const_val.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 34.66,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n+          (Run (@put vs (ssub vh need) 7) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Y2_plain_h.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 31.7,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-          (Run (@put vs (ssub vh need) 7) (ssub vh (ssub need 1)) os (ssub oh 1) ex)))))\n+          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) vh os (ssub oh 1) ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Y3_need_const.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 28.11,
+   "bytes": 4925,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -52,3 +52,3 @@\n-      (let ((c (@otop os oh)) (need (if (== c 126) 1 2)))\n-        (if (< vh need) Fail\n-          (Run (@put vs (ssub vh need) (get_or vs (ssub vh 1) 0)) vh os (ssub oh 1) ex)))))\n+      (let ((c (@otop os oh)))\n+        (if (< vh 2) Fail\n+          (Run (@put vs (ssub vh 2) (get_or vs (ssub vh 1) 0)) (ssub vh 1) os (ssub oh 1) ex)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -5 +5,2 @@\n-adt Mach = Run([I] I [I] I I) | Fail\n+adt Stk = Nil | Cons(I Stk)\n+adt Mach = Run(Stk Stk I I) | Fail\n@@ -45,3 +46,5 @@\n-fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) (list_push $0 $2)) ((xs) xs))\n-fn otop([I] I)->I:(get_or $0 (ssub $1 1) 40)\n-fn oheight(Mach)->I:(match $0 (Fail 0) ((Run vs vh os oh ex) oh))\n+fn otop(Stk)->I:(match $0 (Nil 40) ((Cons c r) c))\n+fn oheight(Mach)->I:(match $0 (Fail 0) ((Run vs os oh ex) oh))\n+fn neg_top(I Stk Stk I I)->Mach:(match (@arith 126 0 $0) ((e) Fail) ((v) (Run (Cons v $1) $2 $3 $4)))\n+fn bin_top(I I I Stk Stk I I)->Mach:(match (@arith $0 $1 $2) ((e) Fail) ((v) (Run (Cons v $3) $4 $5 $6)))\n+fn after_top(Stk I I Stk Stk I I)->Mach:(match $0 (Nil Fail) ((Cons a vrest2) (@bin_top $1 a $2 vrest2 $3 (ssub $4 1) $5)))\n@@ -51,4 +54,8 @@\n-    ((Run vs vh os oh ex)\n-      (let ((c (@otop os oh)))\n-        (if (< vh 2) Fail\n-          (Run (@put vs (ssub vh 2) (get_or vs (ssub vh 1) 0)) (ssub vh 1) os (ssub oh 1) ex)))))\n+    ((Run vs os oh ex)\n+      (match os\n+        (Nil Fail)\n+        ((Cons c orest)\n+          (match vs\n+            (Nil Fail)\n+            ((Cons b vrest)\n+              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest vrest oh ex)))))))))\n@@ -58,3 +65 @@\n-    ((Run vs vh os oh ex)\n-      (let ((pr (@prec (@otop os oh))))\n-        (if $2 (> pr $1) (>= pr $1)))))\n+    ((Run vs os oh ex) (let ((pr (@prec (@otop os)))) (if $2 (> pr $1) (>= pr $1))))))\n@@ -66,2 +71 @@\n-    ((Run vs vh os oh ex) (Run vs vh (@put os oh $1) (sadd oh 1) 1)))\n-\n+    ((Run vs os oh ex) (Run vs (Cons $1 os) (sadd oh 1) 1))))\n@@ -71 +75 @@\n-    ((Run vs vh os oh ex) (if (== oh 0) Fail (Run vs vh os (ssub oh 1) 0))))\n+    ((Run vs os oh ex) (match os (Nil Fail) ((Cons c r) (if (== c 40) (Run vs r (ssub oh 1) 0) Fail))))))\n@@ -75 +79 @@\n-    ((Run vs vh os oh ex)\n+    ((Run vs os oh ex)\n@@ -77 +81 @@\n-        (40 (if (== ex 1) (Run vs vh (@put os oh 40) (sadd oh 1) 1) Fail))\n+        (40 (if (== ex 1) (Run vs (Cons 40 os) (sadd oh 1) 1) Fail))\n@@ -79,2 +83,2 @@\n-        (45 (if (== ex 1) (Run vs vh (@put os oh 126) (sadd oh 1) 1) (@binary $0 45)))\n-        (_ (if (== ex 1) Fail (@binary $0 $1))))))\n+        (45 (if (== ex 1) (Run vs (Cons 126 os) (sadd oh 1) 1) (@binary $0 45)))\n+        (_ (if (== ex 1) Fail (@binary $0 $1)))))))\n@@ -82,3 +86 @@\n-  (match $0\n-    (Fail Fail)\n-    ((Run vs vh os oh ex) (if (== ex 1) (Run (@put vs vh $1) (sadd vh 1) os oh 0) Fail)))\n+  (match $0 (Fail Fail) ((Run vs os oh ex) (if (== ex 1) (Run (Cons $1 vs) os oh 0) Fail)))\n@@ -88,3 +90 @@\n-    ((Nam s) (match (map_get $2 s)\n-      ((_) Fail)\n-      ((v) (if (@fits v) (@push_operand $0 v) Fail))))\n+    ((Nam s) (match (map_get $2 s) ((_) Fail) ((v) (if (@fits v) (@push_operand $0 v) Fail))))\n@@ -92,2 +92 @@\n-    (Bad Fail))\n-\n+    (Bad Fail)))\n@@ -98 +97 @@\n-    ((Run vs vh os oh ex)\n+    ((Run vs os oh ex)\n@@ -102,5 +101,5 @@\n-          ((Run vs2 vh2 os2 oh2 ex2)\n-            (if (!= oh2 0) (err \"unmatched (\")\n-              (if (== vh2 1) (ok (get_or vs2 0 0)) (err \"malformed formula\"))))))))\n-fn run([Tok] {S I})->(+ S I):\n-  (@finish (fold $0 (Run (list_new I) 0 (list_new I) 0 1) @apply_tok $1))\n+          ((Run vs2 os2 oh2 ex2)\n+            (match os2\n+              (Nil (match vs2 (Nil (err \"malformed formula\")) ((Cons v r) (match r (Nil (ok v)) ((Cons w s) (err \"malformed formula\"))))))\n+              ((Cons c r) (err \"unmatched (\")))))))))\n+fn run([Tok] {S I})->(+ S I):(@finish (fold $0 (Run Nil Nil 0 1) @apply_tok $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-fn after_top(Stk I I Stk Stk I I)->Mach:(match $0 (Nil Fail) ((Cons a vrest2) (@bin_top $1 a $2 vrest2 $3 (ssub $4 1) $5)))\n+fn after_top(Stk I I Stk I I)->Mach:(match $0 (Nil Fail) ((Cons a vrest2) (@bin_top $1 a $2 vrest2 $3 (ssub $4 1) $5)))\n@@ -61 +61 @@\n-              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest vrest oh ex)))))))))\n+              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest oh ex)))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -61 +61 @@\n-              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest oh ex)))))))))\n+              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest oh ex))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -65 +65 @@\n-    ((Run vs os oh ex) (let ((pr (@prec (@otop os)))) (if $2 (> pr $1) (>= pr $1))))))\n+    ((Run vs os oh ex) (let ((pr (@prec (@otop os)))) (if $2 (> pr $1) (>= pr $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 289,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -71 +71 @@\n-    ((Run vs os oh ex) (Run vs (Cons $1 os) (sadd oh 1) 1))))\n+    ((Run vs os oh ex) (Run vs (Cons $1 os) (sadd oh 1) 1)))\n@@ -75 +75 @@\n-    ((Run vs os oh ex) (match os (Nil Fail) ((Cons c r) (if (== c 40) (Run vs r (ssub oh 1) 0) Fail))))))\n+    ((Run vs os oh ex) (match os (Nil Fail) ((Cons c r) (if (== c 40) (Run vs r (ssub oh 1) 0) Fail)))))\n@@ -84 +84 @@\n-        (_ (if (== ex 1) Fail (@binary $0 $1)))))))\n+        (_ (if (== ex 1) Fail (@binary $0 $1))))))\n@@ -92 +92 @@\n-    (Bad Fail)))\n+    (Bad Fail))\n@@ -104 +104 @@\n-              ((Cons c r) (err \"unmatched (\")))))))))\n+              ((Cons c r) (err \"unmatched (\"))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch2.bfc",
+    "scratch2.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 288,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,4 +1 @@\n-!bf2 evaluate\n-\n-adt Tok = Num(I) | Nam(S) | Op(I) | Bad\n-adt Pend = Idle | Digits(I) | Word(I)\n+!bf2 scratch2\n@@ -7,39 +3,0 @@\n-\n-fn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n-fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n-fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n-fn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n-\n-fn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\n-fn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1)) 0)\n-fn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1)) 0)\n-fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n-fn power(I I)->(+ S I):\n-  (if (< $1 0) (err \"negative exponent\")\n-  (if (== $1 0) (ok 1)\n-  (if (== $0 0) (ok 0)\n-  (if (== $0 1) (ok 1)\n-  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n-  (if (> $1 40) (err \"out of range\")\n-  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n-fn arith(I I I)->(+ S I):\n-  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n-    (@arith_ok $0 $1 $2)\n-    (err \"out of range\"))\n-fn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n-  (case $0\n-    (43 (@add_ok $1 $2))\n-    (45 (@sub_ok $1 $2))\n-    (42 (@mul_ok $1 $2))\n-    (47 (@div_ok $1 $2))\n-    (37 (@mod_ok $1 $2))\n-    (94 (@power $1 $2))\n-    (_ (@fit (- 0 $2))))\n-fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n-fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n-fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n-fn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n-  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n-fn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n-  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n-\n@@ -48,167 +5,0 @@\n-fn neg_top(I Stk Stk I I)->Mach:(match (@arith 126 0 $0) ((e) Fail) ((v) (Run (Cons v $1) $2 $3 $4)))\n-fn bin_top(I I I Stk Stk I I)->Mach:(match (@arith $0 $1 $2) ((e) Fail) ((v) (Run (Cons v $3) $4 $5 $6)))\n-fn after_top(Stk I I Stk I I)->Mach:(match $0 (Nil Fail) ((Cons a vrest2) (@bin_top $1 a $2 vrest2 $3 (ssub $4 1) $5)))\n-fn reduce_top(Mach)->Mach:\n-  (match $0\n-    (Fail Fail)\n-    ((Run vs os oh ex)\n-      (match os\n-        (Nil Fail)\n-        ((Cons c orest)\n-          (match vs\n-            (Nil Fail)\n-            ((Cons b vrest)\n-              (if (== c 126) (@neg_top b vrest orest (ssub oh 1) ex) (@after_top vrest c b orest oh ex))))))))\n-fn wants(Mach I B)->B:\n-  (match $0\n-    (Fail false)\n-    ((Run vs os oh ex) (let ((pr (@prec (@otop os)))) (if $2 (> pr $1) (>= pr $1)))))\n-fn reduce_step(Mach I I B)->Mach:(if (@wants $0 $2 $3) (@reduce_top $0) $0)\n-fn reduce_all(Mach I B)->Mach:(fold (range 0 (@oheight $0)) $0 @reduce_step $1 $2)\n-fn binary(Mach I)->Mach:\n-  (match (@reduce_all $0 (@prec $1) (== $1 94))\n-    (Fail Fail)\n-    ((Run vs os oh ex) (Run vs (Cons $1 os) (sadd oh 1) 1)))\n-fn close(Mach)->Mach:\n-  (match (@reduce_all $0 1 false)\n-    (Fail Fail)\n-    ((Run vs os oh ex) (match os (Nil Fail) ((Cons c r) (if (== c 40) (Run vs r (ssub oh 1) 0) Fail)))))\n-fn operator(Mach I)->Mach:\n-  (match $0\n-    (Fail Fail)\n-    ((Run vs os oh ex)\n-      (case $1\n-        (40 (if (== ex 1) (Run vs (Cons 40 os) (sadd oh 1) 1) Fail))\n-        (41 (if (== ex 1) Fail (@close $0)))\n-        (45 (if (== ex 1) (Run vs (Cons 126 os) (sadd oh 1) 1) (@binary $0 45)))\n-        (_ (if (== ex 1) Fail (@binary $0 $1))))))\n-fn push_operand(Mach I)->Mach:\n-  (match $0 (Fail Fail) ((Run vs os oh ex) (if (== ex 1) (Run (Cons $1 vs) os oh 0) Fail)))\n-fn apply_one(Mach Tok {S I})->Mach:\n-  (match $1\n-    ((Num v) (@push_operand $0 v))\n-    ((Nam s) (match (map_get $2 s) ((_) Fail) ((v) (if (@fits v) (@push_operand $0 v) Fail))))\n-    ((Op c) (@operator $0 c))\n-    (Bad Fail))\n-fn apply_tok(Mach Tok {S I})->Mach:(@apply_one $0 $1 $2)\n-fn finish(Mach)->(+ S I):\n-  (match $0\n-    (Fail (err \"malformed formula\"))\n-    ((Run vs os oh ex)\n-      (if (== ex 1) (err \"malformed formula\")\n-        (match (@reduce_all $0 1 false)\n-          (Fail (err \"malformed formula\"))\n-          ((Run vs2 os2 oh2 ex2)\n-            (match os2\n-              (Nil (match vs2 (Nil (err \"malformed formula\")) ((Cons v r) (match r (Nil (ok v)) ((Cons w s) (err \"malformed formula\"))))))\n-              ((Cons c r) (err \"unmatched (\"))))))))\n-fn run([Tok] {S I})->(+ S I):(@finish (fold $0 (Run Nil Nil 0 1) @apply_tok $1))\n-\n-fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n-fn text(Bytes I I)->S:\n-  (match (bytes_slice $0 $1 $2)\n-    ((_) \"\")\n-    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n-fn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\n-fn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\n-fn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\n-fn cont(Pend I)->B:\n-  (match $0\n-    (Idle false)\n-    ((Digits s) (== $1 1))\n-    ((Word s) (| (== $1 1) (== $1 2))))\n-fn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n-  (match (.1 $0)\n-    (Idle $0)\n-    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n-    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\n-fn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n-  (let ((k (@cls (@byte $2 $1))))\n-    (if (@cont (.1 $0) k) $0\n-      (let ((f (@flush $0 $2 $1)))\n-        (case k\n-          (1 (tup (.0 f) (Digits $1)))\n-          (2 (tup (.0 f) (Word $1)))\n-          (3 f)\n-          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n-          (_ (tup (list_push (.0 f) Bad) Idle))))))\n-fn tokens(Bytes)->[Tok]:\n-  (let ((n (bytes_len $0)))\n-    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n-\n-fn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n-\n-fn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\n-\n-test precedence:(do\n-  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n-  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n-  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n-  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n-  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n-  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n-  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n-\n-test unary:(do\n-  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n-  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n-  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n-  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n-  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n-  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n-  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n-\n-test division:(do\n-  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n-  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n-  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n-\n-test powers:(do\n-  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n-  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n-  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n-  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n-  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n-  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n-  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n-  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n-\n-test limits:(do\n-  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n-  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n-  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n-  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n-\n-test names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n-  (do\n-    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n-    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n-    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n-    (assert (@failed (@evaluate \"A\" v)))\n-    (assert (@failed (@evaluate \"zz\" v)))\n-    (assert (@failed (@evaluate \"1a\" v)))\n-    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n-    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n-\n-test malformed:(do\n-  (assert (@failed (@evaluate \"\" (map_new S I))))\n-  (assert (@failed (@evaluate \"()\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n-  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n-  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch3.bfc",
+    "scratch3.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 288,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,5 +1,3 @@\n-!bf2 scratch2\n-adt Stk = Nil | Cons(I Stk)\n-adt Mach = Run(Stk Stk I I) | Fail\n-fn otop(Stk)->I:(match $0 (Nil 40) ((Cons c r) c))\n-fn oheight(Mach)->I:(match $0 (Fail 0) ((Run vs os oh ex) oh))\n+!bf2 scratch3\n+adt Stk = Bottom | Push(I Stk)\n+fn otop(Stk)->I:(match $0 (Bottom 40) ((Push c r) c))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch4.bfc",
+    "scratch4.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.13,
+   "bytes": 3057,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -1,3 +1,9 @@\n-!bf2 scratch3\n-adt Stk = Bottom | Push(I Stk)\n-fn otop(Stk)->I:(match $0 (Bottom 40) ((Push c r) c))\n+!bf2 scratch4\n+fn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\n+fn plus(I I)->I:(sadd $0 $1)\n+fn t1([I] I)->I:(fold (@take_n $0 $1) 0 @plus)\n+fn step(I I [I])->I:(sadd $0 (@t1 $2 $1))\n+fn t2([I] I)->I:(fold (range 0 $1) 0 @step $0)\n+fn t3([I] I)->I:(fold (@take_n $0 $1) 0 @plus)\n+fn t4([I] I)->I:(sadd (@t3 $0 $1) (@t3 $0 2))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch5.bfc",
+    "scratch5.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.17,
+   "bytes": 3041,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -1 +1 @@\n-!bf2 scratch4\n+!bf2 scratch5\n@@ -5,3 +4,0 @@\n-fn t1([I] I)->I:(fold (@take_n $0 $1) 0 @plus)\n-fn step(I I [I])->I:(sadd $0 (@t1 $2 $1))\n-fn t2([I] I)->I:(fold (range 0 $1) 0 @step $0)\n@@ -9 +6,4 @@\n-fn t4([I] I)->I:(sadd (@t3 $0 $1) (@t3 $0 2))\n+fn t5([I] I)->I:(@t3 $0 (list_len $0))\n+fn t6([I] I)->I:(@t3 $0 (ssub (list_len $0) 1))\n+fn t7([I] I)->I:(sadd (@t3 $0 (list_len $0)) (@t3 $0 (ssub (list_len $0) 1)))\n+fn t8([I] I)->I:(sadd (@t3 $0 (ssub (list_len $0) 1)) (@t3 $0 (ssub (list_len $0) 2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch6.bfc",
+    "scratch6.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 454,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1 +1,2 @@\n-!bf2 scratch5\n+!bf2 scratch6\n+type M = (* [I] [I] I)\n@@ -4,6 +5,5 @@\n-fn plus(I I)->I:(sadd $0 $1)\n-fn t3([I] I)->I:(fold (@take_n $0 $1) 0 @plus)\n-fn t5([I] I)->I:(@t3 $0 (list_len $0))\n-fn t6([I] I)->I:(@t3 $0 (ssub (list_len $0) 1))\n-fn t7([I] I)->I:(sadd (@t3 $0 (list_len $0)) (@t3 $0 (ssub (list_len $0) 1)))\n-fn t8([I] I)->I:(sadd (@t3 $0 (ssub (list_len $0) 1)) (@t3 $0 (ssub (list_len $0) 2)))\n+fn ar(I I I)->I:(sadd $1 $2)\n+fn rt(M)->M:\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (get_or (.1 $0) (ssub (list_len (.1 $0)) 1) 40)) (need (if (== c 126) 1 2)))\n+    (if (< n need) $0\n+      (tup (list_push (@take_n vals (ssub n need)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch6.bfc",
+    "scratch6.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.62,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_S1_no_if.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.4,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -7,3 +7,2 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (get_or (.1 $0) (ssub (list_len (.1 $0)) 1) 40)) (need (if (== c 126) 1 2)))\n-    (if (< n need) $0\n-      (tup (list_push (@take_n vals (ssub n need)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (get_or (.1 $0) (ssub (list_len (.1 $0)) 1) 40)))\n+    (tup (list_push (@take_n vals (ssub n 2)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_S2_if_one_take.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.26,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -7,2 +7,3 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (get_or (.1 $0) (ssub (list_len (.1 $0)) 1) 40)))\n-    (tup (list_push (@take_n vals (ssub n 2)) (@ar c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n+    (if (< n 2) $0\n+      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_S3_if_two_takes_const_ar.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.12,
+   "bytes": 1994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) 7) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_S4_if_two_takes_sym_ar.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.33,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) 7) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_T1_ar_no_take.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 1.22,
+   "bytes": 1994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (tup (list_push vals (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_T2_plain_get_no_take.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.11,
+   "bytes": 1993,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push vals (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n+      (tup (list_push vals (get_or vals (ssub n 1) 0)) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_T3_ar_const_index.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.1,
+   "bytes": 1993,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push vals (get_or vals (ssub n 1) 0)) (.1 $0) (.2 $0))))\n+      (tup (list_push vals (@ar 43 (get_or vals 0 0) (get_or vals 1 0))) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_T4_ar_param_only.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 219,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -7,3 +7,2 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n-    (if (< n 2) $0\n-      (tup (list_push vals (@ar 43 (get_or vals 0 0) (get_or vals 1 0))) (.1 $0) (.2 $0))))\n+  (let ((vals (.0 $0)))\n+    (tup (list_push vals (@ar 43 1 2)) (.1 $0) (.2 $0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_U1_let_value.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.22,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -7,2 +7,4 @@\n-  (let ((vals (.0 $0)))\n-    (tup (list_push vals (@ar 43 1 2)) (.1 $0) (.2 $0))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n+    (if (< n 2) $0\n+      (let ((v (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))))\n+        (tup (list_push (@take_n vals (ssub n 2)) v) (.1 $0) (.2 $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_U2_ar_in_fn.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.21,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -9,2 +9,2 @@\n-      (let ((v (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))))\n-        (tup (list_push (@take_n vals (ssub n 2)) v) (.1 $0) (.2 $0)))))\n+      (tup (@pushr (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n+fn pushr([I] I)->[I]:(list_push $0 $1)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_U3_take_then_ar_bound_first.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.2,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -7 +7 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (a (get_or vals (ssub (list_len (.0 $0)) 2) 0)) (b (get_or vals (ssub (list_len (.0 $0)) 1) 0)))\n@@ -9,2 +9 @@\n-      (tup (@pushr (@take_n vals (ssub n 2)) (@ar 43 (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n-fn pushr([I] I)->[I]:(list_push $0 $1)\n+      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 a b)) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z1_take_get_value.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.13,
+   "bytes": 1994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -7 +7 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (a (get_or vals (ssub (list_len (.0 $0)) 2) 0)) (b (get_or vals (ssub (list_len (.0 $0)) 1) 0)))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 a b)) (.1 $0) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (get_or vals (ssub n 1) 0)) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z2_take_sadd_const.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.08,
+   "bytes": 1994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (get_or vals (ssub n 1) 0)) (.1 $0) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals 0 0) 1)) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z3_take_mul_value.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.09,
+   "bytes": 1994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -9 +9 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals 0 0) 1)) (.1 $0) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (clamp (get_or vals (ssub n 1) 0) -5 5)) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z4_take_ar_no_if.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 219,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -8,2 +8 @@\n-    (if (< n 2) $0\n-      (tup (list_push (@take_n vals (ssub n 2)) (clamp (get_or vals (ssub n 1) 0) -5 5)) (.1 $0) (.2 $0))))\n+    (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals 0 0) (get_or vals 1 0))) (.1 $0) (.2 $0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z5_take_two_unbounded_sadd.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.39,
+   "bytes": 397,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -5,0 +6 @@\n+fn rd([I] I)->I:(clamp (get_or $0 $1 0) -1000000000 1000000000)\n@@ -8 +9,2 @@\n-    (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (get_or vals 0 0) (get_or vals 1 0))) (.1 $0) (.2 $0))\n+    (if (< n 2) $0\n+      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_Z6_take_clamped_reads_ar.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.12,
+   "bytes": 2200,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -10 +10 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (.1 $0) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (.1 $0) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,2 +1,8 @@\n-!bf2 scratch6\n-type M = (* [I] [I] I)\n+!bf2 evaluate\n+\n+adt Tok = Num(I) | Nam(S) | Op(I) | Bad\n+adt Pend = Idle | Digits(I) | Word(I)\n+type Mach = (* [I] [I] I)\n+\n+fn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n+fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n@@ -5 +10,0 @@\n-fn ar(I I I)->I:(sadd $1 $2)\n@@ -7,4 +12,190 @@\n-fn rt(M)->M:\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n-    (if (< n 2) $0\n-      (tup (list_push (@take_n vals (ssub n 2)) (@ar 43 (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (.1 $0) (.2 $0))))\n+fn otop([I] I)->I:(get_or $0 (ssub (list_len $0) 1) 40)\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+fn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n+\n+fn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\n+fn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1)) 0)\n+fn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1)) 0)\n+fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n+fn power(I I)->(+ S I):\n+  (if (< $1 0) (err \"negative exponent\")\n+  (if (== $1 0) (ok 1)\n+  (if (== $0 0) (ok 0)\n+  (if (== $0 1) (ok 1)\n+  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 40) (err \"out of range\")\n+  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n+fn arith(I I I)->(+ S I):\n+  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n+    (@arith_ok $0 $1 $2)\n+    (err \"out of range\"))\n+fn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n+  (case $0\n+    (43 (@add_ok $1 $2))\n+    (45 (@sub_ok $1 $2))\n+    (42 (@mul_ok $1 $2))\n+    (47 (@div_ok $1 $2))\n+    (37 (@mod_ok $1 $2))\n+    (94 (@power $1 $2))\n+    (_ (@fit (- 0 $2))))\n+fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n+fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n+fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n+fn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n+fn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n+  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n+\n+fn bad(Mach)->Mach:(tup (.0 $0) (.1 $0) 2)\n+fn reduce_top(Mach)->Mach:\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n+    (if (< n need) (@bad $0)\n+      (match (@arith c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))\n+        ((e) (@bad $0))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+fn wants(Mach I B)->B:\n+  (let ((pr (@prec (@otop (.1 $0))))) (if $2 (> pr $1) (>= pr $1)))\n+fn reduce_step(Mach I I B)->Mach:\n+  (if (== (.2 $0) 2) $0 (if (@wants $0 $2 $3) (@reduce_top $0) $0))\n+fn reduce_all(Mach I B)->Mach:(fold (range 0 (list_len (.1 $0))) $0 @reduce_step $1 $2)\n+fn binary(Mach I)->Mach:\n+  (let ((m (@reduce_all $0 (@prec $1) (== $1 94))))\n+    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1)))\n+fn close(Mach)->Mach:\n+  (let ((m (@reduce_all $0 1 false)))\n+    (if (== (.2 m) 2) m\n+      (if (== (list_len (.1 m)) 0) (@bad m)\n+        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0)))))\n+fn operator(Mach I)->Mach:\n+  (if (== (.2 $0) 2) $0\n+    (case $1\n+      (40 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 40) 1) (@bad $0)))\n+      (41 (if (== (.2 $0) 1) (@bad $0) (@close $0)))\n+      (45 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 126) 1) (@binary $0 45)))\n+      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))))\n+fn push_operand(Mach I)->Mach:\n+  (if (== (.2 $0) 1) (tup (list_push (.0 $0) $1) (.1 $0) 0) (@bad $0))\n+fn apply_one(Mach Tok {S I})->Mach:\n+  (match $1\n+    ((Num v) (@push_operand $0 v))\n+    ((Nam s) (match (map_get $2 s)\n+      ((_) (@bad $0))\n+      ((v) (if (@fits v) (@push_operand $0 v) (@bad $0)))))\n+    ((Op c) (@operator $0 c))\n+    (Bad (@bad $0)))\n+fn apply_tok(Mach Tok {S I})->Mach:(if (== (.2 $0) 2) $0 (@apply_one $0 $1 $2))\n+fn finish(Mach)->(+ S I):\n+  (if (!= (.2 $0) 0) (err \"malformed formula\")\n+    (let ((m (@reduce_all $0 1 false)))\n+      (if (!= (.2 m) 0) (err \"malformed formula\")\n+        (if (!= (list_len (.1 m)) 0) (err \"unmatched (\")\n+          (if (== (list_len (.0 m)) 1) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\")))))))\n+fn run([Tok] {S I})->(+ S I):(@finish (fold $0 (tup (list_new I) (list_new I) 1) @apply_tok $1))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n+fn text(Bytes I I)->S:\n+  (match (bytes_slice $0 $1 $2)\n+    ((_) \"\")\n+    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\n+fn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\n+fn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\n+fn cont(Pend I)->B:\n+  (match $0\n+    (Idle false)\n+    ((Digits s) (== $1 1))\n+    ((Word s) (| (== $1 1) (== $1 2))))\n+fn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n+  (match (.1 $0)\n+    (Idle $0)\n+    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n+    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\n+fn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n+  (let ((k (@cls (@byte $2 $1))))\n+    (if (@cont (.1 $0) k) $0\n+      (let ((f (@flush $0 $2 $1)))\n+        (case k\n+          (1 (tup (.0 f) (Digits $1)))\n+          (2 (tup (.0 f) (Word $1)))\n+          (3 f)\n+          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n+          (_ (tup (list_push (.0 f) Bad) Idle))))))\n+fn tokens(Bytes)->[Tok]:\n+  (let ((n (bytes_len $0)))\n+    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n))))\n+\n+fn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n+\n+fn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\n+test precedence:(do\n+  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n+  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n+  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n+  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n+\n+test unary:(do\n+  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n+  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n+  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n+  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n+  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n+  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n+\n+test division:(do\n+  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n+  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n+  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n+\n+test powers:(do\n+  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n+  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n+  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n+  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n+  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n+  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n+\n+test limits:(do\n+  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n+  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n+  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n+  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n+\n+test names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n+  (do\n+    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n+    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n+    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n+    (assert (@failed (@evaluate \"A\" v)))\n+    (assert (@failed (@evaluate \"zz\" v)))\n+    (assert (@failed (@evaluate \"1a\" v)))\n+    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n+    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n+\n+test malformed:(do\n+  (assert (@failed (@evaluate \"\" (map_new S I))))\n+  (assert (@failed (@evaluate \"()\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 788,
+   "codes": {
+    "E_ARITY": 2
+   },
+   "file": "--- \n+++ \n@@ -55 +55 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0)))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n@@ -68 +68 @@\n-        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0)))))\n+        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0))))\n@@ -75 +75 @@\n-      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))))\n+      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\n@@ -92 +92 @@\n-          (if (== (list_len (.0 m)) 1) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\")))))))\n+          (if (== (list_len (.0 m)) 1) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\n@@ -125 +125 @@\n-    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n))))\n+    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.88,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -12 +12 @@\n-fn otop([I] I)->I:(get_or $0 (ssub (list_len $0) 1) 40)\n+fn otop([I])->I:(get_or $0 (ssub (list_len $0) 1) 40)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_B1_one_take.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.46,
+   "bytes": 4416,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -55 +55,2 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (.1 $0) (.2 $0))))))\n+\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_B2_const_need.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.83,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -51,2 +51,2 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n-    (if (< n need) (@bad $0)\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))))\n+    (if (< n 2) (@bad $0)\n@@ -55 +55 @@\n-        ((v) (tup (list_push (@take_n vals (ssub n need)) v) (.1 $0) (.2 $0))))))\n+        ((v) (tup (list_push (@take_n vals (ssub n 2)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_B3_no_match.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.41,
+   "bytes": 4260,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -51,5 +51,3 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))))\n-    (if (< n 2) (@bad $0)\n-      (match (@arith c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))\n-        ((e) (@bad $0))\n-        ((v) (tup (list_push (@take_n vals (ssub n 2)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n+    (if (< n need) (@bad $0)\n+      (tup (list_push (@take_n vals (ssub n need)) (@rd vals (ssub n 1))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_C1_helper_fits.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.75,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -49,0 +50 @@\n+fn arith_v(I I I)->I:(match (@arith $0 $1 $2) ((e) 2000000001) ((v) v))\n@@ -53 +54,4 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@rd vals (ssub n 1))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))))\n+        (if (@fits v)\n+          (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))\n+          (@bad $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_D1_sentinel_get.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.73,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54,4 +54 @@\n-      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))))\n-        (if (@fits v)\n-          (tup (list_push (@take_n vals (ssub n need)) v) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))\n-          (@bad $0)))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_D2_sentinel_rd.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.7,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_D3.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.82,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-fn arith_v(I I I)->I:(match (@arith $0 $1 $2) ((e) 2000000001) ((v) v))\n+fn arith_v(I I I)->I:(sadd $1 $2)\n@@ -54,2 +54 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n-\n+      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_E1.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.81,
+   "bytes": 4913,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 13
+   },
+   "file": "--- \n+++ \n@@ -50 +50 @@\n-fn arith_v(I I I)->I:(sadd $1 $2)\n+fn arithp(I I I)->I ? (& (>= $1 -1000000000) (<= $1 1000000000) (>= $2 -1000000000) (<= $2 1000000000)):(sadd $1 $2)\n@@ -54 +54 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (get_or vals (ssub n 2) 0) (get_or vals (ssub n 1) 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@arithp c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_F1_const_counts_sadd.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.47,
+   "bytes": 4404,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -50 +49,0 @@\n-fn arithp(I I I)->I ? (& (>= $1 -1000000000) (<= $1 1000000000) (>= $2 -1000000000) (<= $2 1000000000)):(sadd $1 $2)\n@@ -52,3 +51,3 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n-    (if (< n need) (@bad $0)\n-      (tup (list_push (@take_n vals (ssub n need)) (@arithp c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n+    (if (< n 2) (@bad $0)\n+      (tup (list_push (@take_n vals 1) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) 2) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_F2_sym_vals_const_ops_sadd.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.5,
+   "bytes": 4428,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -53 +53 @@\n-      (tup (list_push (@take_n vals 1) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) 2) (.2 $0))))\n+      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) 2) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_F3_const_vals_sym_ops_sadd.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.45,
+   "bytes": 4476,
+   "codes": {
+    "E_TEST_ASSERT": 6
+   },
+   "file": "--- \n+++ \n@@ -53 +53 @@\n-      (tup (list_push (@take_n vals (ssub n 2)) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) 2) (.2 $0))))\n+      (tup (list_push (@take_n vals 1) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 251,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -8 +7,0 @@\n-fn fit(I)->(+ S I):(if (@fits $0) (ok $0) (err \"out of range\"))\n@@ -11 +10 @@\n-fn rd([I] I)->I:(clamp (get_or $0 $1 0) -1000000000 1000000000)\n+fn rd([I] I)->I:(clamp (get_or $0 $1 0) -2000000001 2000000001)\n@@ -19 +18,10 @@\n-fn mul_clamp(I I I)->I:(clamp (smul $0 $2) -2000000000 2000000000)\n+fn mulc(I I)->I:(clamp (smul $0 $1) -2000000000 2000000000)\n+fn sq(I)->I:(clamp (smul $0 $0) -2000000000 2000000000)\n+fn pk(I I I I)->I:(if (== (band (>> $2 $3) 1) 0) $0 (@mulc $0 $1))\n+fn pw(I I)->I:\n+  (let ((r1 (@pk 1 $0 $1 0)) (p1 (@sq $0))\n+        (r2 (@pk r1 p1 $1 1)) (p2 (@sq p1))\n+        (r3 (@pk r2 p2 $1 2)) (p3 (@sq p2))\n+        (r4 (@pk r3 p3 $1 3)) (p4 (@sq p3))\n+        (r5 (@pk r4 p4 $1 4)) (p5 (@sq p4)))\n+    (@pk r5 p5 $1 5))\n@@ -27 +35 @@\n-  (@fit (fold (range 0 $1) 1 @mul_clamp $0))))))))\n+  (if (fits (@pw $0 $1)) (ok (@pw $0 $1)) (err \"out of range\"))))))))\n@@ -40,4 +48,4 @@\n-    (_ (@fit (- 0 $2))))\n-fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (+ $0 $1))\n-fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (- $0 $1))\n-fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(@fit (* $0 $1))\n+    (_ (if (fits (- 0 $2)) (ok (- 0 $2)) (err \"out of range\"))))\n+fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (+ $0 $1)) (ok (+ $0 $1)) (err \"out of range\"))\n+fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (- $0 $1)) (ok (- $0 $1)) (err \"out of range\"))\n+fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (* $0 $1)) (ok (* $0 $1)) (err \"out of range\"))\n@@ -45 +53 @@\n-  (if (!= $1 0) (@fit (@floor_div $0 $1)) (err \"division by zero\"))\n+  (if (!= $1 0) (ok (@floor_div $0 $1)) (err \"division by zero\"))\n@@ -47 +55,8 @@\n-  (if (!= $1 0) (@fit (@floor_mod $0 $1)) (err \"division by zero\"))\n+  (if (!= $1 0) (ok (@floor_mod $0 $1)) (err \"division by zero\"))\n+fn arith_v(I I I)->I:(match (@arith $0 $1 $2) ((e) 2000000001) ((v) v))\n+\n+fn keep2((* [I] [I]) I [I] [I] I I)->(* [I] [I]):\n+  (tup (if (< $1 $4) (list_push (.0 $0) (get_or $2 $1 0)) (.0 $0))\n+       (if (< $1 $5) (list_push (.1 $0) (get_or $3 $1 0)) (.1 $0)))\n+fn rebuild([I] [I] I I)->(* [I] [I]):\n+  (fold (range 0 (sadd (list_len $0) (list_len $1))) (tup (list_new I) (list_new I)) @keep2 $0 $1 $2 $3)\n@@ -51,3 +66,5 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))))\n-    (if (< n 2) (@bad $0)\n-      (tup (list_push (@take_n vals 1) (sadd (get_or vals 0 0) (get_or vals 1 0))) (@take_n (.1 $0) (ssub (list_len (.1 $0)) 1)) (.2 $0))))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n+    (if (< n need) (@bad $0)\n+      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1))))\n+            (r (@rebuild vals (.1 $0) (ssub n need) (ssub (list_len (.1 $0)) 1))))\n+        (tup (list_push (.0 r) v) (.1 r) (.2 $0)))))\n@@ -56,3 +73,3 @@\n-fn reduce_step(Mach I I B)->Mach:\n-  (if (== (.2 $0) 2) $0 (if (@wants $0 $2 $3) (@reduce_top $0) $0))\n-fn reduce_all(Mach I B)->Mach:(fold (range 0 (list_len (.1 $0))) $0 @reduce_step $1 $2)\n+fn reduce_loop(Mach I B I)->Mach ~ $3 ? (>= $3 0):\n+  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n+fn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (list_len (.1 $0)))\n@@ -90 +107 @@\n-          (if (== (list_len (.0 m)) 1) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\n+          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.11,
+   "bytes": 4507,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 12
+   },
+   "file": "--- \n+++ \n@@ -35 +35 @@\n-  (if (fits (@pw $0 $1)) (ok (@pw $0 $1)) (err \"out of range\"))))))))\n+  (if (@fits (@pw $0 $1)) (ok (@pw $0 $1)) (err \"out of range\"))))))))\n@@ -48,4 +48,4 @@\n-    (_ (if (fits (- 0 $2)) (ok (- 0 $2)) (err \"out of range\"))))\n-fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (+ $0 $1)) (ok (+ $0 $1)) (err \"out of range\"))\n-fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (- $0 $1)) (ok (- $0 $1)) (err \"out of range\"))\n-fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (fits (* $0 $1)) (ok (* $0 $1)) (err \"out of range\"))\n+    (_ (if (@fits (- 0 $2)) (ok (- 0 $2)) (err \"out of range\"))))\n+fn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (+ $0 $1)) (ok (+ $0 $1)) (err \"out of range\"))\n+fn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (- $0 $1)) (ok (- $0 $1)) (err \"out of range\"))\n+fn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (* $0 $1)) (ok (* $0 $1)) (err \"out of range\"))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_G1_const_v.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.82,
+   "bytes": 4136,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -68 +68 @@\n-      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1))))\n+      (let ((v 7)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_G2_no_rebuild.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.76,
+   "bytes": 4136,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -68,2 +68,2 @@\n-      (let ((v 7)\n-            (r (@rebuild vals (.1 $0) (ssub n need) (ssub (list_len (.1 $0)) 1))))\n+      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1))))\n+            (r (tup (list_new I) (list_new I))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_G3_both_off.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.95,
+   "bytes": 4136,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -68 +68 @@\n-      (let ((v (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1))))\n+      (let ((v 7)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -58,6 +58,5 @@\n-fn keep2((* [I] [I]) I [I] [I] I I)->(* [I] [I]):\n-  (tup (if (< $1 $4) (list_push (.0 $0) (get_or $2 $1 0)) (.0 $0))\n-       (if (< $1 $5) (list_push (.1 $0) (get_or $3 $1 0)) (.1 $0)))\n-fn rebuild([I] [I] I I)->(* [I] [I]):\n-  (fold (range 0 (sadd (list_len $0) (list_len $1))) (tup (list_new I) (list_new I)) @keep2 $0 $1 $2 $3)\n-\n+fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) (list_push $0 $2)) ((xs) xs))\n+fn oh_of([I])->I:(get_or $0 0 0)\n+fn top_op([I])->I:(if (== (@oh_of $0) 0) 40 (get_or $0 (@oh_of $0) 40))\n+fn push_op([I] I)->[I]:(let ((h1 (sadd (@oh_of $0) 1))) (@put (@put $0 h1 $1) 0 h1))\n+fn pop_op([I])->[I]:(@put $0 0 (ssub (@oh_of $0) 1))\n@@ -66 +65 @@\n-  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@otop (.1 $0))) (need (if (== c 126) 1 2)))\n+  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@top_op (.1 $0))) (need (if (== c 126) 1 2)))\n@@ -68,3 +67 @@\n-      (let ((v 7)\n-            (r (tup (list_new I) (list_new I))))\n-        (tup (list_push (.0 r) v) (.1 r) (.2 $0)))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@pop_op (.1 $0)) (.2 $0)))))\n@@ -72 +69 @@\n-  (let ((pr (@prec (@otop (.1 $0))))) (if $2 (> pr $1) (>= pr $1)))\n+  (let ((pr (@prec (@top_op (.1 $0))))) (if $2 (> pr $1) (>= pr $1)))\n@@ -75 +72 @@\n-fn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (list_len (.1 $0)))\n+fn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (@oh_of (.1 $0)))\n@@ -78 +75 @@\n-    (if (== (.2 m) 2) m (tup (.0 m) (list_push (.1 m) $1) 1)))\n+    (if (== (.2 m) 2) m (tup (.0 m) (@push_op (.1 m) $1) 1)))\n@@ -82,2 +79,2 @@\n-      (if (== (list_len (.1 m)) 0) (@bad m)\n-        (tup (.0 m) (@take_n (.1 m) (ssub (list_len (.1 m)) 1)) 0))))\n+      (if (== (@oh_of (.1 m)) 0) (@bad m)\n+        (tup (.0 m) (@pop_op (.1 m)) 0))))\n@@ -87 +84 @@\n-      (40 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 40) 1) (@bad $0)))\n+      (40 (if (== (.2 $0) 1) (tup (.0 $0) (@push_op (.1 $0) 40) 1) (@bad $0)))\n@@ -89,2 +86,2 @@\n-      (45 (if (== (.2 $0) 1) (tup (.0 $0) (list_push (.1 $0) 126) 1) (@binary $0 45)))\n-      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\n+      (45 (if (== (.2 $0) 1) (tup (.0 $0) (@push_op (.1 $0) 126) 1) (@binary $0 45)))\n+      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))))\n@@ -106,3 +103,3 @@\n-        (if (!= (list_len (.1 m)) 0) (err \"unmatched (\")\n-          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\n-fn run([Tok] {S I})->(+ S I):(@finish (fold $0 (tup (list_new I) (list_new I) 1) @apply_tok $1))\n+        (if (!= (@oh_of (.1 m)) 0) (err \"unmatched (\")\n+          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\")))))))\n+fn run([Tok] {S I})->(+ S I):(@finish (fold $0 (tup (list_new I) (list_push (list_new I) 0) 1) @apply_tok $1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -67 +67 @@\n-      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@pop_op (.1 $0)) (.2 $0)))))\n+      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@pop_op (.1 $0)) (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 467,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -87 +87 @@\n-      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1))))))\n+      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.7,
+   "bytes": 16025,
+   "codes": {
+    "E_COUNTEREXAMPLE": 8,
+    "E_TOTAL_UNPROVEN": 3
+   },
+   "file": "--- \n+++ \n@@ -104 +104 @@\n-          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\")))))))\n+          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.0,
+   "bytes": 4136,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -72 +72 @@\n-fn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (@oh_of (.1 $0)))\n+fn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (clamp (@oh_of (.1 $0)) 0 1000000000))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_L1_no_state_guard.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.99,
+   "bytes": 4129,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -71 +71 @@\n-  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n+  (if (& (> $3 0) (@wants $0 $1 $2)) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_L2_minus_fuel.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.64,
+   "bytes": 1181,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -71 +71 @@\n-  (if (& (> $3 0) (@wants $0 $1 $2)) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n+  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (- $3 1)) $0)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "scratch_L3_no_precond.bfc",
+    "scratch.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.94,
+   "bytes": 4136,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 11
+   },
+   "file": "--- \n+++ \n@@ -70,2 +70,2 @@\n-fn reduce_loop(Mach I B I)->Mach ~ $3 ? (>= $3 0):\n-  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (- $3 1)) $0)\n+fn reduce_loop(Mach I B I)->Mach ~ $3:\n+  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.68,
+   "bytes": 12673,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -70,2 +70,2 @@\n-fn reduce_loop(Mach I B I)->Mach ~ $3:\n-  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (ssub $3 1)) $0)\n+fn reduce_loop(Mach I B I)->Mach ~ $3 ? (>= $3 0):\n+  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (- $3 1)) $0)\n@@ -193 +193 @@\n-    (assert (== (@evaluate \"-a^b\" v) (ok R<S,I> -8)))\n+    (assert (== (@evaluate \"-a_1^b\" v) (ok R<S,I> -8)))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 1369,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.58,
+   "bytes": 12673,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -213,0 +214,8 @@\n+\n+test extra:(do\n+  (assert (@failed (@evaluate \"1000000000*2/2\" (map_new S I))))\n+  (assert (@failed (@evaluate \"1000000000-(-1000000000)\" (map_new S I))))\n+  (assert (== (@evaluate \"a*-1\" (map_put (map_new S I) \"a\" -7)) (ok R<S,I> 7)))\n+  (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" -1000000001))))\n+  (assert (== (@evaluate \"(0-7)%3\" (map_new S I)) (ok R<S,I> 2)))\n+  (assert (== (@evaluate \"a_b9\" (map_put (map_new S I) \"a_b9\" 0)) (ok R<S,I> 0))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1527,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.62,
+   "bytes": 12673,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.66,
+   "bytes": 12673,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 evaluate\n\nadt Tok = Num(I) | Nam(S) | Op(I) | Bad\nadt Pend = Idle | Digits(I) | Word(I)\ntype Mach = (* [I] [I] I)\n\nfn fits(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\nfn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn take_n([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep_at $0)\nfn rd([I] I)->I:(clamp (get_or $0 $1 0) -2000000001 2000000001)\nfn otop([I])->I:(get_or $0 (ssub (list_len $0) 1) 40)\nfn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\nfn cls(I)->I:(if (& (>= $0 48) (<= $0 57)) 1 (if (| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95)) 2 (case $0 (32 3) ((43 45 42 47 37 94 40 41) 4) (_ 0))))\n\nfn adjust(I I I)->B:(& (!= $2 0) (!= (< $0 0) (< $1 0)))\nfn floor_div(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (ssub (/ $0 $1) 1) (/ $0 $1)) 0)\nfn floor_mod(I I)->I ? (& (>= $0 -1000000000) (<= $0 1000000000) (>= $1 -1000000000) (<= $1 1000000000)):(if (!= $1 0) (if (@adjust $0 $1 (% $0 $1)) (sadd (% $0 $1) $1) (% $0 $1)) 0)\nfn mulc(I I)->I:(clamp (smul $0 $1) -2000000000 2000000000)\nfn sq(I)->I:(clamp (smul $0 $0) -2000000000 2000000000)\nfn pk(I I I I)->I:(if (== (band (>> $2 $3) 1) 0) $0 (@mulc $0 $1))\nfn pw(I I)->I:\n  (let ((r1 (@pk 1 $0 $1 0)) (p1 (@sq $0))\n        (r2 (@pk r1 p1 $1 1)) (p2 (@sq p1))\n        (r3 (@pk r2 p2 $1 2)) (p3 (@sq p2))\n        (r4 (@pk r3 p3 $1 3)) (p4 (@sq p3))\n        (r5 (@pk r4 p4 $1 4)) (p5 (@sq p4)))\n    (@pk r5 p5 $1 5))\nfn power(I I)->(+ S I):\n  (if (< $1 0) (err \"negative exponent\")\n  (if (== $1 0) (ok 1)\n  (if (== $0 0) (ok 0)\n  (if (== $0 1) (ok 1)\n  (if (== $0 -1) (ok (if (== (band $1 1) 0) 1 -1))\n  (if (> $1 40) (err \"out of range\")\n  (if (@fits (@pw $0 $1)) (ok (@pw $0 $1)) (err \"out of range\"))))))))\nfn arith(I I I)->(+ S I):\n  (if (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000)))\n    (@arith_ok $0 $1 $2)\n    (err \"out of range\"))\nfn arith_ok(I I I)->(+ S I) ? (& (& (>= $1 -1000000000) (<= $1 1000000000)) (& (>= $2 -1000000000) (<= $2 1000000000))):\n  (case $0\n    (43 (@add_ok $1 $2))\n    (45 (@sub_ok $1 $2))\n    (42 (@mul_ok $1 $2))\n    (47 (@div_ok $1 $2))\n    (37 (@mod_ok $1 $2))\n    (94 (@power $1 $2))\n    (_ (if (@fits (- 0 $2)) (ok (- 0 $2)) (err \"out of range\"))))\nfn add_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (+ $0 $1)) (ok (+ $0 $1)) (err \"out of range\"))\nfn sub_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (- $0 $1)) (ok (- $0 $1)) (err \"out of range\"))\nfn mul_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):(if (@fits (* $0 $1)) (ok (* $0 $1)) (err \"out of range\"))\nfn div_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n  (if (!= $1 0) (ok (@floor_div $0 $1)) (err \"division by zero\"))\nfn mod_ok(I I)->(+ S I) ? (& (& (>= $0 -1000000000) (<= $0 1000000000)) (& (>= $1 -1000000000) (<= $1 1000000000))):\n  (if (!= $1 0) (ok (@floor_mod $0 $1)) (err \"division by zero\"))\nfn arith_v(I I I)->I:(match (@arith $0 $1 $2) ((e) 2000000001) ((v) v))\n\nfn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) (list_push $0 $2)) ((xs) xs))\nfn oh_of([I])->I:(get_or $0 0 0)\nfn top_op([I])->I:(if (== (@oh_of $0) 0) 40 (get_or $0 (@oh_of $0) 40))\nfn push_op([I] I)->[I]:(let ((h1 (sadd (@oh_of $0) 1))) (@put (@put $0 h1 $1) 0 h1))\nfn pop_op([I])->[I]:(@put $0 0 (ssub (@oh_of $0) 1))\nfn bad(Mach)->Mach:(tup (.0 $0) (.1 $0) 2)\nfn reduce_top(Mach)->Mach:\n  (let ((vals (.0 $0)) (n (list_len (.0 $0))) (c (@top_op (.1 $0))) (need (if (== c 126) 1 2)))\n    (if (< n need) (@bad $0)\n      (tup (list_push (@take_n vals (ssub n need)) (@arith_v c (@rd vals (ssub n 2)) (@rd vals (ssub n 1)))) (@pop_op (.1 $0)) (.2 $0))))\nfn wants(Mach I B)->B:\n  (let ((pr (@prec (@top_op (.1 $0))))) (if $2 (> pr $1) (>= pr $1)))\nfn reduce_loop(Mach I B I)->Mach ~ $3 ? (>= $3 0):\n  (if (& (> $3 0) (& (!= (.2 $0) 2) (@wants $0 $1 $2))) (@reduce_loop (@reduce_top $0) $1 $2 (- $3 1)) $0)\nfn reduce_all(Mach I B)->Mach:(@reduce_loop $0 $1 $2 (clamp (@oh_of (.1 $0)) 0 1000000000))\nfn binary(Mach I)->Mach:\n  (let ((m (@reduce_all $0 (@prec $1) (== $1 94))))\n    (if (== (.2 m) 2) m (tup (.0 m) (@push_op (.1 m) $1) 1)))\nfn close(Mach)->Mach:\n  (let ((m (@reduce_all $0 1 false)))\n    (if (== (.2 m) 2) m\n      (if (== (@oh_of (.1 m)) 0) (@bad m)\n        (tup (.0 m) (@pop_op (.1 m)) 0))))\nfn operator(Mach I)->Mach:\n  (if (== (.2 $0) 2) $0\n    (case $1\n      (40 (if (== (.2 $0) 1) (tup (.0 $0) (@push_op (.1 $0) 40) 1) (@bad $0)))\n      (41 (if (== (.2 $0) 1) (@bad $0) (@close $0)))\n      (45 (if (== (.2 $0) 1) (tup (.0 $0) (@push_op (.1 $0) 126) 1) (@binary $0 45)))\n      (_ (if (== (.2 $0) 1) (@bad $0) (@binary $0 $1)))))\nfn push_operand(Mach I)->Mach:\n  (if (== (.2 $0) 1) (tup (list_push (.0 $0) $1) (.1 $0) 0) (@bad $0))\nfn apply_one(Mach Tok {S I})->Mach:\n  (match $1\n    ((Num v) (@push_operand $0 v))\n    ((Nam s) (match (map_get $2 s)\n      ((_) (@bad $0))\n      ((v) (if (@fits v) (@push_operand $0 v) (@bad $0)))))\n    ((Op c) (@operator $0 c))\n    (Bad (@bad $0)))\nfn apply_tok(Mach Tok {S I})->Mach:(if (== (.2 $0) 2) $0 (@apply_one $0 $1 $2))\nfn finish(Mach)->(+ S I):\n  (if (!= (.2 $0) 0) (err \"malformed formula\")\n    (let ((m (@reduce_all $0 1 false)))\n      (if (!= (.2 m) 0) (err \"malformed formula\")\n        (if (!= (@oh_of (.1 m)) 0) (err \"unmatched (\")\n          (if (& (== (list_len (.0 m)) 1) (@fits (get_or (.0 m) 0 0))) (ok (get_or (.0 m) 0 0)) (err \"malformed formula\"))))))\nfn run([Tok] {S I})->(+ S I):(@finish (fold $0 (tup (list_new I) (list_push (list_new I) 0) 1) @apply_tok $1))\n\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\nfn text(Bytes I I)->S:\n  (match (bytes_slice $0 $1 $2)\n    ((_) \"\")\n    ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn num_step(I I Bytes)->I:(clamp (sadd (smul $0 10) (ssub (@byte $2 $1) 48)) 0 1000000001)\nfn num_at(Bytes I I)->I:(fold (range $1 (ssub $2 $1)) 0 @num_step $0)\nfn num_tok(Bytes I I)->Tok:(let ((v (@num_at $0 $1 $2))) (if (> v 1000000000) Bad (Num v)))\nfn cont(Pend I)->B:\n  (match $0\n    (Idle false)\n    ((Digits s) (== $1 1))\n    ((Word s) (| (== $1 1) (== $1 2))))\nfn flush((* [Tok] Pend) Bytes I)->(* [Tok] Pend):\n  (match (.1 $0)\n    (Idle $0)\n    ((Digits s) (tup (list_push (.0 $0) (@num_tok $1 s $2)) Idle))\n    ((Word s) (tup (list_push (.0 $0) (Nam (@text $1 s $2))) Idle)))\nfn lex_step((* [Tok] Pend) I Bytes)->(* [Tok] Pend):\n  (let ((k (@cls (@byte $2 $1))))\n    (if (@cont (.1 $0) k) $0\n      (let ((f (@flush $0 $2 $1)))\n        (case k\n          (1 (tup (.0 f) (Digits $1)))\n          (2 (tup (.0 f) (Word $1)))\n          (3 f)\n          (4 (tup (list_push (.0 f) (Op (@byte $2 $1))) Idle))\n          (_ (tup (list_push (.0 f) Bad) Idle))))))\nfn tokens(Bytes)->[Tok]:\n  (let ((n (bytes_len $0)))\n    (.0 (@flush (fold (range 0 n) (tup (list_new Tok) Idle) @lex_step $0) $0 n)))\n\nfn evaluate(S {S I})->(+ S I):(@run (@tokens (str_to_bytes $0)) $1)\n\nfn failed(R<S,I>)->B:(match $0 ((e) true) ((v) false))\ntest precedence:(do\n  (assert (== (@evaluate \"1+2*3\" (map_new S I)) (ok R<S,I> 7)))\n  (assert (== (@evaluate \"(1+2)*3\" (map_new S I)) (ok R<S,I> 9)))\n  (assert (== (@evaluate \"10-4-3\" (map_new S I)) (ok R<S,I> 3)))\n  (assert (== (@evaluate \"8/2/2\" (map_new S I)) (ok R<S,I> 2)))\n  (assert (== (@evaluate \"2*3%4\" (map_new S I)) (ok R<S,I> 2)))\n  (assert (== (@evaluate \"2-3*4\" (map_new S I)) (ok R<S,I> -10)))\n  (assert (== (@evaluate \"2^3^2\" (map_new S I)) (ok R<S,I> 512)))\n  (assert (== (@evaluate \" 1 + 2 \" (map_new S I)) (ok R<S,I> 3))))\n\ntest unary:(do\n  (assert (== (@evaluate \"-2^2\" (map_new S I)) (ok R<S,I> -4)))\n  (assert (== (@evaluate \"(-2)^3\" (map_new S I)) (ok R<S,I> -8)))\n  (assert (== (@evaluate \"-(-3)\" (map_new S I)) (ok R<S,I> 3)))\n  (assert (== (@evaluate \"--3\" (map_new S I)) (ok R<S,I> 3)))\n  (assert (== (@evaluate \"2*-3\" (map_new S I)) (ok R<S,I> -6)))\n  (assert (== (@evaluate \"-7/2\" (map_new S I)) (ok R<S,I> -4)))\n  (assert (== (@evaluate \"-1000000000\" (map_new S I)) (ok R<S,I> -1000000000)))\n  (assert (@failed (@evaluate \"2^-1\" (map_new S I)))))\n\ntest division:(do\n  (assert (== (@evaluate \"7%-3\" (map_new S I)) (ok R<S,I> -2)))\n  (assert (== (@evaluate \"-7%2\" (map_new S I)) (ok R<S,I> 1)))\n  (assert (@failed (@evaluate \"1/0\" (map_new S I))))\n  (assert (@failed (@evaluate \"5%0\" (map_new S I)))))\n\ntest powers:(do\n  (assert (== (@evaluate \"0^0\" (map_new S I)) (ok R<S,I> 1)))\n  (assert (== (@evaluate \"0^100\" (map_new S I)) (ok R<S,I> 0)))\n  (assert (== (@evaluate \"1^1000000000\" (map_new S I)) (ok R<S,I> 1)))\n  (assert (== (@evaluate \"(-1)^3\" (map_new S I)) (ok R<S,I> -1)))\n  (assert (== (@evaluate \"(-1)^4\" (map_new S I)) (ok R<S,I> 1)))\n  (assert (== (@evaluate \"2^29\" (map_new S I)) (ok R<S,I> 536870912)))\n  (assert (== (@evaluate \"(-2)^29\" (map_new S I)) (ok R<S,I> -536870912)))\n  (assert (@failed (@evaluate \"2^30\" (map_new S I))))\n  (assert (@failed (@evaluate \"(-2)^30\" (map_new S I))))\n  (assert (@failed (@evaluate \"2^1000\" (map_new S I))))\n  (assert (@failed (@evaluate \"0^-1\" (map_new S I)))))\n\ntest limits:(do\n  (assert (== (@evaluate \"007+0\" (map_new S I)) (ok R<S,I> 7)))\n  (assert (== (@evaluate \"00\" (map_new S I)) (ok R<S,I> 0)))\n  (assert (== (@evaluate \"1000000000\" (map_new S I)) (ok R<S,I> 1000000000)))\n  (assert (@failed (@evaluate \"1000000001\" (map_new S I))))\n  (assert (@failed (@evaluate \"1000000000+1\" (map_new S I))))\n  (assert (@failed (@evaluate \"0000000000000000000000001000000000000\" (map_new S I)))))\n\ntest names:(let ((v (map_put (map_put (map_new S I) \"a_1\" 2) \"b\" 3)))\n  (do\n    (assert (== (@evaluate \"a_1+b\" v) (ok R<S,I> 5)))\n    (assert (== (@evaluate \"a^-b^c\" (map_put (map_put (map_put v \"c\" 5) \"a\" 3) \"b\" 0)) (ok R<S,I> 1)))\n    (assert (== (@evaluate \"-a_1^b\" v) (ok R<S,I> -8)))\n    (assert (@failed (@evaluate \"A\" v)))\n    (assert (@failed (@evaluate \"zz\" v)))\n    (assert (@failed (@evaluate \"1a\" v)))\n    (assert (== (@evaluate \"1\" (map_put (map_new S I) \"z\" 5000000000)) (ok R<S,I> 1)))\n    (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" 2000000000))))))\n\ntest malformed:(do\n  (assert (@failed (@evaluate \"\" (map_new S I))))\n  (assert (@failed (@evaluate \"()\" (map_new S I))))\n  (assert (@failed (@evaluate \"(1\" (map_new S I))))\n  (assert (@failed (@evaluate \"1)\" (map_new S I))))\n  (assert (@failed (@evaluate \"(1+2)(3)\" (map_new S I))))\n  (assert (@failed (@evaluate \"1 2\" (map_new S I))))\n  (assert (@failed (@evaluate \"+1\" (map_new S I))))\n  (assert (@failed (@evaluate \"1++2\" (map_new S I))))\n  (assert (@failed (@evaluate \"1+\" (map_new S I))))\n  (assert (@failed (@evaluate \"1.5\" (map_new S I))))\n  (assert (@failed (@evaluate \"1\\t+2\" (map_new S I))))\n  (assert (@failed (@evaluate \"1\\n\" (map_new S I))))\n  (assert (@failed (@evaluate \"1_\" (map_new S I)))))\n\ntest extra:(do\n  (assert (@failed (@evaluate \"1000000000*2/2\" (map_new S I))))\n  (assert (@failed (@evaluate \"1000000000-(-1000000000)\" (map_new S I))))\n  (assert (== (@evaluate \"a*-1\" (map_put (map_new S I) \"a\" -7)) (ok R<S,I> 7)))\n  (assert (@failed (@evaluate \"a\" (map_put (map_new S I) \"a\" -1000000001))))\n  (assert (== (@evaluate \"(0-7)%3\" (map_new S I)) (ok R<S,I> 2)))\n  (assert (== (@evaluate \"a_b9\" (map_put (map_new S I) \"a_b9\" 0)) (ok R<S,I> 0))))\n"
+}

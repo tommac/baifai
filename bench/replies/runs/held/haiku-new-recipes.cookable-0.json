@@ -1,0 +1,74 @@
+{
+ "task": "recipes.cookable",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 8,
+ "cost_usd": 0.025230230000000003,
+ "seconds": 120,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 181633,
+  "cache_write": 48976,
+  "output": 27235,
+  "thinking": 22775
+ },
+ "calls": [
+  {
+   "argv": [
+    "--help"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 2434,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 255,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,101 @@\n+!bf2 recipes\n+alias cookable = @cookable\n+\n+type Item = (* S I S)\n+type Row = (* S I)\n+type Recipe = (* I [Item])\n+\n+fn unit_ok(S)->B:(case $0 (\"g\" true) (\"kg\" true) (\"ml\" true) (\"l\" true) (\"pc\" true) (_ false))\n+fn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn lower_step([I] I Bytes)->[I]:(list_push $0 (@lower_byte (@byte $2 $1)))\n+fn lower_bytes(Bytes)->Bytes:(u8_list_to_bytes (fold (range 0 (bytes_len $0)) (list_new I) @lower_step $0))\n+fn start_step(I I Bytes)->I:(if (& (== $0 (bytes_len $2)) (!= (@byte $2 $1) 32)) $1 $0)\n+fn end_step(I I Bytes)->I:(if (!= (@byte $2 $1) 32) (sadd $1 1) $0)\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn clean(S)->S:\n+  (let ((lb (@lower_bytes (str_to_bytes $0)))\n+        (s (fold (range 0 (bytes_len lb)) (bytes_len lb) @start_step lb))\n+        (e (fold (range 0 (bytes_len lb)) 0 @end_step lb)))\n+    (if (>= s e) \"\" (@text lb s e)))\n+\n+fn item_ok(Item)->B:(& (!= (@clean (.0 $0)) \"\") (& (>= (.1 $0) 1) (unit_ok (.2 $0))))\n+fn all_items(B Item)->B:(& $0 (@item_ok $1))\n+fn items_ok([Item])->B:(fold $0 true @all_items)\n+fn recipe_ok(Recipe)->B:(& (>= (.0 $0) 1) (& (> (list_len (.1 $0)) 0) (@items_ok (.1 $0))))\n+fn book_step(B S {S Recipe})->B:(& $0 (@recipe_ok (get_or $2 $1 (tup 1 (list_new Item)))))\n+fn book_ok({S Recipe})->B:(fold (map_keys $0) true @book_step $0)\n+\n+fn tag(S)->S:(case $0 (\"kg\" \"g\") (\"g\" \"g\") (\"ml\" \"m\") (\"l\" \"m\") (_ \"p\"))\n+fn amount(Item)->I:(case (.2 $0) (\"kg\" (smul (.1 $0) 1000)) (\"l\" (smul (.1 $0) 1000)) (_ (.1 $0)))\n+fn key(Item)->S:(str_concat (@tag (.2 $0)) (@clean (.0 $0)))\n+fn add_item({S I} Item)->{S I}:(let ((k (@key $1))) (map_put $0 k (sadd (get_or $0 k 0) (@amount $1))))\n+fn merge([Item])->{S I}:(fold $0 (map_new S I) @add_item)\n+\n+fn bound(I I I)->I:(sdiv_or (smul $0 $1) $2 0)\n+fn limit_step(I S {S I} {S I} I)->I:\n+  (let ((b (@bound (get_or $3 $1 0) $4 (get_or $2 $1 1))))\n+    (sel (< b $0) b $0))\n+fn limit_of({S I} Recipe)->I:\n+  (let ((rm (@merge (.1 $1))))\n+    (fold (map_keys rm) 9223372036854775807 @limit_step rm $0 (.0 $1)))\n+\n+fn row_step([Row] S {S Recipe} {S I})->[Row]:\n+  (let ((n (@limit_of $3 (get_or $2 $1 (tup 1 (list_new Item))))))\n+    (if (> n 0) (list_push $0 (tup $1 n)) $0))\n+\n+fn cmp_step(I I Bytes Bytes)->I:\n+  (if (!= $0 0) $0\n+    (let ((x (@byte $2 $1)) (y (@byte $3 $1)))\n+      (if (< x y) 1 (if (> x y) 2 0))))\n+fn shorter(I I)->I:(if (< $0 $1) $0 $1)\n+fn title_before(S S)->B:\n+  (let ((a (str_to_bytes $0))\n+        (b (str_to_bytes $1))\n+        (r (fold (range 0 (@shorter (bytes_len a) (bytes_len b))) 0 @cmp_step a b)))\n+    (if (== r 0) (< (bytes_len a) (bytes_len b)) (== r 1)))\n+fn before(Row Row)->B:(if (!= (.1 $0) (.1 $1)) (> (.1 $0) (.1 $1)) (@title_before (.0 $0) (.0 $1)))\n+\n+fn put_step((* [Row] B) Row Row)->(* [Row] B):\n+  (if (& (! (.1 $0)) (@before $2 $1))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn put([Row] Row)->[Row]:\n+  (let ((r (fold $0 (tup (list_new Row) false) @put_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn sort_rows([Row])->[Row]:(fold $0 (list_new Row) @put)\n+\n+fn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n+  (if (& (@book_ok $0) (@items_ok $1))\n+    (ok (@sort_rows (fold (map_keys $0) (list_new Row) @row_step $0 (@merge $1))))\n+    (err \"invalid input\"))\n+\n+test basic:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 2 (list Item (tup \" Flour \" 500 \"g\") (tup \"eggs\" 2 \"pc\")))))\n+                 (p (list Item (tup \"flour\" 1 \"kg\") (tup \"eggs\" 3 \"pc\"))))\n+  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"cake\" 3))))))\n+test missing_pantry:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 2 (list Item (tup \"flour\" 500 \"g\")))))\n+                          (p (list Item (tup \"eggs\" 3 \"pc\"))))\n+  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list_new Row)))))\n+test order:(let ((b (map_put (map_put (map_put (map_put (map_new S Recipe)\n+                       \"b\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n+                       \"a\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n+                       \"ab\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n+                       \"z\" (tup 1 (list Item (tup \"y\" 1 \"pc\")))))\n+                 (p (list Item (tup \"x\" 2 \"pc\") (tup \"y\" 5 \"pc\"))))\n+  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"z\" 5) (tup \"a\" 2) (tup \"ab\" 2) (tup \"b\" 2))))))\n+test merged_units:(let ((b (map_put (map_new S Recipe) \"soup\" (tup 3 (list Item (tup \"Milk\" 1 \"l\") (tup \" milk \" 500 \"ml\")))))\n+                        (p (list Item (tup \"MILK\" 1 \"l\"))))\n+  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"soup\" 2))))))\n+test ceiling:(let ((b (map_put (map_new S Recipe) \"bread\" (tup 4 (list Item (tup \"flour\" 3 \"g\")))))\n+                   (p (list Item (tup \"flour\" 2 \"g\"))))\n+  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"bread\" 2))))))\n+test empty_book:(assert (== (@cookable (map_new S Recipe) (list_new Item)) (ok (+ S [(* S I)]) (list_new Row))))\n+test bad_unit:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 1 (list Item (tup \"egg\" 1 \"pc\")))))\n+                    (p (list Item (tup \"egg\" 1 \"oz\"))))\n+  (assert (== (@cookable b p) (err (+ S [(* S I)]) \"invalid input\"))))\n+test bad_servings:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 0 (list Item (tup \"egg\" 1 \"pc\"))))))\n+  (assert (== (@cookable b (list_new Item)) (err (+ S [(* S I)]) \"invalid input\"))))\n+test no_items:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 1 (list_new Item)))))\n+  (assert (== (@cookable b (list_new Item)) (err (+ S [(* S I)]) \"invalid input\"))))\n+test blank_name:(let ((p (list Item (tup \"   \" 1 \"pc\"))))\n+  (assert (== (@cookable (map_new S Recipe) p) (err (+ S [(* S I)]) \"invalid input\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.18,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -22 +22 @@\n-fn item_ok(Item)->B:(& (!= (@clean (.0 $0)) \"\") (& (>= (.1 $0) 1) (unit_ok (.2 $0))))\n+fn item_ok(Item)->B:(& (!= (@clean (.0 $0)) \"\") (& (>= (.1 $0) 1) (@unit_ok (.2 $0))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 1844,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 recipes\nalias cookable = @cookable\n\ntype Item = (* S I S)\ntype Row = (* S I)\ntype Recipe = (* I [Item])\n\nfn unit_ok(S)->B:(case $0 (\"g\" true) (\"kg\" true) (\"ml\" true) (\"l\" true) (\"pc\" true) (_ false))\nfn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn lower_step([I] I Bytes)->[I]:(list_push $0 (@lower_byte (@byte $2 $1)))\nfn lower_bytes(Bytes)->Bytes:(u8_list_to_bytes (fold (range 0 (bytes_len $0)) (list_new I) @lower_step $0))\nfn start_step(I I Bytes)->I:(if (& (== $0 (bytes_len $2)) (!= (@byte $2 $1) 32)) $1 $0)\nfn end_step(I I Bytes)->I:(if (!= (@byte $2 $1) 32) (sadd $1 1) $0)\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn clean(S)->S:\n  (let ((lb (@lower_bytes (str_to_bytes $0)))\n        (s (fold (range 0 (bytes_len lb)) (bytes_len lb) @start_step lb))\n        (e (fold (range 0 (bytes_len lb)) 0 @end_step lb)))\n    (if (>= s e) \"\" (@text lb s e)))\n\nfn item_ok(Item)->B:(& (!= (@clean (.0 $0)) \"\") (& (>= (.1 $0) 1) (@unit_ok (.2 $0))))\nfn all_items(B Item)->B:(& $0 (@item_ok $1))\nfn items_ok([Item])->B:(fold $0 true @all_items)\nfn recipe_ok(Recipe)->B:(& (>= (.0 $0) 1) (& (> (list_len (.1 $0)) 0) (@items_ok (.1 $0))))\nfn book_step(B S {S Recipe})->B:(& $0 (@recipe_ok (get_or $2 $1 (tup 1 (list_new Item)))))\nfn book_ok({S Recipe})->B:(fold (map_keys $0) true @book_step $0)\n\nfn tag(S)->S:(case $0 (\"kg\" \"g\") (\"g\" \"g\") (\"ml\" \"m\") (\"l\" \"m\") (_ \"p\"))\nfn amount(Item)->I:(case (.2 $0) (\"kg\" (smul (.1 $0) 1000)) (\"l\" (smul (.1 $0) 1000)) (_ (.1 $0)))\nfn key(Item)->S:(str_concat (@tag (.2 $0)) (@clean (.0 $0)))\nfn add_item({S I} Item)->{S I}:(let ((k (@key $1))) (map_put $0 k (sadd (get_or $0 k 0) (@amount $1))))\nfn merge([Item])->{S I}:(fold $0 (map_new S I) @add_item)\n\nfn bound(I I I)->I:(sdiv_or (smul $0 $1) $2 0)\nfn limit_step(I S {S I} {S I} I)->I:\n  (let ((b (@bound (get_or $3 $1 0) $4 (get_or $2 $1 1))))\n    (sel (< b $0) b $0))\nfn limit_of({S I} Recipe)->I:\n  (let ((rm (@merge (.1 $1))))\n    (fold (map_keys rm) 9223372036854775807 @limit_step rm $0 (.0 $1)))\n\nfn row_step([Row] S {S Recipe} {S I})->[Row]:\n  (let ((n (@limit_of $3 (get_or $2 $1 (tup 1 (list_new Item))))))\n    (if (> n 0) (list_push $0 (tup $1 n)) $0))\n\nfn cmp_step(I I Bytes Bytes)->I:\n  (if (!= $0 0) $0\n    (let ((x (@byte $2 $1)) (y (@byte $3 $1)))\n      (if (< x y) 1 (if (> x y) 2 0))))\nfn shorter(I I)->I:(if (< $0 $1) $0 $1)\nfn title_before(S S)->B:\n  (let ((a (str_to_bytes $0))\n        (b (str_to_bytes $1))\n        (r (fold (range 0 (@shorter (bytes_len a) (bytes_len b))) 0 @cmp_step a b)))\n    (if (== r 0) (< (bytes_len a) (bytes_len b)) (== r 1)))\nfn before(Row Row)->B:(if (!= (.1 $0) (.1 $1)) (> (.1 $0) (.1 $1)) (@title_before (.0 $0) (.0 $1)))\n\nfn put_step((* [Row] B) Row Row)->(* [Row] B):\n  (if (& (! (.1 $0)) (@before $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn put([Row] Row)->[Row]:\n  (let ((r (fold $0 (tup (list_new Row) false) @put_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort_rows([Row])->[Row]:(fold $0 (list_new Row) @put)\n\nfn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n  (if (& (@book_ok $0) (@items_ok $1))\n    (ok (@sort_rows (fold (map_keys $0) (list_new Row) @row_step $0 (@merge $1))))\n    (err \"invalid input\"))\n\ntest basic:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 2 (list Item (tup \" Flour \" 500 \"g\") (tup \"eggs\" 2 \"pc\")))))\n                 (p (list Item (tup \"flour\" 1 \"kg\") (tup \"eggs\" 3 \"pc\"))))\n  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"cake\" 3))))))\ntest missing_pantry:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 2 (list Item (tup \"flour\" 500 \"g\")))))\n                          (p (list Item (tup \"eggs\" 3 \"pc\"))))\n  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list_new Row)))))\ntest order:(let ((b (map_put (map_put (map_put (map_put (map_new S Recipe)\n                       \"b\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n                       \"a\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n                       \"ab\" (tup 1 (list Item (tup \"x\" 1 \"pc\"))))\n                       \"z\" (tup 1 (list Item (tup \"y\" 1 \"pc\")))))\n                 (p (list Item (tup \"x\" 2 \"pc\") (tup \"y\" 5 \"pc\"))))\n  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"z\" 5) (tup \"a\" 2) (tup \"ab\" 2) (tup \"b\" 2))))))\ntest merged_units:(let ((b (map_put (map_new S Recipe) \"soup\" (tup 3 (list Item (tup \"Milk\" 1 \"l\") (tup \" milk \" 500 \"ml\")))))\n                        (p (list Item (tup \"MILK\" 1 \"l\"))))\n  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"soup\" 2))))))\ntest ceiling:(let ((b (map_put (map_new S Recipe) \"bread\" (tup 4 (list Item (tup \"flour\" 3 \"g\")))))\n                   (p (list Item (tup \"flour\" 2 \"g\"))))\n  (assert (== (@cookable b p) (ok (+ S [(* S I)]) (list Row (tup \"bread\" 2))))))\ntest empty_book:(assert (== (@cookable (map_new S Recipe) (list_new Item)) (ok (+ S [(* S I)]) (list_new Row))))\ntest bad_unit:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 1 (list Item (tup \"egg\" 1 \"pc\")))))\n                    (p (list Item (tup \"egg\" 1 \"oz\"))))\n  (assert (== (@cookable b p) (err (+ S [(* S I)]) \"invalid input\"))))\ntest bad_servings:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 0 (list Item (tup \"egg\" 1 \"pc\"))))))\n  (assert (== (@cookable b (list_new Item)) (err (+ S [(* S I)]) \"invalid input\"))))\ntest no_items:(let ((b (map_put (map_new S Recipe) \"cake\" (tup 1 (list_new Item)))))\n  (assert (== (@cookable b (list_new Item)) (err (+ S [(* S I)]) \"invalid input\"))))\ntest blank_name:(let ((p (list Item (tup \"   \" 1 \"pc\"))))\n  (assert (== (@cookable (map_new S Recipe) p) (err (+ S [(* S I)]) \"invalid input\"))))\n"
+}

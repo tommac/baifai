@@ -1,0 +1,80 @@
+{
+ "task": "parking.log",
+ "model": "opus",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 6,
+ "cost_usd": 0.3794826,
+ "seconds": 54,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 89513,
+  "cache_write": 30440,
+  "output": 5901,
+  "thinking": 1798
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 455,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,110 @@\n+!bf2 garage_log\n+type Tar = (* I I)\n+type Ev = (* I S S)\n+type Car = (* I I)                        ; level index, entry time\n+type St = (* [I] {S (* I I)} [S])         ; free places per level, cars inside, log\n+type R = (+ S [S])\n+\n+fn tar_step((* B I) Tar)->(* B I):\n+  (tup (& (.0 $0) (if (== (.1 $0) -1) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (<= (.0 $1) 1439) (>= (.1 $1) 0)) (.0 $1))\n+fn tar_ok([Tar])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tar_step)))\n+fn nonneg(B I)->B:(& $0 (>= $1 0))\n+fn lev_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @nonneg))\n+fn ch_ok(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\n+fn plate_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @ch_ok))\n+fn ev_step((* B I) Ev)->(* B I):\n+  (tup (& (.0 $0) (>= (.0 $1) (.1 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))) (.0 $1))\n+fn ev_ok([Ev])->B:(.0 (fold $0 (tup true 0) @ev_step))\n+\n+fn price_step(I Tar I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn minute(I I)->I:(smod_or (sadd (smod_or $0 1440 0) (smul $1 60)) 1440 0)\n+fn block(BigInt I I [Tar])->BigInt:(bi+ $0 (bi (fold $3 0 @price_step (@minute $1 $2))))\n+; the first $0 blocks of a period, capped\n+fn period(I I [Tar] I)->BigInt:\n+  (let ((s (fold (range 0 $0) (bi 0) @block $1 $2)))\n+    (if (& (> $3 0) (bi> s (bi $3))) (bi $3) s))\n+fn blocks(I)->I:(sadd (sdiv_or $0 60 0) (if (> (smod_or $0 60 0) 0) 1 0))\n+; all full periods cost the same: 24 blocks are a whole day\n+fn fee_n(I I [Tar] I)->BigInt:\n+  (bi+ (bi* (bi (sdiv_or $0 24 0)) (@period 24 $1 $2 $3)) (@period (smod_or $0 24 0) $1 $2 $3))\n+fn fee_d(I I [Tar] I)->BigInt:(if (<= $0 15) (bi 0) (@fee_n (@blocks $0) $1 $2 $3))\n+fn fee(I I [Tar] I)->BigInt:(@fee_d (ssub $1 $0) $0 $2 $3)\n+\n+fn free_step(I I [I])->I:(if (& (== $0 -1) (> (get_or $2 $1 0) 0)) $1 $0)\n+fn free([I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\n+fn bump([I] I I)->[I]:(match (list_set $0 $1 (sadd (get_or $0 $1 0) $2)) ((_) $0) ((l) l))\n+fn say(St S S)->St:(tup (.0 $0) (.1 $0) (list_push (.2 $0) (str_concat $1 $2)))\n+fn enter(St I S I)->St:\n+  (if (== $3 -1) (@say $0 $2 \" REFUSED\")\n+    (let ((f (@bump (.0 $0) $3 -1)))\n+      (@say (tup f (map_put (.1 $0) $2 (tup $3 $1)) (.2 $0)) $2\n+        (str_concat \" L\" (str_concat (i64_to_str (sadd $3 1)) (if (== (get_or f $3 0) 0) \" FULL\" \"\"))))))\n+fn leave(St I S Car [Tar] I)->St:\n+  (@say (tup (@bump (.0 $0) (.0 $3) 1) (map_del (.1 $0) $2) (.2 $0)) $2\n+    (str_concat \" PAID \" (bi_to_str (@fee (.1 $3) $1 $4 $5))))\n+fn step(St Ev [Tar] I)->St:\n+  (let ((p (.2 $1)) (in (== (.1 $1) \"in\")))\n+    (match (map_get (.1 $0) p)\n+      ((_) (if in (@enter $0 (.0 $1) p (@free (.0 $0))) (@say $0 p \" UNKNOWN\")))\n+      ((c) (if in (@say $0 p \" DUPLICATE\") (@leave $0 (.0 $1) p c $2 $3))))))\n+\n+fn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n+  (if (! (@tar_ok $1)) (err \"bad tariffs\")\n+    (if (< $2 0) (err \"negative cap\")\n+      (if (! (@lev_ok $0)) (err \"bad levels\")\n+        (if (! (@ev_ok $3)) (err \"bad event\")\n+          (ok (.2 (fold $3 (tup $0 (map_new S Car) (list_new S)) @step $1 $2)))))))\n+\n+fn bad(R)->B:(match $0 ((_) true) ((_) false))\n+fn t3()->[Tar]:(list Tar (tup 0 2) (tup 480 5) (tup 1200 3))\n+fn stay(I I [Tar] I)->R:(@log (list I 2) $2 $3 (list Ev (tup $0 \"in\" \"A\") (tup $1 \"out\" \"A\")))\n+fn paid(S)->R:(ok (list S \"A L1\" (str_concat \"A PAID \" $0)))\n+fn one(I S S)->B:(@bad (@log (list I 1) (@t3) 0 (list Ev (tup $0 $1 $2))))\n+fn tbad([Tar])->B:(@bad (@log (list I 1) $0 0 (list_new Ev)))\n+\n+test fees:(do\n+  (assert (== (@stay 470 591 (@t3) 0) (@paid \"12\")))\n+  (assert (== (@stay 470 590 (@t3) 0) (@paid \"7\")))\n+  (assert (== (@stay 470 485 (@t3) 0) (@paid \"0\")))\n+  (assert (== (@stay 470 486 (@t3) 0) (@paid \"2\")))\n+  (assert (== (@stay 480 496 (@t3) 0) (@paid \"5\")))\n+  (assert (== (@stay 1430 1500 (@t3) 0) (@paid \"5\")))\n+  (assert (== (@stay 0 1440 (@t3) 0) (@paid \"88\")))\n+  (assert (== (@stay 0 1441 (@t3) 0) (@paid \"90\")))\n+  (assert (== (@stay 0 1441 (@t3) 50) (@paid \"52\")))\n+  (assert (== (@stay 0 2881 (@t3) 50) (@paid \"102\")))\n+  (assert (== (@stay 0 1440 (@t3) 88) (@paid \"88\"))))\n+test huge:(do\n+  (assert (== (@stay 0 120 (list Tar (tup 0 9223372036854775807)) 0) (@paid \"18446744073709551614\")))\n+  (assert (== (@stay 0 9223372036854775807 (list Tar (tup 0 1)) 0) (@paid \"153722867280912931\"))))\n+test rules:(do\n+  (assert (== (@log (list I 0 2 1) (@t3) 0 (list Ev\n+      (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 1 \"in\" \"B\") (tup 2 \"in\" \"C\") (tup 3 \"in\" \"D\") (tup 3 \"in\" \"B\")\n+      (tup 4 \"out\" \"D\") (tup 60 \"out\" \"A\") (tup 60 \"in\" \"D9\") (tup 61 \"out\" \"C\") (tup 62 \"in\" \"A\") (tup 90 \"out\" \"A\")))\n+    (ok R (list S \"A L2\" \"A DUPLICATE\" \"B L2 FULL\" \"C L3 FULL\" \"D REFUSED\" \"B DUPLICATE\"\n+      \"D UNKNOWN\" \"A PAID 2\" \"D9 L2 FULL\" \"C PAID 2\" \"A L3 FULL\" \"A PAID 2\"))))\n+  (assert (== (@log (list I 0) (@t3) 0 (list Ev (tup 0 \"in\" \"A\"))) (ok R (list S \"A REFUSED\"))))\n+  (assert (== (@log (list I 1) (@t3) 0 (list_new Ev)) (ok R (list_new S)))))\n+test failures:(do\n+  (assert (@tbad (list_new Tar)))\n+  (assert (@tbad (list Tar (tup 1 2))))\n+  (assert (@tbad (list Tar (tup -1 2) (tup 0 2))))\n+  (assert (@tbad (list Tar (tup 0 2) (tup 0 3))))\n+  (assert (@tbad (list Tar (tup 0 2) (tup 9 3) (tup 8 3))))\n+  (assert (@tbad (list Tar (tup 0 2) (tup 1440 3))))\n+  (assert (! (@tbad (list Tar (tup 0 0) (tup 1439 3)))))\n+  (assert (@tbad (list Tar (tup 0 -1))))\n+  (assert (@bad (@log (list I 1) (@t3) -1 (list_new Ev))))\n+  (assert (@bad (@log (list_new I) (@t3) 0 (list_new Ev))))\n+  (assert (@bad (@log (list I 1 -1) (@t3) 0 (list_new Ev))))\n+  (assert (@one -1 \"in\" \"A\"))\n+  (assert (@one 0 \"IN\" \"A\"))\n+  (assert (@one 0 \"in\" \"\"))\n+  (assert (@one 0 \"in\" \"a\"))\n+  (assert (@one 0 \"in\" \"A B\"))\n+  (assert (@one 0 \"out\" \"A@\"))\n+  (assert (@one 0 \"out\" \"A[\"))\n+  (assert (@one 0 \"out\" \"/\"))\n+  (assert (@one 0 \"out\" \":\"))\n+  (assert (! (@one 0 \"out\" \"AZ09\")))\n+  (assert (@bad (@stay 5 4 (@t3) 0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.67,
+   "bytes": 3439,
+   "codes": {
+    "E_TEST_ASSERT": 2
+   },
+   "file": "--- \n+++ \n@@ -49 +49 @@\n-      ((c) (if in (@say $0 p \" DUPLICATE\") (@leave $0 (.0 $1) p c $2 $3))))))\n+      ((c) (if in (@say $0 p \" DUPLICATE\") (@leave $0 (.0 $1) p c $2 $3)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.62,
+   "bytes": 16926,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -21 +21 @@\n-fn block(BigInt I I [Tar])->BigInt:(bi+ $0 (bi (fold $3 0 @price_step (@minute $1 $2))))\n+fn block(BigInt I I [Tar])->BigInt:(bi+ $0 (bi (fold $3 0 @price_step (@minute $2 $1))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 2.44,
+   "bytes": 12996,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 garage_log\ntype Tar = (* I I)\ntype Ev = (* I S S)\ntype Car = (* I I)                        ; level index, entry time\ntype St = (* [I] {S (* I I)} [S])         ; free places per level, cars inside, log\ntype R = (+ S [S])\n\nfn tar_step((* B I) Tar)->(* B I):\n  (tup (& (.0 $0) (if (== (.1 $0) -1) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (<= (.0 $1) 1439) (>= (.1 $1) 0)) (.0 $1))\nfn tar_ok([Tar])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tar_step)))\nfn nonneg(B I)->B:(& $0 (>= $1 0))\nfn lev_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @nonneg))\nfn ch_ok(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\nfn plate_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @ch_ok))\nfn ev_step((* B I) Ev)->(* B I):\n  (tup (& (.0 $0) (>= (.0 $1) (.1 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))) (.0 $1))\nfn ev_ok([Ev])->B:(.0 (fold $0 (tup true 0) @ev_step))\n\nfn price_step(I Tar I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn minute(I I)->I:(smod_or (sadd (smod_or $0 1440 0) (smul $1 60)) 1440 0)\nfn block(BigInt I I [Tar])->BigInt:(bi+ $0 (bi (fold $3 0 @price_step (@minute $2 $1))))\n; the first $0 blocks of a period, capped\nfn period(I I [Tar] I)->BigInt:\n  (let ((s (fold (range 0 $0) (bi 0) @block $1 $2)))\n    (if (& (> $3 0) (bi> s (bi $3))) (bi $3) s))\nfn blocks(I)->I:(sadd (sdiv_or $0 60 0) (if (> (smod_or $0 60 0) 0) 1 0))\n; all full periods cost the same: 24 blocks are a whole day\nfn fee_n(I I [Tar] I)->BigInt:\n  (bi+ (bi* (bi (sdiv_or $0 24 0)) (@period 24 $1 $2 $3)) (@period (smod_or $0 24 0) $1 $2 $3))\nfn fee_d(I I [Tar] I)->BigInt:(if (<= $0 15) (bi 0) (@fee_n (@blocks $0) $1 $2 $3))\nfn fee(I I [Tar] I)->BigInt:(@fee_d (ssub $1 $0) $0 $2 $3)\n\nfn free_step(I I [I])->I:(if (& (== $0 -1) (> (get_or $2 $1 0) 0)) $1 $0)\nfn free([I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\nfn bump([I] I I)->[I]:(match (list_set $0 $1 (sadd (get_or $0 $1 0) $2)) ((_) $0) ((l) l))\nfn say(St S S)->St:(tup (.0 $0) (.1 $0) (list_push (.2 $0) (str_concat $1 $2)))\nfn enter(St I S I)->St:\n  (if (== $3 -1) (@say $0 $2 \" REFUSED\")\n    (let ((f (@bump (.0 $0) $3 -1)))\n      (@say (tup f (map_put (.1 $0) $2 (tup $3 $1)) (.2 $0)) $2\n        (str_concat \" L\" (str_concat (i64_to_str (sadd $3 1)) (if (== (get_or f $3 0) 0) \" FULL\" \"\"))))))\nfn leave(St I S Car [Tar] I)->St:\n  (@say (tup (@bump (.0 $0) (.0 $3) 1) (map_del (.1 $0) $2) (.2 $0)) $2\n    (str_concat \" PAID \" (bi_to_str (@fee (.1 $3) $1 $4 $5))))\nfn step(St Ev [Tar] I)->St:\n  (let ((p (.2 $1)) (in (== (.1 $1) \"in\")))\n    (match (map_get (.1 $0) p)\n      ((_) (if in (@enter $0 (.0 $1) p (@free (.0 $0))) (@say $0 p \" UNKNOWN\")))\n      ((c) (if in (@say $0 p \" DUPLICATE\") (@leave $0 (.0 $1) p c $2 $3)))))\n\nfn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n  (if (! (@tar_ok $1)) (err \"bad tariffs\")\n    (if (< $2 0) (err \"negative cap\")\n      (if (! (@lev_ok $0)) (err \"bad levels\")\n        (if (! (@ev_ok $3)) (err \"bad event\")\n          (ok (.2 (fold $3 (tup $0 (map_new S Car) (list_new S)) @step $1 $2)))))))\n\nfn bad(R)->B:(match $0 ((_) true) ((_) false))\nfn t3()->[Tar]:(list Tar (tup 0 2) (tup 480 5) (tup 1200 3))\nfn stay(I I [Tar] I)->R:(@log (list I 2) $2 $3 (list Ev (tup $0 \"in\" \"A\") (tup $1 \"out\" \"A\")))\nfn paid(S)->R:(ok (list S \"A L1\" (str_concat \"A PAID \" $0)))\nfn one(I S S)->B:(@bad (@log (list I 1) (@t3) 0 (list Ev (tup $0 $1 $2))))\nfn tbad([Tar])->B:(@bad (@log (list I 1) $0 0 (list_new Ev)))\n\ntest fees:(do\n  (assert (== (@stay 470 591 (@t3) 0) (@paid \"12\")))\n  (assert (== (@stay 470 590 (@t3) 0) (@paid \"7\")))\n  (assert (== (@stay 470 485 (@t3) 0) (@paid \"0\")))\n  (assert (== (@stay 470 486 (@t3) 0) (@paid \"2\")))\n  (assert (== (@stay 480 496 (@t3) 0) (@paid \"5\")))\n  (assert (== (@stay 1430 1500 (@t3) 0) (@paid \"5\")))\n  (assert (== (@stay 0 1440 (@t3) 0) (@paid \"88\")))\n  (assert (== (@stay 0 1441 (@t3) 0) (@paid \"90\")))\n  (assert (== (@stay 0 1441 (@t3) 50) (@paid \"52\")))\n  (assert (== (@stay 0 2881 (@t3) 50) (@paid \"102\")))\n  (assert (== (@stay 0 1440 (@t3) 88) (@paid \"88\"))))\ntest huge:(do\n  (assert (== (@stay 0 120 (list Tar (tup 0 9223372036854775807)) 0) (@paid \"18446744073709551614\")))\n  (assert (== (@stay 0 9223372036854775807 (list Tar (tup 0 1)) 0) (@paid \"153722867280912931\"))))\ntest rules:(do\n  (assert (== (@log (list I 0 2 1) (@t3) 0 (list Ev\n      (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 1 \"in\" \"B\") (tup 2 \"in\" \"C\") (tup 3 \"in\" \"D\") (tup 3 \"in\" \"B\")\n      (tup 4 \"out\" \"D\") (tup 60 \"out\" \"A\") (tup 60 \"in\" \"D9\") (tup 61 \"out\" \"C\") (tup 62 \"in\" \"A\") (tup 90 \"out\" \"A\")))\n    (ok R (list S \"A L2\" \"A DUPLICATE\" \"B L2 FULL\" \"C L3 FULL\" \"D REFUSED\" \"B DUPLICATE\"\n      \"D UNKNOWN\" \"A PAID 2\" \"D9 L2 FULL\" \"C PAID 2\" \"A L3 FULL\" \"A PAID 2\"))))\n  (assert (== (@log (list I 0) (@t3) 0 (list Ev (tup 0 \"in\" \"A\"))) (ok R (list S \"A REFUSED\"))))\n  (assert (== (@log (list I 1) (@t3) 0 (list_new Ev)) (ok R (list_new S)))))\ntest failures:(do\n  (assert (@tbad (list_new Tar)))\n  (assert (@tbad (list Tar (tup 1 2))))\n  (assert (@tbad (list Tar (tup -1 2) (tup 0 2))))\n  (assert (@tbad (list Tar (tup 0 2) (tup 0 3))))\n  (assert (@tbad (list Tar (tup 0 2) (tup 9 3) (tup 8 3))))\n  (assert (@tbad (list Tar (tup 0 2) (tup 1440 3))))\n  (assert (! (@tbad (list Tar (tup 0 0) (tup 1439 3)))))\n  (assert (@tbad (list Tar (tup 0 -1))))\n  (assert (@bad (@log (list I 1) (@t3) -1 (list_new Ev))))\n  (assert (@bad (@log (list_new I) (@t3) 0 (list_new Ev))))\n  (assert (@bad (@log (list I 1 -1) (@t3) 0 (list_new Ev))))\n  (assert (@one -1 \"in\" \"A\"))\n  (assert (@one 0 \"IN\" \"A\"))\n  (assert (@one 0 \"in\" \"\"))\n  (assert (@one 0 \"in\" \"a\"))\n  (assert (@one 0 \"in\" \"A B\"))\n  (assert (@one 0 \"out\" \"A@\"))\n  (assert (@one 0 \"out\" \"A[\"))\n  (assert (@one 0 \"out\" \"/\"))\n  (assert (@one 0 \"out\" \":\"))\n  (assert (! (@one 0 \"out\" \"AZ09\")))\n  (assert (@bad (@stay 5 4 (@t3) 0))))\n"
+}

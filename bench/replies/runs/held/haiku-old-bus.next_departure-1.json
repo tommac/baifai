@@ -1,0 +1,140 @@
+{
+ "task": "bus.next_departure",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 21,
+ "cost_usd": 0.04763721,
+ "seconds": 215,
+ "reply": "accepted",
+ "usage": {
+  "input": 42,
+  "cache_read": 1104221,
+  "cache_write": 70939,
+  "output": 44806,
+  "thinking": 30348
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 353,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,125 @@\n+!bf2 next_departure\n+\n+; byte $1 of $0, or $2 when there is none\n+fn byte_or(Bytes I I)->I:(match (byte_at $0 $1) ((_) $2) ((c) c))\n+; ASCII digit at position $1 of $0 as 0-9, or -1\n+fn digit(Bytes I)->I:\n+  (let ((c (byte_or $0 $1 0)))\n+    (if (& (>= c 48) (<= c 57)) (ssub c 48) -1))\n+; minutes of an \"HH:MM\" text, or -1 if malformed\n+fn tm_val(S)->I:\n+  (let ((b (str_to_bytes $0))\n+        (h (sadd (smul (digit b 0) 10) (digit b 1)))\n+        (m (sadd (smul (digit b 3) 10) (digit b 4))))\n+    (if (& (== (bytes_len b) 5) (== (byte_or b 2 0) 58)\n+           (>= (digit b 0) 0) (>= (digit b 1) 0) (>= (digit b 3) 0) (>= (digit b 4) 0)\n+           (<= h 23) (<= m 59))\n+      (sadd (smul h 60) m) -1))\n+\n+fn two(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\n+; \"HH:MM\" of minutes $0; hours never wrap\n+fn hhmm(I)->S:(str_concat (two (/ $0 60)) (str_concat \":\" (two (% $0 60))))\n+\n+fn legsum(I I [I])->I:(sadd $0 (get_or $2 $1 0))\n+; minutes at stop $2 of a trip starting at $0 on legs $1\n+fn sched(I [I] I)->I:(sadd $0 (fold (range 0 $2) 0 @legsum $1))\n+; lateness at stop $1 of a trip $0 minutes late at stop 0\n+fn late(I I)->I:(if (> (ssub $0 $1) 0) (ssub $0 $1) 0)\n+\n+; $0 is (actual minutes, trip index) of the best trip so far, actual -1 if none\n+fn trip_step((* I I) I [I] [S] {S I} I I)->(* I I):\n+  (let ((s (get_or $3 $1 \"\"))\n+        (d (get_or $4 s 0))\n+        (a (sadd (sched (tm_val s) $2 $5) (late d $5))))\n+    (if (& (!= d -1) (>= a $6) (| (< (.0 $0) 0) (< a (.0 $0))))\n+      (tup a $1)\n+      $0))\n+fn best([I] [S] {S I} I I)->(* I I):\n+  (fold (range 0 (list_len $1)) (tup -1 -1) @trip_step $0 $1 $2 $3 $4)\n+\n+fn eq_step(I S S)->I:(if (== $1 $2) (sadd $0 1) $0)\n+fn count_eq([S] S)->I:(fold $0 0 @eq_step $1)\n+fn stop_step(B S [S])->B:(& $0 (!= $1 \"\") (== (count_eq $2 $1) 1))\n+fn leg_step(B I)->B:(& $0 (>= $1 1))\n+fn start_step((* B I) S)->(* B I):\n+  (let ((v (tm_val $1)))\n+    (tup (& (.0 $0) (> v (.1 $0))) v))\n+fn delay_step(B S [S] {S I})->B:\n+  (& $0 (>= (count_eq $2 $1) 1) (>= (get_or $3 $1 0) -1))\n+\n+fn check_line([S] [I] [S] {S I})->R<S,U>:\n+  (if (& (>= (list_len $0) 2)\n+         (fold $0 true @stop_step $0)\n+         (== (list_len $1) (ssub (list_len $0) 1))\n+         (fold $1 true @leg_step)\n+         (.0 (fold $2 (tup true -1) @start_step))\n+         (fold (map_keys $3) true @delay_step $2 $3))\n+    (ok ())\n+    (err \"invalid line or delays\")))\n+\n+fn check_time(S)->R<S,I>:\n+  (let ((t (tm_val $0)))\n+    (if (>= t 0) (ok t) (err \"malformed time\")))\n+\n+fn find_step(I I [S] S)->I:(if (>= $0 0) $0 (if (== (get_or $2 $1 \"\") $3) $1 -1))\n+fn stop_index([S] S)->I:(fold (range 0 (list_len $0)) -1 @find_step $0 $1)\n+fn check_stop([S] S)->R<S,I>:\n+  (let ((i (@stop_index $0 $1)))\n+    (if (& (>= i 0) (< i (ssub (list_len $0) 1)))\n+      (ok i)\n+      (err \"stop not on line or is its last stop\")))\n+\n+fn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n+  (let ((stops (.0 $0))\n+        (legs (.1 $0))\n+        (starts (.2 $0))\n+        (c1 (@check_line stops legs starts $1)?)\n+        (tm (@check_time $3)?)\n+        (i (@check_stop stops $2)?)\n+        (r (@best legs starts $1 i tm)))\n+    (if (< (.0 r) 0)\n+      (ok (none (+ () (* S S I))))\n+      (ok (some (+ () (* S S I))\n+                (tup (get_or starts (.1 r) \"\") (hhmm (.0 r)) (ssub (.0 r) tm)))))))\n+\n+fn is_err((+ S (+ () (* S S I))))->B:(match $0 ((e) true) ((v) false))\n+\n+test regular:(let ((line (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:20\" \"09:00\"))))\n+  (do\n+    (assert (== (@next_departure line (map_new S I) \"B\" \"08:03\")\n+      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:05\" 2)))))\n+    (assert (== (@next_departure line (map_put (map_new S I) \"08:00\" 7) \"B\" \"08:03\")\n+      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:11\" 8)))))\n+    (assert (== (@next_departure line (map_put (map_new S I) \"08:00\" -1) \"B\" \"08:03\")\n+      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:20\" \"08:25\" 22)))))\n+    (assert (== (@next_departure line (map_new S I) \"B\" \"23:59\")\n+      (ok (+ S (+ () (* S S I))) (none (+ () (* S S I))))))\n+    (assert (== (@next_departure line (map_put (map_new S I) \"09:00\" 30) \"B\" \"09:00\")\n+      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"09:00\" \"09:34\" 34)))))))\n+\n+test ties_and_hours:(do\n+  (assert (== (@next_departure\n+      (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:04\" \"09:00\"))\n+      (map_put (map_new S I) \"08:00\" 5) \"B\" \"08:00\")\n+    (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:09\" 9)))))\n+  (assert (== (@next_departure\n+      (tup (list S \"A\" \"B\") (list I 5) (list S \"23:00\"))\n+      (map_put (map_new S I) \"23:00\" 70) \"B\" \"23:00\")\n+    (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"23:00\" \"24:14\" 74))))))\n+\n+test failures:(let ((ok_line (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:20\" \"09:00\"))))\n+  (do\n+    (assert (@is_err (@next_departure (tup (list S \"A\") (list I) (list S \"08:00\")) (map_new S I) \"A\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"A\") (list I 5) (list S \"08:00\")) (map_new S I) \"A\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"\" \"B\") (list I 5) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 0) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"8:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"08:60\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"24:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"09:00\" \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure ok_line (map_put (map_new S I) \"07:00\" 1) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure ok_line (map_put (map_new S I) \"08:00\" -2) \"B\" \"08:00\")))\n+    (assert (@is_err (@next_departure ok_line (map_new S I) \"Z\" \"08:00\")))\n+    (assert (@is_err (@next_departure ok_line (map_new S I) \"C\" \"08:00\")))\n+    (assert (@is_err (@next_departure ok_line (map_new S I) \"B\" \"9:00\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 357,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -58 +58 @@\n-    (err \"invalid line or delays\")))\n+    (err \"invalid line or delays\"))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 260,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -83 +83 @@\n-                (tup (get_or starts (.1 r) \"\") (hhmm (.0 r)) (ssub (.0 r) tm)))))))\n+                (tup (get_or starts (.1 r) \"\") (hhmm (.0 r)) (ssub (.0 r) tm))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 20.24,
+   "bytes": 3428,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 9
+   },
+   "file": "--- \n+++ \n@@ -7 +7 @@\n-  (let ((c (byte_or $0 $1 0)))\n+  (let ((c (@byte_or $0 $1 0)))\n@@ -12,4 +12,4 @@\n-        (h (sadd (smul (digit b 0) 10) (digit b 1)))\n-        (m (sadd (smul (digit b 3) 10) (digit b 4))))\n-    (if (& (== (bytes_len b) 5) (== (byte_or b 2 0) 58)\n-           (>= (digit b 0) 0) (>= (digit b 1) 0) (>= (digit b 3) 0) (>= (digit b 4) 0)\n+        (h (sadd (smul (@digit b 0) 10) (@digit b 1)))\n+        (m (sadd (smul (@digit b 3) 10) (@digit b 4))))\n+    (if (& (== (bytes_len b) 5) (== (@byte_or b 2 0) 58)\n+           (>= (@digit b 0) 0) (>= (@digit b 1) 0) (>= (@digit b 3) 0) (>= (@digit b 4) 0)\n@@ -21 +21 @@\n-fn hhmm(I)->S:(str_concat (two (/ $0 60)) (str_concat \":\" (two (% $0 60))))\n+fn hhmm(I)->S:(str_concat (@two (/ $0 60)) (str_concat \":\" (@two (% $0 60))))\n@@ -33 +33 @@\n-        (a (sadd (sched (tm_val s) $2 $5) (late d $5))))\n+        (a (sadd (@sched (@tm_val s) $2 $5) (@late d $5))))\n@@ -42 +42 @@\n-fn stop_step(B S [S])->B:(& $0 (!= $1 \"\") (== (count_eq $2 $1) 1))\n+fn stop_step(B S [S])->B:(& $0 (!= $1 \"\") (== (@count_eq $2 $1) 1))\n@@ -45 +45 @@\n-  (let ((v (tm_val $1)))\n+  (let ((v (@tm_val $1)))\n@@ -48 +48 @@\n-  (& $0 (>= (count_eq $2 $1) 1) (>= (get_or $3 $1 0) -1))\n+  (& $0 (>= (@count_eq $2 $1) 1) (>= (get_or $3 $1 0) -1))\n@@ -61 +61 @@\n-  (let ((t (tm_val $0)))\n+  (let ((t (@tm_val $0)))\n@@ -83 +83 @@\n-                (tup (get_or starts (.1 r) \"\") (hhmm (.0 r)) (ssub (.0 r) tm))))))\n+                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (ssub (.0 r) tm))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 476,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,0 +2,6 @@\n+\n+fn add(I I)->I:(sadd $0 $1)\n+fn sub(I I)->I:(ssub $0 $1)\n+fn mul(I I)->I:(smul $0 $1)\n+fn hours(I)->I:(/ $0 60)\n+fn mins(I)->I:(% $0 60)\n@@ -8 +14 @@\n-    (if (& (>= c 48) (<= c 57)) (ssub c 48) -1))\n+    (if (& (>= c 48) (<= c 57)) (@sub c 48) -1))\n@@ -12,2 +18,2 @@\n-        (h (sadd (smul (@digit b 0) 10) (@digit b 1)))\n-        (m (sadd (smul (@digit b 3) 10) (@digit b 4))))\n+        (h (@add (@mul (@digit b 0) 10) (@digit b 1)))\n+        (m (@add (@mul (@digit b 3) 10) (@digit b 4))))\n@@ -17 +23 @@\n-      (sadd (smul h 60) m) -1))\n+      (@add (@mul h 60) m) -1))\n@@ -21 +27 @@\n-fn hhmm(I)->S:(str_concat (@two (/ $0 60)) (str_concat \":\" (@two (% $0 60))))\n+fn hhmm(I)->S:(str_concat (@two (@hours $0)) (str_concat \":\" (@two (@mins $0))))\n@@ -23 +29 @@\n-fn legsum(I I [I])->I:(sadd $0 (get_or $2 $1 0))\n+fn legsum(I I [I])->I:(@add $0 (get_or $2 $1 0))\n@@ -25 +31 @@\n-fn sched(I [I] I)->I:(sadd $0 (fold (range 0 $2) 0 @legsum $1))\n+fn sched(I [I] I)->I:(@add $0 (fold (range 0 $2) 0 @legsum $1))\n@@ -27 +33 @@\n-fn late(I I)->I:(if (> (ssub $0 $1) 0) (ssub $0 $1) 0)\n+fn late(I I)->I:(if (> (@sub $0 $1) 0) (@sub $0 $1) 0)\n@@ -33 +39 @@\n-        (a (sadd (@sched (@tm_val s) $2 $5) (@late d $5))))\n+        (a (@add (@sched (@tm_val s) $2 $5) (@late d $5))))\n@@ -40 +46 @@\n-fn eq_step(I S S)->I:(if (== $1 $2) (sadd $0 1) $0)\n+fn eq_step(I S S)->I:(if (== $1 $2) (@add $0 1) $0)\n@@ -53 +59 @@\n-         (== (list_len $1) (ssub (list_len $0) 1))\n+         (== (list_len $1) (@sub (list_len $0) 1))\n@@ -68 +74 @@\n-    (if (& (>= i 0) (< i (ssub (list_len $0) 1)))\n+    (if (& (>= i 0) (< i (@sub (list_len $0) 1)))\n@@ -83 +89 @@\n-                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (ssub (.0 r) tm))))))\n+                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (@sub (.0 r) tm)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.28,
+   "bytes": 1833,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -89 +89 @@\n-                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (@sub (.0 r) tm)))))))\n+                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (@sub (.0 r) tm))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.28,
+   "bytes": 9245,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -112 +112 @@\n-      (tup (list S \"A\" \"B\") (list I 5) (list S \"23:00\"))\n+      (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"23:00\"))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 739,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 next_departure\n\nfn add(I I)->I:(sadd $0 $1)\nfn sub(I I)->I:(ssub $0 $1)\nfn mul(I I)->I:(smul $0 $1)\nfn hours(I)->I:(/ $0 60)\nfn mins(I)->I:(% $0 60)\n\n; byte $1 of $0, or $2 when there is none\nfn byte_or(Bytes I I)->I:(match (byte_at $0 $1) ((_) $2) ((c) c))\n; ASCII digit at position $1 of $0 as 0-9, or -1\nfn digit(Bytes I)->I:\n  (let ((c (@byte_or $0 $1 0)))\n    (if (& (>= c 48) (<= c 57)) (@sub c 48) -1))\n; minutes of an \"HH:MM\" text, or -1 if malformed\nfn tm_val(S)->I:\n  (let ((b (str_to_bytes $0))\n        (h (@add (@mul (@digit b 0) 10) (@digit b 1)))\n        (m (@add (@mul (@digit b 3) 10) (@digit b 4))))\n    (if (& (== (bytes_len b) 5) (== (@byte_or b 2 0) 58)\n           (>= (@digit b 0) 0) (>= (@digit b 1) 0) (>= (@digit b 3) 0) (>= (@digit b 4) 0)\n           (<= h 23) (<= m 59))\n      (@add (@mul h 60) m) -1))\n\nfn two(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\n; \"HH:MM\" of minutes $0; hours never wrap\nfn hhmm(I)->S:(str_concat (@two (@hours $0)) (str_concat \":\" (@two (@mins $0))))\n\nfn legsum(I I [I])->I:(@add $0 (get_or $2 $1 0))\n; minutes at stop $2 of a trip starting at $0 on legs $1\nfn sched(I [I] I)->I:(@add $0 (fold (range 0 $2) 0 @legsum $1))\n; lateness at stop $1 of a trip $0 minutes late at stop 0\nfn late(I I)->I:(if (> (@sub $0 $1) 0) (@sub $0 $1) 0)\n\n; $0 is (actual minutes, trip index) of the best trip so far, actual -1 if none\nfn trip_step((* I I) I [I] [S] {S I} I I)->(* I I):\n  (let ((s (get_or $3 $1 \"\"))\n        (d (get_or $4 s 0))\n        (a (@add (@sched (@tm_val s) $2 $5) (@late d $5))))\n    (if (& (!= d -1) (>= a $6) (| (< (.0 $0) 0) (< a (.0 $0))))\n      (tup a $1)\n      $0))\nfn best([I] [S] {S I} I I)->(* I I):\n  (fold (range 0 (list_len $1)) (tup -1 -1) @trip_step $0 $1 $2 $3 $4)\n\nfn eq_step(I S S)->I:(if (== $1 $2) (@add $0 1) $0)\nfn count_eq([S] S)->I:(fold $0 0 @eq_step $1)\nfn stop_step(B S [S])->B:(& $0 (!= $1 \"\") (== (@count_eq $2 $1) 1))\nfn leg_step(B I)->B:(& $0 (>= $1 1))\nfn start_step((* B I) S)->(* B I):\n  (let ((v (@tm_val $1)))\n    (tup (& (.0 $0) (> v (.1 $0))) v))\nfn delay_step(B S [S] {S I})->B:\n  (& $0 (>= (@count_eq $2 $1) 1) (>= (get_or $3 $1 0) -1))\n\nfn check_line([S] [I] [S] {S I})->R<S,U>:\n  (if (& (>= (list_len $0) 2)\n         (fold $0 true @stop_step $0)\n         (== (list_len $1) (@sub (list_len $0) 1))\n         (fold $1 true @leg_step)\n         (.0 (fold $2 (tup true -1) @start_step))\n         (fold (map_keys $3) true @delay_step $2 $3))\n    (ok ())\n    (err \"invalid line or delays\"))\n\nfn check_time(S)->R<S,I>:\n  (let ((t (@tm_val $0)))\n    (if (>= t 0) (ok t) (err \"malformed time\")))\n\nfn find_step(I I [S] S)->I:(if (>= $0 0) $0 (if (== (get_or $2 $1 \"\") $3) $1 -1))\nfn stop_index([S] S)->I:(fold (range 0 (list_len $0)) -1 @find_step $0 $1)\nfn check_stop([S] S)->R<S,I>:\n  (let ((i (@stop_index $0 $1)))\n    (if (& (>= i 0) (< i (@sub (list_len $0) 1)))\n      (ok i)\n      (err \"stop not on line or is its last stop\")))\n\nfn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n  (let ((stops (.0 $0))\n        (legs (.1 $0))\n        (starts (.2 $0))\n        (c1 (@check_line stops legs starts $1)?)\n        (tm (@check_time $3)?)\n        (i (@check_stop stops $2)?)\n        (r (@best legs starts $1 i tm)))\n    (if (< (.0 r) 0)\n      (ok (none (+ () (* S S I))))\n      (ok (some (+ () (* S S I))\n                (tup (get_or starts (.1 r) \"\") (@hhmm (.0 r)) (@sub (.0 r) tm))))))\n\nfn is_err((+ S (+ () (* S S I))))->B:(match $0 ((e) true) ((v) false))\n\ntest regular:(let ((line (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:20\" \"09:00\"))))\n  (do\n    (assert (== (@next_departure line (map_new S I) \"B\" \"08:03\")\n      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:05\" 2)))))\n    (assert (== (@next_departure line (map_put (map_new S I) \"08:00\" 7) \"B\" \"08:03\")\n      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:11\" 8)))))\n    (assert (== (@next_departure line (map_put (map_new S I) \"08:00\" -1) \"B\" \"08:03\")\n      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:20\" \"08:25\" 22)))))\n    (assert (== (@next_departure line (map_new S I) \"B\" \"23:59\")\n      (ok (+ S (+ () (* S S I))) (none (+ () (* S S I))))))\n    (assert (== (@next_departure line (map_put (map_new S I) \"09:00\" 30) \"B\" \"09:00\")\n      (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"09:00\" \"09:34\" 34)))))))\n\ntest ties_and_hours:(do\n  (assert (== (@next_departure\n      (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:04\" \"09:00\"))\n      (map_put (map_new S I) \"08:00\" 5) \"B\" \"08:00\")\n    (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"08:00\" \"08:09\" 9)))))\n  (assert (== (@next_departure\n      (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"23:00\"))\n      (map_put (map_new S I) \"23:00\" 70) \"B\" \"23:00\")\n    (ok (+ S (+ () (* S S I))) (some (+ () (* S S I)) (tup \"23:00\" \"24:14\" 74))))))\n\ntest failures:(let ((ok_line (tup (list S \"A\" \"B\" \"C\") (list I 5 10) (list S \"08:00\" \"08:20\" \"09:00\"))))\n  (do\n    (assert (@is_err (@next_departure (tup (list S \"A\") (list I) (list S \"08:00\")) (map_new S I) \"A\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"A\") (list I 5) (list S \"08:00\")) (map_new S I) \"A\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"\" \"B\") (list I 5) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 0) (list S \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"8:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"08:60\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"24:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure (tup (list S \"A\" \"B\") (list I 5) (list S \"09:00\" \"08:00\")) (map_new S I) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure ok_line (map_put (map_new S I) \"07:00\" 1) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure ok_line (map_put (map_new S I) \"08:00\" -2) \"B\" \"08:00\")))\n    (assert (@is_err (@next_departure ok_line (map_new S I) \"Z\" \"08:00\")))\n    (assert (@is_err (@next_departure ok_line (map_new S I) \"C\" \"08:00\")))\n    (assert (@is_err (@next_departure ok_line (map_new S I) \"B\" \"9:00\")))))\n"
+}

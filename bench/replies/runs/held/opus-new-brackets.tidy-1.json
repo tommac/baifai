@@ -1,0 +1,83 @@
+{
+ "task": "brackets.tidy",
+ "model": "opus",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 18,
+ "cost_usd": 0.6740682,
+ "seconds": 125,
+ "reply": "accepted",
+ "usage": {
+  "input": 16,
+  "cache_read": 218121,
+  "cache_write": 40025,
+  "output": 15509,
+  "thinking": 5301
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 338,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,110 @@\n+!bf2 tidy\n+; Kinds: 0 number or name, 2 negation or ^, 3 * / %, 4 + -. An operand gets brackets if its kind reaches the limit set by the operator on either side.\n+; K: enclosing bracket levels (text, kind, limit).\n+adt K = E | L(S I I K)\n+; mode (0 operand expected, 1 operand complete, 2 in number, 3 in name), number value or name start, operand text, its kind, level text, level kind, limit from the left, enclosing levels\n+type St = (* I I S I S I I K)\n+\n+fn max(I I)->I:(if (> $0 $1) $0 $1)\n+fn dig(I)->B:(& (>= $0 48) (<= $0 57))\n+fn alpha(I)->B:(| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122)) (== $0 95))\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn wrap(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\n+fn add(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n+\n+; Appends the operand and then operator $2 of kind $3; $1 is its limit for the left operand, $4 for the right one.\n+fn put(St I S I I)->St:\n+  (let ((k (.3 $0)) (w (| (>= k (.6 $0)) (>= k $1))))\n+    (tup 0 0 \"\" 0 (str_concat (.4 $0) (str_concat (@wrap w (.2 $0)) $2))\n+      (@max $3 (@max (.5 $0) (if w 0 k))) $4 (.7 $0)))\n+\n+fn start(St I I)->R<S,St>:\n+  (if (@dig $1) (ok (tup 2 (w- $1 48) \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))\n+  (if (@alpha $1) (ok (tup 3 $2 \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))\n+    (case $1\n+      (32 (ok $0))\n+      (40 (ok (tup 0 0 \"\" 0 \"\" 0 9 (L (.4 $0) (.5 $0) (.6 $0) (.7 $0)))))\n+      (45 (ok (tup 0 0 \"\" 0 (str_concat (.4 $0) \"-\") (@max 2 (.5 $0)) 3 (.7 $0))))\n+      (_ (err \"operand expected\"))))))\n+\n+fn close(St)->R<S,St>:\n+  (let ((r (@put $0 9 \"\" 0 9)))\n+    (match (.7 $0)\n+      (E (err \"unmatched )\"))\n+      ((L t k l up) (ok (tup 1 0 (.4 r) (.5 r) t k l up))))))\n+\n+fn after(St I)->R<S,St>:\n+  (case $1\n+    (32 (ok $0))\n+    (43 (ok (@put $0 9 \" + \" 4 4)))\n+    (45 (ok (@put $0 9 \" - \" 4 4)))\n+    (42 (ok (@put $0 4 \" * \" 3 3)))\n+    (47 (ok (@put $0 4 \" / \" 3 3)))\n+    (37 (ok (@put $0 4 \" % \" 3 3)))\n+    (94 (ok (@put $0 1 \"^\" 2 3)))\n+    (41 (@close $0))\n+    (-1 (match (.7 $0) (E (ok (@put $0 9 \"\" 0 9))) ((L t k l up) (err \"unclosed (\"))))\n+    (_ (err \"operator expected\"))))\n+\n+fn done(St S)->St:(tup 1 0 $1 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0))\n+fn num(St I)->R<S,St>:\n+  (let ((v (@add (.1 $0) $1)))\n+    (if (> v 1000000000) (err \"number too large\")\n+      (ok (tup 2 v \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0))))))\n+\n+; One byte; the position after the last one gives -1.\n+fn step(R<S,St> I Bytes)->R<S,St>:\n+  (let ((s $0?) (c (@byte $2 $1)))\n+    (case (.0 s)\n+      (0 (@start s c $1))\n+      (1 (@after s c))\n+      (2 (if (@dig c) (@num s c) (@after (@done s (i64_to_str (.1 s))) c)))\n+      (_ (if (| (@dig c) (@alpha c)) (ok s) (@after (@done s (@text $2 (.1 s) $1)) c))))))\n+\n+fn tidy(S)->(+ S S):\n+  (let ((b (str_to_bytes $0))\n+        (r (fold (range 0 (w+ (bytes_len b) 1)) (ok R<S,St> (tup 0 0 \"\" 0 \"\" 0 9 E)) @step b)))\n+    (match r ((e) (err e)) ((s) (ok (.4 s))))))\n+\n+fn is(S S)->B:(match (@tidy $0) ((_) false) ((t) (== t $1)))\n+fn bad(S)->B:(match (@tidy $0) ((_) true) ((_) false))\n+\n+test tokens:(do\n+  (assert (@is \"007\" \"7\"))\n+  (assert (@is \" 00 \" \"0\"))\n+  (assert (@is \"0001000000000\" \"1000000000\"))\n+  (assert (@is \"_aZ09z_A\" \"_aZ09z_A\"))\n+  (assert (@is \"a+b-c*d/e%f^g\" \"a + b - c * d / e % f^g\")))\n+test spacing:(do\n+  (assert (@is \" - - a ^ - b \" \"--a^-b\"))\n+  (assert (@is \"a--b\" \"a - -b\"))\n+  (assert (@is \"((((x))))\" \"x\")))\n+test sums:(do\n+  (assert (@is \"(a+b)+(c-d)\" \"a + b + (c - d)\"))\n+  (assert (@is \"a-((b*c))\" \"a - b * c\"))\n+  (assert (@is \"(a-(b))-(-c)\" \"a - b - -c\")))\n+test products:(do\n+  (assert (@is \"(a+b)*(c+d)\" \"(a + b) * (c + d)\"))\n+  (assert (@is \"x+((a+b))/c\" \"x + (a + b) / c\"))\n+  (assert (@is \"x+(a*b)*c\" \"x + a * b * c\"))\n+  (assert (@is \"(a*b)%(c/d)\" \"a * b % (c / d)\"))\n+  (assert (@is \"(-a)*(-b)*(c^d)\" \"-a * -b * c^d\")))\n+test tight:(do\n+  (assert (@is \"(a^b)^(c^d)\" \"(a^b)^c^d\"))\n+  (assert (@is \"(-a)^(-b)\" \"(-a)^-b\"))\n+  (assert (@is \"(a)^(b*c)*d\" \"a^(b * c) * d\"))\n+  (assert (@is \"2^(a+b)\" \"2^(a + b)\"))\n+  (assert (@is \"(a+b)^2\" \"(a + b)^2\"))\n+  (assert (@is \"((a+b)^2)*c\" \"(a + b)^2 * c\"))\n+  (assert (@is \"-(a^b)\" \"-a^b\"))\n+  (assert (@is \"-(a*b)\" \"-(a * b)\"))\n+  (assert (@is \"-(a-b)*c\" \"-(a - b) * c\"))\n+  (assert (@is \"-(-(a))\" \"--a\")))\n+test fails:(do\n+  (assert (@bad \"\")) (assert (@bad \"  \")) (assert (@bad \"1000000001\"))\n+  (assert (@bad \"99999999999999999999999\")) (assert (@bad \"1 2\")) (assert (@bad \"2a\"))\n+  (assert (@bad \"a(b)\")) (assert (@bad \"(a)b\")) (assert (@bad \"+a\")) (assert (@bad \"a+\"))\n+  (assert (@bad \"a*+b\")) (assert (@bad \"()\")) (assert (@bad \"(a\")) (assert (@bad \"a)\"))\n+  (assert (@bad \"a)+(b\")) (assert (@bad \"a\\t\")) (assert (@bad \"\\na\")) (assert (@bad \"é\"))\n+  (assert (@bad \"a.b\")) (assert (@bad \"a^\")) (assert (@bad \"-\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 294,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -29 +29 @@\n-      (_ (err \"operand expected\"))))))\n+      (_ (err \"operand expected\")))))\n@@ -35 +35 @@\n-      ((L t k l up) (ok (tup 1 0 (.4 r) (.5 r) t k l up))))))\n+      ((L t k l up) (ok (tup 1 0 (.4 r) (.5 r) t k l up)))))\n@@ -48 +48 @@\n-    (_ (err \"operator expected\"))))\n+    (_ (err \"operator expected\")))\n@@ -54 +54 @@\n-      (ok (tup 2 v \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0))))))\n+      (ok (tup 2 v \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))))\n@@ -63 +63 @@\n-      (_ (if (| (@dig c) (@alpha c)) (ok s) (@after (@done s (@text $2 (.1 s) $1)) c))))))\n+      (_ (if (| (@dig c) (@alpha c)) (ok s) (@after (@done s (@text $2 (.1 s) $1)) c)))))\n@@ -68 +68 @@\n-    (match r ((e) (err e)) ((s) (ok (.4 s))))))\n+    (match r ((e) (err e)) ((s) (ok (.4 s)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 294,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.11,
+   "bytes": 780,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -3,2 +3,4 @@\n-; K: enclosing bracket levels (text, kind, limit).\n-adt K = E | L(S I I K)\n+; K: enclosing bracket levels (text, kind, limit) and how many are open. Closed ones stay in the list and get overwritten.\n+type V = (* S I I)\n+type K = (* [V] I)\n+fn push(K V)->K:(tup (match (list_set (.0 $0) (.1 $0) $1) ((_) (list_push (.0 $0) $1)) ((l) l)) (w+ (.1 $0) 1))\n@@ -27 +29 @@\n-      (40 (ok (tup 0 0 \"\" 0 \"\" 0 9 (L (.4 $0) (.5 $0) (.6 $0) (.7 $0)))))\n+      (40 (ok (tup 0 0 \"\" 0 \"\" 0 9 (@push (.7 $0) (tup (.4 $0) (.5 $0) (.6 $0))))))\n@@ -32,4 +34,4 @@\n-  (let ((r (@put $0 9 \"\" 0 9)))\n-    (match (.7 $0)\n-      (E (err \"unmatched )\"))\n-      ((L t k l up) (ok (tup 1 0 (.4 r) (.5 r) t k l up)))))\n+  (let ((r (@put $0 9 \"\" 0 9)) (d (w- (.1 (.7 $0)) 1)))\n+    (match (list_get (.0 (.7 $0)) d)\n+      ((_) (err \"unmatched )\"))\n+      ((t k l) (ok (tup 1 0 (.4 r) (.5 r) t k l (tup (.0 (.7 $0)) d))))))\n@@ -47 +49 @@\n-    (-1 (match (.7 $0) (E (ok (@put $0 9 \"\" 0 9))) ((L t k l up) (err \"unclosed (\"))))\n+    (-1 (if (== (.1 (.7 $0)) 0) (ok (@put $0 9 \"\" 0 9)) (err \"unclosed (\")))\n@@ -67 +69 @@\n-        (r (fold (range 0 (w+ (bytes_len b) 1)) (ok R<S,St> (tup 0 0 \"\" 0 \"\" 0 9 E)) @step b)))\n+        (r (fold (range 0 (w+ (bytes_len b) 1)) (ok R<S,St> (tup 0 0 \"\" 0 \"\" 0 9 (tup (list_new V) 0))) @step b)))\n@@ -82 +84,2 @@\n-  (assert (@is \"((((x))))\" \"x\")))\n+  (assert (@is \"((((x))))\" \"x\"))\n+  (assert (@is \"((a+b)*(c-(d-e)))^((f))\" \"((a + b) * (c - (d - e)))^f\")))\n"
+  }
+ ],
+ "final": "!bf2 tidy\n; Kinds: 0 number or name, 2 negation or ^, 3 * / %, 4 + -. An operand gets brackets if its kind reaches the limit set by the operator on either side.\n; K: enclosing bracket levels (text, kind, limit) and how many are open. Closed ones stay in the list and get overwritten.\ntype V = (* S I I)\ntype K = (* [V] I)\nfn push(K V)->K:(tup (match (list_set (.0 $0) (.1 $0) $1) ((_) (list_push (.0 $0) $1)) ((l) l)) (w+ (.1 $0) 1))\n; mode (0 operand expected, 1 operand complete, 2 in number, 3 in name), number value or name start, operand text, its kind, level text, level kind, limit from the left, enclosing levels\ntype St = (* I I S I S I I K)\n\nfn max(I I)->I:(if (> $0 $1) $0 $1)\nfn dig(I)->B:(& (>= $0 48) (<= $0 57))\nfn alpha(I)->B:(| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122)) (== $0 95))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn wrap(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\nfn add(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n\n; Appends the operand and then operator $2 of kind $3; $1 is its limit for the left operand, $4 for the right one.\nfn put(St I S I I)->St:\n  (let ((k (.3 $0)) (w (| (>= k (.6 $0)) (>= k $1))))\n    (tup 0 0 \"\" 0 (str_concat (.4 $0) (str_concat (@wrap w (.2 $0)) $2))\n      (@max $3 (@max (.5 $0) (if w 0 k))) $4 (.7 $0)))\n\nfn start(St I I)->R<S,St>:\n  (if (@dig $1) (ok (tup 2 (w- $1 48) \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))\n  (if (@alpha $1) (ok (tup 3 $2 \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))\n    (case $1\n      (32 (ok $0))\n      (40 (ok (tup 0 0 \"\" 0 \"\" 0 9 (@push (.7 $0) (tup (.4 $0) (.5 $0) (.6 $0))))))\n      (45 (ok (tup 0 0 \"\" 0 (str_concat (.4 $0) \"-\") (@max 2 (.5 $0)) 3 (.7 $0))))\n      (_ (err \"operand expected\")))))\n\nfn close(St)->R<S,St>:\n  (let ((r (@put $0 9 \"\" 0 9)) (d (w- (.1 (.7 $0)) 1)))\n    (match (list_get (.0 (.7 $0)) d)\n      ((_) (err \"unmatched )\"))\n      ((t k l) (ok (tup 1 0 (.4 r) (.5 r) t k l (tup (.0 (.7 $0)) d))))))\n\nfn after(St I)->R<S,St>:\n  (case $1\n    (32 (ok $0))\n    (43 (ok (@put $0 9 \" + \" 4 4)))\n    (45 (ok (@put $0 9 \" - \" 4 4)))\n    (42 (ok (@put $0 4 \" * \" 3 3)))\n    (47 (ok (@put $0 4 \" / \" 3 3)))\n    (37 (ok (@put $0 4 \" % \" 3 3)))\n    (94 (ok (@put $0 1 \"^\" 2 3)))\n    (41 (@close $0))\n    (-1 (if (== (.1 (.7 $0)) 0) (ok (@put $0 9 \"\" 0 9)) (err \"unclosed (\")))\n    (_ (err \"operator expected\")))\n\nfn done(St S)->St:(tup 1 0 $1 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0))\nfn num(St I)->R<S,St>:\n  (let ((v (@add (.1 $0) $1)))\n    (if (> v 1000000000) (err \"number too large\")\n      (ok (tup 2 v \"\" 0 (.4 $0) (.5 $0) (.6 $0) (.7 $0)))))\n\n; One byte; the position after the last one gives -1.\nfn step(R<S,St> I Bytes)->R<S,St>:\n  (let ((s $0?) (c (@byte $2 $1)))\n    (case (.0 s)\n      (0 (@start s c $1))\n      (1 (@after s c))\n      (2 (if (@dig c) (@num s c) (@after (@done s (i64_to_str (.1 s))) c)))\n      (_ (if (| (@dig c) (@alpha c)) (ok s) (@after (@done s (@text $2 (.1 s) $1)) c)))))\n\nfn tidy(S)->(+ S S):\n  (let ((b (str_to_bytes $0))\n        (r (fold (range 0 (w+ (bytes_len b) 1)) (ok R<S,St> (tup 0 0 \"\" 0 \"\" 0 9 (tup (list_new V) 0))) @step b)))\n    (match r ((e) (err e)) ((s) (ok (.4 s)))))\n\nfn is(S S)->B:(match (@tidy $0) ((_) false) ((t) (== t $1)))\nfn bad(S)->B:(match (@tidy $0) ((_) true) ((_) false))\n\ntest tokens:(do\n  (assert (@is \"007\" \"7\"))\n  (assert (@is \" 00 \" \"0\"))\n  (assert (@is \"0001000000000\" \"1000000000\"))\n  (assert (@is \"_aZ09z_A\" \"_aZ09z_A\"))\n  (assert (@is \"a+b-c*d/e%f^g\" \"a + b - c * d / e % f^g\")))\ntest spacing:(do\n  (assert (@is \" - - a ^ - b \" \"--a^-b\"))\n  (assert (@is \"a--b\" \"a - -b\"))\n  (assert (@is \"((((x))))\" \"x\"))\n  (assert (@is \"((a+b)*(c-(d-e)))^((f))\" \"((a + b) * (c - (d - e)))^f\")))\ntest sums:(do\n  (assert (@is \"(a+b)+(c-d)\" \"a + b + (c - d)\"))\n  (assert (@is \"a-((b*c))\" \"a - b * c\"))\n  (assert (@is \"(a-(b))-(-c)\" \"a - b - -c\")))\ntest products:(do\n  (assert (@is \"(a+b)*(c+d)\" \"(a + b) * (c + d)\"))\n  (assert (@is \"x+((a+b))/c\" \"x + (a + b) / c\"))\n  (assert (@is \"x+(a*b)*c\" \"x + a * b * c\"))\n  (assert (@is \"(a*b)%(c/d)\" \"a * b % (c / d)\"))\n  (assert (@is \"(-a)*(-b)*(c^d)\" \"-a * -b * c^d\")))\ntest tight:(do\n  (assert (@is \"(a^b)^(c^d)\" \"(a^b)^c^d\"))\n  (assert (@is \"(-a)^(-b)\" \"(-a)^-b\"))\n  (assert (@is \"(a)^(b*c)*d\" \"a^(b * c) * d\"))\n  (assert (@is \"2^(a+b)\" \"2^(a + b)\"))\n  (assert (@is \"(a+b)^2\" \"(a + b)^2\"))\n  (assert (@is \"((a+b)^2)*c\" \"(a + b)^2 * c\"))\n  (assert (@is \"-(a^b)\" \"-a^b\"))\n  (assert (@is \"-(a*b)\" \"-(a * b)\"))\n  (assert (@is \"-(a-b)*c\" \"-(a - b) * c\"))\n  (assert (@is \"-(-(a))\" \"--a\")))\ntest fails:(do\n  (assert (@bad \"\")) (assert (@bad \"  \")) (assert (@bad \"1000000001\"))\n  (assert (@bad \"99999999999999999999999\")) (assert (@bad \"1 2\")) (assert (@bad \"2a\"))\n  (assert (@bad \"a(b)\")) (assert (@bad \"(a)b\")) (assert (@bad \"+a\")) (assert (@bad \"a+\"))\n  (assert (@bad \"a*+b\")) (assert (@bad \"()\")) (assert (@bad \"(a\")) (assert (@bad \"a)\"))\n  (assert (@bad \"a)+(b\")) (assert (@bad \"a\\t\")) (assert (@bad \"\\na\")) (assert (@bad \"é\"))\n  (assert (@bad \"a.b\")) (assert (@bad \"a^\")) (assert (@bad \"-\")))\n"
+}

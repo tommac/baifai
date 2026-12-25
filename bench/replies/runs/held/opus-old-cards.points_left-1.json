@@ -1,0 +1,95 @@
+{
+ "task": "cards.points_left",
+ "model": "opus",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 8,
+ "cost_usd": 0.32137519999999997,
+ "seconds": 40,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 138496,
+  "cache_write": 26280,
+  "output": 4169,
+  "thinking": 1013
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,95 @@\n+!bf2 points_left\n+type M = {I I}                            ; free hand cards, keyed by rank*4+suit\n+type R = (+ S {I I})\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn rank(I)->I:\n+  (case $0 (65 0) (84 9) (74 10) (81 11) (75 12)\n+    (_ (if (& (>= $0 50) (<= $0 57)) (w- $0 49) -1)))\n+fn suit(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\n+fn code(S)->(+ S I):\n+  (let ((b (str_to_bytes $0)) (r (@rank (@byte b 0))) (s (@suit (@byte b 1))))\n+    (if (& (== (bytes_len b) 2) (>= r 0) (>= s 0))\n+      (ok (w+ (w* r 4) s))\n+      (err (str_concat \"not a card: \" $0))))\n+fn add(R S)->R:\n+  (let ((m $0?) (c (@code $1)?))\n+    (match (map_get m c)\n+      ((_) (ok (map_put m c 1)))\n+      ((_) (err (str_concat \"card twice in hand: \" $1))))))\n+fn use(R S)->R:\n+  (let ((m $0?) (c (@code $1)?))\n+    (match (map_get m c)\n+      ((_) (err (str_concat \"not in hand or used twice: \" $1)))\n+      ((_) (ok (map_del m c))))))\n+fn cd(S)->I:(match (@code $0) ((_) -1) ((c) c))\n+fn rk(I)->I:(>> $0 2)\n+fn st(I)->I:(band $0 3)\n+fn high(I)->I:(if (== $0 0) 13 $0)\n+fn min(I I)->I:(if (< $1 $0) $1 $0)\n+fn max(I I)->I:(if (> $1 $0) $1 $0)\n+fn eq(B I I)->B:(& $0 (== $1 $2))\n+fn same([I])->B:(fold $0 true @eq (get_or $0 0 0))\n+; Enough only for distinct ranks: use refuses repeated cards.\n+fn dense([I])->B:(== (w- (fold $0 -1 @max) (fold $0 99 @min)) (w- (list_len $0) 1))\n+fn meld([S])->B:\n+  (let ((c (map $0 @cd)) (r (map c @rk)) (n (list_len c)))\n+    (& (>= n 3)\n+      (| (& (<= n 4) (@same r))\n+         (& (@same (map c @st)) (| (@dense r) (@dense (map r @high)))))))\n+fn lay(R [S])->R:\n+  (let ((m (fold $1 $0 @use)?))\n+    (if (@meld $1) (ok m) (err \"neither set nor run\")))\n+fn pts(I I)->I:(w+ $0 (@min (w+ (@rk $1) 1) 10))\n+fn points_left([S] [[S]])->(+ S I):\n+  (if (> (list_len $0) 13) (err \"more than 13 cards\")\n+    (let ((h (fold $0 (ok R (map_new I I)) @add)?)\n+          (m (fold $1 (ok R h) @lay)?))\n+      (ok (fold (map_keys m) 0 @pts))))\n+\n+fn bad([S] [[S]])->B:(match (@points_left $0 $1) ((_) true) ((_) false))\n+fn is([S] [[S]] I)->B:(== (@points_left $0 $1) (ok (+ S I) $2))\n+fn all([S])->B:(@is $0 (list [S] $0) 0)\n+fn no([S])->B:(@bad $0 (list [S] $0))\n+test points:(do\n+  (assert (@is (list_new S) (list_new [S]) 0))\n+  (assert (@is (list S \"AC\" \"2D\" \"9H\" \"TS\" \"JC\" \"QD\" \"KH\") (list_new [S]) 52))\n+  (assert (@is (list S \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\") (list_new [S]) 33))\n+  (assert (@is (list S \"KD\" \"5C\" \"AD\" \"5H\" \"QD\" \"5S\" \"9C\" \"AS\") (list [S] (list S \"AD\" \"QD\" \"KD\") (list S \"5S\" \"5C\" \"5H\")) 10)))\n+test melds:(do\n+  (assert (@all (list S \"AC\" \"3C\" \"2C\")))\n+  (assert (@all (list S \"KH\" \"AH\" \"QH\")))\n+  (assert (@all (list S \"7H\" \"7C\" \"7S\" \"7D\")))\n+  (assert (@all (list S \"AH\" \"AC\" \"AS\")))\n+  (assert (@all (list S \"9H\" \"TH\" \"JH\" \"8H\" \"QH\")))\n+  (assert (@all (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n+  (assert (@no (list S \"KC\" \"AC\" \"2C\")))\n+  (assert (@no (list S \"QC\" \"KC\" \"AC\" \"2C\")))\n+  (assert (@no (list S \"2C\" \"3C\" \"4D\")))\n+  (assert (@no (list S \"2C\" \"3C\" \"5C\")))\n+  (assert (@no (list S \"7H\" \"7C\" \"7S\" \"8S\")))\n+  (assert (@no (list S \"7H\" \"7C\")))\n+  (assert (@no (list S \"7H\" \"8H\")))\n+  (assert (@bad (list S \"7H\") (list [S] (list_new S)))))\n+test cards:(do\n+  (assert (@bad (list S \"1C\") (list_new [S])))\n+  (assert (@bad (list S \"\") (list_new [S])))\n+  (assert (@bad (list S \"A\") (list_new [S])))\n+  (assert (@bad (list S \"ACC\") (list_new [S])))\n+  (assert (@bad (list S \"aC\") (list_new [S])))\n+  (assert (@bad (list S \"Ac\") (list_new [S])))\n+  (assert (@bad (list S \"10C\") (list_new [S])))\n+  (assert (@bad (list S \"é\") (list_new [S])))\n+  (assert (@bad (list S \":C\") (list_new [S])))\n+  (assert (@bad (list S \"2C\" \"3D\" \"2C\") (list_new [S]))))\n+test use:(let ((h (list S \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"4D\" \"4H\")))\n+  (do\n+    (assert (@bad h (list [S] (list S \"5C\" \"6C\" \"7C\"))))\n+    (assert (@bad h (list [S] (list S \"4C\" \"4D\" \"4D\"))))\n+    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"3C\" \"5C\"))))\n+    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"xx\"))))\n+    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"4C\") (list S \"4C\" \"4D\" \"4H\"))))\n+    (assert (@is h (list [S] (list S \"4H\" \"4C\" \"4D\")) 16))))\n+test size:(let ((h (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n+  (do\n+    (assert (@is h (list_new [S]) 85))\n+    (assert (@bad (list_push h \"AC\") (list_new [S])))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -18 +18 @@\n-      ((_) (err (str_concat \"card twice in hand: \" $1))))))\n+      ((_) (err (str_concat \"card twice in hand: \" $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 240,
+   "codes": {
+    "E_DUPLICATE": 1
+   },
+   "file": "--- \n+++ \n@@ -23 +23 @@\n-      ((_) (ok (map_del m c))))))\n+      ((_) (ok (map_del m c)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.18,
+   "bytes": 7754,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -84 +84 @@\n-test use:(let ((h (list S \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"4D\" \"4H\")))\n+test used:(let ((h (list S \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"4D\" \"4H\")))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1032,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 points_left\ntype M = {I I}                            ; free hand cards, keyed by rank*4+suit\ntype R = (+ S {I I})\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn rank(I)->I:\n  (case $0 (65 0) (84 9) (74 10) (81 11) (75 12)\n    (_ (if (& (>= $0 50) (<= $0 57)) (w- $0 49) -1)))\nfn suit(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\nfn code(S)->(+ S I):\n  (let ((b (str_to_bytes $0)) (r (@rank (@byte b 0))) (s (@suit (@byte b 1))))\n    (if (& (== (bytes_len b) 2) (>= r 0) (>= s 0))\n      (ok (w+ (w* r 4) s))\n      (err (str_concat \"not a card: \" $0))))\nfn add(R S)->R:\n  (let ((m $0?) (c (@code $1)?))\n    (match (map_get m c)\n      ((_) (ok (map_put m c 1)))\n      ((_) (err (str_concat \"card twice in hand: \" $1)))))\nfn use(R S)->R:\n  (let ((m $0?) (c (@code $1)?))\n    (match (map_get m c)\n      ((_) (err (str_concat \"not in hand or used twice: \" $1)))\n      ((_) (ok (map_del m c)))))\nfn cd(S)->I:(match (@code $0) ((_) -1) ((c) c))\nfn rk(I)->I:(>> $0 2)\nfn st(I)->I:(band $0 3)\nfn high(I)->I:(if (== $0 0) 13 $0)\nfn min(I I)->I:(if (< $1 $0) $1 $0)\nfn max(I I)->I:(if (> $1 $0) $1 $0)\nfn eq(B I I)->B:(& $0 (== $1 $2))\nfn same([I])->B:(fold $0 true @eq (get_or $0 0 0))\n; Enough only for distinct ranks: use refuses repeated cards.\nfn dense([I])->B:(== (w- (fold $0 -1 @max) (fold $0 99 @min)) (w- (list_len $0) 1))\nfn meld([S])->B:\n  (let ((c (map $0 @cd)) (r (map c @rk)) (n (list_len c)))\n    (& (>= n 3)\n      (| (& (<= n 4) (@same r))\n         (& (@same (map c @st)) (| (@dense r) (@dense (map r @high)))))))\nfn lay(R [S])->R:\n  (let ((m (fold $1 $0 @use)?))\n    (if (@meld $1) (ok m) (err \"neither set nor run\")))\nfn pts(I I)->I:(w+ $0 (@min (w+ (@rk $1) 1) 10))\nfn points_left([S] [[S]])->(+ S I):\n  (if (> (list_len $0) 13) (err \"more than 13 cards\")\n    (let ((h (fold $0 (ok R (map_new I I)) @add)?)\n          (m (fold $1 (ok R h) @lay)?))\n      (ok (fold (map_keys m) 0 @pts))))\n\nfn bad([S] [[S]])->B:(match (@points_left $0 $1) ((_) true) ((_) false))\nfn is([S] [[S]] I)->B:(== (@points_left $0 $1) (ok (+ S I) $2))\nfn all([S])->B:(@is $0 (list [S] $0) 0)\nfn no([S])->B:(@bad $0 (list [S] $0))\ntest points:(do\n  (assert (@is (list_new S) (list_new [S]) 0))\n  (assert (@is (list S \"AC\" \"2D\" \"9H\" \"TS\" \"JC\" \"QD\" \"KH\") (list_new [S]) 52))\n  (assert (@is (list S \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\") (list_new [S]) 33))\n  (assert (@is (list S \"KD\" \"5C\" \"AD\" \"5H\" \"QD\" \"5S\" \"9C\" \"AS\") (list [S] (list S \"AD\" \"QD\" \"KD\") (list S \"5S\" \"5C\" \"5H\")) 10)))\ntest melds:(do\n  (assert (@all (list S \"AC\" \"3C\" \"2C\")))\n  (assert (@all (list S \"KH\" \"AH\" \"QH\")))\n  (assert (@all (list S \"7H\" \"7C\" \"7S\" \"7D\")))\n  (assert (@all (list S \"AH\" \"AC\" \"AS\")))\n  (assert (@all (list S \"9H\" \"TH\" \"JH\" \"8H\" \"QH\")))\n  (assert (@all (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n  (assert (@no (list S \"KC\" \"AC\" \"2C\")))\n  (assert (@no (list S \"QC\" \"KC\" \"AC\" \"2C\")))\n  (assert (@no (list S \"2C\" \"3C\" \"4D\")))\n  (assert (@no (list S \"2C\" \"3C\" \"5C\")))\n  (assert (@no (list S \"7H\" \"7C\" \"7S\" \"8S\")))\n  (assert (@no (list S \"7H\" \"7C\")))\n  (assert (@no (list S \"7H\" \"8H\")))\n  (assert (@bad (list S \"7H\") (list [S] (list_new S)))))\ntest cards:(do\n  (assert (@bad (list S \"1C\") (list_new [S])))\n  (assert (@bad (list S \"\") (list_new [S])))\n  (assert (@bad (list S \"A\") (list_new [S])))\n  (assert (@bad (list S \"ACC\") (list_new [S])))\n  (assert (@bad (list S \"aC\") (list_new [S])))\n  (assert (@bad (list S \"Ac\") (list_new [S])))\n  (assert (@bad (list S \"10C\") (list_new [S])))\n  (assert (@bad (list S \"é\") (list_new [S])))\n  (assert (@bad (list S \":C\") (list_new [S])))\n  (assert (@bad (list S \"2C\" \"3D\" \"2C\") (list_new [S]))))\ntest used:(let ((h (list S \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"4D\" \"4H\")))\n  (do\n    (assert (@bad h (list [S] (list S \"5C\" \"6C\" \"7C\"))))\n    (assert (@bad h (list [S] (list S \"4C\" \"4D\" \"4D\"))))\n    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"3C\" \"5C\"))))\n    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"xx\"))))\n    (assert (@bad h (list [S] (list S \"2C\" \"3C\" \"4C\") (list S \"4C\" \"4D\" \"4H\"))))\n    (assert (@is h (list [S] (list S \"4H\" \"4C\" \"4D\")) 16))))\ntest size:(let ((h (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n  (do\n    (assert (@is h (list_new [S]) 85))\n    (assert (@bad (list_push h \"AC\") (list_new [S])))))\n"
+}

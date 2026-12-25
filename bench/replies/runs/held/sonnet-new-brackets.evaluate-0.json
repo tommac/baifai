@@ -1,0 +1,84 @@
+{
+ "task": "brackets.evaluate",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 6,
+ "cost_usd": 0.2055505,
+ "seconds": 52,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 174445,
+  "cache_write": 29468,
+  "output": 7021,
+  "thinking": 2410
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,179 @@\n+!bf2 evaluate\n+; stacks are maps from position to item: values, value count, operators, operator count, no failure yet\n+type St = (* {I I} (* I (* {I I} (* I B))))\n+; parser state: stacks, operand expected, token kind (0 none, 1 number, 2 name), number, name start\n+type P = (* St (* B (* I (* I I))))\n+\n+fn mk({I I} I {I I} I B)->St:(tup $0 (tup $1 (tup $2 (tup $3 $4))))\n+fn vs(St)->{I I}:(.0 $0)\n+fn nv(St)->I:(.0 (.1 $0))\n+fn os(St)->{I I}:(.0 (.1 (.1 $0)))\n+fn no(St)->I:(.0 (.1 (.1 (.1 $0))))\n+fn good(St)->B:(.1 (.1 (.1 (.1 $0))))\n+fn bad(St)->St:(@mk (@vs $0) (@nv $0) (@os $0) (@no $0) false)\n+fn inrange(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\n+fn push(St I)->St:(@mk (map_put (@vs $0) (@nv $0) $1) (sadd (@nv $0) 1) (@os $0) (@no $0) (& (@good $0) (@inrange $1)))\n+fn pushop(St I)->St:(@mk (@vs $0) (@nv $0) (map_put (@os $0) (@no $0) $1) (sadd (@no $0) 1) (@good $0))\n+fn top(St)->I:(get_or (@os $0) (ssub (@no $0) 1) 0)\n+fn dropop(St)->St:(@mk (@vs $0) (@nv $0) (@os $0) (ssub (@no $0) 1) (@good $0))\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+\n+fn floors(I I)->B:(let ((r (smod_or $0 $1 0))) (if (== r 0) false (!= (< r 0) (< $1 0))))\n+fn div(I I)->I:(let ((q (sdiv_or $0 $1 0))) (if (@floors $0 $1) (ssub q 1) q))\n+fn mod(I I)->I:(let ((r (smod_or $0 $1 0))) (if (@floors $0 $1) (sadd r $1) r))\n+fn times(I I I)->I:(smul $0 $2)\n+fn pow(I I)->I:\n+  (if (== $1 0) 1\n+    (if (== $0 0) 0\n+      (if (== $0 1) 1\n+        (if (== $0 -1) (if (== (band $1 1) 0) 1 -1)\n+          (fold (range 0 (clamp $1 0 31)) 1 @times $0)))))\n+fn calc(I I I)->O<I>:\n+  (case $0\n+    (43 (some (sadd $1 $2)))\n+    (45 (some (ssub $1 $2)))\n+    (42 (some (smul $1 $2)))\n+    (47 (if (== $2 0) none (some (@div $1 $2))))\n+    (37 (if (== $2 0) none (some (@mod $1 $2))))\n+    (_ (if (< $2 0) none (some (@pow $1 $2)))))\n+\n+fn put(St I O<I>)->St:\n+  (match $2\n+    ((_) (@bad $0))\n+    ((v) (@push (@mk (@vs $0) $1 (@os $0) (@no $0) (@good $0)) v)))\n+fn apply(St)->St:\n+  (let ((o (@top $0))\n+        (s (@dropop $0))\n+        (n (@nv $0))\n+        (y (get_or (@vs $0) (ssub n 1) 0))\n+        (x (get_or (@vs $0) (ssub n 2) 0)))\n+    (if (== o 126)\n+      (@put s (ssub n 1) (some O<I> (ssub 0 y)))\n+      (@put s (ssub n 2) (@calc o x y))))\n+; $1 is the lowest precedence to apply, $2 bounds the number of steps\n+fn reduce(St I I)->St ~ $2 ? (>= $2 0):\n+  (if (<= $2 0) $0\n+    (if (& (> (@no $0) 0) (>= (@prec (@top $0)) $1))\n+      (@reduce (@apply $0) $1 (- $2 1))\n+      $0))\n+fn red(St I)->St:(@reduce $0 $1 (clamp (@no $0) 0 1000000000000))\n+\n+fn mkp(St B I I I)->P:(tup $0 (tup $1 (tup $2 (tup $3 $4))))\n+fn st(P)->St:(.0 $0)\n+fn want(P)->B:(.0 (.1 $0))\n+fn kind(P)->I:(.0 (.1 (.1 $0)))\n+fn num(P)->I:(.0 (.1 (.1 (.1 $0))))\n+fn start(P)->I:(.1 (.1 (.1 (.1 $0))))\n+fn fail(P)->P:(@mkp (@bad (@st $0)) (@want $0) 0 0 0)\n+\n+fn digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn letter(I)->B:(| (== $0 95) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\n+fn addd(I I)->I:(clamp (sadd (smul $0 10) (ssub $1 48)) 0 2000000000)\n+\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn value(P I Bytes {S I})->O<I>:\n+  (if (== (@kind $0) 1) (some (@num $0)) (map_get $3 (@text $2 (@start $0) $1)))\n+; end the pending number or name at position $1\n+fn flush(P I Bytes {S I})->P:\n+  (if (== (@kind $0) 0) $0\n+    (match (@value $0 $1 $2 $3)\n+      ((_) (@fail $0))\n+      ((v) (@mkp (@push (@st $0) v) false 0 0 0))))\n+\n+fn close(P)->P:\n+  (let ((s (@red (@st $0) 1)))\n+    (if (& (> (@no s) 0) (== (@top s) 40))\n+      (@mkp (@dropop s) false 0 0 0)\n+      (@fail $0)))\n+fn binary(P I I)->P:(@mkp (@pushop (@red (@st $0) $2) $1) true 0 0 0)\n+fn symbol(P I)->P:\n+  (if (== $1 32) $0\n+    (if (@want $0)\n+      (case $1\n+        (40 (@mkp (@pushop (@st $0) 40) true 0 0 0))\n+        (45 (@mkp (@pushop (@st $0) 126) true 0 0 0))\n+        (_ (@fail $0)))\n+      (case $1\n+        ((43 45) (@binary $0 $1 1))\n+        ((42 47 37) (@binary $0 $1 2))\n+        (94 (@binary $0 $1 5))\n+        (41 (@close $0))\n+        (_ (@fail $0)))))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\n+fn begin(P I I)->P:\n+  (if (@want $0)\n+    (if (@digit $2)\n+      (@mkp (@st $0) false 1 (@addd 0 $2) $1)\n+      (@mkp (@st $0) false 2 0 $1))\n+    (@fail $0))\n+fn step(P I Bytes {S I})->P:\n+  (let ((c (@byte $2 $1)))\n+    (if (& (== (@kind $0) 1) (@digit c))\n+      (@mkp (@st $0) false 1 (@addd (@num $0) c) (@start $0))\n+      (if (& (== (@kind $0) 2) (| (@digit c) (@letter c)))\n+        $0\n+        (let ((p (@flush $0 $1 $2 $3)))\n+          (if (| (@digit c) (@letter c))\n+            (@begin p $1 c)\n+            (@symbol p c)))))))\n+\n+fn finish(P)->(+ S I):\n+  (let ((s (@red (@st $0) 1)))\n+    (if (& (@good s) (& (! (@want $0)) (== (@no s) 0)))\n+      (ok (+ S I) (get_or (@vs s) 0 0))\n+      (err (+ S I) \"fail\"))))\n+\n+fn evaluate(S {S I})->(+ S I):\n+  (let ((b (str_to_bytes (str_concat $0 \" \")))\n+        (init (@mkp (@mk (map_new I I) 0 (map_new I I) 0 true) true 0 0 0)))\n+    (@finish (fold (range 0 (bytes_len b)) init @step b $1)))\n+\n+fn t(S I)->B:(== (@evaluate $0 (map_put (map_put (map_new S I) \"x\" 5) \"Big_1\" 2000000000)) (ok (+ S I) $1))\n+fn f(S)->B:(== (@evaluate $0 (map_put (map_put (map_new S I) \"x\" 5) \"Big_1\" 2000000000)) (err (+ S I) \"fail\"))\n+\n+test values:(do\n+  (assert (@t \"1+2*3\" 7))\n+  (assert (@t \" 007 \" 7))\n+  (assert (@t \"00\" 0))\n+  (assert (@t \"10-3-2\" 5))\n+  (assert (@t \"2^3^2\" 512))\n+  (assert (@t \"-2^2\" -4))\n+  (assert (@t \"(-2)^2\" 4))\n+  (assert (@t \"2^-0\" 1))\n+  (assert (@t \"0^0\" 1))\n+  (assert (@t \"-7/2\" -4))\n+  (assert (@t \"7/-2\" -4))\n+  (assert (@t \"-7%2\" 1))\n+  (assert (@t \"7%-2\" -1))\n+  (assert (@t \"--x*(x+1)\" 30))\n+  (assert (@t \"((x))\" 5))\n+  (assert (@t \"1000000000\" 1000000000))\n+  (assert (@t \"(-1)^1000000000\" 1))\n+  (assert (@t \"(-10)^9\" -1000000000))\n+  (assert (@t \"2^3*2\" 16)))\n+test failures:(do\n+  (assert (@f \"\"))\n+  (assert (@f \"1 2\"))\n+  (assert (@f \"2x\"))\n+  (assert (@f \"x y\"))\n+  (assert (@f \"+1\"))\n+  (assert (@f \"1+\"))\n+  (assert (@f \"(1\"))\n+  (assert (@f \"1)\"))\n+  (assert (@f \"()\"))\n+  (assert (@f \"2(3)\"))\n+  (assert (@f \"1\\t\"))\n+  (assert (@f \"1\\n\"))\n+  (assert (@f \"y\"))\n+  (assert (@f \"X\"))\n+  (assert (@f \"Big_1\"))\n+  (assert (@f \"1/0\"))\n+  (assert (@f \"1%0\"))\n+  (assert (@f \"1^-1\"))\n+  (assert (@f \"2^30\"))\n+  (assert (@f \"1000000001\"))\n+  (assert (@f \"-1000000001\"))\n+  (assert (@f \"1000000000+1-1\"))\n+  (assert (@f \"99999999999999999999999\"))\n+  (assert (@f \"0*(1/0)\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -119 +119 @@\n-            (@symbol p c)))))))\n+            (@symbol p c))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 3.69,
+   "bytes": 302,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -125 +125 @@\n-      (err (+ S I) \"fail\"))))\n+      (err (+ S I) \"fail\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.18,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -43,0 +44,3 @@\n+fn dec(I)->I:(ssub $0 1)\n+fn dec2(I)->I:(ssub $0 2)\n+fn negate(I)->I:(ssub 0 $0)\n@@ -48,2 +51,2 @@\n-        (y (get_or (@vs $0) (ssub n 1) 0))\n-        (x (get_or (@vs $0) (ssub n 2) 0)))\n+        (y (get_or (@vs $0) (@dec n) 0))\n+        (x (get_or (@vs $0) (@dec2 n) 0)))\n@@ -51,2 +54,2 @@\n-      (@put s (ssub n 1) (some O<I> (ssub 0 y)))\n-      (@put s (ssub n 2) (@calc o x y))))\n+      (@put s (@dec n) (some O<I> (@negate y)))\n+      (@put s (@dec2 n) (@calc o x y))))\n"
+  }
+ ],
+ "final": "!bf2 evaluate\n; stacks are maps from position to item: values, value count, operators, operator count, no failure yet\ntype St = (* {I I} (* I (* {I I} (* I B))))\n; parser state: stacks, operand expected, token kind (0 none, 1 number, 2 name), number, name start\ntype P = (* St (* B (* I (* I I))))\n\nfn mk({I I} I {I I} I B)->St:(tup $0 (tup $1 (tup $2 (tup $3 $4))))\nfn vs(St)->{I I}:(.0 $0)\nfn nv(St)->I:(.0 (.1 $0))\nfn os(St)->{I I}:(.0 (.1 (.1 $0)))\nfn no(St)->I:(.0 (.1 (.1 (.1 $0))))\nfn good(St)->B:(.1 (.1 (.1 (.1 $0))))\nfn bad(St)->St:(@mk (@vs $0) (@nv $0) (@os $0) (@no $0) false)\nfn inrange(I)->B:(& (>= $0 -1000000000) (<= $0 1000000000))\nfn push(St I)->St:(@mk (map_put (@vs $0) (@nv $0) $1) (sadd (@nv $0) 1) (@os $0) (@no $0) (& (@good $0) (@inrange $1)))\nfn pushop(St I)->St:(@mk (@vs $0) (@nv $0) (map_put (@os $0) (@no $0) $1) (sadd (@no $0) 1) (@good $0))\nfn top(St)->I:(get_or (@os $0) (ssub (@no $0) 1) 0)\nfn dropop(St)->St:(@mk (@vs $0) (@nv $0) (@os $0) (ssub (@no $0) 1) (@good $0))\nfn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n\nfn floors(I I)->B:(let ((r (smod_or $0 $1 0))) (if (== r 0) false (!= (< r 0) (< $1 0))))\nfn div(I I)->I:(let ((q (sdiv_or $0 $1 0))) (if (@floors $0 $1) (ssub q 1) q))\nfn mod(I I)->I:(let ((r (smod_or $0 $1 0))) (if (@floors $0 $1) (sadd r $1) r))\nfn times(I I I)->I:(smul $0 $2)\nfn pow(I I)->I:\n  (if (== $1 0) 1\n    (if (== $0 0) 0\n      (if (== $0 1) 1\n        (if (== $0 -1) (if (== (band $1 1) 0) 1 -1)\n          (fold (range 0 (clamp $1 0 31)) 1 @times $0)))))\nfn calc(I I I)->O<I>:\n  (case $0\n    (43 (some (sadd $1 $2)))\n    (45 (some (ssub $1 $2)))\n    (42 (some (smul $1 $2)))\n    (47 (if (== $2 0) none (some (@div $1 $2))))\n    (37 (if (== $2 0) none (some (@mod $1 $2))))\n    (_ (if (< $2 0) none (some (@pow $1 $2)))))\n\nfn put(St I O<I>)->St:\n  (match $2\n    ((_) (@bad $0))\n    ((v) (@push (@mk (@vs $0) $1 (@os $0) (@no $0) (@good $0)) v)))\nfn dec(I)->I:(ssub $0 1)\nfn dec2(I)->I:(ssub $0 2)\nfn negate(I)->I:(ssub 0 $0)\nfn apply(St)->St:\n  (let ((o (@top $0))\n        (s (@dropop $0))\n        (n (@nv $0))\n        (y (get_or (@vs $0) (@dec n) 0))\n        (x (get_or (@vs $0) (@dec2 n) 0)))\n    (if (== o 126)\n      (@put s (@dec n) (some O<I> (@negate y)))\n      (@put s (@dec2 n) (@calc o x y))))\n; $1 is the lowest precedence to apply, $2 bounds the number of steps\nfn reduce(St I I)->St ~ $2 ? (>= $2 0):\n  (if (<= $2 0) $0\n    (if (& (> (@no $0) 0) (>= (@prec (@top $0)) $1))\n      (@reduce (@apply $0) $1 (- $2 1))\n      $0))\nfn red(St I)->St:(@reduce $0 $1 (clamp (@no $0) 0 1000000000000))\n\nfn mkp(St B I I I)->P:(tup $0 (tup $1 (tup $2 (tup $3 $4))))\nfn st(P)->St:(.0 $0)\nfn want(P)->B:(.0 (.1 $0))\nfn kind(P)->I:(.0 (.1 (.1 $0)))\nfn num(P)->I:(.0 (.1 (.1 (.1 $0))))\nfn start(P)->I:(.1 (.1 (.1 (.1 $0))))\nfn fail(P)->P:(@mkp (@bad (@st $0)) (@want $0) 0 0 0)\n\nfn digit(I)->B:(& (>= $0 48) (<= $0 57))\nfn letter(I)->B:(| (== $0 95) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\nfn addd(I I)->I:(clamp (sadd (smul $0 10) (ssub $1 48)) 0 2000000000)\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn value(P I Bytes {S I})->O<I>:\n  (if (== (@kind $0) 1) (some (@num $0)) (map_get $3 (@text $2 (@start $0) $1)))\n; end the pending number or name at position $1\nfn flush(P I Bytes {S I})->P:\n  (if (== (@kind $0) 0) $0\n    (match (@value $0 $1 $2 $3)\n      ((_) (@fail $0))\n      ((v) (@mkp (@push (@st $0) v) false 0 0 0))))\n\nfn close(P)->P:\n  (let ((s (@red (@st $0) 1)))\n    (if (& (> (@no s) 0) (== (@top s) 40))\n      (@mkp (@dropop s) false 0 0 0)\n      (@fail $0)))\nfn binary(P I I)->P:(@mkp (@pushop (@red (@st $0) $2) $1) true 0 0 0)\nfn symbol(P I)->P:\n  (if (== $1 32) $0\n    (if (@want $0)\n      (case $1\n        (40 (@mkp (@pushop (@st $0) 40) true 0 0 0))\n        (45 (@mkp (@pushop (@st $0) 126) true 0 0 0))\n        (_ (@fail $0)))\n      (case $1\n        ((43 45) (@binary $0 $1 1))\n        ((42 47 37) (@binary $0 $1 2))\n        (94 (@binary $0 $1 5))\n        (41 (@close $0))\n        (_ (@fail $0)))))\n\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((c) c))\nfn begin(P I I)->P:\n  (if (@want $0)\n    (if (@digit $2)\n      (@mkp (@st $0) false 1 (@addd 0 $2) $1)\n      (@mkp (@st $0) false 2 0 $1))\n    (@fail $0))\nfn step(P I Bytes {S I})->P:\n  (let ((c (@byte $2 $1)))\n    (if (& (== (@kind $0) 1) (@digit c))\n      (@mkp (@st $0) false 1 (@addd (@num $0) c) (@start $0))\n      (if (& (== (@kind $0) 2) (| (@digit c) (@letter c)))\n        $0\n        (let ((p (@flush $0 $1 $2 $3)))\n          (if (| (@digit c) (@letter c))\n            (@begin p $1 c)\n            (@symbol p c))))))\n\nfn finish(P)->(+ S I):\n  (let ((s (@red (@st $0) 1)))\n    (if (& (@good s) (& (! (@want $0)) (== (@no s) 0)))\n      (ok (+ S I) (get_or (@vs s) 0 0))\n      (err (+ S I) \"fail\")))\n\nfn evaluate(S {S I})->(+ S I):\n  (let ((b (str_to_bytes (str_concat $0 \" \")))\n        (init (@mkp (@mk (map_new I I) 0 (map_new I I) 0 true) true 0 0 0)))\n    (@finish (fold (range 0 (bytes_len b)) init @step b $1)))\n\nfn t(S I)->B:(== (@evaluate $0 (map_put (map_put (map_new S I) \"x\" 5) \"Big_1\" 2000000000)) (ok (+ S I) $1))\nfn f(S)->B:(== (@evaluate $0 (map_put (map_put (map_new S I) \"x\" 5) \"Big_1\" 2000000000)) (err (+ S I) \"fail\"))\n\ntest values:(do\n  (assert (@t \"1+2*3\" 7))\n  (assert (@t \" 007 \" 7))\n  (assert (@t \"00\" 0))\n  (assert (@t \"10-3-2\" 5))\n  (assert (@t \"2^3^2\" 512))\n  (assert (@t \"-2^2\" -4))\n  (assert (@t \"(-2)^2\" 4))\n  (assert (@t \"2^-0\" 1))\n  (assert (@t \"0^0\" 1))\n  (assert (@t \"-7/2\" -4))\n  (assert (@t \"7/-2\" -4))\n  (assert (@t \"-7%2\" 1))\n  (assert (@t \"7%-2\" -1))\n  (assert (@t \"--x*(x+1)\" 30))\n  (assert (@t \"((x))\" 5))\n  (assert (@t \"1000000000\" 1000000000))\n  (assert (@t \"(-1)^1000000000\" 1))\n  (assert (@t \"(-10)^9\" -1000000000))\n  (assert (@t \"2^3*2\" 16)))\ntest failures:(do\n  (assert (@f \"\"))\n  (assert (@f \"1 2\"))\n  (assert (@f \"2x\"))\n  (assert (@f \"x y\"))\n  (assert (@f \"+1\"))\n  (assert (@f \"1+\"))\n  (assert (@f \"(1\"))\n  (assert (@f \"1)\"))\n  (assert (@f \"()\"))\n  (assert (@f \"2(3)\"))\n  (assert (@f \"1\\t\"))\n  (assert (@f \"1\\n\"))\n  (assert (@f \"y\"))\n  (assert (@f \"X\"))\n  (assert (@f \"Big_1\"))\n  (assert (@f \"1/0\"))\n  (assert (@f \"1%0\"))\n  (assert (@f \"1^-1\"))\n  (assert (@f \"2^30\"))\n  (assert (@f \"1000000001\"))\n  (assert (@f \"-1000000001\"))\n  (assert (@f \"1000000000+1-1\"))\n  (assert (@f \"99999999999999999999999\"))\n  (assert (@f \"0*(1/0)\")))\n"
+}

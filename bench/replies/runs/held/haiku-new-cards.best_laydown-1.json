@@ -1,0 +1,166 @@
+{
+ "task": "cards.best_laydown",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 19,
+ "cost_usd": 0.04521822,
+ "seconds": 214,
+ "reply": "accepted\n\nNote: the tests pass (all 8, checked with `baifai run best_laydown.bf --json --max-steps 50000000`), but at the default 100,000-step limit they fail with `E_RESOURCE`, since each call to `best_laydown` takes about 180,000 steps. `build-total` still reports `\"success\":true`. The module is in `best_laydown.bfc`, and the compiled output is `best_laydown.bf`.",
+ "usage": {
+  "input": 36,
+  "cache_read": 848932,
+  "cache_write": 69399,
+  "output": 45691,
+  "thinking": 35879
+ },
+ "calls": [
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.0,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "best_laydown.bfc",
+    "best_laydown.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 468,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,113 @@\n+!bf2 best_laydown\n+type St = (* I [I])\n+type Best = (* I I [I])\n+\n+fn rank_idx(I)->I:(case $0 (65 0) (50 1) (51 2) (52 3) (53 4) (54 5) (55 6) (56 7) (57 8) (84 9) (74 10) (81 11) (75 12) (_ -1))\n+fn suit_idx(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\n+fn code_at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn card_key(S)->I:\n+  (let ((b (str_to_bytes $0)))\n+    (if (!= (bytes_len b) 2) -1\n+      (let ((r (@rank_idx (@code_at b 0)))\n+            (s (@suit_idx (@code_at b 1))))\n+        (if (| (< r 0) (< s 0)) -1 (sadd (smul r 4) s)))))\n+\n+fn add_card(I S)->I:\n+  (if (< $0 0) -1\n+    (let ((k (@card_key $1)))\n+      (if (< k 0) -1\n+        (if (!= (band $0 (<< 1 k)) 0) -1 (bor $0 (<< 1 k))))))\n+fn hand_of([S])->I:(if (> (list_len $0) 13) -1 (fold $0 0 @add_card))\n+\n+fn set_q(I)->B:(case $0 (7 true) (11 true) (13 true) (14 true) (15 true) (_ false))\n+fn set_step(I I I I)->I:(if (!= (band $3 (<< 1 $1)) 0) (bor $0 (<< 1 (sadd (smul $2 4) $1))) $0)\n+fn set_mask(I I)->I:(fold (range 0 4) 0 @set_step $0 $1)\n+fn set_cand(I)->I:(if (@set_q (band $0 15)) (@set_mask (>> $0 4) (band $0 15)) 0)\n+\n+fn run_step(I I I I)->I:\n+  (let ((q (sadd $3 $1)))\n+    (bor $0 (<< 1 (sadd (smul (if (== q 13) 0 q) 4) $2))))\n+fn run_mask(I I I)->I:(fold (range 0 $2) 0 @run_step $0 $1)\n+fn run_cand(I)->I:\n+  (let ((s (sdiv_or $0 196 0)) (p (smod_or (sdiv_or $0 14 0) 14 0)) (l (smod_or $0 14 0)))\n+    (if (& (>= l 3) (<= (sadd p l) 14)) (@run_mask s p l) 0))\n+\n+fn cand_of(I)->I:(if (< $0 208) (@set_cand $0) (@run_cand (ssub $0 208)))\n+fn nonzero(I)->B:(!= $0 0)\n+fn universe()->[I]:(filter (map (range 0 992) @cand_of) @nonzero)\n+fn subset_of(I I)->B:(== (band $0 $1) $0)\n+fn hand_melds(I)->[I]:(filter (@universe) @subset_of $0)\n+fn lowbit_is(I I)->B:(== (band $0 (ssub 0 $0)) (<< 1 $1))\n+\n+fn card_points(I)->I:(let ((r (>> $0 2))) (if (== r 0) 1 (if (< r 9) (sadd r 1) 10)))\n+fn lp_step(I I I)->I:(if (!= (band $2 (<< 1 $1)) 0) (sadd $0 (@card_points $1)) $0)\n+fn left_points(I)->I:(fold (range 0 52) 0 @lp_step $0)\n+\n+fn sub_or(S I I)->S:(match (str_slice $0 $1 $2) ((_) \"\") ((x) x))\n+fn key_text(I)->S:\n+  (str_concat (@sub_or \"A23456789TJQK\" (>> $0 2) (sadd (>> $0 2) 1))\n+              (@sub_or \"CDHS\" (band $0 3) (sadd (band $0 3) 1)))\n+fn text_step([S] I I)->[S]:(if (!= (band $2 (<< 1 $1)) 0) (list_push $0 (@key_text $1)) $0)\n+fn mask_text(I)->[S]:(fold (range 0 52) (list_new S) @text_step $0)\n+\n+fn meld_cmp(I I)->I:\n+  (let ((d (bxor $0 $1)))\n+    (if (== d 0) 0\n+      (let ((lb (band d (ssub 0 d))))\n+        (if (!= (band $0 lb) 0)\n+          (if (== (band $1 (bxor (ssub (<< lb 1) 1) -1)) 0) 1 -1)\n+          (if (== (band $0 (bxor (ssub (<< lb 1) 1) -1)) 0) -1 1))))))\n+fn sign(I)->I:(if (< $0 0) -1 (if (> $0 0) 1 0))\n+fn lex_step(I I [I] [I])->I:(if (!= $0 0) $0 (@meld_cmp (get_or $2 $1 0) (get_or $3 $1 0)))\n+fn melds_cmp([I] [I])->I:(fold (range 0 (list_len $0)) 0 @lex_step $0 $1)\n+fn choice_cmp(Best Best)->I:\n+  (if (!= (.0 $0) (.0 $1)) (@sign (ssub (.0 $0) (.0 $1)))\n+    (if (!= (.1 $0) (.1 $1)) (@sign (ssub (.1 $0) (.1 $1)))\n+      (@melds_cmp (.2 $0) (.2 $1))))\n+fn pick(Best Best)->Best:(if (< (@choice_cmp $1 $0) 0) $1 $0)\n+\n+fn score(St I)->Best:\n+  (let ((left (bxor $1 (.0 $0))))\n+    (tup (@left_points left) (list_len (.1 $0)) (.1 $0)))\n+fn consider(Best St I)->Best:(@pick $0 (@score $1 $2))\n+\n+fn meld_child([St] I I [I])->[St]:\n+  (if (!= (band $1 $2) 0) $0 (list_push $0 (tup (bor $2 $1) (list_push $3 $1))))\n+fn expand_one([St] St I I [I])->[St]:\n+  (let ((used (.0 $1)) (chosen (.1 $1)))\n+    (if (| (== (band $3 (<< 1 $2)) 0) (!= (band used (<< 1 $2)) 0))\n+      (list_push $0 $1)\n+      (fold $4 (list_push $0 $1) @meld_child used chosen)))\n+fn step_k([St] I I [I])->[St]:\n+  (fold $0 (list_new St) @expand_one $1 $2 (filter $3 @lowbit_is $1))\n+fn search(I [I])->[St]:(fold (range 0 52) (list St (tup 0 (list_new I))) @step_k $0 $1)\n+\n+fn union_step(I I)->I:(bor $0 $1)\n+\n+fn best_laydown([S])->(+ S (* [[S]] [S] I)):\n+  (let ((hand (@hand_of $0)))\n+    (if (< hand 0) (err \"invalid, repeated or more than 13 cards\")\n+      (let ((best (fold (@search hand (@hand_melds hand)) (tup 1000 0 (list_new I)) @consider hand))\n+            (left (bxor hand (fold (.2 best) 0 @union_step))))\n+        (ok (tup (map (.2 best) @mask_text) (@mask_text left) (.0 best))))))\n+\n+test cards:(do\n+  (assert (== (@card_key \"AC\") 0))\n+  (assert (== (@card_key \"KS\") 51))\n+  (assert (== (@card_key \"TH\") 38))\n+  (assert (== (@card_key \"ac\") -1))\n+  (assert (== (@card_key \"1C\") -1)))\n+\n+test empty:(assert (== (@best_laydown (list_new S)) (ok (+ S (* [[S]] [S] I)) (tup (list_new [S]) (list_new S) 0))))\n+\n+test run_and_leftover:(assert (== (@best_laydown (list S \"2C\" \"AC\" \"3C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"2C\" \"3C\")) (list_new S) 0))))\n+\n+test set_and_card:(assert (== (@best_laydown (list S \"KS\" \"5H\" \"5D\" \"5C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"5C\" \"5D\" \"5H\")) (list S \"KS\") 10))))\n+\n+test ace_high:(assert (== (@best_laydown (list S \"KC\" \"QC\" \"AC\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"QC\" \"KC\")) (list_new S) 0))))\n+\n+test k_a_2_not_run:(assert (== (@best_laydown (list S \"KC\" \"AC\" \"2C\")) (ok (+ S (* [[S]] [S] I)) (tup (list_new [S]) (list S \"AC\" \"2C\" \"KC\") 13))))\n+\n+test invalid:(do\n+  (assert (== (@best_laydown (list S \"AC\" \"AC\")) (err (+ S (* [[S]] [S] I)) \"invalid, repeated or more than 13 cards\")))\n+  (assert (== (@best_laydown (list S \"AX\")) (err (+ S (* [[S]] [S] I)) \"invalid, repeated or more than 13 cards\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "best_laydown.bfc",
+    "best_laydown.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.4,
+   "bytes": 344,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -59 +59 @@\n-          (if (== (band $0 (bxor (ssub (<< lb 1) 1) -1)) 0) -1 1))))))\n+          (if (== (band $0 (bxor (ssub (<< lb 1) 1) -1)) 0) -1 1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "best_laydown.bfc",
+    "best_laydown.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.23,
+   "bytes": 796,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -32 +32 @@\n-  (let ((s (sdiv_or $0 196 0)) (p (smod_or (sdiv_or $0 14 0) 14 0)) (l (smod_or $0 14 0)))\n+  (let ((s (/ $0 196)) (p (% (/ $0 14) 14)) (l (% $0 14)))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "best_laydown.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.05,
+   "bytes": 3871,
+   "codes": {
+    "E_RESOURCE": 5
+   }
+  },
+  {
+   "argv": [
+    "run",
+    "best_laydown.bf",
+    "--json",
+    "--max-steps",
+    "50000000"
+   ],
+   "exit": "0",
+   "seconds": 0.09,
+   "bytes": 1384,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "best_laydown.bfc",
+    "best_laydown.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.24,
+   "bytes": 796,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -113,0 +114,2 @@\n+\n+test two_melds:(assert (== (@best_laydown (list S \"5S\" \"AC\" \"5D\" \"2C\" \"5C\" \"3C\" \"5H\" \"4C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\") (list S \"5C\" \"5D\" \"5H\" \"5S\")) (list_new S) 0))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "best_laydown.bf",
+    "--json",
+    "--max-steps",
+    "50000000"
+   ],
+   "exit": "0",
+   "seconds": 0.09,
+   "bytes": 1546,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 best_laydown\ntype St = (* I [I])\ntype Best = (* I I [I])\n\nfn rank_idx(I)->I:(case $0 (65 0) (50 1) (51 2) (52 3) (53 4) (54 5) (55 6) (56 7) (57 8) (84 9) (74 10) (81 11) (75 12) (_ -1))\nfn suit_idx(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\nfn code_at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn card_key(S)->I:\n  (let ((b (str_to_bytes $0)))\n    (if (!= (bytes_len b) 2) -1\n      (let ((r (@rank_idx (@code_at b 0)))\n            (s (@suit_idx (@code_at b 1))))\n        (if (| (< r 0) (< s 0)) -1 (sadd (smul r 4) s)))))\n\nfn add_card(I S)->I:\n  (if (< $0 0) -1\n    (let ((k (@card_key $1)))\n      (if (< k 0) -1\n        (if (!= (band $0 (<< 1 k)) 0) -1 (bor $0 (<< 1 k))))))\nfn hand_of([S])->I:(if (> (list_len $0) 13) -1 (fold $0 0 @add_card))\n\nfn set_q(I)->B:(case $0 (7 true) (11 true) (13 true) (14 true) (15 true) (_ false))\nfn set_step(I I I I)->I:(if (!= (band $3 (<< 1 $1)) 0) (bor $0 (<< 1 (sadd (smul $2 4) $1))) $0)\nfn set_mask(I I)->I:(fold (range 0 4) 0 @set_step $0 $1)\nfn set_cand(I)->I:(if (@set_q (band $0 15)) (@set_mask (>> $0 4) (band $0 15)) 0)\n\nfn run_step(I I I I)->I:\n  (let ((q (sadd $3 $1)))\n    (bor $0 (<< 1 (sadd (smul (if (== q 13) 0 q) 4) $2))))\nfn run_mask(I I I)->I:(fold (range 0 $2) 0 @run_step $0 $1)\nfn run_cand(I)->I:\n  (let ((s (/ $0 196)) (p (% (/ $0 14) 14)) (l (% $0 14)))\n    (if (& (>= l 3) (<= (sadd p l) 14)) (@run_mask s p l) 0))\n\nfn cand_of(I)->I:(if (< $0 208) (@set_cand $0) (@run_cand (ssub $0 208)))\nfn nonzero(I)->B:(!= $0 0)\nfn universe()->[I]:(filter (map (range 0 992) @cand_of) @nonzero)\nfn subset_of(I I)->B:(== (band $0 $1) $0)\nfn hand_melds(I)->[I]:(filter (@universe) @subset_of $0)\nfn lowbit_is(I I)->B:(== (band $0 (ssub 0 $0)) (<< 1 $1))\n\nfn card_points(I)->I:(let ((r (>> $0 2))) (if (== r 0) 1 (if (< r 9) (sadd r 1) 10)))\nfn lp_step(I I I)->I:(if (!= (band $2 (<< 1 $1)) 0) (sadd $0 (@card_points $1)) $0)\nfn left_points(I)->I:(fold (range 0 52) 0 @lp_step $0)\n\nfn sub_or(S I I)->S:(match (str_slice $0 $1 $2) ((_) \"\") ((x) x))\nfn key_text(I)->S:\n  (str_concat (@sub_or \"A23456789TJQK\" (>> $0 2) (sadd (>> $0 2) 1))\n              (@sub_or \"CDHS\" (band $0 3) (sadd (band $0 3) 1)))\nfn text_step([S] I I)->[S]:(if (!= (band $2 (<< 1 $1)) 0) (list_push $0 (@key_text $1)) $0)\nfn mask_text(I)->[S]:(fold (range 0 52) (list_new S) @text_step $0)\n\nfn meld_cmp(I I)->I:\n  (let ((d (bxor $0 $1)))\n    (if (== d 0) 0\n      (let ((lb (band d (ssub 0 d))))\n        (if (!= (band $0 lb) 0)\n          (if (== (band $1 (bxor (ssub (<< lb 1) 1) -1)) 0) 1 -1)\n          (if (== (band $0 (bxor (ssub (<< lb 1) 1) -1)) 0) -1 1)))))\nfn sign(I)->I:(if (< $0 0) -1 (if (> $0 0) 1 0))\nfn lex_step(I I [I] [I])->I:(if (!= $0 0) $0 (@meld_cmp (get_or $2 $1 0) (get_or $3 $1 0)))\nfn melds_cmp([I] [I])->I:(fold (range 0 (list_len $0)) 0 @lex_step $0 $1)\nfn choice_cmp(Best Best)->I:\n  (if (!= (.0 $0) (.0 $1)) (@sign (ssub (.0 $0) (.0 $1)))\n    (if (!= (.1 $0) (.1 $1)) (@sign (ssub (.1 $0) (.1 $1)))\n      (@melds_cmp (.2 $0) (.2 $1))))\nfn pick(Best Best)->Best:(if (< (@choice_cmp $1 $0) 0) $1 $0)\n\nfn score(St I)->Best:\n  (let ((left (bxor $1 (.0 $0))))\n    (tup (@left_points left) (list_len (.1 $0)) (.1 $0)))\nfn consider(Best St I)->Best:(@pick $0 (@score $1 $2))\n\nfn meld_child([St] I I [I])->[St]:\n  (if (!= (band $1 $2) 0) $0 (list_push $0 (tup (bor $2 $1) (list_push $3 $1))))\nfn expand_one([St] St I I [I])->[St]:\n  (let ((used (.0 $1)) (chosen (.1 $1)))\n    (if (| (== (band $3 (<< 1 $2)) 0) (!= (band used (<< 1 $2)) 0))\n      (list_push $0 $1)\n      (fold $4 (list_push $0 $1) @meld_child used chosen)))\nfn step_k([St] I I [I])->[St]:\n  (fold $0 (list_new St) @expand_one $1 $2 (filter $3 @lowbit_is $1))\nfn search(I [I])->[St]:(fold (range 0 52) (list St (tup 0 (list_new I))) @step_k $0 $1)\n\nfn union_step(I I)->I:(bor $0 $1)\n\nfn best_laydown([S])->(+ S (* [[S]] [S] I)):\n  (let ((hand (@hand_of $0)))\n    (if (< hand 0) (err \"invalid, repeated or more than 13 cards\")\n      (let ((best (fold (@search hand (@hand_melds hand)) (tup 1000 0 (list_new I)) @consider hand))\n            (left (bxor hand (fold (.2 best) 0 @union_step))))\n        (ok (tup (map (.2 best) @mask_text) (@mask_text left) (.0 best))))))\n\ntest cards:(do\n  (assert (== (@card_key \"AC\") 0))\n  (assert (== (@card_key \"KS\") 51))\n  (assert (== (@card_key \"TH\") 38))\n  (assert (== (@card_key \"ac\") -1))\n  (assert (== (@card_key \"1C\") -1)))\n\ntest empty:(assert (== (@best_laydown (list_new S)) (ok (+ S (* [[S]] [S] I)) (tup (list_new [S]) (list_new S) 0))))\n\ntest run_and_leftover:(assert (== (@best_laydown (list S \"2C\" \"AC\" \"3C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"2C\" \"3C\")) (list_new S) 0))))\n\ntest set_and_card:(assert (== (@best_laydown (list S \"KS\" \"5H\" \"5D\" \"5C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"5C\" \"5D\" \"5H\")) (list S \"KS\") 10))))\n\ntest ace_high:(assert (== (@best_laydown (list S \"KC\" \"QC\" \"AC\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"QC\" \"KC\")) (list_new S) 0))))\n\ntest k_a_2_not_run:(assert (== (@best_laydown (list S \"KC\" \"AC\" \"2C\")) (ok (+ S (* [[S]] [S] I)) (tup (list_new [S]) (list S \"AC\" \"2C\" \"KC\") 13))))\n\ntest invalid:(do\n  (assert (== (@best_laydown (list S \"AC\" \"AC\")) (err (+ S (* [[S]] [S] I)) \"invalid, repeated or more than 13 cards\")))\n  (assert (== (@best_laydown (list S \"AX\")) (err (+ S (* [[S]] [S] I)) \"invalid, repeated or more than 13 cards\"))))\n\ntest two_melds:(assert (== (@best_laydown (list S \"5S\" \"AC\" \"5D\" \"2C\" \"5C\" \"3C\" \"5H\" \"4C\")) (ok (+ S (* [[S]] [S] I)) (tup (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\") (list S \"5C\" \"5D\" \"5H\" \"5S\")) (list_new S) 0))))\n"
+}

@@ -1,0 +1,144 @@
+{
+ "task": "brackets.tidy",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 10,
+ "cost_usd": 0.2317175,
+ "seconds": 52,
+ "reply": "accepted",
+ "usage": {
+  "input": 20,
+  "cache_read": 334035,
+  "cache_write": 30796,
+  "output": 7509,
+  "thinking": 2325
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,177 @@\n+!bf2 tidy\n+; token: (code, text); code 0 is a number or name, else the symbol byte\n+type Tok = (* I S)\n+; lexer: ((tokens, bad), (pending kind 0/1 number/2 name, (start, value)))\n+type Lex = (* (* [Tok] B) (* I (* I I)))\n+; value: (text, kind 0 atom 1 neg 2 addsub 3 muldiv 4 pow)\n+type Val = (* S I)\n+; parser: ((values, count), ((ops, count), (operand expected, bad)))\n+type St = (* (* [Val] I) (* (* [I] I) (* B B)))\n+\n+fn digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn letter(I)->B:(| (== $0 95) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\n+fn symbol(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+\n+fn flush(Lex I Bytes)->Lex:\n+  (let ((out (.0 (.0 $0)))\n+        (bad (.1 (.0 $0)))\n+        (k (.0 (.1 $0)))\n+        (start (.0 (.1 (.1 $0))))\n+        (v (.1 (.1 (.1 $0))))\n+        (none_ (tup 0 (tup 0 0))))\n+    (if (== k 1)\n+      (tup (tup (list_push out (tup 0 (i64_to_str v))) (| bad (> v 1000000000))) none_)\n+      (if (== k 2)\n+        (tup (tup (list_push out (tup 0 (@text $2 start $1))) bad) none_)\n+        $0)))\n+\n+fn number(I I)->I:(clamp (sadd (smul (clamp $0 0 1000000001) 10) (ssub $1 48)) 0 1000000001)\n+\n+fn lex_other(Lex I I Bytes)->Lex:\n+  (let ((f (@flush $0 $1 $3)))\n+    (if (@digit $2) (tup (.0 f) (tup 1 (tup $1 (@number 0 $2))))\n+      (if (@letter $2) (tup (.0 f) (tup 2 (tup $1 0)))\n+        (if (== $2 32) f\n+          (if (@symbol $2)\n+            (tup (tup (list_push (.0 (.0 f)) (tup $2 \"\")) (.1 (.0 f))) (.1 f))\n+            (tup (tup (.0 (.0 f)) true) (.1 f))))))))\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 32) ((c) c))\n+fn lex_step(Lex I Bytes)->Lex:\n+  (let ((c (@byte $2 $1))\n+        (k (.0 (.1 $0))))\n+    (if (& (== k 1) (@digit c))\n+      (tup (.0 $0) (tup 1 (tup (.0 (.1 (.1 $0))) (@number (.1 (.1 (.1 $0))) c))))\n+      (if (& (== k 2) (| (@digit c) (@letter c)))\n+        $0\n+        (@lex_other $0 $1 c $2))))\n+\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+fn kind(I)->I:(case $0 ((43 45) 2) ((42 47 37) 3) (94 4) (_ 0))\n+fn wrap(Val B)->S:(if $1 (str_concat \"(\" (str_concat (.0 $0) \")\")) (.0 $0))\n+fn low(Val)->B:(| (== (.1 $0) 2) (== (.1 $0) 3))\n+fn sym(I)->S:(case $0 (43 \" + \") (45 \" - \") (42 \" * \") (47 \" / \") (37 \" % \") (_ \"^\"))\n+fn lwrap(I Val)->B:(case $0 ((43 45) false) ((42 47 37) (== (.1 $1) 2)) (_ (!= (.1 $1) 0)))\n+fn rwrap(I Val)->B:(case $0 ((43 45) (== (.1 $1) 2)) (_ (@low $1)))\n+fn binary(I Val Val)->Val:\n+  (tup (str_concat (@wrap $1 (@lwrap $0 $1)) (str_concat (@sym $0) (@wrap $2 (@rwrap $0 $2)))) (@kind $0))\n+fn negate(Val)->Val:(tup (str_concat \"-\" (@wrap $0 (@low $0))) 1)\n+\n+fn put((* [Val] I) Val)->(* [Val] I):\n+  (match (list_set (.0 $0) (.1 $0) $1)\n+    ((_) (tup (list_push (.0 $0) $1) (sadd (.1 $0) 1)))\n+    ((l) (tup l (sadd (.1 $0) 1))))\n+fn puto((* [I] I) I)->(* [I] I):\n+  (match (list_set (.0 $0) (.1 $0) $1)\n+    ((_) (tup (list_push (.0 $0) $1) (sadd (.1 $0) 1)))\n+    ((l) (tup l (sadd (.1 $0) 1))))\n+fn at((* [Val] I) I)->Val:(get_or (.0 $0) (ssub (.1 $0) $1) (tup \"\" 0))\n+fn top((* [I] I))->I:(if (<= (.1 $0) 0) 40 (get_or (.0 $0) (ssub (.1 $0) 1) 40))\n+fn drop((* [I] I))->(* [I] I):(tup (.0 $0) (ssub (.1 $0) 1))\n+\n+fn apply((* [Val] I) I)->(* [Val] I):\n+  (if (== $1 126)\n+    (@put (tup (.0 $0) (ssub (.1 $0) 1)) (@negate (@at $0 1)))\n+    (@put (tup (.0 $0) (ssub (.1 $0) 2)) (@binary $1 (@at $0 2) (@at $0 1))))\n+\n+fn red_step(St I I)->St:\n+  (let ((ops (.0 (.1 $0)))\n+        (o (@top ops)))\n+    (if (>= (@prec o) $2)\n+      (tup (@apply (.0 $0) o) (tup (@drop ops) (.1 (.1 $0))))\n+      $0))\n+fn reduce(St I)->St:(fold (range 0 (.1 (.0 (.1 $0)))) $0 @red_step $1)\n+\n+fn fail(St)->St:(tup (.0 $0) (tup (.0 (.1 $0)) (tup (.0 (.1 (.1 $0))) true)))\n+\n+fn operand(St Tok)->St:\n+  (let ((c (.0 $1))\n+        (vals (.0 $0))\n+        (ops (.0 (.1 $0)))\n+        (bad (.1 (.1 (.1 $0)))))\n+    (case c\n+      (0 (tup (@put vals (tup (.1 $1) 0)) (tup ops (tup false bad))))\n+      (40 (tup vals (tup (@puto ops 40) (tup true bad))))\n+      (45 (tup vals (tup (@puto ops 126) (tup true bad))))\n+      (_ (@fail $0)))))\n+\n+fn close(St)->St:\n+  (let ((r (@reduce $0 1))\n+        (ops (.0 (.1 r))))\n+    (if (<= (.1 ops) 0)\n+      (@fail r)\n+      (tup (.0 r) (tup (@drop ops) (.1 (.1 r)))))))\n+\n+fn infix(St I)->St:\n+  (let ((r (@reduce $0 (if (== $1 94) 5 (@prec $1)))))\n+    (tup (.0 r) (tup (@puto (.0 (.1 r)) $1) (tup true (.1 (.1 (.1 r))))))))\n+\n+fn operator(St I)->St:\n+  (case $1\n+    (41 (@close $0))\n+    ((43 45 42 47 37 94) (@infix $0 $1))\n+    (_ (@fail $0))))\n+\n+fn step(St Tok)->St:\n+  (if (.0 (.1 (.1 $0))) (@operand $0 $1) (@operator $0 (.0 $1)))\n+\n+fn parse([Tok])->R<S,S>:\n+  (let ((init (tup (tup (list_new Val) 0) (tup (tup (list_new I) 0) (tup true false))))\n+        (r (@reduce (fold $0 init @step) 1))\n+        (flags (.1 (.1 r))))\n+    (if (| (.0 flags) (| (.1 flags) (!= (.1 (.0 (.1 r))) 0)))\n+      (err \"syntax error\")\n+      (ok (.0 (@at (.0 r) 1))))))\n+\n+fn tidy(S)->(+ S S):\n+  (let ((b (str_to_bytes $0))\n+        (init (tup (tup (list_new Tok) false) (tup 0 (tup 0 0))))\n+        (l (fold (range 0 (sadd (bytes_len b) 1)) init @lex_step b)))\n+    (if (.1 (.0 l)) (err \"bad character or number\") (@parse (.0 (.0 l))))))\n+\n+fn is(S S)->B:(== (@tidy $0) (ok R<S,S> $1))\n+fn bad(S)->B:(match (@tidy $0) ((_) true) ((v) false))\n+\n+test atoms:(do\n+  (assert (@is \"007\" \"7\"))\n+  (assert (@is \" 00 \" \"0\"))\n+  (assert (@is \"1000000000\" \"1000000000\"))\n+  (assert (@is \"((_aB9))\" \"_aB9\")))\n+test brackets:(do\n+  (assert (@is \"(1+2)+3\" \"1 + 2 + 3\"))\n+  (assert (@is \"1-(2-3)\" \"1 - (2 - 3)\"))\n+  (assert (@is \"(a+b)*(c-d)\" \"(a + b) * (c - d)\"))\n+  (assert (@is \"a*(b/c)\" \"a * (b / c)\"))\n+  (assert (@is \"(a*b)%c+d*e\" \"a * b % c + d * e\"))\n+  (assert (@is \"a+(b*c)\" \"a + b * c\")))\n+test powers:(do\n+  (assert (@is \"-(a^b)\" \"-a^b\"))\n+  (assert (@is \"(-a)^b\" \"(-a)^b\"))\n+  (assert (@is \"a^-b^c\" \"a^-b^c\"))\n+  (assert (@is \"a^(b^c)\" \"a^b^c\"))\n+  (assert (@is \"(a^b)^c\" \"(a^b)^c\"))\n+  (assert (@is \"a^(b*c)\" \"a^(b * c)\"))\n+  (assert (@is \"a^-b*c\" \"a^-b * c\"))\n+  (assert (@is \"-a*b\" \"-a * b\"))\n+  (assert (@is \"-(a*b)\" \"-(a * b)\"))\n+  (assert (@is \"--a\" \"--a\"))\n+  (assert (@is \"a--b\" \"a - -b\")))\n+test failures:(do\n+  (assert (@bad \"\"))\n+  (assert (@bad \"  \"))\n+  (assert (@bad \"+1\"))\n+  (assert (@bad \"1 2\"))\n+  (assert (@bad \"2a\"))\n+  (assert (@bad \"a b\"))\n+  (assert (@bad \"a(b)\"))\n+  (assert (@bad \"(1\"))\n+  (assert (@bad \"1)\"))\n+  (assert (@bad \"()\"))\n+  (assert (@bad \"1+\"))\n+  (assert (@bad \"1\t+2\"))\n+  (assert (@bad \"1\n+\"))\n+  (assert (@bad \"é\"))\n+  (assert (@bad \"1000000001\"))\n+  (assert (@bad \"99999999999999999999999\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -38 +38 @@\n-            (tup (tup (.0 (.0 f)) true) (.1 f))))))))\n+            (tup (tup (.0 (.0 f)) true) (.1 f)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -97 +97 @@\n-      (_ (@fail $0)))))\n+      (_ (@fail $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -104 +104 @@\n-      (tup (.0 r) (tup (@drop ops) (.1 (.1 r)))))))\n+      (tup (.0 r) (tup (@drop ops) (.1 (.1 r))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -108 +108 @@\n-    (tup (.0 r) (tup (@puto (.0 (.1 r)) $1) (tup true (.1 (.1 (.1 r))))))))\n+    (tup (.0 r) (tup (@puto (.0 (.1 r)) $1) (tup true (.1 (.1 (.1 r)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -114 +114 @@\n-    (_ (@fail $0))))\n+    (_ (@fail $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 459,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -125 +125 @@\n-      (ok (.0 (@at (.0 r) 1))))))\n+      (ok (.0 (@at (.0 r) 1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.15,
+   "bytes": 780,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -131 +131 @@\n-    (if (.1 (.0 l)) (err \"bad character or number\") (@parse (.0 (.0 l))))))\n+    (if (.1 (.0 l)) (err \"bad character or number\") (@parse (.0 (.0 l)))))\n"
+  }
+ ],
+ "final": "!bf2 tidy\n; token: (code, text); code 0 is a number or name, else the symbol byte\ntype Tok = (* I S)\n; lexer: ((tokens, bad), (pending kind 0/1 number/2 name, (start, value)))\ntype Lex = (* (* [Tok] B) (* I (* I I)))\n; value: (text, kind 0 atom 1 neg 2 addsub 3 muldiv 4 pow)\ntype Val = (* S I)\n; parser: ((values, count), ((ops, count), (operand expected, bad)))\ntype St = (* (* [Val] I) (* (* [I] I) (* B B)))\n\nfn digit(I)->B:(& (>= $0 48) (<= $0 57))\nfn letter(I)->B:(| (== $0 95) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\nfn symbol(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n\nfn flush(Lex I Bytes)->Lex:\n  (let ((out (.0 (.0 $0)))\n        (bad (.1 (.0 $0)))\n        (k (.0 (.1 $0)))\n        (start (.0 (.1 (.1 $0))))\n        (v (.1 (.1 (.1 $0))))\n        (none_ (tup 0 (tup 0 0))))\n    (if (== k 1)\n      (tup (tup (list_push out (tup 0 (i64_to_str v))) (| bad (> v 1000000000))) none_)\n      (if (== k 2)\n        (tup (tup (list_push out (tup 0 (@text $2 start $1))) bad) none_)\n        $0)))\n\nfn number(I I)->I:(clamp (sadd (smul (clamp $0 0 1000000001) 10) (ssub $1 48)) 0 1000000001)\n\nfn lex_other(Lex I I Bytes)->Lex:\n  (let ((f (@flush $0 $1 $3)))\n    (if (@digit $2) (tup (.0 f) (tup 1 (tup $1 (@number 0 $2))))\n      (if (@letter $2) (tup (.0 f) (tup 2 (tup $1 0)))\n        (if (== $2 32) f\n          (if (@symbol $2)\n            (tup (tup (list_push (.0 (.0 f)) (tup $2 \"\")) (.1 (.0 f))) (.1 f))\n            (tup (tup (.0 (.0 f)) true) (.1 f)))))))\n\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) 32) ((c) c))\nfn lex_step(Lex I Bytes)->Lex:\n  (let ((c (@byte $2 $1))\n        (k (.0 (.1 $0))))\n    (if (& (== k 1) (@digit c))\n      (tup (.0 $0) (tup 1 (tup (.0 (.1 (.1 $0))) (@number (.1 (.1 (.1 $0))) c))))\n      (if (& (== k 2) (| (@digit c) (@letter c)))\n        $0\n        (@lex_other $0 $1 c $2))))\n\nfn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\nfn kind(I)->I:(case $0 ((43 45) 2) ((42 47 37) 3) (94 4) (_ 0))\nfn wrap(Val B)->S:(if $1 (str_concat \"(\" (str_concat (.0 $0) \")\")) (.0 $0))\nfn low(Val)->B:(| (== (.1 $0) 2) (== (.1 $0) 3))\nfn sym(I)->S:(case $0 (43 \" + \") (45 \" - \") (42 \" * \") (47 \" / \") (37 \" % \") (_ \"^\"))\nfn lwrap(I Val)->B:(case $0 ((43 45) false) ((42 47 37) (== (.1 $1) 2)) (_ (!= (.1 $1) 0)))\nfn rwrap(I Val)->B:(case $0 ((43 45) (== (.1 $1) 2)) (_ (@low $1)))\nfn binary(I Val Val)->Val:\n  (tup (str_concat (@wrap $1 (@lwrap $0 $1)) (str_concat (@sym $0) (@wrap $2 (@rwrap $0 $2)))) (@kind $0))\nfn negate(Val)->Val:(tup (str_concat \"-\" (@wrap $0 (@low $0))) 1)\n\nfn put((* [Val] I) Val)->(* [Val] I):\n  (match (list_set (.0 $0) (.1 $0) $1)\n    ((_) (tup (list_push (.0 $0) $1) (sadd (.1 $0) 1)))\n    ((l) (tup l (sadd (.1 $0) 1))))\nfn puto((* [I] I) I)->(* [I] I):\n  (match (list_set (.0 $0) (.1 $0) $1)\n    ((_) (tup (list_push (.0 $0) $1) (sadd (.1 $0) 1)))\n    ((l) (tup l (sadd (.1 $0) 1))))\nfn at((* [Val] I) I)->Val:(get_or (.0 $0) (ssub (.1 $0) $1) (tup \"\" 0))\nfn top((* [I] I))->I:(if (<= (.1 $0) 0) 40 (get_or (.0 $0) (ssub (.1 $0) 1) 40))\nfn drop((* [I] I))->(* [I] I):(tup (.0 $0) (ssub (.1 $0) 1))\n\nfn apply((* [Val] I) I)->(* [Val] I):\n  (if (== $1 126)\n    (@put (tup (.0 $0) (ssub (.1 $0) 1)) (@negate (@at $0 1)))\n    (@put (tup (.0 $0) (ssub (.1 $0) 2)) (@binary $1 (@at $0 2) (@at $0 1))))\n\nfn red_step(St I I)->St:\n  (let ((ops (.0 (.1 $0)))\n        (o (@top ops)))\n    (if (>= (@prec o) $2)\n      (tup (@apply (.0 $0) o) (tup (@drop ops) (.1 (.1 $0))))\n      $0))\nfn reduce(St I)->St:(fold (range 0 (.1 (.0 (.1 $0)))) $0 @red_step $1)\n\nfn fail(St)->St:(tup (.0 $0) (tup (.0 (.1 $0)) (tup (.0 (.1 (.1 $0))) true)))\n\nfn operand(St Tok)->St:\n  (let ((c (.0 $1))\n        (vals (.0 $0))\n        (ops (.0 (.1 $0)))\n        (bad (.1 (.1 (.1 $0)))))\n    (case c\n      (0 (tup (@put vals (tup (.1 $1) 0)) (tup ops (tup false bad))))\n      (40 (tup vals (tup (@puto ops 40) (tup true bad))))\n      (45 (tup vals (tup (@puto ops 126) (tup true bad))))\n      (_ (@fail $0))))\n\nfn close(St)->St:\n  (let ((r (@reduce $0 1))\n        (ops (.0 (.1 r))))\n    (if (<= (.1 ops) 0)\n      (@fail r)\n      (tup (.0 r) (tup (@drop ops) (.1 (.1 r))))))\n\nfn infix(St I)->St:\n  (let ((r (@reduce $0 (if (== $1 94) 5 (@prec $1)))))\n    (tup (.0 r) (tup (@puto (.0 (.1 r)) $1) (tup true (.1 (.1 (.1 r)))))))\n\nfn operator(St I)->St:\n  (case $1\n    (41 (@close $0))\n    ((43 45 42 47 37 94) (@infix $0 $1))\n    (_ (@fail $0)))\n\nfn step(St Tok)->St:\n  (if (.0 (.1 (.1 $0))) (@operand $0 $1) (@operator $0 (.0 $1)))\n\nfn parse([Tok])->R<S,S>:\n  (let ((init (tup (tup (list_new Val) 0) (tup (tup (list_new I) 0) (tup true false))))\n        (r (@reduce (fold $0 init @step) 1))\n        (flags (.1 (.1 r))))\n    (if (| (.0 flags) (| (.1 flags) (!= (.1 (.0 (.1 r))) 0)))\n      (err \"syntax error\")\n      (ok (.0 (@at (.0 r) 1)))))\n\nfn tidy(S)->(+ S S):\n  (let ((b (str_to_bytes $0))\n        (init (tup (tup (list_new Tok) false) (tup 0 (tup 0 0))))\n        (l (fold (range 0 (sadd (bytes_len b) 1)) init @lex_step b)))\n    (if (.1 (.0 l)) (err \"bad character or number\") (@parse (.0 (.0 l)))))\n\nfn is(S S)->B:(== (@tidy $0) (ok R<S,S> $1))\nfn bad(S)->B:(match (@tidy $0) ((_) true) ((v) false))\n\ntest atoms:(do\n  (assert (@is \"007\" \"7\"))\n  (assert (@is \" 00 \" \"0\"))\n  (assert (@is \"1000000000\" \"1000000000\"))\n  (assert (@is \"((_aB9))\" \"_aB9\")))\ntest brackets:(do\n  (assert (@is \"(1+2)+3\" \"1 + 2 + 3\"))\n  (assert (@is \"1-(2-3)\" \"1 - (2 - 3)\"))\n  (assert (@is \"(a+b)*(c-d)\" \"(a + b) * (c - d)\"))\n  (assert (@is \"a*(b/c)\" \"a * (b / c)\"))\n  (assert (@is \"(a*b)%c+d*e\" \"a * b % c + d * e\"))\n  (assert (@is \"a+(b*c)\" \"a + b * c\")))\ntest powers:(do\n  (assert (@is \"-(a^b)\" \"-a^b\"))\n  (assert (@is \"(-a)^b\" \"(-a)^b\"))\n  (assert (@is \"a^-b^c\" \"a^-b^c\"))\n  (assert (@is \"a^(b^c)\" \"a^b^c\"))\n  (assert (@is \"(a^b)^c\" \"(a^b)^c\"))\n  (assert (@is \"a^(b*c)\" \"a^(b * c)\"))\n  (assert (@is \"a^-b*c\" \"a^-b * c\"))\n  (assert (@is \"-a*b\" \"-a * b\"))\n  (assert (@is \"-(a*b)\" \"-(a * b)\"))\n  (assert (@is \"--a\" \"--a\"))\n  (assert (@is \"a--b\" \"a - -b\")))\ntest failures:(do\n  (assert (@bad \"\"))\n  (assert (@bad \"  \"))\n  (assert (@bad \"+1\"))\n  (assert (@bad \"1 2\"))\n  (assert (@bad \"2a\"))\n  (assert (@bad \"a b\"))\n  (assert (@bad \"a(b)\"))\n  (assert (@bad \"(1\"))\n  (assert (@bad \"1)\"))\n  (assert (@bad \"()\"))\n  (assert (@bad \"1+\"))\n  (assert (@bad \"1\t+2\"))\n  (assert (@bad \"1\n\"))\n  (assert (@bad \"é\"))\n  (assert (@bad \"1000000001\"))\n  (assert (@bad \"99999999999999999999999\")))\n"
+}

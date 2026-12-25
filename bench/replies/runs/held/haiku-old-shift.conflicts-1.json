@@ -1,0 +1,80 @@
+{
+ "task": "shift.conflicts",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 10,
+ "cost_usd": 0.026512850000000004,
+ "seconds": 122,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 232995,
+  "cache_write": 51665,
+  "output": 27697,
+  "thinking": 22932
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,94 @@\n+!bf2 conflicts\n+type Ev = (* S I I)\n+type Ent = (* S S I I)\n+\n+fn shift_err((* S I I))->S:\n+  (if (== (.0 $0) \"\") \"empty name\"\n+    (if (< (.1 $0) 0) \"negative start\"\n+      (if (<= (.2 $0) (.1 $0)) \"empty or reversed shift\"\n+        (if (> (ssub (.2 $0) (.1 $0)) 1440) \"longer than 1440\" \"\"))))\n+fn check_step(S (* S I I))->S:(if (== $0 \"\") (@shift_err $1) $0)\n+fn check([(* S I I)] I)->S:(if (< $1 0) \"negative min_rest\" (fold $0 \"\" @check_step))\n+\n+fn byte_or(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) -1) ((b) b))\n+fn name_step(I I S S)->I:\n+  (if (!= $0 0) $0\n+    (let ((x (@byte_or $2 $1)) (y (@byte_or $3 $1)))\n+      (if (== x y) 0 (if (< x y) -1 1))))\n+fn name_cmp(S S)->I:\n+  (fold (range 0 (if (> (str_len $0) (str_len $1)) (str_len $0) (str_len $1))) 0 @name_step $0 $1)\n+\n+fn ev_before(Ev Ev)->B:\n+  (let ((c (@name_cmp (.0 $0) (.0 $1))))\n+    (if (== c 0) (< (.1 $0) (.1 $1)) (< c 0)))\n+fn ins_step((* [Ev] B) Ev Ev)->(* [Ev] B):\n+  (if (.1 $0) (tup (list_push (.0 $0) $1) true)\n+    (if (@ev_before $2 $1)\n+      (tup (list_push (list_push (.0 $0) $2) $1) true)\n+      (tup (list_push (.0 $0) $1) false)))\n+fn ins_ev([Ev] Ev)->[Ev]:\n+  (let ((r (fold $0 (tup (list_new Ev) false) @ins_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn ev_add([Ev] (* S I I))->[Ev]:\n+  (list_push (list_push $0 (tup (.0 $1) (.1 $1) 1)) (tup (.0 $1) (.2 $1) -1))\n+fn sorted_events([(* S I I)])->[Ev]:\n+  (fold (fold $0 (list_new Ev) @ev_add) (list_new Ev) @ins_ev)\n+\n+fn delta_of(Ev)->I:(.2 $0)\n+fn plus(I I)->I:(sadd $0 $1)\n+\n+fn overlap_add([Ent] S I I)->[Ent]:\n+  (let ((n (list_len $0)))\n+    (if (== n 0) (list_push $0 (tup $1 \"overlap\" $2 $3))\n+      (let ((last (get_or $0 (ssub n 1) (tup \"\" \"\" 0 0))))\n+        (if (& (== (.0 last) $1) (& (== (.1 last) \"overlap\") (== (.3 last) $2)))\n+          (match (list_set $0 (ssub n 1) (tup $1 \"overlap\" (.2 last) $3))\n+            ((_) $0)\n+            ((r) r))\n+          (list_push $0 (tup $1 \"overlap\" $2 $3))))))\n+fn emit([Ent] S I I I I)->[Ent]:\n+  (if (>= $4 2) (@overlap_add $0 $1 $2 $3)\n+    (if (== $4 0)\n+      (if (< (ssub $3 $2) $5) (list_push $0 (tup $1 \"rest\" $2 $3)) $0)\n+      $0)))\n+fn piece_step([Ent] I [Ev] [I] I)->[Ent]:\n+  (let ((a (get_or $2 $1 (tup \"\" 0 0)))\n+        (b (get_or $2 (sadd $1 1) (tup \"\" 0 0)))\n+        (c (get_or $3 $1 0)))\n+    (if (& (== (.0 a) (.0 b)) (< (.1 a) (.1 b)))\n+      (@emit $0 (.0 a) (.1 a) (.1 b) c $4)\n+      $0)))\n+fn sweep([Ev] I)->[Ent]:\n+  (let ((covs (scan (map $0 @delta_of) 0 @plus)))\n+    (fold (range 0 (list_len $0)) (list_new Ent) @piece_step $0 covs $1)))\n+\n+fn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n+  (let ((e (@check $0 $1)))\n+    (if (== e \"\") (ok (@sweep (@sorted_events $0) $1)) (err e))))\n+\n+test overlap_run:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 60) (tup \"a\" 30 90)) 10)\n+  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 30 60)))))\n+test rest_gap:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 15 20)) 10)\n+  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"rest\" 10 15)))))\n+test rest_equal_is_fine:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 15 20)) 5)\n+  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\n+test touching_is_one_block:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 10 20)) 10)\n+  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\n+test identical_count_twice:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 0 10)) 0)\n+  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 0 10)))))\n+test names_sorted:(assert (== (@conflicts (list (* S I I) (tup \"b\" 0 10) (tup \"b\" 5 15) (tup \"ab\" 0 10) (tup \"ab\" 5 15) (tup \"a\" 0 10) (tup \"a\" 5 15)) 0)\n+  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 5 10) (tup \"ab\" \"overlap\" 5 10) (tup \"b\" \"overlap\" 5 10)))))\n+test people_never_conflict:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"b\" 5 15)) 100)\n+  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\n+test mixed:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 12 30) (tup \"a\" 25 40)) 5)\n+  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"rest\" 10 12) (tup \"a\" \"overlap\" 25 30)))))\n+test empty_list:(assert (== (@conflicts (list_new (* S I I)) 0)\n+  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\n+test full_day_ok:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 1440)) 0)\n+  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\n+test refusals:(do\n+  (assert (match (@conflicts (list (* S I I) (tup \"\" 0 5)) 0) ((_) true) ((v) false)))\n+  (assert (match (@conflicts (list (* S I I) (tup \"a\" -1 5)) 0) ((_) true) ((v) false)))\n+  (assert (match (@conflicts (list (* S I I) (tup \"a\" 5 5)) 0) ((_) true) ((v) false)))\n+  (assert (match (@conflicts (list (* S I I) (tup \"a\" 0 1441)) 0) ((_) true) ((v) false)))\n+  (assert (match (@conflicts (list_new (* S I I)) -1) ((_) true) ((v) false))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 348,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -53 +53 @@\n-      $0)))\n+      $0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.75,
+   "bytes": 6898,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -60 +60 @@\n-      $0)))\n+      $0))\n@@ -63 +63 @@\n-    (fold (range 0 (list_len $0)) (list_new Ent) @piece_step $0 covs $1)))\n+    (fold (range 0 (list_len $0)) (list_new Ent) @piece_step $0 covs $1))\n@@ -67 +67 @@\n-    (if (== e \"\") (ok (@sweep (@sorted_events $0) $1)) (err e))))\n+    (if (== e \"\") (ok (@sweep (@sorted_events $0) $1)) (err e)))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 2053,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 conflicts\ntype Ev = (* S I I)\ntype Ent = (* S S I I)\n\nfn shift_err((* S I I))->S:\n  (if (== (.0 $0) \"\") \"empty name\"\n    (if (< (.1 $0) 0) \"negative start\"\n      (if (<= (.2 $0) (.1 $0)) \"empty or reversed shift\"\n        (if (> (ssub (.2 $0) (.1 $0)) 1440) \"longer than 1440\" \"\"))))\nfn check_step(S (* S I I))->S:(if (== $0 \"\") (@shift_err $1) $0)\nfn check([(* S I I)] I)->S:(if (< $1 0) \"negative min_rest\" (fold $0 \"\" @check_step))\n\nfn byte_or(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) -1) ((b) b))\nfn name_step(I I S S)->I:\n  (if (!= $0 0) $0\n    (let ((x (@byte_or $2 $1)) (y (@byte_or $3 $1)))\n      (if (== x y) 0 (if (< x y) -1 1))))\nfn name_cmp(S S)->I:\n  (fold (range 0 (if (> (str_len $0) (str_len $1)) (str_len $0) (str_len $1))) 0 @name_step $0 $1)\n\nfn ev_before(Ev Ev)->B:\n  (let ((c (@name_cmp (.0 $0) (.0 $1))))\n    (if (== c 0) (< (.1 $0) (.1 $1)) (< c 0)))\nfn ins_step((* [Ev] B) Ev Ev)->(* [Ev] B):\n  (if (.1 $0) (tup (list_push (.0 $0) $1) true)\n    (if (@ev_before $2 $1)\n      (tup (list_push (list_push (.0 $0) $2) $1) true)\n      (tup (list_push (.0 $0) $1) false)))\nfn ins_ev([Ev] Ev)->[Ev]:\n  (let ((r (fold $0 (tup (list_new Ev) false) @ins_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn ev_add([Ev] (* S I I))->[Ev]:\n  (list_push (list_push $0 (tup (.0 $1) (.1 $1) 1)) (tup (.0 $1) (.2 $1) -1))\nfn sorted_events([(* S I I)])->[Ev]:\n  (fold (fold $0 (list_new Ev) @ev_add) (list_new Ev) @ins_ev)\n\nfn delta_of(Ev)->I:(.2 $0)\nfn plus(I I)->I:(sadd $0 $1)\n\nfn overlap_add([Ent] S I I)->[Ent]:\n  (let ((n (list_len $0)))\n    (if (== n 0) (list_push $0 (tup $1 \"overlap\" $2 $3))\n      (let ((last (get_or $0 (ssub n 1) (tup \"\" \"\" 0 0))))\n        (if (& (== (.0 last) $1) (& (== (.1 last) \"overlap\") (== (.3 last) $2)))\n          (match (list_set $0 (ssub n 1) (tup $1 \"overlap\" (.2 last) $3))\n            ((_) $0)\n            ((r) r))\n          (list_push $0 (tup $1 \"overlap\" $2 $3))))))\nfn emit([Ent] S I I I I)->[Ent]:\n  (if (>= $4 2) (@overlap_add $0 $1 $2 $3)\n    (if (== $4 0)\n      (if (< (ssub $3 $2) $5) (list_push $0 (tup $1 \"rest\" $2 $3)) $0)\n      $0))\nfn piece_step([Ent] I [Ev] [I] I)->[Ent]:\n  (let ((a (get_or $2 $1 (tup \"\" 0 0)))\n        (b (get_or $2 (sadd $1 1) (tup \"\" 0 0)))\n        (c (get_or $3 $1 0)))\n    (if (& (== (.0 a) (.0 b)) (< (.1 a) (.1 b)))\n      (@emit $0 (.0 a) (.1 a) (.1 b) c $4)\n      $0))\nfn sweep([Ev] I)->[Ent]:\n  (let ((covs (scan (map $0 @delta_of) 0 @plus)))\n    (fold (range 0 (list_len $0)) (list_new Ent) @piece_step $0 covs $1))\n\nfn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n  (let ((e (@check $0 $1)))\n    (if (== e \"\") (ok (@sweep (@sorted_events $0) $1)) (err e)))\n\ntest overlap_run:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 60) (tup \"a\" 30 90)) 10)\n  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 30 60)))))\ntest rest_gap:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 15 20)) 10)\n  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"rest\" 10 15)))))\ntest rest_equal_is_fine:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 15 20)) 5)\n  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\ntest touching_is_one_block:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 10 20)) 10)\n  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\ntest identical_count_twice:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 0 10)) 0)\n  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 0 10)))))\ntest names_sorted:(assert (== (@conflicts (list (* S I I) (tup \"b\" 0 10) (tup \"b\" 5 15) (tup \"ab\" 0 10) (tup \"ab\" 5 15) (tup \"a\" 0 10) (tup \"a\" 5 15)) 0)\n  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"overlap\" 5 10) (tup \"ab\" \"overlap\" 5 10) (tup \"b\" \"overlap\" 5 10)))))\ntest people_never_conflict:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"b\" 5 15)) 100)\n  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\ntest mixed:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 10) (tup \"a\" 12 30) (tup \"a\" 25 40)) 5)\n  (ok (+ S [(* S S I I)]) (list (* S S I I) (tup \"a\" \"rest\" 10 12) (tup \"a\" \"overlap\" 25 30)))))\ntest empty_list:(assert (== (@conflicts (list_new (* S I I)) 0)\n  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\ntest full_day_ok:(assert (== (@conflicts (list (* S I I) (tup \"a\" 0 1440)) 0)\n  (ok (+ S [(* S S I I)]) (list_new (* S S I I)))))\ntest refusals:(do\n  (assert (match (@conflicts (list (* S I I) (tup \"\" 0 5)) 0) ((_) true) ((v) false)))\n  (assert (match (@conflicts (list (* S I I) (tup \"a\" -1 5)) 0) ((_) true) ((v) false)))\n  (assert (match (@conflicts (list (* S I I) (tup \"a\" 5 5)) 0) ((_) true) ((v) false)))\n  (assert (match (@conflicts (list (* S I I) (tup \"a\" 0 1441)) 0) ((_) true) ((v) false)))\n  (assert (match (@conflicts (list_new (* S I I)) -1) ((_) true) ((v) false))))\n"
+}

@@ -1,0 +1,129 @@
+{
+ "task": "recipes.shopping",
+ "model": "sonnet",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 9,
+ "cost_usd": 0.24124899999999994,
+ "seconds": 56,
+ "reply": "accepted",
+ "usage": {
+  "input": 18,
+  "cache_read": 291470,
+  "cache_write": 33974,
+  "output": 7617,
+  "thinking": 2585
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json",
+    "--max-steps",
+    "10000000"
+   ],
+   "exit": "2",
+   "seconds": 0.03,
+   "bytes": 201,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -0,0 +1,115 @@\n+!bf2 shopping\n+type Item = (* S I S)\n+type Recipe = (* I [Item])\n+type Key = (* S I)\n+type M = {(* S I) BigInt}\n+type Trim = (* [I] [I])\n+\n+fn lower(I)->I:(if (& (>= $0 65) (<= $0 90)) (clamp (sadd $0 32) 0 255) (clamp $0 0 255))\n+fn push([I] I)->[I]:(list_push $0 $1)\n+fn trim_step(Trim I)->Trim:\n+  (if (== $1 32)\n+    (if (== (list_len (.0 $0)) 0) $0 (tup (.0 $0) (list_push (.1 $0) $1)))\n+    (tup (list_push (fold (.1 $0) (.0 $0) @push) $1) (list_new I)))\n+fn clean(S)->S:\n+  (let ((r (fold (map (str_to_bytes $0) @lower) (tup (list_new I) (list_new I)) @trim_step)))\n+    (match (bytes_to_str (u8_list_to_bytes (map (.0 r) @lower))) ((_) \"\") ((s) s)))\n+\n+; base unit code (g 0, ml 1, pc 2; -1 unknown) and factor\n+fn unit(S)->(* I I):\n+  (case $0\n+    (\"g\" (tup 0 1))\n+    (\"kg\" (tup 0 1000))\n+    (\"ml\" (tup 1 1))\n+    (\"l\" (tup 1 1000))\n+    (\"pc\" (tup 2 1))\n+    (_ (tup -1 1)))\n+\n+fn good_item(B Item)->B:\n+  (& $0 (& (>= (.1 $1) 1) (& (>= (.0 (@unit (.2 $1))) 0) (!= (@clean (.0 $1)) \"\"))))\n+fn good_items([Item])->B:(fold $0 true @good_item)\n+fn good_recipe(B S {S Recipe})->B:\n+  (match (map_get $2 $1)\n+    ((_) $0)\n+    ((r) (& $0 (& (>= (.0 r) 1) (& (> (list_len (.1 r)) 0) (@good_items (.1 r)))))))\n+fn good_entry(B (* S I) {S Recipe})->B:\n+  (& $0 (& (>= (.1 $1) 1) (match (map_get $2 (.0 $1)) ((_) false) ((r) true))))\n+\n+fn add(M Key BigInt)->M:(map_put $0 $1 (bi+ (get_or $0 $1 (bi 0)) $2))\n+fn add_item(M Item)->M:\n+  (let ((u (@unit (.2 $1))))\n+    (@add $0 (tup (@clean (.0 $1)) (.0 u)) (bi* (bi (.1 $1)) (bi (.1 u)))))\n+fn merge([Item])->M:(fold $0 (map_new Key BigInt) @add_item)\n+\n+fn dbl(BigInt I)->BigInt:(bi+ $0 $0)\n+fn pow2(I)->BigInt:(fold (range 0 $0) (bi 1) @dbl)\n+; quotient bits from the highest; 200 bits exceed any product of the inputs\n+fn div_step(BigInt I BigInt BigInt)->BigInt:\n+  (let ((c (bi+ $0 (@pow2 (ssub 199 $1)))))\n+    (if (bi<= (bi* c $3) $2) c $0))\n+fn ceil_div(BigInt BigInt)->BigInt:\n+  (let ((q (fold (range 0 200) (bi 0) @div_step $0 $1)))\n+    (if (bi< (bi* q $1) $0) (bi+ q (bi 1)) q))\n+\n+fn scale_key(M Key M I I)->M:\n+  (@add $0 $1 (@ceil_div (bi* (get_or $2 $1 (bi 0)) (bi $3)) (bi $4)))\n+fn plan_step(M (* S I) {S Recipe})->M:\n+  (match (map_get $2 (.0 $1))\n+    ((_) $0)\n+    ((r) (let ((m (@merge (.1 r))))\n+      (fold (map_keys m) $0 @scale_key m (.1 $1) (.0 r)))))\n+\n+fn show(BigInt I)->S:\n+  (let ((s (bi_to_str $0))\n+        (n (str_len s))\n+        (u (case $1 (0 \"g\") (1 \"ml\") (_ \"pc\")))\n+        (big (case $1 (0 \"kg\") (1 \"l\") (_ \"pc\")))\n+        (head (match (str_slice s 0 (ssub n 3)) ((_) \"\") ((h) h)))\n+        (tail (match (str_slice s (ssub n 3) n) ((_) \"\") ((t) t))))\n+    (if (& (!= $1 2) (& (== tail \"000\") (!= head \"\")))\n+      (str_concat head (str_concat \" \" big))\n+      (str_concat s (str_concat \" \" u)))))\n+fn line([S] Key M M)->[S]:\n+  (let ((v (bi- (get_or $2 $1 (bi 0)) (get_or $3 $1 (bi 0)))))\n+    (if (bi<= v (bi 0)) $0\n+      (list_push $0 (str_concat (.0 $1) (str_concat \": \" (@show v (.1 $1))))))))\n+\n+fn shopping({S Recipe} [(* S I)] [Item])->(+ S [S]):\n+  (if (& (fold (map_keys $0) true @good_recipe $0)\n+         (& (fold $1 true @good_entry $0) (@good_items $2)))\n+    (let ((need (fold $1 (map_new Key BigInt) @plan_step $0))\n+          (have (@merge $2)))\n+      (ok (fold (map_keys need) (list_new S) @line need have)))\n+    (err \"invalid input\"))\n+\n+test basic:(let ((b (map_put (map_put (map_new S Recipe)\n+      \"Cake\" (tup 4 (list Item (tup \" Flour \" 1 \"kg\") (tup \"flour\" 500 \"g\") (tup \"Egg\" 3 \"pc\") (tup \"flour\" 1 \"pc\"))))\n+      \"Soup\" (tup 2 (list Item (tup \"water\" 1 \"l\") (tup \"egg\" 1 \"pc\"))))))\n+  (do\n+    (assert (== (@shopping b (list (* S I) (tup \"Cake\" 4)) (list_new Item))\n+      (ok (+ S [S]) (list S \"egg: 3 pc\" \"flour: 1500 g\" \"flour: 1 pc\"))))\n+    ; each entry is rounded on its own: 3/4 -> 1 twice\n+    (assert (== (@shopping b (list (* S I) (tup \"Cake\" 1) (tup \"Cake\" 1)) (list_new Item))\n+      (ok (+ S [S]) (list S \"egg: 2 pc\" \"flour: 750 g\" \"flour: 2 pc\"))))\n+    (assert (== (@shopping b (list (* S I) (tup \"Soup\" 4) (tup \"Cake\" 4)) (list Item (tup \"EGG\" 5 \"pc\") (tup \"water\" 500 \"ml\") (tup \"flour\" 9 \"l\")))\n+      (ok (+ S [S]) (list S \"flour: 1500 g\" \"flour: 1 pc\" \"water: 1500 ml\"))))\n+    (assert (== (@shopping b (list (* S I) (tup \"Soup\" 4)) (list_new Item))\n+      (ok (+ S [S]) (list S \"egg: 2 pc\" \"water: 2 l\"))))\n+    (assert (== (@shopping b (list_new (* S I)) (list_new Item)) (ok (+ S [S]) (list_new S))))))\n+\n+test huge:(let ((b (map_put (map_new S Recipe) \"x\" (tup 1 (list Item (tup \"a\" 9223372036854775807 \"kg\"))))))\n+  (assert (== (@shopping b (list (* S I) (tup \"x\" 2)) (list_new Item))\n+    (ok (+ S [S]) (list S \"a: 18446744073709551614 kg\")))))\n+\n+test bad:(let ((e (map_new S Recipe))\n+    (p (list_new (* S I)))\n+    (n (list_new Item))\n+    (f (err (+ S [S]) \"invalid input\")))\n+  (do\n+    (assert (== (@shopping e (list (* S I) (tup \"x\" 1)) n) f))\n+    (assert (== (@shopping (map_put e \"x\" (tup 0 (list Item (tup \"a\" 1 \"g\")))) p n) f))\n+    (assert (== (@shopping (map_put e \"x\" (tup 1 n)) p n) f))\n+    (assert (== (@shopping e p (list Item (tup \"  \" 1 \"g\"))) f))\n+    (assert (== (@shopping e p (list Item (tup \"a\" 0 \"g\"))) f))\n+    (assert (== (@shopping e p (list Item (tup \"a\" 1 \"G\"))) f))\n+    (assert (== (@shopping (map_put e \"x\" (tup 1 (list Item (tup \"a\" 1 \"g\")))) (list (* S I) (tup \"x\" 0)) n) f))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -45 +44,0 @@\n-fn pow2(I)->BigInt:(fold (range 0 $0) (bi 1) @dbl)\n@@ -47,2 +46,2 @@\n-fn div_step(BigInt I BigInt BigInt)->BigInt:\n-  (let ((c (bi+ $0 (@pow2 (ssub 199 $1)))))\n+fn div_step(BigInt I BigInt BigInt [BigInt])->BigInt:\n+  (let ((c (bi+ $0 (get_or $4 (ssub 198 $1) (bi 1)))))\n@@ -51 +50,2 @@\n-  (let ((q (fold (range 0 200) (bi 0) @div_step $0 $1)))\n+  (let ((p (scan (range 0 200) (bi 1) @dbl))\n+        (q (fold (range 0 200) (bi 0) @div_step $0 $1 p)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 460,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -71 +71 @@\n-      (str_concat s (str_concat \" \" u)))))\n+      (str_concat s (str_concat \" \" u))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.93,
+   "bytes": 1567,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 4
+   },
+   "file": "--- \n+++ \n@@ -75 +75 @@\n-      (list_push $0 (str_concat (.0 $1) (str_concat \": \" (@show v (.1 $1))))))))\n+      (list_push $0 (str_concat (.0 $1) (str_concat \": \" (@show v (.1 $1)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 460,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -61,0 +62,4 @@\n+fn small(I)->S:(case $0 (0 \"g\") (1 \"ml\") (_ \"pc\"))\n+fn big(I)->S:(case $0 (0 \"kg\") (1 \"l\") (_ \"pc\"))\n+fn cut(S I I)->S:(match (str_slice $0 $1 $2) ((_) \"\") ((h) h))\n+fn with(S S)->S:(str_concat $0 (str_concat \" \" $1))\n@@ -65,7 +69,4 @@\n-        (u (case $1 (0 \"g\") (1 \"ml\") (_ \"pc\")))\n-        (big (case $1 (0 \"kg\") (1 \"l\") (_ \"pc\")))\n-        (head (match (str_slice s 0 (ssub n 3)) ((_) \"\") ((h) h)))\n-        (tail (match (str_slice s (ssub n 3) n) ((_) \"\") ((t) t))))\n-    (if (& (!= $1 2) (& (== tail \"000\") (!= head \"\")))\n-      (str_concat head (str_concat \" \" big))\n-      (str_concat s (str_concat \" \" u))))\n+        (head (@cut s 0 (ssub n 3))))\n+    (if (& (!= $1 2) (& (== (@cut s (ssub n 3) n) \"000\") (!= head \"\")))\n+      (@with head (@big $1))\n+      (@with s (@small $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 1.71,
+   "bytes": 26821,
+   "codes": {
+    "E_RESOURCE": 1
+   },
+   "file": "--- \n+++ \n@@ -72 +72 @@\n-      (@with s (@small $1)))))\n+      (@with s (@small $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 1.14,
+   "bytes": 18008,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -44,0 +45,8 @@\n+; powers of two up to the first one above the dividend\n+type P = (* [BigInt] BigInt B)\n+fn pow_step(P I BigInt)->P:\n+  (if (.2 $0) $0\n+    (if (bi<= (.1 $0) $2)\n+      (let ((d (bi+ (.1 $0) (.1 $0))))\n+        (tup (list_push (.0 $0) (.1 $0)) d false))\n+      (tup (.0 $0) (.1 $0) true)))\n@@ -47 +55 @@\n-  (let ((c (bi+ $0 (get_or $4 (ssub 198 $1) (bi 1)))))\n+  (let ((c (bi+ $0 (get_or $4 (ssub (ssub (list_len $4) 1) $1) (bi 0)))))\n@@ -50,2 +58,2 @@\n-  (let ((p (scan (range 0 200) (bi 1) @dbl))\n-        (q (fold (range 0 200) (bi 0) @div_step $0 $1 p)))\n+  (let ((p (.0 (fold (range 0 200) (tup (list_new BigInt) (bi 1) false) @pow_step $0)))\n+        (q (fold (range 0 (list_len p)) (bi 0) @div_step $0 $1 p)))\n"
+  }
+ ],
+ "final": "!bf2 shopping\ntype Item = (* S I S)\ntype Recipe = (* I [Item])\ntype Key = (* S I)\ntype M = {(* S I) BigInt}\ntype Trim = (* [I] [I])\n\nfn lower(I)->I:(if (& (>= $0 65) (<= $0 90)) (clamp (sadd $0 32) 0 255) (clamp $0 0 255))\nfn push([I] I)->[I]:(list_push $0 $1)\nfn trim_step(Trim I)->Trim:\n  (if (== $1 32)\n    (if (== (list_len (.0 $0)) 0) $0 (tup (.0 $0) (list_push (.1 $0) $1)))\n    (tup (list_push (fold (.1 $0) (.0 $0) @push) $1) (list_new I)))\nfn clean(S)->S:\n  (let ((r (fold (map (str_to_bytes $0) @lower) (tup (list_new I) (list_new I)) @trim_step)))\n    (match (bytes_to_str (u8_list_to_bytes (map (.0 r) @lower))) ((_) \"\") ((s) s)))\n\n; base unit code (g 0, ml 1, pc 2; -1 unknown) and factor\nfn unit(S)->(* I I):\n  (case $0\n    (\"g\" (tup 0 1))\n    (\"kg\" (tup 0 1000))\n    (\"ml\" (tup 1 1))\n    (\"l\" (tup 1 1000))\n    (\"pc\" (tup 2 1))\n    (_ (tup -1 1)))\n\nfn good_item(B Item)->B:\n  (& $0 (& (>= (.1 $1) 1) (& (>= (.0 (@unit (.2 $1))) 0) (!= (@clean (.0 $1)) \"\"))))\nfn good_items([Item])->B:(fold $0 true @good_item)\nfn good_recipe(B S {S Recipe})->B:\n  (match (map_get $2 $1)\n    ((_) $0)\n    ((r) (& $0 (& (>= (.0 r) 1) (& (> (list_len (.1 r)) 0) (@good_items (.1 r)))))))\nfn good_entry(B (* S I) {S Recipe})->B:\n  (& $0 (& (>= (.1 $1) 1) (match (map_get $2 (.0 $1)) ((_) false) ((r) true))))\n\nfn add(M Key BigInt)->M:(map_put $0 $1 (bi+ (get_or $0 $1 (bi 0)) $2))\nfn add_item(M Item)->M:\n  (let ((u (@unit (.2 $1))))\n    (@add $0 (tup (@clean (.0 $1)) (.0 u)) (bi* (bi (.1 $1)) (bi (.1 u)))))\nfn merge([Item])->M:(fold $0 (map_new Key BigInt) @add_item)\n\nfn dbl(BigInt I)->BigInt:(bi+ $0 $0)\n; powers of two up to the first one above the dividend\ntype P = (* [BigInt] BigInt B)\nfn pow_step(P I BigInt)->P:\n  (if (.2 $0) $0\n    (if (bi<= (.1 $0) $2)\n      (let ((d (bi+ (.1 $0) (.1 $0))))\n        (tup (list_push (.0 $0) (.1 $0)) d false))\n      (tup (.0 $0) (.1 $0) true)))\n; quotient bits from the highest; 200 bits exceed any product of the inputs\nfn div_step(BigInt I BigInt BigInt [BigInt])->BigInt:\n  (let ((c (bi+ $0 (get_or $4 (ssub (ssub (list_len $4) 1) $1) (bi 0)))))\n    (if (bi<= (bi* c $3) $2) c $0))\nfn ceil_div(BigInt BigInt)->BigInt:\n  (let ((p (.0 (fold (range 0 200) (tup (list_new BigInt) (bi 1) false) @pow_step $0)))\n        (q (fold (range 0 (list_len p)) (bi 0) @div_step $0 $1 p)))\n    (if (bi< (bi* q $1) $0) (bi+ q (bi 1)) q))\n\nfn scale_key(M Key M I I)->M:\n  (@add $0 $1 (@ceil_div (bi* (get_or $2 $1 (bi 0)) (bi $3)) (bi $4)))\nfn plan_step(M (* S I) {S Recipe})->M:\n  (match (map_get $2 (.0 $1))\n    ((_) $0)\n    ((r) (let ((m (@merge (.1 r))))\n      (fold (map_keys m) $0 @scale_key m (.1 $1) (.0 r)))))\n\nfn small(I)->S:(case $0 (0 \"g\") (1 \"ml\") (_ \"pc\"))\nfn big(I)->S:(case $0 (0 \"kg\") (1 \"l\") (_ \"pc\"))\nfn cut(S I I)->S:(match (str_slice $0 $1 $2) ((_) \"\") ((h) h))\nfn with(S S)->S:(str_concat $0 (str_concat \" \" $1))\nfn show(BigInt I)->S:\n  (let ((s (bi_to_str $0))\n        (n (str_len s))\n        (head (@cut s 0 (ssub n 3))))\n    (if (& (!= $1 2) (& (== (@cut s (ssub n 3) n) \"000\") (!= head \"\")))\n      (@with head (@big $1))\n      (@with s (@small $1))))\nfn line([S] Key M M)->[S]:\n  (let ((v (bi- (get_or $2 $1 (bi 0)) (get_or $3 $1 (bi 0)))))\n    (if (bi<= v (bi 0)) $0\n      (list_push $0 (str_concat (.0 $1) (str_concat \": \" (@show v (.1 $1)))))))\n\nfn shopping({S Recipe} [(* S I)] [Item])->(+ S [S]):\n  (if (& (fold (map_keys $0) true @good_recipe $0)\n         (& (fold $1 true @good_entry $0) (@good_items $2)))\n    (let ((need (fold $1 (map_new Key BigInt) @plan_step $0))\n          (have (@merge $2)))\n      (ok (fold (map_keys need) (list_new S) @line need have)))\n    (err \"invalid input\"))\n\ntest basic:(let ((b (map_put (map_put (map_new S Recipe)\n      \"Cake\" (tup 4 (list Item (tup \" Flour \" 1 \"kg\") (tup \"flour\" 500 \"g\") (tup \"Egg\" 3 \"pc\") (tup \"flour\" 1 \"pc\"))))\n      \"Soup\" (tup 2 (list Item (tup \"water\" 1 \"l\") (tup \"egg\" 1 \"pc\"))))))\n  (do\n    (assert (== (@shopping b (list (* S I) (tup \"Cake\" 4)) (list_new Item))\n      (ok (+ S [S]) (list S \"egg: 3 pc\" \"flour: 1500 g\" \"flour: 1 pc\"))))\n    ; each entry is rounded on its own: 3/4 -> 1 twice\n    (assert (== (@shopping b (list (* S I) (tup \"Cake\" 1) (tup \"Cake\" 1)) (list_new Item))\n      (ok (+ S [S]) (list S \"egg: 2 pc\" \"flour: 750 g\" \"flour: 2 pc\"))))\n    (assert (== (@shopping b (list (* S I) (tup \"Soup\" 4) (tup \"Cake\" 4)) (list Item (tup \"EGG\" 5 \"pc\") (tup \"water\" 500 \"ml\") (tup \"flour\" 9 \"l\")))\n      (ok (+ S [S]) (list S \"flour: 1500 g\" \"flour: 1 pc\" \"water: 1500 ml\"))))\n    (assert (== (@shopping b (list (* S I) (tup \"Soup\" 4)) (list_new Item))\n      (ok (+ S [S]) (list S \"egg: 2 pc\" \"water: 2 l\"))))\n    (assert (== (@shopping b (list_new (* S I)) (list_new Item)) (ok (+ S [S]) (list_new S))))))\n\ntest huge:(let ((b (map_put (map_new S Recipe) \"x\" (tup 1 (list Item (tup \"a\" 9223372036854775807 \"kg\"))))))\n  (assert (== (@shopping b (list (* S I) (tup \"x\" 2)) (list_new Item))\n    (ok (+ S [S]) (list S \"a: 18446744073709551614 kg\")))))\n\ntest bad:(let ((e (map_new S Recipe))\n    (p (list_new (* S I)))\n    (n (list_new Item))\n    (f (err (+ S [S]) \"invalid input\")))\n  (do\n    (assert (== (@shopping e (list (* S I) (tup \"x\" 1)) n) f))\n    (assert (== (@shopping (map_put e \"x\" (tup 0 (list Item (tup \"a\" 1 \"g\")))) p n) f))\n    (assert (== (@shopping (map_put e \"x\" (tup 1 n)) p n) f))\n    (assert (== (@shopping e p (list Item (tup \"  \" 1 \"g\"))) f))\n    (assert (== (@shopping e p (list Item (tup \"a\" 0 \"g\"))) f))\n    (assert (== (@shopping e p (list Item (tup \"a\" 1 \"G\"))) f))\n    (assert (== (@shopping (map_put e \"x\" (tup 1 (list Item (tup \"a\" 1 \"g\")))) (list (* S I) (tup \"x\" 0)) n) f))))\n"
+}

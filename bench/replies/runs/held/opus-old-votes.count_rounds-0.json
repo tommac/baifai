@@ -1,0 +1,125 @@
+{
+ "task": "votes.count_rounds",
+ "model": "opus",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 10,
+ "cost_usd": 0.43009319999999995,
+ "seconds": 67,
+ "reply": "accepted",
+ "usage": {
+  "input": 18,
+  "cache_read": 208906,
+  "cache_write": 30180,
+  "output": 7340,
+  "thinking": 3053
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,119 @@\n+!bf2 count_rounds\n+type T = {S I}\n+type Rd = (* {S I} I S)\n+type Bs = [(* [S] I)]\n+type St = (* [(* {S I} I S)] {S I} B)\n+type Sp = (* [S] I I)\n+\n+fn low(B I)->B:(& $0 (>= $1 97) (<= $1 122))\n+fn name(S)->B:(if (== $0 \"\") false (fold (str_to_bytes $0) true @low))\n+fn zero((+ S T) S)->(+ S T):\n+  (let ((m $0?))\n+    (if (! (@name $1)) (err (str_concat \"bad candidate name: \" $1))\n+      (if (@in $1 m) (err (str_concat \"duplicate candidate: \" $1))\n+        (ok (map_put m $1 0)))))\n+fn in(S T)->B:(match (map_get $1 $0) ((_) false) ((_) true))\n+\n+fn text(Bytes I I)->S:\n+  (if (< $1 0) \"\"\n+    (match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s)))))\n+fn inc(I)->I:(sadd $0 1)\n+; pieces so far, then start and end of the current trimmed piece (-1: only spaces yet)\n+fn split1(Sp I Bytes)->Sp:\n+  (case (get_or $2 $1 0)\n+    (62 (tup (list_push (.0 $0) (@text $2 (.1 $0) (.2 $0))) -1 -1))\n+    (32 $0)\n+    (_ (tup (.0 $0) (if (< (.1 $0) 0) $1 (.1 $0)) (@inc $1)))))\n+fn split(S)->[S]:\n+  (let ((b (str_to_bytes $0))\n+        (r (fold (range 0 (bytes_len b)) (tup (list_new S) -1 -1) @split1 b)))\n+    (list_push (.0 r) (@text b (.1 r) (.2 r))))\n+fn known(B S T)->B:(& $0 (@in $1 $2))\n+fn ballot((+ S Bs) S T T)->(+ S Bs):\n+  (let ((bs $0?) (w (get_or $2 $1 0)) (p (@split $1)))\n+    (if (< w 0) (err (str_concat \"negative weight: \" $1))\n+      (if (== p (list S \"\")) (ok (list_push bs (tup (list_new S) w)))\n+        (if (fold p true @known $3) (ok (list_push bs (tup p w)))\n+          (err (str_concat \"invalid ballot: \" $1)))))))\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+fn pick(S S T)->S:(if (& (== $0 \"\") (@in $1 $2)) $1 $0)\n+; exhausted weight goes to the key \"\"\n+fn give(T (* [S] I) T)->T:\n+  (let ((k (fold (.0 $1) \"\" @pick $2)))\n+    (map_put $0 k (@plus (get_or $0 k 0) (.1 $1))))\n+fn sum(I S T)->I:(@plus $0 (get_or $2 $1 0))\n+; 2t > active without overflow\n+fn over(I I)->B:(> $0 (ssub $1 $0))\n+fn major(B S T I)->B:(| $0 (@over (get_or $2 $1 0) $3))\n+; oldest round first, so the latest difference decides\n+fn less(B Rd S S)->B:\n+  (let ((x (get_or (.0 $1) $2 0)) (y (get_or (.0 $1) $3 0)))\n+    (if (== x y) $0 (< x y)))\n+fn weak(S S [Rd])->S:(if (== $0 \"\") $1 (if (fold $2 true @less $1 $0) $1 $0))\n+fn step(St S [S] Bs)->St:\n+  (if (.2 $0) $0\n+    (let ((z (.1 $0))\n+          (a (fold $3 z @give z))\n+          (e (get_or a \"\" 0))\n+          (t (map_del a \"\"))\n+          (ks (map_keys t))\n+          (h (list_push (.0 $0) (tup t e \"\"))))\n+      (if (| (== (map_len z) 1) (fold ks false @major t (fold ks 0 @sum t)))\n+        (tup h z true)\n+        (let ((w (fold (filter $2 @in z) \"\" @weak h)))\n+          (tup (list_push (.0 $0) (tup t e w)) (map_del z w) false))))))\n+fn count_rounds([S] {S I})->(+ S [(* {S I} I S)]):\n+  (if (== (list_len $0) 0) (err \"no candidates\")\n+    (let ((z (fold $0 (ok (+ S T) (map_new S I)) @zero)?)\n+          (bs (fold (map_keys $1) (ok (+ S Bs) (list_new (* [S] I))) @ballot $1 z)?))\n+      (ok (.0 (fold $0 (tup (list_new Rd) z false) @step $0 bs))))))\n+\n+fn put(T (* S I))->T:(map_put $0 (.0 $1) (.1 $1))\n+fn m([(* S I)])->T:(fold $0 (map_new S I) @put)\n+fn bad([S] [(* S I)])->B:(match (@count_rounds $0 (@m $1)) ((_) true) ((_) false))\n+fn is([S] [(* S I)] [Rd])->B:(== (@count_rounds $0 (@m $1)) (ok (+ S [Rd]) $2))\n+type P = (* S I)\n+\n+test transfer:(assert (@is (list S \"a\" \"b\" \"c\") (list P (tup \"a>b\" 4) (tup \"b\" 3) (tup \"c>b\" 2))\n+  (list Rd (tup (@m (list P (tup \"a\" 4) (tup \"b\" 3) (tup \"c\" 2))) 0 \"c\")\n+           (tup (@m (list P (tup \"a\" 4) (tup \"b\" 5))) 0 \"\"))))\n+test latest_difference:(assert (@is (list S \"y\" \"x\" \"p\" \"q\" \"z\")\n+  (list P (tup \"x\" 10) (tup \"y\" 11) (tup \"p>x\" 2) (tup \"p\" 1) (tup \"q>p>y\" 1) (tup \"q\" 3) (tup \"z\" 20))\n+  (list Rd (tup (@m (list P (tup \"x\" 10) (tup \"y\" 11) (tup \"p\" 3) (tup \"q\" 4) (tup \"z\" 20))) 0 \"p\")\n+           (tup (@m (list P (tup \"x\" 12) (tup \"y\" 11) (tup \"q\" 4) (tup \"z\" 20))) 1 \"q\")\n+           (tup (@m (list P (tup \"x\" 12) (tup \"y\" 12) (tup \"z\" 20))) 4 \"y\")\n+           (tup (@m (list P (tup \"x\" 12) (tup \"z\" 20))) 16 \"\"))))\n+test no_ballots:(do\n+  (assert (@is (list S \"b\" \"a\") (list_new P)\n+    (list Rd (tup (@m (list P (tup \"a\" 0) (tup \"b\" 0))) 0 \"a\") (tup (@m (list P (tup \"b\" 0))) 0 \"\"))))\n+  (assert (@is (list S \"a\") (list P (tup \"\" 2) (tup \"  \" 3)) (list Rd (tup (@m (list P (tup \"a\" 0))) 5 \"\")))))\n+test half:(assert (@is (list S \"a\" \"b\" \"c\") (list P (tup \"a\" 2) (tup \"b\" 1) (tup \"c\" 1))\n+  (list Rd (tup (@m (list P (tup \"a\" 2) (tup \"b\" 1) (tup \"c\" 1))) 0 \"c\")\n+           (tup (@m (list P (tup \"a\" 2) (tup \"b\" 1))) 1 \"\"))))\n+test huge:(do\n+  (assert (@is (list S \"a\" \"b\") (list P (tup \"a\" 4611686018427387904) (tup \"b\" 4611686018427387903))\n+    (list Rd (tup (@m (list P (tup \"a\" 4611686018427387904) (tup \"b\" 4611686018427387903))) 0 \"\"))))\n+  (assert (@is (list S \"a\") (list P (tup \"a\" 9223372036854775807))\n+    (list Rd (tup (@m (list P (tup \"a\" 9223372036854775807))) 0 \"\")))))\n+test spaces:(assert (@is (list S \"ab\" \"z\") (list P (tup \" ab  > z>ab \" 2) (tup \"ab>z\" 3) (tup \"z\" 1))\n+  (list Rd (tup (@m (list P (tup \"ab\" 5) (tup \"z\" 1))) 0 \"\"))))\n+test invalid:(do\n+  (assert (@bad (list_new S) (list_new P)))\n+  (assert (@bad (list S \"a\" \"a\") (list_new P)))\n+  (assert (@bad (list S \"a\" \"\") (list_new P)))\n+  (assert (@bad (list S \"aB\") (list_new P)))\n+  (assert (@bad (list S \"a`\") (list_new P)))\n+  (assert (@bad (list S \"a{\") (list_new P)))\n+  (assert (@bad (list S \"é\") (list_new P)))\n+  (assert (@bad (list S \"a\") (list P (tup \"a\" -1))))\n+  (assert (@bad (list S \"a\") (list P (tup \"\" -1))))\n+  (assert (@bad (list S \"a\") (list P (tup \"b\" 0))))\n+  (assert (@bad (list S \"a\") (list P (tup \"a>\" 0))))\n+  (assert (@bad (list S \"a\") (list P (tup \">a\" 0))))\n+  (assert (@bad (list S \"a\") (list P (tup \" > \" 0))))\n+  (assert (@bad (list S \"a\") (list P (tup \"a> >a\" 1))))\n+  (assert (@bad (list S \"a\") (list P (tup \"a a\" 1))))\n+  (assert (@bad (list S \"a\") (list P (tup \"\\ta\" 1))))\n+  (assert (@bad (list S \"a\") (list P (tup \"A\" 1)))))\n+test boundary_letters:(assert (! (@bad (list S \"az\") (list P (tup \"az\" 0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -26 +26 @@\n-    (_ (tup (.0 $0) (if (< (.1 $0) 0) $1 (.1 $0)) (@inc $1)))))\n+    (_ (tup (.0 $0) (if (< (.1 $0) 0) $1 (.1 $0)) (@inc $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -37 +37 @@\n-          (err (str_concat \"invalid ballot: \" $1)))))))\n+          (err (str_concat \"invalid ballot: \" $1))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 353,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -65 +65 @@\n-          (tup (list_push (.0 $0) (tup t e w)) (map_del z w) false))))))\n+          (tup (list_push (.0 $0) (tup t e w)) (map_del z w) false)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 242,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -70 +70 @@\n-      (ok (.0 (fold $0 (tup (list_new Rd) z false) @step $0 bs))))))\n+      (ok (.0 (fold $0 (tup (list_new Rd) z false) @step $0 bs)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "count_rounds.bfc",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.25,
+   "bytes": 9300,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -19,0 +20 @@\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n@@ -23 +24 @@\n-  (case (get_or $2 $1 0)\n+  (case (@byte $2 $1)\n"
+  },
+  {
+   "argv": [
+    "run",
+    "count_rounds.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1532,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 count_rounds\ntype T = {S I}\ntype Rd = (* {S I} I S)\ntype Bs = [(* [S] I)]\ntype St = (* [(* {S I} I S)] {S I} B)\ntype Sp = (* [S] I I)\n\nfn low(B I)->B:(& $0 (>= $1 97) (<= $1 122))\nfn name(S)->B:(if (== $0 \"\") false (fold (str_to_bytes $0) true @low))\nfn zero((+ S T) S)->(+ S T):\n  (let ((m $0?))\n    (if (! (@name $1)) (err (str_concat \"bad candidate name: \" $1))\n      (if (@in $1 m) (err (str_concat \"duplicate candidate: \" $1))\n        (ok (map_put m $1 0)))))\nfn in(S T)->B:(match (map_get $1 $0) ((_) false) ((_) true))\n\nfn text(Bytes I I)->S:\n  (if (< $1 0) \"\"\n    (match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s)))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn inc(I)->I:(sadd $0 1)\n; pieces so far, then start and end of the current trimmed piece (-1: only spaces yet)\nfn split1(Sp I Bytes)->Sp:\n  (case (@byte $2 $1)\n    (62 (tup (list_push (.0 $0) (@text $2 (.1 $0) (.2 $0))) -1 -1))\n    (32 $0)\n    (_ (tup (.0 $0) (if (< (.1 $0) 0) $1 (.1 $0)) (@inc $1))))\nfn split(S)->[S]:\n  (let ((b (str_to_bytes $0))\n        (r (fold (range 0 (bytes_len b)) (tup (list_new S) -1 -1) @split1 b)))\n    (list_push (.0 r) (@text b (.1 r) (.2 r))))\nfn known(B S T)->B:(& $0 (@in $1 $2))\nfn ballot((+ S Bs) S T T)->(+ S Bs):\n  (let ((bs $0?) (w (get_or $2 $1 0)) (p (@split $1)))\n    (if (< w 0) (err (str_concat \"negative weight: \" $1))\n      (if (== p (list S \"\")) (ok (list_push bs (tup (list_new S) w)))\n        (if (fold p true @known $3) (ok (list_push bs (tup p w)))\n          (err (str_concat \"invalid ballot: \" $1))))))\n\nfn plus(I I)->I:(sadd $0 $1)\nfn pick(S S T)->S:(if (& (== $0 \"\") (@in $1 $2)) $1 $0)\n; exhausted weight goes to the key \"\"\nfn give(T (* [S] I) T)->T:\n  (let ((k (fold (.0 $1) \"\" @pick $2)))\n    (map_put $0 k (@plus (get_or $0 k 0) (.1 $1))))\nfn sum(I S T)->I:(@plus $0 (get_or $2 $1 0))\n; 2t > active without overflow\nfn over(I I)->B:(> $0 (ssub $1 $0))\nfn major(B S T I)->B:(| $0 (@over (get_or $2 $1 0) $3))\n; oldest round first, so the latest difference decides\nfn less(B Rd S S)->B:\n  (let ((x (get_or (.0 $1) $2 0)) (y (get_or (.0 $1) $3 0)))\n    (if (== x y) $0 (< x y)))\nfn weak(S S [Rd])->S:(if (== $0 \"\") $1 (if (fold $2 true @less $1 $0) $1 $0))\nfn step(St S [S] Bs)->St:\n  (if (.2 $0) $0\n    (let ((z (.1 $0))\n          (a (fold $3 z @give z))\n          (e (get_or a \"\" 0))\n          (t (map_del a \"\"))\n          (ks (map_keys t))\n          (h (list_push (.0 $0) (tup t e \"\"))))\n      (if (| (== (map_len z) 1) (fold ks false @major t (fold ks 0 @sum t)))\n        (tup h z true)\n        (let ((w (fold (filter $2 @in z) \"\" @weak h)))\n          (tup (list_push (.0 $0) (tup t e w)) (map_del z w) false)))))\nfn count_rounds([S] {S I})->(+ S [(* {S I} I S)]):\n  (if (== (list_len $0) 0) (err \"no candidates\")\n    (let ((z (fold $0 (ok (+ S T) (map_new S I)) @zero)?)\n          (bs (fold (map_keys $1) (ok (+ S Bs) (list_new (* [S] I))) @ballot $1 z)?))\n      (ok (.0 (fold $0 (tup (list_new Rd) z false) @step $0 bs)))))\n\nfn put(T (* S I))->T:(map_put $0 (.0 $1) (.1 $1))\nfn m([(* S I)])->T:(fold $0 (map_new S I) @put)\nfn bad([S] [(* S I)])->B:(match (@count_rounds $0 (@m $1)) ((_) true) ((_) false))\nfn is([S] [(* S I)] [Rd])->B:(== (@count_rounds $0 (@m $1)) (ok (+ S [Rd]) $2))\ntype P = (* S I)\n\ntest transfer:(assert (@is (list S \"a\" \"b\" \"c\") (list P (tup \"a>b\" 4) (tup \"b\" 3) (tup \"c>b\" 2))\n  (list Rd (tup (@m (list P (tup \"a\" 4) (tup \"b\" 3) (tup \"c\" 2))) 0 \"c\")\n           (tup (@m (list P (tup \"a\" 4) (tup \"b\" 5))) 0 \"\"))))\ntest latest_difference:(assert (@is (list S \"y\" \"x\" \"p\" \"q\" \"z\")\n  (list P (tup \"x\" 10) (tup \"y\" 11) (tup \"p>x\" 2) (tup \"p\" 1) (tup \"q>p>y\" 1) (tup \"q\" 3) (tup \"z\" 20))\n  (list Rd (tup (@m (list P (tup \"x\" 10) (tup \"y\" 11) (tup \"p\" 3) (tup \"q\" 4) (tup \"z\" 20))) 0 \"p\")\n           (tup (@m (list P (tup \"x\" 12) (tup \"y\" 11) (tup \"q\" 4) (tup \"z\" 20))) 1 \"q\")\n           (tup (@m (list P (tup \"x\" 12) (tup \"y\" 12) (tup \"z\" 20))) 4 \"y\")\n           (tup (@m (list P (tup \"x\" 12) (tup \"z\" 20))) 16 \"\"))))\ntest no_ballots:(do\n  (assert (@is (list S \"b\" \"a\") (list_new P)\n    (list Rd (tup (@m (list P (tup \"a\" 0) (tup \"b\" 0))) 0 \"a\") (tup (@m (list P (tup \"b\" 0))) 0 \"\"))))\n  (assert (@is (list S \"a\") (list P (tup \"\" 2) (tup \"  \" 3)) (list Rd (tup (@m (list P (tup \"a\" 0))) 5 \"\")))))\ntest half:(assert (@is (list S \"a\" \"b\" \"c\") (list P (tup \"a\" 2) (tup \"b\" 1) (tup \"c\" 1))\n  (list Rd (tup (@m (list P (tup \"a\" 2) (tup \"b\" 1) (tup \"c\" 1))) 0 \"c\")\n           (tup (@m (list P (tup \"a\" 2) (tup \"b\" 1))) 1 \"\"))))\ntest huge:(do\n  (assert (@is (list S \"a\" \"b\") (list P (tup \"a\" 4611686018427387904) (tup \"b\" 4611686018427387903))\n    (list Rd (tup (@m (list P (tup \"a\" 4611686018427387904) (tup \"b\" 4611686018427387903))) 0 \"\"))))\n  (assert (@is (list S \"a\") (list P (tup \"a\" 9223372036854775807))\n    (list Rd (tup (@m (list P (tup \"a\" 9223372036854775807))) 0 \"\")))))\ntest spaces:(assert (@is (list S \"ab\" \"z\") (list P (tup \" ab  > z>ab \" 2) (tup \"ab>z\" 3) (tup \"z\" 1))\n  (list Rd (tup (@m (list P (tup \"ab\" 5) (tup \"z\" 1))) 0 \"\"))))\ntest invalid:(do\n  (assert (@bad (list_new S) (list_new P)))\n  (assert (@bad (list S \"a\" \"a\") (list_new P)))\n  (assert (@bad (list S \"a\" \"\") (list_new P)))\n  (assert (@bad (list S \"aB\") (list_new P)))\n  (assert (@bad (list S \"a`\") (list_new P)))\n  (assert (@bad (list S \"a{\") (list_new P)))\n  (assert (@bad (list S \"é\") (list_new P)))\n  (assert (@bad (list S \"a\") (list P (tup \"a\" -1))))\n  (assert (@bad (list S \"a\") (list P (tup \"\" -1))))\n  (assert (@bad (list S \"a\") (list P (tup \"b\" 0))))\n  (assert (@bad (list S \"a\") (list P (tup \"a>\" 0))))\n  (assert (@bad (list S \"a\") (list P (tup \">a\" 0))))\n  (assert (@bad (list S \"a\") (list P (tup \" > \" 0))))\n  (assert (@bad (list S \"a\") (list P (tup \"a> >a\" 1))))\n  (assert (@bad (list S \"a\") (list P (tup \"a a\" 1))))\n  (assert (@bad (list S \"a\") (list P (tup \"\\ta\" 1))))\n  (assert (@bad (list S \"a\") (list P (tup \"A\" 1)))))\ntest boundary_letters:(assert (! (@bad (list S \"az\") (list P (tup \"az\" 0)))))\n"
+}

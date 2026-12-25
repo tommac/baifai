@@ -1,0 +1,143 @@
+{
+ "task": "cards.points_left",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 16,
+ "cost_usd": 0.03192659999999999,
+ "seconds": 135,
+ "reply": "accepted",
+ "usage": {
+  "input": 32,
+  "cache_read": 670230,
+  "cache_write": 53923,
+  "output": 28873,
+  "thinking": 22743
+ },
+ "calls": [
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.0,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,110 @@\n+!bf2 points_left\n+; Card code = rank 1..13 (A..K) * 4 + suit 0..3 (C D H S). Invalid card = -1.\n+; Helpers below are private to points_left.\n+\n+fn rank_of(I)->I:(case $0 (65 1) (50 2) (51 3) (52 4) (53 5) (54 6) (55 7) (56 8) (57 9) (84 10) (74 11) (81 12) (75 13) (_ 0))\n+fn suit_of(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\n+fn byte_of(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) -1) ((c) c))\n+\n+fn card_code(S)->I:\n+  (if (!= (str_len $0) 2) -1\n+    (let ((r (rank_of (byte_of $0 0)))\n+          (s (suit_of (byte_of $0 1))))\n+      (if (& (> r 0) (>= s 0)) (sadd (smul r 4) s) -1)))\n+\n+fn card_points(I)->I:(clamp (sdiv_or $0 4 0) 0 10)\n+\n+; acc = (all cards so far valid and distinct, mask of their bits)\n+fn hand_step((* B I) I)->(* B I):\n+  (if (! (.0 $0)) $0\n+    (if (< $1 0) (tup false (.1 $0))\n+      (let ((bit (<< 1 $1)))\n+        (if (!= (band (.1 $0) bit) 0) (tup false (.1 $0))\n+          (tup true (bor (.1 $0) bit))))))\n+\n+; $2 is the mask of the hand: the card must be in it and not yet used by a meld\n+fn claim_step((* B I) I I)->(* B I):\n+  (if (! (.0 $0)) $0\n+    (if (< $1 0) (tup false (.1 $0))\n+      (let ((bit (<< 1 $1)))\n+        (if (| (== (band $2 bit) 0) (!= (band (.1 $0) bit) 0)) (tup false (.1 $0))\n+          (tup true (bor (.1 $0) bit))))))\n+\n+fn same_rank(B I I)->B:(& $0 (== (sdiv_or $1 4 0) $2))\n+fn same_suit(B I I)->B:(& $0 (== (smod_or $1 4 0) $2))\n+\n+; $2 = 1 reads the ace as 14 (above K)\n+fn span_step((* I I) I I)->(* I I):\n+  (let ((r (if (& (== $2 1) (== (sdiv_or $1 4 0) 1)) 14 (sdiv_or $1 4 0))))\n+    (tup (sel (< r (.0 $0)) r (.0 $0)) (sel (> r (.1 $0)) r (.1 $0))))\n+fn span_of([I] I)->I:\n+  (let ((r (fold $0 (tup 99 0) @span_step $1)))\n+    (ssub (.1 r) (.0 r)))\n+\n+fn set_ok([I])->B:\n+  (let ((n (list_len $0)))\n+    (& (& (>= n 3) (<= n 4))\n+       (fold $0 true @same_rank (sdiv_or (get_or $0 0 -1) 4 0)))))\n+\n+fn run_ok([I])->B:\n+  (let ((n (list_len $0)))\n+    (& (>= n 3)\n+       (& (fold $0 true @same_suit (smod_or (get_or $0 0 -1) 4 0))\n+          (| (== (span_of $0 0) (ssub n 1)) (== (span_of $0 1) (ssub n 1)))))))\n+\n+fn meld_codes([S])->[I]:(map $0 @card_code)\n+\n+fn meld_step((* B I) [I] I)->(* B I):\n+  (if (! (.0 $0)) $0\n+    (if (| (set_ok $1) (run_ok $1))\n+      (fold $1 $0 @claim_step $2)\n+      (tup false (.1 $0)))))\n+\n+fn left_step(I I I)->I:(if (== (band $2 (<< 1 $1)) 0) (sadd $0 (card_points $1)) $0)\n+\n+fn points_left([S] [[S]])->(+ S I):\n+  (let ((hc (map $0 @card_code)))\n+    (if (> (list_len $0) 13) (err \"hand has more than 13 cards\")\n+      (let ((hr (fold hc (tup true 0) @hand_step)))\n+        (if (! (.0 hr)) (err \"hand card invalid or repeated\")\n+          (let ((mr (fold (map $1 @meld_codes) (tup true 0) @meld_step (.1 hr))))\n+            (if (! (.0 mr)) (err \"meld invalid, repeated, not in hand, or not a set or run\")\n+              (ok (fold hc 0 @left_step (.1 mr))))))))))\n+\n+test nothing_left:(do\n+  (assert (== (@points_left (list_new S) (list_new [S])) (ok R<S,I> 0)))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 0)))\n+  (assert (== (@points_left (list S \"3C\" \"AC\" \"2C\") (list [S] (list S \"2C\" \"3C\" \"AC\"))) (ok R<S,I> 0)))\n+  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"7S\") (list [S] (list S \"7C\" \"7D\" \"7H\" \"7S\"))) (ok R<S,I> 0))))\n+\n+test points_only:(do\n+  (assert (== (@points_left (list S \"KH\" \"TS\") (list_new [S])) (ok R<S,I> 20)))\n+  (assert (== (@points_left (list S \"JH\" \"9H\" \"AS\") (list_new [S])) (ok R<S,I> 20)))\n+  (assert (== (@points_left (list S \"2D\") (list_new [S])) (ok R<S,I> 2))))\n+\n+test melds_subtract:(do\n+  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"KS\") (list [S] (list S \"7C\" \"7D\" \"7H\"))) (ok R<S,I> 10)))\n+  (assert (== (@points_left (list S \"AD\" \"KD\" \"QD\" \"5S\") (list [S] (list S \"AD\" \"KD\" \"QD\"))) (ok R<S,I> 5)))\n+  (assert (== (@points_left (list S \"TC\" \"JC\" \"QC\" \"KC\" \"9H\") (list [S] (list S \"TC\" \"JC\" \"QC\" \"KC\"))) (ok R<S,I> 9)))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 4))))\n+\n+test full_suit:(do\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")\n+                            (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")))\n+              (ok R<S,I> 0))))\n+\n+test errors:(do\n+  (assert (== (@points_left (list S \"1C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n+  (assert (== (@points_left (list S \"ac\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n+  (assert (== (@points_left (list S \"10C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n+  (assert (== (@points_left (list S \"7C\" \"7C\" \"8C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n+  (assert (== (@points_left (list S \"KH\" \"AH\" \"2H\") (list [S] (list S \"KH\" \"AH\" \"2H\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\") (list [S] (list S \"AC\" \"2C\" \"3C\") (list S \"3C\" \"4C\" \"5C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\") (list [S] (list S \"7C\" \"7D\" \"7H\" \"7C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"7C\" \"7D\" \"8H\") (list [S] (list S \"7C\" \"7D\" \"8H\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"KC\") (list [S] (list S \"AC\" \"2C\" \"KC\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n+  (assert (== (@points_left (list S \"AC\" \"AD\" \"AH\" \"AS\") (list [S] (list S \"AC\" \"AD\" \"AH\" \"AS\") (list S \"AC\" \"AD\" \"AH\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\"))))\n+\n+test too_big:(assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])) (err R<S,I> \"hand has more than 13 cards\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -47 +47 @@\n-       (fold $0 true @same_rank (sdiv_or (get_or $0 0 -1) 4 0)))))\n+       (fold $0 true @same_rank (sdiv_or (get_or $0 0 -1) 4 0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -53 +53 @@\n-          (| (== (span_of $0 0) (ssub n 1)) (== (span_of $0 1) (ssub n 1)))))))\n+          (| (== (span_of $0 0) (ssub n 1)) (== (span_of $0 1) (ssub n 1))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 351,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -61 +61 @@\n-      (tup false (.1 $0)))))\n+      (tup false (.1 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 258,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -72 +72 @@\n-              (ok (fold hc 0 @left_step (.1 mr))))))))))\n+              (ok (fold hc 0 @left_step (.1 mr)))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.11,
+   "bytes": 794,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -11,2 +11,2 @@\n-    (let ((r (rank_of (byte_of $0 0)))\n-          (s (suit_of (byte_of $0 1))))\n+    (let ((r (@rank_of (@byte_of $0 0)))\n+          (s (@suit_of (@byte_of $0 1))))\n@@ -53 +53 @@\n-          (| (== (span_of $0 0) (ssub n 1)) (== (span_of $0 1) (ssub n 1))))))\n+          (| (== (@span_of $0 0) (ssub n 1)) (== (@span_of $0 1) (ssub n 1))))))\n@@ -59 +59 @@\n-    (if (| (set_ok $1) (run_ok $1))\n+    (if (| (@set_ok $1) (@run_ok $1))\n@@ -63 +63 @@\n-fn left_step(I I I)->I:(if (== (band $2 (<< 1 $1)) 0) (sadd $0 (card_points $1)) $0)\n+fn left_step(I I I)->I:(if (== (band $2 (<< 1 $1)) 0) (sadd $0 (@card_points $1)) $0)\n"
+  },
+  {
+   "argv": [
+    "run",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 1218,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 points_left\n; Card code = rank 1..13 (A..K) * 4 + suit 0..3 (C D H S). Invalid card = -1.\n; Helpers below are private to points_left.\n\nfn rank_of(I)->I:(case $0 (65 1) (50 2) (51 3) (52 4) (53 5) (54 6) (55 7) (56 8) (57 9) (84 10) (74 11) (81 12) (75 13) (_ 0))\nfn suit_of(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\nfn byte_of(S I)->I:(match (byte_at (str_to_bytes $0) $1) ((_) -1) ((c) c))\n\nfn card_code(S)->I:\n  (if (!= (str_len $0) 2) -1\n    (let ((r (@rank_of (@byte_of $0 0)))\n          (s (@suit_of (@byte_of $0 1))))\n      (if (& (> r 0) (>= s 0)) (sadd (smul r 4) s) -1)))\n\nfn card_points(I)->I:(clamp (sdiv_or $0 4 0) 0 10)\n\n; acc = (all cards so far valid and distinct, mask of their bits)\nfn hand_step((* B I) I)->(* B I):\n  (if (! (.0 $0)) $0\n    (if (< $1 0) (tup false (.1 $0))\n      (let ((bit (<< 1 $1)))\n        (if (!= (band (.1 $0) bit) 0) (tup false (.1 $0))\n          (tup true (bor (.1 $0) bit))))))\n\n; $2 is the mask of the hand: the card must be in it and not yet used by a meld\nfn claim_step((* B I) I I)->(* B I):\n  (if (! (.0 $0)) $0\n    (if (< $1 0) (tup false (.1 $0))\n      (let ((bit (<< 1 $1)))\n        (if (| (== (band $2 bit) 0) (!= (band (.1 $0) bit) 0)) (tup false (.1 $0))\n          (tup true (bor (.1 $0) bit))))))\n\nfn same_rank(B I I)->B:(& $0 (== (sdiv_or $1 4 0) $2))\nfn same_suit(B I I)->B:(& $0 (== (smod_or $1 4 0) $2))\n\n; $2 = 1 reads the ace as 14 (above K)\nfn span_step((* I I) I I)->(* I I):\n  (let ((r (if (& (== $2 1) (== (sdiv_or $1 4 0) 1)) 14 (sdiv_or $1 4 0))))\n    (tup (sel (< r (.0 $0)) r (.0 $0)) (sel (> r (.1 $0)) r (.1 $0))))\nfn span_of([I] I)->I:\n  (let ((r (fold $0 (tup 99 0) @span_step $1)))\n    (ssub (.1 r) (.0 r)))\n\nfn set_ok([I])->B:\n  (let ((n (list_len $0)))\n    (& (& (>= n 3) (<= n 4))\n       (fold $0 true @same_rank (sdiv_or (get_or $0 0 -1) 4 0))))\n\nfn run_ok([I])->B:\n  (let ((n (list_len $0)))\n    (& (>= n 3)\n       (& (fold $0 true @same_suit (smod_or (get_or $0 0 -1) 4 0))\n          (| (== (@span_of $0 0) (ssub n 1)) (== (@span_of $0 1) (ssub n 1))))))\n\nfn meld_codes([S])->[I]:(map $0 @card_code)\n\nfn meld_step((* B I) [I] I)->(* B I):\n  (if (! (.0 $0)) $0\n    (if (| (@set_ok $1) (@run_ok $1))\n      (fold $1 $0 @claim_step $2)\n      (tup false (.1 $0))))\n\nfn left_step(I I I)->I:(if (== (band $2 (<< 1 $1)) 0) (sadd $0 (@card_points $1)) $0)\n\nfn points_left([S] [[S]])->(+ S I):\n  (let ((hc (map $0 @card_code)))\n    (if (> (list_len $0) 13) (err \"hand has more than 13 cards\")\n      (let ((hr (fold hc (tup true 0) @hand_step)))\n        (if (! (.0 hr)) (err \"hand card invalid or repeated\")\n          (let ((mr (fold (map $1 @meld_codes) (tup true 0) @meld_step (.1 hr))))\n            (if (! (.0 mr)) (err \"meld invalid, repeated, not in hand, or not a set or run\")\n              (ok (fold hc 0 @left_step (.1 mr)))))))))\n\ntest nothing_left:(do\n  (assert (== (@points_left (list_new S) (list_new [S])) (ok R<S,I> 0)))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 0)))\n  (assert (== (@points_left (list S \"3C\" \"AC\" \"2C\") (list [S] (list S \"2C\" \"3C\" \"AC\"))) (ok R<S,I> 0)))\n  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"7S\") (list [S] (list S \"7C\" \"7D\" \"7H\" \"7S\"))) (ok R<S,I> 0))))\n\ntest points_only:(do\n  (assert (== (@points_left (list S \"KH\" \"TS\") (list_new [S])) (ok R<S,I> 20)))\n  (assert (== (@points_left (list S \"JH\" \"9H\" \"AS\") (list_new [S])) (ok R<S,I> 20)))\n  (assert (== (@points_left (list S \"2D\") (list_new [S])) (ok R<S,I> 2))))\n\ntest melds_subtract:(do\n  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"KS\") (list [S] (list S \"7C\" \"7D\" \"7H\"))) (ok R<S,I> 10)))\n  (assert (== (@points_left (list S \"AD\" \"KD\" \"QD\" \"5S\") (list [S] (list S \"AD\" \"KD\" \"QD\"))) (ok R<S,I> 5)))\n  (assert (== (@points_left (list S \"TC\" \"JC\" \"QC\" \"KC\" \"9H\") (list [S] (list S \"TC\" \"JC\" \"QC\" \"KC\"))) (ok R<S,I> 9)))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 4))))\n\ntest full_suit:(do\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")\n                            (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")))\n              (ok R<S,I> 0))))\n\ntest errors:(do\n  (assert (== (@points_left (list S \"1C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n  (assert (== (@points_left (list S \"ac\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n  (assert (== (@points_left (list S \"10C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n  (assert (== (@points_left (list S \"7C\" \"7C\" \"8C\") (list_new [S])) (err R<S,I> \"hand card invalid or repeated\")))\n  (assert (== (@points_left (list S \"KH\" \"AH\" \"2H\") (list [S] (list S \"KH\" \"AH\" \"2H\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\") (list [S] (list S \"AC\" \"2C\" \"3C\") (list S \"3C\" \"4C\" \"5C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\") (list [S] (list S \"7C\" \"7D\" \"7H\" \"7C\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"7C\" \"7D\" \"8H\") (list [S] (list S \"7C\" \"7D\" \"8H\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"KC\") (list [S] (list S \"AC\" \"2C\" \"KC\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\")))\n  (assert (== (@points_left (list S \"AC\" \"AD\" \"AH\" \"AS\") (list [S] (list S \"AC\" \"AD\" \"AH\" \"AS\") (list S \"AC\" \"AD\" \"AH\"))) (err R<S,I> \"meld invalid, repeated, not in hand, or not a set or run\"))))\n\ntest too_big:(assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])) (err R<S,I> \"hand has more than 13 cards\")))\n"
+}

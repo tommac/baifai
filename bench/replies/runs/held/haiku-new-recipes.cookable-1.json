@@ -1,0 +1,65 @@
+{
+ "task": "recipes.cookable",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.02872938,
+ "seconds": 137,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 246788,
+  "cache_write": 51658,
+  "output": 31857,
+  "thinking": 27582
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 458,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,96 @@\n+!bf2 recipes\n+type Item = (* S I S)\n+type Trio = (* I I I)\n+type Named = (* S I)\n+\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn first_step(I I Bytes)->I:(if (& (== $0 -1) (!= (@byte $2 $1) 32)) $1 $0)\n+fn last_step(I I Bytes)->I:(if (!= (@byte $2 $1) 32) $1 $0)\n+fn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\n+fn lower(S)->S:(match (bytes_to_str (u8_list_to_bytes (map (str_to_bytes $0) @lower_byte))) ((_) $0) ((s) s))\n+fn clean(S)->S:\n+  (let ((b (str_to_bytes $0))\n+        (n (bytes_len b))\n+        (f (fold (range 0 n) -1 @first_step b))\n+        (l (fold (range 0 n) -1 @last_step b)))\n+    (match (str_slice $0 f (sadd l 1)) ((_) \"\") ((s) (@lower s)))))\n+\n+fn unit_ok(S)->B:(case $0 (\"g\" true) (\"kg\" true) (\"ml\" true) (\"l\" true) (\"pc\" true) (_ false))\n+fn item_ok(Item)->B:(& (>= (.1 $0) 1) (& (@unit_ok (.2 $0)) (!= (@clean (.0 $0)) \"\")))\n+fn and_item(B Item)->B:(& $0 (@item_ok $1))\n+fn recipe_ok((* I [Item]))->B:(& (>= (.0 $0) 1) (& (> (list_len (.1 $0)) 0) (fold (.1 $0) true @and_item)))\n+fn book_step(B S {S (* I [Item])})->B:(& $0 (@recipe_ok (get_or $2 $1 (tup 1 (list_new Item)))))\n+fn all_ok({S (* I [Item])} [Item])->B:(& (fold $1 true @and_item) (fold (map_keys $0) true @book_step $0))\n+\n+fn base_factor(S)->I:(case $0 (\"kg\" 1000) (\"l\" 1000) (_ 1))\n+fn base_unit(S)->S:(case $0 (\"kg\" \"g\") (\"l\" \"ml\") (_ $0))\n+fn trio(Item)->Trio:\n+  (let ((a (smul (.1 $0) (@base_factor (.2 $0)))))\n+    (case (@base_unit (.2 $0)) (\"g\" (tup a 0 0)) (\"ml\" (tup 0 a 0)) (_ (tup 0 0 a))))\n+fn add_trio(Trio Trio)->Trio:(tup (sadd (.0 $0) (.0 $1)) (sadd (.1 $0) (.1 $1)) (sadd (.2 $0) (.2 $1)))\n+fn put_item({S Trio} Item)->{S Trio}:\n+  (let ((k (@clean (.0 $1))))\n+    (map_put $0 k (@add_trio (get_or $0 k (tup 0 0 0)) (@trio $1))))\n+\n+; The largest n with ceil(have * n / servings) <= pant, given the running bound $0.\n+fn cap(I I I I)->I:\n+  (if (== $1 0) $0\n+    (let ((q (sdiv_or (smul $2 $3) $1 0)))\n+      (if (< q $0) q $0)))\n+fn name_bound(I S {S Trio} I {S Trio})->I:\n+  (let ((r (get_or $4 $1 (tup 0 0 0)))\n+        (p (get_or $2 $1 (tup 0 0 0))))\n+    (@cap (@cap (@cap $0 (.0 r) (.0 p) $3) (.1 r) (.1 p) $3) (.2 r) (.2 p) $3))\n+fn n_of((* I [Item]) {S Trio})->I:\n+  (let ((rm (fold (.1 $0) (map_new S Trio) @put_item)))\n+    (fold (map_keys rm) 9223372036854775807 @name_bound $1 (.0 $0) rm))\n+\n+; Keeps the list by count, largest first. Equal counts keep their order.\n+fn place_step((* [Named] B) Named Named)->(* [Named] B):\n+  (if (& (! (.1 $0)) (< (.1 $1) (.1 $2)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn place([Named] Named)->[Named]:\n+  (let ((r (fold $0 (tup (list_new Named) false) @place_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn rank_step([Named] S {S (* I [Item])} {S Trio})->[Named]:\n+  (let ((n (@n_of (get_or $2 $1 (tup 1 (list_new Item))) $3)))\n+    (if (> n 0) (@place $0 (tup $1 n)) $0))\n+\n+fn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n+  (if (@all_ok $0 $1)\n+    (let ((pm (fold $1 (map_new S Trio) @put_item)))\n+      (ok (+ S [(* S I)]) (fold (map_keys $0) (list_new Named) @rank_step $0 pm)))\n+    (err (+ S [(* S I)]) \"invalid input\"))\n+\n+fn failed((+ S [(* S I)]))->B:(match $0 ((_) true) ((_) false))\n+\n+test clean_names:(do\n+  (assert (== (@clean \"  Ab C \") \"ab c\"))\n+  (assert (== (@clean \"   \") \"\"))\n+  (assert (== (@clean \"\") \"\"))\n+  (assert (== (@clean \"\\tX\") \"\\tx\")))\n+\n+test cookable_ranks:(let ((b0 (map_put (map_new S (* I [Item])) \"bread\" (tup 2 (list Item (tup \"flour\" 500 \"g\") (tup \"water\" 300 \"ml\")))))\n+                          (b1 (map_put b0 \"cake\" (tup 4 (list Item (tup \"Egg\" 2 \"pc\") (tup \"flour\" 250 \"g\") (tup \"flour\" 250 \"g\")))))\n+                          (b2 (map_put b1 \"tea\" (tup 1 (list Item (tup \"milk\" 1000 \"ml\")))))\n+                          (b3 (map_put b2 \"salad\" (tup 3 (list Item (tup \"lettuce\" 1 \"pc\")))))\n+                          (b4 (map_put b3 \"pie\" (tup 2 (list Item (tup \"egg\" 4 \"pc\") (tup \"egg\" 1 \"kg\")))))\n+                          (b5 (map_put b4 \"soup\" (tup 5 (list Item (tup \"water\" 1 \"l\") (tup \"water\" 100 \"ml\")))))\n+                          (b6 (map_put b5 \"ginger\" (tup 2 (list Item (tup \"water\" 300 \"ml\")))))\n+                          (b7 (map_put b6 \"frac\" (tup 3 (list Item (tup \"Salt\" 2 \"g\")))))\n+                          (pantry (list Item (tup \"Flour \" 2 \"kg\") (tup \"egg\" 10 \"pc\") (tup \"  Milk\" 3 \"l\") (tup \"water\" 900 \"ml\") (tup \"Salt\" 5 \"g\"))))\n+  (do\n+    (assert (== (@cookable b7 pantry)\n+                (ok (+ S [(* S I)]) (list Named (tup \"cake\" 16) (tup \"frac\" 7) (tup \"bread\" 6) (tup \"ginger\" 6) (tup \"soup\" 4) (tup \"tea\" 3)))))\n+    (assert (== (@cookable b7 (list Item)) (ok (+ S [(* S I)]) (list Named))))\n+    (assert (== (@cookable (map_new S (* I [Item])) pantry) (ok (+ S [(* S I)]) (list Named))))))\n+\n+test cookable_rejects:(do\n+  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 0 (list Item (tup \"a\" 1 \"g\")))) (list Item))))\n+  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list_new Item))) (list Item))))\n+  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"a\" 0 \"g\")))) (list Item))))\n+  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"a\" 1 \"cup\")))) (list Item))))\n+  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"   \" 1 \"g\")))) (list Item))))\n+  (assert (@failed (@cookable (map_new S (* I [Item])) (list Item (tup \"a\" 0 \"pc\")))))\n+  (assert (@failed (@cookable (map_new S (* I [Item])) (list Item (tup \"a\" 1 \"cup\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.18,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -16 +16 @@\n-    (match (str_slice $0 f (sadd l 1)) ((_) \"\") ((s) (@lower s)))))\n+    (match (str_slice $0 f (sadd l 1)) ((_) \"\") ((s) (@lower s))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 744,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 recipes\ntype Item = (* S I S)\ntype Trio = (* I I I)\ntype Named = (* S I)\n\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn first_step(I I Bytes)->I:(if (& (== $0 -1) (!= (@byte $2 $1) 32)) $1 $0)\nfn last_step(I I Bytes)->I:(if (!= (@byte $2 $1) 32) $1 $0)\nfn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\nfn lower(S)->S:(match (bytes_to_str (u8_list_to_bytes (map (str_to_bytes $0) @lower_byte))) ((_) $0) ((s) s))\nfn clean(S)->S:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (f (fold (range 0 n) -1 @first_step b))\n        (l (fold (range 0 n) -1 @last_step b)))\n    (match (str_slice $0 f (sadd l 1)) ((_) \"\") ((s) (@lower s))))\n\nfn unit_ok(S)->B:(case $0 (\"g\" true) (\"kg\" true) (\"ml\" true) (\"l\" true) (\"pc\" true) (_ false))\nfn item_ok(Item)->B:(& (>= (.1 $0) 1) (& (@unit_ok (.2 $0)) (!= (@clean (.0 $0)) \"\")))\nfn and_item(B Item)->B:(& $0 (@item_ok $1))\nfn recipe_ok((* I [Item]))->B:(& (>= (.0 $0) 1) (& (> (list_len (.1 $0)) 0) (fold (.1 $0) true @and_item)))\nfn book_step(B S {S (* I [Item])})->B:(& $0 (@recipe_ok (get_or $2 $1 (tup 1 (list_new Item)))))\nfn all_ok({S (* I [Item])} [Item])->B:(& (fold $1 true @and_item) (fold (map_keys $0) true @book_step $0))\n\nfn base_factor(S)->I:(case $0 (\"kg\" 1000) (\"l\" 1000) (_ 1))\nfn base_unit(S)->S:(case $0 (\"kg\" \"g\") (\"l\" \"ml\") (_ $0))\nfn trio(Item)->Trio:\n  (let ((a (smul (.1 $0) (@base_factor (.2 $0)))))\n    (case (@base_unit (.2 $0)) (\"g\" (tup a 0 0)) (\"ml\" (tup 0 a 0)) (_ (tup 0 0 a))))\nfn add_trio(Trio Trio)->Trio:(tup (sadd (.0 $0) (.0 $1)) (sadd (.1 $0) (.1 $1)) (sadd (.2 $0) (.2 $1)))\nfn put_item({S Trio} Item)->{S Trio}:\n  (let ((k (@clean (.0 $1))))\n    (map_put $0 k (@add_trio (get_or $0 k (tup 0 0 0)) (@trio $1))))\n\n; The largest n with ceil(have * n / servings) <= pant, given the running bound $0.\nfn cap(I I I I)->I:\n  (if (== $1 0) $0\n    (let ((q (sdiv_or (smul $2 $3) $1 0)))\n      (if (< q $0) q $0)))\nfn name_bound(I S {S Trio} I {S Trio})->I:\n  (let ((r (get_or $4 $1 (tup 0 0 0)))\n        (p (get_or $2 $1 (tup 0 0 0))))\n    (@cap (@cap (@cap $0 (.0 r) (.0 p) $3) (.1 r) (.1 p) $3) (.2 r) (.2 p) $3))\nfn n_of((* I [Item]) {S Trio})->I:\n  (let ((rm (fold (.1 $0) (map_new S Trio) @put_item)))\n    (fold (map_keys rm) 9223372036854775807 @name_bound $1 (.0 $0) rm))\n\n; Keeps the list by count, largest first. Equal counts keep their order.\nfn place_step((* [Named] B) Named Named)->(* [Named] B):\n  (if (& (! (.1 $0)) (< (.1 $1) (.1 $2)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn place([Named] Named)->[Named]:\n  (let ((r (fold $0 (tup (list_new Named) false) @place_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn rank_step([Named] S {S (* I [Item])} {S Trio})->[Named]:\n  (let ((n (@n_of (get_or $2 $1 (tup 1 (list_new Item))) $3)))\n    (if (> n 0) (@place $0 (tup $1 n)) $0))\n\nfn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n  (if (@all_ok $0 $1)\n    (let ((pm (fold $1 (map_new S Trio) @put_item)))\n      (ok (+ S [(* S I)]) (fold (map_keys $0) (list_new Named) @rank_step $0 pm)))\n    (err (+ S [(* S I)]) \"invalid input\"))\n\nfn failed((+ S [(* S I)]))->B:(match $0 ((_) true) ((_) false))\n\ntest clean_names:(do\n  (assert (== (@clean \"  Ab C \") \"ab c\"))\n  (assert (== (@clean \"   \") \"\"))\n  (assert (== (@clean \"\") \"\"))\n  (assert (== (@clean \"\\tX\") \"\\tx\")))\n\ntest cookable_ranks:(let ((b0 (map_put (map_new S (* I [Item])) \"bread\" (tup 2 (list Item (tup \"flour\" 500 \"g\") (tup \"water\" 300 \"ml\")))))\n                          (b1 (map_put b0 \"cake\" (tup 4 (list Item (tup \"Egg\" 2 \"pc\") (tup \"flour\" 250 \"g\") (tup \"flour\" 250 \"g\")))))\n                          (b2 (map_put b1 \"tea\" (tup 1 (list Item (tup \"milk\" 1000 \"ml\")))))\n                          (b3 (map_put b2 \"salad\" (tup 3 (list Item (tup \"lettuce\" 1 \"pc\")))))\n                          (b4 (map_put b3 \"pie\" (tup 2 (list Item (tup \"egg\" 4 \"pc\") (tup \"egg\" 1 \"kg\")))))\n                          (b5 (map_put b4 \"soup\" (tup 5 (list Item (tup \"water\" 1 \"l\") (tup \"water\" 100 \"ml\")))))\n                          (b6 (map_put b5 \"ginger\" (tup 2 (list Item (tup \"water\" 300 \"ml\")))))\n                          (b7 (map_put b6 \"frac\" (tup 3 (list Item (tup \"Salt\" 2 \"g\")))))\n                          (pantry (list Item (tup \"Flour \" 2 \"kg\") (tup \"egg\" 10 \"pc\") (tup \"  Milk\" 3 \"l\") (tup \"water\" 900 \"ml\") (tup \"Salt\" 5 \"g\"))))\n  (do\n    (assert (== (@cookable b7 pantry)\n                (ok (+ S [(* S I)]) (list Named (tup \"cake\" 16) (tup \"frac\" 7) (tup \"bread\" 6) (tup \"ginger\" 6) (tup \"soup\" 4) (tup \"tea\" 3)))))\n    (assert (== (@cookable b7 (list Item)) (ok (+ S [(* S I)]) (list Named))))\n    (assert (== (@cookable (map_new S (* I [Item])) pantry) (ok (+ S [(* S I)]) (list Named))))))\n\ntest cookable_rejects:(do\n  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 0 (list Item (tup \"a\" 1 \"g\")))) (list Item))))\n  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list_new Item))) (list Item))))\n  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"a\" 0 \"g\")))) (list Item))))\n  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"a\" 1 \"cup\")))) (list Item))))\n  (assert (@failed (@cookable (map_put (map_new S (* I [Item])) \"x\" (tup 2 (list Item (tup \"   \" 1 \"g\")))) (list Item))))\n  (assert (@failed (@cookable (map_new S (* I [Item])) (list Item (tup \"a\" 0 \"pc\")))))\n  (assert (@failed (@cookable (map_new S (* I [Item])) (list Item (tup \"a\" 1 \"cup\"))))))\n"
+}
