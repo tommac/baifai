@@ -9,7 +9,8 @@ use crate::diagnostic::Diagnostic;
 use crate::genes::LoadedGene;
 use crate::ir::{
     effect_names, BranchTarget, CallTarget, Effect, Effects, Inst, InstOp, Module, Node, NodeId,
-    NodeKind, Operand, Region, Terminator, TestMocks, Type,
+    NodeKind, Operand, Region, Terminator, TestMocks, Type, TypeBudget, MAX_MODULE_TYPE_PARTS,
+    MAX_TYPE_PARTS,
 };
 use crate::wire::{
     bytes_to_hex, hex_to_bytes, integrate_raw_nodes, RawBlock, RawCallTarget, RawInst, RawInstOp,
@@ -54,6 +55,12 @@ fn syntax_err(span: Span, msg: impl Into<String>) -> Diagnostic {
         "E_COMPACT_SYNTAX",
         format!("line {}, col {}: {}", span.line, span.col, msg.into()),
     )
+}
+
+/// The error for types that are too large, at the expression or declaration that needs them.
+fn size_err(span: Span, error: Diagnostic) -> Diagnostic {
+    let message = format!("line {}, col {}: {}", span.line, span.col, error.message);
+    Diagnostic::error(error.code.as_str(), message)
 }
 
 /// Parses decimal, hexadecimal (`0x`/`-0x`, including unsigned 64-bit bit-pattern literals up to `0xffff_ffff_ffff_ffff`),
@@ -676,6 +683,8 @@ struct TypeEnv {
     /// Maps `"Adt::Variant"` (and bare `"Variant"` when unambiguous) -> `(adt_name, variant_idx)`.
     ctors: BTreeMap<String, (String, usize)>,
     ambiguous_bare_ctors: BTreeSet<String>,
+    /// For every type that the source names and that is written into the module.
+    budget: TypeBudget,
 }
 
 impl TypeEnv {
@@ -965,6 +974,11 @@ impl TypeEnv {
                 slot_vtys.push(slot_ty);
             }
             let slot_sum_ty = Type::Sum(slot_vtys);
+            // The fields, the sum and the list each keep a copy of the types resolved above.
+            for _ in 0..3 {
+                let charged = self.budget.charge(slot_sum_ty.parts() + 1);
+                charged.map_err(|e| size_err(span, e))?;
+            }
             let arena_list_ty = Type::List(Box::new(slot_sum_ty.clone()));
             self.rec_adts.insert(
                 def.name.clone(),
@@ -981,11 +995,35 @@ impl TypeEnv {
     }
 
     fn resolve(&self, cty: &CType, span: Span, depth: usize) -> Result<Type, Diagnostic> {
+        let mut parts = 0;
+        let ty = self.resolve_within(cty, span, depth, &mut parts)?;
+        let charged = self.budget.charge(parts);
+        charged.map(|()| ty).map_err(|e| size_err(span, e))
+    }
+
+    /// Counts the parts while it writes them, because a few aliases can name a type that doubles.
+    fn resolve_within(
+        &self,
+        cty: &CType,
+        span: Span,
+        depth: usize,
+        parts: &mut usize,
+    ) -> Result<Type, Diagnostic> {
         if depth > 32 {
             return Err(syntax_err(
                 span,
                 "cyclic type alias or recursive non-boxed ADT",
             ));
+        }
+        *parts += match cty {
+            CType::Name(name) | CType::App(name, _) => match self.rec_adts.get(name) {
+                Some(rm) => rm.arena_list_ty.parts(),
+                None => usize::from(!self.aliases.contains_key(name)),
+            },
+            _ => 1,
+        };
+        if *parts > MAX_TYPE_PARTS {
+            return Err(size_err(span, TypeBudget::type_too_large()));
         }
         match cty {
             CType::Unit => Ok(Type::Unit),
@@ -999,7 +1037,7 @@ impl TypeEnv {
                 } else {
                     let mut out = Vec::with_capacity(items.len());
                     for it in items {
-                        out.push(self.resolve(it, span, depth + 1)?);
+                        out.push(self.resolve_within(it, span, depth + 1, parts)?);
                     }
                     Ok(Type::Tuple(out))
                 }
@@ -1013,18 +1051,19 @@ impl TypeEnv {
                 }
                 let mut out = Vec::with_capacity(items.len());
                 for it in items {
-                    out.push(self.resolve(it, span, depth + 1)?);
+                    out.push(self.resolve_within(it, span, depth + 1, parts)?);
                 }
                 Ok(Type::Sum(out))
             }
-            CType::List(inner) => Ok(Type::List(Box::new(self.resolve(
+            CType::List(inner) => Ok(Type::List(Box::new(self.resolve_within(
                 inner,
                 span,
                 depth + 1,
+                parts,
             )?))),
             CType::Map(k, v) => Ok(Type::Map(
-                Box::new(self.resolve(k, span, depth + 1)?),
-                Box::new(self.resolve(v, span, depth + 1)?),
+                Box::new(self.resolve_within(k, span, depth + 1, parts)?),
+                Box::new(self.resolve_within(v, span, depth + 1, parts)?),
             )),
             CType::Name(name) => {
                 if let Some(rm) = self.rec_adts.get(name) {
@@ -1039,7 +1078,7 @@ impl TypeEnv {
                             ),
                         ));
                     }
-                    self.resolve(&alias.body, span, depth + 1)
+                    self.resolve_within(&alias.body, span, depth + 1, parts)
                 } else if let Some(adt) = self.adts.get(name) {
                     if !adt.tparams.is_empty() {
                         return Err(syntax_err(
@@ -1052,7 +1091,7 @@ impl TypeEnv {
                     }
                     let mut vtys = Vec::with_capacity(adt.variants.len());
                     for (_, vpay) in &adt.variants {
-                        vtys.push(self.resolve(vpay, span, depth + 1)?);
+                        vtys.push(self.resolve_within(vpay, span, depth + 1, parts)?);
                     }
                     Ok(Type::Sum(vtys))
                 } else {
@@ -1087,7 +1126,7 @@ impl TypeEnv {
                         .cloned()
                         .zip(args.iter().cloned())
                         .collect();
-                    self.resolve(&alias.body.subst(&sub), span, depth + 1)
+                    self.resolve_within(&alias.body.subst(&sub), span, depth + 1, parts)
                 } else if let Some(adt) = self.adts.get(name) {
                     if adt.tparams.len() != args.len() {
                         return Err(syntax_err(
@@ -1107,7 +1146,12 @@ impl TypeEnv {
                         .collect();
                     let mut vtys = Vec::with_capacity(adt.variants.len());
                     for (_, vpay) in &adt.variants {
-                        vtys.push(self.resolve(&vpay.subst(&sub), span, depth + 1)?);
+                        vtys.push(self.resolve_within(
+                            &vpay.subst(&sub),
+                            span,
+                            depth + 1,
+                            parts,
+                        )?);
                     }
                     Ok(Type::Sum(vtys))
                 } else {
@@ -1146,9 +1190,12 @@ impl TypeEnv {
             .zip(targs.iter().cloned())
             .collect();
         let mut vtys = Vec::with_capacity(adt.variants.len());
+        let mut parts = 1;
         for (_, vpay) in &adt.variants {
-            vtys.push(self.resolve(&vpay.subst(&sub), span, 0)?);
+            vtys.push(self.resolve_within(&vpay.subst(&sub), span, 0, &mut parts)?);
         }
+        let charged = self.budget.charge(parts);
+        charged.map_err(|e| size_err(span, e))?;
         let sum_ty = Type::Sum(vtys.clone());
         Ok((adt, vtys, sum_ty))
     }
@@ -1471,10 +1518,35 @@ struct FnSig {
     ret: Type,
 }
 
+/// The known signatures. Combinators and generic functions add new ones with larger types.
+#[derive(Default)]
+struct Sigs {
+    known: BTreeMap<String, FnSig>,
+    budget: TypeBudget,
+}
+
+impl Sigs {
+    /// A failed charge stops the lowering after the current expression.
+    fn insert(&mut self, name: String, sig: FnSig) {
+        for ty in sig._params.iter().chain([&sig.ret]) {
+            let _ = self.budget.charge(ty.parts());
+        }
+        self.known.insert(name, sig);
+    }
+}
+
+impl std::ops::Deref for Sigs {
+    type Target = BTreeMap<String, FnSig>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.known
+    }
+}
+
 struct ModuleBuilder {
     tenv: TypeEnv,
     generics: BTreeMap<String, FnTemplate>,
-    sigs: BTreeMap<String, FnSig>,
+    sigs: Sigs,
     pending_mono: Vec<(FnTemplate, BTreeMap<String, CType>, String, usize)>,
     instantiated_mono: BTreeSet<String>,
     synthesized_combinators: BTreeMap<String, RawNode>,
@@ -1516,6 +1588,8 @@ impl ModuleBuilder {
         if self.instantiated_mono.insert(spec_name.clone()) {
             let mut tsub = BTreeMap::new();
             for (tp, ty) in tmpl.tparams.iter().zip(concrete_targs.iter()) {
+                let charged = self.tenv.budget.charge(ty.parts());
+                charged.map_err(|e| size_err(span, e))?;
                 tsub.insert(tp.clone(), concrete_type_to_ctype(ty));
             }
             let mut p_tys = Vec::with_capacity(tmpl.params.len());
@@ -2693,6 +2767,7 @@ struct RegionBuilder<'a> {
     cur_block: usize,
     next_reg: u32,
     reg_types: BTreeMap<u32, Type>,
+    reg_budget: TypeBudget,
 }
 
 impl<'a> RegionBuilder<'a> {
@@ -2721,10 +2796,25 @@ impl<'a> RegionBuilder<'a> {
             cur_block: 0,
             next_reg: 0,
             reg_types: BTreeMap::new(),
+            reg_budget: TypeBudget::default(),
         }
     }
 
+    // These cannot stop at a type that is too large, so `lower_expr` looks for it.
+    fn charge_types<'t>(&self, types: impl IntoIterator<Item = &'t Type>) {
+        for ty in types {
+            let _ = self.mb.tenv.budget.charge(ty.parts());
+        }
+    }
+
+    fn keep_type(&mut self, reg: u32, ty: Type) {
+        let fits = self.reg_budget.charge(ty.parts()).is_ok();
+        self.reg_types
+            .insert(reg, if fits { ty } else { Type::Unknown });
+    }
+
     fn alloc_block(&mut self, params: Vec<Type>) -> usize {
+        self.charge_types(&params);
         let id = self.blocks.len();
         self.blocks.push(RawBlock {
             params,
@@ -2740,7 +2830,8 @@ impl<'a> RegionBuilder<'a> {
     fn emit(&mut self, op: InstOp, ty: Type) -> Operand {
         let dst = self.next_reg;
         self.next_reg += 1;
-        self.reg_types.insert(dst, ty);
+        self.charge_types(op.types());
+        self.keep_type(dst, ty);
         self.blocks[self.cur_block].insts.push(RawInst {
             dst,
             op: RawInstOp::Resolved(op),
@@ -2751,7 +2842,7 @@ impl<'a> RegionBuilder<'a> {
     fn emit_call(&mut self, target: RawCallTarget, args: Vec<Operand>, ty: Type) -> Operand {
         let dst = self.next_reg;
         self.next_reg += 1;
-        self.reg_types.insert(dst, ty);
+        self.keep_type(dst, ty);
         self.blocks[self.cur_block].insts.push(RawInst {
             dst,
             op: RawInstOp::Call(target, args),
@@ -2794,6 +2885,45 @@ impl<'a> RegionBuilder<'a> {
     }
 
     fn lower_expr(
+        &mut self,
+        form: &Form,
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let operand = self.lower_form(form, locals)?;
+        for budget in [&self.reg_budget, &self.mb.tenv.budget, &self.mb.sigs.budget] {
+            budget.check().map_err(|e| size_err(form.span(), e))?;
+        }
+        Ok(operand)
+    }
+
+    /// A tuple of these values. It stops while the type grows, not when it has filled the memory.
+    fn lower_tuple(
+        &mut self,
+        forms: &[Form],
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let mut ops = Vec::with_capacity(forms.len());
+        let mut tys = Vec::with_capacity(forms.len());
+        let mut parts = 1;
+        for form in forms {
+            let op = self.lower_expr(form, locals)?;
+            let ty = self.operand_type(&op);
+            parts += ty.parts();
+            if parts > MAX_TYPE_PARTS {
+                return Err(size_err(form.span(), TypeBudget::type_too_large()));
+            }
+            ops.push(op);
+            tys.push(ty);
+        }
+        let ty = if tys.is_empty() {
+            Type::Unit
+        } else {
+            Type::Tuple(tys)
+        };
+        Ok(self.emit(InstOp::Tup(ops), ty))
+    }
+
+    fn lower_form(
         &mut self,
         form: &Form,
         locals: &BTreeMap<String, Operand>,
@@ -4929,21 +5059,7 @@ impl<'a> RegionBuilder<'a> {
                 let ty = self.operand_type(&t);
                 return Ok(self.emit(InstOp::Sel(c, t, f), ty));
             }
-            "tup" => {
-                let mut ops = Vec::with_capacity(args.len());
-                let mut tys = Vec::with_capacity(args.len());
-                for a in args {
-                    let o = self.lower_expr(a, locals)?;
-                    tys.push(self.operand_type(&o));
-                    ops.push(o);
-                }
-                let ty = if tys.is_empty() {
-                    Type::Unit
-                } else {
-                    Type::Tuple(tys)
-                };
-                return Ok(self.emit(InstOp::Tup(ops), ty));
-            }
+            "tup" => return self.lower_tuple(args, locals),
             "proj" => {
                 exact(2)?;
                 let idx = args[0]
@@ -5549,14 +5665,7 @@ impl<'a> RegionBuilder<'a> {
         } else if val_forms.len() == 1 {
             self.lower_expr(&val_forms[0], locals)?
         } else {
-            let mut f_ops = Vec::with_capacity(val_forms.len());
-            let mut f_tys = Vec::with_capacity(val_forms.len());
-            for vf in val_forms {
-                let o = self.lower_expr(vf, locals)?;
-                f_tys.push(self.operand_type(&o));
-                f_ops.push(o);
-            }
-            self.emit(InstOp::Tup(f_ops), Type::Tuple(f_tys))
+            self.lower_tuple(val_forms, locals)?
         };
         Ok(self.emit(
             InstOp::Inj(v_idx as u32, sum_ty.clone(), payload_op),
@@ -6865,7 +6974,11 @@ fn decode_compact_str_with_imports(
     let mut r = FormReader::new(toks);
 
     let mut module_name = "anonymous".to_owned();
-    let mut tenv = TypeEnv::default();
+    // A type can be resolved for a signature, for the function and for a value in it.
+    let mut tenv = TypeEnv {
+        budget: TypeBudget::new(4 * MAX_MODULE_TYPE_PARTS),
+        ..TypeEnv::default()
+    };
     let mut generics = BTreeMap::new();
     let mut concrete_fns = Vec::new();
     let mut tests = Vec::new();
@@ -7166,8 +7279,9 @@ fn decode_compact_str_with_imports(
         prelude_exports.difference(&user_binds).cloned().collect();
     let node_to_gene = crate::genes::inject_prelude_genes(&mut module, active_genes);
 
-    let mut sigs = BTreeMap::new();
+    let mut sigs = Sigs::default();
     for (alias, nid) in &module.aliases {
+        sigs.budget.check()?;
         if let Some(n) = module.nodes.get(nid) {
             sigs.insert(
                 alias.clone(),

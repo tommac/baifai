@@ -77,9 +77,12 @@ impl Compiler {
 
     pub fn compile_module(&self, module: Module, source_name: &str) -> CompileResult {
         let mut cache = CheckCache::new(self.cache_path.clone());
-        let diagnostics = check_module(&module, &mut cache);
+        let mut diagnostics = check_module(&module, &mut cache);
         let holes = if diagnostics.is_empty() {
-            extract_holes(&module)
+            extract_holes(&module).unwrap_or_else(|error| {
+                diagnostics.push(error);
+                Vec::new()
+            })
         } else {
             Vec::new()
         };

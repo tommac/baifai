@@ -11,6 +11,7 @@ use crate::ir::{
     effect_names, Block, BranchTarget, CallTarget, Effect, Effects, Inst, InstOp, Module, Node,
     NodeId, NodeKind, Operand, Region, Terminator, TestMocks, Type,
 };
+use crate::source::TypePool;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,7 +178,7 @@ fn parse_call_target(val: &Value) -> Result<RawCallTarget, String> {
     Ok(RawCallTarget::Alias(s.to_owned()))
 }
 
-pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
+pub fn parse_raw_inst(val: &Value, types: &TypePool) -> Result<RawInst, String> {
     let arr = val
         .as_array()
         .ok_or_else(|| format!("instruction must be a tuple array [dst, op, ...], got {val}"))?;
@@ -319,19 +320,19 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
         "inj" => {
             exact(3)?;
             let idx = parse_u32(&args[0], "sum injection variant index")?;
-            let sum_ty = Type::from_json(&args[1])?;
+            let sum_ty = types.read(&args[1])?;
             let a = parse_operand(&args[2])?;
             RawInstOp::Resolved(InstOp::Inj(idx, sum_ty, a))
         }
         "list_new" => {
             exact(1)?;
-            RawInstOp::Resolved(InstOp::ListNew(Type::from_json(&args[0])?))
+            RawInstOp::Resolved(InstOp::ListNew(types.read(&args[0])?))
         }
         "list_of" => {
             if args.is_empty() {
                 return Err("'list_of' requires element type argument".to_owned());
             }
-            let ty = Type::from_json(&args[0])?;
+            let ty = types.read(&args[0])?;
             let ops = args[1..]
                 .iter()
                 .map(parse_operand)
@@ -340,8 +341,8 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
         }
         "map_new" => {
             exact(2)?;
-            let k = Type::from_json(&args[0])?;
-            let v = Type::from_json(&args[1])?;
+            let k = types.read(&args[0])?;
+            let v = types.read(&args[1])?;
             RawInstOp::Resolved(InstOp::MapNew(k, v))
         }
         "clock_now" => {
@@ -388,7 +389,7 @@ pub fn parse_raw_inst(val: &Value) -> Result<RawInst, String> {
                 );
             }
             let hole_id = parse_u32(&args[0], "hole_id")?;
-            let ty = Type::from_json(&args[1])?;
+            let ty = types.read(&args[1])?;
             let hints = args[2..]
                 .iter()
                 .map(parse_operand)
@@ -484,6 +485,7 @@ pub fn parse_raw_block(
     region_name: &str,
     block_idx: u32,
     alias: Option<&str>,
+    types: &TypePool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<RawBlock> {
     let Some(obj) = val.as_object() else {
@@ -500,7 +502,7 @@ pub fn parse_raw_block(
     if let Some(p_val) = obj.get("p") {
         if let Some(arr) = p_val.as_array() {
             for item in arr {
-                match Type::from_json(item) {
+                match types.read(item) {
                     Ok(ty) => params.push(ty),
                     Err(e) => {
                         ok = false;
@@ -558,7 +560,7 @@ pub fn parse_raw_block(
     if let Some(i_val) = obj.get("i") {
         if let Some(arr) = i_val.as_array() {
             for item in arr {
-                match parse_raw_inst(item) {
+                match parse_raw_inst(item, types) {
                     Ok(inst) => insts.push(inst),
                     Err(e) => {
                         ok = false;
@@ -622,6 +624,7 @@ pub fn parse_raw_region(
     val: &Value,
     region_name: &str,
     alias: Option<&str>,
+    types: &TypePool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<RawRegion> {
     let blocks_arr = if let Some(obj) = val.as_object() {
@@ -654,7 +657,7 @@ pub fn parse_raw_region(
     let mut blocks = Vec::with_capacity(arr.len());
     let mut all_ok = true;
     for (idx, bval) in arr.iter().enumerate() {
-        if let Some(b) = parse_raw_block(bval, region_name, idx as u32, alias, diags) {
+        if let Some(b) = parse_raw_block(bval, region_name, idx as u32, alias, types, diags) {
             blocks.push(b);
         } else {
             all_ok = false;
@@ -728,7 +731,11 @@ fn parse_mocks(val: &Value) -> Result<TestMocks, String> {
     })
 }
 
-pub fn parse_raw_node(val: &Value, diags: &mut Vec<Diagnostic>) -> Option<RawNode> {
+pub fn parse_raw_node(
+    val: &Value,
+    types: &TypePool,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<RawNode> {
     let Some(obj) = val.as_object() else {
         diags.push(Diagnostic::error(
             "E_WIRE",
@@ -771,7 +778,7 @@ pub fn parse_raw_node(val: &Value, diags: &mut Vec<Diagnostic>) -> Option<RawNod
     if let Some(in_val) = obj.get("in") {
         if let Some(arr) = in_val.as_array() {
             for t in arr {
-                match Type::from_json(t) {
+                match types.read(t) {
                     Ok(ty) => params.push(ty),
                     Err(e) => {
                         ok = false;
@@ -794,7 +801,7 @@ pub fn parse_raw_node(val: &Value, diags: &mut Vec<Diagnostic>) -> Option<RawNod
     }
 
     let return_type = match obj.get("out") {
-        Some(out_val) => match Type::from_json(out_val) {
+        Some(out_val) => match types.read(out_val) {
             Ok(ty) => ty,
             Err(e) => {
                 ok = false;
@@ -867,7 +874,7 @@ pub fn parse_raw_node(val: &Value, diags: &mut Vec<Diagnostic>) -> Option<RawNod
     let parse_opt_reg =
         |key: &str, ok: &mut bool, diags: &mut Vec<Diagnostic>| -> Option<RawRegion> {
             let val = obj.get(key).filter(|v| !v.is_null())?;
-            if let Some(r) = parse_raw_region(val, key, alias_ref, diags) {
+            if let Some(r) = parse_raw_region(val, key, alias_ref, types, diags) {
                 Some(r)
             } else {
                 *ok = false;
@@ -1402,116 +1409,6 @@ pub fn decode_wire_json_with_imports_and_schemas(
     decode_wire_value_with_genes(&root, active_genes)
 }
 
-fn expand_type_aliases_in_value(
-    val: &mut Value,
-    resolved_types: &BTreeMap<String, Value>,
-    used: &mut bool,
-) {
-    match val {
-        Value::String(s) => {
-            if let Some(alias) = s.strip_prefix('&') {
-                if let Some(replacement) = resolved_types.get(alias) {
-                    *val = replacement.clone();
-                    *used = true;
-                }
-            }
-        }
-        Value::Array(items) => {
-            // Avoid rewriting string literal payloads in `[dst, "const_str", "&NotAType"]`!
-            let is_const_str =
-                items.len() >= 2 && items[0].is_u64() && items[1].as_str() == Some("const_str");
-            if !is_const_str {
-                for item in items {
-                    expand_type_aliases_in_value(item, resolved_types, used);
-                }
-            }
-        }
-        Value::Object(map) => {
-            for (k, v) in map {
-                if k != "bind" && k != "name" {
-                    expand_type_aliases_in_value(v, resolved_types, used);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn resolve_wire_type_table(
-    types_obj: &Map<String, Value>,
-) -> Result<BTreeMap<String, Value>, Diagnostic> {
-    let mut resolved: BTreeMap<String, Value> = BTreeMap::new();
-    let mut visiting: BTreeSet<String> = BTreeSet::new();
-
-    fn resolve_one(
-        name: &str,
-        raw_map: &Map<String, Value>,
-        resolved: &mut BTreeMap<String, Value>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Result<Value, Diagnostic> {
-        if let Some(done) = resolved.get(name) {
-            return Ok(done.clone());
-        }
-        let Some(raw) = raw_map.get(name) else {
-            return Err(Diagnostic::error(
-                "E_WIRE",
-                format!("unknown wire type alias '&{name}'"),
-            ));
-        };
-        if !visiting.insert(name.to_owned()) {
-            return Err(Diagnostic::error(
-                "E_WIRE",
-                format!("cyclic wire type alias '&{name}'"),
-            ));
-        }
-        let expanded = expand_node(raw, raw_map, resolved, visiting)?;
-        // Validate expanded type immediately
-        Type::from_json(&expanded).map_err(|e| {
-            Diagnostic::error("E_WIRE", format!("invalid wire type alias '{name}': {e}"))
-        })?;
-        visiting.remove(name);
-        resolved.insert(name.to_owned(), expanded.clone());
-        Ok(expanded)
-    }
-
-    fn expand_node(
-        v: &Value,
-        raw_map: &Map<String, Value>,
-        resolved: &mut BTreeMap<String, Value>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Result<Value, Diagnostic> {
-        match v {
-            Value::String(s) => {
-                if let Some(target) = s.strip_prefix('&') {
-                    resolve_one(target, raw_map, resolved, visiting)
-                } else {
-                    Ok(v.clone())
-                }
-            }
-            Value::Array(arr) => {
-                let mut out = Vec::with_capacity(arr.len());
-                for item in arr {
-                    out.push(expand_node(item, raw_map, resolved, visiting)?);
-                }
-                Ok(Value::Array(out))
-            }
-            Value::Object(map) => {
-                let mut out = Map::new();
-                for (k, child) in map {
-                    out.insert(k.clone(), expand_node(child, raw_map, resolved, visiting)?);
-                }
-                Ok(Value::Object(out))
-            }
-            other => Ok(other.clone()),
-        }
-    }
-
-    for name in types_obj.keys() {
-        resolve_one(name, types_obj, &mut resolved, &mut visiting)?;
-    }
-    Ok(resolved)
-}
-
 fn wire_uses_tuple_unpack(root: &Value) -> bool {
     let Some(decls) = root.get("declarations").and_then(Value::as_array) else {
         return false;
@@ -1706,8 +1603,7 @@ pub fn decode_wire_value_with_genes(
         )]);
     };
 
-    let mut working_root = root.clone();
-    crate::source::expand_type_pool(&mut working_root).map_err(|d| vec![d])?;
+    let mut types = TypePool::default();
     let mut exercised_genes = BTreeSet::new();
 
     if let Some(types_val) = orig_obj.get("types") {
@@ -1728,24 +1624,19 @@ pub fn decode_wire_value_with_genes(
                 "top-level 'types' must be an object mapping alias -> structural type",
             )]);
         };
-        let resolved_types = resolve_wire_type_table(types_obj).map_err(|d| vec![d])?;
-        let mut used = false;
-        if let Some(decls_mut) = working_root
-            .as_object_mut()
-            .and_then(|o| o.get_mut("declarations"))
-        {
-            expand_type_aliases_in_value(decls_mut, &resolved_types, &mut used);
-        }
-        if used || !resolved_types.is_empty() {
+        types.name(types_obj).map_err(|d| vec![d])?;
+        if !types_obj.is_empty() {
             exercised_genes.insert(gene.capsule.gene_id.clone());
         }
     }
+    types.number(root).map_err(|d| vec![d])?;
 
     // Optional Wire-Extension Gene #2: `wire.tuple_unpack` (Ray-Tracer Feedback #5)
     // Lowers `[[r0, r1, ...], "unp", tuple_op]` -> `[rk, "proj", k, tuple_op]` and
     // `["drop", target_b, ...args]` / `["drop", payload_ty, target_b, ...args]` in `match` arms
     // into canonical zero-overhead `.bf` v2 Flat-SSA IR!
-    if wire_uses_tuple_unpack(&working_root) {
+    let mut working_root = std::borrow::Cow::Borrowed(root);
+    if wire_uses_tuple_unpack(root) {
         let unpack_gene = active_genes.iter().find(|g| {
             g.capsule.class == crate::genes::GeneClass::WireExtension
                 && g.capsule.exports.iter().any(|e| e == "wire.tuple_unpack")
@@ -1757,7 +1648,7 @@ pub fn decode_wire_value_with_genes(
             )
             .detail("required_gene", "wire.tuple_unpack")]);
         };
-        lower_tuple_unpack_in_root(&mut working_root).map_err(|d| vec![d])?;
+        lower_tuple_unpack_in_root(working_root.to_mut()).map_err(|d| vec![d])?;
         exercised_genes.insert(gene.capsule.gene_id.clone());
     }
 
@@ -1797,9 +1688,10 @@ pub fn decode_wire_value_with_genes(
     let mut diags = Vec::new();
     let mut raw_nodes = Vec::with_capacity(decls.len());
     for dval in decls {
-        if let Some(rnode) = parse_raw_node(dval, &mut diags) {
+        if let Some(rnode) = parse_raw_node(dval, &types, &mut diags) {
             raw_nodes.push(rnode);
         }
+        types.budget.check().map_err(|d| vec![d])?;
     }
     if !diags.is_empty() {
         return Err(diags);
@@ -1885,6 +1777,13 @@ fn branch_target_to_json(t: &BranchTarget) -> Value {
 }
 
 pub fn inst_to_json(inst: &Inst, module: &Module, node: &Node) -> Value {
+    inst_to_json_with(inst, module, node, &mut Type::to_json)
+}
+
+/// Writes a type, or what stands for it.
+pub(crate) type TypeWriter<'a> = &'a mut dyn FnMut(&Type) -> Value;
+
+fn inst_to_json_with(inst: &Inst, module: &Module, node: &Node, types: TypeWriter) -> Value {
     let mut arr = Vec::new();
     arr.push(json!(inst.dst));
     match &inst.op {
@@ -1904,24 +1803,24 @@ pub fn inst_to_json(inst: &Inst, module: &Module, node: &Node) -> Value {
         InstOp::Inj(idx, ty, a) => {
             arr.push(json!("inj"));
             arr.push(json!(*idx));
-            arr.push(ty.to_json());
+            arr.push(types(ty));
             arr.push(operand_to_json(a));
         }
         InstOp::ListNew(ty) => {
             arr.push(json!("list_new"));
-            arr.push(ty.to_json());
+            arr.push(types(ty));
         }
         InstOp::ListOf(ty, ops) => {
             arr.push(json!("list_of"));
-            arr.push(ty.to_json());
+            arr.push(types(ty));
             for op in ops {
                 arr.push(operand_to_json(op));
             }
         }
         InstOp::MapNew(k, v) => {
             arr.push(json!("map_new"));
-            arr.push(k.to_json());
-            arr.push(v.to_json());
+            arr.push(types(k));
+            arr.push(types(v));
         }
         InstOp::Call(target, ops) => match target {
             CallTarget::SelfNode => {
@@ -1958,7 +1857,7 @@ pub fn inst_to_json(inst: &Inst, module: &Module, node: &Node) -> Value {
         InstOp::Hole { hole_id, ty, hints } => {
             arr.push(json!("hole"));
             arr.push(json!(*hole_id));
-            arr.push(ty.to_json());
+            arr.push(types(ty));
             for h in hints {
                 arr.push(operand_to_json(h));
             }
@@ -1997,6 +1896,10 @@ pub fn terminator_to_json(term: &Terminator) -> Value {
 }
 
 pub fn region_to_json(region: &Region, module: &Module, node: &Node) -> Value {
+    region_to_json_with(region, module, node, &mut Type::to_json)
+}
+
+fn region_to_json_with(region: &Region, module: &Module, node: &Node, types: TypeWriter) -> Value {
     let blocks: Vec<Value> = region
         .blocks
         .iter()
@@ -2004,7 +1907,7 @@ pub fn region_to_json(region: &Region, module: &Module, node: &Node) -> Value {
             let mut m = Map::new();
             m.insert(
                 "p".to_owned(),
-                Value::Array(b.params.iter().map(Type::to_json).collect()),
+                Value::Array(b.params.iter().map(&mut *types).collect()),
             );
             if b.is_loop {
                 m.insert("loop".to_owned(), Value::Bool(true));
@@ -2020,7 +1923,7 @@ pub fn region_to_json(region: &Region, module: &Module, node: &Node) -> Value {
                 Value::Array(
                     b.insts
                         .iter()
-                        .map(|inst| inst_to_json(inst, module, node))
+                        .map(|inst| inst_to_json_with(inst, module, node, types))
                         .collect(),
                 ),
             );
@@ -2032,6 +1935,10 @@ pub fn region_to_json(region: &Region, module: &Module, node: &Node) -> Value {
 }
 
 pub fn node_to_json(node: &Node, module: &Module) -> Value {
+    node_to_json_with(node, module, &mut Type::to_json)
+}
+
+pub(crate) fn node_to_json_with(node: &Node, module: &Module, types: TypeWriter) -> Value {
     let mut m = Map::new();
     m.insert("k".to_owned(), json!(node.kind.as_str()));
     m.insert("node_id".to_owned(), json!(node.id.to_hex()));
@@ -2040,21 +1947,33 @@ pub fn node_to_json(node: &Node, module: &Module) -> Value {
     }
     m.insert(
         "in".to_owned(),
-        Value::Array(node.params.iter().map(Type::to_json).collect()),
+        Value::Array(node.params.iter().map(&mut *types).collect()),
     );
-    m.insert("out".to_owned(), node.return_type.to_json());
+    m.insert("out".to_owned(), types(&node.return_type));
     m.insert("eff".to_owned(), json!(effect_names(&node.effects)));
     if let Some(dec) = &node.dec {
-        m.insert("dec".to_owned(), region_to_json(dec, module, node));
+        m.insert(
+            "dec".to_owned(),
+            region_to_json_with(dec, module, node, types),
+        );
     }
     if let Some(pre) = &node.pre {
-        m.insert("pre".to_owned(), region_to_json(pre, module, node));
+        m.insert(
+            "pre".to_owned(),
+            region_to_json_with(pre, module, node, types),
+        );
     }
     if let Some(post) = &node.post {
-        m.insert("post".to_owned(), region_to_json(post, module, node));
+        m.insert(
+            "post".to_owned(),
+            region_to_json_with(post, module, node, types),
+        );
     }
     if let Some(body) = &node.body {
-        m.insert("body".to_owned(), region_to_json(body, module, node));
+        m.insert(
+            "body".to_owned(),
+            region_to_json_with(body, module, node, types),
+        );
     }
     if !node.mocks.is_empty() {
         let mut mocks_obj = Map::new();
@@ -2103,12 +2022,14 @@ pub fn module_to_wire_json(module: &Module) -> Value {
         .map(|(k, v)| (k.clone(), json!(format!("#{v}"))))
         .collect();
 
-    json!({
+    let mut source = json!({
         "ir_version": IR_VERSION,
         "name": module.name,
         "program_id": module.program_id(),
         "partial": module.has_holes(),
-        "declarations": declarations,
-        "aliases": aliases,
-    })
+    });
+    // `json!` would copy these.
+    source["declarations"] = Value::Array(declarations);
+    source["aliases"] = Value::Object(aliases);
+    source
 }

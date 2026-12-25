@@ -4,9 +4,11 @@ use crate::diagnostic::Diagnostic;
 use crate::hash::verify_module_hashes;
 use crate::ir::{
     effects_from_bits, effects_to_bits, BranchTarget, CallTarget, Inst, InstOp, Module, Node,
-    NodeId, NodeKind, Operand, Region, Terminator, TestMocks, Type, VerificationCert,
+    NodeId, NodeKind, Operand, Region, Terminator, TestMocks, Type, TypeBudget, VerificationCert,
+    MAX_TYPE_PARTS,
 };
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -24,6 +26,8 @@ pub const FLAG_TOTAL_PROVEN: u16 = 0x0004;
 const KNOWN_FLAGS: u16 = FLAG_PARTIAL | FLAG_HAS_CERTS | FLAG_TOTAL_PROVEN;
 
 const MAX_ITEMS: usize = 1_000_000;
+/// The limit for the texts and byte blocks of a module, counted at every use.
+const MAX_MODULE_TEXT_BYTES: usize = 2 * MAX_MODULE_BYTES;
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 fn decode_err(msg: impl Into<String>) -> Diagnostic {
@@ -34,10 +38,38 @@ fn encode_err(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::error("E_MODULE_ENCODE", msg)
 }
 
+/// The bytes that texts and byte blocks may still take. A file names them by number, but every
+/// use holds a copy, so charge each use before it is made.
+struct TextBudget {
+    left: Cell<usize>,
+}
+
+impl Default for TextBudget {
+    fn default() -> Self {
+        Self {
+            left: Cell::new(MAX_MODULE_TEXT_BYTES),
+        }
+    }
+}
+
+impl TextBudget {
+    fn charge(&self, text: &[u8]) -> Result<(), Diagnostic> {
+        let left = self.left.get().checked_sub(text.len()).ok_or_else(|| {
+            Diagnostic::error(
+                "E_MODULE_SIZE",
+                format!("written out, the texts have more than {MAX_MODULE_TEXT_BYTES} bytes"),
+            )
+        })?;
+        self.left.set(left);
+        Ok(())
+    }
+}
+
 /// Canonical bottom-up deduplicated Type Table + Constant Pools.
 struct Pools {
     types: Vec<Type>,
     type_idx: BTreeMap<Type, u32>,
+    type_budget: TypeBudget,
     strings: Vec<String>,
     str_idx: BTreeMap<String, u32>,
     blobs: Vec<Vec<u8>>,
@@ -49,6 +81,7 @@ impl Pools {
         Self {
             types: Vec::new(),
             type_idx: BTreeMap::new(),
+            type_budget: TypeBudget::default(),
             strings: Vec::new(),
             str_idx: BTreeMap::new(),
             blobs: Vec::new(),
@@ -83,44 +116,49 @@ impl Pools {
         }
         let idx = u32::try_from(self.types.len())
             .map_err(|_| encode_err("type table exceeds u32 capacity"))?;
+        self.type_budget.charge(canon.parts())?;
         self.types.push(canon.clone());
         self.type_idx.insert(canon, idx);
         Ok(idx)
     }
 
+    /// Counts the texts as the reader counts them, so every file written here can be read again.
     fn collect_strings_and_blobs(&mut self, module: &Module) -> Result<(), Diagnostic> {
         let mut str_set = BTreeSet::new();
         let mut blob_set = BTreeSet::new();
+        let budget = TextBudget::default();
+        let mut add_str = |s: &String| {
+            budget.charge(s.as_bytes())?;
+            str_set.insert(s.clone());
+            Ok(())
+        };
+        let mut add_blob = |b: &Vec<u8>| {
+            budget.charge(b)?;
+            blob_set.insert(b.clone());
+            Ok(())
+        };
 
         for alias in module.aliases.keys() {
-            str_set.insert(alias.clone());
+            add_str(alias)?;
         }
         for node in module.nodes.values() {
             for (_, region) in node.regions() {
                 for block in &region.blocks {
                     for inst in &block.insts {
                         match &inst.op {
-                            InstOp::ConstStr(s) => {
-                                str_set.insert(s.clone());
-                            }
-                            InstOp::ConstBytes(b) => {
-                                blob_set.insert(b.clone());
-                            }
+                            InstOp::ConstStr(s) => add_str(s)?,
+                            InstOp::ConstBytes(b) => add_blob(b)?,
                             _ => {}
                         }
                     }
                     if let Terminator::Trap(reason) = &block.term {
-                        str_set.insert(reason.clone());
+                        add_str(reason)?;
                     }
                 }
             }
-            for (k, v) in &node.mocks.fs {
-                str_set.insert(k.clone());
-                blob_set.insert(v.clone());
-            }
-            for (k, v) in &node.mocks.net {
-                str_set.insert(k.clone());
-                blob_set.insert(v.clone());
+            for (k, v) in node.mocks.fs.iter().chain(&node.mocks.net) {
+                add_str(k)?;
+                add_blob(v)?;
             }
         }
 
@@ -139,35 +177,12 @@ impl Pools {
         Ok(())
     }
 
+    /// Collects in deterministic NodeId order. The parts are counted as the reader counts them,
+    /// so every file written here can be read again.
     fn collect_types(&mut self, module: &Module) -> Result<(), Diagnostic> {
-        // Collect in deterministic NodeId order.
-        for node in module.nodes.values() {
-            for p in &node.params {
-                self.intern_type(p)?;
-            }
-            self.intern_type(&node.return_type)?;
-            for (_, region) in node.regions() {
-                for block in &region.blocks {
-                    for p in &block.params {
-                        self.intern_type(p)?;
-                    }
-                    for inst in &block.insts {
-                        match &inst.op {
-                            InstOp::Inj(_, ty, _)
-                            | InstOp::ListNew(ty)
-                            | InstOp::ListOf(ty, _)
-                            | InstOp::Hole { ty, .. } => {
-                                self.intern_type(ty)?;
-                            }
-                            InstOp::MapNew(k, v) => {
-                                self.intern_type(k)?;
-                                self.intern_type(v)?;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
+        for ty in module.nodes.values().flat_map(Node::types) {
+            self.type_budget.charge(ty.parts())?;
+            self.intern_type(ty)?;
         }
         Ok(())
     }
@@ -835,6 +850,34 @@ pub fn encode_module(module: &Module) -> Result<Vec<u8>, Diagnostic> {
     Ok(out)
 }
 
+/// The types of a file with the number of their parts. Every use copies the whole type and is
+/// charged first.
+#[derive(Default)]
+struct TypeTable {
+    entries: Vec<(Type, usize)>,
+    budget: TypeBudget,
+}
+
+impl TypeTable {
+    fn add(&mut self, ty: Type) -> Result<(), Diagnostic> {
+        let parts = ty.parts();
+        if parts > MAX_TYPE_PARTS {
+            return Err(TypeBudget::type_too_large());
+        }
+        // The types inside were charged when they were copied into this one.
+        self.budget.charge(1)?;
+        self.entries.push((ty, parts));
+        Ok(())
+    }
+}
+
+/// The texts and byte blocks of a file.
+struct ConstPools {
+    strings: Vec<String>,
+    blobs: Vec<Vec<u8>>,
+    budget: TextBudget,
+}
+
 struct Decoder<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -957,37 +1000,37 @@ impl<'a> Decoder<'a> {
         Ok(out)
     }
 
-    fn get_type<'t>(&mut self, types: &'t [Type]) -> Result<&'t Type, Diagnostic> {
+    fn get_type(&mut self, types: &TypeTable) -> Result<Type, Diagnostic> {
         let idx = self.uleb()? as usize;
-        types
+        let (ty, parts) = types
+            .entries
             .get(idx)
-            .ok_or_else(|| decode_err(format!("out-of-bounds TypeIdx {idx}")))
+            .ok_or_else(|| decode_err(format!("out-of-bounds TypeIdx {idx}")))?;
+        types.budget.charge(*parts)?;
+        Ok(ty.clone())
     }
 
-    fn get_str<'s>(&mut self, strings: &'s [String]) -> Result<&'s String, Diagnostic> {
+    fn get_str(&mut self, consts: &ConstPools) -> Result<String, Diagnostic> {
         let idx = self.uleb()? as usize;
-        strings
-            .get(idx)
-            .ok_or_else(|| decode_err(format!("out-of-bounds StrIdx {idx}")))
+        let text = consts.strings.get(idx);
+        let text = text.ok_or_else(|| decode_err(format!("out-of-bounds StrIdx {idx}")))?;
+        consts.budget.charge(text.as_bytes())?;
+        Ok(text.clone())
     }
 
-    fn get_blob<'b>(&mut self, blobs: &'b [Vec<u8>]) -> Result<&'b Vec<u8>, Diagnostic> {
+    fn get_blob(&mut self, consts: &ConstPools) -> Result<Vec<u8>, Diagnostic> {
         let idx = self.uleb()? as usize;
-        blobs
-            .get(idx)
-            .ok_or_else(|| decode_err(format!("out-of-bounds BlobIdx {idx}")))
+        let blob = consts.blobs.get(idx);
+        let blob = blob.ok_or_else(|| decode_err(format!("out-of-bounds BlobIdx {idx}")))?;
+        consts.budget.charge(blob)?;
+        Ok(blob.clone())
     }
 
-    fn inst(
-        &mut self,
-        types: &[Type],
-        strings: &[String],
-        blobs: &[Vec<u8>],
-    ) -> Result<Inst, Diagnostic> {
+    fn inst(&mut self, types: &TypeTable, consts: &ConstPools) -> Result<Inst, Diagnostic> {
         let dst = self.uleb()?;
         let op = match self.u8()? {
-            0x01 => InstOp::ConstStr(self.get_str(strings)?.clone()),
-            0x02 => InstOp::ConstBytes(self.get_blob(blobs)?.clone()),
+            0x01 => InstOp::ConstStr(self.get_str(consts)?),
+            0x02 => InstOp::ConstBytes(self.get_blob(consts)?),
             0x03 => InstOp::Copy(self.operand()?),
             0x10 => InstOp::Add(self.operand()?, self.operand()?),
             0x11 => InstOp::Sub(self.operand()?, self.operand()?),
@@ -1018,7 +1061,7 @@ impl<'a> Decoder<'a> {
             0x31 => InstOp::Proj(self.uleb()?, self.operand()?),
             0x32 => {
                 let idx = self.uleb()?;
-                let ty = self.get_type(types)?.clone();
+                let ty = self.get_type(types)?;
                 InstOp::Inj(idx, ty, self.operand()?)
             }
             0x40 => InstOp::StrLen(self.operand()?),
@@ -1030,13 +1073,13 @@ impl<'a> Decoder<'a> {
             0x46 => InstOp::ByteAt(self.operand()?, self.operand()?),
             0x47 => InstOp::StrToBytes(self.operand()?),
             0x48 => InstOp::BytesToStr(self.operand()?),
-            0x50 => InstOp::ListNew(self.get_type(types)?.clone()),
-            0x51 => InstOp::ListOf(self.get_type(types)?.clone(), self.operands()?),
+            0x50 => InstOp::ListNew(self.get_type(types)?),
+            0x51 => InstOp::ListOf(self.get_type(types)?, self.operands()?),
             0x52 => InstOp::ListLen(self.operand()?),
             0x53 => InstOp::ListPush(self.operand()?, self.operand()?),
             0x54 => InstOp::ListGet(self.operand()?, self.operand()?),
             0x55 => InstOp::ListSet(self.operand()?, self.operand()?, self.operand()?),
-            0x56 => InstOp::MapNew(self.get_type(types)?.clone(), self.get_type(types)?.clone()),
+            0x56 => InstOp::MapNew(self.get_type(types)?, self.get_type(types)?),
             0x57 => InstOp::MapLen(self.operand()?),
             0x58 => InstOp::MapGet(self.operand()?, self.operand()?),
             0x59 => InstOp::MapPut(self.operand()?, self.operand()?, self.operand()?),
@@ -1062,7 +1105,7 @@ impl<'a> Decoder<'a> {
             0x78 => InstOp::Assert(self.operand()?),
             0x7f => {
                 let hole_id = self.uleb()?;
-                let ty = self.get_type(types)?.clone();
+                let ty = self.get_type(types)?;
                 let hints = self.operands()?;
                 InstOp::Hole { hole_id, ty, hints }
             }
@@ -1084,9 +1127,8 @@ impl<'a> Decoder<'a> {
 
     fn opt_region(
         &mut self,
-        types: &[Type],
-        strings: &[String],
-        blobs: &[Vec<u8>],
+        types: &TypeTable,
+        consts: &ConstPools,
     ) -> Result<Option<Region>, Diagnostic> {
         match self.u8()? {
             0 => Ok(None),
@@ -1098,7 +1140,7 @@ impl<'a> Decoder<'a> {
                     let pcount = self.count()?;
                     let mut params = Vec::with_capacity(pcount.min(256));
                     for _ in 0..pcount {
-                        params.push(self.get_type(types)?.clone());
+                        params.push(self.get_type(types)?);
                     }
                     let bflags = self.u8()?;
                     if bflags & !0x07 != 0 {
@@ -1118,7 +1160,7 @@ impl<'a> Decoder<'a> {
                     let icount = self.count()?;
                     let mut insts = Vec::with_capacity(icount.min(4096));
                     for _ in 0..icount {
-                        let inst = self.inst(types, strings, blobs)?;
+                        let inst = self.inst(types, consts)?;
                         // A node id counts registers in listed order. A file with other numbers
                         // would share that id, and a backend that counts would run another program.
                         if inst.dst != next_reg {
@@ -1147,7 +1189,7 @@ impl<'a> Decoder<'a> {
                             }
                             Terminator::Match { scrutinee, arms }
                         }
-                        4 => Terminator::Trap(self.get_str(strings)?.clone()),
+                        4 => Terminator::Trap(self.get_str(consts)?),
                         t => return Err(decode_err(format!("unknown terminator tag {t}"))),
                     };
                     blocks.push(crate::ir::Block {
@@ -1165,7 +1207,7 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    fn mocks(&mut self, strings: &[String], blobs: &[Vec<u8>]) -> Result<TestMocks, Diagnostic> {
+    fn mocks(&mut self, consts: &ConstPools) -> Result<TestMocks, Diagnostic> {
         match self.u8()? {
             0 => Ok(TestMocks::default()),
             1 => {
@@ -1196,15 +1238,15 @@ impl<'a> Decoder<'a> {
                 let fs_count = self.count()?;
                 let mut fs_map = BTreeMap::new();
                 for _ in 0..fs_count {
-                    let k = self.get_str(strings)?.clone();
-                    let v = self.get_blob(blobs)?.clone();
+                    let k = self.get_str(consts)?;
+                    let v = self.get_blob(consts)?;
                     fs_map.insert(k, v);
                 }
                 let net_count = self.count()?;
                 let mut net_map = BTreeMap::new();
                 for _ in 0..net_count {
-                    let k = self.get_str(strings)?.clone();
-                    let v = self.get_blob(blobs)?.clone();
+                    let k = self.get_str(consts)?;
+                    let v = self.get_blob(consts)?;
                     net_map.insert(k, v);
                 }
                 Ok(TestMocks {
@@ -1234,7 +1276,7 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
 
     // Section 1: Type Table
     let type_count = dec.count()?;
-    let mut types: Vec<Type> = Vec::with_capacity(type_count.min(4096));
+    let mut types = TypeTable::default();
     for _ in 0..type_count {
         let ty = match dec.u8()? {
             0x00 => Type::Unit,
@@ -1251,7 +1293,7 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
                 }
                 let mut items = Vec::with_capacity(arity);
                 for _ in 0..arity {
-                    items.push(dec.get_type(&types)?.clone());
+                    items.push(dec.get_type(&types)?);
                 }
                 Type::Tuple(items)
             }
@@ -1264,19 +1306,19 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
                 }
                 let mut items = Vec::with_capacity(arity);
                 for _ in 0..arity {
-                    items.push(dec.get_type(&types)?.clone());
+                    items.push(dec.get_type(&types)?);
                 }
                 Type::Sum(items)
             }
-            0x12 => Type::List(Box::new(dec.get_type(&types)?.clone())),
+            0x12 => Type::List(Box::new(dec.get_type(&types)?)),
             0x13 => {
-                let k = dec.get_type(&types)?.clone();
-                let v = dec.get_type(&types)?.clone();
+                let k = dec.get_type(&types)?;
+                let v = dec.get_type(&types)?;
                 Type::Map(Box::new(k), Box::new(v))
             }
             tag => return Err(decode_err(format!("unknown type tag 0x{tag:02x}"))),
         };
-        types.push(ty);
+        types.add(ty)?;
     }
 
     // Section 2: Constant Pools
@@ -1290,6 +1332,11 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
     for _ in 0..blob_count {
         blobs.push(dec.raw_bytes()?);
     }
+    let consts = ConstPools {
+        strings,
+        blobs,
+        budget: TextBudget::default(),
+    };
 
     // Section 3: Node Table (enforced ascending NodeId order)
     let node_count = dec.count()?;
@@ -1314,20 +1361,20 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
         let pcount = ndec.count()?;
         let mut params = Vec::with_capacity(pcount.min(256));
         for _ in 0..pcount {
-            params.push(ndec.get_type(&types)?.clone());
+            params.push(ndec.get_type(&types)?);
         }
-        let return_type = ndec.get_type(&types)?.clone();
+        let return_type = ndec.get_type(&types)?;
         let effects = effects_from_bits(ndec.u8()?).map_err(decode_err)?;
         let scc_count = ndec.count()?;
         let mut scc_members = Vec::with_capacity(scc_count.min(256));
         for _ in 0..scc_count {
             scc_members.push(ndec.node_id()?);
         }
-        let dec_reg = ndec.opt_region(&types, &strings, &blobs)?;
-        let pre = ndec.opt_region(&types, &strings, &blobs)?;
-        let post = ndec.opt_region(&types, &strings, &blobs)?;
-        let body = ndec.opt_region(&types, &strings, &blobs)?;
-        let mocks = ndec.mocks(&strings, &blobs)?;
+        let dec_reg = ndec.opt_region(&types, &consts)?;
+        let pre = ndec.opt_region(&types, &consts)?;
+        let post = ndec.opt_region(&types, &consts)?;
+        let body = ndec.opt_region(&types, &consts)?;
+        let mocks = ndec.mocks(&consts)?;
         if ndec.pos != body_slice.len() {
             return Err(decode_err("trailing bytes inside encoded node entry"));
         }
@@ -1351,23 +1398,21 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
 
     // Section 4: Alias Directory
     let alias_count = dec.count()?;
-    let mut aliases = BTreeMap::new();
-    let mut prev_alias: Option<&str> = None;
+    let mut aliases: BTreeMap<String, NodeId> = BTreeMap::new();
     for _ in 0..alias_count {
-        let alias = dec.get_str(&strings)?;
-        if let Some(prev) = prev_alias {
-            if alias.as_str() <= prev {
+        let alias = dec.get_str(&consts)?;
+        if let Some((prev, _)) = aliases.last_key_value() {
+            if alias <= *prev {
                 return Err(decode_err("Alias Directory is not strictly sorted"));
             }
         }
-        prev_alias = Some(alias.as_str());
         let target = dec.node_id()?;
         if !nodes.contains_key(&target) {
             return Err(decode_err(format!(
                 "alias '{alias}' targets missing NodeId {target}"
             )));
         }
-        aliases.insert(alias.clone(), target);
+        aliases.insert(alias, target);
     }
 
     // Section 5: Optional Certificates

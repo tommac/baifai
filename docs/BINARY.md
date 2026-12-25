@@ -27,6 +27,20 @@ Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (s
 
 The decoder checks the partial flag against the actual holes. A total flag requires no holes, no `diverge` effects and a `Proven` entry for every pure function. These are consistency checks on serialized claims. Anyone rebuilding a payload can recompute its digest. So `inspect`, `graph`, `query` and the daemon give a stored certificate the status `claimed`, with what it says as `verdict`, and `load` answers `total_claimed` instead of `total_proven`. Only a check in the same run makes either one proven. Use `check --strict-total` to repeat verification locally. The CLI re-verifies before eliding contracts with `--trust-verified-contracts`. Edits invalidate totality status.
 
+### Size limits
+
+A file names its types and texts by number, but in the program every use is a copy of its own. A small file could therefore fill the memory. The decoder counts each copy before it makes it, and the encoder counts the same way, so every file it writes can be read again. Source is counted while it is lowered. Above a limit the answer is `E_MODULE_SIZE`.
+
+| Limit | Value |
+|---|---:|
+| Parts of one type: itself and every type written inside it | 16,384 |
+| Parts of all types in a module, counted at every use | 4,194,304 |
+| Parts of the types of all values in one region | 4,194,304 |
+| Bytes of all texts and byte blocks in a module, counted at every use | 134,217,728 |
+| Blocks in one region | 4,096 |
+
+The largest type of the toolchain has 638 parts, its largest module writes out 794,635 and its largest region has 1,245 blocks.
+
 The optional JSON `type_pool` is a source feature. Its indices disappear before binary encoding and do not change the binary type table or semantic hashes.
 
 ## 3. Cryptographic Content Identity Verification

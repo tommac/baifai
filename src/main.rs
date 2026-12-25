@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
@@ -2607,12 +2608,106 @@ fn execute_evolve(
     }
 }
 
+/// The memory the program may use, in MiB, unless BAIFAI_MAX_MEMORY says otherwise. The largest
+/// build of the toolchain needs 1,900. On a small computer the limit is half of its memory.
+const MAX_MEMORY: u64 = 8192;
+
+/// The number after `name` in the first line that starts with it.
+fn number_after(name: &str, text: &str) -> Option<u64> {
+    let value = text.lines().find_map(|line| line.trim().strip_prefix(name));
+    value?.split_whitespace().next()?.parse().ok()
+}
+
+fn output_of(program: &str, args: &[&str]) -> Option<String> {
+    let reply = std::process::Command::new(program).args(args).output();
+    String::from_utf8(reply.ok()?.stdout).ok()
+}
+
+/// The memory of the computer, in MiB, on systems that tell.
+fn total_memory() -> Option<u64> {
+    if let Ok(info) = std::fs::read_to_string("/proc/meminfo") {
+        return Some(number_after("MemTotal:", &info)? >> 10);
+    }
+    let bytes = output_of("/usr/sbin/sysctl", &["-n", "hw.memsize"])?;
+    Some(number_after("", &bytes)? >> 20)
+}
+
+/// The memory in use, in MiB, on systems that tell. A computer that runs out compresses memory or
+/// swaps it out, and that part counts too, except where only `ps` can tell.
+fn used_memory() -> Option<u64> {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let swapped = number_after("VmSwap:", &status).unwrap_or(0);
+        return Some((number_after("VmRSS:", &status)? + swapped) >> 10);
+    }
+    let pid = std::process::id().to_string();
+    let macos = output_of(
+        "/usr/bin/footprint",
+        &["--noCategories", "-f", "bytes", &pid],
+    );
+    if let Some(bytes) = macos.and_then(|text| number_after("phys_footprint:", &text)) {
+        return Some(bytes >> 20);
+    }
+    let kib = output_of("/bin/ps", &["-o", "rss=", "-p", &pid])?;
+    Some(number_after("", &kib)? >> 10)
+}
+
+/// Ends the program before it takes all the memory of the computer. The limits on types, texts and
+/// steps stop most inputs earlier, with an error at the right place.
+fn limit_memory(json_output: bool, pretty: bool, ai_brief: bool) -> Result<(), Diagnostic> {
+    let chosen = match std::env::var("BAIFAI_MAX_MEMORY") {
+        Ok(text) => Some(text.parse().map_err(|_| {
+            Diagnostic::error("E_CLI", "BAIFAI_MAX_MEMORY must be a whole number of MiB")
+        })?),
+        Err(_) => None,
+    };
+    std::thread::spawn(move || {
+        // Most commands end before this looks at all.
+        std::thread::sleep(Duration::from_millis(50));
+        let limit = chosen.unwrap_or_else(|| {
+            let half = total_memory().map_or(MAX_MEMORY, |total| total / 2);
+            half.min(MAX_MEMORY)
+        });
+        let mut used = used_memory().unwrap_or(0);
+        while used <= limit {
+            // Looks again before memory that grows by 16 GB a second reaches the limit. A single
+            // step, such as doubling a very long text, can still go past it.
+            let wait = ((limit - used) / 16).clamp(20, 500);
+            std::thread::sleep(Duration::from_millis(wait));
+            used = used_memory().unwrap_or(used);
+        }
+        let error = Diagnostic::error(
+            "E_RESOURCE",
+            format!("memory exceeded {limit} MiB; BAIFAI_MAX_MEMORY sets another limit"),
+        )
+        .detail("resource", "memory")
+        .detail("limit", limit);
+        let (done, printed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Keeps the output, so that no second reply follows this one.
+            let _output = (std::io::stdout().lock(), std::io::stderr().lock());
+            let _ = emit_diags(&[error], json_output, pretty, ai_brief);
+            let _ = done.send(());
+            loop {
+                std::thread::park();
+            }
+        });
+        // The program may be holding the output itself.
+        let _ = printed.recv_timeout(Duration::from_millis(200));
+        std::process::exit(1);
+    });
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let json_output = cli.json;
     let pretty = cli.pretty;
     let ai_brief = cli.ai_brief;
-    match execute(cli) {
+    let result = match limit_memory(json_output, pretty, ai_brief) {
+        Ok(()) => execute(cli),
+        Err(diag) => Err(vec![diag]),
+    };
+    match result {
         Ok(code) => code,
         Err(diags) => emit_diags(&diags, json_output, pretty, ai_brief),
     }
