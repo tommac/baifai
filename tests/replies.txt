@@ -29,9 +29,37 @@ $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"mul","reg":3,"region":"body"},"details":{"fix":"(smul $0 3)","obligation":"overflow"},"message":"may overflow: $0 is 0..MAX, from the precondition","severity":"error"}],"success":false}
 = 1
 # the range of a quotient
-fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(+ (/ $0 2) 1)>> 0)
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(* (/ $0 2) 3)>> 0)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"add","reg":4,"region":"body"},"details":{"fix":"(sadd (/ $0 2) 1)","obligation":"overflow"},"message":"may overflow: (/ $0 2) is MIN..MAX, an untracked quotient","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"mul","reg":4,"region":"body"},"details":{"fix":"(smul (/ $0 2) 3)","obligation":"overflow"},"message":"may overflow: (/ $0 2) is -4611686018427387904..4611686018427387903, a quotient","severity":"error"}],"success":false}
+= 1
+# the prover knows nothing about a quotient by a number below 0
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(+ (/ $0 -2) 1)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"add","reg":4,"region":"body"},"details":{"fix":"(sadd (/ $0 -2) 1)","obligation":"overflow"},"message":"may overflow: (/ $0 -2) is MIN..MAX, an untracked quotient","severity":"error"}],"success":false}
+= 1
+# a step function gets every element, which its own result does not change
+fn s(I I)->I ? (!= $1 193):(sadd $0 $1)
+fn f(Bytes)->I:(fold $0 0 @s)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"let @s accept every value, without this condition","obligation":"precondition"},"message":"precondition (!= $1 193) of @s may fail: $1 is 0..255, any element","severity":"error"}],"success":false}
+= 1
+# a step function that may not accept its own result
+fn s(I I)->I ? (>= $0 0):(if (== (band (wmul $0 2654435761) 1048575) 77777) -1 0)
+fn f(Bytes)->I:(fold $0 0 @s)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"give @s a postcondition that implies its precondition","obligation":"precondition"},"message":"@s may break its own precondition (>= $0 0): $0 is MIN..MAX, @s has no postcondition","severity":"error"}],"success":false}
+= 1
+# only the second attempt, with the larger budget, gets as far as this addition
+fn f(I I I)->I ? (& (& (>= $0 0) (<= $0 4611686018427387903)) (& (>= $1 0) (<= $1 4611686018427387903))) ~ (if (>= $0 $1) 0 (ssub $1 $0)):(if (>= $0 $1) (if (== (band (wmul $2 2654435761) 1048575) 77777) <<(+ $2 1)>> $0) (let ((m (sadd $0 (sdiv_or (ssub $1 $0) 2 0)))) (if (< m $2) (@f (+ m 1) $1 $2) (@f $0 m $2))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"add","reg":5,"region":"body"},"details":{"fix":"(sadd $2 1)","obligation":"overflow"},"message":"may overflow: $2 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
+# a search that needs the larger budget only waits for the function it calls
+fn at(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(+ $0 1)>> 0)
+fn f(I I I)->I ? (& (& (>= $0 0) (<= $0 4611686018427387903)) (& (>= $1 0) (<= $1 4611686018427387903))) ~ (if (>= $0 $1) 0 (ssub $1 $0)):(if (>= $0 $1) $0 (let ((m (sadd $0 (sdiv_or (ssub $1 $0) 2 0)))) (if (< (@at m $2) $2) (@f (+ m 1) $1 $2) (@f $0 m $2))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"at","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"add","reg":3,"region":"body"},"details":{"callers_blocked":1,"fix":"(sadd $0 1)","obligation":"overflow"},"message":"may overflow: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
 = 1
 # a zero divisor is not reported as an overflow
 fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(/ 100 $0)>> 0)

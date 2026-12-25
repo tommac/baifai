@@ -385,7 +385,8 @@ fn why_source(I ModRec Trace Opd B)->S ~ (clamp $0 0 100):
                    (case (.1 ins)
                      (0 "")
                      ((64 65 82 87) (str_concat a "length"))
-                     (19 (str_concat a "quotient"))
+                     ; Only a divisor of at least 1 says something about the quotient.
+                     (19 (if (& $4 (& (== (.0 (@why_opd ops 1)) 2) (< (.1 (@why_opd ops 1)) 0))) "an untracked quotient" "a quotient"))
                      (20 (str_concat a "remainder"))
                      ((25 26 27 28 29 30) (str_concat a "bit operation"))
                      ((22 23 24) "it may wrap")
@@ -512,6 +513,13 @@ fn why_measure(Case Failure Opd Opd)->Reason:
         (tup "measure descent" (@why_coord $0 t) (@cat3 "the next measure " next " may not be smaller than this one")
           "call it only while the measure is above 0, with a smaller one"))))
 
+; The block and the operands in flat code $0 of what instruction $1 of the module compares, computes or tests, if $2 stands for it there, or -1.
+; Flat code has `!` and `==` for `!=`.
+fn why_same_form([Blk] Inst (* I Inst))->(* I [Opd]):
+  (let ((f (.1 $2)) (eq (@why_def_of $0 (@why_opd (.6 f) 0))))
+    (if (== (@inst_name (.1 $1) (.2 $1)) (@inst_name (.1 f) (.2 f))) (tup (.0 $2) (.6 f))
+      (if (& (== (.1 $1) 33) (& (== (.1 f) 38) (== (.1 (.1 eq)) 32))) (tup (.0 eq) (.6 (.1 eq))) (tup -1 (list Opd)))))
+
 fn why_condition(Case Failure)->Reason:
   (let ((m (.0 $0)) (t (.6 $1)) (at (@why_at t)) (ins (@why_inst m t)) (end (@why_term m t))
         (check (.1 (@why_def (.0 $1) 0 (.4 $1))))
@@ -524,22 +532,26 @@ fn why_condition(Case Failure)->Reason:
               (def (@why_definition m t cond)) (own (@why_inst m def)) (flat (@why_def_of (.0 $1) (.1 o)))
               (known
                 (if (& (>= (.1 def) 0) (>= (.0 flat) 0))
-                  (if (== (@inst_name (.1 own) (.2 own)) (@inst_name (.1 (.1 flat)) (.2 (.1 flat))))
-                    (@why_known m $1 def (@why_pairs (.6 own) (.6 (.1 flat)) 0 (list (* Opd Opd))) (.0 flat)) "")
+                  (let ((form (@why_same_form (.0 $1) own flat)))
+                    (if (< (.0 form) 0) "" (@why_known m $1 def (@why_pairs (.6 own) (.1 form) 0 (list (* Opd Opd))) (.0 form))))
                   (@why_known m $1 t (list (* Opd Opd) (tup cond (.1 o))) (.2 o))))
               (part (@why_expr m t cond))
               (name (@why_name m (.0 at)))
               (place (@why_place_json m def))
-              (here (@why_coord $0 t)))
+              (here (@why_coord $0 t))
+              ; A fold passes the last result of its step function back as the first argument. The author wrote no call that could be guarded.
+              (step (== (.1 t) 0))
+              (own_result (& step (>= (@str_find part "$0") 0)))
+              (no_call (| step (@why_generated m (.0 (@why_at (@why_caller t)))))))
           (case (.1 at)
             (2 (tup "postcondition" (if (== place "") here place) (@cat4 "postcondition " part " may fail" known)
                  (@why_fix_post m t cond
                    (if (| (< (.0 flat) 0) (== (list_len (.6 (.1 flat))) 0)) (tup false (@i128_from_i64 0) (@i128_from_i64 0))
                      (@why_range $1 (@why_opd (.6 (.1 flat)) 0) (.0 flat))))))
-            (1 (if (> (.1 t) 0)
-                 (tup "precondition" here (@cat5 "precondition " part " of " name (str_concat " may fail" known)) "make this call only if that condition holds")
-                 (tup "precondition" "" (@cat4 name " may break its own precondition " part known)
-                   (@cat3 "give " name " a postcondition that implies its precondition"))))
+            (1 (tup "precondition" (if step "" here)
+                 (if own_result (@cat4 name " may break its own precondition " part known) (@cat5 "precondition " part " of " name (str_concat " may fail" known)))
+                 (if own_result (@cat3 "give " name " a postcondition that implies its precondition")
+                   (if no_call (@cat3 "let " name " accept every value, without this condition") "make this call only if that condition holds"))))
             (_ (tup "assertion" here (@why_inside $0 t (@cat4 "assert " part " may fail" known)) "require it in the precondition")))))))
 
 ; where the option is computed whose first arm leads to block $4
