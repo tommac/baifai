@@ -115,10 +115,10 @@ The result is `target/cli/baifai`, for macOS on ARM64. `make zero-linux` writes 
 The fixed point demonstrates reproducibility on these inputs. It cannot establish compiler correctness on all programs. Both routes of the bootstrap execute on the Rust VM. The Rust host also supplies the CLI, file access, resource enforcement, static validation, compact `.bfc` lowering, formal verification and gene management for that check.
 
 ```sh
-target/release/baifai verify target/baifai/compiler.bf --no-cache --max-cases 256 --json
+target/release/baifai verify target/baifai/compiler.bf --max-cases 256 --json
 ```
 
-With the built-in verifier and no additional tactics or external solver, 5 functions were proven and 176 passed 256 bounded cases each. There were no refutations. The four remaining nodes are passing tests. The compiler does **not** satisfy the strict totality gate. The published 179-node compiler in `examples/` remains a separate historical fixture.
+With the built-in verifier and no additional tactics, 5 functions were proven and 176 passed 256 bounded cases each. There were no refutations. The four remaining nodes are passing tests. The compiler does **not** satisfy the strict totality gate. The published 179-node compiler in `examples/` remains a separate historical fixture.
 
 ## Priorities for machine-generated programs
 

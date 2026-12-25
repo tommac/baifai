@@ -4,33 +4,7 @@ use baifai::ir::{Inst, InstOp, Module, Type};
 use baifai::vm::{run_tests, VmConfig};
 use baifai::Compiler;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("baifai2-test-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("scratch dir");
-        Self(path)
-    }
-
-    fn cache(&self) -> PathBuf {
-        self.0.join("cache.json")
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use std::path::Path;
 
 fn compile_wire_ok(doc: &Value) -> baifai::ir::Module {
     let bytes = serde_json::to_vec(doc).unwrap();
@@ -401,34 +375,6 @@ fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
     assert_eq!(witness.operands[0].reference, "%0");
     assert_eq!(witness.operands[0].value, json!(42));
     assert_eq!(witness.operands[1].value, json!(99));
-}
-
-#[test]
-fn persistent_content_addressed_cache_reuses_valid_nodes() {
-    let scratch = ScratchDir::new();
-    let module = compile_wire_ok(&json!({
-        "ir_version": 2,
-        "name": "cached",
-        "declarations": [{
-            "k": "fn",
-            "bind": "id",
-            "in": ["i64"],
-            "out": "i64",
-            "body": {"b": [{"t": ["ret", "$0"]}]}
-        }]
-    }));
-    let bytes = encode_module(&module).unwrap();
-    let first = Compiler::new(Some(scratch.cache())).compile_bytes(&bytes, "cached.bf");
-    assert!(first.success());
-    assert_eq!(first.cache_stats.misses, 1);
-
-    let second = Compiler::new(Some(scratch.cache())).compile_bytes(&bytes, "cached.bf");
-    assert!(second.success());
-    assert_eq!(second.cache_stats.hits, 1);
-    assert_eq!(second.cache_stats.misses, 0);
-
-    let decoded = decode_module(&bytes).unwrap();
-    assert_eq!(decoded.program_id(), module.program_id());
 }
 
 #[test]

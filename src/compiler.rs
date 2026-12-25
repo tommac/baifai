@@ -1,5 +1,4 @@
 use crate::binary::decode_module;
-use crate::cache::{CacheStats, CheckCache};
 use crate::check::check_module;
 use crate::diagnostic::Diagnostic;
 use crate::genes::LoadedGene;
@@ -11,14 +10,12 @@ use crate::wire::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 pub struct CompileResult {
     pub source_name: String,
     pub module: Option<Module>,
     pub diagnostics: Vec<Diagnostic>,
     pub holes: Vec<HoleBrief>,
-    pub cache_stats: CacheStats,
 }
 
 impl CompileResult {
@@ -47,7 +44,6 @@ impl CompileResult {
             "status": self.status_str(),
             "diagnostics": self.diagnostics,
             "holes": self.holes,
-            "cache": self.cache_stats,
         });
         if let Some(module) = &self.module {
             let obj = res.as_object_mut().expect("object");
@@ -62,22 +58,16 @@ impl CompileResult {
     }
 }
 
-pub struct Compiler {
-    cache_path: Option<PathBuf>,
-}
+pub struct Compiler(());
 
 impl Compiler {
-    pub fn new(cache_path: Option<PathBuf>) -> Self {
-        Self { cache_path }
-    }
-
+    /// Nothing is kept from one run to the next, so what this one says rests on its own checks.
     pub fn without_cache() -> Self {
-        Self::new(None)
+        Self(())
     }
 
     pub fn compile_module(&self, module: Module, source_name: &str) -> CompileResult {
-        let mut cache = CheckCache::new(self.cache_path.clone());
-        let mut diagnostics = check_module(&module, &mut cache);
+        let mut diagnostics = check_module(&module);
         let holes = if diagnostics.is_empty() {
             extract_holes(&module).unwrap_or_else(|error| {
                 diagnostics.push(error);
@@ -91,7 +81,6 @@ impl Compiler {
             module: Some(module),
             diagnostics,
             holes,
-            cache_stats: cache.stats,
         }
     }
 
@@ -103,7 +92,6 @@ impl Compiler {
                 module: None,
                 diagnostics: vec![diag],
                 holes: Vec::new(),
-                cache_stats: CacheStats::default(),
             },
         }
     }
@@ -116,7 +104,6 @@ impl Compiler {
                 module: None,
                 diagnostics,
                 holes: Vec::new(),
-                cache_stats: CacheStats::default(),
             },
         }
     }
@@ -145,7 +132,6 @@ impl Compiler {
                     module: None,
                     diagnostics,
                     holes: Vec::new(),
-                    cache_stats: CacheStats::default(),
                 },
                 BTreeSet::new(),
             ),
@@ -173,7 +159,6 @@ impl Compiler {
                     module: None,
                     diagnostics,
                     holes: Vec::new(),
-                    cache_stats: CacheStats::default(),
                 },
                 BTreeSet::new(),
             ),
