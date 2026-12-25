@@ -727,13 +727,14 @@ fn the_commands_in_baifai_do_not_take_a_stored_proof_for_a_check() {
             let graph = reply(
                 &host,
                 "graph_bf_json",
-                vec![RuntimeValue::bytes(file.clone())],
+                vec![RuntimeValue::bytes(file.clone()), RuntimeValue::Bool(false)],
             );
             same_claims(&stored, &graph["nodes"], "certificate");
             for (name, id) in &stored.aliases {
                 let args = vec![
                     RuntimeValue::bytes(file.clone()),
                     RuntimeValue::str(name.clone()),
+                    RuntimeValue::Bool(false),
                 ];
                 let query = reply(&host, "query_bf_json", args);
                 assert_eq!(query["certificate"], claim(&stored, id), "query {name}");
@@ -763,9 +764,14 @@ fn the_commands_in_baifai_do_not_take_a_stored_proof_for_a_check() {
         let host = guest_command("cli_core.bfc", include_str!("../toolchain/cli_core.bfc"));
         let file = || RuntimeValue::bytes(file.clone());
         let compact = || RuntimeValue::Bool(false);
+        let checked_here = || RuntimeValue::Bool(false);
         let graph = reply(&host, "graph_json", vec![file(), compact()]);
         same_claims(&stored, &graph["nodes"], "certificate");
-        let inspect = reply(&host, "inspect_wire_json", vec![file(), compact()]);
+        let inspect = reply(
+            &host,
+            "inspect_wire_json",
+            vec![file(), compact(), checked_here()],
+        );
         same_claims(&stored, &inspect["declarations"], "cert");
         for (name, id) in &stored.aliases {
             let args = vec![file(), RuntimeValue::str(name.clone()), compact()];
