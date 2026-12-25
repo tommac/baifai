@@ -4,7 +4,8 @@
 
 Each archive is unpacked in an empty folder outside the repository. On a system that can run it, the commands of its
 README run word for word, with only the system's own commands on the search path and an empty home folder. The strict
-gate has to refuse a program that can crash and one that fails its test, and a linked command has to work.
+gate has to refuse a program that can crash and one that fails its test, and a linked command has to work. Each system
+reads its memory in its own way, so a program that fills it has to be stopped, and a deep type may need only a little.
 Every archive, also one for another system, must hold only the expected files, owned by root, without a trace of the
 folder it was built in.
 """
@@ -22,6 +23,13 @@ FILES = {"baifai/" + name for name in
 HERE = f"{platform.system()}-{platform.machine()}"
 CRASHES = "!bf2 crash\nfn half(I I)->I:(div $0 $1)\ntest six:(assert (eq (@half 6 2) 3))\n"
 WRONG = "!bf2 wrong\nfn same(I)->I:$0\ntest six:(assert (eq (@same 6) 7))\n"
+FILLS = """!bf2 fills
+fn twice(S I)->S:(str_concat $0 $0)
+fn next(I I)->I:(wadd $0 $1)
+test t:(let ((text (fold (range 0 28) "a" @twice)))
+  (assert (> (+ (fold (range 0 1000000) 0 @next) (str_len text)) 0)))
+"""
+DEEP = f"!bf2 deep\nfn same({'[' * 32}I{']' * 32})->I:1\n"
 
 
 def need(ok, message):
@@ -76,6 +84,12 @@ def use(archive, folder):
     need("greet" in run("baifai verify hello.bf --json"), "no certificate for the first program")
     run("baifai build-total same.bfc same.bf && baifai faults same.bf --json")
     run("baifai schema --guide core")
+    (folder / "fills.bfc").write_text(FILLS)
+    (folder / "deep.bfc").write_text(DEEP)
+    run("baifai assemble fills.bfc fills.bf")
+    reply = run("BAIFAI_MAX_MEMORY=100 baifai run fills.bf --max-steps 100000000 --json", ok=False)
+    need("E_RESOURCE" in reply and "memory exceeded 100 MiB" in reply, f"a full memory did not stop the program:\n{reply}")
+    run("BAIFAI_MAX_MEMORY=100 baifai build-total deep.bfc deep.bf")
 
 
 def main():

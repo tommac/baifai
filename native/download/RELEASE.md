@@ -5,8 +5,9 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 - `fold`, `map`, `filter` and `scan` take `Bytes` directly. Their function gets each byte as an integer from 0 to 255.
 - `build-total` proves loops that halve a number or an interval, such as a binary search.
 - `GUIDE.md` shows both. Version 2.0.0 refuses three programs of this guide, so update if you follow the guide on the web.
+- **A small file can no longer take all the memory of your computer.** In 2.0.0, checking a type nested 16 or more levels deep could take over 100 GB. Now types and texts have size limits (`E_MODULE_SIZE`), and the command stops itself at 8 GB, or at half of the computer's memory if that is less (`E_RESOURCE`). `BAIFAI_MAX_MEMORY=4000` sets another limit, in MiB.
 
-Programs written for 2.0.0 need no change.
+Programs written for 2.0.0 need no change, unless they are above one of the new [size limits](https://github.com/tommac/baifai/blob/main/docs/BINARY.md#size-limits). No program of the code library is.
 
 **Get it**
 
