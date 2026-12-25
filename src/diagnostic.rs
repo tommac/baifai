@@ -209,7 +209,7 @@ impl Diagnostic {
         out.details.retain(|k, _| {
             matches!(
                 k.as_str(),
-                "repair" | "suggested_tactics" | "hole_count" | "first_difference"
+                "repair" | "repairs" | "suggested_tactics" | "hole_count" | "first_difference"
             )
         });
         if matches!(out.code.as_str(), "E_TOTAL_UNPROVEN" | "E_UNPROVEN")

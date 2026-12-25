@@ -6903,17 +6903,180 @@ pub fn decode_compact_wire_with_imports_and_schemas(
             &exp.bfc,
             active_genes,
             None,
+            true,
             exp.imported_nodes,
             exp.imported_aliases,
         )
         .map_err(|d| vec![d]);
     }
-    decode_compact_str_with_genes(src, active_genes, None).map_err(|d| vec![d])
+    decode_compact_str_with_genes(src, active_genes, None, true).map_err(|d| vec![d])
+}
+
+#[derive(Clone)]
+struct RecoveredCloser {
+    alias: String,
+    open: Span,
+    close: Span,
+}
+
+fn location(span: Span) -> serde_json::Value {
+    serde_json::json!({"line":span.line,"col":span.col,"byte":span.byte})
+}
+
+fn trailing_paren_error(name: &str, open: Span, close: Span) -> Diagnostic {
+    syntax_err(close, "unexpected ')'")
+        .alias_opt(Some(name))
+        .detail("body_open", location(open))
+        .detail("unexpected", location(close))
+}
+
+fn diagnostic_span(error: &Diagnostic, key: &str) -> Option<Span> {
+    let value = error.details.get(key)?;
+    Some(Span {
+        line: usize::try_from(value.get("line")?.as_u64()?).ok()?,
+        col: usize::try_from(value.get("col")?.as_u64()?).ok()?,
+        byte: usize::try_from(value.get("byte")?.as_u64()?).ok()?,
+    })
+}
+
+fn without_closers(src: &str, removed: &[usize]) -> String {
+    let mut candidate = src.to_owned();
+    for &byte in removed.iter().rev() {
+        candidate.remove(byte);
+    }
+    candidate
+}
+
+fn closer_candidate_passes(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    repair_target: &str,
+    removed: &[usize],
+) -> bool {
+    let candidate = without_closers(src, removed);
+    let Ok((module, _)) =
+        decode_compact_str_with_genes(&candidate, active_genes, Some(repair_target), false)
+    else {
+        return false;
+    };
+    let checked = crate::Compiler::without_cache().compile_module(module, "repair candidate");
+    checked.success() && !checked.is_partial()
+}
+
+fn original_span(src: &str, candidate: Span, removed: &[usize]) -> Option<Span> {
+    let mut byte = candidate.byte;
+    for &deleted in removed {
+        if deleted > byte {
+            break;
+        }
+        byte += 1;
+    }
+    lex_compact(src)
+        .ok()?
+        .into_iter()
+        .find(|token| token.span.byte == byte)
+        .map(|token| token.span)
+}
+
+// Recover at independent function boundaries without changing the actual input.
+// Backtrack when the displayed closer is not the one whose deletion repairs the
+// declaration. Only a completely compiling recovery earns repair hints.
+fn recover_closers_from(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    closers: &[Span],
+    recovered: Vec<RecoveredCloser>,
+    removed: Vec<usize>,
+    current: RecoveredCloser,
+    fuel: &mut usize,
+) -> Option<(Vec<RecoveredCloser>, Vec<usize>)> {
+    for &span in closers.iter().rev() {
+        if *fuel == 0 {
+            return None;
+        }
+        *fuel -= 1;
+        if span.byte < current.open.byte
+            || span.byte > current.close.byte
+            || removed.last().is_some_and(|&byte| byte >= span.byte)
+            || !src[..span.byte].ends_with(')')
+            || src[span.byte + 1..].starts_with('?')
+        {
+            continue;
+        }
+        let mut trial = removed.clone();
+        trial.push(span.byte);
+        let candidate = without_closers(src, &trial);
+        match decode_compact_str_with_genes(&candidate, active_genes, None, false) {
+            Ok((module, _)) => {
+                let checked =
+                    crate::Compiler::without_cache().compile_module(module, "repair candidate");
+                if checked.success() && !checked.is_partial() {
+                    let mut items = recovered.clone();
+                    items.push(current);
+                    return Some((items, trial));
+                }
+            }
+            Err(error) => {
+                let Some(alias) = error.alias.clone() else {
+                    continue;
+                };
+                let (Some(candidate_open), Some(candidate_close)) = (
+                    diagnostic_span(&error, "body_open"),
+                    diagnostic_span(&error, "unexpected"),
+                ) else {
+                    continue;
+                };
+                let (Some(open), Some(close)) = (
+                    original_span(src, candidate_open, &trial),
+                    original_span(src, candidate_close, &trial),
+                ) else {
+                    continue;
+                };
+                if close.byte <= span.byte
+                    || !src[..close.byte].ends_with(')')
+                    || src[close.byte + 1..].starts_with('?')
+                {
+                    continue;
+                }
+                let next = RecoveredCloser { alias, open, close };
+                let mut items = recovered.clone();
+                items.push(current.clone());
+                if let Some(found) =
+                    recover_closers_from(src, active_genes, closers, items, trial, next, fuel)
+                {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn recover_closers(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    first: RecoveredCloser,
+) -> Option<(Vec<RecoveredCloser>, Vec<usize>)> {
+    let closers = lex_compact(src)
+        .ok()?
+        .into_iter()
+        .filter(|token| matches!(token.kind, TokKind::RParen))
+        .map(|token| token.span)
+        .collect::<Vec<_>>();
+    recover_closers_from(
+        src,
+        active_genes,
+        &closers,
+        Vec::new(),
+        Vec::new(),
+        first,
+        &mut 1_000_000,
+    )
 }
 
 // A complete function followed by one more ')' is a common generation error.
-// Only suggest the rightmost adjacent closer, never change the actual input.
-// A single speculative lowering checks the remainder under the same genes.
+// Try every adjacent closer in each damaged body, never change the actual input,
+// and report all positions whose deletion compiles the whole recovered module.
 fn trailing_paren(
     src: &str,
     active_genes: &[&LoadedGene],
@@ -6921,43 +7084,106 @@ fn trailing_paren(
     open: Span,
     close: Span,
 ) -> Diagnostic {
-    let location = |s: Span| serde_json::json!({"line":s.line,"col":s.col,"byte":s.byte});
-    let error = syntax_err(close, "unexpected ')'")
-        .alias_opt(Some(name))
-        .detail("body_open", location(open))
-        .detail("unexpected", location(close));
+    let error = trailing_paren_error(name, open, close);
     // Deleting the closer must not attach a postfix '?' to the body.
     if !src[..close.byte].ends_with(')') || src[close.byte + 1..].starts_with('?') {
         return error;
     }
-    let mut candidate = src.to_owned();
-    candidate.remove(close.byte);
-    let Ok((module, _)) = decode_compact_str_with_genes(&candidate, active_genes, Some(name))
-    else {
+    let first = RecoveredCloser {
+        alias: name.to_owned(),
+        open,
+        close,
+    };
+    let Some((recovered, baseline)) = recover_closers(src, active_genes, first) else {
         return error;
     };
-    let checked = crate::Compiler::without_cache().compile_module(module, "repair candidate");
-    if !checked.success() || checked.is_partial() {
+    let Ok(tokens) = lex_compact(src) else {
         return error;
+    };
+    let hash = crate::selfhost::sha256_hex(src.as_bytes());
+    let mut all_candidates = Vec::with_capacity(recovered.len());
+    for (index, item) in recovered.iter().enumerate() {
+        let mut candidates = Vec::new();
+        let mut seen = BTreeSet::new();
+        for token in &tokens {
+            if !matches!(token.kind, TokKind::RParen)
+                || token.span.byte < item.open.byte
+                || token.span.byte > item.close.byte
+                || !src[..token.span.byte].ends_with(')')
+                || src[token.span.byte + 1..].starts_with('?')
+            {
+                continue;
+            }
+            let mut trial = baseline.clone();
+            trial[index] = token.span.byte;
+            if trial.windows(2).any(|pair| pair[0] >= pair[1]) {
+                continue;
+            }
+            // Adjacent deletions can produce identical text. They are one
+            // candidate, represented by the leftmost byte in that run.
+            if !seen.insert(without_closers(src, &trial)) {
+                continue;
+            }
+            if closer_candidate_passes(src, active_genes, &item.alias, &trial) {
+                candidates.push(token.span);
+            }
+        }
+        if candidates.is_empty() {
+            return error;
+        }
+        all_candidates.push(candidates);
     }
-    error.detail(
-        "repair",
-        serde_json::json!({
-            "source_sha256": crate::selfhost::sha256_hex(src.as_bytes()),
-            "byte": close.byte, "delete": ")"
-        }),
-    )
+    if recovered.len() == 1 && all_candidates[0].len() == 1 {
+        return error.detail(
+            "repair",
+            serde_json::json!({
+                "source_sha256": hash,
+                "byte": all_candidates[0][0].byte, "delete": ")"
+            }),
+        );
+    }
+    let repairs = recovered
+        .iter()
+        .zip(&all_candidates)
+        .map(|(item, candidates)| {
+            serde_json::json!({
+                "alias": item.alias,
+                "body_open": location(item.open),
+                "unexpected": location(item.close),
+                "candidates": candidates.iter().map(|&span| serde_json::json!({
+                    "source_sha256": hash,
+                    "byte": span.byte,
+                    "col": span.col - 1,
+                    "delete": ")",
+                    "line": span.line
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut error = error.detail("repairs", serde_json::Value::Array(repairs));
+    if all_candidates[0].len() == 1 {
+        error = error.detail(
+            "repair",
+            serde_json::json!({
+                "source_sha256": hash,
+                "byte": all_candidates[0][0].byte, "delete": ")"
+            }),
+        );
+    }
+    error
 }
 
 fn decode_compact_str_with_genes(
     src: &str,
     active_genes: &[&LoadedGene],
     repair_target: Option<&str>,
+    offer_repairs: bool,
 ) -> Result<(Module, BTreeSet<String>), Diagnostic> {
     decode_compact_str_with_imports(
         src,
         active_genes,
         repair_target,
+        offer_repairs,
         Vec::new(),
         BTreeMap::new(),
     )
@@ -6967,6 +7193,7 @@ fn decode_compact_str_with_imports(
     src: &str,
     active_genes: &[&LoadedGene],
     repair_target: Option<&str>,
+    offer_repairs: bool,
     prelinked_nodes: Vec<Node>,
     prelinked_aliases: BTreeMap<String, NodeId>,
 ) -> Result<(Module, BTreeSet<String>), Diagnostic> {
@@ -7167,7 +7394,11 @@ fn decode_compact_str_with_imports(
                         }),
                     ) = (&body_form, r.peek())
                     {
-                        return Err(trailing_paren(src, active_genes, &fname, *open, *span));
+                        return Err(if offer_repairs {
+                            trailing_paren(src, active_genes, &fname, *open, *span)
+                        } else {
+                            trailing_paren_error(&fname, *open, *span)
+                        });
                     }
                 }
                 let tmpl = FnTemplate {

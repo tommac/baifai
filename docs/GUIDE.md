@@ -624,7 +624,7 @@ test lanes:(do
 |---|---|
 | `E_COMPACT_SYNTAX` `unknown operator or expression head 'f'` | `@` is missing before a function of the module, or there is no such operator |
 | `E_COMPACT_SYNTAX` `unbound identifier` | parameters are `$0`, `$1`, not names |
-| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is right. |
+| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a unique byte to delete; `details.repairs` batches repairs or lists ambiguous candidates. Check that they are right. |
 | `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
 | `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
 | `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says |
@@ -638,6 +638,10 @@ test lanes:(do
 | `E_INTERNAL` `E_ASSEMBLER` | the compiler failed, not your program |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
+
+For one uniquely repairable closer, `details.repair` contains `source_sha256`, `byte` and `delete`. A batch or an ambiguous repair instead adds `details.repairs`: each entry has `alias`, `body_open`, `unexpected` and `candidates`. Each candidate has `source_sha256`, the absolute `byte`, `delete`, one-based `line`, and zero-based byte `col` within that line. The ordinary `body_open` and `unexpected` spans keep one-based columns. When the first batched repair is unique, the singular `details.repair` is also present for compatibility; an ambiguous first repair has no singular hint.
+
+Every listed deletion is checked against the complete recovered module, not just its declaration. Adjacent deletions that produce identical source text are one candidate, represented by the leftmost candidate byte. An unrelated error anywhere in recovery suppresses all repair hints. Hints are never applied automatically, and malformed input still fails to compile.
 
 Habits from other languages that fail here:
 
