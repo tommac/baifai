@@ -119,8 +119,8 @@ def check():
                 continue
             shown |= words(source)
             if not built["success"]:
-                first = built["diagnostics"][0]
-                problems.append(f"{here}: {first['code']} in {first.get('alias')}: {first['message']}")
+                found = built["diagnostics"][0]
+                problems.append(f"{here}: {found['code']} in {found.get('alias')}: {found['message']}")
                 continue
             ran = baifai("run", path.with_suffix(".bf"), "--allow-io", "--no-cache")
             failed = [test["name"] for test in ran.get("tests", []) if test["status"] != "passed"]

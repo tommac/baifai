@@ -6,6 +6,7 @@ use crate::diagnostic::{Coord, Diagnostic};
 use crate::hash::compute_standalone_node_id;
 use crate::holes::extract_holes;
 use crate::ir::{Block, CallTarget, Effect, Inst, InstOp, Module, Node, NodeId, NodeKind, Region};
+use crate::source::TypePool;
 use crate::wire::{
     integrate_raw_nodes, node_to_json, parse_operand, parse_raw_block, parse_raw_inst,
     parse_raw_node, RawCallTarget, RawInstOp,
@@ -287,7 +288,7 @@ fn apply_upsert_batch(
     let mut diags = Vec::new();
     let mut raw_nodes = Vec::with_capacity(decls.len());
     for d in decls {
-        if let Some(rn) = parse_raw_node(d, &mut diags) {
+        if let Some(rn) = parse_raw_node(d, &TypePool::default(), &mut diags) {
             raw_nodes.push(rn);
         }
     }
@@ -384,7 +385,7 @@ fn apply_fill_hole(
 
     let mut parsed_insts = Vec::with_capacity(wire_insts.len());
     for iv in wire_insts {
-        let rinst = parse_raw_inst(iv)
+        let rinst = parse_raw_inst(iv, &TypePool::default())
             .map_err(|e| vec![Diagnostic::error("E_PATCH", format!("fill_hole inst: {e}"))])?;
         let op = match rinst.op {
             RawInstOp::Resolved(op) => op,
@@ -486,6 +487,7 @@ fn apply_patch_block(
         region_name,
         block_idx,
         alias.as_deref(),
+        &TypePool::default(),
         &mut diags,
     ) else {
         return Err(diags);
@@ -696,7 +698,11 @@ pub fn affected_test_ids(module: &Module, seed_nodes: &BTreeSet<NodeId>) -> BTre
 }
 
 pub fn graph(module: &Module) -> Value {
-    let holes = extract_holes(module);
+    let regions = module.nodes.values().flat_map(Node::regions);
+    let insts = regions.flat_map(|(_, region)| region.blocks.iter().flat_map(|b| &b.insts));
+    let holes = insts
+        .filter(|inst| matches!(inst.op, InstOp::Hole { .. }))
+        .count();
     let nodes: Vec<Value> = module
         .nodes
         .values()
@@ -730,8 +736,8 @@ pub fn graph(module: &Module) -> Value {
 
     json!({
         "program_id": module.program_id(),
-        "partial": !holes.is_empty(),
-        "hole_count": holes.len(),
+        "partial": holes > 0,
+        "hole_count": holes,
         "aliases": aliases,
         "nodes": nodes,
     })
@@ -784,7 +790,7 @@ pub fn query(module: &Module, target: &str) -> Result<Value, Diagnostic> {
         })
         .collect();
 
-    let node_holes: Vec<Value> = extract_holes(module)
+    let node_holes: Vec<Value> = extract_holes(module)?
         .into_iter()
         .filter(|h| h.node_id == node.id.to_hex())
         .map(|h| serde_json::to_value(h).unwrap())

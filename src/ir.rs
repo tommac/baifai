@@ -1,6 +1,7 @@
 use crate::diagnostic::Diagnostic;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -72,6 +73,69 @@ impl<'de> Deserialize<'de> for NodeId {
     }
 }
 
+/// A type is written out in full wherever it is used, and a few bytes can name one that doubles
+/// with every step. So the parts are counted: a type and every type inside it. The largest type
+/// of the toolchain has 638 parts, and its largest module writes out 794,635.
+pub const MAX_TYPE_PARTS: usize = 1 << 14;
+/// The limit for the type table and all uses in a module, and for the values of one region.
+pub const MAX_MODULE_TYPE_PARTS: usize = 1 << 22;
+
+/// The checker keeps the dominators of every block, which grows with the square of their number.
+/// The largest region of the toolchain has 1,245 blocks.
+pub const MAX_REGION_BLOCKS: usize = 1 << 12;
+
+/// The type parts that may still be written out. Charge them before the copy is made.
+#[derive(Clone, Debug)]
+pub struct TypeBudget {
+    left: Cell<usize>,
+    failed: RefCell<Option<Diagnostic>>,
+}
+
+impl Default for TypeBudget {
+    fn default() -> Self {
+        Self::new(MAX_MODULE_TYPE_PARTS)
+    }
+}
+
+impl TypeBudget {
+    pub fn new(parts: usize) -> Self {
+        Self {
+            left: Cell::new(parts),
+            failed: RefCell::new(None),
+        }
+    }
+
+    /// Fails for a type that is too large, and for every type once the budget is used up.
+    pub fn charge(&self, parts: usize) -> Result<(), Diagnostic> {
+        let error = if parts > MAX_TYPE_PARTS {
+            Self::type_too_large()
+        } else if let Some(left) = self.left.get().checked_sub(parts) {
+            self.left.set(left);
+            return Ok(());
+        } else {
+            self.left.set(0);
+            Diagnostic::error(
+                "E_MODULE_SIZE",
+                format!("written out, the types have more than {MAX_MODULE_TYPE_PARTS} parts"),
+            )
+        };
+        self.failed.borrow_mut().get_or_insert(error.clone());
+        Err(error)
+    }
+
+    /// The first charge that failed, for code that could not stop at once.
+    pub fn check(&self) -> Result<(), Diagnostic> {
+        self.failed.borrow().clone().map_or(Ok(()), Err)
+    }
+
+    pub fn type_too_large() -> Diagnostic {
+        Diagnostic::error(
+            "E_MODULE_SIZE",
+            format!("written out, a type has more than {MAX_TYPE_PARTS} parts"),
+        )
+    }
+}
+
 /// Structural, immutable BAIFAI 2.0 type universe.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Type {
@@ -89,6 +153,16 @@ pub enum Type {
 }
 
 impl Type {
+    /// This type and every type inside it, counted as often as it is written.
+    pub fn parts(&self) -> usize {
+        1 + match self {
+            Self::Tuple(items) | Self::Sum(items) => items.iter().map(Self::parts).sum(),
+            Self::List(inner) => inner.parts(),
+            Self::Map(k, v) => k.parts() + v.parts(),
+            _ => 0,
+        }
+    }
+
     pub fn canonicalize(&self) -> Self {
         match self {
             Self::Tuple(items) if items.is_empty() => Self::Unit,
@@ -131,6 +205,18 @@ impl Type {
     }
 
     pub fn from_json(value: &Value) -> Result<Self, String> {
+        Self::from_json_with(value, &mut |_| Ok(None))
+    }
+
+    /// `named` sees every type before it is read. It can give the type itself, for a name or a
+    /// number that stands for one.
+    pub fn from_json_with(
+        value: &Value,
+        named: &mut dyn FnMut(&Value) -> Result<Option<Self>, String>,
+    ) -> Result<Self, String> {
+        if let Some(ty) = named(value)? {
+            return Ok(ty);
+        }
         match value {
             Value::String(s) => match s.as_str() {
                 "unit" | "Unit" => Ok(Self::Unit),
@@ -150,7 +236,7 @@ impl Type {
                     }
                     let parsed = items
                         .iter()
-                        .map(Self::from_json)
+                        .map(|item| Self::from_json_with(item, named))
                         .collect::<Result<Vec<_>, _>>()?;
                     if parsed.is_empty() {
                         Ok(Self::Unit)
@@ -166,11 +252,11 @@ impl Type {
                     }
                     let parsed = items
                         .iter()
-                        .map(Self::from_json)
+                        .map(|item| Self::from_json_with(item, named))
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(Self::Sum(parsed))
                 } else if let Some(elem) = map.get("list") {
-                    Ok(Self::List(Box::new(Self::from_json(elem)?)))
+                    Ok(Self::List(Box::new(Self::from_json_with(elem, named)?)))
                 } else if let Some(kv) = map.get("map") {
                     let pair = kv
                         .as_array()
@@ -179,8 +265,8 @@ impl Type {
                         return Err("'map' type expects [K, V] of length 2".to_owned());
                     }
                     Ok(Self::Map(
-                        Box::new(Self::from_json(&pair[0])?),
-                        Box::new(Self::from_json(&pair[1])?),
+                        Box::new(Self::from_json_with(&pair[0], named)?),
+                        Box::new(Self::from_json_with(&pair[1], named)?),
                     ))
                 } else {
                     Err(format!("unrecognized compound type object: {value}"))
@@ -512,6 +598,17 @@ impl InstOp {
             Self::Assert(_) => "assert",
             Self::Hole { .. } => "hole",
         }
+    }
+
+    /// The types written in the instruction itself.
+    pub fn types(&self) -> impl Iterator<Item = &Type> {
+        let (first, second) = match self {
+            Self::Inj(_, ty, _) | Self::ListNew(ty) | Self::ListOf(ty, _) => (Some(ty), None),
+            Self::Hole { ty, .. } => (Some(ty), None),
+            Self::MapNew(k, v) => (Some(k), Some(v)),
+            _ => (None, None),
+        };
+        first.into_iter().chain(second)
     }
 
     pub fn operands(&self) -> Vec<&Operand> {
@@ -979,6 +1076,17 @@ impl Node {
             out.push(("body", r));
         }
         out
+    }
+
+    /// Every type the node writes: in its signature, block parameters and instructions.
+    pub fn types(&self) -> impl Iterator<Item = &Type> {
+        let regions = self.regions().into_iter();
+        let blocks = regions.flat_map(|(_, region)| &region.blocks);
+        let inside = blocks.flat_map(|block| {
+            let insts = block.insts.iter().flat_map(|inst| inst.op.types());
+            block.params.iter().chain(insts)
+        });
+        self.params.iter().chain([&self.return_type]).chain(inside)
     }
 
     pub fn has_holes(&self) -> bool {

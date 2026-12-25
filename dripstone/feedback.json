@@ -119,8 +119,8 @@
     "category": "missing_primitive",
     "name": "core.trap_boundary",
     "operation": "attempt(expr) -> (+ S T): run an expression, and if it traps return the trap code as an error, discarding its values",
-    "observation": "One trap ends the whole process, because nothing in the language or its runtime can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language.",
-    "acceptance": "a request that traps inside serve must return an error reply and the next request must succeed in the same process; effects already performed must stay performed; pure code without attempt must keep its NodeIds.",
+    "observation": "One trap ends the whole process, because nothing in the language or its runtime can catch it. The earlier C layer turned a trap into an error reply and carried on. baifai verify lists 215 functions with an input that would trap in dripstone.bfc, and no caller can guard against them in the language. Running out of memory (E_HEAP_LIMIT) is such a trap too: one question that works out too many combinations ends the server for everyone, and the program cannot know beforehand.",
+    "acceptance": "a request that traps inside serve must return an error reply and the next request must succeed in the same process; effects already performed must stay performed; pure code without attempt must keep its NodeIds. The same must hold for a request that exceeds a memory limit given to attempt, attempt(expr, bytes): it returns E_HEAP_LIMIT, its memory is free again, and the next request succeeds.",
     "implemented_in_signed_population": false
   },
   {
@@ -196,8 +196,8 @@
     "acceptance": "Both versions agree on 8,000 random cases; a changed function silently loses nothing but speed, and the build check names it; make dripstone-check passes with and without the tuned routines.",
     "implemented_in_signed_population": false,
     "status": "implemented in source for macOS on ARM64, unsigned",
-    "implementation": "tune in toolchain/native.bfc; 60 routines in toolchain/native_rt.bfc; tests/tuned.bfc.",
-    "evidence": "make backend-check: 8,000 cases equal, 60 of 60 in use. Four planted faults in the comparing and sorting routines were all seen. Changing one engine function was reported by name. dripstone-check was run with the tuned routines only.",
+    "implementation": "tune in toolchain/native.bfc; 98 routines in toolchain/native_rt.bfc; tests/tuned.bfc.",
+    "evidence": "make backend-check: 8,000 cases equal, 98 of 98 in use. Four planted faults in the comparing and sorting routines were all seen. Changing one engine function was reported by name. dripstone-check was run with the tuned routines only.",
     "deviations": "The equality of the two versions is tested, not proved."
   },
   {
@@ -213,6 +213,64 @@
     "evidence": "make dripstone-check: 46 of 46 cases. Seven planted faults in the fix were all caught. 594 statements that agents wrote in earlier exams give the same replies as before."
   },
   {
+    "priority": "P0",
+    "node": "cjk",
+    "category": "types",
+    "name": "core.adt_common_fields",
+    "operation": "Let the variants of an adt share leading fields that can be read without a match: adt Col [scale I] = Cells([I]) | Many([I] [I]) | Same(I). (.scale c) works on every variant; reading the cells of a Same without a match is refused.",
+    "observation": "A column is a tuple whose first part says how to read the rest. (@vk 0) means the value 0 in every row and was used as an empty column. Its list has one cell, so the code took it for a column with one value and joined on nothing: a join on two fields, the second with several values on the other side, returned no rows. An adt would have refused it, but every reader of the shared scale would then need a match. One of 1,600 random questions showed the fault; 58 test cases did not.",
+    "acceptance": "With columns as such an adt, the faulty line of cjk must be refused by the compiler with an error that names the variant Same, reading the scale must cost no more instructions than now, and make dripstone-check must pass with cells of the same layout.",
+    "implemented_in_signed_population": false,
+    "status": "the fault is fixed in source and covered by the new case pairs; the language proposal is open, unsigned",
+    "evidence": "The build with the fault fails all of pairs:1 to pairs:6; the fixed build passes pairs:1 to pairs:80. 8,100 random questions agree with SQLite 3.55.0."
+  },
+  {
+    "priority": "P0",
+    "node": "mrd",
+    "category": "arithmetic",
+    "name": "core.mul_div",
+    "operation": "(mul_div a b c fallback): a * b / c with the product kept whole in 128 bits, halves away from zero, the fallback when c is 0 or the result does not fit in 64 bits. The guide has mul_shr for shifts by a literal only.",
+    "observation": "mrd multiplies two 18-digit numbers in four parts by hand. Because that is long, products of a whole column share one count of decimals, and one large row makes the others lose theirs: 0.05 * 0.07 becomes 0 beside a row with 10^17. Of 1,139 random questions over numbers of very different sizes 99 came out wrong, some of them possibly by a fault of that new test. The fault is older than this version. It is fixed without the operator: a column that does not fit becomes decimal floats of 17 digits, and each of their products still takes the four parts.",
+    "acceptance": "mrd as one mul_div must give the same results on 1,000,000 random pairs, with the largest and smallest values among them, on both virtual machines and in machine code, in fewer instructions than the four parts.",
+    "implemented_in_signed_population": false,
+    "status": "open, unsigned; the fault in the database is fixed in source",
+    "evidence": "13,200 random questions over numbers of every size against exact decimal arithmetic, none wrong."
+  },
+  {
+    "priority": "P1",
+    "node": "svtry",
+    "category": "testing",
+    "name": "test.step_budget",
+    "operation": "test NAME steps<=N: body. The test fails when the body takes more than N steps of the virtual machine.",
+    "observation": "The database picks one of several ways to answer a question. A fault that only makes it pick a slow one changes no answer, so no test sees it. Of the first nine planted changes in that code seven passed all 18 chosen cases and gave the same answers to 2,100 random questions.",
+    "acceptance": "With budgets of twice the measured steps on ten questions that need the fast way, at least four of the seven kept changes must be caught, and the unchanged program must pass on both virtual machines with the same step counts.",
+    "implemented_in_signed_population": false,
+    "status": "open, unsigned"
+  },
+  {
+    "priority": "P0",
+    "node": "f17",
+    "category": "arithmetic",
+    "name": "core.decimal",
+    "operation": "A 64-bit decimal float dec: 17 digits and a power of ten from -54 to 21, stored so that the order of the bits as i64 is the order of the numbers and equal numbers have equal bits. (dec_of_i64 a scale), (dec_add a b), (dec_mul a b), (dec_div a b fallback), (dec_round a scale fallback) and dec_sum over a list, whose result does not depend on the order. Results are rounded to the nearest, halves away from zero; what does not fit gives the fallback.",
+    "observation": "The language has no fractions at all, and AI agents store floats: until now a field with one value like 0.9424502837770503 could not take part in any calculation or join. The database now has such a number in about 90 lines. Because its order is that of an integer, sorting, grouping, joining, min and max work on it unchanged, and the 70 hand-tuned routines with other bounds only. A product takes four partial products and three divisions, though this processor gives the whole product of two registers in two instructions.",
+    "acceptance": "On 1,000,000 random pairs the operators must give the same bits as f17, fad, fmu, fdq and fto on both virtual machines and in machine code, with at most a quarter of the instructions, and prove needs no trap obligations for them. make dripstone-check must pass with the database using them.",
+    "implemented_in_signed_population": false,
+    "status": "open, unsigned",
+    "evidence": "13,200 random questions over numbers of every size against exact decimal arithmetic, none wrong; nums:1 and nums:2 fail on the version before and pass now."
+  },
+  {
+    "priority": "P1",
+    "node": "ckd",
+    "category": "types",
+    "name": "core.range_partition",
+    "operation": "A type that divides i64 into named ranges: partition Cell = Mark[-8*10^18 .. ] | Num(-69*10^17 .. 69*10^17) | Over | Text[id < 2^60] | Raw[id < 2^60]. match on a cell takes one arm for each range, (Text id) makes one, and the bounds are written once.",
+    "observation": "A cell of a column is one integer whose range says what it is. Numbers needed more room, so the bounds for texts and raw values moved. They were written out as literals in about 60 places in the database and its hand-tuned routines, some as a comparison with -10^18 that stood for 'is a number'. The compiler says nothing about a place that was left out.",
+    "acceptance": "With the cells of the database as such a type, a change of one bound must need one edit; a match without an arm for Raw must be refused; and the machine code of cbk and sml must not take more instructions than with literals.",
+    "implemented_in_signed_population": false,
+    "status": "open, unsigned"
+  },
+  {
     "priority": "P1",
     "node": "lang",
     "category": "testing",
@@ -226,6 +284,28 @@
   },
   {
     "priority": "P1",
+    "node": "let",
+    "category": "semantics",
+    "name": "core.let_on_demand",
+    "operation": "A let binding whose value is used only inside branches is worked out where it is first needed, at most once: let d = expr moves into the arms that use d when expr has no effect. A trap in expr then happens only on a path that uses d. The compiler does it; nothing is written differently.",
+    "observation": "All bindings of a let are worked out before the body looks at anything. coal1 in toolchain/native.bfc bound d = (.1 v) - base before it checked that v is a register. For v = the constant -2^63 the subtraction overflowed and the backend stopped, though d was not used on that path. The database, all its tests and the backend's own did not show it; the first program from outside with such a constant in a loop did. In the database the same rule forces values that are needed in one arm to be written inside it, often twice.",
+    "acceptance": "With d bound as before, tests/native.bfc and bfz/check.bfc must build and pass. A let whose bindings are all needed on every path must compile to the same bytes. Both virtual machines and the machine code must agree on a let whose unused binding divides by zero: it does not trap. Verify must no longer report a counterexample in a binding that the path does not use.",
+    "implemented_in_signed_population": false,
+    "status": "the fault is fixed in source with w-, and turn and turns in tests/native.bfc show it; the language proposal is open, unsigned"
+  },
+  {
+    "priority": "P2",
+    "node": "trap",
+    "category": "missing_primitive",
+    "name": "core.trap_expr",
+    "operation": "(trap \"CODE\") as an expression that has whatever type its place needs. It lowers to the trap that already ends a block, so no verifier or backend changes.",
+    "observation": "A trap with a name can only be written in a cfg body. So the backend marked its own impossible cases with (/ $0 0), and when a valid module listed a block before the one that sets its registers, it stopped with E_DIV_ZERO. Two sessions looked for a division in the program they were compiling.",
+    "acceptance": "(match x ((_) (trap \"E_NO_ROW\")) ((v) v)) compiles to a block that ends in that trap, prints E_TRAP: E_NO_ROW on both virtual machines and in machine code, and verify asks for a proof that it is never reached. The language guide shows it.",
+    "implemented_in_signed_population": false,
+    "status": "the backend names its faults E_BACKEND through a cfg body; the proposal is open, unsigned"
+  },
+  {
+    "priority": "P1",
     "node": "bulk",
     "category": "types",
     "name": "types.value_forms",
@@ -234,6 +314,6 @@
     "acceptance": "With (@at $0) in bulk the build must be refused, naming bulk, the argument and the form Tree. With (@row $0) native_rt.bfc must compile to the same bytes as today. With the declaration alone and the tests as they were before, the comparison of lgm must draw a tree and fail within 100 cases.",
     "implemented_in_signed_population": false,
     "status": "the fault is fixed in source; the language proposal is open, unsigned",
-    "evidence": "make dripstone-check: 47 of 47 cases; the new case carry fails without the fix at its first step. make backend-check: 8,000 of 8,000; without the fix 14 of the first 60 cases never end."
+    "evidence": "make dripstone-check: 68 of 68 cases; with (@at $0) put back, carry fails at its first step. make backend-check: 8,000 of 8,000; with (@at $0) put back, 65 of the first 100 cases do not end within 5 seconds."
   }
 ]

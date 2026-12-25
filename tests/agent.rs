@@ -476,3 +476,34 @@ fn daemon_calls_exported_functions_with_checked_scalar_arguments() {
         assert_eq!(failed["error"]["code"], "E_RPC", "{failed}");
     }
 }
+
+/// The example requests of docs/AGENT_PROTOCOL.md, and a module with too many holes to list.
+#[test]
+fn daemon_lists_the_holes_of_a_workspace() {
+    let mut daemon = DaemonState::new();
+    let mut ask = |method: &str, params: serde_json::Value| {
+        daemon.handle_request(&json!({"id": 1, "method": method, "params": params}))
+    };
+    let loaded = ask("load", json!({"path": "examples/holes.bf"}));
+    ask("fork", json!({"from": "main", "to": "trial"}));
+    let source = ask("source", json!({"workspace": "trial"}));
+    assert_eq!(source["ok"], true, "{source}");
+    let listed = ask("holes", json!({"workspace": "trial"}));
+    assert_eq!(listed["result"]["holes"][0]["hole_id"], 0, "{listed}");
+    assert_eq!(listed["result"]["holes"], loaded["result"]["holes"]);
+    assert_eq!(
+        listed["result"]["program_id"],
+        loaded["result"]["program_id"]
+    );
+
+    let insts: serde_json::Value = (0..2000).map(|i| json!([i, "hole", i, "i64"])).collect();
+    let module = json!({"ir_version": 2, "name": "m", "declarations": [{
+        "k": "fn", "bind": "f", "in": ["i64"], "out": "i64",
+        "body": {"b": [{"i": insts, "t": ["ret", "$0"]}]}
+    }]});
+    let module = decode_wire_json(&serde_json::to_vec(&module).unwrap()).unwrap();
+    daemon.workspaces.insert("main".into(), module);
+    let refused = daemon.handle_request(&json!({"id": 2, "method": "holes"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["diagnostics"][0]["code"], "E_MODULE_SIZE");
+}

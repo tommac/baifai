@@ -1,7 +1,10 @@
 //! First-class Typed Hole (`?hole`) Synthesis Brief extraction for parallel swarm subagents.
 
 use crate::check::{compute_dominators, infer_region_types};
-use crate::ir::{effect_names, InstOp, Module, Node, Operand, Region, Terminator, Type};
+use crate::diagnostic::Diagnostic;
+use crate::ir::{
+    effect_names, Block, Inst, InstOp, Module, Node, Operand, Region, Terminator, Type,
+};
 use crate::wire::{inst_to_json, operand_to_json, region_to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,15 +39,46 @@ pub struct HoleBrief {
     pub post_goal: Option<Value>,
 }
 
+/// JSON values that all briefs of a module may hold, and that one brief may list as in scope.
+/// Every hole repeats what it can use, so a small file could fill the memory with briefs.
+const MAX_BRIEF_VALUES: usize = 1 << 20;
+const MAX_SCOPE_VALUES: usize = 1 << 13;
+
 /// Extracts complete, self-contained synthesis briefs for every `hole` instruction in `module`.
-pub fn extract_holes(module: &Module) -> Vec<HoleBrief> {
+pub fn extract_holes(module: &Module) -> Result<Vec<HoleBrief>, Diagnostic> {
     let mut briefs = Vec::new();
+    let mut room = MAX_BRIEF_VALUES;
     for node in module.nodes.values() {
         for (region_name, region) in node.regions() {
-            extract_region_holes(node, module, region_name, region, &mut briefs);
+            extract_region_holes(node, module, region_name, region, &mut room, &mut briefs)
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        "E_MODULE_SIZE",
+                        format!("the briefs of the holes hold more than {MAX_BRIEF_VALUES} values"),
+                    )
+                })?;
         }
     }
-    briefs
+    Ok(briefs)
+}
+
+/// Takes `n` values out of the room, or gives `None` when they do not fit.
+fn take(room: &mut usize, n: usize) -> Option<()> {
+    *room = room.checked_sub(n)?;
+    Some(())
+}
+
+fn inst_values(inst: &Inst) -> usize {
+    3 + inst.op.operands().len() + inst.op.types().map(Type::parts).sum::<usize>()
+}
+
+fn region_values(region: &Region) -> usize {
+    let block = |b: &Block| {
+        8 + b.params.iter().map(Type::parts).sum::<usize>()
+            + b.insts.iter().map(inst_values).sum::<usize>()
+            + b.term.operands().len()
+    };
+    region.blocks.iter().map(block).sum()
 }
 
 fn extract_region_holes(
@@ -52,10 +86,11 @@ fn extract_region_holes(
     module: &Module,
     region_name: &str,
     region: &Region,
+    room: &mut usize,
     out: &mut Vec<HoleBrief>,
-) {
+) -> Option<()> {
     if !region.has_holes() {
-        return;
+        return Some(());
     }
     let allow_ret = region_name == "post";
     let reg_types = infer_region_types(node, module, region, allow_ret);
@@ -89,11 +124,16 @@ fn extract_region_holes(
         Vec::new()
     };
 
-    let post_goal = if region_name == "body" {
-        node.post.as_ref().map(|p| region_to_json(p, module, node))
-    } else {
-        None
+    let (pre, post) = match region_name {
+        "body" => (node.pre.as_ref(), node.post.as_ref()),
+        _ => (None, None),
     };
+    // Every hole of the region gets its own copy of these.
+    let holes = region.blocks.iter().flat_map(|b| &b.insts);
+    let holes = holes.filter(|inst| matches!(inst.op, InstOp::Hole { .. }));
+    let contracts: usize = pre.into_iter().chain(post).map(region_values).sum();
+    take(room, holes.count().checked_mul(contracts)?)?;
+    let post_goal = post.map(|p| region_to_json(p, module, node));
 
     let alias = module.primary_alias(&node.id).map(str::to_owned);
 
@@ -104,26 +144,27 @@ fn extract_region_holes(
             };
 
             let mut in_scope = Vec::new();
-            for (p_idx, p_ty) in node.params.iter().enumerate() {
+            let (mut scope_room, mut more) = (MAX_SCOPE_VALUES, 0);
+            let mut list = |reference: String, ty: &Type, def: Option<&Inst>| {
+                let values = 1 + ty.parts() + def.map_or(0, inst_values);
+                if take(&mut scope_room, values).is_none() {
+                    more += 1;
+                    return;
+                }
                 in_scope.push(ScopeSlot {
-                    reference: format!("${p_idx}"),
-                    ty: p_ty.to_json(),
-                    def: None,
+                    reference,
+                    ty: ty.to_json(),
+                    def: def.map(|inst| inst_to_json(inst, module, node)),
                 });
+            };
+            for (p_idx, p_ty) in node.params.iter().enumerate() {
+                list(format!("${p_idx}"), p_ty, None);
             }
             if allow_ret {
-                in_scope.push(ScopeSlot {
-                    reference: "$ret".to_owned(),
-                    ty: node.return_type.to_json(),
-                    def: None,
-                });
+                list("$ret".to_owned(), &node.return_type, None);
             }
             for (bp_idx, bp_ty) in block.params.iter().enumerate() {
-                in_scope.push(ScopeSlot {
-                    reference: format!("^{bp_idx}"),
-                    ty: bp_ty.to_json(),
-                    def: None,
-                });
+                list(format!("^{bp_idx}"), bp_ty, None);
             }
             for (&r_id, &(def_b, def_i, def_inst)) in &reg_defs {
                 let dominates = if def_b == b_idx {
@@ -132,35 +173,36 @@ fn extract_region_holes(
                     dom.get(b_idx).is_some_and(|d| d.contains(&def_b))
                 };
                 if dominates {
-                    let r_ty = reg_types.get(&r_id).cloned().unwrap_or(Type::Unknown);
-                    in_scope.push(ScopeSlot {
-                        reference: format!("%{r_id}"),
-                        ty: r_ty.to_json(),
-                        def: Some(inst_to_json(def_inst, module, node)),
-                    });
+                    let r_ty = reg_types.get(&r_id).unwrap_or(&Type::Unknown);
+                    list(format!("%{r_id}"), r_ty, Some(def_inst));
                 }
             }
+            if more > 0 {
+                in_scope.push(ScopeSlot {
+                    reference: "more".to_owned(),
+                    ty: json!(more),
+                    def: None,
+                });
+            }
+            take(room, MAX_SCOPE_VALUES - scope_room + inst_values(inst))?;
 
-            let hint_vals: Vec<Value> = hints
-                .iter()
-                .map(|op| {
-                    let hty = operand_type(op, node, &block.params, &reg_types, allow_ret);
-                    json!({
-                        "ref": operand_to_json(op),
-                        "type": hty.to_json(),
-                    })
-                })
-                .collect();
+            let mut hint_vals: Vec<Value> = Vec::with_capacity(hints.len());
+            for op in hints {
+                let hty = operand_type(op, node, &block.params, &reg_types, allow_ret);
+                take(room, 2 + hty.parts())?;
+                hint_vals.push(json!({
+                    "ref": operand_to_json(op),
+                    "type": hty.to_json(),
+                }));
+            }
 
             // Extract active path conditions from `pre` and dominating single-edge branch decisions
             let mut path_conditions = Vec::new();
-            if region_name == "body" {
-                if let Some(pre) = &node.pre {
-                    path_conditions.push(json!({
-                        "source": "pre",
-                        "region": region_to_json(pre, module, node),
-                    }));
-                }
+            if let Some(pre) = pre {
+                path_conditions.push(json!({
+                    "source": "pre",
+                    "region": region_to_json(pre, module, node),
+                }));
             }
             if let Some(dom_set) = dom.get(b_idx) {
                 for &d_block in dom_set {
@@ -173,6 +215,11 @@ fn extract_region_holes(
                             then_target,
                             else_target,
                         } => {
+                            let cond_values = match cond {
+                                Operand::Reg(r) => reg_defs.get(r).map_or(1, |d| inst_values(d.2)),
+                                _ => 1,
+                            };
+                            take(room, 4 + cond_values)?;
                             let t_b = then_target.block as usize;
                             let e_b = else_target.block as usize;
                             if t_b != e_b {
@@ -195,6 +242,7 @@ fn extract_region_holes(
                             for (v_idx, arm) in arms.iter().enumerate() {
                                 let a_b = arm.block as usize;
                                 if dom_set.contains(&a_b) && preds[a_b].len() == 1 {
+                                    take(room, 6)?;
                                     path_conditions.push(json!({
                                         "source": format!("b{d_block}->b{a_b}"),
                                         "match_scrutinee": operand_to_json(scrutinee),
@@ -224,6 +272,7 @@ fn extract_region_holes(
             });
         }
     }
+    Some(())
 }
 
 fn operand_type(

@@ -1,6 +1,6 @@
 !b loop_values
-; a loop gives a variable the list of its emits, or without an emit the last value of each round
-; a program's own flat, first, sort and get don't change what comprehensions, max and pop do
+# a loop gives a variable the list of its emits, or without an emit the last value of each round
+# a program's own flat, first, sort and get don't change what comprehensions, max and pop do
 flat(es) = [p for (id ps) in es for p in ps]
 first(x) = 5
 sort(x) = "s"
@@ -31,7 +31,7 @@ last(b)
   y = xs.pop()
   need b in (2 3) "two or three"
   (y xs)
-queue(ts m)                          ; what a condition says about q counts for the lines before it, too
+queue(ts m)                          # what a condition says about q counts for the lines before it, too
   q = {}
   for t in ts
     if len(q.get(t [])) > 0 and q[t][0] != m: q[t] = q[t][1:]
@@ -47,7 +47,7 @@ queue(ts m)                          ; what a condition says about q counts for 
 ? last(4) fails "two or three"
 ? (first(0) sort(2)) == (5 "s")
 ? max([("a" [1]) ("b" [1 2])] key=lambda e: len(e[1])) == ("b" [1 2])
-? queue(["a" "a"] "x") == {"a" ["x" "x"]}
+? queue(["a" "a"] "x") == {"a": ["x" "x"]}
 ? unique([3 1 3 2 1]) == [3 1 2]
 ? unique(["a" "bb" "c"] key=len) == ["a" "bb"]
 ? unique([(1 2) (1 3)] .0) == [(1 2)]

@@ -5,7 +5,7 @@ use crate::diagnostic::{Coord, Diagnostic};
 use crate::hash::tarjan_sccs;
 use crate::ir::{
     effect_names, BranchTarget, CallTarget, Effect, Effects, InstOp, Module, Node, NodeId,
-    NodeKind, Operand, Region, Terminator, Type,
+    NodeKind, Operand, Region, Terminator, Type, TypeBudget, MAX_REGION_BLOCKS, MAX_TYPE_PARTS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,7 +88,7 @@ pub fn compute_dominators(region: &Region) -> (Vec<bool>, Vec<BTreeSet<usize>>) 
 /// Checks an entire `Module`, collecting ALL diagnostics across all declarations without
 /// failing fast on the first error.
 pub fn check_module(module: &Module, cache: &mut CheckCache) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+    let mut errors = Errors::default();
 
     // Detect inter-node call cycles across `CallTarget::Node` edges as well as `SelfNode`/`Scc`
     // so mutual recursion via explicit `#node_id` cannot bypass the `diverge` / `dec` totality rule.
@@ -126,29 +126,81 @@ pub fn check_module(module: &Module, cache: &mut CheckCache) -> Vec<Diagnostic> 
         if !is_cyclic && cache.is_cached_valid(node, module) {
             continue;
         }
-        let node_diags = check_node(node, module, is_cyclic);
-        if node_diags.is_empty() {
+        let before = errors.count();
+        check_node(node, module, is_cyclic, &mut errors);
+        if errors.count() == before {
             cache.record_valid(node, module);
-        } else {
-            diagnostics.extend(node_diags);
         }
     }
 
     cache.save();
-    diagnostics
+    errors.finish()
 }
 
-pub fn check_node(node: &Node, module: &Module, is_cyclic: bool) -> Vec<Diagnostic> {
+/// Memory for the errors of a module, in bytes, and for the values one error lists, in parts of
+/// their types.
+const MAX_ERRORS_SIZE: usize = 1 << 26;
+const MAX_SCOPE_PARTS: usize = 1 << 13;
+
+/// The errors of a module. Each can list every value in scope, so a small file could fill the
+/// memory with them. When they get too large, the rest is only counted.
+#[derive(Default)]
+struct Errors {
+    list: Vec<Diagnostic>,
+    size: usize,
+    left_out: usize,
+}
+
+impl Errors {
+    fn push(&mut self, error: Diagnostic) {
+        self.size += 512 + error.message.len();
+        self.size += error.details.values().map(json_size).sum::<usize>();
+        if self.list.is_empty() || self.size <= MAX_ERRORS_SIZE {
+            self.list.push(error);
+        } else {
+            self.left_out += 1;
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.list.len() + self.left_out
+    }
+
+    fn finish(mut self) -> Vec<Diagnostic> {
+        if self.left_out > 0 {
+            self.list.push(Diagnostic::error(
+                "E_MODULE_SIZE",
+                format!("{} more errors are not listed", self.left_out),
+            ));
+        }
+        self.list
+    }
+}
+
+/// Roughly the memory of a JSON value in bytes. A map takes a block of 640 for up to 11 entries.
+fn json_size(value: &Value) -> usize {
+    32 + match value {
+        Value::String(s) => s.len(),
+        Value::Array(items) => items.iter().map(json_size).sum(),
+        Value::Object(map) => {
+            let entries = map.iter().map(|(key, item)| key.len() + json_size(item));
+            640 * map.len().div_ceil(6) + entries.sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+fn check_node(node: &Node, module: &Module, is_cyclic: bool, errors: &mut Errors) {
     let mut checker = NodeChecker {
         node,
         module,
         node_hex: node.id.to_hex(),
         alias: module.primary_alias(&node.id),
         seen_holes: BTreeSet::new(),
-        diagnostics: Vec::new(),
+        too_large: false,
+        diagnostics: errors,
     };
     checker.run(is_cyclic);
-    checker.diagnostics
 }
 
 struct NodeChecker<'a> {
@@ -157,7 +209,8 @@ struct NodeChecker<'a> {
     node_hex: String,
     alias: Option<&'a str>,
     seen_holes: BTreeSet<u32>,
-    diagnostics: Vec<Diagnostic>,
+    too_large: bool,
+    diagnostics: &'a mut Errors,
 }
 
 /// Information about a defined SSA register inside a region.
@@ -174,6 +227,15 @@ impl NodeChecker<'_> {
             .node(&self.node_hex)
             .alias_opt(self.alias)
             .at_coord(coord)
+    }
+
+    /// The type of a value that holds too many parts is dropped. One error per node says so.
+    fn too_large(&mut self, error: Diagnostic, coord: &Coord) -> Type {
+        if !std::mem::replace(&mut self.too_large, true) {
+            let error = self.diag(&error.code, error.message.as_str(), coord.clone());
+            self.diagnostics.push(error);
+        }
+        Type::Unknown
     }
 
     fn run(&mut self, is_cyclic: bool) {
@@ -332,26 +394,41 @@ impl NodeChecker<'_> {
         allow_ret: bool,
     ) -> Value {
         let mut map = serde_json::Map::new();
+        if self.diagnostics.left_out > 0 {
+            return Value::Object(map);
+        }
+        let (mut room, mut more) = (MAX_SCOPE_PARTS, 0);
+        let mut list = |name: String, ty: &Type| match room.checked_sub(ty.parts()) {
+            Some(left) => {
+                room = left;
+                map.insert(name, ty.to_json());
+            }
+            None => more += 1,
+        };
         for (i, ty) in self.node.params.iter().enumerate() {
-            map.insert(format!("${i}"), ty.to_json());
+            list(format!("${i}"), ty);
         }
         if allow_ret {
-            map.insert("$ret".to_owned(), self.node.return_type.to_json());
+            list("$ret".to_owned(), &self.node.return_type);
         }
         if let Some(block) = region.blocks.get(cur_block) {
             for (i, ty) in block.params.iter().enumerate() {
-                map.insert(format!("^{i}"), ty.to_json());
+                list(format!("^{i}"), ty);
             }
         }
-        for (&reg_id, info) in regs {
+        // The latest values first: they are the likeliest to matter when not all fit.
+        for (&reg_id, info) in regs.iter().rev() {
             let visible = if info.block == cur_block {
                 info.order_in_block < cur_order
             } else {
                 dom.get(cur_block).is_some_and(|d| d.contains(&info.block))
             };
             if visible {
-                map.insert(format!("%{reg_id}"), info.ty.to_json());
+                list(format!("%{reg_id}"), &info.ty);
             }
+        }
+        if more > 0 {
+            map.insert("more".to_owned(), json!(more));
         }
         Value::Object(map)
     }
@@ -546,9 +623,18 @@ impl NodeChecker<'_> {
                 Coord::block(region_name, 0),
             ));
         }
+        if region.blocks.len() > MAX_REGION_BLOCKS {
+            self.diagnostics.push(self.diag(
+                "E_MODULE_SIZE",
+                format!("a region has more than {MAX_REGION_BLOCKS} blocks"),
+                Coord::region(region_name),
+            ));
+            return effects;
+        }
 
         let (_reachable, dom) = compute_dominators(region);
         let mut regs: BTreeMap<u32, RegDefInfo> = BTreeMap::new();
+        let budget = TypeBudget::default();
 
         // Pre-scan register definitions in listed order so that dominance checks can distinguish
         // `E_UNBOUND_REG` vs `E_DOMINANCE` cleanly, and detect `E_DUPLICATE_REG`.
@@ -606,6 +692,10 @@ impl NodeChecker<'_> {
                     &coord,
                 );
                 effects.extend(inst_eff);
+                let ty = match budget.charge(ty.parts()) {
+                    Ok(()) => ty,
+                    Err(error) => self.too_large(error, &coord),
+                };
                 if let Some(entry) = regs.get_mut(&inst.dst) {
                     if entry.block == b_idx && entry.order_in_block == i_idx {
                         entry.ty = ty;
@@ -1208,23 +1298,28 @@ impl NodeChecker<'_> {
                 (res, pure)
             }
             InstOp::Tup(ops) => {
-                let items: Vec<Type> = ops
-                    .iter()
-                    .map(|o| {
-                        self.resolve_operand(
-                            o,
-                            region,
-                            region_name,
-                            dom,
-                            regs,
-                            b_idx,
-                            i_idx,
-                            allow_ret,
-                            coord,
-                        )
-                    })
-                    .collect();
-                if items.is_empty() {
+                let mut items = Vec::with_capacity(ops.len());
+                let mut parts = 1;
+                for o in ops {
+                    let ty = self.resolve_operand(
+                        o,
+                        region,
+                        region_name,
+                        dom,
+                        regs,
+                        b_idx,
+                        i_idx,
+                        allow_ret,
+                        coord,
+                    );
+                    parts += ty.parts();
+                    if parts <= MAX_TYPE_PARTS {
+                        items.push(ty);
+                    }
+                }
+                if parts > MAX_TYPE_PARTS {
+                    (self.too_large(TypeBudget::type_too_large(), coord), pure)
+                } else if items.is_empty() {
                     (Type::Unit, pure)
                 } else {
                     (Type::Tuple(items), pure)

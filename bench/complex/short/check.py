@@ -30,7 +30,7 @@ def run(name):
     """The program's own tests, and the examples of the Python program and more calls against Python's answers."""
     source, g = p.python(name)
     calls = re.findall(r"^# >>> (.*)$", source, re.M) + MORE.get(name, [])
-    short = [re.sub(r'\(\((".*?")\)\)', r"([\1])", re.sub(r'(["\w)]):', r"\1", c).replace("True", "true").replace("False", "false")) for c in calls]
+    short = [re.sub(r'\(\((".*?")\)\)', r"([\1])", c.replace("True", "true").replace("False", "false")) for c in calls]
     out = tests(HERE / f"{name}.b", short).split("\n")
     if re.fullmatch(r"\d+ of \d+ tests pass", out[-1]):
         out.pop()
@@ -51,29 +51,51 @@ def run(name):
 
 
 def own_tests():
-    """The guide's program, which prints what tests/guide_prints.txt holds, and the programs in tests/, which carry their own tests."""
-    guide = "\n".join(re.findall(r"^```\n(!b .*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    """The guide's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
+    guide = "\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    want = [l.split(" => ") for l in (HERE / "tests/guide_prints.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d:
         Path(d, "SHORT.md.b").write_text(guide)
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
-            files = [Path(d, "SHORT.md.b"), *sorted((HERE / "tests").glob("*.b"))]
-            found = list(pool.map(tests, files))
+            files = sorted((HERE / "tests").glob("*.b")); found = list(pool.map(tests, files))
+            got = tests(Path(d, "SHORT.md.b"), [c for c, _ in want]).split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
-    bad = [f"{f.name}: {r}" for f, r, m in list(zip(files, found, count))[1:] if not m or m[1] != m[2]]
-    if found[0].strip() != (HERE / "tests/guide_prints.txt").read_text().strip(): bad.append(f"the guide's program prints\n{found[0]}")
+    bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
+    if got != [w for _, w in want]: bad.append("the guide's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused()
+    return bad + refused() + made_up(guide)
+
+
+def made_up(guide):
+    """Each call that a program makes up itself, once more as a call of the program's own: it has to give the same.
+    In a program without calls and tests (the guide's, those in untested/) that is a function without parameters, and every function has to be shown at work."""
+    bad = []; n = 0
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "guide.b"); f.write_text(guide)
+        for p in (f, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
+            text = p.read_text(); tested = p.parent.name == "tests"; out = tests(p, more=True)
+            lines = [l for l in (out.partition("\ncalls like these:\n")[2] if tested else out).split("\n") if not re.match(r"\w+\(\) ", l)]
+            pairs = [(l[:-len(m[0])], m[0].removeprefix(" = ").strip()) for l in lines for m in [re.search(r"( = (?!.* = )| fails: ).*$", l)] if m]; n += len(pairs)
+            if tested: again = [l for l in tests(p, [c for c, _ in pairs]).split("\n") if not re.search(r"^\d+ of \d+ tests pass$", l)][-len(pairs):]
+            else:
+                g = Path(d, "again.b"); g.write_text(text.rstrip("\n") + "\n" + "".join(f"again{i}() = [{c}]\n" for i, (c, _) in enumerate(pairs)))
+                got = dict(re.findall(r"^again(\d+)\(\) (.*)$", tests(g, more=True), re.M)); again = [re.sub(r"^= \[(.*)\]$", r"\1", got.get(str(i), "nothing")) for i in range(len(pairs))]
+                works = {c.split("(")[0] for c, r in pairs if not r.startswith("fails: ")}
+                bad += [f"{p.name}: no working call of {w}" for w in re.findall(r"^(\w+)\((?!\))", text, re.M) if w not in works]
+            bad += [f"{p.name}: {c} gives {b}, not {a}" for (c, a), b in zip(pairs, again) if a != b] + ([] if len(lines) == len(pairs) > 3 else [f"{p.name}: {len(pairs)} of {len(lines)} lines are calls"])
+    print(f"{'made-up calls':22} {n - len(bad)} of {n} give the same again", *bad, sep="\n    " if bad else " ")
+    return bad
 
 
 def refused():
-    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error."""
+    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error. ` / ` starts a new line."""
     cases = [l.split(" => ") for l in (HERE / "tests/refused.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(5) as pool:
         files = [Path(d, f"{i}.b") for i in range(len(cases))]
         for f, (e, _) in zip(files, cases):
-            f.write_text(f"!b refused\nshow {e}\n")
+            f.write_text(f"!b refused\nshow {e}\n".replace(" / ", "\n"))
         found = list(pool.map(tests, files))
-    bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not r.startswith("line 2: ") or want not in r]
+    bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not re.match(r"line \d+: ", r) or want not in r]
     print(f"{'refused programs':22} {len(cases) - len(bad)} of {len(cases)} give the expected error", *bad, sep="\n    " if bad else " ")
     return bad
 

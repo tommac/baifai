@@ -1,0 +1,70 @@
+{
+ "topic": "recipes: scale amounts, combine a shopping list, what can be cooked from a pantry",
+ "rejected": [],
+ "spec": "Module: recipes. Three public functions: scale, shopping, cookable.\n\nSHARED TYPES\nItem: tuple (name text, amount whole number, unit text).\nRecipe: tuple (servings whole number, list of items).\nBook: map from recipe title to recipe.\nPantry: list of items, possibly empty.\nArguments always have these types; only their values need checking.\n\nSHARED RULES\n1. Clean every item name: remove leading and trailing space characters (U+0020 only), then turn A-Z into a-z. Change nothing else; inner spaces stay. Recipe titles are never cleaned; they are compared exactly.\n2. Units are exactly 'g', 'kg', 'ml', 'l', 'pc' (case-sensitive). Convert to base units: 1 kg = 1000 g, 1 l = 1000 ml; g, ml and pc are base units.\n3. Merge: within one item list, add the base amounts of items having the same cleaned name and the same base unit. The same name with different base units stays separate, and one never replaces the other.\n4. Scaling a recipe to n servings: after merging, each amount becomes amount * n / recipe servings, rounded up to a whole number.\n5. Item order: cleaned name ascending, then base unit in the order g, ml, pc. All text is ordered by comparing code points; a prefix comes first.\n6. Display: a g or ml amount that is a multiple of 1000 is shown in kg or l, divided by 1000 (2000 g becomes 2 kg). Any other amount stays in its base unit (1500 g stays 1500 g). pc never changes.\n\nFAILURE\nA function fails if anything in its arguments, even an unused recipe, breaks one of these:\n- each item amount is at least 1;\n- each unit is one of the five;\n- each cleaned name is non-empty;\n- each recipe has servings of at least 1 and at least one item;\n- each requested servings number is at least 1;\n- each planned title is in the book.\nNothing else fails.\n\nscale(recipe, servings)\nReturns the recipe scaled to servings, as a list of items (cleaned name, displayed amount, displayed unit) in item order.\n\nshopping(book, plan, pantry)\nplan is a list of tuples (title, servings), possibly empty; titles may repeat. Scale and round each plan entry separately, then add up the results by cleaned name and base unit. Subtract the merged pantry amount of the same name and base unit. Drop results of zero or less. Return a list of texts in item order, each 'name: amount unit' using display, for example 'flour: 2 kg'.\n\ncookable(book, pantry)\nFor each recipe, find the largest whole number n for which every amount of the recipe scaled to n is at most the merged pantry amount of the same name and base unit (0 if absent). Each recipe is judged alone against the full pantry. Return a list of tuples (title, n), leaving out recipes with n = 0, ordered by n descending, then title ascending.",
+ "calls": [
+  "scale((4, [(' Flour ', 1, 'kg'), ('flour', 500, 'g'), ('Egg', 3, 'pc'), ('milk', 1, 'l')]), 6)",
+  "scale((3, [('sugar', 100, 'g'), ('Sugar', 100, 'g'), ('lemon', 1, 'pc'), ('lemon', 50, 'ml'), ('lemon', 20, 'g')]), 2)",
+  "scale((2, [('Olive  Oil', 500, 'ml'), ('rice', 1, 'kg'), ('bun', 1000, 'pc')]), 4)",
+  "shopping({'Pancakes': (4, [('Flour', 250, 'g'), ('milk', 500, 'ml'), ('egg', 2, 'pc')]), 'Bread': (2, [('flour', 1, 'kg'), ('salt', 15, 'g')])}, [('Pancakes', 8), ('Bread', 3)], [('FLOUR', 1, 'kg'), ('egg', 4, 'pc'), ('salt', 5, 'g')])",
+  "shopping({'Omelette': (2, [('egg', 3, 'pc'), ('butter', 25, 'g')])}, [('Omelette', 1), ('Omelette', 1)], [('butter', 10, 'g'), (' Butter', 6, 'g')])",
+  "shopping({'Soup': (1, [('tomato', 2, 'pc'), ('tomato', 300, 'g'), ('tomato', 40, 'ml')])}, [('Soup', 2)], [('tomato', 1, 'kg'), ('onion', 5, 'pc')])",
+  "shopping({'Tea': (1, [('water', 250, 'ml')])}, [], [])",
+  "cookable({'Pancakes': (4, [('flour', 250, 'g'), ('egg', 2, 'pc')]), 'Bread': (2, [('flour', 1, 'kg')]), 'Cake': (8, [('flour', 500, 'g'), ('cocoa', 50, 'g')])}, [('Flour', 1, 'kg'), ('flour', 500, 'g'), ('egg', 5, 'pc')])",
+  "cookable({'toast': (1, [('bread', 2, 'pc')]), 'Toast': (1, [('Bread ', 1, 'pc'), ('bread', 1, 'pc')]), 'Rusk': (3, [('bread', 2, 'pc')])}, [('bread', 7, 'pc')])",
+  "cookable({'Juice': (1, [('orange', 3, 'pc')]), 'Zest': (5, [('orange', 7, 'g')])}, [('orange', 2, 'pc'), ('orange', 3, 'g')])",
+  "shopping({'Tea': (1, [('water', 250, 'ml')])}, [('tea', 1)], [])",
+  "cookable({'Tea': (1, [('water', 250, 'ml')]), 'Rice': (2, [('rice', 1, 'KG')])}, [('water', 1, 'l')])"
+ ],
+ "answers": [
+  [
+   "ok",
+   "(('egg', 5, 'pc'), ('flour', 2250, 'g'), ('milk', 1500, 'ml'))"
+  ],
+  [
+   "ok",
+   "(('lemon', 14, 'g'), ('lemon', 34, 'ml'), ('lemon', 1, 'pc'), ('sugar', 134, 'g'))"
+  ],
+  [
+   "ok",
+   "(('bun', 2000, 'pc'), ('olive  oil', 1, 'l'), ('rice', 2, 'kg'))"
+  ],
+  [
+   "ok",
+   "('flour: 1 kg', 'milk: 1 l', 'salt: 18 g')"
+  ],
+  [
+   "ok",
+   "('butter: 10 g', 'egg: 4 pc')"
+  ],
+  [
+   "ok",
+   "('tomato: 80 ml', 'tomato: 4 pc')"
+  ],
+  [
+   "ok",
+   "()"
+  ],
+  [
+   "ok",
+   "(('Pancakes', 10), ('Bread', 3))"
+  ],
+  [
+   "ok",
+   "(('Rusk', 10), ('Toast', 3), ('toast', 3))"
+  ],
+  [
+   "ok",
+   "(('Zest', 2),)"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "fails",
+   ""
+  ]
+ ],
+ "disputed": 0
+}
