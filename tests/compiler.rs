@@ -279,6 +279,36 @@ fn contracts_and_measures_type_dominators_first_too() {
     }
 }
 
+/// A brief gives the types that the checker found. The hole is in b1, after b3 and b2.
+#[test]
+fn a_hole_after_blocks_with_a_higher_index_knows_every_type() {
+    let doc = json!({"ir_version": 2, "name": "late", "declarations": [{"k": "fn", "bind": "f",
+    "in": ["i64"], "out": "i64", "body": {"b": [
+        {"t": ["jmp", [3]]},
+        {"i": [[3, "tup", "%2", true], [1, "hole", 0, "i64", "%2", "%3"]], "t": ["ret", "%1"]},
+        {"i": [[2, "copy", "%0"]], "t": ["jmp", [1]]},
+        {"i": [[0, "wadd", "$0", 7]], "t": ["jmp", [2]]}
+    ]}}]});
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let result = Compiler::without_cache().compile_wire(&bytes, "late.bf2.json");
+    let brief = serde_json::to_value(&result.holes[0]).unwrap();
+    let hints: Vec<&Value> = brief["hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| &h["type"])
+        .collect();
+    assert_eq!(
+        hints,
+        [&json!("i64"), &json!({"tuple": ["i64", "bool"]})],
+        "{brief}"
+    );
+    assert!(
+        !brief["in_scope"].to_string().contains("unknown"),
+        "{brief}"
+    );
+}
+
 #[test]
 fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
     let module = compile_wire_ok(&json!({

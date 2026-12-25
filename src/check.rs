@@ -85,6 +85,14 @@ pub fn compute_dominators(region: &Region) -> (Vec<bool>, Vec<BTreeSet<usize>>) 
     (reachable, dom)
 }
 
+/// The order in which blocks are typed: each after its dominators. A dominator can have a higher
+/// index, and a register that has no type yet would pass as any type.
+fn typing_order(dom: &[BTreeSet<usize>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..dom.len()).collect();
+    order.sort_by_key(|&b| dom[b].len());
+    order
+}
+
 /// Checks an entire `Module`, collecting ALL diagnostics across all declarations without
 /// failing fast on the first error.
 pub fn check_module(module: &Module, cache: &mut CheckCache) -> Vec<Diagnostic> {
@@ -672,11 +680,7 @@ impl NodeChecker<'_> {
             }
         }
 
-        // Type-check a block after its dominators. A dominator can have a higher index, and a
-        // register that has no type yet would pass as any type.
-        let mut order: Vec<usize> = (0..region.blocks.len()).collect();
-        order.sort_by_key(|&b| dom[b].len());
-        for b_idx in order {
+        for b_idx in typing_order(&dom) {
             let block = &region.blocks[b_idx];
             for (i_idx, inst) in block.insts.iter().enumerate() {
                 let coord = Coord::inst(region_name, b_idx as u32, inst.dst, inst.op.opcode_name());
@@ -2360,7 +2364,9 @@ pub fn infer_region_types(
         }
     };
 
-    for block in &region.blocks {
+    let (_reachable, dom) = compute_dominators(region);
+    for b_idx in typing_order(&dom) {
+        let block = &region.blocks[b_idx];
         for inst in &block.insts {
             let ty = match &inst.op {
                 InstOp::ConstStr(_) | InstOp::StrConcat(_, _) => Type::Str,
