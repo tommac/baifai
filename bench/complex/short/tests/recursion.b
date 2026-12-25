@@ -1,5 +1,5 @@
 !b r
-; recursion through a loop, and a tree kept in a list
+# recursion through a loop, and a tree kept in a list
 rec Node name kids
 depth(ns i)
   best = 0

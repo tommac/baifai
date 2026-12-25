@@ -42,7 +42,8 @@ receive_stock(items deliveries)
   for sku quantity in deliveries
     need sku in inventory "unknown SKU {sku}"
     need quantity >= 0 "delivery quantities cannot be negative"
-    inventory[sku].on_hand += quantity
+    i = inventory[sku]
+    inventory[sku] = Item(sku i.name i.on_hand + quantity i.reorder_point i.pack_size)
   vals(inventory)
 
 stock_valuation(items unit_costs)
@@ -63,4 +64,4 @@ inventory_report(items)
 
 STOCK = [Item("A10" "Notebook" 18 12 6) Item("B20" "Pencil box" 7 10 5) Item("C30" "Ink bottle" 3 4 2)]
 ORDER = [OrderLine("A10" 8) OrderLine("B20" 9) OrderLine("C30" 2)]
-COSTS = {"A10" 325 "B20" 450 "C30" 275}
+COSTS = {"A10": 325 "B20": 450 "C30": 275}

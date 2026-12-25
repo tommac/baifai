@@ -15,7 +15,7 @@ neighbor_count(grid row column)
 
 survives(alive neighbors) = neighbors == 3 or alive and neighbors == 2
 
-step(grid) = map(make_grid(grid) r line: join(map(line c ch: "#" if survives(ch == "#" neighbor_count(grid r c)) else ".")))
+step(grid) = map(enumerate(make_grid(grid)) r line: join(map(line c ch: "#" if survives(ch == "#" neighbor_count(grid r c)) else ".")))
 
 run(grid generations)
   history = [make_grid(grid)]
@@ -25,7 +25,7 @@ run(grid generations)
 population(grid) = count(join(grid) it == "#")
 
 living_cells(grid)
-  for r line in grid
+  for r line in enumerate(grid)
     for c ch in line
       if ch == "#": emit (r c)
 
@@ -43,21 +43,21 @@ normalize(grid) = crop(grid bounding_box(grid))
 
 place(canvas pattern top left)
   out = make_grid(canvas)
-  for r line in make_grid(pattern)
+  for r line in enumerate(make_grid(pattern))
     for c ch in line
       if top + r in 0..<len(canvas) and left + c in 0..<len(canvas[0])
         out[top + r][left + c] = ch
   out
 
 detect_period(grid limit)
-  seen = {make_grid(grid) 0}
+  seen = {make_grid(grid): 0}
   for g in 1..limit
     grid = step(grid)
     if grid in seen: ret g - seen[grid]
     seen[grid] = g
   none
 
-render_history(history) = join(map(history g grid: "generation {g}\n{join(grid "\n")}") "\n\n")
+render_history(history) = join(map(enumerate(history) g grid: "generation {g}\n{join(grid "\n")}") "\n\n")
 
 BLOCK = ["......" ".##..." ".##..." "......"]
 BLINKER = ["....." "....." ".###." "....." "....."]

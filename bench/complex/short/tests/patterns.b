@@ -1,6 +1,6 @@
 !b q
 check(entries)
-  for i (id ps) in entries
+  for i (id ps) in enumerate(entries)
     net = 0
     for a s n in ps
       if a == "": emit "{i}.{id}: bad"
@@ -22,4 +22,4 @@ inv(m)
 ? one([(1 2) (3 4)]) == [3 7]
 ? two([(1 2) (3 4)]) == [2 7]
 ? deep([(2 (3 4))]) == 2
-? inv({"a" 1}) == {1 "a"}
+? inv({"a": 1}) == {1: "a"}

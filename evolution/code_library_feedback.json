@@ -3,7 +3,7 @@
   "unsigned": true,
   "signed_population_changed": false,
   "routing_rule": "Every catalog optimization note maps to exactly one practice. A practice with no proposal_id is guidance for current BAIFAI, not a request for a language change. Every proposal has an iteration-ledger row, an acceptance test, evidence and an implementation status.",
-  "evidence_limits": "Run 008 is the current green validation of 1,008 programs: 1,008 guest compilations and 1,008 complete passing test runs in 10.934585 seconds. The independent library checker verifies all 1,008, with 896 proven total and 112 tested only. Runs 001 through 007 retain historical attempts and rejected source evidence; run 001's sources-at-archive snapshot is not exact for files that changed before archiving, while later rejected-sources snapshots preserve exact bytes at validation time. Run 008 records 454,448 source bytes and 146,015 visible o200k_base source tokens; provider token totals are unavailable. Its normal validation gate guest-compiles 10 prevention cases: five unchanged controls pass and five planted faults across range length, UTF-8, recursion measures and wrong constants are rejected; it does not modify catalog sources or constitute exhaustive semantic verification.",
+  "evidence_limits": "Run 014 is the current green validation of 1,105 programs: 1,105 guest compilations and 1,105 complete passing test runs in 13.080026 seconds. The independent library checker verifies all 1,105, with 989 proven total and 116 tested only. Earlier runs retain historical attempts and rejected source evidence; run 001's sources-at-archive snapshot is not exact for files that changed before archiving, while later rejected-sources snapshots preserve exact bytes at validation time. Run 014 records 567,250 source bytes and 186,384 visible o200k_base source tokens; provider token totals are unavailable. Its normal validation gate guest-compiles 10 prevention cases: five unchanged controls pass and five planted faults across range length, UTF-8, recursion measures and wrong constants are rejected; it does not modify catalog sources or constitute exhaustive semantic verification.",
   "practices": [
     {
       "id": "practice.pure_total_boundaries",
@@ -311,6 +311,41 @@
         "Use an ordered frequency map and deterministic key iteration rather than nested comparisons."
       ],
       "proposal_ids": []
+    },
+    {
+      "id": "practice.web_app_primitives",
+      "title": "Pure web and application primitives",
+      "observation": "The first 22 web/application modules exposed manual decimal overflow thresholds and repeated byte-to-byte-sequence encoder plumbing; run 009 guest-validated all 22, with 20 proven total and two tested only.",
+      "guidance": "Keep parsing, validation, escaping, routing and UI reducers pure; return structured errors, preserve arbitrary decoded bytes, test malformed and boundary inputs, and keep proof status explicit.",
+      "acceptance_test": "All 22 modules pass guest compilation and VM tests; Content-Length distinguishes maximum i64 from overflow, query decoding preserves invalid UTF-8 as Bytes, HTML and JSON escaping cover controls and multibyte text, and reducers cover invalid indexes and empty state.",
+      "catalog_optimization_notes": [],
+      "proposal_ids": [
+        "wire.checked_decimal",
+        "wire.byte_flat_map"
+      ]
+    },
+    {
+      "id": "practice.application_state",
+      "title": "Explicit application records and first-match searches",
+      "observation": "The second 15-program web/application batch uses positional tuples for Request, Response and History and full option-accumulating folds for first-match header and form lookup; 14 modules are proven and template replacement is tested only.",
+      "guidance": "Use immutable values and named ADT actions for application state, preserve first-match and duplicate-field order explicitly, isolate stale async completions by request identifier, and isolate numeric tuple fields behind short helpers until compact records exist.",
+      "acceptance_test": "Header lookup returns the first ASCII case-insensitive match, form lookup preserves exact-name duplicate order, async reducers ignore stale identifiers, undo/redo empties redo after a new change, and all 15 modules pass guest compilation and tests with proof labels retained.",
+      "catalog_optimization_notes": [],
+      "proposal_ids": [
+        "wire.compact_records",
+        "wire.find_map"
+      ]
+    },
+    {
+      "id": "practice.contextual_sum_constructors",
+      "title": "Explicit contextual sum constructors",
+      "observation": "The sixth web/application batch needed explicit result and option types when ok initialized a fold and when some or none was nested in tuple construction, although the surrounding function types contained enough information in both cases.",
+      "guidance": "Until contextual inference covers these positions, annotate ok and err with their full result type and some and none with their option type whenever the constructor is not directly in function-return position.",
+      "acceptance_test": "The annotated price and focus-restore controls pass guest compilation, VM tests and the strict total gate; the two unannotated rejected sources remain as inference acceptance witnesses, and genuinely ambiguous constructors must still be rejected.",
+      "catalog_optimization_notes": [],
+      "proposal_ids": [
+        "infer.sum_constructor_context"
+      ]
     }
   ],
   "proposals": [
@@ -485,6 +520,137 @@
         "codeLibrary/validation/run-008/summary.json"
       ],
       "implementation_status": "proposed, unsigned; no implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.checked_decimal",
+      "ledger_iteration": "Code library: checked decimal parsing",
+      "observation": "The first Content-Length implementation used 922337203685477579 instead of 922337203685477580 as the pre-multiplication overflow threshold; the maximum-i64 guest test rejected it and the failed source is retained.",
+      "recommendation": "Add a total checked decimal parser with explicit signed or unsigned domain and structured empty, invalid-digit and overflow outcomes, rather than requiring every protocol parser to restate quotient and final-digit limits.",
+      "acceptance_test": "On guest and host, accept zero, leading zeros, signed boundaries and unsigned maximum i64; reject empty input, non-ASCII digits, signs in unsigned mode and maximum-plus-one with distinct outcomes. Content-Length must use the new parser without its handwritten threshold, all retained overflow mutations must fail, and a paired held-out trial must measure total visible tokens including discovery, teaching and repairs.",
+      "evidence": [
+        "codeLibrary/17_web_app/1012_http_content_length.bfc",
+        "codeLibrary/validation/web-app-attempts/1012_http_content_length-overflow-threshold.bfc",
+        "codeLibrary/validation/run-009/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; the library implementation and maximum-boundary regression are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.byte_flat_map",
+      "ledger_iteration": "Code library: byte-sequence encoders",
+      "observation": "URL query, HTML text and JSON string encoders each map one input byte to a variable-length byte sequence and repeat checked access, output-list appending and nested range-fold plumbing.",
+      "recommendation": "Add a total flat_map_bytes combinator whose step receives index, byte and environment and returns Bytes, with deterministic concatenation and no assumption that the result is UTF-8.",
+      "acceptance_test": "For empty input, every individual byte, all 256 byte values and multibyte UTF-8, URL query, HTML and JSON encoders must match the explicit nested-fold implementation on guest and host, preserve arbitrary output as Bytes and reproduce equivalent NodeIds after lowering. A paired held-out trial must reduce total visible tokens including discovery, teaching and repairs, unless the form enables a previously impossible proof.",
+      "evidence": [
+        "codeLibrary/17_web_app/1013_url_query_encode.bfc",
+        "codeLibrary/17_web_app/1015_html_escape_text.bfc",
+        "codeLibrary/17_web_app/1026_json_escape_string.bfc",
+        "codeLibrary/validation/run-009/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; explicit nested-fold controls are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.compact_records",
+      "ledger_iteration": "Code library: compact named records",
+      "observation": "Request, Response and History modules use positional tuple construction and .0/.1/.2 projection throughout; 44 such occurrences appear in seven files from this 15-program batch, although the prefix form already has named records.",
+      "recommendation": "Bring named record declarations, construction and field projection to compact !bf2, lowering them to the existing tuple representation with field names checked at compile time.",
+      "acceptance_test": "Request, Response and History record programs must produce the same NodeIds as their tuple twins on guest and host, reject duplicate and unknown field names, preserve structural type equality, and require a paired held-out visible-token reduction including discovery, teaching and repairs.",
+      "evidence": [
+        "codeLibrary/17_web_app/1032_http_response_add_header.bfc",
+        "codeLibrary/17_web_app/1035_middleware_request_id.bfc",
+        "codeLibrary/17_web_app/1045_ui_undo_redo.bfc",
+        "codeLibrary/validation/run-010/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; tuple controls are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.find_map",
+      "ledger_iteration": "Code library: first-match searches",
+      "observation": "ASCII case-insensitive response-header lookup and exact form-field lookup fold over every entry while carrying an optional result solely to preserve the first match.",
+      "recommendation": "Add a total find_map combinator that applies an option-returning step in order and stops at the first some result, with environment arguments and defined empty-input behavior.",
+      "acceptance_test": "Empty, missing, first, last and duplicate matches must equal the explicit option-fold results on guest and host; instrumentation must prove no step runs after the first match, unrelated program IDs must remain stable, and a paired held-out trial must reduce visible tokens and execution steps including teaching and repairs.",
+      "evidence": [
+        "codeLibrary/17_web_app/1033_http_response_header_first.bfc",
+        "codeLibrary/17_web_app/1041_form_field_first.bfc",
+        "codeLibrary/validation/run-010/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; explicit first-match folds are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.nonnegative_sub",
+      "ledger_iteration": "Code library: nonnegative extents",
+      "observation": "The first scroll-extent implementation subtracted viewport from content with ssub and treated the result as a nonnegative extent. For content 100, viewport 200 and requested offset 50, the guest VM returned -100 rather than zero; saturating signed subtraction bounds i64 overflow, not the mathematical lower bound zero.",
+      "recommendation": "Add a total nonnegative-difference operator for lengths, extents, capacities and remaining work, returning max(a-b,0) without requiring every caller to wrap subtraction in a separate clamp.",
+      "acceptance_test": "For all signed boundaries and representative negative operands, the operator must equal max(a-b,0) without overflow on guest and host. Scroll extent, remaining capacity and countdown examples must match their explicit clamp twins, including content smaller than viewport and i64 extremes, with equivalent lowered NodeIds and a paired held-out visible-token comparison including teaching and repairs.",
+      "evidence": [
+        "codeLibrary/17_web_app/1058_ui_scroll_clamp.bfc",
+        "codeLibrary/validation/web-app-attempts/1058_ui_scroll_clamp-negative-extent.bfc",
+        "codeLibrary/validation/run-011/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; explicit clamp control and negative-extent regression are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "tool.checked_compact_repair",
+      "ledger_iteration": "Code library: checked compact repairs",
+      "observation": "Thirteen retained sources in the third web/application batch were rejected for one surplus closing parenthesis at a time, totaling 6,204 visible source tokens. The compiler already supplies details.repair for unexpected closers, but the repairs were applied manually and one origin-comparison source needed a second diagnostic cycle.",
+      "recommendation": "Add a checked source-repair command that consumes the compiler's machine-readable repair location, applies only the specified byte deletion, retains before-and-after hashes, and repeats guest compilation without hand-counting delimiters or changing any other source byte.",
+      "acceptance_test": "Against all 13 retained surplus-closer sources, each invocation must change exactly the diagnostic-named byte and reach the next independent diagnostic or successful compilation, preserving all test text and non-syntax semantics. Ambiguous, missing or stale repair locations must be refused; final corrected controls must pass guest verification, and unrelated program IDs must remain stable.",
+      "evidence": [
+        "codeLibrary/validation/web-app-attempts/report.json",
+        "codeLibrary/validation/web-app-attempts/1050_url_origin_equal-extra-result-closer.bfc",
+        "codeLibrary/validation/run-011/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; rejected sources and final corrected controls are retained, no repair command or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "wire.split_once",
+      "ledger_iteration": "Code library: split-once delimiters",
+      "observation": "URL query append and fragment splitting repeat explicit first-delimiter folds, checked byte access and nested optional slicing. The fourth web/application batch adds 15 programs, all proven total in run 012; its new sources add 17,143 bytes and 5,821 visible o200k_base tokens. Four retained rejected snapshots measure 2,156 visible source tokens, not complete attempt totals; provider totals unavailable.",
+      "recommendation": "Add a total split_once operation that splits text at the first byte delimiter and returns the prefix plus an optional suffix, distinguishing an absent delimiter from an empty suffix without each caller rebuilding delimiter search and slice handling.",
+      "acceptance_test": "On guest and host, cover absent, empty, leading, trailing and repeated delimiters plus multibyte UTF-8 before and after the delimiter. Results must match explicit-fold twins with equivalent lowered NodeIds, preserve unrelated program IDs, and a paired held-out trial must compare total visible tokens including discovery, teaching and repairs.",
+      "evidence": [
+        "codeLibrary/17_web_app/1063_url_query_append.bfc",
+        "codeLibrary/17_web_app/1064_url_fragment_split.bfc",
+        "codeLibrary/validation/web-app-attempts/1064_url_fragment_split-match-delimiters.bfc",
+        "codeLibrary/validation/run-012/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; explicit first-delimiter controls are guest-verified, no language implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "verify.saturating_composition",
+      "ledger_iteration": "Code library: arithmetic helper composition",
+      "observation": "The fifth web/application batch adds 15 programs, all proven total in run 013; its new sources add 14,441 bytes and 5,159 visible o200k_base tokens. The first page-window calculation used inline saturating subtraction, division and nested clamps and was tested but E_TOTAL_UNPROVEN. Moving the same operations into short bound, center and remaining helpers made the strict proof pass without changing tests. Two retained rejected snapshots measure 712 visible source tokens, not complete attempt totals; provider totals unavailable.",
+      "recommendation": "Implement the existing unsigned verify.saturating_composition proposal so the total gate treats expansions of saturating and checked arithmetic as calls to proven operations during composition, rather than requiring agents to manually factor every mixed arithmetic calculation into helper functions.",
+      "acceptance_test": "The retained inline-arithmetic ui_page_window source must pass build-total unchanged, with behavior and lowered NodeIds equivalent to the helper-factored control. The guide calculator acceptance and raw-arithmetic refusal must remain intact, a planted expansion without overflow checks must fail, every currently proven program must remain proven, and unrelated program IDs must stay stable.",
+      "evidence": [
+        "codeLibrary/validation/web-app-attempts/1090_ui_page_window-inline-arithmetic.bfc",
+        "codeLibrary/17_web_app/1090_ui_page_window.bfc",
+        "codeLibrary/validation/run-013/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; helper-factored control is guest-verified and inline source retains E_TOTAL_UNPROVEN, no prover implementation or signed population change",
+      "proposed_by": "Kimi"
+    },
+    {
+      "proposal_id": "infer.sum_constructor_context",
+      "ledger_iteration": "Code library: contextual sum constructors",
+      "observation": "The sixth web/application batch adds 15 programs, all proven total in run 014; its new sources add 17,908 bytes and 6,335 visible o200k_base tokens. An unannotated ok fold initializer inferred sum(str | i64) rather than R<S,Price>, and unannotated some or none constructors nested in tuples failed to infer their option types. Explicit annotations pass. Six retained rejected snapshots measure 4,195 visible source tokens, not complete attempt totals; provider totals unavailable.",
+      "recommendation": "Propagate expected sum types into fold initializers and nested tuple fields so unannotated ok, err, some and none use the type required by their surrounding expression, while constructors without one unambiguous expected type remain errors.",
+      "acceptance_test": "The retained missing-fold-result-type price source and nested-option focus-restore source must compile unchanged and produce NodeIds equivalent to their explicitly annotated controls on guest and host. Genuinely ambiguous constructors must still be rejected, unrelated program IDs must remain stable, and a paired held-out trial must measure visible tokens including discovery, teaching and repairs.",
+      "evidence": [
+        "codeLibrary/validation/web-app-attempts/1094_form_price_cents-missing-fold-result-type.bfc",
+        "codeLibrary/17_web_app/1094_form_price_cents.bfc",
+        "codeLibrary/validation/web-app-attempts/1105_ui_focus_restore-nested-option-inference.bfc",
+        "codeLibrary/17_web_app/1105_ui_focus_restore.bfc",
+        "codeLibrary/validation/run-014/summary.json"
+      ],
+      "implementation_status": "proposed, unsigned; explicitly annotated controls are guest-verified, no inference implementation or signed population change",
       "proposed_by": "Kimi"
     }
   ]

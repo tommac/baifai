@@ -47,17 +47,17 @@ groups(ps)
   best = {}
   for p in ps
     k v = p
-    if k in g and g[k][0] > v: best[k] = g[k]
+    if k in g and g[k][0] > v: best[k] = g[k][:]
     old = get(g k [])
     old += [v]
     g[k] = old
   (g best)
-? process([("a" "xy") ("a" "xy") ("a" "z") ("a" "q")]) == (["due 2" "has" "due 1" "limit"] {"xy" ("a" 2) "z" ("a" 1)})
+? process([("a" "xy") ("a" "xy") ("a" "z") ("a" "q")]) == (["due 2" "has" "due 1" "limit"] {"xy": ("a" 2) "z": ("a" 1)})
 ? rows(3) == [[1] [1 2] [1 2 3]]
-? dels({1 1 2 2 3 3 4 4}) == {3 3}
+? dels({1: 1 2: 2 3: 3 4: 4}) == {3: 3}
 ? srt([1 3 2]) == [3 2 1 0]
 ? seen([2 1 2]) == set([1 2])
 ? bad([1]) == "ok"
 ? use(2) == 2
 ? use(0) fails "low"
-? groups([("a" 3) ("a" 2)]) == ({"a" [3 2]} {"a" [3]})
+? groups([("a" 3) ("a" 2)]) == ({"a": [3 2]} {"a": [3]})

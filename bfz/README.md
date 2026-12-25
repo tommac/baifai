@@ -29,7 +29,7 @@ Without a second name the result goes to standard output. A damaged file ends wi
 | 1 MB to 8 MB | 12.6% smaller | 1.43x | 1.38x |
 | all 40 | 8.2% smaller | 1.29x | 1.30x |
 
-Against `gzip -9` the 40 files are 7.4% smaller.
+Against `gzip -9` the 40 files are 7.4% smaller. The codec has since been changed for the sake of its proofs; it still gives the same bytes for all 40.
 
 Where gzip wins:
 

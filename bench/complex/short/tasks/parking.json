@@ -1,0 +1,70 @@
+{
+ "topic": "a parking garage: entries, exits, tariffs by time, full levels, revenue",
+ "rejected": [],
+ "spec": "Parking garage module. All numbers are whole. Times are minutes counted from minute 0 of day 0; the day of time t is t divided by 1440, rounded down, and its minute of day is the remainder.\n\nSHARED ARGUMENTS\ntariffs: list of (from, price). From is a minute of day; price is charged per started hour.\ncap: maximum charge per 24-hour period; 0 means no maximum.\nlevels: list of capacities; levels are numbered from 1 in list order.\nevents: list of (time, action, plate), processed in list order.\n\nFUNCTION fee(start, end, tariffs, cap) returns a whole number.\nIf end - start is 15 or less, the fee is 0. Otherwise blocks begin at start, start+60, start+120 and so on, as long as the block's beginning is less than end. Each block costs the full price of the last tariff whose from is at most the minute of day of the block's beginning. Blocks 1-24 form the first period, 25-48 the second, and so on. If cap is above 0, each period's sum is reduced to cap when greater. The fee is the total of all periods.\n\nGARAGE RULES (log and summary)\nThe garage starts empty.\nAction \"in\": if the plate is inside, it is a duplicate; otherwise, the car takes the lowest-numbered level with a free place; if there is none, it is refused. Duplicates and refusals change nothing.\nAction \"out\": if the plate is not inside, it is unknown and changes nothing. Otherwise the car leaves, frees its place and pays fee(entry time, exit time, tariffs, cap). It may enter again later.\nA level is full when its cars equal its capacity; capacity 0 is always full.\n\nFUNCTION log(levels, tariffs, cap, events) returns a list of texts, one per event, in order, with single spaces:\nentered: \"P L1\", or \"P L1 FULL\" if this entry made the level full\nduplicate: \"P DUPLICATE\"\nrefused: \"P REFUSED\"\nleft: \"P PAID 7\"\nunknown: \"P UNKNOWN\"\nP is the plate; 1 and 7 stand for the level number and fee.\n\nFUNCTION summary(levels, tariffs, cap, events) returns a tuple of three:\n1. map from day of exit to the total fees paid that day, containing exactly the days with at least one paid exit, even if the total is 0;\n2. list, per level, of the total minutes it was full between time 0 and the last event's time (all 0 without events);\n3. list of plates still inside, earliest entry first.\n\nFAILURES\nEvery function checks all its arguments before computing and fails if:\n- tariffs is empty, the first from is not 0, froms are not strictly increasing, a from exceeds 1439, or a price is negative;\n- cap is negative;\n- start is negative or end is less than start;\n- levels is empty or a capacity is negative;\n- an event's time is negative or less than the previous event's time (equal is allowed), its action is neither \"in\" nor \"out\", or its plate is empty or contains anything except A-Z and 0-9.\nNothing else fails.",
+ "calls": [
+  "fee(470, 485, [(0, 1), (480, 3), (1200, 2)], 0)",
+  "fee(470, 486, [(0, 1), (480, 3), (1200, 2)], 0)",
+  "fee(420, 541, [(0, 1), (480, 3), (1200, 2)], 0)",
+  "fee(1190, 4200, [(0, 1), (480, 3), (1200, 2)], 20)",
+  "fee(100, 50, [(0, 1)], 0)",
+  "log([1, 2], [(0, 1), (480, 3), (1200, 2)], 10, [(400, 'in', 'AB1'), (410, 'in', 'CD2'), (410, 'in', 'AB1'), (420, 'in', 'EF3'), (430, 'in', 'GH4'), (431, 'out', 'GH4'), (530, 'out', 'AB1'), (530, 'in', 'GH4'), (540, 'in', 'AB1'), (1300, 'out', 'CD2'), (1310, 'in', 'AB1')])",
+  "log([0, 1], [(0, 2)], 0, [(5, 'in', 'X1'), (20, 'out', 'X1'), (20, 'in', 'X1'), (36, 'out', 'X1'), (40, 'out', 'X1')])",
+  "log([3], [(0, 2)], 0, [])",
+  "summary([1, 2], [(0, 1), (480, 3), (1200, 2)], 10, [(400, 'in', 'ZZ9'), (410, 'in', 'CD2'), (420, 'in', 'EF3'), (430, 'in', 'GH4'), (530, 'out', 'ZZ9'), (600, 'in', 'GH4'), (1300, 'out', 'CD2'), (1500, 'in', 'AB1'), (3000, 'out', 'EF3'), (3100, 'in', 'CD2'), (3200, 'out', 'NO1')])",
+  "summary([0, 1], [(0, 4), (720, 6)], 0, [(100, 'in', 'A1'), (110, 'out', 'A1'), (1400, 'in', 'B2'), (1500, 'out', 'B2'), (1500, 'in', 'A1'), (1600, 'in', 'A1')])",
+  "summary([0, 2], [(0, 1)], 5, [])",
+  "summary([2], [(0, 1)], 0, [(50, 'in', 'A1'), (40, 'out', 'A1')])"
+ ],
+ "answers": [
+  [
+   "ok",
+   "0"
+  ],
+  [
+   "ok",
+   "1"
+  ],
+  [
+   "ok",
+   "7"
+  ],
+  [
+   "ok",
+   "47"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "('AB1 L1 FULL', 'CD2 L2', 'AB1 DUPLICATE', 'EF3 L2 FULL', 'GH4 REFUSED', 'GH4 UNKNOWN', 'AB1 PAID 5', 'GH4 L1 FULL', 'AB1 REFUSED', 'CD2 PAID 10', 'AB1 L2 FULL')"
+  ],
+  [
+   "ok",
+   "('X1 L2 FULL', 'X1 PAID 0', 'X1 L2 FULL', 'X1 PAID 2', 'X1 UNKNOWN')"
+  ],
+  [
+   "ok",
+   "()"
+  ],
+  [
+   "ok",
+   "({0: 15, 2: 20}, (2730, 2480), ('GH4', 'AB1', 'CD2'))"
+  ],
+  [
+   "ok",
+   "({0: 0, 1: 10}, (1600, 210), ('A1',))"
+  ],
+  [
+   "ok",
+   "((), (0, 0), ())"
+  ],
+  [
+   "fails",
+   ""
+  ]
+ ],
+ "disputed": 0
+}
