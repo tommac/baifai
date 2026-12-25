@@ -2362,6 +2362,19 @@ fn collect_i64_constants(node: &Node) -> BTreeSet<i64> {
 /// half as much again. The largest sample for a function of the toolchain has 14,111 parts.
 const MAX_SAMPLE_PARTS: usize = 1 << 16;
 
+/// Bytes that one text or byte block may have while a sample runs. A longer one leaves the input
+/// undecided, like too many steps. A function that returns `n` zero bytes needs few steps to double
+/// a block 60 times, so a sample with a large `n` once took all the memory there is. Where all
+/// inputs are tried the usual limit applies, since that is a proof.
+const MAX_SAMPLE_TEXT: usize = 1 << 24;
+
+/// Whether a run that failed says nothing about its input, since it reached a limit.
+fn undecided(node: &Node, failure: &Diagnostic) -> bool {
+    failure.code == "E_RESOURCE"
+        && (!node.effects.contains(&crate::ir::Effect::Diverge)
+            || failure.details.get("resource") == Some(&json!("text")))
+}
+
 fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<RuntimeValue>> {
     let mut left = MAX_SAMPLE_PARTS;
     domain_values(ty, i64_bound, &mut left)
@@ -2626,9 +2639,7 @@ fn run_adversarial_search(
                 FnEvalOutcome::PreRejected => {}
                 FnEvalOutcome::Returned(_) => admissible_tested += 1,
                 FnEvalOutcome::Failed(diag) => {
-                    if diag.code == "E_RESOURCE"
-                        && !node.effects.contains(&crate::ir::Effect::Diverge)
-                    {
+                    if undecided(node, &diag) {
                         // A resource limit leaves this input undecided. Keep looking
                         // for a concrete failure on the rest of the finite grid.
                         incomplete = true;
@@ -2695,6 +2706,7 @@ fn run_adversarial_search(
             .collect()
     });
 
+    vm_cfg.max_text = MAX_SAMPLE_TEXT;
     let mut admissible_tested = 0usize;
     for args in candidates.into_iter().chain(samples.take(random)) {
         let (outcome, _) =
@@ -2703,8 +2715,7 @@ fn run_adversarial_search(
             FnEvalOutcome::PreRejected => {}
             FnEvalOutcome::Returned(_) => admissible_tested += 1,
             FnEvalOutcome::Failed(diag) => {
-                if diag.code == "E_RESOURCE" && !node.effects.contains(&crate::ir::Effect::Diverge)
-                {
+                if undecided(node, &diag) {
                     continue;
                 }
                 return AdversarialOutcome::Refuted(make_refuted_cert(&args, diag));
@@ -3307,10 +3318,14 @@ fn run_external_smt(
         let args = parse_smt_model_args(&stdout, &node.params)?;
         let mut vm_cfg = VmConfig::pure_default();
         vm_cfg.max_steps = opts.max_steps_per_case;
+        vm_cfg.max_text = MAX_SAMPLE_TEXT;
         let (outcome, _) =
             Vm::new(module, vm_cfg, None).eval_function_for_verify(node, args.clone());
-        if let FnEvalOutcome::Failed(diag) = outcome {
-            return Some(make_refuted_cert(&args, diag));
+        match outcome {
+            FnEvalOutcome::Failed(diag) if !undecided(node, &diag) => {
+                return Some(make_refuted_cert(&args, diag));
+            }
+            _ => {}
         }
     }
     None

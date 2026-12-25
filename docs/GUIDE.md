@@ -56,7 +56,7 @@ In a checkout of the repository the command is `target/release/baifai`; `make re
 
 - Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it.
 - `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
-- A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps or nested calls, not that it is wrong.
+- A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps, calls or memory, not that it is wrong.
 - `run` executes only `test` declarations. Tests that print, read files or use the network need `--allow-io`, unless the test supplies mocks.
 - A test may take 100,000 steps and 1,000 nested calls. Raise that with `--max-steps N` and `--max-depth N`.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
@@ -634,8 +634,8 @@ test lanes:(do
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
 | `E_TOTAL_UNPROVEN` | no proof and no counterexample. Move arithmetic into helpers of one line: see "Arithmetic and proofs". `BoundedPass` in the message only says how many inputs were tried. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
-| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N`; or over 8,192 MiB of memory or half of the computer's: `BAIFAI_MAX_MEMORY=N` |
-| `E_MODULE_SIZE` | a type of over 16,384 parts, as after `(tup v v)` 14 times: use a list |
+| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N`; a text over 256 MiB; half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
+| `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
 Habits from other languages that fail here:
