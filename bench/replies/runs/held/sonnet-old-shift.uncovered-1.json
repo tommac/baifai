@@ -1,0 +1,84 @@
+{
+ "task": "shift.uncovered",
+ "model": "sonnet",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 8,
+ "cost_usd": 0.1652355,
+ "seconds": 24,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 166575,
+  "cache_write": 28656,
+  "output": 3393,
+  "thinking": 709
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,86 @@\n+!bf2 staff\n+type Sh = (* S I I)\n+type Seg = (* I I I)\n+\n+fn bad(Sh)->B:\n+  (if (== (.0 $0) \"\") true\n+    (if (< (.1 $0) 0) true\n+      (if (<= (.2 $0) (.1 $0)) true\n+        (> (ssub (.2 $0) (.1 $0)) 1440))))\n+fn any_bad(B Sh)->B:(if $0 true (@bad $1))\n+\n+fn point_step([I] Sh I I)->[I]:\n+  (list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\n+\n+fn insert_step((* [I] B) I I)->(* [I] B):\n+  (if (& (! (.1 $0)) (< $2 $1))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert([I] I)->[I]:\n+  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+\n+fn cover({S I} Sh I)->{S I}:\n+  (if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) 1) $0)\n+\n+; append [$1,$2) with missing $3, joining it to an equal neighbour\n+fn add([Seg] I I I)->[Seg]:\n+  (let ((i (ssub (list_len $0) 1))\n+        (new (list_push $0 (tup $1 $2 $3))))\n+    (match (list_get $0 i)\n+      ((_) new)\n+      ((l) (if (& (== (.1 l) $1) (== (.2 l) $3))\n+             (match (list_set $0 i (tup (.0 l) $2 $3)) ((_) new) ((r) r))\n+             new)))))\n+\n+; $0 is the segments so far and the previous point\n+fn seg_step((* [Seg] I) I [Sh] I)->(* [Seg] I):\n+  (let ((a (.1 $0)))\n+    (if (<= $1 a) $0\n+      (let ((m (ssub $3 (map_len (fold $2 (map_new S I) @cover a)))))\n+        (tup (if (> m 0) (@add (.0 $0) a $1 m) (.0 $0)) $1)))))\n+\n+fn uncovered([Sh] I I I)->(+ S [Seg]):\n+  (if (fold $0 false @any_bad)\n+    (err \"invalid shift\")\n+    (if (< $1 0)\n+      (err \"open is negative\")\n+      (if (<= $2 $1)\n+        (err \"close is not after open\")\n+        (if (< $3 1)\n+          (err \"needed is below 1\")\n+          (let ((points (fold $0 (list I $2) @point_step $1 $2))\n+                (sorted (fold points (list_new I) @insert)))\n+            (ok (.0 (fold sorted (tup (list_new Seg) $1) @seg_step $0 $3)))))))))\n+\n+test empty:(do\n+  (assert (== (@uncovered (list_new Sh) 0 10 2) (ok (+ S [Seg]) (list Seg (tup 0 10 2)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 10)) 0 10 1) (ok (+ S [Seg]) (list_new Seg)))))\n+\n+test people:(do\n+  (assert (== (@uncovered (list Sh (tup \"a\" 2 6) (tup \"a\" 2 6) (tup \"A\" 4 8)) 0 10 2)\n+    (ok (+ S [Seg]) (list Seg (tup 0 2 2) (tup 2 4 1) (tup 6 8 1) (tup 8 10 2)))))\n+  (assert (== (@uncovered (list Sh (tup \"b\" 5 9) (tup \"a\" 1 5)) 0 10 1)\n+    (ok (+ S [Seg]) (list Seg (tup 0 1 1) (tup 9 10 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 3 5) (tup \"b\" 5 7)) 0 10 2)\n+    (ok (+ S [Seg]) (list Seg (tup 0 3 2) (tup 3 7 1) (tup 7 10 2))))))\n+\n+test window:(do\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 8 20) (tup \"c\" 30 40)) 3 10 1)\n+    (ok (+ S [Seg]) (list Seg (tup 5 8 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 1440)) 1439 1441 1)\n+    (ok (+ S [Seg]) (list Seg (tup 1440 1441 1)))))\n+  (assert (== (@uncovered (list_new Sh) 0 9223372036854775807 9223372036854775807)\n+    (ok (+ S [Seg]) (list Seg (tup 0 9223372036854775807 9223372036854775807))))))\n+\n+fn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((v) false))\n+\n+test errors:(do\n+  (assert (@fails (list Sh (tup \"\" 0 1)) 0 10 1))\n+  (assert (@fails (list Sh (tup \"a\" -1 1)) 0 10 1))\n+  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 10 1))\n+  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 10 1))\n+  (assert (@fails (list_new Sh) -1 10 1))\n+  (assert (@fails (list_new Sh) 5 5 1))\n+  (assert (@fails (list_new Sh) 0 10 0))\n+  (assert (! (@fails (list Sh (tup \" \" 0 1440)) 0 10 1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -34 +34 @@\n-             new)))))\n+             new))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 466,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -41 +41 @@\n-        (tup (if (> m 0) (@add (.0 $0) a $1 m) (.0 $0)) $1)))))\n+        (tup (if (> m 0) (@add (.0 $0) a $1 m) (.0 $0)) $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.19,
+   "bytes": 4265,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-            (ok (.0 (fold sorted (tup (list_new Seg) $1) @seg_step $0 $3)))))))))\n+            (ok (.0 (fold sorted (tup (list_new Seg) $1) @seg_step $0 $3))))))))\n"
+  }
+ ],
+ "final": "!bf2 staff\ntype Sh = (* S I I)\ntype Seg = (* I I I)\n\nfn bad(Sh)->B:\n  (if (== (.0 $0) \"\") true\n    (if (< (.1 $0) 0) true\n      (if (<= (.2 $0) (.1 $0)) true\n        (> (ssub (.2 $0) (.1 $0)) 1440))))\nfn any_bad(B Sh)->B:(if $0 true (@bad $1))\n\nfn point_step([I] Sh I I)->[I]:\n  (list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\n\nfn insert_step((* [I] B) I I)->(* [I] B):\n  (if (& (! (.1 $0)) (< $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert([I] I)->[I]:\n  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n\nfn cover({S I} Sh I)->{S I}:\n  (if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) 1) $0)\n\n; append [$1,$2) with missing $3, joining it to an equal neighbour\nfn add([Seg] I I I)->[Seg]:\n  (let ((i (ssub (list_len $0) 1))\n        (new (list_push $0 (tup $1 $2 $3))))\n    (match (list_get $0 i)\n      ((_) new)\n      ((l) (if (& (== (.1 l) $1) (== (.2 l) $3))\n             (match (list_set $0 i (tup (.0 l) $2 $3)) ((_) new) ((r) r))\n             new))))\n\n; $0 is the segments so far and the previous point\nfn seg_step((* [Seg] I) I [Sh] I)->(* [Seg] I):\n  (let ((a (.1 $0)))\n    (if (<= $1 a) $0\n      (let ((m (ssub $3 (map_len (fold $2 (map_new S I) @cover a)))))\n        (tup (if (> m 0) (@add (.0 $0) a $1 m) (.0 $0)) $1))))\n\nfn uncovered([Sh] I I I)->(+ S [Seg]):\n  (if (fold $0 false @any_bad)\n    (err \"invalid shift\")\n    (if (< $1 0)\n      (err \"open is negative\")\n      (if (<= $2 $1)\n        (err \"close is not after open\")\n        (if (< $3 1)\n          (err \"needed is below 1\")\n          (let ((points (fold $0 (list I $2) @point_step $1 $2))\n                (sorted (fold points (list_new I) @insert)))\n            (ok (.0 (fold sorted (tup (list_new Seg) $1) @seg_step $0 $3))))))))\n\ntest empty:(do\n  (assert (== (@uncovered (list_new Sh) 0 10 2) (ok (+ S [Seg]) (list Seg (tup 0 10 2)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 10)) 0 10 1) (ok (+ S [Seg]) (list_new Seg)))))\n\ntest people:(do\n  (assert (== (@uncovered (list Sh (tup \"a\" 2 6) (tup \"a\" 2 6) (tup \"A\" 4 8)) 0 10 2)\n    (ok (+ S [Seg]) (list Seg (tup 0 2 2) (tup 2 4 1) (tup 6 8 1) (tup 8 10 2)))))\n  (assert (== (@uncovered (list Sh (tup \"b\" 5 9) (tup \"a\" 1 5)) 0 10 1)\n    (ok (+ S [Seg]) (list Seg (tup 0 1 1) (tup 9 10 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 3 5) (tup \"b\" 5 7)) 0 10 2)\n    (ok (+ S [Seg]) (list Seg (tup 0 3 2) (tup 3 7 1) (tup 7 10 2))))))\n\ntest window:(do\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 8 20) (tup \"c\" 30 40)) 3 10 1)\n    (ok (+ S [Seg]) (list Seg (tup 5 8 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 1440)) 1439 1441 1)\n    (ok (+ S [Seg]) (list Seg (tup 1440 1441 1)))))\n  (assert (== (@uncovered (list_new Sh) 0 9223372036854775807 9223372036854775807)\n    (ok (+ S [Seg]) (list Seg (tup 0 9223372036854775807 9223372036854775807))))))\n\nfn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((v) false))\n\ntest errors:(do\n  (assert (@fails (list Sh (tup \"\" 0 1)) 0 10 1))\n  (assert (@fails (list Sh (tup \"a\" -1 1)) 0 10 1))\n  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 10 1))\n  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 10 1))\n  (assert (@fails (list_new Sh) -1 10 1))\n  (assert (@fails (list_new Sh) 5 5 1))\n  (assert (@fails (list_new Sh) 0 10 0))\n  (assert (! (@fails (list Sh (tup \" \" 0 1440)) 0 10 1))))\n"
+}

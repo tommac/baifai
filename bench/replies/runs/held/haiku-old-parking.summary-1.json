@@ -1,0 +1,207 @@
+{
+ "task": "parking.summary",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 30,
+ "cost_usd": 0.05855114999999999,
+ "seconds": 253,
+ "reply": "accepted",
+ "usage": {
+  "input": 36,
+  "cache_read": 1187385,
+  "cache_write": 86171,
+  "output": 58879,
+  "thinking": 46428
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,166 @@\n+module summary\n+\n+type Car = (* S I I)\n+type Tariff = (* I I)\n+type Ev = (* I S S)\n+type St = (* [I] [I] [I] [Car] {I I})\n+\n+fn summary([I] [Tariff] I [Ev])->(+ S (* {I I} [I] [S])):\n+  (if (@valid $0 $1 $2 $3)\n+    (@report (fold $3 (@initial $0) @step $0 $1 $2) (fold $3 0 @ev_time) $0)\n+    (err \"invalid argument\"))\n+\n+fn valid([I] [Tariff] I [Ev])->B:\n+  (& (@levels_ok $0) (& (@tariffs_ok $1) (& (>= $2 0) (@events_ok $3))))\n+\n+fn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_ok))\n+fn cap_ok(B I)->B:(& $0 (>= $1 0))\n+\n+fn tariffs_ok([Tariff])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tariff_step)))\n+fn tariff_step((* B I) Tariff)->(* B I):\n+  (tup (& (.0 $0) (& (if (< (.1 $0) 0) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (& (<= (.0 $1) 1439) (>= (.1 $1) 0))))\n+       (.0 $1))\n+\n+fn events_ok([Ev])->B:(.0 (fold $0 (tup true 0) @event_step))\n+fn event_step((* B I) Ev)->(* B I):\n+  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@valid_action (.1 $1)) (@valid_plate (.2 $1)))))\n+       (.0 $1))\n+fn valid_action(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\n+fn valid_plate(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @plate_char))\n+fn plate_char(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\n+\n+fn zero(I)->I:0\n+fn since0(I)->I:(if (== $0 0) 0 -1)\n+fn initial([I])->St:\n+  (tup (map $0 @zero) (map $0 @since0) (map $0 @zero) (list_new Car) (map_new I I))\n+\n+fn step(St Ev [I] [Tariff] I)->St:\n+  (if (== (.1 $1) \"in\")\n+    (@enter $0 (.0 $1) (.2 $1) $2)\n+    (@leave $0 (.0 $1) (.2 $1) $2 $3 $4))\n+\n+fn car_step(B Car S)->B:(| $0 (== (.0 $1) $2))\n+fn car_in([Car] S)->B:(fold $0 false @car_step $1)\n+\n+fn free_step(I I [I] [I])->I:\n+  (if (& (< $0 0) (< (get_or $3 $1 0) (get_or $2 $1 0))) $1 $0)\n+fn free_level([I] [I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0 $1)\n+\n+fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n+fn bump([I] I I)->[I]:(@put $0 $1 (sadd (get_or $0 $1 0) $2))\n+\n+fn enter(St I S [I])->St:\n+  (if (@car_in (.3 $0) $2) $0\n+    (let ((i (@free_level $3 (.0 $0))))\n+      (if (< i 0) $0\n+        (let ((occ (@bump (.0 $0) i 1)))\n+          (tup occ\n+               (if (== (get_or occ i 0) (get_or $3 i 0)) (@put (.1 $0) i $1) (.1 $0))\n+               (.2 $0)\n+               (list_push (.3 $0) (tup $2 i $1))\n+               (.4 $0)))))))\n+\n+fn find_step((* I I) Car S)->(* I I):(if (== (.0 $1) $2) (tup (.1 $1) (.2 $1)) $0)\n+fn keep_car([Car] Car S)->[Car]:(if (== (.0 $1) $2) $0 (list_push $0 $1))\n+fn remove_car([Car] S)->[Car]:(fold $0 (list_new Car) @keep_car $1)\n+\n+fn add_fee({I I} I I)->{I I}:\n+  (let ((day (sdiv_or $1 1440 0)))\n+    (map_put $0 day (sadd (get_or $0 day 0) $2)))\n+\n+fn depart(St I S [I] [Tariff] I)->St:\n+  (let ((car (fold (.3 $0) (tup 0 0) @find_step $2))\n+        (full (== (get_or (.0 $0) (.0 car) 0) (get_or $3 (.0 car) 0))))\n+    (tup (@bump (.0 $0) (.0 car) -1)\n+         (if full (@put (.1 $0) (.0 car) -1) (.1 $0))\n+         (if full (@bump (.2 $0) (.0 car) (ssub $1 (get_or (.1 $0) (.0 car) 0))) (.2 $0))\n+         (@remove_car (.3 $0) $2)\n+         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5)))))\n+\n+fn leave(St I S [I] [Tariff] I)->St:\n+  (if (@car_in (.3 $0) $2) (@depart $0 $1 $2 $3 $4 $5) $0)\n+\n+fn blocks(I)->I:(sadd (sdiv_or (ssub $0 1) 60 0) 1)\n+fn block_minute(I I)->I:(smod_or (sadd $0 (smul 60 $1)) 1440 0)\n+fn tariff_pick(I Tariff I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn price_at([Tariff] I)->I:(fold $0 0 @tariff_pick $1)\n+fn part_step(I I I I [Tariff])->I:\n+  (if (< $1 $2) (sadd $0 (@price_at $4 (@block_minute $3 $1))) $0)\n+fn period_sum(I I [Tariff])->I:(fold (range 0 24) 0 @part_step $0 $1 $2)\n+fn cap_sum(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n+fn charge(I I I)->I:(sadd (smul $0 $1) $2)\n+\n+fn fee_of(I I [Tariff] I)->I:\n+  (let ((d (ssub $1 $0)))\n+    (if (<= d 15) 0\n+      (let ((n (@blocks d))\n+            (s0 (smod_or $0 1440 0)))\n+        (@charge (sdiv_or n 24 0)\n+                 (@cap_sum (@period_sum 24 s0 $2) $3)\n+                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3))))))\n+\n+fn level_total([I] I [I] [I] I)->[I]:\n+  (list_push $0 (sadd (get_or $2 $1 0) (if (>= (get_or $3 $1 0) 0) (ssub $4 (get_or $3 $1 0)) 0)))\n+fn car_plate(Car)->S:(.0 $0)\n+fn ev_time(I Ev)->I:(.0 $1)\n+\n+fn report(St I [I])->(+ S (* {I I} [I] [S])):\n+  (ok (tup (.4 $0)\n+           (fold (range 0 (list_len $2)) (list_new I) @level_total (.2 $0) (.1 $0) $1)\n+           (map (.3 $0) @car_plate)))\n+\n+test empty_garage:\n+  (assert (== (@summary (list I 2) (list Tariff (tup 0 100)) 0 (list_new Ev))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 0) (list_new S)))))\n+\n+test enter_and_leave_same_day:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"AB\") (tup 30 \"out\" \"AB\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 30) (list_new S)))))\n+\n+test duplicate_refused_unknown:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 5 \"in\" \"A\") (tup 6 \"in\" \"B\")\n+                                 (tup 10 \"out\" \"B\") (tup 20 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 20) (list_new S)))))\n+\n+test lowest_level_and_remaining:\n+  (assert (== (@summary (list I 1 2) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 3 \"in\" \"B\") (tup 4 \"in\" \"C\") (tup 5 \"in\" \"D\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 5 1) (list S \"A\" \"B\" \"C\")))))\n+\n+test zero_capacity_level:\n+  (assert (== (@summary (list I 0 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 7 \"in\" \"A\") (tup 9 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 0) (list I 9 2) (list_new S)))))\n+\n+test multi_block_fee:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100) (tup 600 300)) 0\n+                        (list Ev (tup 540 \"in\" \"AB\") (tup 1500 \"out\" \"AB\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 4400) (list I 960) (list_new S)))))\n+\n+test daily_cap:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 1440 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 250) (list I 1440) (list_new S)))))\n+\n+test two_capped_periods:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 2880 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 2 500) (list I 2880) (list_new S)))))\n+\n+test invalid_arguments:\n+  (do\n+    (assert (== (@summary (list I 1) (list Tariff (tup 5 100)) 0 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list_new I) (list Tariff (tup 0 100)) 0 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) -1 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                          (list Ev (tup 5 \"in\" \"A\") (tup 4 \"in\" \"B\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"in\" \"a\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"park\" \"A\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -61 +61 @@\n-               (.4 $0)))))))\n+               (.4 $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -78 +78 @@\n-         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5)))))\n+         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 224,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -100 +100 @@\n-                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3))))))\n+                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.81,
+   "bytes": 2311,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 6
+   },
+   "file": "--- \n+++ \n@@ -166 +166 @@\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "fee_exp.bfc",
+    "fee_exp.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 458,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,3 +1 @@\n-module summary\n-\n-type Car = (* S I I)\n+module fee_exp\n@@ -5,78 +2,0 @@\n-type Ev = (* I S S)\n-type St = (* [I] [I] [I] [Car] {I I})\n-\n-fn summary([I] [Tariff] I [Ev])->(+ S (* {I I} [I] [S])):\n-  (if (@valid $0 $1 $2 $3)\n-    (@report (fold $3 (@initial $0) @step $0 $1 $2) (fold $3 0 @ev_time) $0)\n-    (err \"invalid argument\"))\n-\n-fn valid([I] [Tariff] I [Ev])->B:\n-  (& (@levels_ok $0) (& (@tariffs_ok $1) (& (>= $2 0) (@events_ok $3))))\n-\n-fn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_ok))\n-fn cap_ok(B I)->B:(& $0 (>= $1 0))\n-\n-fn tariffs_ok([Tariff])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tariff_step)))\n-fn tariff_step((* B I) Tariff)->(* B I):\n-  (tup (& (.0 $0) (& (if (< (.1 $0) 0) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (& (<= (.0 $1) 1439) (>= (.1 $1) 0))))\n-       (.0 $1))\n-\n-fn events_ok([Ev])->B:(.0 (fold $0 (tup true 0) @event_step))\n-fn event_step((* B I) Ev)->(* B I):\n-  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@valid_action (.1 $1)) (@valid_plate (.2 $1)))))\n-       (.0 $1))\n-fn valid_action(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\n-fn valid_plate(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @plate_char))\n-fn plate_char(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\n-\n-fn zero(I)->I:0\n-fn since0(I)->I:(if (== $0 0) 0 -1)\n-fn initial([I])->St:\n-  (tup (map $0 @zero) (map $0 @since0) (map $0 @zero) (list_new Car) (map_new I I))\n-\n-fn step(St Ev [I] [Tariff] I)->St:\n-  (if (== (.1 $1) \"in\")\n-    (@enter $0 (.0 $1) (.2 $1) $2)\n-    (@leave $0 (.0 $1) (.2 $1) $2 $3 $4))\n-\n-fn car_step(B Car S)->B:(| $0 (== (.0 $1) $2))\n-fn car_in([Car] S)->B:(fold $0 false @car_step $1)\n-\n-fn free_step(I I [I] [I])->I:\n-  (if (& (< $0 0) (< (get_or $3 $1 0) (get_or $2 $1 0))) $1 $0)\n-fn free_level([I] [I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0 $1)\n-\n-fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n-fn bump([I] I I)->[I]:(@put $0 $1 (sadd (get_or $0 $1 0) $2))\n-\n-fn enter(St I S [I])->St:\n-  (if (@car_in (.3 $0) $2) $0\n-    (let ((i (@free_level $3 (.0 $0))))\n-      (if (< i 0) $0\n-        (let ((occ (@bump (.0 $0) i 1)))\n-          (tup occ\n-               (if (== (get_or occ i 0) (get_or $3 i 0)) (@put (.1 $0) i $1) (.1 $0))\n-               (.2 $0)\n-               (list_push (.3 $0) (tup $2 i $1))\n-               (.4 $0))))))\n-\n-fn find_step((* I I) Car S)->(* I I):(if (== (.0 $1) $2) (tup (.1 $1) (.2 $1)) $0)\n-fn keep_car([Car] Car S)->[Car]:(if (== (.0 $1) $2) $0 (list_push $0 $1))\n-fn remove_car([Car] S)->[Car]:(fold $0 (list_new Car) @keep_car $1)\n-\n-fn add_fee({I I} I I)->{I I}:\n-  (let ((day (sdiv_or $1 1440 0)))\n-    (map_put $0 day (sadd (get_or $0 day 0) $2)))\n-\n-fn depart(St I S [I] [Tariff] I)->St:\n-  (let ((car (fold (.3 $0) (tup 0 0) @find_step $2))\n-        (full (== (get_or (.0 $0) (.0 car) 0) (get_or $3 (.0 car) 0))))\n-    (tup (@bump (.0 $0) (.0 car) -1)\n-         (if full (@put (.1 $0) (.0 car) -1) (.1 $0))\n-         (if full (@bump (.2 $0) (.0 car) (ssub $1 (get_or (.1 $0) (.0 car) 0))) (.2 $0))\n-         (@remove_car (.3 $0) $2)\n-         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5))))\n-\n-fn leave(St I S [I] [Tariff] I)->St:\n-  (if (@car_in (.3 $0) $2) (@depart $0 $1 $2 $3 $4 $5) $0)\n-\n@@ -92 +11,0 @@\n-\n@@ -100,67 +19 @@\n-                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3)))))\n-\n-fn level_total([I] I [I] [I] I)->[I]:\n-  (list_push $0 (sadd (get_or $2 $1 0) (if (>= (get_or $3 $1 0) 0) (ssub $4 (get_or $3 $1 0)) 0)))\n-fn car_plate(Car)->S:(.0 $0)\n-fn ev_time(I Ev)->I:(.0 $1)\n-\n-fn report(St I [I])->(+ S (* {I I} [I] [S])):\n-  (ok (tup (.4 $0)\n-           (fold (range 0 (list_len $2)) (list_new I) @level_total (.2 $0) (.1 $0) $1)\n-           (map (.3 $0) @car_plate)))\n-\n-test empty_garage:\n-  (assert (== (@summary (list I 2) (list Tariff (tup 0 100)) 0 (list_new Ev))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 0) (list_new S)))))\n-\n-test enter_and_leave_same_day:\n-  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n-                        (list Ev (tup 0 \"in\" \"AB\") (tup 30 \"out\" \"AB\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 30) (list_new S)))))\n-\n-test duplicate_refused_unknown:\n-  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n-                        (list Ev (tup 0 \"in\" \"A\") (tup 5 \"in\" \"A\") (tup 6 \"in\" \"B\")\n-                                 (tup 10 \"out\" \"B\") (tup 20 \"out\" \"A\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 20) (list_new S)))))\n-\n-test lowest_level_and_remaining:\n-  (assert (== (@summary (list I 1 2) (list Tariff (tup 0 100)) 0\n-                        (list Ev (tup 0 \"in\" \"A\") (tup 3 \"in\" \"B\") (tup 4 \"in\" \"C\") (tup 5 \"in\" \"D\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 5 1) (list S \"A\" \"B\" \"C\")))))\n-\n-test zero_capacity_level:\n-  (assert (== (@summary (list I 0 1) (list Tariff (tup 0 100)) 0\n-                        (list Ev (tup 7 \"in\" \"A\") (tup 9 \"out\" \"A\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 0) (list I 9 2) (list_new S)))))\n-\n-test multi_block_fee:\n-  (assert (== (@summary (list I 1) (list Tariff (tup 0 100) (tup 600 300)) 0\n-                        (list Ev (tup 540 \"in\" \"AB\") (tup 1500 \"out\" \"AB\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 4400) (list I 960) (list_new S)))))\n-\n-test daily_cap:\n-  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n-                        (list Ev (tup 0 \"in\" \"A\") (tup 1440 \"out\" \"A\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 250) (list I 1440) (list_new S)))))\n-\n-test two_capped_periods:\n-  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n-                        (list Ev (tup 0 \"in\" \"A\") (tup 2880 \"out\" \"A\")))\n-              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 2 500) (list I 2880) (list_new S)))))\n-\n-test invalid_arguments:\n-  (do\n-    (assert (== (@summary (list I 1) (list Tariff (tup 5 100)) 0 (list_new Ev))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n-    (assert (== (@summary (list_new I) (list Tariff (tup 0 100)) 0 (list_new Ev))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n-    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) -1 (list_new Ev))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n-    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n-                          (list Ev (tup 5 \"in\" \"A\") (tup 4 \"in\" \"B\")))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n-    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"in\" \"a\")))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n-    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"park\" \"A\")))\n-                (err (+ S (* {I I} [I] [S])) \"invalid argument\"))))\n+                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "fee_exp.bfc",
+    "fee_exp.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.38,
+   "bytes": 401,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -19 +19 @@\n-                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3))))))\n+                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "fee_exp.bfc",
+    "fee_exp.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 458,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -11,0 +12,4 @@\n+fn span(I I)->I:(ssub $1 $0)\n+fn minute_of(I)->I:(smod_or $0 1440 0)\n+fn periods(I)->I:(sdiv_or $0 24 0)\n+fn rest(I)->I:(smod_or $0 24 0)\n@@ -13 +17 @@\n-  (let ((d (ssub $1 $0)))\n+  (let ((d (@span $0 $1)))\n@@ -16,2 +20,2 @@\n-            (s0 (smod_or $0 1440 0)))\n-        (@charge (sdiv_or n 24 0)\n+            (s0 (@minute_of $0)))\n+        (@charge (@periods n)\n@@ -19 +23 @@\n-                 (@cap_sum (@period_sum (smod_or n 24 0) s0 $2) $3)))))\n+                 (@cap_sum (@period_sum (@rest n) s0 $2) $3))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "fee_exp.bfc",
+    "fee_exp.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.17,
+   "bytes": 4004,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -23 +23 @@\n-                 (@cap_sum (@period_sum (@rest n) s0 $2) $3))))))\n+                 (@cap_sum (@period_sum (@rest n) s0 $2) $3)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.59,
+   "bytes": 13943,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -1 +1,3 @@\n-module fee_exp\n+module summary\n+\n+type Car = (* S I I)\n@@ -2,0 +5,78 @@\n+type Ev = (* I S S)\n+type St = (* [I] [I] [I] [Car] {I I})\n+\n+fn summary([I] [Tariff] I [Ev])->(+ S (* {I I} [I] [S])):\n+  (if (@valid $0 $1 $2 $3)\n+    (@report (fold $3 (@initial $0) @step $0 $1 $2) (fold $3 0 @ev_time) $0)\n+    (err \"invalid argument\"))\n+\n+fn valid([I] [Tariff] I [Ev])->B:\n+  (& (@levels_ok $0) (& (@tariffs_ok $1) (& (>= $2 0) (@events_ok $3))))\n+\n+fn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_ok))\n+fn cap_ok(B I)->B:(& $0 (>= $1 0))\n+\n+fn tariffs_ok([Tariff])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tariff_step)))\n+fn tariff_step((* B I) Tariff)->(* B I):\n+  (tup (& (.0 $0) (& (if (< (.1 $0) 0) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (& (<= (.0 $1) 1439) (>= (.1 $1) 0))))\n+       (.0 $1))\n+\n+fn events_ok([Ev])->B:(.0 (fold $0 (tup true 0) @event_step))\n+fn event_step((* B I) Ev)->(* B I):\n+  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@valid_action (.1 $1)) (@valid_plate (.2 $1)))))\n+       (.0 $1))\n+fn valid_action(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\n+fn valid_plate(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @plate_char))\n+fn plate_char(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\n+\n+fn zero(I)->I:0\n+fn since0(I)->I:(if (== $0 0) 0 -1)\n+fn initial([I])->St:\n+  (tup (map $0 @zero) (map $0 @since0) (map $0 @zero) (list_new Car) (map_new I I))\n+\n+fn step(St Ev [I] [Tariff] I)->St:\n+  (if (== (.1 $1) \"in\")\n+    (@enter $0 (.0 $1) (.2 $1) $2)\n+    (@leave $0 (.0 $1) (.2 $1) $2 $3 $4))\n+\n+fn car_step(B Car S)->B:(| $0 (== (.0 $1) $2))\n+fn car_in([Car] S)->B:(fold $0 false @car_step $1)\n+\n+fn free_step(I I [I] [I])->I:\n+  (if (& (< $0 0) (< (get_or $3 $1 0) (get_or $2 $1 0))) $1 $0)\n+fn free_level([I] [I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0 $1)\n+\n+fn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n+fn bump([I] I I)->[I]:(@put $0 $1 (sadd (get_or $0 $1 0) $2))\n+\n+fn enter(St I S [I])->St:\n+  (if (@car_in (.3 $0) $2) $0\n+    (let ((i (@free_level $3 (.0 $0))))\n+      (if (< i 0) $0\n+        (let ((occ (@bump (.0 $0) i 1)))\n+          (tup occ\n+               (if (== (get_or occ i 0) (get_or $3 i 0)) (@put (.1 $0) i $1) (.1 $0))\n+               (.2 $0)\n+               (list_push (.3 $0) (tup $2 i $1))\n+               (.4 $0))))))\n+\n+fn find_step((* I I) Car S)->(* I I):(if (== (.0 $1) $2) (tup (.1 $1) (.2 $1)) $0)\n+fn keep_car([Car] Car S)->[Car]:(if (== (.0 $1) $2) $0 (list_push $0 $1))\n+fn remove_car([Car] S)->[Car]:(fold $0 (list_new Car) @keep_car $1)\n+\n+fn add_fee({I I} I I)->{I I}:\n+  (let ((day (sdiv_or $1 1440 0)))\n+    (map_put $0 day (sadd (get_or $0 day 0) $2)))\n+\n+fn depart(St I S [I] [Tariff] I)->St:\n+  (let ((car (fold (.3 $0) (tup 0 0) @find_step $2))\n+        (full (== (get_or (.0 $0) (.0 car) 0) (get_or $3 (.0 car) 0))))\n+    (tup (@bump (.0 $0) (.0 car) -1)\n+         (if full (@put (.1 $0) (.0 car) -1) (.1 $0))\n+         (if full (@bump (.2 $0) (.0 car) (@span (get_or (.1 $0) (.0 car) 0) $1)) (.2 $0))\n+         (@remove_car (.3 $0) $2)\n+         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5))))\n+\n+fn leave(St I S [I] [Tariff] I)->St:\n+  (if (@car_in (.3 $0) $2) (@depart $0 $1 $2 $3 $4 $5) $0)\n+\n@@ -11,0 +92 @@\n+\n@@ -15,0 +97 @@\n+\n@@ -23,0 +106,66 @@\n+\n+fn level_total([I] I [I] [I] I)->[I]:\n+  (list_push $0 (sadd (get_or $2 $1 0) (if (>= (get_or $3 $1 0) 0) (ssub $4 (get_or $3 $1 0)) 0)))\n+fn car_plate(Car)->S:(.0 $0)\n+fn ev_time(I Ev)->I:(.0 $1)\n+\n+fn report(St I [I])->(+ S (* {I I} [I] [S])):\n+  (ok (tup (.4 $0)\n+           (fold (range 0 (list_len $2)) (list_new I) @level_total (.2 $0) (.1 $0) $1)\n+           (map (.3 $0) @car_plate)))\n+\n+test empty_garage:\n+  (assert (== (@summary (list I 2) (list Tariff (tup 0 100)) 0 (list_new Ev))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 0) (list_new S)))))\n+\n+test enter_and_leave_same_day:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"AB\") (tup 30 \"out\" \"AB\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 30) (list_new S)))))\n+\n+test duplicate_refused_unknown:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 5 \"in\" \"A\") (tup 6 \"in\" \"B\")\n+                                 (tup 10 \"out\" \"B\") (tup 20 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 20) (list_new S)))))\n+\n+test lowest_level_and_remaining:\n+  (assert (== (@summary (list I 1 2) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 3 \"in\" \"B\") (tup 4 \"in\" \"C\") (tup 5 \"in\" \"D\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 5 1) (list S \"A\" \"B\" \"C\")))))\n+\n+test zero_capacity_level:\n+  (assert (== (@summary (list I 0 1) (list Tariff (tup 0 100)) 0\n+                        (list Ev (tup 7 \"in\" \"A\") (tup 9 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 0) (list I 9 2) (list_new S)))))\n+\n+test multi_block_fee:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100) (tup 600 300)) 0\n+                        (list Ev (tup 540 \"in\" \"AB\") (tup 1500 \"out\" \"AB\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 4400) (list I 960) (list_new S)))))\n+\n+test daily_cap:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 1440 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 250) (list I 1440) (list_new S)))))\n+\n+test two_capped_periods:\n+  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n+                        (list Ev (tup 0 \"in\" \"A\") (tup 2880 \"out\" \"A\")))\n+              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 2 500) (list I 2880) (list_new S)))))\n+\n+test invalid_arguments:\n+  (do\n+    (assert (== (@summary (list I 1) (list Tariff (tup 5 100)) 0 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list_new I) (list Tariff (tup 0 100)) 0 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) -1 (list_new Ev))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n+                          (list Ev (tup 5 \"in\" \"A\") (tup 4 \"in\" \"B\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"in\" \"a\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n+    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"park\" \"A\")))\n+                (err (+ S (* {I I} [I] [S])) \"invalid argument\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.66,
+   "bytes": 13942,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.69,
+   "bytes": 13942,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1769,
+   "codes": {}
+  }
+ ],
+ "final": "module summary\n\ntype Car = (* S I I)\ntype Tariff = (* I I)\ntype Ev = (* I S S)\ntype St = (* [I] [I] [I] [Car] {I I})\n\nfn summary([I] [Tariff] I [Ev])->(+ S (* {I I} [I] [S])):\n  (if (@valid $0 $1 $2 $3)\n    (@report (fold $3 (@initial $0) @step $0 $1 $2) (fold $3 0 @ev_time) $0)\n    (err \"invalid argument\"))\n\nfn valid([I] [Tariff] I [Ev])->B:\n  (& (@levels_ok $0) (& (@tariffs_ok $1) (& (>= $2 0) (@events_ok $3))))\n\nfn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_ok))\nfn cap_ok(B I)->B:(& $0 (>= $1 0))\n\nfn tariffs_ok([Tariff])->B:(& (> (list_len $0) 0) (.0 (fold $0 (tup true -1) @tariff_step)))\nfn tariff_step((* B I) Tariff)->(* B I):\n  (tup (& (.0 $0) (& (if (< (.1 $0) 0) (== (.0 $1) 0) (> (.0 $1) (.1 $0))) (& (<= (.0 $1) 1439) (>= (.1 $1) 0))))\n       (.0 $1))\n\nfn events_ok([Ev])->B:(.0 (fold $0 (tup true 0) @event_step))\nfn event_step((* B I) Ev)->(* B I):\n  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (@valid_action (.1 $1)) (@valid_plate (.2 $1)))))\n       (.0 $1))\nfn valid_action(S)->B:(| (== $0 \"in\") (== $0 \"out\"))\nfn valid_plate(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @plate_char))\nfn plate_char(B I)->B:(& $0 (| (& (>= $1 48) (<= $1 57)) (& (>= $1 65) (<= $1 90))))\n\nfn zero(I)->I:0\nfn since0(I)->I:(if (== $0 0) 0 -1)\nfn initial([I])->St:\n  (tup (map $0 @zero) (map $0 @since0) (map $0 @zero) (list_new Car) (map_new I I))\n\nfn step(St Ev [I] [Tariff] I)->St:\n  (if (== (.1 $1) \"in\")\n    (@enter $0 (.0 $1) (.2 $1) $2)\n    (@leave $0 (.0 $1) (.2 $1) $2 $3 $4))\n\nfn car_step(B Car S)->B:(| $0 (== (.0 $1) $2))\nfn car_in([Car] S)->B:(fold $0 false @car_step $1)\n\nfn free_step(I I [I] [I])->I:\n  (if (& (< $0 0) (< (get_or $3 $1 0) (get_or $2 $1 0))) $1 $0)\nfn free_level([I] [I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0 $1)\n\nfn put([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\nfn bump([I] I I)->[I]:(@put $0 $1 (sadd (get_or $0 $1 0) $2))\n\nfn enter(St I S [I])->St:\n  (if (@car_in (.3 $0) $2) $0\n    (let ((i (@free_level $3 (.0 $0))))\n      (if (< i 0) $0\n        (let ((occ (@bump (.0 $0) i 1)))\n          (tup occ\n               (if (== (get_or occ i 0) (get_or $3 i 0)) (@put (.1 $0) i $1) (.1 $0))\n               (.2 $0)\n               (list_push (.3 $0) (tup $2 i $1))\n               (.4 $0))))))\n\nfn find_step((* I I) Car S)->(* I I):(if (== (.0 $1) $2) (tup (.1 $1) (.2 $1)) $0)\nfn keep_car([Car] Car S)->[Car]:(if (== (.0 $1) $2) $0 (list_push $0 $1))\nfn remove_car([Car] S)->[Car]:(fold $0 (list_new Car) @keep_car $1)\n\nfn add_fee({I I} I I)->{I I}:\n  (let ((day (sdiv_or $1 1440 0)))\n    (map_put $0 day (sadd (get_or $0 day 0) $2)))\n\nfn depart(St I S [I] [Tariff] I)->St:\n  (let ((car (fold (.3 $0) (tup 0 0) @find_step $2))\n        (full (== (get_or (.0 $0) (.0 car) 0) (get_or $3 (.0 car) 0))))\n    (tup (@bump (.0 $0) (.0 car) -1)\n         (if full (@put (.1 $0) (.0 car) -1) (.1 $0))\n         (if full (@bump (.2 $0) (.0 car) (@span (get_or (.1 $0) (.0 car) 0) $1)) (.2 $0))\n         (@remove_car (.3 $0) $2)\n         (@add_fee (.4 $0) $1 (@fee_of (.1 car) $1 $4 $5))))\n\nfn leave(St I S [I] [Tariff] I)->St:\n  (if (@car_in (.3 $0) $2) (@depart $0 $1 $2 $3 $4 $5) $0)\n\nfn blocks(I)->I:(sadd (sdiv_or (ssub $0 1) 60 0) 1)\nfn block_minute(I I)->I:(smod_or (sadd $0 (smul 60 $1)) 1440 0)\nfn tariff_pick(I Tariff I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn price_at([Tariff] I)->I:(fold $0 0 @tariff_pick $1)\nfn part_step(I I I I [Tariff])->I:\n  (if (< $1 $2) (sadd $0 (@price_at $4 (@block_minute $3 $1))) $0)\nfn period_sum(I I [Tariff])->I:(fold (range 0 24) 0 @part_step $0 $1 $2)\nfn cap_sum(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\nfn charge(I I I)->I:(sadd (smul $0 $1) $2)\n\nfn span(I I)->I:(ssub $1 $0)\nfn minute_of(I)->I:(smod_or $0 1440 0)\nfn periods(I)->I:(sdiv_or $0 24 0)\nfn rest(I)->I:(smod_or $0 24 0)\n\nfn fee_of(I I [Tariff] I)->I:\n  (let ((d (@span $0 $1)))\n    (if (<= d 15) 0\n      (let ((n (@blocks d))\n            (s0 (@minute_of $0)))\n        (@charge (@periods n)\n                 (@cap_sum (@period_sum 24 s0 $2) $3)\n                 (@cap_sum (@period_sum (@rest n) s0 $2) $3)))))\n\nfn level_total([I] I [I] [I] I)->[I]:\n  (list_push $0 (sadd (get_or $2 $1 0) (if (>= (get_or $3 $1 0) 0) (ssub $4 (get_or $3 $1 0)) 0)))\nfn car_plate(Car)->S:(.0 $0)\nfn ev_time(I Ev)->I:(.0 $1)\n\nfn report(St I [I])->(+ S (* {I I} [I] [S])):\n  (ok (tup (.4 $0)\n           (fold (range 0 (list_len $2)) (list_new I) @level_total (.2 $0) (.1 $0) $1)\n           (map (.3 $0) @car_plate)))\n\ntest empty_garage:\n  (assert (== (@summary (list I 2) (list Tariff (tup 0 100)) 0 (list_new Ev))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 0) (list_new S)))))\n\ntest enter_and_leave_same_day:\n  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n                        (list Ev (tup 0 \"in\" \"AB\") (tup 30 \"out\" \"AB\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 30) (list_new S)))))\n\ntest duplicate_refused_unknown:\n  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n                        (list Ev (tup 0 \"in\" \"A\") (tup 5 \"in\" \"A\") (tup 6 \"in\" \"B\")\n                                 (tup 10 \"out\" \"B\") (tup 20 \"out\" \"A\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 100) (list I 20) (list_new S)))))\n\ntest lowest_level_and_remaining:\n  (assert (== (@summary (list I 1 2) (list Tariff (tup 0 100)) 0\n                        (list Ev (tup 0 \"in\" \"A\") (tup 3 \"in\" \"B\") (tup 4 \"in\" \"C\") (tup 5 \"in\" \"D\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_new I I) (list I 5 1) (list S \"A\" \"B\" \"C\")))))\n\ntest zero_capacity_level:\n  (assert (== (@summary (list I 0 1) (list Tariff (tup 0 100)) 0\n                        (list Ev (tup 7 \"in\" \"A\") (tup 9 \"out\" \"A\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 0 0) (list I 9 2) (list_new S)))))\n\ntest multi_block_fee:\n  (assert (== (@summary (list I 1) (list Tariff (tup 0 100) (tup 600 300)) 0\n                        (list Ev (tup 540 \"in\" \"AB\") (tup 1500 \"out\" \"AB\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 4400) (list I 960) (list_new S)))))\n\ntest daily_cap:\n  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n                        (list Ev (tup 0 \"in\" \"A\") (tup 1440 \"out\" \"A\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 1 250) (list I 1440) (list_new S)))))\n\ntest two_capped_periods:\n  (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 250\n                        (list Ev (tup 0 \"in\" \"A\") (tup 2880 \"out\" \"A\")))\n              (ok (+ S (* {I I} [I] [S])) (tup (map_put (map_new I I) 2 500) (list I 2880) (list_new S)))))\n\ntest invalid_arguments:\n  (do\n    (assert (== (@summary (list I 1) (list Tariff (tup 5 100)) 0 (list_new Ev))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n    (assert (== (@summary (list_new I) (list Tariff (tup 0 100)) 0 (list_new Ev))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) -1 (list_new Ev))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0\n                          (list Ev (tup 5 \"in\" \"A\") (tup 4 \"in\" \"B\")))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"in\" \"a\")))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\")))\n    (assert (== (@summary (list I 1) (list Tariff (tup 0 100)) 0 (list Ev (tup 1 \"park\" \"A\")))\n                (err (+ S (* {I I} [I] [S])) \"invalid argument\"))))\n"
+}

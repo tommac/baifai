@@ -1,0 +1,364 @@
+{
+ "task": "brackets.tidy",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 56,
+ "cost_usd": 0.15646827000000005,
+ "seconds": 352,
+ "reply": "accepted",
+ "usage": {
+  "input": 62,
+  "cache_read": 2391543,
+  "cache_write": 114480,
+  "output": 83120,
+  "thinking": 53374
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,163 @@\n+!bf2 tidy\n+\n+adt Tok = TNum(I) | TName(S) | TSym(I) | TBad\n+adt Expr = ENum(I) | EName(S) | ENeg(Expr) | EBin(I Expr Expr)\n+adt Ops = NoOp | Op(I Ops)\n+adt Exs = NoEx | Ex(Expr Exs)\n+adt St = Run(I Ops Exs) | Fail\n+type Lx = (* [Tok] I I)\n+\n+fn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn is_letter(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\n+fn is_sym(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\n+fn classify(I)->I:(if (is_digit $0) 1 (if (is_letter $0) 2 (if (== $0 32) 0 (if (is_sym $0) 3 4))))\n+fn byte_of(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+\n+fn dig(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n+fn num_tok(Bytes)->Tok:(let ((v (fold $0 0 @dig))) (if (> v 1000000000) TBad (TNum v)))\n+fn name_tok(Bytes)->Tok:(match (bytes_to_str $0) ((_) TBad) ((s) (TName s)))\n+fn tok_of(I Bytes)->Tok:(if (== $0 1) (num_tok $1) (name_tok $1))\n+fn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (tok_of $0 x)))\n+fn close_at(Lx I Bytes)->[Tok]:\n+  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (piece (.1 $0) (.2 $0) $1 $2)))\n+\n+fn lex_step(Lx I Bytes)->Lx:\n+  (case (classify (byte_of $2 $1))\n+    (1 (if (== (.1 $0) 0) (tup (.0 $0) 1 $1) $0))\n+    (2 (if (== (.1 $0) 2) $0 (tup (close_at $0 $1 $2) 2 $1)))\n+    (3 (tup (list_push (close_at $0 $1 $2) (TSym (byte_of $2 $1))) 0 0))\n+    (0 (tup (close_at $0 $1 $2) 0 0))\n+    (_ (tup (list_push (close_at $0 $1 $2) TBad) 0 0)))\n+fn lex(Bytes)->[Tok]:\n+  (let ((r (fold (range 0 (bytes_len $0)) (tup (list_new Tok) 0 0) @lex_step $0)))\n+    (close_at r (bytes_len $0) $0))\n+\n+fn prec(I)->I:(case $0 (43 1) (45 1) (42 2) (47 2) (37 2) (126 3) (94 4) (_ 0))\n+fn is_bin(I)->B:(case $0 ((43 45 42 47 37 94) true) (_ false))\n+fn should_pop(Ops I)->B:\n+  (match $0\n+    (NoOp false)\n+    ((Op o rest) (if (== o 40) false (if (== $1 0) true (| (> (prec o) $1) (& (== (prec o) $1) (!= $1 4)))))))\n+fn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops ex) (should_pop ops $1)))\n+fn pop_neg(I Ops Exs)->St:\n+  (match $2 (NoEx Fail) ((Ex e more) (Run $0 $1 (Ex (ENeg e) more))))\n+fn pop_bin(I I Ops Exs)->St:\n+  (match $3\n+    (NoEx Fail)\n+    ((Ex r more) (match more (NoEx Fail) ((Ex l more2) (Run $0 $2 (Ex (EBin $1 l r) more2)))))))\n+fn pop_one(St)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (pop_neg m rest ex) (pop_bin m c rest ex)))))))\n+fn reduce(St I I)->St ~ $1:\n+  (if (<= $1 0) $0 (if (want_pop $0 $2) (reduce (pop_one $0) (ssub $1 1) $2) $0))\n+fn push_bin(I I St)->St:\n+  (match (reduce $2 $1 (prec $0))\n+    (Fail Fail)\n+    ((Run m ops ex) (Run 0 (Op $0 ops) ex)))\n+fn drop_open(St)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 40) (Run 1 rest ex) Fail))))))\n+fn operator(Tok I St)->St:\n+  (match $0\n+    ((TSym c) (if (== c 41) (drop_open (reduce $2 $1 0)) (if (is_bin c) (push_bin c $1 $2) Fail)))\n+    ((TNum v) Fail)\n+    ((TName s) Fail)\n+    (TBad Fail)))\n+fn operand(Tok Ops Exs)->St:\n+  (match $0\n+    ((TNum v) (Run 1 $1 (Ex (ENum v) $2)))\n+    ((TName s) (Run 1 $1 (Ex (EName s) $2)))\n+    ((TSym c) (if (== c 40) (Run 0 (Op 40 $1) $2) (if (== c 45) (Run 0 (Op 126 $1) $2) Fail)))\n+    (TBad Fail)))\n+fn pstep(St Tok I)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops ex) (if (== m 0) (operand $1 ops ex) (operator $1 $2 $0)))))\n+fn final_expr(I Ops Exs)->O<Expr>:\n+  (if (!= $0 1) none\n+    (match $1\n+      (NoOp (match $2 (NoEx none) ((Ex e more) (match more (NoEx (some e)) ((Ex x r) none)))))\n+      ((Op c r) none))))\n+fn finish(St I)->O<Expr>:\n+  (match (reduce $0 $1 0)\n+    (Fail none)\n+    ((Run m ops ex) (final_expr m ops ex))))\n+fn parse([Tok])->O<Expr>:\n+  (let ((n (list_len $0))) (finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n)))\n+\n+fn opstr(I)->S:(case $0 (43 \"+\") (45 \"-\") (42 \"*\") (47 \"/\") (37 \"%\") (_ \"^\"))\n+fn kind_of(I)->I:(case $0 (43 2) (45 2) (42 3) (47 3) (37 3) (_ 4))\n+fn brk(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\n+fn lbr(I (* S I))->B:(if (== $0 94) (!= (.1 $1) 0) (if (| (== $0 43) (== $0 45)) false (== (.1 $1) 2)))\n+fn rbr(I (* S I))->B:(if (| (== $0 43) (== $0 45)) (== (.1 $1) 2) (| (== (.1 $1) 2) (== (.1 $1) 3)))\n+fn bin_text(I (* S I) (* S I))->S:\n+  (let ((l (brk (lbr $0 $1) (.0 $1))) (r (brk (rbr $0 $2) (.0 $2))))\n+    (if (== $0 94)\n+      (str_concat l (str_concat \"^\" r))\n+      (str_concat l (str_concat \" \" (str_concat (opstr $0) (str_concat \" \" r)))))))\n+fn render(Expr)->(* S I):\n+  (cata $0 (tup \"\" 0)\n+    ((ENum v) (tup (i64_to_str v) 0))\n+    ((EName s) (tup s 0))\n+    ((ENeg a) (tup (str_concat \"-\" (brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n+    ((EBin c a b) (tup (bin_text c a b) (kind_of c)))))\n+\n+fn tidy(S)->(+ S S):\n+  (match (parse (lex (str_to_bytes $0)))\n+    ((_) (err \"not a formula\"))\n+    ((e) (ok (.0 (render e))))))\n+\n+test numbers:(do\n+  (assert (== (@tidy \"1+2\") (ok (+ S S) \"1 + 2\")))\n+  (assert (== (@tidy \"007\") (ok (+ S S) \"7\")))\n+  (assert (== (@tidy \"00\") (ok (+ S S) \"0\")))\n+  (assert (== (@tidy \"0001000000000\") (ok (+ S S) \"1000000000\")))\n+  (assert (== (@tidy \"1000000001\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"12a\") (err (+ S S) \"not a formula\"))))\n+test spacing:(do\n+  (assert (== (@tidy \" a  +\\tb\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \" a + b \") (ok (+ S S) \"a + b\")))\n+  (assert (== (@tidy \"x_1B*y\") (ok (+ S S) \"x_1B * y\"))))\n+test failures:(do\n+  (assert (== (@tidy \"\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a b\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"+a\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a+\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"(a\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a)\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"()\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a^\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a$b\") (err (+ S S) \"not a formula\"))))\n+test precedence:(do\n+  (assert (== (@tidy \"-a^b\") (ok (+ S S) \"-a^b\")))\n+  (assert (== (@tidy \"a^-b^c\") (ok (+ S S) \"a^-b^c\")))\n+  (assert (== (@tidy \"-a^-b\") (ok (+ S S) \"-a^-b\")))\n+  (assert (== (@tidy \"a^-b*c\") (ok (+ S S) \"a^-b * c\")))\n+  (assert (== (@tidy \"-a*b\") (ok (+ S S) \"-a * b\")))\n+  (assert (== (@tidy \"--a\") (ok (+ S S) \"--a\")))\n+  (assert (== (@tidy \"a - -b\") (ok (+ S S) \"a - -b\")))\n+  (assert (== (@tidy \"a*-b\") (ok (+ S S) \"a * -b\")))\n+  (assert (== (@tidy \"a+b*c\") (ok (+ S S) \"a + b * c\")))\n+  (assert (== (@tidy \"a^b^c\") (ok (+ S S) \"a^b^c\")))\n+  (assert (== (@tidy \"a-b-c\") (ok (+ S S) \"a - b - c\")))\n+  (assert (== (@tidy \"a*b/c%d\") (ok (+ S S) \"a * b / c % d\"))))\n+test brackets:(do\n+  (assert (== (@tidy \"(a)\") (ok (+ S S) \"a\")))\n+  (assert (== (@tidy \"((a))\") (ok (+ S S) \"a\")))\n+  (assert (== (@tidy \"(a+b)*c\") (ok (+ S S) \"(a + b) * c\")))\n+  (assert (== (@tidy \"a*(b+c)\") (ok (+ S S) \"a * (b + c)\")))\n+  (assert (== (@tidy \"a-(b-c)\") (ok (+ S S) \"a - (b - c)\")))\n+  (assert (== (@tidy \"a-(b+c)\") (ok (+ S S) \"a - (b + c)\")))\n+  (assert (== (@tidy \"a/(b*c)\") (ok (+ S S) \"a / (b * c)\")))\n+  (assert (== (@tidy \"a*(b*c)\") (ok (+ S S) \"a * (b * c)\")))\n+  (assert (== (@tidy \"(a*b)*c\") (ok (+ S S) \"a * b * c\")))\n+  (assert (== (@tidy \"(a^b)^c\") (ok (+ S S) \"(a^b)^c\")))\n+  (assert (== (@tidy \"(-a)^b\") (ok (+ S S) \"(-a)^b\")))\n+  (assert (== (@tidy \"(a+b)^2\") (ok (+ S S) \"(a + b)^2\")))\n+  (assert (== (@tidy \"a^(b+c)\") (ok (+ S S) \"a^(b + c)\")))\n+  (assert (== (@tidy \"a^(b*c)\") (ok (+ S S) \"a^(b * c)\")))\n+  (assert (== (@tidy \"-(a*b)\") (ok (+ S S) \"-(a * b)\")))\n+  (assert (== (@tidy \"-(a^b)\") (ok (+ S S) \"-a^b\")))\n+  (assert (== (@tidy \"(a^b)*c\") (ok (+ S S) \"a^b * c\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -47 +47 @@\n-    ((Ex r more) (match more (NoEx Fail) ((Ex l more2) (Run $0 $2 (Ex (EBin $1 l r) more2)))))))\n+    ((Ex r more) (match more (NoEx Fail) ((Ex l more2) (Run $0 $2 (Ex (EBin $1 l r) more2))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -51 +51 @@\n-    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (pop_neg m rest ex) (pop_bin m c rest ex)))))))\n+    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (pop_neg m rest ex) (pop_bin m c rest ex))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -61 +61 @@\n-    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 40) (Run 1 rest ex) Fail))))))\n+    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 40) (Run 1 rest ex) Fail)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -67 +67 @@\n-    (TBad Fail)))\n+    (TBad Fail))\n@@ -73 +73 @@\n-    (TBad Fail)))\n+    (TBad Fail))\n@@ -77 +77 @@\n-    ((Run m ops ex) (if (== m 0) (operand $1 ops ex) (operator $1 $2 $0)))))\n+    ((Run m ops ex) (if (== m 0) (operand $1 ops ex) (operator $1 $2 $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 339,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -82 +82 @@\n-      ((Op c r) none))))\n+      ((Op c r) none)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -86 +86 @@\n-    ((Run m ops ex) (final_expr m ops ex))))\n+    ((Run m ops ex) (final_expr m ops ex)))\n@@ -88 +88 @@\n-  (let ((n (list_len $0))) (finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n)))\n+  (let ((n (list_len $0))) (finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -99 +99 @@\n-      (str_concat l (str_concat \" \" (str_concat (opstr $0) (str_concat \" \" r)))))))\n+      (str_concat l (str_concat \" \" (str_concat (opstr $0) (str_concat \" \" r))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -105 +105 @@\n-    ((EBin c a b) (tup (bin_text c a b) (kind_of c)))))\n+    ((EBin c a b) (tup (bin_text c a b) (kind_of c))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 252,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -110 +110 @@\n-    ((e) (ok (.0 (render e))))))\n+    ((e) (ok (.0 (render e)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 251,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -13 +13 @@\n-fn classify(I)->I:(if (is_digit $0) 1 (if (is_letter $0) 2 (if (== $0 32) 0 (if (is_sym $0) 3 4))))\n+fn classify(I)->I:(if (@is_digit $0) 1 (if (@is_letter $0) 2 (if (== $0 32) 0 (if (@is_sym $0) 3 4))))\n@@ -19,2 +19,2 @@\n-fn tok_of(I Bytes)->Tok:(if (== $0 1) (num_tok $1) (name_tok $1))\n-fn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (tok_of $0 x)))\n+fn tok_of(I Bytes)->Tok:(if (== $0 1) (@num_tok $1) (@name_tok $1))\n+fn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (@tok_of $0 x)))\n@@ -22 +22 @@\n-  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (piece (.1 $0) (.2 $0) $1 $2)))\n+  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (@piece (.1 $0) (.2 $0) $1 $2)))\n@@ -25 +25 @@\n-  (case (classify (byte_of $2 $1))\n+  (case (@classify (byte_of $2 $1))\n@@ -27,4 +27,4 @@\n-    (2 (if (== (.1 $0) 2) $0 (tup (close_at $0 $1 $2) 2 $1)))\n-    (3 (tup (list_push (close_at $0 $1 $2) (TSym (byte_of $2 $1))) 0 0))\n-    (0 (tup (close_at $0 $1 $2) 0 0))\n-    (_ (tup (list_push (close_at $0 $1 $2) TBad) 0 0)))\n+    (2 (if (== (.1 $0) 2) $0 (tup (@close_at $0 $1 $2) 2 $1)))\n+    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (byte_of $2 $1))) 0 0))\n+    (0 (tup (@close_at $0 $1 $2) 0 0))\n+    (_ (tup (list_push (@close_at $0 $1 $2) TBad) 0 0)))\n@@ -33 +33 @@\n-    (close_at r (bytes_len $0) $0))\n+    (@close_at r (bytes_len $0) $0))\n@@ -40,2 +40,2 @@\n-    ((Op o rest) (if (== o 40) false (if (== $1 0) true (| (> (prec o) $1) (& (== (prec o) $1) (!= $1 4)))))))\n-fn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops ex) (should_pop ops $1)))\n+    ((Op o rest) (if (== o 40) false (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4)))))))\n+fn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops ex) (@should_pop ops $1)))\n@@ -51 +51 @@\n-    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (pop_neg m rest ex) (pop_bin m c rest ex))))))\n+    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (@pop_neg m rest ex) (@pop_bin m c rest ex))))))\n@@ -53 +53 @@\n-  (if (<= $1 0) $0 (if (want_pop $0 $2) (reduce (pop_one $0) (ssub $1 1) $2) $0))\n+  (if (<= $1 0) $0 (if (@want_pop $0 $2) (@reduce (@pop_one $0) (ssub $1 1) $2) $0))\n@@ -55 +55 @@\n-  (match (reduce $2 $1 (prec $0))\n+  (match (@reduce $2 $1 (@prec $0))\n@@ -64 +64 @@\n-    ((TSym c) (if (== c 41) (drop_open (reduce $2 $1 0)) (if (is_bin c) (push_bin c $1 $2) Fail)))\n+    ((TSym c) (if (== c 41) (@drop_open (@reduce $2 $1 0)) (if (@is_bin c) (@push_bin c $1 $2) Fail)))\n@@ -77 +77 @@\n-    ((Run m ops ex) (if (== m 0) (operand $1 ops ex) (operator $1 $2 $0))))\n+    ((Run m ops ex) (if (== m 0) (@operand $1 ops ex) (@operator $1 $2 $0))))\n@@ -84 +84 @@\n-  (match (reduce $0 $1 0)\n+  (match (@reduce $0 $1 0)\n@@ -86 +86 @@\n-    ((Run m ops ex) (final_expr m ops ex)))\n+    ((Run m ops ex) (@final_expr m ops ex)))\n@@ -88 +88 @@\n-  (let ((n (list_len $0))) (finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n))\n+  (let ((n (list_len $0))) (@finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n))\n@@ -96 +96 @@\n-  (let ((l (brk (lbr $0 $1) (.0 $1))) (r (brk (rbr $0 $2) (.0 $2))))\n+  (let ((l (@brk (@lbr $0 $1) (.0 $1))) (r (@brk (@rbr $0 $2) (.0 $2))))\n@@ -99 +99 @@\n-      (str_concat l (str_concat \" \" (str_concat (opstr $0) (str_concat \" \" r))))))\n+      (str_concat l (str_concat \" \" (str_concat (@opstr $0) (str_concat \" \" r))))))\n@@ -104,2 +104,2 @@\n-    ((ENeg a) (tup (str_concat \"-\" (brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n-    ((EBin c a b) (tup (bin_text c a b) (kind_of c))))\n+    ((ENeg a) (tup (str_concat \"-\" (@brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n+    ((EBin c a b) (tup (@bin_text c a b) (@kind_of c))))\n@@ -108 +108 @@\n-  (match (parse (lex (str_to_bytes $0)))\n+  (match (@parse (@lex (str_to_bytes $0)))\n@@ -110 +110 @@\n-    ((e) (ok (.0 (render e)))))\n+    ((e) (ok (.0 (@render e)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "tidy.bfc",
+    "tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 284,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -25 +25 @@\n-  (case (@classify (byte_of $2 $1))\n+  (case (@classify (@byte_of $2 $1))\n@@ -28 +28 @@\n-    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (byte_of $2 $1))) 0 0))\n+    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (@byte_of $2 $1))) 0 0))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/tmp/bfscratch1/t.bfc",
+    "/tmp/bfscratch1/t.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 297,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,4 +1 @@\n-!bf2 tidy\n-\n-adt Tok = TNum(I) | TName(S) | TSym(I) | TBad\n-adt Expr = ENum(I) | EName(S) | ENeg(Expr) | EBin(I Expr Expr)\n+!bf2 t\n@@ -6,158 +3,2 @@\n-adt Exs = NoEx | Ex(Expr Exs)\n-adt St = Run(I Ops Exs) | Fail\n-type Lx = (* [Tok] I I)\n-\n-fn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\n-fn is_letter(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\n-fn is_sym(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\n-fn classify(I)->I:(if (@is_digit $0) 1 (if (@is_letter $0) 2 (if (== $0 32) 0 (if (@is_sym $0) 3 4))))\n-fn byte_of(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n-\n-fn dig(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n-fn num_tok(Bytes)->Tok:(let ((v (fold $0 0 @dig))) (if (> v 1000000000) TBad (TNum v)))\n-fn name_tok(Bytes)->Tok:(match (bytes_to_str $0) ((_) TBad) ((s) (TName s)))\n-fn tok_of(I Bytes)->Tok:(if (== $0 1) (@num_tok $1) (@name_tok $1))\n-fn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (@tok_of $0 x)))\n-fn close_at(Lx I Bytes)->[Tok]:\n-  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (@piece (.1 $0) (.2 $0) $1 $2)))\n-\n-fn lex_step(Lx I Bytes)->Lx:\n-  (case (@classify (@byte_of $2 $1))\n-    (1 (if (== (.1 $0) 0) (tup (.0 $0) 1 $1) $0))\n-    (2 (if (== (.1 $0) 2) $0 (tup (@close_at $0 $1 $2) 2 $1)))\n-    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (@byte_of $2 $1))) 0 0))\n-    (0 (tup (@close_at $0 $1 $2) 0 0))\n-    (_ (tup (list_push (@close_at $0 $1 $2) TBad) 0 0)))\n-fn lex(Bytes)->[Tok]:\n-  (let ((r (fold (range 0 (bytes_len $0)) (tup (list_new Tok) 0 0) @lex_step $0)))\n-    (@close_at r (bytes_len $0) $0))\n-\n-fn prec(I)->I:(case $0 (43 1) (45 1) (42 2) (47 2) (37 2) (126 3) (94 4) (_ 0))\n-fn is_bin(I)->B:(case $0 ((43 45 42 47 37 94) true) (_ false))\n-fn should_pop(Ops I)->B:\n-  (match $0\n-    (NoOp false)\n-    ((Op o rest) (if (== o 40) false (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4)))))))\n-fn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops ex) (@should_pop ops $1)))\n-fn pop_neg(I Ops Exs)->St:\n-  (match $2 (NoEx Fail) ((Ex e more) (Run $0 $1 (Ex (ENeg e) more))))\n-fn pop_bin(I I Ops Exs)->St:\n-  (match $3\n-    (NoEx Fail)\n-    ((Ex r more) (match more (NoEx Fail) ((Ex l more2) (Run $0 $2 (Ex (EBin $1 l r) more2))))))\n-fn pop_one(St)->St:\n-  (match $0\n-    (Fail Fail)\n-    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 126) (@pop_neg m rest ex) (@pop_bin m c rest ex))))))\n-fn reduce(St I I)->St ~ $1:\n-  (if (<= $1 0) $0 (if (@want_pop $0 $2) (@reduce (@pop_one $0) (ssub $1 1) $2) $0))\n-fn push_bin(I I St)->St:\n-  (match (@reduce $2 $1 (@prec $0))\n-    (Fail Fail)\n-    ((Run m ops ex) (Run 0 (Op $0 ops) ex)))\n-fn drop_open(St)->St:\n-  (match $0\n-    (Fail Fail)\n-    ((Run m ops ex) (match ops (NoOp Fail) ((Op c rest) (if (== c 40) (Run 1 rest ex) Fail)))))\n-fn operator(Tok I St)->St:\n-  (match $0\n-    ((TSym c) (if (== c 41) (@drop_open (@reduce $2 $1 0)) (if (@is_bin c) (@push_bin c $1 $2) Fail)))\n-    ((TNum v) Fail)\n-    ((TName s) Fail)\n-    (TBad Fail))\n-fn operand(Tok Ops Exs)->St:\n-  (match $0\n-    ((TNum v) (Run 1 $1 (Ex (ENum v) $2)))\n-    ((TName s) (Run 1 $1 (Ex (EName s) $2)))\n-    ((TSym c) (if (== c 40) (Run 0 (Op 40 $1) $2) (if (== c 45) (Run 0 (Op 126 $1) $2) Fail)))\n-    (TBad Fail))\n-fn pstep(St Tok I)->St:\n-  (match $0\n-    (Fail Fail)\n-    ((Run m ops ex) (if (== m 0) (@operand $1 ops ex) (@operator $1 $2 $0))))\n-fn final_expr(I Ops Exs)->O<Expr>:\n-  (if (!= $0 1) none\n-    (match $1\n-      (NoOp (match $2 (NoEx none) ((Ex e more) (match more (NoEx (some e)) ((Ex x r) none)))))\n-      ((Op c r) none)))\n-fn finish(St I)->O<Expr>:\n-  (match (@reduce $0 $1 0)\n-    (Fail none)\n-    ((Run m ops ex) (@final_expr m ops ex)))\n-fn parse([Tok])->O<Expr>:\n-  (let ((n (list_len $0))) (@finish (fold $0 (Run 0 NoOp NoEx) @pstep n) n))\n-\n-fn opstr(I)->S:(case $0 (43 \"+\") (45 \"-\") (42 \"*\") (47 \"/\") (37 \"%\") (_ \"^\"))\n-fn kind_of(I)->I:(case $0 (43 2) (45 2) (42 3) (47 3) (37 3) (_ 4))\n-fn brk(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\n-fn lbr(I (* S I))->B:(if (== $0 94) (!= (.1 $1) 0) (if (| (== $0 43) (== $0 45)) false (== (.1 $1) 2)))\n-fn rbr(I (* S I))->B:(if (| (== $0 43) (== $0 45)) (== (.1 $1) 2) (| (== (.1 $1) 2) (== (.1 $1) 3)))\n-fn bin_text(I (* S I) (* S I))->S:\n-  (let ((l (@brk (@lbr $0 $1) (.0 $1))) (r (@brk (@rbr $0 $2) (.0 $2))))\n-    (if (== $0 94)\n-      (str_concat l (str_concat \"^\" r))\n-      (str_concat l (str_concat \" \" (str_concat (@opstr $0) (str_concat \" \" r))))))\n-fn render(Expr)->(* S I):\n-  (cata $0 (tup \"\" 0)\n-    ((ENum v) (tup (i64_to_str v) 0))\n-    ((EName s) (tup s 0))\n-    ((ENeg a) (tup (str_concat \"-\" (@brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n-    ((EBin c a b) (tup (@bin_text c a b) (@kind_of c))))\n-\n-fn tidy(S)->(+ S S):\n-  (match (@parse (@lex (str_to_bytes $0)))\n-    ((_) (err \"not a formula\"))\n-    ((e) (ok (.0 (@render e)))))\n-\n-test numbers:(do\n-  (assert (== (@tidy \"1+2\") (ok (+ S S) \"1 + 2\")))\n-  (assert (== (@tidy \"007\") (ok (+ S S) \"7\")))\n-  (assert (== (@tidy \"00\") (ok (+ S S) \"0\")))\n-  (assert (== (@tidy \"0001000000000\") (ok (+ S S) \"1000000000\")))\n-  (assert (== (@tidy \"1000000001\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"12a\") (err (+ S S) \"not a formula\"))))\n-test spacing:(do\n-  (assert (== (@tidy \" a  +\\tb\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \" a + b \") (ok (+ S S) \"a + b\")))\n-  (assert (== (@tidy \"x_1B*y\") (ok (+ S S) \"x_1B * y\"))))\n-test failures:(do\n-  (assert (== (@tidy \"\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"a b\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"+a\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"a+\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"(a\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"a)\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"()\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"a^\") (err (+ S S) \"not a formula\")))\n-  (assert (== (@tidy \"a$b\") (err (+ S S) \"not a formula\"))))\n-test precedence:(do\n-  (assert (== (@tidy \"-a^b\") (ok (+ S S) \"-a^b\")))\n-  (assert (== (@tidy \"a^-b^c\") (ok (+ S S) \"a^-b^c\")))\n-  (assert (== (@tidy \"-a^-b\") (ok (+ S S) \"-a^-b\")))\n-  (assert (== (@tidy \"a^-b*c\") (ok (+ S S) \"a^-b * c\")))\n-  (assert (== (@tidy \"-a*b\") (ok (+ S S) \"-a * b\")))\n-  (assert (== (@tidy \"--a\") (ok (+ S S) \"--a\")))\n-  (assert (== (@tidy \"a - -b\") (ok (+ S S) \"a - -b\")))\n-  (assert (== (@tidy \"a*-b\") (ok (+ S S) \"a * -b\")))\n-  (assert (== (@tidy \"a+b*c\") (ok (+ S S) \"a + b * c\")))\n-  (assert (== (@tidy \"a^b^c\") (ok (+ S S) \"a^b^c\")))\n-  (assert (== (@tidy \"a-b-c\") (ok (+ S S) \"a - b - c\")))\n-  (assert (== (@tidy \"a*b/c%d\") (ok (+ S S) \"a * b / c % d\"))))\n-test brackets:(do\n-  (assert (== (@tidy \"(a)\") (ok (+ S S) \"a\")))\n-  (assert (== (@tidy \"((a))\") (ok (+ S S) \"a\")))\n-  (assert (== (@tidy \"(a+b)*c\") (ok (+ S S) \"(a + b) * c\")))\n-  (assert (== (@tidy \"a*(b+c)\") (ok (+ S S) \"a * (b + c)\")))\n-  (assert (== (@tidy \"a-(b-c)\") (ok (+ S S) \"a - (b - c)\")))\n-  (assert (== (@tidy \"a-(b+c)\") (ok (+ S S) \"a - (b + c)\")))\n-  (assert (== (@tidy \"a/(b*c)\") (ok (+ S S) \"a / (b * c)\")))\n-  (assert (== (@tidy \"a*(b*c)\") (ok (+ S S) \"a * (b * c)\")))\n-  (assert (== (@tidy \"(a*b)*c\") (ok (+ S S) \"a * b * c\")))\n-  (assert (== (@tidy \"(a^b)^c\") (ok (+ S S) \"(a^b)^c\")))\n-  (assert (== (@tidy \"(-a)^b\") (ok (+ S S) \"(-a)^b\")))\n-  (assert (== (@tidy \"(a+b)^2\") (ok (+ S S) \"(a + b)^2\")))\n-  (assert (== (@tidy \"a^(b+c)\") (ok (+ S S) \"a^(b + c)\")))\n-  (assert (== (@tidy \"a^(b*c)\") (ok (+ S S) \"a^(b * c)\")))\n-  (assert (== (@tidy \"-(a*b)\") (ok (+ S S) \"-(a * b)\")))\n-  (assert (== (@tidy \"-(a^b)\") (ok (+ S S) \"-a^b\")))\n-  (assert (== (@tidy \"(a^b)*c\") (ok (+ S S) \"a^b * c\"))))\n+fn f(Ops)->B:(match $0 (NoOp false) ((Op o rest) true))\n+test a:(assert (f NoOp))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/tmp/bfscratch1/t.bfc",
+    "/tmp/bfscratch1/t.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 297,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -2,3 +2,6 @@\n-adt Ops = NoOp | Op(I Ops)\n-fn f(Ops)->B:(match $0 (NoOp false) ((Op o rest) true))\n-test a:(assert (f NoOp))\n+adt Pending = NoPend | Pend(I Pending)\n+adt Vals = NoVal | Val(I Vals)\n+fn f(Pending)->B:(match $0 (NoPend false) ((Pend o rest) true))\n+fn g(Vals)->B:(match $0 (NoVal false) ((Val o rest) true))\n+test a:(assert (f NoPend))\n+test b:(assert (g NoVal))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/tmp/bfscratch1/t.bfc",
+    "/tmp/bfscratch1/t.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 297,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -3 +3,2 @@\n-adt Vals = NoVal | Val(I Vals)\n+adt Items = NoItem | Item(I Items)\n+adt Opnd = NoOpnd | Opnd1(I Opnd)\n@@ -5 +6,2 @@\n-fn g(Vals)->B:(match $0 (NoVal false) ((Val o rest) true))\n+fn g(Items)->B:(match $0 (NoItem false) ((Item o rest) true))\n+fn h(Opnd)->B:(match $0 (NoOpnd false) ((Opnd1 o rest) true))\n@@ -7 +9,2 @@\n-test b:(assert (g NoVal))\n+test b:(assert (g NoItem))\n+test c:(assert (h NoOpnd))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/tmp/bfscratch1/t.bfc",
+    "/tmp/bfscratch1/t.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 297,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -2 +1,0 @@\n-adt Pending = NoPend | Pend(I Pending)\n@@ -4,2 +2,0 @@\n-adt Opnd = NoOpnd | Opnd1(I Opnd)\n-fn f(Pending)->B:(match $0 (NoPend false) ((Pend o rest) true))\n@@ -7,2 +3,0 @@\n-fn h(Opnd)->B:(match $0 (NoOpnd false) ((Opnd1 o rest) true))\n-test a:(assert (f NoPend))\n@@ -10 +4,0 @@\n-test c:(assert (h NoOpnd))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bfc",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 417,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -1,4 +1,170 @@\n-!bf2 t\n-adt Items = NoItem | Item(I Items)\n-fn g(Items)->B:(match $0 (NoItem false) ((Item o rest) true))\n-test b:(assert (g NoItem))\n+!bf2 tidy\n+\n+adt Tok = TNum(I) | TName(S) | TSym(I) | TBad\n+adt Expr = ENum(I) | EName(S) | ENeg(Expr) | EBin(I Expr Expr)\n+adt St = Run(I [I] [Expr]) | Fail\n+type Lx = (* [Tok] I I)\n+\n+fn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn is_letter(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\n+fn is_sym(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\n+fn classify(I)->I:(if (@is_digit $0) 1 (if (@is_letter $0) 2 (if (== $0 32) 0 (if (@is_sym $0) 3 4))))\n+fn byte_of(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+\n+fn dig(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n+fn num_tok(Bytes)->Tok:(let ((v (fold $0 0 @dig))) (if (> v 1000000000) TBad (TNum v)))\n+fn name_tok(Bytes)->Tok:(match (bytes_to_str $0) ((_) TBad) ((s) (TName s)))\n+fn tok_of(I Bytes)->Tok:(if (== $0 1) (@num_tok $1) (@name_tok $1))\n+fn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (@tok_of $0 x)))\n+fn close_at(Lx I Bytes)->[Tok]:\n+  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (@piece (.1 $0) (.2 $0) $1 $2)))\n+\n+fn lex_step(Lx I Bytes)->Lx:\n+  (case (@classify (@byte_of $2 $1))\n+    (1 (if (== (.1 $0) 0) (tup (.0 $0) 1 $1) $0))\n+    (2 (if (== (.1 $0) 2) $0 (tup (@close_at $0 $1 $2) 2 $1)))\n+    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (@byte_of $2 $1))) 0 0))\n+    (0 (tup (@close_at $0 $1 $2) 0 0))\n+    (_ (tup (list_push (@close_at $0 $1 $2) TBad) 0 0)))\n+fn lex(Bytes)->[Tok]:\n+  (let ((r (fold (range 0 (bytes_len $0)) (tup (list_new Tok) 0 0) @lex_step $0)))\n+    (@close_at r (bytes_len $0) $0))\n+\n+fn last_i([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\n+fn keep_i([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn drop_i([I])->[I]:(fold (range 0 (ssub (list_len $0) 1)) (list_new I) @keep_i $0)\n+fn last_e([Expr])->Expr:(get_or $0 (ssub (list_len $0) 1) (ENum 0))\n+fn second_e([Expr])->Expr:(get_or $0 (ssub (list_len $0) 2) (ENum 0))\n+fn keep_e([Expr] I [Expr])->[Expr]:(list_push $0 (get_or $2 $1 (ENum 0)))\n+fn drop_e([Expr])->[Expr]:(fold (range 0 (ssub (list_len $0) 1)) (list_new Expr) @keep_e $0)\n+\n+fn prec(I)->I:(case $0 (43 1) (45 1) (42 2) (47 2) (37 2) (126 3) (94 4) (_ 0))\n+fn is_bin(I)->B:(case $0 ((43 45 42 47 37 94) true) (_ false))\n+fn should_pop([I] I)->B:\n+  (if (== (list_len $0) 0) false\n+    (let ((o (@last_i $0)))\n+      (if (== o 40) false\n+        (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4))))))))\n+fn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops vals) (@should_pop ops $1)))\n+fn pop_neg(I [I] [Expr])->St:\n+  (if (== (list_len $2) 0) Fail (Run $0 $1 (list_push (@drop_e $2) (ENeg (@last_e $2)))))\n+fn pop_bin(I I [I] [Expr])->St:\n+  (if (< (list_len $3) 2) Fail\n+    (Run $0 $2 (list_push (@drop_e (@drop_e $3)) (EBin $1 (@second_e $3) (@last_e $3)))))\n+fn pop_one(St)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops vals)\n+      (if (== (list_len ops) 0) Fail\n+        (if (== (@last_i ops) 126)\n+          (@pop_neg m (@drop_i ops) vals)\n+          (@pop_bin m (@last_i ops) (@drop_i ops) vals))))))\n+fn reduce(St I I)->St ~ $1:\n+  (if (<= $1 0) $0 (if (@want_pop $0 $2) (@reduce (@pop_one $0) (ssub $1 1) $2) $0))\n+fn push_bin(I I St)->St:\n+  (match (@reduce $2 $1 (@prec $0))\n+    (Fail Fail)\n+    ((Run m ops vals) (Run 0 (list_push ops $0) vals)))\n+fn drop_open(St)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops vals) (if (& (> (list_len ops) 0) (== (@last_i ops) 40)) (Run 1 (@drop_i ops) vals) Fail)))\n+fn operator(Tok I St)->St:\n+  (match $0\n+    ((TSym c) (if (== c 41) (@drop_open (@reduce $2 $1 0)) (if (@is_bin c) (@push_bin c $1 $2) Fail)))\n+    ((TNum v) Fail)\n+    ((TName s) Fail)\n+    (TBad Fail))\n+fn operand(Tok [I] [Expr])->St:\n+  (match $0\n+    ((TNum v) (Run 1 $1 (list_push $2 (ENum v))))\n+    ((TName s) (Run 1 $1 (list_push $2 (EName s))))\n+    ((TSym c) (if (== c 40) (Run 0 (list_push $1 40) $2) (if (== c 45) (Run 0 (list_push $1 126) $2) Fail)))\n+    (TBad Fail))\n+fn pstep(St Tok I)->St:\n+  (match $0\n+    (Fail Fail)\n+    ((Run m ops vals) (if (== m 0) (@operand $1 ops vals) (@operator $1 $2 $0))))\n+fn final_expr(I [I] [Expr])->O<Expr>:\n+  (if (& (== $0 1) (& (== (list_len $1) 0) (== (list_len $2) 1))) (some (@last_e $2)) none)\n+fn finish(St I)->O<Expr>:\n+  (match (@reduce $0 $1 0)\n+    (Fail none)\n+    ((Run m ops vals) (@final_expr m ops vals)))\n+fn parse([Tok])->O<Expr>:\n+  (let ((n (list_len $0))) (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep n) n))\n+\n+fn opstr(I)->S:(case $0 (43 \"+\") (45 \"-\") (42 \"*\") (47 \"/\") (37 \"%\") (_ \"^\"))\n+fn kind_of(I)->I:(case $0 (43 2) (45 2) (42 3) (47 3) (37 3) (_ 4))\n+fn brk(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\n+fn lbr(I (* S I))->B:(if (== $0 94) (!= (.1 $1) 0) (if (| (== $0 43) (== $0 45)) false (== (.1 $1) 2)))\n+fn rbr(I (* S I))->B:(if (| (== $0 43) (== $0 45)) (== (.1 $1) 2) (| (== (.1 $1) 2) (== (.1 $1) 3)))\n+fn bin_text(I (* S I) (* S I))->S:\n+  (let ((l (@brk (@lbr $0 $1) (.0 $1))) (r (@brk (@rbr $0 $2) (.0 $2))))\n+    (if (== $0 94)\n+      (str_concat l (str_concat \"^\" r))\n+      (str_concat l (str_concat \" \" (str_concat (@opstr $0) (str_concat \" \" r))))))\n+fn render(Expr)->(* S I):\n+  (cata $0 (tup \"\" 0)\n+    ((ENum v) (tup (i64_to_str v) 0))\n+    ((EName s) (tup s 0))\n+    ((ENeg a) (tup (str_concat \"-\" (@brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n+    ((EBin c a b) (tup (@bin_text c a b) (@kind_of c))))\n+\n+fn tidy(S)->(+ S S):\n+  (match (@parse (@lex (str_to_bytes $0)))\n+    ((_) (err \"not a formula\"))\n+    ((e) (ok (.0 (@render e)))))\n+\n+test numbers:(do\n+  (assert (== (@tidy \"1+2\") (ok (+ S S) \"1 + 2\")))\n+  (assert (== (@tidy \"007\") (ok (+ S S) \"7\")))\n+  (assert (== (@tidy \"00\") (ok (+ S S) \"0\")))\n+  (assert (== (@tidy \"0001000000000\") (ok (+ S S) \"1000000000\")))\n+  (assert (== (@tidy \"1000000001\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"12a\") (err (+ S S) \"not a formula\"))))\n+test spacing:(do\n+  (assert (== (@tidy \" a  +\\tb\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \" a + b \") (ok (+ S S) \"a + b\")))\n+  (assert (== (@tidy \"x_1B*y\") (ok (+ S S) \"x_1B * y\"))))\n+test failures:(do\n+  (assert (== (@tidy \"\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a b\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"+a\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a+\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"(a\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a)\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"()\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a^\") (err (+ S S) \"not a formula\")))\n+  (assert (== (@tidy \"a$b\") (err (+ S S) \"not a formula\"))))\n+test precedence:(do\n+  (assert (== (@tidy \"-a^b\") (ok (+ S S) \"-a^b\")))\n+  (assert (== (@tidy \"a^-b^c\") (ok (+ S S) \"a^-b^c\")))\n+  (assert (== (@tidy \"-a^-b\") (ok (+ S S) \"-a^-b\")))\n+  (assert (== (@tidy \"a^-b*c\") (ok (+ S S) \"a^-b * c\")))\n+  (assert (== (@tidy \"-a*b\") (ok (+ S S) \"-a * b\")))\n+  (assert (== (@tidy \"--a\") (ok (+ S S) \"--a\")))\n+  (assert (== (@tidy \"a - -b\") (ok (+ S S) \"a - -b\")))\n+  (assert (== (@tidy \"a*-b\") (ok (+ S S) \"a * -b\")))\n+  (assert (== (@tidy \"a+b*c\") (ok (+ S S) \"a + b * c\")))\n+  (assert (== (@tidy \"a^b^c\") (ok (+ S S) \"a^b^c\")))\n+  (assert (== (@tidy \"a-b-c\") (ok (+ S S) \"a - b - c\")))\n+  (assert (== (@tidy \"a*b/c%d\") (ok (+ S S) \"a * b / c % d\"))))\n+test brackets:(do\n+  (assert (== (@tidy \"(a)\") (ok (+ S S) \"a\")))\n+  (assert (== (@tidy \"((a))\") (ok (+ S S) \"a\")))\n+  (assert (== (@tidy \"(a+b)*c\") (ok (+ S S) \"(a + b) * c\")))\n+  (assert (== (@tidy \"a*(b+c)\") (ok (+ S S) \"a * (b + c)\")))\n+  (assert (== (@tidy \"a-(b-c)\") (ok (+ S S) \"a - (b - c)\")))\n+  (assert (== (@tidy \"a-(b+c)\") (ok (+ S S) \"a - (b + c)\")))\n+  (assert (== (@tidy \"a/(b*c)\") (ok (+ S S) \"a / (b * c)\")))\n+  (assert (== (@tidy \"a*(b*c)\") (ok (+ S S) \"a * (b * c)\")))\n+  (assert (== (@tidy \"(a*b)*c\") (ok (+ S S) \"a * b * c\")))\n+  (assert (== (@tidy \"(a^b)^c\") (ok (+ S S) \"(a^b)^c\")))\n+  (assert (== (@tidy \"(-a)^b\") (ok (+ S S) \"(-a)^b\")))\n+  (assert (== (@tidy \"(a+b)^2\") (ok (+ S S) \"(a + b)^2\")))\n+  (assert (== (@tidy \"a^(b+c)\") (ok (+ S S) \"a^(b + c)\")))\n+  (assert (== (@tidy \"a^(b*c)\") (ok (+ S S) \"a^(b * c)\")))\n+  (assert (== (@tidy \"-(a*b)\") (ok (+ S S) \"-(a * b)\")))\n+  (assert (== (@tidy \"-(a^b)\") (ok (+ S S) \"-a^b\")))\n+  (assert (== (@tidy \"(a^b)*c\") (ok (+ S S) \"a^b * c\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bfc",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.05,
+   "bytes": 533,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -47 +47 @@\n-        (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4))))))))\n+        (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bfc",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.51,
+   "bytes": 3038,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 8
+   },
+   "file": "--- \n+++ \n@@ -61 +61 @@\n-          (@pop_bin m (@last_i ops) (@drop_i ops) vals))))))\n+          (@pop_bin m (@last_i ops) (@drop_i ops) vals)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bfc",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 531,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -62,4 +62,5 @@\n-fn reduce(St I I)->St ~ $1:\n-  (if (<= $1 0) $0 (if (@want_pop $0 $2) (@reduce (@pop_one $0) (ssub $1 1) $2) $0))\n-fn push_bin(I I St)->St:\n-  (match (@reduce $2 $1 (@prec $0))\n+fn ops_len(St)->I:(match $0 (Fail 0) ((Run m ops vals) (list_len ops)))\n+fn reduce_step(St I I)->St:(if (@want_pop $0 $2) (@pop_one $0) $0)\n+fn reduce(St I)->St:(fold (range 0 (@ops_len $0)) $0 @reduce_step $1)\n+fn push_bin(I St)->St:\n+  (match (@reduce $1 (@prec $0))\n@@ -72 +73 @@\n-fn operator(Tok I St)->St:\n+fn operator(Tok St)->St:\n@@ -74 +75 @@\n-    ((TSym c) (if (== c 41) (@drop_open (@reduce $2 $1 0)) (if (@is_bin c) (@push_bin c $1 $2) Fail)))\n+    ((TSym c) (if (== c 41) (@drop_open (@reduce $1 0)) (if (@is_bin c) (@push_bin c $1) Fail)))\n@@ -84 +85 @@\n-fn pstep(St Tok I)->St:\n+fn pstep(St Tok)->St:\n@@ -87 +88 @@\n-    ((Run m ops vals) (if (== m 0) (@operand $1 ops vals) (@operator $1 $2 $0))))\n+    ((Run m ops vals) (if (== m 0) (@operand $1 ops vals) (@operator $1 $0))))\n@@ -90,2 +91,2 @@\n-fn finish(St I)->O<Expr>:\n-  (match (@reduce $0 $1 0)\n+fn finish(St)->O<Expr>:\n+  (match (@reduce $0 0)\n@@ -95 +96 @@\n-  (let ((n (list_len $0))) (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep n) n))\n+  (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bfc",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.37,
+   "bytes": 14657,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -96 +96 @@\n-  (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep)))\n+  (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpa5qr1g08/work/tidy.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1116,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 tidy\n\nadt Tok = TNum(I) | TName(S) | TSym(I) | TBad\nadt Expr = ENum(I) | EName(S) | ENeg(Expr) | EBin(I Expr Expr)\nadt St = Run(I [I] [Expr]) | Fail\ntype Lx = (* [Tok] I I)\n\nfn is_digit(I)->B:(& (>= $0 48) (<= $0 57))\nfn is_letter(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\nfn is_sym(I)->B:(case $0 ((43 45 42 47 37 94 40 41) true) (_ false))\nfn classify(I)->I:(if (@is_digit $0) 1 (if (@is_letter $0) 2 (if (== $0 32) 0 (if (@is_sym $0) 3 4))))\nfn byte_of(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n\nfn dig(I I)->I:(sadd (smul $0 10) (ssub $1 48))\nfn num_tok(Bytes)->Tok:(let ((v (fold $0 0 @dig))) (if (> v 1000000000) TBad (TNum v)))\nfn name_tok(Bytes)->Tok:(match (bytes_to_str $0) ((_) TBad) ((s) (TName s)))\nfn tok_of(I Bytes)->Tok:(if (== $0 1) (@num_tok $1) (@name_tok $1))\nfn piece(I I I Bytes)->Tok:(match (bytes_slice $3 $1 $2) ((_) TBad) ((x) (@tok_of $0 x)))\nfn close_at(Lx I Bytes)->[Tok]:\n  (if (== (.1 $0) 0) (.0 $0) (list_push (.0 $0) (@piece (.1 $0) (.2 $0) $1 $2)))\n\nfn lex_step(Lx I Bytes)->Lx:\n  (case (@classify (@byte_of $2 $1))\n    (1 (if (== (.1 $0) 0) (tup (.0 $0) 1 $1) $0))\n    (2 (if (== (.1 $0) 2) $0 (tup (@close_at $0 $1 $2) 2 $1)))\n    (3 (tup (list_push (@close_at $0 $1 $2) (TSym (@byte_of $2 $1))) 0 0))\n    (0 (tup (@close_at $0 $1 $2) 0 0))\n    (_ (tup (list_push (@close_at $0 $1 $2) TBad) 0 0)))\nfn lex(Bytes)->[Tok]:\n  (let ((r (fold (range 0 (bytes_len $0)) (tup (list_new Tok) 0 0) @lex_step $0)))\n    (@close_at r (bytes_len $0) $0))\n\nfn last_i([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn keep_i([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn drop_i([I])->[I]:(fold (range 0 (ssub (list_len $0) 1)) (list_new I) @keep_i $0)\nfn last_e([Expr])->Expr:(get_or $0 (ssub (list_len $0) 1) (ENum 0))\nfn second_e([Expr])->Expr:(get_or $0 (ssub (list_len $0) 2) (ENum 0))\nfn keep_e([Expr] I [Expr])->[Expr]:(list_push $0 (get_or $2 $1 (ENum 0)))\nfn drop_e([Expr])->[Expr]:(fold (range 0 (ssub (list_len $0) 1)) (list_new Expr) @keep_e $0)\n\nfn prec(I)->I:(case $0 (43 1) (45 1) (42 2) (47 2) (37 2) (126 3) (94 4) (_ 0))\nfn is_bin(I)->B:(case $0 ((43 45 42 47 37 94) true) (_ false))\nfn should_pop([I] I)->B:\n  (if (== (list_len $0) 0) false\n    (let ((o (@last_i $0)))\n      (if (== o 40) false\n        (if (== $1 0) true (| (> (@prec o) $1) (& (== (@prec o) $1) (!= $1 4)))))))\nfn want_pop(St I)->B:(match $0 (Fail false) ((Run m ops vals) (@should_pop ops $1)))\nfn pop_neg(I [I] [Expr])->St:\n  (if (== (list_len $2) 0) Fail (Run $0 $1 (list_push (@drop_e $2) (ENeg (@last_e $2)))))\nfn pop_bin(I I [I] [Expr])->St:\n  (if (< (list_len $3) 2) Fail\n    (Run $0 $2 (list_push (@drop_e (@drop_e $3)) (EBin $1 (@second_e $3) (@last_e $3)))))\nfn pop_one(St)->St:\n  (match $0\n    (Fail Fail)\n    ((Run m ops vals)\n      (if (== (list_len ops) 0) Fail\n        (if (== (@last_i ops) 126)\n          (@pop_neg m (@drop_i ops) vals)\n          (@pop_bin m (@last_i ops) (@drop_i ops) vals)))))\nfn ops_len(St)->I:(match $0 (Fail 0) ((Run m ops vals) (list_len ops)))\nfn reduce_step(St I I)->St:(if (@want_pop $0 $2) (@pop_one $0) $0)\nfn reduce(St I)->St:(fold (range 0 (@ops_len $0)) $0 @reduce_step $1)\nfn push_bin(I St)->St:\n  (match (@reduce $1 (@prec $0))\n    (Fail Fail)\n    ((Run m ops vals) (Run 0 (list_push ops $0) vals)))\nfn drop_open(St)->St:\n  (match $0\n    (Fail Fail)\n    ((Run m ops vals) (if (& (> (list_len ops) 0) (== (@last_i ops) 40)) (Run 1 (@drop_i ops) vals) Fail)))\nfn operator(Tok St)->St:\n  (match $0\n    ((TSym c) (if (== c 41) (@drop_open (@reduce $1 0)) (if (@is_bin c) (@push_bin c $1) Fail)))\n    ((TNum v) Fail)\n    ((TName s) Fail)\n    (TBad Fail))\nfn operand(Tok [I] [Expr])->St:\n  (match $0\n    ((TNum v) (Run 1 $1 (list_push $2 (ENum v))))\n    ((TName s) (Run 1 $1 (list_push $2 (EName s))))\n    ((TSym c) (if (== c 40) (Run 0 (list_push $1 40) $2) (if (== c 45) (Run 0 (list_push $1 126) $2) Fail)))\n    (TBad Fail))\nfn pstep(St Tok)->St:\n  (match $0\n    (Fail Fail)\n    ((Run m ops vals) (if (== m 0) (@operand $1 ops vals) (@operator $1 $0))))\nfn final_expr(I [I] [Expr])->O<Expr>:\n  (if (& (== $0 1) (& (== (list_len $1) 0) (== (list_len $2) 1))) (some (@last_e $2)) none)\nfn finish(St)->O<Expr>:\n  (match (@reduce $0 0)\n    (Fail none)\n    ((Run m ops vals) (@final_expr m ops vals)))\nfn parse([Tok])->O<Expr>:\n  (@finish (fold $0 (Run 0 (list_new I) (list_new Expr)) @pstep))\n\nfn opstr(I)->S:(case $0 (43 \"+\") (45 \"-\") (42 \"*\") (47 \"/\") (37 \"%\") (_ \"^\"))\nfn kind_of(I)->I:(case $0 (43 2) (45 2) (42 3) (47 3) (37 3) (_ 4))\nfn brk(B S)->S:(if $0 (str_concat \"(\" (str_concat $1 \")\")) $1)\nfn lbr(I (* S I))->B:(if (== $0 94) (!= (.1 $1) 0) (if (| (== $0 43) (== $0 45)) false (== (.1 $1) 2)))\nfn rbr(I (* S I))->B:(if (| (== $0 43) (== $0 45)) (== (.1 $1) 2) (| (== (.1 $1) 2) (== (.1 $1) 3)))\nfn bin_text(I (* S I) (* S I))->S:\n  (let ((l (@brk (@lbr $0 $1) (.0 $1))) (r (@brk (@rbr $0 $2) (.0 $2))))\n    (if (== $0 94)\n      (str_concat l (str_concat \"^\" r))\n      (str_concat l (str_concat \" \" (str_concat (@opstr $0) (str_concat \" \" r))))))\nfn render(Expr)->(* S I):\n  (cata $0 (tup \"\" 0)\n    ((ENum v) (tup (i64_to_str v) 0))\n    ((EName s) (tup s 0))\n    ((ENeg a) (tup (str_concat \"-\" (@brk (| (== (.1 a) 2) (== (.1 a) 3)) (.0 a))) 1))\n    ((EBin c a b) (tup (@bin_text c a b) (@kind_of c))))\n\nfn tidy(S)->(+ S S):\n  (match (@parse (@lex (str_to_bytes $0)))\n    ((_) (err \"not a formula\"))\n    ((e) (ok (.0 (@render e)))))\n\ntest numbers:(do\n  (assert (== (@tidy \"1+2\") (ok (+ S S) \"1 + 2\")))\n  (assert (== (@tidy \"007\") (ok (+ S S) \"7\")))\n  (assert (== (@tidy \"00\") (ok (+ S S) \"0\")))\n  (assert (== (@tidy \"0001000000000\") (ok (+ S S) \"1000000000\")))\n  (assert (== (@tidy \"1000000001\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"12a\") (err (+ S S) \"not a formula\"))))\ntest spacing:(do\n  (assert (== (@tidy \" a  +\\tb\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \" a + b \") (ok (+ S S) \"a + b\")))\n  (assert (== (@tidy \"x_1B*y\") (ok (+ S S) \"x_1B * y\"))))\ntest failures:(do\n  (assert (== (@tidy \"\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"a b\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"+a\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"a+\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"(a\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"a)\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"()\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"a^\") (err (+ S S) \"not a formula\")))\n  (assert (== (@tidy \"a$b\") (err (+ S S) \"not a formula\"))))\ntest precedence:(do\n  (assert (== (@tidy \"-a^b\") (ok (+ S S) \"-a^b\")))\n  (assert (== (@tidy \"a^-b^c\") (ok (+ S S) \"a^-b^c\")))\n  (assert (== (@tidy \"-a^-b\") (ok (+ S S) \"-a^-b\")))\n  (assert (== (@tidy \"a^-b*c\") (ok (+ S S) \"a^-b * c\")))\n  (assert (== (@tidy \"-a*b\") (ok (+ S S) \"-a * b\")))\n  (assert (== (@tidy \"--a\") (ok (+ S S) \"--a\")))\n  (assert (== (@tidy \"a - -b\") (ok (+ S S) \"a - -b\")))\n  (assert (== (@tidy \"a*-b\") (ok (+ S S) \"a * -b\")))\n  (assert (== (@tidy \"a+b*c\") (ok (+ S S) \"a + b * c\")))\n  (assert (== (@tidy \"a^b^c\") (ok (+ S S) \"a^b^c\")))\n  (assert (== (@tidy \"a-b-c\") (ok (+ S S) \"a - b - c\")))\n  (assert (== (@tidy \"a*b/c%d\") (ok (+ S S) \"a * b / c % d\"))))\ntest brackets:(do\n  (assert (== (@tidy \"(a)\") (ok (+ S S) \"a\")))\n  (assert (== (@tidy \"((a))\") (ok (+ S S) \"a\")))\n  (assert (== (@tidy \"(a+b)*c\") (ok (+ S S) \"(a + b) * c\")))\n  (assert (== (@tidy \"a*(b+c)\") (ok (+ S S) \"a * (b + c)\")))\n  (assert (== (@tidy \"a-(b-c)\") (ok (+ S S) \"a - (b - c)\")))\n  (assert (== (@tidy \"a-(b+c)\") (ok (+ S S) \"a - (b + c)\")))\n  (assert (== (@tidy \"a/(b*c)\") (ok (+ S S) \"a / (b * c)\")))\n  (assert (== (@tidy \"a*(b*c)\") (ok (+ S S) \"a * (b * c)\")))\n  (assert (== (@tidy \"(a*b)*c\") (ok (+ S S) \"a * b * c\")))\n  (assert (== (@tidy \"(a^b)^c\") (ok (+ S S) \"(a^b)^c\")))\n  (assert (== (@tidy \"(-a)^b\") (ok (+ S S) \"(-a)^b\")))\n  (assert (== (@tidy \"(a+b)^2\") (ok (+ S S) \"(a + b)^2\")))\n  (assert (== (@tidy \"a^(b+c)\") (ok (+ S S) \"a^(b + c)\")))\n  (assert (== (@tidy \"a^(b*c)\") (ok (+ S S) \"a^(b * c)\")))\n  (assert (== (@tidy \"-(a*b)\") (ok (+ S S) \"-(a * b)\")))\n  (assert (== (@tidy \"-(a^b)\") (ok (+ S S) \"-a^b\")))\n  (assert (== (@tidy \"(a^b)*c\") (ok (+ S S) \"a^b * c\"))))\n"
+}

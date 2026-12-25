@@ -1,0 +1,65 @@
+{
+ "task": "shift.uncovered",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 9,
+ "cost_usd": 0.018303950000000006,
+ "seconds": 81,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 114455,
+  "cache_write": 39492,
+  "output": 18520,
+  "thinking": 14436
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 258,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,79 @@\n+!bf2 uncovered\n+\n+fn shift_ok((* S I I))->B:(& (!= (.0 $0) \"\") (& (>= (.1 $0) 0) (& (> (.2 $0) (.1 $0)) (<= (ssub (.2 $0) (.1 $0)) 1440))))\n+fn shifts_ok(B (* S I I))->B:(& $0 (@shift_ok $1))\n+fn input_ok([(* S I I)] I I I)->B:(& (fold $0 true @shifts_ok) (& (>= $1 0) (& (> $2 $1) (>= $3 1))))\n+\n+fn add_point([I] (* S I I) I I)->[I]:(list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\n+fn insert_int_step((* [I] B) I I)->(* [I] B):\n+  (if (& (! (.1 $0)) (< $2 $1))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert_int([I] I)->[I]:\n+  (let ((r (fold $0 (tup (list_new I) false) @insert_int_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn sort_ints([I])->[I]:(fold $0 (list_new I) @insert_int)\n+; The window edges and every shift edge clipped into it: the coverage is constant between two of them.\n+fn points([(* S I I)] I I)->[I]:(sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))\n+\n+fn cover_step({S I} (* S I I) I)->{S I}:\n+  (if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) 1) $0)\n+fn cover([(* S I I)] I)->I:(map_len (fold $0 (map_new S I) @cover_step $1))\n+fn missing_at([(* S I I)] I I)->I:\n+  (let ((m (ssub $2 (@cover $0 $1)))) (if (> m 0) m 0))\n+\n+; $0 is the index of the segment, $1 the points, $2 the shifts, $3 needed.\n+fn segment(I [I] [(* S I I)] I)->(* I I I):\n+  (let ((a (get_or $1 $0 0)) (b (get_or $1 (sadd $0 1) 0)))\n+    (tup a b (if (< a b) (@missing_at $2 a $3) 0)))\n+fn gaps([(* S I I)] I I I)->[(* I I I)]:\n+  (let ((p (@points $0 $1 $2)))\n+    (map (range 0 (ssub (list_len p) 1)) @segment p $0 $3))\n+\n+fn has_gap((* I I I))->B:(> (.2 $0) 0)\n+fn slice_step(['0] I ['0])->['0]:(match (list_get $2 $1) ((_) $0) ((x) (list_push $0 x)))\n+fn slice_list(['0] I I)->['0]:(fold (range $1 $2) (list_new '0) @slice_step $0)\n+; Joins a segment to the one before it when they touch and miss the same number.\n+fn join_gap([(* I I I)] (* I I I))->[(* I I I)]:\n+  (let ((n (list_len $0)) (last (get_or $0 (ssub (list_len $0) 1) (tup 0 0 0))))\n+    (if (& (> n 0) (& (== (.1 last) (.0 $1)) (== (.2 last) (.2 $1))))\n+      (list_push (slice_list $0 0 (ssub n 1)) (tup (.0 last) (.1 $1) (.2 $1)))\n+      (list_push $0 $1)))\n+\n+fn merged([(* S I I)] I I I)->[(* I I I)]:\n+  (fold (filter (@gaps $0 $1 $2 $3) @has_gap) (list_new (* I I I)) @join_gap)\n+\n+fn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n+  (if (@input_ok $0 $1 $2 $3)\n+    (ok (@merged $0 $1 $2 $3))\n+    (err \"invalid input\"))\n+\n+test no_shifts:(assert (== (@uncovered (list_new (* S I I)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\n+test two_people:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 5) (tup \"b\" 3 8)) 0 10 2)\n+  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 3 1) (tup 5 8 1) (tup 8 10 2)))))\n+test same_person_counts_once:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 5) (tup \"a\" 2 6)) 0 6 2)\n+  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 6 1)))))\n+test names_are_exact:(assert (== (@uncovered (list (* S I I) (tup \"A\" 0 4) (tup \"a\" 0 4)) 0 4 2)\n+  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+test touching_covers:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 1)\n+  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+test touching_runs_join:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 2)\n+  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 6 1)))))\n+test clipped_to_window:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 10)) 4 6 2)\n+  (ok (+ S [(* I I I)]) (list (* I I I) (tup 4 6 1)))))\n+test outside_window:(assert (== (@uncovered (list (* S I I) (tup \"a\" 20 30)) 0 10 1)\n+  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\n+test full_day_shift:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1440)) 0 1440 1)\n+  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+test empty_name_fails:(assert (== (@uncovered (list (* S I I) (tup \"\" 0 5)) 0 10 1)\n+  (err (+ S [(* I I I)]) \"invalid input\")))\n+test negative_start_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" -1 5)) 0 10 1)\n+  (err (+ S [(* I I I)]) \"invalid input\")))\n+test empty_shift_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" 5 5)) 0 10 1)\n+  (err (+ S [(* I I I)]) \"invalid input\")))\n+test too_long_shift_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1441)) 0 10 1)\n+  (err (+ S [(* I I I)]) \"invalid input\")))\n+test bad_window_fails:(do\n+  (assert (== (@uncovered (list_new (* S I I)) -1 10 1) (err (+ S [(* I I I)]) \"invalid input\")))\n+  (assert (== (@uncovered (list_new (* S I I)) 5 5 1) (err (+ S [(* I I I)]) \"invalid input\")))\n+  (assert (== (@uncovered (list_new (* S I I)) 0 10 0) (err (+ S [(* I I I)]) \"invalid input\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.13,
+   "bytes": 790,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -17 +17 @@\n-fn points([(* S I I)] I I)->[I]:(sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))\n+fn points([(* S I I)] I I)->[I]:(@sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))\n@@ -35,0 +36 @@\n+\n@@ -40 +41 @@\n-      (list_push (slice_list $0 0 (ssub n 1)) (tup (.0 last) (.1 $1) (.2 $1)))\n+      (list_push (@slice_list $0 0 (ssub n 1)) (tup (.0 last) (.1 $1) (.2 $1)))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 2573,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 uncovered\n\nfn shift_ok((* S I I))->B:(& (!= (.0 $0) \"\") (& (>= (.1 $0) 0) (& (> (.2 $0) (.1 $0)) (<= (ssub (.2 $0) (.1 $0)) 1440))))\nfn shifts_ok(B (* S I I))->B:(& $0 (@shift_ok $1))\nfn input_ok([(* S I I)] I I I)->B:(& (fold $0 true @shifts_ok) (& (>= $1 0) (& (> $2 $1) (>= $3 1))))\n\nfn add_point([I] (* S I I) I I)->[I]:(list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\nfn insert_int_step((* [I] B) I I)->(* [I] B):\n  (if (& (! (.1 $0)) (< $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert_int([I] I)->[I]:\n  (let ((r (fold $0 (tup (list_new I) false) @insert_int_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort_ints([I])->[I]:(fold $0 (list_new I) @insert_int)\n; The window edges and every shift edge clipped into it: the coverage is constant between two of them.\nfn points([(* S I I)] I I)->[I]:(@sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))\n\nfn cover_step({S I} (* S I I) I)->{S I}:\n  (if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) 1) $0)\nfn cover([(* S I I)] I)->I:(map_len (fold $0 (map_new S I) @cover_step $1))\nfn missing_at([(* S I I)] I I)->I:\n  (let ((m (ssub $2 (@cover $0 $1)))) (if (> m 0) m 0))\n\n; $0 is the index of the segment, $1 the points, $2 the shifts, $3 needed.\nfn segment(I [I] [(* S I I)] I)->(* I I I):\n  (let ((a (get_or $1 $0 0)) (b (get_or $1 (sadd $0 1) 0)))\n    (tup a b (if (< a b) (@missing_at $2 a $3) 0)))\nfn gaps([(* S I I)] I I I)->[(* I I I)]:\n  (let ((p (@points $0 $1 $2)))\n    (map (range 0 (ssub (list_len p) 1)) @segment p $0 $3))\n\nfn has_gap((* I I I))->B:(> (.2 $0) 0)\nfn slice_step(['0] I ['0])->['0]:(match (list_get $2 $1) ((_) $0) ((x) (list_push $0 x)))\nfn slice_list(['0] I I)->['0]:(fold (range $1 $2) (list_new '0) @slice_step $0)\n\n; Joins a segment to the one before it when they touch and miss the same number.\nfn join_gap([(* I I I)] (* I I I))->[(* I I I)]:\n  (let ((n (list_len $0)) (last (get_or $0 (ssub (list_len $0) 1) (tup 0 0 0))))\n    (if (& (> n 0) (& (== (.1 last) (.0 $1)) (== (.2 last) (.2 $1))))\n      (list_push (@slice_list $0 0 (ssub n 1)) (tup (.0 last) (.1 $1) (.2 $1)))\n      (list_push $0 $1)))\n\nfn merged([(* S I I)] I I I)->[(* I I I)]:\n  (fold (filter (@gaps $0 $1 $2 $3) @has_gap) (list_new (* I I I)) @join_gap)\n\nfn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n  (if (@input_ok $0 $1 $2 $3)\n    (ok (@merged $0 $1 $2 $3))\n    (err \"invalid input\"))\n\ntest no_shifts:(assert (== (@uncovered (list_new (* S I I)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\ntest two_people:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 5) (tup \"b\" 3 8)) 0 10 2)\n  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 3 1) (tup 5 8 1) (tup 8 10 2)))))\ntest same_person_counts_once:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 5) (tup \"a\" 2 6)) 0 6 2)\n  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 6 1)))))\ntest names_are_exact:(assert (== (@uncovered (list (* S I I) (tup \"A\" 0 4) (tup \"a\" 0 4)) 0 4 2)\n  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\ntest touching_covers:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 1)\n  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\ntest touching_runs_join:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 2)\n  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 6 1)))))\ntest clipped_to_window:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 10)) 4 6 2)\n  (ok (+ S [(* I I I)]) (list (* I I I) (tup 4 6 1)))))\ntest outside_window:(assert (== (@uncovered (list (* S I I) (tup \"a\" 20 30)) 0 10 1)\n  (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\ntest full_day_shift:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1440)) 0 1440 1)\n  (ok (+ S [(* I I I)]) (list_new (* I I I)))))\ntest empty_name_fails:(assert (== (@uncovered (list (* S I I) (tup \"\" 0 5)) 0 10 1)\n  (err (+ S [(* I I I)]) \"invalid input\")))\ntest negative_start_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" -1 5)) 0 10 1)\n  (err (+ S [(* I I I)]) \"invalid input\")))\ntest empty_shift_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" 5 5)) 0 10 1)\n  (err (+ S [(* I I I)]) \"invalid input\")))\ntest too_long_shift_fails:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1441)) 0 10 1)\n  (err (+ S [(* I I I)]) \"invalid input\")))\ntest bad_window_fails:(do\n  (assert (== (@uncovered (list_new (* S I I)) -1 10 1) (err (+ S [(* I I I)]) \"invalid input\")))\n  (assert (== (@uncovered (list_new (* S I I)) 5 5 1) (err (+ S [(* I I I)]) \"invalid input\")))\n  (assert (== (@uncovered (list_new (* S I I)) 0 10 0) (err (+ S [(* I I I)]) \"invalid input\"))))\n"
+}

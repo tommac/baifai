@@ -1,0 +1,125 @@
+{
+ "task": "shift.conflicts",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 20,
+ "cost_usd": 0.034254889999999996,
+ "seconds": 150,
+ "reply": "accepted",
+ "usage": {
+  "input": 24,
+  "cache_read": 529069,
+  "cache_write": 59229,
+  "output": 34232,
+  "thinking": 27640
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,110 @@\n+!bf2 conflicts\n+type Shift = (* S I I)\n+type Span = (* I I)\n+type Out = (* S S I I)\n+type Run = (* [Span] B Span)\n+\n+fn shift_err(Shift)->S:\n+  (if (== (.0 $0) \"\") \"empty name\"\n+    (if (< (.1 $0) 0) \"start below 0\"\n+      (if (<= (.2 $0) (.1 $0)) \"end not after start\"\n+        (if (> (ssub (.2 $0) (.1 $0)) 1440) \"longer than 1440\" \"\"))))\n+fn first_err(S Shift)->S:(if (== $0 \"\") (@shift_err $1) $0)\n+\n+fn add_shift({S [Span]} Shift)->{S [Span]}:\n+  (map_put $0 (.0 $1) (list_push (get_or $0 (.0 $1) (list_new Span)) (tup (.1 $1) (.2 $1))))\n+fn group([Shift])->{S [Span]}:(fold $0 (map_new S [Span]) @add_shift)\n+\n+; $3 is the list of spans; $1 and $2 are indexes of two spans to meet\n+fn cell([Span] I I [Span])->[Span]:\n+  (if (== $1 $2) $0\n+    (let ((a (get_or $3 $2 (tup 0 0)))\n+          (b (get_or $3 $1 (tup 0 0)))\n+          (lo (if (>= (.0 a) (.0 b)) (.0 a) (.0 b)))\n+          (hi (if (<= (.1 a) (.1 b)) (.1 a) (.1 b))))\n+      (if (< lo hi) (list_push $0 (tup lo hi)) $0)))\n+fn row([Span] I [Span])->[Span]:(fold (range 0 (list_len $2)) $0 @cell $1 $2)\n+; the parts of every two different spans that they share\n+fn crossings([Span])->[Span]:(fold (range 0 (list_len $0)) (list_new Span) @row $0)\n+\n+fn span_step((* [Span] B) Span Span)->(* [Span] B):\n+  (if (& (! (.1 $0)) (< (.0 $2) (.0 $1)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn ins_span([Span] Span)->[Span]:\n+  (let ((r (fold $0 (tup (list_new Span) false) @span_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn sort_spans([Span])->[Span]:(fold $0 (list_new Span) @ins_span)\n+\n+; joins spans that touch or overlap; .2 is the run being built\n+fn run_step(Run Span)->Run:\n+  (if (.1 $0)\n+    (if (<= (.0 $1) (.1 (.2 $0)))\n+      (tup (.0 $0) true (tup (.0 (.2 $0)) (if (>= (.1 (.2 $0)) (.1 $1)) (.1 (.2 $0)) (.1 $1))))\n+      (tup (list_push (.0 $0) (.2 $0)) true $1))\n+    (tup (.0 $0) true $1))\n+fn runs([Span])->[Span]:\n+  (let ((r (fold (sort_spans $0) (tup (list_new Span) false (tup 0 0)) @run_step)))\n+    (if (.1 r) (list_push (.0 r) (.2 r)) (.0 r)))\n+\n+fn ovl_out(Span S)->Out:(tup $1 \"overlap\" (.0 $0) (.1 $0))\n+fn rest_step([Out] I [Span] S I)->[Out]:\n+  (let ((p (get_or $2 $1 (tup 0 0)))\n+        (q (get_or $2 (sadd $1 1) (tup 0 0))))\n+    (if (< (ssub (.0 q) (.1 p)) $4) (list_push $0 (tup $3 \"rest\" (.1 p) (.0 q))) $0))\n+\n+fn out_step((* [Out] B) Out Out)->(* [Out] B):\n+  (if (& (! (.1 $0)) (< (.2 $2) (.2 $1)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn ins_out([Out] Out)->[Out]:\n+  (let ((r (fold $0 (tup (list_new Out) false) @out_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn sort_out([Out])->[Out]:(fold $0 (list_new Out) @ins_out)\n+\n+fn push_out([Out] Out)->[Out]:(list_push $0 $1)\n+; the entries of one name, sorted by from\n+fn person(S [Span] I)->[Out]:\n+  (let ((blocks (runs $1))\n+        (ovls (map (runs (crossings $1)) @ovl_out $0)))\n+    (sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2))))\n+fn person_step([Out] S {S [Span]} I)->[Out]:\n+  (fold (person $1 (get_or $2 $1 (list_new Span)) $3) $0 @push_out)\n+\n+fn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n+  (let ((bad (fold $0 \"\" @first_err)))\n+    (if (!= bad \"\") (err bad)\n+      (if (< $1 0) (err \"min_rest below 0\")\n+        (let ((g (group $0)))\n+          (ok (fold (map_keys g) (list_new Out) @person_step g $1)))))))\n+\n+fn failed((+ S [Out]))->B:(match $0 ((_) true) ((_) false))\n+\n+test none:(do\n+  (assert (== (@conflicts (list_new Shift) 0) (ok (+ S [Out]) (list_new Out))))\n+  (assert (== (@conflicts (list Shift (tup \"a\" 0 4)) 0) (ok (+ S [Out]) (list_new Out))))\n+  (assert (== (@conflicts (list Shift (tup \"x\" 0 1440)) 0) (ok (+ S [Out]) (list_new Out)))))\n+test overlap:(assert (== (@conflicts (list Shift (tup \"ann\" 0 10) (tup \"ann\" 5 15)) 0)\n+  (ok (+ S [Out]) (list Out (tup \"ann\" \"overlap\" 5 10)))))\n+test gap_equal:(do\n+  (assert (== (@conflicts (list Shift (tup \"bob\" 0 5) (tup \"bob\" 5 10) (tup \"bob\" 20 30)) 10)\n+    (ok (+ S [Out]) (list_new Out))))\n+  (assert (== (@conflicts (list Shift (tup \"bob\" 0 5) (tup \"bob\" 5 10) (tup \"bob\" 20 30)) 11)\n+    (ok (+ S [Out]) (list Out (tup \"bob\" \"rest\" 10 20))))))\n+test sorted:(assert (== (@conflicts (list Shift\n+    (tup \"b\" 0 10) (tup \"b\" 5 8)\n+    (tup \"a\" 0 4) (tup \"a\" 2 6) (tup \"a\" 3 5)\n+    (tup \"ab\" 0 1) (tup \"ab\" 0 1)\n+    (tup \"B\" 0 1) (tup \"B\" 3 4)) 5)\n+  (ok (+ S [Out]) (list Out\n+    (tup \"B\" \"rest\" 1 3) (tup \"a\" \"overlap\" 2 5) (tup \"ab\" \"overlap\" 0 1) (tup \"b\" \"overlap\" 5 8)))))\n+test kinds_by_from:(assert (== (@conflicts (list Shift\n+    (tup \"d\" 0 5) (tup \"d\" 3 6) (tup \"d\" 10 11) (tup \"d\" 12 13)) 5)\n+  (ok (+ S [Out]) (list Out (tup \"d\" \"overlap\" 3 5) (tup \"d\" \"rest\" 6 10) (tup \"d\" \"rest\" 11 12)))))\n+test refusals:(do\n+  (assert (failed (@conflicts (list Shift (tup \"\" 0 5)) 0)))\n+  (assert (failed (@conflicts (list Shift (tup \"x\" -1 5)) 0)))\n+  (assert (failed (@conflicts (list Shift (tup \"x\" 5 5)) 0)))\n+  (assert (failed (@conflicts (list Shift (tup \"x\" 0 1441)) 0)))\n+  (assert (failed (@conflicts (list Shift (tup \"x\" 0 3) (tup \"\" 9 1)) 0)))\n+  (assert (failed (@conflicts (list_new Shift) -1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -70 +70 @@\n-    (sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2))))\n+    (sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 259,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -79 +79 @@\n-          (ok (fold (map_keys g) (list_new Out) @person_step g $1)))))))\n+          (ok (fold (map_keys g) (list_new Out) @person_step g $1))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 253,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -47 +47 @@\n-  (let ((r (fold (sort_spans $0) (tup (list_new Span) false (tup 0 0)) @run_step)))\n+  (let ((r (fold (@sort_spans $0) (tup (list_new Span) false (tup 0 0)) @run_step)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.06,
+   "bytes": 256,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -68,3 +68,3 @@\n-  (let ((blocks (runs $1))\n-        (ovls (map (runs (crossings $1)) @ovl_out $0)))\n-    (sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2)))\n+  (let ((blocks (@runs $1))\n+        (ovls (map (@runs (@crossings $1)) @ovl_out $0)))\n+    (@sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2)))\n@@ -72 +72 @@\n-  (fold (person $1 (get_or $2 $1 (list_new Span)) $3) $0 @push_out)\n+  (fold (@person $1 (get_or $2 $1 (list_new Span)) $3) $0 @push_out)\n@@ -78 +78 @@\n-        (let ((g (group $0)))\n+        (let ((g (@group $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.17,
+   "bytes": 790,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -105,6 +105,6 @@\n-  (assert (failed (@conflicts (list Shift (tup \"\" 0 5)) 0)))\n-  (assert (failed (@conflicts (list Shift (tup \"x\" -1 5)) 0)))\n-  (assert (failed (@conflicts (list Shift (tup \"x\" 5 5)) 0)))\n-  (assert (failed (@conflicts (list Shift (tup \"x\" 0 1441)) 0)))\n-  (assert (failed (@conflicts (list Shift (tup \"x\" 0 3) (tup \"\" 9 1)) 0)))\n-  (assert (failed (@conflicts (list_new Shift) -1))))\n+  (assert (@failed (@conflicts (list Shift (tup \"\" 0 5)) 0)))\n+  (assert (@failed (@conflicts (list Shift (tup \"x\" -1 5)) 0)))\n+  (assert (@failed (@conflicts (list Shift (tup \"x\" 5 5)) 0)))\n+  (assert (@failed (@conflicts (list Shift (tup \"x\" 0 1441)) 0)))\n+  (assert (@failed (@conflicts (list Shift (tup \"x\" 0 3) (tup \"\" 9 1)) 0)))\n+  (assert (@failed (@conflicts (list_new Shift) -1))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1200,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 conflicts\ntype Shift = (* S I I)\ntype Span = (* I I)\ntype Out = (* S S I I)\ntype Run = (* [Span] B Span)\n\nfn shift_err(Shift)->S:\n  (if (== (.0 $0) \"\") \"empty name\"\n    (if (< (.1 $0) 0) \"start below 0\"\n      (if (<= (.2 $0) (.1 $0)) \"end not after start\"\n        (if (> (ssub (.2 $0) (.1 $0)) 1440) \"longer than 1440\" \"\"))))\nfn first_err(S Shift)->S:(if (== $0 \"\") (@shift_err $1) $0)\n\nfn add_shift({S [Span]} Shift)->{S [Span]}:\n  (map_put $0 (.0 $1) (list_push (get_or $0 (.0 $1) (list_new Span)) (tup (.1 $1) (.2 $1))))\nfn group([Shift])->{S [Span]}:(fold $0 (map_new S [Span]) @add_shift)\n\n; $3 is the list of spans; $1 and $2 are indexes of two spans to meet\nfn cell([Span] I I [Span])->[Span]:\n  (if (== $1 $2) $0\n    (let ((a (get_or $3 $2 (tup 0 0)))\n          (b (get_or $3 $1 (tup 0 0)))\n          (lo (if (>= (.0 a) (.0 b)) (.0 a) (.0 b)))\n          (hi (if (<= (.1 a) (.1 b)) (.1 a) (.1 b))))\n      (if (< lo hi) (list_push $0 (tup lo hi)) $0)))\nfn row([Span] I [Span])->[Span]:(fold (range 0 (list_len $2)) $0 @cell $1 $2)\n; the parts of every two different spans that they share\nfn crossings([Span])->[Span]:(fold (range 0 (list_len $0)) (list_new Span) @row $0)\n\nfn span_step((* [Span] B) Span Span)->(* [Span] B):\n  (if (& (! (.1 $0)) (< (.0 $2) (.0 $1)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn ins_span([Span] Span)->[Span]:\n  (let ((r (fold $0 (tup (list_new Span) false) @span_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort_spans([Span])->[Span]:(fold $0 (list_new Span) @ins_span)\n\n; joins spans that touch or overlap; .2 is the run being built\nfn run_step(Run Span)->Run:\n  (if (.1 $0)\n    (if (<= (.0 $1) (.1 (.2 $0)))\n      (tup (.0 $0) true (tup (.0 (.2 $0)) (if (>= (.1 (.2 $0)) (.1 $1)) (.1 (.2 $0)) (.1 $1))))\n      (tup (list_push (.0 $0) (.2 $0)) true $1))\n    (tup (.0 $0) true $1))\nfn runs([Span])->[Span]:\n  (let ((r (fold (@sort_spans $0) (tup (list_new Span) false (tup 0 0)) @run_step)))\n    (if (.1 r) (list_push (.0 r) (.2 r)) (.0 r)))\n\nfn ovl_out(Span S)->Out:(tup $1 \"overlap\" (.0 $0) (.1 $0))\nfn rest_step([Out] I [Span] S I)->[Out]:\n  (let ((p (get_or $2 $1 (tup 0 0)))\n        (q (get_or $2 (sadd $1 1) (tup 0 0))))\n    (if (< (ssub (.0 q) (.1 p)) $4) (list_push $0 (tup $3 \"rest\" (.1 p) (.0 q))) $0))\n\nfn out_step((* [Out] B) Out Out)->(* [Out] B):\n  (if (& (! (.1 $0)) (< (.2 $2) (.2 $1)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn ins_out([Out] Out)->[Out]:\n  (let ((r (fold $0 (tup (list_new Out) false) @out_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort_out([Out])->[Out]:(fold $0 (list_new Out) @ins_out)\n\nfn push_out([Out] Out)->[Out]:(list_push $0 $1)\n; the entries of one name, sorted by from\nfn person(S [Span] I)->[Out]:\n  (let ((blocks (@runs $1))\n        (ovls (map (@runs (@crossings $1)) @ovl_out $0)))\n    (@sort_out (fold (range 0 (ssub (list_len blocks) 1)) ovls @rest_step blocks $0 $2)))\nfn person_step([Out] S {S [Span]} I)->[Out]:\n  (fold (@person $1 (get_or $2 $1 (list_new Span)) $3) $0 @push_out)\n\nfn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n  (let ((bad (fold $0 \"\" @first_err)))\n    (if (!= bad \"\") (err bad)\n      (if (< $1 0) (err \"min_rest below 0\")\n        (let ((g (@group $0)))\n          (ok (fold (map_keys g) (list_new Out) @person_step g $1))))))\n\nfn failed((+ S [Out]))->B:(match $0 ((_) true) ((_) false))\n\ntest none:(do\n  (assert (== (@conflicts (list_new Shift) 0) (ok (+ S [Out]) (list_new Out))))\n  (assert (== (@conflicts (list Shift (tup \"a\" 0 4)) 0) (ok (+ S [Out]) (list_new Out))))\n  (assert (== (@conflicts (list Shift (tup \"x\" 0 1440)) 0) (ok (+ S [Out]) (list_new Out)))))\ntest overlap:(assert (== (@conflicts (list Shift (tup \"ann\" 0 10) (tup \"ann\" 5 15)) 0)\n  (ok (+ S [Out]) (list Out (tup \"ann\" \"overlap\" 5 10)))))\ntest gap_equal:(do\n  (assert (== (@conflicts (list Shift (tup \"bob\" 0 5) (tup \"bob\" 5 10) (tup \"bob\" 20 30)) 10)\n    (ok (+ S [Out]) (list_new Out))))\n  (assert (== (@conflicts (list Shift (tup \"bob\" 0 5) (tup \"bob\" 5 10) (tup \"bob\" 20 30)) 11)\n    (ok (+ S [Out]) (list Out (tup \"bob\" \"rest\" 10 20))))))\ntest sorted:(assert (== (@conflicts (list Shift\n    (tup \"b\" 0 10) (tup \"b\" 5 8)\n    (tup \"a\" 0 4) (tup \"a\" 2 6) (tup \"a\" 3 5)\n    (tup \"ab\" 0 1) (tup \"ab\" 0 1)\n    (tup \"B\" 0 1) (tup \"B\" 3 4)) 5)\n  (ok (+ S [Out]) (list Out\n    (tup \"B\" \"rest\" 1 3) (tup \"a\" \"overlap\" 2 5) (tup \"ab\" \"overlap\" 0 1) (tup \"b\" \"overlap\" 5 8)))))\ntest kinds_by_from:(assert (== (@conflicts (list Shift\n    (tup \"d\" 0 5) (tup \"d\" 3 6) (tup \"d\" 10 11) (tup \"d\" 12 13)) 5)\n  (ok (+ S [Out]) (list Out (tup \"d\" \"overlap\" 3 5) (tup \"d\" \"rest\" 6 10) (tup \"d\" \"rest\" 11 12)))))\ntest refusals:(do\n  (assert (@failed (@conflicts (list Shift (tup \"\" 0 5)) 0)))\n  (assert (@failed (@conflicts (list Shift (tup \"x\" -1 5)) 0)))\n  (assert (@failed (@conflicts (list Shift (tup \"x\" 5 5)) 0)))\n  (assert (@failed (@conflicts (list Shift (tup \"x\" 0 1441)) 0)))\n  (assert (@failed (@conflicts (list Shift (tup \"x\" 0 3) (tup \"\" 9 1)) 0)))\n  (assert (@failed (@conflicts (list_new Shift) -1))))\n"
+}

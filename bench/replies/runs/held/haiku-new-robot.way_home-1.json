@@ -1,0 +1,355 @@
+{
+ "task": "robot.way_home",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 45,
+ "cost_usd": 0.13790351999999997,
+ "seconds": 423,
+ "reply": "accepted\n\n`way_home.bfc` passes `baifai build-total way_home.bfc way_home.bf --json` with `\"success\":true` and `total_proven: true`. All five test blocks pass when run with `--max-steps 1000000`. With the default 100,000-step budget, `open_grids` stops with `E_RESOURCE`: its 1000-step boundary case needs more steps, which the guide says is a budget limit, not a wrong answer. I kept that case rather than weaken it.\n\nI read the language guide first, as AGENTS.md requires. The file contains `way_home` plus private helpers (the gate needs them), and tests covering open grids, turns and route order, unreachable targets, bad grids, and bad command text.\n\nChoices I made:\n- **Route:** Distances are computed from H by repeated relaxation, then the route is picked greedily in E, N, S, W order. This gives the shortest, alphabetically first route.\n- **Command text:** Turns are `''`, `R`, `2R`, or `L` from the current facing. Runs of length 1 have no count.\n- **Failures:** Any invalid grid or command text returns `err`. More than 1000 expanded steps also returns `err`.\n\nCaveat: run lengths above 99 in the output (for example, a 150-cell corridor) are written as-is, as the spec describes. That output would not parse as input to this module's own command parser.",
+ "usage": {
+  "input": 52,
+  "cache_read": 2219080,
+  "cache_write": 108656,
+  "output": 80342,
+  "thinking": 65897
+ },
+ "calls": [
+  {
+   "argv": [
+    "schema"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 5264,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,206 @@\n+!bf2 way_home\n+type Grid = (* Bytes (* I I))\n+type Robot = (* I (* I I))\n+type Frame = (* [I] I)\n+type PState = (* B (* I (* Frame [Frame])))\n+\n+fn gcells(Grid)->Bytes:(.0 $0)\n+fn gw(Grid)->I:(.0 (.1 $0))\n+fn gh(Grid)->I:(.1 (.1 $0))\n+fn byte_or(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((v) v))\n+fn join_row(Bytes S)->Bytes:(bytes_concat $0 (str_to_bytes $1))\n+fn bad_row(S I)->B:(!= (str_len $0) $1)\n+fn is_bad(I)->B:(! (| (| (== $0 46) (== $0 35)) (| (== $0 83) (== $0 72))))\n+fn is_s(I)->B:(== $0 83)\n+fn is_h(I)->B:(== $0 72)\n+fn is_at(I Bytes I)->B:(== (@byte_or $1 $0) $2)\n+\n+fn grid_of([S])->R<S,Grid>:\n+  (let ((cells (fold $0 (u8_list_to_bytes (list_new I)) @join_row))\n+        (w (str_len (get_or $0 0 \"\"))))\n+    (if (& (& (> (list_len $0) 0) (> w 0))\n+           (& (& (== (list_len (filter $0 @bad_row w)) 0)\n+                 (== (list_len (filter cells @is_bad)) 0))\n+              (& (== (list_len (filter cells @is_s)) 1)\n+                 (== (list_len (filter cells @is_h)) 1))))\n+        (ok (tup cells (tup w (list_len $0))))\n+        (err \"bad grid\")))\n+\n+fn find_code(Bytes I)->I:(get_or (filter (range 0 (bytes_len $0)) @is_at $0 $1) 0 0)\n+fn dr(I)->I:(case $0 (0 -1) (2 1) (_ 0))\n+fn dc(I)->I:(case $0 (1 1) (3 -1) (_ 0))\n+\n+fn dest(Grid I I)->I:\n+  (if (& (& (>= $1 0) (< $1 (@gh $0))) (& (>= $2 0) (< $2 (@gw $0))))\n+      (let ((i (sadd (smul $1 (@gw $0)) $2)))\n+        (if (== (@byte_or (@gcells $0) i) 35) -1 i))\n+      -1))\n+\n+fn nb_of(I I Grid)->I:\n+  (@dest $2 (sadd (sdiv_or $0 (@gw $2) 0) (@dr $1)) (sadd (smod_or $0 (@gw $2) 0) (@dc $1)))\n+\n+fn start_robot(Grid)->Robot:\n+  (let ((s (@find_code (@gcells $0) 83)))\n+    (tup (sdiv_or s (@gw $0) 0) (tup (smod_or s (@gw $0) 0) 0)))\n+\n+fn go(Robot Grid I)->Robot:\n+  (let ((d (.1 (.1 $0))))\n+    (let ((nr (sadd (.0 $0) (smul $2 (@dr d))))\n+          (nc (sadd (.0 (.1 $0)) (smul $2 (@dc d)))))\n+      (if (>= (@dest $1 nr nc) 0) (tup nr (tup nc d)) $0)))\n+\n+fn exec(Robot I Grid)->Robot:\n+  (case $1\n+    (70 (@go $0 $2 1))\n+    (66 (@go $0 $2 -1))\n+    (76 (tup (.0 $0) (tup (.0 (.1 $0)) (band (sadd (.1 (.1 $0)) 3) 3))))\n+    (82 (tup (.0 $0) (tup (.0 (.1 $0)) (band (sadd (.1 (.1 $0)) 1) 3))))\n+    (_ $0))\n+\n+fn init_dist(I I)->I:(if (== $0 $1) 0 1000000000)\n+fn dist_at([I] I)->I:(get_or $0 $1 1000000000)\n+\n+fn better(I I I [I] Grid)->I:\n+  (let ((cand (let ((nb (@nb_of $2 $1 $4)))\n+                (if (< nb 0) 1000000000 (sadd (@dist_at $3 nb) 1)))))\n+    (if (< cand $0) cand $0))\n+\n+fn relax_cell(I [I] Grid)->I:\n+  (let ((r (sdiv_or $0 (@gw $2) 0)) (c (smod_or $0 (@gw $2) 0)))\n+    (if (< (@dest $2 r c) 0) 1000000000\n+      (fold (list I 0 1 2 3) (@dist_at $1 $0) @better $0 $1 $2))))\n+\n+fn relax_pass([I] I Grid)->[I]:(tabulate (bytes_len (@gcells $2)) @relax_cell $0 $2)\n+\n+fn pick(I I I [I] Grid)->I:\n+  (if (>= $0 0) $0\n+    (let ((nb (@nb_of $2 $1 $4)))\n+      (if (& (>= nb 0) (== (@dist_at $3 nb) (ssub (@dist_at $3 $2) 1))) $1 -1))))\n+\n+fn walk_step((* I [I]) I [I] Grid)->(* I [I]):\n+  (let ((dir (fold (list I 1 0 2 3) -1 @pick (.0 $0) $2 $3)))\n+    (if (< dir 0) $0\n+      (tup (@nb_of (.0 $0) dir $3) (list_push (.1 $0) dir)))))\n+\n+fn add_dir([(* I I)] I)->[(* I I)]:\n+  (let ((n (list_len $0))\n+        (top (get_or $0 (ssub (list_len $0) 1) (tup -1 0))))\n+    (if (& (> n 0) (== (.0 top) $1))\n+      (match (list_set $0 (ssub n 1) (tup $1 (sadd (.1 top) 1)))\n+        ((_) $0)\n+        ((v) v))\n+      (list_push $0 (tup $1 1)))))\n+\n+fn turn_text(I I)->S:(case (band (sadd (ssub $1 $0) 4) 3) (0 \"\") (1 \"R\") (2 \"2R\") (_ \"L\"))\n+fn count_text(I)->S:(if (== $0 1) \"\" (i64_to_str $0))\n+fn enc_run((* I S) (* I I))->(* I S):\n+  (tup (.0 $1) (str_concat (.1 $0) (str_concat (@turn_text (.0 $0) (.0 $1)) (str_concat (@count_text (.1 $1)) \"F\"))))\n+\n+fn p_err(PState)->B:(.0 $0)\n+fn p_num(PState)->I:(.0 (.1 $0))\n+fn p_cur(PState)->Frame:(.0 (.1 (.1 $0)))\n+fn p_par(PState)->[Frame]:(.1 (.1 (.1 $0)))\n+fn pack(B I Frame [Frame])->PState:(tup $0 (tup $1 (tup $2 $3)))\n+fn p_fail(PState)->PState:(@pack true (@p_num $0) (@p_cur $0) (@p_par $0))\n+\n+fn on_digit(PState I)->PState:\n+  (let ((num (@p_num $0)))\n+    (if (== num 0)\n+      (if (== $1 0) (@p_fail $0) (@pack false $1 (@p_cur $0) (@p_par $0)))\n+      (let ((nn (sadd (smul num 10) $1)))\n+        (if (> nn 99) (@p_fail $0) (@pack false nn (@p_cur $0) (@p_par $0)))))))\n+\n+fn on_space(PState)->PState:(if (> (@p_num $0) 0) (@p_fail $0) $0)\n+\n+fn push_code([I] I I)->[I]:(list_push $0 $2)\n+fn on_letter(PState I)->PState:\n+  (let ((cnt (if (> (@p_num $0) 0) (@p_num $0) 1))\n+        (cur (@p_cur $0)))\n+    (if (> (sadd (list_len (.0 cur)) cnt) 1000)\n+      (@p_fail $0)\n+      (@pack false 0 (tup (fold (range 0 cnt) (.0 cur) @push_code $1) (.1 cur)) (@p_par $0)))))\n+\n+fn on_open(PState)->PState:\n+  (@pack false 0 (tup (list_new I) (if (> (@p_num $0) 0) (@p_num $0) 1)) (list_push (@p_par $0) (@p_cur $0)))\n+\n+fn push_one([I] I)->[I]:(list_push $0 $1)\n+fn concat([I] [I])->[I]:(fold $1 $0 @push_one)\n+fn rep_step([I] I [I])->[I]:(@concat $0 $2)\n+fn rep([I] I)->[I]:(fold (range 0 $1) (list_new I) @rep_step $0)\n+fn keep_frame([Frame] I [Frame])->[Frame]:(list_push $0 (get_or $2 $1 (tup (list_new I) 1)))\n+fn init_frames([Frame] I)->[Frame]:(fold (range 0 (ssub $1 1)) (list_new Frame) @keep_frame $0)\n+\n+fn on_close(PState)->PState:\n+  (let ((cur (@p_cur $0)) (par (@p_par $0)) (n (list_len (@p_par $0))))\n+    (if (| (> (@p_num $0) 0) (| (== (list_len (.0 cur)) 0) (== n 0)))\n+      (@p_fail $0)\n+      (let ((parent (get_or par (ssub n 1) (tup (list_new I) 1))))\n+        (if (> (sadd (list_len (.0 parent)) (smul (.1 cur) (list_len (.0 cur)))) 1000)\n+          (@p_fail $0)\n+          (@pack false 0 (tup (@concat (.0 parent) (@rep (.0 cur) (.1 cur))) (.1 parent)) (@init_frames par n)))))))\n+\n+fn pstep(PState I)->PState:\n+  (if (@p_err $0) $0\n+    (if (& (>= $1 48) (<= $1 57)) (@on_digit $0 (ssub $1 48))\n+      (case $1\n+        (32 (@on_space $0))\n+        (40 (@on_open $0))\n+        (41 (@on_close $0))\n+        ((70 66 76 82) (@on_letter $0 $1))\n+        (_ (@p_fail $0))))))\n+\n+fn parse_cmd(S)->R<S,[I]>:\n+  (let ((r (fold (str_to_bytes $0) (tup false (tup 0 (tup (tup (list_new I) 1) (list_new Frame)))) @pstep)))\n+    (if (| (@p_err r) (| (> (@p_num r) 0) (> (list_len (@p_par r)) 0)))\n+      (err \"bad commands\")\n+      (ok (.0 (@p_cur r))))))\n+\n+fn way_home([S] S)->(+ S (+ () S)):\n+  (let ((g (@grid_of $0)?)\n+        (steps (@parse_cmd $1)?))\n+    (let ((end (fold steps (@start_robot g) @exec g))\n+          (n (bytes_len (@gcells g)))\n+          (h (@find_code (@gcells g) 72))\n+          (dist (fold (range 0 n) (tabulate n @init_dist h) @relax_pass g)))\n+      (let ((s (sadd (smul (.0 end) (@gw g)) (.0 (.1 end)))))\n+        (if (>= (@dist_at dist s) 1000000000)\n+          (ok (none O<S>))\n+          (let ((walk (fold (range 0 n) (tup s (list_new I)) @walk_step dist g)))\n+            (ok (some (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run))))))))))\n+\n+test open_grids:(do\n+  (assert (== (@way_home (list S \"S.H\") \"\") (ok (+ S (+ () S)) (some \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RF\") (ok (+ S (+ () S)) (some \"F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RFF\") (ok (+ S (+ () S)) (some \"\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"F\") (ok (+ S (+ () S)) (some \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RFB\") (ok (+ S (+ () S)) (some \"2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"(RF)\") (ok (+ S (+ () S)) (some \"F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"2(RF)\") (ok (+ S (+ () S)) (some \"LF\"))))\n+  (assert (== (@way_home (list S \"S.H\") \" \") (ok (+ S (+ () S)) (some \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"10(10(10(F)))\") (ok (+ S (+ () S)) (some \"R2F\")))))\n+\n+test turns_and_order:(do\n+  (assert (== (@way_home (list S \"S\" \".\" \"H\") \"\") (ok (+ S (+ () S)) (some \"2R2F\"))))\n+  (assert (== (@way_home (list S \"H.S\") \"\") (ok (+ S (+ () S)) (some \"L2F\"))))\n+  (assert (== (@way_home (list S \"S..\" \"..H\") \"\") (ok (+ S (+ () S)) (some \"R2FRF\")))))\n+\n+test unreachable:(assert (== (@way_home (list S \"S#H\") \"\") (ok (+ S (+ () S)) (none O<S>))))\n+\n+test bad_grids:(do\n+  (assert (match (@way_home (list_new S) \"\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.\" \"H\") \"\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.S\") \"\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"SHX\") \"\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\" \"..\") \"\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\" \"\") \"\") ((_) true) ((_) false))))\n+\n+test bad_commands:(do\n+  (assert (match (@way_home (list S \"S.H\") \"2 F\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"0F\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"100F\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"f\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"F)\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"()\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"(F\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"F2\") ((_) true) ((_) false)))\n+  (assert (match (@way_home (list S \"S.H\") \"99(99(F))\") ((_) true) ((_) false))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -37 +37 @@\n-      -1))\n+      -1)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -71 +71 @@\n-      (fold (list I 0 1 2 3) (@dist_at $1 $0) @better $0 $1 $2))))\n+      (fold (list I 0 1 2 3) (@dist_at $1 $0) @better $0 $1 $2)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -78 +78 @@\n-      (if (& (>= nb 0) (== (@dist_at $3 nb) (ssub (@dist_at $3 $2) 1))) $1 -1))))\n+      (if (& (>= nb 0) (== (@dist_at $3 nb) (ssub (@dist_at $3 $2) 1))) $1 -1)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -83 +83 @@\n-      (tup (@nb_of (.0 $0) dir $3) (list_push (.1 $0) dir)))))\n+      (tup (@nb_of (.0 $0) dir $3) (list_push (.1 $0) dir))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 348,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -92 +92 @@\n-      (list_push $0 (tup $1 1)))))\n+      (list_push $0 (tup $1 1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -111 +111 @@\n-        (if (> nn 99) (@p_fail $0) (@pack false nn (@p_cur $0) (@p_par $0)))))))\n+        (if (> nn 99) (@p_fail $0) (@pack false nn (@p_cur $0) (@p_par $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 350,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -121 +121 @@\n-      (@pack false 0 (tup (fold (range 0 cnt) (.0 cur) @push_code $1) (.1 cur)) (@p_par $0)))))\n+      (@pack false 0 (tup (fold (range 0 cnt) (.0 cur) @push_code $1) (.1 cur)) (@p_par $0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -140 +140 @@\n-          (@pack false 0 (tup (@concat (.0 parent) (@rep (.0 cur) (.1 cur))) (.1 parent)) (@init_frames par n)))))))\n+          (@pack false 0 (tup (@concat (.0 parent) (@rep (.0 cur) (.1 cur))) (.1 parent)) (@init_frames par n))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 238,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -150 +150 @@\n-        (_ (@p_fail $0))))))\n+        (_ (@p_fail $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -18 +18 @@\n-fn grid_of([S])->R<S,Grid>:\n+fn grid_of([S])->(+ S Grid):\n@@ -152 +152 @@\n-fn parse_cmd(S)->R<S,[I]>:\n+fn parse_cmd(S)->(+ S [I]):\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 350,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -156 +156 @@\n-      (ok (.0 (@p_cur r))))))\n+      (ok (.0 (@p_cur r)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 306,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -169 +169 @@\n-            (ok (some (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run))))))))))\n+            (ok (some (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run)))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 2731,
+   "codes": {
+    "E_TYPE": 2
+   },
+   "file": "--- \n+++ \n@@ -172,9 +172,9 @@\n-  (assert (== (@way_home (list S \"S.H\") \"\") (ok (+ S (+ () S)) (some \"R2F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"RF\") (ok (+ S (+ () S)) (some \"F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"RFF\") (ok (+ S (+ () S)) (some \"\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"F\") (ok (+ S (+ () S)) (some \"R2F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"RFB\") (ok (+ S (+ () S)) (some \"2F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"(RF)\") (ok (+ S (+ () S)) (some \"F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"2(RF)\") (ok (+ S (+ () S)) (some \"LF\"))))\n-  (assert (== (@way_home (list S \"S.H\") \" \") (ok (+ S (+ () S)) (some \"R2F\"))))\n-  (assert (== (@way_home (list S \"S.H\") \"10(10(10(F)))\") (ok (+ S (+ () S)) (some \"R2F\")))))\n+  (assert (== (@way_home (list S \"S.H\") \"\") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RF\") (ok (+ S (+ () S)) (some O<S> \"F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RFF\") (ok (+ S (+ () S)) (some O<S> \"\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"F\") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"RFB\") (ok (+ S (+ () S)) (some O<S> \"2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"(RF)\") (ok (+ S (+ () S)) (some O<S> \"F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"2(RF)\") (ok (+ S (+ () S)) (some O<S> \"LF\"))))\n+  (assert (== (@way_home (list S \"S.H\") \" \") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n+  (assert (== (@way_home (list S \"S.H\") \"10(10(10(F)))\") (ok (+ S (+ () S)) (some O<S> \"R2F\")))))\n@@ -183,3 +183,3 @@\n-  (assert (== (@way_home (list S \"S\" \".\" \"H\") \"\") (ok (+ S (+ () S)) (some \"2R2F\"))))\n-  (assert (== (@way_home (list S \"H.S\") \"\") (ok (+ S (+ () S)) (some \"L2F\"))))\n-  (assert (== (@way_home (list S \"S..\" \"..H\") \"\") (ok (+ S (+ () S)) (some \"R2FRF\")))))\n+  (assert (== (@way_home (list S \"S\" \".\" \"H\") \"\") (ok (+ S (+ () S)) (some O<S> \"2R2F\"))))\n+  (assert (== (@way_home (list S \"H.S\") \"\") (ok (+ S (+ () S)) (some O<S> \"L2F\"))))\n+  (assert (== (@way_home (list S \"S..\" \"..H\") \"\") (ok (+ S (+ () S)) (some O<S> \"R2FRF\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 469,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -169 +169 @@\n-            (ok (some (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run)))))))))\n+            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run))))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 53.51,
+   "bytes": 861,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 3
+   },
+   "file": "--- \n+++ \n@@ -169 +169 @@\n-            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run))))))))))\n+            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run)))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.25,
+   "bytes": 1066,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -35 +35 @@\n-      (let ((i (sadd (smul $1 (@gw $0)) $2)))\n+      (let ((i (@add (@mul $1 (@gw $0)) $2)))\n@@ -40 +40 @@\n-  (@dest $2 (sadd (sdiv_or $0 (@gw $2) 0) (@dr $1)) (sadd (smod_or $0 (@gw $2) 0) (@dc $1)))\n+  (@dest $2 (@add (sdiv_or $0 (@gw $2) 0) (@dr $1)) (@add (smod_or $0 (@gw $2) 0) (@dc $1)))\n@@ -48,2 +48,2 @@\n-    (let ((nr (sadd (.0 $0) (smul $2 (@dr d))))\n-          (nc (sadd (.0 (.1 $0)) (smul $2 (@dc d)))))\n+    (let ((nr (@add (.0 $0) (@mul $2 (@dr d))))\n+          (nc (@add (.0 (.1 $0)) (@mul $2 (@dc d)))))\n@@ -56,2 +56,2 @@\n-    (76 (tup (.0 $0) (tup (.0 (.1 $0)) (band (sadd (.1 (.1 $0)) 3) 3))))\n-    (82 (tup (.0 $0) (tup (.0 (.1 $0)) (band (sadd (.1 (.1 $0)) 1) 3))))\n+    (76 (tup (.0 $0) (tup (.0 (.1 $0)) (band (@add (.1 (.1 $0)) 3) 3))))\n+    (82 (tup (.0 $0) (tup (.0 (.1 $0)) (band (@add (.1 (.1 $0)) 1) 3))))\n@@ -65 +65 @@\n-                (if (< nb 0) 1000000000 (sadd (@dist_at $3 nb) 1)))))\n+                (if (< nb 0) 1000000000 (@add (@dist_at $3 nb) 1)))))\n@@ -78 +78 @@\n-      (if (& (>= nb 0) (== (@dist_at $3 nb) (ssub (@dist_at $3 $2) 1))) $1 -1)))\n+      (if (& (>= nb 0) (== (@dist_at $3 nb) (@sub (@dist_at $3 $2) 1))) $1 -1)))\n@@ -87 +87 @@\n-        (top (get_or $0 (ssub (list_len $0) 1) (tup -1 0))))\n+        (top (get_or $0 (@sub (list_len $0) 1) (tup -1 0))))\n@@ -89 +89 @@\n-      (match (list_set $0 (ssub n 1) (tup $1 (sadd (.1 top) 1)))\n+      (match (list_set $0 (@sub n 1) (tup $1 (@add (.1 top) 1)))\n@@ -94 +94 @@\n-fn turn_text(I I)->S:(case (band (sadd (ssub $1 $0) 4) 3) (0 \"\") (1 \"R\") (2 \"2R\") (_ \"L\"))\n+fn turn_text(I I)->S:(case (band (@add (@sub $1 $0) 4) 3) (0 \"\") (1 \"R\") (2 \"2R\") (_ \"L\"))\n@@ -110 +110 @@\n-      (let ((nn (sadd (smul num 10) $1)))\n+      (let ((nn (@add (@mul num 10) $1)))\n@@ -119 +119 @@\n-    (if (> (sadd (list_len (.0 cur)) cnt) 1000)\n+    (if (> (@add (list_len (.0 cur)) cnt) 1000)\n@@ -131 +131 @@\n-fn init_frames([Frame] I)->[Frame]:(fold (range 0 (ssub $1 1)) (list_new Frame) @keep_frame $0)\n+fn init_frames([Frame] I)->[Frame]:(fold (range 0 (@sub $1 1)) (list_new Frame) @keep_frame $0)\n@@ -137,2 +137,2 @@\n-      (let ((parent (get_or par (ssub n 1) (tup (list_new I) 1))))\n-        (if (> (sadd (list_len (.0 parent)) (smul (.1 cur) (list_len (.0 cur)))) 1000)\n+      (let ((parent (get_or par (@sub n 1) (tup (list_new I) 1))))\n+        (if (> (@add (list_len (.0 parent)) (@mul (.1 cur) (list_len (.0 cur)))) 1000)\n@@ -144 +144 @@\n-    (if (& (>= $1 48) (<= $1 57)) (@on_digit $0 (ssub $1 48))\n+    (if (& (>= $1 48) (<= $1 57)) (@on_digit $0 (@sub $1 48))\n@@ -165 +165 @@\n-      (let ((s (sadd (smul (.0 end) (@gw g)) (.0 (.1 end)))))\n+      (let ((s (@add (@mul (.0 end) (@gw g)) (.0 (.1 end)))))\n@@ -206,0 +207,4 @@\n+\n+fn add(I I)->I:(sadd $0 $1)\n+fn sub(I I)->I:(ssub $0 $1)\n+fn mul(I I)->I:(smul $0 $1)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "way_home.bfc",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.34,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -169 +169 @@\n-            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup 0 \"\") @enc_run)))))))))\n+            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup (.1 (.1 end)) \"\") @enc_run)))))))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "way_home.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 1786,
+   "codes": {
+    "E_RESOURCE": 1
+   }
+  },
+  {
+   "argv": [
+    "run",
+    "way_home.bf",
+    "--json",
+    "--max-steps",
+    "1000000"
+   ],
+   "exit": "0",
+   "seconds": 0.04,
+   "bytes": 1064,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "way_home.bf",
+    "--json",
+    "--max-steps",
+    "1000000"
+   ],
+   "exit": "0",
+   "seconds": 0.04,
+   "bytes": 1064,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "way_home.bf",
+    "--json",
+    "--max-steps",
+    "1000000"
+   ],
+   "exit": "0",
+   "seconds": 0.06,
+   "bytes": 1064,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 way_home\ntype Grid = (* Bytes (* I I))\ntype Robot = (* I (* I I))\ntype Frame = (* [I] I)\ntype PState = (* B (* I (* Frame [Frame])))\n\nfn gcells(Grid)->Bytes:(.0 $0)\nfn gw(Grid)->I:(.0 (.1 $0))\nfn gh(Grid)->I:(.1 (.1 $0))\nfn byte_or(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((v) v))\nfn join_row(Bytes S)->Bytes:(bytes_concat $0 (str_to_bytes $1))\nfn bad_row(S I)->B:(!= (str_len $0) $1)\nfn is_bad(I)->B:(! (| (| (== $0 46) (== $0 35)) (| (== $0 83) (== $0 72))))\nfn is_s(I)->B:(== $0 83)\nfn is_h(I)->B:(== $0 72)\nfn is_at(I Bytes I)->B:(== (@byte_or $1 $0) $2)\n\nfn grid_of([S])->(+ S Grid):\n  (let ((cells (fold $0 (u8_list_to_bytes (list_new I)) @join_row))\n        (w (str_len (get_or $0 0 \"\"))))\n    (if (& (& (> (list_len $0) 0) (> w 0))\n           (& (& (== (list_len (filter $0 @bad_row w)) 0)\n                 (== (list_len (filter cells @is_bad)) 0))\n              (& (== (list_len (filter cells @is_s)) 1)\n                 (== (list_len (filter cells @is_h)) 1))))\n        (ok (tup cells (tup w (list_len $0))))\n        (err \"bad grid\")))\n\nfn find_code(Bytes I)->I:(get_or (filter (range 0 (bytes_len $0)) @is_at $0 $1) 0 0)\nfn dr(I)->I:(case $0 (0 -1) (2 1) (_ 0))\nfn dc(I)->I:(case $0 (1 1) (3 -1) (_ 0))\n\nfn dest(Grid I I)->I:\n  (if (& (& (>= $1 0) (< $1 (@gh $0))) (& (>= $2 0) (< $2 (@gw $0))))\n      (let ((i (@add (@mul $1 (@gw $0)) $2)))\n        (if (== (@byte_or (@gcells $0) i) 35) -1 i))\n      -1)\n\nfn nb_of(I I Grid)->I:\n  (@dest $2 (@add (sdiv_or $0 (@gw $2) 0) (@dr $1)) (@add (smod_or $0 (@gw $2) 0) (@dc $1)))\n\nfn start_robot(Grid)->Robot:\n  (let ((s (@find_code (@gcells $0) 83)))\n    (tup (sdiv_or s (@gw $0) 0) (tup (smod_or s (@gw $0) 0) 0)))\n\nfn go(Robot Grid I)->Robot:\n  (let ((d (.1 (.1 $0))))\n    (let ((nr (@add (.0 $0) (@mul $2 (@dr d))))\n          (nc (@add (.0 (.1 $0)) (@mul $2 (@dc d)))))\n      (if (>= (@dest $1 nr nc) 0) (tup nr (tup nc d)) $0)))\n\nfn exec(Robot I Grid)->Robot:\n  (case $1\n    (70 (@go $0 $2 1))\n    (66 (@go $0 $2 -1))\n    (76 (tup (.0 $0) (tup (.0 (.1 $0)) (band (@add (.1 (.1 $0)) 3) 3))))\n    (82 (tup (.0 $0) (tup (.0 (.1 $0)) (band (@add (.1 (.1 $0)) 1) 3))))\n    (_ $0))\n\nfn init_dist(I I)->I:(if (== $0 $1) 0 1000000000)\nfn dist_at([I] I)->I:(get_or $0 $1 1000000000)\n\nfn better(I I I [I] Grid)->I:\n  (let ((cand (let ((nb (@nb_of $2 $1 $4)))\n                (if (< nb 0) 1000000000 (@add (@dist_at $3 nb) 1)))))\n    (if (< cand $0) cand $0))\n\nfn relax_cell(I [I] Grid)->I:\n  (let ((r (sdiv_or $0 (@gw $2) 0)) (c (smod_or $0 (@gw $2) 0)))\n    (if (< (@dest $2 r c) 0) 1000000000\n      (fold (list I 0 1 2 3) (@dist_at $1 $0) @better $0 $1 $2)))\n\nfn relax_pass([I] I Grid)->[I]:(tabulate (bytes_len (@gcells $2)) @relax_cell $0 $2)\n\nfn pick(I I I [I] Grid)->I:\n  (if (>= $0 0) $0\n    (let ((nb (@nb_of $2 $1 $4)))\n      (if (& (>= nb 0) (== (@dist_at $3 nb) (@sub (@dist_at $3 $2) 1))) $1 -1)))\n\nfn walk_step((* I [I]) I [I] Grid)->(* I [I]):\n  (let ((dir (fold (list I 1 0 2 3) -1 @pick (.0 $0) $2 $3)))\n    (if (< dir 0) $0\n      (tup (@nb_of (.0 $0) dir $3) (list_push (.1 $0) dir))))\n\nfn add_dir([(* I I)] I)->[(* I I)]:\n  (let ((n (list_len $0))\n        (top (get_or $0 (@sub (list_len $0) 1) (tup -1 0))))\n    (if (& (> n 0) (== (.0 top) $1))\n      (match (list_set $0 (@sub n 1) (tup $1 (@add (.1 top) 1)))\n        ((_) $0)\n        ((v) v))\n      (list_push $0 (tup $1 1))))\n\nfn turn_text(I I)->S:(case (band (@add (@sub $1 $0) 4) 3) (0 \"\") (1 \"R\") (2 \"2R\") (_ \"L\"))\nfn count_text(I)->S:(if (== $0 1) \"\" (i64_to_str $0))\nfn enc_run((* I S) (* I I))->(* I S):\n  (tup (.0 $1) (str_concat (.1 $0) (str_concat (@turn_text (.0 $0) (.0 $1)) (str_concat (@count_text (.1 $1)) \"F\"))))\n\nfn p_err(PState)->B:(.0 $0)\nfn p_num(PState)->I:(.0 (.1 $0))\nfn p_cur(PState)->Frame:(.0 (.1 (.1 $0)))\nfn p_par(PState)->[Frame]:(.1 (.1 (.1 $0)))\nfn pack(B I Frame [Frame])->PState:(tup $0 (tup $1 (tup $2 $3)))\nfn p_fail(PState)->PState:(@pack true (@p_num $0) (@p_cur $0) (@p_par $0))\n\nfn on_digit(PState I)->PState:\n  (let ((num (@p_num $0)))\n    (if (== num 0)\n      (if (== $1 0) (@p_fail $0) (@pack false $1 (@p_cur $0) (@p_par $0)))\n      (let ((nn (@add (@mul num 10) $1)))\n        (if (> nn 99) (@p_fail $0) (@pack false nn (@p_cur $0) (@p_par $0))))))\n\nfn on_space(PState)->PState:(if (> (@p_num $0) 0) (@p_fail $0) $0)\n\nfn push_code([I] I I)->[I]:(list_push $0 $2)\nfn on_letter(PState I)->PState:\n  (let ((cnt (if (> (@p_num $0) 0) (@p_num $0) 1))\n        (cur (@p_cur $0)))\n    (if (> (@add (list_len (.0 cur)) cnt) 1000)\n      (@p_fail $0)\n      (@pack false 0 (tup (fold (range 0 cnt) (.0 cur) @push_code $1) (.1 cur)) (@p_par $0))))\n\nfn on_open(PState)->PState:\n  (@pack false 0 (tup (list_new I) (if (> (@p_num $0) 0) (@p_num $0) 1)) (list_push (@p_par $0) (@p_cur $0)))\n\nfn push_one([I] I)->[I]:(list_push $0 $1)\nfn concat([I] [I])->[I]:(fold $1 $0 @push_one)\nfn rep_step([I] I [I])->[I]:(@concat $0 $2)\nfn rep([I] I)->[I]:(fold (range 0 $1) (list_new I) @rep_step $0)\nfn keep_frame([Frame] I [Frame])->[Frame]:(list_push $0 (get_or $2 $1 (tup (list_new I) 1)))\nfn init_frames([Frame] I)->[Frame]:(fold (range 0 (@sub $1 1)) (list_new Frame) @keep_frame $0)\n\nfn on_close(PState)->PState:\n  (let ((cur (@p_cur $0)) (par (@p_par $0)) (n (list_len (@p_par $0))))\n    (if (| (> (@p_num $0) 0) (| (== (list_len (.0 cur)) 0) (== n 0)))\n      (@p_fail $0)\n      (let ((parent (get_or par (@sub n 1) (tup (list_new I) 1))))\n        (if (> (@add (list_len (.0 parent)) (@mul (.1 cur) (list_len (.0 cur)))) 1000)\n          (@p_fail $0)\n          (@pack false 0 (tup (@concat (.0 parent) (@rep (.0 cur) (.1 cur))) (.1 parent)) (@init_frames par n))))))\n\nfn pstep(PState I)->PState:\n  (if (@p_err $0) $0\n    (if (& (>= $1 48) (<= $1 57)) (@on_digit $0 (@sub $1 48))\n      (case $1\n        (32 (@on_space $0))\n        (40 (@on_open $0))\n        (41 (@on_close $0))\n        ((70 66 76 82) (@on_letter $0 $1))\n        (_ (@p_fail $0)))))\n\nfn parse_cmd(S)->(+ S [I]):\n  (let ((r (fold (str_to_bytes $0) (tup false (tup 0 (tup (tup (list_new I) 1) (list_new Frame)))) @pstep)))\n    (if (| (@p_err r) (| (> (@p_num r) 0) (> (list_len (@p_par r)) 0)))\n      (err \"bad commands\")\n      (ok (.0 (@p_cur r)))))\n\nfn way_home([S] S)->(+ S (+ () S)):\n  (let ((g (@grid_of $0)?)\n        (steps (@parse_cmd $1)?))\n    (let ((end (fold steps (@start_robot g) @exec g))\n          (n (bytes_len (@gcells g)))\n          (h (@find_code (@gcells g) 72))\n          (dist (fold (range 0 n) (tabulate n @init_dist h) @relax_pass g)))\n      (let ((s (@add (@mul (.0 end) (@gw g)) (.0 (.1 end)))))\n        (if (>= (@dist_at dist s) 1000000000)\n          (ok (none O<S>))\n          (let ((walk (fold (range 0 n) (tup s (list_new I)) @walk_step dist g)))\n            (ok (some O<S> (.1 (fold (fold (.1 walk) (list_new (* I I)) @add_dir) (tup (.1 (.1 end)) \"\") @enc_run)))))))))\n\ntest open_grids:(do\n  (assert (== (@way_home (list S \"S.H\") \"\") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"RF\") (ok (+ S (+ () S)) (some O<S> \"F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"RFF\") (ok (+ S (+ () S)) (some O<S> \"\"))))\n  (assert (== (@way_home (list S \"S.H\") \"F\") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"RFB\") (ok (+ S (+ () S)) (some O<S> \"2F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"(RF)\") (ok (+ S (+ () S)) (some O<S> \"F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"2(RF)\") (ok (+ S (+ () S)) (some O<S> \"LF\"))))\n  (assert (== (@way_home (list S \"S.H\") \" \") (ok (+ S (+ () S)) (some O<S> \"R2F\"))))\n  (assert (== (@way_home (list S \"S.H\") \"10(10(10(F)))\") (ok (+ S (+ () S)) (some O<S> \"R2F\")))))\n\ntest turns_and_order:(do\n  (assert (== (@way_home (list S \"S\" \".\" \"H\") \"\") (ok (+ S (+ () S)) (some O<S> \"2R2F\"))))\n  (assert (== (@way_home (list S \"H.S\") \"\") (ok (+ S (+ () S)) (some O<S> \"L2F\"))))\n  (assert (== (@way_home (list S \"S..\" \"..H\") \"\") (ok (+ S (+ () S)) (some O<S> \"R2FRF\")))))\n\ntest unreachable:(assert (== (@way_home (list S \"S#H\") \"\") (ok (+ S (+ () S)) (none O<S>))))\n\ntest bad_grids:(do\n  (assert (match (@way_home (list_new S) \"\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.\" \"H\") \"\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.S\") \"\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"SHX\") \"\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\" \"..\") \"\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\" \"\") \"\") ((_) true) ((_) false))))\n\ntest bad_commands:(do\n  (assert (match (@way_home (list S \"S.H\") \"2 F\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"0F\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"100F\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"f\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"F)\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"()\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"(F\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"F2\") ((_) true) ((_) false)))\n  (assert (match (@way_home (list S \"S.H\") \"99(99(F))\") ((_) true) ((_) false))))\n\nfn add(I I)->I:(sadd $0 $1)\nfn sub(I I)->I:(ssub $0 $1)\nfn mul(I I)->I:(smul $0 $1)\n"
+}

@@ -1,0 +1,69 @@
+{
+ "task": "shift.conflicts",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 5,
+ "cost_usd": 0.1550208,
+ "seconds": 23,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 129068,
+  "cache_write": 27436,
+  "output": 3235,
+  "thinking": 907
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,78 @@\n+!bf2 conflicts\n+type Sh = (* S I I)\n+type Iv = (* I I)\n+type E = (* S S I I)\n+; output, latest end so far (0: none), pending overlap from and to (to 0: none)\n+type St = (* [E] I I I)\n+\n+fn valid(B Sh)->B:(& $0 (!= (.0 $1) \"\") (>= (.1 $1) 0) (> (.2 $1) (.1 $1)) (<= (ssub (.2 $1) (.1 $1)) 1440))\n+\n+fn ins_step((* [Iv] B) Iv Iv)->(* [Iv] B):\n+  (if (& (! (.1 $0)) (< (.0 $2) (.0 $1)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert([Iv] Iv)->[Iv]:\n+  (let ((r (fold $0 (tup (list_new Iv) false) @ins_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn group({S [Iv]} Sh)->{S [Iv]}:\n+  (map_put $0 (.0 $1) (@insert (get_or $0 (.0 $1) (list_new Iv)) (tup (.1 $1) (.2 $1))))\n+\n+fn flush([E] S I I)->[E]:\n+  (if (== $3 0) $0 (list_push $0 (tup $1 \"overlap\" $2 $3)))\n+fn later(I I)->I:(sel (> $0 $1) $0 $1)\n+fn sooner(I I)->I:(sel (< $0 $1) $0 $1)\n+\n+; $0 state, $1 next shift of the person in order of start, $2 name, $3 min_rest\n+fn step(St Iv S I)->St:\n+  (let ((out (.0 $0))\n+        (top (.1 $0))\n+        (from (.2 $0))\n+        (to (.3 $0))\n+        (s (.0 $1))\n+        (e (.1 $1)))\n+    (if (== top 0)\n+      (tup out e 0 0)\n+      (if (< s top)\n+        (let ((end (@sooner e top))\n+              (new (@later top e)))\n+          (if (& (!= to 0) (<= s to))\n+            (tup out new from (@later to end))\n+            (tup (@flush out $2 from to) new s end)))\n+        (if (== s top)\n+          (tup out e from to)\n+          (let ((done (@flush out $2 from to)))\n+            (tup (if (< (ssub s top) $3) (list_push done (tup $2 \"rest\" top s)) done) e 0 0)))))))\n+\n+fn person([E] S {S [Iv]} I)->[E]:\n+  (let ((r (fold (get_or $2 $1 (list_new Iv)) (tup $0 0 0 0) @step $1 $3)))\n+    (@flush (.0 r) $1 (.2 r) (.3 r)))\n+\n+fn conflicts([Sh] I)->(+ S [E]):\n+  (if (< $1 0)\n+    (err \"min_rest < 0\")\n+    (if (! (fold $0 true @valid))\n+      (err \"invalid shift\")\n+      (let ((m (fold $0 (map_new S [Iv]) @group)))\n+        (ok (fold (map_keys m) (list_new E) @person m $1))))))\n+\n+fn failed((+ S [E]))->B:(match $0 ((_) true) ((_) false))\n+\n+test empty:(do\n+  (assert (== (@conflicts (list_new Sh) 0) (ok (+ S [E]) (list_new E))))\n+  (assert (@failed (@conflicts (list_new Sh) -1))))\n+test invalid:(do\n+  (assert (@failed (@conflicts (list Sh (tup \"\" 0 1)) 0)))\n+  (assert (@failed (@conflicts (list Sh (tup \"a\" -1 1)) 0)))\n+  (assert (@failed (@conflicts (list Sh (tup \"a\" 5 5)) 0)))\n+  (assert (@failed (@conflicts (list Sh (tup \"a\" 0 1441)) 0)))\n+  (assert (! (@failed (@conflicts (list Sh (tup \"a\" 0 1440)) 0)))))\n+test overlaps:(do\n+  (assert (== (@conflicts (list Sh (tup \"a\" 5 20) (tup \"a\" 0 10) (tup \"a\" 10 15) (tup \"a\" 30 40) (tup \"a\" 30 40)) 11)\n+    (ok (+ S [E]) (list E (tup \"a\" \"overlap\" 5 15) (tup \"a\" \"rest\" 20 30) (tup \"a\" \"overlap\" 30 40)))))\n+  (assert (== (@conflicts (list Sh (tup \"a\" 0 100) (tup \"a\" 10 20) (tup \"a\" 30 40)) 5)\n+    (ok (+ S [E]) (list E (tup \"a\" \"overlap\" 10 20) (tup \"a\" \"overlap\" 30 40))))))\n+test rest_and_names:(do\n+  (assert (== (@conflicts (list Sh (tup \"b\" 0 10) (tup \"b\" 20 30) (tup \"a\" 0 10) (tup \"a\" 10 12) (tup \"B\" 0 5) (tup \"B\" 6 8)) 10)\n+    (ok (+ S [E]) (list E (tup \"B\" \"rest\" 5 6)))))\n+  (assert (== (@conflicts (list Sh (tup \"ab\" 0 2) (tup \"ab\" 3 4) (tup \"a\" 0 2) (tup \"a\" 3 4)) 2)\n+    (ok (+ S [E]) (list E (tup \"a\" \"rest\" 2 3) (tup \"ab\" \"rest\" 2 3))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 466,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -44 +44 @@\n-            (tup (if (< (ssub s top) $3) (list_push done (tup $2 \"rest\" top s)) done) e 0 0)))))))\n+            (tup (if (< (ssub s top) $3) (list_push done (tup $2 \"rest\" top s)) done) e 0 0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 4222,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -56 +56 @@\n-        (ok (fold (map_keys m) (list_new E) @person m $1))))))\n+        (ok (fold (map_keys m) (list_new E) @person m $1)))))\n"
+  }
+ ],
+ "final": "!bf2 conflicts\ntype Sh = (* S I I)\ntype Iv = (* I I)\ntype E = (* S S I I)\n; output, latest end so far (0: none), pending overlap from and to (to 0: none)\ntype St = (* [E] I I I)\n\nfn valid(B Sh)->B:(& $0 (!= (.0 $1) \"\") (>= (.1 $1) 0) (> (.2 $1) (.1 $1)) (<= (ssub (.2 $1) (.1 $1)) 1440))\n\nfn ins_step((* [Iv] B) Iv Iv)->(* [Iv] B):\n  (if (& (! (.1 $0)) (< (.0 $2) (.0 $1)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert([Iv] Iv)->[Iv]:\n  (let ((r (fold $0 (tup (list_new Iv) false) @ins_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn group({S [Iv]} Sh)->{S [Iv]}:\n  (map_put $0 (.0 $1) (@insert (get_or $0 (.0 $1) (list_new Iv)) (tup (.1 $1) (.2 $1))))\n\nfn flush([E] S I I)->[E]:\n  (if (== $3 0) $0 (list_push $0 (tup $1 \"overlap\" $2 $3)))\nfn later(I I)->I:(sel (> $0 $1) $0 $1)\nfn sooner(I I)->I:(sel (< $0 $1) $0 $1)\n\n; $0 state, $1 next shift of the person in order of start, $2 name, $3 min_rest\nfn step(St Iv S I)->St:\n  (let ((out (.0 $0))\n        (top (.1 $0))\n        (from (.2 $0))\n        (to (.3 $0))\n        (s (.0 $1))\n        (e (.1 $1)))\n    (if (== top 0)\n      (tup out e 0 0)\n      (if (< s top)\n        (let ((end (@sooner e top))\n              (new (@later top e)))\n          (if (& (!= to 0) (<= s to))\n            (tup out new from (@later to end))\n            (tup (@flush out $2 from to) new s end)))\n        (if (== s top)\n          (tup out e from to)\n          (let ((done (@flush out $2 from to)))\n            (tup (if (< (ssub s top) $3) (list_push done (tup $2 \"rest\" top s)) done) e 0 0))))))\n\nfn person([E] S {S [Iv]} I)->[E]:\n  (let ((r (fold (get_or $2 $1 (list_new Iv)) (tup $0 0 0 0) @step $1 $3)))\n    (@flush (.0 r) $1 (.2 r) (.3 r)))\n\nfn conflicts([Sh] I)->(+ S [E]):\n  (if (< $1 0)\n    (err \"min_rest < 0\")\n    (if (! (fold $0 true @valid))\n      (err \"invalid shift\")\n      (let ((m (fold $0 (map_new S [Iv]) @group)))\n        (ok (fold (map_keys m) (list_new E) @person m $1)))))\n\nfn failed((+ S [E]))->B:(match $0 ((_) true) ((_) false))\n\ntest empty:(do\n  (assert (== (@conflicts (list_new Sh) 0) (ok (+ S [E]) (list_new E))))\n  (assert (@failed (@conflicts (list_new Sh) -1))))\ntest invalid:(do\n  (assert (@failed (@conflicts (list Sh (tup \"\" 0 1)) 0)))\n  (assert (@failed (@conflicts (list Sh (tup \"a\" -1 1)) 0)))\n  (assert (@failed (@conflicts (list Sh (tup \"a\" 5 5)) 0)))\n  (assert (@failed (@conflicts (list Sh (tup \"a\" 0 1441)) 0)))\n  (assert (! (@failed (@conflicts (list Sh (tup \"a\" 0 1440)) 0)))))\ntest overlaps:(do\n  (assert (== (@conflicts (list Sh (tup \"a\" 5 20) (tup \"a\" 0 10) (tup \"a\" 10 15) (tup \"a\" 30 40) (tup \"a\" 30 40)) 11)\n    (ok (+ S [E]) (list E (tup \"a\" \"overlap\" 5 15) (tup \"a\" \"rest\" 20 30) (tup \"a\" \"overlap\" 30 40)))))\n  (assert (== (@conflicts (list Sh (tup \"a\" 0 100) (tup \"a\" 10 20) (tup \"a\" 30 40)) 5)\n    (ok (+ S [E]) (list E (tup \"a\" \"overlap\" 10 20) (tup \"a\" \"overlap\" 30 40))))))\ntest rest_and_names:(do\n  (assert (== (@conflicts (list Sh (tup \"b\" 0 10) (tup \"b\" 20 30) (tup \"a\" 0 10) (tup \"a\" 10 12) (tup \"B\" 0 5) (tup \"B\" 6 8)) 10)\n    (ok (+ S [E]) (list E (tup \"B\" \"rest\" 5 6)))))\n  (assert (== (@conflicts (list Sh (tup \"ab\" 0 2) (tup \"ab\" 3 4) (tup \"a\" 0 2) (tup \"a\" 3 4)) 2)\n    (ok (+ S [E]) (list E (tup \"a\" \"rest\" 2 3) (tup \"ab\" \"rest\" 2 3))))))\n"
+}

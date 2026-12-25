@@ -1,0 +1,125 @@
+{
+ "task": "cards.points_left",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 16,
+ "cost_usd": 0.03084171,
+ "seconds": 125,
+ "reply": "accepted",
+ "usage": {
+  "input": 32,
+  "cache_read": 657541,
+  "cache_write": 53323,
+  "output": 27197,
+  "thinking": 21666
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,97 @@\n+!bf2 points_left\n+; card id = (rank-1)*4 + suit, rank A=1..K=13, suit C=0 D=1 H=2 S=3; ids are in card order\n+\n+fn rank_code(I)->I:(case $0 (65 1) (50 2) (51 3) (52 4) (53 5) (54 6) (55 7) (56 8) (57 9) (84 10) (74 11) (81 12) (75 13) (_ 0))\n+fn suit_code(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\n+fn byte_or(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+\n+fn card_id(S)->I:\n+  (let ((b (str_to_bytes $0)))\n+    (if (== (bytes_len b) 2)\n+      (let ((r (@rank_code (@byte_or b 0)))\n+            (s (@suit_code (@byte_or b 1))))\n+        (if (& (> r 0) (>= s 0)) (sadd (smul (ssub r 1) 4) s) -1))\n+      -1)))\n+\n+fn points_of(I)->I:(clamp (sadd (sdiv_or $0 4 0) 1) 0 10)\n+fn rank_low(I)->I:(sadd (sdiv_or $0 4 0) 1)\n+fn rank_high(I)->I:(if (== (@rank_low $0) 1) 14 (@rank_low $0))\n+\n+fn same_rank(B I I)->B:(& $0 (== (sdiv_or $1 4 0) $2))\n+fn same_suit(B I I)->B:(& $0 (== (smod_or $1 4 0) $2))\n+fn min2(I I)->I:(if (< $1 $0) $1 $0)\n+fn max2(I I)->I:(if (> $1 $0) $1 $0)\n+fn span_ok([I])->B:(== (ssub (fold $0 0 @max2) (fold $0 99 @min2)) (ssub (list_len $0) 1))\n+\n+fn meld_ok([I])->B:\n+  (let ((n (list_len $0))\n+        (h (get_or $0 0 0)))\n+    (if (< n 3) false\n+      (| (& (<= n 4) (fold $0 true @same_rank (sdiv_or h 4 0)))\n+         (& (fold $0 true @same_suit (smod_or h 4 0))\n+            (| (@span_ok (map $0 @rank_low)) (@span_ok (map $0 @rank_high))))))))\n+\n+fn hit(I I I)->I:(sadd $0 (if (== $1 $2) 1 0))\n+fn count_of([I] I)->I:(fold $0 0 @hit $1)\n+fn all_valid_step(B I)->B:(& $0 (>= $1 0))\n+fn distinct_step(B I [I])->B:(& $0 (== (@count_of $2 $1) 1))\n+fn in_hand(B I [I])->B:(& $0 (> (@count_of $2 $1) 0))\n+fn left_step(I I [I])->I:(if (== (@count_of $2 $1) 0) (sadd $0 (@points_of $1)) $0)\n+fn melds_ok_step(B [I])->B:(& $0 (@meld_ok $1))\n+fn push_i([I] I)->[I]:(list_push $0 $1)\n+fn cat([I] [I])->[I]:(fold $1 $0 @push_i)\n+\n+fn hand_ids([S])->(+ S [I]):\n+  (let ((ids (map $0 @card_id)))\n+    (if (> (list_len $0) 13) (err \"hand has more than 13 cards\")\n+      (if (fold ids true @all_valid_step)\n+        (if (fold ids true @distinct_step ids) (ok ids) (err \"card repeated in hand\"))\n+        (err \"invalid card in hand\")))))\n+\n+fn meld_ids([S])->(+ S [I]):\n+  (let ((ids (map $0 @card_id)))\n+    (if (fold ids true @all_valid_step) (ok ids) (err \"invalid card in meld\")))\n+\n+fn collect((+ S [[I]]) (+ S [I]))->(+ S [[I]]):\n+  (match $1\n+    ((e) (err e))\n+    ((ids) (match $0 ((e) (err e)) ((ms) (ok (list_push ms ids)))))))\n+\n+fn meld_lists([[S]])->(+ S [[I]]):\n+  (fold (map $0 @meld_ids) (ok (+ S [[I]]) (list_new [I])) @collect)\n+\n+fn points_left([S] [[S]])->(+ S I):\n+  (let ((hand (@hand_ids $0)?)\n+        (melds (@meld_lists $1)?))\n+    (let ((flat (fold melds (list_new I) @cat)))\n+      (if (& (fold flat true @distinct_step flat)\n+             (& (fold flat true @in_hand hand) (fold melds true @melds_ok_step)))\n+        (ok (fold hand 0 @left_step flat))\n+        (err \"meld is not a set or run, or a card repeats or is not in hand\")))))\n+\n+fn failed((+ S I))->B:(match $0 ((_) true) ((_) false))\n+\n+test empty_and_plain:(do\n+  (assert (== (@points_left (list_new S) (list_new [S])) (ok R<S,I> 0)))\n+  (assert (== (@points_left (list S \"AC\" \"KD\") (list_new [S])) (ok R<S,I> 11)))\n+  (assert (== (@points_left (list S \"TC\" \"JC\" \"QC\" \"KC\") (list_new [S])) (ok R<S,I> 40))))\n+\n+test sets_and_runs:(do\n+  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"2S\") (list [S] (list S \"7C\" \"7D\" \"7H\"))) (ok R<S,I> 2)))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"KD\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 10)))\n+  (assert (== (@points_left (list S \"QC\" \"KC\" \"AC\") (list [S] (list S \"KC\" \"AC\" \"QC\"))) (ok R<S,I> 0)))\n+  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")\n+                            (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")))\n+              (ok R<S,I> 0))))\n+\n+test rejects:(do\n+  (assert (@failed (@points_left (list S \"KC\" \"AC\" \"2C\") (list [S] (list S \"KC\" \"AC\" \"2C\")))))\n+  (assert (@failed (@points_left (list S \"3C\" \"4D\" \"5C\") (list [S] (list S \"3C\" \"4D\" \"5C\")))))\n+  (assert (@failed (@points_left (list S \"7C\" \"7D\") (list [S] (list S \"7C\" \"7D\")))))\n+  (assert (@failed (@points_left (list S \"7C\" \"7D\" \"7H\" \"7S\" \"8S\" \"9S\") (list [S] (list S \"7C\" \"7D\" \"7H\") (list S \"7H\" \"7S\" \"7C\")))))\n+  (assert (@failed (@points_left (list S \"7C\" \"7D\") (list [S] (list S \"7C\" \"7D\" \"7H\")))))\n+  (assert (@failed (@points_left (list S \"AC\" \"AC\") (list_new [S]))))\n+  (assert (@failed (@points_left (list S \"1C\") (list_new [S]))))\n+  (assert (@failed (@points_left (list S \"AX\") (list_new [S]))))\n+  (assert (@failed (@points_left (list S \"ACE\") (list_new [S]))))\n+  (assert (@failed (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -14 +14 @@\n-      -1)))\n+      -1))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 348,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -32 +32 @@\n-            (| (@span_ok (map $0 @rank_low)) (@span_ok (map $0 @rank_high))))))))\n+            (| (@span_ok (map $0 @rank_low)) (@span_ok (map $0 @rank_high)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -49 +49 @@\n-        (err \"invalid card in hand\")))))\n+        (err \"invalid card in hand\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 470,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -58 +58 @@\n-    ((ids) (match $0 ((e) (err e)) ((ms) (ok (list_push ms ids)))))))\n+    ((ids) (match $0 ((e) (err e)) ((ms) (ok (list_push ms ids))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.46,
+   "bytes": 10272,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -70 +70 @@\n-        (err \"meld is not a set or run, or a card repeats or is not in hand\")))))\n+        (err \"meld is not a set or run, or a card repeats or is not in hand\"))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 742,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 points_left\n; card id = (rank-1)*4 + suit, rank A=1..K=13, suit C=0 D=1 H=2 S=3; ids are in card order\n\nfn rank_code(I)->I:(case $0 (65 1) (50 2) (51 3) (52 4) (53 5) (54 6) (55 7) (56 8) (57 9) (84 10) (74 11) (81 12) (75 13) (_ 0))\nfn suit_code(I)->I:(case $0 (67 0) (68 1) (72 2) (83 3) (_ -1))\nfn byte_or(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n\nfn card_id(S)->I:\n  (let ((b (str_to_bytes $0)))\n    (if (== (bytes_len b) 2)\n      (let ((r (@rank_code (@byte_or b 0)))\n            (s (@suit_code (@byte_or b 1))))\n        (if (& (> r 0) (>= s 0)) (sadd (smul (ssub r 1) 4) s) -1))\n      -1))\n\nfn points_of(I)->I:(clamp (sadd (sdiv_or $0 4 0) 1) 0 10)\nfn rank_low(I)->I:(sadd (sdiv_or $0 4 0) 1)\nfn rank_high(I)->I:(if (== (@rank_low $0) 1) 14 (@rank_low $0))\n\nfn same_rank(B I I)->B:(& $0 (== (sdiv_or $1 4 0) $2))\nfn same_suit(B I I)->B:(& $0 (== (smod_or $1 4 0) $2))\nfn min2(I I)->I:(if (< $1 $0) $1 $0)\nfn max2(I I)->I:(if (> $1 $0) $1 $0)\nfn span_ok([I])->B:(== (ssub (fold $0 0 @max2) (fold $0 99 @min2)) (ssub (list_len $0) 1))\n\nfn meld_ok([I])->B:\n  (let ((n (list_len $0))\n        (h (get_or $0 0 0)))\n    (if (< n 3) false\n      (| (& (<= n 4) (fold $0 true @same_rank (sdiv_or h 4 0)))\n         (& (fold $0 true @same_suit (smod_or h 4 0))\n            (| (@span_ok (map $0 @rank_low)) (@span_ok (map $0 @rank_high)))))))\n\nfn hit(I I I)->I:(sadd $0 (if (== $1 $2) 1 0))\nfn count_of([I] I)->I:(fold $0 0 @hit $1)\nfn all_valid_step(B I)->B:(& $0 (>= $1 0))\nfn distinct_step(B I [I])->B:(& $0 (== (@count_of $2 $1) 1))\nfn in_hand(B I [I])->B:(& $0 (> (@count_of $2 $1) 0))\nfn left_step(I I [I])->I:(if (== (@count_of $2 $1) 0) (sadd $0 (@points_of $1)) $0)\nfn melds_ok_step(B [I])->B:(& $0 (@meld_ok $1))\nfn push_i([I] I)->[I]:(list_push $0 $1)\nfn cat([I] [I])->[I]:(fold $1 $0 @push_i)\n\nfn hand_ids([S])->(+ S [I]):\n  (let ((ids (map $0 @card_id)))\n    (if (> (list_len $0) 13) (err \"hand has more than 13 cards\")\n      (if (fold ids true @all_valid_step)\n        (if (fold ids true @distinct_step ids) (ok ids) (err \"card repeated in hand\"))\n        (err \"invalid card in hand\"))))\n\nfn meld_ids([S])->(+ S [I]):\n  (let ((ids (map $0 @card_id)))\n    (if (fold ids true @all_valid_step) (ok ids) (err \"invalid card in meld\")))\n\nfn collect((+ S [[I]]) (+ S [I]))->(+ S [[I]]):\n  (match $1\n    ((e) (err e))\n    ((ids) (match $0 ((e) (err e)) ((ms) (ok (list_push ms ids))))))\n\nfn meld_lists([[S]])->(+ S [[I]]):\n  (fold (map $0 @meld_ids) (ok (+ S [[I]]) (list_new [I])) @collect)\n\nfn points_left([S] [[S]])->(+ S I):\n  (let ((hand (@hand_ids $0)?)\n        (melds (@meld_lists $1)?))\n    (let ((flat (fold melds (list_new I) @cat)))\n      (if (& (fold flat true @distinct_step flat)\n             (& (fold flat true @in_hand hand) (fold melds true @melds_ok_step)))\n        (ok (fold hand 0 @left_step flat))\n        (err \"meld is not a set or run, or a card repeats or is not in hand\"))))\n\nfn failed((+ S I))->B:(match $0 ((_) true) ((_) false))\n\ntest empty_and_plain:(do\n  (assert (== (@points_left (list_new S) (list_new [S])) (ok R<S,I> 0)))\n  (assert (== (@points_left (list S \"AC\" \"KD\") (list_new [S])) (ok R<S,I> 11)))\n  (assert (== (@points_left (list S \"TC\" \"JC\" \"QC\" \"KC\") (list_new [S])) (ok R<S,I> 40))))\n\ntest sets_and_runs:(do\n  (assert (== (@points_left (list S \"7C\" \"7D\" \"7H\" \"2S\") (list [S] (list S \"7C\" \"7D\" \"7H\"))) (ok R<S,I> 2)))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"KD\") (list [S] (list S \"AC\" \"2C\" \"3C\"))) (ok R<S,I> 10)))\n  (assert (== (@points_left (list S \"QC\" \"KC\" \"AC\") (list [S] (list S \"KC\" \"AC\" \"QC\"))) (ok R<S,I> 0)))\n  (assert (== (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")\n                            (list [S] (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\")))\n              (ok R<S,I> 0))))\n\ntest rejects:(do\n  (assert (@failed (@points_left (list S \"KC\" \"AC\" \"2C\") (list [S] (list S \"KC\" \"AC\" \"2C\")))))\n  (assert (@failed (@points_left (list S \"3C\" \"4D\" \"5C\") (list [S] (list S \"3C\" \"4D\" \"5C\")))))\n  (assert (@failed (@points_left (list S \"7C\" \"7D\") (list [S] (list S \"7C\" \"7D\")))))\n  (assert (@failed (@points_left (list S \"7C\" \"7D\" \"7H\" \"7S\" \"8S\" \"9S\") (list [S] (list S \"7C\" \"7D\" \"7H\") (list S \"7H\" \"7S\" \"7C\")))))\n  (assert (@failed (@points_left (list S \"7C\" \"7D\") (list [S] (list S \"7C\" \"7D\" \"7H\")))))\n  (assert (@failed (@points_left (list S \"AC\" \"AC\") (list_new [S]))))\n  (assert (@failed (@points_left (list S \"1C\") (list_new [S]))))\n  (assert (@failed (@points_left (list S \"AX\") (list_new [S]))))\n  (assert (@failed (@points_left (list S \"ACE\") (list_new [S]))))\n  (assert (@failed (@points_left (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])))))\n"
+}

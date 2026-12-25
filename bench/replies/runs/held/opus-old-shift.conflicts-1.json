@@ -1,0 +1,65 @@
+{
+ "task": "shift.conflicts",
+ "model": "opus",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.309025,
+ "seconds": 33,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 83245,
+  "cache_write": 26407,
+  "output": 4054,
+  "thinking": 1066
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 466,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,65 @@\n+!bf2 conflicts\n+type Shift = (* S I I)\n+type Out = (* S S I I)\n+type St = (* I I I [Out])      ; depth, start of overlap, end of last block or -1, entries\n+\n+fn bad(Shift)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440))\n+fn any_bad(B Shift)->B:(| $0 (@bad $1))\n+fn bump({I I} I I)->{I I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\n+fn group({S {I I}} Shift)->{S {I I}}:\n+  (map_put $0 (.0 $1) (@bump (@bump (get_or $0 (.0 $1) (map_new I I)) (.1 $1) 1) (.2 $1) -1))\n+fn short(I I I)->B:(& (>= $0 0) (< (ssub $1 $0) $2))\n+fn emit(St I I S I)->[Out]:\n+  (if (& (== (.0 $0) 0) (> $1 0) (@short (.2 $0) $2 $4))\n+    (list_push (.3 $0) (tup $3 \"rest\" (.2 $0) $2))\n+    (if (& (>= (.0 $0) 2) (< $1 2))\n+      (list_push (.3 $0) (tup $3 \"overlap\" (.1 $0) $2))\n+      (.3 $0)))\n+fn move(St I I S I)->St:\n+  (tup $1\n+    (if (& (< (.0 $0) 2) (>= $1 2)) $2 (.1 $0))\n+    (if (== $1 0) $2 (.2 $0))\n+    (@emit $0 $1 $2 $3 $4))\n+fn plus(I I)->I:(sadd $0 $1)\n+fn step(St I {I I} S I)->St:(@move $0 (@plus (.0 $0) (get_or $2 $1 0)) $1 $3 $4)\n+fn person([Out] S {S {I I}} I)->[Out]:\n+  (let ((m (get_or $2 $1 (map_new I I))))\n+    (.3 (fold (map_keys m) (tup 0 0 -1 $0) @step m $1 $3)))\n+fn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n+  (if (< $1 0) (err \"negative min_rest\")\n+    (if (fold $0 false @any_bad) (err \"invalid shift\")\n+      (let ((g (fold $0 (map_new S {I I}) @group)))\n+        (ok (fold (map_keys g) (list_new Out) @person g $1))))))\n+\n+fn fails([Shift] I)->B:(match (@conflicts $0 $1) ((_) true) ((_) false))\n+fn gives([Shift] I [Out])->B:(== (@conflicts $0 $1) (ok (+ S [Out]) $2))\n+\n+test failures:(do\n+  (assert (@fails (list_new Shift) -1))\n+  (assert (@fails (list Shift (tup \"\" 0 1)) 0))\n+  (assert (@fails (list Shift (tup \"a\" -1 1)) 0))\n+  (assert (@fails (list Shift (tup \"a\" 5 5)) 0))\n+  (assert (@fails (list Shift (tup \"a\" 5 4)) 0))\n+  (assert (@fails (list Shift (tup \"a\" 0 1441) (tup \"b\" 0 1)) 0))\n+  (assert (@fails (list Shift (tup \"a\" 0 9223372036854775807)) 0))\n+  (assert (@gives (list Shift (tup \"a\" 0 1440)) 0 (list_new Out)))\n+  (assert (@gives (list_new Shift) 0 (list_new Out))))\n+test overlaps:(do\n+  (assert (@gives (list Shift (tup \"a\" 0 10) (tup \"a\" 0 10) (tup \"a\" 0 10)) 0 (list Out (tup \"a\" \"overlap\" 0 10))))\n+  (assert (@gives (list Shift (tup \"a\" 10 20) (tup \"a\" 0 10)) 99 (list_new Out)))\n+  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"a\" 10 20) (tup \"a\" 5 10)) 0 (list Out (tup \"a\" \"overlap\" 5 20))))\n+  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"a\" 20 25) (tup \"a\" 5 10)) 9 (list Out (tup \"a\" \"overlap\" 5 10) (tup \"a\" \"overlap\" 20 25))))\n+  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"b\" 0 30)) 9 (list_new Out))))\n+test rests:(do\n+  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 0 10)) 10 (list_new Out)))\n+  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 0 10)) 11 (list Out (tup \"a\" \"rest\" 10 20))))\n+  (assert (@gives (list Shift (tup \"a\" 9223372036854775800 9223372036854775807) (tup \"a\" 0 1)) 9223372036854775807\n+    (list Out (tup \"a\" \"rest\" 1 9223372036854775800))))\n+  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 20 30) (tup \"a\" 0 10) (tup \"a\" 2 10) (tup \"a\" 35 40)) 6\n+    (list Out (tup \"a\" \"overlap\" 2 10) (tup \"a\" \"overlap\" 20 30) (tup \"a\" \"rest\" 30 35)))))\n+; U+FF5E is below U+1F600 by code point, above it in UTF-16.\n+test order:(let ((d (list Shift (tup \"😀\" 0 2) (tup \"~\" 0 2) (tup \"é\" 0 2) (tup \"ab\" 0 2) (tup \"b\" 0 2) (tup \"a\" 0 2) (tup \"Z\" 0 2) (tup \"a \" 0 2))))\n+  (assert (@gives (fold d d @push) 0 (list Out\n+    (tup \"Z\" \"overlap\" 0 2) (tup \"a\" \"overlap\" 0 2) (tup \"a \" \"overlap\" 0 2) (tup \"ab\" \"overlap\" 0 2)\n+    (tup \"b\" \"overlap\" 0 2) (tup \"é\" \"overlap\" 0 2) (tup \"~\" \"overlap\" 0 2) (tup \"😀\" \"overlap\" 0 2)))))\n+fn push([Shift] Shift)->[Shift]:(list_push $0 $1)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "conflicts.bfc",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.29,
+   "bytes": 4822,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -32 +32 @@\n-        (ok (fold (map_keys g) (list_new Out) @person g $1))))))\n+        (ok (fold (map_keys g) (list_new Out) @person g $1)))))\n@@ -61 +61 @@\n-test order:(let ((d (list Shift (tup \"😀\" 0 2) (tup \"~\" 0 2) (tup \"é\" 0 2) (tup \"ab\" 0 2) (tup \"b\" 0 2) (tup \"a\" 0 2) (tup \"Z\" 0 2) (tup \"a \" 0 2))))\n+test order:(let ((d (list Shift (tup \"😀\" 0 2) (tup \"～\" 0 2) (tup \"é\" 0 2) (tup \"ab\" 0 2) (tup \"b\" 0 2) (tup \"a\" 0 2) (tup \"Z\" 0 2) (tup \"a \" 0 2))))\n@@ -64 +64 @@\n-    (tup \"b\" \"overlap\" 0 2) (tup \"é\" \"overlap\" 0 2) (tup \"~\" \"overlap\" 0 2) (tup \"😀\" \"overlap\" 0 2)))))\n+    (tup \"b\" \"overlap\" 0 2) (tup \"é\" \"overlap\" 0 2) (tup \"～\" \"overlap\" 0 2) (tup \"😀\" \"overlap\" 0 2)))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "conflicts.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 5416,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 conflicts\ntype Shift = (* S I I)\ntype Out = (* S S I I)\ntype St = (* I I I [Out])      ; depth, start of overlap, end of last block or -1, entries\n\nfn bad(Shift)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440))\nfn any_bad(B Shift)->B:(| $0 (@bad $1))\nfn bump({I I} I I)->{I I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\nfn group({S {I I}} Shift)->{S {I I}}:\n  (map_put $0 (.0 $1) (@bump (@bump (get_or $0 (.0 $1) (map_new I I)) (.1 $1) 1) (.2 $1) -1))\nfn short(I I I)->B:(& (>= $0 0) (< (ssub $1 $0) $2))\nfn emit(St I I S I)->[Out]:\n  (if (& (== (.0 $0) 0) (> $1 0) (@short (.2 $0) $2 $4))\n    (list_push (.3 $0) (tup $3 \"rest\" (.2 $0) $2))\n    (if (& (>= (.0 $0) 2) (< $1 2))\n      (list_push (.3 $0) (tup $3 \"overlap\" (.1 $0) $2))\n      (.3 $0)))\nfn move(St I I S I)->St:\n  (tup $1\n    (if (& (< (.0 $0) 2) (>= $1 2)) $2 (.1 $0))\n    (if (== $1 0) $2 (.2 $0))\n    (@emit $0 $1 $2 $3 $4))\nfn plus(I I)->I:(sadd $0 $1)\nfn step(St I {I I} S I)->St:(@move $0 (@plus (.0 $0) (get_or $2 $1 0)) $1 $3 $4)\nfn person([Out] S {S {I I}} I)->[Out]:\n  (let ((m (get_or $2 $1 (map_new I I))))\n    (.3 (fold (map_keys m) (tup 0 0 -1 $0) @step m $1 $3)))\nfn conflicts([(* S I I)] I)->(+ S [(* S S I I)]):\n  (if (< $1 0) (err \"negative min_rest\")\n    (if (fold $0 false @any_bad) (err \"invalid shift\")\n      (let ((g (fold $0 (map_new S {I I}) @group)))\n        (ok (fold (map_keys g) (list_new Out) @person g $1)))))\n\nfn fails([Shift] I)->B:(match (@conflicts $0 $1) ((_) true) ((_) false))\nfn gives([Shift] I [Out])->B:(== (@conflicts $0 $1) (ok (+ S [Out]) $2))\n\ntest failures:(do\n  (assert (@fails (list_new Shift) -1))\n  (assert (@fails (list Shift (tup \"\" 0 1)) 0))\n  (assert (@fails (list Shift (tup \"a\" -1 1)) 0))\n  (assert (@fails (list Shift (tup \"a\" 5 5)) 0))\n  (assert (@fails (list Shift (tup \"a\" 5 4)) 0))\n  (assert (@fails (list Shift (tup \"a\" 0 1441) (tup \"b\" 0 1)) 0))\n  (assert (@fails (list Shift (tup \"a\" 0 9223372036854775807)) 0))\n  (assert (@gives (list Shift (tup \"a\" 0 1440)) 0 (list_new Out)))\n  (assert (@gives (list_new Shift) 0 (list_new Out))))\ntest overlaps:(do\n  (assert (@gives (list Shift (tup \"a\" 0 10) (tup \"a\" 0 10) (tup \"a\" 0 10)) 0 (list Out (tup \"a\" \"overlap\" 0 10))))\n  (assert (@gives (list Shift (tup \"a\" 10 20) (tup \"a\" 0 10)) 99 (list_new Out)))\n  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"a\" 10 20) (tup \"a\" 5 10)) 0 (list Out (tup \"a\" \"overlap\" 5 20))))\n  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"a\" 20 25) (tup \"a\" 5 10)) 9 (list Out (tup \"a\" \"overlap\" 5 10) (tup \"a\" \"overlap\" 20 25))))\n  (assert (@gives (list Shift (tup \"a\" 0 30) (tup \"b\" 0 30)) 9 (list_new Out))))\ntest rests:(do\n  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 0 10)) 10 (list_new Out)))\n  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 0 10)) 11 (list Out (tup \"a\" \"rest\" 10 20))))\n  (assert (@gives (list Shift (tup \"a\" 9223372036854775800 9223372036854775807) (tup \"a\" 0 1)) 9223372036854775807\n    (list Out (tup \"a\" \"rest\" 1 9223372036854775800))))\n  (assert (@gives (list Shift (tup \"a\" 20 30) (tup \"a\" 20 30) (tup \"a\" 0 10) (tup \"a\" 2 10) (tup \"a\" 35 40)) 6\n    (list Out (tup \"a\" \"overlap\" 2 10) (tup \"a\" \"overlap\" 20 30) (tup \"a\" \"rest\" 30 35)))))\n; U+FF5E is below U+1F600 by code point, above it in UTF-16.\ntest order:(let ((d (list Shift (tup \"😀\" 0 2) (tup \"～\" 0 2) (tup \"é\" 0 2) (tup \"ab\" 0 2) (tup \"b\" 0 2) (tup \"a\" 0 2) (tup \"Z\" 0 2) (tup \"a \" 0 2))))\n  (assert (@gives (fold d d @push) 0 (list Out\n    (tup \"Z\" \"overlap\" 0 2) (tup \"a\" \"overlap\" 0 2) (tup \"a \" \"overlap\" 0 2) (tup \"ab\" \"overlap\" 0 2)\n    (tup \"b\" \"overlap\" 0 2) (tup \"é\" \"overlap\" 0 2) (tup \"～\" \"overlap\" 0 2) (tup \"😀\" \"overlap\" 0 2)))))\nfn push([Shift] Shift)->[Shift]:(list_push $0 $1)\n"
+}

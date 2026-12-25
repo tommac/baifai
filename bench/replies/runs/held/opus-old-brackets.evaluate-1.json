@@ -1,0 +1,134 @@
+{
+ "task": "brackets.evaluate",
+ "model": "opus",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 8,
+ "cost_usd": 0.5050038,
+ "seconds": 87,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 155719,
+  "cache_write": 33788,
+  "output": 10175,
+  "thinking": 3817
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,128 @@\n+!bf2 evaluate\n+adt K = E | C(I K)\n+; Go: mode (0 operand due, 1 operator due, 2 in number, 3 in name), number so far or name start, position, values, operators\n+adt Z = Fail(S) | Done(I) | Go(I I I K K)\n+\n+fn dig(I)->B:(& (>= $0 48) (<= $0 57))\n+fn alf(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)) (== $0 95))\n+fn lim(I)->R<S,I>:(if (| (< $0 -1000000000) (> $0 1000000000)) (err \"out of range\") (ok $0))\n+fn plus(I I)->I:(sadd $0 $1)\n+fn minus(I I)->I:(ssub $0 $1)\n+fn times(I I)->I:(smul $0 $1)\n+fn shift(I I)->I:(sadd (smul $0 10) (ssub $1 48))\n+fn quo(I I)->I:(sdiv_or $0 $1 0)\n+fn rem(I I)->I:(smod_or $0 $1 0)\n+fn off(I I)->B:(& (!= $0 0) (!= (< $0 0) (< $1 0)))\n+fn fdiv(I I)->I:(if (@off (@rem $0 $1) $1) (@minus (@quo $0 $1) 1) (@quo $0 $1))\n+fn fmod(I I)->I:(if (@off (@rem $0 $1) $1) (@plus (@rem $0 $1) $1) (@rem $0 $1))\n+fn mulstep(I I I)->I:(smul $0 $2)\n+; Above 30 only the parity matters: a base beyond 1 is out of range anyway.\n+fn cut(I)->I:(if (> $0 30) (bor 30 (band $0 1)) $0)\n+fn pow(I I)->I:(fold (range 0 (@cut $1)) 1 @mulstep $0)\n+fn bin(I I I)->R<S,I>:\n+  (case $0\n+    (43 (@lim (@plus $1 $2)))\n+    (45 (@lim (@minus $1 $2)))\n+    (42 (@lim (@times $1 $2)))\n+    (47 (if (== $2 0) (err \"division by zero\") (@lim (@fdiv $1 $2))))\n+    (37 (if (== $2 0) (err \"division by zero\") (@lim (@fmod $1 $2))))\n+    (94 (if (< $2 0) (err \"negative exponent\") (@lim (@pow $1 $2))))\n+    (_ (err \"unknown operator\")))\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+; Precedence of what arrives: 0 is no operator, ^ doesn't reduce ^\n+fn arr(I)->I:(case $0 ((-1 41 43 45) 1) ((42 47 37) 2) (94 5) (_ 0))\n+; position, operator, values, operators below\n+fn red(I I K K)->Z:\n+  (match $2\n+    (E (Fail \"missing operand\"))\n+    ((C b r)\n+      (if (== $1 126) (Go 1 0 $0 (C (@minus 0 b) r) $3)\n+        (match r\n+          (E (Fail \"missing operand\"))\n+          ((C a q) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (C v q) $3)))))))))\n+fn end(K)->Z:(match $0 (E (Fail \"empty\")) ((C v r) (Done v)))\n+fn bad(I)->Z:(Fail (str_concat \"syntax error at byte \" (i64_to_str $0)))\n+; byte, position, values, operators\n+fn operand(I I K K)->Z:\n+  (let ((p (w+ $1 1)))\n+    (case $0\n+      (32 (Go 0 0 p $2 $3))\n+      (40 (Go 0 0 p $2 (C 40 $3)))\n+      (45 (Go 0 0 p $2 (C 126 $3)))\n+      (_ (if (@dig $0) (Go 2 (w- $0 48) p $2 $3)\n+        (if (@alf $0) (Go 3 $1 p $2 $3) (@bad $1)))))))\n+; Nothing on the stack holds the arriving byte back\n+fn shiftop(I I K K)->Z:\n+  (case $0\n+    (-1 (match $3 (E (@end $2)) ((C t r) (Fail \"missing )\"))))\n+    (41 (match $3 (E (@bad $1)) ((C t r) (Go 1 0 (w+ $1 1) $2 r))))\n+    (_ (Go 0 0 (w+ $1 1) $2 (C $0 $3)))))\n+fn operator(I I K K)->Z:\n+  (if (== $0 32) (Go 1 0 (w+ $1 1) $2 $3)\n+    (if (== (@arr $0) 0) (@bad $1)\n+      (match $3\n+        (E (@shiftop $0 $1 $2 $3))\n+        ((C t r) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 r) (@shiftop $0 $1 $2 $3)))))))\n+fn number(I I I K K)->Z:\n+  (if (@dig $0)\n+    (match (@lim (@shift $1 $0)) ((e) (Fail e)) ((v) (Go 2 v (w+ $2 1) $3 $4)))\n+    (Go 1 0 $2 (C $1 $3) $4)))\n+fn look(S {S I})->R<S,I>:(match (map_get $1 $0) ((_) (err (str_concat \"unknown name \" $0))) ((v) (@lim v)))\n+fn name(I I I K K S {S I})->Z:\n+  (if (| (@dig $0) (@alf $0)) (Go 3 $1 (w+ $2 1) $3 $4)\n+    (match (str_slice $5 $1 $2)\n+      ((_) (@bad $1))\n+      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (C v $3) $4)))))))\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn step(Z I Bytes S {S I})->Z:\n+  (match $0\n+    ((Fail e) $0)\n+    ((Done v) $0)\n+    ((Go m a p vs os)\n+      (let ((c (@byte $2 p)))\n+        (case m\n+          (0 (@operand c p vs os))\n+          (1 (@operator c p vs os))\n+          (2 (@number c a p vs os))\n+          (_ (@name c a p vs os $3 $4)))))))\n+; Every byte is read once, ends at most one token and pushes at most one operator.\n+fn fuel(I)->I:(sadd (smul $0 3) 3)\n+fn evaluate(S {S I})->(+ S I):\n+  (match (fold (range 0 (@fuel (str_len $0))) (Go 0 0 0 (E) (E)) @step (str_to_bytes $0) $0 $1)\n+    ((Fail e) (err e))\n+    ((Done v) (ok v))\n+    ((Go m a p vs os) (err \"unfinished\"))))\n+\n+fn vars()->{S I}:(|> (map_new S I) (map_put \"a\" 7) (map_put \"_B1\" -2) (map_put \"A\" 3) (map_put \"big\" 1000000001) (map_put \"low\" -1000000000) (map_put \"\" 5))\n+fn is(S I)->B:(== (@evaluate $0 (@vars)) (ok (+ S I) $1))\n+fn no(S)->B:(match (@evaluate $0 (@vars)) ((_) true) ((v) false))\n+\n+test tokens:(do\n+  (assert (@is \"007\" 7)) (assert (@is \"00\" 0)) (assert (@is \" 1000000000 \" 1000000000))\n+  (assert (@is \"0000000000000000000000012\" 12))\n+  (assert (@is \"a\" 7)) (assert (@is \"A\" 3)) (assert (@is \"_B1+a\" 5)) (assert (@is \"low\" -1000000000))\n+  (assert (@no \"1000000001\")) (assert (@no \"99999999999999999999999\")) (assert (@no \"big\")) (assert (@no \"zz\"))\n+  (assert (@no \"1\\t\")) (assert (@no \"1\\n\")) (assert (@no \"é\")) (assert (@no \"1\\0\")) (assert (@no \"~1\")) (assert (@no \"1~2\")) (assert (@no \"1.5\")))\n+test syntax:(do\n+  (assert (@no \"\")) (assert (@no \"  \")) (assert (@no \"()\")) (assert (@no \"(1\")) (assert (@no \"1)\")) (assert (@no \"1 2\"))\n+  (assert (@no \"2a\")) (assert (@no \"a a\")) (assert (@no \"2(3)\")) (assert (@no \"(2)3\")) (assert (@no \"+1\")) (assert (@no \"1+\")) (assert (@no \"1*/2\"))\n+  (assert (@no \"-\")) (assert (@no \"1 + + 2\")) (assert (@no \"(1+)\")) (assert (@no \"a(\")) (assert (@no \"((1)\"))\n+  (assert (@no \")\")) (assert (@is \"((( 4 )))\" 4)))\n+test grouping:(do\n+  (assert (@is \"10-3-2\" 5)) (assert (@is \"2+3*4\" 14)) (assert (@is \"(2+3)*4\" 20)) (assert (@is \"100/7*2\" 28)) (assert (@is \"100/(7*2)\" 7))\n+  (assert (@is \"2^3^2\" 512)) (assert (@is \"(2^3)^2\" 64)) (assert (@is \"-2^2\" -4)) (assert (@is \"(-2)^2\" 4)) (assert (@is \"--3\" 3))\n+  (assert (@is \"2--3\" 5)) (assert (@is \"2*-3\" -6)) (assert (@is \"2*-3+1\" -5)) (assert (@is \"2^-0^2*3\" 3)) (assert (@is \"2^--3*2\" 16)) (assert (@is \"1^-0-5\" -4))\n+  (assert (@is \"20%7%4\" 2)) (assert (@is \"2*3^2\" 18)) (assert (@is \"1-2*3-4\" -9)) (assert (@is \"2-(3-(4-5))\" -2)))\n+test division:(do\n+  (assert (@is \"7/2\" 3)) (assert (@is \"(0-7)/2\" -4)) (assert (@is \"-7/2\" -4)) (assert (@is \"7/-2\" -4)) (assert (@is \"-7/-2\" 3)) (assert (@is \"-6/2\" -3))\n+  (assert (@is \"7%2\" 1)) (assert (@is \"-7%3\" 2)) (assert (@is \"7%-3\" -2)) (assert (@is \"-7%-3\" -1)) (assert (@is \"-6%3\" 0)) (assert (@is \"1/-3\" -1))\n+  (assert (@is \"-1/1000000000\" -1)) (assert (@is \"-1%1000000000\" 999999999))\n+  (assert (@no \"1/0\")) (assert (@no \"1%0\")) (assert (@no \"0/(1-1)\")) (assert (@no \"0*(1/0)\")))\n+test powers:(do\n+  (assert (@is \"0^0\" 1)) (assert (@is \"0^5\" 0)) (assert (@is \"0^1000000000\" 0)) (assert (@is \"1^999999999\" 1))\n+  (assert (@is \"(-1)^999999999\" -1)) (assert (@is \"(-1)^1000000000\" 1)) (assert (@is \"2^29\" 536870912)) (assert (@is \"(-2)^29\" -536870912))\n+  (assert (@is \"10^9\" 1000000000)) (assert (@is \"(-10)^9\" -1000000000)) (assert (@is \"low^1\" -1000000000)) (assert (@is \"low^0\" 1))\n+  (assert (@no \"2^30\")) (assert (@no \"(-2)^31\")) (assert (@no \"(-2)^1000000000\")) (assert (@no \"low^30\")) (assert (@no \"1^-1\")) (assert (@no \"0^-1\")) (assert (@no \"10^10\")))\n+test limits:(do\n+  (assert (@is \"1000000000-1+1\" 1000000000)) (assert (@no \"1000000000+1-1\")) (assert (@no \"low-1\")) (assert (@is \"-low\" 1000000000))\n+  (assert (@no \"1000000000*1000000000*0\")) (assert (@no \"zz^0\")) (assert (@no \"big*0\")) (assert (@is \"31623*31622\" 999982506)) (assert (@no \"31623*31623\")))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 120,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 288,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -42 +42 @@\n-          ((C a q) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (C v q) $3)))))))))\n+          ((C a q) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (C v q) $3))))))))\n@@ -53 +53 @@\n-        (if (@alf $0) (Go 3 $1 p $2 $3) (@bad $1)))))))\n+        (if (@alf $0) (Go 3 $1 p $2 $3) (@bad $1))))))\n@@ -59 +59 @@\n-    (_ (Go 0 0 (w+ $1 1) $2 (C $0 $3)))))\n+    (_ (Go 0 0 (w+ $1 1) $2 (C $0 $3))))\n@@ -65 +65 @@\n-        ((C t r) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 r) (@shiftop $0 $1 $2 $3)))))))\n+        ((C t r) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 r) (@shiftop $0 $1 $2 $3))))))\n@@ -69 +69 @@\n-    (Go 1 0 $2 (C $1 $3) $4)))\n+    (Go 1 0 $2 (C $1 $3) $4))\n@@ -75 +75 @@\n-      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (C v $3) $4)))))))\n+      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (C v $3) $4))))))\n@@ -87 +87 @@\n-          (_ (@name c a p vs os $3 $4)))))))\n+          (_ (@name c a p vs os $3 $4))))))\n@@ -94 +94 @@\n-    ((Go m a p vs os) (err \"unfinished\"))))\n+    ((Go m a p vs os) (err \"unfinished\")))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.0,
+   "bytes": 120,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 459,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -2 +2,2 @@\n-adt K = E | C(I K)\n+; Stack: depth and the entries from 1; those above the depth are stale\n+type K = (* I {I I})\n@@ -4,0 +6,5 @@\n+\n+fn nil()->K:(tup 0 (map_new I I))\n+fn push(K I)->K:(let ((d (w+ (.0 $0) 1))) (tup d (map_put (.1 $0) d $1)))\n+fn pop(K)->K:(tup (w- (.0 $0) 1) (.1 $0))\n+fn top(K)->O<I>:(map_get (.1 $0) (.0 $0))\n@@ -36,8 +42,8 @@\n-  (match $2\n-    (E (Fail \"missing operand\"))\n-    ((C b r)\n-      (if (== $1 126) (Go 1 0 $0 (C (@minus 0 b) r) $3)\n-        (match r\n-          (E (Fail \"missing operand\"))\n-          ((C a q) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (C v q) $3))))))))\n-fn end(K)->Z:(match $0 (E (Fail \"empty\")) ((C v r) (Done v)))\n+  (match (@top $2)\n+    ((_) (Fail \"missing operand\"))\n+    ((b) (let ((r (@pop $2)))\n+      (if (== $1 126) (Go 1 0 $0 (@push r (@minus 0 b)) $3)\n+        (match (@top r)\n+          ((_) (Fail \"missing operand\"))\n+          ((a) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (@push (@pop r) v) $3))))))))))\n+fn end(K)->Z:(match (@top $0) ((_) (Fail \"empty\")) ((v) (Done v)))\n@@ -50,2 +56,2 @@\n-      (40 (Go 0 0 p $2 (C 40 $3)))\n-      (45 (Go 0 0 p $2 (C 126 $3)))\n+      (40 (Go 0 0 p $2 (@push $3 40)))\n+      (45 (Go 0 0 p $2 (@push $3 126)))\n@@ -57,3 +63,3 @@\n-    (-1 (match $3 (E (@end $2)) ((C t r) (Fail \"missing )\"))))\n-    (41 (match $3 (E (@bad $1)) ((C t r) (Go 1 0 (w+ $1 1) $2 r))))\n-    (_ (Go 0 0 (w+ $1 1) $2 (C $0 $3))))\n+    (-1 (match (@top $3) ((_) (@end $2)) ((t) (Fail \"missing )\"))))\n+    (41 (match (@top $3) ((_) (@bad $1)) ((t) (Go 1 0 (w+ $1 1) $2 (@pop $3)))))\n+    (_ (Go 0 0 (w+ $1 1) $2 (@push $3 $0))))\n@@ -63,3 +69,3 @@\n-      (match $3\n-        (E (@shiftop $0 $1 $2 $3))\n-        ((C t r) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 r) (@shiftop $0 $1 $2 $3))))))\n+      (match (@top $3)\n+        ((_) (@shiftop $0 $1 $2 $3))\n+        ((t) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 (@pop $3)) (@shiftop $0 $1 $2 $3))))))\n@@ -69 +75 @@\n-    (Go 1 0 $2 (C $1 $3) $4))\n+    (Go 1 0 $2 (@push $3 $1) $4))\n@@ -75 +81 @@\n-      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (C v $3) $4))))))\n+      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (@push $3 v) $4))))))\n@@ -91 +97 @@\n-  (match (fold (range 0 (@fuel (str_len $0))) (Go 0 0 0 (E) (E)) @step (str_to_bytes $0) $0 $1)\n+  (match (fold (range 0 (@fuel (str_len $0))) (Go 0 0 0 (@nil) (@nil)) @step (str_to_bytes $0) $0 $1)\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.0,
+   "bytes": 120,
+   "codes": {
+    "E_IO": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.32,
+   "bytes": 9696,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -48 +48 @@\n-          ((a) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (@push (@pop r) v) $3))))))))))\n+          ((a) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (@push (@pop r) v) $3)))))))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.59,
+   "bytes": 11499,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 evaluate\n; Stack: depth and the entries from 1; those above the depth are stale\ntype K = (* I {I I})\n; Go: mode (0 operand due, 1 operator due, 2 in number, 3 in name), number so far or name start, position, values, operators\nadt Z = Fail(S) | Done(I) | Go(I I I K K)\n\nfn nil()->K:(tup 0 (map_new I I))\nfn push(K I)->K:(let ((d (w+ (.0 $0) 1))) (tup d (map_put (.1 $0) d $1)))\nfn pop(K)->K:(tup (w- (.0 $0) 1) (.1 $0))\nfn top(K)->O<I>:(map_get (.1 $0) (.0 $0))\n\nfn dig(I)->B:(& (>= $0 48) (<= $0 57))\nfn alf(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)) (== $0 95))\nfn lim(I)->R<S,I>:(if (| (< $0 -1000000000) (> $0 1000000000)) (err \"out of range\") (ok $0))\nfn plus(I I)->I:(sadd $0 $1)\nfn minus(I I)->I:(ssub $0 $1)\nfn times(I I)->I:(smul $0 $1)\nfn shift(I I)->I:(sadd (smul $0 10) (ssub $1 48))\nfn quo(I I)->I:(sdiv_or $0 $1 0)\nfn rem(I I)->I:(smod_or $0 $1 0)\nfn off(I I)->B:(& (!= $0 0) (!= (< $0 0) (< $1 0)))\nfn fdiv(I I)->I:(if (@off (@rem $0 $1) $1) (@minus (@quo $0 $1) 1) (@quo $0 $1))\nfn fmod(I I)->I:(if (@off (@rem $0 $1) $1) (@plus (@rem $0 $1) $1) (@rem $0 $1))\nfn mulstep(I I I)->I:(smul $0 $2)\n; Above 30 only the parity matters: a base beyond 1 is out of range anyway.\nfn cut(I)->I:(if (> $0 30) (bor 30 (band $0 1)) $0)\nfn pow(I I)->I:(fold (range 0 (@cut $1)) 1 @mulstep $0)\nfn bin(I I I)->R<S,I>:\n  (case $0\n    (43 (@lim (@plus $1 $2)))\n    (45 (@lim (@minus $1 $2)))\n    (42 (@lim (@times $1 $2)))\n    (47 (if (== $2 0) (err \"division by zero\") (@lim (@fdiv $1 $2))))\n    (37 (if (== $2 0) (err \"division by zero\") (@lim (@fmod $1 $2))))\n    (94 (if (< $2 0) (err \"negative exponent\") (@lim (@pow $1 $2))))\n    (_ (err \"unknown operator\")))\nfn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n; Precedence of what arrives: 0 is no operator, ^ doesn't reduce ^\nfn arr(I)->I:(case $0 ((-1 41 43 45) 1) ((42 47 37) 2) (94 5) (_ 0))\n; position, operator, values, operators below\nfn red(I I K K)->Z:\n  (match (@top $2)\n    ((_) (Fail \"missing operand\"))\n    ((b) (let ((r (@pop $2)))\n      (if (== $1 126) (Go 1 0 $0 (@push r (@minus 0 b)) $3)\n        (match (@top r)\n          ((_) (Fail \"missing operand\"))\n          ((a) (match (@bin $1 a b) ((e) (Fail e)) ((v) (Go 1 0 $0 (@push (@pop r) v) $3)))))))))\nfn end(K)->Z:(match (@top $0) ((_) (Fail \"empty\")) ((v) (Done v)))\nfn bad(I)->Z:(Fail (str_concat \"syntax error at byte \" (i64_to_str $0)))\n; byte, position, values, operators\nfn operand(I I K K)->Z:\n  (let ((p (w+ $1 1)))\n    (case $0\n      (32 (Go 0 0 p $2 $3))\n      (40 (Go 0 0 p $2 (@push $3 40)))\n      (45 (Go 0 0 p $2 (@push $3 126)))\n      (_ (if (@dig $0) (Go 2 (w- $0 48) p $2 $3)\n        (if (@alf $0) (Go 3 $1 p $2 $3) (@bad $1))))))\n; Nothing on the stack holds the arriving byte back\nfn shiftop(I I K K)->Z:\n  (case $0\n    (-1 (match (@top $3) ((_) (@end $2)) ((t) (Fail \"missing )\"))))\n    (41 (match (@top $3) ((_) (@bad $1)) ((t) (Go 1 0 (w+ $1 1) $2 (@pop $3)))))\n    (_ (Go 0 0 (w+ $1 1) $2 (@push $3 $0))))\nfn operator(I I K K)->Z:\n  (if (== $0 32) (Go 1 0 (w+ $1 1) $2 $3)\n    (if (== (@arr $0) 0) (@bad $1)\n      (match (@top $3)\n        ((_) (@shiftop $0 $1 $2 $3))\n        ((t) (if (>= (@prec t) (@arr $0)) (@red $1 t $2 (@pop $3)) (@shiftop $0 $1 $2 $3))))))\nfn number(I I I K K)->Z:\n  (if (@dig $0)\n    (match (@lim (@shift $1 $0)) ((e) (Fail e)) ((v) (Go 2 v (w+ $2 1) $3 $4)))\n    (Go 1 0 $2 (@push $3 $1) $4))\nfn look(S {S I})->R<S,I>:(match (map_get $1 $0) ((_) (err (str_concat \"unknown name \" $0))) ((v) (@lim v)))\nfn name(I I I K K S {S I})->Z:\n  (if (| (@dig $0) (@alf $0)) (Go 3 $1 (w+ $2 1) $3 $4)\n    (match (str_slice $5 $1 $2)\n      ((_) (@bad $1))\n      ((s) (match (@look s $6) ((e) (Fail e)) ((v) (Go 1 0 $2 (@push $3 v) $4))))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn step(Z I Bytes S {S I})->Z:\n  (match $0\n    ((Fail e) $0)\n    ((Done v) $0)\n    ((Go m a p vs os)\n      (let ((c (@byte $2 p)))\n        (case m\n          (0 (@operand c p vs os))\n          (1 (@operator c p vs os))\n          (2 (@number c a p vs os))\n          (_ (@name c a p vs os $3 $4))))))\n; Every byte is read once, ends at most one token and pushes at most one operator.\nfn fuel(I)->I:(sadd (smul $0 3) 3)\nfn evaluate(S {S I})->(+ S I):\n  (match (fold (range 0 (@fuel (str_len $0))) (Go 0 0 0 (@nil) (@nil)) @step (str_to_bytes $0) $0 $1)\n    ((Fail e) (err e))\n    ((Done v) (ok v))\n    ((Go m a p vs os) (err \"unfinished\")))\n\nfn vars()->{S I}:(|> (map_new S I) (map_put \"a\" 7) (map_put \"_B1\" -2) (map_put \"A\" 3) (map_put \"big\" 1000000001) (map_put \"low\" -1000000000) (map_put \"\" 5))\nfn is(S I)->B:(== (@evaluate $0 (@vars)) (ok (+ S I) $1))\nfn no(S)->B:(match (@evaluate $0 (@vars)) ((_) true) ((v) false))\n\ntest tokens:(do\n  (assert (@is \"007\" 7)) (assert (@is \"00\" 0)) (assert (@is \" 1000000000 \" 1000000000))\n  (assert (@is \"0000000000000000000000012\" 12))\n  (assert (@is \"a\" 7)) (assert (@is \"A\" 3)) (assert (@is \"_B1+a\" 5)) (assert (@is \"low\" -1000000000))\n  (assert (@no \"1000000001\")) (assert (@no \"99999999999999999999999\")) (assert (@no \"big\")) (assert (@no \"zz\"))\n  (assert (@no \"1\\t\")) (assert (@no \"1\\n\")) (assert (@no \"é\")) (assert (@no \"1\\0\")) (assert (@no \"~1\")) (assert (@no \"1~2\")) (assert (@no \"1.5\")))\ntest syntax:(do\n  (assert (@no \"\")) (assert (@no \"  \")) (assert (@no \"()\")) (assert (@no \"(1\")) (assert (@no \"1)\")) (assert (@no \"1 2\"))\n  (assert (@no \"2a\")) (assert (@no \"a a\")) (assert (@no \"2(3)\")) (assert (@no \"(2)3\")) (assert (@no \"+1\")) (assert (@no \"1+\")) (assert (@no \"1*/2\"))\n  (assert (@no \"-\")) (assert (@no \"1 + + 2\")) (assert (@no \"(1+)\")) (assert (@no \"a(\")) (assert (@no \"((1)\"))\n  (assert (@no \")\")) (assert (@is \"((( 4 )))\" 4)))\ntest grouping:(do\n  (assert (@is \"10-3-2\" 5)) (assert (@is \"2+3*4\" 14)) (assert (@is \"(2+3)*4\" 20)) (assert (@is \"100/7*2\" 28)) (assert (@is \"100/(7*2)\" 7))\n  (assert (@is \"2^3^2\" 512)) (assert (@is \"(2^3)^2\" 64)) (assert (@is \"-2^2\" -4)) (assert (@is \"(-2)^2\" 4)) (assert (@is \"--3\" 3))\n  (assert (@is \"2--3\" 5)) (assert (@is \"2*-3\" -6)) (assert (@is \"2*-3+1\" -5)) (assert (@is \"2^-0^2*3\" 3)) (assert (@is \"2^--3*2\" 16)) (assert (@is \"1^-0-5\" -4))\n  (assert (@is \"20%7%4\" 2)) (assert (@is \"2*3^2\" 18)) (assert (@is \"1-2*3-4\" -9)) (assert (@is \"2-(3-(4-5))\" -2)))\ntest division:(do\n  (assert (@is \"7/2\" 3)) (assert (@is \"(0-7)/2\" -4)) (assert (@is \"-7/2\" -4)) (assert (@is \"7/-2\" -4)) (assert (@is \"-7/-2\" 3)) (assert (@is \"-6/2\" -3))\n  (assert (@is \"7%2\" 1)) (assert (@is \"-7%3\" 2)) (assert (@is \"7%-3\" -2)) (assert (@is \"-7%-3\" -1)) (assert (@is \"-6%3\" 0)) (assert (@is \"1/-3\" -1))\n  (assert (@is \"-1/1000000000\" -1)) (assert (@is \"-1%1000000000\" 999999999))\n  (assert (@no \"1/0\")) (assert (@no \"1%0\")) (assert (@no \"0/(1-1)\")) (assert (@no \"0*(1/0)\")))\ntest powers:(do\n  (assert (@is \"0^0\" 1)) (assert (@is \"0^5\" 0)) (assert (@is \"0^1000000000\" 0)) (assert (@is \"1^999999999\" 1))\n  (assert (@is \"(-1)^999999999\" -1)) (assert (@is \"(-1)^1000000000\" 1)) (assert (@is \"2^29\" 536870912)) (assert (@is \"(-2)^29\" -536870912))\n  (assert (@is \"10^9\" 1000000000)) (assert (@is \"(-10)^9\" -1000000000)) (assert (@is \"low^1\" -1000000000)) (assert (@is \"low^0\" 1))\n  (assert (@no \"2^30\")) (assert (@no \"(-2)^31\")) (assert (@no \"(-2)^1000000000\")) (assert (@no \"low^30\")) (assert (@no \"1^-1\")) (assert (@no \"0^-1\")) (assert (@no \"10^10\")))\ntest limits:(do\n  (assert (@is \"1000000000-1+1\" 1000000000)) (assert (@no \"1000000000+1-1\")) (assert (@no \"low-1\")) (assert (@is \"-low\" 1000000000))\n  (assert (@no \"1000000000*1000000000*0\")) (assert (@no \"zz^0\")) (assert (@no \"big*0\")) (assert (@is \"31623*31622\" 999982506)) (assert (@no \"31623*31623\")))\n"
+}

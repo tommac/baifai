@@ -1,0 +1,61 @@
+{
+ "task": "shift.uncovered",
+ "model": "opus",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 5,
+ "cost_usd": 0.27733220000000003,
+ "seconds": 29,
+ "reply": "accepted",
+ "usage": {
+  "input": 8,
+  "cache_read": 60841,
+  "cache_write": 25369,
+  "output": 3109,
+  "thinking": 732
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.05,
+   "bytes": 4355,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -0,0 +1,65 @@\n+!bf2 uncovered\n+type Sh = (* S I I)\n+type G = (* I I I)\n+type A = (* [G] I I)                      ; gaps, start and missing of the open run\n+\n+fn long(I I)->B:(> (ssub $1 $0) 1440)\n+fn bad(Sh)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (@long (.1 $0) (.2 $0)))\n+fn any_bad(B Sh)->B:(| $0 (@bad $1))\n+\n+fn mark({I B} I I I)->{I B}:(if (& (> $1 $2) (< $1 $3)) (map_put $0 $1 true) $0)\n+fn marks({I B} Sh I I)->{I B}:(@mark (@mark $0 (.1 $1) $2 $3) (.2 $1) $2 $3)\n+fn points([Sh] I I)->[I]:\n+  (map_keys (fold $0 (map_put (map_put (map_new I B) $1 true) $2 true) @marks $1 $2))\n+\n+fn who({S B} Sh I)->{S B}:(if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) true) $0)\n+fn lack(I I)->I:(if (> $0 $1) (ssub $0 $1) 0)\n+fn missing([Sh] I I)->I:(@lack $2 (map_len (fold $0 (map_new S B) @who $1)))\n+\n+fn step(A I [Sh] I I)->A:\n+  (let ((m (if (== $1 $3) 0 (@missing $2 $1 $4))))\n+    (if (== m (.2 $0)) $0\n+      (tup (if (> (.2 $0) 0) (list_push (.0 $0) (tup (.1 $0) $1 (.2 $0))) (.0 $0)) $1 m)))\n+\n+fn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n+  (if (fold $0 false @any_bad) (err \"invalid shift\")\n+    (if (< $1 0) (err \"open < 0\")\n+      (if (<= $2 $1) (err \"close <= open\")\n+        (if (< $3 1) (err \"needed < 1\")\n+          (ok (.0 (fold (@points $0 $1 $2) (tup (list_new G) $1 0) @step $0 $2 $3)))))))\n+\n+fn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((_) false))\n+fn gives([Sh] I I I [G])->B:(== (@uncovered $0 $1 $2 $3) (ok (+ S [G]) $4))\n+\n+test errors:(do\n+  (assert (@fails (list Sh (tup \"\" 0 1)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" -1 1)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" 5 4)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" 0 9223372036854775807)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"\" 0 1) (tup \"a\" 0 9)) 0 9 1))\n+  (assert (@fails (list Sh (tup \"a\" 0 9) (tup \"\" 0 1)) 0 9 1))\n+  (assert (@fails (list_new Sh) -1 9 1))\n+  (assert (@fails (list_new Sh) 9 9 1))\n+  (assert (@fails (list_new Sh) 9 8 1))\n+  (assert (@fails (list_new Sh) 0 9 0)))\n+test basic:(do\n+  (assert (@gives (list_new Sh) 0 1 1 (list G (tup 0 1 1))))\n+  (assert (@gives (list_new Sh) 5 90 3 (list G (tup 5 90 3))))\n+  (assert (@gives (list Sh (tup \"a\" 0 1440)) 0 1440 1 (list_new G)))\n+  (assert (@gives (list Sh (tup \"a\" 0 1440)) 0 1441 1 (list G (tup 1440 1441 1))))\n+  (assert (@gives (list Sh (tup \"a\" 20 30)) 0 100 1 (list G (tup 0 20 1) (tup 30 100 1))))\n+  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"a\" 100 110)) 10 100 1 (list G (tup 10 100 1))))\n+  (assert (@gives (list_new Sh) 9223372036854775806 9223372036854775807 9223372036854775807\n+    (list G (tup 9223372036854775806 9223372036854775807 9223372036854775807)))))\n+test people:(do\n+  ; the same person counts once, names are case sensitive and not trimmed\n+  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"a\" 0 10) (tup \"a\" 5 15)) 0 20 2 (list G (tup 0 15 1) (tup 15 20 2))))\n+  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"A\" 0 10) (tup \"a \" 0 10)) 0 10 3 (list_new G)))\n+  ; a handover keeps the run whole\n+  (assert (@gives (list Sh (tup \"b\" 10 20) (tup \"a\" 0 10)) 0 20 2 (list G (tup 0 20 1))))\n+  (assert (@gives (list Sh (tup \"b\" 10 20) (tup \"a\" 0 10)) 0 20 1 (list_new G)))\n+  ; surplus staff, unsorted, levels change\n+  (assert (@gives (list Sh (tup \"c\" 30 60) (tup \"a\" 0 50) (tup \"b\" 20 40)) 10 70 2\n+    (list G (tup 10 20 1) (tup 50 60 1) (tup 60 70 2)))))\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.04,
+   "bytes": 3827,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 719,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 uncovered\ntype Sh = (* S I I)\ntype G = (* I I I)\ntype A = (* [G] I I)                      ; gaps, start and missing of the open run\n\nfn long(I I)->B:(> (ssub $1 $0) 1440)\nfn bad(Sh)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (@long (.1 $0) (.2 $0)))\nfn any_bad(B Sh)->B:(| $0 (@bad $1))\n\nfn mark({I B} I I I)->{I B}:(if (& (> $1 $2) (< $1 $3)) (map_put $0 $1 true) $0)\nfn marks({I B} Sh I I)->{I B}:(@mark (@mark $0 (.1 $1) $2 $3) (.2 $1) $2 $3)\nfn points([Sh] I I)->[I]:\n  (map_keys (fold $0 (map_put (map_put (map_new I B) $1 true) $2 true) @marks $1 $2))\n\nfn who({S B} Sh I)->{S B}:(if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) true) $0)\nfn lack(I I)->I:(if (> $0 $1) (ssub $0 $1) 0)\nfn missing([Sh] I I)->I:(@lack $2 (map_len (fold $0 (map_new S B) @who $1)))\n\nfn step(A I [Sh] I I)->A:\n  (let ((m (if (== $1 $3) 0 (@missing $2 $1 $4))))\n    (if (== m (.2 $0)) $0\n      (tup (if (> (.2 $0) 0) (list_push (.0 $0) (tup (.1 $0) $1 (.2 $0))) (.0 $0)) $1 m)))\n\nfn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n  (if (fold $0 false @any_bad) (err \"invalid shift\")\n    (if (< $1 0) (err \"open < 0\")\n      (if (<= $2 $1) (err \"close <= open\")\n        (if (< $3 1) (err \"needed < 1\")\n          (ok (.0 (fold (@points $0 $1 $2) (tup (list_new G) $1 0) @step $0 $2 $3)))))))\n\nfn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((_) false))\nfn gives([Sh] I I I [G])->B:(== (@uncovered $0 $1 $2 $3) (ok (+ S [G]) $4))\n\ntest errors:(do\n  (assert (@fails (list Sh (tup \"\" 0 1)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" -1 1)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" 5 4)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" 0 9223372036854775807)) 0 9 1))\n  (assert (@fails (list Sh (tup \"\" 0 1) (tup \"a\" 0 9)) 0 9 1))\n  (assert (@fails (list Sh (tup \"a\" 0 9) (tup \"\" 0 1)) 0 9 1))\n  (assert (@fails (list_new Sh) -1 9 1))\n  (assert (@fails (list_new Sh) 9 9 1))\n  (assert (@fails (list_new Sh) 9 8 1))\n  (assert (@fails (list_new Sh) 0 9 0)))\ntest basic:(do\n  (assert (@gives (list_new Sh) 0 1 1 (list G (tup 0 1 1))))\n  (assert (@gives (list_new Sh) 5 90 3 (list G (tup 5 90 3))))\n  (assert (@gives (list Sh (tup \"a\" 0 1440)) 0 1440 1 (list_new G)))\n  (assert (@gives (list Sh (tup \"a\" 0 1440)) 0 1441 1 (list G (tup 1440 1441 1))))\n  (assert (@gives (list Sh (tup \"a\" 20 30)) 0 100 1 (list G (tup 0 20 1) (tup 30 100 1))))\n  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"a\" 100 110)) 10 100 1 (list G (tup 10 100 1))))\n  (assert (@gives (list_new Sh) 9223372036854775806 9223372036854775807 9223372036854775807\n    (list G (tup 9223372036854775806 9223372036854775807 9223372036854775807)))))\ntest people:(do\n  ; the same person counts once, names are case sensitive and not trimmed\n  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"a\" 0 10) (tup \"a\" 5 15)) 0 20 2 (list G (tup 0 15 1) (tup 15 20 2))))\n  (assert (@gives (list Sh (tup \"a\" 0 10) (tup \"A\" 0 10) (tup \"a \" 0 10)) 0 10 3 (list_new G)))\n  ; a handover keeps the run whole\n  (assert (@gives (list Sh (tup \"b\" 10 20) (tup \"a\" 0 10)) 0 20 2 (list G (tup 0 20 1))))\n  (assert (@gives (list Sh (tup \"b\" 10 20) (tup \"a\" 0 10)) 0 20 1 (list_new G)))\n  ; surplus staff, unsorted, levels change\n  (assert (@gives (list Sh (tup \"c\" 30 60) (tup \"a\" 0 50) (tup \"b\" 20 40)) 10 70 2\n    (list G (tup 10 20 1) (tup 50 60 1) (tup 60 70 2)))))\n"
+}

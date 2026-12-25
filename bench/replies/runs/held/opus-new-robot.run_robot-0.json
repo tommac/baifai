@@ -1,0 +1,218 @@
+{
+ "task": "robot.run_robot",
+ "model": "opus",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 13,
+ "cost_usd": 0.48381599999999997,
+ "seconds": 77,
+ "reply": "accepted",
+ "usage": {
+  "input": 16,
+  "cache_read": 186620,
+  "cache_write": 33736,
+  "output": 8827,
+  "thinking": 2907
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 339,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,131 @@\n+!bf2 run_robot\n+; pending number (0 none), depth, text per depth, multiplier per depth\n+type P = (* I I {I S} {I I})\n+; cells seen, S count, H count, index of S\n+type C = (* I I I I)\n+; row, column, facing 0-3 = NESW, bumps, visits\n+type W = (* I I I I {S I})\n+type Out = (* I I S I {S I})\n+\n+fn app(S I S)->S:(str_concat $0 $2)\n+fn add(P I S I)->(+ S P):\n+  (let ((cur (get_or (.2 $0) $1 \"\")))\n+    (if (> (w+ (str_len cur) (w* $3 (str_len $2))) 1000) (err \"more than 1000 steps\")\n+      (ok (tup 0 $1 (map_put (.2 $0) $1 (fold (range 0 $3) cur @app $2)) (.3 $0))))))\n+fn cnt(P)->I:(if (== (.0 $0) 0) 1 (.0 $0))\n+fn open(P)->P:\n+  (let ((d (.1 $0)) (e (w+ d 1)))\n+    (tup 0 e (map_put (.2 $0) e \"\") (map_put (.3 $0) d (@cnt $0))))\n+fn close(P)->(+ S P):\n+  (let ((d (.1 $0)) (o (w- d 1)) (t (get_or (.2 $0) d \"\")))\n+    (if (== d 0) (err \"unmatched )\")\n+      (if (!= (.0 $0) 0) (err \"number before )\")\n+        (if (== t \"\") (err \"empty group\")\n+          (@add $0 o t (get_or (.3 $0) o 1)))))))\n+fn digit(P I)->(+ S P):\n+  (let ((n (w+ (w* (.0 $0) 10) $1)))\n+    (if (| (< n 1) (> n 99)) (err \"number not 1 to 99\")\n+      (ok (tup n (.1 $0) (.2 $0) (.3 $0))))))\n+fn other(P I)->(+ S P):\n+  (if (& (>= $1 48) (<= $1 57)) (@digit $0 (w- $1 48)) (err \"bad character in commands\"))\n+fn char((+ S P) I)->(+ S P):\n+  (let ((p $0?))\n+    (case $1\n+      (70 (@add p (.1 p) \"F\" (@cnt p)))\n+      (66 (@add p (.1 p) \"B\" (@cnt p)))\n+      (76 (@add p (.1 p) \"L\" (@cnt p)))\n+      (82 (@add p (.1 p) \"R\" (@cnt p)))\n+      (40 (ok (@open p)))\n+      (41 (@close p))\n+      (32 (if (== (.0 p) 0) (ok p) (err \"space after digit\")))\n+      (_ (@other p $1)))))\n+fn expand(S)->(+ S S):\n+  (let ((p (fold (str_to_bytes $0) (ok (+ S P) (tup 0 0 (map_new I S) (map_new I I))) @char)?))\n+    (if (!= (.0 p) 0) (err \"number at end\")\n+      (if (!= (.1 p) 0) (err \"unclosed (\") (ok (get_or (.2 p) 0 \"\"))))))\n+\n+fn cell((+ S C) I)->(+ S C):\n+  (let ((a $0?) (i (.0 a)) (n (w+ i 1)))\n+    (case $1\n+      ((46 35) (ok (tup n (.1 a) (.2 a) (.3 a))))\n+      (83 (ok (tup n (w+ (.1 a) 1) (.2 a) i)))\n+      (72 (ok (tup n (.1 a) (w+ (.2 a) 1) (.3 a))))\n+      (_ (err \"bad character in grid\")))))\n+fn row((+ S C) Bytes I)->(+ S C):\n+  (if (!= (bytes_len $1) $2) (err \"rows of unequal length\") (fold $1 $0 @cell))\n+fn bytes(S)->Bytes:(str_to_bytes $0)\n+fn width([Bytes])->I:(match (list_get $0 0) ((_) 0) ((r) (bytes_len r)))\n+fn start([Bytes])->(+ S I):\n+  (let ((w (@width $0)))\n+    (if (== w 0) (err \"empty grid or row\")\n+      (let ((c (fold $0 (ok (+ S C) (tup 0 0 0 0)) @row w)?))\n+        (if (& (== (.1 c) 1) (== (.2 c) 1)) (ok (.3 c)) (err \"not exactly one S and one H\"))))))\n+\n+fn at([Bytes] I I)->I:\n+  (match (list_get $0 $1) ((_) 35) ((r) (match (byte_at r $2) ((_) 35) ((c) c))))\n+fn key(I I)->S:(str_concat (i64_to_str $0) (str_concat \",\" (i64_to_str $1)))\n+fn go(W I [Bytes])->W:\n+  (let ((r (w+ (.0 $0) (case $1 (0 -1) (2 1) (_ 0))))\n+        (c (w+ (.1 $0) (case $1 (1 1) (3 -1) (_ 0))))\n+        (v (.4 $0)))\n+    (if (== (@at $2 r c) 35)\n+      (tup (.0 $0) (.1 $0) (.2 $0) (w+ (.3 $0) 1) v)\n+      (let ((k (@key r c)))\n+        (tup r c (.2 $0) (.3 $0) (map_put v k (w+ (get_or v k 0) 1)))))))\n+fn turn(W I)->W:(tup (.0 $0) (.1 $0) (band (w+ (.2 $0) $1) 3) (.3 $0) (.4 $0))\n+fn step(W I [Bytes])->W:\n+  (case $1\n+    (70 (@go $0 (.2 $0) $2))\n+    (66 (@go $0 (band (w+ (.2 $0) 2) 3) $2))\n+    (76 (@turn $0 3))\n+    (_ (@turn $0 1))))\n+fn dv(I I)->I:(sdiv_or $0 $1 0)\n+fn md(I I)->I:(smod_or $0 $1 0)\n+fn run_robot([S] S)->(+ S (* I I S I {S I})):\n+  (let ((g (map $0 @bytes))\n+        (i (@start g)?)\n+        (t (@expand $1)?)\n+        (r (@dv i (@width g)))\n+        (c (@md i (@width g)))\n+        (e (fold (str_to_bytes t) (tup r c 0 0 (map_put (map_new S I) (@key r c) 1)) @step g)))\n+    (ok (tup (.0 e) (.1 e) (case (.2 e) (0 \"N\") (1 \"E\") (2 \"S\") (_ \"W\")) (.3 e) (.4 e)))))\n+\n+fn bad([S] S)->B:(match (@run_robot $0 $1) ((_) true) ((_) false))\n+fn badt(S)->B:(@bad (list S \"SH\") $0)\n+fn len(S)->I:(match (@expand $0) ((_) -1) ((s) (str_len s)))\n+fn vis([S] S S)->I:(match (@run_robot $0 $1) ((_) -1) ((o) (get_or (.4 o) $2 0)))\n+\n+test moves:(do\n+  (assert (== (@run_robot (list S \"..H\" \".#.\" \"S..\") \"2FR 2(F)LB\")\n+    (ok (+ S Out) (tup 0 2 \"N\" 1 (map_put (map_put (map_put (map_put (map_put (map_new S I) \"2,0\" 1) \"1,0\" 1) \"0,0\" 1) \"0,1\" 1) \"0,2\" 1)))))\n+  (assert (== (@run_robot (list S \"..H\" \".#.\" \"S..\") \"RFLF\")\n+    (ok (+ S Out) (tup 2 1 \"N\" 1 (map_put (map_put (map_new S I) \"2,0\" 1) \"2,1\" 1)))))\n+  (assert (== (@run_robot (list S \"S\" \"H\") \"B2FL\")\n+    (ok (+ S Out) (tup 0 0 \"W\" 1 (map_put (map_put (map_new S I) \"0,0\" 2) \"1,0\" 1)))))\n+  (assert (== (@run_robot (list S \"HS\") \"  \")\n+    (ok (+ S Out) (tup 0 1 \"N\" 0 (map_put (map_new S I) \"0,1\" 1)))))\n+  (assert (== (@run_robot (list S \"HS\") \"2RLB\")\n+    (ok (+ S Out) (tup 0 0 \"E\" 0 (map_put (map_put (map_new S I) \"0,1\" 1) \"0,0\" 1)))))\n+  (assert (== (@vis (list S \"SH\") \"R3(FB)\" \"0,0\") 4)))\n+test texts:(do\n+  (assert (== (@expand \"2(F2(LB))R 1 2F\") (err (+ S S) \"space after digit\")))\n+  (assert (== (@expand \" 2( F2(LB) )R\") (ok (+ S S) \"FLBLBFLBLBR\")))\n+  (assert (== (@expand \"((3F)B)12L\") (ok (+ S S) \"FFFBLLLLLLLLLLLL\")))\n+  (assert (== (@len \"\") 0))\n+  (assert (== (@len \"10(10(10F))\") 1000))\n+  (assert (== (@len \"10(10(10F))F\") -1))\n+  (assert (== (@len \"99(99(99(99(99(99F)))))\") -1))\n+  (assert (== (@len \"1F99R\") 100)))\n+test bad_texts:(do\n+  (assert (@badt \"0F\")) (assert (@badt \"01F\")) (assert (@badt \"100F\"))\n+  (assert (@badt \"2 F\")) (assert (@badt \"2\")) (assert (@badt \"F2\"))\n+  (assert (@badt \"()\")) (assert (@badt \"( )\")) (assert (@badt \"F(\")) (assert (@badt \"(F\"))\n+  (assert (@badt \"F)\")) (assert (@badt \"(F2)\")) (assert (@badt \"f\")) (assert (@badt \"F\\t\"))\n+  (assert (@badt \"é\")) (assert (@badt \"-1F\")) (assert (@badt \"F(F())\")) (assert (@badt \")(\"))\n+  (assert (@badt \"F/\")) (assert (@badt \"F:\")))\n+test bad_grids:(do\n+  (assert (@bad (list_new S) \"\")) (assert (@bad (list S \"\") \"\"))\n+  (assert (@bad (list S \"SH\" \"\") \"\")) (assert (@bad (list S \"SH\" \"...\") \"\"))\n+  (assert (@bad (list S \"S.\") \"\")) (assert (@bad (list S \".H\") \"\"))\n+  (assert (@bad (list S \"SHS\") \"\")) (assert (@bad (list S \"SHH\") \"\"))\n+  (assert (@bad (list S \"SHx\") \"\")) (assert (@bad (list S \"SH\" \"é\") \"\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 339,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   }
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -14 +14 @@\n-      (ok (tup 0 $1 (map_put (.2 $0) $1 (fold (range 0 $3) cur @app $2)) (.3 $0))))))\n+      (ok (tup 0 $1 (map_put (.2 $0) $1 (fold (range 0 $3) cur @app $2)) (.3 $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -24 +24 @@\n-          (@add $0 o t (get_or (.3 $0) o 1)))))))\n+          (@add $0 o t (get_or (.3 $0) o 1))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.06,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -28 +28 @@\n-      (ok (tup n (.1 $0) (.2 $0) (.3 $0))))))\n+      (ok (tup n (.1 $0) (.2 $0) (.3 $0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 344,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -41 +41 @@\n-      (_ (@other p $1)))))\n+      (_ (@other p $1))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -45 +45 @@\n-      (if (!= (.1 p) 0) (err \"unclosed (\") (ok (get_or (.2 p) 0 \"\"))))))\n+      (if (!= (.1 p) 0) (err \"unclosed (\") (ok (get_or (.2 p) 0 \"\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -53 +53 @@\n-      (_ (err \"bad character in grid\")))))\n+      (_ (err \"bad character in grid\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -62 +62 @@\n-        (if (& (== (.1 c) 1) (== (.2 c) 1)) (ok (.3 c)) (err \"not exactly one S and one H\"))))))\n+        (if (& (== (.1 c) 1) (== (.2 c) 1)) (ok (.3 c)) (err \"not exactly one S and one H\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -74 +74 @@\n-        (tup r c (.2 $0) (.3 $0) (map_put v k (w+ (get_or v k 0) 1)))))))\n+        (tup r c (.2 $0) (.3 $0) (map_put v k (w+ (get_or v k 0) 1))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 466,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -81 +81 @@\n-    (_ (@turn $0 1))))\n+    (_ (@turn $0 1)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.11,
+   "bytes": 1619,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -91 +91 @@\n-    (ok (tup (.0 e) (.1 e) (case (.2 e) (0 \"N\") (1 \"E\") (2 \"S\") (_ \"W\")) (.3 e) (.4 e)))))\n+    (ok (tup (.0 e) (.1 e) (case (.2 e) (0 \"N\") (1 \"E\") (2 \"S\") (_ \"W\")) (.3 e) (.4 e))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "run_robot.bfc",
+    "run_robot.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.15,
+   "bytes": 790,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -100 +100 @@\n-    (ok (+ S Out) (tup 0 2 \"N\" 1 (map_put (map_put (map_put (map_put (map_put (map_new S I) \"2,0\" 1) \"1,0\" 1) \"0,0\" 1) \"0,1\" 1) \"0,2\" 1)))))\n+    (ok (+ S Out) (tup 1 2 \"N\" 0 (map_put (map_put (map_put (map_put (map_put (map_put (map_new S I) \"2,0\" 1) \"1,0\" 1) \"0,0\" 1) \"0,1\" 1) \"0,2\" 1) \"1,2\" 1)))))\n@@ -109,0 +110,3 @@\n+test long:(do\n+  (assert (== (@vis (list S \"SH\") \"R9(55(FB))\" \"0,1\") 495))\n+  (assert (@badt \"R10(50(FB))\")))\n"
+  }
+ ],
+ "final": "!bf2 run_robot\n; pending number (0 none), depth, text per depth, multiplier per depth\ntype P = (* I I {I S} {I I})\n; cells seen, S count, H count, index of S\ntype C = (* I I I I)\n; row, column, facing 0-3 = NESW, bumps, visits\ntype W = (* I I I I {S I})\ntype Out = (* I I S I {S I})\n\nfn app(S I S)->S:(str_concat $0 $2)\nfn add(P I S I)->(+ S P):\n  (let ((cur (get_or (.2 $0) $1 \"\")))\n    (if (> (w+ (str_len cur) (w* $3 (str_len $2))) 1000) (err \"more than 1000 steps\")\n      (ok (tup 0 $1 (map_put (.2 $0) $1 (fold (range 0 $3) cur @app $2)) (.3 $0)))))\nfn cnt(P)->I:(if (== (.0 $0) 0) 1 (.0 $0))\nfn open(P)->P:\n  (let ((d (.1 $0)) (e (w+ d 1)))\n    (tup 0 e (map_put (.2 $0) e \"\") (map_put (.3 $0) d (@cnt $0))))\nfn close(P)->(+ S P):\n  (let ((d (.1 $0)) (o (w- d 1)) (t (get_or (.2 $0) d \"\")))\n    (if (== d 0) (err \"unmatched )\")\n      (if (!= (.0 $0) 0) (err \"number before )\")\n        (if (== t \"\") (err \"empty group\")\n          (@add $0 o t (get_or (.3 $0) o 1))))))\nfn digit(P I)->(+ S P):\n  (let ((n (w+ (w* (.0 $0) 10) $1)))\n    (if (| (< n 1) (> n 99)) (err \"number not 1 to 99\")\n      (ok (tup n (.1 $0) (.2 $0) (.3 $0)))))\nfn other(P I)->(+ S P):\n  (if (& (>= $1 48) (<= $1 57)) (@digit $0 (w- $1 48)) (err \"bad character in commands\"))\nfn char((+ S P) I)->(+ S P):\n  (let ((p $0?))\n    (case $1\n      (70 (@add p (.1 p) \"F\" (@cnt p)))\n      (66 (@add p (.1 p) \"B\" (@cnt p)))\n      (76 (@add p (.1 p) \"L\" (@cnt p)))\n      (82 (@add p (.1 p) \"R\" (@cnt p)))\n      (40 (ok (@open p)))\n      (41 (@close p))\n      (32 (if (== (.0 p) 0) (ok p) (err \"space after digit\")))\n      (_ (@other p $1))))\nfn expand(S)->(+ S S):\n  (let ((p (fold (str_to_bytes $0) (ok (+ S P) (tup 0 0 (map_new I S) (map_new I I))) @char)?))\n    (if (!= (.0 p) 0) (err \"number at end\")\n      (if (!= (.1 p) 0) (err \"unclosed (\") (ok (get_or (.2 p) 0 \"\")))))\n\nfn cell((+ S C) I)->(+ S C):\n  (let ((a $0?) (i (.0 a)) (n (w+ i 1)))\n    (case $1\n      ((46 35) (ok (tup n (.1 a) (.2 a) (.3 a))))\n      (83 (ok (tup n (w+ (.1 a) 1) (.2 a) i)))\n      (72 (ok (tup n (.1 a) (w+ (.2 a) 1) (.3 a))))\n      (_ (err \"bad character in grid\"))))\nfn row((+ S C) Bytes I)->(+ S C):\n  (if (!= (bytes_len $1) $2) (err \"rows of unequal length\") (fold $1 $0 @cell))\nfn bytes(S)->Bytes:(str_to_bytes $0)\nfn width([Bytes])->I:(match (list_get $0 0) ((_) 0) ((r) (bytes_len r)))\nfn start([Bytes])->(+ S I):\n  (let ((w (@width $0)))\n    (if (== w 0) (err \"empty grid or row\")\n      (let ((c (fold $0 (ok (+ S C) (tup 0 0 0 0)) @row w)?))\n        (if (& (== (.1 c) 1) (== (.2 c) 1)) (ok (.3 c)) (err \"not exactly one S and one H\")))))\n\nfn at([Bytes] I I)->I:\n  (match (list_get $0 $1) ((_) 35) ((r) (match (byte_at r $2) ((_) 35) ((c) c))))\nfn key(I I)->S:(str_concat (i64_to_str $0) (str_concat \",\" (i64_to_str $1)))\nfn go(W I [Bytes])->W:\n  (let ((r (w+ (.0 $0) (case $1 (0 -1) (2 1) (_ 0))))\n        (c (w+ (.1 $0) (case $1 (1 1) (3 -1) (_ 0))))\n        (v (.4 $0)))\n    (if (== (@at $2 r c) 35)\n      (tup (.0 $0) (.1 $0) (.2 $0) (w+ (.3 $0) 1) v)\n      (let ((k (@key r c)))\n        (tup r c (.2 $0) (.3 $0) (map_put v k (w+ (get_or v k 0) 1))))))\nfn turn(W I)->W:(tup (.0 $0) (.1 $0) (band (w+ (.2 $0) $1) 3) (.3 $0) (.4 $0))\nfn step(W I [Bytes])->W:\n  (case $1\n    (70 (@go $0 (.2 $0) $2))\n    (66 (@go $0 (band (w+ (.2 $0) 2) 3) $2))\n    (76 (@turn $0 3))\n    (_ (@turn $0 1)))\nfn dv(I I)->I:(sdiv_or $0 $1 0)\nfn md(I I)->I:(smod_or $0 $1 0)\nfn run_robot([S] S)->(+ S (* I I S I {S I})):\n  (let ((g (map $0 @bytes))\n        (i (@start g)?)\n        (t (@expand $1)?)\n        (r (@dv i (@width g)))\n        (c (@md i (@width g)))\n        (e (fold (str_to_bytes t) (tup r c 0 0 (map_put (map_new S I) (@key r c) 1)) @step g)))\n    (ok (tup (.0 e) (.1 e) (case (.2 e) (0 \"N\") (1 \"E\") (2 \"S\") (_ \"W\")) (.3 e) (.4 e))))\n\nfn bad([S] S)->B:(match (@run_robot $0 $1) ((_) true) ((_) false))\nfn badt(S)->B:(@bad (list S \"SH\") $0)\nfn len(S)->I:(match (@expand $0) ((_) -1) ((s) (str_len s)))\nfn vis([S] S S)->I:(match (@run_robot $0 $1) ((_) -1) ((o) (get_or (.4 o) $2 0)))\n\ntest moves:(do\n  (assert (== (@run_robot (list S \"..H\" \".#.\" \"S..\") \"2FR 2(F)LB\")\n    (ok (+ S Out) (tup 1 2 \"N\" 0 (map_put (map_put (map_put (map_put (map_put (map_put (map_new S I) \"2,0\" 1) \"1,0\" 1) \"0,0\" 1) \"0,1\" 1) \"0,2\" 1) \"1,2\" 1)))))\n  (assert (== (@run_robot (list S \"..H\" \".#.\" \"S..\") \"RFLF\")\n    (ok (+ S Out) (tup 2 1 \"N\" 1 (map_put (map_put (map_new S I) \"2,0\" 1) \"2,1\" 1)))))\n  (assert (== (@run_robot (list S \"S\" \"H\") \"B2FL\")\n    (ok (+ S Out) (tup 0 0 \"W\" 1 (map_put (map_put (map_new S I) \"0,0\" 2) \"1,0\" 1)))))\n  (assert (== (@run_robot (list S \"HS\") \"  \")\n    (ok (+ S Out) (tup 0 1 \"N\" 0 (map_put (map_new S I) \"0,1\" 1)))))\n  (assert (== (@run_robot (list S \"HS\") \"2RLB\")\n    (ok (+ S Out) (tup 0 0 \"E\" 0 (map_put (map_put (map_new S I) \"0,1\" 1) \"0,0\" 1)))))\n  (assert (== (@vis (list S \"SH\") \"R3(FB)\" \"0,0\") 4)))\ntest long:(do\n  (assert (== (@vis (list S \"SH\") \"R9(55(FB))\" \"0,1\") 495))\n  (assert (@badt \"R10(50(FB))\")))\ntest texts:(do\n  (assert (== (@expand \"2(F2(LB))R 1 2F\") (err (+ S S) \"space after digit\")))\n  (assert (== (@expand \" 2( F2(LB) )R\") (ok (+ S S) \"FLBLBFLBLBR\")))\n  (assert (== (@expand \"((3F)B)12L\") (ok (+ S S) \"FFFBLLLLLLLLLLLL\")))\n  (assert (== (@len \"\") 0))\n  (assert (== (@len \"10(10(10F))\") 1000))\n  (assert (== (@len \"10(10(10F))F\") -1))\n  (assert (== (@len \"99(99(99(99(99(99F)))))\") -1))\n  (assert (== (@len \"1F99R\") 100)))\ntest bad_texts:(do\n  (assert (@badt \"0F\")) (assert (@badt \"01F\")) (assert (@badt \"100F\"))\n  (assert (@badt \"2 F\")) (assert (@badt \"2\")) (assert (@badt \"F2\"))\n  (assert (@badt \"()\")) (assert (@badt \"( )\")) (assert (@badt \"F(\")) (assert (@badt \"(F\"))\n  (assert (@badt \"F)\")) (assert (@badt \"(F2)\")) (assert (@badt \"f\")) (assert (@badt \"F\\t\"))\n  (assert (@badt \"é\")) (assert (@badt \"-1F\")) (assert (@badt \"F(F())\")) (assert (@badt \")(\"))\n  (assert (@badt \"F/\")) (assert (@badt \"F:\")))\ntest bad_grids:(do\n  (assert (@bad (list_new S) \"\")) (assert (@bad (list S \"\") \"\"))\n  (assert (@bad (list S \"SH\" \"\") \"\")) (assert (@bad (list S \"SH\" \"...\") \"\"))\n  (assert (@bad (list S \"S.\") \"\")) (assert (@bad (list S \".H\") \"\"))\n  (assert (@bad (list S \"SHS\") \"\")) (assert (@bad (list S \"SHH\") \"\"))\n  (assert (@bad (list S \"SHx\") \"\")) (assert (@bad (list S \"SH\" \"é\") \"\")))\n"
+}

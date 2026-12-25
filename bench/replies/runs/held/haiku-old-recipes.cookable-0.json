@@ -1,0 +1,125 @@
+{
+ "task": "recipes.cookable",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 15,
+ "cost_usd": 0.026950679999999998,
+ "seconds": 119,
+ "reply": "accepted\n\nNote: `cookable.bfc` builds with `\"success\":true` and all 5 tests pass. Amounts use saturating arithmetic, so inputs near the 64-bit limit can give a different result than exact math would, and a count above the largest I value is capped at it.",
+ "usage": {
+  "input": 18,
+  "cache_read": 324718,
+  "cache_write": 52731,
+  "output": 26311,
+  "thinking": 20791
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,108 @@\n+module recipes\n+\n+fn unit_factor(S)->I:(case $0 (\"g\" 1) (\"kg\" 1000) (\"ml\" 1) (\"l\" 1000) (\"pc\" 1) (_ 0))\n+fn base_unit(S)->S:(case $0 (\"kg\" \"g\") (\"l\" \"ml\") (_ $0))\n+fn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\n+fn at_byte(I [I])->I:(get_or $1 $0 32)\n+fn first_step(I I [I])->I:(if (& (== $0 -1) (!= (get_or $2 $1 32) 32)) $1 $0)\n+fn last_step(I I [I])->I:(if (!= (get_or $2 $1 32) 32) $1 $0)\n+fn clean(S)->S:\n+  (let ((b (map (str_to_bytes $0) @lower_byte))\n+        (n (list_len b))\n+        (lo (fold (range 0 n) -1 @first_step b))\n+        (hi (fold (range 0 n) -1 @last_step b)))\n+    (if (== lo -1) \"\"\n+      (match (bytes_to_str (u8_list_to_bytes (map (range lo (sadd (ssub hi lo) 1)) @at_byte b)))\n+        ((_) \"\") ((s) s))))\n+\n+fn item_error((* S I S))->S:\n+  (if (== (str_len (clean (.0 $0))) 0) \"empty name\"\n+    (if (< (.1 $0) 1) \"amount below 1\"\n+      (if (== (unit_factor (.2 $0)) 0) \"unknown unit\" \"\"))))\n+fn first_error(S (* S I S))->S:(if (== $0 \"\") (item_error $1) $0)\n+fn recipe_error((* I [(* S I S)]))->S:\n+  (if (< (.0 $0) 1) \"servings below 1\"\n+    (if (== (list_len (.1 $0)) 0) \"no items\"\n+      (fold (.1 $0) \"\" @first_error))))\n+fn book_error_step(S S {S (* I [(* S I S)])})->S:\n+  (if (== $0 \"\") (recipe_error (get_or $2 $1 (tup 1 (list_new (* S I S))))) $0)\n+fn check_all({S (* I [(* S I S)])} [(* S I S)])->S:\n+  (let ((e (fold (map_keys $0) \"\" @book_error_step $0)))\n+    (if (== e \"\") (fold $1 \"\" @first_error) e))\n+\n+fn item_key((* S I S))->S:(str_concat (str_concat (base_unit (.2 $0)) \":\") (clean (.0 $0)))\n+fn base_amount((* S I S))->I:(smul (.1 $0) (unit_factor (.2 $0)))\n+fn add_item({S I} (* S I S))->{S I}:\n+  (let ((k (item_key $1)))\n+    (map_put $0 k (sadd (base_amount $1) (get_or $0 k 0))))\n+fn pantry_map([(* S I S)])->{S I}:(fold $0 (map_new S I) @add_item)\n+fn recipe_map((* I [(* S I S)]))->{S I}:(fold (.1 $0) (map_new S I) @add_item)\n+\n+fn bound_step(I S {S I} {S I} I)->I:\n+  (let ((a (get_or $2 $1 1))\n+        (p (get_or $3 $1 0))\n+        (b (sdiv_or (smul p $4) a 0)))\n+    (sel (< b $0) b $0))\n+fn cook_count((* I [(* S I S)]) {S I})->I:\n+  (let ((rm (@recipe_map $0)))\n+    (fold (map_keys rm) 9223372036854775807 @bound_step rm $1 (.0 $0))))\n+\n+fn insert_step((* [(* S I)] B) (* S I) (* S I))->(* [(* S I)] B):\n+  (if (& (! (.1 $0)) (> (.1 $2) (.1 $1)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert_rank([(* S I)] (* S I))->[(* S I)]:\n+  (let ((r (fold $0 (tup (list_new (* S I)) false) @insert_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn rank_step([(* S I)] S {S (* I [(* S I S)])} {S I})->[(* S I)]:\n+  (let ((n (@cook_count (get_or $2 $1 (tup 1 (list_new (* S I S)))) $3)))\n+    (if (> n 0) (@insert_rank $0 (tup $1 n)) $0))\n+\n+fn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n+  (let ((e (@check_all $0 $1)))\n+    (if (== e \"\")\n+      (ok (fold (map_keys $0) (list_new (* S I)) @rank_step $0 (@pantry_map $1)))\n+      (err e))))\n+\n+fn is_err((+ S [(* S I)]))->B:(match $0 ((_) true) ((_) false))\n+\n+test merged_and_scaled:(let ((book (map_put (map_new S (* I [(* S I S)])) \"pancakes\"\n+                                    (tup 4 (list (* S I S) (tup \"flour\" 500 \"g\") (tup \"egg\" 2 \"pc\")))))\n+                             (pantry (list (* S I S) (tup \"flour\" 1 \"kg\") (tup \"egg\" 3 \"pc\"))))\n+  (assert (== (@cookable book pantry) (ok (+ S [(* S I)]) (list (* S I) (tup \"pancakes\" 6))))))\n+\n+test order_and_clean:(let ((book (map_put (map_put (map_put (map_new S (* I [(* S I S)])) \"tea\"\n+                                    (tup 1 (list (* S I S) (tup \"water\" 500 \"ml\"))))\n+                                    \"soup\" (tup 2 (list (* S I S) (tup \"  WATER \" 2 \"l\"))))\n+                                    \"bread\" (tup 1 (list (* S I S) (tup \"water\" 1 \"l\")))))\n+                                    (pantry (list (* S I S) (tup \"Water\" 3 \"l\"))))\n+  (assert (== (@cookable book pantry)\n+              (ok (+ S [(* S I)]) (list (* S I) (tup \"tea\" 6) (tup \"bread\" 3) (tup \"soup\" 3))))))\n+\n+test zero_excluded_and_units_separate:(let ((book (map_put (map_put (map_new S (* I [(* S I S)])) \"dough\"\n+                                    (tup 1 (list (* S I S) (tup \"salt\" 1 \"g\") (tup \" SALT\" 2 \"g\"))))\n+                                    \"cake\" (tup 1 (list (* S I S) (tup \"sugar\" 1 \"g\") (tup \"sugar\" 1 \"pc\")))))\n+                             (pantry (list (* S I S) (tup \"salt\" 10 \"g\") (tup \"sugar\" 5 \"g\"))))\n+  (assert (== (@cookable book pantry) (ok (+ S [(* S I)]) (list (* S I) (tup \"dough\" 3))))))\n+\n+test empty_inputs:(do\n+  (assert (== (@cookable (map_new S (* I [(* S I S)])) (list_new (* S I S)))\n+              (ok (+ S [(* S I)]) (list_new (* S I)))))\n+  (assert (== (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                 (tup 1 (list (* S I S) (tup \"a\" 1 \"pc\"))))\n+               (list_new (* S I S)))\n+              (ok (+ S [(* S I)]) (list_new (* S I))))))\n+\n+test failures:(do\n+  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                     (tup 1 (list (* S I S) (tup \"a\" 0 \"pc\")))) (list_new (* S I S)))))\n+  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                     (tup 1 (list (* S I S) (tup \"a\" 1 \"cup\")))) (list_new (* S I S)))))\n+  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                     (tup 1 (list (* S I S) (tup \"   \" 1 \"pc\")))) (list_new (* S I S)))))\n+  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                     (tup 0 (list (* S I S) (tup \"a\" 1 \"pc\")))) (list_new (* S I S)))))\n+  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n+                     (tup 1 (list_new (* S I S)))) (list_new (* S I S)))))\n+  (assert (@is_err (@cookable (map_new S (* I [(* S I S)]))\n+                     (list (* S I S) (tup \"a\" 1 \"cup\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 349,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -21 +21 @@\n-      (if (== (unit_factor (.2 $0)) 0) \"unknown unit\" \"\"))))\n+      (if (== (unit_factor (.2 $0)) 0) \"unknown unit\" \"\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -26 +26 @@\n-      (fold (.1 $0) \"\" @first_error))))\n+      (fold (.1 $0) \"\" @first_error)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 345,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -48 +48 @@\n-    (fold (map_keys rm) 9223372036854775807 @bound_step rm $1 (.0 $0))))\n+    (fold (map_keys rm) 9223372036854775807 @bound_step rm $1 (.0 $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 253,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -65 +65 @@\n-      (err e))))\n+      (err e)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.58,
+   "bytes": 9097,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -19 +19 @@\n-  (if (== (str_len (clean (.0 $0))) 0) \"empty name\"\n+  (if (== (str_len (@clean (.0 $0))) 0) \"empty name\"\n@@ -21,2 +21,2 @@\n-      (if (== (unit_factor (.2 $0)) 0) \"unknown unit\" \"\")))\n-fn first_error(S (* S I S))->S:(if (== $0 \"\") (item_error $1) $0)\n+      (if (== (@unit_factor (.2 $0)) 0) \"unknown unit\" \"\")))\n+fn first_error(S (* S I S))->S:(if (== $0 \"\") (@item_error $1) $0)\n@@ -28 +28 @@\n-  (if (== $0 \"\") (recipe_error (get_or $2 $1 (tup 1 (list_new (* S I S))))) $0)\n+  (if (== $0 \"\") (@recipe_error (get_or $2 $1 (tup 1 (list_new (* S I S))))) $0)\n@@ -33,2 +33,2 @@\n-fn item_key((* S I S))->S:(str_concat (str_concat (base_unit (.2 $0)) \":\") (clean (.0 $0)))\n-fn base_amount((* S I S))->I:(smul (.1 $0) (unit_factor (.2 $0)))\n+fn item_key((* S I S))->S:(str_concat (str_concat (@base_unit (.2 $0)) \":\") (@clean (.0 $0)))\n+fn base_amount((* S I S))->I:(smul (.1 $0) (@unit_factor (.2 $0)))\n@@ -36,2 +36,2 @@\n-  (let ((k (item_key $1)))\n-    (map_put $0 k (sadd (base_amount $1) (get_or $0 k 0))))\n+  (let ((k (@item_key $1)))\n+    (map_put $0 k (sadd (@base_amount $1) (get_or $0 k 0))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1087,
+   "codes": {}
+  }
+ ],
+ "final": "module recipes\n\nfn unit_factor(S)->I:(case $0 (\"g\" 1) (\"kg\" 1000) (\"ml\" 1) (\"l\" 1000) (\"pc\" 1) (_ 0))\nfn base_unit(S)->S:(case $0 (\"kg\" \"g\") (\"l\" \"ml\") (_ $0))\nfn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\nfn at_byte(I [I])->I:(get_or $1 $0 32)\nfn first_step(I I [I])->I:(if (& (== $0 -1) (!= (get_or $2 $1 32) 32)) $1 $0)\nfn last_step(I I [I])->I:(if (!= (get_or $2 $1 32) 32) $1 $0)\nfn clean(S)->S:\n  (let ((b (map (str_to_bytes $0) @lower_byte))\n        (n (list_len b))\n        (lo (fold (range 0 n) -1 @first_step b))\n        (hi (fold (range 0 n) -1 @last_step b)))\n    (if (== lo -1) \"\"\n      (match (bytes_to_str (u8_list_to_bytes (map (range lo (sadd (ssub hi lo) 1)) @at_byte b)))\n        ((_) \"\") ((s) s))))\n\nfn item_error((* S I S))->S:\n  (if (== (str_len (@clean (.0 $0))) 0) \"empty name\"\n    (if (< (.1 $0) 1) \"amount below 1\"\n      (if (== (@unit_factor (.2 $0)) 0) \"unknown unit\" \"\")))\nfn first_error(S (* S I S))->S:(if (== $0 \"\") (@item_error $1) $0)\nfn recipe_error((* I [(* S I S)]))->S:\n  (if (< (.0 $0) 1) \"servings below 1\"\n    (if (== (list_len (.1 $0)) 0) \"no items\"\n      (fold (.1 $0) \"\" @first_error)))\nfn book_error_step(S S {S (* I [(* S I S)])})->S:\n  (if (== $0 \"\") (@recipe_error (get_or $2 $1 (tup 1 (list_new (* S I S))))) $0)\nfn check_all({S (* I [(* S I S)])} [(* S I S)])->S:\n  (let ((e (fold (map_keys $0) \"\" @book_error_step $0)))\n    (if (== e \"\") (fold $1 \"\" @first_error) e))\n\nfn item_key((* S I S))->S:(str_concat (str_concat (@base_unit (.2 $0)) \":\") (@clean (.0 $0)))\nfn base_amount((* S I S))->I:(smul (.1 $0) (@unit_factor (.2 $0)))\nfn add_item({S I} (* S I S))->{S I}:\n  (let ((k (@item_key $1)))\n    (map_put $0 k (sadd (@base_amount $1) (get_or $0 k 0))))\nfn pantry_map([(* S I S)])->{S I}:(fold $0 (map_new S I) @add_item)\nfn recipe_map((* I [(* S I S)]))->{S I}:(fold (.1 $0) (map_new S I) @add_item)\n\nfn bound_step(I S {S I} {S I} I)->I:\n  (let ((a (get_or $2 $1 1))\n        (p (get_or $3 $1 0))\n        (b (sdiv_or (smul p $4) a 0)))\n    (sel (< b $0) b $0))\nfn cook_count((* I [(* S I S)]) {S I})->I:\n  (let ((rm (@recipe_map $0)))\n    (fold (map_keys rm) 9223372036854775807 @bound_step rm $1 (.0 $0)))\n\nfn insert_step((* [(* S I)] B) (* S I) (* S I))->(* [(* S I)] B):\n  (if (& (! (.1 $0)) (> (.1 $2) (.1 $1)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert_rank([(* S I)] (* S I))->[(* S I)]:\n  (let ((r (fold $0 (tup (list_new (* S I)) false) @insert_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn rank_step([(* S I)] S {S (* I [(* S I S)])} {S I})->[(* S I)]:\n  (let ((n (@cook_count (get_or $2 $1 (tup 1 (list_new (* S I S)))) $3)))\n    (if (> n 0) (@insert_rank $0 (tup $1 n)) $0))\n\nfn cookable({S (* I [(* S I S)])} [(* S I S)])->(+ S [(* S I)]):\n  (let ((e (@check_all $0 $1)))\n    (if (== e \"\")\n      (ok (fold (map_keys $0) (list_new (* S I)) @rank_step $0 (@pantry_map $1)))\n      (err e)))\n\nfn is_err((+ S [(* S I)]))->B:(match $0 ((_) true) ((_) false))\n\ntest merged_and_scaled:(let ((book (map_put (map_new S (* I [(* S I S)])) \"pancakes\"\n                                    (tup 4 (list (* S I S) (tup \"flour\" 500 \"g\") (tup \"egg\" 2 \"pc\")))))\n                             (pantry (list (* S I S) (tup \"flour\" 1 \"kg\") (tup \"egg\" 3 \"pc\"))))\n  (assert (== (@cookable book pantry) (ok (+ S [(* S I)]) (list (* S I) (tup \"pancakes\" 6))))))\n\ntest order_and_clean:(let ((book (map_put (map_put (map_put (map_new S (* I [(* S I S)])) \"tea\"\n                                    (tup 1 (list (* S I S) (tup \"water\" 500 \"ml\"))))\n                                    \"soup\" (tup 2 (list (* S I S) (tup \"  WATER \" 2 \"l\"))))\n                                    \"bread\" (tup 1 (list (* S I S) (tup \"water\" 1 \"l\")))))\n                                    (pantry (list (* S I S) (tup \"Water\" 3 \"l\"))))\n  (assert (== (@cookable book pantry)\n              (ok (+ S [(* S I)]) (list (* S I) (tup \"tea\" 6) (tup \"bread\" 3) (tup \"soup\" 3))))))\n\ntest zero_excluded_and_units_separate:(let ((book (map_put (map_put (map_new S (* I [(* S I S)])) \"dough\"\n                                    (tup 1 (list (* S I S) (tup \"salt\" 1 \"g\") (tup \" SALT\" 2 \"g\"))))\n                                    \"cake\" (tup 1 (list (* S I S) (tup \"sugar\" 1 \"g\") (tup \"sugar\" 1 \"pc\")))))\n                             (pantry (list (* S I S) (tup \"salt\" 10 \"g\") (tup \"sugar\" 5 \"g\"))))\n  (assert (== (@cookable book pantry) (ok (+ S [(* S I)]) (list (* S I) (tup \"dough\" 3))))))\n\ntest empty_inputs:(do\n  (assert (== (@cookable (map_new S (* I [(* S I S)])) (list_new (* S I S)))\n              (ok (+ S [(* S I)]) (list_new (* S I)))))\n  (assert (== (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                 (tup 1 (list (* S I S) (tup \"a\" 1 \"pc\"))))\n               (list_new (* S I S)))\n              (ok (+ S [(* S I)]) (list_new (* S I))))))\n\ntest failures:(do\n  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                     (tup 1 (list (* S I S) (tup \"a\" 0 \"pc\")))) (list_new (* S I S)))))\n  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                     (tup 1 (list (* S I S) (tup \"a\" 1 \"cup\")))) (list_new (* S I S)))))\n  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                     (tup 1 (list (* S I S) (tup \"   \" 1 \"pc\")))) (list_new (* S I S)))))\n  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                     (tup 0 (list (* S I S) (tup \"a\" 1 \"pc\")))) (list_new (* S I S)))))\n  (assert (@is_err (@cookable (map_put (map_new S (* I [(* S I S)])) \"x\"\n                     (tup 1 (list_new (* S I S)))) (list_new (* S I S)))))\n  (assert (@is_err (@cookable (map_new S (* I [(* S I S)]))\n                     (list (* S I S) (tup \"a\" 1 \"cup\"))))))\n"
+}

@@ -1,0 +1,65 @@
+{
+ "task": "shift.uncovered",
+ "model": "haiku",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 9,
+ "cost_usd": 0.028862739999999998,
+ "seconds": 137,
+ "reply": "accepted",
+ "usage": {
+  "input": 18,
+  "cache_read": 342454,
+  "cache_write": 50952,
+  "output": 30492,
+  "thinking": 26384
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,80 @@\n+!bf2 uncovered\n+\n+fn shift_error((* S I I))->O<S>:\n+  (if (== (str_len (.0 $0)) 0) (some \"empty name\")\n+  (if (< (.1 $0) 0) (some \"start below 0\")\n+  (if (<= (.2 $0) (.1 $0)) (some \"end not after start\")\n+  (if (> (ssub (.2 $0) (.1 $0)) 1440) (some \"longer than 1440\") none))))\n+fn first_error(O<S> (* S I I))->O<S>:(match $0 ((_) (@shift_error $1)) ((e) (some e)))\n+\n+fn covers((* S I I) I)->B:(& (<= (.1 $0) $1) (< $1 (.2 $0)))\n+fn has_step(B S S)->B:(| $0 (== $1 $2))\n+fn has([S] S)->B:(fold $0 false @has_step $1)\n+fn add_name([S] (* S I I) I)->[S]:\n+  (if (& (@covers $1 $2) (! (@has $0 (.0 $1)))) (list_push $0 (.0 $1)) $0)\n+fn names_at([(* S I I)] I)->[S]:(fold $0 (list_new S) @add_name $1)\n+\n+fn in_range(I I I)->B:(& (>= $0 $1) (<= $0 $2))\n+fn add_point([I] (* S I I) I I)->[I]:\n+  (let ((a (if (@in_range (.1 $1) $2 $3) (list_push $0 (.1 $1)) $0)))\n+    (if (@in_range (.2 $1) $2 $3) (list_push a (.2 $1)) a))\n+\n+fn insert_step((* [I] B) I I)->(* [I] B):\n+  (if (& (! (.1 $0)) (< $2 $1))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert([I] I)->[I]:\n+  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn sort_ints([I])->[I]:(fold $0 (list_new I) @insert)\n+\n+fn join_seg([(* I I I)] (* I I I))->[(* I I I)]:\n+  (let ((n (list_len $0)))\n+    (if (== n 0) (list_push $0 $1)\n+      (let ((prev (get_or $0 (ssub n 1) $1)))\n+        (if (& (== (.1 prev) (.0 $1)) (== (.2 prev) (.2 $1)))\n+          (match (list_set $0 (ssub n 1) (tup (.0 prev) (.1 $1) (.2 $1)))\n+            ((_) (list_push $0 $1))\n+            ((v) v))\n+          (list_push $0 $1))))))\n+fn seg_step([(* I I I)] I [I] [(* S I I)] I)->[(* I I I)]:\n+  (let ((lo (get_or $2 $1 0))\n+        (hi (get_or $2 (sadd $1 1) 0))\n+        (missing (ssub $4 (list_len (@names_at $3 lo)))))\n+    (if (| (== lo hi) (<= missing 0)) $0 (@join_seg $0 (tup lo hi missing))))\n+fn segments([(* S I I)] I I I)->[(* I I I)]:\n+  (let ((p (@sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))))\n+    (fold (range 0 (ssub (list_len p) 1)) (list_new (* I I I)) @seg_step p $0 $3))\n+\n+fn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n+  (if (< $1 0) (err \"open below 0\")\n+  (if (<= $2 $1) (err \"close not after open\")\n+  (if (< $3 1) (err \"needed below 1\")\n+  (match (fold $0 (none O<S>) @first_error)\n+    ((_) (ok (@segments $0 $1 $2 $3)))\n+    ((e) (err e))))))\n+\n+fn failed((+ S [(* I I I)]))->B:(match $0 ((e) true) ((v) false))\n+\n+test empty_list:(assert (== (@uncovered (list_new (* S I I)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\n+test two_people:(assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"bob\" 3 8)) 0 10 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 3 1) (tup 5 8 1) (tup 8 10 2)))))\n+test identical_shifts:(do\n+  (assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 0 5)) 0 10 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 5 1) (tup 5 10 2)))))\n+  (assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 0 5)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 5 10 1))))))\n+test same_person_overlap:(assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 2 7)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 7 10 1)))))\n+test runs_merge:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 2) (tup \"b\" 2 4)) 0 6 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 4 1) (tup 4 6 2)))))\n+test clipped:(do\n+  (assert (== (@uncovered (list (* S I I) (tup \"a\" 5 20)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 5 1)))))\n+  (assert (== (@uncovered (list (* S I I) (tup \"a\" 20 30)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\n+  (assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 1) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+  (assert (== (@uncovered (list_new (* S I I)) 3 5 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 3 5 1))))))\n+test names_exact:(assert (== (@uncovered (list (* S I I) (tup \"Ann\" 0 5) (tup \"ann\" 0 5)) 0 5 2) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+test bounds_ok:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1440)) 0 1 1) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n+test errors:(do\n+  (assert (@failed (@uncovered (list (* S I I) (tup \"\" 0 5)) 0 10 1)))\n+  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" -1 5)) 0 10 1)))\n+  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" 3 3)) 0 10 1)))\n+  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" 0 1441)) 0 10 1)))\n+  (assert (@failed (@uncovered (list_new (* S I I)) -1 5 1)))\n+  (assert (@failed (@uncovered (list_new (* S I I)) 0 0 1)))\n+  (assert (@failed (@uncovered (list_new (* S I I)) 0 5 0))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 2.9,
+   "bytes": 789,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -39 +39 @@\n-          (list_push $0 $1))))))\n+          (list_push $0 $1)))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1704,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 uncovered\n\nfn shift_error((* S I I))->O<S>:\n  (if (== (str_len (.0 $0)) 0) (some \"empty name\")\n  (if (< (.1 $0) 0) (some \"start below 0\")\n  (if (<= (.2 $0) (.1 $0)) (some \"end not after start\")\n  (if (> (ssub (.2 $0) (.1 $0)) 1440) (some \"longer than 1440\") none))))\nfn first_error(O<S> (* S I I))->O<S>:(match $0 ((_) (@shift_error $1)) ((e) (some e)))\n\nfn covers((* S I I) I)->B:(& (<= (.1 $0) $1) (< $1 (.2 $0)))\nfn has_step(B S S)->B:(| $0 (== $1 $2))\nfn has([S] S)->B:(fold $0 false @has_step $1)\nfn add_name([S] (* S I I) I)->[S]:\n  (if (& (@covers $1 $2) (! (@has $0 (.0 $1)))) (list_push $0 (.0 $1)) $0)\nfn names_at([(* S I I)] I)->[S]:(fold $0 (list_new S) @add_name $1)\n\nfn in_range(I I I)->B:(& (>= $0 $1) (<= $0 $2))\nfn add_point([I] (* S I I) I I)->[I]:\n  (let ((a (if (@in_range (.1 $1) $2 $3) (list_push $0 (.1 $1)) $0)))\n    (if (@in_range (.2 $1) $2 $3) (list_push a (.2 $1)) a))\n\nfn insert_step((* [I] B) I I)->(* [I] B):\n  (if (& (! (.1 $0)) (< $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert([I] I)->[I]:\n  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort_ints([I])->[I]:(fold $0 (list_new I) @insert)\n\nfn join_seg([(* I I I)] (* I I I))->[(* I I I)]:\n  (let ((n (list_len $0)))\n    (if (== n 0) (list_push $0 $1)\n      (let ((prev (get_or $0 (ssub n 1) $1)))\n        (if (& (== (.1 prev) (.0 $1)) (== (.2 prev) (.2 $1)))\n          (match (list_set $0 (ssub n 1) (tup (.0 prev) (.1 $1) (.2 $1)))\n            ((_) (list_push $0 $1))\n            ((v) v))\n          (list_push $0 $1)))))\nfn seg_step([(* I I I)] I [I] [(* S I I)] I)->[(* I I I)]:\n  (let ((lo (get_or $2 $1 0))\n        (hi (get_or $2 (sadd $1 1) 0))\n        (missing (ssub $4 (list_len (@names_at $3 lo)))))\n    (if (| (== lo hi) (<= missing 0)) $0 (@join_seg $0 (tup lo hi missing))))\nfn segments([(* S I I)] I I I)->[(* I I I)]:\n  (let ((p (@sort_ints (fold $0 (list I $1 $2) @add_point $1 $2))))\n    (fold (range 0 (ssub (list_len p) 1)) (list_new (* I I I)) @seg_step p $0 $3))\n\nfn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n  (if (< $1 0) (err \"open below 0\")\n  (if (<= $2 $1) (err \"close not after open\")\n  (if (< $3 1) (err \"needed below 1\")\n  (match (fold $0 (none O<S>) @first_error)\n    ((_) (ok (@segments $0 $1 $2 $3)))\n    ((e) (err e))))))\n\nfn failed((+ S [(* I I I)]))->B:(match $0 ((e) true) ((v) false))\n\ntest empty_list:(assert (== (@uncovered (list_new (* S I I)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\ntest two_people:(assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"bob\" 3 8)) 0 10 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 3 1) (tup 5 8 1) (tup 8 10 2)))))\ntest identical_shifts:(do\n  (assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 0 5)) 0 10 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 5 1) (tup 5 10 2)))))\n  (assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 0 5)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 5 10 1))))))\ntest same_person_overlap:(assert (== (@uncovered (list (* S I I) (tup \"ann\" 0 5) (tup \"ann\" 2 7)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 7 10 1)))))\ntest runs_merge:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 2) (tup \"b\" 2 4)) 0 6 2) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 4 1) (tup 4 6 2)))))\ntest clipped:(do\n  (assert (== (@uncovered (list (* S I I) (tup \"a\" 5 20)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 5 1)))))\n  (assert (== (@uncovered (list (* S I I) (tup \"a\" 20 30)) 0 10 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 0 10 1)))))\n  (assert (== (@uncovered (list (* S I I) (tup \"a\" 0 3) (tup \"b\" 3 6)) 0 6 1) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\n  (assert (== (@uncovered (list_new (* S I I)) 3 5 1) (ok (+ S [(* I I I)]) (list (* I I I) (tup 3 5 1))))))\ntest names_exact:(assert (== (@uncovered (list (* S I I) (tup \"Ann\" 0 5) (tup \"ann\" 0 5)) 0 5 2) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\ntest bounds_ok:(assert (== (@uncovered (list (* S I I) (tup \"a\" 0 1440)) 0 1 1) (ok (+ S [(* I I I)]) (list_new (* I I I)))))\ntest errors:(do\n  (assert (@failed (@uncovered (list (* S I I) (tup \"\" 0 5)) 0 10 1)))\n  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" -1 5)) 0 10 1)))\n  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" 3 3)) 0 10 1)))\n  (assert (@failed (@uncovered (list (* S I I) (tup \"a\" 0 1441)) 0 10 1)))\n  (assert (@failed (@uncovered (list_new (* S I I)) -1 5 1)))\n  (assert (@failed (@uncovered (list_new (* S I I)) 0 0 1)))\n  (assert (@failed (@uncovered (list_new (* S I I)) 0 5 0))))\n"
+}

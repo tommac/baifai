@@ -1,0 +1,136 @@
+{
+ "task": "shift.uncovered",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 19,
+ "cost_usd": 0.025280929999999997,
+ "seconds": 91,
+ "reply": "accepted",
+ "usage": {
+  "input": 38,
+  "cache_read": 672953,
+  "cache_write": 45668,
+  "output": 18828,
+  "thinking": 13125
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,73 @@\n+!bf2 uncovered\n+type Shift = (* S I I)\n+type Run = (* I I I)\n+\n+fn bad_shift(Shift)->B:\n+  (| (| (== (.0 $0) \"\") (< (.1 $0) 0))\n+     (| (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440)))\n+\n+fn add_point([I] Shift I I)->[I]:\n+  (list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\n+\n+fn point_ins_step((* [I] B) I I)->(* [I] B):\n+  (if (& (! (.1 $0)) (< $2 $1))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn point_ins([I] I)->[I]:\n+  (let ((r (fold $0 (tup (list_new I) false) @point_ins_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn point_sort([I])->[I]:(fold $0 (list_new I) @point_ins)\n+\n+fn covers(Shift I I)->B:(& (<= (.1 $0) $1) (>= (.2 $0) $2))\n+fn same_name(S S)->B:(== $0 $1)\n+fn add_name([S] Shift I I)->[S]:\n+  (if (& (covers $1 $2 $3) (== (list_len (filter $0 @same_name (.0 $1))) 0))\n+    (list_push $0 (.0 $1))\n+    $0)\n+fn missing_at([Shift] I I I)->I:\n+  (ssub $3 (list_len (fold $0 (list_new S) @add_name $1 $2)))\n+\n+fn flush_run([Run] Run)->[Run]:(if (> (.2 $1) 0) (list_push $0 $1) $0)\n+fn run_step((* [Run] Run) I I I)->(* [Run] Run):\n+  (let ((p (.1 $0)) (done (.0 $0)))\n+    (if (<= $3 0)\n+      (tup (flush_run done p) (tup 0 0 0))\n+      (if (& (== (.2 p) $3) (== (.1 p) $1))\n+        (tup done (tup (.0 p) $2 $3))\n+        (tup (flush_run done p) (tup $1 $2 $3)))))\n+fn seg_step((* [Run] Run) I [Shift] [I] I)->(* [Run] Run):\n+  (let ((a (get_or $3 $1 0))\n+        (b (get_or $3 (sadd $1 1) 0))\n+        (m (missing_at $2 a b $4)))\n+    (if (== a b) $0 (run_step $0 a b m))))\n+\n+fn gaps([Shift] I I I)->[Run]:\n+  (let ((pts (point_sort (fold $0 (list I $1 $2) @add_point $1 $2)))\n+        (st (fold (range 0 (ssub (list_len pts) 1)) (tup (list_new Run) (tup 0 0 0)) @seg_step $0 pts $3)))\n+    (flush_run (.0 st) (.1 st))))\n+\n+fn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n+  (if (> (list_len (filter $0 @bad_shift)) 0) (err \"invalid shift\")\n+    (if (< $1 0) (err \"open below 0\")\n+      (if (<= $2 $1) (err \"close not after open\")\n+        (if (< $3 1) (err \"needed below 1\")\n+          (ok (gaps $0 $1 $2 $3)))))))\n+\n+test empty_shifts:(assert (== (@uncovered (list_new Shift) 0 10 1) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\n+test partial:(assert (== (@uncovered (list Shift (tup \"a\" 0 5)) 0 10 1) (ok (+ S [Run]) (list Run (tup 5 10 1)))))\n+test overlap_counts:(assert (== (@uncovered (list Shift (tup \"a\" 0 5) (tup \"b\" 2 8)) 0 10 2)\n+  (ok (+ S [Run]) (list Run (tup 0 2 1) (tup 5 8 1) (tup 8 10 2)))))\n+test same_person_once:(assert (== (@uncovered (list Shift (tup \"a\" 0 10) (tup \"a\" 0 10)) 0 10 2) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\n+test case_sensitive:(assert (== (@uncovered (list Shift (tup \"A\" 0 10) (tup \"a\" 0 10)) 0 10 2) (ok (+ S [Run]) (list_new Run))))\n+test touching_joins:(assert (== (@uncovered (list Shift (tup \"a\" 0 5) (tup \"b\" 5 10)) 0 10 1) (ok (+ S [Run]) (list_new Run))))\n+test clipped_outside:(assert (== (@uncovered (list Shift (tup \"a\" 20 30)) 0 10 1) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\n+test gaps_merge:(assert (== (@uncovered (list Shift (tup \"a\" 0 3) (tup \"b\" 6 9)) 0 10 1) (ok (+ S [Run]) (list Run (tup 3 6 1) (tup 9 10 1)))))\n+test max_length_ok:(assert (== (@uncovered (list Shift (tup \"a\" 0 1440)) 0 1440 1) (ok (+ S [Run]) (list_new Run))))\n+test empty_name_err:(assert (match (@uncovered (list Shift (tup \"\" 0 5)) 0 10 1) ((_) true) ((_) false)))\n+test negative_start_err:(assert (match (@uncovered (list Shift (tup \"a\" -1 5)) 0 10 1) ((_) true) ((_) false)))\n+test empty_span_err:(assert (match (@uncovered (list Shift (tup \"a\" 5 5)) 0 10 1) ((_) true) ((_) false)))\n+test too_long_err:(assert (match (@uncovered (list Shift (tup \"a\" 0 1441)) 0 1441 1) ((_) true) ((_) false)))\n+test bad_open_err:(assert (match (@uncovered (list_new Shift) -1 10 1) ((_) true) ((_) false)))\n+test bad_close_err:(assert (match (@uncovered (list_new Shift) 5 5 1) ((_) true) ((_) false)))\n+test bad_needed_err:(assert (match (@uncovered (list_new Shift) 0 10 0) ((_) true) ((_) false)))\n+test bad_shift_checked_first:(assert (match (@uncovered (list Shift (tup \"\" 0 5)) 0 0 1) ((_) true) ((_) false)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -42 +42 @@\n-    (if (== a b) $0 (run_step $0 a b m))))\n+    (if (== a b) $0 (run_step $0 a b m)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -47 +47,2 @@\n-    (flush_run (.0 st) (.1 st))))\n+    (flush_run (.0 st) (.1 st)))\n+\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 255,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -55 +55 @@\n-          (ok (gaps $0 $1 $2 $3)))))))\n+          (ok (gaps $0 $1 $2 $3))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 259,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -24 +24 @@\n-  (if (& (covers $1 $2 $3) (== (list_len (filter $0 @same_name (.0 $1))) 0))\n+  (if (& (@covers $1 $2 $3) (== (list_len (filter $0 @same_name (.0 $1))) 0))\n@@ -34 +34 @@\n-      (tup (flush_run done p) (tup 0 0 0))\n+      (tup (@flush_run done p) (tup 0 0 0))\n@@ -37 +37 @@\n-        (tup (flush_run done p) (tup $1 $2 $3)))))\n+        (tup (@flush_run done p) (tup $1 $2 $3)))))\n@@ -42 +42 @@\n-    (if (== a b) $0 (run_step $0 a b m)))\n+    (if (== a b) $0 (@run_step $0 a b m)))\n@@ -45 +45 @@\n-  (let ((pts (point_sort (fold $0 (list I $1 $2) @add_point $1 $2)))\n+  (let ((pts (@point_sort (fold $0 (list I $1 $2) @add_point $1 $2)))\n@@ -47 +47 @@\n-    (flush_run (.0 st) (.1 st)))\n+    (@flush_run (.0 st) (.1 st)))\n@@ -55 +55 @@\n-          (ok (gaps $0 $1 $2 $3))))))\n+          (ok (@gaps $0 $1 $2 $3))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.23,
+   "bytes": 5592,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -41 +41 @@\n-        (m (missing_at $2 a b $4)))\n+        (m (@missing_at $2 a b $4)))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 3032,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 3032,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 uncovered\ntype Shift = (* S I I)\ntype Run = (* I I I)\n\nfn bad_shift(Shift)->B:\n  (| (| (== (.0 $0) \"\") (< (.1 $0) 0))\n     (| (<= (.2 $0) (.1 $0)) (> (ssub (.2 $0) (.1 $0)) 1440)))\n\nfn add_point([I] Shift I I)->[I]:\n  (list_push (list_push $0 (clamp (.1 $1) $2 $3)) (clamp (.2 $1) $2 $3))\n\nfn point_ins_step((* [I] B) I I)->(* [I] B):\n  (if (& (! (.1 $0)) (< $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn point_ins([I] I)->[I]:\n  (let ((r (fold $0 (tup (list_new I) false) @point_ins_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn point_sort([I])->[I]:(fold $0 (list_new I) @point_ins)\n\nfn covers(Shift I I)->B:(& (<= (.1 $0) $1) (>= (.2 $0) $2))\nfn same_name(S S)->B:(== $0 $1)\nfn add_name([S] Shift I I)->[S]:\n  (if (& (@covers $1 $2 $3) (== (list_len (filter $0 @same_name (.0 $1))) 0))\n    (list_push $0 (.0 $1))\n    $0)\nfn missing_at([Shift] I I I)->I:\n  (ssub $3 (list_len (fold $0 (list_new S) @add_name $1 $2)))\n\nfn flush_run([Run] Run)->[Run]:(if (> (.2 $1) 0) (list_push $0 $1) $0)\nfn run_step((* [Run] Run) I I I)->(* [Run] Run):\n  (let ((p (.1 $0)) (done (.0 $0)))\n    (if (<= $3 0)\n      (tup (@flush_run done p) (tup 0 0 0))\n      (if (& (== (.2 p) $3) (== (.1 p) $1))\n        (tup done (tup (.0 p) $2 $3))\n        (tup (@flush_run done p) (tup $1 $2 $3)))))\nfn seg_step((* [Run] Run) I [Shift] [I] I)->(* [Run] Run):\n  (let ((a (get_or $3 $1 0))\n        (b (get_or $3 (sadd $1 1) 0))\n        (m (@missing_at $2 a b $4)))\n    (if (== a b) $0 (@run_step $0 a b m)))\n\nfn gaps([Shift] I I I)->[Run]:\n  (let ((pts (@point_sort (fold $0 (list I $1 $2) @add_point $1 $2)))\n        (st (fold (range 0 (ssub (list_len pts) 1)) (tup (list_new Run) (tup 0 0 0)) @seg_step $0 pts $3)))\n    (@flush_run (.0 st) (.1 st)))\n\n\nfn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n  (if (> (list_len (filter $0 @bad_shift)) 0) (err \"invalid shift\")\n    (if (< $1 0) (err \"open below 0\")\n      (if (<= $2 $1) (err \"close not after open\")\n        (if (< $3 1) (err \"needed below 1\")\n          (ok (@gaps $0 $1 $2 $3))))))\n\ntest empty_shifts:(assert (== (@uncovered (list_new Shift) 0 10 1) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\ntest partial:(assert (== (@uncovered (list Shift (tup \"a\" 0 5)) 0 10 1) (ok (+ S [Run]) (list Run (tup 5 10 1)))))\ntest overlap_counts:(assert (== (@uncovered (list Shift (tup \"a\" 0 5) (tup \"b\" 2 8)) 0 10 2)\n  (ok (+ S [Run]) (list Run (tup 0 2 1) (tup 5 8 1) (tup 8 10 2)))))\ntest same_person_once:(assert (== (@uncovered (list Shift (tup \"a\" 0 10) (tup \"a\" 0 10)) 0 10 2) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\ntest case_sensitive:(assert (== (@uncovered (list Shift (tup \"A\" 0 10) (tup \"a\" 0 10)) 0 10 2) (ok (+ S [Run]) (list_new Run))))\ntest touching_joins:(assert (== (@uncovered (list Shift (tup \"a\" 0 5) (tup \"b\" 5 10)) 0 10 1) (ok (+ S [Run]) (list_new Run))))\ntest clipped_outside:(assert (== (@uncovered (list Shift (tup \"a\" 20 30)) 0 10 1) (ok (+ S [Run]) (list Run (tup 0 10 1)))))\ntest gaps_merge:(assert (== (@uncovered (list Shift (tup \"a\" 0 3) (tup \"b\" 6 9)) 0 10 1) (ok (+ S [Run]) (list Run (tup 3 6 1) (tup 9 10 1)))))\ntest max_length_ok:(assert (== (@uncovered (list Shift (tup \"a\" 0 1440)) 0 1440 1) (ok (+ S [Run]) (list_new Run))))\ntest empty_name_err:(assert (match (@uncovered (list Shift (tup \"\" 0 5)) 0 10 1) ((_) true) ((_) false)))\ntest negative_start_err:(assert (match (@uncovered (list Shift (tup \"a\" -1 5)) 0 10 1) ((_) true) ((_) false)))\ntest empty_span_err:(assert (match (@uncovered (list Shift (tup \"a\" 5 5)) 0 10 1) ((_) true) ((_) false)))\ntest too_long_err:(assert (match (@uncovered (list Shift (tup \"a\" 0 1441)) 0 1441 1) ((_) true) ((_) false)))\ntest bad_open_err:(assert (match (@uncovered (list_new Shift) -1 10 1) ((_) true) ((_) false)))\ntest bad_close_err:(assert (match (@uncovered (list_new Shift) 5 5 1) ((_) true) ((_) false)))\ntest bad_needed_err:(assert (match (@uncovered (list_new Shift) 0 10 0) ((_) true) ((_) false)))\ntest bad_shift_checked_first:(assert (match (@uncovered (list Shift (tup \"\" 0 5)) 0 0 1) ((_) true) ((_) false)))\n"
+}

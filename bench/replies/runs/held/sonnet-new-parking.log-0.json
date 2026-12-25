@@ -1,0 +1,99 @@
+{
+ "task": "parking.log",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.18570099999999998,
+ "seconds": 40,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 206650,
+  "cache_write": 28372,
+  "output": 5152,
+  "thinking": 1305
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.05,
+   "bytes": 337,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,85 @@\n+!bf2 garage\n+type T = (* I I)\n+type E = (* I S S)\n+type In = (* I I)\n+type St = (* [I] {S In} [S])\n+\n+fn tstep((* B I) T)->(* B I):(tup (& (.0 $0) (& (> (.0 $1) (.1 $0)) (& (<= (.0 $1) 1439) (>= (.1 $1) 0)))) (.0 $1))\n+fn tok([T])->B:(match (list_get $0 0) ((_) false) ((f) (& (== (.0 f) 0) (.0 (fold $0 (tup true -1) @tstep)))))\n+fn lstep(B I)->B:(& $0 (>= $1 0))\n+fn cstep(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\n+fn pok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @cstep))\n+fn estep((* B I) E)->(* B I):\n+  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@pok (.2 $1))))) (.0 $1))\n+\n+fn pstep(I T I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn minute(I I)->I:(smod_or (sadd (smod_or $0 1440 0) (smul $1 60)) 1440 0)\n+fn price([T] I)->I:(fold $0 0 @pstep $1)\n+fn bstep(BigInt I I [T])->BigInt:(bi+ $0 (bi (@price $3 (@minute $2 $1))))\n+fn blocks(I I [T])->BigInt:(fold (range 0 $1) (bi 0) @bstep $0 $2)\n+fn capped(BigInt I)->BigInt:(if (& (> $1 0) (bi> $0 (bi $1))) (bi $1) $0)\n+fn fee(I I [T] I)->BigInt:\n+  (let ((d (ssub $1 $0)))\n+    (if (<= d 15) (bi 0)\n+      (let ((n (sadd (sdiv_or (ssub d 1) 60 0) 1))\n+            (full (@capped (@blocks $0 24 $2) $3))\n+            (rest (@capped (@blocks $0 (smod_or n 24 0) $2) $3)))\n+        (bi+ (bi* (bi (sdiv_or n 24 0)) full) rest))))\n+\n+fn free(I I [I] [I])->I:(if (& (< $0 0) (< (get_or $2 $1 0) (get_or $3 $1 0))) $1 $0)\n+fn bump([I] I I)->[I]:(match (list_set $0 $1 (sadd (get_or $0 $1 0) $2)) ((_) $0) ((x) x))\n+fn say(St S)->St:(tup (.0 $0) (.1 $0) (list_push (.2 $0) $1))\n+fn put(St S I I [I])->St:\n+  (let ((c (@bump (.0 $0) $2 1))\n+        (t (str_concat $1 (str_concat \" L\" (i64_to_str (sadd $2 1)))))\n+        (m (if (== (get_or c $2 0) (get_or $4 $2 0)) (str_concat t \" FULL\") t)))\n+    (tup c (map_put (.1 $0) $1 (tup $2 $3)) (list_push (.2 $0) m)))\n+fn enter(St S I [I])->St:\n+  (match (map_get (.1 $0) $1)\n+    ((_) (let ((i (fold (range 0 (list_len $3)) -1 @free (.0 $0) $3)))\n+      (if (< i 0) (@say $0 (str_concat $1 \" REFUSED\")) (@put $0 $1 i $2 $3))))\n+    ((x) (@say $0 (str_concat $1 \" DUPLICATE\")))))\n+fn leave(St S I [T] I)->St:\n+  (match (map_get (.1 $0) $1)\n+    ((_) (@say $0 (str_concat $1 \" UNKNOWN\")))\n+    ((x) (tup (@bump (.0 $0) (.0 x) -1) (map_del (.1 $0) $1)\n+      (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (bi_to_str (@fee (.1 x) $2 $3 $4)))))))))\n+fn step(St E [I] [T] I)->St:\n+  (if (== (.1 $1) \"in\") (@enter $0 (.2 $1) (.0 $1) $2) (@leave $0 (.2 $1) (.0 $1) $3 $4))\n+fn zero(I)->I:0\n+\n+fn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n+  (if (! (& (@tok $1) (& (>= $2 0) (& (> (list_len $0) 0) (& (fold $0 true @lstep) (.0 (fold $3 (tup true 0) @estep)))))))\n+    (err \"invalid arguments\")\n+    (ok (.2 (fold $3 (tup (map $0 @zero) (map_new S In) (list_new S)) @step $0 $1 $2))))\n+\n+fn t([S])->(+ S [S]):(ok (+ S [S]) $0)\n+fn bad()->(+ S [S]):(err (+ S [S]) \"invalid arguments\")\n+fn day()->[T]:(list T (tup 0 2) (tup 480 5))\n+\n+test rules:(do\n+  (assert (== (@log (list I 1 0 1) (@day) 0 (list E (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 0 \"in\" \"B\") (tup 0 \"in\" \"C\") (tup 15 \"out\" \"A\") (tup 16 \"out\" \"B\") (tup 16 \"out\" \"B\") (tup 16 \"in\" \"C\")))\n+    (@t (list S \"A L1 FULL\" \"A DUPLICATE\" \"B L3 FULL\" \"C REFUSED\" \"A PAID 0\" \"B PAID 2\" \"B UNKNOWN\" \"C L1 FULL\"))))\n+  (assert (== (@log (list I 2) (@day) 0 (list E (tup 0 \"in\" \"A\"))) (@t (list S \"A L1\"))))\n+  (assert (== (@log (list I 2) (@day) 0 (list_new E)) (@t (list_new S)))))\n+test fees:(do\n+  (assert (== (@fee 420 481 (@day) 0) (bi 4)))\n+  (assert (== (@fee 480 540 (@day) 0) (bi 5)))\n+  (assert (== (@fee 0 1440 (@day) 0) (bi 96)))\n+  (assert (== (@fee 0 1501 (@day) 50) (bi 54)))\n+  (assert (== (@fee 0 2880 (@day) 50) (bi 100)))\n+  (assert (== (bi_to_str (@fee 0 1440 (list T (tup 0 9223372036854775807)) 0)) \"221360928884514619368\")))\n+test failures:(do\n+  (assert (== (@log (list I 1) (list_new T) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (list T (tup 1 1)) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (list T (tup 0 1) (tup 0 1)) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (list T (tup 0 1) (tup 1440 1)) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (list T (tup 0 -1)) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (@day) -1 (list_new E)) (@bad)))\n+  (assert (== (@log (list_new I) (@day) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I -1) (@day) 0 (list_new E)) (@bad)))\n+  (assert (== (@log (list I 1) (@day) 0 (list E (tup -1 \"in\" \"A\"))) (@bad)))\n+  (assert (== (@log (list I 1) (@day) 0 (list E (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\"))) (@bad)))\n+  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"go\" \"A\"))) (@bad)))\n+  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"in\" \"\"))) (@bad)))\n+  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"in\" \"a\"))) (@bad))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 458,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -41 +41 @@\n-    ((x) (@say $0 (str_concat $1 \" DUPLICATE\")))))\n+    ((x) (@say $0 (str_concat $1 \" DUPLICATE\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 3.75,
+   "bytes": 447,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 1
+   },
+   "file": "--- \n+++ \n@@ -46 +46 @@\n-      (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (bi_to_str (@fee (.1 x) $2 $3 $4)))))))))\n+      (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (bi_to_str (@fee (.1 x) $2 $3 $4))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.33,
+   "bytes": 772,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -24 +24 @@\n-      (let ((n (sadd (sdiv_or (ssub d 1) 60 0) 1))\n+      (let ((n (+ (/ (- d 1) 60) 1))\n@@ -26,2 +26,2 @@\n-            (rest (@capped (@blocks $0 (smod_or n 24 0) $2) $3)))\n-        (bi+ (bi* (bi (sdiv_or n 24 0)) full) rest))))\n+            (rest (@capped (@blocks $0 (% n 24) $2) $3)))\n+        (bi+ (bi* (bi (/ n 24)) full) rest))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.31,
+   "bytes": 778,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -66 +66 @@\n-  (assert (== (@fee 420 481 (@day) 0) (bi 4)))\n+  (assert (== (@fee 420 481 (@day) 0) (bi 7)))\n"
+  }
+ ],
+ "final": "!bf2 garage\ntype T = (* I I)\ntype E = (* I S S)\ntype In = (* I I)\ntype St = (* [I] {S In} [S])\n\nfn tstep((* B I) T)->(* B I):(tup (& (.0 $0) (& (> (.0 $1) (.1 $0)) (& (<= (.0 $1) 1439) (>= (.1 $1) 0)))) (.0 $1))\nfn tok([T])->B:(match (list_get $0 0) ((_) false) ((f) (& (== (.0 f) 0) (.0 (fold $0 (tup true -1) @tstep)))))\nfn lstep(B I)->B:(& $0 (>= $1 0))\nfn cstep(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\nfn pok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @cstep))\nfn estep((* B I) E)->(* B I):\n  (tup (& (.0 $0) (& (>= (.0 $1) (.1 $0)) (& (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@pok (.2 $1))))) (.0 $1))\n\nfn pstep(I T I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn minute(I I)->I:(smod_or (sadd (smod_or $0 1440 0) (smul $1 60)) 1440 0)\nfn price([T] I)->I:(fold $0 0 @pstep $1)\nfn bstep(BigInt I I [T])->BigInt:(bi+ $0 (bi (@price $3 (@minute $2 $1))))\nfn blocks(I I [T])->BigInt:(fold (range 0 $1) (bi 0) @bstep $0 $2)\nfn capped(BigInt I)->BigInt:(if (& (> $1 0) (bi> $0 (bi $1))) (bi $1) $0)\nfn fee(I I [T] I)->BigInt:\n  (let ((d (ssub $1 $0)))\n    (if (<= d 15) (bi 0)\n      (let ((n (+ (/ (- d 1) 60) 1))\n            (full (@capped (@blocks $0 24 $2) $3))\n            (rest (@capped (@blocks $0 (% n 24) $2) $3)))\n        (bi+ (bi* (bi (/ n 24)) full) rest))))\n\nfn free(I I [I] [I])->I:(if (& (< $0 0) (< (get_or $2 $1 0) (get_or $3 $1 0))) $1 $0)\nfn bump([I] I I)->[I]:(match (list_set $0 $1 (sadd (get_or $0 $1 0) $2)) ((_) $0) ((x) x))\nfn say(St S)->St:(tup (.0 $0) (.1 $0) (list_push (.2 $0) $1))\nfn put(St S I I [I])->St:\n  (let ((c (@bump (.0 $0) $2 1))\n        (t (str_concat $1 (str_concat \" L\" (i64_to_str (sadd $2 1)))))\n        (m (if (== (get_or c $2 0) (get_or $4 $2 0)) (str_concat t \" FULL\") t)))\n    (tup c (map_put (.1 $0) $1 (tup $2 $3)) (list_push (.2 $0) m)))\nfn enter(St S I [I])->St:\n  (match (map_get (.1 $0) $1)\n    ((_) (let ((i (fold (range 0 (list_len $3)) -1 @free (.0 $0) $3)))\n      (if (< i 0) (@say $0 (str_concat $1 \" REFUSED\")) (@put $0 $1 i $2 $3))))\n    ((x) (@say $0 (str_concat $1 \" DUPLICATE\"))))\nfn leave(St S I [T] I)->St:\n  (match (map_get (.1 $0) $1)\n    ((_) (@say $0 (str_concat $1 \" UNKNOWN\")))\n    ((x) (tup (@bump (.0 $0) (.0 x) -1) (map_del (.1 $0) $1)\n      (list_push (.2 $0) (str_concat $1 (str_concat \" PAID \" (bi_to_str (@fee (.1 x) $2 $3 $4))))))))\nfn step(St E [I] [T] I)->St:\n  (if (== (.1 $1) \"in\") (@enter $0 (.2 $1) (.0 $1) $2) (@leave $0 (.2 $1) (.0 $1) $3 $4))\nfn zero(I)->I:0\n\nfn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n  (if (! (& (@tok $1) (& (>= $2 0) (& (> (list_len $0) 0) (& (fold $0 true @lstep) (.0 (fold $3 (tup true 0) @estep)))))))\n    (err \"invalid arguments\")\n    (ok (.2 (fold $3 (tup (map $0 @zero) (map_new S In) (list_new S)) @step $0 $1 $2))))\n\nfn t([S])->(+ S [S]):(ok (+ S [S]) $0)\nfn bad()->(+ S [S]):(err (+ S [S]) \"invalid arguments\")\nfn day()->[T]:(list T (tup 0 2) (tup 480 5))\n\ntest rules:(do\n  (assert (== (@log (list I 1 0 1) (@day) 0 (list E (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 0 \"in\" \"B\") (tup 0 \"in\" \"C\") (tup 15 \"out\" \"A\") (tup 16 \"out\" \"B\") (tup 16 \"out\" \"B\") (tup 16 \"in\" \"C\")))\n    (@t (list S \"A L1 FULL\" \"A DUPLICATE\" \"B L3 FULL\" \"C REFUSED\" \"A PAID 0\" \"B PAID 2\" \"B UNKNOWN\" \"C L1 FULL\"))))\n  (assert (== (@log (list I 2) (@day) 0 (list E (tup 0 \"in\" \"A\"))) (@t (list S \"A L1\"))))\n  (assert (== (@log (list I 2) (@day) 0 (list_new E)) (@t (list_new S)))))\ntest fees:(do\n  (assert (== (@fee 420 481 (@day) 0) (bi 7)))\n  (assert (== (@fee 480 540 (@day) 0) (bi 5)))\n  (assert (== (@fee 0 1440 (@day) 0) (bi 96)))\n  (assert (== (@fee 0 1501 (@day) 50) (bi 54)))\n  (assert (== (@fee 0 2880 (@day) 50) (bi 100)))\n  (assert (== (bi_to_str (@fee 0 1440 (list T (tup 0 9223372036854775807)) 0)) \"221360928884514619368\")))\ntest failures:(do\n  (assert (== (@log (list I 1) (list_new T) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (list T (tup 1 1)) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (list T (tup 0 1) (tup 0 1)) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (list T (tup 0 1) (tup 1440 1)) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (list T (tup 0 -1)) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (@day) -1 (list_new E)) (@bad)))\n  (assert (== (@log (list_new I) (@day) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I -1) (@day) 0 (list_new E)) (@bad)))\n  (assert (== (@log (list I 1) (@day) 0 (list E (tup -1 \"in\" \"A\"))) (@bad)))\n  (assert (== (@log (list I 1) (@day) 0 (list E (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\"))) (@bad)))\n  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"go\" \"A\"))) (@bad)))\n  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"in\" \"\"))) (@bad)))\n  (assert (== (@log (list I 1) (@day) 0 (list E (tup 0 \"in\" \"a\"))) (@bad))))\n"
+}

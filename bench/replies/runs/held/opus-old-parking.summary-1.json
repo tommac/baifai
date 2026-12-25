@@ -1,0 +1,80 @@
+{
+ "task": "parking.summary",
+ "model": "opus",
+ "arm": "old",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 7,
+ "cost_usd": 0.3853228,
+ "seconds": 55,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 120594,
+  "cache_write": 28827,
+  "output": 6527,
+  "thinking": 2034
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,133 @@\n+!bf2 summary\n+type Tar = (* I I)\n+type Ev = (* I S S)\n+type Lv = (* I I I)      ; free places, full since, full minutes\n+type Car = (* I I I)     ; entry time, level index, event number\n+type St = (* [Lv] {S Car} {I S} {I I} I)\n+type Out = (* {I I} [I] [S])\n+type Res = (+ S (* {I I} [I] [S]))\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+fn minus(I I)->I:(ssub $0 $1)\n+fn times(I I)->I:(smul $0 $1)\n+fn div(I I)->I:(sdiv_or $0 $1 0)\n+fn mod(I I)->I:(smod_or $0 $1 0)\n+\n+fn price_step(I Tar I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn price([Tar] I)->I:(fold $0 0 @price_step $1)\n+fn block(I I I [Tar])->I:(@plus $0 (@price $3 (@mod (@plus $2 (@times $1 60)) 1440)))\n+fn capped(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n+; $0 minute of day of the start, $1 number of blocks\n+fn period(I I [Tar] I)->I:(@capped (fold (range 0 $1) 0 @block $0 $2) $3)\n+; 24 blocks last a day, so all whole periods cost the same\n+fn fee(I I [Tar] I)->I:\n+  (let ((d (@minus $1 $0)) (m (@mod $0 1440)) (n (@plus (@div (@minus d 1) 60) 1)))\n+    (if (<= d 15) 0\n+      (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3))))\n+\n+fn tar_step((* I B) Tar)->(* I B):\n+  (tup (.0 $1) (& (.1 $0) (> (.0 $1) (.0 $0)) (<= (.0 $1) 1439) (>= (.1 $1) 0)))\n+fn tar_ok([Tar])->B:\n+  (match (list_get $0 0)\n+    ((_) false)\n+    ((t) (& (== (.0 t) 0) (.1 (fold $0 (tup -1 true) @tar_step)))))\n+fn cap_step(B I)->B:(& $0 (>= $1 0))\n+fn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_step))\n+fn char_step(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\n+fn plate_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @char_step))\n+fn ev_step((* I B) Ev)->(* I B):\n+  (tup (.0 $1) (& (.1 $0) (>= (.0 $1) (.0 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))))\n+fn evs_ok([Ev])->B:(.1 (fold $0 (tup 0 true) @ev_step))\n+\n+fn level(I)->Lv:(tup $0 0 0)\n+fn lv([Lv] I)->Lv:(get_or $0 $1 (tup 0 0 0))\n+fn set([Lv] I Lv)->[Lv]:(match (list_set $0 $1 $2) ((_) $0) ((x) x))\n+fn free_step(I I [Lv])->I:(if (& (< $0 0) (> (.0 (@lv $2 $1)) 0)) $1 $0)\n+fn free([Lv])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\n+; full minutes up to time $1\n+fn full(Lv I)->I:(if (== (.0 $0) 0) (@plus (.2 $0) (@minus $1 (.1 $0))) (.2 $0))\n+fn take(Lv I)->Lv:(tup (@minus (.0 $0) 1) $1 (.2 $0))\n+fn give(Lv I)->Lv:(tup (@plus (.0 $0) 1) $1 (@full $0 $1))\n+\n+fn enter(St I S)->St:\n+  (let ((ls (.0 $0)) (i (@free ls)) (n (.4 $0)))\n+    (if (< i 0) $0\n+      (tup (@set ls i (@take (@lv ls i) $1))\n+           (map_put (.1 $0) $2 (tup $1 i n))\n+           (map_put (.2 $0) n $2)\n+           (.3 $0)\n+           (@plus n 1)))))\n+fn leave(St I S Car [Tar] I)->St:\n+  (let ((ls (.0 $0)) (i (.1 $3)) (day (@div $1 1440)))\n+    (tup (@set ls i (@give (@lv ls i) $1))\n+         (map_del (.1 $0) $2)\n+         (map_del (.2 $0) (.2 $3))\n+         (map_put (.3 $0) day (@plus (get_or (.3 $0) day 0) (@fee (.0 $3) $1 $4 $5)))\n+         (.4 $0))))\n+fn step(St Ev [Tar] I)->St:\n+  (match (map_get (.1 $0) (.2 $1))\n+    ((_) (if (== (.1 $1) \"in\") (@enter $0 (.0 $1) (.2 $1)) $0))\n+    ((c) (if (== (.1 $1) \"in\") $0 (@leave $0 (.0 $1) (.2 $1) c $2 $3)))))\n+fn last(I Ev)->I:(.0 $1)\n+fn name(I {I S})->S:(get_or $1 $0 \"\")\n+\n+fn summary([I] [(* I I)] I [(* I S S)])->(+ S (* {I I} [I] [S])):\n+  (if (! (@levels_ok $0)) (err \"bad levels\")\n+    (if (! (@tar_ok $1)) (err \"bad tariffs\")\n+      (if (< $2 0) (err \"negative cap\")\n+        (if (! (@evs_ok $3)) (err \"bad event\")\n+          (let ((s (fold $3 (tup (map $0 @level) (map_new S Car) (map_new I S) (map_new I I) 0) @step $1 $2)))\n+            (ok (tup (.3 s) (map (.0 s) @full (fold $3 0 @last)) (map (map_keys (.2 s)) @name (.2 s))))))))))\n+\n+fn bad([I] [Tar] I [Ev])->B:(match (@summary $0 $1 $2 $3) ((_) true) ((_) false))\n+fn one(I I [Tar] I)->I:\n+  (match (@summary (list I 1) $2 $3 (list Ev (tup $0 \"in\" \"A\") (tup $1 \"out\" \"A\")))\n+    ((_) -1) ((r) (get_or (.0 r) (/ $1 1440) -2)))\n+\n+test story:(assert (==\n+  (@summary (list I 1 0 2) (list Tar (tup 0 2) (tup 480 5)) 20\n+    (list Ev (tup 10 \"in\" \"A\") (tup 20 \"in\" \"B\") (tup 30 \"in\" \"A\") (tup 30 \"in\" \"C\") (tup 40 \"in\" \"D\")\n+      (tup 45 \"out\" \"Z\") (tup 100 \"out\" \"A\") (tup 100 \"in\" \"D\") (tup 1500 \"out\" \"B\") (tup 1510 \"out\" \"D\")\n+      (tup 1520 \"in\" \"E\") (tup 1530 \"out\" \"E\") (tup 1530 \"in\" \"A\") (tup 1600 \"out\" \"Q\")))\n+  (ok Res (tup (map_put (map_put (map_new I I) 0 4) 1 42) (list I 1580 1600 1470) (list S \"C\" \"A\")))))\n+test empty:(assert (==\n+  (@summary (list I 0 3) (list Tar (tup 0 2)) 0 (list_new Ev))\n+  (ok Res (tup (map_new I I) (list I 0 0) (list_new S)))))\n+test reentry:(assert (==\n+  (@summary (list I 3) (list Tar (tup 0 2)) 0\n+    (list Ev (tup 5 \"in\" \"B\") (tup 5 \"in\" \"A\") (tup 5 \"in\" \"C\") (tup 9 \"out\" \"B\") (tup 9 \"in\" \"B\")))\n+  (ok Res (tup (map_put (map_new I I) 0 0) (list I 4) (list S \"A\" \"C\" \"B\")))))\n+test fees:(let ((t (list Tar (tup 0 1) (tup 480 3) (tup 1200 2))))\n+  (do\n+    (assert (== (@one 0 15 t 0) 0))\n+    (assert (== (@one 0 16 t 0) 1))\n+    (assert (== (@one 0 60 t 0) 1))\n+    (assert (== (@one 0 61 t 0) 2))\n+    (assert (== (@one 479 540 t 0) 4))\n+    (assert (== (@one 480 500 t 0) 3))\n+    (assert (== (@one 1430 1500 t 0) 3))\n+    (assert (== (@one 0 1440 t 0) 52))\n+    (assert (== (@one 0 1441 t 10) 11))\n+    (assert (== (@one 0 2880 t 52) 104))\n+    (assert (== (@one 0 1440000000000 t 0) 52000000000))))\n+test failures:(let ((l (list I 1)) (t (list Tar (tup 0 1))) (e (list_new Ev)))\n+  (do\n+    (assert (! (@bad l t 0 e)))\n+    (assert (! (@bad l (list Tar (tup 0 0) (tup 1439 0)) 0 (list Ev (tup 0 \"in\" \"AZ09\") (tup 0 \"out\" \"AZ09\")))))\n+    (assert (@bad (list_new I) t 0 e))\n+    (assert (@bad (list I 1 -1) t 0 e))\n+    (assert (@bad l (list_new Tar) 0 e))\n+    (assert (@bad l (list Tar (tup 1 1)) 0 e))\n+    (assert (@bad l (list Tar (tup 0 1) (tup 0 1)) 0 e))\n+    (assert (@bad l (list Tar (tup 0 1) (tup 1440 1)) 0 e))\n+    (assert (@bad l (list Tar (tup 0 1) (tup 5 -1)) 0 e))\n+    (assert (@bad l t -1 e))\n+    (assert (@bad l t 0 (list Ev (tup -1 \"in\" \"A\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"In\" \"A\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"Ab\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A/\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A:\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"@\"))))\n+    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"[\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 464,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -59 +59 @@\n-           (@plus n 1)))))\n+           (@plus n 1))))\n@@ -66 +66 @@\n-         (.4 $0))))\n+         (.4 $0)))\n@@ -70 +70 @@\n-    ((c) (if (== (.1 $1) \"in\") $0 (@leave $0 (.0 $1) (.2 $1) c $2 $3)))))\n+    ((c) (if (== (.1 $1) \"in\") $0 (@leave $0 (.0 $1) (.2 $1) c $2 $3))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "summary.bfc",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.25,
+   "bytes": 10894,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -80 +80 @@\n-            (ok (tup (.3 s) (map (.0 s) @full (fold $3 0 @last)) (map (map_keys (.2 s)) @name (.2 s))))))))))\n+            (ok (tup (.3 s) (map (.0 s) @full (fold $3 0 @last)) (map (map_keys (.2 s)) @name (.2 s)))))))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "summary.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 1033,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 summary\ntype Tar = (* I I)\ntype Ev = (* I S S)\ntype Lv = (* I I I)      ; free places, full since, full minutes\ntype Car = (* I I I)     ; entry time, level index, event number\ntype St = (* [Lv] {S Car} {I S} {I I} I)\ntype Out = (* {I I} [I] [S])\ntype Res = (+ S (* {I I} [I] [S]))\n\nfn plus(I I)->I:(sadd $0 $1)\nfn minus(I I)->I:(ssub $0 $1)\nfn times(I I)->I:(smul $0 $1)\nfn div(I I)->I:(sdiv_or $0 $1 0)\nfn mod(I I)->I:(smod_or $0 $1 0)\n\nfn price_step(I Tar I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn price([Tar] I)->I:(fold $0 0 @price_step $1)\nfn block(I I I [Tar])->I:(@plus $0 (@price $3 (@mod (@plus $2 (@times $1 60)) 1440)))\nfn capped(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n; $0 minute of day of the start, $1 number of blocks\nfn period(I I [Tar] I)->I:(@capped (fold (range 0 $1) 0 @block $0 $2) $3)\n; 24 blocks last a day, so all whole periods cost the same\nfn fee(I I [Tar] I)->I:\n  (let ((d (@minus $1 $0)) (m (@mod $0 1440)) (n (@plus (@div (@minus d 1) 60) 1)))\n    (if (<= d 15) 0\n      (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3))))\n\nfn tar_step((* I B) Tar)->(* I B):\n  (tup (.0 $1) (& (.1 $0) (> (.0 $1) (.0 $0)) (<= (.0 $1) 1439) (>= (.1 $1) 0)))\nfn tar_ok([Tar])->B:\n  (match (list_get $0 0)\n    ((_) false)\n    ((t) (& (== (.0 t) 0) (.1 (fold $0 (tup -1 true) @tar_step)))))\nfn cap_step(B I)->B:(& $0 (>= $1 0))\nfn levels_ok([I])->B:(& (> (list_len $0) 0) (fold $0 true @cap_step))\nfn char_step(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\nfn plate_ok(S)->B:(& (> (str_len $0) 0) (fold (str_to_bytes $0) true @char_step))\nfn ev_step((* I B) Ev)->(* I B):\n  (tup (.0 $1) (& (.1 $0) (>= (.0 $1) (.0 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))))\nfn evs_ok([Ev])->B:(.1 (fold $0 (tup 0 true) @ev_step))\n\nfn level(I)->Lv:(tup $0 0 0)\nfn lv([Lv] I)->Lv:(get_or $0 $1 (tup 0 0 0))\nfn set([Lv] I Lv)->[Lv]:(match (list_set $0 $1 $2) ((_) $0) ((x) x))\nfn free_step(I I [Lv])->I:(if (& (< $0 0) (> (.0 (@lv $2 $1)) 0)) $1 $0)\nfn free([Lv])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\n; full minutes up to time $1\nfn full(Lv I)->I:(if (== (.0 $0) 0) (@plus (.2 $0) (@minus $1 (.1 $0))) (.2 $0))\nfn take(Lv I)->Lv:(tup (@minus (.0 $0) 1) $1 (.2 $0))\nfn give(Lv I)->Lv:(tup (@plus (.0 $0) 1) $1 (@full $0 $1))\n\nfn enter(St I S)->St:\n  (let ((ls (.0 $0)) (i (@free ls)) (n (.4 $0)))\n    (if (< i 0) $0\n      (tup (@set ls i (@take (@lv ls i) $1))\n           (map_put (.1 $0) $2 (tup $1 i n))\n           (map_put (.2 $0) n $2)\n           (.3 $0)\n           (@plus n 1))))\nfn leave(St I S Car [Tar] I)->St:\n  (let ((ls (.0 $0)) (i (.1 $3)) (day (@div $1 1440)))\n    (tup (@set ls i (@give (@lv ls i) $1))\n         (map_del (.1 $0) $2)\n         (map_del (.2 $0) (.2 $3))\n         (map_put (.3 $0) day (@plus (get_or (.3 $0) day 0) (@fee (.0 $3) $1 $4 $5)))\n         (.4 $0)))\nfn step(St Ev [Tar] I)->St:\n  (match (map_get (.1 $0) (.2 $1))\n    ((_) (if (== (.1 $1) \"in\") (@enter $0 (.0 $1) (.2 $1)) $0))\n    ((c) (if (== (.1 $1) \"in\") $0 (@leave $0 (.0 $1) (.2 $1) c $2 $3))))\nfn last(I Ev)->I:(.0 $1)\nfn name(I {I S})->S:(get_or $1 $0 \"\")\n\nfn summary([I] [(* I I)] I [(* I S S)])->(+ S (* {I I} [I] [S])):\n  (if (! (@levels_ok $0)) (err \"bad levels\")\n    (if (! (@tar_ok $1)) (err \"bad tariffs\")\n      (if (< $2 0) (err \"negative cap\")\n        (if (! (@evs_ok $3)) (err \"bad event\")\n          (let ((s (fold $3 (tup (map $0 @level) (map_new S Car) (map_new I S) (map_new I I) 0) @step $1 $2)))\n            (ok (tup (.3 s) (map (.0 s) @full (fold $3 0 @last)) (map (map_keys (.2 s)) @name (.2 s)))))))))\n\nfn bad([I] [Tar] I [Ev])->B:(match (@summary $0 $1 $2 $3) ((_) true) ((_) false))\nfn one(I I [Tar] I)->I:\n  (match (@summary (list I 1) $2 $3 (list Ev (tup $0 \"in\" \"A\") (tup $1 \"out\" \"A\")))\n    ((_) -1) ((r) (get_or (.0 r) (/ $1 1440) -2)))\n\ntest story:(assert (==\n  (@summary (list I 1 0 2) (list Tar (tup 0 2) (tup 480 5)) 20\n    (list Ev (tup 10 \"in\" \"A\") (tup 20 \"in\" \"B\") (tup 30 \"in\" \"A\") (tup 30 \"in\" \"C\") (tup 40 \"in\" \"D\")\n      (tup 45 \"out\" \"Z\") (tup 100 \"out\" \"A\") (tup 100 \"in\" \"D\") (tup 1500 \"out\" \"B\") (tup 1510 \"out\" \"D\")\n      (tup 1520 \"in\" \"E\") (tup 1530 \"out\" \"E\") (tup 1530 \"in\" \"A\") (tup 1600 \"out\" \"Q\")))\n  (ok Res (tup (map_put (map_put (map_new I I) 0 4) 1 42) (list I 1580 1600 1470) (list S \"C\" \"A\")))))\ntest empty:(assert (==\n  (@summary (list I 0 3) (list Tar (tup 0 2)) 0 (list_new Ev))\n  (ok Res (tup (map_new I I) (list I 0 0) (list_new S)))))\ntest reentry:(assert (==\n  (@summary (list I 3) (list Tar (tup 0 2)) 0\n    (list Ev (tup 5 \"in\" \"B\") (tup 5 \"in\" \"A\") (tup 5 \"in\" \"C\") (tup 9 \"out\" \"B\") (tup 9 \"in\" \"B\")))\n  (ok Res (tup (map_put (map_new I I) 0 0) (list I 4) (list S \"A\" \"C\" \"B\")))))\ntest fees:(let ((t (list Tar (tup 0 1) (tup 480 3) (tup 1200 2))))\n  (do\n    (assert (== (@one 0 15 t 0) 0))\n    (assert (== (@one 0 16 t 0) 1))\n    (assert (== (@one 0 60 t 0) 1))\n    (assert (== (@one 0 61 t 0) 2))\n    (assert (== (@one 479 540 t 0) 4))\n    (assert (== (@one 480 500 t 0) 3))\n    (assert (== (@one 1430 1500 t 0) 3))\n    (assert (== (@one 0 1440 t 0) 52))\n    (assert (== (@one 0 1441 t 10) 11))\n    (assert (== (@one 0 2880 t 52) 104))\n    (assert (== (@one 0 1440000000000 t 0) 52000000000))))\ntest failures:(let ((l (list I 1)) (t (list Tar (tup 0 1))) (e (list_new Ev)))\n  (do\n    (assert (! (@bad l t 0 e)))\n    (assert (! (@bad l (list Tar (tup 0 0) (tup 1439 0)) 0 (list Ev (tup 0 \"in\" \"AZ09\") (tup 0 \"out\" \"AZ09\")))))\n    (assert (@bad (list_new I) t 0 e))\n    (assert (@bad (list I 1 -1) t 0 e))\n    (assert (@bad l (list_new Tar) 0 e))\n    (assert (@bad l (list Tar (tup 1 1)) 0 e))\n    (assert (@bad l (list Tar (tup 0 1) (tup 0 1)) 0 e))\n    (assert (@bad l (list Tar (tup 0 1) (tup 1440 1)) 0 e))\n    (assert (@bad l (list Tar (tup 0 1) (tup 5 -1)) 0 e))\n    (assert (@bad l t -1 e))\n    (assert (@bad l t 0 (list Ev (tup -1 \"in\" \"A\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"In\" \"A\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"Ab\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A/\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"A:\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"@\"))))\n    (assert (@bad l t 0 (list Ev (tup 5 \"in\" \"[\"))))))\n"
+}

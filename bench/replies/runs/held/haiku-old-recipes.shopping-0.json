@@ -1,0 +1,77 @@
+{
+ "task": "recipes.shopping",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 8,
+ "cost_usd": 0.027020250000000003,
+ "seconds": 129,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 186425,
+  "cache_write": 51124,
+  "output": 29860,
+  "thinking": 24972
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 466,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,130 @@\n+module recipes\n+\n+fn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\n+fn byte_or_space(Bytes I)->I:(match (byte_at $0 $1) ((_) 32) ((c) c))\n+fn ink(Bytes I)->B:(!= (@byte_or_space $0 $1) 32)\n+fn first_ink(I I Bytes I)->I:(if (& (== $0 $3) (@ink $2 $1)) $1 $0)\n+fn last_ink(I I Bytes)->I:(if (@ink $2 $1) (sadd $1 1) $0)\n+\n+fn clean_name(S)->S:\n+  (let ((b (str_to_bytes $0))\n+        (n (bytes_len b))\n+        (s (fold (range 0 n) n @first_ink b n))\n+        (e (fold (range 0 n) 0 @last_ink b)))\n+    (if (>= s e) \"\"\n+      (match (bytes_slice b s e)\n+        ((_) \"\")\n+        ((x) (match (bytes_to_str (u8_list_to_bytes (map x @lower_byte)))\n+          ((_) \"\")\n+          ((t) t))))))\n+\n+fn unit_index(S)->I:(case $0 (\"g\" 0) (\"kg\" 0) (\"ml\" 1) (\"l\" 1) (\"pc\" 2) (_ -1))\n+fn unit_factor(S)->I:(case $0 (\"kg\" 1000) (\"l\" 1000) (_ 1))\n+\n+fn item_error((* S I S))->S:\n+  (if (< (.1 $0) 1) \"amount below 1\"\n+    (if (< (@unit_index (.2 $0)) 0) \"unknown unit\"\n+      (if (== (@clean_name (.0 $0)) \"\") \"empty name\" \"\")))\n+fn first_error(S (* S I S))->S:(if (== $0 \"\") (@item_error $1) $0)\n+fn items_error([(* S I S)])->S:(fold $0 \"\" @first_error)\n+fn recipe_error((* I [(* S I S)]))->S:\n+  (if (< (.0 $0) 1) \"servings below 1\"\n+    (if (== (list_len (.1 $0)) 0) \"no items\" (@items_error (.1 $0))))\n+fn book_step(S S {S (* I [(* S I S)])})->S:\n+  (if (== $0 \"\") (match (map_get $2 $1) ((_) \"\") ((r) (@recipe_error r))) $0)\n+fn book_error({S (* I [(* S I S)])})->S:(fold (map_keys $0) \"\" @book_step $0)\n+fn plan_check(S (* S I) {S (* I [(* S I S)])})->S:\n+  (if (== $0 \"\")\n+    (if (< (.1 $1) 1) \"servings below 1\"\n+      (match (map_get $2 (.0 $1)) ((_) \"unknown title\") ((r) \"\")))\n+    $0)\n+\n+fn slot_add((* I I I) I I)->(* I I I):\n+  (case $2\n+    (0 (tup (sadd (.0 $0) $1) (.1 $0) (.2 $0)))\n+    (1 (tup (.0 $0) (sadd (.1 $0) $1) (.2 $0)))\n+    (_ (tup (.0 $0) (.1 $0) (sadd (.2 $0) $1))))\n+fn slot_sum((* I I I) (* I I I))->(* I I I):\n+  (tup (sadd (.0 $0) (.0 $1)) (sadd (.1 $0) (.1 $1)) (sadd (.2 $0) (.2 $1)))\n+fn slot_sub((* I I I) (* I I I))->(* I I I):\n+  (tup (ssub (.0 $0) (.0 $1)) (ssub (.1 $0) (.1 $1)) (ssub (.2 $0) (.2 $1)))\n+\n+fn bag_put({S (* I I I)} S I I)->{S (* I I I)}:\n+  (map_put $0 $1 (@slot_add (get_or $0 $1 (tup 0 0 0)) $2 $3))\n+fn base_step({S (* I I I)} (* S I S))->{S (* I I I)}:\n+  (@bag_put $0 (@clean_name (.0 $1)) (smul (.1 $1) (@unit_factor (.2 $1))) (@unit_index (.2 $1)))\n+fn items_bag([(* S I S)])->{S (* I I I)}:(fold $0 (map_new S (* I I I)) @base_step)\n+\n+fn ceil_div(I I I)->I:(sdiv_or (sadd (smul $0 $1) (ssub $2 1)) $2 0)\n+fn ceil_slot((* I I I) I I)->(* I I I):\n+  (tup (@ceil_div (.0 $0) $1 $2) (@ceil_div (.1 $0) $1 $2) (@ceil_div (.2 $0) $1 $2))\n+fn scale_step({S (* I I I)} S {S (* I I I)} I I)->{S (* I I I)}:\n+  (map_put $0 $1 (@ceil_slot (get_or $2 $1 (tup 0 0 0)) $3 $4))\n+fn scale_bag({S (* I I I)} I I)->{S (* I I I)}:\n+  (fold (map_keys $0) (map_new S (* I I I)) @scale_step $0 $1 $2)\n+\n+fn add_step({S (* I I I)} S {S (* I I I)})->{S (* I I I)}:\n+  (map_put $0 $1 (@slot_sum (get_or $0 $1 (tup 0 0 0)) (get_or $2 $1 (tup 0 0 0))))\n+fn add_bag({S (* I I I)} {S (* I I I)})->{S (* I I I)}:(fold (map_keys $1) $0 @add_step $1)\n+\n+fn plan_step({S (* I I I)} (* S I) {S (* I [(* S I S)])})->{S (* I I I)}:\n+  (match (map_get $2 (.0 $1))\n+    ((_) $0)\n+    ((r) (@add_bag $0 (@scale_bag (@items_bag (.1 r)) (.1 $1) (.0 r)))))\n+fn rem_step({S (* I I I)} S {S (* I I I)} {S (* I I I)})->{S (* I I I)}:\n+  (map_put $0 $1 (@slot_sub (get_or $2 $1 (tup 0 0 0)) (get_or $3 $1 (tup 0 0 0))))\n+\n+fn shown(I I)->S:\n+  (case $1\n+    (0 (if (== (smod_or $0 1000 1) 0)\n+         (str_concat (i64_to_str (sdiv_or $0 1000 0)) \" kg\")\n+         (str_concat (i64_to_str $0) \" g\")))\n+    (1 (if (== (smod_or $0 1000 1) 0)\n+         (str_concat (i64_to_str (sdiv_or $0 1000 0)) \" l\")\n+         (str_concat (i64_to_str $0) \" ml\")))\n+    (_ (str_concat (i64_to_str $0) \" pc\")))\n+fn line_text(S I I)->S:(str_concat $0 (str_concat \": \" (@shown $1 $2)))\n+fn push_unit([S] S I I)->[S]:(if (> $2 0) (list_push $0 (@line_text $1 $2 $3)) $0)\n+fn line_step([S] S {S (* I I I)})->[S]:\n+  (let ((s (get_or $2 $1 (tup 0 0 0))))\n+    (@push_unit (@push_unit (@push_unit $0 $1 (.0 s) 0) $1 (.1 s) 1) $1 (.2 s) 2))\n+\n+fn shopping({S (* I [(* S I S)])} [(* S I)] [(* S I S)])->(+ S [S]):\n+  (let ((be (@book_error $0))\n+        (pe (fold $1 \"\" @plan_check $0))\n+        (ie (@items_error $2)))\n+    (if (!= be \"\") (err be)\n+      (if (!= pe \"\") (err pe)\n+        (if (!= ie \"\") (err ie)\n+          (let ((total (fold $1 (map_new S (* I I I)) @plan_step $0))\n+                (rem (fold (map_keys total) (map_new S (* I I I)) @rem_step total (@items_bag $2))))\n+            (ok (fold (map_keys rem) (list_new S) @line_step rem))))))))\n+\n+test clean_names:(do\n+  (assert (== (@clean_name \"  Flour  Mix \") \"flour  mix\"))\n+  (assert (== (@clean_name \"   \") \"\"))\n+  (assert (== (@clean_name \"\") \"\")))\n+\n+test shopping_cases:(let ((book (map_put (map_new S (* I [(* S I S)])) \"cake\"\n+                    (tup 4 (list (* S I S) (tup \"Flour\" 500 \"g\") (tup \" flour \" 1 \"kg\") (tup \"eggs\" 3 \"pc\"))))))\n+  (do\n+    (assert (== (@shopping book (list (* S I) (tup \"cake\" 2)) (list_new (* S I S)))\n+                (ok (+ S [S]) (list S \"eggs: 2 pc\" \"flour: 750 g\"))))\n+    (assert (== (@shopping book (list (* S I) (tup \"cake\" 1)) (list_new (* S I S)))\n+                (ok (+ S [S]) (list S \"eggs: 1 pc\" \"flour: 375 g\"))))\n+    (assert (== (@shopping book (list (* S I) (tup \"cake\" 4) (tup \"cake\" 4)) (list_new (* S I S)))\n+                (ok (+ S [S]) (list S \"eggs: 6 pc\" \"flour: 3 kg\"))))\n+    (assert (== (@shopping book (list (* S I) (tup \"cake\" 2)) (list (* S I S) (tup \"Eggs\" 1 \"pc\") (tup \"flour\" 1 \"kg\")))\n+                (ok (+ S [S]) (list S \"eggs: 1 pc\"))))\n+    (assert (== (@shopping book (list_new (* S I)) (list_new (* S I S)))\n+                (ok (+ S [S]) (list_new S))))\n+    (assert (== (@shopping book (list (* S I) (tup \"pie\" 1)) (list_new (* S I S)))\n+                (err (+ S [S]) \"unknown title\")))\n+    (assert (== (@shopping book (list (* S I) (tup \"cake\" 0)) (list_new (* S I S)))\n+                (err (+ S [S]) \"servings below 1\")))\n+    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"x\" 1 \"lb\")))\n+                (err (+ S [S]) \"unknown unit\")))\n+    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"   \" 1 \"g\")))\n+                (err (+ S [S]) \"empty name\")))\n+    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"x\" 0 \"g\")))\n+                (err (+ S [S]) \"amount below 1\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.76,
+   "bytes": 12406,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -101 +101 @@\n-            (ok (fold (map_keys rem) (list_new S) @line_step rem))))))))\n+            (ok (fold (map_keys rem) (list_new S) @line_step rem)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "shopping.bfc",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.98,
+   "bytes": 12406,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "shopping.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 577,
+   "codes": {}
+  }
+ ],
+ "final": "module recipes\n\nfn lower_byte(I)->I:(if (& (>= $0 65) (<= $0 90)) (sadd $0 32) $0)\nfn byte_or_space(Bytes I)->I:(match (byte_at $0 $1) ((_) 32) ((c) c))\nfn ink(Bytes I)->B:(!= (@byte_or_space $0 $1) 32)\nfn first_ink(I I Bytes I)->I:(if (& (== $0 $3) (@ink $2 $1)) $1 $0)\nfn last_ink(I I Bytes)->I:(if (@ink $2 $1) (sadd $1 1) $0)\n\nfn clean_name(S)->S:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (s (fold (range 0 n) n @first_ink b n))\n        (e (fold (range 0 n) 0 @last_ink b)))\n    (if (>= s e) \"\"\n      (match (bytes_slice b s e)\n        ((_) \"\")\n        ((x) (match (bytes_to_str (u8_list_to_bytes (map x @lower_byte)))\n          ((_) \"\")\n          ((t) t))))))\n\nfn unit_index(S)->I:(case $0 (\"g\" 0) (\"kg\" 0) (\"ml\" 1) (\"l\" 1) (\"pc\" 2) (_ -1))\nfn unit_factor(S)->I:(case $0 (\"kg\" 1000) (\"l\" 1000) (_ 1))\n\nfn item_error((* S I S))->S:\n  (if (< (.1 $0) 1) \"amount below 1\"\n    (if (< (@unit_index (.2 $0)) 0) \"unknown unit\"\n      (if (== (@clean_name (.0 $0)) \"\") \"empty name\" \"\")))\nfn first_error(S (* S I S))->S:(if (== $0 \"\") (@item_error $1) $0)\nfn items_error([(* S I S)])->S:(fold $0 \"\" @first_error)\nfn recipe_error((* I [(* S I S)]))->S:\n  (if (< (.0 $0) 1) \"servings below 1\"\n    (if (== (list_len (.1 $0)) 0) \"no items\" (@items_error (.1 $0))))\nfn book_step(S S {S (* I [(* S I S)])})->S:\n  (if (== $0 \"\") (match (map_get $2 $1) ((_) \"\") ((r) (@recipe_error r))) $0)\nfn book_error({S (* I [(* S I S)])})->S:(fold (map_keys $0) \"\" @book_step $0)\nfn plan_check(S (* S I) {S (* I [(* S I S)])})->S:\n  (if (== $0 \"\")\n    (if (< (.1 $1) 1) \"servings below 1\"\n      (match (map_get $2 (.0 $1)) ((_) \"unknown title\") ((r) \"\")))\n    $0)\n\nfn slot_add((* I I I) I I)->(* I I I):\n  (case $2\n    (0 (tup (sadd (.0 $0) $1) (.1 $0) (.2 $0)))\n    (1 (tup (.0 $0) (sadd (.1 $0) $1) (.2 $0)))\n    (_ (tup (.0 $0) (.1 $0) (sadd (.2 $0) $1))))\nfn slot_sum((* I I I) (* I I I))->(* I I I):\n  (tup (sadd (.0 $0) (.0 $1)) (sadd (.1 $0) (.1 $1)) (sadd (.2 $0) (.2 $1)))\nfn slot_sub((* I I I) (* I I I))->(* I I I):\n  (tup (ssub (.0 $0) (.0 $1)) (ssub (.1 $0) (.1 $1)) (ssub (.2 $0) (.2 $1)))\n\nfn bag_put({S (* I I I)} S I I)->{S (* I I I)}:\n  (map_put $0 $1 (@slot_add (get_or $0 $1 (tup 0 0 0)) $2 $3))\nfn base_step({S (* I I I)} (* S I S))->{S (* I I I)}:\n  (@bag_put $0 (@clean_name (.0 $1)) (smul (.1 $1) (@unit_factor (.2 $1))) (@unit_index (.2 $1)))\nfn items_bag([(* S I S)])->{S (* I I I)}:(fold $0 (map_new S (* I I I)) @base_step)\n\nfn ceil_div(I I I)->I:(sdiv_or (sadd (smul $0 $1) (ssub $2 1)) $2 0)\nfn ceil_slot((* I I I) I I)->(* I I I):\n  (tup (@ceil_div (.0 $0) $1 $2) (@ceil_div (.1 $0) $1 $2) (@ceil_div (.2 $0) $1 $2))\nfn scale_step({S (* I I I)} S {S (* I I I)} I I)->{S (* I I I)}:\n  (map_put $0 $1 (@ceil_slot (get_or $2 $1 (tup 0 0 0)) $3 $4))\nfn scale_bag({S (* I I I)} I I)->{S (* I I I)}:\n  (fold (map_keys $0) (map_new S (* I I I)) @scale_step $0 $1 $2)\n\nfn add_step({S (* I I I)} S {S (* I I I)})->{S (* I I I)}:\n  (map_put $0 $1 (@slot_sum (get_or $0 $1 (tup 0 0 0)) (get_or $2 $1 (tup 0 0 0))))\nfn add_bag({S (* I I I)} {S (* I I I)})->{S (* I I I)}:(fold (map_keys $1) $0 @add_step $1)\n\nfn plan_step({S (* I I I)} (* S I) {S (* I [(* S I S)])})->{S (* I I I)}:\n  (match (map_get $2 (.0 $1))\n    ((_) $0)\n    ((r) (@add_bag $0 (@scale_bag (@items_bag (.1 r)) (.1 $1) (.0 r)))))\nfn rem_step({S (* I I I)} S {S (* I I I)} {S (* I I I)})->{S (* I I I)}:\n  (map_put $0 $1 (@slot_sub (get_or $2 $1 (tup 0 0 0)) (get_or $3 $1 (tup 0 0 0))))\n\nfn shown(I I)->S:\n  (case $1\n    (0 (if (== (smod_or $0 1000 1) 0)\n         (str_concat (i64_to_str (sdiv_or $0 1000 0)) \" kg\")\n         (str_concat (i64_to_str $0) \" g\")))\n    (1 (if (== (smod_or $0 1000 1) 0)\n         (str_concat (i64_to_str (sdiv_or $0 1000 0)) \" l\")\n         (str_concat (i64_to_str $0) \" ml\")))\n    (_ (str_concat (i64_to_str $0) \" pc\")))\nfn line_text(S I I)->S:(str_concat $0 (str_concat \": \" (@shown $1 $2)))\nfn push_unit([S] S I I)->[S]:(if (> $2 0) (list_push $0 (@line_text $1 $2 $3)) $0)\nfn line_step([S] S {S (* I I I)})->[S]:\n  (let ((s (get_or $2 $1 (tup 0 0 0))))\n    (@push_unit (@push_unit (@push_unit $0 $1 (.0 s) 0) $1 (.1 s) 1) $1 (.2 s) 2))\n\nfn shopping({S (* I [(* S I S)])} [(* S I)] [(* S I S)])->(+ S [S]):\n  (let ((be (@book_error $0))\n        (pe (fold $1 \"\" @plan_check $0))\n        (ie (@items_error $2)))\n    (if (!= be \"\") (err be)\n      (if (!= pe \"\") (err pe)\n        (if (!= ie \"\") (err ie)\n          (let ((total (fold $1 (map_new S (* I I I)) @plan_step $0))\n                (rem (fold (map_keys total) (map_new S (* I I I)) @rem_step total (@items_bag $2))))\n            (ok (fold (map_keys rem) (list_new S) @line_step rem)))))))\n\ntest clean_names:(do\n  (assert (== (@clean_name \"  Flour  Mix \") \"flour  mix\"))\n  (assert (== (@clean_name \"   \") \"\"))\n  (assert (== (@clean_name \"\") \"\")))\n\ntest shopping_cases:(let ((book (map_put (map_new S (* I [(* S I S)])) \"cake\"\n                    (tup 4 (list (* S I S) (tup \"Flour\" 500 \"g\") (tup \" flour \" 1 \"kg\") (tup \"eggs\" 3 \"pc\"))))))\n  (do\n    (assert (== (@shopping book (list (* S I) (tup \"cake\" 2)) (list_new (* S I S)))\n                (ok (+ S [S]) (list S \"eggs: 2 pc\" \"flour: 750 g\"))))\n    (assert (== (@shopping book (list (* S I) (tup \"cake\" 1)) (list_new (* S I S)))\n                (ok (+ S [S]) (list S \"eggs: 1 pc\" \"flour: 375 g\"))))\n    (assert (== (@shopping book (list (* S I) (tup \"cake\" 4) (tup \"cake\" 4)) (list_new (* S I S)))\n                (ok (+ S [S]) (list S \"eggs: 6 pc\" \"flour: 3 kg\"))))\n    (assert (== (@shopping book (list (* S I) (tup \"cake\" 2)) (list (* S I S) (tup \"Eggs\" 1 \"pc\") (tup \"flour\" 1 \"kg\")))\n                (ok (+ S [S]) (list S \"eggs: 1 pc\"))))\n    (assert (== (@shopping book (list_new (* S I)) (list_new (* S I S)))\n                (ok (+ S [S]) (list_new S))))\n    (assert (== (@shopping book (list (* S I) (tup \"pie\" 1)) (list_new (* S I S)))\n                (err (+ S [S]) \"unknown title\")))\n    (assert (== (@shopping book (list (* S I) (tup \"cake\" 0)) (list_new (* S I S)))\n                (err (+ S [S]) \"servings below 1\")))\n    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"x\" 1 \"lb\")))\n                (err (+ S [S]) \"unknown unit\")))\n    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"   \" 1 \"g\")))\n                (err (+ S [S]) \"empty name\")))\n    (assert (== (@shopping book (list_new (* S I)) (list (* S I S) (tup \"x\" 0 \"g\")))\n                (err (+ S [S]) \"amount below 1\")))))\n"
+}

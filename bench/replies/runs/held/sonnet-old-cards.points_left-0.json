@@ -1,0 +1,50 @@
+{
+ "task": "cards.points_left",
+ "model": "sonnet",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 5,
+ "cost_usd": 0.16736779999999998,
+ "seconds": 28,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 129298,
+  "cache_write": 28972,
+  "output": 3853,
+  "thinking": 1503
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "points_left.bfc",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.39,
+   "bytes": 6173,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -0,0 +1,76 @@\n+!bf2 points_left\n+fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn find(I I Bytes I)->I:(if (== (@at $2 $1) $3) $1 $0)\n+fn pos(Bytes I)->I:(fold (range 0 (bytes_len $0)) -1 @find $0 $1)\n+; card code 0..51 = rank*4+suit, -1 if invalid\n+fn code(S)->I:\n+  (let ((b (str_to_bytes $0))\n+        (r (@pos (str_to_bytes \"A23456789TJQK\") (@at b 0)))\n+        (s (@pos (str_to_bytes \"CDHS\") (@at b 1))))\n+    (if (& (== (bytes_len b) 2) (>= r 0) (>= s 0)) (w+ (w* r 4) s) -1))\n+; bit set of cards, -1 if a card is invalid or repeated\n+fn add(I S)->I:\n+  (let ((c (@code $1))\n+        (bit (<< 1 (band c 63))))\n+    (if (| (< $0 0) (< c 0) (!= (band $0 bit) 0)) -1 (bor $0 bit)))\n+fn mask([S])->I:(fold $0 0 @add)\n+fn in_rank(B I I)->B:(| $0 (== (band $2 (<< 15 (band (w* $1 4) 63))) $2))\n+fn straight(I)->B:(== (band (w+ $0 (band $0 (w- 0 $0))) $0) 0)\n+fn rank_bit(I I I I)->I:(bor $0 (<< (band (>> $2 (band (w+ (w* $1 4) $3) 63)) 1) (band $1 63)))\n+fn in_suit(B I I)->B:\n+  (let ((k (fold (range 0 13) 0 @rank_bit $2 $1))\n+        (high (bor (band k 8190) 8192)))\n+    (| $0 (& (== (band $2 (<< 0x1111111111111 (band $1 63))) $2)\n+             (| (@straight k) (& (== (band k 1) 1) (@straight high))))))\n+fn is_meld(I I)->B:\n+  (| (& (>= $1 3) (<= $1 4) (fold (range 0 13) false @in_rank $0))\n+     (& (>= $1 3) (fold (range 0 4) false @in_suit $0)))\n+fn use(I [S] I)->I:\n+  (let ((m (@mask $1)))\n+    (if (| (< $0 0) (< m 0) (!= (band m $2) m) (!= (band m $0) 0) (! (@is_meld m (list_len $1))))\n+      -1\n+      (bor $0 m)))\n+fn score(I I I)->I:\n+  (if (== (band (>> $2 (band $1 63)) 1) 1)\n+    (sadd $0 (clamp (w+ (>> $1 2) 1) 1 10))\n+    $0)\n+fn points_left([S] [[S]])->(+ S I):\n+  (let ((h (@mask $0)))\n+    (if (| (< h 0) (> (list_len $0) 13))\n+      (err \"bad hand\")\n+      (let ((u (fold $1 0 @use h)))\n+        (if (< u 0)\n+          (err \"bad meld\")\n+          (ok (fold (range 0 52) 0 @score (band h (bxor u -1))))))))\n+\n+fn t([S] [[S]] I)->B:(== (@points_left $0 $1) (ok R<S,I> $2))\n+fn bad([S] [[S]])->B:(match (@points_left $0 $1) ((_) true) ((v) false))\n+fn one([S])->B:(@t $0 (list [S] $0) 0)\n+fn no([S])->B:(@bad $0 (list [S] $0))\n+\n+test points:(do\n+  (assert (@t (list_new S) (list_new [S]) 0))\n+  (assert (@t (list S \"AC\" \"2D\" \"9H\" \"TS\" \"JC\" \"QD\" \"KH\") (list_new [S]) 52))\n+  (assert (@t (list S \"7C\" \"7D\" \"7H\" \"KS\") (list [S] (list S \"7H\" \"7C\" \"7D\")) 10))\n+  (assert (@t (list S \"AC\") (list_new [S]) 1)))\n+test melds:(do\n+  (assert (@one (list S \"KS\" \"KC\" \"KD\" \"KH\")))\n+  (assert (@one (list S \"3H\" \"AH\" \"2H\")))\n+  (assert (@one (list S \"AD\" \"QD\" \"KD\")))\n+  (assert (@one (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n+  (assert (@no (list S \"KC\" \"AC\" \"2C\")))\n+  (assert (@no (list S \"2C\" \"3C\" \"5C\")))\n+  (assert (@no (list S \"2C\" \"3D\" \"4C\")))\n+  (assert (@no (list S \"2C\" \"3C\")))\n+  (assert (@no (list S \"2C\" \"2D\")))\n+  (assert (@no (list_new S))))\n+test failures:(do\n+  (assert (@bad (list S \"1C\") (list_new [S])))\n+  (assert (@bad (list S \"ac\") (list_new [S])))\n+  (assert (@bad (list S \"AC \" ) (list_new [S])))\n+  (assert (@bad (list S \"\") (list_new [S])))\n+  (assert (@bad (list S \"AC\" \"AC\") (list_new [S])))\n+  (assert (@bad (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])))\n+  (assert (@bad (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))))\n+  (assert (@bad (list S \"AC\" \"AD\" \"AH\") (list [S] (list S \"AC\" \"AC\" \"AD\"))))\n+  (assert (@bad (list S \"AC\" \"AD\" \"AH\" \"2C\" \"3C\") (list [S] (list S \"AC\" \"AD\" \"AH\") (list S \"AC\" \"2C\" \"3C\")))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "points_left.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 727,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 points_left\nfn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn find(I I Bytes I)->I:(if (== (@at $2 $1) $3) $1 $0)\nfn pos(Bytes I)->I:(fold (range 0 (bytes_len $0)) -1 @find $0 $1)\n; card code 0..51 = rank*4+suit, -1 if invalid\nfn code(S)->I:\n  (let ((b (str_to_bytes $0))\n        (r (@pos (str_to_bytes \"A23456789TJQK\") (@at b 0)))\n        (s (@pos (str_to_bytes \"CDHS\") (@at b 1))))\n    (if (& (== (bytes_len b) 2) (>= r 0) (>= s 0)) (w+ (w* r 4) s) -1))\n; bit set of cards, -1 if a card is invalid or repeated\nfn add(I S)->I:\n  (let ((c (@code $1))\n        (bit (<< 1 (band c 63))))\n    (if (| (< $0 0) (< c 0) (!= (band $0 bit) 0)) -1 (bor $0 bit)))\nfn mask([S])->I:(fold $0 0 @add)\nfn in_rank(B I I)->B:(| $0 (== (band $2 (<< 15 (band (w* $1 4) 63))) $2))\nfn straight(I)->B:(== (band (w+ $0 (band $0 (w- 0 $0))) $0) 0)\nfn rank_bit(I I I I)->I:(bor $0 (<< (band (>> $2 (band (w+ (w* $1 4) $3) 63)) 1) (band $1 63)))\nfn in_suit(B I I)->B:\n  (let ((k (fold (range 0 13) 0 @rank_bit $2 $1))\n        (high (bor (band k 8190) 8192)))\n    (| $0 (& (== (band $2 (<< 0x1111111111111 (band $1 63))) $2)\n             (| (@straight k) (& (== (band k 1) 1) (@straight high))))))\nfn is_meld(I I)->B:\n  (| (& (>= $1 3) (<= $1 4) (fold (range 0 13) false @in_rank $0))\n     (& (>= $1 3) (fold (range 0 4) false @in_suit $0)))\nfn use(I [S] I)->I:\n  (let ((m (@mask $1)))\n    (if (| (< $0 0) (< m 0) (!= (band m $2) m) (!= (band m $0) 0) (! (@is_meld m (list_len $1))))\n      -1\n      (bor $0 m)))\nfn score(I I I)->I:\n  (if (== (band (>> $2 (band $1 63)) 1) 1)\n    (sadd $0 (clamp (w+ (>> $1 2) 1) 1 10))\n    $0)\nfn points_left([S] [[S]])->(+ S I):\n  (let ((h (@mask $0)))\n    (if (| (< h 0) (> (list_len $0) 13))\n      (err \"bad hand\")\n      (let ((u (fold $1 0 @use h)))\n        (if (< u 0)\n          (err \"bad meld\")\n          (ok (fold (range 0 52) 0 @score (band h (bxor u -1))))))))\n\nfn t([S] [[S]] I)->B:(== (@points_left $0 $1) (ok R<S,I> $2))\nfn bad([S] [[S]])->B:(match (@points_left $0 $1) ((_) true) ((v) false))\nfn one([S])->B:(@t $0 (list [S] $0) 0)\nfn no([S])->B:(@bad $0 (list [S] $0))\n\ntest points:(do\n  (assert (@t (list_new S) (list_new [S]) 0))\n  (assert (@t (list S \"AC\" \"2D\" \"9H\" \"TS\" \"JC\" \"QD\" \"KH\") (list_new [S]) 52))\n  (assert (@t (list S \"7C\" \"7D\" \"7H\" \"KS\") (list [S] (list S \"7H\" \"7C\" \"7D\")) 10))\n  (assert (@t (list S \"AC\") (list_new [S]) 1)))\ntest melds:(do\n  (assert (@one (list S \"KS\" \"KC\" \"KD\" \"KH\")))\n  (assert (@one (list S \"3H\" \"AH\" \"2H\")))\n  (assert (@one (list S \"AD\" \"QD\" \"KD\")))\n  (assert (@one (list S \"AS\" \"2S\" \"3S\" \"4S\" \"5S\" \"6S\" \"7S\" \"8S\" \"9S\" \"TS\" \"JS\" \"QS\" \"KS\")))\n  (assert (@no (list S \"KC\" \"AC\" \"2C\")))\n  (assert (@no (list S \"2C\" \"3C\" \"5C\")))\n  (assert (@no (list S \"2C\" \"3D\" \"4C\")))\n  (assert (@no (list S \"2C\" \"3C\")))\n  (assert (@no (list S \"2C\" \"2D\")))\n  (assert (@no (list_new S))))\ntest failures:(do\n  (assert (@bad (list S \"1C\") (list_new [S])))\n  (assert (@bad (list S \"ac\") (list_new [S])))\n  (assert (@bad (list S \"AC \" ) (list_new [S])))\n  (assert (@bad (list S \"\") (list_new [S])))\n  (assert (@bad (list S \"AC\" \"AC\") (list_new [S])))\n  (assert (@bad (list S \"AC\" \"2C\" \"3C\" \"4C\" \"5C\" \"6C\" \"7C\" \"8C\" \"9C\" \"TC\" \"JC\" \"QC\" \"KC\" \"AD\") (list_new [S])))\n  (assert (@bad (list S \"AC\" \"2C\") (list [S] (list S \"AC\" \"2C\" \"3C\"))))\n  (assert (@bad (list S \"AC\" \"AD\" \"AH\") (list [S] (list S \"AC\" \"AC\" \"AD\"))))\n  (assert (@bad (list S \"AC\" \"AD\" \"AH\" \"2C\" \"3C\") (list [S] (list S \"AC\" \"AD\" \"AH\") (list S \"AC\" \"2C\" \"3C\")))))\n"
+}

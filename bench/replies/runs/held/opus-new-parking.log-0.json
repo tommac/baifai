@@ -1,0 +1,121 @@
+{
+ "task": "parking.log",
+ "model": "opus",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 9,
+ "cost_usd": 0.36010200000000003,
+ "seconds": 52,
+ "reply": "accepted",
+ "usage": {
+  "input": 16,
+  "cache_read": 170550,
+  "cache_write": 26876,
+  "output": 5546,
+  "thinking": 1197
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 334,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,120 @@\n+!bf2 garage_log\n+type Tariff = (* I I)\n+type Event = (* I S S)\n+type State = (* {S (* I I)} [I] [S])      ; inside: plate to (entry time, level index); free places; log\n+type Res = (+ S [S])\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+fn minus(I I)->I:(ssub $0 $1)\n+fn times(I I)->I:(smul $0 $1)\n+fn div(I I)->I:(sdiv_or $0 $1 0)\n+fn mod(I I)->I:(smod_or $0 $1 0)\n+\n+fn price_step(I Tariff I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\n+fn price([Tariff] I)->I:(fold $0 0 @price_step $1)\n+fn block(I I I [Tariff])->I:(@plus $0 (@price $3 (@mod (@plus $2 (@times $1 60)) 1440)))\n+fn capped(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n+; $1 blocks, at most 24, from minute of day $0\n+fn period(I I [Tariff] I)->I:(@capped (fold (range 0 $1) 0 @block $0 $2) $3)\n+; The minute of day repeats after 24 blocks, so all full periods cost the same.\n+fn fee(I I [Tariff] I)->I:\n+  (let ((d (@minus $1 $0)))\n+    (if (<= d 15) 0\n+      (let ((n (@plus (@div (@minus d 1) 60) 1))\n+            (m (@mod $0 1440)))\n+        (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3))))))\n+\n+fn free_step(I I [I])->I:(if (& (< $0 0) (> (get_or $2 $1 0) 0)) $1 $0)\n+fn free_level([I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\n+fn set([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n+fn say(State S S)->State:(tup (.0 $0) (.1 $0) (list_push (.2 $0) (str_concat $1 $2)))\n+fn enter(State I S)->State:\n+  (match (map_get (.0 $0) $2)\n+    ((_) (let ((l (@free_level (.1 $0))))\n+      (if (< l 0) (@say $0 $2 \" REFUSED\")\n+        (let ((f (@minus (get_or (.1 $0) l 0) 1)))\n+          (@say (tup (map_put (.0 $0) $2 (tup $1 l)) (@set (.1 $0) l f) (.2 $0)) $2\n+            (str_concat \" L\" (str_concat (i64_to_str (@plus l 1)) (if (== f 0) \" FULL\" \"\"))))))))\n+    ((c) (@say $0 $2 \" DUPLICATE\"))))\n+fn leave(State I S [Tariff] I)->State:\n+  (match (map_get (.0 $0) $2)\n+    ((_) (@say $0 $2 \" UNKNOWN\"))\n+    ((c) (let ((l (.1 c)))\n+      (@say (tup (map_del (.0 $0) $2) (@set (.1 $0) l (@plus (get_or (.1 $0) l 0) 1)) (.2 $0)) $2\n+        (str_concat \" PAID \" (i64_to_str (@fee (.0 c) $1 $3 $4))))))))\n+fn step(State Event [Tariff] I)->State:\n+  (if (== (.1 $1) \"in\") (@enter $0 (.0 $1) (.2 $1)) (@leave $0 (.0 $1) (.2 $1) $2 $3))\n+\n+; Checks: the accumulator is (all right so far, previous from or time)\n+fn tariff_ok((* B I) Tariff)->(* B I):\n+  (tup (& (.0 $0) (> (.0 $1) (.1 $0)) (<= (.0 $1) 1439) (>= (.1 $1) 0)) (.0 $1))\n+fn tariffs_ok([Tariff])->B:\n+  (match (list_get $0 0)\n+    ((_) false)\n+    ((t) (& (== (.0 t) 0) (.0 (fold $0 (tup true -1) @tariff_ok))))))\n+fn char_ok(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\n+fn plate_ok(S)->B:(& (!= $0 \"\") (fold (str_to_bytes $0) true @char_ok))\n+fn event_ok((* B I) Event)->(* B I):\n+  (tup (& (.0 $0) (>= (.0 $1) (.1 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))) (.0 $1))\n+fn level_ok(B I)->B:(& $0 (>= $1 0))\n+\n+fn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n+  (if (! (@tariffs_ok $1)) (err \"bad tariffs\")\n+  (if (< $2 0) (err \"negative cap\")\n+  (if (== (list_len $0) 0) (err \"no levels\")\n+  (if (! (fold $0 true @level_ok)) (err \"negative capacity\")\n+  (if (! (.0 (fold $3 (tup true 0) @event_ok))) (err \"bad event\")\n+    (ok (.2 (fold $3 (tup (map_new S (* I I)) $0 (list_new S)) @step $1 $2))))))))\n+\n+fn failed(Res)->B:(match $0 ((_) true) ((_) false))\n+fn tar()->[Tariff]:(list Tariff (tup 0 1) (tup 480 3) (tup 1200 2))\n+fn bad_t([Tariff])->B:(@failed (@log (list I 1) $0 0 (list_new Event)))\n+fn bad_e([Event])->B:(@failed (@log (list I 1) (@tar) 0 $0))\n+\n+test fees:(do\n+  (assert (== (@fee 480 495 (@tar) 0) 0))\n+  (assert (== (@fee 480 496 (@tar) 0) 3))\n+  (assert (== (@fee 480 540 (@tar) 0) 3))\n+  (assert (== (@fee 480 541 (@tar) 0) 6))\n+  (assert (== (@fee 479 540 (@tar) 0) 4))\n+  (assert (== (@fee 1199 1260 (@tar) 0) 5))\n+  (assert (== (@fee 1380 1500 (@tar) 0) 3))\n+  ; a day: 8*1 + 12*3 + 4*2 = 52\n+  (assert (== (@fee 0 1440 (@tar) 0) 52))\n+  (assert (== (@fee 0 1441 (@tar) 0) 53))\n+  (assert (== (@fee 0 1441 (@tar) 10) 11))\n+  (assert (== (@fee 480 3000 (@tar) 20) 40))\n+  (assert (== (@fee 480 3480 (@tar) 20) 46))\n+  (assert (== (@fee 0 1440000000000 (@tar) 0) 52000000000)))\n+test flow:(do\n+  (assert (== (@log (list I 0 1 2) (@tar) 0 (list Event\n+      (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 5 \"in\" \"B2\") (tup 5 \"in\" \"C\") (tup 6 \"in\" \"D\")\n+      (tup 7 \"out\" \"D\") (tup 15 \"out\" \"A\") (tup 15 \"out\" \"A\") (tup 20 \"in\" \"D\") (tup 66 \"out\" \"B2\")\n+      (tup 70 \"in\" \"A\") (tup 131 \"out\" \"A\")))\n+    (ok Res (list S \"A L2 FULL\" \"A DUPLICATE\" \"B2 L3\" \"C L3 FULL\" \"D REFUSED\"\n+      \"D UNKNOWN\" \"A PAID 0\" \"A UNKNOWN\" \"D L2 FULL\" \"B2 PAID 2\" \"A L3 FULL\" \"A PAID 2\"))))\n+  (assert (== (@log (list I 1) (@tar) 10 (list Event (tup 0 \"in\" \"Z9\") (tup 1441 \"out\" \"Z9\")))\n+    (ok Res (list S \"Z9 L1 FULL\" \"Z9 PAID 11\"))))\n+  (assert (== (@log (list I 0) (@tar) 0 (list Event (tup 0 \"in\" \"A\"))) (ok Res (list S \"A REFUSED\"))))\n+  (assert (== (@log (list I 1) (@tar) 0 (list_new Event)) (ok Res (list_new S)))))\n+test failures:(do\n+  (assert (@bad_t (list_new Tariff)))\n+  (assert (@bad_t (list Tariff (tup 1 1))))\n+  (assert (@bad_t (list Tariff (tup 0 1) (tup 5 1) (tup 5 1))))\n+  (assert (@bad_t (list Tariff (tup 0 1) (tup 1440 1))))\n+  (assert (! (@bad_t (list Tariff (tup 0 0) (tup 1439 1)))))\n+  (assert (@bad_t (list Tariff (tup 0 -1) (tup 5 1))))\n+  (assert (@failed (@log (list I 1) (@tar) -1 (list_new Event))))\n+  (assert (@failed (@log (list_new I) (@tar) 0 (list_new Event))))\n+  (assert (@failed (@log (list I 1 -1 1) (@tar) 0 (list_new Event))))\n+  (assert (@bad_e (list Event (tup -1 \"in\" \"A\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\") (tup 6 \"in\" \"A\"))))\n+  (assert (@bad_e (list Event (tup 5 \"IN\" \"A\") (tup 6 \"in\" \"A\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"aB\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A B\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A/\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A:\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A@\"))))\n+  (assert (@bad_e (list Event (tup 5 \"in\" \"A[\"))))\n+  (assert (! (@bad_e (list Event (tup 5 \"in\" \"AZ09\"))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 337,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -25 +25 @@\n-        (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3))))))\n+        (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 337,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -38 +38 @@\n-    ((c) (@say $0 $2 \" DUPLICATE\"))))\n+    ((c) (@say $0 $2 \" DUPLICATE\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 461,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -44 +44 @@\n-        (str_concat \" PAID \" (i64_to_str (@fee (.0 c) $1 $3 $4))))))))\n+        (str_concat \" PAID \" (i64_to_str (@fee (.0 c) $1 $3 $4)))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "log.bfc",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.14,
+   "bytes": 778,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -54 +54 @@\n-    ((t) (& (== (.0 t) 0) (.0 (fold $0 (tup true -1) @tariff_ok))))))\n+    ((t) (& (== (.0 t) 0) (.0 (fold $0 (tup true -1) @tariff_ok)))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.03,
+   "bytes": 715,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "faults",
+    "log.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.57,
+   "bytes": 11748,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 garage_log\ntype Tariff = (* I I)\ntype Event = (* I S S)\ntype State = (* {S (* I I)} [I] [S])      ; inside: plate to (entry time, level index); free places; log\ntype Res = (+ S [S])\n\nfn plus(I I)->I:(sadd $0 $1)\nfn minus(I I)->I:(ssub $0 $1)\nfn times(I I)->I:(smul $0 $1)\nfn div(I I)->I:(sdiv_or $0 $1 0)\nfn mod(I I)->I:(smod_or $0 $1 0)\n\nfn price_step(I Tariff I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)\nfn price([Tariff] I)->I:(fold $0 0 @price_step $1)\nfn block(I I I [Tariff])->I:(@plus $0 (@price $3 (@mod (@plus $2 (@times $1 60)) 1440)))\nfn capped(I I)->I:(if (& (> $1 0) (> $0 $1)) $1 $0)\n; $1 blocks, at most 24, from minute of day $0\nfn period(I I [Tariff] I)->I:(@capped (fold (range 0 $1) 0 @block $0 $2) $3)\n; The minute of day repeats after 24 blocks, so all full periods cost the same.\nfn fee(I I [Tariff] I)->I:\n  (let ((d (@minus $1 $0)))\n    (if (<= d 15) 0\n      (let ((n (@plus (@div (@minus d 1) 60) 1))\n            (m (@mod $0 1440)))\n        (@plus (@times (@div n 24) (@period m 24 $2 $3)) (@period m (@mod n 24) $2 $3)))))\n\nfn free_step(I I [I])->I:(if (& (< $0 0) (> (get_or $2 $1 0) 0)) $1 $0)\nfn free_level([I])->I:(fold (range 0 (list_len $0)) -1 @free_step $0)\nfn set([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\nfn say(State S S)->State:(tup (.0 $0) (.1 $0) (list_push (.2 $0) (str_concat $1 $2)))\nfn enter(State I S)->State:\n  (match (map_get (.0 $0) $2)\n    ((_) (let ((l (@free_level (.1 $0))))\n      (if (< l 0) (@say $0 $2 \" REFUSED\")\n        (let ((f (@minus (get_or (.1 $0) l 0) 1)))\n          (@say (tup (map_put (.0 $0) $2 (tup $1 l)) (@set (.1 $0) l f) (.2 $0)) $2\n            (str_concat \" L\" (str_concat (i64_to_str (@plus l 1)) (if (== f 0) \" FULL\" \"\"))))))))\n    ((c) (@say $0 $2 \" DUPLICATE\")))\nfn leave(State I S [Tariff] I)->State:\n  (match (map_get (.0 $0) $2)\n    ((_) (@say $0 $2 \" UNKNOWN\"))\n    ((c) (let ((l (.1 c)))\n      (@say (tup (map_del (.0 $0) $2) (@set (.1 $0) l (@plus (get_or (.1 $0) l 0) 1)) (.2 $0)) $2\n        (str_concat \" PAID \" (i64_to_str (@fee (.0 c) $1 $3 $4)))))))\nfn step(State Event [Tariff] I)->State:\n  (if (== (.1 $1) \"in\") (@enter $0 (.0 $1) (.2 $1)) (@leave $0 (.0 $1) (.2 $1) $2 $3))\n\n; Checks: the accumulator is (all right so far, previous from or time)\nfn tariff_ok((* B I) Tariff)->(* B I):\n  (tup (& (.0 $0) (> (.0 $1) (.1 $0)) (<= (.0 $1) 1439) (>= (.1 $1) 0)) (.0 $1))\nfn tariffs_ok([Tariff])->B:\n  (match (list_get $0 0)\n    ((_) false)\n    ((t) (& (== (.0 t) 0) (.0 (fold $0 (tup true -1) @tariff_ok)))))\nfn char_ok(B I)->B:(& $0 (| (& (>= $1 65) (<= $1 90)) (& (>= $1 48) (<= $1 57))))\nfn plate_ok(S)->B:(& (!= $0 \"\") (fold (str_to_bytes $0) true @char_ok))\nfn event_ok((* B I) Event)->(* B I):\n  (tup (& (.0 $0) (>= (.0 $1) (.1 $0)) (| (== (.1 $1) \"in\") (== (.1 $1) \"out\")) (@plate_ok (.2 $1))) (.0 $1))\nfn level_ok(B I)->B:(& $0 (>= $1 0))\n\nfn log([I] [(* I I)] I [(* I S S)])->(+ S [S]):\n  (if (! (@tariffs_ok $1)) (err \"bad tariffs\")\n  (if (< $2 0) (err \"negative cap\")\n  (if (== (list_len $0) 0) (err \"no levels\")\n  (if (! (fold $0 true @level_ok)) (err \"negative capacity\")\n  (if (! (.0 (fold $3 (tup true 0) @event_ok))) (err \"bad event\")\n    (ok (.2 (fold $3 (tup (map_new S (* I I)) $0 (list_new S)) @step $1 $2))))))))\n\nfn failed(Res)->B:(match $0 ((_) true) ((_) false))\nfn tar()->[Tariff]:(list Tariff (tup 0 1) (tup 480 3) (tup 1200 2))\nfn bad_t([Tariff])->B:(@failed (@log (list I 1) $0 0 (list_new Event)))\nfn bad_e([Event])->B:(@failed (@log (list I 1) (@tar) 0 $0))\n\ntest fees:(do\n  (assert (== (@fee 480 495 (@tar) 0) 0))\n  (assert (== (@fee 480 496 (@tar) 0) 3))\n  (assert (== (@fee 480 540 (@tar) 0) 3))\n  (assert (== (@fee 480 541 (@tar) 0) 6))\n  (assert (== (@fee 479 540 (@tar) 0) 4))\n  (assert (== (@fee 1199 1260 (@tar) 0) 5))\n  (assert (== (@fee 1380 1500 (@tar) 0) 3))\n  ; a day: 8*1 + 12*3 + 4*2 = 52\n  (assert (== (@fee 0 1440 (@tar) 0) 52))\n  (assert (== (@fee 0 1441 (@tar) 0) 53))\n  (assert (== (@fee 0 1441 (@tar) 10) 11))\n  (assert (== (@fee 480 3000 (@tar) 20) 40))\n  (assert (== (@fee 480 3480 (@tar) 20) 46))\n  (assert (== (@fee 0 1440000000000 (@tar) 0) 52000000000)))\ntest flow:(do\n  (assert (== (@log (list I 0 1 2) (@tar) 0 (list Event\n      (tup 0 \"in\" \"A\") (tup 0 \"in\" \"A\") (tup 5 \"in\" \"B2\") (tup 5 \"in\" \"C\") (tup 6 \"in\" \"D\")\n      (tup 7 \"out\" \"D\") (tup 15 \"out\" \"A\") (tup 15 \"out\" \"A\") (tup 20 \"in\" \"D\") (tup 66 \"out\" \"B2\")\n      (tup 70 \"in\" \"A\") (tup 131 \"out\" \"A\")))\n    (ok Res (list S \"A L2 FULL\" \"A DUPLICATE\" \"B2 L3\" \"C L3 FULL\" \"D REFUSED\"\n      \"D UNKNOWN\" \"A PAID 0\" \"A UNKNOWN\" \"D L2 FULL\" \"B2 PAID 2\" \"A L3 FULL\" \"A PAID 2\"))))\n  (assert (== (@log (list I 1) (@tar) 10 (list Event (tup 0 \"in\" \"Z9\") (tup 1441 \"out\" \"Z9\")))\n    (ok Res (list S \"Z9 L1 FULL\" \"Z9 PAID 11\"))))\n  (assert (== (@log (list I 0) (@tar) 0 (list Event (tup 0 \"in\" \"A\"))) (ok Res (list S \"A REFUSED\"))))\n  (assert (== (@log (list I 1) (@tar) 0 (list_new Event)) (ok Res (list_new S)))))\ntest failures:(do\n  (assert (@bad_t (list_new Tariff)))\n  (assert (@bad_t (list Tariff (tup 1 1))))\n  (assert (@bad_t (list Tariff (tup 0 1) (tup 5 1) (tup 5 1))))\n  (assert (@bad_t (list Tariff (tup 0 1) (tup 1440 1))))\n  (assert (! (@bad_t (list Tariff (tup 0 0) (tup 1439 1)))))\n  (assert (@bad_t (list Tariff (tup 0 -1) (tup 5 1))))\n  (assert (@failed (@log (list I 1) (@tar) -1 (list_new Event))))\n  (assert (@failed (@log (list_new I) (@tar) 0 (list_new Event))))\n  (assert (@failed (@log (list I 1 -1 1) (@tar) 0 (list_new Event))))\n  (assert (@bad_e (list Event (tup -1 \"in\" \"A\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A\") (tup 4 \"out\" \"A\") (tup 6 \"in\" \"A\"))))\n  (assert (@bad_e (list Event (tup 5 \"IN\" \"A\") (tup 6 \"in\" \"A\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"aB\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A B\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A/\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A:\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A@\"))))\n  (assert (@bad_e (list Event (tup 5 \"in\" \"A[\"))))\n  (assert (! (@bad_e (list Event (tup 5 \"in\" \"AZ09\"))))))\n"
+}

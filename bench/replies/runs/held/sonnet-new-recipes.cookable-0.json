@@ -1,0 +1,84 @@
+{
+ "task": "recipes.cookable",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 6,
+ "cost_usd": 0.1788499,
+ "seconds": 36,
+ "reply": "accepted",
+ "usage": {
+  "input": 12,
+  "cache_read": 169899,
+  "cache_write": 27759,
+  "output": 5080,
+  "thinking": 1412
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,112 @@\n+!bf2 recipes\n+type Item = (* S I S)\n+type Recipe = (* I [Item])\n+type Res = (+ S [(* S I)])\n+\n+fn lower(I)->I:(if (& (>= $0 65) (<= $0 90)) (w+ $0 32) $0)\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+; (first non-space, end after last non-space); first is -1 while none seen\n+fn bound((* I I) I Bytes)->(* I I):\n+  (if (== (@byte $2 $1) 32) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))\n+fn clean(S)->S:\n+  (let ((b (str_to_bytes $0))\n+        (r (fold (range 0 (bytes_len b)) (tup -1 0) @bound b)))\n+    (if (< (.0 r) 0) \"\"\n+      (match (bytes_slice b (.0 r) (.1 r))\n+        ((_) \"\")\n+        ((c) (match (bytes_to_str (u8_list_to_bytes (map c @lower))) ((_) \"\") ((s) s)))))))\n+\n+fn unit_ok(S)->B:(case $0 ((\"g\" \"kg\" \"ml\" \"l\" \"pc\") true) (_ false))\n+fn factor(S)->I:(case $0 ((\"kg\" \"l\") 1000) (_ 1))\n+fn prefix(S)->S:(case $0 ((\"g\" \"kg\") \"g:\") ((\"ml\" \"l\") \"m:\") (_ \"p:\"))\n+fn item_ok(Item)->B:(& (>= (.1 $0) 1) (@unit_ok (.2 $0)) (!= (@clean (.0 $0)) \"\"))\n+fn all_step(B Item)->B:(& $0 (@item_ok $1))\n+fn items_ok([Item])->B:(fold $0 true @all_step)\n+fn book_step(B S {S Recipe})->B:\n+  (match (map_get $2 $1)\n+    ((_) $0)\n+    ((r) (& $0 (>= (.0 r) 1) (> (list_len (.1 r)) 0) (@items_ok (.1 r))))))\n+\n+fn add({S BigInt} Item)->{S BigInt}:\n+  (let ((k (str_concat (@prefix (.2 $1)) (@clean (.0 $1)))))\n+    (map_put $0 k (bi+ (get_or $0 k (bi 0)) (bi* (bi (.1 $1)) (bi (@factor (.2 $1)))))))\n+fn merge([Item])->{S BigInt}:(fold $0 (map_new S BigInt) @add)\n+\n+; (n, bit): largest n with a*n <= limit, saturating at the largest I\n+fn bit_step((* I I) I BigInt BigInt)->(* I I):\n+  (let ((c (w+ (.0 $0) (.1 $0))))\n+    (tup (if (bi<= (bi* $2 (bi c)) $3) c (.0 $0)) (>> (.1 $0) 1)))\n+fn most(BigInt BigInt)->I:\n+  (.0 (fold (range 0 63) (tup 0 4611686018427387904) @bit_step $0 $1))\n+fn need_step(I S {S BigInt} {S BigInt} I)->I:\n+  (let ((n (@most (get_or $2 $1 (bi 1)) (bi* (get_or $3 $1 (bi 0)) (bi $4)))))\n+    (if (< n $0) n $0))\n+fn servings(Recipe {S BigInt})->I:\n+  (let ((m (@merge (.1 $0))))\n+    (fold (map_keys m) 9223372036854775807 @need_step m $1 (.0 $0)))\n+\n+fn ins_step((* [(* S I)] B) (* S I) (* S I))->(* [(* S I)] B):\n+  (if (& (! (.1 $0)) (< (.1 $1) (.1 $2)))\n+    (tup (list_push (list_push (.0 $0) $2) $1) true)\n+    (tup (list_push (.0 $0) $1) (.1 $0)))\n+fn insert([(* S I)] (* S I))->[(* S I)]:\n+  (let ((r (fold $0 (tup (list_new (* S I)) false) @ins_step $1)))\n+    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\n+fn recipe_step([(* S I)] S {S Recipe} {S BigInt})->[(* S I)]:\n+  (match (map_get $2 $1)\n+    ((_) $0)\n+    ((r) (let ((n (@servings r $3)))\n+      (if (> n 0) (@insert $0 (tup $1 n)) $0)))))\n+\n+fn cookable({S Recipe} [Item])->Res:\n+  (if (& (fold (map_keys $0) true @book_step $0) (@items_ok $1))\n+    (ok Res (fold (map_keys $0) (list_new (* S I)) @recipe_step $0 (@merge $1)))\n+    (err Res \"invalid input\"))\n+\n+fn one(I I S I)->{S Recipe}:(map_put (map_new S Recipe) \"r\" (tup $0 (list Item (tup \"a\" $1 $2))))\n+fn bad({S Recipe} [Item])->B:(match (@cookable $0 $1) ((_) true) ((v) false))\n+fn got(I I S I S)->Res:(@cookable (@one $0 $1 $2 0) (list Item (tup \"a\" $3 $4)))\n+fn res1(I)->Res:(ok Res (list (* S I) (tup \"r\" $0)))\n+fn nothing()->Res:(ok Res (list_new (* S I)))\n+\n+test clean_names:(do\n+  (assert (== (@clean \"  Ab C  \") \"ab c\"))\n+  (assert (== (@clean \"   \") \"\"))\n+  (assert (== (@clean \"\") \"\"))\n+  (assert (== (@clean \"\\tÉ \") \"\\tÉ\")))\n+\n+test empty:(do\n+  (assert (== (@cookable (map_new S Recipe) (list_new Item)) (@nothing)))\n+  (assert (== (@cookable (@one 1 1 \"g\" 0) (list_new Item)) (@nothing))))\n+\n+test amounts:(do\n+  (assert (== (@got 2 3 \"g\" 10 \"g\") (@res1 6)))\n+  (assert (== (@got 1 500 \"g\" 1 \"kg\") (@res1 2)))\n+  (assert (== (@got 1 1 \"l\" 2500 \"ml\") (@res1 2)))\n+  (assert (== (@got 1 2 \"pc\" 1 \"pc\") (@nothing)))\n+  (assert (== (@got 1 1 \"g\" 5 \"ml\") (@nothing)))\n+  (assert (== (@got 9223372036854775807 1 \"g\" 9223372036854775807 \"kg\") (@res1 9223372036854775807)))\n+  (assert (== (@got 1 9223372036854775807 \"kg\" 9223372036854775807 \"kg\") (@res1 1))))\n+\n+test merged:(do\n+  (assert (== (@cookable\n+      (map_put (map_new S Recipe) \"r\" (tup 1 (list Item (tup \"A\" 1 \"g\") (tup \" a \" 1 \"g\") (tup \"a\" 1 \"pc\"))))\n+      (list Item (tup \"a\" 3 \"g\") (tup \"A \" 3 \"g\") (tup \"a\" 5 \"pc\")))\n+    (@res1 3))))\n+\n+test ordering:(do\n+  (assert (== (@cookable\n+      (map_put (map_put (map_put (map_new S Recipe)\n+        \"c\" (tup 1 (list Item (tup \"a\" 1 \"g\"))))\n+        \"b\" (tup 1 (list Item (tup \"a\" 2 \"g\"))))\n+        \"B\" (tup 1 (list Item (tup \"a\" 1 \"g\"))))\n+      (list Item (tup \"a\" 4 \"g\")))\n+    (ok Res (list (* S I) (tup \"B\" 4) (tup \"c\" 4) (tup \"b\" 2))))))\n+\n+test failures:(do\n+  (assert (@bad (@one 0 1 \"g\" 0) (list_new Item)))\n+  (assert (@bad (@one 1 0 \"g\" 0) (list_new Item)))\n+  (assert (@bad (@one 1 1 \"G\" 0) (list_new Item)))\n+  (assert (@bad (map_put (map_new S Recipe) \"r\" (tup 1 (list_new Item))) (list_new Item)))\n+  (assert (@bad (map_new S Recipe) (list Item (tup \"  \" 1 \"g\"))))\n+  (assert (@bad (map_new S Recipe) (list Item (tup \"a\" -1 \"g\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.03,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -17 +17 @@\n-        ((c) (match (bytes_to_str (u8_list_to_bytes (map c @lower))) ((_) \"\") ((s) s)))))))\n+        ((c) (match (bytes_to_str (u8_list_to_bytes (map c @lower))) ((_) \"\") ((s) s))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 467,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -28 +28 @@\n-    ((r) (& $0 (>= (.0 r) 1) (> (list_len (.1 r)) 0) (@items_ok (.1 r))))))\n+    ((r) (& $0 (>= (.0 r) 1) (> (list_len (.1 r)) 0) (@items_ok (.1 r)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "cookable.bfc",
+    "cookable.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.98,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -59 +59 @@\n-      (if (> n 0) (@insert $0 (tup $1 n)) $0)))))\n+      (if (> n 0) (@insert $0 (tup $1 n)) $0))))\n"
+  }
+ ],
+ "final": "!bf2 recipes\ntype Item = (* S I S)\ntype Recipe = (* I [Item])\ntype Res = (+ S [(* S I)])\n\nfn lower(I)->I:(if (& (>= $0 65) (<= $0 90)) (w+ $0 32) $0)\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n; (first non-space, end after last non-space); first is -1 while none seen\nfn bound((* I I) I Bytes)->(* I I):\n  (if (== (@byte $2 $1) 32) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))\nfn clean(S)->S:\n  (let ((b (str_to_bytes $0))\n        (r (fold (range 0 (bytes_len b)) (tup -1 0) @bound b)))\n    (if (< (.0 r) 0) \"\"\n      (match (bytes_slice b (.0 r) (.1 r))\n        ((_) \"\")\n        ((c) (match (bytes_to_str (u8_list_to_bytes (map c @lower))) ((_) \"\") ((s) s))))))\n\nfn unit_ok(S)->B:(case $0 ((\"g\" \"kg\" \"ml\" \"l\" \"pc\") true) (_ false))\nfn factor(S)->I:(case $0 ((\"kg\" \"l\") 1000) (_ 1))\nfn prefix(S)->S:(case $0 ((\"g\" \"kg\") \"g:\") ((\"ml\" \"l\") \"m:\") (_ \"p:\"))\nfn item_ok(Item)->B:(& (>= (.1 $0) 1) (@unit_ok (.2 $0)) (!= (@clean (.0 $0)) \"\"))\nfn all_step(B Item)->B:(& $0 (@item_ok $1))\nfn items_ok([Item])->B:(fold $0 true @all_step)\nfn book_step(B S {S Recipe})->B:\n  (match (map_get $2 $1)\n    ((_) $0)\n    ((r) (& $0 (>= (.0 r) 1) (> (list_len (.1 r)) 0) (@items_ok (.1 r)))))\n\nfn add({S BigInt} Item)->{S BigInt}:\n  (let ((k (str_concat (@prefix (.2 $1)) (@clean (.0 $1)))))\n    (map_put $0 k (bi+ (get_or $0 k (bi 0)) (bi* (bi (.1 $1)) (bi (@factor (.2 $1)))))))\nfn merge([Item])->{S BigInt}:(fold $0 (map_new S BigInt) @add)\n\n; (n, bit): largest n with a*n <= limit, saturating at the largest I\nfn bit_step((* I I) I BigInt BigInt)->(* I I):\n  (let ((c (w+ (.0 $0) (.1 $0))))\n    (tup (if (bi<= (bi* $2 (bi c)) $3) c (.0 $0)) (>> (.1 $0) 1)))\nfn most(BigInt BigInt)->I:\n  (.0 (fold (range 0 63) (tup 0 4611686018427387904) @bit_step $0 $1))\nfn need_step(I S {S BigInt} {S BigInt} I)->I:\n  (let ((n (@most (get_or $2 $1 (bi 1)) (bi* (get_or $3 $1 (bi 0)) (bi $4)))))\n    (if (< n $0) n $0))\nfn servings(Recipe {S BigInt})->I:\n  (let ((m (@merge (.1 $0))))\n    (fold (map_keys m) 9223372036854775807 @need_step m $1 (.0 $0)))\n\nfn ins_step((* [(* S I)] B) (* S I) (* S I))->(* [(* S I)] B):\n  (if (& (! (.1 $0)) (< (.1 $1) (.1 $2)))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert([(* S I)] (* S I))->[(* S I)]:\n  (let ((r (fold $0 (tup (list_new (* S I)) false) @ins_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn recipe_step([(* S I)] S {S Recipe} {S BigInt})->[(* S I)]:\n  (match (map_get $2 $1)\n    ((_) $0)\n    ((r) (let ((n (@servings r $3)))\n      (if (> n 0) (@insert $0 (tup $1 n)) $0))))\n\nfn cookable({S Recipe} [Item])->Res:\n  (if (& (fold (map_keys $0) true @book_step $0) (@items_ok $1))\n    (ok Res (fold (map_keys $0) (list_new (* S I)) @recipe_step $0 (@merge $1)))\n    (err Res \"invalid input\"))\n\nfn one(I I S I)->{S Recipe}:(map_put (map_new S Recipe) \"r\" (tup $0 (list Item (tup \"a\" $1 $2))))\nfn bad({S Recipe} [Item])->B:(match (@cookable $0 $1) ((_) true) ((v) false))\nfn got(I I S I S)->Res:(@cookable (@one $0 $1 $2 0) (list Item (tup \"a\" $3 $4)))\nfn res1(I)->Res:(ok Res (list (* S I) (tup \"r\" $0)))\nfn nothing()->Res:(ok Res (list_new (* S I)))\n\ntest clean_names:(do\n  (assert (== (@clean \"  Ab C  \") \"ab c\"))\n  (assert (== (@clean \"   \") \"\"))\n  (assert (== (@clean \"\") \"\"))\n  (assert (== (@clean \"\\tÉ \") \"\\tÉ\")))\n\ntest empty:(do\n  (assert (== (@cookable (map_new S Recipe) (list_new Item)) (@nothing)))\n  (assert (== (@cookable (@one 1 1 \"g\" 0) (list_new Item)) (@nothing))))\n\ntest amounts:(do\n  (assert (== (@got 2 3 \"g\" 10 \"g\") (@res1 6)))\n  (assert (== (@got 1 500 \"g\" 1 \"kg\") (@res1 2)))\n  (assert (== (@got 1 1 \"l\" 2500 \"ml\") (@res1 2)))\n  (assert (== (@got 1 2 \"pc\" 1 \"pc\") (@nothing)))\n  (assert (== (@got 1 1 \"g\" 5 \"ml\") (@nothing)))\n  (assert (== (@got 9223372036854775807 1 \"g\" 9223372036854775807 \"kg\") (@res1 9223372036854775807)))\n  (assert (== (@got 1 9223372036854775807 \"kg\" 9223372036854775807 \"kg\") (@res1 1))))\n\ntest merged:(do\n  (assert (== (@cookable\n      (map_put (map_new S Recipe) \"r\" (tup 1 (list Item (tup \"A\" 1 \"g\") (tup \" a \" 1 \"g\") (tup \"a\" 1 \"pc\"))))\n      (list Item (tup \"a\" 3 \"g\") (tup \"A \" 3 \"g\") (tup \"a\" 5 \"pc\")))\n    (@res1 3))))\n\ntest ordering:(do\n  (assert (== (@cookable\n      (map_put (map_put (map_put (map_new S Recipe)\n        \"c\" (tup 1 (list Item (tup \"a\" 1 \"g\"))))\n        \"b\" (tup 1 (list Item (tup \"a\" 2 \"g\"))))\n        \"B\" (tup 1 (list Item (tup \"a\" 1 \"g\"))))\n      (list Item (tup \"a\" 4 \"g\")))\n    (ok Res (list (* S I) (tup \"B\" 4) (tup \"c\" 4) (tup \"b\" 2))))))\n\ntest failures:(do\n  (assert (@bad (@one 0 1 \"g\" 0) (list_new Item)))\n  (assert (@bad (@one 1 0 \"g\" 0) (list_new Item)))\n  (assert (@bad (@one 1 1 \"G\" 0) (list_new Item)))\n  (assert (@bad (map_put (map_new S Recipe) \"r\" (tup 1 (list_new Item))) (list_new Item)))\n  (assert (@bad (map_new S Recipe) (list Item (tup \"  \" 1 \"g\"))))\n  (assert (@bad (map_new S Recipe) (list Item (tup \"a\" -1 \"g\")))))\n"
+}

@@ -1,0 +1,189 @@
+{
+ "task": "brackets.evaluate",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 1,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 13,
+ "cost_usd": 0.26845260000000004,
+ "seconds": 73,
+ "reply": "accepted",
+ "usage": {
+  "input": 26,
+  "cache_read": 451206,
+  "cache_write": 34320,
+  "output": 8600,
+  "thinking": 3439
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 234,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,170 @@\n+!bf2 evaluate\n+type C = (* [I] [I] B)                    ; values, operators, operand expected\n+type T = (* I I I)                        ; token kind (0 none, 1 number, 2 name), number, name start\n+type St = O<(* C T)>\n+\n+fn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\n+fn drop([I] I)->[I]:(fold (range 0 (ssub (list_len $0) $1)) (list_new I) @keep $0)\n+fn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\n+fn lim(I)->O<I>:(if (& (>= $0 -1000000000) (<= $0 1000000000)) (some $0) none)\n+\n+fn floor_q(I I)->I:\n+  (let ((q (sdiv_or $0 $1 0)) (r (ssub $0 (smul q $1))))\n+    (if (& (!= r 0) (!= (< r 0) (< $1 0))) (ssub q 1) q))\n+fn mul_step(O<I> I I)->O<I>:(let ((a $0?)) (@lim (smul a $2)))\n+fn power(I I)->O<I>:\n+  (if (< $1 0) none\n+  (if (== $1 0) (some 1)\n+  (if (| (== $0 0) (== $0 1)) (some $0)\n+  (if (== $0 -1) (some (if (== (band $1 1) 0) 1 -1))\n+  (if (> $1 30) none\n+    (fold (range 0 $1) (some 1) @mul_step $0))))))) \n+\n+fn binop(I I I)->O<I>:\n+  (case $0\n+    (43 (@lim (sadd $1 $2)))\n+    (45 (@lim (ssub $1 $2)))\n+    (42 (@lim (smul $1 $2)))\n+    (47 (if (== $2 0) none (@lim (@floor_q $1 $2))))\n+    (37 (if (== $2 0) none (@lim (ssub $1 (smul $2 (@floor_q $1 $2))))))\n+    (94 (@power $1 $2))\n+    (_ none)))\n+\n+fn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n+\n+fn put(C [I] I O<I>)->O<C>:\n+  (let ((v $3?)) (some (tup (list_push (@drop $1 $2) v) (@drop (.1 $0) 1) (.2 $0))))\n+fn reduce1(C)->O<C>:\n+  (let ((v (.0 $0)) (op (@top (.1 $0))) (b (@top v)))\n+    (if (== op 126)\n+      (@put $0 v 1 (@lim (ssub 0 b)))\n+      (@put $0 v 2 (@binop op (get_or v (ssub (list_len v) 2) 0) b))))\n+fn red_step(O<C> I I)->O<C>:\n+  (let ((c $0?))\n+    (if (>= (@prec (@top (.1 c))) $2) (@reduce1 c) (some c)))\n+fn reduce(C I)->O<C>:(fold (range 0 (list_len (.1 $0))) (some $0) @red_step $1)\n+\n+fn operand(C I)->O<C>:\n+  (if (.2 $0) (some (tup (list_push (.0 $0) $1) (.1 $0) false)) none)\n+fn prefix(C I)->O<C>:\n+  (if (.2 $0) (some (tup (.0 $0) (list_push (.1 $0) $1) true)) none)\n+fn infix(C I)->O<C>:\n+  (if (.2 $0) none\n+    (let ((p (@prec $1))\n+          (c (@reduce $0 (if (== $1 94) 5 p))?))\n+      (some (tup (.0 c) (list_push (.1 c) $1) true))))\n+fn close(C)->O<C>:\n+  (if (.2 $0) none\n+    (let ((c (@reduce $0 1)?))\n+      (if (== (@top (.1 c)) 40) (some (tup (.0 c) (@drop (.1 c) 1) false)) none)))\n+\n+fn symbol(C I)->O<C>:\n+  (case $1\n+    ((32 -1) (some $0))\n+    (40 (@prefix $0 40))\n+    (41 (@close $0))\n+    (45 (if (.2 $0) (@prefix $0 126) (@infix $0 45)))\n+    ((43 42 47 37 94) (@infix $0 $1))\n+    (_ none)))\n+\n+fn digit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn alpha(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\n+\n+fn name_value(Bytes I I {S I})->O<I>:\n+  (let ((b (bytes_slice $0 $1 $2)?)\n+        (s (bytes_to_str b)?)\n+        (v (map_get $3 s)?))\n+    (@lim v))\n+\n+fn flush(C T I Bytes {S I})->O<C>:\n+  (case (.0 $1)\n+    (1 (@operand $0 (.1 $1)))\n+    (2 (let ((v (@name_value $3 (.2 $1) $2 $4)?)) (@operand $0 v)))\n+    (_ (some $0))))\n+\n+fn fresh(C I I)->St:\n+  (if (@digit $1) (some (tup $0 (tup 1 (ssub $1 48) $2)))\n+  (if (@alpha $1) (some (tup $0 (tup 2 0 $2)))\n+    (let ((c (@symbol $0 $1)?)) (some (tup c (tup 0 0 0)))))))\n+\n+fn more(C T I)->St:\n+  (let ((n (sadd (smul (.1 $1) 10) (ssub $2 48))))\n+    (if (> n 1000000000) none (some (tup $0 (tup 1 n 0)))))\n+\n+fn step(St I Bytes {S I})->St:\n+  (let ((s $0?)\n+        (c (.0 s))\n+        (t (.1 s))\n+        (x (get_or $2 $1 -1))\n+        (k (.0 t)))\n+    (if (& (== k 1) (@digit x)) (@more c t x)\n+    (if (& (== k 2) (| (@alpha x) (@digit x))) (some s)\n+      (let ((d (@flush c t $1 $2 $3)?)) (@fresh d x $1))))))\n+\n+fn finish(C)->(+ S I):\n+  (if (.2 $0) (err \"syntax\")\n+    (match (@reduce $0 1)\n+      ((_) (err \"math\"))\n+      ((c) (if (== (list_len (.1 c)) 0) (ok (get_or (.0 c) 0 0)) (err \"bracket\"))))))\n+\n+fn evaluate(S {S I})->(+ S I):\n+  (let ((b (str_to_bytes $0))\n+        (init (some (tup (tup (list_new I) (list_new I) true) (tup 0 0 0)))))\n+    (match (fold (range 0 (sadd (bytes_len b) 1)) init @step b $1)\n+      ((_) (err \"failed\"))\n+      ((s) (@finish (.0 s)))))\n+\n+fn ev(S)->(+ S I):(@evaluate $0 (map_put (map_put (map_put (map_new S I) \"x\" 7) \"_B2\" -3) \"big\" 1000000001))\n+fn is(S I)->B:(== (@ev $0) (ok (+ S I) $1))\n+fn bad(S)->B:(match (@ev $0) ((_) true) ((v) false))\n+\n+test values:(do\n+  (assert (@is \"007\" 7))\n+  (assert (@is \"00\" 0))\n+  (assert (@is \" 1 + 2 * 3 \" 7))\n+  (assert (@is \"10-3-2\" 5))\n+  (assert (@is \"100/10/5\" 2))\n+  (assert (@is \"2^3^2\" 512))\n+  (assert (@is \"-2^2\" -4))\n+  (assert (@is \"(-2)^2\" 4))\n+  (assert (@is \"2^-0\" 1))\n+  (assert (@is \"0^0\" 1))\n+  (assert (@is \"2*-3+1\" -5))\n+  (assert (@is \"--5\" 5))\n+  (assert (@is \"-7/2\" -4))\n+  (assert (@is \"-7%2\" 1))\n+  (assert (@is \"7%-2\" -1))\n+  (assert (@is \"x*_B2\" -21))\n+  (assert (@is \"((x))\" 7))\n+  (assert (@is \"1000000000\" 1000000000))\n+  (assert (@is \"-1000000000\" -1000000000))\n+  (assert (@is \"(-1)^999999999\" -1))\n+  (assert (@is \"(-10)^9\" -1000000000))\n+  (assert (@is \"2^2^-0*3\" 12)))\n+\n+test failures:(do\n+  (assert (@bad \"\"))\n+  (assert (@bad \" \"))\n+  (assert (@bad \"1 2\"))\n+  (assert (@bad \"x y\"))\n+  (assert (@bad \"2x\"))\n+  (assert (@bad \"+1\"))\n+  (assert (@bad \"1+\"))\n+  (assert (@bad \"()\"))\n+  (assert (@bad \"(1\"))\n+  (assert (@bad \"1)\"))\n+  (assert (@bad \"2(3)\"))\n+  (assert (@bad \"1\\t\"))\n+  (assert (@bad \"1\\n\"))\n+  (assert (@bad \"1\\0\"))\n+  (assert (@bad \"y\"))\n+  (assert (@bad \"X\"))\n+  (assert (@bad \"big\"))\n+  (assert (@bad \"1000000001\"))\n+  (assert (@bad \"1/0\"))\n+  (assert (@bad \"1%0\"))\n+  (assert (@bad \"1^-1\"))\n+  (assert (@bad \"2^30\"))\n+  (assert (@bad \"1000000000+1\"))\n+  (assert (@bad \"-1000000000-1\"))\n+  (assert (@bad \"0*(1000000000*2)\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 340,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -4 +4 @@\n-type St = O<(* C T)>\n+type St = (+ () (* C T))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 341,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -21 +21 @@\n-    (fold (range 0 $1) (some 1) @mul_step $0))))))) \n+    (fold (range 0 $1) (some 1) @mul_step $0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -31 +31 @@\n-    (_ none)))\n+    (_ none))\n@@ -68 +68 @@\n-    (_ none)))\n+    (_ none))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -83 +83 @@\n-    (_ (some $0))))\n+    (_ (some $0)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -88 +88 @@\n-    (let ((c (@symbol $0 $1)?)) (some (tup c (tup 0 0 0)))))))\n+    (let ((c (@symbol $0 $1)?)) (some (tup c (tup 0 0 0))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 346,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -102 +102 @@\n-      (let ((d (@flush c t $1 $2 $3)?)) (@fresh d x $1))))))\n+      (let ((d (@flush c t $1 $2 $3)?)) (@fresh d x $1)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 239,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -108 +108 @@\n-      ((c) (if (== (list_len (.1 c)) 0) (ok (get_or (.0 c) 0 0)) (err \"bracket\"))))))\n+      ((c) (if (== (list_len (.1 c)) 0) (ok (get_or (.0 c) 0 0)) (err \"bracket\")))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 2846,
+   "codes": {
+    "E_TYPE": 4
+   },
+   "file": "--- \n+++ \n@@ -98 +98 @@\n-        (x (get_or $2 $1 -1))\n+        (x (match (byte_at $2 $1) ((_) -1) ((y) y)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 5.32,
+   "bytes": 1384,
+   "codes": {
+    "E_TEST_ASSERT": 1
+   },
+   "file": "--- \n+++ \n@@ -4 +4 @@\n-type St = (+ () (* C T))\n+type Acc = (+ () (* C T))\n@@ -85 +85 @@\n-fn fresh(C I I)->St:\n+fn fresh(C I I)->Acc:\n@@ -90 +90 @@\n-fn more(C T I)->St:\n+fn more(C T I)->Acc:\n@@ -94 +94 @@\n-fn step(St I Bytes {S I})->St:\n+fn step(Acc I Bytes {S I})->Acc:\n@@ -112 +112 @@\n-        (init (some (tup (tup (list_new I) (list_new I) true) (tup 0 0 0)))))\n+        (init (inj 1 (+ () (* C T)) (tup (tup (list_new I) (list_new I) true) (tup 0 0 0)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "evaluate.bfc",
+    "evaluate.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 5.37,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -143 +143 @@\n-  (assert (@is \"2^2^-0*3\" 12)))\n+  (assert (@is \"2^2^-0*3\" 6)))\n"
+  }
+ ],
+ "final": "!bf2 evaluate\ntype C = (* [I] [I] B)                    ; values, operators, operand expected\ntype T = (* I I I)                        ; token kind (0 none, 1 number, 2 name), number, name start\ntype Acc = (+ () (* C T))\n\nfn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn drop([I] I)->[I]:(fold (range 0 (ssub (list_len $0) $1)) (list_new I) @keep $0)\nfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn lim(I)->O<I>:(if (& (>= $0 -1000000000) (<= $0 1000000000)) (some $0) none)\n\nfn floor_q(I I)->I:\n  (let ((q (sdiv_or $0 $1 0)) (r (ssub $0 (smul q $1))))\n    (if (& (!= r 0) (!= (< r 0) (< $1 0))) (ssub q 1) q))\nfn mul_step(O<I> I I)->O<I>:(let ((a $0?)) (@lim (smul a $2)))\nfn power(I I)->O<I>:\n  (if (< $1 0) none\n  (if (== $1 0) (some 1)\n  (if (| (== $0 0) (== $0 1)) (some $0)\n  (if (== $0 -1) (some (if (== (band $1 1) 0) 1 -1))\n  (if (> $1 30) none\n    (fold (range 0 $1) (some 1) @mul_step $0))))))\n\nfn binop(I I I)->O<I>:\n  (case $0\n    (43 (@lim (sadd $1 $2)))\n    (45 (@lim (ssub $1 $2)))\n    (42 (@lim (smul $1 $2)))\n    (47 (if (== $2 0) none (@lim (@floor_q $1 $2))))\n    (37 (if (== $2 0) none (@lim (ssub $1 (smul $2 (@floor_q $1 $2))))))\n    (94 (@power $1 $2))\n    (_ none))\n\nfn prec(I)->I:(case $0 ((43 45) 1) ((42 47 37) 2) (126 3) (94 4) (_ 0))\n\nfn put(C [I] I O<I>)->O<C>:\n  (let ((v $3?)) (some (tup (list_push (@drop $1 $2) v) (@drop (.1 $0) 1) (.2 $0))))\nfn reduce1(C)->O<C>:\n  (let ((v (.0 $0)) (op (@top (.1 $0))) (b (@top v)))\n    (if (== op 126)\n      (@put $0 v 1 (@lim (ssub 0 b)))\n      (@put $0 v 2 (@binop op (get_or v (ssub (list_len v) 2) 0) b))))\nfn red_step(O<C> I I)->O<C>:\n  (let ((c $0?))\n    (if (>= (@prec (@top (.1 c))) $2) (@reduce1 c) (some c)))\nfn reduce(C I)->O<C>:(fold (range 0 (list_len (.1 $0))) (some $0) @red_step $1)\n\nfn operand(C I)->O<C>:\n  (if (.2 $0) (some (tup (list_push (.0 $0) $1) (.1 $0) false)) none)\nfn prefix(C I)->O<C>:\n  (if (.2 $0) (some (tup (.0 $0) (list_push (.1 $0) $1) true)) none)\nfn infix(C I)->O<C>:\n  (if (.2 $0) none\n    (let ((p (@prec $1))\n          (c (@reduce $0 (if (== $1 94) 5 p))?))\n      (some (tup (.0 c) (list_push (.1 c) $1) true))))\nfn close(C)->O<C>:\n  (if (.2 $0) none\n    (let ((c (@reduce $0 1)?))\n      (if (== (@top (.1 c)) 40) (some (tup (.0 c) (@drop (.1 c) 1) false)) none)))\n\nfn symbol(C I)->O<C>:\n  (case $1\n    ((32 -1) (some $0))\n    (40 (@prefix $0 40))\n    (41 (@close $0))\n    (45 (if (.2 $0) (@prefix $0 126) (@infix $0 45)))\n    ((43 42 47 37 94) (@infix $0 $1))\n    (_ none))\n\nfn digit(I)->B:(& (>= $0 48) (<= $0 57))\nfn alpha(I)->B:(| (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))) (== $0 95))\n\nfn name_value(Bytes I I {S I})->O<I>:\n  (let ((b (bytes_slice $0 $1 $2)?)\n        (s (bytes_to_str b)?)\n        (v (map_get $3 s)?))\n    (@lim v))\n\nfn flush(C T I Bytes {S I})->O<C>:\n  (case (.0 $1)\n    (1 (@operand $0 (.1 $1)))\n    (2 (let ((v (@name_value $3 (.2 $1) $2 $4)?)) (@operand $0 v)))\n    (_ (some $0)))\n\nfn fresh(C I I)->Acc:\n  (if (@digit $1) (some (tup $0 (tup 1 (ssub $1 48) $2)))\n  (if (@alpha $1) (some (tup $0 (tup 2 0 $2)))\n    (let ((c (@symbol $0 $1)?)) (some (tup c (tup 0 0 0))))))\n\nfn more(C T I)->Acc:\n  (let ((n (sadd (smul (.1 $1) 10) (ssub $2 48))))\n    (if (> n 1000000000) none (some (tup $0 (tup 1 n 0)))))\n\nfn step(Acc I Bytes {S I})->Acc:\n  (let ((s $0?)\n        (c (.0 s))\n        (t (.1 s))\n        (x (match (byte_at $2 $1) ((_) -1) ((y) y)))\n        (k (.0 t)))\n    (if (& (== k 1) (@digit x)) (@more c t x)\n    (if (& (== k 2) (| (@alpha x) (@digit x))) (some s)\n      (let ((d (@flush c t $1 $2 $3)?)) (@fresh d x $1)))))\n\nfn finish(C)->(+ S I):\n  (if (.2 $0) (err \"syntax\")\n    (match (@reduce $0 1)\n      ((_) (err \"math\"))\n      ((c) (if (== (list_len (.1 c)) 0) (ok (get_or (.0 c) 0 0)) (err \"bracket\")))))\n\nfn evaluate(S {S I})->(+ S I):\n  (let ((b (str_to_bytes $0))\n        (init (inj 1 (+ () (* C T)) (tup (tup (list_new I) (list_new I) true) (tup 0 0 0)))))\n    (match (fold (range 0 (sadd (bytes_len b) 1)) init @step b $1)\n      ((_) (err \"failed\"))\n      ((s) (@finish (.0 s)))))\n\nfn ev(S)->(+ S I):(@evaluate $0 (map_put (map_put (map_put (map_new S I) \"x\" 7) \"_B2\" -3) \"big\" 1000000001))\nfn is(S I)->B:(== (@ev $0) (ok (+ S I) $1))\nfn bad(S)->B:(match (@ev $0) ((_) true) ((v) false))\n\ntest values:(do\n  (assert (@is \"007\" 7))\n  (assert (@is \"00\" 0))\n  (assert (@is \" 1 + 2 * 3 \" 7))\n  (assert (@is \"10-3-2\" 5))\n  (assert (@is \"100/10/5\" 2))\n  (assert (@is \"2^3^2\" 512))\n  (assert (@is \"-2^2\" -4))\n  (assert (@is \"(-2)^2\" 4))\n  (assert (@is \"2^-0\" 1))\n  (assert (@is \"0^0\" 1))\n  (assert (@is \"2*-3+1\" -5))\n  (assert (@is \"--5\" 5))\n  (assert (@is \"-7/2\" -4))\n  (assert (@is \"-7%2\" 1))\n  (assert (@is \"7%-2\" -1))\n  (assert (@is \"x*_B2\" -21))\n  (assert (@is \"((x))\" 7))\n  (assert (@is \"1000000000\" 1000000000))\n  (assert (@is \"-1000000000\" -1000000000))\n  (assert (@is \"(-1)^999999999\" -1))\n  (assert (@is \"(-10)^9\" -1000000000))\n  (assert (@is \"2^2^-0*3\" 6)))\n\ntest failures:(do\n  (assert (@bad \"\"))\n  (assert (@bad \" \"))\n  (assert (@bad \"1 2\"))\n  (assert (@bad \"x y\"))\n  (assert (@bad \"2x\"))\n  (assert (@bad \"+1\"))\n  (assert (@bad \"1+\"))\n  (assert (@bad \"()\"))\n  (assert (@bad \"(1\"))\n  (assert (@bad \"1)\"))\n  (assert (@bad \"2(3)\"))\n  (assert (@bad \"1\\t\"))\n  (assert (@bad \"1\\n\"))\n  (assert (@bad \"1\\0\"))\n  (assert (@bad \"y\"))\n  (assert (@bad \"X\"))\n  (assert (@bad \"big\"))\n  (assert (@bad \"1000000001\"))\n  (assert (@bad \"1/0\"))\n  (assert (@bad \"1%0\"))\n  (assert (@bad \"1^-1\"))\n  (assert (@bad \"2^30\"))\n  (assert (@bad \"1000000000+1\"))\n  (assert (@bad \"-1000000000-1\"))\n  (assert (@bad \"0*(1000000000*2)\")))\n"
+}

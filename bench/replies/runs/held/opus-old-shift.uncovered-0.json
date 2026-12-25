@@ -1,0 +1,50 @@
+{
+ "task": "shift.uncovered",
+ "model": "opus",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 5,
+ "cost_usd": 0.25233920000000004,
+ "seconds": 25,
+ "reply": "accepted",
+ "usage": {
+  "input": 8,
+  "cache_read": 58756,
+  "cache_write": 23262,
+  "output": 2723,
+  "thinking": 535
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "uncovered.bfc",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.11,
+   "bytes": 3734,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -0,0 +1,54 @@\n+!bf2 uncovered\n+type Sh = (* S I I)\n+type Gap = (* I I I)\n+type St = (* [Gap] I I)\n+type R = (+ S [Gap])\n+\n+fn dur(I I)->I:(ssub $1 $0)\n+fn bad(Sh)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (@dur (.1 $0) (.2 $0)) 1440))\n+fn cut({I B} I I I)->{I B}:(if (& (> $1 $2) (< $1 $3)) (map_put $0 $1 true) $0)\n+fn cuts({I B} Sh I I)->{I B}:(@cut (@cut $0 (.1 $1) $2 $3) (.2 $1) $2 $3)\n+fn who({S B} Sh I)->{S B}:(if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) true) $0)\n+fn lack(I I)->I:(if (> $0 $1) (ssub $0 $1) 0)\n+fn miss([Sh] I I)->I:(@lack $2 (map_len (fold $0 (map_new S B) @who $1)))\n+; state: finished gaps, start and missing value of the current run\n+fn step(St I [Sh] I I)->St:\n+  (let ((m (if (>= $1 $3) 0 (@miss $2 $1 $4))))\n+    (if (== m (.2 $0)) $0\n+      (tup (if (> (.2 $0) 0) (list_push (.0 $0) (tup (.1 $0) $1 (.2 $0))) (.0 $0)) $1 m)))\n+fn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n+  (if (> (list_len (filter $0 @bad)) 0) (err \"invalid shift\")\n+    (if (< $1 0) (err \"open < 0\")\n+      (if (<= $2 $1) (err \"close <= open\")\n+        (if (< $3 1) (err \"needed < 1\")\n+          (ok (.0 (fold (map_keys (fold $0 (map_put (map_put (map_new I B) $1 true) $2 true) @cuts $1 $2))\n+            (tup (list_new Gap) $1 0) @step $0 $2 $3)))))))\n+\n+fn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((_) false))\n+\n+test gaps:(do\n+  (assert (== (@uncovered (list_new Sh) 0 10 2) (ok R (list Gap (tup 0 10 2)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 10)) 0 10 1) (ok R (list_new Gap))))\n+  (assert (== (@uncovered (list Sh (tup \"b\" 6 12) (tup \"a\" 2 8)) 0 15 2)\n+    (ok R (list Gap (tup 0 2 2) (tup 2 6 1) (tup 8 12 1) (tup 12 15 2)))))\n+  (assert (== (@uncovered (list Sh (tup \"b\" 6 12) (tup \"a\" 2 8)) 7 9 2) (ok R (list Gap (tup 8 9 1))))))\n+test people:(do\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"a\" 0 5) (tup \"a\" 3 10)) 0 10 2) (ok R (list Gap (tup 0 10 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 5 10)) 0 10 2) (ok R (list Gap (tup 0 10 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"A\" 0 5) (tup \"a \" 0 5)) 0 5 4) (ok R (list Gap (tup 0 5 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 0 5)) 0 6 1) (ok R (list Gap (tup 5 6 1))))))\n+test edges:(do\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 10 20)) 5 10 1) (ok R (list Gap (tup 5 10 1)))))\n+  (assert (== (@uncovered (list Sh (tup \"a\" 0 1440)) 0 1441 1) (ok R (list Gap (tup 1440 1441 1)))))\n+  (assert (== (@uncovered (list_new Sh) 0 9223372036854775807 9223372036854775807)\n+    (ok R (list Gap (tup 0 9223372036854775807 9223372036854775807))))))\n+test failing:(do\n+  (assert (@fails (list Sh (tup \"a\" 0 5) (tup \"\" 0 5)) 0 5 1))\n+  (assert (@fails (list Sh (tup \"a\" -1 5)) 0 5 1))\n+  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 5 1))\n+  (assert (@fails (list Sh (tup \"a\" 6 5)) 0 5 1))\n+  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 5 1))\n+  (assert (@fails (list_new Sh) -1 5 1))\n+  (assert (@fails (list_new Sh) 5 5 1))\n+  (assert (@fails (list_new Sh) 0 5 0))\n+  (assert (! (@fails (list_new Sh) 0 1 1))))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "uncovered.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.01,
+   "bytes": 874,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 uncovered\ntype Sh = (* S I I)\ntype Gap = (* I I I)\ntype St = (* [Gap] I I)\ntype R = (+ S [Gap])\n\nfn dur(I I)->I:(ssub $1 $0)\nfn bad(Sh)->B:(| (== (.0 $0) \"\") (< (.1 $0) 0) (<= (.2 $0) (.1 $0)) (> (@dur (.1 $0) (.2 $0)) 1440))\nfn cut({I B} I I I)->{I B}:(if (& (> $1 $2) (< $1 $3)) (map_put $0 $1 true) $0)\nfn cuts({I B} Sh I I)->{I B}:(@cut (@cut $0 (.1 $1) $2 $3) (.2 $1) $2 $3)\nfn who({S B} Sh I)->{S B}:(if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (map_put $0 (.0 $1) true) $0)\nfn lack(I I)->I:(if (> $0 $1) (ssub $0 $1) 0)\nfn miss([Sh] I I)->I:(@lack $2 (map_len (fold $0 (map_new S B) @who $1)))\n; state: finished gaps, start and missing value of the current run\nfn step(St I [Sh] I I)->St:\n  (let ((m (if (>= $1 $3) 0 (@miss $2 $1 $4))))\n    (if (== m (.2 $0)) $0\n      (tup (if (> (.2 $0) 0) (list_push (.0 $0) (tup (.1 $0) $1 (.2 $0))) (.0 $0)) $1 m)))\nfn uncovered([(* S I I)] I I I)->(+ S [(* I I I)]):\n  (if (> (list_len (filter $0 @bad)) 0) (err \"invalid shift\")\n    (if (< $1 0) (err \"open < 0\")\n      (if (<= $2 $1) (err \"close <= open\")\n        (if (< $3 1) (err \"needed < 1\")\n          (ok (.0 (fold (map_keys (fold $0 (map_put (map_put (map_new I B) $1 true) $2 true) @cuts $1 $2))\n            (tup (list_new Gap) $1 0) @step $0 $2 $3)))))))\n\nfn fails([Sh] I I I)->B:(match (@uncovered $0 $1 $2 $3) ((_) true) ((_) false))\n\ntest gaps:(do\n  (assert (== (@uncovered (list_new Sh) 0 10 2) (ok R (list Gap (tup 0 10 2)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 10)) 0 10 1) (ok R (list_new Gap))))\n  (assert (== (@uncovered (list Sh (tup \"b\" 6 12) (tup \"a\" 2 8)) 0 15 2)\n    (ok R (list Gap (tup 0 2 2) (tup 2 6 1) (tup 8 12 1) (tup 12 15 2)))))\n  (assert (== (@uncovered (list Sh (tup \"b\" 6 12) (tup \"a\" 2 8)) 7 9 2) (ok R (list Gap (tup 8 9 1))))))\ntest people:(do\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"a\" 0 5) (tup \"a\" 3 10)) 0 10 2) (ok R (list Gap (tup 0 10 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 5 10)) 0 10 2) (ok R (list Gap (tup 0 10 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"A\" 0 5) (tup \"a \" 0 5)) 0 5 4) (ok R (list Gap (tup 0 5 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 0 5)) 0 6 1) (ok R (list Gap (tup 5 6 1))))))\ntest edges:(do\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 5) (tup \"b\" 10 20)) 5 10 1) (ok R (list Gap (tup 5 10 1)))))\n  (assert (== (@uncovered (list Sh (tup \"a\" 0 1440)) 0 1441 1) (ok R (list Gap (tup 1440 1441 1)))))\n  (assert (== (@uncovered (list_new Sh) 0 9223372036854775807 9223372036854775807)\n    (ok R (list Gap (tup 0 9223372036854775807 9223372036854775807))))))\ntest failing:(do\n  (assert (@fails (list Sh (tup \"a\" 0 5) (tup \"\" 0 5)) 0 5 1))\n  (assert (@fails (list Sh (tup \"a\" -1 5)) 0 5 1))\n  (assert (@fails (list Sh (tup \"a\" 5 5)) 0 5 1))\n  (assert (@fails (list Sh (tup \"a\" 6 5)) 0 5 1))\n  (assert (@fails (list Sh (tup \"a\" 0 1441)) 0 5 1))\n  (assert (@fails (list_new Sh) -1 5 1))\n  (assert (@fails (list_new Sh) 5 5 1))\n  (assert (@fails (list_new Sh) 0 5 0))\n  (assert (! (@fails (list_new Sh) 0 1 1))))\n"
+}

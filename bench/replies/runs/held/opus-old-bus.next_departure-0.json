@@ -1,0 +1,76 @@
+{
+ "task": "bus.next_departure",
+ "model": "opus",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "service_error": false,
+ "turns": 6,
+ "cost_usd": 0.3468396,
+ "seconds": 44,
+ "reply": "accepted",
+ "usage": {
+  "input": 10,
+  "cache_read": 90658,
+  "cache_write": 28771,
+  "output": 4925,
+  "thinking": 1039
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.04,
+   "bytes": 245,
+   "codes": {
+    "E_DUPLICATE": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,102 @@\n+!bf2 next_departure\n+type Hit = (+ () (* S S I))\n+type Res = (+ S Hit)\n+type Line = (* [S] [I] [S])\n+\n+fn plus(I I)->I:(sadd $0 $1)\n+; a non-digit counts as 1000, which puts the number out of any range\n+fn dig(Bytes I)->I:(match (byte_at $0 $1) ((_) 1000) ((c) (if (& (>= c 48) (<= c 57)) (ssub c 48) 1000)))\n+fn two(Bytes I I)->I:(sadd (smul 10 (@dig $0 $1)) (@dig $0 $2))\n+fn hm(I I)->I:(if (& (<= $0 23) (<= $1 59)) (sadd (smul 60 $0) $1) -1)\n+; minutes, or -1 if malformed\n+fn parse(S)->I:\n+  (let ((b (str_to_bytes $0)))\n+    (if (& (== (bytes_len b) 5) (== (get_or (list O<I> (byte_at b 2)) 0 (none O<I>)) (some O<I> 58)))\n+      (@hm (@two b 0 1) (@two b 3 4)) -1))\n+fn pad(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\n+fn fmt(I)->S:(str_concat (@pad (sdiv_or $0 60 0)) (str_concat \":\" (@pad (smod_or $0 60 0))))\n+\n+fn put({S I} S)->{S I}:(map_put $0 $1 0)\n+fn stops_ok([S])->B:\n+  (let ((m (fold $0 (map_new S I) @put)))\n+    (& (>= (list_len $0) 2) (== (map_len m) (list_len $0)) (== (map_get m \"\") (none O<I>))))\n+fn low(I)->B:(< $0 1)\n+fn legs_ok([I] I)->B:(& (== (sadd (list_len $0) 1) $1) (== (list_len (filter $0 @low)) 0))\n+; the previous start, or -2 after a failure\n+fn rise(I S)->I:(let ((t (@parse $1))) (if (& (!= $0 -2) (> t $0)) t -2))\n+fn known(S {S I})->B:(>= (get_or $1 $0 -2) -1)\n+; starts are distinct, so every key is a start with a good delay iff the counts agree\n+fn delays_ok([S] {S I})->B:(== (list_len (filter $0 @known $1)) (map_len $1))\n+fn valid(Line {S I})->B:\n+  (& (@stops_ok (.0 $0)) (@legs_ok (.1 $0) (list_len (.0 $0)))\n+     (!= (fold (.2 $0) -1 @rise) -2) (@delays_ok (.2 $0) $1))\n+\n+fn find_step(I I [S] S)->I:(if (== (list_get $2 $1) (some O<S> $3)) $1 $0)\n+fn find([S] S)->I:(fold (range 0 (list_len $0)) -1 @find_step $0 $1)\n+fn leg(I [I])->I:(get_or $1 $0 0)\n+fn offset([I] I)->I:(fold (map (range 0 $1) @leg $0) 0 @plus)\n+fn late(I I)->I:(let ((x (ssub $0 $1))) (if (> x 0) x 0))\n+fn actual(S I I I)->I:(sadd (sadd (@parse $0) $1) (@late $2 $3))\n+; best so far (time -1: none), start, delays, offset, stop index, earliest time\n+fn best((* S I) S {S I} I I I)->(* S I):\n+  (let ((d (get_or $2 $1 0)) (a (@actual $1 $3 d $4)) (b (.1 $0)))\n+    (if (& (!= d -1) (>= a $5) (| (== b -1) (< a b))) (tup $1 a) $0))\n+fn result((* S I) I)->Hit:\n+  (if (== (.1 $0) -1) none (some (tup (.0 $0) (@fmt (.1 $0)) (ssub (.1 $0) $1))))\n+fn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n+  (let ((t (@parse $3)) (i (@find (.0 $0) $2)))\n+    (if (! (@valid $0 $1)) (err \"invalid line or delays\")\n+      (if (== t -1) (err \"malformed time\")\n+        (if (== i -1) (err \"unknown stop\")\n+          (if (== (sadd i 1) (list_len (.0 $0))) (err \"last stop\")\n+            (ok (@result (fold (.2 $0) (tup \"\" -1) @best $1 (@offset (.1 $0) i) i t) t)))))))\n+\n+fn ln()->Line:(tup (list S \"A\" \"B\" \"C\") (list I 10 5) (list S \"08:00\" \"08:10\" \"23:58\"))\n+fn no()->{S I}:(map_new S I)\n+fn dl(S I)->{S I}:(map_put (map_new S I) $0 $1)\n+fn hit(S S I)->Res:(ok (some Hit (tup $0 $1 $2)))\n+fn bad(Res)->B:(match $0 ((_) true) ((_) false))\n+fn try_line([S] [I] [S])->B:(@bad (@next_departure (tup $0 $1 $2) (@no) \"A\" \"08:00\"))\n+fn try_time(S)->B:(@bad (@next_departure (@ln) (@no) \"A\" $0))\n+fn try_start(S)->B:(@try_line (list S \"A\" \"B\") (list I 1) (list S $0))\n+\n+test normal:(do\n+  (assert (== (@next_departure (@ln) (@no) \"A\" \"08:00\") (@hit \"08:00\" \"08:00\" 0)))\n+  (assert (== (@next_departure (@ln) (@no) \"A\" \"08:01\") (@hit \"08:10\" \"08:10\" 9)))\n+  (assert (== (@next_departure (@ln) (@no) \"B\" \"08:05\") (@hit \"08:00\" \"08:10\" 5)))\n+  (assert (== (@next_departure (@ln) (@no) \"B\" \"23:59\") (@hit \"23:58\" \"24:08\" 9)))\n+  (assert (== (@next_departure (@ln) (@no) \"A\" \"23:59\") (ok Res (none Hit))))\n+  (assert (== (@next_departure (tup (list S \"A\" \"B\") (list I 1) (list_new S)) (@no) \"A\" \"00:00\") (ok Res (none Hit)))))\n+test late:(do\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" 10) \"A\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" 11) \"A\" \"08:00\") (@hit \"08:10\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" 11) \"B\" \"08:00\") (@hit \"08:00\" \"08:20\" 20)))\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" 1) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" 0) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n+  (assert (== (@next_departure (@ln) (@dl \"08:00\" -1) \"A\" \"07:00\") (@hit \"08:10\" \"08:10\" 70)))\n+  (assert (== (@next_departure (@ln) (@dl \"23:58\" 4600) \"A\" \"23:59\") (@hit \"23:58\" \"100:38\" 4599))))\n+test bad_args:(do\n+  (assert (@bad (@next_departure (@ln) (@no) \"C\" \"08:00\")))\n+  (assert (@bad (@next_departure (@ln) (@no) \"X\" \"08:00\")))\n+  (assert (@bad (@next_departure (@ln) (@no) \"\" \"08:00\")))\n+  (assert (@bad (@next_departure (@ln) (@dl \"08:01\" 0) \"A\" \"08:00\")))\n+  (assert (@bad (@next_departure (@ln) (@dl \"08:01\" -2) \"A\" \"08:00\")))\n+  (assert (@bad (@next_departure (@ln) (@dl \"08:00\" -2) \"A\" \"08:00\"))))\n+test bad_times:(do\n+  (assert (! (@try_time \"00:00\"))) (assert (! (@try_time \"23:59\")))\n+  (assert (@try_time \"24:00\")) (assert (@try_time \"08:60\")) (assert (@try_time \"8:00\"))\n+  (assert (@try_time \"\")) (assert (@try_time \"08-00\")) (assert (@try_time \"0a:00\"))\n+  (assert (@try_time \"/8:00\")) (assert (@try_time \"0::00\")) (assert (@try_time \"08:0 \"))\n+  (assert (@try_time \"08:000\")) (assert (@try_time \"-1:00\")) (assert (@try_time \"08:é\")))\n+test bad_lines:(do\n+  (assert (! (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:00\"))))\n+  (assert (@try_line (list S \"A\") (list_new I) (list S \"08:00\")))\n+  (assert (@try_line (list_new S) (list_new I) (list_new S)))\n+  (assert (@try_line (list S \"A\" \"\") (list I 1) (list S \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\" \"A\") (list I 1 1) (list S \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\") (list I 1 1) (list S \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\") (list_new I) (list S \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\") (list I 0) (list S \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:00\" \"08:00\")))\n+  (assert (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:10\" \"08:00\" \"08:20\")))\n+  (assert (@try_start \"24:00\")) (assert (@try_start \"x\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "next_departure.bfc",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.69,
+   "bytes": 9994,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -70 +70 @@\n-test late:(do\n+test delayed:(do\n"
+  },
+  {
+   "argv": [
+    "faults",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.6,
+   "bytes": 17261,
+   "codes": {}
+  },
+  {
+   "argv": [
+    "run",
+    "next_departure.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.02,
+   "bytes": 1052,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 next_departure\ntype Hit = (+ () (* S S I))\ntype Res = (+ S Hit)\ntype Line = (* [S] [I] [S])\n\nfn plus(I I)->I:(sadd $0 $1)\n; a non-digit counts as 1000, which puts the number out of any range\nfn dig(Bytes I)->I:(match (byte_at $0 $1) ((_) 1000) ((c) (if (& (>= c 48) (<= c 57)) (ssub c 48) 1000)))\nfn two(Bytes I I)->I:(sadd (smul 10 (@dig $0 $1)) (@dig $0 $2))\nfn hm(I I)->I:(if (& (<= $0 23) (<= $1 59)) (sadd (smul 60 $0) $1) -1)\n; minutes, or -1 if malformed\nfn parse(S)->I:\n  (let ((b (str_to_bytes $0)))\n    (if (& (== (bytes_len b) 5) (== (get_or (list O<I> (byte_at b 2)) 0 (none O<I>)) (some O<I> 58)))\n      (@hm (@two b 0 1) (@two b 3 4)) -1))\nfn pad(I)->S:(if (< $0 10) (str_concat \"0\" (i64_to_str $0)) (i64_to_str $0))\nfn fmt(I)->S:(str_concat (@pad (sdiv_or $0 60 0)) (str_concat \":\" (@pad (smod_or $0 60 0))))\n\nfn put({S I} S)->{S I}:(map_put $0 $1 0)\nfn stops_ok([S])->B:\n  (let ((m (fold $0 (map_new S I) @put)))\n    (& (>= (list_len $0) 2) (== (map_len m) (list_len $0)) (== (map_get m \"\") (none O<I>))))\nfn low(I)->B:(< $0 1)\nfn legs_ok([I] I)->B:(& (== (sadd (list_len $0) 1) $1) (== (list_len (filter $0 @low)) 0))\n; the previous start, or -2 after a failure\nfn rise(I S)->I:(let ((t (@parse $1))) (if (& (!= $0 -2) (> t $0)) t -2))\nfn known(S {S I})->B:(>= (get_or $1 $0 -2) -1)\n; starts are distinct, so every key is a start with a good delay iff the counts agree\nfn delays_ok([S] {S I})->B:(== (list_len (filter $0 @known $1)) (map_len $1))\nfn valid(Line {S I})->B:\n  (& (@stops_ok (.0 $0)) (@legs_ok (.1 $0) (list_len (.0 $0)))\n     (!= (fold (.2 $0) -1 @rise) -2) (@delays_ok (.2 $0) $1))\n\nfn find_step(I I [S] S)->I:(if (== (list_get $2 $1) (some O<S> $3)) $1 $0)\nfn find([S] S)->I:(fold (range 0 (list_len $0)) -1 @find_step $0 $1)\nfn leg(I [I])->I:(get_or $1 $0 0)\nfn offset([I] I)->I:(fold (map (range 0 $1) @leg $0) 0 @plus)\nfn late(I I)->I:(let ((x (ssub $0 $1))) (if (> x 0) x 0))\nfn actual(S I I I)->I:(sadd (sadd (@parse $0) $1) (@late $2 $3))\n; best so far (time -1: none), start, delays, offset, stop index, earliest time\nfn best((* S I) S {S I} I I I)->(* S I):\n  (let ((d (get_or $2 $1 0)) (a (@actual $1 $3 d $4)) (b (.1 $0)))\n    (if (& (!= d -1) (>= a $5) (| (== b -1) (< a b))) (tup $1 a) $0))\nfn result((* S I) I)->Hit:\n  (if (== (.1 $0) -1) none (some (tup (.0 $0) (@fmt (.1 $0)) (ssub (.1 $0) $1))))\nfn next_departure((* [S] [I] [S]) {S I} S S)->(+ S (+ () (* S S I))):\n  (let ((t (@parse $3)) (i (@find (.0 $0) $2)))\n    (if (! (@valid $0 $1)) (err \"invalid line or delays\")\n      (if (== t -1) (err \"malformed time\")\n        (if (== i -1) (err \"unknown stop\")\n          (if (== (sadd i 1) (list_len (.0 $0))) (err \"last stop\")\n            (ok (@result (fold (.2 $0) (tup \"\" -1) @best $1 (@offset (.1 $0) i) i t) t)))))))\n\nfn ln()->Line:(tup (list S \"A\" \"B\" \"C\") (list I 10 5) (list S \"08:00\" \"08:10\" \"23:58\"))\nfn no()->{S I}:(map_new S I)\nfn dl(S I)->{S I}:(map_put (map_new S I) $0 $1)\nfn hit(S S I)->Res:(ok (some Hit (tup $0 $1 $2)))\nfn bad(Res)->B:(match $0 ((_) true) ((_) false))\nfn try_line([S] [I] [S])->B:(@bad (@next_departure (tup $0 $1 $2) (@no) \"A\" \"08:00\"))\nfn try_time(S)->B:(@bad (@next_departure (@ln) (@no) \"A\" $0))\nfn try_start(S)->B:(@try_line (list S \"A\" \"B\") (list I 1) (list S $0))\n\ntest normal:(do\n  (assert (== (@next_departure (@ln) (@no) \"A\" \"08:00\") (@hit \"08:00\" \"08:00\" 0)))\n  (assert (== (@next_departure (@ln) (@no) \"A\" \"08:01\") (@hit \"08:10\" \"08:10\" 9)))\n  (assert (== (@next_departure (@ln) (@no) \"B\" \"08:05\") (@hit \"08:00\" \"08:10\" 5)))\n  (assert (== (@next_departure (@ln) (@no) \"B\" \"23:59\") (@hit \"23:58\" \"24:08\" 9)))\n  (assert (== (@next_departure (@ln) (@no) \"A\" \"23:59\") (ok Res (none Hit))))\n  (assert (== (@next_departure (tup (list S \"A\" \"B\") (list I 1) (list_new S)) (@no) \"A\" \"00:00\") (ok Res (none Hit)))))\ntest delayed:(do\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" 10) \"A\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" 11) \"A\" \"08:00\") (@hit \"08:10\" \"08:10\" 10)))\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" 11) \"B\" \"08:00\") (@hit \"08:00\" \"08:20\" 20)))\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" 1) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" 0) \"B\" \"08:00\") (@hit \"08:00\" \"08:10\" 10)))\n  (assert (== (@next_departure (@ln) (@dl \"08:00\" -1) \"A\" \"07:00\") (@hit \"08:10\" \"08:10\" 70)))\n  (assert (== (@next_departure (@ln) (@dl \"23:58\" 4600) \"A\" \"23:59\") (@hit \"23:58\" \"100:38\" 4599))))\ntest bad_args:(do\n  (assert (@bad (@next_departure (@ln) (@no) \"C\" \"08:00\")))\n  (assert (@bad (@next_departure (@ln) (@no) \"X\" \"08:00\")))\n  (assert (@bad (@next_departure (@ln) (@no) \"\" \"08:00\")))\n  (assert (@bad (@next_departure (@ln) (@dl \"08:01\" 0) \"A\" \"08:00\")))\n  (assert (@bad (@next_departure (@ln) (@dl \"08:01\" -2) \"A\" \"08:00\")))\n  (assert (@bad (@next_departure (@ln) (@dl \"08:00\" -2) \"A\" \"08:00\"))))\ntest bad_times:(do\n  (assert (! (@try_time \"00:00\"))) (assert (! (@try_time \"23:59\")))\n  (assert (@try_time \"24:00\")) (assert (@try_time \"08:60\")) (assert (@try_time \"8:00\"))\n  (assert (@try_time \"\")) (assert (@try_time \"08-00\")) (assert (@try_time \"0a:00\"))\n  (assert (@try_time \"/8:00\")) (assert (@try_time \"0::00\")) (assert (@try_time \"08:0 \"))\n  (assert (@try_time \"08:000\")) (assert (@try_time \"-1:00\")) (assert (@try_time \"08:é\")))\ntest bad_lines:(do\n  (assert (! (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:00\"))))\n  (assert (@try_line (list S \"A\") (list_new I) (list S \"08:00\")))\n  (assert (@try_line (list_new S) (list_new I) (list_new S)))\n  (assert (@try_line (list S \"A\" \"\") (list I 1) (list S \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\" \"A\") (list I 1 1) (list S \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\") (list I 1 1) (list S \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\") (list_new I) (list S \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\") (list I 0) (list S \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:00\" \"08:00\")))\n  (assert (@try_line (list S \"A\" \"B\") (list I 1) (list S \"08:10\" \"08:00\" \"08:20\")))\n  (assert (@try_start \"24:00\")) (assert (@try_start \"x\")))\n"
+}
