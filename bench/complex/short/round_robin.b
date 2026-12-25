@@ -4,7 +4,7 @@ rec TeamRow team played won drawn lost goals_for goals_against goal_difference p
 
 validate_teams(teams)
   need len(teams) > 1 "a tournament needs at least two teams"
-  need unique(teams) "team names must be unique"
+  need distinct(teams) "team names must be unique"
   need all(teams it != "") "team names cannot be empty"
 
 schedule(teams)

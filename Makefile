@@ -266,7 +266,7 @@ $(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test 
 
 # The compiler for the short form (bench/complex/RESULTS-short.md), built by the guest like the programs above.
 SHORT := target/short
-.PHONY: short short-check
+.PHONY: short short-check short-run
 short: $(SHORT)/short
 $(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: toolchain/%.bfc $(OUT)/rebuilt.bf
 	mkdir -p $(SHORT)
@@ -277,6 +277,9 @@ $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,,$<)
 short-check: $(SHORT)/short $(SHORT)/short_lib.bf
 	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
+# Compile one program in the short form and print what its `show` lines ask for: make short-run FILE=shop.b
+short-run: $(SHORT)/short $(SHORT)/short_lib.bf
+	@BAIFAI=$(BAIFAI) SHORT=$(SHORT)/short SHORT_LIB=toolchain/short_lib.bfc NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf python3 -B bench/complex/short/b.py "$(FILE)"
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)

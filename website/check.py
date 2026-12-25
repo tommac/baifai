@@ -523,7 +523,9 @@ def check():
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:
         ET.parse(p)
-    pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text()))
+    guide = json.loads((OUT/"search-guide.json").read_text())
+    assert len(guide) > 10 and all(row[1].startswith("/docs/guide/") for row in guide), "the site's search must find the language guide"
+    pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text())+guide)
     for p,doc in pages.items():
         for link in doc.links:
             if link == "mailto:"+EMAIL:

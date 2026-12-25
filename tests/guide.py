@@ -226,6 +226,9 @@ def live():
         problems.append("https://baifai.dev/docs/guide.txt differs from the committed docs/GUIDE.md")
     if "/docs/guide.txt" not in fetch("/llms.txt"):
         problems.append("https://baifai.dev/llms.txt does not link the guide")
+    titles = {row[0] for row in json.loads(fetch("/search-guide.json"))}
+    if missing := [t for t in re.findall(r"^## (.*)$", wanted, re.M) if t not in titles]:
+        problems.append(f"the search on baifai.dev does not know these sections of the guide: {missing}")
     if problems:
         raise SystemExit("\n".join(problems) + "\nPublish it: website/README.md, \"The language guide\"")
     print("https://baifai.dev/docs/guide.txt is the committed guide, and llms.txt links it")

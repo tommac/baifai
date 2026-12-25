@@ -115,7 +115,7 @@ async function openSearch() {
   dialog.showModal();
   query.focus();
   try {
-    if (!entries) entries = await (await fetch('/search.json')).json();
+    if (!entries) entries = (await Promise.all(['/search.json', '/search-guide.json'].map(async url => (await fetch(url)).json()))).flat();
     showMatches();
   } catch {
     matches.textContent = 'Search unavailable. Open the documentation from the main menu.';

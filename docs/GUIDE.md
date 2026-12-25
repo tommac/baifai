@@ -730,6 +730,8 @@ test summed:(assert (== (@sum_to 4) 10))
 
 [The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, `call_scc`, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
 
+**Short form (experimental).** A `.b` file starts with `!b` and reads like Python without commas, `def`, `return` and types: the calls in its `show` lines give the types, and a failure reaches the caller by itself. [One page](https://baifai.dev/docs/short/) teaches all of it. Its programs are tested, not proven, so use `.bfc` where a proof counts. Nine programs take 19% fewer tokens than Python written just as tightly. For one small new program an agent still spends about a third more than with Python, because it has to read that page first. The compiler for it isn't in the download: in a checkout on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program and prints what `show` asks for.
+
 ## More
 
 - [Language reference](https://baifai.dev/docs/language/): exact semantics, effects, proof coverage and packed records.

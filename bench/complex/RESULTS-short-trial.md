@@ -41,6 +41,14 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 | s6-E2 | | Opus | short | 6 of 6 | 2.2 | 1,846 | 18,734 |
 | s6-F2 | the guide's example only prints, and shows a chain of list functions; `range` and `enumerate` as in Python | Sonnet | short | 6 of 6 | 2.8 | 1,288 | 33,683 |
 | s6-F2 | | Opus | short | 6 of 6 | 2.2 | 1,626 | 18,621 |
+| s6-G1 | the same guide once more | Sonnet | short | 6 of 6 | 2.2 | 1,432 | 25,940 |
+| s6-G1 | | Opus | short | 6 of 6 | 2.3 | 1,653 | 20,019 |
+| s6-H2 | patterns, formats, `break`, 84 names of Python; a guide of 1,455 visible tokens that says "as in Python" | Sonnet | short | 6 of 6 | 3.2 | 1,405 | 37,752 |
+| s6-H2 | | Opus | short | 6 of 6 | 3.2 | 1,733 | 27,075 |
+| s6-H3 | comprehensions, `{x}`, `key=`, `True`; a guide of 1,160 visible tokens whose example ends in one `show` | Sonnet | short | 6 of 6 | 2.3 | 1,393 | 26,911 |
+| s6-H3 | | Opus | short | 6 of 6 | 2.0 | 1,664 | 16,382 |
+| s6-H4 | the same tools, a guide of 777 visible tokens | Sonnet | short | 6 of 6 | 4.2 | 1,816 | 46,664 |
+| s6-H4 | stopped after three runs | Opus | short | 3 of 3 | 3.0 | 1,795 | 23,214 |
 
 `python-now` is `python-tip` with the same new sentence. `python-one` is Python with the advice of s6-E2. The F2 row has no Python runs of its own; it is compared with those of s6-E2, because the advice is the same.
 
@@ -56,9 +64,17 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 
 The sheet for the short form includes the whole guide. So reading breaks even at about nine programs, 7,000 visible tokens of Python; a longer project should be cheaper, which isn't measured yet. The form needs more thinking: 398 tokens against 321 with Opus, 714 against 501 with Sonnet.
 
+## What H2 to H4 showed
+
+- **Saying "as in Python" has to be true.** H2 said it first, and 10 of 12 runs needed a repair: `True`, `seen = {board}`, `[c for c in b if ..]`, `for (k v) in titles`. All of these are Python, and all were refused. The form takes them now, with Python's meaning. Of 84 stored first attempts 12 no longer compiled or never had for such reasons; 4 of these are left.
+- **H3 needed one repair in Sonnet's six runs and one more turn in another, and none in Opus's.** Every Opus program was right at once, for the first time.
+- **Total tokens are 33% (Opus) and 39% (Sonnet) above Python's**, against 51% to 63% and 34% to 74% before, because the guide is a fifth shorter and is read fewer times. Compared with the Python runs of s6-E2.
+- **Output did not fall:** 1,664 and 1,393 against 1,160 and 1,026, or +43% and +36%. Opus writes 268 visible tokens of checks where its Python runs write about 130, although the example has a single `show`.
+- **777 tokens of guide are too few again**, as in s4-brief-guide: Sonnet needed 4.2 turns.
+
 ## What s5 and s6 showed
 
-- **The gap in output is +40% (Opus) and +25% (Sonnet), and it isn't closed.** With guide E2 it was +58% and +32%. Compared with s4 the picture is mixed: Opus was at +28% there, because Python gained more from the new advice (1,584 to 1,160) than the short form did (2,044 to 1,626).
+- **The gap in output is about +41% (Opus) and +33% (Sonnet), and it isn't closed.** That is the mean of F2 and G1, two trials of one guide: 1,640 and 1,360 against 1,160 and 1,026. F2 alone gave +40% and +25%, which was a lucky number for Sonnet. With guide E2 it was +58% and +32%. Compared with s4 the picture is mixed: Opus was at +28% there, because Python gained more from the new advice (1,584 to 1,160) than the short form did (2,044 to 1,626).
 - **For the first time a model writes shorter programs in the short form than in Python:** 566 visible tokens against 580 with Opus. Sonnet still writes 646 against 543.
 - **Agents copy the example, not the advice.** With an example that ends in six `?` tests Opus wrote 390 to 565 tokens of tests, although the guide asked for one short check. With an example that only prints it wrote 173 to 400. Python's checks take 96 to 138.
 - **What is left:** with Opus about 270 tokens of thinking and 150 visible tokens of checks, which together are the whole gap. With Sonnet programs that are 100 visible tokens longer, 85 tokens of thinking, and three small repairs in six runs: `due+1..n` without blanks, `f(s) =` above its body. The compiler takes both now.

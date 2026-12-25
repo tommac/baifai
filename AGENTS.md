@@ -14,7 +14,7 @@ The [charter](docs/CHARTER.md) has the reasons.
 
 ## Rules
 
-- Before you read or write BAIFAI (`.bfc`, `.bfp`), read the [language guide](docs/GUIDE.md). When you change syntax, an operator, a limit, a diagnostic or a command, change the guide in the same commit. `make guide` compiles its programs and is part of `make rebuild`. After a change reaches `main`, [publish it](website/README.md#the-language-guide).
+- Before you read or write BAIFAI (`.bfc`, `.bfp`), read the [language guide](docs/GUIDE.md). For the short form (`.b`), read [its page](docs/SHORT.md). When you change syntax, an operator, a limit, a diagnostic or a command, change the guide in the same commit. `make guide` compiles its programs and is part of `make rebuild`. After a change reaches `main`, [publish it](website/README.md#the-language-guide).
 - Follow the [charter](docs/CHARTER.md) when goals conflict. A false proof comes before every other task.
 - Write new code in BAIFAI: programs, tools, generators, checkers, servers and front ends. Use another language only as a test harness, and add no other language to this repository otherwise. Where BAIFAI cannot yet do something, record a proposal in the evolution ledger instead of writing it in another language. Work in another language, such as reference programs to compare against, goes in a folder of its own outside this repository.
 - Compile and rebuild BAIFAI with BAIFAI. Use the guest compiler for deliverables, Pi images, tests and benchmark submissions. Keep the native host for bootstrap, compact lowering, independent cross-checks, proof and execution. Fail if the guest build fails. Never substitute host output.
