@@ -46,6 +46,7 @@ run {bf} --trace --no-cache
 bindgen {bf} --out {o}/bind --no-cache
 sync --population evolution/population.json --state-dir {o} --seed 3
 evolve status
+evolve status --state-dir {o} --population nosuch.json
 evolve verify-manifest
 evolve quarantine
 evolve cluster --population evolution/population.json --receipts evolution/epochs/epoch-002/receipts --min-identities 3
@@ -226,8 +227,20 @@ def session(rust, free, limit):
     return bad
 
 
+def shape(reply):
+    """a reply of `serve` without the text of its messages: its members in their order and all other values"""
+    def bare(x, key=""):
+        if isinstance(x, dict):
+            return {k: bare(v, k) for k, v in x.items()}
+        return [bare(v) for v in x] if isinstance(x, list) else "" if key in ("message", "error") and isinstance(x, str) else x
+    try:
+        return json.dumps(bare(json.loads(reply)))
+    except ValueError:
+        return reply
+
+
 def daemon(rust, free, limit):
-    """the answers of `serve` to the same requests, one by one; the words of a refusal by the parser and the steps are left out"""
+    """the answers of `serve` to the same requests, one by one, without the steps. `words` is a difference in the text of a message and nowhere else"""
     bad = total = 0
     for name, lines in zero_cases.requests(rust, ROOT).items():
         got = []
@@ -244,9 +257,9 @@ def daemon(rust, free, limit):
         for i, (x, y) in enumerate(zip(r[1], f[1])):
             total += 1
             if x != y:
-                codes = [re.findall(rb'"(?:code|ok|eligible|rejected|valid)":[^,}]*', z) for z in (x, y)]
-                bad += codes[0] != codes[1]
-                print(f"{'words' if codes[0] == codes[1] else 'DIFFERENT':10} serve {name} {(lines.splitlines()[i])[:150]}", flush=True)
+                alike = shape(x) == shape(y)
+                bad += not alike
+                print(f"{'words' if alike else 'DIFFERENT':10} serve {name} {(lines.splitlines()[i])[:150]}", flush=True)
     return bad, total
 
 
@@ -440,7 +453,7 @@ def wide(rust, free, guest, limit):
 def refused(rust, free, limit, only=""):
     """both programs refuse what is too large and calls of functions that are not there, and nothing else, in the same words"""
     found = total = 0
-    for name, (file, contents, commands, *more) in {**zero_cases.names(), **zero_cases.sizes(ROOT)}.items():
+    for name, (file, contents, commands, *more) in {**zero_cases.names(), **zero_cases.malformed_modules(), **zero_cases.sizes(ROOT)}.items():
         if only not in name:
             continue
         with tempfile.TemporaryDirectory(prefix="zero-") as t:
@@ -455,6 +468,8 @@ def refused(rust, free, limit, only=""):
                     continue
                 r, f = (run([program, *argv], limit, at) for program, at in zip((rust, free), places))
                 got = verdict(r, f)
+                if name.startswith(("number ", "JSON ")) and r[0] == f[0] == 1 and shape(r[1]) == shape(f[1]):
+                    got = "same"  # Rust shows 1E5 as 100000.0 and names the column of what is no JSON
                 if got not in ("same", "steps", "decimals"):
                     bad.append(f"{argv[0]} {got} {r[0]}/{f[0]}")
                     if only:
@@ -464,6 +479,30 @@ def refused(rust, free, limit, only=""):
         found, total = found + bool(bad), total + 1
         print(f"{'DIFFERENT' if bad else 'same':10} {name}  {', '.join(bad)}", flush=True)
     return found, total
+
+
+def damaged_json(rust, free, limit, count=300):
+    """both programs say the same of a module in JSON in which one value was changed"""
+    found, modules = 0, []
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        d = pathlib.Path(t)
+        for i, name in enumerate(DAMAGED):
+            run([rust, "self-build", name, str(d / f"{i}.bf"), "--compiler", os.environ["BAIFAI_COMPILER"], "--allow-partial"], limit)
+            modules.append((pathlib.Path(name).name, run([rust, "inspect", str(d / f"{i}.bf"), "--source"], limit)[1].decode()))
+        def one(case):
+            (i, (name, text)), got = case, []
+            for program in (rust, free):
+                (at := d / f"{i}-{len(got)}").mkdir()
+                (at / "m.bf2.json").write_text(text)
+                got.append((run([program, "assemble", "m.bf2.json", "o.bf", "--allow-partial", "--no-cache", "--json"], limit, at), (at / "o.bf").read_bytes() if (at / "o.bf").exists() else b""))
+            return name, verdict(got[0][0], got[1][0]) if got[0][1] == got[1][1] else "other module", got
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for name, what, got in pool.map(one, enumerate(zero_cases.damaged_json(modules, count))):
+                found += (bad := what not in ("same", "steps", "decimals"))
+                print(f"{'DIFFERENT' if bad else 'same':10} exit {got[0][0][0]}/{got[1][0][0]}  changed JSON of {name}  {what if bad else ''}", flush=True)
+                if bad:
+                    print(*("    " + (x[0][1] + x[0][2])[:400].decode(errors="replace") for x in got), sep="\n")
+    return found, count
 
 
 def misspelt(rust, free, limit, files=None, count=60):
@@ -581,7 +620,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), refused(rust, free, limit), misspelt(rust, free, limit), memory(rust, free, limit), unfinished(rust, free, guest, limit), damaged(rust, free, guest, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), refused(rust, free, limit), misspelt(rust, free, limit), damaged_json(rust, free, limit), memory(rust, free, limit), unfinished(rust, free, guest, limit), damaged(rust, free, guest, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0

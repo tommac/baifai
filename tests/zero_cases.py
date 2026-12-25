@@ -1,5 +1,5 @@
 """Cases of tests/zero.py that need more than a command line: requests for `serve`, apps to build and token studies. A test harness, not part of the product."""
-import copy, hashlib, json, random, re, subprocess
+import base64, copy, hashlib, json, random, re, subprocess
 
 FILLED = {"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}], "operations": [{"op": "fill_hole", "target": "math.factorial_sketch", "hole_id": 0, "insts": [[99, "mul", "$0", "%2"]], "result": "%99"}]}
 
@@ -109,7 +109,28 @@ def second(full):
 def requests(rust, cwd):
     core = json.loads(subprocess.run([rust, "inspect", "examples/core.bf", "--source"], cwd=cwd, capture_output=True).stdout)
     lines = lambda q: "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(q)) + 'nonsense\n[1]\n{"id":9}\n'
-    return {"methods": lines(first(core)), "patches": lines(second(core))}
+    return {"methods": lines(first(core)), "patches": lines(second(core)), "malformed": lines(third()), "spelt": "".join(json.dumps(x) + "\n" for x in ({"id": 1, "method": "load", "params": {"path": "examples/core.bf"}},)) + "".join(x + "\n" for x in fourth())}
+
+
+def fourth():
+    """requests that only some readers of JSON take"""
+    text = json.dumps({"id": 7, "x": [], "method": "assemble", "params": {"workspace": "w", "module": {"ir_version": 2, "name": "a", "declarations": []}}})
+    return [x for x in spelt(text).values() if isinstance(x, str) and "\n" not in x] + [text.replace("7", n) for n in ("01", "1.5", "9223372036854775808", "-", "1.", '"a"', "null", "[1]")]
+
+
+def third():
+    """each malformed declaration as a module, as a function to add, and its block and instructions in place of others"""
+    q = []
+    change = lambda **op: q.append(["patch", {"transaction": {"operations": [op]}}])
+    for d in malformed():
+        q.append(["load", {"path": "examples/holes.bf"}])
+        q.append(["assemble", {"workspace": "other", "module": {"ir_version": 2, "name": "m", "declarations": [d]}}])
+        change(op="upsert", declaration=d)
+        for block in d["body"].get("b") or [] if isinstance(d, dict) and isinstance(d.get("body"), dict) and isinstance(d["body"].get("b") or [], list) else []:
+            change(op="patch_block", target="math.factorial_sketch", block=0, replacement=block)
+            for inst in block["i"] if isinstance(block, dict) and isinstance(block.get("i"), list) else []:
+                change(op="fill_hole", target="math.factorial_sketch", hole_id=0, insts=[inst], result=inst[-1] if isinstance(inst, list) and inst else inst)
+    return q
 
 
 # A module with stored proofs: `f` and `g` are proven, `h` is only tested, because the prover does not know that no square is 2.
@@ -258,6 +279,12 @@ def studies(folder):
                  "roster": [{"current": trials(at, m, c)} for m, c in (("a", a), ("b", b))], **design}
         (at / "study.json").write_text(json.dumps({k: v for k, v in value.items() if v is not ...}))
         yield "assess " + name, ["evolve", "assess", str(at / "study.json"), str(at)]
+        if name == "universal":  # both programs take this study, so only its spelling can make them refuse it
+            whole = json.dumps({**value, "feature": "a"})
+            odd = {**spelt(whole), **{f"number {n}": whole.replace('"version": 1', '"version": ' + n) for n in ("01", "1.", "1.0", "1e0", "-", "-1", "18446744073709551617")}}
+            for i, (how, text) in enumerate(odd.items()):
+                (at / f"{i}.json").write_bytes(text if isinstance(text, bytes) else text.encode())
+                yield "assess JSON " + how, ["evolve", "assess", str(at / f"{i}.json"), str(at)]
 
 
 # Modules in which block 1 uses a register of block 2, in base 85, from the sources in tests/compiler.rs. The compiler refuses to write them.
@@ -363,6 +390,93 @@ def names():
     for name, patch in UPSERTS.items():
         found[f"patch names: {name}"] = ("m.bfc", "!bf2 m\nfn math.clamp(I)->I:$0\n", [build[0], ["patch", "o.bf", "p.json", "q.bf"]], {"p.json": json.dumps(patch)})
     return found
+
+
+def _fn(**changes):
+    whole = {"k": "fn", "bind": "f", "in": ["i64"], "out": "i64", "eff": [], "body": {"b": [{"p": [], "i": [[0, "add", "$0", 1]], "t": ["ret", "%0"]}]}, **changes}
+    return {k: v for k, v in whole.items() if v is not ...}
+
+
+def _block(**changes):
+    whole = {"p": [], "i": [[0, "add", "$0", 1]], "t": ["ret", "%0"], **changes}
+    return _fn(body={"b": [{k: v for k, v in whole.items() if v is not ...}]})
+
+
+def _test(**fields):
+    return {"k": "test", "bind": "t", "body": {"b": [{"t": ["ret", None]}]}, **fields}
+
+
+def malformed():
+    """declarations in JSON with a fault each, in the order in which a reader comes to it; what a type, an operand and an instruction may be"""
+    types = ["zz", 5, None, {"a": 1}, {"list": "zz"}, {"tuple": 5}, {"list": "i64", "tuple": []}, {"map": ["i64"]}, {"map": 5}, {"sum": ["i64"]}, {"sum": 5}, {"tuple": ["i64", {"list": {"map": ["i64", 5]}}]}, 1.5, {}]
+    operands = [{"a": [1, {"b": None}]}, "zz", "$x", "^x", "%x", "$4294967296", "%-1", "", [], 9223372036854775808]
+    insts = [5, [], [0], [0, 5], [0, "zz"], [-1, "add", "$0", 1], ["a", "add", "$0", 1], [4294967296, "copy", 1], [0, "add", "$0"], [0, "neg"], [0, "sel", 1, 2, 3, 4], [0, "clock_now", 1], [0, "const_str", 5], [0, "const_bytes", 5],
+             [0, "const_bytes", "zz"], [0, "const_bytes", "abc"], [0, "proj", "x", "$0"], [0, "proj", 0, "zz"], [0, "inj", 0, "zz", "zz"], [0, "inj", "a", "zz", "$0"], [0, "list_new", "zz"], [0, "list_of"], [0, "list_of", "zz", "zz"], [0, "list_of", "i64", 1, "zz"],
+             [0, "map_new", "i64", "zz"], [0, "tup", 1, "zz"], [0, "call"], [0, "call", 5], [0, "call", "@"], [0, "call", "@f", "zz"], [0, "call", "#ab"], [0, "call", "#" + "z" * 64], [0, "call", "nosuch"], [0, "call_self", "zz"], [0, "call_scc"], [0, "call_scc", "a"],
+             [0, "hole", 0], [0, "hole", "a", "i64"], [0, "hole", 0, "zz"], [0, "hole", 0, "i64", "zz"]]
+    ends = [5, [], [5], ["zz"], ["ret", 1, 2], ["ret", "zz"], ["jmp"], ["jmp", 5], ["jmp", []], ["jmp", ["a"]], ["jmp", [0, "zz"]], ["br", "%0", [0]], ["br", "zz", [0], [0]], ["br", "%0", [0], ["a"]], ["match", "%0"], ["match", "%0", 5], ["match", "%0", [[0], 5]], ["trap", 5]]
+    found = [5, None, _fn(k=...), _fn(k="zz"), _fn(k=5), _fn(k=..., kind="zz"), _fn(bind=5), _fn(bind=None, name="q"), _fn(bind=..., name="q", out="zz"), _fn(bind="", out="zz"), _fn(out=...), _fn(eff=5), _fn(eff=["zz", "net", 5]), *({**_fn(), "in": x} for x in (5, ["zz", "i64", "yy"]))]
+    found += [_fn(out=x) for x in types] + [_fn(body=x) for x in (5, {}, [], {"b": []}, {"b": 5}, {"b": [5, None]})] + [_fn(**{r: x}) for r in ("dec", "pre", "post") for x in (5, {"b": [{"i": [[0, "zz"]], "t": ["zz"]}]})]
+    found += [_block(p=x) for x in (5, ["zz", 5])] + [_block(i=x) for x in (5, [[0, "zz"], [1, "add", "zz", 1], 5])] + [_block(i=[x]) for x in insts] + [_block(i=[[0, "add", "$0", x]]) for x in operands] + [_block(t=x) for x in (..., *ends)]
+    found += [_block(**{k: x}) for k in ("inv", "dec") for x in (5, "zz", {})] + [_block(loop=5)] + [_test(**x) for x in ({}, {"in": ["i64"]}, {"in": ["zz"]}, {"out": "zz"}, {"out": "i64"}, {"out": {"tuple": []}}, {"pre": 5}, {"in": ["i64"], "body": 5})]
+    found += [_fn(mocks=x) for x in (5, {"clock": ["a"]}, {"clock": 5, "rand": 5}, {"rand": [1, None]}, {"fs": 5}, {"fs": {"a": 5}}, {"fs": {"a": "hex:zz"}, "net": 5}, {"net": {"a": "hex:abc"}}, {"fs": {"a": "x"}, "net": {}})]
+    return found
+
+
+def spelt(text):
+    """name -> this JSON text with something in it that only some readers of JSON take; it has the text "a" in it, and a comma after its first list"""
+    put = lambda a: text.replace('"a"', '"%s"' % a)
+    s = {"cut off": text[:-1], "with a comma too many": text.replace("], ", ",], ", 1), "with more after it": text + "}", "with a zero byte after it": text + "\0", "with space around": " \r\n\t" + text + "\n ", "after a mark of its encoding": "\ufeff" + text, "with a form feed": text.replace(" ", "\f", 1),
+         "with a comment": text + "//", "with a comma at the end": text[:-1] + ",}", "with single quotes": text.replace('"a"', "'a'"), "with a name twice": text.replace("{", '{"operations": 5, "ir_version": 2, ', 1), "with bytes that are no UTF-8": put("ÿ").encode("latin-1")}
+    s |= {f"with {n} lists in a list": text.replace("{", '{"x": ' + "[" * n + "]" * n + ", ", 1) for n in (126, 127, 500)}
+    return s | {f"with {json.dumps(x)}": put(x) for x in ("\\ud83d\\ude00", "\\uD83D\\uDE00 \\ud83d\\ude00", "\\\\ud83d\\ude00", "\\ud83d", "\\ude00", "\\ud83dx", "\\ud83d\\ud83d\\ude00", "\\/\\b\\f", "\\x", "\\u12", "\\u0000", "\t", "\n", "\x7f")}
+
+
+def malformed_modules():
+    """name -> (file, contents, commands): modules in JSON with these declarations, or with a fault outside them"""
+    build = [["assemble", "FILE", "o.bf", "--no-cache"], ["build-total", "FILE", "t.bf"], ["self-build", "FILE", "s.bf", "--compiler", "GUEST", "--cross-check"]]
+    alone = ["self-build", "FILE", "s.bf", "--compiler", "GUEST"]
+    module = lambda **changes: {k: v for k, v in {"ir_version": 2, "name": "m", "declarations": [_fn()], **changes}.items() if v is not ...}
+    s = {f"declaration {json.dumps(d)}": module(declarations=[d]) for d in malformed()}
+    s |= {f"changed by {json.dumps({k: str(v) for k, v in c.items()})}": module(**c) for c in (
+        {}, {"types": {"A": "i64"}}, {"types": 5}, {"type_pool": 5}, {"type_pool": ["i64", "zz"]}, {"type_pool": ["i64", {"list": 0}]}, {"type_pool": ["i64"], "declarations": [_fn(out=3)]}, {"type_pool": ["i64"], "declarations": [_fn(out=-1)]},
+        {"type_pool": ["i64", "unit"], "declarations": [_fn(out=0), _test(out=1)]}, {"type_pool": ["i64", "unit"], "declarations": [_test(out=0)]}, {"ir_version": ...}, {"ir_version": 1}, {"ir_version": "2"}, {"ir_version": -2}, {"ir_version": 2.0}, {"name": 5}, {"name": ...},
+        {"declarations": ...}, {"declarations": 5}, {"declarations": []}, {"aliases": 5}, {"aliases": {"a": 5, "b": "@zz", "c": "zz", "d": "#" + "0" * 64, "e": "@f", "g": "@e", "h": "#" + "G" * 64}}, {"aliases": {"e": "@f"}}, {"aliases": {"a": "@f"}, "declarations": [_calls("f", "g")]},
+        {"declarations": [_block(i=[[[0, 1], "unp", "$0"]])]}, {"declarations": [_block(t=["match", "%0", [["drop", 0], [0]]])]}, {"declarations": [_fn(out="zz"), 5, _fn(bind="g", k="zz"), _block(i=[[0, "zz"]], t=["zz"])]})}
+    odd = lambda v: "9223372036854775808" in json.dumps(v)  # the compiler takes such a number for another one, this program does not
+    s = {name: ("m.bf2.json", json.dumps(v), build + [alone] * (not odd(v))) for name, v in s.items()}
+    for number in ("-0", "01", "1E5", "1.0", "-9223372036854775808", "-9223372036854775809", "18446744073709551616", "-", "1.", "+1", "0x1", "--1", "1-1", "[1.5]"):
+        s[f"number {number}"] = ("m.bf2.json", json.dumps(module(declarations=[_block(i=[[0, "add", "$0", "NUMBER"]])])).replace('"NUMBER"', number), build[:1] + [alone] * (number not in ("-9223372036854775809", "18446744073709551616")))
+    whole = json.dumps(module(declarations=[_block(i=[[0, "const_str", "a"]])]))
+    for name, text in spelt(whole).items():
+        s[f"JSON {name}"] = ("m.bf2.json", text, build + [alone])
+    change = json.dumps({"operations": [{"op": "upsert", "declaration": _fn(out="str", body={"b": [{"i": [[0, "const_str", "a"]], "t": ["ret", "%0"]}]})}]})
+    for name, text in [*spelt(change).items(), *((f"with {n}", change.replace('"a"', n)) for n in ("9223372036854775808", "1.5", "01"))]:
+        if name not in ("with 127 lists in a list", "with 500 lists in a list"):  # Rust skips a value that it has no use for, however deep it is
+            s[f"JSON of a patch {name}"] = ("p.json", text, [["patch", "m.bf", "FILE", "o.bf"]], {"m.bf": base64.b85decode(FORGED["good"][0])})
+    return s
+
+
+def damaged_json(modules, count):
+    """`count` times one of the modules with one value replaced, taken away or doubled"""
+    rnd, values = random.Random(2), (0, 1, 7, -1, 4294967296, "zz", "", "$0", "%0", "%9", "^0", "@f", "i64", "ret", "add", True, None, [], {}, [0], ["zz"], {"list": "i64"}, {"b": []}, {"a": 1})
+    for i in range(count):
+        name, text = rnd.choice(modules)
+        root, places = json.loads(text), []
+        def walk(at):
+            for key in (range(len(at)) if isinstance(at, list) else list(at)):
+                places.append((at, key))
+                if isinstance(at[key], (list, dict)):
+                    walk(at[key])
+        walk(root)
+        at, key = rnd.choice(places)
+        if i % 4 == 0:
+            del at[key]
+        elif i % 4 == 1 and isinstance(at, list):
+            at.insert(key, at[key])
+        else:
+            at[key] = rnd.choice(values)
+        yield f"{name} {i}", json.dumps(root)
 
 
 def repeating(levels, text, inst, uses):
