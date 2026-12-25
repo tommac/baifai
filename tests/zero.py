@@ -6,7 +6,7 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, `--mutants` takes N variations of them, the same ones each time, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, sources with wide and deep types, sources with types that do not fit, and files with a damaged byte. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, `--mutants` takes N variations of them, the same ones each time, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, sources with wide and deep types, sources with types that do not fit, and files with a damaged byte. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. FREE is asked for whole replies with `--full`, which RUST always gives. `reasons` stands for a refusal by the strict gate in which FREE says why functions are not proven and names each fault once, while RUST has one sentence for each function and for each one that calls it. A test harness, not part of the product.
 """
 import argparse, base64, collections, concurrent.futures, ctypes, functools, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
@@ -113,6 +113,8 @@ commit holes.bf fill-factorial-hole.patch.json p.bf --no-cache --verify --run-af
 commit core.bf fill-factorial-hole.patch.json p.bf --no-cache
 assemble packed.bfc a.bf --no-cache --gene nosuch"""
 STEPS = re.compile(rb'"((?:compile|contract|total|stage\d_to_stage\d|stage\d_to_stage\d_contract|stage2_self_check)_steps|steps)": ?\d+')
+UNPROVEN = re.compile(rb'"alias": ?"([^"]*)",\s*"code": ?"E_(?:TOTAL_UNPROVEN\w*|COUNTEREXAMPLE)"|^([^\s#:]+)[^\s:]*: error\[E_(?:TOTAL_UNPROVEN\w*|COUNTEREXAMPLE)\]', re.M)
+WHOLE = {}  # what each program needs to give whole replies
 PERCENT = re.compile(rb'(_pct": ?-?\d+)\.(\d+)')  # BAIFAI has no floating point and gives two decimals
 
 
@@ -142,7 +144,7 @@ def run(argv, limit, cwd=ROOT, stdin=subprocess.DEVNULL, env=None):
     A program that holds more than MEMORY bytes is stopped, which counts as `memory`"""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         cap = lambda: resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(limit), math.ceil(limit) + 1))
-        child = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=out, stderr=err, preexec_fn=cap, env=env)
+        child = subprocess.Popen([*argv, *WHOLE.get(argv[0], [])], cwd=cwd, stdin=stdin, stdout=out, stderr=err, preexec_fn=cap, env=env)
         full, wait = False, 0.001
         try:
             while not (found := os.wait4(child.pid, os.WNOHANG))[0]:
@@ -163,7 +165,13 @@ def run(argv, limit, cwd=ROOT, stdin=subprocess.DEVNULL, env=None):
         return "memory" if full else "timeout" if code in (-signal.SIGXCPU, -signal.SIGKILL) else code, out.read(), err.read(), used.ru_utime + used.ru_stime
 
 
-def verdict(rust, free):
+def reasons(argv, rust, free):
+    """whether the only difference can be the reasons of the strict gate: every function that FREE names is one that RUST refuses too"""
+    r, f = ({a or b for a, b in UNPROVEN.findall(x[1] + x[2])} for x in (rust, free))
+    return ("build-total" in argv or "--strict-total" in argv) and rust[0] == free[0] == 1 and bool(f) and f <= r
+
+
+def verdict(rust, free, argv=()):
     stopped = [r[0] in ("timeout", "memory") for r in (rust, free)]
     if any(stopped):
         return "both slow" if all(stopped) else "RUST SLOW" if stopped[0] else "SLOW"
@@ -174,7 +182,7 @@ def verdict(rust, free):
     for name, pattern, text in (("steps", STEPS, b""), ("decimals", PERCENT, lambda m: m[1] + b"." + (m[2] + b"0")[:2])):
         if all(pattern.sub(text, a) == pattern.sub(text, b) for a, b in zip(rust[1:3], free[1:3])):
             return name
-    return "OUTPUT"
+    return "reasons" if reasons(argv, rust, free) else "OUTPUT"
 
 
 @functools.lru_cache
@@ -220,7 +228,7 @@ def session(rust, free, limit):
         for line in SESSION.splitlines():
             done = [run(styled([program, *line.split(), "--json"]), limit, at) for program, at in zip((rust, free), places)]
             files = [re.sub(rb'"total_vm_steps": \d+', b"", (at / ".baifai-session.json").read_bytes()) for at in places]
-            why = [n for n, same in (("exit", done[0][0] == done[1][0]), ("output", verdict(*done) in ("same", "steps")), ("session", files[0] == files[1])) if not same]
+            why = [n for n, same in (("exit", done[0][0] == done[1][0]), ("output", verdict(*done, line.split()) in ("same", "steps", "reasons")), ("session", files[0] == files[1])) if not same]
             bad += bool(why)
             print(f"{'DIFFERENT' if why else 'same':10} exit {done[0][0]}/{done[1][0]}  session: {line}  {' '.join(why)}", flush=True)
     return bad
@@ -233,8 +241,9 @@ def daemon(rust, free, limit):
         got = []
         for program in (rust, free):
             with tempfile.TemporaryDirectory(prefix="zero-") as o:
+                ask = re.sub(r'("params": ?\{)(?=(")?)', lambda m: m[1] + '"full": true' + (", " if m[2] else ""), lines) if program in WHOLE else lines
                 with tempfile.TemporaryFile() as asked:
-                    asked.write(lines.replace("{o}", o).encode()), asked.seek(0)
+                    asked.write(ask.replace("{o}", o).encode()), asked.seek(0)
                     r = run([program, "serve"], limit, stdin=asked)
                 got.append((r[0], [STEPS.sub(b"", x.replace(o.encode(), b"{o}")) for x in r[1].splitlines()], r[2], {p.name: p.read_bytes() for p in pathlib.Path(o).iterdir()}))
         r, f = got
@@ -300,8 +309,8 @@ def reordered(rust, free, limit):
             for argv in (["check"], ["check", "--strict-total"], ["verify"], ["run"]):
                 r, f = (run([program, argv[0], str(path), *argv[1:], "--json", "--no-cache"], limit) for program in (rust, free))
                 right = (r[0] == 0) == name.endswith("wadd")
-                why = "same" if r[:3] == f[:3] and right else "DIFFERENT"
-                total, bad = total + 1, bad + (why != "same")
+                why = "DIFFERENT" if not right else "same" if r[:3] == f[:3] else "reasons" if reasons(argv, r, f) else "DIFFERENT"
+                total, bad = total + 1, bad + (why == "DIFFERENT")
                 print(f"{why:10} exit {r[0]}/{f[0]}  {' '.join(argv)}, blocks in another order: {name}" + ("" if right else "  Rust WRONG"), flush=True)
     return bad, total
 
@@ -428,7 +437,7 @@ def wide(rust, free, guest, limit):
             for argv in ("verify --no-cache", "check --strict-total --no-cache", "inspect", "inspect --source", "compact", "run --no-cache", "graph") if got[0][1] else ():
                 command, *flags = argv.split()
                 r, f = (run([program, command, "0.bf", *flags, *([] if "--source" in flags else ["--json"])], limit, d) for program in (rust, free))
-                bad += [] if verdict(r, f) in ("same", "steps", "decimals") else [argv]
+                bad += [] if verdict(r, f, argv.split()) in ("same", "steps", "decimals", "reasons") else [argv]
             return bad, name, got[0][0]
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         found = list(pool.map(one, zero_cases.wide().items()))
@@ -575,6 +584,8 @@ def others(rust, free, guest, limit, only):
         r, f = got
         if r[0] == f[0] == 2 or r[0] == f[0] == 0 and "--help" in line:  # how to call a command, in the words of each program
             r, f = ((x[0], b"", b"", x[3]) for x in (r, f))
+        if reasons(line.split(), r, f):
+            f = (*r[:3], f[3])
         why = [n for n, x, y in zip(("exit", "output", "errors"), r, f) if x != y] + sorted(k for k in {*r[3], *f[3]} if r[3].get(k) != f[3].get(k))
         bad += bool(why)
         print(f"{'DIFFERENT' if why else 'same':10} exit {r[0]}/{f[0]}  {line}  {' '.join(why)}", flush=True)
@@ -599,6 +610,7 @@ def main():
     style = STYLES[a.style]
     free, rust, guest = (str(pathlib.Path(p).resolve()) for p in (a.free, a.rust, a.guest))
     os.environ["BAIFAI_COMPILER"] = guest
+    WHOLE[free] = ["--full"]
     names = [f for pat in ("*.bfc", "*.bfp", "*.bf2.json", "*.wire.json") for f in sorted(glob.glob("examples/" + pat, root_dir=ROOT))] if sys.version_info >= (3, 10) else \
             [str(p.relative_to(ROOT)) for pat in ("*.bfc", "*.bfp", "*.bf2.json", "*.wire.json") for p in sorted((ROOT / "examples").glob(pat))]
     if a.others:
@@ -652,7 +664,7 @@ def main():
             made.unlink(missing_ok=True)
             got.append(run(styled([program, *argv]), a.limit) + (made.read_bytes() if made.exists() else None,))
         r, f = got
-        v = verdict(r, f)
+        v = verdict(r, f, argv)
         if r[4] != f[4] and "slow" not in v.lower():
             v = "BYTES"
         if name in known and command == "build-total":
@@ -660,7 +672,7 @@ def main():
                 code = None if x[0] == 0 or style[:1] != ["--json"] else json.loads(x[1] or x[2])["diagnostics"][0]["code"]
                 if style[:1] == ["--json"] and code not in known[name]:
                     v = f"{tag} WRONG: {code}"
-        if v not in ("same", "both slow", "decimals"):
+        if v not in ("same", "both slow", "decimals", "reasons"):
             for tag, x in (("rust", r), ("free", f)):
                 (out / f"{key}.{command}.{tag}").write_bytes(x[1] + b"\n--- stderr\n" + x[2])
         return name, key, command, v, r[3], f[3]
@@ -678,7 +690,7 @@ def main():
                       + ("" if same else "  " + (f[1] + f[2])[:200].decode(errors="replace")), flush=True)
             jobs += [(name, key, c) for c in commands if c in ON_SOURCE or c in ON_MODULE and (out / f"{key}.rust.bf").exists()]
         for name, key, command, v, tr, tf in pool.map(both, jobs):
-            bad[command] += v not in ("same", "both slow", "decimals")
+            bad[command] += v not in ("same", "both slow", "decimals", "reasons")
             print(f"{pathlib.Path(name).name if name in known else name:40} {command:11} {v:12} {tr:.1f}/{tf:.1f} s  {key}", flush=True)
     print("different:", {k: v for k, v in bad.items() if v} or "nothing", "| files in", out)
     return 1 if any(bad.values()) else 0
