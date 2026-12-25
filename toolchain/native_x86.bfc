@@ -1,0 +1,536 @@
+; Backend for Linux on x86-64: a checked BAIFAI module in, a static ELF program out. No C, assembler or linker takes part.
+;   native_x86 [--fault|--names|--plain] APP.bf RUNTIME.bf OUT
+; RUNTIME.bf is toolchain/native_linux.bfc, compiled. Reading the modules, lowering and the choice of places are those of toolchain/native.bfc,
+; imported at the end; here are the registers, the instructions and the file. The options are the same.
+; Registers: r15 raw.base, r14 next free byte of the heap, rbp frame, r13 the caller's termination measure (-1: none), rax rcx rdx scratch, rsp stack.
+; Arguments: rdi rsi r8 r9 r10 r11 rbx r12, then raw.base + 3072; the result is in rax. No register but r14, r15, rbp and rsp survives a call.
+; x86-64 has too few registers to keep two limits there: raw.base - 8 says where to collect, raw.base - 16 where the stack ends.
+; Frame: caller's rbp, a free word, place of the list of types, then values, as on ARM64, so the collector is the same. The return address lies above it.
+
+type Opd = (* I I)
+type Edge = (* I [Opd])
+type Inst = (* I I I I Bytes [Opd])
+type Blk = (* [I] I Opd Opd [Inst] I Opd [Edge])
+type Node = (* Bytes [I] I [Bytes] [[Blk]])
+type Ty = (* I [I])
+type Mod = (* [Ty] [Bytes] [Bytes] [Node] [(* Bytes Bytes)])
+type FW = (* S Bytes)
+type V = (* I I I)
+type J = (* I I I I [V])
+type E = (* I [V])
+type K = (* [I] I V V [J] I V [E])
+type R = (* [I] [K])
+type F = (* I [I] I [R])
+type FS = (* [Ty] {Ty I} [I] [V] [J])
+type M = (* [I] [I] [I] {Bytes I} {Bytes I})
+type Cx = (* [Node] I [M] {S I})
+type Sh = (* I I I)
+type AS = (* [I] I I [I] [I] [I] [I] I)
+type RA = (* R {I I} [I] [I] [I])
+type CO = (* K {I I} [V] [V] [I] I)
+type P = (* [I] I I I I I {I I} I B I [I] B Sh I B)
+type X = (* P [I] [I] [I] {I I} [K] I I)
+type MV = (* I I I)
+type EN = (* [Ty] {I I} [I] Cx)
+
+; ---- Code: a list of items ----
+; Bits 56-59 of an item: 1-7 that many bytes, the lowest first | 8 jump under condition c (bits 40-47: 0-15 as in the instruction, 16 always, 17 call) to the label in
+; the bits below | 9 jump under condition c over as many items | -1 here is the next label.
+fn x.by(I I)->I:(bor (shl $0 56) $1)
+; $1 more bytes, those of $2, behind the bytes of $0
+fn x.ap(I I I)->I:(let ((n (ushr $0 56))) (bor (shl (w+ n $1) 56) (bor (band $0 0xffffffffffffff) (shl (band $2 (w- (shl 1 (w* 8 $1)) 1)) (w* 8 n)))))
+fn x.j(I I)->I:(bor (shl 8 56) (bor (shl $0 40) $1))
+fn x.sk(I I)->I:(bor (shl 9 56) (bor (shl $0 40) $1))
+; What comes before the operands of instruction $0: its opcode, + 0x100 after 0F, + 0x200 for 32 bits, + 0x400 after 66, + 0x800 after F3. Registers $1, index $2, base $3.
+fn x.pre(I I I I)->I:
+  (let ((a (if (== (band $0 0xC00) 0) 0 (@x.by 1 (if (== (band $0 0x400) 0) 0xF3 0x66))))
+        (b (@x.ap a 1 (bor (bor 0x40 (if (== (band $0 0x200) 0) 8 0)) (bor (shl (shr $1 3) 2) (bor (shl (shr $2 3) 1) (shr $3 3)))))))
+    (@x.ap (if (== (band $0 0x100) 0) b (@x.ap b 1 0x0F)) 1 $0))
+; two registers; the second is the one an immediate or a memory place can stand for
+fn x.rr(I I I)->I:(@x.ap (@x.pre $0 $1 0 $2) 1 (bor 0xC0 (bor (shl (band $1 7) 3) (band $2 7))))
+fn x.md(I I)->I:(if (& (== $1 0) (!= $0 5)) 0 (if (& (>= $1 -128) (<= $1 127)) 1 2))
+fn x.dsp([I] I I I)->[I]:(case $2 (0 (@w $0 $1)) (1 (@w $0 (@x.ap $1 1 $3))) (_ (@w (@w $0 $1) (@x.by 4 (band $3 0xffffffff)))))
+; instruction $1 with register $2 and memory at register $3 + $4
+fn x.m([I] I I I I)->[I]:
+  (let ((b (band $3 7)) (md (@x.md b $4)) (q (@x.ap (@x.pre $1 $2 0 $3) 1 (bor (shl md 6) (bor (shl (band $2 7) 3) b))))) (@x.dsp $0 (if (== b 4) (@x.ap q 1 0x24) q) md $4))
+; and memory at register $3 + register $4 << $5, + $6
+fn x.mx([I] I I I I I I)->[I]:
+  (let ((b (band $3 7)) (md (@x.md b $6)))
+    (@x.dsp $0 (@x.ap (@x.pre $1 $2 $4 $3) 2 (bor (bor (shl md 6) (bor (shl (band $2 7) 3) 4)) (shl (bor (shl $5 6) (bor (shl (band $4 7) 3) b)) 8))) md $6))
+fn x.fit(I)->B:(& (>= $0 -2147483648) (<= $0 2147483647))
+fn x.fit1(I)->B:(& (>= $0 -128) (<= $0 127))
+; register $1 = $2. No flag changes, so it may stand between a comparison and what uses it.
+fn x.imm([I] I I)->[I]:
+  (let ((b (band $1 7)) (h (shr $1 3)))
+    (if (& (>= $2 0) (<= $2 0xffffffff)) (@w $0 (if (== h 0) (@x.by 5 (bor (+ 0xB8 b) (shl $2 8))) (@x.by 6 (bor 0x41 (bor (shl (+ 0xB8 b) 8) (shl $2 16))))))
+      (if (@x.fit $2) (@w $0 (@x.ap (@x.rr 0xC7 0 $1) 4 $2))
+        (@w (@w $0 (@x.by 6 (bor (bor 0x48 h) (bor (shl (+ 0xB8 b) 8) (shl (band $2 0xffffffff) 16))))) (@x.by 4 (ushr $2 32))))))
+fn x.mov([I] I I)->[I]:(if (== $1 $2) $0 (@w $0 (@x.rr 0x8B $1 $2)))
+; $1: 0 add 1 or 4 and 5 subtract 6 xor 7 compare; register $2, number $3
+fn x.ai([I] I I I)->[I]:(@w $0 (if (@x.fit1 $3) (@x.ap (@x.rr 0x83 $1 $2) 1 $3) (@x.ap (@x.rr 0x81 $1 $2) 4 $3)))
+; $1: 4 shift left 5 right 7 right with the sign; register $2 by $3
+fn x.sh([I] I I I)->[I]:(@w $0 (@x.ap (@x.rr 0xC1 $1 $2) 1 $3))
+; register $1 = register $2 + $3
+fn x.lea([I] I I I)->[I]:(if (== $3 0) (@x.mov $0 $1 $2) (if (== $1 $2) (@x.ai $0 0 $1 $3) (@x.m $0 0x8D $1 $2 $3)))
+; compares register $1 with $2
+fn x.tst([I] I I)->[I]:(if (== $2 0) (@w $0 (@x.rr 0x85 $1 $1)) (@x.ai $0 7 $1 $2))
+fn x.ret([I])->[I]:(@w $0 (@x.by 1 0xC3))
+fn x.push([I] I)->[I]:(@w $0 (if (< $1 8) (@x.by 1 (+ 0x50 $1)) (@x.by 2 (bor 0x41 (shl (+ 0x48 $1) 8)))))
+fn x.pop([I] I)->[I]:(@w $0 (if (< $1 8) (@x.by 1 (+ 0x58 $1)) (@x.by 2 (bor 0x41 (shl (+ 0x50 $1) 8)))))
+
+; ---- Operands ----
+; A place is that of native.bfc, but a number below 32 is a register of x86-64, and 1048576 + k is argument 8 + k.
+fn x.argr(I)->I:(get_or (list I 7 6 8 9 10 11 3 12) $0 -1)
+fn x.argp(I)->I:(if (< $0 8) (@x.argr $0) (+ 1048576 (- $0 8)))
+; register and distance of a place in memory
+fn x.where(P I)->(* I I):
+  (if (>= $1 1048576) (tup 15 (+ 3072 (* 8 (- $1 1048576)))) (tup 5 (* 8 (+ 3 (if (== (band $1 1) 1) (+ (.1 $0) (shr (- $1 33) 1)) (shr (- $1 32) 1))))))
+; instruction $2 with register $3 and the place $4 in memory
+fn x.ls(P [I] I I I)->[I]:(let ((s (@x.where $0 $4))) (@x.m $1 $2 $3 (.0 s) (.1 s)))
+fn x.place(X V)->I:(case (.0 $1) (4 (@n (.0 (.0 $0)) (.1 $1))) (5 (.7 (.0 $0))) (7 (@pv $0 (.1 $1))) (9 (if (== (.1 $1) 28) 15 (.1 $1))) (_ -1))
+; the register an operand is in, or $2 after `ld` put it there
+fn x.rg(X V I)->I:(let ((p (@x.place $0 $1))) (if (& (>= p 0) (< p 32)) p $2))
+fn x.ld(X [I] V I)->[I]:
+  (case (.0 $2)
+    (3 (@x.imm $1 $3 (.1 $2)))
+    (8 (@x.m $1 0x8D $3 15 (.1 $2)))
+    (_ (let ((p (@x.place $0 $2))) (if (< p 0) (@x.imm $1 $3 (@bug 5)) (if (< p 32) $1 (@x.ls (.0 $0) $1 0x8B $3 p))))))
+fn x.lf(X [I] V I)->[I]:(@x.mov (@x.ld $0 $1 $2 $3) $3 (@x.rg $0 $2 $3))
+; where value $1 is computed, and what stores it after that
+fn x.dr(X I)->I:(let ((p (@pv $0 $1))) (if (& (>= p 0) (< p 32)) p 0))
+fn x.sd(X [I] I)->[I]:(let ((p (@pv $0 $2))) (if (< p 32) $1 (@x.ls (.0 $0) $1 0x89 0 p)))
+; instruction $2 with register $3 and operand $4; a number that does not fit goes through rcx
+fn x.al(X [I] I I V)->[I]:
+  (if (& (& (== (.0 $4) 3) (< $2 64)) (@x.fit (.1 $4))) (@x.ai $1 (shr $2 3) $3 (.1 $4))
+    (let ((p (@x.place $0 $4))) (if (>= p 32) (@x.ls (.0 $0) $1 $2 $3 p) (@w (@x.ld $0 $1 $4 1) (@x.rr $2 $3 (@x.rg $0 $4 1))))))
+; two operands to one result with instruction $3; $4: they may change places. The flags are those of the instruction.
+fn x.two(X [I] J I B)->[I]:
+  (let ((d (@x.dr $0 (.0 $2))) (p (@a (.4 $2) 0)) (q (@a (.4 $2) 1)))
+    (@x.sd $0
+      (if (== (@x.place $0 q) d) (if $4 (@x.al $0 $1 $3 d p) (@x.mov (@x.al $0 (@x.lf $0 $1 p 0) $3 0 q) d 0))
+        (@x.al $0 (@x.lf $0 $1 p d) $3 d q))
+      (.0 $2)))
+; a sum ($3 1) or difference (-1) that may wrap around; flags mean nothing after it
+fn x.sum(X [I] J I)->[I]:
+  (let ((d (@x.dr $0 (.0 $2))) (p (@a (.4 $2) 0)) (q (@a (.4 $2) 1)) (pp (@x.place $0 p)) (pq (@x.place $0 q)) (k (if (== $3 1) (.1 q) (w- 0 (.1 q)))))
+    (if (& (== (.0 q) 3) (& (@x.fit (.1 q)) (@x.fit k))) (@x.sd $0 (@x.lea (@x.ld $0 $1 p d) d (@x.rg $0 p d) k) (.0 $2))
+      (if (& (== $3 1) (& (& (>= pp 0) (< pp 32)) (& (>= pq 0) (< pq 32)))) (@x.sd $0 (@x.mx $1 0x8D d pp pq 0 0) (.0 $2))
+        (@x.two $0 $1 $2 (if (== $3 1) 0x03 0x2B) (== $3 1)))))
+fn x.mul(X [I] J)->[I]:
+  (let ((v0 (@a (.4 $2) 0)) (v1 (@a (.4 $2) 1)) (turn (& (== (.0 v0) 3) (!= (.0 v1) 3))) (p (if turn v1 v0)) (q (if turn v0 v1)) (d (@x.dr $0 (.0 $2))) (pp (@x.place $0 p)))
+    (if (& (== (.0 q) 3) (@x.fit (.1 q)))
+      (let ((s (@x.fit1 (.1 q))) (op (if s 0x6B 0x69)))
+        (@x.sd $0 (@w (if (>= pp 32) (@x.ls (.0 $0) $1 op d pp) (@w (@x.ld $0 $1 p d) (@x.rr op d (@x.rg $0 p d)))) (if s (@x.by 1 (band (.1 q) 255)) (@x.by 4 (band (.1 q) 0xffffffff)))) (.0 $2)))
+      (@x.two $0 $1 $2 0x1AF true)))
+; shift $3 (see x.sh) of operand 0 by operand 1
+fn x.shift(X [I] J I)->[I]:
+  (let ((d (@x.dr $0 (.0 $2))) (p (@a (.4 $2) 0)) (q (@a (.4 $2) 1)))
+    (@x.sd $0
+      (if (== (.0 q) 3) (let ((s (band (.1 q) 63)) (c (@x.lf $0 $1 p d))) (if (== s 0) c (@x.sh c $3 d s)))
+        (@w (@x.lf $0 (@x.lf $0 $1 q 1) p d) (@x.rr 0xD3 $3 d)))
+      (.0 $2)))
+; the bits of operand 0 below bit $3
+fn x.lows(X [I] J I)->[I]:
+  (let ((d (@x.dr $0 (.0 $2))) (p (@a (.4 $2) 0)))
+    (@x.sd $0 (if (< $3 32) (@x.ai (@x.lf $0 $1 p d) 4 d (- (shl 1 (clamp $3 0 31)) 1)) (if (== $3 32) (@w (@x.ld $0 $1 p d) (@x.rr 0x28B d (@x.rg $0 p d))) (@x.sh (@x.sh (@x.lf $0 $1 p d) 4 d (- 64 $3)) 5 d (- 64 $3)))) (.0 $2)))
+; compares a place in memory with the number $3, which fits
+fn x.cmpm(P [I] I I)->[I]:(if (@x.fit1 $3) (@w (@x.ls $0 $1 0x83 7 $2) (@x.by 1 (band $3 255))) (@w (@x.ls $0 $1 0x81 7 $2) (@x.by 4 (band $3 0xffffffff))))
+; compares two operands; `x.cond` is the condition for true
+fn x.cp(X [I] V V)->[I]:
+  (let ((p (@x.place $0 $2)) (k (.1 $3)))
+    (if (& (== (.0 $3) 3) (@x.fit k)) (if (>= p 32) (@x.cmpm (.0 $0) $1 p k) (@x.tst (@x.ld $0 $1 $2 0) (@x.rg $0 $2 0) k))
+      (@x.al $0 (@x.ld $0 $1 $2 0) 0x3B (@x.rg $0 $2 0) $3)))
+fn x.cpj(X [I] J)->[I]:(@x.cp $0 $1 (@a (.4 $2) 0) (@a (.4 $2) 1))
+fn x.cond(I)->I:(case $0 (32 4) (33 5) (34 12) (35 14) (36 15) (_ 13))
+fn x.zero()->V:(tup 3 0 2)
+; stores operand $2 at register $3 + $4
+fn x.put(X [I] V I I)->[I]:
+  (if (& (== (.0 $2) 3) (@x.fit (.1 $2))) (@w (@x.m $1 0xC7 0 $3 $4) (@x.by 4 (band (.1 $2) 0xffffffff))) (@x.m (@x.ld $0 $1 $2 0) 0x89 (@x.rg $0 $2 0) $3 $4))
+fn x.puts([I] I X [V] I)->[I]:(@x.put $2 $0 (@a $3 $1) 14 (* 8 (+ $4 $1)))
+; the new object at the heap pointer, $3 bytes, is value $2
+fn x.made(X [I] I I)->[I]:(let ((p (@pv $0 $2))) (@x.ai (if (< p 0) $1 (if (< p 32) (@x.mov $1 p 14) (@x.ls (.0 $0) $1 0x89 14 p))) 0 14 $3))
+
+; -- moves that happen at once, through rcx from memory to memory, through rdx in a circle. rax may hold what an option had in it.
+fn x.src(X V I)->MV:(case (.0 $1) (3 (tup $2 1 (.1 $1))) (8 (tup $2 8 (.1 $1))) (_ (tup $2 0 (@x.place $0 $1))))
+fn x.addmv([MV] I X [V] [I])->[MV]:
+  (let ((d (@n $4 $1)) (m (@x.src $2 (@a $3 $1) d))) (if (| (< d 0) (& (== (.1 m) 0) (== (.2 m) d))) $0 (list_push $0 m)))
+fn x.mv1(X [I] MV)->[I]:
+  (let ((d (.0 $2)) (v (.2 $2)) (r (< d 32)) (p (.0 $0)))
+    (if (== (.1 $2) 0)
+      (if r (if (< v 32) (@x.mov $1 d v) (@x.ls p $1 0x8B d v)) (if (< v 32) (@x.ls p $1 0x89 v d) (@x.ls p (@x.ls p $1 0x8B 1 v) 0x89 1 d)))
+      (if (& (! r) (& (== (.1 $2) 1) (@x.fit v))) (@w (@x.ls p $1 0xC7 0 d) (@x.by 4 (band v 0xffffffff)))
+        (let ((t (if r d 1)) (c (if (== (.1 $2) 1) (@x.imm $1 t v) (@x.m $1 0x8D t 15 v)))) (if r c (@x.ls p c 0x89 1 d))))))
+fn x.from2(MV I)->MV:(if (& (== (.1 $0) 0) (== (.2 $0) $1)) (tup (.0 $0) 0 2) $0)
+fn x.mvs(X [I] [MV] I)->[I] ~ (clamp $3 0 100000):
+  (if (== (list_len $2) 0) $1
+    (if (<= $3 0) (@x.imm $1 0 (@bug 6))
+      (let ((k (fold (range 0 (list_len $2)) -1 @ready $2)) (d (.0 (@mvat $2 0))))
+        (if (>= k 0) (@x.mvs $0 (@x.mv1 $0 $1 (@mvat $2 k)) (fold (range 0 (list_len $2)) (list MV) @others $2 k) (- $3 1))
+          (@x.mvs $0 (@x.mv1 $0 $1 (tup 2 0 d)) (map $2 @x.from2 d) (- $3 1))))))
+; operands $2 to places $3
+fn x.move(X [I] [V] [I])->[I]:(@x.mvs $0 $1 (fold (range 0 (list_len $2)) (list MV) @x.addmv $0 $2 $3) (+ 4 (* 3 (list_len $2))))
+; arguments and measure for a call
+fn x.pass(X [I] J)->[I]:
+  (let ((c (@x.move $0 $1 (.4 $2) (map (range 0 (list_len (.4 $2))) @x.argp))) (d (.5 (.0 $0)))) (case (.3 $2) (0 c) (1 (if (== d 13) c (@x.ls (.0 $0) c 0x8B 13 d))) (_ (@x.imm c 13 -1))))
+; rax is value $2
+fn x.res(X [I] I)->[I]:(let ((p (@pv $0 $2))) (if (< p 0) $1 (if (< p 32) (@x.mov $1 p 0) (@x.ls (.0 $0) $1 0x89 0 p))))
+fn x.call(X [I] J)->[I]:(@x.res $0 (@w (@x.pass $0 $1 $2) (@x.j 17 (@entry $0 (.2 $2)))) (.0 $2))
+; one of the labels that every function knows: 0 gc 1 trap 2 utrap 3 `x.old` 4 push 5 `x.quick` 6 set 7 `x.qset` 8 `x.copy` 9 `x.compare` 10 lx.svc
+fn x.known(X I)->I:(@n (.10 (.0 $0)) $1)
+; jump to trap $3 under condition $2
+fn x.unless(X [I] I I)->[I]:(@w $1 (@x.j $2 (@trapl $0 $3)))
+
+; -- options: code that finds out, then under condition `has` there is one, and `got` puts what it holds into register $3
+fn x.probe(X [I] J)->[I]:
+  (let ((p (@a (.4 $2) 0)) (q (@a (.4 $2) 1)))
+    (case (.1 $2)
+      (130 (@x.cp $0 $1 p (tup 3 -1 2)))
+      (131 (@x.cp $0 $1 p (@x.zero)))
+      (_ (let ((c (@x.sh (@x.sh (@x.mov (@x.ld $0 $1 p 2) 1 (@x.rg $0 p 2)) 4 1 1) 5 1 35)))
+           (if (@x.near q) (@x.ai c 7 1 (.1 q)) (@w (@x.ld $0 c q 0) (@x.rr 0x3B (@x.rg $0 q 0) 1)))))))
+; is it a position that fits into an instruction?
+fn x.near(V)->B:(& (== (.0 $0) 3) (& (>= (.1 $0) 0) (< (.1 $0) 0x8000000)))
+fn x.has(J)->I:(case (.1 $0) ((130 131) 5) (_ (if (@x.near (@a (.4 $0) 1)) 7 2)))
+fn x.got(X [I] J I)->[I]:
+  (let ((p (@a (.4 $2) 0)) (q (@a (.4 $2) 1)))
+    (case (.1 $2)
+      (130 (@x.lf $0 $1 p $3))
+      (131 (@x.m (@x.ld $0 $1 p 0) 0x8B $3 (@x.rg $0 p 0) 0))
+      (_ (let ((c (@x.place34 $1 1 (@x.rg $0 p 2))) (b (== (.1 $2) 70)) (l (if b c (@ws c (list I (@x.by 3 0x01C1F6) (@x.sk 4 1) (@x.j 17 (@x.known $0 3)))))) (op (if b 0x3B6 0x8B)))
+           (if (@x.near q) (@x.m l op $3 1 (if b (.1 q) (* 8 (.1 q)))) (@x.mx l op $3 1 (@x.rg $0 q 0) (if b 0 3) 0))))))
+; register $1 = address of the sequence in register $2
+fn x.place34([I] I I)->[I]:(@w (@x.sh (@x.sh (@x.mov $0 $1 $2) 4 $1 30) 5 $1 30) (@x.rr 0x03 $1 15))
+fn x.build(X [I] J)->[I]:
+  (let ((d (@x.dr $0 (.0 $2))) (e (@x.m (list I) 0x8D d 15 4096))
+        (g (@x.ai (@x.mov (@x.m (@w (@x.m (@x.got $0 (list I) $2 0) 0xC7 0 14 0) (@x.by 4 1)) 0x89 0 14 8) d 14) 0 14 16)))
+    (@x.sd $0 (@ws (@w (@ws (@w (@x.probe $0 $1 $2) (@x.sk (bxor (@x.has $2) 1) (+ (list_len g) 1))) g) (@x.sk 16 (list_len e))) e) (.0 $2)))
+
+; -- code that many places call. It keeps every register but rax, rcx and rdx. $0 is the number of its first label.
+fn x.keep()->[I]:(list I 7 6 8 9 10 11 3 12 13)
+fn x.back()->[I]:(list I 13 12 3 11 10 9 8 6 7)
+; A list is an old version: rcx its cell + 1 -> rcx its elements. rax and rdx stay too. $0: label of `rr`.
+fn x.old(I)->[I]:
+  (let ((c (@ws (@x.m (@x.push (list I -1) 0) 0x8B 0 1 -1) (list I (@x.by 2 0x01A8) (@x.sk 5 3) (@x.rr 0x8B 1 0) (@x.by 1 0x58) (@x.by 1 0xC3))))
+        (d (@w (@x.m (fold (@x.keep) (@x.push c 2) @x.push) 0x8D 7 1 -1) (@x.j 17 $0))))
+    (@x.ret (@x.pop (@x.pop (fold (@x.back) (@x.mov d 1 0) @x.pop) 2) 0)))
+; The element rdx behind the list rax when nobody else has the list, it is no old version and there is room; all else is for `push` at label $1.
+fn x.quick(I I)->[I]:
+  (let ((slow1 (+ $0 1)) (slow (+ $0 2))
+        (a (@ws (@x.place34 (list I -1 (@x.rr 0x85 0 0) (@x.j 9 slow)) 1 0) (list I (@x.by 3 0x01C1F6) (@x.j 5 slow))))
+        (b (@x.sh (@x.sh (@x.mov (@x.push a 3) 3 0) 4 3 1) 5 3 35))
+        (c (@w (@x.m (@w (@x.m b 0x23B 3 1 -8) (@x.j 5 slow1)) 0x23B 3 1 -4) (@x.j 3 slow1)))
+        (d (@x.pop (@x.m (@x.ai (@x.mx c 0x89 2 1 3 3 0) 0 3 1) 0x289 3 1 -8) 3))
+        (e (@x.ret (@w (@x.imm d 1 0x400000000) (@x.rr 0x03 0 1))))
+        (f (fold (@x.keep) (@w (@x.pop (@w e -1) 3) -1) @x.push)))
+    (@x.ret (fold (@x.back) (@w (@x.mov (@x.mov f 7 0) 6 2) (@x.j 17 $1)) @x.pop)))
+; Element rcx of the list rax becomes rdx when that is a newest version and has such an element; all else is for `set` at label $1.
+; The elements get a new cell, and the old one says where it differs from it.
+fn x.qset(I I)->[I]:
+  (let ((slow1 (+ $0 1)) (slow (+ $0 2))
+        (a (@x.push (@x.push (list I -1 (@x.by 2 0x01A8) (@x.j 4 slow)) 3) 6))
+        (b (@ws (@x.sh (@x.sh (@x.mov a 3 0) 4 3 1) 5 3 35) (list I (@x.rr 0x3B 1 3) (@x.j 3 slow1))))
+        (c (@ws (@x.m (@x.place34 b 3 0) 0x8B 6 3 -1) (list I (@x.by 4 0x01C6F640) (@x.j 5 slow1))))
+        (d (@x.mx (@x.mx (@x.push c 7) 0x8B 7 6 1 3 0) 0x89 2 6 1 3 0))
+        (e (@w (@x.m (@w (@x.m (@x.m d 0x89 6 14 0) 0xC7 0 14 8) (@x.by 4 0)) 0xC7 0 14 16) (@x.by 4 0)))
+        (f (@x.m (@x.m (@x.m (@x.m e 0x89 1 3 7) 0x89 7 3 15) 0x8D 6 14 1) 0x89 6 3 -1))
+        (g (@x.ai (@w (@x.sh (@x.sh (@w f (@x.rr 0x2B 6 15)) 5 0 34) 4 0 34) (@x.rr 0x0B 0 6)) 0 14 24))
+        (h (@w (@x.ret (@x.pop (@x.pop (@x.pop g 7) 6) 3)) -1))
+        (i (fold (@x.keep) (@w (@x.pop (@x.pop h 6) 3) -1) @x.push)))
+    (@x.ret (fold (@x.back) (@w (@x.mov (@x.mov (@x.mov i 7 0) 6 1) 8 2) (@x.j 17 $1)) @x.pop)))
+; $1 bytes on, in both
+fn x.on([I] I)->[I]:(@x.ai (@x.ai $0 0 0 $1) 0 2 $1)
+; a part of $2 bytes if the count says so, else label $1; $3 $4: load and store
+fn x.part([I] I I I I)->[I]:(@x.on (@x.m (@x.m (@ws $0 (list I -1 (@x.by 3 (bor 0xC1F6 (shl $2 16))) (@x.j 4 $1))) $3 0 0 0) $4 0 2 0) $2)
+; copies rcx bytes from rax to rdx
+fn x.copy(I)->[I]:
+  (let ((a (@w (@w (@x.ai (list I -1) 7 1 32) (@x.j 2 (+ $0 2))) -1))
+        (b (@x.on (@x.m (@x.m (@x.m (@x.m a 0xB6F 0 0 0) 0xB6F 1 0 16) 0xB7F 0 2 0) 0xB7F 1 2 16) 32))
+        (c (@w (@x.ai (@x.ai b 5 1 32) 7 1 32) (@x.j 3 (+ $0 1))))
+        (d (@x.part (@x.part (@x.part c (+ $0 3) 16 0xB6F 0xB7F) (+ $0 4) 8 0xB7E 0x7D6) (+ $0 5) 4 0x76E 0x77E))
+        (e (@w (@x.push (@w (@x.ai (@w d -1) 4 1 3) (@x.j 4 (+ $0 7))) 3) -1))
+        (f (@w (@x.ai (@x.on (@x.m (@x.m e 0x3B6 3 0 0) 0x288 3 2 0) 1) 5 1 1) (@x.j 5 (+ $0 6)))))
+    (@x.ret (@w (@x.pop f 3) -1)))
+; compares rcx bytes at rdx and rax: -1, 0 or 1 in rax
+fn x.compare(I)->[I]:
+  (let ((a (@w (@x.ai (@w (@x.push (list I -1) 3) -1) 7 1 8) (@x.j 2 (+ $0 2))))
+        (b (@w (@x.ai (@x.on (@w (@x.m (@x.m a 0x8B 3 2 0) 0x3B 3 0 0) (@x.j 5 (+ $0 4))) 8) 5 1 8) (@x.j 16 (+ $0 1))))
+        (c (@w (@x.m (@x.m (@w (@x.tst (@w b -1) 1 0) (@x.j 4 (+ $0 3))) 0x3B6 3 2 0) 0x23A 3 0 0) (@x.j 5 (+ $0 5))))
+        (d (@w (@w (@x.ai (@x.on c 1) 5 1 1) (@x.j 16 (+ $0 2))) -1))
+        (e (@x.m (@w (@x.ret (@x.pop (@x.imm d 0 0) 3)) -1) 0x8B 0 0 0)))
+    (@x.ret (@x.pop (@x.ai (@ws e (list I (@x.rev 0) (@x.rev 3) (@x.rr 0x3B 3 0) -1 (@x.rr 0x1B 0 0))) 1 0 1) 3)))
+; the bytes of register $0 the other way round
+fn x.rev(I)->I:(@x.by 3 (bor (bor 0x48 (shr $0 3)) (bor 0x0F00 (shl (+ 0xC8 (band $0 7)) 16))))
+fn x.shared(I [I])->[I]:
+  (@ws (@ws (@ws (@ws (@x.old (@n $1 5)) (@x.quick (+ $0 1) (@n $1 6))) (@x.qset (+ $0 4) (@n $1 7))) (@x.copy (+ $0 7))) (@x.compare (+ $0 15)))
+
+; -- sixteen bytes at once
+; all bytes of xmm$1 are $2
+fn x.fill([I] I I)->[I]:(@ws (@x.imm $0 1 (w* $2 0x0101010101010101)) (list I (@x.rr 0x56E $1 1) (@x.rr 0x76C $1 $1)))
+; bytes of xmm1 that are all ones or zero -> 4 bits each in register $1
+fn x.nib([I] I)->[I]:(@ws $0 (list I (@x.ap (@x.rr 0x771 2 1) 1 4) (@x.rr 0x776 2 2) (@x.ap (@x.rr 0x771 2 2) 1 8) (@x.rr 0x7DB 1 2) (@x.rr 0x767 1 1) (@x.rr 0x57E 1 $1)))
+
+; one operation
+fn x.oper([I] I X [J])->[I]:
+  (let ((j (@jat $1 $3)) (op (.1 j)) (d (.0 j)) (v (.4 j)) (v0 (@a v 0)) (v1 (@a v 1)) (v2 (@a v 2)) (x $2) (k (list_len v)) (dead (< (@pv x d) 0)))
+    (if (& dead (case op ((16 17 18 19 20 21 96 120 127 201 208 209 210 211 213 216 221) false) (_ true))) $0
+      (case op
+        (16 (@x.unless x (@x.two x $0 j 0x03 true) 0 1))
+        (17 (@x.unless x (@x.two x $0 j 0x2B false) 0 1))
+        (18 (@x.unless x (@x.mul x $0 j) 0 1))
+        ((19 20)
+          (let ((c (@x.lf x (@x.ld x $0 v1 1) v0 0)) (q (@x.rg x v1 1)) (sure (& (== (.0 v1) 3) (& (!= (.1 v1) 0) (!= (.1 v1) -1))))
+                (e (if sure c (@x.unless x (@w (@x.mov (@w (@x.tst (@x.unless x (@x.tst c q 0) 4 2) q -1) (@x.sk 5 3)) 2 0) (@x.rr 0xF7 3 2)) 0 1))))
+            (@x.res x (@x.mov (@ws e (list I (@x.by 2 0x9948) (@x.rr 0xF7 7 q))) 0 (if (== op 19) 0 2)) d)))
+        (21 (let ((r (@x.dr x d))) (@x.sd x (@x.unless x (@w (@x.lf x $0 v0 r) (@x.rr 0xF7 3 r)) 0 1) d)))
+        (22 (@x.sum x $0 j 1))
+        (23 (@x.sum x $0 j -1))
+        (24 (let ((s (@pow2 v1))) (if (< s 0) (@x.mul x $0 j) (@x.shift x $0 (tup d 28 0 0 (list V v0 (tup 3 s 2))) 4))))
+        (25 (if (@mask v1) (@x.lows x $0 j (@wid (.1 v1) 0)) (@x.two x $0 j 0x23 true)))
+        (26 (@x.two x $0 j 0x0B true))
+        (27 (@x.two x $0 j 0x33 true))
+        (28 (@x.shift x $0 j 4))
+        (29 (@x.shift x $0 j 7))
+        (30 (@x.shift x $0 j 5))
+        ((32 33 34 35 36 37) (if (@picks x $1 $3) $0 (let ((r (@x.dr x d))) (@x.sd x (@ws (@x.cpj x $0 j) (list I (@x.rr (+ 0x390 (@x.cond op)) 0 r) (@x.rr 0x3B6 r r))) d))))
+        (41 (let ((q (if (> $1 0) (@picks x (- $1 1) $3) false)) (jq (@jat (- $1 1) $3)) (c (if q (@x.cpj x $0 jq) (@x.cp x $0 v0 (@x.zero)))) (cc (+ 0x140 (if q (@x.cond (.1 jq)) 5))) (r (@x.dr x d)))
+              (@x.sd x (if (== (@x.place x v1) r) (@x.al x c (bxor cc 1) r v2) (@x.al x (@x.lf x c v2 r) cc r v1)) d)))
+        (48 (@x.made x (fold (range 0 k) $0 @x.puts x v 0) d (* 8 k)))
+        (49 (let ((r (@x.dr x d))) (@x.sd x (@x.m (@x.ld x $0 v0 r) 0x8B r (@x.rg x v0 r) (* 8 (.2 j))) d)))
+        (50 (@x.made x (@x.put x (@x.put x $0 (@i64 (.2 j)) 14 0) v0 14 8) d 16))
+        (64 (let ((r (@x.dr x d))) (@x.sd x (@x.sh (@x.sh (@x.lf x $0 v0 r) 4 r 1) 5 r 35) d)))
+        ((70 84 130 131) (@x.build x $0 j))
+        (81 (let ((c (fold (range 0 k) (@x.put x $0 (@i64 (bor k (shl k 32))) 14 0) @x.puts x v 1)) (r (@x.dr x d)))
+              (@x.ai (@x.sd x (@x.mx (@x.imm (@w (@x.m c 0x8D 0 14 8) (@x.rr 0x2B 0 15)) 1 (bor (shl 1 63) (shl k 34))) 0x8D r 0 1 0 0) d) 0 14 (+ 8 (* 8 k)))))
+        (96 (@x.call x $0 j))
+        (222 (@x.res x (@w (@x.move x $0 v (list I 0 2)) (@x.j 17 (@x.known x 5))) d))
+        (223 (@x.res x (@w (@x.move x $0 v (list I 0 1 2)) (@x.j 17 (@x.known x 7))) d))
+        (120 (@x.unless x (@x.cp x $0 v0 (@x.zero)) 4 8))
+        (127 (@x.unless x $0 16 10))
+        (200 (@x.sd x (@x.mov $0 (@x.dr x d) (if (== (.2 j) 27) 14 5)) d))
+        (201 (if (== (.2 j) 27) (@x.lf x $0 v0 14) (@x.put x $0 v0 15 -8)))
+        (202 (@x.sd x (@x.lf x $0 v0 (@x.dr x d)) d))
+        ((205 206 207 215) (let ((r (@x.dr x d)) (o (case op (206 0x28B) (207 0x3B6) (_ 0x8B)))) (@x.sd x (if (== (.0 v0) 8) (@x.m $0 o r 15 (.1 v0)) (@x.m (@x.ld x $0 v0 r) o r (@x.rg x v0 r) 0)) d)))
+        ((208 209 210)
+          (let ((c (@x.ld x $0 v0 0)) (r (@x.rg x v0 0)) (n (.1 v1)))
+            (if (& (== (.0 v1) 3) (| (@x.fit n) (!= op 208)))
+              (@w (@x.m c (case op (208 0xC7) (209 0x2C7) (_ 0x2C6)) 0 r 0) (if (== op 210) (@x.by 1 (band n 255)) (@x.by 4 (band n 0xffffffff))))
+              (@x.m (@x.ld x c v1 1) (case op (208 0x89) (209 0x289) (_ 0x288)) (@x.rg x v1 1) r 0))))
+        ; a store that is seen before any later load, as on ARM64: xchg
+        (216 (@x.m (@x.lf x (@x.ld x $0 v0 0) v1 1) 0x87 1 (@x.rg x v0 0) 0))
+        (217 (let ((c (@x.imm (@x.ld x $0 v0 0) 1 64))) (@x.res x (@ws c (list I (@x.rr 0x1BC 0 (@x.rg x v0 0)) (@x.rr 0x144 0 1))) d)))
+        (218 (let ((r (@x.dr x d))) (@x.sd x (@w (@x.lf x $0 v0 r) (@x.rev r)) d)))
+        (219 (let ((r (@x.dr x d)) (c (@x.m (@x.ld x $0 v0 0) 0xB6F 0 (@x.rg x v0 0) 0))
+                   (e (@x.fill (@w (@x.fill (@w (@x.fill c 1 34) (@x.rr 0x774 1 0)) 2 92) (@x.rr 0x774 2 0)) 3 31)))
+               (@x.sd x (@x.nib (@ws e (list I (@x.rr 0x7DA 3 0) (@x.rr 0x774 3 0) (@x.rr 0x7EB 1 2) (@x.rr 0x7EB 1 3))) r) d)))
+        (220 (let ((r (@x.dr x d)) (c (@x.lf x (@x.m (@x.ld x $0 v0 0) 0xB6F 0 (@x.rg x v0 0) 0) v1 0)))
+               (@x.sd x (@x.nib (@ws (@x.imm (@w c (@x.rr 0x3B6 0 0)) 1 0x0101010101010101) (list I (@x.rr 0x1AF 1 0) (@x.rr 0x56E 1 1) (@x.rr 0x76C 1 1) (@x.rr 0x774 1 0))) r) d)))
+        (221 (let ((c (@x.m (@x.ld x $0 v1 0) 0xB6F 0 (@x.rg x v1 0) 0))) (@x.m (@x.ld x c v0 0) 0xB7F 0 (@x.rg x v0 0) 0)))
+        (211 (@w (@x.lf x (@x.lf x (@x.lf x $0 v0 2) v1 0) v2 1) (@x.j 17 (@x.known x 8))))
+        (212 (@x.res x (@w (@x.lf x (@x.lf x (@x.lf x $0 v0 2) v1 0) v2 1) (@x.j 17 (@x.known x 9))) d))
+        ; 65536 + n is call n of Linux; every other number goes to lx.svc
+        (213 (if (& (== (.0 v0) 3) (>= (.1 v0) 65536))
+               (@x.res x (@w (@x.imm (@x.imm (@x.mov (@x.move x $0 v (list I -1 7 6 11 10 8)) 2 11) 9 0) 0 (- (.1 v0) 65536)) (@x.by 2 0x050F)) d)
+               (@x.res x (@w (@x.move x $0 v (map (range 0 6) @x.argp)) (@x.j 17 (@x.known x 10))) d)))
+        (214 (let ((r (@x.dr x d))) (@x.sd x (@x.place34 (@x.ld x $0 v0 r) r (@x.rg x v0 r)) d)))
+        (_ (@x.imm $0 0 (@bug op))))))
+
+; -- ends of blocks
+; Goes from block $2 along edge $3; the block gets $4 before the operands of the edge. $5: this is the last code of the block.
+fn x.go(X [I] I E [V] B)->[I]:
+  (let ((t (.0 $3)) (k (@kat (.5 $0) t)) (v (if (== (list_len $4) 0) (.1 $3) (fold (.1 $3) $4 @wv))) (c (@x.move $0 $1 v (map (.0 k) @pvs $0))) (l (@n (.3 $0) t))
+        (e (if (< l 0) c (if (@back (.5 $0) $2 t) c (@w (@x.ls (.0 $0) c 0xC7 0 l) (@x.by 4 0xffffffff))))))
+    (if (& $5 (== t (+ $2 1))) e (@w e (@x.j 16 (+ (.6 $0) t)))))
+; Under condition $1 the code $2, else what follows. Code that is one jump becomes a conditional jump.
+fn x.when([I] I [I])->[I]:(if (== (list_len $2) 1) (@w $0 (@x.j $1 (band (@n $2 0) 0xffffffffff))) (@ws (@w $0 (@x.sk (bxor $1 1) (list_len $2))) $2))
+fn x.fork(X [I] I K I)->[I]:
+  (let ((e0 (get_or (.7 $3) 0 (@noe))) (e1 (get_or (.7 $3) 1 (@noe))) (c0 (@x.go $0 (list I) $2 e0 (list V) false)) (c1 (@x.go $0 (list I) $2 e1 (list V) false)))
+    (if (if (== (.0 e1) (+ $2 1)) false (if (== (.0 e0) (+ $2 1)) true (& (== (list_len c1) 1) (!= (list_len c0) 1)))) (@x.go $0 (@x.when $1 (bxor $4 1) c1) $2 e0 (list V) true) (@x.go $0 (@x.when $1 $4 c0) $2 e1 (list V) true)))
+; one way of a match: the variant is in rcx, what it holds in rax
+fn x.arm([I] I X I K)->[I]:
+  (let ((e (get_or (.7 $4) $1 (@noe))) (p (list V (tup 9 0 2))))
+    (if (== $1 (- (list_len (.7 $4)) 1)) (@x.go $2 $0 $3 e p true) (@x.when (@x.tst $0 1 $1) 4 (@x.go $2 (list I) $3 e p false))))
+fn x.leave(P [I])->[I]:(if (== (.2 $0) 0) $1 (@x.ai (@x.m $1 0x8B 5 5 0) 0 4 (.2 $0)))
+fn x.finish(X [I] I V)->[I]:
+  (let ((p (.0 $0)) (end (+ (.6 $0) (list_len (.5 $0)))) (last (== (+ $2 1) (list_len (.5 $0)))))
+    (if (& (== (.7 $0) 2) (< (.7 p) 0)) (@x.ret (@x.leave p (@x.lf $0 $1 $3 0)))
+      (let ((c (if (== (.7 $0) 2) (@x.mvs $0 $1 (list MV (@x.src $0 $3 (.7 p))) 9) (@x.lf $0 $1 $3 0)))) (if last c (@w c (@x.j 16 end))))))
+; a measure in rax against the one before it in rcx (negative: none), which it then replaces, not below 0
+fn x.measure(X [I])->[I]:
+  (let ((c (@x.unless $0 (@w (@x.unless $0 (@x.tst (@w (@x.tst $1 1 0) (@x.sk 8 4)) 0 0) 8 6) (@x.rr 0x3B 0 1)) 13 7))) (@w (@x.tst (@x.imm c 1 0) 0 0) (@x.rr 0x149 1 0)))
+fn x.loopm(X [I] V I)->[I]:(@x.ls (.0 $0) (@x.measure $0 (@x.ls (.0 $0) (@x.lf $0 $1 $2 0) 0x8B 1 $3)) 0x89 1 $3)
+fn x.gcheck(P [I])->[I]:
+  (if (.11 $0) (let ((c (@x.m $1 0x3B 14 15 -8))) (if (.8 $0) (@w c (@x.j 7 (.13 $0))) (@w (@w c (@x.sk 6 1)) (@x.j 17 (@n (.10 $0) 0))))) $1)
+; A function that ends with a call of itself starts over, as in native.bfc.
+fn x.reg(P [I] I I)->(* [I] I):(let ((p (@n (.0 $0) $2))) (if (< p 32) (tup $1 p) (tup (@x.ls $0 $1 0x8B $3 p) $3)))
+fn x.atop(X [I] I)->[I]:
+  (let ((bs (.5 $0)) (k (@kat bs 0)) (e0 (get_or (.7 k) 0 (@noe))) (e1 (get_or (.7 k) 1 (@noe))) (z (- (list_len (.4 k)) 1)) (lb (.6 $0)))
+    (if (if (& (& (& (== (band (.1 k) 1) 0) (== (.0 (.2 k)) 0)) (& (< (@n (.3 $0) 0) 0) (<= z (if (.8 (.0 $0)) 2 0)))) (& (== (list_len (.1 e0)) 0) (== (list_len (.1 e1)) 0))) (& (@branch k (.4 $0)) (& (< (@n (.3 $0) (.0 e0)) 0) (< (@n (.3 $0) (.0 e1)) 0))) false)
+      (let ((on (if (== $2 0) false (@back bs $2 (.0 e1)))) (j (@lastj k)) (cd (@x.cond (.1 j))))
+        (@w (@w (@x.cpj $0 (fold (range 0 (clamp z 0 2)) $1 @x.oper $0 (.4 k)) j) (@x.j (if on (bxor cd 1) cd) (+ lb (.0 (if on e1 e0))))) (@x.j 16 (+ lb (.0 (if on e0 e1))))))
+      (@w $1 (@x.j 16 lb))))
+fn x.again(X [I] J I)->[I]:
+  (let ((p (.0 $0)) (sh (.12 p)) (k (.0 sh)) (d (.5 p)) (c (@x.move $0 $1 (.4 $2) (.0 p))) (slow (.3 p)))
+    (if (<= k 0) (if (& (== k 0) (< d 0)) (@x.atop $0 (@x.gcheck p c) $3) (@w c (@x.j 16 slow)))
+      (let ((a (@x.reg p c (.1 sh) 0))
+            (m (if (== k 3) a
+                 (let ((c1 (@x.mov (.0 a) 0 (.1 a))) (b (@x.reg p (if (== k 1) (@x.sh (@x.sh c1 4 0 1) 5 0 35) c1) (.2 sh) 1)) (s (@w (.0 b) (@x.rr 0x2B 0 (.1 b))))) (tup (if (== k 2) (@w s (@x.j 0 slow)) s) 0))))
+            (t (@w (if (< d 32) (@w (.0 m) (@x.rr 0x3B (.1 m) d)) (@x.ls p (.0 m) 0x3B (.1 m) d)) (@x.j 3 slow))))
+        (@x.atop $0 (if (< d 32) (@x.mov (@x.gcheck p t) d (.1 m)) (@x.gcheck p (@x.ls p t 0x89 (.1 m) d))) $3))))
+fn x.blockc([I] I X)->[I]:
+  (let ((x $2) (p (.0 x)) (k (@kat (.5 x) $1)) (js (.4 k)) (z (- (list_len js) 1)) (j (@lastj k)) (c0 (@w $0 -1)) (c1 (if (!= (band (.1 k) 1) 0) (@x.gcheck p c0) c0))
+        (t (if (& (== (.7 x) 2) (< (.7 p) 0)) (@tail (.5 x) k (.4 x)) false)) (o (@direct k (.4 x))) (b (@branch k (.4 x))) (cut (| t (| o b))) (c2 (fold (range 0 (if cut z (+ z 1))) c1 @x.oper x js))
+        (c3 (if (== (.0 (.2 k)) 0) c2 (@x.unless x (@x.cp x c2 (.2 k) (@x.zero)) 4 5))) (l (@n (.3 x) $1)) (c (if (< l 0) c3 (@x.loopm x c3 (.3 k) l))))
+    (if t (if (== (.2 j) (.9 p)) (@x.again x c j $1) (@w (@x.leave p (@x.pass x c j)) (@x.j 16 (@entry x (.2 j)))))
+      (case (.5 k)
+        (0 (@x.finish x c $1 (.6 k)))
+        (1 (@x.go x c $1 (get_or (.7 k) 0 (@noe)) (list V) true))
+        (2 (if b (@x.fork x (@x.cpj x c j) $1 k (@x.cond (.1 j))) (@x.fork x (@x.cp x c (.6 k) (@x.zero)) $1 k 5)))
+        (3 (if o
+             ; what the option holds goes straight to its place when nothing else moves
+             (let ((e (@x.go x (list I) $1 (get_or (.7 k) 0 (@noe)) (list V (@i64 0)) false)) (e1 (get_or (.7 k) 1 (@noe))) (q (@n (map (.0 (@kat (.5 x) (.0 e1))) @pvs x) 0)) (r (if (& (== (list_len (.1 e1)) 0) (& (>= q 0) (< q 32))) q 0)))
+               (@x.go x (@x.got x (@x.when (@x.probe x c j) (bxor (@x.has j) 1) e) j r) $1 e1 (list V (tup 9 r 2)) true))
+             (let ((r (@x.rg x (.6 k) 2)) (e (@x.m (@x.m (@x.ld x c (.6 k) 2) 0x8B 1 r 0) 0x8B 0 r 8))) (fold (range 0 (list_len (.7 k))) e @x.arm x $1 k))))
+        (_ (@w (@x.imm c 7 (.1 (.6 k))) (@x.j 17 (@n (.10 p) 2)))))))
+
+; ---- Functions ----
+; registers $1 as bits
+fn x.bits([I])->I:(fold $0 0 @x.bit)
+fn x.bit(I I)->I:(bor $0 (shl 1 $1))
+; Registers of a function without calls that has $0 arguments: for values within one block, for values of the whole function. One with calls has all of them for its blocks.
+fn x.split(I)->(* I I):(let ((n (- 8 $0)) (h (- n (/ n 2)))) (tup (@x.bits (map (range $0 h) @x.argr)) (@x.bits (map (range (+ $0 h) (- n h)) @x.argr))))
+fn x.arg((* AS [I]) I B [Ty])->(* AS [I]):
+  (if $2 (tup (.0 $0) (list_push (.1 $0) (@x.argr (list_len (.1 $0))))) (let ((r (@slot (.0 $0) $1 (get_or $3 $1 (tup 0 (list I)))))) (tup (.0 r) (list_push (.1 $0) (.1 r)))))
+; coalk, coal and coalr of native.bfc; $0 the registers of blocks, which no parameter has for itself
+fn x.alone(I I)->I:(if (& (& (>= $0 0) (< $0 32)) (== (band (shr $1 (clamp $0 0 31)) 1) 0)) $0 -1)
+fn x.coalk([I] K RA [I] I I)->[I]:
+  (let ((ks (.1 (.0 $2))) (np (list_len (.2 $2))) (j (@lastj $1)))
+    (if (if (>= $4 0) (@tail ks $1 (.1 $2)) false) (if (== (.2 j) $4) (fold (range 0 (list_len (.4 j))) $0 @coal1 (tup $1 (.1 $2) (.4 j) (map (range 0 (list_len (.4 j))) @v4) $3 np)) $0)
+      (if (!= (.5 $1) 1) $0
+        (let ((e (get_or (.7 $1) 0 (tup 0 (list V)))) (t (@kat ks (.0 e)))) (fold (range 0 (list_len (.1 e))) $0 @coal1 (tup $1 (.1 $2) (.1 e) (map (.0 t) @v7) (map (map (.0 t) @from (.2 $2) $0) @x.alone $5) np))))))
+fn x.coalr(I [RA] [I] I B I)->RA:
+  (let ((r (get_or $1 $0 (tup (tup (list I) (list K)) (map_new I I) (list I) (list I) (list I))))) (if $4 (tup (.0 r) (.1 r) (.2 r) (fold (.1 (.0 r)) (.3 r) @x.coalk r $2 (if (== $0 2) $3 -1) $5) (.4 r)) r))
+; clears the slots the collector sees, from $1 to $2; xmm0 is zero
+fn x.clear(P [I] I I)->[I] ~ (clamp (- $3 $2) 0 1000000):
+  (if (>= $2 $3) $1 (if (== (+ $2 1) $3) (@x.m $1 0x7D6 0 5 (+ 24 (* 8 $2))) (@x.clear $0 (@x.m $1 0xB7F 0 5 (+ 24 (* 8 $2))) (+ $2 2) $3)))
+fn x.spill([I] I P)->[I]:(@x.mv1 (tup $2 (list I) (list I) (list I) (map_new I I) (list K) 0 0) $0 (tup (@n (.0 $2) $1) 0 (@x.argp $1)))
+; region $1: its blocks, then what is done with what it returns
+fn x.regionc((* [I] I) I P [RA] V)->(* [I] I):
+  (let ((q (get_or $3 $1 (tup (@nor) (map_new I I) (list I) (list I) (list I)))) (r (.0 q)) (p $2) (c0 (.0 $0)) (lb (.1 $0)) (x (tup p (.2 q) (.3 q) (.4 q) (.1 q) (.1 r) lb $1)) (nb (list_len (.1 r))) (d (.5 p)))
+    (if (== nb 0) $0
+      (let ((c (@w (fold (range 0 nb) c0 @x.blockc x) -1)))
+        (tup
+          (case $1
+            (0 (@x.unless x (@x.tst c 0 0) 4 3))
+            (1 (if (< d 32) (@x.mov (@x.measure x (@x.mov c 1 d)) d 1) (@x.ls p (@x.measure x (@x.ls p c 0x8B 1 d)) 0x89 1 d)))
+            (2 c)
+            (_ (@x.ret (@x.leave p (@x.lf x (@x.unless x (@x.tst c 0 0) 4 4) $4 0)))))
+          (+ lb (+ nb 1))))))
+; which of the 12 traps from label $2 on are jumped to
+fn x.trapm(I I I)->I:(let ((k (- (band $1 0xffffffffff) $2))) (if (& (== (ushr $1 56) 8) (& (>= k 0) (< k 12))) (bor $0 (shl 1 k)) $0))
+fn x.stub([I] I I I)->[I]:
+  (let ((c (@w $0 -1))) (if (== (band (ushr $2 $1) 1) 0) c (@w (@x.imm (if (== $1 8) (@w (@x.m c 0xC7 0 15 -16) (@x.by 4 0)) c) 7 (+ $1 1)) (@x.j 17 $3))))
+fn x.save([I] I [I] I)->[I]:(@x.m $0 $3 (@n $2 $1) 5 (+ 24 (* 8 $1)))
+; a frame of $1 bytes
+fn x.frame([I] I)->[I]:(@x.mov (@x.m (@x.ai $0 5 4 $1) 0x89 5 4 0) 5 4)
+; the place $1 of the list of types, into the frame
+fn x.typed([I] I)->[I]:(@w (@x.m $0 0xC7 0 5 16) (@x.by 4 $1))
+; The way to the collector from the start of a function without a frame: all it has is in registers, those with values to look at first; $2 where their types are.
+fn x.gcleaf([I] P I [I])->[I]:
+  (let ((n (list_len $3)) (r (range 0 n)) (z (@up (+ 24 (* 8 n)) 16)) (c (@w (fold r (@x.typed (@x.frame (@w $0 -1) z) $2) @x.save $3 0x89) (@x.j 17 (@n (.10 $1) 0)))))
+    (@w (@x.ai (@x.m (fold r c @x.save $3 0x8B) 0x8B 5 5 0) 0 4 z) (@x.j 16 (.3 $1))))
+; code and constants so far; adds function $1
+fn x.emit((* [I] Bytes) F EN)->(* [I] Bytes):
+  (let ((ts (.1 $1)) (gs (.3 $1)) (tys (.0 $2)) (na (list_len ts)) (post (@full (@rat gs 3))) (dec (@full (@rat gs 1)))
+        (need (fold (range 0 4) 0 @orn gs (.0 $1))) (leaf (& (& (== (band need 1) 0) (!= (band need 34) 34)) (<= na 8))) (pool (if leaf (@x.split na) (tup (@x.bits (map (range 0 8) @x.argr)) 0)))
+        (as (fold ts (tup (tup (list I) 0 (.0 pool) (list I) (list I) (list I) (list I) (.1 pool)) (list I)) @x.arg leaf tys))
+        (ms (if (& dec (! leaf)) (@slot (.0 as) 2 (tup 2 (list I))) (tup (.0 as) (if dec 13 -1))))
+        (rs (if post (@slot (.0 ms) (.2 $1) (get_or tys (.2 $1) (tup 0 (list I)))) (tup (.0 ms) -1)))
+        (al0 (fold gs (tup (.0 rs) (list RA)) @allr leaf tys)) (al (map (range 0 (list_len (.1 al0))) @x.coalr (.1 al0) (.1 as) (.0 $1) leaf (.0 pool))) (s (.0 al0)) (nr (list_len (.0 s))) (tot (+ nr (.1 s))) (size (if (& leaf (== tot 0)) 0 (@up (+ 24 (* 8 tot)) 16)))
+        (base (get_or (.1 $2) (.0 $1) 0)) (tl (- (+ base (@nlab $1)) 12))
+        (may (& (if leaf (& (!= (band need 2) 0) (!= (band need 12) 0)) true) (| (== (@modof (.3 $2) (.0 $1)) 0) (fold ts (@tref (.2 $1) tys) @orref tys))))
+        (rf (if (& leaf may) (fold (range 0 na) (list I) @refs ts true tys) (list I))) (ft (if leaf (map rf @tyof ts) (.0 s))) (seen (> (list_len ft) 0))
+        (d0 (if seen (@zeros (.1 $0) (band (- 0 (bytes_len (.1 $0))) 3)) (.1 $0))) (tw (if seen (+ 4096 (bytes_len d0)) 0))
+        (p (tup (.1 as) nr size (+ base 1) tl (.1 ms) (.1 $2) (.1 rs) leaf (.0 $1) (.2 $2) may (if (@full (@rat gs 0)) (tup -1 0 0) (@shape (@rat gs 1))) (- tl 1) false))
+        (c0 (list I -1)) (c1 (if leaf c0 (@w (@x.m c0 0x3B 4 15 -16) (@x.j 2 (+ tl 8))))) (c2 (if (== size 0) c1 (@x.frame c1 size))) (na1 (fold (.1 as) 0 @even))
+        (c3 (if leaf (if (& may (> size 0)) (@x.typed c2 0) c2) (let ((t (@x.typed c2 tw))) (if (>= na1 nr) t (@x.clear p (@w t (@x.rr 0x7EF 0 0)) na1 nr)))))
+        (c5 (fold (range 0 na) c3 @x.spill p)) (c6 (@w (if (>= (.1 ms) 32) (@x.ls p c5 0x89 13 (.1 ms)) c5) -1))
+        (c7 (.0 (fold (range 0 4) (tup (@x.gcheck p c6) (+ base 2)) @x.regionc p al (tup 5 0 (.2 $1)))))
+        (c9 (if (& leaf may) (@x.gcleaf c7 p tw (@w (@ws (map rf @tyof (.1 as)) (map (fold (range 0 na) (list I) @refs ts false tys) @tyof (.1 as))) 13)) (@w c7 -1)))
+        (c8 (fold (range 0 12) c9 @x.stub (fold c9 0 @x.trapm tl) (@n (.2 $2) 1))))
+    (tup (@ws (.0 $0) c8) (if seen (fold ft (@le4 d0 (list_len ft)) @le4) d0)))
+
+; ---- Program ----
+; Sizes of the items, the longest first: a jump has 1 byte for the distance if that is enough when all others have 4.
+fn x.long(I)->I:(if (== $0 -1) 0 (let ((k (ushr $0 56))) (if (< k 8) k (if (< (band (ushr $0 40) 255) 16) 6 5))))
+; where items begin, where labels are, end
+type L = (* [I] [I] I)
+fn x.pos(L I [I] [I])->L:(let ((s (@n $3 (list_len (.0 $0))))) (tup (list_push (.0 $0) (.2 $0)) (if (== $1 -1) (list_push (.1 $0) (.2 $0)) (.1 $0)) (+ (.2 $0) s)))
+fn x.lay([I] [I])->L:(fold $0 (tup (list I) (list I) 0) @x.pos $0 $1)
+; from the end of item number $1 to where it jumps
+fn x.dist(I I I L)->I:(- (if (== (ushr $0 56) 8) (@n (.1 $3) (band $0 0xffffffffff)) (@n (.0 $3) (+ $1 (+ 1 (band $0 0xffffffffff))))) (+ (@n (.0 $3) $1) $2))
+fn x.short([I] I L)->[I]:
+  (list_push $0 (let ((s (@x.long $1)) (c (band (ushr $1 40) 255))) (if (| (== $1 -1) (| (< s 5) (| (< (ushr $1 56) 8) (== c 17)))) s (let ((d (@x.dist $1 (list_len $0) s $2))) (if (& (>= d -120) (<= d 120)) 2 s)))))
+fn x.bytes(Bytes I I)->Bytes:(@cat $0 (@slice (@le8 b"" $1) 0 $2))
+; the bytes of item $1, the next one after $0; $2 where everything is, $3 sizes
+fn x.out((* Bytes I) I L [I])->(* Bytes I):
+  (let ((i (.1 $0)) (b (.0 $0)) (k (ushr $1 56)) (s (@n $3 i)))
+    (tup (if (== $1 -1) b (if (< k 8) (@x.bytes b $1 k)
+      (let ((d (@x.dist $1 i s $2)) (c (band (ushr $1 40) 255)))
+        (if (== s 2) (@cat (@cat b (@b1 (if (== c 16) 0xEB (+ 0x70 c)))) (@b1 d)) (@le4 (if (< c 16) (@cat (@cat b b"0f") (@b1 (+ 0x80 c))) (@cat b (@b1 (if (== c 16) 0xE9 0xE8)))) d)))))
+      (+ i 1)))
+; mmap of $1 bytes of private memory for which nothing is promised; failure ends the program with 3
+fn x.mmap([I] I)->[I]:
+  (let ((c (@w (@x.imm (@x.imm (@x.imm (@x.imm (@x.imm (@x.imm (@x.imm $0 7 0) 6 $1) 2 3) 10 0x4022) 8 -1) 9 0) 0 9) (@x.by 2 0x050F))) (e (@w (@x.imm (@x.imm (list I) 7 3) 0 231) (@x.by 2 0x050F))))
+    (@ws (@w (@x.tst c 0 0) (@x.sk 9 (list_len e))) e))
+; register 0 -> number $1 at raw.base
+fn x.sti([I] I I)->[I]:(@x.m $0 0x89 $2 15 $1)
+; Start: 16 GiB of address space and the page below, a stack of 512 MB, constants, registers, numbers at raw.base, then main and quit.
+; $0 address of the constants, $1 their size, $2 place of the type table, $3 of the name of the program, $4 type of the server state, $5 labels of main and quit, $6 of `x.copy`
+fn x.start(I I I I I [I] I)->[I]:
+  (let ((a (@x.lea (@x.mmap (@x.mov (list I -1) 3 4) 0x400001000) 15 0 4096)) (b (@x.mmap a 0x20000000)) (c (@x.sti (@x.lea (@x.m b 0x8D 4 0 0x20000000) 0 0 0x200000) -16 0))
+        (d (@w (@x.imm (@x.imm (@x.lea c 2 15 4096) 0 $0) 1 $1) (@x.j 17 $6))) (e (@x.sti (@x.m (@x.sti (@x.m d 0x8D 14 15 0x4000000) 0 14) 0x8D 0 15 0x8000000) -8 0))
+        (f (@x.sti (@x.m (@x.sti (@x.m (@x.sti (@x.imm e 0 $4) 16 0) 0x8B 0 3 0) 24 0) 0x8D 1 3 8) 32 1)) (g (@x.sti (@x.mx f 0x8D 0 3 0 3 16) 40 0))
+        (h (@x.sti (@w (@x.imm (@x.sti (@w (@x.imm g 0 (- $3 16)) (@x.rr 0x03 0 15)) 48 0) 0 $2) (@x.rr 0x03 0 15)) 56 0)) (i (@x.sti (@w (@x.imm h 0 0x17bf00000) (@x.rr 0x03 0 14)) 120 0)))
+    (@w (@x.mov (@w (@x.imm i 5 0) (@x.j 17 (@n $5 0))) 7 0) (@x.j 17 (@n $5 1))))
+; ELF: one segment, readable and executable, has header, code and constants; the other entry asks for a stack that is not executable
+fn x.elf(Bytes Bytes)->Bytes:
+  (let ((n (+ 176 (+ (bytes_len $0) (bytes_len $1)))) (h (@le8 (@le8 (@le8 (@les2 (@zeros b"7f454c46020101" 9) (list I 0x3E0002 1)) 0x4000B0) 64) 0))
+        (i (@les2 h (list I 0 0x380040 0x400002 0))) (p (@le8 (@le8 (@le8 (@le8 (@le8 (@le8 (@les2 i (list I 1 5)) 0) 0x400000) 0x400000) n) n) 4096)) (q (@le8 (@le8 (@zeros (@les2 p (list I 0x6474e551 6)) 24) 0) 0)))
+    (@cat3 (@le8 q 16) $0 $1))
+
+fn x.nmline(Bytes F {I I} [I] {I S})->Bytes:
+  (@cat3 $0 (str_to_bytes (str_concat (i64_to_str (+ 176 (@n $3 (@labof (.0 $1) $2)))) (str_concat " " (get_or $4 (.0 $1) "?")))) b"0a")
+fn x.build2(Mod Mod I)->Bytes:
+  (let ((fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
+        (t0 (fold (.0 $0) (tup fs1 (list I)) @num)) (t1 (fold (.0 $1) (tup (.0 t0) (list I)) @num)) (z (list I))
+        (d0 (fold (.1 $0) (tup z (@zeros b"" 16)) @lay)) (d1 (fold (.2 $0) (tup z (.1 d0)) @lay)) (d2 (fold (.1 $1) (tup z (.1 d1)) @lay)) (d3 (fold (.2 $1) (tup z (.1 d2)) @lay))
+        (na (list_len (.3 $0))) (ia (.0 (fold (.3 $0) (tup (map_new Bytes I) 0) @index))) (ir (.0 (fold (.3 $1) (tup (map_new Bytes I) na) @index)))
+        (is (if (== $2 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
+        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== $2 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
+              (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia)))
+        (roots (map (list S "main" "quit" "gc" "trap" "utrap" "rr" "push" "set" "lx.svc") @rtn cx)) (r (@reach (.0 t1) cx (fold roots (tup z (map_new I B)) @visit) 0 (list F))) (fns (.1 r)) (tys (.0 (.0 r)))
+        ; label 0 is the start, then the functions, then what they share
+        (en (fold fns (tup (map_new I I) 1) @enter)) (ent (.0 en)) (ls (map roots @labof ent)) (l0 (.1 en)) (known (list I (@n ls 2) (@n ls 3) (@n ls 4) l0 (@n ls 6) (+ l0 1) (@n ls 7) (+ l0 4) (+ l0 7) (+ l0 15) (@n ls 8)))
+        (e0 (fold fns (tup z (.1 d3)) @x.emit (tup tys ent known cx))) (e (@ws (.0 e0) (@x.shared l0 ls)))
+        (d4 (@zeros (.1 e0) (band (- 0 (bytes_len (.1 e0))) 15))) (d5 (@cat (@cat d4 (@types tys)) (@name "/proc/self/exe" 16))) (data (@zeros d5 (band (- 0 (bytes_len d5)) 15))) (own (+ 4080 (bytes_len d5)))
+        (si (get_or (.3 cx) "app.serve_init" -1)) (st (if (< si 0) 0 (@outty cx si))) (tt (+ 4096 (bytes_len d4)))
+        (w0 (@ws (@x.start 0x400000 (bytes_len data) tt own st ls (+ l0 7)) e)) (sizes (fold w0 z @x.short (@x.lay w0 (map w0 @x.long)))) (lay (@x.lay w0 sizes)) (size (@up (.2 lay) 16))
+        (all (@ws (@x.start (+ 0x4000B0 size) (bytes_len data) tt own st ls (+ l0 7)) e)) (code (.0 (fold all (tup b"" 0) @x.out lay sizes))))
+    (if (== $2 2) (fold fns b"" @x.nmline ent (.1 lay) (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
+      (if (| (> (bytes_len data) 0x3f00000) (!= (bytes_len code) (.2 lay))) (@name "" (@bug 9)) (@x.elf (@zeros code (- size (bytes_len code))) data))))
+fn x.native(Bytes Bytes I)->(+ S Bytes):
+  (let ((a (@decode $0)?) (r (@decode $1)?))
+    (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (if (== (fold (.4 r) b"" @find "lx.svc") b"") (err "E_NATIVE: the runtime is not that of Linux") (ok (@x.build2 a r $2)))))
+fn x.make(S S I)->(+ S Bytes) eff(fs.read):(let ((a (@load $0)?) (r (@load $1)?)) (@x.native a r $2))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):
+  (let ((f (case (get_or $0 1 "") ("--fault" 1) ("--names" 2) ("--plain" 3) (_ 0))) (k (if (> f 0) 2 1)))
+    (if (!= (list_len $0) (+ k 3)) (tup 1 (list FW) b"" (str_to_bytes "usage: native_x86 [--fault|--names|--plain] APP.bf RUNTIME.bf OUT\n"))
+      (match (@x.make (get_or $0 k "") (get_or $0 (+ k 1) "") f)
+        ((e) (tup 1 (list FW) b"" (str_to_bytes (str_concat e "\n"))))
+        ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))
+
+; items as bytes, for the tests
+fn x.show([I])->Bytes:(let ((s (map $0 @x.long)) (l (@x.lay $0 s))) (.0 (fold $0 (tup b"" 0) @x.out l s)))
+
+; An import ends the file (see toolchain/driver.bfc). Names here that start with x. are its own; the others are those of native.bfc.
+!use "native.bf" *

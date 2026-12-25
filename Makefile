@@ -129,6 +129,23 @@ $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
 $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+# The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
+# instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
+CLI_LOWERING ?= target/dripstone/native.bf
+CLI_X86 := $(CLI)/linux-x86_64
+.PHONY: zero-linux
+zero-linux: $(CLI_X86)/baifai
+$(CLI_X86)/native_x86.bf: toolchain/native_x86.bfc $(CLI_LOWERING) $(CLI)/baifai
+	mkdir -p $(@D) && cp $(CLI_LOWERING) $(@D)/native.bf && cp $< $(@D)/native_x86.bfc
+	$(CLI)/baifai self-build $(@D)/native_x86.bfc $@ --compiler $(OUT)/rebuilt.bf --json
+$(CLI_X86)/native_linux.bf: toolchain/native_linux.bfc $(CLI_RUNTIME) $(CLI)/baifai
+	mkdir -p $(@D) && cp $(CLI_RUNTIME) $(@D)/native_rt.bf && cp $< $(@D)/native_linux.bfc
+	$(CLI)/baifai self-build $(@D)/native_linux.bfc $@ --compiler $(OUT)/rebuilt.bf --json
+$(CLI_X86)/native_x86: $(CLI_X86)/native_x86.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+$(CLI_X86)/baifai: $(CLI)/2/driver.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
+	$(CLI_X86)/native_x86 $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+
 ARM_PYTHON ?= python3
 .PHONY: os os-vm os-check os-card
 os: rebuild
