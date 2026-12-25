@@ -1,0 +1,48 @@
+{
+ "model": "sonnet",
+ "effort": "low",
+ "arm": "short",
+ "sheet": "transit_router",
+ "right": [
+  true,
+  true,
+  true
+ ],
+ "usage": {
+  "input": 3753,
+  "output": 574,
+  "thinking": 510
+ },
+ "prompt": "# BAIFAI, short form\n\nRead it as Python without commas: blanks separate arguments, list items, and keys and values. A two-sided operator has a blank on both sides; `f(`, `xs[` and a leading `-` have none, so `f(a -b)` has two arguments.\n\n```\n!b shop                              ; name of the program; a comment\nrec Item name price stock            ; a record: Item(\"pen\" 120 4), it.price\none Tree = Leaf n | Node a b         ; a tree: Leaf(1), taken apart with match\nVAT = 20                             ; a constant\n\ngross(price) = price + price * VAT // 100\n\nbuy(items name count=1)              ; the last expression is the value\n  for items                          ; without a name: it, and its fields are names\n    need stock >= count or it.name != name \"only {stock} of {it.name}\"\n    if it.name == name: it.stock -= count\n    emit it                          ; the function's value is the list of all emits\nreport(items)\n  for i x in items                   ; place and element; over a map: key and value\n    say \"{i + 1}. {x.name}\"          ; the function's value is the text of all lines\ntotal(orders)\n  t = 0\n  for (id lines) in orders           ; brackets take a tuple apart\n    for name price n in lines: t += price * n     ; three names do so too\n  t\ndepth(t)\n  match t\n    Leaf n: 0\n    Node a b: 1 + max(depth(a) depth(b))\nby_size(text)\n  sizes = {}\n  for w in words(text): sizes[len(w)] += [w]      ; a missing key counts as 0, \"\" or []\n  sizes\nclimb(up x)                          ; {child parent}\n  path = []\n  while x != none\n    path += x                        ; adds one element\n    x = up.get(x)\n  path\n\nITEMS = [Item(\"pen\" 120 4) Item(\"ink\" 300 0)]\nshow gross(100)                      ; prints the value: 120\n? sum(ITEMS price * stock) == 480    ; a test\n? buy(ITEMS \"ink\") fails \"only 0\"    ; the failure's text contains this\n? map(buy(ITEMS \"pen\" 3) stock) == [1 0]\n? report(ITEMS) == \"1. pen\\n2. ink\"\n? total([(7 [(\"pen\" 120 2) (\"ink\" 300 1)])]) == 540\n? depth(Node(Leaf(1) Node(Leaf(2) Leaf(3)))) == 2\n? by_size(\"a bc d\") == {1 [\"a\" \"d\"] 2 [\"bc\"]}\n? climb({1 2 2 3} 1) == [1 2 3]\n```\n\n- **Calls in tests give the types**, so write none. A function that no `?` or `show` reaches isn't compiled. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.\n- **No exceptions.** A failed `need COND \"text\"`, a missing key or place, `min` of nothing or a division by zero fails the caller too, up to the test. `return x` leaves a function early.\n- **Only variables change, never values.** `p.x = 1`, `m[k] += 1`, `xs += x` (one element, also `xs += [x]`; `xs += ys` joins lists of one type), `x = pop(xs)` (last), `pop(xs i)`, `pop(m k)`, `del(m k)`, `sort(xs)`. The caller doesn't see changes to a parameter: give it back.\n- **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max unique(xs e)`, `sort(xs key key)`, `dict(xs key value)` a map, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.\n- **Others**: len set(xs) join(xs sep) str int abs min(a b) max(a b) get(m k default) keys vals pairs zip rev first last flat find(xs x) (-1 if absent) index(xs x) (or fails) replace split words lines trim upper lower starts ends pad(text width) (left; negative: right) alpha digits alnum (ASCII; false for \"\") ord chr tokens(text \"<= ->\") product(xs n). Also as `x.f(y)`.\n- As in Python: `//` `%`, slices, `a if c else b`, `in`, `not in`, `0 <= x < n`, `and or not`, empty and 0 are false, `xs + ys`, `xs * n`, order of tuples and lists. `1..n` includes n, `0..<n` doesn't. `do n: ...` repeats. Tuples add by part; sets and maps have `+` and `-` and are in ascending order. No floats, classes, `break`, `continue` or functions as values.\n\nWrite the program at once, without a draft or a check in your head: `b` names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments, short names. Check with a few `show` lines, which cost less than tests, that reach every rule.\n\n---\n\n!b transit_router\nrec Ride line origin destination minutes\nrec Journey origin destination minutes rides\n\ndepartures(rides)\n  for rides\n    need minutes > 0 \"every ride must take at least one minute\"\n    need origin != destination \"a ride must connect different stops\"\n    need line and origin and destination \"line and stop names cannot be empty\"\n  group(rides origin)\n\nstops(rides) = sort(set(map(rides origin) + map(rides destination)))\ncost(path quick) = sum(path minutes) if quick else len(path)\n\nroutes(rides origin quick)\n  index = departures(rides)\n  best = {origin []}\n  todo = [origin]\n  while todo\n    stop = pop(todo 0)\n    for ride in index.get(stop [])\n      path = best[stop] + [ride]\n      to = ride.destination\n      if to not in best or cost(path quick) < cost(best[to] quick)\n        best[to] = path\n        todo += to\n  best\n\njourney(rides origin destination quick)\n  best = routes(rides origin quick)\n  if destination not in best: ret none\n  path = best[destination]\n  Journey(origin destination sum(path minutes) path)\n\nshortest_journey(rides origin destination) = journey(rides origin destination true)\nfewest_rides(rides origin destination) = journey(rides origin destination false)\n\nreachable_stops(rides origin maximum)\n  need maximum >= 0 \"travel budget cannot be negative\"\n  sort(keep(map(pairs(routes(rides origin true)) (.0 sum(.1 minutes))) .1 <= maximum) .1)\n\nline_changes(j) = none if j == none else count(zip(j.rides j.rides[1:]) .0.line != .1.line)\n\njourney_legs(j)\n  legs = []\n  if j != none\n    for j.rides\n      if legs and legs[-1].0 == line\n        legs[-1].2 = destination\n        legs[-1].3 += minutes\n        legs[-1].4 += 1\n      else: legs += (line origin destination minutes 1)\n  legs\n\ndescribe_journey(j)\n  if j == none: ret \"No journey available\"\n  say \"{j.origin} to {j.destination}\"\n  say \"Total: {j.minutes} minutes\"\n  for journey_legs(j)\n    say \"{.0}: {.1} -> {.2} ({.4} rides, {.3} minutes)\"\n\ndirect_services(rides a b) = sort(keep(rides origin == a and destination == b) minutes line)\n\nNETWORK = [\n  Ride(\"Blue\" \"Harbor\" \"Old Town\" 4)\n  Ride(\"Blue\" \"Old Town\" \"Central\" 5)\n  Ride(\"Red\" \"Central\" \"Museum\" 3)\n  Ride(\"Green\" \"Harbor\" \"Market\" 6)\n  Ride(\"Green\" \"Market\" \"Central\" 4)\n  Ride(\"Red\" \"Central\" \"University\" 2)\n  Ride(\"Red\" \"University\" \"Museum\" 4)\n  Ride(\"Yellow\" \"Old Town\" \"Museum\" 12)\n  Ride(\"Yellow\" \"Museum\" \"Airport\" 8)\n  Ride(\"Purple\" \"Market\" \"University\" 7)\n  Ride(\"Yellow\" \"Old Town\" \"Museum\" 10)\n]\n\nWhat do these calls give? Work it out by reading; nothing can be run.\n\n1. shortest_journey(NETWORK, \"Airport\", \"Harbor\")\n2. reachable_stops(NETWORK, \"Harbor\", 10)\n3. stops(NETWORK)\n\nReply with only a JSON array that has one answer for each call, in order. Write lists, tuples and records as arrays, maps as objects, and \"error\" where a call fails.",
+ "want": [
+  null,
+  [
+   [
+    "Harbor",
+    0
+   ],
+   [
+    "Old Town",
+    4
+   ],
+   [
+    "Market",
+    6
+   ],
+   [
+    "Central",
+    9
+   ]
+  ],
+  [
+   "Airport",
+   "Central",
+   "Harbor",
+   "Market",
+   "Museum",
+   "Old Town",
+   "University"
+  ]
+ ],
+ "reply": "[null,[[\"Harbor\",0],[\"Old Town\",4],[\"Market\",6],[\"Central\",9]],[\"Airport\",\"Central\",\"Harbor\",\"Market\",\"Museum\",\"Old Town\",\"University\"]]"
+}

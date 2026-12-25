@@ -150,6 +150,8 @@ fn callees_first(module: &Module, ids: &[NodeId]) -> Vec<NodeId> {
         .collect()
 }
 
+/// Counts `trusted_proven` as checked in this run. A caller that read it from a file has to clear
+/// `proofs_checked` afterwards.
 pub fn verify_module_with_trusted_certs(
     module: &mut Module,
     opts: &VerifyOptions,
@@ -159,6 +161,7 @@ pub fn verify_module_with_trusted_certs(
     // content-addressed certificates whose transitive callees are also proven.
     module.total_proven = false;
     module.certs.clear();
+    module.proofs_checked = true;
     let ids: Vec<NodeId> = module
         .nodes
         .iter()

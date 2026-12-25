@@ -25,7 +25,7 @@ Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (s
 5. **Section 4 — Sorted Alias Directory:** Strictly ascending `(alias_str_idx, NodeId: 32B)` pairs.
 6. **Section 5 — Optional Certificates:** Present iff `flags & 0x0002 != 0`; caches `VerificationCert` per `NodeId` without affecting semantic hashes.
 
-The decoder checks the partial flag against the actual holes. A total flag requires no holes, no `diverge` effects and a `Proven` entry for every pure function. These are consistency checks on serialized claims. Anyone rebuilding a payload can recompute its digest. Use `check --strict-total` to repeat verification locally. The CLI re-verifies before eliding contracts with `--trust-verified-contracts`. Edits invalidate totality status.
+The decoder checks the partial flag against the actual holes. A total flag requires no holes, no `diverge` effects and a `Proven` entry for every pure function. These are consistency checks on serialized claims. Anyone rebuilding a payload can recompute its digest. So `inspect`, `graph`, `query` and the daemon give a stored certificate the status `claimed`, with what it says as `verdict`, and `load` answers `total_claimed` instead of `total_proven`. Only a check in the same run makes either one proven. Use `check --strict-total` to repeat verification locally. The CLI re-verifies before eliding contracts with `--trust-verified-contracts`. Edits invalidate totality status.
 
 The optional JSON `type_pool` is a source feature. Its indices disappear before binary encoding and do not change the binary type table or semantic hashes.
 

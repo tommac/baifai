@@ -317,6 +317,7 @@ pub fn compile_artifact(compiler: &[u8], module: &Module) -> Checked<(Module, Bu
     let mut compiled = crate::binary::decode_module(&build.bytes).map_err(|d| vec![d])?;
     compiled.certs.clone_from(&module.certs);
     compiled.total_proven = module.total_proven;
+    compiled.proofs_checked = module.proofs_checked;
     Ok((compiled, build))
 }
 

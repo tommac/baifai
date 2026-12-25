@@ -51,7 +51,7 @@ truth_table(tree)
   names = variables(tree)
   for values in product([false true] len(names))
     row = zip(names values)
-    emit (row evaluate(tree index(row)))
+    emit (row evaluate(tree dict(row)))
 
 is_tautology(tree) = all(truth_table(tree) .1)
 equivalent(a b) = is_tautology(Two("equiv" a b))

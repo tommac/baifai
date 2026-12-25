@@ -1055,6 +1055,9 @@ pub struct Module {
     pub certs: BTreeMap<NodeId, VerificationCert>,
     /// True when the module passed the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`).
     pub total_proven: bool,
+    /// True when `certs` and `total_proven` come from a check in this run. Otherwise a file supplied
+    /// them, and anyone can write a file, so a reply calls them claimed.
+    pub proofs_checked: bool,
 }
 
 impl Module {
@@ -1065,7 +1068,29 @@ impl Module {
             aliases: BTreeMap::new(),
             certs: BTreeMap::new(),
             total_proven: false,
+            proofs_checked: false,
         }
+    }
+
+    /// The certificate of a function as a reply states it: `claimed`, with what it says as the
+    /// `verdict`, unless this run checked it.
+    pub fn certificate_reply(&self, id: &NodeId) -> Option<Value> {
+        let mut reply = serde_json::to_value(self.certs.get(id)?).expect("certificate JSON");
+        if !self.proofs_checked {
+            let verdict = std::mem::replace(&mut reply["status"], "claimed".into());
+            reply["verdict"] = verdict;
+        }
+        Some(reply)
+    }
+
+    /// `total_proven` for a reply: this run established it.
+    pub fn is_total_proven(&self) -> bool {
+        self.total_proven && self.proofs_checked
+    }
+
+    /// `total_claimed` for a reply: a file says so, and this run did not check it.
+    pub fn is_total_claimed(&self) -> bool {
+        self.total_proven && !self.proofs_checked
     }
 
     pub fn has_holes(&self) -> bool {

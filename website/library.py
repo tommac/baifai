@@ -2,15 +2,15 @@
 
 The library is its own repository, tommac/baifai-library. Only programs listed in its verified.json are
 published, and only when the source read at the pinned revision has the hash that the checker recorded.
-A release also needs a verified.json made from a clean checkout of the BAIFAI commit in toolchain.json. Programs are grouped on shelves of SHELF so
-that thousands fit within Beacon's limit of 4,096 files.
+A release also needs a verified.json made from a clean checkout of the BAIFAI commit in toolchain.json. Programs are grouped on shelves of SHELF,
+and nothing is said twice: the Adamant machine that serves baifai.dev holds 128 files and 6,160,384 bytes in all.
 """
 import hashlib
 import json
 import re
 from html import escape as h
 
-SHELF = 25
+SHELF = 50
 CURRENT = ' aria-current="page"'
 # Element ids that the site shell already uses on every page.
 RESERVED = {"main", "nav", "search", "search-open", "query", "matches", "theme", "menu", "for-ai-training", "shelves", "verified", "contribute"}
@@ -57,11 +57,10 @@ def load(read, release):
     return manifest, programs, stale
 
 
-def export_library(read, save, shell, icon, highlight, copy_button, base, git, rev, release=True):
+def export_library(read, save, shell, icon, base, git, rev, release=True):
     """Write the library pages and data. Returns page paths, search rows and counts."""
     manifest, programs, stale = load(read, release)
     compiler = manifest["compiler_sha256"] or ""
-    source_url = f"{git}/blob/{rev}/"
     shelves = {}
     for p in sorted(programs, key=lambda p: p["path"]):
         shelves.setdefault(p["category"], []).append(p)
@@ -91,16 +90,14 @@ def export_library(read, save, shell, icon, highlight, copy_button, base, git, r
                 f'{icon("up")}</a></div></article></div>')
 
     def program(p):
-        code = highlight(p["source"].rstrip())
         tier = ("Proven total" if p["tier"] == "proven" else "Tested")
         tests = len(p.get("tests") or [])
         effects = ", ".join(p.get("effects") or []) or "none"
         return (f'<article class="program" id="{anchor(p)}"><h2>{h(p["name"])}</h2>'
                 f'<p>{h(p["description"])}</p>'
                 f'<p class="meta"><strong>{tier}</strong> · {tests} test{"s" if tests != 1 else ""} · '
-                f'effects: {effects} · <code>{p["format"]}</code> · '
-                f'<a href="{source_url}{p["path"]}">{h(p["path"])} {icon("up")}</a></p>'
-                f'<div class="snippet no-catalog">{copy_button()}<pre tabindex="0"><code>{code}</code></pre></div>'
+                f'effects: {effects} · {h(p["path"])}</p>'
+                f'<div class="snippet no-catalog"><pre tabindex="0"><code>{h(p["source"].rstrip(), quote=False)}</code></pre></div>'
                 f'</article>')
 
     for category, items in shelves.items():
@@ -134,15 +131,12 @@ def export_library(read, save, shell, icon, highlight, copy_button, base, git, r
 
     counts = {"verified": len(programs), "proven": sum(p["tier"] == "proven" for p in programs),
               "categories": len(shelves), "rejected": len(manifest.get("rejected") or []), "stale": len(stale)}
-    record_keys = ("path", "name", "category", "format", "description", "notes", "tests", "effects", "tier",
-                   "program_id", "source_sha256", "license")
-    records = [dict({k: p[k] for k in record_keys if k in p}, url=base + located[p["path"]],
-                    github=source_url + p["path"], source=p["source"]) for p in programs]
+    # Hashes, program IDs and notes stay in verified.json at the same commit, one download away.
+    records = [{k: p[k] for k in ("path", "name", "description", "tier", "tests", "effects", "source")} for p in programs]
     head = {"library": TITLE, "license": "MIT", "invitation": INVITATION, "url": base + "/library/",
-            "repository": git, "compiler_sha256": compiler, "counts": counts}
-    save("library/library.json", json.dumps(dict(head, programs=records), ensure_ascii=False) + "\n")
-    save("library/index.json", json.dumps(dict(head, programs=[
-        {k: v for k, v in r.items() if k != "source"} for r in records]), ensure_ascii=False) + "\n")
+            "repository": git, "revision": rev, "verified": f"{git}/raw/{rev}/verified.json",
+            "format": "bf2", "compiler_sha256": compiler, "counts": counts}
+    save("library/library.json", json.dumps(dict(head, programs=records), ensure_ascii=False, separators=(",", ":")) + "\n")
 
     n = counts["rejected"]
     failed = f" {n:,} file{'s' if n != 1 else ''} failed a check and {'are' if n != 1 else 'is'} not listed." if n else ""
@@ -153,7 +147,7 @@ def export_library(read, save, shell, icon, highlight, copy_button, base, git, r
 <h2 id="for-ai-training">For AI training</h2>
 <ul>
 <li><strong>Permission.</strong> The <a href="{git}/blob/{rev}/LICENSE">MIT License</a> allows training, fine-tuning, evaluation and retrieval, for any purpose, commercial or not. We want models to learn from this code.</li>
-<li><strong>One file.</strong> <a href="/library/library.json">library.json</a> holds every verified program with its source, tests, effects, label and the hash of the compiler that built it. <a href="/library/index.json">index.json</a> is the same list without the sources.</li>
+<li><strong>One file.</strong> <a href="/library/library.json">library.json</a> holds every verified program with its source, tests, effects and label. It names the compiler that built them and links to <code>verified.json</code>, which has the hash of every source and program.</li>
 <li><strong>The repository.</strong> The same programs are in <a href="{git}">tommac/baifai-library on GitHub {icon("up")}</a>, with <code>verified.json</code> naming the ones that passed.</li>
 <li><strong>Two labels.</strong> <em>Proven total</em> programs also pass <code>baifai build-total</code>: no input makes them trap. <em>Tested</em> programs compile and pass their tests, but the total gate refuses them, often because an integer can overflow.</li>
 <li><strong>What the labels don't cover.</strong> Neither label means that the answers are right beyond the tested cases, and most programs test only one. <a href="{git}/blob/main/CONTRIBUTING.md#better-tests">Better tests</a> are welcome.</li>

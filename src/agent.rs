@@ -717,7 +717,7 @@ pub fn graph(module: &Module) -> Value {
                 "kind": node.kind.as_str(),
                 "partial": node.has_holes(),
                 "dependencies": deps,
-                "certificate": module.certs.get(&node.id),
+                "certificate": module.certificate_reply(&node.id),
             })
         })
         .collect();
@@ -797,7 +797,7 @@ pub fn query(module: &Module, target: &str) -> Result<Value, Diagnostic> {
         "direct_dependents": direct_dependents,
         "affected_tests": affected,
         "holes": node_holes,
-        "certificate": module.certs.get(&node.id),
+        "certificate": module.certificate_reply(&node.id),
     }))
 }
 
@@ -891,7 +891,8 @@ pub fn language_schema() -> Value {
                 "native-adversary"
             ],
             "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
-            "certificates": ["proven", "bounded_pass", "refuted"],
+            "certificates": ["proven", "bounded_pass", "refuted", "claimed"],
+            "claimed": "stored in the file, not checked in this run; see `verdict`",
             "strict_total_gate": "baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"
         },
         "beacon_operator_contexts": beacon_contexts,

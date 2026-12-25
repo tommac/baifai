@@ -15,6 +15,14 @@ BAIFAI is experimental. The [charter](docs/CHARTER.md#where-it-stands-on-24-dece
 
 **To read or write BAIFAI code, start with the [language guide](docs/GUIDE.md).** It covers the whole compact language, and `make guide` checks every program in it. It is also [on the web](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
+**To use BAIFAI in your own project, tell your agent where the guide is.** Add this to your `AGENTS.md`:
+
+```text
+This project has BAIFAI code (`.bfc`, `.bfp`). Before you read or write it, read the language guide: https://baifai.dev/docs/guide.txt. Check it with `baifai build-total FILE.bfc FILE.bf --json`.
+```
+
+This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't copy it.
+
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
 **The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.

@@ -1,0 +1,701 @@
+{
+ "task": "diff",
+ "rep": 0,
+ "passed": true,
+ "proven": false,
+ "error": "",
+ "model": "haiku",
+ "effort": "low",
+ "arm": "link",
+ "prompt": "Write diff.bfc in BAIFAI: this function and tests of it.\n\ndiff(a: list of str, b: list of str) -> list of str. Compute a line diff from longest common subsequences. Let L(i,j) be the LCS length of a[i:] and b[j:]. From i=j=0: if both have a line left and a[i]==b[j], keep it and advance both. Otherwise if a has a line left and (b has none or L(i+1,j) >= L(i,j+1)), output \"-\"+a[i] and advance i. Otherwise output \"+\"+b[j] and advance j. Output each maximal run of k kept lines as \"=k\" in its place.\n\nIts signature is `fn diff([S] [S])->[S]`. Check it with the installed `baifai`. When it works, reply with one word: proven if the strict gate has proven it, otherwise tested.",
+ "turns": 67,
+ "cost_usd": 0.05600301,
+ "seconds": 234,
+ "usage": {
+  "input": 17601,
+  "cache_read": 1646961,
+  "cache_write": 72824,
+  "output": 46417,
+  "thinking": 27348
+ },
+ "steps": [
+  {
+   "tool": "WebFetch",
+   "input": {
+    "url": "https://baifai.dev/docs/guide.txt",
+    "prompt": "Return the complete guide text verbatim, including all syntax, types, function declaration rules, test syntax, and any proof/gate or build-total requirements."
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "ls -la && which baifai && baifai --help 2>&1 | head -60",
+    "description": "List work directory and show baifai CLI help"
+   }
+  },
+  {
+   "result": "I can't reproduce the full guide verbatim here, but here is a concise summary of its requirements, based on the page.\n\n**Core model**\n- A program is a list of top-level declarations. Expressions are numbers, names, or `(operator argument ...)`.\n- There are no infix operators, statements, loops, mutable variables, classes, exceptions, null, or floats.\n- Parameters are unnamed: `$0`, `$1`, and so on. `let` names values.\n- Module functions are called with `@`, as in `(@area 3 4)`. Built-in operators take no `@`.\n- Values are immutable. Repetition uses `fold`, `map`, `filter`, or recursion with a measure that shrinks.\n\n**Declarations**\n- Start with a header: `!bf2 name` or `module name`.\n- Functions use `fn name(T0 T1)->R:body`. Without `->R` the return type is `U`.\n- Generic functions and types are supported, and order in the file doesn't matter.\n- Tests use `test name:body`.\n- `adt` declares named variants (2 to 255).\n- Optional clauses, in order: `eff(...)` for effects, `~` for a recursion measure, `?` for a precondition, and `!` for a postcondition.\n\n**Types and expressions**\n- Core types: `U`, `B`, `I` (signed 64-bit), `S` (UTF-8 text), `Bytes`, lists `[T]`, maps `{K V}`, tuples `(* A B)`, sums `(+ A B)`, and `BigInt`.\n- Control flow: `if` takes exactly three arguments, `case` needs a final `_` arm, and `match` has one arm per variant. There is no default arm.\n- `&` and `|` do not short-circuit.\n- `?` after a call returns early on an error or `none`.\n\n**Arithmetic and proofs**\n- Saturating (`sadd`, `ssub`, `smul`), trapping (`+`, `-`, `*`, `/`, `%`), and wrapping (`w+`, `w-`, `w*`) families.\n- `build-total` proves that a function never overflows, divides by zero, or loops forever. Without a proof it reports `E_TOTAL_UNPROVEN`.\n- A proof shows safety, not correctness, so keep the tests.\n- Recursion needs a measure. A function with no bound must declare `eff(diverge)` and build with `assemble`, which yields a \"tested\" rather than \"proven\" program.\n\n**Effects**\n- Functions are pure unless they list effects such as `io.out`, `fs.read`, `fs.write`, `net`, `clock`, or `rand`.\n- Tests can supply `mocks` for these effects.\n\n**Build and run**\n- `baifai build-total FILE.bfc FILE.bf --json` compiles and proves.\n- `baifai run FILE.bf --json` runs the tests.\n- Check for `\"success\":true`. Read `diagnostics` for the function, code, message, and counterexample.\n- `E_RESOURCE` means the limits need raising with `--max-steps` or `--max-depth`.\n\n**Error codes**\n- Common ones include `E_COMPACT_SYNTAX`, `E_TYPE`, `E_NAME`, `E_DIVERGE`, `E_EFFECT`, `E_COUNTEREXAMPLE`, `E_TOTAL_UNPROVEN`, `E_TEST_ASSERT`, and `E_PRECONDITION`.\n\n**Style guidance**\n- Keep functions short and test edge cases: empty, zero, negative, and maximum values.\n- Prefer `fold` to recursion and `case` to nested `if`.\n- Return errors as `R<S,T>` with a clear message.\n\nThe full guide, with every example, is at https://baifai.dev/docs/guide/ and in the repository at docs/GUIDE.md."
+  },
+  {
+   "result": "total 8\ndrwxr-xr-x@ 3 USER  staff   96 Dec 24 17:53 .\ndrwx------@ 4 USER  staff  128 Dec 24 17:53 ..\n-rw-r--r--@ 1 USER  staff  196 Dec 24 17:53 AGENTS.md\n/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/bin/baifai\nBAIFAI 2.0 AI-native Flat-SSA, content-addressed, SMT-verified, self-evolving binary language toolchain\n\nUsage: baifai-program [OPTIONS] <COMMAND>\n\nCommands:\n  schema       Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`)\n  sync         Sample and activate a cryptographically verified BAIFAI strain via Safety-Clamped Thompson Sampling\n  evolve       Distributed AI-driven language evolution commands (`status`, `report`, `propose`, `quarantine`, `score`, `recombine`, `cluster`)\n  assemble     Assemble Flat-SSA `.bf2.json` or ultra-dense `.bfc` compact wire into a checked binary `.bf` v2 module\n  build-total  Compile `.bfc`, `.bfp`, or `.bf2.json` under the Zero-Crash Proof-Carrying Total Gate (`FLAG_TOTAL_PROVEN`)\n  bindgen      Generate zero-drift host & shader bindings (`wasm`, `c11`, `go`, `wgsl`) from a `.bf` module\n  compact      Convert any `.bf` or `.bf2.json` module into ultra-dense `.bfc` compact wire format and report token reduction\n  check        Static SSA dominance, type, effect, and totality check on a `.bf` module\n  inspect      Emit Flat-SSA JSON or compact wire. Rebuild proof metadata after editing\n  holes        Extract self-contained Typed-Hole Synthesis Briefs for parallel subagents\n  verify       Run Two-Tier Formal Verification (DBM Zone Prover + Adversarial Counterexamples + QF_BV SMT-LIB2)\n  run          Execute test declarations on the contiguous Register VM under deterministic budgets\n  faults       Plant one fault at a time and list the ones that no test notices\n  trace        Capture an out-of-band pure execution trace for a single test alias or `#node_id`\n  query        Query one node's signature, dependencies, dependents, holes, certificate, and affected tests\n  graph        Emit the content-addressed dependency & alias graph\n  patch        Apply a checked commuting CAS patch transaction (`upsert`, `fill_hole`, `patch_block`, `set_alias`)\n  commit       Single-turn transactional pipeline: Patch -> Check -> Verify -> Run `affected_tests` -> Atomic Write\n  bootstrap    Assemble the compiler from source, rebuild twice and verify all outputs\n  self-build   Compile Flat-SSA JSON or lowered compact source with a BAIFAI compiler on the pure VM\n  serve        Start the stateful in-memory JSON-RPC speculative daemon (`fork`, `eval_candidates`, `evolve_report`)\n  app-build    Build a 100%-BAIFAI `.bfp` application graph into `FLAG_TOTAL_PROVEN` `.bf` bytecode + 4K HTML5/C11/PS5/WGSL artifacts\n  app-serve    Host a compiled `.bf` multiplayer & WebRTC/FACS live application directly on the Rust BAIFAI Register VM\n  help         Print this message or the help of the given subcommand(s)\n\nOptions:\n      --json      Emit machine-structured JSON command results\n      --pretty    Pretty-print JSON with multi-line indentation (default is token-dense compact JSON)\n      --ai-brief  Cap diagnostic failure witnesses to <40 tokens using `{_len, _sha8}` summaries\n  -h, --help      Print help\n  -V, --version   Print version"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema --help 2>&1 | head -30; baifai schema --guide compact 2>&1 | head -c 12000",
+    "description": "Show schema help and compact-syntax guide"
+   }
+  },
+  {
+   "result": "Emit the complete machine-consumable BAIFAI 2.0 language discovery manifest (or `--guide <profile>`)\n\nUsage: baifai-program schema [OPTIONS]\n\nOptions:\n      --guide <GUIDE>  Optional compact signature/operator guide derived from `language_schema()` (`int`, `adt`, `total`, `core`)\n      --json           Emit machine-structured JSON command results\n      --compact        Emit the small machine-readable discovery index. Use schema for the full reference\n      --pretty         Pretty-print JSON with multi-line indentation (default is token-dense compact JSON)\n      --ai-brief       Cap diagnostic failure witnesses to <40 tokens using `{_len, _sha8}` summaries\n  -h, --help           Print help\nerror[E_PROFILE]: unknown schema guide profile 'compact' (expected first, int, adt, total, core, or game)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema --guide first 2>&1 | head -c 8000; echo ----; baifai schema --guide total 2>&1 | head -c 8000; echo ----; baifai schema --guide core 2>&1 | head -c 6000",
+    "description": "Show BAIFAI schema guides for first, total, core"
+   }
+  },
+  {
+   "result": "fn f 2:(sadd $0 $1) clamp\n----\nfn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)\n----\n{\"ir_version\":2,\"name\":\"m\",\"type_pool\":[{\"sum\":[\"str\",\"i64\"]}],\"declarations\":[{\"k\":\"fn\",\"bind\":\"f\",\"in\":[\"i64\"],\"out\":0,\"eff\":[],\"body\":{\"b\":[{\"p\":[],\"i\":[[0,\"inj\",1,0,\"$0\"]],\"t\":[\"ret\",\"%0\"]}]}}]}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3 && ls -la; ls bin; baifai schema --json 2>/dev/null | head -c 15000; echo; find / -name \"*.bfc\" -not -path \"*/proc/*\" 2>/dev/null | head -20",
+    "description": "Inspect schema JSON and search for example BAIFAI files"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following parts require approval: cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3 && ls -la; ls bin; baifai schema --json, head -c 15000; echo; find / -name \"*.bfc\" -not -path \"*/proc/*\""
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai schema --json --pretty 2>&1 | head -c 15000",
+    "description": "Print full BAIFAI schema JSON"
+   }
+  },
+  {
+   "result": "{\n  \"beacon_operator_contexts\": {\n    \"&\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"==\": [\n      \"fn\",\n      \"test\"\n    ],\n    \">\": [\n      \"fn\",\n      \"test\"\n    ],\n    \">=\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"@\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"assert\": [\n      \"test\"\n    ],\n    \"case\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"do\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"get_or\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"if\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"let\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"list\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"map_new\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"map_put\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"str_concat\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"tup\": [\n      \"fn\",\n      \"test\"\n    ],\n    \"|\": [\n      \"fn\",\n      \"test\"\n    ]\n  },\n  \"binary\": {\n    \"endianness\": \"little\",\n    \"flags\": {\n      \"HAS_CERTS\": \"0x0002\",\n      \"PARTIAL\": \"0x0001\",\n      \"TOTAL_PROVEN\": \"0x0004\"\n    },\n    \"header_bytes\": 48,\n    \"magic_hex\": \"4241494641490002\",\n    \"maximum_module_bytes\": 67108864,\n    \"sections\": [\n      \"type_table\",\n      \"constant_pools\",\n      \"sorted_node_table_by_32b_sha256\",\n      \"sorted_alias_directory\",\n      \"optional_verification_certificates\"\n    ]\n  },\n  \"binary_format_version\": 2,\n  \"candidate_evaluation\": {\n    \"method\": \"eval_candidates\",\n    \"options\": [\n      \"workspace\",\n      \"verify\",\n      \"require_proven\",\n      \"allow_partial\"\n    ],\n    \"required\": [\n      \"candidates\"\n    ],\n    \"requires_unchanged_nonempty_tests\": true,\n    \"result\": [\n      \"base_program_id\",\n      \"best_candidate_index\",\n      \"best_transaction\",\n      \"rankings\"\n    ]\n  },\n  \"commands\": [\n    \"schema\",\n    \"assemble\",\n    \"build-total\",\n    \"compact\",\n    \"check\",\n    \"inspect\",\n    \"holes\",\n    \"verify\",\n    \"faults\",\n    \"run\",\n    \"trace\",\n    \"query\",\n    \"graph\",\n    \"patch\",\n    \"commit\",\n    \"serve\",\n    \"sync\",\n    \"evolve\",\n    \"bootstrap\",\n    \"self-build\",\n    \"bindgen\"\n  ],\n  \"compact_wire_extension\": \".bfc\",\n  \"compact_wire_intrinsics\": [\n    \"type\",\n    \"adt\",\n    \"fn[T]\",\n    \"fn 0..8:e\",\n    \"bits\",\n    \"putbits\",\n    \"packed\",\n    \"bitstruct\",\n    \"field\",\n    \"putfield\",\n    \"field_offset\",\n    \"b2i\",\n    \"txn\",\n    \"txn_result\",\n    \"txn_reason\",\n    \"cas\",\n    \"newer\",\n    \"case\",\n    \"get_or\",\n    \"sadd\",\n    \"ssub\",\n    \"smul\",\n    \"sdiv_or\",\n    \"smod_or\",\n    \"clamp\",\n    \"mul_shr\",\n    \"mul_shr_q12\",\n    \"i64_to_str\",\n    \"u8_list_to_bytes\",\n    \"bytes_rep\",\n    \"pack4\",\n    \"lane4\",\n    \"swar_dot4\",\n    \"swar_lerp4\",\n    \"rescale\",\n    \"range\",\n    \"map\",\n    \"filter\",\n    \"fold\",\n    \"tabulate\",\n    \"scan\",\n    \"cata\",\n    \"bi\",\n    \"?\",\n    \"|>\",\n    \"!bf2p\",\n    \"!rec\",\n    \"!tbl\",\n    \"!codec\",\n    \"!fsm\",\n    \"!use\",\n    \"!tag\",\n    \"upd\"\n  ],\n  \"contracts\": {\n    \"dec\": \"pure i64 termination measure; must satisfy 0 <= next < prev across recursive/loop back-edges\",\n    \"post\": \"pure bool region over $0..$N and $ret\",\n    \"pre\": \"pure bool region over $0..$N\"\n  },\n  \"default_runtime_limits\": {\n    \"max_depth\": 1000,\n    \"max_steps\": 100000\n  },\n  \"effects\": [\n    \"diverge\",\n    \"io.out\",\n    \"fs.read\",\n    \"clock\",\n    \"rand\",\n    \"net\",\n    \"fs.write\"\n  ],\n  \"evolution_protocol\": {\n    \"anti_sybil_weighting\": \"min(5.0, sqrt(k)) per authenticated identity per epoch\",\n    \"default_safety_floor\": 0.75,\n    \"discovery\": \"schema --compact\",\n    \"final_session_cycle\": \"baifai evolve report MODULE.bf\",\n    \"gene_classes\": [\n      \"prelude\",\n      \"verifier_tactic\",\n      \"wire_extension\"\n    ],\n    \"lateral_transfer\": \"automated pairwise crossover of compatible active genes\",\n    \"promotion\": \"evolve gate --population PATH\",\n    \"selection\": \"safety_clamped_thompson_sampling\",\n    \"token_benchmark\": {\n      \"advisory_only\": true,\n      \"command\": \"baifai evolve compare PLAN.json RESULTS.json --json\",\n      \"meters\": [\n        \"provider_usage\",\n        \"visible_text\"\n      ],\n      \"metric\": \"all_input_and_output_tokens_including_failures_per_success\",\n      \"protocol\": \"bench/README.md\"\n    }\n  },\n  \"ir_version\": 2,\n  \"language\": \"BAIFAI\",\n  \"language_version\": \"2.0.0\",\n  \"module_extension\": \".bf\",\n  \"opcodes\": [\n    \"const_str\",\n    \"const_bytes\",\n    \"copy\",\n    \"add\",\n    \"sub\",\n    \"mul\",\n    \"div\",\n    \"mod\",\n    \"neg\",\n    \"wadd\",\n    \"wsub\",\n    \"wmul\",\n    \"bit_and\",\n    \"bit_or\",\n    \"bit_xor\",\n    \"shl\",\n    \"shr\",\n    \"ushr\",\n    \"eq\",\n    \"ne\",\n    \"lt\",\n    \"le\",\n    \"gt\",\n    \"ge\",\n    \"not\",\n    \"and\",\n    \"or\",\n    \"sel\",\n    \"tup\",\n    \"proj\",\n    \"inj\",\n    \"str_len\",\n    \"bytes_len\",\n    \"str_concat\",\n    \"bytes_concat\",\n    \"str_slice\",\n    \"bytes_slice\",\n    \"byte_at\",\n    \"str_to_bytes\",\n    \"bytes_to_str\",\n    \"list_new\",\n    \"list_of\",\n    \"list_len\",\n    \"list_push\",\n    \"list_get\",\n    \"list_set\",\n    \"map_new\",\n    \"map_len\",\n    \"map_get\",\n    \"map_put\",\n    \"map_del\",\n    \"map_keys\",\n    \"call\",\n    \"call_self\",\n    \"call_scc\",\n    \"emit\",\n    \"clock_now\",\n    \"rand_i64\",\n    \"fs_read\",\n    \"net_call\",\n    \"fs_write\",\n    \"fs_rename\",\n    \"fs_remove\",\n    \"assert\",\n    \"hole\"\n  ],\n  \"operands\": {\n    \"block_param\": \"^0..^M\",\n    \"inline_literals\": [\n      \"null (unit)\",\n      \"true | false (bool)\",\n      \"signed 64-bit integer (i64)\"\n    ],\n    \"param\": \"$0..$N\",\n    \"post_return\": \"$ret\",\n    \"ssa_reg\": \"%0..%R\"\n  },\n  \"paradigm\": [\n    \"flat_typed_ssa\",\n    \"compact_prefix_wire_bfc\",\n    \"zero_crash_proof_carrying_total_mode\",\n    \"block_parameters\",\n    \"alpha_invariant_content_addressed_sccs\",\n    \"first_class_typed_holes\",\n    \"two_tier_smt_counterexample_verification\",\n    \"dependency_footprint_commuting_cas_patches\",\n    \"register_vm_failure_witnesses\"\n  ],\n  \"patch_operations\": [\n    \"upsert\",\n    \"upsert_batch\",\n    \"fill_hole\",\n    \"patch_block\",\n    \"set_alias\",\n    \"remove_alias\"\n  ],\n  \"self_hosting\": {\n    \"bootstrap\": \"baifai bootstrap --output-stage2 target/baifai/compiler.bf --json\",\n    \"build\": \"baifai self-build SOURCE.bf2.json OUTPUT.bf --json\",\n    \"compact_frontend\": \"host lowering (.bfc), mandatory guest compilation and byte comparison\",\n    \"compiler_entrypoint\": \"selfhost.compile_wire_to_bf\",\n    \"emit_source\": \"baifai inspect MODULE.bf --source\",\n    \"host_only\": [\n      \"bfc_lowering\",\n      \"genes\",\n      \"proof_generation\"\n    ],\n    \"input\": \"flat_ssa_json\",\n    \"source\": \"compiler/compiler.bf2.json\",\n    \"type_pool\": \"zero-based integer references in type positions to closed structural types\"\n  },\n  \"terminators\": [\n    \"ret\",\n    \"jmp\",\n    \"br\",\n    \"match\",\n    \"trap\"\n  ],\n  \"types\": {\n    \"compound\": [\n      {\n        \"tuple\": [\n          \"T0\",\n          \"T1\"\n        ]\n      },\n      {\n        \"sum\": [\n          \"T0\",\n          \"T1\"\n        ]\n      },\n      {\n        \"list\": \"T\"\n      },\n      {\n        \"map\": [\n          \"K\",\n          \"V\"\n        ]\n      }\n    ],\n    \"primitives\": [\n      \"unit\",\n      \"bool\",\n      \"i64\",\n      \"bytes\",\n      \"str\"\n    ]\n  },\n  \"verification\": {\n    \"certificates\": [\n      \"proven\",\n      \"bounded_pass\",\n      \"refuted\"\n    ],\n    \"strict_total_gate\": \"baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)\",\n    \"tier_1\": [\n      \"native-exhaustive\",\n      \"native-dbm-zone\",\n      \"native-adt-cfg-scalarizer\",\n      \"native-structural-induction\",\n      \"native-measure-induction\",\n      \"native-adversary\"\n    ],\n    \"tier_2\": \"SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)\"\n  },\n  \"wire_extension\": \".bf2.json\"\n}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "find \"$HOME\" /usr/local /opt -name \"*.bfc\" 2>/dev/null | head -20; ls /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/bin",
+    "description": "Search home and common dirs for example .bfc files"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following parts require approval: find \"$HOME\" /usr/local /opt -name \"*.bfc\", head -20; ls /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/bin"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "mkdir -p /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe && cd $_ && cat > p.bfc <<'EOF'\n!bf2 p\nfn g(I)->I:(+ $0 1)\nfn h([S])->I:(list_len $0)\nfn k([S] I)->S:(list_get $0 $1)\nfn t(I)->[I]:(range 0 $0)\nfn s(S S)->B:(== $0 $1)\nfn n(I)->S:(i64_to_str $0)\nEOF\nbaifai build-total p.bfc p.bf --json --pretty 2>&1 | head -80",
+    "description": "Probe BAIFAI compact syntax with a small test module"
+   }
+  },
+  {
+   "result": "Parser skipped input between top-level statements"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe && printf 'fn g(I)->I:(+ $0 1)\\n' > a.bfc && baifai build-total a.bfc a.bf --json --pretty 2>&1 | head -30; printf 'fn g I 1:(+ $0 1)\\n' > b.bfc && baifai build-total b.bfc b.bf --json 2>&1 | head -c 600; echo; printf 'fn f 2:(sadd $0 $1) clamp\\n' > c.bfc && baifai build-total c.bfc c.bf --json 2>&1 | head -c 600",
+    "description": "Test which function declaration syntax the compiler accepts"
+   }
+  },
+  {
+   "result": "Commands that change directories and write via output redirection require explicit approval to ensure paths are evaluated correctly. For security, Claude Code cannot automatically determine the final working directory when 'cd' is used in compound commands."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "P=/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe; printf 'fn g(I)->I:(+ $0 1)\\n' > $P/a.bfc; printf 'fn g I 1:(+ $0 1)\\n' > $P/b.bfc; printf 'fn f 2:(sadd $0 $1) clamp\\n' > $P/c.bfc; for f in a b c; do echo \"== $f\"; baifai build-total $P/$f.bfc $P/$f.bf --json 2>&1 | head -c 700; echo; done",
+    "description": "Test which function declaration syntax the compiler accepts"
+   }
+  },
+  {
+   "result": "Redirect target concatenation contains $/` — unanalyzable gap or substitution"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "printf 'fn g(I)->I:(+ $0 1)\\n' > probe/a.bfc; printf 'fn g I 1:(+ $0 1)\\n' > probe/b.bfc; printf 'fn f 2:(sadd $0 $1) clamp\\n' > probe/c.bfc; for f in a b c; do echo \"== $f\"; baifai build-total probe/$f.bfc probe/$f.bf --json 2>&1 | head -c 700; echo; done",
+    "description": "Test which function declaration syntax the compiler accepts"
+   }
+  },
+  {
+   "result": "A variable in this command can't be checked before it runs"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "printf 'fn g(I)->I:(+ $0 1)\\n' > probe/a.bfc; baifai build-total probe/a.bfc probe/a.bf --json 2>&1 | head -c 700; echo; printf 'fn g I 1:(+ $0 1)\\n' > probe/b.bfc; baifai build-total probe/b.bfc probe/b.bf --json 2>&1 | head -c 700; echo; printf 'fn f 2:(sadd $0 $1) clamp\\n' > probe/c.bfc; baifai build-total probe/c.bfc probe/c.bf --json 2>&1 | head -c 700",
+    "description": "Test which function declaration syntax the compiler accepts"
+   }
+  },
+  {
+   "result": "(eval):1: no such file or directory: probe/a.bfc\n{\"diagnostics\":[{\"code\":\"E_IO\",\"message\":\"No such file or directory (os error 2)\",\"severity\":\"error\"}],\"success\":false}\n\n(eval):1: no such file or directory: probe/b.bfc\n{\"diagnostics\":[{\"code\":\"E_IO\",\"message\":\"No such file or directory (os error 2)\",\"severity\":\"error\"}],\"success\":false}\n\n(eval):1: no such file or directory: probe/c.bfc\n{\"diagnostics\":[{\"code\":\"E_IO\",\"message\":\"No such file or directory (os error 2)\",\"severity\":\"error\"}],\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "pwd; ls -la /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe",
+    "description": "Show current directory and probe folder contents"
+   }
+  },
+  {
+   "result": "Exit code 1\n/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work\nls: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe: No such file or directory"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "mkdir -p probe && printf 'fn g(I)->I:(+ $0 1)\\n' > probe/a.bfc && baifai build-total probe/a.bfc probe/a.bf --json 2>&1 | head -c 700; echo; printf 'fn g I 1:(+ $0 1)\\n' > probe/b.bfc && baifai build-total probe/b.bfc probe/b.bf --json 2>&1 | head -c 700; echo; printf 'fn f 2:(sadd $0 $1) clamp\\n' > probe/c.bfc && baifai build-total probe/c.bfc probe/c.bf --json 2>&1 | head -c 700",
+    "description": "Create probe dir and test declaration syntaxes"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"g\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"block\":0,\"op\":\"add\",\"reg\":0,\"region\":\"body\"},\"details\":{\"counterexample\":[9223372036854775807],\"underlying_code\":\"E_OVERFLOW\",\"verification\":\"refuted\"},\"message\":\"signed 64-bit integer overflow in 'add'\",\"node_id\":\"665a2682830773e37f6a6eb4cf622fc4a554a018f5488b87284d64c37c6bb2f9\",\"severity\":\"error\",\"witness\":{\"call_stack\":[{\"alias\":\"g\",\"args\":[9223372036854775807],\"block\":0,\"node_id\":\"665a2682830773e37f6a6eb4cf622fc4a554a018f5488b87284d64c37c6bb2f9\",\"reg\":0,\"region\":\"body\"}],\"entry_args\":[9223372036854775807],\"frame_locals\":{\"$0\":9223372036854775807},\"operands\":[{\"ref\":\"$0\",\"type\":\"i64\",\"value\":9223372036854775807},{\"ref\":\"1\",\"\n{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 1, col 6: expected '(param_types...)' or an integer arity 0..8\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/b.bf\",\"status\":\"invalid\",\"success\":false}\n\n{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 1, col 21: unexpected top-level token 'clamp'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/c.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd probe 2>/dev/null; cd /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work && printf 'fn h([S])->I:(list_len $0)\\n' > probe/d.bfc && baifai build-total probe/d.bfc probe/d.bf --json 2>&1 | head -c 400; echo; printf 'fn k([S] I)->S:(list_get $0 $1)\\n' > probe/e.bfc && baifai build-total probe/e.bfc probe/e.bf --json 2>&1 | head -c 400; echo; printf 'fn s(S S)->B:(== $0 $1)\\n' > probe/f.bfc && baifai build-total probe/f.bfc probe/f.bf --json 2>&1 | head -c 400; echo; printf 'fn q(I)->[I]:(list)\\n' > probe/g.bfc && baifai build-total probe/g.bfc probe/g.bf --json 2>&1 | head -c 400; echo; printf 'fn r(I)->I:(fold (range 0 $0) 0 (+ $0 $1))\\n' > probe/h.bfc && baifai build-total probe/h.bfc probe/h.bf --json 2>&1 | head -c 400",
+    "description": "Probe list, string, and fold syntax variants"
+   }
+  },
+  {
+   "result": "printf operand 'fn h([S])->I:(list_len $0)\\n' contains array subscript with expansion — zsh arith-evals %d/%i operands (may run $(cmd))"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p1.bfc",
+    "content": "fn h([S])->I:(list_len $0)\nfn k([S] I)->S:(list_get $0 $1)\nfn s(S S)->B:(== $0 $1)\nfn q(I)->[I]:(list)\nfn r(I)->I:(fold (range 0 $0) 0 (+ $0 $1))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p1.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/p1.bfc probe/p1.bf --json 2>&1 | head -c 1500",
+    "description": "Build probe module with list and fold forms"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 4, col 14: 'list' requires element type '(list T ...)'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/p1.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p2.bfc",
+    "content": "fn q(I)->[I]:(list I)\nfn r(I)->I:(fold (range 0 $0) 0 (+ $0 $1))\nfn m(I)->[I]:(map (range 0 $0) ($0 + 1))\nfn n(I)->S:(i64_to_str $0)\nfn c(S S)->S:(str_concat $0 $1)\nfn g([I] I)->I:(get_or $0 $1 0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p2.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/p2.bfc probe/p2.bf --json 2>&1 | head -c 1500",
+    "description": "Build second probe module with fold, map, string ops"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 2, col 33: combinator function must be '@fn_name'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/p2.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p3.bfc",
+    "content": "fn dn(I)->I:(if (> $0 0) (@dn (- $0 1)) 0)\nfn ad(I I)->I:(sadd $0 $1)\nfn sm(I)->I:(fold (range 0 $0) 0 @ad)\nfn q(I)->[I]:(list I)\nfn ln(I)->S:(i64_to_str $0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p3.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/p3.bfc probe/p3.bf --json 2>&1 | head -c 2000",
+    "description": "Build third probe module for recursion and combinators"
+   }
+  },
+  {
+   "result": "{\"aliases\":10,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":9},\"diagnostics\":[{\"alias\":\"dn\",\"code\":\"E_DIVERGE\",\"coord\":{\"region\":\"sig\"},\"details\":{\"required_effect_or_region\":[\"dec\",\"diverge\"]},\"message\":\"recursive function must either provide a 'dec' termination region or declare effect 'diverge'\",\"node_id\":\"683b1f0b54bca2502f62769df7f5d286bf3a5d821b71a45bc0653361d6d57475\",\"severity\":\"error\"}],\"holes\":[],\"nodes\":10,\"program_id\":\"fccb1cc7712e5272ac9210566b4f7d036ac02be835b2f56a4923bc2d6e2443f4\",\"source\":\"probe/p3.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p4.bfc",
+    "content": "fn dn(I)->I~$0:(if (> $0 0) (@dn (- $0 1)) 0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/p4.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/p4.bfc probe/p4.bf --json 2>&1 | head -c 1500",
+    "description": "Test recursion measure clause syntax"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 1, col 1: unknown type or unbound type parameter 'I~$0'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/p4.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v1.bfc",
+    "content": "fn dn(I)->I ~$0:(if (> $0 0) (@dn (- $0 1)) 0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v1.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v2.bfc",
+    "content": "fn dn(I)->I eff(diverge):(if (> $0 0) (@dn (- $0 1)) 0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v2.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v3.bfc",
+    "content": "fn dn(I)->I ~ $0:(if (> $0 0) (@dn (- $0 1)) 0)\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/v3.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "for v in v1 v2 v3; do echo \"== $v\"; baifai build-total probe/$v.bfc probe/$v.bf --json 2>&1 | head -c 500; echo; done",
+    "description": "Try three measure clause spellings"
+   }
+  },
+  {
+   "result": "A variable in this command can't be checked before it runs"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/v1.bfc probe/v1.bf --json 2>&1 | head -c 500; echo; baifai build-total probe/v2.bfc probe/v2.bf --json 2>&1 | head -c 500; echo; baifai build-total probe/v3.bfc probe/v3.bf --json 2>&1 | head -c 500",
+    "description": "Build the three measure clause variants"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 1, col 1: function 'dn' is missing '= <body_expr>'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/v1.bf\",\"status\":\"invalid\",\"success\":false}\n\n{\"diagnostics\":[{\"alias\":\"dn\",\"code\":\"E_TOTAL_DIVERGE_FORBIDDEN\",\"message\":\"strict total mode forbids 'diverge' effect; all functions and tests must be provably terminating\",\"node_id\":\"ba0ccf2257fba37effc404d3235e4fca7fc596e09a44f429900c80928d01deab\",\"severity\":\"error\"}],\"success\":false}\n\n{\"aliases\":1,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"guest\":{\"bf_bytes\":214,\"compile_steps\":104619,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":387,\"cross_checked\":true,\"nodes\":1,\"partial\":false,\"program_id\":\"388f2613da420ff07530ac52f3601ad2224e83651b8ea334a9c68dc333835cfa\",\"sha256\":\"09b7ef702e8880648dd9e547ee4fe63147e68afe9955eeda70e105646e3b53a5\",\"success\":true,\"wire_sha256\":\"0d58948a0634b94452ce1403e0c1bcb23d0bed"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q1.bfc",
+    "content": "fn gs([S] I)->S:(list_get $0 $1)\nfn gi([I] I)->I:(get_or $0 $1 0)\nfn si([I] I I)->[I]:(list_set $0 $1 $2)\nfn zz(I)->I:0\nfn zs(I)->[I]:(map (range 0 $0) @zz)\nfn le(S S)->B:(let x $0 (== x $1))\nfn cs(I)->S:(case $0 ((0) \"zero\") (_ \"other\"))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q1.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/q1.bfc probe/q1.bf --json 2>&1 | head -c 1200",
+    "description": "Probe list get/set, zero lists, let and case syntax"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 6, col 20: 'let' expects '((name expr) ...)' bindings\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/q1.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q2.bfc",
+    "content": "fn le(S S)->B:(let ((x $0)) (== x $1))\nfn ms(I I)->I ~ (+ $0 $1):(if (> $0 0) (@ms (- $0 1) $1) 0)\nfn cs(I)->S:(case $0 ((0) \"zero\") (_ \"other\"))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q2.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/q2.bfc probe/q2.bf --json 2>&1 | head -c 1200",
+    "description": "Probe let bindings, compound measure, and case syntax"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 3, col 23: grouped case needs at least two keys\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/q2.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "content": "fn diff_zero(I)->I:0\nfn diff_zeros(I)->[I]:(map (range 0 $0) @diff_zero)\nfn diff_flush([S] I)->[S]:(if (> $1 0) (list_push $0 (str_concat \"=\" (i64_to_str $1))) $0)\nfn diff_fill([S] [S] I I I [I])->[I] ~ (+ (* (+ $3 1) $2) (+ $4 1)):(if (< $3 0) $5 (if (< $4 0) (@diff_fill $0 $1 $2 (- $3 1) (- $2 2) $5) (let ((diag (get_or $5 (+ (* (+ $3 1) $2) (+ $4 1)) 0)) (up (get_or $5 (+ (* (+ $3 1) $2) $4) 0)) (left (get_or $5 (+ (* $3 $2) (+ $4 1)) 0))) (@diff_fill $0 $1 $2 $3 (- $4 1) (list_set $5 (+ (* $3 $2) $4) (if (== (get_or $0 $3 \"\") (get_or $1 $4 \"\")) (+ diag 1) (if (>= up left) up left)))))))\nfn diff_walk([S] [S] I I I [I] I I I [S])->[S] ~ (+ (- $2 $6) (- $3 $7)):(if (and (== $6 $2) (== $7 $3)) (diff_flush $9 $8) (let ((ai (get_or $0 $6 \"\")) (bj (get_or $1 $7 \"\")) (down (get_or $5 (+ (* (+ $6 1) $4) $7) 0)) (right (get_or $5 (+ (* $6 $4) (+ $7 1)) 0))) (if (and (< $6 $2) (and (< $7 $3) (== ai bj))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) (+ $7 1) (+ $8 1) $9) (if (and (< $6 $2) (or (>= $7 $3) (>= down right))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) $7 0 (list_push (diff_flush $9 $8) (str_concat \"-\" ai))) (@diff_walk $0 $1 $2 $3 $4 $5 $6 (+ $7 1) 0 (list_push (diff_flush $9 $8) (str_concat \"+\" bj)))))))\nfn diff([S] [S])->[S]:(let ((n (list_len $0)) (m (list_len $1))) (@diff_walk $0 $1 n m (+ m 1) (@diff_fill $0 $1 (+ m 1) (- n 1) (- m 1) (diff_zeros (* (+ n 1) (+ m 1)))) 0 0 0 (list_of S)))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 1500",
+    "description": "Build diff.bfc through the total gate to find errors"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 5, col 106: unknown operator or expression head 'diff_flush'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"diff.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "(diff_flush ",
+    "new_string": "(@diff_flush"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "(diff_zeros (* ",
+    "new_string": "(@diff_zeros (*"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "(map (range 0 $0) @diff_zero)",
+    "new_string": "(map (range 0 $0) @diff_zero)"
+   }
+  },
+  {
+   "result": "<tool_use_error>No changes to make: old_string and new_string are exactly the same.</tool_use_error>"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 1500",
+    "description": "Rebuild diff.bfc after adding @ call prefixes"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"diff_walk\",\"code\":\"E_NAME\",\"coord\":{\"block\":1,\"op\":\"call\",\"reg\":3,\"region\":\"body\"},\"message\":\"unknown function alias '@diff_flush$9'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"diff.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -o '.\\{30\\}diff_flush.\\{12\\}' diff.bfc",
+    "description": "Show every diff_flush call site in diff.bfc"
+   }
+  },
+  {
+   "result": "(and (== $6 $2) (== $7 $3)) (@diff_flush$9 $8) (let \n$5 (+ $6 1) $7 0 (list_push (@diff_flush$9 $8) (str_\n$5 $6 (+ $7 1) 0 (list_push (@diff_flush$9 $8) (str_"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "(@diff_flush$9",
+    "new_string": "(@diff_flush $9"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 1500",
+    "description": "Rebuild diff.bfc after fixing call spacing"
+   }
+  },
+  {
+   "result": "{\"aliases\":11,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":9},\"diagnostics\":[{\"alias\":\"diff_fill\",\"code\":\"E_TYPE\",\"coord\":{\"block\":20,\"op\":\"call_self\",\"reg\":36,\"region\":\"body\"},\"details\":{\"expected\":{\"list\":\"i64\"},\"found\":{\"sum\":[\"unit\",{\"list\":\"i64\"}]},\"in_scope\":{\"$0\":{\"list\":\"str\"},\"$1\":{\"list\":\"str\"},\"$2\":\"i64\",\"$3\":\"i64\",\"$4\":\"i64\",\"$5\":{\"list\":\"i64\"},\"%0\":\"bool\",\"%1\":\"bool\",\"%10\":\"i64\",\"%11\":\"i64\",\"%12\":\"i64\",\"%13\":\"i64\",\"%14\":{\"sum\":[\"unit\",\"i64\"]},\"%15\":\"i64\",\"%16\":\"i64\",\"%17\":\"i64\",\"%18\":\"i64\",\"%19\":{\"sum\":[\"unit\",\"i64\"]},\"%20\":\"i64\",\"%21\":\"i64\",\"%22\":\"i64\",\"%23\":\"i64\",\"%24\":{\"sum\":[\"unit\",\"str\"]},\"%26\":\"str\",\"%27\":{\"sum\":[\"unit\",\"str\"]},\"%29\":\"str\",\"%30\":\"bool\",\"%34\":\"i64\",\"%35\":{\"sum\":[\"unit\",{\"list\":\"i64\"}]},\"%5\":\"i64\",\"%6\":\"i64\",\"%7\":\"i64\",\"%8\":\"i64\",\"%9\":{\"sum\":[\"unit\",\"i64\"]},\"^0\":\"i64\"},\"operand\":\"%35\"},\"message\":\"operand '%35' has type sum(unit | list(i64)), expected list(i64)\",\"node_id\":\"fecd08925dfcc88f864ca381433a2f77d3f1509c8b460e2fd4d617b165328826\",\"severity\":\"error\"}],\"holes\":[],\"nodes\":11,\"program_id\":\"5e29e602fdb9793d9671e8c12798b812f67707b6eae28fe52fa2abf7cf2073e8\",\"source\":\"diff.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q3.bfc",
+    "content": "fn qa([I] I I)->(+ U [I]):(list_set $0 $1 $2)\nfn qb([I] I I)->[I]:(get_or (list_set $0 $1 $2) $1 $0)\nfn qc([I] I I)->[I]:(? (list_set $0 $1 $2))\nfn qd([I] I I)->[I]:(let ((x (list_set $0 $1 $2))) (case x (unit $0) (_ $0)))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q3.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/q3.bfc probe/q3.bf --json 2>&1 | head -c 1500",
+    "description": "Probe how list_set results are unwrapped"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 2, col 21: get_or requires a map or list\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/q3.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q3.bfc",
+    "content": "fn qa([I] I I)->(+ U [I]):(list_set $0 $1 $2)\nfn qc([I] I I)->[I]:(? (list_set $0 $1 $2))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q3.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/q3.bfc probe/q3.bf --json 2>&1 | head -c 1500",
+    "description": "Probe list_set unwrapping with ? operator"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 2, col 21: enclosing function return type must be Option/Result Sum to use '?', got list(i64)\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"probe/q3.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q4.bfc",
+    "content": "fn qd([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/q4.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/q4.bfc probe/q4.bf --json 2>&1 | head -c 1500",
+    "description": "Probe match on list_set sum result"
+   }
+  },
+  {
+   "result": "{\"aliases\":1,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":1},\"diagnostics\":[],\"guest\":{\"bf_bytes\":213,\"compile_steps\":104402,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":444,\"cross_checked\":true,\"nodes\":1,\"partial\":false,\"program_id\":\"f7ceb09e17ae56a293582ac0f812987a73dd160ff863571293f92d4b8ffbc0bf\",\"sha256\":\"b5a2a521f32af52c07cb72fdc92abc468ba271d142cc577f0c6e0cf8d931166f\",\"success\":true,\"wire_sha256\":\"5f8edab717d987edb028db607034017d42df79b7d612546b5b8c45e37d7ed677\"},\"holes\":[],\"nodes\":1,\"output\":\"probe/q4.bf\",\"program_id\":\"f7ceb09e17ae56a293582ac0f812987a73dd160ff863571293f92d4b8ffbc0bf\",\"source\":\"probe/q4.bf\",\"status\":\"complete\",\"success\":true,\"total_proven\":true,\"verification\":[{\"alias\":\"qd\",\"certificate\":{\"solver\":\"native-dbm-zone+tactic.adt_scalarize\",\"status\":\"proven\",\"tier\":1},\"node_id\":\"40474f631dc2d7050af27c3cb3723695f5aece4b8cb23a468a7aadf368d9ece5\",\"smt2_available\":false}]}"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "content": "fn diff_zero(I)->I:0\nfn diff_zeros(I)->[I]:(map (range 0 $0) @diff_zero)\nfn diff_set([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((w) w))\nfn diff_push([S] S)->[S]:(match (list_push $0 $1) ((_) $0) ((w) w))\nfn diff_flush([S] I)->[S]:(if (> $1 0) (@diff_push $0 (str_concat \"=\" (i64_to_str $1))) $0)\nfn diff_fill([S] [S] I I I [I])->[I] ~ (+ (* (+ $3 1) $2) (+ $4 1)):(if (< $3 0) $5 (if (< $4 0) (@diff_fill $0 $1 $2 (- $3 1) (- $2 2) $5) (let ((diag (get_or $5 (+ (* (+ $3 1) $2) (+ $4 1)) 0)) (up (get_or $5 (+ (* (+ $3 1) $2) $4) 0)) (left (get_or $5 (+ (* $3 $2) (+ $4 1)) 0))) (@diff_fill $0 $1 $2 $3 (- $4 1) (@diff_set $5 (+ (* $3 $2) $4) (if (== (get_or $0 $3 \"\") (get_or $1 $4 \"\")) (+ diag 1) (if (>= up left) up left)))))))\nfn diff_walk([S] [S] I I I [I] I I I [S])->[S] ~ (+ (- $2 $6) (- $3 $7)):(if (and (== $6 $2) (== $7 $3)) (@diff_flush $9 $8) (let ((ai (get_or $0 $6 \"\")) (bj (get_or $1 $7 \"\")) (down (get_or $5 (+ (* (+ $6 1) $4) $7) 0)) (right (get_or $5 (+ (* $6 $4) (+ $7 1)) 0))) (if (and (< $6 $2) (and (< $7 $3) (== ai bj))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) (+ $7 1) (+ $8 1) $9) (if (and (< $6 $2) (or (>= $7 $3) (>= down right))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) $7 0 (@diff_push (@diff_flush $9 $8) (str_concat \"-\" ai))) (@diff_walk $0 $1 $2 $3 $4 $5 $6 (+ $7 1) 0 (@diff_push (@diff_flush $9 $8) (str_concat \"+\" bj)))))))\nfn diff([S] [S])->[S]:(let ((n (list_len $0)) (m (list_len $1))) (@diff_walk $0 $1 n m (+ m 1) (@diff_fill $0 $1 (+ m 1) (- n 1) (- m 1) (@diff_zeros (* (+ n 1) (+ m 1)))) 0 0 0 (list_of S)))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 1500",
+    "description": "Rebuild diff.bfc with match-based list updates"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 4, col 26: 'match' scrutinee must have Sum/ADT type, got list(str)\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"diff.bf\",\"status\":\"invalid\",\"success\":false}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "fn diff_push([S] S)->[S]:(match (list_push $0 $1) ((_) $0) ((w) w))",
+    "new_string": "fn diff_push([S] S)->[S]:(list_push $0 $1)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 1500",
+    "description": "Rebuild diff.bfc after simplifying push helper"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"diff_fill\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"region\":\"dec\"},\"details\":{\"counterexample\":[[\"baifai\",\"utf8-✓\",\"utf8-✓\"],[\"utf8-✓\"],64,0,-5638917338459588280,[]],\"curr_dec\":63,\"prev_dec\":-5638917338459588215,\"underlying_code\":\"E_DEC_NOT_DECREASING\",\"verification\":\"refuted\"},\"message\":\"recursive decreasing variant did not decrease (-5638917338459588215 -> 63)\",\"node_id\":\"2d5e525a689411416263257eb3395775b7b1bff99aa9ec3952d889979739b4fd\",\"severity\":\"error\",\"witness\":{\"call_stack\":[{\"alias\":\"diff_fill\",\"args\":[[\"baifai\",\"utf8-✓\",\"utf8-✓\"],[\"utf8-✓\"],64,0,-5638917338459588280,[]],\"block\":3,\"node_id\":\"2d5e525a689411416263257eb3395775b7b1bff99aa9ec3952d889979739b4fd\",\"reg\":4,\"region\":\"body\"},{\"alias\":\"diff_fill\",\"args\":[[\"baifai\",\"utf8-✓\",\"utf8-✓\"],[\"utf8-✓\"],64,-1,62,[]],\"block\":0,\"node_id\":\"2d5e525a689411416263257eb3395775b7b1bff99aa9ec3952d889979739b4fd\",\"region\":\"dec\"}],\"entry_args\":[[\"baifai\",\"utf8-✓\",\"utf8-✓\"],[\"utf8-✓\"],64,-1,62,[]],\"frame_locals\":{\"$0\":[\"baifai\",\"utf8-✓\",\"utf8-✓\"],\"$1\":[\"utf8-✓\"],\"$2\":64,\"$3\":-1,\"$4\":62,\"$5\":[]}}},{\"alias\":\"diff_walk\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"block\":0,\"op\":\"sub\",\"reg\":0,\"region\":\"dec\"},\"details\":{\"counterexample\":[[\"utf8-✓\"],[],-9223372036854775807,-2,-8401837559374198147,[],755237207469487481,21,-9223372036854775808,[]],\"underlying_code\":\"E_OVERFLOW\",\"verification\":\"refuted\"},\"message\":\"signed 64-bit integer overflow in 'sub'\",\"node_id\":\"b4e024dad58e894ad58df70f039ef4167c51"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "fn diff_fill([S] [S] I I I [I])->[I] ~ (+ (* (+ $3 1) $2) (+ $4 1)):(",
+    "new_string": "fn diff_fill([S] [S] I I I [I])->[I] ~ (+ (* (+ $3 1) $2) (+ $4 1)) ? (and (>= $3 -1) (and (>= $4 -1) (>= $2 1))):("
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 2500",
+    "description": "Rebuild with precondition on fill recursion"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"diff_fill\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"block\":0,\"op\":\"mul\",\"reg\":1,\"region\":\"dec\"},\"details\":{\"counterexample\":[[\"a\",\"utf8-✓\",\"0\"],[\"0\"],1151138261271629693,8175565133843758649,7559107745325565779,[21]],\"underlying_code\":\"E_OVERFLOW\",\"verification\":\"refuted\"},\"message\":\"signed 64-bit integer overflow in 'mul'\",\"node_id\":\"0c2d620f15cdeafd4c9218de179c2c7e5f3123f547b2059e40a0ab57d8414146\",\"severity\":\"error\",\"witness\":{\"call_stack\":[{\"alias\":\"diff_fill\",\"args\":[[\"a\",\"utf8-✓\",\"0\"],[\"0\"],1151138261271629693,8175565133843758649,7559107745325565779,[21]],\"block\":0,\"node_id\":\"0c2d620f15cdeafd4c9218de179c2c7e5f3123f547b2059e40a0ab57d8414146\",\"reg\":1,\"region\":\"dec\"}],\"entry_args\":[[\"a\",\"utf8-✓\",\"0\"],[\"0\"],1151138261271629693,8175565133843758649,7559107745325565779,[21]],\"frame_locals\":{\"$0\":[\"a\",\"utf8-✓\",\"0\"],\"$1\":[\"0\"],\"$2\":1151138261271629693,\"$3\":8175565133843758649,\"$4\":7559107745325565779,\"$5\":[21],\"%0\":8175565133843758650},\"operands\":[{\"ref\":\"%0\",\"type\":\"i64\",\"value\":8175565133843758650},{\"ref\":\"$2\",\"type\":\"i64\",\"value\":1151138261271629693}]}},{\"alias\":\"diff_walk\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"block\":0,\"op\":\"sub\",\"reg\":0,\"region\":\"dec\"},\"details\":{\"counterexample\":[[\"utf8-✓\"],[],-9223372036854775807,-2,-8401837559374198147,[],755237207469487481,21,-9223372036854775808,[]],\"underlying_code\":\"E_OVERFLOW\",\"verification\":\"refuted\"},\"message\":\"signed 64-bit integer overflow in 'sub'\",\"node_id\":\"b4e024dad58e894ad58df70f039ef4167c5101b93529628c3fef3d96edda5e2c\",\"severity\":\"error\",\"witness\":{\"call_stack\":[{\"alias\":\"diff_walk\",\"args\":[[\"utf8-✓\"],[],-9223372036854775807,-2,-8401837559374198147,[],755237207469487481,21,-9223372036854775808,[]],\"block\":0,\"node_id\":\"b4e024dad58e894ad58df70f039ef4167c5101b93529628c3fef3d96edda5e2c\",\"reg\":0,\"region\":\"dec\"}],\"entry_args\":[[\"utf8-✓\"],[],-9223372036854775807,-2,-8401837559374198147,[],755237207469487481,21,-9223372036854775808,[]],\"frame_locals\":{\"$0\":[\"utf8-✓\"],\"$1\":[],\"$2\":-9223372036854775807,\"$3\":-2,\"$4\":-8401837559374198147,\"$5\":[],\"$6\":755237207469487481,\"$7\":21,\"$8\":-9223372036854775808,\"$9\":[]},\"operands\":[{\"ref\":\"$2\",\"type\":\"i64\",\"value\":-9223372036854775807},{\"ref\":\"$6\",\"type\":\"i64\",\"value\":755237207469487481}]}},{\"alias\":\"diff\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sam"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/t1.bfc",
+    "content": "fn one(I)->[S]:(list_of S \"a\" \"b\")\ntest lit:(assert (== (@one 0) (list_of S \"a\" \"b\")))\ntest sz:(assert (== (list_len (list_of S \"a\")) 1))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/probe/t1.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total probe/t1.bfc probe/t1.bf --json 2>&1 | head -c 1200; echo; baifai run probe/t1.bf --json 2>&1 | head -c 1200",
+    "description": "Probe test syntax and list literal form"
+   }
+  },
+  {
+   "result": "{\"aliases\":3,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":3},\"diagnostics\":[],\"guest\":{\"bf_bytes\":445,\"compile_steps\":209148,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":632,\"cross_checked\":true,\"nodes\":3,\"partial\":false,\"program_id\":\"7ee8f791744ace345327ea9ae6d8321ac84517f75e99c78ba8825e185a6dd3a9\",\"sha256\":\"78b8e41d9ab3370d90f8c9fa676228d4bf8a3ac0a7dda53310f847762d6e5795\",\"success\":true,\"wire_sha256\":\"c49962cb6929bcb1f58fd53ffb5e394b0d2558c67f2636c2a52238bd47be0a3c\"},\"holes\":[],\"nodes\":3,\"output\":\"probe/t1.bf\",\"program_id\":\"7ee8f791744ace345327ea9ae6d8321ac84517f75e99c78ba8825e185a6dd3a9\",\"source\":\"probe/t1.bf\",\"status\":\"complete\",\"success\":true,\"total_proven\":true,\"verification\":[{\"alias\":\"one\",\"certificate\":{\"solver\":\"native-dbm-zone+tactic.adt_scalarize\",\"status\":\"proven\",\"tier\":1},\"node_id\":\"846cdee1129d02000306ad7ceb81e4228f36d68a7456186ab7fea6704eaca824\",\"smt2_available\":false}]}\n\n{\"aliases\":3,\"cache\":{\"hits\":3,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"holes\":[],\"nodes\":3,\"program_id\":\"7ee8f791744ace345327ea9ae6d8321ac84517f75e99c78ba8825e185a6dd3a9\",\"source\":\"probe/t1.bf\",\"status\":\"complete\",\"success\":true,\"tests\":[{\"contract_steps\":0,\"name\":\"lit\",\"node_id\":\"b8df36cd0e766b1946f9598ccb0a340146bfec9118545ad920d874591a14feab\",\"output\":\"\",\"status\":\"passed\",\"steps\":11},{\"contract_steps\":0,\"name\":\"sz\",\"node_id\":\"575923889b0b7f2cbf82cd40f99fa9b3074635c6535c7576b51bd54b75e26b30\",\"output\":\"\",\"status\":\"passed\",\"steps\":6}]}"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc",
+    "old_string": "fn diff([S] [S])->[S]:(let ((n (list_len $0)) (m (list_len $1))) (@diff_walk $0 $1 n m (+ m 1) (@diff_fill $0 $1 (+ m 1) (- n 1) (- m 1) (@diff_zeros (* (+ n 1) (+ m 1)))) 0 0 0 (list_of S)))\n",
+    "new_string": "fn diff([S] [S])->[S]:(let ((n (list_len $0)) (m (list_len $1))) (@diff_walk $0 $1 n m (+ m 1) (@diff_fill $0 $1 (+ m 1) (- n 1) (- m 1) (@diff_zeros (* (+ n 1) (+ m 1)))) 0 0 0 (list_of S)))\ntest diff_both_empty:(assert (== (@diff (list_of S) (list_of S)) (list_of S)))\ntest diff_add_all:(assert (== (@diff (list_of S) (list_of S \"x\" \"y\")) (list_of S \"+x\" \"+y\")))\ntest diff_remove_all:(assert (== (@diff (list_of S \"x\" \"y\") (list_of S)) (list_of S \"-x\" \"-y\")))\ntest diff_identical:(assert (== (@diff (list_of S \"x\" \"y\" \"z\") (list_of S \"x\" \"y\" \"z\")) (list_of S \"=3\")))\ntest diff_blank_line_kept:(assert (== (@diff (list_of S \"\") (list_of S \"\")) (list_of S \"=1\")))\ntest diff_one_swap:(assert (== (@diff (list_of S \"x\") (list_of S \"y\")) (list_of S \"-x\" \"+y\")))\ntest diff_replace_middle:(assert (== (@diff (list_of S \"a\" \"b\" \"c\") (list_of S \"a\" \"x\" \"c\")) (list_of S \"=1\" \"-b\" \"+x\" \"=1\")))\ntest diff_append:(assert (== (@diff (list_of S \"a\") (list_of S \"a\" \"b\")) (list_of S \"=1\" \"+b\")))\ntest diff_interleaved:(assert (== (@diff (list_of S \"a\" \"b\" \"c\" \"d\") (list_of S \"b\" \"x\" \"d\")) (list_of S \"-a\" \"=1\" \"-c\" \"+x\" \"=1\")))\n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/diff.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total diff.bfc diff.bf --json 2>&1 | head -c 400; echo; baifai assemble diff.bfc diff.bf --json 2>&1 | head -c 600; echo; baifai run diff.bf --json 2>&1 | head -c 3000",
+    "description": "Build, assemble, and run diff tests"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"diff_fill\",\"code\":\"E_COUNTEREXAMPLE\",\"coord\":{\"block\":0,\"op\":\"mul\",\"reg\":1,\"region\":\"dec\"},\"details\":{\"counterexample\":[[\"a\",\"utf8-✓\",\"0\"],[\"0\"],1151138261271629693,8175565133843758649,7559107745325565779,[21]],\"underlying_code\":\"E_OVERFLOW\",\"verification\":\"refuted\"},\"message\":\"signed 64-bit integer overflow in 'mul'\",\"node_id\":\"0c2d620f15cdeafd4c9218de179c2c7e5f3123f54\n{\"aliases\":22,\"cache\":{\"hits\":20,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"guest\":{\"bf_bytes\":5852,\"compile_steps\":3525574,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":14900,\"cross_checked\":true,\"nodes\":22,\"partial\":false,\"program_id\":\"df08f47de8ff5d1468388cd2c6d897a318ed8d2dbcb342c37a5b104d193b89a6\",\"sha256\":\"378ece2aaa5f72801a501a469027ecbfe819fb70cc974a93ec7a6d620835c410\",\"success\":true,\"wire_sha256\":\"db9d6d1d45927de2a727dfff53b71957ee5a91fa2a4cf7405c437fa52ed4eaf3\"},\"holes\":[],\"nodes\":22,\"output\":\"diff.bf\",\"program_id\":\"df08f47de\n{\"aliases\":22,\"cache\":{\"hits\":20,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"holes\":[],\"nodes\":22,\"program_id\":\"df08f47de8ff5d1468388cd2c6d897a318ed8d2dbcb342c37a5b104d193b89a6\",\"source\":\"diff.bf\",\"status\":\"complete\",\"success\":true,\"tests\":[{\"contract_steps\":23,\"name\":\"diff_add_all\",\"node_id\":\"9038ed1c476e2f634961e12569992e0e01063b2b44980ed654967a05e16edb50\",\"output\":\"\",\"status\":\"passed\",\"steps\":225},{\"contract_steps\":56,\"name\":\"diff_append\",\"node_id\":\"eaf2340fffc17312e23aec8a89df16444725377cf34f4403b02e7545f4d33ace\",\"output\":\"\",\"status\":\"passed\",\"steps\":842},{\"contract_steps\":41,\"name\":\"diff_blank_line_kept\",\"node_id\":\"1d8290cae65983dd6e71acedcbba7d23c54c7d7df141dbc6446e24e01dd13274\",\"output\":\"\",\"status\":\"passed\",\"steps\":696},{\"contract_steps\":15,\"name\":\"diff_both_empty\",\"node_id\":\"1bc7e143df5b222bde898cb2beb0b1813ed9708a82c968ff727125af087e4af3\",\"output\":\"\",\"status\":\"passed\",\"steps\":73},{\"contract_steps\":159,\"name\":\"diff_identical\",\"node_id\":\"157c944bcbe1e345d32a3a3c742b91858ca3b8e1a43b189779d53bf01853f44b\",\"output\":\"\",\"status\":\"passed\",\"steps\":1420},{\"contract_steps\":211,\"name\":\"diff_interleaved\",\"node_id\":\"654de103db7b187d327c461348399ac5770213b84e95a97b2ec854a3157d86d1\",\"output\":\"\",\"status\":\"passed\",\"steps\":2262},{\"contract_steps\":45,\"name\":\"diff_one_swap\",\"node_id\":\"76272d7ea781da35fb94e905bddfc2e1e0bb030d9994e5f505a1954f08bdd2c9\",\"output\":\"\",\"status\":\"passed\",\"steps\":304},{\"contract_steps\":45,\"name\":\"diff_remove_all\",\"node_id\":\"fc3307eb5360b506165059b0910bb8765e301c12ed67b27821d410fa85b997c6\",\"output\":\"\",\"status\":\"passed\",\"steps\":247},{\"contract_steps\":163,\"name\":\"diff_replace_middle\",\"node_id\":\"5d2cf119cca3d191a9e83a0270c054bb8239244f82cdbdcb12ebb11398ebd6bc\",\"output\":\"\",\"status\":\"passed\",\"steps\":1967}]}"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "mkdir -p /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check && python3 -c '\nimport random\nrandom.seed(7)\ndef diff(a, b):\n    n, m = len(a), len(b)\n    L = [[0]*(m+1) for _ in range(n+1)]\n    for i in range(n-1, -1, -1):\n        for j in range(m-1, -1, -1):\n            L[i][j] = L[i+1][j+1]+1 if a[i]==b[j] else max(L[i+1][j], L[i][j+1])\n    out, i, j, run = [], 0, 0, 0\n    def flush():\n        if run: out.append(\"=%d\" % run)\n    while i < n or j < m:\n        if i < n and j < m and a[i] == b[j]:\n            run += 1; i += 1; j += 1\n        elif i < n and (j >= m or L[i+1][j] >= L[i][j+1]):\n            flush(); run = 0; out.append(\"-\" + a[i]); i += 1\n        else:\n            flush(); run = 0; out.append(\"+\" + b[j]); j += 1\n    flush()\n    return out\ndef lit(xs):\n    return \"(list_of S\" + \"\".join(\" \\\"%s\\\"\" % x for x in xs) + \")\"\nfor k in range(60):\n    a = [random.choice(\"xyz\") for _ in range(random.randint(0,6))]\n    b = [random.choice(\"xyz\") for _ in range(random.randint(0,6))]\n    print(\"test rnd%d:(assert (== (@diff %s %s) %s))\" % (k, lit(a), lit(b), lit(diff(a,b))))\n' > /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/rnd_tests.txt && wc -l /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/rnd_tests.txt",
+    "description": "Generate random test cases from a Python reference of the spec"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following parts require approval: mkdir -p /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check, python3 -c '\nimport random\nrandom.seed(7)\ndef diff(a, b):\n    n, m = len(a), len(b)\n    L = [[0]*(m+1) for _ in range(n+1)]\n    for i in range(n-1, -1, -1):\n        for j in range(m-1, -1, -1):\n            L[i][j] = L[i+1][j+1]+1 if a[i]==b[j] else max(L[i+1][j], L[i][j+1])\n    out, i, j, run = [], 0, 0, 0\n    def flush():\n        if run: out.append(\"=%d\" % run)\n    while i < n or j < m:\n        if i < n and j < m and a[i] == b[j]:\n            run += 1; i += 1; j += 1\n        elif i < n and (j >= m or L[i+1][j] >= L[i][j+1]):\n            flush(); run = 0; out.append(\"-\" + a[i]); i += 1\n        else:\n            flush(); run = 0; out.append(\"+\" + b[j]); j += 1\n    flush()\n    return out\ndef lit(xs):\n    return \"(list_of S\" + \"\".join(\" \\\"%s\\\"\" % x for x in xs) + \")\"\nfor k in range(60):\n    a = [random.choice(\"xyz\") for _ in range(random.randint(0,6))]\n    b = [random.choice(\"xyz\") for _ in range(random.randint(0,6))]\n    print(\"test rnd%d:(assert (== (@diff %s %s) %s))\" % (k, lit(a), lit(b), lit(diff(a,b))))\n', wc -l /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/rnd_tests.txt"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "mkdir -p check && ls check",
+    "description": "Create scratch directory for the random cross-check"
+   }
+  },
+  {
+   "result": "(Bash completed with no output)"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/gen.py",
+    "content": "import random\n\nrandom.seed(7)\n\n\ndef diff(a, b):\n    n, m = len(a), len(b)\n    L = [[0] * (m + 1) for _ in range(n + 1)]\n    for i in range(n - 1, -1, -1):\n        for j in range(m - 1, -1, -1):\n            if a[i] == b[j]:\n                L[i][j] = L[i + 1][j + 1] + 1\n            else:\n                L[i][j] = max(L[i + 1][j], L[i][j + 1])\n    out, i, j, run = [], 0, 0, 0\n    while i < n or j < m:\n        if i < n and j < m and a[i] == b[j]:\n            run += 1\n            i += 1\n            j += 1\n        elif i < n and (j >= m or L[i + 1][j] >= L[i][j + 1]):\n            if run:\n                out.append(\"=%d\" % run)\n            run = 0\n            out.append(\"-\" + a[i])\n            i += 1\n        else:\n            if run:\n                out.append(\"=%d\" % run)\n            run = 0\n            out.append(\"+\" + b[j])\n            j += 1\n    if run:\n        out.append(\"=%d\" % run)\n    return out\n\n\ndef lit(xs):\n    return \"(list_of S\" + \"\".join(' \"%s\"' % x for x in xs) + \")\"\n\n\nfor k in range(60):\n    a = [random.choice(\"xyz\") for _ in range(random.randint(0, 6))]\n    b = [random.choice(\"xyz\") for _ in range(random.randint(0, 6))]\n    print(\"test rnd%d:(assert (== (@diff %s %s) %s))\" % (k, lit(a), lit(b), lit(diff(a, b))))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/gen.py (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I check/gen.py > check/rnd.txt && cat diff.bfc check/rnd.txt > check/full.bfc && baifai assemble check/full.bfc check/full.bf --json 2>&1 | head -c 300; echo; baifai run check/full.bf --json 2>&1 | python3 -I -c 'import json,sys; r=json.load(sys.stdin); t=r[\"tests\"]; print(len(t), \"tests;\", sum(x[\"status\"]==\"passed\" for x in t), \"passed\"); [print(x[\"name\"], x[\"status\"]) for x in t if x[\"status\"]!=\"passed\"]'",
+    "description": "Generate random cases, assemble, and run the combined test suite"
+   }
+  },
+  {
+   "result": "Exit code 1\n/Applications/Xcode.app/Contents/Developer/usr/bin/python3: can't open file '/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/check/gen.py': [Errno 2] No such file or directory\n\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nKeyError: 'tests'"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "python3 -I /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check/gen.py > check/rnd.txt && cat diff.bfc check/rnd.txt > check/full.bfc && baifai assemble check/full.bfc check/full.bf --json 2>&1 | head -c 300; echo; baifai run check/full.bf --json 2>&1 | python3 -I -c 'import json,sys; r=json.load(sys.stdin); t=r.get(\"tests\",[]); print(len(t), \"tests;\", sum(x[\"status\"]==\"passed\" for x in t), \"passed\"); [print(x[\"name\"], x[\"status\"]) for x in t if x[\"status\"]!=\"passed\"]; print(r.get(\"diagnostics\"))'",
+    "description": "Generate random cases, assemble, and run the combined test suite"
+   }
+  },
+  {
+   "result": "{\"aliases\":82,\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":77},\"diagnostics\":[],\"guest\":{\"bf_bytes\":17569,\"compile_steps\":10281244,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":42757,\"cross_checked\":true,\"nodes\":79,\"partial\":false,\"program_id\":\"2\n66 tests; 66 passed\n[]"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/check/neg.bfc",
+    "content": "test should_fail:(assert (== (list_of S \"a\") (list_of S \"b\")))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work/check/neg.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai assemble check/neg.bfc check/neg.bf --json >/dev/null 2>&1; baifai run check/neg.bf --json 2>&1 | head -c 500",
+    "description": "Confirm a deliberately wrong assertion is reported as failing"
+   }
+  },
+  {
+   "result": "{\"aliases\":1,\"cache\":{\"hits\":1,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"holes\":[],\"nodes\":1,\"program_id\":\"9e3b75d9a2d959cc305c3bf5cab81e98d3f9faafaadc2499e95d22948acd8588\",\"source\":\"check/neg.bf\",\"status\":\"complete\",\"success\":false,\"tests\":[{\"contract_steps\":0,\"diagnostic\":{\"alias\":\"should_fail\",\"code\":\"E_TEST_ASSERT\",\"coord\":{\"block\":0,\"op\":\"assert\",\"reg\":5,\"region\":\"body\"},\"details\":{\"predicate\":\"eq\"},\"message\":\"test assertion evaluated to false\",\"node_id\":\"b914224f72f19732d12d0e1766ca481"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "rm -rf probe check && rm -rf /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check && ls -la",
+    "description": "Remove scratch probe and check directories"
+   }
+  },
+  {
+   "result": "rm in '/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/check' needs approval. The path is outside the working directories for this session ('/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmptt0iksz3/work'). Allowing runs the command as written."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "rm -rf probe check; ls -la",
+    "description": "Remove scratch probe and check directories in work dir"
+   }
+  },
+  {
+   "result": "total 48\ndrwxr-xr-x@ 6 USER  staff   192 Dec 24 17:57 .\ndrwx------@ 5 USER  staff   160 Dec 24 17:57 ..\n-rw-r--r--@ 1 USER  staff  5383 Dec 24 17:56 .baifai-cache.json\n-rw-r--r--@ 1 USER  staff   196 Dec 24 17:53 AGENTS.md\n-rw-r--r--@ 1 USER  staff  5852 Dec 24 17:56 diff.bf\n-rw-r--r--@ 1 USER  staff  2503 Dec 24 17:56 diff.bfc"
+  }
+ ],
+ "reply": "tested",
+ "guide": "webfetch",
+ "looked_at_github": false,
+ "final": "fn diff_zero(I)->I:0\nfn diff_zeros(I)->[I]:(map (range 0 $0) @diff_zero)\nfn diff_set([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((w) w))\nfn diff_push([S] S)->[S]:(list_push $0 $1)\nfn diff_flush([S] I)->[S]:(if (> $1 0) (@diff_push $0 (str_concat \"=\" (i64_to_str $1))) $0)\nfn diff_fill([S] [S] I I I [I])->[I] ~ (+ (* (+ $3 1) $2) (+ $4 1)) ? (and (>= $3 -1) (and (>= $4 -1) (>= $2 1))):(if (< $3 0) $5 (if (< $4 0) (@diff_fill $0 $1 $2 (- $3 1) (- $2 2) $5) (let ((diag (get_or $5 (+ (* (+ $3 1) $2) (+ $4 1)) 0)) (up (get_or $5 (+ (* (+ $3 1) $2) $4) 0)) (left (get_or $5 (+ (* $3 $2) (+ $4 1)) 0))) (@diff_fill $0 $1 $2 $3 (- $4 1) (@diff_set $5 (+ (* $3 $2) $4) (if (== (get_or $0 $3 \"\") (get_or $1 $4 \"\")) (+ diag 1) (if (>= up left) up left)))))))\nfn diff_walk([S] [S] I I I [I] I I I [S])->[S] ~ (+ (- $2 $6) (- $3 $7)):(if (and (== $6 $2) (== $7 $3)) (@diff_flush $9 $8) (let ((ai (get_or $0 $6 \"\")) (bj (get_or $1 $7 \"\")) (down (get_or $5 (+ (* (+ $6 1) $4) $7) 0)) (right (get_or $5 (+ (* $6 $4) (+ $7 1)) 0))) (if (and (< $6 $2) (and (< $7 $3) (== ai bj))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) (+ $7 1) (+ $8 1) $9) (if (and (< $6 $2) (or (>= $7 $3) (>= down right))) (@diff_walk $0 $1 $2 $3 $4 $5 (+ $6 1) $7 0 (@diff_push (@diff_flush $9 $8) (str_concat \"-\" ai))) (@diff_walk $0 $1 $2 $3 $4 $5 $6 (+ $7 1) 0 (@diff_push (@diff_flush $9 $8) (str_concat \"+\" bj)))))))\nfn diff([S] [S])->[S]:(let ((n (list_len $0)) (m (list_len $1))) (@diff_walk $0 $1 n m (+ m 1) (@diff_fill $0 $1 (+ m 1) (- n 1) (- m 1) (@diff_zeros (* (+ n 1) (+ m 1)))) 0 0 0 (list_of S)))\ntest diff_both_empty:(assert (== (@diff (list_of S) (list_of S)) (list_of S)))\ntest diff_add_all:(assert (== (@diff (list_of S) (list_of S \"x\" \"y\")) (list_of S \"+x\" \"+y\")))\ntest diff_remove_all:(assert (== (@diff (list_of S \"x\" \"y\") (list_of S)) (list_of S \"-x\" \"-y\")))\ntest diff_identical:(assert (== (@diff (list_of S \"x\" \"y\" \"z\") (list_of S \"x\" \"y\" \"z\")) (list_of S \"=3\")))\ntest diff_blank_line_kept:(assert (== (@diff (list_of S \"\") (list_of S \"\")) (list_of S \"=1\")))\ntest diff_one_swap:(assert (== (@diff (list_of S \"x\") (list_of S \"y\")) (list_of S \"-x\" \"+y\")))\ntest diff_replace_middle:(assert (== (@diff (list_of S \"a\" \"b\" \"c\") (list_of S \"a\" \"x\" \"c\")) (list_of S \"=1\" \"-b\" \"+x\" \"=1\")))\ntest diff_append:(assert (== (@diff (list_of S \"a\") (list_of S \"a\" \"b\")) (list_of S \"=1\" \"+b\")))\ntest diff_interleaved:(assert (== (@diff (list_of S \"a\" \"b\" \"c\" \"d\") (list_of S \"b\" \"x\" \"d\")) (list_of S \"-a\" \"=1\" \"-c\" \"+x\" \"=1\")))\n"
+}

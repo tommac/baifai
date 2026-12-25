@@ -235,6 +235,7 @@ pub fn compile_artifact_aot_verified(
     let mut compiled = decode_module(&guest_out_bytes).map_err(|d| vec![d])?;
     compiled.certs.clone_from(&module.certs);
     compiled.total_proven = module.total_proven;
+    compiled.proofs_checked = module.proofs_checked;
 
     let report = json!({
         "success": true,
@@ -292,6 +293,8 @@ pub fn build_baifai_app(
     let mut schemas: BTreeMap<String, String> = BTreeMap::new();
     let mut source_digests: BTreeMap<String, String> = BTreeMap::new();
     let mut trusted_proven_certs: BTreeMap<NodeId, VerificationCert> = BTreeMap::new();
+    // Functions whose proof comes from the module file of an earlier build.
+    let mut claimed: BTreeSet<NodeId> = BTreeSet::new();
     let mut module_reports = Vec::new();
     let mut last_module: Option<Module> = None;
     let mut last_bf_path = PathBuf::new();
@@ -363,6 +366,7 @@ pub fn build_baifai_app(
                 if !gate.passed {
                     return Err(gate.diagnostics);
                 }
+                m.proofs_checked = !m.certs.keys().any(|id| claimed.contains(id));
                 let (guest_m, _) =
                     compile_artifact_aot_verified(&guest_bytes, &compiler_sha256, &m, out_dir)?;
                 write_module(&dst_bf, &guest_m).map_err(|d| vec![d])?;
@@ -399,6 +403,9 @@ pub fn build_baifai_app(
             for (nid, cert) in &module.certs {
                 if matches!(cert, VerificationCert::Proven { .. }) {
                     trusted_proven_certs.insert(*nid, cert.clone());
+                    if !module.proofs_checked {
+                        claimed.insert(*nid);
+                    }
                 }
             }
         }
@@ -419,7 +426,8 @@ pub fn build_baifai_app(
             "module": bf_name,
             "program_id": pid,
             "nodes": module.nodes.len(),
-            "total_proven": module.total_proven,
+            "total_proven": module.is_total_proven(),
+            "total_claimed": module.is_total_claimed(),
             "tests_passed": tests_passed,
             "cached": cache_reused,
         }));
@@ -675,6 +683,7 @@ type WsPeer = Arc<Mutex<TcpStream>>;
 struct AppServer {
     program_id: String,
     total_proven: bool,
+    total_claimed: bool,
     page: Vec<u8>,
     page_path: String,
     ws_peers: RwLock<BTreeMap<String, WsPeer>>,
@@ -797,6 +806,7 @@ fn handle_client(app: &AppServer, mut stream: TcpStream) {
                 "runtime": "baifai-register-vm-2.1",
                 "baifai_program_id": app.program_id,
                 "total_proven": app.total_proven,
+                "total_claimed": app.total_claimed,
             }),
         );
         return;
@@ -840,7 +850,8 @@ pub fn serve_baifai_app(
     let page_name = html_path.file_name().unwrap_or_default().to_string_lossy();
     let app = Arc::new(AppServer {
         program_id: module.program_id(),
-        total_proven: module.total_proven,
+        total_proven: module.is_total_proven(),
+        total_claimed: module.is_total_claimed(),
         page: html_bytes,
         page_path: format!("/{page_name}"),
         ws_peers: RwLock::new(BTreeMap::new()),

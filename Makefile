@@ -238,7 +238,7 @@ $(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: toolchain/%.bfc $(OUT)/r
 $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,,$<)
 short-check: $(SHORT)/short $(SHORT)/short_lib.bf
-	$(PYTHON) -B bench/complex/short/check.py
+	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)

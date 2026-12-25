@@ -115,13 +115,14 @@ impl DaemonState {
                 let m = checked.module.unwrap();
                 let pid = m.program_id();
                 let holes = checked.holes;
-                let total_proven = m.total_proven;
+                let (total_proven, total_claimed) = (m.is_total_proven(), m.is_total_claimed());
                 self.workspaces.insert(ws.clone(), m);
                 Ok(json!({
                     "workspace": ws,
                     "program_id": pid,
                     "holes": holes,
                     "total_proven": total_proven,
+                    "total_claimed": total_claimed,
                 }))
             }
 
