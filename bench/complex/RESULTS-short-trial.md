@@ -84,6 +84,14 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 
 The sheet for the short form includes the whole guide. So reading breaks even at about nine programs, 7,000 visible tokens of Python; a longer project should be cheaper, which isn't measured yet. The form needs more thinking: 398 tokens against 321 with Opus, 714 against 501 with Sonnet.
 
+## The trial on the tasks held back: rules fixed before it ran
+
+- **Tasks:** `parking`, `shift`, `brackets`, `votes`, `robot`, `recipes`, `bus` and `cards`, made by `trial.py make held`. Nobody read them, and nothing was tuned on them.
+- **Arms:** the short form with `docs/SHORT.md`, and `python-one`, Python's best arm so far. New runs of both, side by side, two of each task with each model: 64 runs.
+- **Measure:** output tokens per task, short form against Python, as the mean of the logarithms over the eight tasks with a 95% interval. The claim holds for a model if the whole interval is below zero. Tokens not read from the cache, cost, program size and total tokens are reported beside it, whatever they say.
+- **One trial.** The compiler, its library, the command and the guide are frozen copies of the commit that adds this section. A failed or stopped run counts, at its cost. If the claim fails, it is recorded as failed, and these eight tasks can't confirm a later version.
+- **Known in advance:** the compiler was improved with 28 sample programs, written without the tasks but with their eight topics known. Three may be close to one: a lexer with reverse Polish notation to `brackets`, a way through a maze to `robot`, and joined spans of time to `shift`. The result is also given without these three tasks.
+
 ## What I9 and I10 showed
 
 - **I10 is the first trial in which both models write less than in Python, on each of the three tasks:** output -12.6% with Opus (95% interval -14.0% to -11.8%) and -7.1% with Sonnet (-13.3% to -2.3%). All 18 runs passed. The cost is -14.8% and -10.9%, and tokens that aren't read from the cache -19.8% and -16.7%, all lower on each task.

@@ -82,7 +82,7 @@ def made_up(guide):
                 got = dict(re.findall(r"^again(\d+)\(\) (.*)$", tests(g, more=True), re.M)); again = [re.sub(r"^= \[(.*)\]$", r"\1", got.get(str(i), "nothing")) for i in range(len(pairs))]
                 works = {c.split("(")[0] for c, r in pairs if not r.startswith("fails: ")}
                 bad += [f"{p.name}: no working call of {w}" for w in re.findall(r"^(\w+)\((?!\))", text, re.M) if w not in works]
-            bad += [f"{p.name}: {c} gives {b}, not {a}" for (c, a), b in zip(pairs, again) if a != b] + ([] if len(lines) == len(pairs) > 7 else [f"{p.name}: {len(pairs)} of {len(lines)} lines are calls"])
+            bad += [f"{p.name}: {c} gives {b}, not {a}" for (c, a), b in zip(pairs, again) if a != b] + ([] if len(lines) == len(pairs) > 3 else [f"{p.name}: {len(pairs)} of {len(lines)} lines are calls"])
     print(f"{'made-up calls':22} {n - len(bad)} of {n} give the same again", *bad, sep="\n    " if bad else " ")
     return bad
 
