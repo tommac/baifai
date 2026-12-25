@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 use baifai::binary::{decode_module, encode_module};
+use baifai::crypto::hex_encode;
+use baifai::diagnostic::Diagnostic;
 use baifai::faults::plant_faults;
 use baifai::hash::compute_scc_node_ids;
-use baifai::ir::{Effect, Module, Type, VerificationCert};
+use baifai::ir::{Effect, Module, NodeId, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
@@ -651,6 +653,163 @@ fn a_reply_calls_a_proof_claimed_unless_this_run_checked_it() {
     assert!(verify_total_proof_gate(&mut again, &VerifyOptions::strict_total()).passed);
     assert!(again.is_total_proven() && status(&again) == "proven");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The commands written in BAIFAI repeated a stored proof too. Their `serve` also skipped the contract
+/// checks of a function when a request asked for it and the file called the function proven.
+#[test]
+fn the_commands_in_baifai_do_not_take_a_stored_proof_for_a_check() {
+    let mut module = checked(
+        "!bf2 m\nfn f(B)->I ! (> $ret 0):(if $0 0 1)\nfn g(B)->I:(if $0 2 3)\nfn h(B)->I:(if $0 4 5)\ntest t:(assert (== (@f true) 0))\n",
+    );
+    let id = |name: &str| module.aliases[name];
+    let solver = || "native-dbm-zone".to_owned();
+    let certs = [
+        (
+            id("f"),
+            VerificationCert::Proven {
+                tier: 1,
+                solver: solver(),
+            },
+        ),
+        (
+            id("g"),
+            VerificationCert::BoundedPass {
+                cases_tested: 7,
+                unroll_depth: 2,
+                solver: solver(),
+            },
+        ),
+        (
+            id("h"),
+            VerificationCert::Refuted {
+                failure_code: "E_ASSERT".to_owned(),
+                counterexample: vec![true.into(), serde_json::json!({"status": "proven"})],
+                diagnostic: Box::new(Diagnostic::error("E_ASSERT", "a \"quoted\" text")),
+            },
+        ),
+    ];
+    module.certs.extend(certs);
+    let file = encode_module(&module).unwrap();
+    let stored = decode_module(&file).unwrap();
+    let hex = hex_encode(&file);
+
+    let vm_host = {
+        let (file, stored) = (file.clone(), stored.clone());
+        move || {
+            let host = guest_command("vm_host.bfc", include_str!("../toolchain/vm_host.bfc"));
+            let graph = reply(
+                &host,
+                "graph_bf_json",
+                vec![RuntimeValue::bytes(file.clone())],
+            );
+            same_claims(&stored, &graph["nodes"], "certificate");
+            for (name, id) in &stored.aliases {
+                let args = vec![
+                    RuntimeValue::bytes(file.clone()),
+                    RuntimeValue::str(name.clone()),
+                ];
+                let query = reply(&host, "query_bf_json", args);
+                assert_eq!(query["certificate"], claim(&stored, id), "query {name}");
+            }
+            let mut state = call(&host, "serve_init", vec![RuntimeValue::bytes(vec![])]);
+            let mut ask = |method: &str, params: serde_json::Value| {
+                let line = serde_json::json!({"id": 1, "method": method, "params": params});
+                let args = vec![
+                    state.clone(),
+                    RuntimeValue::bytes(line.to_string().into_bytes()),
+                ];
+                let RuntimeValue::Tuple(answer) = call(&host, "serve_handle_rpc", args) else {
+                    panic!("{method}");
+                };
+                state = answer[0].clone();
+                text(&answer[1])
+            };
+            assert!(ask("load_hex", serde_json::json!({"hex": hex})).contains("program_id"));
+            for (method, target) in [("run", ""), ("trace", "t"), ("eval", "f")] {
+                let params = serde_json::json!({"target": target, "args": [true], "trust_verified_contracts": true});
+                let answer = ask(method, params);
+                assert!(answer.contains("E_POSTCONDITION"), "{method}: {answer}");
+            }
+        }
+    };
+    let cli_core = move || {
+        let host = guest_command("cli_core.bfc", include_str!("../toolchain/cli_core.bfc"));
+        let file = || RuntimeValue::bytes(file.clone());
+        let compact = || RuntimeValue::Bool(false);
+        let graph = reply(&host, "graph_json", vec![file(), compact()]);
+        same_claims(&stored, &graph["nodes"], "certificate");
+        let inspect = reply(&host, "inspect_wire_json", vec![file(), compact()]);
+        same_claims(&stored, &inspect["declarations"], "cert");
+        for (name, id) in &stored.aliases {
+            let args = vec![file(), RuntimeValue::str(name.clone()), compact()];
+            let query = reply(&host, "query_json", args);
+            assert_eq!(query["certificate"], claim(&stored, id), "query {name}");
+            assert_eq!(query["node"]["cert"], claim(&stored, id), "query {name}");
+        }
+        let schema = text(&call(&host, "schema_full_json", vec![compact()]));
+        assert_eq!(schema, include_str!("../docs/language.json").trim_end());
+    };
+    let threads = [
+        Box::new(vm_host) as Box<dyn FnOnce() + Send>,
+        Box::new(cli_core),
+    ]
+    .map(|check| {
+        let thread = std::thread::Builder::new().stack_size(1 << 30);
+        thread.spawn(check).unwrap()
+    });
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+fn guest_command(name: &str, source: &str) -> Module {
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), name);
+    assert!(result.success(), "{name}: {:?}", result.diagnostics);
+    result.module.unwrap()
+}
+
+fn call(module: &Module, function: &str, args: Vec<RuntimeValue>) -> RuntimeValue {
+    let node = module.resolve_node(function).unwrap();
+    let limits = VmConfig {
+        max_steps: 100_000_000,
+        max_depth: 20_000,
+        ..VmConfig::pure_default()
+    };
+    let reply = Vm::new(module, limits, None).eval_function(node, args);
+    reply.unwrap_or_else(|d| panic!("{function}: {}", d.render()))
+}
+
+fn text(value: &RuntimeValue) -> String {
+    let RuntimeValue::Str(text) = value else {
+        panic!("{value:?}");
+    };
+    text.to_string()
+}
+
+/// The JSON of a command that succeeded.
+fn reply(module: &Module, function: &str, args: Vec<RuntimeValue>) -> serde_json::Value {
+    let RuntimeValue::Sum { tag, payload, .. } = call(module, function, args) else {
+        panic!("{function}");
+    };
+    assert_eq!(tag, 1, "{function}: {payload:?}");
+    serde_json::from_str(&text(&payload)).unwrap()
+}
+
+/// What this command answers for a certificate that it read from a file.
+fn claim(stored: &Module, id: &NodeId) -> serde_json::Value {
+    let claim = stored.certificate_reply(id).unwrap_or_default();
+    assert!(claim.is_null() || claim["status"] == "claimed");
+    claim
+}
+
+fn same_claims(stored: &Module, nodes: &serde_json::Value, field: &str) {
+    let nodes = nodes.as_array().unwrap();
+    assert_eq!(nodes.len(), stored.nodes.len());
+    for id in stored.nodes.keys() {
+        let node = nodes.iter().find(|n| n["node_id"] == id.to_hex()).unwrap();
+        assert_eq!(node[field], claim(stored, id), "{node}");
+    }
 }
 
 /// The gate accepts a function that acts only if it requires the operator's permission function.
