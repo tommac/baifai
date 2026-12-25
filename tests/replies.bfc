@@ -78,7 +78,7 @@ fn agree(S S)->S:
           (if (<= (str_len $1) (str_len $0)) "is no shorter than with --full"
             (if (!= (@at s (.1 s) (list S "success")) (@at f (.1 f) (list S "success"))) "has another verdict with --full"
               (if (!= (fold ts "" @test_line s) (fold tf "" @test_line f)) "has other tests with --full"
-                (if (!= (+ ds (@num s "diagnostics")) df) "does not count the diagnostics it leaves out"
+                (if (| (< df (+ ds (@num s "diagnostics"))) (> df (+ ds (+ (@num s "diagnostics") (@num s "unexamined"))))) "does not count the diagnostics it leaves out"
                   (if (& (== ds 0) (> df 0)) "shows no diagnostic"
                     (if (!= (+ rs (+ (@num s "proven") (+ (@num s "bounded_pass") (@num s "refuted")))) rf) "does not count the reports it leaves out" ""))))))))))
 
@@ -115,11 +115,21 @@ fn close(S I)->S:(@s2 $0 ")")
 fn waits(I)->S:
   (@s5 "fn root(S)->I:(+ (str_len $0) 1)\nfn f(I I I S)->I:(let (" (fold (range 0 $0) "" @chain) "(z (@root $3))) (if (== (band (wmul $1 2654435761) 1048575) 77777) (/ 10 (band z "
     (fold (range 0 $0) "" @mixed) (@s3 "1" (fold (range 0 $0) "" @close) ")) 0))\n"))
+; $0 functions, each with a problem of its own
+fn many(I)->S:(fold (range 0 $0) "" @add_failing)
+fn add_failing(S I)->S:(@s5 $0 "fn f" (@i $1) "(S)->I:(+ (str_len $0) " (@s2 (@i (+ $1 1)) ")\n"))
 ; With 20 values both functions are explained. With 150 the work budget ends before the division, so nothing is claimed about `f` itself.
 fn waiting()->[Case]:
   (list Case
     (tup "a caller that is checked in time has its own reason" (@waits 20)
       (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{\"alias\":\"root\",…\"obligation\":\"overflow\"}…{\"alias\":\"f\",…\"obligation\":\"zero divisor\"}…\n= 1\n")))
+    (tup "a hundred functions are examined" (@many 100)
+      (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{…}],\"omitted\":{\"diagnostics\":84,\"see\":\"--full\",\"values\":84},\"success\":false}\n= 1\n")))
+    (tup "the others are only counted, unless --full asks for them" (@many 103)
+      (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{…}],\"omitted\":{\"diagnostics\":84,\"see\":\"--full\",\"unexamined\":3,\"values\":84},\"success\":false}\n= 1\n")
+        (tup "baifai check --strict-total m.bf --no-cache\n" "" "f…omitted: 3 unexamined, 65 diagnostics, see --full\n= 1\n")
+        (tup "baifai --full check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{…}],\"success\":false}\n= 1\n")
+        (tup "baifai check --strict-total m.bf --no-cache --full\n" "" "f…; try: (sadd (str_len $0) 103)\n…= 1\n")))
     (tup "a caller that takes too long waits for the function it calls" (@waits 150)
       (list Cmd (tup "baifai check --strict-total m.bf --json --no-cache\n" "" "{\"diagnostics\":[{\"alias\":\"root\",…\"details\":{\"callers_blocked\":1,…\"message\":\"may overflow: (str_len $0) is 0..MAX, a length\",\"severity\":\"error\"}],\"success\":false}\n= 1\n"))))
 
@@ -185,22 +195,25 @@ fn bounds((* S I) I)->(* S I):
     (tup (if (== w "") (.0 $0) (@s5 (.0 $0) "reply " (@i $1) " " (@s2 w "\n"))) (+ (.1 $0) (if (== s r) 0 1))))
 
 ; ---- files that are no modules ----
-; Damages a copy of the module $0 in up to three places and asks the server to load it.
+; Damages a copy of the module $0 in up to three places and asks the server to load it. Two of three copies get a checksum that is right, so that all
+; that comes after the checksum meets the damage too.
 fn hurt(Bytes I I)->Bytes:
   (let ((at (@below $2 (* 2 $1) (bytes_len $0))) (b (u8_list_to_bytes (list I (@below $2 (+ 1 (* 2 $1)) 256)))))
     (bytes_concat (bytes_concat (@bytes $0 0 at) b) (@bytes $0 (+ at 1) (bytes_len $0))))
 fn bytes(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((b) b))
+fn sealed(Bytes)->Bytes:(let ((p (@bytes $0 48 (bytes_len $0)))) (bytes_concat (@bytes $0 0 16) (bytes_concat (@sha256.digest p) p)))
+fn copy(I Bytes)->Bytes:(let ((b (fold (range 0 (+ 1 (@below $0 999 3))) $1 @hurt $0))) (if (== (% $0 3) 0) b (@sealed b)))
 ; writes the damaged files from number $0 on, up to $1, and gives the requests that load them
 fn damage(I I S Bytes)->S eff(fs.write) ~ (clamp (- $1 $0) 0 100000):
   (if (>= $0 $1) ""
-    (match (fs_write (@s4 $2 "/x" (@i $0) ".bf") (fold (range 0 (+ 1 (@below $0 999 3))) $3 @hurt $0) true) ((e) e)
+    (match (fs_write (@s4 $2 "/x" (@i $0) ".bf") (@copy $0 $3) true) ((e) e)
       ((_) (@s2 (@s5 "{\"id\":" (@i $0) ",\"method\":\"load\",\"params\":{\"path\":\"x" (@i $0) ".bf\"}}\n") (@damage (+ $0 1) $1 $2 $3)))))
 ; every line gets one answer, which has its number and is either good or an error, and at the end a good module still runs
 fn answer(S I [S])->S:
   (let ((d (@doc (get_or $2 $1 ""))) (id (@at d (.1 d) (list S "id"))) (ok (@at d (.1 d) (list S "ok"))))
     (if (& (== id (@i $1)) (| (== ok "true") (& (== ok "false") (>= (@field d (.1 d) "error") 0)))) $0 (@s5 $0 "damaged file " (@i $1) " gets " (@s2 (get_or $2 $1 "no answer") "\n"))))
 fn damaged(S S)->S eff(fs.read fs.write net):
-  (let ((m (@make $0 $1 "fn f(I)->I ? (> $0 0):(/ 10 $0)\ntest t:(assert (== (@f 5) 2))\n")) (n 300))
+  (let ((m (@make $0 $1 "fn f(I)->I ? (> $0 0):(/ 10 $0)\nfn g(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 1 (@h (- $0 1)))\nfn h(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 2 (@g (- $0 1)))\ntest t:(assert (== (@f 5) (@g 5)))\n")) (n 300))
     (if (!= m "") m
       (match (fs_read (@s2 $0 "/m.bf")) ((_) "cannot read m.bf")
         ((b)
@@ -221,4 +234,4 @@ fn add_case([Case] Case)->[Case]:(list_push $0 $1)
 
 ; What the command makes its replies with, and by name every member of the recursive groups among it. These lines come last, and there is no !bf2
 ; line, for the reasons that toolchain/driver.bfc gives.
-!use "driver.bf" (@bounded @copy_fields @copy_items @copy_reply @j_emit_arr_loop @j_emit_obj_loop @j_kids @j_obj_field @jn_emit @jn_parse_arr @jn_parse_obj @jn_parse_val @json_parse @json_quote @json_reformat @json_sizes @shares @shorten @shorten_object @some_items @str_split_char)
+!use "driver.bf" (@bounded @copy_fields @copy_items @copy_reply @j_emit_arr_loop @j_emit_obj_loop @j_kids @j_obj_field @jn_emit @jn_parse_arr @jn_parse_obj @jn_parse_val @json_parse @json_quote @json_reformat @json_sizes @shares @shorten @shorten_object @sha256.digest @some_items @str_split_char)

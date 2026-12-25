@@ -63,7 +63,7 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 {"alias": "f", "code": "E_TOTAL_UNPROVEN", "coord": {"block": 0, "op": "add", "reg": 1, "region": "body"}, "details": {"fix": "(sadd (str_len $0) 1)", "obligation": "overflow"}, "message": "may overflow: (str_len $0) is 0..MAX, a length", "severity": "error"}
 ```
 
-`MIN` and `MAX` are the limits of a signed 64-bit integer. Callers that cannot be proven before this function have no diagnostic of their own. `details.callers_blocked` counts them.
+`MIN` and `MAX` are the limits of a signed 64-bit integer. Callers that cannot be proven before this function have no diagnostic of their own. `details.callers_blocked` counts them. Of the functions without a proof only the first 100 are examined, each after those that it calls. The other ones have neither a diagnostic nor a place in `callers_blocked`; `omitted.unexamined` counts them. `--full` examines all, which can double the time that a large module takes.
 
 #### Crashes of the compiler
 

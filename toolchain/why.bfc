@@ -1075,9 +1075,20 @@ fn why_call_to(I ModRec Bytes Bytes I I)->S ~ (clamp $0 0 1000000):
         (let ((c (@why_call_in (- $0 1) (.4 b) 0 $1 $3 $4 $5)))
           (if (!= c "") c (@why_call_to (- $0 1) $1 $2 $3 $4 (+ $5 1)))))))
 
-; the first of the callers with a call that leads to function $2: (its id or none, the call)
-fn why_owner((* Bytes S) Bytes Bytes ModRec)->(* Bytes S):
-  (if (!= (.1 $0) "") $0 (tup $1 (@why_call_to 1000000 $3 $1 $2 0 0)))
+; Which functions call each generated function, so that nobody has to search them all for every report
+type Calls = {Bytes {Bytes B}}
+fn why_add_call(Calls Bytes Bytes {Bytes B})->Calls:(if (@why_has $3 $1) (map_put $0 $1 (@why_add (get_or $0 $1 (map_new Bytes B)) $2)) $0)
+fn why_add_calls(Calls Bytes ModRec {Bytes B})->Calls:(fold (@node_dependencies (@why_node $2 $1)) $0 @why_add_call $1 $3)
+fn why_add_generated({Bytes B} Bytes ModRec)->{Bytes B}:(if (@why_generated $2 $1) (@why_add $0 $1) $0)
+fn why_calls(ModRec [Bytes])->Calls:(fold $1 (map_new Bytes {Bytes B}) @why_add_calls $0 (fold $1 (map_new Bytes B) @why_add_generated $0))
+; the functions $1 and all that call one of them, directly or through generated ones, to which alone $2 has the callers
+fn why_reached_from({Bytes B} Bytes Calls)->{Bytes B}:(match (map_get $2 $1) ((_) $0) ((from) (fold (map_keys from) $0 @why_add)))
+fn why_near(I {Bytes B} Calls)->{Bytes B} ~ (clamp $0 0 1000):
+  (let ((r (fold (map_keys $1) $1 @why_reached_from $2))) (if (| (<= $0 0) (== (map_len r) (map_len $1))) r (@why_near (- $0 1) r $2)))
+
+; the first of the callers with a call that leads to function $2, if $4 has it: (its id or none, the call)
+fn why_owner((* Bytes S) Bytes Bytes ModRec {Bytes B})->(* Bytes S):
+  (if (if (!= (.1 $0) "") true (! (@why_has $4 $1))) $0 (tup $1 (@why_call_to 1000000 $3 $1 $2 0 0)))
 
 fn why_blocked([Bytes] Bytes Bytes {Bytes {Bytes B}})->[Bytes]:
   (if (& (!= $1 $2) (@why_has (get_or $3 $1 (map_new Bytes B)) $2)) (list_push $0 $1) $0)
@@ -1096,13 +1107,14 @@ fn why_json(ModRec Bytes Reason (* Bytes S))->S:
 ; What to report: the function whose own diagnostic to repeat, or none and a diagnostic as JSON, and how many callers wait for it
 type Report = (* Bytes S I)
 
-; $1: a failing function, $2: the module, $3: failing functions that an author wrote, $4: refuted ones
-fn why_report([Report] Bytes ModRec [Bytes] {Bytes B} Blame)->[Report]:
+; $1: a failing function, $2: the module, $3: failing functions that an author wrote, $4: refuted ones, $6: who calls the generated ones. Nobody is to blame
+; for a function that wasn't examined.
+fn why_report([Report] Bytes ModRec [Bytes] {Bytes B} Blame Calls)->[Report]:
   (if (! (@why_has (get_or (.0 $5) $1 (map_new Bytes B)) $1)) $0
     (let ((blocked (fold $3 (list Bytes) @why_blocked $1 (.0 $5)))
           ; The author wrote the fold, not the function behind it.
           (no (tup (@empty_bytes) ""))
-          (owner (if (@why_generated $2 $1) (fold $3 (fold blocked no @why_owner $1 $2) @why_owner $1 $2) no))
+          (owner (if (@why_generated $2 $1) (let ((near (@why_near 1000 (@why_set $1) $6))) (fold $3 (fold blocked no @why_owner $1 $2 near) @why_owner $1 $2 near)) no))
           (shown (if (== (.1 owner) "") false (@why_has (get_or (.0 $5) (.0 owner) (map_new Bytes B)) $1)))
           (waiting (- (list_len blocked) (if shown 1 0))))
       (if (@why_has $4 $1)
@@ -1120,19 +1132,27 @@ fn why_id((* Bytes B))->Bytes:(.0 $0)
 fn why_of_kind([Bytes] (* Bytes B) I ModRec)->[Bytes]:
   (let ((k (if (!= (.4 (@why_node $3 (.0 $1))) 0) 2 (if (.1 $1) 0 1)))) (if (== k $2) (list_push $0 (.0 $1)) $0))
 
+; the first $1 of the functions $0
+fn why_first([Bytes] I)->[Bytes]:(if (>= $1 (list_len $0)) $0 (fold (range 0 $1) (list Bytes) @why_pick $0))
+fn why_pick([Bytes] I [Bytes])->[Bytes]:(list_push $0 (get_or $2 $1 (@empty_bytes)))
+
 ; One diagnostic for each function that fails on its own, with a count of the callers that wait for it. $1 lists every function that the gate did not prove
 ; and whether it was refuted, those with effects last and after the ones they call. All others are proven. Roots come before their callers.
-fn why_unproven_bf(Bytes [(* Bytes B)])->[Report]:
+; Only the first $2 functions are examined, or all if that is 0. Each comes after those it calls, so what is said about them is the same either way.
+; Returns also how many are left.
+fn why_unproven_bf(Bytes [(* Bytes B)] I)->(* [Report] I):
   (match (@decode_bf_module $0)
-    ((_) (list Report))
+    ((_) (tup (list Report) 0))
     ((m)
       (let ((ids (map_keys (.3 m)))
             (numbered (tup (.0 m) (.1 m) (.2 m) (@why_numbered (.3 m) ids 0) (.4 m) (fold ids (map_new Bytes Cert) @why_proven (.3 m)) (.6 m) (.7 m)))
             (refuted (fold $1 (map_new Bytes B) @why_refuted))
             (pure (@callees_first m (fold $1 (list Bytes) @why_of_kind 1 m)))
             (order (fold (fold $1 (list Bytes) @why_of_kind 2 m) (fold pure (fold $1 (list Bytes) @why_of_kind 0 m) @why_push) @why_push))
-            (blame (fold (@callees_first m order) (tup (map_new Bytes {Bytes B}) (map_new Bytes Reason)) @why_blame m numbered refuted)))
-        (fold order (list Report) @why_report m (fold order (list Bytes) @why_written m) refuted blame))))
+            (all (@callees_first m order)) (some (if (> $2 0) (@why_first all $2) all))
+            (blame (fold some (tup (map_new Bytes {Bytes B}) (map_new Bytes Reason)) @why_blame m numbered refuted)))
+        (tup (fold order (list Report) @why_report m (fold order (list Bytes) @why_written m) refuted blame (@why_calls m ids))
+             (- (list_len all) (list_len some))))))
 
 fn why_push([Bytes] Bytes)->[Bytes]:(list_push $0 $1)
 

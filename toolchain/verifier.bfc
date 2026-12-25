@@ -768,15 +768,16 @@ fn collect_scc_nodes([Bytes] I {Bytes NodeRec} [Bytes] [NodeRec])->(+ S [NodeRec
                 (err "E_NODE_HASH_MISMATCH: inconsistent scc_members")
                 (@collect_scc_nodes $0 (+ $1 1) $2 $3 (list_push $4 nd)))))))
 
-fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; $4: the members of the groups that have passed. All of them have the same list, so for each the check would do the same again.
+fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec} {Bytes B})->(+ S B) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok true)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or $3 nid (@default_node)))
           (scc (.5 nd)))
-      (if (== (list_len scc) 0)
+      (if (get_or $4 nid false) (@verify_hashes_loop $0 (+ $1 1) $2 $3 $4) (if (== (list_len scc) 0)
         (if (!= (@compute_standalone_node_id $2 nd) nid)
           (err "E_NODE_HASH_MISMATCH: standalone node hash mismatch")
-          (@verify_hashes_loop $0 (+ $1 1) $2 $3))
+          (@verify_hashes_loop $0 (+ $1 1) $2 $3 $4))
         (if (< (list_len scc) 2)
           (err "E_NODE_HASH_MISMATCH: singleton scc_members")
           ; Only the members are hashed, so a node outside its own list would keep any id.
@@ -785,11 +786,11 @@ fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ? (>= $1 0) 
             (let ((mbs (try (@collect_scc_nodes scc 0 $3 scc (list NodeRec)))))
               (if (!= (@compute_scc_node_ids $2 mbs) scc)
                 (err "E_NODE_HASH_MISMATCH: SCC digest mismatch")
-                (@verify_hashes_loop $0 (+ $1 1) $2 $3))))))))
+                (@verify_hashes_loop $0 (+ $1 1) $2 $3 (fold scc $4 @group_passed))))))))))
+fn group_passed({Bytes B} Bytes)->{Bytes B}:(map_put $0 $1 true)
 
 fn verify_module_hashes(ModRec)->(+ S B):
-  (let ((nids (map_keys (.3 $0))))
-    (@verify_hashes_loop nids 0 (.1 $0) (.3 $0)))
+  (@verify_hashes_loop (map_keys (.3 $0)) 0 (.1 $0) (.3 $0) (map_new Bytes B))
 
 fn prog_id_nodes([Bytes] I Bytes)->Bytes ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2

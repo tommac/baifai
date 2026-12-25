@@ -878,11 +878,14 @@ fn copy_fields(I Values I [S] I B Short)->Short ~ (clamp $0 0 10000000):
 
 fn shown_size(S B)->I:(str_len (if $1 (@json_reformat $0 true) $0))
 fn count_text({S S} S {S I})->{S S}:(map_put $0 $1 (i64_to_str (get_or $2 $1 0)))
+; what the reply at $1 says is omitted before anything is made short
+fn gone_before(Values I)->{S I}:
+  (let ((n (@j_int_or (.0 $0) (@j_obj_field (.0 $0) $1 "omitted") "unexamined" 0))) (if (== n 0) (map_new S I) (map_put (map_new S I) "unexamined" n)))
 
 ; Gives less and less room until the evidence of the reply at $1 fits. $3: how to see all of it, $4: bytes for one value, $5: bytes for all of them, where
 ; 10000 stands for any number, $6: what the rest of the reply takes, $7: the limit
 fn fit_reply(Values I B S I I I I)->S ~ (clamp (+ $4 $5) 0 20000):
-  (let ((r (@copy_fields 10000000 $0 $1 (map_keys (.5 (@j_at (.0 $0) $1))) 0 true (@no_fields (tup $2 $4 (if (== $5 10000) 4611686018427387904 $5) false (map_new S I)))))
+  (let ((r (@copy_fields 10000000 $0 $1 (map_keys (.5 (@j_at (.0 $0) $1))) 0 true (@no_fields (tup $2 $4 (if (== $5 10000) 4611686018427387904 $5) false (@gone_before $0 $1)))))
         (gone (.4 (.1 r))) (omitted (map_put (fold (map_keys gone) (map_new S S) @count_text gone) "see" (@json_quote $3)))
         (text (@object_text (map_put (.0 r) "omitted" (@object_text omitted)))))
     (if (| (<= (- (@shown_size text $2) $6) $7) (& (<= $4 40) (== $5 0))) text
@@ -914,19 +917,29 @@ fn keep_line(Lines I [S] I)->Lines:
 fn keep_lines([S] I I {S I})->Lines:(fold (range 0 (- (list_len $0) 1)) (tup $2 (map_new I S) $3) @keep_line $0 $1)
 fn add_line(S I {I S})->S:(@cat3 $0 (get_or $2 $1 "") "\n")
 fn lines_text({I S})->S:(fold (map_keys $0) "" @add_line $0)
-fn add_count(S S {S I})->S:(@cat5 $0 (if (== $0 "") "" ", ") (i64_to_str (get_or $2 $1 0)) " " $1)
+fn count_of(I S)->S:(@cat3 (i64_to_str $0) " " $1)
+fn add_count(S S {S I})->S:(@cat3 $0 (if (== $0 "") "" ", ") (@count_of (get_or $2 $1 0) $1))
+fn omitted_line(S)->S:(@cat3 "omitted: " $0 ", see --full\n")
+; what the last line of the text $0 says is omitted, or ""
+fn omitted_before([S])->S:
+  (let ((l (get_or $0 (- (list_len $0) 2) "")) (to (- (str_len l) 12)))
+    (if (if (@str_starts_with l "omitted: ") (@str_ends_with l " unexamined, see --full") false) (@s_slice l 9 to) ""))
 
 ; What the command $0 printed as text: $1, and $2 about what failed. `verify` prints its certificates in $1, and what is not proven comes before the proofs
 ; when there is no room for all.
 fn limited_text(S S S)->(* S S):
-  (let ((certs (if (== $0 "verify") (@str_split_char $1 10) (list S))) (errs (@str_split_char $2 10))
+  (let ((certs (if (== $0 "verify") (@str_split_char $1 10) (list S))) (every (@str_split_char $2 10)) (told (@omitted_before every))
+        (errs (if (== told "") every (list_push (@all_but_two every) "")))
         (e (@keep_lines errs 0 (@REPLY_LIMIT) (map_new S I)))
         (a (@keep_lines certs 1 (.0 e) (.2 e)))
         (b (@keep_lines certs 2 (.0 a) (.2 a)))
         (gone (.2 b)))
     (if (== (map_len gone) 0) (tup $1 $2)
       (tup (if (== $0 "verify") (@lines_text (fold (map_keys (.1 b)) (.1 a) @put_line (.1 b))) $1)
-           (@cat4 (@lines_text (.1 e)) "omitted: " (fold (map_keys gone) "" @add_count gone) ", see --full\n"))))
+           (str_concat (@lines_text (.1 e)) (@omitted_line (fold (map_keys gone) told @add_count gone))))))
+; without the last two lines, of which the very last is empty
+fn all_but_two([S])->[S]:(fold (range 0 (- (list_len $0) 2)) (list S) @pick_line $0)
+fn pick_line([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
 
 fn put_line({I S} I {I S})->{I S}:(map_put $0 $1 (get_or $2 $1 ""))
 
@@ -1010,11 +1023,13 @@ fn diag_lines_loop([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
     ((_) $3)
     ((d) (@diag_lines_loop $0 $1 (+ $2 1) (str_concat $3 (@diag_line $0 d)))))
 
-; the diagnostics of the report $0 as text, one on each line
+; the diagnostics of the report $0 as text, one on each line, and how many functions nobody examined
 fn diag_lines(S)->S:
   (match (@json_parse (str_to_bytes $0))
     ((_) (str_concat $0 "\n"))
-    ((p) (@diag_lines_loop (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 "")))
+    ((p)
+      (let ((more (@j_int_or (.0 p) (@j_obj_field (.0 p) (.1 p) "omitted") "unexamined" 0)))
+        (str_concat (@diag_lines_loop (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 "") (if (== more 0) "" (@omitted_line (@count_of more "unexamined")))))))
 
 ; the elements of the list in field $2 of $1, or none
 fn j_kids([JNode] I S)->[I]:
@@ -1617,7 +1632,7 @@ fn cmd_check([S] B B B)->CliOut eff(fs.read net):
             ((cj)
               (if (== strict false)
                 (@render_check_out cj $1 $2 $3)
-                (match (@guarded_gate bf (list S) guards)
+                (match (@guarded_gate bf (list S) guards (@has_flag $0 0 "--full"))
                       ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2 $3))
                       ((_) (@render_check_out cj $1 $2 $3)))))))))))
 
@@ -1795,7 +1810,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                               (guest_j (@build_guest_report_json comp_bf can_w raw_bf c_steps k_steps true false ""))
                                               (ver_res
                                                 (if strict
-                                                  (match (@guarded_gate raw_bf tactics guards)
+                                                  (match (@guarded_gate raw_bf tactics guards (@has_flag $0 0 "--full"))
                                                         ((ve) (err (+ S (* Bytes B S S)) ve))
                                                         ((vp) (ok (+ S (* Bytes B S S)) (tup (.0 vp) true (.1 vp) (.2 vp)))))
                                                   (if do_verify
@@ -1842,12 +1857,13 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
 
 fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
   (match (@verify_strict_total_bf $0 $1)
-    ((e) (err (@explained $0 e)))
+    ((e) (err (@explained $0 e true)))
     ((v) (ok v)))
 
-fn guarded_gate(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
+; $3: explain every function that has no proof
+fn guarded_gate(Bytes [S] [(* S S)] B)->(+ S (* Bytes S S)):
   (match (@verify_guarded_bf $0 $1 $2)
-    ((e) (err (@explained $0 e)))
+    ((e) (err (@explained $0 e $3)))
     ((v) (ok v)))
 
 ; A function without a proof: its id, whether an input refutes it, and its diagnostic in the report of the gate
@@ -1880,8 +1896,12 @@ fn add_other_diag([S] I [JNode])->[S]:(if (@is_about_fn (@j_str_or $2 $1 "code" 
 
 fn list_in([JNode] I S)->[I]:(let ((f (@j_obj_field $0 $1 $2))) (if (< f 0) (list I) (.4 (@j_at $0 f))))
 
-; Report $1 of a gate that refused module $0, with a reason for each function that has no proof. This only words the refusal: nothing here can undo it.
-fn explained(Bytes S)->S:
+; How many functions without a proof are explained if nobody asks for all. A reply shows about 15, and each costs the prover another look.
+fn EXPLAINED()->I:100
+
+; Report $1 of a gate that refused module $0, with a reason for each function that has no proof, or for the first ones if not $2. This only words the
+; refusal: nothing here can undo it.
+fn explained(Bytes S B)->S:
   (match (@json_parse (str_to_bytes $1))
     ((_) (@only_diagnostics $1))
     ((p)
@@ -1889,8 +1909,10 @@ fn explained(Bytes S)->S:
             (refuted (fold (@list_in (.0 p) (.1 p) "reports") (list Bytes) @add_refuted (.0 p)))
             (failed (fold (range 0 (list_len ds)) (list Failed) @add_failed (.0 p) ds refuted)))
         (if (== (list_len failed) 0) (@only_diagnostics $1)
-          (@cat3 "{\"success\":false,\"diagnostics\":["
-            (@join_strs (fold ds (fold (@why_unproven_bf $0 (map failed @failed_fn)) (list S) @add_reason (.0 p) failed) @add_other_diag (.0 p)) 0 "," "") "]}")))))
+          (let ((why (@why_unproven_bf $0 (map failed @failed_fn) (if $2 0 (@EXPLAINED)))))
+            (@cat4 "{\"success\":false,\"diagnostics\":["
+              (@join_strs (fold ds (fold (.0 why) (list S) @add_reason (.0 p) failed) @add_other_diag (.0 p)) 0 "," "")
+              (if (== (.1 why) 0) "]" (@cat3 "],\"omitted\":{\"unexamined\":" (i64_to_str (.1 why)) ",\"see\":\"--full\"}")) "}"))))))
 
 ; The permission functions of `--guard EFFECT=FN`, as (effect, function). A guard that says nothing must not pass for one that does.
 fn guards_loop([S] I [(* S S)])->(+ S [(* S S)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -4254,7 +4276,8 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
                   (ai_brief (| (get_or (.2 g) "--ai-brief" false) (@list_has_str_loop (.2 c) 0 "--ai-brief")))
                   (full (| (get_or (.2 g) "--full" false) (@list_has_str_loop (.2 c) 0 "--full")))
                   (cannot (@unavailable (.2 g)))
-                  (rest (@command_args name g)))
+                  ; An option before the command counts as one after it.
+                  (rest (@command_args name (if (@list_has_str_loop (.2 c) 0 "--full") (tup (list_push (.0 g) "--full") (.1 g) (.2 g)) g))))
               (if (!= bad "") (@usage_error bad name)
                 (if (match (fs_read "@env:BAIFAI_MAX_MEMORY") ((_) false) ((size) (! (@is_memory_size size))))
                   (@finish_err (@mk_diag_json "E_CLI" "BAIFAI_MAX_MEMORY must be a whole number of MiB") "E_CLI" json_out pretty ai_brief)
