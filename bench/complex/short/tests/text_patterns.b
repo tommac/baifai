@@ -1,4 +1,6 @@
 !b text_patterns
+# a pattern that the compiler doesn't know
+half(p) = p + p[:0]
 ? re.fullmatch(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
 ? re.match(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
 ? re.search(r"(Assets|Income)(:[A-Za-z0-9]+)*" "Assets") == ["Assets" "Assets" ""]
@@ -100,9 +102,13 @@ ok(s) = re.fullmatch(P s) != none
 ? map(["a1" "1a"] ok) == [true false]
 ? keep(["a1" "1a"] re.fullmatch(P it)) == ["a1"]
 ? re.fullmatch(r"(a*)*b" "a" * 3000) == none
-? re.fullmatch("(a" "a") fails "a bracket is open"
-? re.search(r"a{3,2}" "a") fails "ends before it begins"
-? re.search(r"*a" "a") fails "nothing to repeat"
-? re.search(r"(?=a)" "a") fails "are only (?:"
+? re.fullmatch(half("(a") "a") fails "a bracket is open"
+? re.search(half(r"a{3,2}") "a") fails "ends before it begins"
+? re.search(half(r"*a") "a") fails "nothing to repeat"
+? re.search(half(r"(?=ab)") "a") fails "one character or class"
+? re.search(half(r"(?>a)") "a") fails "are only (?:"
 ? r"\d{2}\"" == "\\d{{2}}\\\""
 ? len(re.findall(r"\w+" "ab cd " * 500)) == 1000
+? [(m[0] m[1] m[2]) for m in re.finditer(r"([1-9]?)([UDLR])" "3UD12L")] == [("3U" "3" "U") ("D" "" "D") ("2L" "2" "L")]
+? [m[0] for m in re.finditer(r"a*" "baac")] == ["" "aa" "" ""]
+? len(re.finditer(r"x" "abc")) == 0

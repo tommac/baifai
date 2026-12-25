@@ -113,7 +113,7 @@ It is built around how models write:
 - **Strict where a guess could lose data.** A `;` after a field value, a missing comma, an unclosed bracket or two branches in one request are refused, never stored as text. So is anything but a comma, `{`, `[` or `(` that touches a name in quotes, as in `put 'task/1'=5`, and a value that begins with a comma. So is a version check in the wrong place: `set task/1 status=done@3`, `put task/1 @3 status=done` and `del task/1 @3` change nothing and answer that it goes after the name, `task/1@3`. Unquoted text that ends in `@` and a number is refused for the same reason; `pkg='react@18'` stores it. An earlier version stored such a check as text, or ignored it.
 - **An error says what would have been right**, and a failed version guard already contains the current value, so the retry needs no extra read.
 - **Nothing is cut silently.** A list that stops early ends with how to continue.
-- `sum` is exact to 18 digits or says `"over 18 digits"`. `avg` is rounded to six more decimals than its input.
+- **Numbers are exact where they fit, and floats where they don't.** The values of a field, or of one calculation over all rows, are exact numbers as long as each of them fits in 18 digits with up to 9 decimals. Money, counts and percentages stay exact. Otherwise all of them are decimal floats: 17 digits and a power of ten, from 10^-38 to 10^38. 0.1 + 0.2 is 0.3 either way, and a sum does not depend on the order of the rows. `/` and `avg` show 6 decimals, more for small results, and go on with all 17 digits: `1/3*3` is 1. A result that is too large says `"too many digits"`.
 
 ### JSON form
 
@@ -140,7 +140,7 @@ A commit is appended to a log and flushed. Writers take turns through a file loc
 
 When the log reaches 256 KB it is merged into sorted files and a new log starts. Sorted files never change once they are named, and a process that was asleep notices that its log was replaced before it writes.
 
-The file `v1` beside the data holds what was worked out before: columns of fields, parsed lists and the word index. It makes the first question of a new process fast. It can be deleted at any time; the next processes build it again. `check` compares it with the data.
+Files beside the data hold what was worked out before, so that the first question of a new process is fast: `v1` columns of fields and parsed lists, `v2` the word index, which is read only when a search needs it. Documents changed since then are caught up with when a question uses their columns, and once enough has changed, a write brings the files up to date. `v0` and `v3`, 16 bytes each, count how much processes had to work out or read again because the files did not have it yet; that decides when they are written again. All can be deleted at any time; the next processes build them again. `check` compares them with the data. Files that an earlier version left are replaced.
 
 **Stores from before 24 December 2026 are not read.** That version kept one file per commit. This one says so and changes nothing. To move the current values, use the old program: `scan` each collection and send the rows back as `put NAME {json}`. History does not move.
 
@@ -158,15 +158,17 @@ The backend writes programs for macOS on ARM64 and nothing else. The C it replac
 - **A reply to a write means it is on the drive.** That includes flushing the drive's own cache. Every point where a process can die or a disk call can fail is tested. A real power cut is not.
 - `BAIFAI_FS_FLUSH=os` makes a write about a hundred times faster, 30 to 45 µs instead of 4 to 5 ms. Commits then survive a crash of the process, but a power cut can lose the latest ones.
 - Every file has a checksum. Log and manifest checksums are verified when read. Data files are verified by `check` and before each merge, **not on each read**.
-- **A process that asks about all documents keeps them in memory.** Opening a store takes 2 MB. After a question over all of 20,000 documents, 7 MB on disk, a process used 141 MB; with 100,000 documents, 34 MB on disk, 128 MB. Loading took up to 141 and 231 MB.
-- Merging is done in small steps. The longest commit was 14 ms while loading 100,000 documents, and 40 ms while loading 20,000 with the drive flushed each time.
+- **A process that asks about all documents keeps them in memory.** Opening a store takes 2 MB. After questions over all of 20,000 documents, 7 MB on disk, a process used 36 MB; with 100,000 documents, 34 MB on disk, 136 MB. Loading took up to 204 and 349 MB. SQLite needs far less: 3 to 4 MB for questions about hierarchies of 22,000 parts, where Dripstone took 10 to 38.
+- **A question that explodes ends the process.** One that works out many millions of combinations can run out of memory. The process then stops with `E_HEAP_LIMIT` instead of a reply, and a server has to be started again; stored data stays intact. A BAIFAI program cannot catch this limit yet; [feedback.json](feedback.json) proposes the change.
+- Merging is done in small steps. The longest commit was 151 ms while loading 100,000 documents and 5 ms while loading 20,000, on a machine busy with other work. A write by a process of its own now and then also brings `v1` up to date: one of 400 changes did, with nine times the work of the others.
+- Beside floats, a number of 18 digits is rounded to 17. A stored number that is longer than that can be read, compared with a constant, sorted and summed, but a calculation or a join with its field is refused with `LIMIT`. Keep IDs of 18 digits and more as text. A result past 10^38 matches no comparison.
 - If BAIFAI traps, the process exits and the client must restart it. On a full disk it may also exit without replying. In both cases stored data stays intact. Send an `id` so that a retry cannot write twice.
 - Limits: names 512 bytes, requests 32 MB and 100,000 ops, JSON depth 64, branches 16 deep, vectors 4,096 numbers.
 - There are no indexes to declare. A question over a collection reads the columns it needs, in memory. `near` reads every candidate. A value over about 1 KB is cut in a `scan` row; read it with `get`.
 - No network listener, user accounts or encryption. File permissions are the only access control.
 - Runs only on macOS on Apple silicon.
-- The backend is new. It is tested against BAIFAI's virtual machine, not proved correct. 60 functions have a second, hand-tuned version in [native_rt.bfc](../toolchain/native_rt.bfc). It is used only while the function it stands for is unchanged, and both are compared on random input.
-- `baifai verify` does not certify the whole program. Of 1,346 functions it proves 54, finds no fault in 398 and reports 894 counterexamples: 689 overflows and 205 recursions that do not shrink, at argument values the program is not meant to pass. None of the tests triggered one.
+- The backend is new. It is tested against BAIFAI's virtual machine, not proved correct. 98 functions have a second, hand-tuned version in [native_rt.bfc](../toolchain/native_rt.bfc). It is used only while the function it stands for is unchanged, and both are compared on random input.
+- `baifai verify` does not certify the whole program. It was last run on the version of 24 December, not on this one, which has 1,824 functions. Of 1,629 functions then it proved 63, found no fault in 478 and reported 1,088 counterexamples: 813 overflows, 273 recursions that do not shrink and 2 divisions by zero, at argument values the program is not meant to pass. None of the tests triggered one.
 - At an earlier version (`at N`) the remarks under a reply can be worded differently. The rows are the same.
 
 ## Tests
@@ -180,22 +182,34 @@ make dripstone-check
 | crash | kills the process before and after every disk step, and makes every step fail: 735 faults |
 | model | random writes, guards, branches, trims and reads of the past, checked against a model |
 | procs, stale | processes race on one counter; an open process follows 12 log replacements |
-| order | every step of a writer that replaces the log, with a second writer run or killed at each of its own steps in between: 2,229 orders, none left to timing |
+| wait | the same with a client that waits for each reply before it sends the next request: 729 faults |
+| order | every step of a writer that replaces the log, with a second writer run or killed at each of its own steps in between: 2,254 orders, none left to timing |
 | damage | flips one bit anywhere: it must be reported or harmless |
-| lang | 72 programs in the language against exact replies, 37 of them refusals |
+| lang | 74 programs in the language against exact replies, 37 of them refusals |
 | quotes | 400 texts full of quotes at each of 17 places that take a text or a name, written as they are and in JSON: both must mean the same |
 | query | random filters, totals, orders and groups, checked against a model |
 | joins | 222 statements with joins, recursion and ranking, compared with SQLite's answers to the same questions |
 | ways | the same question by two ways: from stored columns and from the documents, now, at an earlier version, after undone commits and page by page |
+| routes | 160 questions about 200 things at once, where the database starts from what can matter and works back, and about 37 at a time, where it looks at every pair |
+| pairs | 240 joins on two or three fields, each side with no, one or several values, against looking at every pair |
+| nums | 32 rounds of whole numbers written with random powers of ten: sums, products, differences, comparisons and largest values, scaled back, must be exactly those of the whole numbers |
+| waits | 120 fields with arguments that need themselves in the rows before, chains through 600 things and wide numbers with gaps, against looking at each; chains through 3,000 things, all at once and 100 at a time |
+| carry | a process that replaces the log while another commits 70 documents, at each of 42 steps: the new log must have them |
 | ranks | 320 questions about what comes before a row, each by the short and the long way |
 | keys | keys that would be ignored are refused; a store of the earlier version is left alone |
 | lfuzz, fuzz, proto | damaged programs and requests; every op, MCP and errors against exact replies |
 
-All 46 cases pass. They take a few minutes on a busy machine, most of it in `order`. Faults were planted to test the tests. In earlier versions there were 21 in the language and nine in the storage code, and cases were added until all were caught. In this one there were seven in the stored columns and one in the ranking rule, and all eight were caught. So were seven in how a quote ends and six in what may follow a name in quotes. `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
+All 68 cases pass. They take two to three minutes on a busy machine, most of it in `order`. Faults were planted to test the tests. In earlier versions there were 21 in the language and nine in the storage code, and cases were added until all were caught. Seven in the stored columns, one in the ranking rule, seven in how a quote ends and six in what may follow a name in quotes were caught too. `waits` was written for two faults found in this version, and shows both, and two planted in how long chains are followed; its first form missed those two, because its chains were too short for the faster way. In the code that picks the way to answer a question, most planted changes go unnoticed, because they only make it pick another way: of 30, 26 passed the tests, and those 26 gave the same answers as the real build to 5,900 random questions. **So the tests do not show when a question becomes slower.** `make files-check` tests the file-write effect by itself, including 10,000 names raced by two processes.
 
-`make backend-check` tests the backend and runtime ([native.bfc](../tests/native.bfc)): the answers must match the virtual machine's, 27 programs must stop with the right error, and values must survive repeated memory collection. The hand-tuned routines must agree with the plain ones in 8,000 random cases, and every one of them must still be in use. Of 14 bugs planted there it catches 12. The other two only waste memory. Outside this repository, 570 random programs were run on the virtual machine and as machine code, normally and while collecting memory after every kilobyte. One differed: slicing a text in the middle of a character. The C runtime had the same fault. It is fixed, and that program now agrees.
+`make backend-check` tests the backend and runtime ([native.bfc](../tests/native.bfc)): the answers must match the virtual machine's, 27 programs must stop with the right error, and values must survive repeated memory collection. The hand-tuned routines must agree with the plain ones in 8,000 random cases, and every one of them must still be in use. Of 14 bugs planted there it catches 12. The other two only waste memory. Outside this repository, the tests of 873 programs of the [code library](https://github.com/tommac/baifai-library) hold as machine code, with the hand-tuned routines and without. 570 random programs were run on the virtual machine and as machine code, normally and while collecting memory after every kilobyte. One differed: slicing a text in the middle of a character. The C runtime had the same fault. It is fixed, and that program now agrees.
 
-Outside this repository, random questions were compared with SQLite 3.55.0's answers on the final builds: 8,000 with nested joins and 2,400 about ranking, with no difference. SQLite could not parse some of the deepest ones; those are left out. While this version was built the same comparison found real faults, among them sort keys that were ignored, rows repeated between pages and totals taken over the wrong group. All are fixed. An older comparison, of the basic statements, ran 52,043 against an independent model.
+Outside this repository, random questions were compared with SQLite's answers on the final build, or with a plain model where SQL cannot say it: 3,000 with nested joins, 4,800 about ranking, 12,000 with fields that need themselves and 24,000 with such fields that also take arguments, with no difference. SQLite could not parse some of the deepest ones; those are left out. The same comparisons found real faults while the database was built. The last ones, both in fields with arguments that need themselves in earlier rows, as in `let f(t)=max(n/[i<^.i f(3)<=9].c) or 0`: with 20 rows or more, a row could keep a value read before it was final. Eleven questions in 3,600 of that kind showed the first fault and one the second. The version of 24 December also gave wrong totals, without a word, when a scan was named `as a` and a path like `<line/a` in a `let` met a field `a`. All are fixed.
+
+**With several writers at once, the version of 24 December, which is in the source of releases 2.0.0 and 2.0.1, can lose writes it has confirmed.** A merge of the log carries over the commits that arrive meanwhile. From about 16 of them on, the map that holds them is a tree, and a routine of the runtime read it as a flat list. This version reads both forms. Eight writers now made 766,302 changes in 45 seconds, and none was missing afterwards. `carry` in the tests shows the fault.
+
+Numbers have a comparison of their own, with exact decimal arithmetic as the judge: whole numbers, decimals, floats of 17 digits and powers of ten from 10^-25 to 10^26 in one collection. 13,200 questions gave no wrong answer. It found that `sum` and `avg` left out every number of more than 18 digits without a word, and that a product beside a very large one lost its decimals. Both faults were in every version before this one, and both are fixed. In 1.4% of the questions a field had a number of more than 17 digits beside floats, and the calculation was refused.
+
+An older comparison, of the basic statements, ran 52,043 against an independent model.
 
 ### Agents writing it from the manual
 
@@ -245,53 +259,53 @@ The models come from one family and the data held only 12 tickets. Dripstone had
 
 ## Speed
 
-Against SQLite 3.55.0, the newest release on 24 December 2026, on an Apple M4 Pro that was busy with other work. SQLite is built with `-O3 -mcpu=native` and without locking between threads, and runs in WAL mode with `synchronous=full`, a 256 MB cache and memory mapping. "Times" above 1 means Dripstone is faster. Processor time is counted in cycles, which other work disturbs less.
+Measured on 25 December 2026 against SQLite 3.53.2 on an Apple M4 Pro that was busy with other work. The version before this one was measured against 3.55.0, the newest. SQLite has the indexes that fit the questions and its statistics (`ANALYZE`); Dripstone was told nothing. "Times" above 1 means Dripstone is faster.
 
-**Joins,** 20,000 orders, 40,000 lines and seven smaller collections. SQLite has nine indexes and statistics; Dripstone was told nothing. Each question is asked again in a process that is already warm. SQLite runs inside the measuring program with its statements prepared once, its best case. Dripstone reads a request from a pipe, parses it and writes the reply.
+**Questions over related documents:** the 36 of the last three exams, as the agents wrote them, on the exam's data and on ten times as much. In a running process both are servers on a pipe and are asked the same question again and again; in a new process, starting and opening the database count too.
 
-| Question | Dripstone, 1,000 cycles | SQLite, 1,000 cycles | Times |
-|---|---:|---:|---:|
-| One order and its customer | 7.1 | 5.0 | **0.70** |
-| One customer, order totals | 8.8 | 13.3 | 1.51 |
-| Filter by a joined field, top 10 | 1,219 | 3,470 | 2.85 |
-| Group by a joined field | 2,349 | 20,586 | 8.76 |
-| Four collections, sum by category | 3,402 | 16,895 | 4.97 |
-| Without any match | 2,007 | 5,325 | 2.65 |
-| Above the average of its own group | 593 | 1,605 | 2.70 |
-| Everyone below each person | 2,015 | 10,138 | 5.03 |
-| Everyone below one person | 71 | 140 | 1.97 |
-| Rolled-up costs of all parts | 1,423 | 6,789 | 4.77 |
-| Everything reachable from one node | 425 | 3,424 | 8.07 |
-| Distinct values through three joins | 6,095 | 57,234 | 9.39 |
-| **Geometric mean** | | | **3.50** |
+| 36 questions | Faster in | Geometric mean | Least | Most | All together |
+|---|---:|---:|---:|---:|---:|
+| Running process, exam data, cycles | 33 | 3.26 | **0.75** | 46 | 3.38 |
+| Running process, ten times the data, cycles | 36 | 7.66 | 1.34 | 566 | 5.20 |
+| New process, exam data, cycles | 35 | 1.85 | **0.92** | 9 | 1.52 |
+| New process, exam data, time | 35 | 1.44 | **0.94** | 4 | |
+| New process, ten times the data, cycles | 36 | 5.40 | 1.11 | 238 | 4.08 |
+| New process, ten times the data, time | 36 | 4.27 | 1.04 | 148 | |
 
-If SQLite has to parse its statement each time, the mean is 4.03, and behind the same kind of pipe 4.17; the first row is then 1.68 and 2.01.
+**Three questions are still slower than in SQLite, all on the small data in a running process:** 0.75, 0.88 and 0.94 times its speed, a difference of at most 2 million cycles, about half a millisecond. The slowest settles debts in 14 steps that each depend on the one before, for one to 14 rows at a time, and Dripstone's work for each step costs more than the rows do.
 
-**One collection,** 20,000 documents of about 25 words, both databases as servers on a pipe, SQLite with a full-text index. Median time of one request:
+Following chains to any depth in hierarchies of 22,000 parts takes 15 million cycles upwards (SQLite 28), 13 downwards (18) and 39 for the depth of every part (62), each in a new process.
 
-| | Dripstone | SQLite | Times | Times, in cycles |
+**One collection,** 20,000 documents of about 25 words, both as servers on a pipe, SQLite in WAL mode with `synchronous=full`, a 256 MB cache, memory mapping and a full-text index. Median time of a request, middle of five runs:
+
+| | Dripstone | SQLite | Times | Lowest and highest run |
 |---|---:|---:|---:|---:|
-| Load, a document | 2.0 µs | 4.5 µs | 2.25 | 2.08 |
-| One new document, safe against a crash | 31 µs | 90 µs | 2.89 | 4.48 |
-| One new document, safe against a power cut | 4.8 ms | 5.0 ms | 1.05 | 2.55 |
-| Change one field, safe against a crash | 29 µs | 31 µs | 1.06 | **0.86** |
-| Change one field, safe against a power cut | 4.1 ms | 4.0 ms | **0.99** | **0.87** |
-| One `get` | 9.0 µs | 11.3 µs | 1.24 | 1.62 |
-| `scan`, 50 rows | 22 µs | 24 µs | 1.11 | 1.22 |
-| Filter all documents | 31 µs | 318 µs | 10.3 | 0.99 |
-| Filter and sort, top 10 | 107 µs | 560 µs | 5.21 | 1.29 |
-| Count in groups | 280 µs | 2,395 µs | 8.55 | 8.99 |
-| Sum in 500 groups | 189 µs | 1,039 µs | 5.49 | 2.40 |
-| `find`, one word | 38 µs | 88 µs | 2.33 | **0.28** |
-| `find`, three words | 64 µs | 233 µs | 3.66 | 3.47 |
+| Load, a document | 2.2 µs | 6.5 µs | 2.95 | 2.65 to 3.48 |
+| One new document, safe against a crash | 51 µs | 170 µs | 3.25 | 2.79 to 3.45 |
+| One new document, safe against a power cut | 4.0 ms | 4.0 ms | 1.00 | 0.99 to 1.39 |
+| Change one field, safe against a crash | 49 µs | 51 µs | 1.04 | 1.02 to 1.16 |
+| Change one field, safe against a power cut | 4.0 ms | 4.0 ms | 1.01 | 1.00 to 1.08 |
+| One `get` | 17 µs | 27 µs | 1.48 | 1.17 to 1.60 |
+| `scan`, 50 rows | 32 µs | 45 µs | 1.41 | 1.22 to 1.46 |
+| Filter all documents | 45 µs | 438 µs | 9.00 | 7.76 to 10.80 |
+| Filter and sort, top 10 | 109 µs | 732 µs | 6.46 | 6.04 to 7.59 |
+| Count in groups | 326 µs | 3,563 µs | 11.02 | 10.46 to 11.20 |
+| Sum in 500 groups | 143 µs | 1,564 µs | 11.02 | 10.06 to 12.67 |
+| `find`, one word | 47 µs | 135 µs | 2.94 | 2.49 to 3.04 |
+| `find`, three words | 71 µs | 356 µs | 5.10 | 4.59 to 5.45 |
+| First `find` after loading | 70 ms | 0.3 ms | **0.004** | |
 | Disk | 15 MB | 11 MB | **0.73** | |
 
-Both run on one thread. The time is that of a typical request, the median. The cycles are the average of all requests of a kind, and the first one after loading also builds the columns or the word index, once: that is why the averages for filtering and for `find` with one word look so much worse than their times. Counted without that first request, one word takes 346,000 cycles against 532,000 for SQLite, and filtering all documents 210,000 against 4,907,000. A new document is four statements for SQLite, each a round trip.
+The first `find` after loading builds the word index, once; SQLite builds its own while loading. Loading and the first `find` together take 114 ms, against 130. Of the time of one change, 60% is the system call that hands the data to the drive, which both make. Where the drive itself is waited for, nothing else counts. Sent back to back, without waiting for each reply, one change takes 40 µs against 48.
 
-**A new process for every question** is a different matter, because starting costs both about 7 million cycles or more.
+**A new process for every request,** over the same 20,000 documents, after 10 to 1,000 single changes, each by a process of its own:
 
-- Over 20,000 documents, both took 7 to 14 ms for a question. Dripstone used 1.1 to 2.2 times fewer cycles in one run. In another, `find` took 0.86 times as many as SQLite's, so SQLite was ahead there.
-- The 36 questions of the last three exams, as the agents wrote them: on the exam's data Dripstone was faster in 25 of 36, 1.17 times in the geometric mean. On ten times the data it was faster in 24 of 36, 2.59 times in the mean. **In the other 12 it was up to 6 times slower**, and over all 36 together the two are about equal (0.96).
-- **When many small writes alternate with questions from new processes, SQLite wins:** with 5 new documents between questions 11.7 against 10.9 million cycles, with 400 of them 78 against 11.
+| Million cycles | Dripstone | SQLite | Times |
+|---|---:|---:|---:|
+| Change one document | 5.6 to 6.3 | 8.3 to 9.3 | 1.42 to 1.48 |
+| Filter and sort | 7.9 to 10.1 | 20.9 to 26.6 | 2.2 to 3.3 |
+| Sum | 7.6 to 10.2 | 15.1 to 17.9 | 1.8 to 2.0 |
+| `find` | 7.8 to 10.5 | 10.0 to 13.5 | 1.3 |
+| `get` | 5.9 to 6.9 | 7.5 to 9.9 | 1.3 to 1.4 |
 
-The first version of Dripstone was slower than SQLite at everything measured. It is now faster at most things, not at all of them.
+The version before was slower than SQLite in five of the 36 questions on ten times the data, and in new processes after many small writes, `find` most of all. Neither is so any more.

@@ -45,7 +45,7 @@ evaluate(tree env)
     Two kind a b
       x = evaluate(a env)
       y = evaluate(b env)
-      {"and" x and y "or" x or y "implies" not x or y "equiv" x == y}[kind]
+      {"and": x and y "or": x or y "implies": not x or y "equiv": x == y}[kind]
 
 truth_table(tree)
   names = variables(tree)

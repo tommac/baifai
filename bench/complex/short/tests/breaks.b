@@ -78,8 +78,8 @@ early(xs)
 ? walk("a(b c)d) e") == (["a" "." "." "bb" "." "cc" "." "d" "."] 0)
 ? pairs2(9) == [(1 0) (2 1) (3 0) (3 2)]
 ? label([1 5 2 9 1]) == ["one" "two"]
-? find2({1 2 2 5 5 6} 1) == "end 5"
-? find2({1 2 2 50} 1) == "big"
+? find2({1: 2 2: 5 5: 6} 1) == "end 5"
+? find2({1: 2 2: 50} 1) == "big"
 ? tries(10) == 3
 ? total([1 0 2 -1 50]) == 103
 ? map([[1 7 8] [8 7] []] early) == ["seven" "none" "none"]

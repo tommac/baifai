@@ -14,7 +14,7 @@ cost(path quick) = sum(path minutes) if quick else len(path)
 
 routes(rides origin quick)
   index = departures(rides)
-  best = {origin []}
+  best = {origin: []}
   todo = [origin]
   while todo
     stop = pop(todo 0)

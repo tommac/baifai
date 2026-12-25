@@ -76,7 +76,9 @@ What the assembler shows and what it does not:
 
 ## The program that starts a build
 
-`make zero CLI_SEED=PROGRAM` needs one `baifai` to start with, and builds the command twice. The second pass is built by the first, and both must be the same bytes, so the result does not depend on the seed, only on the sources: a seed made by the BAIFAI command and the Rust command give the same program. A new machine can start from any earlier `baifai` whose digest is known.
+`make zero CLI_SEED=PROGRAM` needs one `baifai` to start with, and builds the command twice. The second pass is built by the first, and both must be the same bytes. The BAIFAI command and the Rust command as seeds give the same program. That rules out a fault in only one of them, not a seed changed so as to change what it builds, so a new machine has to start from a `baifai` whose digest is known.
+
+The backend, `CLI_BACKEND`, is a second program to start with. `make target/dripstone/native` makes it from `toolchain/native.bfc` alone, by running the backend on the interpreter on itself. The Rust command does that in 8 seconds. The BAIFAI command holds more than 3 GB there, where it was stopped, so without Rust the start is both programs, `baifai` and `native`. The backend then writes itself again to the same bytes.
 
 ## Tested revision
 

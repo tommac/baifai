@@ -9,7 +9,7 @@ make_maze(width height)
   steps = 0
   while stack
     at = stack[-1]
-    choices = keep(map(SIDES (at + it at + it + it)) 0 < .1.0 < height and 0 < .1.1 < width and .1 not in open)
+    choices = keep(map(SIDES ((at.0 + .0 at.1 + .1) (at.0 + .0 * 2 at.1 + .1 * 2))) 0 < .1.0 < height and 0 < .1.1 < width and .1 not in open)
     if choices
       door room = choices[(steps + at.0 + at.1) % len(choices)]
       open += door
@@ -21,7 +21,7 @@ make_maze(width height)
 
 entrances(maze) = ((1 0) (len(maze) - 2 len(maze[0]) - 1))
 is_open(maze p) = 0 <= p.0 < len(maze) and 0 <= p.1 < len(maze[0]) and maze[p.0][p.1] != "#"
-adjacent_open(maze p) = keep(map(SIDES it + p) is_open(maze it))
+adjacent_open(maze p) = keep(map(SIDES (p.0 + .0 p.1 + .1)) is_open(maze it))
 
 solve_maze(maze)
   start finish = entrances(maze)
@@ -38,21 +38,21 @@ solve_maze(maze)
 
 render_solution(maze)
   route = solve_maze(maze)
-  for r line in maze
+  for r line in enumerate(maze)
     say join(map(0..<len(line) c: "*" if (r c) in route else line[c]))
 
 dead_ends(maze)
-  for r line in maze
+  for r line in enumerate(maze)
     for c x in line
       if x == " " and len(adjacent_open(maze (r c))) == 1: emit (r c)
 
 maze_stats(maze)
-  {"width" len(maze[0])
-   "height" len(maze)
-   "open_cells" sum(maze count(it it == " "))
-   "chambers" sum(maze[1::2] count(it[1::2] it == " "))
-   "dead_ends" len(dead_ends(maze))
-   "solution_steps" len(solve_maze(maze)) - 1}
+  {"width": len(maze[0])
+   "height": len(maze)
+   "open_cells": sum(maze count(it it == " "))
+   "chambers": sum(maze[1::2] count(it[1::2] it == " "))
+   "dead_ends": len(dead_ends(maze))
+   "solution_steps": len(solve_maze(maze)) - 1}
 
 crop_maze(maze top left bottom right)
   need 0 <= top < bottom <= len(maze) "invalid vertical crop"
