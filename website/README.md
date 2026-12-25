@@ -23,14 +23,14 @@ The original logo and stack diagram are in [assets](assets/). DM Sans is served 
 
 ## The language guide
 
-[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. Its sections are also in the catalog that the MCP server searches. Unlike the other references it isn't pinned to a report: [build.py](build.py) takes the committed text at `HEAD`.
+[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. [docs/SHORT.md](../docs/SHORT.md), the page on the experimental short form, is built the same way as `/docs/short/` and `docs/short.txt`. The guide's sections are also in the catalog that the MCP server searches. Unlike the other references it isn't pinned to a report: [build.py](build.py) takes the committed text at `HEAD`.
 
 When the guide changes on `main`, publish it the same day:
 
 1. `make guide` in a built checkout, then commit.
 2. Build and check the site as described above.
-3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search.json` and whatever else differs, then commit on the server. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
-4. `make guide-live` compares the site with the committed guide. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
+3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search-guide.json` and whatever else differs, then commit on the server. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
+4. `make guide-live` compares the site with the committed guide and checks that the site's search knows it. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
 
 The MCP texts are compiled into the machine's image, so `/mcp` has the new guide after the next image. The live check warns until then.
 

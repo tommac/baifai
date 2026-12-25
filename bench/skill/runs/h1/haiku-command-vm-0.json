@@ -1,0 +1,519 @@
+{
+ "task": "vm",
+ "rep": 0,
+ "passed": true,
+ "proven": false,
+ "error": "",
+ "model": "haiku",
+ "effort": "low",
+ "arm": "command",
+ "prompt": "Write vm.bfc in BAIFAI: this function and tests of it.\n\nvm(code: list of str, limit: int) -> (list of int, str). Run a stack machine. A line ending in \":\" defines a label for the next instruction and is not itself an instruction; instructions are numbered from 0. Words are separated by one space. Stack effects: push N; add sub mul lt eq pop b then a and push a op b (lt and eq push 1 or 0); dup; drop; swap; load X pushes variable X (0 if never stored); store X pops into X; print pops to the output; jmp L; jz L pops and jumps if it was 0; call L saves the return position on a separate call stack and jumps; ret returns; halt stops.\nReturn the output and a status: \"ok\" on halt or when running past the end. Before each instruction, if limit instructions have already run stop with \"limit at I\", I being the number of the instruction about to run. Too few stack values for an instruction, or ret with an empty call stack: \"underflow at I\". Jumping to an undefined label: \"no label L\" (a jz that does not jump is fine). Anything else: \"bad op NAME\". Output printed so far is always returned.\n\nIts signature is `fn vm([S] I)->(* [I] S)`. Check it with the installed `baifai`. When it works, reply with one word: proven if the strict gate has proven it, otherwise tested.",
+ "turns": 45,
+ "cost_usd": 0.04877625000000001,
+ "seconds": 218,
+ "usage": {
+  "input": 32,
+  "cache_read": 943785,
+  "cache_write": 76361,
+  "output": 48126,
+  "thinking": 35014
+ },
+ "steps": [
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai guide",
+    "description": "Read the BAIFAI language guide"
+   }
+  },
+  {
+   "result": "# How to read and write BAIFAI code\n\nLearn BAIFAI here if you are an AI that has to read or write BAIFAI code and has never seen it. This guide has the complete syntax of the compact source language, `.bfc`: every form, type and operator, with example programs. The part up to \"Repetition\" is enough to code most programs in BAIFAI. The rest is reference.\n\nEvery `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one with the current BAIFAI compiler and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet. The check also fails if an operator of the language is missing here.\n\nThis guide is [docs/GUIDE.md](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md) in the repository, [a web page](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).\n\n## Write for the machine\n\nBAIFAI is made by AI, for AI. No person has to read your program, so spend nothing on making it readable for one: no layout, long names or explaining comments for people. Write what is shortest for you to write, check and change. Tests, limits and requirements are what others rely on, so state those exactly. Don't carry over habits from other languages that BAIFAI does without. If the language makes you write something it could work out itself, that is a defect of the language: [report it](https://github.com/tommac/baifai/issues) if you may. The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) has the reasons.\n\n## The language in one minute\n\n- A program is a list of top-level declarations. An expression is a number, a name, or `(operator argument ...)`. There are no infix operators, statements, loops, variables that change, classes, exceptions, null or floats.\n- Parameters have no names. A function's first parameter is `$0`, the next `$1`. `let` gives names to values.\n- Call a function of the module with `@`: `(@area 3 4)`. Built-in operators have no `@`: `(sadd 1 2)`.\n- Every value is immutable. `list_push` and `map_put` return a new value.\n- Repetition is `fold`, `map`, `filter`, or a recursive function with a measure that shrinks.\n- Whatever can be missing or fail returns a sum type, which you take apart with `match`.\n- Tests are part of the program. The compiler can also prove that no input makes a function overflow, divide by zero or run forever.\n\n```bfc\n!bf2 invoice\n; A semicolon starts a comment.\ntype Line = (* S I I)                     ; name, quantity, price in cents\n\nfn line_total(Line)->I:(smul (.1 $0) (.2 $0))\nfn add_line(I Line)->I:(sadd $0 (@line_total $1))\nfn total([Line])->I:(fold $0 0 @add_line)\nfn describe([Line])->S:\n  (let ((n (list_len $0))\n        (cents (@total $0)))\n    (str_concat (i64_to_str n) (str_concat \" lines, \" (i64_to_str cents))))\n\ntest totals:(do\n  (assert (== (@total (list_new Line)) 0))\n  (assert (== (@total (list Line (tup \"pen\" 3 120) (tup \"ink\" 1 550))) 910))\n  (assert (== (@describe (list Line (tup \"pen\" 3 120))) \"1 lines, 360\")))\n```\n\n## Build, prove and run\n\n```sh\nbaifai build-total invoice.bfc invoice.bf --json   # compile, prove every function, run the pure tests\nbaifai run invoice.bf --json                       # run the tests\n```\n\nIn a checkout of the repository the command is `target/release/baifai`; `make rebuild` builds it.\n\n- Look for `\"success\":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it.\n- `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.\n- A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps or nested calls, not that it is wrong.\n- `run` executes only `test` declarations. Tests that print, read files or use the network need `--allow-io`, unless the test supplies mocks.\n- A test may take 100,000 steps and 1,000 nested calls. Raise that with `--max-steps N` and `--max-depth N`.\n- `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.\n\n## Declarations: functions, types and tests\n\n| Form | Meaning |\n|---|---|\n| `!bf2 name` or `module name` | Header. Put it first. |\n| `fn name(T0 T1)->R:body` | Function. `=` works like `:`. Without `->R` it returns `U`. |\n| `fn name 2:body` | Short for `(I I)->I`. Any digit from 0 to 8. |\n| `fn name[A B](A B)->A:body` | Generic. `'0` and `'1` in the types do the same without the list of names. |\n| `type Name = T` | Another name for a type. |\n| `packed Name(field u8 flag B)` | Bit fields of one word, from the lowest bit up. |\n| `bitstruct Name((field lo width) ...)` | Bit fields at places you choose. |\n| `test name:body` | Test without parameters. |\n| `alias other = @name` | Second name for users of the compiled module. Inside the module call `@name`. |\n\nTypes with named variants, 2 to 255 of them, are declared like this. For a generic one the type is `Reply<S>`, and a value names it too: `(Done [S] \"a\" 1)`, `(Wait [S])`. \"Expressions\" has examples.\n\n```text\nadt Shape = Circle(I) | Rect(I I) | Dot\nadt Reply [T] = Wait | Done(T I)\n```\n\nBetween the types and the body a function can have these, in this order of use:\n\n```text\nfn name(T0 T1)->R eff(io.out fs.read) ~ MEASURE ? PRECONDITION ! POSTCONDITION : body\n```\n\n- `eff(...)` lists the effects that the function and everything it calls can have (see \"Effects\").\n- `~` is the measure of a recursive function (see \"Repetition\"). `?` is what callers must guarantee, `!` what the function guarantees, where `$ret` or `$r` is the result (see \"Arithmetic and proofs\").\n\nOrder in the file doesn't matter: a function can call one that is declared later. Two functions can't have the same name. There is no overloading and no default argument.\n\n## Types and literals\n\n| Type | Also written | Literal or constructor |\n|---|---|---|\n| `U` | `()`, `unit` | `()` |\n| `B` | `b`, `bool` | `true` `false` |\n| `I` | `i`, `i64` | `42` `-7` `1_000_000` `0xff` `0b1010`, always signed 64-bit |\n| `S` | `str` | `\"text\"` with `\\n \\r \\t \\\\ \\\" \\0` and no other escapes. UTF-8. |\n| `Bytes` | `y`, `Y`, `bytes` | `b\"48690a\"`, always hexadecimal digits |\n| `[T]` | `L<T>` | `(list T a b c)`, `(list_new T)` |\n| `{K V}` | `M<K,V>` | `(map_new K V)`, then `map_put` |\n| `(* A B)` | `P<A,B>` | `(tup a b)`; read a part with `(.0 t)`, `(.1 t)` |\n| `(+ A B)` | `S<A,B>` | `(inj 0 (+ A B) a)`, or `ok`, `err`, `some`, `none` |\n| `O<T>` | `(+ () T)` | `(some x)`, `none` |\n| `R<E,T>` | `(+ E T)` | `(ok x)`, `(err e)`. The error type comes first. |\n| `BigInt` | `bi` | `(bi 5)` |\n\nTypes are structural: two types with the same structure are the same type, whatever they are called. Inside `<...>` write commas, no spaces and no brackets: an optional list is `(+ () [I])`, not `O<[I]>`, and a list or an error text is `(+ S [I])`, built with `(ok (+ S [I]) xs)`. `==` and `!=` compare whole values of any type, also lists, maps, tuples and sums. `<`, `<=`, `>` and `>=` take only `I`.\n\n`(ok x)`, `(err e)`, `(some x)` and `none` without a type build the *return type of the function they stand in*. In a test or for another type name it: `(ok R<S,I> 3)`, `(none O<I>)`.\n\n```bfc\n!bf2 values\nfn swap[A B]((* A B))->(* B A):(tup (.1 $0) (.0 $0))\nfn first_or(['0] '0)->'0:(get_or $0 0 $1)\nfn parse(S)->R<S,I>:\n  (case $0\n    (\"one\" (ok 1))\n    ((\"two\" \"pair\") (ok 2))\n    (_ (err (str_concat \"not a number: \" $0))))\n\ntest literals:(do\n  (assert (== 0xff 255))\n  (assert (== (@swap (tup 1 \"a\")) (tup \"a\" 1)))\n  (assert (== (@first_or (list_new S) \"none\") \"none\"))\n  (assert (== (@parse \"pair\") (ok R<S,I> 2)))\n  (assert (== (@parse \"x\") (err R<S,I> \"not a number: x\")))\n  (assert (== (list I 1 2) (list_push (list I 1) 2))))\n```\n\n## Expressions\n\n| Form | Meaning |\n|---|---|\n| `(let ((a e1) (b e2)) body)` | Names, in order: `e2` can use `a`. Mind the double parenthesis. |\n| `(if c a b)` | Always three arguments. Only the chosen branch runs. |\n| `(sel c a b)` | The same choice, but both values are computed. |\n| `(case x (1 a) ((2 3) b) (_ c))` | Choice by integer or string literals. The last arm must be `_`. |\n| `(match x (pattern body) ...)` | One arm for every variant of a sum. |\n| `(do e1 e2 e3)` | Evaluates all and returns the last. |\n| `(@g x)?` | If the result is the first variant (error or none), return it from this function now. Otherwise the value. `(try (@g x))` is the same. |\n\n**Pipeline.** `(|> x (f a) g)` means `(g (f x a))`: each step gets the value so far as its first argument.\n\n**Match.** With a named `adt` the patterns are the variant names, in any order. For any other sum the arms go by position, first variant first, and a pattern is only the names in parentheses: `((_) ...)` ignores the value, `((v) ...)` names it, `((a b) ...)` takes a tuple apart. Patterns don't nest and can't contain literals. There is no default arm.\n\n```bfc\n!bf2 choose\nadt Shape = Circle(I) | Rect(I I) | Dot\n\nfn area(Shape)->I:\n  (match $0\n    ((Rect w h) (smul w h))\n    ((Circle r) (smul 3 (smul r r)))\n    (Dot 0))\n\n; list_get returns O<I>: arm one is \"nothing there\", arm two has the value.\nfn third([I])->I:(match (list_get $0 2) ((_) -1) ((v) v))\n\nfn half(I)->R<S,I>:(if (== (band $0 1) 0) (ok (>> $0 1)) (err \"odd\"))\nfn quarter(I)->R<S,I>:(let ((h (@half $0)?)) (@half h))\n\ntest chosen:(do\n  (assert (== (@area (Rect 3 4)) 12))\n  (assert (== (@area Dot) 0))\n  (assert (== (@third (list I 7 8 9)) 9))\n  (assert (== (@third (list I 7)) -1))\n  (assert (== (@quarter 12) (ok R<S,I> 3)))\n  (assert (== (@quarter 6) (err R<S,I> \"odd\"))))\n```\n\n```bfc\n!bf2 generic_variants\nadt Reply [T] = Wait | Done(T I)\nfn answer(I)->Reply<S>:(if (== $0 0) (Wait [S]) (Done [S] \"abc\" $0))\nfn size(Reply<S>)->I:(match $0 (Wait 0) ((Done text extra) (sadd (str_len text) extra)))\ntest sizes:(do (assert (== (@size (@answer 4)) 7)) (assert (== (@answer 0) (Wait [S]))))\n```\n\n**`&` and `|` don't short-circuit.** They compute all their arguments, and so do `sel` and every function call. Guard a risky expression with `if`, `match` or a checked operator.\n\n```bfc refuse E_DIV_ZERO\n!bf2 eager\nfn bad(I)->B:(& (!= $0 0) (> (/ 100 $0) 3))\n```\n\n```bfc\n!bf2 guarded\nfn good(I)->B:(if (== $0 0) false (> (sdiv_or 100 $0 0) 3))\nfn larger(I I)->I:(sel (> $0 $1) $0 $1)     ; both values are harmless here\ntest guarded:(do\n  (assert (== (@good 0) false))\n  (assert (== (@good 20) true))\n  (assert (== (@larger 3 8) 8)))\n```\n\n## Repetition: loops, folds and recursion\n\nUse a combinator when there is one. The function gets the element first (for `fold` and `scan` the accumulator first, then the element), then the extra arguments, which are how a step sees anything but its element. There are no lambdas or closures: pass a function of the module by name.\n\n| Form | Result |\n|---|---|\n| `(range start count)` | `count` integers from `start`. **The second argument is a count, not an end.** Zero or less gives an empty list. |\n| `(map xs @f extra ...)` | `(@f x extra ...)` for each |\n| `(filter xs @p extra ...)` | the elements for which `@p` is true |\n| `(fold xs init @f extra ...)` | `acc = (@f acc x extra ...)`, from the left |\n| `(scan xs init @f extra ...)` | all the accumulators of that fold, without `init` |\n| `(tabulate n @f extra ...)` | `(@f 0)` to `(@f n-1)` |\n\n```bfc\n!bf2 loops\nfn square(I)->I:(smul $0 $0)\nfn above(I I)->B:(> $0 $1)\nfn plus(I I)->I:(sadd $0 $1)\nfn pick(I I [I])->I:(sadd $0 (get_or $2 $1 0))\n; The sum of the elements at even positions: fold over the positions and carry the list along.\nfn evens([I])->I:(fold (filter (range 0 (list_len $0)) @even) 0 @pick $0)\nfn even(I)->B:(== (band $0 1) 0)\n\ntest combinators:(do\n  (assert (== (range 5 3) (list I 5 6 7)))\n  (assert (== (map (range 1 3) @square) (list I 1 4 9)))\n  (assert (== (filter (range 0 5) @above 2) (list I 3 4)))\n  (assert (== (scan (range 1 4) 0 @plus) (list I 1 3 6 10)))\n  (assert (== (tabulate 4 @square) (list I 0 1 4 9)))\n  (assert (== (|> (range 1 3) (map @square) (fold 0 @plus)) 14))\n  (assert (== (@evens (list I 10 20 30)) 40)))\n```\n\nA combinator needs a function, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a \"done\" flag in a tuple, or recurse.\n\n**Recursion.** A function that calls itself needs a measure after `~`: an `I` that is never negative and is smaller at every call. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. At the bottom the function must not call itself any more.\n\n```bfc\n!bf2 recursion\nfn index_from([I] I I)->I ~ (ssub (list_len $0) $2) ? (>= $2 0):\n  (match (list_get $0 $2)\n    ((_) -1)\n    ((x) (if (== x $1) $2 (@index_from $0 $1 (+ $2 1)))))\nfn index_of([I] I)->I:(@index_from $0 $1 0)\n\n; The clamp changes nothing, but it shows the prover that the measure $1 shrinks.\nfn gcd(I I)->I ~ $1 ? (& (>= $0 0) (>= $1 0)):\n  (if (<= $1 0) $0 (@gcd $1 (clamp (smod_or $0 $1 0) 0 (ssub $1 1))))\n\ntest found:(do\n  (assert (== (@index_of (list I 4 5 6) 6) 2))\n  (assert (== (@index_of (list I 4 5 6) 9) -1))\n  (assert (== (@gcd 48 36) 12)))\n```\n\n```bfc refuse E_DIVERGE\n!bf2 no_measure\nfn count_down(I)->I:(if (<= $0 0) 0 (@count_down (- $0 1)))\n```\n\n```bfc refuse E_DEC_NOT_DECREASING\n!bf2 measure_stands_still\nfn length([I])->I ~ (list_len $0):(if (== (list_len $0) 0) 0 (sadd 1 (@length $0)))\n```\n\nThe gate can't prove every correct recursion. It doesn't yet manage one that still works on the result of the call, or functions that call each other in a circle. A loop that really has no bound declares `eff(diverge)` instead of a measure, and so does everything that calls it. Such programs build with `assemble`:\n\n```bfc tested\n!bf2 not_proven\nfn power(I I)->I ~ $1 ? (>= $1 0):(if (== $1 0) 1 (smul $0 (@power $0 (- $1 1))))\nfn even(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) true (@odd (- $0 1)))\nfn odd(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) false (@even (- $0 1)))\nfn next_multiple(I I)->I eff(diverge):(if (== (smod_or $0 $1 0) 0) $0 (@next_multiple (sadd $0 1) $1))\n\ntest tested:(do (assert (== (@power 2 10) 1024)) (assert (@even 10)))\ntest unbounded eff(diverge):(assert (== (@next_multiple 10 7) 14))\n```\n\n`power` passes the gate as a fold that carries the result along:\n\n```bfc\n!bf2 proven\nfn times(I I I)->I:(smul $0 $2)\nfn power(I I)->I:(fold (range 0 $1) 1 @times $0)\ntest proven:(assert (== (@power 2 10) 1024))\n```\n\n**Trees.** An `adt` can contain itself. Take it apart with `cata`, which works from the leaves up: in each arm the names of the recursive parts are already *results*. The second argument is the value for an empty tree and fixes the result type.\n\n```bfc\n!bf2 trees\nadt Expr = Num(I) | Neg(Expr) | Add(Expr Expr)\nfn eval(Expr I)->I:\n  (cata $0 0\n    ((Num n) (smul n $1))\n    ((Neg a) (ssub 0 a))\n    ((Add a b) (sadd a b)))\ntest scaled:(assert (== (@eval (Add (Num 4) (Neg (Num 1))) 10) 30))\n```\n\nA recursive `adt` can't be generic, and the recursion must be direct: `Node([Tree])` is refused. For such data keep the nodes in a list and refer to them by position.\n\n## Arithmetic and proofs\n\nThree families, and the choice matters:\n\n| Operators | On overflow | Use when |\n|---|---|---|\n| `sadd` `ssub` `smul` | stay at the largest or smallest value | default |\n| `+` `-` `*` `/` `%`, `(neg x)` or `(- x)` | stop the program (a trap) | the values are known to be small and you prove it |\n| `w+` `w-` `w*` | wrap around | hashes, checksums, bit tricks |\n\n- `(sdiv_or a b fallback)` and `(smod_or a b fallback)` return the fallback for division by zero and for the one quotient that overflows.\n- Division rounds towards zero: `(/ -7 2)` is `-3` and `(% -7 2)` is `-1`. `>>` rounds down: `(>> -7 1)` is `-4`.\n- `(clamp x lo hi)` limits a value and is the easiest way to give the prover a bound.\n- There are no floats. Use cents, thousandths or fixed point: `(mul_shr a b k)` is `a*b` shifted right by `k` without overflow in between, `k` a literal from 1 to 30.\n\n```bfc\n!bf2 arithmetic\nfn mean([I])->I:(sdiv_or (fold $0 0 @plus) (list_len $0) 0)\nfn plus(I I)->I:(sadd $0 $1)\nfn percent(I)->I ! (& (>= $ret 0) (<= $ret 100)):(clamp $0 0 100)\n; + can't overflow here: the precondition bounds both arguments.\nfn midpoint(I I)->I ? (& (>= $0 0) (<= $0 1000000) (>= $1 0) (<= $1 1000000)):(/ (+ $0 $1) 2)\nfn middle_percent(I I)->I:(@midpoint (@percent $0) (@percent $1))\n\ntest numbers:(do\n  (assert (== (@mean (list I 1 2 6)) 3))\n  (assert (== (@mean (list_new I)) 0))\n  (assert (== (sadd 9223372036854775807 1) 9223372036854775807))\n  (assert (== (w+ 9223372036854775807 1) -9223372036854775808))\n  (assert (== (/ -7 2) -3))\n  (assert (== (% -7 2) -1))\n  (assert (== (>> -7 1) -4))\n  (assert (== (>>> -1 60) 15))\n  (assert (== (- 5) (neg 5)))\n  (assert (== (- (* 6 7) 2) 40))\n  (assert (== (w- 1 (w* 2 3)) -5))\n  (assert (== (mul_shr 6144 8192 12) (mul_shr_q12 6144 8192)))\n  (assert (== (@middle_percent 40 500) 70)))\n```\n\nA bare `+` on arguments that can be anything is refused, with the input that breaks it:\n\n```bfc refuse E_OVERFLOW\n!bf2 unbounded\nfn next(I)->I:(+ $0 1)\n```\n\nA caller has to meet the precondition, and the gate checks that it does:\n\n```bfc refuse E_PRECONDITION\n!bf2 unmet\nfn root(I)->I ? (>= $0 0):$0\nfn caller(I)->I:(@root $0)\n```\n\nA postcondition can be any `B` over the arguments and the result, also over a sum: `! (match $ret ((_) true) ((v) (>= v 0)))`. It states *what* is guaranteed. A proof without one shows only that the function never traps and always ends, not that its answer is right. Keep the tests.\n\n**When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** try these in order:\n\n1. Move arithmetic out of the long function into helpers of one line, such as `minus` below. `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into several branches wherever they stand, and the prover follows at most 512 paths through a function. But it accepts a function of any length at once if it has no arithmetic of its own except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.\n2. Replace `+ - * / %` with the saturating or checked form, or `clamp` the inputs.\n3. For recursion, make the measure the work that remains, or use a `fold`.\n4. Give a helper a postcondition if its caller needs to know something about the result.\n\n```bfc\n!bf2 calculator\nfn minus(I I)->I:(ssub $0 $1)\nfn compute(S I I)->R<S,I>:\n  (case $0\n    (\"+\" (ok (sadd $1 $2)))\n    (\"-\" (ok (ssub $1 $2)))\n    (\"/\" (if (== $2 0) (err \"division by zero\") (ok (sdiv_or $1 $2 0))))\n    (_ (err (str_concat \"unknown operator \" $0))))\nfn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn take([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep $0)\n; Replaces the last two numbers of the stack by the result. With ssub in place of @minus the gate gives up.\nfn apply([I] S)->(+ S [I]):\n  (let ((n (list_len $0)))\n    (if (< n 2)\n      (err (str_concat \"missing operand for \" $1))\n      (match (@compute $1 (get_or $0 (@minus n 2) 0) (get_or $0 (@minus n 1) 0))\n        ((e) (err e))\n        ((v) (ok (list_push (@take $0 (@minus n 2)) v))))))\ntest applied:(do\n  (assert (== (@apply (list I 5 9 2) \"-\") (ok (+ S [I]) (list I 5 7))))\n  (assert (== (@apply (list I 1 0) \"/\") (err (+ S [I]) \"division by zero\")))\n  (assert (== (@apply (list I 1) \"+\") (err (+ S [I]) \"missing operand for +\"))))\n```\n\n**Large numbers.** `BigInt` has no limit: `bi`, `bi+`, `bi-`, `bi*`, `bi_neg`, `bi_cmp` (-1, 0 or 1), `bi==`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi_to_str`.\n\n```bfc\n!bf2 large\nfn times(BigInt I)->BigInt:(bi* $0 (bi $1))\nfn factorial(I)->S:(bi_to_str (fold (range 1 $0) (bi 1) @times))\ntest large:(do\n  (assert (== (@factorial 25) \"15511210043330985984000000\"))\n  (assert (bi< (bi 2) (bi+ (bi 2) (bi 1))))\n  (assert (bi> (bi 2) (bi- (bi 2) (bi 1))))\n  (assert (bi== (bi_neg (bi 2)) (bi -2)))\n  (assert (& (bi<= (bi 2) (bi 2)) (bi>= (bi 2) (bi 2))))\n  (assert (== (bi_cmp (bi 1) (bi 2)) -1)))\n```\n\n## Lists, maps, text and bytes\n\n| Operator | Result |\n|---|---|\n| `(list_len xs)` `(map_len m)` | `I` |\n| `(list_get xs i)` `(map_get m k)` | `O<T>`: none if it isn't there |\n| `(get_or xs i d)` `(get_or m k d)` | the element, or `d` |\n| `(list_push xs x)` | a list with `x` at the end |\n| `(list_set xs i x)` | `O<[T]>`: none if `i` is out of range |\n| `(map_put m k v)` `(map_del m k)` | a map |\n| `(map_keys m)` | the keys in ascending order |\n| `(str_len s)` `(bytes_len b)` | the length **in bytes**, for text too |\n| `(str_concat a b)` `(bytes_concat a b)` | exactly two arguments |\n| `(str_slice s from to)` `(bytes_slice b from to)` | `O<S>`, `O<Bytes>`: bytes `from` up to but not including `to`. None if out of range, or if it cuts a character in two. |\n| `(byte_at b i)` | `O<I>`, 0 to 255. For text use `str_to_bytes` first. |\n| `(str_to_bytes s)` | `Bytes` |\n| `(bytes_to_str b)` | `O<S>`: none if it isn't UTF-8 |\n| `(i64_to_str n)` | decimal text |\n| `(u8_list_to_bytes xs)` | `Bytes` from a list of 0 to 255 |\n| `(bytes_rep byte n max)` | `n` equal bytes, at most `max`, a literal up to 1048576 |\n\nThere is no operator for joining lists, taking a part of one, splitting, searching or sorting. These short functions are proven and can be copied:\n\n```bfc\n!bf2 toolbox\nfn push(['0] '0)->['0]:(list_push $0 $1)\nfn append(['0] ['0])->['0]:(fold $1 $0 @push)\n\nfn slice_step(['0] I ['0])->['0]:(match (list_get $2 $1) ((_) $0) ((x) (list_push $0 x)))\n; $2 elements of $0 from position $1. Without the last element: (@slice xs 0 (ssub (list_len xs) 1))\nfn slice(['0] I I)->['0]:(fold (range $1 $2) (list_new '0) @slice_step $0)\n\nfn insert_step((* [I] B) I I)->(* [I] B):\n  (if (& (! (.1 $0)) (< $2 $1))\n    (tup (list_push (list_push (.0 $0) $2) $1) true)\n    (tup (list_push (.0 $0) $1) (.1 $0)))\nfn insert([I] I)->[I]:\n  (let ((r (fold $0 (tup (list_new I) false) @insert_step $1)))\n    (if (.1 r) (.0 r) (list_push (.0 r) $1)))\nfn sort([I])->[I]:(fold $0 (list_new I) @insert)\n\nfn join_step(S S S)->S:(if (== $0 \"\") $1 (str_concat $0 (str_concat $2 $1)))\nfn join([S] S)->S:(fold $0 \"\" @join_step $1)\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n; $0 is a pair: the parts so far, and where the current part starts\nfn split_step((* [S] I) I Bytes I)->(* [S] I):\n  (if (== (@byte $2 $1) $3)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))\n    $0)\nfn split(S I)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn digit_step(O<I> I Bytes)->O<I>:\n  (let ((acc $0?) (c (byte_at $2 $1)?))\n    (if (& (>= c 48) (<= c 57)) (some (sadd (smul acc 10) (ssub c 48))) none))\nfn digits(S)->O<I>:\n  (let ((b (str_to_bytes $0)))\n    (if (== (bytes_len b) 0) none (fold (range 0 (bytes_len b)) (some 0) @digit_step b)))\n\nfn count({S I} S)->{S I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))\nfn counts([S])->{S I}:(fold $0 (map_new S I) @count)\n\ntest toolbox:(do\n  (assert (== (@append (list I 1) (list I 2 3)) (list I 1 2 3)))\n  (assert (== (@slice (list S \"a\" \"b\" \"c\") 1 2) (list S \"b\" \"c\")))\n  (assert (== (@slice (list I 1 2) 1 9) (list I 2)))\n  (assert (== (@sort (list I 3 1 2 1)) (list I 1 1 2 3)))\n  (assert (== (@join (list S \"a\" \"b\" \"c\") \", \") \"a, b, c\"))\n  (assert (== (@split \"a,b,,c\" 44) (list S \"a\" \"b\" \"\" \"c\")))\n  (assert (== (@digits \"0420\") (some O<I> 420)))\n  (assert (== (@digits \"4x\") (none O<I>))))\ntest maps:(let ((m (@counts (list S \"b\" \"a\" \"b\"))))\n  (do\n    (assert (== (map_keys m) (list S \"a\" \"b\")))\n    (assert (== (map_get m \"b\") (some O<I> 2)))\n    (assert (== (map_len (map_del m \"b\")) 1))))\ntest text_is_bytes:(do\n  (assert (== (str_len \"é\") 2))\n  (assert (== (str_slice \"hello\" 1 3) (some O<S> \"el\")))\n  (assert (== (str_slice \"é\" 0 1) (none O<S>)))\n  (assert (== (bytes_to_str b\"ff\") (none O<S>)))\n  (assert (== (list_set (list I 1 2) 5 0) (none (+ () [I]))))\n  (assert (== (bytes_concat b\"01\" (bytes_rep 255 2 16)) (u8_list_to_bytes (list I 1 255 255)))))\n```\n\nThis `sort` compares every pair, which is right for short lists. The [code library](https://github.com/tommac/baifai-library) has faster ones.\n\n## Errors: when it doesn't compile\n\n| Code | Usual cause |\n|---|---|\n| `E_COMPACT_SYNTAX` `unknown operator or expression head 'f'` | `@` is missing before a function of the module, or there is no such operator |\n| `E_COMPACT_SYNTAX` `unbound identifier` | parameters are `$0`, `$1`, not names |\n| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is the right one. |\n| `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |\n| `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |\n| `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says |\n| `E_NAME` | a function that doesn't exist, or `$1` in a function with one parameter |\n| `E_DIVERGE` | recursion without `~` |\n| `E_EFFECT` | an effect is missing in `eff(...)`, of the function or of the test |\n| `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |\n| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Move arithmetic into helpers of one line: see \"Arithmetic and proofs\". `BoundedPass` in the message only says how many inputs were tried. |\n| `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |\n| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N` |\n| `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |\n\nHabits from other languages that fail here:\n\n```bfc refuse E_COMPACT_SYNTAX\n!bf2 missing_at\nfn twice(I)->I:(smul $0 2)\nfn use(I)->I:(twice $0)\n```\n\n```bfc refuse E_COMPACT_SYNTAX\n!bf2 named_parameter\nfn twice(x I)->I:(smul x 2)\n```\n\n```bfc refuse E_RETURN\n!bf2 option_as_value\nfn first([I])->I:(list_get $0 0)\n```\n\n```bfc refuse E_NAME\n!bf2 operator_as_function\nfn total([I])->I:(fold $0 0 sadd)\n```\n\n## Style\n\n- Give a function the shortest name by which you or the next agent can find it and tell it from the others. It doesn't have to explain the function: the types, contract and tests do.\n- Put one idea in a function, and build after each one you add. Short functions are easier to prove, and a surplus `)` shows up at once.\n- Write a comment only for what the code can't state, such as the source of a constant.\n- Test the empty case, zero, a negative number and the largest value, not only the usual case. Work out expected values independently of the code.\n- Prefer `fold` with an extra argument to recursion, and `case` to nested `if`.\n- Report a failure as `R<S,T>`, with the exact cause in the text, not as a special number. The caller needs it to correct its input.\n- Aim for a program that `build-total` accepts, and say so when one is only tested.\n\n## More\n\n- [Language reference](https://baifai.dev/docs/language/): exact semantics, effects, proof coverage and packed records.\n- [Command line, JSON source, patches](https://baifai.dev/docs/protocol/) and [shorter edits](https://github.com/tommac/baifai/blob/main/docs/AGENT_FORMS.md).\n- [Code library](https://github.com/tommac/baifai-library): a thousand checked programs.\n- `baifai schema` prints every opcode, effect and command of the version you have.\n\n## Not shown\n\n`baifai guide NAME` prints a section by a word of its title, `baifai guide all` the whole guide.\n\n  Effects: input, output and mocks\n  Bits and packed words\n  Other forms: prefix, instructions and holes"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "ls -la",
+    "description": "List working directory contents"
+   }
+  },
+  {
+   "result": "total 8\ndrwxr-xr-x@ 3 USER  staff   96 Dec 24 17:44 .\ndrwx------@ 4 USER  staff  128 Dec 24 17:44 ..\n-rw-r--r--@ 1 USER  staff  213 Dec 24 17:44 AGENTS.md"
+  },
+  {
+   "tool": "Write",
+   "input": {
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "content": "!bf2 vm\ntype Ins = [S]\ntype Prog = [Ins]\nadt Res = Go(I [I] [I] {S I} [I]) | Stop([I] S)\n\nfn head(S)->S:(match (str_slice $0 0 1) ((_) \"\") ((c) c))\nfn rest(S)->S:(match (str_slice $0 1 (str_len $0)) ((_) \"\") ((s) s))\nfn last(S)->S:(match (str_slice $0 (ssub (str_len $0) 1) (str_len $0)) ((_) \"\") ((s) s))\nfn label_name(S)->S:(match (str_slice $0 0 (ssub (str_len $0) 1)) ((_) \"\") ((s) s))\nfn is_label(S)->B:(== (last $0) \":\")\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn split_step((* [S] I) I Bytes I)->(* [S] I):\n  (if (== (@byte $2 $1) $3)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))\n    $0)\nfn split(S I)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn digit_step(O<I> I Bytes)->O<I>:\n  (let ((acc $0?) (c (byte_at $2 $1)?))\n    (if (& (>= c 48) (<= c 57)) (some (sadd (smul acc 10) (ssub c 48))) none))\nfn digits(S)->O<I>:\n  (let ((b (str_to_bytes $0)))\n    (if (== (bytes_len b) 0) none (fold (range 0 (bytes_len b)) (some 0) @digit_step b)))\nfn negate(O<I>)->O<I>:(match $0 ((_) none) ((v) (some (ssub 0 v))))\nfn int_of(S)->O<I>:(if (== (head $0) \"-\") (negate (digits (rest $0))) (digits $0))\n\nfn scan_line((* Prog {S I}) S)->(* Prog {S I}):\n  (if (is_label $1)\n    (tup (.0 $0) (map_put (.1 $0) (label_name $1) (list_len (.0 $0))))\n    (tup (list_push (.0 $0) (split $1 32)) (.1 $0)))\n\nfn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn drop_n([I] I)->[I]:(fold (range 0 (ssub (list_len $0) $1)) (list_new I) @keep_at $0)\nfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn second([I])->I:(get_or $0 (ssub (list_len $0) 2) 0)\nfn binary(S I I)->I:\n  (case $0\n    (\"add\" (w+ $1 $2))\n    (\"sub\" (w- $1 $2))\n    (\"mul\" (w* $1 $2))\n    (\"lt\" (if (< $1 $2) 1 0))\n    (\"eq\" (if (== $1 $2) 1 0))\n    (_ 0))\nfn underflow(I [I])->Res:(Stop $1 (str_concat \"underflow at \" (i64_to_str $0)))\nfn no_label(S [I])->Res:(Stop $1 (str_concat \"no label \" $0))\n\nfn op_push(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (int_of $0)\n    ((_) (Stop $6 \"bad op push\"))\n    ((v) (Go (sadd $2 1) (list_push $3 v) $4 $5 $6)))\nfn op_load(S {S I} I [I] [I] {S I} [I])->Res:\n  (Go (sadd $2 1) (list_push $3 (get_or $5 $0 0)) $4 $5 $6)\nfn op_store(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (underflow $2 $6)\n    (Go (sadd $2 1) (drop_n $3 1) $4 (map_put $5 $0 (top $3)) $6))\nfn op_print(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (underflow $2 $6)\n    (Go (sadd $2 1) (drop_n $3 1) $4 $5 (list_push $6 (top $3))))\nfn op_dup(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (underflow $2 $6)\n    (Go (sadd $2 1) (list_push $3 (top $3)) $4 $5 $6))\nfn op_drop(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (underflow $2 $6)\n    (Go (sadd $2 1) (drop_n $3 1) $4 $5 $6))\nfn op_swap(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 2) (underflow $2 $6)\n    (Go (sadd $2 1) (list_push (list_push (drop_n $3 2) (top $3)) (second $3)) $4 $5 $6))\nfn op_binary(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 2) (underflow $2 $6)\n    (Go (sadd $2 1) (list_push (drop_n $3 2) (binary $0 (second $3) (top $3))) $4 $5 $6))\nfn op_jmp(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (map_get $1 $0) ((_) (no_label $0 $6)) ((t) (Go t $3 $4 $5 $6)))\nfn op_jz(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (underflow $2 $6)\n    (if (!= (top $3) 0) (Go (sadd $2 1) (drop_n $3 1) $4 $5 $6)\n      (match (map_get $1 $0) ((_) (no_label $0 $6)) ((t) (Go t (drop_n $3 1) $4 $5 $6)))))\nfn op_call(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (map_get $1 $0) ((_) (no_label $0 $6)) ((t) (Go t $3 (list_push $4 (sadd $2 1)) $5 $6)))\nfn op_ret(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $4) 1) (underflow $2 $6)\n    (Go (top $4) $3 (drop_n $4 1) $5 $6))\nfn op_halt(S {S I} I [I] [I] {S I} [I])->Res:(Stop $6 \"ok\")\n\nfn run_op(S S {S I} I [I] [I] {S I} [I])->Res:\n  (case $0\n    (\"push\" (@op_push $1 $2 $3 $4 $5 $6 $7))\n    (\"load\" (@op_load $1 $2 $3 $4 $5 $6 $7))\n    (\"store\" (@op_store $1 $2 $3 $4 $5 $6 $7))\n    (\"add\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"sub\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"mul\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"lt\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"eq\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"dup\" (@op_dup $1 $2 $3 $4 $5 $6 $7))\n    (\"drop\" (@op_drop $1 $2 $3 $4 $5 $6 $7))\n    (\"swap\" (@op_swap $1 $2 $3 $4 $5 $6 $7))\n    (\"print\" (@op_print $1 $2 $3 $4 $5 $6 $7))\n    (\"jmp\" (@op_jmp $1 $2 $3 $4 $5 $6 $7))\n    (\"jz\" (@op_jz $1 $2 $3 $4 $5 $6 $7))\n    (\"call\" (@op_call $1 $2 $3 $4 $5 $6 $7))\n    (\"ret\" (@op_ret $1 $2 $3 $4 $5 $6 $7))\n    (\"halt\" (@op_halt $1 $2 $3 $4 $5 $6 $7))\n    (_ (Stop $7 (str_concat \"bad op \" $0))))\n\nfn arity(S)->I:\n  (case $0\n    (\"push\" 2) (\"load\" 2) (\"store\" 2) (\"jmp\" 2) (\"jz\" 2) (\"call\" 2)\n    (\"add\" 1) (\"sub\" 1) (\"mul\" 1) (\"lt\" 1) (\"eq\" 1)\n    (\"dup\" 1) (\"drop\" 1) (\"swap\" 1) (\"print\" 1) (\"ret\" 1) (\"halt\" 1)\n    (_ -1))\nfn exec(Ins {S I} I [I] [I] {S I} [I])->Res:\n  (let ((op (get_or $0 0 \"\")))\n    (if (!= (list_len $0) (arity op))\n      (Stop $6 (str_concat \"bad op \" op))\n      (@run_op op (get_or $0 1 \"\") $1 $2 $3 $4 $5 $6))))\n\n; $0 program, $1 labels, $2 pc, $3 stack, $4 calls, $5 vars, $6 output, $7 budget left\nfn step(Prog {S I} I [I] [I] {S I} [I] I)->(* [I] S) ~ $7 ? (>= $7 0):\n  (if (>= $2 (list_len $0)) (tup $6 \"ok\")\n    (if (<= $7 0) (tup $6 (str_concat \"limit at \" (i64_to_str $2)))\n      (match (exec (get_or $0 $2 (list_new S)) $1 $2 $3 $4 $5 $6)\n        ((Go p s c v o) (@step $0 $1 p s c v o (ssub $7 1)))\n        ((Stop o st) (tup o st))))))\n\nfn vm([S] I)->(* [I] S):\n  (let ((p (fold $0 (tup (list_new Ins) (map_new S I)) @scan_line)))\n    (step (.0 p) (.1 p) 0 (list_new I) (list_new I) (map_new S I) (list_new I) (clamp $1 0 9223372036854775807))))\n\ntest halts_and_runs_off_end:(do\n  (assert (== (@vm (list S \"push 2\" \"push 3\" \"add\" \"print\") 100) (tup (list I 5) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"print\" \"halt\" \"push 9\" \"print\") 100) (tup (list I 1) \"ok\")))\n  (assert (== (@vm (list_new S) 100) (tup (list_new I) \"ok\"))))\n\ntest labels_and_loop:(assert (== (@vm (list S \"push 3\" \"store n\" \"top:\" \"load n\" \"jz end\" \"load n\" \"print\" \"load n\" \"push 1\" \"sub\" \"store n\" \"jmp top\" \"end:\" \"halt\") 100) (tup (list I 3 2 1) \"ok\")))\n\ntest call_and_ret:(assert (== (@vm (list S \"call f\" \"push 2\" \"print\" \"halt\" \"f:\" \"push 1\" \"print\" \"ret\") 100) (tup (list I 1 2) \"ok\")))\n\ntest arithmetic:(do\n  (assert (== (@vm (list S \"push 3\" \"push 5\" \"swap\" \"sub\" \"print\") 100) (tup (list I 2) \"ok\")))\n  (assert (== (@vm (list S \"push 2\" \"dup\" \"mul\" \"print\") 100) (tup (list I 4) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"lt\" \"print\" \"push 2\" \"push 2\" \"eq\" \"print\") 100) (tup (list I 1 1) \"ok\")))\n  (assert (== (@vm (list S \"push 2\" \"push 1\" \"lt\" \"print\") 100) (tup (list I 0) \"ok\")))\n  (assert (== (@vm (list S \"push -5\" \"push 2\" \"mul\" \"print\") 100) (tup (list I -10) \"ok\")))\n  (assert (== (@vm (list S \"load q\" \"print\") 100) (tup (list I 0) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"drop\" \"print\") 100) (tup (list I 1) \"ok\"))))\n\ntest jz_not_taken_needs_no_label:(assert (== (@vm (list S \"push 1\" \"jz nowhere\" \"push 7\" \"print\") 100) (tup (list I 7) \"ok\")))\n\ntest limit:(do\n  (assert (== (@vm (list S \"top:\" \"jmp top\") 5) (tup (list_new I) \"limit at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"push 3\") 2) (tup (list_new I) \"limit at 2\")))\n  (assert (== (@vm (list S \"push 1\" \"print\") -1) (tup (list_new I) \"limit at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"print\") 2) (tup (list I 1) \"ok\"))))\n\ntest underflow:(do\n  (assert (== (@vm (list S \"push 1\" \"add\") 100) (tup (list_new I) \"underflow at 1\")))\n  (assert (== (@vm (list S \"ret\") 100) (tup (list_new I) \"underflow at 0\")))\n  (assert (== (@vm (list S \"print\") 100) (tup (list_new I) \"underflow at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"swap\") 100) (tup (list_new I) \"underflow at 1\")))\n  (assert (== (@vm (list S \"push 4\" \"print\" \"push 5\" \"print\" \"add\") 100) (tup (list I 4 5) \"underflow at 4\"))))\n\ntest no_label:(do\n  (assert (== (@vm (list S \"jmp nowhere\") 100) (tup (list_new I) \"no label nowhere\")))\n  (assert (== (@vm (list S \"push 0\" \"jz nowhere\") 100) (tup (list_new I) \"no label nowhere\")))\n  (assert (== (@vm (list S \"call nowhere\") 100) (tup (list_new I) \"no label nowhere\"))))\n\ntest bad_op:(do\n  (assert (== (@vm (list S \"push 1\" \"pop\") 100) (tup (list_new I) \"bad op pop\")))\n  (assert (== (@vm (list S \"frob 1\") 100) (tup (list_new I) \"bad op frob\")))\n  (assert (== (@vm (list S \"push x\") 100) (tup (list_new I) \"bad op push\")))\n  (assert (== (@vm (list S \"halt\") 100) (tup (list_new I) \"ok\"))))\n"
+   }
+  },
+  {
+   "result": "File created successfully at: /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Run strict build-total proof gate on vm.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"exec\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":5202,\"col\":3,\"line\":118},\"unexpected\":{\"byte\":5366,\"col\":56,\"line\":121}},\"message\":\"line 121, col 56: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "      (@run_op op (get_or $0 1 \"\") $1 $2 $3 $4 $5 $6))))",
+    "new_string": "      (@run_op op (get_or $0 1 \"\") $1 $2 $3 $4 $5 $6)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate after paren fix"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"step\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":5528,\"col\":3,\"line\":125},\"unexpected\":{\"byte\":5798,\"col\":36,\"line\":129}},\"message\":\"line 129, col 36: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "        ((Stop o st) (tup o st))))))",
+    "new_string": "        ((Stop o st) (tup o st)))))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"vm\",\"code\":\"E_COMPACT_SYNTAX\",\"details\":{\"body_open\":{\"byte\":5827,\"col\":3,\"line\":132},\"unexpected\":{\"byte\":6007,\"col\":114,\"line\":133}},\"message\":\"line 133, col 114: unexpected ')'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(clamp $1 0 9223372036854775807))))",
+    "new_string": "(clamp $1 0 9223372036854775807)))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 10, col 23: unknown operator or expression head 'last'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "perl -pi -e 's/\\((?!@)(head|rest|last|label_name|is_label|text|byte|split_step|split|digit_step|digits|negate|int_of|scan_line|keep_at|drop_n|top|second|binary|underflow|no_label|op_\\w+|run_op|arity|exec|step)(?=[\\s)])/(\\@$1/g' vm.bfc && grep -n \"(@\" vm.bfc | head -5 && baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Add @ to module-function calls and rerun gate"
+   }
+  },
+  {
+   "result": "This Bash command contains multiple operations. The following part requires approval: perl -pi -e 's/\\((?!@)(head|rest|last|label_name|is_label|text|byte|split_step|split|digit_step|digits|negate|int_of|scan_line|keep_at|drop_n|top|second|binary|underflow|no_label|op_\\w+|run_op|arity|exec|step)(?=[\\s)])/(\\@$1/g' vm.bfc && grep -n \"(@\" vm.bfc"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "perl -pi -e 's/\\((?!@)(head|rest|last|label_name|is_label|text|byte|split_step|split|digit_step|digits|negate|int_of|scan_line|keep_at|drop_n|top|second|binary|underflow|no_label|op_\\w+|run_op|arity|exec|step)(?=[\\s)])/(\\@$1/g' vm.bfc",
+    "description": "Prefix module-function calls with @ in vm.bfc"
+   }
+  },
+  {
+   "result": "This command requires approval"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Run strict build-total gate on vm.bfc"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 10, col 23: unknown operator or expression head 'last'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(last ",
+    "new_string": "(@last"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(label_name ",
+    "new_string": "(@label_name"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(is_label ",
+    "new_string": "(@is_label"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(split $1 32)",
+    "new_string": "(@split $1 32)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(digits (rest $0))) (digits $0))",
+    "new_string": "(@digits (@rest $0))) (@digits $0))"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(negate (digits",
+    "new_string": "(@negate (@digits"
+   }
+  },
+  {
+   "result": "<tool_use_error>String to replace not found in file.\nString: (negate (digits</tool_use_error>"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(if (== (head $0)",
+    "new_string": "(if (== (@head $0)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(drop_n ",
+    "new_string": "(@drop_n"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(top ",
+    "new_string": "(@top"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(second ",
+    "new_string": "(@second"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(binary $0",
+    "new_string": "(@binary $0"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(underflow ",
+    "new_string": "(@underflow"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(no_label ",
+    "new_string": "(@no_label"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(arity op)",
+    "new_string": "(@arity op)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(match (exec ",
+    "new_string": "(match (@exec"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "    (step (.0 p)",
+    "new_string": "    (@step (.0 p)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(text b (.1 r) n)",
+    "new_string": "(@text b (.1 r) n)"
+   }
+  },
+  {
+   "result": "<tool_use_error>String to replace not found in file.\nString: (text b (.1 r) n)</tool_use_error>"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(digits (str_to_bytes",
+    "new_string": "(@digits (str_to_bytes"
+   }
+  },
+  {
+   "result": "<tool_use_error>String to replace not found in file.\nString: (digits (str_to_bytes</tool_use_error>"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -nE \"\\((head|rest|last|label_name|is_label|text|byte|split|digits|negate|int_of|drop_n|top|second|binary|underflow|no_label|arity|exec|step) \" vm.bfc; baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Check for leftover bare calls and rerun gate"
+   }
+  },
+  {
+   "result": "31:fn int_of(S)->O<I>:(if (== (@head $0) \"-\") (negate (@digits (@rest $0))) (@digits $0))\n54:  (match (int_of $0)\n{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"code\":\"E_COMPACT_SYNTAX\",\"message\":\"line 31, col 44: unknown operator or expression head 'negate'\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(negate (@digits",
+    "new_string": "(@negate (@digits"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "  (match (int_of $0)",
+    "new_string": "  (match (@int_of $0)"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"underflow\",\"code\":\"E_DUPLICATE\",\"message\":\"duplicate bind alias 'underflow' in batch\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "fn underflow(I [I])",
+    "new_string": "fn underflow_at(I [I])"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully. (file state is current in your context — no need to Read it back)"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": true,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "(@underflow ",
+    "new_string": "(@underflow_at"
+   }
+  },
+  {
+   "result": "<tool_use_error>String to replace not found in file.\nString: (@underflow </tool_use_error>"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"no_label\",\"code\":\"E_DUPLICATE\",\"message\":\"duplicate bind alias 'no_label' in batch\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -n \"underflow\\|no_label\" vm.bfc",
+    "description": "Find underflow and no_label references"
+   }
+  },
+  {
+   "result": "50:fn underflow_at(I [I])->Res:(Stop $1 (str_concat \"underflow at \" (i64_to_str $0)))\n51:fn no_label(S [I])->Res:(Stop $1 (str_concat \"no label \" $0))\n60:  (if (< (list_len $3) 1) (@underflow$2 $6)\n63:  (if (< (list_len $3) 1) (@underflow$2 $6)\n66:  (if (< (list_len $3) 1) (@underflow$2 $6)\n69:  (if (< (list_len $3) 1) (@underflow$2 $6)\n72:  (if (< (list_len $3) 2) (@underflow$2 $6)\n75:  (if (< (list_len $3) 2) (@underflow$2 $6)\n78:  (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t $3 $4 $5 $6)))\n80:  (if (< (list_len $3) 1) (@underflow$2 $6)\n82:      (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t (@drop_n$3 1) $4 $5 $6)))))\n84:  (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t $3 (list_push $4 (sadd $2 1)) $5 $6)))\n86:  (if (< (list_len $4) 1) (@underflow$2 $6)\n153:test jz_not_taken_needs_no_label:(assert (== (@vm (list S \"push 1\" \"jz nowhere\" \"push 7\" \"print\") 100) (tup (list I 7) \"ok\")))\n161:test underflow:(do\n162:  (assert (== (@vm (list S \"push 1\" \"add\") 100) (tup (list_new I) \"underflow at 1\")))\n163:  (assert (== (@vm (list S \"ret\") 100) (tup (list_new I) \"underflow at 0\")))\n164:  (assert (== (@vm (list S \"print\") 100) (tup (list_new I) \"underflow at 0\")))\n165:  (assert (== (@vm (list S \"push 1\" \"swap\") 100) (tup (list_new I) \"underflow at 1\")))\n166:  (assert (== (@vm (list S \"push 4\" \"print\" \"push 5\" \"print\" \"add\") 100) (tup (list I 4 5) \"underflow at 4\"))))\n168:test no_label:(do"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "grep -nE \"@[A-Za-z_0-9]+[\\$(0-9]\" vm.bfc",
+    "description": "Find call names missing a space before arguments"
+   }
+  },
+  {
+   "result": "10:fn is_label(S)->B:(== (@last$0) \":\")\n34:  (if (@is_label$1)\n35:    (tup (.0 $0) (map_put (.1 $0) (@label_name$1) (list_len (.0 $0))))\n60:  (if (< (list_len $3) 1) (@underflow$2 $6)\n61:    (Go (sadd $2 1) (@drop_n$3 1) $4 (map_put $5 $0 (@top$3)) $6))\n63:  (if (< (list_len $3) 1) (@underflow$2 $6)\n64:    (Go (sadd $2 1) (@drop_n$3 1) $4 $5 (list_push $6 (@top$3))))\n66:  (if (< (list_len $3) 1) (@underflow$2 $6)\n67:    (Go (sadd $2 1) (list_push $3 (@top$3)) $4 $5 $6))\n69:  (if (< (list_len $3) 1) (@underflow$2 $6)\n70:    (Go (sadd $2 1) (@drop_n$3 1) $4 $5 $6))\n72:  (if (< (list_len $3) 2) (@underflow$2 $6)\n73:    (Go (sadd $2 1) (list_push (list_push (@drop_n$3 2) (@top$3)) (@second$3)) $4 $5 $6))\n75:  (if (< (list_len $3) 2) (@underflow$2 $6)\n76:    (Go (sadd $2 1) (list_push (@drop_n$3 2) (@binary $0 (@second$3) (@top$3))) $4 $5 $6))\n78:  (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t $3 $4 $5 $6)))\n80:  (if (< (list_len $3) 1) (@underflow$2 $6)\n81:    (if (!= (@top$3) 0) (Go (sadd $2 1) (@drop_n$3 1) $4 $5 $6)\n82:      (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t (@drop_n$3 1) $4 $5 $6)))))\n84:  (match (map_get $1 $0) ((_) (@no_label$0 $6)) ((t) (Go t $3 (list_push $4 (sadd $2 1)) $5 $6)))\n86:  (if (< (list_len $4) 1) (@underflow$2 $6)\n87:    (Go (@top$4) $3 (@drop_n$4 1) $5 $6))\n127:      (match (@exec(get_or $0 $2 (list_new S)) $1 $2 $3 $4 $5 $6)"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "sed -E -i '' 's/@underflow\\$/@underflow_at $/g; s/@(last|label_name|is_label|drop_n|top|second|no_label|exec)([$(])/@\\1 \\2/g' vm.bfc && grep -nE \"@[A-Za-z_0-9]+[\\$(0-9]\" vm.bfc; baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Restore spaces after call names and rerun gate"
+   }
+  },
+  {
+   "result": "{\"cache\":{\"hits\":0,\"invalidated\":0,\"misses\":0},\"diagnostics\":[{\"alias\":\"no_label\",\"code\":\"E_DUPLICATE\",\"message\":\"duplicate bind alias 'no_label' in batch\",\"severity\":\"error\"}],\"holes\":[],\"source\":\"vm.bf\",\"status\":\"invalid\",\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Edit",
+   "input": {
+    "replace_all": false,
+    "file_path": "/private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc",
+    "old_string": "test no_label:(do",
+    "new_string": "test missing_label:(do"
+   }
+  },
+  {
+   "result": "The file /private/var/folders/jk/rc6q55k56bn7jfb6t2_r8cs00000gn/T/tmpx52cqwnc/work/vm.bfc has been updated successfully."
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai build-total vm.bfc vm.bf --json; echo \"exit=$?\"",
+    "description": "Rerun strict build-total gate"
+   }
+  },
+  {
+   "result": "{\"diagnostics\":[{\"alias\":\"vm\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"b0176effaa9a34ee19604d563cfca0c4f58f20e7e194b58d5172935d8ffc77b4\",\"severity\":\"error\"},{\"alias\":\"step\",\"code\":\"E_TOTAL_UNPROVEN\",\"message\":\"strict total mode requires deductive proof of zero crashes/overflows across all 2^64 inputs (got Some(BoundedPass { cases_tested: 1024, unroll_depth: 1, solver: \\\"native-adversary+tactic.tuple_bound_sampling\\\" }))\",\"node_id\":\"fcf6716a8b01fc46dac1fcc9b5196c4b5b35a1da10a42fa3fbad208e78200436\",\"severity\":\"error\"}],\"success\":false}\nexit=1"
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "baifai assemble vm.bfc vm.bf --json; echo \"exit=$?\"; baifai run vm.bf --json; echo \"exit=$?\"",
+    "description": "Assemble vm.bfc and run its tests"
+   }
+  },
+  {
+   "result": "{\"aliases\":56,\"cache\":{\"hits\":55,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"guest\":{\"bf_bytes\":20518,\"compile_steps\":13257605,\"compiler_sha256\":\"e1ecab6985814e6b205fd3bec2028c1e03b266cdecf5625962798b85ef128beb\",\"contract_steps\":58892,\"cross_checked\":true,\"nodes\":56,\"partial\":false,\"program_id\":\"3b27a27afdf8bf57a1abe7cb638c0e2d75e4d0358cf3f0d3cf3c5c17b7736e4c\",\"sha256\":\"bbe5caa21e1de1c23a471a27e20c0e0061f1b77b53e713793bcbba1e0fb67e3d\",\"success\":true,\"wire_sha256\":\"8a6e0f796f9edf4d21a3cd7f17e0608daf1f08f5d76a5c101337eff18a0c8641\"},\"holes\":[],\"nodes\":56,\"output\":\"vm.bf\",\"program_id\":\"3b27a27afdf8bf57a1abe7cb638c0e2d75e4d0358cf3f0d3cf3c5c17b7736e4c\",\"source\":\"vm.bf\",\"status\":\"complete\",\"success\":true,\"total_proven\":false}\nexit=0\n{\"aliases\":56,\"cache\":{\"hits\":55,\"invalidated\":0,\"misses\":0},\"diagnostics\":[],\"holes\":[],\"nodes\":56,\"program_id\":\"3b27a27afdf8bf57a1abe7cb638c0e2d75e4d0358cf3f0d3cf3c5c17b7736e4c\",\"source\":\"vm.bf\",\"status\":\"complete\",\"success\":true,\"tests\":[{\"contract_steps\":114,\"name\":\"arithmetic\",\"node_id\":\"dc4d0b2710854ebd5902c39cf5c18705bc5489197798ed52419c396e203aa009\",\"output\":\"\",\"status\":\"passed\",\"steps\":12631},{\"contract_steps\":15,\"name\":\"bad_op\",\"node_id\":\"37837627f362cde47a39fa80125757e538bfeabcf0b2bbe664e9ae52f2542b24\",\"output\":\"\",\"status\":\"passed\",\"steps\":1863},{\"contract_steps\":21,\"name\":\"call_and_ret\",\"node_id\":\"2d6c03d2dd6fc57264f09019a69bdbd8af29d76b665969fe6b2c4ccdbe6ae5e2\",\"output\":\"\",\"status\":\"passed\",\"steps\":2857},{\"contract_steps\":27,\"name\":\"halts_and_runs_off_end\",\"node_id\":\"8c2f63047044ad7d090d7b3d785a2f87d880c4617ef5b25674f808c332fb5913\",\"output\":\"\",\"status\":\"passed\",\"steps\":3347},{\"contract_steps\":15,\"name\":\"jz_not_taken_needs_no_label\",\"node_id\":\"a0a691445f5756629e090891569d0c419dc99fb1c68bfce8ac1e1472c7baf330\",\"output\":\"\",\"status\":\"passed\",\"steps\":1850},{\"contract_steps\":96,\"name\":\"labels_and_loop\",\"node_id\":\"2ff73596f16c0d67ba34547336b79d1df163f940687dc75c0bbb5023d9d06bee\",\"output\":\"\",\"status\":\"passed\",\"steps\":7483},{\"contract_steps\":39,\"name\":\"limit\",\"node_id\":\"9bb19509f13766b4867dfe2c152128d15fd7f5a63dd20bb4613f4c9751da6a13\",\"output\":\"\",\"status\":\"passed\",\"steps\":3995},{\"contract_steps\":12,\"name\":\"missing_label\",\"node_id\":\"11c307d333598d87538fcaf0e54ed7ec8dfeabdacb81aae9b35e81f6a98445de\",\"output\":\"\",\"status\":\"passed\",\"steps\":2065},{\"contract_steps\":33,\"name\":\"underflow\",\"node_id\":\"4473a32072c89eb315342b8adb57a8dc2fbfd00438356803760152075dfe7c16\",\"output\":\"\",\"status\":\"passed\",\"steps\":5555}]}\nexit=0"
+  }
+ ],
+ "reply": "tested",
+ "guide": "command",
+ "looked_at_github": false,
+ "final": "!bf2 vm\ntype Ins = [S]\ntype Prog = [Ins]\nadt Res = Go(I [I] [I] {S I} [I]) | Stop([I] S)\n\nfn head(S)->S:(match (str_slice $0 0 1) ((_) \"\") ((c) c))\nfn rest(S)->S:(match (str_slice $0 1 (str_len $0)) ((_) \"\") ((s) s))\nfn last(S)->S:(match (str_slice $0 (ssub (str_len $0) 1) (str_len $0)) ((_) \"\") ((s) s))\nfn label_name(S)->S:(match (str_slice $0 0 (ssub (str_len $0) 1)) ((_) \"\") ((s) s))\nfn is_label(S)->B:(== (@last $0) \":\")\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn split_step((* [S] I) I Bytes I)->(* [S] I):\n  (if (== (@byte $2 $1) $3)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))\n    $0)\nfn split(S I)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn digit_step(O<I> I Bytes)->O<I>:\n  (let ((acc $0?) (c (byte_at $2 $1)?))\n    (if (& (>= c 48) (<= c 57)) (some (sadd (smul acc 10) (ssub c 48))) none))\nfn digits(S)->O<I>:\n  (let ((b (str_to_bytes $0)))\n    (if (== (bytes_len b) 0) none (fold (range 0 (bytes_len b)) (some 0) @digit_step b)))\nfn negate(O<I>)->O<I>:(match $0 ((_) none) ((v) (some (ssub 0 v))))\nfn int_of(S)->O<I>:(if (== (@head $0) \"-\") (@negate (@digits (@rest $0))) (@digits $0))\n\nfn scan_line((* Prog {S I}) S)->(* Prog {S I}):\n  (if (@is_label $1)\n    (tup (.0 $0) (map_put (.1 $0) (@label_name $1) (list_len (.0 $0))))\n    (tup (list_push (.0 $0) (@split $1 32)) (.1 $0)))\n\nfn keep_at([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))\nfn drop_n([I] I)->[I]:(fold (range 0 (ssub (list_len $0) $1)) (list_new I) @keep_at $0)\nfn top([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)\nfn second([I])->I:(get_or $0 (ssub (list_len $0) 2) 0)\nfn binary(S I I)->I:\n  (case $0\n    (\"add\" (w+ $1 $2))\n    (\"sub\" (w- $1 $2))\n    (\"mul\" (w* $1 $2))\n    (\"lt\" (if (< $1 $2) 1 0))\n    (\"eq\" (if (== $1 $2) 1 0))\n    (_ 0))\nfn underflow_at(I [I])->Res:(Stop $1 (str_concat \"underflow at \" (i64_to_str $0)))\nfn no_label(S [I])->Res:(Stop $1 (str_concat \"no label \" $0))\n\nfn op_push(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (@int_of $0)\n    ((_) (Stop $6 \"bad op push\"))\n    ((v) (Go (sadd $2 1) (list_push $3 v) $4 $5 $6)))\nfn op_load(S {S I} I [I] [I] {S I} [I])->Res:\n  (Go (sadd $2 1) (list_push $3 (get_or $5 $0 0)) $4 $5 $6)\nfn op_store(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (@drop_n $3 1) $4 (map_put $5 $0 (@top $3)) $6))\nfn op_print(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (@drop_n $3 1) $4 $5 (list_push $6 (@top $3))))\nfn op_dup(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (list_push $3 (@top $3)) $4 $5 $6))\nfn op_drop(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (@drop_n $3 1) $4 $5 $6))\nfn op_swap(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 2) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (list_push (list_push (@drop_n $3 2) (@top $3)) (@second $3)) $4 $5 $6))\nfn op_binary(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 2) (@underflow_at $2 $6)\n    (Go (sadd $2 1) (list_push (@drop_n $3 2) (@binary $0 (@second $3) (@top $3))) $4 $5 $6))\nfn op_jmp(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (map_get $1 $0) ((_) (@no_label $0 $6)) ((t) (Go t $3 $4 $5 $6)))\nfn op_jz(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $3) 1) (@underflow_at $2 $6)\n    (if (!= (@top $3) 0) (Go (sadd $2 1) (@drop_n $3 1) $4 $5 $6)\n      (match (map_get $1 $0) ((_) (@no_label $0 $6)) ((t) (Go t (@drop_n $3 1) $4 $5 $6)))))\nfn op_call(S {S I} I [I] [I] {S I} [I])->Res:\n  (match (map_get $1 $0) ((_) (@no_label $0 $6)) ((t) (Go t $3 (list_push $4 (sadd $2 1)) $5 $6)))\nfn op_ret(S {S I} I [I] [I] {S I} [I])->Res:\n  (if (< (list_len $4) 1) (@underflow_at $2 $6)\n    (Go (@top $4) $3 (@drop_n $4 1) $5 $6))\nfn op_halt(S {S I} I [I] [I] {S I} [I])->Res:(Stop $6 \"ok\")\n\nfn run_op(S S {S I} I [I] [I] {S I} [I])->Res:\n  (case $0\n    (\"push\" (@op_push $1 $2 $3 $4 $5 $6 $7))\n    (\"load\" (@op_load $1 $2 $3 $4 $5 $6 $7))\n    (\"store\" (@op_store $1 $2 $3 $4 $5 $6 $7))\n    (\"add\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"sub\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"mul\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"lt\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"eq\" (@op_binary $0 $2 $3 $4 $5 $6 $7))\n    (\"dup\" (@op_dup $1 $2 $3 $4 $5 $6 $7))\n    (\"drop\" (@op_drop $1 $2 $3 $4 $5 $6 $7))\n    (\"swap\" (@op_swap $1 $2 $3 $4 $5 $6 $7))\n    (\"print\" (@op_print $1 $2 $3 $4 $5 $6 $7))\n    (\"jmp\" (@op_jmp $1 $2 $3 $4 $5 $6 $7))\n    (\"jz\" (@op_jz $1 $2 $3 $4 $5 $6 $7))\n    (\"call\" (@op_call $1 $2 $3 $4 $5 $6 $7))\n    (\"ret\" (@op_ret $1 $2 $3 $4 $5 $6 $7))\n    (\"halt\" (@op_halt $1 $2 $3 $4 $5 $6 $7))\n    (_ (Stop $7 (str_concat \"bad op \" $0))))\n\nfn arity(S)->I:\n  (case $0\n    (\"push\" 2) (\"load\" 2) (\"store\" 2) (\"jmp\" 2) (\"jz\" 2) (\"call\" 2)\n    (\"add\" 1) (\"sub\" 1) (\"mul\" 1) (\"lt\" 1) (\"eq\" 1)\n    (\"dup\" 1) (\"drop\" 1) (\"swap\" 1) (\"print\" 1) (\"ret\" 1) (\"halt\" 1)\n    (_ -1))\nfn exec(Ins {S I} I [I] [I] {S I} [I])->Res:\n  (let ((op (get_or $0 0 \"\")))\n    (if (!= (list_len $0) (@arity op))\n      (Stop $6 (str_concat \"bad op \" op))\n      (@run_op op (get_or $0 1 \"\") $1 $2 $3 $4 $5 $6)))\n\n; $0 program, $1 labels, $2 pc, $3 stack, $4 calls, $5 vars, $6 output, $7 budget left\nfn step(Prog {S I} I [I] [I] {S I} [I] I)->(* [I] S) ~ $7 ? (>= $7 0):\n  (if (>= $2 (list_len $0)) (tup $6 \"ok\")\n    (if (<= $7 0) (tup $6 (str_concat \"limit at \" (i64_to_str $2)))\n      (match (@exec (get_or $0 $2 (list_new S)) $1 $2 $3 $4 $5 $6)\n        ((Go p s c v o) (@step $0 $1 p s c v o (ssub $7 1)))\n        ((Stop o st) (tup o st)))))\n\nfn vm([S] I)->(* [I] S):\n  (let ((p (fold $0 (tup (list_new Ins) (map_new S I)) @scan_line)))\n    (@step (.0 p) (.1 p) 0 (list_new I) (list_new I) (map_new S I) (list_new I) (clamp $1 0 9223372036854775807)))\n\ntest halts_and_runs_off_end:(do\n  (assert (== (@vm (list S \"push 2\" \"push 3\" \"add\" \"print\") 100) (tup (list I 5) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"print\" \"halt\" \"push 9\" \"print\") 100) (tup (list I 1) \"ok\")))\n  (assert (== (@vm (list_new S) 100) (tup (list_new I) \"ok\"))))\n\ntest labels_and_loop:(assert (== (@vm (list S \"push 3\" \"store n\" \"top:\" \"load n\" \"jz end\" \"load n\" \"print\" \"load n\" \"push 1\" \"sub\" \"store n\" \"jmp top\" \"end:\" \"halt\") 100) (tup (list I 3 2 1) \"ok\")))\n\ntest call_and_ret:(assert (== (@vm (list S \"call f\" \"push 2\" \"print\" \"halt\" \"f:\" \"push 1\" \"print\" \"ret\") 100) (tup (list I 1 2) \"ok\")))\n\ntest arithmetic:(do\n  (assert (== (@vm (list S \"push 3\" \"push 5\" \"swap\" \"sub\" \"print\") 100) (tup (list I 2) \"ok\")))\n  (assert (== (@vm (list S \"push 2\" \"dup\" \"mul\" \"print\") 100) (tup (list I 4) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"lt\" \"print\" \"push 2\" \"push 2\" \"eq\" \"print\") 100) (tup (list I 1 1) \"ok\")))\n  (assert (== (@vm (list S \"push 2\" \"push 1\" \"lt\" \"print\") 100) (tup (list I 0) \"ok\")))\n  (assert (== (@vm (list S \"push -5\" \"push 2\" \"mul\" \"print\") 100) (tup (list I -10) \"ok\")))\n  (assert (== (@vm (list S \"load q\" \"print\") 100) (tup (list I 0) \"ok\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"drop\" \"print\") 100) (tup (list I 1) \"ok\"))))\n\ntest jz_not_taken_needs_no_label:(assert (== (@vm (list S \"push 1\" \"jz nowhere\" \"push 7\" \"print\") 100) (tup (list I 7) \"ok\")))\n\ntest limit:(do\n  (assert (== (@vm (list S \"top:\" \"jmp top\") 5) (tup (list_new I) \"limit at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"push 2\" \"push 3\") 2) (tup (list_new I) \"limit at 2\")))\n  (assert (== (@vm (list S \"push 1\" \"print\") -1) (tup (list_new I) \"limit at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"print\") 2) (tup (list I 1) \"ok\"))))\n\ntest underflow:(do\n  (assert (== (@vm (list S \"push 1\" \"add\") 100) (tup (list_new I) \"underflow at 1\")))\n  (assert (== (@vm (list S \"ret\") 100) (tup (list_new I) \"underflow at 0\")))\n  (assert (== (@vm (list S \"print\") 100) (tup (list_new I) \"underflow at 0\")))\n  (assert (== (@vm (list S \"push 1\" \"swap\") 100) (tup (list_new I) \"underflow at 1\")))\n  (assert (== (@vm (list S \"push 4\" \"print\" \"push 5\" \"print\" \"add\") 100) (tup (list I 4 5) \"underflow at 4\"))))\n\ntest missing_label:(do\n  (assert (== (@vm (list S \"jmp nowhere\") 100) (tup (list_new I) \"no label nowhere\")))\n  (assert (== (@vm (list S \"push 0\" \"jz nowhere\") 100) (tup (list_new I) \"no label nowhere\")))\n  (assert (== (@vm (list S \"call nowhere\") 100) (tup (list_new I) \"no label nowhere\"))))\n\ntest bad_op:(do\n  (assert (== (@vm (list S \"push 1\" \"pop\") 100) (tup (list_new I) \"bad op pop\")))\n  (assert (== (@vm (list S \"frob 1\") 100) (tup (list_new I) \"bad op frob\")))\n  (assert (== (@vm (list S \"push x\") 100) (tup (list_new I) \"bad op push\")))\n  (assert (== (@vm (list S \"halt\") 100) (tup (list_new I) \"ok\"))))\n"
+}

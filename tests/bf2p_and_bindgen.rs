@@ -512,6 +512,12 @@ test check_rec_and_fold =
     let rep1 = run_app_build();
     assert_eq!(rep1["modules"][0]["cached"], false);
     assert_eq!(rep1["modules"][1]["cached"], false);
+    for module in rep1["modules"].as_array().unwrap() {
+        assert_eq!(
+            (&module["total_proven"], &module["total_claimed"]),
+            (&true.into(), &false.into())
+        );
+    }
     let pid1 = rep1["program_id"].as_str().unwrap().to_owned();
 
     // Incremental leaf edit on `root_app.bfp`: `dep_math.bf` MUST hit cache and finish < 1.0 s!
@@ -533,6 +539,13 @@ test check_rec_and_fold =
         rep2["modules"][1]["cached"], false,
         "modified root_app.bf must rebuild"
     );
+    // A reused file is not checked again, and the proof of its importer relies on it.
+    for module in rep2["modules"].as_array().unwrap() {
+        assert_eq!(
+            (&module["total_proven"], &module["total_claimed"]),
+            (&false.into(), &true.into())
+        );
+    }
     assert_ne!(rep2["program_id"].as_str().unwrap(), pid1);
     assert!(
         elapsed_inc.as_secs_f64() < 1.0,

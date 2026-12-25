@@ -5,7 +5,8 @@
 
 type FileWrite = (* S Bytes)
 type CliOut = (* I [FileWrite] S S)
-type ServeSt = (* Bytes {S Bytes})
+; the compiler, {workspace: module}, {workspace: whether this run checked its proofs}
+type ServeSt = (* Bytes {S Bytes} {S B})
 ; JNode: (kind: 0=null 1=bool 2=num 3=str 4=arr 5=obj, bval: B, ival: I, raw_or_str: S, arr: [I], obj: {S I})
 type JNode = (* I B I S [I] {S I})
 ; GeneRec: (slug, gene_id, gclass, sha256, exports, payload_bf, raw_json)
@@ -771,25 +772,15 @@ fn list_tree(S)->[S] eff(fs.read):
     ((_) (list S))
     ((b) (match (bytes_to_str b) ((_) (list S)) ((s) (@split_lines s)))))
 
+; The compiler: the file in BAIFAI_COMPILER, even when it is missing, otherwise the one next to the folder of this program.
 fn resolve_configured_compiler()->(+ S Bytes) eff(fs.read):
-  (let ((env_c (@read_env "BAIFAI_COMPILER")))
-    (if (> (str_len env_c) 0)
-      (match (fs_read env_c)
-        ((_) (err (@cat5 "{\"code\":\"E_IO\",\"details\":{\"compiler\":" (@json_quote env_c)
-                         ",\"hint\":\"run make or set BAIFAI_COMPILER\"},\"message\":"
-                         (@json_quote (str_concat "missing configured compiler: " env_c)) ",\"severity\":\"error\"}")))
-        ((b) (ok b)))
-      (let ((exe_p (@read_exe_path))
-            (near (@path_join (@path_dir (@path_dir exe_p)) "baifai/compiler.bf")))
-        (match (fs_read near)
-          ((_)
-            (match (fs_read "target/baifai/compiler.bf")
-              ((_)
-                (match (fs_read "target/baifai/rebuilt.bf")
-                  ((_) (err (@mk_diag_json "E_IO" "missing target/baifai/compiler.bf; run make or set BAIFAI_COMPILER")))
-                  ((b) (ok b))))
-              ((b) (ok b))))
-          ((b) (ok b))))))
+  (let ((named (@read_env "BAIFAI_COMPILER"))
+        (path (if (> (str_len named) 0) named (@path_join (@path_dir (@path_dir (@read_exe_path))) "baifai/compiler.bf"))))
+    (match (fs_read path)
+      ((_) (err (@cat5 "{\"code\":\"E_IO\",\"details\":{\"compiler\":" (@json_quote path)
+                       ",\"hint\":\"keep the downloaded folder together, run make or set BAIFAI_COMPILER\"},\"message\":"
+                       (@json_quote (@cat3 "the compiler " path ": cannot be read")) ",\"severity\":\"error\"}")))
+      ((b) (ok b))))
 
 ; --- Gene Catalog & Active Strain Resolution ---
 
@@ -839,7 +830,7 @@ fn check_prelude(Bytes S [S] S S S)->(+ S Bytes):
           (match (@check_bf_named_json $0 $5 false)
             ((e) (err (@only_diagnostics e)))
             ((checked)
-              (let ((g (try (@json_parse (str_to_bytes (try (@graph_bf_json $0))))))
+              (let ((g (try (@json_parse (str_to_bytes (try (@graph_bf_json $0 false))))))
                     (names (@j_obj_field (.0 g) (.1 g) "aliases"))
                     (effects (@effects_of_functions $0))
                     (lost (@missing_export (.0 g) names $2 0)))
@@ -1217,7 +1208,7 @@ fn cmd_inspect([S] B B B)->CliOut eff(fs.read net):
                 (match (@decompile_bf_to_compact bf)
                   ((e) (@finish_err e "E_COMPACT" $1 $2 $3))
                   ((s) (tup 0 (list FileWrite) s "")))
-                (match (@inspect_wire_json bf $2)
+                (match (@inspect_wire_json bf $2 false)
                   ((e) (@finish_err e "E_INSPECT" $1 $2 $3))
                   ((s) (tup 0 (list FileWrite) (str_concat (@json_reformat s $2) "\n") ""))))))))))
 
@@ -1237,7 +1228,7 @@ fn cmd_graph([S] B B B)->CliOut eff(fs.read net):
     (match (@read_file mod_p)
       ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
-        (match (@graph_bf_json bf)
+        (match (@graph_bf_json bf false)
           ((ge) (@finish_err ge "E_MODULE_DECODE" $1 $2 $3))
           ((gj) (@finish_ok_json gj (list FileWrite) $2))))))
 
@@ -1248,7 +1239,7 @@ fn cmd_query([S] B B B)->CliOut eff(fs.read net):
     (match (@read_file mod_p)
       ((e) (@finish_err e "E_IO" $1 $2 $3))
       ((bf)
-        (match (@query_bf_json bf tgt)
+        (match (@query_bf_json bf tgt false)
           ((qe) (@finish_err qe "E_QUERY_TARGET" $1 $2 $3))
           ((qj) (@finish_ok_json qj (list FileWrite) $2))))))
 
@@ -1281,7 +1272,7 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
                   (match (@decompile_bf_to_compact bf)
                     ((de) (@finish_err de "E_COMPACT" $1 $2 $3))
                     ((bfc_s)
-                      (match (@inspect_wire_json bf false)
+                      (match (@inspect_wire_json bf false false)
                         ((we) (@finish_err we "E_INSPECT" $1 $2 $3))
                         ((v2_s)
                           (let ((v2_tok (@count_wire_tokens v2_s))
@@ -1726,7 +1717,8 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
                           (match (@guest_compile_wire comp_bf (str_to_bytes wire_s) 500000000)
                             ((ge) (@finish_err (@rich_wire_failure_json (str_to_bytes wire_s) out_p ge) "E_CHECK" $1 $2 $3))
                             ((gb)
-                              (let ((patched_bf (.0 gb)))
+                              (let ((no_op (match (@json_parse tx_b) ((_) false) ((t) (== (list_len (@j_kids (.0 t) (.1 t) "operations")) 0))))
+                                    (patched_bf (match (@keep_proofs base_bf (.0 gb) no_op) ((_) (.0 gb)) ((x) x))))
                                 (match (@check_bf_named_json patched_bf out_p false)
                                   ((ce) (@render_check_out ce $1 $2 $3))
                                   ((chk_j)
@@ -2117,8 +2109,12 @@ fn app_module(S S Bytes {S Bytes} {S S} S)->(+ S (* Bytes I)) eff(fs.read net):
         (tests (@j_kids (.0 p) (.1 p) "tests")))
     (if (.0 r) (ok (tup (.0 proven) (list_len tests))) (err (@first_failure (.0 p) tests 0))))
 
-; ({file: module}, {file: source}, {file: digest for its users}, files to write, reports, cache entries, the last module: its bytes, path and program)
-type AppSt = (* {S Bytes} {S S} {S S} [FileWrite] [S] [S] Bytes S S)
+; ({file: module}, {file: source}, {file: digest for its users}, files to write, reports, cache entries, the last module: its bytes, path and program, the modules whose proofs a file supplied)
+type AppSt = (* {S Bytes} {S S} {S S} [FileWrite] [S] [S] Bytes S S [Bytes])
+
+; whether the module $2 has a proof in common with one of $0
+fn any_shared([Bytes] I Bytes)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1) ((_) false) ((m) (if (@share_proofs m $2) true (@any_shared $0 (+ $1 1) $2))))
 
 ; the source file $0 built into the folder $1
 fn app_build_one(S S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net):
@@ -2134,14 +2130,15 @@ fn app_build_one(S S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net):
         (check (match (@check_bf_named_json (.0 m) name false) ((e) e) ((c) c)))
         (p (try (@json_parse (str_to_bytes check))))
         (pid (@j_str_or (.0 p) (.1 p) "program_id" ""))
+        (claimed (if cached true (@any_shared (.9 $4) 0 (.0 m))))
         (report (str_concat
                   (@cat6 "{\"cached\":" (if cached "true" "false") ",\"module\":" (@json_quote name) ",\"nodes\":" (i64_to_str (@j_int_or (.0 p) (.1 p) "nodes" 0)))
-                  (@cat5 ",\"program_id\":" (@json_quote pid) ",\"tests_passed\":" (i64_to_str (.1 m)) ",\"total_proven\":true}")))
+                  (@cat5 ",\"program_id\":" (@json_quote pid) ",\"tests_passed\":" (i64_to_str (.1 m)) (if claimed ",\"total_claimed\":true,\"total_proven\":false}" ",\"total_claimed\":false,\"total_proven\":true}"))))
         (entry (str_concat
                  (@cat6 (@json_quote name) ":{\"bf_sha256\":" (@json_quote (@sha256_hex (.0 m))) ",\"dep_digests\":" deps ",\"program_id\":")
                  (@cat6 (@json_quote pid) ",\"source_sha256\":" (@json_quote sha) ",\"tests_passed\":" (i64_to_str (.1 m)) "}"))))
     (ok (tup (map_put (.0 $4) name (.0 m)) (map_put (.1 $4) name src) (map_put (.2 $4) name (@cat3 pid ":" sha))
-             (if cached (.3 $4) (list_push (.3 $4) (tup to (.0 m)))) (list_push (.4 $4) report) (list_push (.5 $4) entry) (.0 m) to pid)))
+             (if cached (.3 $4) (list_push (.3 $4) (tup to (.0 m)))) (list_push (.4 $4) report) (list_push (.5 $4) entry) (.0 m) to pid (if claimed (list_push (.9 $4) (.0 m)) (.9 $4)))))
 
 fn app_build_modules_loop([S] I S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
@@ -2160,7 +2157,7 @@ fn app_built(S S)->(+ S (* [FileWrite] S)) eff(fs.read net):
         (sha (@sha256_hex compiler))
         (cache_file (@path_join $1 ".baifai-app-cache.json"))
         (st (try (@app_build_modules_loop order 0 $1 compiler (@app_cache cache_file sha)
-                   (tup (map_new S Bytes) (map_new S S) (map_new S S) (list FileWrite) (list S) (list S) b"" "" ""))))
+                   (tup (map_new S Bytes) (map_new S S) (map_new S S) (list FileWrite) (list S) (list S) b"" "" "" (list Bytes)))))
         (made (try (@emit_app_bundle (.6 st))))
         (files (@prefix_files_loop made 0 $1 (.3 st) (list S)))
         (digests (@file_digests made 0 (map_new S S)))
@@ -3008,7 +3005,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
 
 fn serve_init()->ServeSt eff(fs.read):
   (let ((comp (match (@resolve_configured_compiler) ((_) b"") ((b) b))))
-    (tup comp (map_new S Bytes)))
+    (tup comp (map_new S Bytes) (map_new S B)))
 
 fn rpc_ok(S S)->S:(@cat5 "{\"id\":" $0 ",\"ok\":true,\"result\":" $1 "}\n")
 fn rpc_err(S S)->S:(@cat5 "{\"error\":" $1 ",\"id\":" $0 ",\"ok\":false}\n")
@@ -3147,7 +3144,7 @@ fn saved(Bytes Bytes)->(+ S (* Bytes S)) eff(fs.read net):
   (let ((wire (str_to_bytes (try (@inspect_source_json $1 false))))
         (b (try (@guest_compile_wire $0 wire 500000000)))
         (part (> (list_len (match (@json_parse (str_to_bytes (match (@holes_bf_json (.0 b)) ((_) "") ((h) h)))) ((_) (list I)) ((p) (@j_kids (.0 p) (.1 p) "holes")))) 0)))
-    (ok (tup (.0 b) (@build_guest_report_json $0 wire (.0 b) (.1 b) (.2 b) true part ""))))
+    (ok (tup (try (@keep_proofs $1 (.0 b) true)) (@build_guest_report_json $0 wire (.0 b) (.1 b) (.2 b) true part ""))))
 
 ; what Rust calls the JSON value $1 when it wanted another kind
 fn shown([JNode] I)->S:
@@ -3192,7 +3189,8 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                 (comp_bf (if (> (bytes_len (.0 $0)) 0) (.0 $0)
                            (match (@resolve_configured_compiler) ((_) b"") ((b) b))))
                 (wmap (.1 $0))
-                (st_cur (tup comp_bf wmap)))
+                (sure (.2 $0))
+                (st_cur (tup comp_bf wmap sure)))
             (if (== (str_len meth) 0)
               (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" "request missing 'method' string")))
               (case meth
@@ -3211,10 +3209,10 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                               (let ((tp (& (>= (bytes_len bf) 10) (!= (band (@b_at bf 8) 4) 0)))
                                     (mpid (@extract_json_field_raw cj "program_id" "\"\""))
                                     (holes (@extract_json_field_raw cj "holes" "[]"))
-                                    (st1 (tup comp_bf (map_put wmap ws bf)))
+                                    (st1 (tup comp_bf (map_put wmap ws bf) (map_put sure ws false)))
                                     (rj (@cat6 "{\"holes\":" holes ",\"program_id\":" mpid
-                                               ",\"total_proven\":" (str_concat (if tp "true" "false")
-                                                 (@cat3 ",\"workspace\":" (@json_quote ws) "}")))))
+                                               ",\"total_claimed\":" (str_concat (if tp "true" "false")
+                                                 (@cat3 ",\"total_proven\":false,\"workspace\":" (@json_quote ws) "}")))))
                                 (tup st1 (list FileWrite) (@rpc_ok id_j rj))))))))))
                 ("assemble"
                   (let ((mf (if (>= pid 0) (@j_obj_field ar pid "module") -1)))
@@ -3233,7 +3231,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                         (holes (@extract_json_field_raw cj "holes" "[]"))
                                         (part (== (@extract_json_field_raw cj "status" "\"complete\"") "\"partial\""))
                                         (gj (.1 again))
-                                        (st1 (tup comp_bf (map_put wmap ws bf)))
+                                        (st1 (tup comp_bf (map_put wmap ws bf) (map_put sure ws false)))
                                         (rj (str_concat
                                               (@cat6 "{\"guest\":" gj ",\"holes\":" holes
                                                      ",\"partial\":" (if part "true" "false"))
@@ -3248,7 +3246,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                         ((_) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_WORKSPACE" (@cat3 "unknown in-memory workspace '" src_w "'")))))
                         ((bf)
                           (let ((mpid (match (@compute_bf_program_id bf) ((_) "") ((s) s)))
-                                (st1 (tup comp_bf (map_put wmap dst_w bf)))
+                                (st1 (tup comp_bf (map_put wmap dst_w bf) (map_put sure dst_w (get_or sure src_w false))))
                                 (rj (@cat6 "{\"from\":" (@json_quote src_w) ",\"program_id\":" (@json_quote mpid) ",\"to\":" (str_concat (@json_quote dst_w) "}"))))
                             (tup st1 (list FileWrite) (@rpc_ok id_j rj))))))))
                 (_
@@ -3264,7 +3262,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                             ((se) (tup st_cur (list FileWrite) (@rpc_err id_j se)))
                             ((sj) (tup st_cur (list FileWrite) (@rpc_ok id_j sj)))))
                         ("inspect"
-                          (match (@inspect_wire_json bf false)
+                          (match (@inspect_wire_json bf false (get_or sure ws false))
                             ((ie) (tup st_cur (list FileWrite) (@rpc_err id_j ie)))
                             ((ij) (tup st_cur (list FileWrite) (@rpc_ok id_j ij)))))
                         ("holes"
@@ -3272,13 +3270,13 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                             ((he) (tup st_cur (list FileWrite) (@rpc_err id_j he)))
                             ((hj) (tup st_cur (list FileWrite) (@rpc_ok id_j (@cat5 "{\"holes\":" (@extract_json_field_raw hj "holes" "[]") ",\"program_id\":" (@extract_json_field_raw hj "program_id" "\"\"") "}"))))))
                         ("graph"
-                          (match (@graph_bf_json bf)
+                          (match (@graph_bf_json bf (get_or sure ws false))
                             ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j ge)))
                             ((gj) (tup st_cur (list FileWrite) (@rpc_ok id_j gj)))))
                         ("query"
                           (let ((tgt (if (>= pid 0) (@j_str_or ar pid "target" "") "")))
                             (match (if (== (@text_field ar pid "target") false) (err (+ S S) (@rpc_code "E_RPC" "query requires 'target'"))
-                                     (match (@query_bf_json bf tgt) ((e) (err (+ S S) (@rpc_checked e))) ((q) (ok (+ S S) q))))
+                                     (match (@query_bf_json bf tgt (get_or sure ws false)) ((e) (err (+ S S) (@rpc_checked e))) ((q) (ok (+ S S) q))))
                               ((qe) (tup st_cur (list FileWrite) (@rpc_err id_j qe)))
                               ((qj) (tup st_cur (list FileWrite) (@rpc_ok id_j qj))))))
                         ("patch"
@@ -3292,13 +3290,13 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                         (match (@guest_compile_wire comp_bf (str_to_bytes (.0 pw)) 500000000)
                                           ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_checked (@rich_wire_failure_json (str_to_bytes (.0 pw)) ws ge)))))
                                           ((gb)
-                                            (let ((nbf (.0 gb))
+                                            (let ((nbf (match (@keep_proofs bf (.0 gb) (== (list_len (@j_kids ar tf "operations")) 0)) ((_) (.0 gb)) ((x) x)))
                                                   (aff (@extract_json_field_raw (.1 pw) "affected_tests" "[]"))
                                                   (holes (@extract_json_field_raw (.1 pw) "holes" "[]"))
                                                   (part (== (@extract_json_field_raw (.1 pw) "partial" "false") "true"))
                                                   (npid (@extract_json_field_raw (.1 pw) "program_id" "\"\""))
-                                                  (gj (@build_guest_report_json comp_bf (str_to_bytes (.0 pw)) nbf (.1 gb) (.2 gb) true part ""))
-                                                  (st1 (tup comp_bf (map_put wmap ws nbf)))
+                                                  (gj (@build_guest_report_json comp_bf (str_to_bytes (.0 pw)) (.0 gb) (.1 gb) (.2 gb) true part ""))
+                                                  (st1 (tup comp_bf (map_put wmap ws nbf) sure))
                                                   (rj (str_concat
                                                         (@cat6 "{\"affected_tests\":" aff ",\"guest\":" gj ",\"holes\":" holes)
                                                         (@cat6 ",\"partial\":" (if part "true" "false") ",\"program_id\":" npid ",\"workspace\":" (str_concat (@json_quote ws) "}")))))
@@ -3307,7 +3305,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                           (match (@verify_module_bf bf 1024 250000 (list S))
                                 ((ve) (tup st_cur (list FileWrite) (@rpc_err id_j ve)))
                                 ((vp)
-                                  (let ((st1 (tup comp_bf (map_put wmap ws (.0 vp)))))
+                                  (let ((st1 (tup comp_bf (map_put wmap ws (.0 vp)) (map_put sure ws true))))
                                     (tup st1 (list FileWrite) (@rpc_ok id_j (@cat6 "{\"diagnostics\":" (@extract_json_field_raw (.1 vp) "diagnostics" "[]") ",\"reports\":" (@extract_json_field_raw (.1 vp) "reports" "[]") ",\"success\":" (str_concat (@extract_json_field_raw (.1 vp) "success" "false") "}"))))))))
                         ("run"
                           (let ((aio (if (>= pid 0) (@j_bool_or ar pid "allow_io" false) false))
@@ -3784,7 +3782,7 @@ test driver_json_and_codec_self_test:(do
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
 !use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
 !use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)
-!use "cli_core.bf" (@inspect_source_json @inspect_wire_json @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json)
+!use "cli_core.bf" (@inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs)
 !use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire @spent)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)

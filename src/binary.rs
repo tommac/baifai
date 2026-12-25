@@ -1399,6 +1399,7 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
         aliases,
         certs,
         total_proven: header_total,
+        proofs_checked: false,
     };
 
     verify_module_hashes(&module).map_err(|msg| Diagnostic::error("E_NODE_HASH_MISMATCH", msg))?;

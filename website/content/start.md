@@ -1,28 +1,22 @@
-To install BAIFAI on macOS or Linux, build the command-line tool from source with `make rebuild`. The steps below use a POSIX shell and include a check of the installation and a first program.
+To install BAIFAI on macOS or Linux, run one command. It gets the command-line tool, the compiler and the language guide. You need no Rust, Python or Make.
 
-<h2 id="1-build-the-cli">1. Install BAIFAI and build the compiler</h2>
-
-Install Make, Python 3.9 or newer, [Rust with Cargo](https://www.rust-lang.org/tools/install) and [Git](https://git-scm.com/downloads). This guide uses the [source revision](@SOURCE@) that the examples were tested against.
+<h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
 ```sh
-git clone https://github.com/tommac/baifai.git
-cd baifai
-git switch --detach @REV@
-make rebuild
-export PATH="$PWD/target/release:$PATH"
+curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
+export PATH="$PWD/baifai/bin:$PATH"
 baifai --version
 ```
 
-The build produces the host CLI at `target/release/baifai` and the self-compiled guest at `target/baifai/rebuilt.bf`. The PATH setting applies to this shell. Keep the repository root as your working directory.
+This unpacks a folder `baifai` where you are. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. On Windows, use WSL.
 
-## 2. Check the installation
+On a Mac, use this command rather than a browser: macOS blocks the program after a browser download, because it isn't signed with an Apple certificate. The [releases page](https://github.com/tommac/baifai/releases/latest) has checksums.
 
-```sh
-baifai run examples/core.bf --json
-baifai verify examples/core.bf --json
-```
+You can also build the BAIFAI compiler and the command yourself, with Rust, Python and Make: see [Build from source](https://github.com/tommac/baifai#build-from-source).
 
-Look for `"success":true` in the first response. Both `test.arithmetic` and `test.loop_sum` should pass. The verifier reports on four functions, including `math.clamp` and `math.factorial`. Read each certificate’s status to see what was proved.
+## 2. Give your agent the guide
+
+`baifai/GUIDE.md` has the whole language for exactly this version. Your agent should read it before it writes BAIFAI.
 
 ## 3. Write a greeting
 

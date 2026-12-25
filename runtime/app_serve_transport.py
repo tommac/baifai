@@ -33,6 +33,7 @@ class VmBridge:
         loaded = self._rpc("load", {"path": bf_path})
         self.program_id = loaded["program_id"]
         self.total_proven = bool(loaded.get("total_proven", False))
+        self.total_claimed = bool(loaded.get("total_claimed", False))
         ran = self._rpc("run", {})
         if not ran.get("success", False):
             raise RuntimeError(f"BAIFAI self-test failed at boot: {ran}")
@@ -202,6 +203,7 @@ def handle_client(app: AppServer, conn: socket.socket) -> None:
                     "runtime": "baifai-register-vm-2.1",
                     "baifai_program_id": app.vm.program_id,
                     "total_proven": app.vm.total_proven,
+                    "total_claimed": app.vm.total_claimed,
                 },
             )
             return

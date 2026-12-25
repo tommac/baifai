@@ -109,6 +109,24 @@ def requests(rust, cwd):
     return {"methods": lines(first(core)), "patches": lines(second(core))}
 
 
+# A module with stored proofs: `f` and `g` are proven, `h` is only tested, because the prover does not know that no square is 2.
+PROOFS = {"good": "!bf2 m\nfn f(B)->I:(/ 1 (if $0 2 1))\nfn g(B)->I ! (>= $ret 0):(+ (@f $0) 1)\ntest t:(assert (== (@g true) 1))\n"}
+PROOFS["mixed"] = PROOFS["good"] + "fn h(I)->I ! (>= $ret 0):(if (== (w* $0 $0) 2) -1 0)\n"
+_ONE = {"k": "fn", "bind": "one", "in": ["i64"], "out": "i64", "eff": [], "body": {"b": [{"i": [], "p": [], "t": ["ret", 1]}]}}
+CHANGES = {"none": {"operations": []}, "more": {"operations": [{"op": "upsert", "declaration": _ONE}]},
+           "less": {"operations": [{"op": "upsert", "declaration": {**_ONE, "bind": "f", "in": ["bool"]}}]}}
+
+
+def stored(path):
+    """requests for `serve` about a module with stored proofs: loaded, copied, changed, and checked in between"""
+    ask = lambda w: [[m, {"workspace": w, "target": "f"}] for m in ("graph", "query", "inspect", "source")]
+    change = lambda w, c: ["patch", {"workspace": w, "transaction": CHANGES[c]}]
+    q = [["load", {"path": path}], *ask("main"), ["fork", {"to": "b"}], change("b", "more"), *ask("b"), change("b", "less"), *ask("b"),
+         ["verify", {}], *ask("main"), *ask("b"), ["fork", {"to": "c"}], *ask("c"), change("c", "more"), *ask("c"), change("c", "less"), *ask("c"),
+         ["save", {"workspace": "c", "path": "c.bf"}], ["save", {"path": "main.bf"}], *ask("main"), ["run", {}], ["evolve_report", {}], *ask("main"), ["load", {"path": path}], *ask("main")]
+    return "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(q))
+
+
 DEP = """!bf2p dep_math
 !rec Pair(a:I b:I)
 !fn pair_sum(Pair)->I

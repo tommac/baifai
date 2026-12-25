@@ -6,7 +6,7 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, and sources with wide and deep types. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, and sources with wide and deep types. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
 import argparse, base64, collections, concurrent.futures, ctypes, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
@@ -317,6 +317,66 @@ def forged(rust, free, limit):
     return bad, total
 
 
+STORED = """inspect {m}
+inspect {m} --source
+graph {m}
+query {m} f
+query {m} h
+query {m} t
+holes {m}
+compact {m}
+check {m} --no-cache
+run {m} --no-cache
+trace {m} t
+verify {m} --no-cache
+verify {m} --write-certs --no-cache
+patch {m} none.json none.bf --no-cache
+patch {m} more.json more.bf --no-cache
+patch {m} less.json less.bf --no-cache
+commit {m} more.json commit.bf --verify --no-cache
+inspect more.bf
+graph less.bf
+graph commit.bf"""
+
+
+def stored(rust, free, limit):
+    """what the commands say about proofs that are stored in a file, and what they keep of them"""
+    bad = total = 0
+    for name, text in zero_cases.PROOFS.items():
+        with tempfile.TemporaryDirectory(prefix="zero-") as t:
+            folders = [pathlib.Path(t).resolve() / x for x in "rf"]
+            for d in folders:
+                d.mkdir()
+                (d / "m.bfc").write_text(text)
+                for argv in (["self-build", "m.bfc", "m.bf", "--compiler", os.environ["BAIFAI_COMPILER"]], ["verify", "m.bf", "--write-certs"], ["build-total", "m.bfc", "total.bf"]):
+                    run([rust, *argv, "--no-cache"][:None if argv[0] != "self-build" else -1], limit, d)
+                for change, patch in zero_cases.CHANGES.items():
+                    (d / f"{change}.json").write_text(json.dumps(patch))
+            for m in ("m.bf", "total.bf"):
+                if not (folders[0] / m).exists():
+                    continue
+                for line in [x.replace("{m}", m) for x in STORED.splitlines()] + ["serve"]:
+                    got = []
+                    for program, d in zip((rust, free), folders):
+                        with tempfile.TemporaryFile() as asked:
+                            asked.write(zero_cases.stored(m).encode()), asked.seek(0)
+                            r = run([program, *line.split(), *([] if line == "serve" else ["--json"])], limit, d, stdin=asked)
+                        got.append(tuple(x.replace(str(d).encode(), b"{o}") if isinstance(x, bytes) else x for x in r))
+                    files = [{p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and p.name != ".baifai-cache.json"} for d in folders]
+                    if line == "serve":
+                        rows = [[STEPS.sub(b"", x) for x in g[1].splitlines()] for g in got]
+                        why = [zero_cases.stored(m).splitlines()[i][:90] for i, (x, y) in enumerate(zip(*rows)) if x != y] + (["length"] if len(rows[0]) != len(rows[1]) else [])
+                    else:
+                        why = [] if verdict(*got) in ("same", "steps", "decimals") else ["output"]
+                    wrong = sorted(k for k in {*files[0], *files[1]} if files[0].get(k) != files[1].get(k))
+                    for k in wrong:  # the next commands get the same files
+                        (folders[1] / k).write_bytes(files[0].get(k, b""))
+                    why += wrong
+                    total, bad = total + 1, bad + bool(why)
+                    print(f"{'DIFFERENT' if why else 'same':10} exit {got[0][0]}/{got[1][0]}  {line} with stored proofs of {name}  {'; '.join(why)}", flush=True)
+    return bad, total
+
+
 def wide(rust, free, guest, limit):
     """both programs build the same module, or refuse, and give the same verdicts on it. Lists or maps nested 24 deep are only built: the proof
     of both tries values with more than one element at each level, takes twice the memory for each and needs more than a machine has"""
@@ -388,7 +448,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), wide(rust, free, guest, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0

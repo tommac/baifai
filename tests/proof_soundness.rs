@@ -594,6 +594,80 @@ fn types_and_values_that_differ_only_far_down_are_not_equal() {
     thread.spawn(run).unwrap().join().unwrap();
 }
 
+/// Anyone can write a file, so a proof in it is a claim. `inspect`, `graph`, `query` and the daemon
+/// repeated it as `proven`, also for a function that stops and one that breaks its postcondition.
+#[test]
+fn a_reply_calls_a_proof_claimed_unless_this_run_checked_it() {
+    let bad = "!bf2 m\nfn f(B)->I:(/ 1 (if $0 0 1))\nfn g(B)->I ! (> $ret 0):(if $0 0 1)\n";
+    let good = "!bf2 m\nfn f(B)->I:(/ 1 (if $0 2 1))\nfn g(B)->I ! (>= $ret 0):(if $0 0 1)\n";
+    let folder = std::env::temp_dir().join(format!("baifai_claims_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+    let run = |args: &[&str], input: &str| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .args(args)
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+
+    let mut fake = checked(bad);
+    for id in fake.nodes.keys().copied().collect::<Vec<_>>() {
+        let (tier, solver) = (1, "native-dbm-zone".to_owned());
+        let cert = VerificationCert::Proven { tier, solver };
+        fake.certs.insert(id, cert);
+    }
+    fake.total_proven = true;
+    std::fs::write(path("fake.bf"), encode_module(&fake).unwrap()).unwrap();
+    let mut proven = checked(good);
+    assert!(verify_total_proof_gate(&mut proven, &VerifyOptions::strict_total()).passed);
+    assert!(proven.is_total_proven() && !proven.is_total_claimed());
+    let status = |module: &Module| {
+        let id = module.aliases["f"];
+        module.certificate_reply(&id).unwrap()["status"].clone()
+    };
+    assert_eq!(status(&proven), "proven");
+    std::fs::write(path("good.bf"), encode_module(&proven).unwrap()).unwrap();
+
+    // A file says the same whether its proofs are true or not.
+    for name in ["fake.bf", "good.bf"] {
+        let file = path(name);
+        let load = serde_json::json!({"id": 1, "method": "load", "params": {"path": file}});
+        let query = serde_json::json!({"id": 2, "method": "query", "params": {"target": "f"}});
+        for (args, input) in [
+            (vec!["inspect", &file], String::new()),
+            (vec!["graph", &file], String::new()),
+            (vec!["query", &file, "f"], String::new()),
+            (vec!["serve"], format!("{load}\n{query}\n")),
+        ] {
+            let reply = run(&args, &input);
+            assert!(
+                reply.contains("\"status\":\"claimed\""),
+                "{args:?}: {reply}"
+            );
+            assert!(
+                reply.contains("\"verdict\":\"proven\""),
+                "{args:?}: {reply}"
+            );
+            for unchecked in ["\"status\":\"proven\"", "\"total_proven\":true"] {
+                assert!(!reply.contains(unchecked), "{args:?}: {reply}");
+            }
+        }
+    }
+    // A check in the same run decides.
+    let strict = |name: &str| run(&["--json", "check", &path(name), "--strict-total"], "");
+    assert!(strict("fake.bf").contains("E_COUNTEREXAMPLE"));
+    let mut again = decode_module(&std::fs::read(path("good.bf")).unwrap()).unwrap();
+    assert!(again.is_total_claimed() && status(&again) == "claimed");
+    assert!(verify_total_proof_gate(&mut again, &VerifyOptions::strict_total()).passed);
+    assert!(again.is_total_proven() && status(&again) == "proven");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The gate accepts a function that acts only if it requires the operator's permission function.
 #[test]
 fn an_effect_needs_the_permission_function_that_the_operator_names() {

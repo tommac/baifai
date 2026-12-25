@@ -22,6 +22,7 @@ The verifier reports `proven` for the function. The test passes 127 and prints 1
 | `proven` | A supported proof or exhaustive finite check established the claim. |
 | `bounded_pass` | The cases examined passed. Other inputs may behave differently. |
 | `refuted` | The verifier found an input that violates the claim. Inspect the witness. |
+| `claimed` | A file says so, and this run did not check it. `verdict` holds what the file says. Run `check --strict-total`. |
 
 ## Find a counterexample
 
