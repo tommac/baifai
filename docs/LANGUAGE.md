@@ -26,7 +26,7 @@ A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeI
 
 ### Interned source types
 
-A module may include `"type_pool":[{"list":"i64"},{"sum":["unit","str"]}]`. Each entry is a closed type with no integer references. In declarations, a zero-based integer in a type position selects an entry. For example, `"in":[0,{"tuple":[0,1]}],"out":1` takes a list and a pair and returns the sum. References are valid in signatures, block parameters, and the type arguments of `inj`, `hole`, `list_new`, `list_of` and `map_new`. Numeric literals, tags and register indices keep their ordinary meanings. Missing indices fail assembly. Interning is independent of the optional `wire.type_aliases` gene.
+A module may include `"type_pool":[{"list":"i64"},{"sum":["unit","str"]}]`. Each entry is a closed type with no integer references. In declarations, a zero-based integer in a type position selects an entry. For example, `"in":[0,{"tuple":[0,1]}],"out":1` takes a list and a pair and returns the sum. References are valid in signatures, block parameters, and the type arguments of `inj`, `hole`, `list_new`, `list_of` and `map_new`. Numeric literals, tags and register indices keep their ordinary meanings. Missing indices fail assembly. Every use counts in full towards the [size limits](BINARY.md#size-limits). Interning is independent of the optional `wire.type_aliases` gene.
 
 The [compiler source](../compiler/compiler.bf2.json) uses the same syntax. Use `@bind` for a named callee whose implementation may change, `#node_id` for an exact dependency and `call_self` for direct recursion.
 

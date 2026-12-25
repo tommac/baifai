@@ -196,7 +196,7 @@ fn typed_holes_produce_synthesis_briefs_and_capture_live_witnesses_on_partial_ru
         ]
     }));
 
-    let holes = extract_holes(&partial_mod);
+    let holes = extract_holes(&partial_mod).unwrap();
     assert_eq!(holes.len(), 1);
     assert_eq!(holes[0].hole_id, 7);
     assert_eq!(holes[0].expected_type, json!("i64"));
@@ -231,4 +231,47 @@ fn typed_holes_produce_synthesis_briefs_and_capture_live_witnesses_on_partial_ru
         hole_diag.witness.as_ref().unwrap().frame_locals["$0"],
         json!(21)
     );
+}
+
+/// Runs a command on a compiled source with a limit on the memory, in MiB.
+fn run_within(mib: u32, command: &[&str], source: &str) -> (bool, serde_json::Value) {
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), "memory.bfc");
+    let bytes = baifai::binary::encode_module(&result.module.unwrap()).unwrap();
+    let file = format!("baifai-memory-{}-{}.bf", std::process::id(), command[0]);
+    let path = std::env::temp_dir().join(file);
+    std::fs::write(&path, bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+        .args(command)
+        .arg(&path)
+        .arg("--json")
+        .env("BAIFAI_MAX_MEMORY", mib.to_string())
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let reply = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.success(), reply)
+}
+
+#[test]
+fn a_program_is_stopped_before_it_fills_the_memory() {
+    // Holds 256 MB while it counts.
+    let source = "!bf2 m
+fn twice(S I)->S:(str_concat $0 $0)
+fn next(I I)->I:(wadd $0 $1)
+test t:(let ((text (fold (range 0 28) \"a\" @twice)))
+  (assert (> (+ (fold (range 0 1000000) 0 @next) (str_len text)) 0)))";
+    let (success, reply) = run_within(100, &["run", "--max-steps", "100000000"], source);
+    assert!(!success, "{reply}");
+    let error = &reply["diagnostics"][0];
+    assert_eq!(error["code"], "E_RESOURCE", "{reply}");
+    let details = json!({"resource": "memory", "limit": 100});
+    assert_eq!(error["details"], details, "{reply}");
+}
+
+#[test]
+fn samples_of_a_deep_type_stay_small() {
+    // A list gets up to three elements at every level. All samples together once took 800 MB here.
+    let list = format!("{}B{}", "[".repeat(18), "]".repeat(18));
+    let (success, reply) = run_within(100, &["verify"], &format!("!bf2 m\nfn f({list})->I:1"));
+    assert!(success, "{reply}");
 }

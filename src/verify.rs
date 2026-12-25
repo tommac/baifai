@@ -2357,7 +2357,21 @@ fn collect_i64_constants(node: &Node) -> BTreeSet<i64> {
     set
 }
 
+/// Parts a sample may have before its lists and maps stay empty. They get up to three elements at
+/// every level, so the samples of a list nested 20 deep once took 1.7 GB, and every further level
+/// half as much again. The largest sample for a function of the toolchain has 14,111 parts.
+const MAX_SAMPLE_PARTS: usize = 1 << 16;
+
 fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<RuntimeValue>> {
+    let mut left = MAX_SAMPLE_PARTS;
+    domain_values(ty, i64_bound, &mut left)
+}
+
+fn domain_values(
+    ty: &Type,
+    i64_bound: Option<(i64, i64)>,
+    left: &mut usize,
+) -> Option<Vec<RuntimeValue>> {
     match ty {
         Type::Unit => Some(vec![RuntimeValue::Unit]),
         Type::Bool => Some(vec![RuntimeValue::Bool(false), RuntimeValue::Bool(true)]),
@@ -2373,11 +2387,13 @@ fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<R
         Type::Tuple(items) if items.len() <= 4 => {
             let mut acc = vec![Vec::new()];
             for item in items {
-                let dom = exact_domain_values(item, None)?;
-                if acc.len() * dom.len() > 4_096 {
+                let dom = domain_values(item, None, left)?;
+                let count = acc.len() * dom.len();
+                if count > 4_096 {
                     return None;
                 }
-                let mut next = Vec::with_capacity(acc.len() * dom.len());
+                *left = left.checked_sub(count)?;
+                let mut next = Vec::with_capacity(count);
                 for prefix in &acc {
                     for v in &dom {
                         let mut row = prefix.clone();
@@ -2391,13 +2407,19 @@ fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<R
         }
         Type::Sum(variants) => {
             let mut out = Vec::new();
+            *left = left.checked_sub(ty.parts())?;
+            let ty = Rc::new(ty.clone());
             for (tag, vty) in variants.iter().enumerate() {
-                let dom = exact_domain_values(vty, None)?;
+                let dom = domain_values(vty, None, left)?;
                 if out.len() + dom.len() > 4_096 {
                     return None;
                 }
                 for v in dom {
-                    out.push(RuntimeValue::sum(tag as u32, ty.clone(), v));
+                    out.push(RuntimeValue::Sum {
+                        tag: tag as u32,
+                        ty: ty.clone(),
+                        payload: Rc::new(v),
+                    });
                 }
             }
             Some(out)
@@ -2446,93 +2468,111 @@ impl TypeBoundTree {
     }
 }
 
+/// Makes random values for the parameters of a function.
+struct Sampler<'a> {
+    constants: &'a [i64],
+    rng: SplitMix64,
+    /// The parts of the sample so far, with those of the types that its values carry.
+    parts: usize,
+}
+
+impl Sampler<'_> {
+    /// The length of a list or map whose type has this many parts.
+    fn len(&mut self, type_parts: usize) -> usize {
+        let len = (self.rng.next_u64() as usize) % 4;
+        self.parts += type_parts;
+        if self.parts > MAX_SAMPLE_PARTS {
+            0
+        } else {
+            len
+        }
+    }
+}
+
 fn gen_value_with_bound_tree(
     ty: &Type,
     tree: &TypeBoundTree,
-    constants: &[i64],
-    rng: &mut SplitMix64,
+    sampler: &mut Sampler,
 ) -> RuntimeValue {
     match (ty, tree) {
-        (Type::I64, TypeBoundTree::I64(b)) => gen_value_for_type(ty, *b, constants, rng),
+        (Type::I64, TypeBoundTree::I64(b)) => gen_value_for_type(ty, *b, sampler),
         (Type::Tuple(items), TypeBoundTree::Tuple(subtrees)) if items.len() == subtrees.len() => {
             RuntimeValue::tuple(
                 items
                     .iter()
                     .zip(subtrees.iter())
-                    .map(|(t, bt)| gen_value_with_bound_tree(t, bt, constants, rng))
+                    .map(|(t, bt)| gen_value_with_bound_tree(t, bt, sampler))
                     .collect(),
             )
         }
         (Type::List(elem), TypeBoundTree::List(elem_bt)) => {
-            let len = (rng.next_u64() as usize) % 4;
+            let len = sampler.len(elem.parts());
             let mut items = Vec::with_capacity(len);
             for _ in 0..len {
-                items.push(gen_value_with_bound_tree(elem, elem_bt, constants, rng));
+                items.push(gen_value_with_bound_tree(elem, elem_bt, sampler));
             }
             RuntimeValue::list((**elem).clone(), items)
         }
-        _ => gen_value_for_type(ty, None, constants, rng),
+        _ => gen_value_for_type(ty, None, sampler),
     }
 }
 
-fn gen_value_for_type(
-    ty: &Type,
-    bound: Option<(i64, i64)>,
-    constants: &[i64],
-    rng: &mut SplitMix64,
-) -> RuntimeValue {
+fn gen_value_for_type(ty: &Type, bound: Option<(i64, i64)>, sampler: &mut Sampler) -> RuntimeValue {
+    sampler.parts += 1;
+    let constants = sampler.constants;
     match ty {
         Type::Unit => RuntimeValue::Unit,
-        Type::Bool => RuntimeValue::Bool((rng.next_u64() & 1) == 1),
+        Type::Bool => RuntimeValue::Bool((sampler.rng.next_u64() & 1) == 1),
         Type::I64 => {
             let (lo, hi) = bound.unwrap_or((i64::MIN, i64::MAX));
             // 50% boundary/constant pool filtered to [lo, hi], 50% uniform over [lo, hi]
-            if (rng.next_u64() & 1) == 0 && !constants.is_empty() {
-                let idx = (rng.next_u64() as usize) % constants.len();
+            if (sampler.rng.next_u64() & 1) == 0 && !constants.is_empty() {
+                let idx = (sampler.rng.next_u64() as usize) % constants.len();
                 let c = constants[idx];
                 if c >= lo && c <= hi {
                     return RuntimeValue::I64(c);
                 }
             }
-            RuntimeValue::I64(rng.range_i64(lo, hi))
+            RuntimeValue::I64(sampler.rng.range_i64(lo, hi))
         }
         Type::Str => {
             let pool = ["", "a", "baifai", "0", "utf8-✓"];
-            RuntimeValue::str(pool[(rng.next_u64() as usize) % pool.len()].to_owned())
+            RuntimeValue::str(pool[(sampler.rng.next_u64() as usize) % pool.len()].to_owned())
         }
         Type::Bytes => {
             let pool: [&[u8]; 4] = [&[], &[0], &[0xff], &[0xde, 0xad, 0xbe, 0xef]];
-            RuntimeValue::bytes(pool[(rng.next_u64() as usize) % pool.len()].to_vec())
+            RuntimeValue::bytes(pool[(sampler.rng.next_u64() as usize) % pool.len()].to_vec())
         }
         Type::Tuple(items) => RuntimeValue::tuple(
             items
                 .iter()
-                .map(|t| gen_value_for_type(t, None, constants, rng))
+                .map(|t| gen_value_for_type(t, None, sampler))
                 .collect(),
         ),
         Type::Sum(variants) => {
-            let tag = (rng.next_u64() as usize) % variants.len();
+            let tag = (sampler.rng.next_u64() as usize) % variants.len();
+            sampler.parts += ty.parts();
             RuntimeValue::sum(
                 tag as u32,
                 ty.clone(),
-                gen_value_for_type(&variants[tag], None, constants, rng),
+                gen_value_for_type(&variants[tag], None, sampler),
             )
         }
         Type::List(elem) => {
-            let len = (rng.next_u64() as usize) % 4;
+            let len = sampler.len(elem.parts());
             let mut items = Vec::with_capacity(len);
             for _ in 0..len {
-                items.push(gen_value_for_type(elem, None, constants, rng));
+                items.push(gen_value_for_type(elem, None, sampler));
             }
             RuntimeValue::list((**elem).clone(), items)
         }
         Type::Map(k, v) => {
-            let len = (rng.next_u64() as usize) % 4;
+            let len = sampler.len(k.parts() + v.parts());
             let mut entries = BTreeMap::new();
             for _ in 0..len {
                 entries.insert(
-                    gen_value_for_type(k, None, constants, rng),
-                    gen_value_for_type(v, None, constants, rng),
+                    gen_value_for_type(k, None, sampler),
+                    gen_value_for_type(v, None, sampler),
                 );
             }
             RuntimeValue::map((**k).clone(), (**v).clone(), entries)
@@ -2570,21 +2610,16 @@ fn run_adversarial_search(
     }
 
     if can_exhaust {
-        let mut grid: Vec<Vec<RuntimeValue>> = vec![Vec::new()];
-        for axis in &exact_axes {
-            let mut next = Vec::with_capacity(grid.len() * axis.len());
-            for prefix in &grid {
-                for v in axis {
-                    let mut row = prefix.clone();
-                    row.push(v.clone());
-                    next.push(row);
-                }
-            }
-            grid = next;
-        }
         let mut admissible_tested = 0usize;
         let mut incomplete = false;
-        for args in grid {
+        for row in 0..total_exact {
+            let mut rest = row;
+            let mut args: Vec<RuntimeValue> = Vec::with_capacity(exact_axes.len());
+            for axis in exact_axes.iter().rev() {
+                args.push(axis[rest % axis.len()].clone());
+                rest /= axis.len();
+            }
+            args.reverse();
             let (outcome, _) =
                 Vm::new(module, vm_cfg.clone(), None).eval_function_for_verify(node, args.clone());
             match outcome {
@@ -2645,19 +2680,23 @@ fn run_adversarial_search(
 
     // Deterministic seed derived from node's content hash!
     let seed = u64::from_le_bytes(node.id.0[..8].try_into().unwrap());
-    let mut rng = SplitMix64::new(seed);
-    while candidates.len() < opts.max_cases {
-        let args: Vec<RuntimeValue> = node
-            .params
-            .iter()
-            .zip(nested_trees.iter())
-            .map(|(p, bt)| gen_value_with_bound_tree(p, bt, &constants, &mut rng))
-            .collect();
-        candidates.push(args);
-    }
+    let mut sampler = Sampler {
+        constants: &constants,
+        rng: SplitMix64::new(seed),
+        parts: 0,
+    };
+    let random = opts.max_cases.saturating_sub(candidates.len());
+    // One sample is made at a time, since all of them together can be large.
+    let samples = std::iter::repeat_with(|| {
+        sampler.parts = 0;
+        let params = node.params.iter().zip(nested_trees.iter());
+        params
+            .map(|(p, bt)| gen_value_with_bound_tree(p, bt, &mut sampler))
+            .collect()
+    });
 
     let mut admissible_tested = 0usize;
-    for args in candidates {
+    for args in candidates.into_iter().chain(samples.take(random)) {
         let (outcome, _) =
             Vm::new(module, vm_cfg.clone(), None).eval_function_for_verify(node, args.clone());
         match outcome {

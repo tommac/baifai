@@ -634,7 +634,8 @@ test lanes:(do
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
 | `E_TOTAL_UNPROVEN` | no proof and no counterexample. Move arithmetic into helpers of one line: see "Arithmetic and proofs". `BoundedPass` in the message only says how many inputs were tried. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
-| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N` |
+| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N`; or over 8,192 MiB of memory or half of the computer's: `BAIFAI_MAX_MEMORY=N` |
+| `E_MODULE_SIZE` | a type of over 16,384 parts, as after `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
 Habits from other languages that fail here:
