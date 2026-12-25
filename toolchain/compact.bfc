@@ -240,16 +240,16 @@ fn span_json(Span)->S:
   (@cat7 "{\"byte\":" (i64_to_str (.2 $0)) ",\"col\":" (i64_to_str (.1 $0))
     ",\"line\":" (i64_to_str (.0 $0)) "}")
 
-fn diag_trailing_paren(S Span Span B S I)->S:
+fn diag_trailing_paren(S Span Span S)->S:
   (let ((msg (@cat5 "line " (i64_to_str (.0 $2)) ", col " (i64_to_str (.1 $2)) ": unexpected ')'"))
-        (rep (if $3
-               (@cat5 ",\"repair\":{\"byte\":" (i64_to_str $5)
-                 ",\"delete\":\")\",\"source_sha256\":" (@json_quote $4) "}")
-               ""))
-        (det (@cat6 "{\"body_open\":" (@span_json $1) rep ",\"unexpected\":" (@span_json $2) "}")))
+        (det (@cat6 "{\"body_open\":" (@span_json $1) $3 ",\"unexpected\":" (@span_json $2) "}")))
     (@cat7 "{\"alias\":" (@json_quote $0)
       ",\"code\":\"E_COMPACT_SYNTAX\",\"details\":" det
       ",\"message\":" (@json_quote msg) ",\"severity\":\"error\"}"))
+
+fn unique_repair(S I)->S:
+  (@cat5 ",\"repair\":{\"byte\":" (i64_to_str $1)
+    ",\"delete\":\")\",\"source_sha256\":" (@json_quote $0) "}")
 
 fn is_all_digits_loop(Bytes I I)->B ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) true
@@ -6366,35 +6366,182 @@ fn filter_known_nids([S] I {S RNode} [S])->[S] ~ (if (> (list_len $0) $1) (ssub 
         (@filter_known_nids $0 (+ $1 1) $2 (list_push $3 id))
         (@filter_known_nids $0 (+ $1 1) $2 $3))))
 
-fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "lowering fuel exhausted"))
-    (let ((toks (@lex_compact $0)?)
-          (def_m (if (> (str_len $1) 0) $1 "anonymous"))
-          (hdr (if (| (@is_tok_sym toks 0 "module") (@is_tok_sym toks 0 "!bf2"))
-                 (let ((rm (@expect_tok_sym toks 1 "module name")?))
-                   (ok (+ S (* S I)) (tup (.0 rm) (.2 rm))))
-                 (ok (+ S (* S I)) (tup def_m 0))))
-          (hi hdr?)
-          (mname (.0 hi))
-          (pt (@parse_top_loop toks (.1 hi) mname $4 (@tp_new) (@empty_tenv) (list FNode)
-                (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
-                $3 (map_new S RNode) (map_new S S))?))
-      (if (.0 (.10 pt))
-        (let ((tr (.1 (.10 pt)))
-              (fname (.0 tr))
-              (open_sp (.1 tr))
-              (close_sp (.2 tr))
-              (cb (.2 close_sp))
-              (pre_s (@s_slice $0 0 cb))
-              (post_s (@s_slice $0 (+ cb 1) (str_len $0)))
-              (can_try (& (@str_ends_with pre_s ")") (== (@str_starts_with post_s "?") false)))
-              (has_rep (if (& can_try (> $5 1))
-                         (match (@lower_compact_internal (str_concat pre_s post_s) $1 $2 $3 fname (- $5 1))
-                           ((_) false)
-                           ((_) true))
-                         false)))
-          (err (@diag_trailing_paren fname open_sp close_sp has_rep (@sha256_hex (str_to_bytes $0)) cb)))
-        (let ((pre_g (@load_prelude_bf_genes $2 0 (.1 pt) (map_new S RNode) (map_new S S))?)
+type RCloser = (* S Span Span)
+type RRecovery = (* [RCloser] [I])
+type RRepair = (* S Span Span [Span])
+type RCandidates = (* [Span] {S B})
+
+fn delete_at(S I)->S:
+  (@cat3 (@s_slice $0 0 $1) "" (@s_slice $0 (+ $1 1) (str_len $0)))
+fn delete_positions_rev(S [I] I)->S ~ $2:
+  (if (<= $2 0) $0
+    (let ((n (- $2 1)))
+      (@delete_positions_rev (@delete_at $0 (get_or $1 n 0)) $1 n)))
+
+fn original_byte_loop(I [I] I)->I ~ (ssub (list_len $1) $2):
+  (if (>= $2 (list_len $1)) $0
+    (if (<= (get_or $1 $2 0) $0)
+      (@original_byte_loop (+ $0 1) $1 (+ $2 1)) $0))
+fn span_at_byte([Tok] I I)->O<Span> ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) (none O<Span>)
+    (let ((sp (.3 (@tok_get $0 $1))))
+      (if (== (.2 sp) $2) (some sp) (@span_at_byte $0 (+ $1 1) $2))))
+fn original_span(S Span [I])->(+ S Span):
+  (match (@lex_compact $0)
+    ((e) (err e))
+    ((toks)
+      (match (@span_at_byte toks 0 (@original_byte_loop (.2 $1) $2 0))
+        ((_) (err "a recovered closer has no original position"))
+        ((sp) (ok sp)))))
+
+; A trailing declaration is returned structurally; any other outcome is fully
+; lowered without repair. This keeps recovery out of the normal compiler call graph.
+fn recovery_step(S S [(* S Bytes)] {S Bytes})->(+ S O<RCloser>):
+  (let ((pt (@parse_compact_top $0 $1 $3 "")?))
+    (if (.0 (.10 pt))
+      (ok (some O<RCloser> (.1 (.10 pt))))
+      (match (@lower_compact_plain $0 $1 $2 $3 "")
+        ((e) (err e))
+        ((_) (ok (none O<RCloser>))))))
+
+; Try the displayed closer first, then earlier ones when it leaves another
+; error. Every recursive step spends fuel, including backtracking to a new run.
+fn recover_closers_loop(S S [(* S Bytes)] {S Bytes} [Tok] [RCloser] [I] RCloser I I)->(+ S RRecovery) ~ $9:
+  (if (<= $9 0) (err "closer recovery fuel exhausted")
+    (if (< $8 0) (err "no closer recovery compiles")
+      (let ((tok (@tok_get $4 $8))
+            (sp (.3 tok))
+            (tb (.2 sp))
+            (last (get_or $6 (- (list_len $6) 1) -1))
+            (skip (| (!= (.0 tok) 1)
+                    (| (< tb (.2 (.1 $7)))
+                      (| (> tb (.2 (.2 $7)))
+                        (| (<= tb last)
+                          (| (! (@str_ends_with (@s_slice $0 0 tb) ")"))
+                            (@str_starts_with (@s_slice $0 (+ tb 1) (str_len $0)) "?"))))))))
+        (if skip
+          (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1))
+          (let ((trial (list_push $6 tb))
+                (candidate (@delete_positions_rev $0 trial (list_len trial)))
+                (step (@recovery_step candidate $1 $2 $3)))
+            (match step
+              ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
+              ((outcome)
+                (match outcome
+                  ((_) (ok (tup (list_push $5 $7) trial)))
+                  ((raw)
+                    (match (@original_span $0 (.1 raw) trial)
+                      ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
+                      ((open)
+                        (match (@original_span $0 (.2 raw) trial)
+                          ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
+                          ((close)
+                            (let ((cb (.2 close)))
+                              (if (| (<= cb tb)
+                                     (| (! (@str_ends_with (@s_slice $0 0 cb) ")"))
+                                        (@str_starts_with (@s_slice $0 (+ cb 1) (str_len $0)) "?")))
+                                (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1))
+                                (@recover_closers_loop $0 $1 $2 $3 $4
+                                  (list_push $5 $7) trial (tup (.0 raw) open close)
+                                  (- (list_len $4) 1) (- $9 1)))))))))))))))))
+fn recover_closers(S S [(* S Bytes)] {S Bytes} RCloser)->(+ S RRecovery):
+  (let ((cb (.2 (.2 $4)))
+        (pre (@s_slice $0 0 cb))
+        (post (@s_slice $0 (+ cb 1) (str_len $0)))
+        (toks (@lex_compact $0)?))
+    (if (| (! (@str_ends_with pre ")")) (@str_starts_with post "?"))
+      (err "the closer is not adjacent to another closer")
+      (@recover_closers_loop $0 $1 $2 $3 toks (list_new RCloser) (list_new I) $4
+        (- (list_len toks) 1) 1000000)))
+
+fn replace_position([I] I I)->[I]:
+  (match (list_set $0 $1 $2) ((_) $0) ((xs) xs))
+fn ordered_replacement([I] I I)->B:
+  (& (if (> $1 0) (> $2 (get_or $0 (- $1 1) 0)) true)
+     (if (< (+ $1 1) (list_len $0)) (< $2 (get_or $0 (+ $1 1) 0)) true))
+
+fn candidate_step(RCandidates Tok S S [(* S Bytes)] {S Bytes} [I] I S Span Span)->RCandidates:
+  (let ((tb (.2 (.3 $1))))
+    (if (| (!= (.0 $1) 1)
+           (| (< tb (.2 $9))
+              (| (> tb (.2 $10))
+                 (| (! (@str_ends_with (@s_slice $2 0 tb) ")"))
+                    (| (@str_starts_with (@s_slice $2 (+ tb 1) (str_len $2)) "?")
+                       (! (@ordered_replacement $6 $7 tb))))))) $0
+      (let ((trial (@replace_position $6 $7 tb))
+            (candidate (@delete_positions_rev $2 trial (list_len trial))))
+        (if (match (map_get (.1 $0) candidate) ((_) false) ((_) true)) $0
+          (let ((seen (map_put (.1 $0) candidate true))
+                (passes (match (@lower_compact_plain candidate $3 $4 $5 $8)
+                          ((_) false) ((_) true))))
+            (tup (if passes (list_push (.0 $0) (.3 $1)) (.0 $0)) seen))))))
+fn candidates_for(S S [(* S Bytes)] {S Bytes} [Tok] [I] I RCloser)->[Span]:
+  (.0 (fold $4 (tup (list_new Span) (map_new S B)) @candidate_step
+        $0 $1 $2 $3 $5 $6 (.0 $7) (.1 $7) (.2 $7)))
+fn collect_repairs_loop(S S [(* S Bytes)] {S Bytes} [Tok] [RCloser] [I] I [RRepair])->(+ () [RRepair]) ~ (ssub (list_len $5) $7):
+  (if (>= $7 (list_len $5)) (some $8)
+    (let ((item (get_or $5 $7 (tup "" (tup 1 1 0) (tup 1 1 0))))
+          (cs (@candidates_for $0 $1 $2 $3 $4 $6 $7 item)))
+      (if (== (list_len cs) 0) (none (+ () [RRepair]))
+        (@collect_repairs_loop $0 $1 $2 $3 $4 $5 $6 (+ $7 1)
+          (list_push $8 (tup (.0 item) (.1 item) (.2 item) cs))))))
+
+fn repair_candidate_json(S Span)->S:
+  (@cat3
+    (@cat7 "{\"source_sha256\":" (@json_quote $0) ",\"byte\":" (i64_to_str (.2 $1))
+      ",\"col\":" (i64_to_str (- (.1 $1) 1)) ",\"delete\":\")\",\"line\":")
+    (i64_to_str (.0 $1)) "}")
+fn candidate_json_step([S] Span S)->[S]:(list_push $0 (@repair_candidate_json $2 $1))
+fn repair_item_json(RRepair S)->S:
+  (@cat3
+    (@cat7 "{\"alias\":" (@json_quote (.0 $0)) ",\"body_open\":" (@span_json (.1 $0))
+      ",\"candidates\":[" (@join_strs (fold (.3 $0) (list S) @candidate_json_step $1) 0 "," "")
+      "],\"unexpected\":")
+    (@span_json (.2 $0)) "}")
+fn repair_item_step([S] RRepair S)->[S]:(list_push $0 (@repair_item_json $1 $2))
+fn first_repair_byte([RRepair])->I:
+  (.2 (get_or (.3 (get_or $0 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span)))) 0 (tup 1 1 0)))
+
+fn closer_repair_details(S S [(* S Bytes)] {S Bytes} RCloser)->O<S>:
+  (match (@lex_compact $0)
+    ((_) (none O<S>))
+    ((toks)
+      (match (@recover_closers $0 $1 $2 $3 $4)
+        ((_) (none O<S>))
+        ((rr)
+          (match (@collect_repairs_loop $0 $1 $2 $3 toks (.0 rr) (.1 rr) 0 (list_new RRepair))
+            ((_) (none O<S>))
+            ((rs)
+              (let ((hash (@sha256_hex (str_to_bytes $0)))
+                    (one (& (== (list_len rs) 1)
+                            (== (list_len (.3 (get_or rs 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span))))) 1))))
+                (if one
+                  (some (@unique_repair hash (@first_repair_byte rs)))
+                  (some (str_concat
+                    (if (== (list_len (.3 (get_or rs 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span))))) 1)
+                      (@unique_repair hash (@first_repair_byte rs)) "")
+                    (@cat3 ",\"repairs\":[" (@join_strs (fold rs (list S) @repair_item_step hash) 0 "," "") "]")))))))))))
+
+fn parse_compact_top(S S {S Bytes} S)->(+ S ParsedTop):
+  (let ((toks (@lex_compact $0)?)
+        (def_m (if (> (str_len $1) 0) $1 "anonymous"))
+        (hdr (if (| (@is_tok_sym toks 0 "module") (@is_tok_sym toks 0 "!bf2"))
+               (let ((rm (@expect_tok_sym toks 1 "module name")?))
+                 (ok (+ S (* S I)) (tup (.0 rm) (.2 rm))))
+               (ok (+ S (* S I)) (tup def_m 0))))
+        (hi hdr?))
+    (@parse_top_loop toks (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
+      (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
+      $2 (map_new S RNode) (map_new S S)))
+
+; Lower a candidate without offering another repair. A nonempty $4 keeps the
+; historical target checks; it never changes or accepts the original source.
+fn lower_compact_plain(S S [(* S Bytes)] {S Bytes} S)->(+ S S):
+  (let ((pt (@parse_compact_top $0 $1 $3 $4)?))
+    (if (.0 (.10 pt))
+      (let ((tr (.1 (.10 pt))))
+        (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) "")))
+      (let ((pre_g (@load_prelude_bf_genes $2 0 (.1 pt) (map_new S RNode) (map_new S S))?)
               (tp1 (.0 pre_g))
               (p_nodes (.1 pre_g))
               (p_aliases (.2 pre_g))
@@ -6427,7 +6574,16 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (bset_all (@collect_bound_names all_n2 0 (map_new S B)))
               (all_known (@merge_node_maps (map_keys pre_cone) 0 pre_cone imp_nmap))
               (sec_al (@resolve_extra_aliases (.7 pt) 0 bset_all all_known sec_al0)?))
-          (ok (@emit_canonical_wire_json mname (.0 ms_fin) all_n2 nid_prim sec_al))))))
+          (ok (@emit_canonical_wire_json (.0 pt) (.0 ms_fin) all_n2 nid_prim sec_al)))))
+
+fn lower_compact_internal(S S [(* S Bytes)] {S Bytes})->(+ S S):
+  (let ((pt (@parse_compact_top $0 $1 $3 "")?))
+    (if (.0 (.10 pt))
+      (let ((tr (.1 (.10 pt))))
+        (match (@closer_repair_details $0 $1 $2 $3 tr)
+          ((_) (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) "")))
+          ((rep) (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) rep)))))
+      (@lower_compact_plain $0 $1 $2 $3 "")))
 
 ; ============================================================================
 ; 10. JSON `.wire.json` Gene Extension Pass (`wire.type_aliases`,
@@ -7260,7 +7416,7 @@ fn lower_bfc_to_wire(S S [(* S Bytes)] {S Bytes})->(+ S S):
         (p0 (@j_skip_ws bs 0 (bytes_len bs))))
     (if (& (< p0 (bytes_len bs)) (== (@b_at bs p0) 123))
       (@lower_wire_json_with_genes $0 $2)
-      (@lower_compact_internal $0 $1 $2 $3 "" 2)))
+      (@lower_compact_internal $0 $1 $2 $3)))
 
 fn lower_bfc(S)->(+ S S):
   (@lower_bfc_to_wire $0 "" (list (* S Bytes)) (map_new S Bytes))
