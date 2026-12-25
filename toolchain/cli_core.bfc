@@ -2433,6 +2433,99 @@ fn collect_batch_bind_step ((R S (* {S B} [(* S Y)])) Node {S Y}) -> (R S (* {S 
                         ((oid) (list_push (.1 st) (tup bname oid))))))
             (ok (tup (map_put (.0 st) bname true) olds)))))))
 
+; Names: the functions of a batch and their places in it, those of the module below it, those that are built, the group of functions that call
+; each other, what is wrong so far
+type Names = (* {S I} {S Y} {I B} {I B} [S])
+
+fn bind_of (Node) -> S = (match (.1 $0) ((_) "") ((name) name))
+
+fn name_error (S S S S) -> S =
+  (str_concat
+    (if (== $1 "") "{" (str_concat "{\"alias\":" (str_concat (@json_quote_str $1) ",")))
+    (str_concat (str_concat "\"code\":\"" (str_concat $0 "\",")) (str_concat $2 (str_concat "\"message\":" (str_concat (@json_quote_str $3) ",\"severity\":\"error\"}")))))
+
+fn call_place (S I I) -> S =
+  (str_concat (str_concat "\"coord\":{\"block\":" (str_concat (i64_to_str $1) ",\"op\":\"call\",\"reg\":"))
+    (str_concat (i64_to_str $2) (str_concat ",\"region\":\"" (str_concat $0 "\"},"))))
+
+fn name_in_inst_step (Names Inst (* S S) I) -> Names =
+  (if (! (& (== (.1 $1) 96) (== (.7 $1) 3))) $0
+    (let ((name (.8 $1))
+          (at (get_or (.0 $0) name -1))
+          (built (| (get_or (.2 $0) at false) (get_or (.3 $0) at false))))
+      (if (| (& (== name (.0 $2)) (!= name "")) (if (>= at 0) built (match (map_get (.1 $0) name) ((_) false) ((_) true)))) $0
+        (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0)
+          (list_push (.4 $0)
+            (@name_error "E_NAME" (.0 $2) (@call_place (.1 $2) $3 (.0 $1)) (str_concat (if (< at 0) "unknown function alias '@" "unresolved batch alias '@") (str_concat name "'"))))))))
+
+fn names_in_block_step (Names I Region (* S S)) -> Names =
+  (match (list_get $2 $1) ((_) $0) ((b) (fold (.4 b) $0 @name_in_inst_step $3 $1)))
+
+fn names_in_region (Names OptRegion (* S S)) -> Names =
+  (match $1 ((_) $0) ((blocks) (fold (range 0 (list_len blocks)) $0 @names_in_block_step blocks $2)))
+
+fn names_in_node_step (Names I [Node]) -> Names =
+  (match (list_get $2 $1)
+    ((_) $0)
+    ((n)
+      (let ((name (@bind_of n))
+            (r1 (@names_in_region $0 (.7 n) (tup name "dec")))
+            (r2 (@names_in_region r1 (.8 n) (tup name "pre")))
+            (r3 (@names_in_region r2 (.9 n) (tup name "post"))))
+        (@names_in_region r3 (.10 n) (tup name "body")))))
+
+fn mark_place_step ({I B} I) -> {I B} = (map_put $0 $1 true)
+
+fn names_in_group_step (Names [I] [Node]) -> Names =
+  (let ((group (if (> (list_len $1) 1) (fold $1 (map_new I B) @mark_place_step) (map_new I B)))
+        (r (fold $1 (tup (.0 $0) (.1 $0) (.2 $0) group (.4 $0)) @names_in_node_step $2)))
+    (tup (.0 r) (.1 r) (if (== (list_len (.4 r)) 0) (fold $1 (.2 r) @mark_place_step) (.2 r)) (map_new I B) (.4 r)))
+
+fn callee_place_step ([I] S {S I}) -> [I] = (match (map_get $2 $1) ((_) $0) ((at) (list_push $0 at)))
+
+fn callees_step ([[I]] Node {S I}) -> [[I]] =
+  (let ((c1 (@hash.collect_region_aliases (.7 $1) (map_new S I)))
+        (c2 (@hash.collect_region_aliases (.8 $1) c1))
+        (c3 (@hash.collect_region_aliases (.9 $1) c2))
+        (c4 (@hash.collect_region_aliases (.10 $1) c3)))
+    (list_push $0 (fold (map_keys c4) (list_new I) @callee_place_step $2)))
+
+fn place_name_step ((* {S I} [S]) I [Node]) -> (* {S I} [S]) =
+  (match (list_get $2 $1)
+    ((_) $0)
+    ((n)
+      (let ((name (@bind_of n)))
+        (if (== name "") $0
+          (tup (map_put (.0 $0) name $1)
+            (if (< (get_or (.0 $0) name -1) 0) (.1 $0)
+              (list_push (.1 $0) (@name_error "E_DUPLICATE" name "" (str_concat "duplicate bind alias '" (str_concat name "' in batch"))))))))))
+
+fn join_comma_step (S S) -> S = (if (== $0 "") $1 (str_concat $0 (str_concat "," $1)))
+
+; What is wrong with the names of the functions $0 on top of a module with the names $1: two functions with one name, or else the calls of
+; functions that are not there. A call of a function that could not be built for this reason counts as well.
+fn name_errors ([Node] {S Y}) -> [S] =
+  (let ((n (list_len $0))
+        (placed (fold (range 0 n) (tup (map_new S I) (list_new S)) @place_name_step $0)))
+    (if (> (list_len (.1 placed)) 0) (.1 placed)
+      (.4 (fold (@hash.tarjan_sccs n (fold $0 (list_new [I]) @callees_step (.0 placed)))
+                (tup (.0 placed) $1 (map_new I B) (map_new I B) (list_new S)) @names_in_group_step $0))))
+
+; `type?` is a type that the compact front end could not find, mostly the result of a function that is not there.
+fn known_types_loop (Y I I Y) -> Y ~ (sel (<= (w- (bytes_len $0) $1) 0) 0 (w- (bytes_len $0) $1)) =
+  (let ((n (bytes_len $0)))
+    (if (>= $1 n) (bytes_concat $3 (match (bytes_slice $0 $2 n) ((_) b"") ((b) b)))
+      (if (match (bytes_slice $0 $1 (w+ $1 12)) ((_) false) ((b) (== b (str_to_bytes "\"\\u0074ype?\""))))
+        (@known_types_loop $0 (w+ $1 12) (w+ $1 12)
+          (bytes_concat (bytes_concat $3 (match (bytes_slice $0 $2 $1) ((_) b"") ((b) b))) (str_to_bytes "\"unit\"")))
+        (@known_types_loop $0 (w+ $1 1) $2 $3))))
+
+; the same for a wire text; nothing when it cannot be parsed
+fn wire_name_errors (Y) -> [S] =
+  (match (@wire.parse_document (@known_types_loop $0 0 0 b""))
+    ((_) (list_new S))
+    ((d) (@name_errors (.2 d) (map_new S Y))))
+
 fn preresolve_ext_inst_step ((R S [Inst]) Inst (* {S B} {S Y})) -> (R S [Inst]) =
   (let ((acc (? $0)))
     (if (& (== (.1 $1) 96) (== (.7 $1) 3))
@@ -2493,6 +2586,8 @@ fn apply_upsert_decls (CoreMod {Y B} [JsonNode] [I] B {S (* I I)}) -> (R S (* Co
                @collect_batch_bind_step (.3 $0))?)
         (batch_binds (.0 bst))
         (old_binds (.1 bst))
+        (wrong (@name_errors rnodes (.3 $0)))
+        (_ (if (== (list_len wrong) 0) (ok (R S U) ()) (err (R S U) (str_concat "[" (str_concat (fold wrong "" @join_comma_step) "]"))))?)
         (resolved_rnodes (fold rnodes (ok (R S [Node]) (list_new Node))
                            @preresolve_ext_node_step (tup batch_binds (.3 $0)))?)
         (bdoc (tup (.0 $0) tps1 resolved_rnodes (map_new S S)))

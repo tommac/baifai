@@ -415,8 +415,7 @@ def stored(rust, free, limit):
 
 
 def wide(rust, free, guest, limit):
-    """both programs build the same module, or refuse, and give the same verdicts on it. Lists or maps nested 24 deep are only built: the proof
-    of both tries values with more than one element at each level, takes twice the memory for each and needs more than a machine has"""
+    """both programs build the same module, or refuse, and give the same verdicts on it"""
     def one(case):
         name, text = case
         with tempfile.TemporaryDirectory(prefix="zero-") as t:
@@ -427,8 +426,6 @@ def wide(rust, free, guest, limit):
                 got.append((r[0], (d / f"{i}.bf").read_bytes() if (d / f"{i}.bf").exists() else b""))
             bad = ["self-build"] if got[0] != got[1] else []
             for argv in ("verify --no-cache", "check --strict-total --no-cache", "inspect", "inspect --source", "compact", "run --no-cache", "graph") if got[0][1] else ():
-                if name.startswith(("list in list", "map in map")) and argv.startswith(("verify", "check")):
-                    continue
                 command, *flags = argv.split()
                 r, f = (run([program, command, "0.bf", *flags, *([] if "--source" in flags else ["--json"])], limit, d) for program in (rust, free))
                 bad += [] if verdict(r, f) in ("same", "steps", "decimals") else [argv]
@@ -438,6 +435,62 @@ def wide(rust, free, guest, limit):
     for bad, name, code in found:
         print(f"{'DIFFERENT' if bad else 'same':10} exit {code}  source with {name}  {', '.join(bad)}", flush=True)
     return sum(bool(x[0]) for x in found), len(found)
+
+
+def refused(rust, free, limit, only=""):
+    """both programs refuse what is too large and calls of functions that are not there, and nothing else, in the same words"""
+    found = total = 0
+    for name, (file, contents, commands, *more) in {**zero_cases.names(), **zero_cases.sizes(ROOT)}.items():
+        if only not in name:
+            continue
+        with tempfile.TemporaryDirectory(prefix="zero-") as t:
+            places, bad = [pathlib.Path(t).resolve() / n for n in ("rust", "free")], []
+            for at in places:
+                at.mkdir()
+                for f, b in {file: contents, **(more[0] if more else {})}.items():
+                    (at / f).write_bytes(b if isinstance(b, bytes) else b.encode())
+            for argv in commands:
+                argv = [{"FILE": file, "GUEST": os.environ["BAIFAI_COMPILER"]}.get(x, x) for x in argv] + ["--json"]
+                if argv[0] != "assemble" and not all((at / argv[1]).exists() for at in places):
+                    continue
+                r, f = (run([program, *argv], limit, at) for program, at in zip((rust, free), places))
+                got = verdict(r, f)
+                if got not in ("same", "steps", "decimals"):
+                    bad.append(f"{argv[0]} {got} {r[0]}/{f[0]}")
+                    if only:
+                        print(*((x[1] + x[2])[:600].decode(errors="replace") for x in (r, f)), sep="\n--\n")
+            made = [{x.name: x.read_bytes() for x in at.iterdir() if x.is_file() and x.name != ".baifai-cache.json"} for at in places]
+            bad += [f"file {n}" for n in sorted({*made[0], *made[1]}) if made[0].get(n) != made[1].get(n)]
+        found, total = found + bool(bad), total + 1
+        print(f"{'DIFFERENT' if bad else 'same':10} {name}  {', '.join(bad)}", flush=True)
+    return found, total
+
+
+def misspelt(rust, free, limit, files=None, count=60):
+    """both programs name the same place when a program calls functions that are not there"""
+    found = 0
+    for name, text in zero_cases.misspelt([(p, p.read_text()) for p in files or sorted((ROOT / "examples").glob("*.bfc"))], count):
+        with tempfile.TemporaryDirectory(prefix="zero-") as t:
+            (at := pathlib.Path(t) / name.name).write_text(text)
+            r, f = (run([program, "assemble", str(at), t + "/o.bf", "--no-cache", "--json"], limit) for program in (rust, free))
+        got = verdict(r, f)
+        found += got != "same"
+        print(f"{'same' if got == 'same' else 'DIFFERENT':10} misspelt {name.name}  {'' if got == 'same' else got}", flush=True)
+        if got != "same":
+            print(*("    " + (x[1] + x[2])[:400].decode(errors="replace") for x in (r, f)), sep="\n")
+    return found, count
+
+
+def memory(rust, free, limit):
+    """a memory setting that is no number is refused before anything runs; `--help` and a wrong call come first"""
+    found = total = 0
+    for value in ("8192", "+9000", "", "0x10", "-1", "1.5", "2 GB", "99999999999999999999999", "+"):
+        for line in ("inspect examples/core.bf --json", "inspect examples/core.bf", "inspect", "check --help"):
+            r, f = (run([program, *line.split()], limit, env={**os.environ, "BAIFAI_MAX_MEMORY": value}) for program in (rust, free))
+            alike = r[0] == f[0] and (r[0] == 2 or "--help" in line or verdict(r, f) == "same")
+            found, total = found + (not alike), total + 1
+            print(f"{'same' if alike else 'DIFFERENT':10} BAIFAI_MAX_MEMORY={value!r} {line}  exit {r[0]}/{f[0]}", flush=True)
+    return found, total
 
 
 def damaged(rust, free, guest, limit, count=400):
@@ -528,7 +581,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), unfinished(rust, free, guest, limit), damaged(rust, free, guest, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), refused(rust, free, limit), misspelt(rust, free, limit), memory(rust, free, limit), unfinished(rust, free, guest, limit), damaged(rust, free, guest, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0

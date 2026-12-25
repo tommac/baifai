@@ -42,6 +42,9 @@ def first(core):
         ["assemble", {"workspace": "e", "module": core}],
         ["assemble", {"workspace": "e", "module": {"a": 1}}],
         ["assemble", {}],
+        ["assemble", {"workspace": "e", "module": {"ir_version": 2, "name": "m", "declarations": [_calls("f", "g", "h"), _calls("k", "f")]}}],
+        *[["patch", {"workspace": "c", "transaction": x}] for x in UPSERTS.values()],
+        ["eval_candidates", {"workspace": "c", "candidates": list(UPSERTS.values())}],
         ["run", {"workspace": "e"}],
         ["save", {"workspace": "e", "path": "{o}/saved.bf"}],
         ["save", {"workspace": "e"}],
@@ -325,6 +328,116 @@ def wide():
 
 
 # Refused because of a type. In most of them the type of a result is not known, since an operand has the wrong one.
+def _calls(name, *insts):
+    """a function as JSON whose instructions are calls of other functions"""
+    return {"k": "fn", "bind": name, "in": ["i64"], "out": "i64", "body": {"b": [{"i": [[i, "call", f"@{to}", "$0"] for i, to in enumerate(insts)], "t": ["ret", "$0"]}]}}
+
+
+UPSERTS = {"one": [_calls("extra", "g", "h", "g")], "two": [_calls("more", "extra", "g"), _calls("extra", "h", "more", "math.clamp")], "doubled": [_calls("extra"), _calls("extra", "g")]}
+UPSERTS = {k: {"operations": [{"op": "upsert", "declaration": d} for d in v]} for k, v in UPSERTS.items()}
+
+
+def names():
+    """name -> (file, contents, commands, other files): calls of functions that are not there, and two functions with one name"""
+    build = [["assemble", "FILE", "o.bf", "--no-cache"], ["assemble", "FILE", "o.bf", "--allow-partial", "--no-cache"], ["build-total", "FILE", "t.bf"], ["self-build", "FILE", "s.bf", "--compiler", "GUEST"],
+             ["self-build", "FILE", "s.bf", "--compiler", "GUEST", "--cross-check"], ["app-build", "FILE", "out"]]
+    source = {
+        "in a body": "fn f(I)->I:(+ $0 (@g 1))", "two": "fn f(I)->I:(+ (@h $0) (@g 1))", "with callers": "fn a(I)->I:(@f $0)\nfn f(I)->I:(@g 1)\nfn b(I)->I:(@f (@a $0))",
+        "in a promise": "fn f(I)->I ! (@g $ret):$0", "in a demand": "fn f(I)->I ? (@g $0):$0", "in a measure": "fn f(I)->I ~ (@g $0):(if (<= $0 0) 0 (@f (- $0 1)))", "in a test": "fn f(I)->I:$0\ntest t:(assert (== (@g 1) 1))",
+        "in a group": "fn a(I)->I ~ (clamp $0 0 9):(if (<= $0 0) (@z 1) (@b (- $0 1)))\nfn b(I)->I ~ (clamp $0 0 9):(if (<= $0 0) (@y 1) (@a (- $0 1)))\nfn c(I)->I:(@a $0)",
+        "of a fold": "fn f(I)->I:(fold (range 0 $0) 0 @g)", "below a fold": "fn k(I I)->I:(@m $0)\nfn f(I)->I:(fold (range 0 $0) 0 @k)", "in branches": "fn f(I)->I:(if (> $0 1) (@g 1) (if (> $0 0) (@h 2) 3))",
+        "beside a wrong type": "fn f(I)->I:(+ true (@g 1))", "with a field": "fn f(I)->I:(.0 (@g 1))", "in a tuple": "fn f(I)->(* I I):(tup (@g 1) 2)", "in a match": "fn f(I)->I:(match (@g $0) ((_) 0) ((x) x))",
+        "in a let": "fn f(I)->I:(let ((x (@g 1)) (y (@h x))) (+ x y))", "in a list": "fn f(I)->[I]:(list (@g 1) (@h 2))", "with a dot": "fn a.f(I)->I:(@a.g $0)", "in a generic function": "fn k[T](T)->T:(@g $0)\nfn f(I)->I:(@k $0)",
+        "doubled": "fn f(I)->I:$0\nfn f(I)->I:1", "doubled inside": "fn f(I)->I:$0\nfn g(I)->I:$0\nfn g(I)->I:1\nfn f(I)->I:1",
+        "out of order": "fn z(I)->I:(@g $0)\nfn a(I)->I:(@h $0)", "with a test first": "test t:(assert (== (@h 1) 1))\nfn a(I)->I:(@g $0)", "of a map": "fn f(I)->[I]:(map (range 0 $0) @g)",
+        "of a fold and a call": "fn z(I)->I:(fold (range 0 $0) 0 @g)\nfn f(I)->I:(@h $0)", "in generic functions": "fn k[T](T)->I:(@g 1)\nfn l[T](T)->I:(@h 1)\nfn f(I)->I:(+ (@l $0) (@k $0))",
+        "of a function that is there in another module": "fn f(I)->I:(@math.clamp $0 1 2)", "doubled twice": "fn g(I)->I:$0\nfn f(I)->I:$0\nfn f(I)->I:1\nfn g(I)->I:1\nfn g(I)->I:2", "doubled test": "test t:(assert true)\ntest t:(assert true)"}
+    found = {f"names: {k}": ("m.bfc", "!bf2 m\n" + v + "\n", build) for k, v in source.items()}
+    wire = lambda ds, **more: json.dumps({"ir_version": 2, "name": "m", **more, "declarations": ds})
+    for name, text in {
+        "one": wire([_calls("f", "g")]), "order": wire([_calls("z", "g"), _calls("a", "z", "b"), _calls("b", "h", "g")]), "group": wire([_calls("c", "a"), _calls("a", "b", "x"), _calls("b", "a", "y"), _calls("d", "e"), _calls("e")]),
+        "no name": wire([{**_calls("f", "g"), "bind": None}]), "itself": wire([_calls("f", "f", "g")]), "doubled": wire([_calls("f"), _calls("f", "g")]), "wrong type": wire([{**_calls("f", "g"), "out": "bool"}])}.items():
+        found[f"JSON names of functions: {name}"] = ("m.json", text, build)
+    used = '!use "lib.bfp" *\nfn f(I)->I:(+ (@k $0) (@g 1))\n'
+    found["names: beside an import"] = ("m.bfp", used, build, {"lib.bfp": "!bf2p lib\nfn k(I)->I:$0\n"})
+    for name, patch in UPSERTS.items():
+        found[f"patch names: {name}"] = ("m.bfc", "!bf2 m\nfn math.clamp(I)->I:$0\n", [build[0], ["patch", "o.bf", "p.json", "q.bf"]], {"p.json": json.dumps(patch)})
+    return found
+
+
+def repeating(levels, text, inst, uses):
+    """a `.bf` file by hand: a table of types, each a pair of the one before (the last has 2^levels - 1 parts), one text, and a function that has
+    one instruction many times. Its node id is wrong, which shows only after everything has been read"""
+    def uleb(n):
+        out = b""
+        while n > 127:
+            out, n = out + bytes([n & 127 | 128]), n >> 7
+        return out + bytes([n])
+    body = bytes([0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0]) + uleb(uses) + b"".join(uleb(i) + bytes(inst) for i in range(uses)) + bytes(3)
+    types = bytes([levels, 0]) + b"".join(bytes([16, 2, i - 1, i - 1]) for i in range(1, levels))
+    load = bytes([2, 0, 0, 0, 1]) + b"m" + types + b"\1" + uleb(text) + b"a" * text + b"\0\1" + bytes(32) + len(body).to_bytes(4, "little") + body + b"\0"
+    return b"BAIFAI\0\2" + bytes(4) + len(load).to_bytes(4, "little") + hashlib.sha256(load).digest() + load
+
+
+def sizes(root):
+    """name -> (file, contents, commands, other files): types, texts, errors and regions around the largest size that is allowed"""
+    steps = lambda n, step: "".join(step(i) for i in range(1, n + 1))
+    one = lambda blocks, **more: json.dumps({"ir_version": 2, "name": "m", **more, "declarations": [{"k": "fn", "bind": "f", "in": ["i64"], "out": "i64", "body": {"b": blocks}}]})
+    block = lambda insts: [{"i": insts, "t": ["ret", "$0"]}]
+    names = ["assemble", "FILE", "named.bf", "--no-cache", "--gene", "wire.type_aliases", "--genes-dir", str(root / "genes")]
+    build, read, found = ["assemble", "FILE", "out.bf", "--allow-partial", "--no-cache"], [["check", "FILE", "--no-cache"], ["inspect", "FILE"]], {}
+    for levels, text, inst, uses in ((14, 0, (80, 13), 1), (15, 0, (80, 14), 0), (14, 0, (80, 13), 254), (14, 0, (80, 13), 255), (60, 0, (80, 59), 1), (1, 1 << 20, (1, 0), 127), (1, 1 << 20, (1, 0), 129)):
+        found[f"file: {levels} types, text of {text}, used {uses} times"] = ("m.bf", repeating(levels, text, inst, uses), read)
+    for name, lib in {"too large": repeating(15, 0, (80, 14), 0), "all too large": repeating(14, 0, (80, 13), 255), "small": repeating(3, 0, (80, 2), 1), "damaged": b"BAIFAI\0\2nonsense"}.items():
+        found[f"a linked file that is {name}"] = ("m.bfc", "!bf2 m\nfn f(I)->I:$0\n", [[*build, "--link", "lib.bf"], ["build-total", "FILE", "t.bf", "--link", "lib.bf"]], {"lib.bf": lib})
+        found[f"an imported file that is {name}"] = ("m.bfc", '!use "lib.bf" *\nfn f(I)->I:$0\n', [build, ["build-total", "FILE", "t.bf"], ["self-build", "FILE", "s.bf", "--compiler", "GUEST"], ["compact", "lib.bf"]], {"lib.bf": lib})
+    for n in (13, 14, 40):
+        found[f"values that double {n} times"] = ("m.bfc", f"!bf2 m\nfn f(I)->I:(let ((v0 $0){steps(n, lambda i: f'(v{i} (tup v{i - 1} v{i - 1}))')}) $0)", [build])
+        found[f"names that double {n} times"] = ("m.bfc", f"!bf2 m\ntype A0 = I\n{steps(n, lambda i: f'type A{i} = (* A{i - 1} A{i - 1})' + chr(10))}fn f(A{n})->I:1", [build])
+        found[f"generic functions that double {n} times"] = (
+            "m.bfc", f"!bf2 m\nfn g0[T](T)->I:1\n{steps(n, lambda i: f'fn g{i}[T](T)->I:(@g{i - 1} (tup $0 $0))' + chr(10))}fn f(I)->I:(@g{n} $0)", [build])
+        found[f"instructions that double {n} times"] = ("m.json", one(block([[i, "tup", *["$0" if i == 0 else f"%{i - 1}"] * 2] for i in range(n)])), [build])
+        found[f"JSON names that double {n} times"] = (
+            "m.json", one([{"i": [[0, "list_new", f"&A{n}"]], "t": ["ret", "$0"]}], types={"A0": "i64", **{f"A{i}": {"tuple": [f"&A{i - 1}"] * 2} for i in range(1, n + 1)}}), [build, names])
+    made = one([{"i": [[0, "list_new", "&A"]], "t": ["ret", "$0"]}], types={})
+    for name, types in {
+        "fits": {"A": {"list": "i64"}}, "names another": {"B": {"list": "&A"}, "A": "i64"}, "names itself": {"A": {"list": "&A"}}, "names itself through others": {"A": {"list": "&B"}, "B": {"map": ["str", "&C"]}, "C": {"tuple": ["i64", "&A"]}},
+        "is not there": {"B": "i64"}, "names one that is not there": {"A": {"sum": ["&B", "&C"]}}, "is no type": {"A": "int"}, "is a number": {"A": 3}, "is an empty tuple": {"A": {"tuple": []}},
+        "is a sum of one": {"A": {"sum": ["i64"]}}, "is a map of one": {"A": {"map": ["i64"]}}, "is a map of a type": {"A": {"map": "i64"}}, "is a tuple of a type": {"A": {"tuple": "i64"}}, "has two shapes": {"A": {"list": "i64", "map": ["i64", "i64"]}},
+        "has another shape": {"A": {"set": "i64"}}, "is a tuple of 256": {"A": {"tuple": ["i64"] * 256}}, "is a list of nothing": {"A": {"list": None}}, "are a list": ["i64"], "are none": {},
+    }.items():
+        found[f"JSON names: a type that {name}"] = ("m.json", made.replace('"types": {}', '"types": ' + json.dumps(types)), [build, names])
+    for name, pool in {"fits": ["i64"], "is no type": ["i64", "int"], "uses a number": [{"list": 0}], "uses a name": ["&A"], "is no list": {"0": "i64"}, "is too short": []}.items():
+        found[f"JSON numbers: a pool that {name}"] = ("m.json", one(block([[0, "list_new", 0]]), type_pool=pool), [build, names])
+    for uses in (2000, 1 << 14):
+        found[f"type of 256 parts used {uses} times"] = ("m.json", one(block([[i, "list_new", 0] for i in range(uses)]), type_pool=[{"tuple": ["i64"] * 255}]), [build])
+    for n in (3, 100, 2000):
+        found[f"{n} wrong instructions"] = ("m.json", one(block([[i, "add", True, 1] for i in range(n)])), [build])
+        found[f"{n} holes"] = ("m.json", one(block([[i, "hole", i, "i64"] for i in range(n)])), [build, ["holes", "out.bf"], ["check", "out.bf", "--no-cache"], ["graph", "out.bf"], ["query", "out.bf", "f"]])
+    for n in (1000, 4097):
+        found[f"{n} blocks"] = ("m.json", one([{"i": [], "t": ["ret", "$0"] if i == n - 1 else ["jmp", [i + 1]]} for i in range(n)]), [build])
+    found["wide values in an error"] = ("m.json", one(block([[0, "tup", *["$0"] * 5000], [1, "tup", *["$0"] * 5000], [2, "copy", "$0"], [3, "add", True, "%2"]])), [build])
+    twice = "fn twice(S I)->S:(str_concat $0 $0)\n"
+    more = "fn more(Y I)->Y:(bytes_concat $0 $0)\n"
+    made = [["assemble", "FILE", "m.bf", "--no-cache"], ["run", "m.bf", "--no-cache"], ["verify", "m.bf", "--no-cache"], ["check", "m.bf", "--strict-total", "--no-cache"]]
+    found["text that doubles 40 times"] = ("m.bfc", f'!bf2 m\n{twice}test t:(assert (> (str_len (fold (range 0 40) "a" @twice)) 0))', made)
+    found["bytes that double 40 times"] = ("m.bfc", f'!bf2 m\n{more}test t:(assert (> (bytes_len (fold (range 0 40) b"00" @more)) 0))', made)
+    found["text of 256 MiB"] = ("m.bfc", f'!bf2 m\n{twice}test t:(assert (== (str_len (fold (range 0 28) "a" @twice)) 268435456))', made[:2])
+    found["texts in samples"] = ("m.bfc", """!bf2 m
+fn zeros(I)->Y ~ (clamp $0 0 4611686018427387904):
+  (if (<= $0 0) b"" (if (== $0 1) b"00"
+    (let ((half (@zeros (ushr $0 1)))) (bytes_concat half half))))
+fn stars(I)->S ~ (clamp $0 0 4611686018427387904):
+  (if (<= $0 0) "*" (let ((half (@stars (ushr $0 1)))) (str_concat half half)))
+fn large(B)->I:(bytes_len (@zeros (if $0 33554432 1)))
+fn forever(I)->S eff(diverge):(let ((half (@forever (ushr $0 1)))) (if (<= $0 0) "*" (str_concat half half)))
+fn loops(I)->S eff(diverge):(if (<= $0 0) "**" (let ((half (@loops (- $0 1)))) (str_concat half half)))""", made[:1] + made[2:])
+    for n in (8, 12, 18, 32):
+        found[f"samples of a list {n} deep"] = ("m.bfc", f"!bf2 m\nfn f({'[' * n}B{']' * n})->I:1", made[:1] + made[2:])
+        found[f"samples of a map {n} deep"] = ("m.bfc", f"!bf2 m\nfn f({'{I ' * n}(+ I S){'}' * n} [[I]])->I:(list_len $1)", made[:1] + made[2:])
+    return found
+
+
 UNFINISHED = {
     "list_get on a number": "fn f(I)->I:(match (list_get $0 $0) ((_) 0) ((a) a))",
     "map_get on a number": "fn f(I)->I:(match (map_get $0 1) ((_) 0) ((a) (+ a 1)))",
@@ -344,6 +457,19 @@ UNFINISHED = {
 }
 
 OPERATORS = [["<", "<=", ">", ">=", "==", "!="], ["+", "-", "*", "/", "%", "sadd", "ssub", "smul", "w+", "w-"], ["&", "|"], ["$0", "$1", "$2", "$3"], ["true", "false"]]
+
+
+def misspelt(sources, count):
+    """programs in which one or two calls name a function that is not there"""
+    rnd = random.Random(2)
+    while count:
+        name, text = rnd.choice(sources)
+        spots = [m.end() for m in re.finditer(r"(?<=[( ])@[A-Za-z][\w.]*(?=[ )])", text)]
+        if spots:
+            for at in sorted(rnd.sample(spots, min(len(spots), rnd.choice([1, 1, 2]))), reverse=True):
+                text = text[:at] + "_" + text[at:]
+            count -= 1
+            yield name, text
 
 
 def mutants(sources, count):

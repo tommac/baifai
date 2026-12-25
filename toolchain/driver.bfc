@@ -615,6 +615,10 @@ fn wrap_err_report(S S)->S:
         (@cat3 "{\"diagnostics\":" t ",\"success\":false}")
         (@cat3 "{\"diagnostics\":[" (@mk_diag_from_err t $1) "],\"success\":false}"))))
 
+; whether the diagnostic is about the source, not about a file that it needs
+fn in_source(S)->B:
+  (| (@str_contains $0 "\"E_COMPACT_") (@str_contains $0 "\"code\":\"E_MODULE_SIZE\"") (@str_contains $0 "\"code\":\"E_GENE_REQUIRED\"") (@str_contains $0 "\"code\":\"E_WIRE\""))
+
 ; the report on a source $0 that cannot be read as a module: a check that found nothing in $1 but the error
 fn refused_source(S S)->S:
   (@json_obj_set_raw
@@ -879,7 +883,7 @@ fn load_one_gene(S)->(+ S GeneRec) eff(fs.read net):
                         ((b)
                           (if (@str_ends_with file ".bf") (@check_prelude b slug exports id sha at)
                             (match (@selfhost.compile_wire_to_bf b)
-                              ((e) (err (+ S Bytes) (@only_diagnostics (@rich_wire_failure_json b at e))))
+                              ((e) (err (+ S Bytes) (@only_diagnostics (@rich_wire_failure_json b at e false))))
                               ((bf) (@check_prelude bf slug exports id sha at)))))))))))
               (_ (try (match (@validate_gene_capsule raw program true) ((e) (err (+ S S) (@mk_diag_from_err e "E_GENE"))) ((v) (ok (+ S S) v))))))
           (ok (tup slug id class sha exports program raw))))))
@@ -1041,9 +1045,23 @@ fn why_unfinished(Bytes S)->(+ U S):
         ((_) (none (+ U S)))
         ((bf) (match (@check_unfinished_json bf $1) ((_) (none (+ U S))) ((report) (some (+ U S) report)))))))
 
-fn rich_wire_failure_json(Bytes S S)->S:
+; the diagnostics on the names of functions in a wire text, if they are wrong. Of a compact source only the first is reported ($1).
+fn wrong_names(Bytes B)->(+ U S):
+  (let ((all (@wire_name_errors $0)))
+    (match (list_get all 0) ((_) (none (+ U S))) ((one) (some (+ U S) (if $1 one (@cat3 "[" (@join_strs all 0 "," "") "]"))))))
+
+; the error of the guest compiler itself
+fn guest_error(S)->S:
+  (if (@str_starts_with $0 "{") $0
+    (@cat5 "{\"diagnostics\":[{\"code\":" (@json_quote (.0 (@split_code_msg $0 "E_SELFHOST"))) ",\"details\":{\"entrypoint\":\"selfhost.compile_wire_to_bf\"},\"message\":" (@json_quote $0) ",\"severity\":\"error\"}],\"success\":false}"))
+
+; $3: the source was compact
+fn rich_wire_failure_json(Bytes S S B)->S:
   (match (@encode_unchecked $0)
-    ((_) (match (@why_unfinished $0 $1) ((_) (@wrap_err_report $2 "E_SELFHOST")) ((report) report)))
+    ((_)
+      (match (@wrong_names $0 $3)
+        ((_) (match (@why_unfinished $0 $1) ((_) (@wrap_err_report $2 "E_SELFHOST")) ((report) report)))
+        ((names) (@wrap_err_report names "E_NAME"))))
     ((bf) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@wrap_err_report $2 "E_SELFHOST")))))
 
 ; A module to build on. The decoders behind `patch_to_wire_json` and the compact front end believe the ids, register numbers and groups that
@@ -1107,7 +1125,9 @@ fn first_bad_utf8(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
           ((_) $1)
           ((c) (match (bytes_to_str c) ((_) $1) ((_) (@first_bad_utf8 $0 n))))))))
 
-fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
+; the text of the source $1 at $0 with its text macros expanded, the files it needs, and whether it is JSON
+type Input = (* S {S Bytes} B)
+fn read_input(S Bytes S [S])->(+ S Input) eff(fs.read net):
   (let ((base_dir (if (== $0 "-") "." (@path_dir $0)))
         (out_dir (@path_dir $2))
         (src_str (try (match (bytes_to_str $1)
@@ -1130,11 +1150,27 @@ fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read n
                   (exp (try (@expand_bf2p src_str (.0 deps) (.1 deps)))))
               (ok (+ S (* S {S Bytes})) (tup exp (.0 deps))))
             (ok (+ S (* S {S Bytes})) (tup src_str imp0))))
-        (pr (try prep))
-        (wire_s (if (& is_json (& (== (list_len $4) 0) (== (list_len (map_keys (.1 pr))) 0)))
-                  (.0 pr)
-                  (try (@lower_bfc_to_wire (.0 pr) "" $4 (.1 pr))))))
-    (ok (tup wire_s (== is_json false))))
+        (pr (try prep)))
+    (ok (tup (.0 pr) (.1 pr) is_json)))
+
+; its declarations as JSON, with the genes $1, and whether the source was compact
+fn lower_input(Input [(* S Bytes)])->(+ S (* S B)):
+  (let ((_fits (try (if (.2 $0) (@wire_types_fit (.0 $0) $1) (ok (+ S U) unit))))
+        (as_it_is (& (.2 $0) (& (== (list_len $1) 0) (== (map_len (.1 $0)) 0))))
+        (wire (if as_it_is (.0 $0) (try (@lower_bfc_to_wire (.0 $0) "" $1 (.1 $0))))))
+    (ok (tup wire (! (.2 $0)))))
+
+fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
+  (let ((input (try (@read_input $0 $1 $2 $3)))) (@lower_input input $4))
+
+; the same, where an error in the source gives the report of a check. An error in a file that it needs does not.
+fn lower_or_report(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
+  (match (@read_input $0 $1 $2 $3)
+    ((e) (err (if (@str_contains e "\"E_COMPACT_") (@refused_source e $2) e)))
+    ((input)
+      (match (@lower_input input $4)
+        ((e) (err (if (@in_source e) (@refused_source e $2) e)))
+        ((wire) (ok wire)))))
 
 fn build_guest_report_json(Bytes Bytes Bytes I I B B S)->S eff(net):
   (let ((csha (@sha256_hex $0))
@@ -1295,7 +1331,7 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
                         ((le) (err (+ S Bytes) le))
                         ((lw)
                           (match (@guest_compile_wire comp (str_to_bytes (.0 lw)) 500000000)
-                            ((ge) (err (+ S Bytes) (@rich_wire_failure_json (str_to_bytes (.0 lw)) mod_p ge)))
+                            ((ge) (err (+ S Bytes) (@rich_wire_failure_json (str_to_bytes (.0 lw)) mod_p ge (.1 lw))))
                             ((gb) (ok (+ S Bytes) (.0 gb)))))))))))
           (match bf_res
             ((be) (@finish_err be "E_COMPACT" $1 $2 $3))
@@ -1362,15 +1398,17 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                     (gslugs (.1 rg))
                     (gwires (.2 rg))
                     (tactics (.3 rg)))
-                (match (@lower_input_to_wire wire_p raw_in out_p links gwires)
-                  ((le) (@finish_err (if (@str_contains le "E_COMPACT_") (@refused_source le out_p) le) "E_COMPACT_SYNTAX" $1 $2 $3))
+                (match (@lower_or_report wire_p raw_in out_p links gwires)
+                  ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2 $3))
                   ((lw)
                     (match (@resolve_configured_compiler)
                       ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                       ((comp_bf)
                         (let ((wbytes (str_to_bytes (.0 lw))))
                           (match (@guest_compile_wire comp_bf wbytes 500000000)
-                            ((ge) (@finish_err (@rich_wire_failure_json wbytes out_p ge) "E_CHECK" $1 $2 $3))
+                            ((ge)
+                              (@finish_err (match (@wrong_names wbytes (.1 lw)) ((_) (@rich_wire_failure_json wbytes out_p ge (.1 lw))) ((names) (@refused_source names out_p)))
+                                "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((raw_bf (.0 gb))
                                     (c_steps (.1 gb))
@@ -1747,7 +1785,7 @@ fn cmd_patch_or_commit([S] B B B B)->CliOut eff(fs.read net):
                         ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                         ((comp_bf)
                           (match (@guest_compile_wire comp_bf (str_to_bytes wire_s) 500000000)
-                            ((ge) (@finish_err (@rich_wire_failure_json (str_to_bytes wire_s) out_p ge) "E_CHECK" $1 $2 $3))
+                            ((ge) (@finish_err (@rich_wire_failure_json (str_to_bytes wire_s) out_p ge false) "E_CHECK" $1 $2 $3))
                             ((gb)
                               (let ((no_op (match (@json_parse tx_b) ((_) false) ((t) (== (list_len (@j_kids (.0 t) (.1 t) "operations")) 0))))
                                     (patched_bf (match (@keep_proofs base_bf (.0 gb) no_op) ((_) (.0 gb)) ((x) x))))
@@ -1831,7 +1869,11 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                       (ref_res
                         (if (| is_cmp xcheck)
                           (match (@guest_compile_wire (match (@resolve_configured_compiler) ((_) comp_bf) ((c) c)) w0 ms)
-                            ((re) (err (+ S (* Bytes Bytes)) (@rich_wire_failure_json w0 wire_p re)))
+                            ((re)
+                              (err (+ S (* Bytes Bytes))
+                                (match (if is_cmp (ok (+ S (* Bytes I I)) (tup b"" 0 0)) (@guest_compile_wire comp_bf w0 ms))
+                                  ((ge) (@guest_error ge))
+                                  ((_) (@rich_wire_failure_json w0 wire_p re is_cmp)))))
                             ((rb)
                               (let ((can_w (if is_cmp
                                              (match (@inspect_source_json (.0 rb) false)
@@ -1846,7 +1888,7 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                       (let ((fin_wire (.0 rp))
                             (ref_bf (.1 rp)))
                         (match (@guest_compile_wire comp_bf fin_wire ms)
-                          ((ge) (@finish_err (@only_diagnostics (@rich_wire_failure_json fin_wire wire_p ge)) "E_SELFHOST" $1 $2 $3))
+                          ((ge) (@finish_err (@guest_error ge) "E_SELFHOST" $1 $2 $3))
                           ((gb)
                             (let ((out_bf (.0 gb))
                                   (c_steps (.1 gb))
@@ -2133,7 +2175,7 @@ fn app_module(S S Bytes {S Bytes} {S S} S)->(+ S (* Bytes I)) eff(fs.read net):
   (let ((text (if (@needs_bf2p $0) (try (@expand_bf2p $0 $3 $4)) $0))
         (wire (str_to_bytes (try (@lower_bfc_to_wire text $1 (list (* S Bytes)) $3))))
         (built (try (match (@guest_compile_wire $2 wire 500000000)
-                      ((e) (err (+ S (* Bytes I I)) (@rich_wire_failure_json wire $1 e)))
+                      ((e) (err (+ S (* Bytes I I)) (@rich_wire_failure_json wire $1 e (! (@str_starts_with (@str_trim $0) "{")))))
                       ((x) (ok (+ S (* Bytes I I)) x)))))
         (proven (try (@strict_gate (.0 built) (list S))))
         (r (try (@run_bf_opts_json (.0 proven) $5 false false false false 10000000 1000)))
@@ -3072,7 +3114,7 @@ fn eval_one_candidate(Bytes Bytes Promises [JNode] I I (* B B B))->Judged eff(fs
       ((pw)
         (let ((wire (str_to_bytes (.0 pw)))
               (built (match (@guest_compile_wire $0 wire 500000000)
-                       ((e) (err (+ S Bytes) (@rich_wire_failure_json wire "candidate" e)))
+                       ((e) (err (+ S Bytes) (@rich_wire_failure_json wire "candidate" e false)))
                        ((b) (match (@check_bf_named_json (.0 b) "candidate" false) ((e) (err (+ S Bytes) e)) ((_) (ok (+ S Bytes) (.0 b)))))))
               (known (match built ((e) (err (+ S (* Bytes Promises)) e))
                                   ((b) (match (@promises_bf b) ((e) (err (+ S (* Bytes Promises)) e)) ((q) (ok (+ S (* Bytes Promises)) (tup b q))))))))
@@ -3252,7 +3294,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                       (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" "assemble requires 'module' wire JSON")))
                       (let ((ws_json (@jn_emit 10000000 ar mf false 0)))
                         (match (@guest_compile_wire comp_bf (str_to_bytes ws_json) 500000000)
-                          ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_checked (@rich_wire_failure_json (str_to_bytes ws_json) ws ge)))))
+                          ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_checked (@rich_wire_failure_json (str_to_bytes ws_json) ws ge false)))))
                           ((gb)
                             (let ((bf (.0 gb)))
                               (match (@check_bf_named_json bf ws false)
@@ -3320,7 +3362,7 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                       ((pe) (tup st_cur (list FileWrite) (@rpc_err id_j (match (@shape_of pe) ((_) (@rpc_found pe "E_PATCH")) ((m) (@rpc_code "E_PATCH" m))))))
                                       ((pw)
                                         (match (@guest_compile_wire comp_bf (str_to_bytes (.0 pw)) 500000000)
-                                          ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_checked (@rich_wire_failure_json (str_to_bytes (.0 pw)) ws ge)))))
+                                          ((ge) (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_checked (@rich_wire_failure_json (str_to_bytes (.0 pw)) ws ge false)))))
                                           ((gb)
                                             (let ((nbf (match (@keep_proofs bf (.0 gb) (== (list_len (@j_kids ar tf "operations")) 0)) ((_) (.0 gb)) ((x) x)))
                                                   (aff (@extract_json_field_raw (.1 pw) "affected_tests" "[]"))
@@ -3463,12 +3505,15 @@ fn usage_lines([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
       (let ((name (str_concat $2 c)) (inner (@commands (str_concat name " "))))
         (@usage_lines $0 (+ $1 1) $2 (@cat3 $3 "  " (if (== (list_len inner) 0) (@usage_line name) (@cat3 "baifai " name " COMMAND\n")))))))
 
+; the version of this program, not of the language
+fn VERSION()->S:"2.0.1"
+
 ; the help of a command, or of a group
 fn help(S)->S:
   (let ((inner (@commands $0)))
     (if (== (list_len inner) 0)
       (@cat3 "Usage: " (@usage_line $0) "\nWith every command: [--json] [--pretty] [--ai-brief]\n")
-      (@cat3 (if (== $0 "") "baifai 2.0.0: compiler, prover and machine for the BAIFAI language\n\n" "")
+      (@cat3 (if (== $0 "") (@cat3 "baifai " (@VERSION) ": compiler, prover and machine for the BAIFAI language\n\n") "")
              (@usage_lines inner 0 $0 "Commands:\n")
              "\nWith every command: [--json] [--pretty] [--ai-brief]\n")))
 
@@ -3599,7 +3644,7 @@ fn command_loop([S] I S [S])->(+ CliOut (* S I [S])) ? (>= $1 0) ~ (ssub (list_l
         (("--help" "-h") (err (tup 0 (list FileWrite) (@help $2) "")))
         ("help" (err (@help_loop $0 (+ $1 1) $2)))
         (_
-          (if (& (== $2 "") (| (== a "--version") (== a "-V"))) (err (tup 0 (list FileWrite) "baifai 2.0.0\n" ""))
+          (if (& (== $2 "") (| (== a "--version") (== a "-V"))) (err (tup 0 (list FileWrite) (@cat3 "baifai " (@VERSION) "\n") ""))
             (if (@str_starts_with a "-") (err (@usage_error (@cat3 "unexpected argument '" a "' found") $2))
               (if (! (@list_has_str_loop (@commands $2) 0 a)) (err (@usage_error (@cat3 "unrecognized subcommand '" a "'") $2))
                 (let ((name (str_concat $2 a)) (group (str_concat name " ")))
@@ -3772,6 +3817,14 @@ fn run_noted(S [S] B B B)->CliOut eff(fs.read net rand):
             (after (@session_text (@session_with session (@what_was_done $0 $1 (.2 out))))))
         (tup (.0 shown) (list_push (.1 shown) (tup ".baifai-session.json" (str_to_bytes after))) (.2 shown) (.3 shown)))))
 
+; Whether the text is a number of MiB. The number is only checked: how much memory the program takes, its runtime decides,
+; which stops at 6 GiB of values in use.
+fn is_memory_size(Bytes)->B:
+  (let ((from (if (== (@b_at $0 0) 43) 1 0)) (n (bytes_len $0)))
+    (& (& (> n from) (<= n 20)) (@only_digits $0 from)))
+fn only_digits(Bytes I)->B ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (match (byte_at $0 $1) ((_) true) ((c) (if (& (>= c 48) (<= c 57)) (@only_digits $0 (+ $1 1)) false)))
+
 fn cli_main([S])->CliOut eff(fs.read net rand):
   (match (@command_loop $0 1 "" (list S))
     ((answer) answer)
@@ -3787,8 +3840,10 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
                   (cannot (@unavailable (.2 g)))
                   (rest (@command_args name g)))
               (if (!= bad "") (@usage_error bad name)
-                (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
-                  (@run_noted name rest json_out pretty ai_brief)))))))))
+                (if (match (fs_read "@env:BAIFAI_MAX_MEMORY") ((_) false) ((size) (! (@is_memory_size size))))
+                  (@finish_err (@mk_diag_json "E_CLI" "BAIFAI_MAX_MEMORY must be a whole number of MiB") "E_CLI" json_out pretty ai_brief)
+                  (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
+                    (@run_noted name rest json_out pretty ai_brief))))))))))
 
 test driver_json_and_codec_self_test:(do
   (assert (== (@path_dir "target/release/baifai") "target/release"))
@@ -3814,8 +3869,8 @@ test driver_json_and_codec_self_test:(do
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
 !use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
 !use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)
-!use "cli_core.bf" (@inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs)
-!use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire @spent)
+!use "cli_core.bf" (@inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors)
+!use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire @spent @wire_types_fit)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
 !use "verifier.bf" (@emit_smt2_json_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)

@@ -45,8 +45,9 @@ type ValSlot = (* I I I I S Bytes [I] [(* I I)])
 type Frame = (* Bytes [I] S I I)
 ; TraceSt: (events_json, node_steps, total_steps, truncated)
 type TraceSt = (* [S] {S I} I B)
-; VmCfg: (allow_io, allow_partial, trust_verified_contracts, record_trace, max_steps, max_depth, describe a failure with a witness)
-type VmCfg = (* B B B B I I B)
+; VmCfg: (allow_io, allow_partial, trust_verified_contracts, record_trace, max_steps, max_depth, describe a failure with a witness, the bytes that one text
+; or byte block may have)
+type VmCfg = (* B B B B I I B I)
 ; VmSt: (arena, tpool_types, tpool_idx, steps, csteps, cdepth, output, mock_cur:(clock_idx,rand_idx), frames, trace)
 type FsNew = {S (+ U Bytes)}  ; names written or removed since the test started
 type VmSt = (* [ValSlot] [TypeEnt] {Bytes I} I I I S (* I I FsNew) [Frame] TraceSt)
@@ -2845,6 +2846,67 @@ fn check_total_proven_flag_loop({Bytes Node} {Bytes CertInfo} [Bytes] I)->(+ Dia
       (%8 @pos_or0 %7)
       (jmp (b1 %6 %8))))
 
+; What a module takes when every use of a type or a text is written out (docs/BINARY.md, "Size limits"). Here a type is a number and a text is
+; shared, so nothing gets large. The limits keep a module out that other readers cannot hold, and output that repeats what it names.
+fn MAX_TYPE_PARTS()->I:16384
+fn MAX_MODULE_TYPE_PARTS()->I:4194304
+fn MAX_MODULE_TEXT_BYTES()->I:134217728
+fn type_too_large()->S:(@cat3 "written out, a type has more than " (i64_to_str (@MAX_TYPE_PARTS)) " parts")
+fn types_too_large()->S:(@cat3 "written out, the types have more than " (i64_to_str (@MAX_MODULE_TYPE_PARTS)) " parts")
+
+; the parts of a type that is not known count as one
+fn parts_of([I] I)->I:(get_or $0 $1 1)
+fn add_parts(I I [I])->I:(sadd $0 (@parts_of $2 $1))
+fn entry_parts([I] TypeEnt)->I:(fold (.1 $1) 1 @add_parts $0)
+fn push_parts([I] TypeEnt)->[I]:(list_push $0 (@entry_parts $0 $1))
+fn count_parts([TypeEnt])->[I]:(fold $0 (list I) @push_parts)
+
+; Room: the parts of types and the bytes of texts that may still come, and what did not fit
+type Room = (* I I S)
+fn take_parts(Room I)->Room:
+  (if (!= (.2 $0) "") $0
+    (if (> $1 (@MAX_TYPE_PARTS)) (tup (.0 $0) (.1 $0) (@type_too_large))
+      (if (> $1 (.0 $0)) (tup 0 (.1 $0) (@types_too_large))
+        (tup (- (.0 $0) $1) (.1 $0) ""))))
+fn take_type(Room I [I])->Room:(@take_parts $0 (@parts_of $2 $1))
+fn take_text(Room I)->Room:
+  (if (!= (.2 $0) "") $0
+    (if (> $1 (.1 $0)) (tup (.0 $0) 0 (@cat3 "written out, the texts have more than " (i64_to_str (@MAX_MODULE_TEXT_BYTES)) " bytes"))
+      (tup (.0 $0) (- (.1 $0) $1) "")))
+fn take_entry((* [I] Room) TypeEnt)->(* [I] Room):
+  (let ((parts (@entry_parts (.0 $0) $1))
+        (r (fold (.1 $1) (.1 $0) @take_type (.0 $0))))
+    (tup (list_push (.0 $0) parts) (if (> parts (@MAX_TYPE_PARTS)) (@take_parts r parts) (@take_parts r 1))))
+fn take_inst(Room Inst [I])->Room:
+  (case (.1 $1)
+    (1 (@take_text $0 (str_len (.5 $1))))
+    (2 (@take_text $0 (bytes_len (.6 $1))))
+    ((50 80 81 127) (@take_type $0 (.3 $1) $2))
+    (86 (@take_type (@take_type $0 (.3 $1) $2) (.4 $1) $2))
+    (_ $0))
+fn take_block(Room Block [I])->Room:
+  (let ((r (fold (.4 $1) (fold (.0 $1) $0 @take_type $2) @take_inst $2)))
+    (if (== (.0 (.5 $1)) 4) (@take_text r (str_len (.3 (.5 $1)))) r))
+fn take_region(Room OptRegn [I])->Room:(match $1 ((_) $0) ((blocks) (fold blocks $0 @take_block $2)))
+fn take_mock(Room S {S Bytes})->Room:(@take_text (@take_text $0 (str_len $1)) (bytes_len (get_or $2 $1 b"")))
+fn take_node(Room Bytes {Bytes Node} [I])->Room:
+  (match (map_get $2 $1)
+    ((_) $0)
+    ((n)
+      (let ((rs (.6 n))
+            (r0 (@take_type (fold (.2 n) $0 @take_type $3) (.3 n) $3))
+            (r1 (@take_region (@take_region (@take_region (@take_region r0 (.0 rs) $3) (.1 rs) $3) (.2 rs) $3) (.3 rs) $3))
+            (r2 (fold (map_keys (.2 (.7 n))) r1 @take_mock (.2 (.7 n)))))
+        (fold (map_keys (.3 (.7 n))) r2 @take_mock (.3 (.7 n))))))
+fn take_alias(Room S)->Room:(@take_text $0 (str_len $1))
+
+; the types, functions and aliases of a file
+fn check_sizes([TypeEnt] {Bytes Node} {S Bytes})->(+ Diag U):
+  (let ((t (fold $0 (tup (list I) (tup (@MAX_MODULE_TYPE_PARTS) (@MAX_MODULE_TEXT_BYTES) "")) @take_entry))
+        (r (fold (map_keys $1) (.1 t) @take_node $1 (.0 t)))
+        (all (fold (map_keys $2) r @take_alias)))
+    (if (== (.2 all) "") (ok (+ Diag U) ()) (err (@mk_diag "E_MODULE_SIZE" (.2 all)))))
+
 fn decode_bf_payload(Bytes I)->(+ Diag Module):
   (let ((rv (@r_u32_le $0 0)?)
         (ir_ver (.0 rv)))
@@ -2871,6 +2933,7 @@ fn decode_bf_payload(Bytes I)->(+ Diag Module):
             (nodes (.0 rnd))
             (rac (@r_count $0 (.1 rnd))?)
             (ral (@r_aliases_loop $0 (.1 rac) (.0 rac) strs nodes)?)
+            (_ (@check_sizes types nodes (.0 ral))?)
             (rcerts
               (if (!= (band $1 2) 0)
                 (let ((rcc (@r_count $0 (.2 ral))?))
@@ -4293,121 +4356,83 @@ fn node_is_cyclic({Bytes Node} Node)->B:
 
 ; ChkCtx: (module, node, node_hex, alias, pool, prims:(tu,tb,ti,tby,ts,tos,tob,toi,trsb), seen_holes, diags)
 type PrimTys = (* I I I I I I I I I)
-type ChkCtx = (* Module Node S S TypePool PrimTys {I B} [Diag])
+; Limits: the parts of each type of the pool, the memory that the errors take, how many errors are left out, whether an error of this function
+; says that a type is too large, and the room for the types of the registers of this region
+type Limits = (* [I] I I B Room)
+; the errors are those of the whole module
+type ChkCtx = (* Module Node S S TypePool PrimTys {I B} [Diag] Limits)
 
+; Errors take at most 64 MB, and one lists values whose types have 8,192 parts together. Each error lists every value in scope, so a small file
+; could give output that nobody can hold.
+fn MAX_ERRORS_SIZE()->I:67108864
+fn MAX_SCOPE_PARTS()->I:8192
+fn new_limits([TypeEnt])->Limits:(tup (@count_parts $0) 0 0 false (tup (@MAX_MODULE_TYPE_PARTS) 0 ""))
+
+; roughly the memory of a JSON value: every value of the text is one entry of the parsed list
+fn add_key_size(I S)->I:(sadd $0 (str_len $1))
+fn add_json_size(I JNode)->I:
+  (let ((n (map_len (.4 $1))))
+    (fold (map_keys (.4 $1)) (sadd $0 (sadd (sadd 32 (str_len (.2 $1))) (smul 640 (sdiv_or (sadd n 5) 6 0)))) @add_key_size))
+fn add_detail_size(I S {S S})->I:
+  (match (@json_parse (str_to_bytes (get_or $2 $1 "")))
+    ((_) $0)
+    ((v) (fold (.1 v) $0 @add_json_size)))
+fn error_size(Diag)->I:(fold (map_keys (.6 $0)) (sadd 512 (str_len (.2 $0))) @add_detail_size (.6 $0))
+
+fn chk_with_limits(ChkCtx Limits)->ChkCtx:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) $1)
 fn chk_push_diag(ChkCtx Diag)->ChkCtx:
-  (let ((d1 (@diag_with_node $1 (.2 $0) (.3 $0))))
-    (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (list_push (.7 $0) d1)))
-
-fn chk_with_pool(ChkCtx TypePool)->ChkCtx:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) $1 (.5 $0) (.6 $0) (.7 $0))
+  (let ((d1 (@diag_with_node $1 (.2 $0) (.3 $0)))
+        (l (.8 $0))
+        (size (sadd (.1 l) (@error_size $1)))
+        (listed (| (== (list_len (.7 $0)) 0) (<= size (@MAX_ERRORS_SIZE)))))
+    (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (if listed (list_push (.7 $0) d1) (.7 $0))
+      (tup (.0 l) size (if listed (.2 l) (sadd (.2 l) 1)) (.3 l) (.4 l))))
 
 fn chk_intern_ty(ChkCtx I [I])->(* ChkCtx I):
-  (let ((ri (@intern_type (.4 $0) $1 $2)))
-    (tup (@chk_with_pool $0 (.0 ri)) (.1 ri)))
+  (let ((ri (@intern_type (.4 $0) $1 $2))
+        (l (.8 $0))
+        (parts (if (>= (.1 ri) (list_len (.0 l))) (list_push (.0 l) (@entry_parts (.0 l) (tup $1 $2))) (.0 l))))
+    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.0 ri) (.5 $0) (.6 $0) (.7 $0) (tup parts (.1 l) (.2 l) (.3 l) (.4 l))) (.1 ri)))
 
-fn in_scope_params_loop([TypeEnt] [I] I {S S})->{S S}:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $3 %0)))
-    (b1 (I {S S} I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $1 %100)
-      (%3 @i2s %100)
-      (%4 const_str "$")
-      (%5 str_concat %4 %3)
-      (%6 @type_to_json 4096 $0 %2)
-      (%7 map_put %101 %5 %6)
-      (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
-      (jmp (b1 %8 %7 %10))))
+; The type of a value that has too many parts is dropped. One error for each function says so.
+fn chk_too_large(ChkCtx S Coord)->(* ChkCtx I):
+  (let ((l (.8 $0))
+        (c (@chk_with_limits $0 (tup (.0 l) (.1 l) (.2 l) true (.4 l)))))
+    (tup (if (.3 l) $0 (@chk_push_diag c (@diag_with_coord (@mk_diag "E_MODULE_SIZE" $1) $2))) -1))
 
-fn in_scope_bparams_loop([TypeEnt] [I] I {S S})->{S S}:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $3 %0)))
-    (b1 (I {S S} I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $1 %100)
-      (%3 @i2s %100)
-      (%4 const_str "^")
-      (%5 str_concat %4 %3)
-      (%6 @type_to_json 4096 $0 %2)
-      (%7 map_put %101 %5 %6)
-      (%8 w+ %100 1)
-      (%9 w- $2 %8)
-      (%10 @pos_or0 %9)
-      (jmp (b1 %8 %7 %10))))
+; the type $1 for a register, if there is room for it
+fn chk_keep_type(ChkCtx I Coord)->(* ChkCtx I):
+  (let ((l (.8 $0))
+        (r (@take_type (.4 l) $1 (.0 l)))
+        (c (@chk_with_limits $0 (tup (.0 l) (.1 l) (.2 l) (.3 l) (tup (.0 r) (.1 r) "")))))
+    (if (== (.2 r) "") (tup c $1) (@chk_too_large c (.2 r) $2)))
 
-fn in_scope_regs_loop([TypeEnt] [[B]] {I RegDef} [I] I I I {S S})->{S S}:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $4)
-      (jmp (b1 0 $7 %0)))
-    (b1 (I {S S} I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $4)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $3 %100)
-      (%3 @get_reg_def $2 %2)
-      (%4 proj 0 %3)
-      (%5 proj 1 %3)
-      (%6 == %4 $5)
-      (%7 < %5 $6)
-      (%8 @block_dominates $1 %4 $5)
-      (%9 sel %6 %7 %8)
-      (br %9 b4 b5))
-    (b4 ()
-      (%10 @get_i $3 %100)
-      (%11 @get_reg_def $2 %10)
-      (%12 proj 2 %11)
-      (%13 @i2s %10)
-      (%14 const_str "%")
-      (%15 str_concat %14 %13)
-      (%16 @type_to_json 4096 $0 %12)
-      (%17 map_put %101 %15 %16)
-      (%18 w+ %100 1)
-      (%19 w- $4 %18)
-      (%20 @pos_or0 %19)
-      (jmp (b1 %18 %17 %20)))
-    (b5 ()
-      (%21 w+ %100 1)
-      (%22 w- $4 %21)
-      (%23 @pos_or0 %22)
-      (jmp (b1 %21 %101 %23))))
+; Scope: the values an error lists, the parts their types may still have, and how many values did not fit
+type Scope = (* {S S} I I)
+fn scope_add(Scope S I [TypeEnt] [I])->Scope:
+  (let ((parts (@parts_of $4 $2)))
+    (if (> parts (.1 $0)) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
+      (tup (map_put (.0 $0) $1 (@type_to_json 4096 $3 $2)) (- (.1 $0) parts) (.2 $0))))
+fn scope_param(Scope I S [I] [TypeEnt] [I])->Scope:(@scope_add $0 (str_concat $2 (i64_to_str $1)) (@get_i $3 $1) $4 $5)
+; The latest values first: they are the likeliest to matter when not all fit. $1 counts from the last register of $2.
+fn scope_reg(Scope I [I] {I RegDef} [[B]] I I [TypeEnt] [I])->Scope:
+  (let ((r (@get_i $2 (ssub (ssub (list_len $2) 1) $1)))
+        (d (@get_reg_def $3 r)))
+    (if (if (== (.0 d) $5) (< (.1 d) $6) (@block_dominates $4 (.0 d) $5)) (@scope_add $0 (str_concat "%" (i64_to_str r)) (.2 d) $7 $8) $0))
 
 fn in_scope_snapshot(ChkCtx [Block] [[B]] {I RegDef} I I B)->S:
-  (let ((types (.0 (.4 $0)))
-        (nd (.1 $0))
-        (ps (.2 nd))
-        (m0 (@in_scope_params_loop types ps (list_len ps) (map_new S S)))
-        (m1 (if $6 (map_put m0 "$ret" (@type_to_json 4096 types (.3 nd))) m0))
-        (m2 (if (& (>= $4 0) (< $4 (list_len $1)))
-              (let ((bps (.0 (@get_block $1 $4))))
-                (@in_scope_bparams_loop types bps (list_len bps) m1))
-              m1))
-        (rks (map_keys $3))
-        (m3 (@in_scope_regs_loop types $2 $3 rks (list_len rks) $4 $5 m2)))
-    (@json_obj_map m3))
+  (if (> (.2 (.8 $0)) 0) "{}"
+    (let ((types (.0 (.4 $0)))
+          (parts (.0 (.8 $0)))
+          (nd (.1 $0))
+          (none_yet (tup (map_new S S) (@MAX_SCOPE_PARTS) 0))
+          (s0 (fold (range 0 (list_len (.2 nd))) none_yet @scope_param "$" (.2 nd) types parts))
+          (s1 (if $6 (@scope_add s0 "$ret" (.3 nd) types parts) s0))
+          (bps (if (& (>= $4 0) (< $4 (list_len $1))) (.0 (@get_block $1 $4)) (list I)))
+          (s2 (fold (range 0 (list_len bps)) s1 @scope_param "^" bps types parts))
+          (rks (map_keys $3))
+          (s3 (fold (range 0 (list_len rks)) s2 @scope_reg rks $3 $2 $4 $5 types parts)))
+      (@json_obj_map (if (> (.2 s3) 0) (map_put (.0 s3) "more" (i64_to_str (.2 s3))) (.0 s3)))))
 
 fn chk_resolve_opd(ChkCtx Opd [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I):
   (let ((prims (.5 $0))
@@ -4642,7 +4667,7 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
               (items (.1 rs)))
           (if (== (list_len items) 0)
             (tup ctx1 tu 0)
-            (let ((ri (@chk_intern_ty ctx1 16 items)))
+            (let ((ri (if (> (fold items 1 @add_parts (.0 (.8 ctx1))) (@MAX_TYPE_PARTS)) (@chk_too_large ctx1 (@type_too_large) $9) (@chk_intern_ty ctx1 16 items))))
               (tup (.0 ri) (.1 ri) 0)))))
       (49
         (let ((r0 (@chk_resolve_opd $0 o0 $2 $3 $4 $5 $6 $7 $8 $9))
@@ -4907,7 +4932,7 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
       (127
         (let ((seen (.6 $0))
               (ctx1 (match (map_get seen imm)
-                      ((_) (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (map_put seen imm true) (.7 $0)))
+                      ((_) (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (map_put seen imm true) (.7 $0) (.8 $0)))
                       ((_)
                         (let ((msg (str_concat "duplicate hole_id " (str_concat (i64_to_str imm) " inside the same node")))
                               (d (@diag_with_detail (@diag_with_coord (@mk_diag "E_DUPLICATE_HOLE" msg) $9) "hole_id" (i64_to_str imm))))
@@ -5162,13 +5187,16 @@ fn chk_block_insts_loop(ChkCtx [Inst] I [Block] S [[B]] {I RegDef} I B I)->(* Ch
       (%16 == %14 $7)
       (%17 == %15 %100)
       (%18 & %16 %17)
-      (%19 tup $7 %100 %10 %3)
+      (%30 @chk_keep_type %9 %10 %7)
+      (%31 proj 0 %30)
+      (%32 proj 1 %30)
+      (%19 tup $7 %100 %32 %3)
       (%20 map_put %102 %4 %19)
       (%21 sel %18 %20 %102)
       (%22 w+ %100 1)
       (%23 w- $2 %22)
       (%24 @pos_or0 %23)
-      (jmp (b1 %22 %9 %21 %12 %24))))
+      (jmp (b1 %22 %31 %21 %12 %24))))
 
 fn chk_one_block(ChkCtx [Block] S I [[B]] {I RegDef} I B B I)->(* ChkCtx {I RegDef} I):
   (let ((blk (@get_block $1 $6))
@@ -5282,6 +5310,8 @@ fn chk_blocks_loop(ChkCtx [Block] I S I [[B]] {I RegDef} B B [I])->(* ChkCtx {I 
       (%9 @pos_or0 %8)
       (jmp (b1 %7 %4 %5 %6 %9))))
 
+; the dominators of every block are kept, which takes the square of this number
+fn MAX_REGION_BLOCKS()->I:4096
 fn chk_region_full(ChkCtx [Block] S I B B)->(* ChkCtx {I RegDef} [[B]] I):
   (let ((nb (list_len $1)))
     (if (<= nb 0)
@@ -5289,17 +5319,22 @@ fn chk_region_full(ChkCtx [Block] S I B B)->(* ChkCtx {I RegDef} [[B]] I):
         (tup (@chk_push_diag $0 d) (map_new I RegDef) (list [B]) 0))
       (let ((ctx1 (if (> (list_len (.0 (@get_block $1 0))) 0)
                     (@chk_push_diag $0 (@diag_with_coord (@mk_diag "E_ENTRY_PARAMS" "entry block b0 cannot declare block parameters") (@mk_coord_block $2 0)))
-                    $0))
-            (dom_pair (@compute_dominators $1))
-            (dom (.1 dom_pair))
-            (pre_pair (@chk_prescan_blocks ctx1 $1 nb $2))
-            (rb (@chk_blocks_loop (.0 pre_pair) $1 nb $2 $3 dom (.1 pre_pair) $4 $5 (@dom_order dom nb))))
-        (tup (.0 rb) (.1 rb) dom (.2 rb)))))
+                    $0)))
+        (if (> nb (@MAX_REGION_BLOCKS))
+          (tup (@chk_push_diag ctx1 (@diag_with_coord (@mk_diag "E_MODULE_SIZE" (@cat3 "a region has more than " (i64_to_str (@MAX_REGION_BLOCKS)) " blocks")) (@mk_coord_region $2)))
+            (map_new I RegDef) (list [B]) 0)
+          (let ((l (.8 ctx1))
+                (ctx2 (@chk_with_limits ctx1 (tup (.0 l) (.1 l) (.2 l) (.3 l) (tup (@MAX_MODULE_TYPE_PARTS) 0 ""))))
+                (dom (.1 (@compute_dominators $1)))
+                (pre_pair (@chk_prescan_blocks ctx2 $1 nb $2))
+                (rb (@chk_blocks_loop (.0 pre_pair) $1 nb $2 $3 dom (.1 pre_pair) $4 $5 (@dom_order dom nb))))
+            (tup (.0 rb) (.1 rb) dom (.2 rb)))))))
 
-fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
+; $5: the errors so far
+fn check_one_node(Module Node TypePool PrimTys B [Diag] Limits)->(* TypePool [Diag] Limits):
   (let ((nid_hex (@hex_encode (.0 $1)))
         (pal (@get_primary_alias (.6 $0) (.0 $1)))
-        (ctx0 (tup $0 $1 nid_hex pal $2 $3 (map_new I B) (list Diag)))
+        (ctx0 (tup $0 $1 nid_hex pal $2 $3 (map_new I B) $5 (tup (.0 $6) (.1 $6) (.2 $6) false (.4 $6))))
         (types0 (.0 $2))
         (ps (.2 $1))
         (ret_ty (.3 $1))
@@ -5355,7 +5390,7 @@ fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
     (match (.3 regs)
       ((_)
         (let ((c7 (@chk_push_diag ctx6 (@diag_with_coord (@mk_diag "E_BODY" "declaration has no 'body' region") (@mk_coord_region "body")))))
-          (tup (.4 c7) (.7 c7))))
+          (tup (.4 c7) (.7 c7) (.8 c7))))
       ((bblks)
         (let ((rb (@chk_region_full ctx6 bblks "body" ret_ty false (!= (band eff_decl 1) 0)))
               (c7 (.0 rb))
@@ -5375,34 +5410,7 @@ fn check_one_node(Module Node TypePool PrimTys B)->(* TypePool [Diag]):
                           (d1 (@diag_with_detail (@diag_with_detail (@diag_with_detail d0 "found" (@effect_names_json beff)) "allowed" (@effect_names_json eff_decl)) "missing" (@effect_names_json unperm))))
                       (@chk_push_diag c7 d1))
                     c7)))
-          (tup (.4 c8) (.7 c8))))))
-
-fn append_diags_loop([Diag] [Diag] I)->[Diag]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $0 %0)))
-    (b1 (I [Diag] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 list_get $1 %100)
-      (match %2 b4 b5))
-    (b4 (U)
-      (%3 w+ %100 1)
-      (%4 w- $2 %3)
-      (%5 @pos_or0 %4)
-      (jmp (b1 %3 %101 %5)))
-    (b5 (Diag)
-      (%6 list_push %101 ^0)
-      (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
-      (jmp (b1 %7 %6 %9))))
+          (tup (.4 c8) (.7 c8) (.8 c8))))))
 
 ; Returns (updated_types, diags, cache_misses)
 fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Diag] I):
@@ -5410,153 +5418,84 @@ fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Dia
     (b0 ()
       (%0 list_new Diag)
       (%1 @pos_or0 $2)
-      (jmp (b1 0 $3 %0 0 %1)))
-    (b1 (I TypePool [Diag] I I) loop dec=^4
+      (%2 proj 0 $3)
+      (%3 @new_limits %2)
+      (jmp (b1 0 $3 %0 0 %1 %3)))
+    (b1 (I TypePool [Diag] I I Limits) loop dec=^4
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
       (%103 copy ^3)
       (%104 copy ^4)
-      (%2 >= %100 $2)
-      (br %2 b2 b3))
+      (%105 copy ^5)
+      (%4 >= %100 $2)
+      (br %4 b2 b3))
     (b2 ()
-      (%3 proj 0 %101)
-      (%4 tup %3 %102 %103)
-      (ret %4))
+      (%5 proj 0 %101)
+      (%6 @finish_errors %102 %105)
+      (%7 tup %5 %6 %103)
+      (ret %7))
     (b3 ()
-      (%5 @get_bytes $1 %100)
-      (%6 proj 3 $0)
-      (%7 @get_map_node %6 %5)
-      (%8 @node_is_cyclic %6 %7)
-      (%9 w+ %103 1)
-      (%10 sel %8 %103 %9)
-      (%11 @check_one_node $0 %7 %101 $4 %8)
-      (%12 proj 0 %11)
-      (%13 proj 1 %11)
-      (%14 list_len %13)
-      (%15 @append_diags_loop %102 %13 %14)
-      (%16 w+ %100 1)
-      (%17 w- $2 %16)
-      (%18 @pos_or0 %17)
-      (jmp (b1 %16 %12 %15 %10 %18))))
+      (%8 @get_bytes $1 %100)
+      (%9 proj 3 $0)
+      (%10 @get_map_node %9 %8)
+      (%11 @node_is_cyclic %9 %10)
+      (%12 w+ %103 1)
+      (%13 sel %11 %103 %12)
+      (%14 @check_one_node $0 %10 %101 $4 %11 %102 %105)
+      (%15 proj 0 %14)
+      (%16 proj 1 %14)
+      (%17 proj 2 %14)
+      (%18 w+ %100 1)
+      (%19 w- $2 %18)
+      (%20 @pos_or0 %19)
+      (jmp (b1 %18 %15 %16 %13 %20 %17))))
+
+fn finish_errors([Diag] Limits)->[Diag]:
+  (if (== (.2 $1) 0) $0 (list_push $0 (@mk_diag "E_MODULE_SIZE" (str_concat (i64_to_str (.2 $1)) " more errors are not listed"))))
 
 fn check_module_static(Module)->(* Module [Diag] I):
   (let ((tp_init (@init_type_pool (.2 $0)))
         (nids (map_keys (.3 $0)))
         (res (@check_module_nodes_loop $0 nids (list_len nids) (.0 tp_init) (.1 tp_init)))
         (m1 (tup (.0 $0) (.1 $0) (.0 res) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
-    (tup m1 (.1 res) (.2 res)))
+    (tup m1 (if (> (list_len (.1 res)) 0) (.1 res) (match (@briefs_of m1 nids) ((d) (list Diag d)) ((_) (list Diag)))) (.2 res)))
 
 ; --- Typed Hole Synthesis Briefs (src/holes.rs) ---
 
-fn hole_in_scope_params([TypeEnt] [I] I [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $3 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $1 %100)
-      (%3 @i2s %100)
-      (%4 const_str "$")
-      (%5 str_concat %4 %3)
-      (%6 @json_str %5)
-      (%7 @type_to_json 4096 $0 %2)
-      (%8 const_str "{\"ref\":")
-      (%9 const_str ",\"type\":")
-      (%10 const_str "}")
-      (%11 @cat5 %8 %6 %9 %7 %10)
-      (%12 list_push %101 %11)
-      (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
-      (jmp (b1 %13 %12 %15))))
+; Every hole repeats what it can use, so a small file could give briefs that nobody can hold. All briefs of a module may hold 1,048,576 JSON values, and
+; one brief may list 8,192 as in scope. Briefs: the briefs so far and the values that may still come, -1 when they did not fit.
+type Briefs = (* [S] I)
+fn MAX_BRIEF_VALUES()->I:1048576
+fn MAX_SCOPE_VALUES()->I:8192
+fn take_values(I I)->I:(if (& (>= $0 0) (<= $1 $0)) (ssub $0 $1) -1)
+fn inst_values(Inst [I])->I:
+  (sadd (sadd 3 (list_len (.7 $0)))
+    (case (.1 $0)
+      ((50 80 81 127) (@parts_of $1 (.3 $0)))
+      (86 (sadd (@parts_of $1 (.3 $0)) (@parts_of $1 (.4 $0))))
+      (_ 0)))
+fn add_target_values(I BrTarget)->I:(sadd $0 (list_len (.1 $1)))
+fn add_inst_values(I Inst [I])->I:(sadd $0 (@inst_values $1 $2))
+fn add_block_values(I Block [I])->I:
+  (let ((t (.5 $1))
+        (n (fold (.2 t) (if (| (== (.0 t) 1) (== (.0 t) 4)) 0 1) @add_target_values)))
+    (fold (.4 $1) (fold (.0 $1) (sadd $0 (sadd 8 n)) @add_parts $2) @add_inst_values $2))
+fn region_values(OptRegn [I])->I:(match $0 ((_) 0) ((blocks) (fold blocks 0 @add_block_values $1)))
 
-fn hole_in_scope_bparams([TypeEnt] [I] I [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $3 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $1 %100)
-      (%3 @i2s %100)
-      (%4 const_str "^")
-      (%5 str_concat %4 %3)
-      (%6 @json_str %5)
-      (%7 @type_to_json 4096 $0 %2)
-      (%8 const_str "{\"ref\":")
-      (%9 const_str ",\"type\":")
-      (%10 const_str "}")
-      (%11 @cat5 %8 %6 %9 %7 %10)
-      (%12 list_push %101 %11)
-      (%13 w+ %100 1)
-      (%14 w- $2 %13)
-      (%15 @pos_or0 %14)
-      (jmp (b1 %13 %12 %15))))
-
-fn hole_in_scope_regs(Module Node [[B]] {I RegDef} [I] I I I [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $5)
-      (jmp (b1 0 $8 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $5)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_i $4 %100)
-      (%3 @get_reg_def $3 %2)
-      (%4 proj 0 %3)
-      (%5 proj 1 %3)
-      (%6 == %4 $6)
-      (%7 < %5 $7)
-      (%8 @block_dominates $2 %4 $6)
-      (%9 sel %6 %7 %8)
-      (br %9 b4 b5))
-    (b4 ()
-      (%10 @get_i $4 %100)
-      (%11 @get_reg_def $3 %10)
-      (%12 proj 2 %11)
-      (%13 proj 3 %11)
-      (%14 @inst_to_json %13 $0 $1)
-      (%15 @i2s %10)
-      (%16 const_str "%")
-      (%17 str_concat %16 %15)
-      (%18 @json_str %17)
-      (%19 proj 2 $0)
-      (%20 @type_to_json 4096 %19 %12)
-      (%21 const_str "{\"def\":")
-      (%22 const_str ",\"ref\":")
-      (%23 const_str ",\"type\":")
-      (%24 const_str "}")
-      (%25 @cat5 %21 %14 %22 %18 %23)
-      (%26 @cat3 %25 %20 %24)
-      (%27 list_push %101 %26)
-      (%28 w+ %100 1)
-      (%29 w- $5 %28)
-      (%30 @pos_or0 %29)
-      (jmp (b1 %28 %27 %30)))
-    (b5 ()
-      (%31 w+ %100 1)
-      (%32 w- $5 %31)
-      (%33 @pos_or0 %32)
-      (jmp (b1 %31 %101 %33))))
+; Slots: the values in scope, the JSON values that may still come, and how many did not fit
+type Slots = (* [S] I I)
+fn slot_add(Slots S I S I [TypeEnt] [I])->Slots:
+  (let ((n (sadd (sadd 1 (@parts_of $6 $2)) $4)))
+    (if (> n (.1 $0)) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
+      (tup (list_push (.0 $0) (@cat5 $3 "\"ref\":" (@json_str $1) ",\"type\":" (str_concat (@type_to_json 4096 $5 $2) "}"))) (- (.1 $0) n) (.2 $0))))
+fn slot_param(Slots I S [I] [TypeEnt] [I])->Slots:(@slot_add $0 (str_concat $2 (i64_to_str $1)) (@get_i $3 $1) "{" 0 $4 $5)
+fn slot_reg(Slots I Module Node [[B]] {I RegDef} I I [I])->Slots:
+  (let ((d (@get_reg_def $5 $1)))
+    (if (if (== (.0 d) $6) (< (.1 d) $7) (@block_dominates $4 (.0 d) $6))
+      (if (> (sadd (sadd 1 (@parts_of $8 (.2 d))) (@inst_values (.3 d) $8)) (.1 $0)) (tup (.0 $0) (.1 $0) (sadd (.2 $0) 1))
+        (@slot_add $0 (str_concat "%" (i64_to_str $1)) (.2 d) (@cat3 "{\"def\":" (@inst_to_json (.3 d) $2 $3) ",") (@inst_values (.3 d) $8) (.2 $2) $8))
+      $0))
 
 fn hole_opd_ty(Opd Node [I] {I RegDef} B PrimTys)->I:
   (let ((k (.0 $0)) (v (.1 $0)))
@@ -5569,33 +5508,11 @@ fn hole_opd_ty(Opd Node [I] {I RegDef} B PrimTys)->I:
       (5 (if (& (>= v 0) (< v (list_len $2))) (@get_i $2 v) -1))
       (_ (.2 (@get_reg_def $3 v)))))
 
-fn hole_hints_loop([TypeEnt] [Opd] I Node [I] {I RegDef} B PrimTys)->[S]:
-  (cfg
-    (b0 ()
-      (%0 list_new S)
-      (%1 @pos_or0 $2)
-      (jmp (b1 0 %0 %1)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%2 >= %100 $2)
-      (br %2 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%3 @get_opd $1 %100)
-      (%4 @opd_to_json %3)
-      (%5 @hole_opd_ty %3 $3 $4 $5 $6 $7)
-      (%6 @type_to_json 4096 $0 %5)
-      (%7 const_str "{\"ref\":")
-      (%8 const_str ",\"type\":")
-      (%9 const_str "}")
-      (%10 @cat5 %7 %4 %8 %6 %9)
-      (%11 list_push %101 %10)
-      (%12 w+ %100 1)
-      (%13 w- $2 %12)
-      (%14 @pos_or0 %13)
-      (jmp (b1 %12 %11 %14))))
+fn hole_hint(Briefs Opd Node [I] {I RegDef} B PrimTys [TypeEnt] [I])->Briefs:
+  (let ((ty (@hole_opd_ty $1 $2 $3 $4 $5 $6))
+        (room (@take_values (.1 $0) (sadd 2 (@parts_of $8 ty)))))
+    (if (< room 0) (tup (.0 $0) -1)
+      (tup (list_push (.0 $0) (@cat5 "{\"ref\":" (@opd_to_json $1) ",\"type\":" (@type_to_json 4096 $7 ty) "}")) room)))
 
 fn describe_hole_cond(Opd {I RegDef} Module Node)->S:
   (if (== (.0 $0) 6)
@@ -5603,256 +5520,124 @@ fn describe_hole_cond(Opd {I RegDef} Module Node)->S:
       ((_) (@opd_to_json $0))
       ((rd) (@inst_to_json (.3 rd) $2 $3)))
     (@opd_to_json $0))
+fn cond_values(Opd {I RegDef} [I])->I:
+  (if (== (.0 $0) 6) (match (map_get $1 (.1 $0)) ((_) 1) ((d) (@inst_values (.3 d) $2))) 1)
 
-fn hole_match_arm_conds(I [BrTarget] I [B] [[I]] Opd [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $2)
-      (jmp (b1 0 $6 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $2)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_brt $1 %100)
-      (%3 proj 0 %2)
-      (%4 @get_b $3 %3)
-      (%5 @get_ilist $4 %3)
-      (%6 list_len %5)
-      (%7 == %6 1)
-      (%8 & %4 %7)
-      (br %8 b4 b5))
-    (b4 ()
-      (%9 @get_brt $1 %100)
-      (%10 proj 0 %9)
-      (%11 @i2s $0)
-      (%12 @i2s %10)
-      (%13 const_str "b")
-      (%14 const_str "->b")
-      (%15 @cat4 %13 %11 %14 %12)
-      (%16 @json_str %15)
-      (%17 @opd_to_json $5)
-      (%18 @i2s %100)
-      (%19 const_str "{\"match_scrutinee\":")
-      (%20 const_str ",\"source\":")
-      (%21 const_str ",\"variant_index\":")
-      (%22 const_str "}")
-      (%23 @cat5 %19 %17 %20 %16 %21)
-      (%24 @cat3 %23 %18 %22)
-      (%25 list_push %101 %24)
-      (%26 w+ %100 1)
-      (%27 w- $2 %26)
-      (%28 @pos_or0 %27)
-      (jmp (b1 %26 %25 %28)))
-    (b5 ()
-      (%29 w+ %100 1)
-      (%30 w- $2 %29)
-      (%31 @pos_or0 %30)
-      (jmp (b1 %29 %101 %31))))
+; does block $0 dominate, and is there one way into it?
+fn sure_way(I [B] [[I]])->B:(& (@get_b $1 $0) (== (list_len (@get_ilist $2 $0)) 1))
+fn way_json(I I)->S:(@json_str (@cat4 "b" (i64_to_str $0) "->b" (i64_to_str $1)))
+fn hole_arm_cond(Briefs I [BrTarget] I [B] [[I]] Opd)->Briefs:
+  (let ((to (.0 (@get_brt $2 $1))))
+    (if (! (@sure_way to $4 $5)) $0
+      (let ((room (@take_values (.1 $0) 6)))
+        (if (< room 0) (tup (.0 $0) -1)
+          (tup (list_push (.0 $0) (@cat5 "{\"match_scrutinee\":" (@opd_to_json $6) ",\"source\":" (@way_json $3 to) (@cat3 ",\"variant_index\":" (i64_to_str $1) "}"))) room)))))
 
-fn hole_dom_path_conds([Block] I [B] [[I]] {I RegDef} Module Node I [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $1)
-      (jmp (b1 0 $8 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $1)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_b $2 %100)
-      (%3 != %100 $7)
-      (%4 & %2 %3)
-      (br %4 b4 b5))
-    (b4 ()
-      (%5 @hole_one_dom_cond $0 %100 $2 $3 $4 $5 $6 %101)
-      (%6 w+ %100 1)
-      (%7 w- $1 %6)
-      (%8 @pos_or0 %7)
-      (jmp (b1 %6 %5 %8)))
-    (b5 ()
-      (%9 w+ %100 1)
-      (%10 w- $1 %9)
-      (%11 @pos_or0 %10)
-      (jmp (b1 %9 %101 %11))))
+; what the end of block $1, which comes before block $2, says about the way to it
+fn hole_dom_cond(Briefs I I [Block] [B] [[I]] {I RegDef} Module Node [I])->Briefs:
+  (if (| (== $1 $2) (! (@get_b $4 $1))) $0
+    (let ((t (.5 (@get_block $3 $1)))
+          (top (.1 t))
+          (arms (.2 t)))
+      (case (.0 t)
+        (2
+          (let ((yes (.0 (@get_brt arms 0)))
+                (no (.0 (@get_brt arms 1)))
+                (room (@take_values (.1 $0) (sadd 4 (@cond_values top $6 $9))))
+                (to (if (== yes no) -1 (if (@sure_way yes $4 $5) yes (if (@sure_way no $4 $5) no -1)))))
+            (if (| (< room 0) (< to 0)) (tup (.0 $0) room)
+              (tup (list_push (.0 $0) (@cat5 "{\"cond\":" (@describe_hole_cond top $6 $7 $8) (if (== to yes) ",\"holds\":true,\"source\":" ",\"holds\":false,\"source\":") (@way_json $1 to) "}")) room))))
+        (3 (fold (range 0 (list_len arms)) $0 @hole_arm_cond arms $1 $4 $5 top))
+        (_ $0))))
 
-fn hole_one_dom_cond([Block] I [B] [[I]] {I RegDef} Module Node [S])->[S]:
-  (let ((tm (.5 (@get_block $0 $1)))
-        (tk (.0 tm))
-        (top (.1 tm))
-        (tts (.2 tm)))
-    (if (== tk 2)
-      (let ((tb (.0 (@get_brt tts 0)))
-            (eb (.0 (@get_brt tts 1))))
-        (if (== tb eb) $7
-          (if (& (@get_b $2 tb) (== (list_len (@get_ilist $3 tb)) 1))
-            (let ((src (@json_str (@cat4 "b" (i64_to_str $1) "->b" (i64_to_str tb))))
-                  (cj (@describe_hole_cond top $4 $5 $6)))
-              (list_push $7 (@cat5 "{\"cond\":" cj ",\"holds\":true,\"source\":" src "}")))
-            (if (& (@get_b $2 eb) (== (list_len (@get_ilist $3 eb)) 1))
-              (let ((src (@json_str (@cat4 "b" (i64_to_str $1) "->b" (i64_to_str eb))))
-                    (cj (@describe_hole_cond top $4 $5 $6)))
-                (list_push $7 (@cat5 "{\"cond\":" cj ",\"holds\":false,\"source\":" src "}")))
-              $7))))
-      (if (== tk 3)
-        (@hole_match_arm_conds $1 tts (list_len tts) $2 $3 top $7)
-        $7)))
+; adds the brief of the hole $6 at place $5 of block $4
+fn add_brief(Briefs Module Node S I I Inst [Block] [[B]] [[I]] {I RegDef} PrimTys [I])->Briefs:
+  (let ((types (.2 $1))
+        (allow_ret (== $3 "post"))
+        (pal (@get_primary_alias (.6 $1) (.0 $2)))
+        (bps (.0 (@get_block $7 $4)))
+        (none_yet (tup (list S) (@MAX_SCOPE_VALUES) 0))
+        (s0 (fold (range 0 (list_len (.2 $2))) none_yet @slot_param "$" (.2 $2) types $12))
+        (s1 (if allow_ret (@slot_add s0 "$ret" (.3 $2) "{" 0 types $12) s0))
+        (s2 (fold (range 0 (list_len bps)) s1 @slot_param "^" bps types $12))
+        (s3 (fold (map_keys $10) s2 @slot_reg $1 $2 $8 $10 $4 $5 $12))
+        (slots (if (> (.2 s3) 0) (list_push (.0 s3) (@cat3 "{\"ref\":\"more\",\"type\":" (i64_to_str (.2 s3)) "}")) (.0 s3)))
+        (r0 (@take_values (.1 $0) (sadd (ssub (@MAX_SCOPE_VALUES) (.1 s3)) (@inst_values $6 $12)))))
+    (if (< r0 0) (tup (.0 $0) -1)
+      (let ((hints (fold (.7 $6) (tup (list S) r0) @hole_hint $2 bps $10 allow_ret $11 types $12))
+            (pc0 (if (== $3 "body")
+                   (match (.1 (.6 $2))
+                     ((_) (list S))
+                     ((pblks) (list S (@cat3 "{\"region\":" (@region_to_json pblks $1 $2) ",\"source\":\"pre\"}"))))
+                   (list S)))
+            (conds (fold (range 0 (list_len $7)) (tup pc0 (.1 hints)) @hole_dom_cond $4 $7 (@get_blist $8 $4) $9 $10 $1 $2 $12)))
+        (if (< (.1 conds) 0) (tup (.0 $0) -1)
+          (let ((m0 (map_new S S))
+                (m1 (if (!= (str_len pal) 0) (map_put m0 "alias" (@json_str pal)) m0))
+                (m2 (map_put m1 "allowed_effects" (if (== $3 "body") (@effect_names_json (.4 $2)) "[]")))
+                (m3 (map_put m2 "block" (i64_to_str $4)))
+                (m4 (map_put m3 "expected_type" (@type_to_json 4096 types (.3 $6))))
+                (m5 (if (> (list_len (.0 hints)) 0) (map_put m4 "hints" (@json_arr (.0 hints))) m4))
+                (m6 (map_put m5 "hole_id" (i64_to_str (.2 $6))))
+                (m7 (map_put m6 "in_scope" (@json_arr slots)))
+                (m8 (map_put m7 "node_id" (@json_str (@hex_encode (.0 $2)))))
+                (m9 (map_put m8 "path_conditions" (@json_arr (.0 conds))))
+                (m10 (if (== $3 "body")
+                       (match (.2 (.6 $2))
+                         ((_) m9)
+                         ((qblks) (map_put m9 "post_goal" (@region_to_json qblks $1 $2))))
+                       m9))
+                (m11 (map_put m10 "reg" (i64_to_str (.0 $6))))
+                (m12 (map_put m11 "region" (@json_str $3))))
+            (tup (list_push (.0 $0) (@json_obj_map m12)) (.1 conds)))))))
 
-fn build_one_hole_brief(Module Node S I I Inst [Block] [[B]] [[I]] {I RegDef} PrimTys)->S:
-  (let ((types (.2 $0))
-        (allow_ret (== $2 "post"))
-        (nid_hex (@hex_encode (.0 $1)))
-        (pal (@get_primary_alias (.6 $0) (.0 $1)))
-        (blk (@get_block $6 $3))
-        (ps (.2 $1))
-        (bps (.0 blk))
-        (sc0 (@hole_in_scope_params types ps (list_len ps) (list S)))
-        (sc1 (if allow_ret
-               (list_push sc0 (@cat3 "{\"ref\":\"$ret\",\"type\":" (@type_to_json 4096 types (.3 $1)) "}"))
-               sc0))
-        (sc2 (@hole_in_scope_bparams types bps (list_len bps) sc1))
-        (rks (map_keys $9))
-        (sc3 (@hole_in_scope_regs $0 $1 $7 $9 rks (list_len rks) $3 $4 sc2))
-        (hints (.7 $5))
-        (hint_js (@hole_hints_loop types hints (list_len hints) $1 bps $9 allow_ret $10))
-        (pc0 (if (== $2 "body")
-               (match (.1 (.6 $1))
-                 ((_) (list S))
-                 ((pblks) (list S (@cat3 "{\"region\":" (@region_to_json pblks $0 $1) ",\"source\":\"pre\"}"))))
-               (list S)))
-        (dom_set (@get_blist $7 $3))
-        (pc1 (@hole_dom_path_conds $6 (list_len $6) dom_set $8 $9 $0 $1 $3 pc0))
-        (allow_eff (if (== $2 "body") (@effect_names_json (.4 $1)) "[]"))
-        (m0 (map_new S S))
-        (m1 (if (!= (str_len pal) 0) (map_put m0 "alias" (@json_str pal)) m0))
-        (m2 (map_put m1 "allowed_effects" allow_eff))
-        (m3 (map_put m2 "block" (i64_to_str $3)))
-        (m4 (map_put m3 "expected_type" (@type_to_json 4096 types (.3 $5))))
-        (m5 (if (> (list_len hint_js) 0) (map_put m4 "hints" (@json_arr hint_js)) m4))
-        (m6 (map_put m5 "hole_id" (i64_to_str (.2 $5))))
-        (m7 (map_put m6 "in_scope" (@json_arr sc3)))
-        (m8 (map_put m7 "node_id" (@json_str nid_hex)))
-        (m9 (map_put m8 "path_conditions" (@json_arr pc1)))
-        (m10 (if (== $2 "body")
-               (match (.2 (.6 $1))
-                 ((_) m9)
-                 ((qblks) (map_put m9 "post_goal" (@region_to_json qblks $0 $1))))
-               m9))
-        (m11 (map_put m10 "reg" (i64_to_str (.0 $5))))
-        (m12 (map_put m11 "region" (@json_str $2))))
-    (@json_obj_map m12))
+fn inst_brief(Briefs I [Inst] Module Node S I [Block] [[B]] [[I]] {I RegDef} PrimTys [I])->Briefs:
+  (let ((inst (@get_inst $2 $1)))
+    (if (| (!= (.1 inst) 127) (< (.1 $0) 0)) $0 (@add_brief $0 $3 $4 $5 $6 $1 inst $7 $8 $9 $10 $11 $12)))
+fn block_briefs(Briefs I [Block] Module Node S [[B]] [[I]] {I RegDef} PrimTys [I])->Briefs:
+  (let ((insts (.4 (@get_block $2 $1))))
+    (fold (range 0 (list_len insts)) $0 @inst_brief insts $3 $4 $5 $1 $2 $6 $7 $8 $9 $10))
+fn count_hole(I Inst)->I:(if (== (.1 $1) 127) (sadd $0 1) $0)
+fn count_block_holes(I Block)->I:(fold (.4 $1) $0 @count_hole)
+fn count_region_holes(OptRegn)->I:(match $0 ((_) 0) ((blocks) (fold blocks 0 @count_block_holes)))
 
-fn extract_block_holes_loop(Module Node S I [Inst] I [Block] [[B]] [[I]] {I RegDef} PrimTys [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $5)
-      (jmp (b1 0 $11 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $5)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_inst $4 %100)
-      (%3 proj 1 %2)
-      (%4 == %3 127)
-      (br %4 b4 b5))
-    (b4 ()
-      (%5 @get_inst $4 %100)
-      (%6 @build_one_hole_brief $0 $1 $2 $3 %100 %5 $6 $7 $8 $9 $10)
-      (%7 list_push %101 %6)
-      (%8 w+ %100 1)
-      (%9 w- $5 %8)
-      (%10 @pos_or0 %9)
-      (jmp (b1 %8 %7 %10)))
-    (b5 ()
-      (%11 w+ %100 1)
-      (%12 w- $5 %11)
-      (%13 @pos_or0 %12)
-      (jmp (b1 %11 %101 %13))))
-
-fn extract_region_holes_blocks(Module Node S [Block] I [[B]] [[I]] {I RegDef} PrimTys [S])->[S]:
-  (cfg
-    (b0 ()
-      (%0 @pos_or0 $4)
-      (jmp (b1 0 $9 %0)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%1 >= %100 $4)
-      (br %1 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%2 @get_block $3 %100)
-      (%3 proj 4 %2)
-      (%4 list_len %3)
-      (%5 @extract_block_holes_loop $0 $1 $2 %100 %3 %4 $3 $5 $6 $7 $8 %101)
-      (%6 w+ %100 1)
-      (%7 w- $4 %6)
-      (%8 @pos_or0 %7)
-      (jmp (b1 %6 %5 %8))))
-
-fn extract_opt_region_holes(Module Node S OptRegn TypePool PrimTys [S])->[S]:
-  (match $3
-    ((_) $6)
+fn region_briefs(Briefs Module Node S OptRegn TypePool PrimTys)->Briefs:
+  (match $4
+    ((_) $0)
     ((blks)
-      (if (== (@blocks_have_holes blks (list_len blks)) false)
-        $6
-        (let ((ctx0 (tup $0 $1 "" "" $4 $5 (map_new I B) (list Diag)))
-              (rf (@chk_region_full ctx0 blks $2 (.3 $1) (== $2 "post") true))
-              (mod1 (.0 (.0 rf)))
-              (regs (.1 rf))
-              (dom (.2 rf))
-              (preds (.1 (@build_cfg_edges blks (list_len blks)))))
-          (@extract_region_holes_blocks mod1 $1 $2 blks (list_len blks) dom preds regs $5 $6)))))
+      (if (| (< (.1 $0) 0) (! (@blocks_have_holes blks (list_len blks)))) $0
+        (let ((ctx0 (tup $1 $2 "" "" $5 $6 (map_new I B) (list Diag) (@new_limits (.0 $5))))
+              (rf (@chk_region_full ctx0 blks $3 (.3 $2) (== $3 "post") true))
+              (ctx (.0 rf))
+              (parts (.0 (.8 ctx)))
+              (mod (tup (.0 $1) (.1 $1) (.0 (.4 ctx)) (.3 $1) (.4 $1) (.5 $1) (.6 $1)))
+              ; every hole of the body gets its own copy of the contracts
+              (contracts (if (== $3 "body") (sadd (@region_values (.1 (.6 $2)) parts) (@region_values (.2 (.6 $2)) parts)) 0))
+              (b0 (tup (.0 $0) (@take_values (.1 $0) (smul (@count_region_holes $4) contracts)))))
+          (if (< (.1 b0) 0) b0
+            (fold (range 0 (list_len blks)) b0 @block_briefs blks mod $2 $3 (.2 rf) (.1 (@build_cfg_edges blks (list_len blks))) (.1 rf) $6 parts))))))
 
-fn extract_node_holes(Module Node TypePool PrimTys [S])->[S]:
-  (if (== (@node_has_holes $1) false)
-    $4
-    (let ((rs (.6 $1))
-          (h1 (@extract_opt_region_holes $0 $1 "dec" (.0 rs) $2 $3 $4))
-          (h2 (@extract_opt_region_holes $0 $1 "pre" (.1 rs) $2 $3 h1))
-          (h3 (@extract_opt_region_holes $0 $1 "post" (.2 rs) $2 $3 h2)))
-      (@extract_opt_region_holes $0 $1 "body" (.3 rs) $2 $3 h3)))
+fn node_briefs(Briefs Node Module TypePool PrimTys)->Briefs:
+  (if (! (@node_has_holes $1)) $0
+    (let ((rs (.6 $1)))
+      (@region_briefs (@region_briefs (@region_briefs (@region_briefs $0 $2 $1 "dec" (.0 rs) $3 $4) $2 $1 "pre" (.1 rs) $3 $4) $2 $1 "post" (.2 rs) $3 $4) $2 $1 "body" (.3 rs) $3 $4)))
+fn id_briefs(Briefs Bytes Module TypePool PrimTys)->Briefs:(@node_briefs $0 (@get_map_node (.3 $2) $1) $2 $3 $4)
 
-fn extract_holes_loop(Module [Bytes] I TypePool PrimTys)->[S]:
-  (cfg
-    (b0 ()
-      (%0 list_new S)
-      (%1 @pos_or0 $2)
-      (jmp (b1 0 %0 %1)))
-    (b1 (I [S] I) loop dec=^2
-      (%100 copy ^0)
-      (%101 copy ^1)
-      (%102 copy ^2)
-      (%2 >= %100 $2)
-      (br %2 b2 b3))
-    (b2 () (ret %101))
-    (b3 ()
-      (%3 @get_bytes $1 %100)
-      (%4 proj 3 $0)
-      (%5 @get_map_node %4 %3)
-      (%6 @extract_node_holes $0 %5 $3 $4 %101)
-      (%7 w+ %100 1)
-      (%8 w- $2 %7)
-      (%9 @pos_or0 %8)
-      (jmp (b1 %7 %6 %9))))
-
-fn extract_module_holes(Module)->[S]:
-  (if (== (@module_has_holes $0) false)
-    (list S)
+; The briefs of the functions $1, or why there are none. All holes of the module count.
+fn briefs_of(Module [Bytes])->(+ Diag [S]):
+  (if (! (@module_has_holes $0)) (ok (+ Diag [S]) (list S))
     (let ((tp (@init_type_pool (.2 $0)))
-          (nids (map_keys (.3 $0))))
-      (@extract_holes_loop $0 nids (list_len nids) (.0 tp) (.1 tp))))
+          (all (fold $1 (tup (list S) (@MAX_BRIEF_VALUES)) @id_briefs $0 (.0 tp) (.1 tp))))
+      (if (< (.1 all) 0) (err (@mk_diag "E_MODULE_SIZE" (@cat3 "the briefs of the holes hold more than " (i64_to_str (@MAX_BRIEF_VALUES)) " values")))
+        (ok (.0 all)))))
+; for a module that passed the check, which says why there are no briefs
+fn briefs_or_none(Module [Bytes])->[S]:(match (@briefs_of $0 $1) ((_) (list S)) ((briefs) briefs))
+fn extract_module_holes(Module)->[S]:(@briefs_or_none $0 (map_keys (.3 $0)))
+
+fn count_node_holes(I Bytes {Bytes Node})->I:
+  (let ((rs (.6 (@get_map_node $2 $1))))
+    (sadd $0 (sadd (sadd (@count_region_holes (.0 rs)) (@count_region_holes (.1 rs))) (sadd (@count_region_holes (.2 rs)) (@count_region_holes (.3 rs))))))
+fn count_module_holes(Module)->I:(fold (map_keys (.3 $0)) 0 @count_node_holes (.3 $0))
 
 ; --- Target Resolution, Graph, Query & CompileResult JSON ---
 
@@ -6007,8 +5792,7 @@ fn graph_one_node_json(Module Bytes [S])->S:
     (@json_obj_map m6))
 
 fn module_graph_json(Module)->S:
-  (let ((holes (@extract_module_holes $0))
-        (nholes (list_len holes))
+  (let ((nholes (@count_module_holes $0))
         (nids (map_keys (.3 $0)))
         (aks (map_keys (.4 $0)))
         (m0 (map_new S S))
@@ -6268,8 +6052,7 @@ fn module_query_json(Module S)->(+ Diag S):
             (all_ids (map_keys (.3 $0)))
             (callers (@find_direct_callers (.3 $0) all_ids (list_len all_ids) nid))
             (aff (@affected_tests_for_node $0 nid))
-            (tp (@init_type_pool (.2 $0)))
-            (nholes (@extract_node_holes $0 nd (.0 tp) (.1 tp) (list S)))
+            (nholes (@briefs_or_none $0 (list Bytes nid)))
             (ci (@get_cert (.5 $0) nid))
             (cert_j (if (> (.0 ci) 0) (.1 ci) "null"))
             (m0 (map_new S S))
@@ -7554,6 +7337,16 @@ fn vm_fail(VmSt VmCtx Node S S Coord [Opd] RegEnv)->(* Diag VmSt):
         (d0 (@diag_with_witness (@diag_with_coord (@diag_with_node (@mk_diag $3 $4) nid_hex pal) $5) wjson)))
     (tup d0 st3)))
 
+; Bytes that one text or byte block may have. A compiled program stops at the same length.
+fn MAX_TEXT()->I:268435456
+
+; the instruction at $4 makes a text of more bytes than fit. No witness: that would hold the long texts themselves.
+fn vm_text_fail(VmSt VmCtx Node Coord)->(* Diag VmSt):
+  (let ((limit (i64_to_str (.7 (.1 $1))))
+        (d (@mk_diag "E_RESOURCE" (@cat3 "a text or byte block exceeded " limit " bytes")))
+        (at (@diag_with_coord (@diag_with_node d (@hex_encode (.0 $2)) (@get_primary_alias (.6 (.0 $1)) (.0 $2))) $3)))
+    (tup (@diag_with_detail (@diag_with_detail at "resource" "\"text\"") "limit" limit) $0))
+
 fn vm_step_cap(VmCfg)->I:
   (let ((ms (.4 $0)))
     (if (< ms 0) 0 (if (> ms 200000000000000000) 200000000000000000 ms)))
@@ -7949,15 +7742,21 @@ fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp
                 (rb (@vm_read_opd (.0 ra) $6 o1 prims))
                 (st1 (.0 rb))
                 (ar (.0 st1))
-                (rv (@vm_mk_str st1 (str_concat (@val_str ar (.1 ra)) (@val_str ar (.1 rb))) prims)))
-            (ok (tup (.1 rv) (.0 rv)))))
+                (left (@val_str ar (.1 ra)))
+                (right (@val_str ar (.1 rb))))
+            (if (> (sadd (str_len left) (str_len right)) (.7 (.1 $2))) (err (@vm_text_fail st1 $2 $3 (@mk_coord_inst (.0 $6) (.5 $6) dst (@inst_name op imm))))
+              (let ((rv (@vm_mk_str st1 (str_concat left right) prims)))
+                (ok (tup (.1 rv) (.0 rv)))))))
         (67
           (let ((ra (@vm_read_opd $1 $6 o0 prims))
                 (rb (@vm_read_opd (.0 ra) $6 o1 prims))
                 (st1 (.0 rb))
                 (ar (.0 st1))
-                (rv (@vm_mk_bytes st1 (bytes_concat (@val_bytes ar (.1 ra)) (@val_bytes ar (.1 rb))) prims)))
-            (ok (tup (.1 rv) (.0 rv)))))
+                (left (@val_bytes ar (.1 ra)))
+                (right (@val_bytes ar (.1 rb))))
+            (if (> (sadd (bytes_len left) (bytes_len right)) (.7 (.1 $2))) (err (@vm_text_fail st1 $2 $3 (@mk_coord_inst (.0 $6) (.5 $6) dst (@inst_name op imm))))
+              (let ((rv (@vm_mk_bytes st1 (bytes_concat left right) prims)))
+                (ok (tup (.1 rv) (.0 rv)))))))
         (68
           (let ((rs (@vm_read_opd $1 $6 o0 prims))
                 (rl (@vm_read_opd (.0 rs) $6 o1 prims))
@@ -9078,12 +8877,12 @@ fn search_open(Bytes)->(+ Diag Search):
         (tp (@init_type_pool (.2 m))))
     (ok (tup m (.1 tp) (@precompute_module_doms m) (@vm_state_new (.0 tp) (.1 tp)))))
 
-; The function $2 on arguments $3, which are in the machine $1, with at most $4 steps and calls 128 deep.
+; The function $2 on arguments $3, which are in the machine $1, with at most $4 steps, calls 128 deep and texts of $6 bytes.
 ; 0: the precondition refuses the arguments. 1: it returned and kept its contract. 2: it failed. The diagnostic names the failure
 ; and, if $5, describes the machine's state, which can cost far more than the run itself.
-fn search_eval(Search VmSt Bytes [I] I B)->(* I Diag):
+fn search_eval(Search VmSt Bytes [I] I B I)->(* I Diag):
   (let ((nd (@get_map_node (.3 (.0 $0)) $2))
-        (cfg (tup false false false false $4 128 $5))
+        (cfg (tup false false false false $4 128 $5 $6))
         (cx (tup (.0 $0) cfg (.7 nd) (.1 $0) (.2 $0) (list Frame)))
         (fuel (@vm_call_fuel cfg))
         (none_yet (@mk_diag "" "")))
@@ -9106,7 +8905,7 @@ fn search_failures([TestExecOut] I [S])->[S] ~ (clamp (- (list_len $0) $1) 0 922
 fn search_tests(Search {Bytes B} I)->(* I [S]):
   (let ((st (.3 $0))
         (tests (@collect_ordered_tests (.0 $0) true $1))
-        (rx (@run_tests_exec_loop (.0 $0) (tup false false false false $2 128 true) (tup (.1 st) (.2 st)) (.1 $0) (.2 $0) tests (list_len tests))))
+        (rx (@run_tests_exec_loop (.0 $0) (tup false false false false $2 128 true (@MAX_TEXT)) (tup (.1 st) (.2 st)) (.1 $0) (.2 $0) tests (list_len tests))))
     (tup (.1 rx) (@search_failures (.4 rx) 0 (list S))))
 
 fn search_args_json(VmSt [I])->S:
@@ -9121,7 +8920,7 @@ fn run_bf_opts_json(Bytes S B B B B I I)->(+ S (* B S S)):
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
           (err (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
-          (let ((cfg (tup $2 $3 $4 $5 $6 $7 true))
+          (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
                 (res (@run_module_tests_internal (.0 chk) $1 cfg false (map_new Bytes B))))
             (ok (tup (.0 res) (.1 res) (.2 res))))))))
 
@@ -9176,7 +8975,7 @@ fn run_bf_selected_json(Bytes [S] B B B B I I)->(+ S (* B S)):
             (match (@resolve_targets_filter_loop m1 $1 (list_len $1))
               ((qd) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json qd) "],\"success\":false}")))
               ((fmap)
-                (let ((cfg (tup $2 $3 $4 $5 $6 $7 true))
+                (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
                       (use_f (> (list_len $1) 0))
                       (res (@run_module_tests_internal m1 "<bytes>" cfg use_f fmap)))
                   (ok (tup (.0 res) (.1 res)))))))))))
@@ -9198,7 +8997,7 @@ fn trace_bf_opts_json(Bytes S B B B I I)->(+ S (* B S)):
                   (let ((dg (@mk_diag "E_QUERY_TARGET" (@cat3 "target '" $1 "' is not a test node"))))
                     (err (@cat3 "{\"diagnostics\":[" (@diag_to_json dg) "],\"success\":false}")))
                   (let ((tp (@init_type_pool (.2 m1)))
-                        (cfg (tup $2 $3 $4 true $5 $6 true))
+                        (cfg (tup $2 $3 $4 true $5 $6 true (@MAX_TEXT)))
                         (tr (@vm_exec_one_test m1 cfg (.0 tp) (.1 tp) nd)))
                     (ok (tup (.0 tr) (.6 tr))))))))))))
 
@@ -9237,7 +9036,7 @@ fn eval_export(Bytes S S B B I I)->(+ S (* S S I I)):
                             (match (@vals_from_json_tuple_loop 4096 st0 jnodes (.3 rnd) ps (list_len ps) prims)
                               ((ae) (err ae))
                               ((ap)
-                                (let ((cfg (tup $3 false $4 false $5 $6 true))
+                                (let ((cfg (tup $3 false $4 false $5 $6 true (@MAX_TEXT)))
                                       (vctx (@mk_vm_ctx m1 cfg (@default_mocks) prims))
                                       (fuel (@vm_call_fuel cfg)))
                                   (match (@vm_invoke_fn fuel (.0 ap) vctx callee (.1 ap) (none (+ U I)) false)
@@ -9383,7 +9182,7 @@ fn eval_guest_module_fn(Module TypePool PrimTys S [Bytes] I)->(+ S (* Bytes I I)
             (err (@cat3 "E_ARITY: argument count mismatch for '" $3 "'"))
             (let ((st0 (@vm_state_new $1 $2))
                   (ap (@decode_guest_raw_args_loop st0 $4 ps (list_len ps) $2)?)
-                  (cfg (tup false false false false $5 1000 true))
+                  (cfg (tup false false false false $5 1000 true (@MAX_TEXT)))
                   (vctx (@mk_vm_ctx $0 cfg (@default_mocks) $2))
                   (fuel (@vm_call_fuel cfg)))
               (match (@vm_invoke_fn fuel (.0 ap) vctx callee (.1 ap) (none (+ U I)) false)
@@ -10201,7 +10000,7 @@ fn vm_call_guest_handle(Module PrimTys VmSt S I I)->(+ S (* I VmSt)):
   (match (@resolve_module_node $0 $3)
     ((_) (err (str_concat "E_CAPTURE: missing guest pass " $3)))
     ((callee)
-      (let ((cfg (tup false false false false $5 1000 true))
+      (let ((cfg (tup false false false false $5 1000 true (@MAX_TEXT)))
             (vctx (@mk_vm_ctx $0 cfg (@default_mocks) $1))
             (fuel (@vm_call_fuel cfg)))
         (match (@vm_invoke_fn fuel $2 vctx callee (list I $4) (none (+ U I)) false)
@@ -10318,7 +10117,7 @@ fn replay_guest_tests(Module TypePool PrimTys S Bytes B I [S])->(+ S [S]):
   (let ((tm0 (match (@decode_bf_module $4)
                ((d) (err (+ S Module) (@diag_to_json d)))
                ((m) (ok (+ S Module) m)))?)
-        (host_cfg (tup $5 false false false 50000 1000 true))
+        (host_cfg (tup $5 false false false 50000 1000 true (@MAX_TEXT)))
         (host_run (@run_module_tests_internal tm0 $3 host_cfg false (map_new Bytes B)))
         (expected (.3 host_run))
         (bstr (if $5 b"74727565" b"66616c7365"))
@@ -10437,7 +10236,7 @@ fn bootstrap_verify_full(Bytes Bytes B Bytes [(* S Bytes Bytes)] I)->(+ S (* Byt
             (s3_bf (.0 third))
             (_ (@compare_bf_bytes "Stage 2 and Stage 3 differ" s2_bf s3_bf)?)
             (tot_csteps (w+ (w+ steps0 (.1 second)) (.1 third)))
-            (ct_cfg (tup false false false false $5 1000 true))
+            (ct_cfg (tup false false false false $5 1000 true (@MAX_TEXT)))
             (ct_run (@run_module_tests_internal s2_mod "stage2" ct_cfg false (map_new Bytes B)))
             (ct_outs (.3 ct_run)))
         (if (| (== (list_len ct_outs) 0) (== (.0 ct_run) false))
@@ -10623,7 +10422,7 @@ fn serve_dispatch(ServeState [JNode] S {S I})->(+ S (* ServeState S)):
                               ((d) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json d) "]}")))
                               ((m0)
                                 (let ((m1 (.0 (@check_module_static m0)))
-                                      (cfg (tup aio ap false trc ms md true))
+                                      (cfg (tup aio ap false trc ms md true (@MAX_TEXT)))
                                       (rr (@run_module_tests_internal m1 ws cfg false (map_new Bytes B)))
                                       (ts (@test_exec_jsons_loop (.3 rr) (list_len (.3 rr))))
                                       (rj (@cat5 "{\"success\":" (if (.0 rr) "true" "false") ",\"tests\":" (@json_arr ts) "}")))

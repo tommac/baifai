@@ -9,7 +9,11 @@
 type Span = (* I I I)
 type Tok = (* I S Bytes Span)
 type FNode = (* I S Bytes [I] Span)
-type TPool = (* [(* I [I])] {S I})
+; Budget: the type parts that may still be written out, and why the first charge failed (0: none did, 1: a type is too large, 2: all of them are)
+type Budget = (* I I)
+; TPool: the compound types, their ids, the parts of each, the parts of the type that is being resolved, and the budgets of the types that the
+; source names and of the signatures
+type TPool = (* [(* I [I])] {S I} [I] I Budget Budget)
 type CTyNode = (* I S [I])
 type PField = (* I I I)
 type AliasDef = (* [S] I)
@@ -33,7 +37,7 @@ type FnTmpl = (* S [S] [I] I I (* B I) (* B I) (* B I) I Span)
 type TestDecl = (* S I Mocks I Span)
 type MonoJob = (* FnTmpl {S I} S I)
 type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B)
-type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I)
+type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget)
 
 type JNode = (* I B I S [I] [(* S I)])
 
@@ -224,6 +228,7 @@ fn diag_at(S Span S)->S:
     (@diag_raw $0 msg))
 
 fn syntax_err(Span S)->S:(@diag_at "E_COMPACT_SYNTAX" $0 $1)
+fn size_err(Span I)->S:(@diag_at "E_MODULE_SIZE" $0 (@size_text $1))
 fn not_a_seq(S Span)->S:
   (@syntax_err $1 (@cat3 "'" $0 "' first argument must be a List or Bytes, for text (str_to_bytes s)"))
 
@@ -460,7 +465,37 @@ fn compute_program_id([S] {S S})->S:
 ;    Compound tags: 10=Tuple, 11=Sum, 12=List, 13=Map
 ; ============================================================================
 
-fn tp_new()->TPool:(tup (list (* I [I])) (map_new S I))
+fn MAX_TYPE_PARTS()->I:16384
+fn MAX_MODULE_TYPE_PARTS()->I:4194304
+
+; what the reason $0 of a budget says
+fn size_text(I)->S:
+  (if (== $0 1) (@cat3 "written out, a type has more than " (i64_to_str (@MAX_TYPE_PARTS)) " parts")
+    (@cat3 "written out, the types have more than " (i64_to_str (@MAX_MODULE_TYPE_PARTS)) " parts"))
+
+fn fault_of(Budget I)->I:(if (> $1 (@MAX_TYPE_PARTS)) 1 (if (> $1 (.0 $0)) 2 0))
+fn charge(Budget I)->Budget:
+  (let ((fault (@fault_of $0 $1))
+        (first (if (== (.1 $0) 0) fault (.1 $0))))
+    (tup (case fault (0 (ssub (.0 $0) $1)) (1 (.0 $0)) (_ 0)) first))
+
+; A type can be resolved for a signature, for the function and for a value in it, so the source gets four times the parts of a module.
+fn tp_new()->TPool:
+  (tup (list (* I [I])) (map_new S I) (list I) 0 (tup (smul 4 (@MAX_MODULE_TYPE_PARTS)) 0) (tup (@MAX_MODULE_TYPE_PARTS) 0))
+
+; the parts of a type that is written out
+fn tp_parts(TPool I)->I:(if (< $1 6) 1 (get_or (.2 $0) (- $1 6) 1))
+fn add_parts(I I TPool)->I:(sadd $0 (@tp_parts $2 $1))
+fn tp_now(TPool I)->TPool:(tup (.0 $0) (.1 $0) (.2 $0) $1 (.4 $0) (.5 $0))
+fn charge_named(TPool I)->TPool:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (@charge (.4 $0) $1) (.5 $0))
+fn charge_type(TPool I)->TPool:(if (== $1 0) $0 (@charge_named $0 (@tp_parts $0 $1)))
+fn charge_sig_type(TPool I)->TPool:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (@charge (.5 $0) (@tp_parts $0 $1)))
+fn charge_sig(TPool [I] I)->TPool:(@charge_sig_type (fold $1 $0 @charge_sig_type) $2)
+; charges $1 parts for what stands at $2
+fn charge_at(TPool I Span)->(+ S TPool):
+  (let ((fault (@fault_of (.4 $0) $1)))
+    (if (== fault 0) (ok (@charge_named $0 $1)) (err (@size_err $2 fault))))
 
 fn tp_key_ints([I] I S)->S ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $2
@@ -476,8 +511,9 @@ fn tp_intern(TPool I [I])->(* TPool I):
         ((_)
           (let ((id (+ 6 (list_len (.0 $0))))
                 (nodes1 (list_push (.0 $0) (tup $1 $2)))
-                (idx1 (map_put (.1 $0) k id)))
-            (tup (tup nodes1 idx1) id)))
+                (idx1 (map_put (.1 $0) k id))
+                (parts1 (list_push (.2 $0) (fold $2 1 @add_parts $0))))
+            (tup (tup nodes1 idx1 parts1 (.3 $0) (.4 $0) (.5 $0)) id)))
         ((existing) (tup $0 existing)))))
 
 fn tp_tuple(TPool [I])->(* TPool I):(@tp_intern $0 10 $1)
@@ -1970,35 +2006,46 @@ fn resolve_adt_variants(TPool TEnv [(* S I)] I {S I} Span I [I] I)->(+ S (* TPoo
           (rr (@resolve_ctype $0 te1 (.1 sc) $5 (+ $6 1) (- $8 1))?))
       (@resolve_adt_variants (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5 $6 (list_push $7 (.2 rr)) (- $8 1))))
 
+; The parts that the type $2 adds to the one it is written in, besides those of the types it names. They are counted while it is resolved, because
+; a few aliases can name a type that doubles.
+fn own_parts(TPool TEnv I)->I:
+  (let ((nd (@cty_get (.0 $1) $2)))
+    (if (& (!= (.0 nd) 10) (!= (.0 nd) 16)) 1
+      (match (map_get (.4 $1) (.1 nd))
+        ((_) (match (map_get (.2 $1) (.1 nd)) ((_) 1) ((_) 0)))
+        ((rm) (@tp_parts $0 (.3 rm))))))
+
 fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@syntax_err $3 "type resolution fuel exhausted"))
     (if (> $4 32)
       (err (@syntax_err $3 "cyclic type alias or recursive non-boxed ADT"))
+     (let ((tp (@tp_now $0 (sadd (.3 $0) (@own_parts $0 $1 $2)))))
+      (if (> (.3 tp) (@MAX_TYPE_PARTS)) (err (@size_err $3 1))
       (case $2
-        (0 (ok (tup $0 $1 1)))
-        (1 (ok (tup $0 $1 2)))
-        (2 (ok (tup $0 $1 3)))
-        (3 (ok (tup $0 $1 4)))
-        (4 (ok (tup $0 $1 5)))
+        (0 (ok (tup tp $1 1)))
+        (1 (ok (tup tp $1 2)))
+        (2 (ok (tup tp $1 3)))
+        (3 (ok (tup tp $1 4)))
+        (4 (ok (tup tp $1 5)))
         (_ (let ((nd (@cty_get (.0 $1) $2))
                  (k (.0 nd))
                  (nm (.1 nd))
                  (ch (.2 nd)))
              (case k
                (14 (if (== (list_len ch) 0)
-                     (ok (tup $0 $1 1))
-                     (let ((rl (@resolve_ctype_list $0 $1 ch 0 $3 (+ $4 1) (list I) (- $5 1))?)
+                     (ok (tup tp $1 1))
+                     (let ((rl (@resolve_ctype_list tp $1 ch 0 $3 (+ $4 1) (list I) (- $5 1))?)
                            (it (@tp_tuple (.0 rl) (.2 rl))))
                        (ok (tup (.0 it) (.1 rl) (.1 it))))))
                (15 (if (< (list_len ch) 2)
                      (err (@syntax_err $3 "sum type '(+ ...)' requires >= 2 variants"))
-                     (let ((rl (@resolve_ctype_list $0 $1 ch 0 $3 (+ $4 1) (list I) (- $5 1))?)
+                     (let ((rl (@resolve_ctype_list tp $1 ch 0 $3 (+ $4 1) (list I) (- $5 1))?)
                            (it (@tp_sum (.0 rl) (.2 rl))))
                        (ok (tup (.0 it) (.1 rl) (.1 it))))))
-               (12 (let ((ri (@resolve_ctype $0 $1 (get_or ch 0 0) $3 (+ $4 1) (- $5 1))?)
+               (12 (let ((ri (@resolve_ctype tp $1 (get_or ch 0 0) $3 (+ $4 1) (- $5 1))?)
                          (it (@tp_list (.0 ri) (.2 ri))))
                      (ok (tup (.0 it) (.1 ri) (.1 it)))))
-               (13 (let ((rk (@resolve_ctype $0 $1 (get_or ch 0 0) $3 (+ $4 1) (- $5 1))?)
+               (13 (let ((rk (@resolve_ctype tp $1 (get_or ch 0 0) $3 (+ $4 1) (- $5 1))?)
                          (rv (@resolve_ctype (.0 rk) (.1 rk) (get_or ch 1 0) $3 (+ $4 1) (- $5 1))?)
                          (it (@tp_map (.0 rv) (.2 rk) (.2 rv))))
                      (ok (tup (.0 it) (.1 rv) (.1 it)))))
@@ -2009,23 +2056,23 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                            (match (map_get (.3 $1) nm)
                              ((_)
                                (case nm
-                                 ("U" (ok (tup $0 $1 1)))
-                                 ("B" (ok (tup $0 $1 2)))
-                                 ("I" (ok (tup $0 $1 3)))
-                                 ("Y" (ok (tup $0 $1 4)))
-                                 ("S" (ok (tup $0 $1 5)))
+                                 ("U" (ok (tup tp $1 1)))
+                                 ("B" (ok (tup tp $1 2)))
+                                 ("I" (ok (tup tp $1 3)))
+                                 ("Y" (ok (tup tp $1 4)))
+                                 ("S" (ok (tup tp $1 5)))
                                  (_ (err (@syntax_err $3 (@cat3 "unknown type or unbound type parameter '" nm "'"))))))
                              ((adt)
                                (if (> (list_len (.1 adt)) 0)
                                  (err (@syntax_err $3 (@cat5 "parametric ADT '" nm "' expects " (i64_to_str (list_len (.1 adt))) " type argument(s)")))
-                                 (let ((rv (@resolve_adt_variants $0 $1 (.2 adt) 0 (map_new S I) $3 $4 (list I) (- $5 1))?)
+                                 (let ((rv (@resolve_adt_variants tp $1 (.2 adt) 0 (map_new S I) $3 $4 (list I) (- $5 1))?)
                                        (it (@tp_sum (.0 rv) (.2 rv))))
                                    (ok (tup (.0 it) (.1 rv) (.1 it))))))))
                          ((al)
                            (if (> (list_len (.0 al)) 0)
                              (err (@syntax_err $3 (@cat5 "parametric type alias '" nm "' expects " (i64_to_str (list_len (.0 al))) " type argument(s)")))
-                             (@resolve_ctype $0 $1 (.1 al) $3 (+ $4 1) (- $5 1))))))
-                     ((rm) (ok (tup $0 $1 (.3 rm))))))
+                             (@resolve_ctype tp $1 (.1 al) $3 (+ $4 1) (- $5 1))))))
+                     ((rm) (ok (tup tp $1 (.3 rm))))))
                (16 (match (map_get (.2 $1) nm)
                      ((_)
                        (match (map_get (.3 $1) nm)
@@ -2034,7 +2081,7 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                            (if (!= (list_len (.1 adt)) (list_len ch))
                              (err (@syntax_err $3 (@cat6 "ADT '" nm "' expects " (i64_to_str (list_len (.1 adt))) " type arg(s), got " (i64_to_str (list_len ch)))))
                              (let ((sub (@zip_tparams_map (.1 adt) ch 0 (map_new S I)))
-                                   (rv (@resolve_adt_variants $0 $1 (.2 adt) 0 sub $3 $4 (list I) (- $5 1))?)
+                                   (rv (@resolve_adt_variants tp $1 (.2 adt) 0 sub $3 $4 (list I) (- $5 1))?)
                                    (it (@tp_sum (.0 rv) (.2 rv))))
                                (ok (tup (.0 it) (.1 rv) (.1 it))))))))
                      ((al)
@@ -2043,8 +2090,21 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                          (let ((sub (@zip_tparams_map (.0 al) ch 0 (map_new S I)))
                                (sc (@cty_subst (.0 $1) (.1 al) sub 10000000))
                                (te1 (@tenv_with_cty $1 (.0 sc))))
-                           (@resolve_ctype $0 te1 (.1 sc) $3 (+ $4 1) (- $5 1)))))))
-               (_ (err (@syntax_err $3 "corrupt CType node")))))))))
+                           (@resolve_ctype tp te1 (.1 sc) $3 (+ $4 1) (- $5 1)))))))
+               (_ (err (@syntax_err $3 "corrupt CType node")))))))))))
+
+; A whole type, for what stands at $3
+fn resolve_type(TPool TEnv I Span)->(+ S (* TPool TEnv I)):
+  (let ((rr (@resolve_ctype (@tp_now $0 0) $1 $2 $3 0 10000000)?)
+        (tp (@charge_at (.0 rr) (.3 (.0 rr)) $3)?))
+    (ok (tup tp (.1 rr) (.2 rr))))
+
+fn resolve_types(TPool TEnv [I] Span I [I])->(+ S (* TPool TEnv [I])) ? (>= $4 0) ~ (ssub (list_len $2) $4):
+  (match (list_get $2 $4)
+    ((_) (ok (tup $0 $1 $5)))
+    ((ty)
+      (let ((rr (@resolve_type $0 $1 ty $3)?))
+        (@resolve_types (.0 rr) (.1 rr) $2 $3 (+ $4 1) (list_push $5 (.2 rr))))))
 
 fn resolve_adt_instance(TPool TEnv S [I] Span)->(+ S (* TPool TEnv AdtDef [I] I)):
   (match (map_get (.3 $1) $2)
@@ -2053,8 +2113,8 @@ fn resolve_adt_instance(TPool TEnv S [I] Span)->(+ S (* TPool TEnv AdtDef [I] I)
       (if (!= (list_len (.1 adt)) (list_len $3))
         (err (@syntax_err $4 (@cat6 "ADT '" $2 "' expects " (i64_to_str (list_len (.1 adt))) " type argument(s), got " (i64_to_str (list_len $3)))))
         (let ((sub (@zip_tparams_map (.1 adt) $3 0 (map_new S I)))
-              (rv (@resolve_adt_variants $0 $1 (.2 adt) 0 sub $4 0 (list I) 10000000)?)
-              (it (@tp_sum (.0 rv) (.2 rv))))
+              (rv (@resolve_adt_variants (@tp_now $0 1) $1 (.2 adt) 0 sub $4 -1 (list I) 10000000)?)
+              (it (@tp_sum (@charge_at (.0 rv) (.3 (.0 rv)) $4)? (.2 rv))))
           (ok (tup (.0 it) (.1 rv) adt (.2 rv) (.1 it)))))))
 
 ; --- Packed & Bitstruct Layout Registration ---
@@ -2262,7 +2322,7 @@ fn rec_tuple_fields(TPool TEnv [I] I S S Span [(* B I)] [I])->(+ S (* TPool TEnv
           (list_push $7 (tup true 3)) (list_push $8 3))
         (if (@cty_mentions_name (.0 $1) fc $4 10000000)
           (err (@syntax_err $6 (@cat5 "nested indirect recursion inside variant '" $5 "' of '" $4 "' is unsupported")))
-          (let ((rr (@resolve_ctype $0 $1 fc $6 0 10000000)?))
+          (let ((rr (@resolve_type $0 $1 fc $6)?))
             (@rec_tuple_fields (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5 $6
               (list_push $7 (tup false (.2 rr))) (list_push $8 (.2 rr))))))))
 
@@ -2288,10 +2348,15 @@ fn rec_adt_variants(TPool TEnv [(* S I)] I S Span [(* S RecShape)] [I])->(+ S (*
                 (list_push $7 (.1 tt))))
             (if (@cty_mentions_name (.0 $1) vp $4 10000000)
               (err (@syntax_err $5 (@cat5 "nested indirect recursion inside variant '" vname "' of '" $4 "' is unsupported")))
-              (let ((rr (@resolve_ctype $0 $1 vp $5 0 10000000)?))
+              (let ((rr (@resolve_type $0 $1 vp $5)?))
                 (@rec_adt_variants (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5
                   (list_push $6 (tup vname (tup 1 false (list (* B I)))))
                   (list_push $7 (.2 rr))))))))))
+
+fn charge_all_at(TPool [I] I Span)->(+ S TPool) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (ok $0))
+    ((ty) (@charge_all_at (@charge_at $0 (@tp_parts $0 ty) $3)? $1 (+ $2 1) $3)))
 
 fn register_adt(TPool TEnv AdtDef Span)->(+ S (* TPool TEnv)):
   (let ((aname (.0 $2))
@@ -2312,7 +2377,10 @@ fn register_adt(TPool TEnv AdtDef Span)->(+ S (* TPool TEnv)):
               (err (@syntax_err $3 (@cat3 "recursive ADT '" aname "' must be monomorphic (instantiate concrete element types via 'type')")))
               (let ((rv (@rec_adt_variants $0 $1 vars 0 aname $3 (list (* S RecShape)) (list I))?)
                     (ss (@tp_sum (.0 rv) (.3 rv)))
-                    (al (@tp_list (.0 ss) (.1 ss)))
+                    (al0 (@tp_list (.0 ss) (.1 ss)))
+                    ; the fields, the sum and the list each keep a copy of the types resolved above
+                    (room (@charge_all_at (.0 al0) (list I (.1 al0) (.1 al0) (.1 al0)) 0 $3)?)
+                    (al (tup room (.1 al0)))
                     (rm (tup aname (.2 rv) (.1 ss) (.1 al)))
                     (te2 (.1 rv)))
                 (ok (tup (.0 al)
@@ -2428,11 +2496,18 @@ fn ms_with_tp_te(ModState TPool TEnv)->ModState:
 fn ms_with_fa(ModState [FNode])->ModState:
   (tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0))
 
+; The signature of $1. Combinators and generic functions add new ones with larger types. A failed charge stops the lowering after the expression.
+fn ms_put_sig(ModState S [I] I)->ModState:
+  (let ((tp (if (match (map_get (.4 $0) $1) ((_) false) ((_) true)) (.0 $0) (@charge_sig (.0 $0) $2 $3))))
+    (tup tp (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0)))
+
 fn ms_put_comb(ModState S [I] I RNode)->ModState:
+  (@ms_put_node (@ms_put_sig $0 $1 $2 $3) $1 $4)
+fn ms_put_node(ModState S RNode)->ModState:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0)
-       (map_put (.4 $0) $1 (tup $2 $3))
+       (.4 $0)
        (.5 $0) (.6 $0)
-       (map_put (.7 $0) $1 $4)
+       (map_put (.7 $0) $1 $2)
        (.8 $0) (.9 $0))
 
 fn ms_next_synth(ModState)->(* ModState I):
@@ -2447,33 +2522,38 @@ fn rs_new(ModState B S [I] I I B)->RegState:
          (list (* I RInst))
          t0
          (map_new I I)
-         0 0))
+         0 0 (tup (@MAX_MODULE_TYPE_PARTS) 0)))
+
+; These cannot stop at a type that is too large, so `lower_expr` looks for it.
+fn rs_charge(RegState [I])->RegState:
+  (@rs_with_ms $0 (@ms_with_tp (.0 $0) (fold $1 (.0 (.0 $0)) @charge_type)))
 
 fn rs_with_ms(RegState ModState)->RegState:
-  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0))
+  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0))
 
 fn rs_set_cur(RegState I)->RegState:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0))
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0) (.13 $0))
 
 fn rs_alloc_block(RegState [I])->(* RegState I):
   (let ((bid (list_len (.7 $0)))
         (bm (list_push (.7 $0) (tup $1 false (tup false (@op_unit)) (tup false (@op_unit)))))
         (tm (map_put (.9 $0) bid (@empty_term))))
-    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0))
+    (tup (@rs_charge (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0) (.13 $0)) $1)
          bid))
 
 fn rs_set_term(RegState I RTerm)->RegState:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0)
-       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0))
+       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0) (.13 $0))
 
 fn rs_emit_full(RegState S I I I S Bytes [Op] I)->(* RegState Op):
   (let ((dst (.12 $0))
         (ins (tup dst $1 $2 $3 $4 $5 $6 $7))
         (il (list_push (.8 $0) (tup (.11 $0) ins)))
-        (rt (map_put (.10 $0) dst $8))
+        (parts (@tp_parts (.0 (.0 $0)) $8))
+        (rt (map_put (.10 $0) dst (if (== (@fault_of (.13 $0) parts) 0) $8 0)))
         (rs1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0)
-                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1))))
-    (tup rs1 (@op_reg dst)))
+                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1) (@charge (.13 $0) parts))))
+    (tup (if (== $3 0) rs1 (@rs_charge rs1 (list I $3 $4))) (@op_reg dst)))
 
 fn rs_emit(RegState S [Op] I)->(* RegState Op):
   (@rs_emit_full $0 $1 0 0 0 "" b"" $2 $3)
@@ -2537,12 +2617,12 @@ fn ensure_monomorphized(ModState S [I] Span I)->(+ S (* ModState S)):
                       (sc_ps (@cty_subst_list (.0 te1) (.2 tmpl) 0 tsub (list I) 10000000))
                       (sc_rt (@cty_subst (.0 sc_ps) (.3 tmpl) tsub 10000000))
                       (te2 (@tenv_with_cty te1 (.0 sc_rt)))
-                      (rp (@resolve_ctype_list (.0 $0) te2 (.1 sc_ps) 0 (.9 tmpl) 0 (list I) 10000000)?)
-                      (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) (.9 tmpl) 0 10000000)?)
+                      (rp (@resolve_types (@charge_all_at (.0 $0) $2 0 $3)? te2 (.1 sc_ps) (.9 tmpl) 0 (list I))?)
+                      (rr (@resolve_type (.0 rp) (.1 rp) (.1 sc_rt) (.9 tmpl))?)
                       (sigs1 (map_put (.4 $0) spec (tup (.2 rp) (.2 rr))))
                       (inst1 (map_put (.6 $0) spec true))
                       (jobs1 (list_push (.5 $0) (tup tmpl tsub spec (+ $4 1))))
-                      (ms1 (tup (.0 rr) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0))))
+                      (ms1 (tup (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0))))
                   (ok (tup ms1 spec)))))))))
 
 ; --- DBM-Provable Saturating & Guarded Arithmetic Intrinsics (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`) ---
@@ -2954,7 +3034,7 @@ fn synth_bfc_fn(ModState S [I] I S I)->(+ S (* ModState S)) ~ (if (> $5 0) $5 0)
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "expression lowering fuel exhausted"))
     (if (match (map_get (.7 $0) $1) ((_) false) ((_) true))
       (ok (tup $0 $1))
-      (let ((ms0 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0)))
+      (let ((ms0 (@ms_put_sig $0 $1 $2 $3))
             (toks (@lex_compact $4)?)
             (pf (@parse_form_at toks 0 (.2 ms0) 10000000)?)
             (ms1 (@ms_with_fa ms0 (.0 pf)))
@@ -3206,7 +3286,7 @@ fn cfg_canon_op_name(S I)->S:
 fn resolve_form_type(ModState I)->(+ S (* ModState I)):
   (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 10000000)?)
         (te1 (@tenv_with_cty (.1 $0) (.0 pc)))
-        (rr (@resolve_ctype (.0 $0) te1 (.1 pc) (@fa_span (.2 $0) $1) 0 10000000)?))
+        (rr (@resolve_type (.0 $0) te1 (.1 pc) (@fa_span (.2 $0) $1))?))
     (ok (tup (@ms_with_tp_te $0 (.0 rr) (.1 rr)) (.2 rr))))
 
 fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
@@ -3812,9 +3892,7 @@ fn lower_cata(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
                     (step_nm (@cat4 "__cata.step." (.0 rm) "." (i64_to_str (.1 ns))))
                     (step_ps (@push_env_params (list I dp_ty (.2 rm)) env_tys 0))
                     (ms_s0 (.0 ns))
-                    (ms_s1 (tup (.0 ms_s0) (.1 ms_s0) (.2 ms_s0) (.3 ms_s0)
-                                (map_put (.4 ms_s0) step_nm (tup step_ps dp_ty))
-                                (.5 ms_s0) (.6 ms_s0) (.7 ms_s0) (.8 ms_s0) (.9 ms_s0)))
+                    (ms_s1 (@ms_put_sig ms_s0 step_nm step_ps dp_ty))
                     (svtys (@tp_args (.0 ms_s1) (.2 rm)))
                     (srb0 (@rs_new ms_s1 true step_nm step_ps dp_ty (.5 rs3) false))
                     (sra (@lower_cata_step_arms srb0 (.1 rm) svtys 0 ord base_loc res_ty (list BrTgt) (list (* I Op)) (- $4 1))?)
@@ -3857,6 +3935,20 @@ fn lower_expr_list(RegState [I] I {S Op} [Op] [I] I)->(+ S (* RegState [Op] [I])
       (let ((re (@lower_expr $0 (get_or $1 $2 0) $3 (- $6 1))?)
             (ty (@rs_op_ty (.0 re) (.1 re))))
         (@lower_expr_list (.0 re) $1 (+ $2 1) $3 (list_push $4 (.1 re)) (list_push $5 ty) (- $6 1)))))
+
+; A tuple of the values from $2 on. It stops while the type grows, not when it has filled the memory. $6: the parts so far.
+fn lower_tuple(RegState [I] I {S Op} [Op] [I] I I)->(+ S (* RegState Op)) ~ (if (> $7 0) $7 0):
+  (if (<= $7 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (match (list_get $1 $2)
+      ((_)
+        (let ((tt (@tp_tuple (.0 (.0 $0)) $5)))
+          (ok (@rs_emit (@rs_with_ms $0 (@ms_with_tp (.0 $0) (.0 tt))) "tup" $4 (.1 tt)))))
+      ((form)
+        (let ((re (@lower_expr $0 form $3 (- $7 1))?)
+              (ty (@rs_op_ty (.0 re) (.1 re)))
+              (parts (@add_parts $6 ty (.0 (.0 (.0 re))))))
+          (if (> parts (@MAX_TYPE_PARTS)) (err (@size_err (@fa_span (.2 (.0 $0)) form) 1))
+            (@lower_tuple (.0 re) $1 (+ $2 1) $3 (list_push $4 (.1 re)) (list_push $5 ty) parts (- $7 1)))))))
 
 fn lower_expr_seq(RegState [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
@@ -4246,10 +4338,7 @@ fn lower_adt_ctor(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (if (
                         (ok (+ S (* RegState Op)) (tup rs2 (@op_unit)))
                         (if (== vc 1)
                           (@lower_expr rs2 (get_or $2 vstart 0) $5 (- $6 1))
-                          (let ((rl (@lower_expr_list rs2 $2 vstart $5 (list Op) (list I) (- $6 1))?)
-                                (tt (@tp_tuple (.0 (.0 (.0 rl))) (.2 rl)))
-                                (rs_t (@rs_with_ms (.0 rl) (@ms_with_tp (.0 (.0 rl)) (.0 tt)))))
-                            (ok (+ S (* RegState Op)) (@rs_emit rs_t "tup" (.1 rl) (.1 tt)))))))
+                          (@lower_tuple rs2 $2 vstart $5 (list Op) (list I) 1 (- $6 1)))))
                     (pr pay_r?))
                 (ok (@rs_emit_full (.0 pr) "inj" vidx sum_ty 0 "" b"" (list Op (.1 pr)) sum_ty))))
             ((rm)
@@ -4886,10 +4975,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (ty (@rs_op_ty (.0 rf) (.1 rt))))
             (ok (@rs_emit (.0 rf) "sel" (list Op (.1 rc) (.1 rt) (.1 rf)) ty))))
         ("tup"
-          (let ((rl (@lower_expr_list $0 $2 1 $4 (list Op) (list I) f1)?)
-                (tt (@tp_tuple (.0 (.0 (.0 rl))) (.2 rl)))
-                (rs1 (@rs_with_ms (.0 rl) (@ms_with_tp (.0 (.0 rl)) (.0 tt)))))
-            (ok (@rs_emit rs1 "tup" (.1 rl) (.1 tt)))))
+          (@lower_tuple $0 $2 1 $4 (list Op) (list I) 1 f1))
         ("proj"
           (let ((_c (@check_arity $1 ac 2 $3)?)
                 (idx (@parse_u32_form fa (get_or $2 1 0) "'proj' index must be u32")?)
@@ -5126,6 +5212,17 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                            (err (@syntax_err $3 (@cat3 "unknown operator or expression head '" $1 "'")))))))))))))))
 
 fn lower_expr(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
+  (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
+    (let ((re (@lower_form $0 $1 $2 (- $3 1))?)
+          (fault (@rs_fault (.0 re))))
+      (if (== fault 0) (ok re) (err (@size_err (@fa_span (.2 (.0 $0)) $1) fault)))))
+
+; the first budget that is used up: that of the registers, of the types in the source or of the signatures
+fn rs_fault(RegState)->I:
+  (let ((tp (.0 (.0 $0))))
+    (if (!= (.1 (.13 $0)) 0) (.1 (.13 $0)) (if (!= (.1 (.4 tp)) 0) (.1 (.4 tp)) (.1 (.5 tp)))))
+
+fn lower_form(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
   (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (let ((fa (.2 (.0 $0)))
           (nd (@fa_get fa $1))
@@ -5636,20 +5733,21 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                          (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13)))))
                  (err (@syntax_err sp (@cat3 "unexpected top-level token '" kw "'"))))))))))
 
-fn seed_imported_sigs([S] I {S S} {S RNode} {S (* [I] I)})->{S (* [I] I)} ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $4
+fn seed_imported_sigs([S] I {S S} {S RNode} {S (* [I] I)} TPool)->(+ S (* TPool {S (* [I] I)})) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (ok (tup $5 $4))
+   (if (!= (.1 (.5 $5)) 0) (err (@diag_raw "E_MODULE_SIZE" (@size_text (.1 (.5 $5)))))
     (let ((al (get_or $0 $1 ""))
           (nid (get_or $2 al "")))
       (match (map_get $3 nid)
-        ((_) (@seed_imported_sigs $0 (+ $1 1) $2 $3 $4))
-        ((nd) (@seed_imported_sigs $0 (+ $1 1) $2 $3 (map_put $4 al (tup (.3 nd) (.4 nd))))))))
+        ((_) (@seed_imported_sigs $0 (+ $1 1) $2 $3 $4 $5))
+        ((nd) (@seed_imported_sigs $0 (+ $1 1) $2 $3 (map_put $4 al (tup (.3 nd) (.4 nd))) (@charge_sig $5 (.3 nd) (.4 nd))))))))
 
 fn seed_concrete_sigs([FnTmpl] I TPool TEnv {S (* [I] I)})->(+ S (* TPool TEnv {S (* [I] I)})) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (ok (tup $2 $3 $4))
     (let ((f (get_or $0 $1 (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0))))
-          (rp (@resolve_ctype_list $2 $3 (.2 f) 0 (.9 f) 0 (list I) 10000000)?)
-          (rr (@resolve_ctype (.0 rp) (.1 rp) (.3 f) (.9 f) 0 10000000)?))
-      (@seed_concrete_sigs $0 (+ $1 1) (.0 rr) (.1 rr)
+          (rp (@resolve_types $2 $3 (.2 f) (.9 f) 0 (list I))?)
+          (rr (@resolve_type (.0 rp) (.1 rp) (.3 f) (.9 f))?))
+      (@seed_concrete_sigs $0 (+ $1 1) (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr)
         (map_put $4 (.0 f) (tup (.2 rp) (.2 rr))))))
 
 fn lower_fn_template(ModState FnTmpl {S I} S I)->(+ S (* ModState RNode)):
@@ -5657,8 +5755,8 @@ fn lower_fn_template(ModState FnTmpl {S I} S I)->(+ S (* ModState RNode)):
         (sc_ps (@cty_subst_list (.0 (.1 $0)) (.2 $1) 0 $2 (list I) 10000000))
         (sc_rt (@cty_subst (.0 sc_ps) (.3 $1) $2 10000000))
         (te1 (@tenv_with_cty (.1 $0) (.0 sc_rt)))
-        (rp (@resolve_ctype_list (.0 $0) te1 (.1 sc_ps) 0 sp 0 (list I) 10000000)?)
-        (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) sp 0 10000000)?)
+        (rp (@resolve_types (.0 $0) te1 (.1 sc_ps) sp 0 (list I))?)
+        (rr (@resolve_type (.0 rp) (.1 rp) (.1 sc_rt) sp)?)
         (params (.2 rp))
         (ret_ty (.2 rr))
         (ms1 (@ms_with_tp_te $0 (.0 rr) (.1 rr)))
@@ -6197,9 +6295,21 @@ fn aliases_obj_json([S] I {S S} [S])->S ~ (if (> (list_len $0) $1) (ssub (list_l
           (v (get_or $2 k "")))
       (@aliases_obj_json $0 (+ $1 1) $2 (list_push $3 (@cat3 (@json_quote k) ":" (@json_quote v))))))
 
+; Whether each function has a name of its own and calls only functions that are there
+fn add_bind((* {S B} B) RNode)->(* {S B} B):
+  (if (! (.0 $1)) $0 (tup (map_put (.0 $0) (.1 $1) true) (& (.1 $0) (! (get_or (.0 $0) (.1 $1) false)))))
+fn call_fits(B RInst {S B})->B:
+  (if (& $0 (& (== (.1 $1) "call") (@str_starts_with (.5 $1) "@"))) (get_or $2 (@s_slice (.5 $1) 1 (str_len (.5 $1))) false) $0)
+fn block_fits(B RBlock {S B})->B:(fold (.4 $1) $0 @call_fits $2)
+fn region_fits(B OptReg {S B})->B:(if (.0 $1) (fold (.1 $1) $0 @block_fits $2) $0)
+fn node_fits(B RNode {S B})->B:
+  (@region_fits (@region_fits (@region_fits (@region_fits $0 (.7 $1) $2) (.8 $1) $2) (.9 $1) $2) (.10 $1) $2)
+fn names_fit([RNode])->B:
+  (let ((r (fold $0 (tup (map_new S B) true) @add_bind))) (fold $0 (.1 r) @node_fits (.0 r)))
+
+; When the names do not fit, the text is only good for an error, which names the first place in the source and the register there.
 fn emit_canonical_wire_json(S TPool [RNode] {S S} {S S})->S:
-  (let ((cnodes (@canon_all_nodes $2 0 (list RNode)))
-        (snodes (@sort_nodes_by_bind cnodes))
+  (let ((snodes (if (@names_fit $2) (@sort_nodes_by_bind (@canon_all_nodes $2 0 (list RNode))) $2))
         (ct (@count_nodes_tys snodes 0 (map_new I I) (list I)))
         (pl (@assign_pool_slots $1 (.1 ct) 0 (.0 ct) (map_new I I) (list S)))
         (djs (@nodes_to_decl_jsons snodes 0 $1 (.0 pl) $3 (list S)))
@@ -6291,9 +6401,9 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (ub0 (@collect_fn_bind_set (.4 pt) 0 (map_new S B)))
               (ub1 (@collect_test_bind_set (.6 pt) 0 ub0))
               (unsh_pre (@filter_unshadowed_aliases (map_keys p_aliases) 0 p_aliases ub1 (map_new S S)))
-              (sigs0 (@seed_imported_sigs (map_keys (.9 pt)) 0 (.9 pt) (.8 pt) (map_new S (* [I] I))))
-              (sigs1 (@seed_imported_sigs (map_keys unsh_pre) 0 unsh_pre p_nodes sigs0))
-              (sc (@seed_concrete_sigs (.4 pt) 0 tp1 (.2 pt) sigs1)?)
+              (sigs0 (@seed_imported_sigs (map_keys (.9 pt)) 0 (.9 pt) (.8 pt) (map_new S (* [I] I)) tp1)?)
+              (sigs1 (@seed_imported_sigs (map_keys unsh_pre) 0 unsh_pre p_nodes (.1 sigs0) (.0 sigs0))?)
+              (sc (@seed_concrete_sigs (.4 pt) 0 (.0 sigs1) (.2 pt) (.1 sigs1))?)
               (has_unp (@has_gene_slug $2 0 "wire.tuple_unpack"))
               (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp))
               (lc (@lower_concrete_fns (.4 pt) 0 ms0 (list RNode))?)
@@ -6968,6 +7078,179 @@ fn count_wire_tokens(S)->I:
       (jmp (b1 %11 %6)))
     (b3 (I)
       (ret ^0)))
+
+; --- The size of the types of a JSON module. Every use of a name or a number stands for the whole type. ---
+
+; the parts of the types that a JSON module can name: by a number in its `type_pool`, by `&name` in its `types`
+type Named = (* [I] {S I})
+; reading types: why the last one is refused ("" if it is not), its parts so far, and the budget of the module (less than 0: no limit)
+type Reading = (* S I Budget)
+
+fn j_refuse(Reading S)->Reading:(tup $1 (.1 $0) (.2 $0))
+
+; what the value names: an error, and the parts of the type (0: it names none)
+fn j_known(JNode Named)->(* S I):
+  (if (& (== (.0 $0) 2) (> (list_len (.0 $1)) 0))
+    (match (list_get (.0 $1) (.2 $0))
+      ((_) (tup (str_concat "unknown type_pool index " (i64_to_str (.2 $0))) 0))
+      ((parts) (tup "" parts)))
+    (if (& (== (.0 $0) 3) (@str_starts_with (.3 $0) "&"))
+      (tup "" (get_or (.1 $1) (@s_slice (.3 $0) 1 (str_len (.3 $0))) 0))
+      (tup "" 0)))
+
+fn j_read_type([JNode] I Named Reading I)->Reading ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (!= (.0 $3) "")) $3
+    (let ((nd (@j_get $0 $1))
+          (known (@j_known nd $2)))
+      (if (!= (.0 known) "") (@j_refuse $3 (.0 known))
+        (let ((more (if (> (.1 known) 0) (.1 known) 1))
+              (parts (sadd (.1 $3) more))
+              ; a type that got too large is charged as a whole, which fails
+              (cost (if (> parts (@MAX_TYPE_PARTS)) parts more))
+              (free (< (.0 (.2 $3)) 0))
+              (fault (if free 0 (@fault_of (.2 $3) cost)))
+              (now (tup (if (== fault 0) "" (@size_text fault)) parts (if free (.2 $3) (@charge (.2 $3) cost)))))
+          (if (| (!= fault 0) (> (.1 known) 0)) now (@j_read_shape $0 $1 nd $2 now (- $4 1)))))))
+
+fn j_read_types([JNode] [I] I Named Reading I)->Reading ~ (if (> $5 0) $5 0):
+  (if (| (<= $5 0) (>= $2 (list_len $1))) $4
+    (@j_read_types $0 $1 (+ $2 1) $3 (@j_read_type $0 (get_or $1 $2 0) $3 $4 (- $5 1)) (- $5 1)))
+
+fn j_read_shape([JNode] I JNode Named Reading I)->Reading ~ (if (> $5 0) $5 0):
+  (if (<= $5 0) $4
+    (if (== (.0 $2) 3)
+      (case (.3 $2)
+        (("unit" "Unit" "bool" "Bool" "i64" "Int" "bytes" "Bytes" "str" "String") $4)
+        (_ (@j_refuse $4 (@cat3 "unknown primitive type '" (.3 $2) "'"))))
+      (if (| (!= (.0 $2) 5) (!= (list_len (.5 $2)) 1))
+        (@j_refuse $4 (str_concat "invalid type specification: " (@j_emit $0 $1 10000000)))
+        (let ((field (get_or (.5 $2) 0 (tup "" 0)))
+              (inner (@j_get $0 (.1 field)))
+              (is_list (== (.0 inner) 4))
+              (n (list_len (.4 inner)))
+              (wrong (case (.0 field)
+                ("tuple" (if (! is_list) "'tuple' type expects an array of types" (if (> n 255) "tuple arity exceeds 255" "")))
+                ("sum" (if (! is_list) "'sum' type expects an array of variant types"
+                         (if (| (< n 2) (> n 255)) "sum type must have 2..=255 variants" "")))
+                ("list" "")
+                ("map" (if (! is_list) "'map' type expects [K, V]" (if (!= n 2) "'map' type expects [K, V] of length 2" "")))
+                (_ (str_concat "unrecognized compound type object: " (@j_emit $0 $1 10000000))))))
+          (if (!= wrong "") (@j_refuse $4 wrong)
+            (if (== (.0 field) "list") (@j_read_type $0 (.1 field) $3 $4 (- $5 1))
+              (@j_read_types $0 (.4 inner) 0 $3 $4 (- $5 1))))))))
+
+; the names `&name` in a value
+fn j_names_in([JNode] I [S] I)->[S] ~ (if (> $3 0) $3 0):
+  (if (<= $3 0) $2
+    (let ((nd (@j_get $0 $1)))
+      (case (.0 nd)
+        (3 (if (@str_starts_with (.3 nd) "&") (list_push $2 (@s_slice (.3 nd) 1 (str_len (.3 nd)))) $2))
+        (4 (@j_names_in_all $0 (.4 nd) 0 $2 (- $3 1)))
+        (5 (@j_names_in_all $0 (map (.5 nd) @j_field_value) 0 $2 (- $3 1)))
+        (_ $2))))
+fn j_field_value((* S I))->I:(.1 $0)
+fn j_names_in_all([JNode] [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
+  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+    (@j_names_in_all $0 $1 (+ $2 1) (@j_names_in $0 (get_or $1 $2 0) $3 (- $4 1)) (- $4 1)))
+
+fn has_name({S I} S)->B:(match (map_get $0 $1) ((_) false) ((_) true))
+; the first of the names from $1 on that is open ($2) and has no type yet: it leads back to itself
+fn j_leads_back([S] I {S I} {S I})->(+ U S) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) (none (+ U S)))
+    ((name) (if (& (@has_name $2 name) (! (@has_name $3 name))) (some (+ U S) name) (@j_leads_back $0 (+ $1 1) $2 $3))))
+
+; the parts of the names $2[0..$3], the last one first; $1: the entries of `types`, $4: the names that are being read
+fn j_name_types([JNode] {S I} [S] I {S I} {S I} Budget I)->(+ S (* {S I} Budget)) ~ (if (> $7 0) $7 0):
+  (if (| (<= $7 0) (<= $3 0)) (ok (tup $5 $6))
+    (let ((rn (@j_name_type $0 $1 (get_or $2 (- $3 1) "") $4 $5 $6 (- $7 1))?))
+      (@j_name_types $0 $1 $2 (- $3 1) $4 (.0 rn) (.1 rn) (- $7 1))))
+
+fn j_name_type([JNode] {S I} S {S I} {S I} Budget I)->(+ S (* {S I} Budget)) ~ (if (> $6 0) $6 0):
+  (if (| (<= $6 0) (@has_name $4 $2)) (ok (tup $4 $5))
+    (match (map_get $1 $2)
+      ((_) (err (@diag_raw "E_WIRE" (@cat3 "unknown wire type alias '&" $2 "'"))))
+      ((id)
+        (let ((open (map_put $3 $2 0))
+              (used (@j_names_in $0 id (list S) 10000000)))
+          (match (@j_leads_back used 0 open $4)
+            ((_)
+              (let ((rn (@j_name_types $0 $1 used (list_len used) open $4 $5 (- $6 1))?)
+                    (read (@j_read_type $0 id (tup (list I) (.0 rn)) (tup "" 0 (.1 rn)) 10000000))
+                    (room (.2 read)))
+                (if (!= (.1 room) 0) (err (@diag_raw "E_MODULE_SIZE" (@size_text (.1 room))))
+                  (if (!= (.0 read) "") (err (@diag_raw "E_WIRE" (@cat5 "invalid wire type alias '" $2 "': " (.0 read) "")))
+                    (ok (tup (map_put (.0 rn) $2 (.1 read)) room))))))
+            ((back) (err (@diag_raw "E_WIRE" (@cat3 "cyclic wire type alias '&" back "'")))))))))
+
+fn nth_last(I [S])->S:(get_or $1 (ssub (ssub (list_len $1) 1) $0) "")
+
+; the parts of the entries of `type_pool`, which can't use names or numbers
+fn j_pool_parts([JNode] [I] I [I])->(+ S [I]) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (ok $3))
+    ((id)
+      (let ((read (@j_read_type $0 id (tup (list I) (map_new S I)) (tup "" 0 (tup -1 0)) 10000000)))
+        (if (!= (.0 read) "") (err (@diag_raw "E_WIRE" (@cat5 "type_pool[" (i64_to_str $2) "]: " (.0 read) "")))
+          (@j_pool_parts $0 $1 (+ $2 1) (list_push $3 (.1 read)))))))
+
+fn j_field([JNode] I S)->JNode:
+  (let ((at (@j_obj_lookup (.5 (@j_get $0 $1)) 0 $2)))
+    (if (.0 at) (@j_get $0 (.1 at)) (tup 0 false 0 "" (list I) (list (* S I)))))
+
+; the values of a declaration that stand for types
+fn j_inst_types([I] I [JNode])->[I]:
+  (let ((parts (.4 (@j_get $2 $1)))
+        (op (.3 (@j_get $2 (get_or parts 1 0))))
+        (n (list_len parts)))
+    (case op
+      (("inj" "hole") (if (> n 3) (list_push $0 (get_or parts 3 0)) $0))
+      (("list_new" "list_of") (if (> n 2) (list_push $0 (get_or parts 2 0)) $0))
+      ("map_new" (if (> n 3) (list_push (list_push $0 (get_or parts 2 0)) (get_or parts 3 0)) $0))
+      (_ $0)))
+fn j_push_id([I] I)->[I]:(list_push $0 $1)
+fn j_block_types([I] I [JNode])->[I]:
+  (fold (.4 (@j_field $2 $1 "i")) (fold (.4 (@j_field $2 $1 "p")) $0 @j_push_id) @j_inst_types $2)
+fn j_region_types([I] S I [JNode])->[I]:
+  (let ((at (@j_obj_lookup (.5 (@j_get $3 $2)) 0 $1)))
+    (if (.0 at) (fold (.4 (@j_field $3 (.1 at) "b")) $0 @j_block_types $3) $0))
+fn j_decl_types([JNode] I)->[I]:
+  (let ((out (@j_obj_lookup (.5 (@j_get $0 $1)) 0 "out"))
+        (ids (fold (.4 (@j_field $0 $1 "in")) (list I) @j_push_id)))
+    (fold (list S "dec" "pre" "post" "body") (if (.0 out) (list_push ids (.1 out)) ids) @j_region_types $1 $0))
+
+fn j_charge_use(Budget I [JNode] Named)->Budget:(.2 (@j_read_type $2 $1 $3 (tup "" 0 $0) 10000000))
+fn j_charge_decls([JNode] [I] I Named Budget)->(+ S U) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (ok unit))
+    ((id)
+      (let ((room (fold (@j_decl_types $0 id) $4 @j_charge_use $0 $3)))
+        (if (!= (.1 room) 0) (err (@diag_raw "E_MODULE_SIZE" (@size_text (.1 room))))
+          (@j_charge_decls $0 $1 (+ $2 1) $3 room)))))
+
+; Whether the types that a JSON module names exist and are small enough to be written out. What else is wrong with the text, its compiler says.
+fn wire_types_fit(S [(* S Bytes)])->(+ S U):
+  (let ((bs (str_to_bytes $0)))
+    (match (@j_parse_val $0 bs 0 (bytes_len bs) (list JNode) 10000000)
+      ((_) (ok unit))
+      ((rp)
+        (let ((ar (.0 rp))
+              (fields (.5 (@j_get ar (.1 rp))))
+              (types (@j_obj_lookup fields 0 "types"))
+              (pool (@j_obj_lookup fields 0 "type_pool"))
+              (raw (@j_get ar (.1 types)))
+              (room (tup (@MAX_MODULE_TYPE_PARTS) 0)))
+          (if (& (.0 types) (! (@has_gene_slug $1 0 "wire.type_aliases")))
+            (err (@gene_req_err "wire.type_aliases" "wire module uses top-level 'types' aliases, which requires activating gene 'wire.type_aliases'"))
+            (if (& (.0 types) (!= (.0 raw) 5))
+              (err (@diag_raw "E_WIRE" "top-level 'types' must be an object mapping alias -> structural type"))
+              (let ((entries (if (.0 types) (@j_obj_to_map (.5 raw) 0 (map_new S I)) (map_new S I)))
+                    (names (map_keys entries))
+                    (rn (@j_name_types ar entries (map (range 0 (list_len names)) @nth_last names) (list_len names) (map_new S I) (map_new S I) room 10000000)?)
+                    (listed (@j_get ar (.1 pool))))
+                (if (& (.0 pool) (!= (.0 listed) 4)) (err (@diag_raw "E_WIRE" "type_pool must be an array"))
+                  (let ((parts (@j_pool_parts ar (if (.0 pool) (.4 listed) (list I)) 0 (list I))?))
+                    (@j_charge_decls ar (.4 (@j_field ar (.1 rp) "declarations")) 0 (tup parts (.0 rn)) (.1 rn)))))))))))
 
 fn module_to_compact_wire(Bytes)->(+ S S):
   (@decompile_bf_to_compact $0)

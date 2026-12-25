@@ -5527,66 +5527,74 @@ fn alloc_sum_dom(I [I] I VmSt [I] I)->(* [I] VmSt) ? (>= $2 0) ~ (ssub (list_len
     (let ((as (@vm_alloc_sum $3 $0 (get_or $1 $2 0) $5)))
       (@alloc_sum_dom $0 $1 (+ $2 1) (.1 as) (list_push $4 (.0 as)) $5)))
 
-fn exact_dom_tup_loop(I [TypeEnt] [I] I [[I]] VmSt)->(* B [[I]] VmSt) ~ (clamp $0 0 1024):
-  (if (<= $0 0) (tup false $4 $5)
-    (if (>= $3 (list_len $2)) (tup true $4 $5)
-      (let ((dr (@exact_domain_values (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $5)))
-        (if (== (.0 dr) false) (tup false $4 (.2 dr))
-          (let ((dom (.1 dr))
-                (st1 (.2 dr)))
-            (if (> (* (list_len $4) (list_len dom)) 4096)
-              (tup false $4 st1)
-              (@exact_dom_tup_loop (- $0 1) $1 $2 (+ $3 1)
-                (@cart_extend_grid $4 0 dom (list [I])) st1)))))))
+; Parts an input may have before its lists and maps stay empty, or before there are too many inputs to try them all. Lists and maps get up to three
+; elements at every level, so an input for a list nested 20 deep would fill the memory.
+fn MAX_SAMPLE_PARTS()->I:65536
 
-fn exact_dom_sum_loop(I [TypeEnt] [I] I [I] VmSt I)->(* B [I] VmSt) ~ (clamp $0 0 1024):
-  (if (<= $0 0) (tup false $4 $5)
-    (if (>= $3 (list_len $2)) (tup true $4 $5)
-      (let ((dr (@exact_domain_values (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $5)))
-        (if (== (.0 dr) false) (tup false $4 (.2 dr))
+fn exact_dom_tup_loop(I [TypeEnt] [I] I [[I]] VmSt I [I])->(* B [[I]] VmSt I) ~ (clamp $0 0 1024):
+  (if (<= $0 0) (tup false $4 $5 $6)
+    (if (>= $3 (list_len $2)) (tup true $4 $5 $6)
+      (let ((dr (@exact_domain_values (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $5 $6 $7)))
+        (if (== (.0 dr) false) (tup false $4 (.2 dr) (.3 dr))
+          (let ((dom (.1 dr))
+                (st1 (.2 dr))
+                (count (* (list_len $4) (list_len dom)))
+                (left (- (.3 dr) count)))
+            (if (| (> count 4096) (< left 0))
+              (tup false $4 st1 left)
+              (@exact_dom_tup_loop (- $0 1) $1 $2 (+ $3 1)
+                (@cart_extend_grid $4 0 dom (list [I])) st1 left $7)))))))
+
+fn exact_dom_sum_loop(I [TypeEnt] [I] I [I] VmSt I I [I])->(* B [I] VmSt I) ~ (clamp $0 0 1024):
+  (if (<= $0 0) (tup false $4 $5 $7)
+    (if (>= $3 (list_len $2)) (tup true $4 $5 $7)
+      (let ((dr (@exact_domain_values (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $5 $7 $8)))
+        (if (== (.0 dr) false) (tup false $4 (.2 dr) (.3 dr))
           (let ((dom (.1 dr))
                 (st1 (.2 dr)))
             (if (> (+ (list_len $4) (list_len dom)) 4096)
-              (tup false $4 st1)
+              (tup false $4 st1 (.3 dr))
               (let ((as (@alloc_sum_dom $3 dom 0 st1 $4 $6)))
-                (@exact_dom_sum_loop (- $0 1) $1 $2 (+ $3 1) (.0 as) (.1 as) $6))))))))
+                (@exact_dom_sum_loop (- $0 1) $1 $2 (+ $3 1) (.0 as) (.1 as) $6 (.3 dr) $8))))))))
 
-fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt)->(* B [I] VmSt) ~ (clamp $0 0 1024):
-  (if (<= $0 0) (tup false (list I) $4)
+; $5: how many parts the values may still have, $6: the parts of each type. The last result is what is left of $5.
+fn exact_domain_values(I [TypeEnt] I (* B I I) VmSt I [I])->(* B [I] VmSt I) ~ (clamp $0 0 1024):
+  (if (<= $0 0) (tup false (list I) $4 $5)
     (let ((ent (@type_ent_get $1 $2))
           (tag (.0 ent))
           (kids (.1 ent)))
-      (if (== tag 0) (tup true (list I 0) $4)
-        (if (== tag 1) (tup true (list I 2 4) $4)
+      (if (== tag 0) (tup true (list I 0) $4 $5)
+        (if (== tag 1) (tup true (list I 2 4) $4 $5)
           (if (== tag 2)
-            (if (== (.0 $3) false) (tup false (list I) $4)
+            (if (== (.0 $3) false) (tup false (list I) $4 $5)
               (let ((lo (.1 $3))
                     (hi (.2 $3))
                     (cnt (@i128_add (@i128_sub (@i128_from_i64 hi) (@i128_from_i64 lo)) (tup 0 1))))
                 (if (& (@i128_ge cnt (tup 0 1)) (@i128_le cnt (tup 0 128)))
                   (let ((ar (@alloc_i64_range_loop lo hi $4 (list I) $2)))
-                    (tup true (.0 ar) (.1 ar)))
-                  (tup false (list I) $4))))
+                    (tup true (.0 ar) (.1 ar) $5))
+                  (tup false (list I) $4 $5))))
             (if (& (== tag 16) (<= (list_len kids) 4))
-              (let ((tr (@exact_dom_tup_loop (- $0 1) $1 kids 0 (list [I] (list I)) $4)))
-                (if (== (.0 tr) false) (tup false (list I) (.2 tr))
+              (let ((tr (@exact_dom_tup_loop (- $0 1) $1 kids 0 (list [I] (list I)) $4 $5 $6)))
+                (if (== (.0 tr) false) (tup false (list I) (.2 tr) (.3 tr))
                   (let ((ar (@alloc_tup_rows (.1 tr) 0 (.2 tr) (list I))))
-                    (tup true (.0 ar) (.1 ar)))))
+                    (tup true (.0 ar) (.1 ar) (.3 tr)))))
               (if (== tag 17)
-                (@exact_dom_sum_loop (- $0 1) $1 kids 0 (list I) $4 $2)
-                (tup false (list I) $4))))))))
+                (let ((left (- $5 (@parts_of $6 $2))))
+                  (if (< left 0) (tup false (list I) $4 left) (@exact_dom_sum_loop (- $0 1) $1 kids 0 (list I) $4 $2 left $6)))
+                (tup false (list I) $4 $5))))))))
 
-fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt)->(* B I [[I]] VmSt) ? (>= $3 0) ~ (ssub (list_len $1) $3):
+fn check_finite_axes([TypeEnt] [I] [(* B I I)] I I [[I]] VmSt [I])->(* B I [[I]] VmSt) ? (>= $3 0) ~ (ssub (list_len $1) $3):
   (if (>= $3 (list_len $1)) (tup true $4 $5 $6)
     (let ((pt (get_or $1 $3 0))
           (bd (get_or $2 $3 (tup false 0 0)))
-          (dr (@exact_domain_values 256 $0 pt bd $6)))
+          (dr (@exact_domain_values 256 $0 pt bd $6 (@MAX_SAMPLE_PARTS) $7)))
       (if (== (.0 dr) false) (tup false 0 $5 (.2 dr))
         (let ((dlen (list_len (.1 dr))))
           (if (> dlen 4096) (tup false 0 $5 (.2 dr))
             (let ((ntot (* $4 dlen)))
               (if (> ntot 4096) (tup false 0 $5 (.2 dr))
-                (@check_finite_axes $0 $1 $2 (+ $3 1) ntot (list_push $5 (.1 dr)) (.2 dr)))))))))
+                (@check_finite_axes $0 $1 $2 (+ $3 1) ntot (list_push $5 (.1 dr)) (.2 dr) $7))))))))
 
 fn build_axes_grid([[I]] I [[I]])->[[I]] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
@@ -5750,56 +5758,69 @@ fn extract_nested_fuzzer_bounds(ModRec NodeRec [(* B I I)])->(* [I] [BoundNode])
         (@fuzzer_assemble_trees $0 (.2 $1) 0 leaf_bds $2 0 bn0 (list I)))))
 
 ; Value generation (`gen_value_for_type` & `gen_value_with_bound_tree` in `src/verify.rs:2057-2150`)
-fn gen_tup_plain(I [TypeEnt] [I] I [I] I VmSt [I])->(* [I] I VmSt) ~ (clamp $0 0 8192):
+; Shapes: the types and the parts of each. Rnd: the random state and the parts of the input so far, with those of the types that its values carry
+type Shapes = (* [TypeEnt] [I])
+type Rnd = (* I I)
+fn draw(Rnd)->(* I Rnd):(let ((r (@sm64_next (.0 $0)))) (tup (.0 r) (tup (.1 r) (.1 $0))))
+fn draw_range(Rnd I I)->(* I Rnd):(let ((r (@sm64_range (.0 $0) $1 $2))) (tup (.0 r) (tup (.1 r) (.1 $0))))
+fn grow(Rnd I)->Rnd:(tup (.0 $0) (sadd (.1 $0) $1))
+; the length of a list or map whose type has $1 parts
+fn draw_len(Rnd I)->(* I Rnd):
+  (let ((r (@draw $0))
+        (g (@grow (.1 r) $1)))
+    (tup (if (> (.1 g) (@MAX_SAMPLE_PARTS)) 0 (@u64_mod_pos (.0 r) 4)) g))
+
+fn gen_tup_plain(I Shapes [I] I [I] Rnd VmSt [I])->(* [I] Rnd VmSt) ~ (clamp $0 0 8192):
   (if (| (<= $0 0) (>= $3 (list_len $2))) (tup $7 $5 $6)
     (let ((g (@gen_value_for_type (- $0 1) $1 (get_or $2 $3 0) (tup false 0 0) $4 $5 $6)))
       (@gen_tup_plain (- $0 1) $1 $2 (+ $3 1) $4 (.1 g) (.2 g) (list_push $7 (.0 g)))))
 
-fn gen_list_plain(I [TypeEnt] I I I [I] I VmSt [I])->(* [I] I VmSt) ~ (clamp $0 0 8192):
+fn gen_list_plain(I Shapes I I I [I] Rnd VmSt [I])->(* [I] Rnd VmSt) ~ (clamp $0 0 8192):
   (if (| (<= $0 0) (>= $4 $3)) (tup $8 $6 $7)
     (let ((g (@gen_value_for_type (- $0 1) $1 $2 (tup false 0 0) $5 $6 $7)))
       (@gen_list_plain (- $0 1) $1 $2 $3 (+ $4 1) $5 (.1 g) (.2 g) (list_push $8 (.0 g)))))
 
-fn gen_map_plain(I [TypeEnt] I I I I [I] I VmSt [(* I I)])->(* [(* I I)] I VmSt) ~ (clamp $0 0 8192):
+fn gen_map_plain(I Shapes I I I I [I] Rnd VmSt [(* I I)])->(* [(* I I)] Rnd VmSt) ~ (clamp $0 0 8192):
   (if (| (<= $0 0) (>= $5 $4)) (tup $9 $7 $8)
     (let ((gk (@gen_value_for_type (- $0 1) $1 $2 (tup false 0 0) $6 $7 $8))
           (gv (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $6 (.1 gk) (.2 gk)))
           (nps (@vm_map_put_pairs (.0 (.2 gv)) $9 (.0 gk) (.0 gv))))
       (@gen_map_plain (- $0 1) $1 $2 $3 $4 (+ $5 1) $6 (.1 gv) (.2 gv) nps)))
 
-fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp $0 0 8192):
+fn gen_value_for_type(I Shapes I (* B I I) [I] Rnd VmSt)->(* I Rnd VmSt) ~ (clamp $0 0 8192):
   (if (<= $0 0) (tup 0 $5 $6)
-    (let ((ent (@type_ent_get $1 $2))
+    (let ((ent (@type_ent_get (.0 $1) $2))
           (tag (.0 ent))
-          (kids (.1 ent)))
+          (kids (.1 ent))
+          (rnd (@grow $5 1)))
       (case tag
-        (0 (tup 0 $5 $6))
-        (1 (let ((nx (@sm64_next $5))
+        (0 (tup 0 rnd $6))
+        (1 (let ((nx (@draw rnd))
                  (b (== (band (.0 nx) 1) 1)))
              (tup (if b 4 2) (.1 nx) $6)))
         (2 (let ((lo (if (.0 $3) (.1 $3) -9223372036854775808))
                  (hi (if (.0 $3) (.2 $3) 9223372036854775807))
-                 (n1 (@sm64_next $5))
+                 (n1 (@draw rnd))
                  (clen (list_len $4)))
              (if (& (== (band (.0 n1) 1) 0) (> clen 0))
-               (let ((n2 (@sm64_next (.1 n1)))
+               (let ((n2 (@draw (.1 n1)))
                      (idx (@u64_mod_pos (.0 n2) clen))
                      (c (get_or $4 idx 0)))
                  (if (& (>= c lo) (<= c hi))
                    (let ((av (@vm_alloc_i64 $6 c $2)))
                      (tup (.0 av) (.1 n2) (.1 av)))
-                   (let ((rr (@sm64_range (.1 n2) lo hi))
+                   (let ((rr (@draw_range (.1 n2) lo hi))
                          (av (@vm_alloc_i64 $6 (.0 rr) $2)))
                      (tup (.0 av) (.1 rr) (.1 av)))))
-               (let ((rr (@sm64_range (.1 n1) lo hi))
+               (let ((rr (@draw_range (.1 n1) lo hi))
                      (av (@vm_alloc_i64 $6 (.0 rr) $2)))
                  (tup (.0 av) (.1 rr) (.1 av))))))
-        (4 (let ((nx (@sm64_next $5))
+        (4 (let ((nx (@draw rnd))
                  (ix (@u64_mod_pos (.0 nx) 5))
                  (s (case ix (0 "") (1 "a") (2 "baifai") (3 "0") (_ "utf8-✓")))
                  (as (@vm_alloc_str $6 s $2)))
              (tup (.0 as) (.1 nx) (.1 as))))
-        (3 (let ((nx (@sm64_next $5))
+        (3 (let ((nx (@draw rnd))
                  (ix (@u64_mod_pos (.0 nx) 4))
                  (bs (case ix
                        (0 (@empty_bytes))
@@ -5808,39 +5829,39 @@ fn gen_value_for_type(I [TypeEnt] I (* B I I) [I] I VmSt)->(* I I VmSt) ~ (clamp
                        (_ (u8_list_to_bytes (list I 222 173 190 239)))))
                  (ab (@vm_alloc_bytes $6 bs $2)))
              (tup (.0 ab) (.1 nx) (.1 ab))))
-        (16 (let ((gt (@gen_tup_plain (- $0 1) $1 kids 0 $4 $5 $6 (list I)))
+        (16 (let ((gt (@gen_tup_plain (- $0 1) $1 kids 0 $4 rnd $6 (list I)))
                   (at (@vm_alloc_tup (.2 gt) (.0 gt))))
               (tup (.0 at) (.1 gt) (.1 at))))
-        (17 (let ((nx (@sm64_next $5))
+        (17 (let ((nx (@draw rnd))
                   (vt (@u64_mod_pos (.0 nx) (list_len kids)))
-                  (gp (@gen_value_for_type (- $0 1) $1 (get_or kids vt 0) (tup false 0 0) $4 (.1 nx) $6))
+                  (gp (@gen_value_for_type (- $0 1) $1 (get_or kids vt 0) (tup false 0 0) $4 (@grow (.1 nx) (@parts_of (.1 $1) $2)) $6))
                   (as (@vm_alloc_sum (.2 gp) vt (.0 gp) $2)))
               (tup (.0 as) (.1 gp) (.1 as))))
-        (18 (let ((nx (@sm64_next $5))
-                  (ln (@u64_mod_pos (.0 nx) 4))
+        (18 (let ((nx (@draw_len rnd (@parts_of (.1 $1) (get_or kids 0 0))))
+                  (ln (.0 nx))
                   (gl (@gen_list_plain (- $0 1) $1 (get_or kids 0 0) ln 0 $4 (.1 nx) $6 (list I)))
                   (al (@vm_alloc_list (.2 gl) (.0 gl) (get_or kids 0 0) $2)))
               (tup (.0 al) (.1 gl) (.1 al))))
-        (19 (let ((nx (@sm64_next $5))
-                  (ln (@u64_mod_pos (.0 nx) 4))
+        (19 (let ((nx (@draw_len rnd (sadd (@parts_of (.1 $1) (get_or kids 0 0)) (@parts_of (.1 $1) (get_or kids 1 0)))))
+                  (ln (.0 nx))
                   (gm (@gen_map_plain (- $0 1) $1 (get_or kids 0 0) (get_or kids 1 0) ln 0 $4 (.1 nx) $6 (list (* I I))))
                   (am (@vm_alloc_map (.2 gm) (.0 gm) (get_or kids 0 0) (get_or kids 1 0) $2)))
               (tup (.0 am) (.1 gm) (.1 am))))
-        (_ (tup 0 $5 $6)))))
+        (_ (tup 0 rnd $6)))))
 
-fn gen_tup_bt(I [TypeEnt] [BoundNode] [I] [I] I [I] I VmSt [I])->(* [I] I VmSt) ~ (clamp $0 0 8192):
+fn gen_tup_bt(I Shapes [BoundNode] [I] [I] I [I] Rnd VmSt [I])->(* [I] Rnd VmSt) ~ (clamp $0 0 8192):
   (if (| (<= $0 0) (>= $5 (list_len $3))) (tup $9 $7 $8)
     (let ((g (@gen_value_with_bt (- $0 1) $1 $2 (get_or $3 $5 0) (get_or $4 $5 0) $6 $7 $8)))
       (@gen_tup_bt (- $0 1) $1 $2 $3 $4 (+ $5 1) $6 (.1 g) (.2 g) (list_push $9 (.0 g)))))
 
-fn gen_list_bt(I [TypeEnt] [BoundNode] I I I I [I] I VmSt [I])->(* [I] I VmSt) ~ (clamp $0 0 8192):
+fn gen_list_bt(I Shapes [BoundNode] I I I I [I] Rnd VmSt [I])->(* [I] Rnd VmSt) ~ (clamp $0 0 8192):
   (if (| (<= $0 0) (>= $6 $5)) (tup $10 $8 $9)
     (let ((g (@gen_value_with_bt (- $0 1) $1 $2 $3 $4 $7 $8 $9)))
       (@gen_list_bt (- $0 1) $1 $2 $3 $4 $5 (+ $6 1) $7 (.1 g) (.2 g) (list_push $10 (.0 g)))))
 
-fn gen_value_with_bt(I [TypeEnt] [BoundNode] I I [I] I VmSt)->(* I I VmSt) ~ (clamp $0 0 8192):
+fn gen_value_with_bt(I Shapes [BoundNode] I I [I] Rnd VmSt)->(* I Rnd VmSt) ~ (clamp $0 0 8192):
   (if (<= $0 0) (tup 0 $6 $7)
-    (let ((ent (@type_ent_get $1 $3))
+    (let ((ent (@type_ent_get (.0 $1) $3))
           (tag (.0 ent))
           (kids (.1 ent))
           (bn (get_or $2 $4 (tup 0 false 0 0 (list I))))
@@ -5852,14 +5873,14 @@ fn gen_value_with_bt(I [TypeEnt] [BoundNode] I I [I] I VmSt)->(* I I VmSt) ~ (cl
                 (at (@vm_alloc_tup (.2 gt) (.0 gt))))
             (tup (.0 at) (.1 gt) (.1 at)))
           (if (& (== tag 18) (== bk 3))
-            (let ((nx (@sm64_next $6))
-                  (ln (@u64_mod_pos (.0 nx) 4))
+            (let ((nx (@draw_len $6 (@parts_of (.1 $1) (get_or kids 0 0))))
+                  (ln (.0 nx))
                   (gl (@gen_list_bt (- $0 1) $1 $2 (get_or kids 0 0) (get_or (.4 bn) 0 0) ln 0 $5 (.1 nx) $7 (list I)))
                   (al (@vm_alloc_list (.2 gl) (.0 gl) (get_or kids 0 0) $3)))
               (tup (.0 al) (.1 gl) (.1 al)))
             (@gen_value_for_type (- $0 1) $1 $3 (tup false 0 0) $5 $6 $7))))))
 
-fn gen_args_row([TypeEnt] [BoundNode] [I] [I] I [I] I VmSt [I])->(* [I] I VmSt) ? (>= $4 0) ~ (ssub (list_len $2) $4):
+fn gen_args_row(Shapes [BoundNode] [I] [I] I [I] Rnd VmSt [I])->(* [I] Rnd VmSt) ? (>= $4 0) ~ (ssub (list_len $2) $4):
   (if (>= $4 (list_len $2)) (tup $8 $6 $7)
     (let ((g (@gen_value_with_bt 2048 $0 $1 (get_or $2 $4 0) (get_or $3 $4 0) $5 $6 $7)))
       (@gen_args_row $0 $1 $2 $3 (+ $4 1) $5 (.1 g) (.2 g) (list_push $8 (.0 g)))))
@@ -5879,39 +5900,43 @@ fn no_diag()->Diag:(@mk_diag "" "")
 ; a certificate without a counterexample
 fn cert(I I S)->Cert:(tup $0 $1 $2 "[]" (@no_diag))
 
-; The function $2 fails on the arguments $3, which are in the machine $1, with at most $4 steps: once more, for the full description.
-fn refuted_cert(Search VmSt Bytes [I] I)->Cert:
+; The function $2 fails on the arguments $3, which are in the machine $1, with at most $4 steps and texts of $5 bytes: once more, for the full description.
+fn refuted_cert(Search VmSt Bytes [I] I I)->Cert:
   (let ((cex (@search_args_json $1 $3))
-        (d (.1 (@search_eval $0 $1 $2 $3 $4 true))))
+        (d (.1 (@search_eval $0 $1 $2 $3 $4 true $5))))
     (tup 2 0 (.0 d) cex (@diag_with_detail (@diag_with_detail d "counterexample" cex) "verification" "\"refuted\"")))
 
-; A resource limit leaves an input undecided, unless the function may diverge.
-fn undecided(NodeRec Diag)->B:(& (== (.0 $1) "E_RESOURCE") (== (band (.4 $0) 1) 0))
+; Bytes that one text or byte block may have while a sample runs. A function that returns `n` zero bytes needs few steps to double a block 60 times,
+; so a sample with a large `n` would take all the memory there is. Where all inputs are tried the usual limit applies, since that is a proof.
+fn MAX_SAMPLE_TEXT()->I:16777216
+
+; A limit leaves an input undecided, unless the function may diverge and it is the limit on steps or calls.
+fn undecided(NodeRec Diag)->B:(& (== (.0 $1) "E_RESOURCE") (| (== (band (.4 $0) 1) 0) (== (get_or (.6 $1) "resource" "") "\"text\"")))
 
 ; Outcome: (kind, inputs admitted by the precondition, cert) where 0=every input was tried, 1=a sample was tried, 2=refuted
 ; $2: the machine that holds the inputs, $3: the inputs, $4: the next one, $5: most steps for each, $6: admitted so far, $7: was one undecided?
 fn eval_exhaustive_grid(Search NodeRec VmSt [[I]] I I I B)->(* I I Cert) ? (>= $4 0) ~ (ssub (list_len $3) $4):
   (if (>= $4 (list_len $3)) (tup (if $7 1 0) $6 (@cert 1 $6 ""))
     (let ((args (get_or $3 $4 (list I)))
-          (res (@search_eval $0 $2 (.0 $1) args $5 false))
+          (res (@search_eval $0 $2 (.0 $1) args $5 false (@MAX_TEXT)))
           (k (.0 res)))
-      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $6 (@refuted_cert $0 $2 (.0 $1) args $5))
+      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $6 (@refuted_cert $0 $2 (.0 $1) args $5 (@MAX_TEXT)))
         (@eval_exhaustive_grid $0 $1 $2 $3 (+ $4 1) $5 (if (== k 1) (+ $6 1) $6) (| $7 (== k 2))))))
 
 ; What inputs are drawn from: (types, bound trees, parameter types, bound tree of each parameter, constants)
-type Pool = (* [TypeEnt] [BoundNode] [I] [I] [I])
+type Pool = (* Shapes [BoundNode] [I] [I] [I])
 
 ; Input $4 of $5: first the numbers $3 for a single parameter, then drawn with the random state $6. Each is made when its turn comes
 ; and starts from a machine that has run nothing, so only one is in memory. $7: most steps for each, $8: admitted so far
 fn eval_samples(Search NodeRec Pool [I] I I I I I)->(* I I Cert) ? (>= $4 0) ~ (ssub $5 $4):
   (if (>= $4 $5) (tup 1 $8 (@cert 1 $8 ""))
     (let ((g (if (< $4 (list_len $3))
-               (let ((v (@vm_alloc_i64 (.3 $0) (get_or $3 $4 0) (get_or (.2 $2) 0 0)))) (tup (list I (.0 v)) $6 (.1 v)))
-               (@gen_args_row (.0 $2) (.1 $2) (.2 $2) (.3 $2) 0 (.4 $2) $6 (.3 $0) (list I))))
-          (res (@search_eval $0 (.2 g) (.0 $1) (.0 g) $7 false))
+               (let ((v (@vm_alloc_i64 (.3 $0) (get_or $3 $4 0) (get_or (.2 $2) 0 0)))) (tup (list I (.0 v)) (tup $6 0) (.1 v)))
+               (@gen_args_row (.0 $2) (.1 $2) (.2 $2) (.3 $2) 0 (.4 $2) (tup $6 0) (.3 $0) (list I))))
+          (res (@search_eval $0 (.2 g) (.0 $1) (.0 g) $7 false (@MAX_SAMPLE_TEXT)))
           (k (.0 res)))
-      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $8 (@refuted_cert $0 (.2 g) (.0 $1) (.0 g) $7))
-        (@eval_samples $0 $1 $2 $3 (+ $4 1) $5 (.1 g) $7 (if (== k 1) (+ $8 1) $8)))))
+      (if (& (== k 2) (! (@undecided $1 (.1 res)))) (tup 2 $8 (@refuted_cert $0 (.2 g) (.0 $1) (.0 g) $7 (@MAX_SAMPLE_TEXT)))
+        (@eval_samples $0 $1 $2 $3 (+ $4 1) $5 (.0 (.1 g)) $7 (if (== k 1) (+ $8 1) $8)))))
 
 ; the types and the function's parameter types as the machine numbers them
 fn search_types(ModRec)->[TypeEnt]:(.1 (.3 (.7 $0)))
@@ -5921,7 +5946,7 @@ fn search_params(ModRec NodeRec)->[I]:(.2 (@get_map_node (.3 (.0 (.7 $0))) (.0 $
 fn run_adversarial_search(ModRec NodeRec [(* B I I)] I I B)->(* I I Cert):
   (let ((sr (.7 $0))
         (ps (@search_params $0 $1))
-        (fa (@check_finite_axes (@search_types $0) ps $2 0 1 (list [I]) (.3 sr))))
+        (fa (@check_finite_axes (@search_types $0) ps $2 0 1 (list [I]) (.3 sr) (@count_parts (@search_types $0)))))
     (if (.0 fa)
       (@eval_exhaustive_grid sr $1 (.3 fa) (@build_axes_grid (.2 fa) 0 (list [I] (list I))) 0 $4 0 false)
       (let ((bt_info (if $5
@@ -5936,7 +5961,7 @@ fn run_adversarial_search(ModRec NodeRec [(* B I I)] I I B)->(* I I Cert):
                   (@sweep_small 0 lo hi (@sweep_consts consts 0 lo hi (list I))))
                 (list I)))
             (n (list_len sweep)))
-        (@eval_samples sr $1 (tup (@search_types $0) (.1 bt_info) ps (.0 bt_info) consts) sweep 0 (if (> n $3) n $3) (@node_seed_u64 (.0 $1)) $4 0))))
+        (@eval_samples sr $1 (tup (tup (@search_types $0) (@count_parts (@search_types $0))) (.1 bt_info) ps (.0 bt_info) consts) sweep 0 (if (> n $3) n $3) (@node_seed_u64 (.0 $1)) $4 0))))
 
 ; 8B. Tier-2 Canonical SMT-LIB 2.6 (`QF_BV`) Query Lowering & Model Replay (`src/verify.rs:2371-2912`)
 fn bv64_hex_loop(I I S)->S ~ (clamp (- 16 $1) 0 16):
@@ -6398,9 +6423,9 @@ fn eval_smt_outcome(ModRec NodeRec S S I)->(* B Cert):
         (let ((sr (.7 $0))
               (pm (@parse_smt_model_loop $3 (.2 $1) 0 (.3 sr) (list I) (.2 (.1 sr)))))
           (if (== (.0 pm) false) (tup false (@cert 1 0 ""))
-            (let ((ev (@search_eval sr (.2 pm) (.0 $1) (.1 pm) $4 false)))
-              (if (== (.0 ev) 2)
-                (tup true (@refuted_cert sr (.2 pm) (.0 $1) (.1 pm) $4))
+            (let ((ev (@search_eval sr (.2 pm) (.0 $1) (.1 pm) $4 false (@MAX_SAMPLE_TEXT))))
+              (if (& (== (.0 ev) 2) (! (@undecided $1 (.1 ev))))
+                (tup true (@refuted_cert sr (.2 pm) (.0 $1) (.1 pm) $4 (@MAX_SAMPLE_TEXT)))
                 (tup false (@cert 1 0 ""))))))
         (tup false (@cert 1 0 "")))))
 
@@ -6453,7 +6478,7 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
 
 fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
   (let ((pbounds (@extract_pre_intervals $1))
-        (fa (@check_finite_axes (@search_types $0) (@search_params $0 $1) pbounds 0 1 (list [I]) (.3 (.7 $0))))
+        (fa (@check_finite_axes (@search_types $0) (@search_params $0 $1) pbounds 0 1 (list [I]) (.3 (.7 $0)) (@count_parts (@search_types $0))))
         (ded (@deductive_proof $0 $1 $5 (.0 fa)))
         (has_tbs (get_or $5 "tactic.tuple_bound_sampling" false)))
     (if (== (.0 ded) 2) (@pre_unsat_cert)
@@ -7144,7 +7169,7 @@ fn a_test_fails(HModule Bench [HNode] I)->B ? (>= $3 0) ~ (ssub (list_len $2) $3
     ((_) false)
     ((t)
       (let ((s (.7 (.1 $1))) (st (.3 s)))
-        (if (.0 (@vm_exec_one_test_doms $0 (tup false true false false (.3 $1) 1000 false) (tup (.1 st) (.2 st)) (.1 s) (.2 s) t))
+        (if (.0 (@vm_exec_one_test_doms $0 (tup false true false false (.3 $1) 1000 false (@MAX_TEXT)) (tup (.1 st) (.2 st)) (.1 s) (.2 s) t))
           (@a_test_fails $0 $1 $2 (+ $3 1))
           true))))
 
@@ -7216,7 +7241,7 @@ fn plant_faults_bf(Bytes I B I)->(+ S (* S S)):
         (s (.7 m)) (h (.0 s)) (st (.3 s))
         (ids (map_keys (.3 h)))
         (tests (@collect_ordered_tests h false (map_new Bytes B)))
-        (rx (@run_tests_exec_loop h (tup false false false false $3 1000 false) (tup (.1 st) (.2 st)) (.1 s) (.2 s) tests (list_len tests)))
+        (rx (@run_tests_exec_loop h (tup false false false false $3 1000 false (@MAX_TEXT)) (tup (.1 st) (.2 st)) (.1 s) (.2 s) tests (list_len tests)))
         (runs (fold (.4 rx) (tup 0 "") @first_runs)))
     (if (== (list_len tests) 0) (err "E_FAULTS_BASELINE: the module has no test that could notice a fault")
       (if (! (.0 rx)) (err (str_concat "E_FAULTS_BASELINE: tests fail before any fault is planted: " (.1 runs)))
