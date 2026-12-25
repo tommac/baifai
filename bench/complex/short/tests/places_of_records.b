@@ -1,7 +1,7 @@
 b places_of_records
 rec Match home away
 all(rounds)
-  for r fixtures in rounds
+  for r fixtures in enumerate(rounds)
     for i m in fixtures: emit (r i m.home m.away)
 both(ps)
   for a b in ps: emit a * 10 + b

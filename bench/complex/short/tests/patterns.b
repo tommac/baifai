@@ -1,6 +1,6 @@
 !b q
 check(entries)
-  for i (id ps) in entries
+  for i (id ps) in enumerate(entries)
     net = 0
     for a s n in ps
       if a == "": emit "{i}.{id}: bad"

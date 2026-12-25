@@ -38,11 +38,11 @@ solve_maze(maze)
 
 render_solution(maze)
   route = solve_maze(maze)
-  for r line in maze
+  for r line in enumerate(maze)
     say join(map(0..<len(line) c: "*" if (r c) in route else line[c]))
 
 dead_ends(maze)
-  for r line in maze
+  for r line in enumerate(maze)
     for c x in line
       if x == " " and len(adjacent_open(maze (r c))) == 1: emit (r c)
 

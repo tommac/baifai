@@ -21,7 +21,7 @@ schedule(teams)
     names = names[:1] + names[-1:] + names[1:-1]
 
 all_pairings(rounds)
-  for r fixtures in rounds
+  for r fixtures in enumerate(rounds)
     for i m in fixtures: emit (r i m)
 
 check_results(teams rounds results)

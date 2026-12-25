@@ -265,6 +265,7 @@ fn l_digits(S)->B:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> 
 fn l_alpha1(B I Bytes)->B:(if $0 (@l_letter (@l_byte $2 $1)) false)
 fn l_alpha(S)->B:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_alpha1 b))
 fn l_alnum1(B I Bytes)->B:(if $0 (let ((b (@l_byte $2 $1))) (| (@l_letter b) (@l_digit b))) false)
+fn l_is_ascii(S)->B:(let ((b (str_to_bytes $0))) (! (fold (range 0 (bytes_len b)) false @l_xfar b)))
 fn l_alnum(S)->B:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_alnum1 b))
 fn l_int1(I I Bytes)->I:(sadd (smul $0 10) (ssub (@l_byte $2 $1) 48))
 fn l_int(S I)->(+ S I):
@@ -331,9 +332,15 @@ fn l_xclose((* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I))->[(* I I I 
     (if (< g 0) e (@l_cat (@l_cat (@l_xi 5 (@l_xm g 2) 0) e) (@l_xi 5 (@l_xu (@l_xm g 2) 1) 0))))
 fn l_xopen((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):(tup (list_push (.0 $0) (tup (list_new [(* I I I [I])]) (list_new (* I I I [I])) (list_new (* I I I [I])) $1)) $2 (if (< $1 0) (.2 $0) (@l_xu (.2 $0) 1)) (.3 $0))
 fn l_xpop1([(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)])->[(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)]:(match (list_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
+; (?=x) -2, (?!x) -3, (?<=x) -4 and (?<!x) -5 look at the character ahead or behind, one character or class: step 11 with the place, and 1 for a class turned round + 2 for "not"
+fn l_xlook((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) [(* I I I [I])] I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
+  (if (> $2 -2) (@l_xatom $0 $1 $3)
+    (let ((e (@l_xg $1 0 (tup 0 0 0 (list_new I)))) (not (| (== $2 -3) (== $2 -5))))
+      (if (& (== (list_len $1) 1) (| (== (.0 e) 1) (== (.0 e) 2))) (@l_xedge $0 (list (* I I I [I]) (tup 11 (if (< $2 -3) -1 0) (@l_xu (@l_xd (.0 e) 1) (if not 2 0)) (.3 e))) $3)
+        (@l_xbad $0 "behind (?= (?! (?<= (?<! stands one character or class"))))
 fn l_xshut((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((n (list_len (.0 $0)))) (if (< n 2) (@l_xbad $0 "a closing bracket too many")
-    (@l_xatom (tup (fold (range 0 (@l_xd n 1)) (list_new (* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)) @l_xpop1 (.0 $0)) $1 (.2 $0) (.3 $0)) (@l_xclose (@l_xtop $0)) $1)))
+    (@l_xlook (tup (fold (range 0 (@l_xd n 1)) (list_new (* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)) @l_xpop1 (.0 $0)) $1 (.2 $0) (.3 $0)) (@l_xclose (@l_xtop $0)) (.3 (@l_xtop $0)) $1)))
 fn l_xor((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):(let ((t (@l_xtop $0))) (@l_xput $0 (tup (list_push (.0 t) (@l_cat (.1 t) (.2 t))) (list_new (* I I I [I])) (list_new (* I I I [I])) (.3 t)) $1))
 fn l_xtimes((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) Bytes I I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((t (@l_xtop $0)) (e (.2 t)) (c (@l_byte $1 $4)) (big (@l_xm (list_len e) (if (> $2 $3) $2 $3))))
@@ -345,7 +352,8 @@ fn l_xname(Bytes I I)->I ~ $2:(if (| (<= $2 0) (== (@l_byte $0 $1) 62)) (@l_xu $
 fn l_xbracket((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((q (@l_byte $2 (@l_xu $1 1))) (k (@l_byte $2 (@l_xu $1 2))) (g (@l_xu (.2 $0) 1)))
     (if (!= q 63) (@l_xopen $0 g (@l_xu $1 1)) (if (== k 58) (@l_xopen $0 -1 (@l_xu $1 3))
-      (if (& (== k 80) (== (@l_byte $2 (@l_xu $1 3)) 60)) (@l_xopen $0 g (@l_xname $2 (@l_xu $1 4) (bytes_len $2))) (@l_xbad $0 "brackets with (? are only (?: and (?P<name>")))))
+      (if (& (== k 80) (== (@l_byte $2 (@l_xu $1 3)) 60)) (@l_xopen $0 g (@l_xname $2 (@l_xu $1 4) (bytes_len $2)))
+        (let ((back (== k 60)) (m (if back (@l_byte $2 (@l_xu $1 3)) k))) (if (| (== m 61) (== m 33)) (@l_xopen $0 (@l_xd (if back -4 -2) (if (== m 33) 1 0)) (@l_xu $1 (if back 4 3))) (@l_xbad $0 "brackets with (? are only (?: (?P<name> (?= (?! (?<= and (?<!")))))))
 ; \1 right behind a group of one character, or behind another \1 there: the character at this place is the one before it, whatever way led here. Elsewhere a
 ; thread would have to remember what its group held, so it is refused.
 fn l_xagain((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
@@ -396,9 +404,11 @@ fn l_x1(S I I)->(+ S (* [(* I I I [I])] I)):
 ; Matching: threads (step, noted places) in the order in which Python would try them; each step holds one thread at a time
 fn l_xin([I] I I)->B ~ $2:(if (<= $2 0) false (let ((k (@l_xm (- $2 1) 2))) (if (& (>= $1 (@l_xg $0 k 0)) (<= $1 (@l_xg $0 (@l_xu k 1) -1))) true (@l_xin $0 $1 (- $2 1)))))
 fn l_xword([I] I)->B:(@l_xin (@l_xkind 119) (@l_xg $0 $1 -1) 4)
+fn l_xahead((* I I I [I]) [I] I I)->B:
+  (let ((in (@l_xin (.3 $0) (@l_xg $1 $2 -1) (sdiv_or (list_len (.3 $0)) 2 0))) (hit (& (& (>= $2 0) (< $2 $3)) (!= in (== (band (.2 $0) 1) 1))))) (!= hit (>= (.2 $0) 2)))
 fn l_xholds((* I I I [I]) [I] I)->B:
   (let ((n (list_len $1)) (edge (!= (@l_xword $1 (@l_xd $2 1)) (@l_xword $1 $2))))
-    (case (.0 $0) (6 (== $2 0)) (7 (| (== $2 n) (& (& (== (.1 $0) 0) (== $2 (@l_xd n 1))) (== (@l_xg $1 $2 0) 10)))) (8 edge) (10 (& (& (> $2 0) (< $2 n)) (== (@l_xg $1 $2 -1) (@l_xg $1 (@l_xd $2 1) -2)))) (_ (! edge))))
+    (case (.0 $0) (6 (== $2 0)) (7 (| (== $2 n) (& (& (== (.1 $0) 0) (== $2 (@l_xd n 1))) (== (@l_xg $1 $2 0) 10)))) (8 edge) (10 (& (& (> $2 0) (< $2 n)) (== (@l_xg $1 $2 -1) (@l_xg $1 (@l_xd $2 1) -2)))) (11 (@l_xahead $0 $1 (@l_xu $2 (.1 $0)) n)) (_ (! edge))))
 fn l_xstack([(* I [I])] I (* I [I]))->[(* I [I])]:(if (>= $1 (list_len $0)) (list_push $0 $2) (match (list_set $0 $1 $2) ((_) $0) ((v) v)))
 fn l_xnote([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
 ; follows the steps that take no character: steps, stack, its height, steps seen at this place, threads, text, place, fuel. l_xgo does one of them.
@@ -490,6 +500,8 @@ fn l_translate(S (* S S S))->S:(fold (@l_chars $0) "" @l_translate1 $1 (@l_chars
 fn l_code(S)->I:(match (@l_ord $0 0) ((_) -1) ((c) c))
 fn l_translate_i1(S S {I I})->S:(match (map_get $2 (@l_code $1)) ((_) (str_concat $0 $1)) ((c) (match (@l_chr c 0) ((_) $0) ((t) (str_concat $0 t)))))
 fn l_translate_i(S {I I})->S:(fold (@l_chars $0) "" @l_translate_i1 $1)
+fn l_translate_m1(S S {S S})->S:(str_concat $0 (get_or $2 $1 $1))
+fn l_translate_m(S {S S})->S:(fold (@l_chars $0) "" @l_translate_m1 $1)
 fn l_translate_s1(S S {I S})->S:(match (map_get $2 (@l_code $1)) ((_) (str_concat $0 $1)) ((t) (str_concat $0 t)))
 fn l_translate_s(S {I S})->S:(fold (@l_chars $0) "" @l_translate_s1 $1)
 fn l_strip1((* I I) I [S] S)->(* I I):(if (>= (@l_find $3 (get_or $2 $1 "")) 0) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))
@@ -726,6 +738,7 @@ fn o_group([(* '0 '1)])->(* {'0 (* I ['1])} I):(fold $0 (tup (map_new '0 (* I ['
 fn o_plain1({'0 '1} '0 (* {'0 (* I '1)} I))->{'0 '1}:(match (map_get (.0 $2) $1) ((_) $0) ((e) (map_put $0 $1 (.1 e))))
 fn o_plain((* {'0 (* I '1)} I))->{'0 '1}:(fold (map_keys (.0 $0)) (map_new '0 '1) @o_plain1 $0)
 fn o_translate_i(S (* {I (* I I)} I))->S:(@l_translate_i $0 (@o_plain $1))
+fn o_translate_m(S (* {S (* I S)} I))->S:(@l_translate_m $0 (@o_plain $1))
 fn o_translate_s(S (* {I (* I S)} I))->S:(@l_translate_s $0 (@o_plain $1))
 ; ---- counts: maps from things to numbers ----
 fn l_most1((* '0 I))->(* I (* '0 I)):(tup (ssub 0 (.1 $0)) $0)
