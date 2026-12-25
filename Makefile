@@ -283,7 +283,8 @@ $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,,$<)
 short-check: $(SHORT)/short $(SHORT)/short_lib.bf
 	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
-# Compile one program in the short form and print what its `show` lines ask for: make short-run FILE=shop.b
+# Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
+# make short-run FILE=shop.b
 short-run: $(SHORT)/short $(SHORT)/short_lib.bf
 	@BAIFAI=$(BAIFAI) SHORT=$(SHORT)/short SHORT_LIB=toolchain/short_lib.bfc NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf python3 -B bench/complex/short/b.py "$(FILE)"
 
