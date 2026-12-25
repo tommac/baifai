@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 use baifai::binary::{decode_module, encode_module};
+use baifai::crypto::hex_encode;
+use baifai::diagnostic::Diagnostic;
 use baifai::faults::plant_faults;
 use baifai::hash::compute_scc_node_ids;
-use baifai::ir::{Effect, Module, Type, VerificationCert};
+use baifai::ir::{Effect, Module, NodeId, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
@@ -244,6 +246,11 @@ fn strict_gate_keeps_every_known_verdict() {
                 let code = proof.diagnostics[0].code.as_str();
                 let expected = case["expect"].as_array().unwrap();
                 assert!(expected.iter().any(|e| e == code), "{name}: {code}");
+                // The samples that follow every proof can hide a false one. It is still false.
+                for d in &proof.diagnostics {
+                    let overruled = d.details.get("overruled_proof");
+                    assert_eq!(overruled, None, "{name}: a false proof");
+                }
             }
         }
     }
@@ -674,6 +681,163 @@ fn a_reply_calls_a_proof_claimed_unless_this_run_checked_it() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The commands written in BAIFAI repeated a stored proof too. Their `serve` also skipped the contract
+/// checks of a function when a request asked for it and the file called the function proven.
+#[test]
+fn the_commands_in_baifai_do_not_take_a_stored_proof_for_a_check() {
+    let mut module = checked(
+        "!bf2 m\nfn f(B)->I ! (> $ret 0):(if $0 0 1)\nfn g(B)->I:(if $0 2 3)\nfn h(B)->I:(if $0 4 5)\ntest t:(assert (== (@f true) 0))\n",
+    );
+    let id = |name: &str| module.aliases[name];
+    let solver = || "native-dbm-zone".to_owned();
+    let certs = [
+        (
+            id("f"),
+            VerificationCert::Proven {
+                tier: 1,
+                solver: solver(),
+            },
+        ),
+        (
+            id("g"),
+            VerificationCert::BoundedPass {
+                cases_tested: 7,
+                unroll_depth: 2,
+                solver: solver(),
+            },
+        ),
+        (
+            id("h"),
+            VerificationCert::Refuted {
+                failure_code: "E_ASSERT".to_owned(),
+                counterexample: vec![true.into(), serde_json::json!({"status": "proven"})],
+                diagnostic: Box::new(Diagnostic::error("E_ASSERT", "a \"quoted\" text")),
+            },
+        ),
+    ];
+    module.certs.extend(certs);
+    let file = encode_module(&module).unwrap();
+    let stored = decode_module(&file).unwrap();
+    let hex = hex_encode(&file);
+
+    let vm_host = {
+        let (file, stored) = (file.clone(), stored.clone());
+        move || {
+            let host = guest_command("vm_host.bfc", include_str!("../toolchain/vm_host.bfc"));
+            let graph = reply(
+                &host,
+                "graph_bf_json",
+                vec![RuntimeValue::bytes(file.clone())],
+            );
+            same_claims(&stored, &graph["nodes"], "certificate");
+            for (name, id) in &stored.aliases {
+                let args = vec![
+                    RuntimeValue::bytes(file.clone()),
+                    RuntimeValue::str(name.clone()),
+                ];
+                let query = reply(&host, "query_bf_json", args);
+                assert_eq!(query["certificate"], claim(&stored, id), "query {name}");
+            }
+            let mut state = call(&host, "serve_init", vec![RuntimeValue::bytes(vec![])]);
+            let mut ask = |method: &str, params: serde_json::Value| {
+                let line = serde_json::json!({"id": 1, "method": method, "params": params});
+                let args = vec![
+                    state.clone(),
+                    RuntimeValue::bytes(line.to_string().into_bytes()),
+                ];
+                let RuntimeValue::Tuple(answer) = call(&host, "serve_handle_rpc", args) else {
+                    panic!("{method}");
+                };
+                state = answer[0].clone();
+                text(&answer[1])
+            };
+            assert!(ask("load_hex", serde_json::json!({"hex": hex})).contains("program_id"));
+            for (method, target) in [("run", ""), ("trace", "t"), ("eval", "f")] {
+                let params = serde_json::json!({"target": target, "args": [true], "trust_verified_contracts": true});
+                let answer = ask(method, params);
+                assert!(answer.contains("E_POSTCONDITION"), "{method}: {answer}");
+            }
+        }
+    };
+    let cli_core = move || {
+        let host = guest_command("cli_core.bfc", include_str!("../toolchain/cli_core.bfc"));
+        let file = || RuntimeValue::bytes(file.clone());
+        let compact = || RuntimeValue::Bool(false);
+        let graph = reply(&host, "graph_json", vec![file(), compact()]);
+        same_claims(&stored, &graph["nodes"], "certificate");
+        let inspect = reply(&host, "inspect_wire_json", vec![file(), compact()]);
+        same_claims(&stored, &inspect["declarations"], "cert");
+        for (name, id) in &stored.aliases {
+            let args = vec![file(), RuntimeValue::str(name.clone()), compact()];
+            let query = reply(&host, "query_json", args);
+            assert_eq!(query["certificate"], claim(&stored, id), "query {name}");
+            assert_eq!(query["node"]["cert"], claim(&stored, id), "query {name}");
+        }
+        let schema = text(&call(&host, "schema_full_json", vec![compact()]));
+        assert_eq!(schema, include_str!("../docs/language.json").trim_end());
+    };
+    let threads = [
+        Box::new(vm_host) as Box<dyn FnOnce() + Send>,
+        Box::new(cli_core),
+    ]
+    .map(|check| {
+        let thread = std::thread::Builder::new().stack_size(1 << 30);
+        thread.spawn(check).unwrap()
+    });
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+fn guest_command(name: &str, source: &str) -> Module {
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), name);
+    assert!(result.success(), "{name}: {:?}", result.diagnostics);
+    result.module.unwrap()
+}
+
+fn call(module: &Module, function: &str, args: Vec<RuntimeValue>) -> RuntimeValue {
+    let node = module.resolve_node(function).unwrap();
+    let limits = VmConfig {
+        max_steps: 100_000_000,
+        max_depth: 20_000,
+        ..VmConfig::pure_default()
+    };
+    let reply = Vm::new(module, limits, None).eval_function(node, args);
+    reply.unwrap_or_else(|d| panic!("{function}: {}", d.render()))
+}
+
+fn text(value: &RuntimeValue) -> String {
+    let RuntimeValue::Str(text) = value else {
+        panic!("{value:?}");
+    };
+    text.to_string()
+}
+
+/// The JSON of a command that succeeded.
+fn reply(module: &Module, function: &str, args: Vec<RuntimeValue>) -> serde_json::Value {
+    let RuntimeValue::Sum { tag, payload, .. } = call(module, function, args) else {
+        panic!("{function}");
+    };
+    assert_eq!(tag, 1, "{function}: {payload:?}");
+    serde_json::from_str(&text(&payload)).unwrap()
+}
+
+/// What this command answers for a certificate that it read from a file.
+fn claim(stored: &Module, id: &NodeId) -> serde_json::Value {
+    let claim = stored.certificate_reply(id).unwrap_or_default();
+    assert!(claim.is_null() || claim["status"] == "claimed");
+    claim
+}
+
+fn same_claims(stored: &Module, nodes: &serde_json::Value, field: &str) {
+    let nodes = nodes.as_array().unwrap();
+    assert_eq!(nodes.len(), stored.nodes.len());
+    for id in stored.nodes.keys() {
+        let node = nodes.iter().find(|n| n["node_id"] == id.to_hex()).unwrap();
+        assert_eq!(node[field], claim(stored, id), "{node}");
+    }
+}
+
 /// The gate accepts a function that acts only if it requires the operator's permission function.
 #[test]
 fn an_effect_needs_the_permission_function_that_the_operator_names() {
@@ -749,64 +913,115 @@ test cap:{test}\n"
     assert!(baseline("!bf2 m\nfn f(I)->I:$0\n").is_empty());
 }
 
-/// `toolchain/compact.bfc` repeats the host's lowering in BAIFAI.
+/// Lowers a source: the program's id, or the message of the refusal.
+type Lower<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+/// `toolchain/compact.bfc` repeats the host's lowering in BAIFAI. `run` gets a function that uses it.
+fn with_the_frontend_in_baifai(run: fn(Lower)) {
+    // It loops by recursion, which needs more stack than a test thread has.
+    let work = move || {
+        let source = include_str!("../toolchain/compact.bfc");
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "compact.bfc");
+        assert!(result.success(), "{:?}", result.diagnostics);
+        let frontend = result.module.unwrap();
+        let lower = frontend.resolve_node("lower_bfc").unwrap();
+        let limits = VmConfig {
+            max_steps: 500_000_000,
+            max_depth: 20_000,
+            ..VmConfig::pure_default()
+        };
+        run(&|source| {
+            let reply = Vm::new(&frontend, limits.clone(), None)
+                .eval_function(lower, vec![RuntimeValue::str(source.to_owned())])
+                .unwrap_or_else(|d| panic!("{}", d.render()));
+            let RuntimeValue::Sum { tag, payload, .. } = reply else {
+                panic!("{source}: {reply:?}");
+            };
+            let RuntimeValue::Str(text) = &*payload else {
+                panic!("{payload:?}");
+            };
+            match tag {
+                1 => Ok(baifai::wire::decode_wire_json(text.as_bytes())
+                    .unwrap()
+                    .program_id()),
+                _ => Err(text.to_string()),
+            }
+        });
+    };
+    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    thread.spawn(work).unwrap().join().unwrap();
+}
+
 #[test]
 fn both_frontends_give_a_fold_the_precondition_of_its_step() {
-    // It loops by recursion, which needs more stack than a test thread has.
-    std::thread::Builder::new()
-        .stack_size(512 << 20)
-        .spawn(|| {
-            let frontend = toolchain(include_str!("../toolchain/compact.bfc"));
-            let lower = frontend.resolve_node("lower_bfc").unwrap();
-            let limits = VmConfig {
-                max_steps: 500_000_000,
-                max_depth: 20_000,
-                ..VmConfig::pure_default()
-            };
-            for (inherits, step, call) in [
-                (
-                    true,
-                    "fn s(I I)->I ? (& (>= $0 0) (<= $0 9)):$0",
-                    "(fold $0 0 @s)",
-                ),
-                (
-                    true,
-                    "fn s(I I I)->I ? (if (> $2 0) (< $0 $2) (== $0 0)):$0",
-                    "(fold $0 0 @s 5)",
-                ),
-                (
-                    true,
-                    "fn ok(I)->B:(> $0 0)\nfn s(I I)->I ? (@ok $0):$0",
-                    "(fold $0 1 @s)",
-                ),
-                (false, "fn s(I I)->I ? (> $1 0):$0", "(fold $0 0 @s)"),
-                (false, "fn s(I I)->I:$0", "(fold $0 0 @s)"),
-            ] {
-                let source = format!("!bf2 m\n{step}\nfn f([I])->I:{call}\n");
+    with_the_frontend_in_baifai(|lower| {
+        for (inherits, step, call) in [
+            (
+                true,
+                "fn s(I I)->I ? (& (>= $0 0) (<= $0 9)):$0",
+                "(fold $0 0 @s)",
+            ),
+            (
+                true,
+                "fn s(I I I)->I ? (if (> $2 0) (< $0 $2) (== $0 0)):$0",
+                "(fold $0 0 @s 5)",
+            ),
+            (
+                true,
+                "fn ok(I)->B:(> $0 0)\nfn s(I I)->I ? (@ok $0):$0",
+                "(fold $0 1 @s)",
+            ),
+            (false, "fn s(I I)->I ? (> $1 0):$0", "(fold $0 0 @s)"),
+            (false, "fn s(I I)->I:$0", "(fold $0 0 @s)"),
+        ] {
+            for sequence in ["[I]", "Bytes"] {
+                let source = format!("!bf2 m\n{step}\nfn f({sequence})->I:{call}\n");
                 let host = checked(&source);
                 let is_fold = |name: &&String| name.starts_with("__comb.fold.");
                 let fold = host.aliases.keys().find(is_fold).unwrap();
                 let node = host.resolve_node(fold).unwrap();
                 assert_eq!(node.pre.is_some(), inherits, "{source}");
-                let reply = Vm::new(&frontend, limits.clone(), None)
-                    .eval_function(lower, vec![RuntimeValue::str(source.clone())])
-                    .unwrap_or_else(|d| panic!("{}", d.render()));
-                let RuntimeValue::Sum {
-                    tag: 1, payload, ..
-                } = reply
-                else {
-                    panic!("{source}: {reply:?}");
-                };
-                let RuntimeValue::Str(wire) = &*payload else {
-                    panic!("{payload:?}");
-                };
-                let guest = baifai::wire::decode_wire_json(wire.as_bytes()).unwrap();
-                assert_eq!(guest.program_id(), host.program_id(), "{source}");
+                assert_eq!(lower(&source), Ok(host.program_id()), "{source}");
             }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+        }
+    });
+}
+
+#[test]
+fn both_frontends_read_bytes_as_integers() {
+    with_the_frontend_in_baifai(|lower| {
+        let steps = "fn m(I)->I:$0\nfn p(I I)->B:(> $0 $1)\nfn s(I I)->I:(sadd $0 $1)\n\
+                     fn t(S I)->S:(str_concat $0 (i64_to_str $1))\n";
+        for f in [
+            "fn f(Bytes)->[I]:(map $0 @m)",
+            "fn f(Bytes)->[I]:(filter $0 @p 9)",
+            "fn f(Bytes)->[I]:(scan $0 0 @s)",
+            "fn f(Bytes)->[S]:(scan $0 \"\" @t)",
+            "fn f(S)->I:(|> $0 (str_to_bytes) (fold 0 @s))",
+            // The same steps over a list and over bytes are two loops.
+            "fn f(Bytes [I])->I:(sadd (fold $0 0 @s) (fold $1 0 @s))",
+            "fn f(Bytes [I])->[I]:(map (if (== (map $0 @m) $1) $0 b\"01\") @m)",
+        ] {
+            let source = format!("!bf2 m\n{steps}{f}\n");
+            assert_eq!(lower(&source), Ok(checked(&source).program_id()), "{f}");
+        }
+        for (f, form, given) in [
+            ("fn f(S)->I:(fold $0 0 @s)", "fold", "S"),
+            ("fn f(I)->[I]:(map $0 @m)", "map", "I"),
+            ("fn f({I I})->[I]:(filter $0 @p 9)", "filter", "{I I}"),
+            ("fn f(O<Bytes>)->[I]:(scan $0 0 @s)", "scan", "O<Bytes>"),
+        ] {
+            let source = format!("!bf2 m\n{steps}{f}\n");
+            let result = Compiler::without_cache().compile_wire(source.as_bytes(), "m.bfc");
+            let host = &result.diagnostics[0].message;
+            let says = format!(
+                "'{form}' first argument must be a List or Bytes, for text (str_to_bytes s)"
+            );
+            assert!(host.ends_with(&says), "{given}: {host}");
+            let guest = lower(&source).unwrap_err();
+            assert!(guest.contains(host), "{given}: {guest} instead of {host}");
+        }
+    });
 }
 
 /// A loop of a toolchain module, its arguments for a start index, and what it returns from 0.

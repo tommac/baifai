@@ -126,6 +126,7 @@ fn bytes_to_hex(Bytes)->S:
 fn json_esc_loop(Bytes I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (str_concat $3 "\"")
     (let ((b (match (byte_at $0 $1) ((_) 0) ((v) v)))
+          (end (clamp (sadd $1 (if (< b 192) 1 (if (< b 224) 2 (if (< b 240) 3 4)))) 0 $2)) ; past this character
           (chunk
             (case b
               (34 "\\\"")
@@ -137,10 +138,10 @@ fn json_esc_loop(Bytes I I S)->S ? (>= $1 0) ~ (ssub $2 $1):
               (13 "\\r")
               (_ (if (< b 32)
                    (@cat3 "\\u00" (@hex_nib (ushr b 4)) (@hex_nib b))
-                   (match (bytes_slice $0 $1 (+ $1 1))
+                   (match (bytes_slice $0 $1 end)
                      ((_) "")
                      ((sl) (match (bytes_to_str sl) ((_) "") ((s) s)))))))))
-      (@json_esc_loop $0 (+ $1 1) $2 (str_concat $3 chunk))))
+      (@json_esc_loop $0 end $2 (str_concat $3 chunk))))
 
 fn json_str(S)->S:
   (let ((bs (str_to_bytes $0)))
@@ -3568,20 +3569,21 @@ fn check_combinator_pattern_a(ModRec NodeRec [Blk])->B:
                 (& (== (.0 dtm) 0)
                    (== (.1 dtm) (tup 5 0)))))))))))))))))))))))))))))))))))))))))
 
-fn find_list_len_p0([Inst] I)->(* B I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; `$2` is the instruction for the length of the sequence: `list_len`, or `bytes_len` for bytes.
+fn find_len_p0([Inst] I I)->(* B I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup false 0)
     (let ((ins (get_or $0 $1 (@default_inst))))
-      (if (& (== (.1 ins) 82) (== (.6 ins) (list Opd (tup 3 0))))
+      (if (& (== (.1 ins) $2) (== (.6 ins) (list Opd (tup 3 0))))
         (tup true (.0 ins))
-        (@find_list_len_p0 $0 (+ $1 1)))))
+        (@find_len_p0 $0 (+ $1 1) $2))))
 
-fn b0_insts_total([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+fn b0_insts_total([Inst] I I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ins (get_or $0 $1 (@default_inst)))
           (op (.1 ins)))
-      (if (| (& (== op 82) (== (.6 ins) (list Opd (tup 3 0))))
+      (if (| (& (== op $2) (== (.6 ins) (list Opd (tup 3 0))))
              (| (== op 80) (== op 3)))
-        (@b0_insts_total $0 (+ $1 1))
+        (@b0_insts_total $0 (+ $1 1) $2)
         false)))
 
 fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -3603,16 +3605,20 @@ fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ? (>= $2 0) ~ (ssub (l
             (@b4_insts_check $0 $1 (+ $2 1) (tup true (.0 ins)))
             (tup false $3))))))
 
-; The step block of a generated `map`, `fold` or `filter` over `$0: List(T)`, if the function is one. Its six blocks are entry,
-; loop, get, none, some and done. Contracts and the step itself are left to the caller.
-fn list_loop_step([TypeEnt] NodeRec)->(* B Blk):
+; The step block of a generated `map`, `fold` or `filter` over `$0: List(T)` or `$0: Bytes`, if the function is one. Its six blocks
+; are entry, loop, get, none, some and done. Contracts and the step itself are left to the caller. Bytes have `bytes_len` and
+; `byte_at` where a list has `list_len` and `list_get`: a length from 0 to 2^63 - 1, and an element at every index below it.
+fn sequence_loop_step([TypeEnt] NodeRec)->(* B Blk):
   (let ((ps (.2 $1))
         (blks (.1 (.9 $1)))
         (no (tup false (@default_blk))))
     (if (| (== (list_len ps) 0) (| (== (.0 (.9 $1)) false) (!= (list_len blks) 6))) no
-      (let ((p0_ent (@type_ent_get $0 (get_or ps 0 -1))))
-        (if (!= (.0 p0_ent) 18) no
-          (let ((elem_tid (get_or (.1 p0_ent) 0 -1))
+      (let ((p0_ent (@type_ent_get $0 (get_or ps 0 -1)))
+            (over_bytes (== (.0 p0_ent) 3)))
+        (if (& (!= (.0 p0_ent) 18) (! over_bytes)) no
+          (let ((elem_tid (if over_bytes 2 (get_or (.1 p0_ent) 0 -1)))
+                (len_op (if over_bytes 65 82))
+                (get_op (if over_bytes 70 84))
                 (acc_tid (.3 $1))
                 (b0 (get_or blks 0 (@default_blk)))
                 (b1 (get_or blks 1 (@default_blk)))
@@ -3620,12 +3626,12 @@ fn list_loop_step([TypeEnt] NodeRec)->(* B Blk):
                 (b3 (get_or blks 3 (@default_blk)))
                 (b4 (get_or blks 4 (@default_blk)))
                 (b5 (get_or blks 5 (@default_blk)))
-                (fl (@find_list_len_p0 (.4 b0) 0)))
+                (fl (@find_len_p0 (.4 b0) 0 len_op)))
             (if (== (.0 fl) false) no
               (let ((len_reg (.1 fl))
                     (t0 (.5 b0))
                     (e0 (get_or (.2 t0) 0 (tup -1 (list Opd))))
-                    (b0_ok (& (@b0_insts_total (.4 b0) 0)
+                    (b0_ok (& (@b0_insts_total (.4 b0) 0 len_op)
                               (& (== (.0 t0) 1)
                                  (& (== (.0 e0) 1)
                                     (& (== (list_len (.1 e0)) 2)
@@ -3650,7 +3656,7 @@ fn list_loop_step([TypeEnt] NodeRec)->(* B Blk):
                     (b2_ok (& (== (.0 b2) (list I 2 acc_tid))
                            (& (== (.1 b2) false)
                            (& (== (list_len (.4 b2)) 1)
-                           (& (== (.1 i20) 84)
+                           (& (== (.1 i20) get_op)
                            (& (== (.6 i20) (list Opd (tup 3 0) (tup 5 0)))
                            (& (== (.0 t2) 3)
                            (& (== (.1 t2) (tup 6 (.0 i20)))
@@ -3669,7 +3675,7 @@ fn list_loop_step([TypeEnt] NodeRec)->(* B Blk):
                   (tup (& (== (.0 b4) (list I elem_tid 2 acc_tid)) (== (.1 b4) false)) b4)))))))))
 
 fn check_combinator_pattern_b(ModRec NodeRec)->B:
-  (let ((ls (@list_loop_step (.1 $0) $1))
+  (let ((ls (@sequence_loop_step (.1 $0) $1))
         (b4 (.1 ls)))
     (if (== (.0 ls) false) false
       (let ((c4 (@b4_insts_check $0 (.4 b4) 0 (tup false 0))))
@@ -3687,7 +3693,7 @@ fn params_from(I I [Opd])->[Opd] ? (>= $0 0) ~ (ssub $1 $0):
 
 ; The step function of a generated `fold`: `acc = step(acc, element, ...rest)` for each element.
 fn fold_step([TypeEnt] NodeRec)->(* B Bytes):
-  (let ((ls (@list_loop_step $0 $1))
+  (let ((ls (@sequence_loop_step $0 $1))
         (b4 (.1 ls))
         (call (get_or (.4 b4) 0 (@default_inst)))
         (next (get_or (.4 b4) 1 (@default_inst)))
@@ -4679,11 +4685,19 @@ fn adt_use_contract([(* I I)] I I I Opd AdtBuilder)->(* B AdtBuilder) ? (>= $1 0
                     (_ (let ((same (@adt_emit_in $5 leaf 32 (list Opd $4 v)))) (@adt_assume (.1 same) leaf (.0 same)))))))
             (@adt_use_contract $0 (+ $1 1) $2 $3 $4 (@adt_jump (.1 end) (.0 end) $2)))))))
 
-; Arguments of step function $1: accumulator $2 or any, any element, and the unchanging rest of the arguments $3 of the fold.
-fn adt_any_step_args(AdtBuilder NodeRec (* B I) [I])->(* [I] AdtBuilder):
+; The number $1 is at least 0 and below 256.
+fn adt_is_byte(AdtBuilder Opd)->AdtBuilder:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (list_push (.7 $0) (tup $1 256)) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0))
+
+; Arguments of step function $1 of the fold $4: accumulator $2 or any, any element, which is a byte if the fold goes over bytes, and
+; the unchanging rest of the arguments $3 of the fold.
+fn adt_any_step_args(AdtBuilder NodeRec (* B I) [I] NodeRec)->(* [I] AdtBuilder):
   (let ((acc (if (.0 $2) (tup (.1 $2) $0) (@adt_fresh $0 (get_or (.2 $1) 0 0))))
-        (el (@adt_fresh (.1 acc) (get_or (.2 $1) 1 0))))
-    (tup (@append_i_list (list I (.0 acc) (.0 el)) $3 2) (.1 el)))
+        (el (@adt_fresh (.1 acc) (get_or (.2 $1) 1 0)))
+        (value (@adt_get_node (.1 el) (.0 el)))
+        (over_bytes (== (.0 (@type_ent_get (.0 $0) (get_or (.2 $4) 0 0))) 3)))
+    (tup (@append_i_list (list I (.0 acc) (.0 el)) $3 2)
+         (if (& over_bytes (== (.0 value) 0)) (@adt_is_byte (.1 el) (.1 value)) (.1 el))))
 
 ; Mutually-recursive multi-block ADT CFG lowerer (`adt_lower_region_from` in `src/verify.rs:4032-4966`)
 fn adt_cont_callee_exits(I ModRec AdtBuilder [Blk] I I [(* I I)] I I [I] (* B I) [I] {I I} I [(* I I)])->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
@@ -4854,10 +4868,8 @@ fn adt_lower_inst_step(AdtBuilder Inst [I] (* B I) [I] {I I} I)->(* B I AdtBuild
                     (if (& (== (.0 bnd) 3) (!= (.1 bnd) (tup 0 0)))
                       (let ((ur (@adt_alloc_unconstrained_ret (.2 rx) 2))
                             (ab (.1 ur))
-                            (byte (.1 (@adt_get_node ab (.0 ur))))
-                            (ab1 (tup (.0 ab) (.1 ab) (.2 ab) (.3 ab) (.4 ab) (.5 ab) (.6 ab) (list_push (.7 ab) (tup byte 256))
-                                      (.8 ab) (.9 ab) (.10 ab) (.11 ab) (.12 ab))))
-                        (@adt_element_at ab1 $6 (.1 rx) (.1 bnd) (.0 ur)))
+                            (byte (.1 (@adt_get_node ab (.0 ur)))))
+                        (@adt_element_at (@adt_is_byte ab byte) $6 (.1 rx) (.1 bnd) (.0 ur)))
                       (let ((it (@adt_intern_type (.2 rx) 17 (list I 0 2)))
                             (ur (@adt_alloc_unconstrained_ret (.1 it) (.0 it))))
                         (tup true (.0 ur) (.1 ur))))))))))
@@ -5061,11 +5073,11 @@ fn adt_call_by_contract(I ModRec AdtBuilder NodeRec [I] I (* B Opd) I)->(* B I I
           (match (map_get (.3 $1) (.1 fs))
             ((_) (tup true (.1 sp) ret (.2 sp)))
             ((step)
-              (let ((fr (@adt_fold_result (- $0 1) $1 (.2 sp) step $4 ret (.1 sp) $7)))
+              (let ((fr (@adt_fold_result (- $0 1) $1 (.2 sp) step $4 ret (.1 sp) $7 $3)))
                 (tup (.0 fr) (.1 fr) ret (.2 fr)))))))))
 
-; What a proven fold with step $3 returns: its initial value, or a result of the step function.
-fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
+; What the proven fold $8 with step $3 returns: its initial value, or a result of the step function.
+fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I NodeRec)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
   (if (| (== (.0 (.8 $3)) false) (< (list_len $4) 2)) (tup true $6 $2)
     (if (<= $0 0) (tup false $6 $2)
       (let ((pick (@adt_fresh $2 1))
@@ -5076,7 +5088,7 @@ fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I)->(* B I AdtBuilder) ~ 
             (ab1 (@adt_branch (.1 b2) $6 (.1 (@adt_get_node (.1 b2) (.0 pick))) (.0 b0) (.0 b1)))
             (same (@adt_equal_parts 4096 ab1 (.0 b0) $5 (get_or $4 1 0) (list Opd)))
             (end0 (@adt_assume_all (.1 same) (.0 b0) (.0 same) 0))
-            (args (@adt_any_step_args (@adt_jump (.1 end0) (.0 end0) meet) $3 (tup false 0) $4))
+            (args (@adt_any_step_args (@adt_jump (.1 end0) (.0 end0) meet) $3 (tup false 0) $4 $8))
             (none (tup false 0))
             (sp (@adt_contract (- $0 1) $1 (.1 args) (.7 $3) (.0 b1) (.0 args) none $7 1 (tup 0 0))))
         (if (== (.0 sp) false) sp
@@ -5298,16 +5310,16 @@ fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
     (if (| (== (.0 fs) false) (| (< (list_len $2) 2) (| (!= (.0 xs) 3) (== (.1 xs) u)))) (tup false $3)
       (let ((some (@adt_emit_in $3 $4 36 (list Opd (.1 xs) (tup 2 0))))
             (s0 (@adt_assume (.1 some) $4 (.0 some)))
-            (first (@adt_any_step_args (.1 s0) step (tup true (get_or $2 1 0)) $2))
+            (first (@adt_any_step_args (.1 s0) step (tup true (get_or $2 1 0)) $2 $1))
             (r1 (@adt_contract 500000 $0 (.1 first) (.7 step) (.0 s0) (.0 first) none 0 0 u)))
         (if (== (.0 r1) false) (tup false (.2 r1))
-          (let ((earlier (@adt_any_step_args (.2 r1) step none $2))
+          (let ((earlier (@adt_any_step_args (.2 r1) step none $2 $1))
                 (r2 (@adt_contract 500000 $0 (.1 earlier) (.7 step) (.1 r1) (.0 earlier) none 0 1 u)))
             (if (== (.0 r2) false) (tup false (.2 r2))
               (let ((acc (@adt_fresh (.2 r2) (.3 step)))
                     (r3 (@adt_contract 500000 $0 (.1 acc) (.8 step) (.1 r2) (.0 earlier) (tup true (.0 acc)) 0 1 u)))
                 (if (== (.0 r3) false) (tup false (.2 r3))
-                  (let ((next (@adt_any_step_args (.2 r3) step (tup true (.0 acc)) $2))
+                  (let ((next (@adt_any_step_args (.2 r3) step (tup true (.0 acc)) $2 $1))
                         (r4 (@adt_contract 500000 $0 (.1 next) (.7 step) (.1 r3) (.0 next) none 0 0 u)))
                     (tup (.0 r4) (@adt_set_term (.2 r4) (.1 r4) (tup 0 (tup 1 1) (list Edge) ""))))))))))))
 
@@ -6889,6 +6901,18 @@ fn verify_with_smt_outcomes_bf(Bytes I I [S] S {S S})->(+ S (* Bytes S)):
 ; Signature: `verify_module_bf(bf_bytes: Bytes, max_cases: I, max_steps: I, tactics: [S]) -> (+ S (* Bytes S))`
 fn verify_module_bf(Bytes I I [S])->(+ S (* Bytes S)):
   (@verify_with_smt_outcomes_bf $0 $1 $2 $3 "" (map_new S S))
+
+; The module $0 with the proofs that this run finds in place of those that the file claims, and whether there are any to trust.
+; Anyone can write a proof into a file, so `--trust-verified-contracts` leaves out no check of a contract without this.
+fn proven_here_bf(Bytes)->(* Bytes B):
+  (match (@decode_bf_module $0)
+    ((_) (tup $0 false))
+    ((claims)
+      (if (== (map_len (.5 claims)) 0) (tup $0 false)
+        (match (@verify_module_bf $0 1024 250000 (list S "tactic.tuple_scalarize" "tactic.adt_scalarize" "tactic.structural_induction"
+                                                   "tactic.tuple_bound_sampling" "tactic.acyclic_select_join_coalescing" "tactic.measure_induction"))
+          ((_) (tup $0 false))
+          ((checked) (tup (.0 checked) true))))))
 
 ; Public Export 5 & 6: Canonical `QF_BV` SMT-LIB 2.6 Query Emission (`baifai verify --emit-smt2`)
 fn collect_smt2_queries([Bytes] I ModRec [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):

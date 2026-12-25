@@ -1317,6 +1317,31 @@ fn parse_ctype(form: &Form) -> Result<CType, Diagnostic> {
     }
 }
 
+/// What `map`, `filter`, `fold` and `scan` hand to their function: an element of a list, or a byte.
+fn sequence_element(seq_ty: &Type) -> Option<Type> {
+    match seq_ty {
+        Type::List(elem_ty) => Some((**elem_ty).clone()),
+        Type::Bytes => Some(Type::I64),
+        _ => None,
+    }
+}
+
+fn sequence_length(seq_ty: &Type) -> InstOp {
+    let sequence = Operand::Param(0);
+    if *seq_ty == Type::Bytes {
+        InstOp::BytesLen(sequence)
+    } else {
+        InstOp::ListLen(sequence)
+    }
+}
+
+fn not_a_sequence(head: &str, span: Span) -> Diagnostic {
+    syntax_err(
+        span,
+        format!("'{head}' first argument must be a List or Bytes, for text (str_to_bytes s)"),
+    )
+}
+
 fn mangle_type(ty: &Type) -> String {
     match ty.canonicalize() {
         Type::Unit => "u".to_owned(),
@@ -1637,18 +1662,26 @@ impl ModuleBuilder {
         name
     }
 
+    /// `seq_ty` is a list, or bytes, which a combinator reads as integers from 0 to 255.
     fn synthesize_list_combinator(
         &mut self,
         kind: &str, // "map", "fold", "filter"
-        elem_ty: &Type,
+        seq_ty: &Type,
         out_or_acc_ty: &Type,
         callee_alias: &str,
         env_tys: &[Type],
     ) -> String {
+        let over_bytes = *seq_ty == Type::Bytes;
+        let elem_ty = &sequence_element(seq_ty).expect("a list or bytes");
         let env_mangle: Vec<String> = env_tys.iter().map(mangle_type).collect();
+        // The same step fits a list of integers and bytes, but the two loops differ.
         let name = format!(
             "__comb.{kind}.{callee_alias}.{}.{}.{}",
-            mangle_type(elem_ty),
+            if over_bytes {
+                "bytes".to_owned()
+            } else {
+                mangle_type(elem_ty)
+            },
             mangle_type(out_or_acc_ty),
             env_mangle.join("_")
         );
@@ -1656,15 +1689,20 @@ impl ModuleBuilder {
             return name;
         }
 
-        let list_in_ty = Type::List(Box::new(elem_ty.clone()));
         let acc_ty = match kind {
             "map" => Type::List(Box::new(out_or_acc_ty.clone())),
             "fold" => out_or_acc_ty.clone(),
-            "filter" => list_in_ty.clone(),
+            "filter" => Type::List(Box::new(elem_ty.clone())),
             _ => unreachable!(),
         };
+        let length = RawInstOp::Resolved(sequence_length(seq_ty));
+        let element = if over_bytes {
+            InstOp::ByteAt
+        } else {
+            InstOp::ListGet
+        };
 
-        let mut params = vec![list_in_ty];
+        let mut params = vec![seq_ty.clone()];
         let env_param_offset: u32 = if kind == "fold" {
             params.push(acc_ty.clone());
             2
@@ -1674,13 +1712,7 @@ impl ModuleBuilder {
         params.extend_from_slice(env_tys);
 
         let (b0_insts, init_acc_op) = if kind == "fold" {
-            (
-                vec![RawInst {
-                    dst: 0,
-                    op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
-                }],
-                Operand::Param(1),
-            )
+            (vec![RawInst { dst: 0, op: length }], Operand::Param(1))
         } else {
             let new_elem_ty = if kind == "map" {
                 out_or_acc_ty.clone()
@@ -1689,10 +1721,7 @@ impl ModuleBuilder {
             };
             (
                 vec![
-                    RawInst {
-                        dst: 0,
-                        op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
-                    },
+                    RawInst { dst: 0, op: length },
                     RawInst {
                         dst: 1,
                         op: RawInstOp::Resolved(InstOp::ListNew(new_elem_ty)),
@@ -1747,7 +1776,7 @@ impl ModuleBuilder {
             dec: None,
             insts: vec![RawInst {
                 dst: 4,
-                op: RawInstOp::Resolved(InstOp::ListGet(Operand::Param(0), Operand::BlockParam(0))),
+                op: RawInstOp::Resolved(element(Operand::Param(0), Operand::BlockParam(0))),
             }],
             term: Terminator::Match {
                 scrutinee: Operand::Reg(4),
@@ -3879,7 +3908,7 @@ impl<'a> RegionBuilder<'a> {
 
                 let fold_helper = self.mb.synthesize_list_combinator(
                     "fold",
-                    &rm.slot_sum_ty,
+                    &rm.arena_list_ty,
                     &dp_list_ty,
                     &step_name,
                     &env_tys,
@@ -4454,17 +4483,15 @@ impl<'a> RegionBuilder<'a> {
                     return Err(syntax_err(sp, "'scan' expects '(scan xs init @fn ...env)'"));
                 }
                 let xs = self.lower_expr(&args[0], locals)?;
-                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
-                    return Err(syntax_err(
-                        args[0].span(),
-                        "'scan' first argument must be a List",
-                    ));
+                let seq_ty = self.operand_type(&xs).canonicalize();
+                let Some(elem_ty) = sequence_element(&seq_ty) else {
+                    return Err(not_a_sequence("scan", args[0].span()));
                 };
                 let init = self.lower_expr(&args[1], locals)?;
                 let acc_ty = self.operand_type(&init).canonicalize();
                 let (callee_name, env_forms) = self.resolve_combinator_callee(
                     &args[2..],
-                    &[acc_ty.clone(), *elem_ty.clone()],
+                    &[acc_ty.clone(), elem_ty.clone()],
                     sp,
                 )?;
                 let mut env_ops = Vec::with_capacity(env_forms.len());
@@ -4484,7 +4511,7 @@ impl<'a> RegionBuilder<'a> {
                     env_mangle.join("_")
                 );
                 if !self.mb.synthesized_combinators.contains_key(&step_wrapper) {
-                    let mut w_params = vec![pair_ty.clone(), (*elem_ty).clone()];
+                    let mut w_params = vec![pair_ty.clone(), elem_ty.clone()];
                     w_params.extend_from_slice(&env_tys);
                     let mut inner_args = vec![Operand::Reg(0), Operand::Param(1)];
                     for i in 0..env_tys.len() {
@@ -4555,7 +4582,7 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let fold_helper = self.mb.synthesize_list_combinator(
                     "fold",
-                    &elem_ty,
+                    &seq_ty,
                     &pair_ty,
                     &step_wrapper,
                     &env_tys,
@@ -4578,14 +4605,12 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let is_filter = head.contains("filter");
                 let xs = self.lower_expr(&args[0], locals)?;
-                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
-                    return Err(syntax_err(
-                        args[0].span(),
-                        format!("'{head}' first argument must be a List"),
-                    ));
+                let seq_ty = self.operand_type(&xs).canonicalize();
+                let Some(elem_ty) = sequence_element(&seq_ty) else {
+                    return Err(not_a_sequence(head, args[0].span()));
                 };
                 let (callee_name, env_forms) =
-                    self.resolve_combinator_callee(&args[1..], &[*elem_ty.clone()], sp)?;
+                    self.resolve_combinator_callee(&args[1..], std::slice::from_ref(&elem_ty), sp)?;
                 let callee_ret = self
                     .mb
                     .sigs
@@ -4602,12 +4627,12 @@ impl<'a> RegionBuilder<'a> {
                 let kind = if is_filter { "filter" } else { "map" };
                 let helper = self.mb.synthesize_list_combinator(
                     kind,
-                    &elem_ty,
+                    &seq_ty,
                     &callee_ret,
                     &callee_name,
                     &env_tys,
                 );
-                let out_elem = if is_filter { *elem_ty } else { callee_ret };
+                let out_elem = if is_filter { elem_ty } else { callee_ret };
                 let mut call_ops = Vec::with_capacity(1 + env_ops.len());
                 call_ops.push(xs);
                 call_ops.extend(env_ops);
@@ -4622,17 +4647,15 @@ impl<'a> RegionBuilder<'a> {
                     return Err(syntax_err(sp, "'fold' expects '(fold xs init @fn ...env)'"));
                 }
                 let xs = self.lower_expr(&args[0], locals)?;
-                let Type::List(elem_ty) = self.operand_type(&xs).canonicalize() else {
-                    return Err(syntax_err(
-                        args[0].span(),
-                        "'fold' first argument must be a List",
-                    ));
+                let seq_ty = self.operand_type(&xs).canonicalize();
+                let Some(elem_ty) = sequence_element(&seq_ty) else {
+                    return Err(not_a_sequence("fold", args[0].span()));
                 };
                 let init = self.lower_expr(&args[1], locals)?;
                 let acc_ty = self.operand_type(&init).canonicalize();
                 let (callee_name, env_forms) = self.resolve_combinator_callee(
                     &args[2..],
-                    &[acc_ty.clone(), *elem_ty.clone()],
+                    &[acc_ty.clone(), elem_ty.clone()],
                     sp,
                 )?;
                 let mut env_ops = Vec::with_capacity(env_forms.len());
@@ -4644,7 +4667,7 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let helper = self.mb.synthesize_list_combinator(
                     "fold",
-                    &elem_ty,
+                    &seq_ty,
                     &acc_ty,
                     &callee_name,
                     &env_tys,
@@ -5397,7 +5420,7 @@ impl<'a> RegionBuilder<'a> {
                             rb_inner.mb.synthesize_rec_adt_shift_and_push(&rm);
                         let map_h = rb_inner.mb.synthesize_list_combinator(
                             "map",
-                            &rm.slot_sum_ty,
+                            &rm.arena_list_ty,
                             &rm.slot_sum_ty,
                             &shift_fn,
                             &[Type::I64],
@@ -5409,7 +5432,7 @@ impl<'a> RegionBuilder<'a> {
                         );
                         let fold_h = rb_inner.mb.synthesize_list_combinator(
                             "fold",
-                            &rm.slot_sum_ty,
+                            &rm.arena_list_ty,
                             &rm.arena_list_ty,
                             &push_fn,
                             &[],
@@ -7302,7 +7325,7 @@ fn fold_precondition(fold: &RawNode, nodes: &[RawNode]) -> Option<RawRegion> {
         vec![
             RawInst {
                 dst: 0,
-                op: RawInstOp::Resolved(InstOp::ListLen(Operand::Param(0))),
+                op: RawInstOp::Resolved(sequence_length(&fold.params[0])),
             },
             RawInst {
                 dst: 1,

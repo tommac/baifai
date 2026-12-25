@@ -112,18 +112,28 @@ def requests(rust, cwd):
 # A module with stored proofs: `f` and `g` are proven, `h` is only tested, because the prover does not know that no square is 2.
 PROOFS = {"good": "!bf2 m\nfn f(B)->I:(/ 1 (if $0 2 1))\nfn g(B)->I ! (>= $ret 0):(+ (@f $0) 1)\ntest t:(assert (== (@g true) 1))\n"}
 PROOFS["mixed"] = PROOFS["good"] + "fn h(I)->I ! (>= $ret 0):(if (== (w* $0 $0) 2) -1 0)\n"
+# Both functions break a contract. `claimed` writes into the file that they are proven, which no command may believe.
+PROOFS["false claims"] = "!bf2 m\nfn f(B)->I ? $0 ! (> $ret 5):(if $0 1 0)\nfn g(B)->I:(@f $0)\ntest t:(assert (== (@f true) 1))\ntest u:(assert (== (@g false) 0))\n"
 _ONE = {"k": "fn", "bind": "one", "in": ["i64"], "out": "i64", "eff": [], "body": {"b": [{"i": [], "p": [], "t": ["ret", 1]}]}}
 CHANGES = {"none": {"operations": []}, "more": {"operations": [{"op": "upsert", "declaration": _ONE}]},
            "less": {"operations": [{"op": "upsert", "declaration": {**_ONE, "bind": "f", "in": ["bool"]}}]}}
+
+
+def claimed(file, ids):
+    """the module `file`, which holds no proofs, with a made-up one for each function, and the right length and checksum"""
+    proof = b'{"status":"proven","tier":1,"solver":"native-dbm-zone"}'
+    body = file[48:] + bytes([len(ids)]) + b"".join(bytes.fromhex(i) + bytes([len(proof)]) + proof for i in sorted(ids))
+    return file[:8] + bytes([file[8] | 2]) + file[9:12] + len(body).to_bytes(4, "little") + hashlib.sha256(body).digest() + body
 
 
 def stored(path):
     """requests for `serve` about a module with stored proofs: loaded, copied, changed, and checked in between"""
     ask = lambda w: [[m, {"workspace": w, "target": "f"}] for m in ("graph", "query", "inspect", "source")]
     change = lambda w, c: ["patch", {"workspace": w, "transaction": CHANGES[c]}]
-    q = [["load", {"path": path}], *ask("main"), ["fork", {"to": "b"}], change("b", "more"), *ask("b"), change("b", "less"), *ask("b"),
+    trust = [[m, {**p, "trust_verified_contracts": True}] for m, p in (("run", {}), ("trace", {"target": "t"}), ("trace", {"target": "u"}), ("eval", {"target": "f", "args": [True]}))]
+    q = [["load", {"path": path}], *trust, *ask("main"), ["fork", {"to": "b"}], change("b", "more"), *ask("b"), change("b", "less"), *ask("b"),
          ["verify", {}], *ask("main"), *ask("b"), ["fork", {"to": "c"}], *ask("c"), change("c", "more"), *ask("c"), change("c", "less"), *ask("c"),
-         ["save", {"workspace": "c", "path": "c.bf"}], ["save", {"path": "main.bf"}], *ask("main"), ["run", {}], ["evolve_report", {}], *ask("main"), ["load", {"path": path}], *ask("main")]
+         ["save", {"workspace": "c", "path": "c.bf"}], ["save", {"path": "main.bf"}], *ask("main"), ["run", {}], ["evolve_report", {}], *ask("main"), *trust, ["load", {"path": path}], *ask("main")]
     return "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(q))
 
 
@@ -301,6 +311,7 @@ def wide():
     s['wide tuple of wide tuples']='fn f((*'+(' (*'+' I'*30+')')*30+'))->I:1'
     for n in (254,255,256,257): s[f'tuple of {n}']=f'fn f((*{" I"*n}))->I:1'; s[f'sum of {n}']=f'fn f((+{" I"*n}))->I:1'
     s['bare word']='fn f(zzz)->I:1'
+    s['names outside ASCII']='fn größe(I)->I:(+ $0 1)\nfn 計算(S)->I ! (< $ret 3):(str_len $0)\ntest tür:(assert (== "é€😀" "x"))'
     return s
 
 

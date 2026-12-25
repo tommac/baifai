@@ -331,6 +331,10 @@ compact {m}
 check {m} --no-cache
 run {m} --no-cache
 trace {m} t
+run {m} --trust-verified-contracts --no-cache
+run {m} --trace --trust-verified-contracts --no-cache
+trace {m} t --trust-verified-contracts --no-cache
+trace {m} u --trust-verified-contracts --no-cache
 verify {m} --no-cache
 verify {m} --write-certs --no-cache
 patch {m} none.json none.bf --no-cache
@@ -352,6 +356,10 @@ def stored(rust, free, limit):
                 d.mkdir()
                 (d / "m.bfc").write_text(text)
                 for argv in (["self-build", "m.bfc", "m.bf", "--compiler", os.environ["BAIFAI_COMPILER"]], ["verify", "m.bf", "--write-certs"], ["build-total", "m.bfc", "total.bf"]):
+                    if name == "false claims" and argv[0] == "verify":
+                        nodes = json.loads(run([rust, "graph", "m.bf", "--json"], limit, d)[1])["nodes"]
+                        (d / "m.bf").write_bytes(zero_cases.claimed((d / "m.bf").read_bytes(), [x["node_id"] for x in nodes if x["kind"] == "fn"]))
+                        continue
                     run([rust, *argv, "--no-cache"][:None if argv[0] != "self-build" else -1], limit, d)
                 for change, patch in zero_cases.CHANGES.items():
                     (d / f"{change}.json").write_text(json.dumps(patch))
@@ -359,7 +367,9 @@ def stored(rust, free, limit):
                 if not (folders[0] / m).exists():
                     continue
                 for line in [x.replace("{m}", m) for x in STORED.splitlines()] + ["serve"]:
-                    got = []
+                    if line != "serve" and not any((d / line.split()[1]).exists() for d in folders):
+                        continue  # both refused to write it
+                    got, order = [], []
                     for program, d in zip((rust, free), folders):
                         with tempfile.TemporaryFile() as asked:
                             asked.write(zero_cases.stored(m).encode()), asked.seek(0)
@@ -372,11 +382,13 @@ def stored(rust, free, limit):
                     else:
                         why = [] if verdict(*got) in ("same", "steps", "decimals") else ["output"]
                     wrong = sorted(k for k in {*files[0], *files[1]} if files[0].get(k) != files[1].get(k))
-                    for k in wrong:  # the next commands get the same files
-                        (folders[1] / k).write_bytes(files[0].get(k, b""))
-                    why += wrong
+                    for k in wrong:
+                        if k in files[0] and k in files[1] and len({run([rust, "graph", str(d / k), "--json"], limit)[1] for d in folders}) == 1:
+                            order.append(f"{k}: a refutation has its fields in another order")
+                        (folders[1] / k).write_bytes(files[0].get(k, b""))  # the next commands get the same files
+                    why += [] if len(order) == len(wrong) else wrong
                     total, bad = total + 1, bad + bool(why)
-                    print(f"{'DIFFERENT' if why else 'same':10} exit {got[0][0]}/{got[1][0]}  {line} with stored proofs of {name}  {'; '.join(why)}", flush=True)
+                    print(f"{'DIFFERENT' if why else 'order' if order else 'same':10} exit {got[0][0]}/{got[1][0]}  {line} with stored proofs of {name}  {'; '.join(why or order)}", flush=True)
     return bad, total
 
 
