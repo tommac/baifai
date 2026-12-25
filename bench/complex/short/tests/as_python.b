@@ -57,7 +57,7 @@ nested(ps)
 ? sort([3 1 2] x: x % 2 -x) == [2 3 1]
 ? min([3 1 2] x: x % 2 x) == (0 2)
 ? map([1 2] x: x x + 1) == [(1 2) (2 3)]
-? unique([(1 2) (1 3)] (a b): a b)
+? distinct([(1 2) (1 3)] (a b): a b)
 ? keep({1 0 2 5} k v: v > 0) == {2 5}
 ? keep({1 0 2 5}.items() k v: v > 0) == [(2 5)]
 ? keep({1 0 2 5} it > 1) == [2]
@@ -90,3 +90,31 @@ both2(is ps)
   for i (a b) in zip(is ps): emit i * (a + b)
 ? ranks({"a" 1 "b" 2}) == ["0b2" "1a1"]
 ? both2([2 3] [(1 2) (3 4)]) == [6 21]
+host(s)
+  (a b) = split(s ":")
+  "{b}/{a}"
+swap(xs)
+  a b = xs
+  [b a]
+day(s)
+  m = re.fullmatch(r"(\d+)-(\d+)" s)
+  need m "no date"
+  (y d) = m.groups()
+  int(y) + int(d)
+path(s)
+  (a sep b) = s.partition("/")
+  (a sep b)
+clock(n)
+  (h m) = divmod(n 60)
+  (h m)
+? host("a:80") == "80/a"
+? host("a:80:1") fails "3 values for 2 names"
+? host("a") fails "1 values for 2 names"
+? swap([1 2]) == [2 1]
+? day("12-30") == 42
+? day("x") fails "no date"
+? path("a/b/c") == ("a" "/" "b/c")
+? path("é") == ("é" "" "")
+? clock(135) == (2 15)
+? divmod(-7 2) == (-4 1)
+? divmod(1 0) fails "division by zero"
