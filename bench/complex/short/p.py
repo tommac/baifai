@@ -7,15 +7,28 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from b import given, parts  # noqa: E402
 
-path, args, new = sys.argv[1], sys.argv[2:], given(); names = [a for a in args if re.fullmatch(r"[^\W\d]\w*", a)]; bad = 0
+path, args, new = sys.argv[1], sys.argv[2:], given(); text = Path(path).read_text(); bad, shows = 0, ""
+names = [a for a in args if re.fullmatch(r"[^\W\d]\w*(\.[^\W\d]\w*)?", a) and ("." not in a or re.search(rf"^class +{a.split('.')[0]}\b", text, re.M))]
+defs = [a for a in args if re.match(r"@|def |class ", a)]; new = "\n".join([new, *defs])
 if new.strip():
     try: ast.parse(new)
     except SyntaxError as e: sys.exit(f"line {e.lineno}: {e.msg}")
-    bad, r = parts(path, (), new)
+    bad, r, shows = parts(path, (), new)
     if r: print(r)
-if names and not bad: bad, r = parts(path, names); print(r)
-calls = [a for a in args if a not in names]
+if names and not bad: bad, r, _ = parts(path, names); print(r)
+calls = [a for a in args if a not in names and a not in defs] + ([shows] if shows.strip() else [])
 if calls and not bad:
-    code = f"import sys\nsys.path.insert(0, {str(Path(path).resolve().parent)!r})\nimport {Path(path).stem} as m\nfor c in sys.argv[1:]:\n    try: print(repr(eval(c, vars(m))))\n    except Exception as e: print('fails:', type(e).__name__ + ':', e)\n"
+    code = f"""import sys
+sys.path.insert(0, {str(Path(path).resolve().parent)!r})
+import {Path(path).stem} as m
+for c in sys.argv[1:]:
+    try:
+        try: e = compile(c, "call", "eval")
+        except SyntaxError: exec(c, vars(m))
+        else:
+            r = eval(e, vars(m))
+            if not c.startswith("print("): print(repr(r))
+    except Exception as e: print("fails:", type(e).__name__ + ":", e)
+"""
     r = subprocess.run(["python3", "-B", "-c", code, *calls], capture_output=True, text=True); print((r.stdout + r.stderr).rstrip("\n"))
 sys.exit(bad)

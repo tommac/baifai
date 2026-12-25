@@ -5,7 +5,7 @@
 This is a test harness. The calls come from the `# >>>` lines of ../pairs/NAME.py. Only the colons of a Python dict
 are changed in a call. Where Python raises an error, the short program has to return a failure.
 """
-import concurrent.futures, os, re, sys, tempfile
+import concurrent.futures, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + by_parts() + in_order() + refused() + made_up(page, guide) + without_types()
+    return bad + by_parts() + control() + in_order() + refused() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -146,6 +146,15 @@ class Acc(Base)
   fee(self x) = x - RATE
 use(a) = a.add(10).sum
 """
+
+
+def control():
+    """p.py, which does for Python what `b` does: a method shown, one replaced, a function added as an argument, statements and calls."""
+    source = "class K:\n    def __init__(self, a):\n        self.a = a\n    def f(self, x):\n        return self.g(x) + 2\n    def g(self, x):\n        return x * self.a\ndef run(a):\n    return K(a).f(3)\n"
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "k.py"); f.write_text(source); go = lambda new, *args: subprocess.run([sys.executable, str(HERE / "p.py"), str(f), *args], input=new, capture_output=True, text=True).stdout
+        a, b = go("", "K.f"), go("class K:\n    def g(self, x):\n        return x * self.a * 10\nprint(run(1))\n", "run(2)", "x = K(3); print(x.g(1))", "def z(a):\n    return a")
+    return [t for t, ok in ((a, a.startswith("class K:\n    def f(self, x):") and "def g" in a and "used by run" in a), (b, b.startswith("replaced K.g (-1 +1), added z, K keeps 2 more\n"))) if not ok]
 
 
 def by_parts():

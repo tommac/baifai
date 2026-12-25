@@ -3,6 +3,7 @@
   change.py sizes                                      visible tokens of the programs, no model calls
   change.py run --dir D [--group fresh] [--model M] [--reps 0-1] [--arm python,python-parts,python-tight,short]
   change.py make fresh                                 programs and requests for the topics below; the authors know nothing of BAIFAI
+  change.py read --dir D [--group fresh] [--model M]   what does a call give? Answered by reading alone; the program whole or, in short-part, only what the function called uses
   trial.py score D                                     the table, no model calls
 
 The programs, requests and hidden calls are those of modules.py. The short program is the Python one with nothing changed but the
@@ -36,8 +37,9 @@ PARTS = """
 {tool} {file} {calls} <<'E'
 {new}
 E"""
+FORM_IS = "\n{file} is Python that leaves out `def`, commas, colons after headers, `return` before a function's last value, imports and `f` before texts; plain Python works in it too."
 TEXT = {"python": "", "python-tight": "", "python-parts": PARTS.replace("{tool}", "p").replace("{calls}", "'f(1, 2)' 'g(\"a\")'").replace("{new}", "def f(a, b):\n    return a + b"),
-    "short": "\n{file} is Python that leaves out `def`, commas, colons after headers, `return` before a function's last value, imports and `f` before texts; plain Python works in it too." + PARTS.replace("{tool}", "b").replace("{calls}", "'f(1 2)' 'g(\"a\")'").replace("{new}", "f(a b)\n  a + b")}
+    "short": FORM_IS + PARTS.replace("{tool}", "b").replace("{calls}", "'f(1 2)' 'g(\"a\")'").replace("{new}", "f(a b)\n  a + b")}
 FORM = {"python": lambda s: s, "python-parts": lambda s: s, "python-tight": lambda s: ast.unparse(ast.parse(s)) + "\n", "short": respell}
 
 
@@ -70,6 +72,48 @@ def one(a, arm, k, i, x, c, rep):
     t.keep(a, "change", arm, f"{k}{i}", rep, lambda: t.act(a, name, prompt, lambda f: wrong(arm, f, want), spelled(x) if arm == "short" else FORM[arm](x["source"])))
 
 
+def needed(path, names):
+    """All that a reader of these functions needs. A long answer of `b FILE NAME` ends with names that it doesn't show; they are asked for as an agent would, until nothing is left."""
+    seen, left, out = set(), list(names), []
+    while left:
+        text = t.short_b.parts(path, left)[1]; seen |= set(left); more = t.re.findall(r"^# and those (.*)$", text, t.re.M)
+        for p in t.re.split(r"\n(?=\S)", t.re.sub(r"^# .*\n?", "", text, flags=t.re.M).strip()):
+            if p not in out: out.append(p)
+        left = [n for l in more for n in l.split() if n not in seen]
+    return "\n".join(out)
+
+
+def read(a, arm, k, x, i):
+    """One question on one sheet: the program, a call, and its answer as JSON. Nothing can be run."""
+    f = t.RUNS / a.dir / f"read-{a.model}-{arm}-{k}{i}.json"; q = x["questions"][i]
+    if not f.exists():
+        code, call = x["source"], q["call"]
+        if arm != "python":
+            code = spelled(x); call = t.call(call)
+            if arm == "short-part":
+                with tempfile.TemporaryDirectory() as d: g = Path(d, "p.b"); g.write_text(code); code = needed(g, [q["fn"]])
+        ask = (FORM_IS.replace("{file}", "This").strip() + "\n\n" if arm != "python" else "") + code.strip() + f"\n\nWhat does this call give? Work it out by reading; nothing can be run.\n\n{call}\n\nReply with only the value as JSON: lists and tuples as arrays, maps as objects, their keys as texts."
+        text, u = t.ask(a.model, ask, a.effort, "You are a careful programmer.")
+        try: got = json.loads(modules.strip(text))
+        except ValueError: got = text
+        def same(v): return [same(e) for e in v] if isinstance(v, (list, tuple)) else {str(m): same(n) for m, n in v.items()} if isinstance(v, dict) else v
+        f.parent.mkdir(parents=True, exist_ok=True); f.write_text(json.dumps({"kind": "read", "model": a.model, "effort": a.effort, "arm": arm, "task": f"{k}{i}", "right": same(got) == same(ast.literal_eval(q["answer"])), "usage": u, "prompt": ask, "reply": text, "want": q["answer"]}, indent=1, ensure_ascii=False) + "\n")
+    return json.loads(f.read_text())
+
+
+def compare(rs):
+    """Every arm against ordinary Python: the mean of the logarithms over the questions, with a 95% interval."""
+    import math, random, statistics as st
+    of = {(r["arm"], r["task"]): r for r in rs}; arms = sorted({r["arm"] for r in rs})
+    for arm in arms:
+        v = [r for r in rs if r["arm"] == arm]; print(f"{arm:11} {sum(r['right'] for r in v)} of {len(v)} right, input {st.mean(r['usage']['input'] for r in v):.0f}, output {st.mean(r['usage']['output'] for r in v):.0f}")
+        for what, g in (("all tokens", lambda u: u["input"] + u["output"]), ("output", lambda u: u["output"]), ("input + 5 x output", lambda u: u["input"] + 5 * u["output"])):
+            d = [math.log(g(r["usage"]) / g(of["python", r["task"]]["usage"])) for r in v if arm != "python"]
+            if d:
+                z = random.Random(1); m = sorted(st.mean(z.choices(d, k=len(d))) for _ in range(10000)); e = lambda y: f"{100 * (math.exp(y) - 1):+.1f}%"
+                print(f"            {what}: {e(st.mean(d))} ({e(m[250])} to {e(m[9750])})")
+
+
 def wrong(arm, path, x):
     """As trial.wrong, but why a call fails doesn't matter."""
     if not path.exists(): return "no program"
@@ -87,6 +131,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("cmd"); p.add_argument("what", nargs="?"); p.add_argument("--dir", default="c1"); p.add_argument("--model", default="sonnet"); p.add_argument("--reps", default="0")
     p.add_argument("--arm", default="python,python-tight,short"); p.add_argument("--effort", default="low"); p.add_argument("--jobs", type=int, default=4); p.add_argument("--group", default="dev"); a = p.parse_args(); X = programs(a.group)
     if a.cmd == "make": make()
+    elif a.cmd == "read":
+        with cf.ThreadPoolExecutor(a.jobs) as ex: compare(list(ex.map(lambda j: read(a, *j), [(arm, k, x, i) for k, x in X.items() for i in range(min(2, len(x["questions"]))) for arm in ("python", "short", "short-part")])))
     elif a.cmd == "sizes":
         import tiktoken
         n = lambda s: len(tiktoken.get_encoding("o200k_base").encode(s)); rows = [[n(f(x["source"])) for f in FORM.values()] for x in X.values()]

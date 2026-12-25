@@ -217,6 +217,13 @@ The guide costs the same for a long program, so a longer one should bring out wh
 
 **Still a tie.** The program is only 2% to 7% shorter, and Opus's extra comes from thinking in a few runs: up to 2,608 tokens in one, against 125 to 1,790 with Python. Writing gets cheaper only if programs get much shorter without more thought, or if less has to be written.
 
+## First programs on twenty more topics (f-D)
+
+As in the rounds A to C: the guide, a topic, no tools and no second try. Group D was chosen with the others and not used before. `14` of `20` first programs ran with each model; the aim was `19`.
+
+- **Opus: six gaps of the language.** Closed since: a function of the program's own called `match`, and `ROUND_HALF_UP` and `date` without an import. Then `16` of the same `20` run. Open: `bytearray`, `unicodedata` and `email` don't exist. One program was wrong itself: `"a" .replace("b" "")` with a space means `it.replace`.
+- **Sonnet: five of the six weren't programs.** The guide speaks of the command `b`, and Sonnet answered with a made-up call of a shell, though it had none and was asked for the source only. In trials with a shell this can't happen. The sixth calls its own function `show` with a text where it wants a game.
+
 ## What I9 and I10 showed
 
 - **I10 is the first trial in which both models write less than in Python, on each of the three tasks:** output -12.6% with Opus (95% interval -14.0% to -11.8%) and -7.1% with Sonnet (-13.3% to -2.3%). All 18 runs passed. The cost is -14.8% and -10.9%, and tokens that aren't read from the cache -19.8% and -16.7%, all lower on each task.

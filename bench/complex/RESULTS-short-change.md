@@ -57,3 +57,28 @@ With the last version (c4-A, `short`) against ordinary Python (c2-A):
 | cost | -38.2% (-44.0% to -31.6%) | -39.1% (-44.8% to -32.8%) |
 
 The requests name the function to change. A request that doesn't would need a search first, for all arms.
+
+## Reading alone (r2)
+
+`change.py read` shows a program and asks what one call gives; nothing can be run. The `8` programs of `modules/`, two questions each, three sheets: the Python program, the short program, and only that part of the short program which the function needs, as `b FILE NAME` prints it. The short sheets begin with one sentence that explains the form.
+
+| Against Python | Model | Right | All tokens | Output | Input + 5 x output |
+|---|---|---:|---:|---:|---:|
+| the whole program | Opus | 16 of 16 | -4.3% (-5.1% to -3.3%) | +8.6% (+4.2% to +13.9%) | -0.6% (-2.7% to +1.7%) |
+| | Sonnet | 16 of 16 | -3.6% (-4.7% to -2.3%) | +14.4% (+9.6% to +19.7%) | +1.7% (-0.7% to +4.4%) |
+| the part that is needed | Opus | 16 of 16 | -36.3% (-43.7% to -27.6%) | +14.0% (+6.0% to +27.3%) | -25.4% (-34.1% to -15.6%) |
+| | Sonnet | 16 of 16 | -35.3% (-42.6% to -26.9%) | +10.8% (+5.2% to +16.4%) | -22.5% (-29.9% to -14.3%) |
+
+Python: `16` of `16` right with both models. Reading the shorter spelling takes `9%` to `14%` more thought, which uses up what the shorter text saves. Reading only the part that matters is what pays.
+
+In a first round (r2-dev0) the part was one answer of `b`, which ends with a list of names when much is needed. There `12` of `16` answers were right with each model, all `8` wrong ones where names were left unexplained. An agent with a shell asks for them; here the sheet now holds them.
+
+## The last trial, on programs and tasks that nothing was tuned on: rules fixed before any of them existed
+
+- **Tools.** The compiler, its library, `b`, `p`, the guide `docs/SHORT.md` and all wordings are those of the commit that adds this section. They stay as they are until the trial has ended.
+- **Changing.** `8` new programs, made by `change.py make fresh`: four of plain functions (`invoices`, `railway`, `records`, `farm`) and four with classes (`sheet`, `store`, `tricks`, `matcher`), which no trial had so far. Up to two requests each; `modules.py` keeps a request if two solutions agree. Arms `python`, `python-parts` and `short`, side by side, two runs of each. A program whose short spelling answers differently is given as plain Python, which `b` runs too, and is counted.
+- **Reading.** The same programs, two questions each, as in the section above.
+- **Writing.** The `8` tasks `held2` of `trial.py`, whose topics were chosen after K1: `auction`, `garden`, `warehouse`, `payroll`, `crossword`, `hotel`, `family`, `formula`. Arms `python-write`, Python's best so far, and `short`, two runs of each.
+- **Claim.** "Fewer tokens than ordinary Python" holds for a kind of work and a model if the whole `95%` interval of all tokens lies below zero and at most one run fewer is right. Output, tokens that aren't read from the cache and cost stand beside it, whatever they say. For writing, the claim also needs output not to be higher.
+- **Once.** Nobody reads the programs or tasks before the trial has ended. A failed or stopped run counts, at its cost. If a claim fails, it is recorded as failed, and these programs and tasks can't confirm a later version.
+- **Expected,** so that a surprise can be seen: changing about `10%` to `20%` fewer, reading by parts about `35%` fewer, writing level.
