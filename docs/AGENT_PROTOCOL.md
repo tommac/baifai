@@ -67,7 +67,7 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 
 #### Crashes of the compiler
 
-`E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because a value in a program under test grew beyond what it can hold. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or writes its output still ends it with code 3 and one line on standard error.
+`E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because `--max-depth` was raised so far that endless recursion in a program under test fills the stack. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or writes its output still ends it with code 3 and one line on standard error.
 
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 
