@@ -1,4 +1,14 @@
-The first ready-made download of BAIFAI, the programming language made by AI for AI. You need no Rust, Python or Make.
+The ready-made download of BAIFAI, the programming language made by AI for AI. You need no Rust, Python or Make.
+
+**New in 2.0.1**
+
+- `fold`, `map`, `filter` and `scan` take `Bytes` directly. Their function gets each byte as an integer from 0 to 255.
+- `build-total` proves loops that halve a number or an interval, such as a binary search.
+- `GUIDE.md` shows both. Version 2.0.0 refuses three programs of this guide, so update if you follow the guide on the web.
+
+Programs written for 2.0.0 need no change.
+
+**Get it**
 
 On macOS or Linux, this gets the right file for your system and runs a first program:
 
