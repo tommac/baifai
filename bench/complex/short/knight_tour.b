@@ -2,7 +2,7 @@
 MOVES = [(-2 -1) (-2 1) (-1 -2) (-1 2) (1 -2) (1 2) (2 -1) (2 1)]
 
 inside(size p) = 0 <= p.0 < size and 0 <= p.1 < size
-knight_moves(size p) = keep(map(MOVES it + p) inside(size it))
+knight_moves(size p) = keep(map(MOVES (p.0 + .0 p.1 + .1)) inside(size it))
 is_knight_move(a b) = sort([abs(a.0 - b.0) abs(a.1 - b.1)]) == [1 2]
 square_name(p) = chr(97 + p.1) + str(p.0 + 1)
 

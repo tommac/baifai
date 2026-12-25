@@ -3,9 +3,9 @@
 Python without commas, `def` and `return`, compiled: blanks separate arguments, list items, and keys and values. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
 
 ```
-!b shop                              # name of the program; a comment
 rec Item name price stock            # a record: Item("pen" 120 4), it.price
-one Tree = Leaf n | Node a b         # a tree: Leaf(1), taken apart with match
+rec Dir name subs                    # its parts may hold others of its kind, or none
+one Tree = Leaf n | Node a b         # one of several forms: Leaf(1), taken apart with match
 TAX = {"food" 7 "tool" 20}           # a constant
 gross(price kind) = price + price * TAX[kind] // 100
 parse(s)                             # "pen:3 ink:10 ?" to {"ink" 10 "pen" 3}
@@ -46,13 +46,14 @@ depth(t)
   match t
     Leaf n: 0
     Node a b: 1 + max(depth(a) depth(b))
+size(d) = 1 + sum(d.subs size(it))
 ```
 
 - **Types are found from the use of values**, so write none. **A file holds functions only, no calls and no tests**: `b` calls each function itself with values made from the program's own words and numbers, and prints the calls that show something new, failures too. That is the whole check. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.
 - **No exceptions.** A failed `need`, `fail "text"`, a missing key or place or a division by zero fails the caller too.
-- **Only variables change, never values.** `p.x = 1`, `m[k] += 1`, `xs += x` (one element) and Python's methods that change a list, set or map. `b = a` copies. The caller doesn't see changes to a parameter: give it back.
+- **Changes** as in Python: `p.x = 1`, `m[k] += 1`, methods; `xs += x` adds one element, or the elements of a list. A function that changes a parameter changes it for the caller. But `b = a`, `x = xs[0]` and `for x in xs` give copies.
 - **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max(xs e)`, `sort(xs key key)`, `dict(xs key value)`, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.
-- **All else is as in Python**: functions and methods, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Sets and maps are in ascending order. There are no floats, classes, `try`, imports, or functions as values.
-- **Beyond Python**: `find(xs x)` gives -1 if absent, `flat(xss)`, `tokens(text "<= ->")`, `1..n` includes n, `0..<n` doesn't, `do n: ...` repeats, `(1 2) + (3 4)` is `(4 6)`.
+- **All else is as in Python**: functions and methods, those of `itertools` too, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Sets and maps are in ascending order. There are no floats, classes, `try`, imports, or functions as values.
+- **Beyond Python**: `find(xs x)` gives -1 if absent, `flat(xss)`, `tokens(text "<= ->")`, `1..n` includes n, `0..<n` doesn't, `do n: ...` repeats.
 
 Begin with the command that writes the file: no plan, no draft, no check in your head. `b` names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments, short names, dense lines, each rule stated once.

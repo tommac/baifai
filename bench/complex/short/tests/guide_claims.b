@@ -20,8 +20,8 @@ rep(n)
 ? opt(2) == 2
 ? outer([1]) fails
 ? outer([1]) fails "no place 9"
-? twice(P(5 0)) == 6
-? (1 2) + (3 4) == (4 6)
+? twice(P(5 0)) == 2
+? (1 2) + (3 4) == (1 2 3 4)
 ? unique([2 1 2]) == [2 1]
 ? distinct([(1 2) (1 3)] .1)
 ? dict([P(1 2) P(3 4)] x y) == {1 2 3 4}

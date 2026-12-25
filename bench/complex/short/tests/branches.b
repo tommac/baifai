@@ -36,7 +36,7 @@ nb(n)
     o = []
     for m in ["D" "L"]
       if b > 0: o += (m b)
-    out += o
+    out.append(o)
   t = 0
   for (m j) in out[1]: t += j
   (t out)
