@@ -300,7 +300,8 @@ $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
 # The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
 $(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc toolchain/native_boot.bfc
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "toolchain/native.bfc writes programs for macOS on ARM64 only" >&2; exit 1; }
-	{ cat toolchain/native.bfc; sed -e "s/@APP@/$$(xxd -p $(DRIP)/native.bf | tr -d '\n')/" -e "s/@RUNTIME@/$$(xxd -p $(DRIP)/native_rt.bf | tr -d '\n')/" toolchain/native_boot.bfc; } > $@0.bfc
+	{ printf 's/@APP@/'; xxd -p $(DRIP)/native.bf | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(DRIP)/native_rt.bf | tr -d '\n'; printf '/\n'; } > $@0.sed
+	{ cat toolchain/native.bfc; sed -f $@0.sed toolchain/native_boot.bfc; } > $@0.bfc
 	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
 	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
 	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
