@@ -47,7 +47,7 @@ queue(ts m)                          # what a condition says about q counts for 
 ? last(4) fails "two or three"
 ? (first(0) sort(2)) == (5 "s")
 ? max([("a" [1]) ("b" [1 2])] key=lambda e: len(e[1])) == ("b" [1 2])
-? queue(["a" "a"] "x") == {"a" ["x" "x"]}
+? queue(["a" "a"] "x") == {"a": ["x" "x"]}
 ? unique([3 1 3 2 1]) == [3 1 2]
 ? unique(["a" "bb" "c"] key=len) == ["a" "bb"]
 ? unique([(1 2) (1 3)] .0) == [(1 2)]

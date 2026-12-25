@@ -1,14 +1,14 @@
 # BAIFAI, short form
 
-Python without commas, `def` and `return`, compiled: blanks separate arguments, list items, and keys and values. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
+Python without commas, `def` and `return`, compiled: blanks separate arguments, list items and the entries of maps. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
 
 ```
 rec Item name price stock            # a record: Item("pen" 120 4), it.price
 rec Dir name subs                    # its parts may hold others of its kind, or none
 one Tree = Leaf n | Node a b         # one of several forms: Leaf(1), taken apart with match
-TAX = {"food" 7 "tool" 20}           # a constant
+TAX = {"food": 7 "tool": 20}         # a constant
 gross(price kind) = price + price * TAX[kind] // 100
-parse(s)                             # "pen:3 ink:10 ?" to {"ink" 10 "pen" 3}
+parse(s)                             # "pen:3 ink:10 ?" to {"ink": 10 "pen": 3}
   d = {}
   for s.split()                      # without a name: it, and its fields are names
     m = re.fullmatch(r"([a-z]+):(\d+)" it)
@@ -37,7 +37,7 @@ till(events)
         "{i}: {who} has {cash[who]}"
       "out": "{i}: too much" if cash.get(who 0) < n else "{i}: ok"
       else: "{i}: what is {act}?"
-top(sales least)                     # {name amount} to rows, the largest first, and a total
+top(sales least)                     # {name: amount} to rows, the largest first, and a total
   r = [(k v "high" if v > 9 else "low") for (k v) in sort(sales.items() -.1 .0) if v >= least]
   r + [("total" sum(r .1) "")]
 report(rows)

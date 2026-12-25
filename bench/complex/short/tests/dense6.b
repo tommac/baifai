@@ -49,16 +49,16 @@ settle(bal)
     emit Pay(a b n)
 g(b) = settle(b)
 f3(n)
-  d = {"x" n "y" -n}
+  d = {"x": n "y": -n}
   settle(d)
 ? f3(3) == [Pay("y" "x" 3)]
-? g({"x" 3 "y" -3}) == [Pay("y" "x" 3)]
+? g({"x": 3 "y": -3}) == [Pay("y" "x" 3)]
 report(d)
   d["n"] = 3
   for k in d: say k
   say "end"
 both()
-  d = {"a" 1}
+  d = {"a": 1}
   t = report(d)
   (t len(d))
 ? both() == ("a\nn\nend" 2)

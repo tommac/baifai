@@ -44,11 +44,11 @@ fill(names)
   [(t.name t.row) for t in taken]
 ? pre("a" 3) == "  a!x"
 ? name_f("a" "b") == ["a" "b"]
-? rows({"b" 2 "a" 1}) == "a 1/b 2"
+? rows({"b": 2 "a": 1}) == "a 1/b 2"
 ? all_of([1 2] [3]) == [0 1 2 9 3]
 ? letters("ab") == ["a" "b" "."]
-? over({"x" 1 "z" 2}) == {"x" 1 "z" 9}
-? under({"x" 1} {"z" 5}) == {"x" 1 "z" 5}
+? over({"x": 1 "z": 2}) == {"x": 1 "z": 9}
+? under({"x": 1} {"z": 5}) == {"x": 1 "z": 5}
 ? one_set([1 1] [2]) == {1 2 7}
 ? times(2 3) == [6 6]
 ? either("" [1]) == "y"
@@ -63,7 +63,7 @@ fill(names)
 ? mixed("a" []) == "no"
 ? twice([1 2]) == [1 1 2 2]
 ? pairs([1 0]) == [(1 1) (1 0)]
-? copy({"b" 2}) == ({"a" 1 "b" 2} {"b" 2})
-? fresh() == {"a" 1}
-? of_pairs([("b" 1) ("a" 2)]) == {"a" 2 "b" 1}
+? copy({"b": 2}) == ({"a": 1 "b": 2} {"b": 2})
+? fresh() == {"a": 1}
+? of_pairs([("b" 1) ("a" 2)]) == {"a": 2 "b": 1}
 ? fill(["ab" "cd" "e"]) == [("ab" 2) ("e" 1)]

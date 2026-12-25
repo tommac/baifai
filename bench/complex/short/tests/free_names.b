@@ -10,7 +10,7 @@ sets(a b xs)
   p = {a b}
   for x in xs: p.add(x)
   sorted(p)
-maps(a b) = {a b}
+maps(a b) = {a: b}
 group_up(xs)
   d = {}
   for (n s e) in xs: d[n] += (s e)
@@ -24,14 +24,14 @@ low2(s)
   t = str.maketrans("ab", "xy")
   s.translate(t)
 two(xs) = sort(xs a b: b a b: -a)
-? go(3) == "<(6 8)>"
+? go(3) == "<(6, 8)>"
 ? sets(5 1 [3]) == [1 3 5]
-? maps(5 1) == {5 1}
+? maps(5 1) == {5: 1}
 ? group_up([("a" 3 4) ("b" 1 2) ("a" 1 2)]) == [("a" 1 2) ("a" 3 4) ("b" 1 2)]
 ? least(4 2) == (2 4)
 ? first([1 5 7] 5) == (2 1 1)
 ? first([1 5 7] 9) == (-1 -1 -1)
-? second({"a" 1 "b" 3 "c" 3}) == ["b" "c" "a"]
+? second({"a": 1 "b": 3 "c": 3}) == ["b" "c" "a"]
 ? low("A-BxC") == "abxc"
 ? low2("cab") == "cxy"
 ? two([(1 2) (3 1) (4 1)]) == [(4 1) (3 1) (1 2)]

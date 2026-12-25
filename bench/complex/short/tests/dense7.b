@@ -16,7 +16,7 @@ both(a b) = a and b and a[0] == b
 ? used("ab") == "yes"
 ? used("a1") == "no"
 ? keep(["a" "" "b1"] valid(it)) == ["a"]
-? "{bool(closed([1 2 1]))}" == "true"
+? "{bool(closed([1 2 1]))}" == "True"
 ? bool(both([1] 1))
 ? not both([] 1)
 ? any(["" "a"] x: x and x == "a")

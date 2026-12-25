@@ -54,4 +54,4 @@ remaining_fixtures(teams results) = map(keep(all_pairings(schedule(teams)) (.0 .
 result_key_map(teams sought) = set(map(keep(all_pairings(schedule(teams)) .2 == sought) (.0 .1)))
 
 TEAMS = ["Aster" "Birch" "Cedar" "Dune"]
-RESULTS = {(0 0) (2 1) (0 1) (0 0) (1 0) (3 2) (1 1) (1 0)}
+RESULTS = {(0 0): (2 1) (0 1): (0 0) (1 0): (3 2) (1 1): (1 0)}

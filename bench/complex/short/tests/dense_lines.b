@@ -42,7 +42,7 @@ nested(n)
     out += x
   out
 pair(n): return n, -n
-? counts(4) == (0 6 [0 1 2 3] {"p" 4})
+? counts(4) == (0 6 [0 1 2 3] {"p": 4})
 ? counts(2) == (9 8 [0 1] {})
 ? swap([1 2 3]) == ([3 2 1] 2 3)
 ? swap([5 7]) == ([7 5] 5 7)

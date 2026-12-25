@@ -9,7 +9,7 @@ build(edges)
 route(edges a b)
   g = build(edges)
   need a in g and b in g "unknown place"
-  best = {a 0}; prev = {}; todo = {a}
+  best = {a: 0}; prev = {}; todo = {a}
   while todo
     x = min(todo best[it])
     todo.remove(x)

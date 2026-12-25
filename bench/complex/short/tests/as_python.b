@@ -11,8 +11,8 @@ h(a b) = a or b
 isbig(x) = x > 1
 nested(ps)
   for ps: emit count([1 2 3] it > n)
-? f({1 2 3 4}) == [3 7 0 6 0 6]
-? [g({1 0 2 5} 1) g({1 0 2 5} 2) g({1 0} 3)] == [7 5 7]
+? f({1: 2 3: 4}) == [3 7 0 6 0 6]
+? [g({1: 0 2: 5} 1) g({1: 0 2: 5} 2) g({1: 0} 3)] == [7 5 7]
 ? h("" "x") == "x"
 ? h([1] []) == [1]
 ? (0 or 5) == 5
@@ -25,19 +25,19 @@ nested(ps)
 ? count([P("a" 1) P("b" 0)] n) == 1
 ? count([true false true] true) == 2
 ? nested([P("a" 1) P("b" 0)]) == [2 3]
-? count({"a" 1} "a") == 1
-? dict([(1 2) (3 4)]) == {1 2 3 4}
-? dict([1 2] (it it * 2)) == {1 2 2 4}
-? dict([1 2] x: (x x * 2)) == {1 2 2 4}
-? dict([1 2] x: x x * 2) == {1 2 2 4}
-? dict({1 0 2 5} k v: (v k)) == {0 1 5 2}
-? dict([P("a" 1)] name) == {"a" P("a" 1)}
-? dict([P("a" 1)] name n) == {"a" 1}
-? group([1 2 3] it % 2) == {0 [2] 1 [1 3]}
-? group([1 2 3] x: x % 2 -x) == {0 [-2] 1 [-1 -3]}
-? sum({1 2 3 4}.items() k v: k * v) == 14
-? {1 2}.items() == [(1 2)]
-? {1 2}.values() == [2]
+? count({"a": 1} "a") == 1
+? dict([(1 2) (3 4)]) == {1: 2 3: 4}
+? dict([1 2] (it it * 2)) == {1: 2 2: 4}
+? dict([1 2] x: (x x * 2)) == {1: 2 2: 4}
+? dict([1 2] x: x x * 2) == {1: 2 2: 4}
+? dict({1: 0 2: 5} k v: (v k)) == {0: 1 5: 2}
+? dict([P("a" 1)] name) == {"a": P("a" 1)}
+? dict([P("a" 1)] name n) == {"a": 1}
+? group([1 2 3] it % 2) == {0: [2] 1: [1 3]}
+? group([1 2 3] x: x % 2 -x) == {0: [-2] 1: [-1 -3]}
+? sum({1: 2 3: 4}.items() k v: k * v) == 14
+? {1: 2}.items() == [(1 2)]
+? {1: 2}.values() == [2]
 ? enumerate("ab") == [(0 "a") (1 "b")]
 ? "abc".startswith("ab") and "abc".endswith("c") and " a ".strip() == "a"
 ? "a b".split() == ["a" "b"]
@@ -58,9 +58,9 @@ nested(ps)
 ? min([3 1 2] x: x % 2 x) == (0 2)
 ? map([1 2] x: x x + 1) == [(1 2) (2 3)]
 ? distinct([(1 2) (1 3)] (a b): a b)
-? keep({1 0 2 5} k v: v > 0) == {2 5}
-? keep({1 0 2 5}.items() k v: v > 0) == [(2 5)]
-? keep({1 0 2 5} it > 1) == [2]
+? keep({1: 0 2: 5} k v: v > 0) == {2: 5}
+? keep({1: 0 2: 5}.items() k v: v > 0) == [(2 5)]
+? keep({1: 0 2: 5} it > 1) == [2]
 ? keep([5 0] i x: x) == [(0 5)]
 number(xs)
   for i x in enumerate(xs 1): say "{i}. {x}"
@@ -79,16 +79,16 @@ e2(ps)
 c2(cells)
   for x y in cells: emit x * y
 ? z2([1 2] [3 4]) == [3 8]
-? s2({"a" 2 "b" 1}) == ["b1" "a2"]
+? s2({"a": 2 "b": 1}) == ["b1" "a2"]
 ? e2([(5 1) (6 1)]) == [5 7]
 ? c2(set([(2 3) (4 5)])) == [6 20]
 ? map(zip([1 2] [3 4]) a b: a * b) == [3 8]
-? map(rev(pairs({1 2 3 4})) k v: k + v) == [7 3]
+? map(rev(pairs({1: 2 3: 4})) k v: k + v) == [7 3]
 ranks(m)
   for i (k v) in sort(pairs(m) -.1): emit "{i}{k}{v}"
 both2(is ps)
   for i (a b) in zip(is ps): emit i * (a + b)
-? ranks({"a" 1 "b" 2}) == ["0b2" "1a1"]
+? ranks({"a": 1 "b": 2}) == ["0b2" "1a1"]
 ? both2([2 3] [(1 2) (3 4)]) == [6 21]
 host(s)
   (a b) = split(s ":")

@@ -47,12 +47,12 @@ dead_ends(maze)
       if x == " " and len(adjacent_open(maze (r c))) == 1: emit (r c)
 
 maze_stats(maze)
-  {"width" len(maze[0])
-   "height" len(maze)
-   "open_cells" sum(maze count(it it == " "))
-   "chambers" sum(maze[1::2] count(it[1::2] it == " "))
-   "dead_ends" len(dead_ends(maze))
-   "solution_steps" len(solve_maze(maze)) - 1}
+  {"width": len(maze[0])
+   "height": len(maze)
+   "open_cells": sum(maze count(it it == " "))
+   "chambers": sum(maze[1::2] count(it[1::2] it == " "))
+   "dead_ends": len(dead_ends(maze))
+   "solution_steps": len(solve_maze(maze)) - 1}
 
 crop_maze(maze top left bottom right)
   need 0 <= top < bottom <= len(maze) "invalid vertical crop"

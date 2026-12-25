@@ -12,10 +12,10 @@ f()
   o
 g()
   o = []
-  for k v in {"a" 1 "b" 2}: o += "{k}{v}"
+  for k v in {"a": 1 "b": 2}: o += "{k}{v}"
   o
-h() = ["{k}{v}" for (k v) in {"a" 1 "b" 2}]
-two(a) = {"a" 1 "b" 2}[a]
+h() = ["{k}{v}" for (k v) in {"a": 1 "b": 2}]
+two(a) = {"a": 1 "b": 2}[a]
 ? [act(a) for a in ["borrow" "return" "reserve" "cancel" "eat"]] == [true true true true false]
 ? (side("D") side("C") side("x")) == (0 0 1)
 ? small([1 2 3 4 5 2]) == [1 2 3 4 2]
@@ -27,7 +27,7 @@ two(a) = {"a" 1 "b" 2}[a]
 ? h() == ["a1" "b2"]
 ? two("b") == 2
 emptied(xs)
-  m = {"a" 1}; m.clear(); s = {""}; s.clear(); r = [[1] [2]]; r[0].clear()
+  m = {"a": 1}; m.clear(); s = {""}; s.clear(); r = [[1] [2]]; r[0].clear()
   for xs: m[it] += 1; s.add(it)
   (m s r)
-? emptied(["x" "y" "x"]) == ({"x" 2 "y" 1} set(["x" "y"]) [[] [2]])
+? emptied(["x" "y" "x"]) == ({"x": 2 "y": 1} set(["x" "y"]) [[] [2]])

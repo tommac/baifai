@@ -63,4 +63,4 @@ inventory_report(items)
 
 STOCK = [Item("A10" "Notebook" 18 12 6) Item("B20" "Pencil box" 7 10 5) Item("C30" "Ink bottle" 3 4 2)]
 ORDER = [OrderLine("A10" 8) OrderLine("B20" 9) OrderLine("C30" 2)]
-COSTS = {"A10" 325 "B20" 450 "C30" 275}
+COSTS = {"A10": 325 "B20": 450 "C30": 275}

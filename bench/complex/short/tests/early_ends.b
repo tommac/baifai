@@ -39,8 +39,8 @@ row2(n) = n * "ab"
 ? given([1 2 -1 3]) == [2 4]
 ? given([]) == []
 ? [pick(some(0)) pick(some(1)) pick2(some(0)) pick2(some(1))] == ["-" "b" "-" "a"]
-? [has({"a" 0} "a") has({"a" 1} "a") has({"a" 1} "b")] == ["no" "yes" "no"]
-? order({"a" 1 "b" 3 "c" 3}) == ["b" "c" "a"]
-? dbl({"a" 1 "b" 3}) == {"a" 2 "b" 6}
+? [has({"a": 0} "a") has({"a": 1} "a") has({"a": 1} "b")] == ["no" "yes" "no"]
+? order({"a": 1 "b": 3 "c": 3}) == ["b" "c" "a"]
+? dbl({"a": 1 "b": 3}) == {"a": 2 "b": 6}
 ? [kind(-1) kind(0) kind(4)] == ["minus" "zero" "plus"]
 ? [row(3) row(0) row2(2)] == ["***" "none" "abab"]

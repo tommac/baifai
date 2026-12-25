@@ -78,7 +78,7 @@ def spelled(x):
     if isinstance(x, str): return json.dumps(x, ensure_ascii=False)
     if isinstance(x, list): return "[" + " ".join(map(spelled, x)) + "]"
     if isinstance(x, tuple): return "(" + " ".join(map(spelled, x)) + ")"
-    if isinstance(x, dict): return "{" + " ".join(spelled(k) + " " + spelled(v) for k, v in x.items()) + "}"
+    if isinstance(x, dict): return "{" + " ".join(spelled(k) + ": " + spelled(v) for k, v in x.items()) + "}"
     return str(x)
 
 

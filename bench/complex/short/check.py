@@ -30,7 +30,7 @@ def run(name):
     """The program's own tests, and the examples of the Python program and more calls against Python's answers."""
     source, g = p.python(name)
     calls = re.findall(r"^# >>> (.*)$", source, re.M) + MORE.get(name, [])
-    short = [re.sub(r'\(\((".*?")\)\)', r"([\1])", re.sub(r'(["\w)]):', r"\1", c).replace("True", "true").replace("False", "false")) for c in calls]
+    short = [re.sub(r'\(\((".*?")\)\)', r"([\1])", c.replace("True", "true").replace("False", "false")) for c in calls]
     out = tests(HERE / f"{name}.b", short).split("\n")
     if re.fullmatch(r"\d+ of \d+ tests pass", out[-1]):
         out.pop()

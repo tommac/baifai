@@ -333,7 +333,7 @@ grow(xs)
   out = []
   seen = set()
   by = {}
-  m = {"a" 1}
+  m = {"a": 1}
   out.extend(xs)
   out.extend(reversed(xs))
   out.insert(1 99)
@@ -343,7 +343,7 @@ grow(xs)
   seen.discard(1)
   seen.discard(1)
   seen |= set([8])
-  m.update({"b" 2 "a" 5})
+  m.update({"b": 2 "a": 5})
   m.setdefault("c" 9)
   m.setdefault("a" 9)
   for xs: by.setdefault(it % 2 []).append(it)
@@ -352,7 +352,7 @@ grow(xs)
   m.pop("zz" none)
   n = m.pop("zz" none)
   (out seen by m (g h) n == none)
-? grow([1 2 3]) == ([1 99 2 3 3 2 98 1] set([2 3 8]) {0 [2] 1 [1 3]} {"a" 5 "c" 9} (7 2) true)
+? grow([1 2 3]) == ([1 99 2 3 3 2 98 1] set([2 3 8]) {0: [2] 1: [1 3]} {"a": 5 "c": 9} (7 2) true)
 bits(n)
   a = n
   a <<= 3

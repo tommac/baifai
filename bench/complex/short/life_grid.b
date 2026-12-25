@@ -50,7 +50,7 @@ place(canvas pattern top left)
   out
 
 detect_period(grid limit)
-  seen = {make_grid(grid) 0}
+  seen = {make_grid(grid): 0}
   for g in 1..limit
     grid = step(grid)
     if grid in seen: ret g - seen[grid]

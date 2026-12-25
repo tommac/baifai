@@ -23,11 +23,11 @@ nums(a b) = (gcd(a b) math.gcd(a b) lcm(a b) isqrt(a))
 ? gaps([1 4 9]) == [3 5]
 ? gaps([]) == []
 ? run([1 2 3]) == [1 3 6]
-? tally("abca") == {"a" 2 "b" 1 "c" 1}
+? tally("abca") == {"a": 2 "b": 1 "c": 1}
 ? cells(2 2) == [(0 0) (0 1) (1 0) (1 1)]
 ? bits(2) == ["00" "01" "10" "11"]
 ? once_each(["b" "a" "b"]) == ["b" "a"]
-? zeros(["b" "a"]) == {"a" 0 "b" 0}
+? zeros(["b" "a"]) == {"a": 0 "b": 0}
 ? nums(12 18) == (6 6 36 3)
 ? [gcd(-12 18) gcd(0 5) gcd(0 0) lcm(4 0) lcm(-4 6)] == [6 5 0 0 12]
 ? [isqrt(x) for x in [0 1 3 4 99 100 9223372036854775807]] == [0 1 1 2 9 10 3037000499]
@@ -35,6 +35,6 @@ nums(a b) = (gcd(a b) math.gcd(a b) lcm(a b) isqrt(a))
 # a value may be called like a library
 marks(math) = [k for k, v in math.items() if v > 1]
 words_in(dict w) = w in dict and dict.get(w) > 0
-? marks({"a" 1 "b" 2}) == ["b"]
-? words_in({"a" 1} "a")
-? collections.Counter("aab") == {"a" 2 "b" 1}
+? marks({"a": 1 "b": 2}) == ["b"]
+? words_in({"a": 1} "a")
+? collections.Counter("aab") == {"a": 2 "b": 1}

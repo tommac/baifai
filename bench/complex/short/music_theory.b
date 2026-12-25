@@ -1,7 +1,7 @@
 !b music_theory
 NAMES = words("C C# D D# E F F# G G# A A# B C DB D EB E F GB G AB A BB B")
-SCALES = {"major" [0 2 4 5 7 9 11] "minor" [0 2 3 5 7 8 10] "dorian" [0 2 3 5 7 9 10] "pentatonic" [0 2 4 7 9]}
-CHORDS = {"major" [0 4 7] "minor" [0 3 7] "diminished" [0 3 6] "seventh" [0 4 7 10]}
+SCALES = {"major": [0 2 4 5 7 9 11] "minor": [0 2 3 5 7 8 10] "dorian": [0 2 3 5 7 9 10] "pentatonic": [0 2 4 7 9]}
+CHORDS = {"major": [0 4 7] "minor": [0 3 7] "diminished": [0 3 6] "seventh": [0 4 7 10]}
 INTERVALS = split("unison,minor second,major second,minor third,major third,perfect fourth,tritone,perfect fifth,minor sixth,major sixth,minor seventh,major seventh,octave" ",")
 
 note_name(midi)
@@ -43,7 +43,7 @@ triad_quality(root kind degree)
   a = degree_note(root kind degree - 1)
   b = degree_note(root kind degree + 1)
   c = degree_note(root kind degree + 3)
-  {(4 3) "major" (3 4) "minor" (3 3) "diminished"}.get((b - a c - b) "other")
+  {(4 3): "major" (3 4): "minor" (3 3): "diminished"}.get((b - a c - b) "other")
 
 harmonize(root kind="major") = map(1..len(SCALES[kind]) (it scale_degree(root kind it) triad_quality(root kind it)))
 

@@ -1,6 +1,6 @@
 !b inventory
 rec Lot sku qty day
-UNIT = {"box" 12 "pack" 6 "each" 1}
+UNIT = {"box": 12 "pack": 6 "each": 1}
 parse_line(s)
   m = re.fullmatch(r"(\d+) (box|pack|each) ([A-Z]{2}\d+)" s.strip())
   need m "bad line: {s}"

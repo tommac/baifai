@@ -13,7 +13,7 @@ run(xs)
   ys = a.1
   ys.pop()
   z = ys.pop()
-  q = {"a" 1}
+  q = {"a": 1}
   (a.0 z remove(ys 4) get(q "a") len(s) add(ys 9))
 tell(p) = "{p.name}: {p.qty}"
 lines(s) = [Line(w i) for i, w in enumerate(s.split())]
@@ -53,8 +53,8 @@ shown(form name) = name == "" or form.get(name "") != "" and shown(form form.get
 ? word("abcde" {"x"}) == ["ok"]
 ? ci("xABcaZ APT 7 apt 8") == ["ABca" "A" "a"]
 ? ci("APT 7") == ["A"]
-? quoted({"-" 4 "b" 5}) == "  4-, b"
+? quoted({"-": 4 "b": 5}) == "  4-, b"
 ? last(["a" "bcd"]) == 3
 ? expr("(1+2)+4" 0) == (7 7)
-? shown({"a" ""} "a") == false
-? shown({"a" "b" "b" "a"} "") == true
+? shown({"a": ""} "a") == false
+? shown({"a": "b" "b": "a"} "") == true

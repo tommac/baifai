@@ -2,7 +2,7 @@
 # values of every kind, for the calls that a program makes up itself
 one Tree = Leaf n | Node a b
 rec P name tags best
-KINDS = {"book" 14 "film" 3}
+KINDS = {"book": 14 "film": 3}
 depth(t)
   match t
     Leaf n: n
@@ -22,7 +22,7 @@ due(kinds days)
     t = d
     out += "due {d + KINDS[kinds[k]]}"
   (out {k: len(v) for (k v) in kinds.items()})
-? due({"A" "book"} [(1 "A")]) == (["due 15"] {"A" 4})
+? due({"A": "book"} [(1 "A")]) == (["due 15"] {"A": 4})
 ? depth(Node(Leaf(1) Leaf(2))) == 3
-show (depth(Node(Leaf(1) Leaf(2))) label(P("a" {"x"} none)) both({1, 2} {1 "a"}) size(true [[1]]) total((1 2)) named("") down(3))
-show due({"A" "book"} [(1 "A")])
+show (depth(Node(Leaf(1) Leaf(2))) label(P("a" {"x"} none)) both({1, 2} {1: "a"}) size(true [[1]]) total((1 2)) named("") down(3))
+show due({"A": "book"} [(1 "A")])

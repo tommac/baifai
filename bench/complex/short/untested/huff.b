@@ -18,7 +18,7 @@ build(s)
   ts[0]
 codes(t p)
   match t
-    Leaf ch _: {ch (p or "0")}
+    Leaf ch _: {ch: (p or "0")}
     Fork _ a b: {**codes(a p + "0") **codes(b p + "1")}
 encode(s)
   m = codes(build(s) "")

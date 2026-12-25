@@ -1,6 +1,6 @@
 !b orders
 # a file without calls or tests: `b` has to find the types and telling calls for every function by itself
-KINDS = {"tool" 3 "food" 1}
+KINDS = {"tool": 3 "food": 1}
 one Ex = Num n | Var s | Neg a | Add a b
 ev(e env)
   match e

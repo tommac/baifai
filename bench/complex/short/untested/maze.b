@@ -1,6 +1,6 @@
 !b maze
 from collections import deque
-D = {"N" (0 -1) "E" (1 0) "S" (0 1) "W" (-1 0)}
+D = {"N": (0 -1) "E": (1 0) "S": (0 1) "W": (-1 0)}
 grid(text)
   g = [list(l) for l in text.strip().split("\n")]
   need g and all(len(r) == len(g[0]) for r in g) "ragged"

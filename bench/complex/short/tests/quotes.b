@@ -27,7 +27,7 @@ h(xs)
     if m is none: continue
     if best is none or m > best[0]: best = (m x)
   best
-? a({"a" -2}) == "-2's -|"
+? a({"a": -2}) == "-2's -|"
 ? b("a\"") == "a'\"it's\"xa\""
 ? c("\"ab\" \"c'\"") == ["ab" "c"]
 ? d("\na\n") == "adon't"
