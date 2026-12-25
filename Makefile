@@ -261,3 +261,46 @@ $(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc tool
 	$@1 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
 	cmp $@1 $@2
 	mv $@1 $@
+
+# bfz (bfz/README.md): the code library's lossless compressor as a command. The codec is the library's file, unchanged; toolchain/native_lz.bfc has
+# faster versions of its loops, which the backend puts in where a function is the same by content. A loop that no longer matches stops the build.
+LIBRARY ?= $(firstword $(wildcard codeLibrary/16_codecs ../baifai-library/16_codecs) codeLibrary/16_codecs)
+CODEC := $(LIBRARY)/1008_lz_huffman_codec.bfc
+BFZ := target/bfz
+.PHONY: bfz bfz-check bfz-race
+bfz: $(BFZ)/bfz
+
+# The kernels must give what the library's functions give: on 80,000 made-up arguments each, on 4,000 damaged files, short and long, and on 1,600 made-up
+# texts, there and back. Every case runs with and without the kernels, and both must print the same.
+BFZ_PARTS := 0 1 2 3
+bfz-check: $(BFZ)/check $(BFZ)/check_plain $(BFZ)/bfz
+	head -c 20000 $(CODEC) > $(BFZ)/short; cat $(CODEC) toolchain/native_lz.bfc > $(BFZ)/long
+	for i in $(BFZ_PARTS); do for p in check check_plain; do $(BFZ)/$$p kernels $$((i * 20000)) 20000 > $(BFZ)/kernels.$$i.$$p & done; done; wait
+	for i in $(BFZ_PARTS); do for p in check check_plain; do { f=short; test $$i -lt 2 || f=long; $(BFZ)/$$p damage $(BFZ)/$$f $${i}000 1000; echo $$?; } > $(BFZ)/damage.$$i.$$p & done; done; wait
+	for i in $(BFZ_PARTS); do for p in check check_plain; do { $(BFZ)/$$p made $(BFZ)/long $$((i * 400)) 400; echo $$?; } > $(BFZ)/made.$$i.$$p & done; done; wait
+	for i in $(BFZ_PARTS); do test "$$(wc -l < $(BFZ)/kernels.$$i.check)" -eq 19 && cmp $(BFZ)/kernels.$$i.check $(BFZ)/kernels.$$i.check_plain || exit 1; done
+	for t in damage made; do for i in $(BFZ_PARTS); do cat $(BFZ)/$$t.$$i.check; test "$$(tail -1 $(BFZ)/$$t.$$i.check)" = 0 && cmp $(BFZ)/$$t.$$i.check $(BFZ)/$$t.$$i.check_plain || exit 1; done; done
+
+# make bfz-race FILES="..." [ROUNDS=15]: size and speed against gzip
+ROUNDS ?= 15
+bfz-race: $(BFZ)/bfz
+	$(PYTHON) -B bfz/race.py $(BFZ)/bfz --rounds $(ROUNDS) $(FILES)
+
+$(BFZ)/bfz.bfc $(BFZ)/check.bfc: $(BFZ)/%.bfc: $(CODEC) bfz/%.bfc
+$(BFZ)/runtime.bfc: toolchain/native_rt.bfc toolchain/native_lz.bfc
+$(BFZ)/bfz.bfc $(BFZ)/check.bfc $(BFZ)/runtime.bfc:
+	mkdir -p $(BFZ)
+	cat $^ > $@
+
+$(BFZ)/bfz.bf $(BFZ)/check.bf $(BFZ)/runtime.bf: $(BFZ)/%.bf: $(BFZ)/%.bfc $(OUT)/rebuilt.bf
+	$(call GUEST_BUILD,$<,$@.new)
+	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
+	mv $@.new $@
+
+$(BFZ)/bfz $(BFZ)/check: $(BFZ)/%: $(BFZ)/%.bf $(BFZ)/runtime.bf $(DRIP)/native
+	$(DRIP)/native --names $< $(BFZ)/runtime.bf $@.names
+	@for f in $$(sed -n 's/^fn \(tuned\.z_[a-z0-9_]*\).*/\1/p' toolchain/native_lz.bfc); do grep -q " $$f$$" $@.names || { echo "$$f no longer matches the library's function"; exit 1; }; done
+	$(DRIP)/native $< $(BFZ)/runtime.bf $@.new && chmod +x $@.new && mv $@.new $@
+
+$(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
+	$(call NATIVE_BUILD,,$<)

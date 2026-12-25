@@ -1,0 +1,732 @@
+; ---- LZ kernels: appended to native_rt.bfc ----
+; The loops of lz_huffman_codec over memory. ref.z_X is the library's own function X, word for word; tuned.z_X gives the same result, also for
+; damaged data: what a fast loop cannot vouch for goes one step at a time through a slow one. For arguments that compress and decompress never pass
+; (codes longer than 15 bits, blocks that do not rise or leave the input, more than 2^28 bytes) it stops the program instead of giving a result.
+; State that a fast loop leaves behind when it stops lies at raw.base + 2816.
+fn ref.z_slice(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((v) v))
+fn ref.z_join(Bytes Bytes)->Bytes:(bytes_concat $0 $1)
+fn ref.z_octet(I I Bytes I)->I:(bor $0 (shl (match (byte_at $2 (w+ $3 $1)) ((_) 0) ((v) v)) (w* 8 $1)))
+fn ref.z_word_at(Bytes I)->I:(fold (range 0 8) 0 @ref.z_octet $0 $1)
+fn ref.z_words_from(Bytes I I [I])->[I] ~ (clamp $2 0 99999999):(if (<= $2 0) $3 (@ref.z_words_from $0 (+ $1 8) (- $2 1) (list_push $3 (@ref.z_word_at $0 $1))))
+fn ref.z_low8([I] I I)->[I]:(list_push $0 (band (ushr $2 (w* 8 $1)) 255))
+fn ref.z_eight([I] I)->[I]:(fold (range 0 8) $0 @ref.z_low8 $1)
+fn ref.z_add_words(Bytes [I])->Bytes:(bytes_concat $0 (u8_list_to_bytes (fold $1 (@ref.z_none) @ref.z_eight)))
+fn ref.z_set([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
+fn ref.z_fill(I I [I])->[I] ~ (clamp $0 0 99999999):(if (<= $0 0) $2 (@ref.z_fill (- $0 1) $1 (list_push $2 $1)))
+fn ref.z_count([I] I [I])->[I] ~ (clamp (- (list_len $0) $1) 0 99999999):(match (list_get $0 $1) ((_) $2) ((r) (@ref.z_count $0 (+ $1 1) (@ref.z_set $2 r (+ 1 (get_or $2 r 0))))))
+fn ref.z_nth(I [I])->I:(get_or $1 $0 0)
+fn ref.z_pick([I] [I])->[I]:(map $1 @ref.z_nth $0)
+fn ref.z_none()->[I]:(list_new I)
+fn ref.z_bits([I] I)->I:(let ((k (ushr $1 6)) (s (band $1 63))) (bor (ushr (get_or $0 k 0) s) (shl (shl (get_or $0 (w+ k 1) 0) 1) (w- 63 s))))
+fn ref.z_min(I I)->I:(if (< $0 $1) $0 $1)
+fn ref.z_LONG()->I:1023
+fn ref.z_MORE()->I:96757023244288
+fn ref.z_same(I)->I ~ (ushr $0 1):(if (| (== $0 0) (!= (band $0 255) 0)) 0 (w+ 1 (@ref.z_same (ushr $0 8))))
+fn ref.z_same_from([I] I I I I)->I ~ (ssub $4 $3):(if (>= $3 $4) $4 (let ((d (bxor (@ref.z_bits $0 (shl (w+ $1 $3) 3)) (@ref.z_bits $0 (shl (w+ $2 $3) 3))))) (if (== d 0) (@ref.z_same_from $0 $1 $2 (@ref.z_min $4 (w+ $3 8)) $4) (@ref.z_min $4 (w+ $3 (@ref.z_same d))))))
+fn ref.z_sequence(I I I)->I:(bor $0 (bor (shl $1 18) (shl $2 36)))
+fn ref.z_zeros(I)->[I]:(@ref.z_fill $0 0 (@ref.z_none))
+fn ref.z_slot(I I I)->I:(w+ (shl $1 (w- 64 $2)) (ushr (w* $0 -3523014627193167555) $2))
+fn ref.z_word([I] I)->I:(@ref.z_bits $0 (shl $1 3))
+fn ref.z_slots([I] I I)->[I]:(let ((x (@ref.z_word $0 $1)) (h (@ref.z_slot x 2 $2))) (list I (@ref.z_slot (shl x 40) 0 $2) (@ref.z_slot (shl x 24) 1 $2) h (w+ (shl 5 (w- 64 $2)) (band $1 (w- (shl 2 (w- 64 $2)) 1))) (@ref.z_slot (bxor (w* x -3523014627193167555) (@ref.z_word $0 (w+ $1 24))) 4 $2) (@ref.z_slot (shl x 32) 3 $2)))
+fn ref.z_seen(I [I] [I])->I:(get_or $1 (get_or $2 $0 0) 0)
+fn ref.z_note([I] I [I] I)->[I]:(@ref.z_set $0 (get_or $2 $1 0) $3)
+fn ref.z_worth(I I I I)->I:(if (< $0 3) 0 (w+ (shl (w- (w* $0 $2) (if (== $1 $3) 32 (w+ 52 (shl (@ref.z_log2 $1) 3)))) 42) (w+ (shl $0 28) (w- 268435455 $1))))
+fn ref.z_length_of(I)->I:(band (ushr $0 28) 1023)
+fn ref.z_distance_of(I)->I:(w- 268435455 (band $0 268435455))
+fn ref.z_try(I I [I] I I I I)->I:(let ((l (@ref.z_same_from $2 $1 $3 0 $4))) (if (> l (@ref.z_length_of $0)) (@ref.z_most $0 (@ref.z_worth l (w- $3 $1) $5 $6)) $0))
+fn ref.z_near(I I)->I:(shl 1 (ushr (w- (w* $0 $1) 44) 3))
+fn ref.z_longer((* I I) I [I] I I I I)->(* I I):(let ((l (@ref.z_same_from $2 $1 $3 0 $4)) (e (w- $3 $1))) (if (if (if (< e $6) (> l (.0 $0)) false) (< (ushr e (ushr (w* (w- l (.0 $0)) $5) 3)) (.1 $0)) false) (tup l e) $0))
+fn ref.z_links(I I I)->I:(if (> $1 8) (if (> $0 65535) 0 (if (> $0 32767) 1 3)) (if (< $2 64) (if (> $0 32767) 2 15) 0))
+fn ref.z_older((* I I) I [I] [I] I I I I)->(* I I):(let ((t (sdiv_or (list_len $3) 7 1)) (c (.1 $0)) (n (if (< (w- $4 c) (@ref.z_min (w* 2 t) 65536)) (get_or $3 (w+ (w* 5 t) (band c (w- (w* 2 t) 1))) 0) 0))) (tup (@ref.z_try (.0 $0) n $2 $4 $5 $6 $7) n))
+fn ref.z_find([I] [I] [I] I I I I I)->I:(let ((x (@ref.z_word $0 $3)) (r (w- $3 $6)) (a (@ref.z_seen 2 $1 $2)) (k (@ref.z_min $4 8))) (if (| (== x (@ref.z_word $0 r)) (== x (@ref.z_word $0 a))) (let ((g (fold (list I r a) 0 @ref.z_try $0 $3 $4 $5 $6)) (m (@ref.z_links $3 $7 (@ref.z_length_of g)))) (@ref.z_try (.0 (fold (range 0 m) (tup g a) @ref.z_older $0 $1 $3 $4 $5 $6)) (@ref.z_seen 4 $1 $2) $0 $3 $4 $5 $6)) (if (> $7 8) 0 (let ((b (@ref.z_longer (@ref.z_longer (@ref.z_longer (tup 0 268435456) (@ref.z_seen 0 $1 $2) $0 $3 k $5 (@ref.z_near 3 $5)) (@ref.z_seen 5 $1 $2) $0 $3 k $5 (@ref.z_near 4 $5)) (@ref.z_seen 1 $1 $2) $0 $3 k $5 268435456))) (@ref.z_most (@ref.z_worth (@ref.z_same_from $0 r $3 0 k) $6 $5 $6) (@ref.z_worth (.0 b) (.1 b) $5 0))))))
+fn ref.z_inner([I] I [I] I I)->[I]:(let ((h (@ref.z_slots $2 $1 $3)) (v (@ref.z_set $0 (get_or h 3 0) (@ref.z_seen 2 $0 h)))) (fold (if (< $1 (w- $4 8)) (list I 2 4) (list I 0 1 2 4 5)) v @ref.z_note h $1))
+fn ref.z_next(I I)->I:(w+ $0 (w+ 1 (ushr (clamp (w- $0 (@ref.z_most $1 65536)) 0 127) 6)))
+type ZFound = (* [I] [I] I)
+fn ref.z_parse([I] [I] [I] I I I I I I I I)->ZFound ~ (clamp (ssub $4 $3) 0 268435456):(if (>= $3 $4) (tup $1 $2 $5) (let ((l (if (< $9 0) 0 (@ref.z_length_of $9))) (s (if (== $3 0) 0 (@ref.z_find $0 $1 (@ref.z_slots $0 $3 $7) $3 (@ref.z_min (w- $4 $3) (@ref.z_LONG)) $8 $6 l))) (e (@ref.z_inner $1 $3 $0 $7 (if (> l 8) (w+ $3 9) $3))) (new (> s (w+ $9 (@ref.z_MORE))))) (if (if new (< (@ref.z_length_of s) 200) (| (< $9 0) (< (w- $3 $10) 2))) (if new (@ref.z_parse $0 e $2 (w+ $3 1) $4 $5 $6 $7 $8 s $3) (@ref.z_parse $0 e $2 (if (< $9 0) (@ref.z_next $3 $5) (w+ $3 1)) $4 $5 $6 $7 $8 $9 $10)) (let ((t (if new s $9)) (p (if new $3 $10)) (z (w+ p (@ref.z_length_of t)))) (@ref.z_parse $0 (fold (range (w+ $3 1) (w- z (w+ $3 1))) e @ref.z_inner $0 $7 z) (list_push $2 (@ref.z_sequence (w- p $5) (@ref.z_length_of t) (@ref.z_distance_of t))) z $4 z (@ref.z_distance_of t) $7 $8 (w- 0 (@ref.z_MORE)) 0)))))
+fn ref.z_price([I] I I)->I:(let ((k (ushr (w- $2 $1) 6))) (clamp (w+ 6 (sdiv_or (@ref.z_cost (@ref.z_count_bytes $0 (ushr $1 3) 8 k (@ref.z_zeros 256)) k) (shl k 3) 40)) 38 56))
+fn ref.z_add_one([I] I)->[I]:(@ref.z_set $0 $1 (w+ 1 (get_or $0 $1 0)))
+fn ref.z_count_literal([I] I [I])->[I]:(@ref.z_add_one $0 (band (@ref.z_word $2 $1) 255))
+type ZTally = (* [I] I I)
+fn ref.z_tally(ZTally I [I])->ZTally:(let ((l (@ref.z_low $1 18)) (r (@ref.z_low (ushr $1 18) 18)) (d (ushr $1 36))) (tup (@ref.z_add_one (@ref.z_add_one (fold (range (.1 $0) l) (.0 $0) @ref.z_count_literal $2) (w+ 256 (@ref.z_class_of r (@ref.z_RB)))) (w+ 288 (if (== d (.2 $0)) 0 (@ref.z_far_symbol d)))) (w+ (.1 $0) (w+ l r)) d))
+fn ref.z_count_all([I] I I [I])->[I]:(let ((t (fold $3 (tup (@ref.z_zeros 396) $1 1) @ref.z_tally $0))) (fold (range (.1 t) (w- $2 (.1 t))) (.0 t) @ref.z_count_literal $0))
+type ZParts = (* [[I]] [I] [I])
+fn ref.z_plus(I I)->I:(w+ $0 $1)
+fn ref.z_learn([I] I I [I] I)->I:(let ((c (@ref.z_part (@ref.z_count_all $0 $1 $2 $3) 0 256)) (n (fold c 0 @ref.z_plus))) (if (< n 256) $4 (clamp (w- (sdiv_or (fold c 0 @ref.z_weigh (@ref.z_log8 n)) n 40) 3) 24 56)))
+fn ref.z_last_distance([I])->I:(ushr (get_or $0 (w- (list_len $0) 1) 68719476736) 36)
+fn ref.z_parse_block((* [I] ZParts I) I [I] I)->(* [I] ZParts I):(let ((p (.1 $0)) (s (.2 $0)) (m (@ref.z_min $1 (w+ s 8192))) (q (@ref.z_price $2 s $1)) (a (@ref.z_parse $2 (.0 $0) (@ref.z_none) s m s 1 $3 q (w- 0 (@ref.z_MORE)) 0)) (r (if (< m $1) (@ref.z_parse $2 (.0 a) (.1 a) m $1 (.2 a) (@ref.z_last_distance (.1 a)) $3 (@ref.z_learn $2 s m (.1 a) q) (w- 0 (@ref.z_MORE)) 0) a))) (tup (.0 r) (tup (list_push (.0 p) (.1 r)) (list_push (.1 p) (.2 r)) (if (< $1 65536) (@ref.z_count_all $2 s $1 (.1 r)) (@ref.z_none))) $1))
+fn ref.z_parse_blocks([I] [I] I)->ZParts:(.1 (fold $1 (tup (@ref.z_zeros (w* 7 (shl 1 (w- 64 $2)))) (tup (list [I]) (@ref.z_none) (@ref.z_none)) 0) @ref.z_parse_block $0 $2))
+type ZTwo = (* [I] [I])
+fn ref.z_starts([I] I)->[I]:(list_push $0 (w+ (get_or $0 (- (list_len $0) 1) 0) $1))
+fn ref.z_place([I] I [I] [I])->[I] ~ (clamp (- (list_len $0) $1) 0 99999999):(match (list_get $0 $1) ((_) $3) ((r) (let ((p (get_or $2 r 0))) (@ref.z_place $0 (+ $1 1) (@ref.z_set $2 r (+ p 1)) (@ref.z_set $3 p $1)))))
+fn ref.z_sort_by([I] I)->[I]:(@ref.z_place $0 0 (fold (@ref.z_count $0 0 (@ref.z_fill $1 0 (@ref.z_none))) (list I 0) @ref.z_starts) (@ref.z_fill (list_len $0) 0 (@ref.z_none)))
+fn ref.z_digit(I I I)->I:(band (ushr $0 $1) (w- $2 1))
+fn ref.z_order([I] [I] I I I)->[I] ~ (clamp (ssub 64 $3) 0 64):(if (| (>= $3 64) (== (ushr $4 $3) 0)) $1 (@ref.z_order $0 (@ref.z_pick $1 (@ref.z_sort_by (map (@ref.z_pick $0 $1) @ref.z_digit $3 (shl 1 $2)) (shl 1 $2))) $2 (w+ $3 (@ref.z_most $2 1)) $4))
+fn ref.z_used([I] I [I])->[I] ~ (clamp (ssub (list_len $0) $1) 0 99999999):(match (list_get $0 $1) ((_) $2) ((x) (@ref.z_used $0 (w+ $1 1) (if (== x 0) $2 (list_push $2 $1)))))
+fn ref.z_merge([I] I [I] I [I] [I] I)->ZTwo ~ $6:(let ((a (get_or $0 $1 -1)) (q (get_or $2 (w+ $3 1) -1)) (b (if (< q 0) -1 (w+ (get_or $2 $3 0) q)))) (if (| (<= $6 0) (& (< a 0) (< b 0))) (tup $4 $5) (if (| (< b 0) (& (>= a 0) (<= a b))) (@ref.z_merge $0 (w+ $1 1) $2 $3 (list_push $4 a) (list_push $5 1) (- $6 1)) (@ref.z_merge $0 $1 $2 (w+ $3 2) (list_push $4 b) (list_push $5 0) (- $6 1)))))
+fn ref.z_level((* [I] [[I]]) I [I])->(* [I] [[I]]):(let ((m (@ref.z_merge $2 0 (.0 $0) 0 (@ref.z_none) (@ref.z_none) (w+ 2 (w* 2 (list_len $2)))))) (tup (.0 m) (list_push (.1 $0) (.1 m))))
+fn ref.z_ones([I] I I I)->I ~ (ssub $2 $1):(if (>= $1 $2) $3 (@ref.z_ones $0 (w+ $1 1) $2 (w+ $3 (get_or $0 $1 0))))
+fn ref.z_deeper([I] I [I] I)->[I] ~ $3:(if (<= $3 0) $0 (let ((s (get_or $2 (- $3 1) 0))) (@ref.z_deeper (@ref.z_set $0 s (w+ 1 (get_or $0 s 0))) $1 $2 (- $3 1))))
+fn ref.z_walk([I] [[I]] I I [I])->[I] ~ $2:(if (<= $2 0) $0 (let ((l (get_or $1 (- $2 1) (@ref.z_none))) (a (@ref.z_ones l 0 $3 0))) (@ref.z_walk (@ref.z_deeper $0 0 $4 a) $1 (- $2 1) (w* 2 (w- $3 a)) $4)))
+fn ref.z_lengths([I] I)->[I]:(let ((z (@ref.z_fill (list_len $0) 0 (@ref.z_none))) (u (@ref.z_used $0 0 (@ref.z_none))) (m (list_len u))) (if (< m 2) (if (== m 1) (@ref.z_set z (get_or u 0 0) 1) z) (let ((w (@ref.z_pick $0 u)) (o (@ref.z_order w (range 0 m) (if (< m 40) 4 9) 0 (fold w 0 @ref.z_most))) (r (fold (range 0 $1) (tup (@ref.z_none) (list [I])) @ref.z_level (@ref.z_pick w o)))) (@ref.z_walk z (.1 r) $1 (w* 2 (w- m 1)) (@ref.z_pick u o)) )))
+fn ref.z_mirror([I] I I)->[I]:(list_push $0 (bor (ushr (get_or $0 (ushr $1 1) 0) 1) (shl (band $1 1) (w- $2 1))))
+fn ref.z_mirrored(I)->[I]:(fold (range 0 (shl 1 $0)) (@ref.z_none) @ref.z_mirror $0)
+fn ref.z_next_start((* [I] I) I [I] I)->(* [I] I):(let ((c (get_or $2 $1 0))) (tup (list_push (.0 $0) (.1 $0)) (w+ (.1 $0) (if (| (== $1 0) (== c 0)) 0 (if (> $1 $3) 65536 (shl c (w- $3 $1)))))))
+fn ref.z_places([I] I)->(* [I] I):(fold (range 0 16) (tup (@ref.z_none) 0) @ref.z_next_start (@ref.z_count $0 0 (@ref.z_zeros 16)) $1)
+fn ref.z_assign((* [I] [I]) I I [I])->(* [I] [I]):(if (== $1 0) (tup (list_push (.0 $0) 0) (.1 $0)) (let ((p (get_or (.1 $0) $1 0))) (tup (list_push (.0 $0) (bor (get_or $3 p 0) (shl $1 16))) (@ref.z_set (.1 $0) $1 (w+ p (shl 1 (w- $2 $1)))))))
+fn ref.z_codes([I] I [I])->[I]:(@ref.z_codes_from $0 $1 $2 (@ref.z_places $0 $1))
+fn ref.z_codes_from([I] I [I] (* [I] I))->[I]:(.0 (fold $0 (tup (@ref.z_none) (.0 $3)) @ref.z_assign $1 $2))
+fn ref.z_stamp([I] I I I I)->[I]:(@ref.z_set $0 (w+ $2 (shl $1 $3)) $4)
+fn ref.z_entries([I] I [I] [I] I)->[I]:(let ((c (get_or $2 $1 0)) (l (ushr c 16))) (if (== l 0) $0 (fold (range 0 (sdiv_or (list_len $0) (shl 1 l) 0)) $0 @ref.z_stamp (band c 65535) l (w+ (get_or $3 $1 0) (w* l $4)))))
+fn ref.z_table([I] I [I] I)->[I]:(let ((r (@ref.z_places $0 $1))) (if (> (.1 r) (shl 1 $1)) (@ref.z_none) (fold (range 0 (list_len $0)) (@ref.z_zeros (shl 1 $1)) @ref.z_entries (@ref.z_codes_from $0 $1 (@ref.z_mirrored $1) r) $2 $3)))
+type ZW = (* [I] I I)
+fn ref.z_put(ZW I I)->ZW:(let ((a (bor (.1 $0) (shl $1 (.2 $0)))) (n (w+ (.2 $0) $2))) (if (< n 64) (tup (.0 $0) a n) (tup (list_push (.0 $0) a) (ushr (ushr $1 1) (w- 63 (.2 $0))) (w- n 64))))
+fn ref.z_more(I)->I:(get_or (list I 2 3 7) (- $0 12) 0)
+type ZR = (* I [I])
+fn ref.z_get_runs([I] I [I] I [I])->ZR ~ $3:(let ((x (@ref.z_bits $0 $1)) (e (get_or $2 (band x 127) 0)) (s (ushr e 8)) (n (list_len $4)) (v (band (ushr x e) (w- (shl 1 (@ref.z_more s)) 1))) (p (w+ $1 (w+ (band e 255) (@ref.z_more s))))) (if (| (<= $3 0) (== e 0)) (tup $1 $4) (let ((k (@ref.z_min $3 (if (< s 12) 1 (w+ v (if (== s 14) 11 3))))) (l (if (< s 12) s (if (== s 12) (get_or $4 (w- (list_len $4) 1) 0) 0)))) (@ref.z_get_runs $0 p $2 (w- $3 k) (@ref.z_fill k l $4)))))
+fn ref.z_get_lengths([I] I I)->ZR:(@ref.z_get_runs $0 (w+ $1 45) (@ref.z_table (fold (range 0 15) (@ref.z_none) @ref.z_field $0 $1 3) 7 (map (range 0 15) @ref.z_shifted 8) 1) $2 (@ref.z_none))
+fn ref.z_code_of([I] I)->I:(get_or $0 (band $1 255) 0)
+fn ref.z_pair_codes(I I)->I:(bor (band $0 65535) (shl (band $1 65535) (ushr $0 16)))
+fn ref.z_pair_bits(I I)->I:(w+ (ushr $0 16) (ushr $1 16))
+fn ref.z_four(ZW I [I])->ZW:(let ((a (@ref.z_code_of $2 $1)) (b (@ref.z_code_of $2 (ushr $1 8))) (c (@ref.z_code_of $2 (ushr $1 16))) (d (@ref.z_code_of $2 (ushr $1 24))) (l (@ref.z_pair_bits a b))) (@ref.z_put $0 (bor (@ref.z_pair_codes a b) (shl (@ref.z_pair_codes c d) l)) (w+ l (@ref.z_pair_bits c d))))
+fn ref.z_strand([I] I [I] ZW I)->ZW ~ $4:(if (<= $4 0) $3 (let ((x (get_or $0 $1 0))) (@ref.z_strand $0 (w+ $1 4) $2 (@ref.z_four (@ref.z_four $3 x $2) (ushr x 32) $2) (- $4 1))))
+fn ref.z_one((* I I I) I [I] I)->(* I I I):(let ((e (get_or $2 (band (.0 $0) $3) 0))) (tup (ushr (.0 $0) e) (w+ (.1 $0) e) (bor (ushr (.2 $0) 8) (shl (ushr e 32) 56))))
+fn ref.z_half((* I I) I [I] [I] I)->(* I I):(let ((r (fold (range 0 4) (tup (@ref.z_bits $2 (.0 $0)) 0 (.1 $0)) @ref.z_one $3 $4))) (tup (w+ (.0 $0) (band (.1 r) 255)) (.2 r)))
+fn ref.z_read_literals([I] I I I I [I] I I [I])->[I] ~ $7:(if (<= $7 0) $8 (let ((r (fold (range 0 2) (tup $1 0) @ref.z_half $0 $5 $6))) (@ref.z_read_literals $0 $2 $3 $4 (.0 r) $5 $6 (- $7 1) (list_push $8 (.1 r)))))
+fn ref.z_LB()->[I]:(list I 0 1 2 3 4 5 6 7 8 10 14 22 38 70 198 1222)
+fn ref.z_RB()->[I]:(list I 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 21 23 27 31 39 47 63 79 111 175 303 559 1583 9775 75311)
+fn ref.z_RX()->[I]:(list I 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 2 2 3 3 4 4 5 6 7 8 10 13 16 18)
+fn ref.z_class(I [I] I I)->I ~ $3:(if (| (<= $3 0) (< $0 (get_or $1 (w+ $2 1) 9223372036854775807))) $2 (@ref.z_class $0 $1 (w+ $2 1) (- $3 1)))
+fn ref.z_class_of(I [I])->I:(@ref.z_class $0 $1 0 32)
+fn ref.z_log2(I)->I ~ (ushr $0 1):(if (< $0 2) 0 (w+ 1 (@ref.z_log2 (ushr $0 1))))
+fn ref.z_far_symbol(I)->I:(let ((q (ushr $0 2))) (if (== q 0) $0 (w+ (w* 4 (w+ (@ref.z_log2 q) 1)) (band $0 3))))
+type ZMeans = (* [I] [I] [I])
+fn ref.z_shifted(I I)->I:(shl $0 $1)
+type ZSyms = (* [I] [I])
+fn ref.z_symbols([I] I I [I] [I])->ZSyms ~ (clamp (ssub (list_len $0) $1) 0 99999999):(match (list_get $0 $1) ((_) (tup $3 $4)) ((q) (let ((d (ushr q 36))) (@ref.z_symbols $0 (w+ $1 1) d (list_push $3 (bor (shl (@ref.z_class_of (band q 262143) (@ref.z_LB)) 5) (@ref.z_class_of (band (ushr q 18) 262143) (@ref.z_RB)))) (list_push $4 (if (== d $2) 0 (@ref.z_far_symbol d)))))))
+fn ref.z_sizes([I] [I] I [I] [I] ZW)->ZW ~ (clamp (ssub (list_len $0) $2) 0 99999999):(match (list_get $0 $2) ((_) $5) ((q) (let ((s (get_or $1 $2 0)) (c (get_or $3 s 0)) (e (get_or $4 s 0)) (l (ushr c 16))) (@ref.z_sizes $0 $1 (w+ $2 2) $3 $4 (@ref.z_put $5 (bor (bor (band c 65535) (shl (w- (band q 262143) (band (ushr e 28) 262143)) l)) (shl (w- (band (ushr q 18) 262143) (ushr e 46)) (w+ l (ushr e 16)))) (w+ l (band (ushr e 8) 255)))))))
+fn ref.z_distances([I] [I] I [I] [I] ZW)->ZW ~ (clamp (ssub (list_len $0) $2) 0 99999999):(match (list_get $0 $2) ((_) $5) ((q) (let ((s (get_or $1 $2 0)) (c (get_or $3 s 0)) (k (band (ushr (get_or $4 s 0) 16) 63)) (l (ushr c 16))) (@ref.z_distances $0 $1 (w+ $2 2) $3 $4 (@ref.z_put $5 (bor (band c 65535) (shl (@ref.z_low (ushr q 38) k) l)) (w+ l k))))))
+fn ref.z_low(I I)->I:(w- $0 (shl (ushr $0 $1) $1))
+fn ref.z_read_sequences([I] I I I I [I] [I] I I I [I])->[I] ~ $8:(if (<= $8 0) $10 (let ((x (@ref.z_bits $0 $1)) (e (get_or $5 (band x $7) 0)) (x1 (ushr x e)) (i (ushr e 16)) (y (@ref.z_bits $0 $3)) (f (get_or $6 (band y $7) 0)) (b (w+ (ushr f 22) (shl (@ref.z_low (ushr y f) (ushr f 16)) 2))) (d (if (== b 0) $9 b))) (@ref.z_read_sequences $0 $2 (w+ $1 (band (ushr e 8) 255)) $4 (w+ $3 (band (ushr f 8) 255)) $5 $6 $7 (- $8 1) d (list_push $10 (w+ (w+ (ushr e 28) (@ref.z_low x1 i)) (w+ (shl (@ref.z_low (ushr x1 i) (ushr e 22)) 18) (shl d 36)))))))
+fn ref.z_again(Bytes I I)->Bytes ~ $2:(if (<= $2 0) $0 (let ((n (bytes_len $0)) (k (if (< $1 $2) $1 $2))) (if (<= k 0) $0 (@ref.z_again (@ref.z_join $0 (@ref.z_slice $0 (w- n $1) (w+ (w- n $1) k))) $1 (- $2 k)))))
+fn ref.z_copies([I] I Bytes I Bytes I)->Bytes ~ (clamp (ssub (list_len $0) $1) 0 99999999):(let ((n (bytes_len $4)) (m (bytes_len $2))) (if (| (| (< $1 0) (> $1 (list_len $0))) (| (| (< $3 0) (> $3 m)) (| (< $5 n) (> $5 268435456)))) $4 (match (list_get $0 $1) ((_) (@ref.z_join $4 (@ref.z_slice $2 $3 (w+ $3 (@ref.z_min (w- m $3) (w- $5 n)))))) ((q) (let ((l (band q 262143)) (r (band (ushr q 18) 262143)) (d (ushr q 36)) (o (w+ n l))) (if (| (| (> (w+ $3 l) m) (> (w+ o r) $5)) (| (== d 0) (> d o))) $4 (@ref.z_copies $0 (w+ $1 1) $2 (w+ $3 l) (@ref.z_again (@ref.z_join $4 (@ref.z_slice $2 $3 (w+ $3 l))) d r) $5)))))))
+fn ref.z_unpack([I] [I] [I] [I] [I] ZMeans I I Bytes I)->Bytes:(let ((ll (@ref.z_longest $6)) (tl (@ref.z_longest $7))) (@ref.z_copies (@ref.z_read_sequences $0 (get_or $1 4 0) (get_or $1 5 0) (get_or $1 6 0) (get_or $1 7 0) (@ref.z_table $3 tl (.1 $5) 257) (@ref.z_table $4 tl (.2 $5) 257) (w- (shl 1 tl) 1) $7 1 (@ref.z_none)) 0 (@ref.z_slice (@ref.z_add_words b"" (@ref.z_read_literals $0 (get_or $1 0 0) (get_or $1 1 0) (get_or $1 2 0) (get_or $1 3 0) (@ref.z_table $2 ll (.0 $5) 1) (w- (shl 1 ll) 1) (ushr (w+ $6 7) 3) (@ref.z_none))) 0 $6) 0 $8 $9))
+fn ref.z_longest(I)->I:(let ((k (@ref.z_log2 $0))) (@ref.z_min (w+ k 1) (clamp (w- k 1) 9 11)))
+fn ref.z_count_bytes([I] I I I [I])->[I] ~ $3:(if (<= $3 0) $4 (@ref.z_count_bytes $0 (w+ $1 $2) $2 (- $3 1) (@ref.z_count (@ref.z_eight (@ref.z_none) (get_or $0 $1 0)) 0 $4)))
+fn ref.z_gather(Bytes [I] I I Bytes)->Bytes ~ (clamp (ssub (list_len $1) $2) 0 99999999):(match (list_get $1 $2) ((_) $4) ((q) (let ((l (band q 262143))) (@ref.z_gather $0 $1 (w+ $2 1) (w+ $3 (w+ l (band (ushr q 18) 262143))) (if (== l 0) $4 (@ref.z_join $4 (@ref.z_slice $0 $3 (w+ $3 l))))))))
+fn ref.z_most(I I)->I:(if (> $0 $1) $0 $1)
+fn ref.z_cost([I] I)->I:(fold $0 0 @ref.z_weigh (@ref.z_log8 (shl $1 3)))
+fn ref.z_log8(I)->I:(let ((a (@ref.z_log2 $0))) (w+ (w* 8 (w- a 1)) (ushr (shl $0 3) a)))
+fn ref.z_weigh(I I I)->I:(w+ $0 (w* $1 (w- $2 (@ref.z_log8 $1))))
+fn ref.z_part([I] I I)->[I]:(@ref.z_pick $0 (range $1 $2))
+fn ref.z_letter(ZW I Bytes [I])->ZW:(let ((c (@ref.z_code_of $3 (match (byte_at $2 $1) ((_) 0) ((v) v))))) (@ref.z_put $0 (band c 65535) (ushr c 16)))
+fn ref.z_write_sequence((* ZW I I) I Bytes [I] [I] [I])->(* ZW I I):(let ((p (w+ (.1 $0) (@ref.z_low $1 18))) (r (@ref.z_low (ushr $1 18) 18)) (d (ushr $1 36)) (s (w+ 256 (@ref.z_class_of r (@ref.z_RB)))) (t (if (== d (.2 $0)) 0 (@ref.z_far_symbol d))) (a (get_or $3 s 0)) (b (get_or $4 t 0)) (l (ushr a 16)) (x (w+ l (get_or (@ref.z_RX) (w- s 256) 0))) (k (band (ushr (get_or $5 t 0) 16) 63))) (tup (@ref.z_put (@ref.z_put (fold (range (.1 $0) (@ref.z_low $1 18)) (.0 $0) @ref.z_letter $2 $3) (bor (band a 65535) (shl (w- r (get_or (@ref.z_RB) (w- s 256) 0)) l)) x) (bor (band b 65535) (shl (@ref.z_low (ushr d 2) k) (ushr b 16))) (w+ k (ushr b 16))) (w+ p r) d))
+fn ref.z_write_stream(Bytes [I] [I] [I] [I] ZW)->ZW:(let ((e (fold $1 (tup $5 0 1) @ref.z_write_sequence $0 $2 $3 $4))) (fold (range (.1 e) (w- (bytes_len $0) (.1 e))) (.0 e) @ref.z_letter $0 $2))
+fn ref.z_read_stream([I] I [I] [I] Bytes I I I)->Bytes ~ $7:(let ((x (@ref.z_bits $0 $1)) (e (get_or $2 (band x (w- (list_len $2) 1)) 0)) (n (bytes_len $4)) (v (w+ (band (ushr e 22) 0xfffffff) (@ref.z_low (ushr x e) (ushr e 16)))) (q (w+ $1 (band (ushr e 8) 255)))) (if (| (| (<= $7 0) (>= n $5)) (== e 0)) $4 (if (== (ushr e 50) 0) (@ref.z_read_stream $0 q $2 $3 (@ref.z_join $4 (u8_list_to_bytes (list I v))) $5 $6 (- $7 1)) (let ((y (@ref.z_bits $0 q)) (f (get_or $3 (band y (w- (list_len $3) 1)) 0)) (b (w+ (ushr f 22) (shl (@ref.z_low (ushr y f) (ushr f 16)) 2))) (d (if (== b 0) $6 b))) (if (| (> d n) (> v (w- $5 n))) $4 (@ref.z_read_stream $0 (w+ q (band (ushr f 8) 255)) $2 $3 (@ref.z_again $4 d v) $5 d (- $7 1)))))))
+fn ref.z_mix(I I)->I:(let ((h (w* (bxor $0 $1) -7046029254386353131))) (bxor h (ushr h 29)))
+fn ref.z_pair([I] I)->I:(w+ (get_or $0 $1 0) (w* (get_or $0 (w+ $1 4) 0) -4417276706812531889))
+fn ref.z_lanes([I] I I I I I I)->I ~ $2:(if (<= $2 0) (@ref.z_mix (@ref.z_mix (@ref.z_mix $3 $4) $5) $6) (@ref.z_lanes $0 (w+ $1 8) (- $2 1) (@ref.z_mix $3 (@ref.z_pair $0 $1)) (@ref.z_mix $4 (@ref.z_pair $0 (w+ $1 1))) (@ref.z_mix $5 (@ref.z_pair $0 (w+ $1 2))) (@ref.z_mix $6 (@ref.z_pair $0 (w+ $1 3)))))
+fn ref.z_check(Bytes)->I:(let ((n (bytes_len $0)) (k (ushr n 3))) (@ref.z_mix (@ref.z_lanes (@ref.z_words_from $0 0 k (@ref.z_none)) 0 (ushr (w+ k 7) 3) n 1 2 3) (@ref.z_word_at $0 (shl k 3))))
+fn ref.z_ends([I] I [I])->[I]:(list_push $0 (w+ (get_or $0 $1 0) (get_or $2 (w+ $1 2) 0)))
+fn ref.z_field([I] I [I] I I)->[I]:(list_push $0 (@ref.z_low (@ref.z_bits $2 (w+ $3 (w* $1 $4))) $4))
+fn ref.z_read_block([I] I Bytes I ZMeans)->(* I Bytes):(let ((p0 (shl $1 6)) (w (band (ushr (@ref.z_bits $0 p0) 1) 31)) (n (fold (range 0 10) (@ref.z_none) @ref.z_field $0 (w+ p0 6) w)) (nl (@ref.z_min (get_or n 0 0) 262144)) (ns (@ref.z_min (get_or n 1 0) 262144)) (g (@ref.z_get_lengths $0 (w+ (w+ p0 6) (w* 10 w)) 876)) (at (fold (range 0 8) (list I (.0 g)) @ref.z_ends n))) (tup (ushr (w+ (get_or at 8 0) 63) 6) (@ref.z_unpack $0 at (@ref.z_part (.1 g) 0 256) (@ref.z_part (.1 g) 256 512) (@ref.z_part (.1 g) 768 108) $4 nl ns $2 $3)))
+
+fn z.w(I)->I:(wadd (@G 2816) $0)
+fn z.sv(I I)->I:(@raw.st8 (@z.w $0) $1)
+fn z.gt(I)->I:(@raw.ld8 (@z.w $0))
+; word $2 of the $1 at $0, 0 outside
+fn z.at(I I I)->I:(if (if (< $2 0) true (>= $2 $1)) 0 (@raw.ld8 (wadd $0 (shl $2 3))))
+fn z.bits(I I I)->I:(let ((k (ushr $2 6)) (s (band $2 63))) (bor (ushr (@z.at $0 $1 k) s) (shl (shl (@z.at $0 $1 (wadd k 1)) 1) (wsub 63 s))))
+; can four literals with the meanings from $0 to $1 be read at a time, and do sequences with those meanings take at most 57 bits, codes of up to 15 included?
+fn z.mlit(I I)->B ~ 0:(if (>= $0 $1) true (let ((m (@raw.ld8 $0))) (if (if (> (band m 0xffffffff) 0) true (> (ushr m 32) 255)) false (@z.mlit (wadd $0 8) $1))))
+fn z.mseq(I I I)->B ~ 0:
+  (if (>= $0 $1) true
+    (let ((m (@raw.ld8 $0))) (if (if (> (band m 255) 0) true (if (> (band (ushr m 8) 255) 42) true (> (wadd (band (ushr m 16) 63) (band (ushr m 22) $2)) 42))) false (@z.mseq (wadd $0 8) $1 $2))))
+; 57 bits or more from bit $0 of memory (address * 8 + bit); the entry of the table at $0 for the bits $1 under mask $2
+fn z.rd(I)->I:(ushr (@raw.ld8 (ushr $0 3)) (band $0 7))
+fn z.en(I I I)->I:(@raw.ld8 (wadd $0 (shl (band $1 $2) 3)))
+fn z.su(I I I I)->I:(band (wadd (wadd $0 $1) (wadd $2 $3)) 255)
+; 16 literals a round up to the end $6: places of the four strands in memory, table, out, its end, mask * 8, which is not 0. Four entries, each 8 bits
+; further down than the one after it, make a word with the literals in its upper half, the first in the highest byte, and the lengths in its lower half.
+; 4 literals of one strand and 4 of the next by turns, so that both can be read at the same time. The tests make several blocks of the loop: values that
+; go from one to the next get other registers than those within one, and all find one.
+fn z.ad(I I)->I:(wadd (shl $0 8) $1)
+fn z.e8(I I I)->I:(@raw.ld8 (wadd $0 (band $1 $2)))
+fn z.len4(I)->I:(let ((a (wadd $0 (ushr $0 16)))) (band (wadd a (ushr a 8)) 255))
+fn z.lits(I I I I I I I I)->I ~ 0:
+  (if (>= $5 $6) (let ((_a (@z.sv 8 $0)) (_b (@z.sv 16 $1)) (_c (@z.sv 24 $2)) (_d (@z.sv 32 $3))) $5)
+    (let ((ax (shl (@z.rd $0) 3)) (aa (@z.e8 $4 ax $7)) (ay (ushr ax aa)) (ab (@z.e8 $4 ay $7)) (as (@z.ad aa ab)) (az (ushr ay ab)) (ac (@z.e8 $4 az $7)) (at (@z.ad (@z.ad as ac) (@z.e8 $4 (ushr az ac) $7))) (_a (@raw.st4 $5 (@raw.rev at))) (p (wadd $0 (@z.len4 at))))
+      (if (== $7 0) 0
+        (let ((bx (shl (@z.rd $1) 3)) (ba (@z.e8 $4 bx $7)) (by (ushr bx ba)) (bb (@z.e8 $4 by $7)) (bs (@z.ad ba bb)) (bz (ushr by bb)) (bc (@z.e8 $4 bz $7)) (bt (@z.ad (@z.ad bs bc) (@z.e8 $4 (ushr bz bc) $7))) (_b (@raw.st4 (wadd $5 8) (@raw.rev bt))) (q (wadd $1 (@z.len4 bt))))
+          (if (== $7 0) 0
+            (let ((cx (shl (@z.rd p) 3)) (ca (@z.e8 $4 cx $7)) (cy (ushr cx ca)) (cb (@z.e8 $4 cy $7)) (cs (@z.ad ca cb)) (cz (ushr cy cb)) (cc (@z.e8 $4 cz $7)) (ct (@z.ad (@z.ad cs cc) (@z.e8 $4 (ushr cz cc) $7))) (_c (@raw.st4 (wadd $5 4) (@raw.rev ct))) (r (wadd p (@z.len4 ct))))
+              (if (== $7 0) 0
+                (let ((dx (shl (@z.rd q) 3)) (da (@z.e8 $4 dx $7)) (dy (ushr dx da)) (db (@z.e8 $4 dy $7)) (ds (@z.ad da db)) (dz (ushr dy db)) (dc (@z.e8 $4 dz $7)) (dt (@z.ad (@z.ad ds dc) (@z.e8 $4 (ushr dz dc) $7))) (_d (@raw.st4 (wadd $5 12) (@raw.rev dt))) (u (wadd q (@z.len4 dt))))
+                  (@z.lits $2 $3 r u $4 (wadd $5 16) $6 $7)))))))))
+fn z.dn(I I)->I:(bor (ushr $0 8) (shl (ushr $1 32) 56))
+; the same for any places and tables: places, words, how many, table, how many, mask, out, its end
+fn z.lslo(I I I I I I I I I I I)->I ~ 0:
+  (if (>= $9 $10) $9
+    (let ((x (@z.bits $4 $5 $0)) (a (@z.at $6 $7 (band x $8))) (x1 (ushr x a)) (b (@z.at $6 $7 (band x1 $8))) (x2 (ushr x1 b)) (c (@z.at $6 $7 (band x2 $8))) (d (@z.at $6 $7 (band (ushr x2 c) $8))) (p (wadd $0 (@z.su a b c d)))
+          (y (@z.bits $4 $5 p)) (e (@z.at $6 $7 (band y $8))) (y1 (ushr y e)) (f (@z.at $6 $7 (band y1 $8))) (y2 (ushr y1 f)) (g (@z.at $6 $7 (band y2 $8))) (h (@z.at $6 $7 (band (ushr y2 g) $8)))
+          (_s (@raw.st8 $9 (@z.dn (@z.dn (@z.dn (@z.dn (@z.dn (@z.dn (@z.dn (@z.dn 0 a) b) c) d) e) f) g) h))))
+      (@z.lslo $1 $2 $3 (wadd p (@z.su e f g h)) $4 $5 $6 $7 $8 (wadd $9 8) $10)))
+fn z.max(I I)->I:(sel (> $0 $1) $0 $1)
+; takes $1 from the numbers from + $2 on up to + $3; gives $0
+fn z.rel(I I I I)->I ~ 0:(if (>= $2 $3) $0 (let ((_a (@z.sv $2 (wsub (@z.gt $2) $1)))) (@z.rel $0 $1 (wadd $2 8) $3)))
+; As many rounds as cannot leave the words, whatever the codes, then as many more; the last few one by one. Words, how many, table, how many, mask, out, its end; the places are at + 8.
+fn z.lall(I I I I I I I)->I ~ 0:
+  (let ((a (@z.gt 8)) (b (@z.gt 16)) (c (@z.gt 24)) (d (@z.gt 32)) (s (shl $0 3)) (r (ushr (wsub (wsub (shl $1 6) 192) (@z.max (@z.max a b) (@z.max c d))) 7)) (o (wadd $5 (band (@min (wsub $6 $5) (shl r 3)) -16))))
+    (if (if (> o $5) (< r 0x1000000) false) (@z.lall $0 $1 $2 $3 $4 (@z.rel (@z.lits (wadd a s) (wadd b s) (wadd c s) (wadd d s) $2 $5 o (shl $4 3)) s 8 40) $6)
+      (@z.lslo a b c d $0 $1 $2 $3 $4 $5 $6)))
+; the low $1 bits of $0
+fn z.low(I I)->I:(wsub $0 (shl (ushr $0 $1) $1))
+fn z.sq(I I I)->I:(wadd (wadd $0 (shl $1 18)) (shl $2 36))
+; Lengths of sequences up to the end $4, two a round: places of both strands in memory, table, out, its end, mask, which is not 0. Two strands and a loop
+; of its own, so that reading does not have to wait for the place where the sequence before ends. The places are at + 16 in the end.
+fn z.ln(I I)->I:(let ((i (ushr $1 16)) (x (ushr $0 i))) (wadd (wadd (ushr $1 28) (wsub $0 (shl x i))) (shl (@z.low x (ushr $1 22)) 18)))
+fn z.adv(I I)->I:(wadd $0 (band (ushr $1 8) 255))
+fn z.ds1(I I)->I:(wadd (ushr $1 22) (shl (@z.low $0 (ushr $1 16)) 2))
+; and at the same time their distances: places of the lengths and of the distances, out, its end, last distance, mask, table of the lengths; that of the distances stands at + 144
+fn z.both(I I I I I I I I I)->I ~ 0:
+  (if (>= $4 $5) (let ((_a (@z.sv 16 $0)) (_b (@z.sv 24 $1)) (_c (@z.sv 32 $2)) (_d (@z.sv 40 $3))) (@z.sv 48 $6))
+    (let ((x (@z.rd $0)) (e (@z.en $8 x $7)) (l (@z.ln (ushr x e) e)) (p (@z.adv $0 e)))
+      (if (== $7 0) 0
+        (let ((y (@z.rd $2)) (f (@z.en (@z.gt 144) y $7)) (b (@z.ds1 (ushr y f) f)) (c (sel (== b 0) $6 b)) (_s (@raw.st8 $4 (wadd l (shl c 36)))) (q (@z.adv $2 f)))
+          (if (== $7 0) 0
+            (let ((z (@z.rd $1)) (g (@z.en $8 z $7)) (m (@z.ln (ushr z g) g)) (r (@z.adv $1 g)))
+              (if (== $7 0) 0
+                (let ((w (@z.rd $3)) (h (@z.en (@z.gt 144) w $7)) (k (@z.ds1 (ushr w h) h)) (d (sel (== k 0) c k)) (_t (@raw.st8 (wadd $4 8) (wadd m (shl d 36)))))
+                  (@z.both p r q (@z.adv $3 h) (wadd $4 16) $5 d $7 $8)))))))))
+; both for any places and tables: words, how many, out, its end, mask; places and last distance from + 16 on, both tables and their sizes from + 128 on
+fn z.sslo(I I I I I)->I ~ 0:
+  (if (>= $2 $3) 0
+    (let ((p (@z.gt 16)) (q (@z.gt 32)) (x (@z.bits $0 $1 p)) (e (@z.at (@z.gt 128) (@z.gt 136) (band x $4))) (y (@z.bits $0 $1 q)) (f (@z.at (@z.gt 144) (@z.gt 152) (band y $4))) (b (wadd (ushr f 22) (shl (@z.low (ushr y f) (ushr f 16)) 2))) (d (if (== b 0) (@z.gt 48) b))
+          (_s (@raw.st8 $2 (wadd (@z.ln (ushr x e) e) (shl d 36)))) (_a (@z.sv 16 (@z.gt 24))) (_b (@z.sv 24 (@z.adv p e))) (_c (@z.sv 32 (@z.gt 40))) (_d (@z.sv 40 (@z.adv q f))) (_e (@z.sv 48 d)))
+      (@z.sslo $0 $1 (wadd $2 8) $3 $4)))
+fn z.sall(I I I I I)->I ~ 0:      ; the same as fast as the places and the end of the words allow
+  (let ((a (@z.gt 16)) (b (@z.gt 24)) (c (@z.gt 32)) (d (@z.gt 40)) (s (shl $0 3)) (r (ushr (wsub (wsub (shl $1 6) 128) (@z.max (@z.max a b) (@z.max c d))) 6)) (o (wadd $2 (band (@min (wsub $3 $2) (shl r 3)) -16))))
+    (if (if (> o $2) (< r 0x1000000) false)
+      (let ((_l (@z.both (wadd a s) (wadd b s) (wadd c s) (wadd d s) $2 o (@z.gt 48) $4 (@z.gt 128)))) (@z.sall $0 $1 (@z.rel o s 16 48) $3 $4))
+      (@z.sslo $0 $1 $2 $3 $4)))
+; Most symbols of an alphabet do not occur in a block, so their zeros are passed over in loops of their own.
+; the first number from $0 on that is not 0, or $1
+fn z.nz(I I)->I ~ 0:(if (>= $0 $1) $1 (if (== (@raw.ld8 $0) 0) (@z.nz (wadd $0 8) $1) $0))
+; Tables: counts lengths up to $2 of the list from $0 to $1 at + 0; false if one is none
+fn z.cnt(I I I)->B ~ 0:(if (>= $0 $1) true (let ((l (@raw.ld8 $0))) (if (== l 0) (@z.cnt (wadd $0 8) $1 $2) (if (if (< l 0) true (> l $2)) false (let ((p (@z.w (shl l 3))) (_a (@raw.st8 p (wadd (@raw.ld8 p) 1)))) (@z.cnt (wadd $0 8) $1 $2))))))
+; turns counts of the lengths $0 to $1 into places in a table of $2 entries; the place after the last
+fn z.beg(I I I I)->I ~ 0:(if (> $0 $1) $3 (let ((p (@z.w (shl $0 3))) (n (@raw.ld8 p)) (_a (@raw.st8 p $3))) (@z.beg (wadd $0 1) $1 $2 (wadd $3 (wmul n (ushr $2 $0))))))
+; 16 bits in the other order
+fn z.fl(I I I)->I:(bor (shl (band $0 $1) $2) (band (ushr $0 $2) $1))
+fn z.flip(I)->I:(let ((c (@z.fl (@z.fl (@z.fl $0 0x5555 1) 0x3333 2) 0x0f0f 4))) (bor (shl (band c 255) 8) (ushr c 8)))
+fn z.every(I I I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_a (@raw.st8 $0 $3))) (@z.every (wadd $0 $2) $1 $2 $3)))      ; $3 from $0 on to $1, every $2 bytes
+; next length that is not 0, end, how far behind a length its meaning stands, end of those, table, its bits, what every bit of a code adds
+fn z.tabl(I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) 0
+        (let ((l (@raw.ld8 $0)) (g (wadd $0 $2)) (q (@z.w (shl l 3))) (p (@raw.ld8 q)) (_a (@raw.st8 q (wadd p (ushr (shl 1 $5) l)))) (r (ushr (@z.flip p) (wsub 16 $5))) (v (if (< g $3) (@raw.ld8 g) 0)) (_b (@z.every (@off $4 r) (@off $4 (shl 1 $5)) (shl 8 l) (wadd v (wmul l $6)))))
+          (@z.tabl (@z.nz (wadd $0 8) $1) $1 $2 $3 $4 $5 $6)))
+; is there a code of $0 to 15 bits?
+fn z.over(I)->B ~ 0:(if (> $0 15) false (if (!= (@z.gt (shl $0 3)) 0) true (@z.over (wadd $0 1))))
+fn tuned.z_table(I I I I)->I:
+  (let ((a (@els $0)) (z (@off a (@len $0))) (_z (@z.zero (@z.w 0) (@z.w 128))))
+    (if (if (< $1 0) true (if (> $1 15) true (! (@z.cnt a z 15)))) (@trap 12)
+      (let ((n (shl 1 $1)) (b (@z.beg 1 $1 n 0))) (if (if (> b n) true (@z.over (wadd $1 1))) 0
+        (let ((t (@buf n n 8)) (_t (if (== b n) 0 (@z.zero t (@off t n)))) (m (@els $2)) (_f (@z.tabl (@z.nz a z) z (wsub m a) (@off m (@len $2)) t $1 $3))) (@done t n))))))
+; four lanes over the words up to $1, 8 a round; the lanes come and go at + 0
+fn z.mx(I I I I)->I:(let ((h (wmul (bxor $0 (wadd (@raw.ld8 $1) (wmul (@raw.ld8 (wadd $1 32)) $3))) $2))) (bxor h (ushr h 29)))
+fn z.lans(I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) (let ((_a (@z.sv 0 $2)) (_b (@z.sv 8 $3)) (_c (@z.sv 16 $4)) (_d (@z.sv 24 $5))) $0)
+    (let ((a (@z.mx $2 $0 $6 $7)) (b (@z.mx $3 (wadd $0 8) $6 $7))) (if (== $6 0) 0 (let ((c (@z.mx $4 (wadd $0 16) $6 $7)) (d (@z.mx $5 (wadd $0 24) $6 $7))) (@z.lans (wadd $0 64) $1 a b c d $6 $7)))))
+fn z.pr(I I I)->I:(wadd (@z.at $0 $1 $2) (wmul (@z.at $0 $1 (wadd $2 4)) -4417276706812531889))
+fn z.lanx(I I I I I I I I)->I ~ 0:      ; the same one by one: words, how many, next, rounds, lanes
+  (if (<= $3 0) (@ref.z_mix (@ref.z_mix (@ref.z_mix $4 $5) $6) $7)
+    (@z.lanx $0 $1 (wadd $2 8) (wsub $3 1) (@ref.z_mix $4 (@z.pr $0 $1 $2)) (@ref.z_mix $5 (@z.pr $0 $1 (wadd $2 1))) (@ref.z_mix $6 (@z.pr $0 $1 (wadd $2 2))) (@ref.z_mix $7 (@z.pr $0 $1 (wadd $2 3)))))
+; the bytes behind the last whole word: input, its length
+fn z.lb(I I I)->I ~ 0:(if (<= $1 0) $2 (@z.lb $0 (wsub $1 1) (bor (shl $2 8) (@raw.ld1 (wadd $0 (wsub $1 1))))))
+fn tuned.z_check(I)->I:
+  (let ((w (@at $0)) (n (@len $0)) (k (ushr n 3)) (r (ushr k 3)) (_l (@z.lans w (wadd w (shl r 6)) n 1 2 3 -7046029254386353131 -4417276706812531889)))
+    (@ref.z_mix (@z.lanx w k (shl r 3) (wsub (ushr (wadd k 7) 3) r) (@z.gt 0) (@z.gt 8) (@z.gt 16) (@z.gt 24)) (@z.lb (wadd w (shl k 3)) (band n 7) 0)))
+; Copies: sequences next, end; literals next, end; out next, greatest end, start. Stops with its state at + 80 where a sequence is not plain.
+fn z.up(I)->I:(band (wadd $0 31) -32)
+fn z.stop(I I I)->I:(let ((_a (@z.sv 80 $0)) (_b (@z.sv 88 $1)) (_c (@z.sv 96 $2))) 0)
+; A distance $1 below 8: the bytes at $0 over and over, 16 at $2. The factors for that are at + 1024, how far 8 bytes get with whole repeats behind them.
+fn z.pat(I I)->I:(wmul (band (@raw.ld8 $0) (wsub (shl 1 (shl $1 3)) 1)) (@raw.ld8 (@G (wadd 3840 (shl $1 3)))))
+fn z.stp(I)->I:(@raw.ld8 (@G (wadd 3904 (shl $0 3))))
+fn z.p2(I I I)->I:(let ((_a (@raw.st8 $0 $1)) (_b (@raw.st8 (wadd $0 $2) $1))) 0)
+; 32 bytes to $0 from $1, right for all distances from 8 on, for 8 bytes are read after those before are written
+fn z.c1(I I)->I:(@raw.st8 $0 (@raw.ld8 $1))
+fn z.c32(I I)->I:(let ((_a (@z.c1 $0 $1)) (_b (@z.c1 (wadd $0 8) (wadd $1 8))) (_c (@z.c1 (wadd $0 16) (wadd $1 16))) (_d (@z.c1 (wadd $0 24) (wadd $1 24)))) 0)
+; Repeats longer than 32 are copied 128 bytes at a time: how many rounds that takes is easier to foresee. So up to 127 bytes behind the end are written.
+fn z.copy(I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) (@z.stop $0 $2 $4)
+    (let ((q (@raw.ld8 $0)) (l (band q 262143)) (r (band (ushr q 18) 262143)) (d (ushr q 36)) (o (wadd $4 l)) (e (wadd o r)) (s (wsub o d)))
+      (if (< (bor (bor (wsub $3 (wadd $2 l)) (wsub $5 e)) (wsub s $6)) 0) (@z.stop $0 $2 $4)
+        (if (> r 32)
+          (if (< d 32) (@z.stop $0 $2 $4) (let ((_a (@raw.cp16 $4 $2)) (_a2 (if (> l 16) (@raw.copy (wadd $4 16) (wadd $2 16) (@z.up (wsub l 16))) 0)) (_b (@raw.copy o s (band (wadd r 127) -128)))) (@z.copy (wadd $0 8) $1 (wadd $2 l) $3 e $5 $6)))
+          (if (>= d 8) (let ((_a (@raw.cp16 $4 $2)) (_a2 (if (> l 16) (@raw.copy (wadd $4 16) (wadd $2 16) (@z.up (wsub l 16))) 0)) (_b (@z.c32 o s))) (@z.copy (wadd $0 8) $1 (wadd $2 l) $3 e $5 $6))
+            (if (if (== d 0) true (> r 16)) (@z.stop $0 $2 $4)
+              (let ((_a (@raw.cp16 $4 $2)) (_a2 (if (> l 16) (@raw.copy (wadd $4 16) (wadd $2 16) (@z.up (wsub l 16))) 0)) (v (@z.pat s d)) (t (@z.stp d)) (_e (@z.p2 o v t)) (_f (@z.p2 (wadd o (shl t 1)) v t))) (@z.copy (wadd $0 8) $1 (wadd $2 l) $3 e $5 $6))))))))
+fn z.pats(I I)->I ~ 0:      ; from distance $0 on up to 7: factor $1 of the next
+  (if (>= $0 8) 0 (let ((_a (@raw.st8 (@G (wadd 3840 (shl $0 3))) (@z.fct 0 $0 0))) (_b (@raw.st8 (@G (wadd 3904 (shl $0 3))) (wmul $0 (@z.dv8 $0 0))))) (@z.pats (wadd $0 1) 0)))
+fn z.fct(I I I)->I ~ 0:(if (>= $0 8) $2 (@z.fct (wadd $0 $1) $1 (bor $2 (shl 1 (shl $0 3)))))
+fn z.dv8(I I)->I ~ 0:(if (> (wmul $0 (wadd $1 1)) 8) $1 (@z.dv8 $0 (wadd $1 1)))
+; $2 bytes to $0 that repeat those $1 before
+fn z.ov(I I I)->I ~ 0:(if (<= $2 0) 0 (let ((k (@min $1 $2)) (_c (@raw.copy $0 (wsub $0 $1) k))) (@z.ov (wadd $0 k) (if (> $1 1000000) $1 (shl $1 1)) (wsub $2 k))))
+; goes on at the sequence where z.copy stopped; 0 when all are done, or where the output ends if one cannot be right
+fn z.runs(I I I I)->I ~ 0:      ; end of the sequences, of the literals, greatest end of the output, its start
+  (let ((p (@z.gt 80)) (lp (@z.gt 88)) (op (@z.gt 96)))
+    (if (>= p $0) 0
+      (let ((q (@raw.ld8 p)) (l (band q 262143)) (r (band (ushr q 18) 262143)) (d (ushr q 36)) (o (wadd op l)))
+        (if (| (| (> (wadd lp l) $1) (> (wadd o r) $2)) (| (== d 0) (< (wsub o d) $3))) op
+          (let ((_a (@raw.copy op lp l)) (_b (@z.ov o d r)) (_c (@z.copy (wadd p 8) $0 (wadd lp l) $1 (wadd o r) $2 $3))) (@z.runs $0 $1 $2 $3))))))
+; 512 sequences at a time through one small place in memory: words, how many, mask, may it be fast, sequences left, that place, end of the literals, greatest end of the output, its start. Where the output ends.
+fn z.unp(I I I I I I I I I)->I ~ 0:
+  (if (<= $4 0) (let ((lp (@z.gt 88)) (op (@z.gt 96)) (k (@min (wsub $6 lp) (wsub $7 op))) (_c (@raw.copy op lp k))) (wadd op k))
+    (let ((z (@off $5 (@min $4 512))) (_s (if (== $3 1) (@z.sall $0 $1 $5 z $2) (@z.sslo $0 $1 $5 z $2))) (_c (@z.copy $5 z (@z.gt 88) $6 (@z.gt 96) $7 $8)) (e (@z.runs z $6 $7 $8)))
+      (if (!= e 0) e (@z.unp $0 $1 $2 $3 (wsub $4 512) $5 $6 $7 $8))))
+; Tables, literals and 512 sequences at a time stand behind the output for a while; after that the memory is free again.
+fn tuned.z_unpack(I I I I I I I I I I)->I:
+  (let ((n (@len $8)) (m $9))
+    (if (| (< m n) (> m 268435456)) $8
+      (if (| (< $6 0) (> $6 268435456)) (@trap 12)
+        (let ((h (if (>= $8 0) false (if (!= (@used $8) n) false (<= (wadd m 160) (@room $8))))) (b (if h (@at $8) (@buf (wadd (@z.max m (@min (shl n 1) 268435456)) 160) n 1))) (_c (if h 0 (@raw.copy b (@at $8) n)))
+              (w (@els $0)) (k (@len $0)) (p (@els $1)) (q (@len $1)) (pa (@z.at p q 0)) (pb (@z.at p q 1)) (pc (@z.at p q 2)) (pd (@z.at p q 3)) (pe (@z.at p q 4)) (pf (@z.at p q 5)) (pg (@z.at p q 6)) (ph (@z.at p q 7))
+              (c (@alloc 4096)) (ll (@ref.z_longest $6)) (tl (@ref.z_longest $7)) (ma (@raw.ld8 $5)) (mb (@raw.ld8 (wadd $5 8))) (mc (@raw.ld8 (wadd $5 16))) (ta (@tuned.z_table $2 ll ma 1)) (tb (@tuned.z_table $3 tl mb 257)) (td (@tuned.z_table $4 tl mc 257)) (g (@els ta)) (e (@els tb)) (f (@els td)) (u (wsub (shl 1 ll) 1)) (y (wsub (shl 1 tl) 1))
+              (r (ushr (wadd $6 7) 3)) (l (@alloc (wadd (shl r 3) 64))) (_a (@z.sv 8 pa)) (_b (@z.sv 16 pb)) (_d (@z.sv 24 pc)) (_e (@z.sv 32 pd))
+              (v (if (| (== (@len ta) 0) (< (bor (bor pa pb) (bor pc pd)) 0)) false (@z.mlit (@els ma) (@off (@els ma) (@len ma)))))
+              (_f (if v (@z.lall w k g (@len ta) u l (@off l r)) (@z.lslo pa pb pc pd w k g (@len ta) u l (@off l r))))
+              (_g (@z.sv 16 pe)) (_h (@z.sv 24 pf)) (_i (@z.sv 32 pg)) (_j (@z.sv 40 ph)) (_o (@z.sv 48 1)) (_k (@z.sv 128 e)) (_l (@z.sv 136 (@len tb))) (_m (@z.sv 144 f)) (_n (@z.sv 152 (@len td)))
+              (o (if (| (| (== (@len tb) 0) (== (@len td) 0)) (< (bor (bor pe pf) (bor pg ph)) 0)) false (if (@z.mseq (@els mb) (@off (@els mb) (@len mb)) 63) (@z.mseq (@els mc) (@off (@els mc) (@len mc)) 0) false)))
+              (_p (@z.pats 1 0)) (_q (@z.sv 88 l)) (_r (@z.sv 96 (wadd b n))) (x (wsub (@z.unp w k y (if o 1 0) $7 c (wadd l $6) (wadd b m) b) b)) (_s (@raw.st4 (wsub b 8) x)) (_t (@raw.sethp c))) (@seq 1 x b)))))
+; The numbers below 2^n with their bits in the other order: each half is the one before with one more bit.
+fn z.dbl(I I I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_a (@raw.st8 $2 (bor (@raw.ld8 $0) $3)))) (@z.dbl (wadd $0 8) $1 (wadd $2 8) $3)))
+fn z.mir(I I I)->I ~ 0:(if (== $2 0) 0 (let ((e (@off $0 $1)) (_a (@z.dbl $0 e e $2))) (@z.mir $0 (shl $1 1) (ushr $2 1))))
+fn tuned.z_mirrored(I)->I:(if (| (< $0 0) (> $0 15)) (@trap 12) (let ((n (shl 1 $0)) (t (@buf n n 8)) (_a (@raw.st8 t 0)) (_b (@z.mir t 1 (ushr n 1)))) (@done t n)))
+; Codes: next length, end, out, numbers in the other order, how many, the longest length. The next places of all lengths stand at + 0.
+fn z.cds(I I I I I I)->I ~ 0:
+  (if (>= $0 $1) 0
+    (let ((l (@raw.ld8 $0)) (q (@z.w (shl l 3))) (p (@raw.ld8 q)) (_a (@raw.st8 $2 (if (== l 0) 0 (bor (if (< p $4) (@raw.ld8 (@off $3 p)) 0) (shl l 16))))) (_b (if (== l 0) 0 (@raw.st8 q (wadd p (shl 1 (wsub $5 l)))))))
+      (@z.cds (wadd $0 8) $1 (wadd $2 8) $3 $4 $5)))
+fn tuned.z_codes(I I I)->I:
+  (let ((a (@els $0)) (n (@len $0)) (z (@off a n)) (_z (@z.zero (@z.w 0) (@z.w 128))))
+    (if (if (< $1 0) true (if (> $1 15) true (if (! (@z.cnt a z 15)) true (@z.over (wadd $1 1))))) (@trap 12)
+      (let ((_b (@z.beg 1 $1 (shl 1 $1) 0)) (o (@buf n n 8)) (_c (@z.cds a z o (@els $2) (@len $2) $1))) (@done o n))))
+; Lengths of codes, by package-merge as in the library. A symbol that occurs is one number: how often * 2^12, and which it is; so all are different and any way to sort them gives the same.
+; counts next, end, which, out: the end of what it wrote
+fn z.keys(I I I I)->I ~ 0:
+  (if (>= $0 $1) $3 (let ((x (@raw.ld8 $0)) (_a (if (!= (ushr x 40) 0) (@trap 12) 0)) (_b (@raw.st8 $3 (bor (shl x 12) $2)))) (@z.keys (wadd $0 8) $1 (wadd $2 1) (sel (== x 0) $3 (wadd $3 8)))))
+; puts number $2 where it belongs among those before $1, $3 bytes from one to the next, first one of all $0
+fn z.sink(I I I I)->I ~ 0:
+  (let ((p (wsub $1 $3))) (if (if (< p $0) true (< (@raw.ld8 p) $2)) (@raw.st8 $1 $2) (let ((_a (@raw.st8 $1 (@raw.ld8 p)))) (@z.sink $0 p $2 $3))))
+fn z.pass(I I I I)->I ~ 0:(if (>= $1 $2) 0 (let ((_a (@z.sink $0 $1 (@raw.ld8 $1) $3))) (@z.pass $0 (wadd $1 8) $2 $3)))
+fn z.sort(I I I)->I ~ 0:(if (<= $2 0) 0 (let ((_a (@z.pass $0 (wadd $0 $2) $1 $2))) (@z.sort $0 $1 (case $2 (456 184) (184 80) (80 32) (32 8) (_ 0)))))
+fn z.wts(I I I)->I ~ 0:(if (>= $0 $1) (@raw.st8 $2 0x2000000000000000) (let ((_a (@raw.st8 $2 (ushr (@raw.ld8 $0) 12)))) (@z.wts (wadd $0 8) $1 (wadd $2 8))))
+; Merges weights at $0 with pairs of the list at $1: out, its end, marks, 1 for a weight. Behind the last weight and the last of the list stand numbers that are greater than all others.
+fn z.pm(I I I I I)->I ~ 0:
+  (if (>= $2 $3) (let ((_a (@raw.st8 $2 0x2000000000000000))) (@raw.st8 (wadd $2 8) 0x2000000000000000))
+    (let ((x (@raw.ld8 $0)) (y (wadd (@raw.ld8 $1) (@raw.ld8 (wadd $1 8)))) (t (sel (<= x y) 1 0)) (_a (@raw.st8 $2 (@z.mn x y))) (_b (@raw.st1 $4 t)))
+      (@z.pm (@off $0 t) (wadd $1 (wsub 16 (shl t 4))) (wadd $2 8) $3 (wadd $4 1))))
+; levels: this one, how many, weights, how many, the list before, its length, room for the next two lists, marks, bytes of marks for each
+fn z.lvs(I I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) 0
+    (let ((n (wadd $3 (ushr $5 1))) (o (wadd $6 (if (== (band $0 1) 0) 0 (wadd (shl $3 4) 16)))) (_a (@z.sv (shl $0 3) n)) (_b (@z.pm $2 $4 o (@off o n) (wadd $7 (wmul $0 $8)))))
+      (@z.lvs (wadd $0 1) $1 $2 $3 o n $6 $7 $8)))
+; how many of the bytes from $0 on, $1 of them, are 1
+fn z.ones(I I I)->I ~ 0:
+  (if (<= $1 0) $2 (let ((x (@raw.ld8 $0)) (y (if (>= $1 8) x (band x (wsub (shl 1 (shl $1 3)) 1))))) (@z.ones (wadd $0 8) (wsub $1 8) (wadd $2 (ushr (wmul y 0x0101010101010101) 56)))))
+; from the last level to the first: level, how many to take, marks, bytes of them for each, how often each number of weights is taken
+fn z.take(I I I I I)->I ~ 0:
+  (if (< $0 0) 0
+    (let ((a (@z.ones (wadd $2 (wmul $0 $3)) (@z.mn $1 (@z.gt (shl $0 3))) 0)) (p (@off $4 a)) (_a (@raw.st8 p (wadd (@raw.ld8 p) 1)))) (@z.take (wsub $0 1) (shl (wsub $1 a) 1) $2 $3 $4)))
+; a length for each symbol, from the most frequent to the least: symbols, next, numbers of weights taken, out, length so far
+fn z.lens(I I I I I)->I ~ 0:
+  (if (< $1 0) 0 (let ((l (wadd $4 (@raw.ld8 (@off $2 (wadd $1 1))))) (_a (@raw.st8 (@off $3 (band (@raw.ld8 (@off $0 $1)) 4095)) l))) (@z.lens $0 (wsub $1 1) $2 $3 l)))
+fn tuned.z_lengths(I I)->I:
+  (let ((n (@len $0)))
+    (if (if (> n 4096) true (if (< $1 1) true (> $1 15))) (@trap 12)
+      (let ((r (@buf n n 8)) (_r (@z.zero r (@off r n))) (h (@raw.hp)) (k (@alloc (wadd (shl n 3) 8))) (e (@z.keys (@els $0) (@off (@els $0) n) 0 k)) (m (ushr (wsub e k) 3))
+            (_a (if (< m 2) (if (== m 1) (@raw.st8 (@off r (band (@raw.ld8 k) 4095)) 1) 0)
+              (let ((_s (@z.sort k e (if (> m 57) 456 (if (> m 23) 184 (if (> m 10) 80 32))))) (w (@alloc (wadd (shl m 3) 16))) (_w (@z.wts k e w)) (b (wadd (shl m 1) 16)) (g (wadd (shl m 4) 16)) (l (@alloc (shl g 1))) (q (@alloc (wmul b $1)))
+                    (d (@alloc (wadd (shl m 3) 16))) (_d (@z.zero d (wadd d (wadd (shl m 3) 16))))
+                    (_f (@raw.st8 (@off w (wadd m 1)) 0x2000000000000000)) (_l (@z.lvs 0 $1 w m (@off w m) 0 l q b)) (_t (@z.take (wsub $1 1) (shl (wsub m 1) 1) q b d)))
+                (@z.lens k (wsub m 1) d r 0))))
+            (_h (@raw.sethp h)))
+        (@done r n))))
+; The lengths of a block's codes from place $2 on: words, how many, place, table, out, end. The place behind them. Out holds zeros, one of them before the first length.
+fn z.more(I)->I:(if (< $0 12) 0 (band (ushr 0x732 (shl (wsub $0 12) 2)) 15))
+fn z.run(I I I I I I)->I ~ 0:
+  (let ((x (@z.bits $0 $1 $2)) (e (@raw.ld8 (@off $3 (band x 127)))) (s (ushr e 8)) (m (@z.more s)))
+    (if (if (>= $4 $5) true (== e 0)) $2
+      (let ((k (if (< s 12) 1 (wadd (band (ushr x e) (wsub (shl 1 m) 1)) (if (== s 14) 11 3)))) (o (@off $4 k)) (l (if (< s 12) s (if (== s 12) (@raw.ld8 (wsub $4 8)) 0))) (_f (if (== l 0) 0 (@z.every $4 (@z.mn o $5) 8 l))))
+        (@z.run $0 $1 (wadd $2 (wadd (band e 255) m)) $3 o $5))))
+; field $4, $3 bits wide, from place $2 on: words, how many
+fn z.fld(I I I I I)->I:(band (@z.bits $0 $1 (wadd $2 (wmul $4 $3))) (wsub (shl 1 $3) 1))
+fn z.flds(I I I I I I I)->I ~ 0:(if (>= $4 $5) 0 (let ((_a (@raw.st8 (@off $6 $4) (@z.fld $0 $1 $2 $3 $4)))) (@z.flds $0 $1 $2 $3 (wadd $4 1) $5 $6)))
+fn z.ups(I I I)->I ~ 0:(if (>= $0 $1) $2 (let ((n (wadd $2 (@raw.ld8 $0))) (_a (@raw.st8 $0 n))) (@z.ups (wadd $0 8) $1 n)))
+fn z.nums(I I I)->I ~ 0:(if (>= $1 $2) 0 (let ((_a (@raw.st8 (@off $0 $1) (shl $1 8)))) (@z.nums $0 (wadd $1 1) $2)))
+; All it makes on the way stands at t, and that memory is free again if the output grew in place: 10 fields, where the strands begin, 15 lengths, what they mean, 876 lengths
+fn tuned.z_read_block(I I I I I)->I:
+  (let ((h (@raw.hp)) (t (@alloc 7400)) (_z (@z.zero t (wadd t 7400))) (w (@els $0)) (n (@len $0)) (p (shl $1 6)) (b (band (ushr (@z.bits w n p) 1) 31)) (_a (@z.flds w n (wadd p 6) b 0 10 t)) (q (wadd (wadd p 6) (wmul 10 b)))
+        (s (wadd t 128)) (_b (@z.flds w n q 3 0 15 s)) (m (wadd t 256)) (_c (@z.nums m 0 15)) (c (@tuned.z_table (@seq 0 15 s) 7 (@seq 0 15 m) 1)) (l (wadd t 384)) (e (if (== (@len c) 0) (wadd q 45) (@z.run w n (wadd q 45) (@els c) l (@off l 876))))
+        (nl (@z.mn (@raw.ld8 t) 262144)) (ns (@z.mn (@raw.ld8 (wadd t 8)) 262144)) (_d (@raw.st8 (wadd t 8) e)) (u (@z.ups (wadd t 16) (wadd t 80) e))
+        (r (@tuned.z_unpack $0 (@seq 0 9 (wadd t 8)) (@seq 0 256 l) (@seq 0 512 (@off l 256)) (@seq 0 108 (@off l 768)) $4 nl ns $2 $3)) (_f (if (== (@at r) (@at $2)) (@raw.sethp h) 0)))
+    (@z.tup2 (ushr (wadd u 63) 6) r))
+fn z.tup2(I I)->I:(let ((p (@alloc 16)) (_a (@raw.st8 p $0)) (_b (@raw.st8 (wadd p 8) $1))) p)
+fn z.tup3(I I I)->I:(let ((p (@alloc 24)) (_a (@raw.st8 p $0)) (_b (@raw.st8 (wadd p 8) $1)) (_c (@raw.st8 (wadd p 16) $2))) p)
+fn z.zero(I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_a (@raw.st8 $0 0))) (@z.zero (wadd $0 8) $1)))
+; the elements of list $0, zeros behind them up to $1 of them
+fn z.pad(I I)->I:(let ((n (@len $0))) (if (>= n $1) (@els $0) (let ((p (@buf $1 $1 8)) (_c (@raw.copy p (@els $0) (wmul 8 n))) (_z (@z.zero (@off p n) (@off p $1)))) p)))
+; how many bits $0, below 2^32, has
+fn z.s1(I)->I:(let ((a (bor $0 (ushr $0 1))) (b (bor a (ushr a 2)))) (bor b (ushr b 4)))
+fn z.wid(I)->I:(let ((a (bor $0 (ushr $0 8)))) (@raw.ctz (wadd (bor a (ushr a 16)) 1)))
+fn z.f1()->I:-3523014627193167555
+fn z.f2()->I:0x2545f4914f6cdd1d
+fn z.mn(I I)->I:(sel (< $0 $1) $0 $1)
+fn z.eq(I I)->I:(ushr (@raw.ctz (bxor $0 (@raw.ld8 $1))) 3)
+; The table: 2^(64 - shift) lines of 16 bytes, 4 for the latest place with the same 3 bytes, 4 for 5, 4 for 8 and 4 for 4 bytes. Backwards from its start, in 2^18 bytes, 4 for each the latest with the same first and last 8 of 32. Before these 2^16 links: place p has there, at p modulo 2^16, the one that was the latest with its 8 bytes before it. They need no zeros, for only those of places in the table are read.
+; Place for the product $1 in the table $0: shift
+fn z.lin(I I I)->I:(wadd $0 (shl (ushr $1 $2) 4))
+fn z.lib(I I I)->I:(wsub (wsub $0 4) (shl (ushr $1 $2) 2))
+; the hash of 32 bytes: the product of the first 8, where, factor
+fn z.h32(I I I)->I:(wmul (bxor $0 (@raw.ld8 (wadd $1 24))) $2)
+; $1 is the latest place with 8 bytes that belong at $0; who was
+fn z.s8(I I I)->I:(let ((o (@raw.ld4 $0)) (_a (@raw.st4 $0 $1)) (_b (@raw.st4 $2 o))) o)
+; where the table at $0 keeps the link of place $1
+fn z.lk(I I)->I:(wadd (wsub $0 524288) (shl (band $1 65535) 2))
+; Places from $0 to $1 get into the table, with the 8 and 32 bytes: table, shift, words, factor
+fn z.inb(I I I I I I)->I:(@z.in8 $0 $1 (wadd $2 8) $3 $4 $5 (wsub $2 524288) (wsub $2 4))
+fn z.in8(I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $0
+    (let ((a (wadd $4 $0)) (m (wmul (@raw.ld8 a) $5)) (l (@z.lin $2 m $3)) (o (@raw.ld4 l)) (_a (@raw.st4 l $0)) (_b (@raw.st4 (wadd $6 (shl (band $0 65535) 2)) o)))
+      (if (== $3 0) 0 (let ((n (@z.h32 m a $5)) (_c (@raw.st4 (wsub $7 (shl (ushr n $3) 2)) $0))) (@z.in8 (wadd $0 1) $1 $2 $3 $4 $5 $6 $7)))))
+; and with the 3, 4 and 5 bytes
+fn z.ina(I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $0
+    (let ((a (wadd $4 $0)) (m (wmul (@raw.ld8 a) $5)) (_a (@z.s8 (wadd (@z.lin $2 m $3) 8) $0 (@z.lk $2 $0))) (_b (@raw.st4 (@z.lib $2 (@z.h32 m a $5) $3) $0))
+          (_c (@raw.st4 (@z.lin $2 (shl m 40) $3) $0)) (_d (@raw.st4 (wadd (@z.lin $2 (shl m 24) $3) 4) $0)) (_e (@raw.st4 (wadd (@z.lin $2 (shl m 32) $3) 12) $0)))
+      (@z.ina (wadd $0 1) $1 $2 $3 $4 $5)))
+; the place in the table at $0, where $1 comes now
+fn z.sw(I I)->I:(let ((p (@raw.ld4 $0)) (_a (@raw.st4 $0 $1))) p)
+; negative if $1 bits of $0 are 0
+fn z.no(I I)->I:(wsub (band $0 $1) 1)
+fn z.ds()->I:(wadd (@raw.base) 2944)
+; Room for what the search leaves: the latest two places with 8 bytes; at + 8 the latest with 3 and the distance below which such a repeat is worth it, the same for 4 and for 5; at + 56 the latest with 32;
+; at + 96 the last distance; at + 104 where larger steps may begin; at + 128 the addresses where longer repeats may begin.
+; Three addresses go to $0: byte, last distance, words, the latest place with 8 bytes, the one with 32. The result is the place and a bit that says so.
+fn z.ad1(I I I I I)->I:(let ((_a (@raw.st8 $0 (wsub $1 $2))) (_b (@raw.st8 (wadd $0 8) (wadd $3 $4)))) 0)
+fn z.ad2(I I I I)->I:(let ((_d (@raw.st8 (wadd $0 16) (wadd $1 $2)))) (bor $3 0x10000000000))
+; The next place to search behind $0, where nothing repeats from $1 on
+fn z.nxt(I I)->I:(wadd (wadd $0 1) (ushr (@z.mn 127 (@z.max 0 (wsub $0 $1))) 6))
+; Goes from place $0 to $1 until bytes there may repeat; each place gets into the table: table, shift, words, factor, last distance, the distance below which 3 bytes are worth it, room $8.
+fn z.scan(I I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $0
+    (let ((a (wadd $4 $0)) (x (@raw.ld8 a)) (m (wmul x $5)) (_b (@raw.st8 (wadd $8 56) (@z.sw (@z.lib $2 (@z.h32 m a $5) $3) $0))) (f (@z.no (bxor x (@raw.ld8 (wsub a $6))) 0xffffff)))
+      (if (== $3 0) 0
+        (let ((u (@z.sw (wadd (@z.lin $2 (shl m 32) $3) 12) $0)) (_e (@raw.st8 (wadd $8 24) u)) (y (bor f (band (@z.no (bxor x (@raw.ld8 (wadd $4 u))) 0xffffff) (wsub (wsub $0 u) (@raw.ld8 (wadd $8 32)))))))
+          (if (== $3 0) 0
+            (let ((o (@z.s8 (wadd (@z.lin $2 m $3) 8) $0 (@z.lk $2 $0))) (_a (@raw.st8 $8 o)) (h (bor y (@z.no (bxor x (@raw.ld8 (wadd $4 o))) 0xffffffffffff)))
+                  (g (@z.sw (wadd (@z.lin $2 (shl m 24) $3) 4) $0)) (_c (@raw.st8 (wadd $8 40) g)) (j (bor h (@z.no (bxor x (@raw.ld8 (wadd $4 g))) 0xffffff))))
+              (if (== $3 0) 0
+                (let ((q (@z.sw (@z.lin $2 (shl m 40) $3) $0)) (_d (@raw.st8 (wadd $8 8) q)) (k (band (@z.no (bxor x (@raw.ld8 (wadd $4 q))) 0xffffff) (wsub (wsub $0 q) $7))))
+                  (if (>= (bor j k) 0) (@z.scan (@z.nxt $0 (@raw.ld8 (wadd $8 104))) $1 $2 $3 $4 $5 $6 $7 $8)
+                    (let ((v (@raw.ld8 $8)) (b (wadd $4 $0))) (if (| (== x (@raw.ld8 (wsub b $6))) (== x (@raw.ld8 (wadd $4 v)))) (let ((_a (@z.ad1 (wadd $8 128) b $6 $4 v))) (@z.ad2 (wadd $8 128) $4 (@raw.ld8 (wadd $8 56)) $0)) $0)))))))))))
+; Goes from place $0 to $1 until 8 bytes there repeat; each place gets into the table with its 8 and 32 bytes: table, shift, words, factor, last distance, room for the addresses
+fn z.sca8(I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $0
+    (let ((a (wadd $4 $0)) (x (@raw.ld8 a)) (m (wmul x $5)) (o (@z.s8 (wadd (@z.lin $2 m $3) 8) $0 (@z.lk $2 $0))) (w (@z.sw (@z.lib $2 (@z.h32 m a $5) $3) $0)))
+      (if (| (== x (@raw.ld8 (wsub a $6))) (== x (@raw.ld8 (wadd $4 o)))) (let ((_a (@z.ad1 $7 a $6 $4 o))) (@z.ad2 $7 $4 w $0)) (@z.sca8 (wadd $0 1) $1 $2 $3 $4 $5 $6 $7))))
+; What a repeat of $0 bytes at distance $1 is worth: price of a literal, last distance. In pieces of at most 12 operations, for only such are put in line.
+fn z.w1(I I)->I:(wadd $0 (shl (@z.wid (@z.s1 $1)) 3))
+fn z.w2(I I I)->I:(sel (== $1 $2) 32 $0)
+fn z.w3(I I I)->I:(wadd (shl $2 42) (wadd (shl $0 28) (wsub 268435455 $1)))
+fn z.w4(I I I)->I:(sel (< $0 3) 0 (@z.w3 $0 $1 $2))
+fn z.wo(I I I I)->I:(@z.w4 $0 $1 (wsub (wmul $0 $2) (@z.w2 (@z.w1 44 $1) $1 $3)))
+fn z.wd(I I I)->I:(@z.w4 $0 $1 (wsub (wmul $0 $2) (@z.w1 44 $1)))
+; how many bytes are the same if $0 is what differs
+fn z.sm(I)->I:(ushr (@raw.ctz $0) 3)
+; The best repeat of up to 8 bytes: what stands at place $1, that; candidates from $2 to $3 as the search leaves them, a bit behind the greatest length, price, words, length and distance so far.
+; The longer one is better unless its distance takes more bits than it saves. In the end against one at the last distance.
+fn z.few(I I I I I I I I I)->I ~ 0:
+  (if (>= $2 $3)
+    (let ((r (@z.sm (bor (bxor $0 (@raw.ld8 (wsub (wadd $6 $1) (@raw.ld8 (wadd $3 40))))) $4))) (t (@z.wd $7 $8 $5))) (@z.max t (@z.w4 r (@raw.ld8 (wadd $3 40)) (wsub (wmul r $5) 32))))
+    (let ((w (@raw.ld8 $2)) (e (wsub $1 w)) (l (@z.sm (bor (bor (bxor $0 (@raw.ld8 (wadd $6 w))) $4) (sel (< e (@raw.ld8 (wadd $2 8))) 0 1)))) (n (sel (< (ushr e (ushr (wmul (wsub l $7) $5) 3)) $8) l 0)))
+      (@z.few $0 $1 (wadd $2 16) $3 $4 $5 $6 (sel (> n $7) n $7) (sel (> n $7) e $8))))
+; the best repeat at the place the search found: room, a bit behind the greatest length, price, words
+fn z.fews(I I I I I)->I:(@z.few (@raw.ld8 (wadd $4 $0)) $0 (wadd $1 8) (wadd $1 56) $2 $3 $4 0 268435456)
+; how 8 bytes differ
+fn z.xo(I I I)->I:(bxor (@raw.ld8 (wadd $0 $2)) (@raw.ld8 (wadd $1 $2)))
+; the best of $3 and longer repeats of what stands at byte $0 that begin at those listed from $1 to $2, but not at $8: length known, greatest length, last distance, price
+fn z.lng(I I I I I I I I I)->I ~ 0:
+  (if (>= $1 $2) $3
+    (let ((c (@raw.ld8 $1)) (b (band (ushr $3 28) 1023)))
+      (if (if (& (== $4 0) (>= b 8)) (| (== c $8) (!= (@raw.ld8 (wsub (wadd c b) 7)) (@raw.ld8 (wsub (wadd $0 b) 7)))) false) (@z.lng $0 (wadd $1 8) $2 $3 0 $5 $6 $7 $8)
+        (let ((v (bxor (@raw.ld8 (wadd c $4)) (@raw.ld8 (wadd $0 $4)))))
+          (if (& (== v 0) (< (wadd $4 8) $5))
+            (if (if (< (wadd $4 32) $5) (== (bor (bor (@z.xo c $0 (wadd $4 8)) (@z.xo c $0 (wadd $4 16))) (@z.xo c $0 (wadd $4 24))) 0) false) (@z.lng $0 $1 $2 $3 (wadd $4 32) $5 $6 $7 $8) (@z.lng $0 $1 $2 $3 (wadd $4 8) $5 $6 $7 $8))
+            (let ((n (@z.mn $5 (wadd $4 (@z.sm v)))))
+              (if (> n b) (@z.lng $0 (wadd $1 8) $2 (@z.max $3 (@z.wo n (wsub $0 c) $7 $6)) 0 $5 $6 $7 $8)
+                (@z.lng $0 (wadd $1 8) $2 $3 0 $5 $6 $7 $8))))))))
+fn z.bit(I)->I:(sel (< $0 8) (shl 1 (shl $0 3)) 0)
+fn z.dis(I)->I:(wsub 268435455 (band $0 268435455))
+fn z.lth(I)->I:(band (ushr $0 28) 1023)
+; What a repeat must beat to be worth more than $0 a place or two later: it is not much shorter. And it is not the same one, unless that has 8 bytes, where z.few stops.
+fn z.hop(I)->I:(shl (@z.max 0 (wsub (@z.lth $0) 9)) 28)
+; Follows links from place $0, $1 at most, to a place whose 8 bytes at + $4 are $5: the place searched for, table, words and how far behind the places' first bytes those are. That place and the links left, or -1.
+fn z.chs(I I I I I I)->I ~ 0:
+  (if (if (<= $1 0) true (== $0 0)) -1
+    (let ((n (sel (== (ushr (wsub $2 $0) 16) 0) (@raw.ld4 (@z.lk $3 $0)) 0)))
+      (if (== (@raw.ld8 (wadd $4 n)) $5) (bor n (shl (wsub $1 1) 32)) (@z.chs n (wsub $1 1) $2 $3 $4 $5))))
+; The best of $0 and what links from place $1 lead to, $2 at most: address of the place searched for, words, table, greatest length, last distance, price. At + 152 stands the address not to look at.
+; What is longer than the best so far has the same 8 bytes where that one ends, and one behind it.
+fn z.wlk(I I I I I I I I I)->I ~ 0:
+  (let ((b (@z.lth $0)) (f (if (< b 8) 0 (wsub b 7))) (h (if (>= b $6) -1 (@z.chs $1 $2 (wsub $3 $4) $5 (wadd $4 f) (@raw.ld8 (wadd $3 f))))))
+    (if (< h 0) $0
+      (let ((n (band h 0xffffffff)) (t (wadd (@z.ds) 160)) (_a (@raw.st8 t (wadd $4 n))))
+        (@z.wlk (@z.lng $3 t (wadd t 8) $0 0 $6 $7 $8 (@raw.ld8 (wsub t 8))) n (ushr h 32) $3 $4 $5 $6 $7 $8))))
+; How many links to follow from place $0, where the best repeat before was $1 long and the best so far is $2
+fn z.hps(I I I)->I:(if (> $1 8) (if (> $0 65535) 0 (if (> $0 32767) 1 3)) (if (< $2 64) (if (> $0 32767) 2 15) 0))
+; The best repeat of 8 bytes or more at place $0: greatest length, last distance, price, words, table, the best one so far or 0. The addresses at + 128 are those at the last distance, of the latest and of the one for 32 bytes.
+fn z.srch(I I I I I I I)->I:
+  (let ((p (wadd $4 $0)) (l (wadd (@z.ds) 128)) (o (sel (| (== $6 0) (== (@z.lth $6) 8)) 0 (wsub p (@z.dis $6)))) (_o (@raw.st8 (wadd l 24) o)) (g (@z.lng p l (wadd l 16) (@z.hop $6) 0 $1 $2 $3 o))
+        (e (if (< $1 8) g (@z.wlk g (wsub (@raw.ld8 (wadd l 8)) $4) (@z.hps $0 (@z.lth $6) (@z.lth g)) p $4 $5 $1 $2 $3))))
+    (@z.lng p (wadd l 16) (wadd l 24) e 0 $1 $2 $3 o))
+; The best repeat that begins at one of the two places behind the last best one, if it is worth MORE: next place, end, best so far, its place, last distance, table, shift, words, price.
+; Leaves the place of the best at + 0 and the next that is not in the table at + 8.
+fn z.lazy(I I I I I I I I I)->I ~ 0:
+  (let ((e (@z.mn $1 (wadd $3 3))) (_n (@raw.st8 (wadd (@z.ds) 104) $1)) (h (if (> (@z.lth $2) 8) (@z.sca8 $0 e $5 $6 $7 (@z.f1) $4 (wadd (@z.ds) 128)) (@z.scan $0 e $5 $6 $7 (@z.f1) $4 (@raw.ld8 (wadd (@z.ds) 16)) (@z.ds)))) (a (band h 0xffffffffff)))
+    (if (>= a e) (let ((_a (@z.sv 0 $3)) (_b (@z.sv 8 a))) $2)
+      (let ((k (@z.mn (wsub $1 a) (@ref.z_LONG))) (s (if (== a h) (@z.fews a (@z.ds) (@z.bit k) $8 $7) (@z.srch a k $4 $8 $7 $5 $2))))
+        (if (> s (wadd $2 (@ref.z_MORE)))
+          (if (< (@z.lth s) 200) (@z.lazy (wadd a 1) $1 s a $4 $5 $6 $7 $8) (let ((_c (@z.sv 0 a)) (_d (@z.sv 8 (wadd a 1)))) s))
+          (if (< (wsub a $3) 2) (@z.lazy (wadd a 1) $1 $2 $3 $4 $5 $6 $7 $8) (let ((_e (@z.sv 0 $3)) (_f (@z.sv 8 (wadd a 1)))) $2))))))
+; Place, end, where the literals begin, last distance, out, table, shift, words, price. Leaves where the literals begin at + 0.
+fn z.way(I I I I I I I I I)->I ~ 0:
+  (let ((_l (@raw.st8 (wadd (@z.ds) 96) $3)) (_n (@raw.st8 (wadd (@z.ds) 104) (@z.max $2 65536))) (h (@z.scan $0 $1 $5 $6 $7 (@z.f1) $3 (@raw.ld8 (wadd (@z.ds) 16)) (@z.ds))) (a (band h 0xffffffffff)))
+    (if (>= a $1) (let ((_b (@z.sv 0 $2))) $4)
+      (let ((k (@z.mn (wsub $1 a) (@ref.z_LONG))) (s (if (== a h) (@z.fews a (@z.ds) (@z.bit k) $8 $7) (@z.srch a k $3 $8 $7 $5 0))))
+        (if (<= s 0) (@z.way (@z.nxt a (@raw.ld8 (wadd (@z.ds) 104))) $1 $2 $3 $4 $5 $6 $7 $8)
+          (let ((t (if (< (@z.lth s) 200) (@z.lazy (wadd a 1) $1 s a $3 $5 $6 $7 $8) (let ((_c (@z.sv 0 a)) (_d (@z.sv 8 (wadd a 1)))) s))) (q (@z.gt 0)) (z (wadd q (@z.lth t))) (d (@z.dis t)) (_e (@raw.st8 $4 (@z.sq (wsub q $2) (wsub z q) d))) (g (@z.inb (@z.gt 8) (wsub z 8) $5 $6 $7 (@z.f1))) (_g (@z.ina g z $5 $6 $7 (@z.f1))))
+            (@z.way z $1 z d (wadd $4 8) $5 $6 $7 $8))))))
+; $1 bytes of zeros at $0, a multiple of 8: the first 4096 one by one, then these again and again
+fn z.wip(I I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_c (@raw.copy $0 $2 (@z.mn 4096 (wsub $1 $0))))) (@z.wip (wadd $0 4096) $1 $2)))
+fn z.wipe(I I)->I:(let ((_a (@z.zero $0 (wadd $0 (@z.mn $1 4096))))) (@z.wip (wadd $0 4096) (wadd $0 $1) $0))
+fn z.up1(I)->I:(@raw.st8 $0 (wadd (@raw.ld8 $0) 1))
+fn z.lone(I I I)->I ~ 0:(if (>= $0 $1) $1 (let ((_a (@z.up1 (wadd $2 (shl (@raw.ld1 $0) 3))))) (@z.lone (wadd $0 1) $1 $2)))
+; counts after the sequences from $0 to $1: byte, last distance, counts, classes of lengths. Where the literals behind them begin
+fn z.tal(I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $2
+    (let ((q (@raw.ld8 $0)) (l (band (ushr q 18) 262143)) (d (ushr q 36)) (b (@z.lone $2 (wadd $2 (band q 262143)) $4)) (_a (@z.up1 (wadd (wadd $4 2048) (shl (@raw.ld8 (wadd $5 (shl l 3))) 3)))) (_b (@z.up1 (wadd (wadd $4 2304) (shl (sel (== d $3) 0 (@z.far d)) 3)))))
+      (@z.tal (wadd $0 8) $1 (wadd b l) d $4 $5)))
+; class of a length, for those below 256 from the table $1
+fn z.ge(I I)->I:(sel (>= $0 $1) 1 0)
+fn z.clr(I I)->I:(if (< $0 256) (@raw.ld8 (wadd $1 (shl $0 3))) (wadd 26 (wadd (@z.ge $0 303) (wadd (wadd (@z.ge $0 559) (@z.ge $0 1583)) (wadd (@z.ge $0 9775) (@z.ge $0 75311))))))
+fn z.cll(I I)->I:(if (< $0 256) (@raw.ld8 (wadd $1 (shl $0 3))) (wadd 14 (@z.ge $0 1222)))
+; $2 for the lengths up to $1, from $0 on, in a table; its end
+fn z.till(I I I)->I ~ 0:(if (>= $0 $1) $1 (let ((_a (@raw.st8 $0 $2))) (@z.till (wadd $0 8) $1 $2)))
+fn z.th(I I I I)->I:(@z.till $1 (wadd $0 (shl $2 3)) $3)
+fn z.rcls(I)->I:
+  (let ((_z (@z.zero $0 (wadd $0 32))) (a (@z.one1 $0 4 1 19)) (b (@z.th $0 a 21 16)) (c (@z.th $0 b 23 17)) (d (@z.th $0 c 27 18)) (e (@z.th $0 d 31 19)) (f (@z.th $0 e 39 20)) (g (@z.th $0 f 47 21)) (h (@z.th $0 g 63 22)) (i (@z.th $0 h 79 23)) (j (@z.th $0 i 111 24)) (k (@z.th $0 j 175 25)) (l (@z.th $0 k 303 26)) (m (@z.th $0 l 559 27)) (_n (@z.th $0 m 1024 28))) $0)
+; lengths from $1 on up to $3 are classes of their own, the first is $2
+fn z.one1(I I I I)->I ~ 0:(if (>= $1 $3) (wadd $0 (shl $1 3)) (let ((_a (@raw.st8 (wadd $0 (shl $1 3)) $2))) (@z.one1 $0 (wadd $1 1) (wadd $2 1) $3)))
+fn z.lcls(I)->I:
+  (let ((a (@z.one1 $0 0 0 9)) (b (@z.th $0 a 10 8)) (c (@z.th $0 b 14 9)) (d (@z.th $0 c 22 10)) (e (@z.th $0 d 38 11)) (f (@z.th $0 e 70 12)) (g (@z.th $0 f 198 13)) (_h (@z.th $0 g 256 14))) $0)
+fn z.lg(I)->I:(let ((w (@z.wid (@z.s1 $0)))) (sel (== w 0) 0 (wsub w 1)))
+fn z.lg8(I)->I:(let ((a (@z.lg $0))) (wadd (wmul 8 (wsub a 1)) (ushr (shl $0 3) a)))
+; the same for any number: 0 below 2
+fn z.lgx(I)->I:(if (< $0 2) 0 (if (== (ushr $0 32) 0) (@z.lg $0) (wadd 32 (@z.lg (ushr $0 32)))))
+fn z.lx8(I)->I:(let ((a (@z.lgx $0))) (wadd (wmul 8 (wsub a 1)) (ushr (shl $0 3) a)))
+fn z.wsum(I I I I)->I ~ 0:(if (>= $0 $1) $3 (let ((c (@raw.ld8 $0))) (@z.wsum (wadd $0 8) $1 $2 (if (== c 0) $3 (wadd $3 (wmul c (wsub $2 (@z.lg8 c))))))))
+; bits of a text with the counts from $0 to $1; logarithm of how many, bits so far
+fn z.cst(I I I I)->I ~ 0:(if (>= $0 $1) $3 (let ((c (@raw.ld8 $0))) (@z.cst (wadd $0 8) $1 $2 (wadd $3 (wmul c (wsub $2 (@z.lx8 c)))))))
+fn tuned.z_cost(I I)->I:(let ((s (@els $0))) (@z.cst s (@off s (@len $0)) (@z.lx8 (shl $1 3)) 0))
+; price of a literal in the block from $1 to $2 of the words $0, $3 of them; room for 256 counts
+fn z.price(I I I I I)->I:
+  (let ((k (ushr (wsub $2 $1) 6)) (_a (@z.zero $4 (wadd $4 2048))) (_b (@z.hist $0 $3 (ushr $1 3) 8 k $4))) (@z.max 38 (@z.mn 56 (wadd 6 (sdiv_or (@z.wsum $4 (wadd $4 2048) (@z.lg8 (shl k 3)) 0) (shl k 3) 40)))))
+; counts literals between the sequences from $0 to $1: byte, counts; the byte behind them
+fn z.lef(I I I I)->I ~ 0:(if (>= $0 $1) $2 (let ((q (@raw.ld8 $0)) (b (@z.lone $2 (wadd $2 (band q 262143)) $3))) (@z.lef (wadd $0 8) $1 (wadd b (band (ushr q 18) 262143)) $3)))
+fn z.adc(I I I)->I ~ 0:(if (>= $0 $1) $2 (@z.adc (wadd $0 8) $1 (wadd $2 (@raw.ld8 $0))))
+; price after the literals that the sequences from $0 to $1 leave between the bytes $2 and $3: room for 256 counts, price so far
+fn z.lrn(I I I I I I)->I:
+  (let ((z (wadd $4 2048)) (_a (@z.zero $4 z)) (_b (@z.lone (@z.lef $0 $1 $2 $4) $3 $4)) (n (@z.adc $4 z 0)))
+    (if (< n 256) $5 (@z.max 24 (@z.mn 56 (wsub (sdiv_or (@z.wsum $4 z (@z.lg8 n) 0) n 40) 3)))))
+; the price $0 is that of now
+fn z.prc(I)->I:(let ((_n (@raw.st8 (wadd (@z.ds) 16) (@ref.z_near 3 $0))) (_m (@raw.st8 (wadd (@z.ds) 32) (@ref.z_near 4 $0))) (_o (@raw.st8 (wadd (@z.ds) 48) 268435456))) $0)
+; sequences between places $0 and $1 to $2; words, how many, table, shift, room; their end
+fn z.blk(I I I I I I I I)->I:
+  (let ((f (sel (== $0 0) (@z.mn $1 1) $0)) (m (@z.mn $1 (wadd $0 8192))) (p (@z.prc (@z.price $3 $0 $1 $4 $7))) (x (@z.way f m $0 1 $2 $5 $6 $3 p)))
+    (if (>= m $1) x (@z.way m $1 (@z.gt 0) (if (> x $2) (ushr (@raw.ld8 (wsub x 8)) 36) 1) x $5 $6 $3 (@z.prc (@z.lrn $2 x (wadd $3 $0) (wadd $3 m) $7 p)))))
+; blocks: next, their end, words, how many, table, start, shift, room, lists of both results
+fn z.part(I I I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $5
+    (let ((e (@raw.ld8 $0)) (o (@buf (wadd (sdiv_or (wsub e $5) 3 0) 2) 0 8)) (_f (if (& (== $5 0) (> e 0)) (@z.ina 0 1 $4 $6 $2 (@z.f1)) 0))
+          (z (@z.blk $5 e o $2 $3 $4 $6 $7)) (n (ushr (wsub z o) 3)) (_h (@raw.sethp z)) (_r (@raw.st4 (wsub o 4) n)) (_a (@raw.st8 $8 (@done o n))) (_b (@raw.st8 $9 (@z.gt 0))))
+      (@z.part (wadd $0 8) $1 $2 $3 $4 e $6 $7 (wadd $8 8) (wadd $9 8))))
+; do the ends from $0 to $1 rise by at most 2^18, from $2 on, up to $3?
+fn z.rise(I I I I)->B ~ 0:(if (>= $0 $1) true (let ((e (@raw.ld8 $0))) (if (| (| (< e $2) (> e $3)) (> (wsub e $2) 262144)) false (@z.rise (wadd $0 8) $1 e $3))))
+fn tuned.z_parse_blocks(I I I)->I:
+  (let ((w (@els $0)) (s (@els $1)) (m (@len $1)) (z (@off s m)))
+    (if (if (| (< $2 48) (> $2 58)) true (if (if (< $2 50) false (> (if (== m 0) 0 (@raw.ld8 (wsub z 8))) (shl 1 (wsub 64 $2)))) true (! (@z.rise s z 0 (@min 268435456 (wsub (shl (@len $0) 3) 40)))))) (@trap 12)
+      (let ((q (shl 4 (wsub 64 $2))) (k (wadd 65536 (ushr (shl q 2) 3))) (a (@buf m m 8)) (b (@buf m m 8)) (c (@buf 396 396 8)) (l (@buf 1024 1024 8)) (t (@buf k k 8)) (_t (@z.wipe (wsub (wadd t 524288) q) (wmul q 5))) (e (@z.part s z w (@len $0) (wadd t 524288) 0 $2 l a b)))
+        (if (| (== m 0) (>= e 65536)) (@z.tup3 (@done a m) (@done b m) 0)
+          (let ((_z (@z.zero c (@off c 396))) (g (if (> m 1) (@raw.ld8 (wsub z 16)) 0)) (q (@els (@raw.ld8 (wadd a (wsub (shl m 3) 8))))) (y (@z.tal q (@off q (@len (@raw.ld8 (wadd a (wsub (shl m 3) 8))))) (wadd w g) 1 c (@z.rcls l))) (_y (@z.lone y (wadd w e) c))) (@z.tup3 (@done a m) (@done b m) (@done c 396)))))))
+; A text of literals and repeats. $7: 256 codes, then value and length of the bits of repeats of 3 to 258 bytes, then for each symbol of a distance its code and how many more bits.
+; Byte, end of these literals, sequence, end, out, bits, how many, last distance. Ends behind the last literals or at a repeat of another length, the state at + 0.
+fn z.tx(I I I I I I I I I)->I ~ 0:
+  (if (< $0 $1)
+    (let ((c (@raw.ld8 (wadd $7 (shl (@raw.ld1 $0) 3)))) (v (band c 65535)) (a (bor $5 (shl v $6))) (m (wadd $6 (ushr c 16))))
+      (if (>= m 64) (let ((_s (@raw.st8 $4 a))) (@z.tx (wadd $0 1) $1 $2 $3 (wadd $4 8) (@z.wrp v $6) (wsub m 64) $7 $8)) (@z.tx (wadd $0 1) $1 $2 $3 $4 a m $7 $8)))
+    (let ((q (if (< $2 $3) (@raw.ld8 $2) 0)) (r (wsub (band (ushr q 18) 262143) 3)))
+      (if (!= (ushr r 8) 0) (let ((_a (@z.sv 0 $1)) (_b (@z.sv 8 $5)) (_c (@z.sv 16 $6)) (_d (@z.sv 24 $2)) (_e (@z.sv 32 $8))) $4)
+        (let ((e (wadd (wadd $7 2048) (shl r 4))) (v (@raw.ld8 e)) (m (wadd $6 (@raw.ld8 (wadd e 8)))) (a (bor $5 (shl v $6))) (_f (@raw.st8 $4 a)) (o (if (>= m 64) (wadd $4 8) $4)) (b (if (>= m 64) (@z.wrp v $6) a)) (n (if (>= m 64) (wsub m 64) m)))
+          (if (== $7 0) 0
+            (let ((d (ushr q 36)) (g (wadd (wadd $7 6144) (shl (sel (== d $8) 0 (@z.far d)) 4))) (h (@raw.ld8 g)) (k (@raw.ld8 (wadd g 8))) (w (@z.dv q h k)) (j (wadd n (wadd k (ushr h 16)))) (y (bor b (shl w n))) (p (wadd $1 (wadd r 3))) (s (wadd $2 8)) (l (if (< s $3) (wadd p (band (@raw.ld8 s) 262143)) (@z.gt 40))))
+              (if (>= j 64) (let ((_g (@raw.st8 o y))) (@z.tx p l s $3 (wadd o 8) (@z.wrp w n) (wsub j 64) $7 d)) (@z.tx p l s $3 o y j $7 d))))))))
+fn z.rb(I)->I:(get_or (@ref.z_RB) $0 0)
+fn z.rx(I)->I:(get_or (@ref.z_RX) $0 0)
+; the bits of a repeat of $0 bytes, its class and the code of that
+fn z.rpv(I I I)->I:(bor (band $2 65535) (shl (wsub $0 (@z.rb $1)) (ushr $2 16)))
+fn z.rpl(I I)->I:(wadd (ushr $1 16) (@z.rx $0))
+; fills the table of repeats from $1 bytes on, at $0: classes, codes
+fn z.rps(I I I I)->I ~ 0:(if (> $1 258) 0 (let ((c (@z.clr $1 $2)) (k (@raw.ld8 (wadd $3 (shl (wadd 256 c) 3)))) (_a (@raw.st8 $0 (@z.rpv $1 c k))) (_b (@raw.st8 (wadd $0 8) (@z.rpl c k)))) (@z.rps (wadd $0 16) (wadd $1 1) $2 $3)))
+; and that of distances: next, codes, meanings, symbols left
+fn z.dps(I I I I)->I ~ 0:(if (<= $3 0) 0 (let ((_a (@raw.st8 $0 (@raw.ld8 $1))) (_b (@raw.st8 (wadd $0 8) (band (ushr (@raw.ld8 $2) 16) 63)))) (@z.dps (wadd $0 16) (wadd $1 8) (wadd $2 8) (wsub $3 1))))
+; $0 bits as value $1 and length $2 behind the state, out $3; where to go on
+fn z.pb(I I I)->I:
+  (let ((a (@z.gt 8)) (n (@z.gt 16)) (m (wadd n $1)) (_s (@raw.st8 $2 (bor a (shl $0 n)))) (f (>= m 64)) (_a (@z.sv 8 (if f (@z.wrp $0 n) (bor a (shl $0 n))))) (_b (@z.sv 16 (if f (wsub m 64) m)))) (if f (wadd $2 8) $2))
+; the repeats the loop leaves: out, input, table, classes, codes, end of the sequences
+fn z.txr(I I I I I I)->I ~ 0:
+  (let ((s (@z.gt 24)))
+    (if (>= s $5) $0
+      (let ((q (@raw.ld8 s)) (r (band (ushr q 18) 262143)) (d (ushr q 36)) (c (if (< r 3) 0 (@z.clr r $3))) (k (@raw.ld8 (wadd $4 (shl (wadd 256 c) 3)))) (o (@z.pb (@z.rpv r c k) (@z.rpl c k) $0))
+            (g (wadd (wadd $2 6144) (shl (if (== d (@z.gt 32)) 0 (@z.far d)) 4))) (h (@raw.ld8 g)) (e (@raw.ld8 (wadd g 8))) (u (@z.pb (@z.dv q h e) (wadd e (ushr h 16)) o)) (p (wadd (@z.gt 0) r)) (t (wadd s 8)))
+        (@z.txr (@z.tx p (if (< t $5) (wadd p (band (@raw.ld8 t) 262143)) (@z.gt 40)) t $5 u (@z.gt 8) (@z.gt 16) $2 d) $1 $2 $3 $4 $5))))
+fn z.zb(I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_a (@raw.st1 $0 0))) (@z.zb (wadd $0 1) $1)))
+fn z.sumr(I I I)->I ~ 0:(if (>= $0 $1) $2 (@z.sumr (wadd $0 8) $1 (wadd $2 (band (ushr (@raw.ld8 $0) 18) 262143))))
+fn tuned.z_write_stream(I I I I I I)->I:
+  (let ((n (@len $0)) (c (@len $1)) (s (@els $1)) (z (@off s c)) (l (@z.suml s z 0)) (m (@z.sumr s z l)) (w (if (<= m n) (@at $0) (let ((b (@buf m m 1)) (_a (@raw.copy b (@at $0) n)) (_b (@z.zb (wadd b n) (wadd b m)))) b)))
+        (g (@buf 984 984 8)) (x (@z.pad $2 288)) (_c (@raw.copy g x 2048)) (a (@z.rcls (@buf 256 256 8))) (_d (@z.rps (wadd g 2048) 3 a x)) (_e (@z.dps (wadd g 6144) (@z.pad $3 108) (@z.pad $4 108) 108))
+        (r (@raw.ld8 $5)) (k (@len r)) (o (@grow r (wadd (wadd l (shl c 1)) (wadd 2 (@z.max 0 (wsub n m)))))) (_f (@z.sv 40 (wadd w (@z.max n m)))) (y (@z.tx w (if (> c 0) (wadd w (band (@raw.ld8 s) 262143)) (wadd w n)) s z (@off o k) (@raw.ld8 (wadd $5 8)) (@raw.ld8 (wadd $5 16)) g 1)) (e (@z.txr y w g a x z)))
+    (@z.tup3 (@done o (ushr (wsub e o) 3)) (@z.gt 8) (@z.gt 16)))
+; Literals between the repeats: sequences, their end, input, its length, place, out
+fn z.suml(I I I)->I ~ 0:(if (>= $0 $1) $2 (@z.suml (wadd $0 8) $1 (wadd $2 (band (@raw.ld8 $0) 262143))))
+fn z.gath(I I I I I I)->I ~ 0:
+  (if (>= $0 $1) $5
+    (let ((q (@raw.ld8 $0)) (l (band q 262143)) (n (wadd (wadd $4 l) (band (ushr q 18) 262143))) (s (wadd $2 $4)))
+      (if (if (>= $4 0) (<= $4 (wsub $3 (wadd l 32))) false)
+        (let ((_a (@raw.cp16 $5 s)) (_b (if (> l 16) (@raw.copy (wadd $5 16) (wadd s 16) (@z.up (wsub l 16))) 0))) (@z.gath (wadd $0 8) $1 $2 $3 n (wadd $5 l)))
+        (if (if (>= $4 0) (<= $4 (wsub $3 l)) false) (let ((_a (@raw.copy $5 s l))) (@z.gath (wadd $0 8) $1 $2 $3 n (wadd $5 l))) (@z.gath (wadd $0 8) $1 $2 $3 n $5)))))
+fn tuned.z_gather(I I I I I)->I:
+  (let ((c (@len $1)))
+    (if (| (< $2 0) (>= $2 c)) $4
+      (let ((s (@els $1)) (z (@off s c)) (a (@off s $2)) (n (@len $4)) (m (wadd n (@z.suml a z 0))) (b (@buf (wadd m 64) n 1)) (_c (@raw.copy b (@at $4) n)) (e (wsub (@z.gath a z (@at $0) (@len $0) $3 (wadd b n)) b)) (_u (@raw.st4 (wsub b 8) e))) (@seq 1 e b))))
+; counts bytes: words, how many, from, step, words left, 256 counts
+fn z.inc(I I)->I:(let ((p (wadd $0 (shl $1 3)))) (@raw.st8 p (wadd (@raw.ld8 p) 1)))
+fn z.hist(I I I I I I)->I ~ 0:
+  (if (<= $4 0) 0
+    (let ((x (if (& (>= $2 0) (< $2 $1)) (@raw.ld8 (wadd $0 (shl $2 3))) 0)) (_a (@z.inc $5 (band x 255))) (_b (@z.inc $5 (band (ushr x 8) 255))) (_c (@z.inc $5 (band (ushr x 16) 255))) (_d (@z.inc $5 (band (ushr x 24) 255))) (_e (@z.inc $5 (band (ushr x 32) 255))) (_f (@z.inc $5 (band (ushr x 40) 255))) (_g (@z.inc $5 (band (ushr x 48) 255))) (_h (@z.inc $5 (ushr x 56))))
+      (@z.hist $0 $1 (wadd $2 $3) $3 (wsub $4 1) $5)))
+fn z.adds(I I I)->I ~ 0:(if (>= $0 $1) 0 (let ((_a (@raw.st8 $0 (wadd (@raw.ld8 $0) (@raw.ld8 $2))))) (@z.adds (wadd $0 8) $1 (wadd $2 8))))
+fn tuned.z_count_bytes(I I I I I)->I:
+  (if (<= $3 0) $4
+    (let ((c (@buf 256 256 8)) (_z (@z.zero c (@off c 256))) (_h (@z.hist (@els $0) (@len $0) $1 $2 $3 c)) (n (@len $4)) (o (@grow $4 0)) (_a (@z.adds o (@off o (@min n 256)) c))) (@done o n)))
+; Symbols of sequences: next, end, last distance, classes of both lengths, both results. Stops at a length above 255 with its state at + 0.
+fn z.far(I)->I:(wadd (shl (@z.wid (@z.s1 (ushr $0 2))) 2) (band $0 3))
+fn z.syms(I I I I I I I)->I ~ 0:
+  (let ((q (if (>= $0 $1) -1 (@raw.ld8 $0))) (l (band q 262143)) (r (band (ushr q 18) 262143)) (d (ushr q 36)))
+    (if (> (bor l r) 255) (let ((_a (@z.sv 0 $0)) (_b (@z.sv 8 $2)) (_c (@z.sv 16 $5)) (_d (@z.sv 24 $6))) 0)
+      (let ((_a (@raw.st8 $5 (bor (shl (@raw.ld8 (wadd $3 (shl l 3))) 5) (@raw.ld8 (wadd $4 (shl r 3)))))) (_b (@raw.st8 $6 (sel (== d $2) 0 (@z.far d))))) (@z.syms (wadd $0 8) $1 d $3 $4 (wadd $5 8) (wadd $6 8)))))
+fn z.symr(I I I I I I I)->I ~ 0:
+  (let ((_r (@z.syms $0 $1 $2 $3 $4 $5 $6)) (p (@z.gt 0)) (a (@z.gt 16)) (b (@z.gt 24)))
+    (if (>= p $1) 0
+      (let ((q (@raw.ld8 p)) (d (ushr q 36)) (_a (@raw.st8 a (bor (shl (@z.cll (band q 262143) $3) 5) (@z.clr (band (ushr q 18) 262143) $4)))) (_b (@raw.st8 b (if (== d (@z.gt 8)) 0 (@z.far d))))) (@z.symr (wadd p 8) $1 d $3 $4 (wadd a 8) (wadd b 8)))))
+fn tuned.z_symbols(I I I I I)->I:
+  (let ((c (@len $0)))
+    (if (| (< $1 0) (>= $1 c)) (@z.tup2 $3 $4)
+      (let ((k (wsub c $1)) (s (@els $0)) (m (@len $3)) (n (@len $4)) (p (@z.lcls (@buf 256 256 8))) (q (@z.rcls (@buf 256 256 8))) (a (@grow $3 k)) (b (@grow $4 k)) (_r (@z.symr (@off s $1) (@off s c) $2 p q (@off a m) (@off b n)))) (@z.tup2 (@done a (wadd m k)) (@done b (wadd n k))))))
+; Codes behind bits: next sequence, end, next symbol, codes, meanings, out, bits, how many, how many entries both tables have; one of zeros comes after them
+fn z.lv(I I I)->I:(bor (band $1 65535) (shl (wsub (band $0 262143) (band (ushr $2 28) 262143)) (ushr $1 16)))
+fn z.rv(I I I)->I:(shl (wsub (band (ushr $0 18) 262143) (ushr $2 46)) (wadd (ushr $1 16) (ushr $2 16)))
+fn z.wrp(I I)->I:(ushr (ushr $0 1) (wsub 63 $1))
+fn z.sizes(I I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) (let ((_a (@z.sv 0 $6)) (_b (@z.sv 8 $7))) $5)
+    (let ((q (@raw.ld8 $0)) (t (@raw.ld8 $2)) (s (shl (if (& (>= t 0) (< t $8)) t $8) 3)) (c (@raw.ld8 (wadd $3 s))) (e (@raw.ld8 (wadd $4 s))) (v (bor (@z.lv q c e) (@z.rv q c e))) (a (bor $6 (shl v $7))) (n (wadd $7 (wadd (ushr c 16) (band (ushr e 8) 255)))))
+      (let ((_s (@raw.st8 $5 a)) (t2 (sel (>= n 64) 64 0))) (@z.sizes (wadd $0 16) $1 (wadd $2 16) $3 $4 (wadd $5 (ushr t2 3)) (sel (>= n 64) (@z.wrp v $7) a) (wsub n t2) $8))))
+fn z.dv(I I I)->I:(bor (band $1 65535) (shl (band (ushr $0 38) (wsub (shl 1 $2) 1)) (ushr $1 16)))
+fn z.dists(I I I I I I I I I)->I ~ 0:
+  (if (>= $0 $1) (let ((_a (@z.sv 0 $6)) (_b (@z.sv 8 $7))) $5)
+    (let ((q (@raw.ld8 $0)) (t (@raw.ld8 $2)) (s (shl (if (& (>= t 0) (< t $8)) t $8) 3)) (c (@raw.ld8 (wadd $3 s))) (k (ushr (@raw.ld8 (wadd $4 s)) 16)) (v (@z.dv q c k)) (a (bor $6 (shl v $7))) (n (wadd $7 (wadd (ushr c 16) (band k 63)))))
+      (let ((_s (@raw.st8 $5 a)) (t2 (sel (>= n 64) 64 0))) (@z.dists (wadd $0 16) $1 (wadd $2 16) $3 $4 (wadd $5 (ushr t2 3)) (sel (>= n 64) (@z.wrp v $7) a) (wsub n t2) $8))))
+fn z.code(I I I I I I I)->I:      ; sequences, symbols, next, codes, meanings, out as a triple, 0 for the lengths
+  (let ((c (@len $0)))
+    (if (| (< $2 0) (>= $2 c)) $5
+      (let ((k (wsub c $2)) (s (@els $0)) (z (@off s c)) (a (@off s $2)) (l (@raw.ld8 $5)) (p (@raw.ld8 (wadd $5 8))) (r (@raw.ld8 (wadd $5 16))) (m (@len l)) (o (@grow l k)) (y (@off (@z.pad $1 c) $2)) (x (@len $3)) (w (@len $4)) (n (if (> x w) x w)) (g (@z.pad $3 (wadd n 1))) (h (@z.pad $4 (wadd n 1)))
+            (e (if (== $6 0) (@z.sizes a z y g h (@off o m) p r n) (@z.dists a z y g h (@off o m) p r n)))) (@z.tup3 (@done o (ushr (wsub e o) 3)) (@z.gt 0) (@z.gt 8)))))
+fn tuned.z_sizes(I I I I I I)->I:(@z.code $0 $1 $2 $3 $4 $5 0)
+fn tuned.z_distances(I I I I I I)->I:(@z.code $0 $1 $2 $3 $4 $5 1)
+; Codes of literals, 8 a round
+fn z.cd(I I)->I:(@raw.ld8 (wadd $0 (shl (band $1 255) 3)))
+fn z.two(I I)->I:(bor (band $0 65535) (shl (band $1 65535) (ushr $0 16)))
+fn z.sum(I I)->I:(wadd (ushr $0 16) (ushr $1 16))
+fn z.strn(I I I I I I I I)->I ~ 0:      ; words, how many, next, codes, out, bits, how many, words left
+  (if (<= $7 0) (let ((_a (@z.sv 0 $5)) (_b (@z.sv 8 $6))) $4)
+    (let ((x (if (& (>= $2 0) (< $2 $1)) (@raw.ld8 (wadd $0 (shl $2 3))) 0)) (a (@z.cd $3 x)) (b (@z.cd $3 (ushr x 8))) (c (@z.cd $3 (ushr x 16))) (d (@z.cd $3 (ushr x 24))) (l (@z.sum a b)) (p (wadd l (@z.sum c d))) (f (bor (@z.two a b) (shl (@z.two c d) l)))
+          (e (@z.cd $3 (ushr x 32))) (g (@z.cd $3 (ushr x 40))) (h (@z.cd $3 (ushr x 48))) (i (@z.cd $3 (ushr x 56))) (m (@z.sum e g)) (r (wadd m (@z.sum h i))) (j (bor (@z.two e g) (shl (@z.two h i) m)))
+          (_s (@raw.st8 $4 (bor $5 (shl f $6)))) (n (wadd $6 p)) (o (if (>= n 64) (wadd $4 8) $4)) (u (if (>= n 64) (@z.wrp f $6) (bor $5 (shl f $6)))) (w (if (>= n 64) (wsub n 64) n)) (_t (@raw.st8 o (bor u (shl j w)))) (k (wadd w r)))
+      (if (>= k 64) (@z.strn $0 $1 (wadd $2 4) $3 (wadd o 8) (@z.wrp j w) (wsub k 64) (wsub $7 1)) (@z.strn $0 $1 (wadd $2 4) $3 o (bor u (shl j w)) k (wsub $7 1)))))
+fn tuned.z_strand(I I I I I)->I:
+  (if (<= $4 0) $3
+    (let ((c (@z.pad $2 256)) (l (@raw.ld8 $3)) (p (@raw.ld8 (wadd $3 8))) (r (@raw.ld8 (wadd $3 16))) (m (@len l)) (o (@grow l (wadd 2 (shl $4 1)))) (e (@z.strn (@els $0) (@len $0) $1 c (@off o m) p r $4))) (@z.tup3 (@done o (ushr (wsub e o) 3)) (@z.gt 0) (@z.gt 8))))
+; words from bytes and bytes from words, as the runtime has them
+fn tuned.z_words_from(I I I I)->I:(@tuned.ints $0 $1 $2 $3)
+fn tuned.z_add_words(I I)->I:(@tuned.wds $0 $1 0)
+; One stream: literals and sequences by turns. The fast loop runs while no code can leave the words and no literal the output; a sequence that is not
+; plain, the ends and tables that are not as compress makes them go one step at a time through the slow one.
+; can the loop use the table from $0 to $1? Codes of 1 to 11 bits; literals: no further bits, below 256; lengths: from 1 on, at most 18 further bits
+fn z.oks(I I)->B ~ 0:
+  (if (>= $0 $1) true
+    (let ((e (@raw.ld8 $0)) (l (band e 255)) (t (band (ushr e 8) 255)) (k (band (ushr e 16) 63)) (v (band (ushr e 22) 0xfffffff)))
+      (if (if (> (wsub l 1) 10) true (if (< l 1) true (!= t (wadd l k)))) false
+        (if (if (== (ushr e 50) 0) (> (bor v (shl k 8)) 255) (if (== v 0) true (> k 18))) false (@z.oks (wadd $0 8) $1)))))
+; the same for distances; an entry of 0 is the last distance again
+fn z.okd(I I)->B ~ 0:
+  (if (>= $0 $1) true
+    (let ((e (@raw.ld8 $0)) (k (band (ushr e 16) 63))) (if (if (> (band e 255) 11) true (if (> k 26) true (if (> (ushr e 22) 0xfffffff) true (!= (band (ushr e 8) 255) (wadd (band e 255) k))))) false (@z.okd (wadd $0 8) $1))))
+; place in memory in bits, out, last distance, table, its mask * 8, table of the distances, its mask * 8, where the fast loop ends: place, out. Start and end of the output are at + 112 and + 120.
+fn z.one(I I I I I I I I I)->I ~ 0:
+  (if (if (>= $0 $7) true (>= $1 $8)) (@z.stop $0 $1 $2)
+    (let ((x (@z.rd $0)) (e (@z.e8 $3 (shl x 3) $4)))
+      (if (== (ushr e 50) 0)
+        (let ((_a (@raw.st1 $1 (ushr e 22))) (x1 (ushr x e)) (f (@z.e8 $3 (shl x1 3) $4)))
+          (if (== (ushr f 50) 0)
+            (let ((_b (@raw.st1 (wadd $1 1) (ushr f 22))) (g (@z.e8 $3 (shl (ushr x1 f) 3) $4)) (h (wadd e f)))
+              (if (== (ushr g 50) 0) (let ((_c (@raw.st1 (wadd $1 2) (ushr g 22)))) (@z.one (wadd $0 (band (wadd h g) 255)) (wadd $1 3) $2 $3 $4 $5 $6 $7 $8))
+                (@z.one (wadd $0 (band h 255)) (wadd $1 2) $2 $3 $4 $5 $6 $7 $8)))
+            (@z.one (wadd $0 (band e 255)) (wadd $1 1) $2 $3 $4 $5 $6 $7 $8)))
+        (let ((q (@z.adv $0 e)) (r (wadd (band (ushr e 22) 0xfffffff) (@z.low (ushr x e) (ushr e 16)))) (y (@z.rd q)) (f (@z.e8 $5 (shl y 3) $6)) (b (@z.ds1 (ushr y f) f)) (d (sel (== b 0) $2 b)) (s (wsub $1 d)))
+          (if (< (bor (wsub s (@z.gt 112)) (wsub (@z.gt 120) (wadd $1 r))) 0) (@z.stop $0 $1 $2)
+            (if (> r 32) (if (< d 32) (@z.stop $0 $1 $2) (let ((_a (@raw.copy $1 s (band (wadd r 127) -128)))) (@z.one (@z.adv q f) (wadd $1 r) d $3 $4 $5 $6 $7 $8)))
+              (if (>= d 8) (let ((_a (@z.c32 $1 s))) (@z.one (@z.adv q f) (wadd $1 r) d $3 $4 $5 $6 $7 $8))
+                (if (if (== d 0) true (> r 16)) (@z.stop $0 $1 $2)
+                  (let ((v (@z.pat s d)) (t (@z.stp d)) (_a (@z.p2 $1 v t)) (_b (@z.p2 (wadd $1 (shl t 1)) v t))) (@z.one (@z.adv q f) (wadd $1 r) d $3 $4 $5 $6 $7 $8))))))))))
+; one step for any arguments: words, how many, table, its size, table of the distances, its size, start of the output, greatest length. State from + 80 on: place, out, last distance, steps left. 0 at the end.
+fn z.ost(I I I I)->I:(let ((_a (@z.sv 80 $0)) (_b (@z.sv 88 $1)) (_c (@z.sv 96 $2)) (_d (@z.sv 104 (wsub $3 1)))) 1)
+fn z.osl(I I I I I I I I)->I:
+  (let ((p (@z.gt 80)) (o (@z.gt 88)) (m (@z.gt 104)) (n (wsub o $6)) (x (@z.bits $0 $1 p)) (e (@z.at $2 $3 (band x (wsub $3 1)))) (v (wadd (band (ushr e 22) 0xfffffff) (@z.low (ushr x e) (ushr e 16)))) (q (@z.adv p e)))
+    (if (| (| (<= m 0) (>= n $7)) (== e 0)) 0
+      (if (== (ushr e 50) 0) (if (!= (ushr v 8) 0) (@trap 12) (let ((_a (@raw.st1 o v))) (@z.ost q (wadd o 1) (@z.gt 96) m)))
+        (let ((y (@z.bits $0 $1 q)) (f (@z.at $4 $5 (band y (wsub $5 1)))) (b (@z.ds1 (ushr y f) f)) (d (if (== b 0) (@z.gt 96) b)))
+          (if (| (> d n) (> v (wsub $7 n))) 0
+            (if (| (<= d 0) (<= v 0)) (@z.ost (@z.adv q f) o d m) (let ((_a (@z.ov o d v))) (@z.ost (@z.adv q f) (wadd o v) d m))))))))
+; both by turns: the same, and may it be fast
+fn z.oall(I I I I I I I I I)->I ~ 0:
+  (let ((s (shl $0 3)) (_f (if (== $8 0) 0 (let ((_g (@z.one (wadd s (@z.gt 80)) (@z.gt 88) (@z.gt 96) $2 (shl (wsub $3 1) 3) $4 (shl (wsub $5 1) 3) (wsub (wadd s (shl $1 6)) 128) (wadd $6 (wsub $7 2))))) (@z.rel 0 s 80 88)))))
+    (if (== (@z.osl $0 $1 $2 $3 $4 $5 $6 $7) 0) (wsub (@z.gt 88) $6) (@z.oall $0 $1 $2 $3 $4 $5 $6 $7 $8)))
+fn z.pow(I)->B:(if (< $0 1) false (== (band $0 (wsub $0 1)) 0))
+fn tuned.z_read_stream(I I I I I I I I)->I:
+  (let ((n (@len $4)))
+    (if (>= n $5) $4
+      (if (> $5 268435456) (@trap 12)
+        (let ((b (@buf (wadd $5 160) n 1)) (_c (@raw.copy b (@at $4) n)) (t (@els $2)) (i (@len $2)) (u (@els $3)) (j (@len $3)) (_p (@z.pats 1 0))
+              (_a (@z.sv 80 $1)) (_b (@z.sv 88 (wadd b n))) (_d (@z.sv 96 $6)) (_e (@z.sv 104 $7)) (_f (@z.sv 112 b)) (_g (@z.sv 120 (wadd b $5)))
+              (v (if (| (| (< $1 0) (> $1 0xffffffff)) (< $7 (wsub $5 n))) false (if (if (@z.pow i) (@z.pow j) false) (if (@z.oks t (@off t i)) (@z.okd u (@off u j)) false) false)))
+              (x (@z.oall (@els $0) (@len $0) t i u j b $5 (if v 1 0))) (_s (@raw.st4 (wsub b 8) x)))
+          (@seq 1 x b)))))
