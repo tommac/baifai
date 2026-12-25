@@ -52,6 +52,32 @@ cmp target/baifai/compiler.bf target/baifai/edited.bf
 
 For compact input, `self-build` uses host lowering, sends the resulting core source to the guest and requires byte equality with the original lowering. The CLI commands `assemble`, `build-total`, `patch` and `commit` also require guest compilation. The host verifier can attach proof metadata after compilation. Set `BAIFAI_COMPILER` to the guest path for these commands outside the normal checkout layout. Make sets it to the absolute path of `rebuilt.bf`. A missing or incompatible compiler is a build error. The editor daemon uses the same compiler for `assemble`, `patch` and `save`, returning the guest report for each. Candidate ranking and speculative type checking, the reference assembler and the verifier remain host services.
 
+## The second assembler
+
+The compiler must not be the only witness of what it writes. In the Rust command the other witness is the Rust assembler. In the BAIFAI command (`make zero`) it is [toolchain/assembler.bfc](../toolchain/assembler.bfc), written from [the format](BINARY.md): `asm.assemble` turns a module in JSON into the bytes of its file. It has no function in common with the compiler and works another way, without a tree and without passes over one. It checks no types; `check` does that for every file before it is written.
+
+| Command | What has to be the same bytes |
+|---|---|
+| `self-build` of compact source | the assembler's file of the lowered source, the compiler's, and what the compiler makes of the source read back from that file |
+| `self-build` of JSON with `--cross-check` | the assembler's file and the compiler's |
+| `assemble`, `build-total`, `patch`, `commit`, `serve`, `app-build` | the assembler's file and the compiler's |
+| `bootstrap`, Stage 0 | the assembler's file of the compiler source and the compiler's |
+
+A difference is `E_BOOTSTRAP_MISMATCH` with both digests and the first byte that differs. A module that the compiler accepts and the assembler does not understand is `E_ASSEMBLER`. Neither writes a file. `self-build` of JSON without `--cross-check` writes what the compiler made, as in Rust, so that a compiler with a new feature can be tried.
+
+An operator added to the compiler must be added to `asm.ops` as well, from its description and not from the compiler's code.
+
+What the assembler shows and what it does not:
+
+- It finds a fault in the compiler or in itself: with the codes of two operators swapped in either, no command above wrote a file. `python3 tests/assembler.py BAIFAI COMPILER.bf` repeats this for the compiler and compares both on random modules.
+- Both have to read the same text. A first version gave the compiler the source read back from the assembler's file, and a fault of the assembler went into the result unnoticed. (The Rust command takes that source from its module in memory: a fault in writing the file is noticed there, one in reading the lowered text is not.)
+- It is itself compiled by the compiler and runs on the same backend. A fault that got into both, or a compiler binary changed so as to spoil the assembler too, would not show. The Rust assembler did not have this weakness, because another compiler built it. While the Rust command exists it can be asked: it makes the same `compiler.bf` and `assembler.bf` from their sources. Without it, the witnesses from outside are the [certificates](../lineage/README.md) and the reconstruction of BAIFAIProver.
+- It covers the step from JSON to the file. The step from compact source to JSON, `check` and the proofs have no second implementation in the BAIFAI command.
+
+## The program that starts a build
+
+`make zero CLI_SEED=PROGRAM` needs one `baifai` to start with, and builds the command twice. The second pass is built by the first, and both must be the same bytes, so the result does not depend on the seed, only on the sources: a seed made by the BAIFAI command and the Rust command give the same program. A new machine can start from any earlier `baifai` whose digest is known.
+
 ## Tested revision
 
 These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318792090d495b301c279716bf783c5ef880bf97`. Recompute them after edits with `bootstrap --seed examples/selfhost.bf --json`.
