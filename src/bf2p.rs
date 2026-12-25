@@ -704,7 +704,8 @@ pub fn preprocess_bf2p_with_schemas(
                     Ok(n) => {
                         wrote_header = true;
                         wrote_prelude = true;
-                        Ok(format!("!bf2 {n}\n{imported_type_defs}{prelude_helpers}"))
+                        nothing_after(chunk, 2)
+                            .map(|()| format!("!bf2 {n}\n{imported_type_defs}{prelude_helpers}"))
                     }
                     Err(e) => Err(e),
                 }
@@ -795,6 +796,19 @@ fn prescan_fn_sig(chunk: &[PTok]) -> Option<(String, Vec<String>, String)> {
     }
 }
 
+/// What stands behind a directive without starting with `!` belongs to nothing and would be left out.
+fn nothing_after(chunk: &[PTok], end: usize) -> Result<(), Diagnostic> {
+    chunk.get(end).map_or(Ok(()), |t| {
+        Err(err_at(
+            t.line,
+            format!(
+                "'{}' would be left out: after '{}', start every declaration with '!', such as '!fn'",
+                t.text, chunk[0].text
+            ),
+        ))
+    })
+}
+
 fn expand_use(
     chunk: &[PTok],
     imported_modules: &BTreeMap<String, Module>,
@@ -856,6 +870,7 @@ fn expand_use(
     } else {
         return Err(err_at(line, "expected '(@fn ...)' or '*' in '!use'"));
     };
+    nothing_after(chunk, i + 1)?;
 
     // Pull requested symbols and their transitive `NodeId` dependency cone.
     let mut worklist = Vec::new();

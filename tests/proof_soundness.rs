@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
+use baifai::binary::{decode_module, encode_module};
 use baifai::faults::plant_faults;
+use baifai::hash::compute_scc_node_ids;
 use baifai::ir::{Effect, Module, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 fn checked(src: &str) -> Module {
@@ -15,6 +18,10 @@ fn checked(src: &str) -> Module {
 
 /// A part of the toolchain, with the one part that others may use.
 fn toolchain(source: &str) -> Module {
+    toolchain_on(source, include_str!("../toolchain/vm_host.bfc"))
+}
+
+fn toolchain_on(source: &str, host: &str) -> Module {
     let compile = |source: &str, name: &str, linked: &BTreeMap<String, Module>| {
         let compiler = Compiler::without_cache();
         let result = compiler.compile_wire_with_imports(source.as_bytes(), name, &[], linked);
@@ -23,7 +30,6 @@ fn toolchain(source: &str) -> Module {
     };
     let mut linked = BTreeMap::new();
     if source.contains("!use \"vm_host.bf\"") {
-        let host = include_str!("../toolchain/vm_host.bfc");
         let host = compile(host, "vm_host.bfc", &linked);
         linked.insert("vm_host.bf".to_owned(), host);
     }
@@ -335,6 +341,257 @@ fn compare_verifiers(part: usize) {
             }
         }
     }
+}
+
+/// `toolchain/verifier.bfc` once called two values equal when its comparison reached a limit, and certified
+/// `f`, whose values differ below that. With a limit of two levels here, an undecided comparison has to stop it.
+#[test]
+fn a_comparison_that_reaches_its_limit_is_no_answer() {
+    let run = || {
+        let whole = "(@val_cmp (@walk_steps (list_len $0)) $0 $1 $2)";
+        let host = include_str!("../toolchain/vm_host.bfc");
+        assert_eq!(host.matches(whole).count(), 1);
+        let host = host.replace(whole, "(@val_cmp 12 $0 $1 $2)");
+        let verifier = toolchain_on(include_str!("../toolchain/verifier.bfc"), &host);
+        let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
+        for (depth, other, certified) in [(1, "$0", true), (6, "true", false)] {
+            let nested = |x: &str| format!("{}{x}{}", "(tup ".repeat(depth), ")".repeat(depth));
+            let (left, right) = (nested("$0"), nested(other));
+            let module = checked(&format!(
+                "!bf2 m\nfn f(B)->I:(if (== {left} {right}) 1 (/ 1 0))\n"
+            ));
+            let limits = VmConfig {
+                max_steps: 500_000_000,
+                max_depth: 20_000,
+                ..VmConfig::pure_default()
+            };
+            let bytes = RuntimeValue::bytes(encode_module(&module).unwrap());
+            let reply = Vm::new(&verifier, limits, None).eval_function(gate, vec![bytes]);
+            let passed = matches!(reply, Ok(RuntimeValue::Sum { tag: 1, .. }));
+            assert_eq!(passed, certified, "{depth}: {reply:?}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    thread.spawn(run).unwrap().join().unwrap();
+}
+
+/// The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers has
+/// the same id. The checker and the VM followed the numbers, the native backend counted, and `f(0)` was
+/// 41 for one and 68 for the other. The encoders never write such a file, so the test changes the bytes.
+#[test]
+fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
+    let module = checked("!bf2 m\nfn f(I)->I:(cfg (b0 () (%0 w+ $0 41) (%1 w+ $0 68) (ret %0)))\n");
+    let good = encode_module(&module).unwrap();
+    // Register, `w+`, argument 0, the number; then `ret` and its register.
+    let listed = [0, 22, 4, 0, 3, 41, 1, 22, 4, 0, 3, 196, 0, 0, 7, 0];
+    let at = good.windows(16).position(|w| w == listed).unwrap();
+    let mut bad = good.clone();
+    (bad[at], bad[at + 6], bad[at + 15]) = (1, 0, 1);
+    let digest = Sha256::digest(&bad[48..]);
+    bad[16..48].copy_from_slice(&digest);
+    assert!(decode_module(&good).is_ok());
+    assert_eq!(decode_module(&bad).unwrap_err().code, "E_MODULE_DECODE");
+
+    let decoders = [
+        ("native", include_str!("../toolchain/native.bfc"), "decode"),
+        (
+            "wasm",
+            include_str!("../native/wasm/wasm_aot.bfc"),
+            "decode_bf",
+        ),
+        (
+            "verifier",
+            include_str!("../toolchain/verifier.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "vm_host",
+            include_str!("../toolchain/vm_host.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "bindgen",
+            include_str!("../toolchain/bindgen_app.bfc"),
+            "decode_bf",
+        ),
+        (
+            "compact",
+            include_str!("../toolchain/compact.bfc"),
+            "decode_bf_into_tpool",
+        ),
+    ];
+    run_decoders(&decoders, &[(good, 1), (bad, 0)]);
+}
+
+/// Runs each BAIFAI decoder on the files; tag 1 is a module and tag 0 a refusal.
+fn run_decoders(decoders: &[(&'static str, &'static str, &'static str)], files: &[(Vec<u8>, u32)]) {
+    let threads = decoders.iter().map(|&(name, source, function)| {
+        let files = files.to_vec();
+        let run = move || {
+            let module = toolchain(source);
+            let call = |function: &str, args| {
+                let node = module.resolve_node(function).unwrap();
+                let limits = VmConfig {
+                    max_steps: 50_000_000,
+                    max_depth: 20_000,
+                    ..VmConfig::pure_default()
+                };
+                Vm::new(&module, limits, None)
+                    .eval_function(node, args)
+                    .unwrap()
+            };
+            for (bytes, expected) in files {
+                let mut args = vec![RuntimeValue::bytes(bytes)];
+                if name == "compact" {
+                    args.push(call("tp_new", vec![]));
+                }
+                let RuntimeValue::Sum { tag, payload, .. } = call(function, args) else {
+                    panic!("{name}");
+                };
+                assert_eq!(tag, expected, "{name}: {payload:?}");
+            }
+        };
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn(run)
+            .unwrap()
+    });
+    for thread in threads.collect::<Vec<_>>() {
+        thread.join().unwrap();
+    }
+}
+
+/// A function in a group is hashed with the members that the group lists. One that named a group without
+/// being a member was hashed nowhere, so it could carry any id with any body: two programs with one id
+/// returned 41 and 68, and a stored verdict for an id could come from another function.
+#[test]
+fn a_function_outside_its_own_group_is_refused() {
+    let source = |k| {
+        format!(
+            "!bf2 m\nfn a(B)->I:(if $0 1 2)\nfn b(B)->I:(if $0 3 4)\nfn g(B)->I:(if $0 {k} 0)\n"
+        )
+    };
+    let mut good = checked(&source(41));
+    let old = ["a", "b"].map(|name| good.aliases[name]);
+    let mut members = old.map(|id| good.nodes.remove(&id).unwrap());
+    let ids = compute_scc_node_ids(&members);
+    for ((name, member), id) in ["a", "b"].iter().zip(&mut members).zip(&ids) {
+        (member.id, member.scc_members) = (*id, ids.clone());
+        good.nodes.insert(*id, member.clone());
+        good.aliases.insert((*name).to_owned(), *id);
+    }
+    let other = checked(&source(68));
+    let mut forged = other.nodes[&other.aliases["g"]].clone();
+    (forged.id, forged.scc_members) = (good.aliases["g"], ids);
+    let mut bad = good.clone();
+    bad.nodes.insert(forged.id, forged);
+    assert_eq!(good.program_id(), bad.program_id());
+
+    let (good, bad) = (encode_module(&good).unwrap(), encode_module(&bad).unwrap());
+    assert!(decode_module(&good).is_ok());
+    let refusal = decode_module(&bad).unwrap_err();
+    assert_eq!(refusal.code, "E_NODE_HASH_MISMATCH", "{}", refusal.message);
+    let decoders = [
+        (
+            "verifier",
+            include_str!("../toolchain/verifier.bfc"),
+            "decode_bf_module",
+        ),
+        (
+            "vm_host",
+            include_str!("../toolchain/vm_host.bfc"),
+            "decode_bf_module",
+        ),
+    ];
+    run_decoders(&decoders, &[(good, 1), (bad, 0)]);
+}
+
+/// The VM and checker written in BAIFAI walked 4,096 calls deep and called the rest equal: two types or
+/// two values that differ only below that were the same. The table that holds them bounds the walk now.
+#[test]
+fn types_and_values_that_differ_only_far_down_are_not_equal() {
+    // Two chains of lists in one table: entry i holds entry i - 2, and entries 0 and 1 are the ends.
+    const LEVELS: usize = 4_200;
+    let run = || {
+        let source = include_str!("../toolchain/vm_host.bfc");
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "vm_host.bfc");
+        assert!(result.success(), "{:?}", result.diagnostics);
+        let module = result.module.unwrap();
+        let limits = VmConfig {
+            max_steps: 50_000_000,
+            max_depth: 40_000,
+            ..VmConfig::pure_default()
+        };
+        let call = |function: &str, args| {
+            let node = module.resolve_node(function).unwrap();
+            let mut vm = Vm::new(&module, limits.clone(), None);
+            let reply = vm.eval_function(node, args);
+            reply.unwrap_or_else(|d| panic!("{function}: {}", d.render()))
+        };
+        let int = RuntimeValue::I64;
+        let ints = |items: Vec<i64>| {
+            RuntimeValue::list(
+                Type::I64,
+                items.into_iter().map(RuntimeValue::I64).collect(),
+            )
+        };
+        let table = |entry: &dyn Fn(usize) -> RuntimeValue, parameter: &str| {
+            let node = module.resolve_node(parameter).unwrap();
+            let Type::List(kind) = &node.params[0] else {
+                panic!("{parameter}");
+            };
+            RuntimeValue::list((**kind).clone(), (0..LEVELS * 2).map(entry).collect())
+        };
+        let last = LEVELS as i64 * 2 - 1;
+        for (second_end, equal) in [(2, true), (3, false)] {
+            // Kinds 2 and 3 are `I` and `Bytes`, and 18 is a list.
+            let types = table(
+                &|i| match i {
+                    0 => RuntimeValue::tuple(vec![int(2), ints(vec![])]),
+                    1 => RuntimeValue::tuple(vec![int(second_end), ints(vec![])]),
+                    _ => RuntimeValue::tuple(vec![int(18), ints(vec![i as i64 - 2])]),
+                },
+                "types_eq",
+            );
+            let reply = call("types_eq", vec![types, int(last - 1), int(last)]);
+            assert!(reply == RuntimeValue::Bool(equal), "types, {equal}");
+
+            // A handle is a slot times two, or an integer times two plus one. Kind 7 is a list.
+            let pairs = Type::Tuple(vec![Type::I64, Type::I64]);
+            let values = table(
+                &|i| {
+                    let item = match i {
+                        0 => 2 * 2 + 1,
+                        1 => second_end * 2 + 1,
+                        _ => (i as i64 - 2) * 2,
+                    };
+                    RuntimeValue::tuple(vec![
+                        int(7),
+                        int(0),
+                        int(0),
+                        int(0),
+                        RuntimeValue::str(String::new()),
+                        RuntimeValue::bytes(vec![]),
+                        ints(vec![item]),
+                        RuntimeValue::list(pairs.clone(), vec![]),
+                    ])
+                },
+                "val_eq",
+            );
+            let (first, second) = ((last - 1) * 2, last * 2);
+            let reply = call("val_eq", vec![values.clone(), int(first), int(second)]);
+            assert!(reply == RuntimeValue::Bool(equal), "values, {equal}");
+            let entry = RuntimeValue::tuple(vec![int(first), int(1)]);
+            let map = RuntimeValue::list(pairs, vec![entry]);
+            let RuntimeValue::Tuple(found) = call("vm_map_bsearch", vec![values, map, int(second)])
+            else {
+                panic!("vm_map_bsearch");
+            };
+            assert!(found[0] == RuntimeValue::Bool(equal), "map key, {equal}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 30);
+    thread.spawn(run).unwrap().join().unwrap();
 }
 
 /// The gate accepts a function that acts only if it requires the operator's permission function.

@@ -4,21 +4,23 @@ import argparse
 import json
 import re
 import hashlib
+import os
 import statistics
 import struct
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from zipfile import ZipFile
 
-from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, OS_REV, OUT, SAMPLES, build, published
+from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, EMAIL, OS_REV, OUT, ROOT, SAMPLES, build, published
 from discovery import Sections, section_text
 from measurements import ENC, LANGS, STUDIES, archive
-from studies.guest import compile_guest
+from studies import guest
 from reports import EVOLUTION, kib, public_snapshot
 
 
@@ -62,6 +64,42 @@ class Document(HTMLParser):
         for k in ("href", "src"):
             if k in attrs:
                 self.links.append(attrs[k])
+
+
+# What one Adamant machine holds: COW_INODE_MAX and COW_ARENA_CAP in tools/default_fs.py of tommac/adamant. Each file
+# takes a multiple of 8 bytes. The site also grows on the running machine between two images: by 4 files and 158,005 bytes in
+# one afternoon of 24 December 2026. So a site has to leave some free.
+MACHINE_FILES, MACHINE_BYTES, FREE_FILES, FREE_BYTES = 128, 0x5E0000, 10, 512*1024
+# The Prover pages come from another repository and are absent without --prover, as on GitHub. Count them anyway.
+PROVER_FILES, PROVER_BYTES = 13, 1_800_000
+
+
+def check_size(companion):
+    sizes = [(p.stat().st_size+7) & ~7 for p in OUT.rglob("*") if p.is_file()]
+    files, total = len(sizes), sum(sizes)
+    if not companion:
+        files, total = files+PROVER_FILES, total+PROVER_BYTES
+    assert files <= MACHINE_FILES-FREE_FILES, f"{files} files, the machine holds {MACHINE_FILES} and needs {FREE_FILES} free"
+    assert total <= MACHINE_BYTES-FREE_BYTES, f"{total} bytes, the machine holds {MACHINE_BYTES} and needs {FREE_BYTES} free"
+    print(f"Checked the size: {files} files and {total:,} bytes of the {MACHINE_FILES} and {MACHINE_BYTES:,} that the machine holds.")
+
+
+def check_library():
+    if not (OUT/"library").exists():
+        return
+    data = json.loads((OUT/"library/library.json").read_text())
+    programs = {p["name"]: p for p in data["programs"]}
+    shown = {}
+    for page in (OUT/"library").rglob("index.html"):
+        for name, tier, source in re.findall(
+                r'<article class="program" id="[^"]+"><h2>([^<]+)</h2>.*?<strong>([^<]+)</strong>.*?<code>(.*?)</code></pre>',
+                page.read_text(), re.S):
+            assert name not in shown, name
+            shown[name] = (tier, unescape(source))
+    assert len(programs) == len(data["programs"]) == data["counts"]["verified"] == len(shown) > 0
+    for name, p in programs.items():
+        assert shown[name] == ({"proven": "Proven total", "tested": "Tested"}[p["tier"]], p["source"].rstrip()), name
+    print(f"Checked that all {len(shown):,} library programs are on one page each, with the same source and label as in library.json.")
 
 
 def check_studies():
@@ -433,6 +471,9 @@ def check_discovery(pages):
     robots = RobotFileParser()
     robots.parse((OUT/"robots.txt").read_text().splitlines())
     assert robots.site_maps() == [BASE+"/sitemap.xml"]
+    # Its comments are not links, so the link check above does not see a page they name.
+    for path in re.findall(r"\s/([\w/-]+)/(?=\s)", (OUT/"robots.txt").read_text()):
+        assert (OUT/path/"index.html").is_file(), ("robots.txt", path)
     for bot in ("OAI-SearchBot", "ChatGPT-User", "Googlebot", "bingbot", "Claude-SearchBot", "PerplexityBot"):
         assert not robots.can_fetch(bot, service["url"]), bot
         for path in paths | {"/llms.txt", "/sitemap.xml"}:
@@ -444,6 +485,8 @@ def check_discovery(pages):
         assert credit.count(f'<a href="{BEACON}"') == 1, file
         assert "Powered by <strong>Beacon</strong>" in credit
         assert "(a web server written in BAIFAI)" in credit
+        # The Reader has its own layout, without the footer menu.
+        assert file == OUT/"prover/reader/index.html" or f'<a href="mailto:{EMAIL}">Contact</a>' in html, file
         if file == OUT/"404.html":
             assert "noindex" in html and "application/ld+json" not in html
             continue
@@ -474,6 +517,8 @@ def check():
     check_discovery(pages)
     check_adamant_os()
     check_projects_and_toolchain()
+    check_library()
+    check_size(args.prover)
     for p in OUT.rglob("*.json"):
         json.loads(p.read_text())
     for p in [*OUT.rglob("*.svg"), OUT/"sitemap.xml"]:
@@ -481,6 +526,8 @@ def check():
     pages[OUT/"index.html"].links.extend(row[1] for row in json.loads((OUT/"search.json").read_text()))
     for p,doc in pages.items():
         for link in doc.links:
+            if link == "mailto:"+EMAIL:
+                continue
             u = urlsplit(link)
             if u.scheme == "https" and u.hostname != "baifai.dev":
                 continue
@@ -493,6 +540,12 @@ def check():
     print("Checked internal links, anchors, JSON, SVG, sitemap and search index.")
     if args.exe:
         exe = args.exe.resolve()
+        # The examples need the compiler of the published revision. The pin in guest.py belongs to the
+        # published study, which replays at an older revision, so that file stays as it is.
+        guest.COMPILER = json.loads(CURRENT_REPORT.read_text())["guest_sha256"]
+        lineage = json.loads((ROOT/"lineage/lineage.json").read_text())["versions"]
+        assert guest.COMPILER in {v["binary_sha256"] for v in lineage}, guest.COMPILER
+        os.environ["BAIFAI_COMPILER"] = str(exe.parents[1]/"baifai/rebuilt.bf")
         with tempfile.TemporaryDirectory() as tmp:
             def cli(*args):
                 return subprocess.check_output([exe, *args], cwd=tmp)
@@ -501,7 +554,7 @@ def check():
             for name,(_,output,_) in SAMPLES.items():
                 src = OUT/"examples"/(name+".bfc")
                 dst = Path(tmp)/(name+".bf")
-                compile_guest(exe, src, dst, prove=True)
+                guest.compile_guest(exe, src, dst, prove=True)
                 cli("check", dst, "--strict-total")
                 result = json.loads(cli("run",dst,"--allow-io","--json"))
                 assert result["success"] and result["tests"][0]["output"].strip()==output

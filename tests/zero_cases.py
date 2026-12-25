@@ -233,3 +233,54 @@ REORDERED = {
     "dec wadd": "LP1GJK}i4t00000hyVZpO1LBG7go(%5Nf7b<0+v?yh`J;@O=orB}8>@*i#%L0ssI21#fa>WpV)m0Rd(J0k^uap=0X!b8Ej4ALa7uSQKdsgq(~H5s6vS!-HTOl`#MS00031000010{{R30RjL30096N2LS^C00#g70099O1ONj70RaF2009920000400031x4N*QW9s;GYrha5<?`xS6ln{DoQw_;iCNOagJ2t#",
     "one input": "LP1GJK}i4t000006#)PMUe!82#?d&S9h5d&<dwxm#4>Km>HTf;Cs$PvxtttM0ssI21#fa>WpV)m0s&?LX8;08pmfM|9iORc>}}gi7&>$3`>JxhO+Ve$E_pK^y$Mt~000000RR91000000R#X50RSKb00ZgBqNd**0tWyC00IC2000070RR9100RdA0099Y1ONj70RaF2;AF&F13P|C(~oSsIaqi04&;OXkbq%_q<WkLd2mDaJ^%m!00961000000099200IDD07;;9$aEc_scP(P+e;WabLac2a=cAH-PJC6GakJOQ~?A40Tu@U0|5XB0RRF3NuYGdbRD0mYV2*>OBgzH=liO1yiGsd)h>B69=!=v0pMiBS_3<NPt%WVyE#~Q_73EO|B!%ThopL(1bJ{n_5",
 }
+
+
+# Small modules that no encoder writes, in base 85, and the function that a source can import from each. Their checksums are right.
+# The first is as it should be. In the others a decoder that believes the file takes one program for another.
+FORGED = {
+    "good": ("LP1GJK}i4t00000asU7TDWnz-ttSQH1HA>z&s`XHq+#XCDNu(^S=?V?n*Tt~0ssI20c`;S0Rd(J0cwW@OQkCze`gr<BWve(XCB(9pKEsIC0xwmQ2S%V-yZ+~0003100000000320006276bqTDFGG)00YDT00#g70RU=;1xuwXA%ABW^doEMcV`~jsGn<g<t1Fq;ZXZy#NP", "f"),
+    "registers in another order": ("LP1GJK}i4t00000asU7TDXccbYgjltzf53R!UKcahLp<eV0=%v`ZQ&~f}K(j0ssI20c`;S0Rd(J0cwW@OQkCze`gr<BWve(XCB(9pKEsIC0xwmQ2S%V-yZ+~0003100000000320006376bqTDF7A(00YDT00#j80RU=;1xuwXA%ABW^doEMcV`~jsGn<g<t1Fq;ZXZy#NP", "f"),
+    "a function outside its group": ("LP1GJK}i4t00000HUa<uPcG~ah^(1{`HU)`bw1YRn4*hWCt2EiYm?6|;2wKD0ssI20c`>S0s{eI0b&7X00Rg7ZPf~QO%b9X0mG|+G#fII3Hqk)%+4n@xKim#&uMW00000100963dTWilXv}mu2IYxXBs$rU-WMZIN~2qEddx<dCEsQK2mEc-3U^Hrq96gotAI2cGLQ-SrtZwnCpEZI=}OOO000011ONa40t5g700IC2000340Rsa7000340Rsd90RRC20|o#92LJ$iYmK{T%yc;h<%w1#I@yrk7b8weqg!u!%to0d-(~)B000000RRC20(xtWyJ*aGIR@p4RwO#vklq&~PD-O&Z+gr|nI+$4{s;VR)e3h_5uzXg!>fQa8#0gy`ljy8&L=gvQt3+1X#fBK0R#X500IO60RRF3000010|5g8000010|5g90RaF300Ra900#g7kba<uhc~(#hPa4FIlI;t&Zeki$YJTpOxHlEX$Pr_asU7T0096200Mezjk{>fbU6m)iB=>!*^u5BBTh=ATW@;IMwunwW&Q{JZPf~QO%b9X0mG|+G#fII3Hqk)%+4n@xKim#&uIVv009I50006600963000000RsU8!~g&Q009F50{{U5009641^@sD00093dTWilXv}mu2IYxXBs$rU-WMZIN~2qEddx<dCEsQK0SEkT)e3h_5uzXg!>fQa8#0gy`ljy8&L=gvQt3+1X#$XbpooVzx*LYLh(|fQ))vmDsAI@s>B&sjK&fd5sfq", "g"),
+    "an id of another body": ("LP1GJK}i4t00000asU7TyR-*T7djIt7OthhQVD<CGpe~IK-aOP3l}k_#IboL0ssI20c`;S0Rd(J0cwW@OQkCze`gr<BWve(XCB(9pKEsIC0xwmQ2S%V-yZ+~0003100000000320006276bqTDghP*00YDT00#g70RU=;1xuwXA%ABW^doEMcV`~jsGn<g<t1Fq;ZXZy#NP", "f"),
+}
+
+
+def wide():
+    """sources with deep, wide and many types; a walk that counts its steps must not run out and call what it has the whole"""
+    nested = lambda n: "(* " * n + "B" + ")" * n
+    s = {}
+    for n in (24,31,32,33,400):
+        s[f'tuple in tuple {n}']=f'fn f({nested(n)})->I:1'
+        s[f'list in list {n}']=f"fn f({'['*n}B{']'*n})->I:1"
+        s[f'sum in sum {n}']=f"fn f({'(+ U '*n}B{')'*n})->I:1"
+        s[f'map in map {n}']=f"fn f({'{I '*n}B{'}'*n})->I:1"
+        s[f'alias of tuples {n}']=f'type T = {nested(n)}\nfn f(T)->I:1'
+        s[f'generic at depth {n}']=f'fn g[T](T)->I:1\nfn f({nested(n)})->I:(@g $0)'
+        s[f'cons at depth {n}']='fn f(I)->I:(list_len (list_push (list_new '+nested(n)+') '+'(tup '*n+'true'+')'*n+'))'
+        s[f'parens {n}']='fn f(I)->I:'+'(+ 1 '*n+'$0'+')'*n
+    for n in (60,61,64,65,130,501):
+        I=' I'*n; one=' 1'*n
+        s[f'tuple of {n}']=f'fn f((*{I}))->I:(.{n-1} $0)'
+        s[f'sum of {n}']=f'fn f((+{I}))->I:1'
+        s[f'{n} parameters']=f'fn f({I})->I:(+ $0 1)'
+        s[f'tup of {n}']=f'fn f(I)->I:(.{n-1} (tup{one}))'
+        s[f'list of {n}']=f'fn f(I)->I:(list_len (list I{one}))'
+        s[f'type with {n} variants']='type E = '+' | '.join(f'V{i}(I)' for i in range(n))+f'\nfn f(I)->E:(V{n-1} $0)'
+        s[f'generic tuple of {n}']=f'fn g[T](T)->I:1\nfn f((*{I}))->I:(@g $0)\nfn h((*{I[:-2]} B))->I:(@g $0)'
+        s[f'call with {n}']=f'fn g({I})->I:$0\nfn f(I)->I:(@g{one})'
+        s[f'alias tuple of {n}']=f'type T = (*{I})\nfn f([T])->I:(list_len $0)'
+        s[f'map to tuple of {n}']=f'fn f({{I (*{I})}})->I:(map_len $0)'
+    for n in (4990,6000,12000): s[f'list of {n}']='fn f(I)->I:(list_len (list I'+' 1'*n+'))'
+    s['6000 functions']='\n'.join(f'fn f{i}(I)->I:(+ $0 {i})' for i in range(6000))
+    s['alias of itself']='type A = A\nfn f(A)->I:1'
+    s['alias pair of itself']='type A = (* A A)\nfn f(A)->I:1'
+    s['two aliases of each other']='type A = B2\ntype B2 = A\nfn f(A)->I:1'
+    s['generic with a cyclic alias']='type A = [A]\nfn g[T](T)->I:1\nfn f(A)->I:(@g $0)'
+    for n in (16,17,23,24,25,26):
+        s[f'generics {n} deep']='\n'.join(f'fn g{i}[T](T)->I:(@g{i+1} $0)' for i in range(n))+f'\nfn g{n}[T](T)->I:1\nfn f(I)->I:(@g0 $0)'
+    s['generic that never ends in lists']='fn g[T](T)->I:(@g (list T $0))\nfn f(I)->I:(@g $0)'
+    s['three wide tuples in each other']='fn f((*'+' I'*200+' (*'+' B'*200+' (*'+' S'*200+' [I])))) ->I:1'
+    s['wide tuple of wide tuples']='fn f((*'+(' (*'+' I'*30+')')*30+'))->I:1'
+    for n in (254,255,256,257): s[f'tuple of {n}']=f'fn f((*{" I"*n}))->I:1'; s[f'sum of {n}']=f'fn f((+{" I"*n}))->I:1'
+    s['bare word']='fn f(zzz)->I:1'
+    return s

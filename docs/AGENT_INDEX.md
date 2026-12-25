@@ -1,6 +1,10 @@
 # BAIFAI 2.0 — Agent Documentation Index
 
-Start with [the discovery index](discovery.json) or `baifai schema --compact`. For an integer example ask for `baifai schema --guide first`. See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
+**By AI, for AI.** BAIFAI is made for you, the agent. Whether a person can read it has no weight, in the language or in what you build with it. The [charter](CHARTER.md) says how to decide.
+
+**To read or write BAIFAI code, read the [language guide](GUIDE.md) first.** It is one file with the whole compact language, and its programs are checked at every compiler build.
+
+For tools, start with [the discovery index](discovery.json) or `baifai schema --compact`. For an integer example ask for `baifai schema --guide first`. See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
 
 ## Audience and status
 
@@ -12,7 +16,9 @@ The following keywords are normative: MUST, MUST NOT, SHOULD, MAY.
 
 Read or query artifacts in this order:
 
-- `docs/CHARTER.md`: what BAIFAI is for, which goal wins in a conflict, and what is still unproven.
+- `docs/CHARTER.md`: what BAIFAI is for, how to decide, what is never traded, how it differs from Rattle, and what is still unproven.
+
+- `docs/GUIDE.md`: how to read and write `.bfc` and `.bfp` source.
 
 0. `TLDR.md`: high-level overview of BAIFAI 2.0 features, guarantees, and end-to-end operational workflow.
 1. `docs/LANGUAGE.md`: structural types, Flat-SSA blocks, opcodes, terminators, dominance, effects, totality (`dec` / `diverge`), typed holes, verification conditions, and runtime failure witnesses.

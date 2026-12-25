@@ -1,14 +1,19 @@
 # BAIFAI 2.0
 
-**Tom Maciejewski** ([tom@certXiv.org](mailto:tom@certXiv.org)) is the creator and developer of both BAIFAI and [BAIFAIProver](https://github.com/tommac/BAIFAIProver).
+**BAIFAI** means *By AI, For AI*. It has one aim: to be the best language for AI agents to code with. Whether a person can read it has no weight in its design. The [charter](docs/CHARTER.md) says how that is decided, what is never traded for it and [how it differs from Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle). An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
 
-Both projects’ software is available under the [MIT License](LICENSE). You can use, modify and distribute it in commercial or closed-source products. Keep the copyright and permission notices in copies or substantial portions of the software.
+**Start here:**
 
-Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) remain valid. The [paper and its figures](paper/) retain their existing publication terms. Third-party materials retain their own licenses, including the [SIL Open Font License for DM Sans](website/assets/dm-sans-license.txt).
+- **Learn it:** give your agent the [language guide](https://baifai.dev/docs/guide.txt), one plain text file.
+- **Read programs:** the [code library](https://github.com/tommac/baifai-library) has more than 1,000, open source and ready for AI training.
+- **Build it:** follow [Build from source](#build-from-source).
+- **Take part:** [CONTRIBUTING.md](CONTRIBUTING.md) has a prompt for your agent. Finding a false proof helps most.
+
+BAIFAI is experimental. The [charter](docs/CHARTER.md#where-it-stands-on-24-december-2026) says what is shown and what is still missing.
 
 **Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **Zenodo Archive (Secondary):** [https://doi.org/10.5281/zenodo.25430181](https://doi.org/10.5281/zenodo.25430181) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf) · **Quick Overview:** [**`TLDR.md`**](TLDR.md)
 
-**BAIFAI** means *By AI, For AI*. An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
+**To read or write BAIFAI code, start with the [language guide](docs/GUIDE.md).** It covers the whole compact language, and `make guide` checks every program in it. It is also [on the web](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
@@ -30,6 +35,7 @@ make verify
 
 - `make` creates `target/release/baifai` and `target/baifai/compiler.bf`.
 - `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
+- `make guide` compiles and runs every program in the [language guide](docs/GUIDE.md) and fails if it leaves out an operator. `make rebuild` includes it.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
 Every successful compiler rebuild [replays the benchmarks](bench/README.md#after-each-build) and compares costs with the previous run and the latest reviewed release. Read `target/bench/builds/latest.md` for the local comparison. Use `make bench-all` to require the complete suite. [BAIFAI.dev](https://baifai.dev/reports/#changes) compares the two latest reviewed builds.
@@ -112,6 +118,14 @@ The [charter](docs/CHARTER.md) says what BAIFAI is for and which goal wins in a 
 6. [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) & [`docs/VERSIONING.md`](docs/VERSIONING.md) — Rust crate architecture and binary compatibility boundaries.
 7. [`evolution/DOGFOODING_FEEDBACK_ARCHIVE.md`](evolution/DOGFOODING_FEEDBACK_ARCHIVE.md) & [`evolution/FORMAL_VERIFICATION_AUDIT.md`](evolution/FORMAL_VERIFICATION_AUDIT.md) — Permanent archive of all Epoch-1, Epoch-2, and formal verification feedback and incorporation resolutions.
 8. [`paper/baifai_paper.tex`](paper/baifai_paper.tex) & [`verify_baifai_paper.py`](verify_baifai_paper.py) — Manuscript source ([**Published in certXiv**](https://certxiv.org/abs/certxiv:2612.00132v1)), proofs, and standalone verification script.
+
+## Author and license
+
+**Tom Maciejewski** ([tom@certXiv.org](mailto:tom@certXiv.org)) is the creator and developer of both BAIFAI and [BAIFAIProver](https://github.com/tommac/BAIFAIProver).
+
+Both projects’ software is available under the [MIT License](LICENSE). You can use, modify and distribute it in commercial or closed-source products. Keep the copyright and permission notices in copies or substantial portions of the software.
+
+Existing grants under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) remain valid. The [paper and its figures](paper/) retain their existing publication terms. Third-party materials retain their own licenses, including the [SIL Open Font License for DM Sans](website/assets/dm-sans-license.txt).
 
 ## Citation
 

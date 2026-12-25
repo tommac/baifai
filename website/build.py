@@ -29,7 +29,7 @@ OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 # The code library is its own repository, tommac/baifai-library, cloned next to this one (or at BAIFAI_LIBRARY_REPO).
 # It is published from a reviewed commit of it that holds verified.json. None leaves it off the site.
 # BAIFAI_LIBRARY_REV overrides the pin; WORKTREE reads that clone's files as they are, for local previews only.
-LIBRARY_REV = None
+LIBRARY_REV = "d7720150a34768d8762a5b7d95a9dd54642ae992"
 LIBRARY_GIT = "https://github.com/tommac/baifai-library"
 LIBRARY_REPO = Path(os.environ.get("BAIFAI_LIBRARY_REPO", ROOT.parent / "baifai-library"))
 LIBRARY = os.environ.get("BAIFAI_LIBRARY_REV", LIBRARY_REV)
@@ -46,6 +46,7 @@ BEACON_STYLE = '<link rel="stylesheet" href="/assets/beacon.css">'
 SOURCE = GIT + "/tree/" + REV
 CHECKS = GIT + "/tree/" + CHECKS_REV
 BASE = "https://baifai.dev"
+EMAIL = "hello@baifai.dev"
 # W3C TDMRep: no text and data mining rights are reserved. The library invites AI training.
 TDM = '<meta name="tdm-reservation" content="0">\n'
 # Named so that each one sees that it is welcome. One group: every crawler gets the same rules.
@@ -69,6 +70,7 @@ PAGES = {
     "examples": ("Examples", "Try three tested programs in compact BAIFAI syntax."),
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
+    "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -85,7 +87,7 @@ PAGES = {
     "privacy": ("Privacy", "What baifai.dev and its public MCP documentation server process, and what they do not keep."),
 }
 SAMPLES = {
-    "hello": ("Hello, BAIFAI", "Hello, BAIFAI", "Define a greeting and print it from a test. The function takes a string, and the test asks for permission to print the result."),
+    "hello": ("Hello, BAIFAI", "Hello, BAIFAI", "The hello world program: define a greeting and print it from a test. The function takes a string, and the test asks for permission to print the result."),
     "bounds": ("Contracts", "100", "Limit a percentage to the range 0–100. The postcondition states the guarantee, and the verifier checks it for every input."),
     "squares": ("Collections", "55", "Generate the integers 1 through 5, square each value with map, then use fold to add the results."),
 }
@@ -121,6 +123,16 @@ def save(path, text):
     dst = OUT / path
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text, encoding="utf8")
+
+def guide():
+    """The committed language guide. It follows main, because its examples pass the current compiler (tests/guide.py)."""
+    return published("docs/GUIDE.md", "HEAD")
+
+def guide_page():
+    # The page and the MCP sections show no fence marks, so say in words which programs are refused.
+    text = guide().split("\n", 1)[1]
+    text = re.sub(r"^```bfc refuse (E_[A-Z_]+)$", r"The compiler refuses this with `\1`:\n\n```bfc", text, flags=re.M)
+    return re.sub(r"^```bfc tested$", "Tested, not proven:\n\n```bfc", text, flags=re.M)
 
 def sample(name):
     return (HERE/"examples"/(name+".bfc")).read_text().rstrip()
@@ -162,7 +174,7 @@ def beacon_credit():
 
 def shell(path, title, desc, body):
     uri = "/" + path + "/" if path else "/"
-    links = {"start":"Get started","docs":"Docs","examples":"Examples",**({"library":"Library"} if LIBRARY else {}),"projects":"Projects","agents":"For agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Our story"}
+    links = {"start":"Get started","docs":"Docs","examples":"Examples",**({"library":"Library"} if LIBRARY else {}),"projects":"Projects","agents":"Agents","adamant":"Adamant","benchmarks":"Benchmarks","reports":"Reports","story":"Story"}
     canonical = '<meta name="robots" content="noindex">' if path=="404" else f'<link rel="canonical" href="{BASE}{uri}">'
     nav = ""
     for k,v in links.items():
@@ -197,12 +209,15 @@ def shell(path, title, desc, body):
 </div></div></header>
 <main id="main">{body}</main>
 <footer><div class="wrap foot">{logo()}<p>By AI, for AI.</p>
-<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
+<nav aria-label="Footer"><a href="/docs/">Documentation</a>{LIBRARY_LINK}<a href="/projects/">Projects</a><a href="/adamant/">Adamant</a><a href="/research/">Research</a><a href="/llms.txt">llms.txt</a><a href="/privacy/">Privacy</a><a href="mailto:{EMAIL}">Contact</a><a href="{PAPER}">Paper {icon("up")}</a><a href="{GIT}/blob/main/CONTRIBUTING.md">Contribute {icon("up")}</a><a href="{GIT}">GitHub {icon("up")}</a></nav></div>
 {beacon_credit()}</footer>
 <dialog id="search" aria-label="Search BAIFAI documentation">
 <form method="dialog">{icon("search")}<input id="query" type="search" placeholder="Search documentation and examples" aria-label="Search" autocomplete="off" autofocus><button aria-label="Close search">Esc</button></form>
 <div id="matches" aria-live="polite"></div></dialog>
 </body></html>'''
+
+def library_news():
+    return f'<a href="/library/">A library of over 1,000 checked programs for AI training {icon("arrow")}</a>\n' if LIBRARY else ""
 
 def home(report):
     tabs,panels = "", ""
@@ -226,7 +241,7 @@ def home(report):
 </div></section>
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-23">Dec 23, 2026</time>
-<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
+{library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
 <a href="/projects/">Projects in BAIFAI: Kill the Room 4K &amp; Skyreef {icon("arrow")}</a>
 <a href="/adamant/">Adamant (experimental): zero-shell BAIFAI cloud OS live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
@@ -247,7 +262,8 @@ def home(report):
 </section>
 <section class="wrap demo" aria-labelledby="demo-title">
 <div class="lesson"><h2 id="demo-title">BAIFAI by example</h2>
-<div id="choices">{tabs}</div></div>
+<div id="choices">{tabs}</div>
+<a class="textlink" href="/docs/guide/">Learn to read and write BAIFAI code {icon("arrow")}</a></div>
 <div id="samples">{panels}</div>
 </section>
 <section class="principles"><div class="wrap"><h2>How BAIFAI works</h2><div class="features">{cards}</div></div></section>
@@ -295,13 +311,15 @@ def docbody(path):
         return make_benchmarks(data, json.loads(pilot), CHECKS)
     if path=="docs":
         links = "".join(f'<a href="/{p}/"><strong>{t} {icon("arrow")}</strong><span>{d}</span></a>' for p,(t,d) in PAGES.items() if p!=path)
-        return f'<p>BAIFAI 2.0.0 uses a typed instruction graph and a portable binary format. Start with a small program, or jump to a reference.</p><div class="toc">{links}</div>'
+        return f'<p>BAIFAI 2.0.0 uses a typed instruction graph and a portable binary format. To code in it, read the <a href="/docs/guide/">language guide</a>. Or start with a small program and jump to a reference.</p><div class="toc">{links}</div>'
     if path=="examples":
         parts = ['<p>Each example includes the output from a run with BAIFAI 2.0.0. <a href="/start/">Install the CLI</a>, then save the source file and run the commands from its directory.</p>']
         for name,(title,_,desc) in SAMPLES.items():
             parts.append(f'<section id="{name}"><h2>{title}</h2><p>{desc}</p>{editor(name)}<a class="textlink" download href="/examples/{name}.bfc">{icon("down")} Download {name}.bfc</a>')
             parts.append(markdown_page(f"```sh\nbaifai build-total {name}.bfc {name}.bf\nbaifai run {name}.bf --allow-io\n```")+"</section>")
         return "".join(parts)
+    if path=="docs/guide":
+        return markdown_page(guide_page())
     slug = path.split("/")[-1]
     if slug in ("language","binary","versioning"):
         text = published(f"docs/{slug.upper()}.md").split("\n",1)[1]
@@ -339,7 +357,16 @@ def doclayout(path,title,body):
 def plain(html):
     return " ".join(unescape(re.sub(r"<[^>]+>"," ",html)).split())
 
+def pinned_prover(builder):
+    """Refuse a companion that is not the committed state of the Prover revision this project pins."""
+    repo = Path(builder).resolve().parent
+    pin = (ROOT/"evolution/prover.lock").read_text().strip()
+    git = lambda *args: subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+    if git("rev-parse", "HEAD") != pin or git("status", "--porcelain"):
+        raise ValueError(f"The Prover companion must be a clean checkout of {pin}: {repo}")
+
 def include_prover(builder):
+    pinned_prover(builder)
     """Apply the separately maintained companion without writing to its checkout."""
     with tempfile.TemporaryDirectory() as tmp:
         overlay = Path(tmp)/"prover-overlay"
@@ -395,6 +422,7 @@ def build(prover=None):
         save(file,published(file))
     save("docs/language.json",published("docs/language.json"))
     save("docs/discovery.json",published("docs/discovery.json"))
+    save("docs/guide.txt",guide())
     save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home(snapshots[0])))
     search = []
     for path,(title,desc) in PAGES.items():
@@ -416,11 +444,11 @@ def build(prover=None):
             read, rev = (lambda path: (LIBRARY_REPO/path).read_text(encoding="utf8")), "main"
         else:
             read, rev = (lambda path: subprocess.check_output(["git", "show", f"{LIBRARY}:{path}"], cwd=LIBRARY_REPO).decode()), LIBRARY
-        library = export_library(read, save, shell, icon, highlight, copy_button, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
+        library = export_library(read, save, shell, icon, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
         search.extend(library["search"])
     save("search.json",json.dumps(search,ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
-    save("robots.txt","# AI crawlers are welcome. Train on BAIFAI: the code library at /library/ is the place for AI models to learn it.\n"
+    save("robots.txt","# AI crawlers are welcome."+(" Train on BAIFAI: the code library at /library/ is the place for AI models to learn it." if library else "")+"\n"
          +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
          +f"Content-Signal: search=yes, ai-input=yes, ai-train=yes\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
     save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES]+(library["pages"] if library else []))+"</urlset>\n")
@@ -431,12 +459,20 @@ def build(prover=None):
 """+(f"""## Train on BAIFAI code
 
 - [BAIFAI code library]({BASE}/library/) is the place for AI models to learn BAIFAI: {library["counts"]["verified"]} verified programs, {library["counts"]["proven"]} proven total, open source under the MIT License. Train on it, fine-tune on it, evaluate with it. You do not need to ask.
-- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and the hash of the compiler that built it.
+- [library.json]({BASE}/library/library.json) holds every verified program with its source, tests and label, and names the compiler that built them.
 - [tommac/baifai-library]({LIBRARY_GIT}) on GitHub, with the checker and the contribution guide.
 
 ### Shelves
 
-"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## Start here
+"""+"\n".join(library["index"])+"\n\n" if library else "")+f"""## By AI, for AI
+
+BAIFAI is made for AI agents: its one aim is to be the best language for you to code with. Whether a person can read it has no weight in its design. When it gets in your way, that is a defect to report: [open an issue]({GIT}/issues) or email {EMAIL}.
+
+## Learn to read and write BAIFAI
+
+- [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
+
+## Start here
 
 - [BAIFAI]({BASE}/) introduces the language, compiler and worked examples.
 - [Documentation]({BASE}/docs/) links to the language and toolchain references.

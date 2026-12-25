@@ -21,7 +21,7 @@ Integers inside sections use `uleb128` (unsigned counts/indices) and `sleb64` (s
 1. **Header Metadata:** `ir_version: u32le` (`2`), `module_name` (`uleb128` byte length + UTF-8).
 2. **Section 1 — Type Table:** Bottom-up topologically deduplicated structural types (`0x00..0x04` primitives; `0x10` `Tuple`, `0x11` `Sum`, `0x12` `List`, `0x13` `Map`), guaranteeing child `TypeIdx < parent_idx`.
 3. **Section 2 — Constant Pools:** Deduplicated sorted UTF-8 String Pool (`StrIdx`) and Byte Blob Pool (`BlobIdx`).
-4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions (`0..R-1` canonical registers).
+4. **Section 3 — Sorted Node Table:** Entries strictly sorted by raw **32-byte `NodeId`**. Each entry prefixes `[NodeId: 32B][body_len: u32le]` followed by compact Flat-SSA regions. In each region the registers are numbered `0..R-1` in listed order. The `NodeId` covers them that way, so a decoder refuses any other numbering with `E_MODULE_DECODE`.
 5. **Section 4 — Sorted Alias Directory:** Strictly ascending `(alias_str_idx, NodeId: 32B)` pairs.
 6. **Section 5 — Optional Certificates:** Present iff `flags & 0x0002 != 0`; caches `VerificationCert` per `NodeId` without affecting semantic hashes.
 
@@ -32,6 +32,6 @@ The optional JSON `type_pool` is a source feature. Its indices disappear before 
 ## 3. Cryptographic Content Identity Verification
 
 - **Standalone Node:** `SHA256("BAIFAI2:NODE\0" || canonical_node_bytes)`.
-- **Mutual-Recursion SCC:** `SccId = SHA256("BAIFAI2:SCC\0" || count || member_0 || ...)`; member $i$ receives `SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || u32le(i))`.
+- **Mutual-Recursion SCC:** `SccId = SHA256("BAIFAI2:SCC\0" || count || member_0 || ...)`; member $i$ receives `SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || u32le(i))`. A node that lists `scc_members` must be one of them; a file where it is not is refused with `E_NODE_HASH_MISMATCH`, because only the listed members are hashed.
 - **`program_id`:** `SHA256("BAIFAI2:PROGRAM\0" || sorted_node_ids || sorted_alias_bindings)`.
 - On `decode_module`, every `NodeId` in Section 3 is recomputed and verified (`E_NODE_HASH_MISMATCH` on tampering). Because Section 3 and Section 4 are canonically sorted, declaration order in `.bf2.json` never alters `.bf` output bytes.

@@ -1,11 +1,13 @@
 # BAIFAI 2.0 — Language, SSA, Verification, and Evaluation Semantics
 
+This is the reference for exact semantics. To learn to write BAIFAI, read the [language guide](https://baifai.dev/docs/guide/) ([source](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md)).
+
 ## 1. Content-Addressed Module Model
 
 A BAIFAI 2.0 module separates **immutable semantic nodes (`nodes: BTreeMap<NodeId, Node>`)** from **mutable external symbol bindings (`aliases: BTreeMap<String, NodeId>`)** and **non-semantic verification certificates (`certs`)**.
 
 - Declaration kinds (`k`): `"fn"` and `"test"`.
-- Semantic identity (`NodeId`): 32-byte SHA-256 digest over alpha-canonical structural bytes. Register numbering (`%0..%R-1`), declaration ordering, module name, and external alias names do not alter standalone `NodeId`s.
+- Semantic identity (`NodeId`): 32-byte SHA-256 digest over alpha-canonical structural bytes. Register numbering (`%0..%R-1`), declaration ordering, module name, and external alias names do not alter standalone `NodeId`s. A `.bf` file must number the registers of each region `0..R-1` in listed order; see [BINARY.md](BINARY.md).
 - Mutual recursion forms a Strongly Connected Component (SCC) ordered by neutral structural pre-fingerprints refined via 1-dimensional Weisfeiler–Lehman (1-WL) iterative color refinement when local pre-fingerprints tie (with exact 1-WL graph-automorphism twins tie-breaking on batch-unique `bind` names); each member receives `NodeId_i = SHA256("BAIFAI2:SCC_MEMBER\0" || SccId || i)`.
 
 ## 2. Structural Type Universe
@@ -96,6 +98,7 @@ The `.bfc` compact prefix wire format compiles losslessly to canonical `.bf` v2 
 - **Type Aliases & Named ADTs:** `type Pair = (* i i)` and `adt Result [T E] = Ok(T) | Err(E)` lower directly to canonical structural `Tuple` and `Sum` types with exhaustive out-of-order variant `match`.
 - **Parametric Generics:** `fn swap [A B] (A B) -> (* B A) = (tup $1 $0)` monomorphizes with zero runtime boxing overhead and prefix type inference.
 - **Total Collection Combinators:** `(range start count)`, `(map xs @fn ...env)`, `(filter xs @pred ...env)`, and `(fold xs init @step ...env)` synthesize structural-induction-proven loop nodes.
+- **Bytes and text:** `(bytes_to_str b)` returns `(+ unit S)`: the text when `b` is valid UTF-8, else none. It refuses truncated and overlong forms and surrogates. `(str_slice s lo hi)` counts bytes and returns none when an end would split a character. `Bytes` never becomes `S` without this check, so keep the result of an arbitrary byte transform in `Bytes`. `(str_to_bytes s)` is always safe.
 - **Total Arithmetic, Wide Fixed-Point, & Formatting Intrinsics:** `(sadd a b)`, `(ssub a b)`, `(smul a b)`, `(sdiv_or a b fb)`, `(smod_or a b fb)`, `(clamp x lo hi)`, limb-decomposed wide fixed-point `(mul_shr a b k)` / `(mul_shr_q12 a b)` ($1 \le k \le 30$), `(i64_to_str x)` (19-digit structural fold covering `0`, negatives, `i64::MAX`, and `i64::MIN`), and `(u8_list_to_bytes xs)` (256-byte LUT binary byte-buffer packer) all earn deductive `Proven` certificates under `baifai build-total`.
 
 ### Integer kernels

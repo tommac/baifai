@@ -570,14 +570,14 @@ fn hash_bytes_pref(Bytes)->Bytes:
 fn hash_str_pref(S)->Bytes:
   (@hash_bytes_pref (str_to_bytes $0))
 
-fn hash_ty_list([TypeEnt] [I] I Bytes I)->Bytes ~ (clamp $4 0 4096):
-  (if (<= $4 0) $3
+fn hash_ty_list([TypeEnt] [I] I Bytes I)->Bytes ~ (clamp $4 0 1000000000000):
+  (if (<= $4 0) (@byte1 (@walk_ended))
     (if (>= $2 (list_len $1)) $3
       (let ((tb (@hash_ty_rec $0 (get_or $1 $2 0) (- $4 1))))
         (@hash_ty_list $0 $1 (+ $2 1) (bytes_concat $3 tb) (- $4 1)))))
 
-fn hash_ty_rec([TypeEnt] I I)->Bytes ~ (clamp $2 0 4096):
-  (if (<= $2 0) (@byte1 255)
+fn hash_ty_rec([TypeEnt] I I)->Bytes ~ (clamp $2 0 1000000000000):
+  (if (<= $2 0) (@byte1 (@walk_ended))
     (let ((ent (@type_ent_get $0 $1))
           (tag (.0 ent))
           (kids (.1 ent)))
@@ -592,7 +592,7 @@ fn hash_ty_rec([TypeEnt] I I)->Bytes ~ (clamp $2 0 4096):
                 (@hash_ty_rec $0 (get_or kids 1 0) (- $2 1)))
               (@byte1 255)))))))
 
-fn hash_ty([TypeEnt] I)->Bytes:(@hash_ty_rec $0 $1 512)
+fn hash_ty([TypeEnt] I)->Bytes:(@hash_ty_rec $0 $1 1000000000000)
 
 fn hash_ty_seq([TypeEnt] [I] I Bytes)->Bytes ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
@@ -776,10 +776,13 @@ fn verify_hashes_loop([Bytes] I [TypeEnt] {Bytes NodeRec})->(+ S B) ? (>= $1 0) 
           (@verify_hashes_loop $0 (+ $1 1) $2 $3))
         (if (< (list_len scc) 2)
           (err "E_NODE_HASH_MISMATCH: singleton scc_members")
-          (let ((mbs (try (@collect_scc_nodes scc 0 $3 scc (list NodeRec)))))
-            (if (!= (@compute_scc_node_ids $2 mbs) scc)
-              (err "E_NODE_HASH_MISMATCH: SCC digest mismatch")
-              (@verify_hashes_loop $0 (+ $1 1) $2 $3)))))))
+          ; Only the members are hashed, so a node outside its own list would keep any id.
+          (if (! (@bytes_list_contains scc (list_len scc) nid))
+            (err "E_NODE_HASH_MISMATCH: node is not in its own scc_members")
+            (let ((mbs (try (@collect_scc_nodes scc 0 $3 scc (list NodeRec)))))
+              (if (!= (@compute_scc_node_ids $2 mbs) scc)
+                (err "E_NODE_HASH_MISMATCH: SCC digest mismatch")
+                (@verify_hashes_loop $0 (+ $1 1) $2 $3))))))))
 
 fn verify_module_hashes(ModRec)->(+ S B):
   (let ((nids (map_keys (.3 $0))))
@@ -1128,6 +1131,12 @@ fn r_blocks_n(Bytes I I [I] [S] [Bytes] [Blk])->(+ S (* [Blk] I)) ~ (clamp $2 0 
                      (tup 4 (tup 0 0) (list Edge) (.0 rs)))))))
             (_ (err "E_MODULE_DECODE: unknown terminator tag")))))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn r_dense_b((* B I) Blk)->(* B I):(fold (.4 $1) $0 @r_dense_i)
+fn r_dense([Blk])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
+
 fn r_opt_region(Bytes I [I] [S] [Bytes])->(+ S (* OptRegn I)):
   (let ((rp (try (@r_u8 $0 $1))))
     (if (== (.0 rp) 0)
@@ -1135,7 +1144,8 @@ fn r_opt_region(Bytes I [I] [S] [Bytes])->(+ S (* OptRegn I)):
       (if (== (.0 rp) 1)
         (let ((rbc (try (@r_uleb $0 (.1 rp))))
               (rbs (try (@r_blocks_n $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list Blk)))))
-          (ok (tup (tup true (.0 rbs)) (.1 rbs))))
+          (if (@r_dense (.0 rbs)) (ok (tup (tup true (.0 rbs)) (.1 rbs)))
+            (err "E_MODULE_DECODE: registers are not numbered in listed order")))
         (err "E_MODULE_DECODE: invalid optional region tag"))))
 
 fn r_nids_n(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 100000):
@@ -1371,13 +1381,13 @@ fn enc_raw_str(S)->Bytes:
 ; Pool collection (`Pools` in `src/binary.rs:38-174`)
 type EncPools = (* [TypeEnt] {I I} {S I} {Bytes I})
 
-fn enc_intern_kids([TypeEnt] [I] I EncPools I)->EncPools ~ (clamp $4 0 4096):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+fn enc_intern_kids([TypeEnt] [I] I EncPools I)->EncPools ~ (clamp $4 0 1000000000000):
+  (if (| (if (<= $4 0) (== (@walk_ended) 0) false) (>= $2 (list_len $1))) $3
     (let ((p1 (@enc_intern_ty_rec $0 (get_or $1 $2 0) $3 (- $4 1))))
       (@enc_intern_kids $0 $1 (+ $2 1) p1 (- $4 1))))
 
-fn enc_intern_ty_rec([TypeEnt] I EncPools I)->EncPools ~ (clamp $3 0 4096):
-  (if (<= $3 0) $2
+fn enc_intern_ty_rec([TypeEnt] I EncPools I)->EncPools ~ (clamp $3 0 1000000000000):
+  (if (if (<= $3 0) (== (@walk_ended) 0) false) $2
     (match (map_get (.1 $2) $1)
       ((_) (let ((ent (@type_ent_get $0 $1))
                  (p1 (@enc_intern_kids $0 (.1 ent) 0 $2 (- $3 1)))
@@ -1386,7 +1396,7 @@ fn enc_intern_ty_rec([TypeEnt] I EncPools I)->EncPools ~ (clamp $3 0 4096):
       ((_) $2)))
 
 fn enc_intern_ty([TypeEnt] I EncPools)->EncPools:
-  (@enc_intern_ty_rec $0 $1 $2 512)
+  (@enc_intern_ty_rec $0 $1 $2 1000000000000)
 
 fn enc_intern_tys([TypeEnt] [I] I EncPools)->EncPools ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3

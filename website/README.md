@@ -17,20 +17,37 @@ target/site-env/bin/python -m http.server 8715 --bind 127.0.0.1 --directory targ
 
 Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It reads the release references and JSON schemas with `git show` at the public commit pinned by the newest reviewed report in [build.py](build.py). That commit must be available locally. Edits to unpublished compiler and schema files do not change the public reference.
 
-For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. Review the protocol, verification notes, pinned compiler digest and guest build path when changing revisions.
+For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. The check takes it from that checkout’s `target/baifai/rebuilt.bf` and refuses it unless its digest is the one in the newest report and [the compiler lineage](../lineage/README.md) records it. The digest in [studies/guest.py](studies/guest.py) belongs to the published study, which replays at an older revision. Leave it as it is. Review the protocol and verification notes when changing revisions.
 
 The original logo and stack diagram are in [assets](assets/). DM Sans is served locally under the included SIL Open Font License.
 
+## The language guide
+
+[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. Its sections are also in the catalog that the MCP server searches. Unlike the other references it isn't pinned to a report: [build.py](build.py) takes the committed text at `HEAD`.
+
+When the guide changes on `main`, publish it the same day:
+
+1. `make guide` in a built checkout, then commit.
+2. Build and check the site as described above.
+3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search.json` and whatever else differs, then commit on the server. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
+4. `make guide-live` compares the site with the committed guide. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
+
+The MCP texts are compiled into the machine's image, so `/mcp` has the new guide after the next image. The live check warns until then.
+
 ## Code library
 
-`/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. Programs sit on shelves of 25 so that the site stays within Beacon's 4,096 files and 32 MiB, about 7,000 programs today.
+`/library/` publishes the programs of [tommac/baifai-library](https://github.com/tommac/baifai-library) that its `verified.json` lists. Clone it next to this repository (or set `BAIFAI_LIBRARY_REPO`). [build.py](build.py) reads it with `git show` at `LIBRARY_REV`; a source whose hash differs from its record is left out. With `LIBRARY_REV = None` the site has no library. To publish, run `make check` in a clean BAIFAI checkout at the commit in the library's `toolchain.json`, commit `verified.json` there, set `LIBRARY_REV` to that library commit and run the full check. The build refuses a `verified.json` made with another or a changed toolchain. For a local preview only, `BAIFAI_LIBRARY_REV=WORKTREE` reads the clone's files as they are; never release that build. The library shares the space of the whole site. The Beacon inside Adamant, which serves baifai.dev, holds 128 files and 6,160,384 bytes, far less than the 4,096 files and 32 MiB of the standalone Beacon. So programs sit on shelves of 50, and hashes and program IDs stay in the library's `verified.json`. [check.py](check.py) fails when the site leaves less than 10 files or 512 KiB free, because the live site also grows between two server images. At about 2.2 KB for each program, counting search and catalog, the library can grow by roughly 125 programs before it needs another format or more space in Adamant.
+
+The library needs a new server image, because `library.json` is larger than the 128 KiB that the running machine accepts for one file. So are `search.json`, `agents/catalog.json`, `llms-full.txt` and the Prover Reader, so every new library program waits for the next image too. Until that image runs, build with `BAIFAI_LIBRARY_REV=` (empty) for single-file updates of the live site. Otherwise the menu links to a page that isn't there.
 
 ## Production pages and icons
 
-For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. From this checkout run the following with the absolute path to the pinned executable.
+For a full release use the reviewed Prover companion as well. A base-only release would remove Prover and Reader. The companion must be a clean checkout of the revision in [prover.lock](../evolution/prover.lock). The build refuses any other, because a sibling checkout may be on another branch. From this checkout run the following with the absolute path to the pinned executable.
 
 ```sh
-python3 -B website/check.py "$PINNED_CLI" --prover ../BAIFAIProver/website/build.py
+git clone https://github.com/tommac/BAIFAIProver target/prover-companion
+git -C target/prover-companion checkout --detach "$(cat evolution/prover.lock)"
+python3 -B website/check.py "$PINNED_CLI" --prover target/prover-companion/website/build.py
 ```
 
 This builds the base, applies the companion in a temporary directory, sets the Reader’s favicon links and checks the combined output. Compare against the active release before publishing. Review any changes to companion sources or publication inputs separately.

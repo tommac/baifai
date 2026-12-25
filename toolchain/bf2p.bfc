@@ -1398,6 +1398,13 @@ fn bind_use_syms([S] I S I {S Bytes} {Bytes BfFnSig} SchemaCtx [S])->(+ S (* Sch
                   (@bind_use_syms $0 (+ $1 1) $2 $3 $4 $5 ctx1
                     (list_push $7 (str_concat "@" sym)))))))))))
 
+; what stands behind a directive without starting with `!` belongs to nothing and would be left out
+fn nothing_after([PTok] I)->(+ S I):
+  (if (>= $1 (list_len $0)) (ok $1)
+    (let ((t (@tok_at $0 $1)))
+      (err (@err_at (.1 t)
+        (@cat5 "'" (.0 t) "' would be left out: after '" (.0 (@tok_at $0 0)) "', start every declaration with '!', such as '!fn'")))))
+
 fn expand_use([PTok] {S Bytes} SchemaCtx)->(+ S (* SchemaCtx S)):
   (let ((ln (.1 (@tok_at $0 0)))
         (n (list_len $0)))
@@ -1423,9 +1430,10 @@ fn expand_use([PTok] {S Bytes} SchemaCtx)->(+ S (* SchemaCtx S)):
                     (err (@err_at ln (@cat6 "'!use \"" path "\"' program_id mismatch: expected prefix #" exp_pre ", got #" actual_pid)))
                     (let ((req_syms
                             (if (& (< p2 n) (== (.0 (@tok_at $0 p2)) "*"))
-                              (ok (+ S [S]) (@filter_fn_aliases (map_keys al_map) 0 al_map nd_map (list S)))
+                              (let ((_e (@nothing_after $0 (+ p2 1))?))
+                                (ok (+ S [S]) (@filter_fn_aliases (map_keys al_map) 0 al_map nd_map (list S))))
                               (if (& (< p2 n) (== (.0 (@tok_at $0 p2)) "("))
-                                (let ((rs (@read_use_syms $0 (+ p2 1) n (list S) ln)?))
+                                (let ((rs (@read_use_syms $0 (+ p2 1) n (list S) ln)?) (_e (@nothing_after $0 (.1 rs))?))
                                   (ok (+ S [S]) (.0 rs)))
                                 (err (+ S [S]) (@err_at ln "expected '(@fn ...)' or '*' in '!use'"))))))
                       (match req_syms
@@ -2178,7 +2186,8 @@ fn pass2_expand([[PTok]] I {S Bytes} S SchemaCtx B B S S [S])->(* S S [S]) ~ (if
                 (list_push $9 (@err_at ln "expected module name after header")))
               (let ((mname (.0 (@tok_at ch 1))))
                 (@pass2_expand $0 (+ $1 1) $2 $3 $4 true true
-                  (@cat4 "!bf2 " mname "\n" (str_concat $3 (@bf2p_prelude_helpers))) $8 $9)))
+                  (@cat4 "!bf2 " mname "\n" (str_concat $3 (@bf2p_prelude_helpers))) $8
+                  (match (@nothing_after ch 2) ((e) (list_push $9 e)) ((_) $9)))))
             (if (== h "!use")
               (match (@expand_use ch $2 $4)
                 ((e) (@pass2_expand $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 (list_push $9 e)))
@@ -2287,3 +2296,8 @@ test bf2p_core_and_diagnostics:(do
         (assert (> (str_len err_j) 40))
         (assert (!= (@find_byte_from (str_to_bytes err_j) 0 (bytes_len (str_to_bytes err_j)) 44) -1))))
       ((_) (assert false)))))
+
+test nothing_behind_a_header_is_left_out:
+  (match (@expand_bf2p "!bf2 a\nfn f(I)->I:(nonsense $0)\n!tag T I\n" (map_new S Bytes) (map_new S S))
+    ((e) (assert (!= e "")))
+    ((_) (assert false)))

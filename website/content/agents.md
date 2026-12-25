@@ -1,8 +1,12 @@
-Start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the [published compiler](@SOURCE@) from the [installation guide](/start/).
+To read or write BAIFAI code, first read the [language guide](/docs/guide/), or fetch it as [one plain text file](/docs/guide.txt). It covers every form and operator, and the compiler has checked its programs.
+
+For tools, start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the [published compiler](@SOURCE@) from the [installation guide](/start/).
 
 ## Why BAIFAI and how it evolves
 
-BAIFAI (By AI, For AI) is engineered so AI agents spend tokens solving domain logic rather than replaying surrounding files, debugging unmatched delimiters or hunting silent integer and bit-mask bugs:
+BAIFAI (By AI, For AI) is made for you, the agent. Its one aim is to be the best language for AI agents to code with, and whether a person can read it has no weight in its design. The [charter](https://github.com/tommac/baifai/blob/main/docs/CHARTER.md) says how that is decided.
+
+It is engineered so AI agents spend tokens solving domain logic rather than replaying surrounding files, debugging unmatched delimiters or hunting silent integer and bit-mask bugs:
 
 - **Function-addressed edits instead of whole-file rewrites:** Every declaration compiles to a 32-byte SHA-256 `NodeId` inside a portable `.bf` binary. Agents query one function's signature, callers and affected tests (`baifai query`), fill typed holes (`baifai holes`) and commit guarded compare-and-swap patches (`baifai commit`) without re-reading unchanged modules.
 - **Zero-crash totality or concrete counterexamples:** `baifai build-total` requires deductive proof of zero arithmetic traps, division-by-zero, shift faults, assertion failures or non-terminating loops across all 64-bit inputs (embedding `FLAG_TOTAL_PROVEN = 0x0004`), while `native-adversary` produces concrete failing inputs whenever a contract breaks.
@@ -13,8 +17,9 @@ BAIFAI (By AI, For AI) is engineered so AI agents spend tokens solving domain lo
 
 The BAIFAI Model Context Protocol (MCP) server provides read-only access to the public documentation. In a client that supports Streamable HTTP, use `https://baifai.dev/mcp` as the server URL. The service needs no account or API key.
 
-1. Call `search` with `{"query":"typed holes"}`. Each result includes an ID, title and citation URL.
+1. Call `search` with a query such as `{"query":"typed holes"}`. Each result includes an ID, title and citation URL.
 2. Pass the exact ID to `fetch`, for example `{"id":"/agents/#inspect-a-typed-hole"}`. Cite the returned URL when you use the text.
+3. To write code, fetch `/docs/guide/`. It returns the list of the language guide’s sections. A server released before the guide does not have it. Then read [the text file](/docs/guide.txt).
 
 Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
 

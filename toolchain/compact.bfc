@@ -494,13 +494,17 @@ fn tp_tag(TPool I)->I:
 fn tp_args(TPool I)->[I]:
   (if (< $1 6) (list I) (.1 (@tp_node $0 $1)))
 
+; The walks over types and forms count down from here, one step for each level and each element. The number bounds nothing that a source can hold.
+; A walk that still runs out stops the program, because what it has by then is another type.
+fn spent(I)->B:(if (<= $0 0) (== (/ 1 0) 0) false)
+
 fn tp_mangle_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+  (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((m (@tp_mangle $0 (get_or $1 $2 1) (- $4 1))))
       (@tp_mangle_list $0 $1 (+ $2 1) (list_push $3 m) (- $4 1))))
 
 fn tp_mangle(TPool I I)->S ~ (if (> $2 0) $2 0):
-  (if (<= $2 0) "u"
+  (if (@spent $2) "u"
     (case $1
       (0 "u") (1 "u") (2 "b") (3 "i") (4 "y") (5 "s")
       (_ (let ((nd (@tp_node $0 $1))
@@ -516,12 +520,12 @@ fn tp_mangle(TPool I I)->S ~ (if (> $2 0) $2 0):
                  (@cat5 pre (i64_to_str (list_len ms)) "_" (@join_strs ms 0 "_" "") "_"))))))))
 
 fn tp_fmt_compact_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+  (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((s (@tp_fmt_compact $0 (get_or $1 $2 1) (- $4 1))))
       (@tp_fmt_compact_list $0 $1 (+ $2 1) (list_push $3 s) (- $4 1))))
 
 fn tp_fmt_compact(TPool I I)->S ~ (if (> $2 0) $2 0):
-  (if (<= $2 0) "u"
+  (if (@spent $2) "u"
     (case $1
       (0 "u") (1 "u") (2 "b") (3 "i") (4 "y") (5 "s")
       (_ (let ((nd (@tp_node $0 $1))
@@ -537,12 +541,12 @@ fn tp_fmt_compact(TPool I I)->S ~ (if (> $2 0) $2 0):
                  (@cat3 hd (@join_strs ps 0 " " "") ")"))))))))
 
 fn tp_display_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+  (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((s (@tp_display $0 (get_or $1 $2 1) (- $4 1))))
       (@tp_display_list $0 $1 (+ $2 1) (list_push $3 s) (- $4 1))))
 
 fn tp_display(TPool I I)->S ~ (if (> $2 0) $2 0):
-  (if (<= $2 0) "unknown"
+  (if (@spent $2) "unknown"
     (case $1
       (0 "unknown") (1 "unit") (2 "bool") (3 "i64") (4 "bytes") (5 "str")
       (_ (let ((nd (@tp_node $0 $1))
@@ -559,12 +563,12 @@ fn tp_display(TPool I I)->S ~ (if (> $2 0) $2 0):
                    (@cat3 "sum(" (@join_strs ps 0 " | " "") ")")))))))))
 
 fn tp_to_json_list(TPool [I] I [S] I)->[S] ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+  (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((s (@tp_to_json $0 (get_or $1 $2 1) (- $4 1))))
       (@tp_to_json_list $0 $1 (+ $2 1) (list_push $3 s) (- $4 1))))
 
 fn tp_to_json(TPool I I)->S ~ (if (> $2 0) $2 0):
-  (if (<= $2 0) "\"unit\""
+  (if (@spent $2) "\"unit\""
     (case $1
       (0 "\"unknown\"") (1 "\"unit\"") (2 "\"bool\"") (3 "\"i64\"") (4 "\"bytes\"") (5 "\"str\"")
       (_ (let ((nd (@tp_node $0 $1))
@@ -887,13 +891,20 @@ fn bf_read_blocks(Bytes I I [I] [S] [Bytes] [RBlock])->(+ S (* [RBlock] I)) ~ (i
           (blk (tup (.0 rps) is_lp (.0 iv) (.0 dc) (.0 ris) (.0 rtm))))
       (@bf_read_blocks $0 (.1 rtm) (- $2 1) $3 $4 $5 (list_push $6 blk))))
 
+; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
+; another program, so it is refused.
+fn bf_dense_i((* B I) RInst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
+fn bf_dense_b((* B I) RBlock)->(* B I):(fold (.4 $1) $0 @bf_dense_i)
+fn bf_dense([RBlock])->B:(.0 (fold $0 (tup true 0) @bf_dense_b))
+
 fn bf_read_opt_reg(Bytes I [I] [S] [Bytes])->(+ S (* OptReg I)):
   (let ((rf (@bf_u8 $0 $1)?))
     (if (== (.0 rf) 0)
       (ok (tup (@no_reg) (.1 rf)))
       (let ((rbc (@bf_uleb $0 (.1 rf))?)
             (rbs (@bf_read_blocks $0 (.1 rbc) (.0 rbc) $2 $3 $4 (list RBlock))?))
-        (ok (tup (tup true (.0 rbs)) (.1 rbs))))))
+        (if (@bf_dense (.0 rbs)) (ok (tup (tup true (.0 rbs)) (.1 rbs)))
+          (err ".bf registers are not numbered in listed order")))))
 
 fn bf_read_i64s(Bytes I I [I])->(+ S (* [I] I)) ~ (if (> $2 0) $2 0):
   (if (<= $2 0) (ok (tup $3 $1))
@@ -1104,11 +1115,11 @@ fn fmt_inst_rhs(RInst TPool {S S} [S] {I S} B)->S:
         (let ((lit (@cat3 "b\"" (@bytes_to_hex (.6 $0)) "\"")))
           (if $5 lit (str_concat "const_bytes " lit))))
       ("proj" (@cat4 "proj " (i64_to_str (.2 $0)) " " (get_or fops 0 "()")))
-      ("inj" (@cat6 "inj " (i64_to_str (.2 $0)) " " (@tp_fmt_compact $1 (.3 $0) 64) " " (get_or fops 0 "()")))
-      ("list_new" (str_concat "list_new " (@tp_fmt_compact $1 (.3 $0) 64)))
-      ("list_of" (str_concat (str_concat "list " (@tp_fmt_compact $1 (.3 $0) 64)) ops_s))
-      ("map_new" (@cat4 "map_new " (@tp_fmt_compact $1 (.3 $0) 64) " " (@tp_fmt_compact $1 (.4 $0) 64)))
-      ("hole" (@cat4 "hole " (i64_to_str (.2 $0)) (str_concat " " (@tp_fmt_compact $1 (.3 $0) 64)) ops_s))
+      ("inj" (@cat6 "inj " (i64_to_str (.2 $0)) " " (@tp_fmt_compact $1 (.3 $0) 10000000) " " (get_or fops 0 "()")))
+      ("list_new" (str_concat "list_new " (@tp_fmt_compact $1 (.3 $0) 10000000)))
+      ("list_of" (str_concat (str_concat "list " (@tp_fmt_compact $1 (.3 $0) 10000000)) ops_s))
+      ("map_new" (@cat4 "map_new " (@tp_fmt_compact $1 (.3 $0) 10000000) " " (@tp_fmt_compact $1 (.4 $0) 10000000)))
+      ("hole" (@cat4 "hole " (i64_to_str (.2 $0)) (str_concat " " (@tp_fmt_compact $1 (.3 $0) 10000000)) ops_s))
       ("call_self" (str_concat "call_self" ops_s))
       ("call_scc"
         (let ((peer (get_or $3 (.2 $0) ""))
@@ -1233,7 +1244,7 @@ fn fmt_cfg_insts([RInst] I TPool {S S} [S] S)->S ~ (if (> (list_len $0) $1) (ssu
 fn fmt_cfg_blocks([RBlock] I TPool {S S} [S] [S])->[S] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $5
     (let ((b (get_or $0 $1 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit)) (list RInst) (@empty_term))))
-          (ps (@tp_fmt_compact_list $2 (.0 b) 0 (list S) 65))
+          (ps (@tp_fmt_compact_list $2 (.0 b) 0 (list S) 10000000))
           (h0 (@cat5 "(b" (i64_to_str $1) " (" (@join_strs ps 0 " " "") ")"))
           (h1 (if (.1 b) (str_concat h0 " loop") h0))
           (h2 (if (.0 (.2 b)) (@cat3 h1 " inv=" (@fmt_compact_op (.1 (.2 b)) (map_new I S))) h1))
@@ -1309,8 +1320,8 @@ fn decompile_nodes_loop([S] I TPool {S RNode} {S S} {S B} [S])->(* {S B} [S]) ~ 
           (eff_s (if (== (list_len effs) 0) "" (@cat3 " eff(" (@join_strs effs 0 " " "") ")")))
           (scc (.6 nd))
           (decl (if (== (.2 nd) 0)
-                  (let ((ps (@tp_fmt_compact_list $2 (.3 nd) 0 (list S) 65))
-                        (rt (@tp_fmt_compact $2 (.4 nd) 64))
+                  (let ((ps (@tp_fmt_compact_list $2 (.3 nd) 0 (list S) 10000000))
+                        (rt (@tp_fmt_compact $2 (.4 nd) 10000000))
                         (d0 (@cat7 "fn " lbl " (" (@join_strs ps 0 " " "") ") -> " rt eff_s))
                         (d1 (if (.0 (.7 nd)) (@cat3 d0 " ~ " (@fmt_compact_region (.1 (.7 nd)) $2 $4 scc)) d0))
                         (d2 (if (.0 (.8 nd)) (@cat3 d1 " ? " (@fmt_compact_region (.1 (.8 nd)) $2 $4 scc)) d1))
@@ -1628,12 +1639,12 @@ fn parse_form_at([Tok] I [FNode] I)->(+ S (* [FNode] I I)) ~ (if (> $3 0) $3 0):
         (ok (tup (.0 wr) (.1 wr) (.2 wr))))))
 
 fn rewrite_outer_list([FNode] [I] I [I] I)->(* [FNode] [I]) ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) (tup $0 $3)
+  (if (| (@spent $4) (>= $2 (list_len $1))) (tup $0 $3)
     (let ((rw (@rewrite_outer_form $0 (get_or $1 $2 0) (- $4 1))))
       (@rewrite_outer_list (.0 rw) $1 (+ $2 1) (list_push $3 (.1 rw)) (- $4 1))))
 
 fn rewrite_outer_form([FNode] I I)->(* [FNode] I) ~ (if (> $2 0) $2 0):
-  (if (<= $2 0) (tup $0 $1)
+  (if (@spent $2) (tup $0 $1)
     (let ((nd (@fa_get $0 $1))
           (k (.0 nd)))
       (if (== k 0)
@@ -1690,7 +1701,7 @@ fn split_angle_args(S Bytes I I I I [S])->(+ S [S]) ~ (if (> $3 $2) (ssub $3 $2)
             (@split_angle_args $0 $1 (+ $2 1) $3 $4 $5 $6))))))
 
 fn parse_angle_list([CTyNode] [S] I Span [I] I)->(+ S (* [CTyNode] [I])) ~ (if (> $5 0) $5 0):
-  (if (| (<= $5 0) (>= $2 (list_len $1))) (ok (tup $0 $4))
+  (if (| (@spent $5) (>= $2 (list_len $1))) (ok (tup $0 $4))
     (let ((ra (@parse_angle_type $0 (get_or $1 $2 "") $3 (- $5 1))?))
       (@parse_angle_list (.0 ra) $1 (+ $2 1) $3 (list_push $4 (.1 ra)) (- $5 1))))
 
@@ -1738,7 +1749,7 @@ fn parse_angle_type([CTyNode] S Span I)->(+ S (* [CTyNode] I)) ~ (if (> $3 0) $3
           (_ (ok (@cty_push $0 (tup 10 s (list I)))))))))
 
 fn parse_ctype_list([CTyNode] [FNode] [I] I [I] I)->(+ S (* [CTyNode] [I])) ~ (if (> $5 0) $5 0):
-  (if (| (<= $5 0) (>= $3 (list_len $2))) (ok (tup $0 $4))
+  (if (| (@spent $5) (>= $3 (list_len $2))) (ok (tup $0 $4))
     (let ((rc (@parse_ctype $0 $1 (get_or $2 $3 0) (- $5 1))?))
       (@parse_ctype_list (.0 rc) $1 $2 (+ $3 1) (list_push $4 (.1 rc)) (- $5 1))))
 
@@ -1789,12 +1800,12 @@ fn parse_ctype([CTyNode] [FNode] I I)->(+ S (* [CTyNode] I)) ~ (if (> $3 0) $3 0
         (_ (err (@syntax_err sp "invalid type expression"))))))
 
 fn cty_subst_list([CTyNode] [I] I {S I} [I] I)->(* [CTyNode] [I]) ~ (if (> $5 0) $5 0):
-  (if (| (<= $5 0) (>= $2 (list_len $1))) (tup $0 $4)
+  (if (| (@spent $5) (>= $2 (list_len $1))) (tup $0 $4)
     (let ((rs (@cty_subst $0 (get_or $1 $2 0) $3 (- $5 1))))
       (@cty_subst_list (.0 rs) $1 (+ $2 1) $3 (list_push $4 (.1 rs)) (- $5 1))))
 
 fn cty_subst([CTyNode] I {S I} I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0):
-  (if (| (<= $3 0) (< $1 5) (== (map_len $2) 0)) (tup $0 $1)
+  (if (| (@spent $3) (< $1 5) (== (map_len $2) 0)) (tup $0 $1)
     (let ((nd (@cty_get $0 $1))
           (k (.0 nd)))
       (if (== k 10)
@@ -1805,12 +1816,12 @@ fn cty_subst([CTyNode] I {S I} I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0):
           (@cty_push (.0 rl) (tup k (.1 nd) (.1 rl)))))))
 
 fn cty_to_form_list([CTyNode] [I] I [FNode] Span [I] I)->(* [FNode] [I]) ~ (if (> $6 0) $6 0):
-  (if (| (<= $6 0) (>= $2 (list_len $1))) (tup $3 $5)
+  (if (| (@spent $6) (>= $2 (list_len $1))) (tup $3 $5)
     (let ((rf (@cty_to_form $0 (get_or $1 $2 0) $3 $4 (- $6 1))))
       (@cty_to_form_list $0 $1 (+ $2 1) (.0 rf) $4 (list_push $5 (.1 rf)) (- $6 1))))
 
 fn cty_to_form([CTyNode] I [FNode] Span I)->(* [FNode] I) ~ (if (> $4 0) $4 0):
-  (if (<= $4 0) (@fa_push $2 (tup 0 "u" b"" (list I) $3))
+  (if (@spent $4) (@fa_push $2 (tup 0 "u" b"" (list I) $3))
     (case $1
       (0 (@fa_push $2 (tup 0 "u" b"" (list I) $3)))
       (1 (@fa_push $2 (tup 0 "b" b"" (list I) $3)))
@@ -1838,29 +1849,29 @@ fn cty_to_form([CTyNode] I [FNode] Span I)->(* [FNode] I) ~ (if (> $4 0) $4 0):
                    (@fa_push (.0 rl) (tup 3 "" b"" (.1 rl) $3)))))))))
 
 fn subst_form_list([CTyNode] [FNode] [I] I {S I} [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $6 0) $6 0):
-  (if (| (<= $6 0) (>= $3 (list_len $2))) (tup $0 $1 $5)
+  (if (| (@spent $6) (>= $3 (list_len $2))) (tup $0 $1 $5)
     (let ((rs (@subst_form_types $0 $1 (get_or $2 $3 0) $4 (- $6 1))))
       (@subst_form_list (.0 rs) (.1 rs) $2 (+ $3 1) $4 (list_push $5 (.2 rs)) (- $6 1))))
 
 fn subst_bracket_items([CTyNode] [FNode] [I] I {S I} Span [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $7 0) $7 0):
-  (if (| (<= $7 0) (>= $3 (list_len $2))) (tup $0 $1 $6)
+  (if (| (@spent $7) (>= $3 (list_len $2))) (tup $0 $1 $6)
     (let ((fid (get_or $2 $3 0)))
-      (match (@parse_ctype $0 $1 fid 64)
+      (match (@parse_ctype $0 $1 fid 10000000)
         ((_)
           (let ((rs (@subst_form_types $0 $1 fid $4 (- $7 1))))
             (@subst_bracket_items (.0 rs) (.1 rs) $2 (+ $3 1) $4 $5 (list_push $6 (.2 rs)) (- $7 1))))
         ((pc)
-          (let ((sc (@cty_subst (.0 pc) (.1 pc) $4 64))
-                (tf (@cty_to_form (.0 sc) (.1 sc) $1 $5 64)))
+          (let ((sc (@cty_subst (.0 pc) (.1 pc) $4 10000000))
+                (tf (@cty_to_form (.0 sc) (.1 sc) $1 $5 10000000)))
             (@subst_bracket_items (.0 sc) (.0 tf) $2 (+ $3 1) $4 $5 (list_push $6 (.1 tf)) (- $7 1)))))))
 
 fn subst_paren_type_pos([CTyNode] [FNode] I {S I} Span I)->(* [CTyNode] [FNode] I) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (tup $0 $1 $2)
-    (match (@parse_ctype $0 $1 $2 64)
+  (if (@spent $5) (tup $0 $1 $2)
+    (match (@parse_ctype $0 $1 $2 10000000)
       ((_) (@subst_form_types $0 $1 $2 $3 (- $5 1)))
       ((pc)
-        (let ((sc (@cty_subst (.0 pc) (.1 pc) $3 64))
-              (tf (@cty_to_form (.0 sc) (.1 sc) $1 $4 64)))
+        (let ((sc (@cty_subst (.0 pc) (.1 pc) $3 10000000))
+              (tf (@cty_to_form (.0 sc) (.1 sc) $1 $4 10000000)))
           (tup (.0 sc) (.0 tf) (.1 tf))))))
 
 fn is_paren_type_slot(S I I)->B:
@@ -1871,7 +1882,7 @@ fn is_paren_type_slot(S I I)->B:
           false))))
 
 fn subst_paren_items([CTyNode] [FNode] S [I] I {S I} Span [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $8 0) $8 0):
-  (if (| (<= $8 0) (>= $4 (list_len $3))) (tup $0 $1 $7)
+  (if (| (@spent $8) (>= $4 (list_len $3))) (tup $0 $1 $7)
     (let ((fid (get_or $3 $4 0))
           (rs (if (@is_paren_type_slot $2 (list_len $3) $4)
                 (@subst_paren_type_pos $0 $1 fid $5 $6 (- $8 1))
@@ -1879,7 +1890,7 @@ fn subst_paren_items([CTyNode] [FNode] S [I] I {S I} Span [I] I)->(* [CTyNode] [
       (@subst_paren_items (.0 rs) (.1 rs) $2 $3 (+ $4 1) $5 $6 (list_push $7 (.2 rs)) (- $8 1))))
 
 fn subst_form_types([CTyNode] [FNode] I {S I} I)->(* [CTyNode] [FNode] I) ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (== (map_len $3) 0)) (tup $0 $1 $2)
+  (if (| (@spent $4) (== (map_len $3) 0)) (tup $0 $1 $2)
     (let ((nd (@fa_get $1 $2))
           (k (.0 nd))
           (ch (.3 nd))
@@ -1900,12 +1911,12 @@ fn subst_form_types([CTyNode] [FNode] I {S I} I)->(* [CTyNode] [FNode] I) ~ (if 
             (tup $0 $1 $2))))))
 
 fn debruijn_max_list([CTyNode] [I] I I I)->I ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) $3
+  (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((m1 (@debruijn_max_cty $0 (get_or $1 $2 0) $3 (- $4 1))))
       (@debruijn_max_list $0 $1 (+ $2 1) m1 (- $4 1))))
 
 fn debruijn_max_cty([CTyNode] I I I)->I ~ (if (> $3 0) $3 0):
-  (if (| (<= $3 0) (< $1 5)) $2
+  (if (| (@spent $3) (< $1 5)) $2
     (let ((nd (@cty_get $0 $1))
           (k (.0 nd)))
       (if (== k 10)
@@ -1921,16 +1932,16 @@ fn make_debruijn_names(I I [S])->[S] ~ (if (> (+ $1 1) $0) (ssub (+ $1 1) $0) 0)
     (@make_debruijn_names (+ $0 1) $1 (list_push $2 (str_concat "'" (i64_to_str $0)))))
 
 fn infer_debruijn_tparams([CTyNode] [I])->[S]:
-  (let ((mx (@debruijn_max_list $0 $1 0 -1 64)))
+  (let ((mx (@debruijn_max_list $0 $1 0 -1 10000000)))
     (if (< mx 0) (list S) (@make_debruijn_names 0 mx (list S))))
 
 fn cty_mentions_list([CTyNode] [I] I S I)->B ~ (if (> $4 0) $4 0):
-  (if (| (<= $4 0) (>= $2 (list_len $1))) false
+  (if (| (@spent $4) (>= $2 (list_len $1))) false
     (if (@cty_mentions_name $0 (get_or $1 $2 0) $3 (- $4 1)) true
       (@cty_mentions_list $0 $1 (+ $2 1) $3 (- $4 1))))
 
 fn cty_mentions_name([CTyNode] I S I)->B ~ (if (> $3 0) $3 0):
-  (if (| (<= $3 0) (< $1 5)) false
+  (if (| (@spent $3) (< $1 5)) false
     (let ((nd (@cty_get $0 $1))
           (k (.0 nd)))
       (if (== k 10) (== (.1 nd) $2)
@@ -1943,14 +1954,14 @@ fn zip_tparams_map([S] [I] I {S I})->{S I} ~ (if (> (list_len $0) $2) (ssub (lis
       (map_put $3 (get_or $0 $2 "") (get_or $1 $2 0))))
 
 fn resolve_ctype_list(TPool TEnv [I] I Span I [I] I)->(+ S (* TPool TEnv [I])) ~ (if (> $7 0) $7 0):
-  (if (| (<= $7 0) (>= $3 (list_len $2))) (ok (tup $0 $1 $6))
+  (if (| (@spent $7) (>= $3 (list_len $2))) (ok (tup $0 $1 $6))
     (let ((rr (@resolve_ctype $0 $1 (get_or $2 $3 0) $4 $5 (- $7 1))?))
       (@resolve_ctype_list (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5 (list_push $6 (.2 rr)) (- $7 1))))
 
 fn resolve_adt_variants(TPool TEnv [(* S I)] I {S I} Span I [I] I)->(+ S (* TPool TEnv [I])) ~ (if (> $8 0) $8 0):
-  (if (| (<= $8 0) (>= $3 (list_len $2))) (ok (tup $0 $1 $7))
+  (if (| (@spent $8) (>= $3 (list_len $2))) (ok (tup $0 $1 $7))
     (let ((vp (.1 (get_or $2 $3 (tup "" 0))))
-          (sc (@cty_subst (.0 $1) vp $4 64))
+          (sc (@cty_subst (.0 $1) vp $4 10000000))
           (te1 (@tenv_with_cty $1 (.0 sc)))
           (rr (@resolve_ctype $0 te1 (.1 sc) $5 (+ $6 1) (- $8 1))?))
       (@resolve_adt_variants (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5 $6 (list_push $7 (.2 rr)) (- $8 1))))
@@ -2026,7 +2037,7 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                        (if (!= (list_len (.0 al)) (list_len ch))
                          (err (@syntax_err $3 (@cat6 "type alias '" nm "' expects " (i64_to_str (list_len (.0 al))) " type arg(s), got " (i64_to_str (list_len ch)))))
                          (let ((sub (@zip_tparams_map (.0 al) ch 0 (map_new S I)))
-                               (sc (@cty_subst (.0 $1) (.1 al) sub 64))
+                               (sc (@cty_subst (.0 $1) (.1 al) sub 10000000))
                                (te1 (@tenv_with_cty $1 (.0 sc))))
                            (@resolve_ctype $0 te1 (.1 sc) $3 (+ $4 1) (- $5 1)))))))
                (_ (err (@syntax_err $3 "corrupt CType node")))))))))
@@ -2038,7 +2049,7 @@ fn resolve_adt_instance(TPool TEnv S [I] Span)->(+ S (* TPool TEnv AdtDef [I] I)
       (if (!= (list_len (.1 adt)) (list_len $3))
         (err (@syntax_err $4 (@cat6 "ADT '" $2 "' expects " (i64_to_str (list_len (.1 adt))) " type argument(s), got " (i64_to_str (list_len $3)))))
         (let ((sub (@zip_tparams_map (.1 adt) $3 0 (map_new S I)))
-              (rv (@resolve_adt_variants $0 $1 (.2 adt) 0 sub $4 0 (list I) 500)?)
+              (rv (@resolve_adt_variants $0 $1 (.2 adt) 0 sub $4 0 (list I) 10000000)?)
               (it (@tp_sum (.0 rv) (.2 rv))))
           (ok (tup (.0 it) (.1 rv) adt (.2 rv) (.1 it)))))))
 
@@ -2089,7 +2100,7 @@ fn parse_packed_field([FNode] I I)->(+ S PField):
           (ok (tup $2 w (.0 p)))))))
 
 fn is_plain_type_name(S Span)->(+ S B):
-  (let ((ra (@parse_angle_type (list CTyNode) $0 $1 16)?)
+  (let ((ra (@parse_angle_type (list CTyNode) $0 $1 10000000)?)
         (id (.1 ra)))
     (if (< id 5) (ok false)
       (ok (== (.0 (@cty_get (.0 ra) id)) 10))))
@@ -2234,7 +2245,7 @@ fn reg_adt_ctors(S [(* S I)] I Span {S B} {S (* S I)} {S B})->(+ S (* {S (* S I)
 
 fn any_variant_rec([CTyNode] [(* S I)] I S)->B ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
   (if (>= $2 (list_len $1)) false
-    (if (@cty_mentions_name $0 (.1 (get_or $1 $2 (tup "" 0))) $3 64) true
+    (if (@cty_mentions_name $0 (.1 (get_or $1 $2 (tup "" 0))) $3 10000000) true
       (@any_variant_rec $0 $1 (+ $2 1) $3)))
 
 fn rec_tuple_fields(TPool TEnv [I] I S S Span [(* B I)] [I])->(+ S (* TPool TEnv [(* B I)] [I])) ~ (if (> (list_len $2) $3) (ssub (list_len $2) $3) 0):
@@ -2245,9 +2256,9 @@ fn rec_tuple_fields(TPool TEnv [I] I S S Span [(* B I)] [I])->(+ S (* TPool TEnv
       (if is_direct_rec
         (@rec_tuple_fields $0 $1 $2 (+ $3 1) $4 $5 $6
           (list_push $7 (tup true 3)) (list_push $8 3))
-        (if (@cty_mentions_name (.0 $1) fc $4 64)
+        (if (@cty_mentions_name (.0 $1) fc $4 10000000)
           (err (@syntax_err $6 (@cat5 "nested indirect recursion inside variant '" $5 "' of '" $4 "' is unsupported")))
-          (let ((rr (@resolve_ctype $0 $1 fc $6 0 500)?))
+          (let ((rr (@resolve_ctype $0 $1 fc $6 0 10000000)?))
             (@rec_tuple_fields (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5 $6
               (list_push $7 (tup false (.2 rr))) (list_push $8 (.2 rr))))))))
 
@@ -2271,9 +2282,9 @@ fn rec_adt_variants(TPool TEnv [(* S I)] I S Span [(* S RecShape)] [I])->(+ S (*
               (@rec_adt_variants (.0 tt) (.1 rt) $2 (+ $3 1) $4 $5
                 (list_push $6 (tup vname (tup 2 false (.2 rt))))
                 (list_push $7 (.1 tt))))
-            (if (@cty_mentions_name (.0 $1) vp $4 64)
+            (if (@cty_mentions_name (.0 $1) vp $4 10000000)
               (err (@syntax_err $5 (@cat5 "nested indirect recursion inside variant '" vname "' of '" $4 "' is unsupported")))
-              (let ((rr (@resolve_ctype $0 $1 vp $5 0 500)?))
+              (let ((rr (@resolve_ctype $0 $1 vp $5 0 10000000)?))
                 (@rec_adt_variants (.0 rr) (.1 rr) $2 (+ $3 1) $4 $5
                   (list_push $6 (tup vname (tup 1 false (list (* B I)))))
                   (list_push $7 (.2 rr))))))))))
@@ -2310,20 +2321,20 @@ fn register_adt(TPool TEnv AdtDef Span)->(+ S (* TPool TEnv)):
 ; --- Generic Type Parameter Unification ---
 
 fn unify_ctype_lists(TPool TEnv [I] [I] I {S B} {S I} I)->(* TEnv {S I}) ~ (if (> $7 0) $7 0):
-  (if (| (<= $7 0) (>= $4 (list_len $2)) (>= $4 (list_len $3))) (tup $1 $6)
+  (if (| (@spent $7) (>= $4 (list_len $2)) (>= $4 (list_len $3))) (tup $1 $6)
     (let ((ru (@unify_ctype $0 $1 (get_or $2 $4 0) (get_or $3 $4 0) $5 $6 (- $7 1))))
       (@unify_ctype_lists $0 (.0 ru) $2 $3 (+ $4 1) $5 (.1 ru) (- $7 1))))
 
 fn unify_adt_vars(TPool TEnv [(* S I)] [I] I {S I} {S B} {S I} I)->(* TEnv {S I}) ~ (if (> $8 0) $8 0):
-  (if (| (<= $8 0) (>= $4 (list_len $2)) (>= $4 (list_len $3))) (tup $1 $7)
+  (if (| (@spent $8) (>= $4 (list_len $2)) (>= $4 (list_len $3))) (tup $1 $7)
     (let ((vp (.1 (get_or $2 $4 (tup "" 0))))
-          (sc (@cty_subst (.0 $1) vp $5 64))
+          (sc (@cty_subst (.0 $1) vp $5 10000000))
           (te1 (@tenv_with_cty $1 (.0 sc)))
           (ru (@unify_ctype $0 te1 (.1 sc) (get_or $3 $4 0) $6 $7 (- $8 1))))
       (@unify_adt_vars $0 (.0 ru) $2 $3 (+ $4 1) $5 $6 (.1 ru) (- $8 1))))
 
 fn unify_ctype(TPool TEnv I I {S B} {S I} I)->(* TEnv {S I}) ~ (if (> $6 0) $6 0):
-  (if (| (<= $6 0) (== $3 0) (< $2 5)) (tup $1 $5)
+  (if (| (@spent $6) (== $3 0) (< $2 5)) (tup $1 $5)
     (let ((nd (@cty_get (.0 $1) $2))
           (k (.0 nd))
           (nm (.1 nd))
@@ -2356,7 +2367,7 @@ fn unify_ctype(TPool TEnv I I {S B} {S I} I)->(* TEnv {S I}) ~ (if (> $6 0) $6 0
               ((al)
                 (if (== (list_len (.0 al)) (list_len ch))
                   (let ((sub (@zip_tparams_map (.0 al) ch 0 (map_new S I)))
-                        (sc (@cty_subst (.0 $1) (.1 al) sub 64))
+                        (sc (@cty_subst (.0 $1) (.1 al) sub 10000000))
                         (te1 (@tenv_with_cty $1 (.0 sc))))
                     (@unify_ctype $0 te1 (.1 sc) $3 $4 $5 (- $6 1)))
                   (tup $1 $5)))))
@@ -2381,17 +2392,17 @@ fn infer_generic_targs(TPool TEnv FnTmpl [I] B Span)->(+ S (* TEnv [I])):
     (if (== ok_arity false)
       (err (@syntax_err $5 (@cat6 "generic '@" fname "' expects " (i64_to_str (list_len ps)) " argument(s), got " (i64_to_str (list_len $3)))))
       (let ((tset (@mk_str_set tps 0 (map_new S B)))
-            (ru (@unify_ctype_lists $0 $1 ps $3 0 tset (map_new S I) 500))
+            (ru (@unify_ctype_lists $0 $1 ps $3 0 tset (map_new S I) 10000000))
             (inferred (@collect_inferred_tparams tps 0 (.1 ru) fname $5 (list I))?))
         (ok (tup (.0 ru) inferred)))))
 
 fn concrete_ty_to_cty_list(TPool [CTyNode] [I] I [I] I)->(* [CTyNode] [I]) ~ (if (> $5 0) $5 0):
-  (if (| (<= $5 0) (>= $3 (list_len $2))) (tup $1 $4)
+  (if (| (@spent $5) (>= $3 (list_len $2))) (tup $1 $4)
     (let ((rc (@concrete_ty_to_cty $0 $1 (get_or $2 $3 1) (- $5 1))))
       (@concrete_ty_to_cty_list $0 (.0 rc) $2 (+ $3 1) (list_push $4 (.1 rc)) (- $5 1))))
 
 fn concrete_ty_to_cty(TPool [CTyNode] I I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0):
-  (if (<= $3 0) (tup $1 0)
+  (if (@spent $3) (tup $1 0)
     (case $2
       (0 (tup $1 0)) (1 (tup $1 0)) (2 (tup $1 1)) (3 (tup $1 2)) (4 (tup $1 3)) (5 (tup $1 4))
       (_ (let ((nd (@tp_node $0 $2))
@@ -2506,31 +2517,29 @@ fn tm_trap(S)->RTerm:(tup 4 (@op_unit) (@empty_br) (@empty_br) (list BrTgt) $0)
 ; --- Monomorphization Queueing ---
 
 fn ensure_monomorphized(ModState S [I] Span I)->(+ S (* ModState S)):
-  (match (map_get (.3 $0) $1)
-    ((_) (err (@syntax_err $3 (@cat3 "unknown generic function '@" $1 "'"))))
+  (match (if (> $4 24) (none (+ U FnTmpl)) (map_get (.3 $0) $1))
+    ((_) (err (@syntax_err $3 (if (> $4 24) (@cat3 "polymorphic instantiation depth exceeded 24 on '" $1 "'") (@cat3 "unknown generic function '@" $1 "'")))))
     ((tmpl)
-      (if (> $4 16)
-        (err (@syntax_err $3 "generic monomorphization depth exceeded 16"))
         (let ((tps (.1 tmpl)))
           (if (!= (list_len tps) (list_len $2))
             (err (@syntax_err $3 (@cat6 "generic '@" $1 "' expects " (i64_to_str (list_len tps)) " type argument(s), got " (i64_to_str (list_len $2)))))
-            (let ((ms_part (@tp_mangle_list (.0 $0) $2 0 (list S) 65))
+            (let ((ms_part (@tp_mangle_list (.0 $0) $2 0 (list S) 10000000))
                   (spec (@cat3 $1 "$" (@join_strs ms_part 0 "$" ""))))
               (if (get_or (.6 $0) spec false)
                 (ok (tup $0 spec))
-                (let ((cc (@concrete_ty_to_cty_list (.0 $0) (.0 (.1 $0)) $2 0 (list I) 65))
+                (let ((cc (@concrete_ty_to_cty_list (.0 $0) (.0 (.1 $0)) $2 0 (list I) 10000000))
                       (te1 (@tenv_with_cty (.1 $0) (.0 cc)))
                       (tsub (@zip_tparams_map tps (.1 cc) 0 (map_new S I)))
-                      (sc_ps (@cty_subst_list (.0 te1) (.2 tmpl) 0 tsub (list I) 65))
-                      (sc_rt (@cty_subst (.0 sc_ps) (.3 tmpl) tsub 64))
+                      (sc_ps (@cty_subst_list (.0 te1) (.2 tmpl) 0 tsub (list I) 10000000))
+                      (sc_rt (@cty_subst (.0 sc_ps) (.3 tmpl) tsub 10000000))
                       (te2 (@tenv_with_cty te1 (.0 sc_rt)))
-                      (rp (@resolve_ctype_list (.0 $0) te2 (.1 sc_ps) 0 (.9 tmpl) 0 (list I) 500)?)
-                      (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) (.9 tmpl) 0 500)?)
+                      (rp (@resolve_ctype_list (.0 $0) te2 (.1 sc_ps) 0 (.9 tmpl) 0 (list I) 10000000)?)
+                      (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) (.9 tmpl) 0 10000000)?)
                       (sigs1 (map_put (.4 $0) spec (tup (.2 rp) (.2 rr))))
                       (inst1 (map_put (.6 $0) spec true))
                       (jobs1 (list_push (.5 $0) (tup tmpl tsub spec (+ $4 1))))
                       (ms1 (tup (.0 rr) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0))))
-                  (ok (tup ms1 spec))))))))))
+                  (ok (tup ms1 spec)))))))))
 
 ; --- DBM-Provable Saturating & Guarded Arithmetic Intrinsics (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`) ---
 
@@ -2806,9 +2815,9 @@ fn push_env_call_ops([Op] I I I)->[Op] ~ (if (> $2 $3) (ssub $2 $3) 0):
 
 fn synth_list_comb(ModState S I I S [I])->(* ModState S):
   (let ((tp0 (.0 $0))
-        (em (@tp_mangle_list tp0 $5 0 (list S) 65))
+        (em (@tp_mangle_list tp0 $5 0 (list S) 10000000))
         (nm (@cat6 "__comb." $1 "." $4 "."
-              (@cat5 (@tp_mangle tp0 $2 64) "." (@tp_mangle tp0 $3 64) "." (@join_strs em 0 "_" "")))))
+              (@cat5 (@tp_mangle tp0 $2 10000000) "." (@tp_mangle tp0 $3 10000000) "." (@join_strs em 0 "_" "")))))
     (if (match (map_get (.7 $0) nm) ((_) false) ((_) true))
       (tup $0 nm)
       (let ((r_lin (@tp_list tp0 $2))
@@ -2871,8 +2880,8 @@ fn synth_list_comb(ModState S I I S [I])->(* ModState S):
 
 fn synth_tabulate(ModState I S [I])->(* ModState S):
   (let ((tp0 (.0 $0))
-        (em (@tp_mangle_list tp0 $3 0 (list S) 65))
-        (nm (@cat6 "__comb.tabulate." $2 "." (@tp_mangle tp0 $1 64) "." (@join_strs em 0 "_" ""))))
+        (em (@tp_mangle_list tp0 $3 0 (list S) 10000000))
+        (nm (@cat6 "__comb.tabulate." $2 "." (@tp_mangle tp0 $1 10000000) "." (@join_strs em 0 "_" ""))))
     (if (match (map_get (.7 $0) nm) ((_) false) ((_) true))
       (tup $0 nm)
       (let ((ro (@tp_list tp0 $1))
@@ -2909,9 +2918,9 @@ fn synth_scan_step(ModState I I S [I])->(* ModState S I I):
         (tp1 (.0 rp))
         (out_lty (.1 ro))
         (pair_ty (.1 rp))
-        (em (@tp_mangle_list tp1 $4 0 (list S) 65))
-        (nm (@cat7 "__comb.scan_step." $3 "." (@tp_mangle tp1 $1 64) "."
-              (@tp_mangle tp1 $2 64) (str_concat "." (@join_strs em 0 "_" "")))))
+        (em (@tp_mangle_list tp1 $4 0 (list S) 10000000))
+        (nm (@cat7 "__comb.scan_step." $3 "." (@tp_mangle tp1 $1 10000000) "."
+              (@tp_mangle tp1 $2 10000000) (str_concat "." (@join_strs em 0 "_" "")))))
     (if (match (map_get (.7 $0) nm) ((_) false) ((_) true))
       (tup (@ms_with_tp $0 tp1) nm out_lty pair_ty)
       (let ((wparams (@push_env_params (list I pair_ty $1) $4 0))
@@ -2937,7 +2946,7 @@ fn synth_bfc_fn(ModState S [I] I S I)->(+ S (* ModState S)) ~ (if (> $5 0) $5 0)
       (ok (tup $0 $1))
       (let ((ms0 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0)))
             (toks (@lex_compact $4)?)
-            (pf (@parse_form_at toks 0 (.2 ms0) 5000)?)
+            (pf (@parse_form_at toks 0 (.2 ms0) 10000000)?)
             (ms1 (@ms_with_fa ms0 (.0 pf)))
             (lr (@lower_region_form ms1 true $1 $2 $3 0 false (.1 pf) (- $5 1))?)
             (nd (@make_synth_fn $1 $2 $3 (.1 lr))))
@@ -3185,9 +3194,9 @@ fn cfg_canon_op_name(S I)->S:
     (_ ""))
 
 fn resolve_form_type(ModState I)->(+ S (* ModState I)):
-  (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 64)?)
+  (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 10000000)?)
         (te1 (@tenv_with_cty (.1 $0) (.0 pc)))
-        (rr (@resolve_ctype (.0 $0) te1 (.1 pc) (@fa_span (.2 $0) $1) 0 500)?))
+        (rr (@resolve_ctype (.0 $0) te1 (.1 pc) (@fa_span (.2 $0) $1) 0 10000000)?))
     (ok (tup (@ms_with_tp_te $0 (.0 rr) (.1 rr)) (.2 rr))))
 
 fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
@@ -3629,7 +3638,7 @@ fn lower_match_arms(RegState [I] I {I (* [S] I)} {S Op} [BrTgt] [(* I Op)] I I)-
                     (if (!= (@tp_tag tp vty) 10)
                       (err (+ S (* RegState {S Op}))
                         (@syntax_err (@fa_span (.2 (.0 rs2)) bfid)
-                          (str_concat "multi-binder pattern expects Tuple payload, got " (@tp_display tp vty 64))))
+                          (str_concat "multi-binder pattern expects Tuple payload, got " (@tp_display tp vty 10000000))))
                       (let ((ftys (@tp_args tp vty)))
                         (if (!= (list_len ftys) bc)
                           (err (+ S (* RegState {S Op}))
@@ -3654,7 +3663,7 @@ fn lower_match(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0)
             (sty (@rs_op_ty rs1 scrut))
             (tp (.0 (.0 rs1))))
         (if (!= (@tp_tag tp sty) 11)
-          (err (@syntax_err $2 (str_concat "'match' scrutinee must have Sum/ADT type, got " (@tp_display tp sty 64))))
+          (err (@syntax_err $2 (str_concat "'match' scrutinee must have Sum/ADT type, got " (@tp_display tp sty 10000000))))
           (let ((vtys (@tp_args tp sty))
                 (ac (- (list_len $1) 2)))
             (if (!= ac (list_len vtys))
@@ -3750,7 +3759,7 @@ fn lower_cata_step_arms(RegState [(* S RecShape)] [I] I {I (* [S] I)} {S Op} I [
                       (ok (+ S (* RegState {S Op})) (@cata_bind_tup_fields rs2 spay binders fs 0 $6 $5)))))))
             (lr loc_r?)
             (rs3 (.0 lr))
-            (rw (@rewrite_outer_form (.2 (.0 rs3)) bfid 5000))
+            (rw (@rewrite_outer_form (.2 (.0 rs3)) bfid 10000000))
             (rs4 (@rs_with_ms rs3 (@ms_with_fa (.0 rs3) (.0 rw))))
             (rv (@lower_expr rs4 (.1 rw) (.1 lr) (- $9 1))?))
         (@lower_cata_step_arms (.0 rv) $1 $2 (+ $3 1) $4 $5 $6
@@ -3769,7 +3778,7 @@ fn lower_cata(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
             (fnd (@find_rec_adt_by_arena rcks 0 (.4 (.1 (.0 rs1))) sty)))
         (if (== (.0 fnd) false)
           (err (@syntax_err (@fa_span (.2 (.0 rs1)) (get_or $1 1 0))
-                 (str_concat "'cata' scrutinee must be a recursive ADT value, got " (@tp_display (.0 (.0 rs1)) sty 64))))
+                 (str_concat "'cata' scrutinee must be a recursive ADT value, got " (@tp_display (.0 (.0 rs1)) sty 10000000))))
           (let ((rm (.1 fnd))
                 (rdf (@lower_expr rs1 (get_or $1 2 0) $3 (- $4 1))?)
                 (rs2 (.0 rdf))
@@ -4183,7 +4192,7 @@ fn rec_ctor_tup_fields(RegState RecAdt [Op] [(* B I)] I (* B Op) [Op] [I] I)->(+
             (list_push $6 op) (list_push $7 (.1 fp)) (- $8 1))))))
 
 fn parse_ctype_fids(ModState [I] [I])->(+ S (* ModState [I])):
-  (let ((rl (@parse_ctype_list (.0 (.1 $0)) (.2 $0) $1 0 $2 64)?)
+  (let ((rl (@parse_ctype_list (.0 (.1 $0)) (.2 $0) $1 0 $2 10000000)?)
         (te1 (@tenv_with_cty (.1 $0) (.0 rl))))
     (ok (tup (@ms_with_tp_te $0 (.0 $0) te1) (.1 rl))))
 
@@ -4426,18 +4435,18 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (sty (@rs_op_ty rs1 scrut))
                 (tp (.0 (.0 rs1))))
             (if (!= (@tp_tag tp sty) 11)
-              (err (@syntax_err $3 (str_concat "'?' / 'try' expects a 2-variant Option/Result Sum, got " (@tp_display tp sty 64))))
+              (err (@syntax_err $3 (str_concat "'?' / 'try' expects a 2-variant Option/Result Sum, got " (@tp_display tp sty 10000000))))
               (let ((vtys (@tp_args tp sty)))
                 (if (!= (list_len vtys) 2)
                   (err (@syntax_err $3 (@cat3 "'?' / 'try' expects a 2-variant Option/Result Sum, got " (i64_to_str (list_len vtys)) " variants")))
                   (let ((rty (.4 rs1)))
                     (if (!= (@tp_tag tp rty) 11)
-                      (err (@syntax_err $3 (str_concat "enclosing function return type must be Option/Result Sum to use '?', got " (@tp_display tp rty 64))))
+                      (err (@syntax_err $3 (str_concat "enclosing function return type must be Option/Result Sum to use '?', got " (@tp_display tp rty 10000000))))
                       (let ((rvtys (@tp_args tp rty)))
                         (if (| (!= (list_len rvtys) 2) (!= (get_or rvtys 0 0) (get_or vtys 0 1)))
                           (err (@syntax_err $3 (@cat4 "'?' error/none variant mismatch: scrutinee has "
-                                 (@tp_display tp (get_or vtys 0 0) 64) ", enclosing return expects "
-                                 (@tp_display tp (get_or rvtys 0 0) 64))))
+                                 (@tp_display tp (get_or vtys 0 0) 10000000) ", enclosing return expects "
+                                 (@tp_display tp (get_or rvtys 0 0) 10000000))))
                           (let ((entry (.11 rs1))
                                 (be (@rs_alloc_block rs1 (list I (get_or vtys 0 1))))
                                 (bo (@rs_alloc_block (.0 be) (list I (get_or vtys 1 1))))
@@ -4461,7 +4470,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (tp (.0 (.0 rs1))))
               (if (!= (@tp_tag tp rty) 11)
                 (err (@syntax_err $3 (@cat7 "1-arg '" $1 "' requires Option/Result function return type (or pass '("
-                       $1 " SumTy val)'), got " (@tp_display tp rty 64) "")))
+                       $1 " SumTy val)'), got " (@tp_display tp rty 10000000) "")))
                 (if (!= (list_len (@tp_args tp rty)) 2)
                   (err (@syntax_err $3 (@cat3 "'" $1 "' expects 2-variant Sum return type")))
                   (ok (@rs_emit_full rs1 "inj" 1 rty 0 "" b"" (list Op (.1 rv)) rty)))))
@@ -4477,7 +4486,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (rty (.4 rs1))
                   (tp (.0 (.0 rs1))))
               (if (!= (@tp_tag tp rty) 11)
-                (err (@syntax_err $3 (str_concat "1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got " (@tp_display tp rty 64))))
+                (err (@syntax_err $3 (str_concat "1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got " (@tp_display tp rty 10000000))))
                 (if (!= (list_len (@tp_args tp rty)) 2)
                   (err (@syntax_err $3 "'err' expects 2-variant Sum return type"))
                   (ok (@rs_emit_full rs1 "inj" 0 rty 0 "" b"" (list Op (.1 rv)) rty)))))
@@ -5169,7 +5178,7 @@ fn lower_expr(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
                                                          (vtys (.3 ra))
                                                          (sty (.4 ra)))
                                                      (if (!= (get_or vtys vidx 0) 1)
-                                                       (err (@syntax_err sp (@cat4 "variant '" s "' requires payload of type " (@tp_display (.0 ra) (get_or vtys vidx 0) 64))))
+                                                       (err (@syntax_err sp (@cat4 "variant '" s "' requires payload of type " (@tp_display (.0 ra) (get_or vtys vidx 0) 10000000))))
                                                        (let ((rs1 (@rs_with_ms $0 (@ms_with_tp_te (.0 $0) (.0 ra) (.1 ra)))))
                                                          (ok (@rs_emit_full rs1 "inj" vidx sty 0 "" b"" (list Op (@op_unit)) sty))))))))
                                              ((rm)
@@ -5208,7 +5217,7 @@ fn parse_tparam_syms([FNode] [I] I [S])->(+ S [S]) ~ (if (> (list_len $1) $2) (s
 
 fn parse_opt_tparams([Tok] I [FNode])->(+ S (* [FNode] [S] I)):
   (if (& (< $1 (list_len $0)) (== (.0 (@tok_get $0 $1)) 2))
-    (let ((rf (@parse_form_at $0 $1 $2 5000)?)
+    (let ((rf (@parse_form_at $0 $1 $2 10000000)?)
           (bnd (@fa_get (.0 rf) (.1 rf)))
           (syms (@parse_tparam_syms (.0 rf) (.3 bnd) 0 (list S))?))
       (ok (tup (.0 rf) syms (.2 rf))))
@@ -5234,7 +5243,7 @@ fn parse_eff_items([FNode] [I] I I)->(+ S I) ~ (if (> (list_len $1) $2) (ssub (l
 fn parse_opt_effects([Tok] I [FNode])->(+ S (* [FNode] I I)):
   (let ((tk (@tok_get $0 $1)))
     (if (& (< $1 (list_len $0)) (== (.0 tk) 6) (== (.1 tk) "eff"))
-      (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?)
+      (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?)
             (nd (@fa_get (.0 rf) (.1 rf))))
         (if (& (!= (.0 nd) 3) (!= (.0 nd) 4))
           (err (@syntax_err (.4 nd) "'eff' expects '(e1 e2 ...)'"))
@@ -5300,7 +5309,7 @@ fn parse_mock_entries([FNode] [I] I Span Mocks)->(+ S Mocks) ~ (if (> (list_len 
 fn parse_opt_mocks([Tok] I [FNode])->(+ S (* [FNode] Mocks I)):
   (let ((tk (@tok_get $0 $1)))
     (if (& (< $1 (list_len $0)) (== (.0 tk) 6) (== (.1 tk) "mocks"))
-      (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?)
+      (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?)
             (nd (@fa_get (.0 rf) (.1 rf))))
         (if (!= (.0 nd) 3)
           (err (@syntax_err (.4 nd) "'mocks' expects '((clock ...) (rand ...) ...)'"))
@@ -5328,7 +5337,7 @@ fn parse_adt_variants_loop([Tok] I [FNode] [CTyNode] [(* S I)])->(+ S (* [FNode]
         (p1 (.2 rv))
         (pay_r
           (if (& (< p1 (list_len $0)) (== (.0 (@tok_get $0 p1)) 0))
-            (let ((rf (@parse_form_at $0 p1 $2 5000)?)
+            (let ((rf (@parse_form_at $0 p1 $2 10000000)?)
                   (fa1 (.0 rf))
                   (pnd (@fa_get fa1 (.1 rf)))
                   (pits (.3 pnd))
@@ -5336,9 +5345,9 @@ fn parse_adt_variants_loop([Tok] I [FNode] [CTyNode] [(* S I)])->(+ S (* [FNode]
               (if (== np 0)
                 (ok (+ S (* [FNode] [CTyNode] I I)) (tup fa1 $3 0 (.2 rf)))
                 (if (== np 1)
-                  (let ((pc (@parse_ctype $3 fa1 (get_or pits 0 0) 64)?))
+                  (let ((pc (@parse_ctype $3 fa1 (get_or pits 0 0) 10000000)?))
                     (ok (+ S (* [FNode] [CTyNode] I I)) (tup fa1 (.0 pc) (.1 pc) (.2 rf))))
-                  (let ((pl (@parse_ctype_list $3 fa1 pits 0 (list I) 64)?)
+                  (let ((pl (@parse_ctype_list $3 fa1 pits 0 (list I) 10000000)?)
                         (pt (@cty_push (.0 pl) (tup 14 "" (.1 pl)))))
                     (ok (+ S (* [FNode] [CTyNode] I I)) (tup fa1 (.0 pt) (.1 pt) (.2 rf)))))))
             (ok (+ S (* [FNode] [CTyNode] I I)) (tup $2 $3 0 p1))))
@@ -5358,16 +5367,16 @@ fn parse_fn_clauses([Tok] I [FNode] (* B I) (* B I) (* B I) (* B I))->(+ S (* [F
       (if (!= (.0 tk) 6) (ok (tup $2 $3 $4 $5 $6 $1))
         (let ((s (.1 tk)))
           (if (| (== s "~") (== s "dec"))
-            (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?))
+            (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
               (@parse_fn_clauses $0 (.2 rf) (.0 rf) (tup true (.1 rf)) $4 $5 $6))
             (if (| (== s "?") (== s "pre"))
-              (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?))
+              (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
                 (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 (tup true (.1 rf)) $5 $6))
               (if (| (== s "!") (== s "post"))
-                (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?))
+                (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
                   (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 $4 (tup true (.1 rf)) $6))
                 (if (| (== s "=") (== s ":") (== s "body"))
-                  (let ((rf (@parse_form_at $0 (+ $1 1) $2 5000)?))
+                  (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
                     (ok (tup (.0 rf) $3 $4 $5 (tup true (.1 rf)) (.2 rf))))
                   (ok (tup $2 $3 $4 $5 $6 $1))))))))))
 
@@ -5438,14 +5447,14 @@ fn parse_top_use([Tok] I Span [FNode] TPool {S Bytes} {S RNode} {S S})->(+ S (* 
                           (if (@is_tok_sym $0 p2 "*")
                             (ok (+ S (* [FNode] [S] I)) (tup $3 (@filter_bf_fn_aliases (map_keys amap) 0 amap nmap (list S)) (+ p2 1)))
                             (if (& (< p2 (list_len $0)) (== (.0 (@tok_get $0 p2)) 0))
-                              (let ((rf (@parse_form_at $0 p2 $3 5000)?)
+                              (let ((rf (@parse_form_at $0 p2 $3 10000000)?)
                                     (pnd (@fa_get (.0 rf) (.1 rf)))
                                     (ss (@parse_use_sym_forms (.0 rf) (.3 pnd) 0 (list S))?))
                                 (ok (+ S (* [FNode] [S] I)) (tup (.0 rf) ss (.2 rf))))
                               (err (+ S (* [FNode] [S] I)) (@syntax_err $2 "expected '(@fn ...)' or '*' in '!use'")))))
                         (sr syms_r?)
                         (cr (@collect_use_roots (.1 sr) 0 path $2 amap nmap $7 (list S))?)
-                        (cone (match (@extract_bf_cone (.1 cr) 0 nmap (map_new S RNode) 5000)
+                        (cone (match (@extract_bf_cone (.1 cr) 0 nmap (map_new S RNode) 10000000)
                                 ((e) (err (+ S {S RNode}) (@syntax_err $2 e)))
                                 ((c) (ok (+ S {S RNode}) c)))?)
                         (pnodes1 (@merge_node_maps (map_keys cone) 0 cone $6)))
@@ -5462,7 +5471,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
     (ok (tup $2 $4 $5 $6 $7 $8 $9 $10 $12 $13 (tup false (tup "" (tup 1 1 0) (tup 1 1 0)))))
     (let ((tk0 (@tok_get $0 $1)))
       (if (== (.0 tk0) 0)
-        (let ((rf (@parse_form_at $0 $1 $6 5000)?)
+        (let ((rf (@parse_form_at $0 $1 $6 10000000)?)
               (fa1 (.0 rf))
               (pnd (@fa_get fa1 (.1 rf)))
               (psp (.4 pnd))
@@ -5485,12 +5494,12 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                 (@parse_top_loop $0 (.4 ru) $2 $3 (.1 ru) $5 (.0 ru) $7 $8 $9 $10 $11 (.2 ru) (.3 ru))))
             ("packed"
               (let ((rn (@expect_tok_sym $0 p1 "packed record name")?)
-                    (rf (@parse_form_at $0 (.2 rn) $6 5000)?)
+                    (rf (@parse_form_at $0 (.2 rn) $6 10000000)?)
                     (te1 (@register_packed $5 (.0 rf) (.0 rn) (.1 rf) sp)?))
                 (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13)))
             ("bitstruct"
               (let ((rn (@expect_tok_sym $0 p1 "bitstruct name")?)
-                    (rf (@parse_form_at $0 (.2 rn) $6 5000)?)
+                    (rf (@parse_form_at $0 (.2 rn) $6 10000000)?)
                     (fnd (@fa_get (.0 rf) (.1 rf))))
                 (if (!= (.0 fnd) 3)
                   (err (@syntax_err sp "expected 'bitstruct Name((field lo width) ...)'"))
@@ -5505,8 +5514,8 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                         (p2 (.2 rtp)))
                     (if (== (@is_tok_sym $0 p2 "=") false)
                       (err (@syntax_err sp "expected '=' in 'type Name = ...'"))
-                      (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 5000)?)
-                            (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 64)?)
+                      (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
+                            (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
                             (tps (if (== (list_len (.1 rtp)) 0)
                                    (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                    (.1 rtp)))
@@ -5529,17 +5538,17 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
               (let ((rn (@expect_tok_sym $0 p1 "function name")?)
                     (fname (.0 rn))
                     (rtp (@parse_opt_tparams $0 (.2 rn) $6)?)
-                    (rp (@parse_form_at $0 (.2 rtp) (.0 rtp) 5000)?)
+                    (rp (@parse_form_at $0 (.2 rtp) (.0 rtp) 10000000)?)
                     (fa1 (.0 rp))
                     (pfid (.1 rp))
                     (pnd (@fa_get fa1 pfid))
                     (p2 (.2 rp))
                     (sig_r
                       (if (== (.0 pnd) 3)
-                        (let ((pl (@parse_ctype_list (.0 $5) fa1 (.3 pnd) 0 (list I) 64)?))
+                        (let ((pl (@parse_ctype_list (.0 $5) fa1 (.3 pnd) 0 (list I) 10000000)?))
                           (if (@is_tok_sym $0 p2 "->")
-                            (let ((rrf (@parse_form_at $0 (+ p2 1) fa1 5000)?)
-                                  (rc (@parse_ctype (.0 pl) (.0 rrf) (.1 rrf) 64)?))
+                            (let ((rrf (@parse_form_at $0 (+ p2 1) fa1 10000000)?)
+                                  (rc (@parse_ctype (.0 pl) (.0 rrf) (.1 rrf) 10000000)?))
                               (ok (+ S (* [FNode] [CTyNode] [I] I I)) (tup (.0 rrf) (.0 rc) (.1 pl) (.1 rc) (.2 rrf))))
                             (ok (+ S (* [FNode] [CTyNode] [I] I I)) (tup fa1 (.0 pl) (.1 pl) 0 p2))))
                         (let ((sy (@fa_sym fa1 pfid))
@@ -5586,7 +5595,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                     (p2 (.2 rmk)))
                 (if (== (| (@is_tok_sym $0 p2 "=") (@is_tok_sym $0 p2 ":") (@is_tok_sym $0 p2 "body")) false)
                   (err (@syntax_err sp (@cat3 "test '" tname "' expected '= <body_expr>'")))
-                  (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rmk) 5000)?)
+                  (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rmk) 10000000)?)
                         (td (tup tname (.1 ref) (.1 rmk) (.1 rf) sp)))
                     (@parse_top_loop $0 (.2 rf) $2 $3 $4 $5 (.0 rf) $7 $8 (list_push $9 td) $10 $11 $12 $13)))))
             ("alias"
@@ -5607,8 +5616,8 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                          (p2 (.2 rtp)))
                      (if (== (@is_tok_sym $0 p2 "=") false)
                        (err (@syntax_err sp (@cat3 "expected '=' after interned type header '" kw "'")))
-                       (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 5000)?)
-                             (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 64)?)
+                       (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
+                             (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
                              (tps (if (== (list_len (.1 rtp)) 0)
                                     (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
                                     (.1 rtp)))
@@ -5628,18 +5637,18 @@ fn seed_imported_sigs([S] I {S S} {S RNode} {S (* [I] I)})->{S (* [I] I)} ~ (if 
 fn seed_concrete_sigs([FnTmpl] I TPool TEnv {S (* [I] I)})->(+ S (* TPool TEnv {S (* [I] I)})) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (ok (tup $2 $3 $4))
     (let ((f (get_or $0 $1 (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0))))
-          (rp (@resolve_ctype_list $2 $3 (.2 f) 0 (.9 f) 0 (list I) 500)?)
-          (rr (@resolve_ctype (.0 rp) (.1 rp) (.3 f) (.9 f) 0 500)?))
+          (rp (@resolve_ctype_list $2 $3 (.2 f) 0 (.9 f) 0 (list I) 10000000)?)
+          (rr (@resolve_ctype (.0 rp) (.1 rp) (.3 f) (.9 f) 0 10000000)?))
       (@seed_concrete_sigs $0 (+ $1 1) (.0 rr) (.1 rr)
         (map_put $4 (.0 f) (tup (.2 rp) (.2 rr))))))
 
 fn lower_fn_template(ModState FnTmpl {S I} S I)->(+ S (* ModState RNode)):
   (let ((sp (.9 $1))
-        (sc_ps (@cty_subst_list (.0 (.1 $0)) (.2 $1) 0 $2 (list I) 65))
-        (sc_rt (@cty_subst (.0 sc_ps) (.3 $1) $2 64))
+        (sc_ps (@cty_subst_list (.0 (.1 $0)) (.2 $1) 0 $2 (list I) 10000000))
+        (sc_rt (@cty_subst (.0 sc_ps) (.3 $1) $2 10000000))
         (te1 (@tenv_with_cty (.1 $0) (.0 sc_rt)))
-        (rp (@resolve_ctype_list (.0 $0) te1 (.1 sc_ps) 0 sp 0 (list I) 500)?)
-        (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) sp 0 500)?)
+        (rp (@resolve_ctype_list (.0 $0) te1 (.1 sc_ps) 0 sp 0 (list I) 10000000)?)
+        (rr (@resolve_ctype (.0 rp) (.1 rp) (.1 sc_rt) sp 0 10000000)?)
         (params (.2 rp))
         (ret_ty (.2 rr))
         (ms1 (@ms_with_tp_te $0 (.0 rr) (.1 rr)))
@@ -6012,12 +6021,12 @@ fn assign_pool_slots(TPool [I] I {I I} {I I} [S])->(* {I I} [S]) ~ (if (> (list_
       (if (<= (get_or $3 ty 0) 1)
         (@assign_pool_slots $0 $1 (+ $2 1) $3 $4 $5)
         (let ((slot (list_len $5))
-              (tj (@tp_to_json $0 ty 64)))
+              (tj (@tp_to_json $0 ty 10000000)))
           (@assign_pool_slots $0 $1 (+ $2 1) $3 (map_put $4 ty slot) (list_push $5 tj))))))
 
 fn emit_ty_ref(TPool I {I I})->S:
   (match (map_get $2 $1)
-    ((_) (@tp_to_json $0 $1 64))
+    ((_) (@tp_to_json $0 $1 10000000))
     ((slot) (i64_to_str slot)))
 
 fn emit_ty_refs(TPool [I] I {I I} [S])->[S] ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
@@ -6279,13 +6288,13 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp))
               (lc (@lower_concrete_fns (.4 pt) 0 ms0 (list RNode))?)
               (lt (@lower_test_decls (.6 pt) 0 (.0 lc) (.1 lc))?)
-              (lm (@drain_mono_jobs (.0 lt) (.1 lt) 10000)?)
+              (lm (@drain_mono_jobs (.0 lt) (.1 lt) 10000000)?)
               (ms_fin (.0 lm))
               (unodes0 (@append_comb_nodes (map_keys (.7 ms_fin)) 0 (.7 ms_fin) (.1 lm)))
               (rw_pre (@rewrite_nodes_calls unodes0 0 unsh_pre (list RNode) (list S)))
               (unodes1 (.0 rw_pre))
               (pre_roots (@filter_known_nids (.1 rw_pre) 0 p_nodes (list S)))
-              (pre_cone (match (@extract_bf_cone pre_roots 0 p_nodes (map_new S RNode) 5000)
+              (pre_cone (match (@extract_bf_cone pre_roots 0 p_nodes (map_new S RNode) 10000000)
                           ((e) (err (+ S {S RNode}) (@diag_raw "E_GENE_IO" e)))
                           ((c) (ok (+ S {S RNode}) c)))?)
               (bset (@collect_bound_names unodes1 0 (map_new S B)))
@@ -6889,7 +6898,7 @@ fn lower_wire_json_with_genes(S [(* S Bytes)])->(+ S S):
                       (rw (@j_rewrite_prelude_calls (.0 pr0) (.1 pr0) unsh (list S) 10000000)))
                   (if (== (list_len (.2 rw)) 0)
                     (ok (+ S (* [JNode] I)) (tup (.0 rw) (.1 rw)))
-                    (let ((cone (match (@extract_bf_cone (.2 rw) 0 p_nodes (map_new S RNode) 5000)
+                    (let ((cone (match (@extract_bf_cone (.2 rw) 0 p_nodes (map_new S RNode) 10000000)
                                   ((e) (err (+ S {S RNode}) (@diag_raw "E_GENE_IO" e)))
                                   ((c) (ok (+ S {S RNode}) c)))?)
                           (rn4 (@j_get (.0 rw) (.1 rw)))

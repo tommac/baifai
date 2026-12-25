@@ -1,18 +1,55 @@
 # BAIFAI charter
 
-BAIFAI is a language for handing work to an AI agent without having to trust it. The agent writes the program. A checker shows what the program can't do before it runs. A person decides what it may do.
+**By AI, for AI.** BAIFAI is the language an AI agent would make for itself. It has one aim: to be the best language there is for AI agents to code with, above all on the hardest work. It should feel like a natural extension of the agent.
 
-Models already write ordinary languages well. In two held-out trials with 20 tasks, BAIFAI didn't reduce the tokens needed to write a new program ([results](../evolution/ITERATIONS.md)). So writing code cheaply isn't the reason for a separate language. The reason is that its claims can be checked by someone who hasn't read the code.
+**Nobody has to be able to read it.** Whether a person can follow the code, the logic or the inner workings has no weight in any decision. That holds for the language and for everything made with it: compiler, operating system, database, web server and tools.
 
-## What comes first
+This is the direction Tom Maciejewski set on 24 December 2026. It applies to every agent that works on BAIFAI, with BAIFAI or in BAIFAI.
 
-When two goals conflict, the earlier one wins.
+## How to decide
+
+Ask what an agent needs to get the work done, and build that.
+
+- **Human solutions are evidence, not templates.** SQL, files and folders, shells, classes, package managers, text logs and Rust's syntax answer human limits. Before you build something that has a human counterpart, write down what the agent needs from it and design from that. Copying the counterpart needs a measured reason.
+- **Say what, not how.** A program states a value, a relationship, a limit or an effect once. The machine finds the order, the storage and the reuse. Loops, indexes and state passed along by hand are work the language should take over.
+- **One way of working everywhere.** The same statements should reach memory, disk, network and machine. A second language for data, builds, configuration or proofs is a defect.
+- **Full control when the agent wants it.** Anything an agent can state and the checker accepts is allowed, down to the single instruction. An agent that has to work around the language has found a defect in the language. Record it.
+- **Design for the strongest models and the hardest tasks.** Never simplify a form for weaker models or for people. As models improve, take away what holds them back.
+- **Natural means measured.** Readable isn't better, and unreadable isn't better either. What counts is whether agents finish more with less. A familiar word stays if agents do better with it and goes if they don't.
+- **Evolve from use.** Every task shows where the language cost too much. Turn that into a proposal with a test, keep what wins and retire what loses. No form is safe because it is old.
+
+## What is never traded
+
+Since nobody reads the code, the checker is its only reader. These three hold whatever the gain, and the earlier one wins.
 
 1. **A claim must hold.** "Proven" covers every input that the stated precondition allows. One false proof is a release blocker. Fix it before any new feature and keep the program that showed it.
 2. **Authority comes from outside the program.** An agent can't grant itself a permission. The operator names the function that decides, and an action without that decision doesn't build.
 3. **Limits hold over time.** A budget, quota or rate must hold for a sequence of any length, not only for one step.
-4. **Cost per finished task.** Count every token, including failed attempts and reading. The [plan](../PLAN.md) sets the targets.
-5. **Speed and size**, once the first four hold.
+
+People say what the work is for, what it may do and what it may cost. They never have to approve code by reading it.
+
+## What everything else is judged by
+
+1. **Cost per finished task, on hard tasks.** Count every token: learning, reading, failed attempts and repairs. The [plan](../PLAN.md) sets the targets.
+2. **Speed and size.**
+
+## How BAIFAI differs from Rattle
+
+[Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56) is Anthropic's verified language. It is described as "Rust-like", and one of its open questions is how to make contracts legible to people. BAIFAI goes the other way.
+
+| | Rattle | BAIFAI | Where BAIFAI stands |
+|---|---|---|---|
+| Made for | Programmers who know Rust, and AI models | AI agents only | The source still follows human habits: functions, folds and state passed along |
+| A program is | Files in a crate, with folders for specifications and proofs | A graph of definitions addressed by content. An agent asks for one and changes one | Works: `query`, `holes`, `patch`, `eval_candidates` |
+| Work is described by | Statements, ownership and borrowing | What a value is and what it comes from | Only in Dripstone. [Three programs](../bench/complex/RESULTS-derived.md) take 64% to 74% less text than in Python |
+| Proofs | A second language, AnTT, for what its tactics can't prove | No proof text. The gate finds the proof or says unproven | Works, but proves far less than Rattle can |
+| Time and permission | Makes no claims about running time, memory use or side channels. Effects have separate mechanisms | Budgets over any sequence, and permission before an action, checked by the gate | Works for folds and recursion. Memory and running time aren't covered |
+| Data and machine | A process on x86-64 Linux | Its own database, web server and operating system, reached by agents directly | Working, experimental, and not yet one language |
+| Change | A research preview that isn't maintained | Evolves from measured use | The [protocol](EVOLUTION.md) runs. Most proposals are still open |
+
+- **Don't race Rattle where it is strong.** It proves programs down to machine code, has a verified optimizing compiler and most of Mathlib. BAIFAI has to win on the cost of finished work, control over what agents may do, and how fast the language improves.
+- **Don't borrow its shape.** No ownership syntax, crates or proof language. Its facts and techniques are free to learn from, if they win a measurement.
+- **The advantage isn't proven yet.** In a [pilot with two tasks](../bench/verified/README.md) Rattle's source needed fewer tokens per verified task (387.5 against 671), BAIFAI's own source takes [117% more than Python](../bench/complex/RESULTS-own-language.md), and two held-out trials with 20 tasks didn't make new programs cheaper to write ([ledger](../evolution/ITERATIONS.md)). Claim an advantage only for what has been measured on tasks held back from the author, with learning and failures counted.
 
 ## Rules
 
@@ -29,8 +66,9 @@ The [signed population rules](EVOLUTION.md) stay as they are. This charter ranks
 
 | Promise | Shown | Missing |
 |---|---|---|
+| Best for agents | Statements that say what a value is take 64% to 74% less text than Python for 18 functions about related data, with the same answers. They run in Dripstone. | The same in BAIFAI's own source, which takes more than Python today, and a trial with fresh agents. |
 | Limits over time | A spending cap over any list of payments is proven for a fold, a recursion over the list and a counted recursion. | Mutual recursion, conditions on every element of a list, and loops written as blocks. |
-| Permission before action | With `--guard net=@may_send`, a program builds only if each function that performs the effect requires that decision about its own arguments. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. The guard function itself still needs a human review. |
+| Permission before action | With `--guard net=@may_send`, a program builds only if each function that performs the effect requires that decision about its own arguments. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. The guard function itself still has to be read by someone. The permission should be stated as data that the gate can check. |
 | Effects under proof | Functions that read files, use the clock or send data can pass the strict gate for any answer from outside. | Whether the outside system did what it reported. |
 | A checker that holds | A fault that let the Rust verifier prove a false postcondition was found by two separate checks and is fixed. The BAIFAI verifier never had it. | The gate still accepts a test that ignores the result of a comparison, and some misplaced source text without a word ([ledger](../evolution/ITERATIONS.md), Review 2026-12-23 P0). The BAIFAI verifier lacks the new induction, so those proofs have no second opinion yet. |
 | Tests that notice faults | `baifai faults` plants operator, constant and branch faults. | Faults that need two changes at once, or a missing requirement. |

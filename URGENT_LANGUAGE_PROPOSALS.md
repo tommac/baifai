@@ -96,7 +96,7 @@ However, pushing BAIFAI into **PlayStation 5 commercial-grade, real-time 3D open
 
 ## Reproducing the Official BAIFAI Evolution Receipt & Backlog Cluster
 
-Run from `/Users/tommaciejewski/code/baifai`:
+Run from the repository root:
 
 ```bash
 # 1. Verify constitutional quarantine & signed population ledger remain intact

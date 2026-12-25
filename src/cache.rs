@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Raise this whenever the checker or the prover starts refusing modules it used to accept.
-const CACHE_SCHEMA: u32 = 3;
+const CACHE_SCHEMA: u32 = 5;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CacheEntry {

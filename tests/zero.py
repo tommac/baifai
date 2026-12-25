@@ -6,9 +6,9 @@
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, and modules with blocks in another order. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, and sources with wide and deep types. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
-import argparse, base64, collections, concurrent.futures, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile
+import argparse, base64, collections, concurrent.futures, ctypes, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
 import zero_cases
 
@@ -115,20 +115,49 @@ def styled(argv):
     return [y for x in argv for y in (style if x == "--json" else [x])]
 
 
-def run(argv, limit, cwd=ROOT):
-    """exit code, output, errors and processor seconds; other work on the machine changes the wall clock, so the limit is in processor time too"""
+MEMORY = 3 << 30  # bytes for one program; a program without this limit took more than the machine had and crashed it
+
+
+def footprint(pid):
+    """bytes of memory a process holds, compressed ones too; macOS does not enforce a limit that the process is given"""
+    if sys.platform != "darwin":
+        return int(pathlib.Path(f"/proc/{pid}/statm").read_text().split()[1]) * resource.getpagesize()
+    usage = (ctypes.c_uint64 * 64)()  # struct rusage_info_v0: a uuid of 16 bytes, then numbers, of which the eighth is ri_phys_footprint
+    if ctypes.CDLL(None).proc_pid_rusage(pid, 0, ctypes.byref(usage)):
+        raise ProcessLookupError(pid)
+    return usage[2 + 7]
+
+
+def run(argv, limit, cwd=ROOT, stdin=subprocess.DEVNULL, env=None):
+    """exit code, output, errors and processor seconds; other work on the machine changes the wall clock, so the limit is in processor time too.
+    A program that holds more than MEMORY bytes is stopped, which counts as `memory`"""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         cap = lambda: resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(limit), math.ceil(limit) + 1))
-        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, preexec_fn=cap)
-        _, status, used = os.wait4(child.pid, 0)
+        child = subprocess.Popen(argv, cwd=cwd, stdin=stdin, stdout=out, stderr=err, preexec_fn=cap, env=env)
+        full, wait = False, 0.001
+        try:
+            while not (found := os.wait4(child.pid, os.WNOHANG))[0]:
+                try:
+                    if footprint(child.pid) > MEMORY:
+                        full = True
+                        child.kill()
+                except (ProcessLookupError, FileNotFoundError):
+                    pass
+                time.sleep(wait)
+                wait = min(wait * 1.5, 0.05)
+        except BaseException:
+            child.kill()
+            raise
+        _, status, used = found
         child.returncode = code = os.waitstatus_to_exitcode(status)
         out.seek(0), err.seek(0)
-        return "timeout" if code in (-signal.SIGXCPU, -signal.SIGKILL) else code, out.read(), err.read(), used.ru_utime + used.ru_stime
+        return "memory" if full else "timeout" if code in (-signal.SIGXCPU, -signal.SIGKILL) else code, out.read(), err.read(), used.ru_utime + used.ru_stime
 
 
 def verdict(rust, free):
-    if rust[0] == "timeout" or free[0] == "timeout":
-        return "both slow" if rust[0] == free[0] else "RUST SLOW" if rust[0] == "timeout" else "SLOW"
+    stopped = [r[0] in ("timeout", "memory") for r in (rust, free)]
+    if any(stopped):
+        return "both slow" if all(stopped) else "RUST SLOW" if stopped[0] else "SLOW"
     if rust[0] != free[0]:
         return "EXIT %s/%s" % (rust[0], free[0])
     if rust[1:3] == free[1:3]:
@@ -181,8 +210,10 @@ def daemon(rust, free, limit):
         got = []
         for program in (rust, free):
             with tempfile.TemporaryDirectory(prefix="zero-") as o:
-                r = subprocess.run([program, "serve"], cwd=ROOT, input=lines.replace("{o}", o).encode(), capture_output=True, timeout=limit)
-                got.append((r.returncode, [STEPS.sub(b"", x.replace(o.encode(), b"{o}")) for x in r.stdout.splitlines()], r.stderr, {p.name: p.read_bytes() for p in pathlib.Path(o).iterdir()}))
+                with tempfile.TemporaryFile() as asked:
+                    asked.write(lines.replace("{o}", o).encode()), asked.seek(0)
+                    r = run([program, "serve"], limit, stdin=asked)
+                got.append((r[0], [STEPS.sub(b"", x.replace(o.encode(), b"{o}")) for x in r[1].splitlines()], r[2], {p.name: p.read_bytes() for p in pathlib.Path(o).iterdir()}))
         r, f = got
         same_ends = (r[0], r[2], r[3], len(r[1])) == (f[0], f[2], f[3], len(f[1]))
         print(f"{'same' if same_ends else 'DIFFERENT':10} serve {name}: {len(r[1])} answers, exit codes, files", flush=True)
@@ -252,6 +283,66 @@ def reordered(rust, free, limit):
     return bad, total
 
 
+FORGED = """check {m} --json --no-cache
+check {m} --strict-total --json --no-cache
+verify {m} --json --no-cache
+run {m} --json --no-cache
+inspect {m} --json
+graph {m} --json
+patch {m} none.json o.bf --json
+commit {m} none.json o.bf --verify --json
+assemble uses.bfc o.bf --json
+build-total uses.bfc o.bf --json --no-cache
+assemble names.bfc o.bf --link {m} --json"""
+
+
+def forged(rust, free, limit):
+    """a module whose ids, register numbers or groups are not its own is refused with the same code, wherever a command takes one"""
+    bad = total = 0
+    codes = lambda r: (r[0], sorted(set(re.findall(rb'"code": ?"([^"]*)"', r[1] + r[2]))))
+    for name, (text, function) in zero_cases.FORGED.items():
+        for line in FORGED.splitlines():
+            got = []
+            for program in (rust, free):
+                with tempfile.TemporaryDirectory(prefix="zero-") as t:
+                    d = pathlib.Path(t)
+                    (d / "m.bf").write_bytes(base64.b85decode(text)), (d / "none.json").write_text('{"operations":[]}')
+                    body = f"fn h({'I' if function == 'f' else 'B'})->I:(@{function} $0)\n"
+                    (d / "uses.bfc").write_text(body + '!use "m.bf" *\n'), (d / "names.bfc").write_text("!bf2 m\n" + body)
+                    got.append(codes(run([program, *(x.replace("{m}", "m.bf") for x in line.split())], limit, d)))
+            right = (got[0][0] == 0) == (name == "good" and "--link" not in line)
+            why = "same" if got[0] == got[1] and right else "DIFFERENT"
+            total, bad = total + 1, bad + (why != "same")
+            print(f"{why:10} exit {got[0][0]}/{got[1][0]}  {line}, module with {name}" + ("" if right else "  Rust WRONG"), flush=True)
+    return bad, total
+
+
+def wide(rust, free, guest, limit):
+    """both programs build the same module, or refuse, and give the same verdicts on it. Lists or maps nested 24 deep are only built: the proof
+    of both tries values with more than one element at each level, takes twice the memory for each and needs more than a machine has"""
+    def one(case):
+        name, text = case
+        with tempfile.TemporaryDirectory(prefix="zero-") as t:
+            d, got = pathlib.Path(t), []
+            (d / "m.bfc").write_text("!bf2 m\n" + text + "\n")
+            for i, program in enumerate((rust, free)):
+                r = run([program, "self-build", "m.bfc", f"{i}.bf", "--compiler", guest, "--json"], limit, d)
+                got.append((r[0], (d / f"{i}.bf").read_bytes() if (d / f"{i}.bf").exists() else b""))
+            bad = ["self-build"] if got[0] != got[1] else []
+            for argv in ("verify --no-cache", "check --strict-total --no-cache", "inspect", "inspect --source", "compact", "run --no-cache", "graph") if got[0][1] else ():
+                if name.startswith(("list in list", "map in map")) and argv.startswith(("verify", "check")):
+                    continue
+                command, *flags = argv.split()
+                r, f = (run([program, command, "0.bf", *flags, *([] if "--source" in flags else ["--json"])], limit, d) for program in (rust, free))
+                bad += [] if verdict(r, f) in ("same", "steps", "decimals") else [argv]
+            return bad, name, got[0][0]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        found = list(pool.map(one, zero_cases.wide().items()))
+    for bad, name, code in found:
+        print(f"{'DIFFERENT' if bad else 'same':10} exit {code}  source with {name}  {', '.join(bad)}", flush=True)
+    return sum(bool(x[0]) for x in found), len(found)
+
+
 def policy():
     """the program carries a copy of the text of evolution/model_scope.bfc, because BAIFAI cannot take a constant from a file"""
     line = next(x for x in (ROOT / "toolchain/driver.bfc").read_text().splitlines() if x.startswith("fn SCOPE_POLICY()->S:"))
@@ -297,7 +388,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), wide(rust, free, guest, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0

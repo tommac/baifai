@@ -1,6 +1,6 @@
 # BAIFAI development plan
 
-The [charter](docs/CHARTER.md) ranks the goals. A sound claim and outside authority come before cost.
+The [charter](docs/CHARTER.md) ranks the goals. A sound claim, outside authority and limits over time are never traded. Everything else is judged by what a finished task costs an agent.
 
 ## Primary objective
 
@@ -30,6 +30,15 @@ The [machine-readable budgets](evolution/targets.json) and [dated reports](https
 - [ ] Beat 500 OS tokens in a fresh controlled trial including prompts, failures and repairs. Keep each earlier protocol visible.
 - [ ] Reduce the complete reference below 500 tokens without losing information. Test reconstruction against the full schema.
 - [ ] Require the cost of any new opcode to be justified by lower verified costs across held-out tasks, with unchanged correctness and safety budgets.
+
+## Next: say what, not how
+
+Shorter notation alone leaves BAIFAI [a third longer than Python](bench/complex/RESULTS-own-language.md). Leaving out the human way of structuring a program does more: 18 functions about related data take [64% to 74% less text than in Python](bench/complex/RESULTS-derived.md), with the same answers. They run in Dripstone, not yet in BAIFAI's own source.
+
+- [ ] Bring these statements into BAIFAI as `core.derived_values`: named collections, relationships followed in both directions, and values worked out from other values on demand and only once. Use the same statements for values in memory and for stored data.
+- [ ] Compile the three programs with the guest and pass the strict gate, with the same answers on all 128 inputs and at most 900 visible tokens.
+- [ ] Try the seven programs that aren't about related data. Report where the form doesn't help.
+- [ ] Run a trial with fresh agents on tasks held back from the author, against Python and Rattle, with learning, failures and repairs counted.
 
 ## 1. Establish the baseline
 
