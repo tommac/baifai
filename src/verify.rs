@@ -4524,7 +4524,7 @@ impl<'a> AdtCfgBuilder<'a> {
         let ret = self.result_of(callee, args);
         sb = self.suppose(callee.post.as_ref(), sb, args, Some(&ret), depth)?;
         if let Some(step) = fold_step(callee).and_then(|id| self.module.nodes.get(&id)) {
-            sb = self.fold_result(step, args, &ret, sb, depth)?;
+            sb = self.fold_result(callee, step, args, &ret, sb, depth)?;
         }
         Some((sb, ret))
     }
@@ -4564,6 +4564,7 @@ impl<'a> AdtCfgBuilder<'a> {
     /// What a proven fold returns: its initial value, or a result of the step function.
     fn fold_result(
         &mut self,
+        fold: &Node,
         step: &Node,
         args: &[AdtVal],
         ret: &AdtVal,
@@ -4585,7 +4586,7 @@ impl<'a> AdtCfgBuilder<'a> {
             .into_iter()
             .fold(unchanged, |sb, part| self.assume(sb, part));
         self.jump(end, meet);
-        let step_args = self.any_step_args(step, None, env);
+        let step_args = self.any_step_args(fold, step, None, env);
         let end = self.suppose(step.pre.as_ref(), stepped, &step_args, None, depth)?;
         let end = self.suppose(Some(post), end, &step_args, Some(ret), depth)?;
         self.jump(end, meet);
@@ -4611,9 +4612,19 @@ impl<'a> AdtCfgBuilder<'a> {
     }
 
     /// Arguments of a step function: an accumulator, any element, and the unchanging rest.
-    fn any_step_args(&mut self, step: &Node, acc: Option<&AdtVal>, env: &[AdtVal]) -> Vec<AdtVal> {
+    /// `fold` says what is folded: an element of bytes is at least 0 and below 256.
+    fn any_step_args(
+        &mut self,
+        fold: &Node,
+        step: &Node,
+        acc: Option<&AdtVal>,
+        env: &[AdtVal],
+    ) -> Vec<AdtVal> {
         let acc = acc.cloned().unwrap_or_else(|| self.fresh(&step.params[0]));
         let element = self.fresh(&step.params[1]);
+        if let (Type::Bytes, AdtVal::Scalar(byte)) = (fold.params[0].canonicalize(), &element) {
+            self.extra_tag_bounds.push((byte.clone(), 256));
+        }
         [acc, element]
             .into_iter()
             .chain(env.iter().cloned())
@@ -6187,13 +6198,13 @@ fn prove_fold_contract(node: &Node, step: NodeId, module: &Module) -> Proof {
             let pre = step.pre.as_ref();
             let not_empty = b.emit_in(entry, InstOp::Gt(len.clone(), Operand::I64(0)));
             let sb = b.assume(entry, not_empty);
-            let first = b.any_step_args(step, Some(init), env);
+            let first = b.any_step_args(node, step, Some(init), env);
             let sb = b.require(pre, sb, &first, 0)?;
-            let earlier = b.any_step_args(step, None, env);
+            let earlier = b.any_step_args(node, step, None, env);
             let sb = b.suppose(pre, sb, &earlier, None, 0)?;
             let acc = b.fresh(&step.return_type);
             let sb = b.suppose(step.post.as_ref(), sb, &earlier, Some(&acc), 0)?;
-            let next = b.any_step_args(step, Some(&acc), env);
+            let next = b.any_step_args(node, step, Some(&acc), env);
             b.require(pre, sb, &next, 0)
         };
         let Some(end) = steps() else {
@@ -6298,7 +6309,7 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
             && done.term == Terminator::Ret(Bp(0));
     }
 
-    let Some(b4) = list_loop_step(node) else {
+    let Some(b4) = sequence_loop_step(node) else {
         return false;
     };
 
@@ -6337,13 +6348,25 @@ fn try_prove_structural_combinator(node: &Node, module: &Module) -> bool {
     )
 }
 
-/// The step block of a generated `map`, `fold` or `filter` over `$0: List(T)`, if the function is
-/// one. Its six blocks are entry, loop, get, none, some and done. Contracts and the step itself
-/// are left to the caller.
-fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
+/// The step block of a generated `map`, `fold` or `filter` over `$0: List(T)` or `$0: Bytes`, if
+/// the function is one. Its six blocks are entry, loop, get, none, some and done. Contracts and the
+/// step itself are left to the caller. Bytes have `bytes_len` and `byte_at` where a list has
+/// `list_len` and `list_get`: a length from 0 to `i64::MAX`, and an element at every index below it.
+fn sequence_loop_step(node: &Node) -> Option<&crate::ir::Block> {
+    use Operand::{BlockParam, Param};
     let body = node.body.as_ref()?;
-    let Some(Type::List(elem_ty)) = node.params.first().map(Type::canonicalize) else {
-        return None;
+    let (elem_ty, length, element) = match node.params.first()?.canonicalize() {
+        Type::List(elem_ty) => (
+            *elem_ty,
+            InstOp::ListLen(Param(0)),
+            InstOp::ListGet(Param(0), BlockParam(0)),
+        ),
+        Type::Bytes => (
+            Type::I64,
+            InstOp::BytesLen(Param(0)),
+            InstOp::ByteAt(Param(0), BlockParam(0)),
+        ),
+        _ => return None,
     };
     if body.blocks.len() != 6 {
         return None;
@@ -6356,19 +6379,15 @@ fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
     let b5 = &body.blocks[5];
     let acc_ty = node.return_type.canonicalize();
 
-    let len_reg = b0.insts.iter().find_map(|i| match &i.op {
-        InstOp::ListLen(Operand::Param(0)) => Some(i.dst),
-        _ => None,
-    })?;
-    let b0_total = b0.insts.iter().all(|i| {
-        matches!(
-            i.op,
-            InstOp::ListLen(Operand::Param(0)) | InstOp::ListNew(_) | InstOp::Copy(_)
-        )
-    }) && matches!(
-        &b0.term,
-        Terminator::Jmp(t) if t.block == 1 && t.args.first() == Some(&Operand::I64(0)) && t.args.len() == 2
-    );
+    let len_reg = b0.insts.iter().find(|i| i.op == length)?.dst;
+    let b0_total = b0
+        .insts
+        .iter()
+        .all(|i| i.op == length || matches!(i.op, InstOp::ListNew(_) | InstOp::Copy(_)))
+        && matches!(
+            &b0.term,
+            Terminator::Jmp(t) if t.block == 1 && t.args.first() == Some(&Operand::I64(0)) && t.args.len() == 2
+        );
     let b1_ok = b1.params == [Type::I64, acc_ty.clone()]
         && b1.is_loop
         && b1.insts.len() == 2
@@ -6396,10 +6415,7 @@ fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
     let b2_ok = b2.params == [Type::I64, acc_ty.clone()]
         && !b2.is_loop
         && b2.insts.len() == 1
-        && matches!(
-            b2.insts[0].op,
-            InstOp::ListGet(Operand::Param(0), Operand::BlockParam(0))
-        )
+        && b2.insts[0].op == element
         && matches!(
             &b2.term,
             Terminator::Match { scrutinee, arms }
@@ -6422,7 +6438,7 @@ fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
         && b2_ok
         && b3_ok
         && b5_ok
-        && b4.params == [(*elem_ty).clone(), Type::I64, acc_ty]
+        && b4.params == [elem_ty, Type::I64, acc_ty]
         && !b4.is_loop)
         .then_some(b4)
 }
@@ -6430,7 +6446,7 @@ fn list_loop_step(node: &Node) -> Option<&crate::ir::Block> {
 /// The step function of a generated `fold`: `acc = step(acc, element, ...rest)` for each element.
 fn fold_step(node: &Node) -> Option<NodeId> {
     use Operand::{BlockParam, Param, Reg, I64};
-    let step = list_loop_step(node)?;
+    let step = sequence_loop_step(node)?;
     let [call, next] = step.insts.as_slice() else {
         return None;
     };

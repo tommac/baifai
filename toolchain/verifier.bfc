@@ -4164,20 +4164,21 @@ fn check_combinator_pattern_a(ModRec NodeRec [Blk])->B:
                 (& (== (.0 dtm) 0)
                    (== (.1 dtm) (tup 5 0)))))))))))))))))))))))))))))))))))))))))
 
-fn find_list_len_p0([Inst] I)->(* B I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; `$2` is the instruction for the length of the sequence: `list_len`, or `bytes_len` for bytes.
+fn find_len_p0([Inst] I I)->(* B I) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup false 0)
     (let ((ins (get_or $0 $1 (@default_inst))))
-      (if (& (== (.1 ins) 82) (== (.6 ins) (list Opd (tup 3 0))))
+      (if (& (== (.1 ins) $2) (== (.6 ins) (list Opd (tup 3 0))))
         (tup true (.0 ins))
-        (@find_list_len_p0 $0 (+ $1 1)))))
+        (@find_len_p0 $0 (+ $1 1) $2))))
 
-fn b0_insts_total([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+fn b0_insts_total([Inst] I I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ins (get_or $0 $1 (@default_inst)))
           (op (.1 ins)))
-      (if (| (& (== op 82) (== (.6 ins) (list Opd (tup 3 0))))
+      (if (| (& (== op $2) (== (.6 ins) (list Opd (tup 3 0))))
              (| (== op 80) (== op 3)))
-        (@b0_insts_total $0 (+ $1 1))
+        (@b0_insts_total $0 (+ $1 1) $2)
         false)))
 
 fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -4202,9 +4203,12 @@ fn b4_insts_check(ModRec [Inst] I (* B I))->(* B (* B I)) ? (>= $2 0) ~ (ssub (l
 fn check_combinator_pattern_b(ModRec NodeRec [Blk])->B:
   (let ((ps (.2 $1)))
     (if (== (list_len ps) 0) false
-      (let ((p0_ent (@type_ent_get (.1 $0) (get_or ps 0 -1))))
-        (if (!= (.0 p0_ent) 18) false
-          (let ((elem_tid (get_or (.1 p0_ent) 0 -1))
+      (let ((p0_ent (@type_ent_get (.1 $0) (get_or ps 0 -1)))
+            (over_bytes (== (.0 p0_ent) 3)))
+        (if (& (!= (.0 p0_ent) 18) (! over_bytes)) false
+          (let ((elem_tid (if over_bytes 2 (get_or (.1 p0_ent) 0 -1)))
+                (len_op (if over_bytes 65 82))
+                (get_op (if over_bytes 70 84))
                 (acc_tid (.3 $1))
                 (b0 (get_or $2 0 (@default_blk)))
                 (b1 (get_or $2 1 (@default_blk)))
@@ -4212,12 +4216,12 @@ fn check_combinator_pattern_b(ModRec NodeRec [Blk])->B:
                 (b3 (get_or $2 3 (@default_blk)))
                 (b4 (get_or $2 4 (@default_blk)))
                 (b5 (get_or $2 5 (@default_blk)))
-                (fl (@find_list_len_p0 (.4 b0) 0)))
+                (fl (@find_len_p0 (.4 b0) 0 len_op)))
             (if (== (.0 fl) false) false
               (let ((len_reg (.1 fl))
                     (t0 (.5 b0))
                     (e0 (get_or (.2 t0) 0 (tup -1 (list Opd))))
-                    (b0_ok (& (@b0_insts_total (.4 b0) 0)
+                    (b0_ok (& (@b0_insts_total (.4 b0) 0 len_op)
                               (& (== (.0 t0) 1)
                                  (& (== (.0 e0) 1)
                                     (& (== (list_len (.1 e0)) 2)
@@ -4242,7 +4246,7 @@ fn check_combinator_pattern_b(ModRec NodeRec [Blk])->B:
                     (b2_ok (& (== (.0 b2) (list I 2 acc_tid))
                            (& (== (.1 b2) false)
                            (& (== (list_len (.4 b2)) 1)
-                           (& (== (.1 i20) 84)
+                           (& (== (.1 i20) get_op)
                            (& (== (.6 i20) (list Opd (tup 3 0) (tup 5 0)))
                            (& (== (.0 t2) 3)
                            (& (== (.1 t2) (tup 6 (.0 i20)))
