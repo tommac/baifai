@@ -176,9 +176,10 @@ impl DaemonState {
 
             "holes" => {
                 let m = self.get_ws(self.ws_name(params))?;
+                let holes = extract_holes(m).map_err(|d| json!({"diagnostics": [d]}))?;
                 Ok(json!({
                     "program_id": m.program_id(),
-                    "holes": extract_holes(m),
+                    "holes": holes,
                 }))
             }
 
