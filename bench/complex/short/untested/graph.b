@@ -27,8 +27,8 @@ parts(edges)
     if x in seen: continue
     group = []; st = [x]; seen.add(x)
     while st
-      y = st.pop(); group += y
+      y = st.pop(); group += [y]
       for z in g[y]
-        if z not in seen: seen.add(z); st += z
+        if z not in seen: seen.add(z); st += [z]
     r += sorted(group)
   r

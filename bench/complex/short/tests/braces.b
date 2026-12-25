@@ -12,7 +12,7 @@ f()
   o
 g()
   o = []
-  for k v in {"a": 1 "b": 2}: o += "{k}{v}"
+  for k v in {"a": 1 "b": 2}: o += ["{k}{v}"]
   o
 h() = ["{k}{v}" for (k v) in {"a": 1 "b": 2}]
 two(a) = {"a": 1 "b": 2}[a]

@@ -3,7 +3,7 @@ rec P name w
 total(ps) = sum(ps w)
 names(ps)
   out = []
-  for ps: out += name
+  for ps: out += [name]
   out
 look(m k) = m[k]
 half(a b) = 10 // b + a

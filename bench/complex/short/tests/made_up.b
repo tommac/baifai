@@ -20,7 +20,7 @@ due(kinds days)
   for (d k) in days
     need d >= t "too early"
     t = d
-    out += "due {d + KINDS[kinds[k]]}"
+    out += ["due {d + KINDS[kinds[k]]}"]
   (out {k: len(v) for (k v) in kinds.items()})
 ? due({"A": "book"} [(1 "A")]) == (["due 15"] {"A": 4})
 ? depth(Node(Leaf(1) Leaf(2))) == 3

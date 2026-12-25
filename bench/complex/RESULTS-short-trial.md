@@ -1,6 +1,6 @@
 # New programs in the short form: a trial with agents that never saw it
 
-`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s7-K1`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
+`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s9-W5`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
 
 The three development tasks (`library`, `tiles`, `ledger`) are used to find what the form lacks, so their numbers show progress, not proof. The proof needs the eight tasks held back in `trial.py`.
 
@@ -160,6 +160,44 @@ The four that are left are refused with reason: a parameter used in place of a f
 - **The programs are 10% to 18% shorter than Python's in all six rows.** Before, with the long guide, they were not shorter with Opus.
 - **The output is lower in one row of six**, and thinking is the reason in the other five. One reply per task is too little to rank the wordings.
 - **Programs that don't compile are no saving.** Of the 32 Python programs in this spelling 29 are now right, which was the goal; it was 1 before `core.same_meaning`. The three others are refused, none answers wrongly.
+
+## A guide of 287 tokens (s9-I1 to s9-I9, s9-W5)
+
+The guide was 1,326 visible tokens. Now it is one screen: Python without what says nothing, one example, `need`, and how to work. Everything else a program may use stands in [docs/SHORT_REFERENCE.md](../../docs/SHORT_REFERENCE.md), which the guide doesn't mention, because agents who saw a link went to read it. Programs whose types can't be found run without them (`toolchain/short_free.bfc`), so plain Python runs too. Both arms got the same advice: begin with the command that writes the file, one check for each main function.
+
+These are the eight tasks of K1. They have been development tasks since then, so this shows progress, not proof. All runs are kept, also those of wordings that lost.
+
+| Trial | What changed before it | Opus: output (thinking), turns | right | Sonnet: output (thinking), turns | right |
+|---|---|---:|---:|---:|---:|
+| s7-K1, for comparison | guide of 1,326 tokens | 2,544 (1,076), 3.9 | 16 of 16 | 1,651 (437), 3.4 | 15 of 16 |
+| s9-I1 | first short guide, with a link to the reference | 1,867 (691), 2.0 | 8 of 8 | 1,377 (220), 2.5 | 8 of 8 |
+| s9-I2 | "write no calls": Opus then runs checks of its own | 2,461 (839), 3.8 | 8 of 8 | 1,242 (261), 2.4 | 8 of 8 |
+| s9-I3 | one `show` line for each main function | 1,916 (656), 2.5 | 16 of 16 | 1,280 (195), 2.1 | 16 of 16 |
+| s9-I4 | a failed `need` is caught by `except Exception` | 1,858 (619), 2.2 | 16 of 16 | 1,284 (214), 2.3 | 16 of 16 |
+| s9-I5 | "do not think before you write", in both arms | 1,632 (389), 2.3 | 16 of 16 | 1,252 (156), 2.2 | 16 of 16 |
+| s9-I6 | `b` answers in 0.1 s instead of 4 s of computing | 1,474 (280), 2.1 | 16 of 16 | 1,204 (157), 2.1 | 16 of 16 |
+| s9-I7 | "the command runs it as Python would" instead of "a compiler takes it" | see below | | 1,136 (143), 2.1 | 13 of 16 |
+| s9-I8 | "commas (but not in `(x,)`)" | 1,252 (211), 2.0 | 16 of 16 | 1,212 (172), 2.2 | 16 of 16 |
+| s9-I9 | nothing: I8 again, with Python beside it | 1,314 (216), 2.3 | 16 of 16 | 1,259 (207), 2.3 | 15 of 16 |
+| s9-W5 | 215 tokens, another example | 1,365 (280), 2.0 | 16 of 16 | 1,269 (192), 2.4 | 16 of 16 |
+| **Python, s9-I5 and s9-I9** | the same advice | 1,304 (147), 2.0 | 32 of 32 | 1,328 (144), 2.2 | 32 of 32 |
+
+I7 with Opus: 16 runs, 16 right, output 1,684, thinking 313, 2.5 turns; without the one long run 1,332.
+
+I8 and I9 use the same guide and nearly the same tools, so they count together, 32 runs a side for each model, against the Python runs of I5 and I9:
+
+| Short form against Python | Opus | Sonnet |
+|---|---:|---:|
+| output | -1.9% (-6.2% to +2.7%) | -4.0% (-12.0% to +3.1%) |
+| program, visible tokens | -7.9% (-11.0% to -4.5%) | -2.3% (-7.7% to +3.1%) |
+| tokens that aren't read from the cache | +2.6% (-2.4% to +9.7%) | -2.7% (-8.5% to +2.5%) |
+| cost | +1.5% (-3.1% to +7.3%) | -2.6% (-8.8% to +2.9%) |
+| all tokens | +11.3% (+3.2% to +24.8%) | +3.1% (-1.0% to +7.4%) |
+
+- **This is a tie, not a win.** K1 gave +64% with Opus and +30% with Sonnet on the same tasks. Output is level now, but no interval is wholly below zero except that of the program's length with Opus.
+- **The brackets of a tuple of one, `(x,)`, cost right answers:** two of the three failures of I7 are `(x)` meant as such a tuple, so the guide names it since I8. The third, and the one of I9, are rules that the agents got wrong; they count all the same.
+- **What is left is a few long runs.** In I7 an Opus run took 9 turns and 6,975 tokens because `b` needed 2.7 s for a formula of 1,600 parts, and one in I9 took 5 turns because 100,000 brackets brought no answer within 120 s. Python answers both at once. Texts and lists of that length have to be fast.
+- **All tokens are still more than Python's**, since the guide is read again on every turn.
 
 ## What I9 and I10 showed
 

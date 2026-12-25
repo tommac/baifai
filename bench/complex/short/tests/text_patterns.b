@@ -112,3 +112,4 @@ ok(s) = re.fullmatch(P s) != none
 ? [(m[0] m[1] m[2]) for m in re.finditer(r"([1-9]?)([UDLR])" "3UD12L")] == [("3U" "3" "U") ("D" "" "D") ("2L" "2" "L")]
 ? [m[0] for m in re.finditer(r"a*" "baac")] == ["" "aa" "" ""]
 ? len(re.finditer(r"x" "abc")) == 0
+? re.findall(r"a(?s:.)b" "a\nb acb ab") == ["a\nb" "acb"]

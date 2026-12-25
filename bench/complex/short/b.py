@@ -36,7 +36,7 @@ def made_up(run, used):
         return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) if b or a)
 
 
-def tests(path, extra=(), more=False, way=WAY):
+def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
     """The program's own report. It ends with the values of the calls `extra`, one per line, and the count of tests; or, if all is well, with `more` calls."""
     text = Path(path).read_text(); text += "" if text.endswith("\n") else "\n"
     with tempfile.TemporaryDirectory() as d:
@@ -58,15 +58,15 @@ def tests(path, extra=(), more=False, way=WAY):
         def run(*which):
             vary = which[:1] == ("vary",)
             with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
-                p = subprocess.Popen(["/bin/sh", "-c", f'ulimit -s 65520; ulimit -t {5 if vary and which[2:] != ("0",) else SECONDS}; exec "$@"', "sh", *go, *which], stdout=o, stderr=e)
+                p = subprocess.Popen(["/bin/sh", "-c", f'ulimit -s 65520; ulimit -t {5 if vary and which[2:] != ("0",) else seconds}; exec "$@"', "sh", *go, *which], stdout=o, stderr=e)
                 _, status, use = os.wait4(p.pid, 0); p.returncode = code = os.waitstatus_to_exitcode(status)
                 if vary and len(which) > 2: used[int(which[1]), int(which[2])] = use.ru_utime + use.ru_stime
                 o.seek(0); e.seek(0); out, err = o.read().decode(errors="replace"), e.read().decode(errors="replace")
-            if code in (-24, -9, 152, 137): return f"no end after {SECONDS} seconds"
+            if code in (-24, -9, 152, 137): return f"no end after {seconds} seconds"
             return out if code in (0, 1) and out else f"stopped: {err.strip()[:200]} (status {code})"
         out = run()
         if not out.startswith(("no end", "stopped")):
-            new = made_up(run, used) if more and not WRONG.search(out) else ""
+            new = made_up(run, used) if more and go == [exe] and not WRONG.search(out) else ""
             if not new and more and go != [exe] and not out.strip(): return "it runs, but its types can't be told beforehand, so no calls are made up: add lines `show f(..)`"
             return new if new and "\nshow " not in "\n" + text and "\n?" not in "\n" + text else out.rstrip("\n") + (f"\ncalls like these:\n{new}" if new else "")
         # One test stopped the rest: find it.
@@ -95,6 +95,9 @@ def value(text, named={}):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file(): sys.exit("usage: b FILE.b compiles the program, calls each function and prints what that shows")
-    r = tests(sys.argv[1], more=True); print(r)
+    # The program's own `show` lines are what its writer wants to see, at once: compiling takes seconds, and pays only where running takes longer. Without any, calls are made up.
+    shows = re.search(r"^(show|print)\b", Path(sys.argv[1]).read_text(), re.M); r = tests(sys.argv[1], way="free", seconds=4) if shows and not WAY else ""
+    if not r or "no end after" in r: r = tests(sys.argv[1], more=not shows)
+    print(r)
     # A `show` that prints a failure isn't an error. Compile errors and failed tests start with their line.
     sys.exit(bool(WRONG.search(r.split("\ncalls like these:\n")[0])))

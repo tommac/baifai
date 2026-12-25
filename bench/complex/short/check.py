@@ -51,29 +51,30 @@ def run(name, way="typed"):
 
 
 def own_tests():
-    """The guide's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
-    guide = "\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    """The reference's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
+    page, guide = ("\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs" / f).read_text(), re.M | re.S)) for f in ("SHORT.md", "SHORT_REFERENCE.md"))
     want = [l.split(" => ") for l in (HERE / "tests/guide_prints.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d:
-        Path(d, "SHORT.md.b").write_text(guide)
+        Path(d, "guide.b").write_text(guide)
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
             files = sorted((HERE / "tests").glob("*.b")) + sorted((HERE / "tests/free").glob("*.b"))
             found = list(pool.map(lambda f: tests(f, way="free" if f.parent.name == "free" else "typed"), files))
-            got = tests(Path(d, "SHORT.md.b"), [c for c, _ in want], way="typed").split("\n")
+            got = tests(Path(d, "guide.b"), [c for c, _ in want], way="typed").split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
-    if got != [w for _, w in want]: bad.append("the guide's program gives\n" + "\n".join(got))
+    if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused() + made_up(guide) + without_types()
+    return bad + refused() + made_up(page, guide) + without_types()
 
 
-def made_up(guide):
+def made_up(*guides):
     """Each call that a program makes up itself, once more as a call of the program's own: it has to give the same.
-    In a program without calls and tests (the guide's, those in untested/) that is a function without parameters, and every function has to be shown at work."""
+    In a program without calls and tests (those of the two pages, those in untested/) that is a function without parameters, and every function has to be shown at work."""
     bad = []; n = 0
     with tempfile.TemporaryDirectory() as d:
-        f = Path(d, "guide.b"); f.write_text(guide)
-        for p in (f, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
+        pages = [Path(d, n) for n in ("page.b", "guide.b")]
+        for f, g in zip(pages, guides): f.write_text(g)
+        for p in (*pages, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
             text = p.read_text(); tested = p.parent.name == "tests"; out = tests(p, more=True, way="typed")
             lines = [l for l in (out.partition("\ncalls like these:\n")[2] if tested else out).split("\n") if not re.match(r"\w+\(\) ", l)]
             pairs = [(l[:-len(m[0])], m[0].removeprefix(" = ").strip()) for l in lines for m in [re.search(r"( = (?!.* = )| fails: ).*$", l)] if m]; n += len(pairs)

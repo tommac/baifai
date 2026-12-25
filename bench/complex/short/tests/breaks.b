@@ -28,8 +28,8 @@ walk(s)
         depth -= 1
         continue
       " ": continue
-      else: out += c * (depth + 1)
-    out += "."
+      else: out += [c * (depth + 1)]
+    out += ["."]
   (out depth)
 pairs2(n)
   for i in 0..<n

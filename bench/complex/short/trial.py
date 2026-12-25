@@ -68,7 +68,8 @@ TEXT = {"python": "\nWrite it in Python; a function fails by raising ValueError.
         "python-tip": "\nNobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
         "python-now": "\nWrite the program at once, without a draft or a check in your head: Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names. Check by printing the results of a few calls that reach every rule.",
         "python-one": "\nBegin with the command that writes the file: no plan, no draft, no check in your head. Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names, dense lines, each rule stated once. One short printed call for each main function is enough as a check.",
-        "short": "\nWrite it in the language that is described below. The command `b {file}` compiles it and runs its tests. One shell command can write {file} from standard input and then run `b {file}`.\n\n{guide}"}
+        "python-write": "\nDo not think before you write: begin with the command that writes the file, without a plan, a draft or a check in your head. Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names, dense lines, each rule stated once. One short printed call for each main function is enough as a check.",
+        "short": "\nWrite it as described below. The command `b {file}` compiles and runs it. One shell command can write {file} from standard input and then run `b {file}`.\n\n{guide}"}
 
 
 def spelled(x):
