@@ -428,6 +428,54 @@ fn l_fmt_n(S S S S I)->S:(if (== $3 "=") (str_concat $0 (str_concat (@l_rep_s $2
 fn l_fmt_i(I I S S S B S S I)->S:
   (let ((d (@l_threes (@l_base $0 $1) $3)) (h (str_concat (if (< $0 0) "-" $4) $2))) (if $5 (@l_fmt_n (@l_upper h) (@l_upper d) $6 $7 $8) (@l_fmt_n h d $6 $7 $8)))
 
+; ---- calls that a program makes up like its own, to show what else its functions do ----
+; a number from the seed $0 and the place $1 of a choice
+fn l_vh(I I)->I:(smod_or (smul (sadd (smul $0 31) (sadd (smul $1 7919) 12345)) 48271) 2147483647 0)
+fn l_vix(I I)->I:(if (<= $1 0) 0 (smod_or $0 $1 0))
+fn l_vlow(I I)->I:(band $0 $1)
+; value, the value at the same place in another call, seed, words or numbers of the program, 1 if it may only get smaller
+fn l_vi(I I I [I] I)->I:
+  (let ((n (@l_xg $3 (@l_vix (@l_vh $2 1) (list_len $3)) 0)))
+    (if (== $4 1) $0 (case (@l_vlow $2 7) (0 n) (1 n) (2 (sadd $0 1)) (3 (ssub $0 1)) (4 $1) (5 $1) (6 (sadd $0 n)) (_ (ssub $0 n)))))
+fn l_vedit(S I)->S:
+  (let ((n (@l_len $0)) (i (@l_vix (@l_vh $1 1) n)) (j (@l_vix (@l_vh $1 2) n)) (a (@l_cut_s $0 0 i)) (z (@l_from $0 (@l_xu i 1))) (c (@l_cut_s $0 j (@l_xu j 1))))
+    (case (@l_vlow $1 3) (0 (str_concat a z)) (1 (if (> n 24) $0 (@l_sh3 a c (@l_from $0 i)))) (_ (@l_sh3 a c z))))
+fn l_vs(S S I [S] I)->S:
+  (let ((c (@l_vlow $2 7))) (if (== $4 1) $0 (if (< c 3) $1 (if (< c 6) (@l_xg $3 (@l_vix (@l_vh $2 1) (list_len $3)) "") (@l_vedit $0 (@l_vh $2 2))))))
+fn l_vb(B B I I)->B:(if (| (== $3 1) (== (@l_vlow $2 1) 0)) $0 (! $0))
+fn l_vput(['0] I '0)->['0]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
+fn l_vadd(['0] (+ S '0))->['0]:(match $1 ((_) $0) ((v) (list_push $0 v)))
+fn l_vsoft1(S I Bytes)->S:(let ((c (@l_byte $2 $1))) (str_concat $0 (if (| (@l_digit c) (| (== c 45) (| (& (>= c 65) (<= c 90)) (& (>= c 97) (<= c 122))))) (@l_part $2 $1 (@l_xu $1 1)) " ")))
+fn l_vsoft(S)->[S]:(let ((b (str_to_bytes $0))) (@l_words (fold (range 0 (bytes_len b)) "" @l_vsoft1 b)))
+; the sign of a number: itself if the program has it, else its size
+fn l_vsize(S {S U})->S:(if (@l_in_map $1 $0) $0 (if (@l_starts $0 "-") "-1" (case (str_len $0) (1 "#") (2 "##") (3 "###") (_ "####"))))
+fn l_vsign([S] S {S U} {S U})->[S]:
+  (if (@l_in_map $3 $1) $0 (if (@l_digits (@l_unprefix $1 "-")) (list_push $0 (@l_vsize $1 $2)) (if (< (str_len $1) 2) $0 (list_push $0 $1))))
+fn l_vmark([S] S S)->[S]:(if (< (@l_find $2 $1) 0) $0 (list_push $0 $1))
+; what tells the result $0 of the call $1 from others: words and numbers that the call doesn't have, numbers by size, empty values, and where it fails
+fn l_vsigns(S S {S U})->[S]:
+  (if (@l_starts $0 "fails: ") (list S (@l_cut_s $0 0 20))
+    (fold (@l_vsoft $0) (fold (list S "[]" "{}" "\"\"") (list_new S) @l_vmark $0) @l_vsign $2 (@l_set (@l_vsoft $1))))
+fn l_vnew1([S] S {S U})->[S]:(if (@l_in_map $2 $1) $0 (list_push $0 $1))
+fn l_vnew([S] {S U})->[S]:(fold $0 (list_new S) @l_vnew1 $1)
+fn l_vsee1({S U} S)->{S U}:(map_put $0 $1 ())
+fn l_vsee({S U} [S])->{S U}:(fold $1 $0 @l_vsee1)
+fn l_vsum(I I I)->I:(@l_xu (@l_xu $0 $1) $2)
+fn l_vscore((* S S [S]) {S U})->I:(sdiv_or (@l_xm (@l_min2 (list_len (@l_vnew (.2 $0) $1)) 3) 100000) (@l_vsum 60 (str_len (.0 $0)) (str_len (.1 $0))) 0)
+fn l_vbest1((* I I) I [(* S S [S])] {S U})->(* I I):(match (list_get $2 $1) ((_) $0) ((f) (let ((s (@l_vscore f $3))) (if (> s (.0 $0)) (tup s $1) $0))))
+; the finds that say the most in the fewest letters: place, and up to three things that are new in it
+fn l_vpick1((* [(* I [S])] {S U}) I [(* S S [S])])->(* [(* I [S])] {S U}):
+  (let ((b (.1 (fold (range 0 (list_len $2)) (tup 0 -1) @l_vbest1 $2 (.1 $0)))))
+    (match (list_get $2 b) ((_) $0) ((f) (tup (list_push (.0 $0) (tup b (@l_cut (@l_vnew (.2 f) (.1 $0)) 0 3))) (@l_vsee (.1 $0) (.2 f))))))
+fn l_vpicks([(* S S [S])] {S U} I)->[(* I [S])]:(.0 (fold (range 0 $2) (tup (list_new (* I [S])) $1) @l_vpick1 $0))
+fn l_vline(S S)->S:(@l_sh3 $0 (if (@l_starts $1 "fails: ") " " " = ") $1)
+; is a call with the text $0, the result $1 and the signs $2 smaller than $3 and does it still show all of $4?
+fn l_vless(S S [S] (* S S [S]) [S])->B:
+  (if (< (@l_vsum 0 (str_len $0) (str_len $1)) (@l_vsum 0 (str_len (.0 $3)) (str_len (.1 $3)))) (== (list_len (@l_vnew $4 (@l_set $2))) 0) false)
+; lines up to $1 letters in all
+fn l_vfit((* [S] I) S I)->(* [S] I):(let ((n (@l_vsum (.1 $0) (str_len $1) 1))) (if (> n $2) $0 (tup (list_push (.0 $0) $1) n)))
+fn l_vtext([S] I)->S:(@l_join (.0 (fold $0 (tup (list_new S) 0) @l_vfit $1)) "\n")
+fn l_vcount(S)->I:(match (@l_unbase $0 10 0) ((_) 0) ((v) v))
 ;;; tests: not part of a program
 test lists:(do
   (assert (== (@l_cut (list I 1 2 3 4) 1 -1) (list I 2 3))) (assert (== (@l_cut (list I 1 2) -9 9) (list I 1 2))) (assert (== (@l_cut (list I 1 2) 2 1) (list_new I)))

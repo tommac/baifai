@@ -62,7 +62,21 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in list(zip(files, found, count))[1:] if not m or m[1] != m[2]]
     if found[0].strip() != (HERE / "tests/guide_prints.txt").read_text().strip(): bad.append(f"the guide's program prints\n{found[0]}")
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused()
+    return bad + refused() + made_up(guide)
+
+
+def made_up(guide):
+    """Each call that a program makes up itself, once more as a call of the program's own: it has to give the same."""
+    bad = []; n = 0
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "guide.b"); f.write_text(guide)
+        for p in (f, HERE / "tests/made_up.b"):
+            lines = tests(p, more=True).partition("\ncalls like these:\n")[2].split("\n")
+            pairs = [(l[:-len(m[0])], m[0].removeprefix(" = ").strip()) for l in lines for m in [re.search(r"( = (?!.* = )| fails: ).*$", l)] if m]
+            again = tests(p, [c for c, _ in pairs]).split("\n"); again = [l for l in again if not re.search(r"^\d+ of \d+ tests pass$", l)][-len(pairs):]; n += len(pairs)
+            bad += [f"{p.name}: {c} gives {b}, not {a}" for (c, a), b in zip(pairs, again) if a != b] + ([] if len(lines) == len(pairs) > 7 else [f"{p.name}: {len(pairs)} of {len(lines)} lines are calls"])
+    print(f"{'made-up calls':22} {n - len(bad)} of {n} give the same again", *bad, sep="\n    " if bad else " ")
+    return bad
 
 
 def refused():

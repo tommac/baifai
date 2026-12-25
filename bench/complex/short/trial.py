@@ -114,7 +114,7 @@ def make(k, topic):
 def box(d):
     """The programs an agent may use, copied to where its sandbox can read them."""
     (d / "bin").mkdir()
-    for name, path in (("baifai", TOOL["BAIFAI"]), ("rebuilt.bf", TOOL["BAIFAI_COMPILER"]), ("short", TOOL["SHORT"]), ("short_lib.bfc", TOOL["SHORT_LIB"]), ("native", TOOL["NATIVE"]), ("native_rt.bf", TOOL["NATIVE_RT"]), ("b.py", HERE / "b.py")): shutil.copy(path, d / "bin" / name)
+    for name, path in (("baifai", TOOL["BAIFAI"]), ("rebuilt.bf", TOOL["BAIFAI_COMPILER"]), ("short", TOOL["SHORT"]), ("short_lib.bfc", TOOL["SHORT_LIB"]), ("native", TOOL["NATIVE"]), ("native_rt.bf", TOOL["NATIVE_RT"]), ("b.py", Path(os.environ.get("B_PY", HERE / "b.py")))): shutil.copy(path, d / "bin" / name)
     (d / "bin/b").write_text(f'#!/bin/sh\nunset {' '.join(TOOL)}\nexec python3 "{d}/bin/b.py" "$@"\n'); (d / "bin/b").chmod(0o755)
 
 

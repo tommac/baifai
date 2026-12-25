@@ -106,3 +106,6 @@ ok(s) = re.fullmatch(P s) != none
 ? re.search(r"(?=a)" "a") fails "are only (?:"
 ? r"\d{2}\"" == "\\d{{2}}\\\""
 ? len(re.findall(r"\w+" "ab cd " * 500)) == 1000
+? [(m[0] m[1] m[2]) for m in re.finditer(r"([1-9]?)([UDLR])" "3UD12L")] == [("3U" "3" "U") ("D" "" "D") ("2L" "2" "L")]
+? [m[0] for m in re.finditer(r"a*" "baac")] == ["" "aa" "" ""]
+? len(re.finditer(r"x" "abc")) == 0
