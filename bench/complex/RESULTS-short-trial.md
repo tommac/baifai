@@ -159,7 +159,7 @@ The four that are left are refused with reason: a parameter used in place of a f
 
 - **The programs are 10% to 18% shorter than Python's in all six rows.** Before, with the long guide, they were not shorter with Opus.
 - **The output is lower in one row of six**, and thinking is the reason in the other five. One reply per task is too little to rank the wordings.
-- **Programs that don't compile are no saving.** Of the 32 Python programs in this spelling 24 are now right, 1 before; the goal is 29.
+- **Programs that don't compile are no saving.** Of the 32 Python programs in this spelling 28 are now right, since maps keep their order; it was 1 before `core.same_meaning`, and the goal is 29.
 
 ## What I9 and I10 showed
 

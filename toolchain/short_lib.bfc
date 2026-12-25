@@ -295,14 +295,15 @@ fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (tup (@l_x
 ; what lies outside of ranges that stand in ascending order
 fn l_xnot1((* [I] I) I [I])->(* [I] I):(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (tup (if (< (.1 $0) a) (list_push (list_push (.0 $0) (.1 $0)) (@l_xd a 1)) (.0 $0)) (@l_xu b 1)))
 fn l_xnot([I])->[I]:(let ((r (fold (range 0 (sdiv_or (list_len $0) 2 0)) (tup (list_new I) 0) @l_xnot1 $0))) (list_push (list_push (.0 r) (.1 r)) 1114111))
+; the ranges of \d \w \s, and of \D \W \S
+fn l_xkinds(I)->[I]:(let ((k (@l_xkind $0)) (n (@l_xkind (@l_xu $0 32)))) (if (> (list_len k) 0) k (if (> (list_len n) 0) (@l_xnot n) k)))
 ; [..] from place $1: its ranges and the place behind it, -1 if it isn't closed, -2 if something in it isn't known
 fn l_xclass(Bytes I [I] B I)->(* [I] I) ~ $4:
-  (let ((c (@l_byte $0 $1)) (k (@l_xkind (@l_byte $0 (@l_xu $1 1)))) (k2 (@l_xkind (@l_xu (@l_byte $0 (@l_xu $1 1)) 32))) (a (@l_xitem $0 $1)) (span (& (== (@l_byte $0 (.1 a)) 45) (& (!= (@l_byte $0 (@l_xu (.1 a) 1)) 93) (< (@l_xu (.1 a) 1) (bytes_len $0))))) (z (if span (@l_xitem $0 (@l_xu (.1 a) 1)) a)))
+  (let ((c (@l_byte $0 $1)) (k (@l_xkinds (@l_byte $0 (@l_xu $1 1)))) (a (@l_xitem $0 $1)) (span (& (== (@l_byte $0 (.1 a)) 45) (& (!= (@l_byte $0 (@l_xu (.1 a) 1)) 93) (< (@l_xu (.1 a) 1) (bytes_len $0))))) (z (if span (@l_xitem $0 (@l_xu (.1 a) 1)) a)))
     (if (| (<= $4 0) (>= $1 (bytes_len $0))) (tup $2 -1)
       (if (& (== c 93) (! $3)) (tup $2 (@l_xu $1 1))
         (if (& (== c 92) (> (list_len k) 0)) (@l_xclass $0 (@l_xu $1 2) (@l_cat $2 k) false (- $4 1))
-        (if (& (== c 92) (> (list_len k2) 0)) (@l_xclass $0 (@l_xu $1 2) (@l_cat $2 (@l_xnot k2)) false (- $4 1))
-          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (list_push (list_push $2 (.0 a)) (.0 z)) false (- $4 1))))))))
+          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (list_push (list_push $2 (.0 a)) (.0 z)) false (- $4 1)))))))
 ; digits from place $1: their value or -1, and the place behind them
 fn l_xnum(Bytes I I I)->(* I I) ~ $3:(let ((c (@l_byte $0 $1))) (if (| (<= $3 0) (| (< c 48) (> c 57))) (tup $2 $1) (@l_xnum $0 (@l_xu $1 1) (@l_xu (@l_xm (if (< $2 0) 0 $2) 10) (@l_xd c 48)) (- $3 1))))
 ; {2} {2,} {,3} {2,3} at place $1: least, most (-1: any), the place behind it or -1 if the bracket is only a character
@@ -681,6 +682,38 @@ fn l_vless(S S [S] (* S S [S]) [S])->B:
 fn l_vfit((* [S] I) S I)->(* [S] I):(let ((n (@l_vsum (.1 $0) (str_len $1) 1))) (if (> n $2) $0 (tup (list_push (.0 $0) $1) n)))
 fn l_vtext([S] I)->S:(@l_join (.0 (fold $0 (tup (list_new S) 0) @l_vfit $1)) "\n")
 fn l_vrest([S] I [S])->[S]:(match (list_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
+; ---- maps in the order of insertion: for each key its number and value, and the next number. Programs that look at the order of a map get these ----
+fn o_put((* {'0 (* I '1)} I) '0 '1)->(* {'0 (* I '1)} I):(match (map_get (.0 $0) $1) ((_) (tup (map_put (.0 $0) $1 (tup (.1 $0) $2)) (sadd (.1 $0) 1))) ((e) (tup (map_put (.0 $0) $1 (tup (.0 e) $2)) (.1 $0))))
+fn o_get((* {'0 (* I '1)} I) '0)->(+ () '1):(match (map_get (.0 $0) $1) ((_) (none (+ () '1))) ((e) (some (+ () '1) (.1 e))))
+fn o_or((* {'0 (* I '1)} I) '0 '1)->'1:(match (map_get (.0 $0) $1) ((_) $2) ((e) (.1 e)))
+fn o_del((* {'0 (* I '1)} I) '0)->(* {'0 (* I '1)} I):(tup (map_del (.0 $0) $1) (.1 $0))
+fn o_len((* {'0 (* I '1)} I))->I:(map_len (.0 $0))
+fn o_in_map((* {'0 (* I '1)} I) '0)->B:(match (map_get (.0 $0) $1) ((_) false) ((_) true))
+fn o_order1({I '0} '0 {'0 (* I '1)})->{I '0}:(match (map_get $2 $1) ((_) $0) ((e) (map_put $0 (.0 e) $1)))
+fn o_keys((* {'0 (* I '1)} I))->['0]:(@l_vals (fold (map_keys (.0 $0)) (map_new I '0) @o_order1 ['0 '1] (.0 $0)))
+fn o_vals1(['1] '0 (* {'0 (* I '1)} I))->['1]:(match (map_get (.0 $2) $1) ((_) $0) ((e) (list_push $0 (.1 e))))
+fn o_vals((* {'0 (* I '1)} I))->['1]:(fold (@o_keys $0) (list_new '1) @o_vals1 $0)
+fn o_pairs1([(* '0 '1)] '0 (* {'0 (* I '1)} I))->[(* '0 '1)]:(match (map_get (.0 $2) $1) ((_) $0) ((e) (list_push $0 (tup $1 (.1 e)))))
+fn o_pairs((* {'0 (* I '1)} I))->[(* '0 '1)]:(fold (@o_keys $0) (list_new (* '0 '1)) @o_pairs1 $0)
+fn o_key((* {'0 (* I '1)} I) '0 I)->(+ S '1):(match (map_get (.0 $0) $1) ((_) (err (@l_on $2 "a key is missing"))) ((e) (ok (.1 e))))
+fn o_key_s((* {S (* I '0)} I) S I)->(+ S '0):(match (map_get (.0 $0) $1) ((_) (err (@l_on $2 (str_concat "no key '" (str_concat $1 "'"))))) ((e) (ok (.1 e))))
+fn o_key_i((* {I (* I '0)} I) I I)->(+ S '0):(match (map_get (.0 $0) $1) ((_) (err (@l_on $2 (str_concat "no key " (i64_to_str $1))))) ((e) (ok (.1 e))))
+fn o_merge1((* {'0 (* I '1)} I) '0 (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(match (map_get (.0 $2) $1) ((_) $0) ((e) (@o_put $0 $1 (.1 e))))
+fn o_merge((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(fold (@o_keys $1) $0 @o_merge1 $1)
+fn o_minus((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(fold (map_keys (.0 $1)) $0 @o_del)
+fn o_differ((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(@o_merge (@o_minus $0 $1) (@o_minus $1 $0))
+fn o_dict1((* {'0 (* I '1)} I) (* '0 '1))->(* {'0 (* I '1)} I):(@o_put $0 (.0 $1) (.1 $1))
+fn o_dict([(* '0 '1)])->(* {'0 (* I '1)} I):(fold $0 (tup (map_new '0 (* I '1)) 0) @o_dict1)
+fn o_counts1((* {'0 (* I I)} I) '0)->(* {'0 (* I I)} I):(@o_put $0 $1 (sadd 1 (@o_or $0 $1 0)))
+fn o_counts(['0])->(* {'0 (* I I)} I):(fold $0 (tup (map_new '0 (* I I)) 0) @o_counts1)
+fn o_all_to1((* {'0 (* I '1)} I) '0 '1)->(* {'0 (* I '1)} I):(@o_put $0 $1 $2)
+fn o_all_to(['0] '1)->(* {'0 (* I '1)} I):(fold $0 (tup (map_new '0 (* I '1)) 0) @o_all_to1 $1)
+fn o_group1((* {'0 (* I ['1])} I) (* '0 '1))->(* {'0 (* I ['1])} I):(@o_put $0 (.0 $1) (list_push (@o_or $0 (.0 $1) (list_new '1)) (.1 $1)))
+fn o_group([(* '0 '1)])->(* {'0 (* I ['1])} I):(fold $0 (tup (map_new '0 (* I ['1])) 0) @o_group1)
+fn o_plain1({'0 '1} '0 (* {'0 (* I '1)} I))->{'0 '1}:(match (map_get (.0 $2) $1) ((_) $0) ((e) (map_put $0 $1 (.1 e))))
+fn o_plain((* {'0 (* I '1)} I))->{'0 '1}:(fold (map_keys (.0 $0)) (map_new '0 '1) @o_plain1 $0)
+fn o_translate_i(S (* {I (* I I)} I))->S:(@l_translate_i $0 (@o_plain $1))
+fn o_translate_s(S (* {I (* I S)} I))->S:(@l_translate_s $0 (@o_plain $1))
 ;;; tests: not part of a program
 test lists:(do
   (assert (== (@l_cut (list I 1 2 3 4) 1 -1) (list I 2 3))) (assert (== (@l_cut (list I 1 2) -9 9) (list I 1 2))) (assert (== (@l_cut (list I 1 2) 2 1) (list_new I)))
@@ -690,6 +723,14 @@ test lists:(do
 test parts:(do
   (assert (== (@l_tokens "a1<->!b_ ->(é)" "<-> ->") (list S "a1" "<->" "!" "b_" "->" "(" "é" ")"))) (assert (== (@l_tokens " " "") (list_new S))) (assert (== (@l_find_in (list I 4 5 5) 5) 1)) (assert (== (@l_find_in (list I 4) 5) -1))
   (assert (== (@l_product (list I 0 1) 2) (list [I] (list I 0 0) (list I 0 1) (list I 1 0) (list I 1 1)))) (assert (== (@l_product (list I 0 1) 0) (list [I] (list_new I)))) (assert (== (@l_step_s "abcde" 0 9 2 7) (ok (+ S S) "ace"))) (assert (== (@l_step (list I 1 2 3) 9223372036854775806 9223372036854775807 -1 7) (ok (+ S [I]) (list I 3 2 1)))))
+; maps in the order of insertion
+test entered:(let ((e (tup (map_new S (* I I)) 0)) (a (@o_put (@o_put (@o_put e "z" 1) "b" 2) "z" 3)) (b (@o_put (@o_put e "b" 2) "z" 3)) (c (@o_put (@o_del a "z") "z" 4))) (do
+  (assert (== (@o_keys a) (list S "z" "b"))) (assert (== (@o_vals a) (list I 3 2))) (assert (== (@o_pairs b) (list (* S I) (tup "b" 2) (tup "z" 3)))) (assert (== (@o_keys c) (list S "b" "z"))) (assert (== (@o_len a) 2))
+  (assert (== (@o_get a "z") (some (+ () I) 3))) (assert (== (@o_get a "q") (none (+ () I)))) (assert (== (@o_or a "q" 9) 9)) (assert (== (@o_or a "b" 9) 2)) (assert (@o_in_map a "b")) (assert (! (@o_in_map a "q")))
+  (assert (== (@o_key_s a "b" 7) (ok (+ S I) 2))) (assert (== (@o_key_s a "q" 7) (err (+ S I) "line 7: no key 'q'"))) (assert (== (@o_pairs (@o_merge b (@o_put (@o_put e "q" 5) "b" 6))) (list (* S I) (tup "b" 6) (tup "z" 3) (tup "q" 5))))
+  (assert (== (@o_keys (@o_minus a (@o_put e "z" 0))) (list S "b"))) (assert (== (@o_keys (@o_differ a (@o_put (@o_put e "q" 1) "b" 1))) (list S "z" "q"))) (assert (== (@o_pairs (@o_dict (list (* S I) (tup "b" 1) (tup "a" 2) (tup "b" 3)))) (list (* S I) (tup "b" 3) (tup "a" 2))))
+  (assert (== (@o_pairs (@o_counts (list I 3 1 3))) (list (* I I) (tup 3 2) (tup 1 1)))) (assert (== (@o_pairs (@o_all_to (list I 3 1 3) "x")) (list (* I S) (tup 3 "x") (tup 1 "x")))) (assert (== (@o_pairs (@o_group (list (* I S) (tup 3 "a") (tup 1 "b") (tup 3 "c")))) (list (* I [S]) (tup 3 (list S "a" "c")) (tup 1 (list S "b")))))
+  (assert (== (@o_translate_i "abc" (@o_put (tup (map_new I (* I I)) 0) 98 120)) "axc")) (assert (== (@o_translate_s "abc" (@o_put (tup (map_new I (* I S)) 0) 98 "--")) "a--c")) (assert (== (@o_key_i (@o_put (tup (map_new I (* I I)) 0) 4 5) 4 7) (ok (+ S I) 5)))))
 test joined:(let ((a (map_put (map_new I S) 1 "a")) (b (map_put (map_put (map_new I S) 1 "b") 2 "c"))) (do
   (assert (== (@l_merge a b) b)) (assert (== (@l_minus b a) (map_put (map_new I S) 2 "c"))) (assert (== (@l_minus a a) (map_new I S)))))
 test order:(do

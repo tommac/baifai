@@ -53,7 +53,7 @@ size(d) = 1 + sum(d.subs size(it))
 - **No exceptions.** A failed `need`, `fail "text"`, a missing key or place or a division by zero fails the caller too.
 - **Changes** as in Python: `p.x = 1`, `m[k] += 1`, methods; `xs += x` adds one element, or the elements of a list. A function that changes a parameter changes it for the caller. But `b = a`, `x = xs[0]` and `for x in xs` give copies.
 - **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max(xs e)`, `sort(xs key key)`, `dict(xs key value)`, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.
-- **All else is as in Python**: functions and methods, those of `itertools` too, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Sets and maps are in ascending order. There are no floats, classes, `try`, imports, or functions as values.
+- **All else is as in Python**: functions and methods, those of `itertools` too, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Maps keep the order of insertion, sets are in ascending order. There are no floats, classes, `try`, imports, or functions as values.
 - **Beyond Python**: `find(xs x)` gives -1 if absent, `flat(xss)`, `tokens(text "<= ->")`, `1..n` includes n, `0..<n` doesn't, `do n: ...` repeats.
 
 Begin with the command that writes the file: no plan, no draft, no check in your head. `b` names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments, short names, dense lines, each rule stated once.
