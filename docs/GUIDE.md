@@ -201,7 +201,7 @@ test guarded:(do
 
 ## Repetition: loops, folds and recursion
 
-Use a combinator when there is one. The function gets the element first (for `fold` and `scan` the accumulator first, then the element), then the extra arguments, which are how a step sees anything but its element. There are no lambdas or closures: pass a function of the module by name.
+Use a combinator when there is one. `xs` is a list or `Bytes`. The elements of `Bytes` are integers from 0 to 255, and `map` and `filter` over them give a list; for text, use `(str_to_bytes s)`. The function gets the element first (for `fold` and `scan` the accumulator first, then the element), then the extra arguments, which are how a step sees anything but its element. There are no lambdas or closures: pass a function of the module by name.
 
 | Form | Result |
 |---|---|
@@ -217,6 +217,7 @@ Use a combinator when there is one. The function gets the element first (for `fo
 fn square(I)->I:(smul $0 $0)
 fn above(I I)->B:(> $0 $1)
 fn plus(I I)->I:(sadd $0 $1)
+fn upper(I)->I:(if (& (>= $0 97) (<= $0 122)) (w- $0 32) $0)
 fn pick(I I [I])->I:(sadd $0 (get_or $2 $1 0))
 ; The sum of the elements at even positions: fold over the positions and carry the list along.
 fn evens([I])->I:(fold (filter (range 0 (list_len $0)) @even) 0 @pick $0)
@@ -229,6 +230,8 @@ test combinators:(do
   (assert (== (scan (range 1 4) 0 @plus) (list I 1 3 6 10)))
   (assert (== (tabulate 4 @square) (list I 0 1 4 9)))
   (assert (== (|> (range 1 3) (map @square) (fold 0 @plus)) 14))
+  (assert (== (fold b"01ff" 0 @plus) 256))
+  (assert (== (|> "aZ9" (str_to_bytes) (map @upper) (u8_list_to_bytes)) (str_to_bytes "AZ9")))
   (assert (== (@evens (list I 10 20 30)) 40)))
 ```
 
@@ -518,12 +521,12 @@ fn split(S I)->[S]:
         (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))
     (list_push (.0 r) (@text b (.1 r) n)))
 
-fn digit_step(O<I> I Bytes)->O<I>:
-  (let ((acc $0?) (c (byte_at $2 $1)?))
-    (if (& (>= c 48) (<= c 57)) (some (sadd (smul acc 10) (ssub c 48))) none))
+fn digit_step(O<I> I)->O<I>:
+  (let ((acc $0?))
+    (if (& (>= $1 48) (<= $1 57)) (some (sadd (smul acc 10) (ssub $1 48))) none))
 fn digits(S)->O<I>:
   (let ((b (str_to_bytes $0)))
-    (if (== (bytes_len b) 0) none (fold (range 0 (bytes_len b)) (some 0) @digit_step b)))
+    (if (== (bytes_len b) 0) none (fold b (some 0) @digit_step)))
 
 fn count({S I} S)->{S I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))
 fn counts([S])->{S I}:(fold $0 (map_new S I) @count)
