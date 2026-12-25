@@ -1,0 +1,94 @@
+{
+ "task": "ledger.balances",
+ "model": "haiku",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "turns": 14,
+ "cost_usd": 0.030014380000000004,
+ "seconds": 134,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 253178,
+  "cache_write": 58366,
+  "output": 31616,
+  "thinking": 25812
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 348,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,122 @@\n+!bf2 balances\n+\n+type Posting = (* S S I)\n+type Entry = (* S [Posting])\n+\n+fn alnum(I)->B:(| (& (>= $0 48) (<= $0 57)) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\n+fn seg_char_step(B I)->B:(& $0 (@alnum $1))\n+fn valid_seg(S)->B:\n+  (let ((b (str_to_bytes $0)))\n+    (& (> (bytes_len b) 0) (fold b true @seg_char_step)))\n+fn seg_step(B S)->B:(& $0 (@valid_seg $1))\n+fn is_type(S)->B:(case $0 ((\"Assets\" \"Liabilities\" \"Equity\" \"Income\" \"Expenses\") true) (_ false))\n+fn valid_account(S)->B:\n+  (let ((segs (@split $0 58)))\n+    (& (@is_type (get_or segs 0 \"\")) (fold segs true @seg_step)))\n+fn valid_side(S)->B:(case $0 ((\"D\" \"C\") true) (_ false))\n+fn valid_amount(I)->B:(& (>= $0 1) (<= $0 1000000000))\n+\n+fn tag(I)->S:(str_concat \"E\" (i64_to_str $0))\n+fn post_tag(I I)->S:(str_concat (@tag $0) (str_concat \".\" (i64_to_str $1)))\n+fn posting_error(I I Posting)->S:\n+  (if (! (@valid_account (.0 $2))) (str_concat (@post_tag $0 $1) \": bad account\")\n+    (if (! (@valid_side (.1 $2))) (str_concat (@post_tag $0 $1) \": bad side\")\n+      (if (! (@valid_amount (.2 $2))) (str_concat (@post_tag $0 $1) \": bad amount\") \"\")))\n+fn bad_step([S] I [Posting] I)->[S]:\n+  (let ((m (@posting_error $3 (sadd $1 1) (get_or $2 $1 (tup \"\" \"\" 0)))))\n+    (if (== m \"\") $0 (list_push $0 m)))\n+fn push_s([S] S)->[S]:(list_push $0 $1)\n+fn append_s([S] [S])->[S]:(fold $1 $0 @push_s)\n+fn push_nonempty([S] S)->[S]:(if (== $1 \"\") $0 (list_push $0 $1))\n+fn sum_step((* I I) Posting)->(* I I):\n+  (if (== (.1 $1) \"D\") (tup (sadd (.0 $0) (.2 $1)) (.1 $0)) (tup (.0 $0) (sadd (.1 $0) (.2 $1))))\n+fn count_error(I [Posting])->S:\n+  (if (< (list_len $1) 2) (str_concat (@tag $0) \": too few postings\")\n+    (let ((t (fold $1 (tup 0 0) @sum_step))\n+          (d (ssub (.0 t) (.1 t))))\n+      (if (== d 0) \"\" (str_concat (@tag $0) (str_concat \": off by \" (i64_to_str d)))))))\n+fn has_step(B S S)->B:(| $0 (== $1 $2))\n+fn entry_messages(I B Entry)->[S]:\n+  (let ((b (fold (range 0 (list_len (.1 $2))) (list_new S) @bad_step (.1 $2) $0)))\n+    (append_s (if $1 (list S (str_concat (@tag $0) \": duplicate id\")) (list_new S))\n+      (append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S))))))\n+fn check_step((* [S] [S]) I [Entry])->(* [S] [S]):\n+  (let ((e (get_or $2 $1 (tup \"\" (list_new Posting))))\n+        (dup (fold (.1 $0) false @has_step (.0 e))))\n+    (tup (append_s (.0 $0) (@entry_messages (sadd $1 1) dup e))\n+      (list_push (.1 $0) (.0 e))))\n+fn check_entries([Entry])->[S]:\n+  (.0 (fold (range 0 (list_len $0)) (tup (list_new S) (list_new S)) @check_step $0))\n+\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+fn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\n+fn split_step((* [S] I) I Bytes I)->(* [S] I):\n+  (if (== (@byte $2 $1) $3)\n+    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))\n+    $0)\n+fn split(S I)->[S]:\n+  (let ((b (str_to_bytes $0))\n+        (n (bytes_len b))\n+        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))\n+    (list_push (.0 r) (@text b (.1 r) n)))\n+\n+fn prefix_step((* [S] S) S)->(* [S] S):\n+  (let ((cur (if (== (list_len (.0 $0)) 0) $1 (str_concat (str_concat (.1 $0) \":\") $1))))\n+    (tup (list_push (.0 $0) cur) cur))\n+fn prefixes(S)->[S]:(.0 (fold (@split $0 58) (tup (list_new S) \"\") @prefix_step))\n+fn debit_normal(S)->B:(case (get_or (@split $0 58) 0 \"\") ((\"Assets\" \"Expenses\") true) (_ false))\n+fn add_bal({S I} S I)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\n+fn post_step({S I} Posting B)->{S I}:\n+  (let ((d (if (== (== (.1 $1) \"D\") (@debit_normal (.0 $1))) (.2 $1) (ssub 0 (.2 $1))))\n+        (names (if $2 (@prefixes (.0 $1)) (list S (.0 $1)))))\n+    (fold names $0 @add_bal d))\n+fn entry_step({S I} Entry B)->{S I}:(fold (.1 $1) $0 @post_step $2)\n+fn accumulate([Entry] B)->{S I}:(fold $0 (map_new S I) @entry_step $1)\n+\n+fn balances([Entry] B)->(+ S {S I}):\n+  (match (list_get (@check_entries $0) 0)\n+    ((_) (ok (@accumulate $0 $1)))\n+    ((e) (err e)))\n+\n+test no_entries:(assert (== (@balances (list_new Entry) true) (ok (+ S {S I}) (map_new S I))))\n+\n+test flat_balances:(assert (== (@balances (list Entry\n+    (tup \"t1\" (list Posting (tup \"Assets:Cash\" \"D\" 100) (tup \"Income:Sales\" \"C\" 100)))\n+    (tup \"t2\" (list Posting (tup \"Expenses:Rent\" \"D\" 30) (tup \"Assets:Cash\" \"C\" 30)))) false)\n+  (ok (+ S {S I}) (map_put (map_put (map_put (map_new S I) \"Assets:Cash\" 70) \"Income:Sales\" 100) \"Expenses:Rent\" 30))))\n+\n+test rolled_up:(assert (== (@balances (list Entry\n+    (tup \"t1\" (list Posting (tup \"Assets:Bank:Main\" \"D\" 50) (tup \"Equity:Capital\" \"C\" 50)))) true)\n+  (ok (+ S {S I}) (map_put (map_put (map_put (map_put (map_put (map_new S I)\n+    \"Assets:Bank:Main\" 50) \"Assets:Bank\" 50) \"Assets\" 50) \"Equity:Capital\" 50) \"Equity\" 50))))\n+\n+test zero_kept:(assert (== (@balances (list Entry\n+    (tup \"z\" (list Posting (tup \"Assets:Cash\" \"D\" 5) (tup \"Assets:Cash\" \"C\" 5)))) false)\n+  (ok (+ S {S I}) (map_put (map_new S I) \"Assets:Cash\" 0))))\n+\n+test negative_balances:(assert (== (@balances (list Entry\n+    (tup \"n\" (list Posting (tup \"Liabilities:Loan\" \"D\" 10) (tup \"Assets:Cash\" \"C\" 10)))) false)\n+  (ok (+ S {S I}) (map_put (map_put (map_new S I) \"Liabilities:Loan\" -10) \"Assets:Cash\" -10))))\n+\n+test check_messages:(do\n+  (assert (== (@check_entries (list_new Entry)) (list_new S)))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"a\" (list Posting (tup \"Asset:Cash\" \"D\" 5) (tup \"Income:Sales\" \"X\" 5)))\n+    (tup \"a\" (list Posting (tup \"Income:Sales\" \"C\" 5))))) (list S \"E1.1: bad account\" \"E1.2: bad side\" \"E2: duplicate id\" \"E2: too few postings\")))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"x\" (list Posting (tup \"Assets:\" \"D\" 1) (tup \"Assets:A-B\" \"C\" 1) (tup \"Liabilities\" \"C\" 1) (tup \"\" \"C\" 1))))) (list S \"E1.1: bad account\" \"E1.2: bad account\" \"E1.4: bad account\")))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 0) (tup \"Income:Sales\" \"C\" 1000000001))))) (list S \"E1.1: bad amount\" \"E1.2: bad amount\")))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 3) (tup \"Income:Sales\" \"C\" 5))))) (list S \"E1: off by -2\")))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 3))))) (list S \"E1: too few postings\")))\n+  (assert (== (@check_entries (list Entry\n+    (tup \"b\" (list_new Posting)))) (list S \"E1: too few postings\"))))\n+\n+test balances_fail:(do\n+  (assert (== (@balances (list Entry (tup \"x\" (list Posting (tup \"Asset:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))) false)\n+    (err (+ S {S I}) \"E1.1: bad account\")))\n+  (assert (== (@balances (list Entry (tup \"a\" (list Posting (tup \"Assets:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))\n+      (tup \"a\" (list Posting (tup \"Assets:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))) true)\n+    (err (+ S {S I}) \"E2: duplicate id\"))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 353,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -37 +37 @@\n-      (if (== d 0) \"\" (str_concat (@tag $0) (str_concat \": off by \" (i64_to_str d)))))))\n+      (if (== d 0) \"\" (str_concat (@tag $0) (str_concat \": off by \" (i64_to_str d))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 255,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -42 +42 @@\n-      (append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S))))))\n+      (append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.7,
+   "bytes": 11414,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -41,2 +41,2 @@\n-    (append_s (if $1 (list S (str_concat (@tag $0) \": duplicate id\")) (list_new S))\n-      (append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S)))))\n+    (@append_s (if $1 (list S (str_concat (@tag $0) \": duplicate id\")) (list_new S))\n+      (@append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S)))))\n@@ -46 +46 @@\n-    (tup (append_s (.0 $0) (@entry_messages (sadd $1 1) dup e))\n+    (tup (@append_s (.0 $0) (@entry_messages (sadd $1 1) dup e))\n"
+  },
+  {
+   "argv": [
+    "run",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.06,
+   "bytes": 1390,
+   "codes": {}
+  }
+ ],
+ "final": "!bf2 balances\n\ntype Posting = (* S S I)\ntype Entry = (* S [Posting])\n\nfn alnum(I)->B:(| (& (>= $0 48) (<= $0 57)) (| (& (>= $0 65) (<= $0 90)) (& (>= $0 97) (<= $0 122))))\nfn seg_char_step(B I)->B:(& $0 (@alnum $1))\nfn valid_seg(S)->B:\n  (let ((b (str_to_bytes $0)))\n    (& (> (bytes_len b) 0) (fold b true @seg_char_step)))\nfn seg_step(B S)->B:(& $0 (@valid_seg $1))\nfn is_type(S)->B:(case $0 ((\"Assets\" \"Liabilities\" \"Equity\" \"Income\" \"Expenses\") true) (_ false))\nfn valid_account(S)->B:\n  (let ((segs (@split $0 58)))\n    (& (@is_type (get_or segs 0 \"\")) (fold segs true @seg_step)))\nfn valid_side(S)->B:(case $0 ((\"D\" \"C\") true) (_ false))\nfn valid_amount(I)->B:(& (>= $0 1) (<= $0 1000000000))\n\nfn tag(I)->S:(str_concat \"E\" (i64_to_str $0))\nfn post_tag(I I)->S:(str_concat (@tag $0) (str_concat \".\" (i64_to_str $1)))\nfn posting_error(I I Posting)->S:\n  (if (! (@valid_account (.0 $2))) (str_concat (@post_tag $0 $1) \": bad account\")\n    (if (! (@valid_side (.1 $2))) (str_concat (@post_tag $0 $1) \": bad side\")\n      (if (! (@valid_amount (.2 $2))) (str_concat (@post_tag $0 $1) \": bad amount\") \"\")))\nfn bad_step([S] I [Posting] I)->[S]:\n  (let ((m (@posting_error $3 (sadd $1 1) (get_or $2 $1 (tup \"\" \"\" 0)))))\n    (if (== m \"\") $0 (list_push $0 m)))\nfn push_s([S] S)->[S]:(list_push $0 $1)\nfn append_s([S] [S])->[S]:(fold $1 $0 @push_s)\nfn push_nonempty([S] S)->[S]:(if (== $1 \"\") $0 (list_push $0 $1))\nfn sum_step((* I I) Posting)->(* I I):\n  (if (== (.1 $1) \"D\") (tup (sadd (.0 $0) (.2 $1)) (.1 $0)) (tup (.0 $0) (sadd (.1 $0) (.2 $1))))\nfn count_error(I [Posting])->S:\n  (if (< (list_len $1) 2) (str_concat (@tag $0) \": too few postings\")\n    (let ((t (fold $1 (tup 0 0) @sum_step))\n          (d (ssub (.0 t) (.1 t))))\n      (if (== d 0) \"\" (str_concat (@tag $0) (str_concat \": off by \" (i64_to_str d))))))\nfn has_step(B S S)->B:(| $0 (== $1 $2))\nfn entry_messages(I B Entry)->[S]:\n  (let ((b (fold (range 0 (list_len (.1 $2))) (list_new S) @bad_step (.1 $2) $0)))\n    (@append_s (if $1 (list S (str_concat (@tag $0) \": duplicate id\")) (list_new S))\n      (@append_s b (if (== (list_len b) 0) (@push_nonempty (list_new S) (@count_error $0 (.1 $2))) (list_new S)))))\nfn check_step((* [S] [S]) I [Entry])->(* [S] [S]):\n  (let ((e (get_or $2 $1 (tup \"\" (list_new Posting))))\n        (dup (fold (.1 $0) false @has_step (.0 e))))\n    (tup (@append_s (.0 $0) (@entry_messages (sadd $1 1) dup e))\n      (list_push (.1 $0) (.0 e))))\nfn check_entries([Entry])->[S]:\n  (.0 (fold (range 0 (list_len $0)) (tup (list_new S) (list_new S)) @check_step $0))\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\nfn byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))\nfn split_step((* [S] I) I Bytes I)->(* [S] I):\n  (if (== (@byte $2 $1) $3)\n    (tup (list_push (.0 $0) (@text $2 (.1 $0) $1)) (sadd $1 1))\n    $0)\nfn split(S I)->[S]:\n  (let ((b (str_to_bytes $0))\n        (n (bytes_len b))\n        (r (fold (range 0 n) (tup (list_new S) 0) @split_step b $1)))\n    (list_push (.0 r) (@text b (.1 r) n)))\n\nfn prefix_step((* [S] S) S)->(* [S] S):\n  (let ((cur (if (== (list_len (.0 $0)) 0) $1 (str_concat (str_concat (.1 $0) \":\") $1))))\n    (tup (list_push (.0 $0) cur) cur))\nfn prefixes(S)->[S]:(.0 (fold (@split $0 58) (tup (list_new S) \"\") @prefix_step))\nfn debit_normal(S)->B:(case (get_or (@split $0 58) 0 \"\") ((\"Assets\" \"Expenses\") true) (_ false))\nfn add_bal({S I} S I)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\nfn post_step({S I} Posting B)->{S I}:\n  (let ((d (if (== (== (.1 $1) \"D\") (@debit_normal (.0 $1))) (.2 $1) (ssub 0 (.2 $1))))\n        (names (if $2 (@prefixes (.0 $1)) (list S (.0 $1)))))\n    (fold names $0 @add_bal d))\nfn entry_step({S I} Entry B)->{S I}:(fold (.1 $1) $0 @post_step $2)\nfn accumulate([Entry] B)->{S I}:(fold $0 (map_new S I) @entry_step $1)\n\nfn balances([Entry] B)->(+ S {S I}):\n  (match (list_get (@check_entries $0) 0)\n    ((_) (ok (@accumulate $0 $1)))\n    ((e) (err e)))\n\ntest no_entries:(assert (== (@balances (list_new Entry) true) (ok (+ S {S I}) (map_new S I))))\n\ntest flat_balances:(assert (== (@balances (list Entry\n    (tup \"t1\" (list Posting (tup \"Assets:Cash\" \"D\" 100) (tup \"Income:Sales\" \"C\" 100)))\n    (tup \"t2\" (list Posting (tup \"Expenses:Rent\" \"D\" 30) (tup \"Assets:Cash\" \"C\" 30)))) false)\n  (ok (+ S {S I}) (map_put (map_put (map_put (map_new S I) \"Assets:Cash\" 70) \"Income:Sales\" 100) \"Expenses:Rent\" 30))))\n\ntest rolled_up:(assert (== (@balances (list Entry\n    (tup \"t1\" (list Posting (tup \"Assets:Bank:Main\" \"D\" 50) (tup \"Equity:Capital\" \"C\" 50)))) true)\n  (ok (+ S {S I}) (map_put (map_put (map_put (map_put (map_put (map_new S I)\n    \"Assets:Bank:Main\" 50) \"Assets:Bank\" 50) \"Assets\" 50) \"Equity:Capital\" 50) \"Equity\" 50))))\n\ntest zero_kept:(assert (== (@balances (list Entry\n    (tup \"z\" (list Posting (tup \"Assets:Cash\" \"D\" 5) (tup \"Assets:Cash\" \"C\" 5)))) false)\n  (ok (+ S {S I}) (map_put (map_new S I) \"Assets:Cash\" 0))))\n\ntest negative_balances:(assert (== (@balances (list Entry\n    (tup \"n\" (list Posting (tup \"Liabilities:Loan\" \"D\" 10) (tup \"Assets:Cash\" \"C\" 10)))) false)\n  (ok (+ S {S I}) (map_put (map_put (map_new S I) \"Liabilities:Loan\" -10) \"Assets:Cash\" -10))))\n\ntest check_messages:(do\n  (assert (== (@check_entries (list_new Entry)) (list_new S)))\n  (assert (== (@check_entries (list Entry\n    (tup \"a\" (list Posting (tup \"Asset:Cash\" \"D\" 5) (tup \"Income:Sales\" \"X\" 5)))\n    (tup \"a\" (list Posting (tup \"Income:Sales\" \"C\" 5))))) (list S \"E1.1: bad account\" \"E1.2: bad side\" \"E2: duplicate id\" \"E2: too few postings\")))\n  (assert (== (@check_entries (list Entry\n    (tup \"x\" (list Posting (tup \"Assets:\" \"D\" 1) (tup \"Assets:A-B\" \"C\" 1) (tup \"Liabilities\" \"C\" 1) (tup \"\" \"C\" 1))))) (list S \"E1.1: bad account\" \"E1.2: bad account\" \"E1.4: bad account\")))\n  (assert (== (@check_entries (list Entry\n    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 0) (tup \"Income:Sales\" \"C\" 1000000001))))) (list S \"E1.1: bad amount\" \"E1.2: bad amount\")))\n  (assert (== (@check_entries (list Entry\n    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 3) (tup \"Income:Sales\" \"C\" 5))))) (list S \"E1: off by -2\")))\n  (assert (== (@check_entries (list Entry\n    (tup \"\" (list Posting (tup \"Assets:Cash\" \"D\" 3))))) (list S \"E1: too few postings\")))\n  (assert (== (@check_entries (list Entry\n    (tup \"b\" (list_new Posting)))) (list S \"E1: too few postings\"))))\n\ntest balances_fail:(do\n  (assert (== (@balances (list Entry (tup \"x\" (list Posting (tup \"Asset:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))) false)\n    (err (+ S {S I}) \"E1.1: bad account\")))\n  (assert (== (@balances (list Entry (tup \"a\" (list Posting (tup \"Assets:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))\n      (tup \"a\" (list Posting (tup \"Assets:Cash\" \"D\" 1) (tup \"Income:Sales\" \"C\" 1)))) true)\n    (err (+ S {S I}) \"E2: duplicate id\"))))\n"
+}

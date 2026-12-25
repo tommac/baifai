@@ -1,0 +1,98 @@
+{
+ "task": "ledger.balances",
+ "model": "sonnet",
+ "arm": "new",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "turns": 7,
+ "cost_usd": 0.16691139999999996,
+ "seconds": 27,
+ "reply": "accepted",
+ "usage": {
+  "input": 14,
+  "cache_read": 201654,
+  "cache_write": 26842,
+  "output": 3935,
+  "thinking": 561
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 350,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,107 @@\n+!bf2 ledger\n+\n+fn isdigit(I)->B:(& (>= $0 48) (<= $0 57))\n+fn isupper(I)->B:(& (>= $0 65) (<= $0 90))\n+fn islower(I)->B:(& (>= $0 97) (<= $0 122))\n+fn alnum(I)->B:(| (@isdigit $0) (| (@isupper $0) (@islower $0)))\n+\n+; state: ok, current segment nonempty\n+fn seg_step((* B B) I)->(* B B):\n+  (if (== $1 58)\n+    (tup (& (.0 $0) (.1 $0)) false)\n+    (tup (& (.0 $0) (@alnum $1)) true))\n+fn istype(S)->B:(case $0 ((\"Assets\" \"Liabilities\" \"Equity\" \"Income\" \"Expenses\") true) (_ false))\n+fn debit_type(S)->B:(case $0 ((\"Assets\" \"Expenses\") true) (_ false))\n+\n+fn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n+\n+; state: prefixes ending before each colon, position\n+fn pre_step((* [S] I) I Bytes)->(* [S] I):\n+  (tup (if (== $1 58) (list_push (.0 $0) (@text $2 0 (.1 $0))) (.0 $0)) (sadd (.1 $0) 1))\n+fn ancestors(S)->[S]:\n+  (let ((b (str_to_bytes $0)))\n+    (.0 (fold b (tup (list_new S) 0) @pre_step b)))\n+\n+fn valid_account(S)->B:\n+  (let ((r (fold (str_to_bytes $0) (tup true false) @seg_step))\n+        (a (@ancestors $0))\n+        (t (get_or a 0 $0)))\n+    (& (& (.0 r) (.1 r)) (@istype t)))\n+\n+fn valid_posting((* S S I))->B:\n+  (let ((side (.1 $0)) (n (.2 $0)))\n+    (& (& (@valid_account (.0 $0)) (| (== side \"D\") (== side \"C\")))\n+       (& (>= n 1) (<= n 1000000000)))))\n+\n+; state: all valid, debits minus credits (exact)\n+fn check_step((* B BigInt) (* S S I))->(* B BigInt):\n+  (let ((n (bi (.2 $1))))\n+    (tup (& (.0 $0) (@valid_posting $1))\n+         (if (== (.1 $1) \"D\") (bi+ (.1 $0) n) (bi- (.1 $0) n)))))\n+\n+; state: ok so far, ids seen\n+fn entry_step((* B {S B}) (* S [(* S S I)]))->(* B {S B}):\n+  (let ((id (.0 $1))\n+        (ps (.1 $1))\n+        (r (fold ps (tup true (bi 0)) @check_step))\n+        (dup (get_or (.1 $0) id false))\n+        (good (& (& (.0 $0) (! dup)) (& (.0 r) (& (>= (list_len ps) 2) (bi== (.1 r) (bi 0)))))))\n+    (tup good (map_put (.1 $0) id true))))\n+\n+fn valid([(* S [(* S S I)])])->B:\n+  (.0 (fold $0 (tup true (map_new S B)) @entry_step))\n+\n+fn add({S I} S I)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\n+\n+fn post_step({S I} (* S S I) B)->{S I}:\n+  (let ((acct (.0 $1))\n+        (a (@ancestors acct))\n+        (t (get_or a 0 acct))\n+        (v (if (== (@debit_type t) (== (.1 $1) \"D\")) (.2 $1) (ssub 0 (.2 $1))))\n+        (m (@add $0 acct v)))\n+    (if $2 (fold a m @add v) m)))\n+\n+fn entry_post({S I} (* S [(* S S I)]) B)->{S I}:(fold (.1 $1) $0 @post_step $2)\n+\n+fn balances([(* S [(* S S I)])] B)->(+ S {S I}):\n+  (if (@valid $0)\n+    (ok (fold $0 (map_new S I) @entry_post $1))\n+    (err \"invalid entries\"))\n+\n+test rolled:(let ((e (list (* S [(* S S I)])\n+    (tup \"\" (list (* S S I) (tup \"Assets:Bank:A1\" \"D\" 100) (tup \"Income:Sales\" \"C\" 100)))\n+    (tup \"2\" (list (* S S I) (tup \"Assets:Bank\" \"C\" 100) (tup \"Assets\" \"D\" 100))))))\n+  (do\n+    (assert (== (@balances e false)\n+      (ok (+ S {S I}) (|> (map_new S I) (map_put \"Assets:Bank:A1\" 100) (map_put \"Income:Sales\" 100) (map_put \"Assets:Bank\" -100) (map_put \"Assets\" 100)))))\n+    (assert (== (@balances e true)\n+      (ok (+ S {S I}) (|> (map_new S I) (map_put \"Assets:Bank:A1\" 100) (map_put \"Income:Sales\" 100) (map_put \"Income\" 100) (map_put \"Assets:Bank\" 0) (map_put \"Assets\" 100)))))))\n+\n+test empty:(do\n+  (assert (== (@balances (list_new (* S [(* S S I)])) true) (ok (+ S {S I}) (map_new S I)))))\n+\n+test signs:(assert (== (@balances (list (* S [(* S S I)])\n+    (tup \"a\" (list (* S S I) (tup \"Expenses\" \"C\" 1000000000) (tup \"Liabilities\" \"D\" 1000000000)))) false)\n+  (ok (+ S {S I}) (|> (map_new S I) (map_put \"Expenses\" -1000000000) (map_put \"Liabilities\" -1000000000)))))\n+\n+fn fails([(* S [(* S S I)])])->B:(match (@balances $0 false) ((_) true) ((m) false))\n+fn one(S S I S S I)->[(* S [(* S S I)])]:\n+  (list (* S [(* S S I)]) (tup \"x\" (list (* S S I) (tup $0 $1 $2) (tup $3 $4 $5))))\n+\n+test failures:(do\n+  (assert (! (@fails (@one \"Assets\" \"D\" 1 \"Equity\" \"C\" 1))))\n+  (assert (@fails (@one \"Assets:\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"Assets::a\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"AssetsX\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \":Assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"Assets:a b\" \"D\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"Assets\" \"d\" 1 \"Equity\" \"C\" 1)))\n+  (assert (@fails (@one \"Assets\" \"D\" 0 \"Equity\" \"C\" 0)))\n+  (assert (@fails (@one \"Assets\" \"D\" 1000000001 \"Equity\" \"C\" 1000000001)))\n+  (assert (@fails (@one \"Assets\" \"D\" 2 \"Equity\" \"C\" 1)))\n+  (assert (@fails (list (* S [(* S S I)]) (tup \"x\" (list_new (* S S I))))))\n+  (assert (@fails (list (* S [(* S S I)]) (tup \"x\" (list (* S S I) (tup \"Assets\" \"D\" 1))))))\n+  (let ((e (@one \"Assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n+    (assert (@fails (list_push e (get_or e 0 (tup \"\" (list_new (* S S I)))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -34 +34 @@\n-       (& (>= n 1) (<= n 1000000000)))))\n+       (& (>= n 1) (<= n 1000000000))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 347,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -40 +40 @@\n-         (if (== (.1 $1) \"D\") (bi+ (.1 $0) n) (bi- (.1 $0) n)))))\n+         (if (== (.1 $1) \"D\") (bi+ (.1 $0) n) (bi- (.1 $0) n))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 465,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -49 +49 @@\n-    (tup good (map_put (.1 $0) id true))))\n+    (tup good (map_put (.1 $0) id true)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "balances.bfc",
+    "balances.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.37,
+   "bytes": 788,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -62 +62 @@\n-    (if $2 (fold a m @add v) m)))\n+    (if $2 (fold a m @add v) m))\n"
+  }
+ ],
+ "final": "!bf2 ledger\n\nfn isdigit(I)->B:(& (>= $0 48) (<= $0 57))\nfn isupper(I)->B:(& (>= $0 65) (<= $0 90))\nfn islower(I)->B:(& (>= $0 97) (<= $0 122))\nfn alnum(I)->B:(| (@isdigit $0) (| (@isupper $0) (@islower $0)))\n\n; state: ok, current segment nonempty\nfn seg_step((* B B) I)->(* B B):\n  (if (== $1 58)\n    (tup (& (.0 $0) (.1 $0)) false)\n    (tup (& (.0 $0) (@alnum $1)) true))\nfn istype(S)->B:(case $0 ((\"Assets\" \"Liabilities\" \"Equity\" \"Income\" \"Expenses\") true) (_ false))\nfn debit_type(S)->B:(case $0 ((\"Assets\" \"Expenses\") true) (_ false))\n\nfn text(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) \"\") ((b) (match (bytes_to_str b) ((_) \"\") ((s) s))))\n\n; state: prefixes ending before each colon, position\nfn pre_step((* [S] I) I Bytes)->(* [S] I):\n  (tup (if (== $1 58) (list_push (.0 $0) (@text $2 0 (.1 $0))) (.0 $0)) (sadd (.1 $0) 1))\nfn ancestors(S)->[S]:\n  (let ((b (str_to_bytes $0)))\n    (.0 (fold b (tup (list_new S) 0) @pre_step b)))\n\nfn valid_account(S)->B:\n  (let ((r (fold (str_to_bytes $0) (tup true false) @seg_step))\n        (a (@ancestors $0))\n        (t (get_or a 0 $0)))\n    (& (& (.0 r) (.1 r)) (@istype t)))\n\nfn valid_posting((* S S I))->B:\n  (let ((side (.1 $0)) (n (.2 $0)))\n    (& (& (@valid_account (.0 $0)) (| (== side \"D\") (== side \"C\")))\n       (& (>= n 1) (<= n 1000000000))))\n\n; state: all valid, debits minus credits (exact)\nfn check_step((* B BigInt) (* S S I))->(* B BigInt):\n  (let ((n (bi (.2 $1))))\n    (tup (& (.0 $0) (@valid_posting $1))\n         (if (== (.1 $1) \"D\") (bi+ (.1 $0) n) (bi- (.1 $0) n))))\n\n; state: ok so far, ids seen\nfn entry_step((* B {S B}) (* S [(* S S I)]))->(* B {S B}):\n  (let ((id (.0 $1))\n        (ps (.1 $1))\n        (r (fold ps (tup true (bi 0)) @check_step))\n        (dup (get_or (.1 $0) id false))\n        (good (& (& (.0 $0) (! dup)) (& (.0 r) (& (>= (list_len ps) 2) (bi== (.1 r) (bi 0)))))))\n    (tup good (map_put (.1 $0) id true)))\n\nfn valid([(* S [(* S S I)])])->B:\n  (.0 (fold $0 (tup true (map_new S B)) @entry_step))\n\nfn add({S I} S I)->{S I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))\n\nfn post_step({S I} (* S S I) B)->{S I}:\n  (let ((acct (.0 $1))\n        (a (@ancestors acct))\n        (t (get_or a 0 acct))\n        (v (if (== (@debit_type t) (== (.1 $1) \"D\")) (.2 $1) (ssub 0 (.2 $1))))\n        (m (@add $0 acct v)))\n    (if $2 (fold a m @add v) m))\n\nfn entry_post({S I} (* S [(* S S I)]) B)->{S I}:(fold (.1 $1) $0 @post_step $2)\n\nfn balances([(* S [(* S S I)])] B)->(+ S {S I}):\n  (if (@valid $0)\n    (ok (fold $0 (map_new S I) @entry_post $1))\n    (err \"invalid entries\"))\n\ntest rolled:(let ((e (list (* S [(* S S I)])\n    (tup \"\" (list (* S S I) (tup \"Assets:Bank:A1\" \"D\" 100) (tup \"Income:Sales\" \"C\" 100)))\n    (tup \"2\" (list (* S S I) (tup \"Assets:Bank\" \"C\" 100) (tup \"Assets\" \"D\" 100))))))\n  (do\n    (assert (== (@balances e false)\n      (ok (+ S {S I}) (|> (map_new S I) (map_put \"Assets:Bank:A1\" 100) (map_put \"Income:Sales\" 100) (map_put \"Assets:Bank\" -100) (map_put \"Assets\" 100)))))\n    (assert (== (@balances e true)\n      (ok (+ S {S I}) (|> (map_new S I) (map_put \"Assets:Bank:A1\" 100) (map_put \"Income:Sales\" 100) (map_put \"Income\" 100) (map_put \"Assets:Bank\" 0) (map_put \"Assets\" 100)))))))\n\ntest empty:(do\n  (assert (== (@balances (list_new (* S [(* S S I)])) true) (ok (+ S {S I}) (map_new S I)))))\n\ntest signs:(assert (== (@balances (list (* S [(* S S I)])\n    (tup \"a\" (list (* S S I) (tup \"Expenses\" \"C\" 1000000000) (tup \"Liabilities\" \"D\" 1000000000)))) false)\n  (ok (+ S {S I}) (|> (map_new S I) (map_put \"Expenses\" -1000000000) (map_put \"Liabilities\" -1000000000)))))\n\nfn fails([(* S [(* S S I)])])->B:(match (@balances $0 false) ((_) true) ((m) false))\nfn one(S S I S S I)->[(* S [(* S S I)])]:\n  (list (* S [(* S S I)]) (tup \"x\" (list (* S S I) (tup $0 $1 $2) (tup $3 $4 $5))))\n\ntest failures:(do\n  (assert (! (@fails (@one \"Assets\" \"D\" 1 \"Equity\" \"C\" 1))))\n  (assert (@fails (@one \"Assets:\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"Assets::a\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"AssetsX\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \":Assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"Assets:a b\" \"D\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"Assets\" \"d\" 1 \"Equity\" \"C\" 1)))\n  (assert (@fails (@one \"Assets\" \"D\" 0 \"Equity\" \"C\" 0)))\n  (assert (@fails (@one \"Assets\" \"D\" 1000000001 \"Equity\" \"C\" 1000000001)))\n  (assert (@fails (@one \"Assets\" \"D\" 2 \"Equity\" \"C\" 1)))\n  (assert (@fails (list (* S [(* S S I)]) (tup \"x\" (list_new (* S S I))))))\n  (assert (@fails (list (* S [(* S S I)]) (tup \"x\" (list (* S S I) (tup \"Assets\" \"D\" 1))))))\n  (let ((e (@one \"Assets\" \"D\" 1 \"Equity\" \"C\" 1)))\n    (assert (@fails (list_push e (get_or e 0 (tup \"\" (list_new (* S S I)))))))))\n"
+}

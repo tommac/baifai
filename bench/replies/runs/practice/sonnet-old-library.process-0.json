@@ -1,0 +1,128 @@
+{
+ "task": "library.process",
+ "model": "sonnet",
+ "arm": "old",
+ "rep": 0,
+ "effort": "low",
+ "accepted": true,
+ "agree": true,
+ "wrong": "",
+ "stopped": false,
+ "turns": 9,
+ "cost_usd": 0.2370573,
+ "seconds": 52,
+ "reply": "accepted",
+ "usage": {
+  "input": 18,
+  "cache_read": 291993,
+  "cache_write": 33163,
+  "output": 7517,
+  "thinking": 1943
+ },
+ "calls": [
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -0,0 +1,191 @@\n+!bf2 lending\n+; loans title->(member,due); queues; fine totals; loan counts; messages; last day\n+type St = (* {S (* S I)} {S [S]} {S I} {S I} [S] I)\n+type Ev = (* I S S S)\n+type Out = (* [S] {S I} {S [S]})\n+\n+fn closed(I)->B:(== (smod_or $0 7 0) 6)\n+fn kind_ok(S)->B:(| (== $0 \"book\") (== $0 \"film\"))\n+fn length(S)->I:(if (== $0 \"book\") 14 3)\n+fn rate(S)->I:(if (== $0 \"book\") 10 50)\n+fn cap(S)->I:(if (== $0 \"book\") 200 500)\n+fn due_day(I S)->I:\n+  (let ((d (sadd $0 (@length $1))))\n+    (if (@closed d) (sadd d 1) d))\n+; closed days in 0..$0\n+fn closed_upto(I)->I:(sadd (sdiv_or $0 7 0) (if (@closed $0) 1 0))\n+fn fine(S I I)->I:\n+  (if (<= $2 $1) 0\n+    (let ((open (ssub (ssub $2 $1) (ssub (@closed_upto $2) (@closed_upto $1)))))\n+      (clamp (smul open (@rate $0)) 0 (@cap $0))))\n+\n+fn has_step(B S S)->B:(| $0 (== $1 $2))\n+fn has([S] S)->B:(fold $0 false @has_step $1)\n+fn differs(S S)->B:(!= $0 $1)\n+fn pos_step((* I I) S S)->(* I I):\n+  (let ((i (sadd (.0 $0) 1)))\n+    (tup i (if (== $1 $2) i (.1 $0))))\n+fn position([S] S)->I:(.1 (fold $0 (tup 0 0) @pos_step $1))\n+\n+fn queue(St S)->[S]:(get_or (.1 $0) $1 (list_new S))\n+fn put_queue({S [S]} S [S])->{S [S]}:\n+  (if (== (list_len $2) 0) (map_del $0 $1) (map_put $0 $1 $2))\n+fn holds(St S S)->B:\n+  (match (map_get (.0 $0) $1)\n+    ((_) false)\n+    ((l) (== (.0 l) $2)))\n+fn is_loaned(St S)->B:(match (map_get (.0 $0) $1) ((_) false) ((l) true))\n+fn say(St S I)->St:\n+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (list_push (.4 $0) $1) $2)\n+\n+; state, day, member, title, kind\n+fn lend(St I S S S)->St:\n+  (let ((due (@due_day $1 $4))\n+        (q (@queue $0 $3))\n+        (rest (filter q @differs $2)))\n+    (tup (map_put (.0 $0) $3 (tup $2 due))\n+         (@put_queue (.1 $0) $3 rest)\n+         (.2 $0)\n+         (map_put (.3 $0) $2 (sadd (get_or (.3 $0) $2 0) 1))\n+         (list_push (.4 $0) (str_concat \"due \" (i64_to_str due)))\n+         $1))\n+fn borrow(St I S S S)->St:\n+  (if (@is_loaned $0 $3) (@say $0 \"on loan\" $1)\n+    (let ((q (@queue $0 $3)))\n+      (if (if (== (list_len q) 0) false (!= (get_or q 0 \"\") $2)) (@say $0 \"reserved\" $1)\n+        (if (>= (get_or (.2 $0) $2 0) 200) (@say $0 \"blocked\" $1)\n+          (if (>= (get_or (.3 $0) $2 0) 2) (@say $0 \"limit\" $1)\n+            (@lend $0 $1 $2 $3 $4)))))))\n+fn add_fine({S I} S I)->{S I}:\n+  (if (> $2 0) (map_put $0 $1 (sadd (get_or $0 $1 0) $2)) $0)\n+fn end_loan(St I S S S I)->St:\n+  (let ((n (@fine $4 $5 $1)))\n+    (tup (map_del (.0 $0) $3)\n+         (.1 $0)\n+         (@add_fine (.2 $0) $2 n)\n+         (map_put (.3 $0) $2 (ssub (get_or (.3 $0) $2 0) 1))\n+         (list_push (.4 $0) (str_concat \"fine \" (i64_to_str n)))\n+         $1))\n+fn give_back(St I S S S)->St:\n+  (match (map_get (.0 $0) $3)\n+    ((_) (@say $0 \"not borrower\" $1))\n+    ((l) (if (== (.0 l) $2)\n+           (@end_loan $0 $1 $2 $3 $4 (.1 l))\n+           (@say $0 \"not borrower\" $1))))\n+fn join_queue(St I S S [S])->St:\n+  (let ((q (list_push $4 $2)))\n+    (tup (.0 $0)\n+         (map_put (.1 $0) $3 q)\n+         (.2 $0)\n+         (.3 $0)\n+         (list_push (.4 $0) (str_concat \"place \" (i64_to_str (list_len q))))\n+         $1))\n+fn reserve(St I S S)->St:\n+  (if (@holds $0 $3 $2) (@say $0 \"has it\" $1)\n+    (let ((q (@queue $0 $3)))\n+      (if (@has q $2) (@say $0 \"already\" $1)\n+        (if (if (@is_loaned $0 $3) false (== (list_len q) 0)) (@say $0 \"available\" $1)\n+          (@join_queue $0 $1 $2 $3 q))))))\n+fn unqueue(St I S S [S])->St:\n+  (tup (.0 $0)\n+       (@put_queue (.1 $0) $3 (filter $4 @differs $2))\n+       (.2 $0)\n+       (.3 $0)\n+       (list_push (.4 $0) \"cancelled\")\n+       $1))\n+fn cancel(St I S S)->St:\n+  (let ((q (@queue $0 $3)))\n+    (if (@has q $2) (@unqueue $0 $1 $2 $3 q) (@say $0 \"no reservation\" $1)))\n+\n+fn act(St I S S S S)->(+ S St):\n+  (case $2\n+    (\"borrow\" (ok (@borrow $0 $1 $3 $4 $5)))\n+    (\"return\" (ok (@give_back $0 $1 $3 $4 $5)))\n+    (\"reserve\" (ok (@reserve $0 $1 $3 $4)))\n+    (\"cancel\" (ok (@cancel $0 $1 $3 $4)))\n+    (_ (err \"unknown action\"))))\n+fn event(St Ev {S S})->(+ S St):\n+  (let ((day (.0 $1))\n+        (member (.2 $1))\n+        (title (.3 $1)))\n+    (if (< day 0) (err \"negative day\")\n+      (if (@closed day) (err \"closed day\")\n+        (if (< day (.5 $0)) (err \"day goes back\")\n+          (if (== member \"\") (err \"empty member\")\n+            (match (map_get $2 title)\n+              ((_) (err \"unknown title\"))\n+              ((kind) (@act $0 day (.1 $1) member title kind)))))))))\n+fn step((+ S St) Ev {S S})->(+ S St):\n+  (match $0\n+    ((e) (err e))\n+    ((s) (@event s $1 $2)))\n+fn kinds_step(B S {S S})->B:(& $0 (@kind_ok (get_or $2 $1 \"\")))\n+fn start()->St:\n+  (tup (map_new S (* S I)) (map_new S [S]) (map_new S I) (map_new S I) (list_new S) 0)\n+\n+fn process({S S} [(* I S S S)])->(+ S (* [S] {S I} {S [S]})):\n+  (if (! (fold (map_keys $0) true @kinds_step $0)) (err \"unknown kind\")\n+    (match (fold $1 (ok (+ S St) (@start)) @step $0)\n+      ((e) (err e))\n+      ((s) (ok (tup (.4 s) (.2 s) (.1 s))))))\n+\n+fn titles()->{S S}:\n+  (map_put (map_put (map_put (map_new S S) \"a\" \"book\") \"f\" \"film\") \"g\" \"film\")\n+fn failed((+ S Out))->B:(match $0 ((e) true) ((v) false))\n+fn msgs((+ S Out))->[S]:(match $0 ((e) (list S e)) ((v) (.0 v)))\n+fn totals((+ S Out))->{S I}:(match $0 ((e) (map_new S I)) ((v) (.1 v)))\n+fn queues((+ S Out))->{S [S]}:(match $0 ((e) (map_new S [S])) ((v) (.2 v)))\n+fn one(I S S S)->B:(@failed (@process (@titles) (list Ev (tup $0 $1 $2 $3))))\n+\n+test empty:(do\n+  (assert (== (@msgs (@process (@titles) (list_new Ev))) (list_new S)))\n+  (assert (== (@msgs (@process (map_new S S) (list_new Ev))) (list_new S)))\n+  (assert (@failed (@process (map_put (map_new S S) \"x\" \"Book\") (list_new Ev)))))\n+\n+test failures:(do\n+  (assert (@one -1 \"borrow\" \"m\" \"a\"))\n+  (assert (@one 6 \"borrow\" \"m\" \"a\"))\n+  (assert (@one 0 \"Borrow\" \"m\" \"a\"))\n+  (assert (@one 0 \"borrow\" \"\" \"a\"))\n+  (assert (@one 0 \"borrow\" \"m\" \"z\"))\n+  (assert (@failed (@process (@titles) (list Ev (tup 2 \"cancel\" \"m\" \"a\") (tup 1 \"cancel\" \"m\" \"a\"))))))\n+\n+test flow:(let ((r (@process (@titles) (list Ev\n+    (tup 0 \"reserve\" \"m\" \"a\")\n+    (tup 0 \"borrow\" \"m\" \"a\")\n+    (tup 0 \"borrow\" \"m\" \"a\")\n+    (tup 0 \"reserve\" \"m\" \"a\")\n+    (tup 0 \"reserve\" \"n\" \"a\")\n+    (tup 0 \"reserve\" \"n\" \"a\")\n+    (tup 0 \"reserve\" \"o\" \"a\")\n+    (tup 0 \"return\" \"n\" \"a\")\n+    (tup 0 \"return\" \"m\" \"a\")\n+    (tup 0 \"borrow\" \"o\" \"a\")\n+    (tup 0 \"reserve\" \"p\" \"a\")\n+    (tup 0 \"cancel\" \"o\" \"a\")\n+    (tup 0 \"cancel\" \"o\" \"a\")\n+    (tup 0 \"borrow\" \"n\" \"a\")\n+    (tup 0 \"borrow\" \"n\" \"f\")\n+    (tup 0 \"borrow\" \"n\" \"g\")))))\n+  (do\n+    (assert (== (@msgs r) (list S \"available\" \"due 14\" \"on loan\" \"has it\" \"place 1\" \"already\" \"place 2\"\n+      \"not borrower\" \"fine 0\" \"reserved\" \"place 3\" \"cancelled\" \"no reservation\" \"due 14\" \"due 3\" \"limit\")))\n+    (assert (== (@totals r) (map_new S I)))\n+    (assert (== (@queues r) (map_put (map_new S [S]) \"a\" (list S \"p\"))))))\n+\n+test fines:(let ((r (@process (@titles) (list Ev\n+    (tup 0 \"borrow\" \"m\" \"f\")\n+    (tup 7 \"return\" \"m\" \"f\")\n+    (tup 7 \"borrow\" \"m\" \"f\")\n+    (tup 11 \"return\" \"m\" \"f\")\n+    (tup 11 \"borrow\" \"m\" \"a\")))))\n+  (do\n+    (assert (== (@msgs r) (list S \"due 3\" \"fine 150\" \"due 10\" \"fine 50\" \"blocked\")))\n+    (assert (== (@totals r) (map_put (map_new S I) \"m\" 200)))))\n+\n+test math:(do\n+  (assert (== (@due_day 0 \"film\") 3))\n+  (assert (== (@due_day 3 \"film\") 7))\n+  (assert (== (@fine \"film\" 3 7) 150))\n+  (assert (== (@fine \"film\" 3 3) 0))\n+  (assert (== (@fine \"book\" 0 700) 200)))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.02,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -58 +58 @@\n-            (@lend $0 $1 $2 $3 $4)))))))\n+            (@lend $0 $1 $2 $3 $4))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 343,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -88 +88 @@\n-          (@join_queue $0 $1 $2 $3 q))))))\n+          (@join_queue $0 $1 $2 $3 q)))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.01,
+   "bytes": 342,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -95 +95 @@\n-       $1))\n+       $1)\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.05,
+   "bytes": 463,
+   "codes": {
+    "E_COMPACT_SYNTAX": 1
+   },
+   "file": "--- \n+++ \n@@ -106 +106 @@\n-    (_ (err \"unknown action\"))))\n+    (_ (err \"unknown action\")))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "1",
+   "seconds": 0.92,
+   "bytes": 3415,
+   "codes": {
+    "E_TOTAL_UNPROVEN": 9
+   },
+   "file": "--- \n+++ \n@@ -117 +117 @@\n-              ((kind) (@act $0 day (.1 $1) member title kind)))))))))\n+              ((kind) (@act $0 day (.1 $1) member title kind))))))))\n"
+  },
+  {
+   "argv": [
+    "build-total",
+    "process.bfc",
+    "process.bf",
+    "--json"
+   ],
+   "exit": "0",
+   "seconds": 0.31,
+   "bytes": 11762,
+   "codes": {},
+   "file": "--- \n+++ \n@@ -17,5 +17,5 @@\n-fn fine(S I I)->I:\n-  (if (<= $2 $1) 0\n-    (let ((open (ssub (ssub $2 $1) (ssub (@closed_upto $2) (@closed_upto $1)))))\n-      (clamp (smul open (@rate $0)) 0 (@cap $0))))\n-\n+fn minus(I I)->I:(ssub $0 $1)\n+fn times(I I)->I:(smul $0 $1)\n+fn open_days(I I)->I:(@minus (@minus $1 $0) (@minus (@closed_upto $1) (@closed_upto $0)))\n+fn charge(I S)->I:(clamp (@times $0 (@rate $1)) 0 (@cap $1))\n+fn fine(S I I)->I:(if (<= $2 $1) 0 (@charge (@open_days $1 $2) $0))\n"
+  }
+ ],
+ "final": "!bf2 lending\n; loans title->(member,due); queues; fine totals; loan counts; messages; last day\ntype St = (* {S (* S I)} {S [S]} {S I} {S I} [S] I)\ntype Ev = (* I S S S)\ntype Out = (* [S] {S I} {S [S]})\n\nfn closed(I)->B:(== (smod_or $0 7 0) 6)\nfn kind_ok(S)->B:(| (== $0 \"book\") (== $0 \"film\"))\nfn length(S)->I:(if (== $0 \"book\") 14 3)\nfn rate(S)->I:(if (== $0 \"book\") 10 50)\nfn cap(S)->I:(if (== $0 \"book\") 200 500)\nfn due_day(I S)->I:\n  (let ((d (sadd $0 (@length $1))))\n    (if (@closed d) (sadd d 1) d))\n; closed days in 0..$0\nfn closed_upto(I)->I:(sadd (sdiv_or $0 7 0) (if (@closed $0) 1 0))\nfn minus(I I)->I:(ssub $0 $1)\nfn times(I I)->I:(smul $0 $1)\nfn open_days(I I)->I:(@minus (@minus $1 $0) (@minus (@closed_upto $1) (@closed_upto $0)))\nfn charge(I S)->I:(clamp (@times $0 (@rate $1)) 0 (@cap $1))\nfn fine(S I I)->I:(if (<= $2 $1) 0 (@charge (@open_days $1 $2) $0))\nfn has_step(B S S)->B:(| $0 (== $1 $2))\nfn has([S] S)->B:(fold $0 false @has_step $1)\nfn differs(S S)->B:(!= $0 $1)\nfn pos_step((* I I) S S)->(* I I):\n  (let ((i (sadd (.0 $0) 1)))\n    (tup i (if (== $1 $2) i (.1 $0))))\nfn position([S] S)->I:(.1 (fold $0 (tup 0 0) @pos_step $1))\n\nfn queue(St S)->[S]:(get_or (.1 $0) $1 (list_new S))\nfn put_queue({S [S]} S [S])->{S [S]}:\n  (if (== (list_len $2) 0) (map_del $0 $1) (map_put $0 $1 $2))\nfn holds(St S S)->B:\n  (match (map_get (.0 $0) $1)\n    ((_) false)\n    ((l) (== (.0 l) $2)))\nfn is_loaned(St S)->B:(match (map_get (.0 $0) $1) ((_) false) ((l) true))\nfn say(St S I)->St:\n  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (list_push (.4 $0) $1) $2)\n\n; state, day, member, title, kind\nfn lend(St I S S S)->St:\n  (let ((due (@due_day $1 $4))\n        (q (@queue $0 $3))\n        (rest (filter q @differs $2)))\n    (tup (map_put (.0 $0) $3 (tup $2 due))\n         (@put_queue (.1 $0) $3 rest)\n         (.2 $0)\n         (map_put (.3 $0) $2 (sadd (get_or (.3 $0) $2 0) 1))\n         (list_push (.4 $0) (str_concat \"due \" (i64_to_str due)))\n         $1))\nfn borrow(St I S S S)->St:\n  (if (@is_loaned $0 $3) (@say $0 \"on loan\" $1)\n    (let ((q (@queue $0 $3)))\n      (if (if (== (list_len q) 0) false (!= (get_or q 0 \"\") $2)) (@say $0 \"reserved\" $1)\n        (if (>= (get_or (.2 $0) $2 0) 200) (@say $0 \"blocked\" $1)\n          (if (>= (get_or (.3 $0) $2 0) 2) (@say $0 \"limit\" $1)\n            (@lend $0 $1 $2 $3 $4))))))\nfn add_fine({S I} S I)->{S I}:\n  (if (> $2 0) (map_put $0 $1 (sadd (get_or $0 $1 0) $2)) $0)\nfn end_loan(St I S S S I)->St:\n  (let ((n (@fine $4 $5 $1)))\n    (tup (map_del (.0 $0) $3)\n         (.1 $0)\n         (@add_fine (.2 $0) $2 n)\n         (map_put (.3 $0) $2 (ssub (get_or (.3 $0) $2 0) 1))\n         (list_push (.4 $0) (str_concat \"fine \" (i64_to_str n)))\n         $1))\nfn give_back(St I S S S)->St:\n  (match (map_get (.0 $0) $3)\n    ((_) (@say $0 \"not borrower\" $1))\n    ((l) (if (== (.0 l) $2)\n           (@end_loan $0 $1 $2 $3 $4 (.1 l))\n           (@say $0 \"not borrower\" $1))))\nfn join_queue(St I S S [S])->St:\n  (let ((q (list_push $4 $2)))\n    (tup (.0 $0)\n         (map_put (.1 $0) $3 q)\n         (.2 $0)\n         (.3 $0)\n         (list_push (.4 $0) (str_concat \"place \" (i64_to_str (list_len q))))\n         $1))\nfn reserve(St I S S)->St:\n  (if (@holds $0 $3 $2) (@say $0 \"has it\" $1)\n    (let ((q (@queue $0 $3)))\n      (if (@has q $2) (@say $0 \"already\" $1)\n        (if (if (@is_loaned $0 $3) false (== (list_len q) 0)) (@say $0 \"available\" $1)\n          (@join_queue $0 $1 $2 $3 q)))))\nfn unqueue(St I S S [S])->St:\n  (tup (.0 $0)\n       (@put_queue (.1 $0) $3 (filter $4 @differs $2))\n       (.2 $0)\n       (.3 $0)\n       (list_push (.4 $0) \"cancelled\")\n       $1)\nfn cancel(St I S S)->St:\n  (let ((q (@queue $0 $3)))\n    (if (@has q $2) (@unqueue $0 $1 $2 $3 q) (@say $0 \"no reservation\" $1)))\n\nfn act(St I S S S S)->(+ S St):\n  (case $2\n    (\"borrow\" (ok (@borrow $0 $1 $3 $4 $5)))\n    (\"return\" (ok (@give_back $0 $1 $3 $4 $5)))\n    (\"reserve\" (ok (@reserve $0 $1 $3 $4)))\n    (\"cancel\" (ok (@cancel $0 $1 $3 $4)))\n    (_ (err \"unknown action\")))\nfn event(St Ev {S S})->(+ S St):\n  (let ((day (.0 $1))\n        (member (.2 $1))\n        (title (.3 $1)))\n    (if (< day 0) (err \"negative day\")\n      (if (@closed day) (err \"closed day\")\n        (if (< day (.5 $0)) (err \"day goes back\")\n          (if (== member \"\") (err \"empty member\")\n            (match (map_get $2 title)\n              ((_) (err \"unknown title\"))\n              ((kind) (@act $0 day (.1 $1) member title kind))))))))\nfn step((+ S St) Ev {S S})->(+ S St):\n  (match $0\n    ((e) (err e))\n    ((s) (@event s $1 $2)))\nfn kinds_step(B S {S S})->B:(& $0 (@kind_ok (get_or $2 $1 \"\")))\nfn start()->St:\n  (tup (map_new S (* S I)) (map_new S [S]) (map_new S I) (map_new S I) (list_new S) 0)\n\nfn process({S S} [(* I S S S)])->(+ S (* [S] {S I} {S [S]})):\n  (if (! (fold (map_keys $0) true @kinds_step $0)) (err \"unknown kind\")\n    (match (fold $1 (ok (+ S St) (@start)) @step $0)\n      ((e) (err e))\n      ((s) (ok (tup (.4 s) (.2 s) (.1 s))))))\n\nfn titles()->{S S}:\n  (map_put (map_put (map_put (map_new S S) \"a\" \"book\") \"f\" \"film\") \"g\" \"film\")\nfn failed((+ S Out))->B:(match $0 ((e) true) ((v) false))\nfn msgs((+ S Out))->[S]:(match $0 ((e) (list S e)) ((v) (.0 v)))\nfn totals((+ S Out))->{S I}:(match $0 ((e) (map_new S I)) ((v) (.1 v)))\nfn queues((+ S Out))->{S [S]}:(match $0 ((e) (map_new S [S])) ((v) (.2 v)))\nfn one(I S S S)->B:(@failed (@process (@titles) (list Ev (tup $0 $1 $2 $3))))\n\ntest empty:(do\n  (assert (== (@msgs (@process (@titles) (list_new Ev))) (list_new S)))\n  (assert (== (@msgs (@process (map_new S S) (list_new Ev))) (list_new S)))\n  (assert (@failed (@process (map_put (map_new S S) \"x\" \"Book\") (list_new Ev)))))\n\ntest failures:(do\n  (assert (@one -1 \"borrow\" \"m\" \"a\"))\n  (assert (@one 6 \"borrow\" \"m\" \"a\"))\n  (assert (@one 0 \"Borrow\" \"m\" \"a\"))\n  (assert (@one 0 \"borrow\" \"\" \"a\"))\n  (assert (@one 0 \"borrow\" \"m\" \"z\"))\n  (assert (@failed (@process (@titles) (list Ev (tup 2 \"cancel\" \"m\" \"a\") (tup 1 \"cancel\" \"m\" \"a\"))))))\n\ntest flow:(let ((r (@process (@titles) (list Ev\n    (tup 0 \"reserve\" \"m\" \"a\")\n    (tup 0 \"borrow\" \"m\" \"a\")\n    (tup 0 \"borrow\" \"m\" \"a\")\n    (tup 0 \"reserve\" \"m\" \"a\")\n    (tup 0 \"reserve\" \"n\" \"a\")\n    (tup 0 \"reserve\" \"n\" \"a\")\n    (tup 0 \"reserve\" \"o\" \"a\")\n    (tup 0 \"return\" \"n\" \"a\")\n    (tup 0 \"return\" \"m\" \"a\")\n    (tup 0 \"borrow\" \"o\" \"a\")\n    (tup 0 \"reserve\" \"p\" \"a\")\n    (tup 0 \"cancel\" \"o\" \"a\")\n    (tup 0 \"cancel\" \"o\" \"a\")\n    (tup 0 \"borrow\" \"n\" \"a\")\n    (tup 0 \"borrow\" \"n\" \"f\")\n    (tup 0 \"borrow\" \"n\" \"g\")))))\n  (do\n    (assert (== (@msgs r) (list S \"available\" \"due 14\" \"on loan\" \"has it\" \"place 1\" \"already\" \"place 2\"\n      \"not borrower\" \"fine 0\" \"reserved\" \"place 3\" \"cancelled\" \"no reservation\" \"due 14\" \"due 3\" \"limit\")))\n    (assert (== (@totals r) (map_new S I)))\n    (assert (== (@queues r) (map_put (map_new S [S]) \"a\" (list S \"p\"))))))\n\ntest fines:(let ((r (@process (@titles) (list Ev\n    (tup 0 \"borrow\" \"m\" \"f\")\n    (tup 7 \"return\" \"m\" \"f\")\n    (tup 7 \"borrow\" \"m\" \"f\")\n    (tup 11 \"return\" \"m\" \"f\")\n    (tup 11 \"borrow\" \"m\" \"a\")))))\n  (do\n    (assert (== (@msgs r) (list S \"due 3\" \"fine 150\" \"due 10\" \"fine 50\" \"blocked\")))\n    (assert (== (@totals r) (map_put (map_new S I) \"m\" 200)))))\n\ntest math:(do\n  (assert (== (@due_day 0 \"film\") 3))\n  (assert (== (@due_day 3 \"film\") 7))\n  (assert (== (@fine \"film\" 3 7) 150))\n  (assert (== (@fine \"film\" 3 3) 0))\n  (assert (== (@fine \"book\" 0 700) 200)))\n"
+}
