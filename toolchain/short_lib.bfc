@@ -464,6 +464,10 @@ fn l_xsub1((* S I) [I] S Bytes [I])->(* S I):
   (tup (str_concat (str_concat (.0 $0) (@l_xpart $3 $4 (.1 $0) (@l_xg $1 0 0))) (@l_xfill $2 (@l_xgroups $1 $3 $4))) (@l_xg $1 1 0))
 fn l_re_sub((* [(* I I I [I])] I) S S)->S:
   (let ((x $0) (b (str_to_bytes $2)) (t (@l_xcodes b)) (r (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (tup "" 0) @l_xsub1 $1 b (.1 t)))) (str_concat (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t)))))
+; re.sub with a function: the pieces $1 in the places of the matches $2
+fn l_re_put1((* S I) I [S] [(* [S] I I)] Bytes [I])->(* S I):(match (list_get $3 $1) ((_) $0) ((p) (tup (str_concat (str_concat (.0 $0) (@l_xpart $4 $5 (.1 $0) (.1 p))) (@l_xg $2 $1 "")) (.2 p))))
+fn l_re_put(S [S] [(* [S] I I)])->S:
+  (let ((b (str_to_bytes $0)) (t (@l_xcodes b)) (r (fold (range 0 (list_len $2)) (tup "" 0) @l_re_put1 $1 $2 b (.1 t)))) (str_concat (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t)))))
 fn l_xsplit2([S] I [S])->[S]:(list_push $0 (@l_xg $2 (@l_xu $1 1) ""))
 fn l_xsplit1((* [S] I) [I] Bytes [I])->(* [S] I):
   (let ((g (@l_xgroups $1 $2 $3))) (tup (fold (range 0 (@l_xd (list_len g) 1)) (list_push (.0 $0) (@l_xpart $2 $3 (.1 $0) (@l_xg $1 0 0))) @l_xsplit2 g) (@l_xg $1 1 0)))
@@ -714,6 +718,22 @@ fn o_plain1({'0 '1} '0 (* {'0 (* I '1)} I))->{'0 '1}:(match (map_get (.0 $2) $1)
 fn o_plain((* {'0 (* I '1)} I))->{'0 '1}:(fold (map_keys (.0 $0)) (map_new '0 '1) @o_plain1 $0)
 fn o_translate_i(S (* {I (* I I)} I))->S:(@l_translate_i $0 (@o_plain $1))
 fn o_translate_s(S (* {I (* I S)} I))->S:(@l_translate_s $0 (@o_plain $1))
+; ---- counts: maps from things to numbers ----
+fn l_most1((* '0 I))->(* I (* '0 I)):(tup (ssub 0 (.1 $0)) $0)
+fn l_most([(* '0 I)] I)->[(* '0 I)]:(@l_cut (@l_sort_by (map $0 @l_most1)) 0 (sel (< $1 0) 0 $1))
+fn l_elems1(['0] (* '0 I))->['0]:(@l_cat $0 (@l_rep (list '0 (.0 $1)) (.1 $1)))
+fn l_elems([(* '0 I)])->['0]:(fold $0 (list_new '0) @l_elems1)
+fn l_more1({'0 I} (* '0 I) I)->{'0 I}:(map_put $0 (.0 $1) (sadd (get_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn l_more({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 1)
+fn l_fewer({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 -1)
+fn l_tally1({'0 I} (* '0 I) {'0 I} I)->{'0 I}:(let ((n (if (== $3 2) (@l_min2 (.1 $1) (get_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (map_put $0 (.0 $1) n) $0))
+; $0 + $1, $0 - $1 or $0 & $1: only counts above 0 stay; 3 and 4: + and - that keep all
+fn l_tally({'0 I} {'0 I} I)->{'0 I}:(case $2 (3 (@l_more $0 $1)) (4 (@l_fewer $0 $1)) (_ (fold (@l_pairs (case $2 (0 (@l_more $0 $1)) (1 (@l_fewer $0 $1)) (_ $0))) (map_new '0 I) @l_tally1 $1 $2)))
+fn o_more1((* {'0 (* I I)} I) (* '0 I) I)->(* {'0 (* I I)} I):(@o_put $0 (.0 $1) (sadd (@o_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn o_more((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 1)
+fn o_fewer((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 -1)
+fn o_tally1((* {'0 (* I I)} I) (* '0 I) (* {'0 (* I I)} I) I)->(* {'0 (* I I)} I):(let ((n (if (== $3 2) (@l_min2 (.1 $1) (@o_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (@o_put $0 (.0 $1) n) $0))
+fn o_tally((* {'0 (* I I)} I) (* {'0 (* I I)} I) I)->(* {'0 (* I I)} I):(case $2 (3 (@o_more $0 $1)) (4 (@o_fewer $0 $1)) (_ (fold (@o_pairs (case $2 (0 (@o_more $0 $1)) (1 (@o_fewer $0 $1)) (_ $0))) (tup (map_new '0 (* I I)) 0) @o_tally1 $1 $2)))
 ;;; tests: not part of a program
 test lists:(do
   (assert (== (@l_cut (list I 1 2 3 4) 1 -1) (list I 2 3))) (assert (== (@l_cut (list I 1 2) -9 9) (list I 1 2))) (assert (== (@l_cut (list I 1 2) 2 1) (list_new I)))
@@ -757,3 +777,4 @@ test patterns:(do
 test names_of_python:(do
   (assert (== (@l_fmt_i -1234567 10 "" "," "" false " " ">" 12) "  -1,234,567")) (assert (== (@l_fmt_i 255 16 "0x" "" "+" true "0" "=" 8) "+0X000FF")) (assert (== (@l_fmt_s "abc" "*" "^" 6 2) "**ab**"))
   (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (ok (+ S I) (<< 1 63)))) (assert (== (@l_shl 1 63 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))
+test counts:(let ((a (map_put (map_put (map_new S I) "a" 2) "b" 1)) (b (map_put (map_put (map_new S I) "a" 1) "b" 3))) (assert (& (& (== (@l_tally a b 0) (map_put (map_put (map_new S I) "a" 3) "b" 4)) (& (== (@l_tally a b 1) (map_put (map_new S I) "a" 1)) (== (@l_tally a b 2) (map_put (map_put (map_new S I) "a" 1) "b" 1)))) (& (== (@l_fewer a b) (map_put (map_put (map_new S I) "a" 1) "b" -2)) (& (== (@l_most (@l_pairs b) 1) (list (* S I) (tup "b" 3))) (== (@l_elems (@l_pairs a)) (list S "a" "a" "b")))))))
