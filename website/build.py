@@ -29,7 +29,7 @@ OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 # The code library is its own repository, tommac/baifai-library, cloned next to this one (or at BAIFAI_LIBRARY_REPO).
 # It is published from a reviewed commit of it that holds verified.json. None leaves it off the site.
 # BAIFAI_LIBRARY_REV overrides the pin; WORKTREE reads that clone's files as they are, for local previews only.
-LIBRARY_REV = "d7720150a34768d8762a5b7d95a9dd54642ae992"
+LIBRARY_REV = "27fc64e157b7bf06a1a56033acf0def6dad8d502"
 LIBRARY_GIT = "https://github.com/tommac/baifai-library"
 LIBRARY_REPO = Path(os.environ.get("BAIFAI_LIBRARY_REPO", ROOT.parent / "baifai-library"))
 LIBRARY = os.environ.get("BAIFAI_LIBRARY_REV", LIBRARY_REV)
