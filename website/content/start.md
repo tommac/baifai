@@ -1,6 +1,6 @@
-On macOS or Linux, one command gets the BAIFAI command-line tool, its compiler and the language guide. You need no Rust, Python or Make.
+To install BAIFAI on macOS or Linux, run one command. It gets the command-line tool, the compiler and the language guide. You need no Rust, Python or Make.
 
-<h2 id="1-build-the-cli">1. Get BAIFAI</h2>
+<h2 id="1-build-the-cli">1. Install BAIFAI or build the compiler</h2>
 
 ```sh
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
@@ -10,7 +10,9 @@ baifai --version
 
 This unpacks a folder `baifai` where you are. The PATH setting applies to this shell. To keep the command, move the folder where you want it and link `baifai/bin/baifai` from a folder on your PATH. On Windows, use WSL.
 
-On a Mac, use this command rather than a browser: macOS blocks the program after a browser download, because it isn't signed with an Apple certificate. The [releases page](https://github.com/tommac/baifai/releases/latest) has checksums, and you can also [build BAIFAI from source](https://github.com/tommac/baifai#build-from-source).
+On a Mac, use this command rather than a browser: macOS blocks the program after a browser download, because it isn't signed with an Apple certificate. The [releases page](https://github.com/tommac/baifai/releases/latest) has checksums.
+
+You can also build the BAIFAI compiler and the command yourself, with Rust, Python and Make: see [Build from source](https://github.com/tommac/baifai#build-from-source).
 
 ## 2. Give your agent the guide
 
