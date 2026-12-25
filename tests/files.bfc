@@ -67,10 +67,21 @@ fn race(S I)->(+ S S) eff(fs.read fs.write net):
         (o (@px (@s5 "/bin/sh\t-c\t\"$0\" many \"$1\" A $2 & \"$0\" many \"$1\" B $2; wait\t" (@exe) "\t" d (@s2 "\t" (@i2 $1))))?)
         (h (@held d (@by (@fill "A" 12)) (@by (@fill "B" 12)) 0 $1 (tup 0 0))?) (a (@s3 "A " (@i2 (.0 h)) "\n")) (b (@s3 "B " (@i2 (.1 h)) "\n")) (s (@str o)))
     (if (| (== s (@s2 a b)) (== s (@s2 b a))) (ok (@s5 (@i2 (.0 h)) " + " (@i2 (.1 h)) " winners for " (@s2 (@i2 $1) " names"))) (err (@s3 "claims do not match the files: " s (@s2 a b)))))
+
+; ---- when answers leave ----
+; `files serve` gets all of these requests at once. The answers of w, m, d and e end with the number of answers that were out while the request ran, at
+; most 7: those of all earlier requests before it writes, renames or removes a name, and before the file that f returns is stored.
+fn SENT()->S:"c true\nw true 1\nc true\nm true 3\nc true\nd true 5\nc true\nf true\ne true 7\n"
+fn asks(S I)->S ~ (clamp (- 9 $1) 0 9):(match (bytes_slice (@by "cwcmcdcfe") $1 (+ $1 1)) ((_) "") ((k) (@s2 (@s5 (@str k) " " $0 "\n" "") (@asks $0 (+ $1 1)))))
+fn sent(S S)->(+ S I) eff(fs.read fs.write net):
+  (let ((d (@s2 $0 "/s")) (_c (@px (@s2 "/bin/rm\t-rf\t" d))?) (_m (fs_write (@s2 d "/") b"" true)?) (_i (fs_write (@s2 d "/in") (@by (@asks d 0)) true)?)
+        (_o (@px (@s5 "/usr/bin/env\tBAIFAI_FS_FLUSH=" $1 "\t/bin/sh\t-c\t\"$0\" serve <\"$1/in\" >\"$1/out\"\t" (@exe) (@s2 "\t" d)))?) (g (@rd (@s2 d "/out"))))
+    (if (== g (@SENT)) (ok 1) (err (@s5 "answers sent late, flush '" $1 "':\n" g ""))))
+fn nls(I I)->I:(if (== $1 10) (sadd $0 1) $0)
 fn all(S)->(+ S S) eff(fs.read fs.write net):
   (let ((_c (@px (@s2 "/bin/rm\t-rf\t" $0))?) (_m (fs_write (@s2 $0 "/") b"" true)?) (_t (fs_write (@s2 $0 "/t/") b"" true)?)
-        (t (@table (@s2 $0 "/t") (@TABLE) 0)?) (f (@faults $0 0 1 0 0)?) (r (@race $0 10000)?) (_d (@px (@s2 "/bin/rm\t-rf\t" $0))?))
-    (ok (@s5 "ok: " (@i2 t) " contract cases, " (@i2 f) (@s3 " faults, " r "\n"))))
+        (t (@table (@s2 $0 "/t") (@TABLE) 0)?) (f (@faults $0 0 1 0 0)?) (_s (@sent $0 "os")?) (_u (@sent $0 "")?) (r (@race $0 10000)?) (_d (@px (@s2 "/bin/rm\t-rf\t" $0))?))
+    (ok (@s5 "ok: " (@i2 t) " contract cases, " (@i2 f) (@s3 " faults, answers sent before the next change, " r "\n"))))
 fn cli_main([S])->Out eff(fs.read fs.write net):
   (let ((no (list_new FW)) (a (get_or $0 2 "")) (b (get_or $0 3 "")) (c (get_or $0 4 "")))
     (case (get_or $0 1 "")
@@ -78,4 +89,8 @@ fn cli_main([S])->Out eff(fs.read fs.write net):
       ("many" (match (@claim a (@by (@fill b 12)) 0 (if (== c "10000") 10000 100) 0) ((e) (tup 1 no (@by e) b"")) ((n) (tup 0 no (@by (@s5 b " " (@i2 n) "\n" "")) b""))))
       (_ (match (@all (@s2 (@exe) "-tmp")) ((e) (tup 1 no (@by (@s3 "FAIL: " e "\n")) b"")) ((s) (tup 0 no (@by s) b""))))))
 fn serve_init()->I:0
-fn serve_line(I S)->(* I [FW] Bytes):(tup $0 (list_new FW) b"")
+fn serve_line(I S)->(* I [FW] Bytes) eff(fs.read fs.write):
+  (let ((k (@head $1 32)) (l (@by (@head $1 10))) (d (match (bytes_slice l 2 (bytes_len l)) ((_) "") ((b) (@str b)))) (a (@s2 d "/1")) (b (@s2 d "/2"))
+        (r (@say (case k ("w" (@do1 (tup "write" a "x" false))) ("m" (@do1 (tup "rename" a b false))) ("d" (@do1 (tup "remove" b "" false))) (_ (ok (+ S B) true)))))
+        (n (match (fs_read (@s2 d "/out")) ((_) -1) ((o) (fold o 0 @nls)))))
+    (tup $0 (if (== k "f") (list FW (tup (@s2 d "/3") (@by "x"))) (list_new FW)) (@by (@s5 k " " r (case k (("c" "f") "") (_ (@s2 " " (@i2 (if (> n 7) 7 n))))) "\n"))))

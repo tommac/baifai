@@ -391,8 +391,9 @@ fn TRAPS(I)->S:
     (5 "E_LOOP_INVARIANT: loop invariant violated") (6 "E_DEC_NEGATIVE: termination measure < 0") (7 "E_DEC_NOT_DECREASING: termination measure did not decrease")
     (8 "E_TEST_ASSERT: assertion failed") (9 "E_STACK: too many nested calls") (10 "E_HOLE_REACHED: unfilled typed hole reached at runtime")
     (11 "E_HEAP_LIMIT: out of memory") (_ "E_HEAP_LIMIT: byte sequence exceeds 256 MiB"))
-; Replies wait here while more requests have been read already, and are sent before anything that may take long: a flush of the drive, waiting for a
-; lock, another program, a collection of memory, the end.
+; Replies wait here while more requests have been read already. They are sent before a later request changes the disk (`write`, `rename`, `remove`, `apply`), so
+; that a process that dies leaves at most one change nobody was told of, and before anything that may take long: a flush of the drive, waiting for a lock,
+; another program, a collection of memory, the end.
 fn drain()->I:(let ((u (@g 144))) (if (== u 0) 0 (let ((_z (@sg 144 0))) (@wall 1 (@G 0x300010000) u))))
 fn reply(Bytes)->I:
   (let ((n (bytes_len $0)) (d (if (> (wadd (@g 144) n) 65536) (@drain) 0)))
@@ -583,7 +584,7 @@ fn new(Bytes I)->(* I Bytes) ~ 0:
 fn wsteps(I I I)->I ~ 0:
   (if (<= $2 0) 0 (let ((k (@step 4 $0 $1 $2))) (if (> k 0) (@wsteps $0 (wadd $1 k) (wsub $2 k)) (if (== k -4) (@wsteps $0 $1 $2) (if (== k 0) -28 k)))))
 fn write(S Bytes B)->SO:
-  (let ((b (@by $0)) (n (bytes_len b)) (d (== (@b0 b (- n 1)) 47)))
+  (let ((_d (@drain)) (b (@by $0)) (n (bytes_len b)) (d (== (@b0 b (- n 1)) 47)))
     (if (@pre b "@log:") (@lwrite b $1 $2) (if (@pre b "@tail:") (@lcut b) (if (| (@pre b "@order:") (@pre b "@loose:")) (@spill (@sl b 7 n) $1 (if (@pre b "@order:") 1 2))
     (if (| (== (@okp b) false) (& d (> (bytes_len $1) 0))) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs b)) (dir (@parent b)))
@@ -605,7 +606,7 @@ fn file(I Bytes Bytes Bytes B I)->SO:
         (if (>= e 0) (if (== $5 0) (@fin $0 $1) (let ((_c (@close $0))) (ok SO true)))
           (let ((_u (@sc 10 (@raw.at (.1 t)) 0 0)) (_c (@close $0))) (if (& (== e -17) (== $4 false)) (ok SO false) (@bad "E_IO" "write; the name is unchanged" e)))))))
 fn rename(S S)->SO:
-  (let ((a (@by $0)) (b (@by $1)))
+  (let ((_d (@drain)) (a (@by $0)) (b (@by $1)))
     (if (| (== (@okp a) false) (== (@okp b) false)) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs a)) (q (@cs b)) (da (@parent a)) (db (@parent b)))
         (if (== (@lstat p) -2) (ok SO false)
@@ -620,7 +621,7 @@ fn ren2(I I I Bytes Bytes Bytes)->SO:
       (if (< h 0) (@bad "E_UNSURE" "renamed, but a power cut may undo it" h) (ok SO true))))
 ; One file, link or empty directory. The removal is not flushed: a power cut may bring the name back.
 fn remove(S)->SO:
-  (let ((b (@by $0)))
+  (let ((_d (@drain)) (b (@by $0)))
     (if (== (@okp b) false) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs b)) (s (@lstat p)) (d (@isdir)))
         (if (< s 0) (if (| (== s -2) (== s -20)) (ok SO false) (@bad "E_IO" "remove" s))
@@ -756,7 +757,7 @@ fn argv(I I [S])->[S] ~ 0:(if (>= $0 $1) $2 (@argv (wadd $0 1) $1 (list_push $2 
 fn out(I Bytes)->I:(@wall $0 (@raw.at $1) (bytes_len $1))
 ; the files a program returns: directories as needed, then a temporary name and a rename. 0 or an error number.
 fn apply([(* S Bytes)] I)->I ~ 0:
-  (match (list_get $0 $1) ((_) 0) ((x) (let ((r (@save (@by (.0 x)) (.1 x)))) (if (< r 0) r (@apply $0 (wadd $1 1))))))
+  (match (list_get $0 $1) ((_) 0) ((x) (let ((_d (@drain)) (r (@save (@by (.0 x)) (.1 x)))) (if (< r 0) r (@apply $0 (wadd $1 1))))))
 fn save(Bytes Bytes)->I:
   (let ((_d (@dirs $0 1)) (t (@tmp $0 ".tmp.")) (p (@cs $0)) (f (@sc 5 (@raw.at t) 0x1000a01 420)))
     (if (< f 0) f
