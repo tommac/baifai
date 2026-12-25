@@ -411,7 +411,7 @@ def stored(rust, free, limit):
                         rows = [[STEPS.sub(b"", x) for x in g[1].splitlines()] for g in got]
                         why = [zero_cases.stored(m).splitlines()[i][:90] for i, (x, y) in enumerate(zip(*rows)) if x != y] + (["length"] if len(rows[0]) != len(rows[1]) else [])
                     else:
-                        why = [] if verdict(*got) in ("same", "steps", "decimals") else ["output"]
+                        why = [] if verdict(*got, line.split()) in ("same", "steps", "decimals", "reasons") else ["output"]
                     wrong = sorted(k for k in {*files[0], *files[1]} if files[0].get(k) != files[1].get(k))
                     for k in wrong:
                         if k in files[0] and k in files[1] and len({run([rust, "graph", str(d / k), "--json"], limit)[1] for d in folders}) == 1:
