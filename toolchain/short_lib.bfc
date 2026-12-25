@@ -103,9 +103,9 @@ fn l_bit_length(I)->I:(fold (range 0 63) 0 @l_bit_length1 (@l_abs $0))
 fn l_bit_count1(I I I)->I:(sadd $0 (band (>> $2 $1) 1))
 fn l_bit_count(I)->I:(fold (range 0 63) 0 @l_bit_count1 (@l_abs $0))
 ; how many elements of a sorted list are at most $1, and how many are below it
-fn l_after1(I '0 '0)->I:(if (<= $1 $2) (sadd $0 1) $0)
+fn l_after1(I '0 '0)->I:(if (@l_less $2 $1) $0 (sadd $0 1))
 fn l_after(['0] '0)->I:(fold $0 0 @l_after1 $1)
-fn l_before1(I '0 '0)->I:(if (< $1 $2) (sadd $0 1) $0)
+fn l_before1(I '0 '0)->I:(if (@l_less $1 $2) (sadd $0 1) $0)
 fn l_before(['0] '0)->I:(fold $0 0 @l_before1 $1)
 fn l_insort(['0] '0)->['0]:(let ((k (@l_after $0 $1))) (@l_cat (list_push (@l_cut $0 0 k) $1) (@l_cut $0 k (list_len $0))))
 ; the runs of neighbours with the same key
@@ -113,7 +113,9 @@ fn l_runs1([(* '0 ['1])] (* '0 '1))->[(* '0 ['1])]:
   (let ((i (ssub (list_len $0) 1)) (new (list_push $0 (tup (.0 $1) (list '1 (.1 $1)))))) (match (list_get $0 i) ((_) new) ((r) (if (== (.0 r) (.0 $1)) (match (list_set $0 i (tup (.0 r) (list_push (.1 r) (.1 $1)))) ((_) $0) ((v) v)) new))))
 fn l_runs([(* '0 '1)])->[(* '0 ['1])]:(fold $0 (list_new (* '0 ['1])) @l_runs1)
 ; a text as Python shows it in quotes
-fn l_repr1(S S B)->S:(str_concat $0 (if (== $1 "\\") "\\\\" (if (== $1 "\n") "\\n" (if (== $1 "\t") "\\t" (if (== $1 "\r") "\\r" (if (& $2 (== $1 "'")) "\\'" $1))))))
+fn l_repr2(S I)->S:(if (| (< $1 32) (== $1 127)) (str_concat (if (< $1 16) "\\x0" "\\x") (@l_hexof $1)) $0)
+fn l_hexof(I)->S:(str_concat (if (< $0 16) "" (@l_part (str_to_bytes "0123456789abcdef") (>> $0 4) (sadd (>> $0 4) 1))) (@l_part (str_to_bytes "0123456789abcdef") (band $0 15) (sadd (band $0 15) 1)))
+fn l_repr1(S S B)->S:(str_concat $0 (if (== $1 "\\") "\\\\" (if (== $1 "\n") "\\n" (if (== $1 "\t") "\\t" (if (== $1 "\r") "\\r" (if (& $2 (== $1 "'")) "\\'" (@l_repr2 $1 (@l_byte (str_to_bytes $1) 0))))))))
 fn l_repr(S)->S:
   (let ((one (>= (@l_find $0 "'") 0)) (two (>= (@l_find $0 "\"") 0)) (q (if (& one (! two)) "\"" "'"))) (str_concat (fold (@l_chars $0) q @l_repr1 (& one two)) q))
 fn l_product2([['0]] '0 ['0])->[['0]]:(list_push $0 (list_push $2 $1))
@@ -322,7 +324,11 @@ fn l_xesc(I)->I:(case $0 (110 10) (116 9) (114 13) (102 12) (118 11) (_ (if (| (
 fn l_xcode1(I I Bytes I)->I:(@l_xu (@l_xm $0 64) (band (@l_byte $2 (@l_xu $3 (@l_xu $1 1))) 63))
 fn l_xcode(Bytes I)->I:(let ((c (@l_byte $0 $1)) (n (@l_size c))) (if (== n 1) c (fold (range 0 (@l_xd n 1)) (band c (if (== n 2) 31 (if (== n 3) 15 7))) @l_xcode1 $0 $1)))
 ; one character of a pattern: its code (-1: an escape that isn't known) and the place behind it
-fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (tup (@l_xesc (@l_byte $0 (@l_xu $1 1))) (@l_xu $1 2)) (tup (@l_xcode $0 $1) (@l_xu $1 (@l_size c)))))
+fn l_xhexd(I)->I:(if (@l_fromto $0 48 57) (@l_xd $0 48) (if (@l_fromto $0 97 102) (@l_xd $0 87) (if (@l_fromto $0 65 70) (@l_xd $0 55) -1)))
+fn l_xhex1(I I Bytes I)->I:(let ((d (@l_xhexd (@l_byte $2 (@l_xu $3 $1))))) (if (| (< $0 0) (< d 0)) -1 (@l_xu (@l_xm $0 16) d)))
+; the character that the backslash at place $1 and what follows it stand for: \n \. \x41 \u00e9
+fn l_xescs(Bytes I)->(* I I):(let ((c (@l_byte $0 (@l_xu $1 1)))) (case c (120 (tup (fold (range 0 2) 0 @l_xhex1 $0 (@l_xu $1 2)) (@l_xu $1 4))) (117 (tup (fold (range 0 4) 0 @l_xhex1 $0 (@l_xu $1 2)) (@l_xu $1 6))) (48 (tup 0 (@l_xu $1 2))) (_ (tup (@l_xesc c) (@l_xu $1 2)))))
+fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (if (== (@l_byte $0 (@l_xu $1 1)) 98) (tup 8 (@l_xu $1 2)) (@l_xescs $0 $1)) (tup (@l_xcode $0 $1) (@l_xu $1 (@l_size c)))))
 ; what lies outside of ranges that stand in ascending order
 fn l_xnot1((* [I] I) I [I])->(* [I] I):(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (tup (if (< (.1 $0) a) (list_push (list_push (.0 $0) (.1 $0)) (@l_xd a 1)) (.0 $0)) (@l_xu b 1)))
 fn l_xnot([I])->[I]:(let ((r (fold (range 0 (sdiv_or (list_len $0) 2 0)) (tup (list_new I) 0) @l_xnot1 $0))) (list_push (list_push (.0 r) (.1 r)) 1114111))
@@ -382,10 +388,10 @@ fn l_xagain((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) 
     (if (| one (& (== (.0 a) 10) (== (.1 a) $1))) (@l_xatom $0 (@l_cat (@l_xi 10 $1 0) (@l_xset 2 (list_new I))) $2)
       (@l_xbad $0 "\\1 stands only right behind the group 1 of one character, as in (.)\\1*")))
 fn l_xback((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
-  (let ((c (@l_byte $2 (@l_xu $1 1))) (k (@l_xkind c)) (u (@l_xkind (@l_xu c 32))) (e (@l_xesc c)) (nx (@l_xu $1 2)))
+  (let ((c (@l_byte $2 (@l_xu $1 1))) (k (@l_xkind c)) (u (@l_xkind (@l_xu c 32))) (es (@l_xescs $2 $1)) (e (.0 es)) (nx (@l_xu $1 2)))
     (if (> (list_len k) 0) (@l_xatom $0 (@l_xset 1 k) nx) (if (> (list_len u) 0) (@l_xatom $0 (@l_xset 2 u) nx)
       (case c (98 (@l_xedge $0 (@l_xi 8 0 0) nx)) (66 (@l_xedge $0 (@l_xi 9 0 0) nx)) (65 (@l_xedge $0 (@l_xi 6 3 0) nx)) (90 (@l_xedge $0 (@l_xi 7 1 0) nx))
-        (_ (if (& (>= c 49) (<= c 57)) (@l_xagain $0 (@l_xd c 48) nx) (if (< e 0) (@l_xbad $0 "an escape that isn't known") (@l_xatom $0 (@l_xset 1 (list I e e)) nx))))))))
+        (_ (if (& (>= c 49) (<= c 57)) (@l_xagain $0 (@l_xd c 48) nx) (if (< e 0) (@l_xbad $0 "an escape that isn't known") (@l_xatom $0 (@l_xset 1 (list I e e)) (.1 es)))))))))
 fn l_xsquare((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((no (== (@l_byte $2 (@l_xu $1 1)) 94)) (r (@l_xclass $2 (@l_xu $1 (if no 2 1)) (list_new I) true (bytes_len $2))))
     (if (== (.1 r) -1) (@l_xbad $0 "a [ is open at the end") (if (< (.1 r) 0) (@l_xbad $0 "something between [ and ] isn't known") (@l_xatom $0 (@l_xset (if no 2 1) (.0 r)) (.1 r)))))

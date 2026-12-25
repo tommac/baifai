@@ -59,28 +59,93 @@ fn quotes_in(Bytes I I B [Ed])->(* I [Ed]) eff(diverge):
   (let ((c (@bat $0 $1)) (n (+ $1 1)))
     (if (>= $1 (bytes_len $0)) (tup $1 $4)
       (case c
-        ((34 39) (let ((raw (& (== (@bat $0 (- $1 1)) 114) (! (@alpha (@bat $0 (- $1 2)))))) (r (if (& (== (@bat $0 n) c) (== (@bat $0 (+ n 1)) c)) (@tripled_in $0 (+ $1 3) c raw (list_push $4 (tup $1 3 "\""))) (@quoted_in $0 n c raw (if (== c 39) (list_push $4 (tup $1 1 "\"")) $4))))) (@quotes_in $0 (.0 r) $2 $3 (.1 r))))
+        ((34 39) (let ((three (& (== (@bat $0 n) c) (== (@bat $0 (+ n 1)) c))) (from (if three (+ $1 3) n)) (pre (@before_text $0 $1)) (how (@how_text $0 from c three pre)) (k (str_len pre)) (as (case how (0 "r") ((1 5) "f") (_ "")))
+                       (e (if (!= pre as) (list_push $4 (tup (- $1 k) k as)) $4)) (q (if (== how 2) "\"{;}" "\"")) (r (if three (@tripled_in $0 from c how (list_push e (tup $1 3 q))) (@quoted_in $0 n c how (if (| (== c 39) (== how 2)) (list_push e (tup $1 1 q)) e))))) (@quotes_in $0 (.0 r) $2 $3 (.1 r))))
         (35 (if $3 (@quotes_in $0 (@line_end $0 $1) $2 $3 $4) (@quotes_in $0 n $2 $3 $4)))
+        (92 (let ((d (@bat $0 n)) (e (@esc_end $0 (+ $1 2) d))) (if (| $3 (& (!= d 34) (!= d 39))) (@quotes_in $0 n $2 $3 $4) (@quotes_in $0 (+ e 2) $2 $3 (if (== d 34) $4 (list_push (list_push $4 (tup $1 2 "\\\"")) (tup e 2 "\\\"")))))))
         (123 (@quotes_in $0 n (+ $2 1) $3 $4))
         (125 (if (& (== $2 0) (! $3)) (tup n $4) (@quotes_in $0 n (- $2 1) $3 $4)))
         (_ (@quotes_in $0 n $2 $3 $4)))))
-; the text from $1 on, up to the quote $2; $3: it is raw
-fn quoted_in(Bytes I I B [Ed])->(* I [Ed]) eff(diverge):
+; a text inside of a text's braces may have its quotes written as \": where the closing one stands
+fn esc_end(Bytes I I)->I eff(diverge):(if (| (>= $1 (bytes_len $0)) (& (== (@bat $0 $1) 92) (== (@bat $0 (+ $1 1)) $2))) $1 (@esc_end $0 (+ $1 1) $2))
+; the letters of a text right before its quote, as they are written
+fn before_text(Bytes I)->S:
+  (let ((w (@word_begin $0 $1)) (t (@cut $0 w $1))) (case t (("r" "f" "rf" "fr" "R" "F" "Rf" "rF" "RF" "Fr" "fR" "FR" "u" "U") t) (_ "")))
+fn word_begin(Bytes I)->I:(fold (range 1 4) $1 @word_begin1 $0)
+fn word_begin1(I I Bytes)->I:(let ((c (@bat $2 (- $0 1)))) (if (& (> $0 0) (| (@alpha c) (@digit c))) (- $0 1) $0))
+; what the braces of a text mean. 0: nothing, it is raw; 1: they hold values, `f` stands before it; 2: some hold values; 3: none does; 4: nothing yet, `.format(` stands behind it; 5: as 1, but raw
+fn how_text(Bytes I I B S)->I eff(diverge):
+  (case $4 (("r" "R") 0) (("f" "F") 1) (("rf" "fr" "Rf" "rF" "RF" "Fr" "fR" "FR") 5) (_ (let ((e (@raw_close $0 $1 $2 $3))) (if (== (@cut $0 e (+ e 8)) ".format(") 4 (if (== (@bat $0 0) 0) 3 (if (@has_value $0 $1 $2 $3) 2 3))))))
+; A program that starts with the sign \0 is all Python: there only `f` makes braces hold values
+fn is_close(Bytes I I B)->B:(& (== (@bat $0 $1) $2) (| (! $3) (& (== (@bat $0 (+ $1 1)) $2) (== (@bat $0 (+ $1 2)) $2))))
+; the place behind the quote that closes a text without values, or the end of the program
+fn raw_close(Bytes I I B)->I eff(diverge):
+  (if (>= $1 (bytes_len $0)) $1 (if (@is_close $0 $1 $2 $3) (+ $1 (if $3 3 1)) (@raw_close $0 (+ $1 (if (== (@bat $0 $1) 92) 2 1)) $2 $3)))
+fn has_value(Bytes I I B)->B eff(diverge):
+  (let ((c (@bat $0 $1))) (if (| (>= $1 (bytes_len $0)) (@is_close $0 $1 $2 $3)) false (if (== c 92) (@has_value $0 (+ $1 2) $2 $3) (if (!= c 123) (@has_value $0 (+ $1 1) $2 $3) (if (== (@bat $0 (+ $1 1)) 123) (@has_value $0 (+ $1 2) $2 $3) (if (@brace_holds $0 (+ $1 1) $2 $3) true (@has_value $0 (+ $1 1) $2 $3)))))))
+fn not_blank(Bytes I)->I eff(diverge):(if (== (@bat $0 $1) 32) (@not_blank $0 (+ $1 1)) $1)
+fn figures(Bytes I)->I eff(diverge):(let ((c (@bat $0 $1))) (if (| (@digit c) (| (== c 44) (== c 32))) (@figures $0 (+ $1 1)) $1))
+; does a value begin at $1, behind a brace in a text without `f`? {} {0} {2,3} {"a": 1} { and what isn't closed before the text ends are only braces, as in Python.
+; a value that begins with the text's own quote goes on with `if` or a method behind that text: "{" + x + "}" are three
+fn brace_holds(Bytes I I B)->B eff(diverge):
+  (let ((p (@not_blank $0 $1)) (c (@bat $0 p)) (d (@bat $0 (+ p 1))) (e (@raw_close $0 (+ p 1) c false)) (z (@bat $0 (@not_blank $0 e))))
+    (if (@is_close $0 p $2 $3) (if (| (== (@cut $0 (@not_blank $0 e) (+ (@not_blank $0 e) 3)) "if ") (& (== (@bat $0 e) 46) (& (@alpha (@bat $0 (+ e 1))) (== (@bat $0 (@word_end $0 (+ e 1))) 40)))) (@value_ends $0 e $2 $3 0) false)
+      (if (& (== c 92) (| (== d 34) (== d 39))) (let ((y (@bat $0 (@not_blank $0 (+ (@esc_end $0 (+ p 2) d) 2))))) (if (| (== y 58) (| (== y 44) (== y 125))) false (@value_ends $0 p $2 $3 0)))
+      (if (| (== c 34) (== c 39)) (if (| (== z 58) (| (== z 44) (== z 125))) false (@value_ends $0 p $2 $3 0))
+        (if (@digit c) (if (== (@bat $0 (@figures $0 p)) 125) false (@value_ends $0 p $2 $3 0))
+          (if (| (| (@alpha c) (| (== c 40) (== c 91))) (& (| (== c 46) (== c 45)) (| (@alpha d) (| (@digit d) (== d 40))))) (@value_ends $0 p $2 $3 0) false))))))
+; does the value that goes on at $1 end with a brace before the text does? $4: open brackets
+fn value_ends(Bytes I I B I)->B eff(diverge):
+  (let ((c (@bat $0 $1)) (n (+ $1 1)) (b (@bat $0 (- $1 1))) (d (@bat $0 n)))
+    (if (>= $1 (bytes_len $0)) false
+      (case c
+        (125 (if (== $4 0) true (@value_ends $0 n $2 $3 (- $4 1))))
+        ((40 91 123) (if (& (== c 123) (| (@is_value_end b) (& (== $4 0) (@after_value $0 $1)))) false (@value_ends $0 n $2 $3 (+ $4 1))))
+        (32 (if (& (== $4 0) (& (@after_value $0 $1) (& (@alpha d) (! (@word_joins (@cut $0 n (@word_end $0 n))))))) false (@value_ends $0 n $2 $3 $4)))
+        ((41 93) (if (== $4 0) false (@value_ends $0 n $2 $3 (- $4 1))))
+        (92 (@value_ends $0 (if (| (== d 34) (== d 39)) (+ (@esc_end $0 (+ $1 2) d) 2) (+ $1 2)) $2 $3 $4))
+        (10 (if $3 (@value_ends $0 n $2 $3 $4) false))
+        (59 false)
+        (44 (if (== $4 0) false (@value_ends $0 n $2 $3 $4)))
+        (58 (if (> $4 0) (@value_ends $0 n $2 $3 $4) (if (& (== d 32) (! (@side_or_kind $0 (+ n 1)))) false (@spec_ends $0 n $2 $3 0))))
+        ((34 39) (if (& (@is_close $0 $1 $2 $3) (| (| (== b 41) (== b 93)) (| (& (| (@alpha b) (@digit b)) (== (@before_text $0 $1) "")) (& (== $4 0) (@after_value $0 $1))))) false (let ((e (@raw_close $0 n c false))) (if (>= e (bytes_len $0)) false (@value_ends $0 e $2 $3 $4)))))
+        (_ (@value_ends $0 n $2 $3 $4)))))
+fn is_value_end(I)->B:(| (| (@alpha $0) (@digit $0)) (| (== $0 41) (== $0 93)))
+fn back_blank(Bytes I)->I eff(diverge):(if (& (> $1 0) (== (@bat $0 (- $1 1)) 32)) (@back_blank $0 (- $1 1)) $1)
+; does a value end before $1, blanks aside?
+fn after_value(Bytes I)->B eff(diverge):(let ((e (@back_blank $0 $1))) (& (@is_value_end (@bat $0 (- e 1))) (! (@word_joins (@cut $0 (@word_back $0 e) e)))))
+fn word_back(Bytes I)->I eff(diverge):(let ((c (@bat $0 (- $1 1)))) (if (& (> $1 0) (| (@alpha c) (@digit c))) (@word_back $0 (- $1 1)) $1))
+; words that stand between two values, so that `{a if b else c}` is one and `{first name}` isn't
+; the names in front of a colon, unless a `lambda` stands among them: in f(g lambda b: b) the g is a value of its own
+fn no_lambda([Tk] I I)->I:(if (fold (range $1 (- $2 $1)) false @is_lambda $0) -1 $2)
+fn is_lambda(B I [Tk])->B:(| $0 (== (@tx $2 $1) "lambda"))
+fn word_joins(S)->B:(case $0 (("if" "else" "and" "or" "not" "in" "is" "for" "lambda" "async" "await" "xor") true) (_ false))
+; `{x: >5}` and `{x: .2f}` are formats, `{x: 1}` isn't meant as one
+fn side_or_kind(Bytes I)->B eff(diverge):(let ((c (@bat $0 $1)) (e (@figures $0 $1))) (| (| (== c 60) (| (== c 62) (== c 94))) (| (== (@bat $0 e) 46) (& (> e $1) (@alpha (@bat $0 e))))))
+; the format behind the colon, up to its brace
+fn spec_ends(Bytes I I B I)->B eff(diverge):
+  (let ((c (@bat $0 $1)) (n (+ $1 1))) (if (| (>= $1 (bytes_len $0)) (| (== c 10) (@is_close $0 $1 $2 $3))) false (case c (125 (if (== $4 0) true (@spec_ends $0 n $2 $3 (- $4 1)))) (123 (@spec_ends $0 n $2 $3 (+ $4 1))) (_ (@spec_ends $0 n $2 $3 $4)))))
+; one brace of a text as the program means it: how far it goes, and what changes. $3: what the braces of this text mean
+fn brace_in(Bytes I I I B [Ed])->(* I [Ed]) eff(diverge):
+  (let ((c (@bat $0 $1)) (n (+ $1 1)) (two (== (@bat $0 n) c)) (once (tup n (list_push $5 (tup $1 1 (if (== c 123) "{{" "}}"))))))
+    (case $3 ((0 4) (tup n $5)) (3 once) (_ (if two (tup (+ n 1) $5) (if (== c 125) (if (== $3 2) once (tup n $5)) (if (== $3 2) (if (@brace_holds $0 n $2 $4) (@quotes_in $0 n 0 false $5) once) (@quotes_in $0 n 0 false $5)))))))
+; the text from $1 on, up to the quote $2; $3: what its braces mean
+fn quoted_in(Bytes I I I [Ed])->(* I [Ed]) eff(diverge):
   (let ((c (@bat $0 $1)) (d (@bat $0 (+ $1 1))) (n (+ $1 1)) (one (== $2 39)))
     (if (| (>= $1 (bytes_len $0)) (& one (== c 10))) (tup $1 $4)
       (if (== c $2) (tup n (if one (list_push $4 (tup $1 1 "\"")) $4))
-        (if (== c 92) (@quoted_in $0 (+ $1 2) $2 $3 (if (& one (& (== d 39) (! $3))) (list_push $4 (tup $1 2 "'")) $4))
+        (if (== c 92) (if (== $3 5) (if (| (== d 34) (== d 39)) (@quoted_in $0 (+ $1 2) $2 $3 (if (== d 34) $4 (list_push $4 (tup $1 1 "\\\\")))) (@quoted_in $0 (+ $1 (if (== d 92) 2 1)) $2 $3 (list_push $4 (tup $1 (if (== d 92) 2 1) (if (== d 92) "\\\\\\\\" "\\\\"))))) (@quoted_in $0 (+ $1 2) $2 $3 (if (& one (& (== d 39) (!= $3 0))) (list_push $4 (tup $1 2 "'")) $4)))
           (if (== c 34) (@quoted_in $0 n $2 $3 (list_push $4 (tup $1 1 "\\\"")))
-            (if (& (== c 123) (! $3)) (if (== d 123) (@quoted_in $0 (+ $1 2) $2 $3 $4) (let ((r (@quotes_in $0 n 0 false $4))) (@quoted_in $0 (.0 r) $2 $3 (.1 r))))
+            (if (| (== c 123) (== c 125)) (let ((r (@brace_in $0 $1 $2 $3 false $4))) (@quoted_in $0 (.0 r) $2 $3 (.1 r)))
               (@quoted_in $0 n $2 $3 $4)))))))
 ; the same for a text in three quotes, which may go over several lines
-fn tripled_in(Bytes I I B [Ed])->(* I [Ed]) eff(diverge):
+fn tripled_in(Bytes I I I [Ed])->(* I [Ed]) eff(diverge):
   (let ((c (@bat $0 $1)) (n (+ $1 1)))
     (if (>= $1 (bytes_len $0)) (tup $1 $4)
-      (if (& (== c $2) (& (== (@bat $0 n) c) (== (@bat $0 (+ n 1)) c))) (tup (+ $1 3) (list_push $4 (tup $1 3 "\"")))
-        (if (== c 92) (@tripled_in $0 (+ $1 2) $2 $3 $4)
+      (if (@is_close $0 $1 $2 true) (tup (+ $1 3) (list_push $4 (tup $1 3 "\"")))
+        (if (== c 92) (if (== $3 5) (@tripled_in $0 n $2 $3 (list_push $4 (tup $1 1 "\\\\"))) (@tripled_in $0 (+ $1 2) $2 $3 $4))
           (if (== c 34) (@tripled_in $0 n $2 $3 (list_push $4 (tup $1 1 "\\\"")))
-            (if (& (== c 123) (! $3)) (if (== (@bat $0 n) 123) (@tripled_in $0 (+ $1 2) $2 $3 $4) (let ((r (@quotes_in $0 n 0 false $4))) (@tripled_in $0 (.0 r) $2 $3 (.1 r))))
+            (if (| (== c 123) (== c 125)) (let ((r (@brace_in $0 $1 $2 $3 true $4))) (@tripled_in $0 (.0 r) $2 $3 (.1 r)))
               (@tripled_in $0 n $2 $3 $4)))))))
 fn edited1((* S I) Ed Bytes)->(* S I):(tup (@j3 (.0 $0) (@cut $2 (.1 $0) (.0 $1)) (.2 $1)) (+ (.0 $1) (.1 $1)))
 fn one_quote(Bytes)->Bytes eff(diverge):
@@ -241,12 +306,12 @@ fn pcat(Bytes I I [Nd] [I] I I)->(+ S Ps) eff(diverge):
         (let ((a (@nd $3 "str" lit (list_new I) 0 $6))) (ok (@nd (.0 a) "cat" "" (if (== lit "") $4 (list_push $4 (.2 a))) $5 $6))))
       (if (== c 92) (@pcat $0 $1 (+ $2 2) $3 $4 $5 $6)
         (if (!= c 123) (@pcat $0 $1 (+ $2 1) $3 $4 $5 $6)
-          (if (== (@bat $0 (+ $2 1)) 123) (@pcat $0 $1 (+ $2 2) $3 $4 $5 $6)
+          (if (== (@bat $0 (+ $2 1)) 59) (@pcat $0 (+ $2 3) (+ $2 3) $3 $4 $5 $6) (if (== (@bat $0 (+ $2 1)) 123) (@pcat $0 $1 (+ $2 2) $3 $4 $5 $6)
             (let ((e (@text_end_brace $0 (+ $2 1) 1)) (co (@colon_at $0 (+ $2 1) (- e 1) 0)) (ls (@lex (str_to_bytes (@cut $0 (+ $2 1) (if (< co 0) (- e 1) co))) 0 $6 0 0 (list_new Tk) (list_new Ln))?)
                   (ts (.2 (get_or ls 0 (tup 0 0 (list_new Tk))))) (a (@nd $3 "str" lit (list_new I) 0 $6)) (v00 (@px ts 0 0 (.0 a) $6)?) (v0 (if (& (== (@tx ts (.1 v00)) "!") (== (+ (.1 v00) 2) (list_len ts))) (if (== (@tx ts (+ (.1 v00) 1)) "r") (@nd (.0 v00) "call" "repr" (list I (.2 v00)) (list_len ts) $6) (tup (.0 v00) (list_len ts) (.2 v00))) v00)) (v (if (< co 0) (ok v0) (@fmt_node (str_to_bytes (@cut $0 (+ co 1) (- e 1))) v0 $6))?)
                   (ks (list_push (if (== lit "") $4 (list_push $4 (.2 a))) (.2 v))))
               (if (< (.1 v) (list_len ts)) (err (@bad $6 (@j3 "left over in a text: '" (.1 (@tk ts (.1 v))) "'")))
-                (@pcat $0 e e (.0 v) ks $5 $6))))))))
+                (@pcat $0 e e (.0 v) ks $5 $6)))))))))
 ; a text with \" for the quotes inside of {..} has plain ones there afterwards, unless the first quote there is plain already
 fn plain_quotes(S)->S:
   (let ((b (str_to_bytes $0)) (n (bytes_len b))) (if (! (fold (range 0 n) false @slashed b)) $0 (let ((r (fold (range 0 n) (tup "" 0 0 0 0) @plain_quotes1 b))) (str_concat (.0 r) (@cut b (.1 r) n)))))
@@ -301,7 +366,7 @@ fn items([Tk] I S [Nd] [I] I)->(+ S (* [Nd] I [I])) eff(diverge):
 fn one_lam([Nd] [I] I)->[Nd]:(let ((f (@node0 $0 (get_or $1 1 -1))) (n (@node0 $0 $2))) (if (& (& (== (.0 f) "lam") (== (.0 n) "lam")) (== (.1 f) (.1 n))) (@set_nd $0 $2 (@node0 $0 (get_or (.2 n) 0 -1))) $0))
 ; one of them; $4: it is the first
 fn item([Tk] I S [Nd] B I)->(+ S Ps) eff(diverge):
-  (let ((la (== (@tx $0 $1) "lambda")) (from (if la (+ $1 1) $1)) (k (if la (@colon_of $0 from) (if (| $4 (== $2 "}")) -1 (@names_to $0 $1 ":")))) (kw (& (== $2 ")") (& (== (.0 (@tk $0 $1)) 1) (== (@tx $0 (+ $1 1)) "=")))))
+  (let ((la (== (@tx $0 $1) "lambda")) (from (if la (+ $1 1) $1)) (k (if la (@colon_of $0 from) (if (| $4 (== $2 "}")) -1 (@no_lambda $0 $1 (@names_to $0 $1 ":"))))) (kw (& (== $2 ")") (& (== (.0 (@tk $0 $1)) 1) (== (@tx $0 (+ $1 1)) "=")))))
     (if (& (| (== (@tx $0 $1) "*") (& (== (@tx $0 $1) "**") (!= $2 ")"))) true) (let ((v (@px $0 (+ $1 1) 1 $3 $5)?)) (ok (@nd (.0 v) "unpack" (@tx $0 $1) (list I (.2 v)) (.1 v) $5)))
     (if kw (let ((v (@item $0 (+ $1 2) $2 $3 true $5)?)) (ok (@nd (.0 v) "kw" (@tx $0 $1) (list I (.2 v)) (.1 v) $5)))
       (if (> k $1) (let ((b (@px $0 (+ k 1) 0 $3 $5)?)) (ok (@nd (.0 b) "lam" (@name_list $0 from k) (list I (.2 b)) (.1 b) $5)))
@@ -3650,9 +3715,65 @@ fn made_else1(St [(* I I S)] S)->(+ S (* St S)) eff(diverge):
     (match a ((e) (let ((g (| (| (>= (@l_find e " for type ?") 0) (>= (@l_find $2 " for type ?") 0)) (| (>= (@l_find $2 "go through a value of type ?") 0) (>= (@l_find $2 "after 'in' stands") 0)))) (b (if g (@made (@call_noted $0 "\0guess" "") $1) (err (+ S (* St S)) $2))))
       (match b ((e2) (if (& (& g (! (@has_key (.4 $0) "\0guess"))) (@bool_int e2)) (@made_numb (@call_noted $0 "\0guess" "") $1 e2 9) (if (& g ls) (match (@made (@call_noted (@call_noted $0 "\0lists" "") "\0guess" "") $1) ((_) (err (+ S (* St S)) e2)) ((v) (ok (+ S (* St S)) v))) (err (+ S (* St S)) e2)))) ((v) (ok (+ S (* St S)) v))))) ((v) (ok (+ S (* St S)) v))))
 fn made(St [(* I I S)])->(+ S (* St S)) eff(diverge):(if (> (list_len $1) 0) (@infer_all (match (@make_tests $0 $1 0 (list_new I)) ((e) (if (< (@find_in (str_to_bytes e) 0 (str_to_bytes "?")) 0) (err (+ S St) e) (match (@infer_all (@call_noted $0 "\0again" "") false) ((_) (err (+ S St) e)) ((t) (match (@make_tests (.0 t) $1 0 (list_new I)) ((_) (err (+ S St) e)) ((u) (ok (+ S St) u))))))) ((v) (ok (+ S St) v)))? false) (@infer_all (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) "\0search" (tup "" "")) (.5 $0) (.6 $0) (.7 $0)) true))
+; ---- texts side by side: one text in Python, two values in the short form ----
+; a program is in Python's spelling if its functions have `def`, commas stand in its brackets and no values stand there side by side, but for texts
+fn py_line((* B B B) I [Ln])->(* B B B):
+  (let ((l (@ln_at $2 $1)) (ts (.2 l)) (n (list_len ts)) (call (& (== (.0 (@tk ts 0)) 1) (& (== (@tx ts 1) "(") (! (.2 (@tk ts 1)))))) (e (@first_equals ts)) (short (& call (| (& (< (+ $1 1) (list_len $2)) (> (.0 (@ln_at $2 (+ $1 1))) (.0 l))) (& (> e 0) (== (@tx ts (- e 1)) ")")))))
+        (r (fold (range 0 n) (tup 0 false true) @py_token ts)))
+    ; what a test or `show` says may be spelled in the short form
+    (if (@has (list S "show" "?") (@tx ts 0)) $0 (tup (| (.0 $0) (== (@tx ts 0) "def")) (| (.1 $0) (.1 r)) (& (& (.2 $0) (.2 r)) (! short)))))
+fn first_equals([Tk])->I:(.1 (fold (range 0 (list_len $0)) (tup 0 -1) @first_equals1 $0))
+fn first_equals1((* I I) I [Tk])->(* I I):(tup (+ (.0 $0) (@deeper_by (@tx $2 $1))) (if (& (< (.1 $0) 0) (& (== (.0 $0) 0) (== (@tx $2 $1) "="))) $1 (.1 $0)))
+fn py_token((* I B B) I [Tk])->(* I B B):
+  (let ((t (@tk $2 $1)) (in (> (.0 $0) 0))) (tup (+ (.0 $0) (@deeper_by (@tx $2 $1))) (| (.1 $0) (& in (== (@tx $2 $1) ","))) (& (.2 $0) (! (& in (& (@two_values $2 $1) (! (& (== (.0 t) 3) (== (.0 (@tk $2 (- $1 1))) 3)))))))))
+fn py_spelled([Ln])->B:(let ((r (fold (range 0 (list_len $0)) (tup false false true) @py_line $0))) (& (.0 r) (& (.1 r) (.2 r))))
+; the lines of a program. One in Python's spelling that has texts with `f` means its other texts as they stand
+fn lexed(S [Ln])->(+ S [Ln]) eff(diverge):
+  (let ((b (str_to_bytes $0)) (ls (@lex (@one_quote b) 0 1 -1 0 (list_new Tk) $1)?) (py (if (@py_spelled ls) (fold (range 1 (bytes_len b)) false @f_text b) false)))
+    (if (! py) (ok (@own_calls (@glued ls))) (let ((o (@one_quote (str_to_bytes (str_concat "\0" $0)))) (l2 (@lex (str_to_bytes (@cut o 1 (bytes_len o))) 0 1 -1 0 (list_new Tk) $1)?)) (ok (@own_calls (@glued l2))))))
+; a program may name a function as a statement of the language: `need(c m)` with a body makes it. Its calls then stand in brackets, so none is read as the statement
+fn own_calls([Ln])->[Ln]:(let ((ws (fold (range 0 (list_len $0)) (list_new S) @own_word1 $0))) (if (== (list_len ws) 0) $0 (fold (range 0 (list_len $0)) (list_new Ln) @own_line $0 ws)))
+; does line $1 make a function whose name stands at $2
+fn makes_own([Ln] I I)->B:
+  (let ((l (@ln_at $0 $1)) (ts (.2 l)) (deep (if (< (+ $1 1) (list_len $0)) (> (.0 (@ln_at $0 (+ $1 1))) (.0 l)) false)))
+    (& (& (== (.0 (@tk ts $2)) 1) (& (== (@tx ts (+ $2 1)) "(") (! (.2 (@tk ts (+ $2 1)))))) (| (== $2 1) (| deep (> (@first_equals ts) 0)))))
+fn own_word1([S] I [Ln])->[S]:
+  (let ((ts (.2 (@ln_at $2 $1))) (p (if (== (@tx ts 0) "def") 1 0)) (w (@tx ts p)))
+    (if (& (@has (list S "need" "fail" "emit" "say" "show" "assert" "print") w) (@makes_own $2 $1 p)) (list_push $0 w) $0))
+fn own_line([Ln] I [Ln] [S])->[Ln]:
+  (let ((l (@ln_at $2 $1)) (ts (.2 l)) (n (list_len ts)) (d (| (== (@tx ts 0) "def") (& (@has $3 (@tx ts 0)) (@makes_own $2 $1 0)))) (from (if d (@own_end ts 2 1) 0)))
+    (list_push $0 (tup (.0 l) (.1 l) (.0 (fold (range 0 n) (tup (list_new Tk) (list_new I) 0) @own_token ts $3 (if (& d (< from 0)) n from))))))
+; where the bracket that is open at $1 closes, or -1
+fn own_end([Tk] I I)->I:(.1 (fold (range $1 (- (list_len $0) $1)) (tup $2 -1) @own_end1 $0))
+fn own_end1((* I I) I [Tk])->(* I I):(let ((d (+ (.0 $0) (@deeper_by (@tx $2 $1))))) (tup d (if (& (== d 0) (< (.1 $0) 0)) $1 (.1 $0))))
+; $0 the tokens so far, the depths at which a call began and the depth here
+fn own_token((* [Tk] [I] I) I [Tk] [S] I)->(* [Tk] [I] I):
+  (let ((t (@tk $2 $1)) (nx (@tk $2 (+ $1 1))) (d (+ (.2 $0) (@deeper_by (@tx $2 $1)))) (o (.0 $0)) (k (- (list_len (.1 $0)) 1)))
+    (if (& (& (== (.0 t) 1) (@has $3 (.1 t))) (& (& (>= $1 $4) (!= (@tx $2 (- $1 1)) ".")) (& (== (.1 nx) "(") (& (== (.0 nx) 4) (! (.2 nx)))))) (tup (list_push (list_push o (tup 4 "(" (.2 t) false)) (tup 1 (.1 t) false false)) (list_push (.1 $0) d) d)
+      (if (& (& (== (.1 t) ")") (== (.0 t) 4)) (& (>= k 0) (== (get_or (.1 $0) k -1) d))) (tup (list_push (list_push o (tup 4 ")" false false)) (tup 4 ")" false (.3 t))) (@own_cut (.1 $0) k) d)
+        (tup (list_push o t) (.1 $0) d))))
+fn own_cut([I] I)->[I]:(fold (range 0 $1) (list_new I) @own_cut1 $0)
+fn own_cut1([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))
+fn f_text(B I Bytes)->B:
+  (let ((c (@bat $2 $1)) (p (@bat $2 (- $1 1)))) (| $0 (& (| (== c 34) (== c 39)) (& (== p 102) (! (| (@alpha (@bat $2 (- $1 2))) (@digit (@bat $2 (- $1 2)))))))))
+; elsewhere only texts behind `=` and outside of brackets are one: there two values say nothing
+fn glued([Ln])->[Ln]:(map $0 @glued_line (@py_spelled $0))
+fn glued_line(Ln B)->Ln:
+  (let ((ts (.2 $0)) (n (list_len ts)) (e (@first_equals ts)))
+    (if (fold (range 1 (- n 1)) false @text_pair ts) (if (& (! (@has (list S "show" "?") (@tx ts 0))) (| $1 (& (> e 0) (== (@names_from_to ts e) 1)))) (tup (.0 $0) (.1 $0) (.0 (fold (range 0 n) (tup (list_new Tk) 0) @glued_token ts $1 e))) $0) $0))
+; how many names stand in front of the `=` at $1: a b = "x" "y" gives each a text
+fn names_from_to([Tk] I)->I:(if (fold (range 0 $1) true @only_names $0) $1 1)
+fn only_names(B I [Tk])->B:(& $0 (== (.0 (@tk $2 $1)) 1))
+fn text_pair(B I [Tk])->B:(| $0 (& (== (.0 (@tk $2 $1)) 3) (== (.0 (@tk $2 (- $1 1))) 3)))
+fn glued_token((* [Tk] I) I [Tk] B I)->(* [Tk] I):
+  (let ((t (@tk $2 $1)) (o (.0 $0)) (k (- (list_len o) 1)) (l (@tk o k)) (d (+ (.1 $0) (@deeper_by (@tx $2 $1)))))
+    (if (& (> $1 0) (& (& (== (.0 t) 3) (== (.0 l) 3)) (| $3 (& (== (.1 $0) 0) (> $1 $4))))) (tup (list_push (@cut_tk o 0 k) (tup 3 (@one_text (.1 l) (.1 t)) (.2 l) (.3 t))) d) (tup (list_push o t) d)))
+fn one_text(S S)->S:
+  (let ((a (== (@cut (str_to_bytes $0) 0 3) "{;}")) (b (== (@cut (str_to_bytes $1) 0 3) "{;}")))
+    (@j3 (if (| a b) "{;}" "") (if a (@cut (str_to_bytes $0) 3 (str_len $0)) $0) (if b (@cut (str_to_bytes $1) 3 (str_len $1)) $1)))
 ; $0 the source, $1 the functions named l_ as !bf2 source without a header
 fn compile(S S)->(+ S S) eff(diverge):
-  (let ((sbs (@side_by_side (@lex (@one_quote (str_to_bytes $0)) 0 1 -1 0 (list_new Tk) (list_new Ln))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
+  (let ((sbs (@side_by_side (@lexed $0 (list_new Ln))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
     ; the line `!b name` may be left out
     (let ((hd (| (& (== (@tx h 0) "!") (== (@tx h 1) "b")) (& (== (@tx h 0) "b") (& (== (list_len h) 2) (== (.0 (@tk h 1)) 1))))) (nm (if hd (@tx h (- (list_len h) 1)) "main")))
       (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (map_new S (* S S)) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
@@ -3674,7 +3795,8 @@ fn body(S)->S eff(diverge):(let ((b (str_to_bytes $0))) (@cut b (@line_end b 0) 
 fn go(S S)->(+ S S) eff(fs.read diverge):(let ((l (@load $0)?) (p (@load $1)?)) (@compile p (@body l)))
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read diverge):
   (if (& (== (get_or $0 1 "") "run") (| (== (list_len $0) 3) (== (list_len $0) 4))) (let ((r (@run_free (get_or $0 2 "") (get_or $0 3 "")))) (tup (.0 r) (list FW) (str_to_bytes (.1 r)) b""))
-  (if (!= (list_len $0) 4) (tup 2 (list FW) b"" (str_to_bytes "usage: short LIB.bfc PROGRAM.b OUT.bfc, or short run PROGRAM.b [TEST]\n"))
+  (if (| (& (== (get_or $0 1 "") "part") (> (list_len $0) 3)) (& (== (get_or $0 1 "") "put") (== (list_len $0) 5))) (@pg_cli $0)
+  (if (!= (list_len $0) 4) (tup 2 (list FW) b"" (str_to_bytes "usage: short LIB.bfc PROGRAM.b OUT.bfc, short run PROGRAM.b [TEST], short part PROGRAM.b NAME .., or short put PROGRAM.b NEW.b OUT.b\n"))
     (match (@go (get_or $0 1 "") (get_or $0 2 ""))
       ((e) (tup 1 (list FW) b"" (str_to_bytes (@j4 (get_or $0 2 "") ": " e "\n"))))
-      ((x) (tup 0 (list FW (tup (get_or $0 3 "") (str_to_bytes x))) b"" b"")))))
+      ((x) (tup 0 (list FW (tup (get_or $0 3 "") (str_to_bytes x))) b"" b""))))))

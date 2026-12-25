@@ -1,0 +1,6 @@
+m__merge(*its, key=None, reverse=False) = iter(sorted([x for xs in its for x in xs], key=key, reverse=reverse))
+m__batched(xs, n)
+  if n < 1: raise ValueError('n must be at least one')
+  xs = list(xs)
+  iter([tuple(xs[i:i + n]) for i in range(0, len(xs), n)])
+m__capwords(s, sep=None) = (sep or ' ').join([w.capitalize() for w in s.split(sep)])

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""b FILE.b: compile a program in the short form to a native program that runs its tests, and run it. A test harness.
+"""b FILE.b [NAME ..] [CALL ..] [< NEW]: compile a program in the short form to a native program that runs its tests, and run it. A test harness.
 
 The compiled program prints everything an agent needs. The tools stand next to this file, or variables name them."""
-import ast, concurrent.futures as cf, os, re, subprocess, sys, tempfile
+import ast, concurrent.futures as cf, os, re, select, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,8 +48,7 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode or "error[" in r.stdout + r.stderr or "E_" in r.stderr:
                 said = (r.stdout + r.stderr).replace(f"{d}/p.b: ", "").strip()[:500]
-                if cmd[0] != TOOL["SHORT"]: return "defect in the compiler: " + said
-                if way == "typed": return said
+                if way == "typed": return ("defect in the compiler: " if cmd[0] != TOOL["SHORT"] else "") + said
                 go = [TOOL["SHORT"], "run", b]; break   # what has no types beforehand runs without them
         else: os.chmod(exe, 0o755)
 
@@ -93,11 +92,34 @@ def value(text, named={}):
     return read(0)[0]
 
 
+def report(path, calls=(), more=False):
+    """What `b` prints. The program's own `show` lines and the calls are answered at once: compiling takes seconds, and pays only where running takes longer. Without any, calls are made up."""
+    shows = calls or re.search(r"^(show|print)\b", Path(path).read_text(), re.M); r = tests(path, calls, way="free", seconds=4) if shows and not WAY else ""
+    return tests(path, calls, more=more and not shows) if not r or "no end after" in r else r
+
+
+def given():
+    """What stands on stdin, if a file or a pipe with something in it does."""
+    m = os.fstat(0).st_mode
+    return sys.stdin.read() if stat.S_ISREG(m) or stat.S_ISFIFO(m) and select.select([0], [], [], 0.5)[0] else ""
+
+
+def parts(path, names=(), new=""):
+    """The functions, classes and values of these names with what they use and who uses them; or the program with those of `new` in place of its own."""
+    with tempfile.TemporaryDirectory() as d:
+        Path(f"{d}/new").write_text(new if new.endswith("\n") else new + "\n"); r = subprocess.run([TOOL["SHORT"], *(("put", path, f"{d}/new", f"{d}/out") if new.strip() else ("part", path, *names))], capture_output=True, text=True)
+        if new.strip() and not r.returncode: Path(path).write_text(Path(f"{d}/out").read_text())
+    return r.returncode, (r.stdout + r.stderr).rstrip("\n")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file(): sys.exit("usage: b FILE.b compiles the program, calls each function and prints what that shows")
-    # The program's own `show` lines are what its writer wants to see, at once: compiling takes seconds, and pays only where running takes longer. Without any, calls are made up.
-    shows = re.search(r"^(show|print)\b", Path(sys.argv[1]).read_text(), re.M); r = tests(sys.argv[1], way="free", seconds=4) if shows and not WAY else ""
-    if not r or "no end after" in r: r = tests(sys.argv[1], more=not shows)
-    print(r)
+    if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file(): sys.exit("usage: b FILE.b [NAME ..] [CALL ..] [< NEW] puts the functions of NEW in place of those of the same name, prints the functions NAME with what they use and who uses them, and the values of `show` lines and calls. Without any, it calls each function")
+    path, args, new = sys.argv[1], sys.argv[2:], given(); names = [a for a in args if re.fullmatch(r"[^\W\d]\w*", a)]; calls = [a for a in args if a not in names]
+    if new.strip() or names:
+        bad, r = parts(path, (), new) if new.strip() else (0, "")
+        if names and not bad: bad, r = parts(path, names)
+        if r: print(r)
+        if bad or names and not calls: sys.exit(bad)
+    r = report(path, calls, True); print(r)
     # A `show` that prints a failure isn't an error. Compile errors and failed tests start with their line.
     sys.exit(bool(WRONG.search(r.split("\ncalls like these:\n")[0])))

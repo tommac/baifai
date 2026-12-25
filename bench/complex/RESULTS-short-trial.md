@@ -180,6 +180,9 @@ These are the eight tasks of K1. They have been development tasks since then, so
 | s9-I8 | "commas (but not in `(x,)`)" | 1,252 (211), 2.0 | 16 of 16 | 1,212 (172), 2.2 | 16 of 16 |
 | s9-I9 | nothing: I8 again, with Python beside it | 1,314 (216), 2.3 | 16 of 16 | 1,259 (207), 2.3 | 15 of 16 |
 | s9-W5 | 215 tokens, another example | 1,365 (280), 2.0 | 16 of 16 | 1,269 (192), 2.4 | 16 of 16 |
+| s9-L1 | 179 tokens, no example | 1,604, 2.3 | 16 of 16 | 1,190, 2.2 | 16 of 16 |
+| s9-L2 | 278 tokens | 1,401, 2.2 | 16 of 16 | 1,192, 2.1 | 16 of 16 |
+| **Python, s9-L1** | only the advice, in the same words | 1,306, 2.0 | 16 of 16 | 1,272, 2.2 | 16 of 16 |
 | **Python, s9-I5 and s9-I9** | the same advice | 1,304 (147), 2.0 | 32 of 32 | 1,328 (144), 2.2 | 32 of 32 |
 
 I7 with Opus: 16 runs, 16 right, output 1,684, thinking 313, 2.5 turns; without the one long run 1,332.
@@ -198,6 +201,21 @@ I8 and I9 use the same guide and nearly the same tools, so they count together, 
 - **The brackets of a tuple of one, `(x,)`, cost right answers:** two of the three failures of I7 are `(x)` meant as such a tuple, so the guide names it since I8. The third, and the one of I9, are rules that the agents got wrong; they count all the same.
 - **What is left is a few long runs.** In I7 an Opus run took 9 turns and 6,975 tokens because `b` needed 2.7 s for a formula of 1,600 parts, and one in I9 took 5 turns because 100,000 brackets brought no answer within 120 s. Python answers both at once. Texts and lists of that length have to be fast.
 - **All tokens are still more than Python's**, since the guide is read again on every turn.
+
+L1 and L2 tried still shorter guides, with modules like `json` and `datetime` in the language. Output against Python: `+19.9%` and `+6.1%` with Opus, `-4.1%` and `-4.3%` with Sonnet. No better than the guide of 287 tokens, which stays.
+
+## Programs three times as long (j1-A)
+
+The guide costs the same for a long program, so a longer one should bring out what the shorter text saves. Six tasks, each of three of the specifications above in one module, about 1,900 visible tokens of Python; two runs a side, the guide of 287 tokens. All 48 runs passed.
+
+| Short form against Python | Opus | Sonnet |
+|---|---:|---:|
+| output | +7.3% (-3.2% to +19.2%) | -7.9% (-17.2% to +1.8%) |
+| program, visible tokens | -6.9% (-11.2% to -1.9%) | -1.5% (-5.2% to +2.3%) |
+| cost | +6.4% (-4.1% to +17.7%) | -7.7% (-16.2% to +1.2%) |
+| all tokens | +8.4% (-7.6% to +26.6%) | -15.4% (-28.0% to -2.2%) |
+
+**Still a tie.** The program is only 2% to 7% shorter, and Opus's extra comes from thinking in a few runs: up to 2,608 tokens in one, against 125 to 1,790 with Python. Writing gets cheaper only if programs get much shorter without more thought, or if less has to be written.
 
 ## What I9 and I10 showed
 

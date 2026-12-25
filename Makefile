@@ -342,10 +342,14 @@ SHORT := target/short
 .PHONY: short short-check short-run
 short: $(SHORT)/short
 # The compiler works out written patterns with the library's own functions, so the library stands behind it, without its header and tests.
-# Behind that stands what runs a program whose types can't be found beforehand.
-$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc
+# Behind that stands what runs a program whose types can't be found beforehand, and the modules that such a program may use as texts: they are written in the short form themselves.
+MODULES := $(sort $(wildcard toolchain/python/*.b))
+$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc $(MODULES)
 	mkdir -p $(SHORT)
 	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; sed 1d toolchain/short_free.bfc; } > $@
+	printf '%s\n' 'fn p_text(S)->S:(case $$0' >> $@
+	for m in $(MODULES); do printf '("%s" "\\n' $$(basename $$m .b) >> $@; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' $$m >> $@; echo '")' >> $@; done
+	echo '(_ ""))' >> $@
 $(SHORT)/short_lib.bfc: toolchain/short_lib.bfc
 	mkdir -p $(SHORT)
 	cp $< $@

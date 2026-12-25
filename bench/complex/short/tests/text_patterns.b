@@ -64,9 +64,9 @@ half(p) = p + p[:0]
 ? re.fullmatch(r"x{2,3}?|y{,2}z|\{\}" "yyz") == ["yyz"]
 ? re.match(r"x{2,3}?|y{,2}z|\{\}" "yyz") == ["yyz"]
 ? re.search(r"x{2,3}?|y{,2}z|\{\}" "yyz") == ["yyz"]
-? re.fullmatch(r"x{2,3}?|y{,2}z|\{\}" "{{}}") == ["{{}}"]
-? re.match(r"x{2,3}?|y{,2}z|\{\}" "{{}}") == ["{{}}"]
-? re.search(r"x{2,3}?|y{,2}z|\{\}" "{{}}") == ["{{}}"]
+? re.fullmatch(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
+? re.match(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
+? re.search(r"x{2,3}?|y{,2}z|\{\}" "{}") == ["{}"]
 ? re.fullmatch(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
 ? re.match(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
 ? re.search(r"(?P<k>\w+)=(?:'(.*)'|(\d+))" "a='b c'") == ["a='b c'" "a" "b c" ""]
@@ -82,7 +82,7 @@ half(p) = p + p[:0]
 ? re.sub(r" +" r" " "a  b   c") == "a b c"
 ? re.sub(r"x*" r"-" "abxd") == "-a-b--d-"
 ? re.sub(r"(?P<a>é)" r"<\g<1>>" "eée") == "e<é>e"
-? re.sub(r"\{(\w+)\}" r"[\1]" "{{a}} {{b1}}") == "[a] [b1]"
+? re.sub(r"\{(\w+)\}" r"[\1]" f"{{a}} {{b1}}") == "[a] [b1]"
 ? re.split(r"\s*,\s*" "a , b,c") == ["a" "b" "c"]
 ? re.split(r"([*/])" "a*b/c") == ["a" "*" "b" "/" "c"]
 ? re.split(r"[ \t]+" " a b ") == ["" "a" "b" ""]
@@ -107,7 +107,7 @@ ok(s) = re.fullmatch(P s) != none
 ? re.search(half(r"*a") "a") fails "nothing to repeat"
 ? re.search(half(r"(?=ab)") "a") fails "one character or class"
 ? re.search(half(r"(?>a)") "a") fails "are only (?:"
-? r"\d{2}\"" == "\\d{{2}}\\\""
+? r"\d{2}\"" == f"\\d{{2}}\\\""
 ? len(re.findall(r"\w+" "ab cd " * 500)) == 1000
 ? [(m[0] m[1] m[2]) for m in re.finditer(r"([1-9]?)([UDLR])" "3UD12L")] == [("3U" "3" "U") ("D" "" "D") ("2L" "2" "L")]
 ? [m[0] for m in re.finditer(r"a*" "baac")] == ["" "aa" "" ""]

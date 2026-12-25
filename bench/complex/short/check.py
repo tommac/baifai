@@ -19,7 +19,7 @@ os.environ.setdefault("SHORT", str(ROOT / "target/short/short"))
 os.environ.setdefault("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
 for k, f in (("BAIFAI_COMPILER", "baifai/rebuilt.bf"), ("NATIVE", "dripstone/native"), ("NATIVE_RT", "dripstone/native_rt.bf")):
     os.environ.setdefault(k, str(ROOT / "target" / f))
-from b import tests, value  # noqa: E402
+from b import parts, tests, value  # noqa: E402
 from more import MORE  # noqa: E402
 
 # How Python writes the trees of a program: "Not" is the tuple ("not", a), "Two" is (operator, a, b).
@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused() + made_up(page, guide) + without_types()
+    return bad + by_parts() + refused() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -103,6 +103,44 @@ def without_types():
     odd = {f.stem: set(re.findall(r"^line (\d+): ", r, re.M)) if re.search(r"^line |tests pass$", r, re.M) else {r[:200]} for f, r in zip(files, found)}
     bad = [f"{n}: line {', '.join(sorted(v ^ may.get(n, set())))}" for n, v in odd.items() if v != may.get(n, set())]
     print(f"{'without types':22} {len(files) - len(bad)} of {len(files)} programs give the same, {sum(map(len, may.values()))} known lines aside", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+PARTS = """LIMIT = 30  # most
+A B = 1 2
+
+# in Python's spelling
+def _clamp(x):
+    return max(-LIMIT, min(LIMIT, x))
+
+@cached
+f(x) = "{_clamp(x)}" + str(A)
+class K
+  g() = f(it.n)
+one = [1
+  2]
+show f(3)
+"""
+
+
+def by_parts():
+    """The functions and values of a program in place of themselves leave it as it is; what is shown of a small program's parts, and what becomes of it."""
+    def same(f):
+        text = f.read_text(); names = parts(f, ["no such name"])[1].partition("only")[2].split()
+        with tempfile.TemporaryDirectory() as d:
+            to = Path(d, f.name); to.write_text(text); new = re.sub(r"^# (used by|uses|and those).*\n?", "", parts(f, dict.fromkeys(names))[1] + "\n", flags=re.M) if names else ""
+            if new: parts(to, new=new)
+            return "" if to.read_text() == text else f"{f.stem}: changed by its own parts"
+    files = sorted((HERE / "tests").glob("**/*.b"))
+    with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [r for r in pool.map(same, files) if r]
+    with tempfile.TemporaryDirectory() as d:
+        to = Path(d, "small.b"); to.write_text(PARTS); shown = lambda *names: parts(to, names)[1]
+        for got, want in ((shown("f"), '@cached\nf(x) = "{_clamp(x)}" + str(A)\n# uses\nLIMIT = 30  # most\nA B = 1 2\ndef _clamp(x):\n    return max(-LIMIT, min(LIMIT, x))\n# used by K'),
+                          (shown("one"), "one = [1\n  2]"), (shown("x"), "no 'x' here, only LIMIT A B _clamp f K one"),
+                          (parts(to, new="LIMIT = 9\nh(x) = x\n_clamp(x) = x")[1], "replaced LIMIT _clamp, added h"),
+                          (to.read_text(), re.sub(r"def.*\n.*", "h(x) = x\n_clamp(x) = x", PARTS).replace("LIMIT = 30  # most", "LIMIT = 9"))):
+            if got != want: bad.append(f"{got!r}\n      instead of {want!r}")
+    print(f"{'parts by name':22} {len(files)} programs put together from their parts", *bad, sep="\n    " if bad else " ")
     return bad
 
 
