@@ -171,6 +171,21 @@ fn ordp(Jb I I I)->(+ S I) eff(fs.read net) ~ (clamp (- (+ $2 6) $1) 0 100000):
 ; Every step of the first with every step of the second.
 fn order(Jb)->RR eff(fs.read net):(let ((c (@ord1 $0 0 0)?) (n (@ordp $0 (if (> (.2 $0) 6) 1 (.2 $0)) (.0 c) 0)?)) (if (> n 0) (ok (@s2 (@i2 n) " orders of two writers, no write lost")) (err "no steps")))
 
+; The first replaces the log while the second commits 70 documents whole, between any two of its steps: the first has to carry them into the new log. A third adds 70 more
+; there, so that what a new process takes over from the log meets what was carried.
+fn cputs(S I S)->S ~ (clamp $1 0 100000):(if (<= $1 0) $2 (@cputs $0 (- $1 1) (@s6 $2 "put " $0 "/" (@i2 $1) " 7\n")))
+fn CRUN()->S:": > \"$D.b\"; ( (BF_FS_FAULT=\"0 k\" DRIPSTONE_LOG=1000000 exec \"$F\" \"$D\" \"$Q\" >\"$D.o\" 2>/dev/null); : > \"$D.e\" ) >/dev/null 2>&1 </dev/null & i=0; while [ ! -e \"$D.e\" ] && [ $i -lt 20 ]; do /bin/sleep 0.01; i=$((i+1)); done"
+fn cask(Jb S S S)->S eff(net):(match (@px (@s6 "/usr/bin/env\tBAIFAI_FS_FLUSH=os\tDRIPSTONE_LOG=" $2 "\t" (.0 $0) "\t" (@s3 $1 "\t" $3)) b"") ((e) (@s2 "exit: " e)) ((b) (@str b)))
+fn car1(Jb I)->(+ S I) eff(fs.read net):      ; the first is interrupted before its step $1, 0: never
+  (let ((d (@s3 (.1 $0) "/c" (@i2 $1))) (f (@s2 (@dir (.0 $0)) "/fault")) (_a (@cask $0 d "1000000" "put a 1\nput b 1"))
+        (w (match (@px (@s6 (@s6 "/usr/bin/env\tBAIFAI_FS_FLUSH=os\tDRIPSTONE_LOG=1\tBF_FS_FAULT=" (@i2 $1) " x\tBF_FS_RUN=" (@CRUN) "\tBF_FS_COUNT=" d) ".w\tQ=" (@cputs "s" 70 "") "\tD=" d (@s5 "\tF=" f "\t" f (@s3 "\t" d "\tput w 1"))) b"") ((e) e) ((b) (@str b))))
+        (_e (@px (@s4 "/bin/sh\t-c\t" (@OWAIT) "\t" d) b"")?) (n (if (== (@rd (@s2 d ".o")) "") "none" "70")) (_t (@cask $0 d "1000000" (@cputs "t" 70 ""))) (q "count s/\ncount t/\nget w\nget t/70")
+        (x (@cask $0 d "1000000" q)) (_z (@cask $0 d "1" "put z 1")) (y (@cask $0 d "1000000" q)) (c (@str (@dbx $0 d "" "[[\"check\"]]\n"))))
+    (if (& (& (== x y) (@has (@by c) "\"ok\"")) (& (& (== (@num x) (if (== n "70") 70 0)) (@has (@by x) "\n70\nw")) (== (== $1 0) (== n "none")))) (ok (@num (@rd (@s2 d ".w"))))
+      (err (@s6 "first interrupted before step " (@i2 $1) (@s4 ": it said " w ", a new process read " x) " and after replacing the log " y c))))
+fn carj(Jb I I)->(+ S I) eff(fs.read net) ~ (clamp (- (+ $2 1) $1) 0 100000):(if (> $1 $2) (ok $2) (let ((_a (@car1 $0 $1)?)) (@carj $0 (+ $1 1) $2)))
+fn carry(Jb)->RR eff(fs.read net):(let ((c (@car1 $0 0)?) (n (@carj $0 1 c)?)) (if (> n 3) (ok (@s2 "70 documents carried over at each of " (@s2 (@i2 n) " steps"))) (err "no steps")))
+
 ; ---- damage, protocol, hostile input ----
 fn files(S [Bytes] I [S])->[S] eff(fs.read) ~ (clamp (- (list_len $1) $2) 0 100000):
   (match (list_get $1 $2) ((_) $3)
@@ -355,12 +370,12 @@ fn qrd(Jb I)->(+ S I) eff(net) ~ (clamp $1 0 1000):
 fn quotes(Jb)->RR eff(net):(let ((_a (@qrd $0 25)?)) (ok "200 texts with quotes at 17 places each, bare and in JSON, agree"))
 
 ; ---- runner ----
-fn case1(S Jb)->RR eff(fs.read net):(case $0 ("model" (@model $1)) ("crash" (@crash $1)) ("procs" (@procs $1)) ("stale" (@stale $1)) ("order" (@order $1)) ("damage" (@damage $1)) ("proto" (@proto $1)) ("fuzz" (@fuzz $1)) ("lang" (@lang $1)) ("lfuzz" (@lfuzz $1)) ("query" (@query $1)) ("joins" (@joins $1)) ("ways" (@ways $1)) ("ranks" (@ranks $1)) ("keys" (@keys $1)) ("quotes" (@quotes $1)) (_ (err "no such case")))
+fn case1(S Jb)->RR eff(fs.read net):(case $0 ("model" (@model $1)) ("crash" (@crash $1)) ("procs" (@procs $1)) ("stale" (@stale $1)) ("order" (@order $1)) ("carry" (@carry $1)) ("damage" (@damage $1)) ("proto" (@proto $1)) ("fuzz" (@fuzz $1)) ("lang" (@lang $1)) ("lfuzz" (@lfuzz $1)) ("query" (@query $1)) ("joins" (@joins $1)) ("ways" (@ways $1)) ("ranks" (@ranks $1)) ("keys" (@keys $1)) ("quotes" (@quotes $1)) (_ (err "no such case")))
 fn one(S S S)->Out eff(fs.read net clock):
   (let ((e (@to (@by $2) 0 58)) (n (@str (@sl (@by $2) 0 e))) (d (@s4 $1 "/" n (@str (@sl (@by $2) (+ e 1) (str_len $2))))) (t (clock_now)) (_m (@px (@s2 "/bin/mkdir\t-p\t" d) b""))
         (r (@case1 n (tup $0 d (@int1 (@by $2) (+ e 1) 0)))) (ms (@s3 " " (@i2 (- (clock_now) t)) " ms: ")))
     (match r ((x) (tup 0 (list_new FW) (@by (@s5 "FAIL " $2 ms x "\n")) b"")) ((x) (tup 0 (list_new FW) (@by (@s5 "ok " $2 ms x "\n")) b""))))
-fn JOBS()->S:"crash:1\ncrash:2\ncrash:3\ncrash:4\ncrash:5\ncrash:6\ncrash:7\ncrash:8\nmodel:1\nmodel:2\nmodel:3\nmodel:4\nprocs:1\nprocs:2\nstale:1\norder:1\norder:2\norder:3\norder:4\norder:5\norder:6\norder:7\ndamage:1\ndamage:2\nfuzz:1\nfuzz:2\nproto:1\nlang:1\nlfuzz:1\nlfuzz:2\nquery:1\nquery:2\njoins:1\nways:1\nways:2\nways:3\nways:4\nways:5\nways:6\nranks:1\nranks:2\nranks:3\nranks:4\nkeys:1\nquotes:1\nquotes:2\n"
+fn JOBS()->S:"crash:1\ncrash:2\ncrash:3\ncrash:4\ncrash:5\ncrash:6\ncrash:7\ncrash:8\nmodel:1\nmodel:2\nmodel:3\nmodel:4\nprocs:1\nprocs:2\nstale:1\norder:1\norder:2\norder:3\norder:4\norder:5\norder:6\norder:7\ncarry:1\ndamage:1\ndamage:2\nfuzz:1\nfuzz:2\nproto:1\nlang:1\nlfuzz:1\nlfuzz:2\nquery:1\nquery:2\njoins:1\nways:1\nways:2\nways:3\nways:4\nways:5\nways:6\nranks:1\nranks:2\nranks:3\nranks:4\nkeys:1\nquotes:1\nquotes:2\n"
 fn oks([Bytes] I I)->I ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) $2) ((l) (@oks $0 (+ $1 1) (+ $2 (if (== (@sl l 0 3) b"6f6b20") 1 0)))))
 fn all(S)->(+ S Out) eff(fs.read net):
   (let ((exe (match (fs_read "@exe:") ((_) (err (+ S S) "no executable path")) ((b) (ok (+ S S) (@str b))))?) (h (@dir exe)) (t (@s3 h "/check-tmp-" (@i2 (match (fs_read "@rand:32") ((_) 0) ((b) (+ (+ 1 (@at b 0)) (+ (* 256 (@at b 1)) (* 65536 (@at b 2)))))))))
