@@ -192,6 +192,9 @@ def proof_controls(guest):
             err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")
             verdicts[name] = err["diagnostics"][0]["code"]
             require(verdicts[name] in case["expect"], (name, verdicts[name]))
+            # The samples that follow every proof can hide a false one. It is still false.
+            require(not any("overruled_proof" in (d.get("details") or {}) for d in err["diagnostics"]),
+                    f"a false proof that only the samples caught: {name}")
     return verdicts
 
 
@@ -228,6 +231,13 @@ def library_evidence(rows, results, guest):
             stands_still={"left_equal": search("m", "m"), "right_equal": search("(+ m 1)", "$2"),
                           "left_grows": search("(- $1 1)", "m"), "right_grows": search("(+ m 1)", "(+ $2 1)"),
                           "crossover": CROSSOVER}),
+        "wire.byte_fold": dict(
+            source="evolution/byte_folds.bfc",
+            tests={"empty", "three_bytes", "every_value", "past_the_end", "transforms"},
+            refuse={form: (f"fn m(I)->I:$0\nfn p(I)->B:true\nfn s(I I)->I:$0\nfn f(S)->{result}:({form} $0 {rest})",
+                           "E_COMPACT_SYNTAX")
+                    for form, result, rest in (("map", "[I]", "@m"), ("filter", "[I]", "@p"),
+                                               ("fold", "I", "0 @s"), ("scan", "[I]", "0 @s"))}),
     }
     registry = {p["proposal_id"]: p for p in
                 json.loads((ROOT / "evolution/code_library_feedback.json").read_text())["proposals"]}
@@ -424,6 +434,7 @@ def main():
         ("evolution/model_scope.bfc", True),
         ("evolution/utf8.bfc", True),
         ("evolution/interval_search.bfc", True),
+        ("evolution/byte_folds.bfc", True),
         ("examples/packed.bfc", True),
         ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),
