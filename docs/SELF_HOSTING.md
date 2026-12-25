@@ -84,14 +84,24 @@ The backend is the second program to start with. In a checkout that has nothing 
 make zero BAIFAI=/path/to/baifai NATIVE_SEED=/path/to/native
 ```
 
+The two come from the download of a release for macOS on ARM64, which has the command at `baifai/bin/baifai` and the backend at `baifai/baifai/native`. The repository holds only `toolchain/start.txt`: the name of that release and the SHA-256 digests of both. `make start` downloads them into `target/start`, compares them each time and stops if one differs, before anything runs it. In a checkout without the Rust files every build starts from them, with no further argument. `python3 tests/start.py` plants other programs and incomplete records, and `make cli-check` runs it.
+
+No release has the two programs yet: 2.0.1 and earlier have the Rust command for every system. So there is no `toolchain/start.txt` yet either, and `make start` says so. The record is made with the release that will have them:
+
+1. Raise the version, then run `make download` and `make download-check` on a Mac with Apple silicon.
+2. `make start-pin RELEASE=v2.1.0`, with the name of that release, writes the two digests to `toolchain/start.txt`. Commit it.
+3. GitHub builds the download from that commit. Its `make download-check` stops unless both programs are the bytes in the record, so two machines have made the same programs before anyone starts from them.
+
+A later release needs a new record only if the source has come to need a newer `baifai` to build it.
+
 On 2026-12-25 a fresh clone took 85 seconds for it, with no Cargo in its path, and its compiler, backend and command were the bytes that a build started by the Rust command gives. Two checks need the Rust command as `BAIFAI`, because they run a large program on the interpreter, which in the BAIFAI command never drops a value and so needs more than 3 GB: `make target/dripstone/native` without `NATIVE_SEED`, which makes the backend from its source alone, and `bootstrap --seed examples/selfhost.bf`, which asks the archived compiler.
 
-In a checkout without the Rust files (`src/`, `tests/*.rs`, `examples/capture.rs`, `Cargo.*`), and with the current compiler pinned in `evolution/meta_manifest.json`, the same two programs also start `make rebuild`. On 2026-12-25 it built everything and passed all its checks there. Token scores, the pilots in five languages and the proof pilot were left out, as on any machine without their tools.
+In a checkout without the Rust files (`src/`, `tests/*.rs`, `examples/capture.rs`, `Cargo.*`), and with the current compiler pinned in `evolution/meta_manifest.json`, the same two programs also start `make rebuild`. On 2026-12-25 it took them from a local copy of the new download, built everything and passed all its checks and `make cli-check`, and its command and backend were the bytes it had started from. Token scores, the pilots in five languages and the proof pilot were left out, as on any machine without their tools.
 
 The scripts of the checks, benchmarks and device images use `target/cli/baifai` where it exists and the Rust command elsewhere. Only `evolution/check_build.py`, and what imports it, does it the other way round, because the Rust audit wants the Rust files and the BAIFAI audit refuses them. With either command the Raspberry Pi images are the same bytes. These still need Rust:
 
 - `make capture`, and with it `make lineage`, `lineage-add`, `semantics` and `native`: `examples/capture.rs` records the values that pass from one part of the compiler to the next, for the certificates in Lean. No BAIFAI program does that yet
-- `make verify`, which tests the Rust host itself, and `make download`, which packs the Rust command for every system
+- `make verify`, which tests the Rust host itself, and `make download` for any system other than macOS on ARM64. BAIFAI has a backend for Linux on x86-64, not yet used for a download, and none for Linux on ARM64 or a Mac with an Intel chip
 - the workflows in `.github/`, which run on Linux and build the Rust host first
 - `website/studies/measure.py` and the trials in `bench/complex`, `bench/skill` and `bench/replies`, whose published results were measured with the Rust command
 

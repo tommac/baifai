@@ -1,4 +1,6 @@
-BAIFAI := target/release/baifai
+# The Rust host while its source is here, otherwise the starting programs of a release (`make start`).
+START := target/start
+BAIFAI := $(if $(wildcard Cargo.toml),target/release/baifai,$(START)/baifai/bin/baifai)
 # The command for agents (docs/GUIDE.md). A Mac with Apple silicon builds the one written in BAIFAI; other systems have the Rust one only.
 HERE := $(shell uname -sm | tr ' ' -)
 COMMAND := $(if $(filter Darwin-arm64,$(HERE)),target/cli/baifai,$(BAIFAI))
@@ -12,8 +14,41 @@ all: rebuild
 
 # With another BAIFAI, an earlier program from `make zero`, there is no host to build: `make zero BAIFAI=PROGRAM NATIVE_SEED=PROGRAM` needs no Rust.
 RUST := $(filter target/release/baifai,$(BAIFAI))
-host:
+STARTED := $(filter $(START)/%,$(BAIFAI))
+host: $(if $(STARTED),start)
 	$(if $(RUST),cargo build --release --locked)
+
+# The two programs that start a build without Rust and without an earlier build: `baifai` and its backend `native`, from the download of a release.
+# toolchain/start.txt has the name of the release and the digests of both. A program with another digest is not run. macOS on ARM64 only.
+START_PIN := toolchain/start.txt
+START_FROM ?= https://github.com/tommac/baifai/releases/download
+STARTS := baifai/bin/baifai baifai/baifai/native
+START_LIST = { head -n 1 $(abspath $(START_PIN)); cd $(1) && shasum -a 256 $(STARTS); }
+START_CHECK = $(call START_LIST,$(1)) | cmp - $(START_PIN) || { echo "the programs in $(1) are not those that $(START_PIN) records" >&2; exit 1; }
+$(if $(STARTED),$(eval NATIVE_SEED ?= $(START)/baifai/baifai/native))
+.PHONY: start start-pin
+start: $(START)/release
+	$(call START_CHECK,$(START))
+
+$(START)/release: $(START_PIN)
+	mkdir -p $(START)/new $(START)/baifai/bin $(START)/baifai/baifai
+	curl -fsSL -o $(START)/new.tar.gz "$(START_FROM)/$$(head -n 1 $<)/baifai-$(HERE).tar.gz"
+	tar xzf $(START)/new.tar.gz -C $(START)/new $(STARTS)
+	$(call START_CHECK,$(START)/new)
+	for f in $(STARTS); do mv $(START)/new/$$f $(START)/$$f || exit 1; done
+	head -n 1 $< > $@
+
+$(addprefix $(START)/,$(STARTS)): | $(START)/release
+
+$(START_PIN):
+	@echo "$@ records no release with starting programs yet: build with Rust, or name an earlier build with BAIFAI= and NATIVE_SEED=" >&2; exit 1
+
+# Records the two programs of the download made here (`make download`) for the release that will have them. Commit it before GitHub builds the release:
+# `make download-check` refuses the programs built there if they are not the same bytes.
+start-pin:
+	@test -n "$(RELEASE)" || { echo "name the release: make start-pin RELEASE=v2.1.0" >&2; exit 1; }
+	{ echo "$(RELEASE)"; cd $(DOWNLOAD)/Darwin-arm64 && shasum -a 256 $(STARTS); } > $(DOWNLOAD)/start.txt
+	cp $(DOWNLOAD)/start.txt $(START_PIN)
 
 # Share one replay per rebuild, even when several benchmark goals are requested.
 BENCH_GOALS := bench-all bench bench-check os-bench os-bench-check verified-bench verified-bench-check targets
@@ -61,8 +96,9 @@ guide-live:
 	$(PYTHON) -B tests/guide.py --live
 
 # The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz.
-# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. Another system needs
-# its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
+# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. For macOS on ARM64 the
+# command is the one written in BAIFAI, and its backend is there too: a build from source can start with these two
+# (`make start`). The command for any other system is the one in Rust and needs its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
 SYSTEM ?= $(HERE)
 TRIPLE_Darwin-arm64 := aarch64-apple-darwin
 TRIPLE_Darwin-x86_64 := x86_64-apple-darwin
@@ -71,28 +107,40 @@ TRIPLE_Linux-x86_64 := x86_64-unknown-linux-musl
 TRIPLE = $(or $(TRIPLE_$(SYSTEM)),$(error no download for $(SYSTEM)))
 DOWNLOAD := target/download
 PACK = $(DOWNLOAD)/$(SYSTEM)/baifai
-PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf)
+PURE := $(filter Darwin-arm64,$(SYSTEM))
+PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf $(if $(PURE),baifai/native))
 CRATES := $(or $(CARGO_HOME),$(HOME)/.cargo)/registry/src
 AS_ROOT := $(if $(findstring bsdtar,$(shell tar --version)),--uid 0 --gid 0,--owner=0 --group=0) --numeric-owner
-.PHONY: download download-check
-download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+.PHONY: download download-command download-check
+download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild) download-command
+	mkdir -p $(PACK)/baifai
+	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
+	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
+	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
+	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
+	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
+		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
+
+ifneq ($(PURE),)
+download-command: target/cli/baifai target/dripstone/native
+	mkdir -p $(PACK)/bin $(PACK)/baifai
+	install -m 755 target/cli/baifai $(PACK)/bin/baifai
+	install -m 755 target/dripstone/native $(PACK)/baifai/native
+	echo "This folder holds only BAIFAI's own work, under the licence in LICENSE. It includes no other software." > $(PACK)/LICENSES.txt
+else
+download-command: host
 	RUSTFLAGS="--remap-path-prefix=$(HOME)=/build --remap-path-prefix=$(CURDIR)=/baifai $(if $(findstring Linux,$(SYSTEM)),-Clinker=rust-lld)" \
 		CARGO_PROFILE_RELEASE_STRIP=symbols \
 		cargo build --release --locked --target $(TRIPLE) --target-dir $(DOWNLOAD)/build
-	mkdir -p $(PACK)/bin $(PACK)/baifai
-	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
-	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
+	mkdir -p $(PACK)/bin
 	install -m 755 $(DOWNLOAD)/build/$(TRIPLE)/release/baifai $(PACK)/bin/baifai
-	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
 	set -e; { cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat native/download/NOTICE.rust; \
 	cargo tree --locked -e normal,no-proc-macro --prefix none --format '{p}' --target $(TRIPLE) | grep -v '^baifai ' \
 		| sort -u | while read -r name version rest; do \
 			printf '\n== %s %s\n\n' $$name $$version; \
 			cat $(CRATES)/*/$$name-$${version#v}/LICENSE-MIT 2>/dev/null \
 				|| cat $(CRATES)/*/$$name-$${version#v}/LICENSE || exit 1; done; } > $(PACK)/LICENSES.txt
-	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
-	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
-		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
+endif
 
 # Unpack the download outside this repository and follow its README with only the system's own commands.
 download-check:
@@ -149,11 +197,13 @@ $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNT
 	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
-# parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find.
+# parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find,
+# and programs that a build must not start from.
 .PHONY: cli-check
 cli-check: $(CLI)/2/replies $(CLI)/baifai
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(abspath $(CLI)/baifai) tests/replies.txt
 	$(PYTHON) -B tests/quarantine.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	$(PYTHON) -B tests/start.py
 $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)
