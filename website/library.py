@@ -2,15 +2,20 @@
 
 The library is its own repository, tommac/baifai-library. Only programs listed in its verified.json are
 published, and only when the source read at the pinned revision has the hash that the checker recorded.
-A release also needs a verified.json made from a clean checkout of the BAIFAI commit in toolchain.json. Programs are grouped on shelves of SHELF,
-and nothing is said twice: the Adamant machine that serves baifai.dev holds 128 files and 6,160,384 bytes in all.
+A release also needs a verified.json made from a clean checkout of the BAIFAI commit in toolchain.json. A shelf page holds up to
+PAGE bytes of programs, and a page repeats nothing that a program's source already says: the Adamant machine that serves
+baifai.dev holds 128 files and 6,160,384 bytes in all. Each source is stored twice, on its page and in library.json.
 """
 import hashlib
 import json
 import re
 from html import escape as h
 
-SHELF = 50
+# Bytes of programs on one shelf page. Each page then stays under the 128 KiB that Adamant takes in one request,
+# so a single page of the live site can be replaced without a new image, and the frame of a page is paid once per shelf.
+PAGE = 100 << 10
+# What most programs have. A program shows its tests and effects only when they differ.
+TESTS, EFFECTS = 1, ()
 CURRENT = ' aria-current="page"'
 # Element ids that the site shell already uses on every page.
 RESERVED = {"main", "nav", "search", "search-open", "query", "matches", "theme", "menu", "for-ai-training", "shelves", "verified", "contribute"}
@@ -34,6 +39,17 @@ def title(category):
     name = re.sub(r"^\d+_", "", category)
     words = name.replace("_", " ")
     return TITLES.get(name, words[:1].upper() + words[1:])
+
+
+def text(s):
+    """Escape text between tags: only & and < can change what HTML means there."""
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+
+def described(p):
+    """Whether the source already says the description, as the comment on its second line."""
+    lines = p["source"].splitlines()
+    return len(lines) > 1 and lines[1] == "; " + p["description"]
 
 
 def anchor(p):
@@ -69,11 +85,6 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
     def url(category, i):
         return f"/library/{slug(category)}/" + (f"{i + 1}/" if i else "")
 
-    for category, items in shelves.items():
-        for i in range(0, len(items), SHELF):
-            for p in items[i:i + SHELF]:
-                located[p["path"]] = url(category, i // SHELF) + "#" + anchor(p)
-
     def aside(current):
         links = "".join(
             f'<a href="/library/{slug(c)}/"{CURRENT if c == current else ""}>{h(title(c))} '
@@ -92,19 +103,36 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
     def program(p):
         tier = ("Proven total" if p["tier"] == "proven" else "Tested")
         tests = len(p.get("tests") or [])
-        effects = ", ".join(p.get("effects") or []) or "none"
+        effects = tuple(p.get("effects") or ())
+        meta = (f" · {tests} test{'s' if tests != 1 else ''}" if tests != TESTS else "") + (
+            f" · effects: {', '.join(effects) or 'none'}" if effects != EFFECTS else "")
         return (f'<article class="program" id="{anchor(p)}"><h2>{h(p["name"])}</h2>'
-                f'<p>{h(p["description"])}</p>'
-                f'<p class="meta"><strong>{tier}</strong> · {tests} test{"s" if tests != 1 else ""} · '
-                f'effects: {effects} · {h(p["path"])}</p>'
-                f'<div class="snippet no-catalog"><pre tabindex="0"><code>{h(p["source"].rstrip(), quote=False)}</code></pre></div>'
+                + ("" if described(p) else f'<p>{text(p["description"])}</p>')
+                + f'<p class="meta"><strong>{tier}</strong>{meta} · {text(p["path"])}</p>'
+                f'<div class="snippet no-catalog"><pre tabindex="0"><code>{text(p["source"].rstrip())}</code></pre></div>'
                 f'</article>')
 
+    # Fill each page with programs up to PAGE bytes, in path order; a larger program gets a page of its own.
+    pages_of = {}
     for category, items in shelves.items():
-        count = (len(items) + SHELF - 1) // SHELF
+        chunks, size = [[]], 0
+        for p in items:
+            n = len(program(p).encode())
+            if chunks[-1] and size + n > PAGE:
+                chunks.append([])
+                size = 0
+            chunks[-1].append(p)
+            size += n
+        pages_of[category] = chunks
+        for i, chunk in enumerate(chunks):
+            for p in chunk:
+                located[p["path"]] = url(category, i) + "#" + anchor(p)
+
+    for category, items in shelves.items():
+        count = len(pages_of[category])
         for i in range(count):
             path = url(category, i).strip("/")
-            chunk = items[i * SHELF:(i + 1) * SHELF]
+            chunk = pages_of[category][i]
             pager = ""
             if count > 1:
                 pager = '<p class="pager">' + " ".join(
@@ -118,6 +146,7 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
             intro = (f'<p>{len(items)} verified {title(category).lower()} programs'
                      + (f", page {i + 1} of {count}" if count > 1 else "")
                      + '. Each one compiles with the self-hosted guest compiler and passes its tests. '
+                       f'A program has {TESTS} test and no effects unless its line says otherwise, and the second line of its source says what it does. '
                        '<a href="/library/#for-ai-training">Train on them</a>.</p>')
             body = frame(category, title(category) + (f" · page {i + 1}" if i else ""),
                          intro + pager + "".join(program(p) for p in chunk) + pager)
