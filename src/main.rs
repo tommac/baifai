@@ -2685,7 +2685,7 @@ fn limit_memory(json_output: bool, pretty: bool, ai_brief: bool) -> Result<(), D
         std::thread::spawn(move || {
             // Keeps the output, so that no second reply follows this one.
             let _output = (std::io::stdout().lock(), std::io::stderr().lock());
-            emit_diags(&[error], json_output, pretty, ai_brief);
+            let _ = emit_diags(&[error], json_output, pretty, ai_brief);
             let _ = done.send(());
             loop {
                 std::thread::park();
