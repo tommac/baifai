@@ -41,6 +41,8 @@ def contents(archive):
     home = str(Path.home()).encode()
     for name, data in files.items():
         need(home not in data, f"{name} names the home folder of the builder")
+    for owner in ("Rich Felker", "The Rust Project", "== serde_json v", "== clap v", "== sha2 v"):
+        need(owner.encode() in files["baifai/LICENSES.txt"], f"LICENSES.txt leaves out {owner}")
     if "Linux" in archive.name:
         need(files["baifai/bin/baifai"][:4] == b"\x7fELF" and b"/ld-" not in files["baifai/bin/baifai"][:4096],
              "the Linux command needs a system library")

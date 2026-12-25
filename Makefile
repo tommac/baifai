@@ -69,8 +69,7 @@ download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
 	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
 	install -m 755 $(DOWNLOAD)/build/$(TRIPLE)/release/baifai $(PACK)/bin/baifai
 	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
-	set -e; rust=$$(rustc --print sysroot)/share/doc/rust; \
-	{ cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat $$rust/COPYRIGHT $$rust/LICENSE-MIT; \
+	set -e; { cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat native/download/NOTICE.rust; \
 	cargo tree --locked -e normal,no-proc-macro --prefix none --format '{p}' --target $(TRIPLE) | grep -v '^baifai ' \
 		| sort -u | while read -r name version rest; do \
 			printf '\n== %s %s\n\n' $$name $$version; \
