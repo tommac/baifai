@@ -10,8 +10,10 @@ export BAIFAI_COMPILER := $(abspath $(OUT)/rebuilt.bf)
 .PHONY: all host bootstrap rebuild verify bench bench-check os-bench os-bench-check
 all: rebuild
 
+# With another BAIFAI, an earlier program from `make zero`, there is no host to build: `make zero BAIFAI=PROGRAM NATIVE_SEED=PROGRAM` needs no Rust.
+RUST := $(filter target/release/baifai,$(BAIFAI))
 host:
-	cargo build --release --locked
+	$(if $(RUST),cargo build --release --locked)
 
 # Share one replay per rebuild, even when several benchmark goals are requested.
 BENCH_GOALS := bench-all bench bench-check os-bench os-bench-check verified-bench verified-bench-check targets
@@ -23,9 +25,17 @@ bootstrap: host
 	$(BAIFAI) bootstrap --wire $(SOURCE) --output-stage2 $(OUT)/compiler.bf --json
 	$(MAKE) rebuild
 
-# On a cold checkout the archived guest also has to agree with Stage 0.
+# On a cold checkout the archived guest also has to agree with Stage 0. The command in BAIFAI needs more than 3 GB of memory for that and leaves it out.
 $(OUT)/compiler.bf: | host
-	$(BAIFAI) bootstrap --seed examples/selfhost.bf --output-stage2 $@ --json
+	mkdir -p $(@D)
+	$(BAIFAI) bootstrap $(if $(RUST),--seed examples/selfhost.bf) --output-stage2 $@ --json
+
+# Where there is none yet; `rebuild` makes it anew.
+$(OUT)/rebuilt.bf: | $(if $(wildcard $(OUT)/rebuilt.bf),,$(OUT)/compiler.bf)
+	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
+	$(BAIFAI) self-build $(SOURCE) $@.new --compiler $(OUT)/next.bf --cross-check --json
+	cmp $(OUT)/next.bf $@.new
+	mv $@.new $@
 
 rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
@@ -373,13 +383,20 @@ $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault,$<)
 
 # The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
+# With NATIVE_SEED, an earlier backend, that one writes the first program: the machine of the command in BAIFAI needs more than 3 GB of memory here.
 $(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc toolchain/native_boot.bfc
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "toolchain/native.bfc writes programs for macOS on ARM64 only" >&2; exit 1; }
+ifdef NATIVE_SEED
+	$(NATIVE_SEED) $(DRIP)/native.bf $(DRIP)/native_rt.bf $@0
+	chmod +x $@0
+	$@0 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@1
+else
 	{ printf 's/@APP@/'; xxd -p $(DRIP)/native.bf | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(DRIP)/native_rt.bf | tr -d '\n'; printf '/\n'; } > $@0.sed
 	{ cat toolchain/native.bfc; sed -f $@0.sed toolchain/native_boot.bfc; } > $@0.bfc
 	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
 	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
 	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
+endif
 	chmod +x $@1
 	$@1 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
 	cmp $@1 $@2
