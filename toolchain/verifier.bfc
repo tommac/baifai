@@ -3134,6 +3134,33 @@ fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ? (>= $4 0) ~ (ssub (list_len 
 fn dbm_bind_block_args(Dbm I Edge)->Dbm:
   (@dbm_bind_block_args_loop $0 $1 (.0 $2) (.1 $2) 0)
 
+; Facts about `x = a / b`, rounded toward zero, for a divisor of at least 1 (`Dbm::relate_quotient` in
+; `src/verify.rs`). The quotient never shrinks when `a` grows, and a larger divisor moves it toward zero.
+; For `a >= 0` the distance `a - a / b` never shrinks when `a` or `b` grows. For `a <= 0` the same holds
+; for `-a`. The caller has shown that the division doesn't trap.
+fn dbm_relate_quotient(Dbm I Opd Opd I)->Dbm:
+  (let ((ba (@dbm_bounds $0 $2 $4))
+        (bb (@dbm_bounds (.3 ba) $3 $4))
+        (ov (@dbm_operand_var (.3 bb) $2 $4))
+        (st (.3 ov))
+        (fits (& (& (@i128_ge (.1 ba) (@i128_i64_min)) (@i128_le (.2 ba) (@i128_i64_max)))
+                 (& (@i128_ge (.1 bb) (tup 0 1)) (@i128_le (.2 bb) (@i128_i64_max))))))
+    (if (| (.5 st) (! (& fits (& (.0 ba) (& (.0 bb) (.0 ov)))))) st
+      (let ((la (@i128_clamp_i64 (.1 ba))) (ha (@i128_clamp_i64 (.2 ba)))
+            (lb (@i128_clamp_i64 (.1 bb))) (hb (@i128_clamp_i64 (.2 bb)))
+            (z (@i128_zero))
+            (least (@i128_from_i64 (sdiv_or la lb 0)))
+            (most (@i128_from_i64 (sdiv_or ha lb 0)))
+            (s1 (@dbm_constrain_diff st $1 z 0 z (@i128_max most (@i128_from_i64 (sdiv_or ha hb 0)))))
+            (s2 (@dbm_constrain_diff s1 0 z $1 z
+                  (@i128_neg (@i128_min least (@i128_from_i64 (sdiv_or la hb 0))))))
+            (s3 (if (>= la 0)
+                  (@dbm_constrain_diff s2 $1 z (.1 ov) (.2 ov) (@i128_sub least (.1 ba)))
+                  s2)))
+        (if (<= ha 0)
+          (@dbm_constrain_diff s3 (.1 ov) (.2 ov) $1 z (@i128_sub (.2 ba) most))
+          s3))))
+
 ; Single DBM abstract instruction transformer shared by splitting and coalescing modes
 ; Returns `(ok_no_trap, resulting_states)`:
 ;   - In splitting mode (`coalesce == false`), `Sel` may return up to 2 states.
@@ -3249,7 +3276,7 @@ fn dbm_step_inst(Dbm Inst {I (* I Inst)} I B B)->(* B [Dbm]):
                   (if (& (@i128_le (.1 ba) (@i128_i64_min))
                          (& (@i128_le (.1 bb) (tup -1 -1)) (@i128_le (tup -1 -1) (.2 bb))))
                     (tup false (list Dbm))
-                    (tup true (list Dbm s1))))))))
+                    (tup true (list Dbm (if (== op 19) (@dbm_relate_quotient s1 dv a b $3) s1)))))))))
         ((32 33 34 35 36 37 38 39 40)
           (let ((pt (@proves_bool_true st dst_op $2 $3))
                 (s1 (.1 pt)))

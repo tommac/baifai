@@ -431,6 +431,37 @@ const MAX_DBM_BLOCK_VISITS: usize = 4096;
 /// Matrix entries that one attempt at induction may visit. It bounds the time without a clock, so
 /// that the verdict is the same on every machine.
 const INDUCTION_WORK: u64 = 10_000_000;
+/// Blocks that a function may be unrolled into. Every branch copies what comes after it.
+const LOWER_STEPS: usize = 2_048;
+/// A second attempt at a recursive function that divides by a constant and whose first attempt ran
+/// out. A search that halves an interval with `sadd`, `ssub` and `sdiv_or` needs it, because each
+/// of them branches about four times. For other functions it cost minutes and proved nothing.
+const LARGE_LOWER_STEPS: usize = 16_384;
+const LARGE_INDUCTION_WORK: u64 = 1_000_000_000;
+
+/// How much an attempt at a proof may do. Running out ends it as unproven.
+#[derive(Debug)]
+struct Budget {
+    steps: usize,
+    work: u64,
+    left: Cell<u64>,
+    ran_out: Cell<bool>,
+}
+
+impl Budget {
+    fn new(steps: usize, work: u64) -> Rc<Self> {
+        Rc::new(Self {
+            steps,
+            work,
+            left: Cell::new(work),
+            ran_out: Cell::new(false),
+        })
+    }
+
+    fn normal() -> Rc<Self> {
+        Self::new(LOWER_STEPS, INDUCTION_WORK)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SymVar {
@@ -466,7 +497,7 @@ struct Dbm {
     unsat: bool,
     /// Set only by induction: relate exact sums to their operands and to each other, and count
     /// down this shared budget, so that a hopeless attempt ends.
-    work: Option<Rc<Cell<u64>>>,
+    work: Option<Rc<Budget>>,
     sums: Vec<ExactSum>,
 }
 
@@ -541,8 +572,11 @@ impl Dbm {
             return true;
         };
         let cost = self.vars.len() * self.vars.len();
-        work.set(work.get().saturating_sub(cost as u64));
-        work.get() > 0
+        work.left.set(work.left.get().saturating_sub(cost as u64));
+        if work.left.get() == 0 {
+            work.ran_out.set(true);
+        }
+        work.left.get() > 0
     }
 
     /// Incremental shortest-path closure after tightening edge `(u, v)`.
@@ -603,11 +637,23 @@ impl Dbm {
             if minus {
                 facts.push((x, y, add(gap(a, old.a), gap(old.b, b))));
                 facts.push((y, x, add(gap(old.a, a), gap(b, old.b))));
+                // The same equation, solved for `x - d`.
+                facts.push((x, old.b, add(gap(a, old.a), gap(y, b))));
+                facts.push((old.b, x, add(gap(old.a, a), gap(b, y))));
             } else {
                 for (c, d) in [(old.a, old.b), (old.b, old.a)] {
                     facts.push((x, y, add(gap(a, c), gap(b, d))));
                     facts.push((y, x, add(gap(c, a), gap(d, b))));
                 }
+            }
+        }
+        // `x = a + b` and `y = c - d` give `x - c = (a - d) + (b - y)`. So `d + q` is at most `c`
+        // if `q` is at most `c - d`: a midpoint stays between the two ends.
+        for old in self.sums.iter().filter(|old| old.minus && !minus) {
+            let y = (old.x, 0);
+            for (one, other) in [(a, b), (b, a)] {
+                facts.push((x, old.a, add(gap(one, old.b), gap(other, y))));
+                facts.push((old.a, x, add(gap(old.b, one), gap(y, other))));
             }
         }
         for (p, q, bound) in facts {
@@ -616,6 +662,32 @@ impl Dbm {
             }
         }
         self.sums.push(sum);
+    }
+
+    /// Facts about `x = a / b`, rounded toward zero. Only for a divisor of at least 1.
+    /// The caller must know that the division doesn't trap.
+    fn relate_quotient(&mut self, x: usize, a: &Operand, b: &Operand, block: u32) {
+        let (Some((la, ha)), Some((lb, hb))) = (self.bounds(a, block), self.bounds(b, block))
+        else {
+            return;
+        };
+        let Some((a, off)) = self.operand_var(a, block) else {
+            return;
+        };
+        if self.unsat || lb < 1 {
+            return;
+        }
+        // The quotient never shrinks when `a` grows, and a larger divisor moves it toward zero.
+        self.constrain_diff(x, 0, 0, 0, (ha / lb).max(ha / hb));
+        self.constrain_diff(0, 0, x, 0, -(la / lb).min(la / hb));
+        // For `a >= 0`, the distance `a - a / b` never shrinks when `a` or `b` grows, so it is
+        // smallest at the lower bounds. For `a <= 0` the same holds for `-a`.
+        if la >= 0 {
+            self.constrain_diff(x, 0, a, off, la / lb - la);
+        }
+        if ha <= 0 {
+            self.constrain_diff(a, off, x, 0, ha - ha / lb);
+        }
     }
 
     /// The largest possible `p - q`.
@@ -667,6 +739,16 @@ impl Dbm {
                 if minus && !old.minus && old.b.0 == 0 && old.a == other {
                     equal(one, x, old.b.1);
                 }
+            }
+        }
+        // `y = c - d` gives `a + b = c + (a - d) + (b - y)`. So a midpoint is at most the upper
+        // end of its interval, and it fits however large the two ends are.
+        let bound = |p, q, r, s, t, u| Some(self.gap(p, q)? + self.gap(r, s)? + self.gap(t, u)?);
+        for old in self.sums.iter().filter(|old| old.minus && !minus) {
+            let (y, zero) = ((old.x, 0), (0, 0));
+            for (one, other) in [(a, b), (b, a)] {
+                hi = hi.min(bound(old.a, zero, one, old.b, other, y).unwrap_or(hi));
+                lo = lo.max(bound(zero, old.a, old.b, one, y, other).map_or(lo, |d| -d));
             }
         }
         Some((lo, hi))
@@ -856,7 +938,7 @@ fn exec_dbm_region(
     let exact_first = work.is_some();
     let refill = || {
         if let Some(work) = &work {
-            work.set(INDUCTION_WORK);
+            work.left.set(work.work);
         }
     };
     refill();
@@ -889,10 +971,10 @@ fn try_prove_with_dbm(node: &Node) -> Proof {
 }
 
 fn try_prove_with_dbm_ext(node: &Node, precise_arith: bool) -> Proof {
-    try_prove_with_zones(node, precise_arith, false)
+    try_prove_with_zones(node, precise_arith, None)
 }
 
-fn try_prove_with_zones(node: &Node, precise_arith: bool, relational: bool) -> Proof {
+fn try_prove_with_zones(node: &Node, precise_arith: bool, relational: Option<Rc<Budget>>) -> Proof {
     // Only acyclic self-contained pure functions without external calls or loops
     if node.is_recursive() || has_unmodeled_checks(node) {
         return Proof::Unproven;
@@ -921,7 +1003,7 @@ fn try_prove_with_zones(node: &Node, precise_arith: bool, relational: bool) -> P
 
     // 1. Symbolically execute `pre` (or start with unconstrained DBM) to collect feasible entry DBMs
     let mut pre_states = vec![Dbm::new()];
-    pre_states[0].work = relational.then(Rc::default);
+    pre_states[0].work = relational;
     for (i, p) in node.params.iter().enumerate() {
         if *p == Type::I64 {
             pre_states[0].var(SymVar::Param(i as u32));
@@ -1452,6 +1534,9 @@ fn sym_exec_region(
                         if can_be_min && can_be_neg1 {
                             return None;
                         }
+                        if matches!(inst.op, InstOp::Div(..)) {
+                            st.relate_quotient(dst_var, a, b, b_u32);
+                        }
                         next_states.push(st);
                     }
                     InstOp::Lt(_, _)
@@ -1895,6 +1980,9 @@ fn sym_exec_region_coalesced(
                         let (lb, hb) = st.bounds(b, b_u32)?;
                         if la <= i128::from(i64::MIN) && lb <= -1 && -1 <= hb {
                             return None;
+                        }
+                        if matches!(inst.op, InstOp::Div(..)) {
+                            st.relate_quotient(dst_var, a, b, b_u32);
                         }
                         push_capped(&mut next_states, st);
                     }
@@ -4236,6 +4324,7 @@ struct AdtCfgBuilder<'a> {
     /// a leftover exit would name blocks and registers that now mean something else.
     exits: Vec<(usize, AdtVal)>,
     step_budget: usize,
+    budget: Rc<Budget>,
 }
 
 impl<'a> AdtCfgBuilder<'a> {
@@ -4261,6 +4350,7 @@ impl<'a> AdtCfgBuilder<'a> {
             constants: Vec::new(),
             exits: Vec::new(),
             step_budget: 0,
+            budget: Budget::normal(),
         }
     }
 
@@ -4687,7 +4777,8 @@ impl<'a> AdtCfgBuilder<'a> {
             return false;
         }
         self.step_budget += 1;
-        if self.step_budget > 2048 {
+        if self.step_budget > self.budget.steps {
+            self.budget.ran_out.set(true);
             return false;
         }
         let Some(block) = region.blocks.get(b_idx) else {
@@ -5761,17 +5852,18 @@ fn try_prove_with_adt_cfg_mode(
         allow_effect_ops,
         prefer_modular_proven,
         contracts: false,
+        budget: Budget::normal(),
     };
     prove_flat(node, module, mode, &mut |b, entry, params| {
         lower_body_and_post(b, node, entry, params)
     })
 }
 
-#[derive(Clone, Copy)]
 struct FlatMode {
     allow_effect_ops: bool,
     prefer_modular_proven: bool,
     contracts: bool,
+    budget: Rc<Budget>,
 }
 
 /// Lowers the body from block `entry` and checks the postcondition at every return.
@@ -5867,6 +5959,7 @@ fn prove_flat<'a>(
         mode.prefer_modular_proven,
     );
     body_builder.contracts = mode.contracts;
+    body_builder.budget = Rc::clone(&mode.budget);
     let body_entry = body_builder.new_block();
     if !build(&mut body_builder, body_entry, &param_avs) {
         return Proof::Unproven;
@@ -5881,6 +5974,7 @@ fn prove_flat<'a>(
     let mut pre_builder =
         AdtCfgBuilder::new(module, total_flat_cursor, false, mode.prefer_modular_proven);
     pre_builder.contracts = mode.contracts;
+    pre_builder.budget = Rc::clone(&mode.budget);
     let pre_entry = pre_builder.new_block();
     let mut domain = Vec::new();
     for (tag_op, k) in &tag_bounds {
@@ -5955,7 +6049,7 @@ fn prove_flat<'a>(
         scc_members: vec![],
     };
 
-    try_prove_with_zones(&synth, true, mode.contracts)
+    try_prove_with_zones(&synth, true, mode.contracts.then_some(mode.budget))
 }
 
 /// Proves a function by induction on its measure, and lets it use the contracts of the functions
@@ -6007,41 +6101,57 @@ fn try_prove_by_measure_induction(node: &Node, module: &Module) -> Proof {
     let Some(own) = module.nodes.get(&node.id) else {
         return Proof::Unproven;
     };
-    for prefer_modular_proven in [true, false] {
-        let mode = FlatMode {
-            allow_effect_ops,
-            prefer_modular_proven,
-            contracts: true,
-        };
-        let proof = prove_flat(node, module, mode, &mut |b, entry, params| {
-            // The precondition holds here. Its calls and those of the body share their results.
-            let Some(mut entry) = b.suppose(
-                node.pre.as_ref().filter(|p| calls(p)),
-                entry,
-                params,
-                None,
-                0,
-            ) else {
-                return false;
-            };
-            if let Some(dec) = &node.dec {
-                let AdtVal::Scalar(measure) = b.fresh(&Type::I64) else {
-                    return false;
-                };
-                let named = b.with_contract(dec, entry, params, None, 0, &mut |b, leaf, value| {
-                    let same = b.emit_in(leaf, InstOp::Eq(measure.clone(), value));
-                    b.assume(leaf, same)
-                });
-                let Some(after) = named else {
-                    return false;
-                };
-                entry = after;
-                b.own = Some((own, measure));
-            }
-            lower_body_and_post(b, node, entry, params)
+    let halves = node.dec.is_some()
+        && node.body.iter().flat_map(|r| &r.blocks).any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i.op, InstOp::Div(_, Operand::I64(2..))))
         });
-        if proof != Proof::Unproven {
-            return proof;
+    for budget in [
+        Budget::normal(),
+        Budget::new(LARGE_LOWER_STEPS, LARGE_INDUCTION_WORK),
+    ] {
+        for prefer_modular_proven in [true, false] {
+            let mode = FlatMode {
+                allow_effect_ops,
+                prefer_modular_proven,
+                contracts: true,
+                budget: Rc::clone(&budget),
+            };
+            let proof = prove_flat(node, module, mode, &mut |b, entry, params| {
+                // The precondition holds here. Its calls and those of the body share their results.
+                let Some(mut entry) = b.suppose(
+                    node.pre.as_ref().filter(|p| calls(p)),
+                    entry,
+                    params,
+                    None,
+                    0,
+                ) else {
+                    return false;
+                };
+                if let Some(dec) = &node.dec {
+                    let AdtVal::Scalar(measure) = b.fresh(&Type::I64) else {
+                        return false;
+                    };
+                    let named =
+                        b.with_contract(dec, entry, params, None, 0, &mut |b, leaf, value| {
+                            let same = b.emit_in(leaf, InstOp::Eq(measure.clone(), value));
+                            b.assume(leaf, same)
+                        });
+                    let Some(after) = named else {
+                        return false;
+                    };
+                    entry = after;
+                    b.own = Some((own, measure));
+                }
+                lower_body_and_post(b, node, entry, params)
+            });
+            if proof != Proof::Unproven {
+                return proof;
+            }
+        }
+        if !halves || !budget.ran_out.get() {
+            break;
         }
     }
     Proof::Unproven
@@ -6067,6 +6177,7 @@ fn prove_fold_contract(node: &Node, step: NodeId, module: &Module) -> Proof {
         allow_effect_ops: !node.effects.is_empty(),
         prefer_modular_proven: true,
         contracts: true,
+        budget: Budget::normal(),
     };
     prove_flat(node, module, mode, &mut |b, entry, params| {
         let [AdtVal::Opaque(_, Some(len)), init, env @ ..] = params else {
