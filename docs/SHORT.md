@@ -1,6 +1,6 @@
 # BAIFAI, short form
 
-Python without commas, `def` and `return`, compiled and about as fast: blanks separate arguments, list items, and keys and values. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
+Python without commas, `def` and `return`, compiled: blanks separate arguments, list items, and keys and values. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
 
 ```
 !b shop                              # name of the program; a comment
@@ -46,12 +46,10 @@ depth(t)
   match t
     Leaf n: 0
     Node a b: 1 + max(depth(a) depth(b))
-
-show (gross(100 "food") parse("pen:3") buy([Item("pen" 120 4)] "pen") near({"a" ["b"]} "a" "b") till([("in" "al" 5)]) report(top({"a" 5} 2)) depth(Node(Leaf(1) Leaf(2))))
 ```
 
-- **The calls in `show` give the types**, so write none; what no `show` reaches isn't compiled. One `show` with one tiny call of each main function is the whole check: `b` then makes up calls like these itself, from the program's own words and numbers, and prints those that show something new, failures too. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.
-- **No exceptions.** A failed `need`, `fail "text"`, a missing key or place or a division by zero fails the caller too, up to the `show`.
+- **Types are found from the use of values**, so write none. **A file holds functions only, no calls and no tests**: `b` calls each function itself with values made from the program's own words and numbers, and prints the calls that show something new, failures too. That is the whole check. Lists, map values and branches hold one type; `(a b)` is a tuple with parts `.0 .1`; everything may be `none`.
+- **No exceptions.** A failed `need`, `fail "text"`, a missing key or place or a division by zero fails the caller too.
 - **Only variables change, never values.** `p.x = 1`, `m[k] += 1`, `xs += x` (one element) and Python's methods that change a list, set or map. `b = a` copies. The caller doesn't see changes to a parameter: give it back.
 - **List functions** take a list, set, map (its keys) or text, then an expression over `it`: `map(xs e)`, `keep(xs cond)`, `all any count(xs cond)`, `sum min max(xs e)`, `sort(xs key key)`, `dict(xs key value)`, `group(xs key)` lists by key. `.0` is `it.0`. Name the element where they nest, or take it apart: `map(xs x: keep(ys it > x))`, `sum(ps (a n): n)`.
 - **All else is as in Python**: functions and methods, comprehensions, `re.` functions (`m[1]` is a group), `"{n:>8,}"`, slices, `a if c else b`, `x or y`. Sets and maps are in ascending order. There are no floats, classes, `try`, imports, or functions as values.
