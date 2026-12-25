@@ -86,6 +86,15 @@ make zero BAIFAI=/path/to/baifai NATIVE_SEED=/path/to/native
 
 On 2026-12-25 a fresh clone took 85 seconds for it, with no Cargo in its path, and its compiler, backend and command were the bytes that a build started by the Rust command gives. Two checks need the Rust command as `BAIFAI`, because they run a large program on the interpreter, which in the BAIFAI command never drops a value and so needs more than 3 GB: `make target/dripstone/native` without `NATIVE_SEED`, which makes the backend from its source alone, and `bootstrap --seed examples/selfhost.bf`, which asks the archived compiler.
 
+In a checkout without the Rust files (`src/`, `tests/*.rs`, `examples/capture.rs`, `Cargo.*`), and with the current compiler pinned in `evolution/meta_manifest.json`, the same two programs also start `make rebuild`. On 2026-12-25 it built everything and passed all its checks there. Token scores, the pilots in five languages and the proof pilot were left out, as on any machine without their tools.
+
+The scripts of the checks, benchmarks and device images use `target/cli/baifai` where it exists and the Rust command elsewhere. Only `evolution/check_build.py`, and what imports it, does it the other way round, because the Rust audit wants the Rust files and the BAIFAI audit refuses them. With either command the Raspberry Pi images are the same bytes. These still need Rust:
+
+- `make capture`, and with it `make lineage`, `lineage-add`, `semantics` and `native`: `examples/capture.rs` records the values that pass from one part of the compiler to the next, for the certificates in Lean. No BAIFAI program does that yet
+- `make verify`, which tests the Rust host itself, and `make download`, which packs the Rust command for every system
+- the workflows in `.github/`, which run on Linux and build the Rust host first
+- `website/studies/measure.py` and the trials in `bench/complex`, `bench/skill` and `bench/replies`, whose published results were measured with the Rust command
+
 ## Tested revision
 
 These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318792090d495b301c279716bf783c5ef880bf97`. Recompute them after edits with `bootstrap --seed examples/selfhost.bf --json`.

@@ -42,7 +42,7 @@ def sha256_file(path: Path) -> str:
 def find_toolchain(out_dir: Path) -> tuple[Path, Path]:
     cli = out_dir / "toolchain/baifai"
     if not cli.exists():
-        cli = ROOT / "target/release/baifai"
+        cli = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
     guest = out_dir / "toolchain/rebuilt.bf"
     if not guest.exists():
         guest = ROOT / "target/baifai/rebuilt.bf"
@@ -66,7 +66,9 @@ def build(out_dir: Path, run_lean: bool = True) -> dict:
 
     # 2. Enforce strict totality gate via rebuilt BAIFAI guest compiler
     r = subprocess.run(
-        [str(cli), "build-total", str(kernel_bfc), str(kernel_bf), "--no-cache", "--json"],
+        # the command written in BAIFAI only counts what is proven without --full
+        [str(cli), "build-total", str(kernel_bfc), str(kernel_bf), "--no-cache", "--json",
+         *["--full"] * (cli.parent.name == "cli")],
         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
     )
     if r.returncode != 0:
@@ -77,6 +79,7 @@ def build(out_dir: Path, run_lean: bool = True) -> dict:
         proof["success"] and proof["total_proven"]
         and proof["guest"]["cross_checked"]
         and proof["guest"]["compiler_sha256"] == guest_sha
+        and len(proof["verification"]) == proof["guest"]["nodes"]
         and all(v["certificate"]["status"] == "proven" for v in proof["verification"]),
         "missing strict totality or guest cross-check evidence",
     )

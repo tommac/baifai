@@ -12,7 +12,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BAIFAI = ROOT / "target/release/baifai"
+BAIFAI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 OUT = ROOT / "target/bench"
 PROMPTS = json.loads((HERE / "prompts.json").read_text())
 EDITS = json.loads((HERE / "edits.json").read_text())

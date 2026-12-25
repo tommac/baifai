@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PLAN = json.loads((HERE / "first.json").read_text())
 PROMPT = PLAN["task"] + "\n" + PLAN["guide"]
-CLI = ROOT / "target/release/baifai"
+CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 VALUES = (-(1 << 63), -(1 << 63)+1, -256, -255, -2, -1, 0, 1, 2, 127, 128,
           254, 255, 256, (1 << 63)-2, (1 << 63)-1)
