@@ -36,12 +36,18 @@ def made_up(run, used):
         return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) if b or a)
 
 
+def as_line(call):
+    """A call as a line of the program: what it is worth is shown; statements show what they show."""
+    bare = re.sub(r'"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)*'", '""', call)
+    return (call if re.search(r"\n|;|^\s*(print *\(|(show|for|if|try|while|import|from) |\?|[\w, ]+=(?!=))", bare) else f"show {call}").rstrip("\n") + "\n"
+
+
 def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
     """The program's own report. It ends with the values of the calls `extra`, one per line, and the count of tests; or, if all is well, with `more` calls."""
     text = Path(path).read_text(); text += "" if text.endswith("\n") else "\n"
     with tempfile.TemporaryDirectory() as d:
         b, bfc, bf, exe = (f"{d}/p{e}" for e in (".b", ".bfc", ".bf", ""))
-        Path(b).write_text(text + "".join(f"show {c}\n" for c in extra))
+        Path(b).write_text(text + "".join(map(as_line, extra)))
         go = [exe]
         for cmd in ([TOOL["SHORT"], TOOL["SHORT_LIB"], b, bfc], [TOOL["BAIFAI"], "assemble", bfc, bf], [TOOL["NATIVE"], bf, TOOL["NATIVE_RT"], exe]):
             if way == "free": go = [TOOL["SHORT"], "run", b]; break
@@ -105,19 +111,23 @@ def given():
 
 
 def parts(path, names=(), new=""):
-    """The functions, classes and values of these names with what they use and who uses them; or the program with those of `new` in place of its own."""
+    """The functions, classes and values of these names with what they use and who uses them; or the program with those of `new` in place of its own. And the lines of `new` that only show something."""
     with tempfile.TemporaryDirectory() as d:
-        Path(f"{d}/new").write_text(new if new.endswith("\n") else new + "\n"); r = subprocess.run([TOOL["SHORT"], *(("put", path, f"{d}/new", f"{d}/out") if new.strip() else ("part", path, *names))], capture_output=True, text=True)
+        Path(f"{d}/new").write_text(new if new.endswith("\n") else new + "\n"); r = subprocess.run([TOOL["SHORT"], *(("put", path, f"{d}/new", f"{d}/out", f"{d}/shows") if new.strip() else ("part", path, *names))], capture_output=True, text=True)
+        shows = Path(f"{d}/shows").read_text() if new.strip() and not r.returncode else ""
         if new.strip() and not r.returncode: Path(path).write_text(Path(f"{d}/out").read_text())
-    return r.returncode, (r.stdout + r.stderr).rstrip("\n")
+    return r.returncode, (r.stdout + r.stderr).rstrip("\n"), shows
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or not Path(sys.argv[1]).is_file(): sys.exit("usage: b FILE.b [NAME ..] [CALL ..] [< NEW] puts the functions of NEW in place of those of the same name, prints the functions NAME with what they use and who uses them, and the values of `show` lines and calls. Without any, it calls each function")
-    path, args, new = sys.argv[1], sys.argv[2:], given(); names = [a for a in args if re.fullmatch(r"[^\W\d]\w*", a)]; calls = [a for a in args if a not in names]
+    path, args, new = sys.argv[1], sys.argv[2:], given(); names = [a for a in args if re.fullmatch(r"[^\W\d]\w*(\.[^\W\d]\w*)?", a)]; defs = [a for a in args if re.match(r"(@|def |class |rec )|\w+\([^\n]*\) *(:|=(?!=)[^\n]*)?\n[ \t]|\w+\([^\n=]*\) *=(?!=)", a)]
+    calls = [a for a in args if a not in names and a not in defs]; new = "\n".join([new, *defs])  # a function that is given as a call would be lost
+    text = Path(path).read_text(); calls += [n for n in names if "." in n and not re.search(rf"^class +{n.split('.')[0]}\b", text, re.M)]; names = [n for n in names if n not in calls]
     if new.strip() or names:
-        bad, r = parts(path, (), new) if new.strip() else (0, "")
-        if names and not bad: bad, r = parts(path, names)
+        bad, r, shows = parts(path, (), new) if new.strip() else (0, "", "")
+        if shows: calls.append(shows)
+        if names and not bad: bad, r, _ = parts(path, names)
         if r: print(r)
         if bad or names and not calls: sys.exit(bad)
     r = report(path, calls, True); print(r)

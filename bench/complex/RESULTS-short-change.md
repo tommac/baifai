@@ -28,8 +28,12 @@ All arms get the same advice: read what you need with one command, change and ch
 | | | Opus | short | 28 of 28 | 3.3 | 19,063 | 4,370 | 982 | 0.0497 |
 | | | Sonnet | python-parts | 28 of 28 | 3.2 | 29,858 | 3,581 | 657 | 0.0209 |
 | | | Sonnet | short | 28 of 28 | 3.2 | 29,400 | 3,634 | 665 | 0.0211 |
+| c4-A | a wrong call costs only itself, statements may be calls, `__import__`; `replaced f (-1 +3)` | Opus | short | 28 of 28 | 3.1 | 17,809 | 3,733 | 910 | 0.0436 |
+| | | Opus | short-dots | 28 of 28 | 3.5 | 20,651 | 4,734 | 1,044 | 0.0536 |
+| | | Sonnet | short | 28 of 28 | 3.3 | 30,363 | 3,232 | 687 | 0.0197 |
+| | | Sonnet | short-dots | 27 of 28 | 3.7 | 34,582 | 3,878 | 804 | 0.0234 |
 
-`python` wasn't run again in c3; it is compared with that of c2, an hour earlier. Two runs, c0-test and c0-test2, only tried the harness.
+`python` wasn't run again in c3 and c4; they are compared with that of c2, up to two hours earlier. Two runs, c0-test and c0-test2, only tried the harness.
 
 In c1, four short programs were first counted as failures. The programs were right: the harness judged them with their types, a way the agents had not used, and there the compiler refused a list of pairs in order (`bisect`, `insort`, `heappush`). That gap is closed. Judged as the agents ran them, all pass.
 
@@ -40,5 +44,16 @@ In c1, four short programs were first counted as failures. The programs were rig
 3. **What a tool doesn't say costs a turn.** In c2 `b` replaced functions without a word, and Sonnet often printed the function again to be sure, or was wary of the input. In c3 `b` says `replaced f, added g`, and the hint is clearer. Sonnet's output fell from `839` to `665` tokens: `7.0%` below ordinary Python (`95%` interval `15.2%` below to `3.1%` above), with `12.7%` fewer tokens in all and `35.1%` less cost. Opus got worse, by chance or not: `14.2%` fewer tokens in all than ordinary Python, `13.6%` less output, `30.1%` less cost.
 4. **It is the way of working, not the notation.** Python with the same command for its parts is as cheap as the short form or cheaper: the short form took `1.6%` (c2) and `10.7%` (c3) more tokens with Opus, `9.9%` more and `1.1%` fewer with Sonnet. BAIFAI has the command; Python has none, and an agent reads the whole file.
 5. **Every gap costs a whole turn.** In c3 six of Opus's `28` runs needed more turns for such reasons: a check that calls `__import__` spoiled all other calls of the same command (`3` runs), statements given as a call were refused, a value for the check stayed in the program and had to be taken out, and one agent first asked for a function that isn't there.
+6. **Repeating unchanged lines is cheaper than leaving them out.** `short-dots` adds one sentence: "In a function that you give back, `...` alone on a line stands for all lines between the old line above it and the old line below it." It took `11%` to `13%` more tokens and `15%` to `17%` more cost than the same tool without it. Agents used it in `44` of `56` runs, and in `19` of them it was refused at least once, as a changed line stood next to it and its place wasn't clear. Such a function repeats only `60` to `90` tokens of old lines. The feature is gone again.
+7. **A tool must not take a mistake for something else.** The one failed run gave a new function as if it were a call. `b` ran it, showed the right values and stored nothing. Such a function goes into the program now.
+
+With the last version (c4-A, `short`) against ordinary Python (c2-A):
+
+| | Opus | Sonnet |
+|---|---:|---:|
+| all tokens | -18.8% (-25.1% to -11.3%) | -9.8% (-16.6% to -1.5%) |
+| tokens that aren't read from the cache | -44.7% (-50.9% to -37.9%) | -49.4% (-55.3% to -42.9%) |
+| output | -18.3% (-29.3% to -7.5%) | -4.8% (-16.1% to +6.8%) |
+| cost | -38.2% (-44.0% to -31.6%) | -39.1% (-44.8% to -32.8%) |
 
 The requests name the function to change. A request that doesn't would need a search first, for all arms.

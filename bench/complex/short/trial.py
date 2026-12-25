@@ -203,11 +203,11 @@ def first(a):
             t, u = ask(a.model, f"Write a small module: {topic}. Decide on its rules yourself. It has three or four public functions that share helpers, about 60 lines.\nWrite it in the language that is described below, as the file m.b. Reply with only the source of the file.\n\n{GUIDE.read_text()}", a.effort, "You are a careful programmer.")
             f.parent.mkdir(parents=True, exist_ok=True); f.write_text(json.dumps({"kind": "first", "model": a.model, "topic": topic, "source": code(t) if "```" in t else t.strip(), "usage": u}, indent=1, ensure_ascii=False) + "\n")
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d, "m.b"); p.write_text(json.loads(f.read_text())["source"] + "\n"); r = tests(p)
-        return re.search(r"^(line \d+: (?!fails)|defect|stopped|no end).*", r, re.M), topic, f.name
+            p = Path(d, "m.b"); p.write_text(json.loads(f.read_text())["source"] + "\n"); r = report(p)
+        return re.search(r"^(line \d+: (?!fails)|defect|stopped|no end|fails: .*(NameError|AttributeError|TypeError|left over|expected)).*", r, re.M), topic, f.name
     T = FIRST[a.group[0]]
     with cf.ThreadPoolExecutor(a.jobs) as ex: found = list(ex.map(one, range(len(T)), T))
-    print(a.model, a.group[0], f"{sum(not m for m, *_ in found)} of {len(found)} first programs compile", *[f"{n} {t}: {m[0][:170]}" for m, t, n in found if m], sep="\n  ")
+    print(a.model, a.group[0], f"{sum(not m for m, *_ in found)} of {len(found)} first programs run", *[f"{n} {t}: {m[0][:170]}" for m, t, n in found if m], sep="\n  ")
 
 
 def once(a, items):

@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + by_parts() + refused() + made_up(page, guide) + without_types()
+    return bad + by_parts() + in_order() + refused() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -123,6 +123,31 @@ show f(3)
 """
 
 
+KLASS = """RATE = 3
+class Base
+  kind() = "base"
+@total_ordering
+class Acc(Base)
+  "an account"
+  n = 0
+  __init__(self name)
+    self.name = name
+    self.sum = 0
+
+  @property
+  half(self) = self.sum // 2
+  @half.setter
+  half(self v)
+    self.sum = v * 2
+  # adds
+  add(self x)
+    self.sum += self.fee(x)
+    self
+  fee(self x) = x - RATE
+use(a) = a.add(10).sum
+"""
+
+
 def by_parts():
     """The functions and values of a program in place of themselves leave it as it is; what is shown of a small program's parts, and what becomes of it."""
     def same(f):
@@ -130,17 +155,72 @@ def by_parts():
         with tempfile.TemporaryDirectory() as d:
             to = Path(d, f.name); to.write_text(text); new = re.sub(r"^# (used by|uses|and those).*\n?", "", parts(f, dict.fromkeys(names))[1] + "\n", flags=re.M) if names else ""
             if new: parts(to, new=new)
+            for k in dict.fromkeys(re.findall(r"^class +(\w+)", text, re.M)):
+                own = parts(f, [f"{k}.no_such_name"])[1].partition("only")[2].split()
+                if own and own[0].startswith(f"{k}."): parts(to, new=re.sub(r"^# uses\n(.*\n)*|^# used by.*\n?", "", parts(f, own)[1] + "\n", flags=re.M))
             return "" if to.read_text() == text else f"{f.stem}: changed by its own parts"
     files = sorted((HERE / "tests").glob("**/*.b"))
     with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [r for r in pool.map(same, files) if r]
     with tempfile.TemporaryDirectory() as d:
-        to = Path(d, "small.b"); to.write_text(PARTS); shown = lambda *names: parts(to, names)[1]
-        for got, want in ((shown("f"), '@cached\nf(x) = "{_clamp(x)}" + str(A)\n# uses\nLIMIT = 30  # most\nA B = 1 2\ndef _clamp(x):\n    return max(-LIMIT, min(LIMIT, x))\n# used by K'),
+        to = Path(d, "small.b"); to.write_text(PARTS); shown = lambda *names: parts(to, names)[1]; once = parts(to, new="show f(4)\nfor i in A B\n  print(i)\nshow (1\n  2)")
+        cl = Path(d, "class.b"); cl.write_text(KLASS); some = lambda *names: parts(cl, names)[1]; head = "@total_ordering\nclass Acc(Base)\n"; init = "  __init__(self name)\n    self.name = name\n    self.sum = 0\n"
+        for got, want in ((some("Acc.fee"), f"{head}  fee(self x) = x - RATE\n# uses\nRATE = 3\n# used by Acc.add"), (some("use"), f"use(a) = a.add(10).sum\n# uses\nRATE = 3\n{head}{init}  # adds\n  add(self x)\n    self.sum += self.fee(x)\n    self\n  fee(self x) = x - RATE"),
+                          (some("Acc.x"), "no 'Acc.x' here, only Acc.n Acc.__init__ Acc.half Acc.add Acc.fee"),
+                          (parts(cl, new="class Acc\n  zero(self)\n    self.sum = 0\n  half(self) = 1\n  fee(self x) = x")[1], "replaced Acc.half (-5 +1) Acc.fee (-1 +1), added Acc.zero, Acc keeps 3 more"),
+                          (cl.read_text(), re.sub(r"  @prop(.*\n){5}", "  zero(self)\n    self.sum = 0\n  half(self) = 1\n", KLASS).replace("x - RATE", "x")),
+                          (shown("f"), '@cached\nf(x) = "{_clamp(x)}" + str(A)\n# uses\nLIMIT = 30  # most\nA B = 1 2\ndef _clamp(x):\n    return max(-LIMIT, min(LIMIT, x))\n# used by K.g'),
                           (shown("one"), "one = [1\n  2]"), (shown("x"), "no 'x' here, only LIMIT A B _clamp f K one"),
-                          (parts(to, new="LIMIT = 9\nh(x) = x\n_clamp(x) = x")[1], "replaced LIMIT _clamp, added h"),
+                          (once, (0, "", "show f(4)\nfor i in A B\n  print(i)\nshow (1\n  2)\n")), (to.read_text(), PARTS),
+                          (parts(to, new="LIMIT = 9\nh(x) = x\n_clamp(x) = x")[1], "replaced LIMIT (-1 +1) _clamp (-2 +1), added h"),
                           (to.read_text(), re.sub(r"def.*\n.*", "h(x) = x\n_clamp(x) = x", PARTS).replace("LIMIT = 30  # most", "LIMIT = 9"))):
             if got != want: bad.append(f"{got!r}\n      instead of {want!r}")
     print(f"{'parts by name':22} {len(files)} programs put together from their parts", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+ORDER = """show h(1)
+D = []
+push(x) = D.append(x)
+h(x) = x + K
+show push(1)
+show D
+print("a")
+K = 5
+for i in range(2)
+  show i
+? h(1) == 6
+? h(1) == 7
+? len(D) == 1
+D.append(2)
+? h("a") fails
+show zz(1)
+show h(2))
+show D
+"""
+SHOWN = """none
+[1]
+a
+0
+1
+line 12: the value is 6
+fails: line 16: NameError: there is no function 'zz' here
+[1 2]
+{}6
+3 of 4 tests pass"""
+CALLS = [(["h(1)", "D.append(3)", "print(h(1), D)", "h(zz)", "s = 'x;y'; show s", "s = 4", "h(s)", "for i in [7, 8]:\n  print(i)", "h(1 2)", "h([]) 5", "D"],
+    ["6", "none", "6 [1, 2, 3]", "fails: line 22: NameError: name 'zz' is not defined", '"x;y"', "9", "7", "8", "fails: line 28: TypeError: h() takes 1 positional argument but 2 were given", 'fails: line 4: TypeError: can only concatenate list (not "int") to list', "[1 2 3]"])]
+
+
+def in_order():
+    """Statements, `show` lines and calls run one after the other, and a wrong one costs only itself."""
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        to = Path(d, "p.b"); text = ORDER.replace("show h(2))\n", "show h(2) = 3\n"); to.write_text(text); want = SHOWN.replace("[1 2]", "fails: line 17: left over: '='\n[1 2]")
+        if (got := tests(to, way="free")) != want.format(""): bad.append(f"{got!r}\n      instead of {want!r}")
+        for calls, values in CALLS:
+            w = want.format("".join(v + "\n" for v in values)); got = tests(to, calls, way="free")
+            if got != w: bad.append(f"{got!r}\n      instead of {w!r}")
+    print(f"{'one after the other':22} {len(CALLS) + 1} programs with statements among their calls", *bad, sep="\n    " if bad else " ")
     return bad
 
 
