@@ -52,7 +52,7 @@ def run(name):
 
 def own_tests():
     """The guide's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
-    guide = "\n".join(re.findall(r"^```\n(!b .*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    guide = "\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
     want = [l.split(" => ") for l in (HERE / "tests/guide_prints.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d:
         Path(d, "SHORT.md.b").write_text(guide)
@@ -88,14 +88,14 @@ def made_up(guide):
 
 
 def refused():
-    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error."""
+    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error. ` / ` starts a new line."""
     cases = [l.split(" => ") for l in (HERE / "tests/refused.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(5) as pool:
         files = [Path(d, f"{i}.b") for i in range(len(cases))]
         for f, (e, _) in zip(files, cases):
-            f.write_text(f"!b refused\nshow {e}\n")
+            f.write_text(f"!b refused\nshow {e}\n".replace(" / ", "\n"))
         found = list(pool.map(tests, files))
-    bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not r.startswith("line 2: ") or want not in r]
+    bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not re.match(r"line \d+: ", r) or want not in r]
     print(f"{'refused programs':22} {len(cases) - len(bad)} of {len(cases)} give the expected error", *bad, sep="\n    " if bad else " ")
     return bad
 

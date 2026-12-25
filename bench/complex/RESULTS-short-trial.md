@@ -120,6 +120,30 @@ Trial s7-K1, 64 runs, one trial, tools and guide frozen at `d4bf9b2`. **On tasks
 - **The computer was busy** (load 27 to 39 on 14 cores), which gives the search for calls less time. It is no excuse: refusals don't depend on it.
 - **Three development tasks were too few.** Every refusal on them was closed, and the next eight tasks met others. These eight now belong to development. A new claim needs new tasks.
 
+## After K1: first programs on forty topics, and what writing alone costs
+
+`trial.py first` gives a fresh agent one line about a topic and the guide, and only asks whether its first program compiles. `trial.py once` gives a whole specification and counts one reply. Neither is a trial of the claim: they show where the tokens go. The eight tasks of K1 are development tasks now.
+
+| First programs that compile (s8-F1), of 20 with Opus and 20 with Sonnet | Topics A | Topics B | Both |
+|---|---:|---:|---:|
+| compiler of K1 | 13 + 8 | 7 + 12 | 40 of 80 |
+| compiler of the moment, before anybody looked at these programs | 15 + 9 | 15 + 15 | 54 of 80 |
+| this version, after the reasons in A and B were closed | 19 + 18 | 20 + 19 | 76 of 80 |
+
+The four that are left are refused with reason: a parameter used in place of a field, a line of prose in the source, and two lines without a meaning. The honest measure is the middle row: 24 of 40 on the first topics and 30 of 40 on the next, each before it was looked at. 76 of 80 is not, as these programs were used to find the gaps.
+
+| Writing alone (s8-O1), eight tasks, 16 programs each | Output | Thinking | Program, visible tokens | Right |
+|---|---:|---:|---:|---:|
+| Opus, Python | 1,213 | 355 | 637 | 16 |
+| Opus, short form | 2,030 | 1,135 | 661 | 16 |
+| Sonnet, Python | 1,021 | 55 | 717 | 15 |
+| Sonnet, short form | 1,611 | 735 | 654 | 13 |
+
+- **Nearly the whole difference is thinking.** With Python 22 of 32 replies had none at all, with the short form 4 of 32.
+- **The programs aren't shorter with Opus.** Python's own programs, with nothing changed but the spelling (no commas, `def`, `return` of the last value, imports), are 564 visible tokens instead of 637, and 648 instead of 717 with Sonnet. Agents who read the guide write other programs than that, not the same ones shorter.
+- **Of the 32 Python programs in that spelling one compiles.** The reasons are few: a tuple without brackets, a function inside a function, a local `lambda`, `{x!r}`, `defaultdict`, `yield`. This is the next work.
+- **A map in ascending order gave a wrong answer without a word** in three programs whose guide didn't mention it: Python's maps keep the order in which their keys came.
+
 ## What I9 and I10 showed
 
 - **I10 is the first trial in which both models write less than in Python, on each of the three tasks:** output -12.6% with Opus (95% interval -14.0% to -11.8%) and -7.1% with Sonnet (-13.3% to -2.3%). All 18 runs passed. The cost is -14.8% and -10.9%, and tokens that aren't read from the cache -19.8% and -16.7%, all lower on each task.
