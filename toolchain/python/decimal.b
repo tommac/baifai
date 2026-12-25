@@ -117,6 +117,12 @@ class m__Decimal
     c = self.c; e = self.e if c else 0
     while c and c % 10 == 0: c //= 10; e += 1
     hash((c, e))
+  def __key__(self)
+    c = self.c; e = self.e if c else 0
+    while e < 0 and c % 10 == 0: c //= 10; e += 1
+    if e >= 0: return c * 10 ** e if e < 400 else (c, e, 'Decimal')
+    if abs(c) < 1 << 53 and c % 5 ** -e == 0: return c / 10 ** -e
+    (c, e, 'Decimal')
   def __bool__(self): return self.c != 0
   def __int__(self)
     v = abs(self.c) * 10 ** self.e if self.e >= 0 else abs(self.c) // 10 ** -self.e

@@ -53,6 +53,10 @@ class m__Fraction
   def __gt__(self, o): return self._cmp(o, lambda x, y: x > y)
   def __ge__(self, o): return self._cmp(o, lambda x, y: x >= y)
   def __hash__(self): return hash((self.numerator, self.denominator))
+  def __key__(self)
+    if self.denominator == 1: return self.numerator
+    if self.denominator & (self.denominator - 1) == 0 and abs(self.numerator) < 1 << 53 and self.denominator < 1 << 900: return self.numerator / self.denominator
+    (self.numerator, self.denominator, 'Fraction')
   def __bool__(self): return self.numerator != 0
   def __int__(self): return self.numerator // self.denominator if self.numerator >= 0 else -(-self.numerator // self.denominator)
   def __trunc__(self): return int(self)

@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + by_parts() + control() + in_order() + refused() + made_up(page, guide) + without_types()
+    return bad + by_parts() + control() + mixed() + in_order() + refused() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -146,6 +146,15 @@ class Acc(Base)
   fee(self x) = x - RATE
 use(a) = a.add(10).sum
 """
+
+
+def mixed():
+    """A file of Python gets a function in the short form: the old lines mean what they meant. What would mean something else is refused, and the file stays as it is."""
+    source = 'import re\nPAT = re.compile(\n    r"(?P<a>[a-z]+)"\n    r"|(?P<n>[0-9]+)"\n)\nT = "{x}"\ndef kinds(s, x):\n    return [m.lastgroup for m in PAT.finditer(s)] + [f"{x}", "{x}", T]\n'
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "k.b"); f.write_text(source); go = lambda new, *args: subprocess.run([sys.executable, str(HERE / "b.py"), str(f), *args], input=new, capture_output=True, text=True).stdout
+        a = go('twice(s x)\n  "{x}: {kinds(s x)[0]}"\n', "twice(\"ab1\" 2)", 'kinds("ab1" 2)'); old = f.read_text(); f.write_text(source); b = go('C = ("a" "b")\n', "C")
+        return [t for t, ok in ((a, a == 'added twice\n"2: a"\n["a" "n" "2" "{x}" "{x}"]\n'), (b, b.startswith("nothing is changed: beside the other functions `C = (\"a\" \"b\")`") and f.read_text() == source)) if not ok]
 
 
 def control():

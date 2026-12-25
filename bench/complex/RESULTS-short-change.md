@@ -82,3 +82,62 @@ In a first round (r2-dev0) the part was one answer of `b`, which ends with a lis
 - **Claim.** "Fewer tokens than ordinary Python" holds for a kind of work and a model if the whole `95%` interval of all tokens lies below zero and at most one run fewer is right. Output, tokens that aren't read from the cache and cost stand beside it, whatever they say. For writing, the claim also needs output not to be higher.
 - **Once.** Nobody reads the programs or tasks before the trial has ended. A failed or stopped run counts, at its cost. If a claim fails, it is recorded as failed, and these programs and tasks can't confirm a later version.
 - **Expected,** so that a surprise can be seen: changing about `10%` to `20%` fewer, reading by parts about `35%` fewer, writing level.
+
+### Its result (v1, 2026-12-25): the claim for changing programs failed
+
+**Changing** (`14` requests, two runs of each per arm and model):
+
+| Model | Arm | Right | Turns | All tokens | Not from the cache | Output | Cost ($) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Opus | python | 28 of 28 | 3.0 | 23,037 | 7,134 | 965 | 0.0718 |
+| | python-parts | 28 of 28 | 3.1 | 16,971 | 3,787 | 797 | 0.0425 |
+| | short | **22 of 28** | 3.5 | 20,605 | 4,459 | 961 | 0.0504 |
+| Sonnet | python | 28 of 28 | 3.1 | 34,373 | 6,596 | 642 | 0.0330 |
+| | python-parts | 28 of 28 | 3.2 | 28,745 | 3,375 | 614 | 0.0197 |
+| | short | **20 of 28** | 4.3 | 45,490 | 5,294 | 1,076 | 0.0316 |
+
+| `short` against ordinary Python | All tokens | Output | Cost |
+|---|---:|---:|---:|
+| Opus | -16.7% (-30.2% to +4.2%) | -4.3% (-22.8% to +23.4%) | -33.3% (-44.1% to -17.3%) |
+| Sonnet | +9.3% (-18.3% to +50.0%) | +37.9% (+1.8% to +93.9%) | -21.0% (-40.7% to +8.5%) |
+
+Neither interval lies below zero, and `6` and `8` runs fewer were right. Against Python with the same command for its parts, `short` took `13.7%` (Opus) and `31.7%` (Sonnet) more tokens.
+
+- **All `14` failed runs belong to two of the eight programs.** `store` needs `hashlib`, which wasn't there. `sheet` was given as plain Python, and a function that an agent gave back in the short spelling changed how the rest of the file was read. Both had been given as plain Python because their short spelling answered differently, as the rules foresaw.
+- **The other `10` requests**, looked at afterwards and therefore no claim: every run right with both models, all tokens `-27.5%` (`-32.9%` to `-21.8%`) with Opus and `-18.5%` (`-21.2%` to `-16.2%`) with Sonnet, cost `-41.6%` and `-41.1%`, output `-21.0%` and `+1.9%`. On `sheet` and `store` it was `+17.9%` and `+127.8%` of all tokens. A gap costs more than all else saves.
+- **The judge was repaired after the trial.** It could not read some answers of programs in mixed spelling. Eight runs of `short` were judged again; the first verdict is kept in their field `judged_first`.
+
+**Reading** (`16` questions per sheet and model), against Python, which was right in `16` of `16` with both models. The claim "fewer tokens" holds:
+
+| | Model | Right | All tokens | Output | Input + 5 x output |
+|---|---|---:|---:|---:|---:|
+| the whole program | Opus | 15 of 16 | -3.3% (-4.9% to -1.7%) | +18.9% | |
+| | Sonnet | 16 of 16 | -2.3% (-4.0% to -0.5%) | +21.9% | |
+| the part that is needed | Opus | 16 of 16 | -36.7% (-48.6% to -22.2%) | +33.0% | -26.1% (-38.4% to -12.2%) |
+| | Sonnet | 15 of 16 | -35.4% (-47.5% to -20.8%) | +28.9% | -21.5% (-34.4% to -6.6%) |
+
+**Writing** (`8` tasks, two runs of each, all `64` right). The claim isn't met: it is level.
+
+| Model | Arm | Turns | All tokens | Output | Program, visible | Cost ($) |
+|---|---|---:|---:|---:|---:|---:|
+| Opus | python-write | 2.0 | 12,483 | 1,262 | 672 | 0.0479 |
+| | short | 2.1 | 13,717 | 1,300 | 602 | 0.0495 |
+| Sonnet | python-write | 2.0 | 19,683 | 1,130 | 644 | 0.0229 |
+| | short | 2.0 | 20,004 | 1,095 | 594 | 0.0227 |
+
+All tokens `+9.2%` (`+2.3%` to `+19.2%`) with Opus and `+1.6%` (`+1.3%` to `+1.9%`) with Sonnet; output `+2.6%` (`-5.1%` to `+9.6%`) and `-3.4%` (`-6.9%` to `-0.4%`); cost `+2.9%` and `-1.1%`. Programs are `10.8%` and `8.1%` shorter. The guide on every turn and `100` and `55` more tokens of thinking use that up. In K1, the last trial of writing on tasks held back, the short form took `64%` and `30%` more output, with `31` of `32` right.
+
+## Looking for gaps without agents at work (g-A, g-B, g-C)
+
+Both programs that failed the last trial met something the short form didn't have. An agent's work is an expensive way to find that out. `survey.py` has models that know nothing of BAIFAI write ordinary Python modules of about `200` lines with twelve calls each, runs them as they stand, in the short spelling, and put together again from their parts, and compares every answer with CPython's. None of the topics is used in a trial.
+
+| Group | Before anybody looked at its programs | After the gaps in A and B were closed |
+|---|---:|---:|
+| A, `40` programs | `30` | `38` |
+| B, `40` programs | `25` | `36` |
+| C, `40` programs | `26` | |
+
+- **The share on new programs hasn't risen yet:** `30`, `25` and `26` of `40`. Closing the gaps of one group helps that group; the next one meets others. The figures in the last column show that the reported gaps are closed, no more.
+- **What group C met:** `unicodedata` (3), `ChainMap` (2), `csv`, `hmac` and `pbkdf2_hmac`, a method such as `d.__getitem__` given as a value, `Decimal.scaleb`, and two faults of the converter that makes the short spelling. Two programs gave a wrong answer without a word: `any(.. for ..)` didn't ask an object for its own truth value, and `re.compile` took a pattern that can't be read. One stopped with a message that says nothing: a `Counter` can't add numbers with a fraction. None of these is closed in this version.
+- **Some differences of the first rounds were the harness's fault:** it couldn't read answers with a fraction, so A first showed `12` instead of `30`, and the converter dropped the `f` of texts with a quoted value in their braces.
+- **What stays open from A and B:** `unicodedata`, `bytes` and `bytearray`, `email.utils`, halves of a surrogate pair, and a name that is unknown only in a line that is never reached, which is refused before the program runs.

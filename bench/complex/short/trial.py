@@ -79,18 +79,21 @@ def spelled(x):
     if x is None: return "none"
     if isinstance(x, str): return json.dumps(x, ensure_ascii=False)
     if isinstance(x, list): return "[" + " ".join(map(spelled, x)) + "]"
-    if isinstance(x, tuple): return "(" + " ".join(map(spelled, x)) + ")"
+    if isinstance(x, tuple): return "(" + " ".join(map(spelled, x)) + (",)" if len(x) == 1 else ")")
     if isinstance(x, dict): return "{" + " ".join(spelled(k) + ": " + spelled(v) for k, v in x.items()) + "}"
     return str(x)
 
 
 def call(c):
     e = ast.parse(c, mode="eval").body
+    try: [ast.literal_eval(a) for a in [*e.args, *(k.value for k in e.keywords)]]
+    except ValueError: return c  # an argument such as "a" * 3: `b` reads Python's spelling too
     return f"{e.func.id}({' '.join([spelled(ast.literal_eval(a)) for a in e.args] + [f'{k.arg}={spelled(ast.literal_eval(k.value))}' for k in e.keywords])})"
 
 
 def plain(x):
     """Lists and tuples are equal, and so are an empty list, tuple and map."""
+    if isinstance(x, (set, frozenset)): return tuple(sorted(map(plain, x), key=lambda y: (type(y).__name__, y)))
     if isinstance(x, (list, tuple)): return tuple(map(plain, x))
     if isinstance(x, dict): return {plain(k): plain(v) for k, v in x.items()} or ()
     return x

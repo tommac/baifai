@@ -84,11 +84,11 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
 
 def value(text, named={}):
     """A printed value as Python has it; lists, tuples, records and trees become tuples, which start with `named[NAME]`."""
-    ts = re.findall(r'"(?:[^"\\]|\\.)*"|-?\d+|set\(\[|\w+\(?|[][(){}]', text)
+    ts = re.findall(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:e[-+]?\d+)?|set\(\[|\w+\(?|[][(){}]', text)
     def read(i):
         t = ts[i]
         if t[0] == '"': return ast.literal_eval(t), i + 1
-        if re.fullmatch(r"-?\d+", t): return int(t), i + 1
+        if re.match(r"-?\d", t): return (int(t) if re.fullmatch(r"-?\d+", t) else float(t)), i + 1
         if t in "[{" or t[-1] in "([":
             out, i = [], i + 1
             while ts[i] not in "])}": v, i = read(i); out.append(v)

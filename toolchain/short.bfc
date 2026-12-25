@@ -3727,10 +3727,36 @@ fn first_equals1((* I I) I [Tk])->(* I I):(tup (+ (.0 $0) (@deeper_by (@tx $2 $1
 fn py_token((* I B B) I [Tk])->(* I B B):
   (let ((t (@tk $2 $1)) (in (> (.0 $0) 0))) (tup (+ (.0 $0) (@deeper_by (@tx $2 $1))) (| (.1 $0) (& in (== (@tx $2 $1) ","))) (& (.2 $0) (! (& in (& (@two_values $2 $1) (! (& (== (.0 t) 3) (== (.0 (@tk $2 (- $1 1))) 3)))))))))
 fn py_spelled([Ln])->B:(let ((r (fold (range 0 (list_len $0)) (tup false false true) @py_line $0))) (& (.0 r) (& (.1 r) (.2 r))))
-; the lines of a program. One in Python's spelling that has texts with `f` means its other texts as they stand
-fn lexed(S [Ln])->(+ S [Ln]) eff(diverge):
-  (let ((b (str_to_bytes $0)) (ls (@lex (@one_quote b) 0 1 -1 0 (list_new Tk) $1)?) (py (if (@py_spelled ls) (fold (range 1 (bytes_len b)) false @f_text b) false)))
-    (if (! py) (ok (@own_calls (@glued ls))) (let ((o (@one_quote (str_to_bytes (str_concat "\0" $0)))) (l2 (@lex (str_to_bytes (@cut o 1 (bytes_len o))) 0 1 -1 0 (list_new Tk) $1)?)) (ok (@own_calls (@glued l2))))))
+; A file may hold functions in both spellings, as when one is changed. Each function, and each method, is then read by its own: 1 Python's, 0 the short one,
+; 2 and 3 neither shows, as in `X = ..` at the edge, which is read as Python's too. But only over several lines, 2, are texts in round brackets one text.
+; the line at which the function, method or value of each line begins; that line, how deep the members of the class stand (-5: the next line says it), and is it a `@..`
+fn seg_line((* [I] I I B) I [Ln])->(* [I] I I B):
+  (let ((l (@ln_at $2 $1)) (w (@tx (.2 l) 0)) (d (.0 l)) (deep (if (== (.2 $0) -5) d (.2 $0))) (new (| (<= d 0) (== d deep))) (at (if (& new (! (.3 $0))) $1 (.1 $0))))
+    (tup (list_push (.0 $0) at) at (if (<= d 0) (if (== w "class") -5 -1) deep) (if new (== w "@") false)))
+fn seg_seen({I (* B B B)} I [Ln] [I])->{I (* B B B)}:(let ((k (get_or $3 $1 0))) (map_put $0 k (@py_line (@seg_of k $0) $1 $2)))
+fn seg_kind(I {I (* B B B)} B)->I:(let ((v (@seg_of $0 $1))) (if (& $2 (.2 v)) (if (.0 v) 1 2) 0))
+fn seg_of(I {I (* B B B)})->(* B B B):(match (map_get $1 $0) ((_) (tup false false true)) ((v) v))
+fn seg_def(B (* B B B))->B:(| $0 (& (.0 $1) (.2 $1)))
+fn seg_comma(B (* B B B))->B:(| $0 (& (.1 $1) (.2 $1)))
+fn spelled_as([Ln])->[I]:
+  (if (@py_spelled $0) (map $0 @always_1)
+    (let ((at (.0 (fold (range 0 (list_len $0)) (tup (list_new I) 0 -1 false) @seg_line $0))) (seen (fold (range 0 (list_len $0)) (map_new I (* B B B)) @seg_seen $0 at)) (vs (map (map_keys seen) @seg_of seen)))
+      (map at @seg_kind seen (& (fold vs false @seg_def) (fold vs false @seg_comma)))))
+fn always_1(Ln)->I:1
+fn seg_long([I] I [I] [Ln] [S])->[I]:
+  (let ((k (get_or $2 $1 0)) (a (.1 (@ln_at $3 (- $1 1)))) (b (.1 (@ln_at $3 $1)))) (list_push $0 (if (!= k 2) k (if (> (fold (range a (ssub b a)) 0 @seg_written $4) 1) 2 3))))
+fn seg_written(I I [S])->I:(let ((l (@l_trim (get_or $2 $1 "")))) (if (| (== l "") (@l_starts l "#")) $0 (+ $0 1)))
+; has line $1 a text with `f` and braces? Read as they stand, all other texts bear the mark {;}
+fn has_f(B I [Ln] [I])->B:(| $0 (& (== (get_or $3 $1 0) 1) (fold (.2 (@ln_at $2 $1)) false @has_f1)))
+fn has_f1(B Tk)->B:(| $0 (& (== (.0 $1) 3) (& (>= (@l_find (.1 $1) "{") 0) (!= (@cut (str_to_bytes (.1 $1)) 0 3) "{;}"))))
+fn line_of([Ln] I [Ln] [Ln] [I])->[Ln]:(list_push $0 (@ln_at (if (> (get_or $4 $1 0) 0) $3 $2) $1))
+; the lines of a program. Functions in Python's spelling, one of which has a text with `f`, mean their other texts as they stand
+fn lexed(S [Ln])->(+ S [Ln]) eff(diverge):(ok (@own_calls (@lexed0 $0 $1)?))
+fn lexed0(S [Ln])->(+ S [Ln]) eff(diverge):
+  (let ((b (str_to_bytes $0)) (ls (@lex (@one_quote b) 0 1 -1 0 (list_new Tk) $1)?) (k0 (@spelled_as ls)) (ks (if (@has_i k0 2) (fold (range 0 (list_len ls)) (list_new I) @seg_long k0 ls (@pg_lines $0)) k0)))
+    (if (| (! (@has_i ks 1)) (! (fold (range 1 (bytes_len b)) false @f_text b))) (ok (@glued ls ks))
+      (let ((o (@one_quote (str_to_bytes (str_concat "\0" $0)))) (l2 (@lex (str_to_bytes (@cut o 1 (bytes_len o))) 0 1 -1 0 (list_new Tk) $1)?))
+        (ok (@glued (if (& (== (list_len ls) (list_len l2)) (| (! (@has_i ks 0)) (fold (range 0 (list_len l2)) false @has_f l2 ks))) (fold (range 0 (list_len ls)) (list_new Ln) @line_of ls l2 ks) ls) ks)))))
 ; a program may name a function as a statement of the language: `need(c m)` with a body makes it. Its calls then stand in brackets, so none is read as the statement
 fn own_calls([Ln])->[Ln]:(let ((ws (fold (range 0 (list_len $0)) (list_new S) @own_word1 $0))) (if (== (list_len ws) 0) $0 (fold (range 0 (list_len $0)) (list_new Ln) @own_line $0 ws)))
 ; does line $1 make a function whose name stands at $2
@@ -3740,13 +3766,13 @@ fn makes_own([Ln] I I)->B:
 ; `match(a b)` at the edge with names in its brackets and no arm below it: a function of the program's own that is called so
 fn own_match([Ln] I)->B:
   (let ((l (@ln_at $0 $1)) (ts (.2 l)) (n (list_len ts)) (e (@own_end ts 1 0)) (m (.2 (@ln_at $0 (+ $1 1)))) (c (@top_at m 0 ":")) (q (@first_equals m)))
-    (& (& (& (== (@tx ts 0) "match") (== (.0 l) 0)) (& (& (> (.0 (@ln_at $0 (+ $1 1))) 0) (& (== (@tx ts 1) "(") (! (.2 (@tk ts 1))))) (| (== (+ e 1) n) (& (== (+ e 2) n) (== (@tx ts (+ e 1)) ":")))))
+    (& (& (& (== (@tx ts 0) "match") (| (== (.0 l) 0) (@has (list S "self" "cls") (@tx ts 2)))) (& (& (> (.0 (@ln_at $0 (+ $1 1))) 0) (& (== (@tx ts 1) "(") (! (.2 (@tk ts 1))))) (| (== (+ e 1) n) (& (== (+ e 2) n) (== (@tx ts (+ e 1)) ":")))))
       (& (& (> e 2) (fold (range 2 (if (> e 2) (- e 2) 0)) true @own_param ts))
         (& (!= (@tx m 0) "case") (| (< c 0) (| (& (>= q 0) (< q c)) (@has (list S "if" "for" "while" "try" "match" "with" "def") (@tx m 0))))))))
 fn own_param(B I [Tk])->B:(let ((t (@tk $2 $1))) (& $0 (| (== (.0 t) 1) (@has (list S "," "=" "*" "**") (@tx $2 $1)))))
 fn own_word1([S] I [Ln])->[S]:
   (let ((ts (.2 (@ln_at $2 $1))) (p (if (== (@tx ts 0) "def") 1 0)) (w (@tx ts p)))
-    (if (| (& (@has (list S "need" "fail" "emit" "say" "show" "assert" "print") w) (@makes_own $2 $1 p)) (& (== p 0) (@own_match $2 $1))) (list_push $0 w) $0))
+    (if (| (& (@has (list S "need" "fail" "emit" "say" "show" "assert" "print") w) (@makes_own $2 $1 p)) (& (& (== p 0) (== (.0 (@ln_at $2 $1)) 0)) (@own_match $2 $1))) (list_push $0 w) $0))
 fn own_line([Ln] I [Ln] [S])->[Ln]:
   (let ((l (@ln_at $2 $1)) (ts (.2 l)) (n (list_len ts)) (d (| (== (@tx ts 0) "def") (& (@has $3 (@tx ts 0)) (| (@makes_own $2 $1 0) (@own_match $2 $1))))) (from (if d (@own_end ts 2 1) 0)))
     (list_push $0 (tup (.0 l) (.1 l) (.0 (fold (range 0 n) (tup (list_new Tk) (list_new I) 0) @own_token ts $3 (if (& d (< from 0)) n from))))))
@@ -3764,17 +3790,21 @@ fn own_cut1([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))
 fn f_text(B I Bytes)->B:
   (let ((c (@bat $2 $1)) (p (@bat $2 (- $1 1)))) (| $0 (& (| (== c 34) (== c 39)) (& (== p 102) (! (| (@alpha (@bat $2 (- $1 2))) (@digit (@bat $2 (- $1 2)))))))))
 ; elsewhere only texts behind `=` and outside of brackets are one: there two values say nothing
-fn glued([Ln])->[Ln]:(map $0 @glued_line (@py_spelled $0))
-fn glued_line(Ln B)->Ln:
+fn glued([Ln] [I])->[Ln]:(fold (range 0 (list_len $0)) (list_new Ln) @glued1 $0 $1)
+fn glued1([Ln] I [Ln] [I])->[Ln]:(list_push $0 (@glued_line (@ln_at $2 $1) (get_or $3 $1 0)))
+fn glued_line(Ln I)->Ln:
   (let ((ts (.2 $0)) (n (list_len ts)) (e (@first_equals ts)))
-    (if (fold (range 1 (- n 1)) false @text_pair ts) (if (& (! (@has (list S "show" "?") (@tx ts 0))) (| $1 (& (> e 0) (== (@names_from_to ts e) 1)))) (tup (.0 $0) (.1 $0) (.0 (fold (range 0 n) (tup (list_new Tk) 0) @glued_token ts $1 e))) $0) $0))
+    (if (fold (range 1 (- n 1)) false @text_pair ts) (if (& (! (@has (list S "show" "?") (@tx ts 0))) (| (> $1 0) (& (> e 0) (== (@names_from_to ts e) 1)))) (tup (.0 $0) (.1 $0) (.0 (fold (range 0 n) (tup (list_new Tk) 0) @glued_token ts $1 e))) $0) $0))
 ; how many names stand in front of the `=` at $1: a b = "x" "y" gives each a text
 fn names_from_to([Tk] I)->I:(if (fold (range 0 $1) true @only_names $0) $1 1)
 fn only_names(B I [Tk])->B:(& $0 (== (.0 (@tk $2 $1)) 1))
 fn text_pair(B I [Tk])->B:(| $0 (& (== (.0 (@tk $2 $1)) 3) (== (.0 (@tk $2 (- $1 1))) 3)))
-fn glued_token((* [Tk] I) I [Tk] B I)->(* [Tk] I):
+; is the text at $1 within round brackets, or brackets with a comma
+fn in_round([Tk] I)->B:(let ((o (.1 (fold (range 1 $1) (tup 0 -1) @opens_up $0 $1)))) (| (| (< o 0) (== (@tx $0 o) "(")) (>= (@top_at (@cut_tk $0 0 (@own_end $0 o 0)) (+ o 1) ",") 0)))
+fn opens_up((* I I) I [Tk] I)->(* I I):(let ((k (- $3 $1)) (d (+ (.0 $0) (@deeper_by (@tx $2 k))))) (if (>= (.1 $0) 0) $0 (tup d (if (> d 0) k -1))))
+fn glued_token((* [Tk] I) I [Tk] I I)->(* [Tk] I):
   (let ((t (@tk $2 $1)) (o (.0 $0)) (k (- (list_len o) 1)) (l (@tk o k)) (d (+ (.1 $0) (@deeper_by (@tx $2 $1)))))
-    (if (& (> $1 0) (& (& (== (.0 t) 3) (== (.0 l) 3)) (| $3 (& (== (.1 $0) 0) (> $1 $4))))) (tup (list_push (@cut_tk o 0 k) (tup 3 (@one_text (.1 l) (.1 t)) (.2 l) (.3 t))) d) (tup (list_push o t) d)))
+    (if (& (> $1 0) (& (& (== (.0 t) 3) (== (.0 l) 3)) (| (| (== $3 1) (if (== $3 2) (@in_round $2 $1) false)) (& (== (.1 $0) 0) (> $1 $4))))) (tup (list_push (@cut_tk o 0 k) (tup 3 (@one_text (.1 l) (.1 t)) (.2 l) (.3 t))) d) (tup (list_push o t) d)))
 fn one_text(S S)->S:
   (let ((a (== (@cut (str_to_bytes $0) 0 3) "{;}")) (b (== (@cut (str_to_bytes $1) 0 3) "{;}")))
     (@j3 (if (| a b) "{;}" "") (if a (@cut (str_to_bytes $0) 3 (str_len $0)) $0) (if b (@cut (str_to_bytes $1) 3 (str_len $1)) $1)))

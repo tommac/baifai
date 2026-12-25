@@ -105,7 +105,7 @@ ok(s) = re.fullmatch(P s) != none
 ? re.fullmatch(half("(a") "a") fails "a bracket is open"
 ? re.search(half(r"a{3,2}") "a") fails "ends before it begins"
 ? re.search(half(r"*a") "a") fails "nothing to repeat"
-? re.search(half(r"(?=ab)") "a") fails "one character or class"
+? re.search(half(r"(?=(a)b)") "a") fails "a group in (?="
 ? re.search(half(r"(?>a)") "a") fails "are only (?:"
 ? r"\d{2}\"" == f"\\d{{2}}\\\""
 ? len(re.findall(r"\w+" "ab cd " * 500)) == 1000

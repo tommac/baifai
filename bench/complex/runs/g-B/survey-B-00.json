@@ -1,0 +1,32 @@
+{
+ "kind": "survey",
+ "model": "opus",
+ "topic": "a theatre's seating and sales",
+ "source": "from collections import Counter, defaultdict\nfrom decimal import Decimal, ROUND_HALF_UP\nimport re\n\nSECTIONS = {\n    \"stalls\": {\"rows\": \"ABCDEFGH\", \"seats\": 14, \"band\": \"premium\"},\n    \"circle\": {\"rows\": \"JKLMN\", \"seats\": 12, \"band\": \"standard\"},\n    \"gallery\": {\"rows\": \"PQRS\", \"seats\": 10, \"band\": \"economy\"},\n}\n\nBAND_PRICES = {\n    \"premium\": Decimal(\"62.50\"),\n    \"standard\": Decimal(\"41.00\"),\n    \"economy\": Decimal(\"22.00\"),\n}\n\nCONCESSIONS = {\n    \"adult\": Decimal(\"1.00\"),\n    \"senior\": Decimal(\"0.80\"),\n    \"student\": Decimal(\"0.70\"),\n    \"child\": Decimal(\"0.50\"),\n}\n\nRESTRICTED_VIEW = {\"H1\", \"H14\", \"N1\", \"N12\", \"S1\", \"S10\"}\nRESTRICTED_FACTOR = Decimal(\"0.75\")\nGROUP_MINIMUM = 10\nGROUP_FACTOR = Decimal(\"0.90\")\nBOOKING_FEE = Decimal(\"1.75\")\nFEE_CAP = Decimal(\"8.75\")\nPENNY = Decimal(\"0.01\")\nSEAT_PATTERN = re.compile(r\"^([A-Z])(\\d{1,2})$\")\n\nREFUND_TIERS = (\n    (14, Decimal(\"1.00\")),\n    (7, Decimal(\"0.75\")),\n    (2, Decimal(\"0.50\")),\n)\n\n\ndef _money(value):\n    return value.quantize(PENNY, rounding=ROUND_HALF_UP)\n\n\ndef _section_of(row):\n    for name, section in SECTIONS.items():\n        if row in section[\"rows\"]:\n            return name\n    raise ValueError(f\"unknown row: {row}\")\n\n\ndef _parse_seat(label):\n    match = SEAT_PATTERN.match(label.strip().upper())\n    if not match:\n        raise ValueError(f\"malformed seat: {label!r}\")\n    row, number = match.group(1), int(match.group(2))\n    section = _section_of(row)\n    if not 1 <= number <= SECTIONS[section][\"seats\"]:\n        raise ValueError(f\"no such seat: {label}\")\n    return section, row, number\n\n\ndef _normalise(labels):\n    seats = []\n    for label in labels:\n        _, row, number = _parse_seat(label)\n        seats.append(f\"{row}{number}\")\n    repeated = [seat for seat, count in Counter(seats).items() if count > 1]\n    if repeated:\n        raise ValueError(\"repeated seats: \" + \", \".join(sorted(repeated)))\n    return seats\n\n\ndef _seat_price(seat, concession):\n    if concession not in CONCESSIONS:\n        raise ValueError(f\"unknown concession: {concession}\")\n    section, _, _ = _parse_seat(seat)\n    price = BAND_PRICES[SECTIONS[section][\"band\"]] * CONCESSIONS[concession]\n    if seat in RESTRICTED_VIEW:\n        price *= RESTRICTED_FACTOR\n    return _money(price)\n\n\ndef _free_runs(row, width, taken):\n    runs = []\n    current = []\n    for number in range(1, width + 1):\n        if f\"{row}{number}\" in taken:\n            if current:\n                runs.append(current)\n            current = []\n        else:\n            current.append(number)\n    if current:\n        runs.append(current)\n    return runs\n\n\ndef _block_score(row_index, block, run, width):\n    centre = (width + 1) / 2\n    middle = (block[0] + block[-1]) / 2\n    score = abs(middle - centre) + row_index * 1.5\n    left_gap = block[0] - run[0]\n    right_gap = run[-1] - block[-1]\n    score += 5 * (left_gap == 1) + 5 * (right_gap == 1)\n    score += 3 * sum(\n        f\"{SECTIONS_ROW_LOOKUP[row_index]}{number}\" in RESTRICTED_VIEW\n        for number in block\n    ) if False else 0\n    return score\n\n\ndef _stranded_seats(taken, seats):\n    after = set(taken) | set(seats)\n    stranded = []\n    for row in sorted({seat[0] for seat in seats}):\n        width = SECTIONS[_section_of(row)][\"seats\"]\n        before_singles = {\n            run[0] for run in _free_runs(row, width, taken) if len(run) == 1\n        }\n        for run in _free_runs(row, width, after):\n            if len(run) == 1 and run[0] not in before_singles:\n                stranded.append(f\"{row}{run[0]}\")\n    return stranded\n\n\ndef seating_plan(section, taken):\n    if section not in SECTIONS:\n        raise ValueError(f\"unknown section: {section}\")\n    occupied = set(_normalise(taken))\n    layout = SECTIONS[section]\n    lines = []\n    for row in layout[\"rows\"]:\n        marks = []\n        for number in range(1, layout[\"seats\"] + 1):\n            seat = f\"{row}{number}\"\n            if seat in occupied:\n                marks.append(\"x\")\n            elif seat in RESTRICTED_VIEW:\n                marks.append(\"r\")\n            else:\n                marks.append(\".\")\n        lines.append(f\"{row} {''.join(marks)}\")\n    return \"\\n\".join(lines)\n\n\ndef best_seats(section, party_size, taken):\n    if section not in SECTIONS:\n        raise ValueError(f\"unknown section: {section}\")\n    if party_size < 1:\n        raise ValueError(\"party size must be positive\")\n    occupied = set(_normalise(taken))\n    layout = SECTIONS[section]\n    candidates = []\n    for index, row in enumerate(layout[\"rows\"]):\n        for run in _free_runs(row, layout[\"seats\"], occupied):\n            for start in range(len(run) - party_size + 1):\n                block = run[start:start + party_size]\n                score = _block_score(index, block, run, layout[\"seats\"])\n                candidates.append((score, row, block))\n    if not candidates:\n        return []\n    _, row, block = min(candidates)\n    return [f\"{row}{number}\" for number in block]\n",
+ "calls": [
+  "seating_plan('stalls', ['A1', ' b07 ', 'H14', 'h2'])",
+  "seating_plan('circle', ['J12', 'N1', 'P3'])",
+  "seating_plan('gallery', [])",
+  "best_seats('stalls', 2, [])",
+  "best_seats('circle', 1, [])",
+  "best_seats('gallery', 10, ['P5', 'Q1', 'R10'])",
+  "best_seats('gallery', 11, [])",
+  "best_seats('circle', 4, ['J5', 'J6', 'J7', 'J8'])",
+  "best_seats('stalls', 3, ['A6', 'A11'])",
+  "best_seats('gallery', 2, ['p4', ' P7 ', 'Q5', 'Q6'])",
+  "seating_plan('circle', ['K3', ' k03 '])",
+  "best_seats('gallery', 0, [])"
+ ],
+ "usage": [
+  {
+   "input": 926,
+   "output": 2083,
+   "thinking": 0
+  },
+  {
+   "input": 2951,
+   "output": 916,
+   "thinking": 622
+  }
+ ]
+}
