@@ -368,16 +368,16 @@ fn caller(I)->I:(@root $0)
 
 A postcondition can be any `B` over the arguments and the result, also over a sum: `! (match $ret ((_) true) ((v) (>= v 0)))`. It states *what* is guaranteed. A proof without one shows only that the function never traps and always ends, not that its answer is right. Keep the tests.
 
-**When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** try these in order:
+**When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** do what `details.fix` says, if there is one. The prover has tried what follows `proven with`. Otherwise try these in order:
 
-1. Move arithmetic out of the long function into helpers of one line, such as `minus` below. `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into several branches wherever they stand, and the prover follows at most 512 paths through a function. But it accepts a function of any length at once if it has no arithmetic of its own except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
-2. Replace `+ - * / %` with the saturating or checked form, or `clamp` the inputs.
-3. For recursion, make the measure the work that remains, or use a `fold`.
-4. Give a helper a postcondition if its caller needs to know something about the result.
+1. Where a test or a precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below. `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into several branches wherever they stand, and the prover follows at most 512 paths through a function.
+2. Move other arithmetic out of a long function into helpers of one line, such as `fn plus(I I)->I:(sadd $0 $1)`. The gate accepts a function of any length at once if it has no arithmetic of its own except `w+ w- w*` and bits, no contract, effect or recursion, and calls only proven functions without a precondition.
+3. Where anything can arrive, replace `+ - * / %` with the saturating or checked form, or `clamp` the inputs.
+4. For recursion, make the measure the work that remains, or use a `fold`.
+5. Give a helper a postcondition if its caller needs to know something about the result.
 
 ```bfc
 !bf2 calculator
-fn minus(I I)->I:(ssub $0 $1)
 fn compute(S I I)->R<S,I>:
   (case $0
     ("+" (ok (sadd $1 $2)))
@@ -386,14 +386,14 @@ fn compute(S I I)->R<S,I>:
     (_ (err (str_concat "unknown operator " $0))))
 fn keep([I] I [I])->[I]:(list_push $0 (get_or $2 $1 0))
 fn take([I] I)->[I]:(fold (range 0 $1) (list_new I) @keep $0)
-; Replaces the last two numbers of the stack by the result. With ssub in place of @minus the gate gives up.
+; Replaces the last two numbers of the stack by the result. With ssub in place of - the gate gives up.
 fn apply([I] S)->(+ S [I]):
   (let ((n (list_len $0)))
     (if (< n 2)
       (err (str_concat "missing operand for " $1))
-      (match (@compute $1 (get_or $0 (@minus n 2) 0) (get_or $0 (@minus n 1) 0))
+      (match (@compute $1 (get_or $0 (- n 2) 0) (get_or $0 (- n 1) 0))
         ((e) (err e))
-        ((v) (ok (list_push (@take $0 (@minus n 2)) v))))))
+        ((v) (ok (list_push (@take $0 (- n 2)) v))))))
 test applied:(do
   (assert (== (@apply (list I 5 9 2) "-") (ok (+ S [I]) (list I 5 7))))
   (assert (== (@apply (list I 1 0) "/") (err (+ S [I]) "division by zero")))
@@ -632,7 +632,7 @@ test lanes:(do
 | `E_DIVERGE` | recursion without `~` |
 | `E_EFFECT` | an effect is missing in `eff(...)`, of the function or of the test |
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
-| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Move arithmetic into helpers of one line: see "Arithmetic and proofs". `BoundedPass` in the message only says how many inputs were tried. |
+| `E_TOTAL_UNPROVEN` | no proof and no counterexample. Do what `details.fix` says, or see "Arithmetic and proofs". `BoundedPass` in the message only says how many inputs were tried. |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N`; a text over 256 MiB; half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |

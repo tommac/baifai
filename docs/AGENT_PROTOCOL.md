@@ -57,7 +57,7 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 
 #### Why a function is not proven
 
-`E_TOTAL_UNPROVEN`, or `E_TOTAL_UNPROVEN_EFFECT_FN` for a function with effects, names the first check that the prover could not show in `details.obligation`, for example `overflow`, `zero divisor`, `index`, `postcondition`, `measure descent` or `path budget`. `coord` is the instruction. `message` has the expression, the range that the prover knows for it and where that range comes from. `details.fix` is one possible change:
+`E_TOTAL_UNPROVEN`, or `E_TOTAL_UNPROVEN_EFFECT_FN` for a function with effects, names the first check that the prover could not show in `details.obligation`, for example `overflow`, `zero divisor`, `index`, `postcondition`, `measure descent` or `path budget`. `coord` is the instruction. `message` has the expression, the range that the prover knows for it and where that range comes from. `details.fix` is one possible change. If it starts with `proven with`, the prover has tried exactly that and accepts the function, for example `proven with (- $1 1) instead of ssub` or `proven with (>= $2 0) in the precondition`:
 
 ```json
 {"alias": "f", "code": "E_TOTAL_UNPROVEN", "coord": {"block": 0, "op": "add", "reg": 1, "region": "body"}, "details": {"fix": "(sadd (str_len $0) 1)", "obligation": "overflow"}, "message": "may overflow: (str_len $0) is 0..MAX, a length", "severity": "error"}

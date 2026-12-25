@@ -23,6 +23,11 @@ fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(- 0 $0)>> 0)
 $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"sub","reg":3,"region":"body"},"details":{"fix":"(ssub 0 $0)","obligation":"overflow"},"message":"may overflow: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
 = 1
+# the negative of the least number
+fn f(I I)->I:(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(- $0)>> 0)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":1,"op":"neg","reg":3,"region":"body"},"details":{"fix":"(ssub 0 $0)","obligation":"overflow"},"message":"may overflow: $0 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
 # a product
 fn f(I I)->I ? (>= $0 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) <<(* $0 3)>> 0)
 $ baifai check --strict-total m.bf --json --no-cache
@@ -112,6 +117,30 @@ fn f(I I)->I ~ $0:(if (<= $0 0) 0 (if (== (band (wmul $1 2654435761) 1048575) 77
 $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"call_self","reg":5,"region":"body"},"details":{"fix":"call it only if the next measure is at least 0","obligation":"measure floor"},"message":"the next measure (- $0 2) may be negative: it is -1..MAX-2","severity":"error"}],"success":false}
 = 1
+# the prover has tried that the function is proven if this index is not below 0 either
+fn at(S I S)->B:(match (str_slice $0 $1 (sadd $1 1)) ((_) false) ((s) (== s $2)))
+fn run(S I I)->I ? <<true>> ~ (ssub $1 $2):(if (>= $2 $1) $2 (if (@at $0 $2 "#") (@run $0 $1 (sadd $2 1)) $2))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"run","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"proven with (>= $2 0) in the precondition","obligation":"measure descent"},"message":"the next measure (ssub $1 (sadd $2 1)) may not be smaller than this one","severity":"error"}],"success":false}
+= 1
+# the same for a function that has no precondition yet
+fn at(S I S)->B:(match (str_slice $0 $1 (sadd $1 1)) ((_) false) ((s) (== s $2)))
+fn hashes(S I)->I ~ (ssub 7 $1):(if (>= $1 7) $1 (if (@at $0 $1 "#") (@hashes $0 (sadd $1 1)) $1))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"hashes","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":12,"region":"body"},"details":{"fix":"proven with (>= $1 0) in the precondition","obligation":"measure descent"},"message":"the next measure (ssub 7 (sadd $1 1)) may not be smaller than this one","severity":"error"}],"success":false}
+= 1
+# a condition that only keeps every input away from the place is no fix
+fn f(I I)->I ~ $0:(if (> $0 -5) 0 (if (== (band (wmul $1 2654435761) 1048575) 77777) (@f (- $0 1) $1) 0))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":3,"op":"sub","reg":4,"region":"body"},"details":{"fix":"(ssub $0 1)","obligation":"overflow"},"message":"may overflow: $0 is MIN..-5, no precondition","severity":"error"}],"success":false}
+= 1
+# the function that decides about the next measure
+fn idx(I [I])->I:(get_or $1 $0 0)
+fn pop([I])->[I]:(tabulate (ssub (list_len $0) 1) @idx $0)
+fn f([I] I)->I ~ (list_len $0):(if (== (list_len $0) 0) $1 (@f (@pop $0) (band $1 3)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":2,"op":"call_self","reg":4,"region":"body"},"details":{"fix":"give @pop a postcondition that makes this measure smaller","obligation":"measure descent"},"message":"the next measure (list_len (@pop $0)) may not be smaller than this one","severity":"error"}],"success":false}
+= 1
 # an index
 fn f([I] I)->I:(cfg (b0 () (%0 wmul $1 2654435761) (%1 band %0 1048575) (%2 != %1 77777) (br %2 (b1) (b2))) (b1 () (ret 0)) (b2 () (%3 list_get $0 $1) (match %3 (b3) (b4))) (b3 (()) (trap "no")) (b4 (i) (ret ^0)))
 $ baifai check --strict-total m.bf --json --no-cache
@@ -133,16 +162,64 @@ fn f(I I I I I I I I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0)) (v2
 $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic, such as (+ %1 %3), into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
 = 1
-# ssub expands into arithmetic behind branches, and the fix says where to put it
+# recursion whose step expands into branches
+fn gi([I] I [I])->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $2 (@gi $0 <<(ssub $1 1)>> (list_push $2 (get_or $0 $1 0))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"gi","code":"E_TOTAL_UNPROVEN","details":{"fix":"proven with (- $1 1) instead of ssub","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+= 1
+# a sum that may overflow has to stay sadd, but its branches can move to a function
+fn f([I] I I)->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $0 (@f (list_push $0 (sadd $2 (ssub $2 1))) (ssub $1 1) (sadd $2 1)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"proven with (- $1 1) instead of ssub, and each other ssub, sadd of its body in a function of its own","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+= 1
+# and it is proven like that
+fn less(I I)->I:(ssub $0 $1)
+fn plus(I I)->I:(sadd $0 $1)
+fn f([I] I I)->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $0 (@f (list_push $0 (@plus $2 (@less $2 1))) (- $1 1) (@plus $2 1)))
+$ baifai check --strict-total m.bf --json --no-cache
+{"aliases":3,"cache":{"hits":0,"invalidated":0,"misses":2},"diagnostics":[],"holes":[],"nodes":3,"program_id":"…","source":"m.bf","status":"complete","success":true}
+= 0
+# the same operation at two places
+fn f([I] I [I])->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $2 (@f $0 (ssub $1 1) (list_push $2 (get_or $0 (ssub $1 1) 0))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"proven with (- $1 1) in 2 places instead of ssub","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+= 1
+# and it is proven like that
+fn f([I] I [I])->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $2 (@f $0 (- $1 1) (list_push $2 (get_or $0 (- $1 1) 0))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"aliases":1,"cache":{"hits":0,"invalidated":0,"misses":0},"diagnostics":[],"holes":[],"nodes":1,"program_id":"…","source":"m.bf","status":"complete","success":true}
+= 0
+# too many paths, and behind them a sum that may overflow, which only a longer search finds
+fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
+fn f([I] S I I)->I:(let ((n (list_len $0))) (if (< n 2) 0
+  (match (@pick $1 (get_or $0 (ssub n 2) 0) (get_or $0 (if (== (band (wmul $3 2654435761) 1048575) 77777) (+ $3 1) 0) 0))
+    ((e) 0) ((v) (get_or $0 (ssub n 2) v)))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":14,"op":"add","reg":16,"region":"body"},"details":{"fix":"(sadd $3 1)","obligation":"overflow"},"message":"may overflow: $3 is MIN..MAX, no precondition","severity":"error"}],"success":false}
+= 1
+# without its branches it still lacks something: the prover does not conclude that a number of at least 0 other than 0 is at least 1
+fn f([I] I [I])->[I] ~ $1 ? (>= $1 0):(if (== $1 0) $2 (@f $0 (ssub $1 1) (list_push $2 (get_or $0 $1 0))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":13,"op":"call_self","reg":13,"region":"body"},"details":{"fix":"make this call only if that condition holds","obligation":"precondition"},"message":"precondition (>= (- $1 1) 0) of @f may fail: (- $1 1) is -1..MAX-1, from the precondition, with (- $1 1) instead of ssub","severity":"error"}],"success":false}
+= 1
+# ssub expands into branches, and the prover has tried which ones the function is proven without; the sum has to stay sadd
 fn less(I I)->I:(ssub $0 $1)
 fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
 fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
   (match (@pick $1 (get_or $0 (ssub n 2) 0) (get_or $0 (ssub n 1) 0))
     ((e) (err e)) ((v) (ok (list_push $0 (sadd v (ssub n 3))))))))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic, such as (ssub (list_len $0) 2), into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"proven with (- (list_len $0) 2), (- (list_len $0) 1), (- (list_len $0) 3) instead of ssub","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
 = 1
-# and that leads to a proof
+# and it is proven like that
+fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
+fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
+  (match (@pick $1 (get_or $0 (- n 2) 0) (get_or $0 (- n 1) 0))
+    ((e) (err e)) ((v) (ok (list_push $0 (sadd v (- n 3))))))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"aliases":2,"cache":{"hits":0,"invalidated":0,"misses":2},"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":true}
+= 0
+# or with its arithmetic in functions of its own
 fn less(I I)->I:(ssub $0 $1)
 fn pick(S I I)->R<S,I>:(case $0 ("+" (ok (sadd $1 $2))) (_ (err $0)))
 fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
@@ -151,6 +228,21 @@ fn f([I] S)->(+ S [I]):(let ((n (list_len $0))) (if (< n 2) (err $1)
 fn more(I I)->I:(sadd $0 $1)
 $ baifai check --strict-total m.bf --json --no-cache
 {"aliases":4,"cache":{"hits":0,"invalidated":0,"misses":4},"diagnostics":[],"holes":[],"nodes":4,"program_id":"…","source":"m.bf","status":"complete","success":true}
+= 0
+# a loop over a state with many lists and maps: their lengths alone are too many cases
+type St = (* {I I} I {S I} [I] (* {I I} I) I)
+fn tick(St)->(* St S):(tup $0 "")
+fn run(St I)->St ~ $1 ? (>= $1 0):(let ((r (@tick $0))) (if (<= $1 0) (.0 r) (if (== (.1 r) "") (@run (.0 r) (- $1 1)) (.0 r))))
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"run","code":"E_TOTAL_UNPROVEN","details":{"fix":"write it as a fold over a range, which needs no induction","obligation":"path budget"},"message":"every list, string and map in its arguments and in the results of its calls doubles the cases that the prover follows","severity":"error"}],"success":false}
+= 1
+# and a fold does the same without them
+type St = (* {I I} I {S I} [I] (* {I I} I) I)
+fn tick(St)->(* St S):(tup $0 "")
+fn go((* St S) I)->(* St S):(if (== (.1 $0) "") (@tick (.0 $0)) $0)
+fn run(St I)->St:(.0 (fold (range 0 $1) (@tick $0) @go))
+$ baifai check --strict-total m.bf --json --no-cache
+{"aliases":5,"cache":{"hits":0,"invalidated":0,"misses":5},"diagnostics":[],"holes":[],"nodes":5,"program_id":"…","source":"m.bf","status":"complete","success":true}
 = 0
 # x and y are both ^0 in the blocks that join them, so they are named by the registers that the block sees
 fn f(I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0))) (if (| (> $0 0) (> $1 0)) (/ 10 (+ x y)) 0))
@@ -209,24 +301,27 @@ test bad eff(io.out):(do (emit (@big "0123456789abcde\n")) (assert (== (@big "01
 $ baifai run m.bf --allow-io --json --no-cache
 {"aliases":6,"cache":{"hits":0,"invalidated":0,"misses":6},"diagnostics":[],"holes":[],"nodes":6,"omitted":{"see":"--full","values":2},"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"bad","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":7,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcde\n","%2":null,"%3":"0123456789abcdef","%6":false},"operands":[{"ref":"%4","type":"str","value":{"_len":8192,"_part":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","_sha8":"d281ea21"}},{"ref":"%5","type":"str","value":""}]}},"name":"bad","node_id":"…","output":"0123456789abcde\n0123456789abcde\n…0123456789abcde\n0123456789abcde\n\n","status":"failed","steps":…},{"contract_steps":…,"name":"good","node_id":"…","output":"0123456789abcde\n0123456789abcde\n…0123456789abcde\n0123456789abcde\n\n","status":"passed","steps":…}]}
 = 1
-# a crash is a reply too: 16 TiB of text are more than the interpreter can hold
-fn dbl(S I)->S:(str_concat $0 $0)
-test t:(assert (== (str_len (fold (range 0 40) "0123456789abcdef" @dbl)) 0))
+# a crash is a reply too: more nested calls than the interpreter has room for
+fn f(I)->I eff(diverge):(+ 1 (@f $0))
+test t eff(diverge):(assert (== (@f 0) 0))
+$ baifai run m.bf --max-depth 1000000000 --max-steps 100000000000 --json --no-cache
+{"diagnostics":[{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_STACK: too many nested calls","severity":"error"}],"success":false}
+= 101
+$ baifai run m.bf --max-depth 1000000000 --max-steps 100000000000 --no-cache
+error[E_INTERNAL]: the compiler crashed, so this says nothing about the program: E_STACK: too many nested calls
+= 101
 $ baifai run m.bf --json --no-cache
-{"diagnostics":[{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB","severity":"error"}],"success":false}
-= 101
-$ baifai run m.bf --no-cache
-error[E_INTERNAL]: the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB
-= 101
+{"aliases":2,…,"diagnostics":[],…"success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_RESOURCE","coord":{"block":0,"op":"call_self","reg":0,"region":"body"},"details":{"limit":1000,"resource":"call_depth"},"message":"call depth exceeded 1000",…}]}
+= 1
 # the server answers a request that makes it crash, and goes on with the module it had
-fn dbl(S I)->S:(str_concat $0 $0)
-test t:(assert (== (str_len (fold (range 0 40) "0123456789abcdef" @dbl)) 0))
+fn f(I)->I eff(diverge):(+ 1 (@f $0))
+test t eff(diverge):(assert (== (@f 0) 0))
 $ baifai serve
 < {"id":1,"method":"load","params":{"path":"m.bf"}}
-< {"id":"two","method":"run"}
+< {"id":"two","method":"run","params":{"max_depth":1000000000,"max_steps":100000000000}}
 < {"id":3,"method":"holes"}
 {"id":1,"ok":true,"result":{"holes":[],"program_id":"…","total_claimed":false,"total_proven":false,"workspace":"main"}}
-{"error":{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_HEAP_LIMIT: byte sequence exceeds 256 MiB","severity":"error"},"id":"two","ok":false}
+{"error":{"code":"E_INTERNAL","message":"the compiler crashed, so this says nothing about the program: E_STACK: too many nested calls","severity":"error"},"id":"two","ok":false}
 {"id":3,"ok":true,"result":{"holes":[],"program_id":"…"}}
 = 0
 # the server keeps to the limit unless the request asks for all
