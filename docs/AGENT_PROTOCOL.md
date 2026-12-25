@@ -41,7 +41,7 @@ For a trailing `)` after a compact function body, `E_COMPACT_SYNTAX` may carry `
 
 ### Replies of the command written in BAIFAI
 
-`make zero` builds the command from [toolchain/driver.bfc](../toolchain/driver.bfc). When something is wrong, it answers with less than the Rust program does, and with more to act on. The Rust program does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
+On a Mac with Apple silicon `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program does, and with more to act on. The Rust program, which other systems and the download still have, does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
 
 #### Bounded replies
 
@@ -68,6 +68,8 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 #### Crashes of the compiler
 
 `E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because `--max-depth` was raised so far that endless recursion in a program under test fills the stack. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or writes its output still ends it with code 3 and one line on standard error.
+
+A program that needs [more memory than allowed](SELF_HOSTING.md#driver-options) gets `E_RESOURCE` with exit code 1 instead, with the limit in `details`.
 
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 

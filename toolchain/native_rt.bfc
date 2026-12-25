@@ -16,7 +16,8 @@
 ; Numbers at raw.base + 0 half in use, 8 server state, 16 its type, 24 argc, 32 argv, 40 envp, 48 own path, 56 type table, 64 forwarding
 ; table, 72 its next free entry, 80 and 88 bounds of the half being emptied, 96 second result of a system call, 104 temporary names used,
 ; 112 file steps taken (test builds), 120 end of the half in use, 128 is `side` there, 136 number of uses of logs, 144 bytes of replies not yet sent, 152 and 160 place
-; and size of the file in memory that `mark` met last, 200 the frame that a fault returns from, or 0, 208 the text of a fault, or 0, 2048 scratch.
+; and size of the file in memory that `mark` met last, 200 the frame that a fault returns from, or 0, 208 the text of a fault, or 0,
+; 216 the most that each half may hold, or 0, 224 the number of MiB that this comes from, 2048 scratch.
 
 fn raw.base()->I:9001
 fn raw.hp()->I:9002
@@ -272,7 +273,20 @@ fn gc()->I:
       (let ((_a (@sg 80 a)) (_b (@sg 88 top)) (_c (@sg 64 f)) (_d (@sg 72 (wadd f n))) (_e (@sg 0 b)) (_f (@raw.sethp b)) (_g (@sg 120 (wadd b 0x17bf00000))) (_m (@sg 160 0))
             (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_i (@frames (@raw.fp)))
             (_j (@raw.svc 73 f (wadd n 0x100000000) 0 0 0)) (_k (if (<= n 0x10000000) 0 (@map (wadd a 0x10000000) (wsub n 0x10000000) 0x1052))) (l (wsub (@raw.hp) b)))
-        (let ((_l (@unmap 0 0)) (_m (@sg 88 0))) (@raw.setlim (wadd b (@min 0x17b000000 (wadd l (if (< l 0x4000000) 0x8000000 l)))))))))
+        (let ((_l (@unmap 0 0)) (_m (@sg 88 0)) (h (@g 216)) (_n (if (if (> h 0) (> l (wsub h (ushr h 3))) false) (@trap 11) 0)))
+          (@raw.setlim (wadd b (@min (if (> h 0) h 0x17b000000) (wadd l (if (< l 0x4000000) 0x8000000 l)))))))))
+; What a program with cli_crash may use, in MiB: BAIFAI_MAX_MEMORY says it, or it is half of the computer's memory and at most 8192. A collection
+; needs the half in use, what it keeps of that and a table as long as the half, and the stack has 512 MB: so each half gets 5/16. At least 8 MiB,
+; which the answer to a fault needs, and with 19404 MiB a half is as long as it can be. One step, such as doubling a long list, can still go past it.
+fn limit()->I:
+  (let ((e (@env (@raw.ws "BAIFAI_MAX_MEMORY="))) (r (ushr (@ram) 21)) (m (if (== e 0) (if (== r 0) 8192 (@min 8192 r)) (@min 19404 (@mib e 0)))) (h (@min 0x17b000000 (wmul (@min 65536 (if (< m 26) 26 m)) 327680))))
+    (let ((_a (@sg 216 h)) (_b (@sg 224 (if (== m 0) 1 m)))) (@raw.setlim (wadd (@g 0) (@min 0x8000000 h)))))
+; the digits at $0 as a number; a plus sign may stand before them
+fn mib(I I)->I ~ 0:
+  (let ((c (@raw.ld1 $0))) (if (== c 43) (@mib (wadd $0 1) $1) (if (if (< c 48) true (> c 57)) $1 (@mib (wadd $0 1) (@min 1000000000 (wadd (wmul $1 10) (wsub c 48)))))))
+; bytes of memory that the computer has, or 0
+fn ram()->I:
+  (let ((_a (@raw.st8 (@G 2048) 0)) (_b (@raw.st8 (@G 2056) 8)) (_r (@raw.svc 274 (@at (@raw.ws "hw.memsize\0")) 10 (@G 2048) (@G 2056) 0))) (@raw.ld8 (@G 2048)))
 fn map(I I I)->I:(@sys6 197 $0 $1 3 $2 -1)
 fn frames(I)->I ~ 0:
   (if (== $0 0) 0
@@ -385,7 +399,8 @@ fn reply(Bytes)->I:
     (if (> n 65536) (@out 1 $0) (let ((u (@g 144)) (_c (@raw.copy (wadd (@G 0x300010000) u) (@raw.at $0) n))) (@sg 144 (wadd u n)))))
 ; A fault. Nothing is collected from here on, and the last 64 MiB of the half may be used. If the program has cli_crash, `run.cli` or `run.line` returns, and
 ; cli_crash makes the reply; else, or if that faults too, the text is all there is.
-fn trap(I)->I:(let ((_l (@raw.setlim -1)) (_m (@sg 120 (wadd (@g 0) 0x17ff00000)))) (@run.fault "" (@TRAPS $0)))
+fn trap(I)->I:(let ((_l (@raw.setlim -1)) (_m (@sg 120 (wadd (@g 0) 0x17ff00000)))) (@run.fault "" (if (if (== $0 11) (> (@g 224) 0) false) (@heap.over (i64_to_str (@g 224))) (@TRAPS $0))))
+fn heap.over(S)->S:(str_concat "E_HEAP_LIMIT: memory exceeded " (str_concat $0 " MiB; BAIFAI_MAX_MEMORY sets another limit"))
 fn utrap(I)->I:(let ((_l (@raw.setlim -1))) (@run.fault "E_TRAP: " (@raw.sw $0)))
 fn run.fault(S S)->I:
   (let ((f (@g 200)) (t (@g 208)))
@@ -750,7 +765,7 @@ fn dirs(Bytes I)->I ~ 0:
   (let ((c (@b0 $0 $1))) (if (< c 0) 0 (let ((_m (if (== c 47) (@mkdir (@sl $0 0 $1)) 0))) (@dirs $0 (wadd $1 1)))))
 fn mkdir(Bytes)->I:(let ((p (@cs $0))) (@sc 136 (@raw.at p) 493 0))
 fn main()->I ~ 0:
-  (let ((_a (@raw.st8 (@G 2048) 1)) (_b (@raw.st8 (@G 2056) 0)) (_c (@raw.st8 (@G 2064) 0)) (_s (@sc 46 25 (@G 2048) 0)) (a (@argv 0 (@g 24) (list_new S))))
+  (let ((_a (@raw.st8 (@G 2048) 1)) (_b (@raw.st8 (@G 2056) 0)) (_c (@raw.st8 (@G 2064) 0)) (_s (@sc 46 25 (@G 2048) 0)) (_l (if (@raw.hasc) (@limit) 0)) (a (@argv 0 (@g 24) (list_new S))))
     (if (& (@raw.has) (== (get_or a 1 "") "serve")) (let ((_i (@raw.init)) (_r (@side)) (z (@serve b"" 0)) (_d (@drain))) z)
       (let ((c (@run.cli a)) (t (@g 208))) (if (== t 0) c (@run.done (@raw.crash a (@raw.sw t)))))))
 ; `if` keeps these two functions from being put in line, where they would have no frame of their own.

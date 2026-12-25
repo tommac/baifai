@@ -538,6 +538,14 @@ def memory(rust, free, limit):
             alike = r[0] == f[0] and (r[0] == 2 or "--help" in line or verdict(r, f) == "same")
             found, total = found + (not alike), total + 1
             print(f"{'same' if alike else 'DIFFERENT':10} BAIFAI_MAX_MEMORY={value!r} {line}  exit {r[0]}/{f[0]}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:  # a list of so many lists
+        for value, code, count in (("60", 1, 3000000), ("60", 0, 1000), ("2500", 0, 10000)):
+            (at := pathlib.Path(t) / "m.bfc").write_text(f"!bf2 m\nfn s([[I]] I)->[[I]]:(list_push $0 (list I $1 $1 $1))\ntest t:(assert (== (list_len (fold (range 0 {count}) (list_new [I]) @s)) {count}))\n")
+            run([rust, "assemble", str(at), t + "/m.bf"], limit)
+            r, f = (run([program, "run", t + "/m.bf", "--max-steps", "1000000000", "--json", "--no-cache"], limit, env={**os.environ, "BAIFAI_MAX_MEMORY": value}) for program in (rust, free))
+            alike = r[0] == f[0] == code and verdict(r, f) in ("same", "steps")
+            found, total = found + (not alike), total + 1
+            print(f"{'same' if alike else 'DIFFERENT':10} BAIFAI_MAX_MEMORY={value!r} run of a test that makes {count} lists  exit {r[0]}/{f[0]}", flush=True)
     return found, total
 
 

@@ -48,7 +48,7 @@ cmp target/baifai/compiler.bf target/baifai/edited.bf
 - `--seed` runs a previous compiler against the current source after expanding shared types into ordinary structural types. The old parser predates `type_pool`. Its output must equal the Rust assembly. Stages 2 and 3 always consume the original source.
 - `--stage1` pins the exact bytes expected from Stage 0. To reproduce the archived compiler, supply `--wire examples/selfhost.wire.json --stage1 examples/selfhost.bf` together.
 - For core JSON, `self-build` passes the source bytes directly to `selfhost.compile_wire_to_bf`. The driver checks the output and writes only the bytes returned by the guest. `--compiler PATH` selects a different guest. `--cross-check` additionally requires equality with the Rust assembler. Use it when testing a new compiler or wire feature. `--allow-partial` permits output containing typed holes.
-- `--max-steps` defaults to 500 million VM steps per guest call. Contract steps are counted separately. Steps and depth do not bound memory or elapsed time. A run refuses a text or byte block of more than 256 MiB, as native code does, and the Rust program ends itself with `E_RESOURCE` once it uses more than 8,192 MiB, or more than half of the computer's memory if that is less. `BAIFAI_MAX_MEMORY` sets another number of MiB. It reads its memory from `/proc`, `footprint` or `ps`. A system with none of them has no such limit, and an external solver is not counted.
+- `--max-steps` defaults to 500 million VM steps per guest call. Contract steps are counted separately. Steps and depth do not bound memory or elapsed time. A run refuses a text or byte block of more than 256 MiB, as native code does, and the command ends with `E_RESOURCE` once it needs more than 8,192 MiB, or more than half of the computer's memory if that is less. `BAIFAI_MAX_MEMORY` sets another number of MiB. The Rust program reads its memory from `/proc`, `footprint` or `ps`. A system with none of them has no such limit, and an external solver is not counted. The command written in BAIFAI gives each half of its heap 5/16 of the number, because a collection needs both halves and a table, takes at most 19,404 MiB, and stops when what is left after a collection fills 7/8 of a half. In both, a single step such as doubling a very long list can go past the limit.
 
 For compact input, `self-build` uses host lowering, sends the resulting core source to the guest and requires byte equality with the original lowering. The CLI commands `assemble`, `build-total`, `patch` and `commit` also require guest compilation. The host verifier can attach proof metadata after compilation. Set `BAIFAI_COMPILER` to the guest path for these commands outside the normal checkout layout. Make sets it to the absolute path of `rebuilt.bf`. A missing or incompatible compiler is a build error. The editor daemon uses the same compiler for `assemble`, `patch` and `save`, returning the guest report for each. Candidate ranking and speculative type checking, the reference assembler and the verifier remain host services.
 
@@ -70,9 +70,21 @@ These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318
 
 [lineage/](../lineage/README.md) records each compiler version with its source, binary, changed functions and Lean certificate. `make lineage` checks the whole chain and `make lineage STEP=3` checks one step. `make rebuild` fails if the compiler it built isn't the newest recorded version. After an intended change run `make lineage-add NOTE="what changed and why"`.
 
+## The command written in BAIFAI
+
+`make zero` builds the whole `baifai` command from [toolchain/driver.bfc](../toolchain/driver.bfc) and the parts that it links: the compact frontend, verifier, VM, Ed25519 signatures and evolution tools. BAIFAI's own backend, [toolchain/native.bfc](../toolchain/native.bfc), turns the module into a program without a C compiler, assembler or linker. The first stage is built by the Rust host. It then builds everything again, and both stages must be the same bytes. With `CLI_SEED=PROGRAM` an earlier program of this kind starts the build instead.
+
+The result is `target/cli/baifai`, for macOS on ARM64. `make zero-linux` writes the same command for Linux on x86-64, on such a Mac. `tests/zero.py` compares its answers with those of the Rust host, and `make cli-check` tests the [replies that differ on purpose](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). It starts no other program, and a native compiler counts no steps, so some things still need the Rust host. The command refuses each of them and says why, except for the last:
+
+- `evolve gate`, `evolve sign-manifest` and `evolve score --auto-promote`, which need the external promotion checks in `evolution/gate.py`
+- `evolve quarantine`, while `evolution/meta_manifest.json` pins an older compiler than the one that made the command. The Rust host does not check that pin
+- `verify --smt-solver`, `sync --verify-binary`, `app-build --page-host`, `evolve report --submit` and `evolve propose --submit-pr`, which start a solver, `gh` or a page host
+- `app-serve`, because BAIFAI cannot listen on a socket yet
+- counted compile steps: `compile_steps` and `contract_steps` are 0, and `--max-steps` does not stop the compiler
+
 ## Trust and proof coverage
 
-The fixed point demonstrates reproducibility on these inputs. It cannot establish compiler correctness on all programs. Both routes execute on the Rust VM. The native host also supplies the CLI, file access, resource enforcement, static validation, compact `.bfc` lowering, formal verification and gene management. The self-built artifact runs on a VM and does not rebuild a native Rust executable.
+The fixed point demonstrates reproducibility on these inputs. It cannot establish compiler correctness on all programs. Both routes of the bootstrap execute on the Rust VM. The Rust host also supplies the CLI, file access, resource enforcement, static validation, compact `.bfc` lowering, formal verification and gene management for that check.
 
 ```sh
 target/release/baifai verify target/baifai/compiler.bf --no-cache --max-cases 256 --json

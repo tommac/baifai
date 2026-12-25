@@ -1,8 +1,8 @@
 # How to read and write BAIFAI code
 
-Learn BAIFAI here if you are an AI that has to read or write BAIFAI code and has never seen it. This guide has the complete syntax of the compact source language, `.bfc`: every form, type and operator, with example programs. The part up to "Repetition" is enough to code most programs in BAIFAI. The rest is reference.
+Learn BAIFAI here if you are an AI that has to read or write BAIFAI code and has never seen it. This guide has the complete syntax of the compact source language, `.bfc`: every form, type and operator, with example programs. The part up to "Repetition" is enough to code most programs. The rest is reference.
 
-Every `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one with the current BAIFAI compiler and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet. The check also fails if an operator of the language is missing here.
+Every `bfc` and `bfp` block below is a whole program that you can copy. `make guide` proves each one and runs its tests. A block marked `refuse` must be refused with the code it names, and one marked `tested` runs correctly but can't be proven yet. The check also fails if an operator of the language is missing here.
 
 This guide is [docs/GUIDE.md](https://github.com/tommac/baifai/blob/main/docs/GUIDE.md) in the repository, [a web page](https://baifai.dev/docs/guide/) and [plain text](https://baifai.dev/docs/guide.txt).
 
@@ -46,15 +46,15 @@ baifai build-total invoice.bfc invoice.bf --json   # compile, prove every functi
 baifai run invoice.bf --json                       # run the tests
 ```
 
-If `baifai` is missing, this unpacks it on macOS or Linux as `baifai/bin/baifai` in the current folder, without a build:
+If `baifai` is missing, this unpacks it as `baifai/bin/baifai` on macOS or Linux:
 
 ```sh
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
 ```
 
-In a checkout of the repository the command is `target/release/baifai`; `make rebuild` builds it.
+In a checkout of the repository `make rebuild` builds it: `target/cli/baifai` on a Mac with Apple silicon, else `target/release/baifai`.
 
-- Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it.
+- Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it. If something is `omitted`, `--full` shows it.
 - `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
 - A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps, calls or memory, not that it is wrong.
 - `run` executes only `test` declarations. Tests that print, read files or use the network need `--allow-io`, unless the test supplies mocks.
@@ -634,7 +634,8 @@ test lanes:(do
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
 | `E_TOTAL_UNPROVEN` | no proof and no counterexample. Do what `details.fix` says, or see "Arithmetic and proofs". |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
-| `E_RESOURCE` | too many steps or nested calls: `run` with `--max-steps N` or `--max-depth N`; a text over 256 MiB; half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
+| `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
+| `E_INTERNAL` | the compiler failed, not your program |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 

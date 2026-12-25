@@ -50,10 +50,10 @@ You need Git, Make, Rust with Cargo and Python 3.9 or later on macOS or Linux.
 git clone https://github.com/tommac/baifai.git
 cd baifai
 make rebuild
-export PATH="$PWD/target/release:$PATH"
+export PATH="$PWD/target/cli:$PWD/target/release:$PATH"
 ```
 
-`make rebuild` builds the command line tool, lets the BAIFAI compiler compile itself twice, compares the results and runs its tests. If you keep the code library in `../baifai-library`, bring both to the newest `main` first: the build also compares the two.
+`make rebuild` builds the command line tool, lets the BAIFAI compiler compile itself twice, compares the results and runs its tests. On a Mac with Apple silicon it also builds `target/cli/baifai`, the same tool written in BAIFAI, and that is the one to use. On other systems the Rust one in `target/release` takes its place. If you keep the code library in `../baifai-library`, bring both to the newest `main` first: the build also compares the two.
 
 ## Pull requests to this repository
 

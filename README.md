@@ -25,7 +25,7 @@ This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't
 
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
-**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. The development CLI uses Rust and supplies the initial assembler and the VM that executes the compiler. It also provides the compact `.bfc` frontend, proof engine and evolution tools. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
+**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. So is the `baifai` command that agents use on a Mac with Apple silicon, with the compact `.bfc` frontend, proof engine and evolution tools. A host written in Rust supplies the initial assembler and the VM for the first build, checks the result independently, and is the command on other systems and in the download. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
 [**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how it works](https://baifai.dev/webserver/) or build the [standalone Linux executables](native/linux/) with `make beacon-native` after generating the site. Both x86-64 and ARM64 run without a bytecode VM, Rust, Go or libc. The build uses a Go-hosted BAIFAI compiler, Python, Clang and LLD. The separate [VM build](native/standalone/) remains available for development and comparison.
 
@@ -54,8 +54,8 @@ make rebuild
 make verify
 ```
 
-- `make` creates `target/release/baifai` and `target/baifai/compiler.bf`.
-- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
+- `make` creates `target/release/baifai`, the host in Rust, and `target/baifai/compiler.bf`.
+- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. On a Mac with Apple silicon it also builds `target/cli/baifai`, the [command written in BAIFAI](docs/SELF_HOSTING.md#the-command-written-in-baifai). Use that one there, and `target/release/baifai` on other systems. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make guide` compiles and runs every program in the [language guide](docs/GUIDE.md) and fails if it leaves out an operator. `make rebuild` includes it.
 - `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
 
@@ -90,7 +90,7 @@ Use [`baifai evolve assess`](docs/EVOLUTION.md#review-a-feature-across-models) t
 ## Work with programs
 
 ```sh
-b=target/release/baifai
+b=target/cli/baifai # on a Mac with Apple silicon; on other systems target/release/baifai
 $b schema
 $b self-build examples/core.wire.json target/baifai/core.bf --cross-check --json
 cmp examples/core.bf target/baifai/core.bf
@@ -119,15 +119,15 @@ The figure is the archived render. The commands below verify the module and run 
 ![BAIFAI 2.0 3D Fixed-Point Ray Tracer Render (240x160 RGB, 376,758,857 VM steps, 0 diverge effects)](paper/figures/baifai_raytracer_render.png)
 
 ```sh
-target/release/baifai verify examples/raytracer.bf \
+$b verify examples/raytracer.bf \
   --gene tactic.tuple_scalarize --gene tactic.tuple_bound_sampling --json
-target/release/baifai run examples/raytracer.bf \
+$b run examples/raytracer.bf \
   --allow-io --max-steps 500000000 --trust-verified-contracts --json
 ```
 
 ## Normative Specification & Documentation
 
-Agents and toolchains can query `target/release/baifai schema` for the machine-readable manifest.
+Agents and toolchains can query `baifai schema` for the machine-readable manifest.
 
 The [charter](docs/CHARTER.md) says what BAIFAI is for and which goal wins in a conflict.
 

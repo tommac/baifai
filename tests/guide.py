@@ -20,7 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/GUIDE.md"
-CLI = ROOT / "target/release/baifai"
+# The command that the guide names: the one written in BAIFAI where `make rebuild` builds it, else the Rust one, as on GitHub's Linux.
+CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SITE = "https://baifai.dev"
 COMMAND = ROOT / "toolchain/guide.bfc"
@@ -76,7 +77,8 @@ def words(source):
 
 def baifai(*args):
     env = dict(os.environ, BAIFAI_COMPILER=os.environ.get("BAIFAI_COMPILER") or str(GUEST))
-    done = subprocess.run([CLI, *map(str, args), "--json"], cwd=ROOT, env=env, text=True,
+    whole = ["--full"] if CLI.parent.name == "cli" else []  # the Rust command has no short replies
+    done = subprocess.run([CLI, *map(str, args), "--json", *whole], cwd=ROOT, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     lines = [line for line in done.stdout.splitlines() if line.startswith("{")]
     if not lines:

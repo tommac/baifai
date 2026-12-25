@@ -1,4 +1,7 @@
 BAIFAI := target/release/baifai
+# The command for agents (docs/GUIDE.md). A Mac with Apple silicon builds the one written in BAIFAI; other systems have the Rust one only.
+HERE := $(shell uname -sm | tr ' ' -)
+COMMAND := $(if $(filter Darwin-arm64,$(HERE)),target/cli/baifai,$(BAIFAI))
 SOURCE := compiler/compiler.bf2.json
 OUT := target/baifai
 PYTHON ?= $(if $(wildcard target/bench-env/bin/python),target/bench-env/bin/python,python3)
@@ -26,9 +29,11 @@ $(OUT)/compiler.bf: | host
 
 rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
-	$(BAIFAI) self-build $(SOURCE) $(OUT)/rebuilt.bf --compiler $(OUT)/next.bf --cross-check --json
-	cmp $(OUT)/next.bf $(OUT)/rebuilt.bf
+	$(BAIFAI) self-build $(SOURCE) $(OUT)/again.bf --compiler $(OUT)/next.bf --cross-check --json
+	cmp $(OUT)/next.bf $(OUT)/again.bf
+	cmp -s $(OUT)/again.bf $(OUT)/rebuilt.bf && rm $(OUT)/again.bf || mv $(OUT)/again.bf $(OUT)/rebuilt.bf # the same compiler keeps its date, and so all that it built
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
+	$(if $(filter target/cli/baifai,$(COMMAND)),$(MAKE) zero)
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
 	$(PYTHON) -B evolution/products/run.py
@@ -38,7 +43,7 @@ rebuild: host $(OUT)/compiler.bf
 
 # The language guide (docs/GUIDE.md) must be true and complete for this compiler. rebuild runs this too.
 .PHONY: guide guide-live
-guide: $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+guide: $(if $(wildcard $(OUT)/rebuilt.bf),$(filter target/cli/baifai,$(COMMAND)),rebuild)
 	$(PYTHON) -B tests/guide.py
 
 # Does baifai.dev serve the committed guide?
@@ -48,7 +53,7 @@ guide-live:
 # The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz.
 # It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. Another system needs
 # its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
-SYSTEM ?= $(shell uname -sm | tr ' ' -)
+SYSTEM ?= $(HERE)
 TRIPLE_Darwin-arm64 := aarch64-apple-darwin
 TRIPLE_Darwin-x86_64 := x86_64-apple-darwin
 TRIPLE_Linux-aarch64 := aarch64-unknown-linux-musl
@@ -351,8 +356,8 @@ short-check: $(SHORT)/short $(SHORT)/short_lib.bf
 	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
 # Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
 # make short-run FILE=shop.b
-short-run: $(SHORT)/short $(SHORT)/short_lib.bf
-	@BAIFAI=$(BAIFAI) SHORT=$(SHORT)/short SHORT_LIB=toolchain/short_lib.bfc NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf python3 -B bench/complex/short/b.py "$(FILE)"
+short-run: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
+	@BAIFAI=$(COMMAND) SHORT=$(SHORT)/short SHORT_LIB=toolchain/short_lib.bfc NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf python3 -B bench/complex/short/b.py "$(FILE)"
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)
