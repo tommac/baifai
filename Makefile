@@ -230,8 +230,14 @@ $(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test 
 SHORT := target/short
 .PHONY: short short-check
 short: $(SHORT)/short
-$(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: toolchain/%.bfc $(OUT)/rebuilt.bf
+# The compiler works out written patterns with the library's own functions, so the library stands behind it, without its header and tests.
+$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc
 	mkdir -p $(SHORT)
+	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; } > $@
+$(SHORT)/short_lib.bfc: toolchain/short_lib.bfc
+	mkdir -p $(SHORT)
+	cp $< $@
+$(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: $(SHORT)/%.bfc $(OUT)/rebuilt.bf
 	$(call GUEST_BUILD,$<,$@.new)
 	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
 	mv $@.new $@

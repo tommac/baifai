@@ -14,6 +14,7 @@ SECONDS = 30  # of the processor; the clock says more on a busy computer
 
 def made_up(run, used):
     """Calls that the program makes up itself, with new results. Texts that one function accepts where it refuses others are offered to all. More rounds follow as long as they should take less than 2 seconds, until two results say something; `used` tells what a run took of the processor. A function without parameters runs once."""
+    def says(t): return sum(min(9, len(re.findall(r"\w+", l.split(" = ", 1)[1]))) for l in t.split("\n") if " = " in l)
     def one(k, rounds, limit, words=None):
         best, at = "", 0
         if k in plain:
@@ -23,14 +24,15 @@ def made_up(run, used):
             if at and at[1] * n / at[0] > limit: break
             r = run("vary", str(k), str(n), *(words or ())); at = n, used.get((k, n), 0)
             if r.startswith(("no end", "stopped")): break
-            best = r.strip()
+            if says(r) >= says(best): best = r.strip()   # a longer search takes another way, and may miss what a shorter one has found
             if words is not None and n > 9999 and sum(len(re.findall(r"\w+", l.split(" = ")[1])) > 1 for l in best.split("\n") if " = " in l) > 1: break
         return best
     n, *names = (run("vary").split() or ["0"]); ks = range(int(n) if n.isdigit() else 0); plain = {int(k): f for w in names for k, _, f in [w.partition(":")]}
     with cf.ThreadPoolExecutor(4) as ex:
-        first = list(ex.map(lambda k: one(k, (100, 1000, 4000), 0.3), ks))
-        words = list(dict.fromkeys(ast.literal_eval(w) for r in first if " fails: " in r for l in r.split("\n") if " fails: " not in l for w in re.findall(r'"(?:[^"\\]|\\.)+"', l.split(" = ")[0])))[:20]
-        return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000), 2, words), ks)) if b or a)
+        first = list(ex.map(lambda k: one(k, (100, 1000, 4000, 16000), 0.3), ks))
+        told = [l.split(" = ", 1) for r in first if " fails: " in r for l in r.split("\n") if " fails: " not in l and " = " in l]
+        words = list(dict.fromkeys(ast.literal_eval(w) for i in (0, 1) for l in told for w in re.findall(r'"(?:[^"\\]|\\.)+"', l[i]) if i < 1 or len(w) < 24))[:24]
+        return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) if b or a)
 
 
 def tests(path, extra=(), more=False):
