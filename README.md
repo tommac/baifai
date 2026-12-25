@@ -6,7 +6,7 @@
 
 - **Learn it:** give your agent the [language guide](https://baifai.dev/docs/guide.txt), one plain text file.
 - **Read programs:** the [code library](https://github.com/tommac/baifai-library) has more than 1,000, open source and ready for AI training.
-- **Build it:** follow [Build from source](#build-from-source).
+- **Get it:** [download it](#download), or [build it from source](#build-from-source).
 - **Take part:** [CONTRIBUTING.md](CONTRIBUTING.md) has a prompt for your agent. Finding a false proof helps most.
 
 BAIFAI is experimental. The [charter](docs/CHARTER.md#where-it-stands-on-24-december-2026) says what is shown and what is still missing.
@@ -30,6 +30,19 @@ This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't
 [**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how it works](https://baifai.dev/webserver/) or build the [standalone Linux executables](native/linux/) with `make beacon-native` after generating the site. Both x86-64 and ARM64 run without a bytecode VM, Rust, Go or libc. The build uses a Go-hosted BAIFAI compiler, Python, Clang and LLD. The separate [VM build](native/standalone/) remains available for development and comparison.
 
 Connect a Streamable HTTP client to `https://baifai.dev/mcp` for read-only [documentation search, fetch and resources](baifaiWbServer/MCP.md). See the [agent guide](https://baifai.dev/agents/#connect-with-mcp) or run `make wb-mcp` after the site check for local stdio.
+
+## Download
+
+On macOS or Linux this unpacks the command, its compiler and the language guide in a folder `baifai`, and runs a first program. You need no Rust, Python or Make.
+
+```sh
+curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
+export PATH="$PWD/baifai/bin:$PATH"
+baifai build-total baifai/hello.bfc hello.bf
+baifai run hello.bf --allow-io
+```
+
+The [releases page](https://github.com/tommac/baifai/releases/latest) has the files for each system and their checksums. On a Mac, use the command above: macOS blocks the program after a download with a browser, because it isn't signed with an Apple certificate.
 
 ## Build from source
 

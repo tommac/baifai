@@ -46,6 +46,12 @@ baifai build-total invoice.bfc invoice.bf --json   # compile, prove every functi
 baifai run invoice.bf --json                       # run the tests
 ```
 
+If `baifai` is missing, this unpacks it on macOS or Linux as `baifai/bin/baifai` in the current folder, without a build:
+
+```sh
+curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
+```
+
 In a checkout of the repository the command is `target/release/baifai`; `make rebuild` builds it.
 
 - Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it.
