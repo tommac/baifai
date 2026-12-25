@@ -1,5 +1,13 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.0.1
+
+- `fold`, `map`, `filter` and `scan` take `Bytes` as well as a list. Their function gets each byte as an integer from 0 to 255.
+- The strict gate proves loops that halve a number or an interval, such as a binary search.
+- A small file can no longer take all the memory. Types, texts and regions have [size limits](BINARY.md#size-limits), above which the answer is `E_MODULE_SIZE`. A run refuses a text of more than 256 MiB. The command ends itself with `E_RESOURCE` above 8,192 MiB, or half of the computer's memory if that is less. `BAIFAI_MAX_MEMORY` sets another number of MiB.
+
+The `.bf` encoding, the language version `2.0.0` and the `NodeId`s of existing programs stay the same. Version 2.0.0 refuses a program that uses either of the first two. Version 2.0.1 refuses a program above a size limit, which 2.0.0 may have accepted. The 1,008 programs of the [code library](https://github.com/tommac/baifai-library) stay below the limits: 2.0.1 proves all 896 that 2.0.0 proved, with the same IDs.
+
 ## Version 2.0.0
 
 BAIFAI `2.0.0` is a **breaking major release** (`FORMAT_VERSION = 2`, `IR_VERSION = 2`) replacing V1's nested expression AST and string-named bindings with:

@@ -320,6 +320,9 @@ thread_local! {
     };
 }
 
+/// Bytes that one text or byte block may have. Native code stops at the same length.
+pub const MAX_TEXT: usize = 1 << 28;
+
 #[derive(Clone, Debug, Default)]
 pub struct VmConfig {
     pub allowed_capabilities: BTreeSet<Effect>,
@@ -329,6 +332,8 @@ pub struct VmConfig {
     pub trust_verified_contracts: bool,
     pub max_steps: usize,
     pub max_depth: usize,
+    /// Bytes that one text or byte block may have.
+    pub max_text: usize,
     pub record_trace: bool,
     pub max_trace_events: usize,
 }
@@ -341,6 +346,7 @@ impl VmConfig {
             trust_verified_contracts: false,
             max_steps: 100_000,
             max_depth: 1_000,
+            max_text: MAX_TEXT,
             record_trace: false,
             max_trace_events: 2_048,
         }
@@ -633,6 +639,26 @@ impl<'a> Vm<'a> {
                 .detail("limit", self.config.max_steps));
         }
         Ok(())
+    }
+
+    /// The error has no witness, since that would hold the long texts themselves.
+    fn text_fits(
+        &self,
+        node: &Node,
+        coord: impl FnOnce() -> Coord,
+        len: usize,
+    ) -> Result<(), Diagnostic> {
+        let limit = self.config.max_text;
+        if len <= limit {
+            return Ok(());
+        }
+        let message = format!("a text or byte block exceeded {limit} bytes");
+        Err(Diagnostic::error("E_RESOURCE", message)
+            .node(node.id.to_hex())
+            .alias_opt(self.module.primary_alias(&node.id))
+            .at_coord(coord())
+            .detail("resource", "text")
+            .detail("limit", limit))
     }
 
     fn build_stack_witness(&self) -> Vec<StackFrameWitness> {
@@ -1149,6 +1175,7 @@ impl<'a> Vm<'a> {
             InstOp::StrConcat(a, b) => {
                 match (state.read(args_stack, a), state.read_ref(args_stack, b)) {
                     (RuntimeValue::Str(mut left), Some(RuntimeValue::Str(right))) => {
+                        self.text_fits(node, coord, left.len() + right.len())?;
                         Rc::make_mut(&mut left).push_str(right);
                         Ok(RuntimeValue::Str(left))
                     }
@@ -1158,6 +1185,7 @@ impl<'a> Vm<'a> {
             InstOp::BytesConcat(a, b) => {
                 match (state.read(args_stack, a), state.read_ref(args_stack, b)) {
                     (RuntimeValue::Bytes(mut left), Some(RuntimeValue::Bytes(right))) => {
+                        self.text_fits(node, coord, left.len() + right.len())?;
                         Rc::make_mut(&mut left).extend_from_slice(right);
                         Ok(RuntimeValue::Bytes(left))
                     }

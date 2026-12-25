@@ -1,4 +1,6 @@
 use baifai::binary::{decode_module, encode_module};
+use baifai::hash::compute_standalone_node_id;
+use baifai::ir::{Inst, InstOp, Module, Type};
 use baifai::vm::{run_tests, VmConfig};
 use baifai::Compiler;
 use serde_json::{json, Value};
@@ -487,4 +489,171 @@ fn scc_automorphism_tie_break_is_permutation_invariant() {
         encode_module(&m_fwd).unwrap(),
         encode_module(&m_rev).unwrap()
     );
+}
+
+// A small file must not be able to fill the memory. Each test below stays small without the
+// limit too, so that a lost limit fails a test instead of the computer.
+
+/// A `.bf` payload by hand: a table of `levels` types, each a pair of the one before (the last
+/// has 2^levels - 1 parts), one text, and a function with the same instruction `uses` times. Its
+/// node id is wrong, which shows only after everything has been read.
+fn repeating_file(levels: u8, text: usize, inst: [u8; 2], uses: usize) -> Vec<u8> {
+    let uleb = |mut n: usize, out: &mut Vec<u8>| {
+        while n > 127 {
+            out.push(n as u8 | 128);
+            n >>= 7;
+        }
+        out.push(n as u8);
+    };
+    let mut body = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0]; // fn, no parameters, returns unit
+    uleb(uses, &mut body);
+    for i in 0..uses {
+        uleb(i, &mut body);
+        body.extend(inst);
+    }
+    body.extend([0, 0, 0]); // ret unit, no mocks
+    let mut payload = vec![2, 0, 0, 0, 1, b'm', levels, 0];
+    for i in 1..levels {
+        payload.extend([0x10, 2, i - 1, i - 1]);
+    }
+    payload.push(1); // one text
+    uleb(text, &mut payload);
+    payload.resize(payload.len() + text, b'a');
+    payload.extend([0, 1]); // no blobs, one node
+    payload.extend([0; 32]);
+    payload.extend((body.len() as u32).to_le_bytes());
+    payload.extend(body);
+    payload.push(0); // no aliases
+    payload
+}
+
+fn repeating_module(op: InstOp, uses: usize) -> Module {
+    let source = "!bf2 m\nfn f(U)->U:()";
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), "m.bfc");
+    let mut module = result.module.unwrap();
+    let (_, mut node) = module.nodes.pop_first().unwrap();
+    let insts = &mut node.body.as_mut().unwrap().blocks[0].insts;
+    insts.extend((0..uses).map(|i| Inst {
+        dst: i as u32,
+        op: op.clone(),
+    }));
+    node.id = compute_standalone_node_id(&node);
+    module.aliases.insert("f".to_owned(), node.id);
+    module.nodes.insert(node.id, node);
+    module
+}
+
+#[test]
+fn a_type_or_text_that_a_small_file_repeats_does_not_fill_the_memory() {
+    let read = |levels, text, inst, uses| {
+        let file = repeating_file(levels, text, inst, uses);
+        let error = baifai::binary::decode_payload(&file, 0).unwrap_err();
+        error.code.clone()
+    };
+    let list_new = |levels: u8| [0x50, levels - 1];
+    // One type may have 16,384 parts.
+    assert_eq!(read(14, 0, list_new(14), 1), "E_NODE_HASH_MISMATCH");
+    assert_eq!(read(15, 0, list_new(15), 0), "E_MODULE_SIZE");
+    // The table writes out 32,752 parts and every use 16,383. A module may have 4,194,304.
+    assert_eq!(read(14, 0, list_new(14), 254), "E_NODE_HASH_MISMATCH");
+    assert_eq!(read(14, 0, list_new(14), 255), "E_MODULE_SIZE");
+    // All uses of a text together may take 128 MiB.
+    assert_eq!(read(1, 1 << 20, [1, 0], 129), "E_MODULE_SIZE");
+
+    // The writer counts like the reader.
+    let pair = |ty: Type, _| Type::Tuple(vec![ty.clone(), ty]);
+    let list_new = InstOp::ListNew((1..14).fold(Type::Unit, pair));
+    let largest = encode_module(&repeating_module(list_new.clone(), 254)).unwrap();
+    assert!(decode_module(&largest).is_ok());
+    let text = InstOp::ConstStr("a".repeat(1 << 20));
+    for module in [repeating_module(list_new, 255), repeating_module(text, 128)] {
+        assert_eq!(encode_module(&module).unwrap_err().code, "E_MODULE_SIZE");
+    }
+}
+
+fn source_codes(source: &str) -> Vec<String> {
+    let result = Compiler::without_cache().compile_wire(source.as_bytes(), "m.bfc");
+    result.diagnostics.iter().map(|d| d.code.clone()).collect()
+}
+
+fn one_function(body: Value) -> Value {
+    json!({"ir_version": 2, "name": "m", "declarations": [
+        {"k": "fn", "bind": "f", "in": ["i64"], "out": "i64", "body": {"b": body}}]})
+}
+
+#[test]
+fn values_and_names_that_double_are_refused_in_every_source_form() {
+    let steps = |n: usize, step: &dyn Fn(usize) -> String| (1..=n).map(step).collect::<String>();
+    let values = |n| {
+        let lets = steps(n, &|i| format!("(v{i} (tup v{0} v{0}))", i - 1));
+        format!("!bf2 m\nfn f(I)->I:(let ((v0 $0){lets}) $0)")
+    };
+    let names = |n| {
+        let types = steps(n, &|i| format!("type A{i} = (* A{0} A{0})\n", i - 1));
+        format!("!bf2 m\ntype A0 = I\n{types}fn f(A{n})->I:1")
+    };
+    let generic = |n| {
+        let fns = steps(n, &|i| {
+            format!("fn g{i}[T](T)->I:(@g{} (tup $0 $0))\n", i - 1)
+        });
+        format!("!bf2 m\nfn g0[T](T)->I:1\n{fns}fn f(I)->I:(@g{n} $0)")
+    };
+    let none: [&str; 0] = [];
+    for source in [values(13), names(13), generic(13)] {
+        assert_eq!(source_codes(&source), none, "{source}");
+    }
+    for source in [values(14), names(14), generic(14)] {
+        assert_eq!(source_codes(&source), ["E_MODULE_SIZE"], "{source}");
+    }
+    let instructions = |n: usize| {
+        let pair = |i: usize| match i {
+            0 => json!([0, "tup", "$0", "$0"]),
+            _ => json!([i, "tup", format!("%{}", i - 1), format!("%{}", i - 1)]),
+        };
+        one_function(json!([{"i": (0..n).map(pair).collect::<Value>(), "t": ["ret", "$0"]}]))
+    };
+    assert_eq!(compile_wire_codes(&instructions(13)), none);
+    assert_eq!(compile_wire_codes(&instructions(14)), ["E_MODULE_SIZE"]);
+    // One entry of the pool, 256 parts, used 16,384 times.
+    let uses: Value = (0..1 << 14).map(|i| json!([i, "list_new", 0])).collect();
+    let mut pooled = one_function(json!([{"i": uses, "t": ["ret", "$0"]}]));
+    pooled["type_pool"] = json!([{"tuple": vec!["i64"; 255]}]);
+    assert_eq!(compile_wire_codes(&pooled), ["E_MODULE_SIZE"]);
+}
+
+#[test]
+fn errors_briefs_and_blocks_of_a_small_file_stay_small() {
+    let insts = |inst: &dyn Fn(usize) -> Value, n: usize| {
+        let insts: Value = (0..n).map(inst).collect();
+        let doc = one_function(json!([{"i": insts, "t": ["ret", "$0"]}]));
+        Compiler::without_cache().compile_wire(&serde_json::to_vec(&doc).unwrap(), "m.json")
+    };
+    // Each error lists all values before it. After 64 MB the rest is only counted.
+    let wrong = insts(&|i| json!([i, "add", true, 1]), 2000).diagnostics;
+    let last = wrong.last().unwrap();
+    assert_eq!(last.code, "E_MODULE_SIZE");
+    assert!(wrong[..wrong.len() - 1].iter().all(|d| d.code == "E_TYPE"));
+    let left_out = 2001 - wrong.len();
+    assert_eq!(
+        last.message,
+        format!("{left_out} more errors are not listed")
+    );
+    assert!((900..1900).contains(&left_out), "{left_out}");
+    // The brief of a hole lists them too.
+    let hole = |i| json!([i, "hole", i, "i64"]);
+    assert_eq!(insts(&hole, 300).holes[299].in_scope.len(), 300);
+    let many = insts(&hole, 2000);
+    assert_eq!(many.diagnostics[0].code, "E_MODULE_SIZE");
+    assert!(many.holes.is_empty());
+    // The dominators of every block are kept.
+    let chain = |n: usize| {
+        let mut blocks = vec![json!({"i": [], "t": ["ret", "$0"]}); n];
+        for (i, block) in blocks.iter_mut().enumerate().take(n - 1) {
+            block["t"] = json!(["jmp", [i + 1]]);
+        }
+        one_function(json!(blocks))
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(compile_wire_codes(&chain(1000)), none);
+    assert_eq!(compile_wire_codes(&chain(4097)), ["E_MODULE_SIZE"]);
 }
