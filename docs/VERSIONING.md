@@ -1,5 +1,12 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.0.1
+
+- `fold`, `map`, `filter` and `scan` take `Bytes` as well as a list. Their function gets each byte as an integer from 0 to 255.
+- The strict gate proves loops that halve a number or an interval, such as a binary search.
+
+The `.bf` encoding, the language version `2.0.0` and the `NodeId`s of existing programs stay the same. Version 2.0.0 refuses a program that uses either of the two.
+
 ## Version 2.0.0
 
 BAIFAI `2.0.0` is a **breaking major release** (`FORMAT_VERSION = 2`, `IR_VERSION = 2`) replacing V1's nested expression AST and string-named bindings with:
