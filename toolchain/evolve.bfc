@@ -1105,12 +1105,27 @@ fn parse_exact_i64(S)->(+ S I):
         (if (>= p0 n) (err "E_JSON: bare '-'")
           (@parse_exact_i64_loop bs p0 n neg 0)))))
 
+; one byte of a number: 0 at its start, 1 after the minus, 2 after a first zero, 3 in its digits, 4 after the point, 5 in the digits after that,
+; 6 after the e, 7 after the sign that follows, 8 in the digits after that, 9 what is no number
+fn number_step (I I Bytes) -> I =
+  (let ((b (@byte_u $2 $1))
+        (digit (& (>= b 48) (<= b 57)))
+        (e (| (== b 101) (== b 69))))
+    (case $0
+      ((0 1) (if (& (== $0 0) (== b 45)) 1 (if (== b 48) 2 (if digit 3 9))))
+      ((2 3) (if (& digit (== $0 3)) 3 (if (== b 46) 4 (if e 6 9))))
+      ((4 5) (if digit 5 (if (& e (== $0 5)) 6 9)))
+      ((6 7 8) (if digit 8 (if (& (== $0 6) (| (== b 45) (== b 43))) 7 9)))
+      (_ 9)))
+
+fn is_number (Bytes) -> B = (case (fold (range 0 (bytes_len $0)) 0 @number_step $0) ((2 3 5 8) true) (_ false))
+
 fn j_parse_number(Bytes I I [JNode])->(+ S (* I I [JNode])) ? (>= $1 0):
   (let ((sc (@j_scan_num $0 $1 $2 false))
         (end (.0 sc))
         (is_flt (.1 sc))
         (raw (match (bytes_to_str (@bslice_u $0 $1 end)) ((_) "") ((s) s))))
-    (if (== (str_len raw) 0) (err "E_JSON: empty number")
+    (if (! (@is_number (str_to_bytes raw))) (err (str_concat "E_JSON: invalid number " raw))
       (if is_flt
         (let ((fb (@dec_to_f64 raw)?)
               (pushed (@j_push $3 3 fb (@f64_to_json_str fb) (list I) (map_new S I) false)))
@@ -2095,22 +2110,25 @@ fn estimate_probabilities(Bytes I I)->(+ S S):
     (ok (@cat5 "{\"live_download_shares\":" (@encode_f64_map (.0 pr))
                ",\"win_probabilities_vs_champion\":" (@encode_f64_map (.1 pr)) "}")))
 
-; Public Entrypoint: evolve_status(pop_bytes, active_strain_json, session_json) -> (+ S S)
-fn evolve_status(Bytes Bytes Bytes)->(+ S S):
-  (let ((m (@parse_population_raw $0)?)
-        (pr (@estimate_pop_probs m 5000 7))
-        (act_s (if (== (bytes_len $1) 0) "null"
-                 (let ((jp (@json_parse $1)?)) (@json_encode_node (.1 jp) (.0 jp)))))
-        (ses_s (if (== (bytes_len $2) 0) "null"
-                 (let ((jp (@json_parse $2)?)) (@json_encode_node (.1 jp) (.0 jp)))))
-        (pop_s (str_concat
-                 (@cat6 "{\"epoch\":" (i64_to_str (.1 m))
-                        ",\"champion\":" (@j_str_lit (.5 m))
-                        ",\"safety_floor\":" (@f64_to_json_str (.6 m)))
-                 (@cat6 ",\"strain_count\":" (i64_to_str (map_len (.11 m)))
-                        ",\"live_download_shares\":" (@encode_f64_map (.0 pr))
-                        ",\"win_probabilities_vs_champion\":" (str_concat (@encode_f64_map (.1 pr)) "}")))))
-    (ok (@cat6 "{\"active_strain\":" act_s ",\"session_telemetry\":" ses_s ",\"population\":" (str_concat pop_s "}"))))
+; Public entrypoint: the population, the active strain and the session, each as the bytes of its file
+; the population $0 as `evolve status` shows it, `null` when there is none that can be read
+fn population_shown(Bytes)->S:
+  (match (@parse_population_raw $0)
+    ((_) "null")
+    ((m)
+      (let ((pr (@estimate_pop_probs m 5000 7)))
+        (str_concat
+          (@cat6 "{\"epoch\":" (i64_to_str (.1 m))
+                 ",\"champion\":" (@j_str_lit (.5 m))
+                 ",\"safety_floor\":" (@f64_to_json_str (.6 m)))
+          (@cat6 ",\"strain_count\":" (i64_to_str (map_len (.11 m)))
+                 ",\"live_download_shares\":" (@encode_f64_map (.0 pr))
+                 ",\"win_probabilities_vs_champion\":" (str_concat (@encode_f64_map (.1 pr)) "}"))))))
+
+fn json_shown(Bytes)->S:(match (@json_parse $0) ((_) "null") ((jp) (@json_encode_node (.1 jp) (.0 jp))))
+
+fn evolve_status(Bytes Bytes Bytes)->S:
+  (@cat6 "{\"active_strain\":" (@json_shown $1) ",\"session_telemetry\":" (@json_shown $2) ",\"population\":" (str_concat (@population_shown $0) "}"))
 
 ; ============================================================================
 ; 6. Gene Capsules (`compute_gene_identity`, `tax_and_triage` parity, `propose`)

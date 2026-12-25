@@ -1,0 +1,82 @@
+; What a native program needs at run time on Linux, x86-64. All but the system calls is native_rt.bfc, imported at the end: it asks for the calls
+; of macOS, and toolchain/native_x86.bfc turns each of them into a call of lx.svc. This does the same on Linux and answers in the form of macOS:
+; numbers of errors, `stat` and entries of a directory. So both systems give the same messages.
+; raw.svc with number 65536 + n, which has to stand there as a literal, is call n of Linux itself.
+; These functions take and return only numbers, so they never start a collection. Scratch: raw.base + 2640 pipe, 2656 lock, 2696 name of a file.
+
+fn lx.err(I)->I:(case $0 (-11 -35) (-35 -11) (-36 -63) (-37 -77) (-38 -78) (-39 -66) (-40 -62) (-75 -84) (-95 -45) (-110 -60) (-122 -69) (_ $0))
+fn lx.bit(I I I)->I:(if (== (band $0 $1) 0) 0 $2)
+; how to open a file: create, only if new, empty it, append, directory, no link, close for other programs
+fn lx.how(I)->I:
+  (bor (bor (bor (band $0 3) (@lx.bit $0 0x200 0x40)) (bor (@lx.bit $0 0x800 0x80) (@lx.bit $0 0x400 0x200)))
+    (bor (bor (@lx.bit $0 8 0x400) (@lx.bit $0 0x100000 0x10000)) (bor (@lx.bit $0 0x100 0x20000) (@lx.bit $0 0x1000000 0x80000))))
+; memory: no file, address space without a promise of memory; private, shared and fixed have the same numbers
+fn lx.kind(I)->I:(bor (band $0 0x13) (bor (@lx.bit $0 0x1000 0x20) (@lx.bit $0 0x40 0x4000)))
+; $0 the result of `stat` into $1. Device, which file and time are where the runtime does not look or where it does already.
+fn lx.stat(I I)->I:
+  (if (< $0 0) (@lx.err $0)
+    (let ((n (@raw.ld8 (wadd $1 16))) (m (@raw.ld4 (wadd $1 24))) (s (@raw.ld8 (wadd $1 48))) (b (@raw.ld8 (wadd $1 64)))
+          (_a (@raw.st4 (wadd $1 4) (bor (band m 65535) (shl (band n 65535) 16)))) (_b (@raw.st8 (wadd $1 96) s)) (_c (@raw.st8 (wadd $1 104) b))) 0))
+; Entries from $0 to $1: number, place, length u16, kind u8, name, 0. The runtime wants length u16, length of the name u16, kind, name.
+fn lx.ents(I I)->I ~ 0:
+  (if (>= $0 $1) 0
+    (let ((p (wadd $0 19)) (n (@zlen p 0)) (k (@raw.ld1 (wadd $0 18))) (l (band (@raw.ld4 (wadd $0 16)) 65535)) (_a (@lx.right p n)) (_b (@raw.st1 (wadd $0 20) k)) (_c (@raw.st1 (wadd $0 19) (ushr n 8))) (_d (@raw.st1 (wadd $0 18) n)))
+      (@lx.ents (wadd $0 l) $1)))
+; $1 bytes at $0 two places on
+fn lx.right(I I)->I ~ 0:(if (<= $1 0) 0 (let ((q (wadd $0 (wsub $1 1))) (_a (@raw.st1 (wadd q 2) (@raw.ld1 q)))) (@lx.right $0 (wsub $1 1))))
+; the digits of $1 end at $0; where they start
+fn lx.digits(I I)->I ~ 0:(let ((p (wsub $0 1)) (_a (@raw.st1 p (wadd 48 (mod $1 10)))) (r (div $1 10))) (if (== r 0) p (@lx.digits p r)))
+; "/proc/self/fd/" and the number of open file $0, with a zero behind it
+fn lx.name(I)->I:
+  (let ((e (@G 2736)) (_a (@raw.st1 e 0)) (p (wsub (@lx.digits e $0) 14)) (_b (@raw.st8 p 0x65732f636f72702f)) (_c (@raw.st4 (wadd p 8) 0x662f666c)) (_d (@raw.st1 (wadd p 12) 100)) (_e (@raw.st1 (wadd p 13) 47))) p)
+; fcntl of file $0. 8 9: lock a range, waiting or not; 50 its path; 51 85: contents to the drive; 42: room behind the end, as `size` just found it
+fn lx.file(I I I)->I:
+  (case $1
+    ((8 9)
+      (let ((a (@G 2656)) (_a (@raw.st8 a (case (band (@raw.ld4 (wadd $2 20)) 65535) (3 1) (2 2) (_ 0)))) (_b (@raw.st8 (wadd a 8) (@raw.ld8 $2))) (_c (@raw.st8 (wadd a 16) (@raw.ld8 (wadd $2 8)))) (_d (@raw.st8 (wadd a 24) 0)))
+        (@raw.svc 65608 $0 (if (== $1 8) 6 7) a 0 0)))
+    (42 (@raw.svc 65821 $0 1 (@g 2144) (@raw.ld8 (wadd $2 16)) 0))
+    (50 (let ((r (@raw.svc 65625 (@lx.name $0) $2 1023 0 0))) (if (< r 0) r (let ((_z (@raw.st1 (wadd $2 r) 0))) 0))))
+    (51 (@raw.svc 65610 $0 0 0 0 0))
+    (85 (@raw.svc 65611 $0 0 0 0 0))
+    (_ -22))
+fn lx.at(I)->I:(if (== $0 -2) -100 $0)
+fn lx.svc(I I I I I I)->I:
+  (case $0
+    (1 (@raw.svc 65767 $1 0 0 0 0))
+    (2 (let ((p (@raw.svc 65593 0 0 0 0 0)) (_a (@sg 96 (if (== p 0) 1 0)))) (@lx.err p)))
+    (3 (@lx.err (@raw.svc 65536 $1 $2 $3 0 0)))
+    (4 (@lx.err (@raw.svc 65537 $1 $2 $3 0 0)))
+    (5 (@lx.err (@raw.svc 65538 $1 (@lx.how $2) $3 0 0)))
+    (6 (@lx.err (@raw.svc 65539 $1 0 0 0 0)))
+    (7 (@lx.err (@raw.svc 65597 $1 $2 $3 0 0)))
+    (9 (@lx.err (@raw.svc 65622 $1 $2 0 0 0)))
+    (10 (@lx.err (@raw.svc 65623 $1 0 0 0 0)))
+    (20 (@raw.svc 65575 0 0 0 0 0))
+    (37 (@lx.err (@raw.svc 65598 $1 $2 0 0 0)))
+    (42 (let ((r (@raw.svc 65558 (@G 2640) 0 0 0 0))) (if (< r 0) (@lx.err r) (let ((_a (@sg 96 (@raw.ld4 (@G 2644))))) (@raw.ld4 (@G 2640))))))
+    (46 (let ((_a (@raw.st8 (wadd $2 24) 0))) (@lx.err (@raw.svc 65549 $1 $2 $3 8 0))))
+    (59 (@lx.err (@raw.svc 65595 $1 $2 $3 0 0)))
+    (73 (@lx.err (@raw.svc 65547 $1 $2 0 0 0)))
+    (90 (@lx.err (@raw.svc 65569 $1 $2 0 0 0)))
+    (92 (@lx.err (@lx.file $1 $2 $3)))
+    (95 (@lx.err (@raw.svc 65610 $1 0 0 0 0)))
+    (116 (@lx.err (@raw.svc 65632 $1 0 0 0 0)))
+    (128 (@lx.err (@raw.svc 65618 $1 $2 0 0 0)))
+    ; "a/" when a is a file: Linux says that the name is taken, macOS that a is no directory
+    (136 (let ((r (@raw.svc 65619 $1 $2 0 0 0))) (@lx.err (if (== r -17) (if (== (@raw.svc 65557 $1 0 0 0 0) -20) -20 r) r))))
+    (137 (@lx.err (@raw.svc 65620 $1 0 0 0 0)))
+    (153 (@lx.err (@raw.svc 65553 $1 $2 $3 $4 0)))
+    (154 (@lx.err (@raw.svc 65554 $1 $2 $3 $4 0)))
+    (197 (@lx.err (@raw.svc 65545 $1 $2 $3 (@lx.kind $4) $5)))
+    (201 (@lx.err (@raw.svc 65613 $1 $2 0 0 0)))
+    (338 (@lx.stat (@raw.svc 65540 $1 $2 0 0 0) $2))
+    (339 (@lx.stat (@raw.svc 65541 $1 $2 0 0 0) $2))
+    (340 (@lx.stat (@raw.svc 65542 $1 $2 0 0 0) $2))
+    (344 (let ((r (@raw.svc 65753 $1 $2 (wsub $3 8) 0 0)) (_a (if (<= r 0) 0 (@lx.ents $2 (wadd $2 r))))) (@lx.err r)))
+    (488 (@lx.err (@raw.svc 65852 (@lx.at $1) $2 (@lx.at $3) $4 (@lx.bit $5 4 1))))
+    (500 (@lx.err (@raw.svc 65854 $1 $2 0 0 0)))
+    (_ -78))
+
+; An import ends the file (see toolchain/driver.bfc).
+!use "native_rt.bf" *
