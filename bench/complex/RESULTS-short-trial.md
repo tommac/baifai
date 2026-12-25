@@ -1,6 +1,6 @@
 # New programs in the short form: a trial with agents that never saw it
 
-`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s7-I8`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
+`bench/complex/short/trial.py` gives a fresh agent a specification that names no language, a shell and, for the short form, [docs/SHORT.md](../../docs/SHORT.md). It writes the module, checks it and says when it is done. Hidden calls then compare its answers with those that two models agreed on. Everything an agent spends is charged: learning, thinking, failed attempts and repairs. Runs are in `runs/s1` to `runs/s7-I10`; none was removed. Two early runs were stopped by hand and not stored: the compiler was missing from their sandbox.
 
 The three development tasks (`library`, `tiles`, `ledger`) are used to find what the form lacks, so their numbers show progress, not proof. The proof needs the eight tasks held back in `trial.py`.
 
@@ -65,6 +65,10 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 | s7-I7 | | Opus | short | 9 of 9 | 3.1 | 1,660 | 27,530 |
 | s7-I8 | the same guide; calls that show several things at once, and functions without parameters run once | Sonnet | short | 9 of 9 | 2.1 | 1,040 | 24,116 |
 | s7-I8 | | Opus | short | 9 of 9 | 2.1 | 1,185 | 16,620 |
+| s7-I9 | the same guide; one more way to find calls: what a failure says without quoting the call | Sonnet | short | 9 of 9 | 2.0 | 887 | 22,558 |
+| s7-I9 | | Opus | short | 9 of 9 | 2.6 | 1,250 | 20,424 |
+| s7-I10 | the same guide; the search sees what is in a list that should be empty, keeps its richest result, and written patterns are worked out by the compiler | Sonnet | short | 9 of 9 | 2.0 | 954 | 22,672 |
+| s7-I10 | | Opus | short | 9 of 9 | 2.1 | 1,014 | 16,213 |
 
 `python-now` is `python-tip` with the same new sentence. `python-one` is Python with the advice of s6-E2. The F2 row has no Python runs of its own; it is compared with those of s6-E2, because the advice is the same.
 
@@ -80,6 +84,14 @@ Arms: `python` is plain Python. `python-tip` is Python with the same advice that
 
 The sheet for the short form includes the whole guide. So reading breaks even at about nine programs, 7,000 visible tokens of Python; a longer project should be cheaper, which isn't measured yet. The form needs more thinking: 398 tokens against 321 with Opus, 714 against 501 with Sonnet.
 
+## What I9 and I10 showed
+
+- **I10 is the first trial in which both models write less than in Python, on each of the three tasks:** output -12.6% with Opus (95% interval -14.0% to -11.8%) and -7.1% with Sonnet (-13.3% to -2.3%). All 18 runs passed. The cost is -14.8% and -10.9%, and tokens that aren't read from the cache -19.8% and -16.7%, all lower on each task.
+- **It isn't proof yet.** These three tasks were used to improve the form, the Python runs are the six of s6-E2, and I10 is the latest of ten trials. The interval covers the choice of tasks, not that of the trial. The eight tasks held back, with new Python runs, have to confirm it.
+- **Total tokens are still 32% (Opus) and 17% (Sonnet) above Python's.** The guide is read on every turn, mostly from the cache.
+- **Better calls made the difference between I9 and I10; the guide is the same.** I9 gave -13.6% with Sonnet, but +7.6% with Opus, because three of its nine runs took 3 or 4 turns. One saw only ledgers without a level below the first, one only loans that were refused, and one wrote `seen.clear()`, which the form refused. In I10 one run of 18 took a third turn: the agent made its own search faster.
+- **Programs are 8% shorter than in Python with Opus and level with Sonnet** (+1.3%, -2.7% to +4.8%).
+
 ## What I4 to I8 showed
 
 An agent now writes functions only: no types, no tests, no calls. `b` finds the types from the use of values and makes up the calls.
@@ -91,7 +103,7 @@ An agent now writes functions only: no types, no tests, no calls. `b` finds the 
 - **Long runs make the difference, and weak calls make the long runs.** In I7 three of Opus's nine runs took 3, 5 and 8 turns: one agent wanted one rich story in a library, one saw only weak calls of a ledger, and one compared hard boards with a search of its own in Python. In I8 two runs took a third turn, for the same reason: only refused ledgers, and slides that moved nothing.
 - **Any word about testing in the guide makes agents test.** I4 mentioned `show f(1)`, and output rose to +33% and +29%.
 - **The two failures of I5 were the compiler's fault.** A set with an even number of elements behind `in`, as in `side in {"D" "C"}`, was read as a map of keys and values. Both programs pass their hidden calls since the repair. They stay counted as failed.
-- **A search over 181,440 boards takes 1.40 s, in Python 0.20 s.** The guide of the trials said that the form is about as fast as Python. That is false for such searches, so the sentence now says only that the form is compiled.
+- **A search over 181,440 boards takes 1.31 s, the same steps in Python 0.26 s.** The guide of the trials said that the form is about as fast as Python. That is false for such searches, so the sentence now says only that the form is compiled.
 
 ## What I1 to I3 showed
 

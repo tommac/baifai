@@ -123,26 +123,30 @@ fn l_part(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (byte
 fn l_size(I)->I:(if (< $0 128) 1 (if (< $0 224) 2 (if (< $0 240) 3 4)))
 fn l_chars1([S] I Bytes)->[S]:(let ((c (@l_byte $2 $1))) (if (& (>= c 128) (< c 192)) $0 (list_push $0 (@l_part $2 $1 (sadd $1 (@l_size c))))))
 fn l_chars(S)->[S]:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (list_new S) @l_chars1 b))
-fn l_len1(I I Bytes)->I:(let ((c (@l_byte $2 $1))) (if (& (>= c 128) (< c 192)) $0 (sadd $0 1)))
-fn l_len(S)->I:(fold (range 0 (str_len $0)) 0 @l_len1 (str_to_bytes $0))
+; a call in the last place is a jump, and allocates nothing, where a fold over a range makes the range first: bytes, place, characters so far, bytes left
+fn l_len1(Bytes I I I)->I ~ $3:(if (<= $3 0) $2 (let ((c (@l_byte $0 $1))) (@l_len1 $0 (sadd $1 1) (if (& (>= c 128) (< c 192)) $2 (sadd $2 1)) (- $3 1))))
+fn l_len(S)->I:(let ((b (str_to_bytes $0))) (@l_len1 b 0 0 (bytes_len b)))
+; are the bytes from $1 on, $2 of them, all ASCII?
+fn l_ascii(Bytes I I)->B ~ $2:(if (<= $2 0) true (if (>= (@l_byte $0 $1) 128) false (@l_ascii $0 (sadd $1 1) (- $2 1))))
+; the place of $1 in $0 from byte $4 on, or -1: its first byte, its length, bytes left
+fn l_seek(Bytes Bytes I I I I)->I ~ $5:
+  (if (<= $5 0) -1 (if (if (== (@l_byte $0 $4) $2) (if (== $3 1) true (== (bytes_slice $0 $4 (sadd $4 $3)) (some (+ () Bytes) $1))) false) $4 (@l_seek $0 $1 $2 $3 (sadd $4 1) (- $5 1))))
+fn l_next(Bytes Bytes I)->I:(@l_seek $0 $1 (@l_byte $1 0) (bytes_len $1) $2 (ssub (bytes_len $0) $2))
 ; one character; most texts are ASCII, where its place is the byte's place
 fn l_char(S I I)->(+ S S):
-  (let ((n (str_len $0)) (i (@l_place $1 n)))
-    (if (== (@l_len $0) n) (if (& (>= i 0) (< i n)) (ok (@l_part (str_to_bytes $0) i (sadd i 1))) (err (@l_on $2 (str_concat "no place " (i64_to_str $1))))) (@l_at (@l_chars $0) $1 $2)))
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)) (i (@l_place $1 n)))
+    (if (@l_ascii b 0 (if (& (>= $1 0) (< $1 n)) (sadd $1 1) n)) (if (& (>= i 0) (< i n)) (ok (@l_part b i (sadd i 1))) (err (@l_on $2 (str_concat "no place " (i64_to_str $1))))) (@l_at (@l_chars $0) $1 $2)))
 fn l_join1((* S B) S S)->(* S B):(tup (if (.1 $0) (str_concat (.0 $0) (str_concat $2 $1)) $1) true)
 fn l_join([S] S)->S:(.0 (fold $0 (tup "" false) @l_join1 $1))
 fn l_text1([S] I)->[S]:(list_push $0 (i64_to_str $1))
 fn l_join_i([I] S)->S:(@l_join (fold $0 (list_new S) @l_text1) $1)
 fn l_cut_s(S I I)->S:(let ((n (str_len $0))) (if (== (@l_len $0) n) (@l_part (str_to_bytes $0) (@l_limit $1 n) (@l_limit $2 n)) (@l_join (@l_cut (@l_chars $0) $1 $2) "")))
 fn l_set_s(S I S I)->(+ S S):(match (@l_put (@l_chars $0) $1 $2 $3) ((e) (err e)) ((v) (ok (@l_join v ""))))
-; state: parts so far, start of the current part, first place where a separator may start again
-fn l_split1((* [S] I I) I Bytes Bytes I)->(* [S] I I):
-  (let ((e (sadd $1 (bytes_len $3))))
-    (if (if (& (== (@l_byte $2 $1) $4) (>= $1 (.2 $0))) (== (bytes_slice $2 $1 e) (some (+ () Bytes) $3)) false) (tup (list_push (.0 $0) (@l_part $2 (.1 $0) $1)) e e) $0))
-fn l_split(S S)->[S]:
-  (if (== $1 "") (@l_chars $0)
-    (let ((b (str_to_bytes $0)) (r (fold (range 0 (bytes_len b)) (tup (list_new S) 0 0) @l_split1 b (str_to_bytes $1) (@l_byte (str_to_bytes $1) 0)))) (list_push (.0 r) (@l_part b (.1 r) (bytes_len b)))))
-fn l_find(S S)->I:(if (== $1 "") 0 (let ((p (@l_split $0 $1))) (if (< (list_len p) 2) -1 (@l_len (get_or p 0 "")))))
+; parts so far, bytes, separator, start of the current part, parts that may still come
+fn l_split1([S] Bytes Bytes I I)->[S] ~ $4:
+  (if (<= $4 0) $0 (let ((i (@l_next $1 $2 $3))) (if (< i 0) (list_push $0 (@l_part $1 $3 (bytes_len $1))) (@l_split1 (list_push $0 (@l_part $1 $3 i)) $1 $2 (sadd i (bytes_len $2)) (- $4 1)))))
+fn l_split(S S)->[S]:(if (== $1 "") (@l_chars $0) (let ((b (str_to_bytes $0))) (@l_split1 (list_new S) b (str_to_bytes $1) 0 (sadd (bytes_len b) 1))))
+fn l_find(S S)->I:(if (== $1 "") 0 (let ((b (str_to_bytes $0)) (i (@l_next b (str_to_bytes $1) 0))) (if (<= i 0) i (@l_len1 b 0 0 i))))
 fn l_quote(S)->S:(@l_sh3 "\"" (@l_replace (@l_replace (@l_replace $0 "\\" "\\\\") "\"" "\\\"") "\n" "\\n") "\"")
 fn l_sh3(S S S)->S:(str_concat (str_concat $0 $1) $2)
 fn l_sh_i(I)->S:(i64_to_str $0)
@@ -159,7 +163,10 @@ fn l_report([S] I)->(* I S):
     (tup (if (> bad 0) 1 0) (str_concat (@l_join (if (> $1 0) (list_push t n) t) "\n") "\n")))
 fn l_report1([S] S)->[S]:(if (== $1 "") $0 (list_push $0 $1))
 fn l_report2(I S)->I:(if (@l_starts $1 "line ") (sadd $0 1) $0)
-fn l_replace(S S S)->S:(if (== $1 "") $0 (@l_join (@l_split $0 $1) $2))
+; text so far, bytes, what goes, what comes, start of the current part, its next place or -1, parts that may still come
+fn l_replace1(S Bytes Bytes S I I I)->S ~ $6:
+  (if (<= $6 0) $0 (if (< $5 0) (str_concat $0 (@l_part $1 $4 (bytes_len $1))) (let ((e (sadd $5 (bytes_len $2)))) (@l_replace1 (str_concat (str_concat $0 (@l_part $1 $4 $5)) $3) $1 $2 $3 e (@l_next $1 $2 e) (- $6 1)))))
+fn l_replace(S S S)->S:(if (== $1 "") $0 (let ((b (str_to_bytes $0)) (a (str_to_bytes $1)) (i (@l_next b a 0))) (if (< i 0) $0 (@l_replace1 "" b a $2 0 i (sadd (bytes_len b) 2)))))
 fn l_starts(S S)->B:(== (bytes_slice (str_to_bytes $0) 0 (str_len $1)) (some (+ () Bytes) (str_to_bytes $1)))
 fn l_ends(S S)->B:(== (bytes_slice (str_to_bytes $0) (ssub (str_len $0) (str_len $1)) (str_len $0)) (some (+ () Bytes) (str_to_bytes $1)))
 fn l_blank(I)->B:(| (== $0 32) (& (>= $0 9) (<= $0 13)))
@@ -344,13 +351,14 @@ fn l_xgroups1([S] I [I] Bytes [I])->[S]:(list_push $0 (@l_xpart $3 $4 (@l_xg $2 
 fn l_xgroups([I] Bytes [I])->[S]:(fold (range 0 (sdiv_or (list_len $0) 2 0)) (list_new S) @l_xgroups1 $0 $1 $2)
 fn l_xgroups2([[S]] [I] Bytes [I])->[[S]]:(list_push $0 (@l_xgroups $1 $2 $3))
 fn l_xspans([(* I I I [I])] I [I])->[[I]]:(@l_xall $0 $1 $2 0 -1 (list_new [I]) (@l_xu (@l_xm (clamp (list_len $2) 0 1000000000) 2) 3))
+; The pattern comes as its steps: the compiler works them out for a pattern that is written in the program, l_x for any other.
 ; re.match, re.fullmatch and re.search (mode 0, 1, 2): the texts of the whole match and its groups; a group that took no part is ""
-fn l_re_one(S S I I)->(+ S (+ () [S])):
-  (let ((x (@l_x $0 $3)?) (b (str_to_bytes $1)) (t (@l_xcodes b)) (m (@l_xfind (.0 x) (.1 x) (.0 t) 0 $2 -1))) (ok (if (== (list_len m) 0) (none (+ () [S])) (some (+ () [S]) (@l_xgroups m b (.1 t))))))
-fn l_re_all(S S I)->(+ S [[S]]):
-  (let ((x (@l_x $0 $2)?) (b (str_to_bytes $1)) (t (@l_xcodes b))) (ok (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new [S]) @l_xgroups2 b (.1 t))))
+fn l_re_one((* [(* I I I [I])] I) S I)->(+ () [S]):
+  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b)) (m (@l_xfind (.0 x) (.1 x) (.0 t) 0 $2 -1))) (if (== (list_len m) 0) (none (+ () [S])) (some (+ () [S]) (@l_xgroups m b (.1 t)))))
+fn l_re_all((* [(* I I I [I])] I) S)->[[S]]:
+  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new [S]) @l_xgroups2 b (.1 t)))
 fn l_xpick([S] [S] I)->[S]:(list_push $0 (@l_xg $1 $2 ""))
-fn l_re_pick(S S I I)->(+ S [S]):(let ((x (@l_re_all $0 $1 $3)?)) (ok (fold x (list_new S) @l_xpick $2)))
+fn l_re_pick((* [(* I I I [I])] I) S I)->[S]:(fold (@l_re_all $0 $1) (list_new S) @l_xpick $2)
 ; what re.sub puts in: \1 or \g<1> stands for a group
 fn l_xfill1((* S I) I Bytes [S])->(* S I):
   (if (< $1 (.1 $0)) $0
@@ -362,13 +370,13 @@ fn l_xfill1((* S I) I Bytes [S])->(* S I):
 fn l_xfill(S [S])->S:(let ((b (str_to_bytes $0))) (.0 (fold (range 0 (bytes_len b)) (tup "" 0) @l_xfill1 b $1)))
 fn l_xsub1((* S I) [I] S Bytes [I])->(* S I):
   (tup (str_concat (str_concat (.0 $0) (@l_xpart $3 $4 (.1 $0) (@l_xg $1 0 0))) (@l_xfill $2 (@l_xgroups $1 $3 $4))) (@l_xg $1 1 0))
-fn l_re_sub(S S S I)->(+ S S):
-  (let ((x (@l_x $0 $3)?) (b (str_to_bytes $2)) (t (@l_xcodes b)) (r (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (tup "" 0) @l_xsub1 $1 b (.1 t)))) (ok (str_concat (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t))))))
+fn l_re_sub((* [(* I I I [I])] I) S S)->S:
+  (let ((x $0) (b (str_to_bytes $2)) (t (@l_xcodes b)) (r (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (tup "" 0) @l_xsub1 $1 b (.1 t)))) (str_concat (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t)))))
 fn l_xsplit2([S] I [S])->[S]:(list_push $0 (@l_xg $2 (@l_xu $1 1) ""))
 fn l_xsplit1((* [S] I) [I] Bytes [I])->(* [S] I):
   (let ((g (@l_xgroups $1 $2 $3))) (tup (fold (range 0 (@l_xd (list_len g) 1)) (list_push (.0 $0) (@l_xpart $2 $3 (.1 $0) (@l_xg $1 0 0))) @l_xsplit2 g) (@l_xg $1 1 0)))
-fn l_re_split(S S I)->(+ S [S]):
-  (let ((x (@l_x $0 $2)?) (b (str_to_bytes $1)) (t (@l_xcodes b)) (r (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (tup (list_new S) 0) @l_xsplit1 b (.1 t)))) (ok (list_push (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t))))))
+fn l_re_split((* [(* I I I [I])] I) S)->[S]:
+  (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b)) (r (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (tup (list_new S) 0) @l_xsplit1 b (.1 t)))) (list_push (.0 r) (@l_xpart b (.1 t) (.1 r) (list_len (.0 t)))))
 ; ---- more functions with Python's names and meanings ----
 fn l_strip1((* I I) I [S] S)->(* I I):(if (>= (@l_find $3 (get_or $2 $1 "")) 0) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))
 ; without the characters of $1: 1 at the left, 2 at the right, 3 at both ends
@@ -453,9 +461,11 @@ fn l_vbeside([S] S I)->S:
   (let ((ps (.0 (fold $0 (tup (list_new I) 0) @l_vplaces1 $1))) (d (band (@l_vh $2 6) 3))) (if (== (list_len ps) 0) (@l_vword $0 $2) (@l_xg $0 (sadd (@l_xg ps (@l_vix (@l_vh $2 7) (list_len ps)) 0) (if (== d 0) 1 (if (== d 1) -1 (if (== d 2) 2 -2)))) $1)))
 ; puts $1 into $0 at a place, instead of $3 letters
 fn l_vinto(S S I I)->S:(let ((i (@l_vix (@l_vh $2 4) (@l_xu (@l_len $0) 1)))) (@l_sh3 (@l_cut_s $0 0 i) $1 (@l_from $0 (@l_xu i $3))))
+; the word $1 put into $0, or behind it with a letter if it is a sign such as : or -, which mostly stands between parts
+fn l_vjoin(S S S I)->S:(if (& (< (str_len $1) 3) (! (@l_vletters (@l_byte (str_to_bytes $1) 0)))) (str_concat $0 (str_concat $1 $2)) (@l_vinto $0 $1 $3 0))
 fn l_vs(S S I [S] I)->S:
   (let ((h (@l_vh $2 2)) (c (band $2 15))) (if (== $4 1) (@l_vcutout $0 h)
-    (if (< c 3) $1 (if (< c 6) (@l_vword $3 $2) (if (< c 9) (@l_vbeside $3 $0 h) (if (< c 10) (@l_vedit $0 h) (if (< c 14) (@l_vinto $0 (@l_vletter $3 h) h (if (< c 12) 0 1)) (@l_vinto $0 (if (== c 14) (@l_vword $3 h) $1) h 0))))))))
+    (if (< c 3) $1 (if (< c 6) (@l_vword $3 $2) (if (< c 9) (@l_vbeside $3 $0 h) (if (< c 10) (@l_vedit $0 h) (if (< c 14) (@l_vinto $0 (@l_vletter $3 h) h (if (< c 12) 0 1)) (if (== c 14) (@l_vjoin $0 (@l_vword $3 h) (@l_vletter $3 h) h) (@l_vinto $0 $1 h 0)))))))))
 ; new values from a seed, words and numbers; and the words and numbers that a call has
 fn l_vg_i(I [S] [I])->I:(let ((h (@l_vh $0 1))) (if (== (band $0 3) 0) (@l_vix h 10) (@l_xg $2 (@l_vix h (list_len $2)) 0)))
 fn l_vg_s(I [S] [I])->S:(@l_vword $1 $0)
@@ -480,7 +490,12 @@ fn l_vsoft(S)->[S]:(let ((b (str_to_bytes $0))) (@l_words (fold (range 0 (bytes_
 ; the sign of a number: itself if the program has it, else its size
 fn l_vsize(S {S U})->S:(if (@l_in_map $1 $0) $0 (if (@l_starts $0 "-") "-1" (case (str_len $0) (1 "#") (2 "##") (3 "###") (_ "####"))))
 fn l_vsign([S] S {S U} {S U})->[S]:
-  (if (@l_in_map $3 $1) $0 (if (@l_digits (@l_unprefix $1 "-")) (list_push $0 (@l_vsize $1 $2)) (let ((w (@l_vnodigit $1))) (if (< (str_len w) 2) $0 (list_push $0 w)))))
+  (if (@l_in_map $3 $1) $0 (if (@l_digits (@l_unprefix $1 "-")) (list_push $0 (@l_vsize $1 $2)) (let ((w (@l_vnodigit $1))) (if (< (str_len w) (@l_min2 (str_len $1) 2)) $0 (list_push $0 w)))))
+; the shape of a text, such as 0#/00 or a:a0: one that the result has and the call hasn't, as a whole, says something, even if it only arranges parts of the call
+fn l_vletters(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)))
+fn l_vshape1(S I Bytes)->S:(let ((c (@l_byte $2 $1))) (if (@l_digit c) (str_concat $0 "0") (if (@l_vletters c) (if (@l_vletters (@l_byte $2 (@l_xd $1 1))) (if (== $1 0) "~a" $0) (str_concat $0 "a")) (str_concat $0 (@l_part $2 $1 (@l_xu $1 1))))))
+fn l_vshape(S)->S:(let ((b (str_to_bytes $0))) (fold (range 0 (@l_min2 (bytes_len b) 40)) "~" @l_vshape1 b))
+fn l_vmoved([S] I [S] S)->[S]:(let ((t (@l_xg $2 $1 ""))) (if (| (== (band $1 1) 0) (>= (@l_find $3 (@l_sh3 "\"" t "\"")) 0)) $0 (list_push $0 (@l_vshape t))))
 fn l_vnodigit1(S I Bytes)->S:(if (@l_digit (@l_byte $2 $1)) $0 (str_concat $0 (@l_part $2 $1 (@l_xu $1 1))))
 fn l_vnodigit(S)->S:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) "" @l_vnodigit1 b))
 fn l_vmark([S] S S)->[S]:(if (< (@l_find $2 $1) 0) $0 (list_push $0 $1))
@@ -511,8 +526,8 @@ fn l_vcloser({S I} S S)->I:(match (map_get $0 $2) ((_) (if (< (map_len $0) 50) 2
 fn l_vclose({S I} S S)->{S I}:(let ((n (@l_vsized $1))) (match (map_get $0 $2) ((_) (if (< (map_len $0) 50) (map_put $0 $2 n) $0)) ((v) (if (< n v) (map_put $0 $2 n) $0))))
 ; what tells the result $0 of the call $1 from others: words and numbers that the call doesn't have, numbers by size, empty values, and where it fails
 fn l_vsigns(S S {S U})->[S]:
-  (if (@l_starts $0 "fails: ") (list S (@l_cut_s $0 0 20))
-    (let ((ws (@l_vsoft $0)) (n (list_len ws))) (fold ws (fold (list S "[]" "{}" "\"\"") (list S (if (< n 2) "=1" (if (< n 4) "=2" (if (< n 7) "=4" (if (< n 14) "=7" (if (< n 25) "=14" "=25")))))) @l_vmark $0) @l_vsign $2 (@l_set (@l_vsoft $1)))))
+  (if (@l_starts $0 "fails: ") (list S (@l_vkey $0 $1))
+    (let ((ws (@l_vsoft $0)) (n (list_len ws))) (@l_cat (fold (if (> n 2) (list S " true" " false") (list_new S)) (fold ws (fold (list S "[]" "{}" "\"\"") (list S (if (< n 2) "=1" (if (< n 4) "=2" (if (< n 7) "=4" (if (< n 14) "=7" (if (< n 25) "=14" "=25")))))) @l_vmark $0) @l_vsign $2 (@l_set (@l_vsoft $1))) @l_vmark $1) (let ((ts (@l_split $0 "\""))) (fold (range 0 (list_len ts)) (list_new S) @l_vmoved ts $1)))))
 ; the signs of what a failure shows, apart from those of results
 fn l_vhsign([S] S)->[S]:(list_push $0 (str_concat "?" $1))
 fn l_vhsigns(S S {S U})->[S]:(fold (@l_vsigns $0 $1 $2) (list_new S) @l_vhsign)
@@ -589,10 +604,12 @@ test texts:(do
   (assert (== (@l_int "" 7) (err (+ S I) "line 7: not a number: ''"))) (assert (@l_starts "abc" "ab")) (assert (@l_ends "abc" "bc")) (assert (! (@l_ends "c" "bc"))) (assert (@l_alpha "aZ")) (assert (== (@l_count_s "abab" "ab") 2)) (assert (== (@l_count_v (list I 1 2 1) 1) 2)) (assert (== (@l_sure 2 7) (ok (+ S I) 2))) (assert (== (@l_drop (list I 1 2 3) 1) (list I 1 3))) (assert (== (@l_drop (list I 1 2 3) -1) (list I 1 2))) (assert (== (@l_drop (list I 1) 4) (list I 1))) (assert (== (@l_char "abc" -1 7) (ok (+ S S) "c"))) (assert (== (@l_char "aéb" 1 7) (ok (+ S S) "é"))) (assert (== (@l_char "ab" 2 7) (err (+ S S) "line 7: no place 2"))) (assert (== (@l_len "aéb") 3)) (assert (== (@l_cut_s "abc" -2 9) "bc")) (assert (== (@l_cut_s "abc" 2 1) "")) (assert (@l_alnum "a0Z")) (assert (! (@l_alnum "a_"))) (assert (! (@l_digits "")))
   (assert (== (@l_ord "€" 7) (ok (+ S I) 8364))) (assert (== (@l_ord "😀" 7) (ok (+ S I) 128512))) (assert (== (@l_chr 128512 7) (ok (+ S S) "😀"))) (assert (== (@l_chr 55296 7) (err (+ S S) "line 7: no such character"))) (assert (== (@l_cut_s "aéb" 1 9) "éb"))
   (assert (== (@l_join (list S "" "a" "") ",") ",a,")) (assert (== (@l_set_s "abc" 1 "é" 7) (ok (+ S S) "aéc"))) (assert (== (@l_len "é😀") 2)))
+; the steps of a pattern that is right
+fn steps(S)->(* [(* I I I [I])] I):(match (@l_x $0 0) ((_) (tup (list_new (* I I I [I])) 0)) ((x) x))
 test patterns:(do
-  (assert (== (@l_re_one "([a-z]+)-(\\d{2,3})?" "ab-12" 1 1) (ok (+ S (+ () [S])) (some (+ () [S]) (list S "ab-12" "ab" "12"))))) (assert (== (@l_re_one "a|b" "xb" 0 1) (ok (+ S (+ () [S])) (none (+ () [S])))))
-  (assert (== (@l_re_pick "[0-9]+" "a12b3" 0 1) (ok (+ S [S]) (list S "12" "3")))) (assert (== (@l_re_sub "(a)(b)" "\\2\\1" "xabab" 1) (ok (+ S S) "xbaba"))) (assert (== (@l_re_split "([*/])" "a*b/c" 1) (ok (+ S [S]) (list S "a" "*" "b" "/" "c"))))
-  (assert (== (@l_re_all "(" "" 7) (err (+ S [[S]]) "line 7: pattern: a bracket is open at the end"))))
+  (assert (== (@l_re_one (@steps "([a-z]+)-(\\d{2,3})?") "ab-12" 1) (some (+ () [S]) (list S "ab-12" "ab" "12")))) (assert (== (@l_re_one (@steps "a|b") "xb" 0) (none (+ () [S]))))
+  (assert (== (@l_re_pick (@steps "[0-9]+") "a12b3" 0) (list S "12" "3"))) (assert (== (@l_re_sub (@steps "(a)(b)") "\\2\\1" "xabab") "xbaba")) (assert (== (@l_re_split (@steps "([*/])") "a*b/c") (list S "a" "*" "b" "/" "c")))
+  (assert (== (@l_x "(" 7) (err (+ S (* [(* I I I [I])] I)) "line 7: pattern: a bracket is open at the end"))))
 test names_of_python:(do
   (assert (== (@l_fmt_i -1234567 10 "" "," "" false " " ">" 12) "  -1,234,567")) (assert (== (@l_fmt_i 255 16 "0x" "" "+" true "0" "=" 8) "+0X000FF")) (assert (== (@l_fmt_s "abc" "*" "^" 6 2) "**ab**"))
   (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (ok (+ S I) (<< 1 63)))) (assert (== (@l_shl 1 63 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))

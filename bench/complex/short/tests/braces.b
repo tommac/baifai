@@ -26,3 +26,8 @@ two(a) = {"a" 1 "b" 2}[a]
 ? g() == ["a1" "b2"]
 ? h() == ["a1" "b2"]
 ? two("b") == 2
+emptied(xs)
+  m = {"a" 1}; m.clear(); s = {""}; s.clear(); r = [[1] [2]]; r[0].clear()
+  for xs: m[it] += 1; s.add(it)
+  (m s r)
+? emptied(["x" "y" "x"]) == ({"x" 2 "y" 1} set(["x" "y"]) [[] [2]])
