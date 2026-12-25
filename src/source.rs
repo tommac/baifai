@@ -2,10 +2,10 @@
 //! declaration does not require regenerating the hashes in all of its callers.
 use crate::binary::MAX_MODULE_BYTES;
 use crate::diagnostic::Diagnostic;
-use crate::ir::{Module, Node, NodeId, Type};
-use crate::wire::node_to_json;
+use crate::ir::{Module, Node, NodeId, Type, TypeBudget, MAX_TYPE_PARTS};
+use crate::wire::{node_to_json_with, TypeWriter};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Visit only type positions. An integer anywhere else (including an instruction's
 // destination, immediate, tag or hole ID) must never turn into a type.
@@ -62,6 +62,99 @@ fn visit_types(
         }
     }
     Ok(())
+}
+
+/// The types a JSON module can name: by a number in its `type_pool`, by `&name` in its `types`.
+/// Every use copies the type, so it is charged first.
+#[derive(Default)]
+pub struct TypePool {
+    numbered: Vec<(Type, usize)>,
+    named: BTreeMap<String, (Type, usize)>,
+    pub(crate) budget: TypeBudget,
+}
+
+impl TypePool {
+    /// Adds the closed types of `type_pool`. Named types can't use them, so they come first.
+    pub(crate) fn number(&mut self, root: &Value) -> Result<(), Diagnostic> {
+        if let Some(entries) = root.get("type_pool") {
+            let entries = entries
+                .as_array()
+                .ok_or_else(|| Diagnostic::error("E_WIRE", "type_pool must be an array"))?;
+            for (i, entry) in entries.iter().enumerate() {
+                let ty = Type::from_json(entry)
+                    .map_err(|e| Diagnostic::error("E_WIRE", format!("type_pool[{i}]: {e}")))?;
+                let parts = ty.parts();
+                self.numbered.push((ty, parts));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds types that can use each other's names.
+    pub(crate) fn name(&mut self, raw: &Map<String, Value>) -> Result<(), Diagnostic> {
+        let error = |message| Err(Diagnostic::error("E_WIRE", message));
+        let mut open = BTreeSet::new();
+        let mut stack: Vec<&str> = raw.keys().rev().map(String::as_str).collect();
+        while let Some(&name) = stack.last() {
+            let Some(value) = raw.get(name) else {
+                return error(format!("unknown wire type alias '&{name}'"));
+            };
+            if self.named.contains_key(name) {
+                stack.pop();
+            } else if open.insert(name) {
+                // The names it uses come first. One that is still open leads back to itself.
+                let mut used = Vec::new();
+                names_in(value, &mut used);
+                let unfinished = |n: &&&str| open.contains(**n) && !self.named.contains_key(**n);
+                if let Some(back) = used.iter().find(unfinished) {
+                    return error(format!("cyclic wire type alias '&{back}'"));
+                }
+                stack.extend(used);
+            } else {
+                stack.pop();
+                let ty = self.read(value);
+                self.budget.check()?;
+                match ty {
+                    Ok(ty) => {
+                        let parts = ty.parts();
+                        self.named.insert(name.to_owned(), (ty, parts));
+                    }
+                    Err(e) => return error(format!("invalid wire type alias '{name}': {e}")),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(&self, value: &Value) -> Result<Type, String> {
+        let mut parts = 0;
+        Type::from_json_with(value, &mut |value| {
+            let known = match value {
+                Value::Number(n) if !self.numbered.is_empty() => {
+                    let index = n.as_u64().and_then(|n| usize::try_from(n).ok());
+                    let entry = index.and_then(|i| self.numbered.get(i));
+                    Some(entry.ok_or_else(|| format!("unknown type_pool index {n}"))?)
+                }
+                Value::String(s) => s.strip_prefix('&').and_then(|name| self.named.get(name)),
+                _ => None,
+            };
+            let more = known.map_or(1, |(_, parts)| *parts);
+            parts += more;
+            // A type that got too large is charged as a whole, which fails.
+            let charge = if parts > MAX_TYPE_PARTS { parts } else { more };
+            self.budget.charge(charge).map_err(|e| e.message.clone())?;
+            Ok(known.map(|(ty, _)| ty.clone()))
+        })
+    }
+}
+
+fn names_in<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
+    match value {
+        Value::String(s) => out.extend(s.strip_prefix('&')),
+        Value::Array(items) => items.iter().for_each(|item| names_in(item, out)),
+        Value::Object(map) => map.values().for_each(|item| names_in(item, out)),
+        _ => {}
+    }
 }
 
 /// Expand one level only. Pool entries are ordinary closed types, so neither
@@ -126,7 +219,11 @@ fn expand_type(
 
 /// A symbolic declaration is stable across ordinary edits to its named callees.
 pub(crate) fn symbolic_declaration(module: &Module, node: &Node) -> Value {
-    let mut d = node_to_json(node, module);
+    symbolic_declaration_with(module, node, &mut Type::to_json)
+}
+
+fn symbolic_declaration_with(module: &Module, node: &Node, types: TypeWriter) -> Value {
+    let mut d = node_to_json_with(node, module, types);
     let obj = d.as_object_mut().expect("node");
     obj.remove("node_id");
     obj.remove("cert");
@@ -206,10 +303,6 @@ pub fn module_to_source(module: &Module) -> Result<Value, Vec<Diagnostic>> {
 /// deliberately excluded so editing cannot carry old evidence forward.
 fn emit_source(module: &Module, bindings: &Module) -> Value {
     let mut aliases = Map::new();
-    let mut decls = Vec::new();
-    for node in module.nodes.values() {
-        decls.push(symbolic_declaration(bindings, node));
-    }
     for (name, id) in &module.aliases {
         if let Some(primary) = bindings.primary_alias(id).filter(|&p| p != name) {
             let target = match primary {
@@ -219,31 +312,29 @@ fn emit_source(module: &Module, bindings: &Module) -> Value {
             aliases.insert(name.clone(), json!(target));
         }
     }
-    decls.sort_by(|a, b| a["bind"].as_str().cmp(&b["bind"].as_str()));
-    let mut counts = BTreeMap::new();
-    for d in &mut decls {
-        visit_types(d, |ty| {
-            if ty.is_object() {
-                *counts.entry(ty.to_string()).or_insert(0usize) += 1;
-            }
-            Ok(())
-        })
-        .expect("count types");
+    let mut nodes: Vec<&Node> = module.nodes.values().collect();
+    nodes.sort_by_key(|node| bindings.primary_alias(&node.id));
+    // How often each compound type is used, and its place in the pool.
+    let mut uses: BTreeMap<&Type, (usize, Option<usize>)> = BTreeMap::new();
+    for ty in nodes.iter().flat_map(|node| node.types()) {
+        if ty.parts() > 1 {
+            uses.entry(ty).or_default().0 += 1;
+        }
     }
-    let mut slots = BTreeMap::new();
     let mut pool = Vec::new();
-    for d in &mut decls {
-        visit_types(d, |ty| {
-            if ty.is_object() && counts[&ty.to_string()] > 1 {
-                let index = slots.entry(ty.to_string()).or_insert_with(|| {
-                    pool.push(ty.take());
+    let mut decls = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        decls.push(symbolic_declaration_with(
+            bindings,
+            node,
+            &mut |ty| match uses.get_mut(ty) {
+                Some((2.., slot)) => json!(*slot.get_or_insert_with(|| {
+                    pool.push(ty.to_json());
                     pool.len() - 1
-                });
-                *ty = json!(*index);
-            }
-            Ok(())
-        })
-        .expect("intern types");
+                })),
+                _ => ty.to_json(),
+            },
+        ));
     }
     let mut result = json!({"ir_version": crate::binary::IR_VERSION, "name": module.name, "declarations": decls});
     if !aliases.is_empty() {
