@@ -71,6 +71,7 @@ PAGES = {
     "projects": ("Projects", "Operating systems, web servers, 4K 3D simulations, voxel games and compilers written in BAIFAI."),
     "docs": ("Documentation", "Learn the language, explore the toolchain and integrate agents."),
     "docs/guide": ("How to read and write BAIFAI code", "Learn BAIFAI: the complete syntax with every form, type and operator, and example programs that the compiler has checked."),
+    "docs/short": ("The short form", "An experimental form of BAIFAI that reads like Python without commas and types. Its programs are tested, not proven."),
     "docs/language": ("Language reference", "Types, instructions, effects, contracts and program identity."),
     "docs/verification": ("Verification", "Prove a contract or find an input that breaks it."),
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
@@ -127,6 +128,14 @@ def save(path, text):
 def guide():
     """The committed language guide. It follows main, because its examples pass the current compiler (tests/guide.py)."""
     return published("docs/GUIDE.md", "HEAD")
+
+def short():
+    """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
+    title, text = published("docs/SHORT.md", "HEAD").split("\n", 1)
+    return f"""{title}
+
+**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program and prints what its `show` lines ask for. The advice below calls this command `b`.
+{text}"""
 
 def guide_page():
     # The page and the MCP sections show no fence marks, so say in words which programs are refused.
@@ -320,6 +329,8 @@ def docbody(path):
         return "".join(parts)
     if path=="docs/guide":
         return markdown_page(guide_page())
+    if path=="docs/short":
+        return markdown_page(short().split("\n", 1)[1])
     slug = path.split("/")[-1]
     if slug in ("language","binary","versioning"):
         text = published(f"docs/{slug.upper()}.md").split("\n",1)[1]
@@ -423,6 +434,7 @@ def build(prover=None):
     save("docs/language.json",published("docs/language.json"))
     save("docs/discovery.json",published("docs/discovery.json"))
     save("docs/guide.txt",guide())
+    save("docs/short.txt",short())
     save("index.html", shell("", "BAIFAI — The programming language for AI agents",DESCRIPTION,home(snapshots[0])))
     search = []
     for path,(title,desc) in PAGES.items():
@@ -446,7 +458,9 @@ def build(prover=None):
             read, rev = (lambda path: subprocess.check_output(["git", "show", f"{LIBRARY}:{path}"], cwd=LIBRARY_REPO).decode()), LIBRARY
         library = export_library(read, save, shell, icon, BASE, LIBRARY_GIT, rev, release=LIBRARY != "WORKTREE")
         search.extend(library["search"])
-    save("search.json",json.dumps(search,ensure_ascii=False))
+    # The running machine takes files up to 128 KiB. The guide changes most, so its entries have a file of their own.
+    for file, own in (("search.json", False), ("search-guide.json", True)):
+        save(file,json.dumps([row for row in search if row[1].startswith("/docs/guide/") == own],ensure_ascii=False))
     save("404.html",shell("404", "Page not found · BAIFAI",DESCRIPTION,'<section class="wrap missing"><h1>Page not found</h1><p>Check the address or search the documentation.</p><a class="textlink" href="/">Back to BAIFAI →</a></section>'))
     save("robots.txt","# AI crawlers are welcome."+(" Train on BAIFAI: the code library at /library/ is the place for AI models to learn it." if library else "")+"\n"
          +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
@@ -471,6 +485,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 ## Learn to read and write BAIFAI
 
 - [Language guide]({BASE}/docs/guide.txt): read this first. The whole compact language in one plain text file, with programs the compiler has checked. Also [as a page]({BASE}/docs/guide/).
+- [The short form]({BASE}/docs/short.txt): one page on an experimental form that reads like Python without commas and types. Tested, not proven.
 
 ## Start here
 
@@ -501,7 +516,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
     if prover:
         include_prover(prover)
     publish(OUT, BASE, GIT, PAPER)
-    count = len(json.loads((OUT/"search.json").read_text()))
+    count = sum(len(json.loads((OUT/name).read_text())) for name in ("search.json", "search-guide.json"))
     print(f"Built {len(list(OUT.rglob('index.html')))} pages and {count} search entries in {OUT}")
 
 if __name__=="__main__":
