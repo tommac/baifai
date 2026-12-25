@@ -10,6 +10,7 @@ TOOL = {k: os.environ.get(k, str(HERE / v)) for k, v in (("BAIFAI", "baifai"), (
 os.environ["BAIFAI_COMPILER"] = TOOL["BAIFAI_COMPILER"]
 WRONG = re.compile(r"^(line \d+: |defect in the compiler|no end after|stopped: )", re.M)
 SECONDS = 30  # of the processor; the clock says more on a busy computer
+WAY = os.environ.get("WAY", "")  # free: every program runs without types; typed: only programs whose types can be found run; else the second where it can, the first for the rest
 
 
 def made_up(run, used):
@@ -35,24 +36,29 @@ def made_up(run, used):
         return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) if b or a)
 
 
-def tests(path, extra=(), more=False):
+def tests(path, extra=(), more=False, way=WAY):
     """The program's own report. It ends with the values of the calls `extra`, one per line, and the count of tests; or, if all is well, with `more` calls."""
     text = Path(path).read_text(); text += "" if text.endswith("\n") else "\n"
     with tempfile.TemporaryDirectory() as d:
         b, bfc, bf, exe = (f"{d}/p{e}" for e in (".b", ".bfc", ".bf", ""))
         Path(b).write_text(text + "".join(f"show {c}\n" for c in extra))
+        go = [exe]
         for cmd in ([TOOL["SHORT"], TOOL["SHORT_LIB"], b, bfc], [TOOL["BAIFAI"], "assemble", bfc, bf], [TOOL["NATIVE"], bf, TOOL["NATIVE_RT"], exe]):
+            if way == "free": go = [TOOL["SHORT"], "run", b]; break
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode or "error[" in r.stdout + r.stderr or "E_" in r.stderr:
-                return ("" if cmd[0] == TOOL["SHORT"] else "defect in the compiler: ") + (r.stdout + r.stderr).replace(f"{d}/p.b: ", "").strip()[:500]
-        os.chmod(exe, 0o755)
+                said = (r.stdout + r.stderr).replace(f"{d}/p.b: ", "").strip()[:500]
+                if cmd[0] != TOOL["SHORT"]: return "defect in the compiler: " + said
+                if way == "typed": return said
+                go = [TOOL["SHORT"], "run", b]; break   # what has no types beforehand runs without them
+        else: os.chmod(exe, 0o755)
 
         used = {}
 
         def run(*which):
             vary = which[:1] == ("vary",)
             with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
-                p = subprocess.Popen(["/bin/sh", "-c", f'ulimit -s 65520; ulimit -t {5 if vary and which[2:] != ("0",) else SECONDS}; exec "$@"', "sh", exe, *which], stdout=o, stderr=e)
+                p = subprocess.Popen(["/bin/sh", "-c", f'ulimit -s 65520; ulimit -t {5 if vary and which[2:] != ("0",) else SECONDS}; exec "$@"', "sh", *go, *which], stdout=o, stderr=e)
                 _, status, use = os.wait4(p.pid, 0); p.returncode = code = os.waitstatus_to_exitcode(status)
                 if vary and len(which) > 2: used[int(which[1]), int(which[2])] = use.ru_utime + use.ru_stime
                 o.seek(0); e.seek(0); out, err = o.read().decode(errors="replace"), e.read().decode(errors="replace")
@@ -61,6 +67,7 @@ def tests(path, extra=(), more=False):
         out = run()
         if not out.startswith(("no end", "stopped")):
             new = made_up(run, used) if more and not WRONG.search(out) else ""
+            if not new and more and go != [exe] and not out.strip(): return "it runs, but its types can't be told beforehand, so no calls are made up: add lines `show f(..)`"
             return new if new and "\nshow " not in "\n" + text and "\n?" not in "\n" + text else out.rstrip("\n") + (f"\ncalls like these:\n{new}" if new else "")
         # One test stopped the rest: find it.
         lines = [i for i, l in enumerate(text.split("\n"), 1) if re.match(r"(\?|show) ", l)] + [0] * len(extra)

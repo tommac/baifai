@@ -219,7 +219,7 @@ beacon-native: standalone
 # Needs target/release/baifai and $(OUT)/rebuilt.bf from `make rebuild`. Any guest failure or mismatch stops the build.
 DRIP := target/dripstone
 NATIVE := $(DRIP)/native $(DRIP)/native_rt.bf
-GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --max-steps 3000000000 --json
+GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json
 NATIVE_BUILD = $(DRIP)/native $(1) $(2) $(DRIP)/native_rt.bf $@.new && chmod +x $@.new && mv $@.new $@
 .PHONY: dripstone dripstone-check dripstone-grade files-check backend-check
 dripstone: $(DRIP)/dripstone
@@ -269,9 +269,10 @@ SHORT := target/short
 .PHONY: short short-check short-run
 short: $(SHORT)/short
 # The compiler works out written patterns with the library's own functions, so the library stands behind it, without its header and tests.
-$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc
+# Behind that stands what runs a program whose types can't be found beforehand.
+$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc
 	mkdir -p $(SHORT)
-	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; } > $@
+	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; sed 1d toolchain/short_free.bfc; } > $@
 $(SHORT)/short_lib.bfc: toolchain/short_lib.bfc
 	mkdir -p $(SHORT)
 	cp $< $@

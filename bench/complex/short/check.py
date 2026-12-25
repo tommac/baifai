@@ -26,12 +26,12 @@ from more import MORE  # noqa: E402
 TREES = {"boolean_logic": {"Constant": ("constant",), "Variable": ("variable",), "Not": ("not",), "Two": ()}}
 
 
-def run(name):
+def run(name, way="typed"):
     """The program's own tests, and the examples of the Python program and more calls against Python's answers."""
     source, g = p.python(name)
     calls = re.findall(r"^# >>> (.*)$", source, re.M) + MORE.get(name, [])
     short = [re.sub(r'\(\((".*?")\)\)', r"([\1])", c.replace("True", "true").replace("False", "false")) for c in calls]
-    out = tests(HERE / f"{name}.b", short).split("\n")
+    out = tests(HERE / f"{name}.b", short, way=way).split("\n")
     if re.fullmatch(r"\d+ of \d+ tests pass", out[-1]):
         out.pop()
     if len(out) < len(calls):
@@ -57,13 +57,14 @@ def own_tests():
     with tempfile.TemporaryDirectory() as d:
         Path(d, "SHORT.md.b").write_text(guide)
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
-            files = sorted((HERE / "tests").glob("*.b")); found = list(pool.map(tests, files))
-            got = tests(Path(d, "SHORT.md.b"), [c for c, _ in want]).split("\n")
+            files = sorted((HERE / "tests").glob("*.b")) + sorted((HERE / "tests/free").glob("*.b"))
+            found = list(pool.map(lambda f: tests(f, way="free" if f.parent.name == "free" else "typed"), files))
+            got = tests(Path(d, "SHORT.md.b"), [c for c, _ in want], way="typed").split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the guide's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused() + made_up(guide)
+    return bad + refused() + made_up(guide) + without_types()
 
 
 def made_up(guide):
@@ -73,13 +74,13 @@ def made_up(guide):
     with tempfile.TemporaryDirectory() as d:
         f = Path(d, "guide.b"); f.write_text(guide)
         for p in (f, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
-            text = p.read_text(); tested = p.parent.name == "tests"; out = tests(p, more=True)
+            text = p.read_text(); tested = p.parent.name == "tests"; out = tests(p, more=True, way="typed")
             lines = [l for l in (out.partition("\ncalls like these:\n")[2] if tested else out).split("\n") if not re.match(r"\w+\(\) ", l)]
             pairs = [(l[:-len(m[0])], m[0].removeprefix(" = ").strip()) for l in lines for m in [re.search(r"( = (?!.* = )| fails: ).*$", l)] if m]; n += len(pairs)
-            if tested: again = [l for l in tests(p, [c for c, _ in pairs]).split("\n") if not re.search(r"^\d+ of \d+ tests pass$", l)][-len(pairs):]
+            if tested: again = [l for l in tests(p, [c for c, _ in pairs], way="typed").split("\n") if not re.search(r"^\d+ of \d+ tests pass$", l)][-len(pairs):]
             else:
                 g = Path(d, "again.b"); g.write_text(text.rstrip("\n") + "\n" + "".join(f"again{i}() = [{c}]\n" for i, (c, _) in enumerate(pairs)))
-                got = dict(re.findall(r"^again(\d+)\(\) (.*)$", tests(g, more=True), re.M)); again = [re.sub(r"^= \[(.*)\]$", r"\1", got.get(str(i), "nothing")) for i in range(len(pairs))]
+                got = dict(re.findall(r"^again(\d+)\(\) (.*)$", tests(g, more=True, way="typed"), re.M)); again = [re.sub(r"^= \[(.*)\]$", r"\1", got.get(str(i), "nothing")) for i in range(len(pairs))]
                 works = {c.split("(")[0] for c, r in pairs if not r.startswith("fails: ")}
                 bad += [f"{p.name}: no working call of {w}" for w in re.findall(r"^(\w+)\((?!\))", text, re.M) if w not in works]
             bad += [f"{p.name}: {c} gives {b}, not {a}" for (c, a), b in zip(pairs, again) if a != b] + ([] if len(lines) == len(pairs) > 3 else [f"{p.name}: {len(pairs)} of {len(lines)} lines are calls"])
@@ -87,14 +88,31 @@ def made_up(guide):
     return bad
 
 
+def differs():
+    """What may give something else when it runs without types: lines of tests, or a whole program (*)."""
+    return {w[0]: set(w[1:]) for l in (HERE / "tests/free/differs.txt").read_text().splitlines() for w in [l.split(" => ")[0].split()]}
+
+
+def without_types():
+    """The same tests once more, run without finding types first."""
+    may = {k: v for k, v in differs().items() if v != {"*"}}
+    files = sorted((HERE / "tests").glob("*.b"))
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        found = list(pool.map(lambda f: tests(f, way="free"), files))
+    odd = {f.stem: set(re.findall(r"^line (\d+): ", r, re.M)) if re.search(r"^line |tests pass$", r, re.M) else {r[:200]} for f, r in zip(files, found)}
+    bad = [f"{n}: line {', '.join(sorted(v ^ may.get(n, set())))}" for n, v in odd.items() if v != may.get(n, set())]
+    print(f"{'without types':22} {len(files) - len(bad)} of {len(files)} programs give the same, {sum(map(len, may.values()))} known lines aside", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
 def refused():
-    """Each line of tests/refused.txt: an expression that must not compile, and a part of the error. ` / ` starts a new line."""
+    """Each line of tests/refused.txt: an expression that has no types, and a part of the error. ` / ` starts a new line."""
     cases = [l.split(" => ") for l in (HERE / "tests/refused.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d, concurrent.futures.ThreadPoolExecutor(5) as pool:
         files = [Path(d, f"{i}.b") for i in range(len(cases))]
         for f, (e, _) in zip(files, cases):
             f.write_text(f"!b refused\nshow {e}\n".replace(" / ", "\n"))
-        found = list(pool.map(tests, files))
+        found = list(pool.map(lambda f: tests(f, way="typed"), files))
     bad = [f"{e}: {r[:200]}" for (e, want), r in zip(cases, found) if not re.match(r"line \d+: ", r) or want not in r]
     print(f"{'refused programs':22} {len(cases) - len(bad)} of {len(cases)} give the expected error", *bad, sep="\n    " if bad else " ")
     return bad
@@ -103,7 +121,7 @@ def refused():
 if __name__ == "__main__":
     names = sys.argv[1:] or sorted(f.stem for f in HERE.glob("*.b"))
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        results = list(pool.map(run, names))
+        results = list(pool.map(run, names)) + list(pool.map(lambda n: run(n, "free"), [n for n in names if n not in differs()]))
     for name, good, all_, bad in results:
         print(f"{name:22} {good} of {all_} answers equal Python's")
         for b in bad:
