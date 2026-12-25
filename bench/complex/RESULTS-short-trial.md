@@ -144,6 +144,23 @@ The four that are left are refused with reason: a parameter used in place of a f
 - **Of the 32 Python programs in that spelling one compiles.** The reasons are few: a tuple without brackets, a function inside a function, a local `lambda`, `{x!r}`, `defaultdict`, `yield`. This is the next work.
 - **A map in ascending order gave a wrong answer without a word** in three programs whose guide didn't mention it: Python's maps keep the order in which their keys came.
 
+## Dense Python as the short form (g5)
+
+`core.same_meaning` lets a program be Python with less spelling. A guide of about 100 words says only that. Eight tasks of K1, one reply each, three wordings of the advice not to think first, the same in both arms. The compiler was the one before this change, so the column "right" shows what it refused, not what the programs are worth.
+
+| Model, advice | Python: output (thinking, program) | right | Short form: output (thinking, program) | right |
+|---|---:|---:|---:|---:|
+| Opus, "respond directly" | 1,206 (324, 657) | 8 | 1,597 (869, 542) | 1 |
+| Opus, "do not think before you write" | 1,093 (244, 629) | 8 | 1,017 (255, 563) | 3 |
+| Opus, "thinking adds latency" | 1,135 (290, 630) | 8 | 1,718 (992, 543) | 3 |
+| Sonnet, "respond directly" | 1,151 (276, 652) | 8 | 1,954 (1,187, 561) | 1 |
+| Sonnet, "do not think before you write" | 1,065 (152, 676) | 8 | 1,307 (538, 563) | 1 |
+| Sonnet, "thinking adds latency" | 984 (50, 700) | 8 | 1,268 (480, 571) | 2 |
+
+- **The programs are 10% to 18% shorter than Python's in all six rows.** Before, with the long guide, they were not shorter with Opus.
+- **The output is lower in one row of six**, and thinking is the reason in the other five. One reply per task is too little to rank the wordings.
+- **Programs that don't compile are no saving.** Of the 32 Python programs in this spelling 24 are now right, 1 before; the goal is 29.
+
 ## What I9 and I10 showed
 
 - **I10 is the first trial in which both models write less than in Python, on each of the three tasks:** output -12.6% with Opus (95% interval -14.0% to -11.8%) and -7.1% with Sonnet (-13.3% to -2.3%). All 18 runs passed. The cost is -14.8% and -10.9%, and tokens that aren't read from the cache -19.8% and -16.7%, all lower on each task.

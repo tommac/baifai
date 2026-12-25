@@ -9,7 +9,7 @@ make_maze(width height)
   steps = 0
   while stack
     at = stack[-1]
-    choices = keep(map(SIDES (at + it at + it + it)) 0 < .1.0 < height and 0 < .1.1 < width and .1 not in open)
+    choices = keep(map(SIDES ((at.0 + .0 at.1 + .1) (at.0 + .0 * 2 at.1 + .1 * 2))) 0 < .1.0 < height and 0 < .1.1 < width and .1 not in open)
     if choices
       door room = choices[(steps + at.0 + at.1) % len(choices)]
       open += door
@@ -21,7 +21,7 @@ make_maze(width height)
 
 entrances(maze) = ((1 0) (len(maze) - 2 len(maze[0]) - 1))
 is_open(maze p) = 0 <= p.0 < len(maze) and 0 <= p.1 < len(maze[0]) and maze[p.0][p.1] != "#"
-adjacent_open(maze p) = keep(map(SIDES it + p) is_open(maze it))
+adjacent_open(maze p) = keep(map(SIDES (p.0 + .0 p.1 + .1)) is_open(maze it))
 
 solve_maze(maze)
   start finish = entrances(maze)

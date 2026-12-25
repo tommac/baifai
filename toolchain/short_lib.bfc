@@ -42,6 +42,10 @@ fn l_vals1(['1] '0 {'0 '1})->['1]:(match (map_get $2 $1) ((_) $0) ((v) (list_pus
 fn l_vals({'0 '1})->['1]:(fold (map_keys $0) (list_new '1) @l_vals1 $0)
 fn l_zip1([(* '0 '1)] '0 ['1])->[(* '0 '1)]:(match (list_get $2 (list_len $0)) ((_) $0) ((v) (list_push $0 (tup $1 v))))
 fn l_zip(['0] ['1])->[(* '0 '1)]:(fold $0 (list_new (* '0 '1)) @l_zip1 $1)
+fn l_zip31([(* '0 '1 '2)] (* '0 '1) ['2])->[(* '0 '1 '2)]:(match (list_get $2 (list_len $0)) ((_) $0) ((v) (list_push $0 (tup (.0 $1) (.1 $1) v))))
+fn l_zip3(['0] ['1] ['2])->[(* '0 '1 '2)]:(fold (@l_zip $0 $1) (list_new (* '0 '1 '2)) @l_zip31 $2)
+fn l_zip41([(* '0 '1 '2 '3)] (* '0 '1 '2) ['3])->[(* '0 '1 '2 '3)]:(match (list_get $2 (list_len $0)) ((_) $0) ((v) (list_push $0 (tup (.0 $1) (.1 $1) (.2 $1) v))))
+fn l_zip4(['0] ['1] ['2] ['3])->[(* '0 '1 '2 '3)]:(fold (@l_zip3 $0 $1 $2) (list_new (* '0 '1 '2 '3)) @l_zip41 $3)
 fn l_rev1(['0] I ['0])->['0]:(match (list_get $2 (ssub (list_len $2) (sadd $1 1))) ((_) $0) ((v) (list_push $0 v)))
 fn l_rev(['0])->['0]:(fold (range 0 (list_len $0)) (list_new '0) @l_rev1 $0)
 fn l_in1(B '0 '0)->B:(if $0 true (== $1 $2))
@@ -94,6 +98,24 @@ fn l_lcm(I I)->I:(let ((g (@l_gcd $0 $1))) (@l_abs (smul (sdiv_or $0 g 0) $1)))
 ; the root bit by bit, from the highest
 fn l_isqrt1(I I I)->I:(let ((r (sadd $0 (>> 2147483648 $1)))) (if (& (<= r 3037000499) (<= (smul r r) $2)) r $0))
 fn l_isqrt(I I)->(+ S I):(if (< $0 0) (err (@l_on $1 "no root of a number below 0")) (ok (fold (range 0 32) 0 @l_isqrt1 $0)))
+fn l_bit_length1(I I I)->I:(if (> (>> $2 $1) 0) (sadd $1 1) $0)
+fn l_bit_length(I)->I:(fold (range 0 63) 0 @l_bit_length1 (@l_abs $0))
+fn l_bit_count1(I I I)->I:(sadd $0 (band (>> $2 $1) 1))
+fn l_bit_count(I)->I:(fold (range 0 63) 0 @l_bit_count1 (@l_abs $0))
+; how many elements of a sorted list are at most $1, and how many are below it
+fn l_after1(I '0 '0)->I:(if (<= $1 $2) (sadd $0 1) $0)
+fn l_after(['0] '0)->I:(fold $0 0 @l_after1 $1)
+fn l_before1(I '0 '0)->I:(if (< $1 $2) (sadd $0 1) $0)
+fn l_before(['0] '0)->I:(fold $0 0 @l_before1 $1)
+fn l_insort(['0] '0)->['0]:(let ((k (@l_after $0 $1))) (@l_cat (list_push (@l_cut $0 0 k) $1) (@l_cut $0 k (list_len $0))))
+; the runs of neighbours with the same key
+fn l_runs1([(* '0 ['1])] (* '0 '1))->[(* '0 ['1])]:
+  (let ((i (ssub (list_len $0) 1)) (new (list_push $0 (tup (.0 $1) (list '1 (.1 $1)))))) (match (list_get $0 i) ((_) new) ((r) (if (== (.0 r) (.0 $1)) (match (list_set $0 i (tup (.0 r) (list_push (.1 r) (.1 $1)))) ((_) $0) ((v) v)) new))))
+fn l_runs([(* '0 '1)])->[(* '0 ['1])]:(fold $0 (list_new (* '0 ['1])) @l_runs1)
+; a text as Python shows it in quotes
+fn l_repr1(S S B)->S:(str_concat $0 (if (== $1 "\\") "\\\\" (if (== $1 "\n") "\\n" (if (== $1 "\t") "\\t" (if (== $1 "\r") "\\r" (if (& $2 (== $1 "'")) "\\'" $1))))))
+fn l_repr(S)->S:
+  (let ((one (>= (@l_find $0 "'") 0)) (two (>= (@l_find $0 "\"") 0)) (q (if (& one (! two)) "\"" "'"))) (str_concat (fold (@l_chars $0) q @l_repr1 (& one two)) q))
 fn l_product2([['0]] '0 ['0])->[['0]]:(list_push $0 (list_push $2 $1))
 fn l_product1([['0]] ['0] ['0])->[['0]]:(fold $2 $0 @l_product2 $1)
 fn l_product0([['0]] I ['0])->[['0]]:(fold $0 (list_new ['0]) @l_product1 $2)
@@ -180,6 +202,9 @@ fn l_find(S S)->I:(if (== $1 "") 0 (let ((b (str_to_bytes $0)) (i (@l_next b (st
 fn l_quote(S)->S:(@l_sh3 "\"" (@l_replace (@l_replace (@l_replace $0 "\\" "\\\\") "\"" "\\\"") "\n" "\\n") "\"")
 fn l_sh3(S S S)->S:(str_concat (str_concat $0 $1) $2)
 fn l_sh_i(I)->S:(i64_to_str $0)
+; `a and b` or `a or b` with values of different types: the truth, and the value in writing
+type Bt = (* B S)
+fn l_sh_bt(Bt)->S:(.1 $0)
 fn l_sh_b(B)->S:(if $0 "true" "false")
 fn l_sh_u(())->S:"none"
 fn l_sh_list([S])->S:(@l_sh3 "[" (@l_join $0 " ") "]")
@@ -267,13 +292,17 @@ fn l_xcode1(I I Bytes I)->I:(@l_xu (@l_xm $0 64) (band (@l_byte $2 (@l_xu $3 (@l
 fn l_xcode(Bytes I)->I:(let ((c (@l_byte $0 $1)) (n (@l_size c))) (if (== n 1) c (fold (range 0 (@l_xd n 1)) (band c (if (== n 2) 31 (if (== n 3) 15 7))) @l_xcode1 $0 $1)))
 ; one character of a pattern: its code (-1: an escape that isn't known) and the place behind it
 fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (tup (@l_xesc (@l_byte $0 (@l_xu $1 1))) (@l_xu $1 2)) (tup (@l_xcode $0 $1) (@l_xu $1 (@l_size c)))))
+; what lies outside of ranges that stand in ascending order
+fn l_xnot1((* [I] I) I [I])->(* [I] I):(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (tup (if (< (.1 $0) a) (list_push (list_push (.0 $0) (.1 $0)) (@l_xd a 1)) (.0 $0)) (@l_xu b 1)))
+fn l_xnot([I])->[I]:(let ((r (fold (range 0 (sdiv_or (list_len $0) 2 0)) (tup (list_new I) 0) @l_xnot1 $0))) (list_push (list_push (.0 r) (.1 r)) 1114111))
 ; [..] from place $1: its ranges and the place behind it, -1 if it isn't closed, -2 if something in it isn't known
 fn l_xclass(Bytes I [I] B I)->(* [I] I) ~ $4:
-  (let ((c (@l_byte $0 $1)) (k (@l_xkind (@l_byte $0 (@l_xu $1 1)))) (a (@l_xitem $0 $1)) (span (& (== (@l_byte $0 (.1 a)) 45) (& (!= (@l_byte $0 (@l_xu (.1 a) 1)) 93) (< (@l_xu (.1 a) 1) (bytes_len $0))))) (z (if span (@l_xitem $0 (@l_xu (.1 a) 1)) a)))
+  (let ((c (@l_byte $0 $1)) (k (@l_xkind (@l_byte $0 (@l_xu $1 1)))) (k2 (@l_xkind (@l_xu (@l_byte $0 (@l_xu $1 1)) 32))) (a (@l_xitem $0 $1)) (span (& (== (@l_byte $0 (.1 a)) 45) (& (!= (@l_byte $0 (@l_xu (.1 a) 1)) 93) (< (@l_xu (.1 a) 1) (bytes_len $0))))) (z (if span (@l_xitem $0 (@l_xu (.1 a) 1)) a)))
     (if (| (<= $4 0) (>= $1 (bytes_len $0))) (tup $2 -1)
       (if (& (== c 93) (! $3)) (tup $2 (@l_xu $1 1))
         (if (& (== c 92) (> (list_len k) 0)) (@l_xclass $0 (@l_xu $1 2) (@l_cat $2 k) false (- $4 1))
-          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (list_push (list_push $2 (.0 a)) (.0 z)) false (- $4 1)))))))
+        (if (& (== c 92) (> (list_len k2) 0)) (@l_xclass $0 (@l_xu $1 2) (@l_cat $2 (@l_xnot k2)) false (- $4 1))
+          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (list_push (list_push $2 (.0 a)) (.0 z)) false (- $4 1))))))))
 ; digits from place $1: their value or -1, and the place behind them
 fn l_xnum(Bytes I I I)->(* I I) ~ $3:(let ((c (@l_byte $0 $1))) (if (| (<= $3 0) (| (< c 48) (> c 57))) (tup $2 $1) (@l_xnum $0 (@l_xu $1 1) (@l_xu (@l_xm (if (< $2 0) 0 $2) 10) (@l_xd c 48)) (- $3 1))))
 ; {2} {2,} {,3} {2,3} at place $1: least, most (-1: any), the place behind it or -1 if the bracket is only a character
@@ -331,7 +360,20 @@ fn l_xread((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I
         (123 (if (< (.2 m) 0) (@l_xchar $0 $1 $2) (@l_xtimes $0 $2 (.0 m) (.1 m) (.2 m))))
         (_ (@l_xchar $0 $1 $2)))))
 ; the steps of a pattern and the number of its groups
-fn l_x(S I)->(+ S (* [(* I I I [I])] I)):(if (!= (@l_find $0 "(?i)") 0) (@l_x1 $0 $1 0) (let ((r (@l_x1 $0 $1 4)?)) (if (fold (range 0 (bytes_len (str_to_bytes $0))) (fold (.0 r) false @l_xsame) @l_xfar (str_to_bytes $0)) (err (@l_on $1 "pattern: (?i) knows the letters a to z only, and no \\1")) (ok (tup (map (.0 r) @l_xcase) (.1 r))))))
+fn l_x(S I)->(+ S (* [(* I I I [I])] I)):
+  (let ((b (str_to_bytes $0)) (e (if (@l_starts $0 "(?") (@l_find $0 ")") -1)) (fl (@l_part b 2 e)) (on (& (!= fl "") (@l_flags fl))) (rest (if on (@l_part b (@l_xu e 1) (bytes_len b)) $0)) (pt (if (& on (>= (@l_find fl "s") 0)) (@l_dots rest) rest)))
+    (if (& on (>= (@l_find fl "m") 0)) (err (@l_on $1 "pattern: re.M isn't known; go through the lines of the text"))
+      (if (& on (>= (@l_find fl "i") 0)) (@l_x2 pt $1) (@l_x1 pt $1 0))))
+fn l_flags1(B S)->B:(& $0 (>= (@l_find "aims" $1) 0))
+fn l_flags(S)->B:(fold (@l_chars $0) true @l_flags1)
+; every . outside of [..] as any character: text, behind a backslash, in a [..]
+fn l_dots1((* S B I) S)->(* S B I):
+  (let ((o (.0 $0)) (k (.2 $0))) (if (.1 $0) (tup (str_concat o $1) false (if (> k 0) 2 0))
+    (if (== $1 "\\") (tup (str_concat o $1) true k) (if (== k 0) (if (== $1 ".") (tup (str_concat o "[\\s\\S]") false 0) (tup (str_concat o $1) false (if (== $1 "[") 1 0)))
+      (tup (str_concat o $1) false (if (& (== $1 "]") (> k 1)) 0 (if (& (== $1 "^") (== k 1)) 1 2)))))))
+fn l_dots(S)->S:(.0 (fold (@l_chars $0) (tup "" false 0) @l_dots1))
+; (?i)
+fn l_x2(S I)->(+ S (* [(* I I I [I])] I)):(let ((r (@l_x1 $0 $1 0)?)) (if (fold (range 0 (bytes_len (str_to_bytes $0))) (fold (.0 r) false @l_xsame) @l_xfar (str_to_bytes $0)) (err (@l_on $1 "pattern: (?i) knows the letters a to z only, and no \\1")) (ok (tup (map (.0 r) @l_xcase) (.1 r)))))
 ; (?i): every range of letters also in the other case
 fn l_xsame(B (* I I I [I]))->B:(| $0 (== (.0 $1) 10))
 fn l_xfar(B I Bytes)->B:(| $0 (>= (@l_byte $2 $1) 128))
@@ -431,6 +473,11 @@ fn l_re_split((* [(* I I I [I])] I) S)->[S]:
 fn l_maketrans(S S S I)->(+ S (* S S S)):(if (== (@l_len $0) (@l_len $1)) (ok (tup $0 $1 $2)) (err (@l_on $3 "the two texts of maketrans have different lengths")))
 fn l_translate1(S S (* S S S) [S])->S:(let ((i (@l_rfind (.0 $2) $1))) (if (>= (@l_find (.2 $2) $1) 0) $0 (str_concat $0 (if (< i 0) $1 (get_or $3 i "")))))
 fn l_translate(S (* S S S))->S:(fold (@l_chars $0) "" @l_translate1 $1 (@l_chars (.1 $1)))
+fn l_code(S)->I:(match (@l_ord $0 0) ((_) -1) ((c) c))
+fn l_translate_i1(S S {I I})->S:(match (map_get $2 (@l_code $1)) ((_) (str_concat $0 $1)) ((c) (match (@l_chr c 0) ((_) $0) ((t) (str_concat $0 t)))))
+fn l_translate_i(S {I I})->S:(fold (@l_chars $0) "" @l_translate_i1 $1)
+fn l_translate_s1(S S {I S})->S:(match (map_get $2 (@l_code $1)) ((_) (str_concat $0 $1)) ((t) (str_concat $0 t)))
+fn l_translate_s(S {I S})->S:(fold (@l_chars $0) "" @l_translate_s1 $1)
 fn l_strip1((* I I) I [S] S)->(* I I):(if (>= (@l_find $3 (get_or $2 $1 "")) 0) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))
 ; without the characters of $1: 1 at the left, 2 at the right, 3 at both ends
 fn l_strip2([S] I (* I I))->S:(@l_join (@l_cut $0 (if (== $1 2) 0 (if (< (.0 $2) 0) (list_len $0) (.0 $2))) (if (== $1 1) (list_len $0) (.1 $2))) "")
@@ -537,6 +584,7 @@ fn l_vgen1((* I I S) I [(* I I I [I])])->(* I I S):
     (if (< p 0) $0 (case (.0 i) (0 (tup -1 h o)) (3 (tup (@l_xu p (.1 i)) h o)) (4 (tup (@l_xu p (if (== (band (>> h 5) 1) 0) (.1 i) (.2 i))) h o)) (1 (tup (@l_xu p 1) h (str_concat o (@l_vclass 1 (.3 i) h)))) (2 (tup (@l_xu p 1) h (str_concat o (@l_vclass 2 (.3 i) h)))) (10 (tup (@l_xu p 2) h (str_concat o (@l_xg (@l_chars o) (@l_xd (@l_len o) 1) "")))) (_ (tup (@l_xu p 1) h o)))))
 fn l_vgen2([S] I [(* I I I [I])])->[S]:(let ((r (fold (range 0 200) (tup 0 (@l_vh $1 77) "") @l_vgen1 $2))) (if (| (>= (.0 r) 0) (| (> (str_len (.2 r)) 24) (@l_in $0 (.2 r)))) $0 (list_push $0 (.2 r))))
 fn l_vgen([S] S)->[S]:(match (@l_x $1 0) ((_) $0) ((x) (fold (range 0 12) $0 @l_vgen2 (.0 x))))
+fn l_vg_bt(I [S] [I])->Bt:(let ((b (@l_vg_b $0 $1 $2))) (tup b (@l_sh_b b)))
 fn l_vb(B B I I)->B:(if (| (== $3 1) (== (@l_vlow $2 1) 0)) $0 (! $0))
 fn l_vput(['0] I '0)->['0]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
 fn l_vadd(['0] (+ S '0))->['0]:(match $1 ((_) $0) ((v) (list_push $0 v)))
