@@ -111,7 +111,7 @@ These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318
 The result is `target/cli/baifai`, for macOS on ARM64. `make zero-linux` writes the same command for Linux on x86-64, on such a Mac. `tests/zero.py` compares its answers with those of the Rust host, and `make cli-check` tests the [replies that differ on purpose](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). It starts no other program, and a native compiler counts no steps, so some things still need the Rust host. The command refuses each of them and says why, except for the last two:
 
 - `evolve gate`, `evolve sign-manifest` and `evolve score --auto-promote`, which need the external promotion checks in `evolution/gate.py`
-- `evolve quarantine`, while `evolution/meta_manifest.json` pins an older compiler than the one that made the command. The Rust host does not check that pin
+- `evolve quarantine`, for two reasons. `evolution/meta_manifest.json` pins an older compiler than the current one, which the Rust host does not check. And this command demands a repository without Rust, while the Rust host audits its Rust files. In a copy with the current pin and without `src/`, `tests/*.rs` and `Cargo.*` it passes with the 5 receipts and 6 golden modules that the Rust host counts, and `evolution/check_build.py` passes there with no Rust program at all
 - `verify --smt-solver`, `sync --verify-binary`, `app-build --page-host`, `evolve report --submit` and `evolve propose --submit-pr`, which start a solver, `gh` or a page host
 - `app-serve`, because BAIFAI cannot listen on a socket yet
 - counted compile steps: `compile_steps` and `contract_steps` are 0, and `--max-steps` does not stop the compiler

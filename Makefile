@@ -149,10 +149,11 @@ $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNT
 	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
-# parts of the command that make its replies.
+# parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find.
 .PHONY: cli-check
 cli-check: $(CLI)/2/replies $(CLI)/baifai
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(abspath $(CLI)/baifai) tests/replies.txt
+	$(PYTHON) -B tests/quarantine.py $(CLI)/baifai $(OUT)/rebuilt.bf
 $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)

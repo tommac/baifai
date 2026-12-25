@@ -96,6 +96,8 @@ GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quaranti
 6. **Cryptographic Ledger & Receipt Audit:** `evolution/population.json` must carry a valid `manifest_sha256`, pass RFC 8032 Ed25519 signature verification against `trusted_root_pubkeys`, match every on-disk gene's `content_sha256`, and all committed `evolution/epochs/**/receipts/*.json` must pass Ed25519 voter signature and soundness verification.
 7. **Golden Corpus Replay:** Each `.bf` in `examples/` must decode and pass static checks. Complete modules also run verification with a 128-case budget and must have no refutation or failing pure test. Use `evolve replay` separately to compare a specific receipt with a witness module.
 
+The command written in BAIFAI covers areas 4 to 7, compares the compiler with the pin in `evolution/meta_manifest.json`, and refuses any `*.rs`, `Cargo.toml`, `Cargo.lock` or `build.rs` in place of areas 1 to 3. The three frozen answers in `bench/` are allowed. It reads every file and folder below `--root` except `.git` and, at the top, `target`, `.claude` and `codeLibrary`, and one that it cannot read is `E_IO`: a folder of receipts that nobody can open is refused, where the Rust command leaves it out and passes. The first fault ends the audit. `python3 tests/quarantine.py BAIFAI COMPILER.bf` plants 27 faults in a copy of the repository, one at a time, and is part of `make cli-check`.
+
 ## Iteration feedback
 
 Every iteration contributes an observation, a BAIFAI language proposal and an acceptance test to [the local ledger](../evolution/ITERATIONS.md). Use the build to verify implemented features. Preserve queued requests and failures. A local test or build report carries no population vote.

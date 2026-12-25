@@ -1149,10 +1149,34 @@ fn list_dir(S)->[S] eff(fs.read):
     ((_) (list S))
     ((b) (match (bytes_to_str b) ((_) (list S)) ((s) (@split_lines s)))))
 
-fn list_tree(S)->[S] eff(fs.read):
-  (match (fs_read (str_concat "@tree:" $0))
-    ((_) (list S))
-    ((b) (match (bytes_to_str b) ((_) (list S)) ((s) (@split_lines s)))))
+; What a list of the repository leaves out: what git keeps for itself, and at the top what it ignores.
+fn is_outside(S S)->B:(| (== $0 ".git") (| (== $1 "target") (| (== $1 ".claude") (== $1 "codeLibrary"))))
+fn add_entry([S] S S)->[S]:
+  (let ((rel (if (== $2 "") $1 (@cat3 $2 "/" $1)))) (if (| (== $1 "") (@is_outside $1 rel)) $0 (list_push $0 rel)))
+; $0 and the names in $1, a list of the folder $2 at $3, one name a line. A name with a line break in it falls apart into names that are not there.
+fn add_entries([S] Bytes S S)->(+ S [S]):
+  (match (bytes_to_str $1)
+    ((_) (err (@mk_diag_json "E_IO" (@cat3 "a name in '" $2 "' is not UTF-8"))))
+    ((names) (ok (fold (@str_split_char names 10) $0 @add_entry $3))))
+
+; $1: paths below $0 to look at, $2 of them done, $3: the files so far, $4: how many more it may look at
+fn tree_loop(S [S] I {S B} I)->(+ S [S]) eff(fs.read) ~ (clamp $4 0 1000000):
+  (match (list_get $1 $2)
+    ((_) (ok (map_keys $3)))
+    ((rel)
+      (let ((at (@path_join $0 rel)))
+        (if (<= $4 0) (err (@mk_diag_json "E_RESOURCE" (@cat3 "more than 1000000 files and folders in '" $0 "'")))
+          (match (fs_read (str_concat "@dir:" at))
+            ((_) (if (if (@file_exists (str_concat "@map:" at)) true (@file_exists at)) (@tree_loop $0 $1 (+ $2 1) (map_put $3 rel true) (- $4 1))
+                   (err (@mk_diag_json "E_IO" (@cat3 "failed reading '" at "'")))))
+            ((names) (@tree_loop $0 (try (@add_entries $1 names at rel)) (+ $2 1) $3 (- $4 1))))))))
+
+; Every file below the folder $0, as a path from there, in order. What cannot be listed or read is an error and never an empty answer, because an
+; audit concludes from this list that something is not there.
+fn list_tree(S)->(+ S [S]) eff(fs.read):
+  (match (fs_read (str_concat "@dir:" $0))
+    ((_) (err (@mk_diag_json "E_IO" (@cat3 "failed listing '" $0 "'"))))
+    ((names) (@tree_loop $0 (try (@add_entries (list S) names $0 "")) 0 (map_new S B) 1000000)))
 
 ; The compiler: the file in BAIFAI_COMPILER, even when it is missing, otherwise the one next to the folder of this program.
 fn resolve_configured_compiler()->(+ S Bytes) eff(fs.read):
@@ -2997,12 +3021,33 @@ fn collect_all_epoch_receipts_loop(S [S] I [S] B)->(+ S (* Bytes B)) eff(fs.read
   (if (>= $2 (list_len $1))
     (ok (tup (str_to_bytes (@cat3 "[" (@join_strs $3 0 "," "") "]")) $4))
     (let ((rel (get_or $1 $2 "")))
-      (if (& (@str_starts_with rel "evolution/epochs/") (@str_ends_with rel ".receipt.json"))
+      (if (& (@str_starts_with rel "evolution/epochs/") (| (@str_ends_with rel ".receipt.json") (& (@str_contains rel "/receipts/") (@str_ends_with rel ".json"))))
         (let ((rb (try (@read_file (@path_join $0 rel))))
               (rs (match (bytes_to_str rb) ((_) "{}") ((s) s)))
               (ok1 (@verify_receipt_sig_one rb)))
           (@collect_all_epoch_receipts_loop $0 $1 (+ $2 1) (list_push $3 rs) (& $4 ok1)))
         (@collect_all_epoch_receipts_loop $0 $1 (+ $2 1) $3 $4))))
+
+fn add_test_diag([S] I [JNode])->[S]:(let ((d (@j_obj_field $2 $1 "diagnostic"))) (if (< d 0) $0 (list_push $0 (@jn_emit 5000000 $2 d false 0))))
+fn is_golden(S)->B:(& (& (@str_starts_with $0 "examples/") (@str_ends_with $0 ".bf")) (== (list_len (@str_split_char $0 47)) 2))
+
+; The module $1 of the folder $0 must be sound, have no refuted function and pass its tests without effects. One with holes only has to be sound.
+fn replay_golden(S S)->(+ S S) eff(fs.read net):
+  (let ((name (@s_slice $1 9 (str_len $1))) (bf (try (@read_file (@path_join $0 $1))))
+        (sound (try (match (@check_bf_named_json bf name false) ((e) (err (+ S S) (@only_diagnostics e))) ((c) (ok (+ S S) c))))))
+    (if (!= (@extract_json_field_raw sound "holes" "[]") "[]") (ok name)
+      (let ((v (try (@verify_module_bf bf 128 250000 (list S)))) (p (try (@json_parse (str_to_bytes (.1 v))))) (tests (@pure_tests bf)))
+        (if (! (@j_bool_or (.0 p) (.1 p) "success" false)) (err (@only_diagnostics (.1 v)))
+          (if (== (list_len tests) 0) (ok name)
+            (let ((r (try (@run_bf_selected_json bf tests false false false false 10000000 1000))) (q (try (@json_parse (str_to_bytes (.1 r))))))
+              (if (.0 r) (ok name)
+                (err (@cat3 "{\"success\":false,\"diagnostics\":["
+                       (@join_strs (fold (@j_kids (.0 q) (.1 q) "tests") (list S) @add_test_diag (.0 q)) 0 "," "") "]}")))))))))
+
+fn replay_goldens_loop(S [S] I [S])->(+ S [S]) eff(fs.read net) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+  (match (list_get $1 $2)
+    ((_) (ok $3))
+    ((rel) (@replay_goldens_loop $0 $1 (+ $2 1) (list_push $3 (try (@replay_golden $0 rel))))))
 
 ; evolution/model_scope.bfc, which decides what the measurements show. tests/zero.py compares the two.
 fn SCOPE_POLICY()->S:"!bf2 model_scope\n; A pair is (without passed, without tokens, with passed, with tokens).\n; Never subtract or pool token counts across models.\ntype Pair = (* B I B I)\nfn observe(I Pair)->I:\n  (let ((signal (if (& (.0 $1) (.2 $1))\n                  (if (< (.3 $1) (.1 $1)) 1 (if (> (.3 $1) (.1 $1)) 2 0))\n                  4)))\n    (bor $0 signal))\n\n; A benefit needs a saving in every seed and no costlier task.\n; A seed with no savings (including ties) contributes bit 2.\nfn repeat(I [Pair])->I:\n  (let ((seen (fold $1 0 @observe)))\n    (bor $0 (if (== seen 0) 2 seen)))\n\nfn effect([[Pair]])->S:\n  (case (fold $0 0 @repeat)\n    (1 \"benefit\") (2 \"no_benefit\") (3 \"mixed\") (_ \"incomplete\"))\n\n; Each row is (current effect, predecessor effect or \"missing\").\n; Low bits: 1 benefits, 2 does not, 4 unresolved.\n; High bits: 8 earlier benefit, 16 absent or unresolved history.\ntype Lineage = (* S S)\nfn collect(I Lineage)->I:\n  (let ((now (case (.0 $1) (\"benefit\" 1) (\"no_benefit\" 2) (_ 4)))\n        (old (case (.1 $1) (\"benefit\" 8) (\"no_benefit\" 0) (_ 16))))\n    (bor $0 (bor now old)))\n\nfn require([S] B S)->[S]:(if $1 $0 (list_push $0 $2))\n\n; Return every missing requirement alongside the decision. A historical\n; comparison is necessary only when no current model benefits.\nfn scope([Lineage] B B I I)->(* S [S]):\n  (let ((flags (fold $0 0 @collect))\n        (now (band flags 7))\n        (gaps (|> (list S)\n          (@require $1 \"provider_usage\")\n          (@require $2 \"held_out_tasks\")\n          (@require (>= $3 2) \"multiple_tasks\")\n          (@require (>= $4 2) \"multiple_seeds\")\n          (@require (>= (list_len $0) 2) \"multiple_models\")\n          (@require (== (band now 4) 0) \"consistent_complete_pairs\")\n          (@require (| (!= now 2) (== flags 10)) \"matched_history_with_prior_benefit\"))))\n    (tup (if (== (list_len gaps) 0)\n           (case now (1 \"universal\") (3 \"model_specific\") (2 \"retirement_candidate\") (_ \"inconclusive\"))\n           \"inconclusive\") gaps))\n\ntest paired_costs:\n  (let ((win (list Pair (tup true 15 true 14) (tup true 7 true 7)))\n        (tie (list Pair (tup true 15 true 15)))\n        (loss (list Pair (tup true 15 true 16)))\n        (failed (list Pair (tup true 15 false 1))))\n    (do (assert (== (@effect (list [Pair] win win)) \"benefit\"))\n        (assert (== (@effect (list [Pair] win tie)) \"mixed\"))\n        (assert (== (@effect (list [Pair] loss tie)) \"no_benefit\"))\n        (assert (== (@effect (list [Pair] failed win)) \"incomplete\"))))\n\ntest transitions:\n  (let ((keep (tup \"benefit\" \"missing\"))\n        (drop (tup \"no_benefit\" \"benefit\"))\n        (unknown (tup \"no_benefit\" \"missing\")))\n    (do (assert (== (.0 (@scope (list Lineage keep keep) true true 2 2)) \"universal\"))\n        (assert (== (.0 (@scope (list Lineage keep drop) true true 2 2)) \"model_specific\"))\n        (assert (== (.0 (@scope (list Lineage drop drop) true true 2 2)) \"retirement_candidate\"))\n        (assert (== (.0 (@scope (list Lineage drop unknown) true true 2 2)) \"inconclusive\"))\n        (assert (== (.0 (@scope (list Lineage keep keep) false true 2 2)) \"inconclusive\"))\n        (assert (== (list_len (.1 (@scope (list Lineage keep keep) false false 1 1))) 4))))\n"
@@ -3366,9 +3411,9 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
         (let ((root_d (@flag_val rest 0 "--root" "."))
               (pr_br (@flag_val rest 0 "--pr-branch" ""))
               (cfiles (@flag_vals rest 0 "--changed-file" (list S)))
-              (rfiles (@list_tree root_d))
               (shim_b (match (fs_read (@path_join root_d "runtime/baifai_shim.c")) ((_) b"") ((b) b)))
               (shim_s (match (bytes_to_str shim_b) ((_) "") ((s) s))))
+          (match (@list_tree root_d) ((te) (@finish_err te "E_IO" $1 $2 $3)) ((rfiles)
           (match (@read_file (@path_join root_d "evolution/population.json"))
             ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
@@ -3381,8 +3426,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                       (match (@verify_pop_manifest_sigs_map pop_b)
                         ((se) (@finish_err se "E_CRYPTO" $1 $2 $3))
                         ((smap)
-                          (let ((msig_ok (match (@verify_manifest_sigs pop_b (.1 cat) "" true smap)
-                                           ((_) false) ((_) true))))
+                          (match (@verify_manifest_sigs pop_b (.1 cat) "" true smap) ((se) (@finish_err se "E_CRYPTO" $1 $2 $3)) ((_)
                             (match (@collect_all_epoch_receipts_loop root_d rfiles 0 (list S) true)
                               ((re) (@finish_err re "E_RECEIPT" $1 $2 $3))
                               ((recs)
@@ -3403,7 +3447,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                                                        (@cat6 "{\"changed_files\":" (@j_encode_str_arr cfiles)
                                                               ",\"compiler_sha256_actual\":" (@json_quote csha)
                                                               ",\"genes\":" genes_s)
-                                                       (@cat6 ",\"manifest_sig_verified\":" (if msig_ok "true" "false")
+                                                       (@cat6 ",\"manifest_sig_verified\":true,\"is_pr\":" (if (> (list_len (@flag_vals rest 0 "--pr-branch" (list S))) 0) "true" "false")
                                                               ",\"meta_capsules\":" mcaps_s
                                                               ",\"meta_manifest_json\":" mm_s))
                                                      (str_concat
@@ -3416,9 +3460,14 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
                                           (match (@quarantine_audit (str_to_bytes q_j))
                                             ((qe) (@finish_err qe "E_QUARANTINE" $1 $2 $3))
                                             ((qj)
-                                              (if $1
-                                                (@finish_ok_json qj (list FileWrite) $2)
-                                                (tup 0 (list FileWrite) "quarantine PASSED: zero_rust=true, c11_shim<=250, manifest_sig=true, meta_manifest=true\n" ""))))))))))))))))))))))
+                                              (match (@replay_goldens_loop root_d (filter rfiles @is_golden) 0 (list S))
+                                                ((ge) (@finish_err ge "E_QUARANTINE" $1 $2 $3))
+                                                ((goldens)
+                                                  (if $1
+                                                    (@finish_ok_json (@json_obj_set_raw qj "replayed_golden_modules" (@j_encode_str_arr goldens)) (list FileWrite) $2)
+                                                    (tup 0 (list FileWrite)
+                                                      (@cat5 "quarantine PASSED: zero_rust=true, c11_shim<=250, manifest_sig=true, meta_manifest=true, "
+                                                        (@extract_json_field_raw qj "verified_epoch_receipts" "0") " receipt(s) verified, " (i64_to_str (list_len goldens)) " golden module(s) replayed\n") "")))))))))))))))))))))))))))
       ("compare"
         (let ((pos (@positional_args rest 0 (list S)))
               (plan_p (get_or pos 0 ""))
