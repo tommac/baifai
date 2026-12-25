@@ -1,0 +1,50 @@
+[
+  {
+    "priority": "P1",
+    "node": "tuned.z_read_block",
+    "category": "native_performance",
+    "name": "native.scratch_lists",
+    "operation": "The native backend finds lists and bytes that do not outlive the call that makes them, and lists that only their newest version is used of. It keeps the first in memory that the call gives back at its end, and writes appends and list_set to the second in place without a fresh buffer.",
+    "observation": "lz_huffman_codec needs 19 hand-written routines over raw memory (toolchain/native_lz.bfc) for its speed. The last one only reads a block's 876 code lengths, 15 short fields and a few running sums: ordinary fold, map and list_push code. As compiled it took about 10% of all decompression time and two new memory pages for every block; by hand, unpacking a file of many small blocks went from 8.74 to 6.88 million cycles. The same held for code lengths (package-merge over lists of lists): by hand, compressing a file of 52 KB in small blocks fell from 16.7 to 11.8 million instructions, and that decided whether it beats gzip.",
+    "acceptance": "With tuned.z_read_block and tuned.z_lengths removed from native_lz.bfc and nothing else changed, target/bfz/bfz must take at most 1.1 times the cycles it takes with them, both ways, on every file of bfz/results.json above 1 MB, and give the same bytes. make bfz-check, test-native and dripstone-check must pass, with a collection forced at every allocation too.",
+    "implemented_in_signed_population": false,
+    "status": "proposed, unsigned",
+    "evidence": "tuned.z_read_block and tuned.z_lengths in toolchain/native_lz.bfc; \"read_block\" and \"lengths\" in bfz/check.bfc"
+  },
+  {
+    "priority": "P1",
+    "node": "z.lits",
+    "category": "native_performance",
+    "name": "native.leaf_registers",
+    "operation": "Allocate registers over a whole leaf function instead of block by block, use all caller-saved registers in it, and put helpers in line whatever their number of blocks when they have one call site.",
+    "observation": "A loop has to be cut into blocks by a test that is never true, `(if (== $7 0) 0 ...)`, so that its values get registers. The literal loop has 176 instructions and none for the stack. Two more named values in each of its four parts, meant to shorten the longest chain of dependent instructions, made it 267 instructions with 88 for the stack, and no faster. The same value split over fewer names had 199 and 24. The loop that compares repeats has 26 of 164 for the stack.",
+    "acceptance": "Remove every such test from native_lz.bfc: z.lits, z.both, z.scan and z.lng must then have no more than 4 stack instructions each, and compress and decompress must take no more cycles than now on the files of bfz/results.json.",
+    "implemented_in_signed_population": false,
+    "status": "proposed, unsigned",
+    "evidence": "z.lits, z.both, z.scan and z.lng in toolchain/native_lz.bfc"
+  },
+  {
+    "priority": "P1",
+    "node": "log2",
+    "category": "missing_operator",
+    "name": "core.leading_zeros",
+    "operation": "(clz x): how many bits above the highest set bit are 0, 64 for 0. Total, defined for all i64, one instruction on ARM64 (clz) and x86-64 (lzcnt), a builtin in C11. Its twin (ctz x) for the other end.",
+    "observation": "The codec takes a binary logarithm for the price of every repeat, for table sizes and for block costs. In the library it is a recursive function that halves its argument; in the kernels it smears the highest bit downwards in five steps of shift and or, adds one and reverses, about 17 instructions of the 164 in the loop that compares repeats.",
+    "acceptance": "log2 in 16_codecs/1008_lz_huffman_codec.bfc becomes (- 63 (clz (bor $0 1))) without recursion or a measure; z.lg in native_lz.bfc becomes one line; the files of bfz/results.json pack to the same bytes; z.lng loses at least 12 instructions; both virtual machines and the native backend agree on 1,000,000 random arguments, 0, -1 and all powers of 2.",
+    "implemented_in_signed_population": false,
+    "status": "proposed, unsigned",
+    "evidence": "log2 in the library file, z.lg and z.lng in toolchain/native_lz.bfc"
+  },
+  {
+    "priority": "P2",
+    "node": "bfz-check",
+    "category": "verification",
+    "name": "native.kernel_equivalence",
+    "operation": "A declaration that a function over memory stands for a pure one, with the range of arguments it accepts, e.g. (stands_for ref tuned requires ...). The build generates arguments inside that range, runs both and compares; the range is checked at run time where a kernel cannot fall back.",
+    "observation": "A kernel is trusted because its reference function has the same content hash, not because it is shown to do the same. Here that took a program of 5,800 visible tokens that makes up arguments, 4,000 damaged files and 1,600 round trips. It is easy to miss a case: of 24 planted faults the check first missed two. One gave memory back while the output still lay in it, and nothing was allocated before the comparison. The other followed an overwritten link, which only a text made for that case shows; an earlier version had caught it by luck. Three times a made-up argument was outside what the kernel accepts, and only a stop in one of the two programs told.",
+    "acceptance": "The 19 kernels declare their ranges; make bfz-check runs without hand-written cases and catches all 24 faults that the present check catches; a kernel without a declared range does not build.",
+    "implemented_in_signed_population": false,
+    "status": "proposed, unsigned",
+    "evidence": "bfz/check.bfc; bfz/README.md, Checks"
+  }
+]
