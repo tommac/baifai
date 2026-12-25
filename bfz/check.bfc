@@ -1,0 +1,163 @@
+
+; ---- tests: the Makefile puts this behind the library's 16_codecs/1008_lz_huffman_codec.bfc ----
+; check kernels FROM COUNT [ONE] every function that has a kernel, or only number ONE, on made-up arguments: one sum for each over all it gives
+; check damage FILE FROM COUNT   the packed file, damaged in COUNT ways: how many are refused, give the same contents, give others; a sum over what came out
+; check made FILE FROM COUNT     inputs made up from the file, there and back
+; The same program built with and without the kernels must print the same. Exit status 1 when a round trip or a damaged text gives other contents.
+type Out = (* I [(* S Bytes)] Bytes Bytes)
+fn random(I)->I:(let ((h (w* (bxor $0 (ushr $0 31)) 0x2545f4914f6cdd1d))) (bxor h (ushr h 28)))
+; $0, not negative, modulo $1
+fn modulo(I I)->I:(w- $0 (w* $1 (sdiv_or $0 $1 0)))
+
+; ---- made-up arguments ----
+; an integer: small ones, those near limits, any
+fn an_int(I)->I:
+  (let ((a (@random (w+ $0 12345))) (k (band a 7)) (b (ushr a 8)))
+    (if (< k 3) (@modulo b 12) (if (< k 5) (@modulo b 70)
+      (get_or (list I -1 -2 0 1 11 15 16 40 58 59 64 100 255 256 511 512 513 2047 262143 262144 -9223372036854775808 9223372036854775807 -262144 4294967295 1099511627776) (@modulo b 27) a))))
+; how often a loop goes round
+fn a_count(I)->I:(let ((a (@random (w+ $0 777)))) (w- (@modulo (ushr a 9) (if (== (band a 3) 0) 300 20)) (if (== (band a 60) 0) 5 0)))
+fn a_length(I)->I:(@most 0 (@a_count $0))
+; an element of kind $1: 0 below 16, 1 below 256, 2 a sequence, 3 anything, 4 a code, 5 what a symbol means, 6 an odd integer
+fn element(I I)->I:
+  (let ((a (@random $0)) (b (ushr (@random (w+ $0 99)) 1)))
+    (case $1 (0 (band a 15)) (1 (band a 255))
+      (2 (bor (bor (@modulo b (if (== (band a 63) 0) 9000 20)) (shl (@modulo (ushr b 20) (if (== (band a 4032) 0) 100000 40)) 18)) (shl (if (== (band a 0x7000) 0) 0 (ushr b (+ 38 (band (ushr a 20) 15)))) 36)))
+      (3 a) (4 (let ((l (+ 1 (@modulo b 11)))) (bor (shl l 16) (band a (- (shl 1 l) 1)))))
+      (5 (bor (shl (@modulo b 12) 8) (bor (shl (@modulo b 6) 16) (bor (shl (@modulo (ushr b 9) 6) 22) (shl (band a 1023) 28))))) (_ (@an_int $0))))
+fn add_element([I] I I I)->[I]:(list_push $0 (@element (w+ $2 (w* $1 31)) (if (== (band (@random (w+ (w* $2 7) $1)) 127) 0) 6 $3)))
+fn elements(I I I)->[I]:(fold (range 0 $2) (list I) @add_element $0 $1)      ; seed, kind, how many
+fn some(I I)->[I]:(@elements $0 $1 (@a_length $0))
+; kind $1, and one that does not belong there in one case of 32
+fn mostly(I I)->I:(if (== (band (@random (w+ $0 5)) 31) 0) (band $0 3) $1)
+fn some_bytes(I I)->Bytes:(let ((b (@add_words b"" (@some $0 $1)))) (@slice b 0 (@most 0 (- (bytes_len b) (band (@random $0) 7)))))
+fn a_number(I)->I:(band $0 0xffffffffff)      ; how often something can occur
+; lengths of a sound code most of the time
+fn some_lengths(I)->[I]:(let ((n (@a_length $0))) (if (== (band $0 15) 0) (@elements $0 0 n) (@lengths (map (@elements $0 (if (== (band $0 16) 0) 1 0) n) @a_number) (+ 9 (band $0 1)))))
+fn some_bits(I)->W:(let ((k (band (@random $0) 63))) (tup (@some $0 3) (band (@random (w+ $0 3)) (w- (shl 1 k) 1)) k))
+fn a_place(I I I)->I:(let ((a (@random (w+ $1 $0)))) (if (== (band a 127) 0) (@an_int a) (@modulo (ushr a 1) $2)))
+
+; ---- sums ----
+fn sum_list([I] I)->I:(fold $0 (w+ $1 (list_len $0)) @mix)
+fn sum_lists([[I]] I)->I:(fold $0 (w+ $1 (list_len $0)) @sum_next)
+fn sum_next(I [I])->I:(@sum_list $1 $0)
+fn sum_bytes(Bytes I)->I:(w+ (@mix (@check $0) $1) (bytes_len $0))
+fn sum_bits(W I)->I:(@mix (@mix (@sum_list (.0 $0) $1) (.1 $0)) (.2 $0))
+
+; ends of up to three blocks, one behind the other, that leave 40 of $1 bytes; none if there are fewer
+fn some_ends(I I)->[I]:
+  (let ((n (- $1 39)) (a (if (< n 1) 0 (@modulo (ushr (@random $0) 1) n))) (b (if (< n 1) 0 (@modulo (ushr (@random (w+ $0 1)) 1) n))) (l (@min a b)) (h (@most a b)))
+    (if (< n 1) (@none) (case (band $0 3) (0 (list I h)) (1 (list I l h)) (2 (list I 0 l h)) (_ (list I (- n 1))))))
+fn NAMES()->[S]:(list S "parse_blocks" "count_bytes" "gather" "symbols" "sizes" "distances" "strand" "table" "check" "unpack" "lengths" "write_stream" "cost" "words_from" "add_words" "read_stream" "codes" "mirrored" "read_block")
+; A table has as many lines as the input bytes, or 2^15 and more. Lengths of codes are 0 to 15 for all that compress and decompress can ask for. With others, or blocks that do not rise, the kernels stop the program.
+fn low_length(I)->I:(band $0 15)
+fn a_total(I)->I:(band $0 0xffffffffffff)
+; an entry whose literal is a byte; one whose distance is below 2^28
+fn sound(I)->I:(if (== (ushr $0 50) 0) (band $0 0x1fc0ffff) (band $0 0x7ffffffff7ffff))
+fn near_by(I)->I:(band $0 0xffffffff0fffff)
+; word $1 of $0 with one bit changed, or with another in its place
+fn hit([I] I I)->[I]:(let ((a (@random $2)) (v (get_or $0 $1 0))) (if (< $1 (list_len $0)) (@set $0 $1 (if (== (band a 64) 0) (bxor v (shl 1 (band a 63))) (@random a))) $0))
+; how often symbol $0 occurs, of kind $2: few, mostly never, all alike, each 1.6 times the one before, or of any size below 2^40
+fn golden(I)->I:(fold (range 0 (@modulo $0 50)) 1 @grown)
+fn grown(I I)->I:(+ $0 (+ 1 (sdiv_or (* $0 5) 8 0)))
+fn how_often(I I I)->I:
+  (let ((a (@random (w+ $1 $0))) (b (ushr a 24)))
+    (case $2 (0 (band a 15)) (1 (if (== (band a 7) 0) (band b 255) 0)) (2 7) (3 (@golden $0)) (4 (band (@golden $0) (band a 0xffffffffff))) (_ (ushr b (band a 39)))))
+; case $1 for function $2
+fn one_case(I I I)->I:
+  (let ((s (w* (@random $1) 65536)) (a (w+ s 1000)) (b (w+ s 2000)) (c (w+ s 3000)) (d (w+ s 4000)) (e (w+ s 5000)) (f (w+ s 6000)))
+    (case $2
+      (0 (let ((w (@some s (band $1 3))) (r (@parse_blocks w (@some_ends b (* 8 (list_len w))) (get_or (list I 48 49 50 52) (band (ushr $1 2) 3) 48)))) (@sum_list (.2 r) (@sum_list (.1 r) (@sum_lists (.0 r) $0)))))
+      (1 (@sum_list (@count_bytes (@some a 3) (@an_int b) (@an_int c) (@a_count d) (map (@some e 1) @a_total)) $0))
+      (2 (@sum_bytes (@gather (@some_bytes a 3) (@some b (@mostly b 2)) (@an_int c) (@an_int d) (@some_bytes e 3)) $0))
+      (3 (let ((r (@symbols (@some a (@mostly a 2)) (@an_int b) (@an_int c) (@some d 0) (@some e 0)))) (@sum_list (.0 r) (@sum_list (.1 r) $0))))
+      (4 (@sum_bits (@sizes (@some a (@mostly a 2)) (@some b (@mostly b 1)) (@an_int c) (@some d (@mostly d 4)) (@some e (@mostly e 5)) (@some_bits f)) $0))
+      (5 (@sum_bits (@distances (@some a (@mostly a 2)) (@some b (@mostly b 1)) (@an_int c) (@some d (@mostly d 4)) (@some e (@mostly e 5)) (@some_bits f)) $0))
+      (6 (@sum_bits (@strand (@some a 3) (@an_int b) (@some c (@mostly c 4)) (@some_bits d) (@a_count e)) $0))
+      (7 (@sum_list (@table (map (if (== (band $1 7) 0) (@some a 0) (@some_lengths a)) @low_length) (if (== (band $1 7) 1) (band (@random b) 15) (+ 9 (band $1 3))) (@some c (@mostly c 3)) (if (== (band $1 3) 0) (@an_int d) 257)) $0))
+      (8 (@mix $0 (@check (@some_bytes a 3))))
+      (9 (let ((w (@some a 3)) (n (* 64 (+ 1 (list_len w)))) (at (map (range 0 (if (== (band $1 31) 0) 5 9)) @a_place s n))
+               (m (if (== (band $1 7) 0) (tup (@some b (@mostly b 1)) (@some c (@mostly c 5)) (@some d (@mostly d 5))) (@means))))
+           (@sum_bytes (@unpack w at (map (@some_lengths b) @low_length) (map (@some_lengths c) @low_length) (map (@some_lengths d) @low_length) m (if (== (band $1 63) 5) (band (@random e) 0xffff) (@a_length e)) (@a_count f)
+             (@some_bytes e 3) (if (== (band $1 15) 0) (@an_int s) (band (@random s) 4095))) $0)))
+      (10 (@sum_list (@lengths (map (range 0 (if (== (band $1 63) 0) (- 4096 (band a 7)) (@a_length b))) @how_often c (band $1 7)) (+ 1 (@modulo (ushr (@random d) 1) 15))) $0))
+      (11 (@sum_bits (@write_stream (@some_bytes a 3) (@some b (@mostly b 2)) (@some c (@mostly c 4)) (@some d (@mostly d 4)) (@some e (@mostly e 5)) (@some_bits f)) $0))
+      (12 (@mix $0 (@cost (@some a (@mostly a 1)) (if (== (band $1 7) 0) (@an_int b) (@a_length b)))))
+      (13 (@sum_list (@words_from (@some_bytes a 3) (- (@modulo (ushr (@random b) 1) 3000) 40) (@a_count c) (@some d 3)) $0))
+      (14 (@sum_bytes (@add_words (@some_bytes a 3) (@some b (@mostly b 3))) $0))
+      (15 (let ((n (- (band (@random s) 4095) (band $1 7))) (l (if (== (band $1 7) 0) (map (@some b (@mostly b 5)) @sound) (@fitted (map (@some_lengths b) @low_length) (map (range 0 288) @sense)))) (u (if (== (band $1 7) 1) (map (@some c (@mostly c 5)) @near_by) (@fitted (map (@some_lengths c) @low_length) (@far_meanings)))))
+            (@sum_bytes (@read_stream (@some a 3) (if (== (band $1 63) 9) (@an_int d) (@a_length f)) l u (@some_bytes e 3) n (+ 1 (band (@random f) (if (== (band $1 15) 3) 0xffffffff 63))) (if (== (band $1 7) 2) (@a_length s) (@most n 0))) $0)))
+      (16 (let ((l (map (@some_lengths a) @low_length)) (m (@min 15 (+ (fold l 1 @most) (@modulo (ushr (@random b) 1) 3))))) (@sum_list (@codes l m (@mirrored (if (== (band $1 7) 0) (band $1 15) m))) $0)))
+      (17 (@sum_list (@mirrored (band $1 15)) $0))
+      (_ (let ((g (@some_bytes a (if (== (band $1 7) 0) 3 1))) (n (bytes_len g)) (p (@parse_blocks (@words g 6) (list I n) 52)) (k (band $1 3)) (z (@some_bytes e 3))
+               (w (@append (@fill k -1 (@none)) (@write_block g (get_or (.0 p) 0 (@none)) 0 (get_or (.1 p) 0 0) n (@means))))
+               (r (@read_block (if (== (band $1 4) 0) w (@hit w (+ k (@modulo (ushr (@random b) 1) (if (== (band $1 8) 0) 12 (+ 1 (list_len w))))) c)) k z (if (== (band $1 48) 0) (band (@random s) 4095) (+ (bytes_len z) n)) (@means))))
+           (@mix (@sum_bytes (.1 r) (@sum_list (@zeros 1500) $0)) (.0 r))      ; the zeros would lie on an output whose memory was given back
+           ))))
+fn one_function(S I I I)->S:(@cat $0 (@cat (get_or (@NAMES) $1 "") (@cat " " (@cat (i64_to_str (fold (range $2 $3) 1 @one_case $1)) "\n"))))
+
+; ---- damage ----
+; $0 with one bit changed, a byte missing, 8 bytes changed, or its end missing; half of the changes among the first 400 bytes, where the tables are
+fn damaged(Bytes I)->Bytes:
+  (let ((n (bytes_len $0)) (a (@random (w+ $1 77))) (k (band (ushr a 3) 7)) (p (@modulo (ushr (@random a) 2) (if (< k 4) (@min 400 n) n))) (x (@random (w+ a 5))))
+    (case k (7 (@slice $0 0 p)) (6 (@join (@join (@slice $0 0 p) (@word_bytes x)) (@slice $0 (+ p 8) n))) (5 (@join (@slice $0 0 p) (@slice $0 (+ p 1) n)))
+      (_ (@join (@join (@slice $0 0 p) (u8_list_to_bytes (list I (band (bxor (@word_at $0 p) (shl 1 (band x 7))) 255)))) (@slice $0 (+ p 1) n)))))
+type Score = (* I I I I)      ; for damage: refused, same, others, sum. For round trips: bytes, good, wrong, sum
+; what comes out before anything is compared with the check value
+fn unchecked(Bytes I)->Bytes:(if (< $1 65536) (@read_small (@words $0 1) $0 $1) (@read_blocks (@words $0 1) $0 2 (@room (w+ $1 160)) $1 (w+ 1 (ushr $1 13)) (@means)))
+fn one_damage(Score I Bytes Bytes)->Score:
+  (let ((h (@damaged $2 $1)) (s (@mix (.3 $0) (@check (@unchecked h (bytes_len $3))))))
+    (match (@decompress h) ((_) (tup (+ (.0 $0) 1) (.1 $0) (.2 $0) s)) ((v) (if (== v $3) (tup (.0 $0) (+ (.1 $0) 1) (.2 $0) s) (tup (.0 $0) (.1 $0) (+ (.2 $0) 1) s)))))
+
+; ---- made-up inputs: heads of the file, short periods, few different bytes, joined ----
+fn doubled(Bytes I)->Bytes ~ $1:(if (<= $1 0) $0 (@doubled (@join $0 $0) (- $1 1)))
+fn a_piece(Bytes I I)->Bytes:      ; file, seed, longest
+  (let ((a (ushr (@random $1) 1)) (b (ushr (@random (w+ $1 1000003)) 1)) (z (@modulo b (+ $2 1))) (n (bytes_len $0)) (o (@modulo (ushr a 5) (if (> n 0) n 1))))
+    (case (band a 3)
+      (0 (@slice $0 0 (@min z n)))
+      (1 (let ((g (@doubled (@slice $0 o (@min n (+ o (+ 1 (@modulo (ushr a 30) 70))))) 13))) (@slice g 0 (@min z (bytes_len g)))))
+      (2 (let ((g (@doubled (@word_bytes (band a (shl 0x0101010101010101 (band b 7)))) 9))) (@slice g 0 (@min z (bytes_len g)))))
+      (_ (@slice $0 o (@min n (+ o (band z 1023)))))))
+fn add_piece(Bytes I Bytes I I)->Bytes:(@join $0 (@a_piece $2 (w+ (w* $3 16) $1) $4))
+; Long repeats more than 2^21 bytes back that compete with shorter ones a place later at the last distance: the greatest difference in price that repeats can have.
+fn a_digit(I I)->I:(w+ 48 (ushr (@random (@random (w+ (w* $1 4096) $0))) 61))
+fn some_digits(I I)->Bytes:(u8_list_to_bytes (map (range 0 $1) @a_digit $0))
+fn far_piece(I)->Bytes:(@some_digits (w+ 1000000 $0) (+ 14 (@modulo (ushr (@random $0) 1) 47)))
+fn far_first(Bytes I)->Bytes:(@join $0 (@join (@far_piece $1) (@some_digits (w+ 2000000 $1) 3)))
+fn far_then(Bytes I)->Bytes:
+  (let ((p (@far_piece $1)) (n (bytes_len p)) (a (ushr (@random (w+ $1 7)) 1)) (lead (@some_digits (w+ 3000000 $1) 10))
+        (b (@join (@join lead (@some_digits (w+ 4000000 $1) 1)) (@slice p 1 (+ 1 (@most 8 (- n (+ 4 (@modulo a 6)))))))))
+    (@join $0 (@join b (@join (@some_digits (w+ 5000000 $1) (@most 1 (- (+ 60 (@modulo (ushr a 9) 240)) (bytes_len b)))) (@join lead (@join p (@some_digits (w+ 6000000 $1) 5)))))))
+fn far_apart()->Bytes:(fold (range 0 1500) (@join (fold (range 0 1500) b"" @far_first) (@slice (@doubled (@word_bytes 0) 19) 0 2300000)) @far_then)
+; 24 bytes, then only the first 8 of them, then ($1 words) nothing that repeats, then the 24 again: the latest place with the same 8 bytes is short, the one before it long. The link between them counts
+; only up to 2^16 bytes back. Beyond that its line is another place's, unless that one was stepped over.
+fn a_word(Bytes I I)->Bytes:(@join $0 (@word_bytes (@random (w+ $1 $2))))
+fn long_one(Bytes I I)->Bytes:(@a_word (@a_word (@a_word $0 $1 $2) $1 (w+ $2 50000)) $1 (w+ $2 100000))
+fn long_back(Bytes I I)->Bytes:(@long_one $0 (- 999 $1) $2)      ; the last first, or all would be one repeat
+fn short_one(Bytes I I)->Bytes:(@join (@a_word (@a_word $0 $1 $2) $1 (w+ $2 150000)) b"2d")      ; 17 bytes: steps of two over the places 2^16 behind meet only half of them
+fn behind(I I)->Bytes:
+  (let ((s (w* $0 1000000)) (a (fold (range 0 1000) b"" @long_one s)))
+    (fold (range 0 1000) (fold (range 0 $1) (fold (range 0 1000) a @short_one s) @a_word (w+ s 200000)) @long_back s))
+; the first 80 are heads of 0 to 79 bytes, 80 to 99 end near 2^18, 100 to 119 near 2^16, 120 to 129 near 512, 130 is the one with repeats far apart, 131 to 134 have repeats of 24 bytes behind some of 8; one in five of the others is long
+fn head(Bytes I)->Bytes:(@slice $0 0 (@min $1 (bytes_len $0)))
+fn made(Bytes I)->Bytes:
+  (if (< $1 80) (@head $0 $1) (if (< $1 100) (@head $0 (+ 262054 $1)) (if (< $1 120) (@head $0 (+ 65426 $1)) (if (< $1 130) (@head $0 (+ 386 $1)) (if (== $1 130) (@far_apart) (if (< $1 135) (@behind $1 (* 2000 (- $1 128)))
+    (fold (range 0 (band (@random (w+ $1 9)) 7)) b"" @add_piece $0 $1 (if (== (@modulo $1 5) 0) 100000 3000))))))))
+fn one_made(Score I Bytes)->Score:
+  (let ((d (@made $2 $1)) (c (@compress d)) (g (match (@decompress c) ((_) false) ((v) (== v d)))))
+    (tup (+ (.0 $0) (bytes_len d)) (if g (+ (.1 $0) 1) (.1 $0)) (if g (.2 $0) (+ (.2 $0) 1)) (@mix (.3 $0) (@check c))))
+
+fn cat(S S)->S:(str_concat $0 $1)
+fn told([S] Score)->Out:
+  (tup (if (== (.2 $1) 0) 0 1) (list (* S Bytes)) (str_to_bytes (fold (list S (i64_to_str (.0 $1)) (get_or $0 1 "") (i64_to_str (.1 $1)) " WRONG " (i64_to_str (.2 $1)) " sum " (i64_to_str (.3 $1)) "\n") (get_or $0 0 "") @cat)) b"")
+fn digit_in(I I Bytes)->I:(w+ (w* 10 $0) (w- (band (@word_at $2 $1) 255) 48))
+fn number([S] I)->I:(let ((b (str_to_bytes (get_or $0 $1 "0")))) (band (fold (range 0 (bytes_len b)) 0 @digit_in b) 0xffffffff))
+fn cli_main([S])->Out eff(fs.read):
+  (let ((what (get_or $0 1 "")))
+    (if (== what "kernels") (tup 0 (list (* S Bytes)) (str_to_bytes (fold (if (> (list_len $0) 4) (list I (@number $0 4)) (range 0 (list_len (@NAMES)))) "" @one_function (@number $0 2) (@number $0 3))) b"")
+      (let ((of (range (@number $0 3) (@number $0 4))) (z (tup 0 0 0 1)))
+        (match (fs_read (get_or $0 2 "")) ((_) (tup 2 (list (* S Bytes)) b"" (str_to_bytes "check: cannot read the file\n")))
+          ((d) (case what
+            ("damage" (@told (list S "refused " " same ") (fold of z @one_damage (@compress d) d)))
+            ("made" (@told (list S "bytes " " good ") (fold of z @one_made d)))
+            (_ (tup 2 (list (* S Bytes)) b"" (str_to_bytes "use check kernels FROM COUNT [ONE], check damage FILE FROM COUNT or check made FILE FROM COUNT\n")))))))))
