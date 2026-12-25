@@ -14,31 +14,35 @@ all: rebuild
 
 # With another BAIFAI, an earlier program from `make zero`, there is no host to build: `make zero BAIFAI=PROGRAM NATIVE_SEED=PROGRAM` needs no Rust.
 RUST := $(filter target/release/baifai,$(BAIFAI))
-STARTED := $(filter $(START)/%,$(BAIFAI))
-host: $(if $(STARTED),start)
+host:
 	$(if $(RUST),cargo build --release --locked)
 
 # The two programs that start a build without Rust and without an earlier build: `baifai` and its backend `native`, from the download of a release.
-# toolchain/start.txt has the name of the release and the digests of both. A program with another digest is not run. macOS on ARM64 only.
+# `make start` puts them into target/start. toolchain/start.txt has the name of the release and the digests of both. They are compared here, while
+# make reads this file, before any other goal that would start from them: no rule has to remember it, and -i or -k doesn't skip it. macOS on ARM64 only.
 START_PIN := toolchain/start.txt
 START_FROM ?= https://github.com/tommac/baifai/releases/download
 STARTS := baifai/bin/baifai baifai/baifai/native
-START_LIST = { head -n 1 $(abspath $(START_PIN)); cd $(1) && shasum -a 256 $(STARTS); }
-START_CHECK = $(call START_LIST,$(1)) | cmp - $(START_PIN) || { echo "the programs in $(1) are not those that $(START_PIN) records" >&2; exit 1; }
-$(if $(STARTED),$(eval NATIVE_SEED ?= $(START)/baifai/baifai/native))
+START_LIST = { head -n 1 $(abspath $(START_PIN)); cd $(1) && shasum -a 256 $(STARTS) || echo "a program is missing"; }
+ifeq ($(BAIFAI),$(START)/baifai/bin/baifai)
+NATIVE_SEED ?= $(START)/baifai/baifai/native
+endif
+ifneq ($(filter $(abspath $(START))/%,$(abspath $(BAIFAI) $(NATIVE_SEED) $(CLI_SEED) $(CLI_BACKEND))),)
+ifneq ($(filter-out start start-pin,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(shell $(call START_LIST,$(START)) 2>/dev/null | cmp -s - $(START_PIN) && echo recorded),recorded)
+$(error $(START) does not have the two programs that $(START_PIN) records. Run `make start` first)
+endif
+endif
+endif
 .PHONY: start start-pin
-start: $(START)/release
-	$(call START_CHECK,$(START))
-
-$(START)/release: $(START_PIN)
+start: $(START_PIN)
 	mkdir -p $(START)/new $(START)/baifai/bin $(START)/baifai/baifai
-	curl -fsSL -o $(START)/new.tar.gz "$(START_FROM)/$$(head -n 1 $<)/baifai-$(HERE).tar.gz"
-	tar xzf $(START)/new.tar.gz -C $(START)/new $(STARTS)
-	$(call START_CHECK,$(START)/new)
-	for f in $(STARTS); do mv $(START)/new/$$f $(START)/$$f || exit 1; done
-	head -n 1 $< > $@
-
-$(addprefix $(START)/,$(STARTS)): | $(START)/release
+	$(call START_LIST,$(START)) 2>/dev/null | cmp -s - $< || { \
+		curl -fsSL -o $(START)/new.tar.gz "$(START_FROM)/$$(head -n 1 $<)/baifai-$(HERE).tar.gz" && \
+		tar xzf $(START)/new.tar.gz -C $(START)/new $(STARTS) && \
+		{ $(call START_LIST,$(START)/new) | cmp - $< || { echo "the download has other programs than $< records" >&2; exit 1; }; } && \
+		for f in $(STARTS); do mv $(START)/new/$$f $(START)/$$f || exit 1; done; }
+	@echo "$(START) has the programs of $$(head -n 1 $<)"
 
 $(START_PIN):
 	@echo "$@ records no release with starting programs yet: build with Rust, or name an earlier build with BAIFAI= and NATIVE_SEED=" >&2; exit 1
