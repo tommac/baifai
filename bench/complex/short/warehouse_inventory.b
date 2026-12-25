@@ -42,7 +42,8 @@ receive_stock(items deliveries)
   for sku quantity in deliveries
     need sku in inventory "unknown SKU {sku}"
     need quantity >= 0 "delivery quantities cannot be negative"
-    inventory[sku].on_hand += quantity
+    i = inventory[sku]
+    inventory[sku] = Item(sku i.name i.on_hand + quantity i.reorder_point i.pack_size)
   vals(inventory)
 
 stock_valuation(items unit_costs)

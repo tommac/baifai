@@ -47,7 +47,7 @@ groups(ps)
   best = {}
   for p in ps
     k v = p
-    if k in g and g[k][0] > v: best[k] = g[k]
+    if k in g and g[k][0] > v: best[k] = g[k][:]
     old = get(g k [])
     old += [v]
     g[k] = old
