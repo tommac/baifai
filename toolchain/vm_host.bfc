@@ -110,6 +110,10 @@ fn hex_nib(I)->S:
     (0 "0") (1 "1") (2 "2") (3 "3") (4 "4") (5 "5") (6 "6") (7 "7")
     (8 "8") (9 "9") (10 "a") (11 "b") (12 "c") (13 "d") (14 "e") (_ "f"))
 
+; the lowest $1 hexadecimal digits of $0, as `0x00ff`
+fn hex_number(I I)->S:
+  (str_concat "0x" (if (== $1 2) (@hex_encode (@u8_byte $0)) (@hex_encode (bytes_concat (@u8_byte (ushr $0 8)) (@u8_byte (band $0 255))))))
+
 fn hex_encode(Bytes)->S:
   (cfg
     (b0 ()
@@ -1737,9 +1741,10 @@ fn verify_one_node_hash([TypeEnt] {Bytes Node} Bytes)->(+ S U):
     (if (!= (.0 nd) $2)
       (err "node table key differs from node.id")
       (if (== nscc 0)
-        (if (== (@standalone_node_id $0 nd) $2)
-          (ok unit)
-          (err (str_concat "content hash mismatch for standalone node " (@hex_encode $2))))
+        (let ((own (@standalone_node_id $0 nd)))
+          (if (== own $2)
+            (ok unit)
+            (err (@cat4 "content hash mismatch for standalone node " (@hex_encode $2) ": computed " (@hex_encode own)))))
         (if (< nscc 2)
           (err "invalid singleton scc_members on node")
           ; Only the members are hashed, so a node outside its own list would keep any id.
@@ -1896,7 +1901,7 @@ fn r_uleb(Bytes I)->(+ Diag (* I I)):(@r_uleb_step $0 $1 0 0)
 fn r_count(Bytes I)->(+ Diag (* I I)):
   (let ((rc (@r_uleb $0 $1)?))
     (if (> (.0 rc) 1000000)
-      (err (@decode_err "collection count exceeds 1000000"))
+      (err (@decode_err (@cat3 "collection count " (i64_to_str (.0 rc)) " exceeds 1000000")))
       (ok rc)))
 
 fn r_sleb_step(Bytes I I I)->(+ Diag (* I I)) ~ (clamp (w- 10 $2) 0 10):
@@ -1929,11 +1934,22 @@ fn r_raw_str(Bytes I)->(+ Diag (* S I)):
       ((_) (err (@decode_err "invalid UTF-8 in binary payload")))
       ((s) (ok (tup s (.1 rb))))))
 
+; Entry 255 of the type table is a type that the front end could not find. No file may hold one: only `check_unfinished_json` lets it pass,
+; to say what is wrong with a program. In a module it is -1, as for a register without a type.
+fn unknown_type_at([TypeEnt] I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) -1)
+    ((te) (if (== (.0 te) 255) $1 (@unknown_type_at $0 (+ $1 1)))))
+
+; the number of types that the readers below take as their last argument, with the entry above, counted from 1, in the upper half
+fn type_count([TypeEnt] B)->I:
+  (if $1 (w+ (list_len $0) (shl (+ (@unknown_type_at $0 0) 1) 32)) (list_len $0))
+
 fn r_type_ref(Bytes I I)->(+ Diag (* I I)):
   (let ((ri (@r_uleb $0 $1)?))
-    (if (| (< (.0 ri) 0) (>= (.0 ri) $2))
+    (if (| (< (.0 ri) 0) (>= (.0 ri) (band $2 4294967295)))
       (err (@decode_err (str_concat "out-of-bounds TypeIdx " (i64_to_str (.0 ri)))))
-      (ok ri)))
+      (if (== (w+ (.0 ri) 1) (ushr $2 32)) (ok (tup -1 (.1 ri))) (ok ri))))
 
 fn r_type_refs_loop(Bytes I I I)->(+ Diag (* [I] I)):
   (cfg
@@ -1967,25 +1983,26 @@ fn r_type_refs_loop(Bytes I I I)->(+ Diag (* [I] I)):
       (%12 @pos_or0 %11)
       (jmp (b1 %10 %8 %9 %12))))
 
-fn r_one_type_ent(Bytes I I)->(+ Diag (* TypeEnt I)):
+; $3: entry 255 may be there
+fn r_one_type_ent(Bytes I I B)->(+ Diag (* TypeEnt I)):
   (let ((rt (@r_u8 $0 $1)?)
         (tag (.0 rt))
         (p1 (.1 rt))
         (empty_c (list I)))
-    (if (& (>= tag 0) (<= tag 4))
+    (if (| (& (>= tag 0) (<= tag 4)) (& $3 (== tag 255)))
       (ok (tup (tup tag empty_c) p1))
       (if (== tag 16)
         (let ((ra (@r_count $0 p1)?)
               (ar (.0 ra)))
           (if (| (== ar 0) (> ar 255))
-            (err (@decode_err "invalid tuple arity in TypeTable"))
+            (err (@decode_err (@cat3 "invalid tuple arity " (i64_to_str ar) " in TypeTable")))
             (let ((rc (@r_type_refs_loop $0 (.1 ra) ar $2)?))
               (ok (tup (tup 16 (.0 rc)) (.1 rc))))))
         (if (== tag 17)
           (let ((ra (@r_count $0 p1)?)
                 (ar (.0 ra)))
             (if (| (< ar 2) (> ar 255))
-              (err (@decode_err "invalid sum arity in TypeTable"))
+              (err (@decode_err (@cat3 "invalid sum arity " (i64_to_str ar) " in TypeTable")))
               (let ((rc (@r_type_refs_loop $0 (.1 ra) ar $2)?))
                 (ok (tup (tup 17 (.0 rc)) (.1 rc))))))
           (if (== tag 18)
@@ -1995,9 +2012,9 @@ fn r_one_type_ent(Bytes I I)->(+ Diag (* TypeEnt I)):
               (let ((rk (@r_type_ref $0 p1 $2)?)
                     (rv (@r_type_ref $0 (.1 rk) $2)?))
                 (ok (tup (tup 19 (list I (.0 rk) (.0 rv))) (.1 rv))))
-              (err (@decode_err (str_concat "unknown type tag " (i64_to_str tag))))))))))
+              (err (@decode_err (str_concat "unknown type tag " (@hex_number tag 2))))))))))
 
-fn r_types_loop(Bytes I I)->(+ Diag (* [TypeEnt] I)):
+fn r_types_loop(Bytes I I B)->(+ Diag (* [TypeEnt] I)):
   (cfg
     (b0 ()
       (%0 list_new TypeEnt)
@@ -2015,7 +2032,8 @@ fn r_types_loop(Bytes I I)->(+ Diag (* [TypeEnt] I)):
       (%4 inj 1 (+ Diag (* [TypeEnt] I)) %3)
       (ret %4))
     (b3 ()
-      (%5 @r_one_type_ent $0 %101 %100)
+      (%20 @type_count %102 $3)
+      (%5 @r_one_type_ent $0 %101 %20 $3)
       (match %5 b4 b5))
     (b4 (Diag)
       (%6 inj 0 (+ Diag (* [TypeEnt] I)) ^0)
@@ -2263,7 +2281,7 @@ fn r_inst(Bytes I I [S] [Bytes])->(+ Diag (* Inst I)):
               (rt (@r_type_ref $0 (.1 rh) $2)?)
               (ra (@r_operands_vec $0 (.1 rt))?))
           (ok (tup (tup dst 127 (.0 rh) (.0 rt) 0 "" eb (.0 ra)) (.1 ra)))))
-      (_ (err (@decode_err (str_concat "unknown instruction opcode " (i64_to_str op)))))))
+      (_ (err (@decode_err (str_concat "unknown instruction opcode " (@hex_number op 2)))))))
 
 fn r_insts_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Inst] I)):
   (cfg
@@ -2309,7 +2327,7 @@ fn r_one_block(Bytes I I [S] [Bytes])->(+ Diag (* Block I)):
         (rf (@r_u8 $0 (.1 rps))?)
         (bflags (.0 rf)))
     (if (!= (band bflags (bxor 255 7)) 0)
-      (err (@decode_err "unknown block flags"))
+      (err (@decode_err (str_concat "unknown block flags " (@hex_number bflags 2))))
       (let ((is_loop (!= (band bflags 1) 0))
             (rinv (@r_opt_opd_flag $0 (.1 rf) (!= (band bflags 2) 0))?)
             (rdec (@r_opt_opd_flag $0 (.1 rinv) (!= (band bflags 4) 0))?)
@@ -2375,9 +2393,11 @@ fn r_blocks_n_loop(Bytes I I I [S] [Bytes])->(+ Diag (* [Block] I)):
 
 ; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
 ; another program, so it is refused.
-fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.1 $0) 1))
-fn r_dense_b((* B I) Block)->(* B I):(fold (.4 $1) $0 @r_dense_i)
-fn r_dense([Block])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
+; The state is the number that comes next and, once one is wrong, the one that is there.
+fn r_dense_i((* I (+ U I)) Inst)->(* I (+ U I)):
+  (match (.1 $0) ((_) (if (== (.0 $1) (.0 $0)) (tup (w+ (.0 $0) 1) (.1 $0)) (tup (.0 $0) (some (+ U I) (.0 $1))))) ((_) $0))
+fn r_dense_b((* I (+ U I)) Block)->(* I (+ U I)):(fold (.4 $1) $0 @r_dense_i)
+fn r_dense([Block])->(* I (+ U I)):(fold $0 (tup 0 (none (+ U I))) @r_dense_b)
 
 fn r_opt_region(Bytes I I [S] [Bytes])->(+ Diag (* OptRegn I)):
   (let ((rp (@r_u8 $0 $1)?))
@@ -2386,9 +2406,11 @@ fn r_opt_region(Bytes I I [S] [Bytes])->(+ Diag (* OptRegn I)):
       (if (== (.0 rp) 1)
         (let ((rc (@r_count $0 (.1 rp))?)
               (rb (@r_blocks_n_loop $0 (.1 rc) (.0 rc) $2 $3 $4)?))
-          (if (@r_dense (.0 rb)) (ok (tup (some OptRegn (.0 rb)) (.1 rb)))
-            (err (@decode_err "registers are not numbered in listed order"))))
-        (err (@decode_err "invalid optional region tag")))))
+          (let ((order (@r_dense (.0 rb))))
+            (match (.1 order)
+              ((_) (ok (tup (some OptRegn (.0 rb)) (.1 rb))))
+              ((found) (err (@decode_err (@cat5 "register %" (i64_to_str found) " is listed where %" (i64_to_str (.0 order)) " belongs")))))))
+        (err (@decode_err (str_concat "invalid optional region tag " (i64_to_str (.0 rp))))))))
 
 fn r_nids_n_loop(Bytes I I)->(+ Diag (* [Bytes] I)):
   (cfg
@@ -2454,7 +2476,7 @@ fn r_i64_list_loop(Bytes I I)->(+ Diag (* [I] I)):
       (%12 @pos_or0 %11)
       (jmp (b1 %10 %8 %9 %12))))
 
-fn r_opt_mock_i64(Bytes I)->(+ Diag (* (+ U [I]) I)):
+fn r_opt_mock_i64(Bytes I S)->(+ Diag (* (+ U [I]) I)):
   (let ((rt (@r_u8 $0 $1)?))
     (if (== (.0 rt) 0)
       (ok (tup (none (+ U [I])) (.1 rt)))
@@ -2462,7 +2484,7 @@ fn r_opt_mock_i64(Bytes I)->(+ Diag (* (+ U [I]) I)):
         (let ((rc (@r_count $0 (.1 rt))?)
               (rl (@r_i64_list_loop $0 (.1 rc) (.0 rc))?))
           (ok (tup (some (+ U [I]) (.0 rl)) (.1 rl))))
-        (err (@decode_err "invalid mock sequence tag")))))
+        (err (@decode_err (@cat4 "invalid " $2 " mock tag " (i64_to_str (.0 rt))))))))
 
 fn r_mock_map_step(Bytes I [S] [Bytes] {S Bytes})->(+ Diag (* {S Bytes} I)):
   (let ((rk (@r_str_idx $0 $1 $2)?)
@@ -2505,14 +2527,14 @@ fn r_mocks(Bytes I [S] [Bytes])->(+ Diag (* Mocks I)):
     (if (== (.0 rt) 0)
       (ok (tup (@default_mocks) (.1 rt)))
       (if (== (.0 rt) 1)
-        (let ((rc (@r_opt_mock_i64 $0 (.1 rt))?)
-              (rr (@r_opt_mock_i64 $0 (.1 rc))?)
+        (let ((rc (@r_opt_mock_i64 $0 (.1 rt) "clock")?)
+              (rr (@r_opt_mock_i64 $0 (.1 rc) "rand")?)
               (rfs_n (@r_count $0 (.1 rr))?)
               (rfs (@r_mock_map_loop $0 (.1 rfs_n) (.0 rfs_n) $2 $3)?)
               (rnt_n (@r_count $0 (.1 rfs))?)
               (rnt (@r_mock_map_loop $0 (.1 rnt_n) (.0 rnt_n) $2 $3)?))
           (ok (tup (tup (.0 rc) (.0 rr) (.0 rfs) (.0 rnt)) (.1 rnt))))
-        (err (@decode_err "invalid mocks tag")))))
+        (err (@decode_err (str_concat "invalid mocks tag " (i64_to_str (.0 rt))))))))
 
 fn r_one_node(Bytes I I [S] [Bytes] Bytes B)->(+ Diag (* Node Bytes I)):
   (let ((rid (@r_take $0 $1 32)?)
@@ -2526,14 +2548,14 @@ fn r_one_node(Bytes I I [S] [Bytes] Bytes B)->(+ Diag (* Node Bytes I)):
             (rk (@r_u8 bs 0)?)
             (kind (.0 rk)))
         (if (& (!= kind 0) (!= kind 1))
-          (err (@decode_err "unknown node kind"))
+          (err (@decode_err (str_concat "unknown node kind " (i64_to_str kind))))
           (let ((rpc (@r_count bs (.1 rk))?)
                 (rps (@r_type_refs_loop bs (.1 rpc) (.0 rpc) $2)?)
                 (rrt (@r_type_ref bs (.1 rps) $2)?)
                 (ref (@r_u8 bs (.1 rrt))?)
                 (eff (.0 ref)))
             (if (!= (band eff (bxor 255 0x7f)) 0)
-              (err (@decode_err "unknown effect bitmask"))
+              (err (@decode_err (str_concat "unknown effect bitmask " (@hex_number eff 2))))
               (let ((rsc_n (@r_count bs (.1 ref))?)
                     (rsc (@r_nids_n_loop bs (.1 rsc_n) (.0 rsc_n))?)
                     (r0 (@r_opt_region bs (.1 rsc) $2 $3 $4)?)
@@ -2592,7 +2614,7 @@ fn r_one_alias(Bytes I [S] {Bytes Node} S B {S Bytes} {Bytes S})->(+ Diag (* {S 
     (if (& $5 (>= (@str_cmp $4 al) 0))
       (err (@decode_err "Alias Directory is not strictly sorted"))
       (match (map_get $3 tid)
-        ((_) (err (@decode_err (str_concat "alias targets missing NodeId: " al))))
+        ((_) (err (@decode_err (@cat4 "alias '" al "' targets missing NodeId " (@hex_encode tid)))))
         ((_)
           (let ((pals (match (map_get $7 tid) ((_) (map_put $7 tid al)) ((_) $7))))
             (ok (tup (map_put $6 al tid) pals al (.1 rt))))))))
@@ -2665,7 +2687,7 @@ fn r_one_cert(Bytes I {Bytes Node} {Bytes CertInfo})->(+ Diag (* {Bytes CertInfo
   (let ((rid (@r_take $0 $1 32)?)
         (nid (.0 rid)))
     (match (map_get $2 nid)
-      ((_) (err (@decode_err "certificate targets missing NodeId")))
+      ((_) (err (@decode_err (str_concat "certificate targets missing NodeId " (@hex_encode nid)))))
       ((_)
         (let ((rraw (@r_raw_bytes $0 (.1 rid))?)
               (ci (@validate_cert_json (.0 rraw))?))
@@ -2789,12 +2811,12 @@ fn module_has_holes(Module)->B:
 fn check_total_proven_flag_one({Bytes Node} {Bytes CertInfo} Bytes)->(+ Diag U):
   (let ((nd (get_or $0 $2 (@default_node))))
     (if (!= (band (.4 nd) 1) 0)
-      (err (@decode_err (str_concat "header TOTAL_PROVEN violation: node declares 'diverge' effect: " (@hex_encode $2))))
+      (err (@decode_err (@cat3 "header TOTAL_PROVEN violation: node " (@hex_encode $2) " declares 'diverge' effect")))
       (if (& (== (.1 nd) 0) (== (.4 nd) 0))
         (let ((ci (get_or $1 $2 (tup 0 ""))))
           (if (== (.0 ci) 1)
             (ok unit)
-            (err (@decode_err (str_concat "header TOTAL_PROVEN violation: pure fn lacks embedded Proven certificate: " (@hex_encode $2))))))
+            (err (@decode_err (@cat3 "header TOTAL_PROVEN violation: pure fn " (@hex_encode $2) " lacks an embedded Proven certificate")))))
         (ok unit))))
 
 fn check_total_proven_flag_loop({Bytes Node} {Bytes CertInfo} [Bytes] I)->(+ Diag U):
@@ -2834,9 +2856,10 @@ fn decode_bf_payload(Bytes I)->(+ Diag Module):
              "found" (i64_to_str ir_ver)))
       (let ((rnm (@r_raw_str $0 (.1 rv))?)
             (rtc (@r_count $0 (.1 rnm))?)
-            (rts (@r_types_loop $0 (.1 rtc) (.0 rtc))?)
+            (unfinished (!= (band $1 8) 0))
+            (rts (@r_types_loop $0 (.1 rtc) (.0 rtc) unfinished)?)
             (types (.0 rts))
-            (ntypes (list_len types))
+            (ntypes (@type_count types unfinished))
             (rsc (@r_count $0 (.1 rts))?)
             (rst (@r_strings_loop $0 (.1 rsc) (.0 rsc))?)
             (strs (.0 rst))
@@ -2864,7 +2887,7 @@ fn decode_bf_payload(Bytes I)->(+ Diag Module):
                     (hdr_partial (!= (band $1 1) 0))
                     (hdr_total (!= (band $1 4) 0)))
                 (if (!= actual_partial hdr_partial)
-                  (err (@decode_err "header PARTIAL flag disagrees with actual hole presence"))
+                  (err (@decode_err (@cat5 "header PARTIAL flag (" (if hdr_partial "true" "false") ") disagrees with actual hole presence (" (if actual_partial "true" "false") ")")))
                   (if hdr_total
                     (if actual_partial
                       (err (@decode_err "header TOTAL_PROVEN flag cannot be set on a partial module with holes"))
@@ -2893,7 +2916,7 @@ fn decode_bf_module(Bytes)->(+ Diag Module):
                     (rr (@r_u16_le $0 10)?)
                     (rplen (@r_u32_le $0 12)?))
                 (if (!= (band flags (bxor 65535 7)) 0)
-                  (err (@decode_err "unknown container flags"))
+                  (err (@decode_err (str_concat "unknown container flags " (@hex_number flags 4))))
                   (if (!= (.0 rr) 0)
                     (err (@decode_err "non-zero reserved header field"))
                     (if (!= (w+ 48 (.0 rplen)) n)
@@ -4896,9 +4919,8 @@ fn chk_inst_op(ChkCtx Inst [Block] S [[B]] {I RegDef} I I B Coord)->(* ChkCtx I 
           (tup (.0 rs) ty1 0)))
       (_ (tup $0 -1 0))))
 
-fn mk_dup_reg_diag(S I I I I)->Diag:
-  (let ((op_s (@opcode_name_u $3))
-        (c (@mk_coord_inst $0 $1 $2 op_s))
+fn mk_dup_reg_diag(S I I S I)->Diag:
+  (let ((c (@mk_coord_inst $0 $1 $2 $3))
         (rs (i64_to_str $2))
         (msg (@cat5 "duplicate SSA register definition '%" rs "' (already defined in b" (i64_to_str $4) ")")))
     (@diag_with_detail (@diag_with_coord (@mk_diag "E_DUPLICATE_REG" msg) c) "reg" rs))
@@ -4940,7 +4962,9 @@ fn chk_prescan_insts(ChkCtx [Inst] I S I {I RegDef})->(* ChkCtx {I RegDef}):
       (%14 proj 0 %13)
       (%15 proj 1 %13)
       (%16 proj 0 ^0)
-      (%27 @mk_dup_reg_diag $3 $4 %14 %15 %16)
+      (%25 proj 2 %13)
+      (%26 @inst_name %15 %25)
+      (%27 @mk_dup_reg_diag $3 $4 %14 %26 %16)
       (%28 @chk_push_diag %101 %27)
       (%29 tup $4 %100 -1 %13)
       (%30 map_put %102 %14 %29)
@@ -5124,7 +5148,8 @@ fn chk_block_insts_loop(ChkCtx [Inst] I [Block] S [[B]] {I RegDef} I B I)->(* Ch
       (%3 @get_inst $1 %100)
       (%4 proj 0 %3)
       (%5 proj 1 %3)
-      (%6 @opcode_name_u %5)
+      (%200 proj 2 %3)
+      (%6 @inst_name %5 %200)
       (%7 @mk_coord_inst $4 $7 %4 %6)
       (%8 @chk_inst_op %101 %3 $3 $4 $5 %102 $7 %100 $8 %7)
       (%9 proj 0 %8)
@@ -6303,6 +6328,14 @@ fn check_bf_named_json(Bytes S B)->(+ S S):
                   (err (@cat3 "{\"diagnostics\":" (@diags_to_json tdiags) ",\"success\":false}"))
                   (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes misses))))
               (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes misses))))))))
+
+; Why a program with types that the front end could not find is refused. $0: the module as `bf.encode_module` writes it
+fn check_unfinished_json(Bytes S)->(+ Diag S):
+  (let ((flags (.0 (try (@r_u16_le $0 8))))
+        (m (try (@decode_bf_payload (@slice_u $0 48 (bytes_len $0)) (bor flags 8))))
+        (chk (@check_module_static m)))
+    (if (== (list_len (.1 chk)) 0) (err (+ Diag S) (@mk_diag "E_WIRE" "unknown primitive type"))
+      (ok (+ Diag S) (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))))
 
 fn check_bf_json(Bytes B)->(+ S S):(@check_bf_named_json $0 "<bytes>" $1)
 

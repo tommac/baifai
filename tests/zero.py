@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Compare the BAIFAI-built `baifai` with the Rust one: same bytes, same output, same exit code.
 
-    python3 tests/zero.py FREE RUST [--controls | --files GLOB [--sample N] | --others] [--guest COMPILER.bf] [--only TEXT] [--commands self-build,verify,...] [--limit PROCESSOR_SECONDS] [--jobs N]
+    python3 tests/zero.py FREE RUST [--controls [--mutants N] | --files GLOB [--sample N] | --others] [--guest COMPILER.bf] [--only TEXT] [--commands self-build,verify,...] [--limit PROCESSOR_SECONDS] [--jobs N]
         [--style text]
 
 Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
-evolution/proof_controls.json, whose verdict is known, in place of the usual files, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, and sources with wide and deep types. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
+evolution/proof_controls.json, whose verdict is known, in place of the usual files, `--mutants` takes N variations of them, the same ones each time, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, sources with wide and deep types, sources with types that do not fit, and files with a damaged byte. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
 import argparse, base64, collections, concurrent.futures, ctypes, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
@@ -92,6 +92,9 @@ PATCHES = {
     "block": {"operations": [{"op": "patch_block", "target": SKETCH, "block": 77, "replacement": {"p": [], "i": [], "t": ["ret", 1]}}]},
     "region": {"operations": [{"op": "patch_block", "target": SKETCH, "region": "post", "block": 0, "replacement": {"p": [], "i": [], "t": ["ret", True]}}]},
 }
+COUNTERS = json.dumps({"strain_id": "main@2.0.0", "active_genes": [], "genes_exercised": [], "assemble_or_patch_attempts": 7, "failed_check_attempts": 2, "diagnostics_encountered": {"E_TYPE": 2},
+                       "counterexamples_caught_by_verify": 1, "total_vm_steps": 900, "wire_bytes_per_node_avg": 51, "last_program_id": "0" * 64})
+DAMAGED = ["examples/core.wire.json", "examples/packed.bfc", "examples/holes.wire.json", "examples/files.bfc", "examples/total_showcase.bfc"]
 SESSION = """sync --population population.json --seed 7
 assemble packed.bfc a.bf --no-cache
 assemble wrong.bfc a.bf --no-cache
@@ -403,6 +406,44 @@ def wide(rust, free, guest, limit):
     return sum(bool(x[0]) for x in found), len(found)
 
 
+def damaged(rust, free, guest, limit, count=400):
+    """a file with one byte changed or cut out, and the checksum corrected, is refused with the same code or read as the same module"""
+    rnd, found = random.Random(1), 0
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        d = pathlib.Path(t)
+        for i, name in enumerate(DAMAGED):
+            run([rust, "self-build", name, str(d / f"{i}.bf"), "--compiler", guest, "--allow-partial"], limit)
+        whole = [(d / f"{i}.bf").read_bytes() for i in range(len(DAMAGED))]
+        for i in range(count):
+            file = bytearray(rnd.choice(whole))
+            at = rnd.choice([8, 9, *range(48, len(file))] if i % 4 else range(48, min(len(file), 200)))
+            file[at:at + 1] = b"" if at >= 48 and i % 5 == 0 else bytes([rnd.choice([file[at] ^ 1, file[at] ^ 128, 255, 0, rnd.randrange(256)])])
+            file[12:16], file[16:48] = (len(file) - 48).to_bytes(4, "little"), hashlib.sha256(file[48:]).digest()
+            (d / "m.bf").write_bytes(file)
+            for argv in (["check", "m.bf", "--json", "--no-cache"], ["inspect", "m.bf", "--json"]):
+                r, f = (run([p, *argv], limit, d) for p in (rust, free))
+                if r[:3] != f[:3]:
+                    codes = [(x[0], re.findall(rb'"code": ?"[^"]*"', x[1] + x[2])) for x in (r, f)]
+                    words = r[0] != 0 and codes[0] == codes[1]
+                    found += not words
+                    print(f"{'words' if words else 'DIFFERENT':10} damaged file {i}, byte {at}: {' '.join(argv)}\n    {(r[1] + r[2])[:300]}\n    {(f[1] + f[2])[:300]}", flush=True)
+    return found, 2 * count
+
+
+def unfinished(rust, free, guest, limit):
+    """both programs refuse a source with a wrong operand or a wrong use of its result in the same words"""
+    found = 0
+    for name, text in zero_cases.UNFINISHED.items():
+        with tempfile.TemporaryDirectory(prefix="zero-") as t:
+            d = pathlib.Path(t)
+            (d / "m.bfc").write_text("!bf2 m\n" + text + "\n")
+            calls = [[c, "m.bfc", "o.bf", *more, *flag] for c, more in (("self-build", ["--compiler", guest]), ("build-total", ["--no-cache"])) for flag in (["--json"], [])]
+            bad = [argv[0] for argv in calls if len({run([p, *argv], limit, d)[:3] for p in (rust, free)}) > 1]
+            found += bool(bad)
+            print(f"{'DIFFERENT' if bad else 'same':10} refusal of {name}  {' '.join(bad)}", flush=True)
+    return found, len(zero_cases.UNFINISHED)
+
+
 def policy():
     """the program carries a copy of the text of evolution/model_scope.bfc, because BAIFAI cannot take a constant from a file"""
     line = next(x for x in (ROOT / "toolchain/driver.bfc").read_text().splitlines() if x.startswith("fn SCOPE_POLICY()->S:"))
@@ -433,7 +474,12 @@ def others(rust, free, guest, limit, only):
                     (o / f"{name}.json").write_text(json.dumps(patch))
                 if "{bf}" in line:
                     run([rust, "self-build", "examples/packed.bfc", str(o / "in.bf"), "--compiler", guest], limit)
-                done = run(styled([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"]), limit)
+                at = ROOT
+                if line.startswith("evolve report"):  # it repeats the counters of the session, which any other run in the same folder changes
+                    at = o / "session"
+                    at.mkdir()
+                    (at / ".baifai-session.json").write_text(COUNTERS)
+                done = run(styled([program, *(x.format(o=o, bf=o / "in.bf") for x in line.split()), "--json"]), limit, at)
                 plain = lambda b: STEPS.sub(b"", b.replace(str(o).encode(), b"{o}"))
                 if "keygen" in line:  # a new key each time
                     plain = lambda b: re.sub(rb"[0-9a-f]{16,}", b"", b.replace(str(o).encode(), b"{o}"))
@@ -448,7 +494,7 @@ def others(rust, free, guest, limit, only):
     count = len(OTHERS.splitlines())
     if not only:
         bad, count = bad + session(rust, free, limit), count + len(SESSION.splitlines())
-        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), policy()):
+        for more in (daemon(rust, free, limit), apps(rust, free, limit), studies(rust, free, limit), reordered(rust, free, limit), forged(rust, free, limit), stored(rust, free, limit), wide(rust, free, guest, limit), unfinished(rust, free, guest, limit), damaged(rust, free, guest, limit), policy()):
             bad, count = bad + more[0], count + more[1]
     print("different:", bad, "of", count)
     return 1 if bad else 0
@@ -459,7 +505,7 @@ def main():
     ap.add_argument("free"), ap.add_argument("rust")
     ap.add_argument("--guest", default="target/baifai/rebuilt.bf"), ap.add_argument("--only", default=""), ap.add_argument("--limit", type=float, default=50)
     ap.add_argument("--jobs", type=int, default=4), ap.add_argument("--commands", default=",".join(["self-build", *ON_MODULE, *ON_SOURCE])), ap.add_argument("--keep", default="")
-    ap.add_argument("--controls", action="store_true"), ap.add_argument("--files", default=""), ap.add_argument("--sample", type=int, default=0), ap.add_argument("--others", action="store_true")
+    ap.add_argument("--controls", action="store_true"), ap.add_argument("--mutants", type=int, default=0), ap.add_argument("--files", default=""), ap.add_argument("--sample", type=int, default=0), ap.add_argument("--others", action="store_true")
     ap.add_argument("--style", choices=STYLES, default="json", help="how the programs are asked to print")
     a = ap.parse_args()
     global style
@@ -484,6 +530,12 @@ def main():
                 path.write_text("!bf2 control\n" + case["source"] + "\n")
                 known[str(path)] = [None] if kind == "accept" else case["expect"]
         names = list(known)
+        if a.mutants:
+            names = []
+            for i, (name, text) in enumerate(zero_cases.mutants([(p, pathlib.Path(p).read_text()) for p in known], a.mutants)):
+                names.append(str(out / f"{i:04d}_{pathlib.Path(name).name}"))
+                pathlib.Path(names[-1]).write_text(text)
+            known = {}
     names = [f for f in names if a.only in f and (ROOT / f).exists()]
     bad = collections.Counter()
 

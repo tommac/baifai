@@ -43,6 +43,7 @@ type SumFact = (* (* I I128) (* I I128) (* B I128))
 ; DBM state: (vars, index, matrix, bool_facts, non_zero, unsat, work, sums)
 ; Induction relates exact sums to their operands and to each other. It counts down `work`, the cells of the matrix that one
 ; attempt may still visit, so that a hopeless attempt ends and the verdict is the same on every machine. Elsewhere `work` is -1.
+; Each region starts with the full budget of the attempt, which the functions that execute one get as an argument.
 type Dbm = (* [SymVar] {SymVar I} [[I128]] {SymVar B} {SymVar B} B I [ExactSum])
 type DbmExit = (* Dbm Opd I)
 
@@ -64,7 +65,7 @@ type KnownCall = (* Bytes [I] I)
 ; and, without induction too, the function whose postcondition every return outside a call has to meet, or no bytes
 type Contracts = (* B [Opd] (* B Bytes Opd) [KnownCall] [(* I Bytes I)] Bytes)
 ; AdtCfgBuilder state:
-; (types, tmap, aarena, blocks, next_reg, extra_params, base_param_count, extra_tag_bounds, allow_effect_ops, prefer_modular_proven, allow_opaque_eq, step_budget, contracts)
+; (types, tmap, aarena, blocks, next_reg, extra_params, base_param_count, extra_tag_bounds, allow_effect_ops, prefer_modular_proven, allow_opaque_eq, blocks that may still be unrolled, contracts)
 type AdtBuilder = (* [TypeEnt] {TypeEnt I} [AdtNode] [Blk] I [I] I [(* Opd I)] B B B I Contracts)
 
 ; Nested Fuzzer Bound Tree arena entry: (kind, has_bound, lo, hi, children)
@@ -2111,9 +2112,6 @@ fn work_left(I I)->I:
   (if (< $0 0) $0
     (let ((cost (* $1 $1))) (if (> $0 cost) (- $0 cost) 0)))
 
-fn full_work([Dbm])->I:
-  (if (< (.6 (get_or $0 0 (@dbm_new))) 0) -1 10000000)
-
 ; A row of the matrix may end early: a cell that is not there is 0 on the diagonal and has no bound elsewhere. Row 0 is always complete.
 ; So a new variable costs two cells, not a whole row and column, and the collector has little to walk through.
 fn dbm_none(I I)->I128:(if (== $0 $1) (@i128_zero) (@dbm_inf))
@@ -2294,6 +2292,23 @@ fn dbm_range_by_sums([[I128]] (* I128 I128) (* I I128) (* I I128) B [ExactSum] I
             (r2 (if $4 r1 (@dbm_range_by_sum $0 r1 $3 $2 $4 old))))
         (@dbm_range_by_sums $0 r2 $2 $3 $4 $5 (+ $6 1)))))
 
+fn three_bounds((* B I128) (* B I128) (* B I128))->(* B I128):(@both_bounds (@both_bounds $0 $1) $2)
+
+; `y = c - d` gives `one + other = c + (one - d) + (other - y)`. So a midpoint is at most the upper end of its interval, and it fits
+; however large the two ends are.
+fn dbm_range_by_gap([[I128]] (* I128 I128) (* I I128) (* I I128) ExactSum)->(* I128 I128):
+  (let ((y (tup (.0 $4) (@i128_zero)))
+        (z (tup 0 (@i128_zero)))
+        (up (@three_bounds (@dbm_gap $0 (.1 $4) z) (@dbm_gap $0 $2 (.2 $4)) (@dbm_gap $0 $3 y)))
+        (down (@three_bounds (@dbm_gap $0 z (.1 $4)) (@dbm_gap $0 (.2 $4) $2) (@dbm_gap $0 y $3))))
+    (tup (if (.0 down) (@i128_max (.0 $1) (@i128_neg (.1 down))) (.0 $1))
+         (if (.0 up) (@i128_min (.1 $1) (.1 up)) (.1 $1))))
+
+fn dbm_range_by_gaps([[I128]] (* I128 I128) (* I I128) (* I I128) [ExactSum] I)->(* I128 I128) ? (>= $5 0) ~ (ssub (list_len $4) $5):
+  (match (list_get $4 $5)
+    ((_) $1)
+    ((old) (@dbm_range_by_gaps $0 (if (.3 old) (@dbm_range_by_gap $0 (@dbm_range_by_gap $0 $1 $2 $3 old) $3 $2 old) $1) $2 $3 $4 (+ $5 1))))
+
 ; Bounds on the value of `a + b`, or `a - b` if $3 is true, before any wrapping.
 ; With the sums of induction, a guard such as `a <= MAX - b` also shows that `a + b` fits.
 fn dbm_sum_range(Dbm Opd Opd B I)->(* B I128 I128 Dbm):
@@ -2311,13 +2326,15 @@ fn dbm_sum_range(Dbm Opd Opd B I)->(* B I128 I128 Dbm):
                 (a (tup (.1 oa) (.2 oa)))
                 (b (tup (.1 ob) (.2 ob)))
                 (r1 (if $3 (@dbm_same_sum (.2 s2) r0 a b (@i128_zero)) r0))
-                (r2 (@dbm_range_by_sums (.2 s2) r1 a b $3 (.7 s2) 0)))
-            (tup true (.0 r2) (.1 r2) s2))))))
+                (r2 (@dbm_range_by_sums (.2 s2) r1 a b $3 (.7 s2) 0))
+                (r3 (if $3 r2 (@dbm_range_by_gaps (.2 s2) r2 a b (.7 s2) 0))))
+            (tup true (.0 r3) (.1 r3) s2))))))
 
 fn both_bounds((* B I128) (* B I128))->(* B I128):
   (tup (& (.0 $0) (.0 $1)) (@i128_add (.1 $0) (.1 $1)))
 
 ; `(a - b) - (c - d) = (a - c) + (d - b)`, and both terms have a bound. Likewise `(a + b) - (c + d) = (a - c) + (b - d)`.
+; With `y = c - d` the first one also gives `(a - b) - d = (a - c) + (y - b)`.
 fn facts_of_sums([[I128]] (* I I128) (* I I128) (* I I128) B [ExactSum] I [SumFact])->[SumFact] ? (>= $6 0) ~ (ssub (list_len $5) $6):
   (match (list_get $5 $6)
     ((_) $7)
@@ -2328,15 +2345,35 @@ fn facts_of_sums([[I128]] (* I I128) (* I I128) (* I I128) B [ExactSum] I [SumFa
             (next
               (if (!= (.3 old) $4) $7
                 (if $4
-                  (list_push (list_push $7
+                  (list_push (list_push (list_push (list_push $7
                     (tup $1 y (@both_bounds (@dbm_gap $0 $2 c) (@dbm_gap $0 d $3))))
                     (tup y $1 (@both_bounds (@dbm_gap $0 c $2) (@dbm_gap $0 $3 d))))
+                    (tup $1 d (@both_bounds (@dbm_gap $0 $2 c) (@dbm_gap $0 y $3))))
+                    (tup d $1 (@both_bounds (@dbm_gap $0 c $2) (@dbm_gap $0 $3 y))))
                   (list_push (list_push (list_push (list_push $7
                     (tup $1 y (@both_bounds (@dbm_gap $0 $2 c) (@dbm_gap $0 $3 d))))
                     (tup y $1 (@both_bounds (@dbm_gap $0 c $2) (@dbm_gap $0 d $3))))
                     (tup $1 y (@both_bounds (@dbm_gap $0 $2 d) (@dbm_gap $0 $3 c))))
                     (tup y $1 (@both_bounds (@dbm_gap $0 d $2) (@dbm_gap $0 c $3))))))))
         (@facts_of_sums $0 $1 $2 $3 $4 $5 (+ $6 1) next))))
+
+; `x = a + b` and `y = c - d` give `x - c = (a - d) + (b - y)`. So `d + q` is at most `c` if `q` is at most `c - d`: a midpoint stays
+; between the two ends.
+fn facts_of_gaps([[I128]] (* I I128) (* I I128) (* I I128) [ExactSum] I [SumFact])->[SumFact] ? (>= $5 0) ~ (ssub (list_len $4) $5):
+  (match (list_get $4 $5)
+    ((_) $6)
+    ((old)
+      (let ((y (tup (.0 old) (@i128_zero)))
+            (c (.1 old))
+            (d (.2 old))
+            (next
+              (if (! (.3 old)) $6
+                (list_push (list_push (list_push (list_push $6
+                  (tup $1 c (@both_bounds (@dbm_gap $0 $2 d) (@dbm_gap $0 $3 y))))
+                  (tup c $1 (@both_bounds (@dbm_gap $0 d $2) (@dbm_gap $0 y $3))))
+                  (tup $1 c (@both_bounds (@dbm_gap $0 $3 d) (@dbm_gap $0 $2 y))))
+                  (tup c $1 (@both_bounds (@dbm_gap $0 d $3) (@dbm_gap $0 y $2)))))))
+        (@facts_of_gaps $0 $1 $2 $3 $4 (+ $5 1) next))))
 
 fn dbm_add_facts(Dbm [SumFact] I)->Dbm ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (match (list_get $1 $2)
@@ -2362,7 +2399,8 @@ fn dbm_relate_sum(Dbm I Opd Opd B I)->Dbm:
                      (list SumFact (tup x a (@dbm_gap m z b)) (tup a x (@dbm_gap m b z)))
                      (list SumFact (tup x a (@dbm_gap m b z)) (tup a x (@dbm_gap m z b))
                                    (tup x b (@dbm_gap m a z)) (tup b x (@dbm_gap m z a)))))
-              (s2 (@dbm_add_facts st (@facts_of_sums m x a b $4 (.7 st) 0 own) 0)))
+              (sums (@facts_of_sums m x a b $4 (.7 st) 0 own))
+              (s2 (@dbm_add_facts st (if $4 sums (@facts_of_gaps m x a b (.7 st) 0 sums)) 0)))
           (tup (.0 s2) (.1 s2) (.2 s2) (.3 s2) (.4 s2) (.5 s2) (.6 s2) (list_push (.7 s2) (tup $1 a b $4)))))))
 
 ; variable $1 equals operand $2 plus $3
@@ -2747,6 +2785,33 @@ fn dbm_bind_block_args_loop(Dbm I I [Opd] I)->Dbm ? (>= $4 0) ~ (ssub (list_len 
 fn dbm_bind_block_args(Dbm I Edge)->Dbm:
   (@dbm_bind_block_args_loop $0 $1 (.0 $2) (.1 $2) 0)
 
+; Facts about `x = a / b`, rounded toward zero, for a divisor of at least 1 (`Dbm::relate_quotient` in
+; `src/verify.rs`). The quotient never shrinks when `a` grows, and a larger divisor moves it toward zero.
+; For `a >= 0` the distance `a - a / b` never shrinks when `a` or `b` grows. For `a <= 0` the same holds
+; for `-a`. The caller has shown that the division doesn't trap.
+fn dbm_relate_quotient(Dbm I Opd Opd I)->Dbm:
+  (let ((ba (@dbm_bounds $0 $2 $4))
+        (bb (@dbm_bounds (.3 ba) $3 $4))
+        (ov (@dbm_operand_var (.3 bb) $2 $4))
+        (st (.3 ov))
+        (fits (& (& (@i128_ge (.1 ba) (@i128_i64_min)) (@i128_le (.2 ba) (@i128_i64_max)))
+                 (& (@i128_ge (.1 bb) (tup 0 1)) (@i128_le (.2 bb) (@i128_i64_max))))))
+    (if (| (.5 st) (! (& fits (& (.0 ba) (& (.0 bb) (.0 ov)))))) st
+      (let ((la (@i128_clamp_i64 (.1 ba))) (ha (@i128_clamp_i64 (.2 ba)))
+            (lb (@i128_clamp_i64 (.1 bb))) (hb (@i128_clamp_i64 (.2 bb)))
+            (z (@i128_zero))
+            (least (@i128_from_i64 (sdiv_or la lb 0)))
+            (most (@i128_from_i64 (sdiv_or ha lb 0)))
+            (s1 (@dbm_constrain_diff st $1 z 0 z (@i128_max most (@i128_from_i64 (sdiv_or ha hb 0)))))
+            (s2 (@dbm_constrain_diff s1 0 z $1 z
+                  (@i128_neg (@i128_min least (@i128_from_i64 (sdiv_or la hb 0))))))
+            (s3 (if (>= la 0)
+                  (@dbm_constrain_diff s2 $1 z (.1 ov) (.2 ov) (@i128_sub least (.1 ba)))
+                  s2)))
+        (if (<= ha 0)
+          (@dbm_constrain_diff s3 (.1 ov) (.2 ov) $1 z (@i128_sub (.2 ba) most))
+          s3))))
+
 ; Single DBM abstract instruction transformer shared by splitting and coalescing modes
 ; Returns `(ok_no_trap, resulting_states)`:
 ;   - In splitting mode (`coalesce == false`), `Sel` returns 2 states.
@@ -2818,7 +2883,7 @@ fn dbm_step_inst(Dbm Inst {I (* I Inst)} I B B)->(* B [Dbm]):
                   (if (& (@i128_le (.1 ba) (@i128_i64_min))
                          (& (@i128_le (.1 bb) (tup -1 -1)) (@i128_le (tup -1 -1) (.2 bb))))
                     (tup false (list Dbm))
-                    (tup true (list Dbm s1))))))))
+                    (tup true (list Dbm (if (== op 19) (@dbm_relate_quotient s1 dv a b $3) s1)))))))))
         ((32 33 34 35 36 37 38 39 40)
           (let ((pt (@proves_bool_true st dst_op $2 $3))
                 (s1 (.1 pt)))
@@ -3015,9 +3080,9 @@ fn dbm_init_wl([Dbm] I [(* I Dbm)])->[(* I Dbm)] ? (>= $1 0) ~ (ssub (list_len $
   (if (>= $1 (list_len $0)) $2
     (@dbm_init_wl $0 (+ $1 1) (list_push $2 (tup 0 (get_or $0 $1 (@dbm_new))))))
 
-fn sym_exec_region([Blk] [Dbm] B)->(* B [DbmExit]):
+fn sym_exec_region([Blk] [Dbm] B I)->(* B [DbmExit]):
   (if (== (list_len $0) 0) (tup false (list DbmExit))
-    (@sym_exec_wl $0 (@build_reg_defs $0) (@dbm_init_wl $1 0 (list (* I Dbm))) (list DbmExit) $2 0 (@full_work $1)))
+    (@sym_exec_wl $0 (@build_reg_defs $0) (@dbm_init_wl $1 0 (list (* I Dbm))) (list DbmExit) $2 0 $3))
 
 ; Topological DAG Join-Coalesced DBM Execution (`sym_exec_region_coalesced` in `src/verify.rs:1391`)
 fn dag_add_indeg([I] I {I I} I)->(* B {I I}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -3096,7 +3161,7 @@ fn sym_exec_topo_loop([Blk] {I (* I Inst)} [I] I {I [Dbm]} [DbmExit] I)->(* B [D
               (if (== (.0 tr) false) (tup false (list DbmExit))
                 (@sym_exec_topo_loop $0 $1 $2 (+ $3 1) (.1 tr) (.2 tr) (.3 tr)))))))))
 
-fn sym_exec_region_coalesced([Blk] [Dbm])->(* B [DbmExit]):
+fn sym_exec_region_coalesced([Blk] [Dbm] I)->(* B [DbmExit]):
   (let ((n (list_len $0)))
     (if (| (== n 0) (@blks_have_back_edge $0 0)) (tup false (list DbmExit))
       (let ((idg (@dag_indegs $0 0 (map_new I I))))
@@ -3106,7 +3171,7 @@ fn sym_exec_region_coalesced([Blk] [Dbm])->(* B [DbmExit]):
             (if (!= (list_len topo) n) (tup false (list DbmExit))
               (let ((b0 (@dbm_append_states (list Dbm) $1 0 true))
                     (inc0 (map_put (map_new I [Dbm]) 0 b0)))
-                (@sym_exec_topo_loop $0 (@build_reg_defs $0) topo 0 inc0 (list DbmExit) (@full_work $1)))))))))
+                (@sym_exec_topo_loop $0 (@build_reg_defs $0) topo 0 inc0 (list DbmExit) $2))))))))
 
 fn count_inst_sels([Inst] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
@@ -3121,12 +3186,12 @@ fn region_branch_splits_loop([Blk] I I)->I ? (>= $1 0) ~ (ssub (list_len $0) $1)
       (@region_branch_splits_loop $0 (+ $1 1) s2)))
 
 ; Joining paths forgets which index check led to an element, so induction tries exact paths first.
-fn exec_dbm_region([Blk] [Dbm] B)->(* B [DbmExit]):
-  (if (& (& $2 (< (@full_work $1) 0)) (>= (@region_branch_splits_loop $0 0 0) 9))
-    (@sym_exec_region_coalesced $0 $1)
-    (let ((r (@sym_exec_region $0 $1 $2)))
+fn exec_dbm_region([Blk] [Dbm] B I)->(* B [DbmExit]):
+  (if (& (& $2 (< $3 0)) (>= (@region_branch_splits_loop $0 0 0) 9))
+    (@sym_exec_region_coalesced $0 $1 $3)
+    (let ((r (@sym_exec_region $0 $1 $2 $3)))
       (if (.0 r) r
-        (if $2 (@sym_exec_region_coalesced $0 $1) r))))
+        (if $2 (@sym_exec_region_coalesced $0 $1 $3) r))))
 
 ; DBM Parameter & Return Projection (`src/verify.rs:702-767`)
 fn dbm_alloc_params(Dbm [I] I)->Dbm ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -3237,17 +3302,17 @@ fn check_post_exits([DbmExit] I {I (* I Inst)})->B ? (>= $1 0) ~ (ssub (list_len
           (@check_post_exits $0 (+ $1 1) $2)
           false))))
 
-fn verify_body_exits_post([DbmExit] I I [Blk] {I (* I Inst)} B)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+fn verify_body_exits_post([DbmExit] I I [Blk] {I (* I Inst)} B I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) true
     (let ((ex (get_or $0 $1 (tup (@dbm_new) (tup 0 0) 0)))
           (st (.0 ex)))
       (if (.5 st)
-        (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5)
+        (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5 $6)
         (let ((pe (@project_to_params_and_ret st $2 (.1 ex) (.2 ex)))
-              (pr (@exec_dbm_region $3 (list Dbm pe) $5)))
+              (pr (@exec_dbm_region $3 (list Dbm pe) $5 $6)))
           (if (== (.0 pr) false) false
             (if (@check_post_exits (.1 pr) 0 $4)
-              (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5)
+              (@verify_body_exits_post $0 (+ $1 1) $2 $3 $4 $5 $6)
               false))))))
 
 fn types_all_scalar([I] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -3278,10 +3343,10 @@ fn opt_regn_ok_for_raw_dbm(OptRegn)->B:
 ; it returns 0 = unproven, 1 = proven or 2 = the precondition excludes every input. The last
 ; makes any body and postcondition hold, so it is never a proof.
 fn try_prove_with_dbm_ext(NodeRec B)->I:
-  (@try_prove_with_zones $0 $1 false)
+  (@try_prove_with_zones $0 $1 -1)
 
-; $2: relate exact sums, as induction needs
-fn try_prove_with_zones(NodeRec B B)->I:
+; $2: relate exact sums, as induction needs, with this budget of cells for each region, or -1 for neither
+fn try_prove_with_zones(NodeRec B I)->I:
   (if (| (@node_is_recursive $0) (@has_unmodeled_checks $0)) 0
     (if (== (@types_all_scalar (.2 $0) 0) false) 0
       (let ((rt (.3 $0)))
@@ -3292,11 +3357,11 @@ fn try_prove_with_zones(NodeRec B B)->I:
                           (@opt_regn_ok_for_raw_dbm (.9 $0))))))
             0
             (if (== (.0 (.9 $0)) false) 0
-              (let ((init (@dbm_alloc_params (@dbm_with_work (@dbm_new) (if $2 0 -1)) (.2 $0) 0))
+              (let ((init (@dbm_alloc_params (@dbm_with_work (@dbm_new) (if (< $2 0) -1 0)) (.2 $0) 0))
                     (pre_res
                       (if (.0 (.7 $0))
                         (let ((pb (.1 (.7 $0)))
-                              (pr (@exec_dbm_region pb (list Dbm init) $1)))
+                              (pr (@exec_dbm_region pb (list Dbm init) $1 $2)))
                           (if (== (.0 pr) false) (tup false (list Dbm))
                             (tup true (@filter_pre_exits (.1 pr) 0 (@build_reg_defs pb) (list Dbm)))))
                         (tup true (list Dbm init)))))
@@ -3304,11 +3369,11 @@ fn try_prove_with_zones(NodeRec B B)->I:
                   (if (== (list_len (.1 pre_res)) 0) 2
                     (let ((pcount (list_len (.2 $0)))
                           (clean (@project_states_to_params (.1 pre_res) 0 pcount (list Dbm)))
-                          (br (@exec_dbm_region (.1 (.9 $0)) clean $1)))
+                          (br (@exec_dbm_region (.1 (.9 $0)) clean $1 $2)))
                       (if (== (.0 br) false) 0
                         (if (== (.0 (.8 $0)) false) 1
                           (let ((qb (.1 (.8 $0))))
-                            (if (@verify_body_exits_post (.1 br) 0 pcount qb (@build_reg_defs qb) $1) 1 0))))))))))))))
+                            (if (@verify_body_exits_post (.1 br) 0 pcount qb (@build_reg_defs qb) $1 $2) 1 0))))))))))))))
 
 fn try_prove_with_dbm(NodeRec)->I:
   (@try_prove_with_dbm_ext $0 false)
@@ -3345,7 +3410,7 @@ fn extract_pre_intervals(NodeRec)->[(* B I I)]:
         (if (| (@blks_have_back_edge pb 0) (| (@blks_have_holes pb 0) (@blks_have_inv pb 0)))
           fallback
           (let ((init (@dbm_alloc_params (@dbm_new) ps 0))
-                (pr (@sym_exec_region pb (list Dbm init) false)))
+                (pr (@sym_exec_region pb (list Dbm init) false -1)))
             (if (== (.0 pr) false) fallback
               (let ((sat (@filter_pre_exits (.1 pr) 0 (@build_reg_defs pb) (list Dbm))))
                 (if (== (list_len sat) 0) fallback
@@ -4046,8 +4111,8 @@ fn try_prove_with_tuple_scalarize(ModRec NodeRec)->I:
                           (@try_prove_with_dbm synth)))))))))))))
 
 ; 7D. `tactic.adt_scalarize` + `tactic.opaque_equality` (`AdtCfgBuilder` in `src/verify.rs:3703-5145`)
-fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B)->AdtBuilder:
-  (tup $0 $1 $2 (list Blk) 0 (list I) $3 (list (* Opd I)) $4 $5 $6 0
+fn adt_new([TypeEnt] {TypeEnt I} [AdtNode] I B B B B I)->AdtBuilder:
+  (tup $0 $1 $2 (list Blk) 0 (list I) $3 (list (* Opd I)) $4 $5 $6 $8
     (tup $7 (list Opd) (tup false (@empty_bytes) (tup 0 0)) (list KnownCall) (list (* I Bytes I)) (@empty_bytes)))
 
 fn adt_with_contracts(AdtBuilder Contracts)->AdtBuilder:
@@ -4103,8 +4168,8 @@ fn adt_emit_in(AdtBuilder I I [Opd])->(* Opd AdtBuilder):
          (tup (.0 $0) (.1 $0) (.2 $0) nbs (+ dst 1) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0))))
 
 fn adt_tick_budget(AdtBuilder)->(* B AdtBuilder):
-  (let ((ns (+ (.11 $0) 1)))
-    (if (> ns 2048) (tup false $0)
+  (let ((ns (- (.11 $0) 1)))
+    (if (< ns 0) (tup false $0)
       (tup true (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) ns (.12 $0)))))
 
 fn flatten_adt_type_list(I [TypeEnt] [I] I [I])->(* B [I]) ~ (clamp $0 0 4096):
@@ -5249,9 +5314,12 @@ fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
 ; Flattens the parameters of a function, writes what has to be shown as asserts in straight-line scalar code, and proves that code
 ; under the precondition. $2: effects may answer, $3: prefer a proven certificate over inlining, $5: 0 the body, 1 the body by
 ; induction, 2 a fold by the contract of its step. Induction uses the contracts of the functions that are called.
-fn prove_flat(ModRec NodeRec B B B I)->I:
+; $6: the larger budget. A function may be unrolled into 2,048 blocks, or 16,384, and each region may visit 10,000,000 cells, or a
+; hundred times as many.
+fn prove_flat(ModRec NodeRec B B B I B)->I:
   (let ((con (> $5 0))
-        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con))
+        (steps (if $6 16384 2048))
+        (ab0 (@adt_new (.1 $0) (.2 $0) (list AdtNode) 0 $2 $3 $4 con steps))
         (ip (@adt_init_params (.2 $1) 0 ab0 (list I) (list I) (list (* Opd I)) 0)))
     (if (== (.0 ip) false) 0
       (let ((nl (if con (@adt_name_list 4096 (.4 ip) (.2 ip) 0 (.5 ip) (list I)) (tup (.2 ip) (.4 ip) (.5 ip))))
@@ -5259,7 +5327,7 @@ fn prove_flat(ModRec NodeRec B B B I)->I:
             (ab_init (.1 nl))
             (cursor (.2 nl))
             (flat_params0 (@push_i64_types (.1 ip) (- cursor (.5 ip))))
-            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con) (.12 ab_init)))
+            (bb0 (@adt_with_contracts (@adt_new (.0 ab_init) (.1 ab_init) (.2 ab_init) cursor $2 $3 $4 con steps) (.12 ab_init)))
             (be (@adt_new_blk bb0))
             (fb (case $5
                   (0 (@adt_body_and_post $0 $1 param_avs (.1 be) (.0 be)))
@@ -5270,7 +5338,7 @@ fn prove_flat(ModRec NodeRec B B B I)->I:
                 (flat_params1 (@append_i_list flat_params0 (.5 bb_fin) 0))
                 (tag_bounds1 (@append_tag_bounds (.3 ip) (.7 bb_fin) 0))
                 (tot_cur (list_len flat_params1))
-                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con))
+                (pb0 (@adt_new (.0 bb_fin) (.1 bb_fin) (.2 bb_fin) tot_cur false $3 $4 con steps))
                 (pe (@adt_new_blk pb0))
                 (tb_res (@adt_emit_tag_bounds tag_bounds1 0 (.0 pe) (.1 pe) (list Opd)))
                 (ln_res (@adt_emit_lengths (.1 (.12 bb_fin)) 0 (.0 pe) (.1 tb_res) (.0 tb_res)))
@@ -5295,7 +5363,7 @@ fn prove_flat(ModRec NodeRec B B B I)->I:
                                 (tup false (list Blk))
                                 (tup true (.3 bb_fin))
                                 (@default_mocks))))
-                (@try_prove_with_zones synth true con))))))))
+                (@try_prove_with_zones synth true (if con (if $6 1000000000 10000000) -1)))))))))
 
 fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
   (if (| (@node_is_recursive $1)
@@ -5305,7 +5373,7 @@ fn try_prove_with_adt_cfg_mode(ModRec NodeRec B B B)->I:
                   (| (& (== $2 false) (!= (.4 $1) 0))
                      (== (.0 (.9 $1)) false))))))
     0
-    (@prove_flat $0 $1 $2 $3 $4 0))
+    (@prove_flat $0 $1 $2 $3 $4 0 false))
 
 fn try_prove_with_adt_cfg_scalarizer_ext(ModRec NodeRec B B)->I:
   (let ((p (@try_prove_with_adt_cfg_mode $0 $1 $2 true $3)))
@@ -5330,14 +5398,31 @@ fn try_prove_by_measure_induction(ModRec NodeRec)->I:
     (if (| (!= (band (.4 $1) 1) 0) (@node_has_holes $1)) 0
       (if (.0 fs)
         (if (| (.0 post) (| (@has_unmodeled_checks $1) (== (@is_cert_proven (.5 $0) (.1 fs)) false))) 0
-          (@prove_flat $0 $1 acts true true 2))
+          (@prove_flat $0 $1 acts true true 2 false))
         (if (| (> (list_len (.5 $1)) 0)
             (| (| (@blks_check_inside (.1 dec) 0) (| (@blks_check_inside (.1 pre) 0) (| (@blks_check_inside (.1 post) 0) (@blks_check_inside (.1 body) 0))))
             (| (| (@blks_call_kind (.1 dec) 0 1 1) (| (@blks_call_kind (.1 pre) 0 1 1) (@blks_call_kind (.1 post) 0 1 1)))
                (& (@node_is_recursive $1) (== (.0 dec) false)))))
           0
-          (let ((p (@prove_flat $0 $1 acts true true 1)))
-            (if (!= p 0) p (@prove_flat $0 $1 acts false true 1)))))))
+          (let ((p (@prove_by_induction_with $0 $1 acts false)))
+            (if (| (!= p 0) (! (& (.0 dec) (@blks_halve (.1 body) 0)))) p (@prove_by_induction_with $0 $1 acts true)))))))
+
+fn prove_by_induction_with(ModRec NodeRec B B)->I:
+  (let ((p (@prove_flat $0 $1 $2 true true 1 $3)))
+    (if (!= p 0) p (@prove_flat $0 $1 $2 false true 1 $3)))
+
+; Whether the function divides by a constant of 2 or more. Only then is a second attempt with the larger budget worth its time: a search that
+; halves an interval with `sadd`, `ssub` and `sdiv_or` needs it, because each of them branches about four times. If the first attempt
+; didn't run out, the second one ends as it did.
+fn blks_halve([Blk] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) false)
+    ((b) (if (@insts_halve (.4 b) 0) true (@blks_halve $0 (+ $1 1)))))
+fn insts_halve([Inst] I)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) false)
+    ((i) (let ((by (get_or (.6 i) 1 (tup 0 0))))
+           (if (& (== (.1 i) 19) (& (== (.0 by) 2) (>= (.1 by) 2))) true (@insts_halve $0 (+ $1 1))))))
 
 
 ; ============================================================================

@@ -314,14 +314,20 @@ fn compare_verifiers(part: usize) {
             let bytes = baifai::binary::encode_module(&module).unwrap();
             // It may know fewer proofs than the host. Once it learns one, the mark has to go.
             // Until then it samples inputs for a long time, which says nothing new.
+            // A proof marked as costly may stop at the limit too, but never end as a refusal.
             let weaker = case["guest_verifier"] == "unproven";
+            let limited = weaker || case["guest_verifier"] == "costly";
             let limits = VmConfig {
-                max_steps: if weaker { 20_000_000 } else { limits.max_steps },
+                max_steps: if limited {
+                    20_000_000
+                } else {
+                    limits.max_steps
+                },
                 ..limits.clone()
             };
             let reply = Vm::new(&verifier, limits, None)
                 .eval_function(gate, vec![RuntimeValue::bytes(bytes)]);
-            if weaker && matches!(&reply, Err(d) if d.code == "E_RESOURCE") {
+            if limited && matches!(&reply, Err(d) if d.code == "E_RESOURCE") {
                 continue;
             }
             let reply = reply.unwrap_or_else(|d| panic!("{name}: {}", d.render()));

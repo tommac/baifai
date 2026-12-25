@@ -1,5 +1,5 @@
 """Cases of tests/zero.py that need more than a command line: requests for `serve`, apps to build and token studies. A test harness, not part of the product."""
-import copy, hashlib, json, subprocess
+import copy, hashlib, json, random, re, subprocess
 
 FILLED = {"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}], "operations": [{"op": "fill_hole", "target": "math.factorial_sketch", "hole_id": 0, "insts": [[99, "mul", "$0", "%2"]], "result": "%99"}]}
 
@@ -302,3 +302,42 @@ def wide():
     for n in (254,255,256,257): s[f'tuple of {n}']=f'fn f((*{" I"*n}))->I:1'; s[f'sum of {n}']=f'fn f((+{" I"*n}))->I:1'
     s['bare word']='fn f(zzz)->I:1'
     return s
+
+
+# Refused because of a type. In most of them the type of a result is not known, since an operand has the wrong one.
+UNFINISHED = {
+    "list_get on a number": "fn f(I)->I:(match (list_get $0 $0) ((_) 0) ((a) a))",
+    "map_get on a number": "fn f(I)->I:(match (map_get $0 1) ((_) 0) ((a) (+ a 1)))",
+    "bytes_slice on a number": "fn f(I)->I:(match (bytes_slice $0 0 1) ((_) 0) ((a) (bytes_len a)))",
+    "an element used twice": "fn f(I)->I:(match (list_get $0 $0) ((_) 0) ((a) (list_len (list_push (list_push (list I) a) 3))))",
+    "a match in a match": "fn f(I)->I:(match (list_get $0 1) ((_) 0) ((a) (match a ((_) 1) ((b) b))))",
+    "two functions": "fn g(I)->I:(+ $0 1)\nfn f(I)->I:(match (list_get $0 $0) ((_) 0) ((a) a))\nfn h(S)->I:(match (map_get $0 1) ((_) 0) ((a) a))",
+    "a program with the text type?": "fn f(I)->I:(match (list_get $0 $0) ((_) 0) ((a) (str_len \"type?\")))",
+    "an unknown argument": "fn g([I])->I:(list_len $0)\nfn f(S)->I:(match (list_get $0 0) ((_) 0) ((a) (@g a)))",
+    "a test": "fn g([I])->I:(list_len $0)\ntest t:(match (list_get \"a\" 0) ((_) unit) ((a) (assert (== a 1))))",
+    "a precondition": "fn f(I)->I ? (match (list_get $0 0) ((_) true) ((a) a)):$0",
+    "a sum": "fn f(I)->(+ U I):(match (list_get $0 0) ((_) (none (+ U I))) ((a) (some (+ U I) a)))",
+    "a field of a number": "fn f(I)->I:(match (proj 0 $0) ((_) 0) ((a) a))",
+    "a self call": "fn f([I] I)->I ~ $1:(if (<= $1 0) 0 (@f $1 (- $1 1)))",
+    "a call": "fn g([I])->I:(list_len $0)\nfn f(I)->I:(@g $0)",
+    "two lists of a condition": "fn f(I B)->I:(match (if $1 (list_get $0 1) (list_get $0 2)) ((_) 0) ((a) a))",
+}
+
+OPERATORS = [["<", "<=", ">", ">=", "==", "!="], ["+", "-", "*", "/", "%", "sadd", "ssub", "smul", "w+", "w-"], ["&", "|"], ["$0", "$1", "$2", "$3"], ["true", "false"]]
+
+
+def mutants(sources, count):
+    """variations of programs: one or two operators, parameters or numbers become others of their kind, so that a proof just holds or just fails"""
+    rnd, seen = random.Random(1), {text for _, text in sources}
+    while count:
+        name, text = rnd.choice(sources)
+        head, _, body = text.partition("\n")
+        parts = re.split(r'("(?:[^"\\]|\\.)*"|[\s()\[\]{}:]+)', body)
+        spots = [i for i, x in enumerate(parts) if x.isdigit() or any(x in kind for kind in OPERATORS) and (x != "*" or parts[i - 1].endswith("("))]
+        for i in rnd.sample(spots, min(len(spots), rnd.choice([1, 1, 2]))):
+            x = parts[i]
+            parts[i] = str(rnd.choice([max(int(x) - 1, 0), min(int(x) + 1, 2**63 - 1), int(x) // 2, 0, 1, 2])) if x.isdigit() else rnd.choice(next(k for k in OPERATORS if x in k))
+        if (changed := head + "\n" + "".join(parts)) not in seen:
+            seen.add(changed)
+            count -= 1
+            yield name, changed

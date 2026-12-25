@@ -195,6 +195,21 @@ def proof_controls(guest):
     return verdicts
 
 
+def search(lower, upper):
+    """A binary search with the given new ends in its two recursive calls."""
+    top = 2**62 - 1
+    return (f"fn f([I] I I I)->I ? (& (& (>= $1 0) (<= $1 {top})) (& (>= $2 0) (<= $2 {top}))) ~ (ssub $2 $1):"
+            "(if (>= $1 $2) $1 (let ((m (+ $1 (/ (- $2 $1) 2)))) (if (< (get_or $0 m 0) $3) "
+            f"(@f $0 {lower} $2 $3) (@f $0 $1 {upper} $3))))")
+
+
+# The library's integer square root as Kimi first wrote it, kept in its prevention suite. The interval
+# includes both ends, so this measure is 0 for one element and still 0 after the ends have crossed.
+CROSSOVER = """fn loop(I I I)->I ~ (clamp (ssub $2 $1) 0 1000000):
+ (if (> $1 $2) $2 (let ((m (sadd $1 (sdiv_or (ssub $2 $1) 2 0)))) (if (<= m (sdiv_or $0 m 9223372036854775807)) (@loop $0 (+ m 1) $2) (@loop $0 $1 (- m 1)))))
+fn integer_square_root(I)->I:(if (<= $0 0) 0 (@loop $0 1 $0))"""
+
+
 def library_evidence(rows, results, guest):
     """Code library proposals that are implemented: named passing tests, and programs to refuse."""
     checks = {
@@ -205,6 +220,14 @@ def library_evidence(rows, results, guest):
                    "overlong", "surrogate", "above_last", "slice_whole_char", "slice_splits_char"},
             refuse={"returned": ("fn f(Bytes)->S:(bytes_to_str $0)", "E_RETURN"),
                     "joined": ('fn f(Bytes)->S:(str_concat "a" $0)', "E_TYPE")}),
+        "tactic.interval_decrease_measure": dict(
+            source="evolution/interval_search.bfc",
+            tests={"empty", "singleton", "crossover_below", "crossover_above", "crossover_between",
+                   "every_position", "roots", "powers"},
+            refuse={},
+            stands_still={"left_equal": search("m", "m"), "right_equal": search("(+ m 1)", "$2"),
+                          "left_grows": search("(- $1 1)", "m"), "right_grows": search("(+ m 1)", "(+ $2 1)"),
+                          "crossover": CROSSOVER}),
     }
     registry = {p["proposal_id"]: p for p in
                 json.loads((ROOT / "evolution/code_library_feedback.json").read_text())["proposals"]}
@@ -223,6 +246,20 @@ def library_evidence(rows, results, guest):
             failure = run_expect_fail("self-build", path, "rejected.bf", "--compiler", GUEST, "--cross-check")
             refused[name] = failure["diagnostics"][0]["code"]
             require(refused[name] == code, (proposal, name, refused[name]))
+        for name, source in check.get("stands_still", {}).items():
+            path = OUT / f"library_{proposal.replace('.', '_')}_{name}.bfc"
+            path.write_text(f"!bf2 refused\n{source}\n")
+            found = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")["diagnostics"][0]
+            detail, calls = found["details"], found["witness"]["call_stack"]
+            before, after = detail["prev_dec"], detail["curr_dec"]
+            require((found["code"], detail["underlying_code"]) == ("E_COUNTEREXAMPLE", "E_DEC_NOT_DECREASING")
+                    and after >= before, (proposal, name, found))
+            # The frame below the failing one is the call whose measure stands still.
+            refused[name] = dict(block=calls[-2]["block"], reg=calls[-2]["reg"], before=before, after=after)
+        if "stands_still" in check:
+            block = {name: r["block"] for name, r in refused.items()}
+            require(block["left_equal"] == block["left_grows"] != block["right_equal"] == block["right_grows"],
+                    (proposal, "the diagnostics don't tell the branches apart", block))
         report[proposal] = dict(guest_sha256=guest, tests=sorted(names), refused=refused)
     return report
 
@@ -386,6 +423,7 @@ def main():
         ("evolution/recovery.bfc", True),
         ("evolution/model_scope.bfc", True),
         ("evolution/utf8.bfc", True),
+        ("evolution/interval_search.bfc", True),
         ("examples/packed.bfc", True),
         ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),

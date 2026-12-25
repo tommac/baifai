@@ -1007,9 +1007,43 @@ fn shape_of(S)->(+ U S):
   (if (@str_starts_with $0 "E_PATCH_SHAPE: ") (some (+ U S) (@s_slice $0 15 (str_len $0)))
     (if (@str_starts_with $0 "E_JSON") (some (+ U S) $0) (none (+ U S))))
 
+; A wire text in which `type?`, the type that the front end could not find, is `(map U U)`, which no program needs
+fn stand_in_types(Bytes I I Bytes)->Bytes ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
+  (let ((n (bytes_len $0))
+        (q (@find_byte_loop $0 $1 n 34)))
+    (if (| (< q $1) (>= q n)) (bytes_concat $3 (@b_slice $0 $2 n))
+      (if (== (@b_slice $0 q (+ q 12)) (str_to_bytes "\"\\u0074ype?\""))
+        (@stand_in_types $0 (+ q 12) (+ q 12) (bytes_concat (bytes_concat $3 (@b_slice $0 $2 q)) (str_to_bytes "{\"map\":[\"unit\",\"unit\"]}")))
+        (@stand_in_types $0 (+ q 1) $2 $3))))
+
+; the type table $0 with the entry of a type that is not known (255, `unknown_type_at`) in place of the stand-in
+fn mark_unknown_type([(* I [I])] I)->[(* I [I])] ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $0)
+    ((t)
+      (if (& (== (.0 t) 19) (& (@is_unit_entry $0 (.1 t) 0) (@is_unit_entry $0 (.1 t) 1)))
+        (match (list_set $0 $1 (tup 255 (list I))) ((_) $0) ((ts) ts))
+        (@mark_unknown_type $0 (+ $1 1)))))
+
+fn is_unit_entry([(* I [I])] [I] I)->B:
+  (match (list_get $0 (get_or $1 $2 -1)) ((_) false) ((e) (== (.0 e) 0)))
+
+fn encode_with_unknown(Bytes)->(+ S Bytes):
+  (let ((d (try (@wire.parse_document $0)))
+        (m (try (@hash.integrate_wire_doc (tup (.0 d) (@mark_unknown_type (.1 d) 0) (.2 d) (.3 d))))))
+    (ok (@bf.encode_module m)))
+
+; Why a program with types that the front end could not find is refused: the types of its other values usually say it.
+fn why_unfinished(Bytes S)->(+ U S):
+  (let ((text (@stand_in_types $0 0 0 b"")))
+    (if (== text $0) (none (+ U S))
+      (match (@encode_with_unknown text)
+        ((_) (none (+ U S)))
+        ((bf) (match (@check_unfinished_json bf $1) ((_) (none (+ U S))) ((report) (some (+ U S) report)))))))
+
 fn rich_wire_failure_json(Bytes S S)->S:
   (match (@encode_unchecked $0)
-    ((_) (@wrap_err_report $2 "E_SELFHOST"))
+    ((_) (match (@why_unfinished $0 $1) ((_) (@wrap_err_report $2 "E_SELFHOST")) ((report) report)))
     ((bf) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@wrap_err_report $2 "E_SELFHOST")))))
 
 ; A module to build on. The decoders behind `patch_to_wire_json` and the compact front end believe the ids, register numbers and groups that
@@ -3787,4 +3821,4 @@ test driver_json_and_codec_self_test:(do
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
 !use "verifier.bf" (@emit_smt2_json_bf @plant_faults_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
-!use "vm_host.bf" (@call_export_json @check_bf_named_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @refused_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)
+!use "vm_host.bf" (@call_export_json @check_bf_named_json @check_unfinished_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @refused_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)
