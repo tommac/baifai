@@ -1369,10 +1369,22 @@ fn steps()->(* I I) eff(fs.read):(match (fs_read "@steps:") ((_) (tup 0 0)) ((b)
 fn since((* I I))->(* I I) eff(fs.read):(let ((s (@steps))) (tup (- (.0 s) (.0 $0)) (- (.1 s) (.1 $0))))
 
 ; Compiles wire $1 with guest compiler $0: the one in this program if it is the same, else on the virtual machine. The result and its steps.
-fn guest_compile_wire(Bytes Bytes I)->(+ S (* Bytes I I)) eff(fs.read net):
+fn guest_build(Bytes Bytes I)->(+ S (* Bytes I I)) eff(fs.read net):
   (if (== (@sha256_hex $0) (@REBUILT_SHA256))
     (let ((s0 (@steps)) (bf (try (@selfhost.compile_wire_to_bf $1))) (s (@since s0))) (ok (tup bf (.0 s) (.1 s))))
     (@guest_compile_wire_vm $0 $1 $2))
+
+; The same, where the second assembler (toolchain/assembler.bfc), which shares no code with the compiler, has to make the same bytes of $1.
+fn guest_compile_wire(Bytes Bytes I)->(+ S (* Bytes I I)) eff(fs.read net):
+  (let ((b (try (@guest_build $0 $1 $2)))
+        (_ (try (@second_opinion "guest changed the lowered module" $1 (.0 b)))))
+    (ok b))
+
+; $2 has to be what the second assembler makes of the module $1 in JSON; if it is not, $0 is said
+fn second_opinion(S Bytes Bytes)->(+ S U):
+  (match (@asm.assemble $1)
+    ((e) (err (+ S U) (@guest_error e)))
+    ((bf) (@same_build $0 bf $2)))
 
 fn guest_compile_wire_vm(Bytes Bytes I)->(+ S (* Bytes I I)):
   (let ((pr (try (@self_build_json $0 $1 $2 true))))
@@ -1428,10 +1440,11 @@ fn wrong_names(Bytes B)->(+ U S):
   (let ((all (@wire_name_errors $0)))
     (match (list_get all 0) ((_) (none (+ U S))) ((one) (some (+ U S) (if $1 one (@cat3 "[" (@join_strs all 0 "," "") "]"))))))
 
-; the error of the guest compiler itself
+; the error of the guest compiler itself, or of the second assembler
 fn guest_error(S)->S:
   (if (@str_starts_with $0 "{") $0
-    (@cat5 "{\"diagnostics\":[{\"code\":" (@json_quote (.0 (@split_code_msg $0 "E_SELFHOST"))) ",\"details\":{\"entrypoint\":\"selfhost.compile_wire_to_bf\"},\"message\":" (@json_quote $0) ",\"severity\":\"error\"}],\"success\":false}"))
+    (let ((code (.0 (@split_code_msg $0 "E_SELFHOST"))))
+      (@cat5 "{\"diagnostics\":[{\"code\":" (@json_quote code) (if (== code "E_ASSEMBLER") ",\"details\":{\"entrypoint\":\"asm.assemble\"},\"message\":" ",\"details\":{\"entrypoint\":\"selfhost.compile_wire_to_bf\"},\"message\":") (@json_quote $0) ",\"severity\":\"error\"}],\"success\":false}")))
 
 ; $3: the source was compact
 fn rich_wire_failure_json(Bytes S S B)->S:
@@ -1442,7 +1455,7 @@ fn rich_wire_failure_json(Bytes S S B)->S:
         ((names) (@wrap_err_report names "E_NAME"))))
     ((bf)
       (match (@why_refused_json bf $1)
-        ((_) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@wrap_err_report $2 "E_SELFHOST"))))
+        ((_) (match (@check_bf_named_json bf $1 false) ((report) report) ((_) (@guest_error $2))))
         ((report) report)))))
 
 ; A module to build on. The decoders behind `patch_to_wire_json` and the compact front end believe the ids, register numbers and groups that
@@ -2314,14 +2327,17 @@ fn same_build(S Bytes Bytes)->(+ S U):
         (@cat6 "{\"diagnostics\":[{\"code\":\"E_BOOTSTRAP_MISMATCH\",\"details\":{\"actual_sha256\":\"" (@sha256_hex $2) "\",\"expected_sha256\":\"" (@sha256_hex $1) "\",\"first_difference\":"
           (@cat4 (i64_to_str (if (< at 0) both at)) "},\"message\":" (@json_quote $0) ",\"severity\":\"error\"}],\"success\":false}")))))
 
-; `--cross-check` for a module in JSON ($0, from the file $1): $2, which the compiler made of the text as it is, has to be what the usual way of
-; reading such a module gives
-fn second_build(S S Bytes Bytes I)->(+ S U) eff(fs.read net):
+; `--cross-check` for a module in JSON ($0, from the file $1): $2, which the compiler made of the text as it is, has to be what the second
+; assembler makes of it, read in the usual way. If that refuses the module, the compiler says what is wrong with it read that way.
+fn second_build(S S Bytes)->(+ S U):
   (let ((text (try (@lower_json $0)))
         (wire (str_to_bytes text)))
-    (match (@guest_compile_wire (match (@resolve_configured_compiler) ((_) $3) ((c) c)) wire $4)
-      ((e) (err (+ S U) (@only_diagnostics (@rich_wire_failure_json wire $1 e false))))
-      ((b) (@same_build "host and guest builds differ" (.0 b) $2))))
+    (match (@asm.assemble wire)
+      ((e)
+        (match (@selfhost.compile_wire_to_bf wire)
+          ((why) (err (+ S U) (@only_diagnostics (@rich_wire_failure_json wire $1 why false))))
+          ((_) (err (+ S U) (@guest_error e)))))
+      ((bf) (@same_build "host and guest builds differ" bf $2))))
 
 fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
@@ -2342,7 +2358,8 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
               ((lw)
                 (let ((is_cmp (.1 lw))
                       (w0 (str_to_bytes (.0 lw)))
-                      ; what a compact source stands for, from a build of its own
+                      ; What a compact source stands for: the compiler and the second assembler read the same lowered text. If the compiler only
+                      ; read the source of the assembler's file, a fault of the assembler would be in both.
                       (ref_res
                         (if is_cmp
                           (match (@guest_compile_wire (match (@resolve_configured_compiler) ((_) comp_bf) ((c) c)) w0 ms)
@@ -2357,7 +2374,7 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                     ((rp)
                       (let ((fin_wire (.0 rp))
                             (ref_bf (.1 rp)))
-                        (match (@guest_compile_wire comp_bf fin_wire ms)
+                        (match (@guest_build comp_bf fin_wire ms)
                           ((ge) (@finish_err (@guest_error ge) "E_SELFHOST" $1 $2 $3))
                           ((gb)
                             (let ((out_bf (.0 gb))
@@ -2371,7 +2388,7 @@ fn cmd_self_build([S] B B B)->CliOut eff(fs.read net):
                                     (if (& is_part (== allow_part false))
                                       (@finish_err "E_PARTIAL_MODULE: guest output contains typed holes" "E_PARTIAL_MODULE" $1 $2 $3)
                                       (match (if is_cmp (@same_build "guest changed the lowered module" ref_bf out_bf)
-                                               (if xcheck (@second_build (.0 lw) wire_p out_bf comp_bf ms) (ok (+ S U) ())))
+                                               (if xcheck (@second_build (.0 lw) wire_p out_bf) (ok (+ S U) ())))
                                         ((de) (@finish_err de "E_CHECK" $1 $2 $3))
                                         ((_)
                                         (let ((src_sha (if is_cmp (@sha256_hex raw_src) ""))
@@ -2389,7 +2406,7 @@ fn bootstrap_corpus_check_loop(Bytes [S] I S I [S] [S])->(+ S (* [S] [S])) eff(f
           (b_p (@path_join $3 (str_concat name ".bf")))
           (w_b (try (@read_file w_p)))
           (gold_b (try (@read_file b_p)))
-          (gb (try (@guest_compile_wire $0 w_b $4))))
+          (gb (try (@guest_build $0 w_b $4))))
       (if (!= (.0 gb) gold_b)
         (err (@cat3 "E_BOOTSTRAP_MISMATCH: Stage 2 built a different " name ""))
         (let ((ce (@cat6 "{\"bf_bytes\":" (i64_to_str (bytes_len gold_b))
@@ -2456,8 +2473,12 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
                 ((e) (@finish_err e "E_IO" $1 $2 $3))
                 ((seed_bf)
                   (let ((s0_res
-                          ; Stage 0: assemble cwire with linked host/guest reference first
-                          (@selfhost.compile_wire_to_bf cwire)))
+                          ; Stage 0: the second assembler writes the compiler; the compiler in this program says what is wrong with the source
+                          (match (@selfhost.compile_wire_to_bf cwire)
+                            ((e) (err R<S,Bytes> e))
+                            ((bf) (match (@second_opinion "Stage 0: the compiler and the second assembler differ" cwire bf)
+                              ((e) (err R<S,Bytes> e))
+                              ((_) (ok R<S,Bytes> bf)))))))
                     (match s0_res
                       ((e) (@finish_err e "E_BOOTSTRAP" $1 $2 $3))
                       ((stage0_bf)
@@ -2468,7 +2489,7 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
                                     (match (@expand_type_pool_json cwire)
                                           ((ee) (err (+ S (* Bytes S I)) ee))
                                           ((exp_w)
-                                            (match (@guest_compile_wire seed_bf exp_w ms)
+                                            (match (@guest_build seed_bf exp_w ms)
                                               ((se) (err (+ S (* Bytes S I)) se))
                                               ((sb)
                                                 (if (!= (.0 sb) stage0_bf)
@@ -2484,13 +2505,13 @@ fn cmd_bootstrap([S] B B B)->CliOut eff(fs.read net):
                                 (let ((s1_bf (.0 sp))
                                       (seed_j (.1 sp))
                                       (steps0 (.2 sp)))
-                                  (match (@guest_compile_wire s1_bf cwire ms)
+                                  (match (@guest_build s1_bf cwire ms)
                                     ((e2) (@finish_err e2 "E_BOOTSTRAP" $1 $2 $3))
                                     ((s2)
                                       (let ((s2_bf (.0 s2)))
                                         (if (!= s1_bf s2_bf)
                                           (@finish_err "E_BOOTSTRAP_MISMATCH: Stage 1 and Stage 2 differ" "E_BOOTSTRAP_MISMATCH" $1 $2 $3)
-                                          (match (@guest_compile_wire s2_bf cwire ms)
+                                          (match (@guest_build s2_bf cwire ms)
                                             ((e3) (@finish_err e3 "E_BOOTSTRAP" $1 $2 $3))
                                             ((s3)
                                               (let ((s3_bf (.0 s3)))
@@ -4361,6 +4382,7 @@ test driver_json_and_codec_self_test:(do
 ; First every name of every part, because a function of a recursive group can only be linked if each member of the group has a name here; for the
 ; same reason no member of such a group may share its name with another function of the program. Of several functions with one name the last counts.
 ; So the functions this file calls are named once more at the end, each from the part it is meant to come from.
+!use "assembler.bf" *
 !use "compiler.bf" *
 !use "bf2p.bf" *
 !use "bindgen_app.bf" *
@@ -4371,6 +4393,7 @@ test driver_json_and_codec_self_test:(do
 !use "verifier.bf" *
 !use "vm_host.bf" *
 !use "why.bf" *
+!use "assembler.bf" (@asm.assemble)
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
 !use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
 !use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)

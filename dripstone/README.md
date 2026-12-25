@@ -151,7 +151,7 @@ The database, its tests, the backend that turns them into programs and the runti
 - **To build:** `make`, a few shell tools, and BAIFAI's bootstrap host `target/release/baifai`, which is written in Rust. It runs the guest compiler, checks its output against its own, and runs the backend once on itself. The program that comes out must then write exactly the same program.
 - **To run:** `/bin/sleep`, used by `wait`. [feedback.json](feedback.json) proposes the BAIFAI change that would remove it.
 
-`make` builds the database for macOS on ARM64. A second backend, [toolchain/native_x86.bfc](../toolchain/native_x86.bfc), writes the same database as a static program for Linux on x86-64, on such a Mac: `make zero-linux`, then `target/cli/linux-x86_64/native_x86 target/dripstone/dripstone.bf target/cli/linux-x86_64/native_linux.bf OUT`. It passed all 68 checks of `make dripstone-check` in a container with 8 GB of memory, on an emulated processor. Its speed on a real one has not been measured, and nothing runs on Linux with ARM64 yet.
+`make` writes programs for macOS on ARM64. A second backend, [toolchain/native_x86.bfc](../toolchain/native_x86.bfc), writes static programs for Linux on x86-64 from the same modules: after `make zero-linux`, `target/cli/linux-x86_64/native_x86 target/dripstone/dripstone.bf target/cli/linux-x86_64/native_linux.bf OUT` makes the database. It passes all 68 checks of `make dripstone-check` in a container that emulates the processor. No real x86-64 processor has run it, so its speed there is not known. There is no backend for Linux on ARM64.
 
 ## Guarantees and limits
 

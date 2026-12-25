@@ -1,0 +1,696 @@
+; The second assembler: a module in JSON -> the bytes of its .bf file, for `--cross-check`, `bootstrap` and every build of the command.
+;   asm.assemble(json) -> error | file
+; It shares no code with the guest compiler (compiler/compiler.bf2.json) and works another way, from docs/BINARY.md: there is no tree and no pass
+; over one. Each declaration goes straight from the text to the form that is hashed (docs/BINARY.md, section 3), with gaps where it calls others
+; by name. Filling the gaps from the leaves up gives the ids, and one walk over that form writes the file.
+; It checks no types: what the compiler writes is checked by `check` anyway. What it does not understand it refuses, so a build that needs it fails.
+
+; ---- JSON, by position. Texts and names are Bytes, whose order is the order of the file format.
+fn asm.at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+fn asm.cut(Bytes I I)->Bytes:(match (bytes_slice $0 $1 $2) ((_) b"") ((b) b))
+fn asm.bad(S I)->S:(str_concat "E_ASSEMBLER: " (str_concat $0 (str_concat " at byte " (i64_to_str $1))))
+fn asm.ws(Bytes I)->I ~ (ssub (bytes_len $0) $1):
+  (case (@asm.at $0 $1) ((32 10 13 9) (@asm.ws $0 (+ $1 1))) (_ $1))
+fn asm.hex(I)->I:
+  (if (& (>= $0 48) (<= $0 57)) (w- $0 48)
+    (if (& (>= $0 97) (<= $0 102)) (w- $0 87)
+      (if (& (>= $0 65) (<= $0 70)) (w- $0 55) -1)))
+fn asm.b1(I)->Bytes:(u8_list_to_bytes (list I (band $0 255)))
+; the position of the quote that ends the text at $1
+fn asm.quote(Bytes I)->I ~ (ssub (bytes_len $0) $1):
+  (case (@asm.at $0 $1) ((34 -1) $1) (92 (@asm.quote $0 (+ $1 2))) (_ (@asm.quote $0 (+ $1 1))))
+fn asm.u4(Bytes I)->I:
+  (let ((a (@asm.hex (@asm.at $0 $1)))
+        (b (@asm.hex (@asm.at $0 (w+ $1 1))))
+        (c (@asm.hex (@asm.at $0 (w+ $1 2))))
+        (d (@asm.hex (@asm.at $0 (w+ $1 3)))))
+    (if (| (| (< a 0) (< b 0)) (| (< c 0) (< d 0))) -1 (bor (bor (<< a 12) (<< b 8)) (bor (<< c 4) d))))
+fn asm.utf8(I)->Bytes:
+  (if (< $0 128) (@asm.b1 $0)
+    (if (< $0 2048) (u8_list_to_bytes (list I (bor 192 (>> $0 6)) (bor 128 (band $0 63))))
+      (if (< $0 65536) (u8_list_to_bytes (list I (bor 224 (>> $0 12)) (bor 128 (band (>> $0 6) 63)) (bor 128 (band $0 63))))
+        (u8_list_to_bytes (list I (bor 240 (>> $0 18)) (bor 128 (band (>> $0 12) 63)) (bor 128 (band (>> $0 6) 63)) (bor 128 (band $0 63)))))))
+; $0 from $1 to $2 without its escapes; $3 is what is done
+fn asm.plain(Bytes I I Bytes)->R<S,Bytes> ~ (ssub $2 $1):
+  (if (>= $1 $2) (ok $3)
+    (let ((e (@asm.esc $0 $1 $2)))
+      (if (> e $1) (@asm.plain $0 e $2 (bytes_concat $3 (@asm.cut $0 $1 e)))
+        (let ((c (@asm.at $0 (+ $1 1)))
+              (one (case c ((34 92 47) c) (98 8) (102 12) (110 10) (114 13) (116 9) (_ -1))))
+          (if (>= one 0) (@asm.plain $0 (+ $1 2) $2 (bytes_concat $3 (@asm.b1 one)))
+            (let ((u (if (== c 117) (@asm.u4 $0 (+ $1 2)) -1)))
+              (if (< u 0) (err (@asm.bad "an escape that is not JSON" $1))
+                (if (!= (band u 0xf800) 0xd800) (@asm.plain $0 (+ $1 6) $2 (bytes_concat $3 (@asm.utf8 u)))
+                  (let ((low (if (== (@asm.cut $0 (+ $1 6) (+ $1 8)) b"5c75") (@asm.u4 $0 (+ $1 8)) -1)))
+                    (if (| (>= u 0xdc00) (!= (band low 0xfc00) 0xdc00)) (err (@asm.bad "half a surrogate pair" $1))
+                      (@asm.plain $0 (+ $1 12) $2
+                        (bytes_concat $3 (@asm.utf8 (w+ 65536 (bor (<< (band u 1023) 10) (band low 1023))))))))))))))))
+; the first backslash from $1 on, or $2
+fn asm.esc(Bytes I I)->I ~ (ssub $2 $1):(if (>= $1 $2) $2 (if (== (@asm.at $0 $1) 92) $1 (@asm.esc $0 (+ $1 1) $2)))
+fn asm.text(Bytes I)->(+ S (* Bytes I)):
+  (if (!= (@asm.at $0 $1) 34) (err (@asm.bad "a text is missing" $1))
+    (let ((end (@asm.quote $0 (+ $1 1))))
+      (if (!= (@asm.at $0 end) 34) (err (@asm.bad "a text without an end" $1))
+        (let ((t (try (@asm.plain $0 (+ $1 1) end b"")))) (ok (tup t (+ end 1)))))))
+; digits from $1 on, added to $2, which stays negative
+fn asm.digits(Bytes I I)->(+ S (* I I)) ~ (ssub (bytes_len $0) $1):
+  (let ((d (w- (@asm.at $0 $1) 48)))
+    (if (| (< d 0) (> d 9)) (ok (tup $2 $1))
+      (if (| (< $2 -922337203685477580) (& (== $2 -922337203685477580) (> d 8))) (err (@asm.bad "a number over 64 bits" $1))
+        (@asm.digits $0 (+ $1 1) (w- (w* $2 10) d)))))
+fn asm.int(Bytes I)->(+ S (* I I)):
+  (let ((minus (== (@asm.at $0 $1) 45))
+        (from (if minus (+ $1 1) $1))
+        (r (try (@asm.digits $0 from 0)))
+        (end (.1 r))
+        (least (== (.0 r) (<< 1 63))))
+    (if (| (== end from) (| (case (@asm.at $0 end) ((46 69 101) true) (_ false))
+             (| (& (== (@asm.at $0 from) 48) (| minus (> end (+ from 1)))) (& least (! minus)))))
+      (err (@asm.bad "not a whole number of 64 bits" $1))
+      (ok (tup (if minus (.0 r) (w- 0 (.0 r))) end))))
+fn asm.u32(Bytes I)->(+ S (* I I)):
+  (let ((r (try (@asm.int $0 $1))))
+    (if (| (< (.0 r) 0) (> (.0 r) 0xffffffff)) (err (@asm.bad "not a number of 32 bits" $1)) (ok r)))
+; behind the value at $1; $2 is how many brackets are open
+fn asm.skip(Bytes I I)->R<S,I> ~ (ssub (bytes_len $0) $1):
+  (let ((c (@asm.at $0 $1)))
+    (case c
+      (-1 (err (@asm.bad "the text ends too early" $1)))
+      (34 (let ((e (+ (@asm.quote $0 (+ $1 1)) 1))) (if (== $2 0) (ok e) (@asm.skip $0 e $2))))
+      ((91 123) (@asm.skip $0 (+ $1 1) (+ $2 1)))
+      ((93 125) (if (> $2 1) (@asm.skip $0 (+ $1 1) (- $2 1)) (ok (if (== $2 1) (+ $1 1) $1))))
+      ((44 32 10 13 9) (if (== $2 0) (ok $1) (@asm.skip $0 (+ $1 1) $2)))
+      (_ (@asm.skip $0 (+ $1 1) $2))))
+; The next value of a list or object that $2 (`]` or `}`) ends: its position, or -1 minus the position behind the end. $1 is behind the opening
+; bracket ($3) or the value before.
+fn asm.next(Bytes I I B)->R<S,I>:
+  (let ((p (@asm.ws $0 $1))
+        (c (@asm.at $0 p)))
+    (if (== c $2) (ok (- -2 p))
+      (if $3 (ok p)
+        (if (== c 44) (ok (@asm.ws $0 (+ p 1))) (err (@asm.bad "a comma or closing bracket is missing" p))))))
+fn asm.open(Bytes I I)->R<S,I>:
+  (let ((p (@asm.ws $0 $1))) (if (== (@asm.at $0 p) $2) (ok (+ p 1)) (err (@asm.bad (if (== $2 91) "a list is missing" "an object is missing") p))))
+; an object: where the value of each key is, and what comes behind
+fn asm.keys(Bytes I B {Bytes I})->(+ S (* {Bytes I} I)) ~ (ssub (bytes_len $0) $1):
+  (let ((p (try (@asm.next $0 $1 125 $2))))
+    (if (< p 0) (ok (tup $3 (- -1 p)))
+      (let ((k (try (@asm.text $0 p)))
+            (colon (@asm.ws $0 (.1 k)))
+            (v (@asm.ws $0 (+ colon 1)))
+            (end (try (@asm.skip $0 v 0))))
+        (if (!= (@asm.at $0 colon) 58) (err (@asm.bad "a colon is missing" colon))
+          (@asm.keys $0 end false (map_put $3 (.0 k) v))))))
+fn asm.object(Bytes I)->(+ S {Bytes I}):
+  (let ((p (try (@asm.open $0 $1 123))) (r (try (@asm.keys $0 p true (map_new Bytes I))))) (ok (.0 r)))
+; where the value of key $2 is, or -1; `null` counts as absent
+fn asm.key(Bytes {Bytes I} S)->I:(let ((p (get_or $1 (str_to_bytes $2) -1))) (if (== (@asm.at $0 p) 110) -1 p))
+; the positions of the values of a list
+fn asm.items(Bytes I B [I])->(+ S [I]) ~ (ssub (bytes_len $0) $1):
+  (let ((p (try (@asm.next $0 $1 93 $2))))
+    (if (< p 0) (ok (+ S [I]) $3) (let ((e (try (@asm.skip $0 p 0)))) (@asm.items $0 e false (list_push $3 p)))))
+fn asm.list(Bytes I)->(+ S [I]):(if (< $1 0) (ok (+ S [I]) (list_new I)) (let ((p (try (@asm.open $0 $1 91)))) (@asm.items $0 p true (list_new I))))
+
+; ---- the hashed form
+fn asm.le32(I)->Bytes:(u8_list_to_bytes (list I (band $0 255) (band (>> $0 8) 255) (band (>> $0 16) 255) (band (>> $0 24) 255)))
+fn asm.le64(I)->Bytes:(bytes_concat (@asm.le32 $0) (@asm.le32 (>> $0 32)))
+fn asm.framed(Bytes)->Bytes:(bytes_concat (@asm.le32 (bytes_len $0)) $0)
+fn asm.unhex(Bytes I Bytes)->R<S,Bytes> ~ (ssub (bytes_len $0) $1):
+  (if (>= $1 (bytes_len $0)) (ok $2)
+    (let ((h (@asm.hex (@asm.at $0 $1)))
+          (l (@asm.hex (@asm.at $0 (+ $1 1)))))
+      (if (| (< h 0) (< l 0)) (err (@asm.bad "not hexadecimal: digit" $1))
+        (@asm.unhex $0 (+ $1 2) (bytes_concat $2 (@asm.b1 (bor (<< h 4) l)))))))
+
+; What a declaration is while it is read: the bytes since the last gap, the gaps with what stands before them, the texts and byte blocks of the
+; module, and whether it has a hole. A gap is a call: (bytes before, name, -1) or (bytes before, "", number in its group).
+type AsmGap = (* Bytes Bytes I)
+type AsmOut = (* Bytes [AsmGap] {Bytes I} {Bytes I} B)
+fn asm.put(AsmOut Bytes)->AsmOut:(tup (bytes_concat (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0) (.4 $0))
+fn asm.put_str(AsmOut Bytes)->AsmOut:(tup (bytes_concat (.0 $0) (@asm.framed $1)) (.1 $0) (map_put (.2 $0) $1 0) (.3 $0) (.4 $0))
+fn asm.put_blob(AsmOut Bytes)->AsmOut:(tup (bytes_concat (.0 $0) (@asm.framed $1)) (.1 $0) (.2 $0) (map_put (.3 $0) $1 0) (.4 $0))
+fn asm.gap(AsmOut Bytes I)->AsmOut:(tup b"" (list_push (.1 $0) (tup (.0 $0) $1 $2)) (.2 $0) (.3 $0) (.4 $0))
+fn asm.holed(AsmOut)->AsmOut:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) true)
+
+; the type at $1; $2 are those that numbers stand for. $3 bounds the depth.
+fn asm.type(Bytes I [Bytes] I)->R<S,Bytes> ~ (* (clamp $3 0 1000000) 1000000):
+  (let ((c (@asm.at $0 $1)))
+    (if (<= $3 0) (err (@asm.bad "a type nested too deeply" $1))
+      (if (== c 34)
+        (let ((t (try (@asm.text $0 $1))))
+          (case (match (bytes_to_str (.0 t)) ((_) "") ((s) s))
+            (("unit" "Unit") (ok b"00")) (("bool" "Bool") (ok b"01")) (("i64" "Int") (ok b"02")) (("bytes" "Bytes") (ok b"03")) (("str" "String") (ok b"04"))
+            (_ (err (@asm.bad "an unknown type" $1)))))
+        (if (!= c 123)
+          (let ((n (try (@asm.u32 $0 $1)))) (match (list_get $2 (.0 n)) ((_) (err (@asm.bad "a type number that is not in type_pool" $1))) ((t) (ok t))))
+          (let ((m (try (@asm.object $0 $1)))
+                (keys (map_keys m))
+                (k (get_or keys 0 b""))
+                (v (get_or m k -1)))
+            (if (!= (list_len keys) 1) (err (@asm.bad "a type with more than one key, or none" $1))
+              (if (== k (str_to_bytes "list")) (let ((t (try (@asm.type $0 v $2 (- $3 1))))) (ok (bytes_concat b"12" t)))
+                (let ((xs (try (@asm.list $0 v)))
+                      (n (list_len xs))
+                      (all (try (@asm.type_list $0 xs 0 $2 (- $3 1) b""))))
+                  (case (match (bytes_to_str k) ((_) "") ((s) s))
+                    ("tuple" (if (> n 255) (err (@asm.bad "a tuple with more than 255 parts" $1))
+                      (ok (if (== n 0) b"00" (bytes_concat b"10" (bytes_concat (@asm.le32 n) all))))))
+                    ("sum" (if (| (< n 2) (> n 255)) (err (@asm.bad "a sum needs 2 to 255 variants" $1)) (ok (bytes_concat b"11" (bytes_concat (@asm.le32 n) all)))))
+                    ("map" (if (!= n 2) (err (@asm.bad "a map needs two types" $1)) (ok (bytes_concat b"13" all))))
+                    (_ (err (@asm.bad "an unknown kind of type" $1))))))))))))
+; the types at the positions $1 from number $2 on, behind $5
+fn asm.type_list(Bytes [I] I [Bytes] I Bytes)->R<S,Bytes> ~ (+ (* (clamp $4 0 1000000) 1000000) (clamp (ssub (list_len $1) $2) 0 999999)):
+  (match (list_get $1 $2)
+    ((_) (ok $5))
+    ((p) (if (<= $4 0) (err (@asm.bad "a type nested too deeply" p))
+      (let ((t (try (@asm.type $0 p $3 (- $4 1))))) (@asm.type_list $0 $1 (+ $2 1) $3 $4 (bytes_concat $5 t))))))
+fn asm.pool_step((+ S [Bytes]) I Bytes)->(+ S [Bytes]):
+  (let ((done (try $0)) (t (try (@asm.type $2 $1 (list_new Bytes) 20000)))) (ok (+ S [Bytes]) (list_push done t)))
+
+; What reading a function needs: the text, the types of type_pool, the operations by name (code, form), the registers of the region.
+; Forms: o operand, n number, t type, s text, h hexadecimal bytes, c call by name, m call by number in the group, * operands up to the end.
+type AsmIn = (* Bytes [Bytes] {Bytes (* I Bytes)} {I I})
+fn asm.ops()->[(* S I S)]:
+  (list (* S I S)
+    (tup "const_str" 1 "s") (tup "const_bytes" 2 "h") (tup "copy" 3 "o")
+    (tup "add" 16 "oo") (tup "sub" 17 "oo") (tup "mul" 18 "oo") (tup "div" 19 "oo") (tup "mod" 20 "oo") (tup "neg" 21 "o")
+    (tup "wadd" 22 "oo") (tup "wsub" 23 "oo") (tup "wmul" 24 "oo") (tup "bit_and" 25 "oo") (tup "bit_or" 26 "oo") (tup "bit_xor" 27 "oo")
+    (tup "shl" 28 "oo") (tup "shr" 29 "oo") (tup "ushr" 30 "oo")
+    (tup "eq" 32 "oo") (tup "ne" 33 "oo") (tup "lt" 34 "oo") (tup "le" 35 "oo") (tup "gt" 36 "oo") (tup "ge" 37 "oo")
+    (tup "not" 38 "o") (tup "and" 39 "oo") (tup "or" 40 "oo") (tup "sel" 41 "ooo")
+    (tup "tup" 48 "*") (tup "proj" 49 "no") (tup "inj" 50 "nto")
+    (tup "str_len" 64 "o") (tup "bytes_len" 65 "o") (tup "str_concat" 66 "oo") (tup "bytes_concat" 67 "oo") (tup "str_slice" 68 "ooo")
+    (tup "bytes_slice" 69 "ooo") (tup "byte_at" 70 "oo") (tup "str_to_bytes" 71 "o") (tup "bytes_to_str" 72 "o")
+    (tup "list_new" 80 "t") (tup "list_of" 81 "t*") (tup "list_len" 82 "o") (tup "list_push" 83 "oo") (tup "list_get" 84 "oo") (tup "list_set" 85 "ooo")
+    (tup "map_new" 86 "tt") (tup "map_len" 87 "o") (tup "map_get" 88 "oo") (tup "map_put" 89 "ooo") (tup "map_del" 90 "oo") (tup "map_keys" 91 "o")
+    (tup "call_self" 96 "x*") (tup "call_scc" 96 "m*") (tup "call" 96 "c*")
+    (tup "emit" 112 "o") (tup "clock_now" 113 "") (tup "rand_i64" 114 "") (tup "fs_read" 115 "o") (tup "net_call" 116 "oo")
+    (tup "fs_write" 117 "ooo") (tup "fs_rename" 118 "oo") (tup "fs_remove" 119 "o") (tup "assert" 120 "o") (tup "hole" 127 "nt*"))
+fn asm.op_step({Bytes (* I Bytes)} (* S I S))->{Bytes (* I Bytes)}:(map_put $0 (str_to_bytes (.0 $1)) (tup (.1 $1) (str_to_bytes (.2 $1))))
+
+fn asm.operand(AsmIn I)->R<S,Bytes>:
+  (let ((c (@asm.at (.0 $0) $1)))
+    (case c
+      (110 (ok b"00"))
+      (116 (ok b"0101"))
+      (102 (ok b"0100"))
+      (34
+        (let ((t (try (@asm.text (.0 $0) $1)))
+              (b (.0 t)))
+          (if (== b (str_to_bytes "$ret")) (ok b"04")
+            (let ((r (try (@asm.digits b 1 0)))
+                  (n (w- 0 (.0 r)))
+                  (k (@asm.at b 0)))
+              (if (| (| (!= (.1 r) (bytes_len b)) (< (bytes_len b) 2)) (| (< n 0) (> n 0xffffffff))) (err (@asm.bad "an unknown operand" $1))
+                (case k
+                  (36 (ok (bytes_concat b"03" (@asm.le32 n))))
+                  (94 (ok (bytes_concat b"05" (@asm.le32 n))))
+                  (37 (match (map_get (.3 $0) n) ((_) (err (@asm.bad "a register that no instruction sets" $1))) ((i) (ok (bytes_concat b"06" (@asm.le32 i))))))
+                  (_ (err (@asm.bad "an unknown operand" $1)))))))))
+      (_ (let ((n (try (@asm.int (.0 $0) $1)))) (ok (bytes_concat b"02" (@asm.le64 (.0 n))))))))
+fn asm.operand_step((+ S AsmOut) I AsmIn)->(+ S AsmOut):(let ((o (try $0)) (b (try (@asm.operand $2 $1)))) (ok (+ S AsmOut) (@asm.put o b)))
+; the values $2 from number $3 on, as counted operands
+fn asm.operands(AsmIn AsmOut [I] I)->(+ S AsmOut):
+  (fold (@asm.from $2 $3) (ok (+ S AsmOut) (@asm.put $1 (@asm.le32 (ssub (list_len $2) $3)))) @asm.operand_step $0)
+fn asm.from([I] I)->[I]:(fold (range $1 (ssub (list_len $0) $1)) (list_new I) @asm.from_step $0)
+fn asm.from_step([I] I [I])->[I]:(list_push $0 (get_or $2 $1 -1))
+
+; the values $2 of an instruction from number $3 on, in the form $4 from $5 on
+fn asm.args(AsmIn AsmOut [I] I Bytes I)->(+ S AsmOut) ~ (ssub (bytes_len $4) $5):
+  (let ((f (@asm.at $4 $5))
+        (p (get_or $2 $3 -1))
+        (text (.0 $0)))
+    (if (< f 0) (if (== $3 (list_len $2)) (ok (+ S AsmOut) $1) (err (+ S AsmOut) (@asm.bad "an instruction with too many arguments" p)))
+      (if (== f 42) (@asm.operands $0 $1 $2 $3)
+        (if (== f 120) (@asm.args $0 (@asm.put $1 b"01") $2 $3 $4 (+ $5 1))
+          (if (< p 0) (err (+ S AsmOut) (@asm.bad "an instruction with too few arguments" (get_or $2 0 -1)))
+            (let ((o (try (case f
+                       (111 (let ((b (try (@asm.operand $0 p)))) (ok (+ S AsmOut) (@asm.put $1 b))))
+                       (110 (let ((n (try (@asm.u32 text p)))) (ok (+ S AsmOut) (@asm.put $1 (@asm.le32 (.0 n))))))
+                       (116 (let ((t (try (@asm.type text p (.1 $0) 20000)))) (ok (+ S AsmOut) (@asm.put $1 t))))
+                       (115 (let ((s (try (@asm.text text p)))) (ok (+ S AsmOut) (@asm.put_str $1 (.0 s)))))
+                       (104 (let ((s (try (@asm.text text p))) (b (try (@asm.unhex (.0 s) 0 b"")))) (ok (+ S AsmOut) (@asm.put_blob $1 b))))
+                       (109 (let ((n (try (@asm.u32 text p)))) (ok (+ S AsmOut) (@asm.gap $1 b"" (.0 n)))))
+                       (_ (let ((s (try (@asm.text text p)))) (@asm.target $1 (.0 s) p)))))))
+              (@asm.args $0 o $2 (+ $3 1) $4 (+ $5 1))))))))
+; a call of `@self`, `@name`, `#id`, or without a mark an id or a name
+fn asm.target(AsmOut Bytes I)->(+ S AsmOut):
+  (let ((c (@asm.at $1 0))
+        (n (bytes_len $1))
+        (bare (& (!= c 64) (!= c 35)))
+        (rest (if bare $1 (@asm.cut $1 1 n)))
+        (id (match (@asm.unhex rest 0 b"") ((_) b"") ((b) b))))
+    (if (== $1 (str_to_bytes "@self")) (ok (+ S AsmOut) (@asm.put $0 b"01"))
+      (if (& (!= c 64) (& (== (bytes_len rest) 64) (== (bytes_len id) 32))) (ok (+ S AsmOut) (@asm.put $0 (bytes_concat b"00" id)))
+        (if (| (== c 35) (== (bytes_len rest) 0)) (err (+ S AsmOut) (@asm.bad "an unknown call target" $2))
+          (ok (+ S AsmOut) (@asm.gap $0 rest -1))))))
+
+fn asm.inst_step((+ S AsmOut) I AsmIn)->(+ S AsmOut):
+  (let ((o (try $0))
+        (text (.0 $2))
+        (xs (try (@asm.list text $1)))
+        (d (try (@asm.u32 text (get_or xs 0 -1))))
+        (name (try (@asm.text text (get_or xs 1 -1)))))
+    (match (map_get (.2 $2) (.0 name))
+      ((_) (err (+ S AsmOut) (@asm.bad "an unknown instruction" $1)))
+      ((op)
+        (let ((o1 (@asm.put o (bytes_concat (@asm.le32 (get_or (.3 $2) (.0 d) 0)) (@asm.b1 (.0 op))))))
+          (@asm.args $2 (if (== (.0 op) 127) (@asm.holed o1) o1) xs 2 (.1 op) 0)))))
+
+fn asm.edge(AsmIn AsmOut I)->(+ S AsmOut):
+  (let ((xs (try (@asm.list (.0 $0) $2)))
+        (b (try (@asm.u32 (.0 $0) (get_or xs 0 -1)))))
+    (@asm.operands $0 (@asm.put $1 (@asm.le32 (.0 b))) xs 1))
+fn asm.edge_step((+ S AsmOut) I AsmIn)->(+ S AsmOut):(let ((o (try $0))) (@asm.edge $2 o $1))
+fn asm.term(AsmIn AsmOut I)->(+ S AsmOut):
+  (let ((text (.0 $0))
+        (xs (try (@asm.list text $2)))
+        (n (list_len xs))
+        (p1 (get_or xs 1 -1))
+        (name (try (@asm.text text (get_or xs 0 -1))))
+        (is (match (bytes_to_str (.0 name)) ((_) "") ((s) s)))
+        (code (case is ("ret" 0) ("jmp" 1) ("br" 2) ("match" 3) ("trap" 4) (_ -1)))
+        (o (@asm.put $1 (@asm.b1 code)))
+        (long (case code ((0 4) (| (== n 1) (== n 2))) (1 (== n 2)) (2 (== n 4)) (3 (== n 3)) (_ false))))
+    (if (! long) (err (+ S AsmOut) (@asm.bad "an end of a block that is not known" $2))
+      (if (== code 1) (@asm.edge $0 o p1)
+        (if (== code 4)
+          (if (== n 1) (ok (+ S AsmOut) (@asm.put_str o (str_to_bytes "unreachable")))
+            (let ((why (try (@asm.text text p1)))) (ok (+ S AsmOut) (@asm.put_str o (.0 why)))))
+          (let ((v (try (if (== n 1) (ok R<S,Bytes> b"00") (@asm.operand $0 p1))))
+                (o1 (@asm.put o v)))
+            (if (== code 0) (ok (+ S AsmOut) o1)
+              (if (== code 2) (fold (@asm.from xs 2) (ok (+ S AsmOut) o1) @asm.edge_step $0)
+                (let ((arms (try (@asm.list text (get_or xs 2 -1)))))
+                  (fold arms (ok (+ S AsmOut) (@asm.put o1 (@asm.le32 (list_len arms)))) @asm.edge_step $0)))))))))
+
+fn asm.typed_step((+ S AsmOut) I Bytes [Bytes])->(+ S AsmOut):(let ((o (try $0)) (t (try (@asm.type $2 $1 $3 20000)))) (ok (+ S AsmOut) (@asm.put o t)))
+; the types in the list at $3 (-1: none), counted
+fn asm.types(AsmOut Bytes [Bytes] I)->(+ S AsmOut):
+  (let ((xs (try (@asm.list $1 $3)))) (fold xs (ok (+ S AsmOut) (@asm.put $0 (@asm.le32 (list_len xs)))) @asm.typed_step $1 $2))
+fn asm.maybe(AsmIn AsmOut I)->(+ S AsmOut):
+  (if (< $2 0) (ok (+ S AsmOut) (@asm.put $1 b"00")) (let ((b (try (@asm.operand $0 $2)))) (ok (+ S AsmOut) (@asm.put $1 (bytes_concat b"01" b)))))
+fn asm.block_step((+ S AsmOut) {Bytes I} AsmIn)->(+ S AsmOut):
+  (let ((o (try $0))
+        (text (.0 $2))
+        (o1 (try (@asm.types o text (.1 $2) (@asm.key text $1 "p"))))
+        (loop (== (@asm.at text (@asm.key text $1 "loop")) 116))
+        (o2 (try (@asm.maybe $2 (@asm.put o1 (if loop b"01" b"00")) (@asm.key text $1 "inv"))))
+        (o3 (try (@asm.maybe $2 o2 (@asm.key text $1 "dec"))))
+        (is (try (@asm.list text (@asm.key text $1 "i"))))
+        (o4 (try (fold is (ok (+ S AsmOut) (@asm.put o3 (@asm.le32 (list_len is)))) @asm.inst_step $2))))
+    (@asm.term $2 o4 (@asm.key text $1 "t")))
+fn asm.objects_step((+ S [{Bytes I}]) I Bytes)->(+ S [{Bytes I}]):
+  (let ((done (try $0)) (o (try (@asm.object $2 $1)))) (ok (+ S [{Bytes I}]) (list_push done o)))
+; registers are numbered in the order of the instructions that set them
+fn asm.reg_step((+ S {I I}) I Bytes)->(+ S {I I}):
+  (let ((m (try $0))
+        (p (try (@asm.open $2 $1 91)))
+        (d (try (@asm.u32 $2 (@asm.ws $2 p)))))
+    (match (map_get m (.0 d)) ((_) (ok (+ S {I I}) (map_put m (.0 d) (map_len m)))) ((_) (err (+ S {I I}) (@asm.bad "a register that is set twice" $1)))))
+fn asm.regs_step((+ S {I I}) {Bytes I} Bytes)->(+ S {I I}):
+  (let ((m (try $0)) (is (try (@asm.list $2 (@asm.key $2 $1 "i"))))) (fold is (ok (+ S {I I}) m) @asm.reg_step $2))
+fn asm.region(AsmIn AsmOut I)->(+ S AsmOut):
+  (if (< $2 0) (ok (+ S AsmOut) (@asm.put $1 b"00"))
+    (let ((text (.0 $0))
+          (at (try (if (== (@asm.at text $2) 91) (ok (+ S I) $2) (let ((o (try (@asm.object text $2)))) (ok (+ S I) (@asm.key text o "b"))))))
+          (xs (try (@asm.list text at)))
+          (blocks (try (fold xs (ok (+ S [{Bytes I}]) (list_new {Bytes I})) @asm.objects_step text)))
+          (regs (try (fold blocks (ok (+ S {I I}) (map_new I I)) @asm.regs_step text))))
+      (if (== (list_len xs) 0) (err (+ S AsmOut) (@asm.bad "a region without blocks" $2))
+        (fold blocks (ok (+ S AsmOut) (@asm.put $1 (bytes_concat b"01" (@asm.le32 (list_len xs))))) @asm.block_step (tup text (.1 $0) (.2 $0) regs)))))
+
+fn asm.word_step((+ S AsmOut) I Bytes)->(+ S AsmOut):(let ((o (try $0)) (n (try (@asm.int $2 $1)))) (ok (+ S AsmOut) (@asm.put o (@asm.le64 (.0 n)))))
+fn asm.words(AsmOut Bytes I)->(+ S AsmOut):
+  (if (< $2 0) (ok (+ S AsmOut) (@asm.put $0 b"00"))
+    (let ((xs (try (@asm.list $1 $2)))) (fold xs (ok (+ S AsmOut) (@asm.put $0 (bytes_concat b"01" (@asm.le32 (list_len xs))))) @asm.word_step $1)))
+fn asm.file_step((+ S AsmOut) Bytes Bytes {Bytes I})->(+ S AsmOut):
+  (let ((o (try $0))
+        (t (try (@asm.text $2 (get_or $3 $1 -1))))
+        (hex (== (@asm.cut (.0 t) 0 4) (str_to_bytes "hex:")))
+        (b (try (if hex (@asm.unhex (.0 t) 4 b"") (ok R<S,Bytes> (.0 t))))))
+    (ok (+ S AsmOut) (@asm.put_blob (@asm.put_str o $1) b)))
+fn asm.files(AsmOut Bytes I)->(+ S AsmOut):
+  (let ((m (try (if (< $2 0) (ok (+ S {Bytes I}) (map_new Bytes I)) (@asm.object $1 $2)))))
+    (fold (map_keys m) (ok (+ S AsmOut) (@asm.put $0 (@asm.le32 (map_len m)))) @asm.file_step $1 m))
+fn asm.mocks(AsmOut Bytes I)->(+ S AsmOut):
+  (let ((m (try (if (< $2 0) (ok (+ S {Bytes I}) (map_new Bytes I)) (@asm.object $1 $2))))
+        (o1 (try (@asm.words $0 $1 (@asm.key $1 m "clock"))))
+        (o2 (try (@asm.words o1 $1 (@asm.key $1 m "rand"))))
+        (o3 (try (@asm.files o2 $1 (@asm.key $1 m "fs")))))
+    (@asm.files o3 $1 (@asm.key $1 m "net")))
+
+fn asm.effect_step(R<S,I> I Bytes)->R<S,I>:
+  (let ((bits $0?)
+        (t (try (@asm.text $2 $1)))
+        (b (case (match (bytes_to_str (.0 t)) ((_) "") ((s) s))
+             ("diverge" 1) ("io.out" 2) ("fs.read" 4) ("clock" 8) ("rand" 16) ("net" 32) ("fs.write" 64) (_ 0))))
+    (if (== b 0) (err (@asm.bad "an unknown effect" $1)) (ok (bor bits b))))
+fn asm.either(Bytes {Bytes I} S S)->I:(let ((p (@asm.key $0 $1 $2))) (if (< p 0) (@asm.key $0 $1 $3) p))
+
+; the declarations read: name ("" and false without one), gaps, the bytes behind the last of them
+type AsmDecl = (* Bytes B [AsmGap] Bytes)
+type AsmDecls = (* [AsmDecl] {Bytes I} {Bytes I} B)
+fn asm.decl_step((+ S AsmDecls) I Bytes [Bytes] {Bytes (* I Bytes)})->(+ S AsmDecls):
+  (let ((all (try $0))
+        (m (try (@asm.object $2 $1)))
+        (np (@asm.either $2 m "bind" "name"))
+        (name (try (if (< np 0) (ok (+ S (* Bytes I)) (tup b"" 0)) (@asm.text $2 np))))
+        (kind (try (@asm.text $2 (@asm.either $2 m "k" "kind"))))
+        (k (if (== (.0 kind) (str_to_bytes "fn")) 0 (if (== (.0 kind) (str_to_bytes "test")) 1 -1)))
+        (o0 (@asm.put (tup b"" (list_new AsmGap) (.1 all) (.2 all) (.3 all)) (@asm.b1 k)))
+        (o1 (try (@asm.types o0 $2 $3 (@asm.key $2 m "in"))))
+        (outp (@asm.key $2 m "out"))
+        (out (try (if (& (< outp 0) (== k 1)) (ok R<S,Bytes> b"00") (@asm.type $2 outp $3 20000))))
+        (es (try (@asm.list $2 (@asm.key $2 m "eff"))))
+        (bits (try (fold es (ok R<S,I> 0) @asm.effect_step $2)))
+        (in (tup $2 $3 $4 (map_new I I)))
+        (o2 (try (@asm.region in (@asm.put o1 (bytes_concat out (@asm.b1 bits))) (@asm.key $2 m "dec"))))
+        (o3 (try (@asm.region in o2 (@asm.key $2 m "pre"))))
+        (o4 (try (@asm.region in o3 (@asm.key $2 m "post"))))
+        (o5 (try (@asm.region in o4 (@asm.key $2 m "body"))))
+        (o6 (try (@asm.mocks o5 $2 (@asm.key $2 m "mocks")))))
+    (if (< k 0) (err (+ S AsmDecls) (@asm.bad "a declaration that is neither fn nor test" $1))
+      (ok (+ S AsmDecls) (tup (list_push (.0 all) (tup (.0 name) (>= np 0) (.1 o6) (.0 o6))) (.2 o6) (.3 o6) (.4 o6)))))
+
+; ---- filling the gaps
+; What a call becomes: the names of the module ($0: name -> number), the ids known so far ($1), the numbers in the group at hand ($2), and
+; whether that group has no order yet ($3), so that a call by number counts as 0.
+type AsmLink = (* {Bytes I} {I Bytes} {I I} B)
+fn asm.fill_step(R<S,Bytes> AsmGap AsmLink Bytes)->R<S,Bytes>:
+  (let ((done $0?)
+        (out (bytes_concat done (.0 $1)))
+        (k (.2 $1)))
+    (if (>= k 0) (ok (bytes_concat out (bytes_concat b"02" (@asm.le32 (if (.3 $2) 0 k)))))
+      (if (== (.1 $1) $3) (ok (bytes_concat out b"01"))
+        (let ((n (get_or (.0 $2) (.1 $1) -1)))
+          (match (map_get (.2 $2) n)
+            ((_) (match (map_get (.1 $2) n)
+              ((_) (err (str_concat "E_ASSEMBLER: a call of an unknown function " (match (bytes_to_str (.1 $1)) ((_) "?") ((s) s)))))
+              ((id) (ok (bytes_concat out (bytes_concat b"00" id))))))
+            ((c) (ok (bytes_concat out (bytes_concat b"02" (@asm.le32 c))))))))))
+fn asm.no_decl()->AsmDecl:(tup b"" false (list_new AsmGap) b"")
+; the hashed form of declaration $1
+fn asm.fill([AsmDecl] I AsmLink)->R<S,Bytes>:
+  (let ((d (get_or $0 $1 (@asm.no_decl)))
+        (r (fold (.2 d) (ok R<S,Bytes> (str_to_bytes "BAIFAI2:STRUCT\0")) @asm.fill_step $2 (if (.1 d) (.0 d) b"00")))
+        (b r?))
+    (ok (bytes_concat b (.3 d))))
+
+; The calls inside the module, from the called to the caller ($0) and back ($1).
+type AsmCalls = (* {I [I]} {I [I]})
+fn asm.more({I [I]} I I)->{I [I]}:(map_put $0 $1 (list_push (get_or $0 $1 (list_new I)) $2))
+fn asm.call_step(AsmCalls AsmGap {Bytes I} I)->AsmCalls:
+  (let ((n (if (>= (.2 $1) 0) -1 (get_or $2 (.1 $1) -1))))
+    (if (< n 0) $0 (tup (@asm.more (.0 $0) n $3) (@asm.more (.1 $0) $3 n))))
+fn asm.calls_step(AsmCalls I [AsmDecl] {Bytes I})->AsmCalls:(fold (.2 (get_or $2 $1 (@asm.no_decl))) $0 @asm.call_step $3 $1)
+; Goes from the numbers $1 (from position $2 on) along $0 to all that were not seen before; each comes into the list behind those it leads to.
+type AsmWalk = (* {I B} [I])
+fn asm.walk({I [I]} [I] I AsmWalk I)->AsmWalk ~ (+ (* (clamp $4 0 1000000000) 10000000) (clamp (ssub (list_len $1) $2) 0 9999999)):
+  (if (>= $2 (list_len $1)) $3
+    (let ((v (get_or $1 $2 -1)))
+      (if (get_or (.0 $3) v false) (@asm.walk $0 $1 (+ $2 1) $3 $4)
+        (let ((r (@asm.walk $0 (get_or $0 v (list_new I)) 0 (tup (map_put (.0 $3) v true) (.1 $3)) (- $4 1))))
+          (@asm.walk $0 $1 (+ $2 1) (tup (.0 r) (list_push (.1 r) v)) $4)))))
+
+; the ids of the functions done, and id -> (hashed form, ids of the group)
+type AsmIds = (* {I Bytes} {Bytes (* Bytes [Bytes])})
+fn asm.sha(S Bytes)->Bytes:(@sha256_bytes (bytes_concat (str_to_bytes $0) $1))
+; Ranks: equal keys get the same number, in ascending order.
+fn asm.key_step({Bytes I} (* I Bytes))->{Bytes I}:(map_put $0 (.1 $1) 0)
+fn asm.number_step({Bytes I} Bytes)->{Bytes I}:(map_put $0 $1 (map_len $0))
+fn asm.number({Bytes I})->{Bytes I}:(fold (map_keys $0) (map_new Bytes I) @asm.number_step)
+fn asm.rank_step({I I} (* I Bytes) {Bytes I})->{I I}:(map_put $0 (.0 $1) (get_or $2 (.1 $1) 0))
+fn asm.ranks([(* I Bytes)])->{I I}:(fold $0 (map_new I I) @asm.rank_step (@asm.number (fold $0 (map_new Bytes I) @asm.key_step)))
+fn asm.most(I (* I Bytes) {I I})->I:(let ((r (+ (get_or $2 (.0 $1) 0) 1))) (sel (> r $0) r $0))
+fn asm.form_step((+ S [(* I Bytes)]) I [AsmDecl] AsmLink B)->(+ S [(* I Bytes)]):
+  (let ((done (try $0))
+        (b (try (@asm.fill $2 $1 $3))))
+    (ok (+ S [(* I Bytes)]) (list_push done (tup $1 (if $4 (bytes_concat (@asm.le32 (get_or (.2 $3) $1 0)) b) b)))))
+; the forms of the group $1 if its functions have the numbers of $2; with $3 each has its own number in front
+fn asm.forms([AsmDecl] [I] AsmLink B)->(+ S [(* I Bytes)]):(fold $1 (ok (+ S [(* I Bytes)]) (list_new (* I Bytes))) @asm.form_step $0 $2 $3)
+; Functions of a group that look alike are told apart by which of the others they call, again and again until that changes nothing.
+fn asm.refine([AsmDecl] [I] AsmLink [(* I Bytes)] I)->(+ S [(* I Bytes)]) ~ (clamp $4 0 1000000):
+  (let ((ranks (@asm.ranks $3)))
+    (if (| (<= $4 0) (| (== (fold $3 0 @asm.most ranks) (list_len $1)) (== ranks (.2 $2)))) (ok (+ S [(* I Bytes)]) $3)
+      (let ((next (try (@asm.forms $0 $1 (tup (.0 $2) (.1 $2) ranks true) true))))
+        (@asm.refine $0 $1 (tup (.0 $2) (.1 $2) ranks true) next (- $4 1)))))
+fn asm.zero_step({I I} I)->{I I}:(map_put $0 $1 0)
+; form, then name -> number of the function: the order of a group
+fn asm.sort_step({Bytes {Bytes I}} (* I Bytes) [AsmDecl])->{Bytes {Bytes I}}:
+  (map_put $0 (.1 $1) (map_put (get_or $0 (.1 $1) (map_new Bytes I)) (.0 (get_or $2 (.0 $1) (@asm.no_decl))) (.0 $1)))
+fn asm.name_step([I] Bytes {Bytes I})->[I]:(list_push $0 (get_or $2 $1 -1))
+fn asm.same_step([I] Bytes {Bytes {Bytes I}})->[I]:(let ((m (get_or $2 $1 (map_new Bytes I)))) (fold (map_keys m) $0 @asm.name_step m))
+fn asm.place_step({I I} I)->{I I}:(map_put $0 $1 (map_len $0))
+fn asm.frame_step(Bytes (* I Bytes))->Bytes:(bytes_concat $0 (@asm.framed (.1 $1)))
+fn asm.member_step([Bytes] I Bytes)->[Bytes]:(list_push $0 (@asm.sha "BAIFAI2:SCC_MEMBER\0" (bytes_concat $2 (@asm.le32 $1))))
+fn asm.keep_step(AsmIds I [(* I Bytes)] [Bytes])->AsmIds:
+  (let ((f (get_or $2 $1 (tup -1 b""))) (id (get_or $3 $1 b""))) (tup (map_put (.0 $0) (.0 f) id) (map_put (.1 $0) id (tup (.1 f) $3))))
+fn asm.group([AsmDecl] {Bytes I} AsmIds [I])->(+ S AsmIds):
+  (if (== (list_len $3) 1)
+    (let ((v (get_or $3 0 -1))
+          (b (try (@asm.fill $0 v (tup $1 (.0 $2) (map_new I I) false))))
+          (id (@asm.sha "BAIFAI2:NODE\0" b)))
+      (ok (+ S AsmIds) (tup (map_put (.0 $2) v id) (map_put (.1 $2) id (tup b (list_new Bytes))))))
+    (let ((link (tup $1 (.0 $2) (fold $3 (map_new I I) @asm.zero_step) true))
+          (first (try (@asm.forms $0 $3 link false)))
+          (last (try (@asm.refine $0 $3 link first (list_len $3))))
+          (sorted (fold last (map_new Bytes {Bytes I}) @asm.sort_step $0))
+          (order (fold (map_keys sorted) (list_new I) @asm.same_step sorted))
+          (forms (try (@asm.forms $0 order (tup $1 (.0 $2) (fold order (map_new I I) @asm.place_step) false) false)))
+          (gid (@asm.sha "BAIFAI2:SCC\0" (fold forms (@asm.le32 (list_len forms)) @asm.frame_step)))
+          (ids (fold (range 0 (list_len forms)) (list_new Bytes) @asm.member_step gid)))
+      (ok (+ S AsmIds) (fold (range 0 (list_len forms)) $2 @asm.keep_step forms ids))))
+fn asm.group_step((+ S (* {I B} AsmIds)) I [AsmDecl] {Bytes I} [I] {I [I]})->(+ S (* {I B} AsmIds)):
+  (let ((st (try $0))
+        (v (get_or $4 (w- (w- (list_len $4) 1) $1) -1)))
+    (if (get_or (.0 st) v false) (ok (+ S (* {I B} AsmIds)) st)
+      (let ((w (@asm.walk $5 (list I v) 0 (tup (.0 st) (list_new I)) 100000000))
+            (ids (try (@asm.group $2 $3 (.1 st) (.1 w)))))
+        (ok (+ S (* {I B} AsmIds)) (tup (.0 w) ids)))))
+fn asm.names_step((+ S {Bytes I}) I [AsmDecl])->(+ S {Bytes I}):
+  (let ((m (try $0))
+        (d (get_or $2 $1 (@asm.no_decl))))
+    (if (! (.1 d)) (ok (+ S {Bytes I}) m)
+      (match (map_get m (.0 d)) ((_) (ok (+ S {Bytes I}) (map_put m (.0 d) $1)))
+        ((_) (err (+ S {Bytes I}) "E_ASSEMBLER: two declarations with the same name")))))
+; Every group of functions that call each other, those it calls first.
+fn asm.ids([AsmDecl] {Bytes I})->(+ S AsmIds):
+  (let ((all (range 0 (list_len $0)))
+        (calls (fold all (tup (map_new I [I]) (map_new I [I])) @asm.calls_step $0 $1))
+        (back (@asm.walk (.0 calls) all 0 (tup (map_new I B) (list_new I)) 100000000))
+        (r (try (fold all (ok (+ S (* {I B} AsmIds)) (tup (map_new I B) (tup (map_new I Bytes) (map_new Bytes (* Bytes [Bytes])))))
+             @asm.group_step $0 $1 (.1 back) (.1 calls)))))
+    (ok (+ S AsmIds) (.1 r)))
+
+; ---- the file
+fn asm.uleb(I)->Bytes ~ (clamp $0 0 4294967295):
+  (if (< $0 128) (@asm.b1 $0) (bytes_concat (@asm.b1 (bor 128 (band $0 127))) (@asm.uleb (>> $0 7))))
+fn asm.sleb(I I)->Bytes ~ (clamp $1 0 10):
+  (if (| (<= $1 0) (& (>= $0 -64) (< $0 64))) (@asm.b1 (band $0 127)) (bytes_concat (@asm.b1 (bor 128 (band $0 127))) (@asm.sleb (>> $0 7) (- $1 1))))
+fn asm.r32(Bytes I)->I:
+  (bor (bor (@asm.at $0 $1) (<< (@asm.at $0 (w+ $1 1)) 8)) (bor (<< (@asm.at $0 (w+ $1 2)) 16) (<< (@asm.at $0 (w+ $1 3)) 24)))
+; behind $2 types that start at $1
+fn asm.ends(Bytes I I)->I ~ (ssub (bytes_len $0) $1):
+  (if (<= $2 0) $1
+    (case (@asm.at $0 $1)
+      ((16 17) (@asm.ends $0 (+ $1 5) (+ (- $2 1) (@asm.r32 $0 (+ $1 1)))))
+      (18 (@asm.ends $0 (+ $1 1) $2))
+      (19 (@asm.ends $0 (+ $1 1) (+ $2 1)))
+      (-1 $1)
+      (_ (@asm.ends $0 (+ $1 1) (- $2 1)))))
+; the types so far by their hashed form, and the type table; a type comes behind its parts
+type AsmTypes = (* {Bytes I} Bytes)
+fn asm.intern(AsmTypes Bytes I I)->(* AsmTypes I) ~ (* (clamp $3 0 1000000) 1000000):
+  (let ((key (@asm.cut $1 $2 (@asm.ends $1 $2 1))))
+    (match (map_get (.0 $0) key)
+      ((_)
+        (let ((tag (@asm.at $1 $2))
+              (many (| (== tag 16) (== tag 17)))
+              (n (if many (@asm.r32 $1 (w+ $2 1)) (case tag (18 1) (19 2) (_ 0))))
+              (head (if many (bytes_concat (@asm.b1 tag) (@asm.uleb n)) (@asm.b1 tag)))
+              (r (@asm.parts $0 $1 (w+ $2 (if many 5 1)) n head (w- $3 1)))
+              (types (.0 (.0 r)))
+              (i (map_len types)))
+          (tup (tup (map_put types key i) (bytes_concat (.1 (.0 r)) (.1 r))) i)))
+      ((i) (tup $0 i))))
+; the numbers of the $3 types from $2 on, behind $4
+fn asm.parts(AsmTypes Bytes I I Bytes I)->(* AsmTypes Bytes) ~ (+ (* (clamp $5 0 1000000) 1000000) (clamp $3 0 999999)):
+  (if (| (<= $3 0) (<= $5 0)) (tup $0 $4)
+    (let ((t (@asm.intern $0 $1 $2 (- $5 1))))
+      (@asm.parts (.0 t) $1 (@asm.ends $1 $2 1) (- $3 1) (bytes_concat $4 (@asm.uleb (.1 t))) $5)))
+
+; The walk over the hashed form $1: what is written, where it reads, the types. $2: the numbers of texts and byte blocks, the forms by code.
+type AsmPut = (* Bytes I AsmTypes)
+type AsmPools = (* {Bytes I} {Bytes I} [Bytes])
+fn asm.w(AsmPut Bytes I)->AsmPut:(tup (bytes_concat (.0 $0) $1) (w+ (.1 $0) $2) (.2 $0))
+fn asm.w_same(AsmPut Bytes I)->AsmPut:(@asm.w $0 (@asm.cut $1 (.1 $0) (w+ (.1 $0) $2)) $2)
+fn asm.w_num(AsmPut Bytes)->AsmPut:(@asm.w $0 (@asm.uleb (@asm.r32 $1 (.1 $0))) 4)
+fn asm.w_type(AsmPut Bytes)->AsmPut:
+  (let ((t (@asm.intern (.2 $0) $1 (.1 $0) 40000))) (tup (bytes_concat (.0 $0) (@asm.uleb (.1 t))) (@asm.ends $1 (.1 $0) 1) (.0 t)))
+; a counted text whose number is in $2
+fn asm.w_pooled(AsmPut Bytes {Bytes I})->AsmPut:
+  (let ((p (.1 $0)) (n (@asm.r32 $1 p))) (@asm.w $0 (@asm.uleb (get_or $2 (@asm.cut $1 (w+ p 4) (w+ (w+ p 4) n)) 0)) (w+ n 4)))
+fn asm.w_opd(AsmPut Bytes)->AsmPut:
+  (let ((p (.1 $0)) (q (w+ p 1)))
+    (case (@asm.at $1 p)
+      (0 (@asm.w $0 b"00" 1))
+      (1 (@asm.w $0 (@asm.b1 (w+ 1 (@asm.at $1 q))) 2))
+      (2 (@asm.w $0 (bytes_concat b"03" (@asm.sleb (bor (@asm.r32 $1 q) (<< (@asm.r32 $1 (w+ q 4)) 32)) 10)) 9))
+      (3 (@asm.w $0 (bytes_concat b"04" (@asm.uleb (@asm.r32 $1 q))) 5))
+      (4 (@asm.w $0 b"05" 1))
+      (5 (@asm.w $0 (bytes_concat b"06" (@asm.uleb (@asm.r32 $1 q))) 5))
+      (_ (@asm.w $0 (bytes_concat b"07" (@asm.uleb (@asm.r32 $1 q))) 5))))
+fn asm.opd_step(AsmPut I Bytes)->AsmPut:(@asm.w_opd $0 $2)
+fn asm.w_opds(AsmPut Bytes)->AsmPut:(fold (range 0 (@asm.r32 $1 (.1 $0))) (@asm.w_num $0 $1) @asm.opd_step $1)
+fn asm.w_edge(AsmPut Bytes)->AsmPut:(@asm.w_opds (@asm.w_num $0 $1) $1)
+fn asm.edge_out(AsmPut I Bytes)->AsmPut:(@asm.w_edge $0 $2)
+fn asm.w_args(AsmPut Bytes AsmPools Bytes I)->AsmPut ~ (ssub (bytes_len $3) $4):
+  (let ((f (@asm.at $3 $4)))
+    (if (< f 0) $0
+      (@asm.w_args
+        (case f
+          (111 (@asm.w_opd $0 $1))
+          (110 (@asm.w_num $0 $1))
+          (116 (@asm.w_type $0 $1))
+          (115 (@asm.w_pooled $0 $1 (.0 $2)))
+          (104 (@asm.w_pooled $0 $1 (.1 $2)))
+          (42 (@asm.w_opds $0 $1))
+          (_ (case (@asm.at $1 (.1 $0)) (0 (@asm.w_same $0 $1 33)) (1 (@asm.w_same $0 $1 1)) (_ (@asm.w_num (@asm.w_same $0 $1 1) $1)))))
+        $1 $2 $3 (+ $4 1))))
+fn asm.inst_out(AsmPut I Bytes AsmPools)->AsmPut:
+  (let ((o (@asm.w_num $0 $2))) (@asm.w_args (@asm.w_same o $2 1) $2 $3 (get_or (.2 $3) (@asm.at $2 (.1 o)) b"") 0))
+fn asm.type_out(AsmPut I Bytes)->AsmPut:(@asm.w_type $0 $2)
+fn asm.w_types(AsmPut Bytes)->AsmPut:(fold (range 0 (@asm.r32 $1 (.1 $0))) (@asm.w_num $0 $1) @asm.type_out $1)
+fn asm.w_term(AsmPut Bytes AsmPools)->AsmPut:
+  (let ((code (@asm.at $1 (.1 $0)))
+        (o (@asm.w_same $0 $1 1)))
+    (case code
+      (0 (@asm.w_opd o $1))
+      (1 (@asm.w_edge o $1))
+      (2 (@asm.w_edge (@asm.w_edge (@asm.w_opd o $1) $1) $1))
+      (3 (let ((o1 (@asm.w_opd o $1))) (fold (range 0 (@asm.r32 $1 (.1 o1))) (@asm.w_num o1 $1) @asm.edge_out $1)))
+      (_ (@asm.w_pooled o $1 (.0 $2)))))
+fn asm.skip1(AsmPut)->AsmPut:(tup (.0 $0) (w+ (.1 $0) 1) (.2 $0))
+; The two bits for `inv` and `dec` stand in front of both, so what `inv` writes is held back.
+fn asm.block_out(AsmPut I Bytes AsmPools)->AsmPut:
+  (let ((o (@asm.w_types $0 $2))
+        (loop (@asm.at $2 (.1 o)))
+        (a (tup b"" (w+ (.1 o) 1) (.2 o)))
+        (inv (@asm.at $2 (.1 a)))
+        (b (if (== inv 1) (@asm.w_opd (@asm.skip1 a) $2) (@asm.skip1 a)))
+        (dec (@asm.at $2 (.1 b)))
+        (c (if (== dec 1) (@asm.w_opd (@asm.skip1 b) $2) (@asm.skip1 b)))
+        (d (tup (bytes_concat (.0 o) (bytes_concat (@asm.b1 (bor loop (bor (<< inv 1) (<< dec 2)))) (.0 c))) (.1 c) (.2 c)))
+        (e (fold (range 0 (@asm.r32 $2 (.1 d))) (@asm.w_num d $2) @asm.inst_out $2 $3)))
+    (@asm.w_term e $2 $3))
+fn asm.region_out(AsmPut I Bytes AsmPools)->AsmPut:
+  (let ((some (== (@asm.at $2 (.1 $0)) 1))
+        (o (@asm.w_same $0 $2 1)))
+    (if some (fold (range 0 (@asm.r32 $2 (.1 o))) (@asm.w_num o $2) @asm.block_out $2 $3) o))
+fn asm.w_words(AsmPut Bytes)->AsmPut:
+  (let ((some (== (@asm.at $1 (.1 $0)) 1))
+        (o (@asm.w_same $0 $1 1)))
+    (if some (let ((n (@asm.r32 $1 (.1 o)))) (@asm.w_same (@asm.w_num o $1) $1 (w* 8 n))) o))
+fn asm.pair_out(AsmPut I Bytes AsmPools)->AsmPut:(@asm.w_pooled (@asm.w_pooled $0 $2 (.0 $3)) $2 (.1 $3))
+fn asm.w_pairs(AsmPut Bytes AsmPools)->AsmPut:(fold (range 0 (@asm.r32 $1 (.1 $0))) (@asm.w_num $0 $1) @asm.pair_out $1 $2)
+fn asm.w_mocks(AsmPut Bytes AsmPools)->AsmPut:
+  (if (== (@asm.cut $1 (.1 $0) (bytes_len $1)) b"00000000000000000000") (@asm.w $0 b"00" 10)
+    (@asm.w_pairs (@asm.w_pairs (@asm.w_words (@asm.w_words (@asm.w $0 b"01" 0) $1) $1) $1 $2) $1 $2))
+fn asm.join_step(Bytes Bytes)->Bytes:(bytes_concat $0 $1)
+; the nodes in the order of their ids: all of them, and the types
+fn asm.node_out((* Bytes AsmTypes) Bytes {Bytes (* Bytes [Bytes])} AsmPools)->(* Bytes AsmTypes):
+  (let ((node (get_or $2 $1 (tup b"" (list_new Bytes))))
+        (s (.0 node))
+        (ids (.1 node))
+        (a (@asm.w_types (@asm.w_same (tup b"" 15 (.1 $0)) s 1) s))
+        (b (@asm.w_same (@asm.w_type a s) s 1))
+        (c (@asm.w b (fold ids (@asm.uleb (list_len ids)) @asm.join_step) 0))
+        (d (fold (range 0 4) c @asm.region_out s $3))
+        (e (@asm.w_mocks d s $3))
+        (n (bytes_len (.0 e))))
+    (tup (bytes_concat (.0 $0) (bytes_concat (bytes_concat $1 (@asm.le32 n)) (.0 e))) (.2 e)))
+fn asm.pool_out(Bytes Bytes)->Bytes:(bytes_concat $0 (bytes_concat (@asm.uleb (bytes_len $1)) $1))
+; a list of texts in ascending order, counted
+fn asm.pool({Bytes I})->Bytes:(fold (map_keys $0) (@asm.uleb (map_len $0)) @asm.pool_out)
+fn asm.alias_out(Bytes Bytes {Bytes Bytes} {Bytes I})->Bytes:
+  (bytes_concat $0 (bytes_concat (@asm.uleb (get_or $3 $1 0)) (get_or $2 $1 b"")))
+fn asm.form_out([Bytes] I {I Bytes})->[Bytes]:(list_push $0 (get_or $2 $1 b""))
+fn asm.code_step({I Bytes} (* S I S))->{I Bytes}:
+  (map_put $0 (.1 $1) (if (== (.1 $1) 96) (str_to_bytes "c*") (str_to_bytes (.2 $1))))
+
+fn asm.bind_step({Bytes Bytes} Bytes {Bytes I} {I Bytes})->{Bytes Bytes}:(map_put $0 $1 (get_or $3 (get_or $2 $1 -1) b""))
+; the names under `aliases`: `@name`, also of one that comes before it here, or an id
+fn asm.alias_step((+ S {Bytes Bytes}) Bytes Bytes {Bytes I} {Bytes (* Bytes [Bytes])})->(+ S {Bytes Bytes}):
+  (let ((m (try $0))
+        (t (try (@asm.text $2 (get_or $3 $1 -1))))
+        (c (@asm.at (.0 t) 0))
+        (rest (if (| (== c 64) (== c 35)) (@asm.cut (.0 t) 1 (bytes_len (.0 t))) (.0 t)))
+        (id (if (== c 64) (get_or m rest b"") (match (@asm.unhex rest 0 b"") ((_) b"") ((b) b)))))
+    (match (map_get $4 id) ((_) (err (+ S {Bytes Bytes}) (@asm.bad "a name for a function that is not there" (get_or $3 $1 -1)))) ((_) (ok (+ S {Bytes Bytes}) (map_put m $1 id)))))
+fn asm.use_step({Bytes I} Bytes)->{Bytes I}:(map_put $0 $1 0)
+
+fn asm.assemble(Bytes)->R<S,Bytes>:
+  (let ((root (try (@asm.object $0 (@asm.ws $0 0))))
+        (version (try (@asm.u32 $0 (@asm.key $0 root "ir_version"))))
+        (named (@asm.key $0 root "name"))
+        (name (try (if (< named 0) (ok (+ S (* Bytes I)) (tup (str_to_bytes "anonymous") 0)) (@asm.text $0 named))))
+        (pooled (try (@asm.list $0 (@asm.key $0 root "type_pool"))))
+        (pool (try (fold pooled (ok (+ S [Bytes]) (list_new Bytes)) @asm.pool_step $0)))
+        (listed (try (@asm.list $0 (@asm.key $0 root "declarations"))))
+        (ops (fold (@asm.ops) (map_new Bytes (* I Bytes)) @asm.op_step))
+        (none_yet (tup (list_new AsmDecl) (map_new Bytes I) (map_new Bytes I) false))
+        (all (try (fold listed (ok (+ S AsmDecls) none_yet) @asm.decl_step $0 pool ops)))
+        (decls (.0 all))
+        (names (try (fold (range 0 (list_len decls)) (ok (+ S {Bytes I}) (map_new Bytes I)) @asm.names_step decls)))
+        (ids (try (@asm.ids decls names)))
+        (bound (fold (map_keys names) (map_new Bytes Bytes) @asm.bind_step names (.0 ids)))
+        (ap (@asm.key $0 root "aliases"))
+        (more (try (if (< ap 0) (ok (+ S {Bytes I}) (map_new Bytes I)) (@asm.object $0 ap))))
+        (aliases (try (fold (map_keys more) (ok (+ S {Bytes Bytes}) bound) @asm.alias_step $0 more (.1 ids))))
+        (texts (@asm.number (fold (map_keys aliases) (.1 all) @asm.use_step)))
+        (blobs (@asm.number (.2 all)))
+        (forms (fold (range 0 128) (list_new Bytes) @asm.form_out (fold (@asm.ops) (map_new I Bytes) @asm.code_step)))
+        (nodes (fold (map_keys (.1 ids)) (tup b"" (tup (map_new Bytes I) b"")) @asm.node_out (.1 ids) (tup texts blobs forms)))
+        (types (.1 nodes))
+        (payload
+          (fold (list Bytes b"02000000" (@asm.pool_out b"" (.0 name))
+                  (@asm.uleb (map_len (.0 types))) (.1 types)
+                  (@asm.pool texts) (@asm.pool blobs)
+                  (@asm.uleb (map_len (.1 ids))) (.0 nodes)
+                  (fold (map_keys aliases) (@asm.uleb (map_len aliases)) @asm.alias_out aliases texts))
+            b"" @asm.join_step)))
+    (if (!= (.0 version) 2) (err "E_ASSEMBLER: ir_version is not 2")
+      (if (> (bytes_len payload) 67108816) (err "E_ASSEMBLER: the file would be over 64 MiB")
+        (ok (fold (list Bytes b"42414946414900" b"02" (if (.3 all) b"01000000" b"00000000") (@asm.le32 (bytes_len payload)) (@sha256_bytes payload) payload)
+              b"" @asm.join_step)))))
+
+; ---- tests
+; a module of one function $0
+fn asm.one(S)->Bytes:(str_to_bytes (str_concat "{\"ir_version\":2,\"declarations\":[{\"k\":\"fn\",\"bind\":\"f\",\"in\":[\"i64\"],\"out\":\"i64\",\"body\":{\"b\":[{\"i\":[" (str_concat $0 "],\"t\":[\"ret\",\"$0\"]}]}}]}")))
+; the words of a refusal; "" for none
+fn asm.why(Bytes)->S:(match (@asm.assemble $0) ((e) e) ((_) ""))
+fn asm.refuses(S S)->B:(== (@asm.cut (str_to_bytes (@asm.why (@asm.one $0))) 0 (bytes_len (str_to_bytes $1))) (str_to_bytes $1))
+test asm.writes_the_bytes_of_the_compiler:(do
+  ; two functions that call each other, a test with a clock, a pool of types and a second name; the sum is that of the file the compiler makes
+  (assert (== (match (@asm.assemble (str_to_bytes "{\"ir_version\":2,\"name\":\"m\",\"type_pool\":[\"i64\",{\"list\":\"i64\"}],\"declarations\":[{\"k\":\"fn\",\"bind\":\"odd\",\"in\":[0],\"out\":0,\"eff\":[\"diverge\"],\"body\":{\"b\":[{\"i\":[[4,\"call\",\"@even\",\"$0\"]],\"t\":[\"ret\",\"%4\"]}]}},{\"k\":\"fn\",\"bind\":\"even\",\"in\":[\"i64\"],\"out\":\"i64\",\"eff\":[\"diverge\"],\"body\":{\"b\":[{\"i\":[[7,\"wadd\",\"$0\",-1],[2,\"call\",\"@odd\",\"%7\"]],\"t\":[\"ret\",\"%2\"]}]}},{\"k\":\"test\",\"bind\":\"t\",\"eff\":[\"clock\"],\"mocks\":{\"clock\":[5]},\"body\":{\"b\":[{\"i\":[],\"t\":[\"ret\"]}]}}],\"aliases\":{\"both\":\"@even\"}}")) ((_) b"") ((bf) (@sha256_bytes bf)))
+              b"552d780e8de449521414c0410ded56ef6a776696406fe379e662de924b4d9956"))
+  (assert (== (@asm.why (@asm.one "")) ""))
+  (assert (== (@asm.why (@asm.one "[3,\"wadd\",\"$0\",9223372036854775807],[1,\"wadd\",\"%3\",-9223372036854775808]")) "")))
+test asm.refuses_what_it_does_not_understand:(do
+  (assert (@asm.refuses "[1,\"nosuch\",\"$0\"]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\",1],[1,\"wadd\",\"$0\",2]" "E_ASSEMBLER: a register that is set twice"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\",\"%7\"]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\"]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\",1,2]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\",9223372036854775808]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"wadd\",\"$0\",1.5]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"call\",\"@g\",\"$0\"]" "E_ASSEMBLER: a call of an unknown function g"))
+  (assert (@asm.refuses "[1,\"const_str\",\"\\ud800\"]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"const_bytes\",\"0\"]" "E_ASSEMBLER"))
+  (assert (@asm.refuses "[1,\"list_of\",\"i65\"]" "E_ASSEMBLER"))
+  (assert (!= (@asm.why b"") ""))
+  (assert (!= (@asm.why (str_to_bytes "{\"ir_version\":3,\"declarations\":[]}")) ""))
+  (assert (!= (@asm.why (str_to_bytes "{\"ir_version\":2")) "")))
+
+!use "ed25519.bf" (@sha256_bytes)

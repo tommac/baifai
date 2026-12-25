@@ -624,7 +624,7 @@ test lanes:(do
 |---|---|
 | `E_COMPACT_SYNTAX` `unknown operator or expression head 'f'` | `@` is missing before a function of the module, or there is no such operator |
 | `E_COMPACT_SYNTAX` `unbound identifier` | parameters are `$0`, `$1`, not names |
-| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is the right one. |
+| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is right. |
 | `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
 | `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
 | `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says |
@@ -635,7 +635,7 @@ test lanes:(do
 | `E_TOTAL_UNPROVEN` | no proof and no counterexample. Do what `details.fix` says, or see "Arithmetic and proofs". |
 | `E_TEST_ASSERT` | a test failed; `witness.operands` has both sides |
 | `E_RESOURCE` | too many steps or nested calls, a text over 256 MiB, or half of the computer's memory or 8,192 MiB: `BAIFAI_MAX_MEMORY=N` |
-| `E_INTERNAL` | the compiler failed, not your program |
+| `E_INTERNAL` `E_ASSEMBLER` | the compiler failed, not your program |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
 
