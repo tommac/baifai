@@ -119,11 +119,20 @@ CHANGES = {"none": {"operations": []}, "more": {"operations": [{"op": "upsert", 
            "less": {"operations": [{"op": "upsert", "declaration": {**_ONE, "bind": "f", "in": ["bool"]}}]}}
 
 
-def claimed(file, ids):
-    """the module `file`, which holds no proofs, with a made-up one for each function, and the right length and checksum"""
-    proof = b'{"status":"proven","tier":1,"solver":"native-dbm-zone"}'
+# Genes whose file says something about its function that no check found: the word of the file must not count, for or against it.
+GENE_CLAIMS = {
+    "false-proof": ("!bf2 m\nfn std.f(B)->I ! (> $ret 5):(if $0 1 0)\n", b'{"status":"proven","tier":1,"solver":"native-dbm-zone"}'),
+    "false-refutation": ("!bf2 m\nfn std.f(B)->I ! (>= $ret 0):(if $0 1 0)\n",
+                         b'{"status":"refuted","failure_code":"E_X","counterexample":[true],"diagnostic":{"severity":"error","code":"E_X","message":"x"}}'),
+    "only-tested": ("!bf2 m\nfn std.f(B)->I ! (>= $ret 0):(if $0 1 0)\n", b'{"status":"bounded_pass","cases_tested":7,"unroll_depth":1,"solver":"x"}'),
+}
+
+
+def claimed(file, ids, proof=GENE_CLAIMS["false-proof"][1], total=0):
+    """the module `file`, which holds no proofs, with a made-up one for each function, the flag of a total module if asked, and the right length and checksum"""
+    assert len(proof) < 128
     body = file[48:] + bytes([len(ids)]) + b"".join(bytes.fromhex(i) + bytes([len(proof)]) + proof for i in sorted(ids))
-    return file[:8] + bytes([file[8] | 2]) + file[9:12] + len(body).to_bytes(4, "little") + hashlib.sha256(body).digest() + body
+    return file[:8] + bytes([file[8] | 2 | total]) + file[9:12] + len(body).to_bytes(4, "little") + hashlib.sha256(body).digest() + body
 
 
 def stored(path):

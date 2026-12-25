@@ -8,7 +8,7 @@ Each file is built by both programs. Every other command then runs on the module
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
 evolution/proof_controls.json, whose verdict is known, in place of the usual files, `--mutants` takes N variations of them, the same ones each time, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, sources with wide and deep types, sources with types that do not fit, and files with a damaged byte. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. A test harness, not part of the product.
 """
-import argparse, base64, collections, concurrent.futures, ctypes, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
+import argparse, base64, collections, concurrent.futures, ctypes, functools, glob, hashlib, json, math, os, pathlib, random, re, resource, shutil, signal, subprocess, sys, tempfile, time
 
 import zero_cases
 
@@ -68,6 +68,12 @@ evolve propose genes/wire.type_aliases --dry-run
 evolve propose {o}/genes/types/prelude.two
 evolve propose {o}/genes/hash/prelude.two
 evolve propose {o}/genes/tactic/tactic.x
+evolve propose {o}/genes/false-proof/prelude.two --dry-run
+evolve propose {o}/genes/false-refutation/prelude.two --dry-run
+evolve propose {o}/genes/only-tested/prelude.two --dry-run
+assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/false-proof --gene prelude.two
+assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/false-refutation --gene prelude.two
+assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/only-tested --gene prelude.two
 assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/types --gene prelude.math_ext
 assemble examples/packed.bfc {o}/a.bf --no-cache --gene nosuch
 verify {bf} --no-cache --require-proven
@@ -171,10 +177,24 @@ def verdict(rust, free):
     return "OUTPUT"
 
 
-def genes(folder):
-    """folders with one gene each that has to be refused"""
+@functools.lru_cache
+def claims(rust):
+    """the modules of GENE_CLAIMS and their program ids"""
+    made = []
+    with tempfile.TemporaryDirectory(prefix="zero-") as t:
+        for name, (text, proof) in zero_cases.GENE_CLAIMS.items():
+            (pathlib.Path(t) / "m.bfc").write_text(text)
+            run([rust, "self-build", "m.bfc", "m.bf", "--compiler", os.environ["BAIFAI_COMPILER"]], 20, t)
+            graph = json.loads(run([rust, "graph", "m.bf", "--json"], 20, t)[1])
+            made.append((name, zero_cases.claimed((pathlib.Path(t) / "m.bf").read_bytes(), [x["node_id"] for x in graph["nodes"]], proof), graph["program_id"]))
+    return made
+
+
+def genes(folder, rust):
+    """folders with one gene each: it has to be refused, or its file claims something about its proofs"""
     program = "8d9c9e31b4dc795c86728120d7f95ca97a032d182ef3da3f18d1278f257a18c8"
-    for name, slug, kind, exports, payload, identity in (("types", "prelude.two", "prelude", ["std.f"], ILL_TYPED, program), ("hash", "prelude.two", "prelude", ["std.f"], ILL_TYPED, "0"),
+    claim = [(name, "prelude.two", "prelude", ["std.f"], payload, identity) for name, payload, identity in claims(rust)]
+    for name, slug, kind, exports, payload, identity in (*claim, ("types", "prelude.two", "prelude", ["std.f"], ILL_TYPED, program), ("hash", "prelude.two", "prelude", ["std.f"], ILL_TYPED, "0"),
                                                          ("tactic", "tactic.x", "verifier_tactic", ["tactic.nope"], None, "tactic.x")):
         text = lambda b: len(b).to_bytes(4, "little") + b
         digest = hashlib.sha256(b"BAIFAI2:GENE\0" + kind.encode() + b"\0" + len(exports).to_bytes(4, "little") + b"".join(text(e.encode()) for e in exports) + text(identity.encode())).hexdigest()
@@ -329,6 +349,8 @@ query {m} t
 holes {m}
 compact {m}
 check {m} --no-cache
+check {m} --strict-total --no-cache
+build-total uses.bfc uses.bf --no-cache
 run {m} --no-cache
 trace {m} t
 run {m} --trust-verified-contracts --no-cache
@@ -354,11 +376,11 @@ def stored(rust, free, limit):
             folders = [pathlib.Path(t).resolve() / x for x in "rf"]
             for d in folders:
                 d.mkdir()
-                (d / "m.bfc").write_text(text)
+                (d / "m.bfc").write_text(text), (d / "uses.bfc").write_text('fn k(B)->I:(@f $0)\n!use "m.bf" *\n')
                 for argv in (["self-build", "m.bfc", "m.bf", "--compiler", os.environ["BAIFAI_COMPILER"]], ["verify", "m.bf", "--write-certs"], ["build-total", "m.bfc", "total.bf"]):
                     if name == "false claims" and argv[0] == "verify":
                         nodes = json.loads(run([rust, "graph", "m.bf", "--json"], limit, d)[1])["nodes"]
-                        (d / "m.bf").write_bytes(zero_cases.claimed((d / "m.bf").read_bytes(), [x["node_id"] for x in nodes if x["kind"] == "fn"]))
+                        (d / "m.bf").write_bytes(zero_cases.claimed((d / "m.bf").read_bytes(), [x["node_id"] for x in nodes if x["kind"] == "fn"], total=4))
                         continue
                     run([rust, *argv, "--no-cache"][:None if argv[0] != "self-build" else -1], limit, d)
                 for change, patch in zero_cases.CHANGES.items():
@@ -481,7 +503,7 @@ def others(rust, free, guest, limit, only):
                     (o / folder).mkdir()
                     (o / folder / "a.receipt.json").write_text(texts[0])
                     (o / folder / "b.receipt.json").write_text(texts[1].replace(other["signature"]["signature_hex"], value))
-                genes(o / "genes")
+                genes(o / "genes", rust)
                 for name, patch in PATCHES.items():
                     (o / f"{name}.json").write_text(json.dumps(patch))
                 if "{bf}" in line:
