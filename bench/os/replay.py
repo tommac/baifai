@@ -18,7 +18,7 @@ from oracle import SEED, cases
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "target/bench/os"
-CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+CLI = ROOT / "target/release/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 LANGS = json.loads((HERE / "languages.json").read_text())
 TASK = (HERE / "task.txt").read_text()

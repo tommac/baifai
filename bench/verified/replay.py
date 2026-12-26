@@ -12,7 +12,7 @@ from selectors_ir import SPECS, baifai_ir, rattle, require
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "target/bench/verified"
-HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+HOST = ROOT / "target/release/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 LEAN = "leanprover/lean4:v4.37.1"
