@@ -4,10 +4,12 @@
 //! emits an HTML page plus C11/PS5/Go/WGSL artifacts. An application supplies its own page with
 //! `--page-host`. The server hosts that page and relays WebSocket frames between peers.
 
-use baifai::bf2p::{extract_use_directives, needs_bf2p};
-use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_module};
-use baifai::bindgen::{emit_c11_aot_compiler, generate_bindings_with_page};
-use baifai::compiler::Compiler;
+use baifai::bf2p::{extract_use_directives, needs_bf2p, Beside};
+use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_files};
+use baifai::bindgen::{
+    check_no_effects, emit_c11_aot_compiler, generate_bindings_with_page, has_an_effect, GENERATOR,
+};
+use baifai::compiler::{name_unread, Compiler};
 use baifai::diagnostic::Diagnostic;
 use baifai::ir::{Module, NodeId, NodeKind, VerificationCert};
 use baifai::selfhost::sha256_hex;
@@ -27,8 +29,17 @@ use std::sync::{Arc, Mutex, RwLock};
 // 1. Topological 100%-BAIFAI `.bfp` Graph Builder (`baifai app-build`)
 // ============================================================================
 
+/// The source of the module that `user` names as `used`, if it lies beside `user`: then `app-build` builds the module
+/// itself. Any other module, and one that `--link` names, has to be compiled already, as for `build-total`.
+fn source_of(user: &Path, used: &str, linked: &BTreeSet<String>) -> Option<PathBuf> {
+    let source = user.with_file_name(used).with_extension("bfp");
+    let named_alone = used.ends_with(".bf") && !used.contains('/');
+    (named_alone && !linked.contains(used) && source.exists()).then_some(source)
+}
+
 fn collect_topo_bfp(
     bfp_path: &Path,
+    linked: &BTreeSet<String>,
     visited: &mut BTreeSet<PathBuf>,
     order: &mut Vec<PathBuf>,
 ) -> Result<(), Vec<Diagnostic>> {
@@ -45,11 +56,9 @@ fn collect_topo_bfp(
         .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
     if needs_bf2p(&src) {
         let uses = extract_use_directives(&src).map_err(|d| vec![d])?;
-        let base = canon.parent().unwrap_or_else(|| Path::new("."));
         for u in uses {
-            let dep_bfp = base.join(Path::new(&u.path).with_extension("bfp"));
-            if dep_bfp.exists() {
-                collect_topo_bfp(&dep_bfp, visited, order)?;
+            if let Some(source) = source_of(&canon, &u.path, linked) {
+                collect_topo_bfp(&source, linked, visited, order)?;
             }
         }
     }
@@ -57,9 +66,36 @@ fn collect_topo_bfp(
     Ok(())
 }
 
-/// Raise this whenever the strict gate starts refusing programs it used to accept.
+/// A link can be for any source of the app, but it has to be for one of them.
+fn check_app_links(
+    topo: &[PathBuf],
+    links: &[PathBuf],
+    linked: &BTreeSet<String>,
+    modules: &BTreeMap<String, Module>,
+) -> Result<(), Vec<Diagnostic>> {
+    let mut taken = BTreeSet::new();
+    let mut is_json = false;
+    for file in topo {
+        let source = std::fs::read(file).map_err(|e| {
+            let path = file.display();
+            vec![Diagnostic::error("E_IO", format!("{path}: {e}"))]
+        })?;
+        let is_built = |name: &String| source_of(file, name, linked).is_some();
+        let used = crate::used_names(&source).unwrap_or_default();
+        let built = used.into_iter().filter(is_built).collect();
+        let (imports, beside) = crate::read_imports(file, &source, links, None, &built)?;
+        let Some(programs) = crate::used_programs(&source, &imports, &beside) else {
+            return Ok(());
+        };
+        taken.extend(programs);
+        is_json = crate::is_json_wire_input(&source);
+    }
+    crate::check_links(links, &taken, modules, is_json)
+}
+
+/// Raise this whenever a front end or the strict gate starts refusing programs it used to accept.
 /// A cached module keeps its verdict, so an old cache would keep a withdrawn proof.
-const APP_BUILD_CACHE_VERSION: u32 = 4;
+const APP_BUILD_CACHE_VERSION: u32 = 5;
 static AOT_TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -69,6 +105,10 @@ struct CachedAppModule {
     bf_sha256: String,
     program_id: String,
     tests_passed: usize,
+    #[serde(default)]
+    uncalled: Vec<String>,
+    #[serde(default)]
+    replaced: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -156,7 +196,6 @@ pub fn compile_artifact_aot_verified(
     guest_bytes: &[u8],
     compiler_sha256: &str,
     module: &Module,
-    scratch_dir: &Path,
 ) -> Result<(Module, Value), Vec<Diagnostic>> {
     let Some(aot_bin) = ensure_aot_guest_compiler(guest_bytes, compiler_sha256)? else {
         let (compiled, build) = baifai::selfhost::compile_artifact(guest_bytes, module)?;
@@ -167,6 +206,7 @@ pub fn compile_artifact_aot_verified(
     let wire = serde_json::to_vec(&source)
         .map_err(|e| vec![Diagnostic::error("E_BOOTSTRAP", e.to_string())])?;
 
+    let scratch_dir = aot_bin.parent().unwrap_or(Path::new("."));
     let pid = std::process::id();
     let nonce = AOT_TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
     let tmp_wire = scratch_dir.join(format!(".aot-wire-{pid}-{nonce}.json"));
@@ -236,6 +276,8 @@ pub fn compile_artifact_aot_verified(
     compiled.certs.clone_from(&module.certs);
     compiled.total_proven = module.total_proven;
     compiled.proofs_checked = module.proofs_checked;
+    compiled.uncalled.clone_from(&module.uncalled);
+    compiled.replaced.clone_from(&module.replaced);
 
     let report = json!({
         "success": true,
@@ -251,9 +293,11 @@ pub fn compile_artifact_aot_verified(
     Ok((compiled, report))
 }
 
+/// Builds the app and stores its files. A refusal leaves everything in `out_dir` as it was.
 pub fn build_baifai_app(
     entry_bfp: &Path,
     out_dir: &Path,
+    links: &[PathBuf],
     _fast: bool,
     page_host: Option<&Path>,
 ) -> Result<Value, Vec<Diagnostic>> {
@@ -264,10 +308,15 @@ pub fn build_baifai_app(
             let path = page_host.unwrap_or_else(|| Path::new("")).display();
             vec![Diagnostic::error("E_IO", format!("{path}: {e}"))]
         })?;
-    std::fs::create_dir_all(out_dir).map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+    let none = BTreeSet::new();
+    let (modules, _) = crate::read_imports(entry_bfp, b"", links, None, &none)?;
+    let linked: BTreeSet<String> = modules.keys().cloned().collect();
     let mut visited = BTreeSet::new();
     let mut topo = Vec::new();
-    collect_topo_bfp(entry_bfp, &mut visited, &mut topo)?;
+    collect_topo_bfp(entry_bfp, &linked, &mut visited, &mut topo)?;
+    if !links.is_empty() {
+        check_app_links(&topo, links, &linked, &modules)?;
+    }
 
     let guest_bytes = baifai::selfhost::configured_compiler()?;
     let compiler_sha256 = sha256_hex(&guest_bytes);
@@ -283,14 +332,14 @@ pub fn build_baifai_app(
         modules: BTreeMap::new(),
         root_program_id: String::new(),
         bindgen_sha256: BTreeMap::new(),
-        page_host_sha256: page
-            .as_ref()
-            .map(|p| sha256_hex(p.as_bytes()))
-            .unwrap_or_default(),
+        // What is generated depends on the generator too, which a newer command brings with it.
+        page_host_sha256: sha256_hex(
+            &[GENERATOR, page.as_deref().unwrap_or_default().as_bytes()].concat(),
+        ),
     };
 
     let mut built_modules: BTreeMap<String, Module> = BTreeMap::new();
-    let mut schemas: BTreeMap<String, String> = BTreeMap::new();
+    let mut schemas = BTreeMap::new();
     let mut source_digests: BTreeMap<String, String> = BTreeMap::new();
     let mut trusted_proven_certs: BTreeMap<NodeId, VerificationCert> = BTreeMap::new();
     // Functions whose proof comes from the module file of an earlier build.
@@ -298,6 +347,7 @@ pub fn build_baifai_app(
     let mut module_reports = Vec::new();
     let mut last_module: Option<Module> = None;
     let mut last_bf_path = PathBuf::new();
+    let mut to_store: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
     for bfp in &topo {
         let stem = bfp
@@ -311,18 +361,29 @@ pub fn build_baifai_app(
             .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
         let src_sha = sha256_hex(src_text.as_bytes());
 
-        let mut dep_digests = BTreeMap::new();
+        let mut used = BTreeSet::new();
         if needs_bf2p(&src_text) {
-            for u in extract_use_directives(&src_text).unwrap_or_default() {
-                let dep_name = Path::new(&u.path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&u.path)
-                    .to_owned();
-                if let Some(dep_mod) = built_modules.get(&dep_name) {
-                    let dep_src = source_digests.get(&dep_name).cloned().unwrap_or_default();
-                    dep_digests.insert(dep_name, format!("{}:{dep_src}", dep_mod.program_id()));
-                }
+            let uses = extract_use_directives(&src_text).unwrap_or_default();
+            used.extend(uses.into_iter().map(|u| u.path));
+        }
+        let built_here = |name: &String| source_of(bfp, name, &linked).is_some();
+        let (built, compiled): (BTreeSet<_>, BTreeSet<_>) = used.into_iter().partition(built_here);
+        let (mut imports, beside) =
+            crate::read_imports(bfp, src_text.as_bytes(), links, None, &built)?;
+        let mut dep_digests = BTreeMap::new();
+        for name in built {
+            // There is none yet if the two sources use each other.
+            if let Some(module) = built_modules.get(&name) {
+                let digest = format!("{}:{}", module.program_id(), source_digests[&name]);
+                imports.insert(name.clone(), module.clone());
+                dep_digests.insert(name, digest);
+            }
+        }
+        for name in compiled {
+            if let Some(module) = imports.get(&name) {
+                let source = beside.get(&name).map(|s| sha256_hex(s.text.as_bytes()));
+                let digest = format!("{}:{}", module.program_id(), source.unwrap_or_default());
+                dep_digests.insert(name, digest);
             }
         }
 
@@ -336,10 +397,12 @@ pub fn build_baifai_app(
                 if bf_sha != entry.bf_sha256 {
                     return None;
                 }
-                let decoded = decode_module(&raw).ok()?;
+                let mut decoded = decode_module(&raw).ok()?;
                 if !decoded.total_proven || decoded.program_id() != entry.program_id {
                     return None;
                 }
+                decoded.uncalled.clone_from(&entry.uncalled);
+                decoded.replaced.clone_from(&entry.replaced);
                 Some((decoded, bf_sha, entry.tests_passed))
             });
 
@@ -347,17 +410,29 @@ pub fn build_baifai_app(
             if let Some((decoded, bf_sha, t_passed)) = cached_hit {
                 (decoded, bf_sha, t_passed, true)
             } else {
+                let source = src_text.as_bytes();
+                schemas.extend(crate::names_of_imports(
+                    source,
+                    &imports,
+                    beside,
+                    links,
+                    &[],
+                ));
                 let (res, _) = Compiler::without_cache().compile_wire_with_imports_and_schemas(
-                    src_text.as_bytes(),
+                    source,
                     &bfp.to_string_lossy(),
                     &[],
-                    &built_modules,
+                    &imports,
                     &schemas,
                 );
                 if !res.success() {
                     return Err(res.diagnostics);
                 }
                 let mut m = res.module.unwrap();
+                // What is generated for the last one, the app, can have no effect, not even in a test.
+                if Some(bfp) == topo.last() && m.nodes.values().any(|n| !n.effects.is_empty()) {
+                    check_no_effects(&m).map_err(|d| vec![d])?;
+                }
                 let gate = verify_total_proof_gate_with_trusted_certs(
                     &mut m,
                     &VerifyOptions::strict_total(),
@@ -368,11 +443,10 @@ pub fn build_baifai_app(
                 }
                 m.proofs_checked = !m.certs.keys().any(|id| claimed.contains(id));
                 let (guest_m, _) =
-                    compile_artifact_aot_verified(&guest_bytes, &compiler_sha256, &m, out_dir)?;
-                write_module(&dst_bf, &guest_m).map_err(|d| vec![d])?;
-                let written_bytes = std::fs::read(&dst_bf)
-                    .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
-                let bf_sha = sha256_hex(&written_bytes);
+                    compile_artifact_aot_verified(&guest_bytes, &compiler_sha256, &m)?;
+                let bf_bytes = encode_module(&guest_m).map_err(|d| vec![d])?;
+                let bf_sha = sha256_hex(&bf_bytes);
+                to_store.push((dst_bf.clone(), bf_bytes));
 
                 let has_impure_tests = guest_m
                     .nodes
@@ -384,6 +458,10 @@ pub fn build_baifai_app(
                     let tests = run_tests(&guest_m, &cfg);
                     for tr in &tests {
                         if !tr.passed() {
+                            // Nobody can give this command a permission.
+                            if (tr.diagnostic.as_ref()).is_some_and(|d| d.code == "E_CAPABILITY") {
+                                return Err(vec![has_an_effect(&tr.name)]);
+                            }
                             return Err(vec![tr.diagnostic.clone().unwrap_or_else(|| {
                                 Diagnostic::error(
                                     "E_TEST_ASSERT",
@@ -419,6 +497,8 @@ pub fn build_baifai_app(
                 bf_sha256,
                 program_id: pid.clone(),
                 tests_passed,
+                uncalled: module.uncalled.clone(),
+                replaced: module.replaced.clone(),
             },
         );
 
@@ -431,8 +511,9 @@ pub fn build_baifai_app(
             "tests_passed": tests_passed,
             "cached": cache_reused,
         }));
+        name_unread(module_reports.last_mut().expect("one"), &module);
         source_digests.insert(bf_name.clone(), src_sha);
-        schemas.insert(bf_name.clone(), src_text);
+        schemas.insert(bf_name.clone(), Beside::source(src_text, &imports));
         built_modules.insert(bf_name, module.clone());
         last_module = Some(module);
         last_bf_path = dst_bf;
@@ -448,10 +529,7 @@ pub fn build_baifai_app(
     next_cache.root_program_id.clone_from(&root_pid);
 
     let gen_dir = out_dir.join("gen");
-    std::fs::create_dir_all(&gen_dir)
-        .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
-
-    let mut html_out = out_dir.join("KillTheRoom4K.html");
+    let mut html_out = out_dir.join("App4K.html");
     let mut emitted_files = Vec::new();
     let bindgen_cached = prev_cache
         .as_ref()
@@ -485,7 +563,7 @@ pub fn build_baifai_app(
         next_cache.bindgen_sha256 = shas;
     } else {
         let targets = vec![
-            "wasm".to_owned(),
+            "js".to_owned(),
             "c11".to_owned(),
             "go".to_owned(),
             "wgsl".to_owned(),
@@ -500,14 +578,16 @@ pub fn build_baifai_app(
             } else {
                 gen_dir.join(fname)
             };
-            atomic_write_bytes(&dest, content.as_bytes()).map_err(|d| vec![d])?;
             next_cache
                 .bindgen_sha256
                 .insert(fname.clone(), sha256_hex(content.as_bytes()));
-            emitted_files.push(dest);
+            emitted_files.push(dest.clone());
+            to_store.push((dest, content.clone().into_bytes()));
         }
     }
 
+    crate::forget_old_files();
+    write_files(&to_store).map_err(|d| vec![d])?;
     if let Ok(cache_bytes) = serde_json::to_vec_pretty(&next_cache) {
         let _ = atomic_write_bytes(&cache_file, &cache_bytes);
     }

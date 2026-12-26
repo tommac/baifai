@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| A mocked file system without directories | A test that writes `out/a.txt` passes although nothing makes `out`, and the native program then fails with `E_IO` on the disk. The mock is a map from names to bytes and knows no directories. The language description says so since step 0.4; the test still says yes. | A mock names its directories, `mocks((fs ("in/x" b"01") ("out/")))`: a directory of a named file exists, any other write to a missing one fails as it does on the disk. Test: the program above fails in its test with the same code as on the disk and passes with `("out/")`; and tests whose mocks name every file they need keep their verdict | proposed, unsigned; signed population unchanged |

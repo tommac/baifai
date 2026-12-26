@@ -1,0 +1,965 @@
+!bf2 part
+; `baifai part FILE ... WHAT ...` shows declarations of .bfc files, what they use and who uses them; `baifai put FILE` puts changed ones back.
+; Both work on the text alone, so they also help with a file that doesn't compile yet. Nothing outside the declarations that `put` is given can
+; change: their text stays as it is, and a new name that the rest of the file already takes from a module is refused.
+; Every name starts with part_, because toolchain/driver.bfc links this module into the command.
+
+; A declaration: its first word, its name, and four places: where the comment above it starts, its first word, the `:` or `=` before its body (or -1), and
+; the end; and whether every bracket and text in it is closed.
+type PDecl = (* S S I I I I B)
+; What the scan has so far: the finished declarations; the one that it reads; how many brackets are open; where the comment starts that may belong to
+; the next one (or -1); the end of the last token; what the next word is: 0 nothing special, 1 a name, 2 a part of what stands before it,
+; 3 nothing of this declaration, because the body of a function has ended;
+; how many texts have no end; and the place of the first thing that belongs to no declaration (or -1).
+type PScan = (* [PDecl] PDecl I I I I I I)
+; A token: its kind, its first byte and its end.
+type PTok = (* I I I)
+; A file: its bytes, its declarations, and where each name is declared: functions, tests and aliases with `@`, types and variants without.
+type PFile = (* Bytes [PDecl] {S I})
+; A `!use` line: the module's name; which of the files that are at hand is its source, or -1; does it take every function; and those that it names, with `@`.
+type PUse = (* S I B [S])
+; A file, all files that are at hand with their paths, the `!use` lines of the file, and its path.
+type PBook = (* PFile [(* S PFile)] [PUse] S)
+; A passage: its declaration or -1, its first byte and its end, and the place that was asked for, or -1 if all of it was: then no line is cut.
+type PSpan = (* I I I I)
+; What is shown so far: the text, those of its lines that no file has, and the places of the declarations of the file that are in it.
+type PText = (* S [S] [I])
+; What `part` shows under its first line: the text, those of its lines that no file has, the declarations of other files in it, the places of those of
+; this file that are shown in full, and the part of the text that shows what is used.
+type PView = (* S [S] [S] [I] S)
+; What was asked for in one file: what to show with all that it uses, because its name was given; what to show in full, because it says a text;
+; passages; and long declarations by their names.
+type PAsk = (* [I] [I] [PSpan] [I])
+; What `put` is to do: the new text of declarations by their place; the texts that come behind a declaration (behind -1: before the first one);
+; and the words for the reply.
+type PEdits = (* {I S} {I S} [S])
+
+; A declaration that is longer than this is shown by its outer lines if it was asked for by name.
+fn part_long()->I:12000
+; What was found by a text is shown in full up to the first length, if only one declaration says it, and else up to the second; of a longer one only the
+; lines around the text.
+fn part_longish()->I:1500
+fn part_some_of()->I:700
+; how much text `part` shows of what was asked for by name, of what that uses, and of each module that it uses
+fn part_most()->I:24000
+fn part_most_used()->I:900
+fn part_most_from()->I:500
+
+fn part_byte(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+fn part_cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
+fn part_least(I I)->I:(if (< $0 $1) $0 $1)
+fn part_push([S] S)->[S]:(list_push $0 $1)
+fn part_cat(S S)->S:(str_concat $0 $1)
+fn part_cat3(S S S)->S:(str_concat $0 (str_concat $1 $2))
+fn part_cat5(S S S S S)->S:(str_concat (@part_cat3 $0 $1 $2) (str_concat $3 $4))
+fn part_join_step(S S S)->S:(if (== $0 "") $1 (@part_cat3 $0 $2 $1))
+fn part_join([S] S)->S:(fold $0 "" @part_join_step $1)
+fn part_is(B S S)->B:(| $0 (== $1 $2))
+fn part_has([S] S)->B:(fold $0 false @part_is $1)
+fn part_new([S] S)->[S]:(if (@part_has $0 $1) $0 (list_push $0 $1))
+fn part_digit(I)->B:(& (>= $0 48) (<= $0 57))
+fn part_blank(I)->B:(case $0 ((32 9 10 13) true) (_ false))
+fn part_stops(I)->B:(case $0 ((32 9 10 13 40 41 91 93 123 125 34 59) true) (_ false))
+
+; --- Tokens ---
+
+fn part_skip(Bytes I I)->I ~ (ssub $2 $1):(if (| (< $1 0) (>= $1 $2)) $2 (if (@part_blank (@part_byte $0 $1)) (@part_skip $0 (+ $1 1) $2) $1))
+fn part_line_end(Bytes I I)->I ~ (ssub $2 $1):(if (| (< $1 0) (>= $1 $2)) $2 (if (== (@part_byte $0 $1) 10) $1 (@part_line_end $0 (+ $1 1) $2)))
+; behind the quote that ends the text whose first byte is at $1, or -1. $3: may the text go on in the next line?
+fn part_text_end(Bytes I I B)->I ~ (ssub $2 $1):
+  (if (| (< $1 0) (>= $1 $2)) -1
+    (let ((c (@part_byte $0 $1)))
+      (if (== c 34) (+ $1 1)
+        (if (== c 92) (if (>= (+ $1 1) $2) -1 (@part_text_end $0 (+ $1 2) $2 $3))
+          (if (& (== c 10) (! $3)) -1 (@part_text_end $0 (+ $1 1) $2 $3))))))
+; the end of a word. A `:` ends it, but `::` and `->` inside a word are as the compiler reads them.
+fn part_word_end(Bytes I I)->I ~ (ssub $2 $1):
+  (if (| (< $1 0) (>= $1 $2)) $2
+    (let ((c (@part_byte $0 $1)) (d (@part_byte $0 (+ $1 1))))
+      (if (@part_stops c) $1
+        (if (== c 58) (if (& (== d 58) (< (+ $1 1) $2)) (@part_word_end $0 (+ $1 2) $2) $1)
+          (if (& (== c 45) (== d 62)) $1 (@part_word_end $0 (+ $1 1) $2))))))
+fn part_text(Bytes I I I B)->PTok:
+  (let ((e (@part_text_end $0 $2 $3 $4))) (if (< e 0) (tup 6 $1 (@part_line_end $0 $2 $3)) (tup 2 $1 e)))
+; The next token at or behind $1: its kind, its first byte and its end. Kinds: 0 the end of the file, 1 a comment, 2 a text, 3 an opening bracket,
+; 4 a closing one, 5 a word, 6 a text without an end, 7 `:` or `->`.
+fn part_token(Bytes I I B)->PTok:
+  (let ((a (@part_skip $0 $1 $2)) (c (@part_byte $0 a)) (one (@part_least (w+ a 1) $2)) (two (@part_least (w+ a 2) $2)) (d (@part_byte $0 one)))
+    (if (>= a $2) (tup 0 $2 $2)
+      (case c
+        (59 (tup 1 a (@part_line_end $0 a $2)))
+        ((40 91 123) (tup 3 a one))
+        ((41 93 125) (tup 4 a one))
+        (34 (@part_text $0 a one $2 $3))
+        (58 (tup 7 a one))
+        (_ (if (& (== c 98) (== d 34)) (@part_text $0 a two $2 $3)
+             (if (& (== c 45) (== d 62)) (tup 7 a two) (tup 5 a (@part_word_end $0 one $2))))))))
+
+; the end of the last token, and the tokens so far; every place before that end has been read
+fn part_token_step((* I [PTok]) I Bytes I B)->(* I [PTok]):
+  (if (< $1 (.0 $0)) $0 (let ((k (@part_token $2 $1 $3 $4))) (tup (.2 k) (if (== (.0 k) 0) (.1 $0) (list_push (.1 $0) k)))))
+; every token from $1 up to $2
+fn part_tokens(Bytes I I B)->[PTok]:
+  (let ((a (clamp $1 0 (bytes_len $0))) (e (clamp $2 0 (bytes_len $0)))) (.1 (fold (range a (ssub e a)) (tup a (list_new PTok)) @part_token_step $0 e $3)))
+
+; --- Declarations ---
+
+fn part_feed(I I)->I:(if (== $1 10) (sadd $0 1) $0)
+; line feeds from $1 up to $2
+fn part_feeds(Bytes I I)->I:(match (bytes_slice $0 $1 $2) ((_) 0) ((b) (fold b 0 @part_feed)))
+fn part_nothing()->PDecl:(tup "" "" 0 0 -1 0 true)
+fn part_closed(PScan)->[PDecl]:
+  (let ((d (.1 $0))) (if (== (.0 d) "") (.0 $0) (list_push (.0 $0) (tup (.0 d) (.1 d) (.2 d) (.3 d) (.4 d) (.5 d) (& (.6 d) (== (.2 $0) 0))))))
+fn part_starts(S)->B:(case $0 (("fn" "test" "type" "adt" "packed" "bitstruct" "alias" "module" "!use" "!bf2") true) (_ false))
+; A word starts a declaration if it stands outside of all brackets, or at the start of a line: then a bracket of the one before it isn't closed.
+fn part_starts_here(Bytes PScan I I)->B:
+  (if (if (| (<= $2 0) (== (@part_byte $0 (ssub $2 1)) 10)) true (& (== (.2 $1) 0) (| (== (.5 $1) 0) (== (.5 $1) 3)))) (@part_starts (@part_cut $0 $2 $3)) false)
+; Behind these a word is a part of the same declaration, whatever it says.
+fn part_ties(S)->B:(case $0 (("=" "|") true) (_ false))
+; a name or a text without its quotes
+fn part_bare(Bytes I I)->S:(if (== (@part_byte $0 $1) 34) (@part_cut $0 (sadd $1 1) (ssub $2 1)) (@part_cut $0 $1 $2))
+fn part_comment(Bytes PScan I I)->PScan:
+  (let ((n (@part_feeds $0 (.4 $1) $2)) (d (.1 $1)))
+    (if (& (== n 0) (!= (.0 d) ""))
+      (tup (.0 $1) (tup (.0 d) (.1 d) (.2 d) (.3 d) (.4 d) $3 (.6 d)) (.2 $1) (.3 $1) $3 (.5 $1) (.6 $1) (.7 $1))
+      (tup (.0 $1) d (.2 $1) (if (> (.2 $1) 0) -1 (if (& (>= (.3 $1) 0) (== n 1)) (.3 $1) $2)) $3 (.5 $1) (.6 $1) (.7 $1))))
+; a new declaration starts with the token $1
+fn part_step_new(PScan PTok Bytes)->PScan:
+  (let ((a (.1 $1)) (b (.2 $1)))
+    (tup (@part_closed $0) (tup (@part_cut $2 a b) "" (if (& (>= (.3 $0) 0) (== (@part_feeds $2 (.4 $0) a) 1)) (.3 $0) a) a -1 b true) 0 -1 b 1 (.6 $0) (.7 $0)))
+fn part_step_stray(PScan PTok)->PScan:(tup (.0 $0) (.1 $0) 0 -1 (.2 $1) (if (== (.5 $0) 3) 3 0) (.6 $0) (if (< (.7 $0) 0) (.1 $1) (.7 $0)))
+fn part_opened(I I)->I:(case $0 (3 (sadd $1 1)) (4 (if (> $1 0) (ssub $1 1) 0)) (_ $1))
+; is this token a `:`, an `=` or a part of what stands before it?
+fn part_sign(PTok Bytes)->B:(| (== (.0 $0) 7) (& (== (.0 $0) 5) (@part_ties (@part_cut $1 (.1 $0) (.2 $0)))))
+; does the body of a function start behind this token?
+fn part_colon(PScan PTok Bytes)->B:
+  (& (& (== (.2 $0) 0) (< (.4 (.1 $0)) 0)) (& (& (@part_sign $1 $2) (== (.0 (.1 $0)) "fn")) (case (@part_byte $2 (.1 $1)) ((58 61) true) (_ false))))
+; the declaration goes on with the token $1
+fn part_goes_on(PScan PTok Bytes)->PDecl:
+  (let ((d (.1 $0)) (k (.0 $1)) (named (& (== (.5 $0) 1) (| (== k 5) (== k 2)))))
+    (tup (.0 d) (if named (@part_bare $2 (.1 $1) (.2 $1)) (.1 d)) (.2 d) (.3 d) (if (@part_colon $0 $1 $2) (.1 $1) (.4 d)) (.2 $1) (& (.6 d) (& (!= k 6) (! (& (== k 4) (<= (.2 $0) 0)))))))
+; Has the body of a function ended with this token? It is one word, text or pair of brackets, and only a `?` may stand behind it.
+fn part_body_ends(PDecl PTok I)->B:(& (& (== (.0 $0) "fn") (>= (.4 $0) 0)) (& (== $2 0) (& (!= (.0 $1) 7) (> (.1 $1) (.4 $0)))))
+fn part_next_word(PDecl PTok I Bytes)->I:(if (@part_sign $1 $3) 2 (if (@part_body_ends $0 $1 $2) 3 0))
+fn part_step_on(PScan PTok Bytes)->PScan:
+  (let ((d (@part_goes_on $0 $1 $2)) (open (@part_opened (.0 $1) (.2 $0))))
+    (tup (.0 $0) d open -1 (.2 $1) (@part_next_word d $1 open $2) (if (== (.0 $1) 6) (sadd (.6 $0) 1) (.6 $0)) (.7 $0)))
+; behind the body of a function: only a `?` belongs to it, and closing brackets, although they are too many
+fn part_stray_one(PTok Bytes)->B:(& (!= (.0 $0) 4) (!= (@part_byte $1 (.1 $0)) 63))
+fn part_step(PScan PTok Bytes)->PScan:
+  (if (== (.0 $1) 1) (@part_comment $2 $0 (.1 $1) (.2 $1))
+    (if (& (== (.0 $1) 5) (@part_starts_here $2 $0 (.1 $1) (.2 $1))) (@part_step_new $0 $1 $2)
+      (if (| (== (.0 (.1 $0)) "") (& (== (.5 $0) 3) (@part_stray_one $1 $2))) (@part_step_stray $0 $1) (@part_step_on $0 $1 $2))))
+; Every declaration of the file. $1: may a text hold line feeds?
+fn part_scan(Bytes B)->PScan:(fold (@part_tokens $0 0 (bytes_len $0) $1) (tup (list_new PDecl) (@part_nothing) 0 -1 0 0 0 -1) @part_step $0)
+fn part_decl([PDecl] I)->PDecl:(get_or $0 $1 (@part_nothing))
+; Functions, tests and aliases share their names. Types have names of their own.
+fn part_class(S)->S:(case $0 (("fn" "test" "alias") "fn") (("type" "adt" "packed" "bitstruct") "type") (("module" "!bf2") "!bf2") (_ $0))
+; behind `=` and `|` stands the name of a variant
+fn part_variant_step((* B [S]) PTok Bytes)->(* B [S]):
+  (let ((w (if (== (.0 $1) 5) (@part_cut $2 (.1 $1) (.2 $1)) "")))
+    (if (@part_ties w) (tup true (.1 $0)) (if (& (.0 $0) (!= w "")) (tup false (@part_new (.1 $0) w)) (tup (& (.0 $0) (== (.0 $1) 1)) (.1 $0)))))
+; the words that others use for a declaration: its name, and of an adt its variants too
+fn part_sayings(Bytes PDecl)->[S]:
+  (case (@part_class (.0 $1)) ("fn" (list S (@part_cat "@" (.1 $1))))
+    ("type" (if (== (.0 $1) "adt") (.1 (fold (@part_tokens $0 (.3 $1) (.5 $1) true) (tup false (list S (.1 $1))) @part_variant_step $0)) (list S (.1 $1))))
+    (_ (list_new S)))
+fn part_put_first({S I} S I)->{S I}:(match (map_get $0 $1) ((_) (map_put $0 $1 $2)) ((_) $0))
+fn part_table_step({S I} I Bytes [PDecl])->{S I}:(fold (@part_sayings $2 (@part_decl $3 $1)) $0 @part_put_first $1)
+; A text without its end swallows all that follows. Then the file is read again with texts that end in their line, so that only its own declaration is lost.
+; With it comes the place of the first thing that belongs to no declaration, or -1.
+fn part_scanned(S)->(* PFile I):
+  (let ((b (str_to_bytes $0)) (whole (@part_scan b true)) (r (if (== (.6 whole) 0) whole (@part_scan b false))) (ds (@part_closed r)))
+    (tup (tup b ds (fold (range 0 (list_len ds)) (map_new S I) @part_table_step b ds)) (.7 r)))
+
+; --- What a declaration says ---
+
+; the parts of a word that may be names of types or variants: `O<Tok>` has O and Tok, `Cmd::Stop` has Cmd and Stop
+fn part_split((* [S] I) I Bytes)->(* [S] I):
+  (let ((c (@part_byte $2 $1)))
+    (case c
+      ((60 62 44 58 63) (tup (if (> $1 (.1 $0)) (@part_new (.0 $0) (@part_cut $2 (.1 $0) $1)) (.0 $0)) (sadd $1 1)))
+      (_ $0)))
+fn part_names([S] S)->[S]:
+  (let ((b (str_to_bytes $1)) (n (bytes_len b)) (r (fold (range 0 n) (tup $0 0) @part_split b)))
+    (if (< (.1 r) n) (@part_new (.0 r) (@part_cut b (.1 r) n)) (.0 r)))
+fn part_gather([S] PTok Bytes)->[S]:(if (== (.0 $1) 5) (@part_names $0 (@part_cut $2 (.1 $1) (.2 $1))) $0)
+; every name in the words from $1 up to $2, each once, in their order; functions with their `@`
+fn part_words(Bytes I I)->[S]:(fold (@part_tokens $0 $1 $2 true) (list_new S) @part_gather $0)
+fn part_calls(S)->B:(== (@part_byte (str_to_bytes $0) 0) 64)
+fn part_tail(S)->S:(let ((b (str_to_bytes $0))) (@part_cut b 1 (bytes_len b)))
+
+; --- The modules that a file uses ---
+
+fn part_no_file()->PFile:(tup b"" (list_new PDecl) (map_new S I))
+fn part_lib([(* S PFile)] I)->(* S PFile):(get_or $0 $1 (tup "" (@part_no_file)))
+; the folder of a path, with its `/`
+fn part_folder(S)->S:(let ((b (str_to_bytes $0))) (@part_cut b 0 (fold (range 0 (bytes_len b)) 0 @part_folder_step b)))
+fn part_folder_step(I I Bytes)->I:(if (== (@part_byte $2 $1) 47) (sadd $1 1) $0)
+; where the source of the module $1 stands, for a file with the path $0
+fn part_source(S S)->S:(@part_cat3 (@part_folder $0) $1 "c")
+fn part_path_step(I I [(* S PFile)] S)->I:(if (& (< $0 0) (== (.0 (@part_lib $2 $1)) $3)) $1 $0)
+; the place of the file with the path $1, or -1
+fn part_path([(* S PFile)] S)->I:(fold (range 0 (list_len $0)) -1 @part_path_step $0 $1)
+fn part_call_word([S] S)->[S]:(if (@part_calls $1) (list_push $0 $1) $0)
+fn part_use_step([PUse] PDecl Bytes [(* S PFile)] S)->[PUse]:
+  (if (!= (.0 $1) "!use") $0
+    (let ((w (@part_words $2 (.3 $1) (.5 $1))))
+      (list_push $0 (tup (.1 $1) (@part_path $3 (@part_source $4 (.1 $1))) (@part_has w "*") (fold w (list_new S) @part_call_word)))))
+fn part_lib_read([(* S PFile)] (* S S))->[(* S PFile)]:(list_push $0 (tup (.0 $1) (.0 (@part_scanned (.1 $1)))))
+; all files that are at hand, given as paths with their texts
+fn part_libs([(* S S)])->[(* S PFile)]:(fold $0 (list_new (* S PFile)) @part_lib_read)
+; the names of the modules that a text may use: what stands in quotes behind each `!use`
+fn part_module_step([S] I Bytes)->[S]:
+  (let ((k (@part_token $2 (sadd $1 4) (bytes_len $2) false))) (if (== (.0 k) 2) (@part_new $0 (@part_bare $2 (.1 k) (.2 k))) $0))
+fn part_modules(S)->[S]:(let ((b (str_to_bytes $0))) (fold (@part_hits b 0 (bytes_len b) "!use") (list_new S) @part_module_step b))
+fn part_book([(* S PFile)] S)->PBook:
+  (let ((f (.1 (@part_lib $0 (@part_path $0 $1))))) (tup f $0 (fold (.1 f) (list_new PUse) @part_use_step (.0 f) $0 $1) $1))
+fn part_no_book()->PBook:(tup (@part_no_file) (list_new (* S PFile)) (list_new PUse) "")
+fn part_no_use()->PUse:(tup "" -1 false (list_new S))
+; the files at hand that use modules
+fn part_user_books([PBook] (* S PFile) [(* S PFile)])->[PBook]:(let ((k (@part_book $2 (.0 $1)))) (if (== (list_len (.2 k)) 0) $0 (list_push $0 k)))
+fn part_books([(* S PFile)])->[PBook]:(fold $0 (list_new PBook) @part_user_books $0)
+; The `!use` line that gives the function $1, and its place in that module's source; -1 for what isn't there. The last line counts.
+fn part_given_by((* I I) I PBook S)->(* I I):
+  (let ((u (get_or (.2 $2) $1 (@part_no_use))) (p (get_or (.2 (.1 (@part_lib (.1 $2) (.1 u)))) $3 -1)))
+    (if (| (@part_has (.3 u) $3) (& (.2 u) (>= p 0))) (tup $1 p) $0))
+fn part_given(PBook S)->(* I I):(fold (range 0 (list_len (.2 $0))) (tup -1 -1) @part_given_by $0 $1)
+
+; --- Finding ---
+
+fn part_called([I] I [PDecl] S S)->[I]:
+  (let ((d (@part_decl $2 $1)) (c (@part_class (.0 d))))
+    (if (& (== (.1 d) $4) (if (== $3 "") (| (== c "fn") (== c "type")) (== c $3))) (list_push $0 $1) $0))
+; the declarations of the class $1 with the name $2; of the class "": functions, tests, aliases and types
+fn part_find([PDecl] S S)->[I]:(fold (range 0 (list_len $0)) (list_new I) @part_called $0 $1 $2)
+; the declarations with a name, or the `!use` lines of the module with this name, or the header
+fn part_named([PDecl] S)->[I]:(@part_or_find (@part_or_find (@part_find $0 "" $1) $0 "!use" $1) $0 "!bf2" $1)
+fn part_or_find([I] [PDecl] S S)->[I]:(if (> (list_len $0) 0) $0 (@part_find $1 $2 $3))
+fn part_hit([I] I Bytes Bytes I)->[I]:
+  (if (!= (@part_byte $2 $1) $4) $0 (match (bytes_slice $2 $1 (sadd $1 (bytes_len $3))) ((_) $0) ((s) (if (== s $3) (list_push $0 $1) $0))))
+; every place from $1 up to $2 where the text $3 stands
+fn part_hits(Bytes I I S)->[I]:
+  (let ((s (str_to_bytes $3))) (if (== (bytes_len s) 0) (list_new I) (fold (range $1 (ssub $2 $1)) (list_new I) @part_hit $0 s (@part_byte s 0))))
+fn part_around(I I [PDecl] I)->I:(let ((d (@part_decl $2 $1))) (if (& (<= (.2 d) $3) (< $3 (.5 d))) $1 $0))
+; the declaration around the place $1, or -1
+fn part_owner([PDecl] I)->I:(fold (range 0 (list_len $0)) -1 @part_around $0 $1)
+fn part_same(B I I)->B:(| $0 (== $1 $2))
+fn part_in([I] I)->B:(fold $0 false @part_same $1)
+fn part_new_place([I] I)->[I]:(if (| (< $1 0) (@part_in $0 $1)) $0 (list_push $0 $1))
+fn part_owned([I] I [PDecl])->[I]:(@part_new_place $0 (@part_owner $2 $1))
+; the declarations that hold the text $1
+fn part_holders(PFile S)->[I]:(fold (@part_hits (.0 $0) 0 (bytes_len (.0 $0)) $1) (list_new I) @part_owned (.1 $0))
+fn part_user([I] I PFile S)->[I]:
+  (let ((d (@part_decl (.1 $2) $1))) (if (& (!= (.0 d) "!use") (@part_has (@part_words (.0 $2) (.3 d) (.5 d)) $3)) (@part_new_place $0 $1) $0))
+; the declarations that say the word $1
+fn part_users([I] S PFile)->[I]:(fold (@part_holders $2 $1) $0 @part_user $2 $1)
+
+; --- Pieces of text ---
+
+fn part_mix(I I)->I:(w* (bxor $0 $1) 1099511628211)
+fn part_nibble(I)->S:(match (str_slice "0123456789abcdef" $0 (sadd $0 1)) ((_) "0") ((s) s))
+fn part_hex(I I)->S ~ $1:(if (<= $1 0) "" (str_concat (@part_hex (>>> $0 4) (- $1 1)) (@part_nibble (band $0 15))))
+; 8 digits that change when the text does
+fn part_digest(S)->S:(let ((h (fold (str_to_bytes $0) -3750763034362895579 @part_mix))) (@part_hex (bxor (>>> h 32) h) 8))
+fn part_blank_before(I I Bytes I)->I:(if (& (< $1 $3) (== (@part_byte $2 $1) 32)) $1 $0)
+; from $1 up to $2, or up to the last blank within $3 bytes and then ` ..`
+fn part_short(Bytes I I I)->S:
+  (let ((far (sadd $1 $3)) (at (fold (range $1 $3) $1 @part_blank_before $0 far))) (if (<= $2 far) (@part_cut $0 $1 $2) (@part_cat (@part_cut $0 $1 (if (< (ssub at $1) (shr $3 1)) (@part_whole_letter $0 far) at)) " ..")))
+; the place $1, or up to three bytes before it, where a letter of UTF-8 starts
+fn part_whole_letter(Bytes I)->I:(let ((r (fold (range 0 4) -1 @part_letter_start $0 $1))) (if (< r 0) $1 r))
+fn part_letter_start(I I Bytes I)->I:(if (| (>= $0 0) (== (band (@part_byte $2 (ssub $3 $1)) 192) 128)) $0 (ssub $3 $1))
+fn part_letter(B I)->B:(| $0 (| (& (>= (bor $1 32) 97) (<= (bor $1 32) 122)) (>= $1 128)))
+; of the lines in $1: the first with a letter in it
+fn part_told(S S)->S:(if (& (== $0 "") (fold (str_to_bytes $1) false @part_letter)) $1 $0)
+; what the comment above a declaration says first, with a line feed
+fn part_remark(Bytes PDecl)->S:
+  (let ((s (str_to_bytes (fold (@part_lines (@part_cut $0 (.2 $1) (.3 $1))) "" @part_told)))) (if (== (bytes_len s) 0) "" (@part_cat (@part_short s 0 (bytes_len s) 160) "\n")))
+fn part_line_starts([I] I Bytes)->[I]:(if (== (@part_byte $2 $1) 10) (list_push $0 (sadd $1 1)) $0)
+; where each line starts
+fn part_starts_of(Bytes)->[I]:(fold (range 0 (bytes_len $0)) (list I 0) @part_line_starts $0)
+fn part_line_of([S] I Bytes [I])->[S]:(list_push $0 (@part_cut $2 (get_or $3 $1 0) (match (list_get $3 (sadd $1 1)) ((_) (bytes_len $2)) ((e) (ssub e 1)))))
+fn part_lines(S)->[S]:(let ((b (str_to_bytes $0)) (at (@part_starts_of b))) (fold (range 0 (list_len at)) (list_new S) @part_line_of b at))
+fn part_line_start(Bytes I)->I ~ $1:(if (<= $1 0) 0 (if (== (@part_byte $0 (- $1 1)) 10) $1 (@part_line_start $0 (- $1 1))))
+; the number of the line with the place $1
+fn part_line_no(Bytes I)->I:(sadd (@part_feeds $0 0 $1) 1)
+; the line with the place $1, without the blanks at its start
+fn part_line_at(Bytes I)->S:
+  (let ((n (bytes_len $0)) (a (@part_skip $0 (@part_line_start $0 $1) n))) (@part_short $0 a (@part_line_end $0 a n) 160))
+fn part_head_end(PDecl)->I:(if (< (.4 $0) 0) (.5 $0) (.4 $0))
+; A declaration that is only used: all of it if it is short, else what stands before its body.
+fn part_brief(PFile I)->S:
+  (let ((d (@part_decl (.1 $0) $1)) (b (.0 $0)) (whole (| (< (.4 d) 0) (<= (ssub (.5 d) (.3 d)) 120))) (e (if whole (.5 d) (.4 d))))
+    (@part_cat3 (@part_remark b d) (@part_short b (.3 d) e 400) (if (& (! whole) (<= (ssub e (.3 d)) 400)) " ..\n" "\n")))
+fn part_whole(PFile I)->S:(let ((d (@part_decl (.1 $0) $1))) (@part_cat (@part_cut (.0 $0) (.2 d) (.5 d)) "\n"))
+fn part_size(PFile I)->I:(let ((d (@part_decl (.1 $0) $1))) (ssub (.5 d) (.2 d)))
+fn part_name_of([S] I [PDecl])->[S]:(list_push $0 (.1 (@part_decl $2 $1)))
+fn part_names_at(PFile [I])->S:(@part_join (fold $1 (list_new S) @part_name_of (.1 $0)) " ")
+fn part_pick([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+fn part_some([S] I)->S:
+  (let ((n (list_len $0))) (if (<= n $1) (@part_join $0 " ") (@part_cat3 (@part_join (fold (range 0 $1) (list_new S) @part_pick $0) " ") " +" (i64_to_str (ssub n $1)))))
+
+; --- What the declarations use ---
+
+fn part_use_here([I] S {S I} [I])->[I]:(let ((p (get_or $2 $1 -1))) (if (@part_in $3 p) $0 (@part_new_place $0 p)))
+fn part_pair_is(B (* I I) (* I I))->B:(| $0 (== $1 $2))
+; the functions that come from modules, each as the place of the module's source in the list of sources, and its own place in it
+fn part_use_there([(* I I)] S PBook)->[(* I I)]:
+  (if (| (! (@part_calls $1)) (>= (get_or (.2 (.0 $2)) $1 -1) 0)) $0
+    (let ((g (@part_given $2 $1)) (p (tup (.1 (get_or (.2 $2) (.0 g) (@part_no_use))) (.1 g))))
+      (if (| (| (< (.0 p) 0) (< (.1 p) 0)) (fold $0 false @part_pair_is p)) $0 (list_push $0 p))))
+fn part_words_at([S] I PFile)->[S]:(let ((d (@part_decl (.1 $2) $1))) (fold (@part_words (.0 $2) (.3 d) (.5 d)) $0 @part_new))
+fn part_type_words([S] I PFile)->[S]:(let ((d (@part_decl (.1 $2) $1))) (fold (@part_words (.0 $2) (.3 d) (@part_head_end d)) $0 @part_type_word))
+fn part_type_word([S] S)->[S]:(if (@part_calls $1) $0 (@part_new $0 $1))
+; and the types in what is shown of those
+fn part_place_there([I] (* I I) I)->[I]:(if (== (.0 $1) $2) (list_push $0 (.1 $1)) $0)
+fn part_of_class([I] I PFile S)->[I]:(if (== (@part_class (.0 (@part_decl (.1 $2) $1))) $3) (list_push $0 $1) $0)
+; Types first, then functions: those first that the file says least often. A helper that everything uses says little about one place.
+fn part_count_word({S I} PTok Bytes)->{S I}:
+  (if (!= (.0 $1) 5) $0 (let ((w (@part_cut $2 (.1 $1) (.2 $1)))) (match (map_get $0 w) ((_) $0) ((n) (map_put $0 w (sadd n 1))))))
+fn part_count_start({S I} I PFile)->{S I}:(map_put $0 (@part_cat "@" (.1 (@part_decl (.1 $2) $1))) 0)
+fn part_halved(I I I)->I:(if (> (shr $2 $1) 0) (sadd $1 1) $0)
+fn part_mentions(PFile I {S I})->I:(get_or $2 (@part_cat "@" (.1 (@part_decl (.1 $0) $1))) 0)
+fn part_rare([I] I I PFile {S I})->[I]:
+  (if (& (== (@part_class (.0 (@part_decl (.1 $3) $1))) "fn") (== (fold (range 0 8) 0 @part_halved (@part_mentions $3 $1 $4)) $2)) (list_push $0 $1) $0)
+fn part_rarity([I] I [I] PFile {S I})->[I]:(fold $2 $0 @part_rare $1 $3 $4)
+; and how many of the last ones the file says at least 16 times
+fn part_common_one(I I PFile {S I})->I:(if (& (== (@part_class (.0 (@part_decl (.1 $2) $1))) "fn") (>= (@part_mentions $2 $1 $3) 16)) (sadd $0 1) $0)
+fn part_ordered(PFile [I])->(* [I] I):
+  (let ((b (.0 $0)) (types (fold $1 (list_new I) @part_of_class $0 "type")))
+    (if (== (list_len types) (list_len $1)) (tup types 0)
+      (let ((m (fold (@part_tokens b 0 (bytes_len b) true) (fold $1 (map_new S I) @part_count_start $0) @part_count_word b)))
+        (tup (fold (range 0 9) types @part_rarity $1 $0 m) (fold $1 0 @part_common_one $0 m)))))
+; What is shown of a module's functions $1: they and the types in their heads that this file has no name for.
+fn part_there(PBook I [(* I I)])->(* [I] I):
+  (let ((f (.1 (@part_lib (.1 $0) $1))) (fns (fold $2 (list_new I) @part_place_there $1))
+        (r (fold (fold (@part_type_words_of fns f) (list_new S) @part_not_in (.2 (.0 $0))) fns @part_use_here (.2 f) (list_new I))))
+    (@part_ordered f r))
+fn part_type_words_of([I] PFile)->[S]:(fold $0 (list_new S) @part_type_words $1)
+fn part_not_in([S] S {S I})->[S]:(match (map_get $2 $1) ((_) (list_push $0 $1)) ((_) $0))
+fn part_there_words([S] I PBook [(* I I)])->[S]:(let ((f (.1 (@part_lib (.1 $2) $1)))) (fold (fold $3 (list_new I) @part_place_there $1) $0 @part_type_words f))
+
+; The text so far, how much of it may still come, the places that are in it, and the names of those that don't fit. $4: from this place in the list on only
+; names are shown.
+fn part_fit((* S I [I] [S]) I PFile [I] I)->(* S I [I] [S]):
+  (let ((i (get_or $3 $1 -1)) (s (if (>= $1 $4) "" (@part_brief $2 i))) (left (ssub (.1 $0) (str_len s))))
+    (if (& (>= left 0) (< $1 $4)) (tup (str_concat (.0 $0) s) left (list_push (.2 $0) i) (.3 $0)) (tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) (.1 (@part_decl (.1 $2) i))))))
+fn part_listed(S [S])->S:(if (== (list_len $1) 0) "" (@part_cat3 $0 (@part_join $1 " ") "\n"))
+fn part_say(PText S)->PText:(if (== $1 "") $0 (tup (str_concat (.0 $0) $1) (list_push (.1 $0) $1) (.2 $0)))
+; The declarations $3 in short, under the line $1, in at most $4 bytes, but the last of them, as many as its number says, only by name; and with $5 the
+; names of those that don't fit.
+fn part_briefs(PText S PFile (* [I] I) I B)->PText:
+  (let ((at (.0 $3)) (n (list_len at)) (r (fold (range 0 n) (tup "" $4 (list_new I) (list_new S)) @part_fit $2 at (ssub n (.1 $3)))) (names (if $5 (@part_names_line (.3 r)) "")) (h (if (& (== (.0 r) "") (== names "")) $0 (@part_say $0 $1))))
+    (@part_say (tup (str_concat (.0 h) (.0 r)) (.1 h) (fold (.2 r) (.2 h) @part_new_place)) names))
+fn part_names_line([S])->S:(if (== (list_len $0) 0) "" (@part_cat3 ";; and " (@part_some $0 24) "\n"))
+fn part_brief_push([S] I PFile)->[S]:(list_push $0 (@part_trimmed (@part_brief $2 $1)))
+fn part_from((* PText [S]) I PBook [(* I I)])->(* PText [S]):
+  (let ((l (@part_lib (.1 $2) $1)) (at (@part_there $2 $1 $3)) (r (@part_briefs (tup (.0 (.0 $0)) (.1 (.0 $0)) (list_new I)) (@part_cat3 ";; from " (.0 l) "\n") (.1 l) at (@part_most_from) true)))
+    (tup (tup (.0 r) (.1 r) (.2 (.0 $0))) (fold (.2 r) (.1 $0) @part_brief_push (.1 l))))
+; What the words $2 use, apart from the places $3 that are shown already: added to a text; and the declarations of other files in it. The types that only
+; what is used speaks of come last, as far as there is a little room.
+fn part_used(PText PBook [S] [I])->(* PText [S]):
+  (let ((f (.0 $1)) (libs (range 0 (list_len (.1 $1)))) (there (fold $2 (list_new (* I I)) @part_use_there $1))
+        (here (fold (fold libs $2 @part_there_words $1 there) (list_new I) @part_use_here (.2 f) $3)) (seen (fold here $3 @part_new_place)))
+    (fold libs (tup (@part_briefs (@part_briefs $0 ";; uses\n" f (@part_ordered f here) (@part_most_used) true) "" f (@part_ordered f (@part_types_new here f seen)) 250 false) (list_new S))
+      @part_from $1 there))
+fn part_types_new([I] PFile [I])->[I]:(fold (fold $0 (list_new S) @part_type_words $1) (list_new I) @part_use_here (.2 $1) $2)
+fn part_whole_fit((* S [I]) I PFile)->(* S [I]):
+  (let ((s (@part_whole $2 $1))) (if (| (== (.0 $0) "") (<= (sadd (str_len (.0 $0)) (str_len s)) (@part_most))) (tup (str_concat (.0 $0) s) (.1 $0)) (tup (.0 $0) (list_push (.1 $0) $1))))
+; what stands under the first line for the declarations $1. That line has the digest of this text.
+fn part_view(PBook [I])->PView:
+  (let ((f (.0 $0)) (w (fold $1 (tup "" (list_new I)) @part_whole_fit f)) (full (fold $1 (list_new I) @part_shown_full (.1 w)))
+        (top (@part_say (tup (.0 w) (list_new S) full) (@part_listed ";; too long for one answer, ask for them alone: " (fold (.1 w) (list_new S) @part_name_of (.1 f)))))
+        (u (@part_used top $0 (fold $1 (list_new S) @part_words_at f) $1)) (all (.0 (.0 u))))
+    (tup all (.1 (.0 u)) (.1 u) (fold (.2 (.0 u)) full @part_shown_whole f) (@part_from_place all (str_len (.0 top)))))
+fn part_from_place(S I)->S:(let ((b (str_to_bytes $0))) (@part_cut b $1 (bytes_len b)))
+fn part_shown_full([I] I [I])->[I]:(if (@part_in $2 $1) $0 (list_push $0 $1))
+fn part_shown_whole([I] I PFile)->[I]:(if (== (@part_brief $2 $1) (@part_whole $2 $1)) (@part_new_place $0 $1) $0)
+fn part_first(PBook [I] PView)->S:(@part_cat5 ";; part " (@part_names_at (.0 $0) $1) " " (@part_digest (.0 $2)) "\n")
+
+; --- What stands behind it ---
+
+fn part_kind_is([I] I PFile B)->[I]:(if (== (== (.0 (@part_decl (.1 $2) $1)) "test") $3) (list_push $0 $1) $0)
+fn part_name_byte(I)->B:(| (@part_word_byte $0) (== $0 46))
+; the lines between the declarations that say the name $3
+fn part_gap_line([I] I PFile S)->[I]:
+  (let ((b (.0 $2)) (e (sadd $1 (str_len $3))) (c (@part_byte b e)))
+    (if (| (>= (@part_owner (.1 $2) $1) 0) (| (@part_name_byte (@part_byte b (ssub $1 1))) (| (@part_word_byte c) (& (== c 46) (@part_word_byte (@part_byte b (sadd e 1))))))) $0
+      (@part_new_place $0 (@part_line_no b $1))))
+fn part_said_line([S] I)->[S]:(list_push $0 (@part_cat ":" (i64_to_str $1)))
+; the declaration $1 of the file $2 with the lines on which it says one of the words $3: `name:LINE:LINE`
+fn part_call_line([I] PTok Bytes [S])->[I]:
+  (if (& (== (.0 $1) 5) (fold (@part_names (list_new S) (@part_cut $2 (.1 $1) (.2 $1))) false @part_one_of $3)) (@part_new_place $0 (@part_line_no $2 (.1 $1))) $0)
+fn part_one_of(B S [S])->B:(| $0 (@part_has $2 $1))
+fn part_with_lines([S] I PFile [S])->[S]:
+  (let ((d (@part_decl (.1 $2) $1)) (at (fold (@part_tokens (.0 $2) (.3 d) (.5 d) true) (list_new I) @part_call_line (.0 $2) $3)))
+    (list_push $0 (@part_cat3 (.1 d) (@part_join (fold (@part_few at 6) (list_new S) @part_said_line) "") (if (> (list_len at) 6) ":.." ""))))
+; who uses the function $3 of the file $2 in the file $1, which may name it in a `!use` line too
+fn part_used_in(S PBook PBook S)->S:
+  (let ((g (@part_given $1 $3)) (u (get_or (.2 $1) (.0 g) (@part_no_use))) (us (fold (@part_users (list_new I) $3 (.0 $1)) (list_new S) @part_with_lines (.0 $1) (list S $3)))
+        (all (if (@part_has (.3 u) $3) (list_push us (@part_cat "!use:" (.0 u))) us)))
+    (if (| (| (< (.1 g) 0) (== (list_len all) 0)) (!= (.0 (@part_lib (.1 $1) (.1 u))) (.3 $2))) $0
+      (@part_cat5 $0 "; in " (.3 $1) " by " (@part_some all 16))))
+; who uses the declaration $1. $3: the files at hand that use modules
+fn part_used_by(S I PBook [PBook])->S:
+  (let ((f (.0 $2)) (d (@part_decl (.1 f) $1)) (us (fold (fold (@part_sayings (.0 f) d) (list_new I) @part_users f) (list_new I) @part_shown_full (list I $1)))
+        (fs (fold (fold us (list_new I) @part_kind_is f false) (list_new S) @part_with_lines f (@part_sayings (.0 f) d))) (ts (fold (fold us (list_new I) @part_kind_is f true) (list_new S) @part_name_of (.1 f))) (c (@part_class (.0 d)))
+        (said (fold (@part_hits (.0 f) 0 (bytes_len (.0 f)) (.1 d)) (list_new I) @part_gap_line f (.1 d)))
+        (there (if (== c "fn") (fold $3 "" @part_used_in $2 (@part_cat "@" (.1 d))) "")))
+    (if (| (& (!= c "fn") (!= c "type")) (== (.0 d) "test")) $0
+      (@part_cat5 $0 ";; " (.1 d) (if (== (list_len fs) 0) (if (== there "") " is used by nothing here" (@part_cat " is used" (@part_tail there))) (@part_cat " is used by " (@part_some fs 16)))
+        (@part_cat5 (if (== (list_len fs) 0) "" there) (if (== (list_len ts) 0) "" (@part_cat "; tested by " (@part_some ts 4)))
+          (if (| (== (list_len said) 0) (> (list_len said) 6)) "" (@part_cat "; named at " (@part_join (fold said (list_new S) @part_said_line) " "))) "\n" ""))))
+; the same for what `put` has changed or taken out: nothing if nobody uses it
+fn part_still_used(S I PBook [PBook])->S:
+  (let ((s (@part_used_by "" $1 $2 $3))) (if (== s (@part_cat3 ";; " (.1 (@part_decl (.1 (.0 $2)) $1)) " is used by nothing here\n")) $0 (@part_cat $0 s)))
+fn part_unclosed(S I PFile)->S:(if (.6 (@part_decl (.1 $2) $1)) $0 (@part_cat5 $0 ";; " (@part_unclosed_why $2 $1) "\n" ""))
+fn part_after(PBook [PBook] [I])->S:(fold $2 (fold $2 "" @part_unclosed (.0 $0)) @part_used_by $0 $1)
+
+; --- Passages of long declarations ---
+
+; how many brackets are open, where each of them stands, and the largest form so far that holds the place $2 and has at most $3 bytes
+fn part_form_step((* I {I I} I I) PTok I I)->(* I {I I} I I):
+  (let ((open (.0 $0)) (a (get_or (.1 $0) open 0)) (e (.2 $1)))
+    (case (.0 $1)
+      (3 (tup (sadd open 1) (map_put (.1 $0) (sadd open 1) (.1 $1)) (.2 $0) (.3 $0)))
+      (4 (if (& (& (<= a $2) (> e $2)) (<= (ssub e a) $3)) (tup (ssub open 1) (.1 $0) a e) (tup (ssub open 1) (.1 $0) (.2 $0) (.3 $0))))
+      (_ $0)))
+; whole lines from $1 up to $2, but nothing outside of $3 and $4
+fn part_span(Bytes I I I I I I)->PSpan:
+  (let ((a (@part_line_start $0 $1)) (e (@part_line_end $0 $2 $4))) (tup $5 (if (< a $3) $3 a) (if (> e $4) $4 e) $6))
+; the lines around the place $2 of the declaration $1 that belong together: at most about $3 bytes
+fn part_passage_at(PFile I I I)->PSpan:
+  (let ((b (.0 $0)) (d (@part_decl (.1 $0) $1)) (r (fold (@part_tokens b (.3 d) (.5 d) true) (tup 0 (map_new I I) -1 -1) @part_form_step $2 $3)) (far (< (.2 r) 0)) (half (shr $3 1)))
+    (@part_span b (if far (ssub $2 half) (.2 r)) (if far (sadd $2 half) (.3 r)) (.2 d) (.5 d) $1 $2))
+; the same for a place in no declaration: the text between two of them
+fn part_gap_start(I PDecl I)->I:(if (& (<= (.5 $1) $2) (> (.5 $1) $0)) (.5 $1) $0)
+fn part_gap_end(I PDecl I)->I:(if (& (> (.2 $1) $2) (< (.2 $1) $0)) (.2 $1) $0)
+fn part_gap(PFile I I)->PSpan:
+  (let ((b (.0 $0)) (n (bytes_len b)) (half (shr $2 1)))
+    (@part_span b (ssub $1 half) (sadd $1 half) (fold (.1 $0) 0 @part_gap_start $1) (fold (.1 $0) n @part_gap_end $1) -1 $1))
+fn part_meets(PSpan PSpan)->B:(& (== (.0 $0) (.0 $1)) (& (<= (.1 $0) (.2 $1)) (>= (.2 $0) (.1 $1))))
+fn part_larger(I I)->I:(if (> $0 $1) $0 $1)
+fn part_both(PSpan PSpan)->PSpan:(if (@part_meets $0 $1) (tup (.0 $0) (@part_least (.1 $0) (.1 $1)) (@part_larger (.2 $0) (.2 $1)) (@part_least (.3 $0) (.3 $1))) $0)
+fn part_apart([PSpan] PSpan PSpan)->[PSpan]:(if (@part_meets $1 $2) $0 (list_push $0 $1))
+; the passages with one more; those of the same declaration that meet become one
+fn part_new_passage([PSpan] PSpan)->[PSpan]:(let ((all (fold $0 $1 @part_both))) (list_push (fold $0 (list_new PSpan) @part_apart all) all))
+; what stands from $1 up to $2: all of it, or if it is longer than $4 bytes, a part around the place $3 or from the start
+fn part_capped(Bytes I I I I)->S:
+  (if (<= (ssub $2 $1) $4) (@part_cut $0 $1 $2)
+    (if (if (< $3 $2) (> (ssub $3 $1) (ssub $4 (shr $4 2))) false) (@part_cat ".. " (@part_short $0 (@part_word_near $0 $3 (shr $4 2)) $2 $4)) (@part_short $0 $1 $2 $4)))
+; behind the first blank in the last but one $2 bytes before the place $1, or $2 bytes before it
+fn part_word_near(Bytes I I)->I:
+  (let ((r (fold (range (ssub $1 (sadd $2 $2)) $2) $1 @part_blank_after $0 $1))) (if (== r $1) (@part_whole_letter $0 (ssub $1 $2)) r))
+fn part_blank_after(I I Bytes I)->I:(if (& (== $0 $3) (== (@part_byte $2 $1) 32)) (sadd $1 1) $0)
+fn part_capped_step(S I Bytes PSpan)->S:
+  (if (if (<= $1 (.1 $3)) (== $1 (.1 $3)) (== (@part_byte $2 (ssub $1 1)) 10)) (@part_cat3 $0 (@part_capped $2 $1 (@part_line_end $2 $1 (.2 $3)) (.3 $3) (if (< (.3 $3) 0) 100000 300)) "\n") $0)
+fn part_lines_from(Bytes PSpan)->S:
+  (@part_cat5 "lines " (i64_to_str (@part_line_no $0 (.1 $1))) " to " (i64_to_str (@part_line_no $0 (.2 $1))) "")
+; the declarations that the passage holds: those in full, and all that it touches
+fn part_held([I] I [PDecl] PSpan)->[I]:(let ((d (@part_decl $2 $1))) (if (& (>= (.2 d) (.1 $3)) (<= (.5 d) (.2 $3))) (list_push $0 $1) $0))
+fn part_touched([I] I [PDecl] PSpan)->[I]:(let ((d (@part_decl $2 $1))) (if (& (< (.2 d) (.2 $3)) (> (.5 d) (.1 $3))) (list_push $0 $1) $0))
+fn part_passage_of(PSpan PFile)->S:
+  (let ((ds (.1 $1)) (all (range 0 (list_len ds))) (at (fold all (list_new I) @part_touched ds $0)) (n (list_len at)))
+    (if (== n 0) "in no declaration, " (@part_cat3 (.1 (@part_decl ds (get_or at 0 -1))) (if (> n 1) (@part_cat " to " (.1 (@part_decl ds (get_or at (ssub n 1) -1)))) "") ", ")))
+fn part_passage_text(S PSpan PFile)->S:
+  (let ((b (.0 $2)) (ds (.1 $2)) (d (@part_decl ds (.0 $1))) (whole (if (| (>= (.0 $1) 0) (>= (.3 $1) 0)) (list_new I) (fold (range 0 (list_len ds)) (list_new I) @part_held ds $1))))
+    (@part_cat5 $0 (@part_put_line $2 whole) (@part_cat3 ";; " (@part_passage_of $1 $2) (@part_lines_from b $1))
+      (@part_cat (if (< (.0 $1) 0) "" (@part_cat3 " of " (i64_to_str (@part_line_no b (.2 d))) (@part_cat " to " (i64_to_str (@part_line_no b (.5 d)))))) "\n")
+      (fold (range (.1 $1) (ssub (.2 $1) (.1 $1))) "" @part_capped_step b $1)))
+; The outline of a long declaration: its lines with little indentation, as many as fit, each with its number.
+fn part_indent(Bytes I)->I:(ssub (@part_skip $0 $1 (@part_line_end $0 $1 (bytes_len $0))) $1)
+; how much of an outline the line at $1 takes: its number and at most 100 characters
+fn part_line_cost(Bytes I I)->I:(sadd (@part_least (ssub (@part_line_end $0 $1 $2) (sadd $1 (@part_indent $0 $1))) 100) 8)
+fn part_add({I I} I I)->{I I}:(map_put $0 $1 (sadd (get_or $0 $1 0) $2))
+fn part_indent_step({I I} I Bytes I I)->{I I}:(if (| (< $1 $3) (>= $1 $4)) $0 (@part_add $0 (@part_indent $2 $1) (@part_line_cost $2 $1 $4)))
+fn part_level_step((* I I) I {I I} I)->(* I I):(let ((n (sadd (.1 $0) (get_or $2 $1 0)))) (if (<= n $3) (tup $1 n) (tup (.0 $0) 9000000000000000000)))
+fn part_outline_step(S I Bytes [I] PDecl I)->S:
+  (let ((a (get_or $3 $1 0)) (i (@part_indent $2 a)) (e (@part_line_end $2 a (.5 $4))))
+    (if (| (| (< a (.3 $4)) (>= a (.5 $4))) (| (> i $5) (>= (sadd a i) e))) $0 (@part_cat5 $0 (i64_to_str (sadd $1 1)) " " (@part_short $2 (sadd a i) e 100) "\n")))
+fn part_outline(S I PFile)->S:
+  (let ((b (.0 $2)) (d (@part_decl (.1 $2) $1)) (at (@part_starts_of b)) (m (fold at (map_new I I) @part_indent_step b (.3 d) (.5 d)))
+        (level (.0 (fold (range 0 80) (tup 0 0) @part_level_step m 3500))))
+    (@part_cat5 $0 ";; " (.1 d) (@part_cat3 " is long (" (i64_to_str (ssub (.5 d) (.3 d))) " bytes). Its outer lines, each with its number; a text in it or `:NUMBER` shows that passage\n")
+      (fold (range 0 (list_len at)) "" @part_outline_step b at d level)))
+
+; --- `part` ---
+
+fn part_common(I I Bytes Bytes)->I:(if (& (== $0 $1) (== (@part_byte $2 $1) (@part_byte $3 $1))) (sadd $0 1) $0)
+; names that begin like $3, for a name that isn't there
+fn part_near([S] I [PDecl] S)->[S]:
+  (let ((n (.1 (@part_decl $2 $1))) (w (str_to_bytes $3))) (if (>= (fold (range 0 (bytes_len w)) 0 @part_common w (str_to_bytes n)) (clamp (ssub (bytes_len w) 3) 3 12)) (@part_new $0 n) $0))
+fn part_ask_named(PAsk I PFile)->PAsk:
+  (if (> (@part_size $2 $1) (@part_long)) (tup (.0 $0) (.1 $0) (.2 $0) (@part_new_place (.3 $0) $1)) (tup (@part_new_place (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0)))
+; a place in the file: its declaration if that is no longer than $3, or not much longer and the passage around the place would be more than half of it; else
+; the passage
+fn part_nearly_all(PSpan I I)->B:(& (> (smul (ssub (.2 $0) (.1 $0)) 2) $1) (<= $1 (smul $2 2)))
+fn part_ask_span(PAsk PSpan B)->PAsk:
+  (if $2 (tup (.0 $0) (@part_new_place (.1 $0) (.0 $1)) (.2 $0) (.3 $0)) (tup (.0 $0) (.1 $0) (@part_new_passage (.2 $0) $1) (.3 $0)))
+fn part_ask_place(PAsk I PFile I)->PAsk:
+  (let ((i (@part_owner (.1 $2) $1)) (size (@part_size $2 i)))
+    (if (< i 0) (@part_ask_span $0 (@part_gap $2 $1 $3) false)
+      (let ((p (if (> size $3) (@part_passage_at $2 i $1 $3) (tup i 0 size $1)))) (@part_ask_span $0 p (@part_nearly_all p size $3)))))
+; the first place in each line, of places in their order
+fn part_new_line([I] I Bytes)->[I]:(if (& (> (list_len $0) 0) (>= (get_or $0 (ssub (list_len $0) 1) 0) (@part_line_start $2 $1))) $0 (list_push $0 $1))
+fn part_few([I] I)->[I]:(fold (range 0 (@part_least (list_len $0) $1)) (list_new I) @part_pick_place $0)
+fn part_pick_place([I] I [I])->[I]:(list_push $0 (get_or $2 $1 -1))
+fn part_word_byte(I)->B:(| (| (@part_digit $0) (== $0 95)) (& (>= (bor $0 32) 97) (<= (bor $0 32) 122)))
+; Does a word start at the place $1? And if it is a number that is looked for, does it end with it?
+fn part_edge([I] I Bytes I B)->[I]:
+  (if (| (@part_word_byte (@part_byte $2 (ssub $1 1))) (& $4 (@part_word_byte (@part_byte $2 (sadd $1 $3))))) $0 (list_push $0 $1))
+fn part_escape_step([I] I)->[I]:(if (== $1 34) (list_push (list_push $0 92) 34) (list_push $0 $1))
+fn part_escaped(S)->S:(match (bytes_to_str (u8_list_to_bytes (fold (str_to_bytes $0) (list_new I) @part_escape_step))) ((_) "") ((s) s))
+; Where the text $1 stands: as a word of its own or the beginning of one if there is such a place, else anywhere, else with its quotes written \".
+fn part_look(Bytes S)->[I]:
+  (let ((n (bytes_len $0)) (all (@part_hits $0 0 n $1)) (s (str_to_bytes $1)) (c (@part_byte s 0))
+        (words (if (@part_word_byte c) (fold all (list_new I) @part_edge $0 (bytes_len s) (& (@part_digit c) (@part_digit (@part_byte s (ssub (bytes_len s) 1))))) all)))
+    (if (> (list_len words) 0) words (if (> (list_len all) 0) all (@part_hits $0 0 n (@part_escaped $1)))))
+fn part_line_at_no(Bytes I)->I:(@part_skip $0 (get_or (@part_starts_of $0) (ssub $1 1) (bytes_len $0)) (bytes_len $0))
+; Reads `:FROM-TO`: the two numbers, -1 for one that isn't there, and which of them comes now (2: something else stands there).
+fn part_next_digit(I I)->I:(sadd (smul (if (< $0 0) 0 $0) 10) (ssub $1 48))
+fn part_number((* I I I) I)->(* I I I):
+  (let ((a (.0 $0)) (b (.1 $0)) (k (.2 $0)))
+    (if (@part_digit $1) (if (== k 0) (tup (@part_next_digit a $1) b k) (tup a (@part_next_digit b $1) k)) (tup a b (if (== $1 45) (if (& (== k 0) (>= a 0)) 1 2) 2))))
+; the lines of `:FROM-TO`, or the line and -1 for `:LINE`, or -1 and -1
+fn part_lines_asked(S)->(* I I):
+  (let ((r (fold (str_to_bytes (@part_tail $0)) (tup -1 -1 0) @part_number)) (a (.0 r)) (b (.1 r)))
+    (if (| (!= (@part_byte (str_to_bytes $0) 0) 58) (| (== (.2 r) 2) (< a 0))) (tup -1 -1) (if (== (.2 r) 0) (tup a -1) (if (< b a) (tup -1 -1) (tup a b)))))
+; the lines from $1 to $2, at most about $3 bytes of them
+fn part_line_place([I] I I)->I:(get_or $0 (ssub $1 1) $2)
+fn part_lines_end(Bytes I I I)->I:(if (> (ssub $2 $1) $3) (@part_line_end $0 (sadd $1 $3) $2) $2)
+fn part_owner_of_both([PDecl] I I)->I:(let ((i (@part_owner $0 $1))) (if (== i (@part_owner $0 $2)) i -1))
+fn part_lines_span(PFile I I I)->PSpan:
+  (let ((b (.0 $0)) (n (bytes_len b)) (at (@part_starts_of b)) (a (@part_line_place at $1 n)) (e (@part_lines_end b a (@part_line_end b (@part_line_place at $2 n) n) $3)))
+    (tup (@part_owner_of_both (.1 $0) (@part_skip b a n) (@part_line_start b e)) a e -1))
+
+; what was asked for in every file, and what there is to say about it
+type PAll = (* [PAsk] S)
+fn part_no_ask()->PAsk:(tup (list_new I) (list_new I) (list_new PSpan) (list_new I))
+fn part_set_ask([PAsk] I PAsk)->[PAsk]:(match (list_set $0 $1 $2) ((_) $0) ((r) r))
+fn part_at([PBook] I)->PFile:(.0 (get_or $0 $1 (@part_no_book)))
+; the name $3, in the file $1
+fn part_name_in([PAsk] I [PBook] S)->[PAsk]:
+  (let ((f (@part_at $2 $1)) (found (@part_named (.1 f) $3))) (if (== (list_len found) 0) $0 (@part_set_ask $0 $1 (fold found (get_or $0 $1 (@part_no_ask)) @part_ask_named f))))
+fn part_named_count(I PBook S)->I:(sadd $0 (list_len (@part_named (.1 (.0 $1)) $2)))
+fn part_owned_all([I] I [PDecl])->[I]:(let ((p (@part_owner $2 $1))) (if (@part_in $0 p) $0 (list_push $0 p)))
+; one place in each line of the file that says the text
+fn part_said(PFile S)->[I]:(fold (@part_look (.0 $0) $1) (list_new I) @part_new_line (.0 $0))
+; in how many files, declarations and lines the text $2 stands
+fn part_text_count((* I I I) PBook S)->(* I I I):
+  (let ((at (@part_said (.0 $1) $2)) (n (list_len at))) (tup (if (== n 0) (.0 $0) (sadd (.0 $0) 1)) (sadd (.1 $0) (list_len (fold at (list_new I) @part_owned_all (.1 (.0 $1))))) (sadd (.2 $0) n)))
+fn part_text_in([PAsk] I [PBook] S I)->[PAsk]:
+  (let ((f (@part_at $2 $1))) (@part_set_ask $0 $1 (fold (@part_said f $3) (get_or $0 $1 (@part_no_ask)) @part_ask_place f $4)))
+fn part_where(S I PFile)->S:
+  (let ((b (.0 $2)) (n (bytes_len b)) (at (@part_skip b (@part_line_start b $1) n)))
+    (@part_cat5 $0 (i64_to_str (@part_line_no b $1)) (@part_cat3 " " (.1 (@part_decl (.1 $2) (@part_owner (.1 $2) $1))) ": ") (@part_capped b at (@part_line_end b $1 n) $1 100) "\n"))
+; names, each with the numbers of its lines behind it
+fn part_rest((* S I) I [I] PFile)->(* S I):
+  (let ((x (get_or $2 $1 0)) (i (@part_owner (.1 $3) x)) (no (@part_cat ":" (i64_to_str (@part_line_no (.0 $3) x)))))
+    (tup (@part_cat3 (.0 $0) (if (== i (.1 $0)) "" (@part_cat " " (.1 (@part_decl (.1 $3) i)))) no) i))
+; the lines of the file $1 that say the text $3: the first $4, and in at most $5 bytes where the others are. $6: is there more than one file?
+fn part_list_in(S I [PBook] S I I B)->S:
+  (let ((k (get_or $2 $1 (@part_no_book))) (f (.0 k)) (lines (@part_said f $3)) (n (list_len lines)) (rest (str_to_bytes (.0 (fold (range $4 (ssub n $4)) (tup "" -2) @part_rest lines f)))))
+    (if (== n 0) $0
+      (@part_cat5 $0 (if $6 (@part_cat3 ";; in " (.3 k) "\n") "") (fold (@part_few lines $4) "" @part_where f)
+        (if (<= n $4) "" (@part_cat3 ";; and in" (@part_short rest 0 (bytes_len rest) $5) "\n")) "")))
+; The list of all lines that say the text $1: 16 of them with their words, or 3 of each file if there are many files.
+fn part_list_all(PAll S [PBook] (* I I I))->PAll:
+  (let ((n (list_len $2)) (each (clamp (sdiv_or 16 (.0 $3) 16) 3 16)) (room (clamp (sdiv_or 600 (.0 $3) 600) 80 600)))
+    (tup (.0 $0) (fold (range 0 n) (@part_cat5 (.1 $0) ";; '" $1 "' is said in " (@part_cat5 (i64_to_str (.1 $3)) " declarations, on " (i64_to_str (.2 $3)) " lines:\n" "")) @part_list_in $2 $1 each room (> n 1))))
+fn part_near_in([S] PBook S)->[S]:(fold (range 0 (list_len (.1 (.0 $1)))) $0 @part_near (.1 (.0 $1)) $2)
+fn part_missing(S [PBook] S)->S:
+  (@part_cat5 $0 ";; nothing here is called '" $2 "' or says it\n" (@part_listed ";; like it: " (@part_few_names (fold $1 (list_new S) @part_near_in (if (@part_calls $2) (@part_tail $2) $2)) 20)))
+fn part_few_names([S] I)->[S]:(fold (range 0 (@part_least (list_len $0) $1)) (list_new S) @part_pick $0)
+; the other files that say the name $3, which isn't theirs, with the lines; not those of which `is used in` tells
+fn part_word_at([I] I Bytes I)->[I]:(if (| (@part_name_byte (@part_byte $2 (ssub $1 1))) (@part_name_byte (@part_byte $2 (sadd $1 $3)))) $0 (@part_new_place $0 (@part_line_no $2 $1)))
+fn part_said_too(S PBook S)->S:
+  (let ((b (.0 (.0 $1))) (at (fold (@part_hits b 0 (bytes_len b) $2) (list_new I) @part_word_at b (str_len $2))) (n (list_len at)))
+    (if (| (== n 0) (| (> (list_len (@part_named (.1 (.0 $1)) $2)) 0) (>= (.1 (@part_given $1 (@part_cat "@" $2))) 0))) $0
+      (@part_cat5 $0 ";; " $2 " is said in " (@part_cat5 (.3 $1) (@part_join (fold (@part_few at 8) (list_new S) @part_said_line) "") (if (> n 8) ":.." "") "\n" ""))))
+; that the file takes the function $2 from a module whose source isn't at hand
+fn part_given_note(S PBook S)->S:
+  (let ((g (@part_given $1 $2))) (if (| (< (.0 g) 0) (>= (.1 g) 0)) $0 (@part_cat5 $0 ";; " $2 " comes from " (@part_cat (.0 (get_or (.2 $1) (.0 g) (@part_no_use))) ", and its source isn't here\n"))))
+; The files $0, and behind them the sources of the modules that give one of them a function $1 which none of them declares.
+fn part_asked_name(S)->S:(let ((c (@part_byte (str_to_bytes $0) 0))) (if (| (== c 47) (== c 58)) "" (if (== c 64) (@part_tail $0) $0)))
+fn part_giver([S] PBook S)->[S]:
+  (let ((g (@part_given $1 (@part_cat "@" $2)))) (if (< (.1 g) 0) $0 (@part_new $0 (.0 (@part_lib (.1 $1) (.1 (get_or (.2 $1) (.0 g) (@part_no_use))))))))
+fn part_givers([S] S [PBook])->[S]:(let ((name (@part_asked_name $1))) (if (> (fold $2 0 @part_named_count name) 0) $0 (fold $2 $0 @part_giver name)))
+; One thing that was asked for: a name, `:LINE` or `:FROM-TO`, the name of a module, a text, or `/TEXT` for the lines that say it. $2: the files that were
+; asked for, and in $3 behind them those of modules, in which only names are looked for.
+fn part_ask(PAll S [PBook] [PBook])->PAll:
+  (let ((n (list_len $2)) (line (@part_lines_asked $1)) (b (str_to_bytes $1)) (list_only (& (== (@part_byte b 0) 47) (> (bytes_len b) 1))) (text (if list_only (@part_tail $1) $1)) (name (@part_asked_name $1)))
+    (if (>= (.0 line) 0) (@part_ask_lines $0 (.0 line) (.1 line) $2)
+      (if (> (fold $3 0 @part_named_count name) 0) (tup (fold (range 0 (list_len $3)) (.0 $0) @part_name_in $3 name) (fold $2 (.1 $0) @part_said_too name))
+        (let ((c (fold $2 (tup 0 0 0) @part_text_count text)) (said (if list_only (.1 $0) (fold $2 (.1 $0) @part_given_note (@part_cat "@" name)))))
+          (if (== (.2 c) 0) (tup (.0 $0) (@part_missing said $2 text))
+            (if (| list_only (| (> (.1 c) 3) (> (.2 c) 6))) (@part_list_all (tup (.0 $0) said) text $2 c)
+              (tup (fold (range 0 n) (.0 $0) @part_text_in $2 text (if (== (.1 c) 1) (@part_longish) (@part_some_of))) said)))))))
+fn part_ask_lines(PAll I I [PBook])->PAll:
+  (let ((f (@part_at $3 0)) (b (.0 f)) (a (get_or (.0 $0) 0 (@part_no_ask))) (last (list_len (@part_starts_of b))))
+    (if (!= (list_len $3) 1) (tup (.0 $0) (@part_cat (.1 $0) ";; `:LINE` needs one FILE\n"))
+      (if (> $1 last) (tup (.0 $0) (@part_cat3 (.1 $0) ";; the file ends before line " (@part_cat (i64_to_str $1) "\n")))
+        (if (< $2 0) (tup (@part_set_ask (.0 $0) 0 (@part_ask_place a (@part_line_at_no b $1) f 3000)) (.1 $0))
+          (let ((p (@part_lines_span f $1 $2 12000)) (end (@part_line_no b (.2 p))))
+            (tup (@part_set_ask (.0 $0) 0 (tup (.0 a) (.1 a) (@part_new_passage (.2 a) p) (.3 a)))
+              (if (< end (@part_least $2 last)) (@part_cat5 (.1 $0) ";; that is long, go on with :" (i64_to_str (sadd end 1)) "-" (@part_cat (i64_to_str $2) "\n")) (.1 $0))))))))
+; The names in a file in their order: rows that start with the number of their first line. `type`, `test` and so on hold for all names up to the next such
+; word, also in the next rows. The state: the text, the kind that holds, and how long the row is (-1: before the first one).
+fn part_index_step((* S S I) PDecl Bytes)->(* S S I):
+  (if (== (.0 $1) "!bf2") $0 (@part_index_add $0 (if (== (.1 $0) (.0 $1)) (.1 $1) (@part_cat3 (.0 $1) " " (.1 $1))) $1 $2))
+fn part_index_add((* S S I) S PDecl Bytes)->(* S S I):
+  (let ((long (sadd (.2 $0) (str_len $1))))
+    (if (| (< (.2 $0) 0) (> long 110)) (tup (@part_cat5 (.0 $0) (if (== (.0 $0) "") "" "\n") (i64_to_str (@part_line_no $3 (.3 $2))) ": " $1) (.0 $2) (str_len $1))
+      (tup (@part_cat3 (.0 $0) " " $1) (.0 $2) (sadd long 1))))
+fn part_index(PFile)->S:(let ((r (.0 (fold (.1 $0) (tup "" "" -1) @part_index_step (.0 $0))))) (if (== r "") "" (@part_cat r "\n")))
+fn part_passage_left([PSpan] PSpan [I])->[PSpan]:(if (@part_in $2 (.0 $1)) $0 (list_push $0 $1))
+; what was asked for in the file $1
+fn part_answer(S I [PBook] [PAsk] [PBook])->S:
+  (let ((k (get_or $2 $1 (@part_no_book))) (f (.0 k)) (a (get_or $3 $1 (@part_no_ask))) (named (.0 a)) (found (fold (.1 a) (list_new I) @part_shown_full named)) (v (@part_view k named))
+        (s (@part_cat5 (if (== (list_len named) 0) "" (@part_cat3 (@part_first k named v) (.0 v) (@part_after k $4 named)))
+             (if (== (list_len found) 0) "" (@part_cat (@part_put_line f found) (@part_wholes_text f found)))
+             (fold (fold (.2 a) (list_new PSpan) @part_passage_left (fold found named @part_new_place)) "" @part_passage_text f) (fold (.3 a) "" @part_outline f) (@part_after k $4 (.3 a)))))
+    (if (== s "") $0 (@part_cat3 $0 (if (> (list_len $2) 1) (@part_cat3 ";; in " (.3 k) "\n") "") s)))
+fn part_book_of([PBook] S [(* S PFile)])->[PBook]:(list_push $0 (@part_book $2 $1))
+fn part_ask_none([PAsk] S)->[PAsk]:(if (== $1 "") $0 (list_push $0 (@part_no_ask)))
+; `baifai part FILE ... WHAT ...`: the paths of the files; by their paths the texts of these, of the sources of their modules, and of the files that use
+; them, as far as they are at hand; and what was asked for
+fn part_command([S] [(* S S)] [S])->S:
+  (let ((libs (@part_libs $1)) (asked (fold $0 (list_new PBook) @part_book_of libs)))
+    (if (== (list_len $2) 0) (fold asked "" @part_index_of (> (list_len $0) 1))
+      (let ((paths (fold $2 $0 @part_givers asked)) (books (fold paths (list_new PBook) @part_book_of libs)) (r (fold $2 (tup (fold paths (list_new PAsk) @part_ask_none) "") @part_ask asked books)))
+        (fold (range 0 (list_len paths)) (.1 r) @part_answer books (.0 r) (@part_books libs)))))
+fn part_index_of(S PBook B)->S:(@part_cat3 $0 (if $2 (@part_cat3 ";; in " (.3 $1) "\n") "") (@part_index (.0 $1)))
+
+; --- `put` ---
+
+fn part_trim_end(Bytes I I)->I ~ (ssub $2 $1):(if (| (< $1 0) (<= $2 $1)) $1 (if (@part_blank (@part_byte $0 (- $2 1))) (@part_trim_end $0 $1 (- $2 1)) $2))
+fn part_trimmed(S)->S:(let ((b (str_to_bytes $0))) (@part_cut b 0 (@part_trim_end b 0 (bytes_len b))))
+; Of a piece of text: how many brackets are open, the places of closing ones that close nothing, and whether more than comments stand behind the first of
+; these.
+type PExtra = (* I [I] B)
+fn part_extra_step(PExtra PTok)->PExtra:
+  (let ((n (.0 $0)) (at (.1 $0)) (more (| (.2 $0) (> (list_len at) 0))))
+    (case (.0 $1) (1 $0) (3 (tup (sadd n 1) at more)) (4 (if (> n 0) (tup (ssub n 1) at (.2 $0)) (tup 0 (list_push at (.1 $1)) (.2 $0)))) (_ (tup n at more))))
+fn part_extra(PFile I)->PExtra:(let ((d (@part_decl (.1 $0) $1))) (fold (@part_tokens (.0 $0) (.3 d) (.5 d) true) (tup 0 (list_new I) false) @part_extra_step))
+; closing brackets too many at the very end of the declaration $1: their places, and the words for it
+fn part_extras((* [I] S) I PFile)->(* [I] S):
+  (let ((x (@part_extra $2 $1)) (n (list_len (.1 x))))
+    (if (| (== n 0) (.2 x)) $0 (tup (fold (.1 x) (.0 $0) @part_new_place) (@part_cat5 (.1 $0) ";; left out " (i64_to_str n) " closing bracket" (@part_cat3 (if (== n 1) "" "s") " too many at the end of " (@part_cat (.1 (@part_decl (.1 $2) $1)) "\n"))))))
+fn part_skip_byte((* S I) I Bytes)->(* S I):(if (< $1 (.1 $0)) $0 (tup (@part_cat (.0 $0) (@part_cut $2 (.1 $0) $1)) (sadd $1 1)))
+; the text $0 without the bytes at the places $1
+fn part_less(S [I])->S:(let ((b (str_to_bytes $0)) (r (fold $1 (tup "" 0) @part_skip_byte b))) (@part_cat (.0 r) (@part_cut b (.1 r) (bytes_len b))))
+; What `put` was given without closing brackets too many, and what was left out. If something belongs to no declaration, nothing is.
+fn part_brackets(S)->(* S S):
+  (let ((read (@part_scanned $0)) (f (.0 read)) (r (fold (range 0 (if (< (.1 read) 0) (list_len (.1 f)) 0)) (tup (list_new I) "") @part_extras f))) (tup (@part_less $0 (.0 r)) (.1 r)))
+fn part_begun(I I [PDecl] I)->I:(if (<= (.2 (@part_decl $2 $1)) $3) $1 $0)
+; what stands at the place $1 and belongs to no declaration
+fn part_stray_words(PFile I)->S:
+  (let ((b (.0 $0)) (i (fold (range 0 (list_len (.1 $0))) -1 @part_begun (.1 $0) $1)) (d (@part_decl (.1 $0) i)))
+    (if (| (< i 0) (!= (.0 d) "fn")) (@part_cat "this belongs to no declaration: " (@part_line_at b $1))
+      (@part_cat5 "the text of " (.1 d) " ends before this: " (@part_short b $1 (@part_line_end b $1 (bytes_len b)) 160) "")))
+; the text of the declaration $1 of what `put` was given, with every comment before it, and behind the last one also with those after it
+fn part_piece(PFile I)->S:
+  (let ((b (.0 $0)) (n (bytes_len b)) (ds (.1 $0)) (a (@part_skip b (if (<= $1 0) 0 (.5 (@part_decl ds (ssub $1 1)))) n)) (e (if (>= $1 (ssub (list_len ds) 1)) n (.5 (@part_decl ds $1)))))
+    (@part_cut b a (@part_trim_end b a e)))
+fn part_rank_step(I I [PDecl] PDecl)->I:(let ((d (@part_decl $2 $1))) (if (& (== (.1 d) (.1 $3)) (== (@part_class (.0 d)) (@part_class (.0 $3)))) (sadd $0 1) $0))
+; How many declarations before the place $1 have its class and name. Only `!use` lines may have a name twice; they are taken in their order.
+fn part_rank([PDecl] I)->I:(fold (range 0 $1) 0 @part_rank_step $0 (@part_decl $0 $1))
+; the place in the file $0 of what the declaration $2 of $1 stands for, or -1
+fn part_place_of(PFile PFile I)->I:
+  (let ((d (@part_decl (.1 $1) $2)) (c (@part_class (.0 d))) (at (@part_find (.1 $0) c (.1 d)))) (get_or at (if (& (== (list_len at) 1) (!= c "!use")) 0 (@part_rank (.1 $1) $2)) -1))
+; is the declaration $2 of what `put` was given the same as in the file, or only its beginning, as `part` showed it?
+fn part_as_it_was(PFile PFile I)->B:
+  (let ((at (@part_place_of $0 $1 $2)) (s (@part_piece $1 $2))) (if (< at 0) false (| (== s (@part_trimmed (@part_brief $0 at))) (== s (@part_trimmed (@part_whole $0 at))))))
+
+fn part_open_words(I)->S:(if (== $0 1) "one bracket in it has" (@part_cat (i64_to_str $0) " brackets in it have"))
+fn part_unclosed_why(PFile I)->S:
+  (let ((x (@part_extra $0 $1)) (n (list_len (.1 x))) (name (.1 (@part_decl (.1 $0) $1))))
+    (@part_cat name (if (> n 0) (@part_cat3 " has " (i64_to_str n) " closing brackets too many") (if (> (.0 x) 0) (@part_cat3 " isn't closed: " (@part_open_words (.0 x)) " no end") " isn't closed: a text in it has no end"))))
+fn part_faults(PFile I)->S:
+  (let ((d (@part_decl (.1 $0) $1)))
+    (if (== (.1 d) "") (@part_cat3 "'" (.0 d) "' without a name")
+      (if (! (.6 d)) (@part_unclosed_why $0 $1)
+        (if (& (== (.0 d) "fn") (< (.4 d) 0)) (@part_cat (.1 d) " has no body: give back the whole declaration") ""))))
+; the places in what `put` was given of declarations that aren't as they were
+fn part_another([I] I PFile PFile)->[I]:(if (& (@part_as_it_was $2 $3 $1) (!= (.0 (@part_decl (.1 $3) $1)) "!use")) $0 (list_push $0 $1))
+; The first fault of what `put` was given for the file, or "". $4: the texts of other files that `part` showed.
+fn part_faulty(S I PFile PBook [S])->S:
+  (let ((f (.0 $3)) (d (@part_decl (.1 $2) $1)) (c (@part_class (.0 d))) (here (list_len (@part_find (.1 f) c (.1 d)))) (new (list_len (fold (@part_find (.1 $2) c (.1 d)) (list_new I) @part_another f $2))) (from (@part_given $3 (@part_cat "@" (.1 d)))))
+    (if (| (!= $0 "") (| (@part_as_it_was f $2 $1) (@part_has $4 (@part_piece $2 $1)))) $0
+      (if (!= (@part_faults $2 $1) "") (@part_faults $2 $1)
+        (if (& (> new 1) (!= c "!use")) (@part_cat (.1 d) " stands twice in what you give")
+          (if (& (& (== c "!use") (> here 1)) (!= here new)) (@part_cat3 "there are several `!use` lines for " (.1 d) ": give back all of them, in their order")
+            (if (& (& (== c "fn") (== here 0)) (>= (.0 from) 0))
+              (let ((us (@part_users (list_new I) (@part_cat "@" (.1 d)) f)) (lib (.0 (get_or (.2 $3) (.0 from) (@part_no_use)))))
+                (if (& (== (list_len us) 0) (! (@part_has (.3 (get_or (.2 $3) (.0 from) (@part_no_use))) (@part_cat "@" (.1 d))))) ""
+                  (@part_cat5 (.1 d) " comes from " lib (if (== (list_len us) 0) "" (@part_cat3 " here, and " (@part_names_at f us) " would then use the new one")) ": change it there, or take another name")))
+              ""))))))
+fn part_fault(PBook PFile I [S])->S:
+  (if (>= $2 0) (@part_stray_words $1 $2)
+    (if (== (list_len (.1 $1)) 0) "no declaration to put" (fold (range 0 (list_len (.1 $1))) "" @part_faulty $1 $0 $3)))
+
+fn part_same_line(I I [S] [S])->I:(if (& (== $0 $1) (== (get_or $2 $1 "") (get_or $3 $1 " "))) (sadd $0 1) $0)
+fn part_same_end(I I [S] [S])->I:
+  (if (& (== $0 $1) (== (@part_from_end $2 $1 "") (@part_from_end $3 $1 " "))) (sadd $0 1) $0)
+fn part_from_end([S] I S)->S:(get_or $0 (ssub (list_len $0) (sadd $1 1)) $2)
+; how many lines go and how many come: ` (-1 +3)`
+fn part_counts(S S)->S:
+  (let ((a (@part_lines $0)) (b (@part_lines $1)) (n (@part_least (list_len a) (list_len b))) (top (fold (range 0 n) 0 @part_same_line a b))
+        (end (fold (range 0 (ssub n top)) 0 @part_same_end a b)) (same (sadd top end)))
+    (@part_cat5 " (-" (i64_to_str (ssub (list_len a) same)) " +" (i64_to_str (ssub (list_len b) same)) ")"))
+
+; Where a new declaration goes: behind the one that was given before it, else before the next that is here already, else to the end, but before the `!use`
+; lines there; and a `!use` line behind the last one.
+fn part_last_place(I I [PDecl] B)->I:(if (& (== (.0 (@part_decl $2 $1)) "!use") (! $3)) $0 $1)
+fn part_next_place(I I PFile PFile I)->I:(if (| (!= $0 -2) (<= $1 $4)) $0 (let ((p (@part_place_of $2 $3 $1))) (if (< p 0) -2 (ssub p 1))))
+fn part_anchor(PFile PFile I I)->I:
+  (let ((ds (.1 $0)) (use (== (.0 (@part_decl (.1 $1) $2)) "!use")) (p (if use -2 (if (!= $3 -2) $3 (fold (range 0 (list_len (.1 $1))) -2 @part_next_place $0 $1 $2)))))
+    (if (!= p -2) p (fold (range 0 (list_len ds)) -1 @part_last_place ds use)))
+; one declaration of what `put` was given. The state: the edits, and the place behind which the next new one goes (-2: not known yet)
+fn part_edit_one((* PEdits I) I PFile PFile [S])->(* PEdits I):
+  (let ((ed (.0 $0)) (d (@part_decl (.1 $3) $1)) (piece (@part_piece $3 $1)) (at (@part_place_of $2 $3 $1)))
+    (if (@part_as_it_was $2 $3 $1) (tup ed at)
+      (if (@part_has $4 piece) $0
+        (if (< at 0)
+          (let ((to (@part_anchor $2 $3 $1 (.1 $0))) (first (< to 0)))
+            (tup (tup (.0 ed) (map_put (.1 ed) to (@part_cat5 (get_or (.1 ed) to "") (if first "" "\n") piece (if first "\n" "") "")) (list_push (.2 ed) (@part_cat "added " (.1 d)))) to))
+          (let ((o (@part_decl (.1 $2) at)) (b (.0 $2)) (kept (if (== (@part_byte (str_to_bytes piece) 0) 59) "" (@part_cut b (.2 o) (.3 o)))) (new (@part_cat kept piece)))
+            (tup (tup (map_put (.0 ed) at new) (.1 ed)
+              (list_push (.2 ed) (@part_cat5 "replaced " (.1 d) (@part_counts (@part_cut b (.2 o) (.5 o)) new) (if (== kept "") "" ", its comment stays") ""))) at))))))
+fn part_drop_one(PEdits I PFile)->PEdits:(tup (map_put (.0 $0) $1 "") (.1 $0) (list_push (.2 $0) (@part_cat "dropped " (.1 (@part_decl (.1 $2) $1)))))
+; the file with its edits: the text up to a declaration stays, the declaration is the old or the new one, and what comes behind it follows. Of one that is
+; dropped the line goes too, or what comes behind it takes its place.
+fn part_build((* S I) I PFile PEdits)->(* S I):
+  (let ((d (@part_decl (.1 $2) $1)) (b (.0 $2)) (new (get_or (.0 $3) $1 (@part_cut b (.2 d) (.5 d)))) (more (get_or (.1 $3) $1 "")))
+    (tup (@part_cat3 (.0 $0) (@part_cut b (.1 $0) (.2 d)) (if (== new "") (@part_tail more) (@part_cat new more)))
+         (if (& (& (== new "") (== more "")) (== (@part_byte b (.5 d)) 10)) (sadd (.5 d) 1) (.5 d))))
+fn part_built(PFile PEdits)->S:
+  (let ((b (.0 $0)) (r (fold (range 0 (list_len (.1 $0))) (tup (get_or (.1 $1) -1 "") 0) @part_build $0 $1))) (str_concat (.0 r) (@part_cut b (.1 r) (bytes_len b))))
+; Is every declaration that has no edit still in the new file, with the same text and in the same order? $0: up to where the new file fits so far, or -1.
+fn part_kept(I I PFile PFile PEdits)->I:
+  (let ((want (get_or (.0 $4) $1 (@part_cut (.0 $2) (.2 (@part_decl (.1 $2) $1)) (.5 (@part_decl (.1 $2) $1))))))
+    (if (| (< $0 0) (== want "")) $0 (fold (range $0 (ssub (list_len (.1 $3)) $0)) -1 @part_kept_at $3 want)))
+fn part_kept_at(I I PFile S)->I:(if (>= $0 0) $0 (let ((d (@part_decl (.1 $2) $1))) (if (== (@part_cut (.0 $2) (.2 d) (.5 d)) $3) (sadd $1 1) $0)))
+
+fn part_word_of([S] S)->[S]:(if (== $1 "") $0 (list_push $0 $1))
+fn part_spaces((* [S] I) I Bytes)->(* [S] I):(if (== (@part_byte $2 $1) 32) (tup (@part_word_of (.0 $0) (@part_cut $2 (.1 $0) $1)) (sadd $1 1)) $0)
+fn part_by_space(S)->[S]:(let ((b (str_to_bytes $0)) (n (bytes_len b)) (r (fold (range 0 n) (tup (list_new S) 0) @part_spaces b))) (@part_word_of (.0 r) (@part_cut b (.1 r) n)))
+fn part_hex_byte(B I)->B:(& $0 (| (@part_digit $1) (& (>= $1 97) (<= $1 102))))
+; Is this the first line of an answer of `part` or the last one of `put`? They end with a digest.
+fn part_marker(S)->B:
+  (let ((w (@part_by_space $0)) (n (list_len w)) (d (get_or w (ssub n 1) "")) (k (get_or w 1 "")))
+    (& (& (>= n 4) (== (get_or w 0 "") ";;")) (& (| (== k "part") (== k "put")) (& (== (str_len d) 8) (fold (str_to_bytes d) true @part_hex_byte)))))
+fn part_marker_line([S] S)->[S]:(if (@part_marker $1) (list_push $0 $1) $0)
+; What these lines say was read: the other lines of those answers, the declarations of other files in them, the places of those that were shown in full,
+; what isn't as it was, as it is now, and the parts of those answers that show what is used.
+type PSeen = (* [S] [S] [I] S [S])
+fn part_marked([S] PFile)->[I]:(fold (fold (range 2 (ssub (list_len $0) 3)) (list_new S) @part_pick $0) (list_new I) @part_places $1)
+fn part_seen(PSeen S PBook [PBook])->PSeen:
+  (let ((w (@part_by_space $1)) (asked (@part_marked w (.0 $2))) (v (@part_view $2 asked)) (whole (== (get_or w 1 "") "part")))
+    (if (!= (get_or w (ssub (list_len w) 1) "") (@part_digest (if whole (.0 v) (@part_wholes_text (.0 $2) asked)))) (@part_seen_moved $0 $1 $2 asked v)
+      (if whole (@part_seen_whole $0 (@part_after $2 $3 asked) v) (tup (.0 $0) (.1 $0) (fold asked (.2 $0) @part_new_place) (.3 $0) (.4 $0)))))
+fn part_seen_moved(PSeen S PBook [I] PView)->PSeen:
+  (tup (.0 $0) (.1 $0) (.2 $0) (@part_cat3 (.3 $0) (if (== (list_len $3) 0) (@part_cat3 ";; none of these is here: " $1 "\n") (@part_first $2 $3 $4)) (.0 $4)) (.4 $0))
+fn part_seen_whole(PSeen S PView)->PSeen:
+  (tup (fold (@part_lines $1) (fold (.1 $2) (.0 $0) @part_push) @part_push) (fold (.2 $2) (.1 $0) @part_push) (fold (.3 $2) (.2 $0) @part_new_place) (.3 $0) (list_push (.4 $0) (.4 $2)))
+; The text $0 without the text $1, which stands there if the whole answer was given back. What only was used is no part of what `put` is to do.
+fn part_without(S S)->S:
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)) (at (get_or (@part_hits b 0 n $1) 0 -1))) (if (< at 0) $0 (@part_cat (@part_cut b 0 at) (@part_cut b (sadd at (str_len $1)) n))))
+fn part_places([I] S PFile)->[I]:(fold (@part_named (.1 $2) $1) $0 @part_new_place)
+fn part_wholes_text(PFile [I])->S:(fold $1 "" @part_whole_add $0)
+fn part_whole_add(S I PFile)->S:(@part_cat $0 (@part_whole $2 $1))
+; the declarations of what `put` was given that would replace something that wasn't read in full
+fn part_unseen([S] I PFile PFile [I])->[S]:
+  (let ((at (@part_place_of $2 $3 $1)))
+    (if (| (| (< at 0) (@part_in $4 at)) (@part_as_it_was $2 $3 $1)) $0 (list_push $0 (.1 (@part_decl (.1 $3) $1)))))
+; those of the tool's lines $1 that the file doesn't have too, without line feeds
+fn part_bare_line([S] S [S])->[S]:(let ((l (get_or (@part_lines $1) 0 ""))) (if (@part_has $2 l) $0 (list_push $0 l)))
+fn part_digit_and(B I)->B:(& $0 (@part_digit $1))
+fn part_is_number([S] I)->B:(let ((b (str_to_bytes (get_or $0 $1 "")))) (& (> (bytes_len b) 0) (fold b true @part_digit_and)))
+fn part_lines_word(I I [S])->I:(if (& (< $0 0) (== (get_or $2 $1 "") "lines")) $1 $0)
+; is this `;; NAME, lines FROM to TO`, the line above a passage?
+fn part_is_passage([S])->B:(let ((i (fold (range 0 (list_len $0)) -1 @part_lines_word $0))) (if (< i 2) false (& (@part_ends_at $0 i) (@part_from_to $0 i))))
+fn part_ends_at([S] I)->B:(let ((n (list_len $0))) (| (== n (sadd $1 4)) (== n (sadd $1 8))))
+fn part_from_to([S] I)->B:(& (== (get_or $0 (sadd $1 2) "") "to") (& (@part_is_number $0 (sadd $1 1)) (@part_is_number $0 (sadd $1 3))))
+; is this `;; NAME is used ...` for one of the names $1? Who uses it may have changed since.
+fn part_is_users([S] [S])->B:(& (& (== (get_or $0 2 "") "is") (== (get_or $0 3 "") "used")) (@part_has $1 (get_or $0 1 "")))
+; Is the line one of the tool's? $1: the lines that it may have written, $2: the names that it was asked for.
+fn part_is_tools(S [S] [S])->B:
+  (if (@part_has $1 $0) true (if (== (@part_cut (str_to_bytes $0) 0 3) ";; ") (let ((w (@part_by_space $0))) (| (@part_is_passage w) (@part_is_users w $2))) false))
+; the text without these lines: what is kept so far, and where the next piece to keep starts. $5: the lines of the file, which stay
+fn part_unmark_step((* S I) I Bytes [S] [S] [S])->(* S I):
+  (let ((e (@part_line_end $2 $1 (bytes_len $2))) (l (@part_cut $2 $1 e)))
+    (if (if (@part_is_tools l $3 $4) (! (@part_has $5 l)) false) (tup (@part_cat (.0 $0) (@part_cut $2 (.1 $0) $1)) (@part_least (sadd e 1) (bytes_len $2))) $0))
+fn part_unmarked(S [S] [S] [S])->S:(let ((b (str_to_bytes $0)) (r (fold (@part_starts_of b) (tup "" 0) @part_unmark_step b $1 $2 $3))) (@part_cat (.0 r) (@part_cut b (.1 r) (bytes_len b))))
+; the names in the first line of an answer
+fn part_marker_names([S] S)->[S]:(let ((w (@part_by_space $1))) (fold (range 2 (ssub (list_len w) 3)) $0 @part_pick w))
+; the first line that looks like one of the tool's, but isn't one that the file has or that can be told from a comment
+fn part_odd_line(S S [S])->S:(if (| (!= $0 "") (| (! (== (@part_cut (str_to_bytes $1) 0 3) ";; ")) (@part_has $2 $1))) $0 $1)
+fn part_changed_head([I] I PFile PFile)->[I]:
+  (let ((at (@part_place_of $2 $3 $1)) (o (@part_decl (.1 $2) at)) (d (@part_decl (.1 $3) $1)))
+    (if (| (| (< at 0) (== (@part_class (.0 d)) "!use")) (@part_as_it_was $2 $3 $1)) $0
+      (if (== (@part_cut (.0 $2) (.3 o) (@part_head_end o)) (@part_cut (.0 $3) (.3 d) (@part_head_end d))) $0 (list_push $0 at))))
+fn part_not_here([S] S PFile)->[S]:(if (== (list_len (@part_named (.1 $2) $1)) 0) (list_push $0 $1) $0)
+; the places in the new file of the declarations that `put` was given
+fn part_put_there([I] I PFile PFile PFile)->[I]:(if (@part_as_it_was $4 $3 $1) $0 (@part_new_place $0 (@part_place_of $2 $3 $1)))
+; the last line of an answer: with it these declarations can be replaced again without reading them once more
+fn part_put_line(PFile [I])->S:(if (== (list_len $1) 0) "" (@part_cat5 ";; put " (@part_names_at $0 $1) " " (@part_digest (@part_wholes_text $0 $1)) "\n"))
+fn part_refused[T](S)->(+ S T):(let ((b (str_to_bytes $0))) (err (@part_cat3 "nothing changed: " $0 (if (== (@part_byte b (ssub (bytes_len b) 1)) 10) "" "\n"))))
+
+; `baifai put FILE [--drop NAME]... < NEW`: the path of the file, the texts at hand by their paths as for `part`, what stands on standard input, and the
+; names to drop. The new text and the answer, or why nothing was changed. A file that isn't there is made.
+fn part_put(S [(* S S)] S [S])->(+ S (* S S)):
+  (let ((libs (@part_libs $1)) (books (@part_books libs)) (k (@part_book libs $0)) (f (.0 k)) (marks (fold (@part_lines $2) (list_new S) @part_marker_line))
+        (seen (fold marks (tup (list_new S) (list_new S) (list_new I) "" (list_new S)) @part_seen k books)) (missing (fold $3 (list_new S) @part_not_here f)))
+    (if (!= (.3 seen) "") (@part_refused[(* S S)] (@part_cat "what you read isn't like that any more. Now it is:\n" (.3 seen)))
+      (if (> (list_len missing) 0) (@part_refused[(* S S)] (@part_cat "nothing here is called " (@part_join missing " ")))
+        (let ((own (@part_text_lines f)) (given (@part_unmarked (fold (.4 seen) $2 @part_without) (fold (.0 seen) (list_push marks (@part_cat ";; in " $0)) @part_bare_line own) (fold marks (list_new S) @part_marker_names) own)) (fixed (@part_brackets given)) (r (@part_scanned (.0 fixed))) (new (.0 r)) (count (list_len (.1 new)))
+              (only_drop (& (& (== count 0) (< (.1 r) 0)) (> (list_len $3) 0))) (odd (fold (@part_lines given) "" @part_odd_line own))
+              (fault (if (!= odd "") (@part_cat "a line that starts with `;; ` is one of this tool; write a comment with one `;`: " odd) (if only_drop "" (@part_fault k new (.1 r) (.1 seen))))) (unseen (fold (range 0 count) (list_new S) @part_unseen f new (.2 seen))))
+          (if (!= fault "") (@part_refused[(* S S)] fault)
+            (if (> (list_len unseen) 0)
+              (@part_refused[(* S S)] (@part_cat "you replace what you haven't read in full. `baifai part` shows it; give its first line back too: " (@part_join unseen " ")))
+              (@part_put_all k books new (fold $3 (list_new I) @part_places f) (.1 seen) (.1 fixed))))))))
+fn part_text_lines(PFile)->[S]:(@part_lines (@part_file_text $0))
+; why the rest of the file would be another one with what `put` was given
+fn part_other_rest(PFile)->S:
+  (let ((b (.0 $0)) (n (bytes_len b)) (ds (.1 $0)) (a (@part_skip b (.5 (@part_decl ds (ssub (list_len ds) 1))) n)))
+    (if (< a n) (@part_cat "a comment behind the last declaration would belong to the next one in the file: write it above its own. " (@part_line_at b a)) "the rest of the file would be read differently"))
+; $5: what was left out of it
+fn part_put_all(PBook [PBook] PFile [I] [S] S)->(+ S (* S S)):
+  (let ((f (.0 $0)) (count (list_len (.1 $2))) (ed (fold $3 (.0 (fold (range 0 count) (tup (tup (map_new I S) (map_new I S) (list_new S)) -2) @part_edit_one f $2 $4)) @part_drop_one f))
+        (s (@part_built f ed)) (now (.0 (@part_scanned s))) (ok (fold (range 0 (list_len (.1 f))) 0 @part_kept f now ed)) (heads (fold $3 (fold (range 0 count) (list_new I) @part_changed_head f $2) @part_new_place)))
+    (if (< ok 0) (@part_refused[(* S S)] (@part_other_rest $2))
+      (ok (tup s (@part_cat5 (if (== (list_len (.2 ed)) 0) "all is as it was\n" (@part_cat (@part_join (.2 ed) ", ") "\n")) $5 (fold heads "" @part_still_used $0 $1)
+        (@part_put_line now (fold (range 0 count) (list_new I) @part_put_there now $2 f)) "")))))
+
+; `baifai put FILE [NAME] OLD NEW ...`: in the declaration NAME, or without a name in the file, the text OLD, which must stand there once, becomes NEW. If
+; it doesn't stand there in the same letters, its words are looked for, whatever blanks are between them.
+fn part_tok([PTok] I)->PTok:(get_or $0 $1 (tup 0 0 0))
+fn part_token_text(Bytes PTok)->S:(@part_cut $0 (.1 $1) (.2 $1))
+; does the token $1 of the text $3 say the same as the token $4 of the text $6?
+fn part_says([PTok] I Bytes [PTok] I Bytes)->B:(== (@part_token_text $2 (@part_tok $0 $1)) (@part_token_text $5 (@part_tok $3 $4)))
+fn part_run_step(B I [PTok] Bytes [PTok] Bytes I)->B:(& $0 (@part_says $2 (sadd $6 $1) $3 $4 $1 $5))
+fn part_runs(I [PTok] Bytes [PTok] Bytes)->B:
+  (if (@part_says $1 $0 $2 $3 0 $4) (if (<= (sadd $0 (list_len $3)) (list_len $1)) (fold (range 0 (list_len $3)) true @part_run_step $1 $2 $3 $4 $0) false) false)
+fn part_run_span([PTok] I I)->(* I I):(tup (.1 (@part_tok $0 $1)) (.2 (@part_tok $0 $2)))
+fn part_run([(* I I)] I [PTok] Bytes [PTok] Bytes)->[(* I I)]:
+  (if (@part_runs $1 $2 $3 $4 $5) (list_push $0 (@part_run_span $2 $1 (ssub (sadd $1 (list_len $4)) 1))) $0)
+fn part_hit_end([(* I I)] I I)->[(* I I)]:(list_push $0 (tup $1 (sadd $1 $2)))
+; every place of OLD in the text, as first byte and end
+fn part_olds(Bytes S)->[(* I I)]:
+  (let ((exact (fold (@part_hits $0 0 (bytes_len $0) $1) (list_new (* I I)) @part_hit_end (str_len $1))) (o (str_to_bytes $1)) (a (@part_tokens $0 0 (bytes_len $0) true)) (b (@part_tokens o 0 (bytes_len o) true)))
+    (if (| (> (list_len exact) 0) (== (list_len b) 0)) exact (fold (range 0 (list_len a)) (list_new (* I I)) @part_run a $0 b o)))
+fn part_swap_one((* S S) I [S])->(* S S):
+  (if (| (!= (.1 $0) "") (== (band $1 1) 1)) $0
+    (let ((b (str_to_bytes (.0 $0))) (old (get_or $2 $1 "")) (hits (@part_olds b old)) (n (list_len hits)) (h (get_or hits 0 (tup 0 0))))
+      (if (!= n 1) (tup (.0 $0) (@part_cat3 (if (== n 0) "this doesn't stand there: " (@part_cat3 "this stands there " (i64_to_str n) " times, give more of it: ")) old ""))
+        (tup (@part_cat3 (@part_cut b 0 (.0 h)) (get_or $2 (sadd $1 1) "") (@part_cut b (.1 h) (bytes_len b))) ""))))
+fn part_swap_place([I] I PFile S)->[I]:(if (> (list_len (@part_olds (str_to_bytes (@part_whole $2 $1)) $3)) 0) (list_push $0 $1) $0)
+; which declaration the name $1 means: if there are several, the one that says OLD; -1 for none, -2 for more than one
+fn part_swap_which(PFile S S)->I:
+  (let ((named (@part_named (.1 $0) $1)) (at (if (> (list_len named) 1) (fold named (list_new I) @part_swap_place $0 $2) named)))
+    (if (== (list_len named) 0) -1 (if (== (list_len at) 1) (get_or at 0 -1) -2)))
+; the declarations whose text is another one now
+fn part_moved([I] I PFile PFile)->[I]:(if (== (@part_whole $2 $1) (@part_whole $3 $1)) $0 (list_push $0 $1))
+fn part_same_name(B I PFile PFile)->B:
+  (let ((a (@part_decl (.1 $2) $1)) (b (@part_decl (.1 $3) $1))) (& $0 (& (== (.0 a) (.0 b)) (== (.1 a) (.1 b)))))
+fn part_new_fault(S I PFile PFile)->S:
+  (let ((new (@part_faults $3 $1))) (if (| (!= $0 "") (== new (@part_faults $2 $1))) $0 new))
+fn part_moved_word([S] I PFile PFile)->[S]:(list_push $0 (@part_cat (.1 (@part_decl (.1 $2) $1)) (@part_counts (@part_whole $2 $1) (@part_whole $3 $1))))
+fn part_moved_head([I] I PFile PFile)->[I]:
+  (let ((a (@part_decl (.1 $2) $1)) (b (@part_decl (.1 $3) $1)))
+    (if (| (== (@part_class (.0 a)) "!use") (== (@part_cut (.0 $2) (.3 a) (@part_head_end a)) (@part_cut (.0 $3) (.3 b) (@part_head_end b)))) $0 (list_push $0 $1)))
+; the words behind FILE without the NAME that may be the first of them
+fn part_pairs([S] I)->[S]:(fold (range $1 (ssub (list_len $0) $1)) (list_new S) @part_pick $0)
+; the text from $1 up to $2 with OLD as NEW, and why not
+fn part_swaps(Bytes I I [S])->(* S S):(fold (range 0 (list_len $3)) (tup (@part_cut $0 $1 $2) "") @part_swap_one $3)
+; the path of the file, the texts at hand, and the words behind FILE
+fn part_swap(S [(* S S)] [S])->(+ S (* S S)):
+  (let ((libs (@part_libs $1)) (k (@part_book libs $0)) (f (.0 k)) (odd (== (band (list_len $2) 1) 1)) (name (if odd (get_or $2 0 "") "")) (pairs (@part_pairs $2 (if odd 1 0))) (i (if odd (@part_swap_which f name (get_or pairs 0 "")) -3)))
+    (if (< (list_len pairs) 2) (@part_refused[(* S S)] "give OLD and NEW, and before them the NAME of a declaration if you like")
+      (if (== i -1) (@part_refused[(* S S)] (@part_cat "nothing here is called " name))
+        (if (== i -2) (@part_refused[(* S S)] (@part_cat3 "in " name ": there are several, and OLD doesn't stand in just one of them")) (@part_swap_in k (@part_books libs) pairs i)))))
+; $3: the place of the declaration, or -3 for the whole file
+fn part_swap_in(PBook [PBook] [S] I)->(+ S (* S S)):
+  (let ((b (.0 (.0 $0))) (d (@part_decl (.1 (.0 $0)) $3)) (n (bytes_len b)) (a (if (< $3 0) 0 (.2 d))) (e (if (< $3 0) n (.5 d))) (r (@part_swaps b a e $2)))
+    (if (!= (.1 r) "") (@part_refused[(* S S)] (@part_cat (if (< $3 0) "" (@part_cat3 "in " (.1 d) ": ")) (.1 r)))
+      (@part_swapped $0 $1 (@part_cat3 (@part_cut b 0 a) (.0 r) (@part_cut b e n)) $3)))
+fn part_file_text(PFile)->S:(@part_cut (.0 $0) 0 (bytes_len (.0 $0)))
+; the text $1 without closing brackets too many, if the file $0 had none of them before
+fn part_new_brackets(PFile S)->(* S S):(if (== (.1 (@part_brackets (@part_file_text $0))) "") (@part_brackets $1) (tup $1 ""))
+; the file with the new text $2, if it still has the same declarations, and none but $3 has changed (-1: any may)
+fn part_swapped(PBook [PBook] S I)->(+ S (* S S)):
+  (let ((f (.0 $0)) (n (list_len (.1 f))) (fixed (@part_new_brackets f $2)) (read (@part_scanned (.0 fixed))) (now (.0 read)) (all (range 0 n)) (moved (fold all (list_new I) @part_moved f now)) (fault (fold moved "" @part_new_fault f now)))
+    (if (& (>= (.1 read) 0) (< (.1 (@part_scanned (@part_file_text f))) 0)) (@part_refused[(* S S)] (@part_cat "then " (@part_stray_words now (.1 read))))
+      (if (!= fault "") (@part_refused[(* S S)] (@part_cat "then " fault))
+        (if (| (!= (list_len (.1 now)) n) (! (fold all true @part_same_name f now))) (@part_refused[(* S S)] "then the file would have other declarations: give back whole ones for that")
+          (if (& (>= $3 0) (> (list_len (fold moved (list_new I) @part_shown_full (list I $3))) 0)) (@part_refused[(* S S)] "the rest of the file would be read differently")
+            (ok (tup (.0 fixed) (@part_cat5 (if (== (list_len moved) 0) (if (== (.0 f) (.0 now)) "all is as it was" "replaced text between the declarations") (@part_cat "replaced " (@part_join (fold moved (list_new S) @part_moved_word f now) ", ")))
+              "\n" (.1 fixed) (fold (fold moved (list_new I) @part_moved_head f now) "" @part_still_used $0 $1) ""))))))))
+
+; --- Tests ---
+
+fn part_t_file()->S:
+  "!bf2 t\n; the top\n; of the file, about add\n\ntype P = (* I I)\nadt C = Red | Dot(P)\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\nfn twice(I)->I:\n  (@add $0 $0)\ntest t1:(assert (== (@twice 2) 4))\nfn far(P)->I:(@out (.0 $0))\n!use \"m.bf\" (@out)\n"
+fn part_t_all()->[(* S S)]:
+  (list (* S S) (tup "d/t.bfc" (@part_t_file)) (tup "d/m.bfc" "; from outside\nfn out(I)->Q:$0\ntype Q = I\nfn other()->I:3\n"))
+fn part_t_shows(S S)->B:(== (@part_command (list S "d/t.bfc") (@part_t_all) (list S $0)) $1)
+; what `put` answers; and if it changes the file, before that how the changed text starts
+fn part_t_put(S [S])->S:(match (@part_put "d/t.bfc" (@part_t_all) $0 $1) ((e) e) ((r) (.1 r)))
+fn part_t_put_text(S [S])->S:(match (@part_put "d/t.bfc" (@part_t_all) $0 $1) ((e) e) ((r) (.0 r)))
+fn part_t_swap([S])->S:(match (@part_swap "d/t.bfc" (@part_t_all) $0) ((e) e) ((r) (.1 r)))
+; what was shown and is given back as it was leaves every byte of the file
+fn part_t_round(B S)->B:
+  (& $0 (== (@part_t_put_text (@part_command (list S "d/t.bfc") (@part_t_all) (list S $1)) (list_new S)) (@part_t_file)))
+
+test part_names_and_what_they_use:(do
+  (assert (@part_t_shows "twice" ";; part twice 88b47ef4\nfn twice(I)->I:\n  (@add $0 $0)\n;; uses\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n;; twice is used by nothing here; tested by t1\n"))
+  (assert (@part_t_shows "far" ";; part far 0e6194ec\nfn far(P)->I:(@out (.0 $0))\n;; uses\ntype P = (* I I)\n;; from d/m.bfc\ntype Q = I\n; from outside\nfn out(I)->Q:$0\n;; far is used by nothing here\n"))
+  (assert (@part_t_shows "add" ";; part add ce4cb4c7\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n;; add is used by twice:10; named at :3\n"))
+  (assert (@part_t_shows "P" ";; part P f30ddab2\ntype P = (* I I)\n;; P is used by C:6 far:12\n"))
+  (assert (== (@part_command (list S "d/m.bfc") (@part_t_all) (list S "@out")) ";; part out 215730f5\n; from outside\nfn out(I)->Q:$0\n;; uses\ntype Q = I\n;; out is used in d/t.bfc by far:12 !use:m.bf\n"))
+  (assert (== (@part_command (list S "d/t.bfc") (@part_t_all) (list_new S)) "5: type P adt C fn add twice test t1 fn far !use m.bf\n")))
+test part_lines_and_texts:(do
+  (assert (@part_t_shows ":2-3" ";; in no declaration, lines 2 to 3\n; the top\n; of the file, about add\n"))
+  (assert (@part_t_shows ":10" ";; put twice 22675190\nfn twice(I)->I:\n  (@add $0 $0)\n"))
+  (assert (@part_t_shows ":99" ";; the file ends before line 99\n"))
+  (assert (@part_t_shows "Dot" ";; put C 8549f441\nadt C = Red | Dot(P)\n"))
+  (assert (@part_t_shows "@out" ";; in d/m.bfc\n;; part out 215730f5\n; from outside\nfn out(I)->Q:$0\n;; uses\ntype Q = I\n;; out is used in d/t.bfc by far:12 !use:m.bf\n"))
+  (assert (@part_t_shows "/twice" ";; 'twice' is said in 2 declarations, on 2 lines:\n9 twice: fn twice(I)->I:\n11 t1: test t1:(assert (== (@twice 2) 4))\n"))
+  (assert (@part_t_shows ":5-8" ";; put P C add 9ff82695\n;; P to add, lines 5 to 8\ntype P = (* I I)\nadt C = Red | Dot(P)\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n"))
+  (assert (@part_t_shows ":6-9" ";; put C add 4e682877\n;; C to twice, lines 6 to 9\nadt C = Red | Dot(P)\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\nfn twice(I)->I:\n"))
+  (assert (@part_t_shows ":10-10" ";; twice, lines 10 to 10 of 9 to 10\n  (@add $0 $0)\n"))
+  (assert (== (@part_command (list S "d/t.bfc" "d/m.bfc") (@part_t_all) (list S "Q" "add" "other")) ";; in d/t.bfc\n;; part add ce4cb4c7\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n;; add is used by twice:10; named at :3\n;; in d/m.bfc\n;; part Q other 2bcc0c06\ntype Q = I\nfn other()->I:3\n;; Q is used by out:2\n;; other is used by nothing here\n"))
+  (assert (== (@part_command (list S "d/m.bfc" "d/n.bfc") (list (* S S) (tup "d/m.bfc" "fn other()->I:3\n") (tup "d/n.bfc" "; not other\nfn n()->S:\"other others\"\n")) (list S "other")) ";; other is said in d/n.bfc:1:2\n;; in d/m.bfc\n;; part other b6824db8\nfn other()->I:3\n;; other is used by nothing here\n"))
+  (assert (@part_t_shows "twixe" ";; nothing here is called 'twixe' or says it\n;; like it: twice\n"))
+  (assert (== (@part_command (list S "d/t.bfc" "d/m.bfc") (@part_t_all) (list S "I)->")) ";; in d/t.bfc\n;; put add twice 1dc75919\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\nfn twice(I)->I:\n  (@add $0 $0)\n;; in d/m.bfc\n;; put out 7602669c\n; from outside\nfn out(I)->Q:$0\n")))
+test part_put_replaces:(do
+  (assert (fold (list S "twice" "far" "P" "C" "add" "m.bf" "t1") true @part_t_round))
+  (assert (== (@part_t_put ";; part add ce4cb4c7\nfn add(I I)->I:(- $0 $1)\n" (list_new S)) "replaced add (-1 +1), its comment stays\n;; put add f92f3697\n"))
+  (assert (== (@part_t_put ";; part add ce4cb4c7\nfn add(I)->I:$0\n" (list_new S)) "replaced add (-1 +1), its comment stays\n;; add is used by twice:10; named at :3\n;; put add 9c8c7bed\n"))
+  (assert (== (@part_t_put ";; part add ce4cb4c8\nfn add(I)->I:$0\n" (list_new S)) "nothing changed: what you read isn't like that any more. Now it is:\n;; part add ce4cb4c7\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n"))
+  (assert (== (@part_t_put "fn add(I)->I:$0\n" (list_new S)) "nothing changed: you replace what you haven't read in full. `baifai part` shows it; give its first line back too: add\n"))
+  (assert (== (@part_t_put "fn more(I)->I:$0\n" (list_new S)) "added more\n;; put more 4fe76d7e\n"))
+  (assert (== (@part_t_put_text "fn more(I)->I:$0\n" (list S "add" "far")) "!bf2 t\n; the top\n; of the file, about add\n\ntype P = (* I I)\nadt C = Red | Dot(P)\nfn twice(I)->I:\n  (@add $0 $0)\ntest t1:(assert (== (@twice 2) 4))\nfn more(I)->I:$0\n!use \"m.bf\" (@out)\n"))
+  (assert (== (@part_t_put_text "" (list S "add" "far" "t1")) "!bf2 t\n; the top\n; of the file, about add\n\ntype P = (* I I)\nadt C = Red | Dot(P)\nfn twice(I)->I:\n  (@add $0 $0)\n!use \"m.bf\" (@out)\n"))
+  (assert (== (@part_t_put_text "fn first(I)->I:$0\n;; part twice 88b47ef4\nfn twice(I)->I:\n  (@add $0 $0)\n;; put P 00000000\ntype P = I\nfn last(I)->I:$0" (list_new S)) "nothing changed: what you read isn't like that any more. Now it is:\n;; part P f30ddab2\ntype P = (* I I)\n"))
+  (assert (== (@part_t_put_text "fn first(I)->I:$0\n;; part twice 88b47ef4\nfn twice(I)->I:\n  (@add $0 $0)\n;; part P f30ddab2\ntype P = I\n;; P is used by C:9 far:5 more:7; tested by t0\nfn last(I)->I:$0" (list_new S)) "!bf2 t\n; the top\n; of the file, about add\n\ntype P = I\nfn last(I)->I:$0\nadt C = Red | Dot(P)\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\nfn first(I)->I:$0\nfn twice(I)->I:\n  (@add $0 $0)\ntest t1:(assert (== (@twice 2) 4))\nfn far(P)->I:(@out (.0 $0))\n!use \"m.bf\" (@out)\n"))
+  (assert (== (@part_t_put ";; in d/t.bfc\n;; my remark\nfn more(I)->I:$0\n" (list_new S)) "nothing changed: a line that starts with `;; ` is one of this tool; write a comment with one `;`: ;; my remark\n"))
+  (assert (== (@part_t_put ";; put P C add 9ff82695\n;; P to add, lines 5 to 8\ntype P = (* I I)\nadt C = Red | Blue | Dot(P)\n; adds\nfn add(I I)->I:(+ $0 $1) ; behind\n" (list_new S)) "replaced C (-1 +1)\n;; put C 3f58d631\n"))
+  (assert (== (@part_t_put "fn out(I)->I:$0\n" (list_new S)) "nothing changed: out comes from m.bf here, and far would then use the new one: change it there, or take another name\n"))
+  (assert (== (@part_t_put "fn more(I)->I:(+ $0 1\n" (list_new S)) "nothing changed: more isn't closed: one bracket in it has no end\n"))
+  (assert (== (@part_t_put "fn more(I)->I:(+ $0 1))) ; so\nfn most(I)->I:$0)\n" (list_new S)) "added more, added most\n;; left out 2 closing brackets too many at the end of more\n;; left out 1 closing bracket too many at the end of most\n;; put more most 11c781a8\n"))
+  (assert (== (@part_t_put ";; part add ce4cb4c7\nfn add(I I)->I:(- $0 $1)\n; after\n" (list_new S)) "nothing changed: a comment behind the last declaration would belong to the next one in the file: write it above its own. ; after\n"))
+  (assert (== (@part_t_put "fn more(I)->I:(+ $0) 1)\n" (list_new S)) "nothing changed: the text of more ends before this: 1)\n"))
+  (assert (== (@part_t_put "fn more(I)->I:\"a\n" (list_new S)) "nothing changed: more isn't closed: a text in it has no end\n"))
+  (assert (== (@part_t_put "more\nfn more(I)->I:1\n" (list_new S)) "nothing changed: this belongs to no declaration: more\n")))
+test part_put_swaps:(do
+  (assert (== (@part_t_swap (list S "twice" "(@add $0  $0)" "(@add $0 1)")) "replaced twice (-1 +1)\n"))
+  (assert (== (@part_t_swap (list S "about add" "about sums")) "replaced text between the declarations\n"))
+  (assert (== (@part_t_swap (list S "add(I I)" "add(I B)")) "replaced add (-1 +1)\n;; add is used by twice:10; named at :3\n"))
+  (assert (== (@part_t_swap (list S "fn add" "fn sum")) "nothing changed: then the file would have other declarations: give back whole ones for that\n"))
+  (assert (== (@part_t_swap (list S "$0" "$1")) "nothing changed: this stands there 4 times, give more of it: $0\n"))
+  (assert (== (@part_t_swap (list S "far" "(.0 $0)" "(.0 $0))")) "all is as it was\n;; left out 1 closing bracket too many at the end of far\n"))
+  (assert (== (@part_t_swap (list S "far" "(@out" "@out")) "nothing changed: then the text of far ends before this: (.0 $0))\n")))

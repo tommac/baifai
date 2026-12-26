@@ -254,7 +254,7 @@ func TestSearchRanking(t *testing.T) {
 		"reading token costs":              "/benchmarks/#reading",
 		"CLI protocol":                     "/docs/protocol/",
 		"Skyreef":                          "/projects/#skyreef",
-		"Kill the Room":                    "/projects/#kill-the-room",
+		"private game project":             "/projects/#private-game-project",
 		"why BAIFAI and how it evolves":    "/agents/#why-baifai-and-how-it-evolves",
 		"evolvable meta-infrastructure":    "/story/#self-evolving-meta-infrastructure",
 	}

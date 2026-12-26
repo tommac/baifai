@@ -1,10 +1,10 @@
 # URGENT: BAIFAI Language, Compiler & GPU-ABI Improvement Proposals
 
 **Status:** `URGENT` (`3 × P0 Blockers`, `3 × P1 High-Leverage Accelerators`)  
-**Originating Workload:** *KILL THE ROOM*, a private 4K (`3840×2160`) 3D game project with its rules authored 100% in BAIFAI (`.bfp`), totaling **9 modules**, **97 verified declarations**, and **36,675 visible `o200k_base` tokens** (`world_sim.bf` `program_id`: `810263a05295d06884ca23542c3390fc6d8f4edccf3b6894fcd771b59636d418`, `total_proven: true`).  
+**Originating Workload:** a private 4K (`3840×2160`) 3D game project with its rules authored 100% in BAIFAI (`.bfp`), totaling **9 modules**, **97 verified declarations**, and **36,675 visible `o200k_base` tokens** (`world_sim.bf` `program_id`: `810263a05295d06884ca23542c3390fc6d8f4edccf3b6894fcd771b59636d418`, `total_proven: true`).  
 **Machine-Readable Artefacts:**
-- Cryptographically bound `EvolutionReceipt`: `target/kill_the_room/urgent_feedback.receipt.json`
-- Clustered BAIFAI evolution backlog: `target/kill_the_room/urgent_backlog.json`
+- Cryptographically bound `EvolutionReceipt`: `target/game/urgent_feedback.receipt.json`
+- Clustered BAIFAI evolution backlog: `target/game/urgent_backlog.json`
 - Iteration ledger rows: [`evolution/ITERATIONS.md`](evolution/ITERATIONS.md) (`Game URGENT ...` entries)
 
 ---
@@ -76,7 +76,7 @@ However, pushing BAIFAI into **PlayStation 5 commercial-grade, real-time 3D open
 
 ### 5. `[URGENT P1]` `selfhost.native_aot_and_dynamic_link` — Verified Native AOT Guest Compiler & Separate Section-1 Binary Linking
 
-- **Measured Evidence:** Every `baifai build-total` or `baifai app-build` on the 9-module *Kill the Room* workspace (`36,675` tokens, `97` declarations) runs mandatory cross-checking through `bootstrap/compiler.bf` (`171,823` bytes) on the interpreted register VM, executing **`100M+` VM steps (`~110 seconds` wall-clock)** even when editing a single leaf module.
+- **Measured Evidence:** Every `baifai build-total` or `baifai app-build` on the 9-module workspace of that game (`36,675` tokens, `97` declarations) runs mandatory cross-checking through `bootstrap/compiler.bf` (`171,823` bytes) on the interpreted register VM, executing **`100M+` VM steps (`~110 seconds` wall-clock)** even when editing a single leaf module.
 - **Proposed BAIFAI Toolchain Upgrade:**
   1. **Verified Native AOT Self-Host Runner:** Compile `bootstrap/compiler.bf` ahead-of-time via `baifai bindgen --target c11` (locked to `compiler.bf`'s pinned `program_id` and verified against the 3-stage `baifai bootstrap` fixed point) so guest cross-checking runs at native machine speed (`< 80 ms` instead of `~110 s`) while retaining identical pure-BAIFAI semantics.
   2. **Separate Section-1 `.bf` Binary Linking:** Store exported `!rec`/`!tbl`/`!fn` type signatures and totality certificates in Section 1 of each dependency `.bf`, allowing `build-total` on `world_sim.bfp` to link pre-proven `.bf` imports by pinned `program_id` in `O(imports)` without re-parsing or re-proving unchanged transitive dependency bodies.
@@ -103,8 +103,8 @@ Run from the repository root:
 ./target/release/baifai evolve quarantine --json
 
 # 2. Inspect the cryptographically bound EvolutionReceipt & clustered backlog for world_sim.bf
-cat target/kill_the_room/urgent_feedback.receipt.json
-cat target/kill_the_room/urgent_backlog.json
+cat target/game/urgent_feedback.receipt.json
+cat target/game/urgent_backlog.json
 
 # 3. Reconcile all evolution iterations against the rebuilt self-hosted guest compiler
 ./target/bench-env/bin/python evolution/check_build.py

@@ -336,6 +336,8 @@ pub struct VmConfig {
     pub max_text: usize,
     pub record_trace: bool,
     pub max_trace_events: usize,
+    /// No call starts when the stack has grown down to this address. 0: not looked at.
+    pub stack_floor: usize,
 }
 
 impl VmConfig {
@@ -349,6 +351,7 @@ impl VmConfig {
             max_text: MAX_TEXT,
             record_trace: false,
             max_trace_events: 2_048,
+            stack_floor: 0,
         }
     }
 
@@ -410,6 +413,9 @@ pub struct TestResult {
     pub diagnostic: Option<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<ExecutionTrace>,
+    /// The name under which this test ran, when it has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
 }
 
 impl TestResult {
@@ -472,58 +478,88 @@ impl<'a> MockCursor<'a> {
         }
     }
 
-    /// The host contract of `fs_write`, `fs_rename` and `fs_remove` on the mocked files.
-    /// Names are exact keys: the mock neither requires nor moves the contents of a directory.
+    /// What `fs_read` gives for a mocked file. On a disk nothing can be read under such a name as
+    /// these, whatever the mock says: an empty one, one with a zero byte or of 1,024 bytes, or the
+    /// name of a directory.
+    fn fs_read(&self, name: &str) -> Option<&Vec<u8>> {
+        let directory = name.ends_with('/') && !name.starts_with('@');
+        let odd = name.is_empty() || name.len() >= 1024 || name.contains('\0') || directory;
+        self.file(name).filter(|_| !odd)
+    }
+
+    /// The key of the file or directory that a program means by `name`. Slashes at the end don't
+    /// belong to the name: a file is stored under it, a directory under it and one slash.
+    fn stored(&self, name: &str) -> Option<String> {
+        let bare = name.trim_end_matches('/');
+        let mut keys = [bare.to_owned(), format!("{bare}/")].into_iter();
+        keys.find(|key| self.file(key).is_some())
+    }
+
+    /// The host contract of `fs_write`, `fs_rename` and `fs_remove` on the mocked files, with the
+    /// words of a native program on a Mac. The mock neither requires nor moves the contents of a
+    /// directory. `okp` in `toolchain/native_rt.bfc` refuses the same paths.
     fn fs_change(&mut self, op: FsChange) -> Result<bool, &'static str> {
-        let ok = |p: &str| !p.is_empty() && !p.starts_with('@');
+        const NO_DIRECTORY: &str = "E_IO: rename: Not a directory";
+        let ok = |p: &str| (1..984).contains(&p.len()) && !p.starts_with('@') && !p.contains('\0');
+        let dir = |p: &str| p.ends_with('/');
+        let key = |p: &str, dir| p.trim_end_matches('/').to_owned() + if dir { "/" } else { "" };
         match op {
-            FsChange::Write(p, b, _) if !ok(&p) || (p.ends_with('/') && !b.is_empty()) => {
-                Err(FS_BAD_PATH)
-            }
-            FsChange::Write(p, b, replace) => {
-                let free = replace || self.file(&p).is_none();
-                if free {
-                    self.fs.insert(p, Some(b));
+            FsChange::Write(p, b, _) if !ok(&p) || (dir(&p) && !b.is_empty()) => Err(FS_BAD_PATH),
+            FsChange::Write(p, b, replace) => match self.stored(&p) {
+                Some(old) if dir(&p) && !dir(&old) => Err("E_IO: make directory: Not a directory"),
+                Some(_) if !replace => Ok(false),
+                Some(old) if dir(&old) && !dir(&p) => {
+                    Err("E_IO: write; the name is unchanged: Is a directory")
                 }
-                Ok(free)
-            }
+                _ => {
+                    self.fs.insert(key(&p, dir(&p)), Some(b));
+                    Ok(true)
+                }
+            },
             FsChange::Rename(a, b) if !ok(&a) || !ok(&b) => Err(FS_BAD_PATH),
-            FsChange::Rename(a, b) => match self.file(&a).cloned() {
-                None => Ok(false),
-                Some(_) if self.file(&b).is_some() => Err("E_EXISTS: target name is taken"),
-                Some(v) => {
-                    self.fs.insert(a, None);
-                    self.fs.insert(b, Some(v));
+            FsChange::Rename(a, b) => match (self.stored(&a), self.stored(&b)) {
+                (None, _) => Ok(false),
+                _ if a == b => Err("E_EXISTS: target name is taken"),
+                (Some(from), _) if dir(&a) && !dir(&from) => Err(NO_DIRECTORY),
+                (_, Some(to)) if dir(&b) && !dir(&to) => Err(NO_DIRECTORY),
+                (Some(from), Some(to)) if from != to => Err("E_EXISTS: target name is taken"),
+                (_, Some(_)) => Ok(true),
+                (Some(from), None) if dir(&b) && !dir(&from) => {
+                    Err("E_IO: rename: No such file or directory")
+                }
+                (Some(from), None) => {
+                    let moved = self.file(&from).cloned();
+                    self.fs.insert(key(&b, dir(&from)), moved);
+                    self.fs.insert(from, None);
                     Ok(true)
                 }
             },
             FsChange::Remove(p) if !ok(&p) => Err(FS_BAD_PATH),
-            FsChange::Remove(p) => {
-                let had = self.file(&p).is_some();
-                self.fs.insert(p, None);
-                Ok(had)
-            }
+            FsChange::Remove(p) => match self.stored(&p) {
+                Some(old) if dir(&old) || !dir(&p) => {
+                    self.fs.insert(old, None);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            },
         }
     }
 
-    fn next_clock(&mut self) -> Option<i64> {
-        let seq = self.mocks.clock.as_ref()?;
-        if seq.is_empty() {
-            return Some(0);
-        }
-        let val = seq[self.clock_idx.min(seq.len() - 1)];
-        self.clock_idx += 1;
-        Some(val)
-    }
-
-    fn next_rand(&mut self) -> Option<i64> {
-        let seq = self.mocks.rand.as_ref()?;
-        if seq.is_empty() {
-            return Some(0);
-        }
-        let val = seq[self.rand_idx.min(seq.len() - 1)];
-        self.rand_idx += 1;
-        Some(val)
+    /// The next value of the `clock` or `rand` mock, or what is wrong when none is left. `None` without such a mock.
+    fn next(&mut self, kind: &str) -> Option<Result<i64, String>> {
+        let (values, read) = match kind {
+            "clock" => (&self.mocks.clock, &mut self.clock_idx),
+            _ => (&self.mocks.rand, &mut self.rand_idx),
+        };
+        let values = values.as_ref()?;
+        *read += 1;
+        let value = values.get(*read - 1).copied();
+        Some(value.ok_or_else(|| {
+            let n = values.len();
+            format!(
+                "the mock of '{kind}' has run out: it has {n} value(s), and this is reading {read}"
+            )
+        }))
     }
 }
 
@@ -676,6 +712,29 @@ impl<'a> Vm<'a> {
                 }
             })
             .collect()
+    }
+
+    /// The precondition of `callee` is broken, in words. The call is wrong, not what it calls, so
+    /// this names the caller. A function that a front end added, for `map` and the like, only
+    /// passes on what it got, and a precondition of its own is that of the step it runs.
+    fn broken_precondition(&self, callee: &Node) -> String {
+        let written = self.module.written();
+        let callers = &self.frames[..self.frames.len().saturating_sub(1)];
+        let Some(caller) = callers.iter().rev().find_map(|f| written.get(&f.node_id)) else {
+            return "function precondition evaluated to false".to_owned();
+        };
+        let calls = callee.body.iter().flat_map(|r| &r.blocks);
+        let step = calls.flat_map(|b| &b.insts).find_map(|i| match &i.op {
+            InstOp::Call(CallTarget::Node(id), _) => written.get(id),
+            _ => None,
+        });
+        let at = |name: &String| match name.starts_with('#') {
+            true => name.clone(),
+            false => format!("@{name}"),
+        };
+        let name = written.get(&callee.id).or(step).map(at);
+        let name = name.unwrap_or_else(|| self.module.label(&callee.id));
+        format!("{caller} breaks the precondition of {name}")
     }
 
     fn fail(
@@ -1391,48 +1450,28 @@ impl<'a> Vm<'a> {
                 self.output.push('\n');
                 Ok(RuntimeValue::Unit)
             }
-            InstOp::ClockNow => {
-                if let Some(mock_t) = self.mocks.next_clock() {
-                    return Ok(RuntimeValue::I64(mock_t));
-                }
-                if !self.config.allowed_capabilities.contains(&Effect::Clock) {
-                    return Err(self
-                        .fail(
-                            node,
-                            "E_CAPABILITY",
-                            "capability 'clock' not granted and no test mock provided",
-                            coord(),
-                            &[],
-                            state,
-                        )
-                        .detail("capability", "clock"));
-                }
-                Ok(RuntimeValue::I64(0))
-            }
-            InstOp::RandI64 => {
-                if let Some(mock_r) = self.mocks.next_rand() {
-                    return Ok(RuntimeValue::I64(mock_r));
-                }
-                if !self.config.allowed_capabilities.contains(&Effect::Rand) {
-                    return Err(self
-                        .fail(
-                            node,
-                            "E_CAPABILITY",
-                            "capability 'rand' not granted and no test mock provided",
-                            coord(),
-                            &[],
-                            state,
-                        )
-                        .detail("capability", "rand"));
-                }
-                Ok(RuntimeValue::I64(0))
+            InstOp::ClockNow | InstOp::RandI64 => {
+                let (kind, effect) = match &inst.op {
+                    InstOp::ClockNow => ("clock", Effect::Clock),
+                    _ => ("rand", Effect::Rand),
+                };
+                let message = match self.mocks.next(kind) {
+                    Some(Ok(value)) => return Ok(RuntimeValue::I64(value)),
+                    Some(Err(message)) => message,
+                    None if self.config.allowed_capabilities.contains(&effect) => {
+                        return Ok(RuntimeValue::I64(0));
+                    }
+                    None => format!("capability '{kind}' not granted and no test mock provided"),
+                };
+                let failure = self.fail(node, "E_CAPABILITY", message, coord(), &[], state);
+                Err(failure.detail("capability", kind))
             }
             InstOp::FsRead(key_op) => {
                 let RuntimeValue::Str(key) = state.read(&self.call_args_stack, key_op) else {
                     unreachable!()
                 };
                 if !self.mocks.mocks.fs.is_empty() {
-                    return Ok(match self.mocks.file(key.as_str()) {
+                    return Ok(match self.mocks.fs_read(key.as_str()) {
                         Some(blob) => RuntimeValue::option_some_bytes(blob.clone()),
                         None => RuntimeValue::option_none_bytes(),
                     });
@@ -1578,7 +1617,11 @@ impl<'a> Vm<'a> {
         caller_dec: Option<i64>,
         caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
-        if self.frames.len() >= self.config.max_depth {
+        let stack_ends = here() < self.config.stack_floor;
+        if self.frames.len() >= self.config.max_depth || stack_ends {
+            if stack_ends {
+                self.config.max_depth = self.frames.len();
+            }
             self.call_args_stack.truncate(args_start);
             if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
@@ -1654,11 +1697,12 @@ impl<'a> Vm<'a> {
                             .iter()
                             .map(RuntimeValue::to_json)
                             .collect();
+                        let message = self.broken_precondition(callee);
                         return Err(self
                             .fail(
                                 callee,
                                 "E_PRECONDITION",
-                                "function precondition evaluated to false",
+                                message,
                                 Coord::region("pre"),
                                 &[],
                                 &dummy,
@@ -1801,6 +1845,7 @@ impl<'a> Vm<'a> {
                 output: String::new(),
                 diagnostic: Some(diag),
                 trace: None,
+                same_as: None,
             };
         }
 
@@ -1828,6 +1873,7 @@ impl<'a> Vm<'a> {
                 output: self.output,
                 diagnostic: None,
                 trace,
+                same_as: None,
             },
             Err(diag) => TestResult {
                 name,
@@ -1838,6 +1884,7 @@ impl<'a> Vm<'a> {
                 output: self.output,
                 diagnostic: Some(diag),
                 trace,
+                same_as: None,
             },
         }
     }
@@ -2004,6 +2051,34 @@ pub fn run_tests(module: &Module, config: &VmConfig) -> Vec<TestResult> {
     run_selected_tests(module, config, None)
 }
 
+/// `results` with an entry of its own for each further name of a test. Tests with the same body are one, which runs once.
+pub fn under_all_names(module: &Module, results: Vec<TestResult>) -> Vec<TestResult> {
+    let by_id = |r: TestResult| (r.node_id.clone(), r);
+    let mut left: BTreeMap<String, TestResult> = results.into_iter().map(by_id).collect();
+    let mut ran: BTreeMap<NodeId, (String, String)> = BTreeMap::new();
+    let mut all = Vec::new();
+    for (name, id) in &module.aliases {
+        if let Some((first, status)) = ran.get(id) {
+            all.push(TestResult {
+                name: name.clone(),
+                node_id: id.to_hex(),
+                status: status.clone(),
+                steps: 0,
+                contract_steps: 0,
+                output: String::new(),
+                diagnostic: None,
+                trace: None,
+                same_as: Some(first.clone()),
+            });
+        } else if let Some(result) = left.remove(&id.to_hex()) {
+            ran.insert(*id, (result.name.clone(), result.status.clone()));
+            all.push(result);
+        }
+    }
+    all.extend(left.into_values());
+    all
+}
+
 pub fn run_selected_tests(
     module: &Module,
     config: &VmConfig,
@@ -2031,10 +2106,47 @@ pub fn run_selected_tests(
         }
     }
 
-    ordered_tests
-        .into_iter()
-        .map(|test| Vm::new(module, config.clone(), Some(&test.mocks)).exec_test(test))
-        .collect()
+    let run = |config: &VmConfig| -> Vec<TestResult> {
+        let exec =
+            |test: &&Node| Vm::new(module, config.clone(), Some(&test.mocks)).exec_test(test);
+        ordered_tests.iter().map(exec).collect()
+    };
+    // Each nested call takes some KiB of the stack, more than the main thread has for a depth above the usual one.
+    let usual = VmConfig::pure_default().max_depth;
+    if config.max_depth <= usual {
+        return run(config);
+    }
+    let size = config
+        .max_depth
+        .saturating_mul(16 << 10)
+        .clamp(16 << 20, 1 << 30);
+    std::thread::scope(|s| {
+        let deep = std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(s, || {
+                let mut config = config.clone();
+                config.stack_floor = here() - size + (1 << 20);
+                run(&config)
+            });
+        match deep {
+            Ok(t) => t
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            // No memory for such a stack: at least the usual depth works.
+            Err(_) => {
+                let mut config = config.clone();
+                config.max_depth = usual;
+                run(&config)
+            }
+        }
+    })
+}
+
+/// About where the stack ends now.
+#[inline(never)]
+fn here() -> usize {
+    let mark = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&mark)) as usize
 }
 
 fn compute_region_dominators(region: &Region) -> Vec<BTreeSet<usize>> {

@@ -6,7 +6,7 @@ Use the [benchmark environment](../bench/README.md) and run `make rebuild` first
 
 ## Repair one extra closing parenthesis
 
-When a compact function ends with an extra `)`, the build still fails with `E_COMPACT_SYNTAX`. The diagnostic names the function and locates the body opener and unexpected closer. The frontend suggests deleting the rightmost adjacent closer only if one new lowering with the same genes yields a complete, statically valid module. It never edits the input.
+When a compact function ends with an extra `)`, the build still fails with `E_COMPACT_SYNTAX`. The diagnostic names the function and locates the body opener and unexpected closer. The frontend suggests deleting a closer that stands behind another one, perhaps after blanks, or behind a body of one word, and only if a new lowering with the same genes yields a complete, statically valid module. It never edits the input.
 
 The repair requires a concrete function whose name still identifies that definition. It skips generic templates, aliases that rebind the name and edits that would attach a postfix `?` to the body.
 

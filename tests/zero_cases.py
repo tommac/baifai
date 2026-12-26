@@ -36,9 +36,12 @@ def first(core):
         ["patch", {}],
         ["run", {}],
         ["verify", {}],
-        ["call_export", {"workspace": "c", "export": "math.clamp", "args": [5, 1, 3]}],
+        ["call_export", {"workspace": "c", "alias": "math.clamp", "args": [{"i64": 5}, {"i64": 1}, {"i64": 3}]}],
+        ["call_export", {"workspace": "c", "alias": "math.clamp", "args": [5, 1, 3]}],
+        ["call_export", {"workspace": "c", "alias": "math.clamp", "args": [{"i64": 5}]}],
+        ["call_export", {"workspace": "c", "export": "math.clamp", "args": []}],
         ["call_export", {"workspace": "c"}],
-        ["call_export", {"workspace": "c", "export": "zz", "args": []}],
+        ["call_export", {"workspace": "c", "alias": "zz", "args": []}],
         ["assemble", {"workspace": "e", "module": core}],
         ["assemble", {"workspace": "e", "module": {"a": 1}}],
         ["assemble", {}],
@@ -127,7 +130,7 @@ def requests(rust, cwd):
 
 def fourth():
     """requests that only some readers of JSON take"""
-    text = json.dumps({"id": 7, "x": [], "method": "assemble", "params": {"workspace": "w", "module": {"ir_version": 2, "name": "a", "declarations": []}}})
+    text = json.dumps({"id": 7, "jsonrpc": [], "method": "assemble", "params": {"workspace": "w", "module": {"ir_version": 2, "name": "a", "declarations": []}}})
     return [x for x in spelt(text).values() if isinstance(x, str) and "\n" not in x] + [text.replace("7", n) for n in ("01", "1.5", "9223372036854775808", "-", "1.", '"a"', "null", "[1]")]
 
 
@@ -174,9 +177,9 @@ def claimed(file, ids, proof=GENE_CLAIMS["false-proof"][1], total=0):
 
 def stored(path):
     """requests for `serve` about a module with stored proofs: loaded, copied, changed, and checked in between"""
-    ask = lambda w: [[m, {"workspace": w, "target": "f"}] for m in ("graph", "query", "inspect", "source")]
+    ask = lambda w: [[m, {"workspace": w, **({"target": "f"} if m == "query" else {})}] for m in ("graph", "query", "inspect", "source")]
     change = lambda w, c: ["patch", {"workspace": w, "transaction": CHANGES[c]}]
-    trust = [[m, {**p, "trust_verified_contracts": True}] for m, p in (("run", {}), ("trace", {"target": "t"}), ("trace", {"target": "u"}), ("eval", {"target": "f", "args": [True]}))]
+    trust = [["run", {}], ["run", {"trace": True}], ["run", {"trust_verified_contracts": True}], *(["call_export", {"alias": a, "args": [{"bool": b}]}] for a in "fg" for b in (True, False))]
     q = [["load", {"path": path}], *trust, *ask("main"), ["fork", {"to": "b"}], change("b", "more"), *ask("b"), change("b", "less"), *ask("b"),
          ["verify", {}], *ask("main"), *ask("b"), ["fork", {"to": "c"}], *ask("c"), change("c", "more"), *ask("c"), change("c", "less"), *ask("c"),
          ["save", {"workspace": "c", "path": "c.bf"}], ["save", {"path": "main.bf"}], *ask("main"), ["run", {}], ["evolve_report", {}], *ask("main"), *trust, ["load", {"path": path}], *ask("main")]

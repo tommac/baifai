@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    bad += by_parts(); two = control() + mixed(); bad += two
+    bad += by_parts(); two = control() + mixed() + strict_words(); bad += two
     print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
     return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()
 
@@ -180,6 +180,13 @@ def control():
         f = Path(d, "k.py"); f.write_text(source); go = lambda new, *args: subprocess.run([sys.executable, str(HERE / "p.py"), str(f), *args], input=new, capture_output=True, text=True).stdout
         a, b = go("", "K.f"), go("class K:\n    def g(self, x):\n        return x * self.a * 10\nprint(run(1))\n", "run(2)", "x = K(3); print(x.g(1))", "def z(a):\n    return a")
     return [t for t, ok in ((a, a.startswith("class K:\n    def f(self, x):") and "def g" in a and "used by run" in a), (b, b.startswith("replaced K.g (-1 +1), added z, K keeps 2 more\n"))) if not ok]
+
+
+def strict_words():
+    """The names that short.bfc keeps from the functions of a program are those of the compiler's operators."""
+    of = lambda f, name: set(re.findall(r'"([a-z]\w*)"', re.search(rf"^fn {name}\(S\)->B:.*?\(_ false\)", (ROOT / "toolchain" / f).read_text(), re.M | re.S)[0]))
+    odd = sorted(of("compact.bfc", "is_operator") ^ of("short.bfc", "strict_word"))
+    return ["only in one of the lists is_operator (compact.bfc) and strict_word (short.bfc): " + " ".join(odd)] if odd else []
 
 
 def by_parts():

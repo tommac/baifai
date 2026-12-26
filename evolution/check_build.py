@@ -357,11 +357,15 @@ def web_evidence(rows, result, guest):
                               "--compiler", GUEST, "--cross-check")
     diag, = failure["diagnostics"]
     details = diag["details"]
+    repair_byte = at - 1
+    while broken[repair_byte - 1:repair_byte] == b")":
+        repair_byte -= 1
+    repair_byte += 1
     require(diag["code"] == "E_COMPACT_SYNTAX" and diag["alias"] == "static_reply"
             and details["body_open"]["byte"] == source.index(b"(case $0", source.index(b"fn static_reply"))
             and details["unexpected"]["byte"] == at
             and details["repair"] == dict(source_sha256=hashlib.sha256(broken).hexdigest(),
-                                          byte=at, delete=")"), "unexpected delimiter repair")
+                                          byte=repair_byte, delete=")"), "unexpected delimiter repair")
     failures["extra_dispatch_paren"] = diag["code"]
     for name, source in {**invalid, **unsafe}.items():
         path = OUT / (name + ".bfc")

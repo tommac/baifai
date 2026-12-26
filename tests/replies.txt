@@ -47,13 +47,13 @@ $ baifai check --strict-total m.bf --json --no-cache
 fn s(I I)->I ? (!= $1 193):(sadd $0 $1)
 fn f(Bytes)->I:(fold $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"let @s accept every value, without this condition","obligation":"precondition"},"message":"precondition (!= $1 193) of @s may fail: $1 is 0..255, any element","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"leave the element out of the precondition of @s, and check it in its body","obligation":"precondition"},"message":"the precondition of @s speaks of an element, so it can't be shown inside 'fold'","severity":"error"}],"success":false}
 = 1
 # a step function that may not accept its own result
 fn s(I I)->I ? (>= $0 0):(if (== (band (wmul $0 2654435761) 1048575) 77777) -1 0)
 fn f(Bytes)->I:(fold $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"give @s a postcondition that implies its precondition","obligation":"precondition"},"message":"@s may break its own precondition (>= $0 0): $0 is MIN..MAX, @s has no postcondition","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"call","reg":0,"region":"body"},"details":{"fix":"give @s the postcondition (>= $ret 0)","obligation":"precondition"},"message":"@s may break its own precondition (>= $0 0): $0 is MIN..MAX, @s has no postcondition","severity":"error"}],"success":false}
 = 1
 # the position in a list has no limit, and what a step promises decides about the result
 fn s(I I I)->I ? (<= $1 256):(sadd $0 $2)
@@ -61,14 +61,20 @@ fn f(Bytes)->I:(foldi $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
 {"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"message":"precondition (<= $1 256) of @s may fail: $1 is 1..257, any element",…"success":false}
 = 1
-# the result of a fold comes from its step
+# the result of a fold comes from its step, which gives 9 for some elements
 fn s(I I I)->I:(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 9 5)
 fn f([I])->I ! (<= $ret 8):(foldi $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"details":{"fix":"give @s this postcondition","obligation":"postcondition"},"message":"postcondition (<= $ret 8) may fail: $ret is MIN..MAX, @s has no postcondition",…"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"details":{"fix":"return (clamp (foldi $0 0 @s) -9223372036854775808 8)","obligation":"postcondition"},"message":"postcondition (<= $ret 8) may fail: $ret is MIN..MAX, @s has no postcondition",…"success":false}
+= 1
+# the same with a step that keeps the promise
+fn s(I I I)->I:(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 8 5)
+fn f([I])->I ! (<= $ret 8):(foldi $0 0 @s)
+$ baifai check --strict-total m.bf --json --no-cache
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN",…"details":{"fix":"give @s the precondition (<= $0 8) and the postcondition (<= $ret 8)","obligation":"postcondition"},"message":"postcondition (<= $ret 8) may fail: $ret is MIN..MAX, @s has no postcondition",…"success":false}
 = 1
 # and with it the fold is proven
-fn s(I I I)->I ! (<= $ret 8):(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 8 5)
+fn s(I I I)->I ? (<= $0 8) ! (<= $ret 8):(if (== (band (wmul (w+ $1 $2) 2654435761) 1048575) 77777) 8 5)
 fn f([I])->I ! (<= $ret 8):(foldi $0 0 @s)
 $ baifai check --strict-total m.bf --json --no-cache
 {…"success":true}
@@ -112,7 +118,7 @@ $ baifai check --strict-total m.bf --json --no-cache
 # a postcondition
 fn f(S I)->I ! (>= $ret 0):(if (== (band (wmul $1 2654435761) 1048575) 77777) (% (str_len $0) 9) 0)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"ge","reg":0,"region":"post"},"details":{"fix":"return (clamp x 0 9223372036854775807) instead of x","obligation":"postcondition"},"message":"postcondition (>= $ret 0) may fail: $ret is MIN..MAX, from (% (str_len $0) 9) or 0","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":0,"op":"ge","reg":0,"region":"post"},"details":{"fix":"return (clamp VALUE 0 9223372036854775807), where VALUE is what it returns now","obligation":"postcondition"},"message":"postcondition (>= $ret 0) may fail: $ret is MIN..MAX, from (% (str_len $0) 9) or 0","severity":"error"}],"success":false}
 = 1
 # the precondition of a function that is called
 fn g(I)->I ? (> $0 0):(- $0 1)
@@ -123,12 +129,12 @@ $ baifai check --strict-total m.bf --json --no-cache
 # a measure that may not become smaller
 fn f(I I)->I ? (>= $0 0) ~ $0:(if (<= $0 0) 0 (@f (if (== (band (wmul $1 2654435761) 1048575) 77777) $0 (- $0 1)) $1))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":5,"op":"call_self","reg":6,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one","obligation":"measure descent"},"message":"the next measure ^0, from $0 or (- $0 1), may not be smaller than this one","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":5,"op":"call_self","reg":6,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one, or write it as a fold over a range, which needs no measure","obligation":"measure descent"},"message":"the next measure, from $0 or (- $0 1), may not be smaller than this one","severity":"error"}],"success":false}
 = 1
-# a measure too long to quote is named by its register
+# a measure stands there in full, because the source has no name for a part of it
 fn f(I)->I ~ (clamp $0 0 4611686018427387904):(if (<= $0 0) 0 (@f (shr $0 1)))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":2,"op":"call_self","reg":2,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one","obligation":"measure descent"},"message":"the next measure (clamp %1 0 4611686018427387904) may not be smaller than this one","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":2,"op":"call_self","reg":2,"region":"body"},"details":{"fix":"call it only while the measure is above 0, with a smaller one, or write it as a fold over a range, which needs no measure","obligation":"measure descent"},"message":"the next measure (clamp (>> $0 1) 0 4611686018427387904) may not be smaller than this one","severity":"error"}],"success":false}
 = 1
 # a measure that may become negative
 fn f(I I)->I ~ $0:(if (<= $0 0) 0 (if (== (band (wmul $1 2654435761) 1048575) 77777) (@f (- $0 2) $1) 0))
@@ -178,7 +184,7 @@ $ baifai check --strict-total m.bf --json --no-cache
 # too many paths: no instruction gets the blame
 fn f(I I I I I I I I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0)) (v2 (if (> $2 0) 1 2)) (v3 (if (> $3 0) 1 2)) (v4 (if (> $4 0) 1 2)) (v5 (if (> $5 0) 1 2)) (v6 (if (> $6 0) 1 2)) (v7 (if (> $7 0) 1 2)) (v8 (if (> $8 0) 1 2)) ) (if (| (> $0 0) (> $1 0)) (/ 10 (+ x y)) (band v2 v8)))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic, such as (+ %1 %3), into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","details":{"fix":"move its arithmetic into proven functions without a precondition","obligation":"path budget"},"message":"more paths through its branches and calls than the prover follows","severity":"error"}],"success":false}
 = 1
 # recursion whose step expands into branches
 fn gi([I] I [I])->[I] ~ $1 ? (>= $1 0):(if (<= $1 0) $2 (@gi $0 <<(ssub $1 1)>> (list_push $2 (get_or $0 $1 0))))
@@ -260,12 +266,12 @@ fn tick(St)->(* St S):(tup $0 "")
 fn go((* St S) I)->(* St S):(if (== (.1 $0) "") (@tick (.0 $0)) $0)
 fn run(St I)->St:(.0 (fold (range 0 $1) (@tick $0) @go))
 $ baifai check --strict-total m.bf --json --no-cache
-{"aliases":5,"diagnostics":[],"holes":[],"nodes":5,"program_id":"…","source":"m.bf","status":"complete","success":true}
+{"aliases":5,"diagnostics":[],"holes":[],"nodes":5,"program_id":"…","source":"m.bf","status":"complete","success":true,"unread":["go.$1"]}
 = 0
-# x and y are both ^0 in the blocks that join them, so they are named by the registers that the block sees
+# a divisor that consists of values from several branches has no name in the source, so the advice speaks of the operator
 fn f(I I)->I:(let ((x (if (> $0 0) 1 0)) (y (if (> $1 0) 1 0))) (if (| (> $0 0) (> $1 0)) (/ 10 (+ x y)) 0))
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":7,"op":"div","reg":8,"region":"body"},"details":{"fix":"(sdiv_or 10 (+ %1 %3) 0)","obligation":"zero divisor"},"message":"may divide by zero: (+ %1 %3) is 0","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN","coord":{"block":7,"op":"div","reg":8,"region":"body"},"details":{"fix":"use sdiv_or instead of /, with the value for a divisor of 0 as the third argument","obligation":"zero divisor"},"message":"may divide by zero: the divisor is 0","severity":"error"}],"success":false}
 = 1
 # the root comes first, and callers that fail only because of it are a number; own has a problem of its own
 fn a(S)->I:(@b $0)
@@ -281,10 +287,10 @@ $ baifai check --strict-total m.bf --no-cache
 root#body/b0/%1: error[E_TOTAL_UNPROVEN]: may overflow: (str_len $0) is 0..MAX, a length; try: (sadd (str_len $0) 1) (blocks 3 callers)
 own#body/b0/%1: error[E_TOTAL_UNPROVEN]: may overflow: (@root $0) is MIN..MAX, @root has no postcondition; try: (sadd (@root $0) 2)
 = 1
-# a function with effects has a reason too
-fn f()->I eff(clock):<<(+ (clock_now) 1)>>
+# a function with effects has a reason too, and no advice reads the clock a second time
+fn f()->I eff(clock):(+ (clock_now) 1)
 $ baifai check --strict-total m.bf --json --no-cache
-{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN_EFFECT_FN","coord":{"block":0,"op":"add","reg":1,"region":"body"},"details":{"fix":"(sadd (clock_now) 1)","obligation":"overflow"},"message":"may overflow: (clock_now) is MIN..MAX, the clock","severity":"error"}],"success":false}
+{"diagnostics":[{"alias":"f","code":"E_TOTAL_UNPROVEN_EFFECT_FN","coord":{"block":0,"op":"add","reg":1,"region":"body"},"details":{"fix":"use sadd instead of +","obligation":"overflow"},"message":"may overflow: (clock_now) is MIN..MAX, the clock","severity":"error"}],"success":false}
 = 1
 # a counterexample is better than a reason
 fn f(I)->I:(/ 10 (- $0 $0))
@@ -369,7 +375,7 @@ $ baifai serve
 < {"id":1,"method":"load","params":{"path":"m.bf"}}
 < {"id":2,"method":"run"}
 < {"id":3,"method":"run","params":{"full":true}}
-{"id":1,"ok":true,"result":{"holes":[],"program_id":"…","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"…","total_claimed":false,"total_proven":false,"unread":["dbl.$1"],"workspace":"main"}}
 {"id":2,"ok":true,"omitted":{"see":"\"full\": true in params","values":1},"result":{"success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","severity":"error","witness":{"frame_locals":{"%0":"0123456789abcdef","%3":false},"operands":[{"ref":"%1","type":"str","value":{"_len":8192,"_part":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","_sha8":"d281ea21"}},{"ref":"%2","type":"str","value":""}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}}
 {"id":3,"ok":true,"result":{"success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":4,"region":"body"}],"frame_locals":{"%0":"0123456789abcdef","%1":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef","%2":"","%3":false},"operands":[{"ref":"%1","type":"str","value":"0123456789abcdef0123456789abcdef…0123456789abcdef0123456789abcdef"},{"ref":"%2","type":"str","value":""}]}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}}
 = 0
@@ -394,7 +400,7 @@ $ baifai verify m.bf --json --no-cache
 fn f(I)->I ? (> $0 0):$0
 test t:(assert (== (@f 0) 2))
 $ baifai run m.bf --json --no-cache
-{"aliases":2,"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_PRECONDITION","coord":{"region":"pre"},"details":{"arguments":[0]},"message":"function precondition evaluated to false","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[0],"block":0,"node_id":"…","region":"pre"}],"entry_args":[0],"frame_locals":{"$0":0}}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
+{"aliases":2,"diagnostics":[],"holes":[],"nodes":2,"program_id":"…","source":"m.bf","status":"complete","success":false,"tests":[{"contract_steps":…,"diagnostic":{"alias":"f","code":"E_PRECONDITION","coord":{"region":"pre"},"details":{"arguments":[0]},"message":"t breaks the precondition of @f","node_id":"…","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"…","reg":0,"region":"body"},{"alias":"f","args":[0],"block":0,"node_id":"…","region":"pre"}],"entry_args":[0],"frame_locals":{"$0":0}}},"name":"t","node_id":"…","output":"","status":"failed","steps":…}]}
 = 1
 $ baifai verify m.bf --json --no-cache
 {"diagnostics":[],"program_id":"…","reports":[{"alias":"f","certificate":{"solver":"native-dbm-zone","status":"proven","tier":1},"node_id":"…","smt2_available":true}],"success":true}
