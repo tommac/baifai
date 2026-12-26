@@ -64,7 +64,9 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + by_parts() + control() + mixed() + in_order() + refused() + made_up(page, guide) + without_types()
+    bad += by_parts(); two = control() + mixed(); bad += two
+    print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
+    return bad + in_order() + programs() + refused() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -239,6 +241,24 @@ def in_order():
             w = want.format("".join(v + "\n" for v in values)); got = tests(to, calls, way="free")
             if got != w: bad.append(f"{got!r}\n      instead of {w!r}")
     print(f"{'one after the other':22} {len(CALLS) + 1} programs with statements among their calls", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+def programs():
+    """Whole programs of tests/programs.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types. Where that last part is missing, the types can't be found or the answers are the same."""
+    cases = []
+    for block in (HERE / "tests/programs.txt").read_text().split("### ")[1:]:
+        name, rest = block.split("\n", 1); text, *parts = re.split(r"^--- (free|first|typed)\n", rest, flags=re.M); want = dict(zip(parts[::2], parts[1::2]))
+        cases += [(name, text, way, w) for way, w in want.items()] + ([(name, text, "typed", None)] if "free" in want and "typed" not in want else [])
+    def one(case):
+        name, text, way, want = case
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "p.b"); f.write_text(text); got = tests(f, way=way).rstrip("\n")
+            if want is None and re.match(r"line \d+: (?!fails)", got): return ""
+            want = next(w for n, _, way2, w in cases if n == name and way2 == "free") if want is None else want
+        return "" if got == want.rstrip("\n") else f"{name}, {way}: {got!r}\n      instead of {want!r}"
+    with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [b for b in pool.map(one, cases) if b]
+    print(f"{'whole programs':22} {len(cases) - len(bad)} of {len(cases)} runs print what they should", *bad, sep="\n    " if bad else " ")
     return bad
 
 
