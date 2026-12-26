@@ -41,6 +41,6 @@ other(x)
 ? bad(least 0) == "ValueError"
 ? bad(least 2) == False
 ? [x for x in [0 1 2 3] if not bad(least x)] == [2 3]
-? least(0) fails "line 22: a need is not met"
-? other(0) fails "line 30: a need is not met"
+? least(0) fails "line 21: a need is not met"
+? other(0) fails "line 31: a need is not met"
 ? other(3) == 2

@@ -23,7 +23,7 @@ Ask what an agent needs to get the work done, and build that.
 Since nobody reads the code, the checker is its only reader. These three hold whatever the gain, and the earlier one wins.
 
 1. **A claim must hold.** "Proven" covers every input that the stated precondition allows. One false proof is a release blocker. Fix it before any new feature and keep the program that showed it.
-2. **Authority comes from outside the program.** An agent can't grant itself a permission. The operator names the function that decides, and an action without that decision doesn't build.
+2. **Authority comes from outside the program.** An agent can't grant itself a permission. The operator names the only functions that may act, by their content, and an action anywhere else doesn't build.
 3. **Limits hold over time.** A budget, quota or rate must hold for a sequence of any length, not only for one step.
 
 People say what the work is for, what it may do and what it may cost. They never have to approve code by reading it.
@@ -68,7 +68,7 @@ The [signed population rules](EVOLUTION.md) stay as they are. This charter ranks
 |---|---|---|
 | Best for agents | Statements that say what a value is take 64% to 74% less text than Python for 18 functions about related data, with the same answers. They run in Dripstone. | The same in BAIFAI's own source, which takes more than Python today, and a trial with fresh agents. |
 | Limits over time | A spending cap over any list of payments is proven for a fold, a recursion over the list and a counted recursion. | Mutual recursion, conditions on every element of a list, and loops written as blocks. |
-| Permission before action | With `--guard net=@may_send`, a program builds only if each function that performs the effect requires that decision about its own arguments. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. The guard function itself still has to be read by someone. The permission should be stated as data that the gate can check. |
+| Permission before action | With `--guard net=ID`, a program builds only if nothing but the functions that the operator names by their content performs the effect. A native program gets only what it was granted when it was built. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. Someone still has to read the named functions. The permission should be stated as data that the gate can check. |
 | Effects under proof | Functions that read files, use the clock or send data can pass the strict gate for any answer from outside. | Whether the outside system did what it reported. |
 | A checker that holds | A fault that let the Rust verifier prove a false postcondition was found by two separate checks and is fixed. The BAIFAI verifier never had it. | The gate still accepts a test that ignores the result of a comparison, and some misplaced source text without a word ([ledger](../evolution/ITERATIONS.md), Review 2026-12-23 P0). The BAIFAI verifier lacks the new induction, so those proofs have no second opinion yet. |
 | Tests that notice faults | `baifai faults` plants operator, constant and branch faults. | Faults that need two changes at once, or a missing requirement. |

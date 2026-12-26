@@ -79,7 +79,14 @@ assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/types --g
 assemble examples/packed.bfc {o}/a.bf --no-cache --gene nosuch
 verify {bf} --no-cache --require-proven
 check {bf} --strict-total --no-cache --guard net=@may
-check {bf} --guard net=@may
+check {bf} --strict-total --no-cache --guard net=0011
+check {bf} --strict-total --no-cache --guard net=#9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --strict-total --no-cache --guard=net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F --guard=fs.write=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --strict-total --no-cache --guard net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F0
+check {bf} --strict-total --no-cache --guard net
+check {bf} --strict-total --no-cache --guard
+check {bf} --strict-total --no-cache --guard diverge=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --guard net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
 check {bf} --limit 3
 check {bf} other --no-cache
 run {bf} --max-steps -1
@@ -665,7 +672,7 @@ def main():
     commands = a.commands.split(",")
     out = pathlib.Path(a.keep or tempfile.mkdtemp(prefix="zero-")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    names, known = names + FILES, {}
+    names, known, allowed = names + FILES, {}, {}
     if a.files:
         names = sorted(glob.glob(str(ROOT / a.files), recursive=True))
         names = sorted(random.Random(1).sample(names, a.sample)) if a.sample else names
@@ -675,6 +682,7 @@ def main():
                 path = out / f"{kind}_{case['name']}.bfc"
                 path.write_text("!bf2 control\n" + case["source"] + "\n")
                 known[str(path)] = [None] if kind == "accept" else case["expect"]
+                allowed[str(path)] = [f"--guard={effect}={node}" for effect, node in case.get("guard", {}).items()]
         names = list(known)
         if a.mutants:
             names = []
@@ -706,6 +714,7 @@ def main():
             listed = re.search(rb'"tests":\[\{.*?"name":"([^"]+)"', run([rust, "run", str(out / f"{key}.rust.bf"), "--json", "--no-cache"], a.limit)[1])
             test = listed.group(1).decode() if listed else test
         argv = [x.format(bf=out / f"{key}.rust.bf", src=name, out=made, test=test) for x in {**ON_MODULE, **ON_SOURCE}[command]]
+        argv += allowed.get(name, []) if command == "build-total" else []
         got = []
         for program in (rust, free):
             made.unlink(missing_ok=True)

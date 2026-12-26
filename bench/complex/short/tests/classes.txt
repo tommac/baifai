@@ -1,0 +1,2413 @@
+### new_singleton
+class One:
+    inst = None
+    def __new__(cls, *a):
+        if cls.inst is None: cls.inst = super().__new__(cls)
+        return cls.inst
+    def __init__(self, x=0): self.x = x
+print(One(1) is One(2), One().x)
+--- free
+True 0
+### new_object
+class P:
+    def __new__(cls, v):
+        o = object.__new__(cls); o.v = v; return o
+print(P(3).v)
+--- free
+3
+### sub_exception
+class E(Exception):
+    def __init__(self, code, msg="m"):
+        super().__init__(msg); self.code = code
+    def __str__(self): return f"[{self.code}] {super().__str__()}"
+class E2(E): pass
+try: raise E2(5, "bad")
+except E as e: print(e, e.code, repr(e), e.args, type(e).__name__, isinstance(e, Exception))
+--- free
+[5] bad 5 E2('bad') ('bad',) E2 True
+### setattr_own
+class Frozen:
+    def __init__(self, x): object.__setattr__(self, "x", x)
+    def __setattr__(self, k, v): raise AttributeError(f"can't set {k}")
+f = Frozen(1); print(f.x)
+try: f.x = 2
+except AttributeError as e: print(e)
+--- free
+1
+can't set x
+### setattr_super
+class Log:
+    def __init__(self): self.log = []; self.a = 1
+    def __setattr__(self, k, v):
+        super().__setattr__(k, v)
+        if k != "log": self.log.append(k)
+l = Log(); l.b = 2; print(l.log, l.a, l.b)
+--- free
+['a', 'b'] 1 2
+### delattr
+class A: pass
+a = A(); a.x = 1; del a.x; print(hasattr(a, "x"))
+try: a.x
+except AttributeError as e: print(e)
+--- free
+False
+'A' object has no attribute 'x'
+### getattribute_dict
+class A:
+    k = 5
+    def __init__(self): self.x = 1; self.y = 2
+a = A(); print(a.__dict__, vars(a), A.k, a.k); a.__dict__["z"] = 3; print(a.z)
+--- free
+{'x': 1, 'y': 2} {'x': 1, 'y': 2} 5 5
+3
+### init_subclass
+class Base:
+    reg = {}
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        Base.reg[cls.__name__] = cls
+class X(Base): pass
+class Y(Base): pass
+print(sorted(Base.reg))
+--- free
+['X', 'Y']
+### init_subclass_kw
+class Base:
+    reg = {}
+    def __init_subclass__(cls, name=None, **kw):
+        super().__init_subclass__(**kw); cls.nm = name; Base.reg[name] = cls
+class X(Base, name="ex"): pass
+print(Base.reg["ex"].__name__, X.nm, X().nm)
+--- free
+X ex ex
+### descriptor
+class Positive:
+    def __set_name__(self, owner, name): self.name = "_" + name
+    def __get__(self, obj, owner=None):
+        if obj is None: return self
+        return getattr(obj, self.name)
+    def __set__(self, obj, v):
+        if v <= 0: raise ValueError(f"{self.name[1:]} must be positive")
+        setattr(obj, self.name, v)
+class Item:
+    price = Positive(); qty = Positive()
+    def __init__(self, p, q): self.price = p; self.qty = q
+i = Item(3, 4); print(i.price * i.qty)
+try: i.price = -1
+except ValueError as e: print(e)
+--- free
+12
+price must be positive
+### slots
+class P:
+    __slots__ = ("x", "y")
+    def __init__(self, x, y): self.x = x; self.y = y
+p = P(1, 2); print(p.x + p.y)
+try: p.z = 1
+except AttributeError as e: print(e)
+--- free
+3
+'P' object has no attribute 'z' and no __dict__ for setting new attributes
+### abstract
+from abc import ABC, abstractmethod
+class Sh(ABC):
+    @abstractmethod
+    def area(self): ...
+    def twice(self): return 2 * self.area()
+class Sq(Sh):
+    def __init__(self, s): self.s = s
+    def area(self): return self.s ** 2
+print(Sq(3).twice())
+try: Sh()
+except TypeError as e: print(e)
+--- free
+18
+Can't instantiate abstract class Sh without an implementation for abstract method 'area'
+### abstract2
+from abc import ABC, abstractmethod
+class Sh(ABC):
+    @abstractmethod
+    def area(self): ...
+    @property
+    @abstractmethod
+    def name(self): ...
+class Bad(Sh):
+    def area(self): return 1
+try: Bad()
+except TypeError as e: print(e)
+--- free
+Can't instantiate abstract class Bad without an implementation for abstract method 'name'
+### property_full
+class T:
+    def __init__(self): self._v = 1
+    @property
+    def v(self): return self._v
+    @v.setter
+    def v(self, x):
+        if x < 0: raise ValueError("neg")
+        self._v = x
+    @v.deleter
+    def v(self): self._v = None
+t = T(); t.v = 5; print(t.v); t.v += 1; print(t.v); del t.v; print(t.v)
+try: t.v = -1
+except ValueError as e: print(e)
+--- free
+5
+6
+None
+neg
+### property_ro
+class T:
+    @property
+    def v(self): return 1
+try: T().v = 2
+except AttributeError as e: print(e)
+--- free
+property 'v' of 'T' object has no setter
+### classmethods
+class D:
+    n = 0
+    def __init__(self, v): self.v = v; type(self).n += 1
+    @classmethod
+    def of(cls, s): return cls(int(s))
+    @staticmethod
+    def ok(s): return s.isdigit()
+class E(D): pass
+print(D.of("5").v, E.of("6").__class__.__name__, D.ok("a"), D.n, E.n)
+--- free
+5 E False 1 2
+### operators
+class V:
+    def __init__(s, x, y): s.x = x; s.y = y
+    def __add__(s, o): return V(s.x + o.x, s.y + o.y)
+    def __radd__(s, o): return s if o == 0 else NotImplemented
+    def __mul__(s, k): return V(s.x * k, s.y * k)
+    __rmul__ = __mul__
+    def __neg__(s): return V(-s.x, -s.y)
+    def __abs__(s): return (s.x ** 2 + s.y ** 2) ** .5
+    def __eq__(s, o): return (s.x, s.y) == (o.x, o.y)
+    def __hash__(s): return hash((s.x, s.y))
+    def __repr__(s): return f"V({s.x}, {s.y})"
+    def __bool__(s): return bool(s.x or s.y)
+    def __iter__(s): yield s.x; yield s.y
+    def __matmul__(s, o): return s.x * o.x + s.y * o.y
+print(V(1, 2) + V(3, 4), 2 * V(1, 2), -V(1, 2), abs(V(3, 4)), sum([V(1, 1), V(2, 2)]), V(1, 2) @ V(3, 4), list(V(1, 2)), bool(V(0, 0)), len({V(1, 2), V(1, 2)}))
+x, y = V(5, 6); print(x, y)
+--- free
+V(4, 6) V(2, 4) V(-1, -2) 5.0 V(3, 3) 11 [1, 2] False 1
+5 6
+### setitem_tuple
+class G:
+    def __init__(s): s.d = {}
+    def __setitem__(s, k, v): s.d[k] = v
+    def __getitem__(s, k): return s.d[k]
+    def __delitem__(s, k): del s.d[k]
+    def __contains__(s, k): return k in s.d
+g = G(); g[1, 2] = 5; print(g[1, 2], (1, 2) in g); del g[1, 2]; print((1, 2) in g)
+--- free
+5 True
+False
+### mixin
+class J:
+    def js(self): return str(self.__dict__)
+class N(J):
+    def __init__(self): self.a = 1
+print(N().js(), N.__name__, N.__qualname__, N.__module__, N().__class__.__name__)
+--- free
+{'a': 1} N N __main__ N
+### dataclass_post
+from dataclasses import dataclass, field
+@dataclass
+class R:
+    w: float
+    h: float = 1.0
+    area: float = field(init=False)
+    log: list = field(default_factory=list)
+    kind: str = "r"
+    def __post_init__(self): self.area = self.w * self.h
+r = R(2, 3); print(r, r.area, R(2) == R(2), R(1).log is R(1).log)
+--- free
+R(w=2, h=3, area=6, log=[], kind='r') 6 True False
+### dataclass_inherit
+from dataclasses import dataclass
+@dataclass
+class A:
+    x: int
+    def s(self): return self.x
+@dataclass
+class B(A):
+    y: int = 5
+b = B(1); print(b, b.s(), B(1, 2) == B(1, 2), A(1) == B(1))
+--- free
+B(x=1, y=5) 1 True False
+### dataclass_kwonly
+from dataclasses import dataclass, field, KW_ONLY
+@dataclass(kw_only=True)
+class A:
+    x: int
+    y: int = 2
+@dataclass
+class B:
+    a: int
+    _: KW_ONLY
+    b: int = 3
+print(A(x=1), B(1, b=5))
+--- free
+A(x=1, y=2) B(a=1, b=5)
+### dataclass_slots
+from dataclasses import dataclass
+from typing import ClassVar, Optional
+@dataclass(slots=True)
+class A:
+    n: ClassVar[int] = 0
+    x: int
+    y: Optional[int] = None
+print(A(1), A.n)
+--- free
+A(x=1, y=None) 0
+### namedtuple_cls
+from typing import NamedTuple
+class P(NamedTuple):
+    x: int
+    y: int = 0
+    def norm(self): return self.x + self.y
+p = P(1); print(p, p.norm(), p._replace(y=4), p._asdict(), P._fields, p[0], P._make([5, 6]), p == (1, 0), tuple(p), p.count(1), p.index(0), len(p), p + (3,))
+--- free
+P(x=1, y=0) 1 P(x=1, y=4) {'x': 1, 'y': 0} ('x', 'y') 1 P(x=5, y=6) True (1, 0) 1 1 2 (1, 0, 3)
+### generator_next_default
+c = (x for x in [1]); print(next(c), next(c, "none"))
+try: next(c)
+except StopIteration: print("stop")
+--- free
+1 none
+stop
+### with_two
+class R:
+    def __init__(s, n): s.n = n
+    def __enter__(s): print("open", s.n); return s
+    def __exit__(s, t, v, tb): print("close", s.n, t.__name__ if t else None); return s.n == 1
+with R(1) as a, R(2) as b: raise KeyError("k")
+print("ok")
+--- free
+open 1
+open 2
+close 2 KeyError
+close 1 KeyError
+ok
+### closures
+def mk():
+    n = 0
+    def inc():
+        nonlocal n; n += 1; return n
+    return inc
+a = mk(); a(); print(a(), mk()())
+fs = [lambda i=i: i * 2 for i in range(3)]; print([f() for f in fs])
+gs = [lambda: i for i in range(3)]; print([g() for g in gs])
+--- free
+2 1
+[0, 2, 4]
+[2, 2, 2]
+### decorator_method
+def log(f):
+    def g(self, *a): self.l.append(f.__name__); return f(self, *a)
+    return g
+class A:
+    def __init__(s): s.l = []
+    @log
+    def go(s, x): return x * 2
+a = A(); print(a.go(4), a.l)
+--- free
+8 ['go']
+### match_class
+from dataclasses import dataclass
+@dataclass
+class Pt:
+    x: int
+    y: int
+def w(p):
+    match p:
+        case Pt(x=0, y=0): return "o"
+        case Pt(0, y): return f"y{y}"
+        case Pt(x, y) if x == y: return "diag"
+        case [a, *r]: return (a, r)
+        case {"k": v, **rest}: return (v, rest)
+        case int() | float() as n: return n * 2
+        case str(s): return s
+        case None: return "none"
+        case _: return "?"
+print(w(Pt(0, 0)), w(Pt(0, 3)), w(Pt(2, 2)), w(Pt(1, 2)), w([1, 2, 3]), w({"k": 1, "z": 2}), w(5), w("q"), w(None))
+--- free
+o y3 diag ? (1, [2, 3]) (1, {'z': 2}) 10 q none
+### walrus_etc
+import re
+if (m := re.match(r"(\d+)", "12ab")): print(m[1])
+print([y for x in range(4) if (y := x * 2) > 2], *[1, 2], sep="-")
+a, *b, c = range(5); print(a, b, c); (p, q), r = (1, 2), 3; print(p, q, r)
+--- free
+12
+[4, 6]-1-2
+0 [1, 2, 3] 4
+1 2 3
+### str_methods_obj
+class T:
+    def __init__(s, d): s.d = d
+    def __format__(s, f): return f"<{s.d:{f}}>" if f else f"<{s.d}>"
+    def __str__(s): return "T!"
+print(f"{T(5):03d}", f"{T(5)}", f"{T(5)!s}", "{:>4}".format(T(5)), format(T(2), "x"))
+--- free
+<005> <5> T! <   5> <2>
+### compare_total
+from functools import total_ordering
+@total_ordering
+class V:
+    def __init__(s, t): s.t = tuple(map(int, t.split(".")))
+    def __eq__(s, o): return s.t == o.t
+    def __lt__(s, o): return s.t < o.t
+print(V("1.2") >= V("1.1"), max([V("1"), V("2.0")]).t, sorted([V("2"), V("1")])[0].t, V("1") != V("2"))
+--- free
+True (2, 0) (1,) True
+### class_vars
+class A:
+    items = []
+    count = 0
+    def add(self, x): self.items.append(x); self.count += 1
+a = A(); b = A(); a.add(1); b.add(2); print(A.items, a.count, A.count); A.count = 7; print(b.__class__.count, A().count)
+--- free
+[1, 2] 1 0
+7 7
+### nested_class
+class Tree:
+    class Node:
+        def __init__(self, v): self.v = v; self.k = []
+    def __init__(self): self.root = Tree.Node(1); self.root.k.append(self.Node(2))
+print(Tree().root.k[0].v, Tree.Node.__qualname__)
+--- free
+2 Tree.Node
+### repr_default
+class A:
+    def __init__(self): self.x = 1
+print(type(A()), A, type(A), str(A()).split(" at ")[0])
+--- free
+<class '__main__.A'> <class '__main__.A'> <class 'type'> <__main__.A object
+### eq_hash_none
+class A:
+    def __eq__(self, o): return True
+try: {A(): 1}
+except TypeError as e: print(e)
+--- free
+unhashable type: 'A'
+### type_calls
+C = type("C", (), {"x": 5, "f": lambda self: self.x * 2}); print(C().f(), C.__name__)
+print(type(1)("5"), type("a") is str, type([]) == list, callable(C), callable(5), type(None).__name__)
+--- free
+10 C
+5 True True True False NoneType
+### assert_raise
+try: assert 1 == 2, "msg"
+except AssertionError as e: print(e)
+try: raise ValueError
+except ValueError as e: print(repr(e))
+try: [].pop()
+except IndexError as e: print(e)
+try: raise SystemExit(3)
+except SystemExit as e: print(e.code)
+--- free
+msg
+ValueError()
+pop from empty list
+3
+### stopiter_iter
+class C:
+    def __init__(s, n): s.n = n
+    def __iter__(s): return s
+    def __next__(s):
+        if s.n == 0: raise StopIteration
+        s.n -= 1; return s.n
+print(list(C(3)), sum(C(4)), max(C(3)), [a + b for a, b in zip(C(3), C(3))])
+it = iter(C(2)); print(next(it), next(it), next(it, None))
+--- free
+[2, 1, 0] 6 2 [4, 2, 0]
+1 0 None
+### for_else_while_else
+for i in range(3):
+    if i == 5: break
+else: print("else")
+n = 3
+while n: n -= 1
+else: print("w")
+--- free
+else
+w
+### global_state
+total = 0
+def add(n):
+    global total; total += n
+add(5); add(6); print(total)
+--- free
+11
+### recursion_error
+def f(n): return f(n + 1)
+try: f(0)
+except RecursionError as e: print("rec", str(e)[:32])
+--- free
+rec maximum recursion depth exceeded
+### star_args
+def f(a, /, b, *c, d=4, **e): return (a, b, c, d, e)
+print(f(1, 2, 3, d=5, z=6), f(*[1, 2], **{"d": 3}), f(1, b=2))
+try: f()
+except TypeError as e: print(e)
+try: f(1, 2, d=1, a=3)
+except TypeError as e: print(e)
+--- free
+(1, 2, (3,), 5, {'z': 6}) (1, 2, (), 3, {}) (1, 2, (), 4, {})
+f() missing 2 required positional arguments: 'a' and 'b'
+### operator_iadd
+class A:
+    def __init__(s): s.l = []
+    def __iadd__(s, x): s.l.append(x); return s
+    def __len__(s): return len(s.l)
+    def __lshift__(s, x): s.l.append(x); return s
+    def __getattr__(s, k): return k.upper()
+a = A(); a += 1; a += 2; a << 3 << 4; print(a.l, len(a), a.foo)
+--- free
+[1, 2, 3, 4] 4 FOO
+### int_index
+class I:
+    def __index__(s): return 2
+    def __int__(s): return 7
+    def __float__(s): return 1.5
+print([1, 2, 3][I()], int(I()), float(I()), range(I()), "ab" * I(), hex(I()))
+--- free
+3 7 1.5 range(0, 2) abab 0x2
+### reversed_own
+class A:
+    def __reversed__(s): return iter([3, 2])
+    def __len__(s): return 2
+    def __getitem__(s, i): return i
+print(list(reversed(A())))
+--- free
+[3, 2]
+### bytes_iter
+print(bytes(range(3)), b"ab"[0], b"a" + b"b")
+--- free
+b'\x00\x01\x02' 97 b'ab'
+### mod_main
+def main(): print("m")
+if __name__ == "__main__": main()
+--- free
+m
+### type_alias_isinstance
+print(isinstance(5, int | str), isinstance([], (list, tuple)), isinstance({}, dict), issubclass(bool, int), isinstance(True, int))
+--- free
+True True True True True
+### object_sentinel
+S = object(); print(S is S, S == object(), type(S).__name__)
+--- free
+True False object
+### int_enum_iter
+from enum import Enum, auto
+class C(Enum):
+    R = auto(); G = auto()
+    def nxt(self): m = list(C); return m[(m.index(self) + 1) % len(m)]
+print(C.R.nxt(), C["G"], C(1), [c.name for c in C], C.R in C)
+--- free
+C.G C.G C.R ['R', 'G'] True
+### diamond
+class A:
+    def f(self): return "A"
+    def g(self): return "gA"
+class B(A):
+    def g(self): return "B" + super().g()
+class C(A):
+    def f(self): return "C"
+    def g(self): return "C" + super().g()
+class D(B, C):
+    def g(self): return "D" + super().g()
+print(D().f(), D().g())
+--- free
+C DBCgA
+### diamond_init
+class A:
+    def __init__(self):
+        self.log = ["A"]
+class B(A):
+    def __init__(self):
+        super().__init__()
+        self.log.append("B")
+class C(A):
+    def __init__(self):
+        super().__init__()
+        self.log.append("C")
+class D(B, C):
+    def __init__(self):
+        super().__init__()
+        self.log.append("D")
+print(D().log)
+--- free
+['A', 'C', 'B', 'D']
+### mro_bad
+try:
+    class A: pass
+    class B(A): pass
+    class C(A, B): pass
+except TypeError as e:
+    print("TypeError")
+--- free
+TypeError
+### dict_update
+class A:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+a = A(x=1, y=2)
+print(a.x + a.y, a.__dict__)
+a.__dict__["z"] = 5
+print(a.z, "z" in a.__dict__)
+--- free
+3 {'x': 1, 'y': 2}
+5 True
+### vars_live
+class A:
+    pass
+a = A()
+vars(a)["q"] = 3
+print(a.q, vars(a))
+--- free
+3 {'q': 3}
+### dataclass_hash
+from dataclasses import dataclass
+@dataclass
+class P:
+    x: int
+try:
+    print(len({P(1)}))
+except TypeError as e:
+    print(e)
+@dataclass(frozen=True)
+class Q:
+    x: int
+print(len({Q(1), Q(1)}))
+--- free
+unhashable type: 'P'
+1
+### dataclass_eq_kinds
+from dataclasses import dataclass
+@dataclass
+class P:
+    x: int
+@dataclass
+class R:
+    x: int
+print(P(1) == R(1), P(1) == P(1), P(1) != P(2), P(1) == 1)
+--- free
+False True True False
+### dataclass_noorder
+from dataclasses import dataclass
+@dataclass
+class P:
+    x: int
+try:
+    print(P(1) < P(2))
+except TypeError as e:
+    print(e)
+try:
+    print(sorted([P(2), P(1)]))
+except TypeError as e:
+    print(e)
+--- free
+'<' not supported between instances of 'P' and 'P'
+'<' not supported between instances of 'P' and 'P'
+### dataclass_eq_false
+from dataclasses import dataclass
+@dataclass(eq=False)
+class P:
+    x: int
+a = P(1)
+print(a == P(1), a == a)
+--- free
+False True
+### dataclass_mutable_default
+from dataclasses import dataclass
+try:
+    @dataclass
+    class P:
+        x: list = []
+    print("no")
+except ValueError as e:
+    print(e)
+--- free
+mutable default <class 'list'> for field x is not allowed: use default_factory
+### dataclass_order
+from dataclasses import dataclass
+try:
+    @dataclass
+    class P:
+        x: int = 0
+        y: int
+    print("no")
+except TypeError as e:
+    print(e)
+--- free
+non-default argument 'y' follows default argument 'x'
+### dataclass_repr_false
+from dataclasses import dataclass, field
+@dataclass
+class A:
+    x: int
+    y: int = field(default=2, repr=False)
+    z: int = field(default=0, compare=False)
+print(A(1), A(1, 2, 3) == A(1, 2, 4), A(1, 3) == A(1, 2))
+--- free
+A(x=1, z=0) True False
+### dataclass_init_false
+from dataclasses import dataclass, field
+@dataclass
+class A:
+    x: int
+    y: int = field(init=False)
+    def __post_init__(self):
+        self.y = self.x * 2
+print(A(4))
+try:
+    A(1, 2)
+except TypeError as e:
+    print(e)
+--- free
+A(x=4, y=8)
+A.__init__() takes 2 positional arguments but 3 were given
+### dataclass_repr_text
+from dataclasses import dataclass
+@dataclass(repr=False)
+class A:
+    x: int
+print(repr(A(1)).startswith("<__main__.A object at"))
+--- free
+True
+### getattr_fallback
+class A:
+    def __init__(self):
+        self.a = 1
+    def __getattr__(self, n):
+        if n.startswith("_"):
+            raise AttributeError(n)
+        return n * 2
+a = A()
+print(a.a, a.zz, hasattr(a, "_q"), getattr(a, "_q", 7))
+--- free
+1 zzzz False 7
+### setattr_class
+class A:
+    n = 0
+    def inc(self):
+        A.n += 1
+        self.n += 1
+a = A()
+a.inc()
+b = A()
+b.inc()
+print(A.n, a.n, b.n)
+--- free
+2 2 3
+### class_list_shared
+class A:
+    xs = []
+    def add(self, x):
+        self.xs.append(x)
+A().add(1)
+A().add(2)
+print(A.xs)
+--- free
+[1, 2]
+### delattr_dataclass
+from dataclasses import dataclass
+@dataclass
+class P:
+    x: int
+    y: int = 4
+p = P(1, 2)
+del p.y
+print(p.y, hasattr(p, "x"), p.__dict__)
+--- free
+4 True {'x': 1}
+### eq_reflected
+class A:
+    def __eq__(self, o):
+        return NotImplemented
+class B:
+    def __eq__(self, o):
+        return "b"
+print(A() == B(), A() == A(), A() != B())
+--- free
+b False False
+### eq_order_sub
+class A:
+    def __lt__(self, o): return True
+print(A() < A(), A() > A())
+try:
+    A() <= A()
+except TypeError as e:
+    print(e)
+--- free
+True True
+'<=' not supported between instances of 'A' and 'A'
+### ne_from_eq
+class A:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return self.x == o.x
+print(A(1) != A(1), A(1) != A(2), A(1) in [A(1)], [A(1), A(2)].index(A(2)), [A(1), A(1)].count(A(1)))
+--- free
+False True True 1 2
+### hash_eq_dict
+class A:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return self.x == o.x
+    def __hash__(self): return hash(self.x)
+d = {A(1): "a"}
+print(d[A(1)], len({A(1), A(1), A(2)}), A(3) in d)
+--- free
+a 2 False
+### hash_mutating
+class A:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return self.x == o.x
+    def __hash__(self): return hash(self.x)
+a = A(1)
+d = {a: 1}
+a.x = 2
+print(A(1) in d, A(2) in d, a in d)
+--- free
+False False False
+### bool_len
+class A:
+    def __init__(self, n): self.n = n
+    def __len__(self): return self.n
+print(bool(A(0)), bool(A(2)), not A(0), 1 if A(0) else 2, A(0) or 5, [x.n for x in [A(0), A(1)] if x])
+--- free
+False True True 2 5 [1]
+### bool_own
+class A:
+    def __bool__(self): return False
+print(bool(A()), "y" if A() else "n", any([A()]), all([A()]), list(filter(None, [A(), 1])))
+--- free
+False n False False [1]
+### iter_own
+class A:
+    def __iter__(self):
+        yield 1
+        yield 2
+a = A()
+print(list(a), sum(a), max(a), 2 in a, [*a], dict.fromkeys(a), tuple(a), sorted(a, reverse=True))
+x, y = a
+print(x, y)
+--- free
+[1, 2] 3 2 True [1, 2] {1: None, 2: None} (1, 2) [2, 1]
+1 2
+### iter_class_state
+class Count:
+    def __init__(self, n): self.n = n; self.i = 0
+    def __iter__(self): return self
+    def __next__(self):
+        if self.i >= self.n: raise StopIteration
+        self.i += 1
+        return self.i
+c = Count(5)
+print(next(c), next(c), list(c), list(c), next(c, "end"))
+for x in Count(9):
+    if x == 3: break
+print(x)
+--- free
+1 2 [3, 4, 5] [] end
+3
+### getitem_iter
+class A:
+    def __getitem__(self, i):
+        if i > 3: raise IndexError
+        return i * i
+print(list(A()), [x for x in A()], 4 in A(), 5 in A())
+--- free
+[0, 1, 4, 9] [0, 1, 4, 9] True False
+### contains_own
+class A:
+    def __contains__(self, x): return x == 3
+print(3 in A(), 4 in A(), 4 not in A())
+--- free
+True False True
+### call_own
+class A:
+    def __init__(self): self.n = 0
+    def __call__(self, x=1): self.n += x; return self.n
+a = A()
+a(); a(5)
+print(a.n, callable(a), list(map(a, [1, 2])))
+--- free
+6 True [7, 9]
+### str_repr
+class A:
+    def __str__(self): return "s"
+    def __repr__(self): return "r"
+class B:
+    def __repr__(self): return "r2"
+print(A(), [A()], str(A()), repr(A()), f"{A()} {A()!r}", "%s %r" % (A(), A()), B(), str(B()), {"a": A()}, (B(),))
+--- free
+s [r] s r s r s r r2 r2 {'a': r} (r2,)
+### str_only
+class A:
+    def __str__(self): return "s"
+print(A(), str([A()]).startswith("[<__main__.A object at"))
+--- free
+s True
+### format_own
+class A:
+    def __format__(self, s): return "<" + s + ">"
+print(f"{A()}", f"{A():>5}", format(A(), "x"), format(A()), "{:q}".format(A()))
+--- free
+<> <>5> <x> <> <q>
+### format_plain
+class A:
+    def __str__(self): return "s"
+print(f"{A()}")
+try:
+    print(f"{A():>5}")
+except TypeError as e:
+    print(e)
+--- free
+s
+unsupported format string passed to A.__format__
+### arith_reflected
+class M:
+    def __init__(self, v): self.v = v
+    def __add__(self, o): return M(self.v + (o.v if isinstance(o, M) else o))
+    __radd__ = __add__
+    def __mul__(self, k): return M(self.v * k)
+    def __rmul__(self, k): return M(k * self.v * 10)
+    def __repr__(self): return f"M({self.v})"
+print(sum([M(1), M(2)]), 3 + M(1), 2 * M(3), M(3) * 2)
+--- free
+M(3) M(4) M(60) M(6)
+### arith_missing
+class M: pass
+for f in (lambda: M() + 1, lambda: 1 + M(), lambda: -M(), lambda: M()[0], lambda: len(M()), lambda: iter(M()), lambda: M()(), lambda: M() < M(), lambda: int(M())):
+    try: print(f())
+    except TypeError as e: print(e)
+--- free
+unsupported operand type(s) for +: 'M' and 'int'
+unsupported operand type(s) for +: 'int' and 'M'
+bad operand type for unary -: 'M'
+'M' object is not subscriptable
+object of type 'M' has no len()
+'M' object is not iterable
+'M' object is not callable
+'<' not supported between instances of 'M' and 'M'
+int() argument must be a string, a bytes-like object or a real number, not 'M'
+### iadd
+class A:
+    def __init__(self): self.l = []
+    def __iadd__(self, x): self.l.append(x); return self
+a = b = A()
+a += 1
+a += 2
+print(b.l, a is b)
+--- free
+[1, 2] True
+### iadd_fallback
+class A:
+    def __init__(self, x): self.x = x
+    def __add__(self, y): return A(self.x + y)
+a = b = A(1)
+a += 1
+print(a.x, b.x)
+--- free
+2 1
+### copy_own
+import copy
+class A:
+    def __init__(self): self.l = [1]; self.d = {"a": [2]}
+a = A()
+b = copy.copy(a); c = copy.deepcopy(a)
+a.l.append(5); a.d["a"].append(6); a.z = 1
+print(b.l, c.l, c.d, hasattr(b, "z"))
+--- free
+[1, 5] [1] {'a': [2]} False
+### copy_hooks
+import copy
+class A:
+    def __init__(self, x): self.x = x
+    def __copy__(self): return A(self.x + 1)
+    def __deepcopy__(self, memo): return A(self.x + 10)
+print(copy.copy(A(1)).x, copy.deepcopy(A(1)).x, copy.deepcopy([A(1)])[0].x)
+--- free
+2 11 11
+### deepcopy_cycle
+import copy
+class N:
+    def __init__(self): self.next = None
+a = N(); b = N(); a.next = b; b.next = a
+c = copy.deepcopy(a)
+print(c.next.next is c, c is not a, c.next is not b)
+--- free
+True True True
+### classmethod_sub
+class A:
+    n = "A"
+    @classmethod
+    def make(cls): return cls()
+    @classmethod
+    def name(cls): return cls.n
+    @staticmethod
+    def st(x): return x + 1
+class B(A):
+    n = "B"
+print(type(B.make()).__name__, B.name(), B().name(), A.st(1), B().st(2))
+--- free
+B B B 2 3
+### class_attr_method
+class A:
+    f = len
+    g = lambda self, x: x + 1
+    h = staticmethod(lambda x: x * 2)
+print(A().g(1), A().h(4), A.h(4), A().f([1]))
+--- free
+2 8 8 1
+### isinstance_things
+class A: pass
+class B(A): pass
+print(isinstance(B(), A), issubclass(B, A), issubclass(A, B), isinstance(B(), (int, A)), type(B()) is A, type(B()) == B, isinstance(1, int), isinstance(True, int), isinstance(1.0, int), isinstance([], (list, tuple)))
+--- free
+True True False True False True True True False True
+### class_body_code
+class A:
+    t = []
+    for i in range(3):
+        t.append(i * i)
+    n = len(t)
+    if n > 2:
+        def big(self): return True
+    else:
+        def big(self): return False
+print(A.t, A.n, A.i, A().big())
+--- free
+[0, 1, 4] 3 2 True
+### class_scope
+x = "outer"
+class A:
+    x = "inner"
+    def f(self): return x
+    y = [x for _ in range(2)]
+print(A().f(), A.y)
+--- free
+outer ['outer', 'outer']
+### closure_class
+def mk(n):
+    class A:
+        def f(self): return n
+    return A
+print(mk(3)().f(), mk(4)().f(), mk(1) is mk(1))
+--- free
+3 4 False
+### property_inherit
+class A:
+    @property
+    def x(self): return 1
+class B(A):
+    @property
+    def x(self): return super().x + 1
+print(B().x)
+try:
+    B().x = 5
+except AttributeError as e:
+    print(e)
+--- free
+2
+property 'x' of 'B' object has no setter
+### property_cached
+from functools import cached_property
+class A:
+    n = 0
+    @cached_property
+    def x(self):
+        A.n += 1
+        return 5
+a = A()
+print(a.x, a.x, A.n, a.__dict__)
+--- free
+5 5 1 {'x': 5}
+### private_mangle
+class A:
+    def __init__(self): self.__x = 1
+    def get(self): return self.__x
+class B(A):
+    def __init__(self):
+        super().__init__()
+        self.__x = 2
+    def get2(self): return self.__x
+b = B()
+print(b.get(), b.get2(), sorted(b.__dict__), hasattr(b, "__x"))
+--- free
+1 2 ['_A__x', '_B__x'] False
+### exception_attrs
+class E(Exception):
+    def __init__(self, m, code):
+        super().__init__(m)
+        self.code = code
+try:
+    raise E("bad", 5)
+except E as e:
+    print(e, e.code, e.args, repr(e), str(e))
+--- free
+bad 5 ('bad',) E('bad') bad
+### exception_noinit
+class E(Exception): pass
+try:
+    raise E("a", 1)
+except Exception as e:
+    print(e, e.args, repr(e), type(e).__name__, isinstance(e, E))
+--- free
+('a', 1) ('a', 1) E('a', 1) E True
+### exception_str
+class E(Exception):
+    def __str__(self): return "own"
+try: raise E("x")
+except E as e: print(e, repr(e), [e])
+--- free
+own E('x') [E('x')]
+### exception_hier
+class A(ValueError): pass
+class B(A): pass
+for x in (B, A, KeyError):
+    try: raise x("m")
+    except A: print("A")
+    except (ValueError, LookupError) as e: print(type(e).__name__)
+--- free
+A
+A
+KeyError
+### exception_noargs
+class E(Exception):
+    def __init__(self, x): self.x = x
+try: raise E(3)
+except E as e: print(e.x, e.args, str(e), repr(e))
+--- free
+3 (3,) 3 E(3)
+### raise_class
+class E(Exception): pass
+try: raise E
+except E as e: print(repr(e), e.args)
+--- free
+E() ()
+### finally_order
+def f():
+    try:
+        return "try"
+    finally:
+        print("fin")
+def g():
+    for i in range(3):
+        try:
+            if i == 1: continue
+            print(i)
+        finally:
+            print("f", i)
+def h():
+    try: return 1
+    finally: return 2
+print(f()); g(); print(h())
+--- free
+fin
+try
+0
+f 0
+f 1
+2
+f 2
+2
+### named_except_gone
+try: raise ValueError(1)
+except ValueError as e: pass
+try: print(e)
+except NameError: print("gone")
+--- free
+gone
+### enum_more
+from enum import Enum, auto, IntEnum, unique
+class C(Enum):
+    R = 1
+    G = 2
+    B = auto()
+    X = 1
+    @property
+    def low(self): return self.name.lower()
+print(list(C), C.X, C.X is C.R, C("R") if False else C(2), C["B"].value, C.R.low, len(C), C.R in C, C.R == 1, {C.R: 5}[C.R], repr(C.G))
+try: C.R = 5
+except AttributeError as e: print("no")
+--- free
+[<C.R: 1>, <C.G: 2>, <C.B: 3>] C.R True C.G 3 r 3 True False 5 <C.G: 2>
+no
+### namedtuple_more
+from collections import namedtuple
+P = namedtuple("P", "x y", defaults=[5])
+p = P(1)
+print(p, p == (1, 5), p[0], p[-1], len(p), list(p), p + (1,), p._replace(x=9), p._asdict(), P._fields, hash(p) == hash((1, 5)), isinstance(p, tuple), max(P(1, 2), P(1, 3)))
+x, y = p
+try: p.x = 3
+except AttributeError as e: print("no")
+--- free
+P(x=1, y=5) True 1 5 2 [1, 5] (1, 5, 1) P(x=9, y=5) {'x': 1, 'y': 5} ('x', 'y') True True P(x=1, y=3)
+no
+### typing_namedtuple
+from typing import NamedTuple
+class P(NamedTuple):
+    x: int
+    y: int = 2
+    def s(self): return self.x + self.y
+print(P(1).s(), P(1), P(1) < P(2), [P(3), P(1)].index(P(1)), sorted([P(3), P(1)]))
+--- free
+3 P(x=1, y=2) True 1 [P(x=1, y=2), P(x=3, y=2)]
+### total_ordering
+from functools import total_ordering
+@total_ordering
+class A:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return self.x == o.x
+    def __lt__(self, o): return self.x < o.x
+print(A(1) <= A(1), A(2) > A(1), A(1) >= A(2), max(A(1), A(5)).x, min([A(3), A(2)]).x, sorted([A(3), A(1)])[0].x)
+--- free
+True True False 5 2 1
+### object_identity
+class A: pass
+a = A(); b = A()
+print(a == b, a is a, a != b, a in [b], [a, b].index(b), len({a, b, a}), id(a) == id(a), a == None)
+--- free
+False True True False 1 2 True False
+### list_eq_identity
+class A:
+    def __eq__(self, o): return False
+    __hash__ = None
+a = A()
+print(a == a, a in [a], [a] == [a], [a].index(a))
+--- free
+False True True 0
+### method_identity
+class A:
+    def f(self): return 1
+a = A()
+g = a.f
+print(g(), A.f(a), a.f == a.f, getattr(a, "f")())
+--- free
+1 1 True 1
+### dynamic
+class A: pass
+A.f = lambda self: 7
+A.g = 5
+a = A()
+setattr(a, "k", 3)
+print(a.f(), a.g, a.k, hasattr(A, "f"), getattr(a, "zz", None))
+--- free
+7 5 3 True None
+### type_make
+A = type("A", (), {"x": 1, "f": lambda self: self.x + 1})
+print(A().f(), A.__name__)
+--- free
+2 A
+### super_args
+class A:
+    def f(self, x=1): return x
+class B(A):
+    def f(self, x=2): return super(B, self).f(x) + A.f(self) 
+print(B().f())
+--- free
+3
+### super_static
+class A:
+    @staticmethod
+    def s(x): return x
+    @classmethod
+    def c(cls): return cls.__name__
+class B(A):
+    @staticmethod
+    def s(x): return A.s(x) + 1
+    @classmethod
+    def c(cls): return "B" + super().c()
+print(B.s(1), B.c(), B().c())
+--- free
+2 BB BB
+### abstract_ok
+from abc import ABC, abstractmethod
+class A(ABC):
+    @property
+    @abstractmethod
+    def x(self): ...
+    @abstractmethod
+    def f(self): return 1
+class B(A):
+    @property
+    def x(self): return 4
+    def f(self): return super().f() + 1
+print(B().x, B().f())
+class C(A):
+    def f(self): return 0
+for k in (A, C):
+    try: k()
+    except TypeError as e: print(e)
+class D:
+    @abstractmethod
+    def f(self): pass
+print(D() is not None)
+--- free
+4 2
+Can't instantiate abstract class A without an implementation for abstract methods 'f', 'x'
+Can't instantiate abstract class C without an implementation for abstract method 'x'
+True
+### generic_cls
+from typing import Generic, TypeVar, Protocol
+T = TypeVar("T")
+class S(Generic[T]):
+    def __init__(self) -> None: self.i: list[T] = []
+    def push(self, x: T) -> None: self.i.append(x)
+class P(Protocol):
+    def f(self) -> int: ...
+s = S[int]()
+s.push(1)
+print(s.i)
+--- free
+[1]
+### matmul_etc
+class A:
+    def __matmul__(s, o): return "m"
+    def __floordiv__(s, o): return "f"
+    def __mod__(s, o): return "%"
+    def __pow__(s, o): return "p"
+    def __lshift__(s, o): return "l"
+    def __and__(s, o): return "a"
+    def __neg__(s): return "n"
+    def __invert__(s): return "i"
+    def __abs__(s): return "ab"
+    def __divmod__(s, o): return "dm"
+    def __round__(s, n=None): return "r"
+    def __int__(s): return 5
+    def __float__(s): return 2.5
+a = A()
+print(a @ a, a // 1, a % 1, a ** 2, a << 1, a & 1, -a, ~a, abs(a), divmod(a, 1), round(a), int(a), float(a))
+--- free
+m f % p l a n i ab dm r 5 2.5
+### instance_method_store
+class A:
+    def __init__(self):
+        self.h = {"a": self.fa, "b": self.fb}
+        self.n = 0
+    def fa(self): self.n += 1; return self.n
+    def fb(self): self.n += 10; return self.n
+a = A()
+print(a.h["a"](), a.h["b"](), a.n)
+--- free
+1 11 11
+### with_own
+class R:
+    def __enter__(self): print("in"); return 5
+    def __exit__(self, t, v, tb): print("out", t.__name__ if t else None, v); return True
+with R() as x: print(x)
+with R(): raise ValueError("q")
+with R() as a, R() as b: print(a, b)
+print("end")
+--- free
+in
+5
+out None None
+in
+out ValueError q
+in
+in
+5 5
+out None None
+out None None
+end
+### slots_inherit
+class A:
+    __slots__ = ("x",)
+class B(A):
+    pass
+class C(A):
+    __slots__ = ("y",)
+b = B(); b.z = 1
+c = C(); c.x = 1; c.y = 2
+print(b.z, c.x + c.y)
+try: c.z = 1
+except AttributeError: print("no")
+try: C().x
+except AttributeError as e: print("unset")
+--- free
+1 3
+no
+unset
+### static_counter
+class A:
+    _n = 0
+    def __init__(self):
+        type(self)._n += 1
+        self.id = self._n
+class B(A): pass
+A(); A(); b = B()
+print(A._n, B._n, b.id)
+--- free
+2 3 3
+### getattr_dyn
+class A:
+    def f_a(self): return 1
+    def f_b(self): return 2
+a = A()
+print([getattr(a, "f_" + k)() for k in "ab"], getattr(A, "f_a")(a))
+--- free
+[1, 2] 1
+### order_mixed
+class V:
+    def __init__(s, x): s.x = x
+    def __gt__(s, o): return s.x > o.x
+print(max([V(1), V(3)], key=lambda v: v.x).x, V(1) < V(2), max(V(1), V(4)).x)
+--- free
+3 True 4
+### sort_own_lt
+class V:
+    def __init__(s, x): s.x = x
+    def __lt__(s, o): return s.x > o.x
+    def __repr__(s): return str(s.x)
+l = [V(1), V(3), V(2)]
+l.sort()
+print(l, sorted(l, reverse=True), min(l), max(l))
+import heapq
+h = []
+for v in [V(1), V(5), V(3)]: heapq.heappush(h, v)
+print([heapq.heappop(h) for _ in range(3)])
+--- free
+[3, 2, 1] [1, 2, 3] 3 1
+[5, 3, 1]
+### mro_diamond
+class A:
+    def go(self): return ["A"]
+class B(A):
+    def go(self): return ["B"] + super().go()
+class C(A):
+    def go(self): return ["C"] + super().go()
+class D(B, C):
+    def go(self): return ["D"] + super().go()
+print(D().go(), [k.__name__ for k in D.__mro__], [k.__name__ for k in D.mro()])
+try:
+    class E(A, B): pass
+except TypeError as e: print("TypeError", str(e)[:40])
+--- free
+['D', 'B', 'C', 'A'] ['D', 'B', 'C', 'A', 'object'] ['D', 'B', 'C', 'A', 'object']
+TypeError Cannot create a consistent method resolu
+### mixin_init
+class Base:
+    def __init__(self, **kw): self.kw = kw
+class M1(Base):
+    def __init__(self, a=1, **kw): super().__init__(**kw); self.a = a
+class M2(Base):
+    def __init__(self, b=2, **kw): super().__init__(**kw); self.b = b
+class X(M1, M2):
+    def __init__(self, **kw): super().__init__(**kw)
+x = X(a=5, b=6, c=7)
+print(x.a, x.b, x.kw, vars(x))
+--- free
+5 6 {'c': 7} {'kw': {'c': 7}, 'b': 6, 'a': 5}
+### class_attr_shared
+class A:
+    items = []
+    n = 0
+    def add(self, x): self.items.append(x); self.n += 1
+a, b = A(), A()
+a.add(1); b.add(2); a.add(3)
+print(A.items, a.n, b.n, A.n, "n" in a.__dict__, a.items is b.items)
+A.n = 10; c = A(); print(c.n, a.n)
+del a.n; print(a.n)
+--- free
+[1, 2, 3] 2 1 0 True True
+10 2
+10
+### static_class_methods
+class P:
+    count = 0
+    def __init__(self, x): self.x = x; P.count += 1
+    @classmethod
+    def of(cls, s): return cls(int(s))
+    @staticmethod
+    def add(a, b): return a + b
+class Q(P): pass
+q = Q.of("4"); print(type(q).__name__, q.x, P.count, q.add(1, 2), Q.add(3, 4), q.of("5").x)
+f = P.of; print(f("9").x, list(map(P.add, [1, 2], [3, 4])))
+--- free
+Q 4 1 3 7 5
+9 [4, 6]
+### eq_hash
+class K:
+    def __init__(self, a): self.a = a
+    def __eq__(self, o): return isinstance(o, K) and self.a == o.a
+    def __hash__(self): return hash(self.a)
+    def __repr__(self): return f"K{self.a}"
+d = {K(1): "x", K(2): "y"}; d[K(1)] = "z"
+print(d, K(1) in d, K(3) in d, d[K(2)], len({K(1), K(1), K(2)}), [K(1), K(2)].index(K(2)), K(1) != K(1), {K(1)} == {K(1)}, d.get(K(9), "no"), d.pop(K(1)), d)
+--- free
+{K2: 'y'} True False y 2 1 False True no z {K2: 'y'}
+### eq_no_hash
+class K:
+    def __eq__(self, o): return True
+try: {K(): 1}
+except TypeError as e: print(e)
+try: hash(K())
+except TypeError as e: print(e)
+print(K() == 5, 5 == K(), K() != 5, [K()] == [3], 3 in [K()], [1, 2].count(K()))
+--- free
+unhashable type: 'K'
+unhashable type: 'K'
+True True False True True 2
+### order_total
+from functools import total_ordering
+@total_ordering
+class V:
+    def __init__(self, *p): self.p = p
+    def __eq__(self, o): return self.p == o.p
+    def __lt__(self, o): return self.p < o.p
+    def __repr__(self): return ".".join(map(str, self.p))
+vs = [V(1, 2), V(1, 0), V(0, 9)]
+print(sorted(vs), max(vs), min(vs), V(1) <= V(1), V(2) >= V(3), V(2) > V(1), sorted(vs, reverse=True))
+--- free
+[0.9, 1.0, 1.2] 1.2 0.9 True False True [1.2, 1.0, 0.9]
+### order_partial
+class W:
+    def __init__(self, n): self.n = n
+    def __lt__(self, o): return self.n < o.n
+    def __repr__(self): return f"W{self.n}"
+print(sorted([W(3), W(1)]), W(1) > W(0), max(W(1), W(2)))
+try: W(1) <= W(2)
+except TypeError as e: print(e)
+import heapq
+h = [W(5), W(2), W(4)]; heapq.heapify(h); print(heapq.heappop(h), heapq.heappop(h))
+--- free
+[W1, W3] True W2
+'<=' not supported between instances of 'W' and 'W'
+W2 W4
+### raw_compare
+class E:
+    def __init__(self, s): self.s = s
+    def __eq__(self, o): return E(f"({self.s} == {getattr(o, 's', o)})")
+    def __lt__(self, o): return E(f"({self.s} < {getattr(o, 's', o)})")
+    def __gt__(self, o): return E(f"({self.s} > {getattr(o, 's', o)})")
+    def __and__(self, o): return E(f"({self.s} and {o.s})")
+    def __invert__(self): return E(f"not {self.s}")
+x = E("x"); print((x == 3).s, (x < 5).s, (3 < x).s, ((x == 1) & ~(x < 2)).s)
+--- free
+(x == 3) (x < 5) (x > 3) ((x == 1) and not (x < 2))
+### dataclass_basic
+from dataclasses import dataclass, field, asdict, astuple, replace
+@dataclass
+class P:
+    x: int
+    y: int = 0
+    tags: list = field(default_factory=list)
+    def norm(self): return abs(self.x) + abs(self.y)
+a, b = P(1), P(1); a.tags.append(3)
+print(a, b, a == b, a.norm(), asdict(a), astuple(b), replace(a, y=9), P(1, 2) == P(1, 2))
+try: P()
+except TypeError as e: print(e)
+try: P(1, 2, [], 4)
+except TypeError as e: print(e)
+try: P(1, z=3)
+except TypeError as e: print(e)
+--- free
+P(x=1, y=0, tags=[3]) P(x=1, y=0, tags=[]) False 1 {'x': 1, 'y': 0, 'tags': [3]} (1, 0, []) P(x=1, y=9, tags=[3]) True
+P.__init__() missing 1 required positional argument: 'x'
+P.__init__() takes from 2 to 4 positional arguments but 5 were given
+P.__init__() got an unexpected keyword argument 'z'
+### dataclass_opts
+from dataclasses import dataclass, field, FrozenInstanceError
+@dataclass(frozen=True, order=True)
+class V:
+    major: int
+    minor: int = 0
+    note: str = field(default="", compare=False, repr=False)
+v = V(1, 2, "a"); print(v, v == V(1, 2, "b"), v < V(1, 3), sorted([V(2), V(1, 5)]), {v: 1}[V(1, 2)], hash(v) == hash(V(1, 2)))
+try: v.major = 3
+except FrozenInstanceError as e: print(type(e).__name__, e)
+try: del v.major
+except AttributeError as e: print(e)
+--- free
+V(major=1, minor=2) True True [V(major=1, minor=5), V(major=2, minor=0)] 1 True
+FrozenInstanceError cannot assign to field 'major'
+cannot delete field 'major'
+### dataclass_unhashable
+from dataclasses import dataclass
+@dataclass
+class A: x: int
+try: print({A(1)})
+except TypeError as e: print(e)
+try: print(A(1) < A(2))
+except TypeError as e: print(e)
+--- free
+unhashable type: 'A'
+'<' not supported between instances of 'A' and 'A'
+### dataclass_kw_slots
+from dataclasses import dataclass, KW_ONLY
+@dataclass(kw_only=True, slots=True)
+class A:
+    x: int
+    y: int = 1
+print(A(x=3))
+try: A(3)
+except TypeError as e: print(e)
+try: A(x=1).z = 3
+except AttributeError as e: print(e)
+@dataclass
+class B:
+    a: int
+    _: KW_ONLY
+    b: int = 2
+print(B(1, b=3))
+--- free
+A(x=3, y=1)
+A.__init__() takes 1 positional argument but 2 were given
+'A' object has no attribute 'z' and no __dict__ for setting new attributes
+B(a=1, b=3)
+### namedtuple
+from collections import namedtuple
+from typing import NamedTuple
+P = namedtuple("P", "x y")
+p = P(1, 2); x, y = p
+print(p, p.x, p[1], x + y, p == (1, 2), p < P(1, 3), {p: 1}, p + (3,), len(p), list(p), p._replace(x=5), P._make([7, 8]), P(*[3, 4]), sorted([P(2, 1), P(1, 9)]), (1, 2) == p, hash(p) == hash((1, 2)), p.count(1), p.index(2))
+class Q(NamedTuple):
+    a: int
+    b: str = "z"
+    def up(self): return self.b.upper()
+q = Q(1); print(q, q.up(), q._asdict(), Q._fields, isinstance(q, tuple), q[0:1])
+try: q.a = 3
+except AttributeError as e: print(e)
+try: Q()
+except TypeError as e: print(e)
+match p:
+    case P(1, y): print("m", y)
+match q:
+    case (a, b): print("t", a, b)
+--- free
+P(x=1, y=2) 1 2 3 True True {P(x=1, y=2): 1} (1, 2, 3) 2 [1, 2] P(x=5, y=2) P(x=7, y=8) P(x=3, y=4) [P(x=1, y=9), P(x=2, y=1)] True True 1 1
+Q(a=1, b='z') Z {'a': 1, 'b': 'z'} ('a', 'b') True (1,)
+can't set attribute
+Q.__new__() missing 1 required positional argument: 'a'
+m 2
+t 1 z
+### getattr_hooks
+class A:
+    def __init__(self): self.x = 1
+    def __getattr__(self, n):
+        if n.startswith("_"): raise AttributeError(n)
+        return n.upper()
+a = A(); print(a.x, a.foo, getattr(a, "_no", 5), hasattr(a, "bar"), hasattr(a, "_q"))
+class B:
+    def __init__(self): object.__setattr__(self, "log", [])
+    def __setattr__(self, n, v): self.log.append(n); super().__setattr__(n, v * 2)
+    def __delattr__(self, n): self.log.append("-" + n); super().__delattr__(n)
+b = B(); b.x = 4; b.y = 1; del b.y; print(b.x, b.log, hasattr(b, "y"))
+--- free
+1 FOO 5 True False
+8 ['x', 'y', '-y'] False
+### call_count
+class memo:
+    def __init__(self, f): self.f = f; self.c = {}
+    def __call__(self, *a):
+        if a not in self.c: self.c[a] = self.f(*a)
+        return self.c[a]
+@memo
+def fib(n): return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(60), len(fib.c))
+--- free
+1548008755920 61
+### context
+class Ctx:
+    def __init__(self, n): self.n = n
+    def __enter__(self): print("in", self.n); return self
+    def __exit__(self, t, v, tb): print("out", self.n, t.__name__ if t else None, v); return t is KeyError
+with Ctx(1) as a, Ctx(2): print(a.n)
+with Ctx(3): raise KeyError("k")
+try:
+    with Ctx(4): raise ValueError("v")
+except ValueError as e: print("got", e)
+def f():
+    with Ctx(5): return 7
+print(f())
+for i in range(3):
+    with Ctx(i):
+        if i == 1: break
+--- free
+in 1
+in 2
+1
+out 2 None None
+out 1 None None
+in 3
+out 3 KeyError 'k'
+in 4
+out 4 ValueError v
+got v
+in 5
+out 5 None None
+7
+in 0
+out 0 None None
+in 1
+out 1 None None
+### private
+class A:
+    def __init__(self): self.__x = 1
+    def get(self): return self.__x
+    def __m(self): return "A"
+    def call(self): return self.__m()
+class B(A):
+    def __init__(self): super().__init__(); self.__x = 2
+    def __m(self): return "B"
+b = B(); print(b.get(), b.call(), sorted(vars(b)), hasattr(b, "__x"), b._A__x)
+--- free
+1 A ['_A__x', '_B__x'] False 1
+### dict_attr
+class A:
+    def __init__(self, **k): self.__dict__.update(k)
+a = A(x=1, y=2); a.__dict__["z"] = 3; print(a.x, a.z, a.__dict__, list(vars(a).items()))
+for k, v in vars(a).items(): print(k, v, end=";")
+setattr(a, "w", 4); print(a.w, getattr(a, "q", None))
+--- free
+1 3 {'x': 1, 'y': 2, 'z': 3} [('x', 1), ('y', 2), ('z', 3)]
+x 1;y 2;z 3;4 None
+### operators_reflected
+class M:
+    def __init__(self, v): self.v = v
+    def __add__(self, o): return M(self.v + (o.v if isinstance(o, M) else o))
+    __radd__ = __add__
+    def __sub__(self, o): return NotImplemented if isinstance(o, str) else M(self.v - o)
+    def __rsub__(self, o): return M(o - self.v)
+    def __iadd__(self, o): self.v += 100; return self
+    def __pow__(self, n): return M(self.v ** n)
+    def __truediv__(self, o): return ("t", o)
+    def __floordiv__(self, o): return ("f", o)
+    def __mod__(self, o): return ("m", o)
+    def __lshift__(self, o): return ("l", o)
+    def __bool__(self): return self.v != 0
+    def __len__(self): return 3
+    def __contains__(self, x): return x == self.v
+    def __getitem__(self, i): return ("i", i)
+    def __call__(self, *a, **k): return (a, k)
+m = M(5); n = m; n += 1
+print((m + 1).v, (1 + m).v, (10 - m).v, (m - 1).v, m.v, n is m, (M(2) ** 3).v, m / 2, m // 2, m % 2, m << 1, bool(M(0)), len(m), 105 in m, m[3], m["a", 1], m(1, b=2), sum([M(1), M(2)]).v)
+try: m - "a"
+except TypeError as e: print(e)
+--- free
+106 106 -95 104 105 True 8 ('t', 2) ('f', 2) ('m', 2) ('l', 1) False 3 True ('i', 3) ('i', ('a', 1)) ((1,), {'b': 2}) 3
+unsupported operand type(s) for -: 'M' and 'str'
+### iter_proto
+class R:
+    def __init__(self, n): self.n = n
+    def __iter__(self): return iter(range(self.n))
+class C:
+    def __init__(self, n): self.n = n
+    def __iter__(self): return self
+    def __next__(self):
+        if self.n <= 0: raise StopIteration
+        self.n -= 1; return self.n
+class G:
+    def __getitem__(self, i):
+        if i > 2: raise IndexError
+        return i * i
+    def __len__(self): return 3
+print(list(R(3)), list(C(3)), list(G()), sum(R(4)), max(C(5)), tuple(G()), [a + b for a, b in zip(R(2), C(2))], sorted(C(3)), 1 in R(3), *R(2), list(reversed(G())))
+c = C(3); print(next(c), next(c), list(c), next(c, "end"))
+a, b = C(2); print(a, b)
+--- free
+[0, 1, 2] [2, 1, 0] [0, 1, 4] 6 4 (0, 1, 4) [1, 1] [0, 1, 2] True 0 1 [4, 1, 0]
+2 1 [0] end
+1 0
+### copy_things
+import copy
+class A:
+    def __init__(self): self.l = [1]; self.me = self
+a = A(); b = copy.copy(a); c = copy.deepcopy(a)
+b.l.append(2); print(a.l, b.l, c.l, c.me is c, b.me is a)
+class B:
+    def __copy__(self): return "copied"
+    def __deepcopy__(self, memo): return "deep"
+print(copy.copy(B()), copy.deepcopy([B()]))
+--- free
+[1, 2] [1, 2] [1] True True
+copied ['deep']
+### enum_basic
+from enum import Enum, IntEnum, auto, Flag
+class C(Enum):
+    RED = 1
+    GREEN = auto()
+    ALIAS = 1
+    @property
+    def low(self): return self.name.lower()
+print(C.RED, repr(C.RED), C.GREEN.value, C["RED"], C(2), C.ALIAS is C.RED, list(C), C.RED.low, C.RED == 1, len(C), C.RED in C, {C.RED: 1})
+try: C(9)
+except ValueError as e: print(e)
+try: C.RED = 5
+except AttributeError as e: print("no")
+class I(IntEnum):
+    A = 1
+    B = 2
+print(I.A < I.B, I.A + 1, sorted([I.B, I.A]), I.B == 2, [10, 20, 30][I.B], f"{I.A}", str(I.A))
+--- free
+C.RED <C.RED: 1> 2 C.RED C.GREEN True [<C.RED: 1>, <C.GREEN: 2>] red False 2 True {<C.RED: 1>: 1}
+9 is not a valid C
+no
+True 2 [<I.A: 1>, <I.B: 2>] True 30 1 1
+### inherit_exc
+class AppError(Exception):
+    """base"""
+    code = 1
+class NotFound(AppError):
+    code = 2
+    def __init__(self, what): self.what = what; super().__init__(f"{what} not found")
+def go(x):
+    if x == 1: raise NotFound("a")
+    if x == 2: raise AppError("b")
+    return x
+for i in range(4):
+    try: print(go(i))
+    except NotFound as e: print("NF", e, e.what, e.code)
+    except AppError as e: print("AE", e, e.code)
+    finally: print("-", end="")
+try:
+    try: go(1)
+    except AppError as e: raise RuntimeError("wrapped") from e
+except RuntimeError as r: print(r, repr(r.__cause__))
+--- free
+0
+-NF a not found a 2
+-AE b 1
+-3
+-wrapped NotFound('a not found')
+### method_refs
+class A:
+    def __init__(self): self.h = {"x": self.fx, "y": self.fy}
+    def fx(self, v): return v + 1
+    def fy(self, v): return v * 2
+    def run(self, k, v): return self.h[k](v)
+a = A(); print(a.run("x", 3), a.run("y", 3), a.fx == a.fx, a.fx is a.fx, A.fx(a, 9), [m(2) for m in a.h.values()], a.fx.__name__, sorted([3, 1], key=a.fy))
+A.fz = lambda self, v: -v; print(a.fz(4)); a.fq = lambda v: v; print(a.fq(5))
+--- free
+4 6 True False 10 [3, 4] fx [1, 3]
+-4
+5
+### args_errors
+class A:
+    def __init__(self, a, b=2): pass
+    def m(self, x): pass
+def g(a, *, k): return a, k
+for t in (lambda: A(), lambda: A(1, 2, 3), lambda: A(1).m(), lambda: A(1).m(1, 2), lambda: A(1, c=2), lambda: g(1), lambda: g(1, 2), lambda: g(k=1), lambda: g(1, k=1, j=2), lambda: g(1, a=1, k=2), lambda: A(1).nope, lambda: A.nope, lambda: A(1).nope()):
+    try: t()
+    except (TypeError, AttributeError) as e: print(type(e).__name__, e)
+--- free
+TypeError A.__init__() missing 1 required positional argument: 'a'
+TypeError A.__init__() takes from 2 to 3 positional arguments but 4 were given
+TypeError A.m() missing 1 required positional argument: 'x'
+TypeError A.m() takes 2 positional arguments but 3 were given
+TypeError A.__init__() got an unexpected keyword argument 'c'
+TypeError g() missing 1 required keyword-only argument: 'k'
+TypeError g() takes 1 positional argument but 2 were given
+TypeError g() missing 1 required positional argument: 'a'
+TypeError g() got an unexpected keyword argument 'j'
+TypeError g() got multiple values for argument 'a'
+AttributeError 'A' object has no attribute 'nope'
+AttributeError type object 'A' has no attribute 'nope'
+AttributeError 'A' object has no attribute 'nope'
+### linked
+class Node:
+    def __init__(self, v, n=None): self.v, self.n = v, n
+class L:
+    def __init__(self, xs=()): 
+        self.h = None; self.size = 0
+        for x in reversed(xs): self.push(x)
+    def push(self, x): self.h = Node(x, self.h); self.size += 1
+    def __iter__(self):
+        n = self.h
+        while n: yield n.v; n = n.n
+    def __len__(self): return self.size
+    def __str__(self): return " -> ".join(map(str, self)) or "empty"
+    def rev(self):
+        p, c = None, self.h
+        while c: c.n, p, c = p, c, c.n
+        self.h = p; return self
+l = L([1, 2, 3]); print(l, len(l), l.rev(), list(l), str(L()), 2 in l)
+--- free
+3 -> 2 -> 1 3 3 -> 2 -> 1 [3, 2, 1] empty True
+### bst
+class T:
+    def __init__(self): self.r = None
+    def add(self, k):
+        def go(n):
+            if n is None: return {"k": k, "l": None, "r": None}
+            n["l" if k < n["k"] else "r"] = go(n["l" if k < n["k"] else "r"]); return n
+        self.r = go(self.r); return self
+    def walk(self):
+        def go(n):
+            if n: yield from go(n["l"]); yield n["k"]; yield from go(n["r"])
+        yield from go(self.r)
+t = T()
+for k in [5, 2, 8, 1]: t.add(k)
+print(list(t.walk()))
+--- free
+[1, 2, 5, 8]
+### class_vars_funcs
+class A:
+    ops = {"+": lambda a, b: a + b, "-": lambda a, b: a - b}
+    f = len
+    g = staticmethod(max)
+    def h(self): return self.ops["+"](1, 2), self.f([1, 2]), self.g(1, 5)
+print(A().h())
+--- free
+(3, 2, 5)
+### cached_prop
+from functools import cached_property, lru_cache
+class A:
+    n = 0
+    @cached_property
+    def v(self): A.n += 1; return A.n
+    @lru_cache(maxsize=None)
+    def sq(self, x): A.n += 1; return x * x
+a = A(); print(a.v, a.v, a.sq(3), a.sq(3), A.n, "v" in a.__dict__)
+del a.v; print(a.v)
+--- free
+1 1 9 9 2 True
+3
+### vars_order
+class A:
+    def __init__(self): self.b = 1; self.a = 2; self.c = 3
+a = A(); del a.a; a.a = 9; print(vars(a), list(a.__dict__), a.__dict__ == {"b": 1, "c": 3, "a": 9})
+--- free
+{'b': 1, 'c': 3, 'a': 9} ['b', 'c', 'a'] True
+### except_order
+class A(Exception): pass
+class B(A): pass
+try:
+    raise B("x")
+except (KeyError, A) as e: print(type(e).__name__, isinstance(e, A), isinstance(e, Exception))
+try: raise A from None
+except A as e: print(repr(e), e.__cause__)
+try: raise 3
+except TypeError as e: print(e)
+--- free
+B True True
+A() None
+exceptions must derive from BaseException
+### vector
+import math
+class Vec:
+    __slots__ = ("x", "y")
+    def __init__(self, x, y): self.x, self.y = x, y
+    def __add__(s, o): return Vec(s.x + o.x, s.y + o.y)
+    def __mul__(s, k): return Vec(s.x * k, s.y * k) if isinstance(k, (int, float)) else s.x * k.x + s.y * k.y
+    __rmul__ = __mul__
+    def __neg__(s): return s * -1
+    def __abs__(s): return math.hypot(s.x, s.y)
+    def __eq__(s, o): return isinstance(o, Vec) and (s.x, s.y) == (o.x, o.y)
+    def __hash__(s): return hash((s.x, s.y))
+    def __iter__(s): return iter((s.x, s.y))
+    def __repr__(s): return f"Vec({s.x!r}, {s.y!r})"
+    def __round__(s, n=0): return Vec(round(s.x, n), round(s.y, n))
+v = Vec(3, 4); print(v + v, v * 2, 2 * v, v * v, -v, abs(v), v == Vec(3, 4), {v}, tuple(v), round(Vec(1.234, 5.678), 1), v != Vec(0, 0))
+--- free
+Vec(6, 8) Vec(6, 8) Vec(6, 8) 25 Vec(-3, -4) 5.0 True {Vec(3, 4)} (3, 4) Vec(1.2, 5.7) True
+### stack_generic
+from typing import Generic, TypeVar, Optional
+T = TypeVar("T")
+class Stack(Generic[T]):
+    def __init__(self) -> None: self._d: list[T] = []
+    def push(self, x: T) -> "Stack[T]": self._d.append(x); return self
+    def pop(self) -> T:
+        if not self._d: raise IndexError("pop from empty stack")
+        return self._d.pop()
+    def peek(self) -> Optional[T]: return self._d[-1] if self._d else None
+    @property
+    def empty(self) -> bool: return not self._d
+s = Stack[int]().push(1).push(2); print(s.pop(), s.peek(), s.empty, s.pop(), s.empty, s.peek())
+try: s.pop()
+except IndexError as e: print("E:", e)
+--- free
+2 1 False 1 True None
+E: pop from empty stack
+### type_dyn
+A = type("A", (), {"x": 1, "f": lambda self: self.x + 1})
+B = type("B", (A,), {"x": 5})
+print(A().f(), B().f(), B.__name__, issubclass(B, A), type(B()).__name__)
+--- free
+2 6 B True B
+### bank
+class InsufficientFunds(Exception):
+    def __init__(self, need, have): super().__init__(f"need {need}, have {have}"); self.need, self.have = need, have
+class Account:
+    _next = 1
+    def __init__(self, owner, balance=0): self.owner = owner; self.balance = balance; self.id = Account._next; Account._next += 1; self.log = []
+    def withdraw(self, n):
+        if n > self.balance: raise InsufficientFunds(n, self.balance)
+        self.balance -= n; self.log.append(("w", n)); return self
+    def __repr__(self): return f"<{type(self).__name__} #{self.id} {self.owner}: {self.balance:,.2f}>"
+class Savings(Account):
+    rate = 0.05
+    def __init__(self, *a, rate=None, **k): super().__init__(*a, **k); self.rate = rate or type(self).rate
+    def interest(self): return round(self.balance * self.rate, 2)
+a = Account("ann", 100); s = Savings("bob", balance=2500, rate=.1)
+print(a.withdraw(30), s, s.interest(), a.log)
+try: a.withdraw(500)
+except InsufficientFunds as e: print(e, e.need - e.have)
+--- free
+<Account #1 ann: 70.00> <Savings #2 bob: 2,500.00> 250.0 [('w', 30)]
+need 500, have 70 430
+### bool_eq_mix
+class A:
+    def __init__(self, v): self.v = v
+    def __eq__(self, o):
+        if not isinstance(o, A): return NotImplemented
+        return self.v == o.v
+print(A(1) == A(1), A(1) == 1, 1 == A(1), A(1) != 1, A(1) != A(1), A(1) == None, [A(1), 2] == [A(1), 2], A(1) in [3, A(1)], (A(1), 2) == (A(1), 3))
+--- free
+True False False True False False True True False
+### setitem_things
+class G:
+    def __init__(self): self.d = {}
+    def __setitem__(self, k, v): self.d[k] = v
+    def __getitem__(self, k): return self.d[k]
+    def __delitem__(self, k): del self.d[k]
+    def __contains__(self, k): return k in self.d
+    def __missing__(self, k): return 1
+g = G(); g[1, 2] = 3; g["a"] = 4; g["a"] += 1; del g[1, 2]; print(g.d, "a" in g, g["a"])
+try: g["zz"]
+except KeyError as e: print("KE", e)
+--- free
+{'a': 5} True 5
+KE 'zz'
+### walrus_class
+class Lexer:
+    def __init__(self, s): self.s = s; self.i = 0
+    def peek(self): return self.s[self.i] if self.i < len(self.s) else ""
+    def next(self): c = self.peek(); self.i += 1; return c
+    def tokens(self):
+        out = []
+        while (c := self.next()):
+            if c.isdigit():
+                n = c
+                while self.peek().isdigit(): n += self.next()
+                out.append(int(n))
+            elif not c.isspace(): out.append(c)
+        return out
+print(Lexer("12 + (3*45)").tokens())
+--- free
+[12, '+', '(', 3, '*', 45, ')']
+### point_numbers
+def f(a, b=.5): return a * b
+print(f(3), f(4, .25), f(b=.1, a=2), [.5, .75, 1.], (.5,), {.5: .1}, max(.1, .2), min(1, .5), round(.567, 2), sum([.5, .5], .5), -.5 ** 2, .5 if .1 < .2 else .3)
+x = .5; y = x / .25; x += .5; x *= .5
+print(x, y, 5 if x == .5 else 6, [x * .5 for x in (1, 2)], sum(x * .1 for x in [1, 2]), list(map(lambda v: v * .5, [1, 2])), sorted([3, 1], key=lambda v: v * -.5))
+print(f"{.5:.2f} {.125!r}", str(.5), .5e1, 1 + .5, 2 ** .5, 10 // .3, not .0, .1 + .2)
+--- free
+1.5 1.0 0.2 [0.5, 0.75, 1.0] (0.5,) {0.5: 0.1} 0.2 0.5 0.57 1.5 -0.25 0.5
+0.5 2.0 5 [0.5, 1.0] 0.30000000000000004 [0.5, 1.0] [3, 1]
+0.50 0.125 0.5 5.0 1.5 1.4142135623730951 33.0 True 0.30000000000000004
+### one_line_statements
+f = lambda a, b=2: a + b; print(f(1)); g = lambda: 5; print(g())
+x: int = 3; y: str = "a"; print(x, y)
+class A:
+    p: int = 1; q: int = 2
+    def f(self): self.r: int = 4; return self.r
+print(A.p, A.q, A().f())
+if x: print("t"); print("u")
+for i in range(2): print(i); print("-")
+d = {"a": 1}; e = {k: v for k, v in d.items()}; print(e)
+while x: x -= 1; print(x)
+z = x if x else 9; print(z)
+try: 1 / 0
+except ZeroDivisionError as err: print("E"); print(err)
+with_lambda = [lambda v: v + 1, lambda v: v * 2]; print([h(5) for h in with_lambda])
+--- free
+3
+5
+3 a
+1 2 4
+t
+u
+0
+-
+1
+-
+{'a': 1}
+2
+1
+0
+9
+E
+division by zero
+[6, 10]
+### names_after_except
+def f():
+    e = 5
+    try: raise ValueError("x")
+    except ValueError as e: print(e)
+    try: return e
+    except UnboundLocalError as u: return str(u)
+print(f())
+e = 1
+try: raise KeyError("k")
+except KeyError as e: pass
+try: e
+except NameError as x: print(x)
+e = 7; print(e)
+def g():
+    x = 1
+    del x
+    try: return x
+    except UnboundLocalError as u: return str(u)
+print(g())
+list_ = [1]; del list_
+try: list_
+except NameError as x: print(x)
+def h(): 
+    sum = 3
+    return sum
+print(h(), sum([1, 2]))
+--- free
+x
+cannot access local variable 'e' where it is not associated with a value
+name 'e' is not defined
+7
+cannot access local variable 'x' where it is not associated with a value
+name 'list_' is not defined
+3 3
+### del_builtin_shadow
+len = 3
+print(len)
+del len
+print(len([1, 2]))
+--- free
+3
+2
+### reversed_kinds
+print(list(reversed([1, 2])), list(reversed("ab")), list(reversed((1, 2))), list(reversed(range(3))), list(reversed({"a": 1, "b": 2})), "".join(reversed("xyz")))
+for bad in ({1, 2}, iter([1]), 5):
+    try: reversed(bad); print("ok")
+    except TypeError as e: print("TypeError")
+--- free
+[2, 1] ['b', 'a'] [2, 1] [2, 1, 0] ['b', 'a'] zyx
+TypeError
+TypeError
+TypeError
+### isinstance_abcs
+from collections.abc import Iterable, Callable, Sized, Hashable, Sequence, Mapping
+class A:
+    def __iter__(self): return iter([])
+class B:
+    def __call__(self): pass
+    def __len__(self): return 0
+print([isinstance(v, Iterable) for v in (A(), B(), [1], "a", 3, {}, range(2), iter([]))], [isinstance(v, Callable) for v in (A(), B(), len, A, print, 3)], [isinstance(v, Sized) for v in (A(), B(), [1], 3)])
+print([isinstance(v, Sequence) for v in ([1], (1,), "a", {1}, {}, range(2), 3)], [isinstance(v, Mapping) for v in ({}, [1])], [isinstance(v, Hashable) for v in (1, "a", [1], (1,), {}, A())])
+--- free
+[True, False, True, True, False, True, True, True] [False, True, True, True, True, False] [False, True, True, False]
+[True, True, True, False, False, True, False] [True, False] [True, True, False, True, False, True]
+### recursion_limit
+import sys
+def d(n): return 0 if n == 0 else 1 + d(n - 1)
+try: print(d(2000))
+except RecursionError as e: print("RE", e)
+sys.setrecursionlimit(5000); print(d(3000), sys.getrecursionlimit())
+def even(n): return True if n == 0 else odd(n - 1)
+def odd(n): return False if n == 0 else even(n - 1)
+print(even(2000))
+sys.setrecursionlimit(1000)
+try: even(3000)
+except RecursionError: print("again")
+print(d(500))
+def fact(n): return 1 if n <= 1 else n * fact(n - 1)
+print(len(str(fact(400))))
+--- free
+RE maximum recursion depth exceeded
+3000 5000
+True
+again
+500
+869
+### posonly
+def f(a, /, b, *, c=3): return a, b, c
+def g(a, /, **k): return a, k
+print(f(1, 2), f(1, b=2, c=4), g(1, a=2, b=3))
+for t in (lambda: f(a=1, b=2), lambda: f(1, 2, 3), lambda: g(a=1)):
+    try: t()
+    except TypeError as e: print(e)
+--- free
+(1, 2, 3) (1, 2, 4) (1, {'a': 2, 'b': 3})
+f() got some positional-only arguments passed as keyword arguments: 'a'
+f() takes 2 positional arguments but 3 were given
+g() missing 1 required positional argument: 'a'
+### tree_parent
+class Node:
+    def __init__(self, v, parent=None):
+        self.v = v; self.parent = parent; self.kids = []
+        if parent: parent.kids.append(self)
+    def path(self): return (self.parent.path() if self.parent else []) + [self.v]
+    def depth(self): return 1 + max((k.depth() for k in self.kids), default=0)
+    def __str__(self): return f"<{self.v}>"
+r = Node("r"); a = Node("a", r); b = Node("b", a); c = Node("c", r)
+print(b.path(), r.depth(), r, [str(k) for k in r.kids], repr(r)[:15], [n.v for n in r.kids], a in r.kids, b in r.kids, r.kids.index(c))
+--- free
+['r', 'a', 'b'] 3 <r> ['<a>', '<c>'] <__main__.Node  ['a', 'c'] True False 1
+### cause_chain
+class AppErr(Exception): pass
+def f():
+    try: int("z")
+    except ValueError as e: raise AppErr("bad") from e
+try: f()
+except AppErr as e: print(e, type(e.__cause__).__name__, e.__cause__)
+try:
+    try: raise KeyError("a")
+    except KeyError: raise
+except KeyError as e: print("re", e, e.__cause__)
+try: raise SystemExit(4)
+except SystemExit as e: print(e.code, repr(e))
+--- free
+bad ValueError invalid literal for int() with base 10: 'z'
+re 'a' None
+4 SystemExit(4)
+### graph_eq
+class P:
+    def __init__(self, x): self.x = x
+    def __eq__(self, o): return self.x == o.x
+    def __hash__(self): return self.x % 3
+    def __lt__(self, o): return self.x < o.x
+    def __repr__(self): return f"P{self.x}"
+s = {P(1), P(4), P(1), P(7)}; print(len(s), P(4) in s, P(10) in s, sorted(s), {P(1): 1, P(4): 2}[P(4)])
+d = {}; d[P(1), 2] = "t"; print(d[(P(1), 2)], (P(1), 3) in d, set([P(2)]) | {P(2)}, {P(1), P(2)} & {P(2)}, {P(1), P(2)} - {P(2)}, frozenset([P(1)]) == {P(1)})
+from collections import Counter, defaultdict
+print(Counter([P(1), P(1), P(2)]).most_common(1)); dd = defaultdict(list); dd[P(1)].append(1); dd[P(1)].append(2); print(dict(dd))
+xs = [P(3), P(1), P(3)]; xs.remove(P(3)); print(xs, xs.count(P(3)), max(xs), xs == [P(1), P(3)], xs < [P(2)])
+--- free
+3 True False [P1, P4, P7] 2
+t False {P2} {P2} {P1} True
+[(P1, 2)]
+{P1: [1, 2]}
+[P1, P3] 1 P3 True True
+### min_max_objects
+class T:
+    def __init__(self, n, p): self.n, self.p = n, p
+    def __gt__(self, o): return self.p > o.p
+    def __repr__(self): return self.n
+ts = [T("a", 3), T("b", 9), T("c", 1)]
+print(max(ts), min(ts), max(ts, key=lambda t: t.n), sorted(ts), ts[0] < ts[1])
+--- free
+b c c [c, a, b] True
+### chain_compare
+class V:
+    def __init__(self, n): self.n = n
+    def __lt__(self, o): print("lt", self.n, o.n); return self.n < o.n
+print(V(1) < V(2) < V(3), V(2) < V(1) < V(3))
+--- free
+lt 1 2
+lt 2 3
+lt 2 1
+True False
+### float_int_objects
+class M:
+    def __init__(self, v): self.v = v
+    def __int__(self): return int(self.v)
+    def __float__(self): return float(self.v)
+    def __round__(self, n=None): return M(round(self.v, n)) if n else round(self.v)
+    def __abs__(self): return M(abs(self.v))
+    def __neg__(self): return M(-self.v)
+    def __pos__(self): return self
+    def __invert__(self): return "inv"
+    def __divmod__(self, o): return (1, 2)
+m = M(-2.7); print(int(m), float(m), round(m), round(m, 1).v, abs(m).v, (-m).v, (+m).v, ~m, divmod(m, 2))
+--- free
+-2 -2.7 -3 -2.7 2.7 2.7 -2.7 inv (1, 2)
+### exit_order
+import sys
+class R:
+    def __enter__(self): print("a"); return 1
+    def __exit__(self, *e): print("z", e[0] is None); return True
+def f():
+    for i in range(3):
+        with R() as r:
+            if i == 0: continue
+            if i == 1: raise ValueError
+            return i
+    return "end"
+print(f())
+--- free
+a
+z True
+a
+z False
+a
+z True
+2
+### class_decorators
+def reg(cls): cls.tag = cls.__name__.lower(); return cls
+def add(n):
+    def w(cls): cls.n = n; return cls
+    return w
+@reg
+@add(4)
+class Foo:
+    def hi(self): return f"{self.tag}{self.n}"
+print(Foo().hi())
+--- free
+foo4
+### wraps_deco
+import functools
+def trace(f):
+    @functools.wraps(f)
+    def w(*a, **k): r = f(*a, **k); log.append((f.__name__, a, r)); return r
+    return w
+log = []
+class A:
+    @trace
+    def m(self, x): return x * 2
+    @staticmethod
+    @trace
+    def s(x): return x
+a = A(); a.m(2); A.s(5); print([(n, len(x), r) for n, x, r in log], a.m.__name__)
+--- free
+[('m', 2, 4), ('s', 1, 5)] m
+### tuple_objects
+from collections import namedtuple
+C = namedtuple("Card", ["rank", "suit"])
+deck = [C(r, s) for s in "HS" for r in range(1, 3)]
+print(deck[0], deck[-1].suit, len(deck), max(deck), sorted(deck, key=lambda c: (c.suit, -c.rank))[0], C(1, "H") in deck, dict(deck), {c.suit for c in deck} == {"H", "S"})
+for r, s in deck: print(r, s, end=" ")
+print(*deck[0], "%d of %s" % deck[0], "{0.rank}{0.suit} {1[0]}".format(deck[0], deck[1]))
+a = C(1, "H"); print(a[0], a[::-1], a * 2, a + ("x",), tuple(a), list(zip(*deck)), hash(a) == hash((1, "H")), a != (1, "H"), a is not None, type(a).__name__, type(a) is C, isinstance(a, C))
+--- free
+Card(rank=1, suit='H') S 4 Card(rank=2, suit='S') Card(rank=2, suit='H') True {1: 'S', 2: 'S'} True
+1 H 2 H 1 S 2 S 1 H 1 of H 1H 2
+1 ('H', 1) (1, 'H', 1, 'H') (1, 'H', 'x') (1, 'H') [(1, 2, 1, 2), ('H', 'H', 'S', 'S')] True False True Card True True
+### dataclass_nested
+from dataclasses import dataclass, field, asdict
+from typing import List, Optional
+@dataclass
+class Item:
+    name: str
+    price: float = 0.0
+@dataclass
+class Order:
+    id: int
+    items: List[Item] = field(default_factory=list)
+    note: Optional[str] = None
+    @property
+    def total(self): return sum(i.price for i in self.items)
+    def __len__(self): return len(self.items)
+o = Order(1, [Item("a", 2.5), Item("b")]); o.items.append(Item("c", 1))
+print(o, o.total, len(o), asdict(o), bool(Order(2)), Order(2) == Order(2), o.items[0] == Item("a", 2.5), Item("a") in o.items)
+--- free
+Order(id=1, items=[Item(name='a', price=2.5), Item(name='b', price=0.0), Item(name='c', price=1)], note=None) 3.5 3 {'id': 1, 'items': [{'name': 'a', 'price': 2.5}, {'name': 'b', 'price': 0.0}, {'name': 'c', 'price': 1}], 'note': None} False True True False
+### equal_plain
+class ID:
+    def __init__(self, x): self.x = x
+    def __hash__(self): return hash(self.x)
+    def __eq__(self, o): return self.x == (o.x if isinstance(o, ID) else o)
+    def __repr__(self): return f"ID({self.x!r})"
+print(5 in {ID(5)}, ID(5) in {5}, "a" in {ID("a")}, ID("a") in {"a": 1}, {ID("a"): 3}["a"], {"a": 3}[ID("a")], len({ID("a"), "a", ID("a")}), (1, 2) in {ID((1, 2))}, 1.5 in {ID(1.5)}, ID(1.0) in {1}, "b" in {ID("a")}, 10 ** 30 in {ID(10 ** 30)})
+--- free
+True True True True 3 3 1 True True True False True
+### fractions_keys
+from fractions import Fraction
+from decimal import Decimal
+print({Fraction(1, 2), 0.5, Decimal("0.5")}, {Fraction(1, 3): 1}.get(1 / 3), {Decimal("0.1"): 2}.get(0.1), {Decimal("0.10"): 2}[Decimal("0.1")], hash(Decimal("5.0")) == hash(5), hash(Decimal("0.25")) == hash(0.25), {Decimal("1e500"): 1}[Decimal("10e499")], len({Decimal(0), Decimal("-0"), 0, 0.0, Fraction(0)}))
+--- free
+{Fraction(1, 2)} None None 2 True True 1 1
+### key_method
+class A:
+    def __key__(self): return 1
+print(len({A(), A()}))
+--- free
+2
+### no_dict_class
+class D(dict):
+    pass
+--- free
+line 1: a class that comes from 'dict' isn't here yet
+### no_list_class
+class L(list):
+    pass
+--- free
+line 1: a class that comes from 'list' isn't here yet
+### no_ordered_class
+from collections import OrderedDict
+class C(OrderedDict):
+    pass
+--- free
+line 2: a class that comes from 'OrderedDict' isn't here yet
+### no_str_class
+class T(str):
+    pass
+--- free
+line 1: a class that comes from 'str' isn't here yet
+### no_metaclass
+class M(type):
+    pass
+class A(metaclass=M):
+    pass
+--- free
+line 3: a metaclass isn't here yet, but for ABCMeta
+### no_del
+class A:
+    def __del__(self): print('gone')
+a = A()
+--- free
+line 2: a function '__del__' isn't here yet
+### no_getattribute
+class A:
+    def __getattribute__(self, n): return 1
+print(A().x)
+--- free
+line 2: a function '__getattribute__' isn't here yet
+### no_class_getitem
+class A:
+    def __class_getitem__(cls, k): return k
+print(A[1])
+--- free
+line 2: a function '__class_getitem__' isn't here yet
+### no_dict_of_class
+class A:
+    x = 1
+print(A.__dict__)
+--- free
+line 3: '__dict__' of a class isn't here yet
+### no_bases
+class A:
+    x = 1
+print(A.__bases__)
+--- free
+line 3: '__bases__' of a class isn't here yet
+### no_context
+try:
+    1 / 0
+except ZeroDivisionError as e:
+    print(e.__context__)
+--- free
+line 4: '__context__' of a failure isn't here yet
+### no_doc
+def f(): return 1
+print(f.__doc__)
+--- free
+line 2: '__doc__' of 'function' isn't here yet
+### no_set_dict
+class A: pass
+a = A()
+a.__dict__ = {'q': 1}
+print(a.q)
+--- free
+line 3: setting '__dict__' isn't here yet
+### no_deeper
+import sys
+sys.setrecursionlimit(1000000)
+def f(n): return 0 if n == 0 else 1 + f(n - 1)
+print(f(200000))
+--- free
+line 3: calls that are more than 100000 deep aren't here yet
+### no_initvar
+from dataclasses import dataclass, InitVar
+@dataclass
+class A:
+    x: InitVar[int] = 1
+print(A())
+--- free
+line 4: InitVar isn't here yet

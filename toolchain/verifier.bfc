@@ -6636,128 +6636,45 @@ fn blks_have_effect([Blk] I S)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
     ((_) false)
     ((b) (if (@insts_have_effect (.4 b) 0 $2) true (@blks_have_effect $0 (+ $1 1) $2))))
 
-fn inst_of_reg([Inst] I I)->(* B Inst) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup false (@default_inst)))
-    ((ins) (if (== (.0 ins) $2) (tup true ins) (@inst_of_reg $0 (+ $1 1) $2))))
+; True if function or test $0 performs effect $1 itself. What a test mocks stays inside.
+fn acts(NodeRec S)->B:
+  (let ((m (.10 $0))
+        (mocked (case $1
+          ("clock" (.0 (.0 m)))
+          ("rand" (.0 (.1 m)))
+          (("fs.read" "fs.write") (> (map_len (.2 m)) 0))
+          ("net" (> (map_len (.3 m)) 0))
+          (_ false))))
+    (if (& (== (.1 $0) 1) mocked) false
+      (if (.0 (.9 $0)) (@blks_have_effect (.1 (.9 $0)) 0 $1) false)))
 
-; the instruction that gives operand $2 its value, if one does
-fn definition_of([Blk] I Opd)->(* B Inst) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup false (@default_inst)))
-    ((b)
-      (let ((d (if (== (.0 $2) 6) (@inst_of_reg (.4 b) 0 (.1 $2)) (tup false (@default_inst)))))
-        (if (.0 d) d (@definition_of $0 (+ $1 1) $2)))))
+fn same_guard(B (* S Bytes) S Bytes)->B:(| $0 (& (== (.0 $1) $2) (== (.1 $1) $3)))
+fn guards_effect(B (* S Bytes) S)->B:(| $0 (== (.0 $1) $2))
 
-; true if one of the operands $2 from $3 on is computed from a parameter
-fn uses_param(I [Blk] [Opd] I)->B ~ (clamp $0 0 100000):
-  (match (list_get $2 $3)
-    ((_) false)
-    ((o)
-      (if (== (.0 o) 3) true
-        (if (<= $0 0) false
-          (let ((d (@definition_of $1 0 o)))
-            (if (& (.0 d) (@uses_param (- $0 1) $1 (.6 (.1 d)) 0)) true
-              (@uses_param (- $0 1) $1 $2 (+ $3 1))))))))
+; $3: an effect that only the functions named in $4 may perform
+fn guard_node((* [S] [S]) Bytes ModRec S [(* S Bytes)])->(* [S] [S]):
+  (let ((nd (get_or (.3 $2) $1 (@default_node))) (al (@primary_alias (.4 $2) $1)))
+    (if (! (@acts nd $3)) $0
+      (if (fold $4 false @same_guard $3 $1)
+        (tup (list_push (.0 $0)
+               (@cat5 "{\"effect\":" (@json_str $3) ",\"node_id\":" (@json_str (@bytes_to_hex $1))
+                 (if (.0 al) (@cat3 ",\"alias\":" (@json_str (.1 al)) "}") "}")))
+             (.1 $0))
+        (tup (.0 $0)
+          (list_push (.1 $0)
+            (@make_diag_json "E_EFFECT_UNGUARDED"
+              (@cat5 (if (== (.1 nd) 1) "this test performs " "this function performs ") $3 ", and no '--guard " $3
+                "=ID' names it: read it and what it calls before you allow it")
+              $1 (.4 $2) ""))))))
 
-; true if $2 can only be true when a call of function $3 with a parameter among its arguments was
-fn implies_call(I [Blk] Opd Bytes)->B ~ (clamp $0 0 100000):
-  (let ((d (@definition_of $1 0 $2))
-        (ins (.1 d)))
-    (if (| (<= $0 0) (== (.0 d) false)) false
-      (case (.1 ins)
-        (39 (if (@implies_call (- $0 1) $1 (get_or (.6 ins) 0 (tup 0 0)) $3) true
-              (@implies_call (- $0 1) $1 (get_or (.6 ins) 1 (tup 0 0)) $3)))
-        (96 (if (& (== (.2 ins) 0) (== (.5 ins) $3)) (@uses_param 100000 $1 (.6 ins) 0) false))
-        (_ false))))
+fn guard_effect((* [S] [S]) S ModRec [(* S Bytes)])->(* [S] [S]):
+  (if (fold $3 false @guards_effect $1) (fold (map_keys (.3 $2)) $0 @guard_node $2 $1 $3) $0)
 
-; True if the region can only return true when a call of function $2 did. The call must depend on a parameter, or one fixed
-; question would permit everything.
-fn requires_call([Blk] I Bytes)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) true)
-    ((b)
-      (let ((t (.5 b)))
-        (if (| (!= (.0 t) 0) (| (== (.1 t) (tup 1 0)) (@implies_call 100000 $0 (.1 t) $2)))
-          (@requires_call $0 (+ $1 1) $2)
-          false))))
-
-fn without_ats(Bytes I)->S ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
-  (match (byte_at $0 $1)
-    ((_) "")
-    ((c)
-      (if (== c 64) (@without_ats $0 (+ $1 1))
-        (match (bytes_slice $0 $1 (bytes_len $0)) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s)))))))
-
-; $0 without a `#` in front and in small letters if it is written in hexadecimal digits, otherwise ""
-fn hex_digits(Bytes I Bytes)->Bytes ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
-  (match (byte_at $0 $1)
-    ((_) $2)
-    ((c)
-      (if (& (== c 35) (== $1 0)) (@hex_digits $0 1 $2)
-        (if (| (& (>= c 48) (<= c 57)) (& (>= c 97) (<= c 102)))
-          (@hex_digits $0 (+ $1 1) (bytes_concat $2 (match (bytes_slice $0 $1 (+ $1 1)) ((_) (@empty_bytes)) ((x) x))))
-          (if (& (>= c 65) (<= c 70))
-            (@hex_digits $0 (+ $1 1) (bytes_concat $2 (str_to_bytes (@hex_nib (- c 55)))))
-            (@empty_bytes))))))
-
-fn ids_with_prefix([Bytes] I Bytes [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) $3)
-    ((nid)
-      (let ((head (match (bytes_slice (str_to_bytes (@bytes_to_hex nid)) 0 (bytes_len $2)) ((_) (@empty_bytes)) ((x) x))))
-        (@ids_with_prefix $0 (+ $1 1) $2 (if (== head $2) (list_push $3 nid) $3)))))
-
-; A function by its name, or by its id or the first six digits or more of it if they name only one.
-fn function_named(ModRec S)->(* B NodeRec):
-  (match (map_get (.4 $0) $1)
-    ((_)
-      (let ((digits (@hex_digits (str_to_bytes $1) 0 (@empty_bytes)))
-            (ids (if (& (>= (bytes_len digits) 6) (<= (bytes_len digits) 64))
-                   (@ids_with_prefix (map_keys (.3 $0)) 0 digits (list Bytes)) (list Bytes))))
-        (tup (== (list_len ids) 1) (get_or (.3 $0) (get_or ids 0 (@empty_bytes)) (@default_node)))))
-    ((nid) (match (map_get (.3 $0) nid) ((_) (tup false (@default_node))) ((nd) (tup true nd)))))
-
-; $2: (effect, permission function as given), $3: its id
-fn check_guarded_fns([Bytes] I ModRec (* S S) Bytes [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup $5 $6))
-    ((nid)
-      (let ((nd (get_or (.3 $2) nid (@default_node)))
-            (pre (.7 nd))
-            (al (@primary_alias (.4 $2) nid)))
-        (if (| (!= (.1 nd) 0) (| (== (.0 (.9 nd)) false) (== (@blks_have_effect (.1 (.9 nd)) 0 (.0 $3)) false)))
-          (@check_guarded_fns $0 (+ $1 1) $2 $3 $4 $5 $6)
-          (if (& (.0 pre) (@requires_call (.1 pre) 0 $4))
-            (@check_guarded_fns $0 (+ $1 1) $2 $3 $4
-              (list_push $5
-                (@cat5 "{\"effect\":" (@json_str (.0 $3)) ",\"guard\":" (@json_str (@bytes_to_hex $4))
-                  (@cat4 ",\"node_id\":" (@json_str (@bytes_to_hex nid))
-                    (if (.0 al) (str_concat ",\"alias\":" (@json_str (.1 al))) "") "}")))
-              $6)
-            (@check_guarded_fns $0 (+ $1 1) $2 $3 $4 $5
-              (list_push $6
-                (@make_diag_json "E_EFFECT_UNGUARDED"
-                  (@cat5 "this function performs " (.0 $3) " and its precondition doesn't require '" (.1 $3) "' of its own arguments")
-                  nid (.4 $2) ""))))))))
-
-; Every function that performs a guarded effect itself must require the permission function, so that no caller passes this gate, or
-; the VM's own check, without a positive decision. This shows that the decision was made. Whether its arguments describe the
-; action is left to the reader, who gets the list of these functions. Returns (that list, diagnostics).
-fn check_guards([(* S S)] I ModRec [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup $3 $4))
-    ((g)
-      (let ((fd (@function_named $2 (@without_ats (str_to_bytes (.1 g)) 0)))
-            (nd (.1 fd)))
-        (if (& (.0 fd) (& (== (.1 nd) 0) (& (== (.4 nd) 0) (== (.3 nd) 1))))
-          (let ((r (@check_guarded_fns (map_keys (.3 $2)) 0 $2 g (.0 nd) $3 $4)))
-            (@check_guards $0 (+ $1 1) $2 (.0 r) (.1 r)))
-          (@check_guards $0 (+ $1 1) $2 $3
-            (list_push $4
-              (@make_diag_json "E_GUARD_UNKNOWN"
-                (@cat5 "'" (.1 g) "' guards " (.0 g) ", but the module has no pure function of that name that returns a bool")
-                (@empty_bytes) (.4 $2) "")))))))
+; A guarded effect may stand only in the functions that the operator names. An id covers the whole function, its precondition and all it
+; calls, so what the operator has read is what acts. What it does with its arguments is for that reader to judge, who gets the list of
+; these functions. Returns (that list, diagnostics after $2).
+fn check_guards([(* S Bytes)] ModRec [S])->(* [S] [S]):
+  (fold (list S "io.out" "fs.read" "clock" "rand" "net" "fs.write") (tup (list S) $2) @guard_effect $1 $0)
 
 fn format_total_gate_report(B S I I I I [S] [S])->S:
   (let ((bstr (if $0 "true" "false")))
@@ -6775,13 +6692,13 @@ fn format_total_gate_report(B S I I I I [S] [S])->S:
 ; Public Export 1: Strict-Total Proof Gate (`baifai build-total` / `check --strict-total`)
 ; Signature: `verify_strict_total_bf(bf_bytes: Bytes, active_tactics: [S]) -> (+ S (* Bytes S))`
 fn verify_strict_total_bf(Bytes [S])->(+ S (* Bytes S)):
-  (match (@verify_guarded_bf $0 $1 (list (* S S)))
+  (match (@verify_guarded_bf $0 $1 (list (* S Bytes)))
     ((e) (err e))
     ((v) (ok (tup (.0 v) (.1 v)))))
 
-; The same gate with permission functions: `("net", "@may_send")` refuses a function that performs `net` unless its precondition
-; requires `@may_send` of its own arguments. Also returns the functions that do, as a JSON list.
-fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
+; The same gate with permissions: with `("net", ID)` only the functions named in this way may perform `net`. Also returns, as a JSON list,
+; which of them do.
+fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
   (match (@decode_bf_module $0)
     ((de) (err (@decode_err_report_json de)))
     ((m0)
@@ -6803,7 +6720,7 @@ fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
                     (io (@strict_check_effectful_fns (@callees_first m1 (@effectful_fns nids 0 (.3 m1) (list Bytes))) 0 m1 0 (.1 chk)))
                     (proven_cnt (.0 chk))
                     (io_cnt (.0 io))
-                    (gd (@check_guards $2 0 m1 (list S) (.1 io)))
+                    (gd (@check_guards $2 m1 (.1 io)))
                     (diags1 (.1 gd)))
                 (if (> (list_len diags1) 0)
                   (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1))

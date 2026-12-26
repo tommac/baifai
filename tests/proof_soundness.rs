@@ -222,14 +222,23 @@ fn runtime_rechecks_untrusted_certificate_claims_before_contract_elision() {
     );
 }
 
+/// The functions that the operator allows to perform an effect, for a program in `proof_controls.json`.
+fn allowed(case: &serde_json::Value) -> Vec<(Effect, NodeId)> {
+    let one = |(effect, id): (&String, &serde_json::Value)| {
+        let effect = Effect::ALL.into_iter().find(|e| e.as_str() == effect);
+        (
+            effect.unwrap(),
+            NodeId::from_hex(id.as_str().unwrap()).unwrap(),
+        )
+    };
+    let guard = case["guard"].as_object();
+    guard.into_iter().flatten().map(one).collect()
+}
+
 #[test]
 fn strict_gate_keeps_every_known_verdict() {
     let controls: serde_json::Value =
         serde_json::from_str(include_str!("../evolution/proof_controls.json")).unwrap();
-    let strict = VerifyOptions {
-        smt_solver: None,
-        ..VerifyOptions::strict_total()
-    };
     for (list, sound) in [("refuse", false), ("accept", true)] {
         let cases = controls[list].as_array().unwrap();
         assert!(!cases.is_empty());
@@ -239,6 +248,10 @@ fn strict_gate_keeps_every_known_verdict() {
                 "!bf2 control\n{}\n",
                 case["source"].as_str().unwrap()
             ));
+            let strict = VerifyOptions {
+                guards: allowed(case),
+                ..VerifyOptions::strict_total()
+            };
             let proof = verify_total_proof_gate(&mut module, &strict);
             assert_eq!(proof.passed, sound, "{list}: {name}");
             assert_eq!(module.total_proven, sound, "{list}: {name}");
@@ -403,7 +416,7 @@ const VERIFIER_THREADS: usize = 4;
 
 fn compare_verifiers(part: usize) {
     let verifier = toolchain(include_str!("../toolchain/verifier.bfc"));
-    let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
+    let gate = verifier.resolve_node("verify_guarded_bf").unwrap();
     let limits = VmConfig {
         max_steps: 500_000_000,
         max_depth: 20_000,
@@ -433,13 +446,21 @@ fn compare_verifiers(part: usize) {
                 },
                 ..limits.clone()
             };
-            let reply = Vm::new(&verifier, limits, None)
-                .eval_function(gate, vec![RuntimeValue::bytes(bytes)]);
+            let allowed = allowed(case).into_iter().map(|(effect, id)| {
+                let effect = RuntimeValue::str(effect.as_str().to_owned());
+                RuntimeValue::tuple(vec![effect, RuntimeValue::bytes(id.0.to_vec())])
+            });
+            let arguments = vec![
+                RuntimeValue::bytes(bytes),
+                RuntimeValue::list(Type::Str, vec![]),
+                RuntimeValue::list(Type::Tuple(vec![Type::Str, Type::Bytes]), allowed.collect()),
+            ];
+            let reply = Vm::new(&verifier, limits, None).eval_function(gate, arguments);
             if limited && matches!(&reply, Err(d) if d.code == "E_RESOURCE") {
                 continue;
             }
             let reply = reply.unwrap_or_else(|d| panic!("{name}: {}", d.render()));
-            // `(+ S (* Bytes S))`: the report of a refusal, or the certified module and its report.
+            // `(+ S (* Bytes S S))`: the report of a refusal, or the certified module and what goes with it.
             let RuntimeValue::Sum { tag, payload, .. } = reply else {
                 panic!("{name}: {reply:?}");
             };
@@ -945,40 +966,74 @@ fn same_claims(stored: &Module, nodes: &serde_json::Value, field: &str) {
     }
 }
 
-/// The gate accepts a function that acts only if it requires the operator's permission function.
+/// A guarded effect may stand only in the functions whose ids the operator gives, so nothing that
+/// they have not read acts, whatever it asked before.
 #[test]
-fn an_effect_needs_the_permission_function_that_the_operator_names() {
-    let may = "fn may(I I)->B:(& (== $0 7) (<= $1 500))\n";
-    let gate = |pre: &str, guard: &str| {
-        let source = format!(
-            "!bf2 m\n{may}fn send(I I)->(+ S Bytes) eff(net) {pre}:(net_call \"pay\" (str_to_bytes \"x\"))\n"
-        );
+fn a_guarded_effect_stands_only_where_the_operator_says() {
+    let send = "fn send(I I)->(+ S Bytes) eff(net) ? (@may $0 $1):(net_call \"pay\" b\"01\")\n";
+    let shell = "fn shell()->(+ S Bytes) eff(net):(net_call \"@proc:/bin/sh\" b\"01\")\n";
+    let program = |parts: &[&str]| {
+        let may = "!bf2 m\nfn may(I I)->B:(& (== $0 7) (<= $1 500))\n";
+        checked(&[&[may], parts].concat().concat())
+    };
+    let id = |module: &Module, alias: &str| module.aliases[alias];
+    let gate = |module: &Module, named: &[(Effect, NodeId)]| {
         let opts = VerifyOptions {
-            guards: vec![(Effect::Net, guard.to_owned())],
+            guards: named.to_vec(),
             ..VerifyOptions::strict_total()
         };
-        let proof = verify_total_proof_gate(&mut checked(&source), &opts);
-        let codes: Vec<_> = proof.diagnostics.iter().map(|d| d.code.clone()).collect();
-        assert_eq!(proof.passed, codes.is_empty());
-        (codes, proof.guarded.len())
+        let proof = verify_total_proof_gate(&mut module.clone(), &opts);
+        let refused = |d: &Diagnostic| {
+            assert_eq!(d.code, "E_EFFECT_UNGUARDED", "{d:?}");
+            d.alias.clone().unwrap()
+        };
+        let refused: Vec<_> = proof.diagnostics.iter().map(refused).collect();
+        assert_eq!(proof.passed, refused.is_empty());
+        let acts = proof.guarded.iter().map(|g| g.alias.clone().unwrap());
+        (refused, acts.collect::<Vec<_>>())
     };
-    for pre in ["? (@may $0 $1)", "? (& (> $1 0) (@may $0 $1))"] {
-        assert_eq!(gate(pre, "@may"), (vec![], 1), "{pre}");
-    }
-    for pre in [
-        "",
-        "? (> $1 0)",
-        "? (@may 7 7)",
-        "? (! (@may $0 $1))",
-        "? (| (@may $0 $1) (> $1 0))",
-        "? (if (> $1 0) (@may $0 $1) true)",
+    let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let none = || names(&[]);
+
+    let one = program(&[send]);
+    let read = (Effect::Net, id(&one, "send"));
+    assert_eq!(gate(&one, &[]), (none(), none()));
+    assert_eq!(gate(&one, &[read]), (none(), names(&["send"])));
+    // The function that decides is not the one that acts, and permission for one effect is none for another.
+    let decides = (Effect::Net, id(&one, "may"));
+    assert_eq!(gate(&one, &[decides]), (names(&["send"]), none()));
+    let other = (Effect::Clock, read.1);
+    assert_eq!(gate(&one, &[other]), (none(), none()));
+    assert_eq!(gate(&one, &[other, read]), (none(), names(&["send"])));
+
+    // A second function that acts was not read. The operator may name both.
+    let two = program(&[send, shell]);
+    assert_eq!(id(&two, "send"), read.1);
+    let both = [read, (Effect::Net, id(&two, "shell"))];
+    assert_eq!(gate(&two, &[read]).0, names(&["shell"]));
+    let (refused, mut acts) = gate(&two, &both);
+    acts.sort();
+    assert_eq!((refused, acts), (none(), names(&["send", "shell"])));
+
+    // What was read counts to the last detail: the condition, the effect's arguments, and what the condition calls.
+    for changed in [
+        send.replace("? (@may $0 $1)", ""),
+        send.replace("$0 $1", "7 7"),
+        send.replace("\"pay\"", "\"@proc:/bin/sh\""),
     ] {
-        let refused = (vec!["E_EFFECT_UNGUARDED".to_owned()], 0);
-        assert_eq!(gate(pre, "@may"), refused, "{pre}");
+        let module = program(&[&changed]);
+        assert_eq!(gate(&module, &[read]).0, names(&["send"]), "{changed}");
     }
-    let unknown = (vec!["E_GUARD_UNKNOWN".to_owned()], 0);
-    assert_eq!(gate("? (@may $0 $1)", "@send"), unknown);
-    assert_eq!(gate("? (@may $0 $1)", "@absent"), unknown);
+    let looser = checked(&format!("!bf2 m\nfn may(I I)->B:true\n{send}"));
+    assert_eq!(gate(&looser, &[read]).0, names(&["send"]));
+
+    // A test acts too, unless its fixtures stand in for the world.
+    let asks = "(match (net_call \"pay\" b\"01\") ((e) (assert false)) ((b) (assert true)))\n";
+    let mocked = program(&[send, "test t mocks((net (\"pay\" b\"02\"))):", asks]);
+    assert_eq!(gate(&mocked, &[read]), (none(), names(&["send"])));
+    let timed = "test t eff(clock):(assert (> (clock_now) 0))\n";
+    let module = program(&[send, timed]);
+    assert_eq!(gate(&module, &[read, other]).0, names(&["t"]));
 }
 
 #[test]

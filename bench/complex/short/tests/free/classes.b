@@ -291,7 +291,7 @@ def c36():
     return [a, b, c, d, f(), out]
 ? str(c1()) == "[3, 2, [1, 2], True, False, 1, True, 'empty']"
 ? str(c2()) == "[V(4, 6), V(-2, -2), V(3, 6), V(3, 6), V(-1, -2), True, True, 5.0, 2, 'V(1, 2)', '   V(3, 4)|']"
-? str(c3()) == "[[Card(rank=1, suit='S', tags=[]), Card(rank=3, suit='D', tags=[]), Card(rank=3, suit='H', tags=['x'])], '3H', True, []]"
+? str(c3()) == "[[c3.<locals>.Card(rank=1, suit='S', tags=[]), c3.<locals>.Card(rank=3, suit='D', tags=[]), c3.<locals>.Card(rank=3, suit='H', tags=['x'])], '3H', True, []]"
 ? str(c4()) == "[['a1', 'a2', 'a3'], 8, ['A', 'A', 'sub B'], True, True, 3, 3]"
 ? str(c5()) == "['ZeroDivisionError:integer division or modulo by zero', 'IndexError:list index out of range', \"KeyError('k')'k'k\", 'ValueError', 'AttributeError', 'TypeError', 'AttributeError', ('code 7', 7), 'fin', 'again code 7']"
 ? str(c6()) == "[[0, 1, 1, 2, 3, 5, 8, 13], [0, 1, 1, 99], 0, 1, 6, 'end', [1, 1, 3, 5]]"

@@ -1686,7 +1686,7 @@ fn cmd_check([S] B B B)->CliOut eff(fs.read net):
         (mod_p (get_or pos 0 ""))
         (strict (@has_flag $0 0 "--strict-total"))
         (asked (@flag_vals $0 0 "--guard" (list S))))
-    (match (@guards_loop asked 0 (list (* S S)))
+    (match (@guards_loop asked 0 (list (* S Bytes)))
       ((ge) (@finish_err ge "E_CLI" $1 $2 $3))
       ((guards)
       (match (@read_file mod_p)
@@ -1827,7 +1827,7 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
         (extra_genes (@flag_vals $0 0 "--gene" (list S)))
         (links (@flag_vals $0 0 "--link" (list S)))
         (asked (@flag_vals $0 0 "--guard" (list S))))
-    (match (@guards_loop asked 0 (list (* S S)))
+    (match (@guards_loop asked 0 (list (* S Bytes)))
       ((gx) (@finish_err gx "E_CLI" $1 $2 $3))
       ((guards)
       (match (@read_file wire_p)
@@ -1926,7 +1926,7 @@ fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
     ((v) (ok v)))
 
 ; $3: explain every function that has no proof
-fn guarded_gate(Bytes [S] [(* S S)] B)->(+ S (* Bytes S S)):
+fn guarded_gate(Bytes [S] [(* S Bytes)] B)->(+ S (* Bytes S S)):
   (match (@verify_guarded_bf $0 $1 $2)
     ((e) (err (@explained $0 e $3)))
     ((v) (ok v)))
@@ -1979,19 +1979,24 @@ fn explained(Bytes S B)->S:
               (@join_strs (fold ds (fold (.0 why) (list S) @add_reason (.0 p) failed) @add_other_diag (.0 p)) 0 "," "")
               (if (== (.1 why) 0) "]" (@cat3 "],\"omitted\":{\"unexamined\":" (i64_to_str (.1 why)) ",\"see\":\"--full\"}")) "}"))))))
 
-; The permission functions of `--guard EFFECT=FN`, as (effect, function). A guard that says nothing must not pass for one that does.
-fn guards_loop([S] I [(* S S)])->(+ S [(* S S)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; The permissions of `--guard EFFECT=ID`, as (effect, id of a function that may perform it). A name could mean any function, so it is refused.
+fn guards_loop([S] I [(* S Bytes)])->(+ S [(* S Bytes)]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (match (list_get $0 $1)
     ((_) (ok $2))
     ((g)
       (let ((bs (str_to_bytes g))
-            (at (@find_byte_loop bs 0 (bytes_len bs) 61))
-            (effect (if (< at 0) "" (@s_slice g 0 at))))
-        (if (< at 0) (err (@cat3 "invalid value '" g "' for '--guard <EFFECT=FN>': expected EFFECT=FN, such as net=@may_send"))
+            (n (bytes_len bs))
+            (at (@find_byte_loop bs 0 n 61))
+            (effect (if (< at 0) "" (@s_slice g 0 at)))
+            (from (if (== (@b_at bs (+ at 1)) 35) (+ at 2) (+ at 1)))
+            (wrong (@cat3 "invalid value '" g "' for '--guard <EFFECT=ID>': ")))
+        (if (< at 0) (err (str_concat wrong "expected EFFECT=ID, with the id of the only function that may perform it"))
           (case effect
             (("io.out" "fs.read" "clock" "rand" "net" "fs.write")
-              (@guards_loop $0 (+ $1 1) (list_push $2 (tup effect (@s_slice g (+ at 1) (bytes_len bs))))))
-            (_ (err (@cat5 "invalid value '" g "' for '--guard <EFFECT=FN>': unknown effect '" effect "'"))))))))
+              (match (if (== (- n from) 64) (@hex_decode_loop bs from n b"") (err (+ S Bytes) ""))
+                ((_) (err (str_concat wrong "expected an id of 64 hexadecimal digits after '=', because a name can mean any function")))
+                ((id) (@guards_loop $0 (+ $1 1) (list_push $2 (tup effect id))))))
+            (_ (err (@cat4 wrong "unknown effect '" effect "'"))))))))
 
 ; a build that is refused reports why, without the report of what was proven on the way
 fn only_diagnostics(S)->S:
@@ -4039,17 +4044,17 @@ fn commands(S)->[S]:
 
 ; What the command $0 takes, as its help shows it. The arguments are checked against the same text. <A> has to be there, [--a] and [--a KIND] may be
 ; left out, --a KIND without brackets has to be there, and what ends in "..." may be repeated. KIND is N for a whole number, X for a decimal one,
-; a|b for one of these words, FILE or DIR for a path, EFFECT=FN for a permission; anything else stands for any text.
+; a|b for one of these words, FILE or DIR for a path, EFFECT=ID for a permission; anything else stands for any text.
 fn usage(S)->S:
   (let ((cache " [--cache FILE] [--no-cache]") (genes " [--gene NAME]... [--genes-dir DIR]") (pop "[--population FILE]"))
     (case $0
       ("schema" "[--guide NAME] [--compact]")
       ("sync" (str_concat pop " [--genes-dir DIR] [--channel adaptive|stable] [--seed N] [--state-dir DIR] [--trusted-pubkey HEX] [--allow-unsigned] [--verify-binary FILE] [--dry-run-attestation]"))
-      ("assemble" (@cat3 "<WIRE> <OUTPUT> [--allow-partial] [--verify] [--strict-total] [--guard EFFECT=FN]... [--link FILE]... [--verify-dirty]" genes cache))
-      ("build-total" (@cat3 "<WIRE> <OUTPUT> [--guard EFFECT=FN]... [--link FILE]... [--verify-dirty]" genes cache))
+      ("assemble" (@cat3 "<WIRE> <OUTPUT> [--allow-partial] [--verify] [--strict-total] [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
+      ("build-total" (@cat3 "<WIRE> <OUTPUT> [--guard EFFECT=ID]... [--link FILE]... [--verify-dirty]" genes cache))
       ("bindgen" (str_concat "<MODULE> --out DIR [--targets LIST]" cache))
       ("compact" (str_concat "<MODULE> [--out FILE]" cache))
-      ("check" (str_concat "<MODULE> [--strict-total] [--guard EFFECT=FN]..." cache))
+      ("check" (str_concat "<MODULE> [--strict-total] [--guard EFFECT=ID]..." cache))
       ("inspect" (str_concat "<MODULE> [--compact] [--source]" cache))
       ("holes" (str_concat "<MODULE>" cache))
       ("verify" (@cat3 "<MODULE> [--emit-smt2] [--smt-solver PROGRAM] [--max-cases N] [--require-proven] [--write-certs]" genes cache))
@@ -4159,7 +4164,7 @@ fn checked_value(S S S)->(+ S S):
       ("N" (match (@whole_number $1 (== $2 "--seed")) ((e) (err (str_concat wrong e))) ((v) (ok v))))
       ("X" (if (@is_decimal (str_to_bytes $1) 0 false false) (ok $1) (err (str_concat wrong "expected a decimal number"))))
       (("FILE" "DIR") (if (== $1 "") (err (@cat3 "a value is required for '" $2 "'")) (ok $1)))
-      ("EFFECT=FN" (match (@guards_loop (list S $1) 0 (list (* S S))) ((e) (err e)) ((_) (ok $1))))
+      ("EFFECT=ID" (match (@guards_loop (list S $1) 0 (list (* S Bytes))) ((e) (err e)) ((_) (ok $1))))
       (_ (if (& (@str_contains $0 "|") (! (@list_has_str_loop (@str_split_char $0 124) 0 $1))) (err (@cat3 wrong "expected " $0)) (ok $1)))))
 
 ; (options as --a or --a=VALUE, the other arguments, the names of the options)
