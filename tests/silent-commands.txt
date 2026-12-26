@@ -1,0 +1,859 @@
+Faults of patches, `serve`, the module format and the strict gate that once passed without a word. tests/transcript.bfc runs every session with both commands (make silent-check).
+
+=== the gate runs a test whose effects are all mocked
+--- m.bfc
+!bf2 m
+fn now()->I eff(clock):(clock_now)
+test t eff(clock) mocks((clock 5)):(assert (== (@now) 6))
+$ t m.bfc
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+=== the gate names a test that it can't run
+--- m.bfc
+!bf2 m
+fn now()->I eff(clock):(clock_now)
+test t eff(clock):(assert (> (@now) 6))
+test u:(assert true)
+$ t m.bfc
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 72fae510526d; not run without a permission: t
+$ "$B" check x.bf --strict-total
+ok (complete): 3 node(s), 3 alias(es), 0 hole(s); program 72fae510526d; not run without a permission: t
+$ "$B" check x.bf --strict-total --json | grep -o '"not_run":[^]]*]'
+"not_run":["t"]
+$ "$B" check x.bf
+ok (complete): 3 node(s), 3 alias(es), 0 hole(s); program 72fae510526d
+$ a m.bfc --json | grep -o '"not_run":[^]]*]'
+[1]
+=== two modules linked under one name
+--- old.bfp
+!bf2p lib
+!rec P(a:I b:I)
+!fn f(I)->P
+  ret (mk P $0 1)
+--- new.bfp
+!bf2p lib
+!rec P(b:I a:I)
+!fn f(I)->P
+  ret (mk P 2 $0)
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!test t
+  req == (@f 7) (tup 7 1)
+$ mkdir old new; cp old.bfp old/lib.bfp; cp new.bfp new/lib.bfp; "$B" assemble old/lib.bfp old/lib.bf >/dev/null; "$B" assemble new/lib.bfp new/lib.bf >/dev/null
+$ a m.bfp --link old/lib.bf --link new/lib.bf
+error[E_DUPLICATE]: two different modules are linked as 'lib.bf': 'old/lib.bf' and 'new/lib.bf'
+[1]
+$ a m.bfp --link new/lib.bf --link old/lib.bf
+error[E_DUPLICATE]: two different modules are linked as 'lib.bf': 'new/lib.bf' and 'old/lib.bf'
+[1]
+$ a m.bfp --link old/lib.bf --link old/lib.bf
+ok (complete): wrote 9 node(s) to x.bf; program 198358d470ed
+$ cp old/lib.bf old/lib.bfp new/; a m.bfp --link old/lib.bf --link new/lib.bf
+ok (complete): wrote 9 node(s) to x.bf; program 198358d470ed
+=== one of two equal sketches is filled
+--- m.bfc
+!bf2 m
+fn add(I I)->I:(hole 0 I)
+fn mul(I I)->I:(hole 0 I)
+--- p.json
+{"operations":[{"op":"fill_hole","target":"add","hole_id":0,"insts":[[1,"wadd","$0","$1"]],"result":"%1"}]}
+--- q.json
+{"operations":[{"op":"fill_hole","target":"add","hole_id":0,"insts":[[1,"wadd","$0","$1"]],"result":"%1"},{"op":"fill_hole","target":"mul","hole_id":0,"insts":[[1,"wmul","$0","$1"]],"result":"%1"}]}
+$ a m.bfc --allow-partial
+ok (partial): wrote 1 node(s) to x.bf; program e44a90743b54
+$ "$B" patch x.bf p.json y.bf --allow-partial
+ok (partial): patched 2 node(s) -> y.bf; program 6a6c7663b200
+$ "$B" inspect y.bf --compact
+module m
+fn mul (i i) -> i = (hole 0 i)
+fn add (i i) -> i = (copy (w+ $0 $1))
+$ "$B" patch x.bf q.json z.bf
+ok (complete): patched 2 node(s) -> z.bf; program 202bbf86f185
+$ "$B" inspect z.bf --compact
+module m
+fn add (i i) -> i = (copy (w+ $0 $1))
+fn mul (i i) -> i = (copy (w* $0 $1))
+=== one of two equal functions is changed, and something calls it
+--- m.bfc
+!bf2 m
+fn width(I)->I:(smul $0 8)
+fn price(I)->I:(smul $0 8)
+fn cost(I)->I:(@price $0)
+test t:(assert (== (@cost 2) 16))
+--- p.json
+{"operations":[{"op":"patch_block","target":"width","block":0,"replacement":{"p":[],"i":[[0,"wmul","$0",9]],"t":["ret","%0"]}}]}
+--- q.json
+{"operations":[{"op":"patch_block","target":"width","block":0,"replacement":{"p":[],"i":[[0,"wmul","$0",9]],"t":["ret","%0"]},"preserve_old_callers":true}]}
+--- r.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"width","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0",9]],"t":["ret","%0"]}]}}}]}
+--- s.json
+{"operations":[{"op":"upsert_batch","declarations":[{"k":"fn","bind":"width","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0",9]],"t":["ret","%0"]}]}},{"k":"fn","bind":"cost","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"call","@price","$0"]],"t":["ret","%0"]}]}}]}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf
+ok (complete): wrote 3 node(s) to x.bf; program dca43d469e42
+error[E_PATCH]: 'price', 'width' are one function in this module, because their code was the same, so it can't tell which of these names is meant in 'cost': give the callers in the same upsert_batch as 'width', or say "preserve_old_callers": true, which leaves them as they are
+[1]
+$ "$B" patch x.bf r.json y.bf
+error[E_PATCH]: 'price', 'width' are one function in this module, because their code was the same, so it can't tell which of these names is meant in 'cost': give the callers in the same upsert_batch as 'width', or say "preserve_old_callers": true, which leaves them as they are
+[1]
+$ "$B" patch x.bf q.json y.bf; "$B" run y.bf; "$B" inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program 201b4b769e16
+PASS t (17 steps)
+1/1 test(s) passed
+module m
+fn price (i) -> i = (cfg (b0 () (%0 > $0 0) (br %0 b1 b2)) (b1 () (%1 > 8 0) (br %1 b5 b6)) (b2 () (%2 < $0 0) (br %2 b3 b4)) (b3 () (%3 > 8 0) (br %3 b10 b11)) (b4 () (jmp (b15 0))) (b5 () (%4 / 9223372036854775807 8) (%5 > $0 %4) (%6 w* $0 8) (%7 sel %5 9223372036854775807 %6) (jmp (b15 %7))) (b6 () (%8 < 8 0) (br %8 b7 b4)) (b7 () (%9 < 8 -1) (br %9 b9 b8)) (b8 () (%10 - 0 $0) (jmp (b15 %10))) (b9 () (%11 / -9223372036854775808 8) (%12 > $0 %11) (%13 w* $0 8) (%14 sel %12 -9223372036854775808 %13) (jmp (b15 %14))) (b10 () (%15 / -9223372036854775808 8) (%16 < $0 %15) (%17 w* $0 8) (%18 sel %16 -9223372036854775808 %17) (jmp (b15 %18))) (b11 () (%19 < 8 0) (br %19 b12 b4)) (b12 () (%20 > $0 -9223372036854775808) (%21 > 8 -9223372036854775808) (%22 & %20 %21) (br %22 b14 b13)) (b13 () (jmp (b15 9223372036854775807))) (b14 () (%23 - 0 $0) (%24 - 0 8) (%25 / 9223372036854775807 %24) (%26 > %23 %25) (%27 w* $0 8) (%28 sel %26 9223372036854775807 %27) (jmp (b15 %28))) (b15 (i) (%29 copy ^0) (ret %29)))
+fn cost (i) -> i = (@price $0)
+fn width (i) -> i = (cfg (b0 () (%0 w* $0 9) (ret %0)) (b1 () (%1 > 8 0) (br %1 b5 b6)) (b2 () (%2 < $0 0) (br %2 b3 b4)) (b3 () (%3 > 8 0) (br %3 b10 b11)) (b4 () (jmp (b15 0))) (b5 () (%4 / 9223372036854775807 8) (%5 > $0 %4) (%6 w* $0 8) (%7 sel %5 9223372036854775807 %6) (jmp (b15 %7))) (b6 () (%8 < 8 0) (br %8 b7 b4)) (b7 () (%9 < 8 -1) (br %9 b9 b8)) (b8 () (%10 - 0 $0) (jmp (b15 %10))) (b9 () (%11 / -9223372036854775808 8) (%12 > $0 %11) (%13 w* $0 8) (%14 sel %12 -9223372036854775808 %13) (jmp (b15 %14))) (b10 () (%15 / -9223372036854775808 8) (%16 < $0 %15) (%17 w* $0 8) (%18 sel %16 -9223372036854775808 %17) (jmp (b15 %18))) (b11 () (%19 < 8 0) (br %19 b12 b4)) (b12 () (%20 > $0 -9223372036854775808) (%21 > 8 -9223372036854775808) (%22 & %20 %21) (br %22 b14 b13)) (b13 () (jmp (b15 9223372036854775807))) (b14 () (%23 - 0 $0) (%24 - 0 8) (%25 / 9223372036854775807 %24) (%26 > %23 %25) (%27 w* $0 8) (%28 sel %26 9223372036854775807 %27) (jmp (b15 %28))) (b15 (i) (%29 copy ^0) (ret %29)))
+test t = (assert (== (@cost 2) 16))
+note: this text can't be compiled to the program again: line 4, col 56: 'b1' never runs: no jump leads to it from 'b0'
+$ "$B" patch x.bf s.json y.bf; "$B" run y.bf; "$B" inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program 164a37d4571c
+PASS t (17 steps)
+1/1 test(s) passed
+module m
+fn width (i) -> i = (w* $0 9)
+fn price (i) -> i = (cfg (b0 () (%0 > $0 0) (br %0 b1 b2)) (b1 () (%1 > 8 0) (br %1 b5 b6)) (b2 () (%2 < $0 0) (br %2 b3 b4)) (b3 () (%3 > 8 0) (br %3 b10 b11)) (b4 () (jmp (b15 0))) (b5 () (%4 / 9223372036854775807 8) (%5 > $0 %4) (%6 w* $0 8) (%7 sel %5 9223372036854775807 %6) (jmp (b15 %7))) (b6 () (%8 < 8 0) (br %8 b7 b4)) (b7 () (%9 < 8 -1) (br %9 b9 b8)) (b8 () (%10 - 0 $0) (jmp (b15 %10))) (b9 () (%11 / -9223372036854775808 8) (%12 > $0 %11) (%13 w* $0 8) (%14 sel %12 -9223372036854775808 %13) (jmp (b15 %14))) (b10 () (%15 / -9223372036854775808 8) (%16 < $0 %15) (%17 w* $0 8) (%18 sel %16 -9223372036854775808 %17) (jmp (b15 %18))) (b11 () (%19 < 8 0) (br %19 b12 b4)) (b12 () (%20 > $0 -9223372036854775808) (%21 > 8 -9223372036854775808) (%22 & %20 %21) (br %22 b14 b13)) (b13 () (jmp (b15 9223372036854775807))) (b14 () (%23 - 0 $0) (%24 - 0 8) (%25 / 9223372036854775807 %24) (%26 > %23 %25) (%27 w* $0 8) (%28 sel %26 9223372036854775807 %27) (jmp (b15 %28))) (b15 (i) (%29 copy ^0) (ret %29)))
+fn cost (i) -> i = (@price $0)
+test t = (assert (== (@cost 2) 16))
+=== a second name stays with the old function
+--- m.bfc
+!bf2 m
+fn width(I)->I:(smul $0 8)
+fn cost(I)->I:(@width $0)
+test t:(assert (== (@cost 2) 16))
+--- p.json
+{"operations":[{"op":"set_alias","alias":"old_width","target":"width"},{"op":"patch_block","target":"width","block":0,"replacement":{"p":[],"i":[[0,"wmul","$0",9]],"t":["ret","%0"]}}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf
+ok (complete): wrote 3 node(s) to x.bf; program 0aa7b2f5853a
+error[E_PATCH]: 'old_width', 'width' are one function in this module, because their code was the same, so it can't tell which of these names is meant in 'cost': give the callers in the same upsert_batch as 'width', or say "preserve_old_callers": true, which leaves them as they are
+[1]
+$ sed 's/"op":"patch_block"/"op":"patch_block","preserve_old_callers":true/' p.json > q.json; "$B" patch x.bf q.json y.bf; "$B" run y.bf; "$B" inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program ecffeea58c94
+PASS t (17 steps)
+1/1 test(s) passed
+module m
+fn old_width (i) -> i = (cfg (b0 () (%0 > $0 0) (br %0 b1 b2)) (b1 () (%1 > 8 0) (br %1 b5 b6)) (b2 () (%2 < $0 0) (br %2 b3 b4)) (b3 () (%3 > 8 0) (br %3 b10 b11)) (b4 () (jmp (b15 0))) (b5 () (%4 / 9223372036854775807 8) (%5 > $0 %4) (%6 w* $0 8) (%7 sel %5 9223372036854775807 %6) (jmp (b15 %7))) (b6 () (%8 < 8 0) (br %8 b7 b4)) (b7 () (%9 < 8 -1) (br %9 b9 b8)) (b8 () (%10 - 0 $0) (jmp (b15 %10))) (b9 () (%11 / -9223372036854775808 8) (%12 > $0 %11) (%13 w* $0 8) (%14 sel %12 -9223372036854775808 %13) (jmp (b15 %14))) (b10 () (%15 / -9223372036854775808 8) (%16 < $0 %15) (%17 w* $0 8) (%18 sel %16 -9223372036854775808 %17) (jmp (b15 %18))) (b11 () (%19 < 8 0) (br %19 b12 b4)) (b12 () (%20 > $0 -9223372036854775808) (%21 > 8 -9223372036854775808) (%22 & %20 %21) (br %22 b14 b13)) (b13 () (jmp (b15 9223372036854775807))) (b14 () (%23 - 0 $0) (%24 - 0 8) (%25 / 9223372036854775807 %24) (%26 > %23 %25) (%27 w* $0 8) (%28 sel %26 9223372036854775807 %27) (jmp (b15 %28))) (b15 (i) (%29 copy ^0) (ret %29)))
+fn cost (i) -> i = (@old_width $0)
+fn width (i) -> i = (cfg (b0 () (%0 w* $0 9) (ret %0)) (b1 () (%1 > 8 0) (br %1 b5 b6)) (b2 () (%2 < $0 0) (br %2 b3 b4)) (b3 () (%3 > 8 0) (br %3 b10 b11)) (b4 () (jmp (b15 0))) (b5 () (%4 / 9223372036854775807 8) (%5 > $0 %4) (%6 w* $0 8) (%7 sel %5 9223372036854775807 %6) (jmp (b15 %7))) (b6 () (%8 < 8 0) (br %8 b7 b4)) (b7 () (%9 < 8 -1) (br %9 b9 b8)) (b8 () (%10 - 0 $0) (jmp (b15 %10))) (b9 () (%11 / -9223372036854775808 8) (%12 > $0 %11) (%13 w* $0 8) (%14 sel %12 -9223372036854775808 %13) (jmp (b15 %14))) (b10 () (%15 / -9223372036854775808 8) (%16 < $0 %15) (%17 w* $0 8) (%18 sel %16 -9223372036854775808 %17) (jmp (b15 %18))) (b11 () (%19 < 8 0) (br %19 b12 b4)) (b12 () (%20 > $0 -9223372036854775808) (%21 > 8 -9223372036854775808) (%22 & %20 %21) (br %22 b14 b13)) (b13 () (jmp (b15 9223372036854775807))) (b14 () (%23 - 0 $0) (%24 - 0 8) (%25 / 9223372036854775807 %24) (%26 > %23 %25) (%27 w* $0 8) (%28 sel %26 9223372036854775807 %27) (jmp (b15 %28))) (b15 (i) (%29 copy ^0) (ret %29)))
+test t = (assert (== (@cost 2) 16))
+note: this text can't be compiled to the program again: line 4, col 56: 'b1' never runs: no jump leads to it from 'b0'
+=== one of two equal functions is replaced, and nothing calls it
+--- m.bfc
+!bf2 m
+fn a()->I:0
+fn b()->I:0
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"a","in":[],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[],"t":["ret",1]}]}}}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf; "$B" inspect y.bf --compact
+ok (complete): wrote 1 node(s) to x.bf; program 91d55bb39360
+ok (complete): patched 2 node(s) -> y.bf; program 212d503516ff
+module m
+fn a () -> i = 1
+fn b () -> i = 0
+$ sed 's/"op":"upsert"/"op":"upsert","preserve_old_callers":true/' p.json > q.json; "$B" patch x.bf q.json z.bf; cmp y.bf z.bf
+ok (complete): patched 2 node(s) -> z.bf; program 212d503516ff
+=== a call by the id of a replaced function
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"call","#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10","$0"],[1,"wmul","%0",2]],"t":["ret","%1"]}]}}}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf
+ok (complete): wrote 1 node(s) to x.bf; program f4c9029b623d
+error[E_PATCH]: 'f' calls #9e3e4e0ebc92 by its id, but this operation replaces that function: call the new one by its name, or say "preserve_old_callers": true, which keeps the old one
+[1]
+$ sed 's/"op":"upsert"/"op":"upsert","preserve_old_callers":true/' p.json > q.json; "$B" patch x.bf q.json y.bf
+ok (complete): patched 2 node(s) -> y.bf; program 809c9ebe8fe1
+=== a changed function that calls its caller
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+fn g(I)->I:(@f $0)
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"call","@g","$0"]],"t":["ret","%0"]}]}}}]}
+--- q.json
+{"operations":[{"op":"patch_block","target":"f","block":0,"replacement":{"p":[],"i":[[0,"call","@g","$0"]],"t":["ret","%0"]}}]}
+--- n.bfc
+!bf2 m
+fn f(I)->I:(@g $0)
+fn g(I)->I:(@f $0)
+$ a m.bfc; "$B" patch x.bf p.json y.bf
+ok (complete): wrote 2 node(s) to x.bf; program cd4279050a59
+f#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+g#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+[1]
+$ "$B" patch x.bf q.json y.bf
+f#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+g#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+[1]
+$ a n.bfc
+f#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+g#sig: error[E_DIVERGE]: recursive function must either provide a 'dec' termination region or declare effect 'diverge'
+the module of an earlier build is now x.bf.old
+[1]
+=== two functions swap their bodies
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+fn g(I)->I:(w* $0 2)
+fn h(I)->I:(@f (@g $0))
+test t:(assert (== (@h 5) 11))
+--- p.json
+{"operations":[{"op":"upsert_batch","declarations":[{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0",2]],"t":["ret","%0"]}]}},{"k":"fn","bind":"g","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}]}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf; "$B" run y.bf 2>/dev/null; "$B" inspect y.bf --compact
+ok (complete): wrote 4 node(s) to x.bf; program 0d3619b63b1d
+ok (complete): patched 4 node(s) -> y.bf; program ff52a81ff50d
+FAIL t (10 steps)
+0/1 test(s) passed
+module m
+fn h (i) -> i = (@f (@g $0))
+fn g (i) -> i = (w+ $0 1)
+fn f (i) -> i = (w* $0 2)
+test t = (assert (== (@h 5) 11))
+=== functions in a circle that call the changed one
+--- m.bfc
+!bf2 m
+fn step(I)->I:(w- $0 1)
+fn f(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 0 (@g (@step $0)))
+fn g(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 1 (@f (@step $0)))
+test t:(assert (== (@f 5) 1))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"step","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wsub","$0",2]],"t":["ret","%0"]}]}}}]}
+--- q.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wsub","$0",2]],"t":["ret","%0"]}]}}}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf; "$B" run y.bf; "$B" inspect y.bf --compact
+ok (complete): wrote 4 node(s) to x.bf; program d45391a49d7e
+ok (complete): patched 4 node(s) -> y.bf; program e58d60c10295
+PASS t (36 steps)
+1/1 test(s) passed
+module m
+fn g (i) -> i ~ (cfg (b0 () (%0 < $0 0) (%1 sel %0 0 $0) (%2 > %1 9) (%3 sel %2 9 %1) (ret %3))) = (cfg (b0 () (%0 <= $0 0) (br %0 b1 b2)) (b1 () (jmp (b3 1))) (b2 () (%1 @step $0) (%2 @f %1) (jmp (b3 %2))) (b3 (i) (%3 copy ^0) (ret %3)))
+fn f (i) -> i ~ (cfg (b0 () (%0 < $0 0) (%1 sel %0 0 $0) (%2 > %1 9) (%3 sel %2 9 %1) (ret %3))) = (cfg (b0 () (%0 <= $0 0) (br %0 b1 b2)) (b1 () (jmp (b3 0))) (b2 () (%1 @step $0) (%2 @g %1) (jmp (b3 %2))) (b3 (i) (%3 copy ^0) (ret %3)))
+fn step (i) -> i = (w- $0 2)
+test t = (assert (== (@f 5) 1))
+$ "$B" patch x.bf q.json y.bf; "$B" inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program aab8f3a521fb
+module m
+fn f (i) -> i = (w- $0 2)
+fn step (i) -> i = (w- $0 1)
+fn g (i) -> i ~ (cfg (b0 () (%0 < $0 0) (%1 sel %0 0 $0) (%2 > %1 9) (%3 sel %2 9 %1) (ret %3))) = (cfg (b0 () (%0 <= $0 0) (br %0 b1 b2)) (b1 () (jmp (b3 1))) (b2 () (%1 @step $0) (%2 @f %1) (jmp (b3 %2))) (b3 (i) (%3 copy ^0) (ret %3)))
+test t = (assert (== (@f 5) 1))
+note: this text can't be compiled to the program again: line 4, col 17: 'g' doesn't call itself, so nothing compares its measure '~'
+$ sed 's/"op":"upsert"/"op":"upsert","preserve_old_callers":true/' q.json > r.json; "$B" patch x.bf r.json y.bf
+error[E_PATCH]: functions that call each other in a circle each need a name, and this would leave none for the old 'f': give it another one first, with set_alias
+[1]
+$ echo '{"operations":[{"op":"remove_alias","alias":"f"}]}' > r.json; "$B" patch x.bf r.json y.bf
+error[E_PATCH]: functions that call each other in a circle each need a name, and this would leave none for the old 'f': give it another one first, with set_alias
+[1]
+=== a function called self
+--- m.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"self","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0",100]],"t":["ret","%0"]}]}}]}
+--- n.bfc
+!bf2 m
+fn width(I)->I:(smul $0 8)
+test t:(assert true)
+--- p.json
+{"operations":[{"op":"set_alias","alias":"self","target":"width"}]}
+--- q.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"self","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",9]],"t":["ret","%0"]}]}}}]}
+--- r.json
+{"operations":[{"op":"set_alias","alias":"self","target":"t"}]}
+$ a m.json
+self: error[E_WIRE]: 'self' can't name a function: (@self …) calls the function it stands in
+[1]
+$ sed 's/"bind":"self"/"bind":"f"/; s/}]}}]}$/}]}}],"aliases":{"self":"@f"}}/' m.json > n.json; a n.json
+error[E_WIRE]: 'self' can't name a function: (@self …) calls the function it stands in
+[1]
+$ a n.bfc >/dev/null; "$B" patch x.bf p.json y.bf; "$B" patch x.bf q.json y.bf; "$B" patch x.bf r.json y.bf
+error[E_PATCH]: 'self' can't name a function: (@self …) calls the function it stands in
+self: error[E_WIRE]: 'self' can't name a function: (@self …) calls the function it stands in
+ok (complete): patched 2 node(s) -> y.bf; program 89ad61781607
+=== an upsert without a name
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test t:(assert (== (@f 1) 2))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",9]],"t":["ret","%0"]}]}}}]}
+--- q.json
+{"operations":[{"op":"upsert","declaration":{"k":"test","eff":[],"body":{"b":[{"p":[],"i":[[0,"assert",true]],"t":["ret","%0"]}]}}}]}
+$ a m.bfc; "$B" commit x.bf p.json y.bf --verify --run-affected
+ok (complete): wrote 2 node(s) to x.bf; program c42c8665ab7d
+error[E_PATCH]: upsert needs 'bind': nothing could call a function without a name
+[1]
+$ sed 's/"k":"fn"/"k":"fn","bind":""/' p.json > r.json; "$B" patch x.bf r.json y.bf
+error[E_PATCH]: upsert needs 'bind': nothing could call a function without a name
+[1]
+$ "$B" patch x.bf q.json y.bf; "$B" run y.bf
+ok (complete): patched 3 node(s) -> y.bf; program e819449d7e00
+PASS t (6 steps)
+PASS #1fca253e5ce3 (2 steps)
+2/2 test(s) passed
+=== what commit has checked
+--- m.bfc
+!bf2 m
+fn f(I)->I ! (!= $ret 1234567891234):(w* (w+ $0 3) 7)
+fn g(I)->I:$0
+--- p.json
+{"operations":[]}
+$ a m.bfc; "$B" commit x.bf p.json y.bf --verify
+ok (complete): wrote 2 node(s) to x.bf; program 6bec4c276e9a
+committed (complete): 2 node(s), 1 proven, 1 bounded -> y.bf; program 6bec4c276e9a
+$ "$B" commit x.bf p.json y.bf; "$B" commit x.bf p.json y.bf --run-affected
+committed (complete): 2 node(s) -> y.bf; program 6bec4c276e9a
+committed (complete): 2 node(s), 0 affected test(s) passed -> y.bf; program 6bec4c276e9a
+$ "$B" commit x.bf p.json y.bf --verify --run-affected
+committed (complete): 2 node(s), 1 proven, 1 bounded, 0 affected test(s) passed -> y.bf; program 6bec4c276e9a
+$ "$B" commit x.bf p.json y.bf --require-proven
+962cdb4e54f3: error[E_UNPROVEN]: function 'f' was not deductively proven (--require-proven)
+[1]
+=== an affected test that fails
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test t:(assert (== (@f 1) 2))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}}]}
+$ a m.bfc; "$B" commit x.bf p.json y.bf --run-affected
+ok (complete): wrote 2 node(s) to x.bf; program c42c8665ab7d
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+$ "$B" commit x.bf p.json y.bf --run-affected --json
+{"diagnostics":[{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":2,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","node_id":"d71451c19377c489a503e8aff8ddc337e985772fd4603c9a32d3ff1645eefe27","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"d71451c19377c489a503e8aff8ddc337e985772fd4603c9a32d3ff1645eefe27","reg":2,"region":"body"}],"frame_locals":{"%0":3,"%1":false},"operands":[{"ref":"%0","type":"i64","value":3},{"ref":"2","type":"i64","value":2}]}}],"success":false,"tests":[{"contract_steps":0,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":2,"region":"body"},"details":{"predicate":"eq"},"message":"test assertion evaluated to false","node_id":"d71451c19377c489a503e8aff8ddc337e985772fd4603c9a32d3ff1645eefe27","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"d71451c19377c489a503e8aff8ddc337e985772fd4603c9a32d3ff1645eefe27","reg":2,"region":"body"}],"frame_locals":{"%0":3,"%1":false},"operands":[{"ref":"%0","type":"i64","value":3},{"ref":"2","type":"i64","value":2}]}},"name":"t","node_id":"d71451c19377c489a503e8aff8ddc337e985772fd4603c9a32d3ff1645eefe27","output":"","status":"failed","steps":5}]}
+[1]
+=== a test without its name
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test t:(assert (== (@f 1) 2))
+--- p.json
+{"operations":[{"op":"remove_alias","alias":"t"}]}
+--- q.json
+{"operations":[{"op":"remove_alias","alias":"t"}],"gc":false}
+--- r.json
+{"operations":[{"op":"set_alias","alias":"t","target":"f"}]}
+$ a m.bfc; "$B" patch x.bf p.json y.bf; "$B" run y.bf
+ok (complete): wrote 2 node(s) to x.bf; program c42c8665ab7d
+ok (complete): patched 1 node(s) -> y.bf; program f4c9029b623d
+0/0 test(s) passed
+$ "$B" patch x.bf q.json y.bf; "$B" run y.bf
+ok (complete): patched 2 node(s) -> y.bf; program 2add338cf0f4
+PASS #1df5a4858d08 (6 steps)
+1/1 test(s) passed
+$ "$B" patch x.bf r.json y.bf; "$B" run y.bf
+ok (complete): patched 1 node(s) -> y.bf; program cb8ca379d445
+0/0 test(s) passed
+=== capital digits and signs in JSON
+--- m.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}],"aliases":{"a":"#9E3E4E0EBC92027644B21ACCEFD2559DA80E96BDF2470D004FBAF0B5B5AAAE10"}}
+$ a m.json
+error[E_WIRE]: alias 'a': invalid hex in '#9E3E4E0EBC92027644B21ACCEFD2559DA80E96BDF2470D004FBAF0B5B5AAAE10'
+[1]
+$ sed 's/9E.*10/9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10/' m.json > n.json; a n.json
+ok (complete): wrote 1 node(s) to x.bf; program 75c15886eea3
+$ sed 's/"\$0"/"$+0"/' n.json > o.json; a o.json
+f#body/b0: error[E_WIRE]: invalid parameter operand '$+0'
+the module of an earlier build is now x.bf.old
+[1]
+$ sed 's/"%0"/"%+0"/' n.json > o.json; a o.json
+f#body/b0: error[E_WIRE]: invalid SSA register operand '%+0'
+[1]
+$ sed 's/"%0"/"^+0"/' n.json > o.json; a o.json
+f#body/b0: error[E_WIRE]: invalid block-parameter operand '^+0'
+[1]
+=== a module whose name is null
+--- m.json
+{"ir_version":2,"name":null,"declarations":[{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}]}
+$ a m.json
+error[E_WIRE]: module 'name' must be a string
+[1]
+$ s m.json
+error[E_WIRE]: module 'name' must be a string
+[1]
+=== candidates are judged as patch does
+--- m.bfc
+!bf2 m
+fn add(I I)->I:(w+ $0 $1)
+fn plus(I I)->I:(w+ $0 $1)
+test t:(assert (== (@add 2 2) 4))
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"eval_candidates","params":{"candidates":[{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"add","in":["i64","i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0","$1"]],"t":["ret","%0"]}]}}}]}]}}
+{"id":3,"method":"patch","params":{"transaction":{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"add","in":["i64","i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wmul","$0","$1"]],"t":["ret","%0"]}]}}}]}}}
+$ a m.bfc; "$B" serve < a.jsonl
+ok (complete): wrote 2 node(s) to x.bf; program 18ad9f4c05ed
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"18ad9f4c05ed87279acfd47d5f1a21862ef6a8439673c44d33478dcfe53a12da","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"id":2,"ok":true,"result":{"base_program_id":"18ad9f4c05ed87279acfd47d5f1a21862ef6a8439673c44d33478dcfe53a12da","best_candidate_index":null,"best_transaction":null,"rankings":[{"candidate_index":0,"diagnostics":[{"code":"E_PATCH","message":"'add', 'plus' are one function in this module, because their code was the same, so it can't tell which of these names is meant in 't': give the callers in the same upsert_batch as 'add', or say \"preserve_old_callers\": true, which leaves them as they are","severity":"error"}],"eligible":false,"valid":false}]}}
+{"error":{"diagnostics":[{"code":"E_PATCH","message":"'add', 'plus' are one function in this module, because their code was the same, so it can't tell which of these names is meant in 't': give the callers in the same upsert_batch as 'add', or say \"preserve_old_callers\": true, which leaves them as they are","severity":"error"}]},"id":3,"ok":false}
+=== a candidate for one of two equal sketches
+--- m.bfc
+!bf2 m
+fn add(I I)->I:(hole 0 I)
+fn mul(I I)->I:(hole 0 I)
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"eval_candidates","params":{"allow_partial":true,"candidates":[{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"add","in":["i64","i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0","$1"]],"t":["ret","%0"]}]}}}]}]}}
+{"id":3,"method":"holes"}
+$ a m.bfc --allow-partial; "$B" serve < a.jsonl | cut -c1-60
+ok (partial): wrote 1 node(s) to x.bf; program e44a90743b54
+{"id":1,"ok":true,"result":{"holes":[{"alias":"add","allowed
+{"id":2,"ok":true,"result":{"base_program_id":"e44a90743b54e
+{"id":3,"ok":true,"result":{"holes":[{"alias":"add","allowed
+=== a second name for a function is no changed test
+--- m.bfc
+!bf2 m
+fn inc(I)->I:(w+ $0 1)
+test t:(assert (== (@inc 1) 2))
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"eval_candidates","params":{"candidates":[{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"add1","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}}]}]}}
+$ a m.bfc; "$B" serve < a.jsonl | grep -o '^{"error".*\|"best_candidate_index":[0-9a-z]*\|"rejected":[^]]*]'
+ok (complete): wrote 2 node(s) to x.bf; program b271d15c8f11
+"best_candidate_index":0
+"rejected":[]
+=== a line that is no text, and ids as they were written
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+--- a.jsonl
+{"id":123456789012345678901234567890,"method":"holes"}
+{"id":1.50,"method":"holes"}
+{"id":"a\u00e9","method":"holes"}
+{"id":18446744073709551615,"method":"nosuch"}
+{"method":"holes"}
+$ a m.bfc; printf '{"id":1,"method":"load","params":{"path":"x.bf"}}\n{"id":2,"method":"patch","params":{"transaction":{"operations":[{"op":"set_alias","alias":"caf\351","target":"f"}]}}}\n{"id":3,"method":"holes"}\n' | "$B" serve
+ok (complete): wrote 1 node(s) to x.bf; program f4c9029b623d
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"f4c9029b623db5c1ac123fce58224e2e7b696dc10bda0f3a3822ebfcca69ffdd","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"error":{"code":"E_RPC_PARSE","message":"invalid UTF-8 at byte 94"},"id":null,"ok":false}
+{"id":3,"ok":true,"result":{"holes":[],"program_id":"f4c9029b623db5c1ac123fce58224e2e7b696dc10bda0f3a3822ebfcca69ffdd"}}
+$ "$B" serve < a.jsonl
+{"error":{"code":"E_WORKSPACE","message":"unknown in-memory workspace 'main'"},"id":123456789012345678901234567890,"ok":false}
+{"error":{"code":"E_WORKSPACE","message":"unknown in-memory workspace 'main'"},"id":1.50,"ok":false}
+{"error":{"code":"E_WORKSPACE","message":"unknown in-memory workspace 'main'"},"id":"aé","ok":false}
+{"error":{"code":"E_RPC_METHOD","message":"unknown daemon method 'nosuch'"},"id":18446744073709551615,"ok":false}
+{"error":{"code":"E_WORKSPACE","message":"unknown in-memory workspace 'main'"},"id":null,"ok":false}
+=== a long result
+--- m.bfc
+!bf2 m
+fn big(I S)->S ~ (ssub $0 0):(if (<= $0 0) $1 (let ((s (@big (w- $0 1) $1))) (str_concat s s)))
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"call_export","params":{"alias":"big","args":[{"i64":25},{"str":"ab"}]}}
+$ a m.bfc; "$B" serve < a.jsonl | tail -n 1 | wc -c | tr -d ' '
+ok (complete): wrote 1 node(s) to x.bf; program 70a44ace2799
+67108905
+=== a certificate without its fields
+--- c.oct
+BAIFAI\000\002\002\000\000\000\232\000\000\000\344\205\241b\210\252\223\211\373\260\177\067ze\365\211R\176\321\323\343\140\245\241\014\045\003C\061\344\220\347\002\000\000\000\001m\001\002\001\001f\000\001\362\204\062V\352s\136\210\341\353\337\370\022\264e\043\200\007O\207\342\216\010\344\325\305f\264\023Y\000W\022\000\000\000\000\001\000\000\000\000\000\000\000\001\001\000\000\000\000\004\000\000\001\000\362\204\062V\352s\136\210\341\353\337\370\022\264e\043\200\007O\207\342\216\010\344\325\305f\264\023Y\000W\001\362\204\062V\352s\136\210\341\353\337\370\022\264e\043\200\007O\207\342\216\010\344\325\305f\264\023Y\000W\023\173\042status\042\072\042proven\042\175
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"c.bf"}}
+{"id":2,"method":"source"}
+$ printf "$(cat c.oct)" > c.bf; "$B" check c.bf
+error[E_MODULE_DECODE]: invalid certificate payload: missing field `tier`
+[1]
+$ "$B" inspect c.bf; "$B" serve < a.jsonl
+error[E_MODULE_DECODE]: invalid certificate payload: missing field `tier`
+{"error":{"diagnostics":[{"code":"E_MODULE_DECODE","message":"invalid certificate payload: missing field `tier`","severity":"error"}]},"id":1,"ok":false}
+{"error":{"code":"E_WORKSPACE","message":"unknown in-memory workspace 'main'"},"id":2,"ok":false}
+=== verify names what it leaves out
+--- m.bfc
+!bf2 m
+fn half(I)->I ! (<= $ret 4611686018427387903):(/ $0 2)
+fn shout(S)->U eff(io.out):(emit $0)
+fn todo(I)->I:(hole 0 I)
+--- p.json
+{"operations":[]}
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"verify"}
+$ a m.bfc --allow-partial; "$B" verify x.bf
+ok (partial): wrote 3 node(s) to x.bf; program d497e68a036c
+PROVEN  half [tier 1: native-dbm-zone]
+SKIPPED shout [it has effects]
+SKIPPED todo [it still has holes]
+$ "$B" verify x.bf --json | grep -o '"skipped":[^]]*]\|"success":[a-z]*'
+"skipped":["shout","todo"]
+"success":true
+$ "$B" verify x.bf --require-proven
+PROVEN  half [tier 1: native-dbm-zone]
+SKIPPED shout [it has effects]
+SKIPPED todo [it still has holes]
+shout: error[E_UNPROVEN]: function 'shout' has no proof (--require-proven): it has effects, and only 'check --strict-total' looks at such functions
+todo: error[E_UNPROVEN]: function 'todo' has no proof (--require-proven): it still has holes
+[1]
+$ "$B" commit x.bf p.json y.bf --allow-partial --verify
+committed (partial): 3 node(s), 1 proven, 0 bounded -> y.bf; program d497e68a036c; skipped by verify: shout, todo
+$ "$B" commit x.bf p.json y.bf --allow-partial --verify --json | grep -o '"skipped":[^]]*]\|"success":[a-z]*'
+"skipped":["shout","todo"]
+"success":true
+$ "$B" commit x.bf p.json y.bf --allow-partial --require-proven
+shout: error[E_UNPROVEN]: function 'shout' has no proof (--require-proven): it has effects, and only 'check --strict-total' looks at such functions
+todo: error[E_UNPROVEN]: function 'todo' has no proof (--require-proven): it still has holes
+[1]
+$ "$B" serve < a.jsonl | grep -o '"skipped":[^]]*]'
+"skipped":["shout","todo"]
+=== a module that is only assembled and verified
+--- m.bfc
+!bf2 m
+fn half(I)->I ! (<= $ret 4611686018427387903):(/ $0 2)
+fn shout(S)->U eff(io.out):(emit $0)
+$ a m.bfc --verify; "$B" verify x.bf --require-proven --json
+ok (complete): wrote 2 node(s) to x.bf; program aece5a2124b2; skipped by verify: shout
+{"diagnostics":[{"alias":"shout","code":"E_UNPROVEN","message":"function 'shout' has no proof (--require-proven): it has effects, and only 'check --strict-total' looks at such functions","node_id":"935a03fd9c5d7f18f6cb683b039988475e87eca618e47896e11e5632a331e6b1","severity":"error"}],"program_id":"aece5a2124b253aef3a0c56ef28b686bf46fdb7ca807bfbf3029b32e8274aeb2","reports":[{"alias":"half","certificate":{"solver":"native-dbm-zone","status":"proven","tier":1},"node_id":"a9dcb62791a4466acf40926cd7ed24cb60dc3766c3a2bdeea05df5edae2bfc9b","smt2_available":true}],"skipped":["shout"],"success":false}
+[1]
+$ a m.bfc --verify --json | grep -o '"skipped":[^]]*]'
+"skipped":["shout"]
+=== a verdict from no case
+--- m.bfc
+!bf2 m
+fn f(I)->I ! (!= $ret 5):(w+ $0 1)
+$ a m.bfc; "$B" verify x.bf --max-cases 0 >e 2>&1; echo "exit $?"; head -1 e | sed 's/ <MAX_CASES>//'
+ok (complete): wrote 1 node(s) to x.bf; program 91528417b375
+exit 2
+error: invalid value '0' for '--max-cases': expected 1 or more: a verdict from no case says nothing
+$ "$B" verify x.bf --max-cases=00 >e 2>&1; echo "exit $?"
+exit 2
+=== options of commit that could do nothing
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+--- p.json
+{"operations":[]}
+$ a m.bfc; "$B" commit x.bf p.json y.bf --gene tactic.tuple_scalarize >e 2>&1; echo "exit $?"; head -1 e
+ok (complete): wrote 1 node(s) to x.bf; program f4c9029b623d
+exit 2
+error: --gene needs --verify or --require-proven
+$ "$B" commit x.bf p.json y.bf --allow-io >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: --allow-io needs --run-affected
+$ "$B" check x.bf --guard io.out=9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: --guard needs --strict-total
+$ "$B" commit x.bf p.json y.bf --allow-io --run-affected; "$B" commit x.bf p.json y.bf --gene nosuch --verify
+committed (complete): 1 node(s), 0 affected test(s) passed -> y.bf; program f4c9029b623d
+error[E_GENE_NOT_FOUND]: requested gene 'nosuch' was not found in genes
+[1]
+=== tests with the same body
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test a:(assert (== (@f 1) 2))
+test b:(assert (== (@f 1) 2))
+test c:(assert (== (@f 1) 3))
+test d:(assert (== (@f 1) 3))
+$ a m.bfc; "$B" run x.bf 2>/dev/null
+ok (complete): wrote 3 node(s) to x.bf; program 9587ece269dd
+PASS a (6 steps)
+PASS b (same as a)
+FAIL c (5 steps)
+FAIL d (same as c)
+2/4 test(s) passed
+[1]
+$ "$B" run x.bf >/dev/null
+c#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+$ "$B" run x.bf --json | grep -o '"name":"[a-d]"\|"same_as":"[a-d]"\|"status":"[a-z]*"' | tr '\n' ' '; echo
+"status":"complete" "name":"a" "status":"passed" "name":"b" "same_as":"a" "status":"passed" "name":"c" "status":"failed" "name":"d" "same_as":"c" "status":"failed" 
+$ "$B" build-total m.bfc z.bf
+c#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+=== tests with the same body under commit and serve
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test b:(assert (== (@f 1) 2))
+test a:(assert (== (@f 1) 2))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wsub","$0",-1]],"t":["ret","%0"]}]}}}]}
+--- a.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"run"}
+{"id":3,"method":"eval_candidates","params":{"candidates":[{"operations":[]}]}}
+$ a m.bfc; "$B" commit x.bf p.json y.bf --run-affected
+ok (complete): wrote 2 node(s) to x.bf; program 62381fc1d412
+committed (complete): 2 node(s), 2 affected test(s) passed -> y.bf; program 2673517cf57c
+$ "$B" commit x.bf p.json y.bf --run-affected --json | grep -o '"tests":[^]]*]'
+"tests":[{"contract_steps":0,"name":"a","node_id":"19b8966d1720d2aab8624823bb6865ec59075cd3ee1575924f1bd3084a1a0029","output":"","status":"passed","steps":6},{"contract_steps":0,"name":"b","node_id":"19b8966d1720d2aab8624823bb6865ec59075cd3ee1575924f1bd3084a1a0029","output":"","same_as":"a","status":"passed","steps":0}]
+$ "$B" serve < a.jsonl | grep -o '"tests":[^]]*]'
+"tests":[{"contract_steps":0,"name":"a","node_id":"1df5a4858d084ef4267ac4da2f7b4df5aa7efbd10d0dba57c5fb7b546f2e1451","output":"","status":"passed","steps":6},{"contract_steps":0,"name":"b","node_id":"1df5a4858d084ef4267ac4da2f7b4df5aa7efbd10d0dba57c5fb7b546f2e1451","output":"","same_as":"a","status":"passed","steps":0}]
+"tests":[{"contract_steps":0,"name":"a","node_id":"1df5a4858d084ef4267ac4da2f7b4df5aa7efbd10d0dba57c5fb7b546f2e1451","output":"","status":"passed","steps":6},{"contract_steps":0,"name":"b","node_id":"1df5a4858d084ef4267ac4da2f7b4df5aa7efbd10d0dba57c5fb7b546f2e1451","output":"","same_as":"a","status":"passed","steps":0}]
+$ "$B" build-total m.bfc z.bf --json | grep -o '"passed_compile_time_tests":[0-9]*\|"success":[a-z]*'
+"success":true
+"success":true
+=== a long witness and --ai-brief
+--- m.bfc
+!bf2 m
+fn long(S)->S:(str_concat $0 "0123456789012345678901234567890123456789012345678901234567890123456789")
+fn größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift(I)->I ! (> $ret 0):$0
+test t:(assert (== (@long "a") "0"))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"test","bind":"u","eff":[],"body":{"b":[{"p":[],"i":[[0,"const_str","b"],[1,"call","@long","%0"],[2,"const_str","1"],[3,"eq","%1","%2"],[4,"assert","%3"]],"t":["ret","%4"]}]}}}]}
+$ a m.bfc; "$B" run x.bf --json --ai-brief
+ok (complete): wrote 3 node(s) to x.bf; program bab695ac2a0a
+{"aliases":3,"diagnostics":[],"holes":[],"nodes":3,"program_id":"bab695ac2a0a0f849d18070471c550a6d364da6b753d4d2f059af6d9fdb2ed4e","source":"x.bf","status":"complete","success":false,"tests":[{"contract_steps":0,"diagnostic":{"alias":"t","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"message":"test assertion evaluated to false","node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","severity":"error","witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","reg":4,"region":"body"}],"operands":[{"ref":"%1","type":"str","value":{"_len":71,"_sha8":"87f67f45"}},{"ref":"%2","type":"str","value":"0"}]}},"name":"t","node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","output":"","status":"failed","steps":8}]}
+[1]
+$ "$B" trace x.bf t --ai-brief | grep -o '"witness":.*'
+"witness":{"call_stack":[{"alias":"t","args":[],"block":0,"node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","reg":4,"region":"body"}],"operands":[{"ref":"%1","type":"str","value":{"_len":71,"_sha8":"87f67f45"}},{"ref":"%2","type":"str","value":"0"}]}},"name":"t","node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","output":"","status":"failed","steps":8,"trace":{"events":[{"block":0,"event":"block","node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4","region":"body"},{"alias":"long","args":["a"],"depth":1,"event":"call","node_id":"46ae08415c0ed9093dda9efb0d397b9a8fcb9ded452f062cd3d70478f13352c2"},{"block":0,"event":"block","node_id":"46ae08415c0ed9093dda9efb0d397b9a8fcb9ded452f062cd3d70478f13352c2","region":"body"},{"depth":1,"event":"return","node_id":"46ae08415c0ed9093dda9efb0d397b9a8fcb9ded452f062cd3d70478f13352c2","value":"a0123456789012345678901234567890123456789012345678901234567890123456789"},{"code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"event":"failure","node_id":"013f0598dee2a2265448f2ca804277b2ef640817c6c77c6d39464c413ca9c1c4"}],"node_steps":{"long":3,"t":5},"total_steps":8,"truncated":false}}
+$ "$B" verify x.bf --json --ai-brief
+{"diagnostics":[{"alias":"größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift","code":"E_COUNTEREXAMPLE","coord":{"region":"post"},"message":"function postcondition evaluated to false","node_id":"5a1f45e05a38373069f4cce366ebc5e5946ea0ea270fc70c5cd3fb6afb267283","severity":"error","witness":{"call_stack":[{"alias":"größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift","args":[-9223372036854775808],"block":0,"node_id":"5a1f45e05a38373069f4cce366ebc5e5946ea0ea270fc70c5cd3fb6afb267283","region":"post"}],"entry_args":[-9223372036854775808]}}],"program_id":"bab695ac2a0a0f849d18070471c550a6d364da6b753d4d2f059af6d9fdb2ed4e","reports":[{"alias":"long","certificate":{"cases_tested":1024,"solver":"native-adversary","status":"bounded_pass","unroll_depth":1},"node_id":"46ae08415c0ed9093dda9efb0d397b9a8fcb9ded452f062cd3d70478f13352c2","smt2_available":false},{"alias":"größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift","certificate":{"counterexample":[-9223372036854775808],"diagnostic":{"alias":"größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift","code":"E_POSTCONDITION","coord":{"region":"post"},"message":"function postcondition evaluated to false","node_id":"5a1f45e05a38373069f4cce366ebc5e5946ea0ea270fc70c5cd3fb6afb267283","severity":"error","witness":{"call_stack":[{"alias":"größenverhältnisse_über_alle_zeilen_einer_sehr_langen_tabelle_mit_überschrift","args":[-9223372036854775808],"block":0,"node_id":"5a1f45e05a38373069f4cce366ebc5e5946ea0ea270fc70c5cd3fb6afb267283","region":"post"}],"entry_args":[-9223372036854775808]}},"failure_code":"E_POSTCONDITION","status":"refuted"},"node_id":"5a1f45e05a38373069f4cce366ebc5e5946ea0ea270fc70c5cd3fb6afb267283","smt2_available":true}],"success":false}
+[1]
+$ "$B" commit x.bf p.json y.bf --run-affected --json --ai-brief
+{"diagnostics":[{"alias":"u","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"message":"test assertion evaluated to false","node_id":"81a1d5f22dc3eb0c47bdda3d4c02fd73cb3605a2253499ce2f1edb075d8cea0a","severity":"error","witness":{"call_stack":[{"alias":"u","args":[],"block":0,"node_id":"81a1d5f22dc3eb0c47bdda3d4c02fd73cb3605a2253499ce2f1edb075d8cea0a","reg":4,"region":"body"}],"operands":[{"ref":"%1","type":"str","value":{"_len":71,"_sha8":"b505d063"}},{"ref":"%2","type":"str","value":"1"}]}}],"success":false,"tests":[{"contract_steps":0,"diagnostic":{"alias":"u","code":"E_TEST_ASSERT","coord":{"block":0,"op":"assert","reg":4,"region":"body"},"message":"test assertion evaluated to false","node_id":"81a1d5f22dc3eb0c47bdda3d4c02fd73cb3605a2253499ce2f1edb075d8cea0a","severity":"error","witness":{"call_stack":[{"alias":"u","args":[],"block":0,"node_id":"81a1d5f22dc3eb0c47bdda3d4c02fd73cb3605a2253499ce2f1edb075d8cea0a","reg":4,"region":"body"}],"operands":[{"ref":"%1","type":"str","value":{"_len":71,"_sha8":"b505d063"}},{"ref":"%2","type":"str","value":"1"}]}},"name":"u","node_id":"81a1d5f22dc3eb0c47bdda3d4c02fd73cb3605a2253499ce2f1edb075d8cea0a","output":"","status":"failed","steps":8}]}
+[1]
+=== a long name and --ai-brief
+--- m.bfc
+!bf2 m
+fn üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü(S)->S:(str_concat $0 "a")
+fn shout(S)->U eff(io.out):(emit $0)
+$ a m.bfc; "$B" verify x.bf --require-proven --ai-brief
+ok (complete): wrote 2 node(s) to x.bf; program 21fb6a15ff02
+BOUNDED üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü [1024 cases: native-adversary]
+SKIPPED shout [it has effects]
+üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü: error[E_UNPROVEN]: function 'üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü...
+shout: error[E_UNPROVEN]: function 'shout' has no proof (--require-proven): it has effects, and only 'check --strict-to...
+[1]
+=== functions with permission
+--- m.bfc
+!bf2 m
+fn log(I)->U eff(fs.write io.out):(do (emit $0) (match (fs_write "a" b"00" false) ((_) ()) ((_) ())))
+fn say(I)->U eff(io.out):(emit $0)
+test t eff(clock):(assert (> (clock_now) 0))
+$ a m.bfc; id() { "$B" inspect x.bf --json | grep -o "\"$1\":\"#*[0-9a-f]*" | grep -o '[0-9a-f]\{64\}'; }; "$B" check x.bf --strict-total --guard io.out=$(id say) --guard io.out=$(id log)
+ok (complete): wrote 3 node(s) to x.bf; program 9f2aec3a2914
+ok (complete): 3 node(s), 3 alias(es), 0 hole(s); program 9f2aec3a2914; not run without a permission: t; with permission: log (io.out), say (io.out)
+$ "$B" build-total m.bfc y.bf --guard fs.write=$(id log)
+ok (complete, total-proven): wrote 3 node(s) to y.bf; program 9f2aec3a2914; not run without a permission: t; with permission: log (fs.write)
+$ "$B" check x.bf --strict-total --guard fs.write=$(id log) --json
+{"aliases":3,"diagnostics":[],"guarded":[{"alias":"log","effect":"fs.write","node_id":"62433eefcddf1107381c991d85d899b31f77e237f684eed2e5456a4a1cf903ea"}],"holes":[],"nodes":3,"not_run":["t"],"program_id":"9f2aec3a291451397ced73acb29365f7f4b2867c547529b5232d022c729e163a","source":"x.bf","status":"complete","success":true}
+$ "$B" check x.bf --strict-total
+ok (complete): 3 node(s), 3 alias(es), 0 hole(s); program 9f2aec3a2914; not run without a permission: t
+=== a file with nothing but its header
+--- m.bfp
+!bf2p m
+--- one.bfp
+!bf2p m
+!fn add(I I)->I
+  ret sadd $0 $1
+$ t m.bfp
+error[E_EMPTY_MODULE]: strict total mode found no function to prove and no pure test to run
+[1]
+$ t one.bfp
+ok (complete, total-proven): wrote 8 node(s) to x.bf; program ce3bfea500ad
+$ a m.bfp; "$B" check x.bf --strict-total
+ok (complete): wrote 7 node(s) to x.bf; program 876a68bdd9dc
+error[E_EMPTY_MODULE]: strict total mode found no function to prove and no pure test to run
+[1]
+=== a proof of nothing
+--- e.bfc
+; nothing is left of this file
+--- t.bfc
+!bf2 m
+test t:(assert (== (+ 1 1) 2))
+--- p.json
+{"base_program_id":"{T}","operations":[{"op":"set_alias","alias":"u","target":"#{I}"}]}
+$ a e.bfc; "$B" verify x.bf --require-proven
+ok (complete): wrote 0 node(s) to x.bf; program 130135e14cf6
+error[E_EMPTY_MODULE]: there is no function to prove (--require-proven)
+[1]
+$ "$B" verify x.bf --require-proven --json
+{"diagnostics":[{"code":"E_EMPTY_MODULE","message":"there is no function to prove (--require-proven)","severity":"error"}],"program_id":"130135e14cf6b6d53d0a0d12f5a192117897c97ad6ef47e9dce6757484ffbf34","reports":[],"success":false}
+[1]
+$ a t.bfc; "$B" verify x.bf --require-proven
+ok (complete): wrote 1 node(s) to x.bf; program d707b001cc1b
+error[E_EMPTY_MODULE]: there is no function to prove (--require-proven)
+[1]
+$ "$B" verify x.bf; echo "exit $?"
+exit 0
+$ T=$("$B" check x.bf --json | grep -o '"program_id":"[0-9a-f]*' | cut -c15-); I=$("$B" query x.bf t --json | grep -o '"node_id":"[0-9a-f]*' | head -1 | cut -c12-); sed "s/{T}/$T/; s/{I}/$I/" p.json > q.json; "$B" commit x.bf q.json y.bf --require-proven
+error[E_EMPTY_MODULE]: there is no function to prove (--require-proven)
+[1]
+$ "$B" commit x.bf q.json y.bf --verify
+committed (complete): 1 node(s), 0 proven, 0 bounded -> y.bf; program 2adeb7eaafb6
+=== verify --write-certs that writes nothing
+--- m.bfc
+!bf2 m
+fn half(I)->I ? (>= $0 0) ! (>= $ret 0):(/ $0 2)
+fn bad(I)->I:(+ $0 1)
+test t:(assert (== (@half 4) 2))
+--- n.bfc
+!bf2 m
+fn half(I)->I ? (>= $0 0) ! (>= $ret 0):(/ $0 2)
+fn say(S)->U eff(io.out):(emit $0)
+--- o.bfc
+!bf2 m
+fn say(S)->U eff(io.out):(emit $0)
+$ a m.bfc; cp x.bf y.bf; "$B" verify x.bf --write-certs 2>&1 | grep -v "^REFUTED"; cmp x.bf y.bf && echo unchanged
+ok (complete): wrote 3 node(s) to x.bf; program 129e40948033
+PROVEN  half [tier 1: native-dbm-zone]
+no certificate was written: there are errors in bad
+bad#body/b0/%0: error[E_COUNTEREXAMPLE]: signed 64-bit integer overflow in 'add'
+unchanged
+$ "$B" verify x.bf --write-certs --json | grep -o '"note":"[^"]*"'
+"note":"no certificate was written: there are errors in bad"
+$ a n.bfc; cp x.bf y.bf; "$B" verify x.bf --write-certs --require-proven; cmp x.bf y.bf && echo unchanged
+ok (complete): wrote 2 node(s) to x.bf; program 51bfe7746ef7
+PROVEN  half [tier 1: native-dbm-zone]
+SKIPPED say [it has effects]
+no certificate was written: there are errors in say
+say: error[E_UNPROVEN]: function 'say' has no proof (--require-proven): it has effects, and only 'check --strict-total' looks at such functions
+unchanged
+$ "$B" verify x.bf --write-certs; cmp x.bf y.bf > c || echo written
+PROVEN  half [tier 1: native-dbm-zone]
+SKIPPED say [it has effects]
+written
+$ a o.bfc; "$B" verify x.bf --write-certs
+ok (complete): wrote 1 node(s) to x.bf; program 5d89510389bf
+SKIPPED say [it has effects]
+no certificate was written: there is no function to prove
+=== many errors and --write-certs
+--- m.bfc
+!bf2 m
+fn a(I)->I:(+ $0 1)
+fn b(I)->I:(+ $0 2)
+fn c(I)->I:(+ $0 3)
+fn d(I)->I:(+ $0 4)
+fn e(I)->I:(+ $0 5)
+fn f(I)->I:(+ $0 6)
+fn g(I)->I:(+ $0 7)
+fn h(I)->I:(+ $0 8)
+fn i(I)->I:(+ $0 9)
+fn j(I)->I:(+ $0 10)
+$ a m.bfc; "$B" verify x.bf --write-certs 2>&1 | grep certificate
+ok (complete): wrote 10 node(s) to x.bf; program 38c01f6ae244
+no certificate was written: there are errors in b, c, g, i, a, e, d, h and 2 more
+=== a name with two underscores
+--- m.bfc
+!bf2 m
+fn __fee(I I)->B:(> $0 1)
+fn __more(I)->B:(> $0 9)
+fn fee(I)->B:(@__fee $0 0)
+test t:(assert (@fee 2))
+--- n.bfc
+!bf2 m
+fn add(I I)->I:(sadd $0 $1)
+fn half_of(I I)->I:(mul_shr $0 $1 1)
+test t:(assert (== (@half_of 3 4) 6))
+$ a m.bfc; "$B" faults x.bf
+ok (complete): wrote 4 node(s) to x.bf; program fc8dfebd9ad0; never read: __fee.$1
+3 of 3 possible faults tried: 1 noticed by tests, 0 by proof, 2 by nothing
+  __fee: (gt $0 1) -> (ge $0 1)
+  fee: (@__fee $0 0) -> (@__fee $0 1)
+no test reaches: __more
+$ a n.bfc; "$B" faults x.bf | sort | head -4
+ok (complete): wrote 5 node(s) to x.bf; program b9987e8147d0
+  add: (gt $0 (sub 9223372036854775807 $1)) -> (ge $0 (sub 9223372036854775807 $1))
+  add: (gt $1 0) -> (ge $1 0)
+  add: (gt $1 0) -> (gt $1 1)
+  add: (lt $0 (sub -9223372036854775808 $1)) -> (le $0 (sub -9223372036854775808 $1))
+$ "$B" faults x.bf --json | grep -o '"function":"[^"]*"' | sort -u
+"function":"add"
+=== options that exclude each other or lack one
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1)
+test t:(assert (== (@f 1) 2))
+$ a m.bfc; "$B" run x.bf --trace >e 2>&1; echo "exit $?"; head -1 e
+ok (complete): wrote 2 node(s) to x.bf; program 5022dc3bef4c
+exit 2
+error: --trace needs --json
+$ "$B" --json run x.bf --trace | grep -c '"trace":'
+1
+$ "$B" inspect x.bf --compact --json >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: the argument '--json' cannot be used with '--compact'
+$ "$B" --json inspect x.bf --compact >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: the argument '--json' cannot be used with '--compact'
+$ "$B" app-build --help | grep -c -- "--fast .*[Hh]as no effect. Old scripts still pass it"
+1
+=== what stands behind serve
+--- m.bfc
+!bf2 m
+fn inc(I)->I:(sadd $0 1)
+test t:(assert (== (@inc 1) 2))
+--- r.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"call_export","params":{"alias":"inc","args":[{"i64":1,"str":"a"}]}}
+{"id":3,"method":"fork","params":{"to":""}}
+{"id":4,"method":"call_export","params":{"alias":"inc","args":[{"i64":1}]}}
+$ a m.bfc; "$B" serve < r.jsonl
+ok (complete): wrote 2 node(s) to x.bf; program 84bb937e16bb
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"84bb937e16bb6818de9b071947457799ade6609485f51d67da5ad9aa4e63a769","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"error":{"code":"E_RPC","message":"argument 0 of @inc must be I64"},"id":2,"ok":false}
+{"error":{"code":"E_RPC","message":"fork requires 'to'"},"id":3,"ok":false}
+{"id":4,"ok":true,"result":{"value":2}}
+$ "$B" serve x.bf < r.jsonl >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: unexpected argument 'x.bf' found
+$ "$B" serve --nosuch-option < r.jsonl >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: unexpected argument '--nosuch-option' found
+$ "$B" serve --pretty < r.jsonl >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: serve takes no options: every answer is one line of JSON
+$ "$B" --json serve < r.jsonl >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: serve takes no options: every answer is one line of JSON
+$ "$B" serve --help < r.jsonl >e; echo "exit $?"; grep -c '"id":1' e
+exit 0
+0
+[1]
+=== BAIFAI_MAX_MEMORY that no number holds
+--- m.bfc
+!bf2 m
+fn inc(I)->I:(sadd $0 1)
+test t:(assert (== (@inc 1) 2))
+$ a m.bfc; BAIFAI_MAX_MEMORY=99999999999999999999 "$B" run x.bf
+ok (complete): wrote 2 node(s) to x.bf; program 84bb937e16bb
+error[E_CLI]: BAIFAI_MAX_MEMORY must be a whole number of MiB
+[1]
+$ BAIFAI_MAX_MEMORY=18446744073709551616 "$B" run x.bf --json
+{"diagnostics":[{"code":"E_CLI","message":"BAIFAI_MAX_MEMORY must be a whole number of MiB","severity":"error"}],"success":false}
+[1]
+$ BAIFAI_MAX_MEMORY=18446744073709551615 "$B" run x.bf
+PASS t (13 steps)
+1/1 test(s) passed
+$ BAIFAI_MAX_MEMORY=0000000000000000000000000300 "$B" run x.bf
+PASS t (13 steps)
+1/1 test(s) passed
+$ BAIFAI_MAX_MEMORY=+300 "$B" run x.bf
+PASS t (13 steps)
+1/1 test(s) passed
+$ BAIFAI_MAX_MEMORY= "$B" run x.bf
+error[E_CLI]: BAIFAI_MAX_MEMORY must be a whole number of MiB
+[1]
+$ BAIFAI_MAX_MEMORY=1e3 "$B" run x.bf
+error[E_CLI]: BAIFAI_MAX_MEMORY must be a whole number of MiB
+[1]
+=== app-build of a file that is no text
+--- m.bfc
+!bf2 app
+fn app_title()->S:"T"
+test t:(assert (== (@app_title) "T"))
+$ printf '; \351\n' >> m.bfc; "$B" app-build m.bfc OUT
+error[E_IO]: stream did not contain valid UTF-8
+[1]
+=== a function in a circle
+--- m.bfc
+!bf2 m
+fn even(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) true (@odd (- $0 1)))
+fn odd(I)->B ~ $0 ? (>= $0 0):(if (== $0 0) false (@even (- $0 1)))
+test t:(assert (@even 10))
+$ a m.bfc; "$B" query x.bf even --json | grep -o '"scc":[^]]*]'
+ok (complete): wrote 3 node(s) to x.bf; program 892313d5cace
+"scc":["026068263c84c4240f77ffead04957c64bdcfe425f87f5f3c7e3ced6e79f50d6","b4efddac29aabf5ae8297511892e0f7ef3f840b956f1a89d6301c2fc1f3d558d"]
+$ "$B" query x.bf t --json | grep -c '"scc"'
+0
+[1]
+=== an id in capitals
+--- m.bfc
+!bf2 m
+fn say(S)->U eff(io.out):(emit $0)
+$ a m.bfc; I=$("$B" query x.bf say --json | grep -o '"node_id":"[0-9a-f]*' | head -1 | cut -c12-); echo $I | tr a-f A-F > up; "$B" query x.bf "#$(cat up)" | sed 's/"details":{[^}]*},//'
+ok (complete): wrote 1 node(s) to x.bf; program 5d89510389bf
+error[E_QUERY_TARGET]: unknown alias or NodeId '#935A03FD9C5D7F18F6CB683B039988475E87ECA618E47896E11E5632A331E6B1'
+$ "$B" check x.bf --strict-total --guard io.out=$(cat up) >e 2>&1; echo "exit $?"; head -1 e
+exit 2
+error: invalid value 'io.out=935A03FD9C5D7F18F6CB683B039988475E87ECA618E47896E11E5632A331E6B1' for '--guard <EFFECT=ID>': expected an id of 64 hexadecimal digits after '=', because a name can mean any function
+$ "$B" check x.bf --strict-total --guard io.out=$(cut -c-64 up | tr A-F a-f)
+ok (complete): 1 node(s), 1 alias(es), 0 hole(s); program 5d89510389bf; with permission: say (io.out)

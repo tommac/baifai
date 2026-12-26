@@ -465,7 +465,12 @@ fn delimiter_repair_pins_the_rejected_bytes_and_preserves_the_diagnostic() {
     // A comment, CRLF, escaped quotes and a non-ASCII string precede the real
     // error. A source edit computed from the display column would miss it.
     let bad = "!bf2 x ; ))\r\nfn f(S)->I:(case $0 (\"é\\\")\" 2) (_ (if true 1 0)))) ; ))\r\n";
-    let byte = bad.find(") ;").unwrap();
+    let unexpected = bad.find(") ;").unwrap();
+    let mut byte = unexpected;
+    while bad.as_bytes()[byte - 1] == b')' {
+        byte -= 1;
+    }
+    byte += 1;
     let mut fixed = bad.to_owned();
     fixed.remove(byte);
     let pin = std::env::var_os("BAIFAI_COMPILER")
@@ -480,7 +485,7 @@ fn delimiter_repair_pins_the_rejected_bytes_and_preserves_the_diagnostic() {
     assert_eq!(d.code, "E_COMPACT_SYNTAX");
     assert_eq!(d.alias.as_deref(), Some("f"));
     assert_eq!(d.details["body_open"]["byte"], bad.find("(case").unwrap());
-    assert_eq!(d.details["unexpected"]["byte"], byte);
+    assert_eq!(d.details["unexpected"]["byte"], unexpected);
     assert_eq!(d.details["unexpected"]["line"], 2);
     assert_eq!(
         d.details["repair"],
@@ -492,11 +497,134 @@ fn delimiter_repair_pins_the_rejected_bytes_and_preserves_the_diagnostic() {
 }
 
 #[test]
+fn delimiter_repairs_batch_independent_functions_without_accepting_the_input() {
+    let bad = "!bf2 batch\nfn f 1:(w+ $0 1))\nfn g 1:(w- $0 1))\n";
+    let errors = decode_compact_wire(bad.as_bytes()).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    let repairs = errors[0].details["repairs"].as_array().unwrap();
+    assert_eq!(repairs.len(), 2);
+    assert_eq!(repairs[0]["alias"], "f");
+    assert_eq!(repairs[1]["alias"], "g");
+    let mut removed = Vec::new();
+    for repair in repairs {
+        let candidates = repair["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1, "{repair}");
+        assert_eq!(
+            candidates[0]["source_sha256"],
+            baifai::selfhost::sha256_hex(bad.as_bytes())
+        );
+        removed.push(candidates[0]["byte"].as_u64().unwrap() as usize);
+    }
+    assert_eq!(errors[0].details["repair"]["byte"], removed[0]);
+    let mut fixed = bad.to_owned();
+    for byte in removed.into_iter().rev() {
+        fixed.remove(byte);
+    }
+    decode_compact_wire(fixed.as_bytes()).expect("the reported deletions must compile together");
+}
+
+#[test]
+fn delimiter_repair_lists_every_passing_candidate_when_it_is_not_unique() {
+    let bad = "!bf2 ambiguous\nfn ok(I)->B:(& (> $0 0) (| (> $0 1) (> $0 2)) (< $0 9)))\n";
+    let errors = decode_compact_wire(bad.as_bytes()).unwrap_err();
+    assert!(!errors[0].details.contains_key("repair"));
+    let repairs = errors[0].details["repairs"].as_array().unwrap();
+    assert_eq!(repairs.len(), 1);
+    let candidates = repairs[0]["candidates"].as_array().unwrap();
+    let positions = candidates
+        .iter()
+        .map(|candidate| (candidate["line"].as_u64(), candidate["col"].as_u64()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [(Some(2), Some(44)), (Some(2), Some(54))]);
+    for candidate in candidates {
+        let mut fixed = bad.to_owned();
+        fixed.remove(candidate["byte"].as_u64().unwrap() as usize);
+        decode_compact_wire(fixed.as_bytes()).expect("every listed candidate must compile");
+    }
+}
+
+#[test]
+fn delimiter_repair_reports_the_only_passing_earlier_candidate() {
+    let bad = "!bf2 earlier\nfn ok(I I I)->B:(if true (& (< $0 200) (> $0 9)) (& (== $1 7) (== $1 8)) (== $2 9)))\n";
+    let expected = bad.find(") (== $2").unwrap();
+    assert_ne!(expected, bad.rfind(')').unwrap());
+    let errors = decode_compact_wire(bad.as_bytes()).unwrap_err();
+    assert_eq!(errors[0].details["repair"]["byte"], expected);
+    assert!(!errors[0].details.contains_key("repairs"));
+    let mut fixed = bad.to_owned();
+    fixed.remove(expected);
+    decode_compact_wire(fixed.as_bytes()).unwrap();
+    let mut wrong = bad.to_owned();
+    wrong.remove(wrong.rfind(')').unwrap());
+    assert!(decode_compact_wire(wrong.as_bytes()).is_err());
+}
+
+#[test]
+fn delimiter_repairs_batch_and_ambiguous_in_baifai_frontend() {
+    let pin = std::env::var_os("BAIFAI_COMPILER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target/baifai/rebuilt.bf"));
+    let guest = std::fs::read(pin).expect("BAIFAI compiler with closer recovery");
+    let build = |source: &str| {
+        baifai::selfhost::self_build(&guest, source.as_bytes(), 9_000_000_000, false, false)
+    };
+
+    let batch = "!bf2 batch\nfn f 1:(w+ $0 1))\nfn g 1:(w- $0 1))\n";
+    let errors = build(batch).err().expect("malformed batch input must fail");
+    let repairs = errors[0].details["repairs"].as_array().unwrap();
+    assert_eq!(repairs.len(), 2);
+    assert!(repairs
+        .iter()
+        .all(|repair| repair["candidates"].as_array().unwrap().len() == 1));
+    assert!(errors[0].details["repair"].is_object());
+
+    let ambiguous = "!bf2 ambiguous\nfn ok(I)->B:(& (> $0 0) (| (> $0 1) (> $0 2)) (< $0 9)))\n";
+    let errors = build(ambiguous)
+        .err()
+        .expect("malformed ambiguous input must fail");
+    assert!(!errors[0].details.contains_key("repair"));
+    let candidates = errors[0].details["repairs"][0]["candidates"]
+        .as_array()
+        .unwrap();
+    let positions = candidates
+        .iter()
+        .map(|candidate| (candidate["line"].as_u64(), candidate["col"].as_u64()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [(Some(2), Some(44)), (Some(2), Some(54))]);
+
+    let earlier = "!bf2 earlier\nfn ok(I I I)->B:(if true (& (< $0 200) (> $0 9)) (& (== $1 7) (== $1 8)) (== $2 9)))\n";
+    let errors = build(earlier)
+        .err()
+        .expect("malformed earlier-candidate input must fail");
+    assert_eq!(
+        errors[0].details["repair"]["byte"],
+        earlier.find(") (== $2").unwrap()
+    );
+    assert!(!errors[0].details.contains_key("repairs"));
+}
+
+#[test]
+fn delimiter_repairs_repeat_in_one_declaration() {
+    let bad = "fn f 1:(w+ $0 1)))";
+    let errors = decode_compact_wire(bad.as_bytes()).unwrap_err();
+    let repairs = errors[0].details["repairs"].as_array().unwrap();
+    assert_eq!(repairs.len(), 2);
+    assert_eq!(repairs[0]["alias"], "f");
+    assert_eq!(repairs[1]["alias"], "f");
+    assert!(repairs
+        .iter()
+        .all(|repair| repair["candidates"].as_array().unwrap().len() == 1));
+    let mut fixed = bad.to_owned();
+    for repair in repairs.iter().rev() {
+        fixed.remove(repair["candidates"][0]["byte"].as_u64().unwrap() as usize);
+    }
+    decode_compact_wire(fixed.as_bytes()).unwrap();
+}
+
+#[test]
 fn delimiter_repair_never_guesses_through_another_error_or_edits_tests() {
     for body in [
-        "fn f 1:(w+ $0 1)))",
         "fn f 1:(w+ $0 1) )",
-        "fn f 1:(w+ $0 1)) fn g 1:(w+ $0 1))",
         "fn f 1:(w+ $0 1)) fn g 1:false",
         "fn f 1:(w+ $0 1)) fn g 1:(hole 1 I $0)",
         "fn f 1:(w+ $0 1))? ",
@@ -512,6 +640,7 @@ fn delimiter_repair_never_guesses_through_another_error_or_edits_tests() {
         let d = decode_compact_wire(body.as_bytes()).unwrap_err();
         assert_eq!(d[0].code, "E_COMPACT_SYNTAX", "{body}");
         assert!(!d[0].details.contains_key("repair"), "{body}");
+        assert!(!d[0].details.contains_key("repairs"), "{body}");
     }
 }
 

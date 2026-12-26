@@ -1,0 +1,1089 @@
+Faults that once passed without a word, each beside its right twin. tests/transcript.bfc runs every session with both commands (make silent-check).
+
+=== a comparison in a test is not an assertion
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1)
+test t:(do (== (@f 1) 99) (assert (== (@f 1) 2)))
+$ a m.bfc
+error[E_DISCARD]: line 3, col 12: this value (bool) would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)
+[1]
+=== a value before the last one of a let
+--- m.bfc
+!bf2 m
+fn f(I)->I:(let ((x 1)) (sadd $0 x) x)
+$ a m.bfc
+error[E_DISCARD]: line 2, col 25: this value (i64) would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)
+[1]
+=== the value of an unwrapped result
+--- m.bfc
+!bf2 m
+fn g(I)->(+ S I):(if (> $0 0) (ok $0) (err "low"))
+fn f(I)->(+ S I):(do (@g $0)? (ok 1))
+$ a m.bfc
+error[E_DISCARD]: line 3, col 29: this value (i64) would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)
+[1]
+=== values that may go
+--- m.bfc
+!bf2 m
+fn say(S)->() eff(io.out):(emit $0)
+fn g(I)->(+ S I):(if (> $0 0) (ok $0) (err "low"))
+fn f(I)->(+ S I) eff(io.out):(do (@say "x") (let ((_ (@g $0)?)) (ok 1)))
+$ a m.bfc
+ok (complete): wrote 3 node(s) to x.bf; program 9045345303d8
+=== a name that means something already
+--- m.bfc
+!bf2 m
+fn is_owner(I)->B:(let ((true (== $0 1))) true)
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 26: 'true' can't be bound: it already has a meaning, so the new value would never be read
+[1]
+=== a function that is called true
+--- m.bfc
+!bf2 m
+fn true(I)->I:$0
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 4: 'true' can't be bound: it already has a meaning, so the new value would never be read
+[1]
+=== a pattern that binds a number
+--- m.bfc
+!bf2 m
+fn f((+ I I))->I:(match $0 ((1) 5) ((x) x))
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 29: '1' can't be bound: it already has a meaning, so the new value would never be read
+[1]
+=== a pattern that binds a parameter
+--- m.bfc
+!bf2 m
+fn f((+ I I) I)->I:(match $0 (($1) $1) ((x) x))
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 31: '$1' can't be bound: it already has a meaning, so the new value would never be read
+[1]
+=== words for an option, in any order
+--- m.bfc
+!bf2 m
+fn f((+ () I))->I:(match $0 ((some v) v) (none 0))
+--- n.bfc
+!bf2 m
+fn f((+ () I))->I:(match $0 (none 0) ((some v) v))
+--- o.bfc
+!bf2 m
+fn f((+ () I))->I:(match $0 ((_) 0) ((v) v))
+$ a m.bfc; a n.bfc; a o.bfc
+ok (complete): wrote 1 node(s) to x.bf; program fe6d0db873f8
+ok (complete): wrote 1 node(s) to x.bf; program fe6d0db873f8
+ok (complete): wrote 1 node(s) to x.bf; program fe6d0db873f8
+=== words for a result, in any order
+--- m.bfc
+!bf2 m
+fn f((+ S I))->I:(match $0 ((ok v) v) ((err e) (str_len e)))
+--- n.bfc
+!bf2 m
+fn f((+ S I))->I:(match $0 ((e) (str_len e)) ((v) v))
+$ a m.bfc; a n.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 13effe99b953
+ok (complete): wrote 1 node(s) to x.bf; program 13effe99b953
+=== a word that names no variant
+--- m.bfc
+!bf2 m
+adt Shape = Dot(I) | Line(I I)
+fn f(Shape)->I:(match $0 ((Dto x) x) ((Line a b) a))
+$ a m.bfc
+error[E_MATCH_CTOR]: line 3, col 27: 'Dto' names no variant of this value: declare it with 'adt', or bind the payload to a name in lower case
+[1]
+=== a variant that is not there
+--- m.bfc
+!bf2 m
+fn f((+ S I))->I:(match $0 ((none) 0) ((v) v))
+$ a m.bfc
+error[E_MATCH_CTOR]: line 2, col 29: 'none' names no variant of this value: declare it with 'adt', or bind the payload to a name in lower case
+[1]
+=== two arms for one variant
+--- m.bfc
+!bf2 m
+adt Shape = Dot(I) | Line(I I)
+fn f(Shape)->I:(match $0 ((Dot x) x) ((Dot y) y))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 38: duplicate match arm for variant index 0
+[1]
+=== one name twice in a pattern
+--- m.bfc
+!bf2 m
+adt P = Pt(I I) | No
+fn f(P)->I:(match $0 ((Pt a a) a) (No 0))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 29: 'a' stands twice in one pattern
+[1]
+=== one name twice in a tuple pattern
+--- m.bfc
+!bf2 m
+fn f((+ (* I I) S))->I:(match $0 ((a a) a) ((s) 0))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 35: 'a' stands twice in one pattern
+[1]
+=== fields that are not read
+--- m.bfc
+!bf2 m
+adt P = Pt(I I) | No
+fn f(P)->I:(match $0 ((Pt _ _) 1) (No 0))
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 210a4a317662
+=== more names than fields in a cata arm
+--- m.bfc
+!bf2 m
+adt E = Lit(I) | Neg(E) | Add(E E)
+fn f(E)->I:(cata $0 0 ((Lit x y) x) ((Neg a) (ssub 0 a)) ((Add a b) (sadd a b)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 34: pattern has 2 binders, variant has 1 fields
+[1]
+=== clamp with its bounds turned round
+--- m.bfc
+!bf2 m
+fn f(I)->I:(clamp $0 9 0)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'clamp' has its lower bound 9 above its upper bound 0
+[1]
+=== and without operands
+--- m.bfc
+!bf2 m
+fn f(I I)->B:(if (&) (== $0 4) (>= $1 16))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 18: '&' needs operands
+[1]
+=== a number too large for its field
+--- m.bfc
+!bf2 m
+packed Job(code u8 pending B)
+fn f(Job)->Job:(putfield Job $0 code 511)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 38: integer outside packed field range
+[1]
+=== bits that do not fit
+--- m.bfc
+!bf2 m
+fn f(I)->I:(putbits $0 0 8 511)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 28: integer outside packed field range
+[1]
+=== a number above 64 bits
+--- m.bfc
+!bf2 m
+fn f(I)->I:9223372036854775808
+--- n.bfc
+!bf2 m
+fn f(I)->I:-9223372036854775808
+$ a m.bfc; a n.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 12: unbound identifier or invalid literal '9223372036854775808'
+ok (complete): wrote 1 node(s) to x.bf; program 084323aab08c; never read: f.$0
+=== a type with the name of a built-in one
+--- m.bfc
+!bf2 m
+type I = (* B B)
+fn f(I)->I:$0
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 1: type 'I' is built in
+[1]
+=== two types with one name
+--- m.bfc
+!bf2 m
+type P = (* I I)
+type P = (* I B)
+fn f(P)->I:(.0 $0)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 1: duplicate type/ADT definition 'P'
+[1]
+=== a type for a packed record
+--- m.bfc
+!bf2 m
+packed P(code u8 pending B)
+type P = (* I B)
+fn f(P)->I:0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 1: cannot replace a packed record with a type alias
+[1]
+=== a wrong type that nothing uses
+--- m.bfc
+!bf2 m
+type V = (* Foo I)
+fn f(I)->I:$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: unknown type or unbound type parameter 'Foo'
+[1]
+=== a type that contains itself
+--- m.bfc
+!bf2 m
+type V = [V]
+fn f(I)->I:$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: cyclic type alias or recursive non-boxed ADT
+[1]
+=== a type parameter twice
+--- m.bfc
+!bf2 m
+fn g[T T](T)->T:$0
+fn f(I)->I:(@g $0)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 8: type parameter 'T' stands twice
+[1]
+=== a type parameter with the name of a type
+--- m.bfc
+!bf2 m
+type V[s] = (* I s)
+fn f(V<I>)->I:(.0 $0)
+$ a m.bfc
+error[E_RESERVED_NAME]: line 2, col 8: type 's' is built in
+[1]
+=== two measures
+--- m.bfc
+!bf2 m
+fn f(I)->I ~ $0 ~ 1:$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 17: function 'f' has two '~' clauses: write one measure
+[1]
+=== two conditions
+--- m.bfc
+!bf2 m
+fn f(I)->I ? (> $0 0) ? (< $0 9):$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 23: function 'f' has two '?' clauses: write one, joined with (& A B)
+[1]
+=== two promises
+--- m.bfc
+!bf2 m
+fn f(I)->I ! (== $ret $0) ! (< $ret 9):$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 27: function 'f' has two '!' clauses: write one, joined with (& A B)
+[1]
+=== conditions joined
+--- m.bfc
+!bf2 m
+fn f(I)->I ? (& (> $0 0) (< $0 9)):$0
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 85e3c0f7c608
+=== two functions with one name
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0
+fn f(I)->I:(sadd $0 1)
+$ a m.bfc
+f: error[E_DUPLICATE]: duplicate bind alias 'f' in batch
+[1]
+=== two tests with one name
+--- m.bfc
+!bf2 m
+test t:(assert true)
+test t:(assert false)
+$ a m.bfc
+t: error[E_DUPLICATE]: duplicate bind alias 't' in batch
+[1]
+=== two generic functions with one name
+--- m.bfc
+!bf2 m
+fn g[T](T)->T:$0
+fn g[T](T T)->T:$0
+fn f(I)->I:(@g $0)
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 4: duplicate generic function 'g'
+[1]
+=== a generic function with the name of another one
+--- m.bfc
+!bf2 m
+fn g(I)->I:0
+fn g[T](T)->T:$0
+fn f(I)->I:(@g $0)
+$ a m.bfc
+error[E_DUPLICATE]: line 2, col 1: function 'g' stands here with types and elsewhere as a generic one
+[1]
+=== code behind a semicolon
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0 ; test t:(assert (== (@f 1) 2))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 15: 'test' behind ';' is a comment: put it on a line of its own
+[1]
+=== words behind a semicolon
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0 ; tests come later
+; fn f(I)->I:1
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program e57f6417cf68
+=== assert in a function
+--- m.bfc
+!bf2 m
+fn f(I)->I:(do (assert (> $0 0)) $0)
+$ a m.bfc
+error[E_ASSERT_CONTEXT]: line 2, col 16: 'assert' is only permitted inside 'test' declarations
+[1]
+=== a parameter that is not there
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 $1)
+$ a m.bfc
+error[E_NAME]: line 2, col 21: parameter '$1' out of range (arity 1)
+[1]
+=== a register outside cfg
+--- m.bfc
+!bf2 m
+fn f(I)->I:(let ((x (sadd $0 1))) (sadd %0 x))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 41: '%0' is a register, which has a meaning only inside 'cfg'
+[1]
+=== a block parameter outside cfg
+--- m.bfc
+!bf2 m
+fn f(I)->I:(if (> $0 0) ^0 1)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 25: '^0' is a block parameter, which has a meaning only inside 'cfg'
+[1]
+=== a parameter that nothing reads
+--- m.bfc
+!bf2 m
+fn fee(I I)->I:(smul $0 2)
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 87167d7c0939; never read: fee.$1
+$ a m.bfc --json | grep -o '"unread":[^]]*]'
+"unread":["fee.$1"]
+=== a generic function that nothing calls
+--- m.bfc
+!bf2 m
+fn g[T](T)->T:(sadd $0 zz)
+fn h[T](T)->T:$0
+fn f(I)->I:(@h $0)
+$ a m.bfc
+ok (complete): wrote 2 node(s) to x.bf; program a52e0e27074f; never called, so not checked: g
+=== a generic function with too many arguments
+--- m.bfc
+!bf2 m
+fn g[T](T)->T:$0
+fn f(I)->I:(@g $0 1)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 12: generic function '@g' expects 1 argument(s), got 2
+[1]
+=== clamp with its value in the middle
+--- m.bfc
+!bf2 m
+fn f(I)->I:(clamp 0 $0 9)
+--- n.bfc
+!bf2 m
+fn f(I)->I:(clamp 0 9 $0)
+--- o.bfc
+!bf2 m
+fn f(I I)->I:(clamp 0 $0 $1)
+$ a m.bfc; a n.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'clamp' takes the value first: (clamp VALUE LOW HIGH)
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'clamp' takes the value first: (clamp VALUE LOW HIGH)
+ok (complete): wrote 1 node(s) to x.bf; program 1ccbc3edd632
+=== dec without loop
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) dec=^0 (ret ^0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 47: 'dec=' needs 'loop' in the same block: without it nothing compares the measure
+[1]
+=== an invariant twice
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop inv=true inv=false dec=^0 (ret ^0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 61: 'inv=' stands twice in one block
+[1]
+=== a block with a wrong label
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (foo () (ret $0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 18: expected block label 'b0', got 'foo'
+[1]
+=== an operand too many
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%0 w- $0 1 zz) (ret %0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'w-' expects 2 argument(s), got 3
+[1]
+=== an expression as an operand
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%0 w- (w+ $0 1) 1) (ret %0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 31: CFG operand must be atom (nested expressions are not allowed inside 'cfg' blocks)
+[1]
+=== a register that is a word
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%x w- $0 1) (ret %0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 25: invalid register '%x'
+[1]
+=== two results
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (ret $0 1)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'ret' takes at most 1 operand
+[1]
+=== a jump to more than one block
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp b1 b2)) (b1 () (ret 1)) (b2 () (ret 2)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'jmp' expects '(jmp target)'
+[1]
+=== a trap for two reasons
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (trap "a" "b")))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'trap' takes at most 1 reason
+[1]
+=== a trap for one
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (trap "a")))
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 014179e02f9b; never read: f.$0
+=== a mock twice
+--- m.bfc
+!bf2 m
+test t eff(clock) mocks((clock 1) (clock 2)):(assert (== (clock_now) 1))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 35: 'clock' stands twice in one 'mocks'
+[1]
+=== a file twice in a mock
+--- m.bfc
+!bf2 m
+test t eff(fs.read) mocks((fs ("a" b"01") ("a" b"02"))):(assert true)
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 44: fs mock has the key 'a' twice
+[1]
+=== a kind of field that does not exist
+--- m.bfc
+!bf2 m
+(bitstruct P (a 0 1 x))
+fn f(I)->I:$0
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 21: unknown bitstruct field kind 'x' (expected u, i, or B)
+[1]
+=== fields that overlap
+--- m.bfc
+!bf2 m
+bitstruct Page((valid 0 1 B) (frame 0 36))
+fn f(I)->I:$0
+$ a m.bfc
+error[E_BITSTRUCT_OVERLAP]: line 2, col 30: bitstruct 'Page' field 'frame' [0..36) overlaps an earlier field
+[1]
+=== a second fact behind a semicolon
+--- m.bfp
+!bf2p m
+!fn f(I)->I
+  ret sadd $0 1
+!test t
+  req == (@f 1) 2; req == (@f 1) 99
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 5: 'req' behind ';' is a comment: put it on a line of its own
+[1]
+=== a fact without req
+--- m.bfp
+!bf2p m
+!fn f(I)->I
+  ret sadd $0 1
+!test t
+  == (@f 1) 99
+  req == (@f 1) 2
+$ a m.bfp
+error[E_DISCARD]: line 5: the value from '==' on would be thrown away. Without parentheses an operator takes a fixed number of values: write (& A B C) for more, and %_ = VALUE to drop one
+[1]
+=== two records with one name
+--- m.bfp
+!bf2p m
+!rec P(a:I b:I)
+!rec P(b:I a:I)
+!fn f(P)->I
+  ret $0.a
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: duplicate type/ADT definition 'P'
+[1]
+=== a table without a last row
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  2  10
+]
+!test t
+  req == (@Rate.get 77) 0
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: '!tbl Rate' needs a last row '_ ...' with the values for every other key
+[1]
+=== a table with a last row
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  _  0
+]
+!test t
+  req == (@Rate.get 77) 0
+$ a m.bfp
+ok (complete): wrote 10 node(s) to x.bf; program 35cb7efb7423
+=== a table with one key twice
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  1  10
+  _  0
+]
+!test t
+  req == (@Rate.get 1) 5
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: in this declaration: duplicate case key
+[1]
+=== a table with a text as its key
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:S -> percent:I) [
+  1  5
+  _  0
+]
+!test t
+  req == 1 1
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: '!tbl Rate' needs one whole number as its key, as in (key:I -> ...)
+[1]
+=== a table with a bracket too many
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  _  0
+] ]
+!test t
+  req == (@Rate.get 1) 5
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: unexpected tokens after '!tbl'
+[1]
+=== a function that is imported and defined
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:$0
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!fn f(I)->I
+  ret sadd $0 1
+$ "$B" assemble lib.bfc lib.bf >/dev/null; a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: '@f' is imported from 'lib.bf' and defined here as well
+[1]
+=== two imports that differ
+--- one.bfc
+!bf2 one
+fn f(I)->I:$0
+--- two.bfc
+!bf2 two
+fn f(I)->I:(sadd $0 1)
+--- m.bfc
+fn g(I)->I:(@f $0)
+!use "one.bf" (@f)
+!use "two.bf" (@f)
+--- n.bfc
+fn g(I)->I:(@f $0)
+!use "one.bf" *
+!use "two.bf" *
+--- o.bfc
+fn g(I)->I:(@f $0)
+!use "one.bf" *
+!use "two.bf" (@f)
+$ "$B" assemble one.bfc one.bf >/dev/null; "$B" assemble two.bfc two.bf >/dev/null; a m.bfc; a n.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 3: two different functions '@f' are imported, from 'one.bf' and from 'two.bf': name the one you mean, once, after every '!use ... *'
+error[E_COMPACT_SYNTAX]: line 1: two different functions '@f' are imported, from 'one.bf' and from 'two.bf': name the one you mean, once, after every '!use ... *'
+ok (complete): wrote 10 node(s) to x.bf; program 94701b6f8081
+=== a module as JSON
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"post":{"b":[{"p":[],"i":[[0,"ge","$ret",0]],"t":["ret","%0"]}]},"body":{"b":[{"p":[],"i":[[0,"copy",5]],"t":["ret","%0"]}]}}]}
+$ a m.json; s m.json
+ok (complete): wrote 1 node(s) to x.bf; program c628143af60f; never read: f.$0
+BAIFAI compiled 165 bytes -> x.bf
+=== a field that no declaration has
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"postcondition":{"b":[{"p":[],"i":[[0,"ge","$ret",0]],"t":["ret","%0"]}]},"body":{"b":[{"p":[],"i":[[0,"copy",5]],"t":["ret","%0"]}]}}]}
+$ a m.json; s m.json
+f: error[E_WIRE]: unknown field `postcondition`, expected one of `bind`, `body`, `cert`, `dec`, `eff`, `in`, `k`, `kind`, `mocks`, `name`, `node_id`, `out`, `post`, `pre`
+f: error[E_WIRE]: unknown field `postcondition`, expected one of `bind`, `body`, `cert`, `dec`, `eff`, `in`, `k`, `kind`, `mocks`, `name`, `node_id`, `out`, `post`, `pre`
+[1]
+=== a field twice
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",5]],"t":["ret","%0"]}]},"body":{"b":[{"p":[],"i":[[0,"copy",6]],"t":["ret","%0"]}]}}]}
+$ a m.json; s m.json
+error[E_WIRE]: invalid module JSON: the field `body` stands twice in one object
+error[E_WIRE]: invalid module JSON: the field `body` stands twice in one object
+[1]
+=== a number that no 64 bits hold
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",9223372036854775808]],"t":["ret","%0"]}]}}]}
+--- n.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",9223372036854775807]],"t":["ret","%0"]}]}}]}
+$ a m.json; s m.json
+f#body/b0: error[E_WIRE]: integer literal 9223372036854775808 is outside signed 64-bit i64 range
+f#body/b0: error[E_WIRE]: integer literal 9223372036854775808 is outside signed 64-bit i64 range
+[1]
+$ a n.json; s n.json
+ok (complete): wrote 1 node(s) to x.bf; program 68873e5520f1; never read: f.$0
+BAIFAI compiled 162 bytes -> x.bf
+=== a loop that says it is one with a number
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",5]],"t":["ret","%0"],"loop":1}]}}]}
+$ a m.json
+f#body/b0: error[E_WIRE]: block 'loop' must be true or false
+[1]
+=== an operand too many in JSON
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"add","$0",1,2]],"t":["ret","%0"]}]}}]}
+$ a m.json
+f#body/b0: error[E_WIRE]: opcode 'add' expects 2 operand(s), got 3
+[1]
+=== a patch with a field that no transaction has
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1)
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",7]],"t":["ret","%0"]}]}}}],"expected_aliases":{"f":"x"}}
+--- q.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"copy",7]],"t":["ret","%0"]}]}}}]}
+$ "$B" assemble m.bfc x.bf >/dev/null; "$B" patch x.bf p.json y.bf; ls *.bf
+error[E_PATCH]: invalid patch transaction JSON: unknown field `expected_aliases`, expected one of `base_program_id`, `expect_aliases`, `expect_holes`, `operations`, `gc`
+x.bf
+$ "$B" patch x.bf q.json y.bf; ls *.bf
+ok (complete): patched 1 node(s) -> y.bf; program c37b79c72c36
+x.bf
+y.bf
+=== a request with a parameter that its method does not have
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1)
+$ "$B" assemble m.bfc x.bf >/dev/null; printf '%s\n' '{"id":1,"method":"load","params":{"path":"x.bf","workspace":"w"}}' '{"id":2,"method":"holes","params":{"workspce":"w"}}' '{"id":3,"method":"holes","parms":{"workspace":"w"}}' | "$B" serve
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"391781f347f2e758d700996ff33436e3e970d9aaff089ca8b7383efdba47a452","total_claimed":false,"total_proven":false,"workspace":"w"}}
+{"error":{"code":"E_RPC","message":"unknown field `workspce`, expected `full` or `workspace`"},"id":2,"ok":false}
+{"error":{"code":"E_RPC","message":"unknown field `parms`, expected one of `id`, `jsonrpc`, `method`, `params`"},"id":3,"ok":false}
+=== a refused build and the module of an earlier one
+--- good.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1)
+test t:(assert (== (@f 1) 2))
+--- bad.bfc
+!bf2 m
+fn f(I)->I:(str_len $0)
+test t:(assert (== (@f 1) 2))
+$ "$B" assemble good.bfc x.bf >/dev/null; "$B" run x.bf; a bad.bfc; "$B" run x.bf 2>&1 | cut -c1-11; "$B" run x.bf.old
+PASS t (13 steps)
+1/1 test(s) passed
+f#body/b0/%0: error[E_TYPE]: operand '$0' has type i64, expected str
+the module of an earlier build is now x.bf.old
+error[E_IO]
+PASS t (13 steps)
+1/1 test(s) passed
+$ rm x.bf.old; "$B" assemble good.bfc x.bf >/dev/null; "$B" assemble bad.bfc x.bf --json | grep -o '"old_output":"[^"]*"'
+"old_output":"x.bf.old"
+=== an output that is not a module
+--- bad.bfc
+!bf2 m
+fn f(I)->I:(str_len $0)
+--- notes.bf
+a text
+$ "$B" assemble bad.bfc notes.bf >/dev/null; cat notes.bf; ls
+f#body/b0/%0: error[E_TYPE]: operand '$0' has type i64, expected str
+a text
+bad.bfc
+notes.bf
+=== the module that a refused build links
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:(sadd $0 1)
+--- bad.bfc
+fn g(I)->I:(str_len (@f $0))
+!use "lib.bf" (@f)
+$ "$B" assemble lib.bfc lib.bf >/dev/null; "$B" assemble bad.bfc lib.bf; ls
+g#body/b0/%1: error[E_TYPE]: operand '%0' has type i64, expected str
+lib.bf is still the module of an earlier build
+bad.bfc
+lib.bf
+lib.bfc
+=== an empty file
+--- m.bfc
+!bf2 m
+$ t m.bfc
+error[E_EMPTY_MODULE]: strict total mode found no function to prove and no pure test to run
+[1]
+=== many calls inside each other
+--- m.bfc
+!bf2 m
+fn down(I)->I ~ (if (> $0 0) $0 0):(if (<= $0 0) 0 (@down (- $0 1)))
+test t:(assert (== (@down 100000) 0))
+$ "$B" assemble m.bfc x.bf >/dev/null; "$B" run x.bf --max-steps 3000000 2>/dev/null; "$B" run x.bf --max-steps 3000000 --max-depth 200000
+FAIL t (3997 steps)
+0/1 test(s) passed
+PASS t (700009 steps)
+1/1 test(s) passed
+=== an unknown field in a commit
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0
+--- p.json
+{"operations":[{"op":"set_alias","alias":"g","target":"f"}],"expected_aliases":{"f":"nowhere"}}
+--- q.json
+{"operations":[{"op":"set_alias","alias":"g","target":"f"}],"expect_aliases":{"f":"0000000000000000000000000000000000000000000000000000000000000000"}}
+$ a m.bfc | cut -d' ' -f1,2; "$B" commit x.bf p.json x.bf; "$B" commit x.bf q.json x.bf | cut -c1-100; "$B" compact x.bf
+ok (complete):
+error[E_PATCH]: invalid patch transaction JSON: unknown field `expected_aliases`, expected one of `base_program_id`, `expect_aliases`, `expect_holes`, `operations`, `gc`
+error[E_CAS_MISMATCH]: alias 'f' CAS mismatch: expected #0000000000000000000000000000000000000000000000000000000000000000, found #f2843256ea735e88e1ebdff812b4652380074f87e28e08e4d5c566b413590057
+module m
+fn f (i) -> i = $0
+=== the smallest and the largest number in JSON
+--- m.json
+{"ir_version":2,"name":"m","declarations":[
+{"bind":"high","body":{"b":[{"i":[],"p":[],"t":["ret",9223372036854775807]}]},"eff":[],"in":[],"k":"fn","out":"i64"},
+{"bind":"low","body":{"b":[{"i":[],"p":[],"t":["ret",-9223372036854775808]}]},"eff":[],"in":[],"k":"fn","out":"i64"}]}
+$ a m.json; mv x.bf y.bf; s m.json; cmp x.bf y.bf; "$B" compact x.bf
+ok (complete): wrote 2 node(s) to x.bf; program 2b8bb0950f6e
+BAIFAI compiled 259 bytes -> x.bf
+module m
+fn low () -> i = -9223372036854775808
+fn high () -> i = 9223372036854775807
+=== a bracket too many in two functions
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1))
+fn g(I)->I:(smul $0 2)))
+$ a m.bfc; "$B" assemble m.bfc x.bf --json | tr ',' '\n' | grep -c '"delete":")"'
+f: error[E_COMPACT_SYNTAX]: line 2, col 23: unexpected ')'
+4
+=== a bracket that may go in two places
+--- m.bfc
+!bf2 m
+fn ok(I)->B:(& (> $0 0) (| (> $0 1) (> $0 2)) (< $0 9)))
+$ "$B" assemble m.bfc x.bf --json
+{"diagnostics":[{"alias":"ok","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":19,"col":13,"line":2},"repairs":[{"alias":"ok","body_open":{"byte":19,"col":13,"line":2},"candidates":[{"byte":51,"col":44,"delete":")","line":2,"source_sha256":"7968e3c999356cd5fb05bd6ad1f4648f470ecf879797593e96d4b061fe83d142"},{"byte":61,"col":54,"delete":")","line":2,"source_sha256":"7968e3c999356cd5fb05bd6ad1f4648f470ecf879797593e96d4b061fe83d142"}],"unexpected":{"byte":62,"col":56,"line":2}}],"unexpected":{"byte":62,"col":56,"line":2}},"message":"line 2, col 56: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]
+=== a bracket too many in a test is never repaired
+--- m.bfc
+!bf2 m
+fn f(I)->I:(sadd $0 1))
+test t:(assert (== (@f 1) 2)))
+$ "$B" assemble m.bfc x.bf --json
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":18,"col":12,"line":2},"unexpected":{"byte":29,"col":23,"line":2}},"message":"line 2, col 23: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]
+=== a function that calls one without a proof has none either
+--- m.bfc
+!bf2 m
+adt T = A (I) | N
+fn f(T)->I ! (!= (w* $ret 31) 1234567891234567):(match $0 ((A x) x) ((N) 0))
+fn g(I)->I:(@f (A $0))
+fn h(I)->I ! (!= (w* $ret 31) 1234567891234567):$0
+fn k(I)->I:(@h $0)
+$ a m.bfc >/dev/null; printf '%s\n' '{"id":1,"method":"load","params":{"path":"x.bf"}}' '{"id":2,"method":"eval_candidates","params":{"candidates":[{"operations":[]}]}}' | "$B" serve | grep -o '"alias":"[a-z]*","certificate":{[^}]*,"status":"[a-z_]*"'
+"alias":"h","certificate":{"cases_tested":1024,"solver":"native-adversary+tactic.tuple_bound_sampling","status":"bounded_pass"
+"alias":"f","certificate":{"cases_tested":1024,"solver":"native-adversary+tactic.tuple_bound_sampling","status":"bounded_pass"
+"alias":"k","certificate":{"cases_tested":1024,"solver":"native-adversary+tactic.tuple_bound_sampling","status":"bounded_pass"
+"alias":"g","certificate":{"cases_tested":1024,"solver":"native-adversary+tactic.tuple_bound_sampling","status":"bounded_pass"
+=== a test of the gate may nest as many calls as any test
+--- m.bfc
+!bf2 m
+fn n(I I)->I ? (>= $0 0) ~ $0:(if (<= $0 0) $1 (@n (- $0 1) (w+ $1 1)))
+test t:(assert (== (@n 200 0) 200))
+$ t m.bfc
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 03a0209cc862
+=== a larger limit on nested calls never allows fewer
+--- m.bfc
+!bf2 m
+fn n(I I)->I ? (>= $0 0) ~ $0:(if (<= $0 0) $1 (@n (- $0 1) (w+ $1 1)))
+test t:(assert (== (@n 200 0) 200))
+$ a m.bfc; "$B" run x.bf --max-depth 9223372036854775807; "$B" run x.bf --max-depth 576460752303423488
+ok (complete): wrote 2 node(s) to x.bf; program 03a0209cc862
+PASS t (1609 steps)
+1/1 test(s) passed
+PASS t (1609 steps)
+1/1 test(s) passed
+=== a limit of the search refutes nothing
+--- m.bfc
+!bf2 m
+fn n(I)->I eff(diverge):(if (<= $0 0) 0 (@n (- $0 1)))
+fn f()->I eff(diverge):(@n 200)
+test t eff(diverge):(assert (== (@f) 0))
+$ a m.bfc; "$B" run x.bf; "$B" verify x.bf
+ok (complete): wrote 3 node(s) to x.bf; program 47fe953670df
+PASS t (1411 steps)
+1/1 test(s) passed
+BOUNDED f [0 cases: native-adversary]
+BOUNDED n [703 cases: native-adversary]
+=== a precondition that nothing meets, whatever the body
+--- m.bfc
+!bf2 m
+fn f(I I)->I ? (!= $1 $1):(sadd $0 $1)
+fn g(I)->I eff(clock) ? (& (> $0 5) (< $0 3)):(clamp (clock_now) 0 10)
+test t mocks((clock 5)):(assert (== 5 5))
+$ t m.bfc
+f: error[E_PRE_UNSAT]: no input satisfies the precondition, so there is nothing to prove
+g: error[E_PRE_UNSAT]: no input satisfies the precondition, so there is nothing to prove
+[1]
+=== a fault that only a proof notices, in a function with an effect and beside one that may not end
+--- m.bfc
+!bf2 m
+fn lim(I)->I ! (<= $ret 10):(clamp $0 0 10)
+fn f()->I eff(clock) ! (<= $ret 11):(+ (@lim (clock_now)) 1)
+fn next(I)->I eff(diverge):(if (== $0 0) 0 (@next (w- $0 1)))
+test t mocks((clock 5)):(assert (== (@f) 6))
+$ a m.bfc; "$B" faults x.bf --proof
+ok (complete): wrote 4 node(s) to x.bf; program 626930e213c4
+8 of 8 possible faults tried: 2 noticed by tests, 2 by proof, 4 by nothing
+  lim: (lt $0 0) -> (le $0 0)
+  lim: (lt $0 0) -> (lt $0 1)
+  lim: (sel (lt $0 0) 0 $0) -> (sel (lt $0 0) 1 $0)
+  lim: (gt (sel (lt $0 0) 0 $0) 10) -> (ge (sel (lt $0 0) 0 $0) 10)
+no test reaches: next
+=== a bracket too many: only a deletion that compiles is offered
+--- a.bfc
+!bf2 arity
+fn at(I)->I:(+ (clamp $0 0 5) 1)
+fn f(I)->[I]:(list I (@at (sadd $0 1)) (sadd $0 2)))
+$ "$B" assemble a.bfc a.bf --json
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":57,"col":14,"line":3},"repair":{"byte":94,"delete":")","source_sha256":"a74eb1518d1a45db363aadd5ace4e78e25cfafff3dc856836e720100170244b5"},"unexpected":{"byte":95,"col":52,"line":3}},"message":"line 3, col 52: unexpected ')'","severity":"error"}],"holes":[],"source":"a.bf","status":"invalid","success":false}
+[1]
+=== two brackets too many in one function
+--- a.bfc
+!bf2 steps
+fn ways(I)->I ~ (clamp $0 0 90):(if (<= $0 1) 1 (sadd (@ways (- $0 1))) (@ways (- $0 2)))))
+$ "$B" assemble a.bfc a.bf --json
+{"diagnostics":[{"alias":"ways","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":43,"col":33,"line":2},"repair":{"byte":80,"delete":")","source_sha256":"b7327d68e9a30655098c4668d7e7f94b71245d2d39ef82e3ac44b61c778e2d98"},"repairs":[{"alias":"ways","body_open":{"byte":43,"col":33,"line":2},"candidates":[{"byte":80,"col":69,"delete":")","line":2,"source_sha256":"b7327d68e9a30655098c4668d7e7f94b71245d2d39ef82e3ac44b61c778e2d98"}],"unexpected":{"byte":100,"col":90,"line":2}},{"alias":"ways","body_open":{"byte":43,"col":33,"line":2},"candidates":[{"byte":98,"col":87,"delete":")","line":2,"source_sha256":"b7327d68e9a30655098c4668d7e7f94b71245d2d39ef82e3ac44b61c778e2d98"}],"unexpected":{"byte":101,"col":91,"line":2}}],"unexpected":{"byte":100,"col":90,"line":2}},"message":"line 2, col 90: unexpected ')'","severity":"error"}],"holes":[],"source":"a.bf","status":"invalid","success":false}
+[1]
+=== a value that an arm gives is changed too
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(case $0 (1 5) (2 7) (_ 9))
+test t:(do (assert (== (@fee 1) 5)) (assert (!= (@fee 2) 5)) (assert (== (@fee 3) 9)))
+$ a m.bfc; "$B" faults x.bf
+ok (complete): wrote 2 node(s) to x.bf; program 294ef7921ae0
+11 of 11 possible faults tried: 9 noticed by tests, 0 by proof, 2 by nothing
+  fee: if (eq $0 2) -> if false
+  fee: 7 -> 8
+=== the short guides are programs that the strict gate accepts
+$ for p in int adt total core bitstruct verify meta; do "$B" schema --guide $p > $p.bfc; done; mv core.bfc core.bf2.json; for f in *.bfc core.bf2.json; do t $f; done; "$B" schema --guide game > game.bfp; t game.bfp
+ok (complete, total-proven): wrote 7 node(s) to x.bf; program b9929d864a37
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program e15d631a6f2c
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 7358b85279b9
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program cfd1e3d59753
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program f59aa87700f0
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program c0f3b98adb56
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 72931eef4eaa
+ok (complete, total-proven): wrote 8 node(s) to x.bf; program 911c8fe6d4a2
+$ "$B" schema --guide none
+error[E_PROFILE]: unknown schema guide profile 'none' (expected first, int, adt, total, core, game, bitstruct, verify, or meta)
+[1]
+=== an import may stand anywhere
+--- lib.bfc
+!bf2 lib
+type P = (* I I)
+fn add(I I)->I:(w+ $0 $1)
+fn mk(I)->P:(tup $0 1)
+--- top.bfc
+!use "lib.bf" (@add @mk)
+fn f(I)->I:(@add $0 1)
+fn g(I)->I:(.0 (@mk $0))
+--- head.bfc
+!bf2 m
+!use "lib.bf" *
+fn f(I)->I:(@add $0 1)
+fn g(I)->I:(.0 (@mk $0))
+--- mid.bfc
+fn f(I)->I:(@add $0 1)
+!use "lib.bf" (@add
+ @mk)
+fn g(I)->I:(.0 (@mk $0))
+--- end.bfc
+module m
+fn f(I)->I:(@add $0 1)
+fn g(I)->I:(.0 (@mk $0))
+!use "lib.bf" *
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 2 node(s) to lib.bf; program 055df851ff6a
+$ a top.bfc
+ok (complete): wrote 11 node(s) to x.bf; program e8c2793a4372
+$ a head.bfc
+ok (complete): wrote 11 node(s) to x.bf; program e8c2793a4372
+$ a mid.bfc
+ok (complete): wrote 11 node(s) to x.bf; program e8c2793a4372
+$ a end.bfc
+ok (complete): wrote 11 node(s) to x.bf; program e8c2793a4372
+=== an import takes nothing with it that stands behind it
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+--- m.bfc
+!bf2 m
+!use "lib.bf" * fn f(I)->I:$0
+fn g(I)->I:(@add $0 1)
+--- n.bfc
+!bf2 n fn f(I)->I:$0
+!use "lib.bf" *
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 1 node(s) to lib.bf; program d21ea81760ee
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 2: 'fn' would be left out: put it on a line of its own
+[1]
+$ a n.bfc
+error[E_COMPACT_SYNTAX]: line 1: 'fn' would be left out: put it on a line of its own
+[1]
+=== an import starts a line
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+--- m.bfc
+fn f(I)->I:(@add $0 1) !use "lib.bf" (@add)
+--- n.bfc
+fn f(I)->I:(@add $0 1)
+  !use "lib.bf" (@add)
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 1 node(s) to lib.bf; program d21ea81760ee
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 1, col 24: '!use' has to start a line
+[1]
+$ a n.bfc
+ok (complete): wrote 9 node(s) to x.bf; program f25c0f24190b
+=== an error beside an import has the place it has in the file
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn f(I)->I:(@add $0 1)
+
+fn g(I I)->I:(w+ $0 $1 7)
+--- n.bfc
+fn f(I)->I:(@add $0 1)
+
+fn g(I I)->I:(w+ $0 $1 7)
+!use "lib.bf" *
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 1 node(s) to lib.bf; program d21ea81760ee
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 5, col 14: 'w+' expects 2 argument(s), got 3
+[1]
+$ a n.bfc
+error[E_COMPACT_SYNTAX]: line 3, col 14: 'w+' expects 2 argument(s), got 3
+[1]
+=== a bracket too many beside an import is found, and its repair is one of the file
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn f(I)->I:(@add $0 1)
+fn g(I)->I:(@add $0 1))
+fn h(I)->I:(w+ $0 1)
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 1 node(s) to lib.bf; program d21ea81760ee
+$ a m.bfc
+g: error[E_COMPACT_SYNTAX]: line 4, col 23: unexpected ')'
+[1]
+$ a m.bfc --json
+{"diagnostics":[{"alias":"g","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":57,"col":12,"line":4},"repair":{"byte":68,"delete":")","source_sha256":"5ea96800f0b8c6213d25181091f875fee59de53e05c50ffb16a79b23275a8621"},"unexpected":{"byte":68,"col":23,"line":4}},"message":"line 4, col 23: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]
+=== the question mark behind a call works beside an import
+--- lib.bfc
+!bf2 lib
+fn half(I)->(+ S I):(if (== (% $0 2) 0) (ok (/ $0 2)) (err "odd"))
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn quarter(I)->(+ S I):(@half (@half $0)?)
+test t:(do (assert (== (@quarter 12) (ok (+ S I) 3))) (assert (== (@quarter 6) (err (+ S I) "odd"))))
+$ "$B" assemble lib.bfc lib.bf
+ok (complete): wrote 1 node(s) to lib.bf; program c4c6f38d046f
+$ t m.bfc
+ok (complete, total-proven): wrote 10 node(s) to x.bf; program 3392206e255c
+=== an error in a generated text names the line of the declaration
+--- m.bfp
+!bf2p m
+!rec P (x:I y:I)
+!fn f (P) -> I
+ret .x $0
+
+!fn g (P) -> I
+ret (twice .x $0)
+
+!fn h (I) -> I
+ret w+ $0 1
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 6: in this declaration: unknown operator or expression head 'twice'
+[1]
+=== a link is no output
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+--- bad.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 "a")
+--- p.json
+{"operations":[{"op":"set_alias","alias":"g","target":"f"}]}
+$ "$B" assemble m.bfc real.bf && cp real.bf old.bf && ln -s real.bf l.bf
+ok (complete): wrote 1 node(s) to real.bf; program f4c9029b623d
+$ "$B" assemble m.bfc l.bf
+error[E_IO]: 'l.bf' is a link: name the file it points to
+l.bf is still the module of an earlier build
+[1]
+$ "$B" build-total m.bfc l.bf
+error[E_IO]: 'l.bf' is a link: name the file it points to
+l.bf is still the module of an earlier build
+[1]
+$ "$B" assemble bad.bfc l.bf
+error[E_IO]: 'l.bf' is a link: name the file it points to
+l.bf is still the module of an earlier build
+[1]
+$ "$B" patch real.bf p.json l.bf
+error[E_IO]: 'l.bf' is a link: name the file it points to
+[1]
+$ "$B" commit real.bf p.json l.bf
+error[E_IO]: 'l.bf' is a link: name the file it points to
+[1]
+$ "$B" verify l.bf --write-certs
+error[E_IO]: 'l.bf' is a link: name the file it points to
+[1]
+$ [ -L l.bf ] && cmp real.bf old.bf && ls
+bad.bfc
+l.bf
+m.bfc
+old.bf
+p.json
+real.bf
+=== five thousand calls inside each other
+$ awk 'BEGIN { printf "fn f(I)->I:"; for (i = 0; i < 5000; i++) printf "(w+ 1 "; printf "$0"; for (i = 0; i < 5000; i++) printf ")"; print "\ntest t:(assert (== (@f 2) 5002))" }' > d.bfc; a d.bfc; "$B" run x.bf
+ok (complete): wrote 2 node(s) to x.bf; program b74901f62b75
+PASS t (5005 steps)
+1/1 test(s) passed
+=== a patched function keeps blocks that nothing reaches
+--- m.bfc
+!bf2 m
+fn sum([I])->I:(fold $0 0 @add)
+fn add(I I)->I:(sadd $0 $1)
+fn both([I])->I:(sadd (@sum $0) 1)
+--- p.json
+{"operations":[{"op":"patch_block","target":"sum","block":0,"replacement":{"p":[],"i":[],"t":["ret",77]}}]}
+--- u.bfc
+!use "y.bf" *
+test t eff(io.out):(emit (i64_to_str (@both (list I 1 2))))
+$ a m.bfc; "$B" patch x.bf p.json y.bf; a u.bfc; "$B" run x.bf --allow-io
+ok (complete): wrote 4 node(s) to x.bf; program 1b8874625ee1
+ok (complete): patched 4 node(s) -> y.bf; program 208cbde30207
+ok (complete): wrote 15 node(s) to x.bf; program 9558311ed4bc; never read: sum.$0
+78
+PASS t (492 steps)
+1/1 test(s) passed

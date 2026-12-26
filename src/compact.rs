@@ -63,10 +63,148 @@ fn size_err(span: Span, error: Diagnostic) -> Diagnostic {
     Diagnostic::error(error.code.as_str(), message)
 }
 
+fn coded_err(code: &str, span: Span, msg: impl std::fmt::Display) -> Diagnostic {
+    let message = format!("line {}, col {}: {msg}", span.line, span.col);
+    Diagnostic::error(code, message)
+}
+
+/// Every word that an expression can start with. `tests/guide.py` compares them with the operators that
+/// `toolchain/compact.bfc` takes, and with its own list.
+const OPERATORS: &str = "\
+    ! != % & * + - / < << <= == > >= >> >>> ? add and assert b2i band bi bi* bi+ bi- bi< bi<= \
+    bi== bi> bi>= bi_add bi_cmp bi_eq bi_from_i64 bi_ge bi_gt bi_le bi_lt bi_mul bi_neg bi_sub \
+    bi_to_str bit_and bit_or bit_xor bits bor bxor byte_at bytes_concat bytes_from_u8_list \
+    bytes_len bytes_rep bytes_slice bytes_to_str call call_inst call_scc call_self cas case cata \
+    cfg clamp clock_now copy ctor div do emit eq err field field_offset filter fold fold_adt \
+    foldi fs_read fs_remove fs_rename fs_write ge get_or gt hole i64_to_str if inj lane4 le let list \
+    list_filter list_fold list_get list_len list_map list_new list_of list_push list_range \
+    list_scan list_set list_tabulate lt map map_del map_get map_keys map_len map_new map_put \
+    match match_adt mod mul mul_shr mul_shr_q12 ne neg net_call newer none not ok or pack4 pipe \
+    proj putbits putfield rand_i64 range rescale sadd scan sdiv_or sel shl shr smod_or smul some \
+    ssub str_concat str_len str_slice str_to_bytes sub swar_add4_sat swar_dot4 swar_lerp4 \
+    tabulate try tup txn txn_reason txn_result u8_list_to_bytes unp untag ushr w* w+ w- wadd wmul \
+    wsub | |>";
+
+/// Whether a name alone, without brackets, already stands for a value.
+fn is_value_word(name: &str) -> bool {
+    matches!(name, "true" | "false" | "null" | "unit" | "none")
+        || name.starts_with(['$', '%', '^'])
+        || parse_compact_i64_literal(name).is_some()
+}
+
+/// A binding of a name that already has a meaning would be ignored: the name keeps that meaning.
+fn check_binder(name: &str, span: Span) -> Result<(), Diagnostic> {
+    if is_value_word(name) {
+        return Err(coded_err(
+            "E_RESERVED_NAME",
+            span,
+            format!("'{name}' can't be bound: it already has a meaning, so the new value would never be read"),
+        ));
+    }
+    Ok(())
+}
+
+fn literal_of(op: &Operand) -> Option<i64> {
+    match op {
+        Operand::I64(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// A number in the source that doesn't fit its place would be cut or replaced without a word.
+fn check_range(number: Option<i64>, low: i64, high: i64, span: Span) -> Result<(), Diagnostic> {
+    if number.is_some_and(|n| n < low || n > high) {
+        return Err(syntax_err(span, format!("integer outside {low} to {high}")));
+    }
+    Ok(())
+}
+
+/// The name of a function or test that would mean something else behind `@`.
+fn check_callable(name: &str, what: &str, span: Span) -> Result<(), Diagnostic> {
+    let why = if name == "self" {
+        "(@self …) calls the function it stands in"
+    } else if name.starts_with('#') {
+        "'#' starts a content id"
+    } else {
+        return Ok(());
+    };
+    Err(coded_err(
+        "E_RESERVED_NAME",
+        span,
+        format!("'{name}' can't name a {what}: {why}"),
+    ))
+}
+
+/// Of two values with one name in a pattern the first would never be read.
+fn check_twice(names: &[String], name: &str, span: Span) -> Result<(), Diagnostic> {
+    if name != "_" && names.iter().any(|other| other == name) {
+        return Err(syntax_err(
+            span,
+            format!("'{name}' stands twice in one pattern"),
+        ));
+    }
+    Ok(())
+}
+
+/// Code behind `;` on a line that already has code is a comment, though it looks like the next statement.
+/// Gives the word it starts with.
+pub(crate) fn code_in_comment(comment: &str) -> Option<&str> {
+    let blank = [' ', '\t', '\r', '\n'];
+    let text = comment.trim_start_matches(';').trim_matches(blank);
+    let word = text.split(blank).next()?;
+    let rest = text[word.len()..].trim_start_matches(blank);
+    let closed = text.ends_with(')');
+    // what follows the name of a declaration and its `[…]`
+    let name = rest.find(['(', ':', '[', '=', ' ', '\t']).unwrap_or(0);
+    let mut behind = if name > 0 { &rest[name..] } else { "" };
+    if behind.starts_with('[') {
+        behind = behind.split_once(']').map_or("", |(_, after)| after);
+    }
+    let next = behind.trim_start_matches(blank);
+    let is = next.strip_prefix('=').map(|b| b.trim_start_matches(blank));
+    // A clause: its sign, then an expression.
+    let clause = text.strip_prefix(['?', '!', '~']).is_some_and(|after| {
+        let after = after.trim_start_matches(blank);
+        after.starts_with(['(', '[', '{', '$', '^', '%'])
+    });
+    if clause {
+        return Some(&text[..1]);
+    }
+    if text.starts_with("eff(") {
+        return Some("eff");
+    }
+    let code = match word {
+        "fn" => {
+            let short = next
+                .strip_prefix(|c: char| c.is_ascii_digit())
+                .unwrap_or("");
+            behind.starts_with('(')
+                || next.starts_with('(') && next.contains("->")
+                || short.trim_start_matches(blank).starts_with([':', '='])
+        }
+        "test" => {
+            let body = is.is_some_and(|b| b.starts_with('('));
+            closed && (body || [":", "eff(", "mocks("].iter().any(|s| next.starts_with(s)))
+        }
+        "adt" | "type" | "alias" => is.is_some_and(|b| !b.is_empty()),
+        "packed" | "bitstruct" => behind.starts_with('(') && behind.contains(' ') && closed,
+        "(assert" | "(emit" | "(bitstruct" => closed,
+        "pre" | "post" | "dec" => rest.starts_with(['(', '$', '%', '<', '>', '=', '!', '&', '|']),
+        // the arm of a `case`, a call
+        _ if word.starts_with("(\"") || word.starts_with("(@") => true,
+        _ if word.starts_with('(') && word.contains('_') => closed,
+        "req" | "ret" | "!fn" | "!test" | "!rec" | "!tbl" | "!tag" | "!use" | "!type" | "!adt"
+        | "!codec" | "!fsm" | "!packed" | "!bitstruct" | "!alias" => !rest.is_empty(),
+        _ => word.starts_with('%') && word.len() > 1 && rest.starts_with("= "),
+    };
+    code.then_some(word)
+}
+
 /// Parses decimal, hexadecimal (`0x`/`-0x`, including unsigned 64-bit bit-pattern literals up to `0xffff_ffff_ffff_ffff`),
 /// and binary (`0b`/`-0b`) integer literals with optional `_` digit separators.
+/// A leading `+` belongs to no number.
 pub fn parse_compact_i64_literal(s: &str) -> Option<i64> {
-    if s.is_empty() || s.starts_with('_') || s.ends_with('_') {
+    if s.is_empty() || s.starts_with('_') || s.ends_with('_') || s.starts_with('+') {
         return None;
     }
     let parse_radix_u64 = |digits: &str, radix: u32| -> Option<u64> {
@@ -135,7 +273,45 @@ pub fn parse_compact_i64_literal(s: &str) -> Option<i64> {
     s.parse::<i64>().ok()
 }
 
+/// A number behind `$`, `^`, `%`, `b` or `.`: digits only, no sign.
+fn parse_u32_lit(s: &str) -> Option<u32> {
+    s.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+/// White space in the source. A form feed or a no-break space is part of a word, as in `toolchain/compact.bfc`.
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+fn trim_space(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n', '\r'])
+}
+
+/// Only a line feed ends a line. Behind a carriage return alone, a comment would go on where an editor shows a new line.
+fn check_line_ends(src: &str) -> Result<(), Diagnostic> {
+    let bytes = src.as_bytes();
+    let alone = |at: &usize| bytes[*at] == b'\r' && bytes.get(at + 1) != Some(&b'\n');
+    let Some(byte) = (0..bytes.len()).find(alone) else {
+        return Ok(());
+    };
+    let before = &src[..byte];
+    let start = before.rfind('\n').map_or(0, |at| at + 1);
+    let span = Span {
+        line: 1 + before.matches('\n').count(),
+        col: 1 + before[start..].chars().count(),
+        byte,
+    };
+    Err(syntax_err(
+        span,
+        "a carriage return alone ends no line: write a line feed, or '\\r' inside a text",
+    ))
+}
+
 fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
+    check_line_ends(src)?;
     let bytes = src.as_bytes();
     let mut pos = 0usize;
     let mut line = 1usize;
@@ -150,16 +326,9 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
             col = 1;
             continue;
         }
-        if c.is_ascii_whitespace() {
+        if is_space(c) {
             pos += 1;
             col += 1;
-            continue;
-        }
-        // `;` line comment
-        if c == b';' {
-            while pos < bytes.len() && bytes[pos] != b'\n' {
-                pos += 1;
-            }
             continue;
         }
         let span = Span {
@@ -167,6 +336,21 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
             col,
             byte: pos,
         };
+        // `;` line comment
+        if c == b';' {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            if out.last().is_some_and(|t: &Tok| t.span.line == line) {
+                if let Some(word) = code_in_comment(&src[span.byte..pos]) {
+                    return Err(syntax_err(
+                        span,
+                        format!("'{word}' behind ';' is a comment: put it on a line of its own"),
+                    ));
+                }
+            }
+            continue;
+        }
         match c {
             b'(' => {
                 out.push(Tok {
@@ -335,7 +519,7 @@ fn lex_compact(src: &str) -> Result<Vec<Tok>, Diagnostic> {
                 let start = pos;
                 while pos < bytes.len() {
                     let b = bytes[pos];
-                    if b.is_ascii_whitespace()
+                    if is_space(b)
                         || matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b';')
                     {
                         break;
@@ -491,7 +675,12 @@ impl FormReader {
                 }
                 Form::Brace(items, tok.span)
             }
-            TokKind::PostfixTry => return Err(syntax_err(tok.span, "unexpected postfix '?'")),
+            TokKind::PostfixTry => {
+                return Err(syntax_err(
+                    tok.span,
+                    "unexpected '?' without preceding expression",
+                ))
+            }
             TokKind::RParen => return Err(syntax_err(tok.span, "unexpected ')'")),
             TokKind::RBracket => return Err(syntax_err(tok.span, "unexpected ']'")),
             TokKind::RBrace => return Err(syntax_err(tok.span, "unexpected '}'")),
@@ -561,12 +750,14 @@ struct AdtDef {
     name: String,
     tparams: Vec<String>,
     variants: Vec<(String, CType)>,
+    span: Span,
 }
 
 #[derive(Clone, Debug)]
 struct TypeAliasDef {
     tparams: Vec<String>,
     body: CType,
+    span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -582,6 +773,21 @@ struct RecAdtMeta {
     variants: Vec<(String, RecVariantShape)>,
     slot_sum_ty: Type,
     arena_list_ty: Type,
+}
+
+impl RecAdtMeta {
+    /// Whether both types refer to themselves in the same fields. Then a value of one can be read as the other.
+    fn same_fields(&self, other: &Self) -> bool {
+        let own = |rec: &Self| -> Vec<Vec<bool>> {
+            let fields = |(_, shape): &(String, RecVariantShape)| match shape {
+                RecVariantShape::Unit => vec![],
+                RecVariantShape::Single { is_rec } => vec![*is_rec],
+                RecVariantShape::Tuple { fields } => fields.iter().map(|(rec, _)| *rec).collect(),
+            };
+            rec.variants.iter().map(fields).collect()
+        };
+        own(self) == own(other)
+    }
 }
 
 fn ctype_mentions_name(cty: &CType, target: &str) -> bool {
@@ -614,6 +820,8 @@ struct PackedField {
     offset: u32,
     width: u32,
     kind: FieldKind,
+    /// Its number in the declaration, from 0.
+    place: u32,
 }
 
 impl PackedField {
@@ -624,7 +832,7 @@ impl PackedField {
         }
     }
 
-    fn parse(ty: &Form, offset: u32) -> Result<Self, Diagnostic> {
+    fn parse(ty: &Form, offset: u32, place: usize) -> Result<Self, Diagnostic> {
         let invalid = || {
             syntax_err(
                 ty.span(),
@@ -655,6 +863,7 @@ impl PackedField {
             offset,
             width,
             kind,
+            place: place as u32,
         })
     }
 
@@ -669,7 +878,128 @@ impl PackedField {
                 let shift = 64 - self.width;
                 (value << shift) >> shift == value
             }
-            FieldKind::Boolean => false,
+            FieldKind::Boolean => value == 0 || value == 1,
+        }
+    }
+
+    /// A number in the source that is too wide for its field would lose its high bits.
+    fn check_literal(self, value: &Operand, span: Span) -> Result<(), Diagnostic> {
+        match value {
+            Operand::I64(n) if !self.fits(*n) => {
+                Err(syntax_err(span, "integer outside packed field range"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// In an expression such a name would mean the operator or the value, and in a pattern the variant.
+fn check_variant_name(name: &str, span: Span) -> Result<(), Diagnostic> {
+    if matches!(name, "some" | "ok" | "err" | "_")
+        || name.starts_with(['@', '#', '.'])
+        || is_value_word(name)
+        || OPERATORS.split(' ').any(|word| word == name)
+    {
+        return Err(coded_err(
+            "E_RESERVED_NAME",
+            span,
+            format!("'{name}' can't name a variant: it already has a meaning"),
+        ));
+    }
+    Ok(())
+}
+
+/// A value doesn't carry the name of its type. `?` returns the first of two variants early, and the built-in operators
+/// give the error, or nothing, first.
+fn check_variant_order(def: &AdtDef) -> Result<(), Diagnostic> {
+    let [(first, _), (second, _)] = def.variants.as_slice() else {
+        return Ok(());
+    };
+    let is = |name: &str, words: [&str; 2]| words.iter().any(|w| name.eq_ignore_ascii_case(w));
+    let (name, place) = if is(first, ["some", "ok"]) {
+        (first, "second")
+    } else if is(second, ["none", "err"]) {
+        (second, "first")
+    } else {
+        return Ok(());
+    };
+    Err(coded_err(
+        "E_RESERVED_NAME",
+        def.span,
+        format!(
+            "'{name}' has to be the {place} of two variants, because '?' returns the first one early: write 'adt {} = {second}… | {first}…'",
+            def.name
+        ),
+    ))
+}
+
+/// The variant that a word in a pattern names, bare or as `A::x`, of the declared types that the value can have.
+fn named_variant(
+    word: &str,
+    span: Span,
+    declared: &[&AdtDef],
+) -> Result<Option<usize>, Diagnostic> {
+    let (owner, name) = match word.split_once("::") {
+        Some((adt, name)) => (Some(adt), name),
+        None => (None, word),
+    };
+    let mut found: Option<(&str, usize)> = None;
+    for adt in declared {
+        let known = owner.unwrap_or(&adt.name) == adt.name;
+        let index = adt.variants.iter().position(|(v, _)| known && v == name);
+        match (index, found) {
+            (Some(index), Some((first, other))) if index != other => {
+                let second = &adt.name;
+                return Err(coded_err(
+                    "E_MATCH_CTOR",
+                    span,
+                    format!("'{word}' names different variants of '{first}' and '{second}': write '{first}::{word}' or '{second}::{word}'"),
+                ));
+            }
+            (Some(index), None) => found = Some((&adt.name, index)),
+            _ => {}
+        }
+    }
+    Ok(found.map(|(_, index)| index))
+}
+
+fn no_variant(span: Span, word: &str, adt: &AdtDef, meant: usize) -> Diagnostic {
+    let (name, meant) = (&adt.name, &adt.variants[meant].0);
+    coded_err(
+        "E_MATCH_CTOR",
+        span,
+        format!("'{word}' names no variant of '{name}': write '{meant}'"),
+    )
+}
+
+/// The words that name the variants of a value whose type has no names for them.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum VariantWords {
+    None,
+    /// Any two variants: `err` and `ok`.
+    Result,
+    /// A unit and a value: `none` and `some` as well.
+    Option,
+}
+
+impl VariantWords {
+    const ALL: [&'static str; 4] = ["none", "some", "err", "ok"];
+
+    fn of(variants: &[Type]) -> Self {
+        match variants {
+            [first, _] if first.canonicalize() == Type::Unit => Self::Option,
+            [_, _] => Self::Result,
+            _ => Self::None,
+        }
+    }
+
+    fn variant(self, word: &str) -> Option<usize> {
+        match (self, word) {
+            (Self::Option, "none" | "None") | (Self::Option | Self::Result, "err" | "Err") => {
+                Some(0)
+            }
+            (Self::Option, "some" | "Some") | (Self::Option | Self::Result, "ok" | "Ok") => Some(1),
+            _ => None,
         }
     }
 }
@@ -683,11 +1013,103 @@ struct TypeEnv {
     /// Maps `"Adt::Variant"` (and bare `"Variant"` when unambiguous) -> `(adt_name, variant_idx)`.
     ctors: BTreeMap<String, (String, usize)>,
     ambiguous_bare_ctors: BTreeSet<String>,
+    /// The recursive types that aren't stored yet: their fields may name types that are declared below them.
+    open_adts: BTreeSet<String>,
     /// For every type that the source names and that is written into the module.
     budget: TypeBudget,
 }
 
+/// The name of a type that is built in, in any of its spellings.
+pub(crate) fn is_builtin_type(name: &str) -> bool {
+    matches!(name, "U" | "B" | "I" | "Y" | "S")
+        || !matches!(
+            parse_angle_type_str(
+                name,
+                Span {
+                    line: 0,
+                    col: 0,
+                    byte: 0
+                }
+            ),
+            Ok(CType::Name(_))
+        )
+}
+
+/// `P<I>` and `(list I)` are read as built-in types whatever is declared, so a type with parameters can't have such a name.
+fn check_type_name(name: &str, tparams: &[String], span: Span) -> Result<(), Diagnostic> {
+    let heads = [
+        "O", "Opt", "R", "Res", "L", "M", "P", "list", "map", "tuple", "sum",
+    ];
+    if is_builtin_type(name) || !tparams.is_empty() && heads.contains(&name) {
+        return Err(coded_err(
+            "E_RESERVED_NAME",
+            span,
+            format!("type '{name}' is built in"),
+        ));
+    }
+    Ok(())
+}
+
+fn cyclic_type(span: Span) -> Diagnostic {
+    syntax_err(span, "cyclic type alias or recursive non-boxed ADT")
+}
+
+/// A type needs a recursive one that isn't stored yet. Nobody sees this code.
+const OPEN: &str = "open";
+
 impl TypeEnv {
+    /// A type that nothing uses is written out once as well, so that a mistake in it is named.
+    fn check_declared(&mut self) -> Result<(), Diagnostic> {
+        while let Some(first) = self.open_adts.first() {
+            let first = self.adts[first].span;
+            let open = self.open_adts.clone();
+            for name in &open {
+                let budget = self.budget.clone();
+                match self.store_recursive(&self.adts[name]) {
+                    Ok(stored) => {
+                        self.open_adts.remove(name);
+                        self.rec_adts.insert(name.clone(), stored);
+                    }
+                    Err(e) if e.code == OPEN => self.budget = budget,
+                    Err(e) => return Err(e),
+                }
+            }
+            if self.open_adts.len() == open.len() {
+                return Err(cyclic_type(first));
+            }
+        }
+        let aliases = self.aliases.iter().map(|(n, a)| (n, &a.tparams, a.span));
+        let adts = self.adts.iter().map(|(n, a)| (n, &a.tparams, a.span));
+        for (name, tparams, span) in aliases.chain(adts) {
+            let ty = if tparams.is_empty() {
+                CType::Name(name.clone())
+            } else {
+                CType::App(name.clone(), vec![CType::Unit; tparams.len()])
+            };
+            self.resolve_within(&ty, span, 0, &mut 0)?;
+        }
+        Ok(())
+    }
+
+    fn register_alias(&mut self, name: String, def: TypeAliasDef) -> Result<(), Diagnostic> {
+        let sp = def.span;
+        if self.packed.contains_key(&name) {
+            return Err(syntax_err(
+                sp,
+                "cannot replace a packed record with a type alias",
+            ));
+        }
+        check_type_name(&name, &def.tparams, sp)?;
+        if self.adts.contains_key(&name) || self.aliases.contains_key(&name) {
+            return Err(syntax_err(
+                sp,
+                format!("duplicate type/ADT definition '{name}'"),
+            ));
+        }
+        self.aliases.insert(name, def);
+        Ok(())
+    }
+
     fn register_packed(&mut self, name: String, fields: Form, sp: Span) -> Result<(), Diagnostic> {
         if self.aliases.contains_key(&name)
             || self.adts.contains_key(&name)
@@ -707,14 +1129,14 @@ impl TypeEnv {
         }
         let mut layout = BTreeMap::new();
         let mut offset = 0;
-        for pair in items.chunks(2) {
+        for (place, pair) in items.chunks(2).enumerate() {
             let [name, ty] = pair else {
                 return Err(syntax_err(sp, "packed requires field and type pairs"));
             };
             let key = name
                 .as_sym()
                 .ok_or_else(|| syntax_err(name.span(), "expected field name"))?;
-            let field = PackedField::parse(ty, offset)?;
+            let field = PackedField::parse(ty, offset, place)?;
             if layout.insert(key.to_owned(), field).is_some() {
                 return Err(syntax_err(name.span(), format!("duplicate field '{key}'")));
             }
@@ -726,6 +1148,7 @@ impl TypeEnv {
             TypeAliasDef {
                 tparams: vec![],
                 body: CType::I64,
+                span: sp,
             },
         );
         Ok(())
@@ -756,7 +1179,7 @@ impl TypeEnv {
         }
         let mut layout = BTreeMap::new();
         let mut occupied: u64 = 0;
-        for spec in specs {
+        for (place, spec) in specs.iter().enumerate() {
             let Form::Paren(items, fsp) = spec else {
                 return Err(syntax_err(
                     spec.span(),
@@ -798,10 +1221,13 @@ impl TypeEnv {
                     ),
                 ));
             }
-            let kind = match items.get(3).and_then(Form::as_sym) {
-                None | Some("u") => FieldKind::Unsigned,
-                Some("i") => FieldKind::Signed,
-                Some("B") => {
+            let kind = match items.get(3).map(|k| k.as_sym()) {
+                None | Some(Some("u")) => FieldKind::Unsigned,
+                Some(Some("i")) => FieldKind::Signed,
+                Some(None) => {
+                    return Err(syntax_err(items[3].span(), "unknown bitstruct field kind"));
+                }
+                Some(Some("B")) => {
                     if width != 1 {
                         return Err(syntax_err(
                             items[3].span(),
@@ -810,7 +1236,7 @@ impl TypeEnv {
                     }
                     FieldKind::Boolean
                 }
-                Some(other) => {
+                Some(Some(other)) => {
                     return Err(syntax_err(
                         items[3].span(),
                         format!("unknown bitstruct field kind '{other}' (expected u, i, or B)"),
@@ -844,6 +1270,7 @@ impl TypeEnv {
                         offset: lo_u32,
                         width: w_u32,
                         kind,
+                        place: place as u32,
                     },
                 )
                 .is_some()
@@ -860,6 +1287,7 @@ impl TypeEnv {
             TypeAliasDef {
                 tparams: vec![],
                 body: CType::I64,
+                span: sp,
             },
         );
         Ok(())
@@ -876,7 +1304,9 @@ impl TypeEnv {
             .ok_or_else(|| syntax_err(key.span(), "unknown packed field"))
     }
 
-    fn register_adt(&mut self, def: AdtDef, span: Span) -> Result<(), Diagnostic> {
+    fn register_adt(&mut self, def: AdtDef) -> Result<(), Diagnostic> {
+        let span = def.span;
+        check_type_name(&def.name, &def.tparams, span)?;
         if self.adts.contains_key(&def.name) || self.aliases.contains_key(&def.name) {
             return Err(syntax_err(
                 span,
@@ -897,6 +1327,7 @@ impl TypeEnv {
                     format!("duplicate variant '{vname}' in ADT '{}'", def.name),
                 ));
             }
+            check_variant_name(vname, span)?;
             let qual = format!("{}::{vname}", def.name);
             self.ctors.insert(qual, (def.name.clone(), idx));
             if !self.ambiguous_bare_ctors.contains(vname) {
@@ -908,6 +1339,7 @@ impl TypeEnv {
                 }
             }
         }
+        check_variant_order(&def)?;
         let is_rec = def
             .variants
             .iter()
@@ -922,42 +1354,31 @@ impl TypeEnv {
                     ),
                 ));
             }
-            let mut shapes = Vec::with_capacity(def.variants.len());
-            let mut slot_vtys = Vec::with_capacity(def.variants.len());
-            for (vname, vp) in &def.variants {
-                let (shape, slot_ty) = match vp {
-                    CType::Unit => (RecVariantShape::Unit, Type::Unit),
-                    CType::Name(n) if n == &def.name => {
-                        (RecVariantShape::Single { is_rec: true }, Type::I64)
-                    }
-                    CType::Tuple(fs) => {
-                        let mut f_meta = Vec::with_capacity(fs.len());
-                        let mut f_tys = Vec::with_capacity(fs.len());
-                        for f in fs {
-                            if matches!(f, CType::Name(n) if n == &def.name) {
-                                f_meta.push((true, Type::I64));
-                                f_tys.push(Type::I64);
-                            } else if ctype_mentions_name(f, &def.name) {
-                                return Err(syntax_err(
-                                    span,
-                                    format!(
-                                        "nested indirect recursion inside variant '{vname}' of '{}' is unsupported",
-                                        def.name
-                                    ),
-                                ));
-                            } else {
-                                let t = self.resolve(f, span, 0)?;
-                                f_meta.push((false, t.clone()));
-                                f_tys.push(t);
-                            }
-                        }
-                        (
-                            RecVariantShape::Tuple { fields: f_meta },
-                            Type::Tuple(f_tys),
-                        )
-                    }
-                    other => {
-                        if ctype_mentions_name(other, &def.name) {
+            self.open_adts.insert(def.name.clone());
+        }
+        self.adts.insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    /// The form in which the values of a recursive type are stored.
+    fn store_recursive(&self, def: &AdtDef) -> Result<RecAdtMeta, Diagnostic> {
+        let span = def.span;
+        let mut shapes = Vec::with_capacity(def.variants.len());
+        let mut slot_vtys = Vec::with_capacity(def.variants.len());
+        for (vname, vp) in &def.variants {
+            let (shape, slot_ty) = match vp {
+                CType::Unit => (RecVariantShape::Unit, Type::Unit),
+                CType::Name(n) if n == &def.name => {
+                    (RecVariantShape::Single { is_rec: true }, Type::I64)
+                }
+                CType::Tuple(fs) => {
+                    let mut f_meta = Vec::with_capacity(fs.len());
+                    let mut f_tys = Vec::with_capacity(fs.len());
+                    for f in fs {
+                        if matches!(f, CType::Name(n) if n == &def.name) {
+                            f_meta.push((true, Type::I64));
+                            f_tys.push(Type::I64);
+                        } else if ctype_mentions_name(f, &def.name) {
                             return Err(syntax_err(
                                 span,
                                 format!(
@@ -965,33 +1386,47 @@ impl TypeEnv {
                                     def.name
                                 ),
                             ));
+                        } else {
+                            let t = self.resolve(f, span, 0)?;
+                            f_meta.push((false, t.clone()));
+                            f_tys.push(t);
                         }
-                        let t = self.resolve(other, span, 0)?;
-                        (RecVariantShape::Single { is_rec: false }, t)
                     }
-                };
-                shapes.push((vname.clone(), shape));
-                slot_vtys.push(slot_ty);
-            }
-            let slot_sum_ty = Type::Sum(slot_vtys);
-            // The fields, the sum and the list each keep a copy of the types resolved above.
-            for _ in 0..3 {
-                let charged = self.budget.charge(slot_sum_ty.parts() + 1);
-                charged.map_err(|e| size_err(span, e))?;
-            }
-            let arena_list_ty = Type::List(Box::new(slot_sum_ty.clone()));
-            self.rec_adts.insert(
-                def.name.clone(),
-                RecAdtMeta {
-                    name: def.name.clone(),
-                    variants: shapes,
-                    slot_sum_ty,
-                    arena_list_ty,
-                },
-            );
+                    (
+                        RecVariantShape::Tuple { fields: f_meta },
+                        Type::Tuple(f_tys),
+                    )
+                }
+                other => {
+                    if ctype_mentions_name(other, &def.name) {
+                        return Err(syntax_err(
+                            span,
+                            format!(
+                                "nested indirect recursion inside variant '{vname}' of '{}' is unsupported",
+                                def.name
+                            ),
+                        ));
+                    }
+                    let t = self.resolve(other, span, 0)?;
+                    (RecVariantShape::Single { is_rec: false }, t)
+                }
+            };
+            shapes.push((vname.clone(), shape));
+            slot_vtys.push(slot_ty);
         }
-        self.adts.insert(def.name.clone(), def);
-        Ok(())
+        let slot_sum_ty = Type::Sum(slot_vtys);
+        // The fields, the sum and the list each keep a copy of the types resolved above.
+        for _ in 0..3 {
+            let charged = self.budget.charge(slot_sum_ty.parts() + 1);
+            charged.map_err(|e| size_err(span, e))?;
+        }
+        let arena_list_ty = Type::List(Box::new(slot_sum_ty.clone()));
+        Ok(RecAdtMeta {
+            name: def.name.clone(),
+            variants: shapes,
+            slot_sum_ty,
+            arena_list_ty,
+        })
     }
 
     fn resolve(&self, cty: &CType, span: Span, depth: usize) -> Result<Type, Diagnostic> {
@@ -1010,10 +1445,7 @@ impl TypeEnv {
         parts: &mut usize,
     ) -> Result<Type, Diagnostic> {
         if depth > 32 {
-            return Err(syntax_err(
-                span,
-                "cyclic type alias or recursive non-boxed ADT",
-            ));
+            return Err(cyclic_type(span));
         }
         *parts += match cty {
             CType::Name(name) | CType::App(name, _) => match self.rec_adts.get(name) {
@@ -1068,6 +1500,8 @@ impl TypeEnv {
             CType::Name(name) => {
                 if let Some(rm) = self.rec_adts.get(name) {
                     Ok(rm.arena_list_ty.clone())
+                } else if self.open_adts.contains(name) {
+                    Err(coded_err(OPEN, span, ""))
                 } else if let Some(alias) = self.aliases.get(name) {
                     if !alias.tparams.is_empty() {
                         return Err(syntax_err(
@@ -1164,6 +1598,76 @@ impl TypeEnv {
         }
     }
 
+    /// Whether a declared type has a variant of this name.
+    fn is_variant(&self, name: &str) -> bool {
+        self.ctors.contains_key(name) || self.ambiguous_bare_ctors.contains(name)
+    }
+
+    /// What to say about a word that names no value. A variant that two types have needs the name of its type.
+    fn unknown_word(&self, what: &str, word: &str, span: Span) -> Diagnostic {
+        let has = |adt: &&AdtDef| adt.variants.iter().any(|(v, _)| v == word);
+        let own: Vec<&AdtDef> = self.adts.values().filter(has).collect();
+        let [a, b, ..] = own.as_slice() else {
+            return syntax_err(span, format!("{what} '{word}'"));
+        };
+        let (a, b) = (&a.name, &b.name);
+        let write = format!("write '{a}::{word}' or '{b}::{word}'");
+        syntax_err(
+            span,
+            format!("'{word}' is a variant of '{a}' and of '{b}': {write}"),
+        )
+    }
+
+    /// Whether a value of this declared type can have these variants.
+    fn is_instance(&self, adt: &AdtDef, variants: &[Type]) -> bool {
+        if adt.variants.len() != variants.len() {
+            return false;
+        }
+        if let Some(rec) = self.rec_adts.get(&adt.name) {
+            return matches!(rec.slot_sum_ty.canonicalize(), Type::Sum(slots) if slots == variants);
+        }
+        let params: BTreeSet<String> = adt.tparams.iter().cloned().collect();
+        let mut bound = BTreeMap::new();
+        for ((_, payload), ty) in adt.variants.iter().zip(variants) {
+            unify_ctype_with_concrete(payload, ty, &params, self, &mut bound);
+        }
+        let known = |tp| bound.get(tp).map_or(CType::Unit, concrete_type_to_ctype);
+        let sub = params.iter().map(|tp| (tp.clone(), known(tp))).collect();
+        adt.variants.iter().zip(variants).all(|((_, payload), ty)| {
+            let own = self.resolve_within(&payload.subst(&sub), adt.span, 0, &mut 0);
+            own.is_ok_and(|own| own.canonicalize() == *ty)
+        })
+    }
+
+    /// The declared types that a value with these variants can have, because it doesn't carry the name of its type.
+    fn declared_types(&self, variants: &[Type]) -> Vec<&AdtDef> {
+        let adts = self.adts.values();
+        adts.filter(|adt| self.is_instance(adt, variants)).collect()
+    }
+
+    /// The recursive types that a value of type `ty` can have. An arm that names a variant tells which one is meant.
+    fn recursive_types(&self, ty: &Type, arms: &[Form]) -> Vec<&RecAdtMeta> {
+        let mut found: Vec<&RecAdtMeta> = self.rec_adts.values().collect();
+        found.retain(|rec| rec.arena_list_ty == *ty);
+        for arm in arms {
+            let Form::Paren(parts, _) = arm else { continue };
+            let word = match parts.first() {
+                Some(Form::Paren(pattern, _)) => pattern.first().and_then(Form::as_sym),
+                pattern => pattern.and_then(Form::as_sym),
+            };
+            let names = |rec: &&RecAdtMeta| {
+                let of = |(name, _): &(String, _)| {
+                    word.is_some_and(|w| w == name || w == format!("{}::{name}", rec.name))
+                };
+                rec.variants.iter().any(of)
+            };
+            if found.iter().any(names) {
+                found.retain(names);
+            }
+        }
+        found
+    }
+
     fn resolve_adt_instance(
         &self,
         adt_name: &str,
@@ -1202,7 +1706,7 @@ impl TypeEnv {
 }
 
 fn parse_angle_type_str(s: &str, sp: Span) -> Result<CType, Diagnostic> {
-    let s = s.trim();
+    let s = trim_space(s);
     if let Some(lt_pos) = s.find('<') {
         if !s.ends_with('>') {
             return Err(syntax_err(sp, format!("unclosed '<' in type '{s}'")));
@@ -1226,7 +1730,7 @@ fn parse_angle_type_str(s: &str, sp: Span) -> Result<CType, Diagnostic> {
         if depth != 0 {
             return Err(syntax_err(sp, format!("mismatched '<>' in type '{s}'")));
         }
-        let tail = inner[seg_start..].trim();
+        let tail = trim_space(&inner[seg_start..]);
         if !tail.is_empty() {
             args.push(parse_angle_type_str(tail, sp)?);
         }
@@ -1339,28 +1843,24 @@ fn parse_ctype(form: &Form) -> Result<CType, Diagnostic> {
                     }
                     Ok(CType::Sum(out))
                 }
-                "O" | "Opt" if items.len() == 2 => {
-                    Ok(CType::Sum(vec![CType::Unit, parse_ctype(&items[1])?]))
-                }
-                "R" | "Res" if items.len() == 3 => Ok(CType::Sum(vec![
-                    parse_ctype(&items[1])?,
-                    parse_ctype(&items[2])?,
-                ])),
-                "list" if items.len() == 2 => Ok(CType::List(Box::new(parse_ctype(&items[1])?))),
-                "map" if items.len() == 3 => Ok(CType::Map(
-                    Box::new(parse_ctype(&items[1])?),
-                    Box::new(parse_ctype(&items[2])?),
-                )),
-                adt_or_alias => {
+                _ => {
                     let mut args = Vec::with_capacity(items.len() - 1);
                     for f in &items[1..] {
                         args.push(parse_ctype(f)?);
                     }
-                    Ok(CType::App(adt_or_alias.to_owned(), args))
+                    match (head, args.as_slice()) {
+                        ("O" | "Opt", [t]) => Ok(CType::Sum(vec![CType::Unit, t.clone()])),
+                        ("R" | "Res", [_, _]) => Ok(CType::Sum(args)),
+                        ("list", [t]) => Ok(CType::List(Box::new(t.clone()))),
+                        ("list", _) => Err(syntax_err(*sp, "'(list T)' requires 1 element type")),
+                        ("map", [k, v]) => Ok(CType::Map(Box::new(k.clone()), Box::new(v.clone()))),
+                        ("map", _) => Err(syntax_err(*sp, "'(map K V)' requires 2 types")),
+                        _ => Ok(CType::App(head.to_owned(), args)),
+                    }
                 }
             }
         }
-        other => Err(syntax_err(other.span(), "invalid type form")),
+        other => Err(syntax_err(other.span(), "invalid type expression")),
     }
 }
 
@@ -1437,77 +1937,6 @@ struct TestDecl {
     span: Span,
 }
 
-fn subst_form_types(form: &Form, tsub: &BTreeMap<String, CType>) -> Form {
-    if tsub.is_empty() {
-        return form.clone();
-    }
-    match form {
-        Form::Sym(s, sp) => {
-            if let Some(rep) = tsub.get(s) {
-                ctype_to_form(rep, *sp)
-            } else if s.contains('<') && s.ends_with('>') {
-                if let Ok(parsed) = parse_angle_type_str(s, *sp) {
-                    ctype_to_form(&parsed.subst(tsub), *sp)
-                } else {
-                    form.clone()
-                }
-            } else {
-                form.clone()
-            }
-        }
-        Form::Paren(items, sp) => Form::Paren(
-            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
-            *sp,
-        ),
-        Form::Bracket(items, sp) => Form::Bracket(
-            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
-            *sp,
-        ),
-        Form::Brace(items, sp) => Form::Brace(
-            items.iter().map(|i| subst_form_types(i, tsub)).collect(),
-            *sp,
-        ),
-        other => other.clone(),
-    }
-}
-
-fn ctype_to_form(cty: &CType, sp: Span) -> Form {
-    match cty {
-        CType::Unit => Form::Sym("u".to_owned(), sp),
-        CType::Bool => Form::Sym("b".to_owned(), sp),
-        CType::I64 => Form::Sym("i".to_owned(), sp),
-        CType::Bytes => Form::Sym("y".to_owned(), sp),
-        CType::Str => Form::Sym("s".to_owned(), sp),
-        CType::Name(n) => Form::Sym(n.clone(), sp),
-        CType::List(t) => Form::Bracket(vec![ctype_to_form(t, sp)], sp),
-        CType::Map(k, v) => Form::Brace(vec![ctype_to_form(k, sp), ctype_to_form(v, sp)], sp),
-        CType::Tuple(ts) => {
-            let mut v = Vec::with_capacity(1 + ts.len());
-            v.push(Form::Sym("*".to_owned(), sp));
-            for t in ts {
-                v.push(ctype_to_form(t, sp));
-            }
-            Form::Paren(v, sp)
-        }
-        CType::Sum(ts) => {
-            let mut v = Vec::with_capacity(1 + ts.len());
-            v.push(Form::Sym("+".to_owned(), sp));
-            for t in ts {
-                v.push(ctype_to_form(t, sp));
-            }
-            Form::Paren(v, sp)
-        }
-        CType::App(h, args) => {
-            let mut v = Vec::with_capacity(1 + args.len());
-            v.push(Form::Sym(h.clone(), sp));
-            for a in args {
-                v.push(ctype_to_form(a, sp));
-            }
-            Form::Paren(v, sp)
-        }
-    }
-}
-
 // ============================================================================
 // 4. Lowering Context: Monomorphization + Combinator Synthesis + SSA Flattening
 // ============================================================================
@@ -1545,10 +1974,15 @@ impl std::ops::Deref for Sigs {
 
 struct ModuleBuilder {
     tenv: TypeEnv,
+    /// What the type parameters of the function that is being lowered stand for.
+    tparams: BTreeMap<String, CType>,
     generics: BTreeMap<String, FnTemplate>,
+    /// The generic functions of which the program uses at least one instance.
+    called_generics: BTreeSet<String>,
     sigs: Sigs,
     pending_mono: Vec<(FnTemplate, BTreeMap<String, CType>, String, usize)>,
-    instantiated_mono: BTreeSet<String>,
+    /// The instances of generic functions: name → function and types.
+    instantiated_mono: BTreeMap<String, (String, Vec<Type>)>,
     synthesized_combinators: BTreeMap<String, RawNode>,
     /// The functions given to `foldi`, and where: each has to use the position it gets.
     indexed_steps: Vec<(String, Span)>,
@@ -1556,6 +1990,12 @@ struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
+    /// The type that a form names. Only here does a type parameter stand for a type: elsewhere its name is a name.
+    fn named_type(&self, form: &Form) -> Result<Type, Diagnostic> {
+        let ty = parse_ctype(form)?.subst(&self.tparams);
+        self.tenv.resolve(&ty, form.span(), 0)
+    }
+
     fn ensure_monomorphized(
         &mut self,
         base_name: &str,
@@ -1579,7 +2019,7 @@ impl ModuleBuilder {
             return Err(syntax_err(
                 span,
                 format!(
-                    "generic function '@{base_name}' expects {} type arg(s), got {}",
+                    "generic function '@{base_name}' expects {} type argument(s), got {}",
                     tmpl.tparams.len(),
                     concrete_targs.len()
                 ),
@@ -1587,7 +2027,18 @@ impl ModuleBuilder {
         }
         let mangled_parts: Vec<String> = concrete_targs.iter().map(mangle_type).collect();
         let spec_name = format!("{base_name}${}", mangled_parts.join("$"));
-        if self.instantiated_mono.insert(spec_name.clone()) {
+        let this = (base_name.to_owned(), concrete_targs.to_vec());
+        if let Some(other) = self.instantiated_mono.get(&spec_name) {
+            if *other != this {
+                return Err(coded_err(
+                    "E_DUPLICATE",
+                    span,
+                    format!("two functions would get the name '{spec_name}'"),
+                ));
+            }
+        } else {
+            self.instantiated_mono.insert(spec_name.clone(), this);
+            self.called_generics.insert(base_name.to_owned());
             let mut tsub = BTreeMap::new();
             for (tp, ty) in tmpl.tparams.iter().zip(concrete_targs.iter()) {
                 let charged = self.tenv.budget.charge(ty.parts());
@@ -1596,9 +2047,9 @@ impl ModuleBuilder {
             }
             let mut p_tys = Vec::with_capacity(tmpl.params.len());
             for p in &tmpl.params {
-                p_tys.push(self.tenv.resolve(&p.subst(&tsub), span, 0)?);
+                p_tys.push(self.tenv.resolve(&p.subst(&tsub), tmpl.span, 0)?);
             }
-            let r_ty = self.tenv.resolve(&tmpl.ret.subst(&tsub), span, 0)?;
+            let r_ty = self.tenv.resolve(&tmpl.ret.subst(&tsub), tmpl.span, 0)?;
             self.sigs.insert(
                 spec_name.clone(),
                 FnSig {
@@ -2042,9 +2493,11 @@ impl ModuleBuilder {
         let form = FormReader::new(toks)
             .next_form()
             .expect("valid internal .bfc helper form");
+        let tparams = std::mem::take(&mut self.tparams);
         let region = RegionBuilder::new(self, Some(name), &params, &ret, 0)
             .lower_region_form(&form)
             .expect("valid internal .bfc helper lowering");
+        self.tparams = tparams;
         self.synthesized_combinators.insert(
             name.to_owned(),
             RawNode {
@@ -2063,8 +2516,9 @@ impl ModuleBuilder {
         name.to_owned()
     }
 
-    /// Synthesizes a 128-bit-widened limb-decomposed total fixed-point `(a * b) >> shift` helper
-    /// (`1 <= shift <= 30`) over pure `.bf` v2 opcodes (`a = (a >> k)*2^k + (a & (2^k - 1))`).
+    /// Synthesizes `(a * b) >> shift` (`1 <= shift <= 30`), exact wherever the result fits. With `a = q*2^k + r`
+    /// it is `q*b + ((r*b) >> k)`. `q` and `r` have the sign of `a`, so if `q*b` is too large, the sum is as well;
+    /// the second part always fits.
     fn synthesize_mul_shr_helper(&mut self, shift: u32) -> String {
         let name = format!("__fp.mul_shr_{shift}");
         if self.synthesized_combinators.contains_key(&name) {
@@ -2085,15 +2539,9 @@ impl ModuleBuilder {
         let mask = (1i64 << shift) - 1;
         let scale = 1i64 << shift;
         let body = format!(
-            "(let ((ah (>> $0 {shift})) \
-                   (al (band $0 {mask})) \
-                   (bh (>> $1 {shift})) \
-                   (bl (band $1 {mask})) \
-                   (low (>> (* al bl) {shift})) \
-                   (hi (@__fp.smul (@__fp.smul ah bh) {scale})) \
-                   (m1 (@__fp.smul ah bl)) \
-                   (m2 (@__fp.smul al bh))) \
-               (@__fp.sadd (@__fp.sadd (@__fp.sadd hi m1) m2) low))"
+            "(let ((r (% $0 {scale})) \
+                   (part (w+ (w* r (>> $1 {shift})) (>> (w* r (band $1 {mask})) {shift})))) \
+               (@__fp.sadd (@__fp.smul (/ $0 {scale}) $1) part))"
         );
         self.synthesize_bfc_fn(&name, vec![Type::I64, Type::I64], Type::I64, &body)
     }
@@ -2309,9 +2757,6 @@ impl ModuleBuilder {
     }
 
     fn ensure_fp_sat_helpers(&mut self) {
-        if self.synthesized_combinators.contains_key("__fp.sadd") {
-            return;
-        }
         self.synthesize_bfc_fn(
             "__fp.sadd",
             vec![Type::I64, Type::I64],
@@ -2718,29 +3163,6 @@ impl ModuleBuilder {
     }
 }
 
-fn rewrite_outer_params_in_form(form: &Form) -> Form {
-    match form {
-        Form::Sym(s, sp) => {
-            if let Some(rest) = s.strip_prefix('$') {
-                if let Ok(idx) = rest.parse::<usize>() {
-                    return Form::Sym(format!("__outer_p{idx}"), *sp);
-                }
-            }
-            form.clone()
-        }
-        Form::Paren(xs, sp) => {
-            Form::Paren(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
-        }
-        Form::Bracket(xs, sp) => {
-            Form::Bracket(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
-        }
-        Form::Brace(xs, sp) => {
-            Form::Brace(xs.iter().map(rewrite_outer_params_in_form).collect(), *sp)
-        }
-        other => other.clone(),
-    }
-}
-
 fn concrete_type_to_ctype(ty: &Type) -> CType {
     match ty.canonicalize() {
         Type::Unit => CType::Unit,
@@ -2763,6 +3185,19 @@ fn concrete_type_to_ctype(ty: &Type) -> CType {
 // 5. Region & Expression Lowering (Algebraic Expr + Guarded Intrinsics + CFG)
 // ============================================================================
 
+/// The function that the arms of a `cata` stand in. They are lowered into one of their own, which nobody sees.
+#[derive(Clone)]
+struct Author {
+    name: String,
+    arity: usize,
+    ret: Type,
+}
+
+/// Where an arm of `cata` finds a parameter of its author. No source can write a name with a blank.
+fn outer_param(index: usize) -> String {
+    format!("__outer p{index}")
+}
+
 struct RegionBuilder<'a> {
     mb: &'a mut ModuleBuilder,
     self_name: Option<&'a str>,
@@ -2774,6 +3209,9 @@ struct RegionBuilder<'a> {
     next_reg: u32,
     reg_types: BTreeMap<u32, Type>,
     reg_budget: TypeBudget,
+    in_test: bool,
+    /// For the arms of a `cata` only.
+    author: Option<Author>,
 }
 
 impl<'a> RegionBuilder<'a> {
@@ -2803,7 +3241,39 @@ impl<'a> RegionBuilder<'a> {
             next_reg: 0,
             reg_types: BTreeMap::new(),
             reg_budget: TypeBudget::default(),
+            in_test: false,
+            author: None,
         }
+    }
+
+    /// The type that `ok`, `err`, `some`, `none` and the variants of a generic type take when nothing else names one.
+    fn result_type(&self) -> Type {
+        let ret = self.author.as_ref().map_or(self.fn_ret, |a| &a.ret);
+        ret.canonicalize()
+    }
+
+    /// The function that holds the arms of a `cata` has no measure that it could compare.
+    /// `callee` is empty for a call of the function itself.
+    fn check_arm_call(&self, callee: &str, written: &str, sp: Span) -> Result<(), Diagnostic> {
+        let own = |a: &Author| callee.is_empty() || a.name == callee;
+        if !self.author.as_ref().is_some_and(own) {
+            return Ok(());
+        }
+        Err(syntax_err(
+            sp,
+            format!("an arm of 'cata' can't call '{written}': the name of a recursive part is already its result"),
+        ))
+    }
+
+    fn check_assert(&self, sp: Span) -> Result<(), Diagnostic> {
+        if self.in_test {
+            return Ok(());
+        }
+        Err(coded_err(
+            "E_ASSERT_CONTEXT",
+            sp,
+            "'assert' is only permitted inside 'test' declarations",
+        ))
     }
 
     // These cannot stop at a type that is too large, so `lower_expr` looks for it.
@@ -2929,6 +3399,28 @@ impl<'a> RegionBuilder<'a> {
         Ok(self.emit(InstOp::Tup(ops), ty))
     }
 
+    /// The value of the last expression. The others stand for what they do, so they must be unit:
+    /// a comparison without `assert` or a result that nobody looks at would vanish without a word.
+    fn lower_sequence(
+        &mut self,
+        forms: &[Form],
+        locals: &BTreeMap<String, Operand>,
+    ) -> Result<Operand, Diagnostic> {
+        let mut last = Operand::Unit;
+        for (i, form) in forms.iter().enumerate() {
+            last = self.lower_expr(form, locals)?;
+            let ty = self.operand_type(&last).canonicalize();
+            if i + 1 < forms.len() && !matches!(ty, Type::Unit | Type::Unknown) {
+                return Err(coded_err(
+                    "E_DISCARD",
+                    form.span(),
+                    format!("this value ({ty}) would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)"),
+                ));
+            }
+        }
+        Ok(last)
+    }
+
     fn lower_form(
         &mut self,
         form: &Form,
@@ -2948,10 +3440,17 @@ impl<'a> RegionBuilder<'a> {
                     return Ok(Operand::Bool(false));
                 }
                 if s == "$ret" || s == "$r" {
+                    if self.author.is_some() {
+                        return Err(coded_err(
+                            "E_NAME",
+                            *sp,
+                            format!("'{s}' can't be read in an arm of 'cata': bind it before, (let ((r {s})) (cata …))"),
+                        ));
+                    }
                     return Ok(Operand::Ret);
                 }
                 if s == "none" {
-                    if let Type::Sum(vtys) = self.fn_ret.canonicalize() {
+                    if let Type::Sum(vtys) = self.result_type() {
                         if vtys.len() == 2 && vtys[0] == Type::Unit {
                             let sum_ty = Type::Sum(vtys);
                             return Ok(self.emit(
@@ -2962,22 +3461,33 @@ impl<'a> RegionBuilder<'a> {
                     }
                 }
                 if let Some(rest) = s.strip_prefix('$') {
-                    let idx = rest
-                        .parse::<u32>()
-                        .map_err(|_| syntax_err(*sp, format!("invalid parameter '{s}'")))?;
+                    let idx = parse_u32_lit(rest)
+                        .ok_or_else(|| syntax_err(*sp, format!("invalid parameter '{s}'")))?;
+                    let author = self.author.as_ref();
+                    let arity = author.map_or(self.fn_params.len(), |a| a.arity);
+                    if idx as usize >= arity {
+                        return Err(coded_err(
+                            "E_NAME",
+                            *sp,
+                            format!("parameter '{s}' out of range (arity {arity})"),
+                        ));
+                    }
+                    if author.is_some() {
+                        return Ok(locals[&outer_param(idx as usize)].clone());
+                    }
                     return Ok(Operand::Param(idx));
                 }
-                if let Some(rest) = s.strip_prefix('^') {
-                    let idx = rest
-                        .parse::<u32>()
-                        .map_err(|_| syntax_err(*sp, format!("invalid block param '{s}'")))?;
-                    return Ok(Operand::BlockParam(idx));
-                }
-                if let Some(rest) = s.strip_prefix('%') {
-                    let idx = rest
-                        .parse::<u32>()
-                        .map_err(|_| syntax_err(*sp, format!("invalid SSA register '{s}'")))?;
-                    return Ok(Operand::Reg(idx));
+                // Out here the numbers belong to the blocks that this lowering makes, which nobody sees.
+                if s.starts_with(['^', '%']) {
+                    let what = if s.starts_with('^') {
+                        "block parameter"
+                    } else {
+                        "register"
+                    };
+                    return Err(syntax_err(
+                        *sp,
+                        format!("'{s}' is a {what}, which has a meaning only inside 'cfg'"),
+                    ));
                 }
                 if let Some(n) = parse_compact_i64_literal(s) {
                     return Ok(Operand::I64(n));
@@ -3003,36 +3513,25 @@ impl<'a> RegionBuilder<'a> {
                             rm.arena_list_ty,
                         ));
                     }
-                    if let Some(adt) = self.mb.tenv.adts.get(&adt_name) {
-                        if !adt.tparams.is_empty() {
-                            let sum_ty = self.fn_ret.canonicalize();
-                            if let Type::Sum(vtys) = &sum_ty {
-                                if vtys.len() == adt.variants.len() && vtys[v_idx] == Type::Unit {
-                                    return Ok(self.emit(
-                                        InstOp::Inj(v_idx as u32, sum_ty.clone(), Operand::Unit),
-                                        sum_ty,
-                                    ));
-                                }
-                            }
+                    let sum_ty = match self.known_instance(&adt_name, &[], *sp)? {
+                        Some(ty) => ty,
+                        None => self.infer_instance(s, &Type::Unit, *sp)?,
+                    };
+                    if let Type::Sum(vtys) = &sum_ty {
+                        if vtys[v_idx] != Type::Unit {
+                            return Err(syntax_err(
+                                *sp,
+                                format!("variant '{s}' requires payload of type {}", vtys[v_idx]),
+                            ));
                         }
-                    }
-                    let (_, vtys, sum_ty) =
-                        self.mb.tenv.resolve_adt_instance(&adt_name, &[], *sp)?;
-                    if vtys[v_idx] != Type::Unit {
-                        return Err(syntax_err(
-                            *sp,
-                            format!("variant '{s}' requires payload of type {}", vtys[v_idx]),
-                        ));
                     }
                     return Ok(self.emit(
                         InstOp::Inj(v_idx as u32, sum_ty.clone(), Operand::Unit),
                         sum_ty,
                     ));
                 }
-                Err(syntax_err(
-                    *sp,
-                    format!("unbound identifier or invalid literal '{s}'"),
-                ))
+                let types = &self.mb.tenv;
+                Err(types.unknown_word("unbound identifier or invalid literal", s, *sp))
             }
             Form::Bracket(_, sp) | Form::Brace(_, sp) => Err(syntax_err(
                 *sp,
@@ -3125,22 +3624,23 @@ impl<'a> RegionBuilder<'a> {
         args: &[Form],
         locals: &BTreeMap<String, Operand>,
     ) -> Result<Operand, Diagnostic> {
-        let fields = args[0]
-            .as_sym()
-            .and_then(|name| self.mb.tenv.packed.get(name))
-            .ok_or_else(|| syntax_err(args[0].span(), "unknown packed record"))?;
-        let field = fields
-            .values()
-            .find(|f| f.offset == 0)
-            .copied()
-            .ok_or_else(|| syntax_err(args[0].span(), "empty packed record"))?;
-        if !fields
-            .values()
-            .all(|f| f.kind == field.kind && f.width == field.width)
-        {
+        let layout = args[0].as_sym().unwrap_or_default();
+        let fields = self.mb.tenv.packed.get(layout);
+        let fields = fields.ok_or_else(|| syntax_err(args[0].span(), "unknown packed record"))?;
+        let first = fields.values().find(|f| f.place == 0).copied();
+        let field = first.ok_or_else(|| syntax_err(args[0].span(), "empty packed record"))?;
+        let alike = |f: &PackedField| f.kind == field.kind && f.width == field.width;
+        if !fields.values().all(alike) {
             return Err(syntax_err(
                 args[0].span(),
                 "cas requires identically typed fields",
+            ));
+        }
+        // It finds a field by its number alone.
+        if fields.values().any(|f| f.offset != f.place * f.width) {
+            return Err(syntax_err(
+                args[0].span(),
+                format!("'cas' needs the fields of '{layout}' side by side from bit 0, in the order they are declared"),
             ));
         }
         let count = Operand::I64(fields.len() as i64);
@@ -3157,6 +3657,7 @@ impl<'a> RegionBuilder<'a> {
                 "cas expects i64 word, i64 index and typed field values",
             ));
         }
+        field.check_literal(&expected, args[3].span())?;
         // Invalid indices must leave the original intact even if the shift wraps.
         let lo = self.emit(InstOp::Ge(index.clone(), Operand::I64(0)), Type::Bool);
         let hi = self.emit(InstOp::Lt(index.clone(), count), Type::Bool);
@@ -3407,6 +3908,12 @@ impl<'a> RegionBuilder<'a> {
             }
             "try" | "?" => {
                 exact(1)?;
+                if self.author.is_some() {
+                    return Err(syntax_err(
+                        sp,
+                        "'?' can't return from an arm of 'cata': use 'match'",
+                    ));
+                }
                 let scrut = self.lower_expr(&args[0], locals)?;
                 let scrut_ty = self.operand_type(&scrut).canonicalize();
                 let Type::Sum(vtys) = scrut_ty else {
@@ -3477,7 +3984,7 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let mut acc = self.lower_expr(&args[0], locals)?;
                 let mut pipe_locals = locals.clone();
-                let slot_name = format!("__pipe_{}", self.next_reg);
+                let slot_name = format!("__pipe {}", self.next_reg);
                 for step in &args[1..] {
                     pipe_locals.insert(slot_name.clone(), acc);
                     let slot_sym = Form::Sym(slot_name.clone(), step.span());
@@ -3509,14 +4016,11 @@ impl<'a> RegionBuilder<'a> {
             "ok" | "some" => {
                 if args.len() == 1 {
                     let val = self.lower_expr(&args[0], locals)?;
-                    let sum_ty = self.fn_ret.canonicalize();
+                    let sum_ty = self.result_type();
                     let Type::Sum(vtys) = &sum_ty else {
                         return Err(syntax_err(
                             sp,
-                            format!(
-                                "1-arg '{head}' requires Option/Result function return type (or pass '({head} SumTy val)'), got {}",
-                                self.fn_ret
-                            ),
+                            format!("1-arg '{head}' requires Option/Result function return type (or pass '({head} SumTy val)'), got {sum_ty}"),
                         ));
                     };
                     if vtys.len() != 2 {
@@ -3527,10 +4031,7 @@ impl<'a> RegionBuilder<'a> {
                     }
                     return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
                 } else if args.len() == 2 {
-                    let sum_ty =
-                        self.mb
-                            .tenv
-                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty = self.mb.named_type(&args[0])?;
                     let val = self.lower_expr(&args[1], locals)?;
                     return Ok(self.emit(InstOp::Inj(1, sum_ty.clone(), val), sum_ty));
                 } else {
@@ -3540,14 +4041,11 @@ impl<'a> RegionBuilder<'a> {
             "err" => {
                 if args.len() == 1 {
                     let val = self.lower_expr(&args[0], locals)?;
-                    let sum_ty = self.fn_ret.canonicalize();
+                    let sum_ty = self.result_type();
                     let Type::Sum(vtys) = &sum_ty else {
                         return Err(syntax_err(
                             sp,
-                            format!(
-                                "1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got {}",
-                                self.fn_ret
-                            ),
+                            format!("1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got {sum_ty}"),
                         ));
                     };
                     if vtys.len() != 2 {
@@ -3555,10 +4053,7 @@ impl<'a> RegionBuilder<'a> {
                     }
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
                 } else if args.len() == 2 {
-                    let sum_ty =
-                        self.mb
-                            .tenv
-                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty = self.mb.named_type(&args[0])?;
                     let val = self.lower_expr(&args[1], locals)?;
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), val), sum_ty));
                 } else {
@@ -3567,7 +4062,7 @@ impl<'a> RegionBuilder<'a> {
             }
             "none" => {
                 if args.is_empty() {
-                    let sum_ty = self.fn_ret.canonicalize();
+                    let sum_ty = self.result_type();
                     let Type::Sum(vtys) = &sum_ty else {
                         return Err(syntax_err(
                             sp,
@@ -3579,10 +4074,7 @@ impl<'a> RegionBuilder<'a> {
                     }
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
                 } else if args.len() == 1 {
-                    let sum_ty =
-                        self.mb
-                            .tenv
-                            .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                    let sum_ty = self.mb.named_type(&args[0])?;
                     return Ok(self.emit(InstOp::Inj(0, sum_ty.clone(), Operand::Unit), sum_ty));
                 } else {
                     return Err(syntax_err(sp, "'none' expects 0 or 1 type argument"));
@@ -3594,13 +4086,7 @@ impl<'a> RegionBuilder<'a> {
                 let ty = self.operand_type(&a);
                 return Ok(self.emit(InstOp::Copy(a), ty));
             }
-            "do" => {
-                let mut last = Operand::Unit;
-                for e in args {
-                    last = self.lower_expr(e, locals)?;
-                }
-                return Ok(last);
-            }
+            "do" => return self.lower_sequence(args, locals),
             "let" => {
                 if args.len() < 2 {
                     return Err(syntax_err(
@@ -3628,14 +4114,11 @@ impl<'a> RegionBuilder<'a> {
                     let Some(vname) = pair[0].as_sym() else {
                         return Err(syntax_err(*psp, "'let' variable name must be a symbol"));
                     };
+                    check_binder(vname, pair[0].span())?;
                     let val = self.lower_expr(&pair[1], &sub_locals)?;
                     sub_locals.insert(vname.to_owned(), val);
                 }
-                let mut last = Operand::Unit;
-                for body_expr in &args[1..] {
-                    last = self.lower_expr(body_expr, &sub_locals)?;
-                }
-                return Ok(last);
+                return self.lower_sequence(&args[1..], &sub_locals);
             }
             "if" => {
                 exact(3)?;
@@ -3705,40 +4188,16 @@ impl<'a> RegionBuilder<'a> {
                     ));
                 }
 
-                // Allow out-of-order named ADT variant arms by sorting them onto canonical `variant_idx`!
-                let mut ordered_arms: Vec<Option<(Vec<String>, &Form)>> =
-                    vec![None; variant_tys.len()];
-                for (positional_idx, af) in arm_forms.iter().enumerate() {
-                    let Form::Paren(parts, asp) = af else {
-                        return Err(syntax_err(
-                            af.span(),
-                            "'match' arm must be '(pattern body)'",
-                        ));
-                    };
-                    if parts.len() != 2 {
-                        return Err(syntax_err(
-                            *asp,
-                            "'match' arm must have 2 items '(pattern body)'",
-                        ));
-                    }
-                    let (target_v_idx, binder_names) =
-                        self.parse_match_pattern(&parts[0], positional_idx, variant_tys.len())?;
-                    if ordered_arms[target_v_idx].is_some() {
-                        return Err(syntax_err(
-                            *asp,
-                            format!("duplicate match arm for variant index {target_v_idx}"),
-                        ));
-                    }
-                    ordered_arms[target_v_idx] = Some((binder_names, &parts[1]));
-                }
+                let words = VariantWords::of(&variant_tys);
+                let declared = self.mb.tenv.declared_types(&variant_tys);
+                let arms = self.order_arms(arm_forms, &variant_tys, &declared, words, "match")?;
 
                 let entry_b = self.cur_block;
                 let mut arm_targets = Vec::with_capacity(variant_tys.len());
                 let mut arm_exits: Vec<(usize, Operand)> = Vec::with_capacity(variant_tys.len());
                 let mut res_ty = Type::Unknown;
 
-                for (v_idx, v_ty) in variant_tys.iter().enumerate() {
-                    let (binders, body_form) = ordered_arms[v_idx].take().unwrap();
+                for (v_ty, (binders, body_form)) in variant_tys.iter().zip(arms) {
                     let arm_b = self.alloc_block(vec![v_ty.clone()]);
                     arm_targets.push(BranchTarget {
                         block: arm_b as u32,
@@ -3816,22 +4275,26 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let scrut = self.lower_expr(&args[0], locals)?;
                 let scrut_ty = self.operand_type(&scrut).canonicalize();
-                let Some(rm) = self
-                    .mb
-                    .tenv
-                    .rec_adts
-                    .values()
-                    .find(|m| m.arena_list_ty == scrut_ty)
-                    .cloned()
-                else {
+                let arm_forms = &args[2..];
+                let tenv = &self.mb.tenv;
+                let recursive = tenv.recursive_types(&scrut_ty, arm_forms);
+                let Some(rm) = recursive.first().map(|&rec| rec.clone()) else {
                     return Err(syntax_err(
                         args[0].span(),
                         format!("'cata' scrutinee must be a recursive ADT value, got {scrut_ty}"),
                     ));
                 };
-                let def_op = self.lower_expr(&args[1], locals)?;
-                let res_ty = self.operand_type(&def_op).canonicalize();
-                let arm_forms = &args[2..];
+                let differs = |rec: &&&RecAdtMeta| !rec.same_fields(&rm);
+                if let Some(other) = recursive.iter().find(differs) {
+                    return Err(coded_err(
+                        "E_MATCH_CTOR",
+                        sp,
+                        format!(
+                            "this value can be '{0}' or '{1}', which refer to themselves in different fields: name the type in an arm, '{0}::{2}' or '{1}::{3}'",
+                            rm.name, other.name, rm.variants[0].0, other.variants[0].0
+                        ),
+                    ));
+                }
                 if arm_forms.len() != rm.variants.len() {
                     return Err(syntax_err(
                         sp,
@@ -3843,25 +4306,15 @@ impl<'a> RegionBuilder<'a> {
                         ),
                     ));
                 }
-                let mut ordered_arms: Vec<Option<(Vec<String>, &Form)>> =
-                    vec![None; rm.variants.len()];
-                for (pos_idx, af) in arm_forms.iter().enumerate() {
-                    let Form::Paren(parts, asp) = af else {
-                        return Err(syntax_err(af.span(), "'cata' arm must be '(pattern body)'"));
-                    };
-                    if parts.len() != 2 {
-                        return Err(syntax_err(*asp, "'cata' arm expects '(pattern body)'"));
-                    }
-                    let (v_idx, binders) =
-                        self.parse_match_pattern(&parts[0], pos_idx, rm.variants.len())?;
-                    if ordered_arms[v_idx].is_some() {
-                        return Err(syntax_err(
-                            *asp,
-                            format!("duplicate 'cata' arm for variant index {v_idx}"),
-                        ));
-                    }
-                    ordered_arms[v_idx] = Some((binders, &parts[1]));
-                }
+                let Type::Sum(slot_vtys) = rm.slot_sum_ty.clone() else {
+                    unreachable!()
+                };
+                let declared: Vec<&AdtDef> =
+                    recursive.iter().map(|r| &tenv.adts[&r.name]).collect();
+                let words = VariantWords::None;
+                let arms = self.order_arms(arm_forms, &slot_vtys, &declared, words, "cata")?;
+                let def_op = self.lower_expr(&args[1], locals)?;
+                let res_ty = self.operand_type(&def_op).canonicalize();
 
                 let dp_list_ty = Type::List(Box::new(res_ty.clone()));
                 let mut env_ops = vec![def_op.clone()];
@@ -3871,9 +4324,16 @@ impl<'a> RegionBuilder<'a> {
                     let env_param_idx = 2 + env_ops.len() as u32;
                     env_ops.push(Operand::Param(pi as u32));
                     env_tys.push(pty.clone());
-                    step_base_locals
-                        .insert(format!("__outer_p{pi}"), Operand::Param(env_param_idx));
+                    // In an arm of another `cata` these are internal, and the author's are among the names below.
+                    if self.author.is_none() {
+                        step_base_locals.insert(outer_param(pi), Operand::Param(env_param_idx));
+                    }
                 }
+                let author = self.author.clone().unwrap_or_else(|| Author {
+                    name: self.self_name.unwrap_or_default().to_owned(),
+                    arity: self.fn_params.len(),
+                    ret: self.fn_ret.clone(),
+                });
                 for (lname, lop) in locals {
                     let env_param_idx = 2 + env_ops.len() as u32;
                     env_ops.push(lop.clone());
@@ -3894,9 +4354,6 @@ impl<'a> RegionBuilder<'a> {
                     },
                 );
 
-                let Type::Sum(slot_vtys) = rm.slot_sum_ty.clone() else {
-                    unreachable!()
-                };
                 let step_region = {
                     let mut srb = RegionBuilder::new(
                         self.mb,
@@ -3905,12 +4362,14 @@ impl<'a> RegionBuilder<'a> {
                         &dp_list_ty,
                         self.mono_depth,
                     );
+                    srb.author = Some(author);
                     let s_entry = srb.cur_block;
                     let mut arm_targets = Vec::with_capacity(rm.variants.len());
                     let mut arm_exits = Vec::with_capacity(rm.variants.len());
 
-                    for (v_idx, (_, shape)) in rm.variants.iter().enumerate() {
-                        let (binders, body_form) = ordered_arms[v_idx].take().unwrap();
+                    for (v_idx, ((_, shape), (binders, body_form))) in
+                        rm.variants.iter().zip(arms).enumerate()
+                    {
                         let arm_b = srb.alloc_block(vec![slot_vtys[v_idx].clone()]);
                         arm_targets.push(BranchTarget {
                             block: arm_b as u32,
@@ -3957,12 +4416,30 @@ impl<'a> RegionBuilder<'a> {
                                 rb_inner.emit(InstOp::Copy(Operand::BlockParam(0)), res_ty.clone())
                             };
 
+                        let fields = match shape {
+                            RecVariantShape::Unit | RecVariantShape::Single { .. } => {
+                                binders.len().min(1)
+                            }
+                            RecVariantShape::Tuple { fields } => fields.len(),
+                        };
+                        if binders.len() != fields {
+                            return Err(syntax_err(
+                                body_form.span(),
+                                format!(
+                                    "pattern has {} binders, variant has {fields} fields",
+                                    binders.len()
+                                ),
+                            ));
+                        }
                         match shape {
-                            RecVariantShape::Unit => {}
-                            RecVariantShape::Single { is_rec, .. } => {
+                            RecVariantShape::Unit | RecVariantShape::Single { .. } => {
                                 if let Some(bname) = binders.first() {
                                     if bname != "_" {
-                                        let val = if *is_rec {
+                                        let is_rec = matches!(
+                                            shape,
+                                            RecVariantShape::Single { is_rec: true }
+                                        );
+                                        let val = if is_rec {
                                             fetch_dp(&mut srb, slot_pay)
                                         } else {
                                             slot_pay
@@ -3972,16 +4449,6 @@ impl<'a> RegionBuilder<'a> {
                                 }
                             }
                             RecVariantShape::Tuple { fields } => {
-                                if binders.len() != fields.len() {
-                                    return Err(syntax_err(
-                                        body_form.span(),
-                                        format!(
-                                            "pattern has {} binders, variant has {} fields",
-                                            binders.len(),
-                                            fields.len()
-                                        ),
-                                    ));
-                                }
                                 for (fi, (bname, (is_rec, fty))) in
                                     binders.iter().zip(fields.iter()).enumerate()
                                 {
@@ -4001,8 +4468,7 @@ impl<'a> RegionBuilder<'a> {
                             }
                         }
 
-                        let rewritten_body = rewrite_outer_params_in_form(body_form);
-                        let arm_val = srb.lower_expr(&rewritten_body, &arm_locals)?;
+                        let arm_val = srb.lower_expr(body_form, &arm_locals)?;
                         arm_exits.push((srb.cur_block, arm_val));
                     }
 
@@ -4105,6 +4571,24 @@ impl<'a> RegionBuilder<'a> {
                 let x = self.lower_expr(&args[0], locals)?;
                 let lo = self.lower_expr(&args[1], locals)?;
                 let hi = self.lower_expr(&args[2], locals)?;
+                match (&x, &lo, &hi) {
+                    (_, Operand::I64(l), Operand::I64(h)) if l > h => {
+                        return Err(syntax_err(
+                            sp,
+                            format!("'clamp' has its lower bound {l} above its upper bound {h}"),
+                        ));
+                    }
+                    // Two of the three are fixed, and the value is one of them.
+                    (Operand::I64(_), a, b)
+                        if matches!(a, Operand::I64(_)) != matches!(b, Operand::I64(_)) =>
+                    {
+                        return Err(syntax_err(
+                            sp,
+                            "'clamp' takes the value first: (clamp VALUE LOW HIGH)",
+                        ));
+                    }
+                    _ => {}
+                }
                 let c_lo = self.emit(InstOp::Lt(x.clone(), lo.clone()), Type::Bool);
                 let t1 = self.emit(InstOp::Sel(c_lo, lo, x), Type::I64);
                 let c_hi = self.emit(InstOp::Gt(t1.clone(), hi.clone()), Type::Bool);
@@ -4155,7 +4639,7 @@ impl<'a> RegionBuilder<'a> {
                 let b = self.lower_expr(&args[1], locals)?;
                 let shift = args[2]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .filter(|&k| (1..=30).contains(&k))
                     .ok_or_else(|| {
                         syntax_err(
@@ -4175,6 +4659,15 @@ impl<'a> RegionBuilder<'a> {
             "u8_list_to_bytes" | "bytes_from_u8_list" => {
                 exact(1)?;
                 let xs = self.lower_expr(&args[0], locals)?;
+                if let Form::Paren(items, _) = &args[0] {
+                    let head = items.first().and_then(Form::as_sym);
+                    if matches!(head, Some("list" | "list_of")) {
+                        for item in items.iter().skip(2) {
+                            let number = item.as_sym().and_then(parse_compact_i64_literal);
+                            check_range(number, 0, 255, item.span())?;
+                        }
+                    }
+                }
                 let helper = self.mb.synthesize_u8_list_to_bytes_helper();
                 return Ok(self.emit_call(RawCallTarget::Alias(helper), vec![xs], Type::Bytes));
             }
@@ -4186,21 +4679,27 @@ impl<'a> RegionBuilder<'a> {
                 exact(3)?;
                 let from_b = args[0]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .filter(|&k| k <= 30)
                     .ok_or_else(|| {
                         syntax_err(args[0].span(), "'rescale' from_bits must be 0..=30")
                     })?;
                 let to_b = args[1]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .filter(|&k| k <= 30)
                     .ok_or_else(|| {
                         syntax_err(args[1].span(), "'rescale' to_bits must be 0..=30")
                     })?;
                 let v = self.lower_expr(&args[2], locals)?;
                 match from_b.cmp(&to_b) {
-                    std::cmp::Ordering::Equal => return Ok(v),
+                    // A value of another type goes on to the check of an operator that takes numbers.
+                    std::cmp::Ordering::Equal if self.operand_type(&v) == Type::I64 => {
+                        return Ok(v)
+                    }
+                    std::cmp::Ordering::Equal => {
+                        return Ok(self.emit(InstOp::Shr(v, Operand::I64(0)), Type::I64));
+                    }
                     std::cmp::Ordering::Greater => {
                         let sh = (from_b - to_b) as i64;
                         return Ok(self.emit(InstOp::Shr(v, Operand::I64(sh)), Type::I64));
@@ -4216,6 +4715,7 @@ impl<'a> RegionBuilder<'a> {
                 let mut acc = Operand::I64(0);
                 for (lane, af) in args.iter().enumerate() {
                     let raw = self.lower_expr(af, locals)?;
+                    check_range(literal_of(&raw), -32768, 32767, af.span())?;
                     let lo_ok =
                         self.emit(InstOp::Lt(raw.clone(), Operand::I64(-32768)), Type::Bool);
                     let cl_lo = self.emit(InstOp::Sel(lo_ok, Operand::I64(-32768), raw), Type::I64);
@@ -4241,7 +4741,7 @@ impl<'a> RegionBuilder<'a> {
                 let w = self.lower_expr(&args[0], locals)?;
                 let idx = args[1]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .filter(|&k| k < 4)
                     .ok_or_else(|| {
                         syntax_err(args[1].span(), "'lane4' index must be literal 0..=3")
@@ -4369,6 +4869,7 @@ impl<'a> RegionBuilder<'a> {
             "bytes_rep" => {
                 exact(3)?;
                 let b_val = self.lower_expr(&args[0], locals)?;
+                check_range(literal_of(&b_val), 0, 255, args[0].span())?;
                 let count = self.lower_expr(&args[1], locals)?;
                 let cap = args[2]
                     .as_sym()
@@ -4832,25 +5333,35 @@ impl<'a> RegionBuilder<'a> {
         // 4. Variadic Booleans (`&` / `and`, `|` / `or`) & Unary `-` / `!`
         if matches!(head, "&" | "and") {
             if args.is_empty() {
-                return Ok(Operand::Bool(true));
+                return Err(syntax_err(sp, format!("'{head}' needs operands")));
             }
             let mut acc = self.lower_expr(&args[0], locals)?;
             for a in &args[1..] {
                 let rhs = self.lower_expr(a, locals)?;
                 acc = self.emit(InstOp::And(acc, rhs), Type::Bool);
             }
+            // One operand alone meets no operator that would check its type.
+            if self.operand_type(&acc) != Type::Bool {
+                acc = self.emit(InstOp::And(acc, Operand::Bool(true)), Type::Bool);
+            }
             return Ok(acc);
         }
         if matches!(head, "|" | "or") {
             if args.is_empty() {
-                return Ok(Operand::Bool(false));
+                return Err(syntax_err(sp, format!("'{head}' needs operands")));
             }
             let mut acc = self.lower_expr(&args[0], locals)?;
             for a in &args[1..] {
                 let rhs = self.lower_expr(a, locals)?;
                 acc = self.emit(InstOp::Or(acc, rhs), Type::Bool);
             }
+            if self.operand_type(&acc) != Type::Bool {
+                acc = self.emit(InstOp::Or(acc, Operand::Bool(false)), Type::Bool);
+            }
             return Ok(acc);
+        }
+        if head == "neg" {
+            exact(1)?;
         }
         if (head == "-" || head == "neg") && args.len() == 1 {
             let a = self.lower_expr(&args[0], locals)?;
@@ -4881,7 +5392,7 @@ impl<'a> RegionBuilder<'a> {
 
         // 6. Tuple projection shorthand `(.0 tup)`, `(.1 tup)`, ...
         if let Some(idx_str) = head.strip_prefix('.') {
-            if let Ok(idx) = idx_str.parse::<u32>() {
+            if let Some(idx) = parse_u32_lit(idx_str) {
                 exact(1)?;
                 let tup = self.lower_expr(&args[0], locals)?;
                 let fty = match self.operand_type(&tup).canonicalize() {
@@ -4985,6 +5496,7 @@ impl<'a> RegionBuilder<'a> {
                             "putfield value must match field type (i64 or bool for B)",
                         ));
                     }
+                    field.check_literal(&val, v_form.span())?;
                     word = self.replace_field(field, word, val);
                 }
                 return Ok(word);
@@ -5005,7 +5517,7 @@ impl<'a> RegionBuilder<'a> {
                 exact(3)?;
                 let width = args[2]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .filter(|n| (1..=64).contains(n))
                     .ok_or_else(|| {
                         syntax_err(args[2].span(), "newer width must be a literal in 1..64")
@@ -5029,14 +5541,12 @@ impl<'a> RegionBuilder<'a> {
             "bits" | "putbits" => {
                 exact(if head == "bits" { 3 } else { 4 })?;
                 let literal = |f: &Form| {
-                    f.as_sym()
-                        .and_then(|s| s.parse::<u32>().ok())
-                        .ok_or_else(|| {
-                            syntax_err(
-                                f.span(),
-                                "field offset and width must be unsigned integer literals",
-                            )
-                        })
+                    f.as_sym().and_then(parse_u32_lit).ok_or_else(|| {
+                        syntax_err(
+                            f.span(),
+                            "field offset and width must be unsigned integer literals",
+                        )
+                    })
                 };
                 let offset = literal(&args[1])?;
                 let width = literal(&args[2])?;
@@ -5047,12 +5557,21 @@ impl<'a> RegionBuilder<'a> {
                     offset,
                     width,
                     kind: FieldKind::Unsigned,
+                    place: 0,
                 };
                 let word = self.lower_expr(&args[0], locals)?;
                 if head == "bits" {
                     return Ok(self.read_field(field, word));
                 }
                 let value = self.lower_expr(&args[3], locals)?;
+                // The bits have no sign, so -1 may stand for all ones.
+                let signed = PackedField {
+                    kind: FieldKind::Signed,
+                    ..field
+                };
+                if signed.check_literal(&value, sp).is_err() {
+                    field.check_literal(&value, args[3].span())?;
+                }
                 return Ok(self.replace_field(field, word, value));
             }
             "b2i" => {
@@ -5082,7 +5601,7 @@ impl<'a> RegionBuilder<'a> {
                 exact(2)?;
                 let idx = args[0]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(args[0].span(), "'proj' index must be u32"))?;
                 let tup = self.lower_expr(&args[1], locals)?;
                 let fty = match self.operand_type(&tup).canonicalize() {
@@ -5095,19 +5614,15 @@ impl<'a> RegionBuilder<'a> {
                 exact(3)?;
                 let idx = args[0]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(args[0].span(), "'inj' variant index must be u32"))?;
-                let cty = parse_ctype(&args[1])?;
-                let sum_ty = self.mb.tenv.resolve(&cty, args[1].span(), 0)?;
+                let sum_ty = self.mb.named_type(&args[1])?;
                 let val = self.lower_expr(&args[2], locals)?;
                 return Ok(self.emit(InstOp::Inj(idx, sum_ty.clone(), val), sum_ty));
             }
             "list_new" => {
                 exact(1)?;
-                let ety = self
-                    .mb
-                    .tenv
-                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                let ety = self.mb.named_type(&args[0])?;
                 return Ok(self.emit(InstOp::ListNew(ety.clone()), Type::List(Box::new(ety))));
             }
             "list" | "list_of" => {
@@ -5117,10 +5632,7 @@ impl<'a> RegionBuilder<'a> {
                         "'list' requires element type '(list T ...)'",
                     ));
                 }
-                let ety = self
-                    .mb
-                    .tenv
-                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
+                let ety = self.mb.named_type(&args[0])?;
                 let mut ops = Vec::with_capacity(args.len() - 1);
                 for a in &args[1..] {
                     ops.push(self.lower_expr(a, locals)?);
@@ -5162,14 +5674,8 @@ impl<'a> RegionBuilder<'a> {
             }
             "map_new" => {
                 exact(2)?;
-                let kt = self
-                    .mb
-                    .tenv
-                    .resolve(&parse_ctype(&args[0])?, args[0].span(), 0)?;
-                let vt = self
-                    .mb
-                    .tenv
-                    .resolve(&parse_ctype(&args[1])?, args[1].span(), 0)?;
+                let kt = self.mb.named_type(&args[0])?;
+                let vt = self.mb.named_type(&args[1])?;
                 return Ok(self.emit(
                     InstOp::MapNew(kt.clone(), vt.clone()),
                     Type::Map(Box::new(kt), Box::new(vt)),
@@ -5327,6 +5833,7 @@ impl<'a> RegionBuilder<'a> {
                 return Ok(self.emit(InstOp::FsRemove(p), Type::Sum(vec![Type::Str, Type::Bool])));
             }
             "assert" => {
+                self.check_assert(sp)?;
                 exact(1)?;
                 let c = self.lower_expr(&args[0], locals)?;
                 return Ok(self.emit(InstOp::Assert(c), Type::Unit));
@@ -5337,12 +5844,9 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let hid = args[0]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(args[0].span(), "'hole' ID must be u32"))?;
-                let ty = self
-                    .mb
-                    .tenv
-                    .resolve(&parse_ctype(&args[1])?, args[1].span(), 0)?;
+                let ty = self.mb.named_type(&args[1])?;
                 let mut hints = Vec::with_capacity(args.len() - 2);
                 for h in &args[2..] {
                     hints.push(self.lower_expr(h, locals)?);
@@ -5357,6 +5861,7 @@ impl<'a> RegionBuilder<'a> {
                 ));
             }
             "call_self" => {
+                self.check_arm_call("", head, sp)?;
                 let mut ops = Vec::with_capacity(args.len());
                 for a in args {
                     ops.push(self.lower_expr(a, locals)?);
@@ -5369,7 +5874,7 @@ impl<'a> RegionBuilder<'a> {
                 }
                 let k = args[0]
                     .as_sym()
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(args[0].span(), "'call_scc' index must be u32"))?;
                 let mut ops = Vec::with_capacity(args.len() - 1);
                 for a in &args[1..] {
@@ -5397,10 +5902,8 @@ impl<'a> RegionBuilder<'a> {
             return self.lower_call_target(head, args, sp, locals);
         }
 
-        Err(syntax_err(
-            sp,
-            format!("unknown operator or expression head '{head}'"),
-        ))
+        let types = &self.mb.tenv;
+        Err(types.unknown_word("unknown operator or expression head", head, sp))
     }
 
     fn lower_call_target(
@@ -5411,6 +5914,7 @@ impl<'a> RegionBuilder<'a> {
         locals: &BTreeMap<String, Operand>,
     ) -> Result<Operand, Diagnostic> {
         if target_sym == "@self" {
+            self.check_arm_call("", target_sym, sp)?;
             let mut ops = Vec::with_capacity(args.len());
             for a in args {
                 ops.push(self.lower_expr(a, locals)?);
@@ -5428,14 +5932,15 @@ impl<'a> RegionBuilder<'a> {
 
         let base_name = target_sym.strip_prefix('@').unwrap_or(target_sym);
         // Check for explicit `[T1 T2 ...]` type argument bracket at `args[0]`
-        if let Some(Form::Bracket(tforms, tsp)) = args.first() {
+        if let Some(Form::Bracket(tforms, _)) = args.first() {
             let mut concrete_targs = Vec::with_capacity(tforms.len());
             for tf in tforms {
-                concrete_targs.push(self.mb.tenv.resolve(&parse_ctype(tf)?, *tsp, 0)?);
+                concrete_targs.push(self.mb.named_type(tf)?);
             }
             let spec_name =
                 self.mb
                     .ensure_monomorphized(base_name, &concrete_targs, sp, self.mono_depth)?;
+            self.check_arm_call(&spec_name, target_sym, sp)?;
             let mut ops = Vec::with_capacity(args.len() - 1);
             for a in &args[1..] {
                 ops.push(self.lower_expr(a, locals)?);
@@ -5463,6 +5968,7 @@ impl<'a> RegionBuilder<'a> {
             let spec_name =
                 self.mb
                     .ensure_monomorphized(base_name, &inferred, sp, self.mono_depth)?;
+            self.check_arm_call(&spec_name, target_sym, sp)?;
             let rty = self
                 .mb
                 .sigs
@@ -5472,6 +5978,7 @@ impl<'a> RegionBuilder<'a> {
             return Ok(self.emit_call(RawCallTarget::Alias(spec_name), ops, rty));
         }
 
+        self.check_arm_call(base_name, target_sym, sp)?;
         if Some(base_name) == self.self_name {
             return Ok(self.emit_call(RawCallTarget::SelfNode, ops, self.fn_ret.clone()));
         }
@@ -5497,10 +6004,10 @@ impl<'a> RegionBuilder<'a> {
             ));
         };
         let base = callee_sym.strip_prefix('@').unwrap_or(callee_sym);
-        if let Some(Form::Bracket(tforms, tsp)) = tail.get(1) {
+        if let Some(Form::Bracket(tforms, _)) = tail.get(1) {
             let mut concrete_targs = Vec::with_capacity(tforms.len());
             for tf in tforms {
-                concrete_targs.push(self.mb.tenv.resolve(&parse_ctype(tf)?, *tsp, 0)?);
+                concrete_targs.push(self.mb.named_type(tf)?);
             }
             let spec = self
                 .mb
@@ -5526,7 +6033,8 @@ impl<'a> RegionBuilder<'a> {
         locals: &BTreeMap<String, Operand>,
     ) -> Result<Operand, Diagnostic> {
         let Some((adt_name, v_idx)) = self.mb.tenv.ctors.get(vname).cloned() else {
-            return Err(syntax_err(sp, format!("unknown ADT constructor '{vname}'")));
+            let types = &self.mb.tenv;
+            return Err(types.unknown_word("unknown ADT constructor", vname, sp));
         };
         if let Some(rm) = self.mb.tenv.rec_adts.get(&adt_name).cloned() {
             let mut arg_ops = Vec::with_capacity(rest.len());
@@ -5649,35 +6157,13 @@ impl<'a> RegionBuilder<'a> {
         let (targs, val_forms) = if let Some(Form::Bracket(tforms, _)) = rest.first() {
             let mut parsed = Vec::with_capacity(tforms.len());
             for tf in tforms {
-                parsed.push(parse_ctype(tf)?);
+                parsed.push(parse_ctype(tf)?.subst(&self.mb.tparams));
             }
             (parsed, &rest[1..])
         } else {
             (vec![], rest)
         };
-        let sum_ty = if targs.is_empty()
-            && self
-                .mb
-                .tenv
-                .adts
-                .get(&adt_name)
-                .is_some_and(|a| !a.tparams.is_empty())
-        {
-            let ret_canon = self.fn_ret.canonicalize();
-            let matches_ret = match &ret_canon {
-                Type::Sum(vtys) => vtys.len() == self.mb.tenv.adts[&adt_name].variants.len(),
-                _ => false,
-            };
-            if matches_ret {
-                ret_canon
-            } else {
-                let (_, _, st) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
-                st
-            }
-        } else {
-            let (_, _, st) = self.mb.tenv.resolve_adt_instance(&adt_name, &targs, sp)?;
-            st
-        };
+        let known = self.known_instance(&adt_name, &targs, sp)?;
         let payload_op = if val_forms.is_empty() {
             Operand::Unit
         } else if val_forms.len() == 1 {
@@ -5685,61 +6171,185 @@ impl<'a> RegionBuilder<'a> {
         } else {
             self.lower_tuple(val_forms, locals)?
         };
+        let sum_ty = match known {
+            Some(ty) => ty,
+            None => self.infer_instance(vname, &self.operand_type(&payload_op), sp)?,
+        };
         Ok(self.emit(
             InstOp::Inj(v_idx as u32, sum_ty.clone(), payload_op),
             sum_ty,
         ))
     }
 
+    /// The type that a variant of `adt` builds. For a generic one without types in the source it is the return type,
+    /// if that is an instance. Otherwise only the payload can tell.
+    fn known_instance(
+        &self,
+        adt: &str,
+        targs: &[CType],
+        sp: Span,
+    ) -> Result<Option<Type>, Diagnostic> {
+        let tenv = &self.mb.tenv;
+        let open = |a: &&AdtDef| targs.is_empty() && !a.tparams.is_empty();
+        if let Some(def) = tenv.adts.get(adt).filter(open) {
+            let ret = self.result_type();
+            let own = matches!(&ret, Type::Sum(variants) if tenv.is_instance(def, variants));
+            return Ok(own.then_some(ret));
+        }
+        let (_, _, ty) = tenv.resolve_adt_instance(adt, targs, sp)?;
+        Ok(Some(ty))
+    }
+
+    fn infer_instance(&self, ctor: &str, payload: &Type, sp: Span) -> Result<Type, Diagnostic> {
+        let tenv = &self.mb.tenv;
+        let (name, index) = &tenv.ctors[ctor];
+        let def = &tenv.adts[name];
+        let params: BTreeSet<String> = def.tparams.iter().cloned().collect();
+        let mut bound = BTreeMap::new();
+        let (_, field) = &def.variants[*index];
+        unify_ctype_with_concrete(field, &payload.canonicalize(), &params, tenv, &mut bound);
+        let mut targs = Vec::with_capacity(def.tparams.len());
+        for tp in &def.tparams {
+            let ty = bound.get(tp).ok_or_else(|| {
+                syntax_err(
+                    sp,
+                    format!("could not infer type parameter '{tp}' of '{name}'; pass explicit '({ctor} [T ...])'"),
+                )
+            })?;
+            targs.push(concrete_type_to_ctype(ty));
+        }
+        let (_, _, ty) = tenv.resolve_adt_instance(name, &targs, sp)?;
+        Ok(ty)
+    }
+
+    /// The arms of a `match` or `cata`, one for each variant and in their order. An arm that names its variant may
+    /// stand anywhere. The others stand for the variant at their position, a single one for the variant that is left.
+    /// `declared` are the types that the value can have.
+    fn order_arms<'f>(
+        &self,
+        arms: &'f [Form],
+        variants: &[Type],
+        declared: &[&AdtDef],
+        words: VariantWords,
+        head: &str,
+    ) -> Result<Vec<(Vec<String>, &'f Form)>, Diagnostic> {
+        let mut ordered: Vec<Option<(Vec<String>, &Form)>> = vec![None; variants.len()];
+        let mut by_position = Vec::new();
+        for (position, arm) in arms.iter().enumerate() {
+            let Form::Paren(parts, span) = arm else {
+                return Err(syntax_err(
+                    arm.span(),
+                    format!("'{head}' arm must be '(pattern body)'"),
+                ));
+            };
+            let [pattern, body] = parts.as_slice() else {
+                return Err(syntax_err(
+                    *span,
+                    format!("'{head}' arm must have 2 items '(pattern body)'"),
+                ));
+            };
+            match self.parse_match_pattern(pattern, declared, words)? {
+                (None, binders) => by_position.push((position, *span, pattern, binders, body)),
+                (Some(variant), binders) => {
+                    if ordered[variant].is_some() {
+                        return Err(syntax_err(
+                            *span,
+                            format!("duplicate {head} arm for variant index {variant}"),
+                        ));
+                    }
+                    ordered[variant] = Some((binders, body));
+                }
+            }
+        }
+        let single = by_position.len() == 1;
+        for (position, span, pattern, binders, body) in by_position {
+            let left = ordered.iter().position(Option::is_none);
+            let variant = left.filter(|_| single).unwrap_or(position);
+            if ordered[variant].is_some() {
+                return Err(syntax_err(
+                    span,
+                    format!("duplicate {head} arm for variant index {variant}"),
+                ));
+            }
+            // A word alone at a variant without fields can only be meant as its name.
+            if let (Form::Sym(word, at), Some(adt)) = (pattern, declared.first()) {
+                if !word.starts_with('_') && variants[variant].canonicalize() == Type::Unit {
+                    return Err(no_variant(*at, word, adt, variant));
+                }
+            }
+            ordered[variant] = Some((binders, body));
+        }
+        Ok(ordered.into_iter().flatten().collect())
+    }
+
+    /// The variant that a pattern names, if it names one, and the names that it binds.
     fn parse_match_pattern(
         &self,
         pat: &Form,
-        positional_idx: usize,
-        variant_count: usize,
-    ) -> Result<(usize, Vec<String>), Diagnostic> {
-        match pat {
-            Form::Sym(s, _) => {
-                if let Some((_, v_idx)) = self.mb.tenv.ctors.get(s) {
-                    if *v_idx < variant_count {
-                        return Ok((*v_idx, vec![]));
-                    }
-                }
-                Ok((positional_idx, vec![s.clone()]))
-            }
-            Form::Paren(items, sp) => {
-                if items.is_empty() {
-                    return Ok((positional_idx, vec![]));
-                }
-                let Some(head) = items[0].as_sym() else {
-                    return Err(syntax_err(*sp, "invalid match arm pattern"));
+        declared: &[&AdtDef],
+        words: VariantWords,
+    ) -> Result<(Option<usize>, Vec<String>), Diagnostic> {
+        let (head, span, rest) = match pat {
+            Form::Sym(s, span) => (s, *span, &[][..]),
+            Form::Paren(items, span) => {
+                let Some((first, rest)) = items.split_first() else {
+                    return Ok((None, vec![]));
                 };
-                if let Some((_, v_idx)) = self.mb.tenv.ctors.get(head) {
-                    if *v_idx < variant_count {
-                        let mut binders = Vec::with_capacity(items.len() - 1);
-                        for b in &items[1..] {
-                            let Some(bs) = b.as_sym() else {
-                                return Err(syntax_err(
-                                    b.span(),
-                                    "pattern binder must be a symbol",
-                                ));
-                            };
-                            binders.push(bs.to_owned());
-                        }
-                        return Ok((*v_idx, binders));
-                    }
-                }
-                // Structural positional arm `((x) body)` or `((x y) body)`
-                let mut binders = Vec::with_capacity(items.len());
-                for b in items {
-                    let Some(bs) = b.as_sym() else {
-                        return Err(syntax_err(b.span(), "pattern binder must be a symbol"));
-                    };
-                    binders.push(bs.to_owned());
-                }
-                Ok((positional_idx, binders))
+                let Form::Sym(s, _) = first else {
+                    return Err(syntax_err(*span, "invalid match arm pattern"));
+                };
+                (s, *span, rest)
             }
-            other => Err(syntax_err(other.span(), "invalid match arm pattern")),
+            other => return Err(syntax_err(other.span(), "invalid match arm pattern")),
+        };
+        let tenv = &self.mb.tenv;
+        let mut binders = Vec::with_capacity(1 + rest.len());
+        for b in rest {
+            let Some(name) = b.as_sym() else {
+                return Err(syntax_err(b.span(), "pattern binder must be a symbol"));
+            };
+            if name == "none" || tenv.is_variant(name) {
+                return Err(coded_err(
+                    "E_MATCH_CTOR",
+                    b.span(),
+                    format!("'{name}' inside a pattern would be a new name, not the variant: patterns don't nest"),
+                ));
+            }
+            check_binder(name, b.span())?;
+            check_twice(&binders, name, b.span())?;
+            binders.push(name.to_owned());
         }
+        if let Some(variant) = named_variant(head, span, declared)? {
+            return Ok((Some(variant), binders));
+        }
+        if let Some(variant) = words.variant(head) {
+            // `ok` alone names the variant and its payload.
+            if rest.is_empty() && head != "none" && head != "None" {
+                binders.push(head.clone());
+            }
+            return Ok((Some(variant), binders));
+        }
+        for adt in declared {
+            let mut names = adt.variants.iter().map(|(name, _)| name);
+            if let Some(variant) = names.position(|name| name.eq_ignore_ascii_case(head)) {
+                return Err(no_variant(span, head, adt, variant));
+            }
+        }
+        if head.starts_with(|c: char| c.is_ascii_uppercase())
+            || VariantWords::ALL.contains(&head.as_str())
+            || head.contains("::")
+            || tenv.is_variant(head)
+        {
+            return Err(coded_err(
+                "E_MATCH_CTOR",
+                span,
+                format!("'{head}' names no variant of this value: declare it with 'adt', or bind the payload to a name in lower case"),
+            ));
+        }
+        check_binder(head, span)?;
+        check_twice(&binders, head, span)?;
+        binders.insert(0, head.clone());
+        Ok((None, binders))
     }
 
     /// Emits DBM-provable 64-bit saturating addition `sadd(a, b)` across all `[-2^63, 2^63-1]^2`.
@@ -6307,15 +6917,13 @@ impl<'a> RegionBuilder<'a> {
                     "block label must be 'b0', 'b1', ...",
                 ));
             };
-            if let Some(num_s) = blabel.strip_prefix('b') {
-                if let Ok(n) = num_s.parse::<usize>() {
-                    if n != expected_idx {
-                        return Err(syntax_err(
-                            items[0].span(),
-                            format!("expected block label 'b{expected_idx}', got '{blabel}'"),
-                        ));
-                    }
-                }
+            if parse_u32_lit(blabel.strip_prefix('b').unwrap_or(blabel))
+                != Some(expected_idx as u32)
+            {
+                return Err(syntax_err(
+                    items[0].span(),
+                    format!("expected block label 'b{expected_idx}', got '{blabel}'"),
+                ));
             }
             let Form::Paren(pforms, _) = &items[1] else {
                 return Err(syntax_err(
@@ -6325,7 +6933,7 @@ impl<'a> RegionBuilder<'a> {
             };
             let mut bparams = Vec::with_capacity(pforms.len());
             for pf in pforms {
-                bparams.push(self.mb.tenv.resolve(&parse_ctype(pf)?, pf.span(), 0)?);
+                bparams.push(self.mb.named_type(pf)?);
             }
             let mut pos = 2usize;
             let mut is_loop = false;
@@ -6335,6 +6943,16 @@ impl<'a> RegionBuilder<'a> {
                 let Some(attr) = items[pos].as_sym() else {
                     break;
                 };
+                let twice = (is_loop && attr == "loop")
+                    || (inv.is_some() && attr.starts_with("inv="))
+                    || (dec.is_some() && attr.starts_with("dec="));
+                if twice {
+                    let name = attr.split_inclusive('=').next().unwrap_or(attr);
+                    return Err(syntax_err(
+                        items[pos].span(),
+                        format!("'{name}' stands twice in one block"),
+                    ));
+                }
                 if attr == "loop" {
                     is_loop = true;
                     pos += 1;
@@ -6342,12 +6960,22 @@ impl<'a> RegionBuilder<'a> {
                     inv = Some(parse_cfg_atom_operand(rest, items[pos].span())?);
                     pos += 1;
                 } else if let Some(rest) = attr.strip_prefix("dec=") {
-                    dec = Some(parse_cfg_atom_operand(rest, items[pos].span())?);
+                    dec = Some((parse_cfg_atom_operand(rest, items[pos].span())?, pos));
                     pos += 1;
                 } else {
                     break;
                 }
             }
+            // A measure is compared when the block is entered again, which only a loop does.
+            let dec = match dec {
+                Some((_, at)) if !is_loop => {
+                    return Err(syntax_err(
+                        items[at].span(),
+                        "'dec=' needs 'loop' in the same block: without it nothing compares the measure",
+                    ));
+                }
+                other => other.map(|(op, _)| op),
+            };
 
             let mut insts = Vec::new();
             for inst_form in &items[pos..items.len() - 1] {
@@ -6363,6 +6991,18 @@ impl<'a> RegionBuilder<'a> {
                 term,
             });
         }
+        let run = reached_from(&out_blocks, 0);
+        for (n, form) in bforms.iter().enumerate() {
+            // Nobody would miss a block that never runs, or a measure that nothing compares.
+            let lost = if n > 0 && !run.contains(&n) {
+                format!("'b{n}' never runs: no jump leads to it from 'b0'")
+            } else if out_blocks[n].dec.is_some() && !reached_from(&out_blocks, n).contains(&n) {
+                format!("no jump goes back to 'b{n}', so nothing compares its measure 'dec='")
+            } else {
+                continue;
+            };
+            return Err(syntax_err(form.span(), lost));
+        }
         Ok(RawRegion { blocks: out_blocks })
     }
 
@@ -6370,7 +7010,7 @@ impl<'a> RegionBuilder<'a> {
         let Form::Paren(items, sp) = form else {
             return Err(syntax_err(
                 form.span(),
-                "CFG instruction must be '(%dst op ...)'",
+                "CFG instruction requires '(%dst op ...)'",
             ));
         };
         if items.len() < 2 {
@@ -6379,11 +7019,15 @@ impl<'a> RegionBuilder<'a> {
         let Some(dst_s) = items[0].as_sym() else {
             return Err(syntax_err(items[0].span(), "instruction dst must be '%N'"));
         };
-        let dst = dst_s
-            .strip_prefix('%')
-            .unwrap_or(dst_s)
-            .parse::<u32>()
-            .map_err(|_| syntax_err(items[0].span(), format!("invalid register '{dst_s}'")))?;
+        // Without the `%` it would be a number, and nobody would read what was meant to go into it.
+        let Some(number) = dst_s.strip_prefix('%') else {
+            return Err(syntax_err(
+                items[0].span(),
+                "CFG instruction requires '(%dst op ...)'",
+            ));
+        };
+        let dst = parse_u32_lit(number)
+            .ok_or_else(|| syntax_err(items[0].span(), format!("invalid register '{dst_s}'")))?;
         let Some(op_name) = items[1].as_sym() else {
             return Err(syntax_err(items[1].span(), "opcode must be a symbol"));
         };
@@ -6398,15 +7042,13 @@ impl<'a> RegionBuilder<'a> {
         args: &[Form],
         sp: Span,
     ) -> Result<RawInstOp, Diagnostic> {
-        let op_arg = |i: usize| -> Result<Operand, Diagnostic> {
-            let Some(f) = args.get(i) else {
-                return Err(syntax_err(
-                    sp,
-                    format!("opcode '{op_name}' missing operand #{i}"),
-                ));
-            };
-            parse_cfg_form_operand(f)
-        };
+        if let Some(want) = cfg_arity(op_name, args.len()).filter(|want| *want != args.len()) {
+            return Err(syntax_err(
+                sp,
+                format!("'{op_name}' expects {want} argument(s), got {}", args.len()),
+            ));
+        }
+        let op_arg = |i: usize| parse_cfg_form_operand(&args[i]);
         match op_name {
             "const_str" => match args.first() {
                 Some(Form::Str(s, _)) => Ok(RawInstOp::Resolved(InstOp::ConstStr(s.clone()))),
@@ -6462,7 +7104,7 @@ impl<'a> RegionBuilder<'a> {
                 let idx = args
                     .first()
                     .and_then(Form::as_sym)
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(sp, "'proj' expects u32 index"))?;
                 Ok(RawInstOp::Resolved(InstOp::Proj(idx, op_arg(1)?)))
             }
@@ -6470,26 +7112,22 @@ impl<'a> RegionBuilder<'a> {
                 let idx = args
                     .first()
                     .and_then(Form::as_sym)
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(sp, "'inj' expects u32 variant index"))?;
-                let ty_f = args
-                    .get(1)
-                    .ok_or_else(|| syntax_err(sp, "'inj' missing sum type"))?;
-                let sum_ty = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                let ty_f = &args[1];
+                let sum_ty = self.mb.named_type(ty_f)?;
                 Ok(RawInstOp::Resolved(InstOp::Inj(idx, sum_ty, op_arg(2)?)))
             }
             "list_new" => {
-                let ty_f = args
-                    .first()
-                    .ok_or_else(|| syntax_err(sp, "'list_new' missing type"))?;
-                let ety = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                let ty_f = &args[0];
+                let ety = self.mb.named_type(ty_f)?;
                 Ok(RawInstOp::Resolved(InstOp::ListNew(ety)))
             }
             "list" | "list_of" => {
                 let ty_f = args
                     .first()
-                    .ok_or_else(|| syntax_err(sp, "'list_of' missing type"))?;
-                let ety = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                    .ok_or_else(|| syntax_err(sp, "'list' requires element type"))?;
+                let ety = self.mb.named_type(ty_f)?;
                 let mut ops = Vec::with_capacity(args.len() - 1);
                 for a in &args[1..] {
                     ops.push(parse_cfg_form_operand(a)?);
@@ -6508,14 +7146,9 @@ impl<'a> RegionBuilder<'a> {
                 op_arg(2)?,
             ))),
             "map_new" => {
-                let kf = args
-                    .first()
-                    .ok_or_else(|| syntax_err(sp, "'map_new' missing K"))?;
-                let vf = args
-                    .get(1)
-                    .ok_or_else(|| syntax_err(sp, "'map_new' missing V"))?;
-                let kt = self.mb.tenv.resolve(&parse_ctype(kf)?, kf.span(), 0)?;
-                let vt = self.mb.tenv.resolve(&parse_ctype(vf)?, vf.span(), 0)?;
+                let (kf, vf) = (&args[0], &args[1]);
+                let kt = self.mb.named_type(kf)?;
+                let vt = self.mb.named_type(vf)?;
                 Ok(RawInstOp::Resolved(InstOp::MapNew(kt, vt)))
             }
             "map_len" => Ok(RawInstOp::Resolved(InstOp::MapLen(op_arg(0)?))),
@@ -6565,17 +7198,19 @@ impl<'a> RegionBuilder<'a> {
                 op_arg(1)?,
             ))),
             "fs_remove" => Ok(RawInstOp::Resolved(InstOp::FsRemove(op_arg(0)?))),
-            "assert" => Ok(RawInstOp::Resolved(InstOp::Assert(op_arg(0)?))),
+            "assert" => {
+                self.check_assert(sp)?;
+                Ok(RawInstOp::Resolved(InstOp::Assert(op_arg(0)?)))
+            }
             "hole" => {
                 let hid = args
                     .first()
                     .and_then(Form::as_sym)
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .ok_or_else(|| syntax_err(sp, "'hole' expects u32 ID"))?;
-                let ty_f = args
-                    .get(1)
-                    .ok_or_else(|| syntax_err(sp, "'hole' missing type"))?;
-                let ty = self.mb.tenv.resolve(&parse_ctype(ty_f)?, ty_f.span(), 0)?;
+                    .and_then(parse_u32_lit)
+                    .filter(|_| args.len() >= 2)
+                    .ok_or_else(|| syntax_err(sp, "'hole' expects '(hole id ty ...hints)'"))?;
+                let ty_f = &args[1];
+                let ty = self.mb.named_type(ty_f)?;
                 let mut hints = Vec::new();
                 for h in &args[2..] {
                     hints.push(parse_cfg_form_operand(h)?);
@@ -6597,7 +7232,7 @@ impl<'a> RegionBuilder<'a> {
                 let k = args
                     .first()
                     .and_then(Form::as_sym)
-                    .and_then(|s| s.parse::<u32>().ok())
+                    .and_then(parse_u32_lit)
                     .ok_or_else(|| syntax_err(sp, "'call_scc' expects u32 index"))?;
                 let mut ops = Vec::with_capacity(args.len() - 1);
                 for a in &args[1..] {
@@ -6629,24 +7264,35 @@ impl<'a> RegionBuilder<'a> {
     }
 
     fn parse_cfg_term(&self, form: &Form) -> Result<Terminator, Diagnostic> {
-        let Form::Paren(items, sp) = form else {
-            return Err(syntax_err(
-                form.span(),
-                "CFG terminator must be '(ret/jmp/br/match/trap ...)'",
-            ));
+        let (items, sp) = match form {
+            Form::Paren(items, sp) if !items.is_empty() => (items, *sp),
+            _ => {
+                return Err(syntax_err(
+                    form.span(),
+                    "terminator must be '(ret|jmp|br|match|trap ...)'",
+                ));
+            }
         };
-        let Some(head) = items.first().and_then(Form::as_sym) else {
-            return Err(syntax_err(*sp, "terminator head must be a symbol"));
+        let Some(head) = items[0].as_sym() else {
+            return Err(syntax_err(sp, "terminator tag must be symbol"));
         };
-        match head {
-            "ret" if items.len() == 2 => Ok(Terminator::Ret(parse_cfg_form_operand(&items[1])?)),
-            "jmp" if items.len() == 2 => Ok(Terminator::Jmp(parse_cfg_branch_target(&items[1])?)),
-            "br" if items.len() == 4 => Ok(Terminator::Br {
+        match (head, items.len()) {
+            ("ret", 1) => Ok(Terminator::Ret(Operand::Unit)),
+            ("ret", 2) => Ok(Terminator::Ret(parse_cfg_form_operand(&items[1])?)),
+            ("ret", _) => Err(syntax_err(sp, "'ret' takes at most 1 operand")),
+            ("jmp", 2) => Ok(Terminator::Jmp(parse_cfg_branch_target(&items[1])?)),
+            ("jmp", _) => Err(syntax_err(sp, "'jmp' expects '(jmp target)'")),
+            ("br", 4) => Ok(Terminator::Br {
                 cond: parse_cfg_form_operand(&items[1])?,
                 then_target: parse_cfg_branch_target(&items[2])?,
                 else_target: parse_cfg_branch_target(&items[3])?,
             }),
-            "match" if items.len() >= 3 => {
+            ("br", _) => Err(syntax_err(sp, "'br' expects '(br cond then_t else_t)'")),
+            ("match", ..=2) => Err(syntax_err(
+                sp,
+                "'match' terminator requires scrutinee and arms",
+            )),
+            ("match", _) => {
                 let scrutinee = parse_cfg_form_operand(&items[1])?;
                 let mut arms = Vec::with_capacity(items.len() - 2);
                 for af in &items[2..] {
@@ -6654,13 +7300,49 @@ impl<'a> RegionBuilder<'a> {
                 }
                 Ok(Terminator::Match { scrutinee, arms })
             }
-            "trap" if items.len() == 2 => match &items[1] {
+            ("trap", 1) => Ok(Terminator::Trap("unreachable".to_owned())),
+            ("trap", 2) => match &items[1] {
                 Form::Str(s, _) | Form::Sym(s, _) => Ok(Terminator::Trap(s.clone())),
-                _ => Err(syntax_err(items[1].span(), "'trap' expects reason string")),
+                _ => Err(syntax_err(sp, "'trap' expects reason string")),
             },
-            _ => Err(syntax_err(*sp, format!("invalid CFG terminator '{head}'"))),
+            ("trap", _) => Err(syntax_err(sp, "'trap' takes at most 1 reason")),
+            _ => Err(syntax_err(sp, format!("unknown terminator '{head}'"))),
         }
     }
+}
+
+/// The blocks that one or more jumps lead to from block `from`.
+fn reached_from(blocks: &[RawBlock], from: usize) -> BTreeSet<usize> {
+    let mut reached = BTreeSet::new();
+    let mut open = vec![from];
+    while let Some(n) = open.pop() {
+        let targets = blocks.get(n).map(|b| b.term.targets()).unwrap_or_default();
+        for target in targets {
+            if reached.insert(target.block as usize) {
+                open.push(target.block as usize);
+            }
+        }
+    }
+    reached
+}
+
+/// How many things an opcode of a `cfg` block takes behind its name, `None` when that varies.
+fn cfg_arity(op: &str, given: usize) -> Option<usize> {
+    Some(match op {
+        "clock_now" | "rand_i64" => 0,
+        "const_str" | "const_bytes" | "copy" | "neg" | "!" | "not" | "str_len" | "bytes_len"
+        | "str_to_bytes" | "bytes_to_str" | "list_len" | "list_new" | "map_len" | "map_keys"
+        | "emit" | "fs_read" | "fs_remove" | "assert" => 1,
+        "-" if given == 1 => 1,
+        "+" | "add" | "-" | "sub" | "*" | "mul" | "/" | "div" | "%" | "mod" | "w+" | "wadd"
+        | "w-" | "wsub" | "w*" | "wmul" | "band" | "bit_and" | "bor" | "bit_or" | "bxor"
+        | "bit_xor" | "<<" | "shl" | ">>" | "shr" | ">>>" | "ushr" | "==" | "eq" | "!=" | "ne"
+        | "<" | "lt" | "<=" | "le" | ">" | "gt" | ">=" | "ge" | "&" | "and" | "|" | "or"
+        | "str_concat" | "bytes_concat" | "byte_at" | "list_push" | "list_get" | "map_new"
+        | "map_get" | "map_del" | "net_call" | "fs_rename" | "proj" => 2,
+        "sel" | "str_slice" | "bytes_slice" | "list_set" | "map_put" | "fs_write" | "inj" => 3,
+        _ => return None,
+    })
 }
 
 fn parse_cfg_call_target(s: &str, sp: Span) -> Result<RawCallTarget, Diagnostic> {
@@ -6680,11 +7362,8 @@ fn parse_cfg_call_target(s: &str, sp: Span) -> Result<RawCallTarget, Diagnostic>
 fn parse_cfg_branch_target(form: &Form) -> Result<BranchTarget, Diagnostic> {
     match form {
         Form::Sym(s, sp) => {
-            let b = s
-                .strip_prefix('b')
-                .unwrap_or(s)
-                .parse::<u32>()
-                .map_err(|_| syntax_err(*sp, format!("invalid block target '{s}'")))?;
+            let b = parse_u32_lit(s.strip_prefix('b').unwrap_or(s))
+                .ok_or_else(|| syntax_err(*sp, format!("invalid block target '{s}'")))?;
             Ok(BranchTarget {
                 block: b,
                 args: vec![],
@@ -6692,20 +7371,24 @@ fn parse_cfg_branch_target(form: &Form) -> Result<BranchTarget, Diagnostic> {
         }
         Form::Paren(items, sp) if !items.is_empty() => {
             let Some(bs) = items[0].as_sym() else {
-                return Err(syntax_err(*sp, "branch target must start with block index"));
+                return Err(syntax_err(
+                    *sp,
+                    "branch target must start with block label 'bN'",
+                ));
             };
-            let b = bs
-                .strip_prefix('b')
-                .unwrap_or(bs)
-                .parse::<u32>()
-                .map_err(|_| syntax_err(*sp, format!("invalid block target '{bs}'")))?;
+            let b = parse_u32_lit(bs.strip_prefix('b').unwrap_or(bs)).ok_or_else(|| {
+                syntax_err(items[0].span(), format!("invalid block target '{bs}'"))
+            })?;
             let mut args = Vec::with_capacity(items.len() - 1);
             for a in &items[1..] {
                 args.push(parse_cfg_form_operand(a)?);
             }
             Ok(BranchTarget { block: b, args })
         }
-        other => Err(syntax_err(other.span(), "invalid branch target")),
+        other => Err(syntax_err(
+            other.span(),
+            "branch target must be 'bN' or '(bN args...)'",
+        )),
     }
 }
 
@@ -6713,7 +7396,10 @@ fn parse_cfg_form_operand(form: &Form) -> Result<Operand, Diagnostic> {
     match form {
         Form::Paren(items, _) if items.is_empty() => Ok(Operand::Unit),
         Form::Sym(s, sp) => parse_cfg_atom_operand(s, *sp),
-        other => Err(syntax_err(other.span(), "expected atomic CFG operand")),
+        other => Err(syntax_err(
+            other.span(),
+            "CFG operand must be atom (nested expressions are not allowed inside 'cfg' blocks)",
+        )),
     }
 }
 
@@ -6724,24 +7410,24 @@ fn parse_cfg_atom_operand(s: &str, sp: Span) -> Result<Operand, Diagnostic> {
         Ok(Operand::Bool(true))
     } else if s == "false" {
         Ok(Operand::Bool(false))
-    } else if s == "$ret" {
+    } else if s == "$ret" || s == "$r" {
         Ok(Operand::Ret)
     } else if let Some(r) = s.strip_prefix('$') {
-        r.parse::<u32>()
+        parse_u32_lit(r)
             .map(Operand::Param)
-            .map_err(|_| syntax_err(sp, format!("invalid param '{s}'")))
+            .ok_or_else(|| syntax_err(sp, format!("invalid param '{s}'")))
     } else if let Some(r) = s.strip_prefix('^') {
-        r.parse::<u32>()
+        parse_u32_lit(r)
             .map(Operand::BlockParam)
-            .map_err(|_| syntax_err(sp, format!("invalid block param '{s}'")))
+            .ok_or_else(|| syntax_err(sp, format!("invalid block param '{s}'")))
     } else if let Some(r) = s.strip_prefix('%') {
-        r.parse::<u32>()
+        parse_u32_lit(r)
             .map(Operand::Reg)
-            .map_err(|_| syntax_err(sp, format!("invalid register '{s}'")))
+            .ok_or_else(|| syntax_err(sp, format!("invalid register '{s}'")))
     } else if let Some(n) = parse_compact_i64_literal(s) {
         Ok(Operand::I64(n))
     } else {
-        Err(syntax_err(sp, format!("invalid atomic operand '{s}'")))
+        Err(syntax_err(sp, format!("invalid CFG operand '{s}'")))
     }
 }
 
@@ -6771,6 +7457,17 @@ fn infer_generic_type_args_prefix(
     tenv: &TypeEnv,
     sp: Span,
 ) -> Result<Vec<Type>, Diagnostic> {
+    if prefix_args.len() > tmpl.params.len() {
+        return Err(syntax_err(
+            sp,
+            format!(
+                "generic function '@{}' expects {} argument(s), got {}",
+                tmpl.name,
+                tmpl.params.len(),
+                prefix_args.len()
+            ),
+        ));
+    }
     let tparam_set: BTreeSet<String> = tmpl.tparams.iter().cloned().collect();
     let mut bindings: BTreeMap<String, Type> = BTreeMap::new();
     for (pat, act) in tmpl.params.iter().zip(prefix_args.iter()) {
@@ -6906,7 +7603,7 @@ pub fn decode_compact_wire_with_imports_and_schemas(
     bytes: &[u8],
     active_genes: &[&LoadedGene],
     imported_modules: &BTreeMap<String, Module>,
-    imported_sources: &BTreeMap<String, String>,
+    imported_sources: &BTreeMap<String, crate::bf2p::Beside>,
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
     let src = std::str::from_utf8(bytes).map_err(|e| {
         vec![Diagnostic::error(
@@ -6917,78 +7614,361 @@ pub fn decode_compact_wire_with_imports_and_schemas(
     if crate::bf2p::needs_bf2p(src) {
         let exp =
             crate::bf2p::preprocess_bf2p_with_schemas(src, imported_modules, imported_sources)?;
-        return decode_compact_str_with_imports(
-            &exp.bfc,
-            active_genes,
-            None,
-            exp.imported_nodes,
-            exp.imported_aliases,
-        )
+        let needs = Needs {
+            before: &exp.before,
+            nodes: &exp.imported_nodes,
+            aliases: &exp.imported_aliases,
+        };
+        return match &exp.generated {
+            None => lower_text(src, active_genes, None, true, needs),
+            // A place in a generated text is of no use for a repair of the file.
+            Some(made) => lower_text(&made.text, active_genes, None, false, needs)
+                .map_err(|d| made.in_source(d)),
+        }
         .map_err(|d| vec![d]);
     }
-    decode_compact_str_with_genes(src, active_genes, None).map_err(|d| vec![d])
+    lower_text(src, active_genes, None, true, Needs::default()).map_err(|d| vec![d])
+}
+
+/// What a source needs besides its own text.
+#[derive(Clone, Copy)]
+struct Needs<'a> {
+    /// The header of a source that has none, and declarations that stand before its own.
+    before: &'a str,
+    nodes: &'a [Node],
+    aliases: &'a BTreeMap<String, NodeId>,
+}
+
+impl Default for Needs<'_> {
+    fn default() -> Self {
+        static NONE: BTreeMap<String, NodeId> = BTreeMap::new();
+        Self {
+            before: "",
+            nodes: &[],
+            aliases: &NONE,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RecoveredCloser {
+    alias: String,
+    open: Span,
+    close: Span,
+}
+
+fn location(span: Span) -> serde_json::Value {
+    serde_json::json!({"line":span.line,"col":span.col,"byte":span.byte})
+}
+
+fn trailing_paren_error(name: &str, open: Span, close: Span) -> Diagnostic {
+    syntax_err(close, "unexpected ')'")
+        .alias_opt(Some(name))
+        .detail("body_open", location(open))
+        .detail("unexpected", location(close))
+}
+
+fn diagnostic_span(error: &Diagnostic, key: &str) -> Option<Span> {
+    let value = error.details.get(key)?;
+    Some(Span {
+        line: usize::try_from(value.get("line")?.as_u64()?).ok()?,
+        col: usize::try_from(value.get("col")?.as_u64()?).ok()?,
+        byte: usize::try_from(value.get("byte")?.as_u64()?).ok()?,
+    })
+}
+
+fn without_closers(src: &str, removed: &[usize]) -> String {
+    let mut candidate = src.to_owned();
+    for &byte in removed.iter().rev() {
+        candidate.remove(byte);
+    }
+    candidate
+}
+
+fn closer_candidate_passes(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    needs: Needs,
+    repair_target: &str,
+    removed: &[usize],
+) -> bool {
+    let candidate = without_closers(src, removed);
+    let Ok((module, _)) = lower_text(&candidate, active_genes, Some(repair_target), false, needs)
+    else {
+        return false;
+    };
+    let checked = crate::Compiler::without_cache().compile_module(module, "repair candidate");
+    checked.success() && !checked.is_partial()
+}
+
+fn original_span(src: &str, candidate: Span, removed: &[usize]) -> Option<Span> {
+    let mut byte = candidate.byte;
+    for &deleted in removed {
+        if deleted > byte {
+            break;
+        }
+        byte += 1;
+    }
+    lex_compact(src)
+        .ok()?
+        .into_iter()
+        .find(|token| token.span.byte == byte)
+        .map(|token| token.span)
+}
+
+// Recover at independent function boundaries without changing the actual input.
+// Backtrack when the displayed closer is not the one whose deletion repairs the
+// declaration. Only a completely compiling recovery earns repair hints.
+#[allow(clippy::too_many_arguments)]
+fn recover_closers_from(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    needs: Needs,
+    closers: &[Span],
+    recovered: Vec<RecoveredCloser>,
+    removed: Vec<usize>,
+    current: RecoveredCloser,
+    fuel: &mut usize,
+) -> Option<(Vec<RecoveredCloser>, Vec<usize>)> {
+    for &span in closers.iter().rev() {
+        if *fuel == 0 {
+            return None;
+        }
+        *fuel -= 1;
+        if span.byte < current.open.byte
+            || span.byte > current.close.byte
+            || removed.last().is_some_and(|&byte| byte >= span.byte)
+            || !src[..span.byte].ends_with(')')
+            || src[span.byte + 1..].starts_with('?')
+        {
+            continue;
+        }
+        let mut trial = removed.clone();
+        trial.push(span.byte);
+        let candidate = without_closers(src, &trial);
+        match lower_text(&candidate, active_genes, None, false, needs) {
+            Ok((module, _)) => {
+                let checked =
+                    crate::Compiler::without_cache().compile_module(module, "repair candidate");
+                if checked.success() && !checked.is_partial() {
+                    let mut items = recovered.clone();
+                    items.push(current);
+                    return Some((items, trial));
+                }
+            }
+            Err(error) => {
+                let Some(alias) = error.alias.clone() else {
+                    continue;
+                };
+                let (Some(candidate_open), Some(candidate_close)) = (
+                    diagnostic_span(&error, "body_open"),
+                    diagnostic_span(&error, "unexpected"),
+                ) else {
+                    continue;
+                };
+                let (Some(open), Some(close)) = (
+                    original_span(src, candidate_open, &trial),
+                    original_span(src, candidate_close, &trial),
+                ) else {
+                    continue;
+                };
+                if close.byte <= span.byte
+                    || !src[..close.byte].ends_with(')')
+                    || src[close.byte + 1..].starts_with('?')
+                {
+                    continue;
+                }
+                let next = RecoveredCloser { alias, open, close };
+                let mut items = recovered.clone();
+                items.push(current.clone());
+                let found = recover_closers_from(
+                    src,
+                    active_genes,
+                    needs,
+                    closers,
+                    items,
+                    trial,
+                    next,
+                    fuel,
+                );
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn recover_closers(
+    src: &str,
+    active_genes: &[&LoadedGene],
+    needs: Needs,
+    first: RecoveredCloser,
+) -> Option<(Vec<RecoveredCloser>, Vec<usize>)> {
+    let closers = lex_compact(src)
+        .ok()?
+        .into_iter()
+        .filter(|token| matches!(token.kind, TokKind::RParen))
+        .map(|token| token.span)
+        .collect::<Vec<_>>();
+    recover_closers_from(
+        src,
+        active_genes,
+        needs,
+        &closers,
+        Vec::new(),
+        Vec::new(),
+        first,
+        &mut 1_000_000,
+    )
 }
 
 // A complete function followed by one more ')' is a common generation error.
-// Only suggest the rightmost adjacent closer, never change the actual input.
-// A single speculative lowering checks the remainder under the same genes.
+// Try every adjacent closer in each damaged body, never change the actual input,
+// and report all positions whose deletion compiles the whole recovered module.
 fn trailing_paren(
     src: &str,
     active_genes: &[&LoadedGene],
+    needs: Needs,
     name: &str,
     open: Span,
     close: Span,
 ) -> Diagnostic {
-    let location = |s: Span| serde_json::json!({"line":s.line,"col":s.col,"byte":s.byte});
-    let error = syntax_err(close, "unexpected ')'")
-        .alias_opt(Some(name))
-        .detail("body_open", location(open))
-        .detail("unexpected", location(close));
+    let error = trailing_paren_error(name, open, close);
     // Deleting the closer must not attach a postfix '?' to the body.
     if !src[..close.byte].ends_with(')') || src[close.byte + 1..].starts_with('?') {
         return error;
     }
-    let mut candidate = src.to_owned();
-    candidate.remove(close.byte);
-    let Ok((module, _)) = decode_compact_str_with_genes(&candidate, active_genes, Some(name))
-    else {
+    let first = RecoveredCloser {
+        alias: name.to_owned(),
+        open,
+        close,
+    };
+    let Some((recovered, baseline)) = recover_closers(src, active_genes, needs, first) else {
         return error;
     };
-    let checked = crate::Compiler::without_cache().compile_module(module, "repair candidate");
-    if !checked.success() || checked.is_partial() {
+    let Ok(tokens) = lex_compact(src) else {
         return error;
+    };
+    let hash = crate::selfhost::sha256_hex(src.as_bytes());
+    let mut all_candidates = Vec::with_capacity(recovered.len());
+    for (index, item) in recovered.iter().enumerate() {
+        let mut candidates = Vec::new();
+        let mut seen = BTreeSet::new();
+        for token in &tokens {
+            if !matches!(token.kind, TokKind::RParen)
+                || token.span.byte < item.open.byte
+                || token.span.byte > item.close.byte
+                || !src[..token.span.byte].ends_with(')')
+                || src[token.span.byte + 1..].starts_with('?')
+            {
+                continue;
+            }
+            let mut trial = baseline.clone();
+            trial[index] = token.span.byte;
+            if trial.windows(2).any(|pair| pair[0] >= pair[1]) {
+                continue;
+            }
+            // Adjacent deletions can produce identical text. They are one
+            // candidate, represented by the leftmost byte in that run.
+            if !seen.insert(without_closers(src, &trial)) {
+                continue;
+            }
+            if closer_candidate_passes(src, active_genes, needs, &item.alias, &trial) {
+                candidates.push(token.span);
+            }
+        }
+        if candidates.is_empty() {
+            return error;
+        }
+        all_candidates.push(candidates);
     }
-    error.detail(
-        "repair",
-        serde_json::json!({
-            "source_sha256": crate::selfhost::sha256_hex(src.as_bytes()),
-            "byte": close.byte, "delete": ")"
-        }),
-    )
+    if recovered.len() == 1 && all_candidates[0].len() == 1 {
+        return error.detail(
+            "repair",
+            serde_json::json!({
+                "source_sha256": hash,
+                "byte": all_candidates[0][0].byte, "delete": ")"
+            }),
+        );
+    }
+    let repairs = recovered
+        .iter()
+        .zip(&all_candidates)
+        .map(|(item, candidates)| {
+            serde_json::json!({
+                "alias": item.alias,
+                "body_open": location(item.open),
+                "unexpected": location(item.close),
+                "candidates": candidates.iter().map(|&span| serde_json::json!({
+                    "source_sha256": hash,
+                    "byte": span.byte,
+                    "col": span.col - 1,
+                    "delete": ")",
+                    "line": span.line
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut error = error.detail("repairs", serde_json::Value::Array(repairs));
+    if all_candidates[0].len() == 1 {
+        error = error.detail(
+            "repair",
+            serde_json::json!({
+                "source_sha256": hash,
+                "byte": all_candidates[0][0].byte, "delete": ")"
+            }),
+        );
+    }
+    error
 }
 
-fn decode_compact_str_with_genes(
+/// The tokens of a source with what stands before its own declarations. Its own header goes first and is the one that counts, and its
+/// `!use` lines go away: `bf2p` has read them.
+fn with_needs(src: &str, before: &str) -> Result<Vec<Tok>, Diagnostic> {
+    let mut own = lex_compact(src)?;
+    if before.is_empty() {
+        return Ok(own);
+    }
+    let is = |tok: &Tok, word: &str| matches!(&tok.kind, TokKind::Sym(s) if s == word);
+    let header = |toks: &[Tok]| {
+        let named = toks
+            .first()
+            .is_some_and(|t| is(t, "module") || is(t, "!bf2"));
+        toks.len().min(if named { 2 } else { 0 })
+    };
+    let mut first = lex_compact(before)?;
+    for tok in &mut first {
+        tok.span = Span::default();
+    }
+    let mut rest = own.split_off(header(&own)).into_iter().peekable();
+    let skipped = if own.is_empty() { 0 } else { header(&first) };
+    own.extend(first.into_iter().skip(skipped));
+    while let Some(tok) = rest.next() {
+        let above = src[..tok.span.byte].trim_end_matches([' ', '\t', '\r']);
+        if !is(&tok, "!use") || !(above.is_empty() || above.ends_with('\n')) {
+            own.push(tok);
+            continue;
+        }
+        // The path, perhaps an id, and `*` or the names. Their form is right.
+        rest.next();
+        rest.next_if(|t| matches!(&t.kind, TokKind::Sym(s) if s.starts_with('#')));
+        if !rest.next().is_some_and(|t| is(&t, "*")) {
+            rest.by_ref().find(|t| matches!(t.kind, TokKind::RParen));
+        }
+    }
+    Ok(own)
+}
+
+fn lower_text(
     src: &str,
     active_genes: &[&LoadedGene],
     repair_target: Option<&str>,
+    offer_repairs: bool,
+    needs: Needs,
 ) -> Result<(Module, BTreeSet<String>), Diagnostic> {
-    decode_compact_str_with_imports(
-        src,
-        active_genes,
-        repair_target,
-        Vec::new(),
-        BTreeMap::new(),
-    )
-}
-
-fn decode_compact_str_with_imports(
-    src: &str,
-    active_genes: &[&LoadedGene],
-    repair_target: Option<&str>,
-    prelinked_nodes: Vec<Node>,
-    prelinked_aliases: BTreeMap<String, NodeId>,
-) -> Result<(Module, BTreeSet<String>), Diagnostic> {
-    let toks = lex_compact(src)?;
+    let toks = with_needs(src, needs.before)?;
     let mut r = FormReader::new(toks);
 
     let mut module_name = "anonymous".to_owned();
@@ -7048,12 +8028,6 @@ fn decode_compact_str_with_imports(
             }
             "type" => {
                 let (tname, _) = r.expect_sym("type alias name")?;
-                if tenv.packed.contains_key(&tname) {
-                    return Err(syntax_err(
-                        sp,
-                        "cannot replace a packed record with a type alias",
-                    ));
-                }
                 let mut tparams = parse_optional_tparams(&mut r)?;
                 if !r.eat_sym("=") {
                     return Err(syntax_err(sp, "expected '=' in 'type Name = ...'"));
@@ -7063,7 +8037,15 @@ fn decode_compact_str_with_imports(
                 if tparams.is_empty() {
                     tparams = infer_debruijn_tparams(&[&body]);
                 }
-                tenv.aliases.insert(tname, TypeAliasDef { tparams, body });
+                let span = sp;
+                tenv.register_alias(
+                    tname,
+                    TypeAliasDef {
+                        tparams,
+                        body,
+                        span,
+                    },
+                )?;
             }
             "adt" => {
                 let (aname, _) = r.expect_sym("ADT name")?;
@@ -7099,17 +8081,20 @@ fn decode_compact_str_with_imports(
                         break;
                     }
                 }
-                tenv.register_adt(
-                    AdtDef {
-                        name: aname,
-                        tparams,
-                        variants,
-                    },
-                    sp,
-                )?;
+                tenv.register_adt(AdtDef {
+                    name: aname,
+                    tparams,
+                    variants,
+                    span: sp,
+                })?;
             }
             "fn" => {
-                let (fname, _) = r.expect_sym("function name")?;
+                let (fname, fsp) = r.expect_sym("function name")?;
+                // `none` alone is a value, `@none` is this function.
+                if fname != "none" {
+                    check_binder(&fname, fsp)?;
+                }
+                check_callable(&fname, "function", fsp)?;
                 let mut tparams = parse_optional_tparams(&mut r)?;
                 let pform = r.next_form()?;
                 let (params, ret) = if let Form::Paren(pitems, _) = &pform {
@@ -7149,26 +8134,30 @@ fn decode_compact_str_with_imports(
                 let mut post = None;
                 let mut body = None;
                 while let Some(sym) = r.peek_sym() {
-                    match sym {
-                        "~" | "dec" => {
-                            r.pos += 1;
-                            dec = Some(r.next_form()?);
-                        }
-                        "?" | "pre" => {
-                            r.pos += 1;
-                            pre = Some(r.next_form()?);
-                        }
-                        "!" | "post" => {
-                            r.pos += 1;
-                            post = Some(r.next_form()?);
-                        }
+                    let (slot, sign) = match sym {
+                        "~" | "dec" => (&mut dec, "~"),
+                        "?" | "pre" => (&mut pre, "?"),
+                        "!" | "post" => (&mut post, "!"),
                         "=" | ":" | "body" => {
                             r.pos += 1;
                             body = Some(r.next_form()?);
                             break;
                         }
                         _ => break,
+                    };
+                    let (_, at) = r.expect_sym("clause")?;
+                    if slot.is_some() {
+                        let hint = if sign == "~" {
+                            "one measure"
+                        } else {
+                            "one, joined with (& A B)"
+                        };
+                        return Err(syntax_err(
+                            at,
+                            format!("function '{fname}' has two '{sign}' clauses: write {hint}"),
+                        ));
                     }
+                    *slot = Some(r.next_form()?);
                 }
                 let Some(body_form) = body else {
                     return Err(syntax_err(
@@ -7185,7 +8174,11 @@ fn decode_compact_str_with_imports(
                         }),
                     ) = (&body_form, r.peek())
                     {
-                        return Err(trailing_paren(src, active_genes, &fname, *open, *span));
+                        return Err(if offer_repairs {
+                            trailing_paren(src, active_genes, needs, &fname, *open, *span)
+                        } else {
+                            trailing_paren_error(&fname, *open, *span)
+                        });
                     }
                 }
                 let tmpl = FnTemplate {
@@ -7206,11 +8199,18 @@ fn decode_compact_str_with_imports(
                     if repair_target == Some(&fname) {
                         return Err(syntax_err(sp, "repair requires a concrete function"));
                     }
-                    generics.insert(fname, tmpl);
+                    if generics.insert(fname.clone(), tmpl).is_some() {
+                        return Err(coded_err(
+                            "E_DUPLICATE",
+                            fsp,
+                            format!("duplicate generic function '{fname}'"),
+                        ));
+                    }
                 }
             }
             "test" => {
-                let (tname, _) = r.expect_sym("test name")?;
+                let (tname, tsp) = r.expect_sym("test name")?;
+                check_callable(&tname, "test", tsp)?;
                 let effects = parse_optional_effects(&mut r)?;
                 let mocks = parse_optional_mocks(&mut r)?;
                 if !r.eat_sym("=") && !r.eat_sym(":") && !r.eat_sym("body") {
@@ -7229,7 +8229,8 @@ fn decode_compact_str_with_imports(
                 });
             }
             "alias" => {
-                let (aname, _) = r.expect_sym("alias name")?;
+                let (aname, asp) = r.expect_sym("alias name")?;
+                check_callable(&aname, "function", asp)?;
                 // A later query by name must identify the repaired definition.
                 // Aliases take effect after lowering, regardless of source order.
                 if repair_target == Some(&aname) {
@@ -7257,15 +8258,17 @@ fn decode_compact_str_with_imports(
                 if tparams.is_empty() {
                     tparams = infer_debruijn_tparams(&[&body]);
                 }
-                if tenv.packed.contains_key(other) {
-                    return Err(syntax_err(
-                        sp,
-                        "cannot replace a packed record with a type alias",
-                    ));
-                }
-                tenv.aliases
-                    .insert(other.to_owned(), TypeAliasDef { tparams, body });
+                let span = sp;
+                tenv.register_alias(
+                    other.to_owned(),
+                    TypeAliasDef {
+                        tparams,
+                        body,
+                        span,
+                    },
+                )?;
             }
+            "!use" => return Err(syntax_err(sp, "'!use' has to start a line")),
             other => {
                 return Err(syntax_err(
                     sp,
@@ -7275,14 +8278,24 @@ fn decode_compact_str_with_imports(
         }
     }
 
+    tenv.check_declared()?;
+    if let Some(f) = concrete_fns.iter().find(|f| generics.contains_key(&f.name)) {
+        return Err(coded_err(
+            "E_DUPLICATE",
+            f.span,
+            format!(
+                "function '{}' stands here with types and elsewhere as a generic one",
+                f.name
+            ),
+        ));
+    }
+
     // Seed prelude gene signatures + binary `!use` imports + concrete module function signatures
     let mut module = Module::new(module_name);
-    for n in prelinked_nodes {
-        module.nodes.insert(n.id, n);
+    for n in needs.nodes {
+        module.nodes.insert(n.id, n.clone());
     }
-    for (al, nid) in prelinked_aliases {
-        module.aliases.insert(al, nid);
-    }
+    module.aliases.extend(needs.aliases.clone());
     let prelude_exports: BTreeSet<String> = active_genes
         .iter()
         .filter(|g| g.capsule.class == crate::genes::GeneClass::Prelude)
@@ -7327,10 +8340,12 @@ fn decode_compact_str_with_imports(
 
     let mut mb = ModuleBuilder {
         tenv,
+        tparams: BTreeMap::new(),
         generics,
+        called_generics: BTreeSet::new(),
         sigs,
         pending_mono: Vec::new(),
-        instantiated_mono: BTreeSet::new(),
+        instantiated_mono: BTreeMap::new(),
         synthesized_combinators: BTreeMap::new(),
         indexed_steps: Vec::new(),
         next_synth_id: 0,
@@ -7338,14 +8353,15 @@ fn decode_compact_str_with_imports(
 
     let mut raw_nodes = Vec::new();
     for f in &concrete_fns {
-        raw_nodes.push(lower_fn_template(&mut mb, f, &BTreeMap::new(), &f.name, 0)?);
+        raw_nodes.push(lower_fn_template(&mut mb, f, BTreeMap::new(), &f.name, 0)?);
     }
     for t in &tests {
         let mut rb = RegionBuilder::new(&mut mb, Some(&t.name), &[], &Type::Unit, 0);
+        rb.in_test = true;
         let body = rb.lower_region_form(&t.body)?;
         let _ = t.span;
         raw_nodes.push(RawNode {
-            bind: Some(t.name.clone()),
+            bind: (!t.name.starts_with("unaliased#")).then(|| t.name.clone()),
             kind: NodeKind::Test,
             params: vec![],
             return_type: Type::Unit,
@@ -7360,8 +8376,15 @@ fn decode_compact_str_with_imports(
 
     // Drain demand-driven monomorphized generic functions (including transitive generic-to-generic & combinator calls!)
     while let Some((tmpl, tsub, spec_name, depth)) = mb.pending_mono.pop() {
-        raw_nodes.push(lower_fn_template(&mut mb, &tmpl, &tsub, &spec_name, depth)?);
+        raw_nodes.push(lower_fn_template(&mut mb, &tmpl, tsub, &spec_name, depth)?);
     }
+    // Such a function is read for the types it is called with, so nothing has read these.
+    module.uncalled = mb
+        .generics
+        .keys()
+        .filter(|name| !mb.called_generics.contains(*name))
+        .cloned()
+        .collect();
 
     for (step, span) in &mb.indexed_steps {
         let Some(node) = raw_nodes.iter().find(|n| n.bind.as_ref() == Some(step)) else {
@@ -7387,6 +8410,29 @@ fn decode_compact_str_with_imports(
         raw_nodes.push(comb_node);
     }
 
+    // The same order as in `resolve_extra_aliases` of toolchain/compact.bfc: the first fault decides.
+    let mut named: BTreeSet<String> = raw_nodes
+        .iter()
+        .filter_map(|n| n.bind.clone())
+        .chain(module.aliases.keys().cloned())
+        .collect();
+    for (aname, target, sp) in &extra_aliases {
+        if target.strip_prefix('@').is_some_and(|t| !named.contains(t)) {
+            return Err(syntax_err(
+                *sp,
+                format!("alias '{aname}' targets unknown '{target}'"),
+            ));
+        }
+        if !named.insert(aname.clone()) {
+            return Err(coded_err(
+                "E_DUPLICATE",
+                *sp,
+                format!("alias '{aname}' has the name of another definition"),
+            ));
+        }
+    }
+
+    check_measures(&raw_nodes, &concrete_fns, &mb.generics)?;
     integrate_raw_nodes(&mut module, raw_nodes).map_err(|mut ds| ds.remove(0))?;
 
     let mut exercised_genes = BTreeSet::new();
@@ -7400,14 +8446,10 @@ fn decode_compact_str_with_imports(
     }
 
     for (aname, target, sp) in extra_aliases {
-        if let Some(other) = target.strip_prefix('@') {
-            let Some(&id) = module.aliases.get(other) else {
-                return Err(syntax_err(
-                    sp,
-                    format!("alias '{aname}' targets unknown '@{other}'"),
-                ));
-            };
-            module.aliases.insert(aname, id);
+        let id = if let Some(other) = target.strip_prefix('@') {
+            *module.aliases.get(other).ok_or_else(|| {
+                syntax_err(sp, format!("alias '{aname}' targets unknown '@{other}'"))
+            })?
         } else {
             let id = NodeId::from_hex(&target).map_err(|e| syntax_err(sp, e))?;
             if !module.nodes.contains_key(&id) {
@@ -7416,11 +8458,76 @@ fn decode_compact_str_with_imports(
                     format!("alias '{aname}' targets missing #{id}"),
                 ));
             }
-            module.aliases.insert(aname, id);
-        }
+            id
+        };
+        module.aliases.insert(aname, id);
     }
 
     Ok((module, exercised_genes))
+}
+
+/// The names that a node calls: its own for a call of itself, and `?` for a hole, which can become any call.
+fn called_names(node: &RawNode) -> Vec<&str> {
+    let own = node.bind.as_deref().unwrap_or_default();
+    [&node.dec, &node.pre, &node.post, &node.body]
+        .into_iter()
+        .flatten()
+        .flat_map(|region| region.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|inst| match &inst.op {
+            RawInstOp::Call(RawCallTarget::Alias(name), _) => Some(name.as_str()),
+            RawInstOp::Call(RawCallTarget::SelfNode | RawCallTarget::Scc(_), _) => Some(own),
+            RawInstOp::Resolved(InstOp::Hole { .. }) => Some("?"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A measure is compared when its function calls itself, directly or through others. Any other would be read by nobody.
+fn check_measures(
+    nodes: &[RawNode],
+    concrete: &[FnTemplate],
+    generics: &BTreeMap<String, FnTemplate>,
+) -> Result<(), Diagnostic> {
+    let own = |n: &RawNode| n.bind.clone().unwrap_or_default();
+    let mut suspects = nodes
+        .iter()
+        .filter(|n| n.dec.is_some() && !called_names(n).contains(&own(n).as_str()))
+        .peekable();
+    if suspects.peek().is_none() {
+        return Ok(());
+    }
+    let calls: BTreeMap<String, Vec<&str>> =
+        nodes.iter().map(|n| (own(n), called_names(n))).collect();
+    for node in suspects {
+        let name = own(node);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut open = called_names(node);
+        let mut returns = false;
+        while let Some(next) = open.pop() {
+            returns |= next == name || next == "?";
+            if seen.insert(next) {
+                open.extend(calls.get(next).into_iter().flatten());
+            }
+        }
+        if returns {
+            continue;
+        }
+        // An instance is called `function$types`.
+        let source = concrete.iter().find(|f| f.name == name).or_else(|| {
+            let of = |g: &&FnTemplate| name.starts_with(&format!("{}$", g.name));
+            generics.values().filter(of).max_by_key(|g| g.name.len())
+        });
+        if let Some((f, dec)) = source.and_then(|f| Some((f, f.dec.as_ref()?))) {
+            return Err(syntax_err(
+                dec.span(),
+                format!(
+                    "'{}' doesn't call itself, so nothing compares its measure '~'",
+                    f.name
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the function reads its parameter, in its body, a contract or its measure.
@@ -7558,40 +8665,33 @@ fn fold_precondition(fold: &RawNode, nodes: &[RawNode]) -> Option<RawRegion> {
 fn lower_fn_template(
     mb: &mut ModuleBuilder,
     tmpl: &FnTemplate,
-    tsub: &BTreeMap<String, CType>,
+    tparams: BTreeMap<String, CType>,
     bind_name: &str,
     mono_depth: usize,
 ) -> Result<RawNode, Diagnostic> {
     let mut params = Vec::with_capacity(tmpl.params.len());
     for p in &tmpl.params {
-        params.push(mb.tenv.resolve(&p.subst(tsub), tmpl.span, 0)?);
+        params.push(mb.tenv.resolve(&p.subst(&tparams), tmpl.span, 0)?);
     }
-    let ret_ty = mb.tenv.resolve(&tmpl.ret.subst(tsub), tmpl.span, 0)?;
+    let ret_ty = mb.tenv.resolve(&tmpl.ret.subst(&tparams), tmpl.span, 0)?;
 
-    let dec = if let Some(df) = &tmpl.dec {
-        let sub_df = subst_form_types(df, tsub);
-        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &Type::I64, mono_depth);
-        Some(rb.lower_region_form(&sub_df)?)
-    } else {
-        None
+    mb.tparams = tparams;
+    let mut lower = |form: &Form, ty: &Type| {
+        RegionBuilder::new(mb, Some(bind_name), &params, ty, mono_depth).lower_region_form(form)
     };
-    let pre = if let Some(pf) = &tmpl.pre {
-        let sub_pf = subst_form_types(pf, tsub);
-        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &Type::Bool, mono_depth);
-        Some(rb.lower_region_form(&sub_pf)?)
-    } else {
-        None
-    };
-    let post = if let Some(pf) = &tmpl.post {
-        let sub_pf = subst_form_types(pf, tsub);
-        let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &ret_ty, mono_depth);
-        Some(rb.lower_region_form(&sub_pf)?)
-    } else {
-        None
-    };
-    let sub_body = subst_form_types(&tmpl.body, tsub);
-    let mut rb = RegionBuilder::new(mb, Some(bind_name), &params, &ret_ty, mono_depth);
-    let body = rb.lower_region_form(&sub_body)?;
+    let dec = tmpl
+        .dec
+        .as_ref()
+        .map(|f| lower(f, &Type::I64))
+        .transpose()?;
+    let pre = tmpl
+        .pre
+        .as_ref()
+        .map(|f| lower(f, &Type::Bool))
+        .transpose()?;
+    let post = tmpl.post.as_ref().map(|f| lower(f, &ret_ty)).transpose()?;
+    let body = lower(&tmpl.body, &ret_ty)?;
+    mb.tparams.clear();
 
     Ok(RawNode {
         bind: if bind_name.starts_with("unaliased#") {
@@ -7621,6 +8721,20 @@ fn parse_optional_tparams(r: &mut FormReader) -> Result<Vec<String>, Diagnostic>
             let Some(s) = f.as_sym() else {
                 return Err(syntax_err(f.span(), "type parameter must be an identifier"));
             };
+            // A lower-case spelling of a built-in type is read as that type wherever it stands.
+            if !matches!(parse_angle_type_str(s, f.span())?, CType::Name(_)) {
+                return Err(coded_err(
+                    "E_RESERVED_NAME",
+                    f.span(),
+                    format!("type '{s}' is built in"),
+                ));
+            }
+            if out.iter().any(|other| other == s) {
+                return Err(syntax_err(
+                    f.span(),
+                    format!("type parameter '{s}' stands twice"),
+                ));
+            }
             out.push(s.to_owned());
         }
         Ok(out)
@@ -7663,27 +8777,35 @@ fn parse_optional_mocks(r: &mut FormReader) -> Result<TestMocks, Diagnostic> {
     if !r.eat_sym("mocks") {
         return Ok(TestMocks::default());
     }
-    let Form::Paren(entries, sp) = r.next_form()? else {
+    let form = r.next_form()?;
+    let Form::Paren(entries, _) = form else {
         return Err(syntax_err(
-            r.eof_span(),
+            form.span(),
             "'mocks' expects '((clock ...) (rand ...) ...)'",
         ));
     };
     let mut mocks = TestMocks::default();
     for ent in entries {
-        let Form::Paren(kv, esp) = ent else {
-            return Err(syntax_err(sp, "mock entry must be '(kind ...)'"));
+        let (kv, esp) = match ent {
+            Form::Paren(kv, esp) if !kv.is_empty() => (kv, esp),
+            _ => return Err(syntax_err(ent.span(), "mock entry must be '(kind ...)'")),
         };
-        let Some(kind) = kv.first().and_then(Form::as_sym) else {
+        let Some(kind) = kv[0].as_sym() else {
             return Err(syntax_err(esp, "mock kind must be a symbol"));
         };
+        if (kind == "clock" && mocks.clock.is_some()) || (kind == "rand" && mocks.rand.is_some()) {
+            return Err(syntax_err(
+                esp,
+                format!("'{kind}' stands twice in one 'mocks'"),
+            ));
+        }
         match kind {
             "clock" => {
                 let mut vals = Vec::new();
                 for v in &kv[1..] {
                     let n = v
                         .as_sym()
-                        .and_then(|s| s.parse::<i64>().ok())
+                        .and_then(parse_compact_i64_literal)
                         .ok_or_else(|| syntax_err(v.span(), "clock mock expects i64"))?;
                     vals.push(n);
                 }
@@ -7694,44 +8816,46 @@ fn parse_optional_mocks(r: &mut FormReader) -> Result<TestMocks, Diagnostic> {
                 for v in &kv[1..] {
                     let n = v
                         .as_sym()
-                        .and_then(|s| s.parse::<i64>().ok())
+                        .and_then(parse_compact_i64_literal)
                         .ok_or_else(|| syntax_err(v.span(), "rand mock expects i64"))?;
                     vals.push(n);
                 }
                 mocks.rand = Some(vals);
             }
-            "fs" => {
+            "fs" | "net" => {
+                let map = if kind == "fs" {
+                    &mut mocks.fs
+                } else {
+                    &mut mocks.net
+                };
                 for pair in &kv[1..] {
-                    let Form::Paren(p, psp) = pair else {
-                        return Err(syntax_err(pair.span(), "fs mock expects '(key b\"...\")'"));
+                    let p = match pair {
+                        Form::Paren(p, _) if p.len() == 2 => p,
+                        _ => {
+                            return Err(syntax_err(
+                                pair.span(),
+                                format!("{kind} mock expects '(key b\"...\")'"),
+                            ))
+                        }
                     };
-                    if p.len() != 2 {
-                        return Err(syntax_err(*psp, "fs mock pair expects 2 items"));
-                    }
                     let Form::Str(k, _) = &p[0] else {
-                        return Err(syntax_err(p[0].span(), "fs mock key must be string"));
+                        return Err(syntax_err(
+                            p[0].span(),
+                            format!("{kind} mock key must be string"),
+                        ));
                     };
                     let Form::Bytes(b, _) = &p[1] else {
-                        return Err(syntax_err(p[1].span(), "fs mock value must be b\"...\""));
+                        return Err(syntax_err(
+                            p[1].span(),
+                            format!("{kind} mock value must be b\"...\""),
+                        ));
                     };
-                    mocks.fs.insert(k.clone(), b.clone());
-                }
-            }
-            "net" => {
-                for pair in &kv[1..] {
-                    let Form::Paren(p, psp) = pair else {
-                        return Err(syntax_err(pair.span(), "net mock expects '(ep b\"...\")'"));
-                    };
-                    if p.len() != 2 {
-                        return Err(syntax_err(*psp, "net mock pair expects 2 items"));
+                    if map.insert(k.clone(), b.clone()).is_some() {
+                        return Err(syntax_err(
+                            p[0].span(),
+                            format!("{kind} mock has the key '{k}' twice"),
+                        ));
                     }
-                    let Form::Str(k, _) = &p[0] else {
-                        return Err(syntax_err(p[0].span(), "net mock endpoint must be string"));
-                    };
-                    let Form::Bytes(b, _) = &p[1] else {
-                        return Err(syntax_err(p[1].span(), "net mock value must be b\"...\""));
-                    };
-                    mocks.net.insert(k.clone(), b.clone());
                 }
             }
             other => return Err(syntax_err(esp, format!("unknown mock kind '{other}'"))),
@@ -7882,23 +9006,16 @@ fn format_inst_rhs(
             match target {
                 CallTarget::SelfNode => parts.push("call_self".to_owned()),
                 CallTarget::Scc(idx) => {
-                    if let Some(peer_id) = node.scc_members.get(*idx as usize) {
-                        if let Some(alias) = module.primary_alias(peer_id) {
-                            parts.push(format!("@{alias}"));
-                        } else {
-                            parts.push(format!("call_scc {idx}"));
-                        }
-                    } else {
-                        parts.push(format!("call_scc {idx}"));
+                    let peer = node.scc_members.get(*idx as usize);
+                    match peer.and_then(|id| module.primary_alias(id)) {
+                        Some(name) => parts.push(format!("@{name}")),
+                        None => parts.push(format!("call_scc {idx}")),
                     }
                 }
-                CallTarget::Node(id) => {
-                    if let Some(alias) = module.primary_alias(id) {
-                        parts.push(format!("@{alias}"));
-                    } else {
-                        parts.push(format!("#{id}"));
-                    }
-                }
+                CallTarget::Node(id) => match module.primary_alias(id) {
+                    Some(name) => parts.push(format!("@{name}")),
+                    None => parts.push(format!("#{id}")),
+                },
             }
             for o in ops {
                 parts.push(fmt_op(o));
@@ -7963,6 +9080,7 @@ fn try_fold_single_block_expr(region: &Region, module: &Module, node: &Node) -> 
     // Every `inst` must consume the top `k` register operands on the stack in exact left-to-right order!
     let mut pending_stack: Vec<u32> = Vec::new();
     let mut top_stmts: Vec<String> = Vec::new();
+    let mut drops_a_value = false;
     let mut expr_map: BTreeMap<u32, String> = BTreeMap::new();
     expr_map.insert(u32::MAX, String::new()); // non-empty sentinel for `ConstStr`/`ConstBytes` literal mode
 
@@ -8003,6 +9121,7 @@ fn try_fold_single_block_expr(region: &Region, module: &Module, node: &Node) -> 
             if !pending_stack.is_empty() {
                 return None;
             }
+            drops_a_value |= !matches!(inst.op, InstOp::Emit(_) | InstOp::Assert(_));
             top_stmts.push(rendered);
         } else if uses == 1 {
             expr_map.insert(inst.dst, rendered);
@@ -8029,6 +9148,10 @@ fn try_fold_single_block_expr(region: &Region, module: &Module, node: &Node) -> 
 
     if top_stmts.is_empty() {
         Some(final_expr)
+    } else if drops_a_value {
+        // `do` refuses to throw a value away, unless it is bound to `_`.
+        let bound: Vec<String> = top_stmts.iter().map(|s| format!("(_ {s})")).collect();
+        Some(format!("(let ({}) {final_expr})", bound.join(" ")))
     } else {
         top_stmts.push(final_expr);
         Some(format!("(do {})", top_stmts.join(" ")))
@@ -8101,6 +9224,42 @@ fn format_compact_region(region: &Region, module: &Module, node: &Node) -> Strin
         b_strs.push(header);
     }
     format!("(cfg {})", b_strs.join(" "))
+}
+
+/// `module_to_compact_wire`, read again: a text that is no `.bfc` or gives another program is refused.
+pub fn module_to_compact_source(module: &Module) -> Result<String, Vec<Diagnostic>> {
+    match module_to_compact_text(module)? {
+        (text, None) => Ok(text),
+        (_, Some(why)) => Err(vec![Diagnostic::error(
+            "E_SOURCE_IDENTITY",
+            format!("this program can't be written in .bfc: {why}"),
+        )]),
+    }
+}
+
+/// `module_to_compact_wire`, and why that text isn't a source of the module, if so.
+pub fn module_to_compact_text(
+    module: &Module,
+) -> Result<(String, Option<String>), Vec<Diagnostic>> {
+    let refuse = |why: String| vec![Diagnostic::error("E_SOURCE_IDENTITY", why)];
+    let functions = module.aliases.keys().map(|name| (name, name == "self"));
+    for (name, is_self) in std::iter::once((&module.name, false)).chain(functions) {
+        let one_word = lex_compact(name).is_ok_and(|toks| {
+            matches!(toks.as_slice(), [Tok { kind: TokKind::Sym(word), .. }] if word == name)
+        });
+        if !one_word || is_self || name.starts_with("unaliased#") {
+            return Err(refuse(format!(
+                "the name '{name}' can't be written in .bfc"
+            )));
+        }
+    }
+    let text = module_to_compact_wire(module);
+    let lack = match decode_compact_wire(text.as_bytes()) {
+        Err(errors) => errors.first().map(|e| e.message.clone()),
+        Ok(again) => (again.program_id() != module.program_id() || again.name != module.name)
+            .then(|| "its text gives another program".to_owned()),
+    };
+    Ok((text, lack))
 }
 
 /// Emits canonical, token-minimal `.bfc` compact wire representation of `module`
@@ -8209,7 +9368,7 @@ pub fn count_wire_tokens(text: &str) -> usize {
     let mut count = 0usize;
     while pos < bytes.len() {
         let b = bytes[pos];
-        if b.is_ascii_whitespace() {
+        if is_space(b) {
             pos += 1;
             continue;
         }
@@ -8229,7 +9388,7 @@ pub fn count_wire_tokens(text: &str) -> usize {
         }
         count += 1;
         while pos < bytes.len()
-            && !bytes[pos].is_ascii_whitespace()
+            && !is_space(bytes[pos])
             && !matches!(
                 bytes[pos],
                 b'{' | b'}' | b'[' | b']' | b'(' | b')' | b':' | b',' | b'"' | b';'

@@ -533,14 +533,14 @@ fn guide_profile_known (S) -> B =
 fn guide_profile_text (S) -> S =
   (case $0
     ("first" "fn f 2:(sadd $0 $1) clamp")
-    ("int" "fn f 3:(+ $0 $1) ops:+ - * < == & | if sel clamp sadd sdiv_or bits putbits; (fold (range a n) z @g x)->g(acc,i,x)")
-    ("adt" "T0=(* '0 '1); adt E=Lit(I)|Add(E E); fn f(I)->R<S,I>:(|> (@g $0)? (sadd 1) ok); (cata e 0 ((Lit x) x) ((Add a b) (sadd a b)))")
-    ("total" "fn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)")
+    ("int" "fn g(I I I)->I:(sadd $0 (smul $1 $2))\nfn f(I)->I:(fold (range 0 9) 0 @g $0)\n; g gets acc,item,extra. < == & | if clamp sdiv_or bits")
+    ("adt" "adt E = Lit(I) | Add(E E)\nfn sum(E)->I:(cata $0 0 ((Lit x) x) ((Add a b) (sadd a b)))\nfn half(I)->R<S,I>:(if (== (% $0 2) 0) (ok (/ $0 2)) (err \"odd\"))\nfn f(I)->R<S,I>:(|> (@half $0)? (sadd 1) ok)\n; tuple: type (* I S), value (tup 1 \"a\"), first field (.0 t)")
+    ("total" "fn f(I)->R<S,I> ! (match $ret ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99))\n; BigInt: (bi x) (bi+ a b) (bi* a b) (bi_to_str a)")
     ("core" "{\"ir_version\":2,\"name\":\"m\",\"type_pool\":[{\"sum\":[\"str\",\"i64\"]}],\"declarations\":[{\"k\":\"fn\",\"bind\":\"f\",\"in\":[\"i64\"],\"out\":0,\"eff\":[],\"body\":{\"b\":[{\"p\":[],\"i\":[[0,\"inj\",1,0,\"$0\"]],\"t\":[\"ret\",\"%0\"]}]}}]}")
-    ("game" "!bf2p m; !rec R(x:I y:I); !fn f(R I)->R %nx = sadd $0.x $1 ret (upd R $0 x %nx)")
-    ("bitstruct" "(bitstruct Pte (valid 0 1 B) (rw 1 1 B) (pfn 12 36)); fn p(I)->I:(putfield Pte $0 valid true rw false)")
-    ("verify" "fn step(I)->I ~ (clamp $0 0 64) ? (>= $0 0) ! (>= $ret 0):(if (<= $0 0) 0 (@step (ssub $0 1)))")
-    ("meta" "!bf2 policy; fn score(I I)->I:(sadd (clamp $0 0 500) $1); test t:(assert (== (@score 10 5) 15))")
+    ("game" "!bf2p m\n!rec R(x:I y:I)\n!fn f(R I)->R\n  %nx = sadd $0.x $1\n  ret (upd $0 x %nx)")
+    ("bitstruct" "bitstruct Pte((valid 0 1 B) (rw 1 1 B) (pfn 12 36))\nfn p(I)->I:(putfield Pte $0 valid true rw false)")
+    ("verify" "fn step(I)->I ~ $0 ? (>= $0 0) ! (== $ret 0):(if (<= $0 0) 0 (@step (- $0 1)))")
+    ("meta" "!bf2 policy\nfn score(I I)->I:(sadd (clamp $0 0 500) $1)\ntest t:(assert (== (@score 10 5) 15))")
     (_ ""))
 
 fn guide_required_intrinsics (S) -> [S] =
@@ -1471,28 +1471,15 @@ fn strip_hash_prefix (S) -> S =
       (match (str_slice $0 1 n) ((_) $0) ((s) s))
       $0))
 
-fn ascii_lower_hex_byte (I) -> I =
-  (if (& (>= $0 65) (<= $0 70))
-    (w+ $0 32)
-    (if (| (& (>= $0 48) (<= $0 57)) (& (>= $0 97) (<= $0 102)))
-      $0
-      -1))
-
-fn normalize_hex_prefix_loop (Y I I Y) -> O<S> ~ (sel (<= (w- $2 $1) 0) 0 (w- $2 $1)) =
-  (if (>= $1 $2)
-    (bytes_to_str $3)
-    (let ((lo (@ascii_lower_hex_byte (@bin.byte_u $0 $1))))
-      (if (< lo 0)
-        (none O<S>)
-        (@normalize_hex_prefix_loop $0 (w+ $1 1) $2 (bytes_concat $3 (@bin.u8 lo))))))
+fn is_low_hex_step (B I Y) -> B =
+  (let ((b (@bin.byte_u $2 $1))) (& $0 (| (& (>= b 48) (<= b 57)) (& (>= b 97) (<= b 102)))))
+fn is_low_hex (S) -> B = (let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) true @is_low_hex_step b))
 
 fn parse_node_id_hex (S) -> R<S,Y> =
   (let ((clean (@strip_hash_prefix $0)))
     (if (!= (str_len clean) 64)
       (err (str_concat "E_PATCH: NodeId hex must be 64 lowercase hex chars, got length " (i64_to_str (str_len clean))))
-      (match (@normalize_hex_prefix_loop (str_to_bytes clean) 0 64 b"")
-        ((_) (err (str_concat "E_PATCH: invalid hex in '" (str_concat $0 "'"))))
-        ((low) (@bin.hex_to_bytes low)))))
+      (if (@is_low_hex clean) (@bin.hex_to_bytes clean) (err (@join_texts (list S "E_PATCH: invalid hex in '" $0 "'"))))))
 
 fn match_prefix_node_step ([Y] Y S) -> [Y] =
   (let ((h (@bin.bytes_to_hex $1))
@@ -1506,42 +1493,17 @@ fn resolve_node_in_mod (CoreMod S) -> O<Node> =
     ((_)
       (match (@parse_node_id_hex $1)
         ((_)
-          (let ((clean (@strip_hash_prefix $1))
-                (clen (str_len clean)))
-            (if (< clen 6)
+          (let ((clean (@strip_hash_prefix $1)))
+            (if (| (< (str_len clean) 6) (! (@is_low_hex clean)))
               (none O<Node>)
-              (match (@normalize_hex_prefix_loop (str_to_bytes clean) 0 clen b"")
-                ((_) (none O<Node>))
-                ((low)
-                  (let ((hits (fold (map_keys (.2 $0)) (list_new Y) @match_prefix_node_step low)))
-                    (if (== (list_len hits) 1)
-                      (map_get (.2 $0) (@ir.bytes_u hits 0))
-                      (none O<Node>))))))))
+              (let ((hits (fold (map_keys (.2 $0)) (list_new Y) @match_prefix_node_step clean)))
+                (if (== (list_len hits) 1)
+                  (map_get (.2 $0) (@ir.bytes_u hits 0))
+                  (none O<Node>))))))
         ((full_id) (map_get (.2 $0) full_id))))
     ((aid) (map_get (.2 $0) aid)))
 
 ; --- Reverse-Impact Test Selection (`affected_test_ids`) ---
-
-fn expand_rev_caller_step ({Y B} Y (* {Y Node} {Y B})) -> {Y B} =
-  (if (get_or $0 $1 false)
-    $0
-    (match (map_get (.0 $2) $1)
-      ((_) $0)
-      ((node)
-        (let ((deps (@node_dependencies node))
-              (hits (fold deps false @any_dep_in_set_step (.1 $2))))
-          (if hits (map_put $0 $1 true) $0)))))
-
-fn any_dep_in_set_step (B Y {Y B}) -> B =
-  (| $0 (get_or $2 $1 false))
-
-fn rev_closure_loop ({Y Node} [Y] {Y B} I) -> {Y B} ~ (sel (<= $3 0) 0 $3) =
-  (if (<= $3 0)
-    $2
-    (let ((nxt (fold $1 $2 @expand_rev_caller_step (tup $0 $2))))
-      (if (== (map_len nxt) (map_len $2))
-        nxt
-        (@rev_closure_loop $0 $1 nxt (w- $3 1)))))
 
 fn filter_test_node_step ([Y] Y {Y Node}) -> [Y] =
   (match (map_get $2 $1)
@@ -1549,8 +1511,8 @@ fn filter_test_node_step ([Y] Y {Y Node}) -> [Y] =
     ((n) (if (== (.2 n) 1) (list_push $0 $1) $0)))
 
 fn affected_test_ids (CoreMod {Y B}) -> [Y] =
-  (let ((all_ids (map_keys (.2 $0)))
-        (vis (@rev_closure_loop (.2 $0) all_ids $1 (list_len all_ids))))
+  (let ((callers (fold (map_keys (.2 $0)) (map_new Y [Y]) @callers_step (.2 $0) (map_new Y (* [S] [S]))))
+        (vis (@reach_loop (map_keys $1) $1 callers (w+ (map_len (.2 $0)) 1))))
     (fold (map_keys vis) (list_new Y) @filter_test_node_step (.2 $0)))
 
 ; --- Typed Hole Synthesis Brief Extraction (`extract_holes` / `holes_json`) ---
@@ -2166,119 +2128,205 @@ fn check_cas_hole_step ((R S [S]) I (* [JsonNode] CoreMod)) -> (R S [S]) =
                     (ok (list_push bad (@patch_diag "E_CAS_MISMATCH" (@join_texts (list S "expected unfilled hole ?" (i64_to_str hid) " in '" (.2 tn) "', but hole is absent or already filled"))
                                          (@join_texts (list S "\"hole_id\":" (i64_to_str hid) "," at))))))))))))))
 
-; --- Unison-style DAG Caller Update Propagation & Reachability GC ---
+; --- Functions in the place of others ---
+; A patch gives what compiling the edited text would give. The functions of an operation get their names. What calls such a name is built again
+; together with them, and so is what calls that. Another name of a replaced function stays with the old one. The module doesn't keep which of
+; its names a caller meant, so then the callers have to be given too.
 
-fn rewrite_inst_callee_step ((* [Inst] B) Inst {Y Y}) -> (* [Inst] B) =
-  (if (& (== (.1 $1) 96) (== (.7 $1) 0))
-    (match (map_get $2 (.9 $1))
-      ((_) (tup (list_push (.0 $0) $1) (.1 $0)))
-      ((new_cid)
-        (let ((ri (tup (.0 $1) 96 (.2 $1) (.3 $1) (.4 $1) (.5 $1) (.6 $1) 0 "" new_cid (.10 $1))))
-          (tup (list_push (.0 $0) ri) true))))
-    (tup (list_push (.0 $0) $1) (.1 $0)))
+; what becomes of the callers of a replaced function and of a test without a name: (whether they stay as they are, whether such a test goes)
+type Upkeep = (* B B)
+; the names of each function: (those that the operation gives, the others)
+type NamesOf = {Y (* [S] [S])}
+; (these names, the old functions that are built again, the names that the operation gives, all names of the module before it)
+type Plan = (* NamesOf {Y B} {S B} {S Y})
 
-fn rewrite_block_callee_step ((* [Block] B) Block {Y Y}) -> (* [Block] B) =
-  (let ((ist (fold (.4 $1) (tup (list_new Inst) (.1 $0)) @rewrite_inst_callee_step $2))
-        (nb (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (.0 ist) (.5 $1))))
-    (tup (list_push (.0 $0) nb) (.1 ist)))
+fn put_text_step ({S B} S) -> {S B} = (map_put $0 $1 true)
+fn put_bind_step ({S B} Node) -> {S B} = (match (.1 $1) ((_) $0) ((name) (map_put $0 name true)))
 
-fn rewrite_opt_reg_callees (OptRegion {Y Y}) -> (* OptRegion B) =
-  (match $0
-    ((_) (tup (none OptRegion) false))
-    ((bs)
-      (let ((bst (fold bs (tup (list_new Block) false) @rewrite_block_callee_step $1)))
-        (if (.1 bst)
-          (tup (@ir.canonicalize_opt_region (some OptRegion (.0 bst))) true)
-          (tup $0 false)))))
+fn both_names (NamesOf Y) -> (* [S] [S]) = (get_or $0 $1 (tup (list S) (list S)))
+fn names_of_step (NamesOf S {S Y} {S B}) -> NamesOf =
+  (let ((id (get_or $2 $1 b""))
+        (had (@both_names $0 id)))
+    (map_put $0 id (if (get_or $3 $1 false) (tup (list_push (.0 had) $1) (.1 had)) (tup (.0 had) (list_push (.1 had) $1)))))
+fn is_given (Y NamesOf) -> B = (> (list_len (.0 (@both_names $1 $0))) 0)
 
-fn canonicalize_node_with_id ([TypeEntry] Node) -> Node =
-  (let ((r_dec (@ir.canonicalize_opt_region (.7 $1)))
-        (r_pre (@ir.canonicalize_opt_region (.8 $1)))
-        (r_post (@ir.canonicalize_opt_region (.9 $1)))
-        (r_body (@ir.canonicalize_opt_region (.10 $1)))
-        (n0 (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (.4 $1) (.5 $1) (.6 $1) r_dec r_pre r_post r_body (.11 $1)))
-        (nid (@hash.standalone_node_id $0 n0)))
-    (tup nid (.1 n0) (.2 n0) (.3 n0) (.4 n0) (.5 n0) (.6 n0) r_dec r_pre r_post r_body (.11 n0)))
+; the name of what replaces the function $1 under all of its names
+fn heir (NamesOf Y) -> (+ U S) =
+  (let ((names (@both_names $0 $1))) (if (== (list_len (.1 names)) 0) (list_get (.0 names) 0) none))
+fn has_heir (Y NamesOf) -> B = (match (@heir $1 $0) ((_) false) ((_) true))
 
-fn find_rewritten_caller_step ([(* Y Node)] Y (* CoreMod {Y Y})) -> [(* Y Node)] =
-  (let ((cm (.0 $2))
-        (mapping (.1 $2)))
-    (match (map_get mapping $1)
-      ((_)
-        (match (map_get (.2 cm) $1)
-          ((_) $0)
-          ((node)
-            (if (> (list_len (.6 node)) 0)
-              $0
-              (let ((r0 (@rewrite_opt_reg_callees (.7 node) mapping))
-                    (r1 (@rewrite_opt_reg_callees (.8 node) mapping))
-                    (r2 (@rewrite_opt_reg_callees (.9 node) mapping))
-                    (r3 (@rewrite_opt_reg_callees (.10 node) mapping))
-                    (changed (| (.1 r0) (.1 r1) (.1 r2) (.1 r3))))
-                (if (not changed)
-                  $0
-                  (let ((upd (@canonicalize_node_with_id (.1 cm)
-                               (tup $1 (.1 node) (.2 node) (.3 node) (.4 node) (.5 node) (.6 node)
-                                    (.0 r0) (.0 r1) (.0 r2) (.0 r3) (.11 node)))))
-                    (if (!= (.0 upd) $1)
-                      (list_push $0 (tup $1 upd))
-                      $0))))))))
-      ((_) $0)))
+fn id_name (Y) -> S = (str_concat "#" (@bin.bytes_to_hex $0))
+fn short_id (Y) -> S = (let ((name (@id_name $0))) (match (str_slice name 0 13) ((_) name) ((s) s)))
+; the name of the old function $1 while it is built again
+fn kept_name (NamesOf Y) -> S = (get_or (.1 (@both_names $0 $1)) 0 (@id_name $1))
 
-fn repoint_alias_step ({S Y} S (* {S Y} Y Y)) -> {S Y} =
-  (let ((cur (get_or (.0 $2) $1 b"")))
-    (if (== cur (.1 $2))
-      (map_put $0 $1 (.2 $2))
-      (map_put $0 $1 cur)))
+; how a function that is built now calls what was the function $1: (the kind of the call, the name, the id)
+fn called (Plan Y) -> (* I S Y) =
+  (match (@heir (.0 $0) $1)
+    ((_) (if (get_or (.1 $0) $1 false) (tup 3 (@kept_name (.0 $0) $1) b"") (tup 0 "" $1)))
+    ((name) (tup 3 name b"")))
 
-fn repoint_aliases ({S Y} Y Y) -> {S Y} =
-  (fold (map_keys $0) (map_new S Y) @repoint_alias_step (tup $0 $1 $2))
+; The same for the call $0. $2: the operation gives this function, and then its call of a replaced one by the id stays, for `by_id_step`. $3: its group.
+fn call_now (Inst Plan B [Y]) -> (* I S Y) =
+  (case (.7 $0)
+    (0 (if (& $2 (@has_heir (.9 $0) (.0 $1))) (tup 0 "" (.9 $0)) (@called $1 (.9 $0))))
+    (2 (@called $1 (get_or $3 (.2 $0) b"")))
+    (3 (if (get_or (.2 $1) (.8 $0) false) (tup 3 (.8 $0) b"") (@called $1 (get_or (.3 $1) (.8 $0) b""))))
+    (_ (tup 1 "" b"")))
+fn call_now_step ([Inst] Inst Plan B [Y]) -> [Inst] =
+  (list_push $0
+    (if (| (!= (.1 $1) 96) (& $3 (== (.7 $1) 2))) $1
+      (let ((to (@call_now $1 $2 $3 $4))) (tup (.0 $1) 96 0 0 0 "" b"" (.0 to) (.1 to) (.2 to) (.10 $1)))))
+fn calls_now_step ([Block] Block Plan B [Y]) -> [Block] =
+  (list_push $0 (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (fold (.4 $1) (list Inst) @call_now_step $2 $3 $4) (.5 $1)))
+fn calls_now (OptRegion Plan B [Y]) -> OptRegion =
+  (match $0 ((_) none) ((blocks) (some (fold blocks (list Block) @calls_now_step $1 $2 $3))))
 
-fn apply_rewrite_item_step ((* CoreMod {Y Y} {Y B}) (* Y Node)) -> (* CoreMod {Y Y} {Y B}) =
-  (let ((cm (.0 $0))
-        (mapping (.1 $0))
-        (touched (.2 $0))
-        (old_id (.0 $1))
-        (new_node (.1 $1))
-        (new_id (.0 new_node))
-        (nds2 (map_put (map_del (.2 cm) old_id) new_id new_node))
-        (als2 (@repoint_aliases (.3 cm) old_id new_id))
-        (cmap2 (map_del (@cert_entries_to_map (.4 cm)) old_id))
-        (certs2 (fold (map_keys cmap2) (list_new CertEntry) @cert_map_to_entry_step cmap2))
-        (cm2 (tup (.0 cm) (.1 cm) nds2 als2 certs2)))
-    (tup cm2 (map_put mapping old_id new_id) (map_put touched new_id true)))
+; the function $0 as it is built now, under the name $1
+fn built_now (Node (+ U S) Plan B) -> Node =
+  (let ((group (.6 $0)))
+    (tup (.0 $0) $1 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (list Y)
+         (@calls_now (.7 $0) $2 $3 group) (@calls_now (.8 $0) $2 $3 group) (@calls_now (.9 $0) $2 $3 group) (@calls_now (.10 $0) $2 $3 group) (.11 $0)))
+fn given_now_step ([Node] Node Plan) -> [Node] = (list_push $0 (@built_now $1 (.1 $1) $2 true))
+fn built_again_step ([Node] Y {Y Node} Plan) -> [Node] =
+  (match (map_get $2 $1) ((_) $0) ((n) (list_push $0 (@built_now n (some (+ U S) (@kept_name (.0 $3) $1)) $3 false))))
 
-fn propagate_replacements_loop (CoreMod {Y Y} {Y B} I) -> (* CoreMod {Y B}) ~ (sel (<= $3 0) 0 $3) =
-  (if (<= $3 0)
-    (tup $0 $2)
-    (let ((rewritten (fold (map_keys (.2 $0)) (list_new (* Y Node)) @find_rewritten_caller_step (tup $0 $1))))
-      (if (== (list_len rewritten) 0)
-        (tup $0 $2)
-        (let ((st (fold rewritten (tup $0 $1 $2) @apply_rewrite_item_step)))
-          (@propagate_replacements_loop (.0 st) (.1 st) (.2 st) (w- $3 1))))))
+; what calls each function, without the callers that are replaced themselves
+fn callers_step ({Y [Y]} Y {Y Node} NamesOf) -> {Y [Y]} =
+  (if (@has_heir $1 $3) $0 (match (map_get $2 $1) ((_) $0) ((n) (fold (@node_dependencies n) $0 @caller_step $1))))
+fn caller_step ({Y [Y]} Y Y) -> {Y [Y]} = (if (== $1 $2) $0 (map_put $0 $1 (list_push (get_or $0 $1 (list Y)) $2)))
 
-fn propagate_replacements (CoreMod {Y Y} {Y B}) -> (* CoreMod {Y B}) =
-  (@propagate_replacements_loop $0 $1 $2 (w+ (map_len (.2 $0)) 1))
+; $1 and all that $2 leads to from $0, in at most $3 steps
+fn reach_loop ([Y] {Y B} {Y [Y]} I) -> {Y B} ~ (@from_zero $3) =
+  (if (| (== (list_len $0) 0) (<= $3 0)) $1
+    (let ((st (fold $0 (tup (list Y) $1) @reach_step $2))) (@reach_loop (.0 st) (.1 st) $2 (w- $3 1))))
+fn reach_step ((* [Y] {Y B}) Y {Y [Y]}) -> (* [Y] {Y B}) = (fold (get_or $2 $1 (list Y)) $0 @reach_new_step)
+fn reach_new_step ((* [Y] {Y B}) Y) -> (* [Y] {Y B}) =
+  (if (get_or (.1 $0) $1 false) $0 (tup (list_push (.0 $0) $1) (map_put (.1 $0) $1 true)))
+
+; whether the old function $0 of $1 goes, when $2 are the new ones
+fn goes (Y {Y Node} {Y Node} Upkeep) -> B =
+  (if (match (map_get $2 $0) ((_) false) ((_) true)) false
+    (| (! (.0 $3)) (& (.1 $3) (match (map_get $1 $0) ((_) false) ((n) (== (.2 n) 1))))))
+fn push_id_step ([Y] Y) -> [Y] = (list_push $0 $1)
+fn del_node_step ({Y Node} Y) -> {Y Node} = (map_del $0 $1)
+fn put_node_step ({Y Node} Y {Y Node}) -> {Y Node} = (match (map_get $2 $1) ((_) $0) ((n) (map_put $0 $1 n)))
+fn is_other_cert (CertEntry {Y B}) -> B = (! (get_or $1 (.0 $0) false))
+; the module $0 without the nodes $1
+fn without_nodes (CoreMod [Y]) -> CoreMod =
+  (tup (.0 $0) (.1 $0) (fold $1 (.2 $0) @del_node_step) (.3 $0) (filter (.4 $0) @is_other_cert (fold $1 (map_new Y B) @put_id_true_step)))
+; the same without the test $1, if this has just lost its last name
+fn without_unnamed (CoreMod Y) -> CoreMod =
+  (match (@opt_primary_alias (.3 $0) $1)
+    ((_) (match (map_get (.2 $0) $1) ((_) $0) ((n) (if (== (.2 n) 1) (@without_nodes $0 (list Y $1)) $0))))
+    ((_) $0))
+
+; the names $0 where $1 has what is called $2 now
+fn name_new_step ({S Y} S {S Y}) -> {S Y} = (map_put $0 $1 (get_or $2 $1 b""))
+fn names_follow_step ({S Y} Y NamesOf {S Y}) -> {S Y} = (fold (.1 (@both_names $2 $1)) $0 @name_follows_step (get_or $3 (@kept_name $2 $1) b""))
+fn name_follows_step ({S Y} S Y) -> {S Y} = (map_put $0 $1 $2)
+
+fn touch_name_step ({Y B} S {S Y}) -> {Y B} = (map_put $0 (get_or $2 $1 b"") true)
+fn touch_unnamed_step ({Y B} Y {Y Node}) -> {Y B} =
+  (match (map_get $2 $1) ((_) $0) ((n) (match (.1 n) ((_) (map_put $0 $1 true)) ((_) $0))))
+fn touch_changed_step ({Y B} Y NamesOf {S Y}) -> {Y B} =
+  (let ((id (get_or $3 (@kept_name $2 $1) b""))) (if (== id $1) $0 (map_put $0 id true)))
+
+; `'a', 'b' and 3 more`
+fn listed_names ([S]) -> S =
+  (let ((n (list_len $0))
+        (first (fold (range 0 (clamp n 0 8)) "" @listed_name_step $0)))
+    (if (<= n 8) first (@join_texts (list S first " and " (i64_to_str (w- n 8)) " more"))))
+fn listed_name_step (S I [S]) -> S = (@join_texts (list S $0 (if (== $0 "") "" ", ") "'" (get_or $2 $1 "") "'"))
+
+fn label_step ({S B} Y (* NamesOf {S Y} {S Y} {Y B}) B) -> {S B} =
+  (let ((id (get_or (.1 $2) (@kept_name (.0 $2) $1) b"")))
+    (if (& $3 (! (get_or (.3 $2) id false))) $0
+      (map_put $0 (match (@opt_primary_alias (.2 $2) id) ((_) (@short_id id)) ((name) name)) true)))
+
+; The callers of the old function $1 when its names stand for different functions now. $2: the names, those of what was built, all names now, what is
+; used. $4: only a caller counts that is used.
+fn unsure_step ({S B} Y (* NamesOf {S Y} {S Y} {Y B}) {Y [Y]} B) -> {S B} =
+  (let ((names (@both_names (.0 $2) $1))
+        (all (map_keys (fold (.1 names) (fold (.0 names) (map_new S B) @put_text_step) @put_text_step)))
+        (now (fold all (map_new Y B) @touch_name_step (.2 $2)))
+        (unsure (if (< (map_len now) 2) (list S) (map_keys (fold (get_or $3 $1 (list Y)) (map_new S B) @label_step $2 $4)))))
+    (if (== (list_len unsure) 0) $0
+      (map_put $0
+        (@join_texts (list S (@listed_names all) " are one function in this module, because their code was the same, so it can't tell which of these names is meant in "
+                             (@listed_names unsure) ": give the callers in the same upsert_batch as " (@listed_names (.0 names))
+                             ", or say \"preserve_old_callers\": true, which leaves them as they are"))
+        true)))
+
+; the calls in the given function $1 that name a replaced one by its id
+fn by_id_step ({S B} Node NamesOf {S Y}) -> {S B} = (fold (@node_dependencies $1) $0 @by_id_call_step (.1 $1) $2 $3)
+fn by_id_call_step ({S B} Y (+ U S) NamesOf {S Y}) -> {S B} =
+  (match (@heir $3 $1)
+    ((_) $0)
+    ((name)
+      (if (== (get_or $4 name b"") $1) $0
+        (map_put $0
+          (@join_texts (list S (match $2 ((_) "a test") ((bind) (@join_texts (list S "'" bind "'")))) " calls " (@short_id $1)
+                               " by its id, but this operation replaces that function: call the new one by its name, or say \"preserve_old_callers\": true, which keeps the old one"))
+          true))))
+
+fn patch_fault (S) -> S = (@fault "E_PATCH" (tup (none (+ U S)) "" -1) $0)
+
+; the module $0 with the functions $1 under their names; $3 with the nodes that are new
+fn put_declarations (CoreMod [Node] Upkeep {Y B}) -> (R S (* CoreMod {Y B})) =
+  (let ((_ (@unless_faults (@name_errors $1 (.3 $0)))?)
+        (steps (w+ (map_len (.2 $0)) 1))
+        (binds (fold $1 (map_new S B) @put_bind_step))
+        (names (fold (map_keys (.3 $0)) (map_new Y (* [S] [S])) @names_of_step (.3 $0) binds))
+        (callers (if (.0 $2) (map_new Y [Y]) (fold (map_keys (.2 $0)) (map_new Y [Y]) @callers_step (.2 $0) names)))
+        (renamed (filter (map_keys names) @is_given names))
+        (again (@reach_loop renamed (map_new Y B) callers steps))
+        (old (map_keys again))
+        (plan (tup names again binds (.3 $0)))
+        (nodes (fold $1 (fold old (list Node) @built_again_step (.2 $0) plan) @given_now_step plan))
+        (m (@hash.integrate_wire_doc (tup (.0 $0) (.1 $0) nodes (map_new S S)))?)
+        (gone (filter (fold old (filter (map_keys names) @has_heir names) @push_id_step) @goes (.2 $0) (.2 m) $2))
+        (rest (@without_nodes $0 gone))
+        (als (fold old (fold (map_keys binds) (.3 $0) @name_new_step (.3 m)) @names_follow_step names (.3 m)))
+        (cm (tup (.0 $0) (.1 $0) (fold (map_keys (.2 m)) (.2 rest) @put_node_step (.2 m)) als (.4 rest)))
+        (used (if (.1 $2) (@reachable cm) (map_new Y B)))
+        (unsure (fold renamed (map_new S B) @unsure_step (tup names (.3 m) als used) callers (.1 $2)))
+        (_ (@unless_faults (map (map_keys (if (.0 $2) unsure (fold $1 unsure @by_id_step names als))) @patch_fault))?)
+        (t1 (fold (map_keys binds) $3 @touch_name_step (.3 m)))
+        (t2 (fold (map_keys (.2 m)) t1 @touch_unnamed_step (.2 m))))
+    (ok (tup cm (fold old t2 @touch_changed_step names (.3 m)))))
+
+; the names that an operation on $1 means, which leads to the function $2: this one, or all of them when it is an id
+fn names_meant (CoreMod S Node) -> [S] =
+  (match (map_get (.3 $0) $1) ((_) (@node_all_aliases (.3 $0) (.0 $2))) ((_) (list S $1)))
+
+fn copy_as_step ([Node] S Node) -> [Node] =
+  (list_push $0 (tup b"" (some (+ U S) $1) (.2 $2) (.3 $2) (.4 $2) (.5 $2) (.6 $2) (.7 $2) (.8 $2) (.9 $2) (.10 $2) (.11 $2)))
+fn with_names (CoreMod {S Y}) -> CoreMod = (tup (.0 $0) (.1 $0) (.2 $0) $1 (.4 $0))
+
+; the module $0 with $2, edited, in the place of the old function with its id, under the names $1
+fn replace_node (CoreMod [S] Node Upkeep {Y B}) -> (R S (* CoreMod {Y B})) =
+  (if (> (list_len $1) 0) (@put_declarations $0 (fold $1 (list Node) @copy_as_step $2) $3 $4)
+    (let ((name (@id_name (.0 $2)))
+          (st (@put_declarations (@with_names $0 (map_put (.3 $0) name (.0 $2))) (@copy_as_step (list Node) name $2) $3 $4)?))
+      (ok (tup (@with_names (.0 st) (map_del (.3 (.0 st)) name)) (.1 st)))))
 
 ; --- Patch Operations (`upsert`, `upsert_batch`, `fill_hole`, `patch_block`, `set_alias`, `remove_alias`) ---
 
-fn resolve_inst_in_mod (Inst {S Y} Y) -> R<S,Inst> =
-  (if (& (== (.1 $0) 96) (== (.7 $0) 3))
-    (let ((al (.8 $0)))
-      (match (map_get $1 al)
-        ((_) (err (str_concat "E_NAME: unknown function alias '@" (str_concat al "'"))))
-        ((tid)
-          (if (== tid $2)
-            (ok (tup (.0 $0) 96 0 0 0 "" b"" 1 "" b"" (.10 $0)))
-            (ok (tup (.0 $0) 96 0 0 0 "" b"" 0 "" tid (.10 $0)))))))
-    (ok $0))
+; The instruction $0 that an operation puts into a function with the names $2. It calls itself by one of them; what no other name leads to is refused.
+fn known_call (Inst {S Y} [S]) -> (R S Inst) =
+  (if (! (& (== (.1 $0) 96) (== (.7 $0) 3))) (ok $0)
+    (if (fold $2 false @is_text_step (.8 $0)) (ok (tup (.0 $0) 96 0 0 0 "" b"" 1 "" b"" (.10 $0)))
+      (match (map_get $1 (.8 $0))
+        ((_) (err (@join_texts (list S "E_NAME: unknown function alias '@" (.8 $0) "'"))))
+        ((_) (ok $0)))))
 
-fn parse_fill_inst_step ((R S (* [Inst] [TypeEntry] {TypeEntry I})) I (* [JsonNode] {S (* I I)} {S Y} Y)) -> (R S (* [Inst] [TypeEntry] {TypeEntry I})) =
+fn parse_fill_inst_step ((R S (* [Inst] [TypeEntry] {TypeEntry I})) I (* [JsonNode] {S (* I I)} {S Y} [S])) -> (R S (* [Inst] [TypeEntry] {TypeEntry I})) =
   (let ((st (? $0))
         (e (@inst_fault (tup (.0 $2) (list I)) $1 (.1 $2)))
         (_ (if (== e "") (ok (R S U) ()) (err (R S U) (str_concat "E_WIRE: " e)))?)
         (p (@wire.parse_inst (.0 $2) $1 (.1 st) (.2 st) (.1 $2))?)
-        (ri (@resolve_inst_in_mod (.0 p) (.2 $2) (.3 $2))?))
+        (ri (@known_call (.0 p) (.2 $2) (.3 $2))?))
     (ok (tup (list_push (.0 st) ri) (.1 p) (.2 p))))
 
 fn splice_hole_inst_step ((* [Inst] B) Inst (* I [Inst] Op)) -> (* [Inst] B) =
@@ -2305,34 +2353,17 @@ fn splice_hole_opt_reg (OptRegion I [Inst] Op) -> (* OptRegion B) =
       (let ((bst (fold bs (tup (list_new Block) false) @splice_hole_block_step (tup $1 $2 $3))))
         (tup (some OptRegion (.0 bst)) (.1 bst)))))
 
-fn replace_single_node (CoreMod Node Node {Y B}) -> (* CoreMod {Y B}) =
-  (let ((old_id (.0 $1))
-        (new_id (.0 $2))
-        (nds1 (map_put (.2 $0) new_id $2))
-        (cmap1 (map_del (@cert_entries_to_map (.4 $0)) old_id))
-        (certs1 (fold (map_keys cmap1) (list_new CertEntry) @cert_map_to_entry_step cmap1))
-        (touched1 (map_put $3 new_id true)))
-    (if (== old_id new_id)
-      (tup (tup (.0 $0) (.1 $0) nds1 (.3 $0) certs1) touched1)
-      (let ((nds2 (map_del nds1 old_id))
-            (als2 (@repoint_aliases (.3 $0) old_id new_id))
-            (cm2 (tup (.0 $0) (.1 $0) nds2 als2 certs1)))
-        (@propagate_replacements cm2 (map_put (map_new Y Y) old_id new_id) touched1))))
-
 ; a refusal without its code
 fn reason (S) -> S = (if (@is_wire_refusal (str_to_bytes $0)) (@after $0 8) $0)
 fn is_wire_refusal (Y) -> B =
   (match (bytes_slice $0 0 8) ((_) false) ((b) (== b b"455f574952453a20")))
-
-fn is_name_refusal (Y) -> B =
-  (match (bytes_slice $0 0 8) ((_) false) ((b) (== b (str_to_bytes "E_NAME: "))))
 
 fn fill_error ((R S (* [Inst] [TypeEntry] {TypeEntry I}))) -> (R S (* [Inst] [TypeEntry] {TypeEntry I})) =
   (match $0
     ((e) (if (@is_wire_refusal (str_to_bytes e)) (err (str_concat "E_PATCH: fill_hole inst: " (@reason e))) (err e)))
     ((v) (ok v)))
 
-fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* CoreMod {Y B})) =
+fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)} Upkeep) -> (R S (* CoreMod {Y B})) =
   (let ((t_idx (match (map_get $3 "target") ((_) -1) ((i) i)))
         (h_idx (match (map_get $3 "hole_id") ((_) -1) ((i) i)))
         (r_idx (match (map_get $3 "result") ((_) -1) ((i) i))))
@@ -2353,8 +2384,9 @@ fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* Co
                                           (if (== (.0 ijn) 4) (.3 ijn) (list_new I))))))
                     (tps0 (.1 $0))
                     (tpm0 (@build_tp_map tps0))
+                    (names (@names_meant $0 tname old_node))
                     (ist (@fill_error (fold inst_jidxs (ok (R S (* [Inst] [TypeEntry] {TypeEntry I})) (tup (list_new Inst) tps0 tpm0))
-                           @parse_fill_inst_step (tup $2 $4 (.3 $0) (.0 old_node))))?)
+                           @parse_fill_inst_step (tup $2 $4 (.3 $0) names)))?)
                     (pinsts (.0 ist))
                     (tps1 (.1 ist))
                     (s0 (@splice_hole_opt_reg (.7 old_node) hid pinsts res_op))
@@ -2363,20 +2395,19 @@ fn apply_fill_hole_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* Co
                     (s3 (if (.1 s2) (tup (.10 old_node) true) (@splice_hole_opt_reg (.10 old_node) hid pinsts res_op))))
                 (if (not (.1 s3))
                   (err (@join_texts (list S "E_PATCH_TARGET: hole ?" (i64_to_str hid) " not found in '" tname "'")))
-                  (let ((upd (@canonicalize_node_with_id tps1
-                               (tup (.0 old_node) (.1 old_node) (.2 old_node) (.3 old_node) (.4 old_node)
-                                    (.5 old_node) (.6 old_node) (.0 s0) (.0 s1) (.0 s2) (.0 s3) (.11 old_node))))
-                        (cm_t (tup (.0 $0) tps1 (.2 $0) (.3 $0) (.4 $0))))
-                    (ok (@replace_single_node cm_t old_node upd $1)))))))))))
+                  (@replace_node (tup (.0 $0) tps1 (.2 $0) (.3 $0) (.4 $0)) names
+                    (tup (.0 old_node) (.1 old_node) (.2 old_node) (.3 old_node) (.4 old_node)
+                         (.5 old_node) (.6 old_node) (.0 s0) (.0 s1) (.0 s2) (.0 s3) (.11 old_node))
+                    $5 $1)))))))))
 
-fn resolve_block_inst_step ((R S [Inst]) Inst (* {S Y} Y S I)) -> (R S [Inst]) =
+fn known_block_call_step ((R S [Inst]) Inst (* {S Y} [S] S I)) -> (R S [Inst]) =
   (let ((acc (? $0))
-        (ri (match (@resolve_inst_in_mod $1 (.0 $2) (.1 $2))
-              ((e) (err (R S Inst) (if (@is_name_refusal (str_to_bytes e)) (@name_error "E_NAME" "" (@call_place (.2 $2) (.3 $2) (.0 $1)) (@after e 8)) e)))
+        (ri (match (@known_call $1 (.0 $2) (.1 $2))
+              ((e) (err (R S Inst) (@name_error "E_NAME" "" (@call_place (.2 $2) (.3 $2) (.0 $1)) (@after e 8))))
               ((r) (ok (R S Inst) r)))?))
     (ok (list_push acc ri)))
 
-fn apply_patch_block_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* CoreMod {Y B})) =
+fn apply_patch_block_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)} Upkeep) -> (R S (* CoreMod {Y B})) =
   (let ((t_idx (match (map_get $3 "target") ((_) -1) ((i) i)))
         (b_idx_j (match (map_get $3 "block") ((_) -1) ((i) i)))
         (rep_idx (match (map_get $3 "replacement") ((_) -1) ((i) i))))
@@ -2392,14 +2423,12 @@ fn apply_patch_block_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* 
           ((old_node)
             (if (> (list_len (.6 old_node)) 0)
               (err "E_PATCH: patch_block on mutual-recursion SCC member requires upsert_batch")
-              (let ((who (@opt_primary_alias (.3 $0) (.0 old_node)))
-                    (_ (@unless_faults (@block_faults (list S) rep_idx (tup $2 (list I)) (tup who rname bidx) $4))?)
+              (let ((names (@names_meant $0 tname old_node))
+                    (_ (@unless_faults (@block_faults (list S) rep_idx (tup $2 (list I)) (tup (list_get names 0) rname bidx) $4))?)
                     (tps0 (.1 $0))
-                    (tpm0 (@build_tp_map tps0))
-                    (pb (@wire.parse_block $2 rep_idx tps0 tpm0 $4)?)
+                    (pb (@wire.parse_block $2 rep_idx tps0 (@build_tp_map tps0) $4)?)
                     (rb (.0 pb))
-                    (tps1 (.1 pb))
-                    (rinsts (fold (.4 rb) (ok (R S [Inst]) (list_new Inst)) @resolve_block_inst_step (tup (.3 $0) (.0 old_node) rname bidx))?)
+                    (rinsts (fold (.4 rb) (ok (R S [Inst]) (list_new Inst)) @known_block_call_step (tup (.3 $0) names rname bidx))?)
                     (new_blk (tup (.0 rb) (.1 rb) (.2 rb) (.3 rb) rinsts (.5 rb)))
                     (sel_reg (if (== rname "body") (ok R<S,OptRegion> (.10 old_node))
                                (if (== rname "pre") (ok R<S,OptRegion> (.8 old_node))
@@ -2417,12 +2446,11 @@ fn apply_patch_block_op (CoreMod {Y B} [JsonNode] {S I} {S (* I I)}) -> (R S (* 
                               (d_r (if (== rname "dec") sr (.7 old_node)))
                               (pr_r (if (== rname "pre") sr (.8 old_node)))
                               (po_r (if (== rname "post") sr (.9 old_node)))
-                              (bo_r (if (== rname "body") sr (.10 old_node)))
-                              (upd (@canonicalize_node_with_id tps1
-                                     (tup (.0 old_node) (.1 old_node) (.2 old_node) (.3 old_node) (.4 old_node)
-                                          (.5 old_node) (.6 old_node) d_r pr_r po_r bo_r (.11 old_node))))
-                              (cm_t (tup (.0 $0) tps1 (.2 $0) (.3 $0) (.4 $0))))
-                          (ok (@replace_single_node cm_t old_node upd $1))))))))))))))
+                              (bo_r (if (== rname "body") sr (.10 old_node))))
+                          (@replace_node (tup (.0 $0) (.1 pb) (.2 $0) (.3 $0) (.4 $0)) names
+                            (tup (.0 old_node) (.1 old_node) (.2 old_node) (.3 old_node) (.4 old_node)
+                                 (.5 old_node) (.6 old_node) d_r pr_r po_r bo_r (.11 old_node))
+                            $5 $1)))))))))))))
 
 fn upsert_faults_step ([S] I [JsonNode] {S (* I I)}) -> [S] = (@declaration_faults $0 $1 (tup $2 (list I)) $3)
 
@@ -2434,17 +2462,7 @@ fn parse_upsert_decl_step ((R S (* [Node] [TypeEntry] {TypeEntry I})) I (* [Json
         (p (@wire.parse_decl (.0 $2) $1 (.1 st) (.2 st) (.1 $2))?))
     (ok (tup (list_push (.0 st) (.0 p)) (.1 p) (.2 p))))
 
-fn collect_batch_bind_step ((R S (* {S B} [(* S Y)])) Node {S Y}) -> (R S (* {S B} [(* S Y)])) =
-  (let ((st (? $0)))
-    (match (.1 $1)
-      ((_) (ok st))
-      ((bname)
-        (if (get_or (.0 st) bname false)
-          (err (str_concat "E_DUPLICATE: duplicate bind alias '" (str_concat bname "' in batch")))
-          (let ((olds (match (map_get $2 bname)
-                        ((_) (.1 st))
-                        ((oid) (list_push (.1 st) (tup bname oid))))))
-            (ok (tup (map_put (.0 st) bname true) olds)))))))
+fn is_nameless_step (B Node) -> B = (| $0 (& (== (.2 $1) 0) (== (@bind_of $1) "")))
 
 ; Names: the functions of a batch and their places in it, those of the module below it, those that are built, the group of functions that call
 ; each other, what is wrong so far
@@ -2572,10 +2590,9 @@ fn digits_step (I I Y) -> I =
 ; whether the text $0 is a number that a U32 holds
 fn is_u32_text (S) -> B =
   (let ((b (str_to_bytes $0))
-        (n (bytes_len b))
-        (from (if (== (@bin.byte_u b 0) 43) 1 0)))
-    (if (<= n from) false
-      (let ((v (fold (range from (w- n from)) 0 @digits_step b))) (& (>= v 0) (<= v 4294967295)))))
+        (n (bytes_len b)))
+    (if (== n 0) false
+      (let ((v (fold (range 0 n) 0 @digits_step b))) (& (>= v 0) (<= v 4294967295)))))
 
 fn operand_fault ([JsonNode] I) -> S =
   (let ((n (@json.node_u $0 $1))
@@ -2667,15 +2684,11 @@ fn hex_fault (S) -> S =
     (if (!= (band (bytes_len b) 1) 0) "hex byte string must have even length"
       (if (fold (range 0 (bytes_len b)) true @is_hex_step b) "" (@join_texts (list S "invalid hex byte in '" $0 "'")))))
 
-fn is_low_hex_step (B I Y) -> B =
-  (let ((b (@bin.byte_u $2 $1))) (& $0 (| (& (>= b 48) (<= b 57)) (& (>= b 97) (<= b 102)))))
-
 ; the text $0 names a node by its hash, with or without `#`
 fn node_id_fault (S) -> S =
-  (let ((all (str_to_bytes $0))
-        (b (if (== (@bin.byte_u all 0) 35) (str_to_bytes (@after $0 1)) all)))
-    (if (!= (bytes_len b) 64) (str_concat "NodeId hex must be 64 lowercase hex chars, got length " (i64_to_str (bytes_len b)))
-      (if (fold (range 0 64) true @is_low_hex_step b) "" (@join_texts (list S "invalid hex in '" $0 "'")))))
+  (let ((digits (if (== (@bin.byte_u (str_to_bytes $0) 0) 35) (@after $0 1) $0)))
+    (if (!= (str_len digits) 64) (str_concat "NodeId hex must be 64 lowercase hex chars, got length " (i64_to_str (str_len digits)))
+      (if (@is_low_hex digits) "" (@join_texts (list S "invalid hex in '" $0 "'")))))
 
 fn target_fault ([JsonNode] I) -> S =
   (let ((n (@json.node_u $0 $1)))
@@ -2751,7 +2764,7 @@ fn terminator_fault ([JsonNode] I) -> S =
                       (arms (@json.node_u $0 a2)))
                   (if (!= value "") value
                     (if (!= (.0 arms) 4) "'match' arms must be an array of branch targets" (fold (.3 arms) "" @branch_fault_step $0))))))
-            ("trap" (if (| (< count 2) (== (.0 (@json.node_u $0 a1)) 3)) "" "'trap' reason must be a string"))
+            ("trap" (if (> count 2) "'trap' takes at most 1 reason" (if (| (< count 2) (== (.0 (@json.node_u $0 a1)) 3)) "" "'trap' reason must be a string")))
             (_ (@join_texts (list S "unknown terminator '" (.2 tag) "'"))))))))
 
 fn type_note_step ([S] I Declared Place S) -> [S] =
@@ -2765,21 +2778,51 @@ fn bound_faults ([S] {S I} S [JsonNode] Place) -> [S] =
     ((_) $0)
     ((i) (let ((e (@operand_fault $3 i))) (if (== e "") $0 (@noted $0 $4 (@join_texts (list S "block '" $2 "': " e)))))))
 
+; Nobody would read a field with another name than those of $1, so what a misspelt one says would be lost. "" when the object with the fields $0
+; has none, else what is wrong.
+fn field_fault ({S I} [S]) -> S =
+  (match (fold (map_keys $0) (none (+ U S)) @other_field_step $1)
+    ((_) "")
+    ((name)
+      (@join_texts (list S "unknown field `" name "`, expected " (if (> (list_len $1) 2) "one of " "")
+                           (fold $1 "" @field_name_step (if (== (list_len $1) 2) " or " ", "))))))
+fn other_field_step ((+ U S) S [S]) -> (+ U S) =
+  (match $0 ((_) (if (fold $2 false @is_text_step $1) (none (+ U S)) (some (+ U S) $1))) ((_) $0))
+fn field_name_step (S S S) -> S = (@join_texts (list S $0 (if (== $0 "") "" $2) "`" $1 "`"))
+
+; what is wrong with the fields $1 of a declaration
+fn why_not_self () -> S = "'self' can't name a function: (@self …) calls the function it stands in"
+fn node_fields_fault ([JsonNode] {S I}) -> S =
+  (@first_text (list S (@field_fault $1 (list S "bind" "body" "cert" "dec" "eff" "in" "k" "kind" "mocks" "name" "node_id" "out" "post" "pre"))
+                       (@same_fields_fault $0 $1 "bind" "name") (@same_fields_fault $0 $1 "k" "kind")))
+fn same_fields_fault ([JsonNode] {S I} S S) -> S =
+  (if (& (@field_is_there $1 $2) (@field_is_there $1 $3)) (@join_texts (list S "'" $2 "' and '" $3 "' mean the same: write one of them"))
+    (@first_text (list S (@no_text_fault $0 $1 $2) (@no_text_fault $0 $1 $3))))
+fn field_is_there ({S I} S) -> B = (match (map_get $0 $1) ((_) false) ((_) true))
+fn no_text_fault ([JsonNode] {S I} S) -> S =
+  (let ((i (@given_field $0 $1 $2)))
+    (if (| (< i 0) (== (.0 (@json.node_u $0 i)) 3)) "" (@join_texts (list S "'" $2 "' must be a string"))))
+
 fn block_faults ([S] I Declared Place {S (* I I)}) -> [S] =
   (let ((ar (.0 $2))
         (n (@json.node_u ar $1))
-        (of (.4 n)))
+        (of (.4 n))
+        (turns (@given_field ar of "loop")))
     (if (!= (.0 n) 5) (@noted $0 $3 "basic block must be a JSON object")
-      (let ((s1 (match (map_get of "p")
-                  ((_) $0)
+      (let ((s0 (@noted $0 $3 (@field_fault of (list S "dec" "i" "inv" "loop" "p" "t"))))
+            (s1 (match (map_get of "p")
+                  ((_) s0)
                   ((i) (let ((p (@json.node_u ar i)))
-                         (if (== (.0 p) 4) (fold (.3 p) $0 @type_note_step $2 $3 "") (@noted $0 $3 "block 'p' must be an array of types"))))))
-            (s2 (@bound_faults s1 of "inv" ar $3))
+                         (if (== (.0 p) 4) (fold (.3 p) s0 @type_note_step $2 $3 "") (@noted s0 $3 "block 'p' must be an array of types"))))))
+            (s1b (@noted s1 $3 (if (| (< turns 0) (== (.0 (@json.node_u ar turns)) 1)) "" "block 'loop' must be true or false")))
+            (s2 (@bound_faults s1b of "inv" ar $3))
             (s3 (@bound_faults s2 of "dec" ar $3))
+            (s3b (@noted s3 $3 (if (& (>= (@given_field ar of "dec") 0) (| (< turns 0) (& (== (.0 (@json.node_u ar turns)) 1) (== (.1 (@json.node_u ar turns)) 0))))
+                                 "block 'dec' needs \"loop\": true: without it nothing compares the measure" "")))
             (s4 (match (map_get of "i")
-                  ((_) s3)
+                  ((_) s3b)
                   ((i) (let ((p (@json.node_u ar i)))
-                         (if (== (.0 p) 4) (fold (.3 p) s3 @inst_note_step $2 $3 $4) (@noted s3 $3 "block 'i' must be an array of instructions")))))))
+                         (if (== (.0 p) 4) (fold (.3 p) s3b @inst_note_step $2 $3 $4) (@noted s3b $3 "block 'i' must be an array of instructions")))))))
         (@noted s4 $3 (match (map_get of "t") ((_) "basic block is missing terminator 't'") ((i) (@terminator_fault ar i)))))))
 
 fn block_faults_step ([S] I [I] Declared (* (+ U S) S {S (* I I)})) -> [S] =
@@ -2797,8 +2840,9 @@ fn given_field ([JsonNode] {S I} S) -> I =
 
 fn region_faults ([S] S {S I} Declared (* (+ U S) {S (* I I)})) -> [S] =
   (let ((i (@given_field (.0 $3) $2 $1))
-        (at (tup (.0 $4) $1 -1)))
-    (if (< i 0) $0
+        (at (tup (.0 $4) $1 -1))
+        (more (@field_fault (.4 (@json.node_u (.0 $3) i)) (list S "b"))))
+    (if (| (< i 0) (!= more "")) (@noted $0 at more)
       (match (@blocks_of (.0 $3) i)
         ((_) (@noted $0 at (@join_texts (list S "region '" $1 "' must be {\"b\": [ ...blocks ]}"))))
         ((blocks)
@@ -2832,7 +2876,7 @@ fn mocks_fault ([JsonNode] {S I}) -> S =
         (n (@json.node_u $0 i)))
     (if (< i 0) ""
       (if (!= (.0 n) 5) "'mocks' must be a JSON object"
-        (@first_text (list S (@mock_numbers_fault $0 (.4 n) "clock") (@mock_numbers_fault $0 (.4 n) "rand")
+        (@first_text (list S (@field_fault (.4 n) (list S "clock" "fs" "net" "rand")) (@mock_numbers_fault $0 (.4 n) "clock") (@mock_numbers_fault $0 (.4 n) "rand")
                              (@mock_bytes_fault $0 (.4 n) "fs") (@mock_bytes_fault $0 (.4 n) "net"))))))
 
 fn is_effect (JsonNode) -> B =
@@ -2857,14 +2901,16 @@ fn declaration_faults ([S] I Declared {S (* I I)}) -> [S] =
         (sig (tup who "sig" -1))
         (kind (match (@text_field ar of "k" "kind") ((_) "") ((k) (if (== k "") " " k)))))
     (if (!= (.0 n) 5) (@noted $0 (tup (none (+ U S)) "" -1) "declaration must be a JSON object")
-      (if (== kind "") (@noted $0 whole "declaration missing kind 'k' ('fn' or 'test')")
-        (if (& (!= kind "fn") (!= kind "test")) (@noted $0 whole (@join_texts (list S "unknown declaration kind '" (if (== kind " ") "" kind) "'")))
+      (let ((sa (@noted $0 whole (@node_fields_fault ar of)))
+            (s0 (@noted sa whole (if (& (== kind "fn") (== (match who ((_) "") ((name) name)) "self")) (@why_not_self) ""))))
+      (if (== kind "") (@noted s0 whole "declaration missing kind 'k' ('fn' or 'test')")
+        (if (& (!= kind "fn") (!= kind "test")) (@noted s0 whole (@join_texts (list S "unknown declaration kind '" (if (== kind " ") "" kind) "'")))
           (let ((in (match (map_get of "in") ((_) (@json.node_u ar -1)) ((i) (@json.node_u ar i))))
                 (out (match (map_get of "out") ((_) -1) ((i) i)))
                 (out_fault (if (< out 0) "" (@wrong_type $2 out)))
                 (s1 (match (map_get of "in")
-                      ((_) $0)
-                      ((_) (if (== (.0 in) 4) (fold (.3 in) $0 @type_note_step $2 sig "parameter type: ") (@noted $0 sig "'in' must be an array of types")))))
+                      ((_) s0)
+                      ((_) (if (== (.0 in) 4) (fold (.3 in) s0 @type_note_step $2 sig "parameter type: ") (@noted s0 sig "'in' must be an array of types")))))
                 (s2 (if (< out 0) (if (== kind "test") s1 (@noted s1 sig "fn declaration requires 'out' return type"))
                       (if (== out_fault "") s1 (@noted s1 sig (str_concat "return type 'out': " out_fault)))))
                 (s3 (match (map_get of "eff")
@@ -2876,9 +2922,11 @@ fn declaration_faults ([S] I Declared {S (* I I)}) -> [S] =
                             (| (>= (@given_field ar of "pre") 0) (| (>= (@given_field ar of "post") 0) (>= (@given_field ar of "dec") 0))))))
                 (s4 (if (& (== kind "test") more)
                       (list_push s3 (@fault "E_MODULE_SHAPE" sig "test declarations cannot declare 'in' parameters, non-unit 'out', or 'pre'/'post'/'dec' regions"))
-                      s3))
+                      (if (& (== kind "fn") (>= (@given_field ar of "mocks") 0))
+                        (list_push s3 (@fault "E_MODULE_SHAPE" sig "fn declarations cannot declare 'mocks', which belong to a test"))
+                        s3)))
                 (s5 (fold (list S "dec" "pre" "post" "body") s4 @region_faults of $2 (tup who $3))))
-            (@noted s5 sig (@mocks_fault ar of)))))))
+            (@noted s5 sig (@mocks_fault ar of))))))))
 
 ; --- Numbers that no I64 holds ---
 
@@ -2964,17 +3012,17 @@ fn token_at (Y I) -> (* I I) =
 
 fn deeper (I I) -> I = (if (== $1 7) (w+ $0 1) (if (== $1 8) (w- $0 1) $0))
 
-; whether a token of the kind $0 at the depth $1 is one to stop at. $2: only at a whole number that is too large
-fn is_odd (I I B) -> B = (if $2 (== $0 1) (| (& (>= $0 1) (<= $0 5)) (>= $1 128)))
+; whether a token of the kind $0 at the depth $1 is one to stop at
+fn is_odd (I I) -> B = (| (& (>= $0 1) (<= $0 5)) (>= $1 128))
 
 ; the first such token from $1 on, where $2 brackets are open: (its start, its end, its kind, the brackets that are open then). The kind is 6
 ; when these are too many, 0 at the end of the text.
-fn odd_token (Y I I B) -> (* I I I I) =
+fn odd_token (Y I I) -> (* I I I I) =
   (cfg
     (b0 () (%0 bytes_len $0) (%1 w- %0 $1) (%2 @from_zero %1) (jmp (b1 $1 %2 $2)))
     (b1 (I I I) loop dec=^1 (%10 copy ^0) (%11 copy ^2) (%12 >= %10 %0) (br %12 b2 b3))
     (b2 () (%13 tup %0 %0 0 %11) (ret %13))
-    (b3 () (%14 @token_at $0 %10) (%15 proj 0 %14) (%16 proj 1 %14) (%17 @deeper %11 %16) (%18 @is_odd %16 %17 $3) (br %18 b4 b5))
+    (b3 () (%14 @token_at $0 %10) (%15 proj 0 %14) (%16 proj 1 %14) (%17 @deeper %11 %16) (%18 @is_odd %16 %17) (br %18 b4 b5))
     (b4 () (%19 == %16 7) (%20 sel %19 6 %16) (%21 tup %10 %15 %20 %17) (ret %21))
     (b5 () (%22 w- %0 %15) (%23 @from_zero %22) (jmp (b1 %15 %23 %17))))
 
@@ -3014,11 +3062,37 @@ fn in_place_of (Y I I I) -> (R S Y) =
       (ok (if (== $3 5) (@without_pairs token)
             (bytes_concat (str_to_bytes "{\"\\u0000number\":\"") (bytes_concat token (str_to_bytes "\"}")))))))
 
-; the JSON text $0 as that reader needs it: `{"\u0000number":"TEXT"}` for a number that no I64 holds
+; the text that starts at $1, with its escapes read
+fn text_of (Y I) -> S = (match (@json.parse_string $0 $1) ((_) "") ((p) (.0 p)))
+
+; The first field of the JSON text $0 that stands twice in one object, for the reader keeps its last value only. The loop holds the place, where the
+; last text started, how many brackets are open and the fields so far at each of those depths.
+fn twice (Y) -> (+ U S) =
+  (cfg
+    (b0 () (%0 bytes_len $0) (%1 map_new I {S B}) (jmp (b1 0 0 0 %1 %0)))
+    (b1 (I I I {I {S B}} I) loop dec=^4 (%10 copy ^0) (%11 copy ^1) (%12 copy ^2) (%13 copy ^3) (%14 >= %10 %0) (br %14 b2 b3))
+    (b2 () (%15 inj 0 (+ U S) ()) (ret %15))
+    (b3 () (%16 @token_at $0 %10) (%17 proj 0 %16) (%18 proj 1 %16) (%19 @deeper %12 %18) (%20 @bin.byte_u $0 %10) (%21 w- %0 %17) (%22 @from_zero %21)
+      (%23 == %20 58) (br %23 b4 b5))
+    (b4 () (%24 @text_of $0 %11) (%25 @fields_at %13 %12) (%26 @is_field %25 %24) (br %26 b6 b7))
+    (b5 () (%27 == %20 34) (%28 sel %27 %10 %11) (%29 == %18 7) (br %29 b8 b9))
+    (b6 () (%30 inj 1 (+ U S) %24) (ret %30))
+    (b7 () (%31 map_put %25 %24 true) (%32 map_put %13 %12 %31) (jmp (b1 %17 %11 %19 %32 %22)))
+    (b8 () (%33 map_new S B) (%34 map_put %13 %19 %33) (jmp (b1 %17 %28 %19 %34 %22)))
+    (b9 () (jmp (b1 %17 %28 %19 %13 %22))))
+fn fields_at ({I {S B}} I) -> {S B} = (get_or $0 $1 (map_new S B))
+fn is_field ({S B} S) -> B = (get_or $0 $1 false)
+
+; the JSON text $0 for the reader of the compiler, or what is wrong with it
 fn plain_json (Y) -> (R S Y) =
+  (let ((text (@plain_tokens $0)?))
+    (match (@twice $0) ((_) (ok text)) ((name) (err (@join_texts (list S "E_WIRE: the field `" name "` stands twice in one object"))))))
+
+; the JSON text $0 as that reader needs it: `{"\u0000number":"TEXT"}` for a number that no I64 holds
+fn plain_tokens (Y) -> (R S Y) =
   (cfg
     (b0 () (%0 bytes_len $0) (%1 list_new Y) (jmp (b1 0 0 %1 %0)))
-    (b1 (I I [Y] I) loop dec=^3 (%10 copy ^0) (%11 copy ^2) (%12 @odd_token $0 %10 ^1 false) (%13 proj 0 %12) (%14 proj 1 %12) (%15 proj 2 %12) (%16 proj 3 %12)
+    (b1 (I I [Y] I) loop dec=^3 (%10 copy ^0) (%11 copy ^2) (%12 @odd_token $0 %10 ^1) (%13 proj 0 %12) (%14 proj 1 %12) (%15 proj 2 %12) (%16 proj 3 %12)
       (%17 @slice_of $0 %10 %13) (%18 list_push %11 %17) (%19 == %15 0) (br %19 b2 b3))
     (b2 () (%20 @join_pieces %18 64) (%21 inj 1 (+ S Y) %20) (ret %21))
     (b3 () (%22 @in_place_of $0 %13 %14 %15) (match %22 b4 b5))
@@ -3067,7 +3141,10 @@ fn module_faults ([JsonNode] I) -> [S] =
         (listed (@json.node_u $0 (@given_field $0 of "declarations")))
         (pool (.3 (@json.node_u $0 (@given_field $0 of "type_pool"))))
         (nowhere (tup (none (+ U S)) "" -1))
-        (nothing (list S)))
+        (nothing (list S))
+        (more (@field_fault of (list S "aliases" "declarations" "ir_version" "name" "partial" "program_id" "type_pool" "types")))
+        (name (match (map_get of "name") ((_) -1) ((i) i))))
+    (if (!= more "") (@noted nothing nowhere more)
     (if (fold (.3 listed) false @unpacks_step $0)
       (list S (str_concat "{\"code\":\"E_GENE_REQUIRED\",\"details\":{\"required_gene\":\"wire.tuple_unpack\"},\"message\":\"wire module uses 'unp' tuple unpacking or 'match' 'drop' arm, "
                           "which requires activating gene 'wire.tuple_unpack'\",\"severity\":\"error\"}"))
@@ -3075,8 +3152,9 @@ fn module_faults ([JsonNode] I) -> [S] =
         (if (!= (.1 version) 2)
           (let ((v (i64_to_str (.1 version))))
             (list S (@join_texts (list S "{\"code\":\"E_IR_VERSION\",\"details\":{\"expected\":2,\"found\":" v "},\"message\":\"unsupported wire ir_version " v "; expected 2\",\"severity\":\"error\"}"))))
+          (if (& (>= name 0) (!= (.0 (@json.node_u $0 name)) 3)) (@noted nothing nowhere "module 'name' must be a string")
           (if (!= (.0 listed) 4) (@noted nothing nowhere "module JSON requires 'declarations' array")
-            (fold (.3 listed) nothing @declaration_faults (tup $0 pool) (@wire.opcode_table)))))))
+            (fold (.3 listed) nothing @declaration_faults (tup $0 pool) (@wire.opcode_table)))))))))
 
 ; the fields $1 of an object without a name that is not a text, which the compiler would take for an empty one
 fn named_fields ([JsonNode] {S I}) -> {S I} =
@@ -3095,27 +3173,6 @@ fn is_unnamed_step (B I [JsonNode]) -> B =
   (let ((of (.4 (@json.node_u $2 $1)))) (| $0 (!= (map_len (@named_fields $2 of)) (map_len of))))
 
 fn fault_list ([S]) -> S = (@join_texts (list S "[" (fold $0 "" @join_comma_step) "]"))
-
-; how many names stand in the objects at the depths 1 and 3 of the JSON text $0: in a transaction and in its operations
-fn count_names (Y) -> I =
-  (cfg
-    (b0 () (%0 bytes_len $0) (jmp (b1 0 0 0 %0)))
-    (b1 (I I I I) loop dec=^3 (%10 copy ^0) (%11 copy ^1) (%12 copy ^2) (%13 >= %10 %0) (br %13 b2 b3))
-    (b2 () (ret %12))
-    (b3 () (%14 @token_at $0 %10) (%15 proj 0 %14) (%16 proj 1 %14) (%17 @deeper %11 %16) (%18 @bin.byte_u $0 %10) (%19 == %18 58) (%20 == %17 1) (%21 == %17 3) (%22 | %20 %21) (%23 & %19 %22)
-      (%24 w+ %12 1) (%25 sel %23 %24 %12) (%26 w- %0 %15) (%27 @from_zero %26) (jmp (b1 %15 %17 %25 %27))))
-
-fn inner_field_step ([I] S {S I}) -> [I] = (list_push $0 (@ir.map_str_i64_get $2 $1))
-fn inner_step ([I] I [JsonNode]) -> [I] =
-  (let ((n (@json.node_u $2 $1)))
-    (fold (map_keys (.4 n)) (fold (.3 n) $0 @list_push_step) @inner_field_step (.4 n)))
-fn list_push_step ([I] I) -> [I] = (list_push $0 $1)
-fn names_step (I I [JsonNode]) -> I = (w+ $0 (map_len (.4 (@json.node_u $2 $1))))
-
-; Of a name that an object has twice the reader keeps the last value only. $2: where the transaction is among the values $1 of the text $0
-fn is_name_repeated (Y [JsonNode] I) -> B =
-  (let ((third (fold (fold (list I $2) (list I) @inner_step $1) (list I) @inner_step $1)))
-    (!= (@count_names $0) (fold (list_push third $2) 0 @names_step $1)))
 
 fn no_json (S) -> S = (@fault_list (@noted (list S) (tup (none (+ U S)) "" -1) (str_concat "invalid module JSON: " (@reason $0))))
 
@@ -3141,9 +3198,6 @@ fn read_declared (S) -> (R S S) =
               (if (fold all false @is_unnamed_step ar) (ok (@json_emit (fold all ar @named_step) root false 0))
                 (ok $0))))))))
 
-; whether there is a whole number too large for an I64, which the compiler would take for another one; it refuses the other kinds itself
-fn has_large_number (S) -> B = (let ((b (str_to_bytes $0))) (< (.0 (@odd_token b 0 0 true)) (bytes_len b)))
-
 ; --- The names that a module in JSON gives to its functions besides their own ---
 
 fn alias_fault_step ((* {S Y} [S]) S (* {S I} [JsonNode] {Y Node})) -> (* {S Y} [S]) =
@@ -3156,7 +3210,7 @@ fn alias_fault_step ((* {S Y} [S]) S (* {S I} [JsonNode] {Y Node})) -> (* {S Y} 
       (if (== first 64)
         (match (map_get (.0 $0) (@after to 1))
           ((_) (tup (.0 $0) (list_push (.1 $0) (@fault "E_NAME" nowhere (@join_texts (list S put " references unknown '" to "'"))))))
-          ((id) (tup (map_put (.0 $0) $1 id) (.1 $0))))
+          ((id) (@alias_named $0 $1 id (.2 $2))))
         (let ((e (@node_id_fault to))
               (digits (if (== first 35) (@after to 1) to)))
           (if (!= e "") (tup (.0 $0) (@noted (.1 $0) nowhere (@join_texts (list S put ": " e))))
@@ -3165,7 +3219,15 @@ fn alias_fault_step ((* {S Y} [S]) S (* {S I} [JsonNode] {Y Node})) -> (* {S Y} 
               ((id)
                 (match (map_get (.2 $2) id)
                   ((_) (tup (.0 $0) (list_push (.1 $0) (@fault "E_NAME" nowhere (@join_texts (list S put " references missing NodeId " digits))))))
-                  ((_) (tup (map_put (.0 $0) $1 id) (.1 $0)))))))))))
+                  ((_) (@alias_named $0 $1 id (.2 $2)))))))))))
+
+; the name $1 for the node $2 of $3, unless another one has it
+fn alias_named ((* {S Y} [S]) S Y {Y Node}) -> (* {S Y} [S]) =
+  (let ((nowhere (tup (none (+ U S)) "" -1))
+        (is_fn (match (map_get $3 $2) ((_) false) ((n) (== (.2 n) 0)))))
+    (if (& is_fn (== $1 "self")) (tup (.0 $0) (@noted (.1 $0) nowhere (@why_not_self)))
+      (if (== (get_or (.0 $0) $1 $2) $2) (tup (map_put (.0 $0) $1 $2) (.1 $0))
+        (tup (.0 $0) (list_push (.1 $0) (@fault "E_DUPLICATE" nowhere (@join_texts (list S "alias '" $1 "' has the name of another definition"))))))))
 
 ; the module at $1 with the names of its functions only
 fn without_aliases ([JsonNode] I) -> (R S CoreMod) =
@@ -3187,87 +3249,15 @@ fn alias_errors (Y) -> [S] =
               (if (!= (.0 given) 5) (@noted (list S) (tup (none (+ U S)) "" -1) "'aliases' must be an object mapping alias -> '#node_id' or '@bind'")
                 (.1 (fold (map_keys (.4 given)) (tup (.3 m) (list S)) @alias_fault_step (tup (.4 given) (.1 p) (.2 m)))))))))))
 
-fn preresolve_ext_inst_step ((R S [Inst]) Inst (* {S B} {S Y})) -> (R S [Inst]) =
-  (let ((acc (? $0)))
-    (if (& (== (.1 $1) 96) (== (.7 $1) 3))
-      (let ((al (.8 $1)))
-        (if (get_or (.0 $2) al false)
-          (ok (list_push acc $1))
-          (match (map_get (.1 $2) al)
-            ((_) (err (str_concat "E_NAME: unknown function alias '@" (str_concat al "'"))))
-            ((eid) (ok (list_push acc (tup (.0 $1) 96 0 0 0 "" b"" 0 "" eid (.10 $1))))))))
-      (ok (list_push acc $1))))
-
-fn preresolve_ext_block_step ((R S [Block]) Block (* {S B} {S Y})) -> (R S [Block]) =
-  (let ((acc (? $0))
-        (is2 (fold (.4 $1) (ok (R S [Inst]) (list_new Inst)) @preresolve_ext_inst_step $2)?))
-    (ok (list_push acc (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) is2 (.5 $1)))))
-
-fn preresolve_ext_opt_reg (OptRegion (* {S B} {S Y})) -> R<S,OptRegion> =
-  (match $0
-    ((_) (ok (none OptRegion)))
-    ((bs)
-      (let ((bs2 (fold bs (ok (R S [Block]) (list_new Block)) @preresolve_ext_block_step $1)?))
-        (ok (some OptRegion bs2)))))
-
-fn preresolve_ext_node_step ((R S [Node]) Node (* {S B} {S Y})) -> (R S [Node]) =
-  (let ((acc (? $0))
-        (r0 (@preresolve_ext_opt_reg (.7 $1) $2)?)
-        (r1 (@preresolve_ext_opt_reg (.8 $1) $2)?)
-        (r2 (@preresolve_ext_opt_reg (.9 $1) $2)?)
-        (r3 (@preresolve_ext_opt_reg (.10 $1) $2)?))
-    (ok (list_push acc (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (.4 $1) (.5 $1) (.6 $1) r0 r1 r2 r3 (.11 $1)))))
-
-fn merge_batch_node_step ((* {Y Node} {Y B}) Y {Y Node}) -> (* {Y Node} {Y B}) =
-  (match (map_get $2 $1)
-    ((_) $0)
-    ((n) (tup (map_put (.0 $0) $1 n) (map_put (.1 $0) $1 true))))
-
-fn merge_batch_alias_step ({S Y} S {S Y}) -> {S Y} =
-  (match (map_get $2 $1)
-    ((_) $0)
-    ((id) (map_put $0 $1 id)))
-
-fn collect_old_rep_step ({Y Y} (* S Y) {S Y}) -> {Y Y} =
-  (let ((old_id (.1 $1))
-        (new_id (get_or $2 (.0 $1) old_id)))
-    (if (!= old_id new_id) (map_put $0 old_id new_id) $0))
-
-fn remove_replaced_old_step ((* {Y Node} {Y Y}) Y) -> (* {Y Node} {Y Y}) =
-  (tup (map_del (.0 $0) $1) (map_del (.1 $0) $1))
-
-fn apply_upsert_decls (CoreMod {Y B} [JsonNode] [I] B {S (* I I)}) -> (R S (* CoreMod {Y B})) =
+; $6 is the name of the operation
+fn apply_upsert_decls (CoreMod {Y B} [JsonNode] [I] Upkeep {S (* I I)} S) -> (R S (* CoreMod {Y B})) =
   (let ((_ (@unless_faults (fold $3 (list S) @upsert_faults_step $2 $5))?)
         (given (if (fold $3 false @is_unnamed_step $2) (fold $3 $2 @named_step) $2))
-        (tps0 (.1 $0))
-        (tpm0 (@build_tp_map tps0))
-        (pst (fold $3 (ok (R S (* [Node] [TypeEntry] {TypeEntry I})) (tup (list_new Node) tps0 tpm0))
+        (pst (fold $3 (ok (R S (* [Node] [TypeEntry] {TypeEntry I})) (tup (list_new Node) (.1 $0) (@build_tp_map (.1 $0))))
                @parse_upsert_decl_step (tup given $5))?)
-        (rnodes (.0 pst))
-        (tps1 (.1 pst))
-        (bst (fold rnodes (ok (R S (* {S B} [(* S Y)])) (tup (map_new S B) (list_new (* S Y))))
-               @collect_batch_bind_step (.3 $0))?)
-        (batch_binds (.0 bst))
-        (old_binds (.1 bst))
-        (wrong (@name_errors rnodes (.3 $0)))
-        (_ (@unless_faults wrong)?)
-        (resolved_rnodes (fold rnodes (ok (R S [Node]) (list_new Node))
-                           @preresolve_ext_node_step (tup batch_binds (.3 $0)))?)
-        (bdoc (tup (.0 $0) tps1 resolved_rnodes (map_new S S)))
-        (bmod (@hash.integrate_wire_doc bdoc)?)
-        (nm_st (fold (map_keys (.2 bmod)) (tup (.2 $0) $1) @merge_batch_node_step (.2 bmod)))
-        (als1 (fold (map_keys (.3 bmod)) (.3 $0) @merge_batch_alias_step (.3 bmod)))
-        (cm1 (tup (.0 $0) tps1 (.0 nm_st) als1 (.4 $0)))
-        (touched1 (.1 nm_st)))
-    (if $4
-      (ok (tup cm1 touched1))
-      (let ((reps (fold old_binds (map_new Y Y) @collect_old_rep_step als1)))
-        (if (== (map_len reps) 0)
-          (ok (tup cm1 touched1))
-          (let ((rm_st (fold (map_keys reps) (tup (.2 cm1) (@cert_entries_to_map (.4 cm1))) @remove_replaced_old_step))
-                (certs2 (fold (map_keys (.1 rm_st)) (list_new CertEntry) @cert_map_to_entry_step (.1 rm_st)))
-                (cm2 (tup (.0 cm1) (.1 cm1) (.0 rm_st) (.3 cm1) certs2)))
-            (ok (@propagate_replacements cm2 reps touched1)))))))
+        (_ (@unless_faults (if (fold (.0 pst) false @is_nameless_step)
+                             (list S (@patch_fault (str_concat $6 " needs 'bind': nothing could call a function without a name"))) (list S)))?))
+    (@put_declarations (tup (.0 $0) (.1 pst) (.2 $0) (.3 $0) (.4 $0)) (.0 pst) $4 $1))
 
 fn json_bool_field ([JsonNode] {S I} S B) -> B =
   (match (map_get $1 $2)
@@ -3276,7 +3266,7 @@ fn json_bool_field ([JsonNode] {S I} S B) -> B =
       (let ((jn (@json.node_u $0 idx)))
         (if (== (.0 jn) 1) (!= (.1 jn) 0) $3))))
 
-fn apply_patch_op_step ((R S (* CoreMod {Y B})) I (* [JsonNode] {S (* I I)})) -> (R S (* CoreMod {Y B})) =
+fn apply_patch_op_step ((R S (* CoreMod {Y B})) I (* [JsonNode] {S (* I I)} B)) -> (R S (* CoreMod {Y B})) =
   (let ((st (? $0))
         (cm (.0 st))
         (touched (.1 st))
@@ -3287,11 +3277,11 @@ fn apply_patch_op_step ((R S (* CoreMod {Y B})) I (* [JsonNode] {S (* I I)})) ->
       (err "E_PATCH: operation must be an object")
       (let ((mp (.4 ojn))
             (op_nm (match (map_get mp "op") ((_) "") ((i) (.2 (@json.node_u arena i)))))
-            (pres (@json_bool_field arena mp "preserve_old_callers" false)))
+            (upkeep (tup (@json_bool_field arena mp "preserve_old_callers" false) (.2 $2))))
         (if (== op_nm "upsert")
           (match (map_get mp "declaration")
             ((_) (err "E_PATCH: upsert requires 'declaration'"))
-            ((d_idx) (@apply_upsert_decls cm touched arena (list I d_idx) pres op_tbl)))
+            ((d_idx) (@apply_upsert_decls cm touched arena (list I d_idx) upkeep op_tbl op_nm)))
           (if (== op_nm "upsert_batch")
             (match (map_get mp "declarations")
               ((_) (err "E_PATCH: upsert_batch requires 'declarations'"))
@@ -3299,25 +3289,26 @@ fn apply_patch_op_step ((R S (* CoreMod {Y B})) I (* [JsonNode] {S (* I I)})) ->
                 (let ((djn (@json.node_u arena ds_idx)))
                   (if (!= (.0 djn) 4)
                     (err "E_PATCH: upsert_batch 'declarations' must be an array")
-                    (@apply_upsert_decls cm touched arena (.3 djn) pres op_tbl)))))
+                    (@apply_upsert_decls cm touched arena (.3 djn) upkeep op_tbl op_nm)))))
             (if (== op_nm "fill_hole")
-              (@apply_fill_hole_op cm touched arena mp op_tbl)
+              (@apply_fill_hole_op cm touched arena mp op_tbl upkeep)
               (if (== op_nm "patch_block")
-                (@apply_patch_block_op cm touched arena mp op_tbl)
+                (@apply_patch_block_op cm touched arena mp op_tbl upkeep)
                 (if (== op_nm "set_alias")
                   (let ((al (match (map_get mp "alias") ((_) "") ((i) (.2 (@json.node_u arena i)))))
                         (tg (match (map_get mp "target") ((_) "") ((i) (.2 (@json.node_u arena i))))))
                     (match (@resolve_node_in_mod cm tg)
                       ((_) (err (str_concat "E_PATCH_TARGET: set_alias target '" (str_concat tg "' not found"))))
                       ((tnode)
-                        (let ((nid (.0 tnode)))
-                          (ok (tup (tup (.0 cm) (.1 cm) (.2 cm) (map_put (.3 cm) al nid) (.4 cm))
-                                   (map_put touched nid true)))))))
+                        (if (& (== al "self") (== (.2 tnode) 0)) (err (str_concat "E_PATCH: " (@why_not_self)))
+                          (let ((named (@with_names cm (map_put (.3 cm) al (.0 tnode)))))
+                            (ok (tup (if (.2 $2) (@without_unnamed named (get_or (.3 cm) al b"")) named)
+                                     (map_put touched (.0 tnode) true))))))))
                   (if (== op_nm "remove_alias")
                     (let ((al (match (map_get mp "alias") ((_) "") ((i) (.2 (@json.node_u arena i))))))
                       (match (map_get (.3 cm) al)
                         ((_) (err (str_concat "E_PATCH_TARGET: cannot remove missing alias '" (str_concat al "'"))))
-                        ((_) (ok (tup (tup (.0 cm) (.1 cm) (.2 cm) (map_del (.3 cm) al) (.4 cm)) touched)))))
+                        ((id) (let ((named (@with_names cm (map_del (.3 cm) al)))) (ok (tup (if (.2 $2) (@without_unnamed named id) named) touched))))))
                     (err (str_concat "E_PATCH: unknown patch op '" (str_concat op_nm "'"))))))))))))
 
 ; --- Reachability Garbage Collection (`gc_unreachable`) ---
@@ -3333,20 +3324,28 @@ fn gc_seed_test_step ({Y B} Y {Y Node}) -> {Y B} =
 fn put_id_true_step ({Y B} Y) -> {Y B} =
   (map_put $0 $1 true)
 
-fn gc_expand_step ({Y B} Y {Y Node}) -> {Y B} =
-  (match (map_get $2 $1)
-    ((_) $0)
-    ((node)
-      (let ((r1 (fold (@node_dependencies node) $0 @put_id_true_step)))
-        (fold (.6 node) r1 @put_id_true_step))))
+; what each node needs
+fn needs_step ({Y [Y]} Y {Y Node}) -> {Y [Y]} =
+  (match (map_get $2 $1) ((_) $0) ((n) (map_put $0 $1 (fold (.6 n) (@node_dependencies n) @push_id_step))))
+; the nodes that the names and the tests of a module lead to
+fn reachable (CoreMod) -> {Y B} =
+  (let ((s0 (fold (map_keys (.3 $0)) (map_new Y B) @gc_seed_alias_step (.3 $0)))
+        (s1 (fold (map_keys (.2 $0)) s0 @gc_seed_test_step (.2 $0)))
+        (needs (fold (map_keys (.2 $0)) (map_new Y [Y]) @needs_step (.2 $0))))
+    (@reach_loop (map_keys s1) s1 needs (w+ (map_len (.2 $0)) 1)))
 
-fn gc_closure_loop ({Y Node} {Y B} I) -> {Y B} ~ (sel (<= $2 0) 0 $2) =
-  (if (<= $2 0)
-    $1
-    (let ((nxt (fold (map_keys $1) $1 @gc_expand_step $0)))
-      (if (== (map_len nxt) (map_len $1))
-        nxt
-        (@gc_closure_loop $0 nxt (w- $2 1)))))
+; $0 and the function $1 of $2, if it belongs to a circle and has no name. It is called what it was among the names $3.
+fn lost_name_step ({S B} Y CoreMod {S Y}) -> {S B} =
+  (let ((circle (match (map_get (.2 $2) $1) ((_) 0) ((n) (list_len (.6 n))))))
+    (if (== circle 0) $0
+      (match (@opt_primary_alias (.3 $2) $1)
+        ((_) (map_put $0 (match (@opt_primary_alias $3 $1) ((_) (@short_id $1)) ((name) name)) true))
+        ((_) $0))))
+fn no_name_lost (CoreMod {S Y}) -> (R S U) =
+  (let ((lost (map_keys (fold (map_keys (.2 $0)) (map_new S B) @lost_name_step $0 $1))))
+    (if (== (list_len lost) 0) (ok ())
+      (err (@join_texts (list S "E_PATCH: functions that call each other in a circle each need a name, and this would leave none for the old " (@listed_names lost)
+                                ": give it another one first, with set_alias")))))
 
 fn retain_node_step ({Y Node} Y (* {Y Node} {Y B})) -> {Y Node} =
   (if (get_or (.1 $2) $1 false)
@@ -3357,9 +3356,7 @@ fn retain_cert_step ([CertEntry] CertEntry {Y B}) -> [CertEntry] =
   (if (get_or $2 (.0 $1) false) (list_push $0 $1) $0)
 
 fn gc_unreachable (CoreMod) -> CoreMod =
-  (let ((s0 (fold (map_keys (.3 $0)) (map_new Y B) @gc_seed_alias_step (.3 $0)))
-        (s1 (fold (map_keys (.2 $0)) s0 @gc_seed_test_step (.2 $0)))
-        (reach (@gc_closure_loop (.2 $0) s1 (w+ (map_len (.2 $0)) 1)))
+  (let ((reach (@reachable $0))
         (nds2 (fold (map_keys (.2 $0)) (map_new Y Node) @retain_node_step (tup (.2 $0) reach)))
         (certs2 (fold (.4 $0) (list_new CertEntry) @retain_cert_step reach)))
     (tup (.0 $0) (.1 $0) nds2 (.3 $0) certs2))
@@ -3397,42 +3394,38 @@ fn want_field (S JsonNode) -> (R S U) =
     (_ (ok (R S U) ())))
 
 fn want_field_step ((R S U) S (* [JsonNode] {S I} [S])) -> (R S U) =
-  (let ((_ (? $0)))
-    (if (fold (.2 $2) false @is_text_step $1)
-      (@want_field $1 (@json.node_u (.0 $2) (@ir.map_str_i64_get (.1 $2) $1)))
-      (ok (R S U) ())))
+  (let ((_ (? $0))
+        (wrong (@field_fault (map_put (map_new S I) $1 0) (.2 $2))))
+    (if (!= wrong "") (err (R S U) (str_concat "E_PATCH_SHAPE: " wrong))
+      (@want_field $1 (@json.node_u (.0 $2) (@ir.map_str_i64_get (.1 $2) $1)))))
 
 fn is_text_step (B S S) -> B = (| $0 (== $1 $2))
 
-fn want_present_step ((R S U) S {S I}) -> (R S U) =
+fn want_present_step ((R S U) S {S I} [S]) -> (R S U) =
   (let ((_ (? $0)))
-    (match (map_get $2 $1)
-      ((_) (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: missing field `" $1 "`"))))
-      ((_) (ok (R S U) ()))))
+    (if (| (@field_is_there $2 $1) (fold $3 false @is_text_step $1)) (ok (R S U) ())
+      (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: missing field `" $1 "`")))))
 
-; the object $1 has the fields $2 and may have the fields $3; others are ignored
+; the object $1 has only fields of $2, and all of them but those of $3
 fn want_fields ([JsonNode] {S I} [S] [S]) -> (R S U) =
-  (let ((known (fold $3 $2 @push_text_step))
-        (_ (fold (map_keys $1) (ok (R S U) ()) @want_field_step (tup $0 $1 known))?))
-    (fold $2 (ok (R S U) ()) @want_present_step $1))
-
-fn push_text_step ([S] S) -> [S] = (list_push $0 $1)
+  (let ((_ (fold (map_keys $1) (ok (R S U) ()) @want_field_step (tup $0 $1 $2))?))
+    (fold $2 (ok (R S U) ()) @want_present_step $1 $3))
 
 fn want_operation_step ((R S U) I [JsonNode]) -> (R S U) =
   (let ((_ (? $0))
         (node (@json.node_u $2 $1))
         (_ (@want_kind node 5 "internally tagged enum PatchOperation")?)
-        (of (.4 node)))
-    (match (map_get of "op")
+        (of (map_del (.4 node) "op")))
+    (match (map_get (.4 node) "op")
       ((_) (err (R S U) "E_PATCH_SHAPE: missing field `op`"))
       ((o)
         (let ((name (@json.node_u $2 o))
               (_ (@want_kind name 3 "variant identifier")?))
           (case (.2 name)
-            ("upsert" (@want_fields $2 of (list S "declaration") (list S "preserve_old_callers")))
-            ("upsert_batch" (@want_fields $2 of (list S "declarations") (list S "preserve_old_callers")))
-            ("fill_hole" (@want_fields $2 of (list S "target" "hole_id" "result") (list S "insts")))
-            ("patch_block" (@want_fields $2 of (list S "target" "block" "replacement") (list S "region")))
+            ("upsert" (@want_fields $2 of (list S "declaration" "preserve_old_callers") (list S "preserve_old_callers")))
+            ("upsert_batch" (@want_fields $2 of (list S "declarations" "preserve_old_callers") (list S "preserve_old_callers")))
+            ("fill_hole" (@want_fields $2 of (list S "target" "hole_id" "insts" "result" "preserve_old_callers") (list S "insts" "preserve_old_callers")))
+            ("patch_block" (@want_fields $2 of (list S "target" "region" "block" "replacement" "preserve_old_callers") (list S "region" "preserve_old_callers")))
             ("set_alias" (@want_fields $2 of (list S "alias" "target") (list S)))
             ("remove_alias" (@want_fields $2 of (list S "alias") (list S)))
             (_ (err (R S U) (@join_texts (list S "E_PATCH_SHAPE: unknown variant `" (.2 name)
@@ -3456,7 +3449,7 @@ fn listed ({S I} S [JsonNode]) -> [I] =
 fn want_transaction (JsonNode [JsonNode]) -> (R S U) =
   (let ((_ (@want_kind $0 5 "struct PatchTransaction")?)
         (of (.4 $0))
-        (_ (@want_fields $1 of (list S "operations") (list S "base_program_id" "expect_aliases" "expect_holes" "gc"))?)
+        (_ (@want_fields $1 of (list S "base_program_id" "expect_aliases" "expect_holes" "operations" "gc") (list S "base_program_id" "expect_aliases" "expect_holes" "gc"))?)
         (names (match (map_get of "expect_aliases") ((_) (map_new S I)) ((i) (.4 (@json.node_u $1 i)))))
         (_ (fold (map_keys names) (ok (R S U) ()) @want_alias_step (tup $1 names))?)
         (_ (fold (@listed of "expect_holes" $1) (ok (R S U) ()) @want_hole_step $1)?))
@@ -3498,15 +3491,20 @@ fn counted_text_step (S S {S I}) -> S =
 fn count_fn_step (I Y {Y Node}) -> I =
   (match (map_get $2 $1) ((_) $0) ((n) (if (== (.2 n) 0) (w+ $0 1) $0)))
 
-; (the tests, {alias of a function with a hole or a contract: its types, effects and contract}, {the same for every alias of a function}, the number of functions)
-fn promises_bf (Bytes) -> (R S (* S {S S} {S S} I)) =
+fn known_name_step ({S Y} S {S Y} {S Y}) -> {S Y} =
+  (match (map_get $3 $1) ((_) $0) ((_) (map_put $0 $1 (get_or $2 $1 b""))))
+
+; (the tests, {alias of a function with a hole or a contract: its types, effects and contract}, {the same for every alias of a function}, the number of functions,
+; the names). Only the names count that $1 has too: a further name for a function doesn't change what a test or a contract calls.
+fn promises_bf (Bytes (+ U {S Y})) -> (R S (* S {S S} {S S} I {S Y})) =
   (let ((m (@decode_and_check_full $0)?)
-        (cm (.0 m))
+        (all (.3 (.0 m)))
+        (cm (match $1 ((_) (.0 m)) ((names) (@with_names (.0 m) (fold (map_keys all) (map_new S Y) @known_name_step all names)))))
         (at (tup cm (@types_to_jnodes (list_new JsonNode) (.1 cm))))
         (tests (fold (map_keys (.2 cm)) (map_new S I) @count_text_step at))
         (goals (fold (map_keys (.3 cm)) (tup (map_new S S) (map_new S S)) @promise_step at)))
     (ok (tup (fold (map_keys tests) "" @counted_text_step tests) (.0 goals) (.1 goals)
-             (fold (map_keys (.2 cm)) 0 @count_fn_step (.2 cm)))))
+             (fold (map_keys (.2 cm)) 0 @count_fn_step (.2 cm)) all)))
 
 fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
   (let ((base_m (@bf_decode_full $0)?)
@@ -3516,7 +3514,6 @@ fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
         (tx_root (.0 tx_p))
         (arena (@with_numbers (.1 tx_p)))
         (tx_node (@json.node_u arena tx_root))
-        (_ (if (@is_name_repeated $1 arena tx_root) (err (R S U) "E_PATCH_SHAPE: a name is there twice in the transaction or in an operation") (ok (R S U) ()))?)
         (_ (@want_transaction tx_node arena)?))
     (if (!= (.0 tx_node) 5)
       (err "E_PATCH: patch transaction must be a JSON object")
@@ -3567,10 +3564,11 @@ fn patch_to_wire_json (Bytes Bytes) -> (R S (* S S)) =
             (do_gc (@json_bool_field arena mp "gc" true))
             (op_tbl (@wire.opcode_table))
             (patched_st (fold ops (ok (R S (* CoreMod {Y B})) (tup base_cm (map_new Y B)))
-                          @apply_patch_op_step (tup arena op_tbl))?)
+                          @apply_patch_op_step (tup arena op_tbl do_gc))?)
             (cm_raw (.0 patched_st))
             (touched (.1 patched_st))
             (cm_fin (if do_gc (@gc_unreachable cm_raw) cm_raw))
+            (_ (@no_name_lost cm_fin (.3 base_cm))?)
             (wire_json (@emit_coremod_source_json cm_fin false)?)
             (new_pid (@hash.program_id cm_fin))
             (hst (fold (map_keys (.2 cm_fin)) (tup (list_new I) (list_new JsonNode)) @extract_mod_holes_step cm_fin))

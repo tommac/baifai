@@ -188,7 +188,10 @@ $(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
-# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, and why asks the verifier again
+# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, why asks the verifier again, and
+# bf2p takes from compact what it says about code in a comment
+$(CLI)/1/bf2p.bf: $(CLI)/1/compact.bf
+$(CLI)/2/bf2p.bf: $(CLI)/2/compact.bf
 $(CLI)/1/assembler.bf: $(CLI)/1/ed25519.bf
 $(CLI)/2/assembler.bf: $(CLI)/2/ed25519.bf
 $(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf
@@ -240,12 +243,23 @@ $(CLI)/2/grants.bf: tests/grants.bfc $(CLI)/2/baifai
 $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+# Faults that once passed without a word: written-down sessions that both commands have to repeat, and native programs beside the interpreter.
+.PHONY: silent-check
+cli-check: silent-check
+silent-check: $(CLI)/2/transcript $(CLI)/baifai $(BAIFAI) $(CLI_BACKEND) $(CLI_RUNTIME)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/native.txt -- $(abspath $(CLI)/baifai)
+$(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
 CLI_LOWERING ?= target/dripstone/native.bf
 CLI_X86 := $(CLI)/linux-x86_64
 .PHONY: zero-linux
-zero-linux: $(CLI_X86)/baifai
+zero-linux: $(CLI_X86)/baifai $(CLI_X86)/transcript
 $(CLI_X86)/native_x86.bf: toolchain/native_x86.bfc $(CLI_LOWERING) $(CLI)/baifai
 	mkdir -p $(@D) && cp $(CLI_LOWERING) $(@D)/native.bf && cp $< $(@D)/native_x86.bfc
 	$(CLI)/baifai self-build $(@D)/native_x86.bfc $@ --compiler $(OUT)/rebuilt.bf --json
@@ -256,6 +270,19 @@ $(CLI_X86)/native_x86: $(CLI_X86)/native_x86.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,files $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 $(CLI_X86)/baifai: $(CLI)/2/driver.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
 	$(CLI_X86)/native_x86 $(CLI_MAY) $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+# It replays the stored sessions of silent-check there.
+$(CLI_X86)/transcript: $(CLI)/2/transcript.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
+	$(CLI_X86)/native_x86 --allow fs.read,fs.write,proc $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+
+# Every check there is, before a commit goes to GitHub's main: `make gate` here, `make gate-linux` on GitHub's machines, from a test branch. After
+# `make gate-on`, git refuses to push a commit to main that hasn't passed both. tests/gate.py has the parts.
+.PHONY: gate gate-linux gate-on
+gate:
+	$(PYTHON) -B tests/gate.py
+gate-linux:
+	$(PYTHON) -B tests/gate.py --linux
+gate-on:
+	git config core.hooksPath .githooks
 
 ARM_PYTHON ?= python3
 .PHONY: os os-vm os-check os-card

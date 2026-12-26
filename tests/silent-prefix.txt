@@ -1,0 +1,1207 @@
+The prefix form: faults that once passed without a word, each beside its right twin.
+
+=== a second header
+--- m.bfp
+!bf2p m
+!fn h(I)->I
+  ret $0
+!test t
+  req == (@h 1) 2
+!bf2p n
+!fn k(I)->I
+  ret $0
+--- n.bfp
+!bf2p m
+!fn h(I)->I
+  ret $0
+!bf2 n
+!fn k(I)->I
+  ret $0
+$ a m.bfp; t m.bfp; a n.bfp
+error[E_COMPACT_SYNTAX]: line 6: a second '!bf2p n' header: one file is one module
+error[E_COMPACT_SYNTAX]: line 6: a second '!bf2p n' header: one file is one module
+error[E_COMPACT_SYNTAX]: line 4: a second '!bf2 n' header: one file is one module
+[1]
+=== a header behind a declaration
+--- m.bfp
+!test t
+  req false
+!bf2p a
+!fn g(I)->I
+  ret $0
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: '!bf2p a' has to stand before the first declaration
+[1]
+=== a header behind a comment and an import
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:(sadd $0 1)
+--- m.bfp
+; what this module is for
+!use "lib.bf" (@f)
+!bf2p m
+!test t
+  req == (@f 0) 1
+$ "$B" assemble lib.bfc lib.bf >/dev/null; a m.bfp
+ok (complete): wrote 9 node(s) to x.bf; program b30f2a665011
+=== a row behind a semicolon
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5; 2  10
+  _  0
+]
+!test t
+  req == (@Rate.get 2) 0
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: '2' behind ';' is a comment: put it on a line of its own
+[1]
+=== a transition behind a semicolon
+--- m.bfp
+!bf2p m
+!fsm Order [Open Paid Sent] [
+  (Open 1 -> Paid); (Paid 2 -> Sent)
+]
+!test t
+  req == (@Order.step (@Order.Paid) 2) (tup true (@Order.Sent))
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: '(Paid' behind ';' is a comment: put it on a line of its own
+[1]
+=== words behind a semicolon in a table and a machine
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  1  5   ; the first tier
+  2  10  ; tier 2 and 3
+; 3  20
+  _  0
+]
+!fsm Order [Open Paid Sent] [
+  (Open 1 -> Paid)  ; paid at the desk
+  (Paid 2 -> Sent)
+]
+!test t
+  req == (@Rate.get 2) 10
+  req == (@Order.step (@Order.Paid) 2) (tup true (@Order.Sent))
+$ a m.bfp
+ok (complete): wrote 14 node(s) to x.bf; program 553fa80c49d7
+=== words behind a machine
+--- m.bfp
+!bf2p m
+!fsm Order [Open Paid] [
+  (Open 1 -> Paid)
+]
+!tets t
+  req false
+--- n.bfp
+!bf2p m
+!fsm Order [Open Paid Sent] [
+  (Open 1 -> Paid)
+]
+  (Paid 2 -> Sent)
+!test t
+  req == (@Order.step (@Order.Paid) 2) (tup true (@Order.Sent))
+$ a m.bfp; a n.bfp
+error[E_COMPACT_SYNTAX]: line 2: unexpected tokens after '!fsm'
+error[E_COMPACT_SYNTAX]: line 2: unexpected tokens after '!fsm'
+[1]
+=== a field on the left of an equals sign
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!rec Q(p:P n:I)
+!fn move(P I)->P
+  %p = $0
+  %p.x = sadd %p.x $1
+  ret %p
+!fn deep(Q I)->Q
+  %q = $0
+  %q.p.x = $1
+  ret %q
+!fn part((* I I))->(* I I)
+  %t = $0
+  %t.0 = 5
+  ret %t
+!fn taken(O<I>)->O<I>
+  %x? = $0
+  ret $0
+!test t
+  req == (@move (mk P 1 2) 5) (mk P 6 2)
+$ a m.bfp
+error[E_RESERVED_NAME]: line 6: '%p.x' can't be bound, it reads a field: write %p = (upd %p x VALUE)
+error[E_RESERVED_NAME]: line 10: '%q.p.x' can't be bound, it reads a field: write %q = (upd %q p (upd %q.p x VALUE))
+error[E_RESERVED_NAME]: line 14: '%t.0' can't be bound, it reads a part: bind %t to the whole new value
+error[E_RESERVED_NAME]: line 17: '%x?' can't be bound, it takes a value apart: write %x = try VALUE
+[1]
+=== a field set with upd
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!rec Q(p:P n:I)
+!fn move(P I)->P
+  %p = $0
+  %p = (upd %p x (sadd %p.x $1))
+  ret %p
+!fn deep(Q I)->Q
+  %q = $0
+  %q = (upd %q p (upd %q.p x $1))
+  ret %q
+!test t
+  req == (@move (mk P 1 2) 5) (mk P 6 2)
+  req == (@deep (mk Q (mk P 1 2) 3) 9) (mk Q (mk P 9 2) 3)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 5d68c1741202
+PASS t (33 steps)
+1/1 test(s) passed
+=== a codec keeps the low bytes of a number that does not fit
+--- m.bfp
+!bf2p m
+!codec Packet(id:u16 delta:i16 flags:u8)
+!test t
+  req == (@Packet.dec (@Packet.enc (mk Packet 70000 40000 300))) (some O<Packet> (mk Packet 4464 -25536 44))
+  req == (@Packet.dec (@Packet.enc (mk Packet 40000 -2 7))) (some O<Packet> (mk Packet 40000 -2 7))
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 14 node(s) to x.bf; program 3d6724d652f9
+PASS t (341 steps)
+1/1 test(s) passed
+=== an event or a state that a machine does not have
+--- m.bfp
+!bf2p m
+!fsm Order [Open Paid Sent] [
+  (Open 0 -> Paid)
+  (Paid 1023 -> Sent)
+]
+!test here
+  req == (@Order.step (@Order.Open) 0) (tup true (@Order.Paid))
+  req == (@Order.step (@Order.Paid) 1023) (tup true (@Order.Sent))
+  req == (@Order.step (@Order.Paid) 0) (tup false (@Order.Paid))
+!test event
+  req == (@Order.step (@Order.Open) -5) (tup false (@Order.Open))
+  req == (@Order.step (@Order.Paid) 5000) (tup false (@Order.Paid))
+  req == (@Order.step (@Order.Open) 1024) (tup false (@Order.Open))
+!test state
+  req == (@Order.step -9 0) (tup false -9)
+  req == (@Order.step 77 5) (tup false 77)
+  req == (@Order.step 9223372036854775807 0) (tup false 9223372036854775807)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 14 node(s) to x.bf; program 0095dc17fbd0
+PASS event (61 steps)
+PASS here (83 steps)
+PASS state (49 steps)
+3/3 test(s) passed
+=== a record that is declared below its use
+--- m.bfp
+!bf2p m
+!rec Rx(x:I y:I)
+!fn f(Ry)->I
+  ret $0.x
+!rec Ry(y:I x:I)
+!test t
+  req == (@f (mk Ry 1 2)) 2
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program 985495995003
+PASS t (7 steps)
+1/1 test(s) passed
+=== a field of another record
+--- a.bfp
+!bf2p m
+!rec Item(id:I qty:I)
+!rec Offer(no:I price:I)
+!fn f([Item])->I
+  %it = get_or $0 0 (mk Item 0 0)
+  ret %it.price
+--- b.bfp
+!bf2p m
+!rec Item(id:I qty:I)
+!rec Offer(no:I price:I)
+!fn f((* Item I))->I
+  ret $0.0.price
+--- c.bfp
+!bf2p m
+!codec Pk(a:u8 b:u8)
+!rec Q(z:I c:I)
+!fn f(Y)->I
+  ret (match (@Pk.dec $0) ((_) -1) ((p) (.c p)))
+--- d.bfp
+!bf2p m
+!rec Item(id:I qty:I)
+!rec Offer(no:I price:I)
+!fn find(I)->(+ S Item)
+  ret (if (> $0 0) (ok (mk Item $0 3)) (err "none"))
+!fn f(I)->(+ S I)
+  %it = try @find $0
+  ret ok %it.price
+$ a a.bfp; a b.bfp; a c.bfp; a d.bfp
+error[E_TYPE_FIELD_UNKNOWN]: line 6: unknown field '.price' on !rec 'Item'
+error[E_TYPE_FIELD_UNKNOWN]: line 5: unknown field '.price' on !rec 'Item'
+error[E_TYPE_FIELD_UNKNOWN]: line 5: unknown field '.c' on !rec 'Pk'
+error[E_TYPE_FIELD_UNKNOWN]: line 8: unknown field '.price' on !rec 'Item'
+[1]
+=== the right field behind get_or, a tuple, a codec and try
+--- m.bfp
+!bf2p m
+!rec Item(id:I qty:I)
+!rec Offer(qty:I id:I)
+!codec Pk(a:u8 b:u8)
+!rec Q(b:I a:I)
+!fn first([Item])->I
+  %it = get_or $0 0 (mk Item 0 0)
+  ret %it.qty
+!fn part((* Item I))->I
+  ret $0.0.qty
+!fn read(Y)->I
+  ret (match (@Pk.dec $0) ((_) -1) ((p) (.b p)))
+!fn find(I)->(+ S Item)
+  ret (if (> $0 0) (ok (mk Item $0 3)) (err "none"))
+!fn tried(I)->(+ S I)
+  %it = try @find $0
+  ret ok %it.qty
+!fn asked(I)->(+ S I)
+  %it = (@find $0)?
+  ret ok (sadd %it.qty (.qty (@find $0)?))
+!test t
+  req == (@first (list Item (mk Item 7 3))) 3
+  req == (@part (tup (mk Item 7 3) 1)) 3
+  req == (@read (@Pk.enc (mk Pk 5 4))) 4
+  req == (@tried 7) (ok (+ S I) 3)
+  req == (@asked 7) (ok (+ S I) 6)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 20 node(s) to x.bf; program c859ccb9e5e0
+PASS t (160 steps)
+1/1 test(s) passed
+=== a field of a value whose type is not known
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn same[T](T)->T
+  ret $0
+!test t
+  req == (.y (@same (mk P 1 2))) 2
+--- n.bfp
+!bf2p m
+!rec P(x:I y:I)
+!rec Q(y:I x:I)
+!fn same[T](T)->T
+  ret $0
+!test t
+  req == (.y (@same (mk P 1 2))) 2
+--- o.bfp
+!bf2p m
+!rec P(x:I y:I)
+!rec Q(y:I x:I)
+!fn same[T](T)->T
+  ret $0
+!test t
+  req == (getf P y (@same (mk P 1 2))) 2
+$ a m.bfp; a n.bfp; a o.bfp; "$B" run x.bf
+error[E_TYPE_FIELD_UNKNOWN]: line 6: the type of this value isn't known here: write (getf P y VALUE)
+error[E_TYPE_FIELD_UNKNOWN]: line 7: the type of this value isn't known here: write (getf RECORD y VALUE)
+ok (complete): wrote 9 node(s) to x.bf; program 4a50ad9bd5e3
+PASS t (7 steps)
+1/1 test(s) passed
+=== a name bound again
+--- m.bfp
+!bf2p m
+!rec P(a:I b:I)
+!rec Q(b:I a:I)
+!fn by_pattern(P [Q])->I
+  %p = $0
+  ret (match (list_get $1 0) ((_) %p.b) ((%p) (.a %p)))
+!fn in_let(P [Q])->I
+  ret (let ((p $0)) (match (list_get $1 0) ((_) (.b p)) ((p) (.a p))))
+!fn by_let(P [Q])->I
+  ret (let ((p $0)) (let ((p (get_or $1 (.a p) (mk Q 0 0)))) (.a p)))
+!test t
+  req == (@by_pattern (mk P 1 2) (list Q (mk Q 30 40))) 40
+  req == (@in_let (mk P 1 2) (list Q (mk Q 30 40))) 40
+  req == (@by_let (mk P 0 2) (list Q (mk Q 30 40))) 40
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program fc3b4af36a15
+PASS t (39 steps)
+1/1 test(s) passed
+=== a record with one field
+--- m.bfp
+!bf2p m
+!rec Item(id:I price:I)
+!rec Box(item:Item)
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  _  0
+]
+!codec C(a:u8)
+!fn same(Box Box)->B
+  ret == $0.item $1.item
+!fn price(Box)->I
+  ret $0.item.price
+!fn put(Box Item)->Box
+  ret (upd $0 item $1)
+!fn percent(I)->I
+  %r = @Rate.get $0
+  ret %r.percent
+!fn byte(C)->I
+  ret (getf C a $0)
+!test t
+  req == (@same (mk Box (mk Item 1 2)) (mk Box (mk Item 1 3))) false
+  req == (@price (@put (mk Box (mk Item 1 2)) (mk Item 7 8))) 8
+  req == (@percent 1) 5
+  req == (@byte (mk C 7)) 7
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 21 node(s) to x.bf; program e6d92f6e788a; never read: put.$0
+PASS t (31 steps)
+1/1 test(s) passed
+=== rows without a value
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I) [
+  2
+  3
+  _  0
+]
+!test t
+  req == (@Rate.get 2) 3
+  req == (@Rate.get 3) 0
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: '!tbl Rate' has 1 cell(s) on this line, and a row has 2
+[1]
+=== a row too short and one too long
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> a:I b:I) [
+  1 5 7
+  2 6
+  3 8 9 10
+  _ 0 0
+]
+!test t
+  req == (@Rate.get 2) (tup 6 3)
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 4: '!tbl Rate' has 2 cell(s) on this line, and a row has 3
+[1]
+=== two rows on one line
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> a:I b:I) [ 1 5 7  2 6 8
+  _ 0 0 ]
+!test t
+  req == (@Rate.get 2) (tup 6 8)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program eebe9b253ec1
+PASS t (13 steps)
+1/1 test(s) passed
+=== the source beside a module is newer than the module
+--- lib.bfp
+!bf2p lib
+!rec P(a:I b:I)
+!fn make(I I)->P
+  ret (mk P $0 $1)
+--- new.bfp
+!bf2p lib
+!rec P(b:I a:I)
+!fn make(I I)->P
+  ret (mk P $1 $0)
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!test t
+  %p = @make 1 2
+  req == %p.a 1
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; cp new.bfp lib.bfp; a m.bfp; "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program d424b8f6d8b2
+error[E_COMPACT_SYNTAX]: line 2: 'lib.bfp' and 'lib.bf' are different programs, and the names of fields are read in 'lib.bfp': build 'lib.bf' again, or bring 'lib.bfp' up to date if the module is newer
+the module of an earlier build is now x.bf.old
+ok (complete): wrote 9 node(s) to x.bf; program 22dfaec4e267
+PASS t (7 steps)
+1/1 test(s) passed
+=== the source beside a module does not build
+--- lib.bfp
+!bf2p lib
+!rec P(a:I b:I)
+!fn make(I I)->P
+  ret (mk P $0 $1)
+--- new.bfp
+!bf2p lib
+!rec P(a:I b:I)
+!fn make(I I)->P
+  ret (mk P $0 $1 $2)
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!test t
+  %p = @make 1 2
+  req == %p.a 1
+--- n.bfp
+!bf2p n
+!use "lib.bf" *
+!test t
+  req == (@make 1 2) (tup 1 2)
+$ "$B" assemble lib.bfp lib.bf >/dev/null; cp new.bfp lib.bfp; a m.bfp; a n.bfp
+error[E_COMPACT_SYNTAX]: line 2: the names of the fields in 'lib.bf' are read in 'lib.bfp', which can't be built: line 4: '(mk P ...)' expected 2 field(s), got 3
+error[E_COMPACT_SYNTAX]: line 2: the names of the fields in 'lib.bf' are read in 'lib.bfp', which can't be built: line 4: '(mk P ...)' expected 2 field(s), got 3
+[1]
+=== the source beside the module that is linked
+--- old.bfp
+!bf2p lib
+!rec P(a:I b:I)
+!fn f(I)->P
+  ret (mk P $0 1)
+--- lib.bfp
+!bf2p lib
+!rec P(b:I a:I)
+!fn f(I)->P
+  ret (mk P 2 $0)
+--- p.bfp
+!bf2p p
+!use "lib.bf" (@f)
+!test t
+  req == (.a (@f 7)) 7
+$ mkdir old; mv old.bfp old/lib.bfp; "$B" assemble old/lib.bfp old/lib.bf >/dev/null; a p.bfp --link old/lib.bf; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program 52900d7d7946
+PASS t (7 steps)
+1/1 test(s) passed
+=== a source beside a module that itself needs a link
+--- types.bfp
+!bf2p types
+!rec P(x:I y:I)
+!fn zero(P)->I
+  ret 0
+--- near.bfp
+!bf2p near
+!use "types.bf" (@zero)
+!fn at(I I)->P
+  ret mk@P $0 $1
+--- m.bfp
+!bf2p m
+!use "near.bf" (@at)
+!rec Q(y:I x:I)
+!test t
+  req == (.x (@at 1 2)) 1
+--- n.bfp
+!bf2p m
+!use "near.bf" (@at)
+!use "types.bf" (@zero)
+!test t
+  req == (.x (@at 1 2)) 1
+$ mkdir far; mv types.bfp far; "$B" assemble far/types.bfp far/types.bf >/dev/null; "$B" assemble near.bfp near.bf --link far/types.bf >/dev/null; a m.bfp; a m.bfp --link far/types.bf
+error[E_COMPACT_SYNTAX]: line 2: the names of the fields in 'near.bf' are read in 'near.bfp', which can't be built: line 2: imported module 'types.bf' not loaded (build 'types.bf' first or pass --link)
+error[E_COMPACT_SYNTAX]: line 5: the fields of type 'P' aren't known here: '!use' the module that defines it as well
+[1]
+$ a n.bfp --link far/types.bf; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 54128683b992; never read: zero.$0
+PASS t (7 steps)
+1/1 test(s) passed
+=== two types with one name behind two imports
+--- one.bfp
+!bf2p one
+!rec P(x:I y:I)
+!fn one(I I)->P
+  ret (mk P $0 $1)
+--- two.bfp
+!bf2p two
+!rec P(y:I x:I)
+!fn two(I I)->P
+  ret (mk P $1 $0)
+--- m.bfp
+!bf2p m
+!use "one.bf" (@one)
+!use "two.bf" (@two)
+!test t1
+  req == (.x (@one 1 2)) 1
+!test t2
+  req == (.x (@two 1 2)) 1
+$ "$B" assemble one.bfp one.bf >/dev/null; "$B" assemble two.bfp two.bf >/dev/null; a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: two different types 'P' are imported, from 'one.bf' and from 'two.bf': give one of them another name
+[1]
+=== one type behind two imports
+--- one.bfp
+!bf2p one
+!rec P(x:I y:I)
+!fn one(I I)->P
+  ret (mk P $0 $1)
+--- two.bfp
+!bf2p two
+!rec P(x:I y:I)
+!fn two(I I)->P
+  ret (mk P $1 $0)
+--- m.bfp
+!bf2p m
+!use "one.bf" (@one)
+!use "two.bf" (@two)
+!rec P(x:I y:I)
+!test t
+  req == (.x (@one 1 2)) 1
+  req == (.x (@two 1 2)) 2
+$ "$B" assemble one.bfp one.bf >/dev/null; "$B" assemble two.bfp two.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program f986b9ef441e
+PASS t (13 steps)
+1/1 test(s) passed
+=== a type of this program that differs from an imported one
+--- lib.bfp
+!bf2p lib
+!rec P(x:I y:I)
+!fn make(I I)->P
+  ret (mk P $0 $1)
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@make)
+!rec P(y:I x:I)
+!test t
+  req == (.x (@make 1 2)) 1
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: type 'P' is defined here and, in another way, in 'lib.bf', which this program uses: give one of them another name
+[1]
+=== a type behind the import of an import
+--- base.bfp
+!bf2p base
+!rec P(x:I y:I)
+!fn mkp(I)->P
+  ret (mk P $0 9)
+--- lib.bfp
+!bf2p lib
+!use "base.bf" (@mkp)
+!fn f(I)->P
+  ret @mkp $0
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!rec Q(y:I x:I)
+!test t
+  req == (.x (@f 1)) 1
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!use "base.bf" (@mkp)
+!rec Q(y:I x:I)
+!test t
+  req == (.x (@f 1)) 1
+$ "$B" assemble base.bfp base.bf >/dev/null; "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; a n.bfp; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 5: the fields of type 'P' aren't known here: '!use' the module that defines it as well
+ok (complete): wrote 10 node(s) to x.bf; program d40f01ae39f3
+PASS t (9 steps)
+1/1 test(s) passed
+=== the parts of a type behind the import of an import
+--- base.bfp
+!bf2p base
+!rec P(x:I y:I)
+!fn mkp(I)->P
+  ret (mk P $0 9)
+--- lib.bfp
+!bf2p lib
+!use "base.bf" (@mkp)
+!adt Cmd = Move(P) | Stop
+!fn run(Cmd)->I
+  ret (match $0 ((Move p) (.y p)) (Stop 0))
+!fn cmd(I)->Cmd
+  ret (Move (@mkp $0))
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@run @cmd)
+!test t
+  req == (@run (@cmd 4)) 9
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@run @cmd)
+!test t
+  req == (@run (Move (tup 4 5))) 5
+$ "$B" assemble base.bfp base.bf >/dev/null; "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; a n.bfp
+ok (complete): wrote 11 node(s) to x.bf; program f74907490bb8
+error[E_COMPACT_SYNTAX]: line 4: type 'Cmd' is made of 'P', which isn't known here: '!use' the module that defines it as well
+the module of an earlier build is now x.bf.old
+[1]
+=== the result of the function that is linked
+--- one.bfp
+!bf2p one
+!rec P(x:I y:I)
+!fn f(I I)->P
+  ret (mk P $0 $1)
+!fn g(I)->I
+  ret $0
+--- two.bfp
+!bf2p two
+!rec Q(y:I x:I)
+!fn f(I I)->Q
+  ret (mk Q $1 $0)
+--- m.bfp
+!bf2p m
+!use "one.bf" (@g)
+!use "two.bf" (@f)
+!test t
+  req == (.x (@f 1 2)) 1
+$ "$B" assemble one.bfp one.bf >/dev/null; "$B" assemble two.bfp two.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program d46c3a6f74ca
+PASS t (7 steps)
+1/1 test(s) passed
+=== two modules with one file name in two folders
+--- a.bfp
+!bf2p lib
+!rec P(x:I y:I)
+!fn one(I I)->P
+  ret (mk P $0 $1)
+--- b.bfp
+!bf2p lib
+!rec Q(y:I x:I)
+!fn two(I I)->Q
+  ret (mk Q $1 $0)
+--- m.bfp
+!bf2p m
+!use "a/lib.bf" (@one)
+!use "b/lib.bf" (@two)
+!test t
+  req == (.x (@one 1 2)) 1
+  req == (.x (@two 1 2)) 1
+$ mkdir a b; mv a.bfp a/lib.bfp; mv b.bfp b/lib.bfp; "$B" assemble a/lib.bfp a/lib.bf >/dev/null; "$B" assemble b/lib.bfp b/lib.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 36b6120f8551
+PASS t (13 steps)
+1/1 test(s) passed
+=== a type that a module of the same file name in another folder has too
+--- a.bfp
+!bf2p types
+!rec P(x:I y:I)
+!fn zero(P)->I
+  ret 0
+--- b.bfp
+!bf2p types
+!rec P(y:I x:I)
+!fn nil(P)->I
+  ret 0
+--- geo.bfp
+!bf2p geo
+!use "types.bf" (@zero)
+!fn at(I I)->P
+  ret mk@P $0 $1
+--- m.bfp
+!bf2p m
+!use "a/geo.bf" (@at)
+!use "b/types.bf" (@nil)
+!test t
+  req == (.x (@at 1 2)) 1
+--- n.bfp
+!bf2p m
+!use "a/geo.bf" (@at)
+!use "a/types.bf" (@zero)
+!test t
+  req == (.x (@at 1 2)) 1
+$ mkdir a b; mv a.bfp a/types.bfp; mv b.bfp b/types.bfp; mv geo.bfp a; for f in a/types b/types a/geo; do "$B" assemble $f.bfp $f.bf >/dev/null; done; a m.bfp
+error[E_COMPACT_SYNTAX]: line 5: the fields of type 'P' aren't known here: '!use' the module that defines it as well
+[1]
+$ a n.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 54128683b992; never read: zero.$0
+PASS t (7 steps)
+1/1 test(s) passed
+=== types of a linked module
+--- lib.bfp
+!bf2p lib
+!type Pair = (* I I)
+!adt Shape = Circle(I) | Rect(I I)
+!packed Job(code u8 pending B)
+!fn sum(Pair)->I
+  ret sadd (.0 $0) (.1 $0)
+!fn area(Shape)->I
+  ret (match $0 ((Circle r) (smul 3 (smul r r))) ((Rect a b) (smul a b)))
+!fn code(Job)->I
+  ret (field Job code $0)
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@sum @area @code)
+!fn twice(Pair)->I
+  ret smul 2 @sum $0
+!test t
+  req == (@twice (tup 3 4)) 14
+  req == (@area (Rect 3 4)) 12
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 12 node(s) to x.bf; program eb697a338509
+PASS t (56 steps)
+1/1 test(s) passed
+=== texts, lists and maps in the types of a linked module
+--- lib.bfp
+!bf2p lib
+!rec User(id:I name:S tags:[S])
+!adt Reply = Fine(S) | Bad(I) | Many({S I})
+!rec Row(user:User note:O<S> pair:(* S B) sum:R<S,I> raw:Bytes big:BigInt)
+!tag Name S
+!fn user(I S)->User
+  ret (mk User $0 $1 (list S $1 "x"))
+!fn reply(I)->Reply
+  ret (if (> $0 0) (Fine "yes") (Bad $0))
+!fn row(User)->Row
+  ret (mk Row $0 (some O<S> "n") (tup "p" true) (ok R<S,I> 7) b"00ff" (bi 9))
+!fn shown(Name)->Name
+  ret (str_concat $0 "!")
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@user @reply @row @shown)
+!fn word(Reply)->S
+  ret (match $0 ((Fine s) s) ((Bad n) (i64_to_str n)) ((Many m) "many"))
+!fn hello(User)->S
+  ret (str_concat (@shown $0.name) (get_or $0.tags 1 ""))
+!test t
+  %u = @user 1 "Ann"
+  %r = @row %u
+  req == (@hello %u) "Ann!x"
+  req == (str_concat (@word (@reply 1)) (@word (@reply -3))) "yes-3"
+  req == %r.user.name "Ann"
+  req == (.0 %r.pair) "p"
+  req == (match %r.note ((_) "") ((s) s)) "n"
+  req == (@hello (upd %u name "Bo")) "Bo!x"
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 25 node(s) to x.bf; program f1ba913110bf
+PASS t (846 steps)
+1/1 test(s) passed
+=== a type parameter with the name of a record
+--- m.bfp
+!bf2p m
+!rec T(y:I x:I)
+!rec Q(x:I y:I)
+!fn same[T](T)->T
+  ret $0
+!test t
+  req == (.x (@same (mk Q 1 2))) 1
+--- n.bfp
+!bf2p m
+!rec T(y:I x:I)
+!rec Q(x:I y:I)
+!fn same[T](T)->T
+  ret $0
+!test t
+  req == (getf Q x (@same (mk Q 1 2))) 1
+$ a m.bfp; a n.bfp; "$B" run x.bf
+error[E_TYPE_FIELD_UNKNOWN]: line 7: the type of this value isn't known here: write (getf RECORD x VALUE)
+ok (complete): wrote 9 node(s) to x.bf; program d4b42a57008e
+PASS t (7 steps)
+1/1 test(s) passed
+=== a function of two modules with its number of values
+--- one.bfc
+!bf2 one
+fn f(I)->I:(sadd $0 1)
+--- two.bfc
+!bf2 two
+fn f(I)->I:(sadd $0 2)
+--- m.bfp
+!bf2p m
+!use "one.bf" *
+!use "two.bf" *
+!fn g(I)->I
+  ret @f/1 $0
+!test t
+  req == (@g 0) 1
+$ "$B" assemble one.bfc one.bf >/dev/null; "$B" assemble two.bfc two.bf >/dev/null; a m.bfp
+error[E_COMPACT_SYNTAX]: line 5: two different functions '@f' are imported, from 'one.bf' and from 'two.bf': name the one you mean, once, after every '!use ... *'
+[1]
+=== functions that a codec and a table make, imported as well
+--- lib.bfp
+!bf2p lib
+!codec Pk(a:u8 b:u8)
+!tbl Rate(tier:I -> percent:I) [
+  1  5
+  _  0
+]
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@Pk.size)
+!codec Pk(a:u16 b:u16)
+!test t
+  req == (@Pk.size) 2
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@Rate.get)
+!tbl Rate(tier:I -> percent:I) [
+  1  6
+  _  0
+]
+!test t
+  req == (@Rate.get 1) 5
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; a n.bfp
+error[E_COMPACT_SYNTAX]: line 2: '@Pk.size' is imported from 'lib.bf' and defined here as well
+error[E_COMPACT_SYNTAX]: line 2: '@Rate.get' is imported from 'lib.bf' and defined here as well
+[1]
+=== the order of the values in upd
+--- m.bfp
+!bf2p m
+!rec P(end:I start:I)
+!fn nested(P)->P eff(clock)
+  ret (upd (upd $0 start (clock_now)) end (clock_now))
+!fn one(P)->P eff(clock)
+  ret (upd $0 start (clock_now) end (clock_now))
+!fn steps(P)->P eff(clock)
+  %p = (upd $0 start (clock_now))
+  ret (upd %p end (clock_now))
+!test t1 mocks((clock 1 2))
+  req == (@nested (mk P 0 0)) (mk P 2 1)
+!test t2 mocks((clock 1 2))
+  req == (@one (mk P 0 0)) (mk P 2 1)
+!test t3 mocks((clock 1 2))
+  req == (@steps (mk P 0 0)) (mk P 2 1)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 11 node(s) to x.bf; program 86bbed714dcb; never read: nested.$0
+PASS t1 (10 steps)
+PASS t2 (same as t1)
+PASS t3 (13 steps)
+3/3 test(s) passed
+=== a field with a number as its name
+--- m.bfp
+!bf2p m
+!rec Row(1:I 2:I 3:I)
+!fn first(Row)->I
+  ret $0.1
+!test t
+  req == (@first (mk Row 10 20 30)) 10
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: field '1' of !rec 'Row' needs a name that isn't a number: .1 reads the part at place 1, counted from 0
+[1]
+=== a hash without a program id
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:(sadd $0 1)
+--- m.bfp
+!bf2p m
+!use "lib.bf" # (@f)
+!test t
+  req == (@f 0) 1
+--- n.bfc
+fn g(I)->I:(@f $0)
+!use "lib.bf" # (@f)
+$ "$B" assemble lib.bfc lib.bf >/dev/null; a m.bfp; a n.bfc
+error[E_COMPACT_SYNTAX]: line 2: expected a program id after '#'
+error[E_COMPACT_SYNTAX]: line 2: expected a program id after '#'
+[1]
+=== a question mark behind a field and behind a part
+--- m.bfp
+!bf2p m
+!rec W(v:O<I> n:I)
+!fn field(W)->O<I>
+  %x = $0.v?
+  ret some %x
+!fn part((* O<I> I))->O<I>
+  %x = $0.0?
+  ret some %x
+!test t
+  req == (@field (mk W (some O<I> 4) 1)) (some O<I> 4)
+  req == (@field (mk W (none O<I>) 1)) (none O<I>)
+  req == (@part (tup (some O<I> 4) 1)) (some O<I> 4)
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program f90f5d68c1f7
+PASS t (33 steps)
+1/1 test(s) passed
+=== a test with an effect
+--- m.bfp
+!bf2p m
+!test t eff(io.out)
+  emit "x"
+$ a m.bfp; "$B" run x.bf --allow-io
+ok (complete): wrote 8 node(s) to x.bf; program 8b5eaf4afcde
+x
+PASS t (3 steps)
+1/1 test(s) passed
+=== a state above its machine
+--- m.bfp
+!bf2p m
+!fn start()->I
+  ret @Order.Open
+!fsm Order [Open Paid] [
+  (Open 1 -> Paid)
+]
+!test t
+  req == (@start) 0
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 12 node(s) to x.bf; program 6dffef966dc6
+PASS t (7 steps)
+1/1 test(s) passed
+=== a minus as the last operand
+--- m.bfp
+!bf2p m
+!fn f(I)->I
+  ret (sadd 1 (- $0))
+!fn g(I)->I
+  ret (@f (- $0))
+!fn h(I)->I
+  ret (- (- $0))
+!test t
+  req == (@f 2) -1
+  req == (@g 2) 3
+  req == (@h 2) 2
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 11 node(s) to x.bf; program d7abe344c765
+PASS t (42 steps)
+1/1 test(s) passed
+=== a value that & does not take
+--- m.bfp
+!bf2p m
+!fn both(B B B)->B
+  ret & $0 $1 $2
+--- n.bfp
+!bf2p m
+!fn both(B B B)->B
+  & $0 $1
+  $2
+--- o.bfp
+!bf2p m
+!fn both(B B B)->B
+  ret (& $0 $1 $2)
+!test t
+  req (@both true true true)
+  req ! @both true true false
+$ a m.bfp; a n.bfp; a o.bfp; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 3: unexpected token '$2' after 'ret' expression
+error[E_DISCARD]: line 3: the value from '&' on would be thrown away. Without parentheses an operator takes a fixed number of values: write (& A B C) for more, and %_ = VALUE to drop one
+ok (complete): wrote 9 node(s) to x.bf; program 2e209f674fb6
+PASS t (12 steps)
+1/1 test(s) passed
+=== only the mistake in a row
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I base:I) [
+  1  5  100
+  2  10
+  _  0  0
+]
+!fn cost(I)->I
+  %r = @Rate.get $0
+  ret (sadd %r.base (smul %r.percent (@Rate.count)))
+!test t
+  req == (@cost 1) 115
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 4: '!tbl Rate' has 2 cell(s) on this line, and a row has 3
+[1]
+=== a mistake in a row and a wrong field behind it
+--- m.bfp
+!bf2p m
+!tbl Rate(tier:I -> percent:I base:I) [
+  1  5  100
+  2  10
+  _  0  0
+]
+!fn cost(I)->I
+  %r = @Rate.get $0
+  ret (sadd %r.base %r.percnt)
+!test t
+  req == (@cost 1) 115
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 4: '!tbl Rate' has 2 cell(s) on this line, and a row has 3
+error[E_TYPE_FIELD_UNKNOWN]: line 9: unknown field '.percnt' on !rec 'RateRow'
+[1]
+=== only the mistake in a transition
+--- m.bfp
+!bf2p m
+!fsm Order [Open Paid Sent] [
+  (Open 1 -> Paidd)
+  (Paid 2 -> Sent)
+]
+!fn pay(I)->(* B I)
+  ret @Order.step $0 1
+!test t
+  req == (@pay @Order.Open) (tup true @Order.Paid)
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: unknown target state 'Paidd'
+[1]
+=== a record that is not closed
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn f(I)->P
+  ret (mk P $0 1
+!fn g(P I)->P
+  ret (upd $0 x $1
+!test t
+  req == (@f 1) (mk P 1 1)
+$ a m.bfp
+error[E_COMPACT_SYNTAX]: line 4: unclosed '('
+error[E_COMPACT_SYNTAX]: line 6: unclosed '(' in '(upd ...)'
+[1]
+=== a variant that a type beside an import has too
+--- lib.bfp
+!bf2p lib
+!adt Num = Ok(I) | Err(I) | Later
+!fn inc(I)->I
+  ret sadd $0 1
+--- m.bfc
+fn p(I)->R<I,I>:(if (> $0 0) (ok $0) (err 0))
+fn f(I)->I:(match (@p $0) ((Ok v) (@inc v)) ((Err e) -1))
+test t:(assert (== (@f 5) 6))
+!use "lib.bf" (@inc)
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfc; "$B" run x.bf
+ok (complete): wrote 11 node(s) to x.bf; program 2c442743be66
+PASS t (28 steps)
+1/1 test(s) passed
+=== a variant of a type that lies beside an import
+--- lib.bfp
+!bf2p lib
+!adt Num = Big(I) | Small(I)
+!fn inc(I)->I
+  ret sadd $0 1
+--- m.bfc
+adt Size = Small(I) | Big(I)
+fn size(I)->Size:(if (> $0 9) (Big $0) (Small $0))
+fn f(I)->I:(match (@size $0) ((Small v) (@inc v)) ((Big e) -1))
+test t:(assert (== (@f 5) 6))
+!use "lib.bf" (@inc)
+--- n.bfc
+adt Size = Small(I) | Big(I)
+fn size(I)->Size:(if (> $0 9) (Big $0) (Small $0))
+fn f(I)->I:(match (@size $0) ((Small v) (@inc v)) ((Big e) -1))
+test t:(assert (== (@f 5) 6))
+!use "lib.bf" *
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfc; "$B" run x.bf; a n.bfc; "$B" run x.bf
+ok (complete): wrote 11 node(s) to x.bf; program 03965a3b43c2
+PASS t (28 steps)
+1/1 test(s) passed
+ok (complete): wrote 11 node(s) to x.bf; program 03965a3b43c2
+PASS t (28 steps)
+1/1 test(s) passed
+=== an own variant beside the same one of a linked module, for texts
+--- lib.bfp
+!bf2p lib
+!adt Text = Fine(S) | Bad(S)
+!fn inc(I)->I
+  ret sadd $0 1
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!adt Num = Bad(I) | Fine(I)
+!fn f(Num)->I
+  ret (match $0 ((Fine n) (@inc n)) ((Bad n) -1))
+!test t
+  req == (@f (Fine 5)) 6
+  req == (@f (Bad 5)) -1
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 20a907e112ec
+PASS t (31 steps)
+1/1 test(s) passed
+=== the types of a module that is imported as a whole
+--- lib.bfp
+!bf2p lib
+!adt Shape = Circle(I) | Rect(I I)
+!fn inc(I)->I
+  ret sadd $0 1
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!test t
+  req == (match (Rect 3 4) ((Circle r) r) ((Rect a b) (@inc (smul a b)))) 13
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@inc)
+!test t
+  req == (match (Shape::Rect 3 4) ((Circle r) r) ((Rect a b) (@inc (smul a b)))) 13
+--- o.bfp
+!bf2p m
+!use "lib.bf" (@inc)
+!test t
+  req == (match (Rect 3 4) ((Circle r) r) ((Rect a b) (@inc (smul a b)))) 13
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a m.bfp; "$B" run x.bf; a n.bfp
+ok (complete): wrote 9 node(s) to x.bf; program 79fdf7e4323f
+PASS t (35 steps)
+1/1 test(s) passed
+ok (complete): wrote 9 node(s) to x.bf; program 79fdf7e4323f
+$ a o.bfp 2>&1 | grep -o "unknown .*"
+unknown operator or expression head 'Rect'
+=== a field of a value from a module without its source
+--- lib.bfp
+!bf2p lib
+!rec P(x:I y:I)
+!fn mkp(I I)->P
+  ret mk@P $0 $1
+!fn some_p(I)->O<P>
+  ret (some O<P> (mk P $0 7))
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@mkp @some_p)
+!rec Q(y:I x:I)
+!fn f(I)->I
+  %p = @mkp $0 7
+  ret %p.x
+!fn g(I)->I
+  ret (match (@some_p $0) ((_) 0) ((p) (.x p)))
+!fn h(I)->Q
+  ret (upd (@mkp $0 7) x 5)
+!test t
+  req == (@f 1) 1
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@mkp)
+!rec P(x:I y:I)
+!test t
+  req == (getf P x (@mkp 1 7)) 1
+  req == (.0 (@mkp 1 7)) 1
+$ "$B" assemble lib.bfp lib.bf >/dev/null; a n.bfp; mv lib.bfp away.bfp; a m.bfp; a n.bfp; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program 0c3a3973f3ff
+error[E_TYPE_FIELD_UNKNOWN]: line 6: the fields of what '@mkp' gives have no names here: the source 'lib.bfp' isn't beside 'lib.bf'. Put it there, or write (getf RECORD x VALUE) with a record of this program
+error[E_TYPE_FIELD_UNKNOWN]: line 8: the fields of what '@some_p' gives have no names here: the source 'lib.bfp' isn't beside 'lib.bf'. Put it there, or write (getf RECORD x VALUE) with a record of this program
+error[E_TYPE_FIELD_UNKNOWN]: line 10: the fields of what '@mkp' gives have no names here: the source 'lib.bfp' isn't beside 'lib.bf'. Put it there, or write (upd RECORD VALUE FIELD NEW) with a record of this program
+the module of an earlier build is now x.bf.old
+ok (complete): wrote 9 node(s) to x.bf; program 0c3a3973f3ff
+PASS t (13 steps)
+1/1 test(s) passed
+=== a field of a value from a module in the strict form
+--- lib.bfc
+!bf2 lib
+fn mkp(I I)->(* I I):(tup $0 $1)
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@mkp)
+!rec Q(y:I x:I)
+!test t
+  req == (.x (@mkp 1 2)) 2
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@mkp)
+!rec Q(y:I x:I)
+!test t
+  req == (getf Q x (@mkp 1 2)) 2
+$ "$B" assemble lib.bfc lib.bf >/dev/null; a m.bfp; a n.bfp; "$B" run x.bf
+error[E_TYPE_FIELD_UNKNOWN]: line 5: the fields of what '@mkp' gives have no names here: the source 'lib.bfp' isn't beside 'lib.bf'. Put it there, or write (getf RECORD x VALUE) with a record of this program
+ok (complete): wrote 9 node(s) to x.bf; program 9bf5921b7ef3
+PASS t (7 steps)
+1/1 test(s) passed
+=== a line in a text that begins like the prefix form
+--- m.bfc
+!bf2 m
+fn help()->S:"write
+!fn f(I)->I
+!use a module
+  !test t"
+fn g()->I:(str_len (@help))    ; "quoted
+test t:(assert (== (@g) 41))
+--- n.bfc
+!bf2 m
+fn quote()->S:"\"
+!test t"
+fn slash()->S:"\\"
+test t:(assert (== (@quote) "\"\n!test t"))
+--- o.bfc
+!bf2 m
+fn f()->S:"\\"
+!test t
+  req == (@f) "\\"
+$ a m.bfc; "$B" run x.bf; a n.bfc; "$B" run x.bf; a o.bfc
+ok (complete): wrote 3 node(s) to x.bf; program fe1bb6740fbc
+PASS t (9 steps)
+1/1 test(s) passed
+ok (complete): wrote 3 node(s) to x.bf; program 297dfa04e915
+PASS t (7 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 2: 'fn' would be left out: after '!bf2', start every declaration with '!', such as '!fn'
+the module of an earlier build is now x.bf.old
+[1]
+=== a text of several lines in the prefix form
+--- m.bfp
+!bf2p m
+!fn help()->S
+  ret """
+!fn f(I)->I
+  "quoted" !test t
+"""
+!test t
+  req == (str_len (@help)) 32
+$ a m.bfp; "$B" run x.bf
+ok (complete): wrote 9 node(s) to x.bf; program fdd702ea0c36
+PASS t (7 steps)
+1/1 test(s) passed
+=== a carriage return by itself
+$ printf '!bf2p m\n!fn f(I)->I\n  ret $0 ; same\r!test t\r  req == (@f 1) 2\n' > m.bfp; a m.bfp; printf '!bf2p m\r!fn f(I)->I\r  ret $0\r' > m.bfp; a m.bfp
+error[E_COMPACT_SYNTAX]: line 3: a carriage return alone ends no line: write a line feed, or '\r' inside a text
+error[E_COMPACT_SYNTAX]: line 1: a carriage return alone ends no line: write a line feed, or '\r' inside a text
+[1]
+$ printf '!bf2p m\n!fn f()->S\n  ret "a\rb"\n' > m.bfp; a m.bfp; printf '!bf2p m\r\n!fn f(I)->I\r\n  ret $0 ; same\r\n!test t\r\n  req == (@f 1) 1\r\n' > m.bfp; a m.bfp; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 3: a carriage return alone ends no line: write a line feed, or '\r' inside a text
+ok (complete): wrote 9 node(s) to x.bf; program 3f8283fbba6e
+PASS t (5 steps)
+1/1 test(s) passed

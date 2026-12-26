@@ -4,9 +4,9 @@
 //! emits an HTML page plus C11/PS5/Go/WGSL artifacts. An application supplies its own page with
 //! `--page-host`. The server hosts that page and relays WebSocket frames between peers.
 
-use baifai::bf2p::{extract_use_directives, needs_bf2p};
+use baifai::bf2p::{extract_use_directives, needs_bf2p, Beside};
 use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_module};
-use baifai::bindgen::{emit_c11_aot_compiler, generate_bindings_with_page};
+use baifai::bindgen::{emit_c11_aot_compiler, generate_bindings_with_page, GENERATOR};
 use baifai::compiler::Compiler;
 use baifai::diagnostic::Diagnostic;
 use baifai::ir::{Module, NodeId, NodeKind, VerificationCert};
@@ -283,14 +283,14 @@ pub fn build_baifai_app(
         modules: BTreeMap::new(),
         root_program_id: String::new(),
         bindgen_sha256: BTreeMap::new(),
-        page_host_sha256: page
-            .as_ref()
-            .map(|p| sha256_hex(p.as_bytes()))
-            .unwrap_or_default(),
+        // What is generated depends on the generator too, which a newer command brings with it.
+        page_host_sha256: sha256_hex(
+            &[GENERATOR, page.as_deref().unwrap_or_default().as_bytes()].concat(),
+        ),
     };
 
     let mut built_modules: BTreeMap<String, Module> = BTreeMap::new();
-    let mut schemas: BTreeMap<String, String> = BTreeMap::new();
+    let mut schemas = BTreeMap::new();
     let mut source_digests: BTreeMap<String, String> = BTreeMap::new();
     let mut trusted_proven_certs: BTreeMap<NodeId, VerificationCert> = BTreeMap::new();
     // Functions whose proof comes from the module file of an earlier build.
@@ -432,7 +432,7 @@ pub fn build_baifai_app(
             "cached": cache_reused,
         }));
         source_digests.insert(bf_name.clone(), src_sha);
-        schemas.insert(bf_name.clone(), src_text);
+        schemas.insert(bf_name.clone(), Beside::source(src_text, &built_modules));
         built_modules.insert(bf_name, module.clone());
         last_module = Some(module);
         last_bf_path = dst_bf;
@@ -451,7 +451,7 @@ pub fn build_baifai_app(
     std::fs::create_dir_all(&gen_dir)
         .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
 
-    let mut html_out = out_dir.join("KillTheRoom4K.html");
+    let mut html_out = out_dir.join("App4K.html");
     let mut emitted_files = Vec::new();
     let bindgen_cached = prev_cache
         .as_ref()
@@ -485,7 +485,7 @@ pub fn build_baifai_app(
         next_cache.bindgen_sha256 = shas;
     } else {
         let targets = vec![
-            "wasm".to_owned(),
+            "js".to_owned(),
             "c11".to_owned(),
             "go".to_owned(),
             "wgsl".to_owned(),

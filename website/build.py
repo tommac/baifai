@@ -251,7 +251,7 @@ def home(report):
 <nav class="wrap news" aria-label="Latest developments">
 <time datetime="2026-12-25">Dec 25, 2026</time>
 {library_news()}<a href="/story/#self-evolving-meta-infrastructure">Stratified self-evolving meta-infrastructure {icon("arrow")}</a>
-<a href="/projects/">Projects in BAIFAI: Kill the Room 4K &amp; Skyreef {icon("arrow")}</a>
+<a href="/projects/">Projects in BAIFAI: Adamant, Beacon &amp; Skyreef {icon("arrow")}</a>
 <a href="/adamant/">Adamant 1.2 (experimental): zero-shell cloud OS for AI agents, live on AWS Graviton {icon("arrow")}</a>
 <a href="/webserver/">Inside Beacon, the BAIFAI web server {icon("arrow")}</a>
 <a href="/story/#compiler-and-arm64">Checking the compiler and native ARM64 code {icon("arrow")}</a>
@@ -506,7 +506,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 - [Benchmark results]({BASE}/benchmarks/{max(STUDIES.glob("20??-??-??.json")).name}): dated raw data and scope.
 - [Evolution reports]({BASE}/reports/index.json) track compiler size, visible token costs and independent checks.
 - [All measurement snapshots]({BASE}/benchmarks/index.json): dates, revisions and dataset paths.
-- [Projects]({BASE}/projects/): Adamant OS 1.2 (experimental), Beacon, Kill the Room (10-module `!bf2p` 4K simulation), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
+- [Projects]({BASE}/projects/): Adamant OS 1.2 (experimental), Beacon, a private game project (10 modules in the prefix form), Skyreef (WebGL 2 voxel game), the self-hosting compiler, embedded Pi 3B kernel and 3D ray tracer.
 - [Adamant]({BASE}/adamant/): dedicated project page for Adamant OS 1.2 (experimental, not for production) — zero-shell bare-metal ARM64 cloud OS on AWS Graviton, Let's Encrypt TLS 1.3 Beacon, binary ACP and a 25-tool MCP portal with open zero-token public knowledge endpoint ([open MCP]({ADAMANT_LIVE}/mcp), [source repository]({ADAMANT})).
 - [BAIFAI Operating System]({BASE}/os/): overview connecting the Raspberry Pi 3B cooperative kernel and Adamant OS.
 - [BAIFAI OS]({BASE}/story/#baifai-os) includes Pi 3B emulation results, token counts and [release source]({GIT}/tree/{OS_REV}/os).

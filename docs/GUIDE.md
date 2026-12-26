@@ -22,7 +22,7 @@ BAIFAI is made by AI, for AI. No person has to read your program, so spend nothi
 
 ```bfc
 !bf2 invoice
-; A semicolon starts a comment.
+; A semicolon starts a comment, a line feed ends it.
 type Line = (* S I I)                     ; name, quantity, price in cents
 
 fn line_total(Line)->I:(smul (.1 $0) (.2 $0))
@@ -42,7 +42,7 @@ test totals:(do
 ## Build, prove and run
 
 ```sh
-baifai build-total invoice.bfc invoice.bf --json   # compile, prove every function, run the pure tests
+baifai build-total invoice.bfc invoice.bf --json   # compile, prove every function, run the tests
 baifai run invoice.bf --json                       # run the tests
 ```
 
@@ -57,7 +57,11 @@ In a checkout of the repository `make rebuild` builds it: `target/cli/baifai` on
 - Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it. If something is `omitted`, `--full` shows it.
 - `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
 - A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps, calls or memory, not that it is wrong.
-- `run` executes only `test` declarations. Tests that print, read files or use the network need `--allow-io`, unless the test supplies mocks.
+- A reply also names what may be a slip: `unread` lists parameters that nothing reads, as `fee.$1`, and `uncalled` generic functions that nothing calls. Those are left out of the module, so nothing has checked them.
+- A refused build leaves no old module under the name you gave. The one from an earlier build is now `FILE.bf.old`, and `old_output` says so.
+- `run` executes only `test` declarations. A test that prints needs `--allow-io`. Files, the clock, random numbers and the network always need mocks in a test.
+- `build-total` runs the same tests, but gives no permission. A test that needs one stands under `not_run`: give it mocks, or run it with `run --allow-io`.
+- Tests with the same body are one test. It runs once, and an entry with `same_as` stands for each further name.
 - A test may take 100,000 steps and 1,000 nested calls. Raise that with `--max-steps N` and `--max-depth N`.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
 
@@ -75,7 +79,7 @@ In a checkout of the repository `make rebuild` builds it: `target/cli/baifai` on
 | `test name:body` | Test without parameters. |
 | `alias other = @name` | Second name for users of the compiled module. Inside the module call `@name`. |
 
-Types with named variants, 2 to 255 of them, are declared like this. For a generic one the type is `Reply<S>`, and a value names it too: `(Done [S] "a" 1)`, `(Wait [S])`. "Expressions" has examples.
+Types with named variants, 2 to 255 of them, are declared like this. For a generic one the type is `Reply<S>`, and a value names it too, unless the result of the function or the payload tells it: `(Done [S] "a" 1)`, `(Wait [S])`. "Expressions" has examples. A variant can't have the name of an operator. Of two variants, `None` or `Err` has to be the first and `Some` or `Ok` the second, because `?` returns the first one early.
 
 ```text
 adt Shape = Circle(I) | Rect(I I) | Dot
@@ -91,7 +95,7 @@ fn name(T0 T1)->R eff(io.out fs.read) ~ MEASURE ? PRECONDITION ! POSTCONDITION :
 - `eff(...)` lists the effects that the function and everything it calls can have (see "Effects").
 - `~` is the measure of a recursive function (see "Repetition"). `?` is what callers must guarantee, `!` what the function guarantees, where `$ret` or `$r` is the result (see "Arithmetic and proofs").
 
-Order in the file doesn't matter: a function can call one that is declared later. Two functions can't have the same name. There is no overloading and no default argument.
+Order in the file doesn't matter: a function can call one that is declared later. Each name is defined once and each part of a declaration stands once. There is no overloading and no default argument.
 
 ## Types and literals
 
@@ -142,12 +146,12 @@ test literals:(do
 | `(sel c a b)` | The same choice, but both values are computed. |
 | `(case x (1 a) ((2 3) b) (_ c))` | Choice by integer or string literals. The last arm must be `_`. |
 | `(match x (pattern body) ...)` | One arm for every variant of a sum. |
-| `(do e1 e2 e3)` | Evaluates all and returns the last. |
+| `(do e1 e2 e3)` | Evaluates all and returns the last. The others must be `U`, as `emit` and `assert` are: a value that would get lost is refused. To drop one on purpose write `(let ((_ e)) ...)`. |
 | `(@g x)?` | If the result is the first variant (error or none), return it from this function now. Otherwise the value. `(try (@g x))` is the same. |
 
 **Pipeline.** `(|> x (f a) g)` means `(g (f x a))`: each step gets the value so far as its first argument.
 
-**Match.** With a named `adt` the patterns are the variant names, in any order. For any other sum the arms go by position, first variant first, and a pattern is only the names in parentheses: `((_) ...)` ignores the value, `((v) ...)` names it, `((a b) ...)` takes a tuple apart. Patterns don't nest and can't contain literals. There is no default arm.
+**Match.** With a named `adt` the patterns are the variant names, in any order. An option can have `none` and `(some v)`, a result `(err e)` and `(ok v)`, also in any order. For any other sum the arms go by position, first variant first, and a pattern is only the names in parentheses: `((_) ...)` ignores the value, `((v) ...)` names it, `((a b) ...)` takes a tuple apart. Patterns don't nest and can't contain literals. There is no default arm. A word with a capital letter that names no variant is refused, and so is `north` where the variant is `North`. If two types have a variant of that name, the type of the value decides. To build one, write `Dir::North`.
 
 ```bfc
 !bf2 choose
@@ -161,6 +165,7 @@ fn area(Shape)->I:
 
 ; list_get returns O<I>: arm one is "nothing there", arm two has the value.
 fn third([I])->I:(match (list_get $0 2) ((_) -1) ((v) v))
+fn fourth([I])->I:(match (list_get $0 3) ((some v) v) (none -1))     ; the same with words
 
 fn half(I)->R<S,I>:(if (== (band $0 1) 0) (ok (>> $0 1)) (err "odd"))
 fn quarter(I)->R<S,I>:(let ((h (@half $0)?)) (@half h))
@@ -170,6 +175,7 @@ test chosen:(do
   (assert (== (@area Dot) 0))
   (assert (== (@third (list I 7 8 9)) 9))
   (assert (== (@third (list I 7)) -1))
+  (assert (== (@fourth (list I 7 8 9 10)) 10))
   (assert (== (@quarter 12) (ok R<S,I> 3)))
   (assert (== (@quarter 6) (err R<S,I> "odd"))))
 ```
@@ -205,7 +211,7 @@ Use a combinator when there is one. `xs` is a list or `Bytes`. The elements of `
 
 | Form | Result |
 |---|---|
-| `(range start count)` | `count` integers from `start`. **The second argument is a count, not an end.** Zero or less gives an empty list. |
+| `(range start count)` | `count` integers from `start`. **The second argument is a count, not an end.** Zero or less gives an empty list. After the largest number it goes on at the smallest. |
 | `(map xs @f extra ...)` | `(@f x extra ...)` for each |
 | `(filter xs @p extra ...)` | the elements for which `@p` is true |
 | `(fold xs init @f extra ...)` | `acc = (@f acc x extra ...)`, from the left |
@@ -237,7 +243,7 @@ test combinators:(do
 
 A combinator needs a function, not an operator: `(fold xs 0 @plus)` with a function `plus`, never `(fold xs 0 sadd)`. A fold can't stop early. Carry a "done" flag in a tuple, or recurse.
 
-**Recursion.** A function that calls itself needs a measure after `~`: an `I` that is never negative and is smaller at every call. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. A number that is divided by 2 or more is its own measure. For an interval from `$1` to `$2` it is `(ssub $2 $1)`, or `(ssub (+ $2 1) $1)` if `$2` belongs to it. Never cap a measure: above the cap it stands still. At the bottom the function must not call itself any more.
+**Recursion.** A function that calls itself, directly or through others, needs a measure after `~`: an `I` that is never negative and is smaller at every call. No other function can have one. It is usually the work that remains, not the counter. For a position `$1` that moves through a list, that is `(ssub (list_len $0) $1)`. A number that is divided by 2 or more is its own measure. For an interval from `$1` to `$2` it is `(ssub $2 $1)`, or `(ssub (+ $2 1) $1)` if `$2` belongs to it. Never cap a measure: above the cap it stands still. At the bottom the function must not call itself any more.
 
 ```bfc
 !bf2 recursion
@@ -296,7 +302,7 @@ fn power(I I)->I:(fold (range 0 $1) 1 @times $0)
 test proven:(assert (== (@power 2 10) 1024))
 ```
 
-**Trees.** An `adt` can contain itself. Take it apart with `cata`, which works from the leaves up: in each arm the names of the recursive parts are already *results*. The second argument is the value for an empty tree and fixes the result type.
+**Trees.** An `adt` can contain itself. Take it apart with `cata`, which works from the leaves up: in each arm the names of the recursive parts are already *results*. The second argument is the value for an empty tree and fixes the result type. An arm can read the parameters of the function, but not `$ret`, and it can't use `?` or call the function itself.
 
 ```bfc
 !bf2 trees
@@ -324,7 +330,7 @@ Three families, and the choice matters:
 - `(sdiv_or a b fallback)` and `(smod_or a b fallback)` return the fallback for division by zero and for the one quotient that overflows.
 - Division rounds towards zero: `(/ -7 2)` is `-3` and `(% -7 2)` is `-1`. `>>` rounds down: `(>> -7 1)` is `-4`.
 - `(clamp x lo hi)` limits a value and is the easiest way to give the prover a bound.
-- There are no floats. Use cents, thousandths or fixed point: `(mul_shr a b k)` is `a*b` shifted right by `k` without overflow in between, `k` a literal from 1 to 30.
+- There are no floats. Use cents, thousandths or fixed point: `(mul_shr a b k)` is the exact `a*b` shifted right by `k`, a literal from 1 to 30. If that doesn't fit, it stops at the end, as `smul` does.
 
 ```bfc
 !bf2 arithmetic
@@ -342,7 +348,7 @@ test numbers:(do
   (assert (== (w+ 9223372036854775807 1) -9223372036854775808))
   (assert (== (/ -7 2) -3))
   (assert (== (% -7 2) -1))
-  (assert (== (>> -7 1) -4))
+  (assert (!= (>> -7 1) (/ -7 2)))
   (assert (== (>>> -1 60) 15))
   (assert (== (- 5) (neg 5)))
   (assert (== (- (* 6 7) 2) 40))
@@ -424,7 +430,7 @@ A function without `eff` is pure. One that has an effect, or calls a function th
 | `(clock_now)` | `clock` | `I` |
 | `(rand_i64)` | `rand` | `I` |
 
-A test can supply the outside world with `mocks` and then needs neither permission nor the `eff`. Mocked `clock` and `rand` values are used in order. Mocked files and replies are `Bytes`. With an `fs` mock, writes change the mock.
+A test can supply the outside world with `mocks` and then needs neither permission nor the `eff`. Mocked `clock` and `rand` values are used in order, one for each reading. When they have run out, the test fails with `E_CAPABILITY`; values that nothing reads are not reported. Mocked files and replies are `Bytes`, and the same name gives the same bytes each time. With an `fs` mock, writes change the mock.
 
 ```bfc
 !bf2 outside
@@ -456,7 +462,7 @@ test prints eff(io.out):(@greet "BAIFAI")
 fn shout(S)->U:(emit $0)
 ```
 
-Only programs built with the native backend, and granted `fs.write` there, write to a real disk. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
+Only programs built with the native backend, and granted `fs.write` there, write to a real disk. Such a program starts with `cli_main([S])->(* I [(* S Bytes)] Bytes Bytes)`: its name and arguments give the exit code, files to store, standard output and standard error. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
 
 ## Lists, maps, text and bytes
 
@@ -476,8 +482,8 @@ Only programs built with the native backend, and granted `fs.write` there, write
 | `(str_to_bytes s)` | `Bytes` |
 | `(bytes_to_str b)` | `O<S>`: none if it isn't UTF-8 |
 | `(i64_to_str n)` | decimal text |
-| `(u8_list_to_bytes xs)` | `Bytes` from a list of 0 to 255 |
-| `(bytes_rep byte n max)` | `n` equal bytes, at most `max`, a literal up to 1048576 |
+| `(u8_list_to_bytes xs)` | `Bytes` from a list of 0 to 255. Of another computed number the low 8 bits count, such a literal is refused. |
+| `(bytes_rep byte n max)` | `n` equal bytes, at most `max`, a literal up to 1048576. `byte` as above. |
 
 There is no operator for joining lists, taking a part of one, splitting, searching or sorting. These short functions are proven and can be copied:
 
@@ -559,15 +565,15 @@ This `sort` compares every pair, which is right for short lists. The [code libra
 | `(bits w offset width)` | unsigned field; offset and width are literals |
 | `(putbits w offset width v)` | the word with that field replaced by the low bits of `v` |
 | `(field Layout name w)` | one field of a `packed` or `bitstruct` layout |
-| `(putfield Layout w name v ...)` | the word with fields replaced |
+| `(putfield Layout w name v ...)` | the word with fields replaced by the low bits of the values |
 | `(field_offset Layout name)` | the lowest bit of the field |
 | `(txn Layout w guard name v ...)` | all updates if the guard holds and every value fits, otherwise the old word |
 | `(txn_result ...)` `(txn_reason ...)` | the same with a flag, or with the reason for a refusal |
-| `(cas Layout w index expected new)` | replace one of several equal fields if it has the expected value |
+| `(cas Layout w index expected new)` | replace one of several equal fields if it has the expected value. They lie side by side from bit 0. |
 | `(newer a b width)` | is counter `a` ahead of `b`, when both wrap at `width` bits? |
 | `(b2i c)` | 1 or 0 |
 
-Fields are `u1` to `u63`, `i1` to `i64` for signed numbers and `B` for a boolean.
+Fields are `u1` to `u63`, `i1` to `i64` for signed numbers and `B` for a boolean. A literal that doesn't fit its field is refused. A computed value loses its high bits without a word in `putbits` and `putfield`; `txn` and `cas` keep the old word instead.
 
 ```bfc
 !bf2 words
@@ -599,7 +605,7 @@ test words:(do
   (assert (== (b2i true) 1)))
 ```
 
-For four signed 16-bit numbers in one word: `(pack4 a b c d)`, `(lane4 w i)`, `(swar_add4_sat u v)`, `(swar_dot4 u v)`, `(swar_lerp4 u v t)`. `(rescale from to x)` changes the number of fraction bits of a fixed-point value.
+For four signed 16-bit numbers in one word: `(pack4 a b c d)`, where a computed number that is too large stops at the end, `(lane4 w i)`, `(swar_add4_sat u v)`, `(swar_dot4 u v)`, `(swar_lerp4 u v t)`. `(rescale from to x)` changes the number of fraction bits of a fixed-point value.
 
 ```bfc
 !bf2 lanes
@@ -633,11 +639,17 @@ test large:(do
 |---|---|
 | `E_COMPACT_SYNTAX` `unknown operator or expression head 'f'` | `@` is missing before a function of the module, or there is no such operator |
 | `E_COMPACT_SYNTAX` `unbound identifier` | parameters are `$0`, `$1`, not names |
-| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a byte to delete; check that it is right. |
+| `E_COMPACT_SYNTAX` `unexpected ')'` | one `)` too many, before this column in the same declaration. `details.repair` names a unique byte to delete; `details.repairs` batches repairs or lists ambiguous candidates. Check that they are right. |
 | `E_COMPACT_SYNTAX` `unclosed '('` | the `(` at this column has no `)`. One is missing at the end of its declaration. |
 | `E_COMPACT_SYNTAX` `expects 3 argument(s), got 2` | an `if` without its third argument, or a `)` in the wrong place |
 | `E_TYPE` `E_RETURN` | the branches of an `if` or `match` differ, an `O<T>` was used as a `T`, or the body has another type than `->R` says |
 | `E_NAME` | a function that doesn't exist, or `$1` in a function with one parameter |
+| `E_DISCARD` | a value that nothing uses, such as a comparison in a test without `assert` |
+| `E_RESERVED_NAME` | a new name that has a meaning already: `true`, `none`, `$0`, a number, `self` for a function, an operator for a variant, `I`, `str` or `P [T]` for a type. Or `Ok` as the first of two variants |
+| `E_MATCH_CTOR` | a pattern that names no variant of this value, or a variant that has different places in two types |
+| `E_TYPE_FIELD_UNKNOWN` | in prefix form: a field that the record doesn't have, or a value whose type isn't known at this place |
+| `E_DUPLICATE` | one name for two functions, tests or types |
+| `E_WIRE` `E_PATCH` | in JSON: a field that isn't known or stands twice, an operand too many, or a number that no `I` holds |
 | `E_DIVERGE` | recursion without `~` |
 | `E_EFFECT` | an effect is missing in `eff(...)`, of the function or of the test |
 | `E_COUNTEREXAMPLE` | `build-total` found an input that breaks the function. `underlying_code` says how, for example `E_OVERFLOW`, `E_DIV_ZERO`, `E_PRECONDITION`, `E_POSTCONDITION` or `E_DEC_NOT_DECREASING`. |
@@ -647,6 +659,10 @@ test large:(do
 | `E_INTERNAL` `E_ASSEMBLER` | the compiler failed, not your program |
 | `E_MODULE_SIZE` | a type over 16,384 parts, as by `(tup v v)` 14 times: use a list |
 | `E_PRECONDITION` in a test | the test calls a function with a value that its `?` forbids |
+
+For one uniquely repairable closer, `details.repair` contains `source_sha256`, `byte` and `delete`. A batch or an ambiguous repair instead adds `details.repairs`: each entry has `alias`, `body_open`, `unexpected` and `candidates`. Each candidate has `source_sha256`, the absolute `byte`, `delete`, one-based `line`, and zero-based byte `col` within that line. The ordinary `body_open` and `unexpected` spans keep one-based columns. When the first batched repair is unique, the singular `details.repair` is also present for compatibility; an ambiguous first repair has no singular hint.
+
+Every listed deletion is checked against the complete recovered module, not just its declaration. Adjacent deletions that produce identical source text are one candidate, represented by the leftmost candidate byte. An unrelated error anywhere in recovery suppresses all repair hints. Hints are never applied automatically, and malformed input still fails to compile.
 
 Habits from other languages that fail here:
 
@@ -692,9 +708,9 @@ One program can be written in four ways. All lower to the same instructions, and
 | `.bf2.json` | the typed instruction graph as JSON |
 | `.bf` | the compiled binary |
 
-`baifai compact FILE.bf` prints any module as `.bfc`. `baifai inspect FILE.bf --source` prints it as JSON.
+`baifai compact FILE.bf` prints a module as `.bfc` that gives the same program again, or says why it can't. `baifai inspect FILE.bf --compact` prints that text in any case, and `--source` prints the module as JSON.
 
-**Prefix form.** It starts with `!bf2p`. Declarations are `!fn` and `!test`. Operators have a fixed number of arguments, so they need no parentheses. `%x = ...` names a value, `ret` returns, `req` asserts. `pre` and `post` replace `?` and `!`; `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
+**Prefix form.** It starts with `!bf2p`, once. Declarations are `!fn`, `!test` and those in the program below. Operators take a fixed number of values, so they need no parentheses: `& a b`, but `(& a b c)` for more. `%x = ...` names a value, `%_ = ...` drops one, `ret` returns, `req` asserts. `pre` and `post` replace `?` and `!`; `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
 
 ```bfp
 !bf2p shop
@@ -725,9 +741,13 @@ One program can be written in four ways. All lower to the same instructions, and
   req == .1 %step (@Order.Paid)
 ```
 
-`!use "other.bf" (@name ...)` links functions of a compiled module; build with `--link other.bf`.
+A table needs one whole number as its key, and a last row `_` for all other keys. A line holds whole rows. `step` gives `false` and the old state for an event or a state that the machine doesn't have. `enc` keeps only the low bytes of a number that doesn't fit its field.
 
-**Instructions.** In a body, `(cfg (b0 () ... ) ...)` writes the blocks directly: `%0` is a register, `^0` a block parameter, only basic operators such as `+` or `w+` are allowed, and a block ends in `ret`, `jmp`, `br`, `match` or `trap`. A block that is jumped back to is a `loop` with a measure. You need this only to read the output of `compact`, or for a loop whose exact instructions matter.
+`%item.price`, `(.price x)` and `(getf Item price x)` read a field. `(upd x price 5 sold true)` replaces fields and computes the values in this order. The place of a field comes from the type of the value. Where that isn't known, as behind a generic function, `E_TYPE_FIELD_UNKNOWN` asks for `getf`. A record with one field is that field.
+
+`!use "other.bf" (@name ...)` links functions of a compiled module, `!use "other.bf" *` all of them. It starts a line, anywhere in a `.bfc` or `.bfp` file, and nothing else stands behind it. The module lies beside the file, or `--link PATH/other.bf` names it. If two modules have different functions of one name, name the one you mean, once, after every `*`. A module holds no names of types and fields. They are read in `other.bfp` beside it, which must be the source it was built from. A type comes along if you name it, as in `Cmd::Stop`, or use a function that takes or gives it; behind `*` a variant such as `Stop` is enough. One name means one type in a program.
+
+**Instructions.** In a body, `(cfg (b0 () ... ) ...)` writes the blocks directly: `%0` is a register, `^0` a block parameter, only basic operators such as `+` or `w+` are allowed, and a block ends in `ret`, `jmp`, `br`, `match` or `trap`. A block that is jumped back to is a `loop` with a measure, and only such a block can have one. Every block has to be reached from `b0`. You need this only to read the output of `compact`, or for a loop whose exact instructions matter.
 
 ```bfc tested
 !bf2 blocks
@@ -744,7 +764,7 @@ test summed:(assert (== (@sum_to 4) 10))
 
 [The agent protocol](https://baifai.dev/docs/protocol/) covers JSON source, patches and the server. Less common operators: `(copy x)`, `(proj 0 t)` for `(.0 t)`, `(ctor Name x)`, `(call @f x)`, `(@self x)` for a call to the function itself, `call_scc`, and `fold_adt` for `cata`. Long names such as `add`, `eq`, `not`, `ushr` and `list_of` mean the same as `+`, `==`, `!`, `>>>` and `list`.
 
-**Short form (experimental).** A `.b` file starts with `!b` and reads like Python without commas, `def`, `return` and types: the calls in its `show` lines give the types, and a failure reaches the caller by itself. [One page](https://baifai.dev/docs/short/) teaches all of it. Its programs are tested, not proven, so use `.bfc` where a proof counts. Nine programs take 19% fewer tokens than Python written just as tightly. For one small new program an agent still spends about a third more than with Python, because it has to read that page first. The compiler for it isn't in the download: in a checkout on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program and prints what `show` asks for.
+**Short form (experimental).** A `.b` file is Python that leaves out what says nothing, such as commas, `def` and `return`; plain Python runs too. [One page](https://baifai.dev/docs/short/) teaches it. Its programs are tested, not proven, so use `.bfc` where a proof counts. The compiler for it isn't in the download: in a checkout on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program and prints what `show` asks for.
 
 ## More
 

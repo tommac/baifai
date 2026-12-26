@@ -336,6 +336,8 @@ pub struct VmConfig {
     pub max_text: usize,
     pub record_trace: bool,
     pub max_trace_events: usize,
+    /// No call starts when the stack has grown down to this address. 0: not looked at.
+    pub stack_floor: usize,
 }
 
 impl VmConfig {
@@ -349,6 +351,7 @@ impl VmConfig {
             max_text: MAX_TEXT,
             record_trace: false,
             max_trace_events: 2_048,
+            stack_floor: 0,
         }
     }
 
@@ -410,6 +413,9 @@ pub struct TestResult {
     pub diagnostic: Option<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<ExecutionTrace>,
+    /// The name under which this test ran, when it has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
 }
 
 impl TestResult {
@@ -506,24 +512,21 @@ impl<'a> MockCursor<'a> {
         }
     }
 
-    fn next_clock(&mut self) -> Option<i64> {
-        let seq = self.mocks.clock.as_ref()?;
-        if seq.is_empty() {
-            return Some(0);
-        }
-        let val = seq[self.clock_idx.min(seq.len() - 1)];
-        self.clock_idx += 1;
-        Some(val)
-    }
-
-    fn next_rand(&mut self) -> Option<i64> {
-        let seq = self.mocks.rand.as_ref()?;
-        if seq.is_empty() {
-            return Some(0);
-        }
-        let val = seq[self.rand_idx.min(seq.len() - 1)];
-        self.rand_idx += 1;
-        Some(val)
+    /// The next value of the `clock` or `rand` mock, or what is wrong when none is left. `None` without such a mock.
+    fn next(&mut self, kind: &str) -> Option<Result<i64, String>> {
+        let (values, read) = match kind {
+            "clock" => (&self.mocks.clock, &mut self.clock_idx),
+            _ => (&self.mocks.rand, &mut self.rand_idx),
+        };
+        let values = values.as_ref()?;
+        *read += 1;
+        let value = values.get(*read - 1).copied();
+        Some(value.ok_or_else(|| {
+            let n = values.len();
+            format!(
+                "the mock of '{kind}' has run out: it has {n} value(s), and this is reading {read}"
+            )
+        }))
     }
 }
 
@@ -1391,41 +1394,21 @@ impl<'a> Vm<'a> {
                 self.output.push('\n');
                 Ok(RuntimeValue::Unit)
             }
-            InstOp::ClockNow => {
-                if let Some(mock_t) = self.mocks.next_clock() {
-                    return Ok(RuntimeValue::I64(mock_t));
-                }
-                if !self.config.allowed_capabilities.contains(&Effect::Clock) {
-                    return Err(self
-                        .fail(
-                            node,
-                            "E_CAPABILITY",
-                            "capability 'clock' not granted and no test mock provided",
-                            coord(),
-                            &[],
-                            state,
-                        )
-                        .detail("capability", "clock"));
-                }
-                Ok(RuntimeValue::I64(0))
-            }
-            InstOp::RandI64 => {
-                if let Some(mock_r) = self.mocks.next_rand() {
-                    return Ok(RuntimeValue::I64(mock_r));
-                }
-                if !self.config.allowed_capabilities.contains(&Effect::Rand) {
-                    return Err(self
-                        .fail(
-                            node,
-                            "E_CAPABILITY",
-                            "capability 'rand' not granted and no test mock provided",
-                            coord(),
-                            &[],
-                            state,
-                        )
-                        .detail("capability", "rand"));
-                }
-                Ok(RuntimeValue::I64(0))
+            InstOp::ClockNow | InstOp::RandI64 => {
+                let (kind, effect) = match &inst.op {
+                    InstOp::ClockNow => ("clock", Effect::Clock),
+                    _ => ("rand", Effect::Rand),
+                };
+                let message = match self.mocks.next(kind) {
+                    Some(Ok(value)) => return Ok(RuntimeValue::I64(value)),
+                    Some(Err(message)) => message,
+                    None if self.config.allowed_capabilities.contains(&effect) => {
+                        return Ok(RuntimeValue::I64(0));
+                    }
+                    None => format!("capability '{kind}' not granted and no test mock provided"),
+                };
+                let failure = self.fail(node, "E_CAPABILITY", message, coord(), &[], state);
+                Err(failure.detail("capability", kind))
             }
             InstOp::FsRead(key_op) => {
                 let RuntimeValue::Str(key) = state.read(&self.call_args_stack, key_op) else {
@@ -1578,7 +1561,11 @@ impl<'a> Vm<'a> {
         caller_dec: Option<i64>,
         caller_site: Option<(&Node, &Inst, &RegionState<'_>, &[Operand])>,
     ) -> Result<RuntimeValue, Diagnostic> {
-        if self.frames.len() >= self.config.max_depth {
+        let stack_ends = here() < self.config.stack_floor;
+        if self.frames.len() >= self.config.max_depth || stack_ends {
+            if stack_ends {
+                self.config.max_depth = self.frames.len();
+            }
             self.call_args_stack.truncate(args_start);
             if let Some((c_node, c_inst, c_state, c_ops)) = caller_site {
                 return Err(self
@@ -1801,6 +1788,7 @@ impl<'a> Vm<'a> {
                 output: String::new(),
                 diagnostic: Some(diag),
                 trace: None,
+                same_as: None,
             };
         }
 
@@ -1828,6 +1816,7 @@ impl<'a> Vm<'a> {
                 output: self.output,
                 diagnostic: None,
                 trace,
+                same_as: None,
             },
             Err(diag) => TestResult {
                 name,
@@ -1838,6 +1827,7 @@ impl<'a> Vm<'a> {
                 output: self.output,
                 diagnostic: Some(diag),
                 trace,
+                same_as: None,
             },
         }
     }
@@ -2004,6 +1994,34 @@ pub fn run_tests(module: &Module, config: &VmConfig) -> Vec<TestResult> {
     run_selected_tests(module, config, None)
 }
 
+/// `results` with an entry of its own for each further name of a test. Tests with the same body are one, which runs once.
+pub fn under_all_names(module: &Module, results: Vec<TestResult>) -> Vec<TestResult> {
+    let by_id = |r: TestResult| (r.node_id.clone(), r);
+    let mut left: BTreeMap<String, TestResult> = results.into_iter().map(by_id).collect();
+    let mut ran: BTreeMap<NodeId, (String, String)> = BTreeMap::new();
+    let mut all = Vec::new();
+    for (name, id) in &module.aliases {
+        if let Some((first, status)) = ran.get(id) {
+            all.push(TestResult {
+                name: name.clone(),
+                node_id: id.to_hex(),
+                status: status.clone(),
+                steps: 0,
+                contract_steps: 0,
+                output: String::new(),
+                diagnostic: None,
+                trace: None,
+                same_as: Some(first.clone()),
+            });
+        } else if let Some(result) = left.remove(&id.to_hex()) {
+            ran.insert(*id, (result.name.clone(), result.status.clone()));
+            all.push(result);
+        }
+    }
+    all.extend(left.into_values());
+    all
+}
+
 pub fn run_selected_tests(
     module: &Module,
     config: &VmConfig,
@@ -2031,10 +2049,47 @@ pub fn run_selected_tests(
         }
     }
 
-    ordered_tests
-        .into_iter()
-        .map(|test| Vm::new(module, config.clone(), Some(&test.mocks)).exec_test(test))
-        .collect()
+    let run = |config: &VmConfig| -> Vec<TestResult> {
+        let exec =
+            |test: &&Node| Vm::new(module, config.clone(), Some(&test.mocks)).exec_test(test);
+        ordered_tests.iter().map(exec).collect()
+    };
+    // Each nested call takes some KiB of the stack, more than the main thread has for a depth above the usual one.
+    let usual = VmConfig::pure_default().max_depth;
+    if config.max_depth <= usual {
+        return run(config);
+    }
+    let size = config
+        .max_depth
+        .saturating_mul(16 << 10)
+        .clamp(16 << 20, 1 << 30);
+    std::thread::scope(|s| {
+        let deep = std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(s, || {
+                let mut config = config.clone();
+                config.stack_floor = here() - size + (1 << 20);
+                run(&config)
+            });
+        match deep {
+            Ok(t) => t
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            // No memory for such a stack: at least the usual depth works.
+            Err(_) => {
+                let mut config = config.clone();
+                config.max_depth = usual;
+                run(&config)
+            }
+        }
+    })
+}
+
+/// About where the stack ends now.
+#[inline(never)]
+fn here() -> usize {
+    let mark = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&mark)) as usize
 }
 
 fn compute_region_dominators(region: &Region) -> Vec<BTreeSet<usize>> {

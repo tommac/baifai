@@ -1,0 +1,109 @@
+!bf2 transcript
+; Runs written-down sessions with several commands and compares every answer:
+;   transcript CASES.txt... -- COMMAND...
+; "=== NAME" starts a case. "--- FILE" starts one of its files, whose lines follow. "$ SCRIPT" is a line for the shell; the lines after it are what it must
+; print, and last [N] if its exit code is N and not 0. In the shell $B is the command, `a FILE` assembles FILE to x.bf, `t FILE` does it with `build-total` and
+; `s FILE` with `self-build`. Each case has a folder of its own in PROGRAM.d. The cases of all commands run at the same time, a few at once.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+; a file and its contents, or a script and its answer
+type Part = (* S S)
+; name, files, scripts, and which of them the next line belongs to: 0 none, 1 files, 2 scripts
+type Case = (* S [Part] [Part] I)
+
+fn s3(S S S)->S:(str_concat $0 (str_concat $1 $2))
+fn s5(S S S S S)->S:(@s3 $0 $1 (@s3 $2 $3 $4))
+fn txt(Bytes)->S:(match (bytes_to_str $0) ((_) "(no text)") ((s) s))
+fn load(S)->S eff(fs.read):(match (fs_read $0) ((_) "") ((b) (@txt b)))
+; runs the shell script $0 with the arguments $1, which tabs separate
+fn sh(S S)->S eff(net):(match (net_call (@s5 "@proc:/bin/sh\t-c\t" $0 "\t" $1 "") b"") ((e) (str_concat "sh: " e)) ((o) (@txt o)))
+
+; ---- reading the cases ----
+fn cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (@txt b)))
+fn at_break((* [S] I) I Bytes)->(* [S] I):
+  (match (byte_at $2 $1) ((_) $0) ((c) (if (== c 10) (tup (list_push (.0 $0) (@cut $2 (.1 $0) $1)) (sadd $1 1)) $0)))
+fn lines(S)->[S]:(let ((b (str_to_bytes $0))) (.0 (fold (range 0 (bytes_len b)) (tup (list S) 0) @at_break b)))
+; $1 without the mark $0 at its start, or none
+fn after(S S)->O<S>:
+  (let ((b (str_to_bytes $1)) (n (str_len $0))) (if (== (@cut b 0 n) $0) (some (@cut b n (bytes_len b))) (none O<S>)))
+; the line $1 at the end of the last part
+fn grow([Part] S)->[Part]:
+  (let ((k (ssub (list_len $0) 1)) (p (get_or $0 k (tup "" "")))) (match (list_set $0 k (tup (.0 p) (@s3 (.1 p) $1 "\n"))) ((_) $0) ((l) l)))
+fn put(Case S)->Case:
+  (match (@after "--- " $1)
+    ((_)
+      (match (@after "$ " $1)
+        ((_) (case (.3 $0) (1 (tup (.0 $0) (@grow (.1 $0) $1) (.2 $0) 1)) (2 (tup (.0 $0) (.1 $0) (@grow (.2 $0) $1) 2)) (_ $0)))
+        ((s) (tup (.0 $0) (.1 $0) (list_push (.2 $0) (tup s "")) 2))))
+    ((f) (tup (.0 $0) (list_push (.1 $0) (tup f "")) (.2 $0) 1)))
+fn step((* [Case] Case) S)->(* [Case] Case):
+  (match (@after "=== " $1)
+    ((_) (tup (.0 $0) (@put (.1 $0) $1)))
+    ((name) (tup (if (== (.0 (.1 $0)) "") (.0 $0) (list_push (.0 $0) (.1 $0))) (tup name (list Part) (list Part) 0))))
+fn cases(S)->[Case]:
+  (let ((r (fold (@lines (str_concat $0 "=== \n")) (tup (list Case) (tup "" (list Part) (list Part) 0)) @step))) (.0 r))
+
+; the contents of the files $0, from number $1 up to "--", behind the text $2, and the number of the first command. What a file says before its first
+; session belongs to a session without a name, which goes away.
+fn texts([S] I S)->(+ S (* S I)) eff(fs.read) ~ (clamp (ssub (list_len $0) $1) 0 1000):
+  (match (list_get $0 $1)
+    ((_) (err "give the files with the sessions, then --, then the commands\n"))
+    ((f)
+      (if (== f "--") (ok (tup $2 (sadd $1 1)))
+        (match (fs_read f) ((_) (err (@s3 "cannot read " f "\n"))) ((b) (@texts $0 (sadd $1 1) (@s3 $2 (@txt b) "=== \n")))))))
+
+; ---- running them ----
+; what the shell does for script number $1 of a case, whose answer goes to the file $3 and that number
+fn one((* S I) Part S)->(* S I):
+  (tup (@s5 (.0 $0) "{ " (.0 $1) "\n} >" (@s5 $2 (i64_to_str (.1 $0)) " 2>&1 </dev/null; c=$?; [ $c = 0 ] || echo \"[$c]\" >>" $2 (str_concat (i64_to_str (.1 $0)) "\n"))) (sadd (.1 $0) 1))
+fn script(Case S)->S:
+  (.0 (fold (.2 $0) (tup "LC_ALL=C; export LC_ALL\na() { \"$B\" assemble \"$@\" x.bf; }\nt() { \"$B\" build-total \"$@\" x.bf; }\ns() { \"$B\" self-build \"$@\" x.bf --compiler \"$BAIFAI_COMPILER\"; }\n" 0) @one $1))
+fn store([Part] I S)->B eff(fs.write) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) true)
+    ((f) (match (fs_write (str_concat $2 (.0 f)) (str_to_bytes (.1 f)) true) ((_) false) ((ok) (if ok (@store $0 (sadd $1 1) $2) false)))))
+; the folder of case $1 for command $0 in the folder $2, without the slash at its end
+fn place(I I S)->S:(@s5 $2 (i64_to_str $0) "-" (i64_to_str $1) "")
+fn prepare([Case] I I S)->B eff(fs.write) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) true)
+    ((c)
+      (let ((p (@place $2 $1 $3)) (d (match (fs_write (str_concat p "/") b"" false) ((_) false) ((ok) ok))) (f (@store (.1 c) 0 (str_concat p "/")))
+            (s (@store (list Part (tup ".sh" (@script c (str_concat p ".")))) 0 p)))
+        (if (& d (& f s)) (@prepare $0 (sadd $1 1) $2 $3) false))))
+
+; ---- comparing ----
+fn differs([Part] I S S)->S eff(fs.read) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) "")
+    ((p)
+      (let ((o (@load (@s3 $2 "." (i64_to_str $1)))))
+        (str_concat (if (== o (.1 p)) "" (@s5 $3 "\n$ " (.0 p) (@s3 "\n" o "instead of\n") (.1 p))) (@differs $0 (sadd $1 1) $2 $3)))))
+fn compare([Case] I I S S)->S eff(fs.read) ~ (clamp (ssub (list_len $0) $1) 0 1000000):
+  (match (list_get $0 $1) ((_) "")
+    ((c) (str_concat (@differs (.2 c) 0 (@place $2 $1 $3) (@s5 "== " (.0 c) ", with " $4 "")) (@compare $0 (sadd $1 1) $2 $3 $4))))
+fn each([Case] [S] I S)->S eff(fs.read) ~ (clamp (ssub (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) "") ((b) (str_concat (@compare $0 0 $2 $3 b) (@each $0 $1 (sadd $2 1) $3))))
+fn all_ready([Case] [S] I S)->B eff(fs.write) ~ (clamp (ssub (list_len $1) $2) 0 1000):
+  (match (list_get $1 $2) ((_) true) ((_) (if (@prepare $0 0 $2 $3) (@all_ready $0 $1 (sadd $2 1) $3) false)))
+fn with_tab(S S)->S:(@s3 $0 "\t" $1)
+fn is_twice({S I} Case)->{S I}:(map_put $0 (.0 $1) (sadd (get_or $0 (.0 $1) 0) 1))
+
+fn cli_main([S])->Out eff(fs.read fs.write net):
+  (match (@texts $0 1 "")
+    ((e) (tup 1 (list FW) b"" (str_to_bytes e)))
+    ((t) (@replay (@cases (.0 t)) (fold (range (.1 t) (ssub (list_len $0) (.1 t))) (list S) @nth $0))))
+; the sessions $0 with the commands $1
+fn replay([Case] [S])->Out eff(fs.read fs.write net):
+  (let ((d (match (fs_read "@exe:") ((_) "") ((b) (str_concat (@txt b) ".d/")))) (names (map_len (fold $0 (map_new S I) @is_twice)))
+        (_m (@sh "rm -rf \"$0\" && mkdir \"$0\"" d)) (ready (@all_ready $0 $1 0 d))
+        (ran (@sh "d=$0; k=0; for B; do for s in \"$d$k\"-*.sh; do printf '%s\\0%s\\0' \"$B\" \"$s\"; done; k=$((k+1)); done | xargs -0 -n 2 -P 6 sh -c 'B=$0; export B; cd \"${1%.sh}\" && . \"$1\"' 2>&1" (fold $1 d @with_tab)))
+        (r (@each $0 $1 0 d)) (n (list_len $0)))
+    (if (| (== n 0) (== (list_len $1) 0)) (tup 1 (list FW) b"" (str_to_bytes "no cases, or no command\n"))
+      (if (!= names n) (tup 1 (list FW) b"" (str_to_bytes "two cases have one name\n"))
+        (if (& ready (& (== ran "") (== r ""))) (tup 0 (list FW) (str_to_bytes (@s5 "ok: " (i64_to_str n) " sessions as written, programs: " (i64_to_str (list_len $1)) "\n")) b"")
+          (tup 1 (list FW) b"" (str_to_bytes (@s3 (if ready "" "cannot write the files\n") ran r)))))))
+fn nth([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+
+test reading:(let ((c (get_or (@cases "x\n=== one\n--- a.b\nq\n\nr\n$ ls\na.b\n$ no\n=== two\n") 0 (tup "" (list Part) (list Part) 0))))
+  (assert (== (list_len (@cases "x\n=== one\n--- a.b\nq\n\nr\n$ ls\na.b\n$ no\n=== two\n")) 2))
+  (assert (== (.0 c) "one"))
+  (assert (== (.1 c) (list Part (tup "a.b" "q\n\nr\n"))))
+  (assert (== (.2 c) (list Part (tup "ls" "a.b\n") (tup "no" "")))))
