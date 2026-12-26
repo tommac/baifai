@@ -30,7 +30,7 @@ nums(a b) = (gcd(a b) math.gcd(a b) lcm(a b) isqrt(a))
 ? zeros(["b" "a"]) == {"a": 0 "b": 0}
 ? nums(12 18) == (6 6 36 3)
 ? [gcd(-12 18) gcd(0 5) gcd(0 0) lcm(4 0) lcm(-4 6)] == [6 5 0 0 12]
-? [isqrt(x) for x in [0 1 3 4 99 100 9223372036854775807]] == [0 1 1 2 9 10 3037000499]
+? [isqrt(x) for x in [0 1 3 4 99 100 4611686018427387903]] == [0 1 1 2 9 10 2147483647]
 ? combinations([1 2] 3) == []
 # a value may be called like a library
 marks(math) = [k for k, v in math.items() if v > 1]

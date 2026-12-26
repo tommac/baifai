@@ -1,8 +1,8 @@
 !bf2 short_free
 ; The way of the short form for programs whose types can't be found beforehand: values as in Python, shared and of any type, worked out from the tree of the program. It stands behind short.bfc and the body of short_lib.bfc.
-; `short run P.b` runs all tests of a program; `short run P.b N` its test N alone.
-fn run_free(S S)->(* I S) eff(fs.read diverge):
-  (match (@load $0) ((e) (tup 2 (str_concat e "\n"))) ((s) (match (@y_program s) ((e) (tup 1 (str_concat e "\n"))) ((p) (@z_main (.0 p) (.1 p) (.2 p) $1)))))
+; `short run P.b` runs all tests of a program; `short run P.b N` its test N alone; `short first P.b` stops with status 3 after thirty million steps, which are the same on every computer.
+fn run_free(S S I)->(* I S) eff(fs.read diverge):
+  (match (@load $0) ((e) (tup 2 (str_concat e "\n"))) ((s) (match (@y_program s) ((e) (tup 1 (str_concat e "\n"))) ((p) (@z_main (.0 p) (.1 p) (.2 p) $1 $2)))))
 ; What a program in the short form runs on when its types can't be told beforehand: its tree, and values that say what they are.
 ; toolchain/short.bfc writes the tree and puts these functions and those of short_lib.bfc behind it. Lists, maps and the like stand
 ; in a store, and a value holds their place there, so a second name for a list is the same list. Nothing here is proven to end.
@@ -12,9 +12,9 @@ fn run_free(S S)->(* I S) eff(fs.read diverge):
 type ZV = (* I I S)
 type ZO = (* S [ZV] [ZV] {S I} ZV)  ; in the store: a name, values, more values (of a map: keys, values), places by name or key, one more value
 type ZQ = (* [(* I I I [I])] I)      ; a pattern that is worked out
-; the store, the patterns met so far, how many places of the store are in use, the lowest place written since the call began
-type ZW = (* [ZO] {S ZQ} I I)
-type ZX = (* ZW I ZV)               ; what ends a statement early: 1 failure, 2 break, 3 continue, 4 return
+; the store, the patterns met so far, how many places of the store are in use, the lowest place written since the call began, how many more steps the program may take: values stored, calls and rounds of `while`
+type ZW = (* [ZO] {S ZQ} I I I)
+type ZX = (* ZW I ZV)               ; what ends a statement early: 1 failure, 2 break, 3 continue, 4 return, 7 no step is left
 type ZR = (+ ZX (* ZW ZV))
 type ZL = (+ ZX (* ZW [ZV]))
 type ZT = (+ ZX (* ZW S))
@@ -33,8 +33,8 @@ fn z_vs()->[ZV]:(list_new ZV)
 fn z_j3(S S S)->S:(str_concat (str_concat $0 $1) $2)
 fn z_obj(S [ZV])->ZO:(tup $0 $1 (list_new ZV) (map_new S I) (tup 0 0 ""))
 fn z_o(ZW I)->ZO:(match (list_get (.0 $0) $1) ((_) (@z_obj "" (list_new ZV))) ((o) o))
-fn z_new(ZW I S ZO)->(* ZW ZV):(let ((n (.2 $0))) (tup (tup (match (list_set (.0 $0) n $3) ((_) (list_push (.0 $0) $3)) ((l) l)) (.1 $0) (+ n 1) (.3 $0)) (tup $1 n $2)))
-fn z_put(ZW I ZO)->ZW:(match (list_set (.0 $0) $1 $2) ((_) $0) ((h) (tup h (.1 $0) (.2 $0) (if (< $1 (.3 $0)) $1 (.3 $0)))))
+fn z_new(ZW I S ZO)->(* ZW ZV):(let ((n (.2 $0))) (tup (tup (match (list_set (.0 $0) n $3) ((_) (list_push (.0 $0) $3)) ((l) l)) (.1 $0) (+ n 1) (.3 $0) (- (.4 $0) 1)) (tup $1 n $2)))
+fn z_put(ZW I ZO)->ZW:(match (list_set (.0 $0) $1 $2) ((_) $0) ((h) (tup h (.1 $0) (.2 $0) (if (< $1 (.3 $0)) $1 (.3 $0)) (- (.4 $0) 1))))
 fn z_list(ZW [ZV])->(* ZW ZV):(@z_new $0 5 "" (@z_obj "" $1))
 fn z_tup(ZW [ZV])->(* ZW ZV):(@z_new $0 6 "" (@z_obj "" $1))
 fn z_at([ZV] I)->ZV:(match (list_get $0 $1) ((_) (tup 0 0 "")) ((v) v))
@@ -62,7 +62,7 @@ fn z_el(ZW ZV)->[ZV]:(@z_seen (@z_o $0 (.1 $1)))
 fn z_x(ZW I S S)->ZX:(let ((r (@z_new $0 16 $2 (tup $2 (list ZV (@z_s $3)) (list ZV (@z_i $1)) (map_new S I) (@z_no))))) (tup (.0 r) 1 (.1 r)))
 fn z_nd([ZN] I)->ZN:(match (list_get $0 $1) ((_) (tup 0 0 "" (list_new I) 0)) ((n) n))
 fn z_k(ZN I)->I:(match (list_get (.3 $0) $1) ((_) -1) ((k) k))
-fn z_type(ZV)->S:(case (.0 $0) (0 "NoneType") (1 "bool") ((2 25) "int") (3 "str") (4 "float") (5 "list") (6 "tuple") (7 "dict") (8 "set") ((9 10 11 19) "function") (13 "type") (14 "iterator") (17 "range") (18 "Match") (20 "Pattern") (_ (.2 $0)))
+fn z_type(ZV)->S:(case (.0 $0) (0 "NoneType") (1 "bool") ((2 25) "int") (3 "str") (4 "float") (5 (if (== (.2 $0) "") "list" (.2 $0))) (26 "bytes") (6 "tuple") (7 "dict") (8 "set") ((9 10 11 19) "function") (13 "type") (14 "iterator") (17 "range") (18 "Match") (20 "Pattern") (_ (.2 $0)))
 
 ; ---- names: a frame holds the variables of one call, its last value is the place of the frame around it ----
 fn z_get(ZW I S)->(+ () ZV) eff(diverge):
@@ -98,11 +98,11 @@ fn z_chars(S)->[ZV]:(map (@l_chars $0) @z_s)
 ; a long text whose characters are asked for one by one is kept apart into them, so that a place in it costs no walk through the text
 fn z_heldat(ZW S)->I:(if (< (bytes_len (str_to_bytes $1)) 1000) -1 (if (== (.0 (@z_o $0 2)) $1) 2 (if (== (.0 (@z_o $0 3)) $1) 3 -1)))
 fn z_setat([ZO] I ZO)->[ZO]:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
-fn z_long(ZW S)->ZW:(if (| (< (bytes_len (str_to_bytes $1)) 1000) (>= (@z_heldat $0 $1) 0)) $0 (tup (@z_setat (@z_setat (.0 $0) 3 (@z_o $0 2)) 2 (@z_obj $1 (@z_chars $1))) (map_del (.1 $0) (str_concat "\0c" (.0 (@z_o $0 3)))) (.2 $0) (.3 $0)))
+fn z_long(ZW S)->ZW:(if (| (< (bytes_len (str_to_bytes $1)) 1000) (>= (@z_heldat $0 $1) 0)) $0 (tup (@z_setat (@z_setat (.0 $0) 3 (@z_o $0 2)) 2 (@z_obj $1 (@z_chars $1))) (map_del (.1 $0) (str_concat "\0c" (.0 (@z_o $0 3)))) (.2 $0) (.3 $0) (.4 $0)))
 ; the codes of a text; those of a long one are kept beside the patterns
 fn z_codes(ZW S)->(* ZW [I]):
   (let ((b (str_to_bytes $1))) (if (< (bytes_len b) 1000) (tup $0 (.0 (@l_xcodes b)))
-    (let ((w (@z_long $0 $1)) (k (str_concat "\0c" $1))) (match (map_get (.1 w) k) ((_) (let ((c (.0 (@l_xcodes b)))) (tup (tup (.0 w) (map_put (.1 w) k (tup (list (* I I I [I]) (tup 0 0 0 c)) 0)) (.2 w) (.3 w)) c))) ((q) (tup w (.3 (get_or (.0 q) 0 (tup 0 0 0 (list_new I))))))))))
+    (let ((w (@z_long $0 $1)) (k (str_concat "\0c" $1))) (match (map_get (.1 w) k) ((_) (let ((c (.0 (@l_xcodes b)))) (tup (tup (.0 w) (map_put (.1 w) k (tup (list (* I I I [I]) (tup 0 0 0 c)) 0)) (.2 w) (.3 w) (.4 w)) c))) ((q) (tup w (.3 (get_or (.0 q) 0 (tup 0 0 0 (list_new I))))))))))
 ; a pattern from place $3 of a text on, without cutting the text: ^ and what looks back see all of it
 fn z_xone(ZW ZQ S I I)->(* ZW (+ () (* [(+ () S)] I I))):
   (let ((c (@z_codes $0 $2)) (w (.0 c)) (h (@z_heldat w $2)) (cs (if (>= h 0) (@z_el w (tup 5 h "")) (@z_chars $2))) (m (@l_xfind (.0 $1) (.1 $1) (.1 c) $3 $4 -1)))
@@ -114,7 +114,7 @@ fn z_eq(ZW ZV ZV)->B eff(diverge):
     (if (& (== $1 $2) (!= j 4)) true
       (if (& (@z_isnum $1) (@z_isnum $2)) (if (| (== j 4) (== k 4)) (== (@w_mixed $1 $2) 0) (& (& (!= j 25) (!= k 25)) (== (.1 $1) (.1 $2))))
         (if (& (== j 18) (== k 5)) (@z_eqs $0 (@z_el $0 $1) (@z_el $0 $2) 0) (if (& (== j 17) (== k 5)) (@z_eqs $0 (@z_ritems (@z_span $1 $0)) (@z_el $0 $2) 0)
-        (if (!= j k) (if (& (& (== j 12) (== k 6)) (== (.1 (.4 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1))))))) 1)) (@z_eqs $0 (@z_el $0 $1) (@z_el $0 $2) 0) (if (& (== j 6) (== k 12)) (@z_eq $0 $2 $1) (if (| (== j 12) (== k 12)) (let ((a (@z_bare $0 $1)) (b (@z_bare $0 $2))) (if (& (== a $1) (== b $2)) false (@z_eq $0 a b))) false)))
+        (if (!= j k) (if (& (@z_isby $1) (@z_isby $2)) (== (@z_btx $0 $1) (@z_btx $0 $2)) (if (& (& (== j 12) (== k 6)) (== (.1 (.4 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1))))))) 1)) (@z_eqs $0 (@z_el $0 $1) (@z_el $0 $2) 0) (if (& (== j 6) (== k 12)) (@z_eq $0 $2 $1) (if (| (== j 12) (== k 12)) (let ((a (@z_bare $0 $1)) (b (@z_bare $0 $2))) (if (& (== a $1) (== b $2)) false (@z_eq $0 a b))) false))))
           (case j
             ((5 6) (@z_eqs $0 (@z_el $0 $1) (@z_el $0 $2) 0))
             (17 (let ((a (@z_span $1 $0)) (b (@z_span $2 $0)) (n (@z_rlen a))) (& (== n (@z_rlen b)) (| (== n 0) (& (== (.0 a) (.0 b)) (| (== n 1) (== (.2 a) (.2 b))))))))
@@ -131,14 +131,14 @@ fn z_ord(ZW ZV ZV)->I eff(diverge):
   (let ((j (.0 $1)) (k (.0 $2)))
     (if (& (== j 2) (== k 2)) (@z_sgn (.1 $1) (.1 $2))
       (if (& (@z_isnum $1) (@z_isnum $2)) (if (| (== j 4) (== k 4)) (@w_mixed $1 $2) (if (& (!= j 25) (!= k 25)) (@z_sgn (.1 $1) (.1 $2)) (@w_ord (@w_in $1) (@w_in $2))))
-        (if (!= j k) (if (== j 12) (let ((a (@z_bare $0 $1))) (if (== a $1) 9 (@z_ord $0 a $2))) (if (== k 12) (let ((b (@z_bare $0 $2))) (if (== b $2) 9 (@z_ord $0 $1 b))) 9)) (case j (3 (if (== (.2 $1) (.2 $2)) 0 (if (@l_less (.2 $1) (.2 $2)) -1 1))) ((5 6) (@z_ords $0 (@z_el $0 $1) (@z_el $0 $2) 0)) (12 (if (& (== (.4 (@z_o $0 (.1 $1))) (.4 (@z_o $0 (.1 $2)))) (!= (.1 (@z_at (.2 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1)))))) 0)) 0)) (@z_ords $0 (@z_el $0 $1) (@z_el $0 $2) 0) (let ((a (@z_bare $0 $1)) (b (@z_bare $0 $2))) (if (| (== a $1) (== b $2)) 9 (@z_ord $0 a b))))) (_ 9))))))
+        (if (!= j k) (if (== j 12) (let ((a (@z_bare $0 $1))) (if (== a $1) 9 (@z_ord $0 a $2))) (if (== k 12) (let ((b (@z_bare $0 $2))) (if (== b $2) 9 (@z_ord $0 $1 b))) 9)) (case j ((3 26) (if (== (.2 $1) (.2 $2)) 0 (if (@l_less (.2 $1) (.2 $2)) -1 1))) ((5 6) (@z_ords $0 (@z_el $0 $1) (@z_el $0 $2) 0)) (12 (if (& (== (.4 (@z_o $0 (.1 $1))) (.4 (@z_o $0 (.1 $2)))) (!= (.1 (@z_at (.2 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1)))))) 0)) 0)) (@z_ords $0 (@z_el $0 $1) (@z_el $0 $2) 0) (let ((a (@z_bare $0 $1)) (b (@z_bare $0 $2))) (if (| (== a $1) (== b $2)) 9 (@z_ord $0 a b))))) (_ 9))))))
 fn z_ords(ZW [ZV] [ZV] I)->I eff(diverge):
   (let ((n (list_len $1)) (m (list_len $2))) (if (| (>= $3 n) (>= $3 m)) (@z_sgn n m) (if (@z_eq $0 (@z_at $1 $3) (@z_at $2 $3)) (@z_ords $0 $1 $2 (+ $3 1)) (@z_ord $0 (@z_at $1 $3) (@z_at $2 $3)))))
 ; a key as text: equal keys give equal texts; "" for what can't be a key
 fn z_key(ZW ZV)->S eff(diverge):
-  (case (.0 $1) (3 (str_concat "s" (.2 $1))) ((1 2) (str_concat "i" (i64_to_str (.1 $1)))) (25 (@z_j3 "I" (i64_to_str (.1 $1)) (.2 $1))) (0 "n") (4 (let ((w (@z_f_int (.1 $1)))) (if (== (@z_f_cmp (@z_f_of w) (.1 $1)) 0) (str_concat "i" (i64_to_str w)) (str_concat "f" (i64_to_str (.1 $1))))))
+  (case (.0 $1) (3 (str_concat "s" (.2 $1))) (26 (str_concat "B" (.2 $1))) ((1 2) (str_concat "i" (i64_to_str (.1 $1)))) (25 (@z_j3 "I" (i64_to_str (.1 $1)) (.2 $1))) (0 "n") (4 (let ((w (@z_f_int (.1 $1)))) (if (== (@z_f_cmp (@z_f_of w) (.1 $1)) 0) (str_concat "i" (i64_to_str w)) (str_concat "f" (i64_to_str (.1 $1))))))
     (6 (@z_keys_of $0 (@z_el $0 $1) 0 "t")) (12 (if (!= (band (@z_mode $0 $1) 3) 0) (@z_key $0 (@z_memval $1 $0)) (if (!= (.2 (@z_at (.2 (@z_o $0 (.1 $1))) 1)) "") (.2 (@z_at (.2 (@z_o $0 (.1 $1))) 1)) (if (== (.1 (@z_at (.2 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1)))))) 0)) 0) (str_concat "o" (i64_to_str (.1 $1))) (@z_keys_of $0 (@z_el $0 $1) 0 (if (== (.1 (.4 (@z_o $0 (.1 (.4 (@z_o $0 (.1 $1))))))) 1) "t" (str_concat "r" (.2 $1))))))))
-    (8 (if (== (.0 (@z_o $0 (.1 $1))) "f") (str_concat "z" (@l_join (map_keys (.3 (@z_o $0 (.1 $1)))) "\0")) "")) (5 (@z_keys_of $0 (@z_el $0 $1) 0 "l")) (7 "") (10 (str_concat "b" (.2 $1))) (_ (str_concat "o" (i64_to_str (.1 $1)))))
+    (8 (if (== (.0 (@z_o $0 (.1 $1))) "f") (str_concat "z" (@l_join (map_keys (.3 (@z_o $0 (.1 $1)))) "\0")) "")) (5 (if (== (.2 $1) "") (@z_keys_of $0 (@z_el $0 $1) 0 "l") "")) (7 "") (10 (str_concat "b" (.2 $1))) (_ (str_concat "o" (i64_to_str (.1 $1)))))
 fn z_keys_of(ZW [ZV] I S)->S eff(diverge):
   (if (>= $2 (list_len $1)) $3 (let ((k (@z_key $0 (@z_at $1 $2)))) (if (== k "") "" (@z_keys_of $0 $1 (+ $2 1) (str_concat $3 (@z_j3 (i64_to_str (str_len k)) ":" k))))))
 
@@ -163,7 +163,8 @@ fn z_asc(ZW [ZV])->[ZV] eff(diverge):
 fn z_show(ZW ZV I)->S eff(diverge):
   (let ((o (@z_o $0 (.1 $1))) (sh (== $2 1)))
     (case (.0 $1) (0 (if sh "none" "None")) (1 (if (== (.1 $1) 1) (if sh "true" "True") (if sh "false" "False"))) (2 (i64_to_str (.1 $1))) (25 (str_concat (if (< (.1 $1) 0) "-" "") (@w_dec (@w_unhex (.2 $1))))) (3 (if sh (@l_quote (.2 $1)) (@l_repr (.2 $1)))) (4 (@z_f_str (.1 $1)))
-      (5 (let ((l (@z_shows $0 (@z_seen o) $2 0 (list_new S)))) (if sh (@l_sh_list l) (if (== (.0 o) "deque") (@z_j3 "deque(" (@l_py_list l) ")") (@l_py_list l)))))
+      (26 (@z_bshow (.2 $1)))
+      (5 (let ((l (if (== (.2 $1) "") (@z_shows $0 (@z_seen o) $2 0 (list_new S)) (list_new S)))) (if (!= (.2 $1) "") (@z_j3 "bytearray(" (@z_bshow (@z_btx $0 $1)) ")") (if sh (@l_sh_list l) (if (== (.0 o) "deque") (@z_j3 "deque(" (@l_py_list l) ")") (@l_py_list l))))))
       (6 (let ((l (@z_shows $0 (.1 o) $2 0 (list_new S)))) (if (== (list_len l) 0) "()" (if sh (@l_sh_tup "" l) (@l_py_tup "" l)))))
       (7 (let ((l (@z_entries $0 o $2 0 (list_new S)))) (if sh (@l_sh_map l) (if (== (.0 o) "Counter") (if (== (list_len l) 0) "Counter()" (@z_j3 "Counter(" (@l_py_map l) ")")) (if (== (.0 o) "OrderedDict") (if (== (list_len l) 0) "OrderedDict()" (@z_j3 "OrderedDict(" (@l_py_map l) ")")) (if (== (.0 o) "defaultdict") (@z_j3 "defaultdict(" (@z_show $0 (.4 o) 0) (@z_j3 ", " (@l_py_map l) ")")) (@l_py_map l)))))))
       (8 (let ((l (@z_shows $0 (@z_asc $0 (@z_keys o)) $2 0 (list_new S)))) (if sh (@l_sh_set l) (if (== (.0 o) "f") (if (== (list_len l) 0) "frozenset()" (@z_j3 "frozenset(" (@l_py_set l) ")")) (@l_py_set l)))))
@@ -184,7 +185,7 @@ fn z_str(ZW ZV)->S eff(diverge):
 ; what a failure says in the report of a test; its text is $2, without a type if the program has written it
 fn z_told(ZW ZV S)->S:(let ((n (.1 (@z_at (.2 (@z_o $0 (.1 $1))) 0)))) (if (& (<= n 0) (!= $2 "")) $2 (@z_j3 "line " (i64_to_str (@l_abs n)) (@z_j3 ": " (if (== $2 "a need is not met") "" (.2 $1)) (if (| (| (== $2 "") (== $2 "a need is not met")) (== (.2 $1) "")) $2 (str_concat ": " $2))))))
 fn z_truth(ZW ZV)->B:
-  (case (.0 $1) (0 false) ((1 2) (!= (.1 $1) 0)) (3 (!= (.2 $1) "")) (4 (& (!= (.1 $1) 0) (!= (<< (.1 $1) 1) 0))) ((5 6) (> (@z_count (@z_o $0 (.1 $1))) 0)) ((7 8) (> (map_len (.3 (@z_o $0 (.1 $1)))) 0)) (17 (> (@z_rlen (@z_span $1 $0)) 0)) (12 (let ((v (if (== (band (@z_mode $0 $1) 11) 0) (@z_i 1) (@z_memval $1 $0)))) (| (!= (.1 v) 0) (!= (.2 v) "")))) (_ true))
+  (case (.0 $1) (0 false) ((1 2) (!= (.1 $1) 0)) ((3 26) (!= (.2 $1) "")) (4 (& (!= (.1 $1) 0) (!= (<< (.1 $1) 1) 0))) ((5 6) (> (@z_count (@z_o $0 (.1 $1))) 0)) ((7 8) (> (map_len (.3 (@z_o $0 (.1 $1)))) 0)) (17 (> (@z_rlen (@z_span $1 $0)) 0)) (12 (let ((v (if (== (band (@z_mode $0 $1) 11) 0) (@z_i 1) (@z_memval $1 $0)))) (| (!= (.1 v) 0) (!= (.2 v) "")))) (_ true))
 
 ; ---- whole numbers of more than 64 bits: a value of kind 25 is its sign and its hexadecimal digits. While one is worked with, it is a sign and limbs of 24 bits, the lowest first ----
 type WN = (* I [I])
@@ -498,7 +499,7 @@ fn z_mlist(ZW [[ZV]] I)->ZR eff(diverge):(let ((p (@z_many $0 $1 $2 0 (@z_vs))))
 fn z_noiter(ZW ZV I)->ZX:(@z_x $0 $2 "TypeError" (@z_j3 "'" (@z_type $1) "' object is not iterable"))
 fn z_iter([ZN] ZW ZV I)->ZL eff(diverge):
   (let ((o (@z_o $1 (.1 $2))))
-    (case (.0 $2) ((5 6 18) (ok (tup $1 (@z_seen o)))) (7 (ok (tup $1 (@z_keys o)))) (8 (ok (tup $1 (@z_asc $1 (@z_keys o))))) (3 (ok (tup $1 (@z_chars (.2 $2)))))
+    (case (.0 $2) ((5 6 18) (ok (tup $1 (@z_seen o)))) (7 (ok (tup $1 (@z_keys o)))) (8 (ok (tup $1 (@z_asc $1 (@z_keys o))))) (3 (ok (tup $1 (@z_chars (.2 $2))))) (26 (ok (tup $1 (@z_bints (.2 $2)))))
       (17 (let ((r (@z_span $2 $1))) (if (> (@z_rlen r) 50000000) (err (@z_x $1 $3 "RuntimeError" "this goes on without an end")) (ok (tup $1 (@z_ritems r))))))
       (14 (ok (tup (@z_put $1 (.1 $2) (tup (.0 o) (.1 o) (.2 o) (.3 o) (@z_i (list_len (.1 o))))) (@l_cut (.1 o) (.1 (.4 o)) (list_len (.1 o))))))
       (12 (match (@z_own_fn $1 $2 "__iter__") ((_) (match (@z_own_fn $1 $2 "__getitem__") ((_) (if (!= (.1 (@z_at (.2 (@z_o $1 (.1 (.4 o)))) 0)) 0) (ok (tup $1 (.1 o))) (let ((m (@z_mode $1 $2)) (v (@z_memval $2 $1))) (if (!= (band m 8) 0) (ok (tup $1 (@z_flagsin $1 (.4 o) (.1 v)))) (if (== (band m 3) 2) (@z_iter $0 $1 v $3) (err (@z_noiter $1 $2 $3))))))) ((g) (@z_iter_at $0 $1 $2 g 0 (@z_vs) $3))))
@@ -558,12 +559,13 @@ fn z_fun([ZN] ZW ZV [ZV] ZK I)->ZR eff(diverge):
       (let ((k (@z_keys_of $1 $3 0 "t"))) (match (@z_mget $1 m k) ((_) (let ((r (@z_fun1 $0 $1 o n $3 $4 $5)?)) (ok (tup (@z_mput (.0 r) m (@z_no) k (.1 r)) (.1 r))))) ((v) (@z_ok $1 v))))))
 ; what a call has made is given back if its value is plain, or older than the call, and nothing older was changed
 fn z_fun1([ZN] ZW ZO ZN [ZV] ZK I)->ZR eff(diverge):
-  (match (@z_fun2 $0 (tup (.0 $1) (.1 $1) (.2 $1) 9223372036854775807) $2 $3 $4 $5 $6) ((x) (err (tup (@z_mark_low (.0 x) (.2 (.0 x)) (.3 $1)) (.1 x) (.2 x))))
-    ((r) (let ((w (.0 r)) (v (.1 r)) (t (.2 $1))) (ok (tup (@z_mark_low w (if (& (>= (.3 w) t) (| (& (>= (.0 v) 0) (<= (.0 v) 4)) (< (.1 v) t))) t (.2 w)) (.3 $1)) v)))))
-fn z_mark_low(ZW I I)->ZW:(tup (.0 $0) (.1 $0) $1 (if (< $2 (.3 $0)) $2 (.3 $0)))
+  (if (< (.4 $1) 0) (err (@z_tired $1)) (match (@z_fun2 $0 (tup (.0 $1) (.1 $1) (.2 $1) 9223372036854775807 (- (.4 $1) 1)) $2 $3 $4 $5 $6) ((x) (err (tup (@z_mark_low (.0 x) (.2 (.0 x)) (.3 $1)) (.1 x) (.2 x))))
+    ((r) (let ((w (.0 r)) (v (.1 r)) (t (.2 $1))) (ok (tup (@z_mark_low w (if (& (>= (.3 w) t) (| (& (>= (.0 v) 0) (<= (.0 v) 4)) (< (.1 v) t))) t (.2 w)) (.3 $1)) v))))))
+fn z_tired(ZW)->ZX:(tup $0 7 (@z_no))
+fn z_mark_low(ZW I I)->ZW:(tup (.0 $0) (.1 $0) $1 (if (< $2 (.3 $0)) $2 (.3 $0)) (.4 $0))
 fn z_fun2([ZN] ZW ZO ZN [ZV] ZK I)->ZR eff(diverge):
   (let ((fr (@z_params $0 $1 $3 1 $4 0 $5 $2 (tup "" (@z_vs) (list ZV (@z_at (.2 $2) 1)) (map_new S I) (.4 $2)) $6)?) (f (.2 (.0 fr))) (w0 (.0 (@z_new (.0 fr) 0 "" (.1 fr)))) (w (@z_pats $0 w0 $3 1 f $6)?))
-    (match (@z_ev $0 w f (@z_k $3 0)) ((x) (case (.1 x) (4 (if (& (!= (.0 (.2 x)) 0) (== (band (.1 $3) 1) 0)) (@z_ok (.0 x) (.2 x)) (@z_end $0 $3 f (.0 x) (.2 x) $6))) (1 (err x)) (_ (@z_end $0 $3 f (.0 x) (@z_no) $6)))) ((r) (@z_end $0 $3 f (.0 r) (.1 r) $6))))
+    (match (@z_ev $0 w f (@z_k $3 0)) ((x) (case (.1 x) (4 (if (& (!= (.0 (.2 x)) 0) (== (band (.1 $3) 1) 0)) (@z_ok (.0 x) (.2 x)) (@z_end $0 $3 f (.0 x) (.2 x) $6))) ((1 7) (err x)) (_ (@z_end $0 $3 f (.0 x) (@z_no) $6)))) ((r) (@z_end $0 $3 f (.0 r) (.1 r) $6))))
 ; what comes out: the value, or all that was given by yield, emit or say
 fn z_end([ZN] ZN I ZW ZV I)->ZR eff(diverge):
   (let ((m (.1 $1)) (l (if (== m 0) (@z_vs) (@l_cut (.2 (@z_o $3 $2)) 1 (list_len (.2 (@z_o $3 $2)))))))
@@ -635,7 +637,7 @@ fn z_invoke([ZN] ZW ZV S [ZV] ZK I)->ZR eff(diverge):
 ; the name of a function behind the name of its module or type
 ; int.__add__ is operator.add
 fn z_under(S)->S:(let ((b (str_to_bytes $0)) (n (bytes_len b))) (if (& (> n 4) (& (== (@cut b 0 2) "__") (== (@cut b (- n 2) n) "__"))) (@cut b 2 (- n 2)) ""))
-fn z_path(S S)->S:(if (& (== $1 "fromkeys") (@z_among " OrderedDict defaultdict " $0)) (if (== $0 "OrderedDict") "OrderedDict.fromkeys" "dict.fromkeys") (if (& (@z_among " int float str list " $0) (@z_among " add sub mul floordiv mod truediv pow neg lt le gt ge eq ne " (@z_under $1))) (str_concat "op." (@z_under $1)) (if (@z_among " re op html string str dict int float datetime itertools.chain " $0) (@z_j3 $0 "." $1) (if (== $0 "operator") (str_concat "op." $1) (if (== $0 "chain") "flat" $1)))))
+fn z_path(S S)->S:(if (& (== $1 "fromkeys") (@z_among " OrderedDict defaultdict " $0)) (if (== $0 "OrderedDict") "OrderedDict.fromkeys" "dict.fromkeys") (if (& (@z_among " int float str list " $0) (@z_among " add sub mul floordiv mod truediv pow neg lt le gt ge eq ne " (@z_under $1))) (str_concat "op." (@z_under $1)) (if (@z_among " re op html string str dict int float bytes bytearray datetime itertools.chain " $0) (@z_j3 $0 "." $1) (if (== $0 "operator") (str_concat "op." $1) (if (== $0 "chain") "flat" $1)))))
 fn z_attr1(ZW ZV S ZV)->ZW:(let ((o (@z_o $0 (.1 $1)))) (match (map_get (.3 o) $2) ((_) (@z_put $0 (.1 $1) (@z_odef o $2 $3))) ((i) (if (< i 0) (@z_put $0 (.1 $1) (@z_odef o $2 $3)) (@z_put $0 (.1 $1) (tup (.0 o) (@z_set1 (.1 o) i $3) (.2 o) (.3 o) (.4 o)))))))
 fn z_setkws([ZN] ZW ZV ZK I I)->ZR eff(diverge):(if (>= $4 (list_len $3)) (@z_ok $1 $2) (let ((k (get_or $3 $4 (tup "" (@z_no))))) (@z_setkws $0 (@z_attr1 $1 $2 (.0 k) (.1 k)) $2 $3 (+ $4 1) $5)))
 ; the parts of a record as a map
@@ -715,6 +717,7 @@ fn z_idx([ZN] ZW ZV ZV I)->ZR eff(diverge):
   (let ((k (if (& (== (.0 $3) 12) (!= (band (@z_mode $1 $3) 3) 0)) 99 (.0 $2))))
     (case k
       (99 (@z_idx $0 $1 $2 (@z_memval $3 $1) $4))
+      (26 (if (& (! (@z_isi $3)) (!= (.0 $3) 17)) (@z_bad $1 $4 "TypeError" (str_concat "byte indices must be integers or slices, not " (@z_type $3))) (match (@z_idx $0 $1 (@z_s (.2 $2)) $3 $4) ((x) (err (@z_x (.0 x) $4 "IndexError" "index out of range"))) ((r) (@z_ok (.0 r) (if (== (.0 $3) 17) (tup 26 0 (.2 (.1 r))) (@z_i (@l_code (.2 (.1 r))))))))))
       ((5 6) (let ((o (@z_o $1 (.1 $2))) (l (.1 o)) (i (@z_place (.1 $3) (@z_count o)))) (if (! (@z_isi $3)) (if (== (.0 $3) 17) (@z_ranged $0 $1 $2 $3 $4) (@z_bad $1 $4 "TypeError" (@z_j3 (@z_type $2) " indices must be integers or slices, not " (@z_type $3)))) (if (< i 0) (@z_bad $1 $4 "IndexError" (str_concat (@z_type $2) " index out of range")) (@z_ok $1 (@z_at l (+ (@z_front o) i)))))))
       (3 (if (& (@z_isi $3) (>= (bytes_len (str_to_bytes (.2 $2))) 1000)) (let ((w (@z_long $1 (.2 $2))) (cs (@z_el w (tup 5 (@z_heldat w (.2 $2)) ""))) (i (@z_place (.1 $3) (list_len cs)))) (if (< i 0) (@z_bad w $4 "IndexError" "string index out of range") (@z_ok w (@z_at cs i))))
         (let ((s (.2 $2)) (n (str_len s)) (b (str_to_bytes s)) (i (@z_place (.1 $3) n))) (if (! (@z_isi $3)) (if (== (.0 $3) 17) (@z_ranged $0 $1 $2 $3 $4) (@z_bad $1 $4 "TypeError" (@z_j3 "string indices must be integers, not '" (@z_type $3) "'")))
@@ -732,7 +735,7 @@ fn z_group(ZW ZV ZV I)->ZR:
 fn z_setidx([ZN] ZW ZV ZV ZV I)->ZU eff(diverge):
   (let ((o (@z_o $1 (.1 $2))))
     (case (.0 $2)
-      (5 (let ((i (@z_place (.1 $3) (@z_count o)))) (if (! (@z_isi $3)) (err (@z_x $1 $5 "TypeError" (str_concat "list indices must be integers or slices, not " (@z_type $3)))) (if (< i 0) (err (@z_x $1 $5 "IndexError" "list assignment index out of range")) (ok (@z_put $1 (.1 $2) (tup (.0 o) (@z_set1 (.1 o) (+ (@z_front o) i) $4) (.2 o) (.3 o) (.4 o))))))))
+      (5 (let ((i (@z_place (.1 $3) (@z_count o)))) (if (if (== (.2 $2) "") false (! (@z_inbyte $4))) (err (@z_nobyte $1 $4 "byte" $5)) (if (! (@z_isi $3)) (err (@z_x $1 $5 "TypeError" (str_concat "list indices must be integers or slices, not " (@z_type $3)))) (if (< i 0) (err (@z_x $1 $5 "IndexError" "list assignment index out of range")) (ok (@z_put $1 (.1 $2) (tup (.0 o) (@z_set1 (.1 o) (+ (@z_front o) i) $4) (.2 o) (.3 o) (.4 o)))))))))
       (7 (let ((t (@z_key $1 $3))) (if (== t "") (err (@z_nokey $1 $3 $5)) (ok (@z_mput $1 $2 $3 t $4)))))
       (12 (match (@z_own_fn $1 $2 "__setitem__") ((_) (err (@z_x $1 $5 "TypeError" (@z_j3 "'" (.2 $2) "' object does not support item assignment")))) ((f) (let ((r (@z_call $0 $1 f (list ZV $2 $3 $4) (@z_nk) $5)?)) (ok (.0 r))))))
       (_ (err (@z_x $1 $5 "TypeError" (@z_j3 "'" (@z_type $2) "' object does not support item assignment"))))))
@@ -744,6 +747,8 @@ fn z_cutof(ZV ZV ZV I)->(* I I I):
 fn z_pick(I [ZV] I I)->ZV:(@z_at $1 (+ $2 (* $0 $3)))
 fn z_slice([ZN] ZW ZV ZV ZV ZV I)->ZR eff(diverge):(if (| (== (.0 $3) 12) (| (== (.0 $4) 12) (== (.0 $5) 12))) (@z_slice1 $0 $1 $2 (@z_bare $1 $3) (@z_bare $1 $4) (@z_bare $1 $5) $6) (@z_slice1 $0 $1 $2 $3 $4 $5 $6))
 fn z_slice1([ZN] ZW ZV ZV ZV ZV I)->ZR eff(diverge):
+  (if (@z_isby $2) (let ((r (@z_slice2 $0 $1 (if (== (.0 $2) 26) (@z_s (.2 $2)) $2) $3 $4 $5 $6)?)) (if (== (.0 $2) 26) (@z_ok (.0 r) (tup 26 0 (.2 (.1 r)))) (ok (@z_new (.0 r) 5 "bytearray" (@z_o (.0 r) (.1 (.1 r))))))) (@z_slice2 $0 $1 $2 $3 $4 $5 $6))
+fn z_slice2([ZN] ZW ZV ZV ZV ZV I)->ZR eff(diverge):
   (let ((k (.0 $2)) (bad (| (| (! (| (== (.0 $3) 0) (@z_isi $3))) (! (| (== (.0 $4) 0) (@z_isi $4)))) (! (| (== (.0 $5) 0) (@z_isi $5))))))
     (if (& (& (== k 3) (! bad)) (& (== (.0 $5) 0) (>= (@z_heldat $1 (.2 $2)) 0))) (let ((cs (@z_el $1 (tup 5 (@z_heldat $1 (.2 $2)) ""))) (c (@z_cutof $3 $4 $5 (list_len cs)))) (@z_ok $1 (@z_s (@l_join (map (@l_cut cs (.0 c) (+ (.0 c) (.2 c))) @z_stext) ""))))
     (if bad (@z_bad $1 $6 "TypeError" "slice indices must be integers or None or have an __index__ method") (if (& (== (.0 $5) 2) (== (.1 $5) 0)) (@z_bad $1 $6 "ValueError" "slice step cannot be zero")
@@ -797,6 +802,7 @@ fn z_bin([ZN] ZW I ZV ZV I)->ZR eff(diverge):
     (if (& (@z_isnum $3) (@z_isnum $4)) (if (| (== j 4) (== k 4)) (if (if (& (== o 7) (== k 4)) (! (| (@z_f_whole (.1 $4)) (== (.1 $4) 4602678819172646912))) false) (match (@z_get $1 0 "math__powf") ((_) (@z_fop $1 o (@z_fl $3) (@z_fl $4) $5)) ((f) (@z_call $0 $1 f (list ZV (tup 4 (@z_fl $3) "") $4) (@z_nk) $5))) (@z_fop $1 o (@z_fl $3) (@z_fl $4) $5)) (if (| (== j 25) (== k 25)) (@z_bigop $1 o $3 $4 $5) (if (& (& (== j 1) (== k 1)) (& (>= o 8) (<= o 10))) (let ((r (@z_iop $1 o (.1 $3) (.1 $4) $5)?)) (@z_ok (.0 r) (tup 1 (.1 (.1 r)) ""))) (@z_iop $1 o (.1 $3) (.1 $4) $5))))
     (if (| (== j 12) (== k 12)) (@z_binx $0 $1 o $3 $4 $5)
     (if (& (== o 1) (& (== j 3) (== k 3))) (@z_ok $1 (@z_s (str_concat (.2 $3) (.2 $4))))
+    (if (| (@z_isby $3) (& (@z_isby $4) (! (& (== o 5) (== j 3))))) (@z_bybin $0 $1 o $3 $4 $5)
     (if (& (== o 5) (== j 3)) (let ((t (@z_percent $0 $1 (@l_chars (.2 $3)) 0 (if (== k 6) (@z_el $1 $4) (list ZV $4)) 0 "" $5)?)) (@z_ok (.0 t) (@z_s (.1 t))))
     (if (& (== o 3) (| (@z_isi $3) (@z_isi $4))) (let ((x (if (@z_isi $3) $4 $3)) (n (.1 (if (@z_isi $3) $3 $4)))) (case (.0 x) (3 (@z_ok $1 (@z_s (@l_rep_s (.2 x) n)))) (5 (ok (@z_list $1 (@z_rep (@z_el $1 x) n)))) (6 (ok (@z_tup $1 (@z_rep (@z_el $1 x) n)))) (_ (@z_noop $1 o $3 $4 $5))))
     (if (& (== o 1) (& (== j 5) (| (== k 5) (| (== k 14) (== k 17))))) (ok (@z_list $1 (@l_cat (@z_el $1 $3) (@z_seqof $1 $4))))
@@ -807,7 +813,7 @@ fn z_bin([ZN] ZW I ZV ZV I)->ZR eff(diverge):
     (if (& (== j 8) (& (== k 8) (| (<= o 2) (& (>= o 8) (<= o 10))))) (ok (@z_sets $1 (if (== o 1) 9 o) $3 (@z_o $1 (.1 $4))))
     (if (& (== j 8) (== o 1)) (ok (let ((t (@z_key $1 $4)) (c (@z_o $1 (.1 $3)))) (@z_new $1 8 "" (if (== t "") c (@z_osput c $4 t)))))
     (if (& (== j 9) (& (== k 9) (== o 9))) (@z_ok $1 $3) (if (& (>= j 9) (& (<= j 13) (== o 9))) (@z_ok $1 $3)
-      (@z_noop $1 o $3 $4 $5)))))))))))))))))
+      (@z_noop $1 o $3 $4 $5))))))))))))))))))
 fn z_osadd(ZO S ZO)->ZO:(@z_osput $0 (@z_at (.1 $2) (get_or (.3 $2) $1 -1)) $1)
 fn z_osdel(ZO S ZO)->ZO:(if (>= (get_or (.3 $2) $1 -1) 0) (@z_odel $0 $1) $0)
 fn z_oskeep(ZO S ZO)->ZO:(if (>= (get_or (.3 $2) $1 -1) 0) $0 (@z_odel $0 $1))
@@ -818,14 +824,17 @@ fn z_sets(ZW I ZV ZO)->(* ZW ZV):(@z_new $0 8 "" (@z_osop (@z_o $0 (.1 $2)) $1 $
 fn z_minto(ZO I ZO [S])->ZO:(let ((k (@z_at (.1 $2) $1))) (if (< (.0 k) 0) $0 (@z_oput $0 k (get_or $3 $1 "") (@z_at (.2 $2) $1))))
 fn z_merged(ZO ZO)->ZO:(fold (range 0 (list_len (.1 $1))) $0 @z_minto $1 (@z_back (.3 $1) (list_len (.1 $1))))
 ; + and - of counts leave out what isn't above 0, & and | take the smaller and the larger
-fn z_cnt1(ZO S ZO ZO I)->ZO:
-  (let ((x (.1 (@z_at (.2 $2) (get_or (.3 $2) $1 -1)))) (y (.1 (@z_at (.2 $3) (get_or (.3 $3) $1 -1)))) (v (case $4 (1 (+ x y)) (2 (- x y)) (8 (@l_min2 x y)) (_ (@l_max2 x y))))) (if (<= v 0) $0 (@z_oput $0 (if (>= (get_or (.3 $2) $1 -1) 0) (@z_at (.1 $2) (get_or (.3 $2) $1 -1)) (@z_at (.1 $3) (get_or (.3 $3) $1 -1))) $1 (@z_i v))))
+fn z_cntof(ZO S)->ZV:(let ((i (get_or (.3 $0) $1 -1))) (if (< i 0) (@z_i 0) (@z_at (.2 $0) i)))
+fn z_cnts([ZN] ZW (* ZO ZO) [S] I ZO I I)->(+ ZX (* ZW ZO)) eff(diverge):
+  (if (>= $4 (list_len $3)) (ok (tup $1 $5))
+    (let ((t (get_or $3 $4 "")) (a (.0 $2)) (b (.1 $2)) (x (@z_cntof a t)) (y (@z_cntof b t)) (less (if (< $6 3) (ok ZC (tup $1 true)) (@z_ltx $0 $1 x y $7))?) (v (if (< $6 3) (@z_bin $0 (.0 less) $6 x y $7) (@z_ok (.0 less) (if (== (.1 less) (== $6 8)) x y)))?) (more (@z_ltx $0 (.0 v) (@z_i 0) (.1 v) $7)?) (i (get_or (.3 a) t -1)))
+      (@z_cnts $0 (.0 more) $2 $3 (+ $4 1) (if (.1 more) (@z_oput $5 (if (>= i 0) (@z_at (.1 a) i) (@z_at (.1 b) (get_or (.3 b) t -1))) t (.1 v)) $5) $6 $7)))
 fn z_unseen([S] S {S I})->[S]:(if (>= (get_or $2 $1 -1) 0) $0 (list_push $0 $1))
 fn z_texted([S] S)->[S]:(if (== $1 "") $0 (list_push $0 $1))
 fn z_inrow(ZO)->[S]:(fold (@z_back (.3 $0) (list_len (.1 $0))) (list_new S) @z_texted)
 fn z_maps([ZN] ZW I ZV ZV I)->ZR eff(diverge):
   (let ((a (@z_o $1 (.1 $3))) (b (@z_o $1 (.1 $4))))
-    (if (& (== (.0 a) "Counter") (| (== $2 1) (| (== $2 2) (| (== $2 8) (== $2 9))))) (ok (@z_new $1 7 "" (fold (fold (@z_inrow b) (@z_inrow a) @z_unseen (.3 a)) (@z_obj "Counter" (@z_vs)) @z_cnt1 a b $2)))
+    (if (& (== (.0 a) "Counter") (| (== $2 1) (| (== $2 2) (| (== $2 8) (== $2 9))))) (let ((r (@z_cnts $0 $1 (tup a b) (fold (@z_inrow b) (@z_inrow a) @z_unseen (.3 a)) 0 (@z_obj "Counter" (@z_vs)) $2 $5)?)) (ok (@z_new (.0 r) 7 "" (.1 r))))
       (if (| (== $2 9) (== $2 1)) (ok (@z_new $1 7 "" (@z_merged a b))) (@z_noop $1 $2 $3 $4 $5))))
 fn z_binx([ZN] ZW I ZV ZV I)->ZR eff(diverge):
   (let ((r (@z_ask2 $0 $1 (@z_j3 "__" (@z_dname $2) "__") $3 $4 $5)?)) (if (! (@z_none (.1 r))) (ok r) (let ((q (@z_ask2 $0 (.0 r) (@z_j3 "__r" (@z_dname $2) "__") $4 $3 $5)?)) (if (! (@z_none (.1 q))) (ok q) (@z_enumop $0 (.0 q) $2 $3 $4 $5)))))
@@ -869,14 +878,15 @@ fn z_in([ZN] ZW ZV ZV I)->ZC eff(diverge):
   (case (.0 $3)
     (3 (if (!= (.0 $2) 3) (if (== (band (@z_mode $1 $2) 3) 2) (@z_in $0 $1 (@z_memval $2 $1) $3 $4) (err (@z_x $1 $4 "TypeError" (str_concat "'in <string>' requires string as left operand, not " (@z_type $2))))) (ok (tup $1 (>= (@l_find (.2 $3) (.2 $2)) 0)))))
     ((7 8) (let ((k (@z_key $1 $2))) (if (== k "") (err (@z_nokey $1 $2 $4)) (ok (tup $1 (@z_has $1 $3 k))))))
+    (26 (if (@z_isby $2) (ok (tup $1 (>= (@l_find (.2 $3) (@z_btx $1 $2)) 0))) (if (@z_isi $2) (ok (tup $1 (>= (@l_find (.2 $3) (@z_bchr (.1 $2))) 0))) (err (@z_x $1 $4 "TypeError" (@z_j3 "a bytes-like object is required, not '" (@z_type $2) "'"))))))
     (17 (let ((r (@z_span $3 $1)) (d (- (.1 $2) (.0 r)))) (ok (tup $1 (& (@z_isi $2) (& (== (smod_or d (.2 r) 0) 0) (& (>= (sdiv_or d (.2 r) 0) 0) (< (sdiv_or d (.2 r) 0) (@z_rlen r)))))))))
     (13 (let ((l (@z_iter $0 $1 $3 $4)?) (v (@z_memval $2 $1))) (ok (tup $1 (& (| (!= (.0 $2) 12) (@z_from $1 (@z_cv $1 $2) $3)) (>= (@z_having $1 (.1 l) v 0) 0))))))
     (12 (match (@z_own_fn $1 $3 "__contains__") ((_) (if (!= (band (@z_mode $1 $3) 8) 0) (let ((x (.1 (@z_memval $2 $1)))) (ok (tup $1 (== (band x (.1 (@z_memval $3 $1))) x)))) (if (== (band (@z_mode $1 $3) 3) 2) (@z_in $0 $1 $2 (@z_memval $3 $1) $4) (let ((l (@z_iter $0 $1 $3 $4)?)) (@z_ineq $0 (.0 l) $2 (.1 l) 0 $4))))) ((f) (let ((r (@z_call $0 $1 f (list ZV $3 $2) (@z_nk) $4)?)) (ok (tup (.0 r) (@z_truth (.0 r) (.1 r))))))))
     ((0 1 2 4) (err (@z_x $1 $4 "TypeError" (@z_j3 "argument of type '" (@z_type $3) "' is not iterable"))))
-    (_ (let ((l (@z_iter $0 $1 $3 $4)?)) (if (@z_flag $1) (@z_ineq $0 (.0 l) $2 (.1 l) 0 $4) (ok (tup (.0 l) (@z_ineq0 (.0 l) $2 (.1 l) 0)))))))
+    (_ (if (& (== (.0 $3) 5) (& (== (.2 $3) "bytearray") (@z_isby $2))) (@z_in $0 $1 $2 (tup 26 0 (@z_btx $1 $3)) $4) (let ((l (@z_iter $0 $1 $3 $4)?)) (if (@z_flag $1) (@z_ineq $0 (.0 l) $2 (.1 l) 0 $4) (ok (tup (.0 l) (@z_ineq0 (.0 l) $2 (.1 l) 0))))))))
 ; x += y: a list, set or map changes where it stands
 fn z_augop([ZN] ZW I ZV ZV I)->ZR eff(diverge):
-  (let ((j (.0 $3)) (k (.0 $4)) (o (@z_o $1 (.1 $3))) (it (| (| (== k 3) (== k 6)) (| (== k 5) (| (== k 14) (| (== k 17) (| (== k 8) (== k 7))))))))
+  (let ((j (.0 $3)) (k (.0 $4)) (o (@z_o $1 (.1 $3))) (it (| (| (== k 3) (| (== k 6) (== k 26))) (| (== k 5) (| (== k 14) (| (== k 17) (| (== k 8) (== k 7))))))))
     (if (& (== $2 1) (== j 5)) (let ((l (if it (@z_iter $0 $1 $4 $5) (ok ZL (tup $1 (list ZV $4))))?)) (@z_ok (@z_put (.0 l) (.1 $3) (if (== (.0 (.4 o)) 24) (fold (.1 l) o @z_add1) (tup (.0 o) (@l_cat (.1 o) (.1 l)) (.2 o) (.3 o) (.4 o)))) $3))
       (if (& (== j 8) (& (== k 8) (| (== $2 2) (& (>= $2 8) (<= $2 10))))) (@z_ok (@z_put $1 (.1 $3) (@z_osop o $2 (@z_o $1 (.1 $4)))) $3)
         (if (& (== j 8) (& (== $2 1) (!= k 8))) (let ((t (@z_key $1 $4))) (if (== t "") (err (@z_nokey $1 $4 $5)) (@z_ok (@z_put $1 (.1 $3) (@z_osput o $4 t)) $3)))
@@ -919,7 +929,7 @@ fn z_opt([ZN] ZW I I)->ZR eff(diverge):(if (< $3 0) (@z_ok $1 (@z_no)) (@z_ev $0
 fn z_block([ZN] ZW I [I] I ZV)->ZR eff(diverge):
   (if (>= $4 (list_len $3)) (@z_ok $1 $5) (let ((k (get_or $3 $4 -1)) (r (@z_run $0 $1 $2 k)?)) (@z_block $0 (.0 r) $2 $3 (+ $4 1) (case (.0 (@z_nd $0 k)) ((41 44 63 52 40) (.1 r)) (_ (@z_no))))))
 fn z_while([ZN] ZW I ZN)->ZR eff(diverge):
-  (let ((c (@z_ev $0 $1 $2 (@z_k $3 0))?) (t (@z_tr $0 (.0 c) (.1 c) (.4 $3))?))
+  (let ((_ (if (< (.4 $1) 0) (err ZU (@z_tired $1)) (ok ZU $1))?) (c (@z_ev $0 (tup (.0 $1) (.1 $1) (.2 $1) (.3 $1) (- (.4 $1) 1)) $2 (@z_k $3 0))?) (t (@z_tr $0 (.0 c) (.1 c) (.4 $3))?))
     (if (! (.1 t)) (@z_opt $0 (.0 t) $2 (@z_k $3 2))
       (match (@z_run $0 (.0 t) $2 (@z_k $3 1)) ((x) (case (.1 x) (2 (@z_ok (.0 x) (@z_no))) (3 (@z_while $0 (.0 x) $2 $3)) (_ (err x)))) ((r) (@z_while $0 (.0 r) $2 $3)))))
 ; does a value have the parts that a place, or a tuple of places, takes apart
@@ -941,9 +951,9 @@ fn z_placed(ZW ZV)->ZR eff(diverge):(let ((cs (@z_chars (.2 $1)))) (@z_plist $0 
 ; the values of all rounds of a loop
 fn z_fors([ZN] ZW I ZN ZV I [ZV])->ZR eff(diverge):
   (let ((m (@z_item $1 $4 $5)))
-    (match (.1 m) ((_) (ok (@z_list (.0 m) $6)))
+    (if (< (.4 $1) 0) (err (@z_tired $1)) (match (.1 m) ((_) (ok (@z_list (.0 m) $6)))
       ((v0) (let ((e (@z_elt $0 (.0 m) (@z_k $3 0) v0 $5)) (v (.1 e)) (w (@z_bind $0 (.0 e) $2 (@z_k $3 0) v (.4 $3) false)?) (b (@z_k $3 2)))
-        (match (@z_run $0 w $2 b) ((x) (case (.1 x) (2 (ok (@z_list (.0 x) $6))) (3 (@z_fors $0 (.0 x) $2 $3 $4 (+ $5 1) $6)) (_ (err x)))) ((r) (@z_fors $0 (.0 r) $2 $3 $4 (+ $5 1) (if (& (== (.0 (.1 r)) 0) (@z_gap $0 b)) $6 (list_push $6 (.1 r))))))))))
+        (match (@z_run $0 w $2 b) ((x) (case (.1 x) (2 (ok (@z_list (.0 x) $6))) (3 (@z_fors $0 (.0 x) $2 $3 $4 (+ $5 1) $6)) (_ (err x)))) ((r) (@z_fors $0 (.0 r) $2 $3 $4 (+ $5 1) (if (& (== (.0 (.1 r)) 0) (@z_gap $0 b)) $6 (list_push $6 (.1 r)))))))))))
 ; the values that a loop emits which stands behind `x =`: not those of its function
 fn z_gather([ZN] ZW I I)->ZR eff(diverge):
   (let ((n (@z_nd $0 $3)) (ns (match (list_set $0 $3 (tup (.0 n) 0 (.2 n) (.3 n) (.4 n))) ((_) $0) ((v) v))) (f (@z_own $1 $2)) (o (@z_o $1 f)) (r (@z_run ns (@z_put $1 f (tup (.0 o) (.1 o) (list ZV (@z_no)) (.3 o) (.4 o))) $2 $3)?) (p (@z_o (.0 r) f)))
@@ -953,9 +963,9 @@ fn z_gap([ZN] I)->B eff(diverge):
   (let ((n (@z_nd $0 $1)) (k (list_len (.3 n)))) (case (.0 n) (40 (if (== k 0) false (@z_gap $0 (@z_k n (- k 1))))) (44 (if (< (@z_k n 2) 0) true (| (@z_gap $0 (@z_k n 1)) (@z_gap $0 (@z_k n 2))))) (63 (let ((a (@z_nd $0 (@z_k n (- k 1))))) (if (< (list_len (.3 a)) 3) false (!= (.2 (@z_nd $0 (@z_k a 2))) "_")))) (_ false)))
 fn z_for([ZN] ZW I ZN ZV I)->ZR eff(diverge):
   (let ((m (@z_item $1 $4 $5)))
-    (match (.1 m) ((_) (@z_opt $0 (.0 m) $2 (@z_k $3 3)))
+    (if (< (.4 $1) 0) (err (@z_tired $1)) (match (.1 m) ((_) (@z_opt $0 (.0 m) $2 (@z_k $3 3)))
       ((v0) (let ((e (@z_elt $0 (.0 m) (@z_k $3 0) v0 $5)) (v (.1 e)) (w (@z_bind $0 (.0 e) $2 (@z_k $3 0) v (.4 $3) false)?))
-        (match (@z_run $0 w $2 (@z_k $3 2)) ((x) (case (.1 x) (2 (@z_ok (.0 x) (@z_no))) (3 (@z_for $0 (.0 x) $2 $3 $4 (+ $5 1))) (_ (err x)))) ((r) (@z_for $0 (.0 r) $2 $3 $4 (+ $5 1))))))))
+        (match (@z_run $0 w $2 (@z_k $3 2)) ((x) (case (.1 x) (2 (@z_ok (.0 x) (@z_no))) (3 (@z_for $0 (.0 x) $2 $3 $4 (+ $5 1))) (_ (err x)))) ((r) (@z_for $0 (.0 r) $2 $3 $4 (+ $5 1)))))))))
 fn z_give(ZW I ZV)->ZW eff(diverge):(let ((f (@z_own $0 $1)) (o (@z_o $0 f))) (@z_put $0 f (tup (.0 o) (.1 o) (list_push (if (== (list_len (.2 o)) 0) (list ZV (@z_no)) (.2 o)) $2) (.3 o) (.4 o))))
 fn z_gives(ZW I [ZV])->ZW eff(diverge):(let ((f (@z_own $0 $1)) (o (@z_o $0 f))) (@z_put $0 f (tup (.0 o) (.1 o) (@l_cat (if (== (list_len (.2 o)) 0) (list ZV (@z_no)) (.2 o)) $2) (.3 o) (.4 o))))
 ; what `raise` throws: a failure of the language, an object, or a class of them
@@ -974,10 +984,10 @@ fn z_isa_any(ZW ZV ZV)->B eff(diverge):(if (== (.0 $2) 6) (@z_isa_any1 $0 $1 (@z
 fn z_isa_any1(ZW ZV [ZV] I)->B eff(diverge):(if (>= $3 (list_len $2)) false (if (@z_isa_any $0 $1 (@z_at $2 $3)) true (@z_isa_any1 $0 $1 $2 (+ $3 1))))
 ; is the class $1 one of the class $2; the types of the language by their names
 fn z_isa1(ZW ZV ZV)->B eff(diverge):
-  (if (@z_from $0 $1 $2) true (if (& (== (.0 $1) 10) (== (.0 $2) 10)) (let ((a (.2 $1)) (b (.2 $2))) (| (== b "object") (| (& (== a "bool") (== b "int")) (| (& (| (== a "int") (== a "float")) (@z_among " Number Real " b)) (| (& (== a "function") (@z_among " Callable callable FunctionType " b)) (@z_among (case a (("list" "deque") " Sequence Iterable Sized ") ("tuple" " Sequence Iterable Sized ") (("dict" "Counter" "defaultdict" "OrderedDict") " Mapping Iterable Sized ") ("set" " frozenset Set Iterable Sized ") ("str" " Sequence Iterable Sized ") ("int" " Integral ") ("iterator" " Iterator Iterable Generator ") ("range" " Sequence Iterable Sized ") (_ " ")) b)))))) false))
+  (if (@z_from $0 $1 $2) true (if (& (== (.0 $1) 10) (== (.0 $2) 10)) (let ((a (.2 $1)) (b (.2 $2))) (| (== b "object") (| (& (== a "bool") (== b "int")) (| (& (| (== a "int") (== a "float")) (@z_among " Number Real " b)) (| (& (== a "function") (@z_among " Callable callable FunctionType " b)) (@z_among (case a (("list" "deque") " Sequence Iterable Sized ") ("tuple" " Sequence Iterable Sized ") (("dict" "Counter" "defaultdict" "OrderedDict") " Mapping Iterable Sized ") ("set" " frozenset Set Iterable Sized ") (("str" "bytes") " Sequence Iterable Sized ") ("bytearray" " Sequence MutableSequence Iterable Sized ") ("int" " Integral ") ("iterator" " Iterator Iterable Generator ") ("range" " Sequence Iterable Sized ") (_ " ")) b)))))) false))
 fn z_try([ZN] ZW I ZN)->ZR eff(diverge):
   (let ((nk (list_len (.3 $3))) (r (match (@z_run $0 $1 $2 (@z_k $3 0)) ((x) (if (== (.1 x) 1) (@z_catch $0 (.0 x) $2 $3 1 x) (err ZR x))) ((v) (let ((e (@z_k $3 (- nk 2)))) (if (< e 0) (ok ZR v) (@z_run $0 (.0 v) $2 e)))))) (f (@z_k $3 (- nk 1))))
-    (if (< f 0) r (match r ((x) (let ((w (@z_run $0 (.0 x) $2 f)?)) (err (tup (.0 w) (.1 x) (.2 x))))) ((v) (let ((w (@z_run $0 (.0 v) $2 f)?)) (@z_ok (.0 w) (.1 v)))))))
+    (if (< f 0) r (match r ((x) (if (== (.1 x) 7) (err x) (let ((w (@z_run $0 (.0 x) $2 f)?)) (err (tup (.0 w) (.1 x) (.2 x)))))) ((v) (let ((w (@z_run $0 (.0 v) $2 f)?)) (@z_ok (.0 w) (.1 v)))))))
 ; `with`: an object whose class says what happens before the lines below it and, however they end, behind them. What its __exit__ calls true takes the failure away
 fn z_with([ZN] ZW I ZN)->ZR eff(diverge):
   (let ((l (.4 $3)) (no (@z_no)) (c (@z_ev $0 $1 $2 (@z_k $3 1))?) (t (@z_k $3 0)))
@@ -1177,19 +1187,19 @@ fn z_clause([ZN] ZW I ZN I ZV I I)->ZU eff(diverge):
     (let ((l (.4 $3)) (a (@z_ev $0 $1 $2 (@z_k $3 0))?)) (case (.0 $5)
       (7 (let ((b (@z_ev $0 (.0 a) $2 (@z_k $3 1))?) (t (@z_key (.0 b) (.1 a)))) (if (== t "") (err (@z_nokey (.0 b) (.1 a) l)) (ok (@z_mput (.0 b) $5 (.1 a) t (.1 b))))))
       (8 (let ((t (@z_key (.0 a) (.1 a)))) (if (== t "") (err (@z_nokey (.0 a) (.1 a) l)) (ok (@z_put (.0 a) (.1 $5) (@z_osput (@z_o (.0 a) (.1 $5)) (.1 a) t))))))
-      (_ (if (& (> $6 0) (& (< $6 3) (!= (@z_truth (.0 a) (.1 a)) (== $6 1)))) (ok (.0 a)) (let ((o (@z_o (.0 a) (.1 $5))) (w (@z_put (.0 a) (.1 $5) (tup (.0 o) (list_push (.1 o) (.1 a)) (.2 o) (.3 o) (.4 o))))) (if (> $6 0) (err (tup w 5 (@z_no))) (ok w)))))))
+      (_ (let ((t (if (| (== $6 1) (== $6 2)) (@z_tr $0 (.0 a) (.1 a) l) (ok ZC (tup (.0 a) (== $6 1))))?)) (if (& (> $6 0) (& (< $6 3) (!= (.1 t) (== $6 1)))) (ok (.0 t)) (let ((o (@z_o (.0 t) (.1 $5))) (w (@z_put (.0 t) (.1 $5) (tup (.0 o) (list_push (.1 o) (.1 a)) (.2 o) (.3 o) (.4 o))))) (if (> $6 0) (err (tup w 5 (@z_no))) (ok w))))))))
     (let ((c (@z_nd $0 (@z_k $3 $4))) (x (@z_ev $0 $1 $2 (@z_k c 1))?) (s (@z_through $0 (.0 x) (.1 x) (@z_k c 0) (.4 c))?)) (@z_each $0 (.0 s) $2 $3 $4 $5 $6 (.1 s) 0 c)))
 fn z_conds([ZN] ZW I ZN I)->ZC eff(diverge):(if (>= $4 (list_len (.3 $3))) (ok (tup $1 true)) (let ((r (@z_ev $0 $1 $2 (@z_k $3 $4))?) (t (@z_tr $0 (.0 r) (.1 r) (.4 $3))?)) (if (.1 t) (@z_conds $0 (.0 t) $2 $3 (+ $4 1)) (ok t))))
 fn z_each([ZN] ZW I ZN I ZV I ZV I ZN)->ZU eff(diverge):
-  (let ((m (@z_item $1 $7 $8))) (match (.1 m) ((_) (ok (.0 m)))
-    ((v0) (let ((e (@z_elt $0 (.0 m) (@z_k $9 0) v0 $8)) (v (.1 e)) (w (@z_bind $0 (.0 e) $2 (@z_k $9 0) v (.4 $9) true)?) (c (@z_conds $0 w $2 $9 2)?) (w2 (if (.1 c) (@z_clause $0 (.0 c) $2 $3 (+ $4 1) $5 $6 0) (ok ZU (.0 c)))?)) (@z_each $0 w2 $2 $3 $4 $5 $6 $7 (+ $8 1) $9)))))
+  (let ((m (@z_item $1 $7 $8))) (if (< (.4 $1) 0) (err (@z_tired $1)) (match (.1 m) ((_) (ok (.0 m)))
+    ((v0) (let ((e (@z_elt $0 (.0 m) (@z_k $9 0) v0 $8)) (v (.1 e)) (w (@z_bind $0 (.0 e) $2 (@z_k $9 0) v (.4 $9) true)?) (c (@z_conds $0 w $2 $9 2)?) (w2 (if (.1 c) (@z_clause $0 (.0 c) $2 $3 (+ $4 1) $5 $6 0) (ok ZU (.0 c)))?)) (@z_each $0 w2 $2 $3 $4 $5 $6 $7 (+ $8 1) $9))))))
 fn z_comp([ZN] ZW I ZN I)->ZR eff(diverge):
   (let ((k (.1 $3)) (f (@z_new $1 0 "" (tup "\0c" (@z_vs) (@z_vs) (map_new S I) (@z_i $2)))) (r (@z_new (.0 f) (case k (1 8) (2 7) (3 14) (_ 5)) "" (tup "" (@z_vs) (@z_vs) (map_new S I) (if (== k 3) (@z_i 0) (@z_no))))))
     (match (@z_clause $0 (.0 r) (.1 (.1 f)) $3 (if (== k 2) 2 1) (.1 r) $4 0) ((x) (if (== (.1 x) 5) (@z_ok (.0 x) (.1 r)) (err x))) ((w) (@z_ok w (.1 r)))))
 fn z_ev([ZN] ZW I I)->ZR eff(diverge):
   (let ((n (@z_nd $0 $3)) (l (.4 n)))
     (case (.0 n)
-      (1 (ok (tup $1 (if (== (.2 n) "") (tup 2 (.1 n) "") (tup 25 1 (.2 n)))))) (2 (ok (tup $1 (tup 4 (.1 n) "")))) (3 (ok (tup $1 (tup 3 0 (.2 n)))))
+      (1 (ok (tup $1 (if (== (.2 n) "") (tup 2 (.1 n) "") (tup 25 1 (.2 n)))))) (2 (ok (tup $1 (tup 4 (.1 n) "")))) (3 (ok (tup $1 (tup 3 0 (.2 n))))) (35 (ok (tup $1 (tup 26 0 (.2 n)))))
       (4 (if (== (.1 n) 1) (@z_ok $1 (tup 10 0 (.2 n))) (match (@z_get $1 $2 (.2 n)) ((_) (match (@z_field $1 $2 (.2 n)) ((_) (if (@z_known (.2 n)) (@z_const $1 (.2 n) l) (@z_unknown $1 (.2 n) l))) ((v) (ok (tup $1 v))))) ((v) (ok (tup $1 v))))))
       (5 (ok (tup $1 (if (== (.1 n) 0) (tup 0 0 "") (tup 1 (- (.1 n) 1) "")))))
       (6 (match (@z_cat $0 $1 $2 (.3 n) 0 "") ((x) (if (if (& (== (.1 n) 1) (& (== (.1 x) 1) (== (.2 (.2 x)) "NameError"))) (@y_free $0 $3 (.0 (@l_partition (.2 (@l_partition (.2 (@z_at (.1 (@z_o (.0 x) (.1 (.2 x)))) 0)) "name '")) "'"))) false) (@z_ok (.0 x) (@z_s (.2 n))) (err x))) ((r) (ok r))))
@@ -1257,7 +1267,7 @@ fn z_fend([S] I I)->I eff(diverge):(let ((c (get_or $0 $1 "")) (d (if (== c "{")
 ; ---- functions of the language, by name ----
 ; the names that mean something without being given a value; toolchain/short.bfc has the same list
 fn z_known(S)->B:(| (@z_among (@z_excs) $0) (@z_among (@z_names) $0))
-fn z_names()->S:" del join fail show html asdict astuple abs all any ascii bin bool callable chr dict divmod enumerate filter float format frozenset getattr hasattr setattr hash hex id int isinstance issubclass iter len list map max min next object oct ord pow print property range repr reversed round set sorted staticmethod classmethod str sum super tuple type zip bytes complex math re itertools collections functools operator string heapq bisect sys copy typing dataclasses enum datetime random json statistics fractions decimal contextlib abc textwrap time Counter defaultdict OrderedDict deque namedtuple NamedTuple NotImplemented Enum IntEnum StrEnum Flag IntFlag ReprEnum ABC abstractmethod auto dataclass field chain product permutations combinations combinations_with_replacement accumulate pairwise groupby islice takewhile dropwhile count cycle repeat zip_longest starmap compress tee reduce partial lru_cache cache wraps cmp_to_key total_ordering cached_property itemgetter attrgetter methodcaller heappush heappop heapify heappushpop heapreplace nlargest nsmallest bisect_left bisect_right insort insort_left insort_right gcd lcm isqrt sqrt floor ceil trunc factorial comb perm prod hypot isclose isnan isinf fabs fmod fsum inf nan pi e tau deepcopy ascii_lowercase ascii_uppercase ascii_letters punctuation hexdigits maxsize Any List Dict Set Tuple Optional Union Callable Iterable Iterator Generator Sequence Generic TypeVar Protocol NewType Literal Final ClassVar Hashable Mapping Sized Type FrozenSet Deque DefaultDict fullmatch match search sub findall finditer compile escape split keep flat first last rev reverse sort unique uniques distinct group find words lines tokens pad digits alpha alnum chars starts ends trim pairs vals keys values items del rest upto clear join upper lower strip replace startswith endswith index append pop get cut size rsplit lstrip rstrip isdigit isalpha isalnum isspace isupper islower title capitalize zfill ljust rjust center partition rpartition insert extend remove update union intersection difference most_common lookup setdefault bit_count bit_length digits elements popleft appendleft splitlines isnumeric isdecimal swapcase casefold removeprefix removesuffix cross "
+fn z_names()->S:" del join fail show html asdict astuple abs all any ascii bin bool callable chr dict divmod enumerate filter float format frozenset getattr hasattr setattr hash hex id int isinstance issubclass iter len list map max min next object oct ord pow print property range repr reversed round set sorted staticmethod classmethod str sum super tuple type zip bytes bytearray complex math re itertools collections functools operator string heapq bisect sys copy typing dataclasses enum datetime random json statistics fractions decimal contextlib abc textwrap time Counter defaultdict OrderedDict deque namedtuple NamedTuple NotImplemented Enum IntEnum StrEnum Flag IntFlag ReprEnum ABC abstractmethod auto dataclass field chain product permutations combinations combinations_with_replacement accumulate pairwise groupby islice takewhile dropwhile count cycle repeat zip_longest starmap compress tee reduce partial lru_cache cache wraps cmp_to_key total_ordering cached_property itemgetter attrgetter methodcaller heappush heappop heapify heappushpop heapreplace nlargest nsmallest bisect_left bisect_right insort insort_left insort_right gcd lcm isqrt sqrt floor ceil trunc factorial comb perm prod hypot isclose isnan isinf fabs fmod fsum inf nan pi e tau deepcopy ascii_lowercase ascii_uppercase ascii_letters punctuation hexdigits maxsize Any List Dict Set Tuple Optional Union Callable Iterable Iterator Generator Sequence Generic TypeVar Protocol NewType Literal Final ClassVar Hashable Mapping Sized Type FrozenSet Deque DefaultDict fullmatch match search sub findall finditer compile escape split keep flat first last rev reverse sort unique uniques distinct group find words lines tokens pad digits alpha alnum chars starts ends trim pairs vals keys values items del rest upto clear join upper lower strip replace startswith endswith index append pop get cut size rsplit lstrip rstrip isdigit isalpha isalnum isspace isupper islower title capitalize zfill ljust rjust center partition rpartition insert extend remove update union intersection difference most_common lookup setdefault bit_count bit_length digits elements popleft appendleft splitlines isnumeric isdecimal swapcase casefold removeprefix removesuffix cross "
 fn z_const(ZW S I)->ZR:
   (case $1 (("inf" "math.inf") (@z_ok $0 (@z_f 9218868437227405312))) ("nan" (@z_ok $0 (@z_f (@z_nan)))) ("pi" (@z_ok $0 (@z_f 4614256656552045848))) ("tau" (@z_ok $0 (@z_f 4618760256179416344))) ("e" (@z_ok $0 (@z_f 4613303445314885481)))
     ("ascii_lowercase" (@z_ok $0 (@z_s "abcdefghijklmnopqrstuvwxyz"))) ("ascii_uppercase" (@z_ok $0 (@z_s "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))) ("ascii_letters" (@z_ok $0 (@z_s "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))) ("string.ascii_lowercase" (@z_ok $0 (@z_s "abcdefghijklmnopqrstuvwxyz"))) ("string.ascii_uppercase" (@z_ok $0 (@z_s "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))) ("string.ascii_letters" (@z_ok $0 (@z_s "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))) ("string.digits" (@z_ok $0 (@z_s "0123456789"))) (("hexdigits" "string.hexdigits") (@z_ok $0 (@z_s "0123456789abcdefABCDEF"))) (("punctuation" "string.punctuation") (@z_ok $0 (@z_s "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"))) ("string.whitespace" (@z_ok $0 (@z_s " \t\n\r")))
@@ -1358,7 +1368,7 @@ fn z_copy(ZW ZV B {I I})->(* ZW ZV {I I}) eff(diverge):
         (let ((a (@z_copies (.0 n) (.1 o) 0 (@z_vs) m)) (b (@z_copies (.0 a) (if (== (.0 $1) 12) (@z_vs) (.2 o)) 0 (@z_vs) (.2 a)))) (tup (@z_put (.0 b) (.1 (.1 n)) (tup (.0 o) (.1 a) (if (== (.0 $1) 12) (.2 o) (.1 b)) (.3 o) (.4 o))) (.1 n) (.2 b))))))))
 fn z_copies(ZW [ZV] I [ZV] {I I})->(* ZW [ZV] {I I}) eff(diverge):(if (>= $2 (list_len $1)) (tup $0 $3 $4) (let ((c (@z_copy $0 (@z_at $1 $2) true $4))) (@z_copies (.0 c) $1 (+ $2 1) (list_push $3 (.1 c)) (.2 c))))
 fn z_len([ZN] ZW ZV I)->ZR eff(diverge):
-  (case (.0 $2) (3 (let ((h (@z_heldat $1 (.2 $2)))) (@z_ok $1 (@z_i (if (>= h 0) (list_len (@z_el $1 (tup 5 h ""))) (@l_len (.2 $2))))))) ((5 6 18) (@z_ok $1 (@z_i (@z_count (@z_o $1 (.1 $2)))))) ((7 8) (@z_ok $1 (@z_i (map_len (.3 (@z_o $1 (.1 $2))))))) (17 (@z_ok $1 (@z_i (@z_rlen (@z_span $2 $1))))) (14 (@z_ok $1 (@z_i (list_len (@z_seqof $1 $2)))))
+  (case (.0 $2) (26 (@z_len $0 $1 (@z_s (.2 $2)) $3)) (3 (let ((h (@z_heldat $1 (.2 $2)))) (@z_ok $1 (@z_i (if (>= h 0) (list_len (@z_el $1 (tup 5 h ""))) (@l_len (.2 $2))))))) ((5 6 18) (@z_ok $1 (@z_i (@z_count (@z_o $1 (.1 $2)))))) ((7 8) (@z_ok $1 (@z_i (map_len (.3 (@z_o $1 (.1 $2))))))) (17 (@z_ok $1 (@z_i (@z_rlen (@z_span $2 $1))))) (14 (@z_ok $1 (@z_i (list_len (@z_seqof $1 $2)))))
     (12 (match (@z_own_fn $1 $2 "__len__") ((_) (if (== (.1 (@z_at (.2 (@z_o $1 (.1 (@z_cv $1 $2)))) 0)) 0) (if (== (band (@z_mode $1 $2) 10) 0) (@z_bad $1 $3 "TypeError" (@z_j3 "object of type '" (.2 $2) "' has no len()")) (let ((l (@z_iter $0 $1 $2 $3)?)) (@z_ok (.0 l) (@z_i (list_len (.1 l)))))) (@z_ok $1 (@z_i (list_len (@z_el $1 $2)))))) ((f) (@z_call $0 $1 f (list ZV $2) (@z_nk) $3))))
     (13 (let ((l (@z_iter $0 $1 $2 $3)?)) (@z_ok (.0 l) (@z_i (list_len (.1 l)))))) (_ (@z_bad $1 $3 "TypeError" (@z_j3 "object of type '" (@z_type $2) "' has no len()"))))
 ; base 0: the text says itself which one it is written in; one that begins with 0 and is another number is none
@@ -1381,6 +1391,73 @@ fn z_hold1(ZO (* S ZV))->ZO:(tup (.0 $0) (.1 $0) (list_push (.2 $0) (.1 $1)) (ma
 fn z_marked(ZW ZV S)->ZR:(if (!= (.0 $1) 9) (@z_ok $0 $1) (let ((o (@z_o $0 (.1 $1)))) (ok (@z_new $0 9 "" (tup (.0 o) (.1 o) (@z_set1 (.2 o) 3 (@z_s $2)) (.3 o) (.4 o))))))
 fn z_iterof(ZW [ZV])->ZR:(ok (@z_new $0 14 "" (tup "" $1 (@z_vs) (map_new S I) (@z_i 0))))
 fn z_deq(ZW [ZV] ZV)->ZR:(let ((n (list_len $1)) (m (if (== (.0 $2) 2) (.1 $2) n))) (ok (@z_new $0 5 "" (tup "deque" (@l_cut $1 (@l_max2 0 (- n m)) n) (@z_vs) (map_new S I) $2))))
+; ---- bytes: kind 26, a text whose characters 0 to 255 are the bytes; a bytearray is a list of numbers with the name "bytearray" ----
+fn z_isby(ZV)->B:(| (== (.0 $0) 26) (& (== (.0 $0) 5) (== (.2 $0) "bytearray")))
+fn z_bchr(I)->S:(match (@l_chr (band $0 255) 0) ((_) "") ((s) s))
+fn z_inbyte(ZV)->B:(& (@z_isi $0) (& (>= (.1 $0) 0) (< (.1 $0) 256)))
+fn z_nobyte(ZW ZV S I)->ZX:(if (@z_isi $1) (@z_x $0 $3 "ValueError" (str_concat $2 " must be in range(0, 256)")) (@z_x $0 $3 "TypeError" (@z_j3 "'" (@z_type $1) "' object cannot be interpreted as an integer")))
+fn z_lat1([I] I Bytes)->[I]:(let ((c (@l_byte $2 $1))) (if (< c 128) (list_push $0 c) (list_push (list_push $0 (bor 192 (>> c 6))) (bor 128 (band c 63)))))
+fn z_latin(Bytes)->S:(match (bytes_to_str (u8_list_to_bytes (fold (range 0 (bytes_len $0)) (list_new I) @z_lat1 $0))) ((_) "") ((s) s))
+fn z_unlat1((* [I] I) I Bytes)->(* [I] I):(let ((c (@l_byte $2 $1))) (if (< c 128) (tup (list_push (.0 $0) c) 0) (if (>= c 192) (tup (.0 $0) (<< (band c 3) 6)) (tup (list_push (.0 $0) (bor (.1 $0) (band c 63))) 0))))
+fn z_unlatin(S)->Bytes:(if (@l_is_ascii $0) (str_to_bytes $0) (let ((b (str_to_bytes $0))) (u8_list_to_bytes (.0 (fold (range 0 (bytes_len b)) (tup (list_new I) 0) @z_unlat1 b)))))
+fn z_bints(S)->[ZV]:(let ((b (@z_unlatin $0))) (map (range 0 (bytes_len b)) @z_byte b))
+fn z_num1(ZV)->I:(band (.1 $0) 255)
+fn z_btx(ZW ZV)->S:(if (== (.0 $1) 5) (@z_latin (u8_list_to_bytes (map (@z_whole_el $0 $1) @z_num1))) (.2 $1))
+fn z_whole_el(ZW ZV)->[ZV]:(@z_seen (@z_o $0 (.1 $1)))
+fn z_bshow1(S I)->S:(let ((c (@l_code $0))) (case c (9 "\\t") (10 "\\n") (13 "\\r") (92 "\\\\") (39 (if (== $1 39) "\\'" "'")) (_ (if (| (< c 32) (> c 126)) (str_concat "\\x" (@l_byte2 c)) $0))))
+fn z_bshow(S)->S:(let ((q (if (& (>= (@l_find $0 "'") 0) (< (@l_find $0 "\"") 0)) "\"" "'"))) (@z_j3 (str_concat "b" q) (@l_join (map (@l_chars $0) @z_bshow1 (@l_code q)) "") q))
+; what isn't ASCII is no letter and no blank here: it stands among the characters without a kind while a method of texts works
+fn z_bup1(S B)->S:(let ((c (@l_code $0))) (if (| (>= c 128) (| (& (>= c 28) (< c 32)) (& $1 (| (== c 11) (== c 12))))) (match (@l_chr (+ c 57344) 0) ((_) $0) ((s) s)) $0))
+fn z_bup(S B)->S:(@l_join (map (@l_chars $0) @z_bup1 $1) "")
+fn z_bdown1(S)->S:(let ((c (@l_code $0))) (if (>= c 57344) (@z_bchr (- c 57344)) $0))
+fn z_bdown(S)->S:(if (@l_is_ascii $0) $0 (@l_join (map (@l_chars $0) @z_bdown1) ""))
+fn z_barg(ZV ZW B)->ZV:(if (@z_isby $0) (@z_s (@z_bup (@z_btx $1 $0) $2)) $0)
+; the arguments of a method: numbers where a text is looked for stand for a byte
+fn z_bargs(ZW S [ZV] B)->(* ZW [ZV]):
+  (let ((a (@z_at $2 0)) (as (map $2 @z_barg $0 $3)))
+    (if (& (== (.0 a) 6) (@z_among " startswith endswith " $1)) (let ((t (@z_tup $0 (map (@z_el $0 a) @z_barg $0 $3)))) (tup (.0 t) (@z_set1 as 0 (.1 t))))
+      (if (& (@z_isi a) (@z_among " find rfind index rindex count " $1)) (tup $0 (@z_set1 as 0 (@z_s (@z_bup (@z_bchr (.1 a)) $3)))) (tup $0 as))))
+fn z_istext(B ZV)->B:(| $0 (== (.0 $1) 3))
+fn z_bback(ZV B)->ZV:(if (== (.0 $0) 3) (tup 26 0 (@z_bdown (.2 $0))) $0)
+fn z_bwrap(ZW S B)->ZR:(if $2 (@z_ok $0 (tup 26 0 $1)) (ok (@z_new $0 5 "bytearray" (@z_obj "" (@z_bints $1)))))
+fn z_bwraps(ZW [ZV] I [ZV])->(* ZW [ZV]) eff(diverge):(if (>= $2 (list_len $1)) (tup $0 $3) (let ((v (@z_at $1 $2)) (r (if (== (.0 v) 26) (@z_new $0 5 "bytearray" (@z_obj "" (@z_bints (.2 v)))) (tup $0 v)))) (@z_bwraps (.0 r) $1 (+ $2 1) (list_push $3 (.1 r)))))
+fn z_bmeth([ZN] ZW ZV S [ZV] ZK I)->ZR eff(diverge):
+  (let ((s (@z_btx $1 $2)) (w $1) (l $6) (fix (== (.0 $2) 26)) (ln (== $3 "splitlines")) (a (@z_at $4 0)))
+    (case $3
+      ("decode" (let ((e (@z_kwor $5 "encoding" (@z_two_or (@z_s "utf-8") $4 0))) (x (@z_kwor $5 "errors" (@z_two_or (@z_s "strict") $4 1))) (c (@z_coding (.2 e)))) (if (| (== c "latin-1") (& (!= c "") (@l_is_ascii s))) (@z_ok w (@z_s s)) (if (!= c "utf-8") (@z_lib $0 w "bytes__decode" (list ZV $2 e x) l) (match (bytes_to_str (@z_unlatin s)) ((_) (@z_lib $0 w "bytes__decode" (list ZV $2 e x) l)) ((t) (@z_ok w (@z_s t))))))))
+      ("hex" (if (== (list_len $4) 0) (@z_ok w (@z_s (@l_join (map (@l_chars s) @z_hexed) ""))) (@z_lib $0 w "bytes__hex" (@l_cat (list ZV $2) $4) l)))
+      ("fromhex" (@z_built $0 w (if fix "bytes.fromhex" "bytearray.fromhex") $4 $5 l))
+      ("translate" (let ((r (@z_lib $0 w "bytes__translate" (list ZV $2 a (@z_kwor $5 "delete" (@z_two_or (tup 26 0 "") $4 1))) l)?)) (@z_bwrap (.0 r) (.2 (.1 r)) fix)))
+      ("join" (let ((r (@z_iter $0 w a l)?) (bad (fold (range 0 (list_len (.1 r))) -1 @z_notby (.1 r)))) (if (>= bad 0) (@z_bad (.0 r) l "TypeError" (@z_j3 (@z_j3 "sequence item " (i64_to_str bad) ": expected a bytes-like object, ") (@z_type (@z_at (.1 r) bad)) " found")) (@z_bwrap (.0 r) (@l_join (map (.1 r) @z_btxr (.0 r)) s) fix))))
+      (_ (if (fold $4 false @z_istext) (@z_bad w l "TypeError" (if (@z_among " find rfind index rindex count " $3) "argument should be integer or bytes-like object, not 'str'" (if (@z_among " startswith endswith " $3) (str_concat $3 " first arg must be bytes or a tuple of bytes, not str") "a bytes-like object is required, not 'str'")))
+        (let ((as (@z_bargs w $3 $4 ln)) (r (match (@z_smeth $0 (.0 as) (@z_bup s ln) $3 (.1 as) (map $5 @z_bkw w ln) l) ((x) (if (@z_among " index rindex " $3) (err ZR (@z_x (.0 x) l "ValueError" "subsection not found")) (err ZR x))) ((y) (ok ZR y)))?) (v (.1 r)))
+          (case (.0 v) (3 (@z_bwrap (.0 r) (@z_bdown (.2 v)) fix)) ((5 6) (let ((ls (map (@z_el (.0 r) v) @z_bback true)) (z (if fix (tup (.0 r) ls) (@z_bwraps (.0 r) ls 0 (@z_vs))))) (ok (if (== (.0 v) 5) (@z_list (.0 z) (.1 z)) (@z_tup (.0 z) (.1 z)))))) (_ (@z_ok (.0 r) v))))))))
+fn z_bkw((* S ZV) ZW B)->(* S ZV):(tup (.0 $0) (@z_barg (.1 $0) $1 $2))
+fn z_btxr(ZV ZW)->S:(@z_btx $1 $0)
+fn z_notby(I I [ZV])->I:(if (& (< $0 0) (! (@z_isby (@z_at $2 $1)))) $1 $0)
+fn z_hexed(S)->S:(@l_byte2 (@l_code $0))
+; the names of the ways to write characters as bytes that are known here
+fn z_coding(S)->S:(case (@l_replace (@l_lower $0) "_" "-") (("utf-8" "utf8" "u8") "utf-8") (("ascii" "us-ascii" "646") "ascii") (("latin-1" "latin1" "iso-8859-1" "iso8859-1" "l1") "latin-1") (_ ""))
+fn z_encode([ZN] ZW S ZV ZV I)->ZT eff(diverge):
+  (let ((c (@z_coding (.2 $3)))) (if (& (!= c "") (@l_is_ascii $2)) (ok (tup $1 $2)) (if (== c "utf-8") (ok (tup $1 (@z_latin (str_to_bytes $2)))) (let ((r (@z_lib $0 $1 "bytes__encode" (list ZV (@z_s $2) $3 $4) $5)?)) (ok (tup (.0 r) (.2 (.1 r))))))))
+; a function of a module that is there when a program speaks of it
+fn z_lib([ZN] ZW S [ZV] I)->ZR eff(diverge):(match (@z_get $1 0 $2) ((_) (@z_bad $1 $4 "RuntimeError" (str_concat "not there: " $2))) ((f) (@z_call $0 $1 f $3 (@z_nk) $4)))
+fn z_tobytes([ZN] ZW [ZV] ZK S I)->ZT eff(diverge):
+  (let ((a (@z_at $2 0)) (w $1) (l $5) (enc (@z_kwor $3 "encoding" (@z_at $2 1))))
+    (if (== (list_len $2) 0) (ok (tup w "")) (if (@z_isby a) (ok (tup w (@z_btx w a)))
+      (if (== (.0 a) 3) (if (!= (.0 enc) 3) (err (@z_x w l "TypeError" "string argument without an encoding")) (@z_encode $0 w (.2 a) enc (@z_kwor $3 "errors" (@z_two_or (@z_s "strict") $2 2)) l))
+        (if (@z_isi a) (if (< (.1 a) 0) (err (@z_x w l "ValueError" "negative count")) (ok (tup w (@l_rep_s "\0" (.1 a)))))
+          (match (@z_own_fn w a "__bytes__") 
+            ((_) (let ((r (match (@z_iter $0 w a l) ((x) (if (| (== (.0 a) 0) (== (.0 a) 4)) (err ZL (@z_x w l "TypeError" (@z_j3 "cannot convert '" (@z_type a) "' object to bytes"))) (err ZL x))) ((y) (ok ZL y)))?) (bad (fold (range 0 (list_len (.1 r))) -1 @z_outbyte (.1 r)))) (if (>= bad 0) (err (@z_nobyte (.0 r) (@z_at (.1 r) bad) $4 l)) (ok (tup (.0 r) (@z_latin (u8_list_to_bytes (map (.1 r) @z_num1)))))))) ((f) (let ((r (@z_call $0 w f (list ZV a) (@z_nk) l)?)) (ok (tup (.0 r) (@z_btx (.0 r) (.1 r))))))))))))
+fn z_outbyte(I I [ZV])->I:(if (& (< $0 0) (! (@z_inbyte (@z_at $2 $1)))) $1 $0)
+; two values, one of them bytes, with a sign between them
+fn z_bybin([ZN] ZW I ZV ZV I)->ZR eff(diverge):
+  (let ((o $2) (a (@z_isby $3)) (b (@z_isby $4)))
+    (if (& (== o 1) (& a b)) (@z_bwrap $1 (str_concat (@z_btx $1 $3) (@z_btx $1 $4)) (== (.0 $3) 26))
+      (if (& (== o 3) (| (@z_isi $3) (@z_isi $4))) (let ((x (if a $3 $4)) (n (.1 (if a $4 $3)))) (@z_bwrap $1 (@l_rep_s (@z_btx $1 x) n) (== (.0 x) 26)))
+        (if (& (== o 5) a) (let ((t (@z_percent $0 $1 (@l_chars (@z_btx $1 $3)) 0 (map (if (== (.0 $4) 6) (@z_el $1 $4) (list ZV $4)) @z_barg0 $1) 0 "" $5)?)) (@z_bwrap (.0 t) (.1 t) (== (.0 $3) 26)))
+          (if (& (== o 1) a) (@z_bad $1 $5 "TypeError" (@z_j3 (str_concat "can't concat " (@z_type $4)) " to " (@z_type $3))) (@z_noop $1 o $3 $4 $5))))))
+fn z_barg0(ZV ZW)->ZV:(if (@z_isby $0) (@z_s (@z_btx $1 $0)) $0)
 fn z_typename(S)->B:(@z_among " Any List Dict Set Tuple Optional Union Callable Iterable Iterator Generator Sequence Generic TypeVar Protocol NewType Literal Final ClassVar Hashable Mapping Sized Type FrozenSet Deque DefaultDict object ABC abstractmethod total_ordering " $0)
 ; tree, world, name, values, named values, line
 fn z_textsof([ZN] ZW [ZV] I [ZV] I)->ZL eff(diverge):(if (>= $3 (list_len $2)) (ok (tup $1 $4)) (let ((t (@z_text $0 $1 (@z_at $2 $3) $5)?)) (@z_textsof $0 (.0 t) $2 (+ $3 1) (list_push $4 (@z_s (.1 t))) $5)))
@@ -1403,10 +1480,14 @@ fn z_built1([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       ("fail" (let ((t (@z_text $0 w a l)?)) (err (@z_plain (.0 t) l (@z_s (.1 t))))))
       ("del" (let ((r (@z_invoke $0 w a (if (== (.0 a) 8) "remove" "pop") (list ZV b) (@z_nk) l)?)) (@z_ok (.0 r) a)))
       ("join" (let ((r (@z_iter $0 w a l)?) (t (@z_textsof $0 (.0 r) (.1 r) 0 (@z_vs) l)?)) (@z_ok (.0 t) (@z_s (@l_join (map (.1 t) @z_stext) (.2 b))))))
-      ("str" (if (== n 0) (@z_ok w (@z_s "")) (let ((t (@z_text $0 w a l)?)) (@z_ok (.0 t) (@z_s (.1 t))))))
+      (("bytes" "bytearray") (let ((t (@z_tobytes $0 w $3 $4 (if (== $2 "bytes") "bytes" "byte") l)?)) (@z_bwrap (.0 t) (.1 t) (== $2 "bytes"))))
+      (("bytes.fromhex" "bytearray.fromhex") (let ((r (@z_lib $0 w "bytes__fromhex" (list ZV a) l)?)) (@z_bwrap (.0 r) (@z_btx (.0 r) (.1 r)) (== $2 "bytes.fromhex"))))
+      (("bytes.maketrans" "bytearray.maketrans") (@z_lib $0 w "bytes__maketrans" (list ZV a b) l))
+      ("int.from_bytes" (@z_lib $0 w "bytes__from" (list ZV a (@z_kwor $4 "byteorder" (@z_two_or (@z_s "big") $3 1)) (@z_kwor $4 "signed" (@z_b false))) l))
+      ("str" (if (== n 0) (@z_ok w (@z_s "")) (if (& (@z_isby a) (| (> n 1) (> (list_len $4) 0))) (@z_bmeth $0 w a "decode" (@l_cut $3 1 n) $4 l) (let ((t (@z_text $0 w a l)?)) (@z_ok (.0 t) (@z_s (.1 t)))))))
       (("repr" "ascii") (let ((t (@z_repr $0 w a l)?)) (@z_ok (.0 t) (@z_s (.1 t)))))
-      ("int" (@z_toint $0 w (match (@z_kw $4 "base") ((_) $3) ((v) (list ZV a v))) l))
-      ("float" (if (== n 0) (@z_ok w (@z_f 0)) (if (@z_isnum a) (@z_ok w (@z_f (@z_fl a))) (if (!= (.0 a) 3) (@z_bad w l "TypeError" (@z_j3 "float() argument must be a string or a real number, not '" (@z_type a) "'")) (match (@z_f_read (.2 a)) ((_) (@z_bad w l "ValueError" (str_concat "could not convert string to float: " (@l_repr (.2 a))))) ((v) (@z_ok w (@z_f v))))))))
+      ("int" (let ((as (if (@z_isby a) (@z_set1 $3 0 (@z_s (@z_btx w a))) $3))) (@z_toint $0 w (match (@z_kw $4 "base") ((_) as) ((v) (list ZV (@z_at as 0) v))) l)))
+      ("float" (if (== n 0) (@z_ok w (@z_f 0)) (if (@z_isnum a) (@z_ok w (@z_f (@z_fl a))) (if (& (!= (.0 a) 3) (! (@z_isby a))) (@z_bad w l "TypeError" (@z_j3 "float() argument must be a string or a real number, not '" (@z_type a) "'")) (match (@z_f_read (if (@z_isby a) (@z_btx w a) (.2 a))) ((_) (@z_bad w l "ValueError" (str_concat "could not convert string to float: " (@l_repr (.2 a))))) ((v) (@z_ok w (@z_f v))))))))
       ("bool" (if (== n 0) (@z_ok w (@z_b false)) (let ((t (@z_tr $0 w a l)?)) (@z_ok (.0 t) (@z_b (.1 t))))))
       ("show" (let ((t (if (> n 1) (@z_tup w $3) (tup w a))) (o (@z_o (.0 t) 1)) (e (@z_shown $0 (.0 t) (.1 t)))) (@z_ok (@z_put (.0 t) 1 (tup (.0 o) (list_push (.1 o) (@z_s (str_concat e "\n"))) (.2 o) (.3 o) (.4 o))) (@z_no))))
       ("print" (let ((t (@z_texts $0 w $3 0 (list_new S) l)?) (sp (@z_kwor $4 "sep" (@z_s " "))) (en (@z_kwor $4 "end" (@z_s "\n"))) (fl (@z_kwor $4 "file" (@z_no))) (o (@z_o (.0 t) 1))) (if (!= (.0 fl) 0) (let ((r (@z_invoke $0 (.0 t) fl "write" (list ZV (@z_s (str_concat (@l_join (.1 t) (.2 sp)) (.2 en)))) (@z_nk) l)?)) (@z_ok (.0 r) (@z_no))) (@z_ok (@z_put (.0 t) 1 (tup (.0 o) (list_push (.1 o) (@z_s (str_concat (@l_join (.1 t) (.2 sp)) (.2 en)))) (.2 o) (.3 o) (.4 o))) (@z_no)))))
@@ -1503,7 +1584,7 @@ fn z_built2([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       ("count" (if (| (== n 0) (@z_isi a)) (let ((s (if (== n 0) 0 (.1 a))) (st (if (> n 1) (.1 b) 1))) (ok (@z_new w 17 "" (@z_obj "" (list ZV (@z_i s) (@z_i (if (< st 0) -9223372036854775807 9223372036854775807)) (@z_i st))))))
         (if (== (.0 a) 3) (if (== (.0 b) 3) (@z_ok w (@z_i (@l_count_s (.2 a) (.2 b)))) (let ((v (@z_keepif $0 w b (@z_chars (.2 a)) 0 (@z_vs) true l)?)) (@z_ok (.0 v) (@z_i (list_len (.1 v)))))) (let ((r (@z_iter $0 w a l)?)) (if (| (@z_calls b) (< n 2)) (let ((v (@z_keepif $0 (.0 r) (if (< n 2) (tup 10 0 "bool") b) (.1 r) 0 (@z_vs) true l)?)) (@z_ok (.0 v) (@z_i (list_len (.1 v))))) (@z_ok (.0 r) (@z_i (@z_count1 (.0 r) b (.1 r) 0 0))))))))
       ("repeat" (if (< n 2) (let ((g (@z_list w (@l_rep (list ZV a) 100000)))) (ok g)) (ok (@z_list w (@l_rep (list ZV a) (.1 b)))))) ("cycle" (let ((r (@z_iter $0 w a l)?)) (@z_iterof (.0 r) (@l_rep (.1 r) (sdiv_or 100000 (@l_max2 1 (list_len (.1 r))) 0)))))
-      ("compress" (let ((ls (@z_iters $0 w $3 0 (list_new [ZV]) l 1000000)?) (z (@z_zip $0 (.0 ls) $3 false (@z_no) l)?)) (ok (@z_list (.0 z) (fold (@z_el (.0 z) (.1 z)) (@z_vs) @z_comp1 (.0 z))))))
+      ("compress" (let ((ls (@z_iters $0 w $3 0 (list_new [ZV]) l 1000000)?) (z (@z_zip $0 (.0 ls) $3 false (@z_no) l)?)) (@z_comps $0 (.0 z) (@z_el (.0 z) (.1 z)) 0 (@z_vs) l)))
       ("tee" (let ((r (@z_iter $0 w a l)?) (x (@z_iterof (.0 r) (.1 r))?) (y (@z_iterof (.0 x) (.1 r))?)) (ok (@z_tup (.0 y) (list ZV (.1 x) (.1 y))))))
       ("partial" (let ((r (@z_hold w "" (@z_vs) $4)?) (o (@z_o (.0 r) (.1 (.1 r))))) (@z_ok (@z_put (.0 r) (.1 (.1 r)) (tup "" $3 (.2 o) (.3 o) (.4 o))) (.1 r))))
       (("lru_cache" "cache") (if (== (.0 a) 9) (let ((o (@z_o w (.1 a))) (m (@z_new w 7 "" (@z_obj "" (@z_vs))))) (ok (@z_new (.0 m) 9 "" (tup (.0 o) (.1 o) (@z_set1 (.2 o) 2 (.1 m)) (.3 o) (.4 o))))) (@z_ok w (tup 10 0 "cache"))))
@@ -1541,7 +1622,8 @@ fn z_built2([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       (_ (if (@z_typename $2) (@z_ok w (if (== n 0) (@z_no) a)) (@z_built3 $0 $1 $2 $3 $4 $5)))))
 fn z_strs(ZW [S])->ZR:(ok (@z_list $0 (map $1 @z_s)))
 fn z_where(ZW ZV [ZV] I)->I eff(diverge):(if (>= $3 (list_len $2)) -1 (if (@z_eq $0 $1 (@z_at $2 $3)) $3 (@z_where $0 $1 $2 (+ $3 1))))
-fn z_comp1([ZV] ZV ZW)->[ZV]:(let ((p (@z_el $2 $1))) (if (@z_truth $2 (@z_at p 1)) (list_push $0 (@z_at p 0)) $0))
+fn z_comps([ZN] ZW [ZV] I [ZV] I)->ZR eff(diverge):
+  (if (>= $3 (list_len $2)) (ok (@z_list $1 $4)) (let ((p (@z_el $1 (@z_at $2 $3))) (t (@z_tr $0 $1 (@z_at p 1) $5)?)) (@z_comps $0 (.0 t) $2 (+ $3 1) (if (.1 t) (list_push $4 (@z_at p 0)) $4) $5)))
 fn z_firstof(ZV ZW)->ZV:(if (== (.0 $0) 6) (@z_at (@z_el $1 $0) 0) $0)
 fn z_defs(ZO I [ZV] [ZV])->ZO:(@z_odef $0 (.2 (@z_at $2 (+ $1 (- (list_len $2) (list_len $3))))) (@z_at $3 $1))
 fn z_getall([ZN] ZW ZV [ZV] I [ZV] I)->ZL eff(diverge):(if (>= $4 (- (list_len $3) 1)) (ok (tup $1 $5)) (let ((r (@z_idx $0 $1 $2 (@z_at $3 $4) $6)?)) (@z_getall $0 (.0 r) $2 $3 (+ $4 1) (list_push $5 (.1 r)) $6)))
@@ -1569,7 +1651,7 @@ fn z_built3([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       ("isnan" (@z_ok w (@z_b (@z_f_nan (@z_fl a))))) ("isinf" (@z_ok w (@z_b (@z_f_isinf (@z_fl a)))))
       ("isclose" (let ((x (@z_fl a)) (y (@z_fl b)) (d (@z_f_abs (@z_f_add x (@z_f_neg y)))) (rt (@z_fl (@z_kwor $4 "rel_tol" (@z_f 4472406533629990549)))) (at (@z_fl (@z_kwor $4 "abs_tol" (@z_f 0)))) (m (if (== (@z_f_cmp (@z_f_abs x) (@z_f_abs y)) 1) (@z_f_abs x) (@z_f_abs y)))) (@z_ok w (@z_b (| (== x y) (| (<= (@z_f_cmp d (@z_f_mul rt m)) 0) (<= (@z_f_cmp d at) 0)))))))
       (("op.add" "op.concat") (@z_bin $0 w 1 a b l)) ("op.sub" (@z_bin $0 w 2 a b l)) ("op.mul" (@z_bin $0 w 3 a b l)) ("op.floordiv" (@z_bin $0 w 4 a b l)) ("op.mod" (@z_bin $0 w 5 a b l)) ("op.truediv" (@z_bin $0 w 6 a b l)) ("op.pow" (@z_bin $0 w 7 a b l)) ("op.and_" (@z_bin $0 w 8 a b l)) ("op.or_" (@z_bin $0 w 9 a b l)) ("op.xor" (@z_bin $0 w 10 a b l)) ("op.lshift" (@z_bin $0 w 11 a b l)) ("op.rshift" (@z_bin $0 w 12 a b l))
-      ("op.neg" (@z_bin $0 w 2 (@z_i 0) a l)) ("op.not_" (@z_ok w (@z_b (! (@z_truth w a))))) ("op.getitem" (@z_idx $0 w a b l)) (("op.itemgetter" "op.attrgetter" "op.methodcaller") (@z_built2 $0 w (@l_from $2 3) $3 $4 l))
+      ("op.neg" (@z_bin $0 w 2 (@z_i 0) a l)) ("op.not_" (let ((t (@z_tr $0 w a l)?)) (@z_ok (.0 t) (@z_b (! (.1 t)))))) ("op.getitem" (@z_idx $0 w a b l)) (("op.itemgetter" "op.attrgetter" "op.methodcaller") (@z_built2 $0 w (@l_from $2 3) $3 $4 l))
       (("op.eq" "op.ne" "op.lt" "op.le" "op.gt" "op.ge" "op.contains") (let ((r (if (== $2 "op.contains") (@z_in $0 w b a l) (@z_cmp $0 w (case $2 ("op.eq" "e") ("op.ne" "n") ("op.lt" "l") ("op.le" "L") ("op.gt" "g") (_ "G")) a b l))?)) (@z_ok (.0 r) (@z_b (.1 r)))))
       (("randrange" "randint" "choice" "choices" "sample" "shuffle" "uniform" "random" "seed" "Random" "getrandbits") (@z_rand $0 w $2 $3 $4 l))
       (("re.compile" "compile") (ok (@z_new w 20 "" (@z_obj (@z_flagged (.2 a) (.1 (@z_kwor $4 "flags" b)) (.0 (@z_kwor $4 "flags" b))) (@z_vs)))))
@@ -1582,7 +1664,7 @@ fn z_built3([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
         (if (& (== $2 "replace") (== (.0 a) 12)) (let ((c (@z_new w 12 (.2 a) (@z_o w (.1 a))))) (@z_setkws $0 (.0 c) (.1 c) $4 0 l)) (if (& (> n 0) (@z_ismeth a $2)) (@z_methb $0 w a $2 (@l_cut $3 1 n) $4 l) (@z_bad w l "NameError" (@z_j3 "there is no function '" $2 "' here")))))))))
 ; ---- random: its state stands beside the patterns. The same program always draws the same, but not what Python draws ----
 fn z_rstep(I)->I:(smod_or (sadd (smul $0 1103515245) 12345) 2147483648 0)
-fn z_rset(ZW I)->ZW:(tup (.0 $0) (map_put (.1 $0) "\0r" (tup (list_new (* I I I [I])) $1)) (.2 $0) (.3 $0))
+fn z_rset(ZW I)->ZW:(tup (.0 $0) (map_put (.1 $0) "\0r" (tup (list_new (* I I I [I])) $1)) (.2 $0) (.3 $0) (.4 $0))
 ; a number from 0 to below $1
 fn z_rnd(ZW I)->(* ZW I):
   (let ((s0 (match (map_get (.1 $0) "\0r") ((_) 42) ((q) (.1 q)))) (s1 (@z_rstep s0)) (s2 (@z_rstep s1))) (tup (@z_rset $0 s2) (smod_or (+ (<< (>> s1 8) 23) (>> s2 8)) (@l_max2 1 $1) 0)))
@@ -1631,7 +1713,7 @@ fn z_gname1((* {S I} I I I) I Bytes)->(* {S I} I I I):
     (if (> sk 0) (tup m g cls 0) (if (== c 92) (tup m g cls 1) (if (> cls 0) (tup m g (if (& (== c 93) (> cls 1)) 0 2) 0) (if (== c 91) (tup m g (if (== d 94) 1 2) 0)
       (if (!= c 40) $0 (if (!= d 63) (tup m (+ g 1) 0 0) (if (& (== (@l_byte $2 (+ $1 2)) 80) (== (@l_byte $2 (+ $1 3)) 60)) (let ((r (@l_part $2 (+ $1 4) (bytes_len $2)))) (tup (map_put m (@l_part (str_to_bytes r) 0 (@l_find r ">")) (+ g 1)) (+ g 1) 0 0)) $0))))))))
 fn z_opts((+ () S))->ZV:(match $0 ((_) (@z_no)) ((s) (@z_s s)))
-fn z_xcomp(ZW S I)->(+ ZX (* ZW ZQ)):(match (map_get (.1 $0) $1) ((_) (match (@l_x $1 $2) ((e) (err (@z_x $0 $2 "error" (.2 (@l_partition e ": "))))) ((q) (ok (tup (tup (.0 $0) (map_put (.1 $0) $1 q) (.2 $0) (.3 $0)) q))))) ((q) (ok (tup $0 q))))
+fn z_xcomp(ZW S I)->(+ ZX (* ZW ZQ)):(match (map_get (.1 $0) $1) ((_) (match (@l_x $1 $2) ((e) (err (@z_x $0 $2 "error" (.2 (@l_partition e ": "))))) ((q) (ok (tup (tup (.0 $0) (map_put (.1 $0) $1 q) (.2 $0) (.3 $0) (.4 $0)) q))))) ((q) (ok (tup $0 q))))
 fn z_matched(ZW S S (* [(+ () S)] I I))->(* ZW ZV):(@z_new $0 18 "" (tup $2 (map (.0 $3) @z_opts) (list ZV (@z_i (.1 $3)) (@z_i (.2 $3))) (@z_groupnames $1) (@z_s $1)))
 fn z_allmatched(ZW S S [(* [(+ () S)] I I)] I [ZV])->(* ZW [ZV]) eff(diverge):(match (list_get $3 $4) ((_) (tup $0 $5)) ((m) (let ((v (@z_matched $0 $1 $2 m))) (@z_allmatched (.0 v) $1 $2 $3 (+ $4 1) (list_push $5 (.1 v))))))
 fn z_empty(ZV)->ZV:(if (== (.0 $0) 0) (@z_s "") $0)
@@ -1644,7 +1726,7 @@ fn z_named(S S {S I})->S:(@l_replace $0 (@z_j3 "\\g<" $1 ">") (@z_j3 "\\g<" (i64
 fn z_plainm((* [(+ () S)] I I))->(* [S] I I):(tup (list_new S) (.1 $0) (.2 $0))
 fn z_re([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
   (let ((pv (@z_at $3 0)) (subs (| (== $2 "sub") (== $2 "subn"))) (sv (@z_at $3 (if subs 2 1))) (fl (@z_kwor $4 "flags" (@z_two_or (@z_i 0) $3 (if subs 4 (if (== $2 "split") 3 2))))) (pt (if (== (.0 pv) 20) (.0 (@z_o $1 (.1 pv))) (@z_flagged (.2 pv) (.1 fl) (.0 fl)))) (l $5))
-    (if (| (!= (.0 sv) 3) (! (| (== (.0 pv) 3) (== (.0 pv) 20)))) (@z_bad $1 l "TypeError" (@z_j3 "expected string or bytes-like object, got '" (@z_type sv) "'"))
+    (if (| (!= (.0 sv) 3) (! (| (== (.0 pv) 3) (== (.0 pv) 20)))) (@z_bad $1 l "TypeError" (if (| (== (.0 pv) 26) (== (.0 sv) 26)) "patterns work on text here, not on bytes: decode() both first" (@z_j3 "expected string or bytes-like object, got '" (@z_type sv) "'")))
       (let ((q (@z_xcomp $1 pt l)?) (w (.0 q)) (x (.1 q)) (at (if (== (.0 pv) 20) (.1 (@z_two_or (@z_i 0) $3 2)) 0)) (s (if (& (> at 0) (! subs)) (@l_from (.2 sv) at) (.2 sv))))
         (case $2
           (("match" "fullmatch" "search") (if (| (> at 0) (>= (bytes_len (str_to_bytes (.2 sv))) 1000)) (let ((r (@z_xone w x (.2 sv) at (case $2 ("match" 0) ("fullmatch" 1) (_ 2))))) (match (.1 r) ((_) (@z_ok (.0 r) (@z_no))) ((m) (ok (@z_matched (.0 r) pt (.2 sv) m))))) (match (@l_re_one_at_n x s (case $2 ("match" 0) ("fullmatch" 1) (_ 2))) ((_) (@z_ok w (@z_no))) ((m) (ok (@z_matched w pt (.2 sv) m))))))
@@ -1658,10 +1740,12 @@ fn z_atn([ZV] I)->ZV:(@z_at $0 $1)
 ; ---- methods ----
 ; the keys $1 with the values $2 behind what the map $4 has
 fn z_oall(ZW [ZV] [ZV] I ZO)->ZO eff(diverge):(if (>= $3 (list_len $1)) $4 (@z_oall $0 $1 $2 (+ $3 1) (@z_oput $4 (@z_at $1 $3) (@z_key $0 (@z_at $1 $3)) (@z_at $2 $3))))
-fn z_ismeth(ZV S)->B:
+fn z_ismeth(ZV S)->B:(if (@z_isby $0) (if (@z_among " decode hex fromhex upper lower strip lstrip rstrip split rsplit splitlines join find rfind index rindex count replace startswith endswith isdigit isalpha isalnum isspace isupper islower istitle isascii title capitalize swapcase center ljust rjust zfill partition rpartition removeprefix removesuffix translate expandtabs " $1) true (if (== (.0 $0) 5) (@z_among (@z_blist) $1) false)) (@z_ismeth1 $0 $1))
+fn z_blist()->S:" append extend insert remove pop clear reverse copy "
+fn z_ismeth1(ZV S)->B:
   (@z_among (case (.0 $0) (3 " upper lower strip lstrip rstrip split rsplit splitlines join find rfind index rindex count replace startswith endswith isdigit isdecimal isnumeric isalpha isalnum isspace isupper islower istitle isascii isidentifier isprintable title capitalize swapcase casefold center ljust rjust zfill partition rpartition removeprefix removesuffix format format_map translate encode expandtabs maketrans ")
       (5 " append extend insert remove pop clear index count sort reverse copy popleft appendleft extendleft rotate ") (6 " index count ") (7 " get items keys values pop popitem setdefault update copy clear most_common elements total subtract move_to_end fromkeys ")
-      (8 " add remove discard pop clear update union intersection difference symmetric_difference issubset issuperset isdisjoint copy difference_update intersection_update symmetric_difference_update ") ((1 2 25) " bit_length bit_count conjugate is_integer as_integer_ratio ") (4 " is_integer conjugate hex as_integer_ratio ") (18 " group groups groupdict start end span expand ") (20 " match fullmatch search findall finditer sub subn split ") (16 " with_traceback add_note ") (14 " close send ") (17 " index count ") (9 " setter getter cache_clear cache_info ") (_ " ")) $1)
+      (8 " add remove discard pop clear update union intersection difference symmetric_difference issubset issuperset isdisjoint copy difference_update intersection_update symmetric_difference_update ") ((1 2 25) " bit_length bit_count conjugate is_integer as_integer_ratio to_bytes ") (4 " is_integer conjugate hex as_integer_ratio ") (18 " group groups groupdict start end span expand ") (20 " match fullmatch search findall finditer sub subn split ") (16 " with_traceback add_note ") (14 " close send ") (17 " index count ") (9 " setter getter cache_clear cache_info ") (_ " ")) $1)
 fn z_nometh(ZW)->ZR:(err (tup $0 9 (@z_no)))
 ; a number as numerator and denominator
 fn z_ratio(ZW ZV I)->ZR eff(diverge):
@@ -1670,9 +1754,12 @@ fn z_ratio(ZW ZV I)->ZR eff(diverge):
       (ok (@z_tup $0 (if (<= e 0) (list ZV (@w_v (@w_n sg (@w_shl m (- 0 e)))) (@z_i 1)) (list ZV (@w_v (@w_n sg (.0 (@w_div m d)))) (@w_v (@w_n 1 (.0 (@w_div g d)))))))))))
 fn z_meth([ZN] ZW ZV S [ZV] ZK I)->ZR eff(diverge):
   (if (& (== $3 "as_integer_ratio") (@z_ismeth $2 $3)) (@z_ratio $1 $2 $6) (if (! (@z_ismeth $2 $3)) (@z_nometh $1)
+    (if (== $3 "to_bytes") (@z_lib $0 $1 "bytes__to" (list ZV $2 (@z_kwor $5 "length" (@z_two_or (@z_i 1) $4 0)) (@z_kwor $5 "byteorder" (@z_two_or (@z_s "big") $4 1)) (@z_kwor $5 "signed" (@z_b false))) $6)
+    (if (& (@z_isby $2) (| (== (.0 $2) 26) (! (@z_among (@z_blist) $3)))) (@z_bmeth $0 $1 $2 $3 $4 $5 $6)
+    (if (if (@z_isby $2) (& (@z_among " append insert " $3) (! (@z_inbyte (@z_at $4 (- (list_len $4) 1))))) false) (err (@z_nobyte $1 (@z_at $4 (- (list_len $4) 1)) "byte" $6))
     (case (.0 $2) (3 (@z_smeth $0 $1 (.2 $2) $3 (@z_bares $1 $4) $5 $6)) (5 (match (@z_quick $1 $2 $3 $4) ((_) (@z_lmeth $0 $1 $2 $3 $4 $5 $6)) ((q) (@z_ok (.0 q) (.1 q))))) ((6 14 17) (@z_tmeth $0 $1 $2 $3 $4 $6)) (7 (@z_mmeth $0 $1 $2 $3 $4 $5 $6)) (8 (@z_setmeth $0 $1 $2 $3 $4 $6))
       ((1 2) (@z_ok $1 (case $3 ("bit_length" (@z_i (@w_len (.1 (@w_of (.1 $2)))))) ("bit_count" (@z_i (@l_bit_count (@l_abs (.1 $2))))) ("is_integer" (@z_b true)) (_ $2)))) (25 (@z_ok $1 (case $3 ("bit_length" (@z_i (@w_len (@w_unhex (.2 $2))))) ("bit_count" (@z_i (fold (@w_unhex (.2 $2)) 0 @w_ones))) ("is_integer" (@z_b true)) (_ $2)))) (4 (@z_ok $1 (if (== $3 "is_integer") (@z_b (& (== (@z_odd_f (.1 $2)) "") (@z_f_whole (.1 $2)))) $2)))
-      (18 (@z_gmeth $0 $1 $2 $3 $4 $6)) (20 (@z_re $0 $1 $3 (@l_cat (list ZV $2) $4) $5 $6)) (9 (@z_setter $1 $2 $3 $4)) (_ (@z_ok $1 $2)))))
+      (18 (@z_gmeth $0 $1 $2 $3 $4 $6)) (20 (@z_re $0 $1 $3 (@l_cat (list ZV $2) $4) $5 $6)) (9 (@z_setter $1 $2 $3 $4)) (_ (@z_ok $1 $2))))))))
 ; @x.setter: the function that sets x is kept beside the one that reads it
 fn z_setter(ZW ZV S [ZV])->ZR:
   (if (!= $2 "setter") (@z_ok $0 $1) (let ((o (@z_o $0 (.1 $1)))) (ok (@z_new $0 9 "" (tup (.0 o) (.1 o) (@z_set1 (@z_fill (.2 o) 6) 5 (@z_at $3 0)) (.3 o) (.4 o))))))
@@ -1715,7 +1802,7 @@ fn z_smeth([ZN] ZW S S [ZV] ZK I)->ZR eff(diverge):
       ("format" (let ((r (@z_format $0 w (@l_chars s) 0 0 "" $4 $5 l)?)) (@z_ok (.0 r) (@z_s (.1 r)))))
       ("format_map" (let ((o (@z_o w (.1 a))) (r (@z_format $0 w (@l_chars s) 0 0 "" (@z_vs) (fold (range 0 (list_len (.1 o))) (@z_nk) @z_kwof o) l)?)) (@z_ok (.0 r) (@z_s (.1 r)))))
       ("translate" (@z_ok w (@z_s (fold (@z_chars s) "" @z_transl w a)))) ("maketrans" (@z_maketrans $0 w $4 l))
-      ("encode" (let ((y (str_to_bytes s))) (ok (@z_list w (map (range 0 (bytes_len y)) @z_byte y)))))
+      ("encode" (let ((t (@z_encode $0 w s (@z_kwor $5 "encoding" (@z_two_or (@z_s "utf-8") $4 0)) (@z_kwor $5 "errors" (@z_two_or (@z_s "strict") $4 1)) l)?)) (@z_ok (.0 t) (tup 26 0 (.1 t)))))
       ("expandtabs" (@z_ok w (@z_s (.0 (fold (@l_chars s) (tup "" 0) @z_tabs1 (if (== n 0) 8 (.1 a)))))))
       (_ (@z_nometh w))))
 ; the part of a text that the second and third argument name, and where it begins
@@ -1742,7 +1829,7 @@ fn z_lmeth([ZN] ZW ZV S [ZV] ZK I)->ZR eff(diverge):
       ("pop" (let ((i (if (== n 0) (- len 1) (@z_place (.1 a) len)))) (if (== len 0) (@z_bad w l "IndexError" (if dq "pop from an empty deque" "pop from empty list")) (if (< i 0) (@z_bad w l "IndexError" "pop index out of range") (@z_ok (@z_setl w $2 (if (== i (- len 1)) (@l_upto xs) (@l_drop xs i))) (@z_at xs i))))))
       ("popleft" (if (== len 0) (@z_bad w l "IndexError" "pop from an empty deque") (@z_ok (@z_setl w $2 (@l_rest xs)) (@z_at xs 0))))
       ("remove" (let ((i (@z_wherex $0 w a xs 0 l)?)) (if (< (.1 i) 0) (@z_bad (.0 i) l "ValueError" (if dq "deque.remove(x): x not in deque" "list.remove(x): x not in list")) (@z_ok (@z_setl (.0 i) $2 (@l_drop xs (.1 i))) (@z_no)))))
-      ("clear" (@z_ok (@z_setl w $2 (@z_vs)) (@z_no))) ("reverse" (@z_ok (@z_setl w $2 (@l_rev xs)) $2)) ("copy" (ok (@z_new w 5 "" o)))
+      ("clear" (@z_ok (@z_setl w $2 (@z_vs)) (@z_no))) ("reverse" (@z_ok (@z_setl w $2 (@l_rev xs)) $2)) ("copy" (ok (@z_new w 5 (.2 $2) o)))
       ("sort" (let ((r (@z_sorted $0 w xs $4 $5 l)?)) (@z_ok (@z_setl (.0 r) $2 (.1 r)) $2)))
       ("rotate" (let ((k (if (== len 0) 0 (@z_fmod (if (== n 0) 1 (.1 a)) len)))) (@z_ok (@z_setl w $2 (@l_cat (@l_cut xs (- len k) len) (@l_cut xs 0 (- len k)))) (@z_no))))
       (_ (@z_tmeth $0 w $2 $3 $4 l))))
@@ -1768,9 +1855,12 @@ fn z_mmeth([ZN] ZW ZV S [ZV] ZK I)->ZR eff(diverge):
       (_ (@z_nometh w)))))
 fn z_plaincopy(ZW ZV)->(* ZW ZV):(let ((o (@z_o $0 (.1 $1)))) (@z_new $0 7 "" (tup "" (.1 o) (.2 o) (.3 o) (@z_no))))
 fn z_elems([ZV] I [ZV] [ZV])->[ZV]:(@l_cat $0 (@z_rep (list ZV (@z_at $2 $1)) (.1 (@z_at $3 $1))))
-fn z_addto(ZO I ZO [S] I)->ZO:(let ((k (@z_at (.1 $2) $1)) (t (get_or $3 $1 "")) (old (.1 (@z_at (.2 $0) (get_or (.3 $0) t -1))))) (if (< (.0 k) 0) $0 (@z_oput $0 k t (@z_i (+ old (* $4 (.1 (@z_at (.2 $2) $1))))))))
+fn z_addto([ZN] ZW ZV ZO [S] I I I)->ZU eff(diverge):
+  (if (>= $5 (list_len $4)) (ok $1)
+    (let ((k (@z_at (.1 $3) $5)) (t (get_or $4 $5 "")) (o (@z_o $1 (.1 $2))) (x (@z_at (.2 $3) $5)) (old (@z_cntof o t)))
+      (if (< (.0 k) 0) (@z_addto $0 $1 $2 $3 $4 (+ $5 1) $6 $7) (let ((v (if (> $6 0) (@z_bin $0 $1 1 x old $7) (@z_bin $0 $1 2 old x $7))?)) (@z_addto $0 (@z_mput (.0 v) $2 k t (.1 v)) $2 $3 $4 (+ $5 1) $6 $7)))))
 fn z_count_in([ZN] ZW ZV ZV I I)->ZU eff(diverge):
-  (let ((c (if (== (.0 $3) 7) (@z_ok $1 $3) (@z_built $0 $1 "Counter" (list ZV $3) (@z_nk) $5))?) (o (@z_o (.0 c) (.1 (.1 c))))) (ok (@z_put (.0 c) (.1 $2) (fold (range 0 (list_len (.1 o))) (@z_o (.0 c) (.1 $2)) @z_addto o (@z_back (.3 o) (list_len (.1 o))) $4))))
+  (let ((c (if (== (.0 $3) 7) (@z_ok $1 $3) (@z_built $0 $1 "Counter" (list ZV $3) (@z_nk) $5))?) (o (@z_o (.0 c) (.1 (.1 c)))) (me (@z_o (.0 c) (.1 $2)))) (if (& (> $4 0) (== (map_len (.3 me)) 0)) (ok (@z_put (.0 c) (.1 $2) (@z_merged me o))) (@z_addto $0 (.0 c) $2 o (@z_back (.3 o) (list_len (.1 o))) 0 $4 $5)))
 fn z_setall([ZN] ZW ZO I [ZV] I I)->(+ ZX (* ZW ZO)) eff(diverge):
   (if (>= $5 (list_len $4)) (ok (tup $1 $2)) (let ((v (@z_at $4 $5)) (r (if (== (.0 v) 8) (@z_ok $1 v) (let ((i (@z_iter $0 $1 v $6)?)) (@z_set (.0 i) (.1 i) "" $6)))?)) (@z_setall $0 (.0 r) (@z_osop $2 $3 (@z_o (.0 r) (.1 (.1 r)))) $3 $4 (+ $5 1) $6)))
 fn z_setmeth([ZN] ZW ZV S [ZV] I)->ZR eff(diverge):
@@ -1803,7 +1893,7 @@ fn z_why([ZN] ZX)->S eff(diverge):(match (@z_text $0 (.0 $1) (.2 $1) 0) ((_) "?"
 fn z_test([ZN] ZW (* I I S))->(* ZW S) eff(diverge):
   (let ((n (@z_nd $0 (.0 $2))) (at (@z_j3 "line " (i64_to_str (.4 n)) ": ")) (k (.1 $2)) (r (if (== k 3) (match (@z_ev $0 $1 0 (@z_k n 0)) ((x) (err ZR x)) ((a) (match (@z_ev $0 (.0 a) 0 (@z_k n 1)) ((x) (err ZR x)) ((b) (match (@z_eqx $0 (.0 b) (.1 a) (.1 b) (.4 n)) ((x) (err ZR x)) ((c) (ok ZR (tup (.0 c) (if (.1 c) (@z_b true) (.1 a)))))))))) (@z_ev $0 $1 0 (.0 $2)))))
     (match r ((x) (tup (.0 x) (if (== (.1 x) 1) (let ((e (@z_why $0 x))) (if (== k 1) (if (| (== (.2 $2) "") (>= (@l_find e (.2 $2)) 0)) "" (@z_j3 at "fails: " e)) (if (== k 2) (str_concat "fails: " e) (@z_j3 at "fails: " e)))) (str_concat at "fails: a statement stands where a value is wanted"))))
-      ((v) (tup (.0 v) (case k (2 (@z_shown $0 (.0 v) (.1 v))) (1 (str_concat at "doesn't fail")) (3 (if (== (.1 v) (@z_b true)) "" (@z_j3 at "the value is " (@z_shown $0 (.0 v) (.1 v))))) (_ (if (@z_truth (.0 v) (.1 v)) "" (str_concat at "is false"))))))))
+      ((v) (tup (.0 v) (case k (2 (@z_shown $0 (.0 v) (.1 v))) (1 (str_concat at "doesn't fail")) (3 (if (== (.1 v) (@z_b true)) "" (@z_j3 at "the value is " (@z_shown $0 (.0 v) (.1 v))))) (_ (if (match (@z_tr $0 (.0 v) (.1 v) (.4 n)) ((_) false) ((t) (.1 t))) "" (str_concat at "is false"))))))))
 ; does a statement behind node $1 give the name $2 a value
 fn z_later([ZN] I S)->B eff(diverge):(let ((n (@y_nd $0 $1))) (if (>= $1 (list_len $0)) false (if (if (== (.0 n) 42) (@y_is (@y_bound $0 (map_new S B) (get_or (.3 n) 0 -1)) $2) false) true (@z_later $0 (+ $1 1) $2))))
 ; a test in its place among the statements: a node 73 with the kind of the test, the text of a failure and the value. If it misses a value that is given below, it waits for the end. Place 4 of the store counts: "one" the only test to run or -1, "at" those met, "bad" those that fail; its values are the tests that wait for the end
@@ -1820,14 +1910,15 @@ fn z_waited([ZN] ZW [ZV] I)->ZW eff(diverge):
   (if (>= $3 (list_len $2)) $1 (let ((n (@z_nd $0 (.1 (@z_at $2 $3)))) (r (@z_test $0 $1 (tup (@z_k n 0) (.1 n) (.2 n))))) (@z_waited $0 (@z_noted (.0 r) (.1 r)) $2 (+ $3 1))))
 fn z_isheld(I (* I I S))->I:(if (== (.1 $1) 2) $0 (+ $0 1))
 ; places 0 the outer names, 1 what was printed, 2 and 3 the last two long texts with their characters, 4 the tests
-fn z_world(I)->ZW:(tup (list ZO (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (tup "" (@z_vs) (@z_vs) (map_put (map_new S I) "one" $0) (@z_no))) (map_new S ZQ) 5 0)
+fn z_world(I I)->ZW:(tup (list ZO (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (@z_obj "" (@z_vs)) (tup "" (@z_vs) (@z_vs) (map_put (map_new S I) "one" $0) (@z_no))) (map_new S ZQ) 5 0 $1)
 fn z_printed(ZW)->S:(@l_join (map (@z_el $0 (tup 5 1 "")) @z_stext) "")
 ; the tree, the node of the whole program, the tests; which: "" all, a number for one of them
-fn z_main([ZN] I [(* I I S)] S)->(* I S) eff(diverge):
+fn z_main([ZN] I [(* I I S)] S I)->(* I S) eff(diverge):
   (let ((one (match (@z_int $3) ((_) -1) ((v) v))) (all (if (>= one 0) 0 (fold $2 0 @z_isheld))))
-    (match (@z_run $0 (@z_world one) 0 $1) ((x) (tup 1 (@z_j3 (@z_printed (.0 x)) "" (str_concat (@z_why $0 x) "\n"))))
+    (match (@z_run $0 (@z_world one $4) 0 $1) ((x) (if (== (.1 x) 7) (@z_no_end $4) (tup 1 (@z_j3 (@z_printed (.0 x)) "" (str_concat (@z_why $0 x) "\n")))))
       ((v) (let ((w (@z_waited $0 (.0 v) (.1 (@z_o (.0 v) 4)) 0)) (bad (get_or (.3 (@z_o w 4)) "bad" 0)) (t (@z_printed w)))
-        (tup (if (> bad 0) 1 0) (if (> all 0) (@j5 t (@n2s (- all bad)) " of " (@n2s all) " tests pass\n") (if (== t "") "\n" t)))))))
+        (if (< (.4 w) 0) (@z_no_end $4) (tup (if (> bad 0) 1 0) (if (> all 0) (@j5 t (@n2s (- all bad)) " of " (@n2s all) " tests pass\n") (if (== t "") "\n" t))))))))
+fn z_no_end(I)->(* I S):(tup 3 (@j3 "no end after " (@n2s $0) " steps\n"))
 
 ; ---- the free way: a program whose types can't be told beforehand is kept as a tree, and values say at run time what they are ----
 ; a node: what it is, a number, a text, its parts, its line. The numbers stand in short_free.bfc, which evaluates them.
@@ -1872,6 +1963,8 @@ fn y_lit(S)->S eff(diverge):(let ((s (@unbrace $0))) (if (< (@l_find s "\\") 0) 
 fn y_literal(I)->B:(| (| (== $0 123) (== $0 125)) (| (== $0 58) (== $0 33)))
 ; a text, whose values are worked out where `f` stands before it or `one_quote` found some, which it marks with {;}: there the text stands as it is when what is in its braces says nothing
 fn y_text(S [ZN] I I)->(+ S YP) eff(diverge):
+  (if (@l_starts $0 "{;b}") (ok (@y_n $1 35 0 (@y_lit (@l_from $0 4)) (@y_no) $2 $3)) (@y_text1 $0 $1 $2 $3))
+fn y_text1(S [ZN] I I)->(+ S YP) eff(diverge):
   (if (! (@l_starts $0 "{;}")) (@y_cat (str_to_bytes $0) 0 0 $1 (@y_no) $2 $3)
     (let ((b (@l_from $0 3)) (as (@y_lit b))) (match (@y_cat (str_to_bytes b) 0 0 $1 (@y_no) $2 $3) ((_) (ok (@y_n $1 3 0 as (@y_no) $2 $3))) ((r) (let ((n (@y_nd (.0 r) (.2 r)))) (ok (tup (@y_put_node (.0 r) (.2 r) (tup (.0 n) 1 as (.3 n) (.4 n))) (.1 r) (.2 r))))))))
 fn y_put_node([ZN] I ZN)->[ZN]:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
@@ -1883,7 +1976,7 @@ fn y_cat(Bytes I I [ZN] [I] I I)->(+ S YP) eff(diverge):
       (if (== c 92) (@y_cat $0 $1 (+ $2 2) $3 $4 $5 $6)
         (if (!= c 123) (@y_cat $0 $1 (+ $2 1) $3 $4 $5 $6)
           (if (@y_literal (@bat $0 (+ $2 1))) (@y_cat $0 $1 (+ $2 2) $3 $4 $5 $6)
-            (let ((e (@text_end_brace $0 (+ $2 1) 1)) (co (@colon_at $0 (+ $2 1) (- e 1) 0)) (src (@cut $0 (+ $2 1) (if (< co 0) (- e 1) co))) (ls (@lex (str_to_bytes src) 0 $6 0 0 (list_new Tk) (list_new Ln))?) (ts (.2 (get_or ls 0 (tup 0 0 (list_new Tk))))) (n (list_len ts))
+            (let ((e (@text_end_brace $0 (+ $2 1) 1)) (co (@colon_at $0 (+ $2 1) (- e 1) 0)) (src (@cut $0 (+ $2 1) (if (< co 0) (- e 1) co))) (ls (@lex (str_to_bytes src) 0 $6 0 0 (list_new Tk) (list Ln (tup -2 0 (list_new Tk))))?) (ts (.2 (get_or ls 1 (tup 0 0 (list_new Tk))))) (n (list_len ts))
                   (lit (@y_lit (@cut $0 $1 $2))) (a (@y_n $3 3 0 lit (@y_no) 0 $6)) (v (@y_rest ts 0 (.0 a) $6)?)
                   (say (& (== (@tx ts (.1 v)) "=") (== (+ (.1 v) 1) n))) (how (if say 1 (if (& (== (@tx ts (.1 v)) "!") (== (+ (.1 v) 2) n)) (if (== (@tx ts (+ (.1 v) 1)) "r") 1 2) (if (== (.1 v) n) 0 -1))))
                   (sp (if (< co 0) (ok YR (tup (.0 v) 0 -1)) (@y_cat (str_to_bytes (@cut $0 (+ co 1) (- e 1))) 0 0 (.0 v) (@y_no) 0 $6))?) (f (@y_n (.0 sp) 7 how "" (list I (.2 v) (.2 sp)) 0 $6)) (x (@y_n (.0 f) 3 0 (str_concat src "") (@y_no) 0 $6))
@@ -2173,7 +2266,7 @@ fn y_plain_stmt([Ln] I [ZN])->(+ S YP) eff(diverge):
       ("fail" (let ((a (@y_value $0 $1 1 $2)?)) (ok (@y_n (.0 a) 50 1 "" (list I (.2 a)) (.1 a) n))))
       ("raise" (if (== nt 1) (ok (@y_n $2 50 2 "" no nx n)) (let ((a (@y_px ts 1 0 $2 n)?) (b (if (@y_word ts (.1 a) "from") (@y_px ts (+ (.1 a) 1) 0 (.0 a) n) (ok a))?) (_ (@y_done ts b n)?)) (ok (@y_n (.0 b) 50 0 "" (list I (.2 a)) nx n)))))
       ("break" (ok (@y_n $2 48 0 "" no nx n))) ("continue" (ok (@y_n $2 49 0 "" no nx n))) ("pass" (ok (@y_n $2 66 9 "" no nx n)))
-      (("need" "assert") (let ((c (@y_px ts 1 0 $2 n)?) (q (@y_comma ts (.1 c))) (m (if (>= q nt) (ok YR (tup (.0 c) q -1)) (@y_px ts q 0 (.0 c) n))?) (_ (@y_done ts m n)?)) (ok (@y_n (.0 m) 51 (if (== w "assert") 1 0) "" (list I (.2 c) (.2 m)) nx n))))
+      (("need" "assert") (let ((c (@y_px ts 1 0 $2 n)?) (q (@y_comma ts (.1 c))) (m (if (>= q nt) (ok YR (tup (.0 c) q -1)) (@y_px ts q 0 (.0 c) n))?) (_ (@y_done ts m n)?) (cn (@y_nd (.0 c) (.2 c))) (pair (== (.0 cn) 8)) (_ (if (& pair (| (== w "assert") (| (< q nt) (!= (list_len (.3 cn)) 2)))) (err (+ S B) (@bad n (@always_met w))) (ok (+ S B) true))?)) (ok (@y_n (.0 m) 51 (if (== w "assert") 1 0) "" (if pair (.3 cn) (list I (.2 c) (.2 m))) nx n))))
       ("del" (let ((t (@y_targets1 ts 1 nt $2 no n)?)) (ok (@y_n (.0 t) 58 0 "" (.2 t) nx n))))
       (("global" "nonlocal") (let ((t (@y_targets1 ts 1 nt $2 no n)?)) (ok (@y_n (.0 t) (if (== w "global") 70 71) 0 "" (.2 t) nx n))))
       ("import" (@y_import ts 1 $2 no nx n))
@@ -2304,11 +2397,11 @@ fn y_tree([Ln] I I)->(+ S (* [ZN] I [YT])) eff(diverge):
   (let ((p0 (@y_file $0 $1 (list_new ZN) (@y_no) (list_new YT))?) (p (tup (@p_scoped (.0 p0) (.1 p0) (fold (.0 p0) (map_new S S) @p_alias (.0 p0)) (@p_bound (.0 p0) (map_new S B) (.1 p0) false)) (.1 p0) (.2 p0))))
     (match (@y_names_known (.0 p) (map_new I B)) ((e) (match (if (< $2 30) (@y_signed $0 (@l_unsuffix (.2 (@l_partition e "unknown name '")) "'") $1) (none (+ () [Ln]))) ((_) (match (@y_names_known (.0 p) (fold (.2 p) (map_new I B) @y_shows (.0 p))) ((x) (err x)) ((ns) (ok (tup ns (.1 p) (.2 p)))))) ((ls) (@y_tree ls $1 (+ $2 1))))) ((ns) (ok (tup ns (.1 p) (.2 p))))))
 ; ---- modules written in the short form: toolchain/python, a file for each. `m__` stands before the names that a module gives; here the module's name takes its place ----
-fn p_mods()->S:" math statistics json textwrap datetime calendar fractions decimal hashlib posixpath io difflib fnmatch colorsys urllib heapq itertools string "
+fn p_mods()->S:" math statistics json textwrap datetime calendar fractions decimal hashlib posixpath io difflib fnmatch colorsys urllib bytes heapq itertools string "
 fn p_file(S)->S:(case $0 (("heapq" "itertools" "string") "more") (_ $0))
 fn p_full(S S)->S:(@j3 (@p_file $0) "__" $1)
 ; the name without the module before it
-fn p_short(S)->S:(let ((p (@l_partition $0 "__"))) (if (| (== (.0 p) "") (! (@z_among " more math statistics json textwrap datetime calendar fractions decimal hashlib posixpath io difflib fnmatch colorsys urllib " (.0 p)))) $0 (.2 p)))
+fn p_short(S)->S:(let ((p (@l_partition $0 "__"))) (if (| (== (.0 p) "") (! (@z_among " more math statistics json textwrap datetime calendar fractions decimal hashlib posixpath io difflib fnmatch colorsys urllib bytes " (.0 p)))) $0 (.2 p)))
 fn p_has(S S)->B:(if (@z_among (@p_mods) $0) (fold (list S "(" " =" "\n" ",") false @p_has1 (@p_text (@p_file $0)) (str_concat "m__" $1)) false)
 fn p_has1(B S S S)->B:(if $0 true (>= (@l_find $2 (str_concat $3 $1)) 0))
 ; the module of a function that is called without having been imported
@@ -2344,7 +2437,7 @@ fn p_link([ZN] I YS)->[ZN]:(fold (range $1 (- (list_len $0) $1)) $0 @p_link1 (fo
 fn p_own([ZN] I YS)->[ZN]:(let ((n (@y_nd $0 $1))) (@y_put_node $0 $1 (tup (.0 n) (if (& (== (.0 n) 4) (& (== (.1 n) 0) (! (@y_is $2 (.2 n))))) 1 (.1 n)) (.2 n) (.3 n) 0)))
 ; the module that the node needs
 fn p_need(S ZN {S B} [ZN])->S:
-  (if (!= $0 "") $0 (let ((n (if (& (== (.0 $1) 4) (== (.1 $1) 2)) (.0 (@l_partition (.2 $1) "__")) (if (& (| (== (.0 $1) 24) (== (.0 $1) 43)) (== (.1 $1) 7)) (let ((e (@y_nd $3 (get_or (.3 $1) 1 -1)))) (if (== (.0 e) 1) "" "math")) (if (& (== (.0 $1) 4) (== (.2 $1) "pow")) "math" (if (& (== (.0 $1) 30) (== (.2 $1) "pow")) "math" "")))))) (if (get_or $2 n false) "" n)))
+  (if (!= $0 "") $0 (let ((n (if (& (== (.0 $1) 4) (== (.1 $1) 2)) (.0 (@l_partition (.2 $1) "__")) (if (& (| (== (.0 $1) 24) (== (.0 $1) 43)) (== (.1 $1) 7)) (let ((e (@y_nd $3 (get_or (.3 $1) 1 -1)))) (if (== (.0 e) 1) "" "math")) (if (& (== (.0 $1) 4) (== (.2 $1) "pow")) "math" (if (& (== (.0 $1) 30) (== (.2 $1) "pow")) "math" (if (| (== (.0 $1) 35) (| (& (== (.0 $1) 30) (@z_among " encode decode to_bytes from_bytes fromhex " (.2 $1))) (& (== (.0 $1) 4) (@z_among " bytes bytearray " (.2 $1))))) "bytes" ""))))))) (if (get_or $2 n false) "" n)))
 ; the tree $0 with the modules that it needs, and what is to be run, $1, behind what they run; $2: the modules that are there
 fn p_all([ZN] [I] {S B})->(+ S (* [ZN] [I])) eff(diverge):
   (let ((m (fold $0 "" @p_need $2 $0)) (from (list_len $0)))
@@ -2431,7 +2524,7 @@ fn pg_uses_of([S] Pg [Ln] [S] [S])->[S]:(if (@pg_any (.0 $1) $4) (fold (@pg_uses
 fn pg_users([S] Pg [Ln] [S] [S])->[S]:(if (& (! (@pg_any (.0 $1) $4)) (@pg_any (@pg_uses $2 $1 $3) $4)) (if (== (list_len (.0 $1)) 0) $0 (@pg_add $0 (get_or (.0 $1) 0 ""))) $0)
 fn pg_not([S] S [S])->[S]:(if (@has $2 $1) $0 (list_push $0 $1))
 fn pg_unseen([S] S [S])->[S]:(if (| (@has $2 $1) (@has $2 (@pg_class $1))) $0 (list_push $0 $1))
-fn pg_read(S)->(+ S (* [Ln] [S] [Pg] {S [Pg]})) eff(diverge):(let ((ls (@lexed $0 (list_new Ln))?) (rs (@pg_lines $0)) (ps (@pg_all ls rs 0 -1 (list_new Pg) (list_len ls) 0))) (ok (tup ls rs ps (@pg_members ls rs ps 0 (map_new S [Pg])))))
+fn pg_read(S)->(+ S (* [Ln] [S] [Pg] {S [Pg]})) eff(diverge):(let ((ls (@own_calls (@lexed1 $0 (list_new Ln) false)?)) (rs (@pg_lines $0)) (ps (@pg_all ls rs 0 -1 (list_new Pg) (list_len ls) 0))) (ok (tup ls rs ps (@pg_members ls rs ps 0 (map_new S [Pg])))))
 ; what the parts in $5 use, and what those use in turn while all of it is short: the names to show and those that are only named
 fn pg_deep([Pg] [Ln] [S] [S] [S] [S] [S])->(* [S] [S]) eff(diverge):
   (let ((nx (fold (fold $0 (list_new S) @pg_uses_of $1 $2 $5) (list_new S) @pg_unseen (@cat $4 $6))) (all (@cat $4 nx)))
@@ -2477,7 +2570,7 @@ fn pg_key1(S Tk)->S:(@j5 $0 "\0" (i64_to_str (.0 $1)) ":" (if (== (.0 $1) 3) (@p
 fn pg_key({S B} Ln)->{S B}:(map_put $0 (fold (.2 $1) "" @pg_key1) true)
 fn pg_strange(I Ln {S B})->I:(if (>= $0 0) $0 (match (map_get $2 (fold (.2 $1) "" @pg_key1)) ((_) (.1 $1)) ((_) -1)))
 fn pg_sure((* S S S) S S)->(+ S (* S S S)) eff(diverge):
-  (let ((no (list_new Ln)) (a (@lexed0 $1 no)?) (b (@lexed0 $2 no)?) (c (@lexed0 (.0 $0) no)?) (n (fold c -1 @pg_strange (fold b (fold a (map_new S B) @pg_key) @pg_key))))
+  (let ((no (list_new Ln)) (a (@lexed1 $1 no false)?) (b (@lexed1 $2 no false)?) (c (@lexed0 (.0 $0) no)?) (n (fold c -1 @pg_strange (fold b (fold a (map_new S B) @pg_key) @pg_key))))
     (if (< n 0) (ok $0) (err (@j3 "nothing is changed: beside the other functions `" (@l_trim (get_or (@pg_lines (.0 $0)) (- n 1) "")) "` would mean something else. Write it as they are written, with commas between texts and `f` before a text with values"))))
 fn pg_change(S S)->(+ S (* S S S)) eff(diverge):(@pg_sure (@pg_change1 $0 $1)? $0 $1)
 fn pg_change1(S S)->(+ S (* S S S)) eff(diverge):

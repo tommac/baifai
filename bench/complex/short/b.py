@@ -9,8 +9,9 @@ HERE = Path(__file__).resolve().parent
 TOOL = {k: os.environ.get(k, str(HERE / v)) for k, v in (("BAIFAI", "baifai"), ("BAIFAI_COMPILER", "rebuilt.bf"), ("SHORT", "short"), ("SHORT_LIB", "short_lib.bfc"), ("NATIVE", "native"), ("NATIVE_RT", "native_rt.bf"))}
 os.environ["BAIFAI_COMPILER"] = TOOL["BAIFAI_COMPILER"]
 WRONG = re.compile(r"^(line \d+: |defect in the compiler|no end after|stopped: )", re.M)
+LIMIT = re.compile(r"needs more than 62 bits|no whole number comes of inf here|the recursion is too deep")  # what a program with types can't do, but one without can
 SECONDS = 30  # of the processor; the clock says more on a busy computer
-WAY = os.environ.get("WAY", "")  # free: every program runs without types; typed: only programs whose types can be found run; else the second where it can, the first for the rest
+WAY = os.environ.get("WAY", "")  # first: thirty million steps without types; free: every program runs without types; typed: only programs whose types can be found run; else the second where it can, the first for the rest
 
 
 def made_up(run, used):
@@ -50,7 +51,7 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
         Path(b).write_text(text + "".join(map(as_line, extra)))
         go = [exe]
         for cmd in ([TOOL["SHORT"], TOOL["SHORT_LIB"], b, bfc], [TOOL["BAIFAI"], "assemble", bfc, bf], [TOOL["NATIVE"], bf, TOOL["NATIVE_RT"], exe]):
-            if way == "free": go = [TOOL["SHORT"], "run", b]; break
+            if way in ("free", "first"): go = [TOOL["SHORT"], "run" if way == "free" else way, b]; break
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode or "error[" in r.stdout + r.stderr or "E_" in r.stderr:
                 said = (r.stdout + r.stderr).replace(f"{d}/p.b: ", "").strip()[:500]
@@ -68,16 +69,18 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
                 if vary and len(which) > 2: used[int(which[1]), int(which[2])] = use.ru_utime + use.ru_stime
                 o.seek(0); e.seek(0); out, err = o.read().decode(errors="replace"), e.read().decode(errors="replace")
             if code in (-24, -9, 152, 137): return f"no end after {seconds} seconds"
-            return out if code in (0, 1) and out else f"stopped: {err.strip()[:200]} (status {code})"
+            return out if code in (0, 1, 3) and out else f"stopped: {err.strip()[:200]} (status {code})"
         out = run()
+        if go == [exe] and not way and LIMIT.search(out): go = [TOOL["SHORT"], "run", b]; out = run()
         if not out.startswith(("no end", "stopped")):
             new = made_up(run, used) if more and go == [exe] and not WRONG.search(out) else ""
             if not new and more and go != [exe] and not out.strip(): return "it runs, but its types can't be told beforehand, so no calls are made up: add lines `show f(..)`"
             return new if new and "\nshow " not in "\n" + text and "\n?" not in "\n" + text else out.rstrip("\n") + (f"\ncalls like these:\n{new}" if new else "")
+        if way == "first": return out
         # One test stopped the rest: find it.
         lines = [i for i, l in enumerate(text.split("\n"), 1) if re.match(r"(\?|show) ", l)] + [0] * len(extra)
         for n, line in enumerate(lines):
-            one = run(str(n))
+            one = run(str(n)) if len(lines) > 1 else out
             if one.startswith(("no end", "stopped")): return f"line {line}: {one}"
         return out
 
@@ -99,9 +102,11 @@ def value(text, named={}):
 
 
 def report(path, calls=(), more=False):
-    """What `b` prints. The program's own `show` lines and the calls are answered at once: compiling takes seconds, and pays only where running takes longer. Without any, calls are made up."""
-    shows = calls or re.search(r"^(show|print)\b", Path(path).read_text(), re.M); r = tests(path, calls, way="free", seconds=4) if shows and not WAY else ""
-    return tests(path, calls, more=more and not shows) if not r or "no end after" in r else r
+    """What `b` prints. The program's own `show` lines and the calls are answered at once, without types: compiling takes seconds, and pays only where running takes longer. How long is counted in steps, so that no answer hangs on the speed of a computer; if the time ends first, that is said. Without any, calls are made up."""
+    shows = calls or re.search(r"^(show|print)\b", Path(path).read_text(), re.M); r = tests(path, calls, way="first") if shows and not WAY else ""
+    if r and not r.startswith("no end after"): return r
+    typed = tests(path, calls, more=more and not shows)
+    return f"without types there was no end within {SECONDS} seconds; with types:\n{typed}" if r.startswith(f"no end after {SECONDS} seconds") and not typed.startswith("no end") else typed
 
 
 def given():

@@ -76,9 +76,9 @@ class m__Hash
     self.data = self.data + list(data)
   digest(self)
     n = self.name
-    if n == 'md5' or n == 'sha1': return m__old(self.data, n == 'md5')
-    if n == 'sha224': return m__sha2(self.data, 32, [x & 4294967295 for x in m__roots(8, 64)], 28)
-    m__sha2(self.data, 32 if n == 'sha256' else 64, m__roots(8 if n == 'sha384' else 0, 32 if n == 'sha256' else 64), self.digest_size)
+    if n == 'md5' or n == 'sha1': return bytes(m__old(self.data, n == 'md5'))
+    if n == 'sha224': return bytes(m__sha2(self.data, 32, [x & 4294967295 for x in m__roots(8, 64)], 28))
+    bytes(m__sha2(self.data, 32 if n == 'sha256' else 64, m__roots(8 if n == 'sha384' else 0, 32 if n == 'sha256' else 64), self.digest_size))
   hexdigest(self) = ''.join(f'{b:02x}' for b in self.digest())
   copy(self) = m__Hash(self.name, self.data)
 m__md5(data=()) = m__Hash('md5', data)

@@ -1,6 +1,25 @@
 !bf2 short_lib
 ; What programs in the short form call (toolchain/short.bfc puts these functions behind each program). Generic ones cost nothing unless they are used.
 ; A map keeps keys of any type in ascending order, which is all that sorting and comparing need.
+; a whole number has 62 bits and a sign. Sums that need more fail, and the program can run without types, where numbers have no limit. The i64 stops at its ends, so a sum, a difference or a product of two such numbers that needs more is always seen as far.
+; 9223372036854775807 and its negative are inf and -inf
+fn l_far(I)->B:(< (bxor $0 (<< $0 1)) 0)
+fn l_two(I I)->B:(< (bor (bxor $0 (<< $0 1)) (bxor $1 (<< $1 1))) 0)
+fn l_past(I)->(+ S I):(err (@l_on $0 "a whole number needs more than 62 bits"))
+fn l_kept(I I)->(+ S I):(if (@l_far $0) (@l_past $1) (ok $0))
+; was it a limit of numbers with types that made this fail?
+fn l_over(S)->B:(| (@l_ends $0 " needs more than 62 bits") (@l_ends $0 " no whole number comes of inf here"))
+fn l_infinite(I)->B:(| (== $0 9223372036854775807) (== $0 -9223372036854775807))
+fn l_noinf(I)->(+ S I):(err (@l_on $0 "no whole number comes of inf here"))
+; a sum (0), a difference (1), a product (2) or something else of which one part at least is far
+fn l_infs(I I I I)->(+ S I):
+  (let ((q (if (== $0 1) (ssub 0 $2) $2)) (p (@l_infinite $1)) (r (@l_infinite q)))
+    (if (! (| p r)) (@l_past $3)
+      (case $0 ((0 1) (if (& (& p r) (!= $1 q)) (@l_noinf $3) (ok (if p $1 q))))
+        (2 (if (| (== $1 0) (== q 0)) (@l_noinf $3) (ok (if (!= (< $1 0) (< q 0)) -9223372036854775807 9223372036854775807))))
+        (_ (@l_noinf $3)))))
+; what is shown for a number that is far
+fn l_sh_far(I)->S:(if (@l_infinite $0) (if (< $0 0) "-inf" "inf") "(it needs more than 62 bits)")
 fn l_error((+ S '0))->S:(match $0 ((e) e) ((_) ""))
 fn l_on(I S)->S:(str_concat "line " (str_concat (i64_to_str $0) (str_concat ": " $1)))
 fn l_val((+ () '0) I)->(+ S '0):(match $0 ((_) (err (@l_on $1 "the value is none"))) ((v) (ok v)))
@@ -85,8 +104,8 @@ fn l_cross2([(* '0 '1)] '1 '0)->[(* '0 '1)]:(list_push $0 (tup $2 $1))
 fn l_cross1([(* '0 '1)] '0 ['1])->[(* '0 '1)]:(fold $2 $0 @l_cross2 $1)
 fn l_cross(['0] ['1])->[(* '0 '1)]:(fold $0 (list_new (* '0 '1)) @l_cross1 $1)
 fn l_next_pairs(['0])->[(* '0 '0)]:(@l_zip $0 (@l_cut $0 1 (list_len $0)))
-fn l_sums1([I] I)->[I]:(list_push $0 (sadd $1 (get_or $0 (ssub (list_len $0) 1) 0)))
-fn l_sums([I])->[I]:(fold $0 (list_new I) @l_sums1)
+fn l_sums1([I] I)->[I]:(list_push $0 (@l_sum1 (get_or $0 (ssub (list_len $0) 1) 0) $1))
+fn l_sums([I] I)->(+ S [I]):(let ((r (fold $0 (list_new I) @l_sums1))) (if (@l_far (get_or r (ssub (list_len r) 1) 0)) (err (@l_on $1 "a whole number needs more than 62 bits")) (ok r)))
 fn l_counts1({'0 I} '0)->{'0 I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))
 fn l_counts(['0])->{'0 I}:(fold $0 (map_new '0 I) @l_counts1)
 fn l_all_to1({'0 '1} '0 '1)->{'0 '1}:(map_put $0 $1 $2)
@@ -94,7 +113,7 @@ fn l_all_to(['0] '1)->{'0 '1}:(fold $0 (map_new '0 '1) @l_all_to1 $1)
 ; at most 93 rounds: two rounds at least halve the larger number
 fn l_gcd1((* I I) I)->(* I I):(if (== (.1 $0) 0) $0 (tup (.1 $0) (smod_or (.0 $0) (.1 $0) 0)))
 fn l_gcd(I I)->I:(@l_abs (.0 (fold (range 0 200) (tup $0 $1) @l_gcd1)))
-fn l_lcm(I I)->I:(let ((g (@l_gcd $0 $1))) (@l_abs (smul (sdiv_or $0 g 0) $1)))
+fn l_lcm(I I I)->(+ S I):(let ((g (@l_gcd $0 $1))) (@l_kept (@l_abs (smul (sdiv_or $0 g 0) $1)) $2))
 ; the root bit by bit, from the highest
 fn l_isqrt1(I I I)->I:(let ((r (sadd $0 (>> 2147483648 $1)))) (if (& (<= r 3037000499) (<= (smul r r) $2)) r $0))
 fn l_isqrt(I I)->(+ S I):(if (< $0 0) (err (@l_on $1 "no root of a number below 0")) (ok (fold (range 0 32) 0 @l_isqrt1 $0)))
@@ -166,8 +185,9 @@ fn l_count_v1(I '0 '0)->I:(if (== $1 $2) (sadd $0 1) $0)
 fn l_count_v(['0] '0)->I:(fold $0 0 @l_count_v1 $1)
 fn l_count_s(S S)->I:(if (== $1 "") (sadd (@l_len $0) 1) (ssub (list_len (@l_split $0 $1)) 1))
 fn l_count([B])->I:(fold $0 0 @l_count1)
-fn l_sum1(I I)->I:(sadd $0 $1)
-fn l_sum([I])->I:(fold $0 0 @l_sum1)
+; a sum that is far stays as it is
+fn l_sum1(I I)->I:(if (@l_far $0) $0 (if (@l_far $1) $1 (sadd $0 $1)))
+fn l_sum([I] I)->(+ S I):(@l_kept (fold $0 0 @l_sum1) $1)
 fn l_abs(I)->I:(if (< $0 0) (ssub 0 $0) $0)
 ; both round down, so that a == a // b * b + a % b and a % b has the sign of b
 fn l_mod(I I I)->(+ S I):(if (== $1 0) (err (@l_on $2 "a division by zero")) (let ((r (smod_or $0 $1 0))) (ok (if (& (!= r 0) (!= (< r 0) (< $1 0))) (sadd r $1) r))))
@@ -194,7 +214,7 @@ fn l_char(S I I)->(+ S S):
     (if (@l_ascii b 0 (if (& (>= $1 0) (< $1 n)) (sadd $1 1) n)) (if (& (>= i 0) (< i n)) (ok (@l_part b i (sadd i 1))) (err (@l_on $2 (str_concat "no place " (i64_to_str $1))))) (@l_at (@l_chars $0) $1 $2)))
 fn l_join1((* S B) S S)->(* S B):(tup (if (.1 $0) (str_concat (.0 $0) (str_concat $2 $1)) $1) true)
 fn l_join([S] S)->S:(.0 (fold $0 (tup "" false) @l_join1 $1))
-fn l_text1([S] I)->[S]:(list_push $0 (i64_to_str $1))
+fn l_text1([S] I)->[S]:(list_push $0 (@l_sh_i $1))
 fn l_join_i([I] S)->S:(@l_join (fold $0 (list_new S) @l_text1) $1)
 fn l_cut_s(S I I)->S:(let ((n (str_len $0))) (if (== (@l_len $0) n) (@l_part (str_to_bytes $0) (@l_limit $1 n) (@l_limit $2 n)) (@l_join (@l_cut (@l_chars $0) $1 $2) "")))
 fn l_set_s(S I S I)->(+ S S):(match (@l_put (@l_chars $0) $1 $2 $3) ((e) (err e)) ((v) (ok (@l_join v ""))))
@@ -209,7 +229,7 @@ fn l_seen(S)->S:(let ((b (str_to_bytes $0))) (if (fold (range 0 (bytes_len b)) f
 fn l_unseen(B I Bytes)->B:(let ((c (@l_byte $2 $1))) (| $0 (| (< c 32) (>= c 127))))
 fn l_seen1(S S)->S:(str_concat $0 (let ((c (@l_byte (str_to_bytes $1) 0))) (if (== c 9) "\\t" (if (== c 13) "\\r" (if (| (< c 32) (>= c 127)) (@l_repr2 $1 c) $1)))))
 fn l_sh3(S S S)->S:(str_concat (str_concat $0 $1) $2)
-fn l_sh_i(I)->S:(i64_to_str $0)
+fn l_sh_i(I)->S:(if (@l_far $0) (@l_sh_far $0) (i64_to_str $0))
 ; `a and b` or `a or b` with values of different types: the truth, and the value in writing
 type Bt = (* B S)
 fn l_sh_bt(Bt)->S:(.1 $0)
@@ -308,7 +328,7 @@ fn l_alnum(S)->B:(if (! (@l_is_ascii $0)) (fold (@l_chars $0) true @l_alnum2) (l
 fn l_int1(I I Bytes)->I:(sadd (smul $0 10) (ssub (@l_byte $2 $1) 48))
 fn l_int(S I)->(+ S I):
   (let ((t (@l_trim $0)) (neg (@l_starts t "-")) (d (if neg (@l_part (str_to_bytes t) 1 (str_len t)) t)) (n (fold (range 0 (str_len d)) 0 @l_int1 (str_to_bytes d))))
-    (if (& (@l_digits d) (< (str_len d) 19)) (ok (if neg (ssub 0 n) n)) (err (@l_on $1 (str_concat "not a number: '" (str_concat $0 "'"))))))
+    (if (@l_digits d) (@l_kept (if neg (ssub 0 n) n) $1) (err (@l_on $1 (str_concat "not a number: '" (str_concat $0 "'"))))))
 fn l_ord(S I)->(+ S I):
   (let ((b (str_to_bytes $0)) (c (@l_byte b 0)) (x (band (@l_byte b 1) 63)) (y (band (@l_byte b 2) 63)) (z (band (@l_byte b 3) 63)))
     (if (!= (@l_len $0) 1) (err (@l_on $1 "ord needs one character"))
@@ -627,10 +647,10 @@ fn l_common({'0 '1} {'0 '1})->{'0 '1}:(fold (map_keys $0) $0 @l_common1 $1)
 fn l_differ({'0 '1} {'0 '1})->{'0 '1}:(@l_merge (@l_minus $0 $1) (@l_minus $1 $0))
 fn l_within({'0 '1} {'0 '1})->B:(== (map_len (@l_minus $0 $1)) 0)
 ; numbers stop at the ends of 64 bits, as in + and *
-fn l_shl(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (ok (@l_xm (@l_xm $0 (<< 1 (@l_min2 $1 62))) (if (< $1 63) 1 (if (== $1 63) 2 4)))))
+fn l_shl(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (@l_kept (@l_xm (@l_xm $0 (<< 1 (@l_min2 $1 62))) (if (< $1 63) 1 (if (== $1 63) 2 4))) $2))
 fn l_shr(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (ok (>> $0 (@l_min2 $1 63))))
 fn l_pow1((* I I I) I)->(* I I I):(if (<= (.2 $0) 0) $0 (tup (if (== (band (.2 $0) 1) 1) (smul (.0 $0) (.1 $0)) (.0 $0)) (smul (.1 $0) (.1 $0)) (>> (.2 $0) 1)))
-fn l_pow(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a negative power is no whole number")) (ok (.0 (fold (range 0 63) (tup 1 $0 $1) @l_pow1))))
+fn l_pow(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a negative power is no whole number")) (@l_kept (if (@l_far $1) $1 (.0 (fold (range 0 63) (tup 1 $0 $1) @l_pow1))) $2))
 fn l_figure(I)->S:(@l_cut_s "0123456789abcdefghijklmnopqrstuvwxyz" $0 (sadd $0 1))
 ; the digits of $0 in the base $1, without a sign: they are taken from the negative number, which always exists
 fn l_base1((* S I) I I)->(* S I):(if (== (.1 $0) 0) $0 (tup (str_concat (@l_figure (ssub 0 (smod_or (.1 $0) $2 0))) (.0 $0)) (sdiv_or (.1 $0) $2 0)))
@@ -640,7 +660,7 @@ fn l_radix(I I)->S:(str_concat (if (< $0 0) "-" "") (str_concat (@l_prefix $1) (
 fn l_unbase1(I S I)->I:(let ((d (@l_find "0123456789abcdefghijklmnopqrstuvwxyz" $1))) (if (| (< $0 0) (| (< d 0) (>= d $2))) -1 (@l_xu (@l_xm $0 $2) d)))
 fn l_unbase2(S I)->I:(if (== $0 "") -1 (fold (@l_chars $0) 0 @l_unbase1 $1))
 fn l_unbase3(S I S I)->(+ S I):
-  (let ((v (@l_unbase2 (if (== $1 10) $0 (@l_unprefix $0 (@l_prefix $1))) $1))) (if (| (< v 0) (== v 9223372036854775807)) (err (@l_on $3 (str_concat "not a number: '" (str_concat $2 "'")))) (ok v)))
+  (let ((v (@l_unbase2 (if (== $1 10) $0 (@l_unprefix $0 (@l_prefix $1))) $1))) (if (< v 0) (err (@l_on $3 (str_concat "not a number: '" (str_concat $2 "'")))) (@l_kept v $3)))
 fn l_unbase(S I I)->(+ S I):
   (let ((t (@l_lower (@l_trim $0)))) (if (@l_starts t "-") (match (@l_unbase3 (@l_from t 1) $1 $0 $2) ((e) (err e)) ((v) (ok (ssub 0 v)))) (@l_unbase3 (@l_unprefix t "+") $1 $0 $2)))
 ; {value:format}
@@ -650,6 +670,7 @@ fn l_threes1((* S I) S S)->(* S I):(tup (str_concat $1 (if (& (> (.1 $0) 0) (== 
 fn l_threes(S S)->S:(if (== $1 "") $0 (.0 (fold (@l_rev (@l_chars $0)) (tup "" 0) @l_threes1 $1)))
 fn l_fmt_n(S S S S I)->S:(if (== $3 "=") (str_concat $0 (str_concat (@l_rep_s $2 (@l_xd $4 (@l_xu (@l_len $0) (@l_len $1)))) $1)) (@l_just (str_concat $0 $1) $4 $2 (@l_side $3)))
 ; number, base, shown prefix, thousands, sign of a positive number, capitals, filling, side, width
+fn l_fmt_w(I I S S S B S S I)->S:(if (@l_far $0) (let ((t (@l_sh_far $0)) (m (@l_starts t "-"))) (@l_fmt_n (if m "-" $4) (if m (@l_from t 1) t) $6 $7 $8)) (@l_fmt_i $0 $1 $2 $3 $4 $5 $6 $7 $8))
 fn l_fmt_i(I I S S S B S S I)->S:
   (let ((d (@l_threes (@l_base $0 $1) $3)) (h (str_concat (if (< $0 0) "-" $4) $2))) (if $5 (@l_fmt_n (@l_upper h) (@l_upper d) $6 $7 $8) (@l_fmt_n h d $6 $7 $8)))
 
@@ -836,13 +857,13 @@ fn l_most1((* '0 I))->(* I (* '0 I)):(tup (ssub 0 (.1 $0)) $0)
 fn l_most([(* '0 I)] I)->[(* '0 I)]:(@l_cut (@l_sort_by (map $0 @l_most1)) 0 (sel (< $1 0) 0 $1))
 fn l_elems1(['0] (* '0 I))->['0]:(@l_cat $0 (@l_rep (list '0 (.0 $1)) (.1 $1)))
 fn l_elems([(* '0 I)])->['0]:(fold $0 (list_new '0) @l_elems1)
-fn l_more1({'0 I} (* '0 I) I)->{'0 I}:(map_put $0 (.0 $1) (sadd (get_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn l_more1({'0 I} (* '0 I) I)->{'0 I}:(map_put $0 (.0 $1) (@l_sum1 (get_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
 fn l_more({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 1)
 fn l_fewer({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 -1)
 fn l_tally1({'0 I} (* '0 I) {'0 I} I)->{'0 I}:(let ((n (if (== $3 2) (@l_min2 (.1 $1) (get_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (map_put $0 (.0 $1) n) $0))
 ; $0 + $1, $0 - $1 or $0 & $1: only counts above 0 stay; 3 and 4: + and - that keep all
 fn l_tally({'0 I} {'0 I} I)->{'0 I}:(case $2 (3 (@l_more $0 $1)) (4 (@l_fewer $0 $1)) (_ (fold (@l_pairs (case $2 (0 (@l_more $0 $1)) (1 (@l_fewer $0 $1)) (_ $0))) (map_new '0 I) @l_tally1 $1 $2)))
-fn o_more1((* {'0 (* I I)} I) (* '0 I) I)->(* {'0 (* I I)} I):(@o_put $0 (.0 $1) (sadd (@o_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn o_more1((* {'0 (* I I)} I) (* '0 I) I)->(* {'0 (* I I)} I):(@o_put $0 (.0 $1) (@l_sum1 (@o_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
 fn o_more((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 1)
 fn o_fewer((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 -1)
 fn o_tally1((* {'0 (* I I)} I) (* '0 I) (* {'0 (* I I)} I) I)->(* {'0 (* I I)} I):(let ((n (if (== $3 2) (@l_min2 (.1 $1) (@o_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (@o_put $0 (.0 $1) n) $0))
@@ -888,7 +909,17 @@ test patterns:(do
   (assert (== (@l_re_pick (@steps "[0-9]+") "a12b3" 0) (list S "12" "3"))) (assert (== (@l_re_sub (@steps "(a)(b)") "\\2\\1" "xabab") "xbaba")) (assert (== (@l_re_split (@steps "([*/])") "a*b/c") (list S "a" "*" "b" "/" "c")))
   (assert (== (@l_re_pick (@steps "(?m)^b.?$") "ab\nb\nbc" 0) (list S "b" "bc"))) (assert (== (@l_re_pick (@steps "\\Aa|b$") "ab\na" 0) (list S "a"))) (assert (== (@l_re_pick (@steps "(?m)\\Aa|b$") "ab\na" 0) (list S "a" "b")))
   (assert (== (@l_x "(" 7) (err (+ S (* [(* I I I [I])] I)) "line 7: pattern: a bracket is open at the end"))))
+; the ends of the numbers that types hold: a sum, a product and a power that just fit, and the next ones; inf and what it can't give
+test ends_of_numbers:(do
+  (assert (! (@l_far 4611686018427387903))) (assert (@l_far 4611686018427387904)) (assert (! (@l_far -4611686018427387904))) (assert (@l_far -4611686018427387905)) (assert (@l_far (<< 1 63))) (assert (@l_far 9223372036854775807))
+  (assert (@l_far (smul 4611686018427387903 -4611686018427387903))) (assert (@l_far (sadd -4611686018427387904 -4611686018427387904))) (assert (@l_far (ssub 4611686018427387903 -1)))
+  (assert (== (@l_pow 2 61 1) (ok (+ S I) 2305843009213693952))) (assert (== (@l_pow 2 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_pow -2 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_pow -1 4611686018427387903 1) (ok (+ S I) -1)))
+  (assert (== (@l_shl 1 61 1) (ok (+ S I) 2305843009213693952))) (assert (== (@l_shl 1 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_shl 0 900 1) (ok (+ S I) 0))) (assert (== (@l_shl 1 900 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_int "4611686018427387903" 1) (ok (+ S I) 4611686018427387903))) (assert (== (@l_int "-99999999999999999999" 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_unbase "ffffffffffffffffffff" 16 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_sum (list I 4611686018427387903 1 -5) 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_sum (list I 4611686018427387903 -5) 1) (ok (+ S I) 4611686018427387898))) (assert (== (@l_sum (list I -4611686018427387904 9223372036854775807) 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_lcm 4611686018427387903 2 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_infs 0 5 9223372036854775807 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_infs 1 5 9223372036854775807 1) (ok (+ S I) -9223372036854775807))) (assert (== (@l_infs 2 -5 9223372036854775807 1) (ok (+ S I) -9223372036854775807)))
+  (assert (@l_over (@l_error (@l_infs 1 9223372036854775807 9223372036854775807 1)))) (assert (@l_over (@l_error (@l_infs 2 0 9223372036854775807 1)))) (assert (@l_over (@l_error (@l_infs 3 7 9223372036854775807 1)))) (assert (== (@l_sh_i 9223372036854775807) "inf")) (assert (== (@l_sh_i -9223372036854775807) "-inf")))
 test names_of_python:(do
   (assert (== (@l_fmt_i -1234567 10 "" "," "" false " " ">" 12) "  -1,234,567")) (assert (== (@l_fmt_i 255 16 "0x" "" "+" true "0" "=" 8) "+0X000FF")) (assert (== (@l_fmt_s "abc" "*" "^" 6 2) "**ab**"))
-  (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (ok (+ S I) (<< 1 63)))) (assert (== (@l_shl 1 63 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))
+  (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_shl 1 63 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))
 test counts:(let ((a (map_put (map_put (map_new S I) "a" 2) "b" 1)) (b (map_put (map_put (map_new S I) "a" 1) "b" 3))) (assert (& (& (== (@l_tally a b 0) (map_put (map_put (map_new S I) "a" 3) "b" 4)) (& (== (@l_tally a b 1) (map_put (map_new S I) "a" 1)) (== (@l_tally a b 2) (map_put (map_put (map_new S I) "a" 1) "b" 1)))) (& (== (@l_fewer a b) (map_put (map_put (map_new S I) "a" 1) "b" -2)) (& (== (@l_most (@l_pairs b) 1) (list (* S I) (tup "b" 3))) (== (@l_elems (@l_pairs a)) (list S "a" "a" "b")))))))
