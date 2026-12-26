@@ -1,13 +1,24 @@
 The ready-made download of BAIFAI, the programming language made by AI for AI. You need no Rust, Python or Make.
 
-**New in 2.0.1**
+**New in 2.1.0**
 
-- `fold`, `map`, `filter` and `scan` take `Bytes` directly. Their function gets each byte as an integer from 0 to 255.
-- `build-total` proves loops that halve a number or an interval, such as a binary search.
-- `GUIDE.md` shows both. Version 2.0.0 refuses three programs of this guide, so update if you follow the guide on the web.
-- **A small file can no longer take all the memory of your computer.** In 2.0.0, checking a type nested 16 or more levels deep could take over 100 GB. Now types and texts have size limits (`E_MODULE_SIZE`), and the command stops itself at 8 GB, or at half of the computer's memory if that is less (`E_RESOURCE`). `BAIFAI_MAX_MEMORY=4000` sets another limit, in MiB.
+- **On a Mac with an Apple chip, the `baifai` command is now written in BAIFAI itself.** Intel Macs and Linux still get the command written in Rust.
+- **On such a Mac, replies are shorter and say what to change.** When a function can't be proven, `details.fix` proposes a change. If it starts with `proven with`, the prover has already accepted it. A reply that leaves something out counts it in `omitted`, and `--full` prints everything. Scripts that read every certificate need `--full`.
+- That download also has the backend, `baifai/native`. With it and the command, BAIFAI can be built from its source without Rust.
+- On every system, the `holes` request of `baifai serve` answers with a list again. Version 2.0.1 wrapped it in `Ok`.
 
-Programs written for 2.0.0 need no change, unless they are above one of the new [size limits](https://github.com/tommac/baifai/blob/main/docs/BINARY.md#size-limits). No program of the code library is.
+Programs written for 2.0.1 need no change, and their IDs stay the same.
+
+**What the command for Apple chips can't do yet**
+
+- **`app-serve`:** BAIFAI can't listen on a socket yet.
+- **External proof solvers:** `verify --smt-solver` is refused, and a solver such as `z3` on your path is not used. `verify --emit-smt2` still prints the queries.
+- **Other options that start a program:** `app-build --page-host`, `sync --verify-binary`, `evolve gate`, `evolve sign-manifest`, `evolve score --auto-promote`, `evolve report --submit` and `evolve propose --submit-pr` are refused.
+- **Very large programs:** running one takes more memory than with the Rust command, so it can end with `E_RESOURCE` where that one finishes. Proving one can take several times as long.
+- **Step counts of the compiler:** `compile_steps` and `contract_steps` are 0, and `--max-steps` limits only the programs you run.
+- **`bindgen`:** it writes other host files than the Rust command does.
+
+If you need one of these on such a Mac, stay with [2.0.1](https://github.com/tommac/baifai/releases/tag/v2.0.1).
 
 **Get it**
 

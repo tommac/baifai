@@ -41,7 +41,7 @@ For a trailing `)` after a compact function body, `E_COMPACT_SYNTAX` may carry `
 
 ### Replies of the command written in BAIFAI
 
-On a Mac with Apple silicon `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program does, and with more to act on. The Rust program, which other systems and the download still have, does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
+On a Mac with Apple silicon `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program does, and with more to act on. The download for such a Mac has it from version 2.1.0 on. The Rust program, which other systems still have, does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
 
 #### Bounded replies
 

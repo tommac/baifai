@@ -18,7 +18,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 LEDGER = HERE / "lineage.json"
-HOST = ROOT / "target/release/baifai"
+HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 OUT = ROOT / "target/lineage"
 WORK = None
 SOURCE = ROOT / "compiler/compiler.bf2.json"
@@ -134,7 +134,7 @@ def check_source(entry, _):
 
 
 def host(*args):
-    require(HOST.exists(), "no BAIFAI host. Run make host")
+    require(HOST.exists(), "no BAIFAI command. Run make rebuild")
     done = subprocess.run([HOST, *args, "--json"], cwd=ROOT, capture_output=True, text=True)
     require(done.returncode == 0, (done.stdout + done.stderr)[-1500:])
 

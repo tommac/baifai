@@ -67,7 +67,7 @@ def check_steps():
             expect(cpu.reg_read(UC_ARM64_REG_X0) == wanted, f"ARM64 mismatch at {state}, {tick}")
     source = Path(__file__).with_name("kernel.bfc").read_text()
     (OUT / "cases.bfc").write_text(source + "\ntest all_states:(do " + " ".join(checks) + ")\n")
-    cli = ROOT / "target/release/baifai"
+    cli = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
     guest = ROOT / "target/baifai/rebuilt.bf"
     subprocess.run([cli, "self-build", "cases.bfc", "cases.bf", "--compiler", guest,
                     "--cross-check", "--json"], cwd=OUT, check=True, stdout=subprocess.PIPE)

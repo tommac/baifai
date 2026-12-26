@@ -14,7 +14,9 @@ from evolution.check_code_library_feedback import (
     iteration_rows, self_test as self_test_code_library_feedback,
     validate as validate_code_library_feedback)
 
-CLI = ROOT / "target/release/baifai"
+# The Rust host while there is one: its audit wants the Rust files, and the audit of the command written in BAIFAI refuses them.
+CLI = next((p for p in (ROOT / "target/release/baifai",) if p.exists()), ROOT / "target/cli/baifai")
+FULL = ["--full"] * (CLI.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
 OUT = ROOT / "target/baifai/features"
 GUEST = OUT.parent / "rebuilt.bf"
 
@@ -29,7 +31,7 @@ def env():
 
 
 def run(*args):
-    proc = subprocess.run([CLI, *args, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
+    proc = subprocess.run([CLI, *args, *FULL, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
                           env=env())
     if proc.returncode:
         raise RuntimeError(proc.stdout)
@@ -37,7 +39,7 @@ def run(*args):
 
 
 def run_expect_fail(*args):
-    proc = subprocess.run([CLI, *args, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
+    proc = subprocess.run([CLI, *args, *FULL, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
                           env=env())
     require(proc.returncode != 0, f"expected failure for {args}")
     return json.loads(proc.stdout)

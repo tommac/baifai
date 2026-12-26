@@ -18,7 +18,8 @@ import witness
 
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 COMPILER = ROOT / "compiler/compiler.bf2.json"
-HOST = ROOT / "target/release/baifai"
+HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+FULL = ["--full"] * (HOST.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
 PROVER_TARGET = Path(os.environ.get("BAIFAI_PROVER_TARGET", OUT / "prover")).resolve()
 P = PROVER_TARGET / "release/baifaiprover"
 TOOLCHAIN = (PROVER / "formal/lean-toolchain").read_text().strip()

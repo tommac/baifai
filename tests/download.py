@@ -7,8 +7,10 @@ README run word for word, with only the system's own commands on the search path
 gate has to refuse a program that can crash and one that fails its test, and a linked command has to work. Each system
 reads its memory in its own way, so a program that fills it has to be stopped, and a deep type may need only a little.
 Every archive, also one for another system, must hold only the expected files, owned by root, without a trace of the
-folder it was built in.
+folder it was built in. The one for macOS on ARM64 is all BAIFAI and also has the backend. If toolchain/start.txt records
+this version, its two programs must be the recorded ones, because a build from source starts with them.
 """
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -20,6 +22,8 @@ import tempfile
 
 FILES = {"baifai/" + name for name in
          ("GUIDE.md", "LICENSE", "LICENSES.txt", "README.md", "baifai/compiler.bf", "bin/baifai", "hello.bfc")}
+PURE = "Darwin-arm64"  # the system whose command is written in BAIFAI
+ROOT = Path(__file__).resolve().parents[1]
 HERE = f"{platform.system()}-{platform.machine()}"
 CRASHES = "!bf2 crash\nfn half(I I)->I:(div $0 $1)\ntest six:(assert (eq (@half 6 2) 3))\n"
 WRONG = "!bf2 wrong\nfn same(I)->I:$0\ntest six:(assert (eq (@same 6) 7))\n"
@@ -37,11 +41,25 @@ def need(ok, message):
         raise SystemExit(f"download.py: {message}")
 
 
+def recorded(files):
+    """A build may start only from the programs that toolchain/start.txt records (`make start`)."""
+    pin = ROOT / "toolchain/start.txt"
+    version = "v" + re.search(r'VERSION\(\)->S:"(.*?)"', (ROOT / "toolchain/driver.bfc").read_text())[1]
+    lines = pin.read_text().splitlines() if pin.exists() else [""]
+    if lines[0] != version:
+        print(f"toolchain/start.txt does not record {version}, so the two programs were not compared.")
+        return
+    found = [f"{hashlib.sha256(files[name]).hexdigest()}  {name}" for name in ("baifai/bin/baifai", "baifai/baifai/native")]
+    need(lines[1:] == found, f"the programs are not those that toolchain/start.txt records for {version}: {found}")
+
+
 def contents(archive):
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
         files = {m.name: tar.extractfile(m).read() for m in members if m.isfile()}
-    need(set(files) == FILES, f"unexpected files: {sorted(set(files) ^ FILES)}")
+    pure = PURE in archive.name
+    wanted = FILES | ({"baifai/baifai/native"} if pure else set())
+    need(set(files) == wanted, f"unexpected files: {sorted(set(files) ^ wanted)}")
     need(all(m.isfile() or m.isdir() for m in members), "a link in the archive")
     need(all((m.uid, m.gid) == (0, 0) and m.uname in ("", "root") and m.gname in ("", "root", "wheel") for m in members),
          "a file that names its builder as the owner")
@@ -49,7 +67,10 @@ def contents(archive):
     home = str(Path.home()).encode()
     for name, data in files.items():
         need(home not in data, f"{name} names the home folder of the builder")
-    for owner in ("Rich Felker", "The Rust Project", "== serde_json v", "== clap v", "== sha2 v"):
+    if pure:
+        need(b"/rustc/" not in files["baifai/bin/baifai"], "the command is not the one written in BAIFAI")
+        recorded(files)
+    for owner in () if pure else ("Rich Felker", "The Rust Project", "== serde_json v", "== clap v", "== sha2 v"):
         need(owner.encode() in files["baifai/LICENSES.txt"], f"LICENSES.txt leaves out {owner}")
     if "Linux" in archive.name:
         need(files["baifai/bin/baifai"][:4] == b"\x7fELF" and b"/ld-" not in files["baifai/bin/baifai"][:4096],

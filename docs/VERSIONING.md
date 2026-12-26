@@ -1,5 +1,15 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.1.0
+
+- On a Mac with Apple silicon, the download has the `baifai` command written in BAIFAI. Intel Macs and Linux keep the one written in Rust.
+- That command [answers with less and says what to change](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). A reply that leaves something out counts it in `omitted`, and `--full` prints everything. A script that reads every certificate needs `--full`.
+- That command [can't do everything yet](SELF_HOSTING.md#the-command-written-in-baifai): it has no `app-serve`, starts no external solver or other program, counts no compile steps and needs more memory for very large programs.
+- The same download has the backend, `baifai/native`. The two programs [start a build from source without Rust](SELF_HOSTING.md#the-program-that-starts-a-build).
+- The `holes` request of `serve` answers with a list again. Version 2.0.1 wrapped it in `Ok`.
+
+The `.bf` encoding, the language version `2.0.0` and the `NodeId`s of existing programs stay the same.
+
 ## Version 2.0.1
 
 - `fold`, `map`, `filter` and `scan` take `Bytes` as well as a list. Their function gets each byte as an integer from 0 to 255.

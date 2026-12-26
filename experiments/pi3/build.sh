@@ -10,10 +10,12 @@ out=target/pi3
 mkdir -p "$out"
 make rebuild
 export BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf"
-b=target/release/baifai
+# The command written in BAIFAI only counts what is proven without --full.
+b=target/cli/baifai full=--full
+[ -x "$b" ] || b=target/release/baifai full=
 # Keep optional strain state and generated files outside the source tree.
 root=$PWD
-(cd "$out" && "$root/$b" build-total "$root/$src/kernel.bfc" kernel.bf --no-cache --json > proof.json)
+(cd "$out" && "$root/$b" build-total "$root/$src/kernel.bfc" kernel.bf --no-cache $full --json > proof.json)
 "$b" inspect "$out/kernel.bf" --source --no-cache > "$out/kernel.json"
 ir="$out/kernel.json"
 python3 "$src/lower.py" "$ir" > "$out/kernel.S"
