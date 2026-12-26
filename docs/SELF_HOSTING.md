@@ -91,7 +91,7 @@ On Linux on x86-64 `make zero` starts from the Rust command alone. BAIFAI's virt
 Version 2.1.0 is the first with the two programs; 2.0.1 and earlier have the Rust command for every system. `make start` can download them once that release is published. The record is made before the release:
 
 1. Raise the version, then run `make download` and `make download-check` on a Mac with Apple silicon.
-2. `make start-pin RELEASE=v2.1.0`, with the name of that release, writes the two digests to `toolchain/start.txt`. Commit it.
+2. `make start-pin RELEASE=v2.2.0`, with the name of that release, writes the two digests to `toolchain/start.txt`. Commit it.
 3. GitHub builds the download from that commit. Its `make download-check` stops unless both programs are the bytes in the record, so two machines have made the same programs before anyone starts from them.
 
 A later release needs a new record only if the source has come to need a newer `baifai` to build it.

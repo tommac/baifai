@@ -1,5 +1,18 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Version 2.2.0
+
+- Mistakes that earlier versions passed over in silence are refused, by both commands and with the same messages ([guide](GUIDE.md)): results that nobody uses, declarations behind a `;`, doubled clauses and fields, names that already have a meaning, a measure `~` on a function that doesn't call itself. A source that relied on one of these needs a change.
+- A function is no longer called proven when one that it calls has a postcondition without a proof. `verify --gene tactic.tuple_scalarize` and the request `eval_candidates` of `serve` did so. `build-total` and `check --strict-total` were not affected.
+- `--guard EFFECT=ID` names the function that may perform an effect by its content ID; `EFFECT=@name` is refused. `native` gives a program only the effects named with `--allow`.
+- A refused build moves the old module to `OUT.bf.old`.
+- `foldi` is new, a fold whose step also gets the position. `mul_shr` and `mul_shr_round` are exact between factors of different sign.
+- On a Mac with Apple silicon, `part` and `put` show and replace single declarations of a `.bfc` file.
+- `evolve score`, `recombine` and `status` of the command written in BAIFAI refuse a population whose digest or signature is wrong.
+- In the source: the [short form](SHORT.md) no longer differs from Python without a word when a loop changes its list, one list stands in two places or a key is missing, and functions in Dripstone's `scan` treat a single name the same way with one parameter and with several.
+
+The `.bf` encoding and the language version `2.0.0` stay the same. `NodeId`s stay the same too, except those of programs that use `mul_shr` or `mul_shr_round`. Earlier versions refuse a program that uses `foldi`.
+
 ## Version 2.1.0
 
 - No verdict comes from outside the run. In 2.0.0 and 2.0.1 a program called `z3`, `bitwuzla` or `cvc5` on the path, a stored check (`.baifai-cache.json`) or, with `--verify-dirty`, a stored proof could make a wrong program pass as proven.
