@@ -1,6 +1,25 @@
 !bf2 short_lib
 ; What programs in the short form call (toolchain/short.bfc puts these functions behind each program). Generic ones cost nothing unless they are used.
 ; A map keeps keys of any type in ascending order, which is all that sorting and comparing need.
+; a whole number has 62 bits and a sign. Sums that need more fail, and the program can run without types, where numbers have no limit. The i64 stops at its ends, so a sum, a difference or a product of two such numbers that needs more is always seen as far.
+; 9223372036854775807 and its negative are inf and -inf
+fn l_far(I)->B:(< (bxor $0 (<< $0 1)) 0)
+fn l_two(I I)->B:(< (bor (bxor $0 (<< $0 1)) (bxor $1 (<< $1 1))) 0)
+fn l_past(I)->(+ S I):(err (@l_on $0 "a whole number needs more than 62 bits"))
+fn l_kept(I I)->(+ S I):(if (@l_far $0) (@l_past $1) (ok $0))
+; was it a limit of numbers with types that made this fail?
+fn l_over(S)->B:(| (@l_ends $0 " needs more than 62 bits") (@l_ends $0 " no whole number comes of inf here"))
+fn l_infinite(I)->B:(| (== $0 9223372036854775807) (== $0 -9223372036854775807))
+fn l_noinf(I)->(+ S I):(err (@l_on $0 "no whole number comes of inf here"))
+; a sum (0), a difference (1), a product (2) or something else of which one part at least is far
+fn l_infs(I I I I)->(+ S I):
+  (let ((q (if (== $0 1) (ssub 0 $2) $2)) (p (@l_infinite $1)) (r (@l_infinite q)))
+    (if (! (| p r)) (@l_past $3)
+      (case $0 ((0 1) (if (& (& p r) (!= $1 q)) (@l_noinf $3) (ok (if p $1 q))))
+        (2 (if (| (== $1 0) (== q 0)) (@l_noinf $3) (ok (if (!= (< $1 0) (< q 0)) -9223372036854775807 9223372036854775807))))
+        (_ (@l_noinf $3)))))
+; what is shown for a number that is far
+fn l_sh_far(I)->S:(if (@l_infinite $0) (if (< $0 0) "-inf" "inf") "(it needs more than 62 bits)")
 fn l_error((+ S '0))->S:(match $0 ((e) e) ((_) ""))
 fn l_on(I S)->S:(str_concat "line " (str_concat (i64_to_str $0) (str_concat ": " $1)))
 fn l_val((+ () '0) I)->(+ S '0):(match $0 ((_) (err (@l_on $1 "the value is none"))) ((v) (ok v)))
@@ -85,8 +104,8 @@ fn l_cross2([(* '0 '1)] '1 '0)->[(* '0 '1)]:(list_push $0 (tup $2 $1))
 fn l_cross1([(* '0 '1)] '0 ['1])->[(* '0 '1)]:(fold $2 $0 @l_cross2 $1)
 fn l_cross(['0] ['1])->[(* '0 '1)]:(fold $0 (list_new (* '0 '1)) @l_cross1 $1)
 fn l_next_pairs(['0])->[(* '0 '0)]:(@l_zip $0 (@l_cut $0 1 (list_len $0)))
-fn l_sums1([I] I)->[I]:(list_push $0 (sadd $1 (get_or $0 (ssub (list_len $0) 1) 0)))
-fn l_sums([I])->[I]:(fold $0 (list_new I) @l_sums1)
+fn l_sums1([I] I)->[I]:(list_push $0 (@l_sum1 (get_or $0 (ssub (list_len $0) 1) 0) $1))
+fn l_sums([I] I)->(+ S [I]):(let ((r (fold $0 (list_new I) @l_sums1))) (if (@l_far (get_or r (ssub (list_len r) 1) 0)) (err (@l_on $1 "a whole number needs more than 62 bits")) (ok r)))
 fn l_counts1({'0 I} '0)->{'0 I}:(map_put $0 $1 (sadd 1 (get_or $0 $1 0)))
 fn l_counts(['0])->{'0 I}:(fold $0 (map_new '0 I) @l_counts1)
 fn l_all_to1({'0 '1} '0 '1)->{'0 '1}:(map_put $0 $1 $2)
@@ -94,7 +113,7 @@ fn l_all_to(['0] '1)->{'0 '1}:(fold $0 (map_new '0 '1) @l_all_to1 $1)
 ; at most 93 rounds: two rounds at least halve the larger number
 fn l_gcd1((* I I) I)->(* I I):(if (== (.1 $0) 0) $0 (tup (.1 $0) (smod_or (.0 $0) (.1 $0) 0)))
 fn l_gcd(I I)->I:(@l_abs (.0 (fold (range 0 200) (tup $0 $1) @l_gcd1)))
-fn l_lcm(I I)->I:(let ((g (@l_gcd $0 $1))) (@l_abs (smul (sdiv_or $0 g 0) $1)))
+fn l_lcm(I I I)->(+ S I):(let ((g (@l_gcd $0 $1))) (@l_kept (@l_abs (smul (sdiv_or $0 g 0) $1)) $2))
 ; the root bit by bit, from the highest
 fn l_isqrt1(I I I)->I:(let ((r (sadd $0 (>> 2147483648 $1)))) (if (& (<= r 3037000499) (<= (smul r r) $2)) r $0))
 fn l_isqrt(I I)->(+ S I):(if (< $0 0) (err (@l_on $1 "no root of a number below 0")) (ok (fold (range 0 32) 0 @l_isqrt1 $0)))
@@ -103,9 +122,9 @@ fn l_bit_length(I)->I:(fold (range 0 63) 0 @l_bit_length1 (@l_abs $0))
 fn l_bit_count1(I I I)->I:(sadd $0 (band (>> $2 $1) 1))
 fn l_bit_count(I)->I:(fold (range 0 63) 0 @l_bit_count1 (@l_abs $0))
 ; how many elements of a sorted list are at most $1, and how many are below it
-fn l_after1(I '0 '0)->I:(if (<= $1 $2) (sadd $0 1) $0)
+fn l_after1(I '0 '0)->I:(if (@l_less $2 $1) $0 (sadd $0 1))
 fn l_after(['0] '0)->I:(fold $0 0 @l_after1 $1)
-fn l_before1(I '0 '0)->I:(if (< $1 $2) (sadd $0 1) $0)
+fn l_before1(I '0 '0)->I:(if (@l_less $1 $2) (sadd $0 1) $0)
 fn l_before(['0] '0)->I:(fold $0 0 @l_before1 $1)
 fn l_insort(['0] '0)->['0]:(let ((k (@l_after $0 $1))) (@l_cat (list_push (@l_cut $0 0 k) $1) (@l_cut $0 k (list_len $0))))
 ; the runs of neighbours with the same key
@@ -113,7 +132,11 @@ fn l_runs1([(* '0 ['1])] (* '0 '1))->[(* '0 ['1])]:
   (let ((i (ssub (list_len $0) 1)) (new (list_push $0 (tup (.0 $1) (list '1 (.1 $1)))))) (match (list_get $0 i) ((_) new) ((r) (if (== (.0 r) (.0 $1)) (match (list_set $0 i (tup (.0 r) (list_push (.1 r) (.1 $1)))) ((_) $0) ((v) v)) new))))
 fn l_runs([(* '0 '1)])->[(* '0 ['1])]:(fold $0 (list_new (* '0 ['1])) @l_runs1)
 ; a text as Python shows it in quotes
-fn l_repr1(S S B)->S:(str_concat $0 (if (== $1 "\\") "\\\\" (if (== $1 "\n") "\\n" (if (== $1 "\t") "\\t" (if (== $1 "\r") "\\r" (if (& $2 (== $1 "'")) "\\'" $1))))))
+fn l_repr2(S I)->S:(if (| (< $1 32) (== $1 127)) (str_concat (if (< $1 16) "\\x0" "\\x") (@l_hexof $1)) (if (< $1 128) $0 (let ((c (@l_code $0)) (k (@l_ukind c))) (if (& (!= k 5) (!= k 7)) $0 (if (< c 256) (str_concat "\\x" (@l_hexof c)) (if (< c 65536) (str_concat "\\u" (@l_hex2 c)) (str_concat "\\U00" (str_concat (@l_byte2 (>> c 16)) (@l_hex2 c)))))))))
+fn l_byte2(I)->S:(let ((b (band $0 255))) (str_concat (if (< b 16) "0" "") (@l_hexof b)))
+fn l_hex2(I)->S:(str_concat (@l_byte2 (>> $0 8)) (@l_byte2 $0))
+fn l_hexof(I)->S:(str_concat (if (< $0 16) "" (@l_part (str_to_bytes "0123456789abcdef") (>> $0 4) (sadd (>> $0 4) 1))) (@l_part (str_to_bytes "0123456789abcdef") (band $0 15) (sadd (band $0 15) 1)))
+fn l_repr1(S S B)->S:(str_concat $0 (if (== $1 "\\") "\\\\" (if (== $1 "\n") "\\n" (if (== $1 "\t") "\\t" (if (== $1 "\r") "\\r" (if (& $2 (== $1 "'")) "\\'" (@l_repr2 $1 (@l_byte (str_to_bytes $1) 0))))))))
 fn l_repr(S)->S:
   (let ((one (>= (@l_find $0 "'") 0)) (two (>= (@l_find $0 "\"") 0)) (q (if (& one (! two)) "\"" "'"))) (str_concat (fold (@l_chars $0) q @l_repr1 (& one two)) q))
 fn l_product2([['0]] '0 ['0])->[['0]]:(list_push $0 (list_push $2 $1))
@@ -162,8 +185,9 @@ fn l_count_v1(I '0 '0)->I:(if (== $1 $2) (sadd $0 1) $0)
 fn l_count_v(['0] '0)->I:(fold $0 0 @l_count_v1 $1)
 fn l_count_s(S S)->I:(if (== $1 "") (sadd (@l_len $0) 1) (ssub (list_len (@l_split $0 $1)) 1))
 fn l_count([B])->I:(fold $0 0 @l_count1)
-fn l_sum1(I I)->I:(sadd $0 $1)
-fn l_sum([I])->I:(fold $0 0 @l_sum1)
+; a sum that is far stays as it is
+fn l_sum1(I I)->I:(if (@l_far $0) $0 (if (@l_far $1) $1 (sadd $0 $1)))
+fn l_sum([I] I)->(+ S I):(@l_kept (fold $0 0 @l_sum1) $1)
 fn l_abs(I)->I:(if (< $0 0) (ssub 0 $0) $0)
 ; both round down, so that a == a // b * b + a % b and a % b has the sign of b
 fn l_mod(I I I)->(+ S I):(if (== $1 0) (err (@l_on $2 "a division by zero")) (let ((r (smod_or $0 $1 0))) (ok (if (& (!= r 0) (!= (< r 0) (< $1 0))) (sadd r $1) r))))
@@ -190,7 +214,7 @@ fn l_char(S I I)->(+ S S):
     (if (@l_ascii b 0 (if (& (>= $1 0) (< $1 n)) (sadd $1 1) n)) (if (& (>= i 0) (< i n)) (ok (@l_part b i (sadd i 1))) (err (@l_on $2 (str_concat "no place " (i64_to_str $1))))) (@l_at (@l_chars $0) $1 $2)))
 fn l_join1((* S B) S S)->(* S B):(tup (if (.1 $0) (str_concat (.0 $0) (str_concat $2 $1)) $1) true)
 fn l_join([S] S)->S:(.0 (fold $0 (tup "" false) @l_join1 $1))
-fn l_text1([S] I)->[S]:(list_push $0 (i64_to_str $1))
+fn l_text1([S] I)->[S]:(list_push $0 (@l_sh_i $1))
 fn l_join_i([I] S)->S:(@l_join (fold $0 (list_new S) @l_text1) $1)
 fn l_cut_s(S I I)->S:(let ((n (str_len $0))) (if (== (@l_len $0) n) (@l_part (str_to_bytes $0) (@l_limit $1 n) (@l_limit $2 n)) (@l_join (@l_cut (@l_chars $0) $1 $2) "")))
 fn l_set_s(S I S I)->(+ S S):(match (@l_put (@l_chars $0) $1 $2 $3) ((e) (err e)) ((v) (ok (@l_join v ""))))
@@ -199,9 +223,13 @@ fn l_split1([S] Bytes Bytes I I)->[S] ~ $4:
   (if (<= $4 0) $0 (let ((i (@l_next $1 $2 $3))) (if (< i 0) (list_push $0 (@l_part $1 $3 (bytes_len $1))) (@l_split1 (list_push $0 (@l_part $1 $3 i)) $1 $2 (sadd i (bytes_len $2)) (- $4 1)))))
 fn l_split(S S)->[S]:(if (== $1 "") (@l_chars $0) (let ((b (str_to_bytes $0))) (@l_split1 (list_new S) b (str_to_bytes $1) 0 (sadd (bytes_len b) 1))))
 fn l_find(S S)->I:(if (== $1 "") 0 (let ((b (str_to_bytes $0)) (i (@l_next b (str_to_bytes $1) 0))) (if (<= i 0) i (@l_len1 b 0 0 i))))
-fn l_quote(S)->S:(@l_sh3 "\"" (@l_replace (@l_replace (@l_replace $0 "\\" "\\\\") "\"" "\\\"") "\n" "\\n") "\"")
+fn l_quote(S)->S:(@l_sh3 "\"" (@l_seen (@l_replace (@l_replace (@l_replace $0 "\\" "\\\\") "\"" "\\\"") "\n" "\\n")) "\"")
+; signs that can't be seen are written as in a program
+fn l_seen(S)->S:(let ((b (str_to_bytes $0))) (if (fold (range 0 (bytes_len b)) false @l_unseen b) (fold (@l_chars $0) "" @l_seen1) $0))
+fn l_unseen(B I Bytes)->B:(let ((c (@l_byte $2 $1))) (| $0 (| (< c 32) (>= c 127))))
+fn l_seen1(S S)->S:(str_concat $0 (let ((c (@l_byte (str_to_bytes $1) 0))) (if (== c 9) "\\t" (if (== c 13) "\\r" (if (| (< c 32) (>= c 127)) (@l_repr2 $1 c) $1)))))
 fn l_sh3(S S S)->S:(str_concat (str_concat $0 $1) $2)
-fn l_sh_i(I)->S:(i64_to_str $0)
+fn l_sh_i(I)->S:(if (@l_far $0) (@l_sh_far $0) (i64_to_str $0))
 ; `a and b` or `a or b` with values of different types: the truth, and the value in writing
 type Bt = (* B S)
 fn l_sh_bt(Bt)->S:(.1 $0)
@@ -233,11 +261,11 @@ fn l_replace1(S Bytes Bytes S I I I)->S ~ $6:
 fn l_replace(S S S)->S:(if (== $1 "") $0 (let ((b (str_to_bytes $0)) (a (str_to_bytes $1)) (i (@l_next b a 0))) (if (< i 0) $0 (@l_replace1 "" b a $2 0 i (sadd (bytes_len b) 2)))))
 fn l_starts(S S)->B:(== (bytes_slice (str_to_bytes $0) 0 (str_len $1)) (some (+ () Bytes) (str_to_bytes $1)))
 fn l_ends(S S)->B:(== (bytes_slice (str_to_bytes $0) (ssub (str_len $0) (str_len $1)) (str_len $0)) (some (+ () Bytes) (str_to_bytes $1)))
-fn l_blank(I)->B:(| (== $0 32) (& (>= $0 9) (<= $0 13)))
+fn l_blank(I)->B:(| (== $0 32) (| (& (>= $0 9) (<= $0 13)) (& (>= $0 28) (<= $0 31))))
 fn l_partition(S S)->(* S S S):(let ((i (@l_find $0 $1))) (if (< i 0) (tup $0 "" "") (tup (@l_cut_s $0 0 i) $1 (@l_cut_s $0 (sadd i (@l_len $1)) 9223372036854775807))))
 fn l_words1((* [S] I) I Bytes)->(* [S] I):
   (if (@l_blank (@l_byte $2 $1)) (tup (if (> $1 (.1 $0)) (list_push (.0 $0) (@l_part $2 (.1 $0) $1)) (.0 $0)) (sadd $1 1)) $0)
-fn l_words(S)->[S]:(let ((b (str_to_bytes (str_concat $0 " ")))) (.0 (fold (range 0 (bytes_len b)) (tup (list_new S) 0) @l_words1 b)))
+fn l_words(S)->[S]:(let ((b (str_to_bytes (str_concat (if (@l_is_ascii $0) $0 (@l_join (map (@l_chars $0) @l_usp1) "")) " ")))) (.0 (fold (range 0 (bytes_len b)) (tup (list_new S) 0) @l_words1 b)))
 fn l_step_s(S I I I I)->(+ S S):(match (@l_step (@l_chars $0) $1 $2 $3 $4) ((e) (err e)) ((v) (ok (@l_join v ""))))
 ; names and numbers, the signs listed in $1, and every other character that isn't blank
 fn l_sign(I S Bytes I)->I:(if (& (== $0 0) (== (bytes_slice $2 $3 (sadd $3 (str_len $1))) (some (+ () Bytes) (str_to_bytes $1)))) (str_len $1) $0)
@@ -249,7 +277,7 @@ fn l_tokens1((* [S] I I) I Bytes [S])->(* [S] I I):
           (let ((n (fold $3 0 @l_sign $2 $1)) (e (sadd $1 (if (> n 0) n (@l_size c))))) (tup (list_push l (@l_part $2 $1 e)) e -1))))))
 fn l_tokens(S S)->[S]:(let ((b (str_to_bytes (str_concat $0 " ")))) (.0 (fold (range 0 (bytes_len b)) (tup (list_new S) 0 -1) @l_tokens1 b (@l_words $1))))
 fn l_trim1((* I I) I Bytes)->(* I I):(if (@l_blank (@l_byte $2 $1)) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1)))
-fn l_trim(S)->S:(let ((b (str_to_bytes $0)) (r (fold (range 0 (bytes_len b)) (tup -1 0) @l_trim1 b))) (if (< (.0 r) 0) "" (@l_part b (.0 r) (.1 r))))
+fn l_trim(S)->S:(if (! (@l_is_ascii $0)) (@l_strip $0 (@l_spaces) 3) (let ((b (str_to_bytes $0)) (r (fold (range 0 (bytes_len b)) (tup -1 0) @l_trim1 b))) (if (< (.0 r) 0) "" (@l_part b (.0 r) (.1 r)))))
 fn l_lines(S)->[S]:(if (== $0 "") (list_new S) (@l_split (if (@l_ends $0 "\n") (@l_part (str_to_bytes $0) 0 (ssub (str_len $0) 1)) $0) "\n"))
 ; to a width: blanks before the text, or behind it for a negative width
 fn l_pad(S I)->S:(let ((p (@l_rep_s " " (ssub (@l_abs $1) (@l_len $0))))) (if (< $1 0) (str_concat $0 p) (str_concat p $0)))
@@ -274,15 +302,24 @@ fn l_small(I)->I:
     (if (| (| (@l_fromto c 65 90) (& (@l_fromto c 192 222) (!= c 215))) (| (& (@l_fromto c 913 939) (!= c 930)) (@l_fromto c 1040 1071))) (sadd c 32)
       (if (@l_fromto c 1024 1039) (sadd c 80) (if (| (& (@l_even c) (! o)) (& (@l_odd c) o)) (sadd c 1)
         (case c (376 255) (902 940) (904 941) (905 942) (906 943) (908 972) (910 973) (911 974) (1216 1231) (7838 223) (_ c))))))
-fn l_isletter(I)->B:
-  (let ((c $0)) (| (| (| (@l_letter c) (@l_in (list I 170 181 186 902 908) c)) (| (& (& (@l_fromto c 192 705) (!= c 215)) (!= c 247)) (| (@l_fromto c 880 883) (| (@l_fromto c 904 906) (& (@l_fromto c 910 1327) (& (& (!= c 930) (!= c 1014)) (! (@l_fromto c 1154 1161))))))))
-    (| (| (| (@l_fromto c 1329 1366) (@l_fromto c 1376 1416)) (| (@l_fromto c 1488 1514) (@l_fromto c 1568 1610))) (| (| (@l_fromto c 2308 2361) (@l_fromto c 3585 3632)) (| (@l_fromto c 7680 7957) (| (| (@l_fromto c 12353 12438) (@l_fromto c 12449 12538)) (| (@l_fromto c 13312 19903) (| (@l_fromto c 19968 40959) (@l_fromto c 44032 55203)))))))))
+; what every character is: where a run of one kind begins, times eight, and its kind, in four signs of 64. 0 nothing of these, 1 a letter, 2 a digit, 3 a digit that isn't decimal, 4 another number, 5 a blank, 6 a letter that is a number, 7 a sign that can't be seen
+fn l_uruns()->S:"0007001=001h003U00480062007@008900;H00<900?H00?p00@^00@h00D500D800EA00EH00E`00Ea00FC00FP00FY00Fa00G;00GA00GH00GT00Gi00H100Ji00K100Ni00O101H@01Hb01J@01L101LX01MQ01MX01Mb01Mi01_101_X01_b01`001`A01`a01`j01a001ab01ai01b101bH01bQ01bX01bb01e@01eI01oa01oj02@@02AA02V002V902Zi02[902[@02]102b802k102nH02nj02oH0307030a033W033X0341039H03<203=@03=b03>003>903JP03JY03Ja03K`03Ka03LY03Li03Mb03N203OA03OX03Oj03P003Qp03R103R803RA03V003YY03ea03g903g@03i203jA03nH03oQ03oa03pA03pH0401042a043A043H044Q044X04510458048104;804<104=H04>104A004A904Ai04B704B@04D104I@04LG04LH04PQ04W@04WY04Wa04Z104Z804[104]@04]c04_004_904a804aY04bX04bj04c804cI04f804fA04g804gA04gH04gb04h@04hY04ha04jb04ji04lQ04la04lj04m@04mc04o104o@04oT04p@04pQ04pX050Y051H051j0528052I0558055A0568056A056P056Y056i0571057@05;905;X05;b05;i05<c05>005>A05>X05@Y05Aa05Aj05B@05BI05E805EA05F805FA05FP05FY05G@05GY05Ga05J105J805L105L@05Lc05N005O905O@05PY05QX05Qj05R805RI05U805UA05V805VA05VP05VY05W@05WY05Wa05[Q05[a05[j05]@05]c05_005_905_D05`005aI05aP05aY05bH05bb05c805cA05ca05d905dH05dQ05dX05db05e005eI05eX05f105fH05fb05h@05k105k805mc05o405oH060Y061X061b0628062A0658065A067@067Y067a06;106;H06;Y06;a06<106<@06<c06>006?406?i06@106@806@Y06AX06Ab06B806BA06E806EA06FP06FY06G@06GY06Ga06KY06Ki06L106L@06Lc06N006N906NH06PQ06QX06Qb06R806RA06WH06WY06Wa06Yb06Yi06ZQ06Zi06[406[j06]@06]c06_406`806`A06a006aY06ci06dA06g@06gI06hP06hY06ha06i106ii06mc06o007090768076A076P0781078i07:207;@07@907@H07@Q07@X07@b07AH07AQ07DP07DY07Da07Dj07F807FA07FP07GY07Ga07H107HX07Hb07Hi07J207K@07KQ07L007P107P807T207UD07VP07X107Y007Y907^X07b107bX0801085H087j0882089@08:108:a08;A08;a08<908<@08<Y08<i08=b08>808>Y08@@08Ab08Ai08B208C@08D108Ha08Hj08I008IY08Ia08J108OH08OQ0998099A099a09:109:i09;109;809;A09;a09<109A809AA09Aa09B109F809FA09Fa09G109Gi09H109H809HA09Ha09I109Ji09K109R809RA09Ra09S109[H09^;09_D09`X09a109c009e109oa09p109pa0:090;=X0;=j0;@50;@90;CH0;D10;MH0;Me0;N90;O80;P10;R@0;Sj0;V@0;X10;Z@0;]10;^X0;^b0;_80;a10;gP0;kj0;l00;lQ0;lX0;m20;n@0;o40;p@0<1h0<1i0<220<3@0<410<?80<@10<@X0<@j0<E80<EA0<EH0<F10<Na0<P10<Si0<Xc0<Z10<^a0<_10<_X0<a10<fP0<g10<j@0<k20<lC0<lH0=010=2i0=410=:X0=@20=A@0=B20=C@0=Dj0=E00=PY0=VP0=XY0=YX0=Z20=[@0=aI0=e80=fb0=g20=hA0=ma0>010>4P0>820>9@0>9Y0>:20>;A0>?a0>@10>A80>B10>GH0>GY0>H00>M90>MX0>Mb0>NP0>NY0>Ni0>OA0>OH0>P10>i00?010?Ra0?S10?Sa0?T10?Xa0?Y10?Ya0?Z10?[00?[90?[@0?[I0?[P0?[Y0?[a0?[j0?`a0?a10?gX0?gb0?hX0?hb0?hi0?iA0?iX0?ib0?jX0?k10?kP0?kb0?lP0?m10?nX0?oA0?oX0?ob0?pX0@050@1O0@200@550@5G0@5n0@600@;n0@<70@<X0@<h0@>30@>90@>@0@>S0@?@0@?j0@@30@A@0@B10@CX0@PA0@PH0@Pj0@Q00@QA0@RP0@RY0@Ra0@S90@Sa0@TQ0@TX0@Tb0@Ti0@U10@U80@UA0@Ua0@Uj0@W@0@WQ0@X00@XY0@Y@0@Yb0@Yi0@Z40@aI0@a]0@b@0B<30B=<0B>S0B?]0BA30BB<0BCP0BMC0BML0BN[0BOe0BOl0BP00C_d0C`m0Ca30Cb<0CbC0CcL0CcP0F010FLX0FMI0FMi0FNA0FNP0FO]0FOa0FP10FTa0FTj0FU00FUY0FUa0FV10F^00F^j0F_00Fa10Fci0Fe10Fei0Ff10Ffi0Fg10Fgi0Fh10Fhi0Fi10Fii0Fj10Fji0Fk10Fki0Fl10Fli0G5j0G600H050H080H0Y0H0m0H100H4<0H5@0H690H6a0H740H7I0H7X0H890HBi0HCY0HD00HD90HOH0HOQ0HP00HPY0HV00HV90Hbi0HcD0Hca0He10Hi00Ho10I000I440I5@0I940I:00I:<0I<00I@40IA@0IF<0IH00J010J0_0J0b0J@N0J@Q0L5F0L5I0MY_0MYb0Vi00W060W090W0N0W0Q0W0o0W110W1>0W1A0W4V0W4Y0W;_0W;b0WAV0WAY0WBV0WBY0WBg0WBj0WEV0WEY0WGo0WH90WKo0WL10WM60WM90WQ_0WQb0W_60W_90Wn>0WnA0X0g0X0j0XPV0XPY0XXg0XXj0X^>0X^A0X^N0X^Q0X^_0X^b0YX>0YXA0YXN0YXb0YYV0YYY0Yi>0YiY0[KN0[KQ0]N>0]NA0]O>0]OA0`?F0`?I0`Og0`P10`QV0`Qj0`R60`R90bJ60bJ90bOg0bOj0bYV0bYY0dkF0dkI0gSg0gSj0hPg0hPj0jcg0jcj0l?g0l?j0lB_0lBb0mn_0mnb10@g10@j125V125Y16Eg16Ej16FN16FQ16V616V9191g191j1:E>1:EA1;4>1;4A1;8g1;8j1;9V1;9Y1;?61;?91;Ng1;Nj1BAX1BJ11BOa1BP11C1X1C211C421C5A1C5P1C811C=i1C?j1CCa1CD11CLe1CN01CRj1CT01CTA1Cb81CbI1CjH1Ck11Ck@1CkI1CkP1CkY1Cl@1CoA1D0@1D0I1D0a1D0j1D1H1D1Q1D4H1D641D6a1D811D>P1D@A1DFP1DJ21DK@1DNA1DO01DOI1DOP1DOY1DOi1DP21DQA1DTa1DV11DXi1D]11D`X1DaQ1DgH1Djj1Dk21Dl@1Dm11DmX1Dmb1Do21DpA1Dpi1E011E581E811E8H1E8Q1E9P1E:21E;@1E<11E>i1E?A1E?H1E?b1EF01EF91EF@1EFY1EFi1EG91EGa1EH11EH81EHA1EHH1EKI1EKa1EL11EMH1ENA1ENX1EP91EPi1EQ91EQi1ER91ERi1ET11ETi1EU11EUi1EV11E[H1E[Q1E^@1E_11EmH1Eo21Ep@1F011[eP1[g11[ii1[jI1[pP1a071mP11m^N1m^Q1m_N1m_Q1m`61m`91mgF1mgI1mk>1mkA1mkN1mkQ1mp_1mpb1n=a1n>11nK@1nP11nPi1nRI1nS01nSY1nSa1nSj1nU81nUA1nVi1nW11nWX1nWb1nWi1nX11nX@1nXI1nXX1nXb1ng@1nkI1oWa1oZ11oc01ocA1oj01oo11opP1p>11p>X1p>b1pOX1pOp1pP01pR21pS@1pT91pWH1pX91p[H1p]b1phi1piA1pj01pjA1pk01pkA1pl01plA1plX1pp?1ppP2001201P201Y204i2051207H207Q207a207j209a20:120;a20@120OH20Pm20VP20X420`820bD20bP21@121CX21D121J821L<21OP21P121T421TP21UY21X<21XA21YD21YH21Z121_a21a121da21e121iP21j121k021k<21ka220122Ca22D222E@22F122JP22K122OP22P122U022V122]P22_122`H22`Q22bH22bQ22cH22cQ22ca22cj22e@22eI22g@22gI22h@22hI22hX230123Vi23X123Za23]123^023a123aa23aj23g823gA23hH2401240a24112418241A246a246j2478247Q247X247j24:a24;424<124>i24?<24@124Ci24Dm24F024L124NH24NQ24Na24OL24P124Re24SP24T124W@24a124h024hT24hb24i424k024kD250125082521252P252Y25302539256a2583258T259825<125?]25?i25@125C]25D025H125I025I925LX25ML25N025P125Va25X125Za25[425]125_H25`425a125c@25f<25g02601269826@126FH26H126NH26OD26P126TP26V226W@27<327=<27?i27@127E@27F127F@27P127S]27Tj27U027V127Xa27Z<27ZX27_127a@27g127i]27jP27m127oi280I287028:C28;L28<c28>028>928>H28>Y28>a28@I28F028G`28Ga28I`28Ia28J128M828N228O@28PI28Ti28Vc28X028XQ28XX28Xj28Y028Z128_H28_b28_i28aI28gH28i928iX28k228lA28lH28lQ28lX28m<28oX2901292@292I295P297j298829@129@i29A129A829AA29Aa29Aj29Ca29Cj29E829F129Ki29N229O@29PY29QX29Qj29R829RI29U829UA29V829VA29VP29VY29W@29WY29Wa29Z129Z829[Y29]@2:012:6X2:8j2:9H2::22:;@2:;j2:<@2:@12:F02:HQ2:Ha2:Hj2:I02:J22:K@2:a12:fi2:l12:lP2;012;602;8Q2;8X2;:22;;@2;@12;EH2;G12;G82;H22;I@2;P12;SH2;V22;WD2;WP2;X12;Xi2<012<5P2<D12<L22<MD2<NH2<Oj2<Pi2<Q92<Q@2<QQ2<RP2<RY2<Ri2<S12<V02<Wj2<X02<X92<X@2<Z22<[@2<e12<f02<fA2<k82<m92<m@2<mI2<mP2=012=082=1I2=6H2=7A2=7H2=:12=:82=;Q2=A@2=CY2=Ca2=F12=O82>012>182>1A2>5i2>812>882>:22>;D2>=X2>>A2>B02>P12>Pi2>Q12>Q@2>QI2>V82>Xb2>Xi2>Z22>[@2>]12>]a2>]j2>^82>^A2>b@2>d12>d82>e22>f@2?L12?NH2?PA2?PH2?PQ2?R82?RA2?VP2?Z22?[@2?g12?g82?i42?kX2@012Ad@2B042B=i2B@12BXP2Gc12Go82H012J672J802J892J8i2R012S8i2e012f782f812f;i2f<22f=@2f>12fGi2fH22fI@2fJ12fMa2fP12fV02fX12fXP2fZ22f[@2f[L2f]@2f]I2f`02f`Y2fc02h812h@42hBi2hP12hYH2hZ12hZ82hcI2he02hm12hm@2hmI2hmP2i0133p0340136Ja36P136Q83Go13GoP3GoY3GpP3GpY3Gpi3H013HTH3HVA3HVH3HZ13HZH3HZY3HZa3H]Q3H^03H_13IOP3N013N=H3N>13N?X3N@13NA83NB13NC@3ND73NDP3X_O3X`H3YH43YJP3YL43YNP3Y]43Y`83Z013Z:X3Z:b3ZCX3ZCb3ZD03ZDA3ZDH3ZDY3ZDi3ZE93ZEX3ZEb3ZG@3ZGI3ZGP3ZGY3ZHP3ZHY3ZPa3ZPj3ZQH3ZQY3ZRX3ZRb3ZSX3ZSb3ZW@3ZWI3ZWi3ZX13ZXX3ZXb3ZXi3ZYA3ZZ83ZZA3[Da3[E13[H83[HA3[KH3[KQ3[OH3[OQ3[RX3[Rb3[VX3[Vb3[Yi3[Z13[^i3[_13[b83[bA3[f83[fA3[iH3[iQ3[jP3[jc3]003`P13`Si3`TY3`UH3a613a=a3aP13aUX3aVj3aWa3aX23aY@3aYb3aYi3bB13bEa3bH13bMP3bN23bO@3cJ13cMP3cN23cO@3dm13dmi3dn13dnP3dnY3dni3do13dpi3e013eHX3eHm3eJ03eP13eXP3eYI3eYP3eZ23e[@3g><3gEP3gE]3gF03gF<3gFX3gP<3gUa3gUm3gWa3h013h0P3h0Y3h403h493h4H3h4Q3h4X3h4j3h503h593h6H3h6Q3h703h793h7@3h7I3h7P3h8A3h8H3h8j3h903h993h9@3h9I3h9P3h9Y3h:03h:93h:H3h:Q3h:X3h:j3h;03h;93h;@3h;I3h;P3h;Y3h;a3h;j3h<03h<93h<H3h<Q3h<X3h<j3h=H3h=Q3h>H3h>Q3h?03h?93h?X3h?b3h?i3h@13hA@3hAI3hCP3hD93hDP3hDY3hE@3hEI3hGP3iP33iQL3iQX3no23np@4001400>400A40<V40<Y40LF40LI40T>40TA44UF44UI44aN44aQ44bV44bY44dV44dY45MF45MI45O_45Ob45S>45SA4Ac64Ac94Dd64Dd94MSN4MSQ4b=_4b=b5CL05CP15KW@5KX15L3a5L415WD@5WF15fm85fo15h;a5m015mB65mB95n3a600169YH69Z16Ag0L00?L00@L047L0@0N007OppaP007Qppa"
+fn l_urun1(I I Bytes I)->I:(let ((b (@l_byte $2 (@l_xu (@l_xm $3 4) $1)))) (@l_xu (@l_xm $0 64) (@l_xd b (if (> b 92) 49 48))))
+fn l_urun(Bytes I)->I:(fold (range 0 4) 0 @l_urun1 $0 $1)
+fn l_uhalf((* I I) I Bytes I)->(* I I):(let ((m (sdiv_or (sadd (.0 $0) (.1 $0)) 2 0))) (if (<= (sdiv_or (@l_urun $2 m) 8 0) $3) (tup m (.1 $0)) (tup (.0 $0) m)))
+fn l_ukind(I)->I:(let ((b (str_to_bytes (@l_uruns)))) (band (@l_urun b (.0 (fold (range 0 11) (tup 0 (sdiv_or (bytes_len b) 4 0)) @l_uhalf b $0))) 7))
+fn l_isletter(I)->B:(if (< $0 128) (@l_letter $0) (let ((k (@l_ukind $0))) (| (== k 1) (== k 6))))
+; are all characters of one of the kinds whose bits $1 has
+fn l_ukinds1(B S I)->B:(if $0 (!= (band (>> $2 (@l_ukind (@l_code $1))) 1) 0) false)
+fn l_ukinds(S I)->B:(fold (@l_chars $0) (!= $0 "") @l_ukinds1 $1)
+fn l_usp1(S)->S:(if (== (@l_ukind (@l_code $0)) 5) " " $0)
+fn l_spaces()->S:" \t\n\r                 　"
 fn l_alpha2(B S)->B:(& $0 (@l_isletter (@l_code $1)))
-fn l_alnum2(B S)->B:(& $0 (let ((c (@l_code $1))) (| (@l_isletter c) (@l_digit c))))
+fn l_alnum2(B S)->B:(& $0 (let ((c (@l_code $1))) (| (@l_isletter c) (!= (band (>> 28 (@l_ukind c)) 1) 0))))
 fn l_digit(I)->B:(& (>= $0 48) (<= $0 57))
 fn l_letter(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)))
 fn l_digits1(B I Bytes)->B:(if $0 (@l_digit (@l_byte $2 $1)) false)
-fn l_digits(S)->B:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_digits1 b))
+fn l_digits(S)->B:(if (! (@l_is_ascii $0)) (@l_ukinds $0 12) (let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_digits1 b)))
 fn l_alpha1(B I Bytes)->B:(if $0 (@l_letter (@l_byte $2 $1)) false)
 fn l_alpha(S)->B:(if (! (@l_is_ascii $0)) (fold (@l_chars $0) true @l_alpha2) (let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_alpha1 b)))
 fn l_alnum1(B I Bytes)->B:(if $0 (let ((b (@l_byte $2 $1))) (| (@l_letter b) (@l_digit b))) false)
@@ -291,7 +328,7 @@ fn l_alnum(S)->B:(if (! (@l_is_ascii $0)) (fold (@l_chars $0) true @l_alnum2) (l
 fn l_int1(I I Bytes)->I:(sadd (smul $0 10) (ssub (@l_byte $2 $1) 48))
 fn l_int(S I)->(+ S I):
   (let ((t (@l_trim $0)) (neg (@l_starts t "-")) (d (if neg (@l_part (str_to_bytes t) 1 (str_len t)) t)) (n (fold (range 0 (str_len d)) 0 @l_int1 (str_to_bytes d))))
-    (if (& (@l_digits d) (< (str_len d) 19)) (ok (if neg (ssub 0 n) n)) (err (@l_on $1 (str_concat "not a number: '" (str_concat $0 "'"))))))
+    (if (@l_digits d) (@l_kept (if neg (ssub 0 n) n) $1) (err (@l_on $1 (str_concat "not a number: '" (str_concat $0 "'"))))))
 fn l_ord(S I)->(+ S I):
   (let ((b (str_to_bytes $0)) (c (@l_byte b 0)) (x (band (@l_byte b 1) 63)) (y (band (@l_byte b 2) 63)) (z (band (@l_byte b 3) 63)))
     (if (!= (@l_len $0) 1) (err (@l_on $1 "ord needs one character"))
@@ -301,7 +338,7 @@ fn l_chr(I I)->(+ S S):
   (let ((l (if (< $0 128) (list I $0) (if (< $0 2048) (list I (bor 192 (>> $0 6)) (@l_low $0 0)) (if (< $0 65536) (list I (bor 224 (>> $0 12)) (@l_low $0 6) (@l_low $0 0)) (list I (bor 240 (>> $0 18)) (@l_low $0 12) (@l_low $0 6) (@l_low $0 0)))))))
     (if (& (>= $0 0) (< $0 1114112)) (match (bytes_to_str (u8_list_to_bytes l)) ((_) (err (@l_on $1 "no such character"))) ((s) (ok s))) (err (@l_on $1 "no such character"))))
 
-; ---- patterns: Python's re without look-ahead, and with \1 only behind a group of one character, in steps bounded by pattern times text ----
+; ---- patterns: Python's re, with groups in (?= .. ) as (?:..) only, and with \1 only behind a group of one character, in steps bounded by pattern times text ----
 ; A pattern becomes steps (op, x, y, ranges) with relative places, so that parts can be joined and copied. Ops: 0 the end, 1 a character in the ranges,
 ; 2 one outside them, 3 go on at +x, 4 at +x or else at +y, 5 note this place as x, 6 the start, 7 the end (x: not before a last newline), 8 an edge of a word, 9 none, 10 the next character is the same as the one before
 ; Small functions around operations with several cases: the prover follows at most 512 paths through one function
@@ -316,16 +353,25 @@ fn l_xopt([(* I I I [I])] B)->[(* I I I [I])]:(let ((out (@l_xu (list_len $0) 1)
 fn l_xalt([(* I I I [I])] [(* I I I [I])])->[(* I I I [I])]:(@l_cat (@l_cat (@l_cat (@l_xi 4 1 (@l_xu (list_len $0) 2)) $0) (@l_xi 3 (@l_xu (list_len $1) 1) 0)) $1)
 fn l_xrep1([(* I I I [I])] I [(* I I I [I])] B)->[(* I I I [I])]:(@l_xopt (@l_cat $2 $0) $3)
 fn l_xrep([(* I I I [I])] I I B)->[(* I I I [I])]:(@l_cat (@l_rep $0 $1) (if (< $2 0) (@l_xstar $0 $3) (fold (range 0 (@l_xd $2 $1)) (list_new (* I I I [I])) @l_xrep1 $0 $3)))
-; the ranges of \d \w \s, and the character of an escape or -1
-fn l_xkind(I)->[I]:(if (== $0 100) (list I 48 57) (if (== $0 119) (list I 48 57 65 90 95 95 97 122) (if (== $0 115) (list I 9 13 32 32) (list_new I))))
+; the ranges of \d \w \s, and the character of an escape or -1. Beyond the first 128, a letter stands 16777216 above its code, a blank 33554432 and a digit 67108864
+fn l_xkind(I)->[I]:(if (== $0 100) (list I 48 57 67108864 83886079) (if (== $0 119) (list I 48 57 65 90 95 95 97 122 16777216 33554431 67108864 83886079) (if (== $0 115) (list I 9 13 28 32 33554432 50331647) (list_new I))))
+fn l_xkinded(I)->I:(if (< $0 128) $0 (@l_xu $0 (case (@l_ukind $0) (0 0) (5 33554432) (2 67108864) (_ 16777216))))
+; a range of characters, with all that lies in it
+fn l_xspread([I] I I)->[I]:
+  (if (< $2 128) (list_push (list_push $0 $1) $2) (if (== $1 $2) (list_push (list_push $0 (@l_xkinded $1)) (@l_xkinded $1))
+    (let ((a (if (< $1 128) 128 $1))) (@l_cat (list_push (list_push $0 $1) $2) (list I (@l_xu a 16777216) (@l_xu $2 16777216) (@l_xu a 33554432) (@l_xu $2 33554432) (@l_xu a 67108864) (@l_xu $2 67108864))))))
 fn l_xesc(I)->I:(case $0 (110 10) (116 9) (114 13) (102 12) (118 11) (_ (if (| (& (>= $0 48) (<= $0 57)) (| (& (>= $0 65) (<= $0 90)) (| (& (>= $0 97) (<= $0 122)) (<= $0 0)))) -1 $0)))
 fn l_xcode1(I I Bytes I)->I:(@l_xu (@l_xm $0 64) (band (@l_byte $2 (@l_xu $3 (@l_xu $1 1))) 63))
 fn l_xcode(Bytes I)->I:(let ((c (@l_byte $0 $1)) (n (@l_size c))) (if (== n 1) c (fold (range 0 (@l_xd n 1)) (band c (if (== n 2) 31 (if (== n 3) 15 7))) @l_xcode1 $0 $1)))
 ; one character of a pattern: its code (-1: an escape that isn't known) and the place behind it
-fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (tup (@l_xesc (@l_byte $0 (@l_xu $1 1))) (@l_xu $1 2)) (tup (@l_xcode $0 $1) (@l_xu $1 (@l_size c)))))
+fn l_xhexd(I)->I:(if (@l_fromto $0 48 57) (@l_xd $0 48) (if (@l_fromto $0 97 102) (@l_xd $0 87) (if (@l_fromto $0 65 70) (@l_xd $0 55) -1)))
+fn l_xhex1(I I Bytes I)->I:(let ((d (@l_xhexd (@l_byte $2 (@l_xu $3 $1))))) (if (| (< $0 0) (< d 0)) -1 (@l_xu (@l_xm $0 16) d)))
+; the character that the backslash at place $1 and what follows it stand for: \n \. \x41 \u00e9
+fn l_xescs(Bytes I)->(* I I):(let ((c (@l_byte $0 (@l_xu $1 1)))) (case c (120 (tup (fold (range 0 2) 0 @l_xhex1 $0 (@l_xu $1 2)) (@l_xu $1 4))) (117 (tup (fold (range 0 4) 0 @l_xhex1 $0 (@l_xu $1 2)) (@l_xu $1 6))) (48 (tup 0 (@l_xu $1 2))) (_ (tup (@l_xesc c) (@l_xu $1 2)))))
+fn l_xitem(Bytes I)->(* I I):(let ((c (@l_byte $0 $1))) (if (== c 92) (if (== (@l_byte $0 (@l_xu $1 1)) 98) (tup 8 (@l_xu $1 2)) (@l_xescs $0 $1)) (tup (@l_xcode $0 $1) (@l_xu $1 (@l_size c)))))
 ; what lies outside of ranges that stand in ascending order
 fn l_xnot1((* [I] I) I [I])->(* [I] I):(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (tup (if (< (.1 $0) a) (list_push (list_push (.0 $0) (.1 $0)) (@l_xd a 1)) (.0 $0)) (@l_xu b 1)))
-fn l_xnot([I])->[I]:(let ((r (fold (range 0 (sdiv_or (list_len $0) 2 0)) (tup (list_new I) 0) @l_xnot1 $0))) (list_push (list_push (.0 r) (.1 r)) 1114111))
+fn l_xnot([I])->[I]:(let ((r (fold (range 0 (sdiv_or (list_len $0) 2 0)) (tup (list_new I) 0) @l_xnot1 $0))) (list_push (list_push (.0 r) (.1 r)) 134217727))
 ; the ranges of \d \w \s, and of \D \W \S
 fn l_xkinds(I)->[I]:(let ((k (@l_xkind $0)) (n (@l_xkind (@l_xu $0 32)))) (if (> (list_len k) 0) k (if (> (list_len n) 0) (@l_xnot n) k)))
 ; [..] from place $1: its ranges and the place behind it, -1 if it isn't closed, -2 if something in it isn't known
@@ -334,7 +380,7 @@ fn l_xclass(Bytes I [I] B I)->(* [I] I) ~ $4:
     (if (| (<= $4 0) (>= $1 (bytes_len $0))) (tup $2 -1)
       (if (& (== c 93) (! $3)) (tup $2 (@l_xu $1 1))
         (if (& (== c 92) (> (list_len k) 0)) (@l_xclass $0 (@l_xu $1 2) (@l_cat $2 k) false (- $4 1))
-          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (list_push (list_push $2 (.0 a)) (.0 z)) false (- $4 1)))))))
+          (if (| (< (.0 a) 0) (< (.0 z) (.0 a))) (tup $2 -2) (@l_xclass $0 (.1 z) (@l_xspread $2 (.0 a) (.0 z)) false (- $4 1)))))))
 ; digits from place $1: their value or -1, and the place behind them
 fn l_xnum(Bytes I I I)->(* I I) ~ $3:(let ((c (@l_byte $0 $1))) (if (| (<= $3 0) (| (< c 48) (> c 57))) (tup $2 $1) (@l_xnum $0 (@l_xu $1 1) (@l_xu (@l_xm (if (< $2 0) 0 $2) 10) (@l_xd c 48)) (- $3 1))))
 ; {2} {2,} {,3} {2,3} at place $1: least, most (-1: any), the place behind it or -1 if the bracket is only a character
@@ -353,12 +399,25 @@ fn l_xclose((* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I))->[(* I I I 
     (if (< g 0) e (@l_cat (@l_cat (@l_xi 5 (@l_xm g 2) 0) e) (@l_xi 5 (@l_xu (@l_xm g 2) 1) 0))))
 fn l_xopen((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):(tup (list_push (.0 $0) (tup (list_new [(* I I I [I])]) (list_new (* I I I [I])) (list_new (* I I I [I])) $1)) $2 (if (< $1 0) (.2 $0) (@l_xu (.2 $0) 1)) (.3 $0))
 fn l_xpop1([(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)])->[(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)]:(match (list_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
-; (?=x) -2, (?!x) -3, (?<=x) -4 and (?<!x) -5 look at the character ahead or behind, one character or class: step 11 with the place, and 1 for a class turned round + 2 for "not"
+; (?=x) -2, (?!x) -3, (?<=x) -4 and (?<!x) -5 look at what is ahead or behind. One character or class: step 11 with the place, and 1 for a class turned round + 2 for "not".
+; More: step 12 with how far back it begins, 1 for "not", and its own steps as numbers. l_xready puts in their place, for one text, where they match.
+fn l_xnumbers1([I] (* I I I [I]))->[I]:(@l_cat (list_push (list_push (list_push (list_push $0 (.0 $1)) (.1 $1)) (.2 $1)) (list_len (.3 $1))) (.3 $1))
+fn l_xnumbers([(* I I I [I])])->[I]:(fold $0 (list_new I) @l_xnumbers1)
+fn l_xsteps1((* [(* I I I [I])] [I]) I)->(* [(* I I I [I])] [I]):
+  (let ((b (list_push (.1 $0) $1)) (n (list_len b))) (if (& (>= n 4) (== n (@l_xu (@l_xg b 3 0) 4))) (tup (list_push (.0 $0) (tup (@l_xg b 0 0) (@l_xg b 1 0) (@l_xg b 2 0) (@l_cut b 4 n))) (list_new I)) (tup (.0 $0) b)))
+fn l_xsteps([I])->[(* I I I [I])]:(.0 (fold $0 (tup (list_new (* I I I [I])) (list_new I)) @l_xsteps1))
+fn l_xlong(B (* I I I [I]))->B:(| $0 (== (.0 $1) 12))
+fn l_xgrouped(B (* I I I [I]))->B:(| $0 (| (== (.0 $1) 5) (== (.0 $1) 12)))
+fn l_xforked(B (* I I I [I]))->B:(| $0 (| (== (.0 $1) 3) (== (.0 $1) 4)))
+fn l_xwide(I (* I I I [I]))->I:(if (| (== (.0 $1) 1) (== (.0 $1) 2)) (@l_xu $0 1) $0)
+fn l_xlooks((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) [(* I I I [I])] I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
+  (if (fold $1 false @l_xgrouped) (@l_xbad $0 "a group in (?= (?! (?<= (?<! is written (?:..)") (if (& (< $2 -3) (fold $1 false @l_xforked)) (@l_xbad $0 "what stands behind (?<= (?<! has one length, without | * + ?")
+    (@l_xedge $0 (list (* I I I [I]) (tup 12 (if (< $2 -3) (fold $1 0 @l_xwide) 0) (if (| (== $2 -3) (== $2 -5)) 1 0) (@l_xnumbers (@l_cat $1 (@l_xi 0 0 0))))) $3)))
 fn l_xlook((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) [(* I I I [I])] I I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (if (> $2 -2) (@l_xatom $0 $1 $3)
     (let ((e (@l_xg $1 0 (tup 0 0 0 (list_new I)))) (not (| (== $2 -3) (== $2 -5))))
       (if (& (== (list_len $1) 1) (| (== (.0 e) 1) (== (.0 e) 2))) (@l_xedge $0 (list (* I I I [I]) (tup 11 (if (< $2 -3) -1 0) (@l_xu (@l_xd (.0 e) 1) (if not 2 0)) (.3 e))) $3)
-        (@l_xbad $0 "behind (?= (?! (?<= (?<! stands one character or class"))))
+        (@l_xlooks $0 $1 $2 $3))))
 fn l_xshut((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((n (list_len (.0 $0)))) (if (< n 2) (@l_xbad $0 "a closing bracket too many")
     (@l_xlook (tup (fold (range 0 (@l_xd n 1)) (list_new (* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)) @l_xpop1 (.0 $0)) $1 (.2 $0) (.3 $0)) (@l_xclose (@l_xtop $0)) (.3 (@l_xtop $0)) $1)))
@@ -382,14 +441,14 @@ fn l_xagain((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) 
     (if (| one (& (== (.0 a) 10) (== (.1 a) $1))) (@l_xatom $0 (@l_cat (@l_xi 10 $1 0) (@l_xset 2 (list_new I))) $2)
       (@l_xbad $0 "\\1 stands only right behind the group 1 of one character, as in (.)\\1*")))
 fn l_xback((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
-  (let ((c (@l_byte $2 (@l_xu $1 1))) (k (@l_xkind c)) (u (@l_xkind (@l_xu c 32))) (e (@l_xesc c)) (nx (@l_xu $1 2)))
+  (let ((c (@l_byte $2 (@l_xu $1 1))) (k (@l_xkind c)) (u (@l_xkind (@l_xu c 32))) (es (@l_xescs $2 $1)) (e (.0 es)) (nx (@l_xu $1 2)))
     (if (> (list_len k) 0) (@l_xatom $0 (@l_xset 1 k) nx) (if (> (list_len u) 0) (@l_xatom $0 (@l_xset 2 u) nx)
       (case c (98 (@l_xedge $0 (@l_xi 8 0 0) nx)) (66 (@l_xedge $0 (@l_xi 9 0 0) nx)) (65 (@l_xedge $0 (@l_xi 6 3 0) nx)) (90 (@l_xedge $0 (@l_xi 7 1 0) nx))
-        (_ (if (& (>= c 49) (<= c 57)) (@l_xagain $0 (@l_xd c 48) nx) (if (< e 0) (@l_xbad $0 "an escape that isn't known") (@l_xatom $0 (@l_xset 1 (list I e e)) nx))))))))
+        (_ (if (& (>= c 49) (<= c 57)) (@l_xagain $0 (@l_xd c 48) nx) (if (< e 0) (@l_xbad $0 "an escape that isn't known") (@l_xatom $0 (@l_xset 1 (@l_xspread (list_new I) e e)) (.1 es)))))))))
 fn l_xsquare((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (let ((no (== (@l_byte $2 (@l_xu $1 1)) 94)) (r (@l_xclass $2 (@l_xu $1 (if no 2 1)) (list_new I) true (bytes_len $2))))
     (if (== (.1 r) -1) (@l_xbad $0 "a [ is open at the end") (if (< (.1 r) 0) (@l_xbad $0 "something between [ and ] isn't known") (@l_xatom $0 (@l_xset (if no 2 1) (.0 r)) (.1 r)))))
-fn l_xchar((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):(let ((c (@l_xcode $2 $1))) (@l_xatom $0 (@l_xset 1 (list I c c)) (@l_xu $1 (@l_size (@l_byte $2 $1)))))
+fn l_xchar((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):(let ((c (@l_xcode $2 $1))) (@l_xatom $0 (@l_xset 1 (@l_xspread (list_new I) c c)) (@l_xu $1 (@l_size (@l_byte $2 $1)))))
 fn l_xread((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I Bytes)->(* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S):
   (if (| (< $1 (.1 $0)) (!= (.3 $0) "")) $0
     (let ((nx (@l_xu $1 1)) (m (@l_xmany $2 $1)))
@@ -399,11 +458,20 @@ fn l_xread((* [(* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)] I I S) I
         (123 (if (< (.2 m) 0) (@l_xchar $0 $1 $2) (@l_xtimes $0 $2 (.0 m) (.1 m) (.2 m))))
         (_ (@l_xchar $0 $1 $2)))))
 ; the steps of a pattern and the number of its groups
-fn l_x(S I)->(+ S (* [(* I I I [I])] I)):
+fn l_x(S I)->(+ S (* [(* I I I [I])] I)):(@l_x0 (@l_xany $0) $1)
+; (?s:.) is any character
+fn l_xany(S)->S:(if (| (>= (@l_find $0 "\\(?s:") 0) (>= (@l_find $0 "[(?s:") 0)) $0 (@l_replace $0 "(?s:.)" "[\\s\\S]"))
+fn l_x0(S I)->(+ S (* [(* I I I [I])] I)):
   (let ((b (str_to_bytes $0)) (e (if (@l_starts $0 "(?") (@l_find $0 ")") -1)) (fl (@l_part b 2 e)) (on (& (!= fl "") (@l_flags fl))) (rest (if on (@l_part b (@l_xu e 1) (bytes_len b)) $0)) (pt (if (& on (>= (@l_find fl "s") 0)) (@l_dots rest) rest)))
-    (let ((r (if (& on (>= (@l_find fl "i") 0)) (@l_x2 pt $1) (@l_x1 pt $1 0))?)) (ok (if (& on (>= (@l_find fl "m") 0)) (tup (map (.0 r) @l_xlines) (.1 r)) r))))
+    (let ((r (if (& on (>= (@l_find fl "i") 0)) (@l_x2 pt $1) (@l_x1 pt $1 0))?)) (let ((q (if (& on (>= (@l_find fl "a") 0)) (tup (map (.0 r) @l_xnear) (.1 r)) r))) (ok (if (& on (>= (@l_find fl "m") 0)) (tup (map (.0 q) @l_xlines) (.1 q)) q)))))
+fn l_xnear((* I I I [I]))->(* I I I [I]):(if (== (.0 $0) 12) (tup 12 (.1 $0) (.2 $0) (@l_xnumbers (map (@l_xsteps (.3 $0)) @l_xnear0))) (@l_xnear0 $0))
+fn l_xnear0((* I I I [I]))->(* I I I [I]):(let ((k (.0 $0))) (tup k (if (| (== k 8) (== k 9)) 1 (.1 $0)) (.2 $0) (if (| (== k 1) (== k 2)) (fold (range 0 (sdiv_or (list_len (.3 $0)) 2 0)) (list_new I) @l_xnear1 (.3 $0)) (.3 $0))))
+fn l_xnear1([I] I [I])->[I]:
+  (let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0)))
+    (if (== (@l_xd b a) 16777215) $0 (list_push (list_push $0 (if (& (== b 134217727) (> a 128)) 128 a)) b)))
 ; (?m): ^ and $ stand at every line
-fn l_xlines((* I I I [I]))->(* I I I [I]):(let ((k (.0 $0)) (z (== (.1 $0) 0))) (if (& z (== k 6)) (tup 6 1 0 (.3 $0)) (if (& z (== k 7)) (tup 7 2 0 (.3 $0)) $0)))
+fn l_xlines((* I I I [I]))->(* I I I [I]):(if (== (.0 $0) 12) (tup 12 (.1 $0) (.2 $0) (@l_xnumbers (map (@l_xsteps (.3 $0)) @l_xlines1))) (@l_xlines1 $0))
+fn l_xlines1((* I I I [I]))->(* I I I [I]):(let ((k (.0 $0)) (z (== (.1 $0) 0))) (if (& z (== k 6)) (tup 6 1 0 (.3 $0)) (if (& z (== k 7)) (tup 7 2 0 (.3 $0)) $0)))
 fn l_flags1(B S)->B:(& $0 (>= (@l_find "aims" $1) 0))
 fn l_flags(S)->B:(fold (@l_chars $0) true @l_flags1)
 ; every . outside of [..] as any character: text, behind a backslash, in a [..]
@@ -413,24 +481,26 @@ fn l_dots1((* S B I) S)->(* S B I):
       (tup (str_concat o $1) false (if (& (== $1 "]") (> k 1)) 0 (if (& (== $1 "^") (== k 1)) 1 2)))))))
 fn l_dots(S)->S:(.0 (fold (@l_chars $0) (tup "" false 0) @l_dots1))
 ; (?i)
-fn l_x2(S I)->(+ S (* [(* I I I [I])] I)):(let ((r (@l_x1 $0 $1 0)?)) (if (fold (range 0 (bytes_len (str_to_bytes $0))) (fold (.0 r) false @l_xsame) @l_xfar (str_to_bytes $0)) (err (@l_on $1 "pattern: (?i) knows the letters a to z only, and no \\1")) (ok (tup (map (.0 r) @l_xcase) (.1 r)))))
+fn l_x2(S I)->(+ S (* [(* I I I [I])] I)):(let ((r (@l_x1 $0 $1 0)?)) (if (fold (.0 r) false @l_xsame) (err (@l_on $1 "pattern: (?i) knows no \\1")) (ok (tup (map (.0 r) @l_xcase) (.1 r)))))
 ; (?i): every range of letters also in the other case
 fn l_xsame(B (* I I I [I]))->B:(| $0 (== (.0 $1) 10))
 fn l_xfar(B I Bytes)->B:(| $0 (>= (@l_byte $2 $1) 128))
-fn l_xcase((* I I I [I]))->(* I I I [I]):(tup (.0 $0) (.1 $0) (.2 $0) (fold (range 0 (sdiv_or (list_len (.3 $0)) 2 0)) (.3 $0) @l_xcase1 (.3 $0)))
-fn l_xcase1([I] I [I])->[I]:(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (@l_xother (@l_xother $0 a b 65 90 32) a b 97 122 -32))
+fn l_xcase((* I I I [I]))->(* I I I [I]):(if (== (.0 $0) 12) (tup 12 (.1 $0) (.2 $0) (@l_xnumbers (map (@l_xsteps (.3 $0)) @l_xcase0))) (@l_xcase0 $0))
+fn l_xcase0((* I I I [I]))->(* I I I [I]):(tup (.0 $0) (.1 $0) (.2 $0) (fold (range 0 (sdiv_or (list_len (.3 $0)) 2 0)) (.3 $0) @l_xcase1 (.3 $0)))
+fn l_xcase1([I] I [I])->[I]:(let ((a (@l_xg $2 (@l_xm $1 2) 0)) (b (@l_xg $2 (@l_xu (@l_xm $1 2) 1) 0))) (if (& (>= a 16777216) (< (@l_xd b a) 600)) (fold (range a (@l_xu (@l_xd b a) 1)) $0 @l_xcase2) (@l_xother (@l_xother $0 a b 65 90 32) a b 97 122 -32)))
+fn l_xcase2([I] I)->[I]:(let ((c (@l_xd $1 16777216)) (u (@l_xkinded (@l_big c))) (d (@l_xkinded (@l_small c)))) (if (& (== u $1) (== d $1)) $0 (list_push (list_push $0 (if (== u $1) d u)) (if (== u $1) d u))))
 fn l_xother([I] I I I I I)->[I]:(let ((a (if (> $1 $3) $1 $3)) (b (if (< $2 $4) $2 $4))) (if (> a b) $0 (list_push (list_push $0 (@l_xu a $5)) (@l_xu b $5))))
 fn l_x1(S I I)->(+ S (* [(* I I I [I])] I)):
   (let ((b (str_to_bytes $0)) (p (fold (range 0 (bytes_len b)) (@l_xopen (tup (list_new (* [[(* I I I [I])]] [(* I I I [I])] [(* I I I [I])] I)) 0 -1 "") 0 $2) @l_xread b)))
     (if (!= (.3 p) "") (err (@l_on $1 (str_concat "pattern: " (.3 p)))) (if (!= (list_len (.0 p)) 1) (err (@l_on $1 "pattern: a bracket is open at the end")) (ok (tup (@l_cat (@l_xclose (@l_xtop p)) (@l_xi 0 0 0)) (.2 p))))))
 ; Matching: threads (step, noted places) in the order in which Python would try them; each step holds one thread at a time
 fn l_xin([I] I I)->B ~ $2:(if (<= $2 0) false (let ((k (@l_xm (- $2 1) 2))) (if (& (>= $1 (@l_xg $0 k 0)) (<= $1 (@l_xg $0 (@l_xu k 1) -1))) true (@l_xin $0 $1 (- $2 1)))))
-fn l_xword([I] I)->B:(@l_xin (@l_xkind 119) (@l_xg $0 $1 -1) 4)
+fn l_xword([I] I I)->B:(@l_xin (@l_xkind 119) (@l_xg $0 $1 -1) (if (== $2 0) 6 4))
 fn l_xahead((* I I I [I]) [I] I I)->B:
   (let ((in (@l_xin (.3 $0) (@l_xg $1 $2 -1) (sdiv_or (list_len (.3 $0)) 2 0))) (hit (& (& (>= $2 0) (< $2 $3)) (!= in (== (band (.2 $0) 1) 1))))) (!= hit (>= (.2 $0) 2)))
 fn l_xholds((* I I I [I]) [I] I)->B:
-  (let ((n (list_len $1)) (edge (!= (@l_xword $1 (@l_xd $2 1)) (@l_xword $1 $2))))
-    (case (.0 $0) (6 (| (== $2 0) (& (== (.1 $0) 1) (== (@l_xg $1 (@l_xd $2 1) 0) 10)))) (7 (| (== $2 n) (& (| (== (.1 $0) 2) (& (== (.1 $0) 0) (== $2 (@l_xd n 1)))) (== (@l_xg $1 $2 0) 10)))) (8 edge) (10 (& (& (> $2 0) (< $2 n)) (== (@l_xg $1 $2 -1) (@l_xg $1 (@l_xd $2 1) -2)))) (11 (@l_xahead $0 $1 (@l_xu $2 (.1 $0)) n)) (_ (! edge))))
+  (let ((n (list_len $1)) (edge (!= (@l_xword $1 (@l_xd $2 1) (.1 $0)) (@l_xword $1 $2 (.1 $0)))))
+    (case (.0 $0) (6 (| (== $2 0) (& (== (.1 $0) 1) (== (@l_xg $1 (@l_xd $2 1) 0) 10)))) (7 (| (== $2 n) (& (| (== (.1 $0) 2) (& (== (.1 $0) 0) (== $2 (@l_xd n 1)))) (== (@l_xg $1 $2 0) 10)))) (8 edge) (10 (& (& (> $2 0) (< $2 n)) (== (@l_xg $1 $2 -1) (@l_xg $1 (@l_xd $2 1) -2)))) (11 (@l_xahead $0 $1 (@l_xu $2 (.1 $0)) n)) (12 (!= (@l_xg (.3 $0) $2 0) (.2 $0))) (_ (! edge))))
 fn l_xstack([(* I [I])] I (* I [I]))->[(* I [I])]:(if (>= $1 (list_len $0)) (list_push $0 $2) (match (list_set $0 $1 $2) ((_) $0) ((v) v)))
 fn l_xnote([I] I I)->[I]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
 ; follows the steps that take no character: steps, stack, its height, steps seen at this place, threads, text, place, fuel. l_xgo does one of them.
@@ -465,13 +535,18 @@ fn l_xnext([(* I I I [I])] [I] [(* I [I])] {I ()} [I] I I B I [I])->(* [(* I [I]
 fn l_xrun([(* I I I [I])] [I] [(* I [I])] {I ()} [I] I I B I [I] I)->[I] ~ $10:
   (if (<= $10 0) $4 (let ((r (@l_xnext $0 $1 $2 $3 $4 $5 $6 $7 $8 $9))) (if (.3 r) (@l_xrun $0 $1 (.0 r) (.1 r) (.2 r) (@l_xu $5 1) $6 $7 $8 $9 (- $10 1)) (.2 r))))
 ; the noted places of the first match from place $3 on: mode 0 only there, 1 there and up to the end, 2 anywhere
-fn l_xfind([(* I I I [I])] I [I] I I I)->[I]:
+fn l_xfind([(* I I I [I])] I [I] I I I)->[I]:(@l_xfind0 (@l_xready $0 $2) $1 $2 $3 $4 $5)
+; the steps for one text: a step 12 knows for each place, 1 or 0, whether its own steps match there
+fn l_xready([(* I I I [I])] [I])->[(* I I I [I])]:(if (fold $0 false @l_xlong) (map $0 @l_xready1 $1) $0)
+fn l_xready1((* I I I [I]) [I])->(* I I I [I]):(if (== (.0 $0) 12) (tup 12 (.1 $0) (.2 $0) (map (range 0 (@l_xu (list_len $1) 1)) @l_xready2 (@l_xsteps (.3 $0)) $1 (.1 $0))) $0)
+fn l_xready2(I [(* I I I [I])] [I] I)->I:(if (< $0 $3) 0 (if (== (list_len (@l_xfind0 $1 0 $2 (@l_xd $0 $3) 0 -1)) 0) 0 1))
+fn l_xfind0([(* I I I [I])] I [I] I I I)->[I]:
   (let ((n (list_len $2))) (@l_xrun $0 $2 (list_new (* I [I])) (map_new I ()) (list_new I) $3 (if (== $4 2) n $3) (== $4 1) $5 (@l_rep (list I -1) (@l_xu (@l_xm $1 2) 2)) (@l_xu (clamp (@l_xd n $3) 0 1000000000) 1)))
 ; all matches as findall has them: an empty one may follow another match, but not an empty one at the same place
 fn l_xall([(* I I I [I])] I [I] I I [[I]] I)->[[I]] ~ $6:
-  (if (<= $6 0) $5 (let ((m (@l_xfind $0 $1 $2 $3 2 $4)) (z (@l_xg m 1 0))) (if (== (list_len m) 0) $5 (@l_xall $0 $1 $2 z (if (== (@l_xg m 0 0) z) z -1) (list_push $5 m) (- $6 1)))))
+  (if (<= $6 0) $5 (let ((m (@l_xfind0 $0 $1 $2 $3 2 $4)) (z (@l_xg m 1 0))) (if (== (list_len m) 0) $5 (@l_xall $0 $1 $2 z (if (== (@l_xg m 0 0) z) z -1) (list_push $5 m) (- $6 1)))))
 ; a text as codes, and the byte where each begins and the last one ends
-fn l_xcodes1((* [I] [I]) I Bytes)->(* [I] [I]):(let ((c (@l_byte $2 $1))) (if (& (>= c 128) (< c 192)) $0 (tup (list_push (.0 $0) (@l_xcode $2 $1)) (list_push (.1 $0) $1))))
+fn l_xcodes1((* [I] [I]) I Bytes)->(* [I] [I]):(let ((c (@l_byte $2 $1))) (if (& (>= c 128) (< c 192)) $0 (tup (list_push (.0 $0) (@l_xkinded (@l_xcode $2 $1))) (list_push (.1 $0) $1))))
 fn l_xcodes(Bytes)->(* [I] [I]):(let ((r (fold (range 0 (bytes_len $0)) (tup (list_new I) (list_new I)) @l_xcodes1 $0))) (tup (.0 r) (list_push (.1 r) (bytes_len $0))))
 fn l_xpart(Bytes [I] I I)->S:(if (| (< $2 0) (< $3 0)) "" (@l_part $0 (@l_xg $1 $2 0) (@l_xg $1 $3 0)))
 fn l_xgroups1([S] I [I] Bytes [I])->[S]:(list_push $0 (@l_xpart $3 $4 (@l_xg $2 (@l_xm $1 2) -1) (@l_xg $2 (@l_xu (@l_xm $1 2) 1) -1)))
@@ -491,7 +566,7 @@ fn l_re_all_n((* [(* I I I [I])] I) S)->[[(+ () S)]]:
   (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new [(+ () S)]) @l_xgroupsn2 b (.1 t)))
 fn l_re_all_at_n((* [(* I I I [I])] I) S)->[(* [(+ () S)] I I)]:
   (let ((x $0) (b (str_to_bytes $1)) (t (@l_xcodes b))) (fold (@l_xspans (.0 x) (.1 x) (.0 t)) (list_new (* [(+ () S)] I I)) @l_xplacedn b (.1 t)))
-fn l_xspans([(* I I I [I])] I [I])->[[I]]:(@l_xall $0 $1 $2 0 -1 (list_new [I]) (@l_xu (@l_xm (clamp (list_len $2) 0 1000000000) 2) 3))
+fn l_xspans([(* I I I [I])] I [I])->[[I]]:(@l_xall (@l_xready $0 $2) $1 $2 0 -1 (list_new [I]) (@l_xu (@l_xm (clamp (list_len $2) 0 1000000000) 2) 3))
 ; The pattern comes as its steps: the compiler works them out for a pattern that is written in the program, l_x for any other.
 ; re.match, re.fullmatch and re.search (mode 0, 1, 2): the texts of the whole match and its groups; a group that took no part is ""
 fn l_re_one((* [(* I I I [I])] I) S I)->(+ () [S]):
@@ -572,10 +647,10 @@ fn l_common({'0 '1} {'0 '1})->{'0 '1}:(fold (map_keys $0) $0 @l_common1 $1)
 fn l_differ({'0 '1} {'0 '1})->{'0 '1}:(@l_merge (@l_minus $0 $1) (@l_minus $1 $0))
 fn l_within({'0 '1} {'0 '1})->B:(== (map_len (@l_minus $0 $1)) 0)
 ; numbers stop at the ends of 64 bits, as in + and *
-fn l_shl(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (ok (@l_xm (@l_xm $0 (<< 1 (@l_min2 $1 62))) (if (< $1 63) 1 (if (== $1 63) 2 4)))))
+fn l_shl(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (@l_kept (@l_xm (@l_xm $0 (<< 1 (@l_min2 $1 62))) (if (< $1 63) 1 (if (== $1 63) 2 4))) $2))
 fn l_shr(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a shift by a negative number")) (ok (>> $0 (@l_min2 $1 63))))
 fn l_pow1((* I I I) I)->(* I I I):(if (<= (.2 $0) 0) $0 (tup (if (== (band (.2 $0) 1) 1) (smul (.0 $0) (.1 $0)) (.0 $0)) (smul (.1 $0) (.1 $0)) (>> (.2 $0) 1)))
-fn l_pow(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a negative power is no whole number")) (ok (.0 (fold (range 0 63) (tup 1 $0 $1) @l_pow1))))
+fn l_pow(I I I)->(+ S I):(if (< $1 0) (err (@l_on $2 "a negative power is no whole number")) (@l_kept (if (@l_far $1) $1 (.0 (fold (range 0 63) (tup 1 $0 $1) @l_pow1))) $2))
 fn l_figure(I)->S:(@l_cut_s "0123456789abcdefghijklmnopqrstuvwxyz" $0 (sadd $0 1))
 ; the digits of $0 in the base $1, without a sign: they are taken from the negative number, which always exists
 fn l_base1((* S I) I I)->(* S I):(if (== (.1 $0) 0) $0 (tup (str_concat (@l_figure (ssub 0 (smod_or (.1 $0) $2 0))) (.0 $0)) (sdiv_or (.1 $0) $2 0)))
@@ -585,7 +660,7 @@ fn l_radix(I I)->S:(str_concat (if (< $0 0) "-" "") (str_concat (@l_prefix $1) (
 fn l_unbase1(I S I)->I:(let ((d (@l_find "0123456789abcdefghijklmnopqrstuvwxyz" $1))) (if (| (< $0 0) (| (< d 0) (>= d $2))) -1 (@l_xu (@l_xm $0 $2) d)))
 fn l_unbase2(S I)->I:(if (== $0 "") -1 (fold (@l_chars $0) 0 @l_unbase1 $1))
 fn l_unbase3(S I S I)->(+ S I):
-  (let ((v (@l_unbase2 (if (== $1 10) $0 (@l_unprefix $0 (@l_prefix $1))) $1))) (if (| (< v 0) (== v 9223372036854775807)) (err (@l_on $3 (str_concat "not a number: '" (str_concat $2 "'")))) (ok v)))
+  (let ((v (@l_unbase2 (if (== $1 10) $0 (@l_unprefix $0 (@l_prefix $1))) $1))) (if (< v 0) (err (@l_on $3 (str_concat "not a number: '" (str_concat $2 "'")))) (@l_kept v $3)))
 fn l_unbase(S I I)->(+ S I):
   (let ((t (@l_lower (@l_trim $0)))) (if (@l_starts t "-") (match (@l_unbase3 (@l_from t 1) $1 $0 $2) ((e) (err e)) ((v) (ok (ssub 0 v)))) (@l_unbase3 (@l_unprefix t "+") $1 $0 $2)))
 ; {value:format}
@@ -595,6 +670,7 @@ fn l_threes1((* S I) S S)->(* S I):(tup (str_concat $1 (if (& (> (.1 $0) 0) (== 
 fn l_threes(S S)->S:(if (== $1 "") $0 (.0 (fold (@l_rev (@l_chars $0)) (tup "" 0) @l_threes1 $1)))
 fn l_fmt_n(S S S S I)->S:(if (== $3 "=") (str_concat $0 (str_concat (@l_rep_s $2 (@l_xd $4 (@l_xu (@l_len $0) (@l_len $1)))) $1)) (@l_just (str_concat $0 $1) $4 $2 (@l_side $3)))
 ; number, base, shown prefix, thousands, sign of a positive number, capitals, filling, side, width
+fn l_fmt_w(I I S S S B S S I)->S:(if (@l_far $0) (let ((t (@l_sh_far $0)) (m (@l_starts t "-"))) (@l_fmt_n (if m "-" $4) (if m (@l_from t 1) t) $6 $7 $8)) (@l_fmt_i $0 $1 $2 $3 $4 $5 $6 $7 $8))
 fn l_fmt_i(I I S S S B S S I)->S:
   (let ((d (@l_threes (@l_base $0 $1) $3)) (h (str_concat (if (< $0 0) "-" $4) $2))) (if $5 (@l_fmt_n (@l_upper h) (@l_upper d) $6 $7 $8) (@l_fmt_n h d $6 $7 $8)))
 
@@ -781,13 +857,13 @@ fn l_most1((* '0 I))->(* I (* '0 I)):(tup (ssub 0 (.1 $0)) $0)
 fn l_most([(* '0 I)] I)->[(* '0 I)]:(@l_cut (@l_sort_by (map $0 @l_most1)) 0 (sel (< $1 0) 0 $1))
 fn l_elems1(['0] (* '0 I))->['0]:(@l_cat $0 (@l_rep (list '0 (.0 $1)) (.1 $1)))
 fn l_elems([(* '0 I)])->['0]:(fold $0 (list_new '0) @l_elems1)
-fn l_more1({'0 I} (* '0 I) I)->{'0 I}:(map_put $0 (.0 $1) (sadd (get_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn l_more1({'0 I} (* '0 I) I)->{'0 I}:(map_put $0 (.0 $1) (@l_sum1 (get_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
 fn l_more({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 1)
 fn l_fewer({'0 I} {'0 I})->{'0 I}:(fold (@l_pairs $1) $0 @l_more1 -1)
 fn l_tally1({'0 I} (* '0 I) {'0 I} I)->{'0 I}:(let ((n (if (== $3 2) (@l_min2 (.1 $1) (get_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (map_put $0 (.0 $1) n) $0))
 ; $0 + $1, $0 - $1 or $0 & $1: only counts above 0 stay; 3 and 4: + and - that keep all
 fn l_tally({'0 I} {'0 I} I)->{'0 I}:(case $2 (3 (@l_more $0 $1)) (4 (@l_fewer $0 $1)) (_ (fold (@l_pairs (case $2 (0 (@l_more $0 $1)) (1 (@l_fewer $0 $1)) (_ $0))) (map_new '0 I) @l_tally1 $1 $2)))
-fn o_more1((* {'0 (* I I)} I) (* '0 I) I)->(* {'0 (* I I)} I):(@o_put $0 (.0 $1) (sadd (@o_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
+fn o_more1((* {'0 (* I I)} I) (* '0 I) I)->(* {'0 (* I I)} I):(@o_put $0 (.0 $1) (@l_sum1 (@o_or $0 (.0 $1) 0) (smul $2 (.1 $1))))
 fn o_more((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 1)
 fn o_fewer((* {'0 (* I I)} I) (* {'0 (* I I)} I))->(* {'0 (* I I)} I):(fold (@o_pairs $1) $0 @o_more1 -1)
 fn o_tally1((* {'0 (* I I)} I) (* '0 I) (* {'0 (* I I)} I) I)->(* {'0 (* I I)} I):(let ((n (if (== $3 2) (@l_min2 (.1 $1) (@o_or $2 (.0 $1) 0)) (.1 $1)))) (if (> n 0) (@o_put $0 (.0 $1) n) $0))
@@ -833,7 +909,17 @@ test patterns:(do
   (assert (== (@l_re_pick (@steps "[0-9]+") "a12b3" 0) (list S "12" "3"))) (assert (== (@l_re_sub (@steps "(a)(b)") "\\2\\1" "xabab") "xbaba")) (assert (== (@l_re_split (@steps "([*/])") "a*b/c") (list S "a" "*" "b" "/" "c")))
   (assert (== (@l_re_pick (@steps "(?m)^b.?$") "ab\nb\nbc" 0) (list S "b" "bc"))) (assert (== (@l_re_pick (@steps "\\Aa|b$") "ab\na" 0) (list S "a"))) (assert (== (@l_re_pick (@steps "(?m)\\Aa|b$") "ab\na" 0) (list S "a" "b")))
   (assert (== (@l_x "(" 7) (err (+ S (* [(* I I I [I])] I)) "line 7: pattern: a bracket is open at the end"))))
+; the ends of the numbers that types hold: a sum, a product and a power that just fit, and the next ones; inf and what it can't give
+test ends_of_numbers:(do
+  (assert (! (@l_far 4611686018427387903))) (assert (@l_far 4611686018427387904)) (assert (! (@l_far -4611686018427387904))) (assert (@l_far -4611686018427387905)) (assert (@l_far (<< 1 63))) (assert (@l_far 9223372036854775807))
+  (assert (@l_far (smul 4611686018427387903 -4611686018427387903))) (assert (@l_far (sadd -4611686018427387904 -4611686018427387904))) (assert (@l_far (ssub 4611686018427387903 -1)))
+  (assert (== (@l_pow 2 61 1) (ok (+ S I) 2305843009213693952))) (assert (== (@l_pow 2 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_pow -2 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_pow -1 4611686018427387903 1) (ok (+ S I) -1)))
+  (assert (== (@l_shl 1 61 1) (ok (+ S I) 2305843009213693952))) (assert (== (@l_shl 1 62 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_shl 0 900 1) (ok (+ S I) 0))) (assert (== (@l_shl 1 900 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_int "4611686018427387903" 1) (ok (+ S I) 4611686018427387903))) (assert (== (@l_int "-99999999999999999999" 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_unbase "ffffffffffffffffffff" 16 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_sum (list I 4611686018427387903 1 -5) 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_sum (list I 4611686018427387903 -5) 1) (ok (+ S I) 4611686018427387898))) (assert (== (@l_sum (list I -4611686018427387904 9223372036854775807) 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_lcm 4611686018427387903 2 1) (err (+ S I) "line 1: a whole number needs more than 62 bits")))
+  (assert (== (@l_infs 0 5 9223372036854775807 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_infs 1 5 9223372036854775807 1) (ok (+ S I) -9223372036854775807))) (assert (== (@l_infs 2 -5 9223372036854775807 1) (ok (+ S I) -9223372036854775807)))
+  (assert (@l_over (@l_error (@l_infs 1 9223372036854775807 9223372036854775807 1)))) (assert (@l_over (@l_error (@l_infs 2 0 9223372036854775807 1)))) (assert (@l_over (@l_error (@l_infs 3 7 9223372036854775807 1)))) (assert (== (@l_sh_i 9223372036854775807) "inf")) (assert (== (@l_sh_i -9223372036854775807) "-inf")))
 test names_of_python:(do
   (assert (== (@l_fmt_i -1234567 10 "" "," "" false " " ">" 12) "  -1,234,567")) (assert (== (@l_fmt_i 255 16 "0x" "" "+" true "0" "=" 8) "+0X000FF")) (assert (== (@l_fmt_s "abc" "*" "^" 6 2) "**ab**"))
-  (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (ok (+ S I) (<< 1 63)))) (assert (== (@l_shl 1 63 1) (ok (+ S I) 9223372036854775807))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))
+  (assert (== (@l_base (<< 1 63) 16) "8000000000000000")) (assert (== (@l_pow -3 101 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_shl 1 63 1) (err (+ S I) "line 1: a whole number needs more than 62 bits"))) (assert (== (@l_rfind "aaa" "aa") 1)) (assert (== (@l_unbase "-0xFf" 16 1) (ok (+ S I) -255))))
 test counts:(let ((a (map_put (map_put (map_new S I) "a" 2) "b" 1)) (b (map_put (map_put (map_new S I) "a" 1) "b" 3))) (assert (& (& (== (@l_tally a b 0) (map_put (map_put (map_new S I) "a" 3) "b" 4)) (& (== (@l_tally a b 1) (map_put (map_new S I) "a" 1)) (== (@l_tally a b 2) (map_put (map_put (map_new S I) "a" 1) "b" 1)))) (& (== (@l_fewer a b) (map_put (map_put (map_new S I) "a" 1) "b" -2)) (& (== (@l_most (@l_pairs b) 1) (list (* S I) (tup "b" 3))) (== (@l_elems (@l_pairs a)) (list S "a" "a" "b")))))))

@@ -1,0 +1,34 @@
+{
+ "kind": "short",
+ "model": "opus",
+ "effort": "low",
+ "arm": "python-write",
+ "task": "votes",
+ "rep": 1,
+ "passed": true,
+ "error": "",
+ "prompt": "Ranked voting module. All three functions share these rules.\n\nCANDIDATES: a list of texts, passed as `candidates`. It must be non-empty, without duplicates, and each name must be one or more letters a-z (lowercase only). Otherwise fail.\n\nBALLOT TEXT: names separated by \">\", most preferred first. If the text is empty or only spaces (U+0020), the ranking is empty. Otherwise split at every \">\" and remove leading and trailing spaces from each piece. Every piece must then exactly equal a candidate; otherwise (including an empty piece) fail. If a name repeats, keep only its first occurrence.\n\nBALLOTS: a map from ballot text to weight, a whole number. Fail if any weight is negative or any ballot text is invalid, even with weight 0. An empty map is allowed. Different texts giving the same ranking simply add up. Map order never matters. All sums fit in signed 64 bits.\n\nCOUNTING: initially all candidates are continuing. Each round:\n1. Each ballot gives its whole weight to its highest-ranked continuing candidate. If it has none, its weight is exhausted. Tallies start at 0; active is the sum of all tallies.\n2. If only one candidate is continuing, or some tally times 2 is strictly greater than active, this is the last round and nobody is eliminated.\n3. Otherwise eliminate exactly one candidate, the weakest continuing one, and start the next round.\n\nWEAKER: to compare two continuing candidates, compare their tallies in the current round, then in the previous round, and so on back to round 1. At the first difference, the smaller tally is weaker. If there is no difference, the one later in `candidates` is weaker.\n\nFUNCTIONS\n\nparse_ballot(candidates, text): returns the ranking as a list of names, possibly empty.\n\ncount_rounds(candidates, ballots): returns a list with one tuple per round, in order: (tallies, exhausted, eliminated). `tallies` maps every candidate continuing at the start of that round, and no others, to its tally, including zeros. `exhausted` is the total weight exhausted in that round's count, so it includes ballots exhausted earlier and empty rankings. `eliminated` is the name eliminated in that round, or empty text in the last round.\n\nfinal_order(candidates, ballots): returns nothing if active is 0 in round 1. Otherwise returns a list of all candidates, best first: those continuing in the last round, ordered from strongest to weakest by the WEAKER rule applied in that round, followed by the eliminated candidates, most recently eliminated first.\n\nInvalid input always fails, even where the result would be nothing. There are no other failures.\n\nWrite this module as votes.py. Check that it works. When it does, reply with only: done.\nWrite it in Python; a function fails by raising ValueError. One shell command can write {file} from standard input and then run `python3 -c` to print the results of some calls.\nDo not think before you write: begin with the command that writes the file, without a plan, a draft or a check in your head. Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names, dense lines, each rule stated once. One short printed call for each main function is enough as a check.",
+ "turns": 2,
+ "cost_usd": 0.030623400000000002,
+ "usage": {
+  "input": 4,
+  "cache_read": 9257,
+  "cache_write": 1467,
+  "output": 851
+ },
+ "thinking_chars": 0,
+ "thinking": 96,
+ "steps": [
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cat > votes.py <<'E'\nimport re\ndef parse_ballot(candidates, text):\n    c = candidates\n    if not c or len(set(c)) != len(c) or not all(re.fullmatch('[a-z]+', x) for x in c): raise ValueError('candidates')\n    if not text.strip(' '): return []\n    r = [p.strip(' ') for p in text.split('>')]\n    if not set(r) <= set(c): raise ValueError('ballot')\n    return list(dict.fromkeys(r))\ndef _run(c, ballots):\n    parse_ballot(c, '')\n    bs = [(parse_ballot(c, t), w) for t, w in ballots.items()]\n    if any(w < 0 for _, w in bs): raise ValueError('weight')\n    left, out, hist = list(c), [], {x: () for x in c}\n    while True:\n        t, ex = dict.fromkeys(left, 0), 0\n        for r, w in bs:\n            h = next((x for x in r if x in t), None)\n            if h is None: ex += w\n            else: t[h] += w\n        for x in left: hist[x] = (t[x],) + hist[x]\n        rank = sorted(left, key=lambda x: hist[x], reverse=True)\n        if len(left) == 1 or max(t.values()) * 2 > sum(t.values()): return out + [(t, ex, '')], rank\n        out.append((t, ex, rank[-1]))\n        left.remove(rank[-1])\ndef count_rounds(candidates, ballots):\n    return _run(candidates, ballots)[0]\ndef final_order(candidates, ballots):\n    o, rank = _run(candidates, ballots)\n    return rank + [e for _, _, e in o[-2::-1]] if any(o[0][0].values()) else None\nE\npython3 -c \"\nfrom votes import *\nc=['a','b','c','d']\nb={'a>b':4,' b > a':3,'c>b>c':2,'d>c':1,'':5}\nprint(parse_ballot(c,' c >b>c'));print(count_rounds(c,b));print(final_order(c,b),final_order(c,{}))\""
+   }
+  },
+  {
+   "result": "['c', 'b']\n[({'a': 4, 'b': 3, 'c': 2, 'd': 1}, 5, 'd'), ({'a': 4, 'b': 3, 'c': 3}, 5, 'c'), ({'a': 4, 'b': 5}, 6, '')]\n['b', 'a', 'c', 'd'] None"
+  }
+ ],
+ "reply": "done",
+ "final": "import re\ndef parse_ballot(candidates, text):\n    c = candidates\n    if not c or len(set(c)) != len(c) or not all(re.fullmatch('[a-z]+', x) for x in c): raise ValueError('candidates')\n    if not text.strip(' '): return []\n    r = [p.strip(' ') for p in text.split('>')]\n    if not set(r) <= set(c): raise ValueError('ballot')\n    return list(dict.fromkeys(r))\ndef _run(c, ballots):\n    parse_ballot(c, '')\n    bs = [(parse_ballot(c, t), w) for t, w in ballots.items()]\n    if any(w < 0 for _, w in bs): raise ValueError('weight')\n    left, out, hist = list(c), [], {x: () for x in c}\n    while True:\n        t, ex = dict.fromkeys(left, 0), 0\n        for r, w in bs:\n            h = next((x for x in r if x in t), None)\n            if h is None: ex += w\n            else: t[h] += w\n        for x in left: hist[x] = (t[x],) + hist[x]\n        rank = sorted(left, key=lambda x: hist[x], reverse=True)\n        if len(left) == 1 or max(t.values()) * 2 > sum(t.values()): return out + [(t, ex, '')], rank\n        out.append((t, ex, rank[-1]))\n        left.remove(rank[-1])\ndef count_rounds(candidates, ballots):\n    return _run(candidates, ballots)[0]\ndef final_order(candidates, ballots):\n    o, rank = _run(candidates, ballots)\n    return rank + [e for _, _, e in o[-2::-1]] if any(o[0][0].values()) else None\n"
+}

@@ -16,8 +16,7 @@
 | `src/check.rs` | Iterative CFG dominators, structural typing, effect subsetting, `diverge`/`dec` totality enforcement, batched diagnostics with `in_scope` |
 | `src/holes.rs` | `HoleBrief` extraction (`in_scope` dominating defs, `path_conditions`, `post_goal`) |
 | `src/vm.rs` | Contiguous register-file VM, total string/collection ops, algebraic test mocks, `assert` decomposition, `FailureWitness`, pure `ExecutionTrace` |
-| `src/verify.rs` | Tier-1A finite exhaustion, Tier-1B Difference-Bound Matrix (`i128` Zone) prover, Tier-1C SplitMix64 boundary adversary, Tier-2 portable `QF_BV` SMT-LIB 2.6 emitter/driver |
-| `src/cache.rs` | Content-addressed persistent check cache with collision-safe atomic persistence |
+| `src/verify.rs` | Tier-1A finite exhaustion, Tier-1B Difference-Bound Matrix (`i128` Zone) prover, Tier-1C SplitMix64 boundary adversary, Tier-2 portable `QF_BV` SMT-LIB 2.6 emitter |
 | `src/agent.rs` | Commuting CAS `apply_patch` (`upsert`, `fill_hole`, `patch_block`), DAG caller propagation, reachability GC, `graph`, `query`, `language_schema` |
 | `src/serve.rs` | Stateful JSON-RPC daemon (`DaemonState`, `fork`, `eval_candidates` tournament ranking) |
 | `src/compiler.rs`, `src/main.rs` | Pipeline orchestration and CLI |

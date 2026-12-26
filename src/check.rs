@@ -1,6 +1,5 @@
 //! Static SSA dominance, structural type, algebraic effect, totality, and contract checker.
 
-use crate::cache::CheckCache;
 use crate::diagnostic::{Coord, Diagnostic};
 use crate::hash::tarjan_sccs;
 use crate::ir::{
@@ -85,9 +84,18 @@ pub fn compute_dominators(region: &Region) -> (Vec<bool>, Vec<BTreeSet<usize>>) 
     (reachable, dom)
 }
 
+/// The order in which blocks are typed: each after its dominators. A dominator can have a higher
+/// index, and a register that has no type yet would pass as any type.
+fn typing_order(dom: &[BTreeSet<usize>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..dom.len()).collect();
+    order.sort_by_key(|&b| dom[b].len());
+    order
+}
+
 /// Checks an entire `Module`, collecting ALL diagnostics across all declarations without
-/// failing fast on the first error.
-pub fn check_module(module: &Module, cache: &mut CheckCache) -> Vec<Diagnostic> {
+/// failing fast on the first error. Every run checks every function: a file that names the ones
+/// checked before is written by anyone, and saved no measurable time.
+pub fn check_module(module: &Module) -> Vec<Diagnostic> {
     let mut errors = Errors::default();
 
     // Detect inter-node call cycles across `CallTarget::Node` edges as well as `SelfNode`/`Scc`
@@ -123,17 +131,9 @@ pub fn check_module(module: &Module, cache: &mut CheckCache) -> Vec<Diagnostic> 
 
     for (id, node) in &module.nodes {
         let is_cyclic = in_cycle.contains(id) || node.is_recursive();
-        if !is_cyclic && cache.is_cached_valid(node, module) {
-            continue;
-        }
-        let before = errors.count();
         check_node(node, module, is_cyclic, &mut errors);
-        if errors.count() == before {
-            cache.record_valid(node, module);
-        }
     }
 
-    cache.save();
     errors.finish()
 }
 
@@ -160,10 +160,6 @@ impl Errors {
         } else {
             self.left_out += 1;
         }
-    }
-
-    fn count(&self) -> usize {
-        self.list.len() + self.left_out
     }
 
     fn finish(mut self) -> Vec<Diagnostic> {
@@ -672,11 +668,7 @@ impl NodeChecker<'_> {
             }
         }
 
-        // Type-check a block after its dominators. A dominator can have a higher index, and a
-        // register that has no type yet would pass as any type.
-        let mut order: Vec<usize> = (0..region.blocks.len()).collect();
-        order.sort_by_key(|&b| dom[b].len());
-        for b_idx in order {
+        for b_idx in typing_order(&dom) {
             let block = &region.blocks[b_idx];
             for (i_idx, inst) in block.insts.iter().enumerate() {
                 let coord = Coord::inst(region_name, b_idx as u32, inst.dst, inst.op.opcode_name());
@@ -2360,7 +2352,9 @@ pub fn infer_region_types(
         }
     };
 
-    for block in &region.blocks {
+    let (_reachable, dom) = compute_dominators(region);
+    for b_idx in typing_order(&dom) {
+        let block = &region.blocks[b_idx];
         for inst in &block.insts {
             let ty = match &inst.op {
                 InstOp::ConstStr(_) | InstOp::StrConcat(_, _) => Type::Str,

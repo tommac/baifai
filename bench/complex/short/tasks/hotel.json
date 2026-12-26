@@ -1,0 +1,70 @@
+{
+ "topic": "a hotel: bookings, rates by season, free rooms, cancellations",
+ "rejected": [],
+ "spec": "Hotel module: three pure functions. Arguments always have the stated types and are never modified.\n\nSHARED DATA\nrooms: map from room name to (capacity, base price).\nseasons: list of (first, last, percent).\nevents: list of (day, action, id, guests, arrival, departure); action and id are text, the rest whole numbers.\nDays are whole numbers counted from 0. A stay covers nights arrival to departure-1 inclusive; the departure night is not occupied.\n\nPRICE OF A STAY\nFor each night n, let y be the remainder of n divided by 365. A season matches y if first <= last and first <= y <= last, or if first > last and (y >= first or y <= last). The earliest matching season in the list gives the percent; if none matches, it is 100. The night costs base*percent/100, rounded down separately for each night. Add up the nights. If there are 7 or more nights, subtract one tenth of the sum, that tenth rounded down.\n\nROOM ORDER\nAscending capacity, then ascending base price, then name compared character by character by Unicode code point (a prefix comes first).\n\nPROCESSING EVENTS, in list order\n\"book\": among rooms with capacity >= guests and no night shared with an active booking of that room, take the first in room order. The booking becomes active there. If there is no such room, the booking is refused.\n\"cancel\": guests, arrival and departure are ignored, whatever their values. If the id's booking was refused, nothing changes. Otherwise it stops being active, freeing all its nights. With notice = booked arrival - cancel day, the fee is 0 if notice >= 14; half the stay's price, rounded down, if notice is 3 to 13; the full price if notice is 0 to 2.\n\nFUNCTIONS\nquote(rooms, seasons, room, arrival, departure): whole number, the price of the stay in that room.\nfree_rooms(rooms, events, arrival, departure, guests): list of names, in room order, of rooms which, after all events, have capacity >= guests and no active booking sharing a night with the stay. May be empty.\nsettle(rooms, seasons, events): map from every booked id to (room name, amount). Active: its room and price. Cancelled: the room it had and the fee. Refused: (\"\", 0). Map order is irrelevant.\n\nFAILURES\nA function fails if any argument it receives breaks a rule, even if the result would be unaffected:\n- a room name is empty, a capacity < 1 or a base price < 0;\n- a season's first or last is outside 0 to 364, or its percent < 0;\n- a stay (argument or \"book\" event) has arrival < 0 or departure <= arrival;\n- guests < 1 (argument or \"book\" event);\n- quote's room is not in rooms;\n- an event day is < 0 or less than the preceding event's day;\n- an action is neither \"book\" nor \"cancel\";\n- a \"book\" has an empty id, an id used by any earlier \"book\", or arrival < day;\n- a \"cancel\" has an id not booked earlier, an id already cancelled (unless refused), or, for an active booking, day > its arrival.\nEmpty rooms, seasons and events are valid.",
+ "calls": [
+  "quote({\"A\": (2, 10000), \"B\": (2, 9000)}, [(350, 10, 150), (0, 20, 80)], \"A\", 363, 377)",
+  "quote({\"A\": (2, 99)}, [(5, 6, 55)], \"A\", 4, 8)",
+  "quote({\"A\": (1, 101)}, [(0, 2, 133), (2, 5, 50)], \"A\", 730, 737)",
+  "quote({\"A\": (2, 10000)}, [], \"Z\", 1, 3)",
+  "free_rooms({\"b\": (2, 80), \"a\": (2, 80), \"B\": (2, 80), \"a1\": (2, 80), \"big\": (4, 50), \"cheap\": (2, 70), \"solo\": (1, 40)}, [], 0, 1, 2)",
+  "free_rooms({\"A\": (2, 100), \"B\": (2, 90), \"C\": (4, 150)}, [(0, \"book\", \"x\", 2, 5, 8), (0, \"book\", \"y\", 1, 7, 10), (1, \"book\", \"z\", 3, 2, 5), (2, \"cancel\", \"y\", 0, 0, 0)], 5, 8, 1)",
+  "free_rooms({\"A\": (2, 100), \"B\": (3, 90)}, [(0, \"book\", \"x\", 3, 5, 8)], 7, 9, 3)",
+  "settle({\"A\": (2, 100), \"B\": (4, 201)}, [(10, 12, 150)], [(0, \"book\", \"p\", 2, 9, 12), (0, \"book\", \"q\", 1, 11, 13), (1, \"book\", \"r\", 2, 10, 12), (2, \"cancel\", \"r\", 0, 0, 0), (2, \"cancel\", \"r\", 0, 0, 0), (3, \"book\", \"s\", 5, 20, 21), (3, \"book\", \"t\", 2, 12, 20)])",
+  "settle({\"A\": (2, 101)}, [], [(0, \"book\", \"a\", 1, 14, 15), (0, \"cancel\", \"a\", 0, 0, 0), (0, \"book\", \"b\", 1, 14, 15), (1, \"cancel\", \"b\", 0, 0, 0), (1, \"book\", \"c\", 2, 4, 7), (1, \"cancel\", \"c\", -1, 9, 2), (1, \"book\", \"d\", 2, 3, 5), (1, \"cancel\", \"d\", 0, 0, 0), (1, \"book\", \"e\", 1, 1, 2), (1, \"cancel\", \"e\", 0, 0, 0), (1, \"book\", \"f\", 2, 1, 15)])",
+  "settle({\"N\": (2, 120), \"M\": (2, 120), \"L\": (3, 60)}, [(360, 3, 200)], [(350, \"book\", \"k1\", 2, 362, 370), (351, \"book\", \"k2\", 2, 364, 366), (352, \"cancel\", \"k1\", 0, 0, 0), (352, \"book\", \"k3\", 1, 363, 367), (353, \"book\", \"k4\", 2, 365, 369)])",
+  "settle({\"A\": (2, 100)}, [], [(0, \"book\", \"a\", 1, 5, 6), (1, \"cancel\", \"a\", 0, 0, 0), (2, \"cancel\", \"a\", 0, 0, 0)])",
+  "settle({}, [], [(0, \"book\", \"only\", 1, 0, 1)])"
+ ],
+ "answers": [
+  [
+   "ok",
+   "182700"
+  ],
+  [
+   "ok",
+   "306"
+  ],
+  [
+   "ok",
+   "588"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "('cheap', 'B', 'a', 'a1', 'b', 'big')"
+  ],
+  [
+   "ok",
+   "('A', 'C')"
+  ],
+  [
+   "ok",
+   "()"
+  ],
+  [
+   "ok",
+   "{'p': ('A', 400), 'q': ('B', 602), 'r': ('', 0), 's': ('', 0), 't': ('A', 765)}"
+  ],
+  [
+   "ok",
+   "{'a': ('A', 0), 'b': ('A', 50), 'c': ('A', 151), 'd': ('A', 202), 'e': ('A', 101), 'f': ('A', 1273)}"
+  ],
+  [
+   "ok",
+   "{'k1': ('M', 810), 'k2': ('N', 480), 'k3': ('M', 960), 'k4': ('L', 480)}"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "{'only': ('', 0)}"
+  ]
+ ],
+ "disputed": 0
+}

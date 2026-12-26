@@ -256,31 +256,132 @@ fn strict_gate_keeps_every_known_verdict() {
     }
 }
 
+/// A folder with a module and with what someone put beside it. A verdict comes from the run that
+/// states it, so nothing in here may change one.
+struct Beside(std::path::PathBuf);
+
+impl Beside {
+    fn new(name: &str) -> Self {
+        let folder = format!("baifai_beside_{name}_{}", std::process::id());
+        let folder = std::env::temp_dir().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(self.0.join(name), bytes).unwrap();
+    }
+
+    /// The reply of the command in this folder, whose programs come first on the path.
+    fn run(&self, args: &[&str]) -> serde_json::Value {
+        let path = std::env::var("PATH").unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .args(args)
+            .arg("--json")
+            .current_dir(&self.0)
+            .env("PATH", format!("{}:{path}", self.0.display()))
+            .env("BAIFAI_COMPILER", self.0.join("compiler.bf"))
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One input in 2^64 makes the divisor 0, and the same one makes the promise false.
+const RARE: &str = "!bf2 m
+fn f(I)->I:(/ 100 (w- (w* $0 7919) 987654300777))
+fn g(I)->I ! (!= $ret 987654300777):(w* $0 7919)
+";
+const RARE_INPUT: i64 = -2_674_183_886_302_678_489;
+
+/// A program called `z3` that answered `unsat` to everything once made the gate certify this module.
 #[cfg(unix)]
 #[test]
-fn a_solver_cannot_prove_a_contract_that_no_tested_input_meets() {
+fn a_solver_proposes_and_never_decides() {
     use std::os::unix::fs::PermissionsExt;
-    // The built-in tactics can't see that one bit is never both 0 and 1. A solver can, and it
-    // then answers `unsat` whatever the body does.
-    let solver = std::env::temp_dir().join(format!("baifai-unsat-{}", std::process::id()));
-    std::fs::write(&solver, "#!/bin/sh\ncat >/dev/null\necho unsat\n").unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let opts = VerifyOptions {
-        smt_solver: Some(solver.to_str().unwrap().to_owned()),
-        ..VerifyOptions::strict_total()
+    let beside = Beside::new("solver");
+    let solver = |name: &str, answer: &str| {
+        beside.write(
+            name,
+            format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\n"),
+        );
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(beside.0.join(name), mode).unwrap();
     };
-    let gate = |pre: &str| {
-        let source =
-            format!("!bf2 m\nfn f(I)->I ? {pre} :(/ 1 (- (band $0 1) (band (w+ $0 1) 1)))");
-        verify_total_proof_gate(&mut checked(&source), &opts).passed
+    for name in ["z3", "bitwuzla", "cvc5"] {
+        solver(name, "unsat");
+    }
+    beside.write("m.bf", encode_module(&checked(RARE)).unwrap());
+    for args in [
+        &["check", "m.bf", "--strict-total"][..],
+        &["verify", "m.bf", "--require-proven"],
+        &["verify", "m.bf", "--require-proven", "--smt-solver", "z3"],
+    ] {
+        let reply = beside.run(args);
+        let told = reply["diagnostics"].to_string();
+        assert_eq!(reply["success"], false, "{args:?}: {reply}");
+        assert!(told.contains("\"alias\":\"f\""), "{args:?}: {reply}");
+        assert!(told.contains("\"alias\":\"g\""), "{args:?}: {reply}");
+    }
+    // The input that it proposes counts once this run has seen it fail.
+    let proposed = |input: i64| {
+        solver("guess", &format!("sat\n((p_0 #x{input:016x}))"));
+        let reply = beside.run(&["verify", "m.bf", "--smt-solver", "guess"]);
+        reply["diagnostics"].to_string()
     };
-    let (empty, satisfiable) = (
-        gate("(& (== (band $0 1) 0) (== (band $0 1) 1))"),
-        gate("(== (band $0 1) 0)"),
-    );
-    std::fs::remove_file(&solver).unwrap();
-    assert!(!empty);
-    assert!(satisfiable);
+    assert_eq!(proposed(1), "[]");
+    let found = proposed(RARE_INPUT);
+    assert!(found.contains("E_DIV_ZERO"), "{found}");
+    assert!(found.contains("E_POSTCONDITION"), "{found}");
+}
+
+/// A file beside the module once said which functions had been checked, and they were not checked
+/// again. This body gives a `B` where an `I` is promised.
+#[test]
+fn a_stored_check_is_not_believed() {
+    let beside = Beside::new("check");
+    let wire = br#"{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"f","in":["i64"],
+        "out":"i64","body":{"b":[{"i":[[0,"lt","$0",1]],"t":["ret","%0"]}]}}]}"#;
+    let module = baifai::wire::decode_wire_json(wire).unwrap();
+    beside.write("m.bf", encode_module(&module).unwrap());
+    let no_callees = hex_encode(&Sha256::digest(b"BAIFAI2:CACHE_DEPS\0"));
+    let entry = serde_json::json!({"deps_fingerprint": no_callees, "partial": false});
+    let entries = BTreeMap::from([(module.aliases["f"].to_hex(), entry)]);
+    let stored = serde_json::json!({"schema": 5, "entries": entries}).to_string();
+    beside.write(".baifai-cache.json", &stored);
+    beside.write("other.json", &stored);
+    for args in [
+        &["check", "m.bf", "--strict-total"][..],
+        &["verify", "m.bf"],
+        &["run", "m.bf", "--cache", "other.json"],
+    ] {
+        let reply = beside.run(args);
+        let code = &reply["diagnostics"][0]["code"];
+        assert_eq!(code, "E_RETURN", "{args:?}: {reply}");
+    }
+}
+
+/// `--verify-dirty` once put the proofs of a file beside the output into the module.
+#[test]
+fn a_stored_proof_does_not_enter_a_module() {
+    let beside = Beside::new("proof");
+    let compiler = checked(include_str!("../compiler/compiler.bf2.json"));
+    beside.write("compiler.bf", encode_module(&compiler).unwrap());
+    beside.write("m.bfc", RARE);
+    let proof = serde_json::json!({"status": "proven", "tier": 1, "solver": "native-dbm-zone"});
+    let ids = checked(RARE).nodes.into_keys().map(|id| id.to_hex());
+    let stored: BTreeMap<String, serde_json::Value> = ids.map(|id| (id, proof.clone())).collect();
+    beside.write("m.vcache.json", serde_json::to_string(&stored).unwrap());
+    let reply = beside.run(&["assemble", "m.bfc", "m.bf", "--verify-dirty"]);
+    assert_eq!(reply["success"], true, "{reply}");
+    let made = decode_module(&std::fs::read(beside.0.join("m.bf")).unwrap()).unwrap();
+    assert!(made.certs.is_empty(), "{:?}", made.certs);
 }
 
 /// `toolchain/verifier.bfc` repeats the host verifier in BAIFAI, once with the same mistakes.

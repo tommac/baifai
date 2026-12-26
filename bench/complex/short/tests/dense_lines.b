@@ -22,7 +22,7 @@ paths(n)
   for x, p in q
     if x == n: return p
     for y in (x + 1 x * 2)
-      if y not in seen and y <= n: seen.add(y); q += (y p + ("+" if y == x + 1 else "*"))
+      if y not in seen and y <= n: seen.add(y); q += [(y p + ("+" if y == x + 1 else "*"))]
   "none"
 bare(n)
   q = [1]

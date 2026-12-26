@@ -30,7 +30,7 @@ home() = Dir("home" 1 [Dir("a" 2 []) Dir("b" 3 [Dir("c" 4 [])])])
 ? grow([2 1 3]) != grow([1 2 3])
 ? "{grow([2 1 3])}" == "Node(2 Node(1 none none) Node(3 none none))"
 ? words(put(put(put(Trie(false {}) "to") "tea") "t") "") == ["t" "tea" "to"]
-? "{put(Trie(false {}) "ab")}" == "Trie(false {{\"a\": Trie(false {{\"b\": Trie(true {{}})}})}})"
+? "{put(Trie(false {}) "ab")}" == f"Trie(false {{\"a\": Trie(false {{\"b\": Trie(true {{}})}})}})"
 ? total(home()) == 10
 ? flat(home()) == ["home" "a" "b" "c"]
 ? "{home()}" == "Dir(\"home\" 1 [Dir(\"a\" 2 []) Dir(\"b\" 3 [Dir(\"c\" 4 [])])])"

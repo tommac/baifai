@@ -14,11 +14,11 @@ f(a n)
 g(xs)
   out = []
   for xs
-    out += if it > 2: "big"
-    elif it < 0: "neg"
+    out += if it > 2: ["big"]
+    elif it < 0: ["neg"]
     else
       m = it * 2
-      "small {m}"
+      ["small {m}"]
   out
 h(xs)
   for xs

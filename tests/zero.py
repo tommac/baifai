@@ -419,7 +419,7 @@ def stored(rust, free, limit):
                             asked.write(zero_cases.stored(m).encode()), asked.seek(0)
                             r = run([program, *line.split(), *([] if line == "serve" else ["--json"])], limit, d, stdin=asked)
                         got.append(tuple(x.replace(str(d).encode(), b"{o}") if isinstance(x, bytes) else x for x in r))
-                    files = [{p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and p.name != ".baifai-cache.json"} for d in folders]
+                    files = [{p.name: p.read_bytes() for p in d.iterdir() if p.is_file()} for d in folders]
                     if line == "serve":
                         rows = [[STEPS.sub(b"", x) for x in g[1].splitlines()] for g in got]
                         why = [zero_cases.stored(m).splitlines()[i][:90] for i, (x, y) in enumerate(zip(*rows)) if x != y] + (["length"] if len(rows[0]) != len(rows[1]) else [])
@@ -483,7 +483,7 @@ def refused(rust, free, limit, only=""):
                     bad.append(f"{argv[0]} {got} {r[0]}/{f[0]}")
                     if only:
                         print(*((x[1] + x[2])[:600].decode(errors="replace") for x in (r, f)), sep="\n--\n")
-            made = [{x.name: x.read_bytes() for x in at.iterdir() if x.is_file() and x.name != ".baifai-cache.json"} for at in places]
+            made = [{x.name: x.read_bytes() for x in at.iterdir() if x.is_file()} for at in places]
             bad += [f"file {n}" for n in sorted({*made[0], *made[1]}) if made[0].get(n) != made[1].get(n)]
         found, total = found + bool(bad), total + 1
         print(f"{'DIFFERENT' if bad else 'same':10} {name}  {', '.join(bad)}", flush=True)

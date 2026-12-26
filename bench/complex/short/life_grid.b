@@ -19,7 +19,7 @@ step(grid) = map(enumerate(make_grid(grid)) r line: join(map(line c ch: "#" if s
 
 run(grid generations)
   history = [make_grid(grid)]
-  do generations: history += step(history[-1])
+  do generations: history += [step(history[-1])]
   history
 
 population(grid) = count(join(grid) it == "#")

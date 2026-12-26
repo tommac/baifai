@@ -131,10 +131,10 @@ def guide():
 
 def short():
     """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
-    title, text = published("docs/SHORT.md", "HEAD").split("\n", 1)
+    title, text = published("docs/SHORT.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/main/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. The advice below calls this command `b`.
+**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. Below, this command is called `b`.
 {text}"""
 
 def guide_page():

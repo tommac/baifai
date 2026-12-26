@@ -23,7 +23,7 @@ routes(rides origin quick)
       to = ride.destination
       if to not in best or cost(path quick) < cost(best[to] quick)
         best[to] = path
-        todo += to
+        todo += [to]
   best
 
 journey(rides origin destination quick)
@@ -49,7 +49,7 @@ journey_legs(j)
         legs[-1].2 = destination
         legs[-1].3 += minutes
         legs[-1].4 += 1
-      else: legs += (line origin destination minutes 1)
+      else: legs.append((line origin destination minutes 1))
   legs
 
 describe_journey(j)

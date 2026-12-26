@@ -1,0 +1,34 @@
+{
+ "kind": "short",
+ "model": "sonnet",
+ "effort": "low",
+ "arm": "python-one",
+ "task": "recipes",
+ "rep": 0,
+ "passed": true,
+ "error": "",
+ "prompt": "Module: recipes. Three public functions: scale, shopping, cookable.\n\nSHARED TYPES\nItem: tuple (name text, amount whole number, unit text).\nRecipe: tuple (servings whole number, list of items).\nBook: map from recipe title to recipe.\nPantry: list of items, possibly empty.\nArguments always have these types; only their values need checking.\n\nSHARED RULES\n1. Clean every item name: remove leading and trailing space characters (U+0020 only), then turn A-Z into a-z. Change nothing else; inner spaces stay. Recipe titles are never cleaned; they are compared exactly.\n2. Units are exactly 'g', 'kg', 'ml', 'l', 'pc' (case-sensitive). Convert to base units: 1 kg = 1000 g, 1 l = 1000 ml; g, ml and pc are base units.\n3. Merge: within one item list, add the base amounts of items having the same cleaned name and the same base unit. The same name with different base units stays separate, and one never replaces the other.\n4. Scaling a recipe to n servings: after merging, each amount becomes amount * n / recipe servings, rounded up to a whole number.\n5. Item order: cleaned name ascending, then base unit in the order g, ml, pc. All text is ordered by comparing code points; a prefix comes first.\n6. Display: a g or ml amount that is a multiple of 1000 is shown in kg or l, divided by 1000 (2000 g becomes 2 kg). Any other amount stays in its base unit (1500 g stays 1500 g). pc never changes.\n\nFAILURE\nA function fails if anything in its arguments, even an unused recipe, breaks one of these:\n- each item amount is at least 1;\n- each unit is one of the five;\n- each cleaned name is non-empty;\n- each recipe has servings of at least 1 and at least one item;\n- each requested servings number is at least 1;\n- each planned title is in the book.\nNothing else fails.\n\nscale(recipe, servings)\nReturns the recipe scaled to servings, as a list of items (cleaned name, displayed amount, displayed unit) in item order.\n\nshopping(book, plan, pantry)\nplan is a list of tuples (title, servings), possibly empty; titles may repeat. Scale and round each plan entry separately, then add up the results by cleaned name and base unit. Subtract the merged pantry amount of the same name and base unit. Drop results of zero or less. Return a list of texts in item order, each 'name: amount unit' using display, for example 'flour: 2 kg'.\n\ncookable(book, pantry)\nFor each recipe, find the largest whole number n for which every amount of the recipe scaled to n is at most the merged pantry amount of the same name and base unit (0 if absent). Each recipe is judged alone against the full pantry. Return a list of tuples (title, n), leaving out recipes with n = 0, ordered by n descending, then title ascending.\n\nWrite this module as recipes.py. Check that it works. When it does, reply with only: done.\nWrite it in Python; a function fails by raising ValueError. One shell command can write {file} from standard input and then run `python3 -c` to print the results of some calls.\nBegin with the command that writes the file: no plan, no draft, no check in your head. Python names a mistake in one line, and a repair costs less than doubt. Nobody reads the code: no comments or docstrings, short names, dense lines, each rule stated once. One short printed call for each main function is enough as a check.",
+ "turns": 2,
+ "cost_usd": 0.023555,
+ "usage": {
+  "input": 4,
+  "cache_read": 15290,
+  "cache_write": 3132,
+  "output": 949
+ },
+ "thinking_chars": 0,
+ "thinking": 73,
+ "steps": [
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cat > recipes.py <<'E'\nU={'g':('g',1),'kg':('g',1000),'ml':('ml',1),'l':('ml',1000),'pc':('pc',1)}\nB={'g':'kg','ml':'l'}\nL=str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')\ndef need(c):\n    if not c: raise ValueError\ndef merge(items):\n    d={}\n    for n,a,u in items:\n        n=n.strip(' ').translate(L)\n        need(n and a>=1 and u in U)\n        b,f=U[u]; d[n,b]=d.get((n,b),0)+a*f\n    return d\ndef rec(r):\n    s,i=r; need(s>=1 and i)\n    return s,merge(i)\ndef sc(r,n):\n    need(n>=1); s,d=r\n    return {k:-(-a*n//s) for k,a in d.items()}\ndef show(d):\n    return [(n,a//1000,B[u]) if u in B and a%1000==0 else (n,a,u) for (n,u),a in sorted(d.items())]\ndef scale(recipe,servings):\n    return show(sc(rec(recipe),servings))\ndef shopping(book,plan,pantry):\n    R={t:rec(r) for t,r in book.items()}; p=merge(pantry); d={}\n    for t,n in plan:\n        need(t in R)\n        for k,a in sc(R[t],n).items(): d[k]=d.get(k,0)+a\n    return ['%s: %d %s'%x for x in show({k:a-p.get(k,0) for k,a in d.items() if a>p.get(k,0)})]\ndef cookable(book,pantry):\n    R={t:rec(r) for t,r in book.items()}; p=merge(pantry)\n    o=[(t,min(p.get(k,0)*s//a for k,a in d.items())) for t,(s,d) in R.items()]\n    return sorted([x for x in o if x[1]],key=lambda x:(-x[1],x[0]))\nE\npython3 -c \"\nfrom recipes import *\nr=(2,[(' Flour ',1,'kg'),('egg',3,'pc')])\nprint(scale(r,4));print(shopping({'a':r},[('a',2)],[('flour',5,'g')]));print(cookable({'a':r},[('flour',2,'kg'),('egg',9,'pc')]))\""
+   }
+  },
+  {
+   "result": "[('egg', 6, 'pc'), ('flour', 2, 'kg')]\n['egg: 3 pc', 'flour: 995 g']\n[('a', 4)]"
+  }
+ ],
+ "reply": "done",
+ "final": "U={'g':('g',1),'kg':('g',1000),'ml':('ml',1),'l':('ml',1000),'pc':('pc',1)}\nB={'g':'kg','ml':'l'}\nL=str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')\ndef need(c):\n    if not c: raise ValueError\ndef merge(items):\n    d={}\n    for n,a,u in items:\n        n=n.strip(' ').translate(L)\n        need(n and a>=1 and u in U)\n        b,f=U[u]; d[n,b]=d.get((n,b),0)+a*f\n    return d\ndef rec(r):\n    s,i=r; need(s>=1 and i)\n    return s,merge(i)\ndef sc(r,n):\n    need(n>=1); s,d=r\n    return {k:-(-a*n//s) for k,a in d.items()}\ndef show(d):\n    return [(n,a//1000,B[u]) if u in B and a%1000==0 else (n,a,u) for (n,u),a in sorted(d.items())]\ndef scale(recipe,servings):\n    return show(sc(rec(recipe),servings))\ndef shopping(book,plan,pantry):\n    R={t:rec(r) for t,r in book.items()}; p=merge(pantry); d={}\n    for t,n in plan:\n        need(t in R)\n        for k,a in sc(R[t],n).items(): d[k]=d.get(k,0)+a\n    return ['%s: %d %s'%x for x in show({k:a-p.get(k,0) for k,a in d.items() if a>p.get(k,0)})]\ndef cookable(book,pantry):\n    R={t:rec(r) for t,r in book.items()}; p=merge(pantry)\n    o=[(t,min(p.get(k,0)*s//a for k,a in d.items())) for t,(s,d) in R.items()]\n    return sorted([x for x in o if x[1]],key=lambda x:(-x[1],x[0]))\n"
+}

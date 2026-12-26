@@ -430,7 +430,7 @@ fn candidate_cannot_win_by_weakening_a_goal() {
 fn daemon_save_requires_a_real_guest_before_replacing_a_file() {
     let path = std::env::temp_dir().join(format!("baifai-rpc-{}.bf", std::process::id()));
     std::fs::write(&path, b"prior").unwrap();
-    let request = json!({"method":"save","params":{"path":path}});
+    let request = json!({"method":"save","params":{"path":path,"replace":true}});
     let mut bad = DaemonState::with_compiler(include_bytes!("../examples/core.bf").to_vec());
     bad.workspaces.insert("main".into(), base_module());
     assert_eq!(bad.handle_request(&request)["ok"], false);

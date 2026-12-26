@@ -92,7 +92,7 @@ top() = i
 ? branch(2) == "big"
 ? branch(1) == "big" fails
 ? clock(65 5) == ("1:05" 60)
-? fill(3 "x") == "x{{}}   34"
+? fill(3 "x") == f"x{{}}   34"
 ? sums([1 2]) == [5 6 8]
 ? flip(4) == (-5 -1)
 ? top() == 7

@@ -53,7 +53,7 @@ def sheets(mode):
 def run(a, arm, sheet):
     key, names, qs = sheet; f = RUNS / a.dir / f"reading-{a.model}-{arm}-{key}.json"
     if f.exists(): return
-    if arm == "short": code = "\n\n".join((HERE / f"{n}.b").read_text().strip() for n in names); guide = (HERE.parents[2] / "docs/SHORT.md").read_text() + "\n---\n\n"
+    if arm == "short": code = "\n\n".join((HERE / f"{n}.b").read_text().strip() for n in names); guide = (HERE.parents[2] / "docs/SHORT_REFERENCE.md").read_text() + "\n---\n\n"
     else: code = "\n\n".join(f"# {n}\n" + p.bare((TIGHT / f"{n}.py").read_text()).strip() for n in names); guide = ""
     prompt = ASK.format(guide=guide, code=code, calls="\n".join(f"{i}. {q[arm == 'short']}" for i, q in enumerate(qs, 1)))
     text, u = ask(a.model, prompt, a.effort, "You are a careful programmer.")

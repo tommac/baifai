@@ -14,7 +14,7 @@ make_maze(width height)
       door room = choices[(steps + at.0 + at.1) % len(choices)]
       open += door
       open += room
-      stack += room
+      stack += [room]
       steps += 1
     else: pop(stack)
   map(0..<height r: join(map(0..<width c: " " if (r c) in open else "#")))
@@ -33,7 +33,7 @@ solve_maze(maze)
     for adjacent_open(maze path[-1])
       if it not in seen
         seen += it
-        todo += path + [it]
+        todo += [path + [it]]
   []
 
 render_solution(maze)

@@ -9,7 +9,8 @@
 //!   SplitMix64 PRNG sampling inside `pre` bounds, replayed on the Register VM for zero-false-positive
 //!   concrete counterexamples (`E_COUNTEREXAMPLE`).
 //! - **Tier 2 (Portable `QF_BV` SMT-LIB 2.6 Backend):** Exact 64-bit two's-complement bitvector
-//!   encoding (`--emit-smt2` and automatic `z3` / `bitwuzla` / `cvc5` stdio driver).
+//!   encoding (`--emit-smt2`). With `--smt-solver` a solver proposes counterexamples. It never
+//!   proves anything: this verifier cannot check its `unsat`, nor that it is a solver at all.
 
 use crate::diagnostic::Diagnostic;
 use crate::ir::{
@@ -29,6 +30,7 @@ use std::rc::Rc;
 pub struct VerifyOptions {
     pub max_cases: usize,
     pub max_steps_per_case: usize,
+    /// A program that may propose failing inputs. No verdict rests on its word.
     pub smt_solver: Option<String>,
     pub enabled_tactics: BTreeSet<String>,
     /// Effects that need permission, each with the function that decides, as `@name` or an id.
@@ -40,7 +42,7 @@ impl Default for VerifyOptions {
         Self {
             max_cases: 1_024,
             max_steps_per_case: 250_000,
-            smt_solver: detect_external_smt_solver(),
+            smt_solver: None,
             enabled_tactics: BTreeSet::new(),
             guards: Vec::new(),
         }
@@ -100,27 +102,6 @@ pub struct NodeVerifyReport {
 const E_PRE_UNSAT: &str = "E_PRE_UNSAT";
 /// The module declares nothing that a gate could prove or test.
 const E_EMPTY_MODULE: &str = "E_EMPTY_MODULE";
-
-static DETECTED_SMT_SOLVER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-pub fn detect_external_smt_solver() -> Option<String> {
-    DETECTED_SMT_SOLVER
-        .get_or_init(|| {
-            for bin in ["z3", "bitwuzla", "cvc5"] {
-                let ok = Command::new(bin)
-                    .arg("--version")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if ok {
-                    return Some(bin.to_owned());
-                }
-            }
-            None
-        })
-        .clone()
-}
 
 /// Verifies all pure, hole-free `fn` declarations in `module`, updating `module.certs`.
 /// Processes callees before callers in topological SCC order so higher-order/caller tactics
@@ -398,14 +379,10 @@ pub fn verify_single_fn(
         Proof::Unproven => {}
     }
 
-    // Step 3: Tier-2 External SMT-LIB 2.6 (`QF_BV`) solver (when available and node lowers to QF_BV)
+    // Step 3: a solver that the caller names may know an input that the search missed
     if let (Some(solver_bin), Some(query)) = (&opts.smt_solver, smt2_query) {
-        match run_external_smt(module, node, solver_bin, query, opts) {
-            // `unsat` also covers a precondition that excludes every input. Accept the proof
-            // only if the search found an input that the precondition admits.
-            Some(VerificationCert::Proven { .. }) if node.pre.is_some() && tested_cases == 0 => {}
-            Some(cert) => return cert,
-            None => {}
+        if let Some(refuted) = solver_counterexample(module, node, solver_bin, query, opts) {
+            return refuted;
         }
     }
 
@@ -3281,7 +3258,8 @@ fn lower_region_smt2(
     Some((final_ret_sym, traps))
 }
 
-fn run_external_smt(
+/// The refutation of a function by the input that a solver proposes, if it really fails there.
+fn solver_counterexample(
     module: &Module,
     node: &Node,
     solver_bin: &str,
@@ -3308,12 +3286,6 @@ fn run_external_smt(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first_line = stdout.lines().next()?.trim();
 
-    if first_line == "unsat" {
-        return Some(VerificationCert::Proven {
-            tier: 2,
-            solver: format!("smt2:{solver_bin}"),
-        });
-    }
     if first_line == "sat" {
         let args = parse_smt_model_args(&stdout, &node.params)?;
         let mut vm_cfg = VmConfig::pure_default();
