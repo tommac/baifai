@@ -86,7 +86,7 @@ make zero BAIFAI=/path/to/baifai NATIVE_SEED=/path/to/native
 
 The two come from the download of a release for macOS on ARM64, which has the command at `baifai/bin/baifai` and the backend at `baifai/baifai/native`. The repository holds only `toolchain/start.txt`: the name of that release and the SHA-256 digests of both. `make start` downloads them into `target/start` and refuses a download that differs. In a checkout without the Rust files every goal starts from them, with no further argument. `make` compares them with the record while it reads the Makefile, before each such goal, and stops if one is missing or changed. That is for programs that were changed or are out of date before `make` starts. It is no defence against someone who can write to `target/` during a build. `python3 tests/start.py` plants wrong downloads and records and tries `15` goals with changed and missing programs, and `make cli-check` runs it.
 
-No release has the two programs yet: 2.0.1 and earlier have the Rust command for every system. So there is no `toolchain/start.txt` yet either, and `make start` says so. The record is made with the release that will have them:
+Version 2.1.0 is the first with the two programs; 2.0.1 and earlier have the Rust command for every system. `make start` can download them once that release is published. The record is made before the release:
 
 1. Raise the version, then run `make download` and `make download-check` on a Mac with Apple silicon.
 2. `make start-pin RELEASE=v2.1.0`, with the name of that release, writes the two digests to `toolchain/start.txt`. Commit it.
