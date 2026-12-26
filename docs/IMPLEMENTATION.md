@@ -1,6 +1,6 @@
 # BAIFAI 2.0 — Implementation and Modification Guide for Agents
 
-## 1. Crate Architecture (`edition = "2021"`, `version = "2.0.1"`)
+## 1. Crate Architecture (`edition = "2021"`, `version = "2.1.0"`)
 
 | Module | Responsibility |
 |---|---|

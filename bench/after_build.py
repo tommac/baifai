@@ -20,6 +20,11 @@ sys.path.insert(0, str(ROOT / "bench/os"))
 import replay as os_trial
 sys.path.insert(0, str(ROOT / "evolution"))
 from metrics import measure_core, read_os
+import without_rust
+
+PURE = not without_rust.RUST.exists()
+if PURE:
+    without_rust.replace((first, os_trial))
 
 
 def load(path):
@@ -98,7 +103,8 @@ def measure(report, log, goals):
     def run(script, *args):
         print("Replaying", script, *args, flush=True)
         print(script, *args, file=log, flush=True)
-        subprocess.run([sys.executable, "-B", script, *args], cwd=ROOT,
+        command = ["bench/without_rust.py", script] if PURE and script.startswith("bench/") else [script]
+        subprocess.run([sys.executable, "-B", *command, *args], cwd=ROOT,
                        check=True, stdout=log, stderr=subprocess.STDOUT)
         report["passed"].append(script)
 

@@ -14,7 +14,9 @@ from evolution.check_code_library_feedback import (
     iteration_rows, self_test as self_test_code_library_feedback,
     validate as validate_code_library_feedback)
 
-CLI = ROOT / "target/release/baifai"
+# The Rust host while there is one: its audit wants the Rust files, and the audit of the command written in BAIFAI refuses them.
+CLI = next((p for p in (ROOT / "target/release/baifai",) if p.exists()), ROOT / "target/cli/baifai")
+FULL = ["--full"] * (CLI.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
 OUT = ROOT / "target/baifai/features"
 GUEST = OUT.parent / "rebuilt.bf"
 
@@ -29,7 +31,7 @@ def env():
 
 
 def run(*args):
-    proc = subprocess.run([CLI, *args, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
+    proc = subprocess.run([CLI, *args, *FULL, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
                           env=env())
     if proc.returncode:
         raise RuntimeError(proc.stdout)
@@ -37,7 +39,7 @@ def run(*args):
 
 
 def run_expect_fail(*args):
-    proc = subprocess.run([CLI, *args, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
+    proc = subprocess.run([CLI, *args, *FULL, "--json"], cwd=OUT, text=True, stdout=subprocess.PIPE,
                           env=env())
     require(proc.returncode != 0, f"expected failure for {args}")
     return json.loads(proc.stdout)
@@ -239,6 +241,13 @@ def library_evidence(rows, results, guest):
                            "E_COMPACT_SYNTAX")
                     for form, result, rest in (("map", "[I]", "@m"), ("filter", "[I]", "@p"),
                                                ("fold", "I", "0 @s"), ("scan", "[I]", "0 @s"))}),
+        "wire.indexed_list_fold": dict(
+            source="evolution/indexed_folds.bfc",
+            tests={"empty", "singleton", "duplicates", "positions", "same_as_a_range"},
+            refuse={"unused_position": ("fn s(I I I)->I:(sadd $0 $2)\nfn f([I])->I:(foldi $0 0 @s)", "E_COMPACT_SYNTAX"),
+                    "unused_element": ("fn s(I I I)->I:(sadd $0 $1)\nfn f([I])->I:(foldi $0 0 @s)", "E_COMPACT_SYNTAX"),
+                    "text": ("fn s(I I I)->I:(sadd $1 $2)\nfn f(S)->I:(foldi $0 0 @s)", "E_COMPACT_SYNTAX"),
+                    "fold_step": ("fn s(I I)->I:(sadd $0 $1)\nfn f([I])->I:(foldi $0 0 @s)", "E_ARITY")}),
     }
     registry = {p["proposal_id"]: p for p in
                 json.loads((ROOT / "evolution/code_library_feedback.json").read_text())["proposals"]}
@@ -436,6 +445,7 @@ def main():
         ("evolution/utf8.bfc", True),
         ("evolution/interval_search.bfc", True),
         ("evolution/byte_folds.bfc", True),
+        ("evolution/indexed_folds.bfc", True),
         ("examples/packed.bfc", True),
         ("baifaiWbServer/server.bfc", True),
         ("experiments/pi3/kernel.bfc", False),

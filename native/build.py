@@ -33,7 +33,7 @@ def build(path):
         def run(*args):
             return subprocess.check_output(args, cwd=d, env=dict(os.environ, BAIFAI_COMPILER=str(GUEST)))
 
-        report = run(HOST, "build-total", source.name, "kernel.bf", "--no-cache", "--json")
+        report = run(HOST, "build-total", source.name, "kernel.bf", "--no-cache", *semantics.FULL, "--json")
         (d / "proof.json").write_bytes(report)
         ir = run(HOST, "inspect", "kernel.bf", "--source", "--no-cache")
         (d / "kernel.json").write_bytes(ir)

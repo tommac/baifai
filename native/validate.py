@@ -356,7 +356,8 @@ def verify_build(directory, host, compiler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Pi image build directory")
-    parser.add_argument("--host", type=Path, default=Path("target/release/baifai"))
+    parser.add_argument("--host", type=Path,
+                        default=next((p for p in (Path("target/cli/baifai"),) if p.exists()), Path("target/release/baifai")))
     parser.add_argument("--compiler", type=Path, default=Path("target/baifai/rebuilt.bf"))
     args = parser.parse_args()
     try:

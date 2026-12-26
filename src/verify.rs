@@ -4549,8 +4549,10 @@ impl<'a> AdtCfgBuilder<'a> {
         }
         let ret = self.result_of(callee, args);
         sb = self.suppose(callee.post.as_ref(), sb, args, Some(&ret), depth)?;
-        if let Some(step) = fold_step(callee).and_then(|id| self.module.nodes.get(&id)) {
-            sb = self.fold_result(callee, step, args, &ret, sb, depth)?;
+        if let Some((id, indexed)) = fold_step(callee) {
+            if let Some(step) = self.module.nodes.get(&id) {
+                sb = self.fold_result(callee, step, indexed, args, &ret, sb, depth)?;
+            }
         }
         Some((sb, ret))
     }
@@ -4587,22 +4589,32 @@ impl<'a> AdtCfgBuilder<'a> {
         value
     }
 
-    /// What a proven fold returns: its initial value, or a result of the step function.
+    /// What a proven fold returns: its initial value, or a result of the step function. An indexed
+    /// fold says which: the initial value for an empty list, else the result at the last position.
+    #[allow(clippy::too_many_arguments)]
     fn fold_result(
         &mut self,
         fold: &Node,
         step: &Node,
+        indexed: bool,
         args: &[AdtVal],
         ret: &AdtVal,
         sb: usize,
         depth: usize,
     ) -> Option<usize> {
-        let (Some(post), [_, init, env @ ..]) = (&step.post, args) else {
+        let (Some(post), [list, init, env @ ..]) = (&step.post, args) else {
             return Some(sb);
         };
-        let untouched = self.fresh(&Type::Bool);
-        let AdtVal::Scalar(untouched) = untouched else {
-            return None;
+        let len = match list {
+            AdtVal::Opaque(_, Some(len)) if indexed => Some(len.clone()),
+            _ => None,
+        };
+        let untouched = match &len {
+            Some(len) => self.emit_in(sb, InstOp::Le(len.clone(), Operand::I64(0))),
+            None => match self.fresh(&Type::Bool) {
+                AdtVal::Scalar(any) => any,
+                _ => return None,
+            },
         };
         let (unchanged, stepped, meet) = (self.new_block(), self.new_block(), self.new_block());
         self.branch(sb, untouched, unchanged, stepped);
@@ -4612,7 +4624,9 @@ impl<'a> AdtCfgBuilder<'a> {
             .into_iter()
             .fold(unchanged, |sb, part| self.assume(sb, part));
         self.jump(end, meet);
-        let step_args = self.any_step_args(fold, step, None, env);
+        let last = len.map(|len| self.emit_in(stepped, InstOp::Sub(len, Operand::I64(1))));
+        let position = indexed.then(|| last.unwrap_or_else(|| self.any_position()));
+        let step_args = self.any_step_args(fold, step, None, position, env);
         let end = self.suppose(step.pre.as_ref(), stepped, &step_args, None, depth)?;
         let end = self.suppose(Some(post), end, &step_args, Some(ret), depth)?;
         self.jump(end, meet);
@@ -4637,22 +4651,34 @@ impl<'a> AdtCfgBuilder<'a> {
         }
     }
 
-    /// Arguments of a step function: an accumulator, any element, and the unchanging rest.
-    /// `fold` says what is folded: an element of bytes is at least 0 and below 256.
+    /// A position in a list of unknown length. Nothing else is known about it.
+    fn any_position(&mut self) -> Operand {
+        match self.fresh(&Type::I64) {
+            AdtVal::Scalar(any) => any,
+            _ => unreachable!("an integer is one scalar"),
+        }
+    }
+
+    /// Arguments of a step function: an accumulator, the position in an indexed fold, any element,
+    /// and the unchanging rest. `fold` says what is folded: an element of bytes is at least 0 and
+    /// below 256.
     fn any_step_args(
         &mut self,
         fold: &Node,
         step: &Node,
         acc: Option<&AdtVal>,
+        position: Option<Operand>,
         env: &[AdtVal],
     ) -> Vec<AdtVal> {
         let acc = acc.cloned().unwrap_or_else(|| self.fresh(&step.params[0]));
-        let element = self.fresh(&step.params[1]);
+        let element = self.fresh(&step.params[1 + usize::from(position.is_some())]);
         if let (Type::Bytes, AdtVal::Scalar(byte)) = (fold.params[0].canonicalize(), &element) {
             self.extra_tag_bounds.push((byte.clone(), 256));
         }
-        [acc, element]
-            .into_iter()
+        let position = position.map(AdtVal::Scalar);
+        std::iter::once(acc)
+            .chain(position)
+            .chain(std::iter::once(element))
             .chain(env.iter().cloned())
             .collect()
     }
@@ -6102,8 +6128,8 @@ fn try_prove_by_measure_induction(node: &Node, module: &Module) -> Proof {
         return Proof::Unproven;
     }
     let allow_effect_ops = !node.effects.is_empty();
-    if let Some(step) = fold_step(node) {
-        return prove_fold_contract(node, step, module);
+    if let Some((step, indexed)) = fold_step(node) {
+        return prove_fold_contract(node, step, indexed, module);
     }
     let block_checks = node.regions().into_iter().any(|(_, r)| {
         r.blocks
@@ -6197,7 +6223,11 @@ fn try_prove_by_measure_induction(node: &Node, module: &Module) -> Proof {
 /// Proves a generated fold whose step function has a precondition `P(acc, element, rest)`.
 /// The loop runs over any list, so `P` has to hold for every element: first for the initial
 /// value if the list isn't empty, then for each result of a step that itself met `P`.
-fn prove_fold_contract(node: &Node, step: NodeId, module: &Module) -> Proof {
+///
+/// An indexed fold has `P(acc, position, element, rest)`. The first position is 0, and each step
+/// is followed by one at the next position if that is still below the length. So `P` can relate
+/// the accumulator to the position.
+fn prove_fold_contract(node: &Node, step: NodeId, indexed: bool, module: &Module) -> Proof {
     let Some(step) = module.nodes.get(&step) else {
         return Proof::Unproven;
     };
@@ -6224,13 +6254,27 @@ fn prove_fold_contract(node: &Node, step: NodeId, module: &Module) -> Proof {
             let pre = step.pre.as_ref();
             let not_empty = b.emit_in(entry, InstOp::Gt(len.clone(), Operand::I64(0)));
             let sb = b.assume(entry, not_empty);
-            let first = b.any_step_args(node, step, Some(init), env);
-            let sb = b.require(pre, sb, &first, 0)?;
-            let earlier = b.any_step_args(node, step, None, env);
+            let start = indexed.then_some(Operand::I64(0));
+            let first = b.any_step_args(node, step, Some(init), start, env);
+            let mut sb = b.require(pre, sb, &first, 0)?;
+            // A position `i` that has a next one: `0 <= i` and `i < len - 1`, where `len > 0`.
+            let mut at = None;
+            let mut then = None;
+            if indexed {
+                let i = b.any_position();
+                let from_start = b.emit_in(sb, InstOp::Ge(i.clone(), Operand::I64(0)));
+                sb = b.assume(sb, from_start);
+                let last = b.emit_in(sb, InstOp::Sub(len.clone(), Operand::I64(1)));
+                let has_next = b.emit_in(sb, InstOp::Lt(i.clone(), last));
+                sb = b.assume(sb, has_next);
+                then = Some(b.emit_in(sb, InstOp::Add(i.clone(), Operand::I64(1))));
+                at = Some(i);
+            }
+            let earlier = b.any_step_args(node, step, None, at, env);
             let sb = b.suppose(pre, sb, &earlier, None, 0)?;
             let acc = b.fresh(&step.return_type);
             let sb = b.suppose(step.post.as_ref(), sb, &earlier, Some(&acc), 0)?;
-            let next = b.any_step_args(node, step, Some(&acc), env);
+            let next = b.any_step_args(node, step, Some(&acc), then, env);
             b.require(pre, sb, &next, 0)
         };
         let Some(end) = steps() else {
@@ -6469,8 +6513,9 @@ fn sequence_loop_step(node: &Node) -> Option<&crate::ir::Block> {
         .then_some(b4)
 }
 
-/// The step function of a generated `fold`: `acc = step(acc, element, ...rest)` for each element.
-fn fold_step(node: &Node) -> Option<NodeId> {
+/// The step function of a generated `fold`, `acc = step(acc, element, ...rest)` for each element,
+/// and false. Or that of a `foldi`, `acc = step(acc, position, element, ...rest)`, and true.
+fn fold_step(node: &Node) -> Option<(NodeId, bool)> {
     use Operand::{BlockParam, Param, Reg, I64};
     let step = sequence_loop_step(node)?;
     let [call, next] = step.insts.as_slice() else {
@@ -6480,14 +6525,15 @@ fn fold_step(node: &Node) -> Option<NodeId> {
         return None;
     };
     let entry = &node.body.as_ref()?.blocks[0];
-    let rest = (2..node.params.len()).map(|i| Param(i as u32));
-    let passes = [BlockParam(2), BlockParam(0)].into_iter().chain(rest);
-    (args.iter().cloned().eq(passes)
+    let rest: Vec<_> = (2..node.params.len()).map(|i| Param(i as u32)).collect();
+    let passes = |handed: &[Operand]| args.iter().eq(handed.iter().chain(&rest));
+    let indexed = passes(&[BlockParam(2), BlockParam(1), BlockParam(0)]);
+    ((indexed || passes(&[BlockParam(2), BlockParam(0)]))
         && next.op == InstOp::Add(BlockParam(1), I64(1))
         && matches!(&entry.term, Terminator::Jmp(t) if t.args == [I64(0), Param(1)])
         && matches!(&step.term, Terminator::Jmp(t)
             if t.block == 1 && t.args == [Reg(next.dst), Reg(call.dst)]))
-    .then_some(*id)
+    .then_some((*id, indexed))
 }
 
 /// Enforces the Zero-Crash Proof-Carrying Total Compilation Gate (`--strict-total` / `build-total`):

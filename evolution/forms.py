@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 import tiktoken
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "target/release/baifai"
+CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+FULL = ["--full"] * (CLI.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(ROOT / "target/tokenizer-cache"))
 
@@ -30,7 +31,7 @@ class Rejected(ValueError):
 
 
 def invoke(work, *args):
-    result = subprocess.run([CLI, *args, "--json"], cwd=work, text=True,
+    result = subprocess.run([CLI, *args, *FULL, "--json"], cwd=work, text=True,
                             capture_output=True, timeout=120)
     if result.returncode:
         raise Rejected(args[0], result)

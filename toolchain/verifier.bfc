@@ -3699,26 +3699,29 @@ fn check_combinator_pattern_b(ModRec NodeRec)->B:
 fn params_from(I I [Opd])->[Opd] ? (>= $0 0) ~ (ssub $1 $0):
   (if (>= $0 $1) $2 (@params_from (+ $0 1) $1 (list_push $2 (tup 3 $0))))
 
-; The step function of a generated `fold`: `acc = step(acc, element, ...rest)` for each element.
-fn fold_step([TypeEnt] NodeRec)->(* B Bytes):
+; The step function of a generated `fold`, `acc = step(acc, element, ...rest)` for each element, and false. Or that of a `foldi`,
+; `acc = step(acc, position, element, ...rest)`, and true.
+fn fold_step([TypeEnt] NodeRec)->(* B Bytes B):
   (let ((ls (@sequence_loop_step $0 $1))
         (b4 (.1 ls))
         (call (get_or (.4 b4) 0 (@default_inst)))
         (next (get_or (.4 b4) 1 (@default_inst)))
         (first (get_or (.2 (.5 (get_or (.1 (.9 $1)) 0 (@default_blk)))) 0 (tup -1 (list Opd))))
-        (passes (@params_from 2 (list_len (.2 $1)) (list Opd (tup 5 2) (tup 5 0))))
+        (count (list_len (.2 $1)))
+        (plain (== (.6 call) (@params_from 2 count (list Opd (tup 5 2) (tup 5 0)))))
+        (indexed (== (.6 call) (@params_from 2 count (list Opd (tup 5 2) (tup 5 1) (tup 5 0)))))
         (back (get_or (.2 (.5 b4)) 0 (tup -1 (list Opd))))
         (yes (& (.0 ls)
              (& (== (list_len (.4 b4)) 2)
              (& (== (.1 call) 96)
              (& (== (.2 call) 0)
-             (& (== (.6 call) passes)
+             (& (| plain indexed)
              (& (== (.1 next) 16)
              (& (== (.6 next) (list Opd (tup 5 1) (tup 2 1)))
              (& (== (.1 first) (list Opd (tup 2 0) (tup 3 1)))
              (& (== (.0 (.5 b4)) 1)
                 (== back (tup 1 (list Opd (tup 6 (.0 next)) (tup 6 (.0 call))))))))))))))))
-    (tup yes (if yes (.5 call) (@empty_bytes))))
+    (tup yes (if yes (.5 call) (@empty_bytes)) indexed))
 
 fn try_prove_structural_combinator(ModRec NodeRec)->B:
   (if (| (!= (.4 $1) 0)
@@ -4717,15 +4720,21 @@ fn adt_use_contract([(* I I)] I I I Opd AdtBuilder)->(* B AdtBuilder) ? (>= $1 0
 fn adt_is_byte(AdtBuilder Opd)->AdtBuilder:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (list_push (.7 $0) (tup $1 256)) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0))
 
-; Arguments of step function $1 of the fold $4: accumulator $2 or any, any element, which is a byte if the fold goes over bytes, and
-; the unchanging rest of the arguments $3 of the fold.
-fn adt_any_step_args(AdtBuilder NodeRec (* B I) [I] NodeRec)->(* [I] AdtBuilder):
+; Arguments of step function $1 of the fold $4: accumulator $2 or any, the position $5 in an indexed fold, any element, which is a
+; byte if the fold goes over bytes, and the unchanging rest of the arguments $3 of the fold.
+fn adt_any_step_args(AdtBuilder NodeRec (* B I) [I] NodeRec (* B Opd))->(* [I] AdtBuilder):
   (let ((acc (if (.0 $2) (tup (.1 $2) $0) (@adt_fresh $0 (get_or (.2 $1) 0 0))))
-        (el (@adt_fresh (.1 acc) (get_or (.2 $1) 1 0)))
+        (el (@adt_fresh (.1 acc) (get_or (.2 $1) (if (.0 $5) 2 1) 0)))
         (value (@adt_get_node (.1 el) (.0 el)))
-        (over_bytes (== (.0 (@type_ent_get (.0 $0) (get_or (.2 $4) 0 0))) 3)))
-    (tup (@append_i_list (list I (.0 acc) (.0 el)) $3 2)
-         (if (& over_bytes (== (.0 value) 0)) (@adt_is_byte (.1 el) (.1 value)) (.1 el))))
+        (over_bytes (== (.0 (@type_ent_get (.0 $0) (get_or (.2 $4) 0 0))) 3))
+        (ab (if (& over_bytes (== (.0 value) 0)) (@adt_is_byte (.1 el) (.1 value)) (.1 el)))
+        (at (@adt_alloc_scalar ab (.1 $5))))
+    (if (.0 $5) (tup (@append_i_list (list I (.0 acc) (.0 at) (.0 el)) $3 2) (.1 at))
+      (tup (@append_i_list (list I (.0 acc) (.0 el)) $3 2) ab)))
+
+; A position in a list of unknown length. Nothing else is known about it.
+fn adt_any_position(AdtBuilder)->(* Opd AdtBuilder):
+  (let ((i (@adt_fresh $0 2))) (tup (.1 (@adt_get_node (.1 i) (.0 i))) (.1 i)))
 
 ; Mutually-recursive multi-block ADT CFG lowerer (`adt_lower_region_from` in `src/verify.rs:4032-4966`)
 fn adt_cont_callee_exits(I ModRec AdtBuilder [Blk] I I [(* I I)] I I [I] (* B I) [I] {I I} I [(* I I)])->(* B [(* I I)] AdtBuilder) ~ (clamp $0 0 1000000):
@@ -5104,22 +5113,30 @@ fn adt_call_by_contract(I ModRec AdtBuilder NodeRec [I] I (* B Opd) I)->(* B I I
           (match (map_get (.3 $1) (.1 fs))
             ((_) (tup true (.1 sp) ret (.2 sp)))
             ((step)
-              (let ((fr (@adt_fold_result (- $0 1) $1 (.2 sp) step $4 ret (.1 sp) $7 $3)))
+              (let ((fr (@adt_fold_result (- $0 1) $1 (.2 sp) step $4 ret (.1 sp) $7 $3 (.2 fs))))
                 (tup (.0 fr) (.1 fr) ret (.2 fr)))))))))
 
-; What the proven fold $8 with step $3 returns: its initial value, or a result of the step function.
-fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I NodeRec)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
+; What the proven fold $8 with step $3 returns: its initial value, or a result of the step function. An indexed fold ($9) says which:
+; the initial value for an empty list, else the result at the last position.
+fn adt_fold_result(I ModRec AdtBuilder NodeRec [I] I I I NodeRec B)->(* B I AdtBuilder) ~ (clamp $0 0 1000000):
   (if (| (== (.0 (.8 $3)) false) (< (list_len $4) 2)) (tup true $6 $2)
     (if (<= $0 0) (tup false $6 $2)
-      (let ((pick (@adt_fresh $2 1))
+      (let ((xs (@adt_get_node $2 (get_or $4 0 0)))
+            (len (.1 xs))
+            (known (& $9 (& (== (.0 xs) 3) (!= len (tup 0 0)))))
+            (pick (if known (@adt_emit_in $2 $6 35 (list Opd len (tup 2 0)))
+                    (let ((any (@adt_fresh $2 1))) (tup (.1 (@adt_get_node (.1 any) (.0 any))) (.1 any)))))
             (b0 (@adt_new_blk (.1 pick)))
             (b1 (@adt_new_blk (.1 b0)))
             (b2 (@adt_new_blk (.1 b1)))
             (meet (.0 b2))
-            (ab1 (@adt_branch (.1 b2) $6 (.1 (@adt_get_node (.1 b2) (.0 pick))) (.0 b0) (.0 b1)))
+            (ab1 (@adt_branch (.1 b2) $6 (.0 pick) (.0 b0) (.0 b1)))
             (same (@adt_equal_parts 4096 ab1 (.0 b0) $5 (get_or $4 1 0) (list Opd)))
             (end0 (@adt_assume_all (.1 same) (.0 b0) (.0 same) 0))
-            (args (@adt_any_step_args (@adt_jump (.1 end0) (.0 end0) meet) $3 (tup false 0) $4 $8))
+            (ab2 (@adt_jump (.1 end0) (.0 end0) meet))
+            (last (if known (@adt_emit_in ab2 (.0 b1) 17 (list Opd len (tup 2 1)))
+                    (if $9 (@adt_any_position ab2) (tup (tup 0 0) ab2))))
+            (args (@adt_any_step_args (.1 last) $3 (tup false 0) $4 $8 (tup $9 (.0 last))))
             (none (tup false 0))
             (sp (@adt_contract (- $0 1) $1 (.1 args) (.7 $3) (.0 b1) (.0 args) none $7 1 (tup 0 0))))
         (if (== (.0 sp) false) sp
@@ -5331,8 +5348,22 @@ fn adt_body_by_induction(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
               (@adt_with_contracts ab (tup (.0 c) (.1 c) (tup true (.0 $1) m) (.3 c) (.4 c) (.5 c) (.6 c)))
               (.1 named)))))))
 
+; A position `i` in a list of length $2 that has a next one, `0 <= i` and `i < len - 1`, and the next position. Block $1 continues in the third part.
+fn adt_position_with_next(AdtBuilder I Opd)->(* Opd Opd I AdtBuilder):
+  (let ((any (@adt_any_position $0))
+        (i (.0 any))
+        (ge (@adt_emit_in (.1 any) $1 37 (list Opd i (tup 2 0))))
+        (s1 (@adt_assume (.1 ge) $1 (.0 ge)))
+        (last (@adt_emit_in (.1 s1) (.0 s1) 17 (list Opd $2 (tup 2 1))))
+        (lt (@adt_emit_in (.1 last) (.0 s1) 34 (list Opd i (.0 last))))
+        (s2 (@adt_assume (.1 lt) (.0 s1) (.0 lt)))
+        (next (@adt_emit_in (.1 s2) (.0 s2) 16 (list Opd i (tup 2 1)))))
+    (tup i (.0 next) (.0 s2) (.1 next)))
+
 ; A generated fold whose step function has a precondition `P(acc, element, rest)`. The loop runs over any list, so `P` has to hold
 ; for every element: first for the initial value if the list isn't empty, then for each result of a step that itself met `P`.
+; An indexed fold has `P(acc, position, element, rest)`. The first position is 0, and each step is followed by one at the next
+; position if that is still below the length. So `P` can relate the accumulator to the position.
 fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
   (let ((fs (@fold_step (.1 $0) $1))
         (step (get_or (.3 $0) (.1 fs) (@default_node)))
@@ -5342,16 +5373,18 @@ fn adt_fold_contract(ModRec NodeRec [I] AdtBuilder I)->(* B AdtBuilder):
     (if (| (== (.0 fs) false) (| (< (list_len $2) 2) (| (!= (.0 xs) 3) (== (.1 xs) u)))) (tup false $3)
       (let ((some (@adt_emit_in $3 $4 36 (list Opd (.1 xs) (tup 2 0))))
             (s0 (@adt_assume (.1 some) $4 (.0 some)))
-            (first (@adt_any_step_args (.1 s0) step (tup true (get_or $2 1 0)) $2 $1))
+            (ix (.2 fs))
+            (first (@adt_any_step_args (.1 s0) step (tup true (get_or $2 1 0)) $2 $1 (tup ix (tup 2 0))))
             (r1 (@adt_contract 500000 $0 (.1 first) (.7 step) (.0 s0) (.0 first) none 0 0 u)))
         (if (== (.0 r1) false) (tup false (.2 r1))
-          (let ((earlier (@adt_any_step_args (.2 r1) step none $2 $1))
-                (r2 (@adt_contract 500000 $0 (.1 earlier) (.7 step) (.1 r1) (.0 earlier) none 0 1 u)))
+          (let ((at (if ix (@adt_position_with_next (.2 r1) (.1 r1) (.1 xs)) (tup u u (.1 r1) (.2 r1))))
+                (earlier (@adt_any_step_args (.3 at) step none $2 $1 (tup ix (.0 at))))
+                (r2 (@adt_contract 500000 $0 (.1 earlier) (.7 step) (.2 at) (.0 earlier) none 0 1 u)))
             (if (== (.0 r2) false) (tup false (.2 r2))
               (let ((acc (@adt_fresh (.2 r2) (.3 step)))
                     (r3 (@adt_contract 500000 $0 (.1 acc) (.8 step) (.1 r2) (.0 earlier) (tup true (.0 acc)) 0 1 u)))
                 (if (== (.0 r3) false) (tup false (.2 r3))
-                  (let ((next (@adt_any_step_args (.2 r3) step (tup true (.0 acc)) $2 $1))
+                  (let ((next (@adt_any_step_args (.2 r3) step (tup true (.0 acc)) $2 $1 (tup ix (.1 at))))
                         (r4 (@adt_contract 500000 $0 (.1 next) (.7 step) (.1 r3) (.0 next) none 0 0 u)))
                     (tup (.0 r4) (@adt_set_term (.2 r4) (.1 r4) (tup 0 (tup 1 1) (list Edge) ""))))))))))))
 

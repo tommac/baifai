@@ -129,7 +129,8 @@ def prove(module, code, offsets, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--host", type=Path, default=Path("target/release/baifai"))
+    parser.add_argument("--host", type=Path,
+                        default=next((p for p in (Path("target/cli/baifai"),) if p.exists()), Path("target/release/baifai")))
     parser.add_argument("--compiler", type=Path, default=Path("target/baifai/rebuilt.bf"))
     parser.add_argument("--out", type=Path)
     parser.add_argument("--source", type=Path, help="also certify all four guest passes")

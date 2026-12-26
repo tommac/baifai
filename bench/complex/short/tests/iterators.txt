@@ -1,0 +1,2763 @@
+### generator_send
+def g():
+    t = 0
+    while True:
+        x = yield t
+        if x is None: break
+        t += x
+c = g(); next(c); print(c.send(5), c.send(6))
+--- free
+5 11
+### generator_infinite
+def nat():
+    n = 0
+    while True: yield n; n += 1
+import itertools
+print(list(itertools.islice(nat(), 5)), next(nat()), [x for x, _ in zip(nat(), "abc")])
+for x in nat():
+    if x > 3: break
+print(x)
+--- free
+[0, 1, 2, 3, 4] 0 [0, 1, 2]
+4
+### generator_lazy_order
+def g():
+    print("start"); yield 1; print("mid"); yield 2; print("end")
+for x in g(): print("got", x)
+--- free
+start
+got 1
+mid
+got 2
+end
+### generator_return
+def g():
+    yield 1
+    return "r"
+def h():
+    v = yield from g(); yield v
+print(list(h()))
+--- free
+[1, 'r']
+### generator_close
+def g():
+    try:
+        yield 1; yield 2
+    finally: print("closed")
+c = g(); print(next(c)); c.close(); print("after")
+--- free
+1
+closed
+after
+### contextmanager
+from contextlib import contextmanager, suppress, nullcontext
+@contextmanager
+def cm(n):
+    print("in", n)
+    try: yield n * 2
+    except ValueError as e: print("caught", e)
+    finally: print("out")
+with cm(2) as v: print(v)
+with cm(3): raise ValueError("x")
+with suppress(KeyError, IndexError): {}["a"]
+with nullcontext(5) as z: print(z)
+--- free
+in 2
+4
+out
+in 3
+caught x
+out
+5
+### contextmanager_return
+from contextlib import contextmanager
+@contextmanager
+def cm():
+    print("in"); yield; print("out")
+def f():
+    with cm(): return 5
+print(f())
+for i in range(3):
+    with cm():
+        if i == 1: break
+--- free
+in
+out
+5
+in
+out
+in
+out
+### itertools_more
+from itertools import *
+print(list(chain([1], [2])), list(accumulate([1, 2, 3])), [list(g) for k, g in groupby("aabb")], list(islice(count(5), 3)), list(starmap(pow, [(2, 3)])), list(filterfalse(lambda x: x % 2, range(4))))
+--- free
+[1, 2] [1, 3, 6] [['a', 'a'], ['b', 'b']] [5, 6, 7] [8] [0, 2]
+### iter_break_state
+class Count:
+    def __init__(self): self.i = 0
+    def __iter__(self): return self
+    def __next__(self):
+        self.i += 1
+        return self.i
+c = Count()
+for x in c:
+    if x == 3: break
+print(x, next(c))
+from itertools import islice
+print(list(islice(c, 3)), c.i)
+print(next(zip(c, "ab")), c.i)
+--- free
+3 4
+[5, 6, 7] 7
+(8, 'a') 8
+### view_show
+d = {"b": 1, "a": 2}
+print(d.keys(), d.values(), d.items(), {}.keys())
+print(f"{d.keys()}", str(d.items()), [d.values()], repr(d.keys()), type(d.keys()).__name__, type(d.items()).__name__, type(d.values()).__name__)
+--- free
+dict_keys(['b', 'a']) dict_values([1, 2]) dict_items([('b', 1), ('a', 2)]) dict_keys([])
+dict_keys(['b', 'a']) dict_items([('b', 1), ('a', 2)]) [dict_values([1, 2])] dict_keys(['b', 'a']) dict_keys dict_items dict_values
+### view_live
+d = {"b": 1, "a": 2}; k = d.keys(); v = d.values(); i = d.items()
+d["c"] = 3; d["a"] = 9
+print(list(k), list(v), list(i), len(k), "c" in k, 9 in v, ("c", 3) in i, ("c", 4) in i, k, sorted(k), max(v), [x for x in i])
+del d["b"]; print(k, len(v), list(zip(k, v)), sum(v))
+--- free
+['b', 'a', 'c'] [1, 9, 3] [('b', 1), ('a', 9), ('c', 3)] 3 True True True False dict_keys(['b', 'a', 'c']) ['a', 'b', 'c'] 9 [('b', 1), ('a', 9), ('c', 3)]
+dict_keys(['a', 'c']) 2 [('a', 9), ('c', 3)] 12
+### view_errors
+d = {"a": 1}
+for f in (lambda: d.keys()[0], lambda: d.values()[0], lambda: d.keys().append(3), lambda: d.items().sort(), lambda: d.keys() + ["x"]):
+    try: print(f())
+    except (TypeError, AttributeError) as e: print(type(e).__name__, e)
+print(isinstance(d.keys(), list), list(d.keys())[0], next(iter(d.keys())), next(iter(d.items())), bool(d.keys()), bool({}.keys()), list(reversed(d.keys())), [*d.keys()], (*d.values(),))
+k, = d.keys(); print(k); a, b = {"p": 1, "q": 2}.values(); print(a + b)
+--- free
+TypeError 'dict_keys' object is not subscriptable
+TypeError 'dict_values' object is not subscriptable
+AttributeError 'dict_keys' object has no attribute 'append'
+AttributeError 'dict_items' object has no attribute 'sort'
+TypeError unsupported operand type(s) for +: 'dict_keys' and 'list'
+False a a ('a', 1) True False ['a'] ['a'] (1,)
+a
+3
+### dict_change
+d = {"a": 1, "b": 2, "c": 3}
+try:
+    for k in d: d.pop(k)
+except RuntimeError as e: print(e)
+d = {"a": 1, "b": 2, "c": 3}
+try:
+    for k, v in d.items():
+        if v == 2: d["z"] = 5
+except RuntimeError as e: print(e)
+for k in d: d[k] += 1
+print(d)
+for k in list(d): del d[k]
+print(d)
+s = {1, 2, 3}
+try:
+    for x in s: s.add(x + 10)
+except RuntimeError as e: print(e)
+xs = [1, 2, 3]
+for x in xs:
+    if x < 3: xs.append(x + 5)
+    if len(xs) > 8: break
+print(xs)
+ys = [1, 2, 3, 4]
+for y in ys: ys.remove(y)
+print(ys)
+--- free
+dictionary changed size during iteration
+dictionary changed size during iteration
+{'a': 2, 'b': 3, 'c': 4, 'z': 6}
+{}
+Set changed size during iteration
+[1, 2, 3, 6, 7]
+[2, 4]
+### iter_shared
+it = iter([1, 2, 3, 4]); print(next(it), [x for x in it if x < 4], next(it, "end"))
+it = iter("abcd"); print(list(zip(it, it)))
+r = map(str, [1, 2]); print(list(r), list(r)); e = enumerate("ab"); print(next(e), list(e)); z = zip([1, 2], "ab"); print(dict(z), list(z))
+f = filter(None, [0, 1, 2]); print(1 in f, list(f)); g = (x * 2 for x in range(3)); print(sum(g), sum(g)); print(type(g).__name__, type(r).__name__, type(e).__name__, type(z).__name__, type(f).__name__, type(iter([1])).__name__, type(iter({})).__name__, type(reversed([1])).__name__, type(range(3)).__name__)
+--- free
+1 [2, 3] end
+[('a', 'b'), ('c', 'd')]
+['1', '2'] []
+(0, 'a') [(1, 'b')]
+{1: 'a', 2: 'b'} []
+True [2]
+6 0
+generator map enumerate zip filter list_iterator dict_keyiterator list_reverseiterator range
+### bool_iter
+print(bool(map(str, [])), bool(iter([])), bool(x for x in []), bool(range(0)), bool(zip()), bool(filter(None, [])))
+for bad in (lambda: len(map(str, [1])), lambda: len(iter([1])), lambda: map(str, [1])[0], lambda: len(x for x in []), lambda: zip([1])[0], lambda: iter([1]) + [2]):
+    try: print("ok", bad())
+    except TypeError as e: print(e)
+print([1] == iter([1]), map(str, [1]) == ["1"], (x for x in [1]) == [1], sorted(map(str, [2, 1])) == ["1", "2"], range(3) == [0, 1, 2], range(3) == range(0, 3))
+--- free
+True True True False True True
+object of type 'map' has no len()
+object of type 'list_iterator' has no len()
+'map' object is not subscriptable
+object of type 'generator' has no len()
+'zip' object is not subscriptable
+unsupported operand type(s) for +: 'list_iterator' and 'list'
+False False False True False True
+### counter_defaultdict_show
+from collections import Counter, defaultdict, OrderedDict, deque
+c = Counter("abca"); print(c, c.keys(), c.items(), c.values(), c["zz"], c.most_common(), c.elements() is None, c.total())
+d = defaultdict(int); d["x"] += 1; print(d, d.items(), dict(d)); o = OrderedDict(a=1); print(o, o.keys(), o.items()); q = deque([1, 2], maxlen=3); print(q)
+print(type(c).__name__, type(d).__name__, isinstance(c, dict), c == {"a": 2, "b": 1, "c": 1}, d == {"x": 1})
+--- free
+Counter({'a': 2, 'b': 1, 'c': 1}) dict_keys(['a', 'b', 'c']) dict_items([('a', 2), ('b', 1), ('c', 1)]) dict_values([2, 1, 1]) 0 [('a', 2), ('b', 1), ('c', 1)] False 4
+defaultdict(<class 'int'>, {'x': 1}) dict_items([('x', 1)]) {'x': 1}
+OrderedDict({'a': 1}) odict_keys(['a']) odict_items([('a', 1)])
+deque([1, 2], maxlen=3)
+Counter defaultdict True True True
+### types_shown
+print(int, str, list, dict, type(1), type("a"), type(None), type([]), type((1,)), type({}), type({1}), type(1.5), type(True), type(len), type(lambda: 1), type(b"a"), type(range(1)), type(int), ValueError, type(ValueError()))
+print(None, True, ..., NotImplemented, len, print)
+import math; print(math.pi, math.inf, -math.inf, math.nan, 1e100, 1e16, 1e15, 123456789.123456789, 1e-5, 0.0001, -0.0, 5e-324, 1.0, 100000000000000000000.0)
+--- free
+<class 'int'> <class 'str'> <class 'list'> <class 'dict'> <class 'int'> <class 'str'> <class 'NoneType'> <class 'list'> <class 'tuple'> <class 'dict'> <class 'set'> <class 'float'> <class 'bool'> <class 'builtin_function_or_method'> <class 'function'> <class 'bytes'> <class 'range'> <class 'type'> <class 'ValueError'> <class 'ValueError'>
+None True Ellipsis NotImplemented <built-in function len> <built-in function print>
+3.141592653589793 inf -inf nan 1e+100 1e+16 1000000000000000.0 123456789.12345679 1e-05 0.0001 -0.0 5e-324 1.0 1e+20
+### gen_basic
+def g(n):
+    print("start")
+    for i in range(n):
+        print("before", i)
+        yield i
+        print("after", i)
+    print("end")
+x = g(2)
+print("made")
+print(next(x)); print("between"); print(next(x))
+try: next(x)
+except StopIteration as e: print("stop", e.value, e.args)
+try: next(x)
+except StopIteration as e: print("again", e.value)
+print(list(g(1)), next(g(0), "none"))
+--- free
+made
+start
+before 0
+0
+between
+after 0
+before 1
+1
+after 1
+end
+stop None ()
+again None
+start
+before 0
+after 0
+end
+start
+end
+[0] none
+### gen_infinite
+def nat(n=0):
+    while True:
+        yield n
+        n += 1
+import itertools
+print(list(itertools.islice(nat(), 5)), next(nat(7)))
+for i in nat():
+    if i > 3: break
+    print(i, end=" ")
+print()
+def primes():
+    seen = []
+    for n in nat(2):
+        if all(n % p for p in seen): seen.append(n); yield n
+print([p for p, _ in zip(primes(), range(10))])
+g = nat(5)
+print(5 in g, next(g), 9 in g, next(g))
+a, b = itertools.islice(nat(), 2); print(a, b)
+print(any(x > 10 for x in nat()), next(x for x in nat() if x % 7 == 6))
+--- free
+[0, 1, 2, 3, 4] 7
+0 1 2 3 
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+True 6 True 10
+0 1
+True 6
+### gen_send
+def avg():
+    total = 0; n = 0; a = None
+    while True:
+        x = yield a
+        if x is None: break
+        total += x; n += 1; a = total / n
+    return (total, n)
+g = avg(); print(next(g), g.send(10), g.send(20), g.send(3))
+try: g.send(None)
+except StopIteration as e: print(e.value)
+g = avg()
+try: g.send(1)
+except TypeError as e: print(e)
+def echo():
+    got = []
+    while len(got) < 3: got.append((yield len(got)))
+    return got
+g = echo(); print(next(g), g.send("a"), g.send("b"))
+try: g.send("c")
+except StopIteration as e: print(e.value)
+--- free
+None 10.0 15.0 11.0
+(33, 3)
+can't send non-None value to a just-started generator
+0 1 2
+['a', 'b', 'c']
+### gen_from
+def inner():
+    a = yield 1
+    print("inner got", a)
+    b = yield 2
+    print("inner got", b)
+    return "done"
+def outer():
+    r = yield from inner()
+    print("r", r)
+    s = yield from [10, 20]
+    print("s", s)
+    yield from range(2)
+    return r + "!"
+g = outer(); print(next(g), g.send("x"), g.send("y"), next(g), next(g), next(g))
+try: next(g)
+except StopIteration as e: print(e.value)
+def walk(t):
+    if isinstance(t, list):
+        for x in t: yield from walk(x)
+    else: yield t
+print(list(walk([1, [2, [3, 4], []], [[5]]])))
+class T:
+    def __init__(s, v, l=None, r=None): s.v, s.l, s.r = v, l, r
+    def __iter__(s):
+        if s.l: yield from s.l
+        yield s.v
+        if s.r: yield from s.r
+t = T(4, T(2, T(1), T(3)), T(6)); print(list(t), sum(t), max(t), 3 in t, sorted(t, reverse=True), [*t], len(list(t)))
+--- free
+inner got x
+inner got y
+r done
+s None
+1 2 10 20 0 1
+done!
+[1, 2, 3, 4, 5]
+[1, 2, 3, 4, 6] 16 6 True [6, 4, 3, 2, 1] [1, 2, 3, 4, 6] 5
+### gen_throw
+def g():
+    while True:
+        try:
+            x = yield "ready"
+            print("got", x)
+        except ValueError as e: print("caught", e); yield "handled"
+        finally: print("fin")
+x = g(); print(next(x)); print(x.throw(ValueError("bad"))); print(next(x)); print(x.send(3))
+try: x.throw(KeyError("k"))
+except KeyError as e: print("out", e)
+print(next(x, "over"))
+def h(): yield 1
+y = h()
+try: y.throw(RuntimeError("early"))
+except RuntimeError as e: print(e)
+print(list(y))
+--- free
+ready
+caught bad
+handled
+fin
+ready
+got 3
+fin
+ready
+fin
+out 'k'
+over
+early
+[]
+### gen_close
+def g():
+    try:
+        yield 1
+        yield 2
+    finally: print("cleanup")
+x = g(); print(next(x)); x.close(); print(next(x, "none")); x.close()
+y = g(); y.close(); print(list(y))
+for v in g():
+    print(v)
+    break
+print("after")
+def bad():
+    try: yield 1
+    except GeneratorExit: yield 2
+z = bad(); next(z)
+try: z.close()
+except RuntimeError as e: print(e)
+def ge():
+    try: yield 1
+    except GeneratorExit: print("exit"); raise
+w = ge(); next(w); w.close(); print("ok")
+--- free
+1
+cleanup
+none
+[]
+1
+cleanup
+after
+generator ignored GeneratorExit
+exit
+ok
+### gen_errors
+def g():
+    yield 1
+    raise ValueError("inside")
+x = g(); print(next(x))
+try: next(x)
+except ValueError as e: print(e)
+print(next(x, "over"))
+def s():
+    yield 1
+    raise StopIteration("no")
+try: print(list(s()))
+except RuntimeError as e: print(e, type(e.__cause__).__name__)
+def r():
+    yield next(iter([]))
+try: list(r())
+except RuntimeError as e: print(e)
+def me():
+    yield next(it)
+it = me()
+try: next(it)
+except ValueError as e: print(e)
+print(type(it).__name__, callable(it), hasattr(it, "send"), hasattr(it, "__next__"), iter(it) is it)
+--- free
+1
+inside
+over
+generator raised StopIteration StopIteration
+generator raised StopIteration
+generator already executing
+generator False True True True
+### gen_try_nested
+def g():
+    for i in range(3):
+        try:
+            if i == 1: continue
+            try: yield i
+            finally: print("inner", i)
+        except Exception as e: print("never", e)
+        else: print("else", i)
+        finally: print("outer", i)
+    else: yield "loop else"
+print(list(g()))
+def h():
+    try:
+        yield 1
+        return "early"
+    finally: print("f")
+def k():
+    r = yield from h()
+    print("k got", r)
+    yield r
+print(list(k()))
+def m():
+    n = 0
+    while n < 5:
+        n += 1
+        if n == 2: continue
+        if n == 4: break
+        yield n
+    else: yield "no"
+    yield "end"
+print(list(m()))
+--- free
+inner 0
+else 0
+outer 0
+outer 1
+inner 2
+else 2
+outer 2
+[0, 2, 'loop else']
+f
+k got early
+[1, 'early']
+[1, 3, 'end']
+### gen_with
+class C:
+    def __init__(s, n): s.n = n
+    def __enter__(s): print("in", s.n); return s
+    def __exit__(s, *a): print("out", s.n, a[0].__name__ if a[0] else None); return s.n == "eat"
+def g(n):
+    with C(n) as c:
+        yield c.n
+        yield 2
+    yield 3
+print(list(g("a")))
+x = g("b"); next(x); x.close()
+y = g("eat"); next(y); print(y.throw(ValueError("v")))
+def h():
+    with C(1), C(2): yield "both"
+print(list(h()))
+--- free
+in a
+out a None
+['a', 2, 3]
+in b
+out b GeneratorExit
+in eat
+out eat ValueError
+3
+in 1
+in 2
+out 2 None
+out 1 None
+['both']
+### gen_locals
+def counter(n):
+    count = n
+    def show(): return count
+    while count > 0:
+        got = yield show()
+        count -= got or 1
+g = counter(5); print(next(g), g.send(2), next(g))
+gs = [counter(i) for i in range(1, 4)]
+print([next(x) for x in gs], [next(x, "-") for x in gs])
+def fib():
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+import itertools
+print(list(itertools.takewhile(lambda x: x < 50, fib())))
+def pipeline(xs):
+    evens = (x for x in xs if x % 2 == 0)
+    sq = (x * x for x in evens)
+    return sum(sq)
+print(pipeline(range(10)), pipeline(iter([1, 2, 3, 4])))
+--- free
+5 3 2
+[1, 2, 3] ['-', 1, 2]
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+120 20
+### gen_order
+log = []
+def src():
+    for i in range(3): log.append(f"src {i}"); yield i
+def dbl(xs):
+    for x in xs: log.append(f"dbl {x}"); yield x * 2
+for v in dbl(src()): log.append(f"use {v}")
+print(log)
+log.clear()
+m = map(lambda x: log.append(f"map {x}") or x + 1, src()); f = filter(lambda x: log.append(f"flt {x}") or x % 2, m)
+print(log); print(next(f)); print(log); print(list(f)); print(log)
+--- free
+['src 0', 'dbl 0', 'use 0', 'src 1', 'dbl 1', 'use 2', 'src 2', 'dbl 2', 'use 4']
+[]
+1
+['src 0', 'map 0', 'flt 1']
+[3]
+['src 0', 'map 0', 'flt 1', 'src 1', 'map 1', 'flt 2', 'src 2', 'map 2', 'flt 3']
+### gen_expr_scope
+n = 10
+g = (x * n for x in range(3)); n = 2; print(list(g))
+xs = [1, 2]; g = (x for x in xs); xs = [9]; print(list(g))
+ys = [1, 2]; g = (y for y in ys); ys.append(3); print(list(g))
+def f():
+    k = 3
+    g = (i * k for i in range(3) for j in range(2) if i != j)
+    k = 100
+    return g
+print(list(f()))
+try: (x for x in 5)
+except TypeError as e: print(e)
+g = (1 // x for x in [1, 0, 2]); print(next(g))
+try: next(g)
+except ZeroDivisionError as e: print(e)
+print(list(g))
+--- free
+[0, 2, 4]
+[1, 2]
+[1, 2, 3]
+[0, 100, 200, 200]
+'int' object is not iterable
+1
+integer division or modulo by zero
+[]
+### gen_yield_places
+def g():
+    x = [(yield 1), (yield 2)]
+    print(x)
+    y = (yield 3) + 10
+    print(y)
+    d = {}
+    d["a"] = yield 4
+    print(d)
+    print("arg", (yield 5))
+    if (yield 6): yield "yes"
+    else: yield "no"
+    a, b = yield 7
+    print(a, b)
+    return (yield 8)
+x = g(); print(next(x))
+for v in ["a", "b", 5, "z", "w", True, None, (1, 2)]: print("->", x.send(v))
+try: x.send("last")
+except StopIteration as e: print(e.value)
+--- free
+1
+-> 2
+['a', 'b']
+-> 3
+15
+-> 4
+{'a': 'z'}
+-> 5
+arg w
+-> 6
+-> yes
+-> 7
+1 2
+-> 8
+last
+### gen_match
+def g(xs):
+    for x in xs:
+        match x:
+            case int(): yield "int"
+            case [a, b]:
+                yield a
+                yield b
+            case {"k": v} if v > 1: yield v
+            case _: yield "other"
+print(list(g([1, [2, 3], {"k": 5}, {"k": 0}, "s"])))
+--- free
+['int', 2, 3, 5, 'other', 'other']
+### gen_try_except_as
+def g():
+    for x in ["1", "x", "3"]:
+        try: v = int(x)
+        except ValueError as e:
+            yield f"bad {x}"
+            continue
+        else: yield v
+        yield "next"
+print(list(g()))
+def h():
+    try: yield 1 / 0
+    except ZeroDivisionError as e:
+        yield str(e)
+        try: yield int("q")
+        except ValueError: yield "inner"
+        raise KeyError("end")
+x = h(); print(next(x), next(x))
+try: next(x)
+except KeyError as e: print(repr(e))
+--- free
+[1, 'next', 'bad x', 3, 'next']
+division by zero inner
+KeyError('end')
+### gen_class
+class Countdown:
+    def __init__(self, n): self.n = n
+    def __iter__(self):
+        while self.n: yield self.n; self.n -= 1
+    @property
+    def both(self): yield 1; yield 2
+    @staticmethod
+    def st(): yield "s"
+    @classmethod
+    def cl(cls): yield cls.__name__
+c = Countdown(3); print(list(c), list(c), list(c.both), list(Countdown.st()), *Countdown.cl())
+class It:
+    def __init__(self): self.i = 0
+    def __iter__(self): return self
+    def __next__(self):
+        self.i += 1
+        if self.i > 3: raise StopIteration
+        return self.i
+it = It(); print(next(it), list(it), list(it)); print(list(zip(It(), It())), sum(It()), dict(enumerate(It())), max(It()))
+for x in It():
+    if x == 2: break
+print(x, 2 in It(), 9 in It(), [*It()], list(map(str, It())), tuple(It()), set(It()), ",".join(map(str, It())))
+--- free
+[3, 2, 1] [] [1, 2] ['s'] Countdown
+1 [2, 3] []
+[(1, 1), (2, 2), (3, 3)] 6 {0: 1, 1: 2, 2: 3} 3
+2 True False [1, 2, 3] ['1', '2', '3'] (1, 2, 3) {1, 2, 3} 1,2,3
+### ctx_manager
+from contextlib import contextmanager
+@contextmanager
+def tag(name):
+    print(f"<{name}>")
+    try: yield name.upper()
+    finally: print(f"</{name}>")
+with tag("a") as t: print(t)
+with tag("b"), tag("c") as c: print(c)
+try:
+    with tag("d"): raise ValueError("x")
+except ValueError as e: print("caught", e)
+@contextmanager
+def swallow(*ts):
+    try: yield
+    except ts as e: print("ate", e)
+with swallow(KeyError, ValueError): int("z")
+print("on")
+with swallow(KeyError): print("fine")
+--- free
+<a>
+A
+</a>
+<b>
+<c>
+C
+</c>
+</b>
+<d>
+</d>
+caught x
+ate invalid literal for int() with base 10: 'z'
+on
+fine
+### ctx_more
+from contextlib import contextmanager, suppress, closing, nullcontext
+@contextmanager
+def nothing():
+    if False: yield
+try:
+    with nothing(): print("never")
+except RuntimeError as e: print(e)
+@contextmanager
+def twice(): yield 1; yield 2
+try:
+    with twice(): pass
+except RuntimeError as e: print(e)
+with suppress(ZeroDivisionError): 1 / 0
+class R:
+    def close(self): print("closed")
+with closing(R()) as r: print("using")
+with nullcontext(5) as n: print(n)
+@contextmanager
+def deco(): print("pre"); yield; print("post")
+@deco()
+def f(x): print("f", x); return x
+print(f(3), f(4))
+class Db:
+    @contextmanager
+    def tx(self):
+        self.log = ["begin"]
+        try: yield self
+        except Exception: self.log.append("rollback"); raise
+        else: self.log.append("commit")
+d = Db()
+with d.tx() as t: t.log.append("work")
+print(d.log)
+try:
+    with d.tx(): raise KeyError(1)
+except KeyError: print(d.log)
+--- free
+generator didn't yield
+generator didn't stop
+using
+closed
+5
+pre
+f 3
+post
+pre
+f 4
+post
+3 4
+['begin', 'work', 'commit']
+['begin', 'rollback']
+### it_functions
+from itertools import *
+c = count(10, 5); print(next(c), next(c), list(islice(c, 3)), next(c))
+print(list(islice(cycle("ab"), 5)), list(repeat(7, 3)), list(islice(repeat("x"), 2)))
+print(list(chain([1], "ab", (2,))), list(chain.from_iterable([[1], [2, 3]])), list(accumulate([1, 2, 3, 4])), list(accumulate([3, 1, 4], max)), list(accumulate([1, 2], initial=100)))
+print(list(takewhile(lambda x: x < 3, [1, 2, 3, 1])), list(dropwhile(lambda x: x < 3, [1, 2, 3, 1])), list(filterfalse(lambda x: x % 2, range(5))), list(starmap(pow, [(2, 3), (3, 2)])))
+print([(k, list(g)) for k, g in groupby("aabbbc")], [k for k, g in groupby([1, 1, 2])], list(pairwise([1, 2, 3])), list(zip_longest([1, 2], "a", fillvalue="-")), list(compress("abcd", [1, 0, 1, 1])))
+gs = list(groupby([1, 1, 2])); print([(k, list(g)) for k, g in gs])
+a, b = tee([1, 2, 3]); print(next(a), next(a), list(b), list(a))
+it = iter([1, 2, 3, 4, 5]); print(list(islice(it, 2)), list(it)); it = iter(range(10)); print(list(islice(it, 1, 8, 3)), next(it))
+t = takewhile(lambda x: x < 3, it2 := iter([1, 2, 3, 4])); print(list(t), list(it2))
+print(list(product("ab", [1, 2])), len(list(permutations(range(4)))), list(combinations("abc", 2)), type(count()).__name__, type(chain()).__name__)
+--- free
+10 15 [20, 25, 30] 35
+['a', 'b', 'a', 'b', 'a'] [7, 7, 7] ['x', 'x']
+[1, 'a', 'b', 2] [1, 2, 3] [1, 3, 6, 10] [3, 3, 4] [100, 101, 103]
+[1, 2] [3, 1] [0, 2, 4] [8, 9]
+[('a', ['a', 'a']), ('b', ['b', 'b', 'b']), ('c', ['c'])] [1, 2] [(1, 2), (2, 3)] [(1, 'a'), (2, '-')] ['a', 'c', 'd']
+[(1, []), (2, [])]
+1 2 [1, 2, 3] [3]
+[1, 2] [3, 4, 5]
+[1, 4, 7] 8
+[1, 2] [4]
+[('a', 1), ('a', 2), ('b', 1), ('b', 2)] 24 [('a', 'b'), ('a', 'c'), ('b', 'c')] count chain
+### it_misc
+it = iter([3, 1, 2]); print(sorted(it), sorted(it), next(it, None))
+z = zip([1, 2, 3], ["a", "b"]); print(next(z), list(z), list(z))
+e = enumerate("abc", 1); print(next(e), dict(e), list(e))
+r = reversed([1, 2, 3]); print(next(r), list(r), list(r)); print(list(reversed("ab")), list(reversed(range(3))), list(reversed({"a": 1, "b": 2})))
+m = map(lambda a, b: a + b, [1, 2, 3], [10, 20]); print(list(m), list(m))
+print(list(map(int, "123")), sum(map(int, "123")), max(map(len, ["a", "bbb"])), "-".join(map(str, range(3))), set(map(abs, [-1, 1])), tuple(filter(None, [0, 1, ""])))
+for bad in (lambda: map(str, [1])[0], lambda: len(zip()), lambda: next([1]), lambda: next(5), lambda: iter(5), lambda: zip([1], 5), lambda: filter(None, [1]) + [1], lambda: enumerate([1]).append(2), lambda: reversed({1}), lambda: list(zip([1], [1, 2], strict=True)), lambda: list(zip([1, 2], [1], strict=True)), lambda: map(str, [1]).sort(), lambda: (x for x in [1]).foo):
+    try: print("ok", bad())
+    except (TypeError, ValueError, AttributeError) as e: print(type(e).__name__, e)
+print(list(iter(lambda c=iter([1, 2, 0, 3]): next(c), 0)), min(iter([2, 1])), [x for x in iter("ab")])
+a, *b = iter([1, 2, 3]); print(a, b); a, b = map(int, "4 5".split()); print(a, b)
+try: a, b = iter([1, 2, 3])
+except ValueError as e: print(e)
+try: a, b, c = map(int, "12")
+except ValueError as e: print(e)
+from collections.abc import Iterator, Iterable, Generator
+print(isinstance(iter([]), Iterator), isinstance([], Iterator), isinstance([], Iterable), isinstance((x for x in []), Generator), isinstance(map(str, []), Iterator), isinstance(iter([]), Generator), isinstance({}.keys(), Iterable))
+--- free
+[1, 2, 3] [] None
+(1, 'a') [(2, 'b')] []
+(1, 'a') {2: 'b', 3: 'c'} []
+3 [2, 1] []
+['b', 'a'] [2, 1, 0] ['b', 'a']
+[11, 22] []
+[1, 2, 3] 6 3 0-1-2 {1} (1,)
+TypeError 'map' object is not subscriptable
+TypeError object of type 'zip' has no len()
+TypeError 'list' object is not an iterator
+TypeError 'int' object is not an iterator
+TypeError 'int' object is not iterable
+TypeError 'int' object is not iterable
+TypeError unsupported operand type(s) for +: 'filter' and 'list'
+AttributeError 'enumerate' object has no attribute 'append'
+TypeError 'set' object is not reversible
+ValueError zip() argument 2 is longer than argument 1
+ValueError zip() argument 2 is shorter than argument 1
+AttributeError 'map' object has no attribute 'sort'
+AttributeError 'generator' object has no attribute 'foo'
+[1, 2] 1 ['a', 'b']
+1 [2, 3]
+4 5
+too many values to unpack (expected 2)
+not enough values to unpack (expected 3, got 2)
+True False True True True False True
+### it_consumed_twice
+nums = map(int, ["1", "2", "3"])
+print(sum(nums), sum(nums), list(nums), max(nums, default="empty"))
+pairs = zip("ab", [1, 2])
+d = dict(pairs); print(d, dict(pairs))
+for i, x in enumerate(iter("xy")): print(i, x)
+g = (n for n in range(5)); print(2 in g, list(g)); print(any(g), all(g))
+lines = iter("h1\nh2\na\nb".split("\n")); next(lines); next(lines); print([l for l in lines])
+f = filter(str.isalpha, "a1b2"); print("".join(f), "".join(f))
+--- free
+6 0 [] empty
+{'a': 1, 'b': 2} {}
+0 x
+1 y
+True [3, 4]
+False True
+['a', 'b']
+ab 
+### it_mutation
+xs = [1, 2, 3]
+for x in enumerate(xs):
+    if x[0] < 2: xs.append(x[1] * 10)
+print(xs)
+m = map(lambda v: v + 1, xs); xs.append(100); print(list(m))
+d = {"a": 1}
+it = iter(d); d["b"] = 2
+try: next(it)
+except RuntimeError as e: print(e)
+for k in list(d.keys()): d[k + k] = 1
+print(d)
+for k, v in list(d.items()):
+    if v == 1: del d[k]
+print(d)
+s = {1, 2}
+for x in list(s): s.add(x * 10)
+print(sorted(s))
+it = iter([1, 2]); xs2 = list(it); it2 = iter(xs2); xs2.append(5); print(list(it2))
+--- free
+[1, 2, 3, 10, 20]
+[2, 3, 4, 11, 21, 101]
+dictionary changed size during iteration
+{'a': 1, 'b': 2, 'aa': 1, 'bb': 1}
+{'b': 2}
+[1, 2, 10, 20]
+[1, 2, 5]
+### it_dict_views
+d = dict(b=2, a=1)
+ks = d.keys(); d["c"] = 3; print(ks, len(ks), list(ks), "c" in ks, ks == {"a", "b", "c"})
+print(max(d, key=d.get), sorted(d.items(), key=lambda kv: kv[1]), sum(d.values()), list(d.values()).index(2), {v: k for k, v in d.items()})
+print(d.keys() - {"a"} == {"b", "c"}, sorted(d.keys() | {"z"}), len(d.items()), ("a", 1) in d.items(), 3 in d.values(), dict(d.items()) == d, set(d.values()) == {1, 2, 3})
+print(list(zip(d.keys(), d.values())), [*d.items()], tuple(d.keys()), " ".join(d.keys()), min(d.values()), any(v > 2 for v in d.values()), all(d.values()))
+for f in (lambda: d.keys()[0], lambda: d.values().sort(), lambda: {}[d.keys()]):
+    try: print("ok", f())
+    except (TypeError, AttributeError) as e: print(e)
+from collections import Counter, OrderedDict, defaultdict
+c = Counter("hello"); print(c.keys(), c.values(), sorted(c.items())); o = OrderedDict(x=1); print(o.keys(), o.items()); q = defaultdict(list); q["k"].append(1); print(q.items(), q.values())
+--- free
+dict_keys(['b', 'a', 'c']) 3 ['b', 'a', 'c'] True True
+c [('a', 1), ('b', 2), ('c', 3)] 6 0 {2: 'b', 1: 'a', 3: 'c'}
+True ['a', 'b', 'c', 'z'] 3 True True True True
+[('b', 2), ('a', 1), ('c', 3)] [('b', 2), ('a', 1), ('c', 3)] ('b', 'a', 'c') b a c 1 True True
+'dict_keys' object is not subscriptable
+'dict_values' object has no attribute 'sort'
+unhashable type: 'dict_keys'
+dict_keys(['h', 'e', 'l', 'o']) dict_values([1, 1, 2, 1]) [('e', 1), ('h', 1), ('l', 2), ('o', 1)]
+odict_keys(['x']) odict_items([('x', 1)])
+dict_items([('k', [1])]) dict_values([[1]])
+### gen_recursive
+def perms(xs):
+    if len(xs) <= 1: yield xs; return
+    for i in range(len(xs)):
+        for p in perms(xs[:i] + xs[i+1:]): yield [xs[i]] + p
+print(list(perms([1, 2, 3])), sum(1 for _ in perms(list(range(5)))))
+def queens(n, row=0, cols=()):
+    if row == n: yield cols; return
+    for c in range(n):
+        if all(c != d and abs(c - d) != row - r for r, d in enumerate(cols)): yield from queens(n, row + 1, cols + (c,))
+print(next(queens(6)), sum(1 for _ in queens(6)))
+def hanoi(n, a, b, c):
+    if n: yield from hanoi(n - 1, a, c, b); yield (a, c); yield from hanoi(n - 1, b, a, c)
+print(len(list(hanoi(6, "A", "B", "C"))), list(hanoi(2, "A", "B", "C")))
+def deep(n):
+    if n: yield from deep(n - 1)
+    yield n
+print(sum(deep(200)))
+--- free
+[[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]] 120
+(1, 3, 5, 0, 2, 4) 4
+63 [('A', 'B'), ('A', 'C'), ('B', 'C')]
+20100
+### gen_coroutine
+def grep(pattern, out):
+    while True:
+        line = yield
+        if pattern in line: out.append(line)
+out = []; g = grep("py", out); next(g)
+for l in ["python", "java", "pypy"]: g.send(l)
+g.close(); print(out)
+def sched(tasks):
+    from collections import deque
+    q = deque(tasks); order = []
+    while q:
+        name, t = q.popleft()
+        try: order.append((name, next(t))); q.append((name, t))
+        except StopIteration as e: order.append((name, "done", e.value))
+    return order
+def task(n):
+    for i in range(n): yield i
+    return n * n
+print(sched([("a", task(2)), ("b", task(1)), ("c", task(0))]))
+--- free
+['python', 'pypy']
+[('a', 0), ('b', 0), ('c', 'done', 0), ('a', 1), ('b', 'done', 1), ('a', 'done', 4)]
+### gen_del_return
+def g(x):
+    if x: return
+    yield 1
+print(list(g(0)), list(g(1)))
+def h():
+    return [1, 2]
+    yield
+print(list(h()))
+try: next(h())
+except StopIteration as e: print(e.value)
+def e():
+    return; yield
+print(list(e()), type(e()).__name__)
+--- free
+[1] []
+[]
+[1, 2]
+[] generator
+### names_twice
+def f(): return 1
+def f(): return 2
+print(f())
+def f(): return 3
+print(f())
+x = 5
+def x(): return 3
+print(x())
+try: int("q")
+except ValueError as e: print("no")
+def e(): return "e"
+print(e())
+for g in [1]: pass
+def g(): return h()
+def h(): return "h"
+print(g())
+if x: 
+    def h(): return "h2"
+print(g(), h())
+--- free
+2
+3
+3
+no
+e
+h
+h2 h2
+### count_shown
+from itertools import count, islice, cycle, repeat, chain
+c = count(3); print(c, type(c).__name__, type(c)); next(c); print(c); print(count(1, 2))
+print(type(cycle([1])).__name__, type(repeat(1)).__name__, type(chain([1])).__name__, type(islice([1], 1)).__name__, repeat(5), repeat("a", 2))
+print(type(zip()).__name__, type(map(str, [])), type(iter([])), type(iter({})), type(iter("a")).__name__, type(iter(())).__name__, type(iter({1})).__name__, type(reversed([])).__name__, type(enumerate([])).__name__)
+print(type({}.keys()).__name__, type({}.values()), type({}.items()).__name__, type(x for x in []).__name__, type(iter(range(3))).__name__, type(iter({}.items())).__name__)
+--- free
+count(3) count <class 'itertools.count'>
+count(4)
+count(1, 2)
+cycle repeat chain islice repeat(5) repeat('a', 2)
+zip <class 'map'> <class 'list_iterator'> <class 'dict_keyiterator'> str_ascii_iterator tuple_iterator set_iterator list_reverseiterator enumerate
+dict_keys <class 'dict_values'> dict_items generator range_iterator dict_itemiterator
+### frozen_types
+print(isinstance({1}, frozenset), isinstance(frozenset(), set), type(frozenset()).__name__, type(frozenset([1])), type({1}), isinstance(frozenset([1]), (set, frozenset)))
+s = frozenset([1, 2])
+for f in (lambda: s.add(3), lambda: s.remove(1), lambda: {1}.sort(), lambda: s.keys(), lambda: {s: 1}[s], lambda: {{1}: 2}):
+    try: print("ok", f())
+    except Exception as e: print(type(e).__name__, e)
+--- free
+False False frozenset <class 'frozenset'> <class 'set'> True
+AttributeError 'frozenset' object has no attribute 'add'
+AttributeError 'frozenset' object has no attribute 'remove'
+AttributeError 'set' object has no attribute 'sort'
+AttributeError 'frozenset' object has no attribute 'keys'
+ok 1
+TypeError unhashable type: 'set'
+### yield_outside
+class A:
+    def items(self):
+        for i in range(3): yield i, i * i
+    def __len__(self): return 3
+for i, sq in A().items(): print(i, sq)
+print(dict(A().items()), len(A()), {a: b for a, b in A().items() if b})
+--- free
+0 0
+1 1
+2 4
+{0: 0, 1: 1, 2: 4} 3 {1: 1, 2: 4}
+### gen_in_loop_lazily
+seen = []
+def lines():
+    for l in ["a=1", "", "# c", "b=2", "END", "c=3"]:
+        seen.append(l); yield l
+def strip(ls):
+    for l in ls:
+        if l and not l.startswith("#"): yield l
+def upto(ls, end):
+    for l in ls:
+        if l == end: return
+        yield l
+cfg = dict(l.split("=") for l in upto(strip(lines()), "END")); print(cfg, seen)
+seen.clear()
+first = next((l for l in lines() if "=" in l), None); print(first, seen)
+seen.clear(); print(any("b" in l for l in lines()), seen); seen.clear(); print(all(l for l in lines()), seen)
+seen.clear(); it = lines(); a = next(it); rest = list(it); print(a, rest, seen)
+seen.clear()
+for a, b in zip(lines(), range(2)): pass
+print(seen); seen.clear()
+for b, a in zip(range(2), lines()): pass
+print(seen)
+--- free
+{'a': '1', 'b': '2'} ['a=1', '', '# c', 'b=2', 'END']
+a=1 ['a=1']
+True ['a=1', '', '# c', 'b=2']
+False ['a=1', '']
+a=1 ['', '# c', 'b=2', 'END', 'c=3'] ['a=1', '', '# c', 'b=2', 'END', 'c=3']
+['a=1', '', '# c']
+['a=1', '']
+### gen_state_machine
+def tokenize(s):
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if c.isspace(): i += 1; continue
+        if c.isdigit():
+            j = i
+            while j < len(s) and s[j].isdigit(): j += 1
+            yield ("num", int(s[i:j])); i = j
+        elif c in "+-*/()": yield ("op", c); i += 1
+        else: raise SyntaxError(f"bad {c!r} at {i}")
+    yield ("end", None)
+print(list(tokenize("12 + (3*4)")))
+class P:
+    def __init__(self, s): self.t = tokenize(s); self.cur = next(self.t)
+    def adv(self): c = self.cur; self.cur = next(self.t, None); return c
+    def expr(self):
+        v = self.term()
+        while self.cur[1] in ("+", "-"): v = v + self.term() if self.adv()[1] == "+" else v - self.term()
+        return v
+    def term(self):
+        v = self.atom()
+        while self.cur[1] in ("*", "/"): v = v * self.atom() if self.adv()[1] == "*" else v // self.atom()
+        return v
+    def atom(self):
+        k, v = self.adv()
+        if k == "num": return v
+        v = self.expr(); self.adv(); return v
+print(P("2*(3+4)-6/2").expr())
+try: print(list(tokenize("1 $")))
+except SyntaxError as e: print(e)
+--- free
+[('num', 12), ('op', '+'), ('op', '('), ('num', 3), ('op', '*'), ('num', 4), ('op', ')'), ('end', None)]
+11
+bad '$' at 2
+### iter_in_functions
+def pairs(it):
+    it = iter(it)
+    return zip(it, it)
+print(list(pairs([1, 2, 3, 4, 5])))
+def chunks(it, n):
+    from itertools import islice
+    it = iter(it)
+    while chunk := list(islice(it, n)): yield chunk
+print(list(chunks(range(7), 3)))
+def peek(it):
+    from itertools import chain
+    first = next(it); return first, chain([first], it)
+f, r = peek(iter([1, 2, 3])); print(f, list(r))
+def window(xs, n):
+    from collections import deque
+    d = deque(maxlen=n)
+    for x in xs:
+        d.append(x)
+        if len(d) == n: yield tuple(d)
+print(list(window(range(5), 3)), sum(max(w) for w in window([3, 1, 2, 5], 2)))
+def merge(a, b):
+    a, b = iter(a), iter(b); x, y = next(a, None), next(b, None)
+    while x is not None or y is not None:
+        if y is None or x is not None and x <= y: yield x; x = next(a, None)
+        else: yield y; y = next(b, None)
+print(list(merge([1, 4, 6], [2, 3, 7, 8])))
+def rr(*its):
+    its = [iter(i) for i in its]
+    while its:
+        for i in its[:]:
+            try: yield next(i)
+            except StopIteration: its.remove(i)
+print("".join(rr("abc", "d", "ef")))
+--- free
+[(1, 2), (3, 4)]
+[[0, 1, 2], [3, 4, 5], [6]]
+1 [1, 2, 3]
+[(0, 1, 2), (1, 2, 3), (2, 3, 4)] 10
+[1, 2, 3, 4, 6, 7, 8]
+adebfc
+### gen_loop_changes
+def g():
+    d = {"a": 1}
+    for k in d:
+        yield k
+        d["b"] = 2
+x = g(); print(next(x))
+try: next(x)
+except RuntimeError as e: print(e)
+def h():
+    xs = [1, 2]
+    for x in xs:
+        yield x
+        if x < 3: xs.append(x + 2)
+print(list(h()))
+def k():
+    for i in range(3):
+        for j in range(3):
+            if j == i: break
+            yield i, j
+        else: yield "full"
+print(list(k()))
+def w():
+    i = 0
+    while (i := i + 1) < 4: yield i
+print(list(w()))
+--- free
+a
+dictionary changed size during iteration
+[1, 2, 3, 4]
+[(1, 0), (2, 0), (2, 1)]
+[1, 2, 3]
+### yield_bare_tuple
+def g():
+    yield 1, 2
+    yield
+    x = yield
+    yield x
+    yield [y for y in range(3)]
+    yield lambda a: a + 1
+    yield from (z * 2 for z in range(2))
+    yield (yield "in")
+i = g(); print(next(i), next(i), next(i), i.send("s"), next(i), next(i)(4), next(i), next(i), next(i), i.send("out"), list(i))
+--- free
+(1, 2) None None s [0, 1, 2] 5 0 2 in out []
+### gen_default_and_global
+total = 0
+def add(xs, k=2):
+    global total
+    for x in xs: total += x * k; yield total
+print(list(add([1, 2]))); print(total)
+def outer():
+    n = 0
+    def inner():
+        nonlocal n
+        while n < 3: n += 1; yield n
+    r = list(inner()); return r, n
+print(outer())
+memo = {}
+def fibs():
+    a, b = 0, 1
+    while True: yield a; a, b = b, a + b
+def nth(n):
+    for i, v in enumerate(fibs()):
+        if i == n: return v
+print(nth(10), nth(90), nth(100))
+--- free
+[2, 6]
+6
+([1, 2, 3], 3)
+55 2880067194370816120 354224848179261915075
+### setcmp
+s = frozenset([1, 2]); t = s
+s |= {3}; print(s == {1, 2, 3}, t == {1, 2}, type(s).__name__)
+s -= {1}; s &= {2}; print(type(s), len(s)); print(type({1} | frozenset([2])).__name__, type(frozenset([2]) | {1}).__name__, type(t.union([5])).__name__, type(t.copy()).__name__)
+a = {1, 2}; b = a; a |= {3}; print(b == {1, 2, 3})
+print(repr(frozenset([1])), str(frozenset()), {frozenset([1]): 2}, [frozenset("a")])
+print(frozenset([1, 2]) == {1, 2}, hash(frozenset([1])) == hash(frozenset([1])), frozenset([1]) < {1, 2})
+--- free
+True True frozenset
+<class 'frozenset'> 1
+set frozenset frozenset frozenset
+True
+frozenset({1}) frozenset() {frozenset({1}): 2} [frozenset({'a'})]
+True True True
+### reraise_plain
+def f():
+    try: raise KeyError(1)
+    except KeyError:
+        try: raise IndexError(2)
+        except Exception: print("in")
+        raise
+try: f()
+except Exception as e: print(repr(e))
+def g():
+    try: raise KeyError(1)
+    except KeyError as a:
+        for i in range(2):
+            try: raise IndexError(i)
+            except IndexError as b: print(b)
+        h()
+        raise
+def h():
+    try: int("x")
+    except ValueError: pass
+try: g()
+except Exception as e: print(repr(e))
+--- free
+in
+KeyError(1)
+0
+1
+KeyError(1)
+### reraise_gen
+def g():
+    try: raise KeyError(1)
+    except KeyError:
+        try:
+            yield 1
+            raise IndexError(2)
+        except Exception: yield 2
+        yield 3
+        raise
+x = g(); print(next(x), next(x), next(x))
+try: next(x)
+except Exception as e: print(repr(e))
+--- free
+1 2 3
+KeyError(1)
+### reraise_other
+def t():
+    try: raise ValueError(6)
+    except ValueError:
+        try: pass
+        finally: print("f")
+        raise
+try: t()
+except ValueError as e: print(e)
+def u():
+    try:
+        try: raise ValueError(7)
+        except ValueError: raise KeyError(8)
+    except KeyError:
+        raise
+try: u()
+except KeyError as e: print(repr(e), repr(e.__cause__))
+--- free
+f
+6
+KeyError(8) None
+### kwargs_named_like_star
+def f(*a, **k): return a, k
+print(f(a=1, b=2), f(1, k=3, a=2), f(**{"a": 1, "k": 2}))
+def g(**k):
+    b = 1; c = 2
+    return k, b
+print(g(b=5, c=6, k=7))
+def h(x, *a, y=2, **k): z = 9; return x, a, y, k
+print(h(1, a=1, z=3), h(x=1, y=4, a=5))
+class A:
+    def __init__(self, *args, **kw): self.args, self.kw = args, kw
+    def m(self, *args, n=0, **kw): return args, n, kw
+a = A(args=1, kw=2, other=3); print(a.args, a.kw, a.m(args=5, n=1, kw=2))
+def p(a, /, b, **k): return a, b, k
+print(p(1, 2, a=3), p(1, b=2, a=4))
+for bad in (lambda: (lambda *a: a)(a=1), lambda: (lambda a, **k: k)(1, a=2), lambda: (lambda a, b: a)(1, c=2), lambda: g(1), lambda: (lambda *, q: q)(q=1, a=1)):
+    try: print("ok", bad())
+    except TypeError as e: print(str(e)[-60:])
+def deco(f):
+    def w(*args, **kwargs): return ("w", args, kwargs, f(*args, **kwargs))
+    return w
+@deco
+def t(args, kwargs=3): return args, kwargs
+print(t(1), t(args=1, kwargs=2))
+--- free
+((), {'a': 1, 'b': 2}) ((1,), {'k': 3, 'a': 2}) ((), {'a': 1, 'k': 2})
+({'b': 5, 'c': 6, 'k': 7}, 1)
+(1, (), 2, {'a': 1, 'z': 3}) (1, (), 4, {'a': 5})
+() {'args': 1, 'kw': 2, 'other': 3} ((), 1, {'args': 5, 'kw': 2})
+(1, 2, {'a': 3}) (1, 2, {'a': 4})
+>.<locals>.<lambda>() got an unexpected keyword argument 'a'
+da>.<locals>.<lambda>() got multiple values for argument 'a'
+>.<locals>.<lambda>() got an unexpected keyword argument 'c'
+g() takes 0 positional arguments but 1 was given
+>.<locals>.<lambda>() got an unexpected keyword argument 'a'
+('w', (1,), {}, (1, 3)) ('w', (), {'args': 1, 'kwargs': 2}, (1, 2))
+### counter_shown
+from collections import Counter
+print(Counter("hello"), repr(Counter({"a": 1, "b": 3})), Counter())
+c = Counter("hello"); c["z"] += 5; c["n"] = -1; print(c, f"{c}", [c], str(c)); print(c.most_common(2), dict(c), list(c))
+c.subtract("ll"); print(c); c += Counter("aa"); print(c)
+--- free
+Counter({'l': 2, 'h': 1, 'e': 1, 'o': 1}) Counter({'b': 3, 'a': 1}) Counter()
+Counter({'z': 5, 'l': 2, 'h': 1, 'e': 1, 'o': 1, 'n': -1}) Counter({'z': 5, 'l': 2, 'h': 1, 'e': 1, 'o': 1, 'n': -1}) [Counter({'z': 5, 'l': 2, 'h': 1, 'e': 1, 'o': 1, 'n': -1})] Counter({'z': 5, 'l': 2, 'h': 1, 'e': 1, 'o': 1, 'n': -1})
+[('z', 5), ('l', 2)] {'h': 1, 'e': 1, 'l': 2, 'o': 1, 'z': 5, 'n': -1} ['h', 'e', 'l', 'o', 'z', 'n']
+Counter({'z': 5, 'h': 1, 'e': 1, 'o': 1, 'l': 0, 'n': -1})
+Counter({'z': 5, 'a': 2, 'h': 1, 'e': 1, 'o': 1})
+### join_strict
+for f in (lambda: "x".join([1, 2]), lambda: ",".join(["a", 1]), lambda: "".join(c for c in ["a", None]), lambda: ",".join([["a"]]), lambda: ",".join(5)):
+    try: print("ok", f())
+    except TypeError as e: print(e)
+print(", ".join(["a", "b"]), ",".join("abc"), ",".join({"k": 1}), "-".join(()), ",".join(map(str, [1, 2])))
+--- free
+sequence item 0: expected str instance, int found
+sequence item 1: expected str instance, int found
+sequence item 1: expected str instance, NoneType found
+sequence item 0: expected str instance, list found
+can only join an iterable
+a, b a,b,c k  1,2
+### raise_places
+def t():
+    try: raise ValueError(6)
+    except ValueError:
+        try: pass
+        finally: print("f")
+        raise
+try: t()
+except ValueError as e: print(e)
+def u():
+    try:
+        try: raise ValueError(7)
+        except ValueError: raise KeyError(8)
+    except KeyError:
+        raise
+try: u()
+except KeyError as e: print(repr(e), repr(e.__cause__))
+def v():
+    for i in range(3):
+        try: raise ValueError(i)
+        except ValueError:
+            if i < 2: continue
+            raise
+try: v()
+except ValueError as e: print(e)
+def w():
+    try: raise KeyError("k")
+    finally:
+        try: raise IndexError("i")
+        except IndexError: print("inner")
+try: w()
+except KeyError as e: print(e)
+--- free
+f
+6
+KeyError(8) None
+2
+inner
+'k'
+### idioms_a
+rows = [[1, 2, 3], [4, 5, 6]]
+print(list(zip(*rows)), [list(r) for r in zip(*rows)], list(map(list, zip(*rows))), dict(zip(*rows)))
+s = [1, 2, 3, 4, 5, 6]; print(list(zip(*[iter(s)] * 2)), list(zip(s[::2], s[1::2])))
+print(sum(x * y for x, y in zip(*rows)), max((x for x in s if x > 9), default=0), sorted((x for x in s), reverse=True), "".join(str(x) for x in s))
+it = iter(s)
+while (x := next(it, None)) is not None: print(x, end=";")
+print()
+def f(*a, **k): return a, k
+print(f(*(x for x in range(3)), *map(str, [1])), f(**dict(zip("ab", s))))
+import functools, collections, math, heapq, statistics, re, itertools
+print(functools.reduce(lambda a, b: a * b, (x for x in s)), collections.deque((x for x in s), maxlen=2), collections.Counter(c for c in "hello"), math.prod(x for x in s), statistics.mean(x for x in s))
+print(heapq.nlargest(2, (x for x in s)), list(heapq.merge([1, 4], [2, 3])), list(itertools.batched(s, 4)), bytes(x for x in [65, 66]))
+st = {1}; st.update(x for x in [2, 3]); print(st, st | set(map(abs, [-9])), st.union(x for x in [7]))
+xs = [1]; xs.extend(x for x in [2]); xs += (x for x in [3]); xs += map(int, "4"); print(xs); xs[1:2] = (y for y in "ab"); print(xs)
+m = re.finditer(r"\d+", "a1b22c333"); print(next(m).group(), [x.group() for x in m], list(m))
+print([*zip("ab", itertools.count())], {**dict(enumerate("ab"))}, tuple(x for x in (1, 2)))
+--- free
+[(1, 4), (2, 5), (3, 6)] [[1, 4], [2, 5], [3, 6]] [[1, 4], [2, 5], [3, 6]] {1: 4, 2: 5, 3: 6}
+[(1, 2), (3, 4), (5, 6)] [(1, 2), (3, 4), (5, 6)]
+32 0 [6, 5, 4, 3, 2, 1] 123456
+1;2;3;4;5;6;
+((0, 1, 2, '1'), {}) ((), {'a': 1, 'b': 2})
+720 deque([5, 6], maxlen=2) Counter({'l': 2, 'h': 1, 'e': 1, 'o': 1}) 720 3.5
+[6, 5] [1, 2, 3, 4] [(1, 2, 3, 4), (5, 6)] b'AB'
+{1, 2, 3} {1, 2, 3, 9} {1, 2, 3, 7}
+[1, 2, 3, 4]
+[1, 'a', 'b', 3, 4]
+1 ['22', '333'] []
+[('a', 0), ('b', 1)] {0: 'a', 1: 'b'} (1, 2)
+### idioms_b
+def read(lines):
+    it = iter(lines)
+    head = next(it).split(",")
+    for line in it: yield dict(zip(head, line.split(",")))
+recs = read(["a,b", "1,2", "3,4"]); print(next(recs)); print(list(recs))
+def grouped(xs, key):
+    from itertools import groupby
+    for k, g in groupby(sorted(xs, key=key), key): yield k, sum(1 for _ in g)
+print(dict(grouped(["aa", "b", "cc", "d"], len)))
+def flatten(x):
+    for e in x:
+        if isinstance(e, (list, tuple)): yield from flatten(e)
+        else: yield e
+print(list(flatten([1, (2, [3, [4]]), []])))
+class Tree:
+    def __init__(self, v, kids=()): self.v, self.kids = v, list(kids)
+    def __iter__(self):
+        yield self.v
+        for k in self.kids: yield from k
+    def depth(self): return 1 + max((k.depth() for k in self.kids), default=0)
+    def paths(self, pre=()):
+        pre = (*pre, self.v)
+        if not self.kids: yield pre
+        for k in self.kids: yield from k.paths(pre)
+t = Tree(1, [Tree(2, [Tree(4)]), Tree(3)]); print(list(t), t.depth(), list(t.paths()), sum(t), sorted(t)[-1], 4 in t)
+def countdown(n):
+    while n > 0:
+        yield n
+        n -= 1
+    return "lift-off"
+g = countdown(2); r = []
+while True:
+    try: r.append(next(g))
+    except StopIteration as e: r.append(e.value); break
+print(r)
+--- free
+{'a': '1', 'b': '2'}
+[{'a': '3', 'b': '4'}]
+{1: 2, 2: 2}
+[1, 2, 3, 4]
+[1, 2, 4, 3] 3 [(1, 2, 4), (1, 3)] 10 4 True
+[2, 1, 'lift-off']
+### idioms_c
+print(str(x for x in [1]).startswith("<generator object <genexpr> at 0x"), str(map(str, []))[:15], repr(iter([1]))[:21], f"{zip()}"[:12])
+def gen(): yield 1
+print(repr(gen())[:22], str(gen)[:13], bool(gen()), bool(map(str, [])), gen().__next__(), gen().__iter__() is not None)
+a = gen(); b = a; print(next(b), next(a, "gone"), a is b, a == gen(), a == a)
+print(isinstance(a, object), type(a) is type(gen()), hash(a) == hash(b), len({a, b}), {a: 1}[b])
+try: a[0]
+except TypeError as e: print(e)
+try: len(a)
+except TypeError as e: print(e)
+try: a + a
+except TypeError as e: print(e)
+try: a.foo
+except AttributeError as e: print(e)
+try: a.append(3)
+except AttributeError as e: print(e)
+try: sorted(3)
+except TypeError as e: print(e)
+try: print(a < b)
+except TypeError as e: print(e)
+try: "x".join(x for x in [1])
+except TypeError as e: print(e)
+try: sum(x for x in "ab")
+except TypeError as e: print(e)
+try: dict(x for x in [1])
+except TypeError as e: print(e)
+--- free
+True <map object at  <list_iterator object <zip object 
+<generator object gen  <function gen True True 1 True
+1 gone True False True
+True True True 1 1
+'generator' object is not subscriptable
+object of type 'generator' has no len()
+unsupported operand type(s) for +: 'generator' and 'generator'
+'generator' object has no attribute 'foo'
+'generator' object has no attribute 'append'
+'int' object is not iterable
+'<' not supported between instances of 'generator' and 'generator'
+sequence item 0: expected str instance, int found
+unsupported operand type(s) for +: 'int' and 'str'
+cannot convert dictionary update sequence element #0 to a sequence
+### idioms_d
+import itertools
+def primes():
+    D = {}; q = 2
+    while True:
+        if q not in D: yield q; D[q * q] = [q]
+        else:
+            for p in D[q]: D.setdefault(p + q, []).append(p)
+            del D[q]
+        q += 1
+print(list(itertools.islice(primes(), 12)), next(p for p in primes() if p > 100), sum(itertools.takewhile(lambda p: p < 50, primes())))
+def collatz(n):
+    yield n
+    while n != 1: n = n // 2 if n % 2 == 0 else 3 * n + 1; yield n
+print(max(range(1, 30), key=lambda n: sum(1 for _ in collatz(n))), len(list(collatz(27))))
+def pascal():
+    r = [1]
+    while True: yield r; r = [1, *map(sum, zip(r, r[1:])), 1]
+for r in itertools.islice(pascal(), 5): print(r)
+def lookandsay(s="1"):
+    while True: yield s; s = "".join(f"{len(list(g))}{k}" for k, g in itertools.groupby(s))
+print(list(itertools.islice(lookandsay(), 6)))
+c = itertools.count(1); ids = {n: next(c) for n in "abc"}; print(ids, next(c))
+cyc = itertools.cycle("RGB"); print([next(cyc) for _ in range(5)], next(cyc))
+print(list(itertools.accumulate(itertools.repeat(2, 4), lambda a, b: a * b)), list(itertools.chain.from_iterable(itertools.repeat([1, 2], 2))), list(zip(itertools.repeat("k"), [1, 2])))
+--- free
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] 101 328
+27 112
+[1]
+[1, 1]
+[1, 2, 1]
+[1, 3, 3, 1]
+[1, 4, 6, 4, 1]
+['1', '11', '21', '1211', '111221', '312211']
+{'a': 1, 'b': 2, 'c': 3} 4
+['R', 'G', 'B', 'R', 'G'] B
+[2, 4, 8, 16] [1, 2, 1, 2] [('k', 1), ('k', 2)]
+### idioms_e
+from collections import deque
+def bfs(g, s):
+    seen = {s}; q = deque([s])
+    while q:
+        n = q.popleft(); yield n
+        for m in g[n]:
+            if m not in seen: seen.add(m); q.append(m)
+g = {1: [2, 3], 2: [4], 3: [4], 4: []}; print(list(bfs(g, 1)))
+def dfs(g, n, seen=None):
+    seen = set() if seen is None else seen
+    if n in seen: return
+    seen.add(n); yield n
+    for m in g[n]: yield from dfs(g, m, seen)
+print(list(dfs(g, 1)), next(iter(dfs(g, 3))))
+def topo(g):
+    indeg = {n: 0 for n in g}
+    for n in g:
+        for m in g[n]: indeg[m] += 1
+    ready = [n for n, d in indeg.items() if not d]
+    while ready:
+        n = ready.pop(); yield n
+        for m in g[n]:
+            indeg[m] -= 1
+            if not indeg[m]: ready.append(m)
+print(list(topo(g)))
+def cells(w, h): return ((x, y) for y in range(h) for x in range(w))
+print(sum(1 for _ in cells(3, 2)), list(cells(2, 2)))
+def nb(x, y): yield x + 1, y; yield x - 1, y; yield x, y + 1; yield x, y - 1
+print([p for p in nb(0, 0) if min(p) >= 0], sorted(set(nb(1, 1)) & set(cells(2, 2))))
+--- free
+[1, 2, 3, 4]
+[1, 2, 4, 3] 3
+[1, 3, 2, 4]
+6 [(0, 0), (1, 0), (0, 1), (1, 1)]
+[(1, 0), (0, 1)] [(0, 1), (1, 0)]
+### idioms_f
+class Repeat:
+    def __init__(self, x, n): self.x, self.n = x, n
+    def __iter__(self): return (self.x for _ in range(self.n))
+    def __len__(self): return self.n
+    def __contains__(self, y): return y == self.x
+r = Repeat("a", 3); print(list(r), "".join(r), len(r), "a" in r, "b" in r, [*r, *r])
+class Fib:
+    def __init__(self, n): self.n = n
+    def __iter__(self): self.a, self.b, self.i = 0, 1, 0; return self
+    def __next__(self):
+        if self.i >= self.n: raise StopIteration
+        self.i += 1; self.a, self.b = self.b, self.a + self.b; return self.a
+f = Fib(5); print(list(f), list(f), sum(f), dict(zip("abc", f)), max(f), sorted(f, key=lambda x: -x))
+for i, x in enumerate(f):
+    if i == 2: break
+print(next(f), x)
+class Page:
+    def __init__(self, data): self.data = data
+    def __getitem__(self, i): return self.data[i]
+print(list(Page([1, 2])), 2 in Page([1, 2]), [x * 2 for x in Page("ab")], next(iter(Page([7]))), list(reversed([*Page([1, 2])])))
+it = iter([1, 2, 3])
+print([(a, next(it, None)) for a in it])
+g = (x for x in range(3)); print([(a, b) for a in g for b in g])
+print(list(zip(it := iter("abcd"), it)))
+--- free
+['a', 'a', 'a'] aaa 3 True False ['a', 'a', 'a', 'a', 'a', 'a']
+[1, 1, 2, 3, 5] [1, 1, 2, 3, 5] 12 {'a': 1, 'b': 1, 'c': 2} 5 [5, 3, 2, 1, 1]
+3 2
+[1, 2] True ['aa', 'bb'] 7 [2, 1]
+[(1, 2), (3, None)]
+[(0, 1), (0, 2)]
+[('a', 'b'), ('c', 'd')]
+### evens_side_effect
+seen = set()
+def uniq(xs): return (x for x in xs if not (x in seen or seen.add(x)))
+u = uniq([1, 2, 1, 3]); print(seen); print(next(u), seen); print(list(u), seen)
+calls = []
+def cost(x): calls.append(x); return x * x
+print(min((cost(x) for x in [3, 1, 2])), calls); calls.clear()
+print(any(cost(x) > 3 for x in [1, 2, 3]), calls); calls.clear()
+print(all(cost(x) > 3 for x in [3, 1, 2]), calls); calls.clear()
+m = map(cost, [1, 2, 3]); print(calls, next(m), calls); print(next(filter(lambda v: v > 4, m), None), calls); calls.clear()
+z = zip(map(cost, [1, 2]), map(cost, [5])); print(list(z), calls); calls.clear()
+print([v for v in map(cost, [1, 2]) if v > 1], calls)
+print(next((x for x in [5, 6] if cost(x) > 30), "no"), calls)
+--- free
+set()
+1 {1}
+[2, 3] {1, 2, 3}
+1 [3, 1, 2]
+True [1, 2]
+False [3, 1]
+[1] 1 [1]
+9 [1, 2, 3]
+[(1, 25)] [1, 5, 2]
+[4] [1, 2]
+6 [1, 2, 5, 6]
+### random_701646
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    if a == i:
+        with C(1) as c2:
+            yield 9
+        a += 1
+    yield 'end0'
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(3)))
+    log.append(x.send(0))
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    x.close()
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(None))
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(1)))
+    log.append(x.send(None))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+['end0', ('RuntimeError', (3,), 'NoneType')]
+[('in', 1), 9, ('out', 1, 'GeneratorExit'), ('StopIteration', (), 'NoneType')]
+['end0', ('StopIteration', (), 'NoneType')]
+[('in', 1), 9, ('out', 1, 'GeneratorExit'), ('StopIteration', (), 'NoneType')]
+### random_700780
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    try:
+        if i == 3: return [3, a]
+    finally:
+        log.append(('f', 1))
+    yield 'end0'
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    log.append(x.send(1))
+    log.append(x.send(None))
+    log.append(x.send(3))
+    log.append(x.send(2))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+    log.append(x.send(0))
+    x.close()
+    x.close()
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[('f', 1), 'end0', ('StopIteration', (), 'NoneType')]
+[('f', 1), 'end0', ('StopIteration', (), 'NoneType')]
+### random_701609
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    log.append(1)
+    yield 'end0'
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(4))
+    log.append(x.send(2))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.send(0))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(7)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(2)))
+    x.close()
+    log.append(x.throw(Exception(4)))
+    log.append(x.throw(KeyError(3)))
+    log.append(x.send(None))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[1, 'end0', ('StopIteration', (), 'NoneType')]
+[1, 'end0', 'none', ('StopIteration', (), 'NoneType')]
+[1, 'end0', ('RuntimeError', (2,), 'NoneType')]
+### random_702646
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    with C(1) as c2:
+        if i == 3: return 9
+        for a in range(2):
+            if len(log) % 2:
+                a += 1
+                yield a + i
+                log.append(3)
+            with C(4) as c5:
+                a += 1
+                yield a
+            a += 1
+    yield 'end0'
+try:
+    log.append(list(g0(3)))
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(x.send(2))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(3))
+    x.close()
+    log.append(x.send(None))
+    x.close()
+    x.close()
+    x.close()
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[('in', 1), ('out', 1, None), []]
+[('in', 1), ('out', 1, None), 'none', ('StopIteration', (), 'NoneType')]
+[('in', 1), ('out', 1, None), 'none', ('StopIteration', (), 'NoneType')]
+### random_701064
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    if i == 1: return (a, i)
+    for a in range(1):
+        w1 = 0
+        while w1 < 3:
+            w1 += 1
+            try:
+                yield a + i
+            except KeyError as e2:
+                log.append(('x', 3))
+                yield (a, i)
+            try:
+                a += 1
+            except (ValueError, IndexError) as e4:
+                log.append(('x', 5))
+                a += 1
+                a += 1
+            else:
+                a += 1
+            finally:
+                log.append(('f', 6))
+                a += 1
+            log.append(7)
+        yield 5
+    yield 'end0'
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(None))
+    x.close()
+    log.append(x.throw(KeyError(7)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.throw(Exception(7)))
+    log.append(x.send(4))
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(0)))
+    log.append(x.send(4))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    log.append(x.send(1))
+    log.append(x.send(1))
+    log.append(x.send(2))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[3, ('StopIteration', (), 'NoneType')]
+[2, ('Exception', (7,), 'NoneType')]
+['none', ('StopIteration', (), 'NoneType')]
+### random_700601
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    log.append(1)
+    yield a + i
+    yield 'end0'
+def g1(i, a=0):
+    r = yield from g0(1)
+    log.append(('r', r))
+    yield 'end1'
+def g2(i, a=0):
+    try:
+        i = yield [0, a]
+        log.append(('got', i))
+        i = i if isinstance(i, int) else 1
+    finally:
+        log.append(('f', 2))
+    yield 'end2'
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(3))
+    log.append(x.send(0))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(2)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(1))
+    log.append(x.throw(KeyError(4)))
+    log.append(next(x, 'none'))
+    log.append(x.send(3))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[1, 1, 'end0', ('StopIteration', (), 'NoneType')]
+[1, 1, 'end0', ('StopIteration', (), 'NoneType')]
+### random_701540
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    yield (a, i)
+    yield 'end0'
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.throw(RuntimeError(3)))
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(3)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+    log.append(x.throw(KeyError(0)))
+    log.append(next(x, 'none'))
+    log.append(x.send(4))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.throw(KeyError(5)))
+    log.append(x.send(None))
+    log.append(x.send(2))
+    x.close()
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[(0, 0), ('RuntimeError', (3,), 'NoneType')]
+[(0, 2), ('KeyError', (0,), 'NoneType')]
+[(0, 3), ('KeyError', (5,), 'NoneType')]
+### random_701953
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    w1 = 0
+    while w1 < 3:
+        w1 += 1
+        i = yield (a, i)
+        log.append(('got', i))
+        i = i if isinstance(i, int) else 1
+    yield 'end0'
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(x.send(1))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(4))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(None))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.throw(ValueError(5)))
+    x.close()
+    x.close()
+    log.append(x.throw(RuntimeError(3)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.throw(ValueError(8)))
+    log.append(x.throw(KeyError(1)))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(4))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[(0, 0), ('got', 1), (0, 1)]
+[(0, 3), ('got', 4), (0, 4), ('StopIteration', (), 'NoneType')]
+[(0, 0), ('got', None), (0, 1), ('ValueError', (5,), 'NoneType')]
+[(0, 3), ('got', None), (0, 1), ('ValueError', (8,), 'NoneType')]
+### random_702476
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    if i % 2:
+        if i == 0: return a + i
+        log.append(1)
+    yield 'end0'
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(2))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(x.throw(KeyError(1)))
+    x.close()
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[1, 'end0', ('StopIteration', (), 'NoneType')]
+['end0', 'none', 'none', 'none', ('StopIteration', (), 'NoneType')]
+### random_700552
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    i = yield a * 2
+    log.append(('got', i))
+    i = i if isinstance(i, int) else 1
+    yield 'end0'
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(2))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(x.throw(ValueError(5)))
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.throw(ValueError(7)))
+    log.append(x.send(None))
+    log.append(x.throw(KeyError(6)))
+    log.append(x.send(1))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[0, ('got', None), 'end0', ('StopIteration', (), 'NoneType')]
+[0, ('ValueError', (7,), 'NoneType')]
+### random_701773
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    if i == 0: return i
+    yield 'end0'
+def g1(i, a=0):
+    if a == 1: raise ValueError(1)
+    yield 'end1'
+try:
+    x = g1(2)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.throw(ValueError(0)))
+    log.append(x.throw(Exception(5)))
+    log.append(x.send(3))
+    log.append(x.send(1))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(1)
+    log.append(next(x, 'none'))
+    log.append(x.throw(RuntimeError(4)))
+    x.close()
+    log.append(x.send(3))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+['end1', ('StopIteration', (), 'NoneType')]
+['end1', ('RuntimeError', (4,), 'NoneType')]
+### random_701001
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    a += 1
+    a += 1
+    yield 'end0'
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.throw(KeyError(3)))
+    log.append(x.throw(ValueError(5)))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(3)
+    log.append(next(x, 'none'))
+    log.append(x.throw(KeyError(3)))
+    x.close()
+    log.append(x.throw(KeyError(6)))
+    log.append(x.throw(ValueError(7)))
+    log.append(x.send(0))
+    x.close()
+    log.append(x.send(2))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    log.append(('sum', sum(1 for q in g0(0))))
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+['end0', ('KeyError', (3,), 'NoneType')]
+['end0', ('KeyError', (3,), 'NoneType')]
+[('sum', 1)]
+### random_702993
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    if a == 2: raise KeyError(1)
+    yield 5
+    with C(2) as c3:
+        for a in range(1):
+            try:
+                log.append(4)
+                yield len(log)
+                yield a * 2
+            finally:
+                log.append(('f', 5))
+        for a in range(1):
+            if a == 2: raise IndexError(6)
+    yield 'end0'
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.send(2))
+    log.append(x.send(None))
+    log.append(x.send(2))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+    log.append(x.throw(Exception(9)))
+    log.append(x.throw(Exception(3)))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[5, ('in', 2), 4, 3, 0, ('f', 5), ('out', 2, None), 'end0', ('StopIteration', (), 'NoneType')]
+[5, ('in', 2), 4, 3, ('f', 5), ('out', 2, 'GeneratorExit'), ('Exception', (9,), 'NoneType')]
+### random_701979
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    yield a * 2
+    yield 'end0'
+def g1(i, a=0):
+    if a == 3: raise IndexError(1)
+    yield 'end1'
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.send(0))
+    log.append(x.send(4))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    x.close()
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    log.append(list(g0(1)))
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(2)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(x.throw(ValueError(3)))
+    log.append(x.throw(KeyError(7)))
+    log.append(x.send(1))
+    log.append(x.throw(RuntimeError(4)))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[0, 'end0', ('StopIteration', (), 'NoneType')]
+[[0, 'end0']]
+['end1', 'none', ('ValueError', (3,), 'NoneType')]
+### random_702597
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    yield a + i
+    if i == 1: return a + i
+    try:
+        try:
+            yield (a, i)
+        finally:
+            log.append(('f', 1))
+            yield a
+            if a == 2: raise KeyError(2)
+    except ValueError as e3:
+        log.append(('x', 4))
+        if a == i:
+            yield len(log)
+        for a in range(2):
+            a += 1
+            with C(5) as c6:
+                yield len(log)
+            yield len(log)
+        with C(7) as c8:
+            a += 1
+            try:
+                yield len(log)
+            except KeyError as e9:
+                log.append(('x', 10))
+                yield a * 2
+                if i == 3: return (a, i)
+    finally:
+        log.append(('f', 11))
+    yield 'end0'
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(3))
+    log.append(x.send(4))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(0)
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.throw(RuntimeError(6)))
+    log.append(x.send(2))
+    log.append(x.throw(RuntimeError(0)))
+    log.append(next(x, 'none'))
+    x.close()
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[1, ('StopIteration', (), 'NoneType')]
+[0, ('RuntimeError', (6,), 'NoneType')]
+### random_701339
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    i = yield a + i
+    log.append(('got', i))
+    i = i if isinstance(i, int) else 1
+    yield 'end0'
+def g1(i, a=0):
+    a += 1
+    yield 'end1'
+try:
+    x = g1(0)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(x.send(1))
+    log.append(x.send(3))
+    log.append(x.send(4))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(3)
+    log.append(next(x, 'none'))
+    log.append(x.send(None))
+    log.append(next(x, 'none'))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(2)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.throw(KeyError(9)))
+    log.append(x.send(None))
+    log.append(x.send(2))
+    log.append(x.throw(KeyError(5)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    log.append(list(g1(3)))
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+['end1', ('StopIteration', (), 'NoneType')]
+['end1', ('StopIteration', (), 'NoneType')]
+['end1', 'none', ('StopIteration', (), 'NoneType')]
+[['end1']]
+### random_701471
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    yield [2, a]
+    yield 'end0'
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.send(4))
+    x.close()
+    log.append(x.throw(Exception(9)))
+    log.append(x.throw(RuntimeError(2)))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    log.append(list(g0(2)))
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[[2, 0], 'end0', ('Exception', (9,), 'NoneType')]
+[[[2, 0], 'end0']]
+### random_700095
+log = []
+class C:
+    def __init__(self, n): self.n = n
+    def __enter__(self): log.append(('in', self.n)); return self
+    def __exit__(self, t, v, tb): log.append(('out', self.n, t.__name__ if t else None)); return self.n % 3 == 0 and t is not None and t is not GeneratorExit
+def g0(i, a=0):
+    a += 1
+    with C(1) as c2:
+        log.append(3)
+        w4 = 0
+        while w4 < 2:
+            w4 += 1
+            for a in range(1):
+                yield 5
+                yield (a, i)
+            a += 1
+            yield a
+        try:
+            for a in range(4):
+                a += 1
+        except GeneratorExit as e5:
+            log.append(('x', 6))
+            raise
+        finally:
+            log.append(('f', 7))
+    yield 'end0'
+def g1(i, a=0):
+    log.append(8)
+    yield 'end1'
+try:
+    x = g0(2)
+    log.append(next(x, 'none'))
+    log.append(x.throw(Exception(5)))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.send(4))
+    log.append(x.send(1))
+    log.append(x.throw(Exception(0)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g1(3)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(x.send(None))
+    log.append(x.throw(RuntimeError(2)))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+try:
+    x = g0(1)
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    x.close()
+    log.append(next(x, 'none'))
+    log.append(next(x, 'none'))
+    log.append(x.send(4))
+    log.append(x.send(None))
+    x.close()
+except BaseException as e: log.append((type(e).__name__, e.args, type(e.__cause__).__name__))
+try: x.close()
+except NameError: pass
+except BaseException as e: log.append(('late', type(e).__name__, e.args))
+x = g0(0)
+print(log); log.clear()
+--- free
+[('in', 1), 3, 5, ('out', 1, 'Exception'), ('Exception', (5,), 'NoneType')]
+[8, 'end1', 'none', 'none', ('StopIteration', (), 'NoneType')]
+[('in', 1), 3, 5, (0, 1), ('out', 1, 'GeneratorExit'), 'none', 'none', ('StopIteration', (), 'NoneType')]
+### no_left_open
+def g():
+    try: yield 1
+    finally: print('end')
+x = g()
+print(next(x))
+--- free
+1
+line 2: a generator still stands inside `finally`, `with` or `except` here, and Python would run the rest once nothing holds it: end it with close() or let it run to its end
+### no_yield_in_lambda
+f = lambda: (yield 5)
+print(list(f()))
+--- free
+line 1: a yield in a lambda isn't here yet: write a def
+### no_values_equal
+d = {'a': 1}
+print(d.values() == d.values())
+--- free
+line 2: values() == values() doesn't look at the values in Python: compare list(d.values())
+### no_raise_of_the_caller
+def r(): raise
+def f():
+    try: 1 / 0
+    except ZeroDivisionError: r()
+f()
+--- free
+line 1: a raise without a value isn't here yet where no except of the same function runs: name the failure
+### no_yield_within
+def g():
+    print(1 if (yield 1) else (yield 2))
+print(list(g()))
+--- free
+line 2: a yield inside a larger expression isn't here yet: give its value a name in a line of its own

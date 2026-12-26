@@ -2089,6 +2089,7 @@ fn parse_paren_form_expanded(
             | "map"
             | "filter"
             | "fold"
+            | "foldi"
             | "tabulate"
             | "scan"
             | "|>"

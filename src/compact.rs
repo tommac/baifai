@@ -1550,6 +1550,8 @@ struct ModuleBuilder {
     pending_mono: Vec<(FnTemplate, BTreeMap<String, CType>, String, usize)>,
     instantiated_mono: BTreeSet<String>,
     synthesized_combinators: BTreeMap<String, RawNode>,
+    /// The functions given to `foldi`, and where: each has to use the position it gets.
+    indexed_steps: Vec<(String, Span)>,
     next_synth_id: usize,
 }
 
@@ -1739,13 +1741,14 @@ impl ModuleBuilder {
     /// `seq_ty` is a list, or bytes, which a combinator reads as integers from 0 to 255.
     fn synthesize_list_combinator(
         &mut self,
-        kind: &str, // "map", "fold", "filter"
+        kind: &str, // "map", "fold", "foldi", "filter"
         seq_ty: &Type,
         out_or_acc_ty: &Type,
         callee_alias: &str,
         env_tys: &[Type],
     ) -> String {
         let over_bytes = *seq_ty == Type::Bytes;
+        let folds = matches!(kind, "fold" | "foldi");
         let elem_ty = &sequence_element(seq_ty).expect("a list or bytes");
         let env_mangle: Vec<String> = env_tys.iter().map(mangle_type).collect();
         // The same step fits a list of integers and bytes, but the two loops differ.
@@ -1765,7 +1768,7 @@ impl ModuleBuilder {
 
         let acc_ty = match kind {
             "map" => Type::List(Box::new(out_or_acc_ty.clone())),
-            "fold" => out_or_acc_ty.clone(),
+            "fold" | "foldi" => out_or_acc_ty.clone(),
             "filter" => Type::List(Box::new(elem_ty.clone())),
             _ => unreachable!(),
         };
@@ -1777,7 +1780,7 @@ impl ModuleBuilder {
         };
 
         let mut params = vec![seq_ty.clone()];
-        let env_param_offset: u32 = if kind == "fold" {
+        let env_param_offset: u32 = if folds {
             params.push(acc_ty.clone());
             2
         } else {
@@ -1785,7 +1788,7 @@ impl ModuleBuilder {
         };
         params.extend_from_slice(env_tys);
 
-        let (b0_insts, init_acc_op) = if kind == "fold" {
+        let (b0_insts, init_acc_op) = if folds {
             (vec![RawInst { dst: 0, op: length }], Operand::Param(1))
         } else {
             let new_elem_ty = if kind == "map" {
@@ -1876,9 +1879,12 @@ impl ModuleBuilder {
         };
 
         let mut call_args = Vec::new();
-        if kind == "fold" {
-            // `@fn(acc, elem, ...env)`
+        if folds {
+            // `@fn(acc, elem, ...env)`, or `@fn(acc, index, elem, ...env)`
             call_args.push(Operand::BlockParam(2));
+            if kind == "foldi" {
+                call_args.push(Operand::BlockParam(1));
+            }
             call_args.push(Operand::BlockParam(0));
         } else {
             // `@fn(elem, ...env)`
@@ -1918,7 +1924,7 @@ impl ModuleBuilder {
                 ],
                 (7u32, Operand::Reg(6)),
             ),
-            "fold" => (
+            "fold" | "foldi" => (
                 vec![
                     RawInst {
                         dst: 5,
@@ -4772,22 +4778,34 @@ impl<'a> RegionBuilder<'a> {
                     Type::List(Box::new(out_elem)),
                 ));
             }
-            "fold" | "list_fold" => {
+            "fold" | "list_fold" | "foldi" => {
+                let indexed = head == "foldi";
+                let kind = if indexed { "foldi" } else { "fold" };
                 if args.len() < 3 {
-                    return Err(syntax_err(sp, "'fold' expects '(fold xs init @fn ...env)'"));
+                    return Err(syntax_err(
+                        sp,
+                        format!("'{kind}' expects '({kind} xs init @fn ...env)'"),
+                    ));
                 }
                 let xs = self.lower_expr(&args[0], locals)?;
                 let seq_ty = self.operand_type(&xs).canonicalize();
                 let Some(elem_ty) = sequence_element(&seq_ty) else {
-                    return Err(not_a_sequence("fold", args[0].span()));
+                    return Err(not_a_sequence(kind, args[0].span()));
                 };
                 let init = self.lower_expr(&args[1], locals)?;
                 let acc_ty = self.operand_type(&init).canonicalize();
-                let (callee_name, env_forms) = self.resolve_combinator_callee(
-                    &args[2..],
-                    &[acc_ty.clone(), elem_ty.clone()],
-                    sp,
-                )?;
+                let handed: &[Type] = if indexed {
+                    &[acc_ty.clone(), Type::I64, elem_ty]
+                } else {
+                    &[acc_ty.clone(), elem_ty]
+                };
+                let (callee_name, env_forms) =
+                    self.resolve_combinator_callee(&args[2..], handed, sp)?;
+                if indexed {
+                    self.mb
+                        .indexed_steps
+                        .push((callee_name.clone(), args[2].span()));
+                }
                 let mut env_ops = Vec::with_capacity(env_forms.len());
                 let mut env_tys = Vec::with_capacity(env_forms.len());
                 for ef in env_forms {
@@ -4796,7 +4814,7 @@ impl<'a> RegionBuilder<'a> {
                     env_ops.push(op);
                 }
                 let helper = self.mb.synthesize_list_combinator(
-                    "fold",
+                    kind,
                     &seq_ty,
                     &acc_ty,
                     &callee_name,
@@ -7314,6 +7332,7 @@ fn decode_compact_str_with_imports(
         pending_mono: Vec::new(),
         instantiated_mono: BTreeSet::new(),
         synthesized_combinators: BTreeMap::new(),
+        indexed_steps: Vec::new(),
         next_synth_id: 0,
     };
 
@@ -7342,6 +7361,24 @@ fn decode_compact_str_with_imports(
     // Drain demand-driven monomorphized generic functions (including transitive generic-to-generic & combinator calls!)
     while let Some((tmpl, tsub, spec_name, depth)) = mb.pending_mono.pop() {
         raw_nodes.push(lower_fn_template(&mut mb, &tmpl, &tsub, &spec_name, depth)?);
+    }
+
+    for (step, span) in &mb.indexed_steps {
+        let Some(node) = raw_nodes.iter().find(|n| n.bind.as_ref() == Some(step)) else {
+            continue;
+        };
+        // One with fewer parameters gets the usual message about the number of arguments.
+        if node.params.len() < 3 {
+            continue;
+        }
+        if !reads_param(node, 1) {
+            let message = format!("'foldi' step '@{step}' never uses the position $1: use 'fold', whose step takes (acc element ...env)");
+            return Err(syntax_err(*span, message));
+        }
+        if !reads_param(node, 2) {
+            let message = format!("'foldi' step '@{step}' never uses the element $2: use '(fold (range 0 n) init @step ...env)', whose step takes (acc position ...env)");
+            return Err(syntax_err(*span, message));
+        }
     }
 
     // Append any synthesized total collection combinators (`__comb.*`)
@@ -7386,12 +7423,31 @@ fn decode_compact_str_with_imports(
     Ok((module, exercised_genes))
 }
 
+/// Whether the function reads its parameter, in its body, a contract or its measure.
+fn reads_param(node: &RawNode, index: u32) -> bool {
+    let param = Operand::Param(index);
+    let regions = [&node.body, &node.pre, &node.post, &node.dec];
+    let mut blocks = regions.into_iter().flatten().flat_map(|r| &r.blocks);
+    blocks.any(|b| {
+        b.inv.as_ref() == Some(&param)
+            || b.dec.as_ref() == Some(&param)
+            || b.term.operands().contains(&&param)
+            || b.insts.iter().any(|i| match &i.op {
+                RawInstOp::Resolved(op) => op.operands().contains(&&param),
+                RawInstOp::Call(_, args) => args.contains(&param),
+            })
+    })
+}
+
 /// A fold runs its step on the initial value unless the list is empty, so it requires "the list is
 /// empty, or the step's precondition holds for the initial value". It gets no precondition if the
 /// step has none, or has one about the element, which nothing here can promise for a whole list.
+/// The first position that `foldi` hands to its step is 0.
 /// `toolchain/compact.bfc` does the same, and both must build the same program ids.
 fn fold_precondition(fold: &RawNode, nodes: &[RawNode]) -> Option<RawRegion> {
-    if !fold.bind.as_ref()?.starts_with("__comb.fold.") {
+    let name = fold.bind.as_ref()?;
+    let indexed = name.starts_with("__comb.foldi.");
+    if !indexed && !name.starts_with("__comb.fold.") {
         return None;
     }
     let step = fold.body.as_ref()?.blocks.iter().find_map(|b| {
@@ -7406,15 +7462,17 @@ fn fold_precondition(fold: &RawNode, nodes: &[RawNode]) -> Option<RawRegion> {
         .pre
         .as_ref()?;
 
-    // The step takes `(acc, element, ...rest)` and the fold `(list, initial, ...rest)`.
-    // Two registers and one block come first.
+    // The step takes `(acc, element, ...rest)` or `(acc, position, element, ...rest)`, and the fold
+    // `(list, initial, ...rest)`. Two registers and one block come first.
     let about_element = std::cell::Cell::new(false);
     let operand = |op: &Operand| match op {
         Operand::Param(0) => Operand::Param(1),
-        Operand::Param(1) => {
+        Operand::Param(1) if indexed => Operand::I64(0),
+        Operand::Param(i) if *i == 1 + u32::from(indexed) => {
             about_element.set(true);
             Operand::Param(1)
         }
+        Operand::Param(i) if indexed => Operand::Param(i - 1),
         Operand::Reg(r) => Operand::Reg(r + 2),
         other => other.clone(),
     };
