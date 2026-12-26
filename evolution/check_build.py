@@ -186,12 +186,13 @@ def proof_controls(guest):
         # A program that doesn't compile says nothing about the gate.
         built = run("self-build", path, path.with_suffix(".bf"), "--compiler", GUEST, "--cross-check")
         require(built["compiler_sha256"] == guest and built["cross_checked"], name)
+        allowed = [f"--guard={effect}={node}" for effect, node in case.get("guard", {}).items()]
         if sound:
-            proof = run("build-total", path, path.with_suffix(".bf"), "--no-cache")
+            proof = run("build-total", path, path.with_suffix(".bf"), "--no-cache", *allowed)
             require(proof["total_proven"], f"sound proof lost: {name}")
             verdicts[name] = "total_proven"
         else:
-            err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache")
+            err = run_expect_fail("build-total", path, "rejected.bf", "--no-cache", *allowed)
             verdicts[name] = err["diagnostics"][0]["code"]
             require(verdicts[name] in case["expect"], (name, verdicts[name]))
             # The samples that follow every proof can hide a false one. It is still false.

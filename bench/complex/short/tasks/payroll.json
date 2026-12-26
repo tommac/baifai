@@ -1,0 +1,70 @@
+{
+ "topic": "payroll: hours, tax brackets, deductions, totals of a year",
+ "rejected": [],
+ "spec": "Payroll module. Money is whole cents, time whole minutes. ROUND(a/b) means the nearest whole number, exact halves upward. Arguments always have the described types; only the conditions marked FAIL make a function fail, whatever else the arguments contain.\n\n1. gross_pay(rate, shifts) returns a whole number.\nrate: cents per hour. shifts: list of (day, minutes), in any order. FAIL if rate < 0, a day is outside 1..31, minutes are outside 0..1440, or the minutes of one day sum to more than 1440.\nFirst sum the minutes of each day. On days divisible by 7 every minute weighs 200. On other days the first 480 minutes weigh 100 each, the next 120 weigh 150 each, all further ones 200 each. W is the sum of weights over all days. Result: ROUND(W*rate/6000), rounded only once. Empty shifts give 0.\n\n2. net_pay(gross, brackets, deductions) returns (taxable, tax, net, taken).\nbrackets: list of (lower, percent). FAIL if gross < 0, brackets is empty, the first lower is not 0, lowers are not strictly increasing, or a percent is outside 0..100.\ndeductions: list of (name, kind, amount, pretax), pretax being a truth value. FAIL if a name is empty or repeated, kind is neither \"fixed\" nor \"percent\", amount < 0, or kind is \"percent\" and amount > 100.\nA fixed deduction wants amount cents; a percent one wants ROUND(gross*amount/100), always of the original gross. Each takes the smaller of what it wants and what remains.\nSteps: remaining starts as gross. Take the pretax deductions in list order; taxable is what remains. Subtract tax. Take the other deductions in list order; net is what remains.\nTax: each bracket covers the part of taxable above its lower up to the next bracket's lower (the last is unlimited). Sum part*percent over all brackets; tax = ROUND(sum/100), rounded only once.\ntaken: map from every deduction name to the cents taken, zeros included.\n\n3. year_totals(rate, months, brackets, deductions) returns (totals, taken, refund, best).\nmonths: map from month number to shifts. FAIL if a month is outside 1..12, or if any rule above for rate, shifts, brackets or deductions is violated, even when months is empty.\nFor each month present, including those with empty shifts, compute gross_pay, then net_pay on it. Sum gross, taxable, tax, net and each name's taken over the months.\nYearly tax: apply the tax rule to the summed taxable, with every lower multiplied by the number of months present; it is 0 if there are none. refund = summed tax minus yearly tax, but at least 0.\ntotals: map with exactly the keys \"gross\", \"taxable\", \"tax\" (summed tax minus refund), \"net\" (summed net plus refund).\ntaken: map from every deduction name to its sum, zeros included.\nbest: the month number with the highest monthly net before refund, the smallest number on ties; nothing if months is empty.",
+ "calls": [
+  "gross_pay(1550, [(2, 630), (1, 480), (7, 60)])",
+  "gross_pay(30, [(3, 300), (3, 242)])",
+  "gross_pay(1000, [(5, 1000), (5, 441)])",
+  "net_pay(300000, [(0, 10), (100000, 20), (250000, 40)], [(\"union\", \"fixed\", 2500, False), (\"pension\", \"percent\", 5, True)])",
+  "net_pay(1050, [(0, 15)], [(\"a\", \"fixed\", 800, True), (\"b\", \"percent\", 50, True), (\"c\", \"fixed\", 10, False)])",
+  "net_pay(1010, [(0, 0), (1000, 25)], [(\"loan\", \"fixed\", 5000, False), (\"late\", \"percent\", 1, False)])",
+  "net_pay(150, [(0, 33)], [(\"x\", \"percent\", 1, True)])",
+  "net_pay(5000, [(100, 10)], [])",
+  "year_totals(2000, {}, [(0, 10), (50000, 30)], [(\"union\", \"fixed\", 500, False)])",
+  "year_totals(3000, {3: [(1, 600), (2, 600), (7, 480)], 1: [(4, 240)]}, [(0, 10), (50000, 30)], [(\"pension\", \"percent\", 5, True), (\"union\", \"fixed\", 1500, False)])",
+  "year_totals(1800, {5: [(1, 60)], 2: [(2, 60)]}, [(0, 20)], [])",
+  "year_totals(6000, {1: [(1, 200)], 2: []}, [(0, 40), (10000, 10)], [(\"meal\", \"fixed\", 300, False)])"
+ ],
+ "answers": [
+  [
+   "ok",
+   "34100"
+  ],
+  [
+   "ok",
+   "287"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "(285000, 54000, 228500, {'union': 2500, 'pension': 15000})"
+  ],
+  [
+   "ok",
+   "(0, 0, 0, {'a': 800, 'b': 250, 'c': 0})"
+  ],
+  [
+   "ok",
+   "(1010, 3, 0, {'loan': 1007, 'late': 0})"
+  ],
+  [
+   "ok",
+   "(148, 49, 99, {'x': 2})"
+  ],
+  [
+   "fails",
+   ""
+  ],
+  [
+   "ok",
+   "({'gross': 0, 'taxable': 0, 'tax': 0, 'net': 0}, {'union': 0}, 0, None)"
+  ],
+  [
+   "ok",
+   "({'gross': 126000, 'taxable': 119700, 'tax': 15910, 'net': 100790}, {'pension': 6300, 'union': 3000}, 7720, 3)"
+  ],
+  [
+   "ok",
+   "({'gross': 3600, 'taxable': 3600, 'tax': 720, 'net': 2880}, (), 0, 2)"
+  ],
+  [
+   "ok",
+   "({'gross': 20000, 'taxable': 20000, 'tax': 5000, 'net': 14700}, {'meal': 300}, 0, 1)"
+  ]
+ ],
+ "disputed": 0
+}

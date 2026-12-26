@@ -1,0 +1,179 @@
+m__X = 1 << 128
+m__L2 = 235865763225513294137944142764154484399
+m__L10 = 783529105480883066805338482703447369891
+m__PI = 1069028584064966747859680373161870783300
+m__r(x) = x.as_integer_ratio()
+m__n(x)
+  if isinstance(x, (int, float)): return x
+  if not hasattr(x, '__float__'): raise TypeError('must be real number, not ' + type(x).__name__)
+  float(x)
+m__small(x) = abs(x) < 1e-9
+m__ef(a)
+  k = a // m__L2
+  r = a - k * m__L2
+  s = t = m__X
+  i = 1
+  while t
+    t = t * r // i >> 128
+    s += t
+    i += 1
+  (s, k)
+m__xp(a)
+  if a > m__L2 * 1025: raise OverflowError('math range error')
+  if a < m__L2 * -1080: return 0.0
+  s, k = m__ef(a)
+  if k > 1023: raise OverflowError('math range error')
+  (s << k) / m__X if k >= 0 else s / (m__X << -k)
+m__ln(n, d)
+  e = n.bit_length() - d.bit_length()
+  y = (n << 128) // (d << e) if e >= 0 else (n << 128 - e) // d
+  if y > 481231938336009023090067544955250113854: y >>= 1; e += 1
+  z = abs(y - m__X) * m__X // (y + m__X)
+  q = z * z >> 128
+  s = t = z
+  i = 3
+  while t
+    t = t * q >> 128
+    s += t // i
+    i += 2
+  (2 * s if y >= m__X else -2 * s) + e * m__L2
+m__lg(x)
+  if x <= 0: raise ValueError('math domain error')
+  m__ln(*m__r(x))
+m__odd(x) = isinstance(x, float) and (x != x or x == math.inf)
+m__log(x, base=None)
+  x = m__n(x)
+  v = float(x) if m__odd(x) else m__lg(x) / m__X
+  v if base is None else v / m__log(base)
+m__log2(x)
+  x = m__n(x)
+  x if m__odd(x) else m__lg(x) / m__L2
+m__log10(x)
+  x = m__n(x)
+  x if m__odd(x) else m__lg(x) / m__L10
+m__log1p(x)
+  x = m__n(x)
+  if m__odd(x) or abs(x) < 1e-17: return float(x)
+  if x <= -1: raise ValueError('math domain error')
+  n, d = m__r(x)
+  m__ln(n + d, d) / m__X
+m__fx(x)
+  n, d = m__r(x)
+  (n << 128) // d
+m__exp(x)
+  x = m__n(x)
+  if m__odd(x): return x
+  if x == -math.inf: return 0.0
+  m__xp(m__fx(x))
+m__expm1(x)
+  x = m__n(x)
+  if m__odd(x) or abs(x) < 1e-17: return float(x)
+  if x < -50: return -1.0
+  s, k = m__ef(m__fx(x))
+  ((s << k) - m__X) / m__X if k >= 0 else (s - (m__X << -k)) / (m__X << -k)
+m__sc(x)
+  x = m__n(x)
+  if x != x or abs(x) == math.inf: raise ValueError('math domain error')
+  a = m__fx(x)
+  k = (2 * a + m__PI // 2) // m__PI
+  r = a - k * m__PI // 2
+  q = r * r >> 128
+  s = t = abs(r)
+  i = 1
+  while t
+    t = t * q // ((i + 1) * (i + 2)) >> 128
+    i += 2
+    s += -t if i % 4 == 3 else t
+  if r < 0: s = -s
+  c = t = m__X
+  i = 0
+  while t
+    t = t * q // ((i + 1) * (i + 2)) >> 128
+    i += 2
+    c += -t if i % 4 == 2 else t
+  [(s, c), (c, -s), (-s, -c), (-c, s)][k % 4]
+m__sin(x)
+  x = m__n(x)
+  float(x) if m__small(x) else m__sc(x)[0] / m__X
+m__cos(x) = m__sc(x)[1] / m__X
+m__tan(x)
+  x = m__n(x)
+  if m__small(x): return float(x)
+  s, c = m__sc(x)
+  s / c
+m__at(n, d)
+  if n > d: return m__PI // 2 - m__at(d, n)
+  z = (n << 128) // d
+  for _ in range(3): z = z * m__X // (m__X + math.isqrt(m__X * m__X + z * z))
+  q = z * z >> 128
+  s = t = z
+  i = 1
+  while t
+    t = t * q >> 128
+    i += 2
+    s += -(t // i) if i % 4 == 3 else t // i
+  s * 8
+m__minus(x) = str(float(x))[0] == '-'
+m__atan(x)
+  x = m__n(x)
+  float(x) if m__small(x) else m__atan2(x, 1)
+m__atan2(y, x)
+  y = m__n(y); x = m__n(x)
+  if y != y or x != x: return math.nan
+  if abs(y) == math.inf or abs(x) == math.inf: y = m__copysign(abs(y) == math.inf, y); x = m__copysign(abs(x) == math.inf, x)
+  if y == 0: v = math.pi if m__minus(x) else 0.0
+  elif x > 0 and abs(y) < x * 1e-9: v = abs(y) / x
+  else
+    a, b = m__r(y); c, d = m__r(x)
+    v = m__at(abs(a) * d, abs(c) * b)
+    v = (m__PI - v if x < 0 else v) / m__X
+  -v if m__minus(y) else v
+m__as(x)
+  x = m__n(x)
+  n, d = m__r(x)
+  if abs(n) > d: raise ValueError('math domain error')
+  v = m__at(abs(n) << 128, math.isqrt((d * d - n * n) << 256))
+  -v if n < 0 else v
+m__asin(x)
+  x = m__n(x)
+  float(x) if m__small(x) else m__as(x) / m__X
+m__acos(x) = (m__PI // 2 - m__as(x)) / m__X
+m__hyp(x)
+  s, k = m__ef(m__fx(abs(x)))
+  p = s << k
+  (p, m__X * m__X // p)
+m__sinh(x)
+  x = m__n(x)
+  if m__small(x): return float(x)
+  p, q = m__hyp(x)
+  (p - q if x > 0 else q - p) / (2 * m__X)
+m__cosh(x)
+  x = m__n(x)
+  p, q = m__hyp(x)
+  (p + q) / (2 * m__X)
+m__tanh(x)
+  x = m__n(x)
+  if m__small(x): return float(x)
+  if abs(x) > 50: return m__copysign(1.0, x)
+  p, q = m__hyp(x)
+  (p - q if x > 0 else q - p) / (p + q)
+m__degrees(x) = m__n(x) * (180.0 / math.pi)
+m__radians(x) = m__n(x) * (math.pi / 180.0)
+m__hypot(*xs)
+  a = [m__r(m__n(x)) for x in xs]
+  m = max([d for n, d in a], default=1)
+  t = sum([(n * (m // d)) ** 2 for n, d in a])
+  math.isqrt(t << 160) / (m << 80)
+m__dist(p, q) = m__hypot(*[a - b for a, b in zip(p, q)])
+m__copysign(x, y) = -abs(float(m__n(x))) if m__minus(m__n(y)) else abs(float(m__n(x)))
+m__modf(x) = (m__copysign(abs(x) - math.floor(abs(x)), x), m__copysign(math.floor(abs(x)), x))
+m__isfinite(x) = m__n(x) == x and abs(x) != math.inf
+m__pow(x, y) = float(m__n(x)) ** float(m__n(y))
+m__cbrt(x) = x * 1.0 if not m__isfinite(x) or x == 0 else m__copysign(m__xp(m__ln(*m__r(abs(x))) // 3), x)
+m__powf(x, y)
+  if x != x or y != y: return math.nan
+  if x < 0: raise ValueError('a number below 0 has no such power among the real numbers')
+  if x == 0 and y < 0: raise ZeroDivisionError('0.0 cannot be raised to a negative power')
+  if x == 0 or x == math.inf: return 0.0 if (x == 0) == (y > 0) else math.inf
+  n, d = m__r(y)
+  m__xp(m__lg(x) * n // d)

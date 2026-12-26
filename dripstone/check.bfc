@@ -64,10 +64,10 @@ fn wl(I I S)->S ~ (clamp (- (+ $1 1) $0) 0 1000):
 fn acks([Bytes] I I I)->(* I I) ~ (clamp (- (list_len $0) $1) 0 100000):
   (match (list_get $0 $1) ((_) (tup $2 $3)) ((l) (if (@has l "\"r\":[") (@acks $0 (+ $1 1) (+ $2 1) (+ $1 1)) (@acks $0 (+ $1 1) $2 $3))))
 ; Every request writes its number to two names. $0: what a new process reads; true when it is one whole commit, no older than the last
-; acknowledged one, with at most $2 commits more than were acknowledged.
-fn whole([I] (* I I) I)->B:
+; acknowledged one, with at most one commit more than were acknowledged, also when all requests were sent at once.
+fn whole([I] (* I I))->B:
   (let ((n (get_or $0 0 -1)) (x (get_or $0 2 0)) (d (- n (.0 $1))))
-    (& (& (>= d 0) (& (<= d $2) (& (<= n x) (& (<= x 14) (>= x (.1 $1)))))) (if (== n 0) (== (list_len $0) 1) (& (== $0 (list I n n x n x)) (>= x (.1 $1))))))
+    (& (& (>= d 0) (& (<= d 1) (& (<= n x) (& (<= x 14) (>= x (.1 $1)))))) (if (== n 0) (== (list_len $0) 1) (& (== $0 (list I n n x n x)) (>= x (.1 $1))))))
 fn left([Bytes] I)->B ~ (clamp (- (list_len $0) $1) 0 100000):(match (list_get $0 $1) ((_) false) ((b) (| (== (@at b 0) 46) (== (@at b 0) 120))))
 ; Request 1-14 with step $1 hit in mode $2: k = killed before it, a = killed after it, e = it fails. Then read, write on, read again.
 ; $3: the client sends a request when it has the reply to the one before, else all at once.
@@ -76,7 +76,7 @@ fn cut1(Jb I S B)->(+ S I) eff(fs.read net):
         (o (@px (@s6 (@s4 "/usr/bin/env\tBAIFAI_FS_FLUSH=os\tDRIPSTONE_LOG=900\tDRIPSTONE_DIR=" d "\tBF_FS_COUNT=" c) "/n\tBF_FS_FAULT=" (@i2 $1) " " $2 (@s5 "\t/bin/sh\t-c\texec 2>/dev/null; " (if $3 "mkdir -p \"${1%/*}\"; mkfifo \"$1\"; exec 4<&0; \"$0\" serve <\"$1\" | { exec 3>\"$1\"; while IFS= read -r l <&4; do printf '%s\\n' \"$l\" >&3; IFS= read -r r || break; printf '%s\\n' \"$r\"; done; }; :\t" "\"$0\" serve; :\t") (@dir (.0 $0)) "/fault\t" (@s2 c "/q"))) (@by (@wl 1 14 "")))?))
     (if (== $1 0) (ok (@num (@str (match (fs_read (@s2 c "/n")) ((_) b"") ((b) b)))))
       (let ((a (@acks (@lines o 0 (list_new Bytes)) 0 0 0)) (z (@dbx $0 d "BAIFAI_FS_FLUSH=os" "[[\"get\",\"k0\"],[\"get\",\"k1\"],[\"check\"]]\n")) (is (@ints1 z)) (at1 (@s5 "step " (@i2 $1) $2 ": " ""))
-            (_e (if (& (@has z "\"ok\"]}") (@whole is a (if $3 1 14))) (ok (+ S I) 0) (err (+ S I) (@s6 at1 (@i2 (.0 a)) " acknowledged, last " (@i2 (.1 a)) ", found " (@str z))))?)
+            (_e (if (& (@has z "\"ok\"]}") (@whole is a)) (ok (+ S I) 0) (err (+ S I) (@s6 at1 (@i2 (.0 a)) " acknowledged, last " (@i2 (.1 a)) ", found " (@str z))))?)
             (y (@dbx $0 d "DRIPSTONE_LOG=1\tBAIFAI_FS_FLUSH=os" "[[\"put\",\"z\",0]]\n[[\"put\",\"z\",1]]\n")) (v (@i2 (+ (get_or is 0 0) 2)))
             (_f (@want at1 (@dbx $0 d "" "[[\"get\",\"z\"],[\"check\"]]\n") (@s5 "{\"n\":" v ",\"r\":[[" v ",1],\"ok\"]}\n"))?)
             (_g (if (@left (@ls d) 0) (err (+ S I) (@s2 at1 "temporary names left behind")) (ok (+ S I) 0))?) (_r (@px (@s2 "/bin/rm\t-rf\t" c) b"")?))

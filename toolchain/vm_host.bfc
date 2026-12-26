@@ -5397,36 +5397,33 @@ fn check_one_node(Module Node TypePool PrimTys B [Diag] Limits)->(* TypePool [Di
                     c7)))
           (tup (.4 c8) (.7 c8) (.8 c8))))))
 
-; Returns (updated_types, diags, cache_misses)
-fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Diag] I):
+; Returns (updated_types, diags)
+fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Diag]):
   (cfg
     (b0 ()
       (%0 list_new Diag)
       (%1 @pos_or0 $2)
       (%2 proj 0 $3)
       (%3 @new_limits %2)
-      (jmp (b1 0 $3 %0 0 %1 %3)))
-    (b1 (I TypePool [Diag] I I Limits) loop dec=^4
+      (jmp (b1 0 $3 %0 %1 %3)))
+    (b1 (I TypePool [Diag] I Limits) loop dec=^3
       (%100 copy ^0)
       (%101 copy ^1)
       (%102 copy ^2)
-      (%103 copy ^3)
-      (%104 copy ^4)
-      (%105 copy ^5)
+      (%104 copy ^3)
+      (%105 copy ^4)
       (%4 >= %100 $2)
       (br %4 b2 b3))
     (b2 ()
       (%5 proj 0 %101)
       (%6 @finish_errors %102 %105)
-      (%7 tup %5 %6 %103)
+      (%7 tup %5 %6)
       (ret %7))
     (b3 ()
       (%8 @get_bytes $1 %100)
       (%9 proj 3 $0)
       (%10 @get_map_node %9 %8)
       (%11 @node_is_cyclic %9 %10)
-      (%12 w+ %103 1)
-      (%13 sel %11 %103 %12)
       (%14 @check_one_node $0 %10 %101 $4 %11 %102 %105)
       (%15 proj 0 %14)
       (%16 proj 1 %14)
@@ -5434,17 +5431,17 @@ fn check_module_nodes_loop(Module [Bytes] I TypePool PrimTys)->(* [TypeEnt] [Dia
       (%18 w+ %100 1)
       (%19 w- $2 %18)
       (%20 @pos_or0 %19)
-      (jmp (b1 %18 %15 %16 %13 %20 %17))))
+      (jmp (b1 %18 %15 %16 %20 %17))))
 
 fn finish_errors([Diag] Limits)->[Diag]:
   (if (== (.2 $1) 0) $0 (list_push $0 (@mk_diag "E_MODULE_SIZE" (str_concat (i64_to_str (.2 $1)) " more errors are not listed"))))
 
-fn check_module_static(Module)->(* Module [Diag] I):
+fn check_module_static(Module)->(* Module [Diag]):
   (let ((tp_init (@init_type_pool (.2 $0)))
         (nids (map_keys (.3 $0)))
         (res (@check_module_nodes_loop $0 nids (list_len nids) (.0 tp_init) (.1 tp_init)))
         (m1 (tup (.0 $0) (.1 $0) (.0 res) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))
-    (tup m1 (if (> (list_len (.1 res)) 0) (.1 res) (match (@briefs_of m1 nids) ((d) (list Diag d)) ((_) (list Diag)))) (.2 res)))
+    (tup m1 (if (> (list_len (.1 res)) 0) (.1 res) (match (@briefs_of m1 nids) ((d) (list Diag d)) ((_) (list Diag))))))
 
 ; --- Typed Hole Synthesis Briefs (src/holes.rs) ---
 
@@ -6050,13 +6047,11 @@ fn module_query_json(Module S)->(+ Diag S):
             (m7 (map_put m6 "program_id" (@json_str (@compute_program_id $0)))))
         (ok (@json_obj_map m7)))))
 
-fn compile_result_to_json(S B (+ U Module) [Diag] [S] I)->S:
+fn compile_result_to_json(S B (+ U Module) [Diag] [S])->S:
   (let ((ok_flag (& $1 (== (list_len $3) 0)))
         (status (if (== ok_flag false) "invalid" (if (> (list_len $4) 0) "partial" "complete")))
-        (cache_j (@cat3 "{\"hits\":0,\"invalidated\":0,\"misses\":" (i64_to_str $5) "}"))
         (m0 (map_new S S))
-        (m1 (map_put m0 "cache" cache_j))
-        (m2 (map_put m1 "diagnostics" (@diags_to_json $3)))
+        (m2 (map_put m0 "diagnostics" (@diags_to_json $3)))
         (m3 (map_put m2 "holes" (@json_arr $4)))
         (m4 (map_put m3 "source" (@json_str $0)))
         (m5 (map_put m4 "status" (@json_str status)))
@@ -6081,21 +6076,20 @@ fn strict_total_check_module(Module)->[Diag]:
 fn check_bf_named_json(Bytes S B)->(+ S S):
   (match (@decode_bf_module $0)
     ((d)
-      (err (@compile_result_to_json $1 false (none (+ U Module)) (list Diag d) (list S) 0)))
+      (err (@compile_result_to_json $1 false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
       (let ((chk (@check_module_static m0))
             (m1 (.0 chk))
-            (diags0 (.1 chk))
-            (misses (.2 chk)))
+            (diags0 (.1 chk)))
         (if (> (list_len diags0) 0)
-          (err (@compile_result_to_json $1 false (some (+ U Module) m1) diags0 (list S) misses))
+          (err (@compile_result_to_json $1 false (some (+ U Module) m1) diags0 (list S)))
           (let ((holes (@extract_module_holes m1)))
             (if $2
               (let ((tdiags (@strict_total_check_module m1)))
                 (if (> (list_len tdiags) 0)
                   (err (@cat3 "{\"diagnostics\":" (@diags_to_json tdiags) ",\"success\":false}"))
-                  (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes misses))))
-              (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes misses))))))))
+                  (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes))))
+              (ok (@compile_result_to_json $1 true (some (+ U Module) m1) (list Diag) holes))))))))
 
 ; Why a program with types that the front end could not find is refused. $0: the module as `bf.encode_module` writes it
 fn check_unfinished_json(Bytes S)->(+ Diag S):
@@ -6103,7 +6097,7 @@ fn check_unfinished_json(Bytes S)->(+ Diag S):
         (m (try (@decode_bf_payload (@slice_u $0 48 (bytes_len $0)) (bor flags 24))))
         (chk (@check_module_static m)))
     (if (== (list_len (.1 chk)) 0) (err (+ Diag S) (@mk_diag "E_WIRE" "unknown primitive type"))
-      (ok (+ Diag S) (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))))
+      (ok (+ Diag S) (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))))
 
 ; Why a program is refused whose registers may have any numbers, as a text in JSON can give them: one number twice, or one that no instruction
 ; has. $0: as for `check_unfinished_json`. An error when this check finds nothing.
@@ -6112,7 +6106,7 @@ fn why_refused_json(Bytes S)->(+ Diag S):
         (m (try (@decode_bf_payload (@slice_u $0 48 (bytes_len $0)) (bor flags 16))))
         (chk (@check_module_static m)))
     (if (== (list_len (.1 chk)) 0) (err (+ Diag S) (@mk_diag "E_WIRE" "nothing found"))
-      (ok (+ Diag S) (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))))
+      (ok (+ Diag S) (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))))
 
 fn check_bf_json(Bytes B)->(+ S S):(@check_bf_named_json $0 "<bytes>" $1)
 
@@ -6128,7 +6122,7 @@ fn inspect_bf_wire_json(Bytes)->(+ S S):
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (ok (@module_to_wire_json (@claimed_proofs (.0 chk))))))))
 
 fn holes_bf_json(Bytes)->(+ S S):
@@ -6137,7 +6131,7 @@ fn holes_bf_json(Bytes)->(+ S S):
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (let ((m1 (.0 chk))
                 (hs (@extract_module_holes m1))
                 (nh (list_len hs))
@@ -6156,7 +6150,7 @@ fn query_bf_json(Bytes S B)->(+ S S):
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (match (@module_query_json (if $2 (.0 chk) (@claimed_proofs (.0 chk))) $1)
             ((qd) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json qd) "],\"success\":false}")))
             ((qj) (ok qj)))))))
@@ -8836,7 +8830,6 @@ fn format_one_test_human(TestExecOut)->S:
 fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]):
   (let ((chk (@check_module_static $0))
         (m1 (.0 chk))
-        (misses (.2 chk))
         (tp (@init_type_pool (.2 m1)))
         (holes (@extract_module_holes m1))
         (tests (@collect_ordered_tests m1 $3 $4))
@@ -8848,11 +8841,9 @@ fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]
         (test_js (.2 rx))
         (human (@cat5 (.3 rx) (i64_to_str passed_cnt) "/" (i64_to_str ntests) " test(s) passed\n"))
         (status (if (> (list_len holes) 0) "partial" "complete"))
-        (cache_j (@cat3 "{\"hits\":0,\"invalidated\":0,\"misses\":" (i64_to_str misses) "}"))
         (m_j0 (map_new S S))
         (m_j1 (map_put m_j0 "aliases" (i64_to_str (map_len (.4 m1)))))
-        (m_j2 (map_put m_j1 "cache" cache_j))
-        (m_j3 (map_put m_j2 "diagnostics" "[]"))
+        (m_j3 (map_put m_j1 "diagnostics" "[]"))
         (m_j4 (map_put m_j3 "holes" (@json_arr holes)))
         (m_j5 (map_put m_j4 "nodes" (i64_to_str (map_len (.3 m1)))))
         (m_j6 (map_put m_j5 "program_id" (@json_str (@compute_program_id m1))))
@@ -8909,11 +8900,11 @@ fn search_args_json(VmSt [I])->S:
 
 fn run_bf_opts_json(Bytes S B B B B I I)->(+ S (* B S S)):
   (match (@decode_bf_module $0)
-    ((d) (err (@compile_result_to_json $1 false (none (+ U Module)) (list Diag d) (list S) 0)))
+    ((d) (err (@compile_result_to_json $1 false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json $1 false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (let ((cfg (tup $2 $3 $4 $5 $6 $7 true (@MAX_TEXT)))
                 (res (@run_module_tests_internal (.0 chk) $1 cfg false (map_new Bytes B))))
             (ok (tup (.0 res) (.1 res) (.2 res))))))))
@@ -8960,11 +8951,11 @@ fn mk_unknown_target_diag(S)->Diag:
 
 fn run_bf_selected_json(Bytes [S] B B B B I I)->(+ S (* B S)):
   (match (@decode_bf_module $0)
-    ((d) (err (@compile_result_to_json "<bytes>" false (none (+ U Module)) (list Diag d) (list S) 0)))
+    ((d) (err (@compile_result_to_json "<bytes>" false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (let ((m1 (.0 chk)))
             (match (@resolve_targets_filter_loop m1 $1 (list_len $1))
               ((qd) (err (@cat3 "{\"diagnostics\":[" (@diag_to_json qd) "],\"success\":false}")))
@@ -8976,11 +8967,11 @@ fn run_bf_selected_json(Bytes [S] B B B B I I)->(+ S (* B S)):
 
 fn trace_bf_opts_json(Bytes S B B B I I)->(+ S (* B S)):
   (match (@decode_bf_module $0)
-    ((d) (err (@compile_result_to_json "<bytes>" false (none (+ U Module)) (list Diag d) (list S) 0)))
+    ((d) (err (@compile_result_to_json "<bytes>" false (none (+ U Module)) (list Diag d) (list S))))
     ((m0)
       (let ((chk (@check_module_static m0)))
         (if (> (list_len (.1 chk)) 0)
-          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+          (err (@compile_result_to_json "<bytes>" false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
           (let ((m1 (.0 chk)))
             (match (@resolve_module_node m1 $1)
               ((_)
@@ -10333,7 +10324,7 @@ fn serve_dispatch(ServeState [JNode] S {S I})->(+ S (* ServeState S)):
                 ((m0)
                   (let ((chk (@check_module_static m0)))
                     (if (> (list_len (.1 chk)) 0)
-                      (err (@compile_result_to_json ws false (some (+ U Module) (.0 chk)) (.1 chk) (list S) (.2 chk)))
+                      (err (@compile_result_to_json ws false (some (+ U Module) (.0 chk)) (.1 chk) (list S)))
                       (let ((m1 (.0 chk))
                             (hs (@extract_module_holes m1))
                             (pid (@compute_program_id m1))

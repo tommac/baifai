@@ -1,96 +1,86 @@
 # BAIFAI development plan
 
-The [charter](docs/CHARTER.md) ranks the goals. A sound claim, outside authority and limits over time are never traded. Everything else is judged by what a finished task costs an agent.
+The [charter](docs/CHARTER.md) ranks the goals. True claims, permission from outside and limits over time are never traded. This plan says what comes next, how each step is judged and when an idea is given up. It replaces the earlier one since 25 December 2026.
 
-## Primary objective
+## Aim
 
-Minimize the number of model tokens required to deliver working, verified software. Count everything consumed on the way to a correct result. A shorter answer that fails more often can be more expensive.
+**The lowest cost for a program that provably keeps a contract someone else has set, and still keeps it after many changes.** Beside it, a place among the five languages in which agents finish ordinary programs for the least.
 
-**Tokens per successful task = sum of input and output tokens across all attempts ÷ number of tasks passed.** Use a fixed suite and fixed per-task budget. Report success rate alongside cost. A run with no successes has no finite score.
+There are two boards, and they are never blended.
 
-A candidate that loses a previously solved task requires investigation even if the ratio improves. Keep compiler reproducibility, verification soundness, runtime safety and resource budgets as separate acceptance criteria. Human readability has no weight.
+**Board 1, ordinary programs: the top five.** Small programs from a request in words, with hidden tests, by authors who have hardly worked on BAIFAI. It holds when all three are true:
 
-## Release targets
+- At least 100 fresh tasks, three runs each, models of four makers named beforehand, against Python, JavaScript, TypeScript, Go, Rust, Java and C++, and against MoonBit, Blood and Rattle without its proofs. The cost is the ratio to Python per task, then the geometric mean, failed runs included. BAIFAI is fifth or better, its middle value is at or below Python's and the upper end of the 95% interval is below 1.06.
+- In a fork of [gungnir](https://github.com/GustavoWidman/gungnir) in which nothing else changes, BAIFAI is fifth or better on the study's own index in at least 80% of resamples. Compiler, library and guide are frozen first, and nothing is added for one of its tasks.
+- Someone without a stake has repeated both.
 
-The [machine-readable budgets](evolution/targets.json) and [dated reports](https://baifai.dev/reports/) track progress. Release checks use o200k_base and measure actual guest bytes. Keep the prior trials as controls.
+**Board 2, programs that keep a contract: first.** An outsider writes each contract in words, with a program that tests it, before knowing what any language can prove. At least half say what the result must be. Then the requirements change, three times at first, later ten. A version counts when the hidden tests pass and the language's own strict check proves the contract for every input, with nothing assumed. BAIFAI also has to pass a second checker. The number is the whole bill divided by the versions that count. It is won when BAIFAI is the cheapest of all that prove, the whole interval is below the next one, no smaller share is solved, and a stranger has repeated it.
 
-| Metric | Starting point | Goal | Evidence |
-|---|---:|---:|---|
-| Machine-readable manifest | 1,213 tokens | <500 | Check both the compact discovery index and the complete reference |
-| Task guide | 43 tokens | <20 | Count the guide separately from the total cost on a fresh task |
-| OS primitives | 815.5 tokens | <500 | Average prompt and answer for the two signature trials |
-| Guest compiler | 171,823 bytes | <262,144 bytes | Compare two guest generations |
-| Core instructions | 62 | Growth only with measured benefit | Check the opcode inventory and require a reviewed change to the cap |
-| First verified program | New trial | Minimize | Track success rate, median and aggregate tokens per success |
+The cost is the provider's whole bill for all attempts, divided by the finished tasks. Visible text, provider totals and list prices are kept apart. All attempts are listed, the lost ones too. The [machine-readable budgets](evolution/targets.json) and [dated reports](https://baifai.dev/reports/) go on.
 
-- [x] Introduce typed packed fields and guarded transactions on one immutable word. Exercise rejection and rollback.
-- [x] Compare guest-equivalent representations, apply precise graph edits and mine repeated expressions from verified programs. Charge dictionary delivery.
-- [x] Require independent BAIFAIProver replay and Lean checks before signing a population update.
-- [ ] Repeat the cold-start protocol with multiple model families on unseen tasks. Compare total costs against an equivalent Python, C, Rust or Go solution with the same verification obligations.
-- [ ] Beat 500 OS tokens in a fresh controlled trial including prompts, failures and repairs. Keep each earlier protocol visible.
-- [ ] Reduce the complete reference below 500 tokens without losing information. Test reconstruction against the full schema.
-- [ ] Require the cost of any new opcode to be justified by lower verified costs across held-out tasks, with unchanged correctness and safety budgets.
+## How the work runs
 
-## Next: say what, not how
+- The phases come in this order, and nothing new starts before 0.1 is closed. Every step's *done when* is its test. It is written before the work and kept with its result.
+- Every step leaves its row in the [ledger](evolution/ITERATIONS.md) and changes the [guide](docs/GUIDE.md) in the same commit.
+- Trials, reference programs and rivals' programs stay outside this repository.
+- Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
 
-Shorter notation alone leaves BAIFAI [a third longer than Python](bench/complex/RESULTS-own-language.md). Leaving out the human way of structuring a program does more: 18 functions about related data take [64% to 74% less text than in Python](bench/complex/RESULTS-derived.md), with the same answers. They run in Dripstone, not yet in BAIFAI's own source.
+## Phase 0: nothing false, nothing lost
 
-- [ ] Bring these statements into BAIFAI as `core.derived_values`: named collections, relationships followed in both directions, and values worked out from other values on demand and only once. Use the same statements for values in memory and for stored data.
-- [ ] Compile the three programs with the guest and pass the strict gate, with the same answers on all 128 inputs and at most 900 visible tokens.
-- [ ] Try the seven programs that aren't about related data. Report where the form doesn't help.
-- [ ] Run a trial with fresh agents on tasks held back from the author, against Python and Rattle, with learning, failures and repairs counted.
+Each fault is first stored as a control that fails, then repaired.
 
-## 1. Establish the baseline
+- [x] **0.1 No verdict from outside the run.** A program called `z3` on the path, a stored check or a stored proof could make the command certify a wrong program. A solver may now propose a failing input and never decides, and no command reads or writes such stores.
+- [ ] **0.2 No confirmed edit gets lost.** Two processes that write the same module overwrite each other, and both are told yes. Each will lock a file of its own beside the module, read the module again, compare, write and let go. This holds for `commit`, `patch`, `verify --write-certs`, and `save` and `fork` in `serve`. *Done when* 20 processes that mix them, with 5 edits each in 10 rounds, leave 1,000 of 1,000 edits.
+- [ ] **0.3 A permission covers the act itself.** `--guard net=@may` proves that a function asked, not that it then does what it asked about. Until permissions are data (3.4), the operator names the one function in which the effect may stand, by its content id. Native programs get only what was granted when they were built.
+- [ ] **0.4 No wrong answer without a word.** Numbers above 64 bits, Python that means something else in the short form, faulty strict programs that pass in silence, native programs that print raw memory, contracts lost on the way to WebAssembly, an old output file after a refused build, and deep nesting: each becomes right, or a clear refusal.
+- [ ] **0.5 A release with all of this.** The library's proofs run again with both commands, and all program ids stay the same.
 
-- [x] Run the same fresh coding task in BAIFAI, Python, C, Rust and Go. Compare a full guide, a short guide and no guide for BAIFAI.
-- [x] Preserve the failed attempt, repeat with compiler feedback, then measure a change to existing code in retained context.
-- [x] Check the original and modified programs against the same edge cases and generated inputs. Count the visible messages with two tokenizers.
-- [x] Add a read-only comparison command for a fixed matrix of models' usage records, including retries and failures. Keep visible text measurements separate from provider totals.
+## Phase 1: a gate, and four cheap tests
 
-The [pilot](bench/README.md) found that showing a short BAIFAI guide up front saved 128 visible tokens across creation and editing compared with the full guide. Python still needed 160 fewer visible tokens than the short-guide BAIFAI run. This is a single small experiment. The next study must measure full usage before changing evolution weights.
+- [ ] **1.1 One gate before GitHub's `main`, and a way back.** It checks the ids and proofs of the whole library, every proof control, every stored right program with its answers, every stored refusal, and both native backends. Each short-form program carries the version of the meaning it was written for. *Done when* 30 faults of ten kinds, planted by someone else, never reach `main`, and one planted bad change has been undone.
+- [ ] **1.2 A trial bench that can't fool us.** The agent reaches only its own provider. Tasks, models, runs and the way of averaging are fixed by hash before the first run. Hidden tests notice at least 90% of the planted faults that change an answer. *Done when* Python against Python gives an interval that contains 1 and is no wider than 4% either way, and a probe finds no hidden test, key or network.
+- [ ] **1.3 Four tests, each able to end an idea.**
+  - **A. What do new programs cost** on 24 unseen tasks, with models of three makers? Up to 1.15 times Python: phase 2 in full. Above 1.5 times: only what board 2 needs as well.
+  - **B. Do proofs catch what tests miss?** 40 tasks with a contract by someone else, hostile input and three changes each, written in Python with its own tests. At least 8 of 160 runs that still let the user down: go on. Two or fewer, repeated with larger programs: board 2 loses its point.
+  - **C. Does a proven promise replace reading?** It has to make changes at least 20% cheaper than today's view of a function and than signatures alone. If not, contracts carry no claim about cost.
+  - **D. Can the small checker also limit steps and memory?** Half of the functions get a limit at most 100 times too high.
+- [ ] **1.4 `part` and `put` for our own source.** `part` shows a function, what it uses and who uses it. `put` replaces it and refuses if something that was read has moved. *Done when* writing back what was shown gives the same bytes for every `.bfc` file in `examples/`, and a replay of 30 past changes misses no touched line with at most half of the characters agents read then.
+- [ ] **1.5 People without a stake** write contracts, tasks and speed tests, and repeat both boards.
 
-## 2. Measure real agent sessions
+## Phase 2: the top five
 
-- [ ] Freeze the task set, expected behavior, language versions, starter artifacts, test oracle, tools, environment, per-task budgets and model settings before collecting results. Keep hidden acceptance cases out of agent workspaces. Store a hash of the controls and commit the plan before running a study.
-- [ ] Capture provider-reported usage on every request, including retries, tools and delegated calls. Retain request IDs and evaluator evidence privately. Reconcile counts with an independent usage export. Flag missing data. Never treat unreported reasoning as free.
-- [ ] For each model and tokenizer, run separate fresh and retained-context studies. Balance task order across seeds and share each order across languages. Start each language in a clean context. Measure onboarding, first successful build, repair, modification and cumulative cost after 1, 5, 10 and 20 tasks.
-- [ ] Expand beyond arithmetic to parsing, string and collection transforms, state machines, graphs, error handling, changing an API, fixing a supplied bug and compiler maintenance. Include both writing new programs and patching an existing binary.
-- [ ] Run multiple independent trials under the same resource policy. Report per-task success, paired changes in cost, uncertainty across tasks and the point at which learning cost is recovered, if any. Publish no superiority claim from the pilot.
+- [ ] **2.1 One command, one reply.** The short form moves into `baifai FILE`. It applies every repair that has exactly one answer and can't change a result, reports all faults at once with the next step, runs the file's tests, and says what "safe" leaves out. *Done when* 95% of 240 first programs on 40 new topics run, as many changes come out right as with Python, no repair changes a right result, and the median answer takes less than a second.
+- [ ] **2.2 Most programs get types, and with them the proof.** A small checker answers first. *Done when* two thirds of 240 first programs on 40 new topics, and 85% of the finished ones, have types and are at least checked.
+- [ ] **2.3 Programs read and write, and strangers can run them.** Standard input, arguments, big and fractional numbers with types, and one offline download for Linux and macOS. *Done when* a fresh agent finishes a task on a clean Linux machine without network, Python or Rust.
+- [ ] **2.4 At most 1.5 times Go's time.** *Done when* twelve small programs chosen by someone else reach it in the geometric mean, none above 4 times, with at most 3 times Go's memory.
+- [ ] **2.5 Measure, then let strangers measure.** We stop after two rounds that miss the goal, or if programs still take more than twice Go's time by then.
 
-## 3. Evolve the language against the benchmark
+## Phase 3: the cheapest proven programs
 
-- [x] Recover three [archived delimiter errors](docs/AGENT_FORMS.md#recorded-repair-costs) by one checked edit each. Retain the failed sources and measure diagnostic and reply costs.
-- [x] Implement a [guest-built review](docs/EVOLUTION.md#review-a-feature-across-models) of universal, model-specific and retirement candidates. Reproduce the short-signature pilot and leave its scope inconclusive.
-- [ ] Collect a prospective short-signature study with pinned model revisions, full provider totals, multiple held-out tasks and repeated seeds. Repeat the same two arms after model upgrades and check whether any earlier benefit disappears.
-- [ ] Compare the current compiler against one candidate change per experiment. Start with shorter signatures, a minimal machine-readable instruction guide, compact diagnostics and smaller edits through typed holes. Measure each separately so an improvement can be attributed to its cause.
-- [ ] Use disjoint development and held-out suites. Reserve a second unseen suite for release decisions and rotate it as tasks become known. Record compiler and guide revisions separately.
-- [ ] Require no lost tasks, no weaker proof coverage, no new resource violations and a repeatable improvement in tokens per success. Repeat seeded and source-only bootstrap checks. Require new compiler generations to agree byte for byte.
-- [ ] Define an authenticated, versioned record for matched experiments and independent replay before permitting the results to affect selection. Keep historical signatures valid and avoid counting the existing wire-size proxy twice.
+- [ ] **3.1 The small checker decides, and Lean proves it right.** It shares no code with today's verifiers, which only propose. *Done when* Lean accepts, for the very program that decides, that what it accepts never crashes and always ends. We stop adding rules at 2,000 lines, and it never gets a search.
+- [ ] **3.2 Contracts in the short form, and a prover that can do them.** Someone else's contract lies in a file that the agent can't change, and its id is part of the verdict. *Done when* at least 80 of 100 true contracts pass without a helper condition, and none of 100 false ones. An extension that doesn't unlock at least three is dropped.
+- [ ] **3.3 Contracts are tested before they are trusted.** One that allows two results for one input is refused unless the freedom is declared.
+- [ ] **3.4 Permissions and limits come from outside, as data:** effect, targets, limit and period. The gate proves that every act stays inside, over any sequence of calls, and the runtime holds the same limits.
+- [ ] **3.5 The comparison with rivals.** Pilots first. We stop when both pilots after 3.4 are lost.
 
-## 4. Continue compiler work
+## Phase 4: the cheapest programs that live
 
-Prioritize a minimal independently executable runtime with heap and output limits, smaller counterexamples, independently checkable proofs and more self-hosted lowering. Use the [self-hosting guide](docs/SELF_HOSTING.md) for the current proof and runtime boundaries.
+- [ ] **4.1 Check only what a change touches, within a second.** Reasons of proofs are kept and replayed. A kept verdict alone never counts.
+- [ ] **4.2 A change says what it changes.** The old and the new version run on recorded calls, and the reply is one line. *Done when* 160 of 200 planted changes are named within two seconds.
+- [ ] **4.3 `part` shows promises instead of bodies,** if test C said yes.
+- [ ] **4.4 Two, then four agents on one program,** against one agent restarted in fresh sessions with the same tokens. We stop if two bring no gain.
+- [ ] **4.5 The comparison over ten changes.** Python gets the same tool for parts. If that wipes out the gain, the gain belongs to the tool, and we say so.
 
-## 5. BAIFAI OS
+## Phase 5: others confirm it and use it
 
-- [x] Compile and rebuild with BAIFAI. Audit signed feedback and exercise each pinned gene in separate build profiles.
-- [x] Run the [two-model five-language pilot](bench/os/README.md) and compare short signatures on fresh trials.
-- [x] Run [the Pi 3B image](os/README.md) in CPU emulation. Reassemble the native kernel twice, compare it with the reference, reject damaged code, recover a failed task and replace its worker after exhaustive testing.
-- [x] Generate local evolution drafts linked to the guest-built OS and [iteration evidence](evolution/OS_ITERATIONS.md).
-- [x] Boot a pure-BAIFAI OS + Beacon webserver instance (`0` bytes C, `0` bytes Rust, zero Linux) on physical AWS EC2 Graviton (`arm64` UEFI -> `ExitBootServices`), configure and persist a multi-page website remotely via Streamable HTTP MCP (`POST /mcp`) across cold power-off on two-bank EBS NVMe ([evidence](os/aws/live_aws_evidence.json)), and validate the commercial [AWS Marketplace AMI & CloudFormation package](os/aws/README.md).
-- [ ] Complete AWS Marketplace Seller Portal tax/banking onboarding and publish the commercial BAIFAI OS + Beacon `AmiProduct@1.0` listing for public 1-Click purchase, plus native bare-metal TLS 1.3 (`:443`) and ACPI/PSCI instant shutdown signaling.
-- [ ] Qualify the firmware and peripherals on a physical Pi 3B. Measure complete-board boot time, energy and RAM.
-- [ ] Add a persistent block driver, recovery after real power loss, checked page ownership, process isolation and an external network stack. Test full subsystems under concurrent traces and injected failures.
-- [ ] Move general BAIFAI source lowering and compiler execution onto the target. Validate authenticated boot, upgrade and rollback before retaining a kernel across resets.
-- [ ] Repeat the competition with held-out programming problems, provider totals and repair budgets.
+- [ ] **5.1** An operator without a stake repeats both boards on a model released after the rules were published.
+- [ ] **5.2** The library grows only if tasks find something in it that fits.
+- [ ] **5.3** A public set of refused programs with their repairs.
+- [ ] **5.4** MCP with the same operations as the command, for agents without a shell.
+- [ ] **5.5** One BAIFAI program does one unattended job in public for 30 days, with every stop in a public log.
 
-## 6. Urgent open-world 3D & real-time simulation extensions (`P0` / `P1`)
+## What waits until phase 2 has ended
 
-Flagged as **URGENT** from the 9-module, 36,675-token pure-BAIFAI 4K simulation workload, a private game project; full specifications, measured SSA/token witnesses, and acceptance tests live in [`URGENT_LANGUAGE_PROPOSALS.md`](URGENT_LANGUAGE_PROPOSALS.md):
+New features for Adamant, Beacon and Dripstone, more speed for Dripstone, the compiler on Adamant, more backends, shorter spellings, proofs of today's large verifiers, more library programs, and the jobs of the [signed population](docs/EVOLUTION.md). Repairs go on everywhere, and so does what has a date. Values that are stated instead of computed step by step ([results](bench/complex/RESULTS-derived.md)) stay in Dripstone: on programs that aren't about related data they saved almost nothing more.
 
-- [ ] **[URGENT P0] `gpu.scene_graph_and_gltf_abi`** — Replace `9,673` `o200k_base` tokens of raw GLSL strings with typed `!mesh`, `!skeleton` (64-bone skinning), `!blend` (52-channel FACS), `!material`, and `!render_pass` IR lowering directly to WebGPU WGSL and PS5 Prospero command buffers.
-- [ ] **[URGENT P0] `sim.ecs_soa_spatial_slab`** — Add linear fixed-capacity SoA entity slabs (`!slab`) plus deterministic `O(1)` spatial hash joins (`slab_spatial_join`) and `slab_map_par` to step `4,096+` concurrent 60 Hz vehicles/NPCs in `<0.4 ms` with zero heap allocations (`active_interior_venue`: `66 -> <=8` SSA ops).
-- [ ] **[URGENT P0] `math.vec_mat_quat_fx`** — Add deterministic Q12/Q16 vector, matrix, quaternion, Swept-AABB/OBB, and CORDIC `fx_sincos_mrad` intrinsics lowered to Wasm SIMD128, AVX2, ARM64 NEON, PS5, and WGSL (`step_city_vehicle`: `77 -> <=16` SSA ops).
-- [ ] **[URGENT P1] `wire.type_directed_field_resolution`** — Resolve `.field` projections and multi-field `upd` record lenses from inferred static `!rec` types across `!use` module graphs, eliminating `E_COMPACT_SYNTAX` field-name collisions (`step_player_kinematics`: `16 -> <=6` SSA ops).
-- [ ] **[URGENT P1] `selfhost.native_aot_and_dynamic_link`** — AOT-compile `bootstrap/compiler.bf` (`171,823` bytes) to a verified native executable and link pre-proven Section-1 `.bf` dependencies by pinned `program_id`, cutting 9-module incremental rebuilds from `~110 s` below `1.0 s`.
-- [ ] **[URGENT P1] `net.realtime_replication_and_media_abi`** — Add declarative `!replicate` delta-snapshot/rollback netcode codecs (`StageTelemetry.enc`: `54 -> <=8` SSA ops) and capability-typed `net.ws_room` + `media.spatial_webrtc` effects for live standup clubs and 65k-fan stadiums.
+Nobody says "correct" for what the gate accepts, or "cheaper than Python" before an unseen trial shows it.

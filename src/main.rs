@@ -5,7 +5,7 @@ mod app_host;
 use baifai::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
 };
-use baifai::binary::{atomic_write_bytes, decode_module, write_module};
+use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_module, FileLock};
 use baifai::compact::{count_wire_tokens, module_to_compact_wire};
 use baifai::crypto::{generate_ed25519_seed, SigningKeyFile};
 use baifai::diagnostic::Diagnostic;
@@ -19,7 +19,7 @@ use baifai::evolve::{
 };
 use baifai::faults::plant_faults;
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
-use baifai::ir::{Effect, VerificationCert};
+use baifai::ir::{Effect, Module, NodeId, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -55,12 +56,13 @@ struct Cli {
     command: Command,
 }
 
+/// Scripts still pass these. No run reads or writes a file of earlier checks.
 #[derive(Args, Clone)]
 struct CacheArgs {
-    /// Override persistent checking-cache file path.
+    /// Has no effect: every run checks everything itself.
     #[arg(long)]
     cache: Option<PathBuf>,
-    /// Disable persistent checking-cache reuse.
+    /// Has no effect: every run checks everything itself.
     #[arg(long)]
     no_cache: bool,
 }
@@ -319,9 +321,9 @@ enum Command {
         /// Enforce Zero-Crash Proof-Carrying Total Gate (forbids holes/diverge, requires 100% deductive Proven & passing tests, embeds FLAG_TOTAL_PROVEN).
         #[arg(long)]
         strict_total: bool,
-        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -330,7 +332,7 @@ enum Command {
         /// Additional compiled `.bf` modules available to `!use` directives.
         #[arg(long = "link")]
         links: Vec<PathBuf>,
-        /// Reuse content-addressed `NodeId` verification certificates across incremental rebuilds.
+        /// Has no effect: every run proves everything itself.
         #[arg(long)]
         verify_dirty: bool,
         #[command(flatten)]
@@ -340,16 +342,17 @@ enum Command {
     BuildTotal {
         wire: PathBuf,
         output: PathBuf,
-        /// Require permission for an effect: `net=@may_send` refuses a function that performs `net`
-        /// unless its precondition calls `@may_send` with its own arguments. An id pins the function.
-        #[arg(long = "guard", value_name = "EFFECT=FN", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name the only function that may perform an effect, by its id: `net=6b1f...`. The gate then
+        /// refuses `net` anywhere else. Repeat it for each function that may.
+        #[arg(long = "guard", value_name = "EFFECT=ID", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         #[arg(long = "gene")]
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
         genes_dir: PathBuf,
         #[arg(long = "link")]
         links: Vec<PathBuf>,
+        /// Has no effect: every run proves everything itself.
         #[arg(long)]
         verify_dirty: bool,
         #[command(flatten)]
@@ -379,9 +382,9 @@ enum Command {
         /// Also enforce the Zero-Crash Proof-Carrying Total Gate on this `.bf` module.
         #[arg(long)]
         strict_total: bool,
-        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -570,28 +573,51 @@ enum Command {
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Diagnostic> {
     if path == Path::new("-") {
+        // A command that has to do its work again gets the same input.
+        static STDIN: OnceLock<Vec<u8>> = OnceLock::new();
+        if let Some(bytes) = STDIN.get() {
+            return Ok(bytes.clone());
+        }
         let mut buf = Vec::new();
         std::io::stdin()
             .read_to_end(&mut buf)
             .map_err(|e| Diagnostic::error("E_IO", e.to_string()))?;
-        Ok(buf)
+        Ok(STDIN.get_or_init(|| buf).clone())
     } else {
         std::fs::read(path).map_err(|e| Diagnostic::error("E_IO", e.to_string()))
     }
 }
 
-fn cache_path(module: &Path, args: &CacheArgs) -> Option<PathBuf> {
-    if args.no_cache {
-        None
-    } else {
-        Some(args.cache.clone().unwrap_or_else(|| {
-            module
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .join(".baifai-cache.json")
-        }))
+/// The lock that a command took to store its result and kept, because the module had changed in between.
+static HELD: Mutex<Option<FileLock>> = Mutex::new(None);
+
+/// Stores in `output` what was made of the module in `input`, which was `read` at that time. If another command has
+/// changed that module since and `output` is the same file, to write there would undo the change: then nothing is
+/// written, and the lock stays in `HELD` for a second attempt. Two files that only have equal contents cost that too.
+fn store_edit(input: &Path, read: &[u8], output: &Path, m: &Module) -> Result<(), Vec<Diagnostic>> {
+    let bytes = encode_module(m).map_err(|d| vec![d])?;
+    let mut held = HELD.lock().unwrap();
+    let lock = match held.take() {
+        Some(lock) => lock,
+        None => FileLock::take(output).map_err(|d| vec![d])?,
+    };
+    let now = std::fs::read(input).ok();
+    let there = std::fs::read(output).ok();
+    if input != Path::new("-")
+        && now.as_deref() != Some(read)
+        && now == there
+        && there.as_ref() != Some(&bytes)
+    {
+        *held = Some(lock);
+        return Err(vec![Diagnostic::error(
+            "E_STALE",
+            format!(
+                "'{}' was changed while this command ran, so nothing was written",
+                input.display()
+            ),
+        )]);
     }
+    lock.write(&bytes).map_err(|d| vec![d])
 }
 
 fn load_active_strain(dir: &Path) -> Option<ActiveStrainConfig> {
@@ -752,19 +778,21 @@ fn load_receipts_from_path(path: &Path) -> Result<Vec<EvolutionReceipt>, Diagnos
     }
 }
 
-fn load_checked(module: &Path, cache: &CacheArgs) -> Result<CompileResult, Diagnostic> {
-    let bytes = read_bytes(module)?;
-    Ok(Compiler::new(cache_path(module, cache)).compile_bytes(&bytes, &module.to_string_lossy()))
+fn check_bytes(module: &Path, bytes: &[u8]) -> CompileResult {
+    Compiler::without_cache().compile_bytes(bytes, &module.to_string_lossy())
+}
+
+fn load_checked(module: &Path) -> Result<CompileResult, Diagnostic> {
+    Ok(check_bytes(module, &read_bytes(module)?))
 }
 
 // Certificates in a file are claims, not authenticated proofs. Elide checks
 // only for functions the local verifier independently establishes as proven.
 fn load_runtime(
     module: &Path,
-    cache: &CacheArgs,
     trust_verified_contracts: bool,
 ) -> Result<CompileResult, Diagnostic> {
-    let mut result = load_checked(module, cache)?;
+    let mut result = load_checked(module)?;
     if result.success() && trust_verified_contracts {
         let m = result.module.as_mut().unwrap();
         if !m.certs.is_empty() {
@@ -917,15 +945,18 @@ fn render_check_result(
     }
 }
 
-fn parse_guard(text: &str) -> Result<(Effect, String), String> {
-    let (effect, guard) = text
+fn parse_guard(text: &str) -> Result<(Effect, NodeId), String> {
+    let (effect, id) = text
         .split_once('=')
-        .ok_or("expected EFFECT=FN, such as net=@may_send")?;
+        .ok_or("expected EFFECT=ID, with the id of the only function that may perform it")?;
     let effect = Effect::ALL
         .into_iter()
         .find(|e| *e != Effect::Diverge && e.as_str() == effect)
         .ok_or_else(|| format!("unknown effect '{effect}'"))?;
-    Ok((effect, guard.to_owned()))
+    let id = NodeId::from_hex(id).map_err(|_| {
+        "expected an id of 64 hexadecimal digits after '=', because a name can mean any function"
+    })?;
+    Ok((effect, id))
 }
 
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
@@ -1051,8 +1082,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             genes,
             genes_dir,
             links,
-            verify_dirty,
-            cache,
+            verify_dirty: _,
+            cache: _,
         } => {
             let bytes = read_bytes(&wire).map_err(|d| vec![d])?;
             let state_dir = Path::new(".");
@@ -1066,7 +1097,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
 
             let (imported, schemas) =
                 load_imported_modules(&wire, &bytes, &links, output.parent())?;
-            let (mut result, mut exercised_genes) = Compiler::new(cache_path(&output, &cache))
+            let (mut result, mut exercised_genes) = Compiler::without_cache()
                 .compile_wire_with_imports_and_schemas(
                     &bytes,
                     &output.to_string_lossy(),
@@ -1101,21 +1132,6 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .detail("hole_count", result.holes.len())]);
             }
             let (mut module, guest) = guest_module(result.module.as_ref().unwrap())?;
-            let dirty_cache_path = output.with_extension("vcache.json");
-            if verify_dirty && !cache.no_cache {
-                if let Ok(raw) = std::fs::read(&dirty_cache_path) {
-                    if let Ok(cached_certs) = serde_json::from_slice::<
-                        BTreeMap<baifai::ir::NodeId, VerificationCert>,
-                    >(&raw)
-                    {
-                        for (nid, cert) in cached_certs {
-                            if module.nodes.contains_key(&nid) {
-                                module.certs.insert(nid, cert);
-                            }
-                        }
-                    }
-                }
-            }
             let mut verify_reports = Vec::new();
             let mut guarded = Vec::new();
             if strict_total {
@@ -1159,11 +1175,6 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 }
             }
             write_module(&output, &module).map_err(|d| vec![d])?;
-            if verify_dirty && !cache.no_cache && !module.certs.is_empty() {
-                if let Ok(vbytes) = serde_json::to_vec(&module.certs) {
-                    let _ = atomic_write_bytes(&dirty_cache_path, &vbytes);
-                }
-            }
             let avg_bytes = (bytes.len() / module.nodes.len().max(1)) as u32;
             let pid = module.program_id();
             let total_proven = module.total_proven;
@@ -1237,9 +1248,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             module,
             targets,
             out,
-            cache,
+            cache: _,
         } => {
-            let checked = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let checked = load_checked(&module).map_err(|d| vec![d])?;
             if !checked.success() {
                 return Ok(render_check_result(&checked, json_output, pretty, ai_brief));
             }
@@ -1280,14 +1291,16 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Command::Compact { module, out, cache } => {
+        Command::Compact {
+            module,
+            out,
+            cache: _,
+        } => {
             let raw_bytes = read_bytes(&module).map_err(|d| vec![d])?;
             let result = if raw_bytes.starts_with(b"BAIFAI\0") {
-                Compiler::new(cache_path(&module, &cache))
-                    .compile_bytes(&raw_bytes, &module.to_string_lossy())
+                Compiler::without_cache().compile_bytes(&raw_bytes, &module.to_string_lossy())
             } else {
-                Compiler::new(cache_path(&module, &cache))
-                    .compile_wire(&raw_bytes, &module.to_string_lossy())
+                Compiler::without_cache().compile_wire(&raw_bytes, &module.to_string_lossy())
             };
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
@@ -1335,9 +1348,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             module,
             strict_total,
             guards,
-            cache,
+            cache: _,
         } => {
-            let mut result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let mut result = load_checked(&module).map_err(|d| vec![d])?;
             if result.success() && strict_total {
                 let mut m = result.module.take().unwrap();
                 let opts = VerifyOptions {
@@ -1357,9 +1370,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             module,
             compact,
             source,
-            cache,
+            cache: _,
         } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let result = load_checked(&module).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1382,8 +1395,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Command::Holes { module, cache } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+        Command::Holes { module, cache: _ } => {
+            let result = load_checked(&module).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1408,7 +1421,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             write_certs,
             genes,
             genes_dir,
-            cache,
+            cache: _,
         } => {
             let state_dir = Path::new(".");
             let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
@@ -1419,7 +1432,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
 
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let result = check_bytes(&module, &read);
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1473,7 +1487,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
 
             if write_certs && diags.is_empty() {
-                write_module(&module, &m).map_err(|d| vec![d])?;
+                store_edit(&module, &read, &module, &m)?;
             }
 
             let mut smt_scripts = serde_json::Map::new();
@@ -1543,9 +1557,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             limit,
             proof,
             max_steps,
-            cache,
+            cache: _,
         } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let result = load_checked(&module).map_err(|d| vec![d])?;
             let Some(m) = result.module.as_ref().filter(|_| result.success()) else {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             };
@@ -1596,10 +1610,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             trace,
             max_steps,
             max_depth,
-            cache,
+            cache: _,
         } => {
-            let result =
-                load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
+            let result = load_runtime(&module, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1658,10 +1671,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             trust_verified_contracts,
             max_steps,
             max_depth,
-            cache,
+            cache: _,
         } => {
-            let result =
-                load_runtime(&module, &cache, trust_verified_contracts).map_err(|d| vec![d])?;
+            let result = load_runtime(&module, trust_verified_contracts).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1697,9 +1709,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         Command::Query {
             module,
             target,
-            cache,
+            cache: _,
         } => {
-            let result = load_checked(&module, &cache).map_err(|d| vec![d])?;
+            let result = load_checked(&module).map_err(|d| vec![d])?;
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1720,10 +1732,10 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             transaction,
             output,
             allow_partial,
-            cache,
+            cache: _,
         } => {
-            let base =
-                decode_module(&read_bytes(&module).map_err(|d| vec![d])?).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let base = decode_module(&read).map_err(|d| vec![d])?;
             let tx: PatchTransaction = serde_json::from_slice(
                 &read_bytes(&transaction).map_err(|d| vec![d])?,
             )
@@ -1734,8 +1746,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 )]
             })?;
             let (patched, _) = apply_patch(&base, &tx)?;
-            let result = Compiler::new(cache_path(&output, &cache))
-                .compile_module(patched, &output.to_string_lossy());
+            let result =
+                Compiler::without_cache().compile_module(patched, &output.to_string_lossy());
             if !result.success() {
                 update_session_if_tracking(Path::new("."), |s| {
                     s.assemble_or_patch_attempts += 1;
@@ -1750,7 +1762,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 )]);
             }
             let (guest, _) = guest_module(result.module.as_ref().unwrap())?;
-            write_module(&output, &guest).map_err(|d| vec![d])?;
+            store_edit(&module, &read, &output, &guest)?;
             update_session_if_tracking(Path::new("."), |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.last_program_id = Some(result.module.as_ref().unwrap().program_id());
@@ -1786,7 +1798,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             allow_partial,
             genes,
             genes_dir,
-            cache,
+            cache: _,
         } => {
             let state_dir = Path::new(".");
             let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
@@ -1797,8 +1809,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
 
-            let base =
-                decode_module(&read_bytes(&module).map_err(|d| vec![d])?).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let base = decode_module(&read).map_err(|d| vec![d])?;
             let tx: PatchTransaction = serde_json::from_slice(
                 &read_bytes(&transaction).map_err(|d| vec![d])?,
             )
@@ -1809,8 +1821,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 )]
             })?;
             let (patched, touched) = apply_patch(&base, &tx)?;
-            let mut result = Compiler::new(cache_path(&output, &cache))
-                .compile_module(patched, &output.to_string_lossy());
+            let mut result =
+                Compiler::without_cache().compile_module(patched, &output.to_string_lossy());
             if !result.success() {
                 update_session_if_tracking(state_dir, |s| {
                     s.assemble_or_patch_attempts += 1;
@@ -1884,7 +1896,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
 
             let (m, _) = guest_module(&m)?;
-            write_module(&output, &m).map_err(|d| vec![d])?;
+            store_edit(&module, &read, &output, &m)?;
             update_session_if_tracking(state_dir, |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.last_program_id = Some(m.program_id());
@@ -2703,10 +2715,18 @@ fn main() -> ExitCode {
     let json_output = cli.json;
     let pretty = cli.pretty;
     let ai_brief = cli.ai_brief;
+    // Two commands that change one module at the same time work at once. The one that comes second does its work again on
+    // what the first one left, and holds the lock meanwhile.
+    let edits = matches!(cli.command, Command::Commit { .. } | Command::Patch { .. });
+    let changed_meanwhile = || edits && HELD.lock().unwrap().is_some();
     let result = match limit_memory(json_output, pretty, ai_brief) {
-        Ok(()) => execute(cli),
+        Ok(()) => match execute(cli) {
+            Err(_) if changed_meanwhile() => execute(Cli::parse()),
+            result => result,
+        },
         Err(diag) => Err(vec![diag]),
     };
+    drop(HELD.lock().unwrap().take());
     match result {
         Ok(code) => code,
         Err(diags) => emit_diags(&diags, json_output, pretty, ai_brief),

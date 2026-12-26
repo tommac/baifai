@@ -35,7 +35,7 @@ branch(xs c)
 matched(s)
   st = []; pair = {")": "(" "]": "["}
   for c in s
-    if c in "([": st += c
+    if c in "([": st += [c]
     elif not st or st.pop() != pair[c]: return false
   not st
 rpn(s)

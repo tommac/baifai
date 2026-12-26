@@ -1,0 +1,32 @@
+{
+ "kind": "survey",
+ "model": "sonnet",
+ "topic": "an undo and redo text buffer",
+ "source": "def make_buffer(text=\"\", limit=100):\n    return {\n        \"text\": text,\n        \"cursor\": len(text),\n        \"undo\": [],\n        \"redo\": [],\n        \"limit\": max(1, int(limit)),\n        \"group\": None,\n        \"depth\": 0,\n    }\n\n\ndef _clamp(value, low, high):\n    return max(low, min(value, high))\n\n\ndef _splice(text, start, removed, inserted):\n    end = start + len(removed)\n    return text[:start] + inserted + text[end:]\n\n\ndef _make_change(start, removed, inserted, before, after):\n    return (start, removed, inserted, before, after)\n\n\ndef _word_boundary(text):\n    return bool(text) and (text[-1].isspace() or text[-1] in \".,;:!?\")\n\n\ndef _can_merge(previous, change):\n    if len(previous) != 1:\n        return False\n    start, removed, inserted, _, after = previous[0]\n    new_start, new_removed, new_inserted, new_before, _ = change\n    if removed or new_removed:\n        return False\n    if len(new_inserted) != 1 or new_inserted == \"\\n\":\n        return False\n    if start + len(inserted) != new_start or after != new_before:\n        return False\n    return not _word_boundary(inserted)\n\n\ndef _push(stack, entry, limit):\n    stack.append(entry)\n    overflow = len(stack) - limit\n    if overflow > 0:\n        del stack[:overflow]\n\n\ndef _record(buffer, change, typing):\n    buffer[\"redo\"].clear()\n    if buffer[\"group\"] is not None:\n        buffer[\"group\"].append(change)\n        return\n    history = buffer[\"undo\"]\n    if typing and history and history[-1][\"typing\"]:\n        previous = history[-1][\"changes\"]\n        if _can_merge(previous, change):\n            start, removed, inserted, before, _ = previous[0]\n            previous[0] = _make_change(\n                start, removed, inserted + change[2], before, change[4]\n            )\n            return\n    _push(history, {\"changes\": [change], \"typing\": typing}, buffer[\"limit\"])\n\n\ndef _replace(buffer, start, end, inserted, typing=False):\n    text = buffer[\"text\"]\n    removed = text[start:end]\n    if removed == inserted:\n        buffer[\"cursor\"] = start + len(inserted)\n        return False\n    before = buffer[\"cursor\"]\n    after = start + len(inserted)\n    buffer[\"text\"] = _splice(text, start, removed, inserted)\n    buffer[\"cursor\"] = after\n    _record(buffer, _make_change(start, removed, inserted, before, after), typing)\n    return True\n\n\ndef _bounds(buffer, start, end):\n    size = len(buffer[\"text\"])\n    if start < 0:\n        start += size\n    if end < 0:\n        end += size\n    start = _clamp(start, 0, size)\n    end = _clamp(end, 0, size)\n    return (start, end) if start <= end else (end, start)\n\n\ndef edit(buffer, operation, *args):\n    cursor = buffer[\"cursor\"]\n    size = len(buffer[\"text\"])\n    if operation == \"insert\":\n        value = args[0]\n        typing = len(value) == 1\n        return _replace(buffer, cursor, cursor, value, typing)\n    if operation == \"delete\":\n        count = args[0] if args else 1\n        if count >= 0:\n            start = _clamp(cursor - count, 0, size)\n            return _replace(buffer, start, cursor, \"\")\n        end = _clamp(cursor - count, 0, size)\n        changed = _replace(buffer, cursor, end, \"\")\n        return changed\n    if operation == \"replace\":\n        start, end = _bounds(buffer, args[0], args[1])\n        return _replace(buffer, start, end, args[2])\n    if operation == \"move\":\n        buffer[\"cursor\"] = _clamp(args[0], 0, size)\n        return False\n    raise ValueError(\"unknown operation: \" + str(operation))\n\n\ndef group(buffer, action):\n    if action == \"begin\":\n        if buffer[\"depth\"] == 0:\n            buffer[\"group\"] = []\n        buffer[\"depth\"] += 1\n        return buffer[\"depth\"]\n    if action != \"end\":\n        raise ValueError(\"unknown group action: \" + str(action))\n    if buffer[\"depth\"] == 0:\n        raise ValueError(\"no open group\")\n    buffer[\"depth\"] -= 1\n    if buffer[\"depth\"] == 0:\n        changes = buffer[\"group\"]\n        buffer[\"group\"] = None\n        if changes:\n            entry = {\"changes\": changes, \"typing\": False}\n            _push(buffer[\"undo\"], entry, buffer[\"limit\"])\n    return buffer[\"depth\"]\n\n\ndef _revert(buffer, entry):\n    for start, removed, inserted, before, _ in reversed(entry[\"changes\"]):\n        buffer[\"text\"] = _splice(buffer[\"text\"], start, inserted, removed)\n        buffer[\"cursor\"] = before\n\n\ndef _apply(buffer, entry):\n    for start, removed, inserted, _, after in entry[\"changes\"]:\n        buffer[\"text\"] = _splice(buffer[\"text\"], start, removed, inserted)\n        buffer[\"cursor\"] = after\n\n\ndef _travel(buffer, source, target, action, steps):\n    if buffer[\"depth\"]:\n        raise ValueError(\"cannot travel history inside a group\")\n    moved = 0\n    while moved < steps and buffer[source]:\n        entry = buffer[source].pop()\n        action(buffer, entry)\n        entry[\"typing\"] = False\n        buffer[target].append(entry)\n        moved += 1\n    return moved\n\n\ndef undo(buffer, steps=1):\n    return _travel(buffer, \"undo\", \"redo\", _revert, steps)\n\n\ndef redo(buffer, steps=1):\n    return _travel(buffer, \"redo\", \"undo\", _apply, steps)\n\n\ndef snapshot(buffer):\n    text = buffer[\"text\"]\n    cursor = buffer[\"cursor\"]\n    head = text[:cursor]\n    line = head.count(\"\\n\") + 1\n    column = len(head) - (head.rfind(\"\\n\") + 1) + 1\n    return {\n        \"text\": text,\n        \"cursor\": cursor,\n        \"line\": line,\n        \"column\": column,\n        \"can_undo\": bool(buffer[\"undo\"]),\n        \"can_redo\": bool(buffer[\"redo\"]),\n    }\n",
+ "calls": [
+  "(b := make_buffer('ab', 2))",
+  "edit(b, 'insert', 'c')",
+  "edit(b, 'insert', 'd')",
+  "group(b, 'begin')",
+  "undo(b)",
+  "edit(b, 'replace', -2, 0, 'X\\n')",
+  "group(b, 'end')",
+  "undo(b, 5)",
+  "redo(b)",
+  "edit(b, 'delete', -1)",
+  "edit(b, 'jump')",
+  "snapshot(b)"
+ ],
+ "usage": [
+  {
+   "input": 934,
+   "output": 2065,
+   "thinking": 0
+  },
+  {
+   "input": 2938,
+   "output": 578,
+   "thinking": 420
+  }
+ ]
+}

@@ -131,10 +131,10 @@ def guide():
 
 def short():
     """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
-    title, text = published("docs/SHORT.md", "HEAD").split("\n", 1)
+    title, text = published("docs/SHORT.md", "HEAD").replace("(SHORT_REFERENCE.md)", f"({GIT}/blob/main/docs/SHORT_REFERENCE.md)").split("\n", 1)
     return f"""{title}
 
-**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. The advice below calls this command `b`.
+**Experimental.** Programs in this form are tested, not proven. Where a proof counts, use the [compact form]({BASE}/docs/guide/). The compiler for it isn't in the download yet: in a [checkout]({GIT}) on a Mac with Apple silicon, `make short-run FILE=shop.b` builds it, compiles your program, makes up calls of its functions and prints what they give. Below, this command is called `b`.
 {text}"""
 
 def guide_page():
@@ -336,11 +336,10 @@ def docbody(path):
         text = published(f"docs/{slug.upper()}.md").split("\n",1)[1]
         text = re.sub(r"^## \d+\. ", "## ", text, flags=re.M)
         text = text.replace("member $i$", "member `i`")
-        # A document with a page here is linked there, every other file at the published revision.
-        text = re.sub(r"\]\(\.\./([^)]+)\)", rf"]({SOURCE}/\1)", text)
-        text = re.sub(r"\]\((\w+)\.md(#[^)]*)?\)", lambda m: "](" + (f"/docs/{m[1].lower()}/" if m[1] in ("LANGUAGE","BINARY","VERSIONING")
-                      else f"{SOURCE}/docs/{m[1]}.md") + (m[2] or "") + ")", text)
+        # A link to another document leads to its page here, or to GitHub when the site has none.
+        text = re.sub(r"\]\(([A-Z_]+)\.md(#[^)]*)?\)", lambda m: f"](/docs/{m[1].lower()}/{m[2] or ''})" if m[1] in ("LANGUAGE","BINARY","VERSIONING") else f"]({SOURCE}/docs/{m[1]}.md{m[2] or ''})", text)
         if slug=="language":
+            text = re.sub(r"\]\(\.\./([^)]+)\)", rf"]({SOURCE}/\1)", text)
             text = text.replace("$2^{64}$","2⁶⁴").replace("$1 \\le k \\le 30$","1 ≤ k ≤ 30").replace("Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics","Compact syntax and intrinsics").replace("  1. **Static","\n    1. **Static").replace("  2. **Dynamic","    2. **Dynamic").replace("  3. **Strict","    3. **Strict")
         if slug=="versioning":
             text = f"These guides target [revision {REV[:7]}]({SOURCE}) of the [public toolchain]({GIT}).\n\n"+text

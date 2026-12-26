@@ -1,5 +1,5 @@
 ; Backend for Linux on x86-64: a checked BAIFAI module in, a static ELF program out. No C, assembler or linker takes part.
-;   native_x86 [--fault|--names|--plain] APP.bf RUNTIME.bf OUT
+;   native_x86 [--fault|--names|--plain] [--allow PERMISSION,...] APP.bf RUNTIME.bf OUT
 ; RUNTIME.bf is toolchain/native_linux.bfc, compiled. Reading the modules, lowering and the choice of places are those of toolchain/native.bfc,
 ; imported at the end; here are the registers, the instructions and the file. The options are the same.
 ; Registers: r15 raw.base, r14 next free byte of the heap, rbp frame, r13 the caller's termination measure (-1: none), rax rcx rdx scratch, rsp stack.
@@ -23,7 +23,7 @@ type R = (* [I] [K])
 type F = (* I [I] I [R])
 type FS = (* [Ty] {Ty I} [I] [V] [J])
 type M = (* [I] [I] [I] {Bytes I} {Bytes I})
-type Cx = (* [Node] I [M] {S I})
+type Cx = (* [Node] I [M] {S I} I)
 type Sh = (* I I I)
 type AS = (* [I] I I [I] [I] [I] [I] I)
 type RA = (* R {I I} [I] [I] [I])
@@ -502,15 +502,16 @@ fn x.elf(Bytes Bytes)->Bytes:
 
 fn x.nmline(Bytes F {I I} [I] {I S})->Bytes:
   (@cat3 $0 (str_to_bytes (str_concat (i64_to_str (+ 176 (@n $3 (@labof (.0 $1) $2)))) (str_concat " " (get_or $4 (.0 $1) "?")))) b"0a")
-fn x.build2(Mod Mod I)->Bytes:
-  (let ((fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
+fn x.build2(Mod Mod I)->(+ S Bytes):
+  (let ((how (band $2 7)) (may (ushr $2 3)) (fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
         (t0 (fold (.0 $0) (tup fs1 (list I)) @num)) (t1 (fold (.0 $1) (tup (.0 t0) (list I)) @num)) (z (list I))
         (d0 (fold (.1 $0) (tup z (@zeros b"" 16)) @lay)) (d1 (fold (.2 $0) (tup z (.1 d0)) @lay)) (d2 (fold (.1 $1) (tup z (.1 d1)) @lay)) (d3 (fold (.2 $1) (tup z (.1 d2)) @lay))
         (na (list_len (.3 $0))) (ia (.0 (fold (.3 $0) (tup (map_new Bytes I) 0) @index))) (ir (.0 (fold (.3 $1) (tup (map_new Bytes I) na) @index)))
-        (is (if (== $2 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
-        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== $2 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
-              (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia)))
+        (is (if (== how 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
+        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== how 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
+              (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia) may))
         (roots (map (list S "main" "quit" "gc" "trap" "utrap" "rr" "push" "set" "lx.svc") @rtn cx)) (r (@reach (.0 t1) cx (fold roots (tup z (map_new I B)) @visit) 0 (list F))) (fns (.1 r)) (tys (.0 (.0 r)))
+        (_g (if (== how 2) true (@granted cx (.4 $0))?))
         ; label 0 is the start, then the functions, then what they share
         (en (fold fns (tup (map_new I I) 1) @enter)) (ent (.0 en)) (ls (map roots @labof ent)) (l0 (.1 en)) (known (list I (@n ls 2) (@n ls 3) (@n ls 4) l0 (@n ls 6) (+ l0 1) (@n ls 7) (+ l0 4) (+ l0 7) (+ l0 15) (@n ls 8)))
         (e0 (fold fns (tup z (.1 d3)) @x.emit (tup tys ent known cx))) (e (@ws (.0 e0) (@x.shared l0 ls)))
@@ -518,18 +519,20 @@ fn x.build2(Mod Mod I)->Bytes:
         (si (get_or (.3 cx) "app.serve_init" -1)) (st (if (< si 0) 0 (@outty cx si))) (tt (+ 4096 (bytes_len d4)))
         (w0 (@ws (@x.start 0x400000 (bytes_len data) tt own st ls (+ l0 7)) e)) (sizes (fold w0 z @x.short (@x.lay w0 (map w0 @x.long)))) (lay (@x.lay w0 sizes)) (size (@up (.2 lay) 16))
         (all (@ws (@x.start (+ 0x4000B0 size) (bytes_len data) tt own st ls (+ l0 7)) e)) (code (.0 (fold all (tup b"" 0) @x.out lay sizes))))
-    (if (== $2 2) (fold fns b"" @x.nmline ent (.1 lay) (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
-      (if (| (> (bytes_len data) 0x3f00000) (!= (bytes_len code) (.2 lay))) (@name "" (@bug 9)) (@x.elf (@zeros code (- size (bytes_len code))) data))))
+    (ok (if (== how 2) (fold fns b"" @x.nmline ent (.1 lay) (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
+      (if (| (> (bytes_len data) 0x3f00000) (!= (bytes_len code) (.2 lay))) (@name "" (@bug 9)) (@x.elf (@zeros code (- size (bytes_len code))) data)))))
 fn x.native(Bytes Bytes I)->(+ S Bytes):
   (let ((a (@decode $0)?) (r (@decode $1)?))
-    (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (if (== (fold (.4 r) b"" @find "lx.svc") b"") (err "E_NATIVE: the runtime is not that of Linux") (ok (@x.build2 a r $2)))))
+    (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (if (== (fold (.4 r) b"" @find "lx.svc") b"") (err "E_NATIVE: the runtime is not that of Linux") (@x.build2 a r $2))))
 fn x.make(S S I)->(+ S Bytes) eff(fs.read):(let ((a (@load $0)?) (r (@load $1)?)) (@x.native a r $2))
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):
-  (let ((f (case (get_or $0 1 "") ("--fault" 1) ("--names" 2) ("--plain" 3) (_ 0))) (k (if (> f 0) 2 1)))
-    (if (!= (list_len $0) (+ k 3)) (tup 1 (list FW) b"" (str_to_bytes "usage: native_x86 [--fault|--names|--plain] APP.bf RUNTIME.bf OUT\n"))
-      (match (@x.make (get_or $0 k "") (get_or $0 (+ k 1) "") f)
-        ((e) (tup 1 (list FW) b"" (str_to_bytes (str_concat e "\n"))))
-        ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))
+  (match (@options $0 1 0) ((e) (@failed e))
+    ((o)
+      (let ((k (.0 o)))
+        (if (!= (list_len $0) (+ k 3)) (@failed "usage: native_x86 [--fault|--names|--plain] [--allow PERMISSION,...] APP.bf RUNTIME.bf OUT")
+          (match (@x.make (get_or $0 k "") (get_or $0 (+ k 1) "") (.1 o))
+            ((e) (@failed e))
+            ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))))
 
 ; items as bytes, for the tests
 fn x.show([I])->Bytes:(let ((s (map $0 @x.long)) (l (@x.lay $0 s))) (.0 (fold $0 (tup b"" 0) @x.out l s)))

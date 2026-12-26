@@ -87,7 +87,7 @@ GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quaranti
 
 1. **Compiler-Level Memory Safety:** `#![forbid(unsafe_code)]` required in `src/lib.rs` and `src/main.rs`, plus a full comment- and raw-string-aware lexical scan banning `unsafe` tokens across `src/` and `tests/`.
 2. **Cargo Build-Script & Dependency Lock:** Forbids `build.rs`, `build = ...`, `[build-dependencies]`, `proc-macro = true`, `git`/`path` dependencies, and any crate outside `CONSTITUTIONAL_CRATE_ALLOWLIST` (`clap`, `serde`, `serde_json`, `sha2`).
-3. **Core Module Capability Sandbox:** Forbids `std::process::Command`, `std::net`, and `extern` FFI across all core compiler, wire, gene, and VM modules (`src/{agent,binary,cache,check,compact,compiler,crypto,diagnostic,genes,hash,holes,ir,lib,serve,selfhost,source,vm,wire}.rs`).
+3. **Core Module Capability Sandbox:** Forbids `std::process::Command`, `std::net`, and `extern` FFI across all core compiler, wire, gene, and VM modules (`src/{agent,binary,check,compact,compiler,crypto,diagnostic,genes,hash,holes,ir,lib,serve,selfhost,source,vm,wire}.rs`).
 4. **PR Branch / Path Structural Isolation (`--pr-branch` / `--changed-file`):**
    - `gene/<slug>` PRs may ONLY modify files under `genes/<slug>/`.
    - `receipt/*` PRs may ONLY add `evolution/epochs/**/*.receipt.json`.

@@ -79,7 +79,14 @@ assemble examples/packed.bfc {o}/a.bf --no-cache --genes-dir {o}/genes/types --g
 assemble examples/packed.bfc {o}/a.bf --no-cache --gene nosuch
 verify {bf} --no-cache --require-proven
 check {bf} --strict-total --no-cache --guard net=@may
-check {bf} --guard net=@may
+check {bf} --strict-total --no-cache --guard net=0011
+check {bf} --strict-total --no-cache --guard net=#9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --strict-total --no-cache --guard=net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F --guard=fs.write=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --strict-total --no-cache --guard net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F0
+check {bf} --strict-total --no-cache --guard net
+check {bf} --strict-total --no-cache --guard
+check {bf} --strict-total --no-cache --guard diverge=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
+check {bf} --guard net=9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F9F
 check {bf} --limit 3
 check {bf} other --no-cache
 run {bf} --max-steps -1
@@ -419,7 +426,7 @@ def stored(rust, free, limit):
                             asked.write(zero_cases.stored(m).encode()), asked.seek(0)
                             r = run([program, *line.split(), *([] if line == "serve" else ["--json"])], limit, d, stdin=asked)
                         got.append(tuple(x.replace(str(d).encode(), b"{o}") if isinstance(x, bytes) else x for x in r))
-                    files = [{p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and p.name != ".baifai-cache.json"} for d in folders]
+                    files = [{p.name: p.read_bytes() for p in d.iterdir() if p.is_file()} for d in folders]
                     if line == "serve":
                         rows = [[STEPS.sub(b"", x) for x in g[1].splitlines()] for g in got]
                         why = [zero_cases.stored(m).splitlines()[i][:90] for i, (x, y) in enumerate(zip(*rows)) if x != y] + (["length"] if len(rows[0]) != len(rows[1]) else [])
@@ -483,7 +490,7 @@ def refused(rust, free, limit, only=""):
                     bad.append(f"{argv[0]} {got} {r[0]}/{f[0]}")
                     if only:
                         print(*((x[1] + x[2])[:600].decode(errors="replace") for x in (r, f)), sep="\n--\n")
-            made = [{x.name: x.read_bytes() for x in at.iterdir() if x.is_file() and x.name != ".baifai-cache.json"} for at in places]
+            made = [{x.name: x.read_bytes() for x in at.iterdir() if x.is_file()} for at in places]
             bad += [f"file {n}" for n in sorted({*made[0], *made[1]}) if made[0].get(n) != made[1].get(n)]
         found, total = found + bool(bad), total + 1
         print(f"{'DIFFERENT' if bad else 'same':10} {name}  {', '.join(bad)}", flush=True)
@@ -665,7 +672,7 @@ def main():
     commands = a.commands.split(",")
     out = pathlib.Path(a.keep or tempfile.mkdtemp(prefix="zero-")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    names, known = names + FILES, {}
+    names, known, allowed = names + FILES, {}, {}
     if a.files:
         names = sorted(glob.glob(str(ROOT / a.files), recursive=True))
         names = sorted(random.Random(1).sample(names, a.sample)) if a.sample else names
@@ -675,6 +682,7 @@ def main():
                 path = out / f"{kind}_{case['name']}.bfc"
                 path.write_text("!bf2 control\n" + case["source"] + "\n")
                 known[str(path)] = [None] if kind == "accept" else case["expect"]
+                allowed[str(path)] = [f"--guard={effect}={node}" for effect, node in case.get("guard", {}).items()]
         names = list(known)
         if a.mutants:
             names = []
@@ -706,6 +714,7 @@ def main():
             listed = re.search(rb'"tests":\[\{.*?"name":"([^"]+)"', run([rust, "run", str(out / f"{key}.rust.bf"), "--json", "--no-cache"], a.limit)[1])
             test = listed.group(1).decode() if listed else test
         argv = [x.format(bf=out / f"{key}.rust.bf", src=name, out=made, test=test) for x in {**ON_MODULE, **ON_SOURCE}[command]]
+        argv += allowed.get(name, []) if command == "build-total" else []
         got = []
         for program in (rust, free):
             made.unlink(missing_ok=True)

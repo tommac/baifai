@@ -13,7 +13,7 @@ sets(a b xs)
 maps(a b) = {a: b}
 group_up(xs)
   d = {}
-  for (n s e) in xs: d[n] += (s e)
+  for (n s e) in xs: d[n] += [(s e)]
   for n, iv in d.items()
     for s, e in sort(iv): emit (n s e)
 least(a b) = (min((a b)) max((a, b, 3)))

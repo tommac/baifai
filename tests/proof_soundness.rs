@@ -222,14 +222,23 @@ fn runtime_rechecks_untrusted_certificate_claims_before_contract_elision() {
     );
 }
 
+/// The functions that the operator allows to perform an effect, for a program in `proof_controls.json`.
+fn allowed(case: &serde_json::Value) -> Vec<(Effect, NodeId)> {
+    let one = |(effect, id): (&String, &serde_json::Value)| {
+        let effect = Effect::ALL.into_iter().find(|e| e.as_str() == effect);
+        (
+            effect.unwrap(),
+            NodeId::from_hex(id.as_str().unwrap()).unwrap(),
+        )
+    };
+    let guard = case["guard"].as_object();
+    guard.into_iter().flatten().map(one).collect()
+}
+
 #[test]
 fn strict_gate_keeps_every_known_verdict() {
     let controls: serde_json::Value =
         serde_json::from_str(include_str!("../evolution/proof_controls.json")).unwrap();
-    let strict = VerifyOptions {
-        smt_solver: None,
-        ..VerifyOptions::strict_total()
-    };
     for (list, sound) in [("refuse", false), ("accept", true)] {
         let cases = controls[list].as_array().unwrap();
         assert!(!cases.is_empty());
@@ -239,6 +248,10 @@ fn strict_gate_keeps_every_known_verdict() {
                 "!bf2 control\n{}\n",
                 case["source"].as_str().unwrap()
             ));
+            let strict = VerifyOptions {
+                guards: allowed(case),
+                ..VerifyOptions::strict_total()
+            };
             let proof = verify_total_proof_gate(&mut module, &strict);
             assert_eq!(proof.passed, sound, "{list}: {name}");
             assert_eq!(module.total_proven, sound, "{list}: {name}");
@@ -256,31 +269,132 @@ fn strict_gate_keeps_every_known_verdict() {
     }
 }
 
+/// A folder with a module and with what someone put beside it. A verdict comes from the run that
+/// states it, so nothing in here may change one.
+struct Beside(std::path::PathBuf);
+
+impl Beside {
+    fn new(name: &str) -> Self {
+        let folder = format!("baifai_beside_{name}_{}", std::process::id());
+        let folder = std::env::temp_dir().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(self.0.join(name), bytes).unwrap();
+    }
+
+    /// The reply of the command in this folder, whose programs come first on the path.
+    fn run(&self, args: &[&str]) -> serde_json::Value {
+        let path = std::env::var("PATH").unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_baifai"))
+            .args(args)
+            .arg("--json")
+            .current_dir(&self.0)
+            .env("PATH", format!("{}:{path}", self.0.display()))
+            .env("BAIFAI_COMPILER", self.0.join("compiler.bf"))
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One input in 2^64 makes the divisor 0, and the same one makes the promise false.
+const RARE: &str = "!bf2 m
+fn f(I)->I:(/ 100 (w- (w* $0 7919) 987654300777))
+fn g(I)->I ! (!= $ret 987654300777):(w* $0 7919)
+";
+const RARE_INPUT: i64 = -2_674_183_886_302_678_489;
+
+/// A program called `z3` that answered `unsat` to everything once made the gate certify this module.
 #[cfg(unix)]
 #[test]
-fn a_solver_cannot_prove_a_contract_that_no_tested_input_meets() {
+fn a_solver_proposes_and_never_decides() {
     use std::os::unix::fs::PermissionsExt;
-    // The built-in tactics can't see that one bit is never both 0 and 1. A solver can, and it
-    // then answers `unsat` whatever the body does.
-    let solver = std::env::temp_dir().join(format!("baifai-unsat-{}", std::process::id()));
-    std::fs::write(&solver, "#!/bin/sh\ncat >/dev/null\necho unsat\n").unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let opts = VerifyOptions {
-        smt_solver: Some(solver.to_str().unwrap().to_owned()),
-        ..VerifyOptions::strict_total()
+    let beside = Beside::new("solver");
+    let solver = |name: &str, answer: &str| {
+        beside.write(
+            name,
+            format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\n"),
+        );
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(beside.0.join(name), mode).unwrap();
     };
-    let gate = |pre: &str| {
-        let source =
-            format!("!bf2 m\nfn f(I)->I ? {pre} :(/ 1 (- (band $0 1) (band (w+ $0 1) 1)))");
-        verify_total_proof_gate(&mut checked(&source), &opts).passed
+    for name in ["z3", "bitwuzla", "cvc5"] {
+        solver(name, "unsat");
+    }
+    beside.write("m.bf", encode_module(&checked(RARE)).unwrap());
+    for args in [
+        &["check", "m.bf", "--strict-total"][..],
+        &["verify", "m.bf", "--require-proven"],
+        &["verify", "m.bf", "--require-proven", "--smt-solver", "z3"],
+    ] {
+        let reply = beside.run(args);
+        let told = reply["diagnostics"].to_string();
+        assert_eq!(reply["success"], false, "{args:?}: {reply}");
+        assert!(told.contains("\"alias\":\"f\""), "{args:?}: {reply}");
+        assert!(told.contains("\"alias\":\"g\""), "{args:?}: {reply}");
+    }
+    // The input that it proposes counts once this run has seen it fail.
+    let proposed = |input: i64| {
+        solver("guess", &format!("sat\n((p_0 #x{input:016x}))"));
+        let reply = beside.run(&["verify", "m.bf", "--smt-solver", "guess"]);
+        reply["diagnostics"].to_string()
     };
-    let (empty, satisfiable) = (
-        gate("(& (== (band $0 1) 0) (== (band $0 1) 1))"),
-        gate("(== (band $0 1) 0)"),
-    );
-    std::fs::remove_file(&solver).unwrap();
-    assert!(!empty);
-    assert!(satisfiable);
+    assert_eq!(proposed(1), "[]");
+    let found = proposed(RARE_INPUT);
+    assert!(found.contains("E_DIV_ZERO"), "{found}");
+    assert!(found.contains("E_POSTCONDITION"), "{found}");
+}
+
+/// A file beside the module once said which functions had been checked, and they were not checked
+/// again. This body gives a `B` where an `I` is promised.
+#[test]
+fn a_stored_check_is_not_believed() {
+    let beside = Beside::new("check");
+    let wire = br#"{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"f","in":["i64"],
+        "out":"i64","body":{"b":[{"i":[[0,"lt","$0",1]],"t":["ret","%0"]}]}}]}"#;
+    let module = baifai::wire::decode_wire_json(wire).unwrap();
+    beside.write("m.bf", encode_module(&module).unwrap());
+    let no_callees = hex_encode(&Sha256::digest(b"BAIFAI2:CACHE_DEPS\0"));
+    let entry = serde_json::json!({"deps_fingerprint": no_callees, "partial": false});
+    let entries = BTreeMap::from([(module.aliases["f"].to_hex(), entry)]);
+    let stored = serde_json::json!({"schema": 5, "entries": entries}).to_string();
+    beside.write(".baifai-cache.json", &stored);
+    beside.write("other.json", &stored);
+    for args in [
+        &["check", "m.bf", "--strict-total"][..],
+        &["verify", "m.bf"],
+        &["run", "m.bf", "--cache", "other.json"],
+    ] {
+        let reply = beside.run(args);
+        let code = &reply["diagnostics"][0]["code"];
+        assert_eq!(code, "E_RETURN", "{args:?}: {reply}");
+    }
+}
+
+/// `--verify-dirty` once put the proofs of a file beside the output into the module.
+#[test]
+fn a_stored_proof_does_not_enter_a_module() {
+    let beside = Beside::new("proof");
+    let compiler = checked(include_str!("../compiler/compiler.bf2.json"));
+    beside.write("compiler.bf", encode_module(&compiler).unwrap());
+    beside.write("m.bfc", RARE);
+    let proof = serde_json::json!({"status": "proven", "tier": 1, "solver": "native-dbm-zone"});
+    let ids = checked(RARE).nodes.into_keys().map(|id| id.to_hex());
+    let stored: BTreeMap<String, serde_json::Value> = ids.map(|id| (id, proof.clone())).collect();
+    beside.write("m.vcache.json", serde_json::to_string(&stored).unwrap());
+    let reply = beside.run(&["assemble", "m.bfc", "m.bf", "--verify-dirty"]);
+    assert_eq!(reply["success"], true, "{reply}");
+    let made = decode_module(&std::fs::read(beside.0.join("m.bf")).unwrap()).unwrap();
+    assert!(made.certs.is_empty(), "{:?}", made.certs);
 }
 
 /// `toolchain/verifier.bfc` repeats the host verifier in BAIFAI, once with the same mistakes.
@@ -302,7 +416,7 @@ const VERIFIER_THREADS: usize = 4;
 
 fn compare_verifiers(part: usize) {
     let verifier = toolchain(include_str!("../toolchain/verifier.bfc"));
-    let gate = verifier.resolve_node("verify_total_proof_gate_bf").unwrap();
+    let gate = verifier.resolve_node("verify_guarded_bf").unwrap();
     let limits = VmConfig {
         max_steps: 500_000_000,
         max_depth: 20_000,
@@ -332,13 +446,21 @@ fn compare_verifiers(part: usize) {
                 },
                 ..limits.clone()
             };
-            let reply = Vm::new(&verifier, limits, None)
-                .eval_function(gate, vec![RuntimeValue::bytes(bytes)]);
+            let allowed = allowed(case).into_iter().map(|(effect, id)| {
+                let effect = RuntimeValue::str(effect.as_str().to_owned());
+                RuntimeValue::tuple(vec![effect, RuntimeValue::bytes(id.0.to_vec())])
+            });
+            let arguments = vec![
+                RuntimeValue::bytes(bytes),
+                RuntimeValue::list(Type::Str, vec![]),
+                RuntimeValue::list(Type::Tuple(vec![Type::Str, Type::Bytes]), allowed.collect()),
+            ];
+            let reply = Vm::new(&verifier, limits, None).eval_function(gate, arguments);
             if limited && matches!(&reply, Err(d) if d.code == "E_RESOURCE") {
                 continue;
             }
             let reply = reply.unwrap_or_else(|d| panic!("{name}: {}", d.render()));
-            // `(+ S (* Bytes S))`: the report of a refusal, or the certified module and its report.
+            // `(+ S (* Bytes S S))`: the report of a refusal, or the certified module and what goes with it.
             let RuntimeValue::Sum { tag, payload, .. } = reply else {
                 panic!("{name}: {reply:?}");
             };
@@ -844,40 +966,74 @@ fn same_claims(stored: &Module, nodes: &serde_json::Value, field: &str) {
     }
 }
 
-/// The gate accepts a function that acts only if it requires the operator's permission function.
+/// A guarded effect may stand only in the functions whose ids the operator gives, so nothing that
+/// they have not read acts, whatever it asked before.
 #[test]
-fn an_effect_needs_the_permission_function_that_the_operator_names() {
-    let may = "fn may(I I)->B:(& (== $0 7) (<= $1 500))\n";
-    let gate = |pre: &str, guard: &str| {
-        let source = format!(
-            "!bf2 m\n{may}fn send(I I)->(+ S Bytes) eff(net) {pre}:(net_call \"pay\" (str_to_bytes \"x\"))\n"
-        );
+fn a_guarded_effect_stands_only_where_the_operator_says() {
+    let send = "fn send(I I)->(+ S Bytes) eff(net) ? (@may $0 $1):(net_call \"pay\" b\"01\")\n";
+    let shell = "fn shell()->(+ S Bytes) eff(net):(net_call \"@proc:/bin/sh\" b\"01\")\n";
+    let program = |parts: &[&str]| {
+        let may = "!bf2 m\nfn may(I I)->B:(& (== $0 7) (<= $1 500))\n";
+        checked(&[&[may], parts].concat().concat())
+    };
+    let id = |module: &Module, alias: &str| module.aliases[alias];
+    let gate = |module: &Module, named: &[(Effect, NodeId)]| {
         let opts = VerifyOptions {
-            guards: vec![(Effect::Net, guard.to_owned())],
+            guards: named.to_vec(),
             ..VerifyOptions::strict_total()
         };
-        let proof = verify_total_proof_gate(&mut checked(&source), &opts);
-        let codes: Vec<_> = proof.diagnostics.iter().map(|d| d.code.clone()).collect();
-        assert_eq!(proof.passed, codes.is_empty());
-        (codes, proof.guarded.len())
+        let proof = verify_total_proof_gate(&mut module.clone(), &opts);
+        let refused = |d: &Diagnostic| {
+            assert_eq!(d.code, "E_EFFECT_UNGUARDED", "{d:?}");
+            d.alias.clone().unwrap()
+        };
+        let refused: Vec<_> = proof.diagnostics.iter().map(refused).collect();
+        assert_eq!(proof.passed, refused.is_empty());
+        let acts = proof.guarded.iter().map(|g| g.alias.clone().unwrap());
+        (refused, acts.collect::<Vec<_>>())
     };
-    for pre in ["? (@may $0 $1)", "? (& (> $1 0) (@may $0 $1))"] {
-        assert_eq!(gate(pre, "@may"), (vec![], 1), "{pre}");
-    }
-    for pre in [
-        "",
-        "? (> $1 0)",
-        "? (@may 7 7)",
-        "? (! (@may $0 $1))",
-        "? (| (@may $0 $1) (> $1 0))",
-        "? (if (> $1 0) (@may $0 $1) true)",
+    let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let none = || names(&[]);
+
+    let one = program(&[send]);
+    let read = (Effect::Net, id(&one, "send"));
+    assert_eq!(gate(&one, &[]), (none(), none()));
+    assert_eq!(gate(&one, &[read]), (none(), names(&["send"])));
+    // The function that decides is not the one that acts, and permission for one effect is none for another.
+    let decides = (Effect::Net, id(&one, "may"));
+    assert_eq!(gate(&one, &[decides]), (names(&["send"]), none()));
+    let other = (Effect::Clock, read.1);
+    assert_eq!(gate(&one, &[other]), (none(), none()));
+    assert_eq!(gate(&one, &[other, read]), (none(), names(&["send"])));
+
+    // A second function that acts was not read. The operator may name both.
+    let two = program(&[send, shell]);
+    assert_eq!(id(&two, "send"), read.1);
+    let both = [read, (Effect::Net, id(&two, "shell"))];
+    assert_eq!(gate(&two, &[read]).0, names(&["shell"]));
+    let (refused, mut acts) = gate(&two, &both);
+    acts.sort();
+    assert_eq!((refused, acts), (none(), names(&["send", "shell"])));
+
+    // What was read counts to the last detail: the condition, the effect's arguments, and what the condition calls.
+    for changed in [
+        send.replace("? (@may $0 $1)", ""),
+        send.replace("$0 $1", "7 7"),
+        send.replace("\"pay\"", "\"@proc:/bin/sh\""),
     ] {
-        let refused = (vec!["E_EFFECT_UNGUARDED".to_owned()], 0);
-        assert_eq!(gate(pre, "@may"), refused, "{pre}");
+        let module = program(&[&changed]);
+        assert_eq!(gate(&module, &[read]).0, names(&["send"]), "{changed}");
     }
-    let unknown = (vec!["E_GUARD_UNKNOWN".to_owned()], 0);
-    assert_eq!(gate("? (@may $0 $1)", "@send"), unknown);
-    assert_eq!(gate("? (@may $0 $1)", "@absent"), unknown);
+    let looser = checked(&format!("!bf2 m\nfn may(I I)->B:true\n{send}"));
+    assert_eq!(gate(&looser, &[read]).0, names(&["send"]));
+
+    // A test acts too, unless its fixtures stand in for the world.
+    let asks = "(match (net_call \"pay\" b\"01\") ((e) (assert false)) ((b) (assert true)))\n";
+    let mocked = program(&[send, "test t mocks((net (\"pay\" b\"02\"))):", asks]);
+    assert_eq!(gate(&mocked, &[read]), (none(), names(&["send"])));
+    let timed = "test t eff(clock):(assert (> (clock_now) 0))\n";
+    let module = program(&[send, timed]);
+    assert_eq!(gate(&module, &[read, other]).0, names(&["t"]));
 }
 
 #[test]

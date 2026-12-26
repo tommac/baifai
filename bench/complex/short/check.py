@@ -5,7 +5,7 @@
 This is a test harness. The calls come from the `# >>>` lines of ../pairs/NAME.py. Only the colons of a Python dict
 are changed in a call. Where Python raises an error, the short program has to return a failure.
 """
-import concurrent.futures, os, re, sys, tempfile
+import concurrent.futures, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +19,7 @@ os.environ.setdefault("SHORT", str(ROOT / "target/short/short"))
 os.environ.setdefault("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
 for k, f in (("BAIFAI_COMPILER", "baifai/rebuilt.bf"), ("NATIVE", "dripstone/native"), ("NATIVE_RT", "dripstone/native_rt.bf")):
     os.environ.setdefault(k, str(ROOT / "target" / f))
-from b import tests, value  # noqa: E402
+from b import parts, tests, value  # noqa: E402
 from more import MORE  # noqa: E402
 
 # How Python writes the trees of a program: "Not" is the tuple ("not", a), "Two" is (operator, a, b).
@@ -51,29 +51,32 @@ def run(name, way="typed"):
 
 
 def own_tests():
-    """The guide's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
-    guide = "\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs/SHORT.md").read_text(), re.M | re.S))
+    """The reference's program, whose calls in tests/guide_prints.txt give what stands there, and the programs in tests/, which carry their own tests."""
+    page, guide = ("\n".join(re.findall(r"^```\n(.*?)^```$", (ROOT / "docs" / f).read_text(), re.M | re.S)) for f in ("SHORT.md", "SHORT_REFERENCE.md"))
     want = [l.split(" => ") for l in (HERE / "tests/guide_prints.txt").read_text().splitlines()]
     with tempfile.TemporaryDirectory() as d:
-        Path(d, "SHORT.md.b").write_text(guide)
+        Path(d, "guide.b").write_text(guide)
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
             files = sorted((HERE / "tests").glob("*.b")) + sorted((HERE / "tests/free").glob("*.b"))
             found = list(pool.map(lambda f: tests(f, way="free" if f.parent.name == "free" else "typed"), files))
-            got = tests(Path(d, "SHORT.md.b"), [c for c, _ in want], way="typed").split("\n")
+            got = tests(Path(d, "guide.b"), [c for c, _ in want], way="typed").split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
-    if got != [w for _, w in want]: bad.append("the guide's program gives\n" + "\n".join(got))
+    if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    return bad + refused() + made_up(guide) + without_types()
+    bad += by_parts(); two = control() + mixed(); bad += two
+    print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
+    return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()
 
 
-def made_up(guide):
+def made_up(*guides):
     """Each call that a program makes up itself, once more as a call of the program's own: it has to give the same.
-    In a program without calls and tests (the guide's, those in untested/) that is a function without parameters, and every function has to be shown at work."""
+    In a program without calls and tests (those of the two pages, those in untested/) that is a function without parameters, and every function has to be shown at work."""
     bad = []; n = 0
     with tempfile.TemporaryDirectory() as d:
-        f = Path(d, "guide.b"); f.write_text(guide)
-        for p in (f, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
+        pages = [Path(d, n) for n in ("page.b", "guide.b")]
+        for f, g in zip(pages, guides): f.write_text(g)
+        for p in (*pages, *sorted((HERE / "untested").glob("*.b")), HERE / "tests/made_up.b"):
             text = p.read_text(); tested = p.parent.name == "tests"; out = tests(p, more=True, way="typed")
             lines = [l for l in (out.partition("\ncalls like these:\n")[2] if tested else out).split("\n") if not re.match(r"\w+\(\) ", l)]
             pairs = [(l[:-len(m[0])], m[0].removeprefix(" = ").strip()) for l in lines for m in [re.search(r"( = (?!.* = )| fails: ).*$", l)] if m]; n += len(pairs)
@@ -93,6 +96,20 @@ def differs():
     return {w[0]: set(w[1:]) for l in (HERE / "tests/free/differs.txt").read_text().splitlines() for w in [l.split(" => ")[0].split()]}
 
 
+def false_claims():
+    """tests/false: a test marked `false` has to fail, one marked `without types` holds only there."""
+    files, bad, n = sorted((HERE / "tests/false").glob("*.b")), [], 0
+    for f in files:
+        marks = {i: m[1] for i, l in enumerate(f.read_text().splitlines(), 1) if (m := re.search(r"^\?.*  # (true|false|without types)$", l))}
+        n += len(marks)
+        for way in ("free", "typed"):
+            want = {i for i, m in marks.items() if m == "false" or (way == "typed" and m != "true")}
+            got = {int(i) for i in re.findall(r"^line (\d+): ", tests(f, way=way), re.M)}
+            bad += [f"{f.stem} {way}: line {i} {'holds, but is false' if i in want else 'fails, but is true'}" for i in sorted(want ^ got)]
+    print(f"{'false claims':22} {n} tests, each fails or holds as it is marked" if not bad else f"{'false claims':22} {len(bad)} wrong", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
 def without_types():
     """The same tests once more, run without finding types first."""
     may = {k: v for k, v in differs().items() if v != {"*"}}
@@ -102,6 +119,160 @@ def without_types():
     odd = {f.stem: set(re.findall(r"^line (\d+): ", r, re.M)) if re.search(r"^line |tests pass$", r, re.M) else {r[:200]} for f, r in zip(files, found)}
     bad = [f"{n}: line {', '.join(sorted(v ^ may.get(n, set())))}" for n, v in odd.items() if v != may.get(n, set())]
     print(f"{'without types':22} {len(files) - len(bad)} of {len(files)} programs give the same, {sum(map(len, may.values()))} known lines aside", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+PARTS = """LIMIT = 30  # most
+A B = 1 2
+
+# in Python's spelling
+def _clamp(x):
+    return max(-LIMIT, min(LIMIT, x))
+
+@cached
+f(x) = "{_clamp(x)}" + str(A)
+class K
+  g() = f(it.n)
+one = [1
+  2]
+show f(3)
+"""
+
+
+KLASS = """RATE = 3
+class Base
+  kind() = "base"
+@total_ordering
+class Acc(Base)
+  "an account"
+  n = 0
+  __init__(self name)
+    self.name = name
+    self.sum = 0
+
+  @property
+  half(self) = self.sum // 2
+  @half.setter
+  half(self v)
+    self.sum = v * 2
+  # adds
+  add(self x)
+    self.sum += self.fee(x)
+    self
+  fee(self x) = x - RATE
+use(a) = a.add(10).sum
+"""
+
+
+def mixed():
+    """A file of Python gets a function in the short form: the old lines mean what they meant. What would mean something else is refused, and the file stays as it is."""
+    source = 'import re\nPAT = re.compile(\n    r"(?P<a>[a-z]+)"\n    r"|(?P<n>[0-9]+)"\n)\nT = "{x}"\ndef kinds(s, x):\n    return [m.lastgroup for m in PAT.finditer(s)] + [f"{x}", "{x}", T]\n'
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "k.b"); f.write_text(source); go = lambda new, *args: subprocess.run([sys.executable, str(HERE / "b.py"), str(f), *args], input=new, capture_output=True, text=True).stdout
+        a = go('twice(s x)\n  "{x}: {kinds(s x)[0]}"\n', "twice(\"ab1\" 2)", 'kinds("ab1" 2)'); old = f.read_text(); f.write_text(source); b = go('C = ("a" "b")\n', "C")
+        return [t for t, ok in ((a, a == 'added twice\n"2: a"\n["a" "n" "2" "{x}" "{x}"]\n'), (b, b.startswith("nothing is changed: beside the other functions `C = (\"a\" \"b\")`") and f.read_text() == source)) if not ok]
+
+
+def control():
+    """p.py, which does for Python what `b` does: a method shown, one replaced, a function added as an argument, statements and calls."""
+    source = "class K:\n    def __init__(self, a):\n        self.a = a\n    def f(self, x):\n        return self.g(x) + 2\n    def g(self, x):\n        return x * self.a\ndef run(a):\n    return K(a).f(3)\n"
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "k.py"); f.write_text(source); go = lambda new, *args: subprocess.run([sys.executable, str(HERE / "p.py"), str(f), *args], input=new, capture_output=True, text=True).stdout
+        a, b = go("", "K.f"), go("class K:\n    def g(self, x):\n        return x * self.a * 10\nprint(run(1))\n", "run(2)", "x = K(3); print(x.g(1))", "def z(a):\n    return a")
+    return [t for t, ok in ((a, a.startswith("class K:\n    def f(self, x):") and "def g" in a and "used by run" in a), (b, b.startswith("replaced K.g (-1 +1), added z, K keeps 2 more\n"))) if not ok]
+
+
+def by_parts():
+    """The functions and values of a program in place of themselves leave it as it is; what is shown of a small program's parts, and what becomes of it."""
+    def same(f):
+        text = f.read_text(); names = parts(f, ["no such name"])[1].partition("only")[2].split()
+        with tempfile.TemporaryDirectory() as d:
+            to = Path(d, f.name); to.write_text(text); new = re.sub(r"^# (used by|uses|and those).*\n?", "", parts(f, dict.fromkeys(names))[1] + "\n", flags=re.M) if names else ""
+            if new: parts(to, new=new)
+            for k in dict.fromkeys(re.findall(r"^class +(\w+)", text, re.M)):
+                own = parts(f, [f"{k}.no_such_name"])[1].partition("only")[2].split()
+                if own and own[0].startswith(f"{k}."): parts(to, new=re.sub(r"^# uses\n(.*\n)*|^# used by.*\n?", "", parts(f, own)[1] + "\n", flags=re.M))
+            return "" if to.read_text() == text else f"{f.stem}: changed by its own parts"
+    files = sorted((HERE / "tests").glob("**/*.b"))
+    with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [r for r in pool.map(same, files) if r]
+    with tempfile.TemporaryDirectory() as d:
+        to = Path(d, "small.b"); to.write_text(PARTS); shown = lambda *names: parts(to, names)[1]; once = parts(to, new="show f(4)\nfor i in A B\n  print(i)\nshow (1\n  2)")
+        cl = Path(d, "class.b"); cl.write_text(KLASS); some = lambda *names: parts(cl, names)[1]; head = "@total_ordering\nclass Acc(Base)\n"; init = "  __init__(self name)\n    self.name = name\n    self.sum = 0\n"
+        for got, want in ((some("Acc.fee"), f"{head}  fee(self x) = x - RATE\n# uses\nRATE = 3\n# used by Acc.add"), (some("use"), f"use(a) = a.add(10).sum\n# uses\nRATE = 3\n{head}{init}  # adds\n  add(self x)\n    self.sum += self.fee(x)\n    self\n  fee(self x) = x - RATE"),
+                          (some("Acc.x"), "no 'Acc.x' here, only Acc.n Acc.__init__ Acc.half Acc.add Acc.fee"),
+                          (parts(cl, new="class Acc\n  zero(self)\n    self.sum = 0\n  half(self) = 1\n  fee(self x) = x")[1], "replaced Acc.half (-5 +1) Acc.fee (-1 +1), added Acc.zero, Acc keeps 3 more"),
+                          (cl.read_text(), re.sub(r"  @prop(.*\n){5}", "  zero(self)\n    self.sum = 0\n  half(self) = 1\n", KLASS).replace("x - RATE", "x")),
+                          (shown("f"), '@cached\nf(x) = "{_clamp(x)}" + str(A)\n# uses\nLIMIT = 30  # most\nA B = 1 2\ndef _clamp(x):\n    return max(-LIMIT, min(LIMIT, x))\n# used by K.g'),
+                          (shown("one"), "one = [1\n  2]"), (shown("x"), "no 'x' here, only LIMIT A B _clamp f K one"),
+                          (once, (0, "", "show f(4)\nfor i in A B\n  print(i)\nshow (1\n  2)\n")), (to.read_text(), PARTS),
+                          (parts(to, new="LIMIT = 9\nh(x) = x\n_clamp(x) = x")[1], "replaced LIMIT (-1 +1) _clamp (-2 +1), added h"),
+                          (to.read_text(), re.sub(r"def.*\n.*", "h(x) = x\n_clamp(x) = x", PARTS).replace("LIMIT = 30  # most", "LIMIT = 9"))):
+            if got != want: bad.append(f"{got!r}\n      instead of {want!r}")
+    print(f"{'parts by name':22} {len(files)} programs put together from their parts", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+ORDER = """show h(1)
+D = []
+push(x) = D.append(x)
+h(x) = x + K
+show push(1)
+show D
+print("a")
+K = 5
+for i in range(2)
+  show i
+? h(1) == 6
+? h(1) == 7
+? len(D) == 1
+D.append(2)
+? h("a") fails
+show zz(1)
+show h(2))
+show D
+"""
+SHOWN = """none
+[1]
+a
+0
+1
+line 12: the value is 6
+fails: line 16: NameError: there is no function 'zz' here
+[1 2]
+{}6
+3 of 4 tests pass"""
+CALLS = [(["h(1)", "D.append(3)", "print(h(1), D)", "h(zz)", "s = 'x;y'; show s", "s = 4", "h(s)", "for i in [7, 8]:\n  print(i)", "h(1 2)", "h([]) 5", "D"],
+    ["6", "none", "6 [1, 2, 3]", "fails: line 22: NameError: name 'zz' is not defined", '"x;y"', "9", "7", "8", "fails: line 28: TypeError: h() takes 1 positional argument but 2 were given", 'fails: line 4: TypeError: can only concatenate list (not "int") to list', "[1 2 3]"])]
+
+
+def in_order():
+    """Statements, `show` lines and calls run one after the other, and a wrong one costs only itself."""
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        to = Path(d, "p.b"); text = ORDER.replace("show h(2))\n", "show h(2) = 3\n"); to.write_text(text); want = SHOWN.replace("[1 2]", "fails: line 17: left over: '='\n[1 2]")
+        if (got := tests(to, way="free")) != want.format(""): bad.append(f"{got!r}\n      instead of {want!r}")
+        for calls, values in CALLS:
+            w = want.format("".join(v + "\n" for v in values)); got = tests(to, calls, way="free")
+            if got != w: bad.append(f"{got!r}\n      instead of {w!r}")
+    print(f"{'one after the other':22} {len(CALLS) + 1} programs with statements among their calls", *bad, sep="\n    " if bad else " ")
+    return bad
+
+
+def programs():
+    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt and tests/iterators.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types. Where that last part is missing, the types can't be found or the answers are the same."""
+    cases = []
+    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes", "iterators")).split("### ")[1:]:
+        name, rest = block.split("\n", 1); text, *parts = re.split(r"^--- (free|first|typed)\n", rest, flags=re.M); want = dict(zip(parts[::2], parts[1::2]))
+        cases += [(name, text, way, w) for way, w in want.items()] + ([(name, text, "typed", None)] if "free" in want and "typed" not in want else [])
+    def one(case):
+        name, text, way, want = case
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "p.b"); f.write_text(text); got = tests(f, way=way).rstrip("\n")
+            if want is None and re.match(r"line \d+: (?!fails)", got): return ""
+            want = next(w for n, _, way2, w in cases if n == name and way2 == "free") if want is None else want
+        return "" if got == want.rstrip("\n") else f"{name}, {way}: {got!r}\n      instead of {want!r}"
+    with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [b for b in pool.map(one, cases) if b]
+    print(f"{'whole programs':22} {len(cases) - len(bad)} of {len(cases)} runs print what they should", *bad, sep="\n    " if bad else " ")
     return bad
 
 

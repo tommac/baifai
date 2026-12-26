@@ -167,6 +167,9 @@ CLI_SEED ?= $(BAIFAI)
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
 CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve verifier vm_host why
+# A program may do only what the backend is told here (docs/LANGUAGE.md, section 4). "files" stores the files that it returns, "proc" starts programs.
+CLI_MAY := --allow fs.read,rand,files
+CHECK_MAY := --allow fs.read,fs.write,proc,files
 CLI_BUILD = $(1) self-build $< $@ --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json
 .PHONY: zero
 zero: $(CLI)/baifai
@@ -198,7 +201,7 @@ $(CLI)/2/driver.bf: $(CLI)/2/driver.bfc $(CLI_PARTS:%=$(CLI)/2/%.bf)
 	$(call CLI_BUILD,$(CLI)/1/baifai)
 
 $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
-	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+	$(CLI_BACKEND) $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
 # parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find,
@@ -211,7 +214,31 @@ cli-check: $(CLI)/2/replies $(CLI)/baifai
 $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)
-	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+	$(CLI_BACKEND) $(CHECK_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+# No confirmed edit gets lost: 20 processes that change one module at a time, with both commands, for WRITERS rounds, and a disk that fails, a process
+# that is killed or another writer at every single step. WRITERS=10 stands for 1,000 edits.
+WRITERS ?= 3
+.PHONY: writers-check
+cli-check: writers-check
+writers-check: $(CLI)/2/writers $(CLI)/2/fault $(CLI)/baifai $(BAIFAI)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(WRITERS) $(abspath $(CLI)/2/fault) $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+$(CLI)/2/writers.bf: tests/writers.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/writers: $(CLI)/2/writers.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) $(CHECK_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+$(CLI)/2/fault: $(CLI)/2/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --fault $(CLI_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+# A native program does what it was granted when it was built, and nothing else: small programs, each built with several permissions and run.
+.PHONY: grants-check
+cli-check: grants-check
+grants-check: $(CLI)/2/grants $(CLI)/baifai $(CLI_BACKEND) $(CLI_RUNTIME)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(abspath $(CLI_BACKEND)) $(abspath $(CLI_RUNTIME)) $(abspath $(CLI)/baifai)
+$(CLI)/2/grants.bf: tests/grants.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
@@ -226,9 +253,9 @@ $(CLI_X86)/native_linux.bf: toolchain/native_linux.bfc $(CLI_RUNTIME) $(CLI)/bai
 	mkdir -p $(@D) && cp $(CLI_RUNTIME) $(@D)/native_rt.bf && cp $< $(@D)/native_linux.bfc
 	$(CLI)/baifai self-build $(@D)/native_linux.bfc $@ --compiler $(OUT)/rebuilt.bf --json
 $(CLI_X86)/native_x86: $(CLI_X86)/native_x86.bf $(CLI_BACKEND) $(CLI_RUNTIME)
-	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+	$(CLI_BACKEND) --allow fs.read,files $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 $(CLI_X86)/baifai: $(CLI)/2/driver.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
-	$(CLI_X86)/native_x86 $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+	$(CLI_X86)/native_x86 $(CLI_MAY) $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
 
 ARM_PYTHON ?= python3
 .PHONY: os os-vm os-check os-card
@@ -359,6 +386,13 @@ DRIP := target/dripstone
 NATIVE := $(DRIP)/native $(DRIP)/native_rt.bf
 GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json
 NATIVE_BUILD = $(DRIP)/native $(1) $(2) $(DRIP)/native_rt.bf $@.new && chmod +x $@.new && mv $@.new $@
+# What each program may do. A program that isn't listed only computes and prints.
+MAY_dripstone := --allow fs.read,fs.write,clock,proc
+MAY_check := --allow fs.read,clock,proc
+MAY_grade := --allow fs.read,proc
+MAY_files := --allow fs.read,fs.write,proc,files
+MAY_native_test := --allow fs.read,proc
+MAY_short := --allow fs.read,files
 .PHONY: dripstone dripstone-check dripstone-grade files-check backend-check
 dripstone: $(DRIP)/dripstone
 
@@ -400,17 +434,21 @@ $(DRIP)/dripstone.bf $(DRIP)/check.bf $(DRIP)/grade.bf $(DRIP)/files.bf $(DRIP)/
 	mv $@.new $@
 
 $(DRIP)/dripstone $(DRIP)/check $(DRIP)/grade $(DRIP)/files $(DRIP)/native_test $(DRIP)/tuned $(DRIP)/maps: $(DRIP)/%: $(DRIP)/%.bf $(NATIVE)
-	$(call NATIVE_BUILD,,$<)
+	$(call NATIVE_BUILD,$(MAY_$*),$<)
 
 # The compiler for the short form (bench/complex/RESULTS-short.md), built by the guest like the programs above.
 SHORT := target/short
 .PHONY: short short-check short-run
 short: $(SHORT)/short
 # The compiler works out written patterns with the library's own functions, so the library stands behind it, without its header and tests.
-# Behind that stands what runs a program whose types can't be found beforehand.
-$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc
+# Behind that stands what runs a program whose types can't be found beforehand, and the modules that such a program may use as texts: they are written in the short form themselves.
+MODULES := $(sort $(wildcard toolchain/python/*.b))
+$(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc $(MODULES)
 	mkdir -p $(SHORT)
 	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; sed 1d toolchain/short_free.bfc; } > $@
+	printf '%s\n' 'fn p_text(S)->S:(case $$0' >> $@
+	for m in $(MODULES); do printf '("%s" "\\n' $$(basename $$m .b) >> $@; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' $$m >> $@; echo '")' >> $@; done
+	echo '(_ ""))' >> $@
 $(SHORT)/short_lib.bfc: toolchain/short_lib.bfc
 	mkdir -p $(SHORT)
 	cp $< $@
@@ -419,7 +457,7 @@ $(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: $(SHORT)/%.bfc $(OUT)/re
 	$(BAIFAI) run $@.new --max-steps 1000000000 --max-depth 1000 --no-cache --json
 	mv $@.new $@
 $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
-	$(call NATIVE_BUILD,,$<)
+	$(call NATIVE_BUILD,$(MAY_short),$<)
 short-check: $(SHORT)/short $(SHORT)/short_lib.bf
 	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
 # Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
@@ -429,22 +467,23 @@ short-run: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COM
 
 # The same programs on a disk that can be told to fail, or to kill the process, at any one step.
 $(DRIP)/fault: $(DRIP)/dripstone.bf $(NATIVE)
-	$(call NATIVE_BUILD,--fault,$<)
+	$(call NATIVE_BUILD,--fault $(MAY_dripstone),$<)
 
 $(DRIP)/tuned_plain: $(DRIP)/tuned.bf $(NATIVE)
 	$(call NATIVE_BUILD,--plain,$<)
 
 $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
-	$(call NATIVE_BUILD,--fault,$<)
+	$(call NATIVE_BUILD,--fault $(MAY_files),$<)
 
 # The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
 # With NATIVE_SEED, an earlier backend, that one writes the first program: the machine of the command in BAIFAI needs more than 3 GB of memory here.
+# The backend of release 2.1.0 does not know --allow yet, so it is asked again without.
 $(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc toolchain/native_boot.bfc
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "toolchain/native.bfc writes programs for macOS on ARM64 only" >&2; exit 1; }
 ifdef NATIVE_SEED
-	$(NATIVE_SEED) $(DRIP)/native.bf $(DRIP)/native_rt.bf $@0
+	$(NATIVE_SEED) --allow fs.read,files $(DRIP)/native.bf $(DRIP)/native_rt.bf $@0 || $(NATIVE_SEED) $(DRIP)/native.bf $(DRIP)/native_rt.bf $@0
 	chmod +x $@0
-	$@0 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@1
+	$@0 --allow fs.read,files $(DRIP)/native.bf $(DRIP)/native_rt.bf $@1
 else
 	{ printf 's/@APP@/'; xxd -p $(DRIP)/native.bf | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(DRIP)/native_rt.bf | tr -d '\n'; printf '/\n'; } > $@0.sed
 	{ cat toolchain/native.bfc; sed -f $@0.sed toolchain/native_boot.bfc; } > $@0.bfc
@@ -453,7 +492,7 @@ else
 	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
 endif
 	chmod +x $@1
-	$@1 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
+	$@1 --allow fs.read,files $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
 	cmp $@1 $@2
 	mv $@1 $@
 
@@ -495,7 +534,7 @@ $(BFZ)/bfz.bf $(BFZ)/check.bf $(BFZ)/runtime.bf: $(BFZ)/%.bf: $(BFZ)/%.bfc $(OUT
 $(BFZ)/bfz $(BFZ)/check: $(BFZ)/%: $(BFZ)/%.bf $(BFZ)/runtime.bf $(DRIP)/native
 	$(DRIP)/native --names $< $(BFZ)/runtime.bf $@.names
 	@for f in $$(sed -n 's/^fn \(tuned\.z_[a-z0-9_]*\).*/\1/p' toolchain/native_lz.bfc); do grep -q " $$f$$" $@.names || { echo "$$f no longer matches the library's function"; exit 1; }; done
-	$(DRIP)/native $< $(BFZ)/runtime.bf $@.new && chmod +x $@.new && mv $@.new $@
+	$(DRIP)/native --allow fs.read,files $< $(BFZ)/runtime.bf $@.new && chmod +x $@.new && mv $@.new $@
 
 $(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
-	$(call NATIVE_BUILD,,$<)
+	$(call NATIVE_BUILD,--allow fs.read,$<)

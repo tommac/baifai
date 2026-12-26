@@ -12,12 +12,14 @@
 ; plus 1, the cell of a newer version, from which this one differs only at the place in the second word, where it has the third. So a
 ; change costs a cell, not a copy; to read an old version, `rr` first makes it the one that has the elements.
 ; Heap: 0 the numbers below, 4096 the program's constants, then two halves of 6 GiB, of which the collector fills one at a time, then 4 GiB
-; for files that are read where they lie; the first 128 KiB there keep the open logs, the list of those files (see `side`) and replies not yet sent.
+; for files that are read where they lie; the first 128 KiB there keep the open logs, the list of those files (see `side`), replies not yet sent, and
+; from 57344 on the lock that this process holds (see `lk`).
 ; Numbers at raw.base + 0 half in use, 8 server state, 16 its type, 24 argc, 32 argv, 40 envp, 48 own path, 56 type table, 64 forwarding
 ; table, 72 its next free entry, 80 and 88 bounds of the half being emptied, 96 second result of a system call, 104 temporary names used,
 ; 112 file steps taken (test builds), 120 end of the half in use, 128 is `side` there, 136 number of uses of logs, 144 bytes of replies not yet sent, 152 and 160 place
 ; and size of the file in memory that `mark` met last, 200 the frame that a fault returns from, or 0, 208 the text of a fault, or 0,
-; 216 the most that each half may hold, or 0, 224 the number of MiB that this comes from, 2048 scratch.
+; 216 the most that each half may hold, or 0, 224 the number of MiB that this comes from, 232 the server state before the line being answered, or 0,
+; 2048 scratch.
 
 fn raw.base()->I:9001
 fn raw.hp()->I:9002
@@ -66,6 +68,9 @@ fn raw.setsl(I)->I:(wadd $0 9041)
 ; the program's cli_crash, and whether it has one
 fn raw.crash([S] S)->(* I [(* S Bytes)] Bytes Bytes):(tup 9042 (list_new (* S Bytes)) b"" b"")
 fn raw.hasc()->B:(== 9043 9043)
+; what the program was granted when it was built: bit 1 io.out, 2 fs.read, 3 clock, 4 rand, 5 net, 6 fs.write, 7 starting programs, 8 storing the files it returns
+fn raw.may()->I:9044
+fn can(I)->B:(!= (band (@raw.may) $0) 0)
 
 ; ---- memory ----
 fn G(I)->I:(wadd (@raw.base) $0)
@@ -271,7 +276,7 @@ fn gc()->I:
         (n (band (wadd (wsub top a) 65535) -65536)) (f (@map 0 (wadd n 0x100000000) 0x1042)))
     (if (< f 0) (@trap 11)
       (let ((_a (@sg 80 a)) (_b (@sg 88 top)) (_c (@sg 64 f)) (_d (@sg 72 (wadd f n))) (_e (@sg 0 b)) (_f (@raw.sethp b)) (_g (@sg 120 (wadd b 0x17bf00000))) (_m (@sg 160 0))
-            (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_i (@frames (@raw.fp)))
+            (_h (@sg 8 (@gcv (@g 16) (@g 8)))) (_h2 (if (== (@g 232) 0) 0 (@sg 232 (@gcv (@g 16) (@g 232))))) (_i (@frames (@raw.fp)))
             (_j (@raw.svc 73 f (wadd n 0x100000000) 0 0 0)) (_k (if (<= n 0x10000000) 0 (@map (wadd a 0x10000000) (wsub n 0x10000000) 0x1052))) (l (wsub (@raw.hp) b)))
         (let ((_l (@unmap 0 0)) (_m (@sg 88 0)) (h (@g 216)) (_n (if (if (> h 0) (> l (wsub h (ushr h 3))) false) (@trap 11) 0)))
           (@raw.setlim (wadd b (@min (if (> h 0) h 0x17b000000) (wadd l (if (< l 0x4000000) 0x8000000 l)))))))))
@@ -391,8 +396,9 @@ fn TRAPS(I)->S:
     (5 "E_LOOP_INVARIANT: loop invariant violated") (6 "E_DEC_NEGATIVE: termination measure < 0") (7 "E_DEC_NOT_DECREASING: termination measure did not decrease")
     (8 "E_TEST_ASSERT: assertion failed") (9 "E_STACK: too many nested calls") (10 "E_HOLE_REACHED: unfilled typed hole reached at runtime")
     (11 "E_HEAP_LIMIT: out of memory") (_ "E_HEAP_LIMIT: byte sequence exceeds 256 MiB"))
-; Replies wait here while more requests have been read already, and are sent before anything that may take long: a flush of the drive, waiting for a
-; lock, another program, a collection of memory, the end.
+; Replies wait here while more requests have been read already. They are sent before a later request changes the disk (`write`, `rename`, `remove`, `apply`), so
+; that a process that dies leaves at most one change nobody was told of, and before anything that may take long: a flush of the drive, waiting for a lock,
+; another program, a collection of memory, the end.
 fn drain()->I:(let ((u (@g 144))) (if (== u 0) 0 (let ((_z (@sg 144 0))) (@wall 1 (@G 0x300010000) u))))
 fn reply(Bytes)->I:
   (let ((n (bytes_len $0)) (d (if (> (wadd (@g 144) n) 65536) (@drain) 0)))
@@ -404,7 +410,7 @@ fn heap.over(S)->S:(str_concat "E_HEAP_LIMIT: memory exceeded " (str_concat $0 "
 fn utrap(I)->I:(let ((_l (@raw.setlim -1))) (@run.fault "E_TRAP: " (@raw.sw $0)))
 fn run.fault(S S)->I:
   (let ((f (@g 200)) (t (@g 208)))
-    (if (== f 0) (let ((_d (@drain)) (_t (if (== t 0) 0 (let ((_a (@wall 2 (@at t) (@len t)))) (@say 2 "\n")))) (_a (@say 2 $0)) (_b (@say 2 $1)) (_c (@say 2 "\n"))) (@quit 3))
+    (if (== f 0) (let ((_d (@drain)) (_t (if (== t 0) 0 (let ((_a (@wall 2 (@at t) (@len t)))) (@say 2 "\n")))) (_a (@say 2 $0)) (_b (@say 2 $1)) (_c (@say 2 "\n")) (_u (@letgo))) (@quit 3))
       (let ((_a (@sg 200 0)) (_b (@sg 208 (@raw.ws (str_concat $0 $1))))) (@raw.back f 0))))
 
 ; ---- system calls (macOS, ARM64) ----
@@ -458,9 +464,9 @@ fn read(S)->OB:
           (if (== $0 "@rand:32") (if (< (@sc 500 (@G 2048) 32 0) 0) (@none) (ok OB (@raw.bw (@mem (@G 2048) 32))))
             (if (@pre b "@dir:") (@dir (@sl b 5 n))
             (if (@pre b "@map:") (let ((f (@open (@sl b 5 n) 0x1000000))) (if (< f 0) (@none) (let ((w (@raw.bw (@mapf f))) (_c (@close f))) (@some1 w))))
-            (if (@pre b "@log:") (@lread b 5 0) (if (@pre b "@logw:") (@lread b 6 1) (if (@pre b "@tail:") (@ltail b)
+            (if (@pre b "@lock:") (if (@can 320) (@hold (@sl b 6 n)) (@none)) (if (@pre b "@log:") (@lread b 5 0) (if (@pre b "@logw:") (@lread b 6 1) (if (@pre b "@tail:") (@ltail b)
               (if (== $0 "-") (@some1 (@raw.bw (@whole 0)))
-                (let ((f (@open b 0x1000000))) (if (< f 0) (@none) (let ((w (@raw.bw (@whole f))) (_c (@close f))) (@some1 w)))))))))))))))
+                (let ((f (@open b 0x1000000))) (if (< f 0) (@none) (let ((w (@raw.bw (@whole f))) (_c (@close f))) (@some1 w))))))))))))))))
 ; own path without links: F_GETPATH on the open file
 fn ownpath(I)->I:
   (let ((p (wadd (@g 48) 16)) (f (@sc 5 p 0x1000000 0)))
@@ -496,30 +502,36 @@ fn rand()->I:(let ((_a (@sc 500 (@G 2048) 8 0))) (@g 2048))
 fn emit(S)->I:(if (== $0 "") 0 (let ((_a (@say 1 $0))) (@say 1 "\n")))
 
 ; ---- other programs: "@proc:" and the arguments, separated by tabs; $1 is its input, the result its output ----
+; A program that was started may do all that its user may, so this is a permission of its own.
 type SB = (+ S Bytes)
 fn net(S Bytes)->SB:
   (let ((b (@by $0)) (n (bytes_len b)))
-    (if (== (@pre b "@proc:") false) (err SB "E_CAPABILITY: unsupported endpoint")
+    (if (== (@pre b "@proc:") false) (err SB "E_CAPABILITY: unsupported endpoint") (if (== (@can 128) false) (err SB "E_CAPABILITY: this program was built without --allow proc")
       (let ((v (@cs (@sl b 6 n))) (w (@raw.bw (@run (@raw.at v) (wadd (@raw.at v) (wsub n 6)) (@raw.at $1) (bytes_len $1)))) (s (@raw.ld4 (@G 2048))))
         (if (== (@raw.wb w) -1) (err SB "E_IO: cannot start it")
-          (if (== s 0) (ok SB w) (err SB (if (== (bytes_len w) 0) "E_PROC" (@raw.sw (@raw.wb w)))))))))
+          (if (== s 0) (ok SB w) (err SB (if (== (bytes_len w) 0) "E_PROC" (@raw.sw (@raw.wb w))))))))))
 ; both ends of a pipe: read | write << 32
 fn pipe()->I:(let ((r (@sc 42 0 0 0))) (if (< r 0) r (bor r (shl (@g 96) 32))))
 fn fork()->I:(let ((p (@sc 2 0 0 0))) (if (== (@g 96) 1) 0 p))
 fn run(I I I I)->I:
-  (let ((_d (@drain)) (v (@alloc 520)) (c (@args $0 $1 v 0)) (p (@pipe)) (q (@pipe)) (pr (band p 0xffffffff)) (pw (ushr p 32)) (qr (band q 0xffffffff)) (qw (ushr q 32)))
-    (if (| (== c 0) (| (< p 0) (< q 0))) -1
-      (let ((k (@fork)))
-        (if (== k 0)
-          (let ((_a (@sc 90 pr 0 0)) (_b (@sc 90 qw 1 0)) (_c (@close pr)) (_d (@close pw)) (_e (@close qr)) (_f (@close qw))) (@exec v))
-          (let ((_a (@close pr)) (_b (@close qw)) (_c (@wall pw $2 $3)) (_d (@close pw)) (w (@whole qr)) (_e (@close qr)) (_f (@wait k))) (if (< k 0) -1 w))))))
+  (let ((_d (@drain)) (v (@alloc 520)) (c (@args $0 $1 v 0)))
+    (if (| (== c 0) (== (@raw.ld1 $0) 0)) -1
+      (let ((p (@pipe)) (q (@pipe))) (if (| (< p 0) (< q 0)) (let ((_a (@unpipe p)) (_b (@unpipe q))) -1) (@runp v $2 $3 p q)))))
+fn unpipe(I)->I:(if (< $0 0) 0 (let ((_a (@close (band $0 0xffffffff)))) (@close (ushr $0 32))))
+; starts the program with the arguments at $0 on the pipes $3 and $4: what it writes when it gets the $2 bytes at $1
+fn runp(I I I I I)->I:
+  (let ((pr (band $3 0xffffffff)) (pw (ushr $3 32)) (qr (band $4 0xffffffff)) (qw (ushr $4 32)) (k (@fork)))
+    (if (== k 0)
+      (let ((_a (@sc 90 pr 0 0)) (_b (@sc 90 qw 1 0)) (_c (@close pr)) (_d (@close pw)) (_e (@close qr)) (_f (@close qw))) (@exec $0))
+      (let ((_a (@close pr)) (_b (@close qw)) (_c (@wall pw $1 $2)) (_d (@close pw)) (w (@whole qr)) (_e (@close qr)) (_f (@wait k))) (if (< k 0) -1 w))))
 fn wait(I)->I ~ 0:(if (== (@raw.svc 7 $0 (@G 2048) 0 0 0) -4) (@wait $0) 0)
-; Splits the text between $0 and $1 at tabs, in place: at most 63 addresses at $2, then 0. Returns how many.
+; Splits the text between $0 and $1 at tabs, in place: the addresses at $2, then 0. Returns how many. 0 stands for more than 63, or a zero byte in the
+; text, which would end an argument early: a program must never start with other arguments than those it was given.
 fn args(I I I I)->I ~ 0:
-  (let ((p (wadd $2 (wmul $3 8))))
-    (if (| (>= $0 $1) (| (== $3 63) (== (@raw.ld1 $0) 0))) (let ((_a (@raw.st8 p 0))) $3)
-      (if (== (@raw.ld1 $0) 9) (@args (wadd $0 1) $1 $2 $3)
-        (let ((e (@word $0 $1)) (_a (@raw.st8 p $0)) (_b (@raw.st1 e 0))) (@args (wadd e 1) $1 $2 (wadd $3 1))))))
+  (let ((p (wadd $2 (wmul $3 8))) (e (@word $0 $1)))
+    (if (== $3 63) 0
+      (let ((_a (@raw.st8 p $0)) (_b (@raw.st8 (wadd p 8) 0)))
+        (if (>= e $1) (wadd $3 1) (if (== (@raw.ld1 e) 0) 0 (let ((_c (@raw.st1 e 0))) (@args (wadd e 1) $1 $2 (wadd $3 1))))))))
 fn word(I I)->I ~ 0:(if (>= $0 $1) $1 (let ((c (@raw.ld1 $0))) (if (| (== c 9) (== c 0)) $0 (@word (wadd $0 1) $1))))
 fn has(I I)->B ~ 0:(let ((c (@raw.ld1 $0))) (if (== c $1) true (if (== c 0) false (@has (wadd $0 1) $1))))
 fn exec(I)->I:
@@ -567,12 +579,14 @@ fn trim(Bytes I)->I ~ 0:(if (<= $1 1) $1 (if (== (@b0 $0 (- $1 1)) 47) (@trim $0
 fn cut(Bytes I)->I ~ 0:(if (<= $1 0) 0 (if (== (@b0 $0 (- $1 1)) 47) $1 (@cut $0 (- $1 1))))
 fn parent(Bytes)->Bytes:(let ((n (@cut $0 (@trim $0 (bytes_len $0))))) (if (== n 0) b"2e" (@sl $0 0 (@trim $0 n))))
 fn odir(Bytes)->I:(@open $0 0x1100000)
+; whether what `stat` left at 2048 and at 2304 is one file
+fn twin()->B:(& (== (@g 2056) (@g 2312)) (== (@raw.ld4 (@G 2048)) (@raw.ld4 (@G 2304))))
 ; Flushes the directory that was open before the change, and its successor if the path at $1 now leads elsewhere.
 fn flushd(I I)->I:
   (let ((r (@step 1001 $0 0 0)) (a (@sc 339 $0 (@G 2048) 0)) (b (@sc 338 $1 (@G 2304) 0)))
     (if (< r 0) r
       (if (| (< a 0) (< b 0)) 0
-        (if (& (== (@g 2056) (@g 2312)) (== (@raw.ld4 (@G 2048)) (@raw.ld4 (@G 2304)))) 0
+        (if (@twin) 0
           (let ((f (@sc 5 $1 0x1100000 0))) (if (< f 0) 0 (let ((q (@flush f)) (_c (@close f))) q)))))))
 fn fin(I Bytes)->SO:
   (let ((d (@cs $1)) (e (@flushd $0 (@raw.at d))) (_c (@close $0))) (if (< e 0) (@bad "E_UNSURE" "named, but a power cut may undo it" e) (ok SO true)))
@@ -583,7 +597,7 @@ fn new(Bytes I)->(* I Bytes) ~ 0:
 fn wsteps(I I I)->I ~ 0:
   (if (<= $2 0) 0 (let ((k (@step 4 $0 $1 $2))) (if (> k 0) (@wsteps $0 (wadd $1 k) (wsub $2 k)) (if (== k -4) (@wsteps $0 $1 $2) (if (== k 0) -28 k)))))
 fn write(S Bytes B)->SO:
-  (let ((b (@by $0)) (n (bytes_len b)) (d (== (@b0 b (- n 1)) 47)))
+  (let ((_d (@drain)) (b (@by $0)) (n (bytes_len b)) (d (== (@b0 b (- n 1)) 47)))
     (if (@pre b "@log:") (@lwrite b $1 $2) (if (@pre b "@tail:") (@lcut b) (if (| (@pre b "@order:") (@pre b "@loose:")) (@spill (@sl b 7 n) $1 (if (@pre b "@order:") 1 2))
     (if (| (== (@okp b) false) (& d (> (bytes_len $1) 0))) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs b)) (dir (@parent b)))
@@ -605,7 +619,7 @@ fn file(I Bytes Bytes Bytes B I)->SO:
         (if (>= e 0) (if (== $5 0) (@fin $0 $1) (let ((_c (@close $0))) (ok SO true)))
           (let ((_u (@sc 10 (@raw.at (.1 t)) 0 0)) (_c (@close $0))) (if (& (== e -17) (== $4 false)) (ok SO false) (@bad "E_IO" "write; the name is unchanged" e)))))))
 fn rename(S S)->SO:
-  (let ((a (@by $0)) (b (@by $1)))
+  (let ((_d (@drain)) (a (@by $0)) (b (@by $1)))
     (if (| (== (@okp a) false) (== (@okp b) false)) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs a)) (q (@cs b)) (da (@parent a)) (db (@parent b)))
         (if (== (@lstat p) -2) (ok SO false)
@@ -620,12 +634,45 @@ fn ren2(I I I Bytes Bytes Bytes)->SO:
       (if (< h 0) (@bad "E_UNSURE" "renamed, but a power cut may undo it" h) (ok SO true))))
 ; One file, link or empty directory. The removal is not flushed: a power cut may bring the name back.
 fn remove(S)->SO:
-  (let ((b (@by $0)))
+  (let ((_d (@drain)) (b (@by $0)))
     (if (== (@okp b) false) (@bad "E_PATH" "not a writable path" 0)
       (let ((p (@cs b)) (s (@lstat p)) (d (@isdir)))
         (if (< s 0) (if (| (== s -2) (== s -20)) (ok SO false) (@bad "E_IO" "remove" s))
           (let ((r (@step (if d 137 10) (@raw.at p) 0 0)))
             (if (>= r 0) (ok SO true) (if (== r -2) (ok SO false) (if (| (== r -66) (== r -17)) (@bad "E_NOT_EMPTY" "directory has entries" 0) (@bad "E_IO" "remove" r)))))))))
+
+; ---- one writer at a time ----
+; Who reads a file, changes what it says and stores it again would undo what another process has stored in between. So the lock of a file NAME is the file
+; .NAME.lock beside it, which is never replaced: a lock on NAME itself would stay with the contents that the next writer throws away.
+;   fs_read "@lock:PATH"   waits until nobody else has the lock of PATH: b"", or none if it cannot be had. It is held until the files that this call of cli_main
+;                          or serve_line returns are stored, or PATH alone if it is one of them, so return PATH first. One lock at a time: another one gives none.
+; Every file that a program returns is stored under its lock. The holder takes the name of the lock file away before it lets go, so whoever gets the lock
+; looks whether the name still leads to the file it has open. A killed process leaves the name behind, which does no harm. `lk`: open file + 1, or 0; 16 its name.
+fn lk()->I:(@G 0x30000e000)
+fn lname(Bytes)->Bytes:(let ((n (bytes_len $0)) (k (@cut $0 n))) (@cs (@bcat (@bcat (@sl $0 0 k) b"2e") (@bcat (@sl $0 k n) b"2e6c6f636b"))))
+; the open file under the lock this process has, or -1
+fn mine()->I:(if (== (@g 128) 0) -1 (wsub (@raw.ld8 (@lk)) 1))
+; 0, or why not
+fn flock(I)->I ~ 0:
+  (let ((r (@step 131 $0 6 0)) (_d (if (== r -35) (@drain) 0)) (s (if (== r -35) (@step 131 $0 2 0) r))) (if (== s -4) (@flock $0) s))
+; The file of the lock with the name at $0, open and locked, after $1 tries at most. -9999: this process has it already, -9998: it has another one and may not wait
+; ($2 is 0), else an error. Where a file system knows no locks (-45, -102, -22, -78) or has none left (-77), all go on without. Some lock only what is open for writing.
+fn lget(I I I)->I ~ 0:
+  (let ((w (@step 5 $0 0x1000202 438)) (f (if (== w -13) (@step 5 $0 0x1000200 438) w)))
+    (if (< f 0) f
+      (let ((m (@mine)) (o (if (< m 0) false (let ((a (@sc 339 f (@G 2048) 0)) (b (@sc 339 m (@G 2304) 0))) (if (& (== a 0) (== b 0)) (@twin) false)))))
+        (if (| o (& (>= m 0) (== $2 0))) (let ((_c (@close f))) (if o -9999 -9998))
+          (let ((r (@flock f)))
+            (if (| (| (== r -45) (== r -102)) (| (== r -22) (| (== r -77) (== r -78)))) f
+              (let ((a (@sc 339 f (@G 2048) 0)) (b (@sc 338 $0 (@G 2304) 0)))
+                (if (if (& (== r 0) (& (== a 0) (== b 0))) (@twin) false) f
+                  (let ((_c (@close f))) (if (< r 0) r (if (<= $1 0) -35 (@lget $0 (wsub $1 1) $2))))))))))))
+; the name at $0 goes first, then the lock on file $1
+fn lput(I I)->I:(let ((_u (@step 10 $0 0 0))) (@close $1))
+fn letgo()->I:(let ((m (@mine))) (if (< m 0) 0 (let ((_s (@raw.st8 (@lk) 0))) (@lput (wadd (@lk) 16) m))))
+fn hold(Bytes)->OB:
+  (let ((_s (@side)) (n (@lname $0)) (f (@lget (@raw.at n) 10000 0)))
+    (if (== f -9999) (ok OB b"") (if (< f 0) (@none) (let ((_n (@raw.copy (wadd (@lk) 16) (@raw.at n) (bytes_len n))) (_f (@raw.st8 (@lk) (wadd f 1)))) (ok OB b"")))))
 
 ; ---- append logs that many processes share ----
 ; The file PATH~ holds two numbers: the end of what is on the drive, and the end of what is written. Both lie in a shared mapping, so asking
@@ -668,7 +715,7 @@ fn lold(I I)->I ~ 0:(if (>= $1 4) $0 (let ((e (wadd (@side) (wmul $1 2048)))) (@
 fn lopen(Bytes)->I:
   (let ((n (bytes_len $0)) (h (if (| (== n 0) (> n 1000)) 0 (@lhas (@raw.at $0) n 0))) (k (wadd (@g 136) 1)) (_k (@sg 136 k)))
     (if (| (== n 0) (> n 1000)) 0 (if (!= h 0) (let ((_t (@sf h 48 k))) h)
-      (let ((e (@lold (@side) 1)) (_c (@lclose e)) (f0 (@open $0 0x1000002)) (ro (| (== f0 -13) (| (== f0 -30) (== f0 -1)))) (f (if ro (@open $0 0x1000000) f0)))
+      (let ((e (@lold (@side) 1)) (_c (@lclose e)) (f0 (if (@can 64) (@open $0 0x1000002) -13)) (ro (| (== f0 -13) (| (== f0 -30) (== f0 -1)))) (f (if ro (@open $0 0x1000000) f0)))
         (if (< f 0) 0
           (let ((s (@size f)) (reg (== (band (@ld2 (@G 2052)) 61440) 32768)))
             (if (| (< s 64) (== reg false)) (let ((_x (@close f))) 0)
@@ -754,13 +801,22 @@ fn fault.quit(I)->I:
 ; ---- the program ----
 fn argv(I I [S])->[S] ~ 0:(if (>= $0 $1) $2 (@argv (wadd $0 1) $1 (list_push $2 (@raw.sw (@zstr (@raw.ld8 (wadd (@g 32) (wmul $0 8))))))))
 fn out(I Bytes)->I:(@wall $0 (@raw.at $1) (bytes_len $1))
-; the files a program returns: directories as needed, then a temporary name and a rename. 0 or an error number.
+; The files a program returns, each stored whole: directories as needed, its lock, a temporary name and a rename. 0, or an error number, with the reason at 208
+; when the program has cli_crash, else told. A name that starts with "@try:" may fail.
 fn apply([(* S Bytes)] I)->I ~ 0:
-  (match (list_get $0 $1) ((_) 0) ((x) (let ((r (@save (@by (.0 x)) (.1 x)))) (if (< r 0) r (@apply $0 (wadd $1 1))))))
+  (match (list_get $0 $1) ((_) 0)
+    ((x) (let ((_d (@drain)) (b (@by (.0 x))) (may (@pre b "@try:")) (r (if (@can 256) (@save (if may (@sl b 5 (bytes_len b)) b) (.1 x)) -9997))) (if (& (< r 0) (== may false)) (@undone (.0 x) r) (@apply $0 (wadd $1 1))))))
 fn save(Bytes Bytes)->I:
-  (let ((_d (@dirs $0 1)) (t (@tmp $0 ".tmp.")) (p (@cs $0)) (f (@sc 5 (@raw.at t) 0x1000a01 420)))
+  (let ((_d (@dirs $0 1)) (l (@lname $0)) (k (@lget (@raw.at l) 10000 1)))
+    (if (if (< k 0) (!= k -9999) false) k (let ((r (@store $0 $1)) (_u (if (== k -9999) (@letgo) (@lput (@raw.at l) k)))) r)))
+fn store(Bytes Bytes)->I:
+  (let ((t (@tmp $0 ".tmp.")) (p (@cs $0)) (f (@step 5 (@raw.at t) 0x1000a01 420)))
     (if (< f 0) f
-      (let ((a (@out f $1)) (b (@sc 95 f 0 0)) (c (@close f)) (e (@min a (@min b c))) (r (if (< e 0) e (@sc 128 (@raw.at t) (@raw.at p) 0))) (_u (if (< r 0) (@sc 10 (@raw.at t) 0 0) 0))) r)))
+      (let ((a (@wsteps f (@raw.at $1) (bytes_len $1))) (b (if (< a 0) a (@step 95 f 0 0))) (c (@close f)) (e (if (< b 0) b c)) (r (if (< e 0) e (@step 128 (@raw.at t) (@raw.at p) 0))) (_u (if (< r 0) (@sc 10 (@raw.at t) 0 0) 0))) r)))
+fn undone(S I)->I:
+  (let ((w (if (== $1 -9997) (str_concat (str_concat "E_CAPABILITY: cannot write '" $0) "': this program was built without --allow files")
+             (str_concat (str_concat "E_IO: cannot write '" $0) (str_concat (str_concat "': " (@errs (wsub 0 $1))) (str_concat (str_concat " (os error " (i64_to_str (wsub 0 $1))) ")")))))
+        (_t (if (@raw.hasc) (let ((_l (@raw.setlim -1)) (_m (@sg 120 (wadd (@g 0) 0x17ff00000)))) (@sg 208 (@raw.ws w))) (let ((_d (@drain)) (_a (@say 2 w))) (@say 2 "\n"))))) $1)
 fn dirs(Bytes I)->I ~ 0:
   (let ((c (@b0 $0 $1))) (if (< c 0) 0 (let ((_m (if (== c 47) (@mkdir (@sl $0 0 $1)) 0))) (@dirs $0 (wadd $1 1)))))
 fn mkdir(Bytes)->I:(let ((p (@cs $0))) (@sc 136 (@raw.at p) 493 0))
@@ -770,16 +826,19 @@ fn main()->I ~ 0:
       (let ((c (@run.cli a)) (t (@g 208))) (if (== t 0) c (@run.done (@raw.crash a (@raw.sw t)))))))
 ; `if` keeps these two functions from being put in line, where they would have no frame of their own.
 fn run.cli([S])->I:(let ((_f (if (@raw.hasc) (@sg 200 (@raw.fp)) 0)) (r (@raw.cli $0)) (_g (@sg 200 0))) (@run.done r))
+; A line whose files cannot be stored has changed nothing: the state is again what it was, and the answer is the one to a fault.
 fn run.line(Bytes)->I:
-  (let ((_f (if (@raw.hasc) (@sg 200 (@raw.fp)) 0)) (r (@raw.line (@raw.sw (@raw.wb $0)))) (_g (@sg 200 0)) (e (@apply (.0 r) 0)) (_o (if (< e 0) 0 (@reply (.1 r))))) (if (< e 0) 0 1))
-; writes what a command returned, and gives the exit code
+  (let ((_f (if (@raw.hasc) (@sg 200 (@raw.fp)) 0)) (_k (@sg 232 (@g 8))) (r (@raw.line (@raw.sw (@raw.wb $0)))) (_g (@sg 200 0)) (e (@apply (.0 r) 0)) (_l (@letgo)) (_b (if (< e 0) (@sg 8 (@g 232)) 0)) (_c (@sg 232 0))
+        (_o (if (< e 0) 0 (@reply (.1 r))))) (if (< e 0) (if (@raw.hasc) 0 (@quit 1)) 1))
+; Writes what a command returned, and gives the exit code. If a file cannot be stored nothing is told that may say otherwise: cli_crash makes the answer,
+; or there is none.
 fn run.done((* I [(* S Bytes)] Bytes Bytes))->I:
-  (let ((e (@apply (.1 $0) 0)) (_e (if (< e 0) (@say 2 "E_IO: atomic write failed\n") 0)) (_o (@out 1 (.2 $0))) (_p (@out 2 (.3 $0)))) (if (< e 0) 1 (.0 $0)))
+  (let ((e (@apply (.1 $0) 0)) (_l (@letgo))) (if (< e 0) 1 (let ((_o (@out 1 (.2 $0))) (_p (@out 2 (.3 $0)))) (.0 $0))))
 ; After a fault line $0 gets the answer that cli_crash has for it, and the server goes on with the state it had before that line. A fault within
 ; the collector (88 is not 0) leaves no state to go on with.
 fn run.on(Bytes)->B:
   (let ((r (@raw.crash (list S "" "serve" (@raw.sw (@raw.wb $0))) (@raw.sw (@g 208)))) (_o (@reply (.2 r))) (_q (if (== (@g 88) 0) 0 (let ((_d (@drain))) (@quit (.0 r)))))
-        (_t (@sg 208 0)) (_m (@sg 120 (wadd (@g 0) 0x17bf00000))) (_s (@raw.setsl (wsub (@raw.fp) 0x1fe00000))) (_l (@raw.setlim 0))) true)
+        (_u (@letgo)) (_t (@sg 208 0)) (_k (@sg 232 0)) (_m (@sg 120 (wadd (@g 0) 0x17bf00000))) (_s (@raw.setsl (wsub (@raw.fp) 0x1fe00000))) (_l (@raw.setlim 0))) true)
 ; Lines of input, one at a time: $0 what was read, $1 where the next line starts.
 fn serve(Bytes I)->I ~ 0:
   (let ((n (bytes_len $0)) (k (@nl (wadd (@raw.at $0) $1) (wadd (@raw.at $0) $1) (wadd (@raw.at $0) n))))

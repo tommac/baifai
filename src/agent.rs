@@ -896,7 +896,7 @@ pub fn language_schema() -> Value {
                 "native-measure-induction",
                 "native-adversary"
             ],
-            "tier_2": "SMT-LIB 2.6 QF_BV (z3 / bitwuzla / cvc5)",
+            "tier_2": "SMT-LIB 2.6 QF_BV (--emit-smt2); a solver may propose a counterexample, never a proof",
             "certificates": ["proven", "bounded_pass", "refuted", "claimed"],
             "claimed": "stored in the file, not checked in this run; see `verdict`",
             "strict_total_gate": "baifai build-total / baifai check --strict-total (embeds FLAG_TOTAL_PROVEN = 0x0004)"

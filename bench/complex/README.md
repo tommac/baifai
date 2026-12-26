@@ -4,6 +4,8 @@
 
 > **BAIFAI's own language, measured on 2026-12-24:** nine programs take 117% more visible tokens than in Python. [Results and where the text goes](RESULTS-own-language.md).
 
+> **Changing larger programs, measured on 2026-12-25:** reading and replacing single functions by name takes 14% to 21% fewer tokens in all with Opus and 5% to 13% fewer with Sonnet than ordinary Python, at 25% to 36% less cost. The way of working brings this, not the spelling. On programs that nothing was tuned on, the claim failed: 42 of 56 runs were right against 56 with Python, because two of eight programs met something the short form didn't have. On the other six, picked afterwards and so no proof, every run was right with 18% to 28% fewer tokens. Reading only the part that matters took 35% to 37% fewer tokens there, and writing new programs is level. [Results](RESULTS-short-change.md).
+>
 > **Without the human way of structuring a program, measured on 2026-12-24:** 18 functions about related data take 64% to 74% fewer visible tokens than in Python, with the same answers. They run in Dripstone, not yet in BAIFAI. [Results and limits](RESULTS-derived.md).
 
 Does the same work cost fewer provider tokens in BAIFAI than in Python? Each task was done in both, by Haiku 5.5, Sonnet 5.6 and Opus 5.6 at low effort, twice. Every attempt is kept in `runs/`, failures included. Totals include thinking, tool results, repeated context and the text that explains BAIFAI.

@@ -19,7 +19,7 @@ pick(lots sku n)
   for l in lots
     if l.sku != sku or rest == 0: left += l
     else
-      k = min(l.qty rest); rest -= k; taken += (l.day k)
+      k = min(l.qty rest); rest -= k; taken += [(l.day k)]
       if l.qty > k: left += Lot(sku l.qty - k l.day)
   (taken left)
 value(lots prices)

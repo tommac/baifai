@@ -4,33 +4,7 @@ use baifai::ir::{Inst, InstOp, Module, Type};
 use baifai::vm::{run_tests, VmConfig};
 use baifai::Compiler;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("baifai2-test-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("scratch dir");
-        Self(path)
-    }
-
-    fn cache(&self) -> PathBuf {
-        self.0.join("cache.json")
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use std::path::Path;
 
 fn compile_wire_ok(doc: &Value) -> baifai::ir::Module {
     let bytes = serde_json::to_vec(doc).unwrap();
@@ -279,6 +253,36 @@ fn contracts_and_measures_type_dominators_first_too() {
     }
 }
 
+/// A brief gives the types that the checker found. The hole is in b1, after b3 and b2.
+#[test]
+fn a_hole_after_blocks_with_a_higher_index_knows_every_type() {
+    let doc = json!({"ir_version": 2, "name": "late", "declarations": [{"k": "fn", "bind": "f",
+    "in": ["i64"], "out": "i64", "body": {"b": [
+        {"t": ["jmp", [3]]},
+        {"i": [[3, "tup", "%2", true], [1, "hole", 0, "i64", "%2", "%3"]], "t": ["ret", "%1"]},
+        {"i": [[2, "copy", "%0"]], "t": ["jmp", [1]]},
+        {"i": [[0, "wadd", "$0", 7]], "t": ["jmp", [2]]}
+    ]}}]});
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    let result = Compiler::without_cache().compile_wire(&bytes, "late.bf2.json");
+    let brief = serde_json::to_value(&result.holes[0]).unwrap();
+    let hints: Vec<&Value> = brief["hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| &h["type"])
+        .collect();
+    assert_eq!(
+        hints,
+        [&json!("i64"), &json!({"tuple": ["i64", "bool"]})],
+        "{brief}"
+    );
+    assert!(
+        !brief["in_scope"].to_string().contains("unknown"),
+        "{brief}"
+    );
+}
+
 #[test]
 fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
     let module = compile_wire_ok(&json!({
@@ -371,34 +375,6 @@ fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
     assert_eq!(witness.operands[0].reference, "%0");
     assert_eq!(witness.operands[0].value, json!(42));
     assert_eq!(witness.operands[1].value, json!(99));
-}
-
-#[test]
-fn persistent_content_addressed_cache_reuses_valid_nodes() {
-    let scratch = ScratchDir::new();
-    let module = compile_wire_ok(&json!({
-        "ir_version": 2,
-        "name": "cached",
-        "declarations": [{
-            "k": "fn",
-            "bind": "id",
-            "in": ["i64"],
-            "out": "i64",
-            "body": {"b": [{"t": ["ret", "$0"]}]}
-        }]
-    }));
-    let bytes = encode_module(&module).unwrap();
-    let first = Compiler::new(Some(scratch.cache())).compile_bytes(&bytes, "cached.bf");
-    assert!(first.success());
-    assert_eq!(first.cache_stats.misses, 1);
-
-    let second = Compiler::new(Some(scratch.cache())).compile_bytes(&bytes, "cached.bf");
-    assert!(second.success());
-    assert_eq!(second.cache_stats.hits, 1);
-    assert_eq!(second.cache_stats.misses, 0);
-
-    let decoded = decode_module(&bytes).unwrap();
-    assert_eq!(decoded.program_id(), module.program_id());
 }
 
 #[test]

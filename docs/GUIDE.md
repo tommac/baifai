@@ -456,7 +456,7 @@ test prints eff(io.out):(@greet "BAIFAI")
 fn shout(S)->U:(emit $0)
 ```
 
-Only programs built with the native backend write to a real disk. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
+Only programs built with the native backend, and granted `fs.write` there, write to a real disk. [The reference](https://github.com/tommac/baifai/blob/main/docs/LANGUAGE.md#4-effects-capabilities-and-test-mocks) has the rules, and [Dripstone](https://github.com/tommac/baifai/blob/main/dripstone/README.md), a database, is a complete example.
 
 ## Lists, maps, text and bytes
 

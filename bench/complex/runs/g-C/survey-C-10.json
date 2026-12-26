@@ -1,0 +1,32 @@
+{
+ "kind": "survey",
+ "model": "sonnet",
+ "topic": "a scoreboard for a bowling game",
+ "source": "def new_game(players):\n    names = []\n    for player in players:\n        name = player.strip()\n        if not name:\n            raise ValueError(\"player name is empty\")\n        if name in names:\n            raise ValueError(\"duplicate player: \" + name)\n        names.append(name)\n    if not names:\n        raise ValueError(\"at least one player is required\")\n    return {\n        \"order\": names,\n        \"rolls\": {name: [] for name in names},\n        \"turn\": 0,\n    }\n\n\ndef _split_frames(rolls):\n    frames = []\n    index = 0\n    while index < len(rolls) and len(frames) < 9:\n        if rolls[index] == 10:\n            frames.append([10])\n            index += 1\n        else:\n            frames.append(rolls[index:index + 2])\n            index += 2\n    if index < len(rolls):\n        frames.append(rolls[index:])\n    return frames\n\n\ndef _frame_complete(frame, number):\n    if number < 9:\n        return len(frame) == 2 or frame == [10]\n    if len(frame) == 3:\n        return True\n    return len(frame) == 2 and sum(frame) < 10\n\n\ndef _pins_standing(frames):\n    if not frames or _frame_complete(frames[-1], len(frames) - 1):\n        return 10\n    frame = frames[-1]\n    standing = 10\n    for pins in frame:\n        standing -= pins\n        if standing == 0:\n            standing = 10\n    return standing\n\n\ndef _is_finished(rolls):\n    frames = _split_frames(rolls)\n    return len(frames) == 10 and _frame_complete(frames[9], 9)\n\n\ndef _frame_scores(rolls):\n    scores = []\n    index = 0\n    for number, frame in enumerate(_split_frames(rolls)):\n        if number == 9:\n            score = sum(frame) if _frame_complete(frame, number) else None\n        elif frame == [10] or sum(frame) == 10:\n            window = rolls[index:index + 3]\n            score = sum(window) if len(window) == 3 else None\n        elif len(frame) == 2:\n            score = sum(frame)\n        else:\n            score = None\n        scores.append(score)\n        index += len(frame)\n    return scores\n\n\ndef _running_totals(rolls):\n    totals = []\n    total = 0\n    for score in _frame_scores(rolls):\n        if score is None:\n            break\n        total += score\n        totals.append(total)\n    return totals\n\n\ndef _marks(frame, number):\n    marks = []\n    standing = 10\n    fresh = True\n    for pins in frame:\n        if pins == 10 and fresh:\n            marks.append(\"X\")\n        elif pins == standing:\n            marks.append(\"/\")\n        elif pins == 0:\n            marks.append(\"-\")\n        else:\n            marks.append(str(pins))\n        standing -= pins\n        fresh = standing == 0\n        if fresh:\n            standing = 10\n    if number < 9 and marks == [\"X\"]:\n        return \" X\"\n    return \" \".join(marks)\n\n\ndef current_player(game):\n    order = game[\"order\"]\n    if all(_is_finished(game[\"rolls\"][name]) for name in order):\n        return None\n    return order[game[\"turn\"]]\n\n\ndef roll(game, pins):\n    name = current_player(game)\n    if name is None:\n        raise ValueError(\"the game is over\")\n    rolls = game[\"rolls\"][name]\n    standing = _pins_standing(_split_frames(rolls))\n    if not isinstance(pins, int) or not 0 <= pins <= standing:\n        raise ValueError(f\"pins must be between 0 and {standing}\")\n    updated = rolls + [pins]\n    frames = _split_frames(updated)\n    turn = game[\"turn\"]\n    if _frame_complete(frames[-1], len(frames) - 1):\n        turn = (turn + 1) % len(game[\"order\"])\n    return {\n        \"order\": game[\"order\"],\n        \"rolls\": {**game[\"rolls\"], name: updated},\n        \"turn\": turn,\n    }\n\n\ndef play(players, pin_sequence):\n    game = new_game(players)\n    for pins in pin_sequence:\n        game = roll(game, pins)\n    return game\n\n\ndef standings(game):\n    table = []\n    for name in game[\"order\"]:\n        totals = _running_totals(game[\"rolls\"][name])\n        table.append((name, totals[-1] if totals else 0))\n    table.sort(key=lambda row: (-row[1], row[0]))\n    ranked = []\n    place = 0\n    previous = None\n    for position, (name, score) in enumerate(table, start=1):\n        if score != previous:\n            place = position\n            previous = score\n        ranked.append((place, name, score))\n    return ranked\n\n\ndef render(game):\n    width = max(len(name) for name in game[\"order\"])\n    lines = []\n    for name in game[\"order\"]:\n        rolls = game[\"rolls\"][name]\n        frames = _split_frames(rolls)\n        totals = _running_totals(rolls)\n        marks = []\n        sums = []\n        for number in range(10):\n            size = 5 if number == 9 else 3\n            mark = _marks(frames[number], number) if number < len(frames) else \"\"\n            total = str(totals[number]) if number < len(totals) else \"\"\n            marks.append(mark.ljust(size))\n            sums.append(total.rjust(size))\n        lines.append(name.ljust(width) + \" |\" + \"|\".join(marks) + \"|\")\n        lines.append(\" \" * width + \" |\" + \"|\".join(sums) + \"|\")\n    return \"\\n\".join(lines)\n\n\ndef max_possible(game, name):\n    rolls = list(game[\"rolls\"][name])\n    while not _is_finished(rolls):\n        rolls.append(_pins_standing(_split_frames(rolls)))\n    return _running_totals(rolls)[-1]\n",
+ "calls": [
+  "play(['Ann', 'Bob'], [10, 3, 7, 4, 0])",
+  "standings(play(['Ann', 'Bob', 'Cid'], [10, 10, 0, 0, 5, 5, 3, 4, 0, 0]))",
+  "render(play(['Ann', 'Bob'], [10, 0, 10, 10, 5, 4, 7, 3, 0, 0]))",
+  "render(play(['Solo'], [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]))",
+  "render(play(['Solo'], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 3, 7]))",
+  "render(play(['Solo'], [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 10]))",
+  "current_player(play(['Solo'], [1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 3, 4]))",
+  "max_possible(play([' Ann ', 'Bob'], [7, 2, 10, 0, 10]), 'Ann')",
+  "max_possible(play(['Solo'], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 4]), 'Solo')",
+  "roll(new_game(['Zed', 'Amy']), 0)",
+  "new_game(['Ann', ' Ann '])",
+  "roll(play(['Solo'], [6]), 5)"
+ ],
+ "usage": [
+  {
+   "input": 932,
+   "output": 1863,
+   "thinking": 0
+  },
+  {
+   "input": 2735,
+   "output": 603,
+   "thinking": 0
+  }
+ ]
+}

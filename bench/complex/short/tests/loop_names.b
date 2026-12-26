@@ -2,13 +2,13 @@
 rec P a b
 f(es)
   o = []
-  for es (d a): o += a
+  for es (d a): o += [a]
   for es (d a)
-    o += "{d}{a}"
-  for {"k": "v"} k v: o += k + v
-  for i (e) in enumerate(es): o += "{i}{e.1}"
-  for (e) in es: o += e.1
-  for es: o += it.1
+    o += ["{d}{a}"]
+  for {"k": "v"} k v: o += [k + v]
+  for i (e) in enumerate(es): o += ["{i}{e.1}"]
+  for (e) in es: o += [e.1]
+  for es: o += [it.1]
   o
 g(m) = [k + v for (k) (v) in m.items()]
 part(p) = p.b == none

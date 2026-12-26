@@ -35,7 +35,7 @@ queue(ts m)                          # what a condition says about q counts for 
   q = {}
   for t in ts
     if len(q.get(t [])) > 0 and q[t][0] != m: q[t] = q[t][1:]
-    q[t] += m
+    q[t] += [m]
   q
 ? rounds([("a" [1 2]) ("z" [9]) ("b" [3])]) == ["A" "B3"]
 ? rounds([]) == []

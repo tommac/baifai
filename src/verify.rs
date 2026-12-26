@@ -9,7 +9,8 @@
 //!   SplitMix64 PRNG sampling inside `pre` bounds, replayed on the Register VM for zero-false-positive
 //!   concrete counterexamples (`E_COUNTEREXAMPLE`).
 //! - **Tier 2 (Portable `QF_BV` SMT-LIB 2.6 Backend):** Exact 64-bit two's-complement bitvector
-//!   encoding (`--emit-smt2` and automatic `z3` / `bitwuzla` / `cvc5` stdio driver).
+//!   encoding (`--emit-smt2`). With `--smt-solver` a solver proposes counterexamples. It never
+//!   proves anything: this verifier cannot check its `unsat`, nor that it is a solver at all.
 
 use crate::diagnostic::Diagnostic;
 use crate::ir::{
@@ -29,10 +30,12 @@ use std::rc::Rc;
 pub struct VerifyOptions {
     pub max_cases: usize,
     pub max_steps_per_case: usize,
+    /// A program that may propose failing inputs. No verdict rests on its word.
     pub smt_solver: Option<String>,
     pub enabled_tactics: BTreeSet<String>,
-    /// Effects that need permission, each with the function that decides, as `@name` or an id.
-    pub guards: Vec<(crate::ir::Effect, String)>,
+    /// Effects that need permission, each with a function that may perform it. A name could mean
+    /// any function, so it is given by its id.
+    pub guards: Vec<(crate::ir::Effect, NodeId)>,
 }
 
 impl Default for VerifyOptions {
@@ -40,7 +43,7 @@ impl Default for VerifyOptions {
         Self {
             max_cases: 1_024,
             max_steps_per_case: 250_000,
-            smt_solver: detect_external_smt_solver(),
+            smt_solver: None,
             enabled_tactics: BTreeSet::new(),
             guards: Vec::new(),
         }
@@ -72,7 +75,7 @@ pub struct TotalProofReport {
     pub verified_effectful_fn_count: usize,
     pub passed_compile_time_tests: usize,
     pub reports: Vec<NodeVerifyReport>,
-    /// Functions that perform a guarded effect and require its permission function.
+    /// The functions with permission that perform a guarded effect.
     #[serde(default)]
     pub guarded: Vec<GuardedFn>,
     pub diagnostics: Vec<Diagnostic>,
@@ -81,7 +84,6 @@ pub struct TotalProofReport {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GuardedFn {
     pub effect: String,
-    pub guard: String,
     pub node_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -100,27 +102,6 @@ pub struct NodeVerifyReport {
 const E_PRE_UNSAT: &str = "E_PRE_UNSAT";
 /// The module declares nothing that a gate could prove or test.
 const E_EMPTY_MODULE: &str = "E_EMPTY_MODULE";
-
-static DETECTED_SMT_SOLVER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-pub fn detect_external_smt_solver() -> Option<String> {
-    DETECTED_SMT_SOLVER
-        .get_or_init(|| {
-            for bin in ["z3", "bitwuzla", "cvc5"] {
-                let ok = Command::new(bin)
-                    .arg("--version")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if ok {
-                    return Some(bin.to_owned());
-                }
-            }
-            None
-        })
-        .clone()
-}
 
 /// Verifies all pure, hole-free `fn` declarations in `module`, updating `module.certs`.
 /// Processes callees before callers in topological SCC order so higher-order/caller tactics
@@ -398,14 +379,10 @@ pub fn verify_single_fn(
         Proof::Unproven => {}
     }
 
-    // Step 3: Tier-2 External SMT-LIB 2.6 (`QF_BV`) solver (when available and node lowers to QF_BV)
+    // Step 3: a solver that the caller names may know an input that the search missed
     if let (Some(solver_bin), Some(query)) = (&opts.smt_solver, smt2_query) {
-        match run_external_smt(module, node, solver_bin, query, opts) {
-            // `unsat` also covers a precondition that excludes every input. Accept the proof
-            // only if the search found an input that the precondition admits.
-            Some(VerificationCert::Proven { .. }) if node.pre.is_some() && tested_cases == 0 => {}
-            Some(cert) => return cert,
-            None => {}
+        if let Some(refuted) = solver_counterexample(module, node, solver_bin, query, opts) {
+            return refuted;
         }
     }
 
@@ -3281,7 +3258,8 @@ fn lower_region_smt2(
     Some((final_ret_sym, traps))
 }
 
-fn run_external_smt(
+/// The refutation of a function by the input that a solver proposes, if it really fails there.
+fn solver_counterexample(
     module: &Module,
     node: &Node,
     solver_bin: &str,
@@ -3308,12 +3286,6 @@ fn run_external_smt(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first_line = stdout.lines().next()?.trim();
 
-    if first_line == "unsat" {
-        return Some(VerificationCert::Proven {
-            tier: 2,
-            solver: format!("smt2:{solver_bin}"),
-        });
-    }
     if first_line == "sat" {
         let args = parse_smt_model_args(&stdout, &node.params)?;
         let mut vm_cfg = VmConfig::pure_default();
@@ -6771,60 +6743,40 @@ pub fn verify_total_proof_gate_with_trusted_certs(
     }
 }
 
-/// Every function that performs a guarded effect itself must require the permission function, so
-/// that no caller passes this gate, or the VM's own check, without a positive decision. This shows
-/// that the decision was made. Whether its arguments describe the action is left to the reader,
-/// who gets the list of these functions.
+/// A guarded effect may stand only in the functions that the operator names. An id covers the whole
+/// function, its precondition and all it calls, so what the operator has read is what acts. What it
+/// does with its arguments is for that reader to judge, who gets the list of these functions.
 fn check_guards(
     module: &Module,
-    guards: &[(crate::ir::Effect, String)],
+    guards: &[(crate::ir::Effect, NodeId)],
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<GuardedFn> {
     let mut found = Vec::new();
-    for (effect, guard) in guards {
-        let name = guard.trim_start_matches('@');
-        let decides = module.resolve_node(name).filter(|n| {
-            n.kind == NodeKind::Fn && n.effects.is_empty() && n.return_type == Type::Bool
-        });
-        let Some(decides) = decides else {
-            diags.push(Diagnostic::error(
-                "E_GUARD_UNKNOWN",
-                format!(
-                    "'{guard}' guards {}, but the module has no pure function of that name that returns a bool",
-                    effect.as_str()
-                ),
-            ));
-            continue;
-        };
+    for effect in crate::ir::Effect::ALL {
+        let named: Vec<_> = guards.iter().filter(|g| g.0 == effect).collect();
         for (id, node) in &module.nodes {
-            let acts = node.body.as_ref().is_some_and(|body| {
-                body.blocks
-                    .iter()
-                    .any(|b| b.insts.iter().any(|i| performs(&i.op) == Some(*effect)))
-            });
-            if node.kind != NodeKind::Fn || !acts {
+            if named.is_empty() || !acts(node, effect) {
                 continue;
             }
             let alias = module.primary_alias(id);
-            if node
-                .pre
-                .as_ref()
-                .is_some_and(|pre| requires_call(pre, decides.id))
-            {
+            if named.iter().any(|g| g.1 == *id) {
                 found.push(GuardedFn {
                     effect: effect.as_str().to_owned(),
-                    guard: decides.id.to_hex(),
                     node_id: id.to_hex(),
                     alias: alias.map(str::to_owned),
                 });
                 continue;
             }
+            let effect = effect.as_str();
+            let kind = match node.kind {
+                NodeKind::Fn => "function",
+                NodeKind::Test => "test",
+            };
             diags.push(
                 Diagnostic::error(
                     "E_EFFECT_UNGUARDED",
                     format!(
-                        "this function performs {} and its precondition doesn't require '{guard}' of its own arguments",
-                        effect.as_str()
+                        "this {kind} performs {effect}, and no '--guard {effect}=ID' names it: read it and what it calls before you allow it"
                     ),
                 )
                 .node(id.to_hex())
@@ -6833,6 +6785,25 @@ fn check_guards(
         }
     }
     found
+}
+
+/// True if the function or test performs the effect itself. What a test mocks stays inside.
+fn acts(node: &Node, effect: crate::ir::Effect) -> bool {
+    use crate::ir::Effect;
+    let mocked = node.kind == NodeKind::Test
+        && match effect {
+            Effect::Clock => node.mocks.clock.is_some(),
+            Effect::Rand => node.mocks.rand.is_some(),
+            Effect::Net => !node.mocks.net.is_empty(),
+            Effect::FsRead | Effect::FsWrite => !node.mocks.fs.is_empty(),
+            Effect::Diverge | Effect::IoOut => false,
+        };
+    let mut insts = node
+        .body
+        .iter()
+        .flat_map(|r| &r.blocks)
+        .flat_map(|b| &b.insts);
+    !mocked && insts.any(|i| performs(&i.op) == Some(effect))
 }
 
 /// The effect an instruction performs itself. Calls are judged in the function they reach.
@@ -6847,36 +6818,6 @@ fn performs(op: &InstOp) -> Option<crate::ir::Effect> {
         InstOp::FsWrite(_, _, _) | InstOp::FsRename(_, _) | InstOp::FsRemove(_) => Effect::FsWrite,
         _ => return None,
     })
-}
-
-/// True if the region can only return true when a call of `guard` did. The call must depend on a
-/// parameter, or one fixed question would permit everything.
-fn requires_call(region: &Region, guard: NodeId) -> bool {
-    fn definition<'r>(region: &'r Region, op: &Operand) -> Option<&'r InstOp> {
-        match op {
-            Operand::Reg(r) => find_reg_def(region, *r).map(|(_, op)| op),
-            _ => None,
-        }
-    }
-    fn uses_param(region: &Region, op: &Operand) -> bool {
-        matches!(op, Operand::Param(_))
-            || definition(region, op)
-                .is_some_and(|def| def.operands().iter().any(|o| uses_param(region, o)))
-    }
-    fn implies(region: &Region, op: &Operand, guard: NodeId) -> bool {
-        match definition(region, op) {
-            Some(InstOp::And(a, b)) => implies(region, a, guard) || implies(region, b, guard),
-            Some(InstOp::Call(CallTarget::Node(id), args)) => {
-                *id == guard && args.iter().any(|a| uses_param(region, a))
-            }
-            _ => false,
-        }
-    }
-    let mut returns = region.blocks.iter().filter_map(|b| match &b.term {
-        Terminator::Ret(op) => Some(op),
-        _ => None,
-    });
-    returns.all(|op| *op == Operand::Bool(false) || implies(region, op, guard))
 }
 
 #[cfg(test)]

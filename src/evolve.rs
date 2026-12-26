@@ -51,7 +51,6 @@ pub const SANDBOXED_CORE_MODULES: &[&str] = &[
     "bf2p.rs",
     "binary.rs",
     "bindgen.rs",
-    "cache.rs",
     "check.rs",
     "compact.rs",
     "compiler.rs",

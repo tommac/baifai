@@ -6407,101 +6407,6 @@ fn emit_smt2_for_node(ModRec NodeRec)->(* B S):
                                        out_chk)))
                         (tup true out_fin))))))))))))
 
-; SMT-LIB 2.6 bitvector model parser & VM replay (`parse_smt_model_args` in `src/verify.rs:2885-2911`)
-fn is_ws_byte(I)->B:
-  (| (== $0 32) (| (== $0 9) (| (== $0 10) (== $0 13))))
-
-fn trim_ws_lo(Bytes I I)->I ? (& (>= $1 0) (>= $2 0)) ! (>= $ret 0) ~ (ssub $2 $1):
-  (if (>= $1 $2) $2
-    (let ((b (match (byte_at $0 $1) ((_) 0) ((v) v))))
-      (if (@is_ws_byte b) (@trim_ws_lo $0 (+ $1 1) $2) $1)))
-
-fn trim_ws_hi(Bytes I I)->I ? (>= $1 0) ~ (ssub $2 $1):
-  (if (<= $2 $1) $1
-    (let ((b (match (byte_at $0 (- $2 1)) ((_) 0) ((v) v))))
-      (if (@is_ws_byte b) (@trim_ws_hi $0 $1 (- $2 1)) $2)))
-
-fn trim_str(S)->S:
-  (let ((bs (str_to_bytes $0))
-        (lo (@trim_ws_lo bs 0 (bytes_len bs)))
-        (hi (@trim_ws_hi bs lo (bytes_len bs))))
-    (match (bytes_slice bs lo hi)
-      ((_) "")
-      ((sl) (match (bytes_to_str sl) ((_) "") ((s) s)))))
-
-fn parse_hex_u64_loop(Bytes I I I)->(* B I) ? (>= $1 0) ~ (ssub $2 $1):
-  (if (>= $1 $2) (tup true $3)
-    (let ((b (match (byte_at $0 $1) ((_) -1) ((v) v)))
-          (d (if (& (>= b 48) (<= b 57)) (- b 48)
-               (if (& (>= b 97) (<= b 102)) (+ (- b 97) 10)
-                 (if (& (>= b 65) (<= b 70)) (+ (- b 65) 10) -1)))))
-      (if (< d 0) (tup false 0)
-        (@parse_hex_u64_loop $0 (+ $1 1) $2 (bor (shl $3 4) d)))))
-
-fn parse_bin_u64_loop(Bytes I I I)->(* B I) ? (>= $1 0) ~ (ssub $2 $1):
-  (if (>= $1 $2) (tup true $3)
-    (let ((b (match (byte_at $0 $1) ((_) -1) ((v) v))))
-      (if (| (< b 48) (> b 49)) (tup false 0)
-        (@parse_bin_u64_loop $0 (+ $1 1) $2 (bor (shl $3 1) (- b 48))))))
-
-fn parse_smt_bv64(S)->(* B I):
-  (let ((bs (str_to_bytes $0))
-        (n (bytes_len bs)))
-    (if (< n 3) (tup false 0)
-      (let ((b0 (match (byte_at bs 0) ((_) 0) ((v) v)))
-            (b1 (match (byte_at bs 1) ((_) 0) ((v) v))))
-        (if (!= b0 35) (tup false 0)
-          (if (== b1 120) (@parse_hex_u64_loop bs 2 n 0)
-            (if (== b1 98) (@parse_bin_u64_loop bs 2 n 0)
-              (tup false 0)))))))
-
-fn parse_smt_model_loop(S [I] I VmSt [I] I)->(* B [I] VmSt) ? (>= $2 0) ~ (ssub (list_len $1) $2):
-  (if (>= $2 (list_len $1)) (tup true $4 $3)
-    (let ((needle (@cat3 "(p_" (i64_to_str $2) " "))
-          (pos (@str_find $0 needle)))
-      (if (< pos 0) (tup false $4 $3)
-        (let ((bs (str_to_bytes $0))
-              (start (+ pos (bytes_len (str_to_bytes needle))))
-              (tail_b (match (bytes_slice bs start (bytes_len bs)) ((_) (@empty_bytes)) ((sl) sl)))
-              (tail_s (match (bytes_to_str tail_b) ((_) "") ((s) s)))
-              (epos (@str_find tail_s ")")))
-          (if (< epos 0) (tup false $4 $3)
-            (let ((raw_b (match (bytes_slice tail_b 0 epos) ((_) (@empty_bytes)) ((sl) sl)))
-                  (raw_s (@trim_str (match (bytes_to_str raw_b) ((_) "") ((s) s))))
-                  (ty (get_or $1 $2 -1)))
-              (if (== ty 0)
-                (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 0) $5)
-                (if (== ty 1)
-                  (if (== raw_s "true")
-                    (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 4) $5)
-                    (if (== raw_s "false")
-                      (@parse_smt_model_loop $0 $1 (+ $2 1) $3 (list_push $4 2) $5)
-                      (tup false $4 $3)))
-                  (if (== ty 2)
-                    (let ((pv (@parse_smt_bv64 raw_s)))
-                      (if (== (.0 pv) false) (tup false $4 $3)
-                        (let ((av (@vm_alloc_i64 $3 (.1 pv) $5)))
-                          (@parse_smt_model_loop $0 $1 (+ $2 1) (.1 av) (list_push $4 (.0 av)) $5))))
-                    (tup false $4 $3))))))))))
-
-fn eval_smt_outcome(ModRec NodeRec S S I)->(* B Cert):
-  (let ((nl (@str_find $3 "\n"))
-        (first (if (< nl 0) (@trim_str $3)
-                 (let ((bs (str_to_bytes $3))
-                       (sl (match (bytes_slice bs 0 nl) ((_) (@empty_bytes)) ((x) x))))
-                   (@trim_str (match (bytes_to_str sl) ((_) "") ((s) s)))))))
-    (if (== first "unsat")
-      (tup true (@cert 0 2 (str_concat "smt2:" $2)))
-      (if (== first "sat")
-        (let ((sr (.7 $0))
-              (pm (@parse_smt_model_loop $3 (.2 $1) 0 (.3 sr) (list I) (.2 (.1 sr)))))
-          (if (== (.0 pm) false) (tup false (@cert 1 0 ""))
-            (let ((ev (@search_eval sr (.2 pm) (.0 $1) (.1 pm) $4 false (@MAX_SAMPLE_TEXT))))
-              (if (& (== (.0 ev) 2) (! (@undecided $1 (.1 ev))))
-                (tup true (@refuted_cert sr (.2 pm) (.0 $1) (.1 pm) $4 (@MAX_SAMPLE_TEXT)))
-                (tup false (@cert 1 0 ""))))))
-        (tup false (@cert 1 0 "")))))
-
 ; ============================================================================
 ; 9. Module Verification Orchestration, Strict-Total Proof Gate, & Public API
 ; ============================================================================
@@ -6549,43 +6454,30 @@ fn deductive_proof(ModRec NodeRec {S B} B)->(* I S):
                                        (@try_prove_by_measure_induction $0 $1) 0)))
                           (tup p_ind (if (== p_ind 0) "" "native-measure-induction"))))))))))))))
 
-fn verify_single_fn(ModRec NodeRec (* B S) I I {S B} S {S S})->Cert:
+; $2: inputs to try, $3: steps for each, $4: the tactics
+fn verify_single_fn(ModRec NodeRec I I {S B})->Cert:
   (let ((pbounds (@extract_pre_intervals $1))
         (fa (@check_finite_axes (@search_types $0) (@search_params $0 $1) pbounds 0 1 (list [I]) (.3 (.7 $0)) (@count_parts (@search_types $0))))
-        (ded (@deductive_proof $0 $1 $5 (.0 fa)))
-        (has_tbs (get_or $5 "tactic.tuple_bound_sampling" false)))
+        (ded (@deductive_proof $0 $1 $4 (.0 fa)))
+        (has_tbs (get_or $4 "tactic.tuple_bound_sampling" false)))
     (if (== (.0 ded) 2) (@pre_unsat_cert)
       (if (== (.0 ded) 1)
         ; The tactics and the VM are separate implementations. A concrete failure overrules a
         ; proof, so a mistake in a tactic can't certify a program that traps.
-        (let ((chk (@run_adversarial_search $0 $1 pbounds (if (< $3 256) $3 256) (if (< $4 500) $4 500) has_tbs)))
+        (let ((chk (@run_adversarial_search $0 $1 pbounds (if (< $2 256) $2 256) (if (< $3 500) $3 500) has_tbs)))
           (if (& (== (.0 chk) 2) (!= (.2 (.2 chk)) "E_RESOURCE"))
             (let ((c (.2 chk)))
               (tup 2 0 (.2 c) (.3 c) (@diag_with_detail (.4 c) "overruled_proof" (@json_str (.1 ded)))))
             (@cert 0 1 (.1 ded))))
-        (let ((adv (@run_adversarial_search $0 $1 pbounds $3 $4 has_tbs))
-              (admits_none (& (.0 (.7 $1)) (== (.1 adv) 0))))
+        (let ((adv (@run_adversarial_search $0 $1 pbounds $2 $3 has_tbs)))
           (if (== (.0 adv) 2) (.2 adv)
             (if (== (.0 adv) 0)
-              (if admits_none (@pre_unsat_cert)
+              (if (& (.0 (.7 $1)) (== (.1 adv) 0)) (@pre_unsat_cert)
                 (@cert 0 1 (@cat3 "native-exhaustive(" (i64_to_str (.1 adv)) ")")))
               (let ((late (@try_prove_with_dbm $1)))
                 (if (== late 1) (@cert 0 1 "native-dbm-zone")
                   (if (== late 2) (@pre_unsat_cert)
-                    (let ((nh (@bytes_to_hex (.0 $1)))
-                          (smt_try
-                            (if (.0 $2)
-                              (match (map_get $7 nh)
-                                ((_) (tup false (@cert 1 0 "")))
-                                ((sout) (@eval_smt_outcome $0 $1 $6 sout $4)))
-                              (tup false (@cert 1 0 "")))))
-                      ; `unsat` also covers a precondition that excludes every input. Accept the
-                      ; proof only if the search found an input that the precondition admits.
-                      (if (& (.0 smt_try) (! (& (== (.0 (.1 smt_try)) 0) admits_none))) (.1 smt_try)
-                        (let ((slbl (if has_tbs
-                                      "native-adversary+tactic.tuple_bound_sampling"
-                                      "native-adversary")))
-                          (@cert 1 (.1 adv) slbl)))))))))))))
+                    (@cert 1 (.1 adv) (if has_tbs "native-adversary+tactic.tuple_bound_sampling" "native-adversary")))))))))))
 
 ; Topological SCC ordering over verifiable `fn` nodes (`src/verify.rs:118-148`)
 fn filter_verifiable_fns([Bytes] I {Bytes NodeRec} [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -6628,21 +6520,20 @@ fn callees_first(ModRec [Bytes])->[Bytes]:
         (edges (@build_fn_edges $1 0 (.3 $0) imap (list [I]))))
     (@flatten_sccs_to_nids (@tarjan_sccs (list_len $1) edges) 0 $1 (list Bytes)))
 
-fn verify_ordered_fns([Bytes] I ModRec I I {S B} S {S S} {Bytes (* Cert B)})->(* ModRec {Bytes (* Cert B)}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) (tup $2 $8)
+fn verify_ordered_fns([Bytes] I ModRec I I {S B} {Bytes (* Cert B)})->(* ModRec {Bytes (* Cert B)}) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) (tup $2 $6)
     (let ((nid (get_or $0 $1 (@empty_bytes)))
           (nd (get_or (.3 $2) nid (@default_node)))
-          (smt (@emit_smt2_for_node $2 nd))
-          (ct (@verify_single_fn $2 nd smt $3 $4 $5 $6 $7))
+          (ct (@verify_single_fn $2 nd $3 $4 $5))
           (certs1 (map_put (.5 $2) nid ct))
           (mod1 (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $2) certs1 false (.7 $2)))
-          (rmap1 (map_put $8 nid (tup ct (.0 smt)))))
-      (@verify_ordered_fns $0 (+ $1 1) mod1 $3 $4 $5 $6 $7 rmap1)))
+          (rmap1 (map_put $6 nid (tup ct (.0 (@emit_smt2_for_node $2 nd))))))
+      (@verify_ordered_fns $0 (+ $1 1) mod1 $3 $4 $5 rmap1)))
 
-fn run_module_verification(ModRec I I {S B} S {S S})->(* ModRec {Bytes (* Cert B)}):
+fn run_module_verification(ModRec I I {S B})->(* ModRec {Bytes (* Cert B)}):
   (let ((m_clean (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (map_new Bytes Cert) false (.7 $0)))
         (vids (@filter_verifiable_fns (map_keys (.3 m_clean)) 0 (.3 m_clean) (list Bytes))))
-    (@verify_ordered_fns (@callees_first m_clean vids) 0 m_clean $1 $2 $3 $4 $5 (map_new Bytes (* Cert B))))
+    (@verify_ordered_fns (@callees_first m_clean vids) 0 m_clean $1 $2 $3 (map_new Bytes (* Cert B))))
 
 ; JSON report & diagnostic builders
 fn make_diag_json(S S Bytes {S Bytes} S)->S:
@@ -6778,128 +6669,45 @@ fn blks_have_effect([Blk] I S)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
     ((_) false)
     ((b) (if (@insts_have_effect (.4 b) 0 $2) true (@blks_have_effect $0 (+ $1 1) $2))))
 
-fn inst_of_reg([Inst] I I)->(* B Inst) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup false (@default_inst)))
-    ((ins) (if (== (.0 ins) $2) (tup true ins) (@inst_of_reg $0 (+ $1 1) $2))))
+; True if function or test $0 performs effect $1 itself. What a test mocks stays inside.
+fn acts(NodeRec S)->B:
+  (let ((m (.10 $0))
+        (mocked (case $1
+          ("clock" (.0 (.0 m)))
+          ("rand" (.0 (.1 m)))
+          (("fs.read" "fs.write") (> (map_len (.2 m)) 0))
+          ("net" (> (map_len (.3 m)) 0))
+          (_ false))))
+    (if (& (== (.1 $0) 1) mocked) false
+      (if (.0 (.9 $0)) (@blks_have_effect (.1 (.9 $0)) 0 $1) false)))
 
-; the instruction that gives operand $2 its value, if one does
-fn definition_of([Blk] I Opd)->(* B Inst) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup false (@default_inst)))
-    ((b)
-      (let ((d (if (== (.0 $2) 6) (@inst_of_reg (.4 b) 0 (.1 $2)) (tup false (@default_inst)))))
-        (if (.0 d) d (@definition_of $0 (+ $1 1) $2)))))
+fn same_guard(B (* S Bytes) S Bytes)->B:(| $0 (& (== (.0 $1) $2) (== (.1 $1) $3)))
+fn guards_effect(B (* S Bytes) S)->B:(| $0 (== (.0 $1) $2))
 
-; true if one of the operands $2 from $3 on is computed from a parameter
-fn uses_param(I [Blk] [Opd] I)->B ~ (clamp $0 0 100000):
-  (match (list_get $2 $3)
-    ((_) false)
-    ((o)
-      (if (== (.0 o) 3) true
-        (if (<= $0 0) false
-          (let ((d (@definition_of $1 0 o)))
-            (if (& (.0 d) (@uses_param (- $0 1) $1 (.6 (.1 d)) 0)) true
-              (@uses_param (- $0 1) $1 $2 (+ $3 1))))))))
+; $3: an effect that only the functions named in $4 may perform
+fn guard_node((* [S] [S]) Bytes ModRec S [(* S Bytes)])->(* [S] [S]):
+  (let ((nd (get_or (.3 $2) $1 (@default_node))) (al (@primary_alias (.4 $2) $1)))
+    (if (! (@acts nd $3)) $0
+      (if (fold $4 false @same_guard $3 $1)
+        (tup (list_push (.0 $0)
+               (@cat5 "{\"effect\":" (@json_str $3) ",\"node_id\":" (@json_str (@bytes_to_hex $1))
+                 (if (.0 al) (@cat3 ",\"alias\":" (@json_str (.1 al)) "}") "}")))
+             (.1 $0))
+        (tup (.0 $0)
+          (list_push (.1 $0)
+            (@make_diag_json "E_EFFECT_UNGUARDED"
+              (@cat5 (if (== (.1 nd) 1) "this test performs " "this function performs ") $3 ", and no '--guard " $3
+                "=ID' names it: read it and what it calls before you allow it")
+              $1 (.4 $2) ""))))))
 
-; true if $2 can only be true when a call of function $3 with a parameter among its arguments was
-fn implies_call(I [Blk] Opd Bytes)->B ~ (clamp $0 0 100000):
-  (let ((d (@definition_of $1 0 $2))
-        (ins (.1 d)))
-    (if (| (<= $0 0) (== (.0 d) false)) false
-      (case (.1 ins)
-        (39 (if (@implies_call (- $0 1) $1 (get_or (.6 ins) 0 (tup 0 0)) $3) true
-              (@implies_call (- $0 1) $1 (get_or (.6 ins) 1 (tup 0 0)) $3)))
-        (96 (if (& (== (.2 ins) 0) (== (.5 ins) $3)) (@uses_param 100000 $1 (.6 ins) 0) false))
-        (_ false))))
+fn guard_effect((* [S] [S]) S ModRec [(* S Bytes)])->(* [S] [S]):
+  (if (fold $3 false @guards_effect $1) (fold (map_keys (.3 $2)) $0 @guard_node $2 $1 $3) $0)
 
-; True if the region can only return true when a call of function $2 did. The call must depend on a parameter, or one fixed
-; question would permit everything.
-fn requires_call([Blk] I Bytes)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) true)
-    ((b)
-      (let ((t (.5 b)))
-        (if (| (!= (.0 t) 0) (| (== (.1 t) (tup 1 0)) (@implies_call 100000 $0 (.1 t) $2)))
-          (@requires_call $0 (+ $1 1) $2)
-          false))))
-
-fn without_ats(Bytes I)->S ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
-  (match (byte_at $0 $1)
-    ((_) "")
-    ((c)
-      (if (== c 64) (@without_ats $0 (+ $1 1))
-        (match (bytes_slice $0 $1 (bytes_len $0)) ((_) "") ((t) (match (bytes_to_str t) ((_) "") ((s) s)))))))
-
-; $0 without a `#` in front and in small letters if it is written in hexadecimal digits, otherwise ""
-fn hex_digits(Bytes I Bytes)->Bytes ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
-  (match (byte_at $0 $1)
-    ((_) $2)
-    ((c)
-      (if (& (== c 35) (== $1 0)) (@hex_digits $0 1 $2)
-        (if (| (& (>= c 48) (<= c 57)) (& (>= c 97) (<= c 102)))
-          (@hex_digits $0 (+ $1 1) (bytes_concat $2 (match (bytes_slice $0 $1 (+ $1 1)) ((_) (@empty_bytes)) ((x) x))))
-          (if (& (>= c 65) (<= c 70))
-            (@hex_digits $0 (+ $1 1) (bytes_concat $2 (str_to_bytes (@hex_nib (- c 55)))))
-            (@empty_bytes))))))
-
-fn ids_with_prefix([Bytes] I Bytes [Bytes])->[Bytes] ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) $3)
-    ((nid)
-      (let ((head (match (bytes_slice (str_to_bytes (@bytes_to_hex nid)) 0 (bytes_len $2)) ((_) (@empty_bytes)) ((x) x))))
-        (@ids_with_prefix $0 (+ $1 1) $2 (if (== head $2) (list_push $3 nid) $3)))))
-
-; A function by its name, or by its id or the first six digits or more of it if they name only one.
-fn function_named(ModRec S)->(* B NodeRec):
-  (match (map_get (.4 $0) $1)
-    ((_)
-      (let ((digits (@hex_digits (str_to_bytes $1) 0 (@empty_bytes)))
-            (ids (if (& (>= (bytes_len digits) 6) (<= (bytes_len digits) 64))
-                   (@ids_with_prefix (map_keys (.3 $0)) 0 digits (list Bytes)) (list Bytes))))
-        (tup (== (list_len ids) 1) (get_or (.3 $0) (get_or ids 0 (@empty_bytes)) (@default_node)))))
-    ((nid) (match (map_get (.3 $0) nid) ((_) (tup false (@default_node))) ((nd) (tup true nd)))))
-
-; $2: (effect, permission function as given), $3: its id
-fn check_guarded_fns([Bytes] I ModRec (* S S) Bytes [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup $5 $6))
-    ((nid)
-      (let ((nd (get_or (.3 $2) nid (@default_node)))
-            (pre (.7 nd))
-            (al (@primary_alias (.4 $2) nid)))
-        (if (| (!= (.1 nd) 0) (| (== (.0 (.9 nd)) false) (== (@blks_have_effect (.1 (.9 nd)) 0 (.0 $3)) false)))
-          (@check_guarded_fns $0 (+ $1 1) $2 $3 $4 $5 $6)
-          (if (& (.0 pre) (@requires_call (.1 pre) 0 $4))
-            (@check_guarded_fns $0 (+ $1 1) $2 $3 $4
-              (list_push $5
-                (@cat5 "{\"effect\":" (@json_str (.0 $3)) ",\"guard\":" (@json_str (@bytes_to_hex $4))
-                  (@cat4 ",\"node_id\":" (@json_str (@bytes_to_hex nid))
-                    (if (.0 al) (str_concat ",\"alias\":" (@json_str (.1 al))) "") "}")))
-              $6)
-            (@check_guarded_fns $0 (+ $1 1) $2 $3 $4 $5
-              (list_push $6
-                (@make_diag_json "E_EFFECT_UNGUARDED"
-                  (@cat5 "this function performs " (.0 $3) " and its precondition doesn't require '" (.1 $3) "' of its own arguments")
-                  nid (.4 $2) ""))))))))
-
-; Every function that performs a guarded effect itself must require the permission function, so that no caller passes this gate, or
-; the VM's own check, without a positive decision. This shows that the decision was made. Whether its arguments describe the
-; action is left to the reader, who gets the list of these functions. Returns (that list, diagnostics).
-fn check_guards([(* S S)] I ModRec [S] [S])->(* [S] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
-  (match (list_get $0 $1)
-    ((_) (tup $3 $4))
-    ((g)
-      (let ((fd (@function_named $2 (@without_ats (str_to_bytes (.1 g)) 0)))
-            (nd (.1 fd)))
-        (if (& (.0 fd) (& (== (.1 nd) 0) (& (== (.4 nd) 0) (== (.3 nd) 1))))
-          (let ((r (@check_guarded_fns (map_keys (.3 $2)) 0 $2 g (.0 nd) $3 $4)))
-            (@check_guards $0 (+ $1 1) $2 (.0 r) (.1 r)))
-          (@check_guards $0 (+ $1 1) $2 $3
-            (list_push $4
-              (@make_diag_json "E_GUARD_UNKNOWN"
-                (@cat5 "'" (.1 g) "' guards " (.0 g) ", but the module has no pure function of that name that returns a bool")
-                (@empty_bytes) (.4 $2) "")))))))
+; A guarded effect may stand only in the functions that the operator names. An id covers the whole function, its precondition and all it
+; calls, so what the operator has read is what acts. What it does with its arguments is for that reader to judge, who gets the list of
+; these functions. Returns (that list, diagnostics after $2).
+fn check_guards([(* S Bytes)] ModRec [S])->(* [S] [S]):
+  (fold (list S "io.out" "fs.read" "clock" "rand" "net" "fs.write") (tup (list S) $2) @guard_effect $1 $0)
 
 fn format_total_gate_report(B S I I I I [S] [S])->S:
   (let ((bstr (if $0 "true" "false")))
@@ -6917,13 +6725,13 @@ fn format_total_gate_report(B S I I I I [S] [S])->S:
 ; Public Export 1: Strict-Total Proof Gate (`baifai build-total` / `check --strict-total`)
 ; Signature: `verify_strict_total_bf(bf_bytes: Bytes, active_tactics: [S]) -> (+ S (* Bytes S))`
 fn verify_strict_total_bf(Bytes [S])->(+ S (* Bytes S)):
-  (match (@verify_guarded_bf $0 $1 (list (* S S)))
+  (match (@verify_guarded_bf $0 $1 (list (* S Bytes)))
     ((e) (err e))
     ((v) (ok (tup (.0 v) (.1 v)))))
 
-; The same gate with permission functions: `("net", "@may_send")` refuses a function that performs `net` unless its precondition
-; requires `@may_send` of its own arguments. Also returns the functions that do, as a JSON list.
-fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
+; The same gate with permissions: with `("net", ID)` only the functions named in this way may perform `net`. Also returns, as a JSON list,
+; which of them do.
+fn verify_guarded_bf(Bytes [S] [(* S Bytes)])->(+ S (* Bytes S S)):
   (match (@decode_bf_module $0)
     ((de) (err (@decode_err_report_json de)))
     ((m0)
@@ -6936,7 +6744,7 @@ fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
             (if (> (list_len (.0 pre_sc)) 0)
               (err (@format_total_gate_report false pid (.1 pre_sc) 0 0 0 (list S) (.0 pre_sc)))
               (let ((tset (@strict_total_tactics $1))
-                    (vr (@run_module_verification m0 1024 250000 tset "" (map_new S S)))
+                    (vr (@run_module_verification m0 1024 250000 tset))
                     (m1 (.0 vr))
                     (rmap (.1 vr))
                     (rkeys (map_keys rmap))
@@ -6945,7 +6753,7 @@ fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
                     (io (@strict_check_effectful_fns (@callees_first m1 (@effectful_fns nids 0 (.3 m1) (list Bytes))) 0 m1 0 (.1 chk)))
                     (proven_cnt (.0 chk))
                     (io_cnt (.0 io))
-                    (gd (@check_guards $2 0 m1 (list S) (.1 io)))
+                    (gd (@check_guards $2 m1 (.1 io)))
                     (diags1 (.1 gd)))
                 (if (> (list_len diags1) 0)
                   (err (@format_total_gate_report false pid (.1 pre_sc) proven_cnt io_cnt 0 (.0 fr) diags1))
@@ -6969,9 +6777,9 @@ fn verify_guarded_bf(Bytes [S] [(* S S)])->(+ S (* Bytes S S)):
 fn verify_total_proof_gate_bf(Bytes)->(+ S (* Bytes S)):
   (@verify_strict_total_bf $0 (list S))
 
-; Public Export 3: Two-Tier Verifier with optional external SMT solver outcomes (`baifai verify`)
-; Signature: `verify_with_smt_outcomes_bf(bf_bytes: Bytes, max_cases: I, max_steps: I, tactics: [S], smt_solver: S, smt_outcomes: {S S}) -> (+ S (* Bytes S))`
-fn verify_with_smt_outcomes_bf(Bytes I I [S] S {S S})->(+ S (* Bytes S)):
+; Public Export 3: Two-Tier Native Verifier (`baifai verify`)
+; Signature: `verify_module_bf(bf_bytes: Bytes, max_cases: I, max_steps: I, tactics: [S]) -> (+ S (* Bytes S))`
+fn verify_module_bf(Bytes I I [S])->(+ S (* Bytes S)):
   (match (@decode_bf_module $0)
     ((de) (err (@decode_err_report_json de)))
     ((m0)
@@ -6982,7 +6790,7 @@ fn verify_with_smt_outcomes_bf(Bytes I I [S] S {S S})->(+ S (* Bytes S)):
                 (tset (@build_tactic_set $3 0 (map_new S B)))
                 (mc (if (<= $1 0) 1024 $1))
                 (ms (if (<= $2 0) 250000 $2))
-                (vr (@run_module_verification m0 mc ms tset $4 $5))
+                (vr (@run_module_verification m0 mc ms tset))
                 (m1 (.0 vr))
                 (rmap (.1 vr))
                 (rkeys (map_keys rmap))
@@ -6994,11 +6802,6 @@ fn verify_with_smt_outcomes_bf(Bytes I I [S] S {S S})->(+ S (* Bytes S)):
                        (@cat3 ",\"reports\":[" (@join_strs (.0 fr) 0 "," "")
                          (@cat3 "],\"diagnostics\":[" (@join_strs (.4 fr) 0 "," "") "]}")))))
             (ok (tup bf_out rep)))))))
-
-; Public Export 4: Two-Tier Native Verifier (`baifai verify`)
-; Signature: `verify_module_bf(bf_bytes: Bytes, max_cases: I, max_steps: I, tactics: [S]) -> (+ S (* Bytes S))`
-fn verify_module_bf(Bytes I I [S])->(+ S (* Bytes S)):
-  (@verify_with_smt_outcomes_bf $0 $1 $2 $3 "" (map_new S S))
 
 ; The module $0 with the proofs that this run finds in place of those that the file claims, and whether there are any to trust.
 ; Anyone can write a proof into a file, so `--trust-verified-contracts` leaves out no check of a contract without this.
@@ -7258,7 +7061,7 @@ fn a_proof_fails(ModRec Bench [Bytes] I {Bytes B})->B ? (>= $3 0) ~ (ssub (list_
       (match (map_get $4 id)
         ((_) (@a_proof_fails $0 $1 $2 (+ $3 1) $4))
         ((_)
-          (let ((m (.0 (@verify_ordered_fns (list Bytes id) 0 $0 1024 250000 (.6 $1) "" (map_new S S) (map_new Bytes (* Cert B))))))
+          (let ((m (.0 (@verify_ordered_fns (list Bytes id) 0 $0 1024 250000 (.6 $1) (map_new Bytes (* Cert B))))))
             (if (& (@is_proven (.4 $1) id) (! (@is_proven (.5 m) id))) true
               (@a_proof_fails m $1 $2 (+ $3 1) $4)))))))
 
@@ -7321,7 +7124,7 @@ fn plant_faults_bf(Bytes I B I)->(+ S (* S S)):
         (let ((tactics (@strict_total_tactics (list S)))
               (provable (& $2 (== (list_len (.0 (@strict_scan_pre_diags ids 0 (.3 m) (.4 m) (list S) 0))) 0)))
               (fns (if provable (@callees_first m (@filter_verifiable_fns ids 0 (.3 m) (list Bytes))) (list Bytes)))
-              (proofs (if provable (.5 (.0 (@run_module_verification m 1024 250000 tactics "" (map_new S S)))) (map_new Bytes Cert)))
+              (proofs (if provable (.5 (.0 (@run_module_verification m 1024 250000 tactics))) (map_new Bytes Cert)))
               (callers (@callers_loop ids 0 (.3 m) (map_new Bytes [Bytes])))
               (fs (@all_faults ids 0 h callers (list Fault) (list S)))
               (possible (list_len (.0 fs)))

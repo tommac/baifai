@@ -5,7 +5,6 @@ pub mod benchmark;
 pub mod bf2p;
 pub mod binary;
 pub mod bindgen;
-pub mod cache;
 pub mod check;
 pub mod compact;
 pub mod compiler;

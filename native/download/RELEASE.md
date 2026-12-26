@@ -1,5 +1,12 @@
 The ready-made download of BAIFAI, the programming language made by AI for AI. You need no Rust, Python or Make.
 
+**Two repairs: please update**
+
+- **A wrong program could pass as proven.** In 2.0.0 and 2.0.1, `baifai` believed any program called `z3`, `bitwuzla` or `cvc5` on your path when it said that a function can't fail. It also believed the file `.baifai-cache.json` beside a module, which could skip the type check, and with `--verify-dirty` a stored proof file. Now a solver can only propose an input that breaks a function, and the input counts once the function has failed on it. No command reads stored checks or proofs any more: `--cache`, `--no-cache` and `--verify-dirty` are still accepted and do nothing.
+- **Confirmed edits could get lost** when several processes changed the same module at once with `commit`, `patch` or `serve`. Now they take turns, and an edit is confirmed only once it is stored. `serve` answers `E_STALE` when a `save` would undo the work of others, and `E_WORKSPACE` when a `fork` would replace another program. A file that can't be written gives `E_IO`, never a success.
+
+Both repairs are in the command for every system. If a proof matters to you and such a solver or file was within reach, build the program again with 2.1.0.
+
 **New in 2.1.0**
 
 - **On a Mac with an Apple chip, the `baifai` command is now written in BAIFAI itself.** Intel Macs and Linux still get the command written in Rust.
@@ -7,7 +14,7 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 - That download also has the backend, `baifai/native`. With it and the command, BAIFAI can be built from its source without Rust.
 - On every system, the `holes` request of `baifai serve` answers with a list again. Version 2.0.1 wrapped it in `Ok`.
 
-Programs written for 2.0.1 need no change, and their IDs stay the same.
+Programs written for 2.0.1 need no change, and their IDs stay the same. A tool that uses `serve` should be ready for `E_STALE` and `E_WORKSPACE`.
 
 **What the command for Apple chips can't do yet**
 
@@ -18,7 +25,7 @@ Programs written for 2.0.1 need no change, and their IDs stay the same.
 - **Step counts of the compiler:** `compile_steps` and `contract_steps` are 0, and `--max-steps` limits only the programs you run.
 - **`bindgen`:** it writes other host files than the Rust command does.
 
-If you need one of these on such a Mac, stay with [2.0.1](https://github.com/tommac/baifai/releases/tag/v2.0.1).
+If you need one of these on such a Mac, build the Rust command from the [source](https://github.com/tommac/baifai) of this version with `cargo build --release`. Version 2.0.1 has them too, but not the two repairs.
 
 **Get it**
 
