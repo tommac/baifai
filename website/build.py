@@ -19,11 +19,28 @@ from measurements import STUDIES, make_benchmarks, export_data
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = ROOT / "target" / "website"
-# Pin the public language reference to the same build as the latest report.
-CURRENT_REPORT = max((ROOT / "evolution/reports").glob("*.json"), key=lambda f: f.stem)
+
+
+def newest_release():
+    """The tag of the newest release. Drafts have none yet, and tags such as os-pi3-... belong to other products."""
+    tags = subprocess.check_output(["git", "tag", "--list", "v*", "--sort=-version:refname"], cwd=ROOT, text=True).split()
+    found = [tag for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)]
+    if not found:
+        raise SystemExit("This checkout has no release tag: git fetch --tags")
+    return found[0]
+
+def in_release(report):
+    rev = json.loads(report.read_text())["revision"]
+    if not re.fullmatch("[a-f0-9]{40}", rev):
+        raise ValueError("invalid published language revision")
+    return subprocess.run(["git", "merge-base", "--is-ancestor", rev, RELEASE], cwd=ROOT).returncode == 0
+
+# The site sends its readers to the newest release, so it teaches what that release knows: its guide, its version, and
+# the references at the revision of the newest report that is part of it. A later report shows only among the reports.
+RELEASE = newest_release()
+VERSION = RELEASE[1:]
+CURRENT_REPORT = max(filter(in_release, (ROOT / "evolution/reports").glob("*.json")), key=lambda f: f.stem)
 REV = json.loads(CURRENT_REPORT.read_text())["revision"]
-if not re.fullmatch("[a-f0-9]{40}", REV):
-    raise ValueError("invalid published language revision")
 CHECKS_REV = "753d85baa45fb0afd814c84032423709bc8de1d4"
 OS_REV = "9aea08e8bee32ec4001631aba271fce1518ce7bd"
 # The code library is its own repository, tommac/baifai-library, cloned next to this one (or at BAIFAI_LIBRARY_REPO).
@@ -77,7 +94,7 @@ PAGES = {
     "docs/binary": ("Binary format", "The .bf container, section layout and node identities."),
     "docs/protocol": ("CLI and agent protocol", "Inspect programs, apply patches and evaluate changes."),
     "agents": ("For agents", "Search BAIFAI documentation with Model Context Protocol (MCP), fetch citable sections and make a guarded edit."),
-    "docs/versioning": ("Versioning", "BAIFAI 2.0.0 compatibility and format versions."),
+    "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
     "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
@@ -126,8 +143,8 @@ def save(path, text):
     dst.write_text(text, encoding="utf8")
 
 def guide():
-    """The committed language guide. It follows main, because its examples pass the current compiler (tests/guide.py)."""
-    return published("docs/GUIDE.md", "HEAD")
+    """The language guide of the newest release. The one on main can teach what no download knows yet."""
+    return published("docs/GUIDE.md", RELEASE)
 
 def short():
     """The page on the short form, as committed, with what it leaves out: how far the form is and how to run it."""
@@ -208,7 +225,7 @@ def shell(path, title, desc, body):
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header><div class="wrap top">
-<div class="brand-group">{logo()}<a class="version" href="/docs/versioning/" aria-label="Version 2.0.0">v2.0.0</a></div>
+<div class="brand-group">{logo()}<a class="version" href="/docs/versioning/" aria-label="Version {VERSION}">v{VERSION}</a></div>
 <nav aria-label="Main" id="nav">{nav}</nav>
 <div class="tools">
 <button type="button" id="search-open" aria-label="Search documentation" aria-keyshortcuts="/ Control+k Meta+k">{icon("search")}<span>Search</span><kbd>/</kbd></button>
@@ -320,9 +337,9 @@ def docbody(path):
         return make_benchmarks(data, json.loads(pilot), CHECKS)
     if path=="docs":
         links = "".join(f'<a href="/{p}/"><strong>{t} {icon("arrow")}</strong><span>{d}</span></a>' for p,(t,d) in PAGES.items() if p!=path)
-        return f'<p>BAIFAI 2.0.0 uses a typed instruction graph and a portable binary format. To code in it, read the <a href="/docs/guide/">language guide</a>. Or start with a small program and jump to a reference.</p><div class="toc">{links}</div>'
+        return f'<p>BAIFAI {VERSION} uses a typed instruction graph and a portable binary format. To code in it, read the <a href="/docs/guide/">language guide</a>. Or start with a small program and jump to a reference.</p><div class="toc">{links}</div>'
     if path=="examples":
-        parts = ['<p>Each example includes the output from a run with BAIFAI 2.0.0. <a href="/start/">Install the CLI</a>, then save the source file and run the commands from its directory.</p>']
+        parts = [f'<p>Each example includes the output from a run with BAIFAI {VERSION}. <a href="/start/">Install the CLI</a>, then save the source file and run the commands from its directory.</p>']
         for name,(title,_,desc) in SAMPLES.items():
             parts.append(f'<section id="{name}"><h2>{title}</h2><p>{desc}</p>{editor(name)}<a class="textlink" download href="/examples/{name}.bfc">{icon("down")} Download {name}.bfc</a>')
             parts.append(markdown_page(f"```sh\nbaifai build-total {name}.bfc {name}.bf\nbaifai run {name}.bf --allow-io\n```")+"</section>")
@@ -363,10 +380,10 @@ def doclayout(path,title,body):
     for p,(label,_) in PAGES.items():
         state = ' aria-current="page"' if p==path else ""
         nav+=f'<a href="/{p}/"{state}>{label}</a>'
-    aside=f'<nav aria-label="Guide"><strong>BAIFAI 2.0</strong>{nav}</nav>'
+    aside=f'<nav aria-label="Guide"><strong>BAIFAI {VERSION}</strong>{nav}</nav>'
     return f'''<div class="wrap layout"><aside>{aside}</aside>
 <article class="docs"><details class="mobile-docs"><summary>Browse documentation</summary>{aside}</details><h1>{title}</h1>{body}
-<div class="source">BAIFAI 2.0.0 · <a href="{SOURCE}">Source {REV[:7]} {icon("up")}</a></div></article></div>'''
+<div class="source">BAIFAI {VERSION} · <a href="{SOURCE}">Source {REV[:7]} {icon("up")}</a></div></article></div>'''
 
 def plain(html):
     return " ".join(unescape(re.sub(r"<[^>]+>"," ",html)).split())
@@ -469,7 +486,7 @@ def build(prover=None):
          +"User-agent: *\n"+"".join(f"User-agent: {bot}\n" for bot in AI_CRAWLERS)
          +f"Content-Signal: search=yes, ai-input=yes, ai-train=yes\nDisallow: /mcp\nAllow: /\nSitemap: {BASE}/sitemap.xml\n")
     save("sitemap.xml",'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+"".join(f"<url><loc>{BASE}/{p}</loc></url>\n" for p in [""]+[k+"/" for k in PAGES]+(library["pages"] if library else []))+"</urlset>\n")
-    save("llms.txt",f"""# BAIFAI 2.0.0
+    save("llms.txt",f"""# BAIFAI {VERSION}
 
 > {DESCRIPTION}
 

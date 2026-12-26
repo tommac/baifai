@@ -15,7 +15,7 @@ target/site-env/bin/python -B website/check.py
 target/site-env/bin/python -m http.server 8715 --bind 127.0.0.1 --directory target/website
 ```
 
-Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It reads the release references and JSON schemas with `git show` at the public commit pinned by the newest reviewed report in [build.py](build.py). That commit must be available locally. Edits to unpublished compiler and schema files do not change the public reference.
+Open [the preview](http://127.0.0.1:8715/). The build replaces `target/website/`. It takes the newest release tag as the version that the site describes, so run `git fetch --tags` first. It reads the release references and JSON schemas with `git show` at the public commit of the newest reviewed report that is part of that release ([build.py](build.py)). That commit must be available locally. Changes since the release, also those with a report of their own, do not change the public reference.
 
 For a release check, run `make` and `make rebuild` in an isolated checkout at the public revision. Pass that checkout’s absolute `target/release/baifai` path to `website/check.py`. The check rebuilds the website, verifies internal links and search destinations, parses the machine-readable resources, compares the manifest byte for byte with the CLI and tests the three examples. The host lowers compact syntax and checks proofs. The guest compiler builds the programs we run. The check takes it from that checkout’s `target/baifai/rebuilt.bf` and refuses it unless its digest is the one in the newest report and [the compiler lineage](../lineage/README.md) records it. The digest in [studies/guest.py](studies/guest.py) belongs to the published study, which replays at an older revision. Leave it as it is. Review the protocol and verification notes when changing revisions.
 
@@ -23,14 +23,14 @@ The original logo and stack diagram are in [assets](assets/). DM Sans is served 
 
 ## The language guide
 
-[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. [docs/SHORT.md](../docs/SHORT.md), the page on the experimental short form, is built the same way as `/docs/short/` and `docs/short.txt`. The guide's sections are also in the catalog that the MCP server searches. Unlike the other references it isn't pinned to a report: [build.py](build.py) takes the committed text at `HEAD`.
+[docs/GUIDE.md](../docs/GUIDE.md) teaches an AI to read and write BAIFAI. The site has it as a page, [/docs/guide/](https://baifai.dev/docs/guide/), and as [plain text](https://baifai.dev/docs/guide.txt), and `llms.txt` names it first. [docs/SHORT.md](../docs/SHORT.md), the page on the experimental short form, is built the same way as `/docs/short/` and `docs/short.txt`. The guide's sections are also in the catalog that the MCP server searches. [build.py](build.py) takes the guide of the newest release, and the page on the short form at `HEAD`, because the short form is in no download yet.
 
-When the guide changes on `main`, publish it the same day:
+**The live guide is the one of the newest release, never the one on `main`.** The site sends its readers to that download, and a guide that is ahead of it teaches programs that the download refuses. So a change of the guide on `main` waits for the next release. Publish the guide the day a release comes out, and the page on the short form when it changes on `main`:
 
-1. `make guide` in a built checkout, then commit.
-2. Build and check the site as described above.
-3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search-guide.json` and whatever else differs, then commit on the server. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
-4. `make guide-live` compares the site with the committed guide and checks that the site's search knows it. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
+1. For the guide, `make guide` in a built checkout before the release.
+2. `git fetch --tags`, then build and check the site as described above.
+3. Upload `docs/guide.txt`, `docs/guide/index.html`, `search-guide.json` and whatever else differs, then commit on the server. After a release that is every page, because each one shows the version. On an Adamant machine a file is `PUT /_adamant/site/<path>` and the commit is `POST /_adamant/commit`, with the owner's token, one request at a time.
+4. `make guide-live` asks GitHub for the newest release, compares the site with the guide of that release and checks that the site's search knows it. [The workflow](../.github/workflows/guide.yml) does the same every day and fails while they differ.
 
 The MCP texts are compiled into the machine's image, so `/mcp` has the new guide after the next image. The live check warns until then.
 

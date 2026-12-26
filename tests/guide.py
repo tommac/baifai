@@ -1,7 +1,7 @@
 """Keep docs/GUIDE.md true, complete and published.
 
     guide.py            compile and run every program in the guide, and look for operators it leaves out
-    guide.py --live     compare the committed guide with what baifai.dev gives a reader on the web and over MCP
+    guide.py --live     compare the newest release's guide with what baifai.dev gives a reader on the web and over MCP
 
 The first also checks `baifai guide` (toolchain/guide.bfc), which gives an agent the same text in pieces that it sees whole.
 
@@ -24,6 +24,7 @@ GUIDE = ROOT / "docs/GUIDE.md"
 CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SITE = "https://baifai.dev"
+REPO = "https://github.com/tommac/baifai"
 COMMAND = ROOT / "toolchain/guide.bfc"
 # Claude Code shows an agent 30,000 characters of what a command prints and puts the rest in a file.
 SHOWN = 29_500
@@ -202,17 +203,29 @@ def check_command():
     print(f"baifai guide: {len(usual)} characters at once, {len(left_out)} sections by name")
 
 
-def fetch(path, body=None):
+def curl(url, *options):
     # curl, because the server speaks only TLS 1.3 and the Python that comes with macOS does not.
-    command = ["curl", "-sS", "--fail", "--max-time", "60", "-A", "baifai-guide-check",
-               "-H", "Accept: application/json, text/event-stream, text/plain", SITE + path]
-    if body is not None:
-        command += ["-H", "Content-Type: application/json", "-H", "MCP-Protocol-Version: 2025-06-18",
-                    "--data-binary", json.dumps(body)]
-    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    done = subprocess.run(["curl", "-sS", "--fail", "--max-time", "60", *options, url], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if done.returncode:
-        raise SystemExit(f"{SITE}{path}: {done.stderr.decode().strip()}")
+        raise SystemExit(f"{url}: {done.stderr.decode().strip()}")
     return done.stdout.decode()
+
+
+def fetch(path, body=None):
+    options = ["-A", "baifai-guide-check", "-H", "Accept: application/json, text/event-stream, text/plain"]
+    if body is not None:
+        options += ["-H", "Content-Type: application/json", "-H", "MCP-Protocol-Version: 2025-06-18",
+                    "--data-binary", json.dumps(body)]
+    return curl(SITE + path, *options)
+
+
+def released():
+    """The newest release and its guide. The site sends readers to that download, so it must not teach what the download refuses."""
+    to = curl(REPO + "/releases/latest", "-o", os.devnull, "-w", "%{redirect_url}")
+    tag = to.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise SystemExit(f"{REPO}/releases/latest leads to no release of BAIFAI: {to or 'no redirect'}")
+    return tag, curl(f"{REPO.replace('github.com', 'raw.githubusercontent.com')}/{tag}/docs/GUIDE.md")
 
 
 def ask(tool, **arguments):
@@ -222,10 +235,10 @@ def ask(tool, **arguments):
 
 
 def live():
-    wanted = subprocess.check_output(["git", "show", "HEAD:docs/GUIDE.md"], cwd=ROOT).decode()
+    tag, wanted = released()
     problems = []
     if fetch("/docs/guide.txt") != wanted:
-        problems.append("https://baifai.dev/docs/guide.txt differs from the committed docs/GUIDE.md")
+        problems.append(f"https://baifai.dev/docs/guide.txt differs from docs/GUIDE.md of the newest release, {tag}")
     if "/docs/guide.txt" not in fetch("/llms.txt"):
         problems.append("https://baifai.dev/llms.txt does not link the guide")
     titles = {row[0] for row in json.loads(fetch("/search-guide.json"))}
@@ -233,7 +246,9 @@ def live():
         problems.append(f"the search on baifai.dev does not know these sections of the guide: {missing}")
     if problems:
         raise SystemExit("\n".join(problems) + "\nPublish it: website/README.md, \"The language guide\"")
-    print("https://baifai.dev/docs/guide.txt is the committed guide, and llms.txt links it")
+    print(f"https://baifai.dev/docs/guide.txt is the guide of the newest release, {tag}, and llms.txt links it")
+    if GUIDE.read_text() != wanted:
+        print("docs/GUIDE.md in this checkout is another one. It goes live with the next release.")
     # The machine compiles the MCP texts into its image, so they follow with the next image and not with an upload.
     found = [r["id"] for r in ask("search", query="how to write BAIFAI").get("results") or []]
     if any(name.startswith("/docs/guide/") for name in found):

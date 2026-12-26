@@ -95,7 +95,7 @@ rebuild: host $(OUT)/compiler.bf
 guide: $(if $(wildcard $(OUT)/rebuilt.bf),$(filter target/cli/baifai,$(COMMAND)),rebuild)
 	$(PYTHON) -B tests/guide.py
 
-# Does baifai.dev serve the committed guide?
+# Does baifai.dev serve the guide of the newest release?
 guide-live:
 	$(PYTHON) -B tests/guide.py --live
 
