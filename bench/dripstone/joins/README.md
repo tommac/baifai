@@ -36,7 +36,7 @@ What the statements cost, for the two larger models:
 | unseen-4 | Sonnet 5.6 | 35,813, 13,809 | 53,152, 56,826 | $0.56, $0.62 |
 
 - **The statements are 33% to 47% as long as SQL's.** That is a clear and steady saving in what has to be written, read and checked.
-- **The whole bill is not clearly smaller.** The manual is 2,243 tokens in every prompt and the models think longer in a language they have not seen before. On the easier exams Dripstone cost more. On the two hardest it cost Opus 6% and 8% less, and Sonnet 1% and 11% more.
+- **The whole bill is not clearly smaller.** The manual was 2,243 tokens in every prompt (since 26 December it is split, and these exams were not run again with agents) and the models think longer in a language they have not seen before. On the easier exams Dripstone cost more. On the two hardest it cost Opus 6% and 8% less, and Sonnet 1% and 11% more.
 
 ## Exams that are not fair tests
 

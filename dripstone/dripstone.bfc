@@ -1540,9 +1540,24 @@ fn oscn(Tx Ch Qy Bytes Bytes I B B)->R:
         (if (!= ag "") (let ((m (@qgr ag (.6 s) (map_keys (.6 s)) 0 $6 $7 (map_new Bytes Bytes)))) (@c3 b"5b" (.0 (@qso m (map_keys m) 0 (.5 $0) (.4 q) b"")) b"5d"))
           (if (> ns 0) (let ((r (@qso (.4 s) (map_keys (.4 s)) 0 (.5 $0) 1000 b"")) (x (+ (.1 r) (@imax 0 (- 0 (.1 s)))))) (@c4 b"5b5b" (.0 r) (@by "],null") (if (== x 0) b"5d" (@c3 b"2c" (@i2 x) b"5d"))))
             (@c5 b"5b5b" (.0 s) b"5d2c" (if (== (.3 s) b"") (@nul) (@jq (.3 s))) b"5d")))))))
+; Has one of the names from $3 on, $4 of them at most, a link called $2?
+fn lkn(St Ch Bytes Bytes I)->B ~ (clamp $4 0 100000):
+  (let ((k (@nk $0 b"6c" $1 $3 0 b"")))
+    (if (| (== k b"") (<= $4 0)) false
+      (let ((a (@sl k 0 (@idx k 0 1))) (p (@c4 a b"01" $2 b"01"))) (if (@lkd $0 $1 b"6c" p) true (@lkn $0 $1 $2 (@c2 a b"02") (- $4 1))))))
+; Is there a link whose key in index $2 begins with $3?
+fn lkd(St Ch Bytes Bytes)->B:(!= (.0 (@wke $0 $1 $2 $3 $3 (tup b"5b" (map_new Bytes ()) (list_new Bytes) 1) 100)) b"5b")
+; A question for field=name that found nothing: links of that name that lead there.
+fn lkv(St Ch Bytes Cd I Bytes)->Bytes ~ (clamp (- (list_len (.2 $3)) $4) 0 100000):
+  (match (list_get (.2 $3) $4) ((_) $5)
+    ((v) (let ((b (@js v)) (f (.0 $3))) (@lkv $0 $1 $2 $3 (+ $4 1) (if (if (< (@idx b 0 47) 0) true (== (@lkd $0 $1 b"72" (@c5 b b"01" f b"01" $2)) false)) $5
+      (@c5 $5 (@by "note: ") f (@by " is a link here, not a field, and scan reads fields: ") (@c5 (@by "walk ") (@bn b) (@by " <") (@bn f) b"0a")))))))
+fn lkc(St Ch Bytes [Cd] I Bytes)->Bytes ~ (clamp (- (list_len $3) $4) 0 100000):
+  (match (list_get $3 $4) ((_) $5) ((c) (@lkc $0 $1 $2 $3 (+ $4 1) (if (== (.1 c) "=") (@lkv $0 $1 $2 c 0 $5) $5))))
 ; When field=word finds nothing the word may name a field; the question (q) knows.
 fn oscan(Tx Ch Bytes Args)->R:
-  (let ((r (@oscz $0 $1 $2 $3)?) (o (@aw $2 $3 1)) (q (if (== (@at o 0) 123) (@fld o (@hd o 0) "\"q\"") b""))) (if (if (!= q b"") (>= (@idx b"6e30" 0 (@at (.1 r) 0)) 0) false) (@oak $0 $1 (@js q)) (ok r)))
+  (let ((r (@oscz $0 $1 $2 $3)?) (o (@aw $2 $3 1)) (q (if (== (@at o 0) 123) (@fld o (@hd o 0) "\"q\"") b""))) (if (if (!= q b"") (>= (@idx b"6e30" 0 (@at (.1 r) 0)) 0) false) (@oak $0 $1 (@js q))
+    (if (if (== (.3 $0) 1) (| (== (.1 r) (@by "none\n")) (== (.1 r) (@by "0\n"))) false) (@yes (.0 r) (@c2 (.1 r) (@lkc (.0 $0) $1 (@as $2 $3 0) (@cdl (if (== (@at o 0) 123) (@fld o (@hd o 0) "\"where\"") (@aw $2 $3 3))) 0 b""))) (ok r))))
 ; ---- field edits ----
 fn mrg(Bytes Bytes)->Bytes:(@c2 (@pb $1 (@first $1 0) $0 (@pa $0 (@first $0 0) $1 b"7b")) b"7d")
 ; Add to a number, append to a list; b"" when neither fits.
@@ -1571,7 +1586,7 @@ fn oedit(Tx Ch Bytes Args)->R:
       (let ((v (@gd $0 $1 k)) (o (if (== (.1 v) b"") b"7b7d" (.1 v))) (g (@cas $0 v k (@aw $2 $3 2))))
         (if (!= g b"") (err R g)
           (if (!= (@at o 0) 123) (@bad "\"TYPE\",\"stored value is not an object; use put\"")
-            (match (@eds (@el (@aw $2 $3 1)) 0 o b"7b7d") ((e) (err R e))
+            (match (let ((l (@el (@aw $2 $3 1))) (a (@sar l 0 o))) (if (== (.0 a) b"") (@eds l 0 o b"7b7d") (err (+ Bytes (* Bytes Bytes)) (@eet (@arm k (@jint (@aw $2 $3 2) -1) (.0 a) (.1 a) (@gp o (.0 a))))))) ((e) (err R e))
               ((r) (let ((n (@i2 (@nseq $0)))) (@yes (@dput $0 $1 k (.0 r) (!= (.1 v) b"")) (if (& (== (.1 r) b"7b7d") (!= (.1 v) b"")) n (@c5 b"5b" n b"2c" (.1 r) (if (== (.1 v) b"") (@by ",\"new\"]") b"5d"))))))))))))
 
 ; Newest versions at or below the floor stay readable; everything they shadow may be compacted away.
@@ -1596,7 +1611,10 @@ fn ostat(Tx Ch)->R:
     (@yes $0 (@c4 (@c4 (@by "{\"seq\":") (@i2 (@seqof st)) (@by ",\"docs\":") (@i2 (+ (.0 s) (.2 $0))))
       (@c4 (@by ",\"floor\":") (@i2 (@floor st)) (@by ",\"branches\":") (@bnames st))
       (@c4 (@by ",\"runs\":") (@i2 (list_len (.2 st))) (@by ",\"bytes\":") (@i2 (+ (@rsz (.2 st) 0 0) (.1 (.3 st))))) b"7d")))
-fn CARD()->S:"Dripstone keeps JSON documents by name. Send statements, one a line. A request is one atomic commit: all of it happens or none, and later lines see earlier ones.\nput task/1 title='fix login' status=open pri=3 tags=[auth]   create or replace; also put NAME {json}, or put NAME any text up to the end of the line\nput note/1 <<END   text of several lines follows, up to a line that is only END\nset task/1 status=done owner.name=ann   change fields, keep the rest; =null removes a field\nadd task/1 visits=1 tags=urgent   add to a number (-1 subtracts), append to a list; starts what is missing\nget task/1 task/2   |   del task/1   |   hist task/1\nscan task/ status=open|blocked pri>2 title~login|crash sort -pri,title limit 5 show title,pri   names that start with task/. Tests: = != > >= < <= and ~ (contains, any case); a|b means either; owner=null finds a missing field. -pri is highest first; newest instead of sort is last changed first; from NAME continues a list that was cut\nscan order/ paid=true sum total by customer sort -sum limit 2   also avg F, min F, max F, count; by is optional\nRelationships. A field that holds a document's name (book='book/7') leads there, a list leads to all: scan loan/ book.author.name=Eco show reader.name,book.title\n<loan/reader   the way back: the loans whose reader is this document; <sale/items.what the sales with this book in any line: scan reader/ count(<loan/reader[late=true])>2 show name,max(<loan/reader.day)\nA path gives every value it reaches, repeats too; uniq(PATH) once each; (knows|<person/knows) what either gives, once each. A test holds if any value passes, != if none is equal: reader=reader/[town=Ulm]. Days are text and compare as written: day>=2025-06 day<2026. A space between tests is and; (a=1 or b=2); not a=1.\nparent+ all above, parent* with itself, parent{1,2} one or two steps, <topic/parent+ all below, (<use/whole.piece)+ any path: each document once.\nPATH[tests sort -day limit 3]   part of it, one value with limit 1; reader/[...] of a whole collection, no link needed. Inside [ ] and .( ) plain fields belong to the inner document or list element; name the outer row with as: scan reader/ as a show count(reader/[town=a.town born<a.born]),<loan/reader[back=null sort -day limit 1].book.title. Or ^ is one bracket out: reader/[town=^.town]. A name the inner things lack is that of the nearest thing outside that has it; an added field (let N) goes to the nearest that has what it is made from.\nPATH.(E)   E for each: sum(items.(n*what.price)); .(a,b) pairs\nlet N=E   makes N a field of every document, used like any other: scan reader/ as a let owed=sum(<fine/reader.sum) let r=1+count(reader/[town=a.town owed>a.owed]) r<=3 show town,r,owed is the top 3 of each town. It may use itself along any chain or network, each document is worked out once, so totals roll up: let cost=price+sum(<use/whole.(n*piece.cost)) scan part/ show cost. Longest chain: let far=1+max(0,max(<use/whole.piece.far)); what lies on it: let next=<use/whole.piece[sort -far,@ limit 1] let end=if(next=null,@,next.end). Nearest above that passes a test: let near=if(parent=null,null,if(parent.open=true,parent,parent.near)).\nWith arguments: let ways(t)=sum(<use/whole.(if(piece=t,1,0)+piece.ways(t))) counts all routes down to t; let f(a,b)=... too; f may give many values, as in let since(d)=<loan/reader[day>d]. It may call itself with arguments that carry what was found so far, so anything worked out step by step is one statement: let f(n,s)=if(n=0,s,f(n-1,s+n)). A let may use lets that come later.\neach i=items   a row for each element: scan sale/ day>2026-01 each i=items i.n>1 by i.what.author show sum(i.n). i may be any path, and several each multiply. Pairs: scan reader/ as a each b=reader/[@>a town=a.town] show b,count(both(a.wants,b.wants))\nby E,E show count(),sum(n)   groups; tests after by are on groups: count()>5. Name what you compute with NAME=E, in by too. The best of each group: let it be a row of its own, as r above. A share of all: 100*sum(n)/sum(loan/.n); a whole collection with tests, as in first(loan/[reader=^.reader sort day limit 1]), counts once a group; for one that differs from row to row, sum(count(...)). A total inside a total is the group's: sum(if(n>avg(n),1,0)), min(if(day=max(day),@,null)). Without by, show with nothing but totals, as in show max(born), is one row for all; show @,count(wants) is a row for each.\nFunctions: count sum avg min max any no uniq first last over many values (any: is there one, no: none), both(a,b) minus(a,b) has(a,b) sets in common, in a but not b, a has all of b; if(test,x,y) round(x,2) abs floor len(text) lower cut(day,0,7) the month, from character 0, 7 long (cut(day,5,2)=7 is July); cat days(day); + - * / %, 7/2 is 3.5; x or 0 when x is null.\nAll: no(PATH[no(...)]), every wanted book has a loan: no(wants[no(<loan/book)]).\nNothing: sum and count give 0, min max avg null; null in arithmetic gives null, sorts below every value and is a group of its own.\n@ is the document's name; names compare by number, book/9<book/10. Rows start with that name, or the by values; then show. 50 rows or 1000 groups unless limit N.\nHard questions: put each step in a let, then show. Worked out:\nQ: The reader with the most fines in each town (lower number first), the sum, and its share of the town's in percent\nscan reader/ as a let f=sum(<fine/reader.sum) no(reader/[town=a.town (f>a.f or (f=a.f @<a))]) show town,@,f,round(100*f/sum(reader/[town=a.town].f),2)\nQ: For each author and month of 2025 with over 3 loans: loans, different readers\nscan loan/ day>=2025 day<2026 by book.author,cut(day,0,7) count()>3 show count(),count(uniq(reader))\nQ: For each topic at the top: the books in it and all below, and how many levels lie below\nscan topic/ parent=null let deep=if(parent=null,0,1+parent.deep) show count(<topic/parent*.<book/topic),max(<topic/parent*.deep)\nQ: For each part that is in no other: its cost with all in it, how many different basic parts (nothing in them) it needs, which of these costs most counting pieces, and how many of it\nscan part/ as a no(<use/piece) any(<use/whole) let cost=price+sum(<use/whole.(n*piece.cost)) let amt(t)=if(@=t,1,sum(<use/whole.(n*piece.amt(t)))) let low=(<use/whole.piece)+[no(<use/whole)] let top=a.low[sort -(price*a.amt(@)),@ limit 1] show cost,count(low),top,amt(top)\nQ: Pairs of readers of one town who both had at least 2 of the same books: how many\nscan reader/ as a let had=uniq(<loan/reader.book) each b=reader/[@>a town=a.town] count(both(a.had,b.had))>1 show b,count(both(a.had,b.had))\nQ: For each reader: the longest time in days between two loans that follow each other, and the later one\nscan loan/ let prev=loan/[reader=^.reader (day<^.day or (day=^.day @<^.@)) sort -day,-@ limit 1] let gap=days(day)-days(prev.day) by reader show max(gap),first(loan/[reader=^.reader sort -gap,@ limit 1])\nfind refund policy in note/ limit 5   full text, best first\nlink a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b)\nvec NAME [numbers]   |   near [numbers] limit 5\nlog VERSION   changes after it   |   wait VERSION MS   the same, once there are any\nfork NAME   |   merge NAME   |   drop NAME   |   trim VERSION   |   stat   |   check\nNAME@7 in put, set, add or del: only if it is still at version 7; NAME@0: only if absent.\nFirst lines may be: on BRANCH, at VERSION (read the whole store as it was), id KEY (a retry with the same key is not run twice), by WHO, max BYTES.\nQuote text that has spaces: 'like this'. Replies are NAME@VERSION value, or NAME none. Errors start with ! and change nothing."
+fn CARD()->S:"Dripstone keeps JSON documents by name. Send statements, one a line. A request is one atomic commit: all of it happens or none, and later lines see earlier ones.\nput task/1 title='fix login' status=open pri=3 tags=[auth]   create or replace; also put NAME {json}, or put NAME any text up to the end of the line\nput note/1 <<END   the document is the text of several lines that follows, up to a line that is only END; in a field: {\"body\":\"one\\ntwo\"}\nset task/1 status=done owner.name=ann   change fields, keep the rest; =null removes a field\nadd task/1 visits=1 tags=urgent   add to a number (-1 subtracts), append to a list; starts what is missing\nget task/1 task/2   |   del task/1   |   hist task/1\nscan task/ status=open|blocked pri>2 title~login|crash sort -pri,title limit 5 show title,pri   names that start with task/. Tests: = != > >= < <= and ~ (contains, any case); a|b means either; owner=null finds a missing field. -pri is highest first; newest instead of sort is last changed first; from NAME continues a list that was cut\nscan order/ paid=true sum total by customer sort -sum limit 2   also avg F, min F, max F, count; by is optional\nBefore a question over related documents, or one that computes, ranks within groups or recurses, send help relations: scan can answer it in one statement, and that text says how.\nfind refund policy in note/ limit 5   full text, best first; no other options\nlink a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b). A link is not a field: walk finds it, scan does not\nvec NAME [numbers]   |   near [numbers] limit 5\nlog VERSION   changes after it   |   wait VERSION MS   the same, once there are any\nfork NAME   |   merge NAME   |   drop NAME   |   trim VERSION   |   stat   |   check\nEvery commit gives what it writes the next version, one count for the whole store. NAME@7 in put, set, add or del: only if it is still at version 7; NAME@0: only if absent.\nFirst lines may be: on BRANCH, at 7 (read the whole store as it was at version 7), id KEY (a retry with the same key is not run twice), by WHO, max BYTES.\nQuote text that has spaces: 'like this'. Replies are NAME@VERSION value, or NAME none. Errors start with ! and change nothing."
+; What the manual leaves out: questions over related documents, on request.
+fn RELS()->S:"Relationships. A field that holds a document's whole name (book='book/7', not 7) leads there, a list leads to all: scan loan/ book.author.name=Eco show reader.name,book.title\n<loan/reader   the way back: the loans whose reader is this document; <sale/items.what the sales with this book in any line: scan reader/ count(<loan/reader[late=true])>2 show name,max(<loan/reader.day)\nA path gives every value it reaches, repeats too; uniq(PATH) once each; (knows|<person/knows) what either gives, once each. A test holds if any value passes, != if none is equal: reader=reader/[town=Ulm]. Days are text and compare as written: day>=2025-06 day<2026. A space between tests is and; (a=1 or b=2); not a=1.\nparent+ all above, parent* with itself, parent{1,2} one or two steps, <topic/parent+ all below, (<use/whole.piece)+ any path: each document once.\nPATH[tests sort -day limit 3]   part of it, one value with limit 1; reader/[...] of a whole collection, no link needed. Inside [ ] and .( ) plain fields belong to the inner document or list element; name the outer row with as: scan reader/ as a show count(reader/[town=a.town born<a.born]),<loan/reader[back=null sort -day limit 1].book.title. Or ^ is one bracket out: reader/[town=^.town]. A name the inner things lack is that of the nearest thing outside that has it; an added field (let N) goes to the nearest that has what it is made from.\nPATH.(E)   E for each: sum(items.(n*what.price)); .(a,b) pairs\nlet N=E   makes N a field of every document, used like any other: scan reader/ as a let owed=sum(<fine/reader.sum) let r=1+count(reader/[town=a.town owed>a.owed]) r<=3 show town,r,owed is the top 3 of each town. It may use itself along any chain or network, each document is worked out once, so totals roll up: let cost=price+sum(<use/whole.(n*piece.cost)) scan part/ show cost. Longest chain: let far=1+max(0,max(<use/whole.piece.far)); what lies on it: let next=<use/whole.piece[sort -far,@ limit 1] let end=if(next=null,@,next.end). Nearest above that passes a test: let near=if(parent=null,null,if(parent.open=true,parent,parent.near)).\nWith arguments: let ways(t)=sum(<use/whole.(if(piece=t,1,0)+piece.ways(t))) counts all routes down to t; let f(a,b)=... too; f may give many values, as in let since(d)=<loan/reader[day>d]. It may call itself with arguments that carry what was found so far, so anything worked out step by step is one statement: let f(n,s)=if(n=0,s,f(n-1,s+n)). A let may use lets that come later.\neach i=items   a row for each element: scan sale/ day>2026-01 each i=items i.n>1 by i.what.author show sum(i.n). i may be any path, and several each multiply. Pairs: scan reader/ as a each b=reader/[@>a town=a.town] show b,count(both(a.wants,b.wants))\nby E,E show count(),sum(n)   groups; tests after by are on groups: count()>5. Name what you compute with NAME=E, in by too. The best of each group: let it be a row of its own, as r above. A share of all: 100*sum(n)/sum(loan/.n); a whole collection with tests, as in first(loan/[reader=^.reader sort day limit 1]), counts once a group; for one that differs from row to row, sum(count(...)). A total inside a total is the group's: sum(if(n>avg(n),1,0)), min(if(day=max(day),@,null)). Without by, show with nothing but totals, as in show max(born), is one row for all; show @,count(wants) is a row for each.\nFunctions: count sum avg min max any no uniq first last over many values (any: is there one, no: none), both(a,b) minus(a,b) has(a,b) sets in common, in a but not b, a has all of b; if(test,x,y) round(x,2) abs floor len(text) lower cut(day,0,7) the month, from character 0, 7 long (cut(day,5,2)=7 is July); cat days(day); + - * / %, 7/2 is 3.5; x or 0 when x is null.\nAll: no(PATH[no(...)]), every wanted book has a loan: no(wants[no(<loan/book)]).\nNothing: sum and count give 0, min max avg null; null in arithmetic gives null, sorts below every value and is a group of its own.\n@ is the document's name; names compare by number, book/9<book/10. Rows start with that name, or the by values; then show. 50 rows or 1000 groups unless limit N.\nHard questions: put each step in a let, then show. Worked out:\nQ: The reader with the most fines in each town (lower number first), the sum, and its share of the town's in percent\nscan reader/ as a let f=sum(<fine/reader.sum) no(reader/[town=a.town (f>a.f or (f=a.f @<a))]) show town,@,f,round(100*f/sum(reader/[town=a.town].f),2)\nQ: For each author and month of 2025 with over 3 loans: loans, different readers\nscan loan/ day>=2025 day<2026 by book.author,cut(day,0,7) count()>3 show count(),count(uniq(reader))\nQ: For each topic at the top: the books in it and all below, and how many levels lie below\nscan topic/ parent=null let deep=if(parent=null,0,1+parent.deep) show count(<topic/parent*.<book/topic),max(<topic/parent*.deep)\nQ: For each part that is in no other: its cost with all in it, how many different basic parts (nothing in them) it needs, which of these costs most counting pieces, and how many of it\nscan part/ as a no(<use/piece) any(<use/whole) let cost=price+sum(<use/whole.(n*piece.cost)) let amt(t)=if(@=t,1,sum(<use/whole.(n*piece.amt(t)))) let low=(<use/whole.piece)+[no(<use/whole)] let top=a.low[sort -(price*a.amt(@)),@ limit 1] show cost,count(low),top,amt(top)\nQ: Pairs of readers of one town who both had at least 2 of the same books: how many\nscan reader/ as a let had=uniq(<loan/reader.book) each b=reader/[@>a town=a.town] count(both(a.had,b.had))>1 show b,count(both(a.had,b.had))\nQ: For each reader: the longest time in days between two loans that follow each other, and the later one\nscan loan/ let prev=loan/[reader=^.reader (day<^.day or (day=^.day @<^.@)) sort -day,-@ limit 1] let gap=days(day)-days(prev.day) by reader show max(gap),first(loan/[reader=^.reader sort -gap,@ limit 1])"
+fn ohelp(Tx Bytes)->R:(if (== $1 b"") (@yes $0 (@jq (@by (@CARD)))) (if (== $1 (@by "relations")) (@yes $0 (@jq (@by (@RELS)))) (@bad "\"ARGS\",\"the topic is relations, as in help relations; help alone prints the basics\"")))
 fn isw(S)->B:(case $0 (("put" "patch" "edit" "del" "link" "unlink" "vec" "fork" "merge" "drop" "trim") true) (_ false))
 fn spans(Bytes I [(* I I)] I)->Args ~ (clamp $3 0 32):
   (if (| (< $1 0) (<= $3 0)) $2
@@ -1613,7 +1631,7 @@ fn run1(Tx Ch Bytes I B)->R:
         ("link" (@olink $0 $1 $2 a b"01")) ("unlink" (@olink $0 $1 $2 a b"")) ("walk" (@owalk $0 $1 $2 a))
         ("vec" (@ovec $0 $1 $2 a)) ("near" (@onear $0 $1 $2 a))
         ("fork" (@ofork $0 $1 $2 a)) ("merge" (@omerge $0 $1 $2 a)) ("drop" (@odrop $0 $1 $2 a))
-        ("trim" (@otrim $0 $1 $2 a)) ("stat" (@ostat $0 $1)) ("check" (@ocheck $0)) ("help" (@yes $0 (@jq (@by (@CARD)))))
+        ("trim" (@otrim $0 $1 $2 a)) ("stat" (@ostat $0 $1)) ("check" (@ocheck $0)) ("help" (@ohelp $0 (@as $2 a 0)))
         (_ (err R (@c2 (@by "\"OP\",\"unknown op; known: get put patch edit del scan ask find hist log wait link unlink walk vec near fork merge drop trim stat check help\",") (@jq (@by n))))))))
 ; Run ops from position $3: error (index, body) or (tx, results).
 fn opl(Tx Ch Bytes I I [Bytes] B)->(+ (* I Bytes) (* Tx [Bytes])) ~ (clamp (- (bytes_len $2) $3) 0 1000000000):
@@ -1673,13 +1691,17 @@ fn wfo(Bytes I Bytes I I)->(+ U (* Bytes I)) ~ (clamp (- (bytes_len $0) $1) 0 42
           ((f) (let ((n (.0 f)) (l (bytes_len n)) (m (shl 1 (% (+ (+ (* 7 (@at n 0)) (* 13 (@at n (- l 1)))) (+ l (* 3 (@at n (/ l 2))))) 61))))
             (if (if (== (band m $3) 0) false (>= (@jf (@c2 (@sl $2 $4 (bytes_len $2)) b"7d") 0 (@c3 b"22" n b"22")) 0)) (inj 0 (+ U (* Bytes I)) null)
               (@wfo $0 (@imax (+ $1 1) (.2 f)) (@c2 (@c4 $2 (if (== $3 0) b"22" b"2c22") n b"223a") (.1 f)) (bor $3 m) $4))))))))
+; Is $0, whose source ends in byte $2, text without quotes that a set of field $1 in object $3 must not store? Such text has a sign in it or is the field's own name.
+fn wsa(Bytes Bytes I Bytes)->B:
+  (if (if (!= (@at $0 0) 34) true (| (== $2 34) (== $2 39))) false
+    (if (| (| (>= (@idx $0 0 45) 0) (>= (@idx $0 0 47) 0)) (== (bytes_len $0) (+ (bytes_len $1) 2))) (@arc (@js $0) $1 $3) false))
 ; The same for a set: each into object $2.
 fn wso(Bytes I Bytes B)->(+ U (* Bytes I)) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
   (let ((c (@at $0 $1)))
     (if (== c 32) (@wso $0 (+ $1 1) $2 $3)
       (if (| (>= $1 (bytes_len $0)) (== c 10)) (if $3 (some (+ U (* Bytes I)) (tup $2 $1)) (inj 0 (+ U (* Bytes I)) null))
         (match (@wf1 $0 $1) ((_) (inj 0 (+ U (* Bytes I)) null))
-          ((f) (match (@jset $2 b"3d" (.0 f) (.1 f)) ((_) (inj 0 (+ U (* Bytes I)) null)) ((o) (@wso $0 (@imax (+ $1 1) (.2 f)) o true))))))))
+          ((f) (match (if (@wsa (.1 f) (.0 f) (@at $0 (- (.2 f) 1)) $2) (err (+ Bytes Bytes) b"") (@jset $2 b"3d" (.0 f) (.1 f))) ((_) (inj 0 (+ U (* Bytes I)) null)) ((o) (@wso $0 (@imax (+ $1 1) (.2 f)) o true))))))))
 ; The transaction with room in the log for what $1 bytes of statements may take.
 fn wrs(Tx I)->Tx:(let ((s (.0 $0))) (if (== (.6 s) b"") (@tst $0 (tup (.0 s) (.1 s) (.2 s) (.3 s) (.4 s) (.5 s) (@rsv (+ 4096 (* 2 $1))) (.7 s))) $0))
 ; The lines from $3 on; $4: replies so far, $5: objects so far, $6: how many, $7: the end of each reply.
@@ -1823,12 +1845,40 @@ fn fnm(Bytes I)->(+ PE PV):
     (let ((e (@nxt $0 $1 b"3d3c3e217e2c20090a0d"))) (if (<= e $1) (err (tup $1 "a field name is missing here")) (ok (tup (@sl $0 $1 e) e)))))
 ; field=value: (field, JSON, end).
 fn pair(Bytes I)->(+ PE (* Bytes Bytes I)):
-  (let ((f (@fnm $0 $1)?) (e (.1 f)) (o (@sp $0 e)) (_c (if (& (== (@at $0 o) 61) (!= (@at $0 (+ o 1)) 61)) (ok (+ PE I) 0) (err (+ PE I) (tup $1 "expected field=value; text with spaces needs quotes: field='two words'")))?)
+  (let ((f (@fnm $0 $1)?) (e (.1 f)) (o (@sp $0 e)) (_c (if (& (== (@at $0 o) 61) (!= (@at $0 (+ o 1)) 61)) (ok (+ PE I) 0) (err (+ PE I) (tup $1 (if (>= (@idx b"2b2d2a2f" 0 (@at $0 $1)) 0) "set and put do not calculate: add NAME field=5 adds to a number, add NAME field=-5 takes away; text with spaces needs quotes" "expected field=value; text with spaces needs quotes: field='two words'"))))?)
+        (_o (if (if (@isq1 $0 $1) false (>= (@idx b"2b2d2a2f" 0 (@at $0 (- e 1))) 0)) (err (+ PE I) (tup $1 "there is no += or -=: add NAME field=5 adds to a number, add NAME field=-5 takes away; quote a field name that ends in such a sign")) (ok (+ PE I) 0))?)
         (v (@rval $0 (if (> o e) (@sp $0 (+ o 1)) (+ o 1)) 1 0)?))
     (ok (tup (.0 f) (.0 v) (.1 v))))
 ; Does put's value start like field=value?
 fn isp(Bytes I)->B:
   (let ((c (@lc (@at $0 $1))) (e (@nxt $0 $1 b"3d3c3e217e2c20090a0d3a28")) (o (@sp $0 e))) (if (& (& (>= c 97) (<= c 122)) (> e $1)) (& (== (@at $0 o) 61) (!= (@at $0 (+ o 1)) 61)) (| (== c 95) false)))
+; Where the number or path at $1 ends; what comes after all bytes $2 at $1.
+fn aro(Bytes I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(if (if (== (@at $0 $1) 46) true (@idc (@at $0 $1))) (@aro $0 (+ $1 1)) $1)
+fn sas(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(if (== (@at $0 $1) $2) (@sas $0 (+ $1 1) $2) $1)
+; Does path $0 end in .$1?
+fn sfx(Bytes Bytes)->B:(let ((m (bytes_len $0)) (n (bytes_len $1))) (if (& (> n 0) (> m (+ n 1))) (@pre (@sl $0 (- (- m n) 1) m) (@c2 b"2e" $1)) false))
+; Text that reads as arithmetic with a field in it, such as balance-40 or (price*n): would storing it be a mistake? $0 text from $1 on, $2 the field that is set, $3 the object it is in.
+; $4: 1 it names that field or one that holds a number, 2 it has a parenthesis, + or *, 4 the field that is set holds a number.
+fn ars(Bytes I Bytes Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
+  (let ((a (@sas $0 $1 40)) (b (if (== (@at $0 a) 45) (+ a 1) a)) (e (@aro $0 b)) (w (@sl $0 b e)) (m (bytes_len w)) (z (@sas $0 e 41)) (c (@at $0 z)) (d (& (>= (@at w 0) 48) (<= (@at w 0) 57)))
+        (o (if d false (if (== w $2) true (| (@sfx w $2) (@sfx $2 w)))))
+        (f (bor $4 (bor (if (if d false (if o true (@isn (@gp $3 w)))) 1 0) (if (| (> a $1) (| (== c 43) (== c 42))) 2 0)))))
+    (if (| (== m 0) (if d (!= (@jv w 0 0) m) false)) false
+      (if (>= z (bytes_len $0)) (& (== (band f 1) 1) (>= f 2))
+        (if (>= (@idx b"2b2d2a2f" 0 c) 0) (@ars $0 (+ z 1) $2 $3 f) false))))
+fn arc(Bytes Bytes Bytes)->B:(@ars $0 0 $1 $2 (if (@isn (@gp $2 $1)) 4 0))
+; What is right instead of $3 for field $2 of document $0, which was to be at version $1; $4: what the field holds.
+fn arm(Bytes I Bytes Bytes Bytes)->Bytes:
+  (let ((a (@sas $3 0 40)) (e (@aro $3 a)) (c (@at $3 e)) (z (@imax e (@nxt $3 e b"29"))) (n (@sl $3 (+ e 1) z)) (v (if (< $1 0) b"" (@c2 b"40" (@i2 $1)))) (k (@bn $0)))
+    (if (& (& (& (| (== $4 b"") (@isn $4)) (== (@sl $3 a e) $2)) (| (== c 43) (== c 45))) (& (& (> (bytes_len n) 0) (!= (@at n 0) 45)) (& (== (@jv n 0 0) (bytes_len n)) (== (@sas $3 z 41) (bytes_len $3)))))
+      (@c5 (@by "set does not calculate, it would store this as text: send add ") (@c2 k v) b"20" (@c4 $2 b"3d" (if (== c 45) b"2d" b"") n) b"")
+      (@c5 (@by "set does not calculate and reads no fields, it would store this as text: work out the value and send set ") k (@by "@VERSION ") $2 (@by "=VALUE with the version you read; quote what is meant as text"))))
+; The first edit that sets arithmetic: field and text.
+fn sar([Bytes] I Bytes)->(* Bytes Bytes) ~ (clamp (- (list_len $0) $1) 0 100000):
+  (match (list_get $0 $1) ((_) (tup b"" b""))
+    ((x) (let ((e (@el x)) (p (@js (get_or e 1 b""))) (t (@js (get_or e 2 b"")))) (if (if (== (get_or e 0 b"") b"223d3f22") (@arc t p $2) false) (tup p t) (@sar $0 (+ $1 1) $2)))))
+; Is the value $2 that ends at $1 text without quotes in the source?
+fn sau(Bytes I Bytes)->B:(let ((t (@js $2))) (& (== (@at $2 0) 34) (== (@sl $0 (- $1 (bytes_len t)) $1) t)))
 ; Pairs up to the end of the line: built into the object $2, or listed as edits under operator $3.
 fn prs(Bytes I Bytes Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
   (let ((p (@sp $0 $1)))
@@ -1836,7 +1886,7 @@ fn prs(Bytes I Bytes Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 42949672
       (if (@vat $0 p) (err (tup p (@vmsg $0 p)))
       (let ((f (@pair $0 p)?) (k (.0 f)) (v (.1 f)))
         (if (== $3 b"") (match (@jset $2 b"3d" k v) ((_) (err (tup p "this field sits inside a value that is not an object"))) ((o) (@prs $0 (@imax (.2 f) (+ p 1)) o $3)))
-          (@prs $0 (@imax (.2 f) (+ p 1)) (@c5 $2 (if (== $2 b"") b"5b" b"2c5b") (@jq $3) b"2c" (@c4 (@jq k) b"2c" v b"5d")) $3))))))
+          (@prs $0 (@imax (.2 f) (+ p 1)) (@c5 $2 (if (== $2 b"") b"5b" b"2c5b") (if (if (== $3 b"3d") (@sau $0 (.2 f) v) false) b"223d3f22" (@jq $3)) b"2c" (@c4 (@jq k) b"2c" v b"5d")) $3))))))
 fn alts(Bytes I Bytes)->(+ PE PV) ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
   (let ((v (@rval $0 $1 4 0)?) (e (.1 v)) (o (@c3 $2 b"2c" (.0 v)))) (if (& (== (@at $0 e) 124) (> e $1)) (@alts $0 (+ e 1) o) (ok (tup o e))))
 fn isc(Bytes I)->B:(if (@isq1 $0 $1) true (let ((e (@nxt $0 $1 b"3d3c3e217e2c20090a0d")) (c (@at $0 (@sp $0 e)))) (& (> e $1) (>= (@idx b"3d3c3e217e" 0 c) 0))))
@@ -1922,11 +1972,19 @@ fn hend(Bytes I Bytes)->I ~ (clamp (- (bytes_len $0) $1) 0 4294967296):
 ; Start of the last word in [$1,$2).
 fn lw(Bytes I I)->I ~ (clamp (- $2 $1) 0 1000000000):(if (<= $2 $1) $1 (if (<= (@at $0 (- $2 1)) 32) $2 (@lw $0 $1 (- $2 1))))
 ; find: words, then "in prefix/" and "limit n" in either order.
+; An option of find among its words, from $1 on: where it starts, and where the text behind it goes on. Without one both are $2.
+fn fnx(Bytes I I B)->(* I I) ~ (clamp (- $2 $1) 0 1000000000):
+  (let ((p (@sp $0 $1)) (e (@tk $0 p)) (n (@sp $0 e)) (f (@tk $0 n)) (w (@word $0 p)) (l (@at $0 (- f 1))))
+    (if (| (>= p $2) (<= f $1)) (tup $2 $2)
+      (if (if (& $3 (<= f $2)) (| (& (== w "in") (| (== l 47) (== l 42))) (& (== w "limit") (>= (@jint (@sl $0 n f) -1) 0))) false) (let ((r (@fnx $0 f $2 true))) (tup p (if (== (.0 r) (@sp $0 f)) (.1 r) (@sp $0 f))))
+        (@fnx $0 (@imax e (+ $1 1)) $2 true))))
 fn fnd1(Bytes I I Bytes Bytes I)->(+ PE Op1) ~ (clamp $5 0 3):
   (let ((e (@trr $0 $1 $2)) (b (@lw $0 $1 e)) (a (@trr $0 $1 b)) (k (@lw $0 $1 a)) (w (@str (@sl $0 k a))) (x (@sl $0 b e)) (l (@at x (- (bytes_len x) 1))))
     (if (& (> $5 0) (& (== w "limit") (>= (@jint x -1) 0))) (@fnd1 $0 $1 k x $4 (- $5 1))
       (if (& (> $5 0) (& (== w "in") (| (== l 47) (== l 42)))) (@fnd1 $0 $1 k $3 (@star (@jq x)) (- $5 1))
-        (@op1 "find" (@c5 (@jq (if (& (@isq1 $0 $1) (== (@at $0 (- e 1)) (@at $0 $1))) (@sl $0 (+ $1 1) (- e 1)) (@sl $0 $1 e))) b"2c" $3 b"2c" $4) (@imax (@nxt $0 $1 b"0a") $2)))))
+        (let ((g (@isq1 $0 $1)) (s (if g (@idx $0 (+ $1 1) (@at $0 $1)) $1)) (f (if (if g (| (< s 0) (== (@at $0 (- e 1)) (@at $0 $1))) false) (tup e e) (@fnx $0 (if g (+ s 1) $1) e g))) (y (if (< (.1 f) e) (.1 f) (.0 f)))
+              (_c (if (>= (.0 f) e) (ok (+ PE I) 0) (err (+ PE I) (tup y (@str (@c3 (@by "find takes words, then in PREFIX/ and limit N, and nothing behind them: send ") (if (< (- y $1) 100) (@c2 (@by "find ") (@sl $0 $1 (@trr $0 $1 y))) (@by "that")) (@by ", then get the documents it names; or quote words to find them as they are"))))))?))
+        (@op1 "find" (@c5 (@jq (if (& g (== (@at $0 (- e 1)) (@at $0 $1))) (@sl $0 (+ $1 1) (- e 1)) (@sl $0 $1 e))) b"2c" $3 b"2c" $4) (@imax (@nxt $0 $1 b"0a") $2))))))
 fn kwd(Bytes I S I)->(+ PE (* I I)):(let ((p (@sp $0 $1))) (if (== (@word $0 p) $2) (@num1 $0 (@tk $0 p)) (ok (+ PE (* I I)) (tup $3 $1))))
 fn set1(S Bytes I)->(+ PE Op1):(ok (tup (@c4 b"2c" (@jq (@by $0)) b"3a" $1) 0 $2))
 fn stm(Bytes I S I)->(+ PE Op1):
@@ -1953,7 +2011,7 @@ fn stm(Bytes I S I)->(+ PE Op1):
       ("fork" (let ((k (@nm $0 p)?)) (@op1 $2 (if (< (.1 k) 0) (.0 k) (@c3 (.0 k) b"2c" (@i2 (.1 k)))) (.2 k))))
       ("merge" (let ((k (@nv $0 p)?) (q (@sp $0 (.1 k)))) (if (@eos $0 q) (@op1 $2 (.0 k) q) (@op1 $2 (@c3 (.0 k) b"2c" (@jq (@by (@word $0 q)))) (@tk $0 q)))))
       ("trim" (let ((s (@num1 $0 p)?)) (@op1 $2 (@i2 (.0 s)) (.1 s))))
-      (("stat" "check" "help") (@op1 $2 b"" p))
+      (("stat" "check") (@op1 $2 b"" p)) ("help" (if (@eos $0 p) (@op1 $2 b"" p) (let ((k (@wtx $0 p)?)) (@op1 $2 (if (== (@sl (@low (.0 k) 0 b"") 1 9) (@by "relation")) (@by "\"relations\"") (.0 k)) (.1 k)))))
       ("on" (let ((k (@nv $0 p)?)) (@set1 "b" (.0 k) (.1 k)))) (("id" "by") (let ((k (@wtx $0 p)?)) (@set1 $2 (.0 k) (.1 k)))) (("at" "max") (let ((s (@num1 $0 p)?)) (@set1 $2 (@i2 (.0 s)) (.1 s))))
       (_ (err (tup $1 "not a statement; a line starts with put set add del get scan count find link unlink walk vec near hist log wait fork merge drop trim stat check help, or a setting: on at id by max; text of several lines needs put NAME <<END")))))
 ; {field:value} as additions.
@@ -2280,7 +2338,7 @@ fn esc(Es {Bytes Vc})->Es:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (
 ; What a question named that is not there: a misspelt name must not pass for an empty answer.
 fn esx(Es {Bytes ()})->Es:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) $1 (.11 $0) (.12 $0) (.13 $0))
 fn nl0([[I]] I)->B ~ (clamp (- (list_len $0) $1) 0 1000000):(match (list_get $0 $1) ((_) true) ((c) (if (@anv c 0) false (@nl0 $0 (+ $1 1)))))
-fn ntf(Es Bytes Bytes)->Es:(@esx $0 (map_put (.10 $0) (if (== $1 b"") (@c3 (@by "no object here has a field ") $2 b"") (@c4 (@by "no document of ") $1 (@by " has a field ") $2)) null))
+fn ntf(Es Bytes Bytes)->Es:(@esx $0 (map_put (.10 $0) (if (== $1 b"") (@c3 (@by "no object here has a field ") $2 b"") (@c5 (@by "no document of ") $1 (@by " has a field ") $2 (if (@lkn (.0 $0) (.1 $0) $2 b"" 1000) (@c5 (@by "; links have that name, and scan reads fields: walk NAME <") (@bn $2) (@by " shows what links to NAME, walk NAME ") (@bn $2) (@by " what it links to")) b""))) null))
 fn nte(Es Bytes)->Es:(if (== (.4 (@ecl $0 $1)) 0) (@esx $0 (map_put (.10 $0) (@c2 (@by "nothing is named ") $1) null)) $0)
 fn ntx([Bytes] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000000):(match (list_get $0 $1) ((_) $2) ((t) (@ntx $0 (+ $1 1) (@c4 $2 (@by "note: ") t b"0a"))))
 fn ncd(Es Bytes [Cd] [Col] I)->Es ~ (clamp (- (list_len $2) $4) 0 1000000):
@@ -5279,12 +5337,33 @@ fn zal(Es Bytes I)->Es ~ (clamp (- (list_len (.3 $0)) $2) 0 1000000):
   (match (list_get (.3 $0) $2) ((_) $0)
     ((x) (let ((c (if (| (== (.0 x) 5) (== (.0 x) 6)) (@zxc (.3 $0) (.1 x) 1000) b"")))
       (if (== c b"") (@zal $0 $1 (+ $2 1)) (let ((e (@est $0 (@vld (.0 $0) (.1 $0) c)))) (@zal (if (@zxd e c $1) (@esx e (map_put (.10 e) (bytes_concat (@c5 $1 (@by " is the row, also inside [ ] and .( ) of ") c (@by ", which has a field ") $1) (@c3 (@by "; that field is @.") $1 (@by " there"))) ())) e) $1 (+ $2 1)))))))
+; The first call of function $2, or of any that makes one value of many, in the list of nodes at $1.
+fn cal([Nd] I Bytes I)->I ~ (clamp $3 0 1000000):
+  (if (| (< $1 0) (<= $3 0)) -1
+    (let ((x (@nd $0 $1)) (u (- $3 1)) (k (.0 x)))
+      (if (if (== k 9) (if (== $2 b"") (@isag (.5 x)) (== (.5 x) $2)) false) $1
+        (let ((a (if (< k 3) -1 (@cal $0 (.1 x) $2 u))) (b (if (& (< a 0) (| (== k 10) (== k 11))) (@cal $0 (.2 x) $2 u) a))) (if (< b 0) (@cal $0 (.4 x) $2 u) b)))))
+; What function a sort key at $1 or after it names without calling it, where show calls it (list $2) or there are groups ($3): that key.
+fn skf([Nd] I I B I)->I ~ (clamp $4 0 1000000):
+  (if (| (< $1 0) (<= $4 0)) -1
+    (let ((k (@nd $0 $1)) (n (@nd $0 (.1 k)))) (if (if (== (.0 n) 2) (if (@isag (.5 n)) (| $3 (>= (@cal $0 $2 (.5 n) 100000) 0)) false) false) $1 (@skf $0 (.4 k) $2 $3 (- $4 1)))))
+; n=count() where show was to name a total, and sort -count where the total was meant: both ask for a field, and are refused when no document of $1 has it. $2 nodes as written, $3 items.
+fn wrf(Es Bytes [Nd] [I] I)->(+ Bytes Es) ~ (clamp (- (list_len $3) $4) 0 1000000):
+  (match (list_get $3 $4) ((_) (ok $0))
+    ((i) (let ((x (@nd $2 i)) (c (@nd $2 (.1 x))) (l (@nd $2 (.1 c))) (sw (@itf $2 $3 26 0)) (sl (if (< sw 0) -1 (.1 (@nd $2 sw)))) (t (if (if (== (.0 x) 20) (if (== (.0 c) 11) (& (== (.5 c) b"3d") (== (.0 l) 2)) false) false) (@cal $2 (.2 c) b"" 100000) -1))
+               (k (if (== (.0 x) 21) (@skf $2 (.1 x) sl (& (>= (@itf $2 $3 25 0) 0) (< (@itf $2 $3 28 0) 0)) 100000) -1)) (kn (@nd $2 k)) (f (if (>= t 0) (.5 l) (if (>= k 0) (.5 (@nd $2 (.1 kn))) b"")))
+               (g (if (>= t 0) t (if (>= k 0) (@cal $2 sl f 100000) -1))) (h (@c2 (if (>= t 0) (.5 (@nd $2 g)) f) (if (if (< g 0) (== f (@by "count")) (< (.1 (@nd $2 g)) 0)) (@by "()") (@by "(...)")))))
+      (if (if (== f b"") true (| (>= (@lfd $0 f false) 0) (== (.4 (@ecl $0 $1)) 0))) (@wrf $0 $1 $2 $3 (+ $4 1))
+        (let ((r (@eco $0 (@cno $0 $1) f)) (d (if (== (.2 kn) 1) b"2d" b"")) (no (@c4 (@by ", and no document of ") $1 (@by " has a field ") f)))
+          (if (@cna (.1 r)) (@wrf (.0 r) $1 $2 $3 (+ $4 1))
+            (err (@eet (if (>= t 0) (@c5 f b"3d" h (@c2 (@by " here is a test of a field") no) (@c4 (@by "; a total gets its name in show: show ") f b"3d" h))
+              (@c5 (@by "sort ") d f (@c2 (@by " asks for a field") no) (@c5 (@by "; write the call, sort ") d h (@by ", or name it: show n=") (@c4 h (@by " sort ") d b"6e"))))))))))))
 ; Answer a question: the store with what it loaded, and the reply as text. $3: bytes left.
 fn ask1(St Ch Sq I)->(+ Bytes (* St Bytes)):
   (let ((cn (@cnm (.0 $2))) (_c (if (== (.0 $2) b"") (err (+ Bytes I) (@eer "name a collection here, as in scan order/")) (ok (+ Bytes I) 0))?) (as (.2 $2)) (it0 (@itl (.0 as) (.1 as) (@ei))) (z (list_len (.0 as)))
         (it (if (.3 $2) (list_push it0 z) it0)) (ns0 (@znn (if (.3 $2) (list_push (.0 as) (tup 28 -1 0 0 -1 (@by "count"))) (.0 as)) it)) (ns1 (@rwf ns0 0 100000)) (e8 (@rwo (@esq (@vld $0 $1 cn) $1 ns1 true) 0 (list_len ns1))) (e7 (let ((e (@zxr e8 cn it (.1 $2)))) (if (== (.1 $2) b"") e (@zal e (.1 $2) 0)))) (e0 (if (== (map_len (.2 e7)) 0) e7 (@lmm (@rsn e7 cn it (.1 $2)) (.1 $2)))) (ns (.3 e0))
         (_d (if (> (map_len (.4 e0)) 62) (err (+ Bytes I) (@eer "at most 62 fields may be defined by themselves")) (ok (+ Bytes I) 0))?)
-        (e1 (tup (.0 e0) (.1 e0) (.2 e0) (.3 e0) (.4 e0) (.5 e0) (.6 e0) (.7 e0) (@cno e0 cn) (.9 e0) (.10 e0) (.11 e0) (.12 e0) (.13 e0))) (vb0 (@vlt (.2 e0) (map_keys (.2 e0)) 0 (map_new Bytes (* I Vc))))
+        (e1 (@wrf (tup (.0 e0) (.1 e0) (.2 e0) (.3 e0) (.4 e0) (.5 e0) (.6 e0) (.7 e0) (@cno e0 cn) (.9 e0) (.10 e0) (.11 e0) (.12 e0) (.13 e0)) cn (.0 as) it0 0)?) (vb0 (@vlt (.2 e0) (map_keys (.2 e0)) 0 (map_new Bytes (* I Vc))))
         (fn1 (@itf ns it 27 0)) (fw (if (< fn1 0) (.0 $2) (.5 (@nd ns fn1)))) (l (@pls1 e1 vb0 it 0 (@cno e1 cn) (tup (list_new Cd) (@ei)))) (ak (@atn ns it 0)) (an (.0 ak)) (c (if (> (list_len an) 0) (@atc e1 an cn (.0 $2)) (@cdc e1 cn (.0 l) (.0 $2) (if (@blt fw (.0 $2)) (.0 $2) fw)))) (cs (.1 c)) (n0 (list_len cs))
         (vb (if (== (.1 $2) b"") vb0 (map_put vb0 (.1 $2) (tup 1 (tup 0 (@ei) cs 0))))) (by1 (@itf ns it 25 0))
         (e5 (if (== n0 0) (.0 c) (@svah (.0 c) vb))) (q (@rps (tup e5 (tup cs 0 (@fill n0 0 (list_new I)) n0) vb) (if (.2 c) (.1 l) (if (> (list_len an) 0) (@app (@take it 0 (.1 ak) (@ei)) it (+ (.1 ak) 1)) it)) 0 by1 (@FUEL))?) (n (.3 (.1 q)))
@@ -6150,7 +6229,7 @@ fn batch(St Bytes)->Out eff(fs.read fs.write net clock):(cfg
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write net clock):
   (let ((n (list_len $0)) (d (get_or $0 1 "")))
     (if (| (| (< n 2) (> n 3)) (| (== d "") (== (@at (@by d) 0) 45)))
-      (tup 2 (list_new FW) b"" (@by "usage: dripstone DIR 'STATEMENTS'    run them as one commit; 'help' prints the manual\n       dripstone DIR < FILE          the same from stdin\n       dripstone serve               MCP, or one request a line, on stdio; the store is $DRIPSTONE_DIR, or .dripstone\n"))
+      (tup 2 (list_new FW) b"" (@by "usage: dripstone DIR 'STATEMENTS'    run them as one commit; 'help' prints the manual, 'help relations' the part on related documents\n       dripstone DIR < FILE          the same from stdin\n       dripstone serve               MCP, or one request a line, on stdio; the store is $DRIPSTONE_DIR, or .dripstone\n"))
       (let ((q (if (== n 3) (@by (get_or $0 2 "")) (match (fs_read "-") ((_) b"") ((b) b)))) (s (@at0 d)))
         (if (| (@isj q) (>= (@ws q 0) (bytes_len q))) (let ((r (if (== n 3) (@ln1 s q) (@batch s q)))) (tup (if (& (== n 3) (== (@sl (.1 r) 0 4) b"7b226522")) 1 0) (list_new FW) (.1 r) b""))
           (let ((r (@prog s q))) (tup (b2i (.2 r)) (list_new FW) (.1 r) b""))))))

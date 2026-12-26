@@ -2,7 +2,7 @@
 
 Do agents get more tasks right, for fewer tokens, with [Dripstone](../../dripstone/README.md) or with SQL on SQLite 3.51.0? This was run on 2026-12-23. The [rules](RULES.md), [prompts](prompts/), [tasks](tasks.json) and [answer key](key.json) were fixed before any agent ran. Speed was not measured.
 
-Harder questions, with joins and recursion in one statement, were tested later: [relationship questions](joins/README.md). This page is about single requests to the first version.
+Harder questions, with joins and recursion in one statement, were tested later: [relationship questions](joins/README.md). This page is about single requests. The first sections are about the first version; [two later runs](#three-manuals) repeat the comparison.
 
 ## Result
 
@@ -53,6 +53,49 @@ Two more sets of 5 sessions per model and database used new task orders and the 
 
 In all 16 relational sessions where Dripstone agents had to read and then write (C06, C07, C08, C10), they guarded the write with the version, unasked.
 
+## Three manuals
+
+The same 40 tasks were run three times with the same models, prompts, data and grader. Between the runs Dripstone and its manual changed. The manual is in every prompt.
+
+| Dripstone, 3 sets of 5 sessions of 30 tasks | First, 23 December | Second, 25 December | Third, 26 December |
+|---|---:|---:|---:|
+| Manual, `o200k_base` tokens | 634 | 2,243 | 608, and 1,735 on request |
+| claude-haiku-5-5, tasks right | 427 of 450 | 379 of 450 | **400 of 450** |
+| claude-sonnet-5-6, tasks right | 443 of 450 | 438 of 450 | **450 of 450** |
+| Wrong writes that damaged data | 9 | 19 | 3 |
+| claude-haiku-5-5, provider tokens per session | 6,676 | 9,481 | 7,220 |
+| claude-sonnet-5-6, provider tokens per session | 5,155 | 7,893 | 5,125 |
+| Relational tasks right, both models | 40 of 40 | 38 of 40 | 40 of 40 |
+| claude-haiku-5-5, provider tokens per 10 relational tasks | 82,657 | 171,413 | 158,752 |
+| claude-sonnet-5-6, provider tokens per 10 relational tasks | 69,355 | 163,369 | 130,574 |
+
+SQL had 883 of 900 in the first run and 887 of 900 in the second, with 40 of 40 relational tasks and no damaging write in both. Its prompt did not change, so it was not run a third time.
+
+**The third run missed one of its targets.** They were fixed before it ran: at least the first run's scores, for fewer provider tokens than the second. Sonnet, the relational tasks and all token counts met them. Haiku needed 427 and got 400. The rules allowed one run and no change to the manual afterwards, so the miss stands.
+
+Haiku's 50 misses are in 4 of its 15 sessions; the other 11 got everything right:
+
+- **30 in one session without an answer.** It wrote `### A20`, `scan ticket/ ...` and stopped after 16 tokens, without thinking. The cause is unknown.
+- **12 in two sessions, from the new manual.** It says to send `help relations` before a question that "computes". They sent it before a plain `count by status`, so the reply held the manual as well. All 12 are right without that line. This is a fault in the manual, and it is still there.
+- **8 in one session without thinking,** with all 3 damaging writes: `customer/nova` where the data has `nova`, a `put` without the guard asked for, and `balance=...` stored as text. One of the 8 is again only the `help relations` line.
+
+What the second run had found, and what the third shows:
+
+| Misses with Dripstone, both models | Second run | Third run | Repair |
+|---|---:|---:|---|
+| B06, an earlier version | 15 | 1 | the manual says what `at 7` does |
+| A16, options behind the words of `find` | 12 | 1 | refused, with the right form |
+| A02, a name where the data has a bare ID | 12 | 2 | names in fields are explained only in `help relations` |
+| A19, a link looked for as a field | 11 | 2 | the reply names the `walk` that finds it |
+| A13, `sort -count` and `n=count()` in the wrong place | 7 | 3 | refused, with the right form |
+| B03, arithmetic in `set` | 5 | 2 | refused, with the right form |
+
+The session without an answer has one miss in each row of the third run. The other two in A13 are the `help relations` line.
+
+- The relational rounds still take about twice the tokens of the first run. In 19 of 40 the agent asked for `help relations`, and each further call sends that text again.
+- Sonnet's list price for 10 relational tasks rose from $0.115 to $0.155 although it used fewer tokens, because fewer of them came from the provider's cache.
+- The author of the repairs had read the tasks and the misses of the second run. The third run shows whether the repairs work, not how agents do on tasks nobody has seen.
+
 ## Limits
 
 - Two models from one family, one set of 30 + 10 tasks and 12 tickets of data. Misses cluster in sessions, so the task counts are not independent. The gap of 2 points in the planned run is too small to rank the two on accuracy.
@@ -68,19 +111,21 @@ In all 16 relational sessions where Dripstone agents had to read and then write 
 make dripstone-grade
 ```
 
-This needs `make rebuild` to have run once, and an `sqlite3` with FTS5 (`SQLITE=/path/to/sqlite3` picks one; only 3.51.0 on macOS was tried). No model is called. [grade.bfc](grade.bfc), written in BAIFAI, runs every saved request again on a fresh copy of the starting data and compares the reply and the data with the [answer key](key.json). It fails when a verdict disagrees with the record. It takes about half a minute.
+This needs `make rebuild` to have run once, and an `sqlite3` with FTS5 (`SQLITE=/path/to/sqlite3` picks one; only 3.51.0 on macOS was tried). No model is called. [grade.bfc](grade.bfc), written in BAIFAI, runs every saved request again on a fresh copy of the starting data and compares the reply and the data with the [answer key](key.json). It fails when a verdict disagrees with the record. It takes about a minute. It does this for all three runs.
 
 - It first grades [173 requests with a known verdict](known.json), 88 of them wrong on purpose. Each has to match in full.
 - On the Dripstone build the agents used, it gives the recorded verdict for all 1,880 answers, damage included. The recorded verdicts come from a separate grader, written in Python before the agents ran.
 - On the current build every answer is still right or wrong as recorded. The five misplaced guards are now refused, so they are listed as wrong without damage.
 - 17 bugs were planted in the grader. The known answers caught 12 at first. Cases were added, and all 17 are caught now.
+- The [second](results-2.json) and [third](results-3.json) run hold 1,880 and 940 answers. The grader gives the recorded verdict for all of them. Some wrong requests of the second run are refused now, so they no longer damage data.
 - Token counts and prices are not computed again.
 
 ## Files
 
 - [results.json](results.json) holds all 140 sessions: every request as written, its verdict, the token counts and the list price. A missed task also has the reason and the start of the reply. Failed and skipped tasks are included. No session failed to run. The total is 1,057,386 provider tokens and $1.61 at list price, without 4 short wiring checks.
+- [results-2.json](results-2.json) and [results-3.json](results-3.json) hold the later runs in the same form: 140 sessions, 1,481,982 provider tokens and $1.72, and 70 sessions with Dripstone only, 763,826 tokens and $0.80.
 - [key.json](key.json) holds the starting data, two later updates, the change another writer made first in the guarded tasks, and the expected rows and changes for each task. In `changes`, null means the record is gone.
 - [schema.sql](schema.sql) is the SQLite schema with its triggers. The prompt shows the tables without the triggers.
 - [feedback.json](feedback.json) holds the change to BAIFAI that writing the grader suggests.
-- The Dripstone binary the agents' requests ran on had SHA-256 `3fc2ca24e2d7ad12e023c882f681dc0173261b0b661e46d4f3a1e3207675cc61`.
+- The Dripstone binary the agents' requests ran on had SHA-256 `3fc2ca24e2d7ad12e023c882f681dc0173261b0b661e46d4f3a1e3207675cc61`, in the third run `b4f23118d1fcc41ab8b512b98456bd55dc43bf6a4bc9ab823b3de7ebd30c7616`.
 - The provider records are kept outside this repository. `evidence_sha256` is the digest of each session's record. After the freeze the first grader gained one extra count, `right_rows_among_others`. As it was before, it gives the same verdict for all 1,798 one-request answers.

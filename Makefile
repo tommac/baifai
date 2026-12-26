@@ -324,7 +324,7 @@ NATIVE_BUILD = $(DRIP)/native $(1) $(2) $(DRIP)/native_rt.bf $@.new && chmod +x 
 # What each program may do. A program that isn't listed only computes and prints.
 MAY_dripstone := --allow fs.read,fs.write,clock,proc
 MAY_check := --allow fs.read,clock,proc
-MAY_grade := --allow fs.read,proc
+MAY_grade := --allow fs.read,proc,files
 MAY_files := --allow fs.read,fs.write,proc,files
 MAY_native_test := --allow fs.read,proc
 MAY_short := --allow fs.read,files
@@ -339,6 +339,8 @@ SQLITE ?= $(firstword $(wildcard /usr/bin/sqlite3) sqlite3)
 dripstone-grade: $(DRIP)/dripstone $(DRIP)/grade
 	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/known.json
 	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results.json
+	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results-2.json
+	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results-3.json
 
 # The fs.write effect on a real disk: its whole contract, every step killed or failed, and two processes racing for 10,000 names.
 files-check: $(DRIP)/files $(DRIP)/files_fault

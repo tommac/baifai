@@ -24,18 +24,32 @@ Any number of processes can use the same directory at once.
 
 ## The language
 
-This is the whole manual. It is the text an agent sees as the tool description, and `help` prints it. It is 2,243 `o200k_base` tokens: about 300 for the basics, 1,190 for relationships and 750 for worked examples and the remaining commands. It is written for a model that can hold a dense rule, not for a person skimming.
+This is what an agent sees as the tool description, and what `help` prints: 608 `o200k_base` tokens. Questions over related documents have a text of their own, `help relations`, of 1,735 tokens, and the first text says when to ask for it. Until 26 December 2026 both were one text, sent with every request, and [agents did worse with it](../bench/dripstone/README.md#three-manuals) than with the first, short one. Both are written for a model that can hold a dense rule, not for a person skimming.
 
 ```text
 Dripstone keeps JSON documents by name. Send statements, one a line. A request is one atomic commit: all of it happens or none, and later lines see earlier ones.
 put task/1 title='fix login' status=open pri=3 tags=[auth]   create or replace; also put NAME {json}, or put NAME any text up to the end of the line
-put note/1 <<END   text of several lines follows, up to a line that is only END
+put note/1 <<END   the document is the text of several lines that follows, up to a line that is only END; in a field: {"body":"one\ntwo"}
 set task/1 status=done owner.name=ann   change fields, keep the rest; =null removes a field
 add task/1 visits=1 tags=urgent   add to a number (-1 subtracts), append to a list; starts what is missing
 get task/1 task/2   |   del task/1   |   hist task/1
 scan task/ status=open|blocked pri>2 title~login|crash sort -pri,title limit 5 show title,pri   names that start with task/. Tests: = != > >= < <= and ~ (contains, any case); a|b means either; owner=null finds a missing field. -pri is highest first; newest instead of sort is last changed first; from NAME continues a list that was cut
 scan order/ paid=true sum total by customer sort -sum limit 2   also avg F, min F, max F, count; by is optional
-Relationships. A field that holds a document's name (book='book/7') leads there, a list leads to all: scan loan/ book.author.name=Eco show reader.name,book.title
+Before a question over related documents, or one that computes, ranks within groups or recurses, send help relations: scan can answer it in one statement, and that text says how.
+find refund policy in note/ limit 5   full text, best first; no other options
+link a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b). A link is not a field: walk finds it, scan does not
+vec NAME [numbers]   |   near [numbers] limit 5
+log VERSION   changes after it   |   wait VERSION MS   the same, once there are any
+fork NAME   |   merge NAME   |   drop NAME   |   trim VERSION   |   stat   |   check
+Every commit gives what it writes the next version, one count for the whole store. NAME@7 in put, set, add or del: only if it is still at version 7; NAME@0: only if absent.
+First lines may be: on BRANCH, at 7 (read the whole store as it was at version 7), id KEY (a retry with the same key is not run twice), by WHO, max BYTES.
+Quote text that has spaces: 'like this'. Replies are NAME@VERSION value, or NAME none. Errors start with ! and change nothing.
+```
+
+`help relations` prints this:
+
+```text
+Relationships. A field that holds a document's whole name (book='book/7', not 7) leads there, a list leads to all: scan loan/ book.author.name=Eco show reader.name,book.title
 <loan/reader   the way back: the loans whose reader is this document; <sale/items.what the sales with this book in any line: scan reader/ count(<loan/reader[late=true])>2 show name,max(<loan/reader.day)
 A path gives every value it reaches, repeats too; uniq(PATH) once each; (knows|<person/knows) what either gives, once each. A test holds if any value passes, != if none is equal: reader=reader/[town=Ulm]. Days are text and compare as written: day>=2025-06 day<2026. A space between tests is and; (a=1 or b=2); not a=1.
 parent+ all above, parent* with itself, parent{1,2} one or two steps, <topic/parent+ all below, (<use/whole.piece)+ any path: each document once.
@@ -62,14 +76,6 @@ Q: Pairs of readers of one town who both had at least 2 of the same books: how m
 scan reader/ as a let had=uniq(<loan/reader.book) each b=reader/[@>a town=a.town] count(both(a.had,b.had))>1 show b,count(both(a.had,b.had))
 Q: For each reader: the longest time in days between two loans that follow each other, and the later one
 scan loan/ let prev=loan/[reader=^.reader (day<^.day or (day=^.day @<^.@)) sort -day,-@ limit 1] let gap=days(day)-days(prev.day) by reader show max(gap),first(loan/[reader=^.reader sort -gap,@ limit 1])
-find refund policy in note/ limit 5   full text, best first
-link a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b)
-vec NAME [numbers]   |   near [numbers] limit 5
-log VERSION   changes after it   |   wait VERSION MS   the same, once there are any
-fork NAME   |   merge NAME   |   drop NAME   |   trim VERSION   |   stat   |   check
-NAME@7 in put, set, add or del: only if it is still at version 7; NAME@0: only if absent.
-First lines may be: on BRANCH, at VERSION (read the whole store as it was), id KEY (a retry with the same key is not run twice), by WHO, max BYTES.
-Quote text that has spaces: 'like this'. Replies are NAME@VERSION value, or NAME none. Errors start with ! and change nothing.
 ```
 
 A request and its reply:
@@ -111,6 +117,8 @@ It is built around how models write:
 - **One way to say each thing, in words they already know.** Over 18 common tasks it takes 168 tokens, against 309 for the JSON form below and 353 for SQL. Statements for hard relationship questions are 33% to 47% as long as in SQL.
 - **Forgiving where the meaning is clear.** `put` also answers to `insert`, `status = 'done'` to `status=done`, `sort -pri` to `order by pri desc`. An apostrophe inside `'don't stop'` needs no escape, in names too. Before a space or a sign it needs one, `\'`, because there it ends the text.
 - **Strict where a guess could lose data.** A `;` after a field value, a missing comma, an unclosed bracket or two branches in one request are refused, never stored as text. So is anything but a comma, `{`, `[` or `(` that touches a name in quotes, as in `put 'task/1'=5`, and a value that begins with a comma. So is a version check in the wrong place: `set task/1 status=done@3`, `put task/1 @3 status=done` and `del task/1 @3` change nothing and answer that it goes after the name, `task/1@3`. Unquoted text that ends in `@` and a number is refused for the same reason; `pkg='react@18'` stores it. An earlier version stored such a check as text, or ignored it.
+- **A request that means something else than it says is refused, with the right form.** `set` stores and does not calculate, so `set credit/acme balance=balance-40` answers `add credit/acme balance=-40`; before, it replaced the number by that text. The same goes for `balance-=40`. Text such as `slot=slot-4` is stored where the field holds no number, and quoted text always. A total gets its name in `show`: `by who n=count()` tests a field `n`, and `sort -count` sorts by a field `count`, so both are refused when no document has that field. `find` takes nothing after `in PREFIX/` and `limit N`; before, `show title` there turned the whole line into search words.
+- **A link is not a field.** `scan ticket/ duplicate_of=ticket/3` finds fields only. When it finds nothing and there are such links, the reply says so and gives the `walk` that lists them.
 - **An error says what would have been right**, and a failed version guard already contains the current value, so the retry needs no extra read.
 - **Nothing is cut silently.** A list that stops early ends with how to continue.
 - **Numbers are exact where they fit, and floats where they don't.** The values of a field, or of one calculation over all rows, are exact numbers as long as each of them fits in 18 digits with up to 9 decimals. Money, counts and percentages stay exact. Otherwise all of them are decimal floats: 17 digits and a power of ten, from 10^-38 to 10^38. 0.1 + 0.2 is 0.3 either way, and a sum does not depend on the order of the rows. `/` and `avg` show 6 decimals, more for small results, and go on with all 17 digits: `1/3*3` is 1. A result that is too large says `"too many digits"`.
@@ -132,7 +140,7 @@ A program can send `{"o":[ops],"b":branch,"at":version,"max":reply bytes,"id":re
 | `["link",a,rel,b]` `["unlink",a,rel,b]` `["walk",a,rel or "<rel" or null,depth?,limit?]` | graph edges, readable from both ends |
 | `["vec",k,[numbers]]` `["near",[numbers],limit?]` | cosine search over 8-bit vectors |
 | `["fork",name,seq?]` `["merge",name,"child" or "parent"?]` `["drop",name]` | branches |
-| `["trim",seq]` `["stat"]` `["check"]` `["help"]` | upkeep |
+| `["trim",seq]` `["stat"]` `["check"]` `["help","relations"?]` | upkeep |
 
 ## How it stores data
 
@@ -186,7 +194,7 @@ make dripstone-check
 | wait | the same with a client that waits for each reply before it sends the next request: 729 faults |
 | order | every step of a writer that replaces the log, with a second writer run or killed at each of its own steps in between: 2,254 orders, none left to timing |
 | damage | flips one bit anywhere: it must be reported or harmless |
-| lang | 74 programs in the language against exact replies, 37 of them refusals |
+| lang | 104 programs in the language against exact replies, 58 of them refusals; the size of the manual |
 | quotes | 400 texts full of quotes at each of 17 places that take a text or a name, written as they are and in JSON: both must mean the same |
 | query | random filters, totals, orders and groups, checked against a model |
 | joins | 222 statements with joins, recursion and ranking, compared with SQLite's answers to the same questions |
@@ -253,7 +261,8 @@ These sessions used the first manual. Other fresh agents got the same 30 one-req
 | Mid-size model, SQL | 147 of 150 | 972 | 6,985 |
 
 - **SQL was slightly more accurate.** Over three such runs Dripstone got 870 of 900 right and SQL 883.
-- **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were a misplaced version check, which is refused since then. The comparison has not been repeated.
+- **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were a misplaced version check, which is refused since then.
+- **Two repeats, after the manual had grown to 2,243 tokens and after it was split:** Dripstone got 817 and then 850 of 900 right, with 19 and then 3 damaging writes. SQL got 887 in the first repeat and was not run again. After the split the mid-size model got 450 of 450. The small model got 400 of 450, below its 427 in the first run: one session gave no answer, and the manual makes it send `help relations` before simple counts. [All three runs](../bench/dripstone/README.md#three-manuals).
 - **Ten relational tasks through a tool:** both got 40 of 40. Dripstone needed 83 calls against 65 and about 7% more tokens in all.
 
 The models come from one family and the data held only 12 tickets. Dripstone had no joins then. The [full comparison](../bench/dripstone/README.md) has every request, the misses and the limits.
