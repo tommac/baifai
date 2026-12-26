@@ -2,6 +2,8 @@
 
 ## Version 2.1.0
 
+- No verdict comes from outside the run. In 2.0.0 and 2.0.1 a program called `z3`, `bitwuzla` or `cvc5` on the path, a stored check (`.baifai-cache.json`) or, with `--verify-dirty`, a stored proof could make a wrong program pass as proven.
+- Several processes can change one module without losing a confirmed edit ([Several writers](AGENT_PROTOCOL.md#2-dependency-footprint-commuting-cas-transactions-patch--commit)). `save` can answer `E_STALE` and `fork` `E_WORKSPACE`.
 - On a Mac with Apple silicon, the download has the `baifai` command written in BAIFAI. Intel Macs and Linux keep the one written in Rust.
 - That command [answers with less and says what to change](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). A reply that leaves something out counts it in `omitted`, and `--full` prints everything. A script that reads every certificate needs `--full`.
 - That command [can't do everything yet](SELF_HOSTING.md#the-command-written-in-baifai): it has no `app-serve`, starts no external solver or other program, counts no compile steps and needs more memory for very large programs.
