@@ -336,9 +336,10 @@ def docbody(path):
         text = published(f"docs/{slug.upper()}.md").split("\n",1)[1]
         text = re.sub(r"^## \d+\. ", "## ", text, flags=re.M)
         text = text.replace("member $i$", "member `i`")
+        # These three link to each other here, and to every other document in the repository.
+        text = re.sub(r"\]\(([A-Z_]+)\.md", lambda m: "]("+("/docs/"+m[1].lower()+"/" if m[1] in ("LANGUAGE","BINARY","VERSIONING") else SOURCE+"/docs/"+m[1]+".md"), text)
         if slug=="language":
             text = re.sub(r"\]\(\.\./([^)]+)\)", rf"]({SOURCE}/\1)", text)
-            text = text.replace("SELF_HOSTING.md", SOURCE+"/docs/SELF_HOSTING.md")
             text = text.replace("$2^{64}$","2⁶⁴").replace("$1 \\le k \\le 30$","1 ≤ k ≤ 30").replace("Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics","Compact syntax and intrinsics").replace("  1. **Static","\n    1. **Static").replace("  2. **Dynamic","    2. **Dynamic").replace("  3. **Strict","    3. **Strict")
         if slug=="versioning":
             text = f"These guides target [revision {REV[:7]}]({SOURCE}) of the [public toolchain]({GIT}).\n\n"+text
