@@ -1,0 +1,434 @@
+Native programs beside the interpreter, and builds of them that are refused. tests/transcript.bfc runs every session with the command written in BAIFAI (make
+silent-check); $N is the backend and $R its runtime.
+
+=== emit prints every type like the interpreter
+--- m.bfc
+!bf2 e
+type FW = (* S Bytes)
+adt Shape = Dot(I) | Line(I I) | None0
+packed Job(code u8 pending B)
+fn all()->() eff(io.out):
+  (do (emit ()) (emit true) (emit false) (emit 0) (emit -9223372036854775808) (emit 9223372036854775807)
+      (emit "a text") (emit "") (emit "q\"b\\s\nn\tt") (emit "é€😀") (emit b"00ff10") (emit b"")
+      (emit (tup 1 "x" true)) (emit (tup () 5)) (emit (list I)) (emit (list I 1 2 3)) (emit (list S "a" "b\n")) (emit (list B true))
+      (emit (list Bytes b"01" b"")) (emit (list (* I S) (tup 1 "a") (tup 2 "b")))
+      (emit (some (+ () I) 5)) (emit (none (+ () I))) (emit (ok (+ S I) 1)) (emit (err (+ S I) "bad"))
+      (emit (Dot 3)) (emit (Line 1 2)) (emit (None0))
+      (emit (map_new S I)) (emit (map_put (map_put (map_new S I) "b" 2) "a" 1)) (emit (map_put (map_new I S) 7 "x"))
+      (emit (map_put (map_new (* I I) [I]) (tup 1 2) (list I 3)))
+      (emit (list [I] (list I) (list I 1))) (emit (tup (list U () ()) (some (+ () U) ())))
+      (emit (bytes_to_str b"00010b0c1f7f")) (emit "\0") (emit (list S "\0"))
+      (emit 1))
+test t eff(io.out):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && LC_ALL=C tr '\000' '~' <o
+ok
+unit
+true
+false
+0
+-9223372036854775808
+9223372036854775807
+a text
+
+q"b\s
+n	t
+é€😀
+0x00ff10
+0x
+{"tuple":[1,"x",true]}
+{"tuple":[null,5]}
+[]
+[1,2,3]
+["a","b\n"]
+[true]
+[{"bytes":"01"},{"bytes":""}]
+[{"tuple":[1,"a"]},{"tuple":[2,"b"]}]
+{"tag":1,"val":5}
+{"tag":0,"val":null}
+{"tag":1,"val":1}
+{"tag":0,"val":"bad"}
+{"tag":0,"val":3}
+{"tag":1,"val":{"tuple":[1,2]}}
+{"tag":2,"val":null}
+{"map":[]}
+{"map":[["a",1],["b",2]]}
+{"map":[[7,"x"]]}
+{"map":[[{"tuple":[1,2]},[3]]]}
+[[],[1]]
+{"tuple":[[null,null],{"tag":1,"val":null}]}
+{"tag":1,"val":"\u0000\u0001\u000b\f\u001f"}
+~
+["\u0000"]
+1
+=== and what generic functions and trees make
+--- m.bfc
+!bf2 f
+type FW = (* S Bytes)
+packed Job(code u8 pending B)
+type T0 = (*)
+adt Tree = Leaf | Node(Tree I Tree)
+fn one[T](T)->() eff(io.out):(emit $0)
+fn step(I)->() eff(io.out) ~ (clamp $0 0 100):(if (<= $0 0) () (do (emit (smul $0 10)) (@step (- $0 1))))
+fn all(I)->() eff(io.out):
+  (do (emit (putfield Job 0 code 5))
+      (@step 3)
+      (@one $0) (@one (> $0 0)) (@one "s") (@one (list I $0))
+      (if (> $0 0) (emit "yes") (emit "no"))
+      (emit (Leaf)) (emit (Node (Leaf) 3 (Node (Leaf) 4 (Leaf))))
+      (emit (tup)) (emit (list T0 (tup)))
+      (emit (bytes_to_str b"08090a0d1b5c22"))
+      (emit (list_get (list I 1 2) 1)) (emit (list_get (list I 1 2) 5))
+      (emit (b2i true)) (emit (& true false))
+      (emit (tup (tup 1 2) (tup "a" b"ff")))
+      (emit (tup 1))
+      (emit (bytes_to_str b"c3a9e2808bf09f9880c2a0c285")))
+test t eff(io.out):(@all 7)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@all 7) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && LC_ALL=C tr '\000' '~' <o
+ok
+5
+30
+20
+10
+7
+true
+s
+[7]
+yes
+[{"tag":0,"val":null}]
+[{"tag":0,"val":null},{"tag":0,"val":null},{"tag":0,"val":null},{"tag":1,"val":{"tuple":[1,4,2]}},{"tag":1,"val":{"tuple":[0,3,3]}}]
+unit
+[null]
+{"tag":1,"val":"\b\t\n\r\u001b\\\""}
+{"tag":1,"val":2}
+{"tag":0,"val":null}
+1
+false
+{"tuple":[{"tuple":[1,2]},{"tuple":["a",{"bytes":"ff"}]}]}
+{"tuple":[1]}
+{"tag":1,"val":"é​😀 "}
+=== a refused program and the one of an earlier build
+--- good.bfc
+!bf2 good
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes "hello\n") b"")
+--- reads.bfc
+!bf2 reads
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):(tup 0 (list FW) (match (fs_read "x") ((_) b"") ((b) b)) b"")
+--- none.bfc
+!bf2 none
+fn f(I)->I:$0
+$ for f in good reads none; do "$B" assemble $f.bfc $f.bf | cut -d' ' -f1; done
+ok
+ok
+ok
+$ "$N" good.bf "$R" p && chmod +x p && ./p; "$N" reads.bf "$R" p; ls
+hello
+E_CAPABILITY: the program does more than it may: fs.read in cli_main. If it may, build it with --allow fs.read
+the program of an earlier build is now p.old
+good.bf
+good.bfc
+none.bf
+none.bfc
+p.old
+reads.bf
+reads.bfc
+$ mv p.old p; "$N" none.bf "$R" p; ls p*
+E_NATIVE: the program has no cli_main
+the program of an earlier build is now p.old
+p.old
+$ echo text >t; "$N" none.bf "$R" t; cat t
+E_NATIVE: the program has no cli_main
+text
+$ cp "$N" n; chmod +x n; ./n none.bf "$R" n; ls n*
+E_NATIVE: the program has no cli_main
+n is still the program of an earlier build
+n
+none.bf
+none.bfc
+=== a list, tuples and what is in them print right however often memory is swept
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn go(I [I])->() eff(io.out) ~ (ssub 60000 $0):(if (>= $0 60000) () (do (emit (tup $0 "abc" (list I 1 2 (get_or $1 $0 -1)))) (@go (+ $0 1) $1)))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (emit (range 0 300000)) (@go 0 (range 0 3000000)) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$N" --allow io.out x.bf "$R" p && chmod +x p && ./p > got
+ok
+$ { seq 0 299999 | paste -sd , - | sed 's/.*/[&]/'; seq 0 59999 | sed 's/.*/{"tuple":[&,"abc",[1,2,&]]}/'; } | cmp - got && wc -c < got | tr -d ' '
+4126672
+=== lists, frames and arguments of sizes that one instruction has no room for
+--- end
+fn plus(I I)->I:(w+ (w* $0 31) $1)
+fn deep(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 3 (w+ (@deep (- $0 1)) $0))
+test t eff(io.out):(emit (@out))
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(io.out):(do (emit (@out)) (tup 0 (list (* S Bytes)) b"" b""))
+$ n() { seq 1 $1 | sed "s/.*/$2/" | tr '\n' ' '; }
+$ list() { echo "fn all()->[I]:(list I $(n $1 '&'))"; echo "fn out()->(* I I I):(tup (fold (@all) 7 @plus) (list_len (@all)) (get_or (@all) $(($1-1)) -1))"; }
+$ values() { echo "fn out()->I:(let ($(n $1 '(v& (@deep (band & 3)))')) (fold (list I $(n $1 'v&')) 7 @plus))"; }
+$ arguments() { echo "fn f(I $(n $1 I))->I ~ (clamp \$0 0 9):(if (<= \$0 0) (fold (list I $(n $1 '$&')) 7 @plus) (@f (- \$0 1) $(n $1 '$&' | sed 's/^\$1 //') \$1))"; echo "fn out()->I:(@f 3 $(n $1 '&'))"; }
+$ for j in 'list 4095' 'list 4096' 'list 4097' 'list 40000' 'values 500' 'values 520' 'values 4100' 'arguments 12' 'arguments 139' 'arguments 140' 'arguments 141' 'arguments 142' 'arguments 700'; do { echo '!bf2 m'; $j; cat end; } > m.bfc; a m.bfc >/dev/null; "$B" run x.bf --allow-io --max-steps 9999999 | head -1 > want; "$N" --allow io.out x.bf "$R" p && chmod +x p && ./p > got; cmp want got && echo "$j: $(cat got)"; done
+list 4095: {"tuple":[-1784078565161407719,4095,4095]}
+list 4096: {"tuple":[33796701125019655,4096,4096]}
+list 4097: {"tuple":[1047697734875613402,4097,4097]}
+list 40000: {"tuple":[1102904076441623079,40000,40000]}
+values 500: 6118693118692987187
+values 520: -2699942370921333953
+values 4100: -4464323161432851037
+arguments 12: 5619536371895852545
+arguments 139: -6793375631091521321
+arguments 140: -7680459753027953215
+arguments 141: 1713420614361791094
+arguments 142: -2224193175908931392
+arguments 700: 1083339568406738089
+=== a function with a jump that no instruction can make
+--- end
+fn mix(I)->I:(w+ (w* $0 0x123456789abcdef1) 0x0fedcba987654321)
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(tup (band (@long (list_len $0)) 1) (list (* S Bytes)) b"" b"")
+$ long() { echo '!bf2 m'; echo "fn long(I)->I:(w+ (if (< \$0 0) (let ((v0 \$0) $(seq 1 $1 | awk '{print "(v" $1 " (@mix v" $1-1 "))"}' | tr '\n' ' ')) v$1) 5) \$0)"; cat end; }
+$ for n in 20000 30000; do long $n > m.bfc; a m.bfc | cut -d' ' -f1; "$N" x.bf "$R" p$n && chmod +x p$n && ./p$n; echo "exit $?"; done
+ok
+exit 0
+ok
+E_NATIVE: function long is too long: a jump inside it would pass more than 1 MiB of instructions. Split it; a long list of constants is much shorter as a text or as bytes that the program reads
+exit 1
+=== a runtime that would lose what an address points to
+--- m.bfc
+!bf2 m
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(tup 0 (list (* S Bytes)) b"" b"")
+--- g.bfc
+; The end of a program. On the way there a list is made, which can start a collection, and the address $0 is only a number to it.
+fn words([I] I)->[I] ~ (clamp $1 0 9):(if (<= $1 0) $0 (@words (list_push $0 $1) (- $1 1)))
+fn quit(I)->I:(let ((n (list_len (@words (list I) 9)))) (@raw.svc 1 (- n 2) 0 0 0 0))
+!use "native_rt.bf" *
+$ cp "$R" native_rt.bf; "$B" assemble m.bfc m.bf | cut -d' ' -f1; a g.bfc | cut -d' ' -f1; "$N" m.bf x.bf p; echo "exit $?"
+ok
+ok
+E_NATIVE: the runtime's function quit has only numbers, among them addresses, and calls a function in which a collection may start and move what they point to
+exit 1
+$ sed 's/(list_len (@words (list I) 9))/9/' g.bfc > h.bfc; a h.bfc | cut -d' ' -f1; "$N" m.bf x.bf p && chmod +x p && ./p
+ok
+[7]
+=== functions that a native program starts with have one type
+--- ok.bfc
+!bf2 ok
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->[I]:(list I)
+fn serve_line([I] S)->(* [I] [(* S S)] S):(tup $0 (list (* S S)) $1)
+--- m1.bfc
+!bf2 m1
+fn cli_main()->I:5
+--- m2.bfc
+!bf2 m2
+fn cli_main(S)->(* I [(* S Bytes)] Bytes Bytes):(tup (str_len $0) (list (* S Bytes)) (str_to_bytes $0) b"")
+--- m3.bfc
+!bf2 m3
+fn cli_main([S])->(* I Bytes Bytes):(tup 0 (str_to_bytes "hi") b"")
+--- m4.bfc
+!bf2 m4
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn cli_crash(S)->(* I [FW] Bytes Bytes):(tup 1 (list FW) (str_to_bytes $0) b"")
+--- m5.bfc
+!bf2 m5
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes $1))
+--- m6.bfc
+!bf2 m6
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->S:"0"
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes $1))
+$ for f in ok m1 m2 m3 m4 m5 m6; do a $f.bfc >/dev/null; "$N" x.bf "$R" p; echo "$f: exit $?"; done
+ok: exit 0
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has ()->I
+the program of an earlier build is now p.old
+m1: exit 1
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has (S)->(* I [(* S Bytes)] Bytes Bytes)
+m2: exit 1
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has ([S])->(* I Bytes Bytes)
+m3: exit 1
+E_NATIVE: cli_crash needs the type ([S] S)->(* I [(* S Bytes)] Bytes Bytes), and it has (S)->(* I [(* S Bytes)] Bytes Bytes)
+m4: exit 1
+E_NATIVE: serve_line needs a function serve_init()->T, which makes the state T that the first line gets
+m5: exit 1
+E_NATIVE: serve_line needs the type (S S)->(* S [(* S Bytes)] Bytes), and it has (I S)->(* I [(* S Bytes)] Bytes)
+m6: exit 1
+=== names with a zero byte are no names of files
+--- w.bfc
+!bf2 w
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW (tup "out/report.txt\0.tmp" b"6869")) (str_to_bytes "stored\n") b"")
+--- r.bfc
+!bf2 r
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):(tup 0 (list FW) (match (fs_read "secret\0.txt") ((_) (str_to_bytes "none\n")) ((b) b)) b"")
+$ a w.bfc >/dev/null; "$N" --allow files x.bf "$R" w; chmod +x w; ./w; echo "exit $?"; ls
+E_IO: cannot write 'out/report.txt\0.tmp': E_PATH: not a writable path
+exit 1
+r.bfc
+w
+w.bfc
+x.bf
+$ echo 'what nobody asked for' > secret; a r.bfc >/dev/null; "$N" --allow fs.read x.bf "$R" r; chmod +x r; ./r
+none
+=== a link is not replaced by a file
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn text((+ S B))->S:(match $0 ((e) e) ((b) (if b "true" "false")))
+fn say([FW] S)->(* I [FW] Bytes Bytes):(tup 0 $0 (str_to_bytes (str_concat $1 "\n")) b"")
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write):
+  (let ((how (get_or $0 1 "")) (new b"6e65770a") (no (list FW)))
+    (if (== how "write") (@say no (@text (fs_write "l" new true))) (if (== how "create") (@say no (@text (fs_write "l" new false)))
+    (if (== how "files") (@say (list FW (tup "first" new) (tup "l" new)) "stored") (if (== how "try") (@say (list FW (tup "@try:l" new)) "tried")
+    (if (== how "old") (@say (list FW (tup "@old:l" (match (fs_read "l") ((_) b"") ((b) b)))) "moved")
+      (@say no (match (fs_read (if (== how "log") "@log:64:l" "@lock:l")) ((_) "none") ((_) "had")))))))))
+--- end
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes (str_concat "instead: " (str_concat $1 "\n"))) b"")
+--- edit.json
+{"operations": [{"op": "upsert", "declaration": {"k": "fn", "bind": "g", "in": ["i64"], "out": "i64", "body": {"b": [{"i": [[0, "wadd", "$0", 7]], "t": ["ret", "%0"]}]}}}]}
+$ echo old > file; ln -s file l; for f in '' end; do cat m.bfc $f > x.bfc; a x.bfc | cut -d' ' -f1; "$N" --allow fs.read,fs.write,files x.bf "$R" p; chmod +x p; for how in write create files try old lock log; do echo "$how: $(./p $how 2>&1; echo $?) $(readlink l) $(cat file)" | tr '\n' ' '; echo; done; done; ls
+ok
+write: E_PATH: 'l' is a link: name the file it points to 0 file old 
+create: false 0 file old 
+files: E_IO: 'l' is a link: name the file it points to 1 file old 
+try: tried 0 file old 
+old: E_IO: 'l' is a link: name the file it points to 1 file old 
+lock: E_IO: 'l' is a link: name the file it points to 1 file old 
+log: E_IO: 'l' is a link: name the file it points to 1 file old 
+ok
+write: E_PATH: 'l' is a link: name the file it points to 0 file old 
+create: false 0 file old 
+files: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+try: tried 0 file old 
+old: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+lock: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+log: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+edit.json
+end
+file
+l
+m.bfc
+p
+x.bf
+x.bfc
+$ echo '!bf2 w' > w.bfc; echo 'fn f(I)->I:(w+ $0 1)' >> w.bfc; "$B" assemble w.bfc w.bf | cut -d' ' -f1; cp w.bf before; ln -s w.bf l.bf; "$B" patch l.bf edit.json l.bf; echo "exit $?"; "$B" assemble w.bfc l.bf; readlink l.bf; cmp w.bf before
+ok
+error[E_IO]: 'l.bf' is a link: name the file it points to
+exit 1
+error[E_IO]: 'l.bf' is a link: name the file it points to
+l.bf is still the module of an earlier build
+w.bf
+=== a memory limit that is no number
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes "started") b"")
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes $1) b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for m in 100 +100 0100 18446744073709551615 2G 1e3 '' + -5 ' 5' 18446744073709551616 99999999999999999999; do echo "'$m': $(BAIFAI_MAX_MEMORY=$m ./p) $(BAIFAI_MAX_MEMORY=$m ./p >/dev/null; echo $?)"; done
+'100': started 0
+'+100': started 0
+'0100': started 0
+'18446744073709551615': started 0
+'2G': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'1e3': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'+': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'-5': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+' 5': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'18446744073709551616': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'99999999999999999999': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+=== output that cannot be written
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn go(I)->() eff(io.out) ~ (clamp $0 0 10000):(if (<= $0 0) () (do (emit "0123456789abcdef") (@go (- $0 1))))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@go 10000) (tup 0 (list FW) (str_to_bytes "done\n") (str_to_bytes (get_or $0 1 ""))))
+$ a m.bfc >/dev/null; "$N" --allow io.out x.bf "$R" p; chmod +x p; ./p > all; echo "exit $?, $(wc -c < all | tr -d ' ') bytes"
+exit 0, 170005 bytes
+$ (ulimit -f 8; ./p > part); echo "exit $?, $(wc -c < part | tr -d ' ') bytes"
+E_IO: cannot write standard output: File too large (os error 27)
+exit 1, 8192 bytes
+$ ./p >&-; echo "exit $?"
+E_IO: cannot write standard output: Bad file descriptor (os error 9)
+exit 1
+$ { ./p; echo "exit $?" > code; } | head -1; cat code
+0123456789abcdef
+exit 141
+$ (ulimit -f 0; ./p why 2> none > /dev/null); echo "exit $?"
+exit 1
+$ (ulimit -f 8; "$B" compact "$R" > part); echo "exit $?"
+E_IO: cannot write standard output: File too large (os error 27)
+exit 1
+$ { "$B" compact "$R"; echo "exit $?" > code; } | head -1; cat code
+module native_rt
+exit 141
+=== arguments and lines that are not UTF-8
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes (str_concat (get_or $0 1 "") "\n")) b"")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes (str_concat (i64_to_str $0) (str_concat " " $1))))
+--- raw.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->I:0
+fn serve_line(I Bytes)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (bytes_concat (str_to_bytes (i64_to_str $0)) (bytes_concat b"20" $1)))
+--- end
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes (str_concat $1 "\n")) b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for x in 'é€😀' '\303' 'ab\377' 'a\355\240\200' '\300\200' '\364\220\200\200' '\360\237\230'; do ./p "$(printf "$x")"; echo "exit $?"; done
+é€😀
+exit 0
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 2 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 1 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+$ printf 'one\ntwo\377\nthree\n' | ./p serve; echo "exit $?"
+0 one
+E_UTF8: invalid UTF-8 at byte 3
+exit 3
+$ cat end >> m.bfc; a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; printf 'one\ntwo\377\nthree\n' | ./p serve; echo "exit $?"
+0 one
+E_UTF8: invalid UTF-8 at byte 3
+1 three
+exit 0
+$ a raw.bfc >/dev/null; "$N" x.bf "$R" q; chmod +x q; printf 'one\ntwo\377\nthree\n' | ./q serve | tr '\377' X
+0 one
+1 twoX
+2 three
+$ ./p serve < .; echo "exit $?"
+E_IO: cannot read standard input: Is a directory (os error 21)
+exit 1
+=== an exit code is one byte
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup (get_or (list I 0 7 255 256 257 512 4294967296 -1 -256) (str_len (get_or $0 1 "")) 1) (list FW) b"" b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for x in '' 1 12 123 1234 12345 123456 1234567 12345678; do ./p $x; echo $?; done | tr '\n' ' '; echo
+0 7 255 255 255 255 255 255 255 
+=== a program that was started: one that fails without a text, and one that does not read its input
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn sh(S Bytes)->S eff(net):(match (net_call (str_concat "@proc:/bin/sh\t-c\t" $0) $1) ((e) (str_concat "failed: " (str_concat e "\n"))) ((b) (match (bytes_to_str b) ((_) "no text\n") ((s) s))))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(net):
+  (tup 0 (list FW) (str_to_bytes (str_concat (@sh "printf 'a\\377'; exit 3" b"") (@sh "exec <&-; echo done" (bytes_rep 65 1000000 1000000)))) b"")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow proc x.bf "$R" p; chmod +x p; ./p; echo "exit $?"
+ok
+failed: E_PROC: its output is not UTF-8
+done
+exit 0

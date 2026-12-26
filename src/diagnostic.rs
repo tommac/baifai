@@ -124,6 +124,21 @@ impl std::ops::DerefMut for Diagnostic {
     }
 }
 
+/// A value of a witness: as it is, or if it is long its size and a digest.
+pub fn summarize_val(v: &Value) -> Value {
+    let whole = || serde_json::to_string(v).unwrap_or_default();
+    let short = |size: &str, n: usize, text: &str| {
+        let digest = crate::bf2p::sha256_prefix8(text.as_bytes());
+        serde_json::json!({ size: n, "_sha8": digest })
+    };
+    match v {
+        Value::String(s) if s.len() > 40 => short("_len", s.len(), s),
+        Value::Array(xs) if xs.len() > 4 => short("_items", xs.len(), &whole()),
+        Value::Object(m) if m.len() > 4 => short("_keys", m.len(), &whole()),
+        other => other.clone(),
+    }
+}
+
 impl Diagnostic {
     pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self(Box::new(DiagnosticData {
@@ -167,31 +182,10 @@ impl Diagnostic {
     /// witness dumps with `{_len, _sha8}` content digests while preserving failing scalar operands
     /// and attaching machine-readable `suggested_tactics` on unproven verification goals.
     pub fn compact_for_ai(&self) -> Self {
-        let summarize_val = |v: &Value| -> Value {
-            match v {
-                Value::String(s) if s.len() > 40 => serde_json::json!({
-                    "_len": s.len(),
-                    "_sha8": crate::bf2p::sha256_prefix8(s.as_bytes()),
-                }),
-                Value::Array(xs) if xs.len() > 4 => serde_json::json!({
-                    "_items": xs.len(),
-                    "_sha8": crate::bf2p::sha256_prefix8(
-                        serde_json::to_string(v).unwrap_or_default().as_bytes()
-                    ),
-                }),
-                Value::Object(m) if m.len() > 4 => serde_json::json!({
-                    "_keys": m.len(),
-                    "_sha8": crate::bf2p::sha256_prefix8(
-                        serde_json::to_string(v).unwrap_or_default().as_bytes()
-                    ),
-                }),
-                other => other.clone(),
-            }
-        };
-
         let mut out = self.clone();
         if out.message.len() > 96 {
-            out.message.truncate(93);
+            let end = (0..=93).rev().find(|&i| out.message.is_char_boundary(i));
+            out.message.truncate(end.unwrap_or(0));
             out.message.push_str("...");
         }
         if let Some(w) = &mut out.witness {
@@ -209,7 +203,7 @@ impl Diagnostic {
         out.details.retain(|k, _| {
             matches!(
                 k.as_str(),
-                "repair" | "suggested_tactics" | "hole_count" | "first_difference"
+                "repair" | "repairs" | "suggested_tactics" | "hole_count" | "first_difference"
             )
         });
         if matches!(out.code.as_str(), "E_TOTAL_UNPROVEN" | "E_UNPROVEN")

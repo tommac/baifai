@@ -9,6 +9,7 @@ use baifai::ir::{Effect, Module, NodeId, Type, VerificationCert};
 use baifai::verify::{emit_smt2_for_node, verify_total_proof_gate, VerifyOptions};
 use baifai::vm::{RuntimeValue, Vm, VmConfig};
 use baifai::Compiler;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -70,13 +71,18 @@ fn skipped_finite_cases_do_not_count_as_exhaustive_proof() {
 
 #[test]
 fn symbolic_proofs_cannot_drop_vm_checks_or_inline_past_them() {
-    let mut module = checked(
-        "module guards
-        fn rooted (i) -> i = (cfg (b0 () inv=false (ret $0)))
-        fn measure (i) -> i ~ (/ 1 0) = $0
-        fn call_rooted (i) -> i = (@rooted $0)
-        fn call_measure (i) -> i = (@measure $0)",
-    );
+    // In JSON, because compact source refuses the measure of a function that doesn't call itself.
+    let call = |name: &str| json!({"b": [{"i": [[0, "call", name, "$0"]], "t": ["ret", "%0"]}]});
+    let function = |name: &str, body: serde_json::Value| json!({"k": "fn", "bind": name, "in": ["i64"], "out": "i64", "body": body});
+    let mut measure = function("measure", json!({"b": [{"t": ["ret", "$0"]}]}));
+    measure["dec"] = json!({"b": [{"i": [[0, "div", 1, 0]], "t": ["ret", "%0"]}]});
+    let wire = json!({"ir_version": 2, "name": "guards", "declarations": [
+        function("rooted", json!({"b": [{"inv": false, "t": ["ret", "$0"]}]})),
+        measure,
+        function("call_rooted", call("@rooted")),
+        function("call_measure", call("@measure")),
+    ]});
+    let mut module = checked(&wire.to_string());
     for node in module.nodes.values() {
         assert!(emit_smt2_for_node(&module, node).is_none());
     }
@@ -319,13 +325,15 @@ const RARE_INPUT: i64 = -2_674_183_886_302_678_489;
 fn a_solver_proposes_and_never_decides() {
     use std::os::unix::fs::PermissionsExt;
     let beside = Beside::new("solver");
-    let solver = |name: &str, answer: &str| {
-        beside.write(
-            name,
-            format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\n"),
-        );
+    let program = |name: &str, text: &str| {
+        beside.write(name, format!("#!/bin/sh\n{text}\n"));
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(beside.0.join(name), mode).unwrap();
+    };
+    // It knows that a query without a single variable is `sat`, and has one answer to all others.
+    let solver = |name: &str, answer: &str| {
+        let text = format!("case \"$(cat)\" in *declare*) echo '{answer}';; *) echo sat;; esac");
+        program(name, &text);
     };
     for name in ["z3", "bitwuzla", "cvc5"] {
         solver(name, "unsat");
@@ -352,6 +360,13 @@ fn a_solver_proposes_and_never_decides() {
     let found = proposed(RARE_INPUT);
     assert!(found.contains("E_DIV_ZERO"), "{found}");
     assert!(found.contains("E_POSTCONDITION"), "{found}");
+    // A program that is no solver, or isn't there, doesn't pass for one that found nothing.
+    program("always", "cat >/dev/null; echo unsat");
+    for name in ["always", "/bin/echo", "missing"] {
+        let reply = beside.run(&["verify", "m.bf", "--smt-solver", name]);
+        let code = &reply["diagnostics"][0]["code"];
+        assert_eq!(code, "E_UNAVAILABLE", "{name}: {reply}");
+    }
 }
 
 /// A file beside the module once said which functions had been checked, and they were not checked
@@ -556,6 +571,54 @@ fn every_decoder_refuses_registers_that_are_not_numbered_in_listed_order() {
         ),
     ];
     run_decoders(&decoders, &[(good, 1), (bad, 0)]);
+}
+
+/// WebAssembly code checks no contract, so a module that has some is refused unless the caller lets them go.
+#[test]
+fn webassembly_leaves_no_contract_out_unasked() {
+    let backend = toolchain(include_str!("../native/wasm/wasm_aot.bfc"));
+    let compile = |bytes: &[u8], drop: bool| {
+        let node = backend.resolve_node("compile_bf_to_wasm").unwrap();
+        let args = vec![
+            RuntimeValue::bytes(bytes.to_vec()),
+            RuntimeValue::Bool(drop),
+        ];
+        let limits = VmConfig {
+            max_steps: 50_000_000,
+            max_depth: 20_000,
+            ..VmConfig::pure_default()
+        };
+        let RuntimeValue::Sum { tag, payload, .. } = Vm::new(&backend, limits, None)
+            .eval_function(node, args)
+            .unwrap()
+        else {
+            panic!("no sum");
+        };
+        (tag, payload.to_json())
+    };
+    let cases = [
+        ("fn f(I)->I:(w+ $0 1)", 0),
+        ("fn f(I)->I ? (> $0 0) ! (== $ret $0):$0", 2),
+        ("fn f(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 0 (@f 0))", 1),
+        (
+            "fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop inv=true dec=^0 (%1 > ^0 0) (br %1 (b2 ^0) (b3 ^0))) \
+             (b2 (I) (%2 w- ^0 1) (jmp (b1 %2))) (b3 (I) (ret ^0)))",
+            2,
+        ),
+    ];
+    for (source, held) in cases {
+        let bytes = encode_module(&checked(source)).unwrap();
+        let (accepted, all) = compile(&bytes, true);
+        assert_eq!((accepted, &all["tuple"][2]), (1, &json!(held)), "{source}");
+        let (accepted, answer) = compile(&bytes, false);
+        if held == 0 {
+            assert_eq!((accepted, answer), (1, all), "{source}");
+        } else {
+            let text = answer.as_str().unwrap();
+            assert_eq!(accepted, 0, "{source}");
+            assert!(text.starts_with(&format!("E_CONTRACTS: this module has {held} contract(s)")));
+        }
+    }
 }
 
 /// Runs each BAIFAI decoder on the files; tag 1 is a module and tag 0 a refusal.
@@ -982,14 +1045,15 @@ fn a_guarded_effect_stands_only_where_the_operator_says() {
             guards: named.to_vec(),
             ..VerifyOptions::strict_total()
         };
-        let proof = verify_total_proof_gate(&mut module.clone(), &opts);
+        let mut module = module.clone();
+        let proof = verify_total_proof_gate(&mut module, &opts);
         let refused = |d: &Diagnostic| {
             assert_eq!(d.code, "E_EFFECT_UNGUARDED", "{d:?}");
             d.alias.clone().unwrap()
         };
         let refused: Vec<_> = proof.diagnostics.iter().map(refused).collect();
         assert_eq!(proof.passed, refused.is_empty());
-        let acts = proof.guarded.iter().map(|g| g.alias.clone().unwrap());
+        let acts = module.guarded.iter().map(|g| g.alias.clone().unwrap());
         (refused, acts.collect::<Vec<_>>())
     };
     let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
@@ -1065,7 +1129,7 @@ test cap:{test}\n"
     assert!(with_proof.noticed_by_proof > 0);
     assert!(!with_proof.unnoticed.iter().any(missing_cap));
     // Without assertions, only a broken contract is left to notice anything.
-    let silent = plant("(do (@day (list I 1 60)) ())", false);
+    let silent = plant("(let ((_ (@day (list I 1 60)))) ())", false);
     assert!(silent.unnoticed.len() > tests_only.unnoticed.len());
     // A module that fails already, or has no test, can't measure anything.
     let baseline = |text: &str| {

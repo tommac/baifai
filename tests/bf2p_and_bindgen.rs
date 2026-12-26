@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
-use baifai::bindgen::{generate_bindings, generate_bindings_with_page};
+use baifai::bindgen::{generate, generate_bindings, generate_bindings_with_page, Bindings};
 use baifai::compact::{count_wire_tokens, decode_compact_wire_with_imports};
 use baifai::diagnostic::{Coord, Diagnostic, FailureWitness, OperandWitness};
+use baifai::ir::Module;
 use baifai::verify::{verify_total_proof_gate, VerifyOptions};
-use baifai::vm::{run_tests, VmConfig};
+use baifai::vm::{run_tests, RuntimeValue as V, Vm, VmConfig};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[test]
 fn bf2p_polish_schemas_total_proof_and_token_efficiency() {
@@ -69,9 +72,9 @@ fn bf2p_polish_schemas_total_proof_and_token_efficiency() {
     assert_eq!(reports.len(), 1);
     assert!(reports[0].passed(), "VM test failed: {:?}", reports[0]);
 
-    // 3. 4-target bindgen must emit valid Wasm/JS, C11/PS5, Go, and WGSL artifacts!
+    // 3. 4-target bindgen must emit valid JavaScript, C11/PS5, Go, and WGSL artifacts!
     let targets = vec![
-        "wasm".to_owned(),
+        "js".to_owned(),
         "c11".to_owned(),
         "go".to_owned(),
         "wgsl".to_owned(),
@@ -136,14 +139,14 @@ void main() {
 
     let files = generate_bindings(&module, &["c11".to_owned(), "app4k".to_owned()]).expect("gen");
     assert!(files.contains_key("ktr_ps5_pal.h"));
-    let html = files.get("KillTheRoom4K.html").expect("app4k html");
+    let html = files.get("App4K.html").expect("app4k html");
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("const createBaifaiGuest"));
 
     let app4k = ["app4k".to_owned()];
     let page = "<p>before</p><script>/*{{BAIFAI_GUEST}}*/</script><p>after</p>";
     let files = generate_bindings_with_page(&module, &app4k, Some(page)).expect("own page");
-    let html = &files["KillTheRoom4K.html"];
+    let html = &files["App4K.html"];
     assert!(html.starts_with("<p>before</p><script>") && html.ends_with("</script><p>after</p>"));
     assert!(html.contains("const createBaifaiGuest"));
     for bad in ["no slot", "/*{{BAIFAI_GUEST}}*/ /*{{BAIFAI_GUEST}}*/"] {
@@ -204,7 +207,7 @@ fn bf2p_multi_declaration_error_recovery_and_ai_brief_witness_cap() {
     );
 }
 
-/// A false test behind `!use` or a header used to vanish, and the rest was reported as total-proven.
+/// A false test behind `!use` or a header used to vanish, and the rest was reported as total-proven. Now it counts, or is refused.
 #[test]
 fn nothing_behind_a_directive_is_left_out() {
     use baifai::compact::decode_compact_wire_with_imports_and_schemas;
@@ -214,22 +217,23 @@ fn nothing_behind_a_directive_is_left_out() {
     let lib = "!bf2 lib\nfn twice(I)->I:(sadd $0 $0)\nfn half(I)->I:(sdiv_or $0 2 0)\n";
     let (lib, _) = build(lib, &BTreeMap::new()).expect("the library");
     let mods = BTreeMap::from([("lib.bf".to_owned(), lib)]);
+    // In the strict form it counts as it stands, before or behind the import.
+    for src in [
+        "!bf2 a\n!use \"lib.bf\" *\ntest t:(assert (== (@twice 2) 5))\n",
+        "!use \"lib.bf\" (@twice)\ntest t:(assert (== (@twice 2) 5))\n",
+        "test t:(assert (== (@twice 2) 5))\n!use \"lib.bf\" *\n",
+    ] {
+        let (module, _) = build(src, &mods).expect(src);
+        assert!(module.aliases.contains_key("t"), "{src}");
+    }
     for (src, word) in [
         (
-            "!bf2 a\n!use \"lib.bf\" *\ntest t:(assert false)\n",
-            "line 3: 'test'",
-        ),
-        (
             "!bf2 a\n!use \"lib.bf\" (@twice)\nfn f(I)->I:(nonsense $0)\n",
-            "line 3: 'fn'",
+            "line 3, col 12: unknown operator",
         ),
         (
             "!bf2 a\nfn f(I)->I:(nonsense $0)\n!use \"lib.bf\" *\n",
-            "line 2: 'fn'",
-        ),
-        (
-            "!use \"lib.bf\" *\ntest t:(assert false)\n",
-            "line 2: 'test'",
+            "line 2, col 12: unknown operator",
         ),
         (
             "!bf2p a\ntest t:(assert false)\n!use \"lib.bf\" *\n",
@@ -272,7 +276,8 @@ fn bf2p_type_directed_field_resolution_across_use_imports_and_nested_upd_fusion(
     let mut imported_mods = BTreeMap::new();
     imported_mods.insert("dep_vehicles.bf".to_owned(), dep_mod);
     let mut imported_schemas = BTreeMap::new();
-    imported_schemas.insert("dep_vehicles.bf".to_owned(), dep_src.to_owned());
+    let dep_names = baifai::bf2p::Beside::source(dep_src.to_owned(), &BTreeMap::new());
+    imported_schemas.insert("dep_vehicles.bf".to_owned(), dep_names);
 
     // Importer module defines `PlayerTransform` sharing `.id`, `.x_fx12`, `.y_fx12`, `.z_fx12`, `.yaw_mrad`
     // at DIFFERENT tuple indices `(0, 1, 2, 3, 4)` plus nested `WorldPair(player:PlayerTransform car:VehicleState)`.
@@ -369,7 +374,6 @@ fn bf2p_type_directed_field_resolution_across_use_imports_and_nested_upd_fusion(
 
 #[test]
 fn aot_guest_compiler_and_incremental_app_build_parity_and_tamper_detection() {
-    use std::process::Command;
     use std::time::Instant;
 
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -568,4 +572,539 @@ test check_rec_and_fold =
     assert_eq!(std::fs::read(&dep_bf_path).unwrap(), orig_dep_bytes);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// Functions from I to I, each with the arguments that it is called with.
+type Calls = &'static [(&'static str, &'static [i64])];
+
+/// Modules and calls. Every generated file has to give the answer of `run`, and to stop where `run` stops.
+const SAME: &[(&str, Calls)] = &[
+    // a measure counts at a call back into the circle, not at the first call
+    (
+        r#"!bf2 measures
+fn down(I)->I ~ $0:(if (<= $0 0) 7 (@down (- $0 1)))
+fn below(I)->I ~ $0:(if (<= $0 0) $0 (@below (- $0 1)))
+fn stuck(I)->I ~ $0:(if (<= $0 0) 0 (@stuck $0))
+fn past(I)->I ~ $0:(if (== $0 0) 0 (@past (- $0 2)))
+fn even(I)->I ~ $0:(if (<= $0 0) 1 (@odd (- $0 1)))
+fn odd(I)->I ~ $0:(if (<= $0 0) 0 (@even (- $0 1)))
+fn calls(I)->I:(w+ (@down $0) (@even $0))
+test good:(assert (== (@down -5) 7))
+"#,
+        &[
+            ("down", &[-5, 5]),
+            ("below", &[-5, 5]),
+            ("stuck", &[-1, 1]),
+            ("past", &[4, 3]),
+            ("even", &[4, 5, -3]),
+            ("calls", &[-5, 4]),
+        ],
+    ),
+    // each loop has a measure of its own; an invariant counts at every arrival
+    (
+        r#"!bf2 loops
+fn two(I)->I:(cfg (b0 () (jmp (b1 $0 0))) (b1 (I I) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 == %0 0) (br %2 b2 b3)) (b2 () (jmp (b4 $0 %1))) (b3 () (%3 w- %0 1) (%4 w+ %1 7) (jmp (b1 %3 %4))) (b4 (I I) loop dec=^0 (%6 copy ^0) (%7 copy ^1) (%8 == %6 0) (br %8 b5 b6)) (b5 () (ret %7)) (b6 () (%9 w- %6 1) (%10 w+ %7 1) (jmp (b4 %9 %10))))
+fn nested(I)->I:(cfg (b0 () (jmp (b1 $0 0))) (b1 (I I) loop dec=^0 (%0 copy ^0) (%1 copy ^1) (%2 <= ^0 0) (br %2 b2 b3)) (b2 () (ret %1)) (b3 () (jmp (b4 3 %1))) (b4 (I I) loop dec=^0 (%3 copy ^0) (%4 copy ^1) (%5 <= ^0 0) (br %5 b5 b6)) (b5 () (%6 - %0 1) (jmp (b1 %6 %4))) (b6 () (%7 - %3 1) (%8 + %4 1) (jmp (b4 %7 %8))))
+fn kept(I)->I:(cfg (b0 () (jmp (b1 $0 0))) (b1 (I I) loop dec=^0 inv=%5 (%0 copy ^0) (%1 copy ^1) (%5 < %1 20) (%2 == %0 0) (br %2 b2 b3)) (b2 () (ret %1)) (b3 () (%3 w- %0 1) (%4 w+ %1 7) (jmp (b1 %3 %4))))
+fn itself(I)->I:(cfg (b0 () (jmp (b1 $0 1))) (b1 (I I) loop dec=^0 (%0 w- ^0 1) (%1 w* ^1 3) (%2 > %0 0) (br %2 (b1 %0 %1) (b2 %1))) (b2 (I) (ret ^0)))
+fn rises(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop dec=^0 (%0 copy ^0) (%1 >= %0 9) (br %1 b2 b3)) (b2 () (ret 5)) (b3 () (%2 w+ %0 1) (jmp (b1 %2))))
+test good:(assert (== (@two 5) 40))
+"#,
+        &[
+            ("two", &[5, 0]),
+            ("nested", &[4, -2]),
+            ("kept", &[2, 5]),
+            ("itself", &[4, 1, -7]),
+            ("rises", &[9, 8, -2]),
+        ],
+    ),
+    // checked numbers, contracts, traps
+    (
+        r#"!bf2 stops
+fn add(I)->I:(+ $0 9223372036854775800)
+fn sub(I)->I:(- $0 9223372036854775800)
+fn mul(I)->I:(* $0 4294967296)
+fn neg(I)->I:(- $0)
+fn div(I)->I:(/ -9223372036854775808 $0)
+fn rest(I)->I:(% 17 $0)
+fn shift(I)->I:(w+ (<< 5 $0) (w+ (>> -9 $0) (>>> -9 $0)))
+fn wrap(I)->I:(w* (w+ $0 9223372036854775807) 3)
+fn needs(I)->I ? (> $0 3):(w+ $0 1)
+fn gives(I)->I ! (< $ret 10):(w* $0 2)
+fn ends(I)->I:(cfg (b0 () (%0 > $0 3) (br %0 b1 b2)) (b1 () (ret 1)) (b2 () (trap "no way")))
+"#,
+        &[
+            ("add", &[7, 8]),
+            ("sub", &[-8, -9]),
+            ("mul", &[2147483647, 2147483648, -2147483648, -2147483649]),
+            ("neg", &[5, i64::MIN]),
+            ("div", &[2, 0, -1]),
+            ("rest", &[5, -5, 0]),
+            ("shift", &[0, 1, 31, 32, 33, 63, 64, 65, -1]),
+            ("wrap", &[0, 1, -1]),
+            ("needs", &[4, 3]),
+            ("gives", &[4, 5]),
+            ("ends", &[4, 3]),
+        ],
+    ),
+    // texts in the order of their bytes, U+FEFF at the start of a text and in the source, and pieces
+    // of a text that begin or end within a character
+    (
+        "!bf2 texts
+fn keys(S S)->[S]:(map_keys (map_put (map_put (map_new S I) $0 1) $1 2))
+fn first(I)->I:(str_len (get_or (@keys \"\u{1f600}a\" \"\u{ff5e}\") $0 \"\"))
+fn less(I)->I:(match (map_get (map_put (map_new [S] I) (list S \"\u{1f600}\") $0) (list S \"\u{1f600}\")) ((_) -1) ((v) v))
+fn decoded(I)->I:(match (bytes_to_str b\"efbbbf61\") ((_) -1) ((s) (w+ $0 (str_len s))))
+fn sliced(I)->I:(match (str_slice \"a\u{feff}b\" $0 5) ((_) -1) ((s) (str_len s)))
+fn written(I)->I:(w+ $0 (str_len \"a\u{feff}b\"))
+fn cut(I I)->I:(match (str_slice \"a\u{e9}\u{1f600}\" $0 $1) ((_) -1) ((s) (str_len s)))
+fn nothing(I)->I:(@cut $0 $0)
+fn from(I)->I:(@cut $0 7)
+fn upto(I)->I:(@cut 0 $0)
+test good:(assert (== (@written 0) 5))
+",
+        &[
+            ("first", &[0, 1, 2]),
+            ("less", &[3]),
+            ("decoded", &[0]),
+            ("sliced", &[0, 1, 2, 4]),
+            ("written", &[0]),
+            ("nothing", &[0, 1, 2, 3, 4, 5, 6, 7, 8, -1]),
+            ("from", &[0, 1, 2, 3, 4, 5, 6, 7]),
+            ("upto", &[0, 1, 2, 3, 4, 5, 6, 7]),
+        ],
+    ),
+];
+
+fn assembled(text: &str) -> Module {
+    baifai::compact::decode_compact_wire(text.as_bytes()).expect("a module")
+}
+
+fn answer(module: &Module, name: &str, arg: i64) -> String {
+    let node = &module.nodes[&module.aliases[name]];
+    match Vm::new(module, VmConfig::pure_default(), None).eval_function(node, vec![V::I64(arg)]) {
+        Ok(V::I64(n)) => n.to_string(),
+        Ok(other) => panic!("{name} gives {other:?}"),
+        Err(d) if d.code == "E_RESOURCE" => panic!("{name} takes too long"),
+        Err(_) => "stop".to_owned(),
+    }
+}
+
+/// Runs a program that has to exist here, such as a compiler, and returns what it prints.
+fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str], dir: &Path) -> (bool, String) {
+    let out = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("GOPROXY", "off")
+        .env("GOTOOLCHAIN", "local")
+        .output()
+        .expect("the program starts");
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+fn here(tool: &str, arg: &str) -> bool {
+    let found = Command::new(tool)
+        .arg(arg)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !found {
+        eprintln!("skipped: there is no {tool} here, so its files are not run");
+    }
+    found
+}
+
+/// What the shader does, as C++: WGSL runs only on a graphics card. `calls` are lines of `main`.
+fn shader_as_cpp(wgsl: &str, calls: &str) -> String {
+    let from = wgsl.find("fn bf_b2v").expect("the runtime");
+    let to = wgsl.find("@group(0) @binding(0)").expect("the stage");
+    let mut out = String::from(
+        "#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\ntypedef uint32_t u32;\n\
+         struct vec2 { u32 x, y; vec2(u32 a, u32 b) : x(a), y(b) {} };\n\
+         struct vec4 { u32 x, y, z, w; vec4(u32 a, u32 b, u32 c, u32 d) : x(a), y(b), z(c), w(d) {} };\n\
+         static u32 ktr_stopped;\n\
+         static u32 select(u32 a, u32 b, bool c) { return c ? b : a; }\n\
+         static vec2 select(vec2 a, vec2 b, bool c) { return c ? b : a; }\n",
+    );
+    for line in wgsl[from..to].lines() {
+        let line = line
+            .replace("vec2<u32>", "vec2")
+            .replace("vec4<u32>", "vec4");
+        if let Some(rest) = line.strip_prefix("fn ") {
+            let (head, body) = rest.split_once('{').expect("a function");
+            let (name, params) = head.split_once('(').expect("parameters");
+            let (params, result) = params.rsplit_once(')').expect("parameters");
+            let typed = |p: &str| p.split_once(": ").map(|(n, t)| format!("{t} {n}"));
+            let params: Vec<String> = params.split(", ").filter_map(typed).collect();
+            let result = result.trim().strip_prefix("-> ").unwrap_or("void");
+            out += &format!("static {result} {name}({}) {{{body}\n", params.join(", "));
+            continue;
+        }
+        let mut line = line
+            .replace("loop {", "for (;;) {")
+            .replace("let ", "var ")
+            .replace("        case ", "        break; case ");
+        while let Some(at) = line.find("var ") {
+            let rest = &line[at + 4..];
+            let name_end = rest.find([':', ' ']).expect("a name");
+            let (name, rest) = rest.split_at(name_end);
+            let (ty, value) = rest.split_once('=').expect("a value");
+            let ty = ty.trim_matches([':', ' ']);
+            let ty = if ty.is_empty() { "auto" } else { ty };
+            line = format!("{}{ty} {name} ={value}", &line[..at]);
+        }
+        out += &line;
+        out.push('\n');
+    }
+    out + "int main() {\n" + calls + "}\n"
+}
+
+/// The module of a source, its generated files and the folder where they are, which has an empty
+/// folder `run` for the programs that use them.
+fn made_in(folder: &str, text: &str) -> (Module, Bindings, PathBuf) {
+    let module = assembled(text);
+    let bf = baifai::binary::encode_module(&module).expect("encode");
+    let made = generate(&bf, "js,c11,go,wgsl").expect("bindgen");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/test_bindings")
+        .join(folder);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    for (name, content) in &made.files {
+        std::fs::write(dir.join(name), content).unwrap();
+    }
+    std::fs::write(dir.join("go.mod"), "module x\n\ngo 1.21\n").unwrap();
+    (module, made, dir)
+}
+
+/// Compiles `run/main.c` with the generated file for C to `run/main`.
+fn compile_c(dir: &Path, more: &[&str]) {
+    let mut args = vec!["-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I."];
+    args.extend(more);
+    args.extend(["run/main.c", "ktr_guest.c", "-o", "run/main"]);
+    let (ok, text) = output("cc", &args, dir);
+    assert!(ok, "{}: {text}", dir.display());
+}
+
+/// The calls of `calls` in every language that this machine can run, beside the interpreter.
+fn compare_with_run(folder: &str, text: &str, calls: &[(&str, i64)]) {
+    let (module, made, dir) = made_in(folder, text);
+    let write = |name: &str, text: String| std::fs::write(dir.join(name), text).unwrap();
+    let named = |target: &str, prefix: &str, own: &str| match made.fields.get("renamed") {
+        Some(r) if r[target][own].is_string() => r[target][own].as_str().unwrap().to_owned(),
+        _ => prefix.to_owned() + &own.replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
+    };
+    let expected: Vec<String> = calls.iter().map(|(f, a)| answer(&module, f, *a)).collect();
+    let check = |language: &str, got: Vec<String>| {
+        for (((f, a), want), got) in calls.iter().zip(&expected).zip(&got) {
+            assert_eq!(got, want, "{folder}: {f} {a} in {language}");
+        }
+        assert_eq!(got.len(), calls.len(), "{folder} in {language}: {got:?}");
+    };
+    let lines = |text: String| text.lines().map(str::to_owned).collect::<Vec<_>>();
+
+    if here("node", "--version") {
+        let list: Vec<_> = calls
+            .iter()
+            .map(|(f, a)| json!([named("js", "ktr_", f), a.to_string()]))
+            .collect();
+        write("run/main.mjs", format!("import * as m from '../ktr_guest.mjs';\nfor (const [f, a] of {}) {{ try {{ console.log(String(m[f](BigInt(a)))); }} catch (e) {{ console.log(e.name === 'Error' || e.message === 'Division by zero' ? 'stop' : String(e)); }} }}\n", json!(list)));
+        let (ok, text) = output("node", &["run/main.mjs"], &dir);
+        assert!(ok, "{folder} in JavaScript: {text}");
+        check("JavaScript", lines(text));
+    }
+    if here("cc", "--version") {
+        let case = |(i, (f, a)): (usize, &(&str, i64))| {
+            let name = named("c11", "ktr_", f);
+            format!("    case {i}: printf(\"%lld\\n\", (long long){name}(ktr_mk_i64((int64_t){}ULL)).i); break;\n", *a as u64)
+        };
+        let cases = calls
+            .iter()
+            .enumerate()
+            .map(case)
+            .collect::<Vec<_>>()
+            .concat();
+        write("run/main.c", format!("#include \"ktr_abi.h\"\n#include \"ktr_ps5_pal.h\"\n#include <stdio.h>\n#include <stdlib.h>\nint main(int c, char **v) {{\n    (void)c;\n    switch (atoi(v[1])) {{\n{cases}    default: break;\n    }}\n    return 0;\n}}\n"));
+        compile_c(&dir, &[]);
+        let one = |i: usize| match output(dir.join("run/main"), &[&i.to_string()], &dir) {
+            (true, text) => text.trim().to_owned(),
+            (false, text) => {
+                assert!(
+                    text.starts_with("BAIFAI guest stopped: "),
+                    "{folder} in C: {text}"
+                );
+                "stop".to_owned()
+            }
+        };
+        check("C", (0..calls.len()).map(one).collect());
+    }
+    if here("go", "version") {
+        let call = |(f, a): &(&str, i64)| format!("\tcall(g.{}, {a})\n", named("go", "Ktr_", f));
+        let cases = calls.iter().map(call).collect::<Vec<_>>().concat();
+        write("run/main.go", format!("package main\n\nimport (\n\t\"fmt\"\n\tg \"x\"\n)\n\nfunc call(f func(g.Val) g.Val, a int64) {{\n\tdefer func() {{\n\t\tswitch r := recover().(type) {{\n\t\tcase nil:\n\t\tcase string:\n\t\t\tfmt.Println(\"stop\")\n\t\tdefault:\n\t\t\tfmt.Println(r)\n\t\t}}\n\t}}()\n\tfmt.Println(f(g.VI64(a)).I)\n}}\n\nfunc main() {{\n{cases}}}\n"));
+        let (ok, text) = output("go", &["run", "run/main.go"], &dir);
+        assert!(ok, "{folder} in Go: {text}");
+        check("Go", lines(text));
+    }
+    if here("c++", "--version") {
+        let shader = &made
+            .files
+            .iter()
+            .find(|f| f.0 == "ktr_shader.wgsl")
+            .unwrap()
+            .1;
+        let left_out = made
+            .fields
+            .get("left_out")
+            .map(|l| l["wgsl"].to_string())
+            .unwrap_or_default();
+        let mut cases = String::new();
+        for (f, a) in calls {
+            let name = named("wgsl", "ktr_", f);
+            if left_out.contains(&format!("\"{f}\"")) {
+                assert!(
+                    !shader.contains(&format!("fn {name}(")),
+                    "{folder}: {f} is left out"
+                );
+                cases += "    puts(\"left out\");\n";
+            } else {
+                cases += &format!("    {{ ktr_stopped = 0; vec2 r = {name}(vec2{{{}u, {}u}}); if (ktr_stopped) puts(\"stop\"); else printf(\"%lld\\n\", (long long)((uint64_t)r.y << 32 | r.x)); }}\n", *a as u32, (*a as u64) >> 32);
+            }
+        }
+        write("run/shader.cc", shader_as_cpp(shader, &cases));
+        let (ok, text) = output(
+            "c++",
+            &["-std=c++17", "-w", "run/shader.cc", "-o", "run/shader"],
+            &dir,
+        );
+        assert!(ok, "{folder} in WGSL as C++: {text}");
+        let (_, text) = output(dir.join("run/shader"), &[], &dir);
+        let got = lines(text).into_iter().zip(&expected);
+        check(
+            "WGSL",
+            got.map(|(g, want)| if g == "left out" { want.clone() } else { g })
+                .collect(),
+        );
+    }
+}
+
+#[test]
+fn generated_files_give_the_answers_of_run() {
+    for (i, (text, calls)) in SAME.iter().enumerate() {
+        let calls: Vec<(&str, i64)> = calls
+            .iter()
+            .flat_map(|(f, args)| args.iter().map(move |a| (*f, *a)))
+            .collect();
+        compare_with_run(&format!("same{i}"), text, &calls);
+    }
+}
+
+/// A function may be called like anything that a generated file needs itself, and two functions like
+/// one another after `.` has become `_`.
+#[test]
+fn a_function_may_have_any_name_in_a_generated_file() {
+    let bf = baifai::binary::encode_module(&assembled("!bf2 m\nfn f(I)->I:$0\n")).expect("encode");
+    let made = generate(&bf, "js,c11,go,wgsl").expect("bindgen");
+    let mut names: BTreeSet<&str> =
+        "a.b a_b a_b_2 a.b.2 class constructor ktrRunSelfTests program_id runSelfTests __proto__"
+            .split(' ')
+            .collect();
+    for (_, text) in &made.files {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        names.extend(words.filter_map(|w| w.strip_prefix("ktr_").or(w.strip_prefix("Ktr_"))));
+    }
+    assert!(
+        names.contains("alloc") && names.contains("wgsl_main"),
+        "{names:?}"
+    );
+    let mut text = String::from("!bf2 names\n");
+    for (i, name) in names.iter().enumerate() {
+        text += &format!("fn {name}(I)->I:(w+ $0 {i})\n");
+    }
+    let calls: Vec<(&str, i64)> = names.iter().map(|n| (*n, 1000)).collect();
+    compare_with_run("names", &text, &calls);
+}
+
+/// A test that fails is seen in every language, whatever the functions are called, and C says why a
+/// program ends.
+#[test]
+fn the_self_tests_of_a_generated_file_run() {
+    let text = "!bf2 own
+fn runSelfTests()->I:7
+fn program_id()->S:\"mine\"
+fn id(I)->I:$0
+fn many(I)->I:(list_len (tabulate $0 @id))
+test small:(assert (== (@many 9) 9))
+test fails:(assert (== (@runSelfTests) 8))
+";
+    let (module, _, dir) = made_in("own", text);
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    if here("node", "--version") {
+        write("run/main.mjs", "import { ktrGuest as g, ktr_program_id as own } from '../ktr_guest.mjs';\nconsole.log(g.program_id, own());\ntry { console.log(g.runSelfTests()); } catch (e) { console.log(e.message); }\n");
+        let (_, text) = output("node", &["run/main.mjs"], &dir);
+        let id = module.program_id();
+        assert_eq!(
+            text,
+            format!("{id} mine\nBAIFAI guest contract/assert failed\n")
+        );
+    }
+    if here("cc", "--version") {
+        write("run/main.c", "#include \"ktr_abi.h\"\nint main(int c, char **v) { (void)v; return c > 1 ? (int)ktr_many(ktr_mk_i64(300)).i : ktr_run_self_tests(); }\n");
+        compile_c(&dir, &["-DKTR_ARENA_BYTES=65536u"]);
+        let main = dir.join("run/main");
+        let failed = "BAIFAI guest stopped: a contract or an assert failed\n";
+        assert_eq!(output(&main, &[], &dir), (false, failed.to_owned()));
+        let full = "BAIFAI guest stopped: the arena is used up; call ktr_arena_reset() between calls, or compile with a larger KTR_ARENA_BYTES\n";
+        assert_eq!(output(&main, &["many"], &dir), (false, full.to_owned()));
+    }
+    if here("go", "version") {
+        write("run/main.go", "package main\n\nimport (\n\t\"fmt\"\n\tg \"x\"\n)\n\nfunc main() { fmt.Println(g.RunSelfTests()) }\n");
+        let (_, text) = output("go", &["run", "run/main.go"], &dir);
+        assert_eq!(text, "1 guest test panic: BAIFAI assert/contract failed\n");
+    }
+}
+
+/// One function for each kind of type, which gives back what it gets.
+const BORDER: &str = "!bf2 border
+fn u(U)->U:$0
+fn b(B)->B:$0
+fn i(I)->I:$0
+fn y(Bytes)->Bytes:$0
+fn s(S)->S:$0
+fn t((* I S))->(* I S):$0
+fn o((+ I S))->(+ I S):$0
+fn l([I])->[I]:$0
+fn m({S I})->{S I}:$0
+fn two(I {S [(* B I)]})->I:$0
+";
+
+/// In each line a function of `BORDER`, a value for it in JavaScript, in C and in Go, and what the
+/// refusal says after the name. `-` stands where a language has no such value, and for no refusal.
+const VALUES: &str = r#"
+u | null | ktr_mk_unit() | VUnit() | -
+u | 0 | one | one | U as $0, where U
+u | undefined | - | - | U as $0, where U
+b | false | ktr_mk_bool(0) | VBool(false) | -
+b | 1 | of(1, 0, 0, 2, NULL) | Val{Kind: 1, I: 2} | B as $0, where B
+b | null | one | one | B as $0, where B
+i | 2n ** 63n - 1n | ktr_mk_i64(INT64_MAX) | VI64(1<<63 - 1) | -
+i | -(2n ** 63n) | ktr_mk_i64(INT64_MIN) | VI64(-1 << 63) | -
+i | 2n ** 63n | - | - | I as $0, where I
+i | -(2n ** 63n) - 1n | - | - | I as $0, where I
+i | 4 | a | a | I as $0, where I
+i | '4' | ktr_mk_bool(1) | VBool(true) | I as $0, where I
+y | new Uint8Array(2) | of(3, 0, 0, 0, NULL) | VBytes(nil) | -
+y | [1, 2] | a | a | Bytes as $0, where Bytes
+y | 'a' | of(3, 0, 3, 0, NULL) | - | Bytes as $0, where Bytes
+s | '\u{1f600}' | ktr_mk_str("\xf0\x9f\x98\x80", 4) | VStr("\U0001f600") | -
+s | '\ud83d' | ktr_mk_str("\xf0\x9f", 2) | VStr("\xf0\x9f") | S as $0, where S
+s | 'a\ude00b' | ktr_mk_str("\xed\xa0\x80", 3) | VStr("\xed\xa0\x80") | S as $0, where S
+t | [one, a] | of(5, 0, 2, 0, one_a) | VTup([]Val{one, a}) | -
+t | [one] | of(5, 0, 1, 0, one_a) | VTup([]Val{one}) | (* I S) as $0, where (* A B)
+t | [one, a, a] | of(5, 0, 3, 0, one_a) | VTup([]Val{one, a, a}) | (* I S) as $0, where (* A B)
+t | [a, one] | of(5, 0, 2, 0, a_one) | VTup([]Val{a, one}) | (* I S) as $0, where I
+t | [one, , ] | - | - | (* I S) as $0, where S
+o | { _s: 1, v: a } | of(6, 1, 1, 0, a_one) | VInj(1, a) | -
+o | { _s: 2, v: one } | of(6, 2, 1, 0, one_a) | VInj(2, one) | (+ I S) as $0, where (+ A B)
+o | { _s: -1, v: one } | of(6, 1, 1, 0, NULL) | VInj(-1, one) | (+ I S) as $0, where (+ A B)
+o | [0, one] | one | Val{Kind: 6} | (+ I S) as $0, where (+ A B)
+o | { _s: 0, v: a } | of(6, 0, 1, 0, a_one) | VInj(0, a) | (+ I S) as $0, where I
+l | [] | of(7, 0, 0, 0, NULL) | VList(nil) | -
+l | [one, 2] | of(7, 0, 2, 0, one_a) | VList([]Val{one, a}) | [I] as $0, where I
+l | [ , ] | - | - | [I] as $0, where I
+l | null | of(5, 0, 2, 0, one_a) | VTup(nil) | [I] as $0, where [A]
+l | { length: 0 } | of(7, 0, 2, 0, NULL) | VMap(nil) | [I] as $0, where [A]
+m | { _m: [[a, one], [b, one]] } | of(8, 0, 2, 0, up) | VMap([]Pair{{a, one}, {b, one}}) | -
+m | { _m: [[b, one], [a, one]] } | of(8, 0, 2, 0, down) | VMap([]Pair{{b, one}, {a, one}}) | {S I} as $0, where {K V}
+m | { _m: [[a, one], [a, one]] } | of(8, 0, 2, 0, twice) | VMap([]Pair{{a, one}, {a, one}}) | {S I} as $0, where {K V}
+m | { _m: [[a, a]] } | of(8, 0, 1, 0, wrong) | VMap([]Pair{{a, a}}) | {S I} as $0, where I
+m | { _m: [['\uff5e', one], ['\u{1f600}', one]] } | - | - | -
+m | { _m: [['\u{1f600}', one], ['\uff5e', one]] } | - | - | {S I} as $0, where {K V}
+m | { _m: [[a]] } | - | - | {S I} as $0, where {K V}
+m | { _m: [], _s: 0 } | - | - | {S I} as $0, where {K V}
+m | new Map([[a, one]]) | - | - | {S I} as $0, where {K V}
+two | one, { _m: [[a, [[true, one]]]] } | - | one, VMap([]Pair{{a, VList([]Val{VTup([]Val{VBool(true), one})})}}) | -
+two | one, { _m: [[a, [[true, 1]]]] } | - | one, VMap([]Pair{{a, VList([]Val{VTup([]Val{VBool(true), a})})}}) | {S [(* B I)]} as $1, where I
+two | one | one, one | one, one | {S [(* B I)]} as $1, where {K V}
+"#;
+
+/// The function, the value and the refusal of each line of `VALUES` that has a value in the language
+/// of the column.
+fn values(column: usize) -> Vec<[&'static str; 3]> {
+    let lines = VALUES.trim().lines();
+    lines
+        .map(|l| l.split(" | ").collect::<Vec<_>>())
+        .filter(|row| row[column] != "-")
+        .map(|row| [row[0], row[column], row[4]])
+        .collect()
+}
+
+/// A function of a generated file takes only the values of its type, as `serve` does, and otherwise
+/// says what is wrong.
+#[test]
+fn a_function_of_a_generated_file_refuses_a_value_of_another_type() {
+    let (_, _, dir) = made_in("border", BORDER);
+    let write = |name: &str, text: String| std::fs::write(dir.join(name), text).unwrap();
+    let judge = |language: &str, before: &str, [name, value, want]: [&str; 3], got: &str| {
+        let right = match want {
+            "-" => got == "fine",
+            _ => got.starts_with(&format!("{before}{name} needs {want} is ")),
+        };
+        assert!(
+            right,
+            "{name} of {value} in {language}: {got:?}, not {want:?}"
+        );
+    };
+
+    if here("node", "--version") {
+        let rows = values(1);
+        let calls: String = rows
+            .iter()
+            .map(|[f, v, _]| format!("call(() => g.{f}({v}));\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        write("run/main.mjs", format!("import {{ ktrGuest as g }} from '../ktr_guest.mjs';\nconst one = 1n, a = 'a', b = 'b';\nconst call = (f) => {{ try {{ f(); console.log('fine'); }} catch (e) {{ console.log(`${{e.name}}: ${{e.message}}`); }} }};\n{calls}"));
+        let (ok, text) = output("node", &["run/main.mjs"], &dir);
+        assert!(ok && text.lines().count() == rows.len(), "{text}");
+        for (row, got) in rows.iter().zip(text.lines()) {
+            judge("JavaScript", "TypeError: BAIFAI guest: ", *row, got);
+        }
+    }
+    if here("cc", "--version") {
+        let rows = values(2);
+        let calls: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, [f, v, _])| format!("    case {i}: (void)ktr_{f}({v}); break;\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        write("run/main.c", format!("#include \"ktr_abi.h\"\n#include <stdio.h>\n#include <stdlib.h>\nstatic ktr_val_t of(uint8_t kind, uint8_t tag, uint32_t len, int64_t i, const void *ptr) {{ ktr_val_t v = {{kind, tag, len, i, ptr}}; return v; }}\nint main(int c, char **v) {{\n    const ktr_val_t one = ktr_mk_i64(1), a = ktr_mk_str(\"a\", 1), b = ktr_mk_str(\"b\", 1);\n    const ktr_val_t one_a[] = {{one, a}}, a_one[] = {{a, one}};\n    const ktr_pair_t up[] = {{{{a, one}}, {{b, one}}}}, down[] = {{{{b, one}}, {{a, one}}}}, twice[] = {{{{a, one}}, {{a, one}}}}, wrong[] = {{{{a, a}}}};\n    (void)c;\n    switch (atoi(v[1])) {{\n{calls}    }}\n    puts(\"fine\");\n    return 0;\n}}\n"));
+        compile_c(&dir, &[]);
+        for (i, row) in rows.iter().enumerate() {
+            let (_, got) = output(dir.join("run/main"), &[&i.to_string()], &dir);
+            judge("C", "BAIFAI guest stopped: ", *row, got.trim_end());
+        }
+    }
+    if here("go", "version") {
+        let rows = values(3);
+        let calls: String = rows
+            .iter()
+            .map(|[f, v, _]| format!("\tcall(func() {{ Ktr_{f}({v}) }})\n\tcall(func() {{ Exports[\"{f}\"]({v}) }})\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        write("run/main.go", format!("package main\n\nimport (\n\t\"fmt\"\n\t. \"x\"\n)\n\nfunc call(f func()) {{\n\tdefer func() {{\n\t\tif r := recover(); r != nil {{\n\t\t\tfmt.Println(r)\n\t\t}}\n\t}}()\n\tf()\n\tfmt.Println(\"fine\")\n}}\n\nfunc main() {{\n\tone, a, b := VI64(1), VStr(\"a\"), VStr(\"b\")\n{calls}\tcall(func() {{ Exports[\"two\"](one) }})\n}}\n"));
+        let (ok, text) = output("go", &["run", "run/main.go"], &dir);
+        assert!(ok, "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2 * rows.len() + 1, "{text}");
+        for (row, pair) in rows.iter().zip(lines.chunks(2)) {
+            judge("Go", "BAIFAI guest: ", *row, pair[0]);
+            judge("Go", "BAIFAI guest: ", *row, pair[1]);
+        }
+        let last = "BAIFAI guest: two takes 2 value(s), not 1";
+        assert_eq!(lines.last(), Some(&last));
+    }
 }

@@ -3,19 +3,19 @@
 
 use crate::binary::{FORMAT_VERSION, IR_VERSION, MAX_MODULE_BYTES};
 use crate::diagnostic::{Coord, Diagnostic};
-use crate::hash::compute_standalone_node_id;
 use crate::holes::extract_holes;
-use crate::ir::{Block, CallTarget, Effect, Inst, InstOp, Module, Node, NodeId, NodeKind, Region};
+use crate::ir::{CallTarget, Effect, InstOp, Module, Node, NodeId, NodeKind};
 use crate::source::TypePool;
 use crate::wire::{
     integrate_raw_nodes, node_to_json, parse_operand, parse_raw_block, parse_raw_inst,
-    parse_raw_node, RawCallTarget, RawInstOp,
+    parse_raw_node, RawCallTarget, RawInst, RawInstOp, RawNode, RawRegion, SELF_NAME,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HoleExpectation {
     pub target: String,
     pub hole_id: u32,
@@ -23,6 +23,7 @@ pub struct HoleExpectation {
 
 /// Fine-grained commuting CAS transaction for parallel multi-agent swarms.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchTransaction {
     /// Optional strict module-wide compare-and-swap guard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,7 +46,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PatchOperation {
     /// Upsert one declaration (convenience single-item form).
     Upsert {
@@ -66,6 +67,8 @@ pub enum PatchOperation {
         #[serde(default)]
         insts: Vec<Value>,
         result: Value,
+        #[serde(default)]
+        preserve_old_callers: bool,
     },
     /// Surgically replace one basic block inside `(target, region, block)`.
     PatchBlock {
@@ -74,15 +77,29 @@ pub enum PatchOperation {
         region: String,
         block: u32,
         replacement: Value,
+        #[serde(default)]
+        preserve_old_callers: bool,
     },
     /// Bind or repoint an alias to an existing `#node_id` or `@alias`.
     SetAlias { alias: String, target: String },
-    /// Remove an alias (and garbage-collect unreferenced nodes if `gc` is enabled).
+    /// Remove an alias (and garbage-collect unreferenced nodes if `gc` is enabled). A test goes with its last name.
     RemoveAlias { alias: String },
 }
 
 fn default_body_region() -> String {
     "body".to_owned()
+}
+
+/// Reads a transaction. What no field of it would hold is refused, such as a misspelt guard.
+pub fn read_patch(bytes: &[u8]) -> Result<PatchTransaction, Vec<Diagnostic>> {
+    crate::wire::read_json(bytes)
+        .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            vec![Diagnostic::error(
+                "E_PATCH",
+                format!("invalid patch transaction JSON: {e}"),
+            )]
+        })
 }
 
 /// Applies a semantic `PatchTransaction` to `base`, returning `(patched_module, modified_node_ids)`.
@@ -192,77 +209,87 @@ pub fn apply_patch(
     let mut touched_ids = BTreeSet::new();
 
     for op in &patch.operations {
+        let upkeep = |&preserve_old_callers: &bool| Upkeep {
+            preserve_old_callers,
+            gc: patch.gc,
+        };
         match op {
             PatchOperation::Upsert {
                 declaration,
                 preserve_old_callers,
-            } => {
-                apply_upsert_batch(
-                    &mut module,
-                    std::slice::from_ref(declaration),
-                    *preserve_old_callers,
-                    &mut touched_ids,
-                )?;
-            }
+            } => apply_upsert_batch(
+                &mut module,
+                "upsert",
+                std::slice::from_ref(declaration),
+                upkeep(preserve_old_callers),
+                &mut touched_ids,
+            )?,
             PatchOperation::UpsertBatch {
                 declarations,
                 preserve_old_callers,
-            } => {
-                apply_upsert_batch(
-                    &mut module,
-                    declarations,
-                    *preserve_old_callers,
-                    &mut touched_ids,
-                )?;
-            }
+            } => apply_upsert_batch(
+                &mut module,
+                "upsert_batch",
+                declarations,
+                upkeep(preserve_old_callers),
+                &mut touched_ids,
+            )?,
             PatchOperation::FillHole {
                 target,
                 hole_id,
                 insts,
                 result,
-            } => {
-                let new_id = apply_fill_hole(
-                    &mut module,
-                    target,
-                    *hole_id,
-                    insts,
-                    result,
-                    &mut touched_ids,
-                )?;
-                touched_ids.insert(new_id);
-            }
+                preserve_old_callers,
+            } => apply_fill_hole(
+                &mut module,
+                target,
+                *hole_id,
+                insts,
+                result,
+                upkeep(preserve_old_callers),
+                &mut touched_ids,
+            )?,
             PatchOperation::PatchBlock {
                 target,
                 region,
                 block,
                 replacement,
-            } => {
-                let new_id = apply_patch_block(
-                    &mut module,
-                    target,
-                    region,
-                    *block,
-                    replacement,
-                    &mut touched_ids,
-                )?;
-                touched_ids.insert(new_id);
-            }
+                preserve_old_callers,
+            } => apply_patch_block(
+                &mut module,
+                target,
+                (region, *block),
+                replacement,
+                upkeep(preserve_old_callers),
+                &mut touched_ids,
+            )?,
             PatchOperation::SetAlias { alias, target } => {
-                let id = module.resolve_node(target).map(|n| n.id).ok_or_else(|| {
+                let node = module.resolve_node(target).ok_or_else(|| {
                     vec![Diagnostic::error(
                         "E_PATCH_TARGET",
                         format!("set_alias target '{target}' not found"),
                     )]
                 })?;
-                module.aliases.insert(alias.clone(), id);
+                if alias == "self" && node.kind == NodeKind::Fn {
+                    return Err(vec![Diagnostic::error("E_PATCH", SELF_NAME)]);
+                }
+                let id = node.id;
+                let old_id = module.aliases.insert(alias.clone(), id);
                 touched_ids.insert(id);
+                if patch.gc {
+                    drop_unnamed_test(&mut module, old_id);
+                }
             }
             PatchOperation::RemoveAlias { alias } => {
-                if module.aliases.remove(alias).is_none() {
+                let old_id = module.aliases.remove(alias);
+                if old_id.is_none() {
                     return Err(vec![Diagnostic::error(
                         "E_PATCH_TARGET",
                         format!("cannot remove missing alias '{alias}'"),
                     )]);
+                }
+                if patch.gc {
+                    drop_unnamed_test(&mut module, old_id);
                 }
             }
         }
@@ -270,6 +297,15 @@ pub fn apply_patch(
 
     if patch.gc {
         gc_unreachable(&mut module);
+    }
+    let in_circles = module.nodes.values().filter(|n| !n.scc_members.is_empty());
+    let unnamed = in_circles.filter(|n| module.primary_alias(&n.id).is_none());
+    let lost: BTreeSet<String> = unnamed.map(|n| base.label(&n.id)).collect();
+    if !lost.is_empty() {
+        return Err(vec![Diagnostic::error(
+            "E_PATCH",
+            format!("functions that call each other in a circle each need a name, and this would leave none for the old {}: give it another one first, with set_alias", listed(lost)),
+        )]);
     }
 
     // Edited tests and changed dependencies require a fresh whole-module proof.
@@ -279,10 +315,39 @@ pub fn apply_patch(
     Ok((module, touched_ids))
 }
 
+/// What becomes of the functions that call a replaced one, and of what is left without a name.
+#[derive(Clone, Copy)]
+struct Upkeep {
+    preserve_old_callers: bool,
+    gc: bool,
+}
+
+/// Removes the test `id` if it has just lost its last name.
+fn drop_unnamed_test(module: &mut Module, id: Option<NodeId>) {
+    let Some(id) = id.filter(|id| module.primary_alias(id).is_none()) else {
+        return;
+    };
+    let node = module.nodes.get(&id);
+    if node.is_some_and(|n| n.kind == NodeKind::Test) {
+        module.nodes.remove(&id);
+        module.certs.remove(&id);
+    }
+}
+
+/// `'a', 'b' and 3 more`
+fn listed(names: impl IntoIterator<Item = String>) -> String {
+    let names: Vec<String> = names.into_iter().map(|n| format!("'{n}'")).collect();
+    match names.len() {
+        0..=8 => names.join(", "),
+        n => format!("{} and {} more", names[..8].join(", "), n - 8),
+    }
+}
+
 fn apply_upsert_batch(
     module: &mut Module,
+    op: &str,
     decls: &[Value],
-    preserve_old_callers: bool,
+    upkeep: Upkeep,
     touched: &mut BTreeSet<NodeId>,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut diags = Vec::new();
@@ -292,67 +357,255 @@ fn apply_upsert_batch(
             raw_nodes.push(rn);
         }
     }
+    let nameless =
+        |rn: &RawNode| rn.kind == NodeKind::Fn && rn.bind.as_deref().unwrap_or("").is_empty();
+    if diags.is_empty() && raw_nodes.iter().any(nameless) {
+        diags.push(Diagnostic::error(
+            "E_PATCH",
+            format!("{op} needs 'bind': nothing could call a function without a name"),
+        ));
+    }
     if !diags.is_empty() {
         return Err(diags);
     }
+    put_declarations(module, raw_nodes, upkeep, touched)
+}
 
-    // Record old NodeIds for bound aliases so we can propagate DAG caller edges when requested
-    let mut old_bindings: Vec<(String, NodeId)> = Vec::new();
-    for rn in &raw_nodes {
-        if let Some(bind) = &rn.bind {
-            if let Some(&old_id) = module.aliases.get(bind) {
-                old_bindings.push((bind.clone(), old_id));
+/// The names of one function: those that an operation gives, and the others.
+#[derive(Default)]
+struct Names {
+    given: Vec<String>,
+    others: Vec<String>,
+}
+
+/// Puts `given` into the module under their names. What calls such a name is built again together with them, and what calls that, as if the
+/// whole text had been edited and compiled. Another name of a replaced function stays with the old one. The module doesn't keep which of
+/// its names a caller meant, so then the callers have to be given too.
+fn put_declarations(
+    module: &mut Module,
+    mut given: Vec<RawNode>,
+    upkeep: Upkeep,
+    touched: &mut BTreeSet<NodeId>,
+) -> Result<(), Vec<Diagnostic>> {
+    // What is wrong with the given ones is said without their callers.
+    let mut alone = Module::new(String::new());
+    alone.aliases.clone_from(&module.aliases);
+    integrate_raw_nodes(&mut alone, given.clone())?;
+
+    let binds: BTreeSet<String> = given.iter().filter_map(|n| n.bind.clone()).collect();
+    let mut names: BTreeMap<NodeId, Names> = BTreeMap::new();
+    for (name, id) in &module.aliases {
+        let names = names.entry(*id).or_default();
+        if binds.contains(name) {
+            names.given.push(name.clone());
+        } else {
+            names.others.push(name.clone());
+        }
+    }
+    // The name of what replaces the function `id` under all of its names.
+    let heir = |id: &NodeId| match names.get(id) {
+        Some(names) if names.others.is_empty() => names.given.first(),
+        _ => None,
+    };
+
+    let count = given.len();
+    let mut callers: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    let mut rebuilt = BTreeSet::new();
+    let mut by_id = Vec::new();
+    if !upkeep.preserve_old_callers {
+        for (id, node) in module.nodes.iter().filter(|(id, _)| heir(id).is_none()) {
+            for callee in node.dependencies().into_iter().filter(|c| c != id) {
+                callers.entry(callee).or_default().push(*id);
             }
+        }
+        let renamed = names.iter().filter(|(_, names)| !names.given.is_empty());
+        let mut queue: Vec<NodeId> = renamed.map(|(id, _)| *id).collect();
+        while let Some(id) = queue.pop() {
+            for caller in callers.get(&id).into_iter().flatten() {
+                if rebuilt.insert(*caller) {
+                    queue.push(*caller);
+                }
+            }
+        }
+
+        // How the functions that are built now call what was `id`.
+        let called = |id: NodeId| match (heir(&id), names.get(&id)) {
+            (Some(name), _) => RawCallTarget::Alias(name.clone()),
+            _ if !rebuilt.contains(&id) => RawCallTarget::Node(id),
+            (_, Some(names)) => RawCallTarget::Alias(names.others[0].clone()),
+            _ => RawCallTarget::Alias(format!("#{id}")),
+        };
+        for node in &mut given {
+            let bind = node.bind.clone();
+            for target in node.calls_mut() {
+                match target {
+                    RawCallTarget::Node(id) if heir(id).is_some() => {
+                        by_id.push((bind.clone(), *id));
+                    }
+                    RawCallTarget::Node(id) => *target = called(*id),
+                    RawCallTarget::Alias(name) if !binds.contains(name) => {
+                        *target = called(module.aliases[name]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in &rebuilt {
+            let node = &module.nodes[id];
+            let bind = match names.get(id) {
+                Some(names) => Some(names.others[0].clone()),
+                None if node.kind == NodeKind::Test => None,
+                None => Some(format!("#{id}")),
+            };
+            given.push(RawNode::from_node(node, bind, |target| match target {
+                CallTarget::Node(id) => called(*id),
+                CallTarget::Scc(k) => called(node.scc_members[*k as usize]),
+                CallTarget::SelfNode => RawCallTarget::SelfNode,
+            }));
         }
     }
 
-    let new_ids = integrate_raw_nodes(module, raw_nodes)?;
-    for &id in &new_ids {
-        touched.insert(id);
+    let new_ids = integrate_raw_nodes(module, given)?;
+    touched.extend(&new_ids[..count]);
+    let rebuilt: BTreeMap<NodeId, NodeId> = rebuilt
+        .into_iter()
+        .zip(new_ids[count..].iter().copied())
+        .collect();
+    for (id, new_id) in &rebuilt {
+        if id != new_id {
+            touched.insert(*new_id);
+        }
+        module.aliases.remove(&format!("#{id}"));
+        for name in names.get(id).into_iter().flat_map(|names| &names.others) {
+            module.aliases.insert(name.clone(), *new_id);
+        }
+    }
+    let replaced = names.keys().filter(|id| heir(id).is_some());
+    for id in replaced.chain(rebuilt.keys()) {
+        let node = module.nodes.get(id);
+        let unnamed_test = upkeep.gc && node.is_some_and(|n| n.kind == NodeKind::Test);
+        if (unnamed_test || !upkeep.preserve_old_callers) && !new_ids.contains(id) {
+            module.nodes.remove(id);
+            module.certs.remove(id);
+        }
     }
 
-    if !preserve_old_callers {
-        let mut replacements = BTreeMap::new();
-        for (bind, old_id) in old_bindings {
-            let new_id = module.aliases[&bind];
-            if old_id != new_id {
-                replacements.insert(old_id, new_id);
-            }
+    // A caller of a function whose names stand for different ones now, unless nothing uses this caller.
+    let used = reachable(module);
+    let mut faults = BTreeSet::new();
+    for (id, names) in &names {
+        let all: BTreeSet<String> = (names.given.iter().chain(&names.others).cloned()).collect();
+        let now: BTreeSet<NodeId> = all.iter().map(|name| module.aliases[name]).collect();
+        if now.len() < 2 {
+            continue;
         }
-        if !replacements.is_empty() {
-            for old_id in replacements.keys() {
-                module.nodes.remove(old_id);
-                module.certs.remove(old_id);
-            }
-            propagate_replacements(module, replacements, touched);
+        let unsure: BTreeSet<String> = (callers.get(id).into_iter().flatten())
+            .map(|caller| &rebuilt[caller])
+            .filter(|caller| !upkeep.gc || used.contains(caller))
+            .map(|caller| module.label(caller))
+            .collect();
+        if !unsure.is_empty() {
+            faults.insert(format!(
+                "{} are one function in this module, because their code was the same, so it can't tell which of these names is meant in {}: give the callers in the same upsert_batch as {}, or say \"preserve_old_callers\": true, which leaves them as they are",
+                listed(all),
+                listed(unsure),
+                listed(names.given.clone()),
+            ));
         }
+    }
+    for (bind, id) in by_id {
+        if heir(&id).is_some_and(|name| module.aliases[name] != id) {
+            faults.insert(format!(
+                "{} calls #{} by its id, but this operation replaces that function: call the new one by its name, or say \"preserve_old_callers\": true, which keeps the old one",
+                bind.map_or("a test".to_owned(), |name| format!("'{name}'")),
+                &id.to_hex()[..12],
+            ));
+        }
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        let fault = |text| Diagnostic::error("E_PATCH", text);
+        Err(faults.into_iter().map(fault).collect())
+    }
+}
+
+/// Puts `new` in the place of the function `id`: under the name `target`, or under all of its names when `target` is an id.
+fn replace_node(
+    module: &mut Module,
+    target: &str,
+    id: NodeId,
+    mut new: RawNode,
+    upkeep: Upkeep,
+    touched: &mut BTreeSet<NodeId>,
+) -> Result<(), Vec<Diagnostic>> {
+    let mut names: Vec<String> = if module.aliases.contains_key(target) {
+        vec![target.to_owned()]
+    } else {
+        let named = module.aliases.iter().filter(|(_, named)| **named == id);
+        named.map(|(name, _)| name.clone()).collect()
+    };
+    for call in new.calls_mut() {
+        if matches!(call, RawCallTarget::Alias(name) if names.contains(name)) {
+            *call = RawCallTarget::SelfNode;
+        }
+    }
+    let nameless = names.is_empty().then(|| format!("#{id}"));
+    if let Some(name) = &nameless {
+        module.aliases.insert(name.clone(), id);
+        names.push(name.clone());
+    }
+    let named = |name| RawNode {
+        bind: Some(name),
+        ..new.clone()
+    };
+    put_declarations(
+        module,
+        names.into_iter().map(named).collect(),
+        upkeep,
+        touched,
+    )?;
+    if let Some(name) = &nameless {
+        module.aliases.remove(name);
     }
     Ok(())
 }
 
-fn resolve_raw_call_in_module(
-    module: &Module,
-    owner_id: NodeId,
-    rt: &RawCallTarget,
-) -> Result<CallTarget, Diagnostic> {
-    match rt {
-        RawCallTarget::Node(id) => Ok(CallTarget::Node(*id)),
-        RawCallTarget::SelfNode => Ok(CallTarget::SelfNode),
-        RawCallTarget::Scc(idx) => Ok(CallTarget::Scc(*idx)),
-        RawCallTarget::Alias(alias) => {
-            let Some(&id) = module.aliases.get(alias) else {
-                return Err(Diagnostic::error(
-                    "E_NAME",
-                    format!("unknown function alias '@{alias}'"),
-                ));
-            };
-            if id == owner_id {
-                Ok(CallTarget::SelfNode)
-            } else {
-                Ok(CallTarget::Node(id))
-            }
+/// Refuses the call of a name that nothing has.
+fn check_call(module: &Module, inst: &RawInst) -> Result<(), Diagnostic> {
+    match &inst.op {
+        RawInstOp::Call(RawCallTarget::Alias(alias), _) if !module.aliases.contains_key(alias) => {
+            Err(Diagnostic::error(
+                "E_NAME",
+                format!("unknown function alias '@{alias}'"),
+            ))
         }
+        _ => Ok(()),
     }
+}
+
+/// The function that an operation edits, as a declaration.
+fn edited_node(
+    module: &Module,
+    target: &str,
+    op: &str,
+    in_group: &str,
+) -> Result<(NodeId, RawNode), Vec<Diagnostic>> {
+    let Some(node) = module.resolve_node(target) else {
+        return Err(vec![Diagnostic::error(
+            "E_PATCH_TARGET",
+            format!("{op} target '{target}' not found"),
+        )]);
+    };
+    if !node.scc_members.is_empty() {
+        return Err(vec![Diagnostic::error("E_PATCH", in_group)]);
+    }
+    let raw = RawNode::from_node(node, None, |call| match call {
+        CallTarget::Node(id) => RawCallTarget::Node(*id),
+        CallTarget::Scc(k) => RawCallTarget::Scc(*k),
+        CallTarget::SelfNode => RawCallTarget::SelfNode,
+    });
+    Ok((node.id, raw))
 }
 
 fn apply_fill_hole(
@@ -361,165 +614,88 @@ fn apply_fill_hole(
     target_hole_id: u32,
     wire_insts: &[Value],
     result_val: &Value,
+    upkeep: Upkeep,
     touched: &mut BTreeSet<NodeId>,
-) -> Result<NodeId, Vec<Diagnostic>> {
-    let Some(old_node) = module.resolve_node(target).cloned() else {
-        return Err(vec![Diagnostic::error(
-            "E_PATCH_TARGET",
-            format!("fill_hole target '{target}' not found"),
-        )]);
-    };
-    if !old_node.scc_members.is_empty() {
-        return Err(vec![Diagnostic::error(
-            "E_PATCH",
-            "fill_hole on a mutual-recursion SCC member requires upsert_batch",
-        )]);
-    }
-
+) -> Result<(), Vec<Diagnostic>> {
+    let (id, mut node) = edited_node(
+        module,
+        target,
+        "fill_hole",
+        "fill_hole on a mutual-recursion SCC member requires upsert_batch",
+    )?;
     let result_op = parse_operand(result_val).map_err(|e| {
         vec![Diagnostic::error(
             "E_PATCH",
             format!("fill_hole result: {e}"),
         )]
     })?;
-
-    let mut parsed_insts = Vec::with_capacity(wire_insts.len());
+    let mut insts = Vec::with_capacity(wire_insts.len() + 1);
     for iv in wire_insts {
-        let rinst = parse_raw_inst(iv, &TypePool::default())
+        let inst = parse_raw_inst(iv, &TypePool::default())
             .map_err(|e| vec![Diagnostic::error("E_PATCH", format!("fill_hole inst: {e}"))])?;
-        let op = match rinst.op {
-            RawInstOp::Resolved(op) => op,
-            RawInstOp::Call(rt, args) => {
-                let ct =
-                    resolve_raw_call_in_module(module, old_node.id, &rt).map_err(|d| vec![d])?;
-                InstOp::Call(ct, args)
-            }
-        };
-        parsed_insts.push(Inst { dst: rinst.dst, op });
+        check_call(module, &inst).map_err(|d| vec![d])?;
+        insts.push(inst);
     }
 
-    let mut updated = old_node.clone();
-    let mut found = false;
-    let splice_region = |reg_opt: &mut Option<Region>, found: &mut bool| {
-        let Some(region) = reg_opt else {
-            return;
-        };
-        for block in &mut region.blocks {
-            if let Some(pos) = block.insts.iter().position(
-                |inst| matches!(inst.op, InstOp::Hole { hole_id, .. } if hole_id == target_hole_id),
-            ) {
-                let hole_dst = block.insts[pos].dst;
-                let mut replacement = parsed_insts.clone();
-                // Bind `hole_dst` seamlessly to `result_op`!
-                replacement.push(Inst {
-                    dst: hole_dst,
-                    op: InstOp::Copy(result_op.clone()),
-                });
-                block.insts.splice(pos..=pos, replacement);
-                *found = true;
-                return;
-            }
-        }
-    };
-
-    splice_region(&mut updated.dec, &mut found);
-    if !found {
-        splice_region(&mut updated.pre, &mut found);
-    }
-    if !found {
-        splice_region(&mut updated.post, &mut found);
-    }
-    if !found {
-        splice_region(&mut updated.body, &mut found);
-    }
-
-    if !found {
+    let hole = |inst: &RawInst| matches!(inst.op, RawInstOp::Resolved(InstOp::Hole { hole_id, .. }) if hole_id == target_hole_id);
+    let regions = [&mut node.dec, &mut node.pre, &mut node.post, &mut node.body];
+    let found = (regions.into_iter().flatten())
+        .flat_map(|region| &mut region.blocks)
+        .find_map(|block| Some((block.insts.iter().position(hole)?, block)));
+    let Some((pos, block)) = found else {
         return Err(vec![Diagnostic::error(
             "E_PATCH_TARGET",
             format!("hole ?{target_hole_id} not found in '{target}'"),
         )]);
-    }
-
-    updated.canonicalize_structure();
-    let new_id = compute_standalone_node_id(&updated);
-    updated.id = new_id;
-    module.nodes.insert(new_id, updated);
-    module.certs.remove(&old_node.id);
-
-    if old_node.id != new_id {
-        module.nodes.remove(&old_node.id);
-        for alias_target in module.aliases.values_mut() {
-            if *alias_target == old_node.id {
-                *alias_target = new_id;
-            }
-        }
-        let mut map = BTreeMap::new();
-        map.insert(old_node.id, new_id);
-        propagate_replacements(module, map, touched);
-    }
-    Ok(new_id)
+    };
+    // The register of the hole gets the result.
+    insts.push(RawInst {
+        dst: block.insts[pos].dst,
+        op: RawInstOp::Resolved(InstOp::Copy(result_op)),
+    });
+    block.insts.splice(pos..=pos, insts);
+    replace_node(module, target, id, node, upkeep, touched)
 }
 
 fn apply_patch_block(
     module: &mut Module,
     target: &str,
-    region_name: &str,
-    block_idx: u32,
+    (region_name, block_idx): (&str, u32),
     replacement: &Value,
+    upkeep: Upkeep,
     touched: &mut BTreeSet<NodeId>,
-) -> Result<NodeId, Vec<Diagnostic>> {
-    let Some(old_node) = module.resolve_node(target).cloned() else {
-        return Err(vec![Diagnostic::error(
-            "E_PATCH_TARGET",
-            format!("patch_block target '{target}' not found"),
-        )]);
+) -> Result<(), Vec<Diagnostic>> {
+    let (id, mut node) = edited_node(
+        module,
+        target,
+        "patch_block",
+        "patch_block on mutual-recursion SCC member requires upsert_batch",
+    )?;
+    let alias = match module.aliases.get_key_value(target) {
+        Some((name, _)) => Some(name.as_str()),
+        None => module.primary_alias(&id),
     };
-    if !old_node.scc_members.is_empty() {
-        return Err(vec![Diagnostic::error(
-            "E_PATCH",
-            "patch_block on mutual-recursion SCC member requires upsert_batch",
-        )]);
-    }
-    let alias = module.primary_alias(&old_node.id).map(str::to_owned);
     let mut diags = Vec::new();
-    let Some(raw_block) = parse_raw_block(
+    let Some(new_block) = parse_raw_block(
         replacement,
         region_name,
         block_idx,
-        alias.as_deref(),
+        alias,
         &TypePool::default(),
         &mut diags,
     ) else {
         return Err(diags);
     };
-
-    let mut insts = Vec::with_capacity(raw_block.insts.len());
-    for ri in raw_block.insts {
-        let op = match ri.op {
-            RawInstOp::Resolved(op) => op,
-            RawInstOp::Call(rt, args) => resolve_raw_call_in_module(module, old_node.id, &rt)
-                .map(|ct| InstOp::Call(ct, args))
-                .map_err(|d| {
-                    vec![d.at_coord(Coord::inst(region_name, block_idx, ri.dst, "call"))]
-                })?,
-        };
-        insts.push(Inst { dst: ri.dst, op });
+    for inst in &new_block.insts {
+        check_call(module, inst)
+            .map_err(|d| vec![d.at_coord(Coord::inst(region_name, block_idx, inst.dst, "call"))])?;
     }
-    let new_block = Block {
-        params: raw_block.params,
-        is_loop: raw_block.is_loop,
-        inv: raw_block.inv,
-        dec: raw_block.dec,
-        insts,
-        term: raw_block.term,
-    };
 
-    let mut updated = old_node.clone();
-    let region_slot = match region_name {
-        "body" => &mut updated.body,
-        "pre" => &mut updated.pre,
-        "post" => &mut updated.post,
-        "dec" => &mut updated.dec,
+    let region_slot: &mut Option<RawRegion> = match region_name {
+        "body" => &mut node.body,
+        "pre" => &mut node.pre,
+        "post" => &mut node.post,
+        "dec" => &mut node.dec,
         other => {
             return Err(vec![Diagnostic::error(
                 "E_PATCH",
@@ -543,124 +719,32 @@ fn apply_patch_block(
         )]);
     };
     *slot = new_block;
-
-    updated.canonicalize_structure();
-    let new_id = compute_standalone_node_id(&updated);
-    updated.id = new_id;
-    module.nodes.insert(new_id, updated);
-    module.certs.remove(&old_node.id);
-
-    if old_node.id != new_id {
-        module.nodes.remove(&old_node.id);
-        for alias_target in module.aliases.values_mut() {
-            if *alias_target == old_node.id {
-                *alias_target = new_id;
-            }
-        }
-        let mut map = BTreeMap::new();
-        map.insert(old_node.id, new_id);
-        propagate_replacements(module, map, touched);
-    }
-    Ok(new_id)
+    replace_node(module, target, id, node, upkeep, touched)
 }
 
-/// Transitively updates DAG callers when a dependency `old_id` is replaced by `new_id`,
-/// just like Unison's content-addressed update propagation.
-fn propagate_replacements(
-    module: &mut Module,
-    mut mapping: BTreeMap<NodeId, NodeId>,
-    touched: &mut BTreeSet<NodeId>,
-) {
-    loop {
-        let mut newly_rewritten: Vec<(NodeId, Node)> = Vec::new();
-        for (&id, node) in &module.nodes {
-            if mapping.contains_key(&id) || !node.scc_members.is_empty() {
-                continue;
-            }
-            let calls_replaced = node
-                .dependencies()
-                .iter()
-                .any(|dep| mapping.contains_key(dep));
-            if !calls_replaced {
-                continue;
-            }
-            let mut cloned = node.clone();
-            for reg in [
-                &mut cloned.dec,
-                &mut cloned.pre,
-                &mut cloned.post,
-                &mut cloned.body,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                for b in &mut reg.blocks {
-                    for inst in &mut b.insts {
-                        if let InstOp::Call(CallTarget::Node(cid), _) = &mut inst.op {
-                            if let Some(&new_cid) = mapping.get(cid) {
-                                *cid = new_cid;
-                            }
-                        }
-                    }
-                }
-            }
-            cloned.canonicalize_structure();
-            let new_id = compute_standalone_node_id(&cloned);
-            cloned.id = new_id;
-            if new_id != id {
-                newly_rewritten.push((id, cloned));
-            }
-        }
-        if newly_rewritten.is_empty() {
-            break;
-        }
-        for (old_id, new_node) in newly_rewritten {
-            let new_id = new_node.id;
-            module.nodes.remove(&old_id);
-            module.nodes.insert(new_id, new_node);
-            module.certs.remove(&old_id);
-            mapping.insert(old_id, new_id);
-            touched.insert(new_id);
-            for target in module.aliases.values_mut() {
-                if *target == old_id {
-                    *target = new_id;
-                }
+/// The nodes that the names and the tests of a module lead to.
+fn reachable(module: &Module) -> BTreeSet<NodeId> {
+    let tests = module
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.kind == NodeKind::Test);
+    let mut queue: Vec<NodeId> = module.aliases.values().copied().collect();
+    queue.extend(tests.map(|(id, _)| *id));
+    let mut reached = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if reached.insert(id) {
+            if let Some(node) = module.nodes.get(&id) {
+                queue.extend(node.dependencies());
+                queue.extend(&node.scc_members);
             }
         }
     }
+    reached
 }
 
 /// Garbage-collects unaliased non-test nodes unreachable from any alias or test root.
 pub fn gc_unreachable(module: &mut Module) {
-    let mut reachable = BTreeSet::new();
-    let mut queue = VecDeque::new();
-
-    for &id in module.aliases.values() {
-        if reachable.insert(id) {
-            queue.push_back(id);
-        }
-    }
-    for (&id, node) in &module.nodes {
-        if node.kind == NodeKind::Test && reachable.insert(id) {
-            queue.push_back(id);
-        }
-    }
-
-    while let Some(curr) = queue.pop_front() {
-        if let Some(node) = module.nodes.get(&curr) {
-            for dep in node.dependencies() {
-                if reachable.insert(dep) {
-                    queue.push_back(dep);
-                }
-            }
-            for &peer in &node.scc_members {
-                if reachable.insert(peer) {
-                    queue.push_back(peer);
-                }
-            }
-        }
-    }
-
+    let reachable = reachable(module);
     module.nodes.retain(|id, _| reachable.contains(id));
     module.certs.retain(|id, _| reachable.contains(id));
 }
@@ -796,9 +880,15 @@ pub fn query(module: &Module, target: &str) -> Result<Value, Diagnostic> {
         .map(|h| serde_json::to_value(h).unwrap())
         .collect();
 
+    let mut shown = node_to_json(node, module);
+    if !node.scc_members.is_empty() {
+        let members = node.scc_members.iter().map(|id| id.to_hex());
+        shown["scc"] = members.collect();
+    }
+
     Ok(json!({
         "program_id": module.program_id(),
-        "node": node_to_json(node, module),
+        "node": shown,
         "dependencies": direct_deps,
         "direct_dependents": direct_dependents,
         "affected_tests": affected,
@@ -968,7 +1058,8 @@ pub fn language_schema() -> Value {
 }
 
 /// Derives a minimal token-budgeted signature and operator guide directly from
-/// `language_schema()` for a target task profile (`int`, `adt`, `total`, `core`).
+/// `language_schema()` for a target task profile. All but `first`, a frozen note of 25 bytes, are programs that
+/// pass the strict gate.
 pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
     let schema = language_schema();
     let intrinsics: BTreeSet<&str> = schema["compact_wire_intrinsics"]
@@ -1023,7 +1114,11 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
                 ],
                 &["add", "sub", "mul", "lt", "eq", "and", "or", "sel"],
             )?;
-            "fn f 3:(+ $0 $1) ops:+ - * < == & | if sel clamp sadd sdiv_or bits putbits; (fold (range a n) z @g x)->g(acc,i,x)"
+            concat!(
+                "fn g(I I I)->I:(sadd $0 (smul $1 $2))\n",
+                "fn f(I)->I:(fold (range 0 9) 0 @g $0)\n",
+                "; g gets acc,item,extra. < == & | if clamp sdiv_or bits",
+            )
         }
         "adt" => {
             check(
@@ -1032,7 +1127,13 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
                 ],
                 &["tup", "proj", "inj"],
             )?;
-            "T0=(* '0 '1); adt E=Lit(I)|Add(E E); fn f(I)->R<S,I>:(|> (@g $0)? (sadd 1) ok); (cata e 0 ((Lit x) x) ((Add a b) (sadd a b)))"
+            concat!(
+                "adt E = Lit(I) | Add(E E)\n",
+                "fn sum(E)->I:(cata $0 0 ((Lit x) x) ((Add a b) (sadd a b)))\n",
+                "fn half(I)->R<S,I>:(if (== (% $0 2) 0) (ok (/ $0 2)) (err \"odd\"))\n",
+                "fn f(I)->R<S,I>:(|> (@half $0)? (sadd 1) ok)\n",
+                "; tuple: type (* I S), value (tup 1 \"a\"), first field (.0 t)",
+            )
         }
         "total" => {
             check(
@@ -1041,7 +1142,10 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
                 ],
                 &["assert"],
             )?;
-            "fn f(I)->R<S,I> ! (match $r ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99)); BigInt:(bi x) (bi+ a b) (bi* a b) (bi_to_str a)"
+            concat!(
+                "fn f(I)->R<S,I> ! (match $ret ((_) true) ((v) (>= v 0))):(ok (clamp $0 0 99))\n",
+                "; BigInt: (bi x) (bi+ a b) (bi* a b) (bi_to_str a)",
+            )
         }
         "core" => {
             check(&[], &["add", "call", "tup", "proj", "inj", "hole"])?;
@@ -1061,13 +1165,41 @@ pub fn profile_guide(profile: &str) -> Result<Value, Diagnostic> {
                 ],
                 &["tup", "proj"],
             )?;
-            "!bf2p m; !rec R(x:I y:I); !fn f(R I)->R %nx = sadd $0.x $1 ret (upd R $0 x %nx)"
+            concat!(
+                "!bf2p m\n",
+                "!rec R(x:I y:I)\n",
+                "!fn f(R I)->R\n",
+                "  %nx = sadd $0.x $1\n",
+                "  ret (upd $0 x %nx)",
+            )
+        }
+        "bitstruct" => {
+            check(
+                &["bitstruct", "field", "putfield", "field_offset", "b2i"],
+                &["bit_and", "bit_or", "shl", "ushr", "sel"],
+            )?;
+            concat!(
+                "bitstruct Pte((valid 0 1 B) (rw 1 1 B) (pfn 12 36))\n",
+                "fn p(I)->I:(putfield Pte $0 valid true rw false)",
+            )
+        }
+        "verify" => {
+            check(&["clamp", "ssub"], &["le", "ge", "call_self"])?;
+            "fn step(I)->I ~ $0 ? (>= $0 0) ! (== $ret 0):(if (<= $0 0) 0 (@step (- $0 1)))"
+        }
+        "meta" => {
+            check(&["clamp", "sadd", "case"], &["add", "eq", "assert"])?;
+            concat!(
+                "!bf2 policy\n",
+                "fn score(I I)->I:(sadd (clamp $0 0 500) $1)\n",
+                "test t:(assert (== (@score 10 5) 15))",
+            )
         }
         other => {
             return Err(Diagnostic::error(
                 "E_PROFILE",
                 format!(
-                    "unknown schema guide profile '{other}' (expected first, int, adt, total, core, or game)"
+                    "unknown schema guide profile '{other}' (expected first, int, adt, total, core, game, bitstruct, verify, or meta)"
                 ),
             ));
         }

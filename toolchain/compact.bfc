@@ -15,9 +15,9 @@ type Budget = (* I I)
 ; source names and of the signatures
 type TPool = (* [(* I [I])] {S I} [I] I Budget Budget)
 type CTyNode = (* I S [I])
-type PField = (* I I I)
-type AliasDef = (* [S] I)
-type AdtDef = (* S [S] [(* S I)])
+type PField = (* I I I I)            ; offset, width, 0 unsigned 1 signed 2 bool, its number in the declaration
+type AliasDef = (* [S] I Span)
+type AdtDef = (* S [S] [(* S I)] Span)
 type RecShape = (* I B [(* B I)])
 type RecAdt = (* S [(* S RecShape)] I I)
 type TEnv = (* [CTyNode] {S {S PField}} {S AliasDef} {S AdtDef} {S RecAdt} {S (* S I)} {S B})
@@ -36,8 +36,12 @@ type BfModule = (* S S TPool {S RNode} [S] {S S})
 type FnTmpl = (* S [S] [I] I I (* B I) (* B I) (* B I) I Span)
 type TestDecl = (* S I Mocks I Span)
 type MonoJob = (* FnTmpl {S I} S I)
-type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B [(* S Span)])
-type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget)
+; the last two fields: where a function is given to `foldi`, and the types that the type parameters of the function being lowered stand for
+type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B [(* S Span)] {S I})
+type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget Author)
+; The function that the arms of a `cata` stand in: whether there is one, its name, its number of parameters and its type. The arms are lowered into
+; a function of their own, which nobody sees.
+type Author = (* B S I I)
 
 type JNode = (* I B I S [I] [(* S I)])
 
@@ -229,6 +233,60 @@ fn diag_at(S Span S)->S:
 
 fn syntax_err(Span S)->S:(@diag_at "E_COMPACT_SYNTAX" $0 $1)
 fn size_err(Span I)->S:(@diag_at "E_MODULE_SIZE" $0 (@size_text $1))
+; every word that an expression can start with; tests/guide.py compares them with the operators that `lower_compound` takes
+fn is_operator(S)->B:
+  (case $0
+    (("!" "!=" "%" "&" "*" "+" "-" "/" "<" "<<" "<=" "==" ">" ">=" ">>" ">>>" "?" "add" "and" "assert" "b2i" "band" "bi" "bi*" "bi+" "bi-" "bi<"
+      "bi<=" "bi==" "bi>" "bi>=" "bi_add" "bi_cmp" "bi_eq" "bi_from_i64" "bi_ge" "bi_gt" "bi_le" "bi_lt" "bi_mul" "bi_neg" "bi_sub" "bi_to_str"
+      "bit_and" "bit_or" "bit_xor" "bits" "bor" "bxor" "byte_at" "bytes_concat" "bytes_from_u8_list" "bytes_len" "bytes_rep" "bytes_slice"
+      "bytes_to_str" "call" "call_inst" "call_scc" "call_self" "cas" "case" "cata" "cfg" "clamp" "clock_now" "copy" "ctor" "div" "do" "emit" "eq"
+      "err" "field" "field_offset" "filter" "fold" "fold_adt" "foldi" "fs_read" "fs_remove" "fs_rename" "fs_write" "ge" "get_or" "gt" "hole" "i64_to_str"
+      "if" "inj" "lane4" "le" "let" "list" "list_filter" "list_fold" "list_get" "list_len" "list_map" "list_new" "list_of" "list_push"
+      "list_range" "list_scan" "list_set" "list_tabulate" "lt" "map" "map_del" "map_get" "map_keys" "map_len" "map_new" "map_put" "match"
+      "match_adt" "mod" "mul" "mul_shr" "mul_shr_q12" "ne" "neg" "net_call" "newer" "none" "not" "ok" "or" "pack4" "pipe" "proj" "putbits"
+      "putfield" "rand_i64" "range" "rescale" "sadd" "scan" "sdiv_or" "sel" "shl" "shr" "smod_or" "smul" "some" "ssub" "str_concat" "str_len"
+      "str_slice" "str_to_bytes" "sub" "swar_add4_sat" "swar_dot4" "swar_lerp4" "tabulate" "try" "tup" "txn" "txn_reason" "txn_result"
+      "u8_list_to_bytes" "unp" "untag" "ushr" "w*" "w+" "w-" "wadd" "wmul" "wsub" "|" "|>") true)
+    (_ false))
+; Whether a name alone, without brackets, already stands for a value.
+fn is_value_word(S)->B:
+  (let ((b (@b_at (str_to_bytes $0) 0)))
+    (| (== b 36) (== b 37) (== b 94) (== $0 "true") (== $0 "false") (== $0 "null") (== $0 "unit") (== $0 "none") (.0 (@parse_compact_i64 $0))))
+; A binding of a name that already has a meaning would be ignored: the name keeps that meaning.
+fn check_binder(S Span)->(+ S U):
+  (if (@is_value_word $0)
+    (err (@diag_at "E_RESERVED_NAME" $1
+      (@cat3 "'" $0 "' can't be bound: it already has a meaning, so the new value would never be read")))
+    (ok ()))
+; The name of a function or test that would mean something else behind `@`.
+fn check_callable(S S Span)->(+ S U):
+  (let ((why (if (== $0 "self") "(@self …) calls the function it stands in" (if (@str_starts_with $0 "#") "'#' starts a content id" ""))))
+    (if (== why "") (ok ())
+      (err (@diag_at "E_RESERVED_NAME" $2 (@cat6 "'" $0 "' can't name a " $1 ": " why)))))
+; In an expression such a name would mean the operator or the value, and in a pattern the variant.
+fn check_variant_name(S Span)->(+ S U):
+  (let ((b (@b_at (str_to_bytes $0) 0)))
+    (if (| (== b 64) (== b 35) (== b 46) (== $0 "some") (== $0 "ok") (== $0 "err") (== $0 "_") (@is_value_word $0) (@is_operator $0))
+      (err (@diag_at "E_RESERVED_NAME" $1 (@cat3 "'" $0 "' can't name a variant: it already has a meaning")))
+      (ok ())))
+fn small_letter(I)->I:(if (& (>= $0 65) (<= $0 90)) (bxor $0 32) $0)
+fn small_letters(S)->S:(match (bytes_to_str (u8_list_to_bytes (map (str_to_bytes $0) @small_letter))) ((_) $0) ((s) s))
+; A value doesn't carry the name of its type. `?` returns the first of two variants early, and the built-in operators give the error, or
+; nothing, first.
+fn check_variant_order(S [(* S I)] Span)->(+ S U):
+  (let ((a (.0 (get_or $1 0 (tup "" 0))))
+        (b (.0 (get_or $1 1 (tup "" 0))))
+        (la (@small_letters a))
+        (lb (@small_letters b))
+        (last (| (== la "some") (== la "ok")))
+        (first (| (== lb "none") (== lb "err"))))
+    (if (| (!= (list_len $1) 2) (& (! last) (! first))) (ok ())
+      (err (@diag_at "E_RESERVED_NAME" $2
+        (@cat5 (@cat5 "'" (if last a b) "' has to be the " (if last "second" "first") " of two variants, because '?' returns the first one early: write 'adt ")
+               $0 " = " b (@cat3 "… | " a "…'"))))))
+; Of two values with one name in a pattern the first would never be read.
+fn check_twice([S] S Span)->(+ S U):
+  (if (& (!= $1 "_") (@list_has_str $0 0 $1)) (err (@syntax_err $2 (@cat3 "'" $1 "' stands twice in one pattern"))) (ok ()))
 fn not_a_seq(S Span)->S:
   (@syntax_err $1 (@cat3 "'" $0 "' first argument must be a List or Bytes, for text (str_to_bytes s)"))
 
@@ -240,13 +298,9 @@ fn span_json(Span)->S:
   (@cat7 "{\"byte\":" (i64_to_str (.2 $0)) ",\"col\":" (i64_to_str (.1 $0))
     ",\"line\":" (i64_to_str (.0 $0)) "}")
 
-fn diag_trailing_paren(S Span Span B S I)->S:
+fn diag_trailing_paren(S Span Span S)->S:
   (let ((msg (@cat5 "line " (i64_to_str (.0 $2)) ", col " (i64_to_str (.1 $2)) ": unexpected ')'"))
-        (rep (if $3
-               (@cat5 ",\"repair\":{\"byte\":" (i64_to_str $5)
-                 ",\"delete\":\")\",\"source_sha256\":" (@json_quote $4) "}")
-               ""))
-        (det (@cat6 "{\"body_open\":" (@span_json $1) rep ",\"unexpected\":" (@span_json $2) "}")))
+        (det (@cat6 "{\"body_open\":" (@span_json $1) $3 ",\"unexpected\":" (@span_json $2) "}")))
     (@cat7 "{\"alias\":" (@json_quote $0)
       ",\"code\":\"E_COMPACT_SYNTAX\",\"details\":" det
       ",\"message\":" (@json_quote msg) ",\"severity\":\"error\"}"))
@@ -301,7 +355,7 @@ fn parse_radix_u64_loop(Bytes I I I I B)->(* B I) ~ (if (> $2 $1) (ssub $2 $1) 0
 
 fn parse_compact_i64(S)->(* B I):
   (let ((n (str_len $0)))
-    (if (== n 0) (tup false 0)
+    (if (| (== n 0) (== (@b_at (str_to_bytes $0) (ssub n 1)) 95)) (tup false 0)
       (let ((neg (@str_starts_with $0 "-"))
             (body (if neg (@s_slice $0 1 n) $0))
             (bn (str_len body)))
@@ -311,7 +365,7 @@ fn parse_compact_i64(S)->(* B I):
             (if (| is_hex is_bin)
               (let ((digits (@s_slice body 2 bn))
                     (dbs (str_to_bytes digits))
-                    (ru (@parse_radix_u64_loop dbs 0 (bytes_len dbs) (if is_hex 16 2) 0 false)))
+                    (ru (if (== (@b_at dbs 0) 95) (tup false 0) (@parse_radix_u64_loop dbs 0 (bytes_len dbs) (if is_hex 16 2) 0 false))))
                 (if (== (.0 ru) false) (tup false 0)
                   (let ((v (.1 ru)))
                     (if neg
@@ -1260,8 +1314,13 @@ fn try_fold_single_block([RBlock] TPool {S S} [S])->(* B S):
                   (if (== (.0 fin_r) false) (tup false "")
                     (if (== (list_len stmts) 0)
                       (tup true (.1 fin_r))
-                      (let ((all_s (list_push stmts (.1 fin_r))))
-                        (tup true (@cat3 "(do " (@join_strs all_s 0 " " "") ")")))))))))))))
+                      (if (== (list_len (filter insts @drops_a_value uc)) 0)
+                        (let ((all_s (list_push stmts (.1 fin_r))))
+                          (tup true (@cat3 "(do " (@join_strs all_s 0 " " "") ")")))
+                        (tup true (@cat5 "(let (" (@join_strs (map stmts @bound_to_nothing) 0 " " "") ") " (.1 fin_r) ")")))))))))))))
+; `do` refuses to throw a value away, unless it is bound to `_`
+fn drops_a_value(RInst {I I})->B:(& (== (get_or $1 (.0 $0) 0) 0) (!= (.1 $0) "emit") (!= (.1 $0) "assert"))
+fn bound_to_nothing(S)->S:(@cat3 "(_ " $0 ")")
 
 fn fmt_brtgt_compact(BrTgt)->S:
   (let ((bs (str_concat "b" (i64_to_str (.0 $0))))
@@ -1381,6 +1440,18 @@ fn decompile_sec_aliases([S] I {S S} {S B} [S])->[S] ~ (if (> (list_len $0) $1) 
         (let ((ln (@cat4 "alias " al " = #" (get_or $2 al ""))))
           (@decompile_sec_aliases $0 (+ $1 1) $2 $3 (list_push $4 ln))))))
 
+; whether the name is read back as it is
+fn is_plain_word(S)->B:
+  (match (@lex_compact $0)
+    ((_) false)
+    ((ts) (match (list_get ts 0)
+      ((_) false)
+      ((t) (& (== (list_len ts) 1) (== (.0 t) 6) (== (.1 t) $0) (! (@str_starts_with $0 "unaliased#")))))))
+fn unwritable(S)->(+ S U):(err (@diag_raw "E_SOURCE_IDENTITY" (@cat3 "the name '" $0 "' can't be written in .bfc")))
+fn check_written((+ S U) S)->(+ S U):
+  (match $0 ((_) $0) ((_) (if (& (!= $1 "self") (@is_plain_word $1)) $0 (@unwritable $1))))
+
+; The caller has to read the text again: not every module can be written as one.
 fn decompile_bf_to_compact(Bytes)->(+ S S):
   (match (@decode_bf_into_tpool $0 (@tp_new))
     ((e) (err (@diag_raw "E_MODULE_DECODE" e)))
@@ -1391,6 +1462,8 @@ fn decompile_bf_to_compact(Bytes)->(+ S S):
             (norder (.4 m))
             (amap (.5 m))
             (akeys (map_keys amap))
+            (_ (if (@is_plain_word mname) (ok (+ S U) ()) (@unwritable mname))?)
+            (_ (fold akeys (ok (+ S U) ()) @check_written)?)
             (prim (@build_primary_aliases akeys 0 amap (map_new S S)))
             (dn (@decompile_nodes_loop norder 0 tp nmap prim (map_new S B) (list S (str_concat "module " mname))))
             (all_lns (@decompile_sec_aliases akeys 0 amap (.0 dn) (.1 dn))))
@@ -1407,6 +1480,59 @@ fn skip_bfc_comment(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $2
     (if (== (@b_at $0 $1) 10) $1
       (@skip_bfc_comment $0 (+ $1 1) $2)))
+
+fn skip_semicolons(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) $2 (if (== (@b_at $0 $1) 59) (@skip_semicolons $0 (+ $1 1) $2) $1))
+fn word_end(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) $2 (if (@is_ws_byte (@b_at $0 $1)) $1 (@word_end $0 (+ $1 1) $2)))
+; the first `(`, `:`, `[`, `=` or space
+fn name_end(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) $2 (case (@b_at $0 $1) ((40 58 91 61 32 9) $1) (_ (@name_end $0 (+ $1 1) $2))))
+fn past_bracket(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) $2 (if (== (@b_at $0 $1) 93) (+ $1 1) (@past_bracket $0 (+ $1 1) $2)))
+fn has_arrow(Bytes I I)->B ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) false (if (& (== (@b_at $0 $1) 45) (== (@b_at $0 (+ $1 1)) 62)) true (@has_arrow $0 (+ $1 1) $2)))
+fn stands_at(Bytes I S)->B:(== (@b_slice $0 $1 (+ $1 (str_len $2))) (str_to_bytes $2))
+; Code behind `;` on a line that already has code is a comment, though it looks like the next statement. Gives the word that the
+; comment from $1 up to $2 starts with, or an empty text.
+fn code_in_comment(Bytes I I)->S:
+  (let ((lo (@trim_lo $0 (@skip_semicolons $0 $1 $2) $2))
+        (hi (@trim_hi $0 lo $2))
+        (we (@word_end $0 lo hi))
+        (word (match (bytes_to_str (@b_slice $0 lo we)) ((_) "") ((w) w)))
+        (rest (@trim_lo $0 we hi))
+        ; what follows the name of a declaration and its `[…]`
+        (at (@name_end $0 rest hi))
+        (past (if (== at rest) hi (if (== (@b_at $0 at) 91) (@past_bracket $0 at hi) at)))
+        (next (@trim_lo $0 past hi))
+        (sign (@b_at $0 next))
+        (is (if (== sign 61) (@trim_lo $0 (+ next 1) hi) hi))
+        (short (if (& (>= sign 48) (<= sign 57)) (@b_at $0 (@trim_lo $0 (+ next 1) hi)) -1))
+        (open (== (@b_at $0 past) 40))
+        (closed (== (@b_at $0 (- hi 1)) 41))
+        (first (@b_at $0 lo))
+        (second (@b_at $0 (+ lo 1)))
+        (behind (@trim_lo $0 (+ lo 1) hi))
+        ; a clause: its sign, then an expression
+        (clause (& (| (== first 33) (== first 63) (== first 126)) (< behind hi) (@one_of "([{$^%" (@b_at $0 behind))))
+        (code (case word
+                ("fn" (| open (& (== sign 40) (@has_arrow $0 next hi)) (== short 58) (== short 61)))
+                ("test" (& closed (| (== (@b_at $0 is) 40) (== sign 58) (@stands_at $0 next "eff(") (@stands_at $0 next "mocks("))))
+                (("adt" "type" "alias") (< is hi))
+                (("packed" "bitstruct") (& open closed (fold (@b_slice $0 past hi) false @is_byte 32)))
+                (("(assert" "(emit" "(bitstruct") closed)
+                (("pre" "post" "dec") (& (< rest hi) (@one_of "($%<>=!&|" (@b_at $0 rest))))
+                (("req" "ret" "!fn" "!test" "!rec" "!tbl" "!tag" "!use" "!type" "!adt" "!codec" "!fsm" "!packed" "!bitstruct" "!alias")
+                  (< rest hi))
+                (_ (| (& (== first 37) (> (- we lo) 1) (< (+ rest 1) hi)
+                         (== (@b_at $0 rest) 61) (== (@b_at $0 (+ rest 1)) 32))
+                      ; the arm of a `case`, a call
+                      (& (== first 40) (< (+ lo 1) hi) (| (== second 34) (== second 64) (& closed (@one_of word 95)))))))))
+    (if (& clause (> hi lo)) (match (bytes_to_str (@b_slice $0 lo (+ lo 1))) ((_) "") ((c) c))
+      (if (== (@b_slice $0 lo (+ lo 4)) (str_to_bytes "eff(")) "eff"
+        (if code word ""))))
+fn one_of(S I)->B:(fold (str_to_bytes $0) false @is_byte $1)
+fn is_byte(B I I)->B:(| $0 (== $1 $2))
 
 fn lex_byte_lit_end(Bytes I I I)->(* B I I) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (tup false $1 $3)
@@ -1523,7 +1649,11 @@ fn lex_compact_step(S Bytes I I I I [Tok])->(+ S (* I I I [Tok])):
       (if (@is_ws_byte b)
         (ok (tup (+ $2 1) $4 (+ $5 1) $6))
         (if (== b 59)
-          (ok (tup (@skip_bfc_comment $1 $2 $3) $4 $5 $6))
+          (let ((end (@skip_bfc_comment $1 $2 $3))
+                (last (@tok_get $6 (- (list_len $6) 1)))
+                (word (if (& (> (list_len $6) 0) (== (.0 (.3 last)) $4)) (@code_in_comment $1 $2 end) "")))
+            (if (== word "") (ok (tup end $4 $5 $6))
+              (err (@syntax_err sp (@cat3 "'" word "' behind ';' is a comment: put it on a line of its own")))))
           (if (== b 40)
             (ok (tup (+ $2 1) $4 (+ $5 1) (list_push $6 (tup 0 "(" b"" sp))))
             (if (== b 41)
@@ -1572,7 +1702,22 @@ fn lex_compact_step(S Bytes I I I I [Tok])->(+ S (* I I I [Tok])):
                                     (t2 (@push_n_postfix_q qcnt 0 $4 (+ $5 blen) (+ $2 blen) t1)))
                                 (ok (tup (.0 sc) $4 (.1 sc) t2)))))))))))))))))
 
-fn lex_compact(S)->(+ S [Tok]):
+; The first carriage return that no line feed follows, or -1.
+fn cr_alone(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) -1
+    (if (& (== (@b_at $0 $1) 13) (!= (@b_at $0 (+ $1 1)) 10)) $1 (@cr_alone $0 (+ $1 1) $2)))
+; The place of a byte. Its column counts characters.
+fn place_of(Bytes I)->Span:(let ((at (fold (@b_slice $0 0 $1) (tup 1 1) @next_place))) (tup (.0 at) (.1 at) $1))
+fn next_place((* I I) I)->(* I I):(if (== $1 10) (tup (+ (.0 $0) 1) 1) (tup (.0 $0) (+ (.1 $0) (if (== (band $1 192) 128) 0 1))))
+; Only a line feed ends a line. Behind a carriage return alone, a comment would go on where an editor shows a new line.
+fn check_line_ends(S)->(+ S U):
+  (let ((bs (str_to_bytes $0))
+        (at (@cr_alone bs 0 (bytes_len bs))))
+    (if (< at 0) (ok ())
+      (err (@syntax_err (@place_of bs at) "a carriage return alone ends no line: write a line feed, or '\\r' inside a text"))))
+
+fn lex_compact(S)->(+ S [Tok]):(let ((_ (@check_line_ends $0)?)) (@lex_all $0))
+fn lex_all(S)->(+ S [Tok]):
   (cfg
     (b0 ()
       (%0 str_to_bytes $0)
@@ -1677,28 +1822,6 @@ fn parse_form_at([Tok] I [FNode] I)->(+ S (* [FNode] I I)) ~ (if (> $3 0) $3 0):
             (br base_r?)
             (wr (@wrap_postfix_tries $0 (.2 br) (.0 br) (.1 br))))
         (ok (tup (.0 wr) (.1 wr) (.2 wr))))))
-
-fn rewrite_outer_list([FNode] [I] I [I] I)->(* [FNode] [I]) ~ (if (> $4 0) $4 0):
-  (if (| (@spent $4) (>= $2 (list_len $1))) (tup $0 $3)
-    (let ((rw (@rewrite_outer_form $0 (get_or $1 $2 0) (- $4 1))))
-      (@rewrite_outer_list (.0 rw) $1 (+ $2 1) (list_push $3 (.1 rw)) (- $4 1))))
-
-fn rewrite_outer_form([FNode] I I)->(* [FNode] I) ~ (if (> $2 0) $2 0):
-  (if (@spent $2) (tup $0 $1)
-    (let ((nd (@fa_get $0 $1))
-          (k (.0 nd)))
-      (if (== k 0)
-        (let ((s (.1 nd)))
-          (if (@str_starts_with s "$")
-            (let ((rn (@parse_u32_lit (@s_slice s 1 (str_len s)))))
-              (if (.0 rn)
-                (@fa_push $0 (tup 0 (str_concat "__outer_p" (i64_to_str (.1 rn))) b"" (list I) (.4 nd)))
-                (tup $0 $1)))
-            (tup $0 $1)))
-        (if (>= k 3)
-          (let ((rl (@rewrite_outer_list $0 (.3 nd) 0 (list I) (- $2 1))))
-            (@fa_push (.0 rl) (tup k "" b"" (.1 rl) (.4 nd))))
-          (tup $0 $1)))))
 
 ; ============================================================================
 ; 6. `CType` Arena & `TypeEnv` (`packed`, `bitstruct`, `type`, `adt`, generics)
@@ -1855,101 +1978,6 @@ fn cty_subst([CTyNode] I {S I} I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0):
         (let ((rl (@cty_subst_list $0 (.2 nd) 0 $2 (list I) (- $3 1))))
           (@cty_push (.0 rl) (tup k (.1 nd) (.1 rl)))))))
 
-fn cty_to_form_list([CTyNode] [I] I [FNode] Span [I] I)->(* [FNode] [I]) ~ (if (> $6 0) $6 0):
-  (if (| (@spent $6) (>= $2 (list_len $1))) (tup $3 $5)
-    (let ((rf (@cty_to_form $0 (get_or $1 $2 0) $3 $4 (- $6 1))))
-      (@cty_to_form_list $0 $1 (+ $2 1) (.0 rf) $4 (list_push $5 (.1 rf)) (- $6 1))))
-
-fn cty_to_form([CTyNode] I [FNode] Span I)->(* [FNode] I) ~ (if (> $4 0) $4 0):
-  (if (@spent $4) (@fa_push $2 (tup 0 "u" b"" (list I) $3))
-    (case $1
-      (0 (@fa_push $2 (tup 0 "u" b"" (list I) $3)))
-      (1 (@fa_push $2 (tup 0 "b" b"" (list I) $3)))
-      (2 (@fa_push $2 (tup 0 "i" b"" (list I) $3)))
-      (3 (@fa_push $2 (tup 0 "y" b"" (list I) $3)))
-      (4 (@fa_push $2 (tup 0 "s" b"" (list I) $3)))
-      (_ (let ((nd (@cty_get $0 $1))
-               (k (.0 nd))
-               (ch (.2 nd)))
-           (case k
-             (10 (@fa_push $2 (tup 0 (.1 nd) b"" (list I) $3)))
-             (12 (let ((ri (@cty_to_form $0 (get_or ch 0 0) $2 $3 (- $4 1))))
-                   (@fa_push (.0 ri) (tup 4 "" b"" (list I (.1 ri)) $3))))
-             (13 (let ((rk (@cty_to_form $0 (get_or ch 0 0) $2 $3 (- $4 1)))
-                       (rv (@cty_to_form $0 (get_or ch 1 0) (.0 rk) $3 (- $4 1))))
-                   (@fa_push (.0 rv) (tup 5 "" b"" (list I (.1 rk) (.1 rv)) $3))))
-             (14 (let ((hd (@fa_push $2 (tup 0 "*" b"" (list I) $3)))
-                       (rl (@cty_to_form_list $0 ch 0 (.0 hd) $3 (list I (.1 hd)) (- $4 1))))
-                   (@fa_push (.0 rl) (tup 3 "" b"" (.1 rl) $3))))
-             (15 (let ((hd (@fa_push $2 (tup 0 "+" b"" (list I) $3)))
-                       (rl (@cty_to_form_list $0 ch 0 (.0 hd) $3 (list I (.1 hd)) (- $4 1))))
-                   (@fa_push (.0 rl) (tup 3 "" b"" (.1 rl) $3))))
-             (_  (let ((hd (@fa_push $2 (tup 0 (.1 nd) b"" (list I) $3)))
-                       (rl (@cty_to_form_list $0 ch 0 (.0 hd) $3 (list I (.1 hd)) (- $4 1))))
-                   (@fa_push (.0 rl) (tup 3 "" b"" (.1 rl) $3)))))))))
-
-fn subst_form_list([CTyNode] [FNode] [I] I {S I} [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $6 0) $6 0):
-  (if (| (@spent $6) (>= $3 (list_len $2))) (tup $0 $1 $5)
-    (let ((rs (@subst_form_types $0 $1 (get_or $2 $3 0) $4 (- $6 1))))
-      (@subst_form_list (.0 rs) (.1 rs) $2 (+ $3 1) $4 (list_push $5 (.2 rs)) (- $6 1))))
-
-fn subst_bracket_items([CTyNode] [FNode] [I] I {S I} Span [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $7 0) $7 0):
-  (if (| (@spent $7) (>= $3 (list_len $2))) (tup $0 $1 $6)
-    (let ((fid (get_or $2 $3 0)))
-      (match (@parse_ctype $0 $1 fid 10000000)
-        ((_)
-          (let ((rs (@subst_form_types $0 $1 fid $4 (- $7 1))))
-            (@subst_bracket_items (.0 rs) (.1 rs) $2 (+ $3 1) $4 $5 (list_push $6 (.2 rs)) (- $7 1))))
-        ((pc)
-          (let ((sc (@cty_subst (.0 pc) (.1 pc) $4 10000000))
-                (tf (@cty_to_form (.0 sc) (.1 sc) $1 $5 10000000)))
-            (@subst_bracket_items (.0 sc) (.0 tf) $2 (+ $3 1) $4 $5 (list_push $6 (.1 tf)) (- $7 1)))))))
-
-fn subst_paren_type_pos([CTyNode] [FNode] I {S I} Span I)->(* [CTyNode] [FNode] I) ~ (if (> $5 0) $5 0):
-  (if (@spent $5) (tup $0 $1 $2)
-    (match (@parse_ctype $0 $1 $2 10000000)
-      ((_) (@subst_form_types $0 $1 $2 $3 (- $5 1)))
-      ((pc)
-        (let ((sc (@cty_subst (.0 pc) (.1 pc) $3 10000000))
-              (tf (@cty_to_form (.0 sc) (.1 sc) $1 $4 10000000)))
-          (tup (.0 sc) (.0 tf) (.1 tf))))))
-
-fn is_paren_type_slot(S I I)->B:
-  (if (& (| (== $0 "list_new") (== $0 "list") (== $0 "list_of") (== $0 "none")) (== $2 1)) true
-    (if (& (| (== $0 "map_new")) (| (== $2 1) (== $2 2))) true
-      (if (& (| (== $0 "inj") (== $0 "hole")) (== $2 2)) true
-        (if (& (| (== $0 "ok") (== $0 "some") (== $0 "err")) (== $1 3) (== $2 1)) true
-          false))))
-
-fn subst_paren_items([CTyNode] [FNode] S [I] I {S I} Span [I] I)->(* [CTyNode] [FNode] [I]) ~ (if (> $8 0) $8 0):
-  (if (| (@spent $8) (>= $4 (list_len $3))) (tup $0 $1 $7)
-    (let ((fid (get_or $3 $4 0))
-          (rs (if (@is_paren_type_slot $2 (list_len $3) $4)
-                (@subst_paren_type_pos $0 $1 fid $5 $6 (- $8 1))
-                (@subst_form_types $0 $1 fid $5 (- $8 1)))))
-      (@subst_paren_items (.0 rs) (.1 rs) $2 $3 (+ $4 1) $5 $6 (list_push $7 (.2 rs)) (- $8 1))))
-
-fn subst_form_types([CTyNode] [FNode] I {S I} I)->(* [CTyNode] [FNode] I) ~ (if (> $4 0) $4 0):
-  (if (| (@spent $4) (== (map_len $3) 0)) (tup $0 $1 $2)
-    (let ((nd (@fa_get $1 $2))
-          (k (.0 nd))
-          (ch (.3 nd))
-          (sp (.4 nd)))
-      (if (== k 4)
-        (let ((rb (@subst_bracket_items $0 $1 ch 0 $3 sp (list I) (- $4 1)))
-              (p (@fa_push (.1 rb) (tup 4 "" b"" (.2 rb) sp))))
-          (tup (.0 rb) (.0 p) (.1 p)))
-        (if (== k 5)
-          (let ((rb (@subst_bracket_items $0 $1 ch 0 $3 sp (list I) (- $4 1)))
-                (p (@fa_push (.1 rb) (tup 5 "" b"" (.2 rb) sp))))
-            (tup (.0 rb) (.0 p) (.1 p)))
-          (if (== k 3)
-            (let ((hname (if (> (list_len ch) 0) (.1 (@fa_sym $1 (get_or ch 0 0))) ""))
-                  (rp (@subst_paren_items $0 $1 hname ch 0 $3 sp (list I) (- $4 1)))
-                  (p (@fa_push (.1 rp) (tup 3 "" b"" (.2 rp) sp))))
-              (tup (.0 rp) (.0 p) (.1 p)))
-            (tup $0 $1 $2))))))
-
 fn debruijn_max_list([CTyNode] [I] I I I)->I ~ (if (> $4 0) $4 0):
   (if (| (@spent $4) (>= $2 (list_len $1))) $3
     (let ((m1 (@debruijn_max_cty $0 (get_or $1 $2 0) $3 (- $4 1))))
@@ -2018,7 +2046,7 @@ fn own_parts(TPool TEnv I)->I:
 fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@syntax_err $3 "type resolution fuel exhausted"))
     (if (> $4 32)
-      (err (@syntax_err $3 "cyclic type alias or recursive non-boxed ADT"))
+      (err (@cyclic_type $3))
      (let ((tp (@tp_now $0 (sadd (.3 $0) (@own_parts $0 $1 $2)))))
       (if (> (.3 tp) (@MAX_TYPE_PARTS)) (err (@size_err $3 1))
       (case $2
@@ -2072,7 +2100,8 @@ fn resolve_ctype(TPool TEnv I Span I I)->(+ S (* TPool TEnv I)) ~ (if (> $5 0) $
                            (if (> (list_len (.0 al)) 0)
                              (err (@syntax_err $3 (@cat5 "parametric type alias '" nm "' expects " (i64_to_str (list_len (.0 al))) " type argument(s)")))
                              (@resolve_ctype tp $1 (.1 al) $3 (+ $4 1) (- $5 1))))))
-                     ((rm) (ok (tup tp $1 (.3 rm))))))
+                     ; `open` tells `store_open` that the type isn't stored yet
+                     ((rm) (if (== (.3 rm) 0) (err "open") (ok (tup tp $1 (.3 rm)))))))
                (16 (match (map_get (.2 $1) nm)
                      ((_)
                        (match (map_get (.3 $1) nm)
@@ -2119,24 +2148,27 @@ fn resolve_adt_instance(TPool TEnv S [I] Span)->(+ S (* TPool TEnv AdtDef [I] I)
 
 ; --- Packed & Bitstruct Layout Registration ---
 
-fn pf_mask(PField)->I:
-  (let ((w (.1 $0)))
-    (if (>= w 64) -1 (- (<< 1 w) 1)))
+; the lowest $0 bits set; `w-` because 63 bits are one less than the smallest number
+fn low_bits(I)->I:(if (>= $0 64) -1 (w- (<< 1 $0) 1))
+fn pf_mask(PField)->I:(@low_bits (.1 $0))
 
 fn pf_ty(PField)->I:(if (== (.2 $0) 2) 2 3)
+; A number in the source that is too wide for its field would lose its high bits.
+fn check_field_literal(PField Op Span)->(+ S U):
+  (if (& (== (.0 $1) 2) (! (@pf_fits $0 (.1 $1)))) (err (@syntax_err $2 "integer outside packed field range")) (ok ()))
 
 fn pf_fits(PField I)->B:
   (let ((w (.1 $0))
         (k (.2 $0)))
-    (if (== k 2) false
+    (if (== k 2) (| (== $1 0) (== $1 1))
       (if (== k 0)
         (if (< $1 0) false
-          (if (>= w 63) true (<= $1 (- (<< 1 w) 1))))
+          (| (>= w 63) (<= $1 (@low_bits w))))
         (if (>= w 64) true
           (let ((sh (- 64 w)))
             (== (>> (<< $1 sh) sh) $1))))))
 
-fn parse_packed_field([FNode] I I)->(+ S PField):
+fn parse_packed_field([FNode] I I I)->(+ S PField):
   (let ((sp (@fa_span $0 $1))
         (inv (@syntax_err sp "expected packed field type B, u1..u63 or i1..i64"))
         (sy (@fa_sym $0 $1)))
@@ -2161,7 +2193,7 @@ fn parse_packed_field([FNode] I I)->(+ S PField):
             (w (.1 p)))
         (if (> w (- 64 $2))
           (err (@syntax_err sp "packed record exceeds 64 bits"))
-          (ok (tup $2 w (.0 p)))))))
+          (ok (tup $2 w (.0 p) $3))))))
 
 fn is_plain_type_name(S Span)->(+ S B):
   (let ((ra (@parse_angle_type (list CTyNode) $0 $1 10000000)?)
@@ -2171,6 +2203,25 @@ fn is_plain_type_name(S Span)->(+ S B):
 
 fn is_reserved_ubiy_s(S)->B:
   (| (== $0 "U") (== $0 "B") (== $0 "I") (== $0 "Y") (== $0 "S"))
+
+; The name of a type that is built in, in any of its spellings, can't get another meaning.
+fn is_builtin_type(S)->B:
+  (| (@is_reserved_ubiy_s $0) (match (@is_plain_type_name $0 (tup 0 0 0)) ((_) true) ((plain) (! plain))))
+; `P<I>` and `(list I)` are read as built-in types whatever is declared, so a type with parameters, $1, can't have such a name either.
+fn check_type_name(S [S] Span)->(+ S U):
+  (let ((head (case $0 (("O" "Opt" "R" "Res" "L" "M" "P" "list" "map" "tuple" "sum") (> (list_len $1) 0)) (_ false))))
+    (if (| head (@is_builtin_type $0)) (err (@built_in_type $0 $2)) (ok ())))
+fn built_in_type(S Span)->S:(@diag_at "E_RESERVED_NAME" $1 (@cat3 "type '" $0 "' is built in"))
+fn duplicate_type(S Span)->S:(@syntax_err $1 (@cat3 "duplicate type/ADT definition '" $0 "'"))
+fn is_known_type(TEnv S)->B:
+  (| (match (map_get (.2 $0) $1) ((_) false) ((_) true))
+     (match (map_get (.3 $0) $1) ((_) false) ((_) true)))
+fn register_alias(TEnv S AliasDef Span)->(+ S TEnv):
+  (if (match (map_get (.1 $0) $1) ((_) false) ((_) true))
+    (err (@syntax_err $3 "cannot replace a packed record with a type alias"))
+    (let ((_ (@check_type_name $1 (.0 $2) $3)?))
+      (if (@is_known_type $0 $1) (err (@duplicate_type $1 $3))
+        (ok (tup (.0 $0) (.1 $0) (map_put (.2 $0) $1 $2) (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))
 
 fn reg_packed_pairs([FNode] [I] I Span I {S PField})->(+ S {S PField}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
   (if (>= $2 (list_len $1)) (ok $5)
@@ -2182,7 +2233,7 @@ fn reg_packed_pairs([FNode] [I] I Span I {S PField})->(+ S {S PField}) ~ (if (> 
         (if (== (.0 ns) false)
           (err (@syntax_err (@fa_span $0 nf) "expected field name"))
           (let ((key (.1 ns))
-                (pf (@parse_packed_field $0 tf $4)?))
+                (pf (@parse_packed_field $0 tf $4 (>> $2 1))?))
             (if (match (map_get $5 key) ((_) false) ((_) true))
               (err (@syntax_err (@fa_span $0 nf) (@cat3 "duplicate field '" key "'")))
               (@reg_packed_pairs $0 $1 (+ $2 2) $3 (+ $4 (.1 pf)) (map_put $5 key pf))))))))
@@ -2203,7 +2254,7 @@ fn register_packed(TEnv [FNode] S I Span)->(+ S TEnv):
               (let ((lay (@reg_packed_pairs $1 items 0 $4 0 (map_new S PField))?))
                 (ok (tup (.0 $0)
                          (map_put (.1 $0) $2 lay)
-                         (map_put (.2 $0) $2 (tup (list S) 2))
+                         (map_put (.2 $0) $2 (tup (list S) 2 $4))
                          (.3 $0) (.4 $0) (.5 $0) (.6 $0))))))))))
 
 fn reg_bitstruct_loop([FNode] [I] I S I {S PField})->(+ S {S PField}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
@@ -2251,7 +2302,7 @@ fn reg_bitstruct_loop([FNode] [I] I S I {S PField})->(+ S {S PField}) ~ (if (> (
                                                      (ok (+ S I) 2)))
                                               (_ (err (+ S I) (@syntax_err ksp (@cat3 "unknown bitstruct field kind '" (.1 ks) "' (expected u, i, or B)")))))))))
                                   (kind kr?)
-                                  (fmask (if (== w 64) -1 (<< (- (<< 1 w) 1) lo))))
+                                  (fmask (<< (@low_bits w) lo)))
                               (if (!= (band $4 fmask) 0)
                                 (err (@diag_at "E_BITSTRUCT_OVERLAP" fsp
                                        (@cat7 "bitstruct '" $3 "' field '" fname "' ["
@@ -2259,7 +2310,7 @@ fn reg_bitstruct_loop([FNode] [I] I S I {S PField})->(+ S {S PField}) ~ (if (> (
                                 (if (match (map_get $5 fname) ((_) false) ((_) true))
                                   (err (@syntax_err (@fa_span $0 (get_or its 0 0)) (@cat5 "duplicate field '" fname "' in bitstruct '" $3 "'")))
                                   (@reg_bitstruct_loop $0 $1 (+ $2 1) $3 (bor $4 fmask)
-                                    (map_put $5 fname (tup lo w kind)))))))))))))))))))
+                                    (map_put $5 fname (tup lo w kind $2)))))))))))))))))))
 
 fn register_bitstruct_specs(TEnv [FNode] S [I] Span)->(+ S TEnv):
   (let ((ok_nm (@is_plain_type_name $2 $4)?))
@@ -2274,7 +2325,7 @@ fn register_bitstruct_specs(TEnv [FNode] S [I] Span)->(+ S TEnv):
         (let ((lay (@reg_bitstruct_loop $1 $3 0 $2 0 (map_new S PField))?))
           (ok (tup (.0 $0)
                    (map_put (.1 $0) $2 lay)
-                   (map_put (.2 $0) $2 (tup (list S) 2))
+                   (map_put (.2 $0) $2 (tup (list S) 2 $4))
                    (.3 $0) (.4 $0) (.5 $0) (.6 $0)))))))
 
 fn lookup_packed_field(TEnv [FNode] I I)->(+ S PField):
@@ -2298,7 +2349,8 @@ fn reg_adt_ctors(S [(* S I)] I Span {S B} {S (* S I)} {S B})->(+ S (* {S (* S I)
     (let ((vname (.0 (get_or $1 $2 (tup "" 0)))))
       (if (get_or $4 vname false)
         (err (@syntax_err $3 (@cat5 "duplicate variant '" vname "' in ADT '" $0 "'")))
-        (let ((qual (@cat3 $0 "::" vname))
+        (let ((_ (@check_variant_name vname $3)?)
+              (qual (@cat3 $0 "::" vname))
               (ct1 (map_put $5 qual (tup $0 $2)))
               (ba (if (get_or $6 vname false)
                     (tup ct1 $6)
@@ -2362,33 +2414,52 @@ fn register_adt(TPool TEnv AdtDef Span)->(+ S (* TPool TEnv)):
   (let ((aname (.0 $2))
         (tps (.1 $2))
         (vars (.2 $2))
-        (vc (list_len vars)))
-    (if (| (match (map_get (.3 $1) aname) ((_) false) ((_) true))
-           (match (map_get (.2 $1) aname) ((_) false) ((_) true)))
-      (err (@syntax_err $3 (@cat3 "duplicate type/ADT definition '" aname "'")))
+        (vc (list_len vars))
+        (_ (@check_type_name aname tps $3)?))
+    (if (@is_known_type $1 aname) (err (@duplicate_type aname $3))
       (if (| (< vc 2) (> vc 255))
         (err (@syntax_err $3 (@cat3 "ADT '" aname "' must declare 2..=255 variants")))
         (let ((rc (@reg_adt_ctors aname vars 0 $3 (map_new S B) (.5 $1) (.6 $1))?)
+              (_ (@check_variant_order aname vars $3)?)
               (ct1 (.0 rc))
               (ab1 (.1 rc))
               (is_rec (@any_variant_rec (.0 $1) vars 0 aname)))
           (if is_rec
             (if (> (list_len tps) 0)
               (err (@syntax_err $3 (@cat3 "recursive ADT '" aname "' must be monomorphic (instantiate concrete element types via 'type')")))
-              (let ((rv (@rec_adt_variants $0 $1 vars 0 aname $3 (list (* S RecShape)) (list I))?)
-                    (ss (@tp_sum (.0 rv) (.3 rv)))
-                    (al0 (@tp_list (.0 ss) (.1 ss)))
-                    ; the fields, the sum and the list each keep a copy of the types resolved above
-                    (room (@charge_all_at (.0 al0) (list I (.1 al0) (.1 al0) (.1 al0)) 0 $3)?)
-                    (al (tup room (.1 al0)))
-                    (rm (tup aname (.2 rv) (.1 ss) (.1 al)))
-                    (te2 (.1 rv)))
-                (ok (tup (.0 al)
-                         (tup (.0 te2) (.1 te2) (.2 te2) (map_put (.3 te2) aname $2)
-                              (map_put (.4 te2) aname rm) ct1 ab1)))))
+              (ok (tup $0
+                       (tup (.0 $1) (.1 $1) (.2 $1) (map_put (.3 $1) aname $2)
+                            (map_put (.4 $1) aname (tup aname (list (* S RecShape)) 0 0)) ct1 ab1))))
             (ok (tup $0
                      (tup (.0 $1) (.1 $1) (.2 $1) (map_put (.3 $1) aname $2)
                           (.4 $1) ct1 ab1))))))))
+
+; The form in which the values of the recursive type $2 are stored.
+fn store_recursive(TPool TEnv S)->(+ S (* TPool TEnv)):
+  (let ((adt (@adt_named $1 $2))
+        (rv (@rec_adt_variants $0 $1 (.2 adt) 0 $2 (.3 adt) (list (* S RecShape)) (list I))?)
+        (ss (@tp_sum (.0 rv) (.3 rv)))
+        (al (@tp_list (.0 ss) (.1 ss)))
+        ; the fields, the sum and the list each keep a copy of the types resolved above
+        (room (@charge_all_at (.0 al) (list I (.1 al) (.1 al) (.1 al)) 0 (.3 adt))?)
+        (te (.1 rv)))
+    (ok (tup room (tup (.0 te) (.1 te) (.2 te) (.3 te) (map_put (.4 te) $2 (tup $2 (.2 rv) (.1 ss) (.1 al))) (.5 te) (.6 te)))))
+; The recursive types that aren't stored yet: their fields may name types that are declared below them.
+fn open_types(TEnv)->[S]:(filter (map_keys (.4 $0)) @is_open $0)
+fn is_open(S TEnv)->B:(== (.3 (@rec_named $1 $0)) 0)
+fn store_open((+ S (* TPool TEnv)) S)->(+ S (* TPool TEnv)):
+  (let ((at $0?))
+    (match (@store_recursive (.0 at) (.1 at) $1)
+      ((e) (if (== e "open") (ok at) (err e)))
+      ((stored) (ok stored))))
+fn store_all(TPool TEnv [S] I)->(+ S (* TPool TEnv)) ~ (if (> $3 0) $3 0):
+  (if (== (list_len $2) 0) (ok (tup $0 $1))
+    (let ((next (fold $2 (ok (+ S (* TPool TEnv)) (tup $0 $1)) @store_open)?)
+          (open (@open_types (.1 next))))
+      (if (| (<= $3 0) (== (list_len open) (list_len $2)))
+        (err (@cyclic_type (.3 (@adt_named $1 (get_or $2 0 "")))))
+        (@store_all (.0 next) (.1 next) open (- $3 1)))))
+fn cyclic_type(Span)->S:(@syntax_err $0 "cyclic type alias or recursive non-boxed ADT")
 
 ; --- Generic Type Parameter Unification ---
 
@@ -2462,7 +2533,7 @@ fn infer_generic_targs(TPool TEnv FnTmpl [I] B Span)->(+ S (* TEnv [I])):
         (ps (.2 $2))
         ( ok_arity (if $4 (<= (list_len $3) (list_len ps)) (== (list_len $3) (list_len ps)))))
     (if (== ok_arity false)
-      (err (@syntax_err $5 (@cat6 "generic '@" fname "' expects " (i64_to_str (list_len ps)) " argument(s), got " (i64_to_str (list_len $3)))))
+      (err (@syntax_err $5 (@cat6 "generic function '@" fname "' expects " (i64_to_str (list_len ps)) " argument(s), got " (i64_to_str (list_len $3)))))
       (let ((tset (@mk_str_set tps 0 (map_new S B)))
             (ru (@unify_ctype_lists $0 $1 ps $3 0 tset (map_new S I) 10000000))
             (inferred (@collect_inferred_tparams tps 0 (.1 ru) fname $5 (list I))?))
@@ -2488,18 +2559,21 @@ fn concrete_ty_to_cty(TPool [CTyNode] I I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0)
 ; ============================================================================
 
 fn ms_with_tp(ModState TPool)->ModState:
-  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
+  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0))
 
 fn ms_with_tp_te(ModState TPool TEnv)->ModState:
-  (tup $1 $2 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
+  (tup $1 $2 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0))
+
+fn ms_with_tparams(ModState {S I})->ModState:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1)
 
 fn ms_with_fa(ModState [FNode])->ModState:
-  (tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
+  (tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0))
 
 ; The signature of $1. Combinators and generic functions add new ones with larger types. A failed charge stops the lowering after the expression.
 fn ms_put_sig(ModState S [I] I)->ModState:
   (let ((tp (if (match (map_get (.4 $0) $1) ((_) false) ((_) true)) (.0 $0) (@charge_sig (.0 $0) $2 $3))))
-    (tup tp (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0)))
+    (tup tp (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0)))
 
 fn ms_put_comb(ModState S [I] I RNode)->ModState:
   (@ms_put_node (@ms_put_sig $0 $1 $2 $3) $1 $4)
@@ -2508,15 +2582,15 @@ fn ms_put_node(ModState S RNode)->ModState:
        (.4 $0)
        (.5 $0) (.6 $0)
        (map_put (.7 $0) $1 $2)
-       (.8 $0) (.9 $0) (.10 $0))
+       (.8 $0) (.9 $0) (.10 $0) (.11 $0))
 
-; $1 is given to `foldi` at $2. The last part of the state remembers this until all functions are lowered (`check_indexed_steps`).
+; $1 is given to `foldi` at $2. The state remembers this until all functions are lowered (`check_indexed_steps`).
 fn ms_put_indexed(ModState S Span)->ModState:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (list_push (.10 $0) (tup $1 $2)))
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (list_push (.10 $0) (tup $1 $2)) (.11 $0))
 
 fn ms_next_synth(ModState)->(* ModState I):
   (let ((id (.8 $0)))
-    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (+ id 1) (.9 $0) (.10 $0)) id))
+    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (+ id 1) (.9 $0) (.10 $0) (.11 $0)) id))
 
 fn rs_new(ModState B S [I] I I B)->RegState:
   (let ((b0 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))))
@@ -2526,28 +2600,43 @@ fn rs_new(ModState B S [I] I I B)->RegState:
          (list (* I RInst))
          t0
          (map_new I I)
-         0 0 (tup (@MAX_MODULE_TYPE_PARTS) 0)))
+         0 0 (tup (@MAX_MODULE_TYPE_PARTS) 0) (tup false "" 0 0)))
+fn rs_with_author(RegState Author)->RegState:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) $1)
+fn author_of(RegState)->Author:(if (.0 (.14 $0)) (.14 $0) (tup true (.2 $0) (list_len (.3 $0)) (.4 $0)))
+; The type that `ok`, `err`, `some`, `none` and the variants of a generic type take when nothing else names one.
+fn result_type(RegState)->I:(.3 (@author_of $0))
+; Where an arm of `cata` finds a parameter of its author. No source can write a name with a blank.
+fn outer_param(I)->S:(str_concat "__outer p" (i64_to_str $0))
+; The function that holds the arms of a `cata` has no measure that it could compare. $1 is the callee, empty for the function itself, and
+; $2 is what the source says.
+fn check_arm_call(RegState S S Span)->(+ S U):
+  (if (& (.0 (.14 $0)) (| (== $1 "") (== $1 (.1 (.14 $0)))))
+    (err (@syntax_err $3 (@cat3 "an arm of 'cata' can't call '" $2 "': the name of a recursive part is already its result")))
+    (ok ()))
+fn check_arm_return(RegState Span)->(+ S U):
+  (if (.0 (.14 $0)) (err (@syntax_err $1 "'?' can't return from an arm of 'cata': use 'match'")) (ok ()))
 
 ; These cannot stop at a type that is too large, so `lower_expr` looks for it.
 fn rs_charge(RegState [I])->RegState:
   (@rs_with_ms $0 (@ms_with_tp (.0 $0) (fold $1 (.0 (.0 $0)) @charge_type)))
 
 fn rs_with_ms(RegState ModState)->RegState:
-  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0))
+  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0))
 
 fn rs_set_cur(RegState I)->RegState:
-  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0) (.13 $0))
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) $1 (.12 $0) (.13 $0) (.14 $0))
 
 fn rs_alloc_block(RegState [I])->(* RegState I):
   (let ((bid (list_len (.7 $0)))
         (bm (list_push (.7 $0) (tup $1 false (tup false (@op_unit)) (tup false (@op_unit)))))
         (tm (map_put (.9 $0) bid (@empty_term))))
-    (tup (@rs_charge (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0) (.13 $0)) $1)
+    (tup (@rs_charge (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) bm (.8 $0) tm (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0)) $1)
          bid))
 
 fn rs_set_term(RegState I RTerm)->RegState:
   (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0)
-       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0) (.13 $0))
+       (map_put (.9 $0) $1 $2) (.10 $0) (.11 $0) (.12 $0) (.13 $0) (.14 $0))
 
 fn rs_emit_full(RegState S I I I S Bytes [Op] I)->(* RegState Op):
   (let ((dst (.12 $0))
@@ -2556,7 +2645,7 @@ fn rs_emit_full(RegState S I I I S Bytes [Op] I)->(* RegState Op):
         (parts (@tp_parts (.0 (.0 $0)) $8))
         (rt (map_put (.10 $0) dst (if (== (@fault_of (.13 $0) parts) 0) $8 0)))
         (rs1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0)
-                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1) (@charge (.13 $0) parts))))
+                  (.7 $0) il (.9 $0) rt (.11 $0) (+ dst 1) (@charge (.13 $0) parts) (.14 $0))))
     (tup (if (== $3 0) rs1 (@rs_charge rs1 (list I $3 $4))) (@op_reg dst)))
 
 fn rs_emit(RegState S [Op] I)->(* RegState Op):
@@ -2604,17 +2693,24 @@ fn tm_trap(S)->RTerm:(tup 4 (@op_unit) (@empty_br) (@empty_br) (list BrTgt) $0)
 
 ; --- Monomorphization Queueing ---
 
+; The mark of a generic function of which an instance is used. No instance can have this name.
+fn called(S)->S:(str_concat $0 " called")
+; which function with which types an instance belongs to
+fn instance_of(S [I])->S:(fold $1 $0 @cat_id)
+fn cat_id(S I)->S:(@cat3 $0 " " (i64_to_str $1))
+
 fn ensure_monomorphized(ModState S [I] Span I)->(+ S (* ModState S)):
   (match (if (> $4 24) (none (+ U FnTmpl)) (map_get (.3 $0) $1))
     ((_) (err (@syntax_err $3 (if (> $4 24) (@cat3 "polymorphic instantiation depth exceeded 24 on '" $1 "'") (@cat3 "unknown generic function '@" $1 "'")))))
     ((tmpl)
         (let ((tps (.1 tmpl)))
           (if (!= (list_len tps) (list_len $2))
-            (err (@syntax_err $3 (@cat6 "generic '@" $1 "' expects " (i64_to_str (list_len tps)) " type argument(s), got " (i64_to_str (list_len $2)))))
+            (err (@syntax_err $3 (@cat6 "generic function '@" $1 "' expects " (i64_to_str (list_len tps)) " type argument(s), got " (i64_to_str (list_len $2)))))
             (let ((ms_part (@tp_mangle_list (.0 $0) $2 0 (list S) 10000000))
                   (spec (@cat3 $1 "$" (@join_strs ms_part 0 "$" ""))))
               (if (get_or (.6 $0) spec false)
-                (ok (tup $0 spec))
+                (if (get_or (.6 $0) (@instance_of $1 $2) false) (ok (tup $0 spec))
+                  (err (@diag_at "E_DUPLICATE" $3 (@cat3 "two functions would get the name '" spec "'"))))
                 (let ((cc (@concrete_ty_to_cty_list (.0 $0) (.0 (.1 $0)) $2 0 (list I) 10000000))
                       (te1 (@tenv_with_cty (.1 $0) (.0 cc)))
                       (tsub (@zip_tparams_map tps (.1 cc) 0 (map_new S I)))
@@ -2624,9 +2720,9 @@ fn ensure_monomorphized(ModState S [I] Span I)->(+ S (* ModState S)):
                       (rp (@resolve_types (@charge_all_at (.0 $0) $2 0 $3)? te2 (.1 sc_ps) (.9 tmpl) 0 (list I))?)
                       (rr (@resolve_type (.0 rp) (.1 rp) (.1 sc_rt) (.9 tmpl))?)
                       (sigs1 (map_put (.4 $0) spec (tup (.2 rp) (.2 rr))))
-                      (inst1 (map_put (.6 $0) spec true))
+                      (inst1 (map_put (map_put (map_put (.6 $0) spec true) (@instance_of $1 $2) true) (@called $1) true))
                       (jobs1 (list_push (.5 $0) (tup tmpl tsub spec (+ $4 1))))
-                      (ms1 (tup (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0) (.10 $0))))
+                      (ms1 (tup (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0))))
                   (ok (tup ms1 spec)))))))))
 
 ; --- DBM-Provable Saturating & Guarded Arithmetic Intrinsics (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`) ---
@@ -2853,7 +2949,7 @@ fn emit_checked_field_val(RegState PField Op Op Span)->(+ S (* RegState Op Op)):
           (err (@syntax_err $4 "integer outside packed field range"))
           (ok (tup $0 $2 $3)))
         (if (< (.1 $1) 64)
-          (let ((low (@emit_read_field $0 (tup 0 (.1 $1) (.2 $1)) $2))
+          (let ((low (@emit_read_field $0 (tup 0 (.1 $1) (.2 $1) 0) $2))
                 (fits (@rs_emit (.0 low) "eq" (list Op (.1 low) $2) 2))
                 (cm (@rs_emit (.0 fits) "and" (list Op $3 (.1 fits)) 2)))
             (ok (tup (.0 cm) $2 (.1 cm))))
@@ -3042,19 +3138,19 @@ fn synth_bfc_fn(ModState S [I] I S I)->(+ S (* ModState S)) ~ (if (> $5 0) $5 0)
       (let ((ms0 (@ms_put_sig $0 $1 $2 $3))
             (toks (@lex_compact $4)?)
             (pf (@parse_form_at toks 0 (.2 ms0) 10000000)?)
-            (ms1 (@ms_with_fa ms0 (.0 pf)))
+            (ms1 (@ms_with_tparams (@ms_with_fa ms0 (.0 pf)) (map_new S I)))
             (lr (@lower_region_form ms1 true $1 $2 $3 0 false (.1 pf) (- $5 1))?)
             (nd (@make_synth_fn $1 $2 $3 (.1 lr))))
-        (ok (tup (@ms_put_comb (.0 lr) $1 $2 $3 nd) $1)))))
+        (ok (tup (@ms_put_comb (@ms_with_tparams (.0 lr) (.11 $0)) $1 $2 $3 nd) $1)))))
 
 fn ensure_fp_sat(ModState I)->(+ S ModState) ~ (if (> $1 0) $1 0):
   (if (<= $1 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
-    (if (match (map_get (.7 $0) "__fp.sadd") ((_) false) ((_) true))
-      (ok $0)
-      (let ((s1 (@synth_bfc_fn $0 "__fp.sadd" (list I 3 3) 3 "(sadd $0 $1)" (- $1 1))?)
-            (s2 (@synth_bfc_fn (.0 s1) "__fp.ssub" (list I 3 3) 3 "(ssub $0 $1)" (- $1 1))?))
-        (ok (.0 s2)))))
+    (let ((s1 (@synth_bfc_fn $0 "__fp.sadd" (list I 3 3) 3 "(sadd $0 $1)" (- $1 1))?)
+          (s2 (@synth_bfc_fn (.0 s1) "__fp.ssub" (list I 3 3) 3 "(ssub $0 $1)" (- $1 1))?))
+      (ok (.0 s2))))
 
+; floor($0*$1 / 2^k), at the ends if it doesn't fit. With $0 = q*2^k + r it is q*$1 + (r*$1 >> k). q and r have the sign of $0,
+; so if q*$1 is too large, the sum is as well; the second part always fits.
 fn synth_mul_shr(ModState I I)->(+ S (* ModState S)) ~ (if (> $2 0) $2 0):
   (if (<= $2 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (let ((nm (str_concat "__fp.mul_shr_" (i64_to_str $1))))
@@ -3062,13 +3158,11 @@ fn synth_mul_shr(ModState I I)->(+ S (* ModState S)) ~ (if (> $2 0) $2 0):
         (ok (tup $0 nm))
         (let ((s1 (@synth_bfc_fn $0 "__fp.smul" (list I 3 3) 3 "(smul $0 $1)" (- $2 1))?)
               (s2 (@synth_bfc_fn (.0 s1) "__fp.sadd" (list I 3 3) 3 "(sadd $0 $1)" (- $2 1))?)
-              (sh_s (i64_to_str $1))
-              (mk_s (i64_to_str (- (<< 1 $1) 1)))
-              (sc_s (i64_to_str (<< 1 $1)))
-              (body (@cat7 "(let ((ah (>> $0 " sh_s ")) (al (band $0 " mk_s ")) (bh (>> $1 " sh_s
-                      (@cat7 ")) (bl (band $1 " mk_s ")) (low (>> (* al bl) " sh_s
-                        ")) (hi (@__fp.smul (@__fp.smul ah bh) " sc_s
-                        ")) (m1 (@__fp.smul ah bl)) (m2 (@__fp.smul al bh))) (@__fp.sadd (@__fp.sadd (@__fp.sadd hi m1) m2) low))"))))
+              (sh (i64_to_str $1))
+              (sc (i64_to_str (<< 1 $1)))
+              (mk (i64_to_str (- (<< 1 $1) 1)))
+              (body (str_concat (@cat7 "(let ((r (% $0 " sc ")) (part (w+ (w* r (>> $1 " sh ")) (>> (w* r (band $1 " mk ")) ")
+                                (@cat4 sh ")))) (@__fp.sadd (@__fp.smul (/ $0 " sc ") $1) part))"))))
           (@synth_bfc_fn (.0 s2) nm (list I 3 3) 3 body (- $2 1))))))
 
 fn synth_i64_to_str(ModState I)->(+ S (* ModState S)) ~ (if (> $1 0) $1 0):
@@ -3237,7 +3331,7 @@ fn parse_cfg_atom_op(S Span)->(+ S Op):
                 (if (.0 rn) (ok (@op_bparam (.1 rn))) (err (@syntax_err $1 (@cat3 "invalid block param '" $0 "'")))))
               (if (@str_starts_with $0 "%")
                 (let ((rn (@parse_u32_lit (@s_slice $0 1 (str_len $0)))))
-                  (if (.0 rn) (ok (@op_reg (.1 rn))) (err (@syntax_err $1 (@cat3 "invalid reg '" $0 "'")))))
+                  (if (.0 rn) (ok (@op_reg (.1 rn))) (err (@syntax_err $1 (@cat3 "invalid register '" $0 "'")))))
                 (let ((ri (@parse_compact_i64 $0)))
                   (if (.0 ri) (ok (@op_i64 (.1 ri)))
                     (err (@syntax_err $1 (@cat3 "invalid CFG operand '" $0 "'"))))))))))))
@@ -3255,10 +3349,18 @@ fn parse_cfg_ops_from([FNode] [I] I [Op])->(+ S [Op]) ~ (if (> (list_len $1) $2)
     (let ((ro (@parse_cfg_form_op $0 (get_or $1 $2 0))?))
       (@parse_cfg_ops_from $0 $1 (+ $2 1) (list_push $3 ro))))
 
-fn cfg_op_at([FNode] [I] I S Span)->(+ S Op):
-  (if (>= $2 (list_len $1))
-    (err (@syntax_err $4 (@cat4 "opcode '" $3 "' missing operand #" (i64_to_str (- $2 2)))))
-    (@parse_cfg_form_op $0 (get_or $1 $2 0)))
+fn cfg_op_at([FNode] [I] I)->(+ S Op):(@parse_cfg_form_op $0 (get_or $1 $2 0))
+
+; How many things an opcode of a `cfg` block takes behind its name, -1 when that varies. $1 are there.
+fn cfg_arity(S I)->I:
+  (case $0
+    (("clock_now" "rand_i64") 0)
+    (("const_str" "const_bytes" "copy" "neg" "!" "not" "str_len" "bytes_len" "str_to_bytes" "bytes_to_str"
+      "list_len" "list_new" "map_len" "map_keys" "emit" "fs_read" "fs_remove" "assert") 1)
+    ("-" (if (== $1 1) 1 2))
+    (("str_concat" "bytes_concat" "byte_at" "list_push" "list_get" "map_new" "map_get" "map_del" "net_call" "fs_rename" "proj") 2)
+    (("sel" "str_slice" "bytes_slice" "list_set" "map_put" "fs_write" "inj") 3)
+    (_ (if (== (@cfg_canon_op_name $0 $1) "") -1 2)))
 
 fn cfg_canon_op_name(S I)->S:
   (case $0
@@ -3288,10 +3390,12 @@ fn cfg_canon_op_name(S I)->S:
     (("|" "or") "or")
     (_ ""))
 
+; The type that a form names. Only here does a type parameter stand for a type: elsewhere its name is a name.
 fn resolve_form_type(ModState I)->(+ S (* ModState I)):
   (let ((pc (@parse_ctype (.0 (.1 $0)) (.2 $0) $1 10000000)?)
-        (te1 (@tenv_with_cty (.1 $0) (.0 pc)))
-        (rr (@resolve_type (.0 $0) te1 (.1 pc) (@fa_span (.2 $0) $1))?))
+        (sc (@cty_subst (.0 pc) (.1 pc) (.11 $0) 10000000))
+        (te1 (@tenv_with_cty (.1 $0) (.0 sc)))
+        (rr (@resolve_type (.0 $0) te1 (.1 sc) (@fa_span (.2 $0) $1))?))
     (ok (tup (@ms_with_tp_te $0 (.0 rr) (.1 rr)) (.2 rr))))
 
 fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
@@ -3303,55 +3407,58 @@ fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
       (err (@syntax_err sp "CFG instruction requires '(%dst op ...)'"))
       (let ((ds (@fa_sym fa (get_or ch 0 0)))
             (os (@fa_sym fa (get_or ch 1 0))))
-        (if (| (== (.0 ds) false) (== (.0 os) false))
-          (err (@syntax_err sp "CFG instruction requires '(%dst op ...)'"))
-          (let ((d_raw (if (@str_starts_with (.1 ds) "%") (@s_slice (.1 ds) 1 (str_len (.1 ds))) (.1 ds)))
-                (rd (@parse_u32_lit d_raw)))
-            (if (== (.0 rd) false)
-              (err (@syntax_err (@fa_span fa (get_or ch 0 0)) (@cat3 "invalid register '" (.1 ds) "'")))
+        (if (== (.0 ds) false)
+          (err (@syntax_err (@fa_span fa (get_or ch 0 0)) "instruction dst must be '%N'"))
+          (let ((is_reg (@str_starts_with (.1 ds) "%"))
+                (rd (@parse_u32_lit (@s_slice (.1 ds) 1 (str_len (.1 ds))))))
+            ; without the `%` it would be a number, and nobody would read what was meant to go into it
+            (if (| (! is_reg) (! (.0 rd)))
+              (err (@syntax_err (@fa_span fa (get_or ch 0 0)) (if is_reg (@cat3 "invalid register '" (.1 ds) "'") "CFG instruction requires '(%dst op ...)'")))
+             (if (== (.0 os) false) (err (@syntax_err (@fa_span fa (get_or ch 1 0)) "opcode must be a symbol"))
               (let ((dst (.1 rd))
                     (opn (.1 os))
                     (ac (- (list_len ch) 2))
+                    (want (@cfg_arity opn ac))
                     (alg (@cfg_canon_op_name opn ac)))
+               (if (& (>= want 0) (!= want ac))
+                (err (@syntax_err sp (@cat6 "'" opn "' expects " (i64_to_str want) " argument(s), got " (i64_to_str ac))))
                 (if (& (== opn "assert") (== $2 false))
                   (err (@diag_at "E_ASSERT_CONTEXT" sp "'assert' is only permitted inside 'test' declarations"))
                   (if (> (str_len alg) 0)
                     (if (| (== alg "neg") (== alg "not"))
-                      (let ((a (@cfg_op_at fa ch 2 opn sp)?))
+                      (let ((a (@cfg_op_at fa ch 2)?))
                         (ok (tup $0 (@mk_inst dst alg (list Op a)))))
-                      (let ((a (@cfg_op_at fa ch 2 opn sp)?)
-                            (b (@cfg_op_at fa ch 3 opn sp)?))
+                      (let ((a (@cfg_op_at fa ch 2)?)
+                            (b (@cfg_op_at fa ch 3)?))
                         (ok (tup $0 (@mk_inst dst alg (list Op a b))))))
                     (case opn
                       ("const_str"
                         (let ((a0 (@fa_get fa (get_or ch 2 0))))
-                          (if (| (< ac 1) (!= (.0 a0) 1))
+                          (if (!= (.0 a0) 1)
                             (err (@syntax_err sp "'const_str' expects a string literal"))
                             (ok (tup $0 (tup dst "const_str" 0 0 0 (.1 a0) b"" (list Op)))))))
                       ("const_bytes"
                         (let ((a0 (@fa_get fa (get_or ch 2 0))))
-                          (if (< ac 1)
-                            (err (@syntax_err sp "'const_bytes' expects b\"...\""))
-                            (if (== (.0 a0) 2)
-                              (ok (tup $0 (tup dst "const_bytes" 0 0 0 "" (.2 a0) (list Op))))
-                              (if (== (.0 a0) 1)
-                                (match (@hex_to_bytes (.1 a0))
-                                  ((e) (err (@syntax_err sp e)))
-                                  ((bs) (ok (tup $0 (tup dst "const_bytes" 0 0 0 "" bs (list Op))))))
-                                (err (@syntax_err sp "'const_bytes' expects b\"...\"")))))))
+                          (if (== (.0 a0) 2)
+                            (ok (tup $0 (tup dst "const_bytes" 0 0 0 "" (.2 a0) (list Op))))
+                            (if (== (.0 a0) 1)
+                              (match (@hex_to_bytes (.1 a0))
+                                ((e) (err (@syntax_err sp e)))
+                                ((bs) (ok (tup $0 (tup dst "const_bytes" 0 0 0 "" bs (list Op))))))
+                              (err (@syntax_err sp "'const_bytes' expects b\"...\""))))))
                       (("copy" "str_len" "bytes_len" "str_to_bytes" "bytes_to_str"
                         "list_len" "map_len" "map_keys" "emit" "fs_read" "fs_remove" "assert")
-                        (let ((a (@cfg_op_at fa ch 2 opn sp)?))
+                        (let ((a (@cfg_op_at fa ch 2)?))
                           (ok (tup $0 (@mk_inst dst opn (list Op a))))))
                       (("str_concat" "bytes_concat" "byte_at" "list_push" "list_get"
                         "map_get" "map_del" "net_call" "fs_rename")
-                        (let ((a (@cfg_op_at fa ch 2 opn sp)?)
-                              (b (@cfg_op_at fa ch 3 opn sp)?))
+                        (let ((a (@cfg_op_at fa ch 2)?)
+                              (b (@cfg_op_at fa ch 3)?))
                           (ok (tup $0 (@mk_inst dst opn (list Op a b))))))
                       (("sel" "str_slice" "bytes_slice" "list_set" "map_put" "fs_write")
-                        (let ((a (@cfg_op_at fa ch 2 opn sp)?)
-                              (b (@cfg_op_at fa ch 3 opn sp)?)
-                              (c (@cfg_op_at fa ch 4 opn sp)?))
+                        (let ((a (@cfg_op_at fa ch 2)?)
+                              (b (@cfg_op_at fa ch 3)?)
+                              (c (@cfg_op_at fa ch 4)?))
                           (ok (tup $0 (@mk_inst dst opn (list Op a b c))))))
                       ("tup"
                         (let ((ops (@parse_cfg_ops_from fa ch 2 (list Op))?))
@@ -3359,32 +3466,30 @@ fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
                       ("proj"
                         (let ((is (@fa_sym fa (get_or ch 2 0)))
                               (ri (if (.0 is) (@parse_u32_lit (.1 is)) (tup false 0))))
-                          (if (| (< ac 2) (== (.0 ri) false))
-                            (err (@syntax_err sp "proj expects u32 index"))
-                            (let ((a (@cfg_op_at fa ch 3 opn sp)?))
+                          (if (== (.0 ri) false)
+                            (err (@syntax_err sp "'proj' expects u32 index"))
+                            (let ((a (@cfg_op_at fa ch 3)?))
                               (ok (tup $0 (tup dst "proj" (.1 ri) 0 0 "" b"" (list Op a))))))))
                       ("inj"
                         (let ((is (@fa_sym fa (get_or ch 2 0)))
                               (ri (if (.0 is) (@parse_u32_lit (.1 is)) (tup false 0))))
-                          (if (| (< ac 3) (== (.0 ri) false))
-                            (err (@syntax_err sp "'inj' expects '(inj idx SumTy val)'"))
+                          (if (== (.0 ri) false)
+                            (err (@syntax_err sp "'inj' expects u32 variant index"))
                             (let ((rt (@resolve_form_type $0 (get_or ch 3 0))?)
-                                  (a (@cfg_op_at fa ch 4 opn sp)?))
+                                  (a (@cfg_op_at fa ch 4)?))
                               (ok (tup (.0 rt) (tup dst "inj" (.1 ri) (.1 rt) 0 "" b"" (list Op a))))))))
                       ("list_new"
-                        (if (< ac 1) (err (@syntax_err sp "'list_new' requires element type"))
-                          (let ((rt (@resolve_form_type $0 (get_or ch 2 0))?))
-                            (ok (tup (.0 rt) (tup dst "list_new" 0 (.1 rt) 0 "" b"" (list Op)))))))
+                        (let ((rt (@resolve_form_type $0 (get_or ch 2 0))?))
+                          (ok (tup (.0 rt) (tup dst "list_new" 0 (.1 rt) 0 "" b"" (list Op))))))
                       (("list" "list_of")
                         (if (< ac 1) (err (@syntax_err sp "'list' requires element type"))
                           (let ((rt (@resolve_form_type $0 (get_or ch 2 0))?)
                                 (ops (@parse_cfg_ops_from fa ch 3 (list Op))?))
                             (ok (tup (.0 rt) (tup dst "list_of" 0 (.1 rt) 0 "" b"" ops))))))
                       ("map_new"
-                        (if (< ac 2) (err (@syntax_err sp "'map_new' requires key & val types"))
-                          (let ((rk (@resolve_form_type $0 (get_or ch 2 0))?)
-                                (rv (@resolve_form_type (.0 rk) (get_or ch 3 0))?))
-                            (ok (tup (.0 rv) (tup dst "map_new" 0 (.1 rk) (.1 rv) "" b"" (list Op)))))))
+                        (let ((rk (@resolve_form_type $0 (get_or ch 2 0))?)
+                              (rv (@resolve_form_type (.0 rk) (get_or ch 3 0))?))
+                          (ok (tup (.0 rv) (tup dst "map_new" 0 (.1 rk) (.1 rv) "" b"" (list Op))))))
                       ("clock_now" (ok (tup $0 (@mk_inst dst "clock_now" (list Op)))))
                       ("rand_i64"  (ok (tup $0 (@mk_inst dst "rand_i64" (list Op)))))
                       ("hole"
@@ -3421,7 +3526,7 @@ fn parse_cfg_inst(ModState I B)->(+ S (* ModState RInst)):
                                         (@mk_inst dst "call_self" ops)
                                         (tup dst "call" 0 0 0 opn b"" ops))))
                              (ok (tup $0 ins)))
-                           (err (@syntax_err sp (@cat3 "unknown CFG opcode '" opn "'")))))))))))))))
+                           (err (@syntax_err sp (@cat3 "unknown CFG opcode '" opn "'")))))))))))))))))
 
 fn parse_cfg_bidx(S Span)->(+ S I):
   (let ((s (if (@str_starts_with $0 "b") (@s_slice $0 1 (str_len $0)) $0))
@@ -3483,11 +3588,12 @@ fn parse_cfg_term([FNode] I)->(+ S RTerm):
                       (arms (@parse_cfg_brtgts $0 ch 2 (list BrTgt))?))
                   (ok (@tm_match rs arms)))))
             ("trap"
-              (if (== n 1) (ok (@tm_trap "unreachable"))
+              (if (> n 2) (err (@syntax_err sp "'trap' takes at most 1 reason"))
+               (if (== n 1) (ok (@tm_trap "unreachable"))
                 (let ((a1 (@fa_get $0 (get_or ch 1 0))))
                   (if (| (== (.0 a1) 1) (== (.0 a1) 0))
                     (ok (@tm_trap (.1 a1)))
-                    (err (@syntax_err sp "'trap' expects reason string"))))))
+                    (err (@syntax_err sp "'trap' expects reason string")))))))
             (_ (err (@syntax_err sp (@cat3 "unknown terminator '" (.1 ts) "'")))))))))
 
 fn resolve_form_types_list(ModState [I] I [I])->(+ S (* ModState [I])) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
@@ -3495,13 +3601,23 @@ fn resolve_form_types_list(ModState [I] I [I])->(+ S (* ModState [I])) ~ (if (> 
     (let ((rt (@resolve_form_type $0 (get_or $1 $2 0))?))
       (@resolve_form_types_list (.0 rt) $1 (+ $2 1) (list_push $3 (.1 rt)))))
 
+; a measure is compared when the block is entered again, which only a loop does
+fn is_lost_measure([FNode] [I] I)->B:(let ((as (@fa_sym $0 (get_or $1 $2 0)))) (& (.0 as) (@str_starts_with (.1 as) "dec=")))
+fn loop_for_dec([FNode] [I] I (* I B (* B Op) (* B Op)))->(+ S (* I B (* B Op) (* B Op))):
+  (if (| (.1 $3) (! (.0 (.3 $3)))) (ok $3)
+    (let ((at (fold (range $2 (- (.0 $3) $2)) $2 @lost_measure_step $0 $1)))
+      (err (@syntax_err (@fa_span $0 (get_or $1 at 0)) "'dec=' needs 'loop' in the same block: without it nothing compares the measure"))))
+fn lost_measure_step(I I [FNode] [I])->I:(if (@is_lost_measure $2 $3 $1) $1 $0)
+
 fn parse_cfg_attrs([FNode] [I] I I B (* B Op) (* B Op))->(+ S (* I B (* B Op) (* B Op))) ~ (if (> $3 $2) (ssub $3 $2) 0):
   (if (>= (+ $2 1) $3) (ok (tup $2 $4 $5 $6))
     (let ((fid (get_or $1 $2 0))
           (as (@fa_sym $0 fid))
           (sp (@fa_span $0 fid)))
       (if (== (.0 as) false) (ok (tup $2 $4 $5 $6))
-        (let ((at (.1 as)))
+        (let ((at (.1 as))
+              (twice (if (& $4 (== at "loop")) "loop" (if (& (.0 $5) (@str_starts_with at "inv=")) "inv=" (if (& (.0 $6) (@str_starts_with at "dec=")) "dec=" "")))))
+         (if (!= twice "") (err (@syntax_err sp (@cat3 "'" twice "' stands twice in one block")))
           (if (== at "loop")
             (@parse_cfg_attrs $0 $1 (+ $2 1) $3 true $5 $6)
             (if (@str_starts_with at "inv=")
@@ -3510,7 +3626,7 @@ fn parse_cfg_attrs([FNode] [I] I I B (* B Op) (* B Op))->(+ S (* I B (* B Op) (*
               (if (@str_starts_with at "dec=")
                 (let ((ro (@parse_cfg_atom_op (@s_slice at 4 (str_len at)) sp)?))
                   (@parse_cfg_attrs $0 $1 (+ $2 1) $3 $4 $5 (tup true ro)))
-                (ok (tup $2 $4 $5 $6)))))))))
+                (ok (tup $2 $4 $5 $6))))))))))
 
 fn parse_cfg_inst_list(ModState [I] I I B [RInst])->(+ S (* ModState [RInst])) ~ (if (> $3 $2) (ssub $3 $2) 0):
   (if (>= $2 $3) (ok (tup $0 $5))
@@ -3532,13 +3648,10 @@ fn parse_cfg_blocks_loop(ModState [I] I B [RBlock])->(+ S (* ModState [RBlock]))
             (if (== (.0 ls) false)
               (err (@syntax_err (@fa_span fa (get_or its 0 0)) "block label must be 'b0', 'b1', ..."))
               (let ((lbl (.1 ls))
-                    (chk_l (if (@str_starts_with lbl "b")
-                             (let ((rn (@parse_nonneg_int (@s_slice lbl 1 (str_len lbl)))))
-                               (if (& (.0 rn) (!= (.1 rn) (list_len $4)))
-                                 (err (+ S U) (@syntax_err (@fa_span fa (get_or its 0 0))
-                                        (@cat4 "expected block label 'b" (i64_to_str (list_len $4)) "', got '" (str_concat lbl "'"))))
-                                 (ok (+ S U) ())))
-                             (ok (+ S U) ())))
+                    (rn (@parse_u32_lit (if (@str_starts_with lbl "b") (@s_slice lbl 1 (str_len lbl)) lbl)))
+                    (chk_l (if (& (.0 rn) (== (.1 rn) (list_len $4))) (ok (+ S U) ())
+                             (err (+ S U) (@syntax_err (@fa_span fa (get_or its 0 0))
+                               (@cat4 "expected block label 'b" (i64_to_str (list_len $4)) "', got '" (str_concat lbl "'"))))))
                     (_u chk_l?)
                     (pnd (@fa_get fa (get_or its 1 0))))
                 (if (!= (.0 pnd) 3)
@@ -3546,69 +3659,255 @@ fn parse_cfg_blocks_loop(ModState [I] I B [RBlock])->(+ S (* ModState [RBlock]))
                   (let ((rps (@resolve_form_types_list $0 (.3 pnd) 0 (list I))?)
                         (ms1 (.0 rps))
                         (fa1 (.2 ms1))
-                        (at (@parse_cfg_attrs fa1 its 2 (list_len its) false (tup false (@op_unit)) (tup false (@op_unit)))?)
+                        (at (@loop_for_dec fa1 its 2 (@parse_cfg_attrs fa1 its 2 (list_len its) false (tup false (@op_unit)) (tup false (@op_unit)))?)?)
                         (ri (@parse_cfg_inst_list ms1 its (.0 at) (- (list_len its) 1) $3 (list RInst))?)
                         (ms2 (.0 ri))
                         (tm (@parse_cfg_term (.2 ms2) (get_or its (- (list_len its) 1) 0))?)
                         (blk (tup (.1 rps) (.1 at) (.2 at) (.3 at) (.1 ri) tm)))
                     (@parse_cfg_blocks_loop ms2 $1 (+ $2 1) $3 (list_push $4 blk)))))))))))
 
+; the blocks that a terminator jumps to
+fn targets_of(RTerm)->[I]:
+  (case (.0 $0)
+    (1 (list I (.0 (.2 $0))))
+    (2 (list I (.0 (.2 $0)) (.0 (.3 $0))))
+    (3 (map (.4 $0) @target_block))
+    (_ (list I)))
+fn target_block(BrTgt)->I:(.0 $0)
+; The blocks that one or more jumps lead to from block $1.
+type Reach = (* [I] {I B})              ; the blocks to follow, and which were reached
+fn reached_from([RBlock] I)->{I B}:(.1 (fold (range 0 (+ (list_len $0) 1)) (tup (list I $1) (map_new I B)) @follow $0))
+fn follow(Reach I [RBlock])->Reach:
+  (match (list_get (.0 $0) $1) ((_) $0)
+    ((n) (match (list_get $2 n) ((_) $0) ((b) (fold (@targets_of (.5 b)) $0 @reach)))))
+fn reach(Reach I)->Reach:(if (get_or (.1 $0) $1 false) $0 (tup (list_push (.0 $0) $1) (map_put (.1 $0) $1 true)))
+; Nobody would miss a block that never runs, or a measure that nothing compares. $3: the blocks that run; the forms of the blocks in $5 from $6.
+fn check_block((+ S U) I [RBlock] {I B} [FNode] [I] I)->(+ S U):
+  (let ((_ $0?)
+        (name (@cat3 "'b" (i64_to_str $1) "'"))
+        (measured (match (list_get $2 $1) ((_) false) ((b) (.0 (.3 b)))))
+        (lost (if (& (> $1 0) (! (get_or $3 $1 false))) (str_concat name " never runs: no jump leads to it from 'b0'")
+                (if (if measured (! (get_or (@reached_from $2 $1) $1 false)) false)
+                  (@cat3 "no jump goes back to " name ", so nothing compares its measure 'dec='") ""))))
+    (if (== lost "") (ok ()) (err (@syntax_err (@fa_span $4 (get_or $5 (+ $1 $6) -1)) lost))))
+
 fn lower_explicit_cfg(ModState [I] I Span B)->(+ S (* ModState [RBlock])):
   (if (>= $2 (list_len $1))
     (err (@syntax_err $3 "'(cfg ...)' requires at least 1 block"))
-    (@parse_cfg_blocks_loop $0 $1 $2 $4 (list RBlock)))
+    (let ((read (@parse_cfg_blocks_loop $0 $1 $2 $4 (list RBlock))?)
+          (blocks (.1 read))
+          (_ (fold (range 0 (list_len blocks)) (ok (+ S U) ()) @check_block blocks (@reached_from blocks 0) (.2 (.0 read)) $1 $2)?))
+      (ok read)))
 
 ; --- Algebraic Expression & Guarded Intrinsics Lowering SCC (`fuel` decreasing) ---
 
-fn parse_match_binders([FNode] [I] I [S])->(+ S [S]) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
-  (if (>= $2 (list_len $1)) (ok $3)
-    (let ((fid (get_or $1 $2 0))
-          (bs (@fa_sym $0 fid)))
+; What the patterns of a `match` or `cata` are read with: the declared types, the forms, the types of the variants, the declared types that the
+; value can have, the kind for `word_variant`, and "match" or "cata".
+type Pats = (* TEnv [FNode] [I] [S] I S)
+
+fn adt_named(TEnv S)->AdtDef:(get_or (.3 $0) $1 (tup "" (list S) (list (* S I)) (tup 1 1 0)))
+; whether a declared type has a variant of this name
+fn is_variant(TEnv S)->B:(| (!= (.0 (get_or (.5 $0) $1 (tup "" 0))) "") (get_or (.6 $0) $1 false))
+
+; The declared types that a value with the variants $2 can have, because it doesn't carry the name of its type.
+fn declared_types(TPool TEnv [I])->[S]:(fold (map_keys (.3 $1)) (list S) @add_fitting $0 $1 $2)
+fn add_fitting([S] S TPool TEnv [I])->[S]:(if (@is_instance $2 $3 $1 $4) (list_push $0 $1) $0)
+; whether a value of the declared type $2 can have the variants $3
+fn is_instance(TPool TEnv S [I])->B:
+  (let ((adt (@adt_named $1 $2)))
+    (if (!= (list_len (.2 adt)) (list_len $3)) false
+      (match (map_get (.4 $1) $2) ((_) (@fits $0 $1 adt $3)) ((rec) (== (@tp_args $0 (.2 rec)) $3)))))
+fn fits(TPool TEnv AdtDef [I])->B:
+  (let ((un (@unify_adt_vars $0 $1 (.2 $2) $3 0 (map_new S I) (@mk_str_set (.1 $2) 0 (map_new S B)) (map_new S I) 10000000))
+        (cc (@concrete_ty_to_cty_list $0 (.0 (.0 un)) (map (.1 $2) @bound_type (.1 un)) 0 (list I) 10000000)))
+    (match (@resolve_adt_instance $0 (@tenv_with_cty (.0 un) (.0 cc)) (.0 $2) (.1 cc) (.3 $2))
+      ((_) false)
+      ((in) (== (.3 in) $3))))
+fn bound_type(S {S I})->I:(get_or $1 $0 1)
+fn unbound(S S {S I})->S:(if (== $0 "") (if (match (map_get $2 $1) ((_) true) ((_) false)) $1 "") $0)
+
+; The type that a variant of the type $1 builds, with the types $2 that the source gives. For a generic one without them it is the return type, if
+; that is an instance. Otherwise only the payload can tell, and this is 0.
+fn known_instance(RegState S [I] Span)->(+ S (* RegState I)):
+  (let ((ms (.0 $0))
+        (ret (@result_type $0)))
+    (if (& (== (list_len $2) 0) (> (list_len (.1 (@adt_named (.1 ms) $1))) 0))
+      (ok (tup $0 (if (& (== (@tp_tag (.0 ms) ret) 11) (@is_instance (.0 ms) (.1 ms) $1 (@tp_args (.0 ms) ret))) ret 0)))
+      (@built_instance $0 $1 $2 $3)))
+fn built_instance(RegState S [I] Span)->(+ S (* RegState I)):
+  (let ((ms (.0 $0))
+        (ri (@resolve_adt_instance (.0 ms) (.1 ms) $1 $2 $3)?))
+    (ok (tup (@rs_with_ms $0 (@ms_with_tp_te ms (.0 ri) (.1 ri))) (.4 ri))))
+; the same from the type $2 of the payload of the variant $1
+fn infer_instance(RegState S I Span)->(+ S (* RegState I)):
+  (let ((ms (.0 $0))
+        (ci (get_or (.5 (.1 ms)) $1 (tup "" 0)))
+        (adt (@adt_named (.1 ms) (.0 ci)))
+        (field (.1 (get_or (.2 adt) (.1 ci) (tup "" 0))))
+        (un (@unify_ctype (.0 ms) (.1 ms) field $2 (@mk_str_set (.1 adt) 0 (map_new S B)) (map_new S I) 10000000))
+        (lost (fold (.1 adt) "" @unbound (.1 un))))
+    (if (!= lost "")
+      (err (@syntax_err $3 (@cat7 "could not infer type parameter '" lost "' of '" (.0 ci) "'; pass explicit '(" $1 " [T ...])'")))
+      (let ((cc (@concrete_ty_to_cty_list (.0 ms) (.0 (.0 un)) (map (.1 adt) @bound_type (.1 un)) 0 (list I) 10000000)))
+        (@built_instance (@rs_with_ms $0 (@ms_with_tp_te ms (.0 ms) (@tenv_with_cty (.0 un) (.0 cc)))) (.0 ci) (.1 cc) $3))))
+
+; The recursive types that a value of type $1 can have. An arm (the items of $3 from $4) that names a variant tells which one is meant.
+fn recursive_types(TEnv I [FNode] [I] I)->[S]:
+  (fold (range $4 (ssub (list_len $3) $4)) (fold (map_keys (.4 $0)) (list S) @add_recursive $0 $1) @by_arm $0 $2 $3)
+fn rec_named(TEnv S)->RecAdt:(get_or (.4 $0) $1 (tup "" (list (* S RecShape)) 1 1))
+fn add_recursive([S] S TEnv I)->[S]:(if (== (.3 (@rec_named $2 $1)) $3) (list_push $0 $1) $0)
+fn by_arm([S] I TEnv [FNode] [I])->[S]:
+  (let ((arm (@fa_get $3 (get_or $4 $1 -1)))
+        (pat (get_or (.3 arm) 0 -1))
+        (pn (@fa_get $3 pat))
+        (word (@fa_sym $3 (if (== (.0 pn) 3) (get_or (.3 pn) 0 -1) pat)))
+        (left (if (& (== (.0 arm) 3) (.0 word)) (fold $0 (list S) @add_named $2 (.1 word)) (list S))))
+    (if (== (list_len left) 0) $0 left))
+fn add_named([S] S TEnv S)->[S]:
+  (let ((own (.0 (get_or (.5 $2) $3 (tup "" 0)))))
+    (if (| (== own $1) (!= (.0 (get_or (.5 $2) (@cat3 $1 "::" $3) (tup "" 0))) "")) (list_push $0 $1) $0))
+; What to say about a word that names no value. A variant that two types have needs the name of its type.
+fn unknown_word(TEnv S S Span)->S:
+  (let ((own (fold (map_keys (.3 $0)) (list S) @add_named $0 $2))
+        (a (get_or own 0 ""))
+        (b (get_or own 1 "")))
+    (@syntax_err $3
+      (if (== b "") (@cat4 $1 " '" $2 "'")
+        (@cat7 (@cat5 "'" $2 "' is a variant of '" a "' and of '") b "': write '" (@cat3 a "::" $2) "' or '" (@cat3 b "::" $2) "'"))))
+; whether both refer to themselves in the same fields; then a value of one can be read as the other
+fn same_fields(TEnv S S)->B:(== (map (.1 (@rec_named $0 $1)) @shape_of) (map (.1 (@rec_named $0 $2)) @shape_of))
+fn shape_of((* S RecShape))->RecShape:(.1 $0)
+fn differing(S S TEnv S)->S:(if (| (!= $0 "") (@same_fields $2 $1 $3)) $0 $1)
+fn check_same_fields(TEnv [S] Span)->(+ S U):
+  (let ((a (get_or $1 0 ""))
+        (b (fold $1 "" @differing $0 a)))
+    (if (== b "") (ok ())
+      (err (@diag_at "E_MATCH_CTOR" $2
+        (@cat6 (@cat5 "this value can be '" a "' or '" b "', which refer to themselves in different fields: name the type in an arm, '")
+               (@first_variant $0 a) "' or '" (@first_variant $0 b) "'" "")))))
+fn first_variant(TEnv S)->S:(@cat3 $1 "::" (.0 (get_or (.2 (@adt_named $0 $1)) 0 (tup "" 0))))
+
+; The variant that the word $1 of a pattern names, bare or as A::x, of the declared types $3, or -1.
+fn named_variant(TEnv S Span [S])->(+ S I):
+  (match (map_get (.5 $0) $1)
+    ((_) (let ((f (fold $3 (ok (+ S (* S I)) (tup "" -1)) @same_variant $0 $1 $2)?)) (ok (.1 f))))
+    ((of) (ok (if (@list_has_str $3 0 (.0 of)) (.1 of) -1))))
+fn same_variant((+ S (* S I)) S TEnv S Span)->(+ S (* S I)):
+  (let ((f $0?)
+        (at (.1 (get_or (.5 $2) (@cat3 $1 "::" $3) (tup "" -1)))))
+    (if (| (< at 0) (== at (.1 f))) (ok f)
+      (if (== (.0 f) "") (ok (tup $1 at))
+        (err (@diag_at "E_MATCH_CTOR" $4
+          (@cat7 (@cat5 "'" $3 "' names different variants of '" (.0 f) "' and '") $1 "': write '" (@cat3 (.0 f) "::" $3) "' or '" (@cat3 $1 "::" $3) "'"))))))
+
+fn no_variant(S S S Span)->S:(@diag_at "E_MATCH_CTOR" $3 (@cat7 "'" $0 "' names no variant of '" $1 "': write '" $2 "'"))
+; the variant that the word $1 is but for small and capital letters: its type and its name
+fn alike(TEnv S [S])->(* S S):(fold $2 (tup "" "") @alike_in $0 (@small_letters $1))
+fn alike_in((* S S) S TEnv S)->(* S S):(if (!= (.0 $0) "") $0 (fold (.2 (@adt_named $2 $1)) $0 @alike_variant $1 $3))
+fn alike_variant((* S S) (* S I) S S)->(* S S):(if (& (== (.0 $0) "") (== (@small_letters (.0 $1)) $3)) (tup $2 (.0 $1)) $0)
+
+fn parse_match_binders(TEnv [FNode] [I] I [S])->(+ S [S]) ~ (if (> (list_len $2) $3) (ssub (list_len $2) $3) 0):
+  (if (>= $3 (list_len $2)) (ok $4)
+    (let ((fid (get_or $2 $3 0))
+          (bs (@fa_sym $1 fid))
+          (sp (@fa_span $1 fid)))
       (if (== (.0 bs) false)
-        (err (@syntax_err (@fa_span $0 fid) "pattern binder must be a symbol"))
-        (@parse_match_binders $0 $1 (+ $2 1) (list_push $3 (.1 bs))))))
+        (err (@syntax_err sp "pattern binder must be a symbol"))
+        (if (| (== (.1 bs) "none") (@is_variant $0 (.1 bs)))
+          (err (@diag_at "E_MATCH_CTOR" sp (@cat3 "'" (.1 bs) "' inside a pattern would be a new name, not the variant: patterns don't nest")))
+          (let ((_ (@check_binder (.1 bs) sp)?) (_ (@check_twice $4 (.1 bs) sp)?))
+            (@parse_match_binders $0 $1 $2 (+ $3 1) (list_push $4 (.1 bs))))))))
 
-fn parse_match_pattern(TEnv [FNode] I I I)->(+ S (* I [S])):
-  (let ((nd (@fa_get $1 $2))
-        (sp (.4 nd)))
-    (if (== (.0 nd) 0)
-      (let ((s (.1 nd)))
-        (match (map_get (.5 $0) s)
-          ((_) (ok (tup $3 (list S s))))
-          ((ci) (if (< (.1 ci) $4) (ok (tup (.1 ci) (list S))) (ok (tup $3 (list S s)))))))
-      (if (== (.0 nd) 3)
-        (let ((its (.3 nd)))
-          (if (== (list_len its) 0)
-            (ok (tup $3 (list S)))
-            (let ((hs (@fa_sym $1 (get_or its 0 0))))
-              (if (== (.0 hs) false)
-                (err (@syntax_err sp "invalid match arm pattern"))
-                (match (map_get (.5 $0) (.1 hs))
-                  ((_)
-                    (let ((bs (@parse_match_binders $1 its 0 (list S))?))
-                      (ok (tup $3 bs))))
-                  ((ci)
-                    (if (< (.1 ci) $4)
-                      (let ((bs (@parse_match_binders $1 its 1 (list S))?))
-                        (ok (tup (.1 ci) bs)))
-                      (let ((bs (@parse_match_binders $1 its 0 (list S))?))
-                        (ok (tup $3 bs))))))))))
-        (err (@syntax_err sp "invalid match arm pattern")))))
+; The words that name the variants of a value whose type has no names for them. $0 is 2 for a unit and a value, 1 for any other two
+; variants and 0 else. Gives the variant, or -1.
+fn word_variant(I S)->I:
+  (case $1
+    (("err" "Err") (if (> $0 0) 0 -1))
+    (("ok" "Ok") (if (> $0 0) 1 -1))
+    (("none" "None") (if (== $0 2) 0 -1))
+    (("some" "Some") (if (== $0 2) 1 -1))
+    (_ -1))
+fn variant_words([I])->I:(if (!= (list_len $0) 2) 0 (if (== (get_or $0 0 0) 1) 2 1))
+; whether a word can only be meant as the name of a variant
+fn names_a_variant(TEnv S)->B:
+  (case $1
+    (("none" "some" "err" "ok") true)
+    (_ (let ((b (@b_at (str_to_bytes $1) 0))) (| (& (>= b 65) (<= b 90)) (@has_colons $1) (@is_variant $0 $1)))))
+fn has_colons(S)->B:(let ((bs (str_to_bytes $0))) (.1 (fold bs (tup 0 false) @colon)))
+fn colon((* I B) I)->(* I B):(tup $1 (| (.1 $0) (& (== (.0 $0) 58) (== $1 58))))
 
-fn order_match_arms(TEnv [FNode] [I] I I S {I (* [S] I)})->(+ S {I (* [S] I)}) ~ (if (> (list_len $2) $3) (ssub (list_len $2) $3) 0):
-  (if (>= $3 (list_len $2)) (ok $6)
-    (let ((af (get_or $2 $3 0))
-          (and0 (@fa_get $1 af))
-          (asp (.4 and0))
-          (parts (.3 and0)))
-      (if (| (!= (.0 and0) 3) (!= (list_len parts) 2))
-        (err (@syntax_err asp (@cat3 "'" $5 "' arm must be '(pattern body)'")))
-        (let ((pm (@parse_match_pattern $0 $1 (get_or parts 0 0) (- $3 $4) (- (list_len $2) $4))?)
-              (vidx (.0 pm)))
-          (if (match (map_get $6 vidx) ((_) false) ((_) true))
-            (err (@syntax_err asp (@cat4 "duplicate " $5 " arm for variant index " (i64_to_str vidx))))
-            (@order_match_arms $0 $1 $2 (+ $3 1) $4 $5
-              (map_put $6 vidx (tup (.1 pm) (get_or parts 1 0)))))))))
+; The variant that the pattern $1 names, or -1, and the names that it binds.
+fn parse_match_pattern(Pats I)->(+ S (* I [S])):
+  (let ((te (.0 $0))
+        (fa (.1 $0))
+        (nd (@fa_get fa $1))
+        (its (.3 nd))
+        (sp (.4 nd))
+        (paren (== (.0 nd) 3)))
+    (if (& paren (== (list_len its) 0)) (ok (tup -1 (list S)))
+      (let ((hs (@fa_sym fa (if paren (get_or its 0 0) $1)))
+            (head (.1 hs)))
+        (if (== (.0 hs) false)
+          (err (@syntax_err sp "invalid match arm pattern"))
+          (let ((bs (@parse_match_binders te fa its 1 (list S))?)
+                (named (@named_variant te head sp (.3 $0))?)
+                (worded (@word_variant (.4 $0) head)))
+            (if (>= named 0) (ok (tup named bs))
+              (if (>= worded 0)
+                ; `ok` alone names the variant and its payload
+                (ok (tup worded (if (& (<= (list_len its) 1) (!= head "none") (!= head "None")) (list S head) bs)))
+                (let ((like (@alike te head (.3 $0))))
+                  (if (!= (.0 like) "") (err (@no_variant head (.0 like) (.1 like) sp))
+                    (if (@names_a_variant te head)
+                      (err (@diag_at "E_MATCH_CTOR" sp
+                        (@cat3 "'" head "' names no variant of this value: declare it with 'adt', or bind the payload to a name in lower case")))
+                      (let ((_ (@check_binder head sp)?) (_ (@check_twice bs head sp)?))
+                        (if paren
+                          (let ((all (@parse_match_binders te fa its 0 (list S))?)) (ok (tup -1 all)))
+                          (ok (tup -1 (list S head)))))))))))))))
+
+type Arm = (* [S] I)                    ; its names, its body
+type LooseArm = (* I Span Arm I)        ; its position, its place, the arm, its pattern
+
+fn free_variant({I Arm} I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) -1 (match (map_get $0 $1) ((_) $1) ((_) (@free_variant $0 (+ $1 1) $2))))
+fn put_arm({I Arm} I Arm S Span)->(+ S {I Arm}):
+  (match (map_get $0 $1)
+    ((_) (ok (map_put $0 $1 $2)))
+    ((_) (err (@syntax_err $4 (@cat4 "duplicate " $3 " arm for variant index " (i64_to_str $1))))))
+; A word alone at a variant without fields can only be meant as its name.
+fn check_bare_word(Pats I I)->(+ S U):
+  (let ((w (@fa_sym (.1 $0) $1))
+        (adt (get_or (.3 $0) 0 "")))
+    (if (& (.0 w) (!= adt "") (== (get_or (.2 $0) $2 0) 1) (! (@str_starts_with (.1 w) "_")))
+      (err (@no_variant (.1 w) adt (.0 (get_or (.2 (@adt_named (.0 $0) adt)) $2 (tup "" 0))) (@fa_span (.1 $0) $1)))
+      (ok ())))
+fn place_loose_arms(Pats [LooseArm] I {I Arm})->(+ S {I Arm}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
+  (if (>= $2 (list_len $1)) (ok $3)
+    (let ((a (get_or $1 $2 (tup 0 (tup 1 1 0) (tup (list S) 0) 0)))
+          (v (if (== (list_len $1) 1) (@free_variant $3 0 (list_len (.2 $0))) (.0 a)))
+          (ord (@put_arm $3 v (.2 a) (.5 $0) (.1 a))?)
+          (_ (@check_bare_word $0 (.3 a) v)?))
+      (@place_loose_arms $0 $1 (+ $2 1) ord)))
+
+; The arms of a `match` or `cata` (the items of $1 from $3), one for each variant. An arm that names its variant may stand anywhere.
+; The others stand for the variant at their position, a single one for the variant that is left.
+fn order_match_arms(Pats [I] I I {I Arm} [LooseArm])->(+ S {I Arm}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
+  (if (>= $2 (list_len $1)) (@place_loose_arms $0 $5 0 $4)
+    (let ((arm (@fa_get (.1 $0) (get_or $1 $2 0)))
+          (asp (.4 arm))
+          (parts (.3 arm)))
+      (if (!= (.0 arm) 3)
+        (err (@syntax_err asp (@cat3 "'" (.5 $0) "' arm must be '(pattern body)'")))
+        (if (!= (list_len parts) 2)
+          (err (@syntax_err asp (@cat3 "'" (.5 $0) "' arm must have 2 items '(pattern body)'")))
+          (let ((pat (get_or parts 0 0))
+                (pm (@parse_match_pattern $0 pat)?)
+                (one (tup (.1 pm) (get_or parts 1 0))))
+            (if (< (.0 pm) 0)
+              (@order_match_arms $0 $1 (+ $2 1) $3 $4 (list_push $5 (tup (- $2 $3) asp one pat)))
+              (let ((ord (@put_arm $4 (.0 pm) one (.5 $0) asp)?))
+                (@order_match_arms $0 $1 (+ $2 1) $3 ord $5))))))))
 
 fn case_item_canon(I FNode)->(+ S S):
   (if (& (== $0 5) (== (.0 $1) 1))
@@ -3764,7 +4063,9 @@ fn lower_match(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0)
             (if (!= ac (list_len vtys))
               (err (@syntax_err $2 (@cat5 "non-exhaustive or mismatched 'match': scrutinee has "
                      (i64_to_str (list_len vtys)) " variants, got " (i64_to_str ac) " arms")))
-              (let ((ord (@order_match_arms (.1 (.0 rs1)) (.2 (.0 rs1)) $1 2 2 "match" (map_new I (* [S] I)))?)
+              (let ((te (.1 (.0 rs1)))
+                    (pats (tup te (.2 (.0 rs1)) vtys (@declared_types tp te vtys) (@variant_words vtys) "match"))
+                    (ord (@order_match_arms pats $1 2 2 (map_new I Arm) (list LooseArm))?)
                     (entry (.11 rs1))
                     (ra (@lower_match_arms rs1 vtys 0 ord $3 (list BrTgt) (list (* I Op)) 0 (- $4 1))?)
                     (rty (.3 ra))
@@ -3774,19 +4075,14 @@ fn lower_match(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0)
                     (r3 (@rs_set_cur r2 (.1 jb))))
                 (ok (@rs_emit r3 "copy" (list Op (@op_bparam 0)) rty)))))))))
 
-fn find_rec_adt_by_arena([S] I {S RecAdt} I)->(* B RecAdt) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup false (tup "" (list (* S RecShape)) 1 1))
-    (let ((rm (get_or $2 (get_or $0 $1 "") (tup "" (list (* S RecShape)) 1 1))))
-      (if (== (.3 rm) $3) (tup true rm)
-        (@find_rec_adt_by_arena $0 (+ $1 1) $2 $3))))
-
-fn cata_env_from_params([I] I [Op] [I] {S Op})->(* [Op] [I] {S Op}) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+; $5: in an arm of another `cata` these are internal, and the author's are among the names that `cata_env_from_locals` adds
+fn cata_env_from_params([I] I [Op] [I] {S Op} B)->(* [Op] [I] {S Op}) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (tup $2 $3 $4)
     (let ((ep (+ 2 (list_len $2))))
       (@cata_env_from_params $0 (+ $1 1)
         (list_push $2 (@op_param $1))
         (list_push $3 (get_or $0 $1 1))
-        (map_put $4 (str_concat "__outer_p" (i64_to_str $1)) (@op_param ep)))))
+        (if $5 $4 (map_put $4 (@outer_param $1) (@op_param ep))) $5)))
 
 fn cata_env_from_locals(RegState [S] I {S Op} [Op] [I] {S Op})->(* [Op] [I] {S Op}) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
   (if (>= $2 (list_len $1)) (tup $4 $5 $6)
@@ -3835,28 +4131,21 @@ fn lower_cata_step_arms(RegState [(* S RecShape)] [I] I {I (* [S] I)} {S Op} I [
             (sp0 (@rs_emit r1 "copy" (list Op (@op_bparam 0)) svty))
             (rs2 (.0 sp0))
             (spay (.1 sp0))
+            (nf (if (> (.0 sh) 1) (list_len (.2 sh)) (if (> (list_len binders) 1) 1 (list_len binders))))
             (loc_r
-              (if (== (.0 sh) 0)
-                (ok (+ S (* RegState {S Op})) (tup rs2 $5))
-                (if (== (.0 sh) 1)
-                  (if (== (list_len binders) 0)
+             (if (!= (list_len binders) nf)
+              (err (+ S (* RegState {S Op}))
+                (@syntax_err (@fa_span (.2 (.0 rs2)) bfid)
+                  (@cat5 "pattern has " (i64_to_str (list_len binders)) " binders, variant has " (i64_to_str nf) " fields")))
+              (if (< (.0 sh) 2)
+                (let ((bn (get_or binders 0 "_")))
+                  (if (== bn "_")
                     (ok (+ S (* RegState {S Op})) (tup rs2 $5))
-                    (let ((bn (get_or binders 0 "")))
-                      (if (== bn "_")
-                        (ok (+ S (* RegState {S Op})) (tup rs2 $5))
-                        (let ((vl (if (.1 sh) (@cata_fetch_dp rs2 spay $6) (tup rs2 spay))))
-                          (ok (+ S (* RegState {S Op})) (tup (.0 vl) (map_put $5 bn (.1 vl))))))))
-                  (let ((fs (.2 sh)))
-                    (if (!= (list_len binders) (list_len fs))
-                      (err (+ S (* RegState {S Op}))
-                        (@syntax_err (@fa_span (.2 (.0 rs2)) bfid)
-                          (@cat5 "pattern has " (i64_to_str (list_len binders)) " binders, variant has " (i64_to_str (list_len fs)) " fields")))
-                      (ok (+ S (* RegState {S Op})) (@cata_bind_tup_fields rs2 spay binders fs 0 $6 $5)))))))
+                    (let ((vl (if (.1 sh) (@cata_fetch_dp rs2 spay $6) (tup rs2 spay))))
+                      (ok (+ S (* RegState {S Op})) (tup (.0 vl) (map_put $5 bn (.1 vl)))))))
+                (ok (+ S (* RegState {S Op})) (@cata_bind_tup_fields rs2 spay binders (.2 sh) 0 $6 $5)))))
             (lr loc_r?)
-            (rs3 (.0 lr))
-            (rw (@rewrite_outer_form (.2 (.0 rs3)) bfid 10000000))
-            (rs4 (@rs_with_ms rs3 (@ms_with_fa (.0 rs3) (.0 rw))))
-            (rv (@lower_expr rs4 (.1 rw) (.1 lr) (- $9 1))?))
+            (rv (@lower_expr (.0 lr) bfid (.1 lr) (- $9 1))?))
         (@lower_cata_step_arms (.0 rv) $1 $2 (+ $3 1) $4 $5 $6
           (list_push $7 (tup (.1 ab) (list Op)))
           (list_push $8 (tup (.11 (.0 rv)) (.1 rv))) (- $9 1)))))
@@ -3869,26 +4158,29 @@ fn lower_cata(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
             (rs1 (.0 rsc))
             (scrut (.1 rsc))
             (sty (@rs_op_ty rs1 scrut))
-            (rcks (map_keys (.4 (.1 (.0 rs1)))))
-            (fnd (@find_rec_adt_by_arena rcks 0 (.4 (.1 (.0 rs1))) sty)))
-        (if (== (.0 fnd) false)
-          (err (@syntax_err (@fa_span (.2 (.0 rs1)) (get_or $1 1 0))
-                 (str_concat "'cata' scrutinee must be a recursive ADT value, got " (@tp_display (.0 (.0 rs1)) sty 10000000))))
-          (let ((rm (.1 fnd))
-                (rdf (@lower_expr rs1 (get_or $1 2 0) $3 (- $4 1))?)
-                (rs2 (.0 rdf))
-                (def_op (.1 rdf))
-                (res_ty (@rs_op_ty rs2 def_op))
+            (tp (.0 (.0 rs1)))
+            (te (.1 (.0 rs1)))
+            (fa (.2 (.0 rs1)))
+            (recs (@recursive_types te sty fa $1 3)))
+        (if (== (list_len recs) 0)
+          (err (@syntax_err (@fa_span fa (get_or $1 1 0))
+                 (str_concat "'cata' scrutinee must be a recursive ADT value, got " (@tp_display tp sty 10000000))))
+          (let ((_ (@check_same_fields te recs $2)?)
+                (rm (@rec_named te (get_or recs 0 "")))
                 (ac (- (list_len $1) 3))
                 (vc (list_len (.1 rm))))
             (if (!= ac vc)
               (err (@syntax_err $2 (@cat7 "non-exhaustive 'cata' on '" (.0 rm) "': expected "
                      (i64_to_str vc) " variant arms, got " (i64_to_str ac) "")))
-              (let ((ord (@order_match_arms (.1 (.0 rs2)) (.2 (.0 rs2)) $1 3 3 "cata" (map_new I (* [S] I)))?)
+              (let ((ord (@order_match_arms (tup te fa (@tp_args tp (.2 rm)) recs 0 "cata") $1 3 3 (map_new I Arm) (list LooseArm))?)
+                    (rdf (@lower_expr rs1 (get_or $1 2 0) $3 (- $4 1))?)
+                    (rs2 (.0 rdf))
+                    (def_op (.1 rdf))
+                    (res_ty (@rs_op_ty rs2 def_op))
                     (rdp (@tp_list (.0 (.0 rs2)) res_ty))
                     (dp_ty (.1 rdp))
                     (rs3 (@rs_with_ms rs2 (@ms_with_tp (.0 rs2) (.0 rdp))))
-                    (ep1 (@cata_env_from_params (.3 rs3) 0 (list Op def_op) (list I res_ty) (map_new S Op)))
+                    (ep1 (@cata_env_from_params (.3 rs3) 0 (list Op def_op) (list I res_ty) (map_new S Op) (.0 (.14 rs3))))
                     (ep2 (@cata_env_from_locals rs3 (map_keys $3) 0 $3 (.0 ep1) (.1 ep1) (.2 ep1)))
                     (env_ops (.0 ep2))
                     (env_tys (.1 ep2))
@@ -3899,7 +4191,7 @@ fn lower_cata(RegState [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $4 0) 
                     (ms_s0 (.0 ns))
                     (ms_s1 (@ms_put_sig ms_s0 step_nm step_ps dp_ty))
                     (svtys (@tp_args (.0 ms_s1) (.2 rm)))
-                    (srb0 (@rs_new ms_s1 true step_nm step_ps dp_ty (.5 rs3) false))
+                    (srb0 (@rs_with_author (@rs_new ms_s1 true step_nm step_ps dp_ty (.5 rs3) false) (@author_of rs3)))
                     (sra (@lower_cata_step_arms srb0 (.1 rm) svtys 0 ord base_loc res_ty (list BrTgt) (list (* I Op)) (- $4 1))?)
                     (sjb (@rs_alloc_block (.0 sra) (list I res_ty)))
                     (sr1 (@rs_set_term (.0 sjb) 0 (@tm_match (@op_param 1) (.1 sra))))
@@ -3955,11 +4247,19 @@ fn lower_tuple(RegState [I] I {S Op} [Op] [I] I I)->(+ S (* RegState Op)) ~ (if 
           (if (> parts (@MAX_TYPE_PARTS)) (err (@size_err (@fa_span (.2 (.0 $0)) form) 1))
             (@lower_tuple (.0 re) $1 (+ $2 1) $3 (list_push $4 (.1 re)) (list_push $5 ty) parts (- $7 1)))))))
 
+; The value of the last expression. The others stand for what they do, so they must be unit: a comparison without `assert` or a
+; result that nobody looks at would vanish without a word.
 fn lower_expr_seq(RegState [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (if (>= $2 (list_len $1)) (ok (tup $0 $4))
-      (let ((re (@lower_expr $0 (get_or $1 $2 0) $3 (- $5 1))?))
-        (@lower_expr_seq (.0 re) $1 (+ $2 1) $3 (.1 re) (- $5 1)))))
+      (let ((re (@lower_expr $0 (get_or $1 $2 0) $3 (- $5 1))?)
+            (rs (.0 re))
+            (ty (@rs_op_ty rs (.1 re))))
+        (if (& (< (+ $2 1) (list_len $1)) (> ty 1))
+          (err (@diag_at "E_DISCARD" (@fa_span (.2 (.0 rs)) (get_or $1 $2 0))
+            (@cat3 "this value (" (@tp_display (.0 (.0 rs)) ty 10000000)
+              ") would be thrown away, only the last one counts: use it, assert it, or drop it with (let ((_ EXPR)) ...)")))
+          (@lower_expr_seq rs $1 (+ $2 1) $3 (.1 re) (- $5 1))))))
 
 fn lower_let_binds(RegState [I] I Span {S Op} I)->(+ S (* RegState {S Op})) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
@@ -3976,7 +4276,8 @@ fn lower_let_binds(RegState [I] I Span {S Op} I)->(+ S (* RegState {S Op})) ~ (i
             (let ((vs (@fa_sym fa (get_or pair 0 0))))
               (if (== (.0 vs) false)
                 (err (@syntax_err psp "'let' variable name must be a symbol"))
-                (let ((rv (@lower_expr $0 (get_or pair 1 0) $4 (- $5 1))?))
+                (let ((_ (@check_binder (.1 vs) (@fa_span fa (get_or pair 0 0)))?)
+                      (rv (@lower_expr $0 (get_or pair 1 0) $4 (- $5 1))?))
                   (@lower_let_binds (.0 rv) $1 (+ $2 1) $3 (map_put $4 (.1 vs) (.1 rv)) (- $5 1))))))))))
 
 fn lower_unp_fields(RegState Op [I] [I] I {S Op})->(+ S (* RegState {S Op})) ~ (if (> (list_len $2) $4) (ssub (list_len $2) $4) 0):
@@ -3988,7 +4289,8 @@ fn lower_unp_fields(RegState Op [I] [I] I {S Op})->(+ S (* RegState {S Op})) ~ (
         (err (@syntax_err (@fa_span fa bf) "'unp' binder must be a symbol"))
         (if (== (.1 bs) "_")
           (@lower_unp_fields $0 $1 $2 $3 (+ $4 1) $5)
-          (let ((pr (@rs_emit_full $0 "proj" $4 0 0 "" b"" (list Op $1) (get_or $3 $4 0))))
+          (let ((_ (@check_binder (.1 bs) (@fa_span fa bf))?)
+                (pr (@rs_emit_full $0 "proj" $4 0 0 "" b"" (list Op $1) (get_or $3 $4 0))))
             (@lower_unp_fields (.0 pr) $1 $2 $3 (+ $4 1) (map_put $5 (.1 bs) (.1 pr))))))))
 
 fn lower_pipe_steps(RegState [I] I S {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $6 0) $6 0):
@@ -4042,21 +4344,14 @@ fn lower_putfield_pairs(RegState I [I] I Op {I B} {S Op} I)->(+ S (* RegState Op
                         (err (+ S (* RegState Op)) (@syntax_err (@fa_span (.2 (.0 rs1)) vf) "putfield value must match field type (i64 or bool for B)"))
                         (ok (+ S (* RegState Op)) (tup rs1 v0)))))
                 (vp vr?)
+                (_ (@check_field_literal pf (.1 vp) (@fa_span (.2 (.0 (.0 vp))) vf))?)
                 (nw (@emit_replace_field (.0 vp) pf $4 (.1 vp))))
             (@lower_putfield_pairs (.0 nw) $1 $2 (+ $3 2) (.1 nw) (map_put $5 (.0 pf) true) $6 (- $7 1)))))))
 
-fn cas_check_uniform([S] I {S PField} I I)->B ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) true
-    (let ((pf (get_or $2 (get_or $0 $1 "") (tup 0 0 0))))
-      (if (& (== (.1 pf) $3) (== (.2 pf) $4))
-        (@cas_check_uniform $0 (+ $1 1) $2 $3 $4)
-        false)))
-
-fn cas_find_off0([S] I {S PField})->(* B PField) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup false (tup 0 0 0))
-    (let ((pf (get_or $2 (get_or $0 $1 "") (tup -1 0 0))))
-      (if (== (.0 pf) 0) (tup true pf)
-        (@cas_find_off0 $0 (+ $1 1) $2))))
+fn same_kind(B S {S PField} PField)->B:(let ((f (get_or $2 $1 $3))) (& $0 (== (.1 f) (.1 $3)) (== (.2 f) (.2 $3))))
+fn first_field(PField S {S PField})->PField:(let ((f (get_or $2 $1 $0))) (if (== (.3 f) 0) f $0))
+; `cas` finds a field by its number alone
+fn in_a_row(B S {S PField} PField)->B:(let ((f (get_or $2 $1 $3))) (& $0 (== (.0 f) (w* (.3 f) (.1 f)))))
 
 fn lower_cas(RegState [I] {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
   (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
@@ -4069,12 +4364,13 @@ fn lower_cas(RegState [I] {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
           ((_) (err (@syntax_err (@fa_span fa lf) "unknown packed record")))
           ((fmap)
             (let ((fks (map_keys fmap))
-                  (f0 (@cas_find_off0 fks 0 fmap)))
-              (if (== (.0 f0) false)
+                  (pf (fold fks (tup 0 0 0 0) @first_field fmap)))
+              (if (== (list_len fks) 0)
                 (err (@syntax_err (@fa_span fa lf) "empty packed record"))
-                (let ((pf (.1 f0)))
-                  (if (== (@cas_check_uniform fks 0 fmap (.1 pf) (.2 pf)) false)
-                    (err (@syntax_err (@fa_span fa lf) "cas requires identically typed fields"))
+                (if (! (fold fks true @same_kind fmap pf))
+                  (err (@syntax_err (@fa_span fa lf) "cas requires identically typed fields"))
+                  (if (! (fold fks true @in_a_row fmap pf))
+                    (err (@syntax_err (@fa_span fa lf) (@cat3 "'cas' needs the fields of '" (.1 ls) "' side by side from bit 0, in the order they are declared")))
                     (let ((cnt (@op_i64 (list_len fks)))
                           (r_orig (@lower_expr $0 (get_or $1 2 0) $2 (- $3 1))?)
                           (r_idx  (@lower_expr (.0 r_orig) (get_or $1 3 0) $2 (- $3 1))?)
@@ -4087,7 +4383,8 @@ fn lower_cas(RegState [I] {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
                           (repv (.1 r_rep)))
                       (if (| (!= (@rs_op_ty rs1 orig) 3) (!= (@rs_op_ty rs1 idx) 3) (!= (@rs_op_ty rs1 expv) (@pf_ty pf)))
                         (err (@syntax_err (@fa_span (.2 (.0 rs1)) (get_or $1 2 0)) "cas expects i64 word, i64 index and typed field values"))
-                        (let ((lo (@rs_emit rs1 "ge" (list Op idx (@op_i64 0)) 2))
+                        (let ((_ (@check_field_literal pf expv (@fa_span (.2 (.0 rs1)) (get_or $1 4 0)))?)
+                              (lo (@rs_emit rs1 "ge" (list Op idx (@op_i64 0)) 2))
                               (hi (@rs_emit (.0 lo) "lt" (list Op idx cnt) 2))
                               (val (@rs_emit (.0 hi) "and" (list Op (.1 lo) (.1 hi)) 2))
                               (sh (@rs_emit (.0 val) "wmul" (list Op idx (@op_i64 (.1 pf))) 3))
@@ -4159,10 +4456,27 @@ fn lower_txn(RegState [I] Span {S Op} I I)->(+ S (* RegState Op)) ~ (if (> $5 0)
                       (rn (@rs_emit (.0 fl) "sel" (list Op cm (.1 i0) (.1 fl)) sty)))
                   (ok (@rs_emit (.0 rn) "tup" (list Op cm (.1 wd) (.1 rn)) (.1 tt)))))))))))
 
+; A number in the source that doesn't fit its place would be cut or replaced without a word.
+fn check_range(Op I I Span)->(+ S U):
+  (if (| (!= (.0 $0) 2) (& (>= (.1 $0) $1) (<= (.1 $0) $2))) (ok ())
+    (err (@syntax_err $3 (@cat4 "integer outside " (i64_to_str $1) " to " (i64_to_str $2)))))
+; the literals of a list that stands right in the form
+fn check_byte_list([FNode] I)->(+ S U):
+  (let ((nd (@fa_get $0 $1))
+        (head (@fa_sym $0 (get_or (.3 nd) 0 -1)))
+        (is_list (& (== (.0 nd) 3) (.0 head) (| (== (.1 head) "list") (== (.1 head) "list_of")))))
+    (if is_list (fold (.3 nd) (ok (+ S U) ()) @check_byte $0) (ok ())))
+fn check_byte((+ S U) I [FNode])->(+ S U):
+  (let ((_ $0?)
+        (word (@fa_sym $2 $1))
+        (number (@parse_compact_i64 (.1 word))))
+    (@check_range (if (& (.0 word) (.0 number)) (@op_i64 (.1 number)) (@op_unit)) 0 255 (@fa_span $2 $1)))
+
 fn lower_pack4_lanes(RegState [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $5 0) $5 0):
   (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (if (>= $2 4) (ok (tup $0 $4))
       (let ((rv (@lower_expr $0 (get_or $1 (+ $2 1) 0) $3 (- $5 1))?)
+            (_ (@check_range (.1 rv) -32768 32767 (@fa_span (.2 (.0 $0)) (get_or $1 (+ $2 1) 0)))?)
             (lo (@rs_emit (.0 rv) "lt" (list Op (.1 rv) (@op_i64 -32768)) 2))
             (c1 (@rs_emit (.0 lo) "sel" (list Op (.1 lo) (@op_i64 -32768) (.1 rv)) 3))
             (hi (@rs_emit (.0 c1) "gt" (list Op (.1 c1) (@op_i64 32767)) 2))
@@ -4300,13 +4614,14 @@ fn rec_ctor_tup_fields(RegState RecAdt [Op] [(* B I)] I (* B Op) [Op] [I] I)->(+
 
 fn parse_ctype_fids(ModState [I] [I])->(+ S (* ModState [I])):
   (let ((rl (@parse_ctype_list (.0 (.1 $0)) (.2 $0) $1 0 $2 10000000)?)
-        (te1 (@tenv_with_cty (.1 $0) (.0 rl))))
-    (ok (tup (@ms_with_tp_te $0 (.0 $0) te1) (.1 rl))))
+        (sl (@cty_subst_list (.0 rl) (.1 rl) 0 (.11 $0) (list I) 10000000))
+        (te1 (@tenv_with_cty (.1 $0) (.0 sl))))
+    (ok (tup (@ms_with_tp_te $0 (.0 $0) te1) (.1 sl))))
 
 fn lower_adt_ctor(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $6 0) $6 0):
   (if (<= $6 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (match (map_get (.5 (.1 (.0 $0))) $1)
-      ((_) (err (@syntax_err $4 (@cat3 "unknown ADT constructor '" $1 "'"))))
+      ((_) (err (@unknown_word (.1 (.0 $0)) "unknown ADT constructor" $1 $4)))
       ((ci)
         (let ((adt_nm (.0 ci))
               (vidx (.1 ci)))
@@ -4324,19 +4639,8 @@ fn lower_adt_ctor(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (if (
                     (rs1 (.0 ta))
                     (targs (.1 ta))
                     (vstart (.2 ta))
-                    (adt_def (get_or (.3 (.1 (.0 rs1))) adt_nm (tup "" (list S) (list (* S I)))))
-                    (use_ret (& (== (list_len targs) 0)
-                                (> (list_len (.1 adt_def)) 0)
-                                (== (@tp_tag (.0 (.0 rs1)) (.4 rs1)) 11)
-                                (== (list_len (@tp_args (.0 (.0 rs1)) (.4 rs1))) (list_len (.2 adt_def)))))
-                    (st_r (if use_ret
-                            (ok (+ S (* RegState I)) (tup rs1 (.4 rs1)))
-                            (let ((ri (@resolve_adt_instance (.0 (.0 rs1)) (.1 (.0 rs1)) adt_nm targs $4)?))
-                              (ok (+ S (* RegState I))
-                                (tup (@rs_with_ms rs1 (@ms_with_tp_te (.0 rs1) (.0 ri) (.1 ri))) (.4 ri))))))
-                    (sr st_r?)
-                    (rs2 (.0 sr))
-                    (sum_ty (.1 sr))
+                    (known (@known_instance rs1 adt_nm targs $4)?)
+                    (rs2 (.0 known))
                     (vc (- (list_len $2) vstart))
                     (pay_r
                       (if (== vc 0)
@@ -4344,8 +4648,12 @@ fn lower_adt_ctor(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (if (
                         (if (== vc 1)
                           (@lower_expr rs2 (get_or $2 vstart 0) $5 (- $6 1))
                           (@lower_tuple rs2 $2 vstart $5 (list Op) (list I) 1 (- $6 1)))))
-                    (pr pay_r?))
-                (ok (@rs_emit_full (.0 pr) "inj" vidx sum_ty 0 "" b"" (list Op (.1 pr)) sum_ty))))
+                    (pr pay_r?)
+                    (pay_ty (@rs_op_ty (.0 pr) (.1 pr)))
+                    (st_r (if (== (.1 known) 0) (@infer_instance (.0 pr) $1 pay_ty $4) (ok (+ S (* RegState I)) (tup (.0 pr) (.1 known)))))
+                    (sr st_r?)
+                    (sum_ty (.1 sr)))
+                (ok (@rs_emit_full (.0 sr) "inj" vidx sum_ty 0 "" b"" (list Op (.1 pr)) sum_ty))))
             ((rm)
               (let ((rl (@lower_expr_list $0 $2 $3 $5 (list Op) (list I) (- $6 1))?)
                     (rs1 (.0 rl))
@@ -4421,7 +4729,8 @@ fn check_node_id_hex(S Span)->(+ S S):
 fn lower_call_target(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> $6 0) $6 0):
   (if (<= $6 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (if (== $1 "@self")
-      (let ((rl (@lower_expr_list $0 $2 $3 $5 (list Op) (list I) (- $6 1))?))
+      (let ((_ (@check_arm_call $0 "" $1 $4)?)
+            (rl (@lower_expr_list $0 $2 $3 $5 (list Op) (list I) (- $6 1))?))
         (ok (@rs_emit (.0 rl) "call_self" (.1 rl) (.4 (.0 rl)))))
       (if (@str_starts_with $1 "#")
         (let ((nh (@check_node_id_hex $1 $4)?)
@@ -4436,6 +4745,7 @@ fn lower_call_target(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (i
                   (rt (@resolve_form_types_list (.0 $0) (.3 bnd) 0 (list I))?)
                   (em (@ensure_monomorphized (.0 rt) base (.1 rt) $4 (.5 $0))?)
                   (spec (.1 em))
+                  (_ (@check_arm_call $0 spec $1 $4)?)
                   (rs1 (@rs_with_ms $0 (.0 em)))
                   (rl (@lower_expr_list rs1 $2 (+ $3 1) $5 (list Op) (list I) (- $6 1))?)
                   (rty (.1 (get_or (.4 (.0 (.0 rl))) spec (tup (list I) 0)))))
@@ -4446,25 +4756,36 @@ fn lower_call_target(RegState S [I] I Span {S Op} I)->(+ S (* RegState Op)) ~ (i
                   (atys (.2 rl)))
               (match (map_get (.3 (.0 rs1)) base)
                 ((_)
-                  (if (& (.1 rs1) (== base (.2 rs1)))
-                    (ok (@rs_emit rs1 "call_self" ops (.4 rs1)))
-                    (let ((rty (.1 (get_or (.4 (.0 rs1)) base (tup (list I) 0)))))
-                      (ok (@rs_emit_call_alias rs1 base ops rty)))))
+                  (let ((_ (@check_arm_call rs1 base $1 $4)?))
+                    (if (& (.1 rs1) (== base (.2 rs1)))
+                      (ok (@rs_emit rs1 "call_self" ops (.4 rs1)))
+                      (let ((rty (.1 (get_or (.4 (.0 rs1)) base (tup (list I) 0)))))
+                        (ok (@rs_emit_call_alias rs1 base ops rty))))))
                 ((tmpl)
                   (let ((inf (@infer_generic_targs (.0 (.0 rs1)) (.1 (.0 rs1)) tmpl atys false $4)?)
                         (ms2 (@ms_with_tp_te (.0 rs1) (.0 (.0 rs1)) (.0 inf)))
                         (em (@ensure_monomorphized ms2 base (.1 inf) $4 (.5 rs1))?)
                         (spec (.1 em))
+                        (_ (@check_arm_call rs1 spec $1 $4)?)
                         (rs2 (@rs_with_ms rs1 (.0 em)))
                         (rty (.1 (get_or (.4 (.0 rs2)) spec (tup (list I) 0)))))
                     (ok (@rs_emit_call_alias rs2 spec ops rty)))))))))))
 
 fn lower_variadic_bool(RegState S [I] I {S Op} Op I)->(+ S (* RegState Op)) ~ (if (> $6 0) $6 0):
   (if (<= $6 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
-    (if (>= $3 (list_len $2)) (ok (tup $0 $5))
+    ; one operand alone meets no operator that would check its type
+    (if (>= $3 (list_len $2)) (ok (if (== (@rs_op_ty $0 $5) 2) (tup $0 $5) (@rs_emit $0 $1 (list Op $5 (@op_bool (== $1 "and"))) 2)))
       (let ((rr (@lower_expr $0 (get_or $2 $3 0) $4 (- $6 1))?)
             (em (@rs_emit (.0 rr) $1 (list Op $5 (.1 rr)) 2)))
         (@lower_variadic_bool (.0 em) $1 $2 (+ $3 1) $4 (.1 em) (- $6 1)))))
+
+fn check_clamp(Op Op Op Span)->(+ S U):
+  (let ((low (== (.0 $1) 2)) (high (== (.0 $2) 2)))
+    (if (& low high (> (.1 $1) (.1 $2)))
+      (err (@syntax_err $3 (@cat4 "'clamp' has its lower bound " (i64_to_str (.1 $1)) " above its upper bound " (i64_to_str (.1 $2)))))
+      (if (& (== (.0 $0) 2) (!= low high))   ; two of the three are fixed, and the value is one of them
+        (err (@syntax_err $3 "'clamp' takes the value first: (clamp VALUE LOW HIGH)"))
+        (ok ()))))
 
 fn check_arity(S I I Span)->(+ S U):
   (if (== $1 $2) (ok ())
@@ -4533,6 +4854,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
             (ok (@rs_emit r7 "copy" (list Op (@op_bparam 0)) vty))))
         (("try" "?")
           (let ((_c (@check_arity $1 ac 1 $3)?)
+                (_ (@check_arm_return $0 $3)?)
                 (rs0 (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                 (rs1 (.0 rs0))
                 (scrut (.1 rs0))
@@ -4564,13 +4886,13 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
           (if (== ac 0)
             (err (@syntax_err $3 "'|>' requires at least a seed expression"))
             (let ((r0 (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
-                  (slot (str_concat "__pipe_" (i64_to_str (.12 (.0 r0))))))
+                  (slot (str_concat "__pipe " (i64_to_str (.12 (.0 r0))))))
               (@lower_pipe_steps (.0 r0) $2 2 slot $4 (.1 r0) f1))))
         (("ok" "some")
           (if (== ac 1)
             (let ((rv (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rv))
-                  (rty (.4 rs1))
+                  (rty (@result_type rs1))
                   (tp (.0 (.0 rs1))))
               (if (!= (@tp_tag tp rty) 11)
                 (err (@syntax_err $3 (@cat7 "1-arg '" $1 "' requires Option/Result function return type (or pass '("
@@ -4587,7 +4909,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
           (if (== ac 1)
             (let ((rv (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rv))
-                  (rty (.4 rs1))
+                  (rty (@result_type rs1))
                   (tp (.0 (.0 rs1))))
               (if (!= (@tp_tag tp rty) 11)
                 (err (@syntax_err $3 (str_concat "1-arg 'err' requires Result function return type (or pass '(err SumTy val)'), got " (@tp_display tp rty 10000000))))
@@ -4601,7 +4923,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
               (err (@syntax_err $3 "'err' expects 1 or 2 arguments")))))
         ("none"
           (if (== ac 0)
-            (let ((rty (.4 $0))
+            (let ((rty (@result_type $0))
                   (tp (.0 (.0 $0))))
               (if (!= (@tp_tag tp rty) 11)
                 (err (@syntax_err $3 "0-arg '(none)' requires Option function return type (or pass '(none O<T>)')"))
@@ -4669,6 +4991,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (rx (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                 (rl (@lower_expr (.0 rx) (get_or $2 2 0) $4 f1)?)
                 (rh (@lower_expr (.0 rl) (get_or $2 3 0) $4 f1)?)
+                (_ (@check_clamp (.1 rx) (.1 rl) (.1 rh) $3)?)
                 (cl (@rs_emit (.0 rh) "lt" (list Op (.1 rx) (.1 rl)) 2))
                 (t1 (@rs_emit (.0 cl) "sel" (list Op (.1 cl) (.1 rl) (.1 rx)) 3))
                 (ch (@rs_emit (.0 t1) "gt" (list Op (.1 t1) (.1 rh)) 2)))
@@ -4720,6 +5043,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
         (("u8_list_to_bytes" "bytes_from_u8_list")
           (let ((_c (@check_arity $1 ac 1 $3)?)
                 (rx (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+                (_ (@check_byte_list fa (get_or $2 1 0))?)
                 (sh (@synth_u8_list_to_bytes (.0 (.0 rx)) f1)?))
             (ok (@rs_emit_call_alias (@rs_with_ms (.0 rx) (.0 sh)) (.1 sh) (list Op (.1 rx)) 4))))
         ("untag"
@@ -4734,8 +5058,9 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
               (if (> tb 30)
                 (err (@syntax_err (@fa_span fa (get_or $2 2 0)) "'rescale' to_bits must be 0..=30"))
                 (let ((rv (@lower_expr $0 (get_or $2 3 0) $4 f1)?))
-                  (if (== fb tb) (ok rv)
-                    (if (> fb tb)
+                  ; a value of another type goes on to the check of an operator that takes numbers
+                  (if (& (== fb tb) (== (@rs_op_ty (.0 rv) (.1 rv)) 3)) (ok rv)
+                    (if (>= fb tb)
                       (ok (@rs_emit (.0 rv) "shr" (list Op (.1 rv) (@op_i64 (- fb tb))) 3))
                       (ok (@emit_smul (.0 rv) (.1 rv) (@op_i64 (<< 1 (- tb fb))))))))))))
         ("pack4"
@@ -4774,6 +5099,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
         ("bytes_rep"
           (let ((_c (@check_arity $1 ac 3 $3)?)
                 (rb (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+                (_ (@check_range (.1 rb) 0 255 (@fa_span fa (get_or $2 1 0)))?)
                 (rc (@lower_expr (.0 rb) (get_or $2 2 0) $4 f1)?)
                 (fa1 (.2 (.0 (.0 rc))))
                 (cap (@parse_u32_form fa1 (get_or $2 3 0) "'bytes_rep' max_cap must be literal 1..=1048576")?))
@@ -4898,11 +5224,11 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                       (cops (@append_ops (list Op (.1 rxs) (.1 rin)) (.1 re) 0)))
                   (ok (@rs_emit_call_alias rs3 (.1 sh) cops acty)))))))
         (("&" "and")
-          (if (== ac 0) (ok (tup $0 (@op_bool true)))
+          (if (== ac 0) (err (@syntax_err $3 (@cat3 "'" $1 "' needs operands")))
             (let ((r0 (@lower_expr $0 (get_or $2 1 0) $4 f1)?))
               (@lower_variadic_bool (.0 r0) "and" $2 2 $4 (.1 r0) f1))))
         (("|" "or")
-          (if (== ac 0) (ok (tup $0 (@op_bool false)))
+          (if (== ac 0) (err (@syntax_err $3 (@cat3 "'" $1 "' needs operands")))
             (let ((r0 (@lower_expr $0 (get_or $2 1 0) $4 f1)?))
               (@lower_variadic_bool (.0 r0) "or" $2 2 $4 (.1 r0) f1))))
         (("!" "not")
@@ -4963,11 +5289,14 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                 (wid (@parse_u32_form fa (get_or $2 3 0) "field offset and width must be unsigned integer literals")?))
             (if (| (>= off 64) (== wid 0) (> wid (- 64 off)))
               (err (@syntax_err $3 "empty or out-of-range i64 bit field"))
-              (let ((pf (tup off wid 0))
+              (let ((pf (tup off wid 0 0))
                     (rw (@lower_expr $0 (get_or $2 1 0) $4 f1)?))
                 (if (== $1 "bits")
                   (ok (@emit_read_field (.0 rw) pf (.1 rw)))
-                  (let ((rv (@lower_expr (.0 rw) (get_or $2 4 0) $4 f1)?))
+                  ; the bits have no sign, so -1 may stand for all ones
+                  (let ((rv (@lower_expr (.0 rw) (get_or $2 4 0) $4 f1)?)
+                        (as (if (& (== (.0 (.1 rv)) 2) (< (.1 (.1 rv)) 0)) (tup off wid 1 0) pf))
+                        (_ (@check_field_literal as (.1 rv) (@fa_span (.2 (.0 (.0 rv))) (get_or $2 4 0)))?))
                     (ok (@emit_replace_field (.0 rv) pf (.1 rw) (.1 rv)))))))))
         ("b2i"
           (let ((_c (@check_arity $1 ac 1 $3)?)
@@ -5173,7 +5502,8 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                   (rl (@lower_expr_list (@rs_with_ms $0 (.0 rt)) $2 3 $4 (list Op) (list I) f1)?))
               (ok (@rs_emit_full (.0 rl) "hole" hid (.1 rt) 0 "" b"" (.1 rl) (.1 rt))))))
         ("call_self"
-          (let ((rl (@lower_expr_list $0 $2 1 $4 (list Op) (list I) f1)?))
+          (let ((_ (@check_arm_call $0 "" $1 $3)?)
+                (rl (@lower_expr_list $0 $2 1 $4 (list Op) (list I) f1)?))
             (ok (@rs_emit (.0 rl) "call_self" (.1 rl) (.4 (.0 rl))))))
         ("call_scc"
           (if (== ac 0)
@@ -5202,7 +5532,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                            (tty (@rs_op_ty rs1 (.1 rt)))
                            (fty (if (== (@tp_tag (.0 (.0 rs1)) tty) 10) (get_or (@tp_args (.0 (.0 rs1)) tty) (.1 rn) 0) 0)))
                        (ok (@rs_emit_full rs1 "proj" (.1 rn) 0 0 "" b"" (list Op (.1 rt)) fty)))
-                     (err (@syntax_err $3 (@cat3 "unknown operator or expression head '" $1 "'")))))
+                     (err (@unknown_word (.1 (.0 $0)) "unknown operator or expression head" $1 $3))))
                  (let ((ao (@bin_arith_op_name $1)))
                    (if (> (str_len ao) 0)
                      (let ((_c (@check_arity $1 ac 2 $3)?)
@@ -5217,7 +5547,7 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                            (ok (@rs_emit (.0 rb) co (list Op (.1 ra) (.1 rb)) 2)))
                          (if (| (@str_starts_with $1 "@") (@str_starts_with $1 "#"))
                            (@lower_call_target $0 $1 $2 1 $3 $4 f1)
-                           (err (@syntax_err $3 (@cat3 "unknown operator or expression head '" $1 "'")))))))))))))))
+                           (err (@unknown_word (.1 (.0 $0)) "unknown operator or expression head" $1 $3))))))))))))))
 
 fn lower_expr(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
   (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
@@ -5230,6 +5560,9 @@ fn rs_fault(RegState)->I:
   (let ((tp (.0 (.0 $0))))
     (if (!= (.1 (.13 $0)) 0) (.1 (.13 $0)) (if (!= (.1 (.4 tp)) 0) (.1 (.4 tp)) (.1 (.5 tp)))))
 
+; whether the type $1 has a variant without a value and a second one
+fn is_option(RegState I)->B:
+  (let ((vs (@tp_args (.0 (.0 $0)) $1))) (& (== (@tp_tag (.0 (.0 $0)) $1) 11) (== (list_len vs) 2) (== (get_or vs 0 0) 1)))
 fn lower_form(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
   (if (<= $3 0) (err (@diag_raw "E_COMPACT_SYNTAX" "fuel exhausted"))
     (let ((fa (.2 (.0 $0)))
@@ -5250,52 +5583,46 @@ fn lower_form(RegState I {S Op} I)->(+ S (* RegState Op)) ~ (if (> $3 0) $3 0):
              (if (| (== s "null") (== s "unit")) (ok (tup $0 (@op_unit)))
                (if (== s "true") (ok (tup $0 (@op_bool true)))
                  (if (== s "false") (ok (tup $0 (@op_bool false)))
-                   (if (| (== s "$ret") (== s "$r")) (ok (tup $0 (@op_ret)))
-                     (if (& (== s "none")
-                            (== (@tp_tag (.0 (.0 $0)) (.4 $0)) 11)
-                            (== (list_len (@tp_args (.0 (.0 $0)) (.4 $0))) 2)
-                            (== (get_or (@tp_args (.0 (.0 $0)) (.4 $0)) 0 0) 1))
-                       (ok (@rs_emit_full $0 "inj" 0 (.4 $0) 0 "" b"" (list Op (@op_unit)) (.4 $0)))
+                   (if (| (== s "$ret") (== s "$r"))
+                     (if (.0 (.14 $0))
+                       (err (@diag_at "E_NAME" sp (@cat5 "'" s "' can't be read in an arm of 'cata': bind it before, (let ((r " s ")) (cata …))")))
+                       (ok (tup $0 (@op_ret))))
+                     (if (if (== s "none") (@is_option $0 (@result_type $0)) false)
+                       (let ((rty (@result_type $0))) (ok (@rs_emit_full $0 "inj" 0 rty 0 "" b"" (list Op (@op_unit)) rty)))
                        (if (@str_starts_with s "$")
-                         (let ((rn (@parse_u32_lit (@s_slice s 1 (str_len s)))))
-                           (if (.0 rn) (ok (tup $0 (@op_param (.1 rn))))
+                         (let ((rn (@parse_u32_lit (@s_slice s 1 (str_len s))))
+                               (arity (.2 (@author_of $0))))
+                           (if (.0 rn)
+                             (if (< (.1 rn) arity)
+                               (ok (tup $0 (if (.0 (.14 $0)) (get_or $2 (@outer_param (.1 rn)) (@op_unit)) (@op_param (.1 rn)))))
+                               (err (@diag_at "E_NAME" sp (@cat5 "parameter '" s "' out of range (arity " (i64_to_str arity) ")"))))
                              (err (@syntax_err sp (@cat3 "invalid parameter '" s "'")))))
+                         ; out here the numbers belong to the blocks that this lowering makes, which nobody sees
                          (if (@str_starts_with s "^")
-                           (let ((rn (@parse_u32_lit (@s_slice s 1 (str_len s)))))
-                             (if (.0 rn) (ok (tup $0 (@op_bparam (.1 rn))))
-                               (err (@syntax_err sp (@cat3 "invalid block param '" s "'")))))
+                           (err (@syntax_err sp (@cat3 "'" s "' is a block parameter, which has a meaning only inside 'cfg'")))
                            (if (@str_starts_with s "%")
-                             (let ((rn (@parse_u32_lit (@s_slice s 1 (str_len s)))))
-                               (if (.0 rn) (ok (tup $0 (@op_reg (.1 rn))))
-                                 (err (@syntax_err sp (@cat3 "invalid SSA register '" s "'")))))
+                             (err (@syntax_err sp (@cat3 "'" s "' is a register, which has a meaning only inside 'cfg'")))
                              (let ((ri (@parse_compact_i64 s)))
                                (if (.0 ri)
                                  (ok (tup $0 (@op_i64 (.1 ri))))
                                  (match (map_get $2 s)
                                    ((_)
                                      (match (map_get (.5 (.1 (.0 $0))) s)
-                                       ((_) (err (@syntax_err sp (@cat3 "unbound identifier or invalid literal '" s "'"))))
+                                       ((_) (err (@unknown_word (.1 (.0 $0)) "unbound identifier or invalid literal" s sp)))
                                        ((ci)
                                          (let ((anm (.0 ci))
                                                (vidx (.1 ci)))
                                            (match (map_get (.4 (.1 (.0 $0))) anm)
                                              ((_)
-                                               (let ((adt (get_or (.3 (.1 (.0 $0))) anm (tup "" (list S) (list (* S I)))))
-                                                     (rty (.4 $0))
-                                                     (tp (.0 (.0 $0)))
-                                                     (use_ret (& (> (list_len (.1 adt)) 0)
-                                                                 (== (@tp_tag tp rty) 11)
-                                                                 (== (list_len (@tp_args tp rty)) (list_len (.2 adt)))
-                                                                 (== (get_or (@tp_args tp rty) vidx 0) 1))))
-                                                 (if use_ret
-                                                   (ok (@rs_emit_full $0 "inj" vidx rty 0 "" b"" (list Op (@op_unit)) rty))
-                                                   (let ((ra (@resolve_adt_instance tp (.1 (.0 $0)) anm (list I) sp)?)
-                                                         (vtys (.3 ra))
-                                                         (sty (.4 ra)))
-                                                     (if (!= (get_or vtys vidx 0) 1)
-                                                       (err (@syntax_err sp (@cat4 "variant '" s "' requires payload of type " (@tp_display (.0 ra) (get_or vtys vidx 0) 10000000))))
-                                                       (let ((rs1 (@rs_with_ms $0 (@ms_with_tp_te (.0 $0) (.0 ra) (.1 ra)))))
-                                                         (ok (@rs_emit_full rs1 "inj" vidx sty 0 "" b"" (list Op (@op_unit)) sty))))))))
+                                               (let ((known (@known_instance $0 anm (list I) sp)?)
+                                                     (st_r (if (== (.1 known) 0) (@infer_instance (.0 known) s 1 sp) (ok (+ S (* RegState I)) known)))
+                                                     (sr st_r?)
+                                                     (sty (.1 sr))
+                                                     (tp (.0 (.0 (.0 sr))))
+                                                     (need (get_or (@tp_args tp sty) vidx 0)))
+                                                 (if (!= need 1)
+                                                   (err (@syntax_err sp (@cat4 "variant '" s "' requires payload of type " (@tp_display tp need 10000000))))
+                                                   (ok (@rs_emit_full (.0 sr) "inj" vidx sty 0 "" b"" (list Op (@op_unit)) sty)))))
                                              ((rm)
                                                (let ((sh (.1 (get_or (.1 rm) vidx (tup "" (tup 0 false (list (* B I))))))))
                                                  (if (!= (.0 sh) 0)
@@ -5328,7 +5655,12 @@ fn parse_tparam_syms([FNode] [I] I [S])->(+ S [S]) ~ (if (> (list_len $1) $2) (s
           (sy (@fa_sym $0 fid)))
       (if (== (.0 sy) false)
         (err (@syntax_err (@fa_span $0 fid) "type parameter must be an identifier"))
-        (@parse_tparam_syms $0 $1 (+ $2 1) (list_push $3 (.1 sy))))))
+        ; a lower-case spelling of a built-in type is read as that type wherever it stands
+        (if (! (@is_plain_type_name (.1 sy) (@fa_span $0 fid))?)
+          (err (@built_in_type (.1 sy) (@fa_span $0 fid)))
+          (if (@list_has_str $3 0 (.1 sy))
+            (err (@syntax_err (@fa_span $0 fid) (@cat3 "type parameter '" (.1 sy) "' stands twice")))
+            (@parse_tparam_syms $0 $1 (+ $2 1) (list_push $3 (.1 sy))))))))
 
 fn parse_opt_tparams([Tok] I [FNode])->(+ S (* [FNode] [S] I)):
   (if (& (< $1 (list_len $0)) (== (.0 (@tok_get $0 $1)) 2))
@@ -5389,37 +5721,41 @@ fn parse_mock_kv_pairs([FNode] [I] I S {S Bytes})->(+ S {S Bytes}) ~ (if (> (lis
             (err (@syntax_err (.4 knd) (str_concat $3 " mock key must be string")))
             (if (!= (.0 vnd) 2)
               (err (@syntax_err (.4 vnd) (str_concat $3 " mock value must be b\"...\"")))
-              (@parse_mock_kv_pairs $0 $1 (+ $2 1) $3 (map_put $4 (.1 knd) (.2 vnd)))))))))
+              (match (map_get $4 (.1 knd))
+                ((_) (@parse_mock_kv_pairs $0 $1 (+ $2 1) $3 (map_put $4 (.1 knd) (.2 vnd))))
+                ((_) (err (@syntax_err (.4 knd) (@cat4 $3 " mock has the key '" (.1 knd) "' twice")))))))))))
 
-fn parse_mock_entries([FNode] [I] I Span Mocks)->(+ S Mocks) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
-  (if (>= $2 (list_len $1)) (ok $4)
+fn parse_mock_entries([FNode] [I] I Mocks)->(+ S Mocks) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
+  (if (>= $2 (list_len $1)) (ok $3)
     (let ((ef (get_or $1 $2 0))
           (end0 (@fa_get $0 ef))
           (esp (.4 end0))
           (kv (.3 end0)))
       (if (| (!= (.0 end0) 3) (== (list_len kv) 0))
-        (err (@syntax_err $3 "mock entry must be '(kind ...)'"))
-        (let ((ks (@fa_sym $0 (get_or kv 0 0))))
+        (err (@syntax_err esp "mock entry must be '(kind ...)'"))
+        (let ((ks (@fa_sym $0 (get_or kv 0 0))) (kind (.1 ks)))
           (if (== (.0 ks) false)
             (err (@syntax_err esp "mock kind must be a symbol"))
-            (case (.1 ks)
+           (if (| (& (== kind "clock") (.0 (.1 $3))) (& (== kind "rand") (.0 (.2 $3))))
+            (err (@syntax_err esp (@cat3 "'" kind "' stands twice in one 'mocks'")))
+            (case kind
               ("clock"
                 (let ((vs (@parse_mock_i64s $0 kv 1 "clock" (list I))?))
-                  (@parse_mock_entries $0 $1 (+ $2 1) $3
-                    (tup true (tup true vs) (.2 $4) (.3 $4) (.4 $4)))))
+                  (@parse_mock_entries $0 $1 (+ $2 1)
+                    (tup true (tup true vs) (.2 $3) (.3 $3) (.4 $3)))))
               ("rand"
                 (let ((vs (@parse_mock_i64s $0 kv 1 "rand" (list I))?))
-                  (@parse_mock_entries $0 $1 (+ $2 1) $3
-                    (tup true (.1 $4) (tup true vs) (.3 $4) (.4 $4)))))
+                  (@parse_mock_entries $0 $1 (+ $2 1)
+                    (tup true (.1 $3) (tup true vs) (.3 $3) (.4 $3)))))
               ("fs"
-                (let ((fm (@parse_mock_kv_pairs $0 kv 1 "fs" (.3 $4))?))
-                  (@parse_mock_entries $0 $1 (+ $2 1) $3
-                    (tup true (.1 $4) (.2 $4) fm (.4 $4)))))
+                (let ((fm (@parse_mock_kv_pairs $0 kv 1 "fs" (.3 $3))?))
+                  (@parse_mock_entries $0 $1 (+ $2 1)
+                    (tup true (.1 $3) (.2 $3) fm (.4 $3)))))
               ("net"
-                (let ((nm (@parse_mock_kv_pairs $0 kv 1 "net" (.4 $4))?))
-                  (@parse_mock_entries $0 $1 (+ $2 1) $3
-                    (tup true (.1 $4) (.2 $4) (.3 $4) nm))))
-              (_ (err (@syntax_err esp (@cat3 "unknown mock kind '" (.1 ks) "'"))))))))))
+                (let ((nm (@parse_mock_kv_pairs $0 kv 1 "net" (.4 $3))?))
+                  (@parse_mock_entries $0 $1 (+ $2 1)
+                    (tup true (.1 $3) (.2 $3) (.3 $3) nm))))
+              (_ (err (@syntax_err esp (@cat3 "unknown mock kind '" kind "'")))))))))))
 
 fn parse_opt_mocks([Tok] I [FNode])->(+ S (* [FNode] Mocks I)):
   (let ((tk (@tok_get $0 $1)))
@@ -5428,18 +5764,17 @@ fn parse_opt_mocks([Tok] I [FNode])->(+ S (* [FNode] Mocks I)):
             (nd (@fa_get (.0 rf) (.1 rf))))
         (if (!= (.0 nd) 3)
           (err (@syntax_err (.4 nd) "'mocks' expects '((clock ...) (rand ...) ...)'"))
-          (let ((mk (@parse_mock_entries (.0 rf) (.3 nd) 0 (.4 nd) (@empty_mocks))?)
+          (let ((mk (@parse_mock_entries (.0 rf) (.3 nd) 0 (@empty_mocks))?)
                 (non_e (| (.0 (.1 mk)) (.0 (.2 mk)) (> (map_len (.3 mk)) 0) (> (map_len (.4 mk)) 0))))
             (ok (tup (.0 rf) (tup non_e (.1 mk) (.2 mk) (.3 mk) (.4 mk)) (.2 rf))))))
       (ok (tup $2 (@empty_mocks) $1))))
 
 fn expect_tok_sym([Tok] I S)->(+ S (* S Span I)):
-  (if (>= $1 (list_len $0))
-    (err (@syntax_err (@eof_span $0) (str_concat "expected " $2)))
-    (let ((tk (@tok_get $0 $1)))
-      (if (== (.0 tk) 6)
-        (ok (tup (.1 tk) (.3 tk) (+ $1 1)))
-        (err (@syntax_err (.3 tk) (str_concat "expected " $2))))))
+  (let ((rf (@parse_form_at $0 $1 (list FNode) 10000000)?)
+        (nd (@fa_get (.0 rf) (.1 rf))))
+    (if (== (.0 nd) 0)
+      (ok (tup (.1 nd) (.4 nd) (.2 rf)))
+      (err (@syntax_err (.4 nd) (str_concat "expected " $2)))))
 
 fn is_tok_sym([Tok] I S)->B:
   (if (>= $1 (list_len $0)) false
@@ -5476,20 +5811,24 @@ fn parse_adt_variants_loop([Tok] I [FNode] [CTyNode] [(* S I)])->(+ S (* [FNode]
 fn repeat_cty(I I [I])->[I] ~ (if (> $1 0) $1 0):
   (if (<= $1 0) $2 (@repeat_cty $0 (- $1 1) (list_push $2 $0)))
 
-fn parse_fn_clauses([Tok] I [FNode] (* B I) (* B I) (* B I) (* B I))->(+ S (* [FNode] (* B I) (* B I) (* B I) (* B I) I)) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+fn second_clause(B S S Span)->(+ S U):
+  (if (! $0) (ok ())
+    (err (@syntax_err $3 (@cat6 "function '" $1 "' has two '" $2 "' clauses: write "
+      (if (== $2 "~") "one measure" "one, joined with (& A B)")))))
+fn parse_fn_clauses([Tok] I [FNode] (* B I) (* B I) (* B I) (* B I) S)->(+ S (* [FNode] (* B I) (* B I) (* B I) (* B I) I)) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (ok (tup $2 $3 $4 $5 $6 $1))
     (let ((tk (@tok_get $0 $1)))
       (if (!= (.0 tk) 6) (ok (tup $2 $3 $4 $5 $6 $1))
         (let ((s (.1 tk)))
           (if (| (== s "~") (== s "dec"))
-            (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
-              (@parse_fn_clauses $0 (.2 rf) (.0 rf) (tup true (.1 rf)) $4 $5 $6))
+            (let ((_ (@second_clause (.0 $3) $7 "~" (.3 tk))?) (rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
+              (@parse_fn_clauses $0 (.2 rf) (.0 rf) (tup true (.1 rf)) $4 $5 $6 $7))
             (if (| (== s "?") (== s "pre"))
-              (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
-                (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 (tup true (.1 rf)) $5 $6))
+              (let ((_ (@second_clause (.0 $4) $7 "?" (.3 tk))?) (rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
+                (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 (tup true (.1 rf)) $5 $6 $7))
               (if (| (== s "!") (== s "post"))
-                (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
-                  (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 $4 (tup true (.1 rf)) $6))
+                (let ((_ (@second_clause (.0 $5) $7 "!" (.3 tk))?) (rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
+                  (@parse_fn_clauses $0 (.2 rf) (.0 rf) $3 $4 (tup true (.1 rf)) $6 $7))
                 (if (| (== s "=") (== s ":") (== s "body"))
                   (let ((rf (@parse_form_at $0 (+ $1 1) $2 10000000)?))
                     (ok (tup (.0 rf) $3 $4 $5 (tup true (.1 rf)) (.2 rf))))
@@ -5604,8 +5943,10 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
               (sp (.1 rk))
               (p1 (.2 rk)))
           (case kw
+            ; from what stands before the file, see with_needs
             ("!use"
-              (let ((ru (@parse_top_use $0 p1 sp $6 $4 $11 $12 $13)?))
+              (let ((ru (if (> (.0 sp) 0) (err (+ S (* [FNode] TPool {S RNode} {S S} I)) (@syntax_err sp "'!use' has to start a line"))
+                          (@parse_top_use $0 p1 sp $6 $4 $11 $12 $13))?))
                 (@parse_top_loop $0 (.4 ru) $2 $3 (.1 ru) $5 (.0 ru) $7 $8 $9 $10 $11 (.2 ru) (.3 ru))))
             ("packed"
               (let ((rn (@expect_tok_sym $0 p1 "packed record name")?)
@@ -5623,20 +5964,17 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
             ("type"
               (let ((rn (@expect_tok_sym $0 p1 "type alias name")?)
                     (tname (.0 rn)))
-                (if (match (map_get (.1 $5) tname) ((_) false) ((_) true))
-                  (err (@syntax_err sp "cannot replace a packed record with a type alias"))
-                  (let ((rtp (@parse_opt_tparams $0 (.2 rn) $6)?)
-                        (p2 (.2 rtp)))
-                    (if (== (@is_tok_sym $0 p2 "=") false)
-                      (err (@syntax_err sp "expected '=' in 'type Name = ...'"))
-                      (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
-                            (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
-                            (tps (if (== (list_len (.1 rtp)) 0)
-                                   (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
-                                   (.1 rtp)))
-                            (te1 (tup (.0 pc) (.1 $5) (map_put (.2 $5) tname (tup tps (.1 pc)))
-                                      (.3 $5) (.4 $5) (.5 $5) (.6 $5))))
-                        (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13)))))))
+                (let ((rtp (@parse_opt_tparams $0 (.2 rn) $6)?)
+                      (p2 (.2 rtp)))
+                  (if (== (@is_tok_sym $0 p2 "=") false)
+                    (err (@syntax_err sp "expected '=' in 'type Name = ...'"))
+                    (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
+                          (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
+                          (tps (if (== (list_len (.1 rtp)) 0)
+                                 (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
+                                 (.1 rtp)))
+                          (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) tname (tup tps (.1 pc) sp) sp)?))
+                      (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))))
             ("adt"
               (let ((rn (@expect_tok_sym $0 p1 "ADT name")?)
                     (aname (.0 rn))
@@ -5647,11 +5985,13 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                   (let ((p3 (if (@is_tok_sym $0 (+ p2 1) "|") (+ p2 2) (+ p2 1)))
                         (rv (@parse_adt_variants_loop $0 p3 (.0 rtp) (.0 $5) (list (* S I)))?)
                         (te0 (@tenv_with_cty $5 (.1 rv)))
-                        (ra (@register_adt $4 te0 (tup aname (.1 rtp) (.2 rv)) sp)?))
+                        (ra (@register_adt $4 te0 (tup aname (.1 rtp) (.2 rv) sp) sp)?))
                     (@parse_top_loop $0 (.3 rv) $2 $3 (.0 ra) (.1 ra) (.0 rv) $7 $8 $9 $10 $11 $12 $13)))))
             ("fn"
               (let ((rn (@expect_tok_sym $0 p1 "function name")?)
                     (fname (.0 rn))
+                    (_ (if (== fname "none") (ok (+ S U) ()) (@check_binder fname (.1 rn)))?)       ; `none` alone is a value, `@none` is this function
+                    (_ (@check_callable fname "function" (.1 rn))?)
                     (rtp (@parse_opt_tparams $0 (.2 rn) $6)?)
                     (rp (@parse_form_at $0 (.2 rtp) (.0 rtp) 10000000)?)
                     (fa1 (.0 rp))
@@ -5683,7 +6023,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                            (.1 rtp)))
                     (te1 (@tenv_with_cty $5 cty2))
                     (ref (@parse_opt_effects $0 (.4 sr) fa2)?)
-                    (rcl (@parse_fn_clauses $0 (.2 ref) (.0 ref) (tup false 0) (tup false 0) (tup false 0) (tup false 0))?))
+                    (rcl (@parse_fn_clauses $0 (.2 ref) (.0 ref) (tup false 0) (tup false 0) (tup false 0) (tup false 0) fname)?))
                 (if (== (.0 (.4 rcl)) false)
                   (err (@syntax_err sp (@cat3 "function '" fname "' is missing '= <body_expr>'")))
                   (let ((fa3 (.0 rcl))
@@ -5701,10 +6041,13 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                           (@parse_top_loop $0 p_end $2 $3 $4 te1 fa3 (list_push $7 tmpl) $8 $9 $10 $11 $12 $13)
                           (if (== $3 fname)
                             (err (@syntax_err sp "repair requires a concrete function"))
-                            (@parse_top_loop $0 p_end $2 $3 $4 te1 fa3 $7 (map_put $8 fname tmpl) $9 $10 $11 $12 $13)))))))))
+                            (match (map_get $8 fname)
+                              ((_) (@parse_top_loop $0 p_end $2 $3 $4 te1 fa3 $7 (map_put $8 fname tmpl) $9 $10 $11 $12 $13))
+                              ((_) (err (@diag_at "E_DUPLICATE" (.1 rn) (@cat3 "duplicate generic function '" fname "'")))))))))))))
             ("test"
               (let ((rn (@expect_tok_sym $0 p1 "test name")?)
                     (tname (.0 rn))
+                    (_ (@check_callable tname "test" (.1 rn))?)
                     (ref (@parse_opt_effects $0 (.2 rn) $6)?)
                     (rmk (@parse_opt_mocks $0 (.2 ref) (.0 ref))?)
                     (p2 (.2 rmk)))
@@ -5716,6 +6059,7 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
             ("alias"
               (let ((rn (@expect_tok_sym $0 p1 "alias name")?)
                     (aname (.0 rn))
+                    (_ (@check_callable aname "function" (.1 rn))?)
                     (p2 (.2 rn)))
                 (if (== $3 aname)
                   (err (@syntax_err sp "alias rebinds the repair target"))
@@ -5725,20 +6069,17 @@ fn parse_top_loop([Tok] I S S TPool TEnv [FNode] [FnTmpl] {S FnTmpl} [TestDecl] 
                       (@parse_top_loop $0 (.2 rt) $2 $3 $4 $5 $6 $7 $8 $9
                         (list_push $10 (tup aname (.0 rt) sp)) $11 $12 $13))))))
             (_ (if (@is_t_interned_header kw)
-                 (if (match (map_get (.1 $5) kw) ((_) false) ((_) true))
-                   (err (@syntax_err sp "cannot replace a packed record with a type alias"))
-                   (let ((rtp (@parse_opt_tparams $0 p1 $6)?)
-                         (p2 (.2 rtp)))
-                     (if (== (@is_tok_sym $0 p2 "=") false)
-                       (err (@syntax_err sp (@cat3 "expected '=' after interned type header '" kw "'")))
-                       (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
-                             (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
-                             (tps (if (== (list_len (.1 rtp)) 0)
-                                    (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
-                                    (.1 rtp)))
-                             (te1 (tup (.0 pc) (.1 $5) (map_put (.2 $5) kw (tup tps (.1 pc)))
-                                       (.3 $5) (.4 $5) (.5 $5) (.6 $5))))
-                         (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13)))))
+                 (let ((rtp (@parse_opt_tparams $0 p1 $6)?)
+                       (p2 (.2 rtp)))
+                   (if (== (@is_tok_sym $0 p2 "=") false)
+                     (err (@syntax_err sp (@cat3 "expected '=' after interned type header '" kw "'")))
+                     (let ((rf (@parse_form_at $0 (+ p2 1) (.0 rtp) 10000000)?)
+                           (pc (@parse_ctype (.0 $5) (.0 rf) (.1 rf) 10000000)?)
+                           (tps (if (== (list_len (.1 rtp)) 0)
+                                  (@infer_debruijn_tparams (.0 pc) (list I (.1 pc)))
+                                  (.1 rtp)))
+                           (te1 (@register_alias (@tenv_with_cty $5 (.0 pc)) kw (tup tps (.1 pc) sp) sp)?))
+                       (@parse_top_loop $0 (.2 rf) $2 $3 $4 te1 (.0 rf) $7 $8 $9 $10 $11 $12 $13))))
                  (err (@syntax_err sp (@cat3 "unexpected top-level token '" kw "'"))))))))))
 
 fn seed_imported_sigs([S] I {S S} {S RNode} {S (* [I] I)} TPool)->(+ S (* TPool {S (* [I] I)})) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
@@ -5758,6 +6099,13 @@ fn seed_concrete_sigs([FnTmpl] I TPool TEnv {S (* [I] I)})->(+ S (* TPool TEnv {
       (@seed_concrete_sigs $0 (+ $1 1) (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr)
         (map_put $4 (.0 f) (tup (.2 rp) (.2 rr))))))
 
+; a measure or a condition, if the function has one
+fn lower_clause(ModState (* B I) S [I] I I)->(+ S (* ModState OptReg)):
+  (if (.0 $1)
+    (let ((lr (@lower_region_form $0 true $2 $3 $4 $5 false (.1 $1) 1000000)?))
+      (ok (tup (.0 lr) (tup true (.1 lr)))))
+    (ok (tup $0 (@no_reg))))
+
 fn lower_fn_template(ModState FnTmpl {S I} S I)->(+ S (* ModState RNode)):
   (let ((sp (.9 $1))
         (sc_ps (@cty_subst_list (.0 (.1 $0)) (.2 $1) 0 $2 (list I) 10000000))
@@ -5767,38 +6115,14 @@ fn lower_fn_template(ModState FnTmpl {S I} S I)->(+ S (* ModState RNode)):
         (rr (@resolve_type (.0 rp) (.1 rp) (.1 sc_rt) sp)?)
         (params (.2 rp))
         (ret_ty (.2 rr))
-        (ms1 (@ms_with_tp_te $0 (.0 rr) (.1 rr)))
-        (r_dec (if (.0 (.5 $1))
-                 (let ((sf (@subst_form_types (.0 (.1 ms1)) (.2 ms1) (.1 (.5 $1)) $2 10000000))
-                       (msd (@ms_with_fa (@ms_with_tp_te ms1 (.0 ms1) (@tenv_with_cty (.1 ms1) (.0 sf))) (.1 sf)))
-                       (lr (@lower_region_form msd true $3 params 3 $4 false (.2 sf) 1000000)?))
-                   (ok (+ S (* ModState OptReg)) (tup (.0 lr) (tup true (.1 lr)))))
-                 (ok (+ S (* ModState OptReg)) (tup ms1 (@no_reg)))))
-        (ld r_dec?)
-        (ms2 (.0 ld))
-        (r_pre (if (.0 (.6 $1))
-                 (let ((sf (@subst_form_types (.0 (.1 ms2)) (.2 ms2) (.1 (.6 $1)) $2 10000000))
-                       (msp (@ms_with_fa (@ms_with_tp_te ms2 (.0 ms2) (@tenv_with_cty (.1 ms2) (.0 sf))) (.1 sf)))
-                       (lr (@lower_region_form msp true $3 params 2 $4 false (.2 sf) 1000000)?))
-                   (ok (+ S (* ModState OptReg)) (tup (.0 lr) (tup true (.1 lr)))))
-                 (ok (+ S (* ModState OptReg)) (tup ms2 (@no_reg)))))
-        (lpr r_pre?)
-        (ms3 (.0 lpr))
-        (r_pst (if (.0 (.7 $1))
-                 (let ((sf (@subst_form_types (.0 (.1 ms3)) (.2 ms3) (.1 (.7 $1)) $2 10000000))
-                       (mso (@ms_with_fa (@ms_with_tp_te ms3 (.0 ms3) (@tenv_with_cty (.1 ms3) (.0 sf))) (.1 sf)))
-                       (lr (@lower_region_form mso true $3 params ret_ty $4 false (.2 sf) 1000000)?))
-                   (ok (+ S (* ModState OptReg)) (tup (.0 lr) (tup true (.1 lr)))))
-                 (ok (+ S (* ModState OptReg)) (tup ms3 (@no_reg)))))
-        (lpo r_pst?)
-        (ms4 (.0 lpo))
-        (sfb (@subst_form_types (.0 (.1 ms4)) (.2 ms4) (.8 $1) $2 10000000))
-        (msb (@ms_with_fa (@ms_with_tp_te ms4 (.0 ms4) (@tenv_with_cty (.1 ms4) (.0 sfb))) (.1 sfb)))
-        (lbd (@lower_region_form msb true $3 params ret_ty $4 false (.2 sfb) 10000000)?)
+        (dec (@lower_clause (@ms_with_tparams (@ms_with_tp_te $0 (.0 rr) (.1 rr)) $2) (.5 $1) $3 params 3 $4)?)
+        (pre (@lower_clause (.0 dec) (.6 $1) $3 params 2 $4)?)
+        (pst (@lower_clause (.0 pre) (.7 $1) $3 params ret_ty $4)?)
+        (lbd (@lower_region_form (.0 pst) true $3 params ret_ty $4 false (.8 $1) 10000000)?)
         (has_b (== (@str_starts_with $3 "unaliased#") false))
         (nd (tup has_b (if has_b $3 "") 0 params ret_ty (.4 $1) (list S)
-                 (.1 ld) (.1 lpr) (.1 lpo) (tup true (.1 lbd)) (@empty_mocks))))
-    (ok (tup (.0 lbd) nd)))
+                 (.1 dec) (.1 pre) (.1 pst) (tup true (.1 lbd)) (@empty_mocks))))
+    (ok (tup (@ms_with_tparams (.0 lbd) (map_new S I)) nd)))
 
 fn lower_concrete_fns([FnTmpl] I ModState [RNode])->(+ S (* ModState [RNode])) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (ok (tup $2 $3))
@@ -5810,7 +6134,7 @@ fn lower_test_decls([TestDecl] I ModState [RNode])->(+ S (* ModState [RNode])) ~
   (if (>= $1 (list_len $0)) (ok (tup $2 $3))
     (let ((td (get_or $0 $1 (tup "" 0 (@empty_mocks) 0 (tup 1 1 0))))
           (lr (@lower_region_form $2 true (.0 td) (list I) 1 0 true (.3 td) 10000000)?)
-          (nd (tup true (.0 td) 1 (list I) 1 (.1 td) (list S)
+          (nd (tup (! (@str_starts_with (.0 td) "unaliased#")) (.0 td) 1 (list I) 1 (.1 td) (list S)
                    (@no_reg) (@no_reg) (@no_reg) (tup true (.1 lr)) (.2 td))))
       (@lower_test_decls $0 (+ $1 1) (.0 lr) (list_push $3 nd))))
 
@@ -5821,9 +6145,12 @@ fn drain_mono_jobs(ModState [RNode] I)->(+ S (* ModState [RNode])) ~ (if (> $2 0
       (if (== n 0) (ok (tup $0 $1))
         (let ((job (get_or jobs (- n 1) (tup (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)) (map_new S I) "" 0)))
               (rem (@slice_int_jobs jobs 0 (- n 1) (list MonoJob)))
-              (ms1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) rem (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0)))
+              (ms1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) rem (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0) (.11 $0)))
               (lr (@lower_fn_template ms1 (.0 job) (.1 job) (.2 job) (.3 job))?))
           (@drain_mono_jobs (.0 lr) (list_push $1 (.1 lr)) (- $2 1))))))
+
+; A generic function is read for the types it is called with, so nothing has read these. The reply names them.
+fn uncalled([S] S {S B})->[S]:(if (get_or $2 (@called $1) false) $0 (list_push $0 $1))
 
 fn slice_int_jobs([MonoJob] I I [MonoJob])->[MonoJob] ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $3
@@ -5935,6 +6262,46 @@ fn append_comb_nodes([S] I {S RNode} [RNode])->[RNode] ~ (if (> (list_len $0) $1
       (@append_comb_nodes $0 (+ $1 1) $2
         (list_push $3 (tup (.0 nd) (.1 nd) (.2 nd) (.3 nd) (.4 nd) (.5 nd) (.6 nd) (.7 nd)
                            (@fold_precondition nd $3) (.9 nd) (.10 nd) (.11 nd))))))
+
+; A measure is compared when its function calls itself, directly or through others. Any other would be read by nobody.
+; The names that a node calls, with `@`: `@self` for a call of itself, and `?` for a hole, which can become any call.
+fn calls_of(RNode)->[S]:(fold (list OptReg (.7 $0) (.8 $0) (.9 $0) (.10 $0)) (list S) @calls_in)
+fn calls_in([S] OptReg)->[S]:(fold (.1 $1) $0 @calls_in_block)
+fn calls_in_block([S] RBlock)->[S]:(fold (.4 $1) $0 @add_call)
+fn add_call([S] RInst)->[S]:
+  (case (.1 $1)
+    ("call" (list_push $0 (.5 $1)))
+    (("call_self" "call_scc") (list_push $0 "@self"))
+    ("hole" (list_push $0 "?"))
+    (_ $0))
+fn bind_of(RNode)->S:(str_concat "@" (.1 $0))
+fn is_own(B S S)->B:(| $0 (== $1 "@self") (== $1 $2))
+fn is_suspect(RNode)->B:(if (.0 (.7 $0)) (! (fold (@calls_of $0) false @is_own (@bind_of $0))) false)
+fn put_calls({S [S]} RNode)->{S [S]}:(map_put $0 (@bind_of $1) (@calls_of $1))
+; whether the calls in $1 from $3 on lead to $4; $2: the names that are in $1 already
+fn leads_to({S [S]} [S] {S B} I S I)->B ~ (clamp $5 0 100000000):
+  (match (if (> $5 0) (list_get $1 $3) (none O<S>))
+    ((_) false)
+    ((name)
+      (if (| (== name $4) (== name "?")) true
+        (let ((more (fold (get_or $0 name (list S)) (tup $1 $2) @add_name)))
+          (@leads_to $0 (.0 more) (.1 more) (+ $3 1) $4 (- $5 1))))))
+fn add_name((* [S] {S B}) S)->(* [S] {S B}):(if (get_or (.1 $0) $1 false) $0 (tup (list_push (.0 $0) $1) (map_put (.1 $0) $1 true)))
+; the generic function that the instance $2 was made of: the longest name that it starts with
+fn longest(S S S)->S:(if (& (@str_starts_with $2 (str_concat $1 "$")) (> (str_len $1) (str_len $0))) $1 $0)
+fn named_like(FnTmpl FnTmpl S)->FnTmpl:(if (== (.0 $1) $2) $1 $0)
+fn check_measure((+ S U) RNode {S [S]} [FnTmpl] {S FnTmpl} [FNode])->(+ S U):
+  (let ((_ $0?)
+        (name (.1 $1))
+        (generic (fold (map_keys $4) "" @longest name))
+        (nothing (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)))
+        (source (fold $3 (get_or $4 generic nothing) @named_like name)))
+    (if (| (== (.0 source) "") (@leads_to $2 (@calls_of $1) (map_new S B) 0 (@bind_of $1) 100000000)) (ok ())
+      (err (@syntax_err (@fa_span $5 (.1 (.5 source))) (@cat3 "'" (.0 source) "' doesn't call itself, so nothing compares its measure '~'")))))
+fn check_measures([RNode] [FnTmpl] {S FnTmpl} [FNode])->(+ S U):
+  (let ((suspects (filter $0 @is_suspect)))
+    (if (== (list_len suspects) 0) (ok ())
+      (fold suspects (ok (+ S U) ()) @check_measure (fold $0 (map_new S [S]) @put_calls) $1 $2 $3)))
 
 fn has_gene_slug([(* S Bytes)] I S)->B ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) false
@@ -6367,19 +6734,20 @@ fn emit_canonical_wire_json(S TPool [RNode] {S S} {S S})->S:
               f3)))
     (@cat3 "{" (@join_strs f4 0 "," "") "}"))
 
+fn is_named({S B} {S S} S)->B:(| (get_or $0 $2 false) (match (map_get $1 $2) ((_) false) ((_) true)))
+; what an `alias` stands for: the "@name" of a definition, or "#id"
+fn alias_target((* S S Span) {S B} {S S})->(+ S S):
+  (let ((tgt (.1 $0)) (oth (@s_slice tgt 1 (str_len tgt))))
+    (if (! (@str_starts_with tgt "@")) (let ((id (@check_node_id_hex tgt (.2 $0))?)) (ok (str_concat "#" id)))
+      (if (@is_named $1 $2 oth) (ok tgt)
+        (err (@syntax_err (.2 $0) (@cat5 "alias '" (.0 $0) "' targets unknown '@" oth "'"))))))
 fn resolve_extra_aliases([(* S S Span)] I {S B} {S RNode} {S S})->(+ S {S S}) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (ok $4)
     (let ((ea (get_or $0 $1 (tup "" "" (tup 1 1 0))))
-          (anm (.0 ea))
-          (tgt (.1 ea))
-          (sp (.2 ea)))
-      (if (@str_starts_with tgt "@")
-        (let ((oth (@s_slice tgt 1 (str_len tgt))))
-          (if (| (get_or $2 oth false) (match (map_get $4 oth) ((_) false) ((_) true)))
-            (@resolve_extra_aliases $0 (+ $1 1) $2 $3 (map_put $4 anm tgt))
-            (err (@syntax_err sp (@cat5 "alias '" anm "' targets unknown '@" oth "'")))))
-        (let ((nh (@check_node_id_hex tgt sp)?))
-          (@resolve_extra_aliases $0 (+ $1 1) $2 $3 (map_put $4 anm (str_concat "#" nh)))))))
+          (to (@alias_target ea $2 $4)?))
+      (if (@is_named $2 $4 (.0 ea))
+        (err (@diag_at "E_DUPLICATE" (.2 ea) (@cat3 "alias '" (.0 ea) "' has the name of another definition")))
+        (@resolve_extra_aliases $0 (+ $1 1) $2 $3 (map_put $4 (.0 ea) to)))))
 
 fn collect_bound_names([RNode] I {S B})->{S B} ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $2
@@ -6408,35 +6776,92 @@ fn filter_known_nids([S] I {S RNode} [S])->[S] ~ (if (> (list_len $0) $1) (ssub 
         (@filter_known_nids $0 (+ $1 1) $2 (list_push $3 id))
         (@filter_known_nids $0 (+ $1 1) $2 $3))))
 
-fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (err (@diag_raw "E_COMPACT_SYNTAX" "lowering fuel exhausted"))
-    (let ((toks (@lex_compact $0)?)
-          (def_m (if (> (str_len $1) 0) $1 "anonymous"))
-          (hdr (if (| (@is_tok_sym toks 0 "module") (@is_tok_sym toks 0 "!bf2"))
-                 (let ((rm (@expect_tok_sym toks 1 "module name")?))
-                   (ok (+ S (* S I)) (tup (.0 rm) (.2 rm))))
-                 (ok (+ S (* S I)) (tup def_m 0))))
-          (hi hdr?)
-          (mname (.0 hi))
-          (pt (@parse_top_loop toks (.1 hi) mname $4 (@tp_new) (@empty_tenv) (list FNode)
-                (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
-                $3 (map_new S RNode) (map_new S S))?))
-      (if (.0 (.10 pt))
-        (let ((tr (.1 (.10 pt)))
-              (fname (.0 tr))
-              (open_sp (.1 tr))
-              (close_sp (.2 tr))
-              (cb (.2 close_sp))
-              (pre_s (@s_slice $0 0 cb))
-              (post_s (@s_slice $0 (+ cb 1) (str_len $0)))
-              (can_try (& (@str_ends_with pre_s ")") (== (@str_starts_with post_s "?") false)))
-              (has_rep (if (& can_try (> $5 1))
-                         (match (@lower_compact_internal (str_concat pre_s post_s) $1 $2 $3 fname (- $5 1))
-                           ((_) false)
-                           ((_) true))
-                         false)))
-          (err (@diag_trailing_paren fname open_sp close_sp has_rep (@sha256_hex (str_to_bytes $0)) cb)))
-        (let ((pre_g (@load_prelude_bf_genes $2 0 (.1 pt) (map_new S RNode) (map_new S S))?)
+type RCloser = (* S Span Span)
+; What a source needs besides its own text: genes, the modules that it imports, and what stands before its own declarations, with a header.
+type Needs = (* [(* S Bytes)] {S Bytes} S)
+
+; how many tokens the header takes at the start of $0
+fn header_len([Tok])->I:(if (| (@is_tok_sym $0 0 "module") (@is_tok_sym $0 0 "!bf2")) (clamp (list_len $0) 0 2) 0)
+fn copy_tok([Tok] I [Tok])->[Tok]:(list_push $0 (@tok_get $2 $1))
+; a token that stands in no file
+fn placeless_tok([Tok] I [Tok])->[Tok]:(let ((t (@tok_get $2 $1))) (list_push $0 (tup (.0 t) (.1 t) (.2 t) (tup 0 0 0))))
+
+; The tokens $1 of the source $0 with the tokens $2 before its own declarations. Its own header goes first and is the one that counts, and its `!use`
+; lines go away: bf2p.bfc has read them.
+fn with_needs(S [Tok] [Tok])->[Tok]:
+  (let ((own (@header_len $1))
+        (skip (if (> own 0) (@header_len $2) 0))
+        (all (fold (range 0 own) (list Tok) @copy_tok $1))
+        (all (fold (range skip (ssub (list_len $2) skip)) all @placeless_tok $2)))
+    (.0 (fold (range own (ssub (list_len $1) own)) (tup all 0) @keep_tok $1 (str_to_bytes $0))))
+; what has been kept, and the first token that is not a part of the last `!use`
+fn keep_tok((* [Tok] I) I [Tok] Bytes)->(* [Tok] I):
+  (if (< $1 (.1 $0)) $0
+    (if (& (@is_tok_sym $2 $1 "!use") (@starts_line $3 (.2 (.3 (@tok_get $2 $1))))) (tup (.0 $0) (@use_end $2 $1))
+      (tup (@copy_tok (.0 $0) $1 $2) 0)))
+fn starts_line(Bytes I)->B ~ (clamp $1 0 1000000000):
+  (if (<= $1 0) true (case (@b_at $0 (- $1 1)) (10 true) ((9 13 32) (@starts_line $0 (- $1 1))) (_ false)))
+; behind `!use`, the path, perhaps an id, and `*` or the names: their form is right
+fn use_end([Tok] I)->I:
+  (let ((at (sadd $1 (if (@str_starts_with (.1 (@tok_get $0 (sadd $1 2))) "#") 3 2))))
+    (if (@is_tok_sym $0 at "*") (sadd at 1) (@behind_closer $0 at)))
+fn behind_closer([Tok] I)->I ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) $1 (if (== (.0 (@tok_get $0 $1)) 1) (sadd $1 1) (@behind_closer $0 (sadd $1 1))))
+
+fn parse_compact_top(S S Needs S)->(+ S ParsedTop):
+  (let ((own (@lex_compact $0)?)
+        (toks (if (== (.2 $2) "") own (@with_needs $0 own (@lex_compact (.2 $2))?)))
+        (def_m (if (> (str_len $1) 0) $1 "anonymous"))
+        (hdr (if (| (@is_tok_sym toks 0 "module") (@is_tok_sym toks 0 "!bf2"))
+               (let ((rm (@expect_tok_sym toks 1 "module name")?))
+                 (ok (+ S (* S I)) (tup (.0 rm) (.2 rm))))
+               (ok (+ S (* S I)) (tup def_m 0))))
+        (hi hdr?))
+    (@parse_top_loop toks (.1 hi) (.0 hi) $3 (@tp_new) (@empty_tenv) (list FNode)
+      (list FnTmpl) (map_new S FnTmpl) (list TestDecl) (list (* S S Span))
+      (.1 $2) (map_new S RNode) (map_new S S)))
+
+; Stores the recursive types. A type that nothing uses is written out once as well, so that a mistake in it is named.
+fn check_declared(TPool TEnv)->(+ S (* TPool TEnv)):
+  (let ((at (@store_all $0 $1 (@open_types $1) (map_len (.4 $1)))?)
+        (_ (fold (map_keys (.2 $1)) (ok (+ S U) ()) @check_alias (.0 at) (.1 at))?)
+        (_ (fold (map_keys (.3 $1)) (ok (+ S U) ()) @check_adt (.0 at) (.1 at))?))
+    (ok at))
+fn check_alias((+ S U) S TPool TEnv)->(+ S U):
+  (match $0
+    ((e) (err e))
+    ((_) (let ((al (get_or (.2 $3) $1 (tup (list S) 2 (tup 1 1 0))))) (@check_type $2 $3 $1 (list_len (.0 al)) (.2 al)))))
+fn check_adt((+ S U) S TPool TEnv)->(+ S U):
+  (match $0
+    ((e) (err e))
+    ((_) (let ((ad (get_or (.3 $3) $1 (tup "" (list S) (list (* S I)) (tup 1 1 0))))) (@check_type $2 $3 $1 (list_len (.1 ad)) (.3 ad)))))
+fn check_type(TPool TEnv S I Span)->(+ S U):
+  (let ((ty (@cty_push (.0 $1) (if (== $3 0) (tup 10 $2 (list I)) (tup 16 $2 (@repeat_cty 0 $3 (list I))))))
+        (_ (@resolve_ctype (@tp_now $0 0) (@tenv_with_cty $1 (.0 ty)) (.1 ty) $4 0 10000000)?))
+    (ok ()))
+
+; A function that stands there with types and as a generic one as well has two meanings.
+fn check_two_kinds([FnTmpl] {S FnTmpl})->(+ S U):
+  (if (== (map_len $1) 0) (ok ()) (fold $0 (ok (+ S U) ()) @check_kind $1))
+fn check_kind(R<S,U> FnTmpl {S FnTmpl})->R<S,U>:
+  (match $0
+    ((e) (err e))
+    ((_) (match (map_get $2 (.0 $1))
+      ((_) (ok ()))
+      ((_) (err (@diag_at "E_DUPLICATE" (.9 $1)
+        (@cat3 "function '" (.0 $1) "' stands here with types and elsewhere as a generic one")))))))
+
+; Lower a candidate without offering another repair. A nonempty $4 keeps the
+; historical target checks; it never changes or accepts the original source.
+; the module as JSON, and its generic functions that nothing calls
+fn lower_compact_plain(S S Needs S)->(+ S (* S [S])):
+  (let ((pt (@parse_compact_top $0 $1 $2 $3)?))
+    (if (.0 (.10 pt))
+      (let ((tr (.1 (.10 pt))))
+        (err (@diag_trailing_paren (.0 tr) (.1 tr) (.2 tr) "")))
+      (let ((types (@check_declared (.1 pt) (.2 pt))?)
+            (_ (@check_two_kinds (.4 pt) (.5 pt))?)
+            (pre_g (@load_prelude_bf_genes (.0 $2) 0 (.0 types) (map_new S RNode) (map_new S S))?)
               (tp1 (.0 pre_g))
               (p_nodes (.1 pre_g))
               (p_aliases (.2 pre_g))
@@ -6445,9 +6870,9 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (unsh_pre (@filter_unshadowed_aliases (map_keys p_aliases) 0 p_aliases ub1 (map_new S S)))
               (sigs0 (@seed_imported_sigs (map_keys (.9 pt)) 0 (.9 pt) (.8 pt) (map_new S (* [I] I)) tp1)?)
               (sigs1 (@seed_imported_sigs (map_keys unsh_pre) 0 unsh_pre p_nodes (.1 sigs0) (.0 sigs0))?)
-              (sc (@seed_concrete_sigs (.4 pt) 0 (.0 sigs1) (.2 pt) (.1 sigs1))?)
-              (has_unp (@has_gene_slug $2 0 "wire.tuple_unpack"))
-              (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp (list (* S Span))))
+              (sc (@seed_concrete_sigs (.4 pt) 0 (.0 sigs1) (.1 types) (.1 sigs1))?)
+              (has_unp (@has_gene_slug (.0 $2) 0 "wire.tuple_unpack"))
+              (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp (list (* S Span)) (map_new S I)))
               (lc (@lower_concrete_fns (.4 pt) 0 ms0 (list RNode))?)
               (lt (@lower_test_decls (.6 pt) 0 (.0 lc) (.1 lc))?)
               (lm (@drain_mono_jobs (.0 lt) (.1 lt) 10000000)?)
@@ -6469,8 +6894,16 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (all_n2 (@append_map_nodes (map_keys pre_cone) 0 pre_cone all_n1))
               (bset_all (@collect_bound_names all_n2 0 (map_new S B)))
               (all_known (@merge_node_maps (map_keys pre_cone) 0 pre_cone imp_nmap))
-              (sec_al (@resolve_extra_aliases (.7 pt) 0 bset_all all_known sec_al0)?))
-          (ok (@emit_canonical_wire_json mname (.0 ms_fin) all_n2 nid_prim sec_al))))))
+              (sec_al (@resolve_extra_aliases (.7 pt) 0 bset_all all_known sec_al0)?)
+              (_ (@check_measures unodes0 (.4 pt) (.5 pt) (.2 ms_fin))?))
+          (ok (tup (@emit_canonical_wire_json (.0 pt) (.0 ms_fin) all_n2 nid_prim sec_al)
+                   (fold (map_keys (.3 ms_fin)) (list S) @uncalled (.6 ms_fin)))))))
+
+; The text $0 with what it needs: the module as JSON, or the closing bracket that is one too many
+fn lower_or_closer(S Needs)->(+ S (+ RCloser S)):
+  (let ((pt (@parse_compact_top $0 "" $1 "")?))
+    (if (.0 (.10 pt)) (ok (inj 0 (+ RCloser S) (.1 (.10 pt))))
+      (let ((low (@lower_compact_plain $0 "" $1 "")?)) (ok (inj 1 (+ RCloser S) (.0 low))))))
 
 ; ============================================================================
 ; 10. JSON `.wire.json` Gene Extension Pass (`wire.type_aliases`,
@@ -7298,12 +7731,15 @@ fn wire_types_fit(S [(* S Bytes)])->(+ S U):
 fn module_to_compact_wire(Bytes)->(+ S S):
   (@decompile_bf_to_compact $0)
 
-fn lower_bfc_to_wire(S S [(* S Bytes)] {S Bytes})->(+ S S):
+fn lower_bfc_to_wire(S S [(* S Bytes)] {S Bytes})->(+ S S):(let ((r (@lower_source $0 $1 (tup $2 $3 ""))?)) (ok (.0 r)))
+
+; the same, and the names of the generic functions that nothing calls
+fn lower_source(S S Needs)->(+ S (* S [S])):
   (let ((bs (str_to_bytes $0))
         (p0 (@j_skip_ws bs 0 (bytes_len bs))))
     (if (& (< p0 (bytes_len bs)) (== (@b_at bs p0) 123))
-      (@lower_wire_json_with_genes $0 $2)
-      (@lower_compact_internal $0 $1 $2 $3 "" 2)))
+      (let ((wire (@lower_wire_json_with_genes $0 (.0 $2))?)) (ok (tup wire (list S))))
+      (@lower_compact_plain $0 $1 $2 "")))
 
 fn lower_bfc(S)->(+ S S):
   (@lower_bfc_to_wire $0 "" (list (* S Bytes)) (map_new S Bytes))

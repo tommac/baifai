@@ -96,11 +96,11 @@ fn find_byte_loop(Bytes I I I)->I ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) -1
     (if (== (@b_at $0 $1) $3) $1 (@find_byte_loop $0 (+ $1 1) $2 $3)))
 
-fn rfind_byte_loop(Bytes I I)->I ~ (clamp (+ $1 1) 0 67108864):
+fn rfind_byte_loop(Bytes I I)->I ? (>= $1 -1) ~ (ssub $1 -1):
   (if (< $1 0) -1
     (if (== (@b_at $0 $1) $2) $1 (@rfind_byte_loop $0 (- $1 1) $2)))
 
-fn str_contains_loop(Bytes Bytes I I I)->B ~ (clamp (- (+ $3 1) $2) 0 67108864):
+fn str_contains_loop(Bytes Bytes I I I)->B ? (& (>= $2 0) (>= $4 1)) ~ (ssub $3 $2):
   (if (> (+ $2 $4) $3) false
     (if (== (@b_slice $0 $2 (+ $2 $4)) $1) true
       (@str_contains_loop $0 $1 (+ $2 1) $3 $4)))
@@ -112,7 +112,7 @@ fn str_contains(S S)->B:
     (if (== n1 0) true
       (@str_contains_loop b0 b1 0 (bytes_len b0) n1)))
 
-fn split_char_loop(Bytes I I I I [S])->[S] ~ (clamp (- (+ $2 1) $1) 0 67108864):
+fn split_char_loop(Bytes I I I I [S])->[S] ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2)
     (let ((seg (match (bytes_to_str (@b_slice $0 $3 $2)) ((_) "") ((s) s))))
       (list_push $5 seg))
@@ -153,14 +153,14 @@ fn list_extend_unique([S] [S] I)->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (@list_extend_unique (@list_push_unique $0 (get_or $1 $2 "")) $1 (+ $2 1)))
 
-fn bytes_lt_loop(Bytes Bytes I)->B ~ (clamp (- (+ (bytes_len $0) (bytes_len $1)) $2) 0 1000000):
+fn bytes_lt_loop(Bytes Bytes I)->B ? (>= $2 0) ~ (ssub (bytes_len $0) $2):
   (if (>= $2 (bytes_len $0)) (< $2 (bytes_len $1))
     (if (>= $2 (bytes_len $1)) false
       (let ((a (@b_at $0 $2))
             (b (@b_at $1 $2)))
         (if (!= a b) (< a b) (@bytes_lt_loop $0 $1 (+ $2 1))))))
 
-fn insert_sorted_str([S] I S [S] B)->[S] ~ (clamp (- (+ (list_len $0) 1) $1) 0 100000):
+fn insert_sorted_str([S] I S [S] B)->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0))
     (if $4 $3 (list_push $3 $2))
     (let ((cur (get_or $0 $1 "")))
@@ -329,7 +329,7 @@ fn j_hex4(Bytes I I)->(+ S I):
         (err "invalid \\u hex escape")
         (ok (bor (bor (<< d0 12) (<< d1 8)) (bor (<< d2 4) d3))))))
 
-fn j_parse_str_loop(Bytes I I Bytes)->(+ S (* S I)) ~ (clamp (- (+ $2 1) $1) 0 67108864):
+fn j_parse_str_loop(Bytes I I Bytes)->(+ S (* S I)) ? (>= $1 0) ~ (ssub $2 $1):
   (if (>= $1 $2) (err "unterminated JSON string")
     (let ((b (@b_at $0 $1)))
       (if (== b 34)
@@ -560,7 +560,8 @@ fn j_int_or([JNode] I S I)->I:
     (if (< fid 0) $3
       (let ((nd (@j_at $0 fid)))
         (if (!= (.0 nd) 2) $3
-          (if (== (.3 nd) "") (.2 nd) (match (@parse_i64_str (.3 nd)) ((_) $3) ((v) v)))))))
+          (if (== (.3 nd) "") (.2 nd)
+            (if (!= (@number_kind (str_to_bytes (.3 nd))) 0) $3 (match (@parse_i64_str (.3 nd)) ((_) $3) ((v) v))))))))
 
 fn j_str_list_loop([JNode] [I] I [S])->[S] ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
@@ -627,7 +628,7 @@ fn same_bytes(Bytes Bytes I)->I ? (>= $2 0) ~ (ssub (bytes_len $0) $2):
   (if (| (>= $2 (bytes_len $0)) (>= $2 (bytes_len $1))) $2 (if (== (@b_at $0 $2) (@b_at $1 $2)) (@same_bytes $0 $1 (+ $2 1)) $2))
 
 ; where the character of the text $0 begins that the byte $1 belongs to
-fn char_start(Bytes I)->I ~ (clamp $1 0 67108864):
+fn char_start(Bytes I)->I ~ (clamp $1 0 9223372036854775807):
   (if (<= $1 0) 0
     (if (>= $1 (bytes_len $0)) (bytes_len $0)
       (if (== (band (@b_at $0 $1) 192) 128) (@char_start $0 (- $1 1)) $1)))
@@ -911,9 +912,9 @@ type Lines = (* I {I S} {S I})
 ; $3: 0 the lines $2 are diagnostics; else they are certificates, and only those that are no proofs count (1) or only the proofs (2)
 fn keep_line(Lines I [S] I)->Lines:
   (let ((line (get_or $2 $1 "")) (proof (@str_starts_with line "PROVEN ")) (short (@cut_text line 1024)) (left (- (.0 $0) (+ (str_len short) 1)))
-        (what (if (== $3 0) "diagnostics" (if proof "proven" (if (@str_starts_with line "REFUTED ") "refuted" "bounded_pass")))))
+        (what (if (== $3 0) "diagnostics" (if proof "proven" (if (@str_starts_with line "REFUTED ") "refuted" (if (@str_starts_with line "SKIPPED ") "skipped" "bounded_pass"))))))
     (if (& (> $3 0) (!= proof (== $3 2))) $0
-      (if (< left 0) (tup (.0 $0) (.1 $0) (@one_more (.2 $0) what))
+      (if (& (< left 0) (! (@str_starts_with line "no certificate was written"))) (tup (.0 $0) (.1 $0) (@one_more (.2 $0) what))
         (tup left (map_put (.1 $0) $1 short) (if (== short line) (.2 $0) (@one_more (.2 $0) "values"))))))
 
 fn keep_lines([S] I I {S I})->Lines:(fold (range 0 (- (list_len $0) 1)) (tup $2 (map_new I S) $3) @keep_line $0 $1)
@@ -992,7 +993,7 @@ fn wrap_err_report(S S)->S:
 
 ; whether the diagnostic is about the source, not about a file that it needs
 fn in_source(S)->B:
-  (| (@str_starts_with $0 "[") (@str_contains $0 "\"E_COMPACT_") (@str_contains $0 "\"code\":\"E_MODULE_SIZE\"") (@str_contains $0 "\"code\":\"E_GENE_REQUIRED\"") (@str_contains $0 "\"code\":\"E_WIRE\""))
+  (| (@str_starts_with $0 "[") (! (| (@str_contains $0 "\"code\":\"E_MODULE_DECODE\"") (@str_contains $0 "\"code\":\"E_GENE_IO\"") (@str_contains $0 "\"code\":\"E_IO\""))))
 
 ; the report on a source $0 that cannot be read as a module: a check that found nothing in $1 but the error
 fn refused_source(S S)->S:
@@ -1096,7 +1097,7 @@ fn brief_details([JNode] I [S] I [S])->[S] ? (>= $3 0) ~ (ssub (list_len $2) $3)
 ; a diagnostic with little enough in it for a model that reads many
 fn brief_diag([JNode] I)->S:
   (let ((code (@j_str_or $0 $1 "code" "")) (df (@j_obj_field $0 $1 "details"))
-        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "repair" "suggested_tactics") 0 (list S)))
+        (keep (@brief_details $0 df (list S "callers_blocked" "first_difference" "fix" "hole_count" "obligation" "place" "repair" "repairs" "suggested_tactics") 0 (list S)))
         (told (>= (@j_obj_field $0 df "suggested_tactics") 0)) (fix (>= (@j_obj_field $0 df "fix") 0))
         (hint (& (| (== code "E_TOTAL_UNPROVEN") (== code "E_UNPROVEN")) (! (| told fix))))
         (all (if hint (list_push keep "\"suggested_tactics\":[\"tactic.tuple_scalarize\",\"strict-total\"]") keep))
@@ -1108,12 +1109,31 @@ fn brief_diags([JNode] [I] I [S])->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
     ((_) (@cat3 "[" (@join_strs $3 0 "," "") "]"))
     ((d) (@brief_diags $0 $1 (+ $2 1) (list_push $3 (@brief_diag $0 d)))))
 
-; the report $0, with short diagnostics if $1
+; the object $0 whose field "diagnostic" says why something failed: a test, a trace or a refuted certificate, which has the witness in a list as well
+fn brief_failure(I [JNode])->S:
+  (let ((whole (@jn_emit 10000000 $1 $0 false 0)) (d (@j_obj_field $1 $0 "diagnostic")) (cex (@j_kids $1 $0 "counterexample")))
+    (if (< d 0) whole
+      (let ((short (@json_obj_set_raw whole "diagnostic" (@brief_diag $1 d))))
+        (if (== (list_len cex) 0) short (@json_obj_set_raw short "counterexample" (@brief_values $1 cex 0 (list_len cex) (list S)))))))
+; the verdict $0 of `verify` on a function
+fn brief_verdict(I [JNode])->S:
+  (let ((whole (@jn_emit 10000000 $1 $0 false 0)) (c (@j_obj_field $1 $0 "certificate")))
+    (if (== (@j_str_or $1 c "status" "") "refuted") (@json_obj_set_raw whole "certificate" (@brief_failure c $1)) whole))
+fn brief_part(S S (* [JNode] I))->S:
+  (let ((nodes (.0 $2)) (kids (@j_kids nodes (.1 $2) $1)))
+    (if (< (@j_obj_field nodes (.1 $2) $1) 0) $0
+      (@json_obj_set_raw $0 $1
+        (case $1
+          ("diagnostics" (@brief_diags nodes kids 0 (list S)))
+          ("tests" (@list_text (map kids @brief_failure nodes)))
+          (_ (@list_text (map kids @brief_verdict nodes)))))))
+
+; the report $0, with short diagnostics and witnesses if $1
 fn brief_report(S B)->S:
   (if (! $1) $0
     (match (@json_parse (str_to_bytes $0))
       ((_) $0)
-      ((p) (@json_obj_set_raw $0 "diagnostics" (@brief_diags (.0 p) (@j_kids (.0 p) (.1 p) "diagnostics") 0 (list S))))))
+      ((p) (fold (list S "diagnostics" "tests" "reports") (@brief_failure (.1 p) (.0 p)) @brief_part p))))
 
 ; the answer to a command that failed with $0, a diagnostic or a report with some; $2: as JSON, $3: on many lines, $4: in short
 fn finish_err(S S B B B)->CliOut:
@@ -1129,6 +1149,9 @@ fn read_file(S)->(+ S Bytes) eff(fs.read):
   (match (fs_read $0)
     ((_) (err (@mk_diag_json "E_IO" (@cat3 "failed reading '" $0 "'"))))
     ((b) (ok b)))
+
+; the bytes of a file as text
+fn text_of(Bytes)->(+ S S):(match (bytes_to_str $0) ((_) (err (@mk_diag_json "E_IO" "stream did not contain valid UTF-8"))) ((s) (ok s)))
 
 fn file_exists(S)->B eff(fs.read):
   (match (fs_read $0) ((_) false) ((_) true))
@@ -1487,50 +1510,100 @@ fn read_sound(S)->(+ S Bytes) eff(fs.read):
   (let ((bf (try (@read_file $0))))
     (match (@refused_bf_json bf) ((_) (ok (+ S Bytes) bf)) ((e) (err (+ S Bytes) e))))
 
-fn load_explicit_links_loop([S] I S S {S Bytes} {S S})->(+ S (* {S Bytes} {S S})) eff(fs.read) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+; a source beside an imported module: its path, its text, and the folder that the module is in
+type Found = (* S S S)
+type Beside = (+ S (* S {S B}))
+fn load_explicit_links_loop([S] I S S {S Bytes} {S Found} {S S})->(+ S (* {S Bytes} {S Found})) eff(fs.read) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (ok (tup $4 $5))
     (let ((lp (get_or $0 $1 ""))
           (b (try (@read_sound lp)))
           (fname (@path_base lp))
-          (m1 (map_put (map_put $4 fname b) lp b))
-          (sc1 (@try_load_bfp_schema fname lp $2 $3 $5))
-          (sc2 (@try_load_bfp_schema lp lp $2 $3 sc1)))
-      (@load_explicit_links_loop $0 (+ $1 1) $2 $3 m1 sc2)))
+          (clash (fold (list S fname lp) "" @clash_step $4 $6 b lp)))
+      (if (!= clash "") (err (+ S (* {S Bytes} {S Found})) clash)
+        (@load_explicit_links_loop $0 (+ $1 1) $2 $3 (map_put (map_put $4 fname b) lp b)
+          (@find_source lp lp $2 $3 (@find_source fname lp $2 $3 $5))
+          (@first_path (@first_path $6 fname lp) lp lp)))))
+; $0, where the path $2 has given the name $1, unless another one gave it before
+fn first_path({S S} S S)->{S S}:(map_put $0 $1 (get_or $0 $1 $2))
+fn program_of(Bytes)->S:(match (@decode_bf_info $0) ((_) "") ((m) (.0 m)))
+; $0, or what is wrong if the module $4 in the file $5 takes the name $1: another program may have it already, among the modules $2 from the files $3
+fn clash_step(S S {S Bytes} {S S} Bytes S)->S:
+  (match (map_get $2 $1)
+    ((_) $0)
+    ((there)
+      (if (| (!= $0 "") (== (@program_of there) (@program_of $4))) $0
+        (@mk_diag_json "E_DUPLICATE" (@cat6 "two different modules are linked as '" $1 "': '" (get_or $3 $1 "") "' and '" (str_concat $5 "'"))))))
 
-fn try_load_bfp_schema(S S S S {S S})->{S S} eff(fs.read):
+; $4 with the source beside the module that is imported as $0 and is the file $1, searched in the folders $2 and $3
+fn find_source(S S S S {S Found})->{S Found} eff(fs.read):
   (let ((rel (@path_with_ext $0 "bfp"))
-        (c1 (@path_join $2 rel))
-        (c2 (if (> (str_len $1) 0) (@path_with_ext $1 "bfp") ""))
+        (c1 (@path_with_ext $1 "bfp"))
+        (c2 (@path_join $2 rel))
         (c3 (@path_join $3 rel))
-        (found (if (@file_exists c1) c1
-                 (if (& (> (str_len c2) 0) (@file_exists c2)) c2
-                   (if (@file_exists c3) c3
-                     (if (@file_exists rel) rel ""))))))
-    (if (== (str_len found) 0) $4
-      (match (fs_read found)
-        ((_) $4)
-        ((b) (match (bytes_to_str b) ((_) $4) ((s) (map_put $4 $0 s)))))))
+        (found (if (@file_exists c1) c1 (if (@file_exists c2) c2 (if (@file_exists c3) c3 rel)))))
+    (match (fs_read found)
+      ((_) $4)
+      ((b) (match (bytes_to_str b) ((_) $4) ((s) (map_put $4 $0 (tup found s (@path_dir $1))))))))
 
-fn load_use_deps_loop([JNode] [I] I S S {S Bytes} {S S})->(+ S (* {S Bytes} {S S})) eff(fs.read) ? (>= $2 0) ~ (ssub (list_len $1) $2):
+fn load_use_deps_loop([JNode] [I] I S S {S Bytes} {S Found})->(+ S (* {S Bytes} {S Found})) eff(fs.read) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) (ok (tup $5 $6))
-    (let ((uid (get_or $1 $2 0))
-          (upath (@j_str_or $0 uid "path" "")))
-      (if (== (str_len upath) 0)
+    (let ((upath (@j_str_or $0 (get_or $1 $2 0) "path" ""))
+          (known (| (== upath "") (match (map_get $5 upath) ((_) false) ((_) true)))))
+      (if known
         (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 $5 $6)
-        (match (map_get $5 upath)
-          ((_)
-            (let ((c1 (@path_join $3 upath))
-                  (c2 (@path_join $4 upath))
-                  (found (if (@file_exists c1) c1 (if (@file_exists c2) c2 (if (@file_exists upath) upath "")))))
-              (if (== (str_len found) 0)
-                (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 $5 $6)
-                (let ((b (try (@read_sound found)))
-                      (m1 (map_put $5 upath b))
-                      (s1 (@try_load_bfp_schema upath found $3 $4 $6)))
-                  (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 m1 s1)))))
-          ((_)
-            (let ((s1 (@try_load_bfp_schema upath "" $3 $4 $6)))
-              (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 $5 s1)))))))
+        (let ((c1 (@path_join $3 upath))
+              (c2 (@path_join $4 upath))
+              (found (if (@file_exists c1) c1 (if (@file_exists c2) c2 (if (@file_exists upath) upath "")))))
+          (if (== (str_len found) 0)
+            (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 $5 $6)
+            (let ((b (try (@read_sound found)))
+                  (s1 (@find_source upath found $3 $4 $6)))
+              (@load_use_deps_loop $0 $1 (+ $2 1) $3 $4 (map_put $5 upath b) s1)))))))
+
+; the modules that the source $0 needs, with the links $1 and from the folders $2 and $3, and the sources beside them
+fn read_deps(S [S] S S)->(+ S (* {S Bytes} {S Found})) eff(fs.read):
+  (let ((linked (try (@load_explicit_links_loop $1 0 $2 $3 (map_new S Bytes) (map_new S Found) (map_new S S)))))
+    (if (! (@needs_bf2p $0)) (ok linked)
+      (let ((p (try (@json_parse (str_to_bytes (try (@extract_use_directives $0)))))))
+        (@load_use_deps_loop (.0 p) (.4 (@j_at (.0 p) (.1 p))) 0 $2 $3 (.0 linked) (.1 linked)))))
+
+; The names of an imported module's types and fields are read in the source beside it. So that has to be what the module was built from.
+; The program id of what the source $0, called $3 here, gives with the links $1 and the genes $2, and the modules that it needs
+fn unchecked({S Beside} S {S Found} {S Bytes})->{S Beside}:(map_put $0 $1 (@source_beside (.1 (get_or $2 $1 (tup "" "" ""))) $3))
+fn built_beside(Found [S] [(* S Bytes)] S)->(+ S (* S {S Bytes})) eff(fs.read net):
+  (let ((deps (try (@read_deps (.1 $0) $1 (@path_dir (.0 $0)) (.2 $0))))
+        (modules (.0 deps))
+        (made (try (@expand_bf2p (.1 $0) modules (fold (map_keys (.1 deps)) (map_new S Beside) @unchecked (.1 deps) modules))))
+        (low (try (@lower_input (@input_of (.1 $0) modules false made) $2)))
+        (wire (str_to_bytes (.0 low)))
+        (bf (try (match (@selfhost.compile_wire_to_bf wire)
+                   ((e) (err (+ S Bytes) (@rich_wire_failure_json wire $3 e (.1 low))))
+                   ((bf) (ok (+ S Bytes) bf)))))
+        (made (try (@decode_bf_info bf))))
+    (ok (tup (.0 made) modules)))
+fn first_message(S)->S:
+  (match (@json_parse (str_to_bytes (@wrap_err_report $0 "E_COMPACT_SYNTAX")))
+    ((_) $0)
+    ((p) (@j_str_or (.0 p) (get_or (.4 (@j_at (.0 p) (@j_obj_field (.0 p) (.1 p) "diagnostics"))) 0 -1) "message" "")))
+; what stands beside the module $1, imported as $0
+fn names_beside(S Bytes Found [S] [(* S Bytes)])->Beside eff(fs.read net):
+  (let ((shown (@path_with_ext $0 "bfp"))
+        (id (match (@decode_bf_info $1) ((_) "") ((m) (.0 m)))))
+    (match (@built_beside $2 $3 $4 shown)
+      ((e) (err (@cat6 "the names of the fields in '" $0 "' are read in '" shown "', which can't be built: " (@first_message e))))
+      ((b)
+        (if (== (.0 b) id) (@source_beside (.1 $2) (.1 b))
+          (err (@cat5 (@cat5 "'" shown "' and '" $0 "' are different programs, and the names of fields are read in '") shown "': build '" $0
+                      (@cat3 "' again, or bring '" shown "' up to date if the module is newer")))))))
+fn check_sources([(* S S [S] I)] I {S Bytes} {S Found} [S] [(* S Bytes)] {S Beside})->{S Beside} eff(fs.read net) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) $6)
+    ((use)
+      (let ((name (.0 use))
+            (found (get_or $3 name (tup "" "" "")))
+            (skip (| (== (.0 found) "") (match (map_get $6 name) ((_) false) ((_) true)))))
+        (@check_sources $0 (+ $1 1) $2 $3 $4 $5
+          (if skip $6 (map_put $6 name (@names_beside name (get_or $2 name b"") found $4 $5)))))))
 
 ; where the first character from $1 on starts that is not UTF-8
 fn first_bad_utf8(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
@@ -1542,9 +1615,159 @@ fn first_bad_utf8(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
           ((_) $1)
           ((c) (match (bytes_to_str c) ((_) $1) ((_) (@first_bad_utf8 $0 n))))))))
 
-; the text of the source $1 at $0 with its text macros expanded, the files it needs, and whether it is JSON
-type Input = (* S {S Bytes} B)
-fn read_input(S Bytes S [S])->(+ S Input) eff(fs.read net):
+; ---- a closing bracket too many: where one deletion makes the whole text compile ----
+; The error gets `repair` if there is one such place, else `repairs` with the places to choose from for each surplus bracket. Nothing is offered
+; when anything else is wrong as well, and the text itself stays as it is. Only this file knows whether a text compiles: the front end checks no types.
+type Needs = (* [(* S Bytes)] {S Bytes} S)   ; besides the text itself, see compact.bfc
+type Span = (* I I I)
+type Closer = (* S Span Span)       ; the function, where its body starts, and the bracket
+type Recovered = (* [Closer] [I])   ; all of them, and the bytes to delete
+type Places = (* [Span] {S B})      ; those that compile, and every text that was tried
+
+fn closer_step([Span] (* I S Bytes Span))->[Span]:(if (== (.0 $1) 1) (list_push $0 (.3 $1)) $0)
+
+; $0 without the bytes at the first $2 places of $1
+fn cut(S [I] I)->S ~ (clamp $2 0 1000000):
+  (if (<= $2 0) $0
+    (let ((n (- $2 1)) (at (get_or $1 n 0)))
+      (@cut (str_concat (@s_slice $0 0 at) (@s_slice $0 (sadd at 1) (str_len $0))) $1 n)))
+
+; Whether the bracket at $1 stands behind another one. Without it a `?` behind it would belong to something else.
+fn behind_another(S I)->B:(& (== (@s_slice $0 (ssub $1 1) $1) ")") (!= (@s_slice $0 (sadd $1 1) (sadd $1 2)) "?"))
+
+; whether the module $0 in JSON is a whole program
+fn compiles(S)->B:
+  (match (@selfhost.compile_wire_to_bf (str_to_bytes $0))
+    ((_) false)
+    ((bf) (match (@check_bf_named_json bf "" false) ((_) false) ((s) (! (@str_contains s "\"status\":\"partial\""))))))
+
+; the place that was at $0 before the bytes $1 were deleted
+fn shifted(I I)->I:(if (<= $1 $0) (sadd $0 1) $0)
+fn find_span(O<Span> Span I)->O<Span>:(if (== (.2 $1) $2) (some O<Span> $1) $0)
+; the bracket $2, found in the text $0 without the bytes $3, as it stands in $0 itself; $1: the places of all tokens of $0
+fn in_whole_text([Span] Closer [I])->O<Closer>:
+  (match (fold $0 (none O<Span>) @find_span (fold $2 (.2 (.1 $1)) @shifted))
+    ((_) (none O<Closer>))
+    ((open)
+      (match (fold $0 (none O<Span>) @find_span (fold $2 (.2 (.2 $1)) @shifted))
+        ((_) (none O<Closer>))
+        ((at) (some O<Closer> (tup (.0 $1) open at))))))
+fn span_step([Span] (* I S Bytes Span))->[Span]:(list_push $0 (.3 $1))
+
+; Deletes a bracket of $2, from the one at $6 back to the start of the function $5: either the text compiles then, or the next surplus bracket stands
+; in what follows. $0: the text, $1: what it needs, $3: the places of its tokens, $4: what was found before; $7: fuel, and what is left of it.
+fn recover(S Needs [Span] [Span] Recovered Closer I I)->(* O<Recovered> I) ~ (clamp $7 0 1000000):
+  (if (| (<= $7 0) (< $6 0)) (tup (none O<Recovered>) $7)
+    (let ((at (.2 (get_or $2 $6 (tup 0 0 0))))
+          (rest (- $7 1))
+          (before (.1 $4)))
+      (if (| (| (< at (.2 (.1 $5))) (> at (.2 (.2 $5)))) (| (<= at (get_or before (ssub (list_len before) 1) -1)) (! (@behind_another $0 at))))
+        (@recover $0 $1 $2 $3 $4 $5 (- $6 1) rest)
+        (let ((now (tup (list_push (.0 $4) $5) (list_push before at))))
+          (match (@lower_or_closer (@cut $0 (.1 now) (list_len (.1 now))) $1)
+            ((_) (@recover $0 $1 $2 $3 $4 $5 (- $6 1) rest))
+            ((what)
+              (match what
+                ((next)
+                  (let ((later (match (@in_whole_text $3 next (.1 now))
+                          ((_) (tup (none O<Recovered>) rest))
+                          ((c)
+                            (if (& (> (.2 (.2 c)) at) (@behind_another $0 (.2 (.2 c))))
+                              (@recover $0 $1 $2 $3 now c (ssub (list_len $2) 1) rest)
+                              (tup (none O<Recovered>) rest))))))
+                    (match (.0 later)
+                      ((_) (@recover $0 $1 $2 $3 $4 $5 (- $6 1) (clamp (.1 later) 0 rest)))
+                      ((_) later))))
+                ((wire)
+                  (if (@compiles wire) (tup (some O<Recovered> now) rest)
+                    (@recover $0 $1 $2 $3 $4 $5 (- $6 1) rest))))))))))
+
+; One more place for the surplus bracket $4 of $5, while the others are deleted where they were. Brackets side by side give one text and count once.
+fn place_step(Places Span S Needs I Recovered)->Places:
+  (let ((at (.2 $1))
+        (c (get_or (.0 $5) $4 (tup "" (tup 0 0 0) (tup 0 0 0))))
+        (cuts (match (list_set (.1 $5) $4 at) ((_) (.1 $5)) ((l) l)))
+        (ordered (& (> at (get_or cuts (ssub $4 1) -1)) (< at (get_or cuts (sadd $4 1) (str_len $2))))))
+    (if (| (| (< at (.2 (.1 c))) (> at (.2 (.2 c)))) (| (! ordered) (! (@behind_another $2 at)))) $0
+      (let ((text (@cut $2 cuts (list_len cuts))))
+        (if (get_or (.1 $0) text false) $0
+          (let ((fits (match (@lower_compact_plain text "" $3 (.0 c)) ((_) false) ((low) (@compiles (.0 low))))))
+            (tup (if fits (list_push (.0 $0) $1) (.0 $0)) (map_put (.1 $0) text true)))))))
+fn places_step([[Span]] I S Needs [Span] Recovered)->[[Span]]:
+  (list_push $0 (.0 (fold $4 (tup (list Span) (map_new S B)) @place_step $2 $3 $1 $5)))
+
+fn place_json([S] Span S)->[S]:
+  (list_push $0 (@cat7 "{\"byte\":" (i64_to_str (.2 $1)) ",\"col\":" (i64_to_str (ssub (.1 $1) 1)) ",\"delete\":\")\",\"line\":" (i64_to_str (.0 $1))
+    (@cat3 ",\"source_sha256\":" (@json_quote $2) "}")))
+fn surplus_json([S] I [Closer] [[Span]] S)->[S]:
+  (let ((c (get_or $2 $1 (tup "" (tup 0 0 0) (tup 0 0 0)))))
+    (list_push $0 (@cat6 "{\"alias\":" (@json_quote (.0 c)) (@cat3 ",\"body_open\":" (@span_json (.1 c)) ",\"candidates\":[")
+      (@join_strs (fold (get_or $3 $1 (list Span)) (list S) @place_json $4) 0 "," "") "],\"unexpected\":" (str_concat (@span_json (.2 c)) "}"))))
+fn has_none(B [Span])->B:(if $0 true (== (list_len $1) 0))
+
+; the details about the surplus bracket $2 of the text $0, which needs $1
+fn repairs_of(S Needs Closer)->S:
+  (match (@lex_compact $0)
+    ((_) "")
+    ((toks)
+      (let ((closers (fold toks (list Span) @closer_step)))
+        (match (if (@behind_another $0 (.2 (.2 $2)))
+                 (.0 (@recover $0 $1 closers (fold toks (list Span) @span_step) (tup (list Closer) (list I)) $2 (ssub (list_len closers) 1) 1000000))
+                 (none O<Recovered>))
+          ((_) "")
+          ((r)
+            (let ((n (list_len (.0 r)))
+                  (places (fold (range 0 n) (list [Span]) @places_step $0 $1 closers r))
+                  (first (get_or places 0 (list Span)))
+                  (sha (@sha256_hex (str_to_bytes $0)))
+                  (sure (if (== (list_len first) 1)
+                          (@cat5 ",\"repair\":{\"byte\":" (i64_to_str (.2 (get_or first 0 (tup 0 0 0)))) ",\"delete\":\")\",\"source_sha256\":" (@json_quote sha) "}")
+                          "")))
+              (if (fold places false @has_none) ""
+                (if (& (== n 1) (== (list_len first) 1)) sure
+                  (@cat4 sure ",\"repairs\":[" (@join_strs (fold (range 0 n) (list S) @surplus_json (.0 r) places sha) 0 "," "") "]")))))))))
+
+; the source $0 of the module $1, the text of a file itself, which needs $2: as JSON, and its generic functions that nothing calls
+fn lower_file(S S Needs)->(+ S (* S [S])):
+  (match (@lower_source $0 $1 $2)
+    ((e)
+      (err (if (! (@str_contains e "\"body_open\"")) e
+        (match (@lower_or_closer $0 $2)
+          ((_) e)
+          ((what) (match what ((c) (@diag_trailing_paren (.0 c) (.1 c) (.2 c) (@repairs_of $0 $2 c))) ((_) e)))))))
+    ((low) (ok low)))
+
+type Origins = [(* I I)]   ; for each declaration of a generated text its first line there and its line in the source
+type Expanded = (* S B S Origins)   ; what bf2p.bfc makes of a source with directives
+fn no_needs()->Needs:(tup (list (* S Bytes)) (map_new S Bytes) "")
+
+; an error $0 at a place in generated text, told at the declaration in the source
+fn told_in_source(S Origins)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) $0)
+    ((p)
+      (let ((msg (@j_str_or (.0 p) (.1 p) "message" ""))
+            (w (@str_split_char msg 32))
+            (at (get_or w 1 ""))
+            (line (match (@parse_i64_str (@s_slice at 0 (ssub (str_len at) 1))) ((_) -1) ((n) n)))
+            (from (fold $1 0 @declared_at line))
+            (al (@j_str_or (.0 p) (.1 p) "alias" "")))
+        (if (| (| (!= (get_or w 0 "") "line") (!= (get_or w 2 "") "col")) (== from 0)) $0
+          (@cat7 "{" (if (== al "") "" (@cat3 "\"alias\":" (@json_quote al) ",")) "\"code\":" (@json_quote (@j_str_or (.0 p) (.1 p) "code" "")) ",\"message\":"
+            (@json_quote (@cat4 "line " (i64_to_str from) ": in this declaration: " (@s_slice msg (fold (range 0 4) 0 @word_and_blank w) (str_len msg))))
+            ",\"severity\":\"error\"}")))))
+fn declared_at(I (* I I) I)->I:(if (<= (.0 $1) $2) (.1 $1) $0)
+fn word_and_blank(I I [S])->I:(sadd $0 (sadd (str_len (get_or $2 $1 "")) 1))
+
+; the text of a source, the modules that it imports, whether it is JSON, what stands before its own declarations, and where the text comes from if it is
+; generated
+type Input = (* S {S Bytes} B S O<Origins>)
+; the source $0 with the modules $1, expanded as $3
+fn input_of(S {S Bytes} B Expanded)->Input:
+  (if (.1 $3) (tup $0 $1 $2 (.0 $3) (none O<Origins>)) (tup (.2 $3) $1 $2 (.0 $3) (some O<Origins> (.3 $3))))
+
+; the source $1 at $0; $2: the output, $3: links, $4: genes
+fn read_input(S Bytes S [S] [(* S Bytes)])->(+ S Input) eff(fs.read net):
   (let ((base_dir (if (== $0 "-") "." (@path_dir $0)))
         (out_dir (@path_dir $2))
         (src_str (try (match (bytes_to_str $1)
@@ -1557,57 +1780,49 @@ fn read_input(S Bytes S [S])->(+ S Input) eff(fs.read net):
                    ((s) (ok (+ S S) s)))))
         (trimmed (@str_trim src_str))
         (is_json (@str_starts_with trimmed "{"))
-        (lnk (try (@load_explicit_links_loop $3 0 base_dir out_dir (map_new S Bytes) (map_new S S))))
-        (imp0 (.0 lnk))
-        (sch0 (.1 lnk))
-        (is_bf2p (& (== is_json false) (@needs_bf2p src_str)))
-        (prep
-          (if is_bf2p
-            (let ((uj (try (@extract_use_directives src_str)))
-                  (up (match (@json_parse (str_to_bytes uj))
-                        ((_) (tup (list JNode) -1))
-                        ((p) p)))
-                  (uarr (if (>= (.1 up) 0) (.4 (@j_at (.0 up) (.1 up))) (list I)))
-                  (deps (try (@load_use_deps_loop (.0 up) uarr 0 base_dir out_dir imp0 sch0)))
-                  (exp (try (@expand_bf2p src_str (.0 deps) (.1 deps)))))
-              (ok (+ S (* S {S Bytes})) (tup exp (.0 deps))))
-            (ok (+ S (* S {S Bytes})) (tup src_str imp0))))
-        (pr (try prep)))
-    (ok (tup (.0 pr) (.1 pr) is_json)))
+        (deps (try (@read_deps (if is_json "" src_str) $3 base_dir out_dir)))
+        (made (if (& (! is_json) (@needs_bf2p src_str))
+                (let ((uses (try (@parse_use_directives src_str))))
+                  (try (@expand_bf2p src_str (.0 deps) (@check_sources uses 0 (.0 deps) (.1 deps) $3 $4 (map_new S Beside)))))
+                (tup "" true "" (list (* I I))))))
+    (ok (@input_of src_str (.0 deps) is_json made)))
 
-; its declarations as JSON, with the genes $1, and whether the source was compact
-fn lower_input(Input [(* S Bytes)])->(+ S (* S B)):
-  (let ((text (if (.2 $0) (try (@plain_module (.0 $0))) (.0 $0)))
-        (_fits (try (if (.2 $0) (@wire_types_fit text $1) (ok (+ S U) unit))))
-        (as_it_is (& (.2 $0) (& (== (list_len $1) 0) (== (map_len (.1 $0)) 0))))
-        (wire (if as_it_is text (try (@lower_bfc_to_wire text "" $1 (.1 $0))))))
-    (ok (tup (if (.2 $0) (try (@read_declared wire)) wire) (! (.2 $0)))))
+; its declarations as JSON, with the genes $1, whether the source was compact, and its generic functions that nothing calls
+fn lower_input(Input [(* S Bytes)])->(+ S (* S B [S])):
+  (if (.2 $0)
+    (let ((text (try (@plain_module (.0 $0))))
+          (_fits (try (@wire_types_fit text $1)))
+          (as_it_is (& (== (list_len $1) 0) (== (map_len (.1 $0)) 0)))
+          (wire (try (@read_declared (if as_it_is text (try (@lower_bfc_to_wire text "" $1 (.1 $0))))))))
+      (match (@wrong_names (str_to_bytes wire) false) ((_) (ok (tup wire false (list S)))) ((names) (err names))))
+    (let ((needs (tup $1 (.1 $0) (.3 $0)))
+          (low (try (match (.4 $0)
+            ((_) (@lower_file (.0 $0) "" needs))
+            ((places) (match (@lower_source (.0 $0) "" needs) ((e) (err (+ S (* S [S])) (@told_in_source e places))) ((made) (ok (+ S (* S [S])) made))))))))
+      (ok (tup (.0 low) true (.1 low)))))
 
 ; the module $0 in JSON as the compiler reads it
 fn lower_json(S)->(+ S S):
-  (let ((r (try (@lower_input (tup $0 (map_new S Bytes) true) (list (* S Bytes)))))) (ok (.0 r)))
+  (let ((r (try (@lower_input (tup $0 (map_new S Bytes) true "" (none O<Origins>)) (list (* S Bytes)))))) (ok (.0 r)))
 
 fn compile_json(Bytes)->(+ S Bytes):
   (match (bytes_to_str $0)
     ((_) (@selfhost.compile_wire_to_bf $0))
     ((s) (@selfhost.compile_wire_to_bf (str_to_bytes (try (@lower_json s))))))
 
-; What `self-build` gives to the compiler: a module in JSON as it is, since the refusals are to be those of the compiler. Types that take all the
-; memory and numbers that the compiler would take for others are refused here.
-fn lower_for_self_build(S Bytes S)->(+ S (* S B)) eff(fs.read net):
-  (let ((input (try (match (@read_input $0 $1 $2 (list S)) ((e) (err (+ S Input) (if (@str_starts_with e "[") (@guest_error "E_WIRE: invalid UTF-8 in JSON string") e))) ((i) (ok (+ S Input) i)))))
-        (none_of (list (* S Bytes))))
-    (if (| (! (.2 input)) (@has_large_number (.0 input))) (@lower_input input none_of)
-      (match (@wire_types_fit (.0 input) none_of)
-        ((e) (if (@str_contains e "\"E_MODULE_SIZE\"") (err e) (ok (tup (.0 input) false))))
-        ((_) (ok (tup (.0 input) false))))))
+; What `self-build` gives to the compiler: a module in JSON as it is. The compiler's own reader passes over a field that it doesn't know and takes
+; 2^63 for a negative number, so what is wrong with the module is said here.
+fn lower_for_self_build(S Bytes S)->(+ S (* S B [S])) eff(fs.read net):
+  (let ((input (try (@read_input $0 $1 $2 (list S) (list (* S Bytes)))))
+        (lowered (try (@lower_input input (list (* S Bytes))))))
+    (ok (if (.2 input) (tup (.0 input) false (list S)) lowered)))
 
-fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
-  (let ((input (try (@read_input $0 $1 $2 $3)))) (@lower_input input $4))
+fn lower_input_to_wire(S Bytes S [S] [(* S Bytes)])->(+ S (* S B [S])) eff(fs.read net):
+  (let ((input (try (@read_input $0 $1 $2 $3 $4)))) (@lower_input input $4))
 
 ; the same, where an error in the source gives the report of a check. An error in a file that it needs does not.
-fn lower_or_report(S Bytes S [S] [(* S Bytes)])->(+ S (* S B)) eff(fs.read net):
-  (match (@read_input $0 $1 $2 $3)
+fn lower_or_report(S Bytes S [S] [(* S Bytes)])->(+ S (* S B [S])) eff(fs.read net):
+  (match (@read_input $0 $1 $2 $3 $4)
     ((e) (err (if (| (@str_starts_with e "[") (@str_contains e "\"E_COMPACT_")) (@refused_source e $2) e)))
     ((input)
       (match (@lower_input input $4)
@@ -1662,6 +1877,25 @@ fn cmd_schema([S] B B B)->CliOut eff(net):
         (let ((sj (@schema_compact_json))) (@finish_ok_json sj (list FileWrite) $2))
         (let ((sj (@schema_full_json $2))) (@finish_ok_json sj (list FileWrite) $2)))))
 
+; the end of a reply in words: the parameters that nothing reads, the generic functions that nothing calls, and the tests that the strict gate could not run
+fn unread_note((* [JNode] I))->S:
+  (@cat4 (@names_note $0 "unread" "; never read: ") (@names_note $0 "uncalled" "; never called, so not checked: ")
+         (@names_note $0 "not_run" "; not run without a permission: ")
+         (@cat3 (@listed_note (map (@j_kids (.0 $0) (.1 $0) "guarded") @guarded_name (.0 $0)) "; with permission: ")
+                (@names_note $0 "skipped" "; skipped by verify: ") "\n"))
+; the report $0 of a check with what the report $1 of `verify` or of the strict gate adds to it, and $2, the functions with permission
+fn with_gate(S S S)->S:
+  (@with_names (@with_names (if (== $2 "[]") $0 (@json_obj_set_raw $0 "guarded" $2)) $1 "not_run") $1 "skipped")
+fn with_names(S S S)->S:
+  (let ((names (@extract_json_field_raw $1 $2 "[]"))) (if (== names "[]") $0 (@json_obj_set_raw $0 $2 names)))
+fn guarded_name(I [JNode])->S:
+  (let ((name (@j_str_or $1 $0 "alias" "")) (id (@j_str_or $1 $0 "node_id" "")))
+    (@cat4 (if (== name "") (str_concat "#" (@s_slice id 0 12)) name) " (" (@j_str_or $1 $0 "effect" "") ")"))
+fn names_note((* [JNode] I) S S)->S:
+  (@listed_note (fold (@j_kids (.0 $0) (.1 $0) $1) (list S) @text_at_step (.0 $0)) $2)
+fn listed_note([S] S)->S:(if (== (list_len $0) 0) "" (str_concat $1 (@join_strs $0 0 ", " "")))
+fn text_at_step([S] I [JNode])->[S]:(list_push $0 (.3 (@j_at $2 $1)))
+
 fn render_check_out(S B B B)->CliOut:
   (match (@json_parse (str_to_bytes $0))
     ((_) (tup 1 (list FileWrite) (if $1 (str_concat $0 "\n") "") (if $1 "" (str_concat $0 "\n"))))
@@ -1677,7 +1911,7 @@ fn render_check_out(S B B B)->CliOut:
                   (hf (@j_obj_field (.0 p) (.1 p) "holes"))
                   (hc (if (>= hf 0) (list_len (.4 (@j_at (.0 p) hf))) 0))
                   (msg (@cat6 "ok (" st "): " (i64_to_str nd) " node(s), "
-                         (@cat6 (i64_to_str al) " alias(es), " (i64_to_str hc) " hole(s); program " (@s_slice pid 0 12) "\n"))))
+                         (@cat6 (i64_to_str al) " alias(es), " (i64_to_str hc) " hole(s); program " (@s_slice pid 0 12) (@unread_note p)))))
               (tup 0 (list FileWrite) msg ""))
             (@finish_err $0 "E_CHECK" false false $3))))))
 
@@ -1699,7 +1933,7 @@ fn cmd_check([S] B B B)->CliOut eff(fs.read net):
                 (@render_check_out cj $1 $2 $3)
                 (match (@guarded_gate bf (list S) guards (@has_flag $0 0 "--full"))
                       ((ve) (@finish_err ve "E_TOTAL_UNPROVEN" $1 $2 $3))
-                      ((_) (@render_check_out cj $1 $2 $3)))))))))))
+                      ((v) (@render_check_out (@with_gate cj (.1 v) (.2 v)) $1 $2 $3)))))))))))
 
 fn cmd_inspect([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
@@ -1717,9 +1951,9 @@ fn cmd_inspect([S] B B B)->CliOut eff(fs.read net):
                 ((e) (@finish_err e "E_INSPECT" $1 $2 $3))
                 ((s) (tup 0 (list FileWrite) (str_concat (@json_reformat s $2) "\n") "")))
               (if is_cmp
-                (match (@decompile_bf_to_compact bf)
+                (match (@compact_text bf)
                   ((e) (@finish_err e "E_COMPACT" $1 $2 $3))
-                  ((s) (tup 0 (list FileWrite) s "")))
+                  ((s) (tup 0 (list FileWrite) (.0 s) (if (== (.1 s) "") "" (@cat3 "note: this text can't be compiled to the program again: " (.1 s) "\n")))))
                 (match (@inspect_wire_json bf $2 false)
                   ((e) (@finish_err e "E_INSPECT" $1 $2 $3))
                   ((s) (tup 0 (list FileWrite) (str_concat (@json_reformat s $2) "\n") ""))))))))))
@@ -1755,6 +1989,19 @@ fn cmd_query([S] B B B)->CliOut eff(fs.read net):
           ((qe) (@finish_err qe "E_QUERY_TARGET" $1 $2 $3))
           ((qj) (@finish_ok_json qj (list FileWrite) $2))))))
 
+; the module $0 as compact source, which gives the same program again
+fn compact_source(Bytes)->(+ S S):
+  (let ((made (try (@compact_text $0))))
+    (if (== (.1 made) "") (ok (.0 made)) (err (str_concat "E_SOURCE_IDENTITY: this program can't be written in .bfc: " (.1 made)))))
+; the module $0 as compact text, and why that isn't a source of it, "" if it is
+fn compact_text(Bytes)->(+ S (* S S)):
+  (let ((text (try (@decompile_bf_to_compact $0)))) (ok (tup text (match (@reads_back text $0) ((e) e) ((_) "")))))
+fn reads_back(S Bytes)->(+ S U):
+  (match (@lower_bfc_to_wire $0 "" (list (* S Bytes)) (map_new S Bytes))
+    ((e) (err (@first_message e)))
+    ((wire) (if (== (try (@compute_bf_program_id (try (@encode_unchecked (str_to_bytes wire))))) (try (@compute_bf_program_id $1)))
+      (ok ()) (err "its text gives another program"))))
+
 fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
@@ -1781,7 +2028,7 @@ fn cmd_compact([S] B B B)->CliOut eff(fs.read net):
               (match (@check_bf_named_json bf mod_p false)
                 ((ce) (@render_check_out ce $1 $2 $3))
                 ((cj)
-                  (match (@decompile_bf_to_compact bf)
+                  (match (@compact_source bf)
                     ((de) (@finish_err de "E_COMPACT" $1 $2 $3))
                     ((bfc_s)
                       (match (@inspect_wire_json bf false false)
@@ -1857,8 +2104,9 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                     (k_steps (.2 gb)))
                                 (match (@check_bf_named_json raw_bf out_p false)
                                   ((ce) (@render_check_out ce $1 $2 $3))
-                                  ((chk_j)
-                                    (let ((jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
+                                  ((chk_0)
+                                    (let ((chk_j (if (== (list_len (.2 lw)) 0) chk_0 (@json_obj_set_raw chk_0 "uncalled" (@j_encode_str_arr (.2 lw)))))
+                                          (jp (match (@json_parse (str_to_bytes chk_j)) ((_) (tup (list JNode) -1)) ((p) p)))
                                           (is_part (if (>= (.1 jp) 0) (== (@j_str_or (.0 jp) (.1 jp) "status" "complete") "partial") false))
                                           (hf (if (>= (.1 jp) 0) (@j_obj_field (.0 jp) (.1 jp) "holes") -1))
                                           (hcnt (if (>= hf 0) (list_len (.4 (@j_at (.0 jp) hf))) 0)))
@@ -1895,11 +2143,12 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                               (let ((fin_bf (.0 vok))
                                                     (tp (.1 vok))
                                                     (vrep_s (.2 vok))
+                                                    (known (@with_gate chk_j vrep_s (.3 vok)))
                                                     (raw_src_s (match (bytes_to_str raw_in) ((_) "") ((s) s)))
                                                     (ex_genes (@detect_exercised_genes_loop gslugs 0 gcat raw_src_s vrep_s (list S)))
                                                     (writes (list FileWrite (tup out_p fin_bf))))
                                                 (if $1
-                                                  (let ((p1 (@json_obj_set_raw chk_j "output" (@json_quote out_p)))
+                                                  (let ((p1 (@json_obj_set_raw known "output" (@json_quote out_p)))
                                                         (p2 (@json_obj_set_raw p1 "total_proven" (if tp "true" "false")))
                                                         (p3 (@json_obj_set_raw p2 "guest" guest_j))
                                                         (p4 (if (> (list_len ex_genes) 0)
@@ -1908,16 +2157,16 @@ fn cmd_assemble_core([S] B B B B)->CliOut eff(fs.read net):
                                                         (p5 (if (| do_verify strict)
                                                               (let ((r_arr (@extract_json_field_raw vrep_s "reports" "[]")))
                                                                 (@json_obj_set_raw p4 "verification" r_arr))
-                                                              p4))
-                                                        (p6 (if (== (.3 vok) "[]") p5 (@json_obj_set_raw p5 "guarded" (.3 vok)))))
-                                                    (@finish_ok_json p6 writes $2))
+                                                              p4)))
+                                                    (@finish_ok_json p5 writes $2))
                                                   (let ((st (if is_part "partial" "complete"))
                                                         (nd (if (>= (.1 jp) 0) (@j_int_or (.0 jp) (.1 jp) "nodes" 0) 0))
                                                         (pid (if (>= (.1 jp) 0) (@j_str_or (.0 jp) (.1 jp) "program_id" "000000000000") "000000000000"))
                                                         (tpl (if tp ", total-proven" "")))
                                                     (tup 0 writes
                                                       (@cat6 "ok (" st tpl "): wrote " (i64_to_str nd)
-                                                             (@cat5 " node(s) to " out_p "; program " (@s_slice pid 0 12) "\n"))
+                                                             (@cat5 " node(s) to " out_p "; program " (@s_slice pid 0 12)
+                                                               (@unread_note (match (@json_parse (str_to_bytes known)) ((_) jp) ((p) p)))))
                                                       "")))))))))))))))))))))))))))
 
 fn strict_gate(Bytes [S])->(+ S (* Bytes S)):
@@ -1995,7 +2244,9 @@ fn guards_loop([S] I [(* S Bytes)])->(+ S [(* S Bytes)]) ? (>= $1 0) ~ (ssub (li
             (("io.out" "fs.read" "clock" "rand" "net" "fs.write")
               (match (if (== (- n from) 64) (@hex_decode_loop bs from n b"") (err (+ S Bytes) ""))
                 ((_) (err (str_concat wrong "expected an id of 64 hexadecimal digits after '=', because a name can mean any function")))
-                ((id) (@guards_loop $0 (+ $1 1) (list_push $2 (tup effect id))))))
+                ((id)
+                  (if (!= (@hex_encode id) (@s_slice g from n)) (err (str_concat wrong "expected an id of 64 hexadecimal digits after '=', because a name can mean any function"))
+                    (@guards_loop $0 (+ $1 1) (list_push $2 (tup effect id)))))))
             (_ (err (@cat4 wrong "unknown effect '" effect "'"))))))))
 
 ; a build that is refused reports why, without the report of what was proven on the way
@@ -2037,6 +2288,37 @@ fn check_require_proven_loop([JNode] [I] I [S] B)->[S] ? (>= $2 0) ~ (ssub (list
                         ",\"node_id\":" (@json_quote nid) ",\"severity\":\"error\""
                         (if (& (! $4) (> (str_len al) 0)) (@cat3 ",\"alias\":" (@json_quote al) "}") "}"))))
           (@check_require_proven_loop $0 $1 (+ $2 1) (list_push $3 d) $4)))))
+
+; A function that `verify` doesn't look at: its name or the beginning of its id, its id, and what it has instead of a proof
+type Skipped = (* S Bytes S)
+
+; Such a function isn't proven either.
+fn add_unproven([S] Skipped)->[S]:
+  (let ((name (.0 $1)) (id (@hex_encode (.1 $1))))
+    (list_push $0
+      (@cat6 "{\"code\":\"E_UNPROVEN\",\"message\":"
+             (@json_quote (@cat5 "function '" name "' has no proof (--require-proven): " (.2 $1)
+                                 (if (== (.2 $1) "it has effects") ", and only 'check --strict-total' looks at such functions" "")))
+             ",\"node_id\":" (@json_quote id) ",\"severity\":\"error\""
+             (if (== name (str_concat "#" (@s_slice id 0 12))) "}" (@cat3 ",\"alias\":" (@json_quote name) "}")))))
+fn add_skipped_line(S Skipped)->S:(@cat6 $0 "SKIPPED " (.0 $1) " [" (.2 $1) "]\n")
+; $0, and that the module $1 has no function at all
+fn or_nothing([S] Bytes)->[S]:
+  (if (@has_functions_bf $1) $0 (list_push $0 (@mk_diag_json "E_EMPTY_MODULE" "there is no function to prove (--require-proven)")))
+
+fn add_faulty([S] I [JNode])->[S]:
+  (let ((id (@j_str_or $2 $1 "node_id" "")) (name (@j_str_or $2 $1 "alias" (if (== id "") "" (str_concat "#" (@s_slice id 0 12))))))
+    (if (| (== name "") (@list_has_str_loop $0 0 name)) $0 (list_push $0 name)))
+; Why `verify --write-certs` wrote nothing, for the report $0, or "". Certificates are written together or not at all.
+fn no_certificate(S)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) "")
+    ((p)
+      (let ((diags (@j_kids (.0 p) (.1 p) "diagnostics")) (names (fold diags (list S) @add_faulty (.0 p))) (n (list_len names))
+            (shown (@join_strs (fold (range 0 (if (> n 8) 8 n)) (list S) @pick_line names) 0 ", " "")))
+        (if (> n 8) (@cat5 "no certificate was written: there are errors in " shown " and " (i64_to_str (- n 8)) " more")
+          (if (> n 0) (str_concat "no certificate was written: there are errors in " shown)
+            (if (| (> (list_len diags) 0) (== (list_len (@j_kids (.0 p) (.1 p) "reports")) 0)) "no certificate was written: there is no function to prove" ""))))))
 
 ; the report $0 of `verify`, failed because of the diagnostics $1 as well
 fn with_diagnostics(S [S])->S:
@@ -2132,9 +2414,11 @@ fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
                                 (ok0 (if (>= (.1 vjp) 0) (@j_bool_or (.0 vjp) (.1 vjp) "success" false) false))
                                 (rf (if (>= (.1 vjp) 0) (@j_obj_field (.0 vjp) (.1 vjp) "reports") -1))
                                 (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
-                                (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S) false) (list S)))
+                                (unp (if req_prov (@or_nothing (fold (.2 vp) (@check_require_proven_loop (.0 vjp) rarr 0 (list S) false) @add_unproven) bf) (list S)))
                                 (ok_fin (& ok0 (== (list_len unp) 0)))
-                                (vrep1 (@with_diagnostics vrep0 unp))
+                                (vrep01 (@with_diagnostics vrep0 unp))
+                                (note (if wr_certs (@no_certificate vrep01) ""))
+                                (vrep1 (if (== note "") vrep01 (@json_obj_set_raw vrep01 "note" (@json_quote note))))
                                 (vrep2 (if emit_smt
                                          (match (@emit_smt2_json_bf bf)
                                            ((_) (@json_obj_set_raw vrep1 "smt2" "{}"))
@@ -2147,12 +2431,18 @@ fn cmd_verify([S] B B B)->CliOut eff(fs.read net):
                                                        (smap (@smt_queries_to_map_loop (.0 sp) qarr 0 (list S))))
                                                    (@json_obj_set_raw vrep1 "smt2" smap))))))
                                          vrep1))
-                                (writes (if (& wr_certs ok_fin) (list FileWrite (tup mod_p cert_bf)) (list FileWrite)))
-                                (bad (if (& wr_certs ok_fin) (@in_the_way mod_p bf mod_p cert_bf) "")))
+                                (shown (@brief_report vrep2 $3))
+                                (stores (& wr_certs (& ok_fin (== note ""))))
+                                (writes (if stores (list FileWrite (tup mod_p cert_bf)) (list FileWrite)))
+                                (bad (if stores (@in_the_way mod_p bf mod_p cert_bf) "")))
                             (if (!= bad "") (@finish_err bad "E_IO" $1 $2 $3)
                             (if (| $1 emit_smt)
-                              (tup (if ok_fin 0 1) writes (str_concat (@json_reformat vrep2 $2) "\n") "")
-                              (tup (if ok_fin 0 1) writes (@verdict_lines (.0 vjp) rarr 0 "") (@diag_lines vrep2)))))))))))))))
+                              (tup (if ok_fin 0 1) writes (str_concat (@json_reformat shown $2) "\n") "")
+                              (tup (if ok_fin 0 1) writes
+                                (@cat3 (fold (.2 vp) (match (@json_parse (str_to_bytes shown)) ((_) "") ((q) (@verdict_lines (.0 q) (@j_kids (.0 q) (.1 q) "reports") 0 "")))
+                                         @add_skipped_line)
+                                  note (if (== note "") "" "\n"))
+                                (@diag_lines shown)))))))))))))))
 
 ; the diagnostics of the tests $1 that failed, one on each line
 fn test_failures([JNode] [I] I S)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
@@ -2177,10 +2467,11 @@ fn cmd_run([S] B B B)->CliOut eff(fs.read net):
                 ((ce) (@render_check_out ce $1 $2 $3))
                 ((rr)
                   (let ((ok_b (.0 rr))
-                        (code (if ok_b 0 1)))
+                        (code (if ok_b 0 1))
+                        (shown (@brief_report (.1 rr) $3)))
                     (if $1
-                      (tup code (list FileWrite) (str_concat (@json_reformat (.1 rr) $2) "\n") "")
-                      (match (@json_parse (str_to_bytes (.1 rr)))
+                      (tup code (list FileWrite) (str_concat (@json_reformat shown $2) "\n") "")
+                      (match (@json_parse (str_to_bytes shown))
                         ((_) (tup code (list FileWrite) (.2 rr) ""))
                         ((p) (tup code (list FileWrite) (.2 rr) (@test_failures (.0 p) (@j_kids (.0 p) (.1 p) "tests") 0 ""))))))))))))
 
@@ -2216,7 +2507,7 @@ fn cmd_trace([S] B B B)->CliOut eff(fs.read net):
           (match (@trace_bf_opts_json (.0 m) tgt aio ap (.1 m) ms md)
               ((te) (@finish_err te "E_QUERY_TARGET" $1 $2 $3))
               ((tr)
-                (tup (if (.0 tr) 0 1) (list FileWrite) (str_concat (@json_reformat (.1 tr) $2) "\n") "")))))))
+                (tup (if (.0 tr) 0 1) (list FileWrite) (str_concat (@json_reformat (@brief_report (.1 tr) $3) $2) "\n") "")))))))
 
 fn prefix_files_loop([FileWrite] I S [FileWrite] [S])->(* [FileWrite] [S]) ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) (tup $3 $4)
@@ -2229,7 +2520,7 @@ fn prefix_files_loop([FileWrite] I S [FileWrite] [S])->(* [FileWrite] [S]) ? (>=
 fn cmd_bindgen([S] B B B)->CliOut eff(fs.read net):
   (let ((pos (@positional_args $0 0 (list S)))
         (mod_p (get_or pos 0 ""))
-        (targets (@flag_val $0 0 "--targets" "wasm,c11,go,wgsl"))
+        (targets (@flag_val $0 0 "--targets" "js,c11,go,wgsl"))
         (out_d (@flag_val $0 0 "--out" "")))
       (match (@read_file mod_p)
         ((e) (@finish_err e "E_IO" $1 $2 $3))
@@ -2239,17 +2530,17 @@ fn cmd_bindgen([S] B B B)->CliOut eff(fs.read net):
             ((cj)
               (match (@emit_bindgen_files bf targets)
                     ((ge) (@finish_err ge "E_BINDGEN" $1 $2 $3))
-                    ((fls)
-                      (let ((pf (@prefix_files_loop fls 0 out_d (list FileWrite) (list S)))
+                    ((made)
+                      (let ((pf (@prefix_files_loop (.0 made) 0 out_d (list FileWrite) (list S)))
                             (pid (@extract_json_field_raw cj "program_id" "\"\""))
                             (t_arr (@j_encode_str_arr (@split_csv_trim (@str_split_char targets 44) 0 (list S)))))
                         (if $1
                           (let ((rep (@cat6 "{\"files\":" (@j_encode_str_arr (.1 pf))
-                                            ",\"program_id\":" pid
-                                            ",\"success\":true,\"targets\":" (str_concat t_arr "}"))))
+                                            (str_concat (.1 made) ",\"program_id\":") pid
+                                            (str_concat (.2 made) ",\"success\":true,\"targets\":") (str_concat t_arr "}"))))
                             (@finish_ok_json rep (.0 pf) $2))
                           (tup 0 (.0 pf) (@cat6 "bindgen ok: " (i64_to_str (list_len (.1 pf))) " file(s) emitted to " out_d " for program "
-                                             (str_concat (@s_slice pid 1 13) "\n")) ""))))))))))
+                                             (@cat3 (@s_slice pid 1 13) (.3 made) "\n")) ""))))))))))
 
 fn split_csv_trim([S] I [S])->[S] ? (>= $1 0) ~ (ssub (list_len $0) $1):
   (if (>= $1 (list_len $0)) $2
@@ -2326,11 +2617,11 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                                     (vok (@j_bool_or (.0 vjp) (.1 vjp) "success" false))
                                                                     (rf (@j_obj_field (.0 vjp) (.1 vjp) "reports"))
                                                                     (rarr (if (>= rf 0) (.4 (@j_at (.0 vjp) rf)) (list I)))
-                                                                    (unp (if req_prov (@check_require_proven_loop (.0 vjp) rarr 0 (list S) true) (list S))))
+                                                                    (unp (if req_prov (@or_nothing (fold (.2 vp) (@check_require_proven_loop (.0 vjp) rarr 0 (list S) true) @add_unproven) patched_bf) (list S))))
                                                                 (if (& vok (== (list_len unp) 0))
-                                                                  (ok (+ S (* Bytes S)) (tup (.0 vp) (@extract_json_field_raw (.1 vp) "reports" "[]")))
+                                                                  (ok (+ S (* Bytes S)) (tup (.0 vp) (.1 vp)))
                                                                   (err (+ S (* Bytes S)) (@only_diagnostics (@with_diagnostics (.1 vp) unp)))))))))
-                                                  (ok (+ S (* Bytes S)) (tup patched_bf "[]")))))
+                                                  (ok (+ S (* Bytes S)) (tup patched_bf "{}")))))
                                           (match vres
                                             ((ve) (@finish_err ve "E_VERIFY" $1 $2 $3))
                                             ((vok)
@@ -2343,7 +2634,7 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                               ((trp)
                                                                 (if (.0 trp)
                                                                   (ok (+ S S) (@extract_json_field_raw (.1 trp) "tests" "[]"))
-                                                                  (err (+ S S) (.1 trp)))))
+                                                                  (err (+ S S) (@with_test_diags (.1 trp))))))
                                                         (ok (+ S S) "[]"))))
                                                 (match tres
                                                   ((te) (@finish_err te "E_TEST_ASSERT" $1 $2 $3))
@@ -2353,18 +2644,23 @@ fn edit_module([S] B B B B B (+ S Bytes))->CliOut eff(fs.read net):
                                                       (if (& (== $5 false) (@str_starts_with bad "E_STALE")) (tup 75 (list FileWrite) "" "") (@finish_err bad "E_IO" $1 $2 $3))
                                                     (let ((writes (list FileWrite (tup out_p (.0 vok))))
                                                           (p1 (@json_obj_set_raw chk_j "output" (@json_quote out_p)))
-                                                          (p2 (if do_ver (@json_obj_set_raw p1 "verification" (.1 vok)) p1))
+                                                          (proofs_j (@extract_json_field_raw (.1 vok) "reports" "[]"))
+                                                          (p2 (if do_ver (@with_names (@json_obj_set_raw p1 "verification" proofs_j) (.1 vok) "skipped") p1))
                                                           (p3 (if run_aff (@json_obj_set_raw p2 "tests" t_arr) p2)))
                                                       (if $1
                                                         (@finish_ok_json p3 writes $2)
                                                         (let ((cp (match (@json_parse (str_to_bytes p3)) ((_) (tup (list JNode) -1)) ((p) p)))
                                                               (st (@j_str_or (.0 cp) (.1 cp) "status" "")) (nodes (i64_to_str (@j_int_or (.0 cp) (.1 cp) "nodes" 0)))
-                                                              (count (list_len (@j_kids (.0 cp) (.1 cp) "tests")))
-                                                              (to (@cat4 out_p "; program " (@s_slice (@j_str_or (.0 cp) (.1 cp) "program_id" "") 0 12) "\n")))
+                                                              (proofs (match (@json_parse (str_to_bytes proofs_j)) ((_) (tup (list JNode) -1)) ((r) r)))
+                                                              (seen (.4 (@j_at (.0 proofs) (.1 proofs))))
+                                                              (proven (@count_proven (.0 proofs) seen 0 0))
+                                                              (to (@cat5 out_p "; program " (@s_slice (@j_str_or (.0 cp) (.1 cp) "program_id" "") 0 12) (@names_note cp "skipped" "; skipped by verify: ") "\n")))
                                                           (tup 0 writes
                                                             (if $4
-                                                              (@cat6 "committed (" st "): " nodes " node(s), "
-                                                                     (@cat5 (i64_to_str (match (@json_parse (str_to_bytes (.1 vok))) ((_) 0) ((r) (list_len (.4 (@j_at (.0 r) (.1 r))))))) " verified, " (i64_to_str count) " affected test(s) passed -> " to))
+                                                              (@cat6 (@cat5 "committed (" st "): " nodes " node(s)")
+                                                                     (if (| do_ver req_prov) (@cat5 ", " (i64_to_str proven) " proven, " (i64_to_str (- (list_len seen) proven)) " bounded") "")
+                                                                     (if run_aff (@cat3 ", " (i64_to_str (list_len (@j_kids (.0 cp) (.1 cp) "tests"))) " affected test(s) passed") "")
+                                                                     " -> " to "")
                                                               (@cat5 "ok (" st "): patched " nodes (str_concat " node(s) -> " to))) "")))))))))))))))))))))))))))))
 
 fn first_difference(I I Bytes Bytes)->I:(if (& (< $0 0) (!= (@bin.byte_u $2 $1) (@bin.byte_u $3 $1))) $1 $0)
@@ -2471,6 +2767,9 @@ fn bootstrap_corpus_check_loop(Bytes [S] I S I [S] [S])->(+ S (* [S] [S])) eff(f
               (@bootstrap_corpus_check_loop $0 $1 (+ $2 1) $3 $4 c1 mtests))
             (@bootstrap_corpus_check_loop $0 $1 (+ $2 1) $3 $4 c1 $6))))))
 
+; whether the entry $0 is of a test that ran, and not of a further name of one
+fn has_run(I [JNode])->B:(< (@j_obj_field $1 $0 "same_as") 0)
+
 fn replay_meta_vm_tests(Bytes S Bytes B [S])->(+ S [S]) eff(net):
   (let ((host_raw (@run_bf_opts_json $2 $1 $3 false false false 50000 1000))
         (hr (try (match host_raw
@@ -2484,8 +2783,7 @@ fn replay_meta_vm_tests(Bytes S Bytes B [S])->(+ S [S]) eff(net):
               (hjp (try (match (@json_parse (str_to_bytes (.1 hr)))
                      ((e) (err (+ S (* [JNode] I)) e))
                      ((p) (ok (+ S (* [JNode] I)) p)))))
-              (tf (@j_obj_field (.0 hjp) (.1 hjp) "tests"))
-              (tids (if (>= tf 0) (.4 (@j_at (.0 hjp) tf)) (list I))))
+              (tids (filter (@j_kids (.0 hjp) (.1 hjp) "tests") @has_run (.0 hjp))))
           (if (!= (list_len gitems) (list_len tids))
             (err (str_concat "E_BOOTSTRAP: guest test count mismatch in " $1))
             (@check_meta_tests_loop $1 (.0 hjp) tids gitems 0 $4)))
@@ -2649,8 +2947,7 @@ fn collect_topo_bfp(I S [S] [S])->(+ S (* [S] [S])) eff(fs.read net) ~ (* (clamp
   (if (<= $0 0) (ok (tup $2 $3))
     (if (@list_has_str_loop $2 0 $1) (ok (tup $2 $3))
       (let ((vis1 (list_push $2 $1))
-            (raw (try (@read_file $1)))
-            (src (match (bytes_to_str raw) ((_) "") ((s) s)))
+            (src (try (@text_of (try (@read_file $1)))))
             (base (@path_dir $1)))
         (if (@needs_bf2p src)
           (let ((uj (try (@extract_use_directives src)))
@@ -2717,9 +3014,9 @@ fn first_failure([JNode] [I] I)->S ? (>= $2 0) ~ (ssub (list_len $1) $2):
         (if (& (>= d 0) (== (.0 (@j_at $0 d)) 5)) (@jn_emit 10000000 $0 d false 0) (@first_failure $0 $1 (+ $2 1))))))
 
 ; The source $0 of the file $1 built with the compiler $2, the modules $3 and the sources $4, proven and tested as $5: (its bytes, its passed tests).
-fn app_module(S S Bytes {S Bytes} {S S} S)->(+ S (* Bytes I)) eff(fs.read net):
-  (let ((text (if (@needs_bf2p $0) (try (@expand_bf2p $0 $3 $4)) $0))
-        (low (try (@lower_bfc_to_wire text $1 (list (* S Bytes)) $3)))
+fn app_module(S S Bytes {S Bytes} {S Beside} S)->(+ S (* Bytes I)) eff(fs.read net):
+  (let ((low (if (@needs_bf2p $0) (.0 (try (@lower_input (@input_of $0 $3 false (try (@expand_bf2p $0 $3 $4))) (list (* S Bytes)))))
+               (.0 (try (@lower_file $0 $1 (@no_needs))))))
         (wire (str_to_bytes (if (@str_starts_with (@str_trim $0) "{") (try (@lower_json low)) low)))
         (built (try (match (@guest_compile_wire $2 wire 500000000)
                       ((e) (err (+ S (* Bytes I I)) (@rich_wire_failure_json wire $1 e (! (@str_starts_with (@str_trim $0) "{")))))
@@ -2727,11 +3024,11 @@ fn app_module(S S Bytes {S Bytes} {S S} S)->(+ S (* Bytes I)) eff(fs.read net):
         (proven (try (@strict_gate (.0 built) (list S))))
         (r (try (@run_bf_opts_json (.0 proven) $5 false false false false 10000000 1000)))
         (p (try (@json_parse (str_to_bytes (.1 r)))))
-        (tests (@j_kids (.0 p) (.1 p) "tests")))
+        (tests (filter (@j_kids (.0 p) (.1 p) "tests") @has_run (.0 p))))
     (if (.0 r) (ok (tup (.0 proven) (list_len tests))) (err (@first_failure (.0 p) tests 0))))
 
 ; ({file: module}, {file: source}, {file: digest for its users}, files to write, reports, cache entries, the last module: its bytes, path and program, the modules whose proofs a file supplied)
-type AppSt = (* {S Bytes} {S S} {S S} [FileWrite] [S] [S] Bytes S S [Bytes])
+type AppSt = (* {S Bytes} {S Beside} {S S} [FileWrite] [S] [S] Bytes S S [Bytes])
 
 ; whether the module $2 has a proof in common with one of $0
 fn any_shared([Bytes] I Bytes)->B ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -2742,7 +3039,7 @@ fn app_build_one(S S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net):
   (let ((name (str_concat (@path_stem $0) ".bf"))
         (to (@path_join $1 name))
         (raw (try (@read_file $0)))
-        (src (match (bytes_to_str raw) ((_) "") ((s) s)))
+        (src (try (@text_of raw)))
         (sha (@sha256_hex raw))
         (deps (@digests_of src (.2 $4)))
         (known (@cached_module $3 name to sha deps))
@@ -2758,7 +3055,7 @@ fn app_build_one(S S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net):
         (entry (str_concat
                  (@cat6 (@json_quote name) ":{\"bf_sha256\":" (@json_quote (@sha256_hex (.0 m))) ",\"dep_digests\":" deps ",\"program_id\":")
                  (@cat6 (@json_quote pid) ",\"source_sha256\":" (@json_quote sha) ",\"tests_passed\":" (i64_to_str (.1 m)) "}"))))
-    (ok (tup (map_put (.0 $4) name (.0 m)) (map_put (.1 $4) name src) (map_put (.2 $4) name (@cat3 pid ":" sha))
+    (ok (tup (map_put (.0 $4) name (.0 m)) (map_put (.1 $4) name (@source_beside src (.0 $4))) (map_put (.2 $4) name (@cat3 pid ":" sha))
              (if cached (.3 $4) (list_push (.3 $4) (tup to (.0 m)))) (list_push (.4 $4) report) (list_push (.5 $4) entry) (.0 m) to pid (if claimed (list_push (.9 $4) (.0 m)) (.9 $4)))))
 
 fn app_build_modules_loop([S] I S Bytes (* [JNode] I) AppSt)->(+ S AppSt) eff(fs.read net) ? (>= $1 0) ~ (ssub (list_len $0) $1):
@@ -2778,7 +3075,7 @@ fn app_built(S S)->(+ S (* [FileWrite] S)) eff(fs.read net):
         (sha (@sha256_hex compiler))
         (cache_file (@path_join $1 ".baifai-app-cache.json"))
         (st (try (@app_build_modules_loop order 0 $1 compiler (@app_cache cache_file sha)
-                   (tup (map_new S Bytes) (map_new S S) (map_new S S) (list FileWrite) (list S) (list S) b"" "" "" (list Bytes)))))
+                   (tup (map_new S Bytes) (map_new S Beside) (map_new S S) (list FileWrite) (list S) (list S) b"" "" "" (list Bytes)))))
         (made (try (@emit_app_bundle (.6 st))))
         (files (@prefix_files_loop made 0 $1 (.3 st) (list S)))
         (digests (@file_digests made 0 (map_new S S)))
@@ -2786,7 +3083,7 @@ fn app_built(S S)->(+ S (* [FileWrite] S)) eff(fs.read net):
                  (@cat6 "{\"bindgen_sha256\":" (@str_map_json digests (map_keys digests) 0 (list S)) ",\"compiler_sha256\":" (@json_quote sha) ",\"modules\":{" (@join_strs (.5 st) 0 "," ""))
                  (@cat5 "},\"page_host_sha256\":\"\",\"root_program_id\":" (@json_quote (.8 st)) ",\"version\":" (i64_to_str (@APP_CACHE_VERSION)) "}")))
         (report (str_concat
-                  (@cat6 "{\"app_4k_html\":" (@json_quote (@path_join $1 "KillTheRoom4K.html")) ",\"emitted_files\":" (@j_encode_str_arr (.1 files)) ",\"modules\":[" (@join_strs (.4 st) 0 "," ""))
+                  (@cat6 "{\"app_4k_html\":" (@json_quote (@path_join $1 "App4K.html")) ",\"emitted_files\":" (@j_encode_str_arr (.1 files)) ",\"modules\":[" (@join_strs (.4 st) 0 "," ""))
                   (@cat5 "],\"program_id\":" (@json_quote (.8 st)) ",\"root_bf\":" (@json_quote (.7 st)) ",\"success\":true}"))))
     (ok (tup (list_push (.0 files) (tup cache_file (str_to_bytes (@json_reformat cache true)))) report)))
 
@@ -2796,7 +3093,7 @@ fn cmd_app_build([S] B B B)->CliOut eff(fs.read net):
       ((e) (@finish_err e "E_APP_BUILD" $1 $2 $3))
       ((b)
         (if $1 (@finish_ok_json (.1 b) (.0 b) $2)
-          (tup 0 (.0 b) (@cat5 "app-build ok: program " (@s_slice (@extract_json_field_raw (.1 b) "program_id" "") 1 13) " -> " (@path_join out_d "KillTheRoom4K.html") "\n") "")))))
+          (tup 0 (.0 b) (@cat5 "app-build ok: program " (@s_slice (@extract_json_field_raw (.1 b) "program_id" "") 1 13) " -> " (@path_join out_d "App4K.html") "\n") "")))))
 
 ; This program starts no other language. `app-serve` waits for connections, and BAIFAI has no effect for that yet.
 fn cmd_app_serve([S] B B B)->CliOut:
@@ -2854,8 +3151,7 @@ fn load_receipts_bundle(S)->(+ S (* Bytes {S B})) eff(fs.read net):
   (let ((dir_ents (@list_dir $0)))
     (if (> (list_len dir_ents) 0)
       (@load_receipts_dir_loop $0 dir_ents 0 (list S) (map_new S B))
-      (let ((raw (try (@read_file $0)))
-            (txt (match (bytes_to_str raw) ((_) "") ((s) (@str_trim s)))))
+      (let ((txt (@str_trim (try (@text_of (try (@read_file $0)))))))
         (if (@str_starts_with txt "[")
           (match (@json_parse (str_to_bytes txt))
             ((e) (err (@mk_diag_json "E_RECEIPT_PARSE" e)))
@@ -2867,7 +3163,7 @@ fn load_receipts_bundle(S)->(+ S (* Bytes {S B})) eff(fs.read net):
             (if (@str_contains txt "\n{")
               (@load_receipts_jsonl_loop (@split_lines txt) 0 (list S) (map_new S B))
               (ok (tup (str_to_bytes (@cat3 "[" txt "]")) (@check_receipt_sig (str_to_bytes txt) (map_new S B)))))
-            (ok (tup (str_to_bytes "[]") (map_new S B))))))))
+            (if (== txt "") (ok (tup (str_to_bytes "[]") (map_new S B))) (@load_receipts_jsonl_loop (@split_lines txt) 0 (list S) (map_new S B))))))))
 
 fn verify_receipt_arr_sigs([JNode] [I] I {S B})->{S B} eff(net) ? (>= $2 0) ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $3
@@ -2882,7 +3178,7 @@ fn load_receipts_dir_loop(S [S] I [S] {S B})->(+ S (* Bytes {S B})) eff(fs.read 
       (if (== (@str_ends_with fnm ".json") false)
         (@load_receipts_dir_loop $0 $1 (+ $2 1) $3 $4)
         (let ((rb (try (@read_file (@path_join $0 fnm))))
-              (rs (match (bytes_to_str rb) ((_) "{}") ((s) s)))
+              (rs (try (@text_of rb)))
               (known (@check_receipt_sig rb $4)))
           (@load_receipts_dir_loop $0 $1 (+ $2 1) (list_push $3 rs) known)))))
 
@@ -3032,7 +3328,7 @@ fn build_meta_caps_loop([JNode] {S I} [S] I Bytes [S])->(+ S [S]) eff(fs.read ne
           (sp (@j_str_or $0 pid "source_path" ""))
           (src_b (try (@read_file sp)))
           (src_s (match (bytes_to_str src_b) ((_) "") ((s) s)))
-          (wire_s (try (@lower_bfc src_s)))
+          (wire_s (.0 (try (@lower_file src_s "" (@no_needs)))))
           (gb (try (@guest_compile_wire $4 (str_to_bytes wire_s) 500000000)))
           (guest_bf (.0 gb))
           (vr_raw (@strict_gate guest_bf (list S)))
@@ -3052,12 +3348,18 @@ fn collect_all_epoch_receipts_loop(S [S] I [S] B)->(+ S (* Bytes B)) eff(fs.read
     (let ((rel (get_or $1 $2 "")))
       (if (& (@str_starts_with rel "evolution/epochs/") (| (@str_ends_with rel ".receipt.json") (& (@str_contains rel "/receipts/") (@str_ends_with rel ".json"))))
         (let ((rb (try (@read_file (@path_join $0 rel))))
-              (rs (match (bytes_to_str rb) ((_) "{}") ((s) s)))
+              (rs (try (@text_of rb)))
               (ok1 (@verify_receipt_sig_one rb)))
           (@collect_all_epoch_receipts_loop $0 $1 (+ $2 1) (list_push $3 rs) (& $4 ok1)))
         (@collect_all_epoch_receipts_loop $0 $1 (+ $2 1) $3 $4))))
 
 fn add_test_diag([S] I [JNode])->[S]:(let ((d (@j_obj_field $2 $1 "diagnostic"))) (if (< d 0) $0 (list_push $0 (@jn_emit 5000000 $2 d false 0))))
+; what `commit` says of the run $0 with a test that failed: the tests, and their errors as its own
+fn with_test_diags(S)->S:
+  (match (@json_parse (str_to_bytes $0))
+    ((_) $0)
+    ((p) (@cat5 "{\"diagnostics\":[" (@join_strs (fold (@j_kids (.0 p) (.1 p) "tests") (list S) @add_test_diag (.0 p)) 0 "," "")
+                "],\"success\":false,\"tests\":" (@extract_json_field_raw $0 "tests" "[]") "}")))
 fn is_golden(S)->B:(& (& (@str_starts_with $0 "examples/") (@str_ends_with $0 ".bf")) (== (list_len (@str_split_char $0 47)) 2))
 
 ; The module $1 of the folder $0 must be sound, have no refuted function and pass its tests without effects. One with holes only has to be sound.
@@ -3209,10 +3511,10 @@ fn cmd_evolve_meta([S] B B B)->CliOut eff(fs.read net):
                                 ((ce) (@finish_err ce "E_IO" $1 $2 $3))
                                 ((comp_bf)
                                   (let ((cs_str (match (bytes_to_str cand_src) ((_) "") ((s) s))))
-                                    (match (@lower_bfc cs_str)
+                                    (match (@lower_file cs_str "" (@no_needs))
                                       ((le) (@finish_err le "E_COMPACT_SYNTAX" $1 $2 $3))
                                       ((ws)
-                                        (match (@guest_compile_wire comp_bf (str_to_bytes ws) 500000000)
+                                        (match (@guest_compile_wire comp_bf (str_to_bytes (.0 ws)) 500000000)
                                           ((ge) (@finish_err ge "E_SELFHOST" $1 $2 $3))
                                           ((gb)
                                             (match (@strict_gate (.0 gb) (list S))
@@ -3654,7 +3956,9 @@ fn serve_init()->ServeSt eff(fs.read):
 ; $0, and that the workspace $1 has seen $3 under the path $2
 fn saw({S {S Bytes}} S S Bytes)->{S {S Bytes}}:(map_put $0 $1 (map_put (get_or $0 $1 (map_new S Bytes)) $2 $3))
 fn rpc_ok(S S)->S:(@cat5 "{\"id\":" $0 ",\"ok\":true,\"result\":" $1 "}\n")
-fn rpc_err(S S)->S:(@cat5 "{\"error\":" $1 ",\"id\":" $0 ",\"ok\":false}\n")
+; the refusal $1; what isn't JSON yet is a message
+fn rpc_err(S S)->S:
+  (let ((e (match (@json_parse (str_to_bytes $1)) ((_) (@rpc_found $1 "E_RPC")) ((_) $1)))) (@cat5 "{\"error\":" e ",\"id\":" $0 ",\"ok\":false}\n"))
 fn rpc_code(S S)->S:(@cat5 "{\"code\":" (@json_quote $0) ",\"message\":" (@json_quote $1) "}")
 
 ; a refusal with nothing but what was found
@@ -3665,7 +3969,7 @@ fn rpc_found(S S)->S:
 fn rpc_checked(S)->S:(if (== (@extract_json_field_raw $0 "status" "") "") (@rpc_found $0 "E_CHECK") $0)
 
 ; what the tests and the functions of a module promise, as promises_bf of cli_core.bfc gives it
-type Promises = (* S {S S} {S S} I)
+type Promises = (* S {S S} {S S} I {S Bytes})
 
 fn keeps_goals({S S} {S S} [S] I)->B ? (>= $3 0) ~ (ssub (list_len $2) $3):
   (match (list_get $2 $3)
@@ -3689,7 +3993,7 @@ fn eval_one_candidate(Bytes Bytes Promises [JNode] I I (* B B B))->Judged eff(fs
                        ((e) (err (+ S Bytes) (@rich_wire_failure_json wire "candidate" e false)))
                        ((b) (match (@check_bf_named_json (.0 b) "candidate" false) ((e) (err (+ S Bytes) e)) ((_) (ok (+ S Bytes) (.0 b)))))))
               (known (match built ((e) (err (+ S (* Bytes Promises)) e))
-                                  ((b) (match (@promises_bf b) ((e) (err (+ S (* Bytes Promises)) e)) ((q) (ok (+ S (* Bytes Promises)) (tup b q))))))))
+                                  ((b) (match (@promises_bf b (some (+ U {S Bytes}) (.4 $2))) ((e) (err (+ S (* Bytes Promises)) e)) ((q) (ok (+ S (* Bytes Promises)) (tup b q))))))))
           (match known
             ((e) (@unfit $5 (str_concat "\"diagnostics\":" (@extract_json_field_raw (@rpc_found e "E_CHECK") "diagnostics" "[]"))))
             ((bq) (@judged (.0 bq) (.1 bq) $2 $5 $6)))))))
@@ -3703,8 +4007,8 @@ fn judged(Bytes Promises Promises I (* B B B))->Judged eff(net):
         (v (if (.2 $4)
              (match (@verify_module_bf $0 1024 250000 (list S "tactic.tuple_scalarize" "tactic.adt_scalarize" "tactic.structural_induction"
                                                         "tactic.tuple_bound_sampling" "tactic.acyclic_select_join_coalescing" "tactic.measure_induction"))
-               ((_) (tup $0 "{\"success\":false}")) ((x) x))
-             (tup $0 "{\"success\":true,\"reports\":[]}")))
+               ((_) (tup $0 "{\"success\":false}" (list Skipped))) ((x) x))
+             (tup $0 "{\"success\":true,\"reports\":[]}" (list Skipped))))
         (vp (match (@json_parse (str_to_bytes (.1 v))) ((_) (tup (list JNode) -1)) ((p) p)))
         (clean (@j_bool_or (.0 vp) (.1 vp) "success" false))
         (proven (@count_proven (.0 vp) (@j_kids (.0 vp) (.1 vp) "reports") 0 0))
@@ -3817,6 +4121,48 @@ fn rpc_report(Bytes [JNode] I)->(+ S S) eff(net):
                 ((r) (ok r)))))))
       (_ (err (@rpc_code "E_RPC" (@cat3 "unknown variant `" fit "`, expected one of `optimal`, `minor_friction`, `friction_encountered`, `regression_or_defect`")))))))
 
+; The parameters that the method $0 knows, none for an unknown method. Nobody would read another one, such as a misspelt `workspace`, so it is refused.
+fn params_of(S)->[S]:
+  (case $0
+    ("schema" (list S "full"))
+    ("load" (list S "full" "path" "workspace"))
+    ("assemble" (list S "full" "module" "workspace"))
+    ("fork" (list S "from" "full" "replace" "to"))
+    (("source" "inspect" "holes" "graph" "verify") (list S "full" "workspace"))
+    ("query" (list S "full" "target" "workspace"))
+    ("patch" (list S "full" "transaction" "workspace"))
+    ("run" (list S "allow_io" "allow_partial" "full" "max_depth" "max_steps" "trace" "workspace"))
+    ("call_export" (list S "alias" "args" "full" "workspace"))
+    ("eval_candidates" (list S "allow_partial" "candidates" "full" "require_proven" "verify" "workspace"))
+    ("save" (list S "full" "path" "replace" "workspace"))
+    ("evolve_report" (list S "assessment" "full" "strain_id" "submitter_id" "workspace"))
+    (_ (list S)))
+
+; what is wrong with the parameters $1 of the method $2, or ""
+fn params_fault([JNode] I S)->S:
+  (let ((nd (@j_at $0 $1))
+        (known (@params_of $2)))
+    (if (| (== (list_len known) 0) (| (< $1 0) (== (.0 nd) 0))) ""
+      (if (!= (.0 nd) 5) "'params' must be an object"
+        (let ((more (@field_fault (.5 nd) known)))
+          (if (!= more "") more (fold (map_keys (.5 nd)) "" @param_kind_step $0 $1))))))
+
+fn param_kind_step(S S [JNode] I)->S:
+  (let ((nd (@j_at $2 (@j_obj_field $2 $3 $1)))
+        (kind (case $1
+                (("assessment" "candidates" "module" "transaction") "")
+                ("args" "a list")
+                (("max_depth" "max_steps") "a whole number")
+                (("alias" "from" "path" "strain_id" "submitter_id" "target" "to" "workspace") "a string")
+                (_ "true or false")))
+        (fits (case kind
+                ("" true)
+                ("a list" (== (.0 nd) 4))
+                ("a whole number" (& (== (.0 nd) 2) (>= (@j_int_or $2 $3 $1 -1) 0)))
+                ("a string" (== (.0 nd) 3))
+                (_ (== (.0 nd) 1)))))
+    (if (| (!= $0 "") (| fits (== (.0 nd) 0))) $0 (@cat4 "'" $1 "' must be " kind)))
+
 ; whether the request $0 asks for the whole answer, however long
 fn asks_for_all(S)->B:
   (match (@json_parse (str_to_bytes $0))
@@ -3829,9 +4175,9 @@ fn serve_line(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
     (if (| (== short text) (@asks_for_all $1)) r (tup (.0 r) (.1 r) (str_concat short "\n"))))
 
 fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
-  (let ((trimmed (@str_trim $1)))
-    (if (== (str_len trimmed) 0)
-      (tup $0 (list FileWrite) "")
+  (let ((line (str_to_bytes $1)) (bad (@first_bad_utf8 line 0)) (trimmed (@str_trim $1)))
+    (if (| (< bad (bytes_len line)) (== (str_len trimmed) 0))
+      (tup $0 (list FileWrite) (if (< bad (bytes_len line)) (@rpc_err "null" (@rpc_code "E_RPC_PARSE" (str_concat "invalid UTF-8 at byte " (i64_to_str bad)))) ""))
       (match (match (@plain_json (str_to_bytes trimmed)) ((e) (err (+ S (* [JNode] I)) (@s_slice e 8 (str_len e)))) ((_) (@json_parse (str_to_bytes trimmed))))
         ((je) (tup $0 (list FileWrite) (@rpc_err "null" (@rpc_code "E_RPC_PARSE" je))))
         ((jp)
@@ -3841,6 +4187,8 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                 (id_j (if (>= id_f 0) (@jn_emit 10000000 ar id_f false 0) "null"))
                 (meth (@j_str_or ar rid "method" ""))
                 (pf (@j_obj_field ar rid "params"))
+                (more (if (== (.0 (@j_at ar rid)) 5) (@field_fault (.5 (@j_at ar rid)) (list S "id" "jsonrpc" "method" "params")) ""))
+                (wrong (if (!= more "") more (if (== (str_len meth) 0) "request missing 'method' string" (@params_fault ar pf meth))))
                 (pid (if (>= pf 0) pf -1))
                 (ws (if (>= pid 0) (@j_str_or ar pid "workspace" "main") "main"))
                 (comp_bf (if (> (bytes_len (.0 $0)) 0) (.0 $0)
@@ -3849,8 +4197,8 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                 (sure (.2 $0))
                 (seen (.3 $0))
                 (st_cur (tup comp_bf wmap sure seen)))
-            (if (== (str_len meth) 0)
-              (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" "request missing 'method' string")))
+            (if (!= wrong "")
+              (tup st_cur (list FileWrite) (@rpc_err id_j (@rpc_code "E_RPC" wrong)))
               (case meth
                 ("schema"
                   (let ((sj (@schema_full_json false))) (tup st_cur (list FileWrite) (@rpc_ok id_j sj))))
@@ -3862,7 +4210,7 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                         ((e) (tup st_cur (list FileWrite) (@rpc_err id_j (@cat3 "{\"diagnostics\":[" e "]}"))))
                         ((bf)
                           (match (@check_bf_named_json bf path false)
-                            ((ce) (tup st_cur (list FileWrite) (@rpc_err id_j ce)))
+                            ((ce) (tup st_cur (list FileWrite) (@rpc_err id_j (if (== (@extract_json_field_raw ce "program_id" "") "") (@rpc_found ce "E_MODULE_DECODE") ce))))
                             ((cj)
                               (let ((tp (& (>= (bytes_len bf) 10) (!= (band (@b_at bf 8) 4) 0)))
                                     (mpid (@extract_json_field_raw cj "program_id" "\"\""))
@@ -3968,7 +4316,12 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                 ((ve) (tup st_cur (list FileWrite) (@rpc_err id_j ve)))
                                 ((vp)
                                   (let ((st1 (tup comp_bf (map_put wmap ws (.0 vp)) (map_put sure ws true) seen)))
-                                    (tup st1 (list FileWrite) (@rpc_ok id_j (@cat6 "{\"diagnostics\":" (@extract_json_field_raw (.1 vp) "diagnostics" "[]") ",\"reports\":" (@extract_json_field_raw (.1 vp) "reports" "[]") ",\"success\":" (str_concat (@extract_json_field_raw (.1 vp) "success" "false") "}"))))))))
+                                    (tup st1 (list FileWrite)
+                                      (@rpc_ok id_j
+                                        (@with_names
+                                          (@cat6 "{\"diagnostics\":" (@extract_json_field_raw (.1 vp) "diagnostics" "[]") ",\"reports\":" (@extract_json_field_raw (.1 vp) "reports" "[]")
+                                                 ",\"success\":" (str_concat (@extract_json_field_raw (.1 vp) "success" "false") "}"))
+                                          (.1 vp) "skipped")))))))
                         ("run"
                           (let ((aio (if (>= pid 0) (@j_bool_or ar pid "allow_io" false) false))
                                 (ap (if (>= pid 0) (@j_bool_or ar pid "allow_partial" false) false))
@@ -3994,7 +4347,7 @@ fn serve_request(ServeSt S)->(* ServeSt [FileWrite] S) eff(fs.read net):
                                     (ap (if (>= pid 0) (@j_bool_or ar pid "allow_partial" false) false))
                                     (proofs (| req_p (@j_bool_or ar pid "verify" true)))
                                     (base_pid (match (@compute_bf_program_id bf) ((_) "") ((s) s)))
-                                    (base (match (@promises_bf bf) ((_) (tup "" (map_new S S) (map_new S S) 0)) ((q) q)))
+                                    (base (match (@promises_bf bf (none (+ U {S Bytes}))) ((_) (tup "" (map_new S S) (map_new S S) 0 (map_new S Bytes))) ((q) q)))
                                     (scored (@eval_candidates_loop comp_bf bf base ar carr 0 (tup req_p ap proofs) (list Judged)))
                                     (top (get_or scored 0 (tup false false 0 0 0 -1 "{}")))
                                     (has_best (& (> (list_len scored) 0) (.0 top)))
@@ -4101,11 +4454,18 @@ fn usage_lines([S] I S S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
 ; the version of this program, not of the language
 fn VERSION()->S:"2.1.0"
 
+; what the help says about options that old scripts still pass; $0: the usage text
+fn idle_options(S)->S:
+  (str_concat (if (@str_contains $0 "[--no-cache]") "\n--cache and --no-cache have no effect: every run checks everything itself.\n" "")
+              (if (@str_contains $0 "[--fast]") "\n--fast has no effect. Old scripts still pass it.\n" ""))
+
 ; the help of a command, or of a group
 fn help(S)->S:
   (let ((inner (@commands $0)))
     (if (== (list_len inner) 0)
-      (@cat3 "Usage: " (@usage_line $0) "\nWith every command: [--json] [--pretty] [--ai-brief] [--full]\n")
+      (@cat4 "Usage: " (@usage_line $0) (@idle_options (@usage $0))
+        (if (== $0 "serve") "\nIt takes no options: every line of its input is a request, and every answer is one line of JSON.\n"
+          "\nWith every command: [--json] [--pretty] [--ai-brief] [--full]\n"))
       (@cat3 (if (== $0 "") (@cat3 "baifai " (@VERSION) ": compiler, prover and machine for the BAIFAI language\n\n") "")
              (@usage_lines inner 0 $0 "Commands:\n")
              "\nWith every command: [--json] [--pretty] [--ai-brief] [--full]\n")))
@@ -4132,8 +4492,8 @@ fn takes_loop([S] I Takes)->Takes ? (>= $1 0) ~ (ssub (list_len $0) $1):
                   (tup (.0 $2) (map_put (.1 $2) (@s_slice w 1 n) (str_concat (@s_slice next 0 end) (@s_slice next (+ end 1) (str_len next)))) (.2 $2))))))))))
 
 fn takes(S)->Takes:
-  (let ((none (map_put (map_put (map_put (map_put (map_new S S) "--json" "") "--pretty" "") "--ai-brief" "") "--full" "")))
-    (@takes_loop (@str_split_char (@usage $0) 32) 0 (tup (list S) none (list S))))
+  (let ((blank (map_put (map_put (map_put (map_put (map_new S S) "--json" "") "--pretty" "") "--ai-brief" "") "--full" "")))
+    (@takes_loop (@str_split_char (@usage $0) 32) 0 (tup (list S) blank (list S))))
 
 fn zeros_end(Bytes I)->I ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
   (if (>= $1 (bytes_len $0)) $1 (if (== (@b_at $0 $1) 48) (@zeros_end $0 (+ $1 1)) $1))
@@ -4161,7 +4521,10 @@ fn is_decimal(Bytes I B B)->B ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
 fn checked_value(S S S)->(+ S S):
   (let ((wrong (@cat5 "invalid value '" $1 "' for '" $2 "': ")))
     (case $0
-      ("N" (match (@whole_number $1 (== $2 "--seed")) ((e) (err (str_concat wrong e))) ((v) (ok v))))
+      ("N"
+        (match (@whole_number $1 (== $2 "--seed"))
+          ((e) (err (str_concat wrong e)))
+          ((v) (if (& (== $2 "--max-cases") (== v "0")) (err (str_concat wrong "expected 1 or more: a verdict from no case says nothing")) (ok v)))))
       ("X" (if (@is_decimal (str_to_bytes $1) 0 false false) (ok $1) (err (str_concat wrong "expected a decimal number"))))
       (("FILE" "DIR") (if (== $1 "") (err (@cat3 "a value is required for '" $2 "'")) (ok $1)))
       ("EFFECT=ID" (match (@guards_loop (list S $1) 0 (list (* S Bytes))) ((e) (err e)) ((_) (ok $1))))
@@ -4210,11 +4573,17 @@ fn missing_options([S] I {S B} S)->S ? (>= $1 0) ~ (ssub (list_len $0) $1):
 fn incomplete(S Takes Given)->S:
   (let ((seen (.2 $2)) (n (list_len (.1 $2))) (args (@join_strs (@tail_args (.0 $1) (if (> n (list_len (.0 $1))) 0 n) (list S)) 0 "\n  " ""))
         (lacks (str_concat (if (== args "") "" (str_concat "\n  " args)) (@missing_options (.2 $1) 0 seen "")))
-        (compact (get_or seen "--compact" false)))
+        (compact (get_or seen "--compact" false)) (json (get_or seen "--json" false)))
     (if (!= lacks "") (str_concat "the following required arguments were not provided:" lacks)
+     (if (& (== $0 "serve") (> (map_len seen) 0)) "serve takes no options: every answer is one line of JSON"
+      (if (& (== $0 "run") (& (get_or seen "--trace" false) (! json))) "--trace needs --json"
+       (if (& (== $0 "inspect") (& compact json)) "the argument '--json' cannot be used with '--compact'"
       (if (& compact (get_or seen "--source" false)) "the argument '--source' cannot be used with '--compact'"
         (if (& compact (get_or seen "--guide" false)) "the argument '--compact' cannot be used with '--guide'"
-          (if (& (get_or seen "--guard" false) (& (!= $0 "build-total") (! (get_or seen "--strict-total" false)))) "--guard needs --strict-total" "")))))
+          (if (& (get_or seen "--guard" false) (& (!= $0 "build-total") (! (get_or seen "--strict-total" false)))) "--guard needs --strict-total"
+            (if (!= $0 "commit") ""
+              (if (& (get_or seen "--gene" false) (! (| (get_or seen "--verify" false) (get_or seen "--require-proven" false)))) "--gene needs --verify or --require-proven"
+                (if (& (get_or seen "--allow-io" false) (! (get_or seen "--run-affected" false))) "--allow-io needs --run-affected" "")))))))))))
 
 ; An option that the program knows and cannot act on is refused, because its user counts on what it does.
 fn unavailable({S B})->S:
@@ -4412,14 +4781,11 @@ fn run_noted(S [S] B B B)->CliOut eff(fs.read net rand):
                 (after (@session_text (@session_with session (@what_was_done $0 $1 (.2 out))))))
             (tup (.0 shown) (list_push (.1 shown) (tup "@try:.baifai-session.json" (str_to_bytes after))) (.2 shown) (.3 shown)))))))
 
-; Whether the text is a number of MiB. The number is only checked: how much memory the program takes, its runtime decides,
+; Whether the text is a number of MiB, which has to fit in 64 bits. It is only checked: how much memory the program takes, its runtime decides,
 ; which stops at 6 GiB of values in use.
-fn is_memory_size(Bytes)->B:
-  (let ((from (if (== (@b_at $0 0) 43) 1 0)) (n (bytes_len $0)))
-    (& (& (> n from) (<= n 20)) (@only_digits $0 from)))
-fn only_digits(Bytes I)->B ? (>= $1 0) ~ (ssub (bytes_len $0) $1):
-  (match (byte_at $0 $1) ((_) true) ((c) (if (& (>= c 48) (<= c 57)) (@only_digits $0 (+ $1 1)) false)))
+fn is_memory_size(Bytes)->B:(match (bytes_to_str $0) ((_) false) ((s) (match (@whole_number s true) ((_) false) ((_) true))))
 
+fn also_seen({S B} S)->{S B}:(map_put $0 $1 true)
 fn cli_main([S])->CliOut eff(fs.read net rand):
   (match (@command_loop $0 1 "" (list S))
     ((answer) answer)
@@ -4428,30 +4794,91 @@ fn cli_main([S])->CliOut eff(fs.read net rand):
         (match (@given_loop $0 (.1 c) need (tup (list S) (list S) (map_new S B)))
           ((e) (if (== e "") (tup 0 (list FileWrite) (@help name) "") (@usage_error e name)))
           ((g)
-            (let ((bad (@incomplete name need g))
-                  (json_out (| (get_or (.2 g) "--json" false) (@list_has_str_loop (.2 c) 0 "--json")))
-                  (pretty (| (get_or (.2 g) "--pretty" false) (@list_has_str_loop (.2 c) 0 "--pretty")))
-                  (ai_brief (| (get_or (.2 g) "--ai-brief" false) (@list_has_str_loop (.2 c) 0 "--ai-brief")))
-                  (full (| (get_or (.2 g) "--full" false) (@list_has_str_loop (.2 c) 0 "--full")))
-                  (cannot (@unavailable (.2 g)))
-                  ; An option before the command counts as one after it.
+            ; An option before the command counts as one after it.
+            (let ((seen (fold (.2 c) (.2 g) @also_seen))
+                  (bad (@incomplete name need (tup (.0 g) (.1 g) seen)))
+                  (json_out (get_or seen "--json" false)) (pretty (get_or seen "--pretty" false))
+                  (ai_brief (get_or seen "--ai-brief" false)) (full (get_or seen "--full" false))
+                  (cannot (@unavailable seen))
                   (rest (@command_args name (if (@list_has_str_loop (.2 c) 0 "--full") (tup (list_push (.0 g) "--full") (.1 g) (.2 g)) g))))
               (if (!= bad "") (@usage_error bad name)
                 (if (match (fs_read "@env:BAIFAI_MAX_MEMORY") ((_) false) ((size) (! (@is_memory_size size))))
                   (@finish_err (@mk_diag_json "E_CLI" "BAIFAI_MAX_MEMORY must be a whole number of MiB") "E_CLI" json_out pretty ai_brief)
                   (if (!= cannot "") (@finish_err (@mk_diag_json "E_UNAVAILABLE" cannot) "E_UNAVAILABLE" json_out pretty ai_brief)
-                    (let ((r (@run_noted name rest json_out pretty ai_brief))) (if full r (@limited r name json_out pretty))))))))))))
+                    (let ((old (@old_output name rest)) (r (@run_noted name rest json_out pretty ai_brief)) (shown (if full r (@limited r name json_out pretty))))
+                      (if (== (.0 shown) 0) shown (match old ((_) shown) ((o) (@after_refusal shown name rest o json_out pretty false))))))))))))))
+
+; The module that stands where a build is going to store its result: OUT and its bytes. If the build is refused, whoever runs OUT next would take the old
+; program for the new one. So it is renamed to OUT.old: it can hold edits that exist nowhere else. What the build itself reads stays.
+type Old = (* S Bytes)
+fn old_output(S [S])->O<Old> eff(fs.read):
+  (let ((out (get_or (@positional_args $1 0 (list S)) 1 "")))
+    (if (& (case $0 (("assemble" "build-total" "self-build") true) (_ false)) (@is_file_name out))
+      (match (fs_read out) ((_) (none O<Old>)) ((b) (if (== (@b_slice b 0 8) b"4241494641490002") (some (tup out b)) (none O<Old>))))
+      (none O<Old>)))
+
+; "-" is stdin, and names that start with @ have a meaning of their own
+fn is_file_name(S)->B:(! (| (== $0 "") (| (== $0 "-") (@str_starts_with $0 "@"))))
+
+fn one_has([S] I Bytes)->B eff(fs.read) ? (>= $1 0) ~ (ssub (list_len $0) $1):
+  (match (list_get $0 $1)
+    ((_) false)
+    ((p) (if (if (@is_file_name p) (match (fs_read p) ((_) false) ((b) (== b $2))) false) true (@one_has $0 (+ $1 1) $2))))
+
+fn holds(B S {S Bytes} Bytes)->B:(| $0 (== (get_or $2 $1 b"") $3))
+
+; one of the modules that the source $0 names with `!use` holds the bytes $2; $1: the output
+fn uses(S S Bytes)->B eff(fs.read):
+  (match (if (@is_file_name $0) (@read_file $0) (err (+ S Bytes) ""))
+    ((_) false)
+    ((b)
+      (match (bytes_to_str b)
+        ((_) false)
+        ((src)
+          (match (if (@needs_bf2p src) (@extract_use_directives src) (err (+ S S) ""))
+            ((_) false)
+            ((found)
+              (match (@json_parse (str_to_bytes found))
+                ((_) false)
+                ((p)
+                  (match (@load_use_deps_loop (.0 p) (.4 (@j_at (.0 p) (.1 p))) 0 (@path_dir $0) (@path_dir $1) (map_new S Bytes) (map_new S Found))
+                    ((_) false)
+                    ((d) (fold (map_keys (.0 d)) false @holds (.0 d) $2)))))))))))
+
+; The answer $0 to a build that was refused and has the old output $3. $1 and $2: the command and its arguments, $4: in JSON, $5: on many lines,
+; $6: files cannot be stored there.
+fn after_refusal(CliOut S [S] Old B B B)->CliOut eff(fs.read):
+  (let ((comp (if (== $1 "self-build") (@flag_val $2 0 "--compiler" "target/baifai/compiler.bf") ""))
+        (read (@flag_vals $2 0 "--link" (list S (get_or (@positional_args $2 0 (list S)) 0 "") comp)))
+        (stays (if $6 true (if (@one_has read 0 (.1 $3)) true (@uses (get_or read 0 "") (.0 $3) (.1 $3)))))
+        (now (if stays (.0 $3) (str_concat (.0 $3) ".old")))
+        (note (if stays (str_concat now " is still the module of an earlier build") (str_concat "the module of an earlier build is now " now))))
+    (tup (.0 $0) (if stays (.1 $0) (list_push (.1 $0) (tup (str_concat "@old:" (.0 $3)) (.1 $3))))
+      (if $4 (str_concat (@json_reformat (@json_obj_set_raw (.2 $0) "old_output" (@json_quote now)) $5) "\n") (.2 $0))
+      (if $4 (.3 $0) (@cat3 (.3 $0) note "\n"))))
+
+; the command in $0 and its arguments, or "" if they are wrong
+fn asked([S])->(* S [S]):
+  (match (@command_loop $0 1 "" (list S))
+    ((_) (tup "" (list S)))
+    ((c)
+      (match (@given_loop $0 (.1 c) (@takes (.0 c)) (tup (list S) (list S) (map_new S B)))
+        ((_) (tup "" (list S)))
+        ((g) (tup (.0 c) (@command_args (.0 c) g))))))
 
 ; What is printed when this program itself faults, with the text of the fault $1. It is no verdict on a module, and never a success. $0: the arguments, or "serve"
 ; and the line of input that led to it; the runtime calls this function in place of the answer that did not come, and `serve` goes on.
-; Too little memory is no crash: the program under test may be what needs it. Nor is a file that cannot be stored.
-fn cli_crash([S] S)->CliOut:
-  (let ((mem "E_HEAP_LIMIT: memory exceeded ") (full (@str_starts_with $1 mem)) (disk (@str_starts_with $1 "E_IO: ")) (code (if full "E_RESOURCE" (if disk "E_IO" "E_INTERNAL"))) (has (map (list S "--json" "--pretty") @is_among $0)))
+; Too little memory is no crash: the program under test may be what needs it. Nor is a file that cannot be stored, a limit that is no number, or a line that
+; is no text.
+fn cli_crash([S] S)->CliOut eff(fs.read):
+  (let ((mem "E_HEAP_LIMIT: memory exceeded ") (full (@str_starts_with $1 mem)) (disk (@str_starts_with $1 "E_IO: ")) (set (@str_starts_with $1 "E_CLI: ")) (code (if full "E_RESOURCE" (if disk "E_IO" (if set "E_CLI" "E_INTERNAL")))) (has (map (list S "--json" "--pretty") @is_among $0)))
     (let ((d (if full (@memory_diag (@s_slice $1 14 (str_len $1)) (get_or (@str_split_char (@s_slice $1 (str_len mem) (str_len $1)) 32) 0 "0"))
-                      (@mk_diag_json code (if disk (@s_slice $1 6 (str_len $1)) (str_concat "the compiler crashed, so this says nothing about the program: " $1))))))
+                      (@mk_diag_json code (if (| disk set) (@s_slice $1 (if disk 6 7) (str_len $1)) (str_concat "the compiler crashed, so this says nothing about the program: " $1))))))
       (match (if (== (get_or $0 1 "") "serve") (list_get $0 2) (none O<S>))
-        ((_) (let ((r (@finish_err d code (get_or has 0 false) (get_or has 1 false) false))) (tup (if (| full disk) 1 101) (.1 r) (.2 r) (.3 r))))
-        ((line) (tup 101 (list FileWrite) (@rpc_err (@request_id line) (if disk (@cat3 "{\"diagnostics\":[" d "]}") d)) "")))))
+        ((_)
+          (let ((json (get_or has 0 false)) (pretty (get_or has 1 false)) (r (@finish_err d code json pretty false)) (c (@asked $0)) (said (tup (if (| full disk set) 1 101) (.1 r) (.2 r) (.3 r))))
+            (match (if set (none O<Old>) (@old_output (.0 c) (.1 c))) ((_) said) ((o) (@after_refusal said (.0 c) (.1 c) o json pretty disk)))))
+        ((line) (tup 101 (list FileWrite) (@rpc_err (@request_id line) (if (@str_starts_with $1 "E_UTF8: ") (@rpc_code "E_RPC_PARSE" (@s_slice $1 8 (str_len $1))) (if disk (@cat3 "{\"diagnostics\":[" d "]}") d))) "")))))
 ; the message, and the limit in MiB
 fn memory_diag(S S)->S:(str_concat "{\"code\":\"E_RESOURCE\",\"details\":{\"limit\":" (str_concat $1 (str_concat ",\"resource\":\"memory\"},\"message\":\"" (str_concat $0 "\",\"severity\":\"error\"}"))))
 fn is_among(S [S])->B:(@list_has_str_loop $1 0 $0)
@@ -4467,8 +4894,8 @@ test driver_json_and_codec_self_test:(do
   (assert (== (@hex_encode (str_to_bytes "AB")) "4142"))
   (assert (== (@json_reformat "{\"b\":2,\"a\":38.91136933184391}" false) "{\"a\":38.91136933184391,\"b\":2}")))
 
-; The rest of the program. A front end that meets !use drops, without a word, all that follows a line starting with !use or !bf2 up to the next line
-; starting with !. So these lines come last and this file has no !bf2 line. It also cuts a "?" off its expression: this file says (try X) for X?.
+; The rest of the program. The start programs, which have to build this file as well, drop without a word all that follows a line starting with !use or !bf2
+; up to the next line starting with !, and cut a "?" off its expression. So these lines come last, this file has no !bf2 line, and it says (try X) for X?.
 ; First every name of every part, because a function of a recursive group can only be linked if each member of the group has a name here; for the
 ; same reason no member of such a group may share its name with another function of the program. Of several functions with one name the last counts.
 ; So the functions this file calls are named once more at the end, each from the part it is meant to come from.
@@ -4485,12 +4912,12 @@ test driver_json_and_codec_self_test:(do
 !use "why.bf" *
 !use "assembler.bf" (@asm.assemble)
 !use "compiler.bf" (@selfhost.compile_wire_to_bf @selfhost.run_bf_tests @selfhost.check_bf @selfhost.roundtrip_bf @wire.parse_document @hash.integrate_wire_doc @bf.encode_module)
-!use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p)
+!use "bf2p.bf" (@expand_bf2p @extract_use_directives @needs_bf2p @parse_use_directives @source_beside)
 !use "bindgen_app.bf" (@compute_bf_program_id @effects_of_functions @emit_app_bundle @emit_bindgen_files @pure_tests)
-!use "cli_core.bf" (@inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors @read_declared @number_kind @plain_json @plain_module @no_json @has_large_number)
-!use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @lower_bfc @lower_bfc_to_wire @spent @wire_types_fit)
+!use "cli_core.bf" (@field_fault @inspect_source_json @inspect_wire_json @keep_proofs @patch_to_wire_json @promises_bf @schema_compact_json @schema_full_json @schema_guide_json @share_proofs @wire_name_errors @read_declared @number_kind @plain_json @plain_module @no_json)
+!use "compact.bf" (@count_wire_tokens @decompile_bf_to_compact @diag_trailing_paren @lex_compact @lower_bfc @lower_bfc_to_wire @lower_compact_plain @lower_or_closer @lower_source @span_json @spent @wire_types_fit)
 !use "ed25519.bf" (@ed25519_public_key @ed25519_verify @pubkey_fingerprint @sha256_hex @sign_domain_message @verify_domain_signature)
 !use "evolve.bf" (@assess_report @assess_trials @benchmark_compare @build_receipt @check_gene_combination @cluster_friction @compute_canonical_sha256 @compute_gene_identity @compute_receipt_digest @evolve_status @finalize_sign_manifest @manifest_sig_jobs @meta_backlog @meta_promote @meta_record @meta_verify @prepare_sign_manifest @propose_gene @quarantine_audit @receipt_sig_key @recombine_population @replay_receipt @scope_arguments @score_epoch @study_pins @sync_select @validate_gene_capsule @verify_manifest @verify_manifest_sigs)
-!use "verifier.bf" (@emit_smt2_json_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
+!use "verifier.bf" (@emit_smt2_json_bf @has_functions_bf @plant_faults_bf @proven_here_bf @verify_guarded_bf @verify_module_bf @verify_strict_total_bf @verify_total_proof_gate_bf)
 !use "vm_host.bf" (@call_export_json @check_bf_named_json @check_unfinished_json @why_refused_json @eval_export @expand_type_pool_json @graph_bf_json @holes_bf_json @query_bf_json @refused_bf_json @run_bf_opts_json @run_bf_selected_json @self_build_json @trace_bf_opts_json)
 !use "why.bf" (@why_unproven_bf)

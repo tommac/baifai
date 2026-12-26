@@ -1,0 +1,57 @@
+name: Gate
+
+# What the Quarantine Gate leaves out: the command written in BAIFAI, both native backends, the short form, Dripstone, the code library and the program
+# for Linux on real hardware. `make gate` runs the same parts on a Mac, and tests/gate.py says what each of them does.
+on:
+  push:
+    branches: [main, "check/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - run: make -j3 target/baifai/rebuilt.bf target/dripstone/native
+      - run: make -j3 zero-linux target/dripstone/native_test target/dripstone/dripstone target/cli/2/replies target/cli/2/writers target/cli/2/fault target/cli/2/grants target/cli/2/transcript
+      - run: tar czf built.tar.gz target/release/baifai target/baifai target/cli target/dripstone
+      - uses: actions/upload-artifact@v4
+        with: {name: built, path: built.tar.gz, retention-days: 1, compression-level: 0, if-no-files-found: error}
+      - run: mkdir linux && cp target/cli/linux-x86_64/baifai target/cli/linux-x86_64/transcript target/baifai/rebuilt.bf linux/
+      - uses: actions/upload-artifact@v4
+        with: {name: linux, path: linux, retention-days: 1, if-no-files-found: error}
+
+  part:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [commands, short, dripstone, native, files, library-baifai, library-rust, refusals, slips, programs]
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: built}
+      # make compares dates, so every source has to be older than what the first job made of it.
+      - run: git ls-files -z | xargs -0 touch -t 202001010000 && tar xzf built.tar.gz && rm built.tar.gz
+      - if: startsWith(matrix.part, 'library')
+        run: git clone -q https://github.com/tommac/baifai-library.git "$RUNNER_TEMP/baifai-library"
+      - run: BAIFAI_LIBRARY_REPO="$RUNNER_TEMP/baifai-library" python3 -B tests/gate.py ${{ matrix.part }}
+
+  linux:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: linux, path: linux}
+      - run: chmod +x linux/baifai linux/transcript && BAIFAI_COMPILER=$PWD/linux/rebuilt.bf linux/transcript tests/silent*.txt -- $PWD/linux/baifai
