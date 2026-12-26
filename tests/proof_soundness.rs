@@ -1135,11 +1135,28 @@ fn both_frontends_give_a_fold_the_precondition_of_its_step() {
             ),
             (false, "fn s(I I)->I ? (> $1 0):$0", "(fold $0 0 @s)"),
             (false, "fn s(I I)->I:$0", "(fold $0 0 @s)"),
+            // The first position is 0, and what follows the element moves up by one place.
+            (
+                true,
+                "fn s(I I I I)->I ? (& (>= $0 $1) (< $1 $3)):(sadd $0 $2)",
+                "(foldi $0 0 @s 5)",
+            ),
+            (
+                true,
+                "fn ok(I I)->B:(>= $0 $1)\nfn s(I I I)->I ? (if (@ok $0 $1) true (> $1 0)):$2",
+                "(foldi $0 1 @s)",
+            ),
+            (
+                false,
+                "fn s(I I I)->I ? (> $2 $1):(sadd $0 $1)",
+                "(foldi $0 0 @s)",
+            ),
+            (false, "fn s(I I I)->I:(sadd $1 $2)", "(foldi $0 0 @s)"),
         ] {
             for sequence in ["[I]", "Bytes"] {
                 let source = format!("!bf2 m\n{step}\nfn f({sequence})->I:{call}\n");
                 let host = checked(&source);
-                let is_fold = |name: &&String| name.starts_with("__comb.fold.");
+                let is_fold = |name: &&String| name.starts_with("__comb.fold");
                 let fold = host.aliases.keys().find(is_fold).unwrap();
                 let node = host.resolve_node(fold).unwrap();
                 assert_eq!(node.pre.is_some(), inherits, "{source}");
@@ -1183,6 +1200,53 @@ fn both_frontends_read_bytes_as_integers() {
             let guest = lower(&source).unwrap_err();
             assert!(guest.contains(host), "{given}: {guest} instead of {host}");
         }
+    });
+}
+
+#[test]
+fn both_frontends_hand_positions_to_a_step() {
+    with_the_frontend_in_baifai(|lower| {
+        let steps = "fn s(I I I)->I:(sadd $0 (smul $1 $2))\n\
+                     fn e(I I I [S])->I:(sadd (sadd $0 $2) (str_len (get_or $3 $1 \"\")))\n\
+                     fn g['0](['0] I '0)->['0]:(if (== $1 1) $0 (list_push $0 $2))\n\
+                     fn x(I I)->I:(sadd $0 $1)\n";
+        for f in [
+            "fn f([I])->I:(foldi $0 0 @s)",
+            "fn f(Bytes [S])->I:(foldi $0 0 @e $1)",
+            "fn f([S])->[S]:(foldi $0 (list S) @g)",
+            "fn f([S])->[S]:(foldi $0 (list S) @g[S])",
+            "fn f(S)->I:(|> $0 (str_to_bytes) (foldi 0 @s))",
+            // The same names, and four loops.
+            "fn f(Bytes [I])->I:(sadd (sadd (fold $0 0 @x) (fold $1 0 @x)) (sadd (foldi $0 0 @s) (foldi $1 0 @s)))",
+        ] {
+            let source = format!("!bf2 m\n{steps}{f}\n");
+            assert_eq!(lower(&source), Ok(checked(&source).program_id()), "{f}");
+        }
+        let position =
+            "never uses the position $1: use 'fold', whose step takes (acc element ...env)";
+        let element = "never uses the element $2: use '(fold (range 0 n) init @step ...env)', whose step takes (acc position ...env)";
+        for (f, says) in [
+            ("fn f([I])->I:(foldi $0 0 @a)\nfn a(I I I)->I:(sadd $0 $2)", format!("'foldi' step '@a' {position}")),
+            ("fn a(I I I)->I:(sadd $0 $1)\nfn f([I])->I:(foldi $0 0 @a)", format!("'foldi' step '@a' {element}")),
+            // Reading it in a contract, a branch or a call is enough, and the first one that doesn't is named.
+            ("fn a(I I I)->I ? (> $1 0):(sadd $0 $2)\nfn b(I I I)->I:(if (> $1 0) (@x $0 $2) 0)\nfn c(I I I)->I:$1\n\
+              fn f([I])->I:(foldi $0 (foldi $0 (foldi $0 0 @a) @b) @c)", format!("'foldi' step '@c' {element}")),
+            ("fn a['0](I I '0)->I:$1\nfn f([S])->I:(foldi $0 0 @a)", format!("'foldi' step '@a$s' {element}")),
+            ("fn f([I])->I:(foldi $0 @s)", "'foldi' expects '(foldi xs init @fn ...env)'".to_owned()),
+            ("fn f(S)->I:(foldi $0 0 @s)", "'foldi' first argument must be a List or Bytes, for text (str_to_bytes s)".to_owned()),
+        ] {
+            let source = format!("!bf2 m\n{steps}{f}\n");
+            let result = Compiler::without_cache().compile_wire(source.as_bytes(), "m.bfc");
+            let host = &result.diagnostics[0].message;
+            assert!(host.ends_with(&says), "{f}: {host}");
+            let guest = lower(&source).unwrap_err();
+            assert!(guest.contains(host), "{f}: {guest} instead of {host}");
+        }
+        // A step for `fold` gets the usual message about the number of arguments from the checker.
+        let source = "!bf2 m\nfn x(I I)->I:(sadd $0 $1)\nfn f([I])->I:(foldi $0 0 @x)\n";
+        let result = Compiler::without_cache().compile_wire(source.as_bytes(), "m.bfc");
+        assert_eq!(result.diagnostics[0].code, "E_ARITY");
+        assert!(lower(source).is_ok());
     });
 }
 

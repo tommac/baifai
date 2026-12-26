@@ -36,7 +36,7 @@ type BfModule = (* S S TPool {S RNode} [S] {S S})
 type FnTmpl = (* S [S] [I] I I (* B I) (* B I) (* B I) I Span)
 type TestDecl = (* S I Mocks I Span)
 type MonoJob = (* FnTmpl {S I} S I)
-type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B)
+type ModState = (* TPool TEnv [FNode] {S FnTmpl} {S (* [I] I)} [MonoJob] {S B} {S RNode} I B [(* S Span)])
 type RegState = (* ModState B S [I] I I B [(* [I] B (* B Op) (* B Op))] [(* I RInst)] {I RTerm} {I I} I I Budget)
 
 type JNode = (* I B I S [I] [(* S I)])
@@ -2488,18 +2488,18 @@ fn concrete_ty_to_cty(TPool [CTyNode] I I)->(* [CTyNode] I) ~ (if (> $3 0) $3 0)
 ; ============================================================================
 
 fn ms_with_tp(ModState TPool)->ModState:
-  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0))
+  (tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
 
 fn ms_with_tp_te(ModState TPool TEnv)->ModState:
-  (tup $1 $2 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0))
+  (tup $1 $2 (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
 
 fn ms_with_fa(ModState [FNode])->ModState:
-  (tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0))
+  (tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0))
 
 ; The signature of $1. Combinators and generic functions add new ones with larger types. A failed charge stops the lowering after the expression.
 fn ms_put_sig(ModState S [I] I)->ModState:
   (let ((tp (if (match (map_get (.4 $0) $1) ((_) false) ((_) true)) (.0 $0) (@charge_sig (.0 $0) $2 $3))))
-    (tup tp (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0)))
+    (tup tp (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 (tup $2 $3)) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0)))
 
 fn ms_put_comb(ModState S [I] I RNode)->ModState:
   (@ms_put_node (@ms_put_sig $0 $1 $2 $3) $1 $4)
@@ -2508,11 +2508,15 @@ fn ms_put_node(ModState S RNode)->ModState:
        (.4 $0)
        (.5 $0) (.6 $0)
        (map_put (.7 $0) $1 $2)
-       (.8 $0) (.9 $0))
+       (.8 $0) (.9 $0) (.10 $0))
+
+; $1 is given to `foldi` at $2. The last part of the state remembers this until all functions are lowered (`check_indexed_steps`).
+fn ms_put_indexed(ModState S Span)->ModState:
+  (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (.8 $0) (.9 $0) (list_push (.10 $0) (tup $1 $2)))
 
 fn ms_next_synth(ModState)->(* ModState I):
   (let ((id (.8 $0)))
-    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (+ id 1) (.9 $0)) id))
+    (tup (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (.7 $0) (+ id 1) (.9 $0) (.10 $0)) id))
 
 fn rs_new(ModState B S [I] I I B)->RegState:
   (let ((b0 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))))
@@ -2622,7 +2626,7 @@ fn ensure_monomorphized(ModState S [I] Span I)->(+ S (* ModState S)):
                       (sigs1 (map_put (.4 $0) spec (tup (.2 rp) (.2 rr))))
                       (inst1 (map_put (.6 $0) spec true))
                       (jobs1 (list_push (.5 $0) (tup tmpl tsub spec (+ $4 1))))
-                      (ms1 (tup (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0))))
+                      (ms1 (tup (@charge_sig (.0 rr) (.2 rp) (.2 rr)) (.1 rr) (.2 $0) (.3 $0) sigs1 jobs1 inst1 (.7 $0) (.8 $0) (.9 $0) (.10 $0))))
                   (ok (tup ms1 spec)))))))))
 
 ; --- DBM-Provable Saturating & Guarded Arithmetic Intrinsics (`sadd`, `ssub`, `smul`, `sdiv_or`, `smod_or`) ---
@@ -2913,10 +2917,10 @@ fn synth_list_comb(ModState S I I S [I])->(* ModState S):
               (@cat5 (if (== $2 4) "bytes" (@tp_mangle tp0 elt 10000000)) "." (@tp_mangle tp0 $3 10000000) "." (@join_strs em 0 "_" "")))))
     (if (match (map_get (.7 $0) nm) ((_) false) ((_) true))
       (tup $0 nm)
-      (let ((r_acc (if (== $1 "fold") (tup tp0 $3) (@tp_list tp0 (if (== $1 "map") $3 elt))))
+      (let ((is_fold (| (== $1 "fold") (== $1 "foldi")))
+            (r_acc (if is_fold (tup tp0 $3) (@tp_list tp0 (if (== $1 "map") $3 elt))))
             (tp1 (.0 r_acc))
             (acc_ty (.1 r_acc))
-            (is_fold (== $1 "fold"))
             (p0 (if is_fold (list I $2 acc_ty) (list I $2)))
             (env_off (if is_fold 2 1))
             (params (@push_env_params p0 $5 0))
@@ -2941,7 +2945,8 @@ fn synth_list_comb(ModState S I I S [I])->(* ModState S):
                                 (tup 4 (list Op (@op_bparam 0) (@op_bparam 1)))))))
             (b3 (tup (list I 1 acc_ty) false (tup false (@op_unit)) (tup false (@op_unit))
                   (list RInst) (@tm_ret (@op_bparam 1))))
-            (ca0 (if is_fold (list Op (@op_bparam 2) (@op_bparam 0)) (list Op (@op_bparam 0))))
+            (ca0 (if (== $1 "foldi") (list Op (@op_bparam 2) (@op_bparam 1) (@op_bparam 0))
+                   (if is_fold (list Op (@op_bparam 2) (@op_bparam 0)) (list Op (@op_bparam 0)))))
             (cargs (@push_env_call_ops ca0 env_off (list_len $5) 0))
             (ctgt (if (@str_starts_with $4 "#") $4 (str_concat "@" $4)))
             (c_ins (tup 5 "call" 0 0 0 ctgt b"" cargs))
@@ -4871,21 +4876,24 @@ fn lower_compound(RegState S [I] Span {S Op} I)->(+ S (* RegState Op)) ~ (if (> 
                       (rs3 (@rs_with_ms (.0 re) (@ms_with_tp (.0 sh) (.0 rl))))
                       (cops (@append_ops (list Op (.1 rxs)) (.1 re) 0)))
                   (ok (@rs_emit_call_alias rs3 (.1 sh) cops (.1 rl))))))))
-        (("fold" "list_fold")
+        (("fold" "list_fold" "foldi")
           (if (< ac 3)
-            (err (@syntax_err $3 "'fold' expects '(fold xs init @fn ...env)'"))
-            (let ((rxs (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
+            (err (@syntax_err $3 (if (== $1 "foldi") "'foldi' expects '(foldi xs init @fn ...env)'" "'fold' expects '(fold xs init @fn ...env)'")))
+            (let ((ix (== $1 "foldi"))
+                  (kind (if ix "foldi" "fold"))
+                  (rxs (@lower_expr $0 (get_or $2 1 0) $4 f1)?)
                   (rs1 (.0 rxs))
                   (xsty (@rs_op_ty rs1 (.1 rxs)))
                   (elty (@seq_elem (.0 (.0 rs1)) xsty)))
               (if (== elty 0)
-                (err (@not_a_seq "fold" (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
+                (err (@not_a_seq kind (@fa_span (.2 (.0 rs1)) (get_or $2 1 0))))
                 (let ((rin (@lower_expr rs1 (get_or $2 2 0) $4 f1)?)
                       (rs2 (.0 rin))
                       (acty (@rs_op_ty rs2 (.1 rin)))
-                      (cc (@resolve_comb_callee rs2 $2 3 (list I acty elty) $3)?)
-                      (re (@lower_expr_list (.0 cc) $2 (.2 cc) $4 (list Op) (list I) f1)?)
-                      (sh (@synth_list_comb (.0 (.0 re)) "fold" xsty acty (.1 cc) (.2 re)))
+                      (cc (@resolve_comb_callee rs2 $2 3 (if ix (list I acty 3 elty) (list I acty elty)) $3)?)
+                      (rs4 (if ix (@rs_with_ms (.0 cc) (@ms_put_indexed (.0 (.0 cc)) (.1 cc) (@fa_span (.2 (.0 rs2)) (get_or $2 3 0)))) (.0 cc)))
+                      (re (@lower_expr_list rs4 $2 (.2 cc) $4 (list Op) (list I) f1)?)
+                      (sh (@synth_list_comb (.0 (.0 re)) kind xsty acty (.1 cc) (.2 re)))
                       (rs3 (@rs_with_ms (.0 re) (.0 sh)))
                       (cops (@append_ops (list Op (.1 rxs) (.1 rin)) (.1 re) 0)))
                   (ok (@rs_emit_call_alias rs3 (.1 sh) cops acty)))))))
@@ -5813,7 +5821,7 @@ fn drain_mono_jobs(ModState [RNode] I)->(+ S (* ModState [RNode])) ~ (if (> $2 0
       (if (== n 0) (ok (tup $0 $1))
         (let ((job (get_or jobs (- n 1) (tup (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)) (map_new S I) "" 0)))
               (rem (@slice_int_jobs jobs 0 (- n 1) (list MonoJob)))
-              (ms1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) rem (.6 $0) (.7 $0) (.8 $0) (.9 $0)))
+              (ms1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) rem (.6 $0) (.7 $0) (.8 $0) (.9 $0) (.10 $0)))
               (lr (@lower_fn_template ms1 (.0 job) (.1 job) (.2 job) (.3 job))?))
           (@drain_mono_jobs (.0 lr) (list_push $1 (.1 lr)) (- $2 1))))))
 
@@ -5822,42 +5830,75 @@ fn slice_int_jobs([MonoJob] I I [MonoJob])->[MonoJob] ~ (if (> $2 $1) (ssub $2 $
     (@slice_int_jobs $0 (+ $1 1) $2
       (list_push $3 (get_or $0 $1 (tup (tup "" (list S) (list I) 0 0 (tup false 0) (tup false 0) (tup false 0) 0 (tup 1 1 0)) (map_new S I) "" 0)))))
 
+; Whether an operand is parameter $2, or $0 holds already. The next functions ask this about everything in a block.
+fn op_reads(B Op I)->B:(| $0 (& (== (.0 $1) 3) (== (.1 $1) $2)))
+
+fn tgt_reads(B BrTgt I)->B:(fold (.1 $1) $0 @op_reads $2)
+
+fn inst_reads(B RInst I)->B:(fold (.7 $1) $0 @op_reads $2)
+
+fn block_reads(B RBlock I)->B:
+  (let ((t (.5 $1))
+        (own (@op_reads (@op_reads (@op_reads $0 (.1 (.2 $1)) $2) (.1 (.3 $1)) $2) (.1 t) $2))
+        (tgts (fold (.4 t) (@tgt_reads (@tgt_reads own (.2 t) $2) (.3 t) $2) @tgt_reads $2)))
+    (fold (.4 $1) tgts @inst_reads $2))
+
+fn region_reads(B OptReg I)->B:(if (.0 $1) (fold (.1 $1) $0 @block_reads $2) $0)
+
+; Whether function $0 reads its parameter $1, in its body, a contract or its measure.
+fn node_reads(RNode I)->B:
+  (@region_reads (@region_reads (@region_reads (@region_reads false (.10 $0) $1) (.9 $0) $1) (.8 $0) $1) (.7 $0) $1)
+
+fn node_named([RNode] S I)->O<RNode> ~ (if (> (list_len $0) $2) (ssub (list_len $0) $2) 0):
+  (match (list_get $0 $2)
+    ((_) (none O<RNode>))
+    ((nd) (if (& (.0 nd) (== (.1 nd) $1)) (some nd) (@node_named $0 $1 (+ $2 1)))))
+
+; Each function given to `foldi` ($0) has to use the position and the element it gets. One with fewer parameters gets the usual
+; message about the number of arguments.
+fn check_indexed_steps([(* S Span)] I [RNode])->(+ S B) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (match (list_get $0 $1)
+    ((_) (ok true))
+    ((use)
+      (match (@node_named $2 (.0 use) 0)
+        ((_) (@check_indexed_steps $0 (+ $1 1) $2))
+        ((nd)
+          (if (< (list_len (.3 nd)) 3) (@check_indexed_steps $0 (+ $1 1) $2)
+            (if (! (@node_reads nd 1))
+              (err (@syntax_err (.1 use) (@cat3 "'foldi' step '@" (.0 use) "' never uses the position $1: use 'fold', whose step takes (acc element ...env)")))
+              (if (! (@node_reads nd 2))
+                (err (@syntax_err (.1 use) (@cat3 "'foldi' step '@" (.0 use) "' never uses the element $2: use '(fold (range 0 n) init @step ...env)', whose step takes (acc position ...env)")))
+                (@check_indexed_steps $0 (+ $1 1) $2))))))))
+
 ; A fold runs its step on the initial value unless the list is empty, so it requires "the list is
 ; empty, or the step's precondition holds for the initial value". `fold_precondition` in
 ; `src/compact.rs` does the same, and both must build the same program ids.
-; The step takes (acc element ...rest) and the fold (list initial ...rest), and two registers and
-; one block come first.
-fn fp_op(Op)->Op:
-  (if (== (.0 $0) 3) (@op_param (if (== (.1 $0) 0) 1 (.1 $0)))
+; The step takes (acc element ...rest), or (acc position element ...rest) if $1, and the fold (list initial ...rest), and two
+; registers and one block come first. The first position is 0.
+fn fp_op(Op B)->Op:
+  (if (== (.0 $0) 3)
+    (if (== (.1 $0) 0) (@op_param 1)
+      (if $1 (if (== (.1 $0) 1) (@op_i64 0) (@op_param (- (.1 $0) 1))) $0))
     (if (== (.0 $0) 6) (@op_reg (+ (.1 $0) 2)) $0))
 
-fn fp_ops([Op])->[Op]:(map $0 @fp_op)
+fn fp_ops([Op] B)->[Op]:(map $0 @fp_op $1)
 
-fn fp_opt((* B Op))->(* B Op):(tup (.0 $0) (@fp_op (.1 $0)))
+fn fp_opt((* B Op) B)->(* B Op):(tup (.0 $0) (@fp_op (.1 $0) $1))
 
-fn fp_inst(RInst)->RInst:
-  (tup (+ (.0 $0) 2) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (@fp_ops (.7 $0)))
+fn fp_inst(RInst B)->RInst:
+  (tup (+ (.0 $0) 2) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (@fp_ops (.7 $0) $1))
 
-fn fp_tgt(BrTgt)->BrTgt:(tup (+ (.0 $0) 1) (@fp_ops (.1 $0)))
+fn fp_tgt(BrTgt B)->BrTgt:(tup (+ (.0 $0) 1) (@fp_ops (.1 $0) $1))
 
-fn fp_block(RBlock)->RBlock:
+fn fp_block(RBlock B)->RBlock:
   (let ((t (.5 $0)))
-    (tup (.0 $0) (.1 $0) (@fp_opt (.2 $0)) (@fp_opt (.3 $0)) (map (.4 $0) @fp_inst)
-         (tup (.0 t) (@fp_op (.1 t)) (@fp_tgt (.2 t)) (@fp_tgt (.3 t)) (map (.4 t) @fp_tgt) (.5 t))))
+    (tup (.0 $0) (.1 $0) (@fp_opt (.2 $0) $1) (@fp_opt (.3 $0) $1) (map (.4 $0) @fp_inst $1)
+         (tup (.0 t) (@fp_op (.1 t) $1) (@fp_tgt (.2 t) $1) (@fp_tgt (.3 t) $1) (map (.4 t) @fp_tgt $1) (.5 t))))
 
-; True for an operand that names the element, about which nothing is known for a whole list.
-fn fp_bad_op(B Op)->B:(| $0 (& (== (.0 $1) 3) (== (.1 $1) 1)))
+fn fp_calls_self(B RInst)->B:(| $0 (| (== (.1 $1) "call_self") (== (.1 $1) "call_scc")))
 
-fn fp_bad_tgt(B BrTgt)->B:(fold (.1 $1) $0 @fp_bad_op)
-
-fn fp_bad_inst(B RInst)->B:
-  (fold (.7 $1) (| $0 (| (== (.1 $1) "call_self") (== (.1 $1) "call_scc"))) @fp_bad_op)
-
-fn fp_bad_block(B RBlock)->B:
-  (let ((t (.5 $1))
-        (own (@fp_bad_op (@fp_bad_op (@fp_bad_op $0 (.1 (.2 $1))) (.1 (.3 $1))) (.1 t)))
-        (tgts (fold (.4 t) (@fp_bad_tgt (@fp_bad_tgt own (.2 t)) (.3 t)) @fp_bad_tgt)))
-    (fold (.4 $1) tgts @fp_bad_inst))
+; True for a precondition that calls its own function or names the element $2, about which nothing is known for a whole list.
+fn fp_bad_block(B RBlock I)->B:(fold (.4 $1) (@block_reads $0 $1 $2) @fp_calls_self)
 
 fn fp_step_pre([RNode] S I)->OptReg ~ (if (> (list_len $0) $2) (ssub (list_len $0) $2) 0):
   (match (list_get $0 $2)
@@ -5866,7 +5907,8 @@ fn fp_step_pre([RNode] S I)->OptReg ~ (if (> (list_len $0) $2) (ssub (list_len $
             (@fp_step_pre $0 $1 (+ $2 1)))))
 
 fn fold_precondition(RNode [RNode])->OptReg:
-  (if (== (@str_starts_with (.1 $0) "__comb.fold.") false) (@no_reg)
+  (let ((ix (@str_starts_with (.1 $0) "__comb.foldi.")))
+  (if (! (| ix (@str_starts_with (.1 $0) "__comb.fold."))) (@no_reg)
     (match (list_get (.1 (.10 $0)) 4)
       ((_) (@no_reg))
       ((b4) (match (list_get (.4 b4) 0)
@@ -5874,7 +5916,7 @@ fn fold_precondition(RNode [RNode])->OptReg:
         ((call)
           (let ((pre (@fp_step_pre $1 (.5 call) 0))
                 (blocks (.1 pre)))
-            (if (| (== (.0 pre) false) (fold blocks false @fp_bad_block)) (@no_reg)
+            (if (| (== (.0 pre) false) (fold blocks false @fp_bad_block (if ix 2 1))) (@no_reg)
               (let ((b0 (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))
                           (list RInst
                             (@mk_inst 0 (@seq_len_op (get_or (.3 $0) 0 0)) (list Op (@op_param 0)))
@@ -5882,8 +5924,8 @@ fn fold_precondition(RNode [RNode])->OptReg:
                           (@tm_br (@op_reg 1) 1 (list Op) (+ (list_len blocks) 1) (list Op))))
                     (last (tup (list I) false (tup false (@op_unit)) (tup false (@op_unit))
                             (list RInst) (@tm_ret (@op_bool true))))
-                    (all (fold (map blocks @fp_block) (list RBlock b0) @fp_push)))
-                (tup true (list_push all last))))))))))
+                    (all (fold (map blocks @fp_block ix) (list RBlock b0) @fp_push)))
+                (tup true (list_push all last)))))))))))
 
 fn fp_push([RBlock] RBlock)->[RBlock]:(list_push $0 $1)
 
@@ -6405,11 +6447,12 @@ fn lower_compact_internal(S S [(* S Bytes)] {S Bytes} S I)->(+ S S) ~ (if (> $5 
               (sigs1 (@seed_imported_sigs (map_keys unsh_pre) 0 unsh_pre p_nodes (.1 sigs0) (.0 sigs0))?)
               (sc (@seed_concrete_sigs (.4 pt) 0 (.0 sigs1) (.2 pt) (.1 sigs1))?)
               (has_unp (@has_gene_slug $2 0 "wire.tuple_unpack"))
-              (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp))
+              (ms0 (tup (.0 sc) (.1 sc) (.3 pt) (.5 pt) (.2 sc) (list MonoJob) (map_new S B) (map_new S RNode) 0 has_unp (list (* S Span))))
               (lc (@lower_concrete_fns (.4 pt) 0 ms0 (list RNode))?)
               (lt (@lower_test_decls (.6 pt) 0 (.0 lc) (.1 lc))?)
               (lm (@drain_mono_jobs (.0 lt) (.1 lt) 10000000)?)
               (ms_fin (.0 lm))
+              (_steps (@check_indexed_steps (.10 ms_fin) 0 (.1 lm))?)
               (unodes0 (@append_comb_nodes (map_keys (.7 ms_fin)) 0 (.7 ms_fin) (.1 lm)))
               (rw_pre (@rewrite_nodes_calls unodes0 0 unsh_pre (list RNode) (list S)))
               (unodes1 (.0 rw_pre))

@@ -909,7 +909,7 @@ pub fn language_schema() -> Value {
             "sadd", "ssub", "smul", "sdiv_or", "smod_or", "clamp",
             "mul_shr", "mul_shr_q12", "i64_to_str", "u8_list_to_bytes", "bytes_rep",
             "pack4", "lane4", "swar_dot4", "swar_lerp4", "rescale",
-            "range", "map", "filter", "fold", "tabulate", "scan", "cata", "bi", "?", "|>",
+            "range", "map", "filter", "fold", "foldi", "tabulate", "scan", "cata", "bi", "?", "|>",
             "!bf2p", "!rec", "!tbl", "!codec", "!fsm", "!use", "!tag", "upd"
         ],
         "patch_operations": [

@@ -338,6 +338,8 @@ def docbody(path):
         text = text.replace("member $i$", "member `i`")
         # A link to another document leads to its page here, or to GitHub when the site has none.
         text = re.sub(r"\]\(([A-Z_]+)\.md(#[^)]*)?\)", lambda m: f"](/docs/{m[1].lower()}/{m[2] or ''})" if m[1] in ("LANGUAGE","BINARY","VERSIONING") else f"]({SOURCE}/docs/{m[1]}.md{m[2] or ''})", text)
+        # The headings above lost their numbers, so the links to them do too.
+        text = re.sub(r"\]\((/docs/(?:language|binary|versioning)/)?#\d+-", r"](\1#", text)
         if slug=="language":
             text = re.sub(r"\]\(\.\./([^)]+)\)", rf"]({SOURCE}/\1)", text)
             text = text.replace("$2^{64}$","2⁶⁴").replace("$1 \\le k \\le 30$","1 ≤ k ≤ 30").replace("Ultra-Dense `.bfc` Compact Wire, Generics, ADTs, & Total Intrinsics","Compact syntax and intrinsics").replace("  1. **Static","\n    1. **Static").replace("  2. **Dynamic","    2. **Dynamic").replace("  3. **Strict","    3. **Strict")

@@ -108,7 +108,7 @@ Order in the file doesn't matter: a function can call one that is declared later
 | `(+ A B)` | `S<A,B>` | `(inj 0 (+ A B) a)`, or `ok`, `err`, `some`, `none` |
 | `O<T>` | `(+ () T)` | `(some x)`, `none` |
 | `R<E,T>` | `(+ E T)` | `(ok x)`, `(err e)`. The error type comes first. |
-| `BigInt` | `bi` | `(bi 5)` |
+| `BigInt`: no limit, see "Bits" | `bi` | `(bi 5)` |
 
 Types are structural: two types with the same structure are the same type, whatever they are called. Inside `<...>` write commas, no spaces and no brackets: an optional list is `(+ () [I])`, not `O<[I]>`, and a list or an error text is `(+ S [I])`, built with `(ok (+ S [I]) xs)`. `==` and `!=` compare whole values of any type, also lists, maps, tuples and sums. `<`, `<=`, `>` and `>=` take only `I`.
 
@@ -209,6 +209,7 @@ Use a combinator when there is one. `xs` is a list or `Bytes`. The elements of `
 | `(map xs @f extra ...)` | `(@f x extra ...)` for each |
 | `(filter xs @p extra ...)` | the elements for which `@p` is true |
 | `(fold xs init @f extra ...)` | `acc = (@f acc x extra ...)`, from the left |
+| `(foldi xs init @f extra ...)` | the same with the position `i`, from 0: `acc = (@f acc i x extra ...)`. `@f` must use both `i` and `x`. |
 | `(scan xs init @f extra ...)` | all the accumulators of that fold, without `init` |
 | `(tabulate n @f extra ...)` | `(@f 0)` to `(@f n-1)` |
 
@@ -218,10 +219,9 @@ fn square(I)->I:(smul $0 $0)
 fn above(I I)->B:(> $0 $1)
 fn plus(I I)->I:(sadd $0 $1)
 fn upper(I)->I:(if (& (>= $0 97) (<= $0 122)) (w- $0 32) $0)
-fn pick(I I [I])->I:(sadd $0 (get_or $2 $1 0))
-; The sum of the elements at even positions: fold over the positions and carry the list along.
-fn evens([I])->I:(fold (filter (range 0 (list_len $0)) @even) 0 @pick $0)
-fn even(I)->B:(== (band $0 1) 0)
+; The sum of the elements at even positions.
+fn at_even(I I I)->I:(if (== (band $1 1) 0) (sadd $0 $2) $0)
+fn evens([I])->I:(foldi $0 0 @at_even)
 
 test combinators:(do
   (assert (== (range 5 3) (list I 5 6 7)))
@@ -368,6 +368,15 @@ fn caller(I)->I:(@root $0)
 
 A postcondition can be any `B` over the arguments and the result, also over a sum: `! (match $ret ((_) true) ((v) (>= v 0)))`. It states *what* is guaranteed. A proof without one shows only that the function never traps and always ends, not that its answer is right. Keep the tests.
 
+**Contracts of a fold.** The precondition of a step has to hold for `init`, at position 0, and again after every step. It can't ask anything of the element. In a `foldi` it can name the position, which bounds what is counted or found:
+
+```bfc
+!bf2 counted
+fn above(I I I I)->I ? (& (>= $0 0) (<= $0 $1)) ! (& (>= $ret 0) (<= $ret (sadd $1 1))):(if (> $2 $3) (sadd $0 1) $0)
+fn count([I] I)->I ! (& (>= $ret 0) (<= $ret (list_len $0))):(foldi $0 0 @above $1)
+test two:(assert (== (@count (list I 5 1 7) 3) 2))
+```
+
 **When the gate says `E_TOTAL_UNPROVEN` or takes minutes,** do what `details.fix` says: the prover has tried what follows `proven with`. Otherwise, in this order:
 
 1. Where a test or precondition limits the operands, write `+ - * / %`, such as `(- n 2)` below: `sadd`, `ssub`, `smul`, `sdiv_or` and `clamp` expand into branches, and the prover follows at most 512 paths.
@@ -398,21 +407,6 @@ test applied:(do
   (assert (== (@apply (list I 5 9 2) "-") (ok (+ S [I]) (list I 5 7))))
   (assert (== (@apply (list I 1 0) "/") (err (+ S [I]) "division by zero")))
   (assert (== (@apply (list I 1) "+") (err (+ S [I]) "missing operand for +"))))
-```
-
-**Large numbers.** `BigInt` has no limit: `bi`, `bi+`, `bi-`, `bi*`, `bi_neg`, `bi_cmp` (-1, 0 or 1), `bi==`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi_to_str`.
-
-```bfc
-!bf2 large
-fn times(BigInt I)->BigInt:(bi* $0 (bi $1))
-fn factorial(I)->S:(bi_to_str (fold (range 1 $0) (bi 1) @times))
-test large:(do
-  (assert (== (@factorial 25) "15511210043330985984000000"))
-  (assert (bi< (bi 2) (bi+ (bi 2) (bi 1))))
-  (assert (bi> (bi 2) (bi- (bi 2) (bi 1))))
-  (assert (bi== (bi_neg (bi 2)) (bi -2)))
-  (assert (& (bi<= (bi 2) (bi 2)) (bi>= (bi 2) (bi 2))))
-  (assert (== (bi_cmp (bi 1) (bi 2)) -1)))
 ```
 
 ## Effects: input, output and mocks
@@ -556,7 +550,7 @@ test text_is_bytes:(do
 
 This `sort` compares every pair, which is right for short lists. The [code library](https://github.com/tommac/baifai-library) has faster ones.
 
-## Bits and packed words
+## Bits, packed words and large numbers
 
 `band` `bor` `bxor` `<<` `>>` (keeps the sign) `>>>` (fills with zeros). A shift distance counts modulo 64, so `(<< 1 64)` is 1.
 
@@ -616,6 +610,21 @@ test lanes:(do
   (assert (== (lane4 (swar_add4_sat (pack4 32767 1 0 0) (pack4 1 1 0 0)) 0) 32767))
   (assert (== (@blend (pack4 5 5 5 5) (pack4 9 9 9 9) 0) (pack4 5 5 5 5)))
   (assert (== (rescale 12 8 4096) 256)))
+```
+
+**Large numbers.** `BigInt` has no limit: `bi`, `bi+`, `bi-`, `bi*`, `bi_neg`, `bi_cmp` (-1, 0 or 1), `bi==`, `bi<`, `bi<=`, `bi>`, `bi>=`, `bi_to_str`.
+
+```bfc
+!bf2 large
+fn times(BigInt I)->BigInt:(bi* $0 (bi $1))
+fn factorial(I)->S:(bi_to_str (fold (range 1 $0) (bi 1) @times))
+test large:(do
+  (assert (== (@factorial 25) "15511210043330985984000000"))
+  (assert (bi< (bi 2) (bi+ (bi 2) (bi 1))))
+  (assert (bi> (bi 2) (bi- (bi 2) (bi 1))))
+  (assert (bi== (bi_neg (bi 2)) (bi -2)))
+  (assert (& (bi<= (bi 2) (bi 2)) (bi>= (bi 2) (bi 2))))
+  (assert (== (bi_cmp (bi 1) (bi 2)) -1)))
 ```
 
 ## Errors: when it doesn't compile
