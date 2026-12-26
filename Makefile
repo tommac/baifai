@@ -161,12 +161,16 @@ verify: rebuild
 
 # The baifai command itself, all BAIFAI: toolchain/driver.bfc joins the parts with `!use`, and BAIFAI's own backend turns the one module into a
 # program. No Rust, C compiler, assembler or linker takes part once CLI_SEED, the baifai that starts the build, is a program made here. The first
-# stage is built by the seed; it then builds everything again, and both stages must be the same bytes. macOS on ARM64 only.
+# stage is built by the seed; it then builds everything again, and both stages must be the same bytes. For macOS on ARM64 and Linux on x86-64.
 CLI := target/cli
 CLI_SEED ?= $(BAIFAI)
+ifeq ($(HERE),Linux-x86_64)
+CLI_BACKEND ?= target/linux/native
+CLI_RUNTIME ?= target/linux/native_linux.bf
+endif
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
-CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve verifier vm_host why
+CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why
 # A program may do only what the backend is told here (docs/LANGUAGE.md, section 4). "files" stores the files that it returns, "proc" starts programs.
 CLI_MAY := --allow fs.read,rand,files
 CHECK_MAY := --allow fs.read,fs.write,proc,files
@@ -188,7 +192,10 @@ $(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc
 	$(call CLI_BUILD,$(CLI_SEED))
 $(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
-# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, and why asks the verifier again
+# the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, why asks the verifier again, and
+# bf2p takes from compact what it says about code in a comment
+$(CLI)/1/bf2p.bf: $(CLI)/1/compact.bf
+$(CLI)/2/bf2p.bf: $(CLI)/2/compact.bf
 $(CLI)/1/assembler.bf: $(CLI)/1/ed25519.bf
 $(CLI)/2/assembler.bf: $(CLI)/2/ed25519.bf
 $(CLI)/1/verifier.bf: $(CLI)/1/vm_host.bf
@@ -240,12 +247,23 @@ $(CLI)/2/grants.bf: tests/grants.bfc $(CLI)/2/baifai
 $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+# Faults that once passed without a word: written-down sessions that both commands have to repeat, and native programs beside the interpreter.
+.PHONY: silent-check
+cli-check: silent-check
+silent-check: $(CLI)/2/transcript $(CLI)/baifai $(BAIFAI) $(CLI_BACKEND) $(CLI_RUNTIME)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/native.txt tests/part.txt -- $(abspath $(CLI)/baifai)
+$(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
 CLI_LOWERING ?= target/dripstone/native.bf
 CLI_X86 := $(CLI)/linux-x86_64
 .PHONY: zero-linux
-zero-linux: $(CLI_X86)/baifai
+zero-linux: $(CLI_X86)/baifai $(CLI_X86)/transcript
 $(CLI_X86)/native_x86.bf: toolchain/native_x86.bfc $(CLI_LOWERING) $(CLI)/baifai
 	mkdir -p $(@D) && cp $(CLI_LOWERING) $(@D)/native.bf && cp $< $(@D)/native_x86.bfc
 	$(CLI)/baifai self-build $(@D)/native_x86.bfc $@ --compiler $(OUT)/rebuilt.bf --json
@@ -256,6 +274,19 @@ $(CLI_X86)/native_x86: $(CLI_X86)/native_x86.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,files $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 $(CLI_X86)/baifai: $(CLI)/2/driver.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
 	$(CLI_X86)/native_x86 $(CLI_MAY) $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+# It replays the stored sessions of silent-check there.
+$(CLI_X86)/transcript: $(CLI)/2/transcript.bf $(CLI_X86)/native_x86 $(CLI_X86)/native_linux.bf
+	$(CLI_X86)/native_x86 --allow fs.read,fs.write,proc $< $(CLI_X86)/native_linux.bf $@.new && chmod +x $@.new && mv $@.new $@
+
+# Every check there is, before a commit goes to GitHub's main: `make gate` here, `make gate-linux` on GitHub's machines, from a test branch. After
+# `make gate-on`, git refuses to push a commit to main that hasn't passed both. tests/gate.py has the parts.
+.PHONY: gate gate-linux gate-on
+gate:
+	$(PYTHON) -B tests/gate.py
+gate-linux:
+	$(PYTHON) -B tests/gate.py --linux
+gate-on:
+	git config core.hooksPath .githooks
 
 ARM_PYTHON ?= python3
 .PHONY: os os-vm os-check os-card
@@ -478,6 +509,20 @@ $(DRIP)/tuned_plain: $(DRIP)/tuned.bf $(NATIVE)
 $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault $(MAY_files),$<)
 
+# How a backend comes about: the two modules in hexadecimal, for the text of native_boot.bfc; the machine that runs it, and the program it prints;
+# and that this program writes itself again.
+BOOT_HEX = { printf 's/@APP@/'; xxd -p $(1) | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(2) | tr -d '\n'; printf '/\n'; } > $@0.sed
+define BOOT
+	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
+	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
+	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
+endef
+define BOOTED
+	chmod +x $@1
+	$@1 --allow fs.read,files $(1) $(2) $@2
+	cmp $@1 $@2
+	mv $@1 $@
+endef
 # The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
 # With NATIVE_SEED, an earlier backend, that one writes the first program: the machine of the command in BAIFAI needs more than 3 GB of memory here.
 # The backend of release 2.1.0 does not know --allow yet, so it is asked again without.
@@ -488,16 +533,26 @@ ifdef NATIVE_SEED
 	chmod +x $@0
 	$@0 --allow fs.read,files $(DRIP)/native.bf $(DRIP)/native_rt.bf $@1
 else
-	{ printf 's/@APP@/'; xxd -p $(DRIP)/native.bf | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(DRIP)/native_rt.bf | tr -d '\n'; printf '/\n'; } > $@0.sed
+	$(call BOOT_HEX,$(DRIP)/native.bf,$(DRIP)/native_rt.bf)
 	{ cat toolchain/native.bfc; sed -f $@0.sed toolchain/native_boot.bfc; } > $@0.bfc
-	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
-	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
-	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
+	$(BOOT)
 endif
-	chmod +x $@1
-	$@1 --allow fs.read,files $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
-	cmp $@1 $@2
-	mv $@1 $@
+	$(call BOOTED,$(DRIP)/native.bf,$(DRIP)/native_rt.bf)
+
+# The same for Linux on x86-64 (toolchain/native_x86.bfc), on such a machine. `make zero` needs nothing else there: no Mac takes part.
+LINUX := target/linux
+$(LINUX)/native.bf $(LINUX)/native_rt.bf: $(LINUX)/%.bf: $(DRIP)/%.bf
+	mkdir -p $(LINUX)
+	cp $< $@
+$(LINUX)/native_x86.bf $(LINUX)/native_linux.bf: $(LINUX)/%.bf: toolchain/%.bfc $(LINUX)/native.bf $(LINUX)/native_rt.bf
+	cp $< $(LINUX)/$*.bfc
+	$(call GUEST_BUILD,$(LINUX)/$*.bfc,$@)
+$(LINUX)/native: $(LINUX)/native_x86.bf $(LINUX)/native_linux.bf toolchain/native_x86.bfc toolchain/native_boot.bfc
+	@test "$(HERE)" = Linux-x86_64 || { echo "$@ is a program for Linux on x86-64 and has to run while it is made. For one made elsewhere: make zero-linux" >&2; exit 1; }
+	$(call BOOT_HEX,$(LINUX)/native_x86.bf,$(LINUX)/native_linux.bf)
+	{ sed '$$d' toolchain/native_x86.bfc; sed -e 's/(@native /(@x.native /' -f $@0.sed toolchain/native_boot.bfc; tail -n 1 toolchain/native_x86.bfc; } > $@0.bfc
+	$(BOOT)
+	$(call BOOTED,$(LINUX)/native_x86.bf,$(LINUX)/native_linux.bf)
 
 # bfz (bfz/README.md): the code library's lossless compressor as a command. The codec is the library's file, unchanged; toolchain/native_lz.bfc has
 # faster versions of its loops, which the backend puts in where a function is the same by content. A loop that no longer matches stops the build.

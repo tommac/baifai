@@ -237,8 +237,13 @@ fn contracts_and_measures_type_dominators_first_too() {
     ];
     for (region, use_of_0) in regions {
         for (op, code) in [("eq", Some("E_TYPE")), ("wadd", None)] {
+            // Only a function that calls itself may have a measure.
+            let body = match region {
+                "dec" => json!({"i": [[0, "call_self", "$0"]], "t": ["ret", "%0"]}),
+                _ => json!({"t": ["ret", "$0"]}),
+            };
             let mut f = json!({"k": "fn", "bind": "f", "in": ["i64"], "out": "i64",
-                "body": {"b": [{"t": ["ret", "$0"]}]}});
+                "body": {"b": [body]}});
             f[region] = json!({"b": [
                 {"t": ["jmp", [2]]},
                 {"i": [use_of_0], "t": ["ret", "%1"]},
@@ -294,7 +299,6 @@ fn collections_tuples_sums_5000_iter_loop_and_failure_witnesses() {
                 "bind": "count_5000",
                 "in": ["i64"],
                 "out": "i64",
-                "dec": {"b": [{"t": ["ret", "$0"]}]},
                 "body": {"b": [
                     {"t": ["jmp", [1, 0]]},
                     {"p": ["i64"], "loop": true, "dec": "%1", "i": [

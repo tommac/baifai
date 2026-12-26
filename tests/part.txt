@@ -1,0 +1,224 @@
+`part` and `put` for .bfc files (toolchain/part.bfc). Only the command written in BAIFAI has them; tests/transcript.bfc runs every session (make silent-check).
+
+=== part shows a declaration, what it uses and who uses it
+--- t.bfc
+!bf2 t
+type P = (* I I)
+; adds both
+fn add(P)->I:(+ (.0 $0) (.1 $0))
+fn twice(P)->I:(* 2 (@add $0))
+test t1:(assert (== (@twice (tup 1 2)) 6))
+$ "$B" part t.bfc
+2: type P fn add twice test t1
+$ "$B" part t.bfc add
+;; part add b3da560c
+; adds both
+fn add(P)->I:(+ (.0 $0) (.1 $0))
+;; uses
+type P = (* I I)
+;; add is used by twice:5
+$ "$B" part t.bfc @twice P
+;; part twice P 685a28d1
+fn twice(P)->I:(* 2 (@add $0))
+type P = (* I I)
+;; uses
+; adds both
+fn add(P)->I:(+ (.0 $0) (.1 $0))
+;; twice is used by nothing here; tested by t1
+;; P is used by add:4 twice:5
+$ "$B" part t.bfc :4 :2-2 '(.0' /add
+;; 'add' is said in 2 declarations, on 3 lines:
+3 add: ; adds both
+4 add: fn add(P)->I:(+ (.0 $0) (.1 $0))
+5 twice: fn twice(P)->I:(* 2 (@add $0))
+;; put add f79d38c7
+; adds both
+fn add(P)->I:(+ (.0 $0) (.1 $0))
+;; P, lines 2 to 2 of 2 to 2
+type P = (* I I)
+$ "$B" part t.bfc ad --json
+{"success":true,"text":";; put add twice f29e64f6\n; adds both\nfn add(P)->I:(+ (.0 $0) (.1 $0))\nfn twice(P)->I:(* 2 (@add $0))\n"}
+$ "$B" part t.bfc -5 "" --adds
+;; nothing here is called '-5' or says it
+;; nothing here is called '' or says it
+;; nothing here is called '--adds' or says it
+=== part reads several files and finds what they take from each other
+--- a.bfc
+!bf2 a
+fn inc(I)->I:(+ $0 1)
+--- b.bfc
+!bf2 b
+fn two(I)->I:(@inc (@inc $0))
+!use "a.bf" (@inc)
+$ "$B" part a.bfc inc; "$B" part b.bfc two; "$B" part a.bfc b.bfc inc a.bf
+;; part inc c83a9e26
+fn inc(I)->I:(+ $0 1)
+;; inc is used in b.bfc by two:2 !use:a.bf
+;; part two 5ee06c5d
+fn two(I)->I:(@inc (@inc $0))
+;; from a.bfc
+fn inc(I)->I:(+ $0 1)
+;; two is used by nothing here
+;; in a.bfc
+;; part inc c83a9e26
+fn inc(I)->I:(+ $0 1)
+;; inc is used in b.bfc by two:2 !use:a.bf
+;; in b.bfc
+;; part a.bf fc576d2a
+!use "a.bf" (@inc)
+;; from a.bfc
+fn inc(I)->I:(+ $0 1)
+$ mkdir d; mv a.bfc b.bfc d; "$B" part d/a.bfc inc
+;; part inc c83a9e26
+fn inc(I)->I:(+ $0 1)
+;; inc is used in d/b.bfc by two:2 !use:a.bf
+$ "$B" part d/a.bfc d/c.bfc inc
+;; part inc c83a9e26
+fn inc(I)->I:(+ $0 1)
+;; inc is used in d/b.bfc by two:2 !use:a.bf
+error[E_IO]: failed reading 'd/c.bfc'
+[1]
+$ "$B" part d/a.bfc d/c.bfc inc --json
+{"diagnostics":[{"code":"E_IO","message":"failed reading 'd/c.bfc'","severity":"error"}],"success":false,"text":";; part inc c83a9e26\nfn inc(I)->I:(+ $0 1)\n;; inc is used in d/b.bfc by two:2 !use:a.bf\n"}
+[1]
+=== put replaces what was read in full, and nothing else changes
+--- t.bfc
+!bf2 t
+  ; an odd   comment
+fn add(I I)->I:(+ $0 $1)   ; behind
+
+
+fn twice(I)->I:(@add $0 $0)
+test t1:(assert (== (@twice 2) 4))
+--- free
+fn add(I I)->I:(+ $1 $0)
+$ cp t.bfc old; touch -t 202601010000 t.bfc; "$B" part t.bfc add >shown; "$B" put t.bfc <shown; cmp t.bfc old; find t.bfc -newer old
+all is as it was
+$ sed 's/(+ /(sadd /' shown | "$B" put t.bfc; diff old t.bfc
+replaced add (-1 +1)
+;; put add 20ee158b
+3c3
+< fn add(I I)->I:(+ $0 $1)   ; behind
+---
+> fn add(I I)->I:(sadd $0 $1)   ; behind
+[1]
+$ sed 's/(+ /(- /' shown | "$B" put t.bfc; diff old t.bfc
+error[E_PUT]: nothing changed: what you read isn't like that any more. Now it is:
+;; part add 20ee158b
+; an odd   comment
+fn add(I I)->I:(sadd $0 $1)   ; behind
+3c3
+< fn add(I I)->I:(+ $0 $1)   ; behind
+---
+> fn add(I I)->I:(sadd $0 $1)   ; behind
+[1]
+$ "$B" put t.bfc <free; diff old t.bfc
+error[E_PUT]: nothing changed: you replace what you haven't read in full. `baifai part` shows it; give its first line back too: add
+3c3
+< fn add(I I)->I:(+ $0 $1)   ; behind
+---
+> fn add(I I)->I:(sadd $0 $1)   ; behind
+[1]
+$ "$B" put t.bfc <free --json; ls -A
+{"diagnostics":[{"code":"E_PUT","message":"nothing changed: you replace what you haven't read in full. `baifai part` shows it; give its first line back too: add","severity":"error"}],"success":false}
+free
+old
+shown
+t.bfc
+=== put changes a text that stands once
+--- t.bfc
+!bf2 t
+fn add(I I)->I:(+ $0 $1)
+fn dec(I)->I:(- $0 1)
+$ "$B" put t.bfc add '(+ $0 $1)' '(sadd $0 $1)'; cat t.bfc
+replaced add (-1 +1)
+!bf2 t
+fn add(I I)->I:(sadd $0 $1)
+fn dec(I)->I:(- $0 1)
+$ "$B" put t.bfc '$0' '$1'; "$B" put t.bfc dec '$0 1' '-1'; "$B" put t.bfc -1 -2; "$B" put t.bfc dec '- -2' '- $0 2' --json; cat t.bfc
+error[E_PUT]: nothing changed: this stands there 2 times, give more of it: $0
+replaced dec (-1 +1)
+replaced dec (-1 +1)
+{"success":true,"text":"replaced dec (-1 +1)\n"}
+!bf2 t
+fn add(I I)->I:(sadd $0 $1)
+fn dec(I)->I:(- $0 2)
+$ "$B" put t.bfc dec ' 2' ''; "$B" put t.bfc dec '$0' '$0)'; "$B" put t.bfc dec one; "$B" put t.bfc dec 1 2 3 4 --drop add; cat t.bfc
+replaced dec (-1 +1)
+all is as it was
+;; left out 1 closing bracket too many at the end of dec
+error[E_PUT]: nothing changed: then the file would have other declarations: give back whole ones for that
+error: --drop goes with new declarations on standard input, not with OLD and NEW
+
+Usage: baifai put <FILE> [TEXT]... [--drop NAME]...
+For more information, try '--help'.
+!bf2 t
+fn add(I I)->I:(sadd $0 $1)
+fn dec(I)->I:(- $0)
+=== put adds, drops and makes a file
+--- new
+fn one()->I:1
+test t1:(assert (== (@one) 1))
+$ "$B" put n.bfc <new; cat n.bfc
+added one, added t1
+;; put one t1 0537fd54
+fn one()->I:1
+test t1:(assert (== (@one) 1))
+$ echo 'fn two()->I:2' | "$B" put n.bfc --drop t1; cat n.bfc
+added two, dropped t1
+;; put two a1f2ff9f
+fn one()->I:1
+fn two()->I:2
+$ echo 'fn two()->I:3' | "$B" put n.bfc; "$B" put n.bfc --drop three; "$B" put n.bfc --drop two --drop one; cat n.bfc; ls -A
+error[E_PUT]: nothing changed: you replace what you haven't read in full. `baifai part` shows it; give its first line back too: two
+error[E_PUT]: nothing changed: nothing here is called three
+dropped two, dropped one
+n.bfc
+new
+$ "$B" put no/n.bfc <new
+error[E_IO]: cannot lock 'no/n.bfc', so nothing was written
+[1]
+=== part and put read only the strict form, and never write through a link or over what cannot be read
+--- t.bfc
+fn one()->I:1
+--- u.b
+one = 1
+$ "$B" part u.b one; "$B" part; "$B" put u.b 1 2; "$B" put
+error: FILE has to be the source of a module in the strict form, X.bfc
+
+Usage: baifai part <FILE>... [WHAT]...
+For more information, try '--help'.
+error: the following required arguments were not provided:
+  <FILE>...
+
+Usage: baifai part <FILE>... [WHAT]...
+For more information, try '--help'.
+error: FILE has to be the source of a module in the strict form, X.bfc
+
+Usage: baifai put <FILE> [TEXT]... [--drop NAME]...
+For more information, try '--help'.
+error: the following required arguments were not provided:
+  <FILE>
+
+Usage: baifai put <FILE> [TEXT]... [--drop NAME]...
+For more information, try '--help'.
+[2]
+$ ln -s t.bfc l.bfc; "$B" put l.bfc 1 2; "$B" put l.bfc 1 2 --json; cat t.bfc
+error[E_IO]: 'l.bfc' is a link: name the file it points to
+{"diagnostics":[{"code":"E_IO","message":"'l.bfc' is a link: name the file it points to","severity":"error"}],"success":false}
+fn one()->I:1
+$ printf 'fn a()->S:"\377"\n' >x.bfc; "$B" part x.bfc a; "$B" put x.bfc a b
+error[E_IO]: 'x.bfc' is not UTF-8
+error[E_IO]: 'x.bfc' is not UTF-8
+[1]
+$ chmod 000 t.bfc; echo 'fn two()->I:2' | "$B" put t.bfc; chmod 644 t.bfc; cat t.bfc
+error[E_IO]: failed reading 't.bfc'
+fn one()->I:1
+=== who puts at the same time as others loses nothing
+--- t.bfc
+fn zero()->I:0
+$ for i in 1 2 3 4 5 6 7 8 9; do echo "fn f$i()->I:$i" | "$B" put t.bfc >o$i & "$B" put t.bfc zero 0 "(+ 0 $i)" >p$i & done; wait; grep -c '^fn f' t.bfc; grep -o '(+' t.bfc | wc -l | tr -d ' '; cat o? | sort | uniq -c | wc -l | tr -d ' '; ls -A | grep lock
+9
+9
+18
+[1]

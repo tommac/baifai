@@ -1,0 +1,845 @@
+Faults of operators, clauses, comments, blocks and imports that once passed without a word or were told differently by the two commands, each beside its right twin. tests/transcript.bfc runs every session with both commands (make silent-check).
+
+=== an own function with the name of an operator, called without '@'
+--- m.bfc
+!bf2 m
+fn mod(I I)->I:(let ((r (smod_or $0 $1 0))) (if (< r 0) (sadd r $1) r))
+fn day(I)->I:(mod $0 7)
+--- n.bfc
+!bf2 m
+fn mod(I I)->I:(let ((r (smod_or $0 $1 0))) (if (< r 0) (sadd r $1) r))
+fn day(I)->I:(@mod $0 7)
+test t:(assert (== (@day -1) 6))
+--- o.bfc
+!bf2 m
+fn get_or[T]([T] I T)->T:(match (list_get $0 $1) ((_) $2) ((v) v))
+fn first([S])->S:(get_or $0 0 "")
+--- p.bfc
+!bf2 m
+fn neg(I)->I:(if (== $0 0) 1 (- 0 $0))
+fn f(I)->I:(|> $0 neg)
+$ a m.bfc; a o.bfc; a p.bfc; a n.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 3, col 14: 'mod' is the operator here: write '(@mod …)' for the function of this module, or give the function another name
+error[E_COMPACT_SYNTAX]: line 3, col 18: 'get_or' is the operator here: write '(@get_or …)' for the function of this module, or give the function another name
+error[E_COMPACT_SYNTAX]: line 3, col 19: 'neg' is the operator here: write '(@neg …)' for the function of this module, or give the function another name
+ok (complete): wrote 3 node(s) to x.bf; program cca1e584c32c
+PASS t (24 steps)
+1/1 test(s) passed
+=== an operator beside an own function that takes other types
+--- m.bfc
+!bf2 m
+fn lt(S S)->B:(< (str_len $0) (str_len $1))
+fn f(I I)->B:(lt $0 $1)
+fn g(S S)->B:(@lt $0 $1)
+test t:(assert (& (@f 1 2) (@g "b" "aa")))
+--- n.bfc
+!bf2 m
+fn lt(S S)->B:(< (str_len $0) (str_len $1))
+fn g(S S)->B:(lt $0 $1)
+--- o.bfc
+!bf2 m
+fn try(O<I>)->I:(match $0 ((_) 0) ((v) v))
+fn f([I])->O<I>:(let ((v (list_get $0 0)?)) (some (sadd v 1)))
+test t:(assert (== (@f (list I 4)) (some O<I> 5)))
+--- p.bfc
+!bf2 m
+fn sadd(I I)->I:(if (== $1 0) $0 (sadd $0 $1))
+fn f(I)->I:(@sadd $0 2)
+test t:(assert (== (@f 1) 3))
+$ a m.bfc; "$B" run x.bf; a n.bfc; a o.bfc; "$B" run x.bf; a p.bfc; "$B" run x.bf
+ok (complete): wrote 4 node(s) to x.bf; program 787cdeaf00f4
+PASS t (15 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 3, col 14: 'lt' is the operator here: write '(@lt …)' for the function of this module, or give the function another name
+the module of an earlier build is now x.bf.old
+ok (complete): wrote 3 node(s) to x.bf; program a7901f7f0ef0
+PASS t (19 steps)
+1/1 test(s) passed
+ok (complete): wrote 3 node(s) to x.bf; program cf30b3bf99ea
+PASS t (19 steps)
+1/1 test(s) passed
+=== an own function with the name of a variant
+--- m.bfc
+!bf2 m
+adt Shape = Circle(I) | Square(I)
+fn Circle(I)->Shape:(if (> $0 0) (Circle $0) (Square 0))
+fn f()->Shape:(Circle -3)
+--- n.bfc
+!bf2 m
+adt Shape = Circle(I) | Square(I)
+fn Circle(I)->Shape:(if (> $0 0) (Circle $0) (Square 0))
+fn f()->Shape:(@Circle -3)
+test t:(assert (== (@f) (Square 0)))
+$ a m.bfc; a n.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 4, col 15: 'Circle' is the variant here: write '(@Circle …)' for the function of this module, or give the function another name
+ok (complete): wrote 3 node(s) to x.bf; program 0bdce42e8edb
+PASS t (13 steps)
+1/1 test(s) passed
+=== an imported function with the name of an operator
+--- lib.bfc
+!bf2 lib
+fn mod(I I)->I:(let ((r (smod_or $0 $1 0))) (if (< r 0) (sadd r $1) r))
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn day(I)->I:(mod $0 7)
+--- n.bfc
+!bf2 m
+!use "lib.bf" (@mod)
+fn day(I)->I:(@mod $0 7)
+test t:(assert (== (@day -1) 6))
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; a n.bfc; "$B" run x.bf
+ok (complete): wrote 1 node(s) to lib.bf; program 671fb27590ca
+error[E_COMPACT_SYNTAX]: line 3, col 14: 'mod' is the operator here: write '(@mod …)' for the imported function, or don't import it
+ok (complete): wrote 10 node(s) to x.bf; program da5f72e25d1e
+PASS t (24 steps)
+1/1 test(s) passed
+=== an operator beside an own function in the prefix form
+--- m.bfp
+!bf2p m
+!fn sadd(I I)->I
+  ret (if (< $0 0) 0 (ssub $0 $1))
+!fn f(I)->I
+  ret sadd $0 7
+--- n.bfp
+!bf2p m
+!fn sadd(I I)->I
+  ret (if (< $0 0) 0 (ssub $0 $1))
+!fn f(I)->I
+  ret (@sadd $0 7)
+!test t
+  req == (@f 9) 2
+--- o.bfp
+!bf2p m
+!fn mod(I I)->I
+  ret (if (< $0 0) 0 (smod_or $0 $1 0))
+!fn f(I)->I
+  ret (mod $0 7)
+$ a m.bfp; a o.bfp; a n.bfp; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 5: 'sadd' is the operator here: write '(@sadd …)' for the function of this module, or give the function another name
+error[E_COMPACT_SYNTAX]: line 5: 'mod' is the operator here: write '(@mod …)' for the function of this module, or give the function another name
+ok (complete): wrote 10 node(s) to x.bf; program ceb1bc686482
+PASS t (23 steps)
+1/1 test(s) passed
+=== a position before the first element
+--- m.bfc
+!bf2 m
+fn f([I])->I:(get_or $0 -1 0)
+--- n.bfc
+!bf2 m
+fn f([I])->O<I>:(let ((last -1)) (list_get $0 last))
+--- o.bfc
+!bf2 m
+fn f([I])->(+ () [I]):(list_set $0 -2 5)
+--- p.bfc
+!bf2 m
+fn f(Bytes)->O<I>:(byte_at $0 -1)
+--- q.bfc
+!bf2 m
+fn f(S)->O<S>:(str_slice $0 0 -1)
+--- r.bfc
+!bf2 m
+fn f([I])->O<I>:(cfg (b0 () (%0 list_get $0 -1) (ret %0)))
+--- s.bfc
+!bf2 m
+fn last([I])->I:(get_or $0 (ssub (list_len $0) 1) 0)
+fn at({I I})->I:(get_or $0 -1 0)
+test t:(assert (== (@last (list I 1 2 3)) 3))
+test key:(assert (== (@at (map_put (map_new I I) -1 7)) 7))
+test before_the_first:(assert (== (get_or (list I 7) -1 42) 42))
+$ a m.bfc; a n.bfc; a o.bfc; a p.bfc; a q.bfc; a r.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 25: position -1 is before the first element, and there is no counting from the end: write (ssub (list_len xs) 1)
+error[E_COMPACT_SYNTAX]: line 2, col 47: position -1 is before the first element, and there is no counting from the end: write (ssub (list_len xs) 1)
+error[E_COMPACT_SYNTAX]: line 2, col 36: position -2 is before the first element, and there is no counting from the end: write (ssub (list_len xs) 2)
+error[E_COMPACT_SYNTAX]: line 2, col 31: position -1 is before the first byte, and there is no counting from the end: write (ssub (bytes_len b) 1)
+error[E_COMPACT_SYNTAX]: line 2, col 31: position -1 is before the first byte, and there is no counting from the end: write (ssub (str_len s) 1)
+error[E_COMPACT_SYNTAX]: line 2, col 45: position -1 is before the first element, and there is no counting from the end: write (ssub (list_len xs) 1)
+[1]
+$ a s.bfc; "$B" run x.bf
+ok (complete): wrote 5 node(s) to x.bf; program 0e3e023b5f53
+PASS before_the_first (8 steps)
+PASS key (10 steps)
+PASS t (20 steps)
+3/3 test(s) passed
+=== an end before the start
+--- m.bfc
+!bf2 m
+fn f(S)->O<S>:(str_slice $0 5 2)
+--- n.bfc
+!bf2 m
+fn f(Bytes)->O<Bytes>:(cfg (b0 () (%0 bytes_slice $0 4 1) (ret %0)))
+--- o.bfc
+!bf2 m
+fn f(S)->O<S>:(str_slice $0 5 7)
+fn none_of(S)->O<S>:(str_slice $0 3 3)
+test t:(do (assert (== (@f "abcdefgh") (some O<S> "fg"))) (assert (== (@none_of "abcd") (some O<S> ""))))
+$ a m.bfc; a n.bfc; a o.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 31: the end 2 is before the start 5: 'str_slice' takes both ends, not a length: for 2 bytes from 5 on write 7
+error[E_COMPACT_SYNTAX]: line 2, col 56: the end 1 is before the start 4: 'bytes_slice' takes both ends, not a length: for 1 bytes from 4 on write 5
+ok (complete): wrote 3 node(s) to x.bf; program 0f5997a53391
+PASS t (17 steps)
+1/1 test(s) passed
+=== a count below zero
+--- m.bfc
+!bf2 m
+fn f(I)->[I]:(range $0 -1)
+--- n.bfc
+!bf2 m
+fn f()->Bytes:(bytes_rep 0 -3 10)
+--- o.bfc
+!bf2 m
+fn id(I)->I:$0
+fn f()->[I]:(tabulate -1 @id)
+--- p.bfc
+!bf2 m
+fn f(I)->[I]:(range $0 0)
+test t:(assert (== (@f 4) (list I)))
+$ a m.bfc; a n.bfc; a o.bfc; a p.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 24: a count of -1 gives nothing: 'range' takes START and COUNT, as in (range 0 10) for 0 to 9
+error[E_COMPACT_SYNTAX]: line 2, col 28: a count of -3 gives nothing: 'bytes_rep' takes BYTE, COUNT and the highest COUNT
+error[E_COMPACT_SYNTAX]: line 3, col 23: a count of -1 gives nothing: 'tabulate' takes COUNT and a function
+ok (complete): wrote 3 node(s) to x.bf; program 970a51de580e
+PASS t (11 steps)
+1/1 test(s) passed
+=== a number that is no byte, behind a name
+--- m.bfc
+!bf2 m
+fn f(I)->Bytes:(let ((xs (list I $0 256))) (u8_list_to_bytes xs))
+--- n.bfc
+!bf2 m
+fn f(I)->Bytes:(let ((n 300)) (u8_list_to_bytes (list I $0 n)))
+--- o.bfc
+!bf2 m
+fn f()->Bytes:(u8_list_to_bytes (list_push (list I 1 2) -1))
+--- p.bfc
+!bf2 m
+fn f(I)->Bytes:(let ((xs (list I 0 255 $0))) (u8_list_to_bytes xs))
+test t:(assert (== (@f 16) b"00ff10"))
+$ a m.bfc; a n.bfc; a o.bfc; a p.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 62: this list holds 256, which is outside 0 to 255
+error[E_COMPACT_SYNTAX]: line 2, col 60: integer outside 0 to 255
+error[E_COMPACT_SYNTAX]: line 2, col 33: this list holds -1, which is outside 0 to 255
+ok (complete): wrote 5 node(s) to x.bf; program 8b7f1e5cd9ad
+PASS t (71 steps)
+1/1 test(s) passed
+=== a mock without an entry
+--- m.bfc
+!bf2 m
+fn size(S)->I eff(fs.read):(match (fs_read $0) ((_) -1) ((b) (bytes_len b)))
+test missing mocks((fs)):(assert (== (@size "a") -1))
+--- n.bfc
+!bf2 m
+fn size(S)->I eff(net):(match (net_call $0 b"") ((_) -1) ((b) (bytes_len b)))
+test silent mocks((net)):(assert (== (@size "a") -1))
+--- o.bfc
+!bf2 m
+fn size(S)->I eff(fs.read):(match (fs_read $0) ((_) -1) ((b) (bytes_len b)))
+fn answer(S)->I eff(net):(match (net_call $0 b"") ((_) -1) ((b) (bytes_len b)))
+test missing mocks((fs ("other" b""))):(assert (== (@size "a") -1))
+test silent mocks((net ("other" b""))):(assert (== (@answer "a") -1))
+$ a m.bfc; a n.bfc; a o.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 3, col 20: an empty 'fs' mock counts as none: for a file that doesn't exist name another one, (fs ("other" b""))
+error[E_COMPACT_SYNTAX]: line 3, col 19: an empty 'net' mock counts as none: for an address that doesn't answer name another one, (net ("other" b""))
+ok (complete): wrote 4 node(s) to x.bf; program 55426079b2b4
+PASS missing (11 steps)
+PASS silent (12 steps)
+2/2 test(s) passed
+=== a loop that is never jumped back to
+--- m.bfc
+!bf2 m
+fn sum_to(I)->I eff(diverge):
+  (cfg
+    (b0 () (jmp (b1 0 0)))
+    (b1 (I I) loop (%0 < ^0 $0) (br %0 (b2 ^0 ^1) (b3 ^1)))
+    (b2 (I I) (%1 + ^0 1) (%2 w+ ^1 %1) (jmp (b3 %2)))
+    (b3 (I) (ret ^0)))
+--- n.bfc
+!bf2 m
+fn sum_to(I)->I:
+  (cfg
+    (b0 () (jmp (b1 0 0)))
+    (b1 (I I) loop dec=%3 (%3 - $0 ^0) (%0 < ^0 $0) (br %0 (b2 ^0 ^1) (b3 ^1)))
+    (b2 (I I) (%1 + ^0 1) (%2 w+ ^1 %1) (jmp (b1 %1 %2)))
+    (b3 (I) (ret ^0)))
+test t:(assert (== (@sum_to 4) 10))
+--- o.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) loop dec=^0 (ret ^0)))
+--- p.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (jmp (b1 $0))) (b1 (I) (ret ^0)))
+$ a m.bfc; a o.bfc; a p.bfc; a n.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 5, col 5: no jump goes back to 'b1', so it runs at most once: jump back to it, or leave out 'loop'
+error[E_COMPACT_SYNTAX]: line 2, col 39: no jump goes back to 'b1', so it runs at most once: jump back to it, or leave out 'loop' and 'dec='
+ok (complete): wrote 1 node(s) to x.bf; program 020b993bf2a7
+ok (complete): wrote 2 node(s) to x.bf; program 242b0de3dd07
+PASS t (33 steps)
+1/1 test(s) passed
+=== a measure of a loop that is not called one
+--- m.bfc
+!bf2 m
+fn sum_to(I)->I:
+  (cfg
+    (b0 () (jmp (b1 0 0)))
+    (b1 (I I) dec=%3 (%3 - $0 ^0) (%0 < ^0 $0) (br %0 (b2 ^0 ^1) (b3 ^1)))
+    (b2 (I I) (%1 + ^0 1) (%2 w+ ^1 %1) (jmp (b1 %1 %2)))
+    (b3 (I) (ret ^0)))
+$ a m.bfc
+error[E_COMPACT_SYNTAX]: line 5, col 15: 'dec=' needs 'loop' in the same block: without it nothing compares the measure
+[1]
+=== a list of imports that is not closed
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+fn f(I)->I:$0
+--- m.bfc
+!bf2 m
+!use "lib.bf" (@add
+fn g(I)->I:(@add $0 1)
+--- n.bfc
+!bf2 m
+!use "lib.bf" (@add
+test t:(assert (== (@add 1 1) 2))
+--- o.bfp
+!bf2p m
+!use "lib.bf" (@add
+!fn g(I)->I
+  ret (@add $0 1)
+--- p.bfc
+!bf2 m
+!use "lib.bf" (@add
+  @f)
+fn g(I)->I:(@add (@f $0) 1)
+test t:(assert (== (@g 1) 2))
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; a n.bfc; a o.bfp; a p.bfc; "$B" run x.bf
+ok (complete): wrote 2 node(s) to lib.bf; program c64d6db9309d
+error[E_COMPACT_SYNTAX]: line 2: unclosed '(' in '!use'
+error[E_COMPACT_SYNTAX]: line 2: unclosed '(' in '!use'
+error[E_COMPACT_SYNTAX]: line 2: unclosed '(' in '!use'
+ok (complete): wrote 11 node(s) to x.bf; program f39ebd57b294
+PASS t (10 steps)
+1/1 test(s) passed
+=== a test with the name of an imported function
+--- lib.bfc
+!bf2 lib
+fn add(I I)->I:(w+ $0 $1)
+fn f(I)->I:$0
+--- m.bfc
+!bf2 m
+!use "lib.bf" (@f)
+test f:(assert (== (@f 1) 1))
+--- n.bfc
+!bf2 m
+!use "lib.bf" *
+test f:(assert (== (@f 1) 1))
+--- o.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!test f
+  req == (@f 1) 1
+--- p.bfc
+!bf2 m
+!use "lib.bf" (@f)
+test f_gives_it_back:(assert (== (@f 1) 1))
+--- q.bfc
+!bf2 m
+!use "lib.bf" *
+test f:(assert (== (@add 1 1) 2))
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; a n.bfc; a o.bfp; a p.bfc; "$B" run x.bf; a q.bfc; "$B" run x.bf
+ok (complete): wrote 2 node(s) to lib.bf; program c64d6db9309d
+error[E_COMPACT_SYNTAX]: line 2: '@f' is imported from 'lib.bf' and defined here as well
+error[E_COMPACT_SYNTAX]: line 2: '@f' is imported from 'lib.bf' and defined here as well
+error[E_COMPACT_SYNTAX]: line 2: '@f' is imported from 'lib.bf' and defined here as well
+ok (complete): wrote 9 node(s) to x.bf; program ff0a046bb6de
+PASS f_gives_it_back (5 steps)
+1/1 test(s) passed
+ok (complete): wrote 10 node(s) to x.bf; program 5123ef450894
+PASS f (6 steps)
+1/1 test(s) passed
+=== an own function instead of an imported one
+--- lib.bfc
+!bf2 lib
+fn price(I)->I:(smul $0 3)
+fn tax(I)->I:(sadd $0 1)
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn price(I)->I:$0
+fn bill(I)->I:(@tax (@price $0))
+test t:(assert (== (@bill 10) 11))
+--- n.bfc
+!bf2 m
+!use "lib.bf" (@price)
+fn price(I)->I:$0
+fn bill(I)->I:(@price $0)
+--- o.bfp
+!bf2p m
+!use "lib.bf" *
+!fn price(I)->I
+  ret $0
+!fn tax(I)->I
+  ret (@price $0)
+--- p.bfc
+!bf2 m
+!use "lib.bf" *
+fn bill(I)->I:(@tax (@price $0))
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; "$B" run x.bf; a n.bfc; a o.bfp; a p.bfc
+ok (complete): wrote 2 node(s) to lib.bf; program fa71cd2b7979
+ok (complete): wrote 12 node(s) to x.bf; program 0cf0076cd6ec; own function instead of the imported one: price
+PASS t (17 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 2: '@price' is imported from 'lib.bf' and defined here as well
+the module of an earlier build is now x.bf.old
+ok (complete): wrote 11 node(s) to x.bf; program a441567f38f2; own function instead of the imported one: price, tax
+ok (complete): wrote 10 node(s) to x.bf; program bf82e1062d55
+$ "$B" assemble m.bfc x.bf --json | grep -o '"replaced":[^]]*]'; "$B" assemble p.bfc x.bf --json | grep -c replaced
+"replaced":["price"]
+0
+[1]
+=== a function of an import by its second name, and an alias of an alias
+--- lib.bfc
+!bf2 lib
+fn inc(I)->I:(sadd $0 1)
+fn next(I)->I:(sadd $0 1)
+--- m.bfc
+!bf2 m
+!use "lib.bf" *
+fn f(I)->I:(@next $0)
+fn g([I])->[I]:(map $0 @next)
+test t:(assert (== (@g (list I 1 2)) (list I (@f 1) 3)))
+--- n.bfc
+!bf2 m
+!use "lib.bf" (@inc @next)
+fn f(I)->I:(sadd (@inc $0) (@next $0))
+test t:(assert (== (@f 1) 4))
+--- o.bfp
+!bf2p m
+!use "lib.bf" *
+!fn f(I)->I
+  ret (@next $0)
+--- p.bfc
+!bf2 m
+!use "lib.bf" *
+alias more = @next
+alias all = @more
+fn f(I)->I:(@next $0)
+--- q.bfc
+!bf2 m
+fn f(I)->I:$0
+alias zz = @f
+alias aa = @zz
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; "$B" run x.bf; a n.bfc; "$B" run x.bf; a o.bfp; a p.bfc; a q.bfc
+ok (complete): wrote 1 node(s) to lib.bf; program 1a65f6031992
+ok (complete): wrote 12 node(s) to x.bf; program 1ad35eb583c4
+PASS t (63 steps)
+1/1 test(s) passed
+ok (complete): wrote 10 node(s) to x.bf; program 6d4af1dfcb5b
+PASS t (33 steps)
+1/1 test(s) passed
+ok (complete): wrote 9 node(s) to x.bf; program 8cd80e8c4c66
+ok (complete): wrote 9 node(s) to x.bf; program 8b671f793307
+ok (complete): wrote 1 node(s) to x.bf; program f3e7686a4908
+=== '=' and '|' without a blank
+--- m.bfc
+!bf2 m
+adt C = Red|Green|Blue
+adt V= Whole(I)|Part(I I)|Nothing
+type Pair=(* I I)
+fn code(C)->I=(match $0 (Red 1) (Green 2) (Blue 3))
+fn sum(Pair)->I=(sadd (.0 $0) (.1 $0))
+fn of(V)->I = (match $0 ((Whole v) v) ((Part a b) (sadd a b)) (Nothing 0))
+alias total=@sum
+test 1+1=2:(assert (== (+ 1 1) 2))
+test all=(assert (== (@code Blue) (@sum (tup 1 2))))
+--- n.bfc
+!bf2 m
+adt C = Red | Green | Blue
+adt V = Whole(I) | Part(I I) | Nothing
+type Pair = (* I I)
+fn code(C)->I:(match $0 (Red 1) (Green 2) (Blue 3))
+fn sum(Pair)->I:(sadd (.0 $0) (.1 $0))
+fn of(V)->I:(match $0 ((Whole v) v) ((Part a b) (sadd a b)) (Nothing 0))
+alias total = @sum
+test 1+1=2:(assert (== (+ 1 1) 2))
+test all:(assert (== (@code Blue) (@sum (tup 1 2))))
+--- o.bfp
+!bf2p m
+!type Pair=(* I I)
+!adt V=Whole(I)|Nothing
+!fn first (Pair)->I = (.0 $0)
+!fn of (V)->I = (match $0 ((Whole v) v) (Nothing 0))
+!test t
+  req == (@of (Whole 3)) (@first (tup 3 4))
+$ a m.bfc; "$B" run x.bf; a n.bfc; a o.bfp; "$B" run x.bf
+ok (complete): wrote 5 node(s) to x.bf; program b788bf2670d4
+PASS 1+1=2 (4 steps)
+PASS all (23 steps)
+2/2 test(s) passed
+ok (complete): wrote 5 node(s) to x.bf; program b788bf2670d4
+ok (complete): wrote 10 node(s) to x.bf; program a61216369655
+PASS t (14 steps)
+1/1 test(s) passed
+=== a lower bound of clamp in the first place
+--- m.bfc
+!bf2 m
+fn at_most_ten(I)->I:(clamp 10 0 $0)
+test t:(do (assert (== (@at_most_ten 4) 4)) (assert (== (@at_most_ten 40) 10)))
+--- n.bfc
+!bf2 m
+fn f(I)->I:(clamp 0 10 $0)
+--- o.bfc
+!bf2 m
+fn f(I)->I:(clamp 0 $0 10)
+--- p.bfp
+!bf2p m
+!fn at_most_ten(I)->I
+  ret clamp 10 0 $0
+!test t
+  req == (@at_most_ten 40) 10
+--- q.bfp
+!bf2p m
+!fn f(I)->I
+  ret clamp 0 10 $0
+$ a m.bfc; "$B" run x.bf; a n.bfc; a o.bfc; a p.bfp; "$B" run x.bf; a q.bfp
+ok (complete): wrote 2 node(s) to x.bf; program 97649c3848c9
+PASS t (17 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'clamp' takes the value first: (clamp VALUE LOW HIGH)
+the module of an earlier build is now x.bf.old
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'clamp' takes the value first: (clamp VALUE LOW HIGH)
+ok (complete): wrote 9 node(s) to x.bf; program ee15ad916419
+PASS t (11 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 3: 'clamp' takes the value first: clamp VALUE LOW HIGH
+the module of an earlier build is now x.bf.old
+[1]
+=== a step with an effect
+--- m.bfc
+!bf2 m
+fn line(U S)->U eff(io.out):(emit $1)
+fn show([S])->U eff(io.out):(fold $0 () @line)
+--- n.bfc
+!bf2 m
+fn roll(I)->I eff(rand):(+ (% (rand_i64) 6) 1)
+fn dice()->[I] eff(rand):(tabulate 3 @roll)
+--- o.bfc
+!bf2 m
+fn even(I)->B eff(io.out clock):(let ((_ (emit $0)) (at (clock_now))) (== at 0))
+fn show([I])->[I] eff(io.out clock):(filter $0 @even)
+--- p.bfc
+!bf2 m
+fn count(I)->I eff(diverge):(if (> $0 10) $0 (@count (w+ $0 1)))
+fn all([I])->[I] eff(diverge):(map $0 @count)
+--- q.bfc
+!bf2 m
+fn show([S] I)->U eff(io.out) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (match (list_get $0 $1) ((_) ()) ((s) (let ((_ (emit s))) (@show $0 (+ $1 1)))))
+fn main()->U eff(io.out):(@show (list S "a" "b") 0)
+test t eff(io.out):(@main)
+$ a m.bfc; a n.bfc; a o.bfc; a p.bfc; a q.bfc; "$B" run x.bf --allow-io
+error[E_EFFECT]: line 3, col 41: the step of 'fold' has to be without effects, and '@line' has io.out: write the loop as a function that calls itself
+error[E_EFFECT]: line 3, col 38: the step of 'tabulate' has to be without effects, and '@roll' has rand: write the loop as a function that calls itself
+error[E_EFFECT]: line 3, col 48: the step of 'filter' has to be without effects, and '@even' has io.out, clock: write the loop as a function that calls itself
+error[E_EFFECT]: line 3, col 39: the step of 'map' has to be without effects, and '@count' has diverge: write the loop as a function that calls itself
+ok (complete): wrote 3 node(s) to x.bf; program 1bdedd5b291b
+a
+b
+PASS t (31 steps)
+1/1 test(s) passed
+=== an effect in the arms of a cata
+--- m.bfc
+!bf2 m
+adt T = Leaf(I) | Two(T T)
+fn show(T)->U eff(io.out):(cata $0 () ((Leaf v) (emit v)) ((Two a b) ()))
+--- n.bfc
+!bf2 m
+adt T = Leaf(I) | Two(T T)
+fn both([S] [S])->[S]:(fold $1 $0 @add)
+fn add([S] S)->[S]:(list_push $0 $1)
+fn lines(T)->[S]:(cata $0 (list S) ((Leaf v) (list S (i64_to_str v))) ((Two a b) (@both a b)))
+test t:(assert (== (@lines (Two (Leaf 1) (Two (Leaf 2) (Leaf 3)))) (list S "1" "2" "3")))
+$ a m.bfc; a n.bfc; "$B" run x.bf
+error[E_EFFECT]: line 3, col 27: the arms of 'cata' have to be without effects, and here they have io.out: let them give a value, such as a list of lines, and use it afterwards
+ok (complete): wrote 17 node(s) to x.bf; program e133b5069412
+PASS t (1781 steps)
+1/1 test(s) passed
+=== a remark in plain words behind code
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(smul $0 3) ; ret value in cents
+fn tax(I)->I:(sdiv_or $0 5 0) ; req by the tax law
+fn all(I)->I:(sadd (@fee $0) (@tax $0)) ; post (see below)
+fn rate()->I:5 ; %rate = the rate in cents
+test t:(assert (== (@all 10) 32))
+--- n.bfc
+!bf2 m
+fn root(I)->I ; pre (>= $0 0)
+  :$0
+--- o.bfc
+!bf2 m
+fn root(I)->I ? (>= $0 0) ; the root of a number that is not negative
+  :$0
+--- p.bfp
+!bf2p m
+!fn fee(I)->I
+  ret (smul $0 3) ; ret value in cents
+$ a m.bfc; "$B" run x.bf; a n.bfc; a o.bfc; a p.bfp
+ok (complete): wrote 5 node(s) to x.bf; program cb50ed5a264b
+PASS t (32 steps)
+1/1 test(s) passed
+error[E_COMPACT_SYNTAX]: line 2, col 15: 'pre' behind ';' is a comment: put it on a line of its own
+the module of an earlier build is now x.bf.old
+ok (complete): wrote 1 node(s) to x.bf; program cad78553892b
+error[E_COMPACT_SYNTAX]: line 3: 'ret' behind ';' is a comment: put it on a line of its own
+the module of an earlier build is now x.bf.old
+[1]
+=== a field behind ';'
+--- m.bfc
+!bf2 m
+packed P(lo u8 ; mid u8
+  hi u8)
+fn f(P)->I:(field P hi $0)
+--- n.bfc
+!bf2 m
+bitstruct R((lo 0 8) ; mid 8 8
+  (hi 16 8))
+fn f(R)->I:(field R hi $0)
+--- o.bfp
+!bf2p m
+!packed P(lo u8 ; mid B
+  hi u8)
+!fn f(P)->I
+  ret (field P hi $0)
+--- p.bfc
+!bf2 m
+packed P(lo u8 ; the low byte
+  hi u8) ; two u8 fields
+fn f(P)->I:(field P hi $0)
+--- q.bfc
+!bf2 m
+packed P(lo u8 mid u8
+  hi u8)
+fn f(P)->I:(field P hi $0)
+$ a m.bfc; a n.bfc; a o.bfp; a p.bfc; a q.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 16: 'mid' behind ';' is a comment: put it on a line of its own
+error[E_COMPACT_SYNTAX]: line 2, col 22: 'mid' behind ';' is a comment: put it on a line of its own
+error[E_COMPACT_SYNTAX]: line 2: 'mid' behind ';' is a comment: put it on a line of its own
+ok (complete): wrote 1 node(s) to x.bf; program c445c6cdd51e
+ok (complete): wrote 1 node(s) to x.bf; program 22e32ee12a7b
+=== an alias without '@'
+--- m.bfc
+!bf2 m
+fn g(I)->I:$0
+alias h = g
+fn f(I)->I:(@g $0)
+--- n.bfc
+!bf2 m
+alias Money = I
+fn f(Money)->I:$0
+--- o.bfc
+!bf2 m
+alias limit = 5
+fn f(I)->I:(sadd $0 1)
+--- p.bfc
+!bf2 m
+fn g[T](T)->T:$0
+alias h = @g
+fn f(I)->I:(@g $0)
+--- q.bfc
+!bf2 m
+fn g(I)->I:$0
+alias h = @g
+fn f(I)->I:(@g $0)
+test t:(assert (== (@f 3) 3))
+$ a m.bfc; a n.bfc; a o.bfc; a p.bfc; a q.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 3, col 1: an alias names a function with '@': write 'alias h = @g'
+error[E_COMPACT_SYNTAX]: line 2, col 1: an alias names a function, as in 'alias h = @g': write 'type' for a type, and a function without parameters for a constant
+error[E_COMPACT_SYNTAX]: line 2, col 1: an alias names a function, as in 'alias h = @g': write 'type' for a type, and a function without parameters for a constant
+error[E_COMPACT_SYNTAX]: line 3, col 1: an alias names one function, and '@g' is a generic one: write a function that calls it
+ok (complete): wrote 3 node(s) to x.bf; program 22b1afd7f5b7
+PASS t (7 steps)
+1/1 test(s) passed
+=== a column counts characters
+--- m.bfc
+!bf2 m
+fn f(I)->I:(let ((é (sadd $0 1))) (ssub é))
+--- n.bfc
+!bf2 m
+fn f()->I:(@g "naïveté" $0)
+--- o.bfc
+!bf2 m
+fn f(I)->I:(let ((é (sadd $0 1))) (ssub é 1))
+test t:(assert (== (@f 3) 3))
+$ a m.bfc; a n.bfc; a o.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 35: 'ssub' expects 2 argument(s), got 1
+error[E_NAME]: line 2, col 25: parameter '$0' out of range (arity 0)
+ok (complete): wrote 2 node(s) to x.bf; program 2e74838462d5
+PASS t (23 steps)
+1/1 test(s) passed
+=== '@' alone
+--- m.bfc
+!bf2 m
+fn f(I)->I:(@ $0)
+--- n.bfc
+!bf2 m
+fn f([I])->[I]:(map $0 @)
+$ a m.bfc; a n.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 13: '@' needs the name of a function right behind it, as in '(@f …)'
+error[E_COMPACT_SYNTAX]: line 2, col 24: '@' needs the name of a function right behind it, as in '(@f …)'
+[1]
+=== text as bytes
+--- m.bfc
+!bf2 m
+fn f()->Bytes:b"hi"
+--- n.bfc
+!bf2 m
+fn f()->Bytes:b"0x01"
+--- o.bfc
+!bf2 m
+fn f()->Bytes:(bytes_concat b"6869" (str_to_bytes "hi"))
+test t:(assert (== (@f) b"68696869"))
+$ a m.bfc; a n.bfc; a o.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 15: invalid hex byte in 'hi': write two hexadecimal digits for each byte, as in b"00ff", or (str_to_bytes "hi") for text
+error[E_COMPACT_SYNTAX]: line 2, col 15: invalid hex byte in '0x01': write two hexadecimal digits for each byte, as in b"00ff", or (str_to_bytes "0x01") for text
+ok (complete): wrote 2 node(s) to x.bf; program 963333cb075a
+PASS t (10 steps)
+1/1 test(s) passed
+=== two literals of rescale that are wrong
+--- m.bfc
+!bf2 m
+fn f(I)->I:(rescale 99 -1 $0)
+--- n.bfc
+!bf2 m
+fn f(I)->I:(rescale 16 -1 $0)
+--- o.bfc
+!bf2 m
+fn f(I)->I:(rescale 16 8 $0)
+test t:(assert (== (@f 256) 1))
+$ a m.bfc; a n.bfc; a o.bfc; "$B" run x.bf
+error[E_COMPACT_SYNTAX]: line 2, col 21: 'rescale' from_bits must be 0..=30
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'rescale' to_bits must be 0..=30
+ok (complete): wrote 2 node(s) to x.bf; program fa533817b290
+PASS t (6 steps)
+1/1 test(s) passed
+=== a '?' too many before a clause
+--- m.bfc
+!bf2 m
+fn f(I)->I ?? (>= $0 0):$0
+--- n.bfc
+!bf2 m
+fn f(I)->I !?(>= $ret 0):(clamp $0 0 9)
+--- o.bfc
+!bf2 m
+fn f(I)->I ? (>= $0 0) ! (>= $ret 0):$0
+$ a m.bfc; a n.bfc; t o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 13: unexpected '?' without preceding expression
+error[E_COMPACT_SYNTAX]: line 2, col 13: unexpected '?' without preceding expression
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program abcc6a040bc4
+=== a text that never ends
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:$0
+--- m.bfc
+!bf2 m
+!use "lib.bf" (@f)
+fn name()->S:"Ann
+fn g(I)->I:(@f $0)
+--- n.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!fn name()->S
+  ret "Ann
+!fn g(I)->I
+  ret (@f $0)
+--- o.bfc
+!bf2 m
+fn name()->S:"Ann
+fn g(I)->I:$0
+--- p.bfc
+!bf2 m
+!use "lib.bf" (@f)
+fn name()->S:"Ann"
+fn g(I)->I:(@f $0)
+$ "$B" assemble lib.bfc lib.bf; a m.bfc; a n.bfp; a o.bfc; a p.bfc
+ok (complete): wrote 1 node(s) to lib.bf; program e57f6417cf68
+error[E_COMPACT_SYNTAX]: line 3, col 14: unterminated string literal
+error[E_COMPACT_SYNTAX]: line 4: unterminated string literal
+error[E_COMPACT_SYNTAX]: line 2, col 14: unterminated string literal
+ok (complete): wrote 10 node(s) to x.bf; program 87a845d5a078
+=== call_scc in a source
+--- m.bfc
+!bf2 m
+fn f(I)->I:(call_scc 0 $0)
+--- n.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%0 call_scc 0 $0) (ret %0)))
+--- o.bfc
+!bf2 m
+fn f(I)->I ~ (clamp $0 0 100):(if (<= $0 0) 0 (@f (- (clamp $0 0 100) 1)))
+$ a m.bfc; a n.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 12: 'call_scc' can't be written in a source: call the function by its name, as in '(@name …)'
+error[E_COMPACT_SYNTAX]: line 2, col 24: 'call_scc' can't be written in a source: call the function by its name, as in '(@name …)'
+ok (complete): wrote 1 node(s) to x.bf; program 808a89544590
+=== types with too many parts
+--- m.bfc
+!bf2 m
+type P = (* I P)
+fn f(P)->I:1
+--- n.bfc
+!bf2 m
+fn f((+ I))->I:0
+$ { printf '!bf2 o\nfn f((*'; for i in $(seq 256); do printf ' I'; done; echo '))->I:0'; } > o.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: a tuple has at most 255 members, and this type has 256
+[1]
+$ { printf '!bf2 o\nfn f((+'; for i in $(seq 256); do printf ' I'; done; echo '))->I:0'; } > o.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: a sum has at most 255 variants, and this type has 256
+[1]
+$ { printf '!bf2 o\nfn f('; printf '%033d' 0 | tr 0 '['; printf I; printf '%033d' 0 | tr 0 ']'; echo ')->I:0'; } > o.bfc; a o.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: a type can be nested 32 deep at most, and this one is deeper: an 'adt' that refers to itself has no such limit
+[1]
+$ { printf '!bf2 o\nfn f('; printf '%032d' 0 | tr 0 '['; printf I; printf '%032d' 0 | tr 0 ']'; echo ')->I:(list_len $0)'; } > o.bfc; a o.bfc
+ok (complete): wrote 1 node(s) to x.bf; program d63388e1e0bb
+$ a m.bfc; a n.bfc
+error[E_COMPACT_SYNTAX]: line 2, col 1: cyclic type alias or recursive non-boxed ADT
+the module of an earlier build is now x.bf.old
+error[E_COMPACT_SYNTAX]: line 2, col 1: sum type '(+ ...)' requires >= 2 variants
+[1]
+=== a bracket too many on a line of its own, behind a blank or behind one word: the repair names its byte
+--- m.bfc
+!bf2 m
+fn f(I)->I:(smul (sadd $0 1) 2)
+)
+--- n.bfc
+!bf2 m
+fn f(I)->I:(smul (sadd $0 1) 2) )
+fn g(I)->I:$0)
+fn h()->S:"é") )
+--- o.bfc
+!bf2 m
+fn f(I)->I:(smul (sadd $0 1) 2)
+fn g(I)->I:$0
+fn h()->S:"é"
+$ a m.bfc; a m.bfc --json
+f: error[E_COMPACT_SYNTAX]: line 3, col 1: unexpected ')'
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":18,"col":12,"line":2},"repair":{"byte":39,"delete":")","source_sha256":"5f53b39f247906c7f1c3a089d7484cb736fe5ac60d0262e8d6b59ddd1c7e7d4b"},"unexpected":{"byte":39,"col":1,"line":3}},"message":"line 3, col 1: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]
+$ a n.bfc --json
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":18,"col":12,"line":2},"repair":{"byte":39,"delete":")","source_sha256":"dec26e221a48e81cc44566ca11a1548ec6b87a0c3a4c344e114337b0551d0155"},"repairs":[{"alias":"f","body_open":{"byte":18,"col":12,"line":2},"candidates":[{"byte":39,"col":32,"delete":")","line":2,"source_sha256":"dec26e221a48e81cc44566ca11a1548ec6b87a0c3a4c344e114337b0551d0155"}],"unexpected":{"byte":39,"col":33,"line":2}},{"alias":"g","body_open":{"byte":52,"col":12,"line":3},"candidates":[{"byte":54,"col":13,"delete":")","line":3,"source_sha256":"dec26e221a48e81cc44566ca11a1548ec6b87a0c3a4c344e114337b0551d0155"}],"unexpected":{"byte":54,"col":14,"line":3}},{"alias":"h","body_open":{"byte":66,"col":11,"line":4},"candidates":[{"byte":70,"col":13,"delete":")","line":4,"source_sha256":"dec26e221a48e81cc44566ca11a1548ec6b87a0c3a4c344e114337b0551d0155"}],"exhaustive":false,"unexpected":{"byte":70,"col":14,"line":4}},{"alias":"h","body_open":{"byte":66,"col":11,"line":4},"candidates":[{"byte":72,"col":15,"delete":")","line":4,"source_sha256":"dec26e221a48e81cc44566ca11a1548ec6b87a0c3a4c344e114337b0551d0155"}],"exhaustive":false,"unexpected":{"byte":72,"col":16,"line":4}}],"unexpected":{"byte":39,"col":33,"line":2}},"message":"line 2, col 33: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]
+$ a o.bfc
+ok (complete): wrote 3 node(s) to x.bf; program 9276ef369e4a
+=== a bracket too many where no deletion is right has no repair
+--- m.bfc
+!bf2 m
+fn f(O<I>)->O<I>:$0)?
+--- n.bfc
+!bf2 m
+fn f(I)->I:$0)x
+--- o.bfc
+!bf2 m
+fn f(I)->S:$0 )
+$ for f in m n o; do a $f.bfc --json; done
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":24,"col":18,"line":2},"unexpected":{"byte":26,"col":20,"line":2}},"message":"line 2, col 20: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":18,"col":12,"line":2},"unexpected":{"byte":20,"col":14,"line":2}},"message":"line 2, col 14: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+{"diagnostics":[{"alias":"f","code":"E_COMPACT_SYNTAX","details":{"body_open":{"byte":18,"col":12,"line":2},"unexpected":{"byte":21,"col":15,"line":2}},"message":"line 2, col 15: unexpected ')'","severity":"error"}],"holes":[],"source":"x.bf","status":"invalid","success":false}
+[1]

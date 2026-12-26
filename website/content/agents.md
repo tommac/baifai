@@ -31,7 +31,7 @@ For clients without MCP, download the [section catalog](/agents/catalog.json) or
 
 ```sh
 baifai schema --compact
-baifai schema --guide first
+baifai schema --guide int
 baifai schema --pretty
 baifai inspect examples/core.bf --json
 baifai graph examples/core.bf --json

@@ -21,7 +21,7 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 ## How the work runs
 
 - The phases come in this order, and nothing new starts before 0.1 is closed. Every step's *done when* is its test. It is written before the work and kept with its result.
-- Every step leaves its row in the [ledger](evolution/ITERATIONS.md) and changes the [guide](docs/GUIDE.md) in the same commit.
+- Every step leaves its entry in the [ledger](evolution/ITERATIONS.md), a file of its own in [evolution/ledger](evolution/ledger), and changes the [guide](docs/GUIDE.md) in the same commit.
 - Trials, reference programs and rivals' programs stay outside this repository.
 - Each toolchain file has one owner at a time. The core compiler is changed only for the faults of 0.4.
 
@@ -30,8 +30,8 @@ The cost is the provider's whole bill for all attempts, divided by the finished 
 Each fault is first stored as a control that fails, then repaired.
 
 - [x] **0.1 No verdict from outside the run.** A program called `z3` on the path, a stored check or a stored proof could make the command certify a wrong program. A solver may now propose a failing input and never decides, and no command reads or writes such stores.
-- [ ] **0.2 No confirmed edit gets lost.** Two processes that write the same module overwrite each other, and both are told yes. Each will lock a file of its own beside the module, read the module again, compare, write and let go. This holds for `commit`, `patch`, `verify --write-certs`, and `save` and `fork` in `serve`. *Done when* 20 processes that mix them, with 5 edits each in 10 rounds, leave 1,000 of 1,000 edits.
-- [ ] **0.3 A permission covers the act itself.** `--guard net=@may` proves that a function asked, not that it then does what it asked about. Until permissions are data (3.4), the operator names the one function in which the effect may stand, by its content id. Native programs get only what was granted when they were built.
+- [x] **0.2 No confirmed edit gets lost.** Two processes that wrote the same module overwrote each other, and both were told yes. Each now locks a file of its own beside the module, reads the module again, compares, writes and lets go. This holds for `commit`, `patch`, `verify --write-certs`, and `save` and `fork` in `serve`. 20 processes that mix them, with 5 edits each in 10 rounds, leave 1,000 of 1,000 edits.
+- [x] **0.3 A permission covers the act itself.** `--guard net=@may` proved that a function asked, not that it then did what it asked about. Until permissions are data (3.4), the operator names the one function in which the effect may stand, by its content id. Native programs get only what was granted when they were built.
 - [ ] **0.4 No wrong answer without a word.** Numbers above 64 bits, Python that means something else in the short form, faulty strict programs that pass in silence, native programs that print raw memory, contracts lost on the way to WebAssembly, an old output file after a refused build, and deep nesting: each becomes right, or a clear refusal.
 - [ ] **0.5 A release with all of this.** The library's proofs run again with both commands, and all program ids stay the same.
 
@@ -44,7 +44,7 @@ Each fault is first stored as a control that fails, then repaired.
   - **B. Do proofs catch what tests miss?** 40 tasks with a contract by someone else, hostile input and three changes each, written in Python with its own tests. At least 8 of 160 runs that still let the user down: go on. Two or fewer, repeated with larger programs: board 2 loses its point.
   - **C. Does a proven promise replace reading?** It has to make changes at least 20% cheaper than today's view of a function and than signatures alone. If not, contracts carry no claim about cost.
   - **D. Can the small checker also limit steps and memory?** Half of the functions get a limit at most 100 times too high.
-- [ ] **1.4 `part` and `put` for our own source.** `part` shows a function, what it uses and who uses it. `put` replaces it and refuses if something that was read has moved. *Done when* writing back what was shown gives the same bytes for every `.bfc` file in `examples/`, and a replay of 30 past changes misses no touched line with at most half of the characters agents read then.
+- [ ] **1.4 `part` and `put` for our own source.** `part` shows a function, what it uses and who uses it. `put` replaces it and refuses if something that was read has moved. Both are in the command written in BAIFAI, and what was shown goes back without a changed byte. In the replay readers still took 58% of the characters and missed 20 of 379 touched lines, so the step stays open. *Done when* writing back what was shown gives the same bytes for every `.bfc` file in `examples/`, and a replay of 30 past changes misses no touched line with at most half of the characters agents read then.
 - [ ] **1.5 People without a stake** write contracts, tasks and speed tests, and repeat both boards.
 
 ## Phase 2: the top five

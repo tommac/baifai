@@ -2,11 +2,14 @@
 
 mod app_host;
 
-use baifai::agent::{
-    affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
+use baifai::agent::{affected_test_ids, apply_patch, graph, language_schema, query, read_patch};
+use baifai::bf2p::Beside;
+use baifai::binary::{
+    atomic_write_bytes, decode_module, encode_module, old_name, set_aside, write_files,
+    write_module, FileLock, MODULE_START,
 };
-use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_module, FileLock};
-use baifai::compact::{count_wire_tokens, module_to_compact_wire};
+use baifai::compact::{count_wire_tokens, module_to_compact_source, module_to_compact_text};
+use baifai::compiler::{name_unread, unread_note};
 use baifai::crypto::{generate_ed25519_seed, SigningKeyFile};
 use baifai::diagnostic::Diagnostic;
 use baifai::evolve::{
@@ -22,19 +25,46 @@ use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, Lo
 use baifai::ir::{Effect, Module, NodeId, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
-    emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
+    check_solver, emit_smt2_for_node, name_skipped, refuted_diagnostics, skipped_diagnostics,
+    skipped_fns, verify_module, verify_total_proof_gate, NodeVerifyReport, VerifyOptions,
 };
-use baifai::vm::{run_selected_tests, run_tests, VmConfig};
-use baifai::wire::module_to_wire_json;
+use baifai::vm::{run_selected_tests, run_tests, under_all_names, TestResult, VmConfig};
+use baifai::wire::{is_json_wire_input, module_to_wire_json};
 use baifai::{CompileResult, Compiler};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+/// Prints what the command answers. The macros of the standard library panic if nobody reads it.
+fn say(text: &str) {
+    let mut out = std::io::stdout();
+    if let Err(why) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        end_unheard(&why);
+    }
+}
+
+/// Ends the command because its answer can't be written: without a word if nobody reads it any more, as in `baifai compact x.bf | head`.
+fn end_unheard(why: &std::io::Error) -> ! {
+    if why.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(141);
+    }
+    eprintln!("E_IO: cannot write standard output: {why}");
+    std::process::exit(1);
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => { say(&format!($($arg)*)) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { say(&(format!($($arg)*) + "\n")) };
+}
 
 #[derive(Parser)]
 #[command(
@@ -322,7 +352,7 @@ enum Command {
         #[arg(long)]
         strict_total: bool,
         /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        #[arg(long = "guard", value_name = "EFFECT=ID", value_parser = parse_guard)]
         guards: Vec<(Effect, NodeId)>,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
@@ -358,10 +388,10 @@ enum Command {
         #[command(flatten)]
         cache: CacheArgs,
     },
-    /// Generate zero-drift host & shader bindings (`wasm`, `c11`, `go`, `wgsl`) from a `.bf` module.
+    /// Generate host & shader bindings (`js`, `c11`, `go`, `wgsl`) from a `.bf` module.
     Bindgen {
         module: PathBuf,
-        #[arg(long, default_value = "wasm,c11,go,wgsl")]
+        #[arg(long, default_value = "js,c11,go,wgsl")]
         targets: String,
         #[arg(long)]
         out: PathBuf,
@@ -383,7 +413,7 @@ enum Command {
         #[arg(long)]
         strict_total: bool,
         /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        #[arg(long = "guard", value_name = "EFFECT=ID", value_parser = parse_guard)]
         guards: Vec<(Effect, NodeId)>,
         #[command(flatten)]
         cache: CacheArgs,
@@ -413,7 +443,7 @@ enum Command {
         emit_smt2: bool,
         #[arg(long)]
         smt_solver: Option<String>,
-        #[arg(long, default_value_t = 1_024)]
+        #[arg(long, default_value_t = 1_024, value_parser = parse_cases)]
         max_cases: usize,
         #[arg(long)]
         require_proven: bool,
@@ -555,6 +585,10 @@ enum Command {
     AppBuild {
         entry: PathBuf,
         out_dir: PathBuf,
+        /// Additional compiled `.bf` modules available to `!use` directives.
+        #[arg(long = "link")]
+        links: Vec<PathBuf>,
+        /// Has no effect. Old scripts still pass it.
         #[arg(long)]
         fast: bool,
         /// HTML page for the application. `/*{{BAIFAI_GUEST}}*/` marks where the guest module goes.
@@ -618,6 +652,106 @@ fn store_edit(input: &Path, read: &[u8], output: &Path, m: &Module) -> Result<()
         )]);
     }
     lock.write(&bytes).map_err(|d| vec![d])
+}
+
+/// The module that stands where a build is going to store its result. If the build is refused, whoever runs that file
+/// next would take the old program for the new one. So it is renamed to `OUT.old`: it can hold edits that exist nowhere
+/// else. What the build itself reads stays.
+struct OldOutput {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    inputs: Vec<PathBuf>,
+}
+
+static OLD_OUTPUT: Mutex<Option<OldOutput>> = Mutex::new(None);
+
+fn remember_old_output(output: &Path, inputs: &[&PathBuf]) {
+    let there = std::fs::read(output).ok();
+    let old = there.filter(|b| b.starts_with(&MODULE_START));
+    *OLD_OUTPUT.lock().unwrap() = old.map(|bytes| OldOutput {
+        path: output.to_owned(),
+        bytes,
+        inputs: inputs.iter().map(|&p| p.to_owned()).collect(),
+    });
+}
+
+/// The build also reads this file: a module that its source names with `!use`.
+fn remember_input(path: &Path) {
+    if let Some(old) = OLD_OUTPUT.lock().unwrap().as_mut() {
+        old.inputs.push(path.to_owned());
+    }
+}
+
+/// The folder of an `app-build` or a `bindgen`, which may hold the files of an earlier build. They stay there after a
+/// refusal, and the reply says so.
+struct OldFiles {
+    folder: PathBuf,
+    /// The module of the app, whose name depends on its source.
+    module: Option<PathBuf>,
+}
+
+static OLD_FILES: Mutex<Option<OldFiles>> = Mutex::new(None);
+
+impl OldFiles {
+    fn are_there(&self) -> bool {
+        let is_module = |p: &PathBuf| std::fs::read(p).is_ok_and(|b| b.starts_with(&MODULE_START));
+        let gen = self.folder.join("gen");
+        let made = |name: &String| self.folder.join(name).is_file() || gen.join(name).is_file();
+        self.module.as_ref().is_some_and(is_module)
+            || baifai::bindgen::made_names().iter().any(made)
+    }
+}
+
+/// From here on the command writes its files. If that fails, some are new.
+fn forget_old_files() {
+    *OLD_FILES.lock().unwrap() = None;
+}
+
+/// Where the old output is after a refusal.
+struct Aside {
+    now: PathBuf,
+    note: String,
+    /// It should have been renamed, and could not.
+    fault: Option<Diagnostic>,
+}
+
+/// After a refusal for the reasons `diags`: gets the old output out of the way. If the new one could not be written, it stays.
+fn set_old_output_aside(diags: &[Diagnostic]) -> Option<Aside> {
+    if let Some(files) = OLD_FILES.lock().unwrap().take() {
+        let now = files.are_there().then_some(files.folder)?;
+        let note = format!(
+            "the files of an earlier build are still in '{}'",
+            now.display()
+        );
+        return Some(Aside {
+            now,
+            note,
+            fault: None,
+        });
+    }
+    let old = OLD_OUTPUT.lock().unwrap().take()?;
+    let name = old.path.display().to_string();
+    let unwritable = format!("cannot write '{name}'");
+    let is_input = |p: &PathBuf| std::fs::read(p).is_ok_and(|b| b == old.bytes);
+    let stays =
+        diags.iter().any(|d| d.message.starts_with(&unwritable)) || old.inputs.iter().any(is_input);
+    let moved = if stays {
+        Ok(())
+    } else {
+        set_aside(&old.path, &old.bytes)
+    };
+    let fault = moved.err();
+    Some(if stays || fault.is_some() {
+        Aside {
+            now: old.path,
+            note: format!("{name} is still the module of an earlier build"),
+            fault,
+        }
+    } else {
+        let now = old_name(&old.path);
+        let note = format!("the module of an earlier build is now {}", now.display());
+        Aside { now, note, fault }
+    })
 }
 
 fn load_active_strain(dir: &Path) -> Option<ActiveStrainConfig> {
@@ -811,53 +945,77 @@ fn emit(val: &Value, pretty: bool) {
     println!("{text}");
 }
 
-type ImportedBundle = (
-    BTreeMap<String, baifai::ir::Module>,
-    BTreeMap<String, String>,
-);
+/// The source beside an imported module, and the folder that the module is in.
+struct SourceBeside {
+    path: PathBuf,
+    text: String,
+    module_dir: PathBuf,
+}
 
-fn load_imported_modules(
+/// The modules that a source imports, and the sources beside them.
+type Imports = (BTreeMap<String, Module>, BTreeMap<String, SourceBeside>);
+
+/// Without those that are `built` by `app-build` itself.
+fn read_imports(
     wire_path: &Path,
     bytes: &[u8],
     explicit_links: &[PathBuf],
     extra_dir: Option<&Path>,
-) -> Result<ImportedBundle, Vec<Diagnostic>> {
+    built: &BTreeSet<String>,
+) -> Result<Imports, Vec<Diagnostic>> {
     let mut map = BTreeMap::new();
-    let mut schemas = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     let base_dir = wire_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut load_schema_for = |key: &str, found_bf: Option<&Path>| {
+    let mut read_source = |key: &str, found_bf: &Path| {
         let rel_bfp = Path::new(key).with_extension("bfp");
-        let mut cands = vec![base_dir.join(&rel_bfp)];
-        if let Some(f) = found_bf {
-            cands.push(f.with_extension("bfp"));
-        }
+        let mut cands = vec![found_bf.with_extension("bfp"), base_dir.join(&rel_bfp)];
         if let Some(ed) = extra_dir {
             cands.push(ed.join(&rel_bfp));
         }
         cands.push(rel_bfp);
-        if let Some(sp) = cands.into_iter().find(|p| p.exists()) {
-            if let Ok(txt) = std::fs::read_to_string(&sp) {
-                schemas.insert(key.to_owned(), txt);
-            }
+        let Some(path) = cands.into_iter().find(|p| p.exists()) else {
+            return;
+        };
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let module_dir = found_bf.parent().unwrap_or(Path::new(".")).to_owned();
+            let source = SourceBeside {
+                path,
+                text,
+                module_dir,
+            };
+            sources.insert(key.to_owned(), source);
         }
     };
+    let mut linked: BTreeMap<String, (&Path, String)> = BTreeMap::new();
     for lp in explicit_links {
         let b = read_bytes(lp).map_err(|d| vec![d])?;
         let m = decode_module(&b).map_err(|d| vec![d])?;
-        if let Some(fname) = lp.file_name().and_then(|s| s.to_str()) {
-            load_schema_for(fname, Some(lp));
-            map.insert(fname.to_owned(), m.clone());
+        let file_name = lp.file_name().and_then(|s| s.to_str());
+        let full = lp.to_string_lossy();
+        for name in file_name.into_iter().chain([&*full]) {
+            let (first, id) = linked
+                .entry(name.to_owned())
+                .or_insert_with(|| (lp, m.program_id()));
+            if *id != m.program_id() {
+                return Err(vec![Diagnostic::error(
+                    "E_DUPLICATE",
+                    format!(
+                        "two different modules are linked as '{name}': '{}' and '{}'",
+                        first.display(),
+                        lp.display()
+                    ),
+                )]);
+            }
+            read_source(name, lp);
+            map.insert(name.to_owned(), m.clone());
         }
-        let full_key = lp.to_string_lossy().into_owned();
-        load_schema_for(&full_key, Some(lp));
-        map.insert(full_key, m);
     }
     if let Ok(src) = std::str::from_utf8(bytes) {
         if baifai::bf2p::needs_bf2p(src) {
-            let uses = baifai::bf2p::extract_use_directives(src).map_err(|d| vec![d])?;
+            // The expander finds the same fault again and reports it as one in the source.
+            let uses = baifai::bf2p::extract_use_directives(src).unwrap_or_default();
             for u in uses {
-                if map.contains_key(&u.path) {
-                    load_schema_for(&u.path, None);
+                if map.contains_key(&u.path) || built.contains(&u.path) {
                     continue;
                 }
                 let mut candidates = vec![base_dir.join(&u.path)];
@@ -866,18 +1024,163 @@ fn load_imported_modules(
                 }
                 candidates.push(PathBuf::from(&u.path));
                 if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+                    remember_input(&found);
                     let b = read_bytes(&found).map_err(|d| vec![d])?;
                     let m = decode_module(&b).map_err(|d| vec![d])?;
-                    load_schema_for(&u.path, Some(&found));
+                    read_source(&u.path, &found);
                     map.insert(u.path, m);
                 }
             }
         }
     }
-    Ok((map, schemas))
+    Ok((map, sources))
+}
+
+type ImportedBundle = (BTreeMap<String, Module>, BTreeMap<String, Beside>);
+
+/// The same, where a source gives names only if it is still what its module was built from.
+fn load_imported_modules(
+    wire_path: &Path,
+    bytes: &[u8],
+    explicit_links: &[PathBuf],
+    extra_dir: Option<&Path>,
+    genes: &[&LoadedGene],
+) -> Result<ImportedBundle, Vec<Diagnostic>> {
+    let none = BTreeSet::new();
+    let (modules, sources) = read_imports(wire_path, bytes, explicit_links, extra_dir, &none)?;
+    check_links(explicit_links, bytes, &modules, &sources)?;
+    let beside = names_of_imports(bytes, &modules, sources, explicit_links, genes);
+    Ok((modules, beside))
+}
+
+/// What stands beside the `modules` that the source `bytes` uses.
+fn names_of_imports(
+    bytes: &[u8],
+    modules: &BTreeMap<String, Module>,
+    sources: BTreeMap<String, SourceBeside>,
+    links: &[PathBuf],
+    genes: &[&LoadedGene],
+) -> BTreeMap<String, Beside> {
+    let text = std::str::from_utf8(bytes).unwrap_or("");
+    let uses = baifai::bf2p::extract_use_directives(text).unwrap_or_default();
+    let used: BTreeSet<String> = uses.into_iter().map(|u| u.path).collect();
+    let mut beside = BTreeMap::new();
+    for (name, source) in sources {
+        if used.contains(&name) {
+            let names = names_beside(&name, source, &modules[&name], links, genes);
+            beside.insert(name, names);
+        }
+    }
+    beside
+}
+
+/// The modules that a source names with `!use`. `None`: these lines are wrong, which is said where they are read.
+fn used_names(source: &[u8]) -> Option<BTreeSet<String>> {
+    let text = std::str::from_utf8(source).ok()?;
+    if is_json_wire_input(source) || !baifai::bf2p::needs_bf2p(text) {
+        return Some(BTreeSet::new());
+    }
+    let uses = baifai::bf2p::extract_use_directives(text).ok()?;
+    Some(uses.into_iter().map(|u| u.path).collect())
+}
+
+/// A link whose program no `!use` takes does nothing, and its user counts on it. The sources beside the modules that
+/// `source` imports are read as well, so a link can also be for them.
+fn check_links(
+    links: &[PathBuf],
+    source: &[u8],
+    modules: &BTreeMap<String, Module>,
+    beside: &BTreeMap<String, SourceBeside>,
+) -> Result<(), Vec<Diagnostic>> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    let Some(mut used) = used_names(source) else {
+        return Ok(());
+    };
+    for source in used.clone().iter().filter_map(|name| beside.get(name)) {
+        match used_names(source.text.as_bytes()) {
+            Some(names) => used.extend(names),
+            None => return Ok(()),
+        }
+    }
+    let program = |name: &str| modules.get(name).map(Module::program_id);
+    let taken: BTreeSet<String> = used.iter().filter_map(|name| program(name)).collect();
+    let mut idle = Vec::new();
+    for link in links {
+        let path = link.to_string_lossy();
+        if program(&path).is_some_and(|linked| taken.contains(&linked)) {
+            continue;
+        }
+        let file = link.file_name().unwrap_or_default().to_string_lossy();
+        let why = match is_json_wire_input(source) {
+            true => "a module in JSON can't use another one: write the program as .bfc with",
+            false => "no '!use' names it: write in the source",
+        };
+        let message =
+            format!("'{path}' is linked, but {why} '!use \"{file}\" *', or leave the link out");
+        idle.push(Diagnostic::error("E_CLI", message));
+    }
+    match idle.is_empty() {
+        true => Ok(()),
+        false => Err(idle),
+    }
+}
+
+fn names_beside(
+    name: &str,
+    source: SourceBeside,
+    module: &Module,
+    links: &[PathBuf],
+    genes: &[&LoadedGene],
+) -> Beside {
+    let bytes = source.text.as_bytes();
+    let shown = Path::new(name).with_extension("bfp").display().to_string();
+    let folder = Some(source.module_dir.as_path());
+    let read = read_imports(&source.path, bytes, links, folder, &BTreeSet::new());
+    let built = read.and_then(|(modules, sources)| {
+        let sources = sources.into_iter();
+        let sources = sources.map(|(name, s)| (name, Beside::source(s.text, &modules)));
+        let (built, _) = Compiler::without_cache().compile_wire_with_imports_and_schemas(
+            bytes,
+            &shown,
+            genes,
+            &modules,
+            &sources.collect(),
+        );
+        let id = built.module.as_ref().map(Module::program_id);
+        let id = id.filter(|_| built.success()).ok_or(built.diagnostics)?;
+        Ok((id, modules))
+    });
+    match built {
+        Ok((id, modules)) if id == module.program_id() => Beside::source(source.text, &modules),
+        Ok(_) => Beside::Unusable(format!("'{shown}' and '{name}' are different programs, and the names of fields are read in '{shown}': build '{name}' again, or bring '{shown}' up to date if the module is newer")),
+        Err(diags) => {
+            let why = diags.first().map_or("", |d| d.message.as_str());
+            Beside::Unusable(format!("the names of the fields in '{name}' are read in '{shown}', which can't be built: {why}"))
+        }
+    }
 }
 
 fn emit_diags(diags: &[Diagnostic], json_output: bool, pretty: bool, ai_brief: bool) -> ExitCode {
+    emit_refusal(
+        diags,
+        set_old_output_aside(diags),
+        json_output,
+        pretty,
+        ai_brief,
+    )
+}
+
+fn emit_refusal(
+    diags: &[Diagnostic],
+    old: Option<Aside>,
+    json_output: bool,
+    pretty: bool,
+    ai_brief: bool,
+) -> ExitCode {
+    let fault = old.as_ref().and_then(|o| o.fault.as_ref());
+    let diags = fault.map_or(diags, std::slice::from_ref);
     let transformed: Vec<Diagnostic>;
     let slice: &[Diagnostic] = if ai_brief {
         transformed = diags.iter().map(Diagnostic::compact_for_ai).collect();
@@ -886,16 +1189,20 @@ fn emit_diags(diags: &[Diagnostic], json_output: bool, pretty: bool, ai_brief: b
         diags
     };
     if json_output {
-        emit(
-            &json!({
-                "success": false,
-                "diagnostics": slice,
-            }),
-            pretty,
-        );
+        let mut reply = json!({
+            "success": false,
+            "diagnostics": slice,
+        });
+        if let Some(old) = old {
+            reply["old_output"] = json!(old.now);
+        }
+        emit(&reply, pretty);
     } else {
         for d in slice {
             eprintln!("{}", d.render());
+        }
+        if let Some(old) = old {
+            eprintln!("{}", old.note);
         }
     }
     ExitCode::FAILURE
@@ -907,8 +1214,18 @@ fn render_check_result(
     pretty: bool,
     ai_brief: bool,
 ) -> ExitCode {
+    let mut old = None;
+    if !result.success() {
+        old = set_old_output_aside(&result.diagnostics);
+        if old.as_ref().is_some_and(|o| o.fault.is_some()) {
+            return emit_refusal(&result.diagnostics, old, json_output, pretty, ai_brief);
+        }
+    }
     if json_output {
         let mut dict = result.to_dict(false);
+        if let Some(old) = &old {
+            dict["old_output"] = json!(old.now);
+        }
         if ai_brief {
             let compact_ds: Vec<Diagnostic> = result
                 .diagnostics
@@ -921,12 +1238,13 @@ fn render_check_result(
     } else if result.success() {
         let m = result.module.as_ref().unwrap();
         println!(
-            "ok ({}): {} node(s), {} alias(es), {} hole(s); program {}",
+            "ok ({}): {} node(s), {} alias(es), {} hole(s); program {}{}",
             result.status_str(),
             m.nodes.len(),
             m.aliases.len(),
             result.holes.len(),
-            &m.program_id()[..12]
+            &m.program_id()[..12],
+            result.unread_note()
         );
     } else {
         for d in &result.diagnostics {
@@ -937,12 +1255,21 @@ fn render_check_result(
             };
             eprintln!("{}", cd.render());
         }
+        if let Some(old) = old {
+            eprintln!("{}", old.note);
+        }
     }
     if result.success() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// How much smaller `now` is than `before`, in percent with two decimals.
+fn percent_less(now: usize, before: usize) -> f64 {
+    let (now, before) = (now as i64, before.max(1) as i64);
+    ((before - now) * 10_000 / before) as f64 / 100.0
 }
 
 fn parse_guard(text: &str) -> Result<(Effect, NodeId), String> {
@@ -959,10 +1286,166 @@ fn parse_guard(text: &str) -> Result<(Effect, NodeId), String> {
     Ok((effect, id))
 }
 
+fn parse_cases(text: &str) -> Result<usize, String> {
+    match text.parse() {
+        Ok(0) => Err("expected 1 or more: a verdict from no case says nothing".to_owned()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// An option that can do nothing beside the others is refused, because its user counts on what it does: the command and
+/// what is wrong.
+fn lacking(cli: &Cli) -> Option<(&'static str, &'static str)> {
+    let guard = "--guard needs --strict-total";
+    match &cli.command {
+        Command::Assemble {
+            guards,
+            strict_total: false,
+            ..
+        } if !guards.is_empty() => Some(("assemble", guard)),
+        Command::Check {
+            guards,
+            strict_total: false,
+            ..
+        } if !guards.is_empty() => Some(("check", guard)),
+        Command::Commit {
+            genes,
+            verify: false,
+            require_proven: false,
+            ..
+        } if !genes.is_empty() => Some(("commit", "--gene needs --verify or --require-proven")),
+        Command::Commit {
+            allow_io: true,
+            run_affected: false,
+            ..
+        } => Some(("commit", "--allow-io needs --run-affected")),
+        Command::Run { trace: true, .. } if !cli.json => Some(("run", "--trace needs --json")),
+        Command::Inspect { compact: true, .. } if cli.json => Some((
+            "inspect",
+            "the argument '--json' cannot be used with '--compact'",
+        )),
+        Command::Serve if cli.json || cli.pretty || cli.ai_brief => Some((
+            "serve",
+            "serve takes no options: every answer is one line of JSON",
+        )),
+        _ => None,
+    }
+}
+
+/// A command that would put its result in the place of what it was made from: a module in that of a source, or a source
+/// in that of a module. It says so before it reads or writes anything, because that may be the only copy of a program.
+fn output_fault(command: &Command) -> Result<(), Diagnostic> {
+    let (output, input, what) = match command {
+        Command::Assemble { wire, output, .. }
+        | Command::BuildTotal { wire, output, .. }
+        | Command::SelfBuild { wire, output, .. }
+        | Command::Bootstrap {
+            wire,
+            output_stage2: Some(output),
+            ..
+        } => (output, wire, "source"),
+        // The module itself may be changed in its place.
+        Command::Patch {
+            transaction,
+            output,
+            ..
+        }
+        | Command::Commit {
+            transaction,
+            output,
+            ..
+        } => (output, transaction, "transaction"),
+        Command::Compact {
+            module,
+            out: Some(out),
+            ..
+        } => (out, module, "input"),
+        _ => return Ok(()),
+    };
+    let (kind, ending) = match command {
+        Command::Compact { .. } => {
+            baifai::binary::no_module(output)?;
+            ("a source", ".bfc")
+        }
+        _ => {
+            baifai::binary::no_source(output)?;
+            ("a module", ".bf")
+        }
+    };
+    let parts = |path: &Path| -> Vec<_> {
+        let parts = path.components();
+        let parts = parts.filter(|part| *part != Component::CurDir);
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    if input == Path::new("-") || parts(output) != parts(input) {
+        return Ok(());
+    }
+    let message = format!(
+        "'{}' is the {what} itself, and the output is {kind}: name a {ending} file",
+        output.display()
+    );
+    Err(Diagnostic::error("E_IO", message))
+}
+
+/// With `--ai-brief`, the witnesses of the tests that failed in short.
+fn brief_tests(tests: &mut [TestResult], ai_brief: bool) {
+    for diag in tests.iter_mut().filter_map(|t| t.diagnostic.as_mut()) {
+        if ai_brief {
+            *diag = diag.compact_for_ai();
+        }
+    }
+}
+
+/// Why `verify --write-certs` wrote nothing. Certificates are written together or not at all.
+fn no_certificate(module: &Module, reports: &[NodeVerifyReport], diags: &[Diagnostic]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for id in diags.iter().filter_map(|d| d.node_id.as_deref()) {
+        let name = NodeId::from_hex(id).map_or_else(|_| id.to_owned(), |id| module.label(&id));
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let more = names.len().saturating_sub(8);
+    names.truncate(8);
+    let why = match (names.is_empty(), diags.is_empty() && !reports.is_empty()) {
+        (true, true) => return String::new(),
+        (true, false) => "there is no function to prove".to_owned(),
+        (false, _) if more > 0 => {
+            format!("there are errors in {} and {more} more", names.join(", "))
+        }
+        (false, _) => format!("there are errors in {}", names.join(", ")),
+    };
+    format!("no certificate was written: {why}")
+}
+
+/// The end of a reply in words: the functions that `verify` could only test.
+fn tested_note(module: &Module, reports: &[NodeVerifyReport]) -> String {
+    let tested = reports
+        .iter()
+        .filter(|r| matches!(r.certificate, VerificationCert::BoundedPass { .. }));
+    let ids = tested.filter_map(|r| NodeId::from_hex(&r.node_id).ok());
+    let names: Vec<String> = ids.map(|id| module.label(&id)).collect();
+    match names.is_empty() {
+        true => String::new(),
+        false => format!("; tested, not proven: {}", names.join(", ")),
+    }
+}
+
+/// The end of a reply in words: the functions that `verify` didn't look at.
+fn skipped_note(module: &Module) -> String {
+    let names: Vec<String> = skipped_fns(module).into_iter().map(|f| f.0).collect();
+    match names.is_empty() {
+        true => String::new(),
+        false => format!("; skipped by verify: {}", names.join(", ")),
+    }
+}
+
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
     let json_output = cli.json;
     let pretty = cli.pretty;
     let ai_brief = cli.ai_brief;
+    output_fault(&cli.command).map_err(|d| vec![d])?;
     match cli.command {
         Command::Schema { guide, compact } => {
             if let Some(profile) = guide {
@@ -1085,6 +1568,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             verify_dirty: _,
             cache: _,
         } => {
+            remember_old_output(&output, &links.iter().chain([&wire]).collect::<Vec<_>>());
             let bytes = read_bytes(&wire).map_err(|d| vec![d])?;
             let state_dir = Path::new(".");
             let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
@@ -1096,7 +1580,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .collect();
 
             let (imported, schemas) =
-                load_imported_modules(&wire, &bytes, &links, output.parent())?;
+                load_imported_modules(&wire, &bytes, &links, output.parent(), &loaded_refs)?;
             let (mut result, mut exercised_genes) = Compiler::without_cache()
                 .compile_wire_with_imports_and_schemas(
                     &bytes,
@@ -1133,14 +1617,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
             let (mut module, guest) = guest_module(result.module.as_ref().unwrap())?;
             let mut verify_reports = Vec::new();
-            let mut guarded = Vec::new();
             if strict_total {
                 let mut vopts = VerifyOptions::strict_total();
                 vopts.enabled_tactics.extend(active_tactics.clone());
                 vopts.guards = guards;
                 let gate = verify_total_proof_gate(&mut module, &vopts);
                 verify_reports = gate.reports;
-                guarded = gate.guarded;
                 if !gate.passed {
                     update_session_if_tracking(state_dir, |s| {
                         s.assemble_or_patch_attempts += 1;
@@ -1198,19 +1680,24 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 if verify || strict_total {
                     obj.insert("verification".to_owned(), json!(verify_reports));
                 }
-                if !guarded.is_empty() {
-                    obj.insert("guarded".to_owned(), json!(guarded));
+                if verify && !strict_total {
+                    name_skipped(&mut payload, result.module.as_ref().unwrap());
                 }
                 emit(&payload, pretty);
             } else {
                 let m = result.module.as_ref().unwrap();
+                let checked = match verify && !strict_total {
+                    true => tested_note(m, &verify_reports) + &skipped_note(m),
+                    false => String::new(),
+                };
                 println!(
-                    "ok ({}{}): wrote {} node(s) to {}; program {}",
+                    "ok ({}{}): wrote {} node(s) to {}; program {}{}{checked}",
                     result.status_str(),
                     if total_proven { ", total-proven" } else { "" },
                     m.nodes.len(),
                     output.display(),
-                    &m.program_id()[..12]
+                    &m.program_id()[..12],
+                    result.unread_note()
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1250,42 +1737,40 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             out,
             cache: _,
         } => {
-            let checked = load_checked(&module).map_err(|d| vec![d])?;
+            *OLD_FILES.lock().unwrap() = Some(OldFiles {
+                folder: out.clone(),
+                module: None,
+            });
+            let bytes = read_bytes(&module).map_err(|d| vec![d])?;
+            let checked = check_bytes(&module, &bytes);
             if !checked.success() {
                 return Ok(render_check_result(&checked, json_output, pretty, ai_brief));
             }
             let m = checked.module.as_ref().unwrap();
-            let target_list: Vec<String> = targets
-                .split(',')
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let generated =
-                baifai::bindgen::generate_bindings(m, &target_list).map_err(|d| vec![d])?;
-            std::fs::create_dir_all(&out)
-                .map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
-            let mut written = Vec::new();
-            for (fname, content) in &generated {
-                let dest = out.join(fname);
-                atomic_write_bytes(&dest, content.as_bytes()).map_err(|d| vec![d])?;
-                written.push(dest);
-            }
+            let made = baifai::bindgen::generate(&bytes, &targets).map_err(|d| vec![d])?;
+            forget_old_files();
+            let files = made.files.iter();
+            let files = files.map(|(name, text)| (out.join(name), text.clone().into_bytes()));
+            let files: Vec<_> = files.collect();
+            write_files(&files).map_err(|d| vec![d])?;
+            let written: Vec<_> = files.into_iter().map(|(path, _)| path).collect();
             if json_output {
-                emit(
-                    &json!({
-                        "success": true,
-                        "program_id": m.program_id(),
-                        "targets": target_list,
-                        "files": written,
-                    }),
-                    pretty,
-                );
+                let names = targets.split(',').map(str::trim);
+                let mut reply = json!({
+                    "success": true,
+                    "program_id": m.program_id(),
+                    "targets": names.filter(|t| !t.is_empty()).collect::<Vec<_>>(),
+                    "files": written,
+                });
+                reply.as_object_mut().expect("object").extend(made.fields);
+                emit(&reply, pretty);
             } else {
                 println!(
-                    "bindgen ok: {} file(s) emitted to {} for program {}",
+                    "bindgen ok: {} file(s) emitted to {} for program {}{}",
                     written.len(),
                     out.display(),
-                    &m.program_id()[..12]
+                    &m.program_id()[..12],
+                    made.words
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1306,7 +1791,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
             let m = result.module.as_ref().unwrap();
-            let bfc_text = module_to_compact_wire(m);
+            let bfc_text = module_to_compact_source(m)?;
             let v2_json = serde_json::to_string(&module_to_wire_json(m)).unwrap();
             let v2_tokens = count_wire_tokens(&v2_json);
             let bfc_tokens = count_wire_tokens(&bfc_text);
@@ -1321,10 +1806,10 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                         "nodes": m.nodes.len(),
                         "v2_json_bytes": v2_json.len(),
                         "bfc_bytes": bfc_text.len(),
-                        "byte_reduction_pct": (100.0 * (1.0 - (bfc_text.len() as f64) / (v2_json.len().max(1) as f64))),
+                        "byte_reduction_pct": percent_less(bfc_text.len(), v2_json.len()),
                         "v2_json_tokens": v2_tokens,
                         "bfc_tokens": bfc_tokens,
-                        "token_reduction_vs_v2_pct": (100.0 * (1.0 - (bfc_tokens as f64) / (v2_tokens.max(1) as f64))),
+                        "token_reduction_vs_v2_pct": percent_less(bfc_tokens, v2_tokens),
                         "output": out,
                         "compact_wire": if out.is_none() { Value::String(bfc_text) } else { Value::Null },
                     }),
@@ -1382,10 +1867,11 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     pretty,
                 );
             } else if compact {
-                print!(
-                    "{}",
-                    module_to_compact_wire(result.module.as_ref().unwrap())
-                );
+                let (text, lack) = module_to_compact_text(result.module.as_ref().unwrap())?;
+                print!("{text}");
+                if let Some(why) = lack {
+                    eprintln!("note: this text can't be compiled to the program again: {why}");
+                }
             } else {
                 emit(
                     &module_to_wire_json(result.module.as_ref().unwrap()),
@@ -1423,6 +1909,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             genes_dir,
             cache: _,
         } => {
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let result = check_bytes(&module, &read);
+            if !result.success() {
+                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
+            }
+            let mut m = result.module.unwrap();
             let state_dir = Path::new(".");
             let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
             let loaded_refs: Vec<&LoadedGene> = active_slugs.iter().map(|s| &catalog[s]).collect();
@@ -1431,22 +1923,16 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .filter(|g| g.capsule.class == GeneClass::VerifierTactic)
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
-
-            let read = read_bytes(&module).map_err(|d| vec![d])?;
-            let result = check_bytes(&module, &read);
-            if !result.success() {
-                return Ok(render_check_result(&result, json_output, pretty, ai_brief));
-            }
-            let mut m = result.module.unwrap();
             let mut opts = VerifyOptions {
                 max_cases,
                 enabled_tactics: active_tactics,
                 ..VerifyOptions::default()
             };
-            if smt_solver.is_some() {
-                opts.smt_solver = smt_solver;
+            if let Some(program) = &smt_solver {
+                check_solver(program).map_err(|d| vec![d])?;
             }
-            let reports = verify_module(&mut m, &opts);
+            opts.smt_solver = smt_solver;
+            let mut reports = verify_module(&mut m, &opts);
             let mut exercised_tactic_genes = BTreeSet::new();
             for r in &reports {
                 if let VerificationCert::Proven { solver, .. } = &r.certificate {
@@ -1484,10 +1970,15 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                         );
                     }
                 }
+                diags.extend(skipped_diagnostics(&m));
             }
 
-            if write_certs && diags.is_empty() {
-                store_edit(&module, &read, &module, &m)?;
+            let mut note = String::new();
+            if write_certs {
+                note = no_certificate(&m, &reports, &diags);
+                if note.is_empty() {
+                    store_edit(&module, &read, &module, &m)?;
+                }
             }
 
             let mut smt_scripts = serde_json::Map::new();
@@ -1504,6 +1995,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
 
             let success = diags.is_empty();
+            if ai_brief {
+                diags = diags.iter().map(Diagnostic::compact_for_ai).collect();
+                for r in &mut reports {
+                    r.certificate = r.certificate.compact_for_ai();
+                }
+            }
             if json_output || emit_smt2 {
                 let mut out = json!({
                     "program_id": m.program_id(),
@@ -1511,6 +2008,10 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                     "reports": reports,
                     "diagnostics": diags,
                 });
+                name_skipped(&mut out, &m);
+                if !note.is_empty() {
+                    out["note"] = json!(note);
+                }
                 if emit_smt2 {
                     out.as_object_mut()
                         .unwrap()
@@ -1540,6 +2041,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                         }
                     }
                 }
+                for (name, _, why) in skipped_fns(&m) {
+                    println!("SKIPPED {name} [{why}]");
+                }
+                if !note.is_empty() {
+                    println!("{note}");
+                }
                 for d in &diags {
                     eprintln!("{}", d.render());
                 }
@@ -1567,17 +2074,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 max_steps,
                 ..VmConfig::pure_default()
             };
-            let report = plant_faults(m, &config, limit, proof).map_err(|failing| {
-                let message = if failing.is_empty() {
-                    "the module has no test that could notice a fault".to_owned()
-                } else {
-                    format!(
-                        "tests fail before any fault is planted: {}",
-                        failing.join(", ")
-                    )
-                };
-                vec![Diagnostic::error("E_FAULTS_BASELINE", message)]
-            })?;
+            let report = plant_faults(m, &config, limit, proof)
+                .map_err(|message| vec![Diagnostic::error("E_FAULTS_BASELINE", message)])?;
             if json_output {
                 let mut payload = serde_json::to_value(&report).unwrap();
                 let obj = payload.as_object_mut().unwrap();
@@ -1595,8 +2093,15 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 for f in &report.unnoticed {
                     println!("  {}: {} -> {}", f.function, f.before, f.after);
                 }
+                let mut other = "";
+                if !report.not_run.is_empty() {
+                    let names = report.not_run.join(", ");
+                    println!("not run without a permission: {names}");
+                    other = "other ";
+                }
                 if !report.untested.is_empty() {
-                    println!("no test reaches: {}", report.untested.join(", "));
+                    let names = report.untested.join(", ");
+                    println!("no {other}test reaches: {names}");
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -1624,7 +2129,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cfg.max_depth = max_depth;
 
             let m = result.module.as_ref().unwrap();
-            let tests = run_tests(m, &cfg);
+            let mut tests = under_all_names(m, run_tests(m, &cfg));
+            brief_tests(&mut tests, ai_brief);
             let run_steps: u64 = tests.iter().map(|t| t.steps as u64).sum();
             update_session_if_tracking(Path::new("."), |s| {
                 s.total_vm_steps = s.total_vm_steps.saturating_add(run_steps);
@@ -1634,18 +2140,19 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             if json_output {
                 let mut payload = result.to_dict(false);
                 let obj = payload.as_object_mut().unwrap();
+                // The build has named them already.
+                obj.remove("unread");
                 obj.insert("success".to_owned(), json!(success));
                 obj.insert("tests".to_owned(), json!(tests));
                 emit(&payload, pretty);
             } else {
                 for t in &tests {
                     print!("{}", t.output);
-                    println!(
-                        "{} {} ({} steps)",
-                        if t.passed() { "PASS" } else { "FAIL" },
-                        t.name,
-                        t.steps
-                    );
+                    let verdict = if t.passed() { "PASS" } else { "FAIL" };
+                    match &t.same_as {
+                        Some(first) => println!("{verdict} {} (same as {first})", t.name),
+                        None => println!("{verdict} {} ({} steps)", t.name, t.steps),
+                    }
                     if let Some(d) = &t.diagnostic {
                         eprintln!("{}", d.render());
                     }
@@ -1690,7 +2197,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cfg.record_trace = true;
             cfg.max_steps = max_steps;
             cfg.max_depth = max_depth;
-            let results = run_selected_tests(m, &cfg, Some(&BTreeSet::from([node.id])));
+            let mut results = run_selected_tests(m, &cfg, Some(&BTreeSet::from([node.id])));
+            brief_tests(&mut results, ai_brief);
             let Some(tr) = results.into_iter().next() else {
                 return Err(vec![Diagnostic::error(
                     "E_QUERY_TARGET",
@@ -1736,15 +2244,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
         } => {
             let read = read_bytes(&module).map_err(|d| vec![d])?;
             let base = decode_module(&read).map_err(|d| vec![d])?;
-            let tx: PatchTransaction = serde_json::from_slice(
-                &read_bytes(&transaction).map_err(|d| vec![d])?,
-            )
-            .map_err(|e| {
-                vec![Diagnostic::error(
-                    "E_PATCH",
-                    format!("invalid patch transaction JSON: {e}"),
-                )]
-            })?;
+            let tx = read_patch(&read_bytes(&transaction).map_err(|d| vec![d])?)?;
             let (patched, _) = apply_patch(&base, &tx)?;
             let result =
                 Compiler::without_cache().compile_module(patched, &output.to_string_lossy());
@@ -1777,11 +2277,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             } else {
                 let m = result.module.as_ref().unwrap();
                 println!(
-                    "ok ({}): patched {} node(s) -> {}; program {}",
+                    "ok ({}): patched {} node(s) -> {}; program {}{}",
                     result.status_str(),
                     m.nodes.len(),
                     output.display(),
-                    &m.program_id()[..12]
+                    &m.program_id()[..12],
+                    result.unread_note()
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1801,25 +2302,9 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cache: _,
         } => {
             let state_dir = Path::new(".");
-            let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
-            let active_tactics: BTreeSet<String> = active_slugs
-                .iter()
-                .map(|s| &catalog[s])
-                .filter(|g| g.capsule.class == GeneClass::VerifierTactic)
-                .flat_map(|g| g.capsule.exports.iter().cloned())
-                .collect();
-
             let read = read_bytes(&module).map_err(|d| vec![d])?;
             let base = decode_module(&read).map_err(|d| vec![d])?;
-            let tx: PatchTransaction = serde_json::from_slice(
-                &read_bytes(&transaction).map_err(|d| vec![d])?,
-            )
-            .map_err(|e| {
-                vec![Diagnostic::error(
-                    "E_PATCH",
-                    format!("invalid patch transaction JSON: {e}"),
-                )]
-            })?;
+            let tx = read_patch(&read_bytes(&transaction).map_err(|d| vec![d])?)?;
             let (patched, touched) = apply_patch(&base, &tx)?;
             let mut result =
                 Compiler::without_cache().compile_module(patched, &output.to_string_lossy());
@@ -1840,8 +2325,15 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             let mut m = result.module.take().unwrap();
             let mut v_reports = Vec::new();
             if verify || require_proven {
+                let (catalog, active_slugs) = resolve_active_genes(&genes_dir, state_dir, &genes)?;
+                let tactics = active_slugs
+                    .iter()
+                    .map(|s| &catalog[s])
+                    .filter(|g| g.capsule.class == GeneClass::VerifierTactic);
                 let vopts = VerifyOptions {
-                    enabled_tactics: active_tactics,
+                    enabled_tactics: tactics
+                        .flat_map(|g| g.capsule.exports.iter().cloned())
+                        .collect(),
                     ..VerifyOptions::default()
                 };
                 v_reports = verify_module(&mut m, &vopts);
@@ -1863,6 +2355,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                             );
                         }
                     }
+                    v_diags.extend(skipped_diagnostics(&m));
                 }
                 if !v_diags.is_empty() {
                     return Err(v_diags);
@@ -1874,13 +2367,18 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 let affected = affected_test_ids(&m, &touched);
                 let mut cfg = VmConfig::pure_default().with_io(allow_io);
                 cfg.allow_partial = allow_partial;
-                test_results = run_selected_tests(&m, &cfg, Some(&affected));
+                test_results = under_all_names(&m, run_selected_tests(&m, &cfg, Some(&affected)));
                 let failed: Vec<Diagnostic> = test_results
                     .iter()
                     .filter_map(|t| t.diagnostic.clone())
                     .collect();
                 if !failed.is_empty() {
                     if json_output {
+                        brief_tests(&mut test_results, ai_brief);
+                        let failed: Vec<_> = test_results
+                            .iter()
+                            .filter_map(|t| t.diagnostic.as_ref())
+                            .collect();
                         emit(
                             &json!({
                                 "success": false,
@@ -1912,17 +2410,32 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 if run_affected {
                     obj.insert("tests".to_owned(), json!(test_results));
                 }
+                if verify {
+                    name_skipped(&mut payload, result.module.as_ref().unwrap());
+                }
                 emit(&payload, pretty);
             } else {
                 let m = result.module.as_ref().unwrap();
+                let mut checks = String::new();
+                let mut skipped = String::new();
+                if verify || require_proven {
+                    let is_proven = |r: &&NodeVerifyReport| {
+                        matches!(r.certificate, VerificationCert::Proven { .. })
+                    };
+                    let proven = v_reports.iter().filter(is_proven).count();
+                    checks = format!(", {proven} proven, {} bounded", v_reports.len() - proven);
+                    skipped = skipped_note(m);
+                }
+                if run_affected {
+                    checks += &format!(", {} affected test(s) passed", test_results.len());
+                }
                 println!(
-                    "committed ({}): {} node(s), {} verified, {} affected test(s) passed -> {}; program {}",
+                    "committed ({}): {} node(s){checks} -> {}; program {}{}{skipped}",
                     result.status_str(),
                     m.nodes.len(),
-                    v_reports.len(),
-                    test_results.len(),
                     output.display(),
-                    &m.program_id()[..12]
+                    &m.program_id()[..12],
+                    result.unread_note()
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -1979,10 +2492,12 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             cross_check,
             max_steps,
         } => {
+            remember_old_output(&output, &[&wire, &compiler]);
             let guest = read_bytes(&compiler)
                 .map_err(|d| vec![d.detail("path", compiler.display().to_string())])?;
             let source = read_bytes(&wire).map_err(|d| vec![d])?;
-            let (imported, schemas) = load_imported_modules(&wire, &source, &[], output.parent())?;
+            let (imported, schemas) =
+                load_imported_modules(&wire, &source, &[], output.parent(), &[])?;
             let result = if !imported.is_empty() || !schemas.is_empty() {
                 let (checked, _) = Compiler::without_cache().compile_wire_with_imports_and_schemas(
                     &source,
@@ -1994,49 +2509,65 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 if !checked.success() {
                     Err(checked.diagnostics)
                 } else {
-                    baifai::selfhost::compile_lowered(
-                        &guest,
-                        checked.module.as_ref().unwrap(),
-                        max_steps,
-                        allow_partial,
-                    )
+                    let module = checked.module.as_ref().unwrap();
+                    baifai::selfhost::compile_lowered(&guest, module, max_steps, allow_partial)
                 }
             } else {
+                // The compiler's own reader passes over a field that it doesn't know and takes 2^63 for a negative number.
+                baifai::wire::decode_wire_json(&source)?;
                 baifai::selfhost::self_build(&guest, &source, max_steps, allow_partial, cross_check)
             };
             let mut build = track_guest_build(source.len(), result)?;
+            let mut made = decode_module(&build.bytes).map_err(|d| vec![d])?;
+            made.uncalled = build.uncalled;
+            made.replaced = build.replaced;
             atomic_write_bytes(&output, &build.bytes).map_err(|d| vec![d])?;
             build.report["output"] = json!(output);
+            name_unread(&mut build.report, &made);
             if json_output {
                 emit(&build.report, pretty);
             } else {
                 println!(
-                    "BAIFAI compiled {} bytes -> {}",
+                    "BAIFAI compiled {} bytes -> {}{}",
                     build.bytes.len(),
-                    output.display()
+                    output.display(),
+                    unread_note(&[build.report])
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
 
         Command::Serve => {
-            run_stdio_daemon().map_err(|e| vec![Diagnostic::error("E_IO", e.to_string())])?;
+            run_stdio_daemon().map_err(|e| {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    end_unheard(&e);
+                }
+                vec![Diagnostic::error("E_IO", e.to_string())]
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         Command::AppBuild {
             entry,
             out_dir,
+            links,
             fast,
             page_host,
         } => {
-            let report = app_host::build_baifai_app(&entry, &out_dir, fast, page_host.as_deref())?;
+            let name = entry.with_extension("bf");
+            *OLD_FILES.lock().unwrap() = Some(OldFiles {
+                folder: out_dir.clone(),
+                module: name.file_name().map(|name| out_dir.join(name)),
+            });
+            let page = page_host.as_deref();
+            let report = app_host::build_baifai_app(&entry, &out_dir, &links, fast, page)?;
             if json_output {
                 emit(&report, pretty);
             } else {
                 println!(
-                    "app-build ok: program {} -> {}",
+                    "app-build ok: program {} -> {}{}",
                     &report["program_id"].as_str().unwrap_or("")[..12],
-                    report["app_4k_html"].as_str().unwrap_or("")
+                    report["app_4k_html"].as_str().unwrap_or(""),
+                    unread_note(report["modules"].as_array().map_or(&[], Vec::as_slice))
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -2644,23 +3175,23 @@ fn total_memory() -> Option<u64> {
     Some(number_after("", &bytes)? >> 20)
 }
 
-/// The memory in use, in MiB, on systems that tell. A computer that runs out compresses memory or
-/// swaps it out, and that part counts too, except where only `ps` can tell.
+/// The memory in use, in MiB, on systems that tell. What is swapped out counts too, except where only `ps` can tell.
 fn used_memory() -> Option<u64> {
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         let swapped = number_after("VmSwap:", &status).unwrap_or(0);
         return Some((number_after("VmRSS:", &status)? + swapped) >> 10);
     }
     let pid = std::process::id().to_string();
-    let macos = output_of(
-        "/usr/bin/footprint",
-        &["--noCategories", "-f", "bytes", &pid],
-    );
-    if let Some(bytes) = macos.and_then(|text| number_after("phys_footprint:", &text)) {
-        return Some(bytes >> 20);
-    }
     let kib = output_of("/bin/ps", &["-o", "rss=", "-p", &pid])?;
     Some(number_after("", &kib)? >> 10)
+}
+
+/// The same on macOS, with the part that is compressed or swapped out.
+fn footprint() -> Option<u64> {
+    let pid = std::process::id().to_string();
+    let args = ["--noCategories", "-f", "bytes", &pid];
+    let text = output_of("/usr/bin/footprint", &args)?;
+    Some(number_after("phys_footprint:", &text)? >> 20)
 }
 
 /// Ends the program before it takes all the memory of the computer. The limits on types, texts and
@@ -2679,13 +3210,25 @@ fn limit_memory(json_output: bool, pretty: bool, ai_brief: bool) -> Result<(), D
             let half = total_memory().map_or(MAX_MEMORY, |total| total / 2);
             half.min(MAX_MEMORY)
         });
-        let mut used = used_memory().unwrap_or(0);
+        // `footprint` can take seconds on a busy computer, and nothing waits for it.
+        let seen = Arc::new(AtomicU64::new(0));
+        if cfg!(target_os = "macos") {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || loop {
+                if let Some(used) = footprint() {
+                    seen.store(used, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            });
+        }
+        let look = || used_memory().unwrap_or(0).max(seen.load(Ordering::Relaxed));
+        let mut used = look();
         while used <= limit {
             // Looks again before memory that grows by 16 GB a second reaches the limit. A single
             // step, such as doubling a very long text, can still go past it.
             let wait = ((limit - used) / 16).clamp(20, 500);
             std::thread::sleep(Duration::from_millis(wait));
-            used = used_memory().unwrap_or(used);
+            used = look();
         }
         let error = Diagnostic::error(
             "E_RESOURCE",
@@ -2710,8 +3253,33 @@ fn limit_memory(json_output: bool, pretty: bool, ai_brief: bool) -> Result<(), D
     Ok(())
 }
 
+/// Runs `work` with a large stack: thousands of brackets inside each other need more than the main thread has.
+fn deep<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let work = Mutex::new(Some(work));
+    let run = || {
+        let work = work.lock().unwrap().take();
+        work.expect("only one of the two calls below runs")()
+    };
+    let thread = std::thread::Builder::new().name("main".into());
+    std::thread::scope(|s| match thread.stack_size(1 << 30).spawn_scoped(s, run) {
+        Ok(t) => t
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        // No memory for such a stack.
+        Err(_) => run(),
+    })
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some((command, lack)) = lacking(&cli) {
+        let mut all = Cli::command();
+        all.build();
+        let command = all.find_subcommand_mut(command).expect("a command");
+        command
+            .error(ErrorKind::MissingRequiredArgument, lack)
+            .exit();
+    }
     let json_output = cli.json;
     let pretty = cli.pretty;
     let ai_brief = cli.ai_brief;
@@ -2720,10 +3288,10 @@ fn main() -> ExitCode {
     let edits = matches!(cli.command, Command::Commit { .. } | Command::Patch { .. });
     let changed_meanwhile = || edits && HELD.lock().unwrap().is_some();
     let result = match limit_memory(json_output, pretty, ai_brief) {
-        Ok(()) => match execute(cli) {
+        Ok(()) => deep(|| match execute(cli) {
             Err(_) if changed_meanwhile() => execute(Cli::parse()),
             result => result,
-        },
+        }),
         Err(diag) => Err(vec![diag]),
     };
     drop(HELD.lock().unwrap().take());

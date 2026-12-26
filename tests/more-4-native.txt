@@ -1,0 +1,320 @@
+What the command written in BAIFAI says about a proof that fails, each with the program that results from doing just that, and mocked files beside those on a disk. $N is the backend and $R its runtime.
+
+=== the step of a map has a precondition
+--- m.bfc
+!bf2 m
+fn div(I I)->I ? (> $1 0):(/ $0 $1)
+fn tenths([I])->[I]:(map $0 @div 10)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+--- n.bfc
+!bf2 m
+fn div(I I)->I:(if (> $1 0) (/ $0 $1) 0)
+fn tenths([I])->[I]:(map $0 @div 10)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+--- o.bfc
+!bf2 m
+fn div(I I)->I ? (> $1 0):(/ $0 $1)
+fn tenth(I)->I:(@div $0 10)
+fn tenths([I])->[I]:(map $0 @tenth)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+$ t m.bfc; t n.bfc; t o.bfc
+tenths#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @div can't be shown inside 'map'; try: let @div check it in its body instead, or put a fixed value into a function of its own
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program b3093889808a
+ok (complete, total-proven): wrote 5 node(s) to x.bf; program c4da1abe5539
+=== the step of a map has a precondition about its element
+--- m.bfc
+!bf2 m
+fn half(I)->I ? (>= $0 0):(/ $0 2)
+fn all()->[I]:(map (range 0 10) @half)
+--- n.bfc
+!bf2 m
+fn half(I)->I:(if (>= $0 0) (/ $0 2) 0)
+fn all()->[I]:(map (range 0 10) @half)
+$ t m.bfc; t n.bfc
+all#body/b0/%1: error[E_TOTAL_UNPROVEN]: the precondition of @half can't be shown inside 'map'; try: let @half check it in its body instead
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 1df0f5470533
+=== the step of a fold has a precondition about its element
+--- m.bfc
+!bf2 m
+fn add(I I)->I ? (& (>= $0 0) (>= $1 0)) ! (>= $ret 0):(sadd $0 $1)
+fn sum(Bytes)->I:(fold $0 0 @add)
+--- n.bfc
+!bf2 m
+fn add(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (>= $1 0) (sadd $0 $1) $0)
+fn sum(Bytes)->I:(fold $0 0 @add)
+$ t m.bfc; t n.bfc
+sum#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @add speaks of an element, so it can't be shown inside 'fold'; try: leave the element out of the precondition of @add, and check it in its body
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 2e6bcd1d9a17
+=== an arm of a cata can't rely on the precondition of its function
+--- m.bfc
+!bf2 m
+adt E = Num(I) | Neg(E)
+fn f(E I)->I ? (> $1 0):(cata $0 0 ((Num n) (/ n $1)) ((Neg a) (ssub 0 a)))
+test t:(assert (== (@f (Neg (Num 10)) 5) -2))
+--- n.bfc
+!bf2 m
+adt E = Num(I) | Neg(E)
+fn f(E I)->I ? (> $1 0):(cata $0 0 ((Num n) (sdiv_or n $1 0)) ((Neg a) (ssub 0 a)))
+test t:(assert (== (@f (Neg (Num 10)) 5) -2))
+$ t m.bfc; t n.bfc
+f#body/b0/%1: error[E_TOTAL_UNPROVEN]: in an arm of 'cata': may divide by zero: the divisor is MIN..MAX, from outside the arm; try: use sdiv_or instead of /, with the value for a divisor of 0 as the third argument
+ok (complete, total-proven): wrote 6 node(s) to x.bf; program 18b0dfc8be4a
+=== the limits of a clamp come from the contract and not from the branch where the proof fails
+--- m.bfc
+!bf2 m
+fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big") ()) $0)
+--- n.bfc
+!bf2 m
+fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big") ()) (clamp $0 0 100))
+$ t m.bfc; t n.bfc
+pct#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (<= $ret 100) may fail: $ret is 10..MAX, from the precondition; try: return (clamp $0 0 100)
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 72113bf5fcf0
+=== a clock is never read twice for an advice
+--- m.bfc
+!bf2 m
+fn took()->I eff(clock) ! (>= $ret 0):(let ((a (clock_now)) (b (clock_now))) (- b a))
+fn next()->I eff(rand):(+ (rand_i64) 1)
+fn pos(I)->I ? (> $0 0):$0
+fn now()->I eff(clock):(@pos (clock_now))
+--- n.bfc
+!bf2 m
+fn took()->I eff(clock) ! (>= $ret 0):(let ((a (clock_now)) (b (clock_now))) (clamp (ssub b a) 0 9223372036854775807))
+fn next()->I eff(rand):(sadd (rand_i64) 1)
+fn pos(I)->I ? (> $0 0):$0
+fn now()->I eff(clock):(let ((x (clock_now))) (if (> x 0) (@pos x) 1))
+$ t m.bfc; t n.bfc
+took#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (clock_now) is MIN..MAX, the clock; try: use ssub instead of -
+now#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (clock_now) 0) of @pos may fail: (clock_now) is MIN..MAX, the clock; try: bind the value with let first, then test and pass the name
+next#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (rand_i64) is MIN..MAX, a random number; try: use sadd instead of +
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program df0561dbd6e2
+=== a result that may break the postcondition is tested before it is returned
+--- m.bfc
+!bf2 m
+fn even(I)->B:(== (% $0 2) 0)
+fn evens([I])->I ! (<= $ret (list_len $0)):(list_len (filter $0 @even))
+fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(str_concat $0 $1)
+--- n.bfc
+!bf2 m
+fn even(I)->B:(== (% $0 2) 0)
+fn evens([I])->I ! (<= $ret (list_len $0)):(let ((n (list_len (filter $0 @even)))) (if (<= n (list_len $0)) n 0))
+fn both(S S)->S:(str_concat $0 $1)
+fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(let ((r (@both $0 $1))) (if (>= (str_len r) (str_len $0)) r $0))
+$ t m.bfc; t n.bfc
+evens#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (<= $ret (list_len $0)) may fail: $ret and (list_len $0) are 0..MAX, a length; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
+tail#post/b0/%2: error[E_TOTAL_UNPROVEN]: postcondition (>= (str_len $ret) (str_len $0)) may fail: (str_len $ret) is MIN..MAX, an untracked length; (str_len $0) is 0..MAX, a length; try: put (str_concat $0 $1) into a function of its own, test what it returns, and return another value where the postcondition doesn't hold
+ok (complete, total-proven): wrote 5 node(s) to x.bf; program b537916a8be1
+=== a promise that the prover can't follow, whatever the function returns
+--- m.bfc
+!bf2 m
+fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 0) 1 $0))
+fn name(I)->S eff(io.out) ! (> (str_len $ret) 0):(do (emit $0) "none")
+--- n.bfc
+!bf2 m
+fn step(I)->I eff(io.out):(do (emit "x") (if (== $0 0) 1 $0))
+fn name(I)->S eff(io.out):(do (emit $0) "none")
+$ t m.bfc; t n.bfc
+name#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> (str_len $ret) 0) may fail: (str_len $ret) is 0..MAX, a length; try: leave this out of the postcondition: the prover doesn't look into a constant text
+step#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (!= $ret 0) may fail: $ret is MIN..MAX, from 1 or $0; try: leave this out of the postcondition, or promise a length or a limit instead
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 9ecd1707f366
+=== what a fold promises has to come from its step
+--- m.bfc
+!bf2 m
+fn big(I I)->I:(if (> $1 $0) $1 $0)
+fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
+--- n.bfc
+!bf2 m
+fn big(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (> $1 $0) $1 $0)
+fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
+$ t m.bfc; t n.bfc
+top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: give @big ? (>= $0 0) ! (>= $ret 0)
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program edf9432036ce
+=== a postcondition with a parameter that the step of the fold doesn't get
+--- m.bfc
+!bf2 m
+fn st(I I)->I:(sadd $0 1)
+fn count([I])->I ! (== $ret (list_len $0)):(fold $0 0 @st)
+--- n.bfc
+!bf2 m
+fn go([I] I I)->I ? (& (& (>= $1 0) (<= $1 (list_len $0))) (== $2 $1)) ! (== $ret (list_len $0)) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) $2 (@go $0 (+ $1 1) (sadd $2 1)))
+fn count([I])->I ! (== $ret (list_len $0)):(@go $0 0 0)
+$ t m.bfc; t n.bfc
+count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..MAX, a length; try: write the fold as recursion (~) with this postcondition, or require more in the precondition, or return another value where the postcondition doesn't hold
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 51002be7a5bb
+=== a condition that the prover doesn't recognize in a test before the call
+--- m.bfc
+!bf2 m
+fn per(I)->I ? (!= $0 0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (if (!= $0 0) (@per $0) 0))
+--- n.bfc
+!bf2 m
+fn per_ok(I)->B:(!= $0 0)
+fn per(I)->I ? (@per_ok $0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (if (@per_ok $0) (@per $0) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: put the condition into a function, fn per_ok(i)->b:(!= $0 0), use (@per_ok $0) as the precondition of @per, and make this call only if @per_ok holds for what it gets
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program fd408b1cecc6
+=== a value that the prover only knows again by its name
+--- m.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I ? (>= $0 0):(if (>= (% $0 7) 0) (@g (% $0 7)) 0)
+--- n.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I ? (>= $0 0):(let ((r (% $0 7))) (if (>= r 0) (@g r) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%3: error[E_TOTAL_UNPROVEN]: precondition (>= (% $0 7) 0) of @g may fail: (% $0 7) is MIN..MAX, an untracked remainder; try: bind (% $0 7) with let first, then test and pass the name
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 26d0e1518a91
+=== a text that the prover only knows again as the result of a call
+--- m.bfc
+!bf2 m
+fn g(S)->I eff(io.out) ? (> (str_len $0) 3):(do (emit $0) (str_len $0))
+fn f(S S)->I eff(io.out):(let ((x (str_concat $0 $1))) (if (> (str_len x) 3) (@g x) 0))
+--- n.bfc
+!bf2 m
+fn g(S)->I eff(io.out) ? (> (str_len $0) 3):(do (emit $0) (str_len $0))
+fn both(S S)->S:(str_concat $0 $1)
+fn f(S S)->I eff(io.out):(let ((x (@both $0 $1))) (if (> (str_len x) 3) (@g x) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (str_len (str_concat $0 $1)) 3) of @g may fail: (str_len (str_concat $0 $1)) is MIN..MAX, an untracked length; try: put (str_concat $0 $1) into a function of its own, then test and pass its result
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 3c7e8580ee69
+=== a comparison of lists belongs into a function without a contract
+--- m.bfc
+!bf2 m
+fn f([I] [I])->I ! (>= $ret 0):(if (== $0 $1) 0 1)
+--- n.bfc
+!bf2 m
+fn same([I] [I])->B:(== $0 $1)
+fn f([I] [I])->I ! (>= $ret 0):(if (@same $0 $1) 0 1)
+$ t m.bfc; t n.bfc
+f#body/b0/%0: error[E_TOTAL_UNPROVEN]: the prover does not cover == here; try: move this part into its own function without a contract
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 1797e0ff6ba4
+=== a value without a name is called by its origin
+--- m.bfc
+!bf2 m
+fn f(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (/ 100 v))))
+fn g(I)->I ? (> $0 0):$0
+fn h(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (@g v))))
+--- n.bfc
+!bf2 m
+fn f(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (sdiv_or 100 v 0))))
+fn g(I)->I ? (> $0 0):$0
+fn h(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (if (> v 0) (@g v) 0))))
+$ t m.bfc; t n.bfc
+h#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> $0 0) of @g may fail: here the value taken out of $0 is MIN..MAX; try: make this call only if that condition holds
+f#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may divide by zero: the value taken out of $0 is MIN..MAX; try: use sdiv_or instead of /, with the value for a divisor of 0 as the third argument
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 791194f1788b
+=== the measure of a search keeps its ssub
+--- m.bfc
+!bf2 m
+fn find([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
+  (if (>= $1 $2) $1
+    (let ((m (sadd $1 (sdiv_or (ssub $2 $1) 2 0))))
+      (if (< (get_or $0 m 0) $3) (@find $0 (sadd m 1) $2 $3) (@find $0 $1 m $3))))
+--- n.bfc
+!bf2 m
+fn find([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
+  (if (>= $1 $2) $1
+    (let ((m (+ $1 (/ (- $2 $1) 2))))
+      (if (< (get_or $0 m 0) $3) (@find $0 (+ m 1) $2 $3) (@find $0 $1 m $3))))
+$ t m.bfc; t n.bfc
+find: error[E_TOTAL_UNPROVEN]: more paths through its branches and calls than the prover follows; try: proven with (- $2 $1), (/ (ssub $2 $1) 2), (+ $1 (sdiv_or (ssub $2 $1) 2 0)), (+ (sadd $1 (sdiv_or (ssub $2 $1) 2 0)) 1) instead of ssub, sdiv_or, sadd in the body, not in the measure
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program b04565da55d1
+=== a mocked file refuses the names that a disk refuses
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn save(S)->S eff(fs.write):(match (fs_write $0 b"41" true) ((e) e) ((v) "stored"))
+fn move(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn drop(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn size(S)->S eff(fs.read):(match (fs_read $0) ((_) "nothing") ((b) (i64_to_str (bytes_len b))))
+fn all()->() eff(fs.read fs.write io.out):(do
+  (emit (@save "a\0b")) (emit (@save "")) (emit (@save "@x")) (emit (@save "f")) (emit (@size "f")) (emit (@size "a\0b")) (emit (@size "f/"))
+  (emit (@move "f" "a\0b")) (emit (@move "a\0b" "g")) (emit (@move "f" "g/")) (emit (@move "f" "g")) (emit (@size "f")) (emit (@size "g"))
+  (emit (@drop "a\0b")) (emit (@drop "g")) (emit (@drop "g")) (emit (@move "g" "f")))
+test t eff(io.out) mocks((fs ("x" b""))):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow fs.read,fs.write,io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && cat o
+ok
+E_PATH: not a writable path
+E_PATH: not a writable path
+E_PATH: not a writable path
+stored
+1
+nothing
+nothing
+E_PATH: not a writable path
+E_PATH: not a writable path
+E_IO: rename: No such file or directory
+moved
+nothing
+1
+E_PATH: not a writable path
+removed
+missing
+missing
+=== and with a slash at the end of a name
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn save(S Bytes)->S eff(fs.write):(match (fs_write $0 $1 true) ((e) e) ((v) "stored"))
+fn move(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn drop(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn new()->() eff(fs.write):(let ((_a (@drop "f")) (_b (@drop "d")) (_c (@drop "n")) (_d (@save "f" b"41")) (_e (@save "d/" b""))) ())
+fn one(S)->() eff(fs.write io.out):(do
+  (emit $0) (@new) (emit (@save $0 b"")) (@new) (emit (@save $0 b"42")) (@new) (emit (@drop $0))
+  (@new) (emit (@move "f" $0)) (@new) (emit (@move "d" $0)) (@new) (emit (@move $0 "n")) (@new) (emit (@move $0 "d")))
+fn all()->() eff(fs.write io.out):(do (@one "f") (@one "f/") (@one "d") (@one "d/") (@one "n") (@one "n/"))
+test t eff(io.out) mocks((fs ("x" b""))):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.write io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow fs.write,io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && cat o
+ok
+f
+stored
+stored
+removed
+E_EXISTS: target name is taken
+E_EXISTS: target name is taken
+moved
+E_EXISTS: target name is taken
+f/
+E_IO: make directory: Not a directory
+E_PATH: not a writable path
+missing
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+d
+E_IO: write; the name is unchanged: Is a directory
+E_IO: write; the name is unchanged: Is a directory
+removed
+E_EXISTS: target name is taken
+E_EXISTS: target name is taken
+moved
+E_EXISTS: target name is taken
+d/
+stored
+E_PATH: not a writable path
+removed
+E_EXISTS: target name is taken
+moved
+moved
+moved
+n
+stored
+stored
+missing
+moved
+moved
+missing
+missing
+n/
+stored
+E_PATH: not a writable path
+missing
+E_IO: rename: No such file or directory
+moved
+missing
+missing

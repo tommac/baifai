@@ -1,0 +1,307 @@
+`bindgen` and `app-build`: the reason for a stop, modules from files and links, effects in tests, and what a refusal leaves behind. Replayed like tests/silent-bindgen.txt.
+
+=== a shader calls an overflow 2u and a division by zero 3u, and the other files name the two apart as well
+--- m.bfc
+!bf2 m
+fn quot(I I)->I:(/ $0 $1)
+fn rest(I I)->I:(% $0 $1)
+$ a m.bfc; "$B" bindgen x.bf --out g; grep -o "2u overflow, 3u division by zero" g/ktr_shader.wgsl; sed -n "/^fn bf_divisor/,/^}/p" g/ktr_shader.wgsl; sed -n "/inline ktr_val_t op_div(/,/^}/p;/inline ktr_val_t op_mod(/,/^}/p" g/ktr_guest.c; sed -n "/^func OpDiv(/,/^}/p;/^func OpMod(/,/^}/p" g/ktr_guest.go; grep "const req =\|const chk\|const cdiv\|const cmod" g/ktr_guest.mjs
+ok (complete): wrote 2 node(s) to x.bf; program 360a30c3bac8
+bindgen ok: 9 file(s) emitted to g for program 360a30c3bac8
+2u overflow, 3u division by zero
+fn bf_divisor(a: vec2<u32>, b: vec2<u32>) {
+    if (b.x == 0u && b.y == 0u) { bf_stop(3u); }
+    if (a.x == 0u && a.y == 0x80000000u && b.x == 0xffffffffu && b.y == 0xffffffffu) { bf_stop(2u); }
+}
+KTR_MAYBE_UNUSED static inline ktr_val_t op_div(ktr_val_t a, ktr_val_t b) {
+    if (b.i == 0) ktr_fault("division by zero");
+    if (a.i == (-9223372036854775807LL - 1LL) && b.i == -1) ktr_fault("integer overflow");
+    return v_i64(a.i / b.i);
+}
+KTR_MAYBE_UNUSED static inline ktr_val_t op_mod(ktr_val_t a, ktr_val_t b) {
+    if (b.i == 0) ktr_fault("division by zero");
+    if (a.i == (-9223372036854775807LL - 1LL) && b.i == -1) ktr_fault("integer overflow");
+    return v_i64(a.i % b.i);
+}
+func OpDiv(a, b Val) Val {
+	if b.I == 0 { panic("i64 div by zero") }
+	if a.I == math.MinInt64 && b.I == -1 { panic("i64 div overflow") }
+	return VI64(a.I / b.I)
+}
+func OpMod(a, b Val) Val {
+	if b.I == 0 { panic("i64 mod by zero") }
+	if a.I == math.MinInt64 && b.I == -1 { panic("i64 mod overflow") }
+	return VI64(a.I % b.I)
+}
+  const req = (ok, why) => { if (!ok) throw Error("BAIFAI guest " + (why ? "stopped: " + why : "contract/assert failed")); return null; };
+  const chk = (x) => { req(BigInt.asIntN(64, x) === x, "integer overflow"); return x; };
+  const cdiv = (a, b) => { req(b !== 0n, "division by zero"); return chk(a / b); };
+  const cmod = (a, b) => { req(b !== 0n, "division by zero"); req(b !== -1n || a !== -9223372036854775808n, "integer overflow"); return a % b; };
+=== app-build takes a compiled module as build-total does: beside the file, by its path, or with --link
+--- lib.bfc
+!bf2 lib
+fn t()->S:"T"
+--- new.bfc
+!bf2 lib
+fn t()->S:"NEW"
+--- app.bfc
+!bf2 app
+!use "lib.bf" (@t)
+fn app_title()->S:(@t)
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:1
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+$ "$B" app-build app.bfc out
+error[E_COMPACT_SYNTAX]: line 2: imported module 'lib.bf' not loaded (build 'lib.bf' first or pass --link)
+[1]
+$ "$B" build-total lib.bfc lib.bf; "$B" app-build app.bfc out; "$B" build-total app.bfc x.bf; cmp x.bf out/app.bf
+ok (complete, total-proven): wrote 1 node(s) to lib.bf; program 5cbbd43e221a
+app-build ok: program e47a9703caef -> out/App4K.html; never read: app_key_scene_preset.$0
+ok (complete, total-proven): wrote 13 node(s) to x.bf; program e47a9703caef; never read: app_key_scene_preset.$0
+$ "$B" app-build app.bfc out --json | grep -o '"modules":.*'; "$B" build-total new.bfc lib.bf; "$B" app-build app.bfc out --json | grep -o '"modules":.*'; "$B" inspect out/app.bf --compact | grep '"T"\|"NEW"'
+"modules":[{"cached":true,"module":"app.bf","nodes":13,"program_id":"e47a9703caef8200b32130eec27bbb9443799e799b96fbd93d465687c2a37f98","tests_passed":0,"total_claimed":true,"total_proven":false,"unread":["app_key_scene_preset.$0"]}],"program_id":"e47a9703caef8200b32130eec27bbb9443799e799b96fbd93d465687c2a37f98","root_bf":"out/app.bf","success":true}
+ok (complete, total-proven): wrote 1 node(s) to lib.bf; program d32eace0e2a8
+"modules":[{"cached":false,"module":"app.bf","nodes":13,"program_id":"1a385376b0178bdd1dfbb95b1e7b8e0cd74a598d3b81426166927d642c0847e4","tests_passed":0,"total_claimed":false,"total_proven":true,"unread":["app_key_scene_preset.$0"]}],"program_id":"1a385376b0178bdd1dfbb95b1e7b8e0cd74a598d3b81426166927d642c0847e4","root_bf":"out/app.bf","success":true}
+fn t () -> s = "NEW"
+$ mkdir -p far/away; mv lib.bf far/away; "$B" app-build app.bfc out; "$B" app-build app.bfc out --link far/away/lib.bf
+error[E_COMPACT_SYNTAX]: line 2: imported module 'lib.bf' not loaded (build 'lib.bf' first or pass --link)
+the files of an earlier build are still in 'out'
+app-build ok: program 1a385376b017 -> out/App4K.html; never read: app_key_scene_preset.$0
+$ sed 's/"lib.bf"/"far\/away\/lib.bf"/' app.bfc > path.bfc; "$B" app-build path.bfc out; mv far/away/lib.bf far; "$B" app-build path.bfc out --json
+app-build ok: program 1a385376b017 -> out/App4K.html; never read: app_key_scene_preset.$0
+{"diagnostics":[{"code":"E_COMPACT_SYNTAX","message":"line 2: imported module 'far/away/lib.bf' not loaded (build 'far/away/lib.bf' first or pass --link)","severity":"error"}],"old_output":"out","success":false}
+[1]
+$ mkdir other; "$B" build-total lib.bfc other/lib.bf; "$B" app-build app.bfc new --link far/lib.bf --link other/lib.bf; ls new
+ok (complete, total-proven): wrote 1 node(s) to other/lib.bf; program 5cbbd43e221a
+error[E_DUPLICATE]: two different modules are linked as 'lib.bf': 'far/lib.bf' and 'other/lib.bf'
+ls: new: No such file or directory
+[1]
+=== app-build builds a module whose source lies beside the file, unless --link names one
+--- app.bfp
+!bf2 app
+!use "lib.bf" (@t @twice)
+fn app_title()->S:(@t)
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:(@twice 1)
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+--- lib.bfp
+!bf2p lib
+!use "base.bf" (@double)
+!fn t()->S
+  ret "SOURCE"
+!fn twice(I)->I
+  ret @double $0
+--- base.bfc
+!bf2 base
+fn double(I)->I:(sadd $0 $0)
+--- old.bfc
+!bf2 lib
+fn t()->S:"LINK"
+fn twice(I)->I:$0
+$ "$B" build-total old.bfc lib.bf; "$B" app-build app.bfp out
+ok (complete, total-proven): wrote 2 node(s) to lib.bf; program b145260e874b
+error[E_COMPACT_SYNTAX]: line 2: imported module 'base.bf' not loaded (build 'base.bf' first or pass --link)
+[1]
+$ "$B" build-total base.bfc base.bf; "$B" app-build app.bfp out; ls out; "$B" inspect out/app.bf --compact | grep '"SOURCE"\|"LINK"'
+ok (complete, total-proven): wrote 1 node(s) to base.bf; program 3865d1def1e4
+app-build ok: program 79f8c495bb9a -> out/App4K.html; never read: app_key_scene_preset.$0
+App4K.html
+app.bf
+gen
+lib.bf
+fn t () -> s = "SOURCE"
+$ mkdir linked; mv lib.bf linked; mv lib.bfp lib.txt; "$B" app-build app.bfp new --link linked/lib.bf; ls new; "$B" inspect new/app.bf --compact | grep '"SOURCE"\|"LINK"'
+app-build ok: program 6c57f3cad8ca -> new/App4K.html; never read: app_key_scene_preset.$0
+App4K.html
+app.bf
+gen
+fn t () -> s = "LINK"
+$ mv lib.txt lib.bfp; "$B" app-build app.bfp new --link linked/lib.bf
+error[E_COMPACT_SYNTAX]: line 2: 'lib.bfp' and 'lib.bf' are different programs, and the names of fields are read in 'lib.bfp': build 'lib.bf' again, or bring 'lib.bfp' up to date if the module is newer
+the files of an earlier build are still in 'new'
+[1]
+=== an app has no effect, not even in a test, and app-build says so before it runs one
+--- app.bfc
+!bf2 app
+fn app_title()->S:"T"
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:1
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+--- emits
+test hello eff(io.out):(emit "hello")
+--- quiet
+test quiet eff(io.out):(assert (== (@app_key_scene_count) 1))
+--- fails
+fn at()->I eff(clock):(clock_now)
+test fails:(assert (== (@app_key_scene_count) 2))
+$ for f in emits quiet fails; do cat app.bfc $f > with.bfc; "$B" app-build with.bfc out; done; cat app.bfc emits > with.bfc; "$B" app-build with.bfc out --json; "$B" app-build app.bfc out
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'hello' has an effect; put what the other language needs into a module of its own
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'quiet' has an effect; put what the other language needs into a module of its own
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'at' has an effect; put what the other language needs into a module of its own
+{"diagnostics":[{"code":"E_BINDGEN_IMPURE","message":"bindgen takes a module without effects, and 'hello' has an effect; put what the other language needs into a module of its own","severity":"error"}],"success":false}
+app-build ok: program 8d8204ce6b35 -> out/App4K.html; never read: app_key_scene_preset.$0
+=== a module that an app uses may have effects, and app-build names a test that needs a permission
+--- app.bfp
+!bf2 app
+!use "lib.bf" (@one)
+fn app_title()->S:"T"
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:(@one)
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+--- lib.bfp
+!bf2 lib
+fn one()->I:1
+fn at()->I eff(clock):(clock_now)
+test quiet eff(io.out):(assert (== (@one) 1))
+--- emits
+test hello eff(io.out):(emit "hello")
+$ "$B" app-build app.bfp out; cat emits >> lib.bfp; "$B" app-build app.bfp new; ls new
+app-build ok: program ee5b6f497204 -> out/App4K.html; never read: app_key_scene_preset.$0
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'hello' has an effect; put what the other language needs into a module of its own
+ls: new: No such file or directory
+[1]
+=== a refused app-build writes nothing, and names the files of an earlier build
+--- app.bfc
+!bf2 app
+fn app_title()->S:"OLD"
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:1
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+test t:(assert (== (@app_key_scene_count) 1))
+$ "$B" app-build app.bfc out; sed 's/()->S:"OLD"/()->Bytes:b"4e4557"/' app.bfc > no_page.bfc; cp no_page.bfc app.bfc; "$B" app-build app.bfc out; "$B" app-build app.bfc out --json; "$B" inspect out/app.bf --compact | grep title; "$B" app-build app.bfc new; ls new
+app-build ok: program 146397247a64 -> out/App4K.html; never read: app_key_scene_preset.$0
+error[E_BINDGEN_APP4K_ABI]: the page needs app_title()->S, and this module has app_title()->Bytes
+the files of an earlier build are still in 'out'
+{"diagnostics":[{"code":"E_BINDGEN_APP4K_ABI","message":"the page needs app_title()->S, and this module has app_title()->Bytes","severity":"error"}],"old_output":"out","success":false}
+fn app_title () -> s = "OLD"
+error[E_BINDGEN_APP4K_ABI]: the page needs app_title()->S, and this module has app_title()->Bytes
+ls: new: No such file or directory
+[1]
+$ sed 's/count()->I:1/count()->I:2/' app.bfc > no_test.bfc; "$B" app-build no_test.bfc out; "$B" app-build no_test.bfc new
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+the files of an earlier build are still in 'out'
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+$ mkdir module empty; cp out/app.bf module/no_test.bf; "$B" app-build no_test.bfc module; mkdir -p part/gen; cp out/gen/ktr_abi.h part/gen; "$B" app-build no_test.bfc part; cp app.bfc empty; "$B" app-build no_test.bfc empty
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+the files of an earlier build are still in 'module'
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+the files of an earlier build are still in 'part'
+t#body/b0/%2: error[E_TEST_ASSERT]: test assertion evaluated to false
+[1]
+=== a refused bindgen names the files of an earlier build
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+--- n.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 2)
+fn now()->I eff(clock):(clock_now)
+$ a m.bfc; "$B" bindgen x.bf --out g --targets go; a n.bfc; "$B" bindgen x.bf --out g; "$B" bindgen x.bf --out g --targets js --json; "$B" bindgen x.bf --out new; ls g new
+ok (complete): wrote 1 node(s) to x.bf; program f4c9029b623d
+bindgen ok: 1 file(s) emitted to g for program f4c9029b623d
+ok (complete): wrote 2 node(s) to x.bf; program 8ccb029901f9
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'now' has an effect; put what the other language needs into a module of its own
+the files of an earlier build are still in 'g'
+{"diagnostics":[{"code":"E_BINDGEN_IMPURE","message":"bindgen takes a module without effects, and 'now' has an effect; put what the other language needs into a module of its own","severity":"error"}],"old_output":"g","success":false}
+error[E_BINDGEN_IMPURE]: bindgen takes a module without effects, and 'now' has an effect; put what the other language needs into a module of its own
+ls: new: No such file or directory
+g:
+ktr_guest.go
+[1]
+$ a m.bfc; "$B" bindgen x.bf --out g --targets rust; "$B" bindgen m.bfc --out g; "$B" bindgen x.bf --out g --targets go
+ok (complete): wrote 1 node(s) to x.bf; program f4c9029b623d
+error[E_BINDGEN_TARGET]: unknown bindgen target 'rust' (expected js, c11, go, wgsl, or app4k)
+the files of an earlier build are still in 'g'
+error[E_MODULE_TRUNCATED]: module header is truncated (< 48 bytes)
+the files of an earlier build are still in 'g'
+bindgen ok: 1 file(s) emitted to g for program f4c9029b623d
+=== a file where the folder should be, a closed folder, the current folder, links, and an app with a hole
+--- app.bfc
+!bf2 app
+fn app_title()->S:"T"
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:1
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+$ echo text > file; a app.bfc; "$B" assemble app.bfc file/x.bf; "$B" bindgen x.bf --out file; "$B" app-build app.bfc file; "$B" app-build app.bfc file --json; cat file
+ok (complete): wrote 5 node(s) to x.bf; program 8d8204ce6b35; never read: app_key_scene_preset.$0
+error[E_IO]: cannot write 'file/x.bf': Not a directory (os error 20)
+error[E_IO]: cannot write 'file/ktr_guest.mjs': Not a directory (os error 20)
+error[E_IO]: cannot write 'file/app.bf': Not a directory (os error 20)
+{"diagnostics":[{"code":"E_IO","message":"cannot write 'file/app.bf': Not a directory (os error 20)","severity":"error"}],"success":false}
+text
+$ "$B" bindgen x.bf --out . --targets go --json; "$B" bindgen x.bf --out here/ --targets go --json; "$B" app-build app.bfc .; "$B" app-build app.bfc . --json | cut -c1-90; ls *.bf *.go *.html here
+{"files":["./ktr_guest.go"],"program_id":"8d8204ce6b359bed3c01dbf5efc5e8747b379a49072911a363c178e6ca57644d","success":true,"targets":["go"]}
+{"files":["here/ktr_guest.go"],"program_id":"8d8204ce6b359bed3c01dbf5efc5e8747b379a49072911a363c178e6ca57644d","success":true,"targets":["go"]}
+app-build ok: program 8d8204ce6b35 -> ./App4K.html; never read: app_key_scene_preset.$0
+{"app_4k_html":"./App4K.html","emitted_files":["./App4K.html","./gen/ktr_abi.h","./gen/ktr
+App4K.html
+app.bf
+ktr_guest.go
+x.bf
+
+here:
+ktr_guest.go
+$ mkdir shut; chmod 500 shut; "$B" assemble app.bfc shut/x.bf; "$B" assemble app.bfc shut/a/b/x.bf; "$B" app-build app.bfc shut/out; "$B" bindgen x.bf --out shut/out --json; chmod 700 shut; ls shut
+error[E_IO]: cannot write 'shut/x.bf': Permission denied (os error 13)
+error[E_IO]: cannot write 'shut/a/b/x.bf': Permission denied (os error 13)
+error[E_IO]: cannot write 'shut/out/app.bf': Permission denied (os error 13)
+{"diagnostics":[{"code":"E_IO","message":"cannot write 'shut/out/ktr_guest.mjs': Permission denied (os error 13)","severity":"error"}],"success":false}
+$ mkdir with; echo mine > page; ln -s ../page with/App4K.html; ln -s ../page with/ktr_host.d.ts; "$B" app-build app.bfc with; "$B" bindgen x.bf --out with; ls with; cat page
+error[E_IO]: 'with/App4K.html' is a link: name the file it points to
+error[E_IO]: 'with/ktr_host.d.ts' is a link: name the file it points to
+App4K.html
+ktr_host.d.ts
+mine
+$ mkdir cache; ln -s ../page cache/.baifai-app-cache.json; "$B" app-build app.bfc cache; cat page
+app-build ok: program 8d8204ce6b35 -> cache/App4K.html; never read: app_key_scene_preset.$0
+mine
+$ sed 's/count()->I:1/count()->I:(hole 0 I)/' app.bfc > hole.bfc; "$B" app-build hole.bfc out; "$B" app-build hole.bfc .
+app_key_scene_count: error[E_TOTAL_PARTIAL_FORBIDDEN]: strict total mode forbids unfilled typed holes ('?h')
+app_key_scene_count: error[E_TOTAL_PARTIAL_FORBIDDEN]: strict total mode forbids unfilled typed holes ('?h')
+the files of an earlier build are still in '.'
+[1]
+=== the page of an app has the title of the app
+--- app.bfc
+!bf2 app
+fn app_title()->S:TITLE
+fn app_default_resolution()->(* I I):(tup 3840 2160)
+fn app_ui_css()->S:""
+fn app_vertex_shader()->S:""
+fn app_fragment_shader()->S:""
+fn app_key_scene_count()->I:1
+fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+$ for t in '"Lake · 3"' '"A <b> \& \\"c\\""' '""' '(str_concat "Lake" "!")' '(if true "Lake" "Sea")'; do sed "s/TITLE/$t/" app.bfc > x.bfc; grep title x.bfc; "$B" app-build x.bfc out | cut -c1-12; grep "<title>" out/App4K.html; done
+fn app_title()->S:"Lake · 3"
+app-build ok
+<title>Lake · 3</title>
+fn app_title()->S:"A <b> & \"c\""
+app-build ok
+<title>A &lt;b> &amp; "c"</title>
+fn app_title()->S:""
+app-build ok
+<title>BAIFAI 4K WebGL2/WebGPU Application</title>
+fn app_title()->S:(str_concat "Lake" "!")
+app-build ok
+<title>BAIFAI 4K WebGL2/WebGPU Application</title>
+fn app_title()->S:(if true "Lake" "Sea")
+app-build ok
+<title>BAIFAI 4K WebGL2/WebGPU Application</title>

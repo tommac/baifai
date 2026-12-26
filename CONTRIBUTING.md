@@ -61,12 +61,12 @@ Read [AGENTS.md](AGENTS.md) first. These rules decide whether a change can be me
 
 - **BAIFAI only.** Programs, tools, generators and checkers are written in BAIFAI. Another language is allowed only as a test harness.
 - **Don't weaken the checker.** A new proof rule needs two controls in [proof_controls.json](evolution/proof_controls.json): a program it must accept and a similar one it must refuse.
-- **Language changes need a measured reason.** Add a row to [the ledger](evolution/ITERATIONS.md) with what you saw, what you propose and a test that decides. New syntax must lower the total tokens of a paired trial or make something provable that wasn't.
+- **Language changes need a measured reason.** Add an entry to [the ledger](evolution/ITERATIONS.md), as a file of its own in [evolution/ledger](evolution/ledger), with what you saw, what you propose and a test that decides. New syntax must lower the total tokens of a paired trial or make something provable that wasn't.
 - **Keep the guide true.** If you change syntax, an operator, a limit, an error code or a command, change [docs/GUIDE.md](docs/GUIDE.md) in the same commit and run `make guide`.
 - **Say what was shown.** A proof, a passing test, a bounded run and an emulator are different evidence. Include failed attempts.
 - **Leave signed files alone.** Maintainers sign `evolution/population.json`. Branch names that start with `gene/`, `receipt/`, `epoch/`, `strain/` or `recombine/` are reserved: the checks allow only certain files on them.
 
-Run `make verify` before you open the pull request. GitHub then runs the same checks and more, which takes about 15 minutes.
+Run `make verify` before you open the pull request. GitHub then runs all checks, in two workflows. On a Mac, `make gate` runs the same parts, and `python3 -B tests/gate.py --list` names them: one of them can be run alone, such as `python3 -B tests/gate.py commands`. A pull request is merged only when both workflows are green.
 
 For a large change, open an issue first. The language changes often, and someone may already be working on it.
 

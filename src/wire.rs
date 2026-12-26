@@ -3,6 +3,7 @@
 //! Designed for minimum LLM token entropy and fixed nesting depth (max 2 inside blocks).
 
 use crate::binary::IR_VERSION;
+use crate::compact::{has_meaning, is_one_word, reached_from};
 use crate::diagnostic::{Coord, Diagnostic};
 use crate::hash::{
     canonical_node_bytes, compute_scc_node_ids, compute_standalone_node_id, tarjan_sccs,
@@ -12,8 +13,92 @@ use crate::ir::{
     NodeId, NodeKind, Operand, Region, Terminator, TestMocks, Type,
 };
 use crate::source::TypePool;
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Reads JSON as `serde_json` does and notes a field that stands twice in one object.
+struct Fields<'a>(&'a RefCell<Option<String>>);
+
+impl<'de> DeserializeSeed<'de> for Fields<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Fields<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+    fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut from: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = from.next_element_seed(Fields(self.0))? {
+            items.push(item);
+        }
+        Ok(items.into())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut from: A) -> Result<Value, A::Error> {
+        let mut map = Map::new();
+        while let Some(name) = from.next_key::<String>()? {
+            if map.contains_key(&name) {
+                self.0.borrow_mut().get_or_insert(name.clone());
+            }
+            map.insert(name, from.next_value_seed(Fields(self.0))?);
+        }
+        Ok(map.into())
+    }
+}
+
+/// Reads JSON. Of a field that stands twice in one object only the last value would count, so it is refused.
+pub fn read_json(bytes: &[u8]) -> Result<Value, String> {
+    let twice = RefCell::new(None);
+    let mut text = serde_json::Deserializer::from_slice(bytes);
+    let value = Fields(&twice)
+        .deserialize(&mut text)
+        .and_then(|value| text.end().map(|()| value))
+        .map_err(|e| e.to_string())?;
+    match twice.into_inner() {
+        Some(name) => Err(format!("the field `{name}` stands twice in one object")),
+        None => Ok(value),
+    }
+}
+
+/// Nobody would read a field with another name, so what a misspelt one says would be lost.
+pub(crate) fn check_fields(object: &Map<String, Value>, known: &[&str]) -> Result<(), String> {
+    let Some(name) = object.keys().find(|name| !known.contains(&name.as_str())) else {
+        return Ok(());
+    };
+    let (of, between) = match known.len() {
+        1 => ("", ""),
+        2 => ("", "` or `"),
+        _ => ("one of ", "`, `"),
+    };
+    let known = known.join(between);
+    Err(format!("unknown field `{name}`, expected {of}`{known}`"))
+}
 
 pub fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -98,6 +183,201 @@ pub struct RawNode {
     pub mocks: TestMocks,
 }
 
+impl RawNode {
+    /// The declaration of `node`, where `call` says what its calls name.
+    pub(crate) fn from_node(
+        node: &Node,
+        bind: Option<String>,
+        call: impl Fn(&CallTarget) -> RawCallTarget,
+    ) -> Self {
+        let raw_inst = |inst: &Inst| RawInst {
+            dst: inst.dst,
+            op: match &inst.op {
+                InstOp::Call(target, args) => RawInstOp::Call(call(target), args.clone()),
+                op => RawInstOp::Resolved(op.clone()),
+            },
+        };
+        let raw_block = |block: &Block| RawBlock {
+            params: block.params.clone(),
+            is_loop: block.is_loop,
+            inv: block.inv.clone(),
+            dec: block.dec.clone(),
+            insts: block.insts.iter().map(raw_inst).collect(),
+            term: block.term.clone(),
+        };
+        let raw_region = |region: &Region| RawRegion {
+            blocks: region.blocks.iter().map(raw_block).collect(),
+        };
+        RawNode {
+            bind,
+            kind: node.kind,
+            params: node.params.clone(),
+            return_type: node.return_type.clone(),
+            effects: node.effects.clone(),
+            dec: node.dec.as_ref().map(raw_region),
+            pre: node.pre.as_ref().map(raw_region),
+            post: node.post.as_ref().map(raw_region),
+            body: node.body.as_ref().map(raw_region),
+            mocks: node.mocks.clone(),
+        }
+    }
+
+    /// What its calls name.
+    pub(crate) fn calls_mut(&mut self) -> impl Iterator<Item = &mut RawCallTarget> {
+        [&mut self.dec, &mut self.pre, &mut self.post, &mut self.body]
+            .into_iter()
+            .flatten()
+            .flat_map(|region| &mut region.blocks)
+            .flat_map(|block| &mut block.insts)
+            .filter_map(|inst| match &mut inst.op {
+                RawInstOp::Call(target, _) => Some(target),
+                RawInstOp::Resolved(_) => None,
+            })
+    }
+}
+
+/// Why no function is called `self`.
+pub(crate) const SELF_NAME: &str =
+    "'self' can't name a function: (@self …) calls the function it stands in";
+
+/// Why JSON can't use this name, for a function itself or else for a test or as a further name. The strict form has to be able to write it, so that
+/// the call `@name` leads there.
+pub(crate) fn name_fault(name: &str, of_function: bool) -> Option<String> {
+    let has_meaning = |name| has_meaning(name, of_function);
+    let one_word = is_one_word(name);
+    if one_word && !has_meaning(name) {
+        return None;
+    }
+    let bare = name.trim_start_matches('@');
+    Some(if name.is_empty() {
+        "an empty text can't be a name: write one word".to_owned()
+    } else if bare != name && bare != "self" && is_one_word(bare) && !has_meaning(bare) {
+        format!(
+            "'{name}' can't be a name: write '{bare}', because '@' stands only in front of a call"
+        )
+    } else if one_word {
+        format!("'{name}' can't be a name: it already has a meaning, so choose another one")
+    } else {
+        format!("'{name}' can't be a name: write one word of letters, digits, '_' and '.'")
+    })
+}
+
+/// What a declaration in JSON says and nobody would miss: a name that no call can write, a block that never runs, a measure that nothing compares,
+/// a comparison in a test that nothing reads. The strict form refuses them too. Only a patched module may have such blocks.
+pub(crate) fn idle_parts(node: &RawNode, diags: &mut Vec<Diagnostic>) {
+    let who = node.bind.as_deref().filter(|name| !name.is_empty());
+    let given = node.bind.as_deref();
+    let wrong_name = given.and_then(|name| name_fault(name, node.kind == NodeKind::Fn));
+    diags.extend(wrong_name.map(|why| Diagnostic::error("E_WIRE", why).alias_opt(who)));
+    for (region, code) in [
+        ("dec", &node.dec),
+        ("pre", &node.pre),
+        ("post", &node.post),
+        ("body", &node.body),
+    ] {
+        let Some(RawRegion { blocks }) = code else {
+            continue;
+        };
+        let run = reached_from(blocks, 0);
+        for (n, block) in blocks.iter().enumerate() {
+            let why = if n > 0 && !run.contains(&n) {
+                format!("'b{n}' never runs: no jump leads to it from 'b0'")
+            } else if block.dec.is_some() && !reached_from(blocks, n).contains(&n) {
+                format!("no jump goes back to 'b{n}', so nothing compares its measure 'dec'")
+            } else {
+                continue;
+            };
+            diags.push(
+                Diagnostic::error("E_WIRE", why)
+                    .alias_opt(who)
+                    .at_coord(Coord::block(region, n as u32)),
+            );
+        }
+    }
+    if let (NodeKind::Test, Some(body)) = (node.kind, &node.body) {
+        for (block, register, op) in unread_truths(body) {
+            let place = Coord::inst("body", block as u32, register, op);
+            diags.push(discard(register).alias_opt(who).at_coord(place));
+        }
+    }
+}
+
+/// The comparisons in the body of a test that nothing reads: their blocks, registers and opcodes. A hole may still read them.
+pub(crate) fn unread_truths(body: &RawRegion) -> Vec<(usize, u32, &'static str)> {
+    let mut read = BTreeSet::new();
+    let mut truths = Vec::new();
+    for (n, block) in body.blocks.iter().enumerate() {
+        let mut operands = block.term.operands();
+        operands.extend(block.inv.iter().chain(&block.dec));
+        for inst in &block.insts {
+            match &inst.op {
+                RawInstOp::Resolved(InstOp::Hole { .. }) => return Vec::new(),
+                RawInstOp::Resolved(op) => {
+                    operands.extend(op.operands());
+                    if matches!(
+                        op,
+                        InstOp::Eq(..)
+                            | InstOp::Ne(..)
+                            | InstOp::Lt(..)
+                            | InstOp::Le(..)
+                            | InstOp::Gt(..)
+                            | InstOp::Ge(..)
+                            | InstOp::Not(_)
+                            | InstOp::And(..)
+                            | InstOp::Or(..)
+                    ) {
+                        truths.push((n, inst.dst, op.opcode_name()));
+                    }
+                }
+                RawInstOp::Call(_, args) => operands.extend(args),
+            }
+        }
+        read.extend(operands.into_iter().filter_map(|operand| match operand {
+            Operand::Reg(register) => Some(*register),
+            _ => None,
+        }));
+    }
+    truths.retain(|(_, register, _)| !read.contains(register));
+    truths
+}
+
+pub(crate) fn discard(register: u32) -> Diagnostic {
+    Diagnostic::error(
+        "E_DISCARD",
+        format!("this value (bool) would be thrown away, because nothing reads '%{register}': assert it, or leave it out"),
+    )
+}
+
+/// What is wrong with the functions `names` of `module` that have a measure and don't call themselves, directly or through others: nothing compares it.
+/// A hole can still become such a call.
+pub(crate) fn idle_measures<'a>(
+    module: &Module,
+    names: impl Iterator<Item = &'a str>,
+) -> Vec<Diagnostic> {
+    let named = names.filter_map(|name| Some((name, module.nodes.get(module.aliases.get(name)?)?)));
+    named
+        .filter(|(_, node)| measures_nothing(node))
+        .map(|(name, _)| idle_measure(Some(name)))
+        .collect()
+}
+
+fn measures_nothing(node: &Node) -> bool {
+    let regions = node.regions();
+    let mut insts = regions
+        .iter()
+        .flat_map(|(_, region)| region.blocks.iter().flat_map(|b| &b.insts));
+    let calls = insts.any(|inst| matches!(inst.op, InstOp::Call(CallTarget::SelfNode, _)));
+    node.dec.is_some() && node.scc_members.is_empty() && !node.has_holes() && !calls
+}
+
+fn idle_measure(name: Option<&str>) -> Diagnostic {
+    let who = name.map_or("this function".to_owned(), |name| format!("'{name}'"));
+    let why = format!("{who} doesn't call itself, so nothing compares its measure 'dec'");
+    Diagnostic::error("E_WIRE", why)
+        .alias_opt(name)
+        .at_coord(Coord::region("dec"))
+}
+
 pub fn parse_operand(value: &Value) -> Result<Operand, String> {
     match value {
         Value::Null => Ok(Operand::Unit),
@@ -110,23 +390,23 @@ pub fn parse_operand(value: &Value) -> Result<Operand, String> {
             if s == "$ret" {
                 return Ok(Operand::Ret);
             }
-            if let Some(rest) = s.strip_prefix('$') {
-                let idx = rest
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid parameter operand '{s}'"))?;
-                return Ok(Operand::Param(idx));
-            }
-            if let Some(rest) = s.strip_prefix('^') {
-                let idx = rest
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid block-parameter operand '{s}'"))?;
-                return Ok(Operand::BlockParam(idx));
-            }
-            if let Some(rest) = s.strip_prefix('%') {
-                let idx = rest
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid SSA register operand '{s}'"))?;
-                return Ok(Operand::Reg(idx));
+            for (sigil, what, operand) in [
+                (
+                    '$',
+                    "parameter operand",
+                    Operand::Param as fn(u32) -> Operand,
+                ),
+                ('^', "block-parameter operand", Operand::BlockParam),
+                ('%', "SSA register operand", Operand::Reg),
+            ] {
+                if let Some(rest) = s.strip_prefix(sigil) {
+                    // `parse` alone also takes "+1".
+                    let digits = rest.bytes().all(|b| b.is_ascii_digit());
+                    return match rest.parse() {
+                        Ok(idx) if digits => Ok(operand(idx)),
+                        _ => Err(format!("invalid {what} '{s}'")),
+                    };
+                }
             }
             Err(format!(
                 "invalid operand string '{s}' (use '$N', '$ret', '^N', or '%N'; for string literals emit [id, \"const_str\", \"...\"])"
@@ -466,6 +746,9 @@ pub fn parse_terminator(val: &Value) -> Result<Terminator, String> {
             Ok(Terminator::Match { scrutinee, arms })
         }
         "trap" => {
+            if arr.len() > 2 {
+                return Err("'trap' takes at most 1 reason".to_owned());
+            }
             let reason = if arr.len() >= 2 {
                 arr[1]
                     .as_str()
@@ -498,6 +781,14 @@ pub fn parse_raw_block(
     };
 
     let mut ok = true;
+    if let Err(e) = check_fields(obj, &["dec", "i", "inv", "loop", "p", "t"]) {
+        ok = false;
+        diags.push(
+            Diagnostic::error("E_WIRE", e)
+                .alias_opt(alias)
+                .at_coord(Coord::block(region_name, block_idx)),
+        );
+    }
     let mut params = Vec::new();
     if let Some(p_val) = obj.get("p") {
         if let Some(arr) = p_val.as_array() {
@@ -524,7 +815,19 @@ pub fn parse_raw_block(
         }
     }
 
-    let is_loop = obj.get("loop").and_then(Value::as_bool).unwrap_or(false);
+    let is_loop = match obj.get("loop") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            ok = false;
+            diags.push(
+                Diagnostic::error("E_WIRE", "block 'loop' must be true or false")
+                    .alias_opt(alias)
+                    .at_coord(Coord::block(region_name, block_idx)),
+            );
+            false
+        }
+    };
 
     let mut inv = None;
     if let Some(inv_val) = obj.get("inv").filter(|v| !v.is_null()) {
@@ -553,6 +856,17 @@ pub fn parse_raw_block(
                         .at_coord(Coord::block(region_name, block_idx)),
                 );
             }
+        }
+        if !is_loop && matches!(obj.get("loop"), None | Some(Value::Null | Value::Bool(_))) {
+            ok = false;
+            diags.push(
+                Diagnostic::error(
+                    "E_WIRE",
+                    "block 'dec' needs \"loop\": true: without it nothing compares the measure",
+                )
+                .alias_opt(alias)
+                .at_coord(Coord::block(region_name, block_idx)),
+            );
         }
     }
 
@@ -628,6 +942,14 @@ pub fn parse_raw_region(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<RawRegion> {
     let blocks_arr = if let Some(obj) = val.as_object() {
+        if let Err(e) = check_fields(obj, &["b"]) {
+            diags.push(
+                Diagnostic::error("E_WIRE", e)
+                    .alias_opt(alias)
+                    .at_coord(Coord::region(region_name)),
+            );
+            return None;
+        }
         obj.get("b").and_then(Value::as_array)
     } else {
         val.as_array()
@@ -670,6 +992,7 @@ fn parse_mocks(val: &Value) -> Result<TestMocks, String> {
     let obj = val
         .as_object()
         .ok_or_else(|| "'mocks' must be a JSON object".to_owned())?;
+    check_fields(obj, &["clock", "fs", "net", "rand"])?;
     let parse_i64_vec = |v: &Value, name: &str| -> Result<Vec<i64>, String> {
         let arr = v
             .as_array()
@@ -731,6 +1054,32 @@ fn parse_mocks(val: &Value) -> Result<TestMocks, String> {
     })
 }
 
+fn check_node_fields(obj: &Map<String, Value>) -> Result<(), String> {
+    check_fields(
+        obj,
+        &[
+            "bind", "body", "cert", "dec", "eff", "in", "k", "kind", "mocks", "name", "node_id",
+            "out", "post", "pre",
+        ],
+    )?;
+    for (one, other) in [("bind", "name"), ("k", "kind")] {
+        if obj.contains_key(one) && obj.contains_key(other) {
+            return Err(format!(
+                "'{one}' and '{other}' mean the same: write one of them"
+            ));
+        }
+        for name in [one, other] {
+            if obj
+                .get(name)
+                .is_some_and(|v| !v.is_string() && !v.is_null())
+            {
+                return Err(format!("'{name}' must be a string"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_raw_node(
     val: &Value,
     types: &TypePool,
@@ -749,11 +1098,20 @@ pub fn parse_raw_node(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let alias_ref = bind.as_deref();
+    let mut ok = true;
+    if let Err(e) = check_node_fields(obj) {
+        ok = false;
+        diags.push(Diagnostic::error("E_WIRE", e).alias_opt(alias_ref));
+    }
 
     let kind_str = obj
         .get("k")
         .or_else(|| obj.get("kind"))
         .and_then(Value::as_str);
+    if bind.as_deref() == Some("self") && kind_str == Some("fn") {
+        ok = false;
+        diags.push(Diagnostic::error("E_WIRE", SELF_NAME).alias_opt(alias_ref));
+    }
     let kind = match kind_str {
         Some("fn") => NodeKind::Fn,
         Some("test") => NodeKind::Test,
@@ -773,7 +1131,6 @@ pub fn parse_raw_node(
         }
     };
 
-    let mut ok = true;
     let mut params = Vec::new();
     if let Some(in_val) = obj.get("in") {
         if let Some(arr) = in_val.as_array() {
@@ -865,6 +1222,18 @@ pub fn parse_raw_node(
             Diagnostic::error(
                 "E_MODULE_SHAPE",
                 "test declarations cannot declare 'in' parameters, non-unit 'out', or 'pre'/'post'/'dec' regions",
+            )
+            .alias_opt(alias_ref)
+            .at_coord(Coord::region("sig")),
+        );
+    }
+
+    if kind == NodeKind::Fn && obj.get("mocks").is_some_and(|v| !v.is_null()) {
+        ok = false;
+        diags.push(
+            Diagnostic::error(
+                "E_MODULE_SHAPE",
+                "fn declarations cannot declare 'mocks', which belong to a test",
             )
             .alias_opt(alias_ref)
             .at_coord(Coord::region("sig")),
@@ -1344,7 +1713,7 @@ pub fn integrate_raw_nodes(
     Ok(out_ids)
 }
 
-pub(crate) fn is_json_wire_input(bytes: &[u8]) -> bool {
+pub fn is_json_wire_input(bytes: &[u8]) -> bool {
     bytes
         .iter()
         .copied()
@@ -1352,17 +1721,21 @@ pub(crate) fn is_json_wire_input(bytes: &[u8]) -> bool {
         .is_some_and(|first| first == b'{')
 }
 
+fn read_module_json(bytes: &[u8]) -> Result<Value, Vec<Diagnostic>> {
+    read_json(bytes).map_err(|e| {
+        vec![Diagnostic::error(
+            "E_WIRE",
+            format!("invalid module JSON: {e}"),
+        )]
+    })
+}
+
 /// Decodes `.bf2.json` or `.bfc` compact wire module bytes into a content-addressed `Module`.
 pub fn decode_wire_json(bytes: &[u8]) -> Result<Module, Vec<Diagnostic>> {
     if !is_json_wire_input(bytes) {
         return crate::compact::decode_compact_wire(bytes);
     }
-    let root: Value = serde_json::from_slice(bytes).map_err(|e| {
-        vec![Diagnostic::error(
-            "E_WIRE",
-            format!("invalid module JSON: {e}"),
-        )]
-    })?;
+    let root = read_module_json(bytes)?;
     decode_wire_value(&root)
 }
 
@@ -1390,7 +1763,7 @@ pub fn decode_wire_json_with_imports_and_schemas(
     bytes: &[u8],
     active_genes: &[&crate::genes::LoadedGene],
     imported_modules: &BTreeMap<String, Module>,
-    imported_sources: &BTreeMap<String, String>,
+    imported_sources: &BTreeMap<String, crate::bf2p::Beside>,
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
     if !is_json_wire_input(bytes) {
         return crate::compact::decode_compact_wire_with_imports_and_schemas(
@@ -1400,12 +1773,7 @@ pub fn decode_wire_json_with_imports_and_schemas(
             imported_sources,
         );
     }
-    let root: Value = serde_json::from_slice(bytes).map_err(|e| {
-        vec![Diagnostic::error(
-            "E_WIRE",
-            format!("invalid module JSON: {e}"),
-        )]
-    })?;
+    let root = read_module_json(bytes)?;
     decode_wire_value_with_genes(&root, active_genes)
 }
 
@@ -1596,12 +1964,40 @@ pub fn decode_wire_value_with_genes(
     root: &Value,
     active_genes: &[&crate::genes::LoadedGene],
 ) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
+    decode_module_value(root, active_genes, true)
+}
+
+/// The module that `root`, made here from a module, says. What a patch has left in it is no fault of a source.
+pub(crate) fn decode_emitted_value(root: &Value) -> Result<Module, Vec<Diagnostic>> {
+    decode_module_value(root, &[], false).map(|(m, _)| m)
+}
+
+/// `written`: somebody wrote it, so nothing in it may be there for nobody.
+fn decode_module_value(
+    root: &Value,
+    active_genes: &[&crate::genes::LoadedGene],
+    written: bool,
+) -> Result<(Module, BTreeSet<String>), Vec<Diagnostic>> {
     let Some(orig_obj) = root.as_object() else {
         return Err(vec![Diagnostic::error(
             "E_WIRE",
             "module root must be a JSON object",
         )]);
     };
+    check_fields(
+        orig_obj,
+        &[
+            "aliases",
+            "declarations",
+            "ir_version",
+            "name",
+            "partial",
+            "program_id",
+            "type_pool",
+            "types",
+        ],
+    )
+    .map_err(|e| vec![Diagnostic::error("E_WIRE", e)])?;
 
     let mut types = TypePool::default();
     let mut exercised_genes = BTreeSet::new();
@@ -1672,11 +2068,17 @@ pub fn decode_wire_value_with_genes(
         }
     }
 
-    let name = obj
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("anonymous")
-        .to_owned();
+    let name = match obj.get("name") {
+        None => "anonymous",
+        Some(Value::String(name)) => name,
+        Some(_) => {
+            return Err(vec![Diagnostic::error(
+                "E_WIRE",
+                "module 'name' must be a string",
+            )])
+        }
+    }
+    .to_owned();
 
     let Some(decls) = obj.get("declarations").and_then(Value::as_array) else {
         return Err(vec![Diagnostic::error(
@@ -1692,6 +2094,11 @@ pub fn decode_wire_value_with_genes(
             raw_nodes.push(rnode);
         }
         types.budget.check().map_err(|d| vec![d])?;
+    }
+    if written && diags.is_empty() {
+        for node in &raw_nodes {
+            idle_parts(node, &mut diags);
+        }
     }
     if !diags.is_empty() {
         return Err(diags);
@@ -1709,6 +2116,16 @@ pub fn decode_wire_value_with_genes(
     let node_to_gene = crate::genes::inject_prelude_genes(&mut module, active_genes);
 
     integrate_raw_nodes(&mut module, raw_nodes)?;
+    if written {
+        let names = module.aliases.keys().map(String::as_str);
+        diags.extend(idle_measures(&module, names));
+        let idle = module.nodes.values().filter(|n| measures_nothing(n));
+        let unnamed = idle.filter(|n| module.primary_alias(&n.id).is_none());
+        diags.extend(unnamed.map(|_| idle_measure(None)));
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+    }
 
     if !node_to_gene.is_empty() {
         let used_preludes = crate::genes::finalize_exercised_preludes(
@@ -1727,6 +2144,10 @@ pub fn decode_wire_value_with_genes(
             )]);
         };
         for (alias, target_val) in amap {
+            if let Some(why) = name_fault(alias, false).filter(|_| written) {
+                diags.push(Diagnostic::error("E_WIRE", why));
+                continue;
+            }
             let Some(target_str) = target_val.as_str() else {
                 diags.push(Diagnostic::error(
                     "E_WIRE",
@@ -1734,28 +2155,37 @@ pub fn decode_wire_value_with_genes(
                 ));
                 continue;
             };
-            if let Some(other_bind) = target_str.strip_prefix('@') {
-                if let Some(&id) = module.aliases.get(other_bind) {
-                    module.aliases.insert(alias.clone(), id);
-                } else {
-                    diags.push(Diagnostic::error(
+            let id = if let Some(other_bind) = target_str.strip_prefix('@') {
+                module.aliases.get(other_bind).copied().ok_or_else(|| {
+                    Diagnostic::error(
                         "E_NAME",
                         format!("alias '{alias}' references unknown '@{other_bind}'"),
-                    ));
-                }
+                    )
+                })
             } else {
                 match NodeId::from_hex(target_str) {
-                    Ok(id) if module.nodes.contains_key(&id) => {
-                        module.aliases.insert(alias.clone(), id);
-                    }
-                    Ok(id) => diags.push(Diagnostic::error(
+                    Ok(id) if module.nodes.contains_key(&id) => Ok(id),
+                    Ok(id) => Err(Diagnostic::error(
                         "E_NAME",
                         format!("alias '{alias}' references missing NodeId {id}"),
                     )),
-                    Err(e) => {
-                        diags.push(Diagnostic::error("E_WIRE", format!("alias '{alias}': {e}")))
-                    }
+                    Err(e) => Err(Diagnostic::error("E_WIRE", format!("alias '{alias}': {e}"))),
                 }
+            };
+            match id {
+                Ok(id) if alias == "self" && module.nodes[&id].kind == NodeKind::Fn => {
+                    diags.push(Diagnostic::error("E_WIRE", SELF_NAME));
+                }
+                Ok(id) if module.aliases.get(alias).is_some_and(|&named| named != id) => {
+                    diags.push(Diagnostic::error(
+                        "E_DUPLICATE",
+                        format!("alias '{alias}' has the name of another definition"),
+                    ));
+                }
+                Ok(id) => {
+                    module.aliases.insert(alias.clone(), id);
+                }
+                Err(fault) => diags.push(fault),
             }
         }
     }

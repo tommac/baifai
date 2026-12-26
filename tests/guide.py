@@ -38,9 +38,9 @@ SAME = {
     "bytes_from_u8_list": "u8_list_to_bytes", "match_adt": "match", "fold_adt": "cata", "list_of": "list",
     **{"list_" + name: name for name in ("range", "map", "filter", "fold", "scan", "tabulate")},
 }
-# Rare enough that a mention in the text will do. "unp" exists only with the gene wire.tuple_unpack.
-MENTION = {"copy", "proj", "ctor", "call", "call_self", "call_scc", "call_inst", "hole", "untag"}
-SKIP = {"unp", "call_inst", "call_self", "untag"}
+# Rare enough that a mention in the text will do. "unp" exists only with the gene wire.tuple_unpack, and no source can write "call_scc".
+MENTION = {"copy", "proj", "ctor", "call", "call_self", "call_inst", "hole", "untag"}
+SKIP = {"unp", "call_inst", "call_self", "call_scc", "untag"}
 
 
 def blocks(text):
@@ -56,17 +56,30 @@ def blocks(text):
 def operators():
     """Every operator that the compact frontend accepts, read from its source in BAIFAI."""
     source = (ROOT / "toolchain/compact.bfc").read_text()
-    names = set()
+    names = {"cfg"}  # only as a whole body: `lower_fn_template` takes it
     for function in ("bin_arith_op_name", "bin_cmp_op_name", "lower_compound"):
         body = re.search(rf"^fn {function}\(.*?(?=^fn )", source, re.M | re.S)
         if not body:
             raise SystemExit(f"toolchain/compact.bfc has no function {function}: update tests/guide.py")
-        # Arms of the outer case: ("name" ...) or (("name" "same") ...) at the start of a line.
-        depth = "    " if function != "lower_compound" else "        "
-        for arm in re.finditer(rf'^{depth}\((\((?:"[^"]+"\s*)+\)|"[^"]+")', body[0], re.M):
+        # Arms of the outer case: ("name" ...) or (("name" "same") ...), in `lower_compound` at the start of a line.
+        start = r"^        \(" if function == "lower_compound" else r"(?<=[ (])\("
+        for arm in re.finditer(start + r'(\((?:"[^"]+"\s*)+\)|"[^"]+"(?=\s))', body[0], re.M):
             names.update(re.findall(r'"([^"]+)"', arm[1]))
     if len(names) < 100:
         raise SystemExit(f"found only {len(names)} operators in toolchain/compact.bfc: update tests/guide.py")
+    # Both frontends keep a list of these words, because none of them can name a variant.
+    kept = {
+        "is_operator in toolchain/compact.bfc":
+            re.findall(r'"([^"]+)"', re.search(r"^fn is_operator\(.*?\) true\)", source, re.M | re.S)[0]),
+        "OPERATORS in src/compact.rs":
+            re.search(r'^const OPERATORS: &str = "(.*?)";', (ROOT / "src/compact.rs").read_text(), re.M | re.S)[1]
+            .replace("\\\n", " ").split(),
+    }
+    for place, words_there in kept.items():
+        missing, extra = names - set(words_there), set(words_there) - names
+        if missing or extra or len(words_there) != len(set(words_there)):
+            raise SystemExit(f"{place} is not the list of operators: missing {sorted(missing)}, too many {sorted(extra)}, "
+                             f"twice {sorted({w for w in words_there if words_there.count(w) > 1})}")
     return names
 
 
