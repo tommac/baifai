@@ -10,8 +10,10 @@ use crate::ir::{
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const FORMAT_VERSION: u8 = 2;
@@ -1537,24 +1539,152 @@ pub fn decode_module(bytes: &[u8]) -> Result<Module, Diagnostic> {
     decode_payload(payload, flags)
 }
 
-/// Collision-safe atomic file replacement using `<filename>.<pid>.<nonce>.tmp`.
+/// The right to be the only one who writes a file, until this value is dropped. Whoever reads a file, changes what
+/// it says and stores it again would undo what another process has stored in between.
+///
+/// The lock of a file `NAME` is the file `.NAME.lock` beside it, which is never replaced: a lock on `NAME` itself would
+/// stay with the contents that the next writer throws away. The holder takes the name of the lock file away before it
+/// lets go, and whoever gets the lock looks whether the name still leads to the file it has open. A killed process
+/// leaves the name behind, which does no harm. The command written in BAIFAI keeps to the same rules
+/// (`toolchain/native_rt.bfc`, "one writer at a time").
+pub struct FileLock {
+    path: PathBuf,
+    name: PathBuf,
+    _file: File,
+}
+
+impl FileLock {
+    /// Waits until nobody else has the lock of `path`. Where a file system knows no locks, all go on without.
+    pub fn take(path: &Path) -> Result<Self, Diagnostic> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| cannot_write(path, &e))?;
+        }
+        let mut name = OsString::from(".");
+        name.push(path.file_name().unwrap_or("module.bf".as_ref()));
+        name.push(".lock");
+        let name = path.with_file_name(name);
+        for _ in 0..10_000 {
+            let (file, locked) = open_locked(&name).map_err(|e| cannot_write(path, &e))?;
+            if !locked || leads_to(&name, &file) {
+                return Ok(Self {
+                    path: path.to_owned(),
+                    name,
+                    _file: file,
+                });
+            }
+        }
+        Err(Diagnostic::error(
+            "E_IO",
+            format!("cannot lock '{}'", path.display()),
+        ))
+    }
+
+    /// Stores `bytes` whole: the file has its old contents or these, whatever happens.
+    pub fn write(&self, bytes: &[u8]) -> Result<(), Diagnostic> {
+        let pid = std::process::id();
+        let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("module.bf");
+        let temp_path = self
+            .path
+            .with_file_name(format!(".{file_name}.{pid}.{nonce}.tmp"));
+        fs::write(&temp_path, bytes)
+            .and_then(|()| fs::rename(&temp_path, &self.path))
+            .map_err(|e| {
+                let _ = fs::remove_file(&temp_path);
+                cannot_write(&self.path, &e)
+            })
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // The name goes first. The lock ends when the file is closed, right after this.
+        let _ = fs::remove_file(&self.name);
+    }
+}
+
+fn cannot_write(path: &Path, why: &io::Error) -> Diagnostic {
+    Diagnostic::error("E_IO", format!("cannot write '{}': {why}", path.display()))
+}
+
+/// Opens the lock file, also one that another user has left behind.
+fn open_lock_file(name: &Path, prepare: impl Fn(&mut OpenOptions)) -> io::Result<File> {
+    let open = |write: bool| {
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(write)
+            .create(write)
+            .truncate(false);
+        prepare(&mut options);
+        options.open(name)
+    };
+    open(true).or_else(|e| match e.kind() {
+        io::ErrorKind::PermissionDenied => open(false).map_err(|_| e),
+        _ => Err(e),
+    })
+}
+
+/// Opens the lock file and waits for its lock. `false`: there are no locks here.
+#[cfg(target_os = "macos")]
+fn open_locked(name: &Path) -> io::Result<(File, bool)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_EXLOCK: i32 = 0x20;
+    let open = |flags| {
+        open_lock_file(name, |options| {
+            options.custom_flags(flags);
+        })
+    };
+    match open(O_EXLOCK) {
+        // ENOTSUP, EOPNOTSUPP, EINVAL, ENOLCK, ENOSYS
+        Err(e) if matches!(e.raw_os_error(), Some(45 | 102 | 22 | 77 | 78)) => {
+            Ok((open(0)?, false))
+        }
+        other => Ok((other?, true)),
+    }
+}
+
+/// Opens the lock file and waits for its lock. `false`: there are no locks here.
+#[cfg(not(target_os = "macos"))]
+fn open_locked(name: &Path) -> io::Result<(File, bool)> {
+    let file = open_lock_file(name, |_| ())?;
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok((file, true)),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // EOPNOTSUPP, EINVAL, ENOLCK, ENOSYS
+            Err(e)
+                if e.kind() == io::ErrorKind::Unsupported
+                    || matches!(e.raw_os_error(), Some(95 | 22 | 37 | 38)) =>
+            {
+                return Ok((file, false));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn leads_to(name: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(name), file.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn leads_to(_: &Path, _: &File) -> bool {
+    true
+}
+
+/// Replaces a file as a whole, under its lock.
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), Diagnostic> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| Diagnostic::error("E_IO", e.to_string()))?;
-    }
-    let pid = std::process::id();
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("module.bf");
-    let temp_path = path.with_file_name(format!(".{file_name}.{pid}.{nonce}.tmp"));
-    fs::write(&temp_path, bytes).map_err(|e| Diagnostic::error("E_IO", e.to_string()))?;
-    if let Err(e) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(Diagnostic::error("E_IO", e.to_string()));
-    }
-    Ok(())
+    FileLock::take(path)?.write(bytes)
 }
 
 pub fn write_module(path: &Path, module: &Module) -> Result<(), Diagnostic> {

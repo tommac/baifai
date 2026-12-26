@@ -8,8 +8,9 @@
 use crate::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
 };
-use crate::binary::{read_module, write_module};
+use crate::binary::{decode_module, encode_module, FileLock};
 use crate::compiler::Compiler;
+use crate::diagnostic::Diagnostic;
 use crate::holes::extract_holes;
 use crate::ir::{Module, NodeKind, Type, VerificationCert};
 use crate::source::{module_to_source, symbolic_declaration};
@@ -17,14 +18,19 @@ use crate::verify::{refuted_diagnostics, verify_module, VerifyOptions};
 use crate::vm::{run_tests, RuntimeValue, Vm, VmConfig};
 use crate::wire::{decode_wire_value, hex_to_bytes, module_to_wire_json};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
+type Seen = BTreeMap<String, [u8; 32]>;
+
 #[derive(Default)]
 pub struct DaemonState {
     pub workspaces: BTreeMap<String, Module>,
+    /// For each workspace, what it last loaded or saved under a path. `save` replaces nothing else unasked.
+    seen: BTreeMap<String, Seen>,
     guest: Option<Vec<u8>>,
 }
 
@@ -87,6 +93,11 @@ impl DaemonState {
             .unwrap_or("main")
     }
 
+    fn saw(&mut self, ws: &str, path: &str, bytes: &[u8]) {
+        let seen = self.seen.entry(ws.to_owned()).or_default();
+        seen.insert(path.to_owned(), digest(bytes));
+    }
+
     fn get_ws(&self, name: &str) -> Result<&Module, Value> {
         self.workspaces.get(name).ok_or_else(|| {
             json!({
@@ -106,8 +117,10 @@ impl DaemonState {
                     .get("path")
                     .and_then(Value::as_str)
                     .ok_or_else(|| json!({"code": "E_RPC", "message": "load requires 'path'"}))?;
-                let module =
-                    read_module(Path::new(path)).map_err(|d| json!({"diagnostics": [d]}))?;
+                let failed = |d| json!({"diagnostics": [d]});
+                let bytes = std::fs::read(path)
+                    .map_err(|e| failed(Diagnostic::error("E_IO", e.to_string())))?;
+                let module = decode_module(&bytes).map_err(failed)?;
                 let checked = Compiler::without_cache().compile_module(module, path);
                 if !checked.success() {
                     return Err(checked.to_dict(false));
@@ -117,6 +130,7 @@ impl DaemonState {
                 let holes = checked.holes;
                 let (total_proven, total_claimed) = (m.is_total_proven(), m.is_total_claimed());
                 self.workspaces.insert(ws.clone(), m);
+                self.saw(&ws, path, &bytes);
                 Ok(json!({
                     "workspace": ws,
                     "program_id": pid,
@@ -158,7 +172,16 @@ impl DaemonState {
                     .ok_or_else(|| json!({"code": "E_RPC", "message": "fork requires 'to'"}))?;
                 let cloned = self.get_ws(src)?.clone();
                 let pid = cloned.program_id();
+                let there = self.workspaces.get(dst).map(Module::program_id);
+                if there.is_some_and(|other| other != pid) && !replaces(params) {
+                    return Err(json!({
+                        "code": "E_WORKSPACE",
+                        "message": format!("workspace '{dst}' holds another program: fork to a new name, or pass \"replace\": true")
+                    }));
+                }
                 self.workspaces.insert(dst.to_owned(), cloned);
+                let seen = self.seen.get(src).cloned().unwrap_or_default();
+                self.seen.insert(dst.to_owned(), seen);
                 Ok(json!({
                     "from": src,
                     "to": dst,
@@ -279,7 +302,20 @@ impl DaemonState {
                     .and_then(Value::as_str)
                     .ok_or_else(|| json!({"code": "E_RPC", "message": "save requires 'path'"}))?;
                 let (m, guest) = self.compile(self.get_ws(ws)?)?;
-                write_module(Path::new(path), &m).map_err(|d| json!({"diagnostics": [d]}))?;
+                let failed = |d| json!({"diagnostics": [d]});
+                let bytes = encode_module(&m).map_err(failed)?;
+                let lock = FileLock::take(Path::new(path)).map_err(failed)?;
+                if let (Ok(now), false) = (std::fs::read(path), replaces(params)) {
+                    let last = self.seen.get(ws).and_then(|seen| seen.get(path));
+                    if now != bytes && last != Some(&digest(&now)) {
+                        return Err(json!({
+                            "code": "E_STALE",
+                            "message": format!("'{path}' is not what this workspace last loaded or saved there: load it and patch again, or pass \"replace\": true")
+                        }));
+                    }
+                }
+                lock.write(&bytes).map_err(failed)?;
+                self.saw(ws, path, &bytes);
                 Ok(json!({
                     "workspace": ws,
                     "path": path,
@@ -329,6 +365,15 @@ impl DaemonState {
             })),
         }
     }
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// The request may overwrite what somebody else has put there.
+fn replaces(params: &Value) -> bool {
+    params["replace"].as_bool().unwrap_or(false)
 }
 
 // Test hashes change when a callee changes. Compare the actual tests with

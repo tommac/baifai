@@ -1,0 +1,177 @@
+!bf2 writers
+; An edit that a command has confirmed stays, whoever else writes the same module at that time.
+;   writers ROUNDS FAULT COMMAND...   first the cases below with every COMMAND, then ROUNDS of 20 processes with 5 edits each. FAULT is a command on a disk that can
+;                                     be told to fail, to kill the process or to let another one in at any one step (toolchain/native_rt.bfc, fault.step), or "-".
+; It works in the folder PROGRAM.d and needs BAIFAI_COMPILER.
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+type Fx = (+ S Bytes)
+
+fn s2(S S)->S:(str_concat $0 $1)
+fn s3(S S S)->S:(@s2 $0 (@s2 $1 $2))
+fn s4(S S S S)->S:(@s2 (@s2 $0 $1) (@s2 $2 $3))
+fn s5(S S S S S)->S:(@s2 (@s2 $0 $1) (@s3 $2 $3 $4))
+fn i(I)->S:(i64_to_str $0)
+fn by(S)->Bytes:(str_to_bytes $0)
+fn txt(Bytes)->S:(match (bytes_to_str $0) ((_) "?") ((s) s))
+fn exe()->S eff(fs.read):(match (fs_read "@exe:") ((_) "") ((b) (@txt b)))
+fn px(S S)->Fx eff(net):(net_call (@s2 "@proc:" $0) (@by $1))
+fn part(S I I)->S:(match (str_slice $0 $1 $2) ((_) "") ((s) s))
+; whether $1 stands in $0 at $2 or after it
+fn has(Bytes Bytes I)->B ? (>= $2 0) ~ (ssub (+ (bytes_len $0) 1) $2):
+  (if (> (+ $2 (bytes_len $1)) (bytes_len $0)) false
+    (if (== (byte_at $0 $2) (byte_at $1 0)) (if (== (bytes_slice $0 $2 (+ $2 (bytes_len $1))) (some (+ () Bytes) $1)) true (@has $0 $1 (+ $2 1))) (@has $0 $1 (+ $2 1))))
+fn holds(S S)->B:(@has (@by $0) (@by $1) 0)
+fn num_step(I I)->I:(if (& (>= $1 48) (<= $1 57)) (sadd (smul $0 10) (- $1 48)) $0)
+fn num(S)->I:(fold (@by $0) 0 @num_step)
+
+; ---- one edit ----
+; The change that adds the function e$0. Its body is like no other, so that each edit is a function of its own.
+fn change(I)->S:
+  (@s5 "{\"operations\":[{\"op\":\"upsert_batch\",\"declarations\":[{\"bind\":\"e" (@i $0) "\",\"k\":\"fn\",\"in\":[\"i64\"],\"out\":\"i64\",\"eff\":[],\"body\":{\"b\":[{\"i\":[[0,\"wadd\",\"$0\"," (@i (sadd 1000 $0)) "]],\"p\":[],\"t\":[\"ret\",\"%0\"]}]}}]}]}")
+fn ask(I S S)->S:(@s4 "{\"id\":" (@i $0) ",\"method\":\"" (@s5 $1 "\",\"params\":{" $2 "}}" "\n"))
+fn path(S)->S:(@s3 "\"path\":\"" $0 "\"")
+; Edit $3 of the module $2 with the command $0, by $1. "" when the command says yes, else what it says.
+fn edit(S S S I)->S eff(fs.read fs.write net):
+  (if (== $1 "serve") (@served $0 $2 $3 1000)
+    (let ((t (@s4 $2 "." (@i $3) ".json")) (_w (fs_write t (@by (@change $3)) true)))
+      (match (@px (@s2 (@s5 $0 "\t" $1 "\t" $2) (@s5 "\t" t "\t" $2 "\t--json")) "") ((e) (@s2 "no: " e)) ((o) (if (@holds (@txt o) "\"success\":true") "" (@s2 "exit 0, but: " (@txt o)))))))
+; A workspace of `serve` is read, changed and saved. When the module has changed in between it is read again.
+fn served(S S I I)->S eff(net) ~ (clamp $3 0 1000):
+  (match (@px (@s2 $0 "\tserve") (@s3 (@ask 1 "load" (@path $1)) (@ask 2 "patch" (@s2 "\"transaction\":" (@change $2))) (@ask 3 "save" (@path $1))))
+    ((e) (@s2 "serve: " e))
+    ((o) (if (@holds (@txt o) "\"id\":3,\"ok\":true") "" (if (& (> $3 0) (@holds (@txt o) "\"code\":\"E_STALE\"")) (@served $0 $1 $2 (- $3 1)) (@s2 "serve: " (@txt o))))))
+; Edits $3 up to $4: how many were confirmed, or what the first other answer was.
+fn edits(S S S I I I)->S eff(fs.read fs.write net) ~ (clamp (- $4 $3) 0 1000):
+  (if (>= $3 $4) (@s2 (@i $5) "\n") (let ((r (@edit $0 $1 $2 $3))) (if (== r "") (@edits $0 $1 $2 (+ $3 1) $4 (+ $5 1)) (@s2 r "\n"))))
+; `verify` that writes its proofs into the module while others change it: it may say that the module has changed, and must not undo anything.
+fn proofs(S S I)->S eff(net) ~ (clamp $2 0 1000):
+  (if (<= $2 0) "0\n"
+    (let ((r (match (@px (@s4 $0 "\tverify\t" $1 "\t--write-certs\t--json") "") ((e) (if (@holds e "\"code\":\"E_STALE\"") "" (@s2 "no: " e))) ((o) (if (@holds (@txt o) "\"success\":true") "" (@txt o))))))
+      (if (== r "") (@proofs $0 $1 (- $2 1)) (@s2 r "\n"))))
+
+; ---- many at once ----
+fn kind(I)->S:(case (% (clamp $0 0 1000) 3) (0 "commit") (1 "patch") (_ "serve"))
+fn command([S] I)->S:(get_or $0 (smod_or $1 (list_len $0) 0) "")
+fn worker(S I [S] S)->S:(@s5 $0 "\"$0\" edits \"" (@command $2 (/ (clamp $1 0 1000) 3)) (@s5 "\" " (@kind $1) " \"$1\" " (@i (smul 5 $1)) (@s2 " " (@i (sadd 5 (smul 5 $1))))) " & ")
+fn prover(S S)->S:(@s4 $0 "\"$0\" proofs \"" $1 "\" \"$1\" 10 & ")
+fn lost(I I S)->I:(if (@holds $2 (@s3 "\"e" (@i $1) "\":")) $0 (sadd $0 1))
+fn sum(I S)->I:(sadd $0 (@num $1))
+fn lines_step((* [S] I) I I S)->(* [S] I):(if (== $1 10) (tup (list_push (.0 $0) (@part $3 (.1 $0) $2)) (sadd $2 1)) $0)
+fn at_line((* [S] I) I S)->(* [S] I):(match (byte_at (@by $2) $1) ((_) $0) ((c) (@lines_step $0 c $1 $2)))
+fn lines(S)->[S]:(.0 (fold (range 0 (str_len $0)) (tup (list S) 0) @at_line $0))
+fn odd(S S)->S:(if (| (!= $0 "") (| (== $1 "5") (== $1 "0"))) $0 $1)
+; One round in the folder $0: (confirmed edits, those of them that are gone).
+fn round(S [S] Bytes)->(+ S (* I I)) eff(fs.read fs.write net):
+  (let ((m (@s2 $0 "/m.bf")) (_m (fs_write m $2 true)?) (script (@s2 (fold (range 0 20) "" @worker $1 "") (@s2 (fold $1 "" @prover) "wait")))
+        (o (@px (@s4 "/bin/sh\t-c\t" script "\t" (@s3 (@exe) "\t" m)) "")?) (l (@lines (@txt o))) (bad (fold l "" @odd)) (g (@px (@s3 (@command $1 0) "\tgraph\t" m) "")?)
+        (left (match (fs_read (@s2 "@dir:" $0)) ((_) "") ((b) (@txt b)))))
+    (if (!= bad "") (err bad) (if (!= (list_len l) (+ 20 (list_len $1))) (err "a process ended without a word")
+      (if (@holds left ".m.bf") (err (@s2 "files are left:\n" left)) (ok (tup (fold l 0 @sum) (fold (range 0 100) 0 @lost (@txt g))))))))
+fn rounds(S [S] Bytes I (* I I))->(+ S (* I I)) eff(fs.read fs.write net) ~ (clamp $3 0 1000):
+  (if (<= $3 0) (ok $4) (let ((r (@round $0 $1 $2)?)) (@rounds $0 $1 $2 (- $3 1) (tup (sadd (.0 $4) (.0 r)) (sadd (.1 $4) (.1 r))))))
+
+; ---- every case ----
+; What a case has: the module m.bf, which holds f; the command C, another one O, the fault build F and this program W. `edit N` adds eN with the other command,
+; `q ID METHOD PARAMS` is a request, `add N` the transaction of one, `await TEST` waits for something, at most a few seconds, `upto N` for N answers of `serve`, `said` keeps of an answer what it is about, and
+; `names FILE` prints the edits that are in a module.
+fn TOOLS()->S:"cd \"$0\" || exit; C=$1 O=$2 F=$3 W=$4; export C O F W
+q() { printf '{\"id\":%s,\"method\":\"%s\",\"params\":{%s}}\\n' \"$1\" \"$2\" \"$3\"; }
+add() { \"$W\" change $1; }
+said() { grep -oE '\"ok\":(true|false)|\"success\":(true|false)|\"code\":\"E_[A-Z_]+\"' | sed -e 's/.*true/yes/' -e 's/.*false/no/' -e 's/\"code\":\"//' -e 's/\"//' | tr '\\n' ' '; }
+names() { \"$O\" graph \"$1\" | grep -oE '\"e[0-9]+\":' | tr -d '\":' | tr '\\n' ' '; }
+edit() { add $1 > t$1; \"$O\" commit m.bf t$1 m.bf --json | said; }
+await() { k=0; until eval \"$1\" || [ $((k+=1)) -gt 500 ]; do sleep 0.01; done; }
+upto() { await \"[ \\$(wc -l < out) -ge $1 ]\"; }
+talk() { : > out; \"$C\" serve > out; answers < out; }
+answers() { grep -oE '\"ok\":(true|false)|\"code\":\"E_[A-Z_]+\"' | said; }
+left() { ls -A | grep '^\\.m\\.bf' | tr '\\n' ' '; }
+"
+; name, script, what it prints
+type Case = (* S S S)
+fn CASES()->[Case]:(list Case
+  ; `hold` has the lock, puts another module in place and lets go: exactly between the reading and the writing of the command that waits for it
+  (tup "commit waits, then builds on what is there" "edit 1; mv m.bf two; cp base m.bf; \"$W\" hold & await '[ -e held ]'; add 2 > t; \"$C\" commit m.bf t m.bf --json | said; wait; names m.bf; left" "yes yes e1 e2 ")
+  (tup "patch waits, then builds on what is there" "edit 1; mv m.bf two; cp base m.bf; \"$W\" hold & await '[ -e held ]'; add 2 | \"$C\" patch m.bf - ./m.bf --json | said; wait; names m.bf; left" "yes yes e1 e2 ")
+  (tup "verify waits, then leaves what is there" "edit 1; mv m.bf two; cp base m.bf; \"$W\" hold & await '[ -e held ]'; \"$C\" verify m.bf --write-certs --json | said; wait; names m.bf; left" "yes E_STALE no e1 ")
+  (tup "another output waits and is written" "edit 1; mv m.bf two; cp base m.bf; cp base x.bf; \"$W\" hold & await '[ -e held ]'; add 2 > t; \"$C\" commit x.bf t m.bf --json | said; wait; names m.bf; names x.bf; left" "yes yes e2 ")
+  (tup "a change from stdin with a session" "echo '{}' > .baifai-session.json; add 2 | \"$C\" commit m.bf - m.bf > s && echo stored; rm .baifai-session.json; names m.bf" "stored\ne2 ")
+  ; nobody holds a lock whose process is gone
+  (tup "a lock that was left behind" ": > .m.bf.lock; add 2 > t; \"$C\" commit m.bf t m.bf --json | said; names m.bf; left" "yes e2 ")
+  (tup "save after a change from outside" "{ q 1 load '\"path\":\"m.bf\"'; q 2 patch \"\\\"transaction\\\":$(add 1)\"; upto 2; edit 2 >&2; q 3 save '\"path\":\"m.bf\"'; upto 3; names m.bf >&2; q 4 save '\"path\":\"m.bf\",\"replace\":true'; } | talk; names m.bf; left" "yes e2 yes yes E_STALE no yes e1 ")
+  (tup "save twice, then after another workspace" "{ q 1 load '\"path\":\"m.bf\"'; q 2 fork '\"to\":\"b\"'; q 3 patch \"\\\"transaction\\\":$(add 1)\"; q 4 save '\"path\":\"m.bf\"'; q 5 patch \"\\\"transaction\\\":$(add 2)\"; q 6 save '\"path\":\"m.bf\"'
+    q 7 patch \"\\\"workspace\\\":\\\"b\\\",\\\"transaction\\\":$(add 3)\"; q 8 save '\"workspace\":\"b\",\"path\":\"m.bf\"'; q 9 load '\"workspace\":\"b\",\"path\":\"m.bf\"'; q 10 patch \"\\\"workspace\\\":\\\"b\\\",\\\"transaction\\\":$(add 3)\"; q 11 save '\"workspace\":\"b\",\"path\":\"m.bf\"'; } | talk; names m.bf" "yes yes yes yes yes yes yes E_STALE no yes yes yes e1 e2 e3 ")
+  (tup "save to a file that nobody read" "edit 1; { q 1 load '\"path\":\"base\"'; q 2 save '\"path\":\"m.bf\"'; q 3 save '\"path\":\"new.bf\"'; q 4 load '\"path\":\"m.bf\"'; q 5 save '\"path\":\"m.bf\"'; q 6 save '\"path\":\"empty\"'; } | { : > empty; talk; }; names m.bf; rm new.bf empty" "yes yes E_STALE no yes yes yes E_STALE no e1 ")
+  (tup "fork over a workspace" "{ q 1 load '\"path\":\"m.bf\"'; q 2 fork '\"to\":\"b\"'; q 3 fork '\"to\":\"b\"'; q 4 patch \"\\\"workspace\\\":\\\"b\\\",\\\"transaction\\\":$(add 1)\"; q 5 fork '\"to\":\"b\"'; q 6 source '\"workspace\":\"b\"'; q 7 fork '\"to\":\"b\",\"replace\":true'; q 8 fork '\"from\":\"b\",\"to\":\"b\"'; } | talk; grep -c '\"id\":6.*\"e1\"' out" "yes yes yes yes E_WORKSPACE no yes yes yes 1\n")
+  ; what cannot be stored is no success, and `serve` goes on as if it had not been asked
+  (tup "a folder that cannot be written" "mkdir ro; cp m.bf ro/m.bf; add 1 > t; chmod 555 ro; \"$C\" commit ro/m.bf t ro/m.bf --json | said; { q 1 load '\"path\":\"ro/m.bf\"'; q 2 patch \"\\\"transaction\\\":$(add 1)\"; q 3 save '\"path\":\"ro/m.bf\"'; upto 3; chmod 755 ro; q 4 save '\"path\":\"ro/m.bf\"'; } | talk; names ro/m.bf; rm -r ro" "E_IO no yes yes E_IO no yes e1 "))
+fn case(S S S S Case)->S eff(fs.read fs.write net):
+  (let ((r (match (@px (@s2 (@s5 "/bin/sh\t-c\t" (@TOOLS) "rm -rf two held; cp base m.bf; { " (.1 $4) "; } 2>&1") (@s5 "\t" $0 "\t" $1 (@s5 "\t" $2 "\t" $3 (@s2 "\t" (@exe))))) "") ((e) (@s2 "failed: " e)) ((o) (@txt o)))))
+    (if (== r (.2 $4)) "" (@s5 (.0 $4) (@s2 ", " $1) ":\n  " r (@s3 "\n  not\n  " (.2 $4) "\n"))))
+fn cases_with(S S S S S I)->S eff(fs.read fs.write net) ~ (clamp (- (list_len (@CASES)) $5) 0 1000):
+  (match (list_get (@CASES) $5) ((_) $0) ((c) (@cases_with (@s2 $0 (@case $1 $2 $3 $4 c)) $1 $2 $3 $4 (+ $5 1))))
+fn cases(S S [S] S I)->S eff(fs.read fs.write net) ~ (clamp (- (list_len $2) $4) 0 1000):
+  (match (list_get $2 $4) ((_) $0) ((c) (@cases (@cases_with $0 $1 c (@command $2 (+ $4 1)) $3 0) $1 $2 $3 (+ $4 1))))
+
+; ---- every step ----
+; Step $4 of the command $2 on a disk that is told to $3: x lets the other command commit e1 there, e fails, k and a kill before and after it. `n` gets the number
+; of steps. Whoever was told yes has its edit in the module, nobody else but one that was killed, and the next command works.
+fn step(S S S S I)->(+ S B) eff(fs.read fs.write net):
+  (let ((script (@s5 (@TOOLS) "exec 2> /dev/null; rm -f two held n one; cp base m.bf; add 1 > t1; add 2 > t; export BF_FS_RUN='{ \"$O\" commit m.bf t1 m.bf --json > one.new 2>&1; mv one.new one; } & sleep 0.1'; "
+          (if (== $2 "serve") "{ q 1 load '\"path\":\"m.bf\"'; q 2 patch \"\\\"transaction\\\":$(add 2)\"; q 3 save '\"path\":\"m.bf\"'; } | BF_FS_COUNT=n BF_FS_FAULT=\"$5 $6\" \"$F\" serve > r 2> /dev/null; grep '\"id\":3' r > s"
+            (@s3 "BF_FS_COUNT=n BF_FS_FAULT=\"$5 $6\" \"$F\" " $2 " m.bf t m.bf --json > s 2> /dev/null"))
+          "; case $6 in x) [ $5 -gt $(cat n) ] || { await '[ -e one ]'; said < one; }; esac; " (@s2 (if (== $2 "serve") "answers" "said") " < s; echo; names m.bf; echo; edit 3; names m.bf; left; echo; cat n 2> /dev/null || printf 99; echo")))
+        (o (@px (@s4 "/bin/sh\t-c\t" script "\t" (@s2 (@s5 $0 "\t-\t" $1 "\t" (@FAULT_OF $0)) (@s5 "\t" (@exe) "\t" (@i $4) (@s2 "\t" $3)))) "")?) (l (@lines (@txt o)))
+        (r (get_or l 0 "?")) (in (get_or l 1 "?")) (after (get_or l 2 "?")) (steps (@num (get_or l 3 "0")))
+        (good (case $3
+          ("x" (if (== $2 "serve") (| (& (== r "yes yes ") (== in "e1 e2 ")) (& (== r "yes E_STALE no ") (== in "e1 "))) (& (== r "yes yes ") (== in "e1 e2 "))))
+          ("e" (| (& (== r "yes ") (== in "e2 ")) (& (== r "E_IO no ") (== in ""))))
+          (_ (| (== in "e2 ") (& (== in "") (!= r "yes "))))))
+        (next (== after (@s3 "yes " in "e3 "))))
+    (if (> $4 steps) (ok false) (if (& good next) (ok true) (err (@s5 $2 " step " (@i $4) $3 (@s2 ":\n" (@txt o)))))))
+fn FAULT_OF(S)->S:(@s2 $0 "/fault")
+fn steps(S S S S I)->(+ S I) eff(fs.read fs.write net) ~ (clamp (- 100 $4) 0 100):
+  (if (> $4 60) (err "there is no end of steps") (if (@step $0 $1 $2 $3 $4)? (@steps $0 $1 $2 $3 (+ $4 1)) (if (< $4 5) (err "the fault build has no steps") (ok (- $4 1)))))
+fn MODES()->[(* S S)]:(list (* S S) (tup "commit" "x") (tup "commit" "e") (tup "commit" "k") (tup "commit" "a") (tup "patch" "x") (tup "serve" "x") (tup "serve" "e") (tup "serve" "k"))
+fn all_steps(S [S] I I)->(+ S I) eff(fs.read fs.write net) ~ (clamp (- 1000 $2) 0 1000):
+  (match (list_get (@MODES) $2) ((_) (ok $3)) ((m) (let ((n (@steps $0 (@command $1 $2) (.0 m) (.1 m) 1)?)) (@all_steps $0 $1 (+ $2 1) (sadd $3 n)))))
+
+; ---- a number that many processes count up ----
+; `writers serve` adds 1 to the number in the file that a line names, under its lock.
+fn counted(S I)->(+ S S) eff(fs.read fs.write net):
+  (let ((f (@s2 $0 "/number")) (_z (fs_write f (@by "0") true)?)
+        (_o (@px (@s5 "/bin/sh\t-c\tfor i in 1 2 3 4 5 6 7 8; do yes \"$1\" | head -n $2 | \"$0\" serve > /dev/null & done; wait\t" (@exe) "\t" f (@s2 "\t" (@i $1))) "")?) (n (match (fs_read f) ((_) "none") ((b) (@txt b)))))
+    (if (== n (@i (smul 8 $1))) (ok n) (err (@s4 "8 processes counted to " n ", not to " (@i (smul 8 $1))))))
+
+; ---- the program ----
+fn setup(S S S)->(+ S Bytes) eff(fs.read fs.write net):
+  (let ((_c (@px (@s2 "/bin/rm\t-rf\t" $0) "")?) (_m (fs_write (@s2 $0 "/") b"" true)?) (_s (fs_write (@s2 $0 "/base.bfc") (@by "!bf2 base\nfn f(I)->I:(w+ $0 1)\n") true)?)
+        (_b (@px (@s5 $1 "\tassemble\t" $0 "/base.bfc\t" (@s3 $0 "/base" "\t--json")) "")?) (_f (if (== $2 "-") (ok Fx b"") (@px (@s4 "/bin/cp\t" $2 "\t" (@FAULT_OF $0)) ""))?))
+    (match (fs_read (@s2 $0 "/base")) ((_) (err "the module to start from is missing")) ((b) (ok b))))
+fn why(S Fx)->S:(match $1 ((e) (@s4 $0 ": " e "\n")) ((_) ""))
+fn fx((+ S S))->Fx:(match $0 ((e) (err e)) ((s) (ok (@by s))))
+fn fi((+ S I))->Fx:(match $0 ((e) (err e)) ((k) (ok (@by (@i k)))))
+fn shown(Fx)->S:(match $0 ((_) "?") ((b) (@txt b)))
+fn all(S [S] I S)->(+ S S) eff(fs.read fs.write net):
+  (let ((b (@setup $0 (@command $1 0) $3)?) (n (@fx (@counted $0 200))) (r (@rounds $0 $1 b $2 (tup 0 0))) (c (@cases "" $0 $1 $3 0)) (s (if (== $3 "-") (ok Fx b"30") (@fi (@all_steps $0 $1 0 0))))
+        (race (match r ((e) (err Fx e)) ((t) (if (& (== (.1 t) 0) (== (.0 t) (smul 100 $2))) (ok Fx b"") (err Fx (@s4 (@i (.0 t)) " edits confirmed, " (@i (.1 t)) " of them lost"))))))
+        (bad (@s4 (@why "counter" n) (@why "race" race) c (@why "steps" s))))
+    (if (!= bad "") (err bad)
+      (let ((_c (@px (@s2 "/bin/rm\t-rf\t" $0) "")?))
+        (ok (@s2 (@s5 "ok: " (@i (smul 100 $2)) " edits by 20 processes at a time are all there, " (@i (smul (list_len (@CASES)) (list_len $1))) " cases, ") (@s5 (@shown s) " steps, and " (@shown n) " counted under a lock" "\n"))))))
+fn cmds_step([S] I [S])->[S]:(match (list_get $2 $1) ((_) $0) ((c) (list_push $0 c)))
+fn out(I S)->Out:(tup $0 (list FW) (@by $1) b"")
+fn cli_main([S])->Out eff(fs.read fs.write net):
+  (let ((a (get_or $0 2 "")) (b (get_or $0 3 "")) (c (get_or $0 4 "")))
+    (case (get_or $0 1 "")
+      ("change" (@out 0 (@change (@num a))))
+      ("edits" (@out 0 (@edits a b c (@num (get_or $0 5 "")) (@num (get_or $0 6 "")) 0)))
+      ("proofs" (@out 0 (@proofs a b (@num c))))
+      ("hold" (match (fs_read "@lock:m.bf") ((_) (@out 1 "no lock\n"))
+        ((_l) (let ((_h (fs_write "held" b"" true)) (_s (@px "/bin/sleep\t0.4" "")) (_m (@px "/bin/cp\ttwo\t.m.new" "")) (_r (@px "/bin/mv\t.m.new\tm.bf" ""))) (@out 0 "")))))
+      (_ (let ((names (fold (range 3 (ssub (list_len $0) 3)) (list S) @cmds_step $0)))
+           (if (== (list_len names) 0) (@out 2 "writers ROUNDS FAULT COMMAND...\n")
+             (match (@all (@s2 (@exe) ".d") names (@num (get_or $0 1 "")) a) ((e) (@out 1 (@s2 "FAIL\n" e))) ((s) (@out 0 s))))))))
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] Bytes) eff(fs.read):
+  (let ((f (@part $1 0 (- (str_len $1) 1))) (_l (fs_read (@s2 "@lock:" f))) (n (match (fs_read f) ((_) 0) ((b) (@num (@txt b)))))) (tup $0 (list FW (tup f (@by (@i (sadd n 1))))) b""))

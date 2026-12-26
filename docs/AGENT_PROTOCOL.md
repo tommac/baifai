@@ -67,9 +67,9 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 
 #### Crashes of the compiler
 
-`E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because `--max-depth` was raised so far that endless recursion in a program under test fills the stack. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or writes its output still ends it with code 3 and one line on standard error.
+`E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because `--max-depth` was raised so far that endless recursion in a program under test fills the stack. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or prints its answer still ends it with code 3 and one line on standard error.
 
-A program that needs [more memory than allowed](SELF_HOSTING.md#driver-options) gets `E_RESOURCE` with exit code 1 instead, with the limit in `details`.
+A program that needs [more memory than allowed](SELF_HOSTING.md#driver-options) gets `E_RESOURCE` with exit code 1 instead, with the limit in `details`. A file that can't be written gives `E_IO` with exit code 1 and the reason, never a success; the daemon's workspaces are then as they were before the request.
 
 ## 2. Dependency-Footprint-Commuting CAS Transactions (`patch` & `commit`)
 
@@ -79,7 +79,13 @@ Transactions conform to `schemas/patch.schema.json`. Agents SHOULD guard edits w
 - `"expect_holes": [{"target": "math.factorial_sketch", "hole_id": 0}]` — verifies `?0` is still unfilled.
 - `"base_program_id"` — optional strict global module guard.
 
-**Commutativity & Propagation Footprint:** Unless `"preserve_old_callers": true` is passed on `upsert`/`upsert_batch`, replacing a standalone node `old_id -> new_id` triggers Unison-style transitive DAG caller propagation (`propagate_replacements`), rehashing every non-SCC node that transitively calls `old_id` and updating its aliases. Consequently, two fine-grained transactions $T_1, T_2$ commute cleanly when their **transitive caller footprints** $\mathcal{F}(T) = \mathrm{Targets}(T) \cup \mathrm{Ancestors}_{\mathrm{DAG}}(\mathrm{Targets}(T))$ (and explicitly asserted `expect_aliases` / `expect_holes`) are disjoint (or when `"preserve_old_callers": true` isolates callers to `#old_id`). Edits to mutually recursive SCC members MUST use `upsert_batch` over the full SCC. On disk, `baifai commit` writes via atomic temporary-file rename; concurrent multi-agent coordination in memory uses `baifai serve` workspace serialization.
+**Commutativity & Propagation Footprint:** Unless `"preserve_old_callers": true` is passed on `upsert`/`upsert_batch`, replacing a standalone node `old_id -> new_id` triggers Unison-style transitive DAG caller propagation (`propagate_replacements`), rehashing every non-SCC node that transitively calls `old_id` and updating its aliases. Consequently, two fine-grained transactions $T_1, T_2$ commute cleanly when their **transitive caller footprints** $\mathcal{F}(T) = \mathrm{Targets}(T) \cup \mathrm{Ancestors}_{\mathrm{DAG}}(\mathrm{Targets}(T))$ (and explicitly asserted `expect_aliases` / `expect_holes`) are disjoint (or when `"preserve_old_callers": true` isolates callers to `#old_id`). Edits to mutually recursive SCC members MUST use `upsert_batch` over the full SCC.
+
+**Several writers.** An edit that `commit`, `patch` or `save` has confirmed stays in the module, whoever else changes the same file at that time. The commands work at once and take turns only to write. If the module has changed since a `commit` or `patch` read it, that command does its work again on the new module, so a transaction whose preconditions no longer hold is refused then. `verify --write-certs` doesn't store its proofs in a module that has changed meanwhile and answers `E_STALE`: run it again. Nothing is written after `E_STALE`.
+
+- Each writer waits for the lock of the file `.NAME.lock` beside `NAME`. It is there only while somebody writes. One that a killed process has left behind does no harm.
+- Other programs that write to the file, such as `cp`, don't know the lock. File systems without locks give no protection either.
+- An output that isn't the module itself is replaced without a question, as in every build.
 
 Supported operations:
 1. `upsert` / `upsert_batch`: assemble and bind one or more declarations (propagating new `NodeId`s to DAG callers unless `"preserve_old_callers": true`).
@@ -97,6 +103,8 @@ Send one JSON object per line on stdin. Each response echoes `id` with `ok` and 
 {"id":3,"method":"source","params":{"workspace":"trial"}}
 {"id":4,"method":"holes","params":{"workspace":"trial"}}
 ```
+
+`save` overwrites a file only if it still holds what this workspace last loaded or saved under that `path`, or what it is about to write. Otherwise the answer is `E_STALE`: load the file and patch again. `fork` to a workspace that holds another program is refused with `E_WORKSPACE`. `"replace": true` does either of them anyway. `load` and `assemble` do replace what is in a workspace, also edits that were not saved.
 
 ### Candidate evaluation
 

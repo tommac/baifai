@@ -5,7 +5,7 @@ mod app_host;
 use baifai::agent::{
     affected_test_ids, apply_patch, graph, language_schema, query, PatchTransaction,
 };
-use baifai::binary::{atomic_write_bytes, decode_module, write_module};
+use baifai::binary::{atomic_write_bytes, decode_module, encode_module, write_module, FileLock};
 use baifai::compact::{count_wire_tokens, module_to_compact_wire};
 use baifai::crypto::{generate_ed25519_seed, SigningKeyFile};
 use baifai::diagnostic::Diagnostic;
@@ -19,7 +19,7 @@ use baifai::evolve::{
 };
 use baifai::faults::plant_faults;
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
-use baifai::ir::{Effect, VerificationCert};
+use baifai::ir::{Effect, Module, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -572,14 +573,51 @@ enum Command {
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Diagnostic> {
     if path == Path::new("-") {
+        // A command that has to do its work again gets the same input.
+        static STDIN: OnceLock<Vec<u8>> = OnceLock::new();
+        if let Some(bytes) = STDIN.get() {
+            return Ok(bytes.clone());
+        }
         let mut buf = Vec::new();
         std::io::stdin()
             .read_to_end(&mut buf)
             .map_err(|e| Diagnostic::error("E_IO", e.to_string()))?;
-        Ok(buf)
+        Ok(STDIN.get_or_init(|| buf).clone())
     } else {
         std::fs::read(path).map_err(|e| Diagnostic::error("E_IO", e.to_string()))
     }
+}
+
+/// The lock that a command took to store its result and kept, because the module had changed in between.
+static HELD: Mutex<Option<FileLock>> = Mutex::new(None);
+
+/// Stores in `output` what was made of the module in `input`, which was `read` at that time. If another command has
+/// changed that module since and `output` is the same file, to write there would undo the change: then nothing is
+/// written, and the lock stays in `HELD` for a second attempt. Two files that only have equal contents cost that too.
+fn store_edit(input: &Path, read: &[u8], output: &Path, m: &Module) -> Result<(), Vec<Diagnostic>> {
+    let bytes = encode_module(m).map_err(|d| vec![d])?;
+    let mut held = HELD.lock().unwrap();
+    let lock = match held.take() {
+        Some(lock) => lock,
+        None => FileLock::take(output).map_err(|d| vec![d])?,
+    };
+    let now = std::fs::read(input).ok();
+    let there = std::fs::read(output).ok();
+    if input != Path::new("-")
+        && now.as_deref() != Some(read)
+        && now == there
+        && there.as_ref() != Some(&bytes)
+    {
+        *held = Some(lock);
+        return Err(vec![Diagnostic::error(
+            "E_STALE",
+            format!(
+                "'{}' was changed while this command ran, so nothing was written",
+                input.display()
+            ),
+        )]);
+    }
+    lock.write(&bytes).map_err(|d| vec![d])
 }
 
 fn load_active_strain(dir: &Path) -> Option<ActiveStrainConfig> {
@@ -740,9 +778,12 @@ fn load_receipts_from_path(path: &Path) -> Result<Vec<EvolutionReceipt>, Diagnos
     }
 }
 
+fn check_bytes(module: &Path, bytes: &[u8]) -> CompileResult {
+    Compiler::without_cache().compile_bytes(bytes, &module.to_string_lossy())
+}
+
 fn load_checked(module: &Path) -> Result<CompileResult, Diagnostic> {
-    let bytes = read_bytes(module)?;
-    Ok(Compiler::without_cache().compile_bytes(&bytes, &module.to_string_lossy()))
+    Ok(check_bytes(module, &read_bytes(module)?))
 }
 
 // Certificates in a file are claims, not authenticated proofs. Elide checks
@@ -1388,7 +1429,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
 
-            let result = load_checked(&module).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let result = check_bytes(&module, &read);
             if !result.success() {
                 return Ok(render_check_result(&result, json_output, pretty, ai_brief));
             }
@@ -1442,7 +1484,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
 
             if write_certs && diags.is_empty() {
-                write_module(&module, &m).map_err(|d| vec![d])?;
+                store_edit(&module, &read, &module, &m)?;
             }
 
             let mut smt_scripts = serde_json::Map::new();
@@ -1689,8 +1731,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             allow_partial,
             cache: _,
         } => {
-            let base =
-                decode_module(&read_bytes(&module).map_err(|d| vec![d])?).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let base = decode_module(&read).map_err(|d| vec![d])?;
             let tx: PatchTransaction = serde_json::from_slice(
                 &read_bytes(&transaction).map_err(|d| vec![d])?,
             )
@@ -1717,7 +1759,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 )]);
             }
             let (guest, _) = guest_module(result.module.as_ref().unwrap())?;
-            write_module(&output, &guest).map_err(|d| vec![d])?;
+            store_edit(&module, &read, &output, &guest)?;
             update_session_if_tracking(Path::new("."), |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.last_program_id = Some(result.module.as_ref().unwrap().program_id());
@@ -1764,8 +1806,8 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
                 .flat_map(|g| g.capsule.exports.iter().cloned())
                 .collect();
 
-            let base =
-                decode_module(&read_bytes(&module).map_err(|d| vec![d])?).map_err(|d| vec![d])?;
+            let read = read_bytes(&module).map_err(|d| vec![d])?;
+            let base = decode_module(&read).map_err(|d| vec![d])?;
             let tx: PatchTransaction = serde_json::from_slice(
                 &read_bytes(&transaction).map_err(|d| vec![d])?,
             )
@@ -1851,7 +1893,7 @@ fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {
             }
 
             let (m, _) = guest_module(&m)?;
-            write_module(&output, &m).map_err(|d| vec![d])?;
+            store_edit(&module, &read, &output, &m)?;
             update_session_if_tracking(state_dir, |s| {
                 s.assemble_or_patch_attempts += 1;
                 s.last_program_id = Some(m.program_id());
@@ -2670,10 +2712,18 @@ fn main() -> ExitCode {
     let json_output = cli.json;
     let pretty = cli.pretty;
     let ai_brief = cli.ai_brief;
+    // Two commands that change one module at the same time work at once. The one that comes second does its work again on
+    // what the first one left, and holds the lock meanwhile.
+    let edits = matches!(cli.command, Command::Commit { .. } | Command::Patch { .. });
+    let changed_meanwhile = || edits && HELD.lock().unwrap().is_some();
     let result = match limit_memory(json_output, pretty, ai_brief) {
-        Ok(()) => execute(cli),
+        Ok(()) => match execute(cli) {
+            Err(_) if changed_meanwhile() => execute(Cli::parse()),
+            result => result,
+        },
         Err(diag) => Err(vec![diag]),
     };
+    drop(HELD.lock().unwrap().take());
     match result {
         Ok(code) => code,
         Err(diags) => emit_diags(&diags, json_output, pretty, ai_brief),

@@ -148,6 +148,20 @@ $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+# No confirmed edit gets lost: 20 processes that change one module at a time, with both commands, for WRITERS rounds, and a disk that fails, a process
+# that is killed or another writer at every single step. WRITERS=10 stands for 1,000 edits.
+WRITERS ?= 3
+.PHONY: writers-check
+cli-check: writers-check
+writers-check: $(CLI)/2/writers $(CLI)/2/fault $(CLI)/baifai $(BAIFAI)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(WRITERS) $(abspath $(CLI)/2/fault) $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+$(CLI)/2/writers.bf: tests/writers.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/writers: $(CLI)/2/writers.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+$(CLI)/2/fault: $(CLI)/2/driver.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --fault $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
 CLI_LOWERING ?= target/dripstone/native.bf
