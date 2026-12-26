@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does `evolve quarantine` notice what it says it checks?
+"""Does `evolve quarantine` notice what it says it checks, and do `evolve score`, `recombine` and `status` refuse a population that was tampered with?
 
     python3 tests/quarantine.py BAIFAI COMPILER.bf [--rust RUST] [--only TEXT]
 
@@ -94,6 +94,23 @@ def cases(built, gene, payload):
     }
 
 
+def forge(population):
+    text = population["signatures"][0]["signature_hex"]
+    population["signatures"][0]["signature_hex"] = ("1" if text[0] == "0" else "0") + text[1:]
+
+
+POPULATIONS = {  # name: (fault, expected code or None)
+    "as signed": (None, None),
+    "a number changed": (edit(PEOPLE, lambda p: p.update(epoch=p["epoch"] + 96)), "E_SUPPLY_CHAIN_TAMPERED_MANIFEST"),
+    "a forged signature": (edit(PEOPLE, forge), "E_CRYPTO_BAD_SIGNATURE"),
+}
+READERS = {
+    "score": ["--receipts", "evolution/epochs/epoch-002/receipts", "--out", "made.json"],
+    "recombine": ["--min-win-prob", "0.01", "--out", "made.json"],
+    "status": [],
+}
+
+
 def main():
     ask = argparse.ArgumentParser()
     ask.add_argument("baifai", type=pathlib.Path), ask.add_argument("compiler", type=pathlib.Path)
@@ -154,6 +171,32 @@ def main():
                 bad |= (other[0] == 0) != (code == 0)
             wrong += bad
             print("WRONG" if bad else "ok   ", f"{name}: {code} {codes}, expected {expected}{note}", flush=True)
+        for name, (fault, expected) in POPULATIONS.items():
+            for command, extra in READERS.items():
+                if args.only not in f"{command}, {name}":
+                    continue
+                done += 1
+                got = []
+                for program, copy in ((args.baifai, "free"), (args.rust, "rust")):
+                    if program:
+                        place = work / "case"
+                        shutil.copytree(clean[copy], place)
+                        if fault:
+                            fault(place)
+                        code, out, err, _ = zero.run([str(program.resolve()), "evolve", command, "--json", *extra], 120, cwd=place, env=env)
+                        try:
+                            reply = json.loads(out)
+                        except ValueError:
+                            reply = {"diagnostics": [{"code": repr((out + err)[:200])}]}
+                        if command == "status":  # it answers without a population that it can't trust
+                            got.append((code, reply.get("population") is not None))
+                        else:
+                            got.append((code, [d["code"] for d in reply.get("diagnostics", [])], (place / "made.json").exists()))
+                        shutil.rmtree(place)
+                want = (0, expected is None) if command == "status" else (1, [expected], False) if expected else (0, [], True)
+                bad = any(g != want for g in got[:1]) or any((g[0], g[-1]) != (want[0], want[-1]) for g in got[1:])
+                wrong += bad
+                print("WRONG" if bad else "ok   ", f"{command}, {name}: {', Rust: '.join(map(str, got))}, expected {want}", flush=True)
     print(f"{done} cases, {wrong} wrong")
     return 1 if wrong or not done else 0
 

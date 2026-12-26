@@ -3480,6 +3480,14 @@ fn pop_has_signatures(Bytes)->B:
       (let ((sf (@j_obj_field (.0 p) (.1 p) "signatures")))
         (if (< sf 0) false (> (list_len (.4 (@j_at (.0 p) sf))) 0)))))
 
+; The population in the file $0. One whose text doesn't have the digest it states, or whose signatures don't hold, is refused.
+fn read_population(S)->(+ S Bytes) eff(fs.read net):
+  (let ((b (try (@read_file $0))) (sum (try (@compute_canonical_sha256 b)))
+        (said (match (@json_parse b) ((_) "") ((p) (@j_str_or (.0 p) (.1 p) "manifest_sha256" "")))))
+    (if (& (!= said "") (!= said sum)) (err (@cat5 "E_SUPPLY_CHAIN_TAMPERED_MANIFEST: declared '" said "' != computed '" sum "'"))
+      (if (! (@pop_has_signatures b)) (ok b)
+        (let ((_v (try (@verify_manifest_sigs b b"" "" true (try (@verify_pop_manifest_sigs_map b)))))) (ok b)))))
+
 fn save_population_update(Bytes S S S B)->(+ S (* B [FileWrite])) eff(fs.read net):
   (let ((has_out (> (str_len $2) 0))
         (dest (if has_out $2 $1)))
@@ -3868,7 +3876,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
       ("status"
         (let ((state_d (@flag_val rest 0 "--state-dir" "."))
               (pop_p (@flag_val rest 0 "--population" "evolution/population.json"))
-              (pop_b (match (fs_read pop_p) ((_) b"") ((b) b)))
+              (pop_b (match (@read_population pop_p) ((_) b"") ((b) b)))
               (st_b (match (fs_read (@path_join state_d ".baifai-strain.json")) ((_) b"") ((b) b)))
               (ss_b (@session_or_new state_d)))
           (@finish_ok_json (@evolve_status pop_b st_b ss_b) (list FileWrite) $2)))
@@ -4023,7 +4031,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (out_p (@flag_val rest 0 "--out" ""))
               (auto_p (@has_flag rest 0 "--auto-promote"))
               (sk_p (@flag_val rest 0 "--signing-key" "")))
-          (match (@read_file pop_p)
+          (match (@read_population pop_p)
             ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (let ((was_signed (@pop_has_signatures pop_b)))
@@ -4053,7 +4061,7 @@ fn cmd_evolve([S] B B B)->CliOut eff(fs.read net):
               (max_n (match (@parse_i64_str (@flag_val rest 0 "--max-new" "4")) ((_) 4) ((v) v)))
               (out_p (@flag_val rest 0 "--out" ""))
               (sk_p (@flag_val rest 0 "--signing-key" "")))
-          (match (@read_file pop_p)
+          (match (@read_population pop_p)
             ((e) (@finish_err e "E_IO" $1 $2 $3))
             ((pop_b)
               (let ((was_signed (@pop_has_signatures pop_b)))
