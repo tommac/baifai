@@ -32,4 +32,4 @@ We do not sell or share visitor information. Links to other sites, such as GitHu
 
 ## Changes and questions
 
-We will update this page and its date if our practices change. For questions, email [hello@baifai.dev](mailto:hello@baifai.dev) or [open an issue on GitHub](https://github.com/tommac/baifai/issues). Issues are public, so use email for anything private. If you write to us, we receive your address and your message, and use them to reply.
+We will update this page and its date if our practices change. To contact us, email [hello@baifai.dev](mailto:hello@baifai.dev) or [open an issue on GitHub](https://github.com/tommac/baifai/issues). Issues are public, so use email for anything private. If you write to us, we receive your address and your message, and use them to reply.

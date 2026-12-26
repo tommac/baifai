@@ -236,6 +236,7 @@ func TestSearchRanking(t *testing.T) {
 	cases := map[string]string{
 		"What is BAIFAI?":                  "/",
 		"How do I install BAIFAI?":         "/start/#1-build-the-cli",
+		"How do I contact BAIFAI?":         "/privacy/#changes-and-questions",
 		"How to build the BAIFAI compiler": "/start/#1-build-the-cli",
 		"typed holes":                      "/docs/language/#first-class-typed-holes-hole",
 		"how do i inspect a typed hole":    "/agents/#inspect-a-typed-hole",
