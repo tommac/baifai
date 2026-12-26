@@ -559,48 +559,96 @@ fn delimiter_repair_reports_the_only_passing_earlier_candidate() {
     assert!(decode_compact_wire(wrong.as_bytes()).is_err());
 }
 
+// `self_build` lowers compact source with the Rust front end. This runs
+// `lower_bfc` of toolchain/compact.bfc itself on the VM.
 #[test]
-fn delimiter_repairs_batch_and_ambiguous_in_baifai_frontend() {
-    let pin = std::env::var_os("BAIFAI_COMPILER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo_root().join("target/baifai/rebuilt.bf"));
-    let guest = std::fs::read(pin).expect("BAIFAI compiler with closer recovery");
-    let build = |source: &str| {
-        baifai::selfhost::self_build(&guest, source.as_bytes(), 9_000_000_000, false, false)
+fn delimiter_repairs_are_the_same_in_the_baifai_frontend() {
+    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    let run = thread.spawn(compare_delimiter_repairs).unwrap();
+    run.join().unwrap();
+}
+
+fn compare_delimiter_repairs() {
+    use baifai::vm::{RuntimeValue, Vm};
+    let source = std::fs::read(repo_root().join("toolchain/compact.bfc")).unwrap();
+    let frontend = Compiler::without_cache().compile_wire(&source, "compact.bfc");
+    assert!(frontend.success(), "{:?}", frontend.diagnostics);
+    let module = frontend.module.unwrap();
+    let mut config = VmConfig::pure_default();
+    config.max_steps = 2_000_000_000;
+    let guest = |source: &str| {
+        let mut vm = Vm::new(&module, config.clone(), None);
+        let lower = module.resolve_node("lower_bfc").unwrap();
+        match vm.eval_function(lower, vec![RuntimeValue::str(source.to_owned())]) {
+            Ok(RuntimeValue::Sum {
+                tag: 0, payload, ..
+            }) => match &*payload {
+                RuntimeValue::Str(text) => {
+                    serde_json::from_str::<serde_json::Value>(text).expect("a JSON diagnostic")
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{source}: malformed input must be refused: {other:?}"),
+        }
     };
 
-    let batch = "!bf2 batch\nfn f 1:(w+ $0 1))\nfn g 1:(w- $0 1))\n";
-    let errors = build(batch).err().expect("malformed batch input must fail");
-    let repairs = errors[0].details["repairs"].as_array().unwrap();
-    assert_eq!(repairs.len(), 2);
-    assert!(repairs
-        .iter()
-        .all(|repair| repair["candidates"].as_array().unwrap().len() == 1));
-    assert!(errors[0].details["repair"].is_object());
+    let g = "fn g(I)->I:(w+ $0 1))\n";
+    let earlier =
+        "fn ok(I I I)->B:(if true (& (< $0 200) (> $0 9)) (& (== $1 7) (== $1 8)) (== $2 9)))\n";
+    let ambiguous = "(I I)->B:(let ((a (bits $0 0 8))) (& (< a 200) (> a 9)) (== $1 7)))\n";
+    let many = (0..8)
+        .map(|i| format!("fn ok{i}{ambiguous}"))
+        .collect::<String>();
+    let filler = (0..200)
+        .map(|i| format!("fn k{i}(I)->I:(w+ $0 (w* $0 {i}))\n"))
+        .collect::<String>();
+    // (source, number of repaired closers)
+    let cases = [
+        (format!("fn f 1:(w+ $0 1))\n{g}"), 2),
+        (format!("fn ok{ambiguous}"), 1),
+        (earlier.to_owned(), 0),
+        // The first body needs an earlier closer than the one displayed, and
+        // that shows only after the next body was reached.
+        (format!("{earlier}{g}"), 2),
+        (format!("fn f(I I)->B:(== (w+ $0 $1) (if (< $0 2)) $0 $1))\n{g}"), 2),
+        (format!("{g}{earlier}fn h(I)->I:(w+ $0 1))\n"), 3),
+        ("fn f 1:(w+ $0 1)))".to_owned(), 2),
+        ("fn f(I I)->B:(& (& (& (< $0 9) (< $0 5)) (& (< $0 3) (< $0 2))) (& (== $1 2)) (if (< $0 2) (< $0 7)) (< $0 1))))\n".to_owned(), 2),
+        (many.clone(), 8),
+        // The second damaged body is thousands of tokens away.
+        (format!("{g}{filler}fn h(I)->I:(w+ $0 1))\n"), 2),
+        // Nothing passes here, and the search has to stop at its limit.
+        (format!("{many}fn z(I)->I:(nosuch $0)\n"), 0),
+    ];
+    for (body, repaired) in cases {
+        let source = format!("!bf2 parity\n{body}");
+        let host = &decode_compact_wire(source.as_bytes()).unwrap_err()[0];
+        let guest = guest(&source);
+        assert_eq!(guest["code"], host.code, "{source}");
+        assert_eq!(guest["alias"], serde_json::json!(host.alias), "{source}");
+        assert_eq!(
+            guest["details"],
+            serde_json::json!(host.details),
+            "{source}"
+        );
+        let repairs = host.details.get("repairs").and_then(|r| r.as_array());
+        assert_eq!(repairs.map_or(0, Vec::len), repaired, "{source}");
+    }
+}
 
-    let ambiguous = "!bf2 ambiguous\nfn ok(I I)->B:(let ((a (bits $0 0 8))) (& (< a 200) (> a 9)) (== $1 7)))\n";
-    let errors = build(ambiguous)
-        .err()
-        .expect("malformed ambiguous input must fail");
-    assert!(!errors[0].details.contains_key("repair"));
-    let candidates = errors[0].details["repairs"][0]["candidates"]
-        .as_array()
-        .unwrap();
-    let positions = candidates
-        .iter()
-        .map(|candidate| (candidate["line"].as_u64(), candidate["col"].as_u64()))
-        .collect::<Vec<_>>();
-    assert_eq!(positions, [(Some(2), Some(59)), (Some(2), Some(70))]);
-
-    let earlier = "!bf2 earlier\nfn ok(I I I)->B:(if true (& (< $0 200) (> $0 9)) (& (== $1 7) (== $1 8)) (== $2 9)))\n";
-    let errors = build(earlier)
-        .err()
-        .expect("malformed earlier-candidate input must fail");
-    assert_eq!(
-        errors[0].details["repair"]["byte"],
-        earlier.find(") (== $2").unwrap()
-    );
-    assert!(!errors[0].details.contains_key("repairs"));
+#[test]
+fn dependent_repairs_in_one_body_are_never_called_unique() {
+    // Four sets of two deletions pass here, and holding one of them shows one.
+    let bad = "!bf2 r\nfn f(I I)->B:(& (& (& (< $0 9) (< $0 5)) (& (< $0 3) (< $0 2))) (& (== $1 2)) (if (< $0 2) (< $0 7)) (< $0 1))))\nfn g(I)->I:(w+ $0 1))\n";
+    let details = decode_compact_wire(bad.as_bytes()).unwrap_err()[0]
+        .details
+        .clone();
+    assert!(!details.contains_key("repair"));
+    let repairs = details["repairs"].as_array().unwrap();
+    assert_eq!(repairs.len(), 3);
+    assert_eq!(repairs[0]["exhaustive"], false);
+    assert_eq!(repairs[1]["exhaustive"], false);
+    assert!(repairs[2].get("exhaustive").is_none());
 }
 
 #[test]

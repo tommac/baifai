@@ -6382,15 +6382,12 @@ fn original_byte_loop(I [I] I)->I ~ (ssub (list_len $1) $2):
   (if (>= $2 (list_len $1)) $0
     (if (<= (get_or $1 $2 0) $0)
       (@original_byte_loop (+ $0 1) $1 (+ $2 1)) $0))
-fn span_at_byte([Tok] I I)->O<Span> ~ (ssub (list_len $0) $1):
-  (if (>= $1 (list_len $0)) (none O<Span>)
-    (let ((sp (.3 (@tok_get $0 $1))))
-      (if (== (.2 sp) $2) (some sp) (@span_at_byte $0 (+ $1 1) $2))))
+fn span_step(O<Span> Tok I)->O<Span>:(if (== (.2 (.3 $1)) $2) (some (.3 $1)) $0)
 fn original_span(S Span [I])->(+ S Span):
   (match (@lex_compact $0)
     ((e) (err e))
     ((toks)
-      (match (@span_at_byte toks 0 (@original_byte_loop (.2 $1) $2 0))
+      (match (fold toks (none O<Span>) @span_step (@original_byte_loop (.2 $1) $2 0))
         ((_) (err "a recovered closer has no original position"))
         ((sp) (ok sp)))))
 
@@ -6404,55 +6401,74 @@ fn recovery_step(S S [(* S Bytes)] {S Bytes})->(+ S O<RCloser>):
         ((e) (err e))
         ((_) (ok (none O<RCloser>))))))
 
-; Try the displayed closer first, then earlier ones when it leaves another
-; error. Every recursive step spends fuel, including backtracking to a new run.
-fn recover_closers_loop(S S [(* S Bytes)] {S Bytes} [Tok] [RCloser] [I] RCloser I I)->(+ S RRecovery) ~ $9:
-  (if (<= $9 0) (err "closer recovery fuel exhausted")
-    (if (< $8 0) (err "no closer recovery compiles")
-      (let ((tok (@tok_get $4 $8))
-            (sp (.3 tok))
-            (tb (.2 sp))
-            (last (get_or $6 (- (list_len $6) 1) -1))
-            (skip (| (!= (.0 tok) 1)
-                    (| (< tb (.2 (.1 $7)))
-                      (| (> tb (.2 (.2 $7)))
-                        (| (<= tb last)
-                          (| (! (@str_ends_with (@s_slice $0 0 tb) ")"))
-                            (@str_starts_with (@s_slice $0 (+ tb 1) (str_len $0)) "?"))))))))
-        (if skip
-          (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1))
-          (let ((trial (list_push $6 tb))
-                (candidate (@delete_positions_rev $0 trial (list_len trial)))
-                (step (@recovery_step candidate $1 $2 $3)))
-            (match step
-              ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
+; The closers whose deletion can repair a body: each follows another ')' and has no '?' after it.
+fn repairable_step([Span] Tok Bytes)->[Span]:
+  (let ((tb (.2 (.3 $1))))
+    (if (& (== (.0 $1) 1) (& (== (@b_at $2 (- tb 1)) 41) (!= (@b_at $2 (+ tb 1)) 63)))
+      (list_push $0 (.3 $1)) $0))
+fn repairable_closers([Tok] S)->[Span]:(fold $0 (list_new Span) @repairable_step (str_to_bytes $1))
+fn count_upto(I Span I)->I:(if (<= (.2 $1) $2) (+ $0 1) $0)
+fn last_of_run([Span] I [Span])->[Span]:
+  (let ((sp (get_or $2 $1 (tup 1 1 -1))))
+    (if (== (.2 (get_or $2 (+ $1 1) (tup 1 1 -1))) (+ (.2 sp) 1)) $0 (list_push $0 sp)))
+fn closer_before([Span] I)->I:
+  (.2 (get_or $0 (- (fold $0 0 @count_upto (- $1 1)) 1) (tup 1 1 -1)))
+fn push_closer_at([RCloser] I [RCloser])->[RCloser]:
+  (match (list_get $2 $1) ((_) $0) ((x) (list_push $0 x)))
+fn below(I I)->B:(< $0 $1)
+
+; A search for the closers to delete: the repaired bodies, the closers deleted in
+; them, the body at hand, the closer to try in it, the attempts left, and 0 while
+; it runs, 1 when all is repaired or 2 when nothing is.
+type RSearch = (* [RCloser] [I] RCloser I I I)
+
+; The next damaged body in the coordinates of the original text, if its closer can be repaired.
+fn next_closer(S [Span] RCloser [I] I)->(+ S RCloser):
+  (let ((open (@original_span $0 (.1 $2) $3)?)
+        (close (@original_span $0 (.2 $2) $3)?)
+        (cb (.2 close)))
+    (if (& (> cb $4) (== (@closer_before $1 (+ cb 1)) cb))
+      (ok (tup (.0 $2) open close))
+      (err "the closer is not adjacent to another closer")))
+
+; Try the displayed closer first, then earlier ones. When none is left for a body,
+; take back the deletion before it and go on from there. $6 has the closers that can
+; be deleted and $7 the last of each run of them: within a run every deletion gives
+; the same text. src/compact.rs tries the same closers in the same order with the
+; same limit, so both give the same hints. A step tries one closer or takes one
+; back, in a fold, since a recursion this long exceeds the call depth.
+fn recovery_search(RSearch I S S [(* S Bytes)] {S Bytes} [Span] [Span])->RSearch:
+  (if (!= (.5 $0) 0) $0
+    (let ((bodies (.0 $0)) (removed (.1 $0)) (body (.2 $0)) (tb (.3 $0)) (left (.4 $0))
+          (last (get_or removed (- (list_len removed) 1) -1)))
+      (if (| (< tb (.2 (.1 body))) (<= tb last))
+        (match (list_get bodies (- (list_len bodies) 1))
+          ((_) (tup bodies removed body tb left 2))
+          ((prior)
+            (tup (fold (range 0 (- (list_len bodies) 1)) (list_new RCloser) @push_closer_at bodies)
+              (filter removed @below last) prior (@closer_before $7 last) left 0)))
+        (if (<= left 0) (tup bodies removed body tb left 2)
+          (let ((trial (list_push removed tb))
+                (failed (tup bodies removed body (@closer_before $7 tb) (- left 1) 0)))
+            (match (@recovery_step (@delete_positions_rev $2 trial (list_len trial)) $3 $4 $5)
+              ((_) failed)
               ((outcome)
                 (match outcome
-                  ((_) (ok (tup (list_push $5 $7) trial)))
+                  ((_) (tup (list_push bodies body) trial body tb left 1))
                   ((raw)
-                    (match (@original_span $0 (.1 raw) trial)
-                      ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
-                      ((open)
-                        (match (@original_span $0 (.2 raw) trial)
-                          ((_) (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1)))
-                          ((close)
-                            (let ((cb (.2 close)))
-                              (if (| (<= cb tb)
-                                     (| (! (@str_ends_with (@s_slice $0 0 cb) ")"))
-                                        (@str_starts_with (@s_slice $0 (+ cb 1) (str_len $0)) "?")))
-                                (@recover_closers_loop $0 $1 $2 $3 $4 $5 $6 $7 (- $8 1) (- $9 1))
-                                (@recover_closers_loop $0 $1 $2 $3 $4
-                                  (list_push $5 $7) trial (tup (.0 raw) open close)
-                                  (- (list_len $4) 1) (- $9 1)))))))))))))))))
+                    (match (@next_closer $2 $6 raw trial tb)
+                      ((_) failed)
+                      ((next) (tup (list_push bodies body) trial next (.2 (.2 next)) (- left 1) 0))))))))))))
 fn recover_closers(S S [(* S Bytes)] {S Bytes} RCloser)->(+ S RRecovery):
   (let ((cb (.2 (.2 $4)))
-        (pre (@s_slice $0 0 cb))
-        (post (@s_slice $0 (+ cb 1) (str_len $0)))
-        (toks (@lex_compact $0)?))
-    (if (| (! (@str_ends_with pre ")")) (@str_starts_with post "?"))
+        (toks (@lex_compact $0)?)
+        (closers (@repairable_closers toks $0))
+        (runs (fold (range 0 (list_len closers)) (list_new Span) @last_of_run closers)))
+    (if (!= (@closer_before closers (+ cb 1)) cb)
       (err "the closer is not adjacent to another closer")
-      (@recover_closers_loop $0 $1 $2 $3 toks (list_new RCloser) (list_new I) $4
-        (- (list_len toks) 1) 1000000)))
+      (let ((found (fold (range 0 1024) (tup (list_new RCloser) (list_new I) $4 cb 512 0)
+                     @recovery_search $0 $1 $2 $3 closers runs)))
+        (if (== (.5 found) 1) (ok (tup (.0 found) (.1 found))) (err "no closer recovery compiles")))))
 
 fn replace_position([I] I I)->[I]:
   (match (list_set $0 $1 $2) ((_) $0) ((xs) xs))
@@ -6492,13 +6508,22 @@ fn repair_candidate_json(S Span)->S:
       ",\"col\":" (i64_to_str (- (.1 $1) 1)) ",\"delete\":\")\",\"line\":")
     (i64_to_str (.0 $1)) "}")
 fn candidate_json_step([S] Span S)->[S]:(list_push $0 (@repair_candidate_json $2 $1))
-fn repair_item_json(RRepair S)->S:
-  (@cat3
+; Two surplus closers in one body depend on each other: each list holds the other
+; deletions still, so another set may pass too, and none of them is called unique.
+fn same_body(I RRepair I)->I:(if (== (.2 (.1 $1)) $2) (+ $0 1) $0)
+fn shares_body([RRepair] RRepair)->B:(> (fold $0 0 @same_body (.2 (.1 $1))) 1)
+fn sole_repair([RRepair])->B:
+  (match (list_get $0 0)
+    ((_) false)
+    ((r) (& (== (list_len (.3 r)) 1) (! (@shares_body $0 r)))))
+fn repair_item_json(RRepair S B)->S:
+  (@cat4
     (@cat7 "{\"alias\":" (@json_quote (.0 $0)) ",\"body_open\":" (@span_json (.1 $0))
       ",\"candidates\":[" (@join_strs (fold (.3 $0) (list S) @candidate_json_step $1) 0 "," "")
-      "],\"unexpected\":")
+      "]")
+    (if $2 ",\"exhaustive\":false,\"unexpected\":" ",\"unexpected\":")
     (@span_json (.2 $0)) "}")
-fn repair_item_step([S] RRepair S)->[S]:(list_push $0 (@repair_item_json $1 $2))
+fn repair_item_step([S] RRepair S [RRepair])->[S]:(list_push $0 (@repair_item_json $1 $2 (@shares_body $3 $1)))
 fn first_repair_byte([RRepair])->I:
   (.2 (get_or (.3 (get_or $0 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span)))) 0 (tup 1 1 0)))
 
@@ -6513,14 +6538,12 @@ fn closer_repair_details(S S [(* S Bytes)] {S Bytes} RCloser)->O<S>:
             ((_) (none O<S>))
             ((rs)
               (let ((hash (@sha256_hex (str_to_bytes $0)))
-                    (one (& (== (list_len rs) 1)
-                            (== (list_len (.3 (get_or rs 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span))))) 1))))
-                (if one
+                    (sole (@sole_repair rs)))
+                (if (& sole (== (list_len rs) 1))
                   (some (@unique_repair hash (@first_repair_byte rs)))
                   (some (str_concat
-                    (if (== (list_len (.3 (get_or rs 0 (tup "" (tup 1 1 0) (tup 1 1 0) (list_new Span))))) 1)
-                      (@unique_repair hash (@first_repair_byte rs)) "")
-                    (@cat3 ",\"repairs\":[" (@join_strs (fold rs (list S) @repair_item_step hash) 0 "," "") "]")))))))))))
+                    (if sole (@unique_repair hash (@first_repair_byte rs)) "")
+                    (@cat3 ",\"repairs\":[" (@join_strs (fold rs (list S) @repair_item_step hash rs) 0 "," "") "]")))))))))))
 
 fn parse_compact_top(S S {S Bytes} S)->(+ S ParsedTop):
   (let ((toks (@lex_compact $0)?)

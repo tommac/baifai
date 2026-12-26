@@ -6978,9 +6978,14 @@ fn original_span(src: &str, candidate: Span, removed: &[usize]) -> Option<Span> 
         .map(|token| token.span)
 }
 
+// A module with ambiguous closers and an unrelated error has exponentially many
+// recoveries, none of which passes. toolchain/compact.bfc has the same limit.
+const CLOSER_RECOVERY_ATTEMPTS: usize = 512;
+
 // Recover at independent function boundaries without changing the actual input.
 // Backtrack when the displayed closer is not the one whose deletion repairs the
 // declaration. Only a completely compiling recovery earns repair hints.
+// toolchain/compact.bfc tries the same closers in the same order.
 fn recover_closers_from(
     src: &str,
     active_genes: &[&LoadedGene],
@@ -6991,18 +6996,22 @@ fn recover_closers_from(
     fuel: &mut usize,
 ) -> Option<(Vec<RecoveredCloser>, Vec<usize>)> {
     for &span in closers.iter().rev() {
-        if *fuel == 0 {
-            return None;
-        }
-        *fuel -= 1;
         if span.byte < current.open.byte
             || span.byte > current.close.byte
             || removed.last().is_some_and(|&byte| byte >= span.byte)
             || !src[..span.byte].ends_with(')')
             || src[span.byte + 1..].starts_with('?')
+            // Deletions within one run give the same text: try only the last.
+            || (span.byte < current.close.byte
+                && src[span.byte + 1..].starts_with(')')
+                && !src[span.byte + 2..].starts_with('?'))
         {
             continue;
         }
+        if *fuel == 0 {
+            return None;
+        }
+        *fuel -= 1;
         let mut trial = removed.clone();
         trial.push(span.byte);
         let candidate = without_closers(src, &trial);
@@ -7070,7 +7079,7 @@ fn recover_closers(
         Vec::new(),
         Vec::new(),
         first,
-        &mut 1_000_000,
+        &mut { CLOSER_RECOVERY_ATTEMPTS },
     )
 }
 
@@ -7133,7 +7142,17 @@ fn trailing_paren(
         }
         all_candidates.push(candidates);
     }
-    if recovered.len() == 1 && all_candidates[0].len() == 1 {
+    // Two surplus closers in one body depend on each other. Each list holds the
+    // other deletions still, so another set may pass and none is called unique.
+    let shares_body = |item: &RecoveredCloser| {
+        recovered
+            .iter()
+            .filter(|other| other.open.byte == item.open.byte)
+            .count()
+            > 1
+    };
+    let sole = all_candidates[0].len() == 1 && !shares_body(&recovered[0]);
+    if recovered.len() == 1 && sole {
         return error.detail(
             "repair",
             serde_json::json!({
@@ -7146,7 +7165,7 @@ fn trailing_paren(
         .iter()
         .zip(&all_candidates)
         .map(|(item, candidates)| {
-            serde_json::json!({
+            let mut repair = serde_json::json!({
                 "alias": item.alias,
                 "body_open": location(item.open),
                 "unexpected": location(item.close),
@@ -7157,11 +7176,15 @@ fn trailing_paren(
                     "delete": ")",
                     "line": span.line
                 })).collect::<Vec<_>>()
-            })
+            });
+            if shares_body(item) {
+                repair["exhaustive"] = false.into();
+            }
+            repair
         })
         .collect::<Vec<_>>();
     let mut error = error.detail("repairs", serde_json::Value::Array(repairs));
-    if all_candidates[0].len() == 1 {
+    if sole {
         error = error.detail(
             "repair",
             serde_json::json!({
