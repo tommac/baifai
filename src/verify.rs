@@ -14,8 +14,8 @@
 
 use crate::diagnostic::Diagnostic;
 use crate::ir::{
-    CallTarget, InstOp, Module, Node, NodeId, NodeKind, Operand, Region, Terminator, Type,
-    VerificationCert,
+    CallTarget, GuardedFn, InstOp, Module, Node, NodeId, NodeKind, Operand, Region, Terminator,
+    Type, VerificationCert,
 };
 use crate::vm::{FnEvalOutcome, RuntimeValue, Vm, VmConfig};
 use serde::{Deserialize, Serialize};
@@ -75,19 +75,9 @@ pub struct TotalProofReport {
     pub verified_effectful_fn_count: usize,
     pub passed_compile_time_tests: usize,
     pub reports: Vec<NodeVerifyReport>,
-    /// The functions with permission that perform a guarded effect.
-    #[serde(default)]
-    pub guarded: Vec<GuardedFn>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GuardedFn {
-    pub effect: String,
-    pub node_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alias: Option<String>,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeVerifyReport {
     pub node_id: String,
@@ -108,6 +98,57 @@ const E_EMPTY_MODULE: &str = "E_EMPTY_MODULE";
 /// can inspect already-issued callee `Proven` certificates.
 pub fn verify_module(module: &mut Module, opts: &VerifyOptions) -> Vec<NodeVerifyReport> {
     verify_module_with_trusted_certs(module, opts, &BTreeMap::new())
+}
+
+/// The functions that `verify_module` doesn't look at, by their names, and what each has instead of a proof.
+pub fn skipped_fns(module: &Module) -> Vec<(String, NodeId, &'static str)> {
+    let why = |n: &Node| match n.has_holes() {
+        true => Some("it still has holes"),
+        false if touches_outside(n) => Some("it has effects"),
+        false => None,
+    };
+    let fns = module.nodes.iter().filter(|(_, n)| n.kind == NodeKind::Fn);
+    let mut found: Vec<_> = fns
+        .filter_map(|(id, n)| Some((module.label(id), *id, why(n)?)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Names in the reply of `verify_module` what it didn't look at.
+pub fn name_skipped(reply: &mut Value, module: &Module) {
+    let names: Vec<String> = skipped_fns(module).into_iter().map(|f| f.0).collect();
+    if !names.is_empty() {
+        reply["skipped"] = json!(names);
+    }
+}
+
+/// Whether the author wrote a function. The ones that a front end adds are in every module that it makes.
+fn has_functions(module: &Module) -> bool {
+    let written = module.written();
+    let is_fn = |id: &NodeId| module.nodes[id].kind == NodeKind::Fn;
+    written.keys().any(is_fn)
+}
+
+/// The refusal of what `verify_module` doesn't look at, where every function has to be proven, and of a module without one.
+pub fn skipped_diagnostics(module: &Module) -> Vec<Diagnostic> {
+    if !has_functions(module) {
+        let nothing = "there is no function to prove (--require-proven)";
+        return vec![Diagnostic::error(E_EMPTY_MODULE, nothing)];
+    }
+    let refusal = |(name, id, why): (String, NodeId, &str)| {
+        let hint = match why {
+            "it has effects" => ", and only 'check --strict-total' looks at such functions",
+            _ => "",
+        };
+        Diagnostic::error(
+            "E_UNPROVEN",
+            format!("function '{name}' has no proof (--require-proven): {why}{hint}"),
+        )
+        .node(id.to_hex())
+        .alias_opt(module.primary_alias(&id))
+    };
+    skipped_fns(module).into_iter().map(refusal).collect()
 }
 
 /// Orders functions so that each comes after those it calls. Mutual recursion stays together.
@@ -131,6 +172,83 @@ fn callees_first(module: &Module, ids: &[NodeId]) -> Vec<NodeId> {
         .collect()
 }
 
+/// One that only may not end doesn't touch the outside.
+fn touches_outside(node: &Node) -> bool {
+    let mut effects = node.effects.iter();
+    effects.any(|e| *e != crate::ir::Effect::Diverge)
+}
+
+fn effectful_fns(module: &Module) -> Vec<NodeId> {
+    let provable = |n: &Node| n.kind == NodeKind::Fn && touches_outside(n) && !n.has_holes();
+    let found = module.nodes.iter().filter(|(_, n)| provable(n));
+    found.map(|(&id, _)| id).collect()
+}
+
+/// Proves that in functions with effects nothing can fail but the outside. Callers of such a function
+/// rely on its contract, so it has to be proven before them. The proofs, which `module.certs` gets,
+/// assume that the host grants the effect. Returns how many hold, and a refusal for each other.
+fn prove_effectful_fns(
+    module: &mut Module,
+    trusted_proven: &BTreeMap<NodeId, VerificationCert>,
+) -> (usize, Vec<Diagnostic>) {
+    let mut proven = 0;
+    let mut refused = Vec::new();
+    for id in callees_first(module, &effectful_fns(module)) {
+        if let Some(cert) = trusted_proven.get(&id) {
+            module.certs.insert(id, cert.clone());
+            proven += 1;
+            continue;
+        }
+        let node = &module.nodes[&id];
+        let mut proof = try_prove_with_adt_cfg_scalarizer_ext(node, module, true);
+        if proof == Proof::Unproven {
+            proof = try_prove_by_measure_induction(node, module);
+        }
+        if proof == Proof::Proven && excludes_every_input(module, node) {
+            proof = Proof::PreUnsat;
+        }
+        let (code, message) = match proof {
+            Proof::Proven => {
+                proven += 1;
+                let cert = VerificationCert::Proven {
+                    tier: 1,
+                    solver: "native-effects".to_owned(),
+                };
+                module.certs.insert(id, cert);
+                continue;
+            }
+            Proof::PreUnsat => (
+                E_PRE_UNSAT,
+                "no input satisfies the precondition, so there is nothing to prove",
+            ),
+            Proof::Unproven => (
+                "E_TOTAL_UNPROVEN_EFFECT_FN",
+                "strict total mode could not prove effectful function free of arithmetic/contract traps",
+            ),
+        };
+        refused.push(
+            Diagnostic::error(code, message)
+                .node(id.to_hex())
+                .alias_opt(module.primary_alias(&id)),
+        );
+    }
+    (proven, refused)
+}
+
+/// The proof of each function that has one, with all tactics of the strict gate. Those of
+/// `trusted_proven` are taken as they are. Unlike the gate this says something about a module with a
+/// function that the gate refuses, too.
+pub fn proofs(
+    module: &mut Module,
+    trusted_proven: &BTreeMap<NodeId, VerificationCert>,
+) -> BTreeMap<NodeId, VerificationCert> {
+    verify_module_with_trusted_certs(module, &VerifyOptions::strict_total(), trusted_proven);
+    prove_effectful_fns(module, trusted_proven);
+    let mut certs = std::mem::take(&mut module.certs);
+    certs.retain(|_, cert| matches!(cert, VerificationCert::Proven { .. }));
+    certs
+}
+
 /// Counts `trusted_proven` as checked in this run. A caller that read it from a file has to clear
 /// `proofs_checked` afterwards.
 pub fn verify_module_with_trusted_certs(
@@ -147,11 +265,8 @@ pub fn verify_module_with_trusted_certs(
         .nodes
         .iter()
         .filter_map(|(id, node)| {
-            let pure_io = node
-                .effects
-                .iter()
-                .all(|e| *e == crate::ir::Effect::Diverge);
-            (node.kind == NodeKind::Fn && pure_io && !node.has_holes()).then_some(*id)
+            (node.kind == NodeKind::Fn && !touches_outside(node) && !node.has_holes())
+                .then_some(*id)
         })
         .collect();
 
@@ -295,16 +410,51 @@ fn confirm_proof(
             failure_code,
             counterexample,
             diagnostic,
-        }) if failure_code != "E_RESOURCE" => VerificationCert::Refuted {
+        }) => VerificationCert::Refuted {
             failure_code,
             counterexample,
             diagnostic: Box::new(diagnostic.detail("overruled_proof", solver)),
         },
+        AdversarialOutcome::PassedSample(0) | AdversarialOutcome::ExhaustedAll(0)
+            if excludes_every_input(module, node) =>
+        {
+            unsatisfiable_pre_cert()
+        }
         _ => VerificationCert::Proven {
             tier: 1,
             solver: solver.to_owned(),
         },
     }
+}
+
+/// Whether the precondition can be shown to admit no input, whatever the function does with one.
+/// Only worth asking when no sample met it.
+fn excludes_every_input(module: &Module, node: &Node) -> bool {
+    if node.pre.is_none() {
+        return false;
+    }
+    let nothing = Region {
+        blocks: vec![crate::ir::Block {
+            params: vec![],
+            is_loop: false,
+            inv: None,
+            dec: None,
+            insts: vec![],
+            term: Terminator::Ret(Operand::Unit),
+        }],
+    };
+    let probe = Node {
+        return_type: Type::Unit,
+        effects: crate::ir::Effects::default(),
+        dec: None,
+        post: None,
+        body: Some(nothing),
+        scc_members: vec![],
+        ..node.clone()
+    };
+    try_prove_with_dbm_ext(&probe, true) == Proof::PreUnsat
+        || try_prove_with_tuple_scalarize_tactic(&probe, module, 0) == Proof::PreUnsat
+        || try_prove_with_adt_cfg_scalarizer(&probe, module) == Proof::PreUnsat
 }
 
 /// A contract that admits no input is a mistake in the contract. Nothing was proven.
@@ -356,6 +506,9 @@ pub fn verify_single_fn(
     let tested_cases = match run_adversarial_search(module, node, &param_bounds, opts) {
         AdversarialOutcome::Refuted(cert) => return cert,
         AdversarialOutcome::ExhaustedAll(0) if node.pre.is_some() => {
+            return unsatisfiable_pre_cert();
+        }
+        AdversarialOutcome::PassedSample(0) if excludes_every_input(module, node) => {
             return unsatisfiable_pre_cert();
         }
         AdversarialOutcome::ExhaustedAll(n) => {
@@ -888,6 +1041,16 @@ fn has_unmodeled_checks(node: &Node) -> bool {
             .regions()
             .into_iter()
             .any(|(_, r)| r.blocks.iter().any(|b| b.inv.is_some()))
+}
+
+/// True if nothing in this run has shown that the function keeps its own postcondition. Putting its
+/// body in the place of a call doesn't show it either.
+fn may_break_own_post(module: &Module, callee: &Node) -> bool {
+    callee.post.is_some()
+        && !matches!(
+            module.certs.get(&callee.id),
+            Some(VerificationCert::Proven { .. })
+        )
 }
 
 fn region_branch_splits(region: &Region) -> usize {
@@ -2345,11 +2508,9 @@ const MAX_SAMPLE_PARTS: usize = 1 << 16;
 /// inputs are tried the usual limit applies, since that is a proof.
 const MAX_SAMPLE_TEXT: usize = 1 << 24;
 
-/// Whether a run that failed says nothing about its input, since it reached a limit.
-fn undecided(node: &Node, failure: &Diagnostic) -> bool {
+/// Whether a run that failed says nothing about its input, since it reached a limit of the search.
+fn undecided(failure: &Diagnostic) -> bool {
     failure.code == "E_RESOURCE"
-        && (!node.effects.contains(&crate::ir::Effect::Diverge)
-            || failure.details.get("resource") == Some(&json!("text")))
 }
 
 fn exact_domain_values(ty: &Type, i64_bound: Option<(i64, i64)>) -> Option<Vec<RuntimeValue>> {
@@ -2616,7 +2777,7 @@ fn run_adversarial_search(
                 FnEvalOutcome::PreRejected => {}
                 FnEvalOutcome::Returned(_) => admissible_tested += 1,
                 FnEvalOutcome::Failed(diag) => {
-                    if undecided(node, &diag) {
+                    if undecided(&diag) {
                         // A resource limit leaves this input undecided. Keep looking
                         // for a concrete failure on the rest of the finite grid.
                         incomplete = true;
@@ -2692,7 +2853,7 @@ fn run_adversarial_search(
             FnEvalOutcome::PreRejected => {}
             FnEvalOutcome::Returned(_) => admissible_tested += 1,
             FnEvalOutcome::Failed(diag) => {
-                if undecided(node, &diag) {
+                if undecided(&diag) {
                     continue;
                 }
                 return AdversarialOutcome::Refuted(make_refuted_cert(&args, diag));
@@ -3258,6 +3419,45 @@ fn lower_region_smt2(
     Some((final_ret_sym, traps))
 }
 
+fn start_solver(program: &str) -> std::io::Result<std::process::Child> {
+    let mut cmd = Command::new(program);
+    if program.contains("z3") {
+        cmd.arg("-in");
+    } else if program.contains("cvc5") {
+        cmd.arg("--lang=smt2");
+    }
+    let (stdin, stdout) = (Stdio::piped(), Stdio::piped());
+    cmd.stdin(stdin)
+        .stdout(stdout)
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Asks the solver a question with a known answer, so that a program that can't be started, or that
+/// is no solver, doesn't pass for one that found nothing.
+pub fn check_solver(program: &str) -> Result<(), Diagnostic> {
+    let refuse = |why: String| {
+        let message = format!("the solver '{program}' can't be used: {why}");
+        Diagnostic::error("E_UNAVAILABLE", message)
+    };
+    let mut child = start_solver(program).map_err(|e| refuse(e.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"(set-logic QF_BV)\n(check-sat)\n");
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| refuse(e.to_string()))?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    let first = said.lines().next().unwrap_or_default().trim();
+    if first == "sat" {
+        return Ok(());
+    }
+    let said: String = first.chars().take(80).collect();
+    Err(refuse(format!(
+        "it answered '{said}' to a query that is 'sat'"
+    )))
+}
+
 /// The refutation of a function by the input that a solver proposes, if it really fails there.
 fn solver_counterexample(
     module: &Module,
@@ -3266,18 +3466,7 @@ fn solver_counterexample(
     query: &str,
     opts: &VerifyOptions,
 ) -> Option<VerificationCert> {
-    let mut cmd = Command::new(solver_bin);
-    if solver_bin.contains("z3") {
-        cmd.arg("-in");
-    } else if solver_bin.contains("cvc5") {
-        cmd.arg("--lang=smt2");
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child = start_solver(solver_bin).ok()?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(query.as_bytes());
@@ -3294,7 +3483,7 @@ fn solver_counterexample(
         let (outcome, _) =
             Vm::new(module, vm_cfg, None).eval_function_for_verify(node, args.clone());
         match outcome {
-            FnEvalOutcome::Failed(diag) if !undecided(node, &diag) => {
+            FnEvalOutcome::Failed(diag) if !undecided(&diag) => {
                 return Some(make_refuted_cert(&args, diag));
             }
             _ => {}
@@ -3798,6 +3987,7 @@ impl<'a> ScalarBuilder<'a> {
                 if callee.is_recursive()
                     || !callee.effects.is_empty()
                     || has_unmodeled_checks(callee)
+                    || may_break_own_post(self.module, callee)
                 {
                     if self.allow_opaque_approx && callee.return_type == Type::Bool {
                         return Some(FlatVal::Scalar(Operand::Bool(true)));
@@ -4913,8 +5103,7 @@ impl<'a> AdtCfgBuilder<'a> {
                     self.module.certs.get(cid),
                     Some(VerificationCert::Proven { .. })
                 );
-                // Inlining doesn't show that the callee keeps its own postcondition.
-                if self.contracts && !callee_proven {
+                if (self.contracts && !callee_proven) || may_break_own_post(self.module, callee) {
                     return false;
                 }
                 if (self.prefer_modular_proven
@@ -6541,7 +6730,7 @@ fn fold_step(node: &Node) -> Option<(NodeId, bool)> {
 /// 2. Forbids `Effect::Diverge` (all loops and recursion must be provably terminating),
 /// 3. Requires 100% of pure `fn` declarations to earn deductive `VerificationCert::Proven`,
 /// 4. Requires all effectful `fn` entrypoints to be proven free of arithmetic/contract/explicit traps,
-/// 5. Executes all pure `test` declarations at compile time and requires 100% pass.
+/// 5. Executes every `test` that mocks all its effects or has none, and requires 100% pass. The others are named in `module.not_run`.
 pub fn verify_total_proof_gate(module: &mut Module, opts: &VerifyOptions) -> TotalProofReport {
     verify_total_proof_gate_with_trusted_certs(module, opts, &BTreeMap::new())
 }
@@ -6594,7 +6783,6 @@ pub fn verify_total_proof_gate_with_trusted_certs(
             verified_effectful_fn_count: 0,
             passed_compile_time_tests: 0,
             reports: Vec::new(),
-            guarded: Vec::new(),
             diagnostics: diags,
         };
     }
@@ -6624,7 +6812,6 @@ pub fn verify_total_proof_gate_with_trusted_certs(
 
     let mut total_fn_count = 0usize;
     let mut proven_pure_fn_count = 0usize;
-    let mut verified_effectful_fn_count = 0usize;
 
     for (id, node) in &module.nodes {
         if node.kind != NodeKind::Fn {
@@ -6655,61 +6842,28 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         }
     }
 
-    // Callers of an effectful function rely on its contract, so it has to be proven before them.
-    // These proofs assume that the host grants the effect, so the module doesn't keep them.
-    let effectful: Vec<NodeId> = module
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.kind == NodeKind::Fn && !n.effects.is_empty())
-        .map(|(&id, _)| id)
-        .collect();
-    for id in callees_first(module, &effectful) {
-        let node = &module.nodes[&id];
-        let mut proof = try_prove_with_adt_cfg_scalarizer_ext(node, module, true);
-        if proof == Proof::Unproven {
-            proof = try_prove_by_measure_induction(node, module);
-        }
-        let (code, message) = match proof {
-            Proof::Proven => {
-                verified_effectful_fn_count += 1;
-                let cert = VerificationCert::Proven {
-                    tier: 1,
-                    solver: "native-effects".to_owned(),
-                };
-                module.certs.insert(id, cert);
-                continue;
-            }
-            Proof::PreUnsat => (
-                E_PRE_UNSAT,
-                "no input satisfies the precondition, so there is nothing to prove",
-            ),
-            Proof::Unproven => (
-                "E_TOTAL_UNPROVEN_EFFECT_FN",
-                "strict total mode could not prove effectful function free of arithmetic/contract traps",
-            ),
-        };
-        diags.push(
-            Diagnostic::error(code, message)
-                .node(id.to_hex())
-                .alias_opt(module.primary_alias(&id)),
-        );
-    }
-    for id in effectful {
+    let (verified_effectful_fn_count, refused) = prove_effectful_fns(module, &BTreeMap::new());
+    diags.extend(refused);
+    for id in effectful_fns(module) {
         module.certs.remove(&id);
     }
 
-    let guarded = check_guards(module, &opts.guards, &mut diags);
+    module.guarded = check_guards(module, &opts.guards, &mut diags);
 
     let mut passed_tests = 0usize;
     if diags.is_empty() {
-        let pure_test_ids: BTreeSet<NodeId> = module
+        let tests = module
             .nodes
             .iter()
-            .filter_map(|(&id, n)| (n.kind == NodeKind::Test && n.effects.is_empty()).then_some(id))
-            .collect();
+            .filter(|(_, n)| n.kind == NodeKind::Test);
+        let (inside, outside): (BTreeSet<_>, BTreeSet<_>) = tests
+            .map(|(&id, _)| id)
+            .partition(|id| stays_inside(&module.nodes[id]));
+        let names: BTreeSet<_> = outside.iter().map(|id| module.label(id)).collect();
+        module.not_run = names.into_iter().collect();
         let mut vm_cfg = VmConfig::pure_default();
         vm_cfg.max_steps = 10_000_000;
-        let test_reps = crate::vm::run_selected_tests(module, &vm_cfg, Some(&pure_test_ids));
+        let test_reps = crate::vm::run_selected_tests(module, &vm_cfg, Some(&inside));
         for tr in test_reps {
             if tr.passed() {
                 passed_tests += 1;
@@ -6719,7 +6873,7 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         }
     }
 
-    if diags.is_empty() && total_fn_count == 0 && passed_tests == 0 {
+    if diags.is_empty() && passed_tests == 0 && !has_functions(module) {
         diags.push(Diagnostic::error(
             E_EMPTY_MODULE,
             "strict total mode found no function to prove and no pure test to run",
@@ -6738,7 +6892,6 @@ pub fn verify_total_proof_gate_with_trusted_certs(
         verified_effectful_fn_count,
         passed_compile_time_tests: passed_tests,
         reports,
-        guarded,
         diagnostics: diags,
     }
 }
@@ -6787,17 +6940,26 @@ fn check_guards(
     found
 }
 
-/// True if the function or test performs the effect itself. What a test mocks stays inside.
-fn acts(node: &Node, effect: crate::ir::Effect) -> bool {
+/// True if the test has a mock for the effect, which then stays inside.
+fn is_mocked(test: &Node, effect: crate::ir::Effect) -> bool {
     use crate::ir::Effect;
-    let mocked = node.kind == NodeKind::Test
-        && match effect {
-            Effect::Clock => node.mocks.clock.is_some(),
-            Effect::Rand => node.mocks.rand.is_some(),
-            Effect::Net => !node.mocks.net.is_empty(),
-            Effect::FsRead | Effect::FsWrite => !node.mocks.fs.is_empty(),
-            Effect::Diverge | Effect::IoOut => false,
-        };
+    match effect {
+        Effect::Clock => test.mocks.clock.is_some(),
+        Effect::Rand => test.mocks.rand.is_some(),
+        Effect::Net => !test.mocks.net.is_empty(),
+        Effect::FsRead | Effect::FsWrite => !test.mocks.fs.is_empty(),
+        Effect::Diverge | Effect::IoOut => false,
+    }
+}
+
+/// True if the test needs no permission.
+fn stays_inside(test: &Node) -> bool {
+    test.effects.iter().all(|&effect| is_mocked(test, effect))
+}
+
+/// True if the function or test performs the effect itself.
+fn acts(node: &Node, effect: crate::ir::Effect) -> bool {
+    let mocked = node.kind == NodeKind::Test && is_mocked(node, effect);
     let mut insts = node
         .body
         .iter()

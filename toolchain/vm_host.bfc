@@ -2643,6 +2643,52 @@ fn r_aliases_loop(Bytes I I [S] {Bytes Node})->(+ Diag (* {S Bytes} {Bytes S} I)
       (%15 @pos_or0 %14)
       (jmp (b1 %13 %12 %9 %10 %11 true %15))))
 
+; The fields of a certificate with the status $0, or of the diagnostic in one: (name, whether it may be missing, whether it may be null, type).
+type CertField = (* S B B S)
+fn cert_fields(S)->[CertField]:
+  (case $0
+    ("proven" (list CertField (tup "tier" false false "u8") (tup "solver" false false "a string")))
+    ("bounded_pass" (list CertField (tup "cases_tested" false false "u32") (tup "unroll_depth" false false "u32") (tup "solver" false false "a string")))
+    ("refuted" (list CertField (tup "failure_code" false false "a string") (tup "counterexample" false false "a sequence")
+                 (tup "diagnostic" false false "struct DiagnosticData")))
+    ("diagnostic" (list CertField (tup "severity" false false "a string") (tup "code" false false "a string") (tup "message" false false "a string")
+                    (tup "node_id" true true "a string") (tup "alias" true true "a string") (tup "coord" true true "struct Coord")
+                    (tup "witness" true true "struct FailureWitness") (tup "details" true false "a map")))
+    (_ (list CertField)))
+
+; the value $0 as a refusal names it
+fn shown_node(JNode)->S:
+  (case (.0 $0)
+    (0 "null")
+    (1 (if (== (.1 $0) 0) "boolean `false`" "boolean `true`"))
+    (2 (@cat3 "integer `" (i64_to_str (.1 $0)) "`"))
+    (3 (str_concat "string " (@json_str (.2 $0))))
+    (4 "sequence")
+    (_ "map"))
+
+; $0, or what is wrong with the field $1 of the object $3
+fn cert_field_step(S CertField [JNode] {S I})->S:
+  (if (!= $0 "") $0
+    (match (map_get $3 (.0 $1))
+      ((_) (if (.1 $1) "" (@cat3 "missing field `" (.0 $1) "`")))
+      ((ix)
+        (let ((nd (@jnode_u $2 ix))
+              (ty (.3 $1))
+              (kind (case ty (("u8" "u32") 2) ("a string" 3) ("a sequence" 4) (_ 5)))
+              (most (if (== ty "u8") 255 4294967295)))
+          (if (& (.2 $1) (== (.0 nd) 0)) ""
+            (if (!= (.0 nd) kind) (@cat4 "invalid type: " (@shown_node nd) ", expected " ty)
+              (if (& (== kind 2) (| (< (.1 nd) 0) (> (.1 nd) most))) (@cat4 "invalid value: " (@shown_node nd) ", expected " ty) "")))))))
+
+; Each value among the JSON values belongs to a list or an object, except the outermost one and those that a second field of the same name has replaced.
+fn cert_parts(I JNode)->I:(sadd $0 (sadd (list_len (.3 $1)) (map_len (.4 $1))))
+
+; "", or why the object $1 is no certificate with the status $2
+fn cert_fault([JNode] {S I} S)->S:
+  (fold (@cert_fields (if (== $2 "refuted") "diagnostic" ""))
+        (fold (@cert_fields $2) "" @cert_field_step $0 $1)
+        @cert_field_step $0 (.4 (@jnode_u $0 (@get_map_i $1 "diagnostic"))))
+
 fn validate_cert_json(Bytes)->(+ Diag CertInfo):
   (match (@json_parse $0)
     ((e) (err (@decode_err (str_concat "invalid certificate payload: " e))))
@@ -2651,23 +2697,20 @@ fn validate_cert_json(Bytes)->(+ Diag CertInfo):
             (jnodes (.1 jp))
             (nd (@jnode_u jnodes root)))
         (if (!= (.0 nd) 5)
-          (err (@decode_err "certificate payload must be a JSON object"))
+          (err (@decode_err "invalid certificate payload: it must be a JSON object"))
           (let ((flds (.4 nd))
                 (st_id (@get_map_i flds "status")))
             (if (< st_id 0)
-              (err (@decode_err "certificate missing 'status' field"))
-              (let ((st_nd (@jnode_u jnodes st_id)))
-                (if (!= (.0 st_nd) 3)
-                  (err (@decode_err "certificate 'status' must be a string"))
-                  (let ((st_str (.2 st_nd))
-                        (canon (@json_emit 8192 jnodes root)))
-                    (if (== st_str "proven")
-                      (ok (tup 1 canon))
-                      (if (== st_str "bounded_pass")
-                        (ok (tup 2 canon))
-                        (if (== st_str "refuted")
-                          (ok (tup 3 canon))
-                          (err (@decode_err (str_concat "unknown certificate status: " st_str)))))))))))))))
+              (err (@decode_err "invalid certificate payload: missing field `status`"))
+              (let ((st_nd (@jnode_u jnodes st_id))
+                    (st_str (.2 st_nd))
+                    (kind (case st_str ("proven" 1) ("bounded_pass" 2) ("refuted" 3) (_ 0)))
+                    (fault (if (< (fold jnodes 1 @cert_parts) (list_len jnodes)) "a field stands twice in one object" (@cert_fault jnodes flds st_str))))
+                (if (| (!= (.0 st_nd) 3) (== kind 0))
+                  (err (@decode_err (@cat3 "invalid certificate payload: the status is " (@shown_node st_nd) ", expected `proven`, `bounded_pass` or `refuted`")))
+                  (if (!= fault "")
+                    (err (@decode_err (str_concat "invalid certificate payload: " fault)))
+                    (ok (tup kind (@json_emit 8192 jnodes root))))))))))))
 
 fn r_one_cert(Bytes I {Bytes Node} {Bytes CertInfo})->(+ Diag (* {Bytes CertInfo} I)):
   (let ((rid (@r_take $0 $1 32)?)
@@ -5694,7 +5737,7 @@ fn resolve_module_node(Module S)->(+ U Node):
           (if (== slen 64)
             (match (@hex_decode stripped)
               ((_) (none (+ U Node)))
-              ((nid) (map_get nodes nid)))
+              ((nid) (if (== (@hex_encode nid) stripped) (map_get nodes nid) (none (+ U Node)))))
             (if (& (>= slen 6) (@is_all_hex_loop sbs slen))
               (let ((nids (map_keys nodes))
                     (ms (@match_hex_prefix_nodes nids (list_len nids) stripped)))
@@ -6047,6 +6090,37 @@ fn module_query_json(Module S)->(+ Diag S):
             (m7 (map_put m6 "program_id" (@json_str (@compute_program_id $0)))))
         (ok (@json_obj_map m7)))))
 
+; Whether a front end gives this name to a function that it adds, for `fold`, `sadd` and the like. `__fee` is an author's name.
+fn is_helper(S)->B:(fold (list S "__bf2p_" "__bi." "__cata.step." "__comb." "__fmt." "__fp." "__rec.") false @starts_so $0)
+fn starts_so(B S S)->B:(| $0 (@str_starts_with $2 $1))
+; The first name that its author gave each node, or "" for a function that a front end added. A node without a name isn't in it. $0: the names of the module
+fn written({S Bytes})->{Bytes S}:(fold (map_keys $0) (map_new Bytes S) @written_step $0)
+fn written_step({Bytes S} S {S Bytes})->{Bytes S}:
+  (let ((id (get_or $2 $1 b"")))
+    (if (!= (get_or $0 id "") "") $0 (map_put $0 id (if (@is_helper $1) "" $1))))
+
+; `NAME.$I` for each parameter that nothing in its function reads, neither the body nor the contract. Often another one is read in its place.
+; A function with holes isn't finished.
+fn unread_params(Module)->[S]:(fold (map_keys (.4 $0)) (list S) @unread_of_alias $0 (@written (.4 $0)))
+fn unread_of_alias([S] S Module {Bytes S})->[S]:
+  (let ((id (get_or (.4 $2) $1 b""))
+        (nd (get_or (.3 $2) id (@default_node)))
+        (rs (.6 nd)))
+    (if (| (!= (get_or $3 id "") $1) (| (== (list_len (.2 nd)) 0) (@node_has_holes nd))) $0
+      (let ((read (@region_reads (@region_reads (@region_reads (@region_reads (map_new I B) (.0 rs)) (.1 rs)) (.2 rs)) (.3 rs))))
+        (fold (range 0 (list_len (.2 nd))) $0 @unread_param $1 read))))
+fn unread_param([S] I S {I B})->[S]:(if (get_or $3 $1 false) $0 (list_push $0 (@cat3 $2 ".$" (i64_to_str $1))))
+fn region_reads({I B} OptRegn)->{I B}:(match $1 ((_) $0) ((blocks) (fold blocks $0 @block_reads)))
+fn block_reads({I B} Block)->{I B}:
+  (let ((r1 (match (.2 $1) ((_) $0) ((o) (@opd_read $0 o))))
+        (r2 (match (.3 $1) ((_) r1) ((o) (@opd_read r1 o))))
+        (r3 (fold (.4 $1) r2 @inst_reads)))
+    (fold (.2 (.5 $1)) (@opd_read r3 (.1 (.5 $1))) @target_reads))
+fn inst_reads({I B} Inst)->{I B}:(fold (.7 $1) $0 @opd_read)
+fn target_reads({I B} BrTarget)->{I B}:(fold (.1 $1) $0 @opd_read)
+fn opd_read({I B} Opd)->{I B}:(if (== (.0 $1) 3) (map_put $0 (.1 $1) true) $0)
+fn json_text_step([S] S)->[S]:(list_push $0 (@json_str $1))
+
 fn compile_result_to_json(S B (+ U Module) [Diag] [S])->S:
   (let ((ok_flag (& $1 (== (list_len $3) 0)))
         (status (if (== ok_flag false) "invalid" (if (> (list_len $4) 0) "partial" "complete")))
@@ -6060,8 +6134,10 @@ fn compile_result_to_json(S B (+ U Module) [Diag] [S])->S:
               ((_) m6)
               ((mod)
                 (let ((ma (map_put m6 "aliases" (i64_to_str (map_len (.4 mod)))))
-                      (mb (map_put ma "nodes" (i64_to_str (map_len (.3 mod))))))
-                  (map_put mb "program_id" (@json_str (@compute_program_id mod))))))))
+                      (mb (map_put ma "nodes" (i64_to_str (map_len (.3 mod)))))
+                      (mc (map_put mb "program_id" (@json_str (@compute_program_id mod))))
+                      (unread (if ok_flag (@unread_params mod) (list S))))
+                  (if (== (list_len unread) 0) mc (map_put mc "unread" (@json_arr (fold unread (list S) @json_text_step)))))))))
     (@json_obj_map m7))
 
 fn strict_total_check_module(Module)->[Diag]:
@@ -7394,27 +7470,22 @@ fn vm_tick(VmSt VmCtx Node Coord RegEnv)->(+ (* Diag VmSt) VmSt):
 
 ; --- Mock Capabilities & Assertion Witness Decomposition ---
 
-fn vm_next_clock(VmSt Mocks)->(* (+ U I) VmSt):
-  (match (.0 $1)
-    ((_) (tup (none (+ U I)) $0))
-    ((seq)
+; The next value of the `clock` or `rand` mock ($1, with the name $2) and the state after it, or what is wrong when none is left.
+; `none` without such a mock.
+fn vm_next(VmSt (+ U [I]) S)->(* (+ U (+ S I)) VmSt):
+  (match $1
+    ((_) (tup (none (+ U (+ S I))) $0))
+    ((values)
       (let ((mc (.7 $0))
-            (cidx (.0 mc))
-            (n (list_len seq))
-            (val (if (<= n 0) 0 (@get_i seq (if (< cidx (w- n 1)) cidx (w- n 1)))))
-            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (w+ cidx 1) (.1 mc) (.2 mc)) (.8 $0) (.9 $0))))
-        (tup (some (+ U I) val) st1))))
-
-fn vm_next_rand(VmSt Mocks)->(* (+ U I) VmSt):
-  (match (.1 $1)
-    ((_) (tup (none (+ U I)) $0))
-    ((seq)
-      (let ((mc (.7 $0))
-            (ridx (.1 mc))
-            (n (list_len seq))
-            (val (if (<= n 0) 0 (@get_i seq (if (< ridx (w- n 1)) ridx (w- n 1)))))
-            (st1 (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) (tup (.0 mc) (w+ ridx 1) (.2 mc)) (.8 $0) (.9 $0))))
-        (tup (some (+ U I) val) st1))))
+            (clock (== $2 "clock"))
+            (read (if clock (.0 mc) (.1 mc)))
+            (next (match (list_get values read)
+                    ((_) (err (+ S I) (@cat5 "the mock of '" $2 "' has run out: it has " (i64_to_str (list_len values))
+                                             (str_concat " value(s), and this is reading " (i64_to_str (w+ read 1))))))
+                    ((v) (ok (+ S I) v))))
+            (mc1 (if clock (tup (w+ read 1) (.1 mc) (.2 mc)) (tup (.0 mc) (w+ read 1) (.2 mc)))))
+        (tup (some (+ U (+ S I)) next)
+             (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0) (.6 $0) mc1 (.8 $0) (.9 $0))))))
 
 fn fs_look(FsNew {S Bytes} S)->(+ U Bytes):(match (map_get $0 $2) ((_) (map_get $1 $2)) ((c) c))
 fn fs_path_ok(S)->B:(match (byte_at (str_to_bytes $0) 0) ((_) false) ((c) (!= c 64)))
@@ -7933,25 +8004,17 @@ fn vm_exec_inst(I VmSt VmCtx Node [Block] Inst RegEnv (+ U I))->EvalRes ~ (clamp
                   (st1 (.0 ra))
                   (disp (@val_display (.0 st1) (.1 ra))))
               (ok (tup 0 (@vm_append_output st1 disp))))))
-        (113
-          (let ((mc (@vm_next_clock $1 mocks)))
-            (match (.0 mc)
-              ((_)
-                (let ((fp (@vm_fail (.1 mc) $2 $3 "E_CAPABILITY" "capability 'clock' not granted and no test mock provided" (@mk_coord_inst (.0 $6) (.5 $6) dst "clock_now") (list Opd) $6))
-                      (d1 (@diag_with_detail (.0 fp) "capability" "\"clock\"")))
+        ((113 114)
+          (let ((kind (if (== op 113) "clock" "rand"))
+                (mc (@vm_next $1 (if (== op 113) (.0 mocks) (.1 mocks)) kind))
+                (none_given (str_concat "capability '" (str_concat kind "' not granted and no test mock provided"))))
+            (match (match (.0 mc) ((_) (err (+ S I) none_given)) ((next) next))
+              ((problem)
+                (let ((fp (@vm_fail (.1 mc) $2 $3 "E_CAPABILITY" problem (@mk_coord_inst (.0 $6) (.5 $6) dst (if (== op 113) "clock_now" "rand_i64")) (list Opd) $6))
+                      (d1 (@diag_with_detail (.0 fp) "capability" (@cat3 "\"" kind "\""))))
                   (err (tup d1 (.1 fp)))))
-              ((tval)
-                (let ((rv (@vm_mk_i64 (.1 mc) tval prims)))
-                  (ok (tup (.1 rv) (.0 rv))))))))
-        (114
-          (let ((mr (@vm_next_rand $1 mocks)))
-            (match (.0 mr)
-              ((_)
-                (let ((fp (@vm_fail (.1 mr) $2 $3 "E_CAPABILITY" "capability 'rand' not granted and no test mock provided" (@mk_coord_inst (.0 $6) (.5 $6) dst "rand_i64") (list Opd) $6))
-                      (d1 (@diag_with_detail (.0 fp) "capability" "\"rand\"")))
-                  (err (tup d1 (.1 fp)))))
-              ((rval)
-                (let ((rv (@vm_mk_i64 (.1 mr) rval prims)))
+              ((value)
+                (let ((rv (@vm_mk_i64 (.1 mc) value prims)))
                   (ok (tup (.1 rv) (.0 rv))))))))
         (115
           (let ((rk (@vm_read_opd $1 $6 o0 prims))
@@ -8120,7 +8183,7 @@ fn vm_try_fast_inst([ValSlot] [I] [I] I [I] Inst)->I:
               -4)))
         (_ -4))))
 
-fn vm_eval_insts_loop(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)) ~ (clamp $0 0 100000000):
+fn vm_eval_insts_loop(I VmSt VmCtx Node [Block] [Inst] I RegEnv (+ U I))->(+ (* Diag VmSt) (* RegEnv VmSt)):
   (if (<= $0 16)
     (err (@vm_fail $1 $2 $3 "E_RESOURCE" "VM internal call fuel exhausted" (@mk_coord_block (.0 $7) (.5 $7)) (list Opd) $7))
     (@vm_eval_insts_cfg (w- $0 1) $1 $2 $3 $4 $5 $6 $7 $8))
@@ -8339,7 +8402,7 @@ fn vm_eval_one_block(I VmSt VmCtx Node [Block] [[B]] S [I] I I I [I] [I] {I I} (
                          (sti (.0 rv)))
                      (if (@val_bool (.0 sti) (.1 rv))
                        (ok (+ (* Diag VmSt) VmSt) sti)
-                       (err (+ (* Diag VmSt) VmSt) (@vm_fail sti $2 $3 "E_INVARIANT" (str_concat "loop invariant failed at b" (i64_to_str $9)) (@mk_coord_block $6 $9) (list Opd inv_op) env1))))))?)
+                       (err (+ (* Diag VmSt) VmSt) (@vm_fail sti $2 $3 "E_LOOP_INVARIANT" (str_concat "loop invariant failed at block b" (i64_to_str $9)) (@mk_coord_block $6 $9) (list Opd inv_op) env1))))))?)
           (ld_pair
             (if (.1 blk)
               (match (.3 blk)
@@ -8666,9 +8729,7 @@ fn test_result_to_json(S S B I I S (+ U Diag) B TraceSt)->S:
         (m8 (if $7 (map_put m7 "trace" (@trace_to_json $8)) m7)))
     (@json_obj_map m8))
 
-fn vm_call_fuel(VmCfg)->I:
-  (let ((md (if (< (.5 $0) 1) 1 (.5 $0))))
-    (clamp (w* (w+ md 32) 16) 512 99000000))
+fn vm_call_fuel(VmCfg)->I:(clamp (* (+ (clamp (.5 $0) 1 6187468) 32) 16) 512 99000000)
 
 fn vm_exec_one_test_doms(Module VmCfg TypePool PrimTys {Bytes [[B]]} Node)->TestExecOut:
   (let ((nid (.0 $5))
@@ -8827,6 +8888,36 @@ fn format_one_test_human(TestExecOut)->S:
         (st_lbl (if ok_t "PASS " "FAIL ")))
     (@cat5 (.4 $0) st_lbl (.1 $0) " (" (str_concat (i64_to_str (.2 $0)) " steps)\n")))
 
+; The results of tests under all their names. Tests with the same body are one, which runs once, and its further names say so.
+; (the tests listed so far: the name under which each ran and whether it passed; the entries in JSON; as text; how many, and how many passed)
+type Listed = (* {Bytes (* S B)} [S] S I I)
+
+fn result_by_name({S TestExecOut} TestExecOut)->{S TestExecOut}:(map_put $0 (.1 $1) $1)
+fn list_result(Listed TestExecOut Bytes)->Listed:
+  (tup (map_put (.0 $0) $2 (tup (.1 $1) (.0 $1))) (list_push (.1 $0) (.6 $1)) (str_concat (.2 $0) (@format_one_test_human $1))
+       (w+ (.3 $0) 1) (w+ (.4 $0) (if (.0 $1) 1 0)))
+fn list_name(Listed S {S Bytes} {S TestExecOut})->Listed:
+  (let ((id (get_or $2 $1 b"")))
+    (match (map_get $3 $1)
+      ((_)
+        (match (map_get (.0 $0) id)
+          ((_) $0)
+          ((first)
+            (tup (.0 $0)
+                 (list_push (.1 $0)
+                   (@cat5 "{\"contract_steps\":0,\"name\":" (@json_str $1) ",\"node_id\":" (@json_str (@hex_encode id))
+                          (@cat5 ",\"output\":\"\",\"same_as\":" (@json_str (.0 first)) ",\"status\":\"" (if (.1 first) "passed" "failed") "\",\"steps\":0}")))
+                 (@cat5 (.2 $0) (if (.1 first) "PASS " "FAIL ") $1 " (same as " (str_concat (.0 first) ")\n"))
+                 (w+ (.3 $0) 1) (w+ (.4 $0) (if (.1 first) 1 0))))))
+      ((result) (@list_result $0 result id))))
+fn list_unnamed(Listed TestExecOut {S Bytes})->Listed:(match (map_get $2 (.1 $1)) ((_) (@list_result $0 $1 b"")) ((_) $0))
+
+; the results $1 in the order of the names $0, and then those without a name
+fn under_all_names({S Bytes} [TestExecOut])->Listed:
+  (fold $1 (fold (map_keys $0) (tup (map_new Bytes (* S B)) (list S) "" 0 0) @list_name $0 (fold $1 (map_new S TestExecOut) @result_by_name))
+    @list_unnamed $0)
+
+; Runs the tests of a module: (whether all passed, the report in JSON, as text, and each result once). Both reports have an entry for every name.
 fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]):
   (let ((chk (@check_module_static $0))
         (m1 (.0 chk))
@@ -8837,9 +8928,8 @@ fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]
         (doms (@precompute_module_doms m1))
         (rx (@run_tests_exec_loop m1 $2 (.0 tp) (.1 tp) doms tests ntests))
         (all_ok (.0 rx))
-        (passed_cnt (.1 rx))
-        (test_js (.2 rx))
-        (human (@cat5 (.3 rx) (i64_to_str passed_cnt) "/" (i64_to_str ntests) " test(s) passed\n"))
+        (named (@under_all_names (.4 m1) (.4 rx)))
+        (human (@cat5 (.2 named) (i64_to_str (.4 named)) "/" (i64_to_str (.3 named)) " test(s) passed\n"))
         (status (if (> (list_len holes) 0) "partial" "complete"))
         (m_j0 (map_new S S))
         (m_j1 (map_put m_j0 "aliases" (i64_to_str (map_len (.4 m1)))))
@@ -8850,7 +8940,7 @@ fn run_module_tests_internal(Module S VmCfg B {Bytes B})->(* B S S [TestExecOut]
         (m_j7 (map_put m_j6 "source" (@json_str $1)))
         (m_j8 (map_put m_j7 "status" (@json_str status)))
         (m_j9 (map_put m_j8 "success" (if all_ok "true" "false")))
-        (m_j10 (map_put m_j9 "tests" (@json_arr test_js))))
+        (m_j10 (map_put m_j9 "tests" (@json_arr (.1 named)))))
     (tup all_ok (@json_obj_map m_j10) human (.4 rx)))
 
 ; --- One function at a time, for the verifier (`Vm::eval_function_for_verify` in src/vm.rs) ---
@@ -8886,11 +8976,11 @@ fn search_failures([TestExecOut] I [S])->[S] ~ (clamp (- (list_len $0) $1) 0 922
     ((_) $2)
     ((t) (@search_failures $0 (+ $1 1) (match (.5 t) ((_) $2) ((d) (list_push $2 (@diag_to_json d)))))))
 
-; The tests named in $1, with at most $2 steps for each: how many passed, and the diagnostics of the others
+; The tests named in $1, with at most $2 steps for each and as many nested calls as `run` allows: how many passed, and the diagnostics of the others
 fn search_tests(Search {Bytes B} I)->(* I [S]):
   (let ((st (.3 $0))
         (tests (@collect_ordered_tests (.0 $0) true $1))
-        (rx (@run_tests_exec_loop (.0 $0) (tup false false false false $2 128 true (@MAX_TEXT)) (tup (.1 st) (.2 st)) (.1 $0) (.2 $0) tests (list_len tests))))
+        (rx (@run_tests_exec_loop (.0 $0) (tup false false false false $2 1000 true (@MAX_TEXT)) (tup (.1 st) (.2 st)) (.1 $0) (.2 $0) tests (list_len tests))))
     (tup (.1 rx) (@search_failures (.4 rx) 0 (list S))))
 
 fn search_args_json(VmSt [I])->S:
@@ -9058,7 +9148,7 @@ fn scalar_args([TypeEnt] [I] [S] I S [S])->(+ S [S]) ? (>= $3 0) ~ (ssub (list_l
             (p (match (@json_parse (str_to_bytes (get_or $2 $3 "null"))) ((_) (tup -1 (list JNode))) ((p) p)))
             (arg (@jnode_u (.1 p) (.0 p)))
             (name (case k (1 "bool") (2 "i64") (3 "bytes") (4 "str") (_ "")))
-            (at (if (== (.0 arg) 5) (@get_map_i (.4 arg) name) -1))
+            (at (if (& (== (.0 arg) 5) (== (map_len (.4 arg)) 1)) (@get_map_i (.4 arg) name) -1))
             (v (@jnode_u (.1 p) at))
             (kind (if (< at 0) -1 (.0 v)))
             (text (case k
@@ -10409,7 +10499,7 @@ fn serve_dispatch(ServeState [JNode] S {S I})->(+ S (* ServeState S)):
                                 (let ((m1 (.0 (@check_module_static m0)))
                                       (cfg (tup aio ap false trc ms md true (@MAX_TEXT)))
                                       (rr (@run_module_tests_internal m1 ws cfg false (map_new Bytes B)))
-                                      (ts (@test_exec_jsons_loop (.3 rr) (list_len (.3 rr))))
+                                      (ts (.1 (@under_all_names (.4 m1) (.3 rr))))
                                       (rj (@cat5 "{\"success\":" (if (.0 rr) "true" "false") ",\"tests\":" (@json_arr ts) "}")))
                                   (ok (tup $0 rj))))))
                           (if (== $2 "trace")

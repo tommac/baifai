@@ -4,7 +4,7 @@
 
 **To read or write BAIFAI code, read the [language guide](GUIDE.md) first.** It is one file with the whole compact language, and its programs are checked at every compiler build.
 
-For tools, start with [the discovery index](discovery.json) or `baifai schema --compact`. For an integer example ask for `baifai schema --guide first`. See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
+For tools, start with [the discovery index](discovery.json) or `baifai schema --compact`. For an example that compiles and passes the strict gate ask for `baifai schema --guide int` (or `adt`, `total`, `core`, `game`, `bitstruct`, `verify`, `meta`). See [agent forms](AGENT_FORMS.md) for measured representation selection, single-instruction graph edits and reusable expressions.
 
 ## Audience and status
 

@@ -13,7 +13,9 @@
 ;                       extend in place when len == used and capacity remains
 ;   tuple               pointer to n 8-byte slots
 ;   sum                 pointer to [tag:i64][payload:i64]
-; Contracts (pre/post/dec) are checked by the BAIFAI toolchain and elided here.
+; Contracts (pre, post, dec, and inv and dec of a loop) are not compiled. A caller
+; outside could break them without a word, so a module that has some is refused
+; unless the caller of `compile_bf_to_wasm` says that they may be left out.
 ; Maps, effects and holes are outside this profile and lower to `unreachable`.
 ; ============================================================================
 
@@ -21,7 +23,8 @@ type Opd = (* I I)
 type Edge = (* I [Opd])
 type Inst = (* I I I I Bytes [Opd])
 type Blk = (* [I] [Inst] I Opd [Edge])
-type Node = (* Bytes B [I] I [Bytes] [Blk] I)
+; the last number: how many contracts it has
+type Node = (* Bytes B [I] I [Bytes] [Blk] I I)
 type Ty = (* I [I])
 type Fx = (* I [I] I I I {Bytes (* I I)} [Bytes] [I] [I] [I] I Bytes)
 type St = (* Bytes {I I} [Ty] I)
@@ -247,9 +250,9 @@ fn r_skip_opd_if(Bytes I B)->(+ S I):
     (let ((ro (@r_opd $0 $1)?)) (ok (.1 ro)))
     (ok $1))
 
-; Returns (blocks, next offset, register count).
-fn r_blocks_n(Bytes I I [Blk] I)->(+ S (* [Blk] I I)) ~ (clamp $2 0 1000000):
-  (if (<= $2 0) (ok (tup $3 $1 $4))
+; Returns (blocks, next offset, register count, measures and invariants of loops).
+fn r_blocks_n(Bytes I I [Blk] I I)->(+ S (* [Blk] I I I)) ~ (clamp $2 0 1000000):
+  (if (<= $2 0) (ok (tup $3 $1 $4 $5))
     (let ((rar (@r_uleb $0 $1)?)
           (rpt (@r_ulebs_n $0 (.1 rar) (.0 rar) (list I))?)
           (ptys (.0 rpt))
@@ -261,31 +264,32 @@ fn r_blocks_n(Bytes I I [Blk] I)->(+ S (* [Blk] I I)) ~ (clamp $2 0 1000000):
           (rins (@r_insts_n $0 (.1 ric) (.0 ric) (list Inst) $4)?)
           (rtk (@r_u8 $0 (.1 rins))?)
           (tk (.0 rtk))
-          (p4 (.1 rtk)))
+          (p4 (.1 rtk))
+          (held (+ $5 (+ (ushr (band bflags 2) 1) (ushr (band bflags 4) 2)))))
       (case tk
         (0 (let ((ra (@r_opd $0 p4)?))
              (@r_blocks_n $0 (.1 ra) (- $2 1)
                (list_push $3 (tup ptys (.0 rins) 0 (.0 ra) (list Edge)))
-               (.2 rins))))
+               (.2 rins) held)))
         (1 (let ((re (@r_edges_n $0 p4 1 (list Edge))?))
              (@r_blocks_n $0 (.1 re) (- $2 1)
                (list_push $3 (tup ptys (.0 rins) 1 (tup 0 0) (.0 re)))
-               (.2 rins))))
+               (.2 rins) held)))
         (2 (let ((ra (@r_opd $0 p4)?)
                  (re (@r_edges_n $0 (.1 ra) 2 (list Edge))?))
              (@r_blocks_n $0 (.1 re) (- $2 1)
                (list_push $3 (tup ptys (.0 rins) 2 (.0 ra) (.0 re)))
-               (.2 rins))))
+               (.2 rins) held)))
         (3 (let ((ra (@r_opd $0 p4)?)
                  (rk (@r_uleb $0 (.1 ra))?)
                  (re (@r_edges_n $0 (.1 rk) (.0 rk) (list Edge))?))
              (@r_blocks_n $0 (.1 re) (- $2 1)
                (list_push $3 (tup ptys (.0 rins) 3 (.0 ra) (.0 re)))
-               (.2 rins))))
+               (.2 rins) held)))
         (4 (let ((rs (@r_uleb $0 p4)?))
              (@r_blocks_n $0 (.1 rs) (- $2 1)
                (list_push $3 (tup ptys (.0 rins) 4 (tup 0 0) (list Edge)))
-               (.2 rins))))
+               (.2 rins) held)))
         (_ (err "E_MODULE_DECODE: invalid terminator tag")))))
 
 ; The id of a function counts its registers 0, 1, 2... in listed order. A file with other numbers would share that id and could be read as
@@ -294,14 +298,14 @@ fn r_dense_i((* B I) Inst)->(* B I):(tup (& (.0 $0) (== (.0 $1) (.1 $0))) (w+ (.
 fn r_dense_b((* B I) Blk)->(* B I):(fold (.1 $1) $0 @r_dense_i)
 fn r_dense([Blk])->B:(.0 (fold $0 (tup true 0) @r_dense_b))
 
-; Returns (blocks, next offset, register count); an absent region has no blocks.
-fn r_opt_region(Bytes I)->(+ S (* [Blk] I I)):
+; Returns (blocks, next offset, register count, measures and invariants of loops); an absent region has no blocks.
+fn r_opt_region(Bytes I)->(+ S (* [Blk] I I I)):
   (let ((rp (@r_u8 $0 $1)?))
     (if (== (.0 rp) 0)
-      (ok (tup (list Blk) (.1 rp) 0))
+      (ok (tup (list Blk) (.1 rp) 0 0))
       (if (== (.0 rp) 1)
         (let ((rn (@r_uleb $0 (.1 rp))?)
-              (rb (@r_blocks_n $0 (.1 rn) (.0 rn) (list Blk) 0)?))
+              (rb (@r_blocks_n $0 (.1 rn) (.0 rn) (list Blk) 0 0)?))
           (if (@r_dense (.0 rb)) (ok rb) (err "E_MODULE_DECODE: registers are not numbered in listed order")))
         (err "E_MODULE_DECODE: invalid region presence byte"))))
 
@@ -309,6 +313,8 @@ fn r_nids_n(Bytes I I [Bytes])->(+ S (* [Bytes] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $3 $1))
     (let ((rs (@r_slice $0 $1 32)?))
       (@r_nids_n $0 (.1 rs) (- $2 1) (list_push $3 (.0 rs)))))
+
+fn present([Blk])->I:(if (== (list_len $0) 0) 0 1)
 
 fn read_nodes(Bytes I I [Node])->(+ S (* [Node] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $3 $1))
@@ -329,7 +335,8 @@ fn read_nodes(Bytes I I [Node])->(+ S (* [Node] I)) ~ (clamp $2 0 1000000):
       (if (> (.1 r3) end)
         (err "E_MODULE_DECODE: node body size mismatch")
         (@read_nodes $0 end (- $2 1)
-          (list_push $3 (tup (.0 rid) (!= (.0 rk) 0) (.0 rin) (.0 rout) (.0 rscc) (.0 r3) (.2 r3)))))))
+          (list_push $3 (tup (.0 rid) (!= (.0 rk) 0) (.0 rin) (.0 rout) (.0 rscc) (.0 r3) (.2 r3)
+                                 (+ (.3 r3) (+ (@present (.0 r0)) (+ (@present (.0 r1)) (@present (.0 r2)))))))))))
 
 fn read_aliases(Bytes I I [Bytes] [(* Bytes Bytes)])->(+ S (* [(* Bytes Bytes)] I)) ~ (clamp $2 0 1000000):
   (if (<= $2 0) (ok (tup $4 $1))
@@ -392,7 +399,7 @@ fn w_own(I)->Bytes:(@k (shl 1 63))
 fn nil_opd(I)->Opd:(tup 0 0)
 fn nil_inst(I)->Inst:(tup 0 0 0 0 b"" (list Opd))
 fn nil_blk(I)->Blk:(tup (list I) (list Inst) 4 (tup 0 0) (list Edge))
-fn nil_node(I)->Node:(tup b"" false (list I) 0 (list Bytes) (list Blk) 0)
+fn nil_node(I)->Node:(tup b"" false (list I) 0 (list Bytes) (list Blk) 0 0)
 fn o([Opd] I)->Opd:(get_or $0 $1 (tup 0 0))
 
 ; ---------------------------------------------------------------------------
@@ -988,11 +995,18 @@ fn exports([(* Bytes Bytes)] I {Bytes (* I I)} Bytes I)->(* Bytes I) ~ (clamp (-
         (@exports $0 (+ $1 1) $2
           (@cats (list Bytes $3 (@name (.0 al)) b"00" (@uleb (.0 f)))) (+ $4 1)))))
 
-; Returns (wasm module bytes, count of instructions outside the supported profile).
-fn compile_bf_to_wasm(Bytes)->(+ S (* Bytes I)):
+fn held_step(I Node)->I:(w+ $0 (.7 $1))
+
+; $1: the contracts may be left out.
+; Returns (wasm module bytes, count of instructions outside the supported profile, count of contracts left out).
+fn compile_bf_to_wasm(Bytes B)->(+ S (* Bytes I I)):
   (let ((m (@decode_bf $0)?)
         (tys (.0 m))
         (nodes (.3 m))
+        (held (fold nodes 0 @held_step))
+        (_ (if (& (> held 0) (! $1))
+             (err (+ S U) (str_concat (str_concat "E_CONTRACTS: this module has " (i64_to_str held)) " contract(s) (pre, post, inv, dec), and WebAssembly code does not check them"))
+             (ok (+ S U) ()))?)
         (ls (@layout (.1 m) 0 16 (list I) b""))
         (lb (@layout (.2 m) 0 (.2 ls) (list I) (.1 ls)))
         (data (.1 lb))
@@ -1023,7 +1037,7 @@ fn compile_bf_to_wasm(Bytes)->(+ S (* Bytes I)):
         (sec_data (if (== (bytes_len data) 0) b""
                     (@section 11 (@cats (list Bytes b"0100" (@i32c 16) b"0b" (@uleb (bytes_len data)) data))))))
     (ok (tup (@cats (list Bytes b"0061736d01000000" sec_type sec_func sec_mem sec_glob sec_exp sec_code sec_data))
-             (.1 nc))))
+             (.1 nc) held)))
 
 ; ---------------------------------------------------------------------------
 ; 6. Text transport for hosts that can only print: lowercase hex, split by halves

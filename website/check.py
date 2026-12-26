@@ -315,7 +315,7 @@ def check_projects_and_toolchain():
     for expected in ("!bf2p", "bindgen", "app-build", "--ai-brief", "schema"):
         assert expected in protocol_page, expected
     story = (OUT/"story/index.html").read_text()
-    assert 'id="skyreef-and-beacon"' in story and 'id="kill-the-room-and-bf2p"' in story
+    assert 'id="skyreef-and-beacon"' in story and 'id="prefix-form-in-a-game"' in story
     assert 'href="/projects/"' in story and 'href="/projects/#skyreef"' in story
     llms = (OUT/"llms.txt").read_text()
     assert f"{BASE}/projects/" in llms
@@ -323,11 +323,11 @@ def check_projects_and_toolchain():
     assert {
         "/projects/",
         "/projects/#cloud-os-and-web-infrastructure",
-        "/projects/#kill-the-room",
+        "/projects/#private-game-project",
         "/projects/#skyreef",
         "/projects/#compiler-kernels-and-ray-tracer",
         "/story/#skyreef-and-beacon",
-        "/story/#kill-the-room-and-bf2p",
+        "/story/#prefix-form-in-a-game",
     } <= catalog_ids
     print("Checked /projects/ showcase, toolchain protocol docs, story entries and project catalog IDs.")
 

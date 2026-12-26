@@ -1,4 +1,4 @@
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{summarize_val, Diagnostic};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -43,7 +43,6 @@ fn decode_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
 }
@@ -1154,6 +1153,24 @@ pub enum VerificationCert {
     },
 }
 
+impl VerificationCert {
+    /// With the witness of a refutation in short.
+    pub fn compact_for_ai(&self) -> Self {
+        match self {
+            Self::Refuted {
+                failure_code,
+                counterexample,
+                diagnostic,
+            } => Self::Refuted {
+                failure_code: failure_code.clone(),
+                counterexample: counterexample.iter().map(summarize_val).collect(),
+                diagnostic: Box::new(diagnostic.compact_for_ai()),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
 /// Complete BAIFAI 2.0 content-addressed module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
@@ -1166,6 +1183,35 @@ pub struct Module {
     /// True when `certs` and `total_proven` come from a check in this run. Otherwise a file supplied
     /// them, and anyone can write a file, so a reply calls them claimed.
     pub proofs_checked: bool,
+    /// The generic functions of the source that nothing calls. They are neither checked nor kept.
+    pub uncalled: Vec<String>,
+    /// The tests that the strict gate left out, because they reach the outside without a mock.
+    pub not_run: Vec<String>,
+    /// What the strict gate let through, because a `--guard` names it.
+    pub guarded: Vec<GuardedFn>,
+}
+
+/// A function or a test that performs a guarded effect with permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardedFn {
+    pub effect: String,
+    pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+/// Whether a front end gives this name to a function that it adds, for `fold`, `sadd` and the like. `__fee` is an author's name.
+pub fn is_helper(name: &str) -> bool {
+    let added = [
+        "__bf2p_",
+        "__bi.",
+        "__cata.step.",
+        "__comb.",
+        "__fmt.",
+        "__fp.",
+        "__rec.",
+    ];
+    added.iter().any(|start| name.starts_with(start))
 }
 
 impl Module {
@@ -1177,6 +1223,9 @@ impl Module {
             certs: BTreeMap::new(),
             total_proven: false,
             proofs_checked: false,
+            uncalled: Vec::new(),
+            not_run: Vec::new(),
+            guarded: Vec::new(),
         }
     }
 
@@ -1209,6 +1258,53 @@ impl Module {
         self.aliases
             .iter()
             .find_map(|(alias, target)| (target == id).then_some(alias.as_str()))
+    }
+
+    /// The first name of a node, or the beginning of its id.
+    pub fn label(&self, id: &NodeId) -> String {
+        match self.primary_alias(id) {
+            Some(name) => name.to_owned(),
+            None => format!("#{}", &id.to_hex()[..12]),
+        }
+    }
+
+    /// The first name that its author gave each node, or the beginning of its id if nobody named it. Functions that a front end added are left out.
+    pub fn written(&self) -> BTreeMap<NodeId, String> {
+        let mut names = BTreeMap::new();
+        for (name, id) in self.aliases.iter().filter(|(name, _)| !is_helper(name)) {
+            names.entry(*id).or_insert_with(|| name.clone());
+        }
+        let named: BTreeSet<&NodeId> = self.aliases.values().collect();
+        for id in self.nodes.keys().filter(|id| !named.contains(id)) {
+            names.insert(*id, self.label(id));
+        }
+        names
+    }
+
+    /// `NAME.$I` for each parameter that nothing in its function reads, neither the body nor the contract. Often another one is read in its place.
+    /// A function with holes isn't finished.
+    pub fn unread_params(&self) -> Vec<String> {
+        let mut unread = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (name, id) in &self.aliases {
+            let node = &self.nodes[id];
+            if is_helper(name) || !seen.insert(id) || node.has_holes() {
+                continue;
+            }
+            let regions = node.regions().into_iter();
+            let blocks = regions.flat_map(|(_, region)| &region.blocks);
+            let read: BTreeSet<&Operand> = blocks
+                .flat_map(|block| {
+                    let insts = block.insts.iter().flat_map(|inst| inst.op.operands());
+                    let bounds = block.inv.iter().chain(&block.dec);
+                    insts.chain(bounds).chain(block.term.operands())
+                })
+                .collect();
+            let params = 0..node.params.len() as u32;
+            let missing = params.filter(|i| !read.contains(&Operand::Param(*i)));
+            unread.extend(missing.map(|i| format!("{name}.${i}")));
+        }
+        unread
     }
 
     pub fn resolve_node(&self, query: &str) -> Option<&Node> {

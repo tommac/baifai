@@ -213,8 +213,11 @@ fn source_export_preserves_reserved_names_and_tied_scc_identities() {
     .unwrap();
     let target = base.aliases.remove("z").unwrap();
     base.aliases.insert("self".into(), target);
+    let refused = module_to_source(&base).unwrap_err();
+    assert_eq!(refused[0].code, "E_WIRE", "{refused:?}");
+    base.aliases.remove("self");
+    base.aliases.insert("".into(), target);
     let mut both = base.clone();
-    both.aliases.insert("".into(), target);
     both.aliases.insert("z".into(), target);
     let peer = |name: &str, other: &str| {
         json!({
@@ -331,7 +334,8 @@ fn self_build_contributes_measured_work_only_to_active_sessions() {
         include_bytes!("../examples/core.wire.json").len() / 6
     );
     assert!(tele.genes_exercised.is_empty());
-    for f in ["compiler.bf", "out.bf", ".baifai-session.json"] {
+    // The refused build has put the module of the first one aside.
+    for f in ["compiler.bf", "out.bf.old", ".baifai-session.json"] {
         std::fs::remove_file(dir.join(f)).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();

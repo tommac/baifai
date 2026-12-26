@@ -1,4 +1,3 @@
-!bf2 bf2p_frontend
 ; Pure 62-opcode BAIFAI v2 implementation of the AI-Native BAIFAI 2.1 Delimiter-Free
 ; Arity-Prefix Polish Wire (`!bf2p` / `.bfp`) and Declarative Schema Expander
 ; (`!use`, `!tag`, `!rec`, `!tbl`, `!codec`, `!fsm`, `!bitstruct`, `!packed`, `!fn`, `!test`).
@@ -8,11 +7,26 @@ type PTok = (* S I B B)
 type UseDir = (* S S [S] I)
 type BfFnSig = (* B [S] S)
 type BfModInfo = (* S {S Bytes} {Bytes BfFnSig})
-type SchemaCtx = (* {S [(* S S)]} {S I} {S S} {S I} {S (* [S] S)})
-type LocalTypes = (* [S] S {S S})
-type UpdChain = (* B S S {I S})
+; What is known of a source: the fields of each record, the variants of each `!adt` with what they carry (`_` stands for the type itself, or for anything
+; if it has type parameters), what `!tag` and `!type` give another name, how many values each function takes, the types of these values and of its result.
+; Last: does a mistake in a declaration hide names? Then a name that isn't known may be one of them.
+type SchemaCtx = (* {S [(* S S)]} {S [(* S S)]} {S S} {S I} {S (* [S] S)} B)
+; the types of the names in a function: its parameters, its result, the bound names (`_`: not known), and its type parameters, which hide types
+type LocalTypes = (* [S] S {S S} [S])
+; a new value for a part of a record: the place of the part, the value, and does it call or do something?
+type Update = (* I S B)
+; is it one, the record, the record before, and the new values in the order in which they are written
+type UpdChain = (* B S S [Update])
+; An expression in `.bfc`. Its type is a text such as `P`, `[P]` or `(+ () P)`: empty if it isn't known, with `_` for a part that isn't known.
+; A number, a text and what only computes them have the type `-`, which has no parts.
 type ParsedExpr = (* S S UpdChain)
 type Stmt = (* I S S)
+; an imported name: the id of its function, the module, does its `!use` name it, and the first module if two `!use ... *` bring in different functions
+type Import = (* Bytes S B S)
+type Uses = (* {S B} {S Import})     ; the functions defined here, and the imported ones
+; The source beside a module that a program imports, where the names of its types and fields are read, with the program ids of the modules that it
+; imports itself. Or why it can't give them: it isn't what the module was built from.
+type Beside = (+ S (* S {S B}))
 
 ; ============================================================================
 ; 1. String, Character, JSON & Numeric Literal Helpers
@@ -36,7 +50,7 @@ fn b_to_s(Bytes)->S:
   (match (bytes_to_str $0) ((_) "") ((s) s))
 
 fn is_ws(I)->B:
-  (| (== $0 32) (== $0 9) (== $0 10) (== $0 13) (== $0 12) (== $0 11))
+  (| (== $0 32) (== $0 9) (== $0 10) (== $0 13))
 
 fn is_digit(I)->B:(& (>= $0 48) (<= $0 57))
 
@@ -143,9 +157,8 @@ fn diag_obj(S S)->S:
 fn err_at(I S)->S:
   (@diag_obj "E_COMPACT_SYNTAX" (@cat4 "line " (i64_to_str $0) ": " $1))
 
-fn err_field_unknown(I S S)->S:
-  (@diag_obj "E_TYPE_FIELD_UNKNOWN"
-    (@cat6 "line " (i64_to_str $0) ": unknown field '." $1 "' on !rec '" (str_concat $2 "'")))
+fn err_field(I S)->S:
+  (@diag_obj "E_TYPE_FIELD_UNKNOWN" (@cat4 "line " (i64_to_str $0) ": " $1))
 
 fn join_strs([S] I S S)->S ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $3
@@ -167,18 +180,6 @@ fn trim_start_idx(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $2
     (let ((b (@b_at $0 $1)))
       (if (@is_ws b) (@trim_start_idx $0 (+ $1 1) $2) $1)))
-
-fn trim_end_idx(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (<= $2 $1) $1
-    (let ((b (@b_at $0 (- $2 1))))
-      (if (@is_ws b) (@trim_end_idx $0 $1 (- $2 1)) $2)))
-
-fn trim_str(S)->S:
-  (let ((bs (str_to_bytes $0))
-        (n (bytes_len bs))
-        (lo (@trim_start_idx bs 0 n))
-        (hi (@trim_end_idx bs lo n)))
-    (@s_slice $0 lo hi))
 
 fn all_digits_loop(Bytes I I)->B ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) true
@@ -274,6 +275,9 @@ fn parse_compact_i64(S)->(* B I):
 fn parse_nonneg_int(S)->(* B I):
   (if (== (@is_all_digits $0) false) (tup false 0)
     (@parse_compact_i64 $0))
+
+; a place or a number of values, -1 if $0 is none
+fn whole_int(S)->I:(let ((r (@parse_nonneg_int $0))) (if (.0 r) (.1 r) -1))
 
 fn unquote_loop(Bytes I I Bytes)->(* B S) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2)
@@ -548,38 +552,6 @@ fn decode_bf_info(Bytes)->(+ S BfModInfo):
 ; 3. `!bf2p` Detection, Lexer & `!use` Directive Scanner
 ; ============================================================================
 
-fn needs_bf2p_lines(Bytes I I)->B ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) false
-    (let ((nl (@find_byte_from $0 $1 $2 10))
-          (lend (if (< nl 0) $2 nl))
-          (next_p (if (< nl 0) $2 (+ nl 1)))
-          (tstart (@trim_start_idx $0 $1 lend)))
-      (if (>= tstart lend)
-        (@needs_bf2p_lines $0 next_p $2)
-        (let ((b0 (@b_at $0 tstart)))
-          (if (== b0 59)
-            (@needs_bf2p_lines $0 next_p $2)
-            (let ((line_s (@b_to_s (@b_slice $0 tstart lend))))
-              (if (| (@str_starts_with line_s "!bf2p")
-                     (@str_starts_with line_s "!use ")
-                     (@str_starts_with line_s "!tag ")
-                     (@str_starts_with line_s "!rec ")
-                     (@str_starts_with line_s "!tbl ")
-                     (@str_starts_with line_s "!codec ")
-                     (@str_starts_with line_s "!fsm ")
-                     (@str_starts_with line_s "!fn ")
-                     (@str_starts_with line_s "!test ")
-                     (@str_starts_with line_s "!packed ")
-                     (@str_starts_with line_s "!bitstruct ")
-                     (@str_starts_with line_s "!adt ")
-                     (@str_starts_with line_s "!type "))
-                true
-                (@needs_bf2p_lines $0 next_p $2))))))))
-
-fn needs_bf2p(S)->B:
-  (let ((bs (str_to_bytes $0)))
-    (@needs_bf2p_lines bs 0 (bytes_len bs)))
-
 fn skip_comment(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $2
     (if (== (@b_at $0 $1) 10) $1
@@ -694,29 +666,78 @@ fn scan_sym_end(Bytes I I I)->I ~ (if (> $3 $2) (ssub $3 $2) 0):
             $2
             (@scan_sym_end $0 $1 (+ $2 1) $3))))))
 
-; a token: its text, its line, whether it starts the line, whether it is a word that touches a `)` before it
-fn lex_bf2p_step(Bytes I I I B [PTok])->(+ S (* I I B [PTok])):
+fn word_start(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (<= $2 $1) $1 (if (@is_ws (@b_at $0 (- $2 1))) $2 (@word_start $0 $1 (- $2 1))))
+fn find_arrow(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) -1 (if (& (== (@b_at $0 $1) 45) (== (@b_at $0 (+ $1 1)) 62)) $1 (@find_arrow $0 (+ $1 1) $2)))
+; the first word from $1 on, with the place behind it, and the last one before $2
+fn next_word(Bytes I I)->(* S I):
+  (let ((from (@trim_start_idx $0 $1 $2)) (to (@word_end $0 from $2))) (tup (@b_to_s (@b_slice $0 from to)) to))
+fn last_word(Bytes I I)->S:(let ((to (@trim_hi $0 $1 $2))) (@b_to_s (@b_slice $0 (@word_start $0 $1 to) to)))
+fn int_text(S)->B:(.0 (@parse_compact_i64 $0))
+fn quoted(S)->B:(| (@str_starts_with $0 "\"") (@str_starts_with $0 "b\""))
+; A row of a table or a transition of a machine behind `;`, in $1 from $2 to $3, where $0 is the directive above it: the word it starts with, else "".
+fn row_in_comment(S Bytes I I)->S:
+  (let ((from (@skip_semicolons $1 $2 $3)) (first (@next_word $1 from $3)) (word (.0 first)))
+    (case $0
+      ("!tbl"
+        (let ((cell (.0 (@next_word $1 (.1 first) $3))))
+          (if (& (| (== word "_") (@int_text word)) (| (@int_text cell) (@quoted cell) (== cell "true") (== cell "false"))) word "")))
+      ("!fsm"
+        (let ((arrow (@find_arrow $1 from $3)))
+          (if (& (@str_starts_with word "(") (>= arrow 0) (@int_text (@last_word $1 from arrow))) word "")))
+      (_ "")))
+fn code_behind(S Bytes I I)->S:
+  (let ((word (@code_in_comment $1 $2 $3))) (if (== word "") (@row_in_comment $0 $1 $2 $3) word))
+
+; Does a line start with a directive of the prefix form? What stands in a text or a comment starts no line. A `.bfc` file has no such line, and its places
+; stay as they are. $3: does only blank space stand before $1 on its line?
+fn is_directive(S)->B:
+  (case $0
+    (("!use" "!tag" "!rec" "!tbl" "!codec" "!fsm" "!fn" "!test" "!packed" "!bitstruct" "!adt" "!type") true)
+    (_ (@str_starts_with $0 "!bf2p")))
+; the place behind the text that opens at $1, or the end
+fn behind_text(Bytes I I)->I:
+  (let ((triple (& (<= (+ $1 3) $2) (== (@b_at $0 (+ $1 1)) 34) (== (@b_at $0 (+ $1 2)) 34)))
+        (r (if triple (@scan_triple_str $0 (+ $1 3) $2 1) (@scan_str_end $0 (+ $1 1) $2 1))))
+    (if (.0 r) (+ (.1 r) (if triple 3 0)) $2))
+fn needs_bf2p_from(Bytes I I B)->B ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) false
+    (let ((next (+ $1 1)))
+      (case (@b_at $0 $1)
+        (10 (@needs_bf2p_from $0 next $2 true))
+        ((9 13 32) (@needs_bf2p_from $0 next $2 $3))
+        (33 (if (& $3 (@is_directive (@b_to_s (@b_slice $0 $1 (@word_end $0 $1 $2))))) true (@needs_bf2p_from $0 next $2 false)))
+        (34 (@needs_bf2p_from $0 (@behind_text $0 $1 $2) $2 false))
+        (59 (@needs_bf2p_from $0 (@skip_comment $0 next $2) $2 false))
+        (_ (@needs_bf2p_from $0 next $2 false)))))
+fn needs_bf2p(S)->B:(let ((bs (str_to_bytes $0))) (@needs_bf2p_from bs 0 (bytes_len bs) true))
+
+; a token: its text, its line, whether it starts the line, whether it is a word that touches a `)` before it; $6 is the directive above it
+fn lex_bf2p_step(Bytes I I I B [PTok] S)->(+ S (* I I B [PTok] S)):
   (let ((b (@b_at $0 $1)))
     (if (== b 10)
-      (ok (tup (+ $1 1) (+ $3 1) false $5))
+      (ok (tup (+ $1 1) (+ $3 1) false $5 $6))
       (if (@is_ws b)
-        (ok (tup (+ $1 1) $3 $4 $5))
+        (ok (tup (+ $1 1) $3 $4 $5 $6))
         (if (== b 59)
-          (ok (tup (@skip_comment $0 (+ $1 1) $2) $3 $4 $5))
+          (let ((end (@skip_comment $0 (+ $1 1) $2)) (word (if $4 (@code_behind $6 $0 $1 end) "")))
+            (if (== word "") (ok (tup end $3 $4 $5 $6))
+              (err (@err_at $3 (@cat3 "'" word "' behind ';' is a comment: put it on a line of its own")))))
           (let ((at_start (== $4 false)))
             (if (| (== b 40) (== b 41) (== b 91) (== b 93) (== b 123) (== b 125) (== b 58))
               (if (& (== b 58) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 58))
-                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "::" $3 at_start false))))
+                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "::" $3 at_start false)) $6))
                 (let ((ch_s (@b_to_s (@b_slice $0 $1 (+ $1 1)))))
-                  (ok (tup (+ $1 1) $3 true (list_push $5 (tup ch_s $3 at_start false))))))
+                  (ok (tup (+ $1 1) $3 true (list_push $5 (tup ch_s $3 at_start false)) $6))))
               (if (& (== b 45) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 62))
-                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "->" $3 at_start false))))
+                (ok (tup (+ $1 2) $3 true (list_push $5 (tup "->" $3 at_start false)) $6))
                 (if (& (== b 98) (< (+ $1 1) $2) (== (@b_at $0 (+ $1 1)) 34))
                   (let ((qend (@scan_bstr_end $0 (+ $1 2) $2)))
                     (if (< qend 0)
                       (err (@err_at $3 "unterminated byte literal"))
                       (let ((lit (@b_to_s (@b_slice $0 $1 (+ qend 1)))))
-                        (ok (tup (+ qend 1) $3 true (list_push $5 (tup lit $3 at_start false)))))))
+                        (ok (tup (+ qend 1) $3 true (list_push $5 (tup lit $3 at_start false)) $6)))))
                   (if (& (<= (+ $1 3) $2) (== b 34) (== (@b_at $0 (+ $1 1)) 34) (== (@b_at $0 (+ $1 2)) 34))
                     (let ((tr (@scan_triple_str $0 (+ $1 3) $2 $3)))
                       (if (== (.0 tr) false)
@@ -724,58 +745,72 @@ fn lex_bf2p_step(Bytes I I I B [PTok])->(+ S (* I I B [PTok])):
                         (let ((inner (@b_to_s (@b_slice $0 (+ $1 3) (.1 tr))))
                               (norm (@compact_quote inner)))
                           (ok (tup (+ (.1 tr) 3) (.2 tr) true
-                                   (list_push $5 (tup norm $3 at_start false)))))))
+                                   (list_push $5 (tup norm $3 at_start false)) $6)))))
                     (if (== b 34)
                       (let ((sr (@scan_str_end $0 (+ $1 1) $2 $3)))
                         (if (== (.0 sr) false)
                           (err (@err_at (.2 sr) "unterminated string literal"))
                           (let ((lit (@b_to_s (@b_slice $0 $1 (.1 sr)))))
                             (ok (tup (.1 sr) (.2 sr) true
-                                     (list_push $5 (tup lit $3 at_start false)))))))
+                                     (list_push $5 (tup lit $3 at_start false)) $6)))))
                       (let ((send (@scan_sym_end $0 $1 $1 $2))
-                            (sym (@b_to_s (@b_slice $0 $1 send))))
-                        (ok (tup send $3 true
-                                 (list_push $5 (tup sym $3 at_start (& (> $1 0) (== (@b_at $0 (- $1 1)) 41)))))))))))))))))
+                            (t (tup (@b_to_s (@b_slice $0 $1 send)) $3 at_start (& (> $1 0) (== (@b_at $0 (- $1 1)) 41)))))
+                        (ok (tup send $3 true (list_push $5 t) (if (@is_top_directive t) (.0 t) $6))))))))))))))
 
+; the place of the first carriage return from $1 on that no line feed follows, or -1
+fn lone_return(Bytes I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (let ((at (@find_byte_from $0 $1 $2 13)))
+    (if (| (< at $1) (>= at $2)) -1
+      (if (& (< (+ at 1) $2) (== (@b_at $0 (+ at 1)) 10)) (@lone_return $0 (+ at 1) $2) at)))
+fn count_line(I I Bytes)->I:(if (== (@b_at $2 $1) 10) (+ $0 1) $0)
+; Such a return ends no line: behind `;` all that follows it would be a part of the comment.
 fn lex_bf2p(S)->(+ S [PTok]):
+  (let ((bs (str_to_bytes $0)) (at (@lone_return bs 0 (bytes_len bs))))
+    (if (< at 0) (@lex_tokens bs)
+      (err (+ S [PTok]) (@err_at (fold (range 0 at) 1 @count_line bs)
+        "a carriage return alone ends no line: write a line feed, or '\\r' inside a text"))))
+fn lex_tokens(Bytes)->(+ S [PTok]):
   (cfg
     (b0 ()
-      (%0 str_to_bytes $0)
+      (%0 copy $0)
       (%1 bytes_len %0)
       (%2 list_new PTok)
-      (jmp (b1 0 1 false %2)))
-    (b1 (I I B [PTok]) loop dec=%3
-      (%3 - %1 ^0)
-      (%4 < ^0 %1)
-      (br %4 (b2 ^0 ^1 ^2 ^3) (b5 ^3)))
-    (b2 (I I B [PTok])
-      (%5 @lex_bf2p_step %0 ^0 %1 ^1 ^2 ^3)
-      (match %5 b3 (b4 ^0)))
+      (%3 const_str "")
+      (jmp (b1 0 1 false %2 %3)))
+    (b1 (I I B [PTok] S) loop dec=%4
+      (%4 - %1 ^0)
+      (%5 < ^0 %1)
+      (br %5 (b2 ^0 ^1 ^2 ^3 ^4) (b5 ^3)))
+    (b2 (I I B [PTok] S)
+      (%6 @lex_bf2p_step %0 ^0 %1 ^1 ^2 ^3 ^4)
+      (match %6 b3 (b4 ^0)))
     (b3 (S)
-      (%6 copy ^0)
-      (%7 inj 0 (+ S [PTok]) %6)
-      (ret %7))
-    (b4 ((* I I B [PTok]) I)
-      (%8 copy ^0)
-      (%9 proj 0 %8)
-      (%10 proj 1 %8)
-      (%11 proj 2 %8)
-      (%12 proj 3 %8)
-      (%13 + ^1 1)
-      (%14 > %9 ^1)
-      (%15 sel %14 %9 %13)
-      (%16 > %15 %1)
-      (%17 sel %16 %1 %15)
-      (jmp (b1 %17 %10 %11 %12)))
+      (%7 copy ^0)
+      (%8 inj 0 (+ S [PTok]) %7)
+      (ret %8))
+    (b4 ((* I I B [PTok] S) I)
+      (%9 copy ^0)
+      (%10 proj 0 %9)
+      (%11 proj 1 %9)
+      (%12 proj 2 %9)
+      (%13 proj 3 %9)
+      (%14 proj 4 %9)
+      (%15 + ^1 1)
+      (%16 > %10 ^1)
+      (%17 sel %16 %10 %15)
+      (%18 > %17 %1)
+      (%19 sel %18 %1 %17)
+      (jmp (b1 %19 %11 %12 %13 %14)))
     (b5 ([PTok])
-      (%18 copy ^0)
-      (%19 inj 1 (+ S [PTok]) %18)
-      (ret %19)))
+      (%20 copy ^0)
+      (%21 inj 1 (+ S [PTok]) %20)
+      (ret %21)))
 
 fn tok_at([PTok] I)->PTok:(get_or $0 $1 (tup "" 1 false false))
+fn tok_text([PTok] I)->S:(.0 (@tok_at $0 $1))
 
 fn read_use_syms([PTok] I I [S] I)->(+ S (* [S] I)) ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) (err (@err_at $4 "unclosed '(' in '!use' symbol list"))
+  (if (>= $1 $2) (err (@err_at $4 "unclosed '(' in '!use'"))
     (let ((tk (.0 (@tok_at $0 $1))))
       (if (== tk ")")
         (ok (tup $3 (+ $1 1)))
@@ -797,7 +832,8 @@ fn scan_uses_step([PTok] I I [UseDir])->(+ S (* I [UseDir])):
                     (h_str (if has_h
                              (let ((ht (.0 (@tok_at $0 p2)))) (@s_slice ht 1 (str_len ht)))
                              ""))
-                    (p3 (if has_h (+ p2 1) p2)))
+                    (p3 (if has_h (+ p2 1) p2))
+                    (_ (if (& has_h (== h_str "")) (err (+ S U) (@err_at (.1 (@tok_at $0 p2)) "expected a program id after '#'")) (ok (+ S U) ()))?))
                 (if (& (< p3 $2) (== (.0 (@tok_at $0 p3)) "("))
                   (let ((rs (@read_use_syms $0 (+ p3 1) $2 (list S) ln)?))
                     (ok (tup (.1 rs) (list_push $3 (tup (.1 uq) h_str (.0 rs) ln)))))
@@ -908,6 +944,29 @@ fn partition_chunks([PTok])->[[PTok]]:
   (if (== (list_len $0) 0) (list [PTok])
     (@partition_chunks_cfg $0))
 
+; Does the source $0 with the tokens $1 hold its declarations itself, in `.bfc`? Then its directives are only imports, and perhaps the header.
+; `"""` belongs to the prefix form.
+fn is_plain(S [PTok])->B:(& (! (@has_triple (str_to_bytes $0))) (fold $1 true @import_or_none))
+fn import_or_none(B PTok)->B:(& $0 (| (! (@is_top_directive $1)) (case (.0 $1) (("!use" "!bf2") true) (_ false))))
+fn has_triple(Bytes)->B:(== (fold (range 0 (bytes_len $0)) 0 @three_quotes $0) 3)
+fn three_quotes(I I Bytes)->I:(if (== $0 3) 3 (if (== (@b_at $2 $1) 34) (sadd $0 1) 0))
+
+; the chunks of such a source: a declaration that starts a line behind a directive is no part of the directive
+fn plain_chunks([[PTok]])->[[PTok]]:(fold $0 (list [PTok]) @split_chunk)
+fn split_chunk([[PTok]] [PTok])->[[PTok]]:
+  (let ((n (list_len $1)) (end (@directive_end $1)))
+    (if (| (| (< end 0) (>= end n)) (! (.2 (@tok_at $1 end)))) (list_push $0 $1)
+      (list_push (list_push $0 (@slice_toks $1 0 end (list PTok))) (@slice_toks $1 end n (list PTok)))))
+; where `!bf2 NAME`, `!use "FILE" *` or `!use "FILE" #ID (@f @g)` ends, if it is whole, else -1
+fn directive_end([PTok])->I:
+  (case (@tok_text $0 0)
+    ("!bf2" 2)
+    ("!use" (let ((at (if (@str_starts_with (@tok_text $0 2) "#") 3 2)))
+      (case (@tok_text $0 at) ("*" (+ at 1)) ("(" (@after_paren $0 at (list_len $0))) (_ -1))))
+    (_ -1))
+fn after_paren([PTok] I I)->I ? (>= $1 0) ~ (ssub $2 $1):
+  (if (>= $1 $2) -1 (if (== (@tok_text $0 $1) ")") (sadd $1 1) (@after_paren $0 (+ $1 1) $2)))
+
 fn spaced_toks_loop([PTok] I I S)->S ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) $3
     (let ((cur (.0 (@tok_at $0 $1))))
@@ -916,7 +975,7 @@ fn spaced_toks_loop([PTok] I I S)->S ~ (if (> $2 $1) (ssub $2 $1) 0):
         (let ((prev (.0 (@tok_at $0 (- $1 1))))
               (need_sp (& (!= prev "(") (!= prev "[") (!= prev "::")
                           (!= cur ")") (!= cur "]") (!= cur "::")
-                          (== (& (.3 (@tok_at $0 $1)) (== cur "?")) false)))
+                          (! (& (.3 (@tok_at $0 $1)) (| (== cur "?") (== cur "??"))))))
               (nxt (if need_sp (@cat3 $3 " " cur) (str_concat $3 cur))))
           (@spaced_toks_loop $0 (+ $1 1) $2 nxt)))))
 
@@ -940,35 +999,127 @@ fn read_one_type_form([PTok] I)->(* B S I):
             (tup true (@spaced_toks $0 $1 end_i) end_i))
           (tup true t0 (+ $1 1))))))
 
+; The place behind the bracket that closes the one at $1
+fn closing_loop([PTok] I I)->I ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (list_len $0)
+    (let ((depth (case (@tok_text $0 $1) (("(" "[" "{") (+ $2 1)) ((")" "]" "}") (if (> $2 0) (- $2 1) 0)) (_ $2))))
+      (if (== depth 0) (+ $1 1) (@closing_loop $0 (+ $1 1) depth))))
+fn closing([PTok] I)->I:(@closing_loop $0 $1 0)
+; no value begins here: a `)` or the end
+fn closes([PTok] I)->B:(case (@tok_text $0 $1) (("" ")") true) (_ false))
+
 fn empty_schema_ctx()->SchemaCtx:
-  (tup (map_new S [(* S S)])
-       (map_new S I)
-       (map_new S S)
-       (map_new S I)
-       (map_new S (* [S] S)))
+  (tup (map_new S [(* S S)]) (map_new S [(* S S)]) (map_new S S) (map_new S I) (map_new S (* [S] S)) false)
+fn with_recs(SchemaCtx {S [(* S S)]})->SchemaCtx:(tup $1 (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+fn with_adts(SchemaCtx {S [(* S S)]})->SchemaCtx:(tup (.0 $0) $1 (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+fn with_tags(SchemaCtx {S S})->SchemaCtx:(tup (.0 $0) (.1 $0) $1 (.3 $0) (.4 $0) (.5 $0))
+fn with_arity(SchemaCtx S I)->SchemaCtx:(tup (.0 $0) (.1 $0) (.2 $0) (map_put (.3 $0) $1 $2) (.4 $0) (.5 $0))
+fn with_sig(SchemaCtx S (* [S] S))->SchemaCtx:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_put (.4 $0) $1 $2) (.5 $0))
+fn with_unread(SchemaCtx B)->SchemaCtx:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) $1)
 
-fn reg_rec_fields([(* S S)] I S I {S B} {S I} [S])->(+ S (* {S I} [S])) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (ok (tup $5 $6))
-    (let ((pair (get_or $0 $1 (tup "" "")))
-          (fnm (.0 pair))
-          (fty (.1 pair)))
-      (if (get_or $4 fnm false)
-        (err (@err_at $3 (@cat5 "duplicate field '" fnm "' in !rec '" $2 "'")))
-        (let ((prev (get_or $5 fnm -2))
-              (nxt_uf (if (== prev -2) (map_put $5 fnm $1)
-                        (if (== prev $1) $5 (map_put $5 fnm -1)))))
-          (@reg_rec_fields $0 (+ $1 1) $2 $3 (map_put $4 fnm true) nxt_uf (list_push $6 fty))))))
+; The message $1 about a name that isn't known. With `?` in front it is told only if there is no other message: it may follow from the mistake in a
+; declaration.
+fn unknown(SchemaCtx S)->S:(if (.5 $0) (str_concat "?" $1) $1)
+fn keep_told([S] S)->[S]:(if (@str_starts_with $1 "?") $0 (list_push $0 $1))
+fn without_mark(S)->S:(if (@str_starts_with $0 "?") (@s_slice $0 1 (str_len $0)) $0)
+fn all_told([S])->[S]:(let ((own (fold $0 (list S) @keep_told))) (if (== (list_len own) 0) (map $0 @without_mark) own))
 
-fn ctx_register_rec(SchemaCtx S [(* S S)] I)->(+ S (* SchemaCtx S)):
-  (if (== (list_len $2) 0)
-    (err (@err_at $3 (@cat3 "!rec '" $1 "' must declare at least 1 field")))
-    (let ((rf (@reg_rec_fields $2 0 $1 $3 (map_new S B) (.1 $0) (list S))?)
-          (ftys (.1 rf))
-          (bfc (if (== (list_len ftys) 1)
-                 (@cat4 "type " $1 " = " (str_concat (get_or ftys 0 "I") "\n"))
-                 (@cat5 "type " $1 " = (* " (@join_strs ftys 0 " " "") ")\n")))
-          (ctx1 (tup (map_put (.0 $0) $1 $2) (.0 rf) (.2 $0) (.3 $0) (.4 $0))))
-      (ok (tup ctx1 bfc))))
+fn same_name(B S S)->B:(| $0 (== $1 $2))
+fn among([S] S)->B:(fold $0 false @same_name $1)
+fn push_name([S] S)->[S]:(list_push $0 $1)
+fn push_type([S] (* S S))->[S]:(list_push $0 (.1 $1))
+fn field_types([(* S S)])->[S]:(fold $0 (list S) @push_type)
+; a type of which nothing is known is written as an empty text
+fn if_known(S)->S:(if (== $0 "_") "" $0)
+fn or_unknown(S)->S:(if (== $0 "") "_" $0)
+
+; the first bracket that opens
+fn first_open(Bytes I)->I ~ (if (> (bytes_len $0) $1) (ssub (bytes_len $0) $1) 0):
+  (if (>= $1 (bytes_len $0)) -1 (case (@b_at $0 $1) ((40 60 91 123) $1) (_ (@first_open $0 (+ $1 1)))))
+; the items of a type's text, which blanks or commas separate: at the place $1, where the present item starts at $2 and $3 brackets are open
+fn nested(I I)->I:(case $0 ((40 60 91 123) (+ $1 1)) ((41 62 93 125) (if (> $1 0) (- $1 1) 0)) (_ $1))
+fn push_part([S] Bytes I I)->[S]:(if (< $2 $3) (list_push $0 (@b_to_s (@b_slice $1 $2 $3))) $0)
+fn type_items_loop(Bytes I I I [S])->[S] ~ (if (> (bytes_len $0) $1) (ssub (bytes_len $0) $1) 0):
+  (if (>= $1 (bytes_len $0)) (@push_part $4 $0 $2 $1)
+    (let ((b (@b_at $0 $1)) (next (+ $1 1)))
+      (if (& (== $3 0) (| (== b 32) (== b 44)))
+        (@type_items_loop $0 next next 0 (@push_part $4 $0 $2 $1))
+        (@type_items_loop $0 next $2 (@nested b $3) $4))))
+fn type_items(S)->[S]:(@type_items_loop (str_to_bytes $0) 0 0 0 (list S))
+
+; the type parameters $3 in a type, and those that start with ', are types that nobody knows here
+fn hide_params_loop(S Bytes I [S] S)->S ~ (if (> (bytes_len $1) $2) (ssub (bytes_len $1) $2) 0):
+  (if (>= $2 (bytes_len $1)) $4
+    (let ((to (@word_stop $1 $2))
+          (word (@s_slice $0 $2 to))
+          (next (if (< to (bytes_len $1)) (+ to 1) to))
+          (hidden (| (@str_starts_with word "'") (@among $3 word))))
+      (@hide_params_loop $0 $1 next $3 (@cat3 $4 (if hidden "_" word) (@s_slice $0 to next)))))
+fn hide_params(S [S])->S:(@hide_params_loop $0 (str_to_bytes $0) 0 $1 "")
+
+fn is_rec(S SchemaCtx)->B:(match (map_get (.0 $1) $0) ((_) false) ((_) true))
+fn is_adt(S SchemaCtx)->B:(match (map_get (.1 $1) $0) ((_) false) ((_) true))
+; the type that a tag or another name stands for. A record is itself, also where `type` declares it once more.
+fn base_type_loop(S SchemaCtx I)->S ~ (if (> $2 0) $2 0):
+  (if (| (<= $2 0) (@is_rec $0 $1)) $0
+    (match (map_get (.2 $1) $0) ((_) $0) ((next) (@base_type_loop next $1 (- $2 1)))))
+fn base_type(S SchemaCtx)->S:(@base_type_loop $0 $1 (map_len (.2 $1)))
+
+; What a type is made of: `*` for a tuple, `+` for a choice, `[` for a list and `{` for a map, else an empty text, with its parts
+fn made_of_text(S)->(* S [S]):
+  (let ((b (str_to_bytes $0)) (open (@first_open b 0)) (end (- (bytes_len b) 1)))
+    (if (| (< open 0) (<= end open)) (tup "" (list S))
+      (let ((c (@b_at b open))
+            (items (@type_items (@s_slice $0 (+ open 1) end)))
+            (head (case c (40 (get_or items 0 "")) (60 (@s_slice $0 0 open)) (91 "[") (_ "{")))
+            (parts (if (== c 40) (@tbl_slice_strs items 1 (list_len items) (list S)) items)))
+        (case head
+          (("*" "tuple" "P") (tup "*" parts))
+          (("+" "sum" "S" "R" "Res") (tup "+" parts))
+          (("O" "Opt") (tup "+" (fold parts (list S "()") @push_name)))
+          (("[" "list" "L") (tup "[" parts))
+          (("{" "map" "M") (tup "{" parts))
+          (_ (tup "" (list S)))))))
+fn made_of_loop(S SchemaCtx I)->(* S [S]) ~ (if (> $2 0) $2 0):
+  (let ((ty (@base_type $0 $1)) (fs (get_or (.0 $1) ty (list (* S S)))) (n (list_len fs)))
+    (if (> n 1) (tup "*" (@field_types fs))
+      (if (& (== n 1) (> $2 0)) (@made_of_loop (.1 (get_or fs 0 (tup "" ""))) $1 (- $2 1))    ; a record with one field is that field
+        (match (map_get (.1 $1) ty) ((_) (@made_of_text ty)) ((variants) (tup "+" (@field_types variants)))))))
+fn made_of(S SchemaCtx)->(* S [S]):(@made_of_loop $0 $1 (map_len (.0 $1)))
+
+; The type of the part at the place $3 of a value of the kind $2, and of what `get_or` finds in a list or a map. What isn't known of a value isn't known of
+; its parts.
+fn part_of(S SchemaCtx S I)->S:
+  (let ((ty (@base_type $0 $1)) (unknown (@str_starts_with ty "?")) (shape (if (| unknown (== ty "")) (tup "" (list S)) (@made_of ty $1))))
+    (if unknown ty (if (== (.0 shape) $2) (@if_known (get_or (.1 shape) $3 "")) "")))
+fn element_of(S SchemaCtx)->S:(let ((ty (@part_of $0 $1 "[" 0))) (if (== ty "") (@part_of $0 $1 "{" 1) ty))
+fn list_of_type(S)->S:(@cat3 "[" (@or_unknown $0) "]")
+fn option_of(S)->S:(@cat3 "(+ () " (@or_unknown $0) ")")
+
+; the names in a type that say how its fields are read
+fn push_naming([S] S SchemaCtx)->[S]:
+  (let ((w (@base_type $1 $2)) (b (str_to_bytes w)))
+    (if (| (== w "_") (>= (@first_open b 0) 0) (>= (@find_byte_from b 0 (bytes_len b) 63) 0) (@is_rec w $2) (@is_adt w $2)) (list_push $0 w) $0))
+fn naming(S SchemaCtx)->[S]:(fold (@type_words $0) (list S) @push_naming $1)
+; The type of a value that comes from one of two places. `(tup 1 2)` can be any record with two numbers. If the two places name different types, the
+; names of the fields aren't known.
+fn join_types(S S SchemaCtx)->S:
+  (if (| (== $0 "") (== $1 "")) ""
+    (let ((a (@naming $0 $2)) (b (@naming $1 $2)))
+      (if (== (list_len a) 0) $1 (if (| (== (list_len b) 0) (== a b)) $0 ""))))
+
+; the `!adt` that has the variant $0, as in `Move` or `Cmd::Move`, if there is just one, else an empty text, and the place of the variant
+fn note_variant((* S I) S {S [(* S S)]} S S)->(* S I):
+  (let ((at (@find_rec_field (get_or $2 $1 (list (* S S))) 0 $4)))
+    (if (| (! (.0 at)) (& (!= $3 "") (!= $3 $1))) $0 (if (== (.0 $0) "") (tup $1 (.1 at)) (tup "?" 0))))
+fn variant_of(S SchemaCtx)->(* S I):
+  (let ((b (str_to_bytes $0))
+        (at (@find_byte_from b 0 (bytes_len b) 58))
+        (typed (& (>= at 0) (== (@b_at b (+ at 1)) 58)))
+        (adt (if typed (@s_slice $0 0 at) ""))
+        (name (if typed (@s_slice $0 (+ at 2) (str_len $0)) $0))
+        (found (fold (map_keys (.1 $1)) (tup "" 0) @note_variant (.1 $1) adt name)))
+    (if (== (.0 found) "?") (tup "" 0) found))
 
 fn find_rec_field([(* S S)] I S)->(* B I S) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) (tup false 0 "")
@@ -976,73 +1127,51 @@ fn find_rec_field([(* S S)] I S)->(* B I S) ~ (if (> (list_len $0) $1) (ssub (li
       (if (== (.0 p) $2) (tup true $1 (.1 p))
         (@find_rec_field $0 (+ $1 1) $2))))
 
-fn common_unique_fty([S] I {S [(* S S)]} S I B S)->S ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $6
-    (let ((rn (get_or $0 $1 ""))
-          (fs (get_or $2 rn (list (* S S)))))
-      (if (>= $4 (list_len fs))
-        (@common_unique_fty $0 (+ $1 1) $2 $3 $4 $5 $6)
-        (let ((fp (get_or fs $4 (tup "" ""))))
-          (if (!= (.0 fp) $3)
-            (@common_unique_fty $0 (+ $1 1) $2 $3 $4 $5 $6)
-            (if (== $5 false)
-              (@common_unique_fty $0 (+ $1 1) $2 $3 $4 true (.1 fp))
-              (if (== $6 (.1 fp))
-                (@common_unique_fty $0 (+ $1 1) $2 $3 $4 true $6)
-                "")))))))
-
-fn resolve_field_typed(SchemaCtx S S S I)->(+ S (* I S)):
-  (let ((recs (.0 $0)))
-    (if (> (str_len $1) 0)
-      (match (map_get recs $1)
-        ((_) (err (@err_at $4 (@cat3 "unknown !rec '" $1 "'"))))
-        ((fs)
-          (let ((fnd (@find_rec_field fs 0 $3)))
-            (if (== (.0 fnd) false)
-              (err (@err_field_unknown $4 $3 $1))
-              (ok (tup (.1 fnd) (.2 fnd)))))))
-      (if (& (> (str_len $2) 0) (match (map_get recs $2) ((_) false) ((_) true)))
-        (let ((fs (get_or recs $2 (list (* S S))))
-              (fnd (@find_rec_field fs 0 $3)))
-          (if (== (.0 fnd) false)
-            (err (@err_field_unknown $4 $3 $2))
-            (ok (tup (.1 fnd) (.2 fnd)))))
-        (let ((uf (get_or (.1 $0) $3 -2)))
-          (if (== uf -2)
-            (err (@err_at $4 (@cat3 "unknown !rec field '." $3 "'")))
-            (if (== uf -1)
-              (err (@err_at $4 (@cat5 "ambiguous field '." $3 "' across multiple !rec layouts; annotate receiver !rec type or qualify as '(getf RecName " $3 " expr)'")))
-              (let ((cty (@common_unique_fty (map_keys recs) 0 recs $3 uf false "")))
-                (ok (tup uf cty)))))))))
-
-fn unwrap_angle_comma(Bytes I I I)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) -1
-    (let ((b (@b_at $0 $1))
-          (d1 (if (| (== b 60) (== b 40) (== b 91)) (+ $3 1)
-                (if (| (== b 62) (== b 41) (== b 93)) (if (> $3 0) (- $3 1) 0) $3))))
-      (if (& (== b 44) (== $3 0)) $1
-        (@unwrap_angle_comma $0 (+ $1 1) $2 d1))))
-
-fn unwrap_try_type(S)->S:
-  (let ((t (@trim_str $0))
-        (n (str_len t)))
-    (if (& (@str_starts_with t "O<") (@str_ends_with t ">"))
-      (@trim_str (@s_slice t 2 (- n 1)))
-      (if (& (@str_starts_with t "R<") (@str_ends_with t ">"))
-        (let ((inner (@s_slice t 2 (- n 1)))
-              (ibs (str_to_bytes inner))
-              (cpos (@unwrap_angle_comma ibs 0 (bytes_len ibs) 0)))
-          (if (< cpos 0) "" (@trim_str (@s_slice inner (+ cpos 1) (str_len inner)))))
-        (if (& (@str_starts_with t "(+ ") (@str_ends_with t ")"))
-          (let ((lt (@lex_bf2p (@s_slice t 3 (- n 1)))))
-            (match lt
-              ((_) "")
-              ((ts)
-                (let ((r0 (@read_one_type_form ts 0)))
-                  (if (== (.0 r0) false) ""
-                    (let ((r1 (@read_one_type_form ts (.2 r0))))
-                      (if (& (.0 r1) (== (.2 r1) (list_len ts))) (.1 r1) "")))))))
-          ""))))
+; the place of the field $2 in the record $1
+fn field_place(SchemaCtx S S I)->(+ S I):
+  (match (map_get (.0 $0) $1)
+    ((_) (err (@unknown $0 (@err_at $3 (@cat3 "unknown !rec '" $1 "'")))))
+    ((fs)
+      (let ((at (@find_rec_field fs 0 $2)))
+        (if (.0 at) (ok (.1 at)) (err (@unknown $0 (@err_field $3 (@cat5 "unknown field '." $2 "' on !rec '" $1 "'"))))))))
+; The operator that reads a field, and the type of the field. A record with one field is that field: nothing has to be read, and there is no operator.
+fn record_field(SchemaCtx S S I)->(+ S (* S S)):
+  (let ((at (@field_place $0 $1 $2 $3)?) (fs (get_or (.0 $0) $1 (list (* S S)))))
+    (ok (tup (if (> (list_len fs) 1) (str_concat "." (i64_to_str at)) "") (.1 (get_or fs at (tup "" ""))))))
+fn push_owner([S] S SchemaCtx S)->[S]:(if (.0 (@find_rec_field (get_or (.0 $2) $1 (list (* S S))) 0 $3)) (list_push $0 $1) $0)
+; does the type hold a part that isn't known, or is it one that has no name?
+fn is_vague(S)->B:
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)))
+    (| (>= (@find_byte_from b 0 n 45) 0) (>= (@find_byte_from b 0 n 95) 0) (>= (@find_byte_from b 0 n 63) 0)))
+; Why nothing says what the fields of a value are called, if its type $1 is `?P`, or `?@f` if the function `f` gives it, which then has its module in place
+; of its parameters. $2: what to write instead
+fn unnamed(SchemaCtx S S I)->S:
+  (let ((unknown (@s_slice $1 1 (str_len $1)))
+        (from (if (@str_starts_with unknown "@") (.0 (get_or (.4 $0) (@s_slice unknown 1 (str_len unknown)) (tup (list S) ""))) (list S)))
+        (module (get_or from 0 ""))
+        (source (if (@str_ends_with module ".bf") (@s_slice module 0 (- (str_len module) 3)) module)))
+    (if (== module "")
+      (@err_at $3 (@cat3 "the fields of type '" unknown "' aren't known here: '!use' the module that defines it as well"))
+      (@err_field $3 (@cat6 "the fields of what '" unknown "' gives have no names here: the source '" source ".bfp' isn't beside '"
+                            (@cat4 module "'. Put it there, or write " $2 " with a record of this program")))))
+; the record that a value of the type $1 is, for reading the field $2
+fn record_of(SchemaCtx S S I)->(+ S S):
+  (if (== $1 "")
+    (let ((owners (fold (map_keys (.0 $0)) (list S) @push_owner $0 $2)) (n (list_len owners)))
+      (if (== n 0) (err (@err_at $3 (@cat3 "unknown !rec field '." $2 "'")))
+        (err (@err_field $3 (@cat5 "the type of this value isn't known here: write (getf " (if (== n 1) (get_or owners 0 "") "RECORD") " " $2 " VALUE)")))))
+    (let ((ty (@base_type $1 $0)))
+      (if (@is_rec ty $0) (ok ty)
+        (if (@str_starts_with ty "?")
+          (err (@unnamed $0 ty (@cat3 "(getf RECORD " $2 " VALUE)") $3))
+          (err (@err_field $3 (@cat4 (if (@is_vague ty) "this value" (@cat3 "a value of type '" ty "'")) " has no field '." $2 "'")))))))
+; The operator that reads the field $1 of a value of the type $2, and the type of the field. $1 is a place such as `0`, a field, or a field behind its
+; record as in `P.x`.
+fn field_of(SchemaCtx S S I)->(+ S (* S S)):
+  (if (@is_all_digits $1) (ok (tup (str_concat "." $1) (@part_of $2 $0 "*" (@whole_int $1))))
+    (let ((named (@split_once_char $1 46)))
+      (if (.0 named) (@record_field $0 (.1 named) (.2 named) $3)
+        (match (@record_of $0 $2 $1 $3) ((e) (err (@unknown $0 e))) ((rec) (@record_field $0 rec $1 $3))))))
 
 fn parse_typed_fields_loop([PTok] I I I [(* S S)])->(+ S (* [(* S S)] I)) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (err (@err_at $3 "unclosed '(' in field list"))
@@ -1056,11 +1185,38 @@ fn parse_typed_fields_loop([PTok] I I I [(* S S)])->(+ S (* [(* S S)] I)) ~ (if 
             (err (@err_at $3 (@cat3 "missing field type after '" tk "'")))
             (@parse_typed_fields_loop $0 (.2 rt) $2 $3 (list_push $4 (tup tk (.1 rt)))))))))
 
-fn parse_typed_field_list([PTok] I I)->(+ S (* [(* S S)] I)):
-  (let ((n (list_len $0)))
-    (if (| (>= $1 n) (!= (.0 (@tok_at $0 $1)) "("))
-      (err (@err_at $2 "expected '(' opening field list"))
-      (@parse_typed_fields_loop $0 (+ $1 1) n $2 (list (* S S)))))
+; the fields of a record or a codec, or the columns of a table, and the place behind their list
+fn declared_fields([PTok])->(+ S (* [(* S S)] I)):
+  (let ((ln (.1 (@tok_at $0 0))) (head (@tok_text $0 0)) (n (list_len $0)) (all (list (* S S))) (open (== (@tok_text $0 2) "(")))
+    (if (< n 2)
+      (err (@err_at ln (@cat5 "'" head "' requires a " (case head ("!rec" "record") ("!codec" "codec") (_ "table")) " name")))
+      (if (!= head "!tbl")
+        (if open (@parse_typed_fields_loop $0 3 n ln all) (err (@err_at ln "expected '(' opening field list")))
+        (let ((arrow (@find_tok_idx $0 0 n "->")))
+          (if (! open) (err (@err_at ln "expected '(' in '!tbl Name(key:I -> col:T ...)'"))
+            (if (< arrow 0) (err (@err_at ln "'!tbl' header requires '->' separating key from columns"))
+              (@parse_typed_fields_loop $0 (+ arrow 1) n ln all)))))))
+
+; the names of the fields have to be different, and none may be a number
+fn check_field((+ S {S B}) (* S S) S I)->(+ S {S B}):
+  (let ((seen $0?) (name (.0 $1)))
+    (if (get_or seen name false) (err (@err_at $3 (@cat5 "duplicate field '" name "' in !rec '" $2 "'")))
+      (if (@is_all_digits name)
+        (err (@err_at $3 (@cat6 "field '" name "' of !rec '" $2 "' needs a name that isn't a number: ." (@cat4 name " reads the part at place " name ", counted from 0"))))
+        (ok (map_put seen name true)))))
+fn check_fields(S [(* S S)] I)->(+ S U):
+  (if (== (list_len $1) 0) (err (@err_at $2 (@cat3 "!rec '" $0 "' must declare at least 1 field")))
+    (let ((_ (fold $1 (ok (+ S {S B}) (map_new S B)) @check_field $0 $2)?)) (ok ())))
+; the type that a record is
+fn record_text(S [(* S S)])->S:
+  (let ((types (@field_types $1)))
+    (if (== (list_len types) 1) (@cat5 "type " $0 " = " (get_or types 0 "") "\n")
+      (@cat5 "type " $0 " = (* " (@join_strs types 0 " " "") ")\n")))
+; the type that `!tag NAME TYPE` gives another name
+fn tagged_type([PTok])->(+ S S):
+  (let ((ln (.1 (@tok_at $0 0))) (n (list_len $0)) (from (if (== (@tok_text $0 2) "=") 3 2)))
+    (if (< n 2) (err (@err_at ln "'!tag' requires a tag type name"))
+      (if (>= from n) (err (@err_at ln "missing type expression")) (ok (@spaced_toks $0 from n)))))
 
 fn read_param_types_loop([PTok] I I [S])->(* B [S] I) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (tup false $3 $1)
@@ -1073,8 +1229,13 @@ fn read_param_types_loop([PTok] I I [S])->(* B [S] I) ~ (if (> $2 $1) (ssub $2 $
 fn repeat_str(S I [S])->[S] ~ (if (> $1 0) $1 0):
   (if (<= $1 0) $2 (@repeat_str $0 (- $1 1) (list_push $2 $0)))
 
+; the type parameters of `!fn f[T U] ...`: the names from $1 on up to a `]`
+fn param_names([PTok] I [S])->[S] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (| (>= $1 (list_len $0)) (== (@tok_text $0 $1) "]")) $2 (@param_names $0 (+ $1 1) (list_push $2 (@tok_text $0 $1))))
+fn type_params([PTok])->[S]:(if (== (@tok_text $0 2) "[") (@param_names $0 3 (list S)) (list S))
+
 fn prescan_fn_sig([PTok])->(* B S [S] S):
-  (let ((n (list_len $0)))
+  (let ((n (list_len $0)) (hidden (@type_params $0)))
     (if (< n 3) (tup false "" (list S) "")
       (let ((fname (.0 (@tok_at $0 1)))
             (i0 (if (== (.0 (@tok_at $0 2)) "[")
@@ -1089,8 +1250,8 @@ fn prescan_fn_sig([PTok])->(* B S [S] S):
                     (if (& (< p1 n) (== (.0 (@tok_at $0 p1)) "->"))
                       (let ((rr (@read_one_type_form $0 (+ p1 1))))
                         (if (== (.0 rr) false) (tup false "" (list S) "")
-                          (tup true fname (.1 rp) (.1 rr))))
-                      (tup true fname (.1 rp) "U")))))
+                          (tup true fname (map (.1 rp) @hide_params hidden) (@hide_params (.1 rr) hidden))))
+                      (tup true fname (map (.1 rp) @hide_params hidden) "U")))))
               (if (& (== (str_len tk) 1) (@is_all_digits tk))
                 (let ((rn (@parse_nonneg_int tk)))
                   (if (& (.0 rn) (<= (.1 rn) 8))
@@ -1098,33 +1259,85 @@ fn prescan_fn_sig([PTok])->(* B S [S] S):
                     (tup false "" (list S) "")))
                 (tup false "" (list S) ""))))))))
 
+; The functions that a chunk defines: name, parameters and result of each
+fn made_fn(S S [S] S)->(* S [S] S):(tup (@cat3 $0 "." $1) $2 $3)
+fn state_fns([PTok] I S [(* S [S] S)])->[(* S [S] S)] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (let ((state (@tok_text $0 $1)))
+    (if (| (>= $1 (list_len $0)) (== state "]")) $3 (@state_fns $0 (+ $1 1) $2 (list_push $3 (@made_fn $2 state (list S) "I")))))
+fn signatures([PTok])->[(* S [S] S)]:
+  (let ((name (@tok_text $0 1)) (nothing (list (* S [S] S))))
+    (case (if (< (list_len $0) 2) "" (@tok_text $0 0))
+      ("!fn" (let ((sig (@prescan_fn_sig $0))) (if (.0 sig) (list (* S [S] S) (tup (.1 sig) (.2 sig) (.3 sig))) nothing)))
+      ("!tbl" (list (* S [S] S) (@made_fn name "count" (list S) "I") (@made_fn name "get" (list S "I") (str_concat name "Row"))))
+      ("!codec" (list (* S [S] S) (@made_fn name "size" (list S) "I") (@made_fn name "enc" (list S name) "Y")
+                                  (@made_fn name "dec" (list S "Y") (@cat3 "O<" name ">"))))
+      ("!fsm" (list_push (@state_fns $0 3 name nothing) (@made_fn name "step" (list S "I" "I") "(* B I)")))
+      (_ nothing)))
+fn add_fn(SchemaCtx (* S [S] S))->SchemaCtx:(@with_sig (@with_arity $0 (.0 $1) (list_len (.1 $1))) (.0 $1) (tup (.1 $1) (.2 $1)))
+fn add_fns(SchemaCtx [PTok])->SchemaCtx:(fold (@signatures $1) $0 @add_fn)
+
+; Can all names be read that a chunk declares? What stands behind a declaration may be another one.
+fn is_read([PTok])->B:
+  (let ((head (@tok_text $0 0)) (n (list_len $0)))
+    (case head
+      (("!bf2p" "!bf2") (<= n 2))
+      (("!rec" "!codec" "!tbl")
+        (match (@declared_fields $0)
+          ((_) false)
+          ((r) (& (> (list_len (.0 r)) 0) (>= (if (== head "!tbl") (@closing $0 (.1 r)) (.1 r)) n)))))
+      ("!fsm" (>= (@closing $0 (@closing $0 2)) n))
+      ("!fn" (.0 (@prescan_fn_sig $0)))
+      ("!tag" (match (@tagged_type $0) ((_) false) ((_) true)))
+      (_ true)))
+fn all_read(B [PTok])->B:(& $0 (@is_read $1))
+
+; What `type NAME = ...` or `adt NAME = ...`, the tokens $2 behind the word $1, stands for if it has no type parameters. Gives the types it is made of.
+fn carried_types([PTok] I I [S] [S])->[S] ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (let ((t (@read_one_type_form $0 $1)))
+    (if (| (>= (+ $1 1) $2) (! (.0 t))) $4 (@carried_types $0 (.2 t) $2 $3 (list_push $4 (@hide_params (.1 t) $3)))))
+; the variants from $1 on, each with what it carries, where the types $2 are hidden
+fn adt_variants([PTok] I [S] [(* S S)])->[(* S S)] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) $3
+    (let ((next (+ $1 1)) (name (@tok_text $0 $1)))
+      (if (== name "|") (@adt_variants $0 next $2 $3)
+        (let ((open (== (@tok_text $0 next) "("))
+              (end (if open (@closing $0 next) next))
+              (carried (if open (@carried_types $0 (+ next 1) end $2 (list S)) (list S)))
+              (payload (case (list_len carried) (0 "()") (1 (get_or carried 0 "")) (_ (@cat3 "(* " (@join_strs carried 0 " " "") ")")))))
+          (@adt_variants $0 end $2 (list_push $3 (tup name payload)))))))
+fn hide_payload((* S S))->(* S S):(tup (.0 $0) "_")
+fn has_quote(B PTok)->B:(| $0 (@str_starts_with (.0 $1) "'"))
+fn note_type(SchemaCtx S [PTok])->(* SchemaCtx [S]):
+  (let ((equals (@find_tok_idx $2 0 (list_len $2) "="))
+        (before (if (< equals 0) (list_len $2) equals))
+        (name (@tok_text $2 0))
+        (hidden (@field_types (map (range 1 (- before 1)) @tok_name $2)))
+        (i (+ before 1)))
+    (if (<= before 0) (tup $0 (list S))
+      (case $1
+        ("type"
+          (let ((t (@read_one_type_form $2 i)) (ty (@hide_params (.1 t) hidden)))
+            (if (! (.0 t)) (tup $0 (list S))
+              (tup (if (== (list_len hidden) 0) (@with_tags $0 (map_put (.2 $0) name ty)) $0) (list S ty)))))
+        ("adt"
+          ; what a part of its own type stands for depends on where the value is taken apart
+          (let ((variants (@adt_variants $2 i (list_push hidden name) (list (* S S))))
+                (generic (| (> (list_len hidden) 0) (fold $2 false @has_quote))))
+            (tup (@with_adts $0 (map_put (.1 $0) name (if generic (map variants @hide_payload) variants))) (@field_types variants))))
+        (_ (tup $0 (list S))))))
+fn tok_name(I [PTok])->(* S S):(tup "" (@tok_text $1 $0))
+
 ; ============================================================================
 ; 5. Schema Directives (`!tag`, `!rec`, `!tbl`, `!codec`, `!fsm`, `!use`)
 ; ============================================================================
 
-fn expand_tag([PTok] SchemaCtx)->(+ S (* SchemaCtx S)):
-  (let ((ln (.1 (@tok_at $0 0)))
-        (n (list_len $0)))
-    (if (< n 2) (err (@err_at ln "'!tag' requires a tag type name"))
-      (let ((tname (.0 (@tok_at $0 1)))
-            (idx (if (& (< 2 n) (== (.0 (@tok_at $0 2)) "=")) 3 2)))
-        (if (>= idx n) (err (@err_at ln "missing type expression"))
-          (let ((ty_s (@spaced_toks $0 idx n))
-                (ctx1 (tup (.0 $1) (.1 $1) (map_put (.2 $1) tname ty_s) (.3 $1) (.4 $1))))
-            (ok (tup ctx1 (@cat5 "type " tname " = " ty_s "\n"))))))))
-
 fn expand_passthrough(S [PTok] I)->S:
   (@cat4 $0 " " (@spaced_toks $1 $2 (list_len $1)) "\n")
 
-fn expand_rec([PTok] SchemaCtx)->(+ S (* SchemaCtx S)):
-  (let ((ln (.1 (@tok_at $0 0))))
-    (if (< (list_len $0) 2)
-      (err (@err_at ln "'!rec' requires a record name"))
-      (let ((rname (.0 (@tok_at $0 1)))
-            (rf (@parse_typed_field_list $0 2 ln)?))
-        (if (!= (.1 rf) (list_len $0))
-          (err (@err_at ln "unexpected trailing tokens after '!rec' declaration"))
-          (@ctx_register_rec $1 rname (.0 rf) ln)))))
+fn expand_rec([PTok])->(+ S S):
+  (let ((ln (.1 (@tok_at $0 0))) (r (@declared_fields $0)?) (name (@tok_text $0 1)))
+    (if (!= (.1 r) (list_len $0)) (err (@err_at ln "unexpected trailing tokens after '!rec' declaration"))
+      (let ((_ (@check_fields name (.0 r) ln)?)) (ok (@record_text name (.0 r))))))
 
 fn find_tok_idx([PTok] I I S)->I ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) -1
@@ -1153,48 +1366,50 @@ fn tbl_arms_loop([S] I I I S)->S ~ (if (> $2 $1) (ssub $2 $1) 0):
           (arm (@cat5 " (" k " " v ")")))
       (@tbl_arms_loop $0 (+ $1 $3) $2 $3 (str_concat $4 arm))))
 
-fn expand_tbl([PTok] SchemaCtx)->(+ S (* SchemaCtx S)):
+; The first line among the tokens from $1 to $2 whose number of cells isn't a multiple of $3, with that number. $4 cells of the present line come before $1.
+fn odd_line([PTok] I I I I)->(* I I) ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (if (>= $1 $2) (tup 0 0)
+    (let ((ln (.1 (@tok_at $0 $1))) (next (+ $1 1)) (cells (+ $4 1)))
+      (if (& (< next $2) (== (.1 (@tok_at $0 next)) ln)) (@odd_line $0 next $2 $3 cells)
+        (if (== (smod_or cells $3 1) 0) (@odd_line $0 next $2 $3 0) (tup ln cells)))))
+
+fn expand_tbl([PTok] SchemaCtx)->(+ S S):
   (let ((ln (.1 (@tok_at $0 0)))
-        (n (list_len $0)))
-    (if (< n 3) (err (@err_at ln "'!tbl' requires a table name"))
-      (let ((tname (.0 (@tok_at $0 1))))
-        (if (!= (.0 (@tok_at $0 2)) "(")
-          (err (@err_at ln "expected '(' in '!tbl Name(key:I -> col:T ...)'"))
-          (let ((apos (@find_tok_idx $0 3 n "->")))
-            (if (< apos 0)
-              (err (@err_at ln "'!tbl' header requires '->' separating key from columns"))
-              (let ((rc (@parse_typed_fields_loop $0 (+ apos 1) n ln (list (* S S)))?)
-                    (cols (.0 rc))
-                    (p1 (.1 rc)))
-                (if (| (>= p1 n) (!= (.0 (@tok_at $0 p1)) "["))
-                  (err (@err_at ln "expected '[' opening '!tbl' row matrix"))
-                  (let ((rm (@read_bracket_cells $0 (+ p1 1) n ln (list S))?)
-                        (cells (.0 rm))
-                        (ncells (list_len cells))
-                        (ncols (list_len cols))
-                        (stride (+ 1 ncols)))
-                    (if (| (== ncols 0) (== ncells 0) (!= (smod_or ncells stride 1) 0))
-                      (err (@err_at ln (@cat6 "'!tbl " tname "' cell count (" (i64_to_str ncells)
-                             ") must be a non-zero multiple of 1 + "
-                             (@cat4 (i64_to_str ncols) " columns (" (i64_to_str stride) ")"))))
-                      (let ((row_name (str_concat tname "Row"))
-                            (reg (@ctx_register_rec $1 row_name cols ln)?)
-                            (ctx0 (.0 reg))
-                            (nrows (sdiv_or ncells stride 1))
-                            (last_off (* (- nrows 1) stride))
-                            (def_val (@tbl_row_val cells (+ last_off 1) ncols))
-                            (cnt_fn (@cat5 "fn " tname ".count()->I:" (i64_to_str nrows) "\n"))
-                            (get_fn (if (<= nrows 1)
-                                      (@cat6 "fn " tname ".get(I)->" row_name ":" (str_concat def_val "\n"))
-                                      (let ((arms (@tbl_arms_loop cells 0 last_off stride "")))
-                                        (@cat6 "fn " tname ".get(I)->" row_name ":(case $0"
-                                          (@cat4 arms " (_ " def_val "))\n")))))
-                            (ar1 (map_put (map_put (.3 ctx0) (str_concat tname ".count") 0)
-                                          (str_concat tname ".get") 1))
-                            (sg1 (map_put (map_put (.4 ctx0) (str_concat tname ".count") (tup (list S) "I"))
-                                          (str_concat tname ".get") (tup (list S "I") row_name)))
-                            (ctx1 (tup (.0 ctx0) (.1 ctx0) (.2 ctx0) ar1 sg1)))
-                        (ok (tup ctx1 (@cat3 (.1 reg) cnt_fn get_fn))))))))))))))
+        (n (list_len $0))
+        (r (@declared_fields $0)?)
+        (cols (.0 r))
+        (open (.1 r))
+        (name (@tok_text $0 1))
+        (table (@cat3 "'!tbl " name "'"))
+        ; one key, a whole number: `get` takes an I
+        (key (@read_one_type_form $0 (if (== (@tok_text $0 4) ":") 5 4)))
+        (whole (case (if (== (@tok_text $0 (.2 key)) "->") (@base_type (.1 key) $1) "") (("I" "i" "i64" "Int") true) (_ false)))
+        (_ (if whole (ok (+ S U) ()) (err (+ S U) (@unknown $1 (@err_at ln (str_concat table " needs one whole number as its key, as in (key:I -> ...)")))))?)
+        (_ (if (== (@tok_text $0 open) "[") (ok (+ S U) ()) (err (+ S U) (@err_at ln "expected '[' opening '!tbl' row matrix")))?)
+        (m (@read_bracket_cells $0 (+ open 1) n ln (list S))?)
+        (_ (if (== (.1 m) n) (ok (+ S U) ()) (err (+ S U) (@err_at ln "unexpected tokens after '!tbl'")))?)
+        (cells (.0 m))
+        (ncells (list_len cells))
+        (ncols (list_len cols))
+        (stride (+ 1 ncols))
+        (odd (@odd_line $0 (+ open 1) (- n 1) stride 0))
+        (_ (if (== (.0 odd) 0) (ok (+ S U) ())
+             (err (+ S U) (@err_at (.0 odd) (@cat5 table " has " (i64_to_str (.1 odd)) " cell(s) on this line, and a row has " (i64_to_str stride)))))?)
+        (_ (if (& (> ncols 0) (> ncells 0)) (ok (+ S U) ())
+             (err (+ S U) (@err_at ln (@cat6 table " cell count (" (i64_to_str ncells) ") must be a non-zero multiple of 1 + "
+                                        (i64_to_str ncols) (@cat3 " columns (" (i64_to_str stride) ")")))))?)
+        (row (str_concat name "Row"))
+        (_ (@check_fields row cols ln)?)
+        (nrows (sdiv_or ncells stride 1))
+        (last_off (* (- nrows 1) stride))
+        (_ (if (== (get_or cells last_off "") "_") (ok (+ S U) ())
+             (err (+ S U) (@err_at ln (str_concat table " needs a last row '_ ...' with the values for every other key"))))?)
+        (other (@tbl_row_val cells (+ last_off 1) ncols))
+        (get_fn (@cat5 "fn " name ".get(I)->" row ":")))
+    (ok (@cat4 (@record_text row cols)
+               (@cat5 "fn " name ".count()->I:" (i64_to_str nrows) "\n")
+               get_fn
+               (if (<= nrows 1) (str_concat other "\n") (@cat5 "(case $0" (@tbl_arms_loop cells 0 last_off stride "") " (_ " other "))\n")))))
 
 fn codec_prim_info(S)->(* B I I):
   (case $0
@@ -1221,59 +1436,39 @@ fn codec_dec_word(I I I S)->S ~ (if (> $2 $1) (ssub $2 $1) 0):
           (part (@cat5 "(<< (@__bf2p_byte $0 " (i64_to_str off) ") " (i64_to_str sh) ")")))
       (@codec_dec_word $0 (+ $1 1) $2 (@cat5 "(bor " $3 " " part ")"))))
 
-fn codec_fields_loop([(* S S)] I B I [(* S S)] [S] [S] I)->(+ S (* I [(* S S)] [S] [S])) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (ok (tup $3 $4 $5 $6))
-    (let ((fp (get_or $0 $1 (tup "" "")))
-          (fname (.0 fp))
-          (fty (.1 fp))
-          (pi (@codec_prim_info fty)))
-      (if (== (.0 pi) false)
-        (err (@err_at $7 (@cat3 "unsupported '!codec' field type '" fty "' (expected u8, i8, u16, i16, u32, i32, or i64)")))
+; the number of bytes, and what writes and reads each field
+fn codec_fields_loop([(* S S)] I B I [S] [S] I)->(+ S (* I [S] [S])) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (ok (tup $3 $4 $5))
+    (let ((fty (.1 (get_or $0 $1 (tup "" "")))) (pi (@codec_prim_info fty)))
+      (if (! (.0 pi))
+        (err (@err_at $6 (@cat3 "unsupported '!codec' field type '" fty "' (expected u8, i8, u16, i16, u32, i32, or i64)")))
         (let ((w (.1 pi))
               (sbits (.2 pi))
               (f_acc (if $2 "$0" (@cat3 "(." (i64_to_str $1) " $0)")))
-              (enc1 (@codec_enc_bytes f_acc 0 w $5))
-              (w0 (@cat3 "(@__bf2p_byte $0 " (i64_to_str $3) ")"))
-              (w_u (@codec_dec_word $3 1 w w0))
-              (w_s (if (> sbits 0)
-                     (let ((sh (i64_to_str (- 64 sbits))))
-                       (@cat6 "(>> (<< " w_u " " sh ") " (str_concat sh ")")))
-                     w_u)))
-          (@codec_fields_loop $0 (+ $1 1) $2 (+ $3 w)
-            (list_push $4 (tup fname "I")) enc1 (list_push $6 w_s) $7)))))
+              (w_u (@codec_dec_word $3 1 w (@cat3 "(@__bf2p_byte $0 " (i64_to_str $3) ")")))
+              (sh (i64_to_str (- 64 sbits)))
+              (w_s (if (> sbits 0) (@cat6 "(>> (<< " w_u " " sh ") " (str_concat sh ")")) w_u)))
+          (@codec_fields_loop $0 (+ $1 1) $2 (+ $3 w) (@codec_enc_bytes f_acc 0 w $4) (list_push $5 w_s) $6)))))
+; each field of a codec is a number, however many bytes it takes
+fn as_number((* S S))->(* S S):(tup (.0 $0) "I")
 
-fn expand_codec([PTok] SchemaCtx)->(+ S (* SchemaCtx S)):
-  (let ((ln (.1 (@tok_at $0 0))))
-    (if (< (list_len $0) 2)
-      (err (@err_at ln "'!codec' requires a codec name"))
-      (let ((cname (.0 (@tok_at $0 1)))
-            (rf (@parse_typed_field_list $0 2 ln)?))
-        (if (!= (.1 rf) (list_len $0))
-          (err (@err_at ln "unexpected tokens after '!codec'"))
-          (let ((raw (.0 rf))
-                (single (== (list_len raw) 1))
-                (cf (@codec_fields_loop raw 0 single 0 (list (* S S)) (list S) (list S) ln)?)
-                (tot (.0 cf))
-                (reg (@ctx_register_rec $1 cname (.1 cf) ln)?)
-                (ctx0 (.0 reg))
-                (sz_fn (@cat5 "fn " cname ".size()->I:" (i64_to_str tot) "\n"))
-                (enc_fn (@cat6 "fn " cname ".enc(" cname ")->Y:(u8_list_to_bytes (list I "
-                          (str_concat (@join_strs (.2 cf) 0 " " "") "))\n")))
-                (dec_val (if single (get_or (.3 cf) 0 "0")
-                           (@cat3 "(tup " (@join_strs (.3 cf) 0 " " "") ")")))
-                (oty (@cat3 "O<" cname ">"))
-                (dec_fn (@cat6 "fn " cname ".dec(Y)->" oty
-                          ":(if (!= (bytes_len $0) "
-                          (@cat6 (i64_to_str tot) ") (none " oty ") (some " oty
-                            (@cat3 " " dec_val "))\n"))))
-                (ar1 (map_put (map_put (map_put (.3 ctx0) (str_concat cname ".size") 0)
-                                       (str_concat cname ".enc") 1)
-                              (str_concat cname ".dec") 1))
-                (sg1 (map_put (map_put (map_put (.4 ctx0) (str_concat cname ".size") (tup (list S) "I"))
-                                       (str_concat cname ".enc") (tup (list S cname) "Y"))
-                              (str_concat cname ".dec") (tup (list S "Y") oty)))
-                (ctx1 (tup (.0 ctx0) (.1 ctx0) (.2 ctx0) ar1 sg1)))
-            (ok (tup ctx1 (@cat4 (.1 reg) sz_fn enc_fn dec_fn))))))))
+fn expand_codec([PTok])->(+ S S):
+  (let ((ln (.1 (@tok_at $0 0)))
+        (r (@declared_fields $0)?)
+        (fields (.0 r))
+        (name (@tok_text $0 1))
+        (_ (if (== (.1 r) (list_len $0)) (ok (+ S U) ()) (err (+ S U) (@err_at ln "unexpected tokens after '!codec'")))?)
+        (single (== (list_len fields) 1))
+        (cf (@codec_fields_loop fields 0 single 0 (list S) (list S) ln)?)
+        (_ (@check_fields name fields ln)?)
+        (size (i64_to_str (.0 cf)))
+        (value (if single (get_or (.2 cf) 0 "0") (@cat3 "(tup " (@join_strs (.2 cf) 0 " " "") ")")))
+        (opt (@cat3 "O<" name ">")))
+    (ok (@cat4 (@record_text name (map fields @as_number))
+               (@cat5 "fn " name ".size()->I:" size "\n")
+               (@cat6 "fn " name ".enc(" name ")->Y:(u8_list_to_bytes (list I " (str_concat (@join_strs (.1 cf) 0 " " "") "))\n"))
+               (@cat6 "fn " name ".dec(Y)->" opt ":(if (!= (bytes_len $0) "
+                 (@cat6 size ") (none " opt ") (some " opt (@cat3 " " value "))\n"))))))
 
 fn fsm_states_loop([PTok] I I S I [S] {S I})->(+ S (* [S] {S I} I)) ~ (if (> $2 $1) (ssub $2 $1) 0):
   (if (>= $1 $2) (err (@err_at $4 "'!fsm' requires at least 2 states and closing ']'"))
@@ -1323,15 +1518,7 @@ fn fsm_rules_loop([PTok] I I I {S I} {I B} [(* I I)])->(+ S (* [(* I I)] I)) ~ (
                                       (map_put $5 key true)
                                       (list_push $6 (tup key to_id))))))))))))))))))))
 
-fn fsm_consts_loop(S [S] I {S I} {S (* [S] S)} S)->(* {S I} {S (* [S] S)} S) ~ (if (> (list_len $1) $2) (ssub (list_len $1) $2) 0):
-  (if (>= $2 (list_len $1)) (tup $3 $4 $5)
-    (let ((sn (get_or $1 $2 ""))
-          (fn_c (@cat3 $0 "." sn))
-          (ln (@cat5 "fn " fn_c "()->I:" (i64_to_str $2) "\n")))
-      (@fsm_consts_loop $0 $1 (+ $2 1)
-        (map_put $3 fn_c 0)
-        (map_put $4 fn_c (tup (list S) "I"))
-        (str_concat $5 ln))))
+fn state_fn(S I S [S])->S:(@cat6 $0 "fn " $2 "." (get_or $3 $1 "") (@cat3 "()->I:" (i64_to_str $1) "\n"))
 
 fn fsm_arms_loop([(* I I)] I S)->S ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $2
@@ -1339,34 +1526,23 @@ fn fsm_arms_loop([(* I I)] I S)->S ~ (if (> (list_len $0) $1) (ssub (list_len $0
           (arm (@cat5 " (" (i64_to_str (.0 p)) " (tup true " (i64_to_str (.1 p)) "))")))
       (@fsm_arms_loop $0 (+ $1 1) (str_concat $2 arm))))
 
-fn expand_fsm([PTok] SchemaCtx)->(+ S (* SchemaCtx S)):
+fn expand_fsm([PTok])->(+ S S):
   (let ((ln (.1 (@tok_at $0 0)))
-        (n (list_len $0)))
-    (if (< n 3) (err (@err_at ln "'!fsm' requires a machine name"))
-      (let ((fname (.0 (@tok_at $0 1))))
-        (if (!= (.0 (@tok_at $0 2)) "[")
-          (err (@err_at ln "expected '[' state list in '!fsm'"))
-          (let ((rs (@fsm_states_loop $0 3 n fname ln (list S) (map_new S I))?)
-                (states (.0 rs))
-                (sids (.1 rs))
-                (p1 (.2 rs)))
-            (if (| (>= p1 n) (!= (.0 (@tok_at $0 p1)) "["))
-              (err (@err_at ln "expected '[' transition rules in '!fsm'"))
-              (let ((rr (@fsm_rules_loop $0 (+ p1 1) n ln sids (map_new I B) (list (* I I)))?)
-                    (arms (.0 rr))
-                    (cs (@fsm_consts_loop fname states 0 (.3 $1) (.4 $1) ""))
-                    (max_s (i64_to_str (- (list_len states) 1)))
-                    (step_name (str_concat fname ".step"))
-                    (step_fn (if (== (list_len arms) 0)
-                               (@cat5 "fn " step_name "(I I)->(* B I):(tup false (clamp $0 0 " max_s "))\n")
-                               (let ((arm_s (@fsm_arms_loop arms 0 "")))
-                                 (@cat6 "fn " step_name "(I I)->(* B I):(let ((cs (clamp $0 0 " max_s
-                                   ")) (ev (clamp $1 0 1023)) (k (w+ (w* cs 1024) ev))) (case k"
-                                   (str_concat arm_s " (_ (tup false cs))))\n")))))
-                    (ar1 (map_put (.0 cs) step_name 2))
-                    (sg1 (map_put (.1 cs) step_name (tup (list S "I" "I") "(* B I)")))
-                    (ctx1 (tup (.0 $1) (.1 $1) (.2 $1) ar1 sg1)))
-                (ok (tup ctx1 (str_concat (.2 cs) step_fn))))))))))
+        (n (list_len $0))
+        (name (@tok_text $0 1))
+        (_ (if (< n 2) (err (+ S U) (@err_at ln "'!fsm' requires a machine name")) (ok (+ S U) ()))?)
+        (_ (if (!= (@tok_text $0 2) "[") (err (+ S U) (@err_at ln "expected '[' state list in '!fsm'")) (ok (+ S U) ()))?)
+        (rs (@fsm_states_loop $0 3 n name ln (list S) (map_new S I))?)
+        (states (.0 rs))
+        (p1 (.2 rs))
+        (_ (if (!= (@tok_text $0 p1) "[") (err (+ S U) (@err_at ln "expected '[' transition rules in '!fsm'")) (ok (+ S U) ()))?)
+        (rr (@fsm_rules_loop $0 (+ p1 1) n ln (.1 rs) (map_new I B) (list (* I I)))?)
+        (_ (if (!= (.1 rr) n) (err (+ S U) (@err_at ln "unexpected tokens after '!fsm'")) (ok (+ S U) ()))?)
+        ; a state or an event that the machine doesn't have changes nothing
+        (step (if (== (list_len (.0 rr)) 0) "(tup false $0)"
+                (@cat5 "(if (& (>= $0 0) (<= $0 " (i64_to_str (- (list_len states) 1)) ") (>= $1 0) (<= $1 1023)) (case (w+ (w* $0 1024) $1)"
+                       (@fsm_arms_loop (.0 rr) 0 "") " (_ (tup false $0))) (tup false $0))"))))
+    (ok (@cat6 (fold (range 0 (list_len states)) "" @state_fn name states) "fn " name ".step(I I)->(* B I):" step "\n")))
 
 fn filter_fn_aliases([S] I {S Bytes} {Bytes BfFnSig} [S])->[S] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
   (if (>= $1 (list_len $0)) $4
@@ -1377,8 +1553,20 @@ fn filter_fn_aliases([S] I {S Bytes} {Bytes BfFnSig} [S])->[S] ~ (if (> (list_le
         (@filter_fn_aliases $0 (+ $1 1) $2 $3 (list_push $4 al))
         (@filter_fn_aliases $0 (+ $1 1) $2 $3 $4))))
 
-fn bind_use_syms([S] I S I {S Bytes} {Bytes BfFnSig} SchemaCtx [S])->(+ S (* SchemaCtx [S])) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (ok (tup $6 $7))
+fn two_functions(S S S)->S:
+  (@cat6 "two different functions '@" $0 "' are imported, from '" $1 "' and from '" (str_concat $2 "': name the one you mean, once, after every '!use ... *'"))
+; a message where a name is first used that two `!use ... *` bring in for different functions
+fn unclear_tok((* {S Import} [S]) PTok {S B})->(* {S Import} [S]):
+  (if (@str_starts_with (.0 $1) "@")
+    (let ((name (.1 (@split_once_char (@s_slice (.0 $1) 1 (str_len (.0 $1))) 47))) (i (get_or (.0 $0) name (tup b"" "" true ""))))
+      (if (| (== (.3 i) "") (get_or $2 name false)) $0
+        (tup (map_put (.0 $0) name (tup (.0 i) (.1 i) true "")) (list_push (.1 $0) (@err_at (.1 $1) (@two_functions name (.3 i) (.1 i)))))))
+    $0)
+fn unclear_chunk((* {S Import} [S]) [PTok] {S B})->(* {S Import} [S]):
+  (if (== (.0 (@tok_at $1 0)) "!use") $0 (fold $1 $0 @unclear_tok $2))
+
+fn bind_use_syms([S] I S I {S Bytes} {Bytes BfFnSig} SchemaCtx [S] {S Import} {S B} B)->(+ S (* SchemaCtx [S] {S Import})) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (ok (tup $6 $7 $8))
     (let ((sym (get_or $0 $1 "")))
       (match (map_get $4 sym)
         ((_) (err (@err_at $3 (@cat5 "imported module '" $2 "' does not export '@" sym "'"))))
@@ -1388,24 +1576,32 @@ fn bind_use_syms([S] I S I {S Bytes} {Bytes BfFnSig} SchemaCtx [S])->(+ S (* Sch
             ((sig)
               (if (== (.0 sig) false)
                 (err (@err_at $3 (@cat5 "'@" sym "' in '" $2 "' is a test, not a function")))
-                (let ((ps (.1 sig))
-                      (rt (.2 sig))
-                      (ar1 (map_put (.3 $6) sym (list_len ps)))
-                      (sg1 (if (match (map_get (.4 $6) sym) ((_) false) ((_) true))
-                             (.4 $6)
-                             (map_put (.4 $6) sym (tup ps rt))))
-                      (ctx1 (tup (.0 $6) (.1 $6) (.2 $6) ar1 sg1)))
+                (let ((old (get_or $8 sym (tup nid $2 false "")))
+                      (differs (!= (.0 old) nid))
+                      (_ (if (& differs (.2 old)) (err (+ S U) (@err_at $3 (@two_functions sym (.1 old) $2))) (ok (+ S U) ()))?)
+                      (new (tup nid $2 (| $10 (.2 old)) (if $10 "" (if differs (.1 old) (.3 old)))))
+                      (ctx1 (if (get_or $9 sym false) $6 (@with_arity $6 sym (list_len (.1 sig))))))
                   (@bind_use_syms $0 (+ $1 1) $2 $3 $4 $5 ctx1
-                    (list_push $7 (str_concat "@" sym)))))))))))
+                    (list_push $7 (str_concat "@" sym)) (map_put $8 sym new) $9 $10)))))))))
 
 ; what stands behind a directive without starting with `!` belongs to nothing and would be left out
 fn nothing_after([PTok] I)->(+ S I):
   (if (>= $1 (list_len $0)) (ok $1)
-    (let ((t (@tok_at $0 $1)))
+    (let ((t (@tok_at $0 $1)) (head (@tok_text $0 0))
+          (own_line (& (! (.2 t)) (case head (("!use" "!bf2" "!bf2p") true) (_ false)))))
       (err (@err_at (.1 t)
-        (@cat5 "'" (.0 t) "' would be left out: after '" (.0 (@tok_at $0 0)) "', start every declaration with '!', such as '!fn'")))))
+        (@cat4 "'" (.0 t) "' would be left out: "
+          (if own_line "put it on a line of its own" (@cat3 "after '" head "', start every declaration with '!', such as '!fn'")))))))
 
-fn expand_use([PTok] {S Bytes} SchemaCtx)->(+ S (* SchemaCtx S)):
+; An import that the list names is one that this file relies on. A `*` may be shadowed.
+fn not_defined_here([PTok] I I {S B} S)->(+ S U) ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (let ((t (@tok_at $0 $1)) (sym (if (@str_starts_with (.0 t) "@") (@s_slice (.0 t) 1 (str_len (.0 t))) (.0 t))))
+    (if (| (>= $1 $2) (== sym ")")) (ok ())
+      (if (get_or $3 sym false)
+        (err (@err_at (.1 t) (@cat5 "'@" sym "' is imported from '" $4 "' and defined here as well")))
+        (@not_defined_here $0 (+ $1 1) $2 $3 $4))))
+
+fn expand_use([PTok] {S Bytes} SchemaCtx Uses)->(+ S (* SchemaCtx S Uses)):
   (let ((ln (.1 (@tok_at $0 0)))
         (n (list_len $0)))
     (if (< n 2) (err (@err_at ln "'!use' requires a quoted .bf path"))
@@ -1433,487 +1629,546 @@ fn expand_use([PTok] {S Bytes} SchemaCtx)->(+ S (* SchemaCtx S)):
                               (let ((_e (@nothing_after $0 (+ p2 1))?))
                                 (ok (+ S [S]) (@filter_fn_aliases (map_keys al_map) 0 al_map nd_map (list S))))
                               (if (& (< p2 n) (== (.0 (@tok_at $0 p2)) "("))
-                                (let ((rs (@read_use_syms $0 (+ p2 1) n (list S) ln)?) (_e (@nothing_after $0 (.1 rs))?))
+                                (let ((_ (@not_defined_here $0 (+ p2 1) n (.0 $3) path)?)
+                                      (rs (@read_use_syms $0 (+ p2 1) n (list S) ln)?) (_e (@nothing_after $0 (.1 rs))?))
                                   (ok (+ S [S]) (.0 rs)))
                                 (err (+ S [S]) (@err_at ln "expected '(@fn ...)' or '*' in '!use'"))))))
                       (match req_syms
                         ((e) (err e))
                         ((syms)
-                          (let ((bnd (@bind_use_syms syms 0 path ln al_map nd_map $2 (list S))?)
+                          (let ((bnd (@bind_use_syms syms 0 path ln al_map nd_map $2 (list S) (.1 $3) (.0 $3) (== (.0 (@tok_at $0 p2)) "("))?)
                                 (h_part (if has_h (str_concat " " h_tok) ""))
                                 (use_ln (@cat6 "!use " (@compact_quote path) h_part
                                           " (" (@join_strs (.1 bnd) 0 " " "") ")\n")))
-                            (ok (tup (.0 bnd) use_ln)))))))))))))))
+                            (ok (tup (.0 bnd) use_ln (tup (.0 $3) (.2 bnd)))))))))))))))))
 
 ; ============================================================================
 ; 6. Polish & S-Expression Expander (`!fn`, `!test`, `.field`, `mk`, `getf`, `upd`)
 ; ============================================================================
 
-fn no_upd()->UpdChain:(tup false "" "" (map_new I S))
+; the context, the `!use` lines, the imported functions and the messages after one more chunk
+fn use_chunk((* SchemaCtx S Uses [S]) [PTok] {S Bytes})->(* SchemaCtx S Uses [S]):
+  (if (!= (.0 (@tok_at $1 0)) "!use") $0
+    (match (@expand_use $1 $2 (.0 $0) (.2 $0))
+      ((e) (tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) e)))
+      ((r) (tup (.0 r) (str_concat (.1 $0) (.1 r)) (.2 r) (.3 $0)))))
+
+fn no_upd()->UpdChain:(tup false "" "" (list Update))
 fn plain_pe(S S)->ParsedExpr:(tup $0 $1 (@no_upd))
+fn item_at([ParsedExpr] I)->ParsedExpr:(get_or $0 $1 (@plain_pe "" ""))
+fn push_text([S] ParsedExpr)->[S]:(list_push $0 (.0 $1))
+fn spaced([ParsedExpr])->S:(@join_strs (fold $0 (list S) @push_text) 0 " " "")
 
+; the types of the names in a function
+fn bind_type(LocalTypes S S)->LocalTypes:(tup (.0 $0) (.1 $0) (map_put (.2 $0) $1 (@or_unknown $2)) (.3 $0))
+fn bind_name(LocalTypes (* S S))->LocalTypes:(@bind_type $0 (.0 $1) (.1 $1))
+fn is_bound(S LocalTypes)->B:(match (map_get (.2 $1) $0) ((_) false) ((_) true))
+
+; the type of what `@f` gives
 fn infer_callee_ret_ty(S SchemaCtx LocalTypes S)->S:
-  (if (@str_starts_with $0 "mk@")
-    (@s_slice $0 3 (str_len $0))
-    (if (@str_starts_with $0 "@")
-      (let ((rest (@s_slice $0 1 (str_len $0)))
-            (sp (@split_once_char rest 47))
-            (callee (if (.0 sp) (.1 sp) rest)))
-        (if (| (== callee "self") (& (> (str_len $3) 0) (== callee $3)))
-          (.1 $2)
-          (let ((sg (get_or (.4 $1) callee (tup (list S) ""))))
-            (.1 sg))))
-      ""))
+  (if (! (@str_starts_with $0 "@")) ""
+    (let ((callee (.1 (@split_once_char (@s_slice $0 1 (str_len $0)) 47)))
+          (own (| (== callee "self") (& (!= $3 "") (== callee $3)))))
+      (@if_known (if own (.1 $2) (.1 (get_or (.4 $1) callee (tup (list S) "")))))))
 
+; `VALUE?` hands on a `none` or an `err`: a name without the `?` at its end, and how many there are
 fn strip_trailing_q(S I)->(* S I) ~ (if (> (str_len $0) 1) (str_len $0) 0):
   (let ((n (str_len $0)))
     (if (& (> n 1) (@str_ends_with $0 "?"))
       (@strip_trailing_q (@s_slice $0 0 (- n 1)) (+ $1 1))
       (tup $0 $1)))
+fn with_tries(ParsedExpr I SchemaCtx)->ParsedExpr ~ (if (> $1 0) $1 0):
+  (if (<= $1 0) $0 (@with_tries (tup (str_concat (.0 $0) "?") (@part_of (.1 $0) $2 "+" 1) (.2 $0)) (- $1 1) $2))
+; the place behind the `?` of `(@f x)?`
+fn behind_tries([PTok] I)->I:(let ((t (@tok_at $0 $1))) (if (& (.3 t) (== (.0 (@strip_trailing_q (.0 t) 0)) "?")) (+ $1 1) $1))
 
-fn unwrap_n_tries(S I)->S ~ (if (> $1 0) $1 0):
-  (if (| (<= $1 0) (== (str_len $0) 0)) $0
-    (@unwrap_n_tries (@unwrap_try_type $0) (- $1 1)))
+fn resolve_root_type(S SchemaCtx LocalTypes)->S:
+  (@if_known
+    (case $0
+      (("$ret" "$r" "none") (.1 $2))
+      (("true" "false" "null" "unit") "-")
+      (_ (if (@str_starts_with $0 "$") (get_or (.0 $2) (@whole_int (@s_slice $0 1 (str_len $0))) "")
+           (if (& (> (str_len $0) 1) (| (@str_starts_with $0 "%") (@str_starts_with $0 "#")))
+             (get_or (.2 $2) (@s_slice $0 1 (str_len $0)) "")
+             (if (@int_text $0) "-"
+               (match (map_get (.2 $2) (str_concat "RAW:" $0)) ((_) (.0 (@variant_of $0 $1))) ((ty) ty))))))))
 
-fn repeat_q(I S)->S ~ (if (> $0 0) $0 0):
-  (if (<= $0 0) $1 (@repeat_q (- $0 1) (str_concat $1 "?")))
-
-fn resolve_root_type(S LocalTypes)->S:
-  (let ((sq (@strip_trailing_q $0 0))
-        (base (.0 sq))
-        (qcnt (.1 sq))
-        (rty (if (| (== base "$ret") (== base "$r"))
-               (.1 $1)
-               (if (@str_starts_with base "$")
-                 (let ((ri (@parse_nonneg_int (@s_slice base 1 (str_len base)))))
-                   (if (.0 ri) (get_or (.0 $1) (.1 ri) "") ""))
-                 (if (& (> (str_len base) 1) (| (@str_starts_with base "%") (@str_starts_with base "#")))
-                   (get_or (.2 $1) (@s_slice base 1 (str_len base)) "")
-                   (get_or (.2 $1) (str_concat "RAW:" base) ""))))))
-    (@unwrap_n_tries rty qcnt))
-
-fn dot_chain_loop([S] I S S SchemaCtx I)->(+ S (* S S)) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (ok (tup $2 $3))
-    (let ((seg_raw (get_or $0 $1 ""))
-          (sq (@strip_trailing_q seg_raw 0))
-          (seg (.0 sq))
-          (qcnt (.1 sq))
-          (qs (@repeat_q qcnt "")))
-      (if (@is_all_digits seg)
-        (let ((ri (@parse_nonneg_int seg))
-              (k (.1 ri))
-              (fs (get_or (.0 $4) $3 (list (* S S))))
-              (fty (if (& (.0 ri) (< k (list_len fs))) (.1 (get_or fs k (tup "" ""))) ""))
-              (fty2 (@unwrap_n_tries fty qcnt))
-              (e2 (@cat5 "(." seg " " $2 (str_concat ")" qs))))
-          (@dot_chain_loop $0 (+ $1 1) e2 fty2 $4 $5))
-        (let ((rf (@resolve_field_typed $4 "" $3 seg $5)?)
-              (fty2 (@unwrap_n_tries (.1 rf) qcnt))
-              (e2 (@cat5 "(." (i64_to_str (.0 rf)) " " $2 (str_concat ")" qs))))
-          (@dot_chain_loop $0 (+ $1 1) e2 fty2 $4 $5)))))
-
+fn apply_read((* S S) ParsedExpr)->ParsedExpr:
+  (@plain_pe (if (== (.0 $0) "") (.0 $1) (@cat5 "(" (.0 $0) " " (.0 $1) ")")) (.1 $0))
+fn read_field(S ParsedExpr SchemaCtx I)->(+ S ParsedExpr):
+  (let ((read (@field_of $2 $0 (.1 $1) $3)?)) (ok (@apply_read read $1)))
+fn dot_chain_loop([S] I ParsedExpr SchemaCtx I)->(+ S ParsedExpr) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (ok $2)
+    (let ((field (@strip_trailing_q (get_or $0 $1 "") 0)) (value (@read_field (.0 field) $2 $3 $4)?))
+      (@dot_chain_loop $0 (+ $1 1) (@with_tries value (.1 field) $3) $3 $4)))
+; `%x` stands alone or in front of a chain of fields as in `%x.f1.f2`
 fn expand_atom_token(S SchemaCtx LocalTypes I)->(+ S ParsedExpr):
-  (if (| (@str_starts_with $0 "\"") (@str_starts_with $0 "b\""))
-    (ok (@plain_pe $0 ""))
-    (let ((has_dot (>= (@find_byte_from (str_to_bytes $0) 0 (bytes_len (str_to_bytes $0)) 46) 0)))
-      (if (& has_dot (| (@str_starts_with $0 "$") (@str_starts_with $0 "%") (@str_starts_with $0 "#")))
-        (let ((parts (@split_dots $0))
-              (root_raw (get_or parts 0 ""))
-              (rq (@strip_trailing_q root_raw 0))
-              (rbase (.0 rq))
-              (rqs (@repeat_q (.1 rq) ""))
-              (rty (@resolve_root_type root_raw $2))
-              (rexpr (if (| (@str_starts_with rbase "%") (@str_starts_with rbase "#"))
-                       (@cat3 "__p_" (@s_slice rbase 1 (str_len rbase)) rqs)
-                       root_raw))
-              (dc (@dot_chain_loop parts 1 rexpr rty $1 $3)?))
-          (ok (@plain_pe (.0 dc) (.1 dc))))
-        (let ((rty (@resolve_root_type $0 $2)))
-          (if (& (> (str_len $0) 1) (| (@str_starts_with $0 "%") (@str_starts_with $0 "#")))
-            (ok (@plain_pe (str_concat "__p_" (@s_slice $0 1 (str_len $0))) rty))
-            (ok (@plain_pe $0 rty)))))))
+  (if (@quoted $0) (ok (@plain_pe $0 "-"))
+    (let ((bound (| (@str_starts_with $0 "%") (@str_starts_with $0 "#")))
+          (parts (if (| bound (@str_starts_with $0 "$")) (@split_dots $0) (list S $0)))
+          (first (@strip_trailing_q (get_or parts 0 "") 0))
+          (root (.0 first))
+          (name (if (& bound (> (str_len root) 1)) (@s_slice root 1 (str_len root)) "")))
+      (if (& (!= name "") (> (list_len parts) 1) (! (@is_bound name $2)))
+        (err (@err_at $3 (@cat3 "'" root "' has no value here")))
+        (@dot_chain_loop parts 1
+          (@with_tries (@plain_pe (if (== name "") root (str_concat "__p_" name)) (@resolve_root_type root $1 $2)) (.1 first) $1) $1 $3))))
 
+; Does $0 take a fixed number of values? What it is called in `.bfc`, and that number
 fn polish_operator_arity(S SchemaCtx S I)->(+ S (* B S I)):
   (if (@str_starts_with $0 "@")
     (let ((rest (@s_slice $0 1 (str_len $0)))
-          (sp (@split_once_char rest 47)))
+          (sp (@split_once_char rest 47))
+          (callee (.1 sp))
+          (own (& (!= $2 "") (== callee $2)))
+          (target (if (| (== callee "self") own) "call_self" (str_concat "@" callee))))
       (if (.0 sp)
-        (let ((callee (.1 sp))
-              (rn (@parse_nonneg_int (.2 sp))))
-          (if (== (.0 rn) false)
-            (err (@err_at $3 (@cat3 "invalid explicit call arity in '" $0 "'")))
-            (let ((tgt (if (| (== callee "self") (& (> (str_len $2) 0) (== callee $2)))
-                         "call_self" (str_concat "@" callee))))
-              (ok (tup true tgt (.1 rn))))))
-        (if (== rest "self")
-          (if (& (> (str_len $2) 0) (match (map_get (.3 $1) $2) ((_) false) ((_) true)))
-            (ok (tup true "call_self" (get_or (.3 $1) $2 0)))
-            (err (@err_at $3 "'@self' requires known enclosing function arity (or '@self/N')")))
-          (match (map_get (.3 $1) rest)
-            ((_) (err (@err_at $3 (@cat6 "unknown function '@" rest "' in Polish call (declare '!fn " rest "', '!use', or write '@" (str_concat rest "/N')")))))
-            ((ar)
-              (let ((tgt (if (& (> (str_len $2) 0) (== rest $2)) "call_self" (str_concat "@" rest))))
-                (ok (tup true tgt ar))))))))
+        (let ((n (@whole_int (.2 sp))))
+          (if (< n 0) (err (@err_at $3 (@cat3 "invalid explicit call arity in '" $0 "'"))) (ok (tup true target n))))
+        (match (map_get (.3 $1) (if (== rest "self") $2 rest))
+          ((_)
+            (if (== rest "self") (err (@err_at $3 "'@self' requires known enclosing function arity (or '@self/N')"))
+              (err (@unknown $1 (@err_at $3 (@cat6 "unknown function '@" rest "' in Polish call (declare '!fn " rest "', '!use', or write '@" (str_concat rest "/N')")))))))
+          ((n) (ok (tup true target n))))))
     (if (@str_starts_with $0 "mk@")
-      (let ((rname (@s_slice $0 3 (str_len $0))))
-        (match (map_get (.0 $1) rname)
-          ((_) (err (@err_at $3 (@cat5 "unknown !rec '" rname "' in '" $0 "'"))))
-          ((fs)
-            (if (== (list_len fs) 1)
-              (ok (tup true "copy" 1))
-              (ok (tup true "tup" (list_len fs)))))))
-      (if (& (@str_starts_with $0 ".") (@is_all_digits (@s_slice $0 1 (str_len $0))))
-        (ok (tup true $0 1))
-        (if (& (@str_starts_with $0 "tup") (@is_all_digits (@s_slice $0 3 (str_len $0))))
-          (let ((rn (@parse_nonneg_int (@s_slice $0 3 (str_len $0)))))
-            (ok (tup true "tup" (.1 rn))))
-          (if (& (@str_starts_with $0 "do") (@is_all_digits (@s_slice $0 2 (str_len $0))))
-            (let ((rn (@parse_nonneg_int (@s_slice $0 2 (str_len $0)))))
-              (ok (tup true "do" (.1 rn))))
-            (case $0
-              (("clock_now" "rand_i64") (ok (tup true $0 0)))
-              (("!" "not") (ok (tup true "!" 1)))
-              (("neg" "b2i" "copy" "ok" "err" "some" "try" "i64_to_str" "u8_list_to_bytes"
-                "bi" "bi_to_str" "str_len" "bytes_len" "str_to_bytes" "bytes_to_str"
-                "list_len" "map_len" "map_keys" "emit" "fs_read" "fs_remove" "untag")
-               (ok (tup true $0 1)))
-              ("sadd" (ok (tup true "@__bf2p_sadd" 2)))
-              ("ssub" (ok (tup true "@__bf2p_ssub" 2)))
-              ("smul" (ok (tup true "@__bf2p_smul" 2)))
-              (("+" "-" "*" "/" "%" "w+" "w-" "w*" "bi+" "bi-" "bi*" "bi>" "bi<" "bi=="
-                "<<" ">>" ">>>" "band" "bor" "bxor" "==" "!=" "<" "<=" ">" ">=" "&" "|"
-                "mul_shr_q12" "swar_dot4" "swar_add4_sat" "lane4" "byte_at" "str_concat"
-                "bytes_concat" "list_push" "list_get" "map_get" "map_del" "net_call" "fs_rename")
-               (ok (tup true $0 2)))
-              (("?" "sel") (ok (tup true "sel" 3)))
-              ("clamp" (ok (tup true "@__bf2p_clamp" 3)))
-              ("sdiv_or" (ok (tup true "@__bf2p_sdiv" 3)))
-              ("smod_or" (ok (tup true "@__bf2p_smod" 3)))
-              (("if" "mul_shr" "bits" "newer" "get_or" "str_slice" "bytes_slice"
-                "list_set" "map_put" "fs_write" "swar_lerp4" "bytes_rep" "rescale")
-               (ok (tup true $0 3)))
-              (("putbits" "pack4") (ok (tup true $0 4)))
-              ("cas" (ok (tup true "cas" 5)))
-              (_ (ok (tup false "" 0)))))))))
-
+      (let ((rec (@s_slice $0 3 (str_len $0))))
+        (match (map_get (.0 $1) rec)
+          ((_) (err (@unknown $1 (@err_at $3 (@cat5 "unknown !rec '" rec "' in '" $0 "'")))))
+          ((fs) (ok (if (== (list_len fs) 1) (tup true "copy" 1) (tup true "tup" (list_len fs)))))))
+      (if (& (@str_starts_with $0 ".") (@is_all_digits (@s_slice $0 1 (str_len $0)))) (ok (tup true $0 1))
+        (let ((tup_n (@counted $0 "tup")) (do_n (@counted $0 "do")))
+          (ok (if (>= tup_n 0) (tup true "tup" tup_n) (if (>= do_n 0) (tup true "do" do_n) (@fixed_operator $0))))))))
+; how many values `tup3` or `do2` takes, -1 if $0 isn't $1 with a number behind it
+fn counted(S S)->I:
+  (let ((digits (if (@str_starts_with $0 $1) (@s_slice $0 (str_len $1) (str_len $0)) "")) (n (@whole_int digits)))
+    (if (& (@is_all_digits digits) (< n 0)) 0 n))
+fn fixed_operator(S)->(* B S I):
+  (case $0
+    (("clock_now" "rand_i64") (tup true $0 0))
+    (("!" "not") (tup true "!" 1))
+    (("neg" "b2i" "copy" "ok" "err" "some" "try" "i64_to_str" "u8_list_to_bytes" "bi" "bi_to_str" "str_len" "bytes_len" "str_to_bytes"
+      "bytes_to_str" "list_len" "map_len" "map_keys" "emit" "fs_read" "fs_remove" "untag") (tup true $0 1))
+    ("sadd" (tup true "@__bf2p_sadd" 2))
+    ("ssub" (tup true "@__bf2p_ssub" 2))
+    ("smul" (tup true "@__bf2p_smul" 2))
+    (("+" "-" "*" "/" "%" "w+" "w-" "w*" "bi+" "bi-" "bi*" "bi>" "bi<" "bi==" "<<" ">>" ">>>" "band" "bor" "bxor" "==" "!=" "<" "<=" ">" ">="
+      "&" "|" "mul_shr_q12" "swar_dot4" "swar_add4_sat" "lane4" "byte_at" "str_concat" "bytes_concat" "list_push" "list_get" "map_get" "map_del"
+      "net_call" "fs_rename") (tup true $0 2))
+    (("?" "sel") (tup true "sel" 3))
+    ("clamp" (tup true "@__bf2p_clamp" 3))
+    ("sdiv_or" (tup true "@__bf2p_sdiv" 3))
+    ("smod_or" (tup true "@__bf2p_smod" 3))
+    (("if" "mul_shr" "bits" "newer" "get_or" "str_slice" "bytes_slice" "list_set" "map_put" "fs_write" "swar_lerp4" "bytes_rep" "rescale") (tup true $0 3))
+    (("putbits" "pack4") (tup true $0 4))
+    ("cas" (tup true $0 5))
+    (_ (tup false "" 0)))
+; in parentheses these take any number of values, or types
 fn is_sexpr_only(S)->B:
   (case $0
-    (("case" "match" "cata" "let" "do" "tup" "list" "list_of" "list_new" "map_new"
-      "txn" "txn_result" "txn_reason" "field" "field_offset" "putfield" "some" "none"
-      "ok" "err" "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan" "|>" "cfg" "unp") true)
+    (("let" "do" "tup" "list" "list_of" "list_new" "map_new" "txn" "txn_result" "txn_reason" "field" "field_offset" "putfield" "some" "none" "ok" "err"
+      "assert" "range" "map" "filter" "fold" "foldi" "tabulate" "scan") true)
     (_ false))
+; `.x` or `.P.x`
+fn is_field_read(S)->B:(& (> (str_len $0) 1) (@str_starts_with $0 ".") (! (@is_all_digits (@s_slice $0 1 (str_len $0)))))
+fn one_field(S I)->S:(@err_at $1 (@cat5 "'" $0 "' reads a field of one value: write (" $0 " VALUE)"))
 
-fn keys_disjoint([I] I {I S})->B ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) true
-    (let ((k (get_or $0 $1 0)))
-      (if (match (map_get $2 k) ((_) false) ((_) true)) false
-        (@keys_disjoint $0 (+ $1 1) $2))))
+; The type of `(HEAD VALUE ...)`, as far as the reading of fields needs it. $1 are its items, and the values start at $2.
+fn value_type(S [ParsedExpr] I SchemaCtx LocalTypes S)->S:
+  (let ((a (.1 (@item_at $1 $2)))
+        (b (.1 (@item_at $1 (+ $2 1))))
+        (c (.1 (@item_at $1 (+ $2 2))))
+        (first_f (.0 (@item_at $1 (+ $2 1))))
+        (second_f (.0 (@item_at $1 (+ $2 2)))))
+    (@if_known
+      (case $0
+        (("copy" "untag" "filter" "list_push" "map_put" "map_del") a)
+        ("try" (@part_of a $3 "+" 1))
+        ("?" (if (== (- (list_len $1) $2) 1) (@part_of a $3 "+" 1) (@join_types b c $3)))
+        (("if" "sel") (@join_types b c $3))
+        ("get_or" (@join_types (@element_of a $3) c $3))
+        (("list_get" "map_get") (@option_of (@element_of a $3)))
+        ("list_set" (@option_of a))
+        ("map_keys" (@list_of_type (@part_of a $3 "{" 0)))
+        (("map" "tabulate") (@list_of_type (@infer_callee_ret_ty first_f $3 $4 $5)))
+        (("fold" "foldi") (@join_types b (@infer_callee_ret_ty second_f $3 $4 $5) $3))
+        ("scan" (@list_of_type (@join_types b (@infer_callee_ret_ty second_f $3 $4 $5) $3)))
+        (("some" "ok" "err" "none" "call_self") (.1 $4))
+        (_
+          (if (@str_starts_with $0 "@") (@infer_callee_ret_ty $0 $3 $4 $5)
+            (if (@str_starts_with $0 "mk@") (@s_slice $0 3 (str_len $0))
+              (if (| (== $0 "tup") (>= (@counted $0 "tup") 0))
+                (@cat3 "(* " (@join_strs (fold (range $2 (- (list_len $1) $2)) (list S) @push_item_type $1) 0 " " "") ")")
+                (if (| (== $0 "do") (>= (@counted $0 "do") 0)) (if (> (list_len $1) $2) (.1 (@item_at $1 (- (list_len $1) 1))) "")
+                  (if (& (@str_starts_with $0 ".") (@is_all_digits (@s_slice $0 1 (str_len $0)))) (@part_of a $3 "*" (@whole_int (@s_slice $0 1 (str_len $0))))
+                    (if (.0 (@fixed_operator $0)) "-" (.0 (@variant_of $0 $3))))))))))))
+fn push_item_type([S] I [ParsedExpr])->[S]:(list_push $0 (@or_unknown (.1 (@item_at $2 $1))))
+; the type that stands in front of the values in `(some T x)`, `(none T)`, `(list T ...)` and `(map_new K V)`
+fn given_type([PTok] I LocalTypes)->S:
+  (let ((t (@read_one_type_form $0 (+ $1 2))) (first (.1 t)) (alone (== (@tok_text $0 (.2 t)) ")")) (second (@read_one_type_form $0 (.2 t))))
+    (if (| (! (.0 t)) (== first ")")) ""
+      (@if_known (@hide_params
+        (case (@tok_text $0 (+ $1 1))
+          (("some" "ok" "err") (if alone "" first))
+          ("none" (if alone first ""))
+          (("list" "list_of" "list_new") (@cat3 "[" first "]"))
+          ("map_new" (if (.0 second) (@cat5 "{" first " " (.1 second) "}") ""))
+          (_ ""))
+        (.3 $2)))))
 
-fn merge_int_str_map([I] I {I S} {I S})->{I S} ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $3
-    (let ((k (get_or $0 $1 0)))
-      (@merge_int_str_map $0 (+ $1 1) $2 (map_put $3 k (get_or $2 k "")))))
+; Where the reading of $2 values from $1 on ends if every operator takes its fixed number of values. -1 if a closing bracket or the end comes first.
+fn value_end([PTok] I I SchemaCtx S)->I ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (<= $2 0) $1
+    (if (>= $1 (list_len $0)) -1
+      (let ((t (@tok_at $0 $1)) (w (.0 t)) (left (- $2 1)))
+        (case w
+          ((")" "[" "]" "{" "}") -1)
+          ("(" (@value_end $0 (@behind_tries $0 (@closing $0 $1)) left $3 $4))
+          (_ (match (@polish_operator_arity w $3 $4 (.1 t))
+               ((_) -1)
+               ((op) (@value_end $0 (+ $1 1) (sadd left (if (.0 op) (.2 op) (if (@is_field_read w) 1 0))) $3 $4))))))))
 
-fn build_upd_slots(I I {I S} [S])->[S] ~ (if (> $0 $1) (ssub $0 $1) 0):
-  (if (>= $1 $0) $3
-    (let ((slot (match (map_get $2 $1)
-                  ((_) (@cat3 "(." (i64_to_str $1) " __rb)"))
-                  ((v) v))))
-      (@build_upd_slots $0 (+ $1 1) $2 (list_push $3 slot))))
+fn check_clamp([ParsedExpr] I)->(+ S U):
+  (let ((x (@parse_compact_i64 (.0 (@item_at $0 0))))
+        (low (@parse_compact_i64 (.0 (@item_at $0 1))))
+        (high (@parse_compact_i64 (.0 (@item_at $0 2)))))
+    (if (& (.0 low) (.0 high) (> (.1 low) (.1 high)))
+      (err (@err_at $1 (@cat4 "'clamp' has its lower bound " (i64_to_str (.1 low)) " above its upper bound " (i64_to_str (.1 high)))))
+      (if (& (.0 x) (!= (.0 low) (.0 high)))   ; two of the three are fixed, and the value is one of them
+        (err (@err_at $1 "'clamp' takes the value first: clamp VALUE LOW HIGH"))
+        (ok ()))))
 
-fn parse_polish_n([PTok] I I SchemaCtx LocalTypes S I [ParsedExpr] [S])->(+ S (* [ParsedExpr] [S] I)) ~ (if (> $6 0) $6 0):
-  (if (<= $6 0) (err (@err_at (.1 (@tok_at $0 $1)) "expression nesting depth exceeded"))
-    (if (<= $2 0) (ok (tup $7 $8 $1))
-      (let ((r1 (@parse_polish_expr $0 $1 $3 $4 $5 (- $6 1))?)
-            (pe (.0 r1)))
-        (@parse_polish_n $0 (.1 r1) (- $2 1) $3 $4 $5 (- $6 1)
-          (list_push $7 pe) (list_push $8 (.0 pe))))))
+; Each function that follows reads the tokens $0 from the place $1 on. It is called for a later place, or by one that comes before it in this order: a list
+; of values, one value, a form in parentheses, the kinds of forms.
 
-fn parse_polish_expr([PTok] I SchemaCtx LocalTypes S I)->(+ S (* ParsedExpr I)) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (err (@err_at 1 "expression nesting depth exceeded"))
-    (let ((n (list_len $0)))
-      (if (>= $1 n)
-        (let ((ln (if (> n 0) (.1 (@tok_at $0 (- n 1))) 1)))
-          (err (@err_at ln "unexpected end of Polish expression")))
-        (let ((t0 (@tok_at $0 $1))
-              (sym (.0 t0))
-              (ln (.1 t0)))
-          (if (== sym "(")
-            (@parse_paren_form $0 $1 $2 $3 $4 (- $5 1))
-            (let ((ar (@polish_operator_arity sym $2 $4 ln)?))
-              (if (.0 ar)
-                (let ((op_head (.1 ar))
-                      (k (.2 ar))
-                      (call_ret (@infer_callee_ret_ty sym $2 $3 $4)))
-                  (if (== k 0)
-                    (ok (tup (@plain_pe (@cat3 "(" op_head ")") call_ret) (+ $1 1)))
-                    (let ((rn (@parse_polish_n $0 (+ $1 1) k $2 $3 $4 (- $5 1) (list ParsedExpr) (list S))?)
-                          (pes (.0 rn))
-                          (bfcs (.1 rn))
-                          (next_i (.2 rn))
-                          (p0 (get_or pes 0 (@plain_pe "" "")))
-                          (p1 (get_or pes 1 (@plain_pe "" "")))
-                          (p2 (get_or pes 2 (@plain_pe "" "")))
-                          (inf_ty
-                            (if (> (str_len call_ret) 0) call_ret
-                              (if (& (| (== sym "?") (== sym "sel") (== sym "if")) (== k 3))
-                                (if (> (str_len (.1 p1)) 0) (.1 p1) (.1 p2))
-                                (if (& (== sym "try") (== k 1))
-                                  (@unwrap_try_type (.1 p0))
-                                  (if (& (== sym "copy") (== k 1))
-                                    (.1 p0)
-                                    (if (@str_starts_with sym ".")
-                                      (let ((ri (@parse_nonneg_int (@s_slice sym 1 (str_len sym))))
-                                            (fs (get_or (.0 $2) (.1 p0) (list (* S S)))))
-                                        (if (& (.0 ri) (< (.1 ri) (list_len fs)))
-                                          (.1 (get_or fs (.1 ri) (tup "" "")))
-                                          ""))
-                                      "")))))))
-                      (ok (tup (@plain_pe (@cat5 "(" op_head " " (@join_strs bfcs 0 " " "") ")") inf_ty)
-                               next_i)))))
-                (if (& (@str_starts_with sym ".")
-                       (> (str_len sym) 1)
-                       (== (@is_all_digits (@s_slice sym 1 (str_len sym))) false))
-                  (let ((rest (@s_slice sym 1 (str_len sym)))
-                        (ra (@parse_polish_expr $0 (+ $1 1) $2 $3 $4 (- $5 1))?)
-                        (arg_pe (.0 ra))
-                        (sp (@split_once_char rest 46))
-                        (rf (if (.0 sp)
-                              (@resolve_field_typed $2 (.1 sp) (.1 arg_pe) (.2 sp) ln)?
-                              (@resolve_field_typed $2 "" (.1 arg_pe) rest ln)?)))
-                    (ok (tup (@plain_pe (@cat5 "(." (i64_to_str (.0 rf)) " " (.0 arg_pe) ")") (.1 rf))
-                             (.1 ra))))
-                  (let ((at (@expand_atom_token sym $2 $3 ln)?))
-                    (ok (tup at (+ $1 1))))))))))))
+; $2 values, each with the fixed number of values that its operator takes
+fn parse_polish_n([PTok] I I SchemaCtx LocalTypes S [ParsedExpr])->(+ S (* [ParsedExpr] I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (if (<= $2 0) (ok (tup $6 $1))
+    (let ((r (@parse_polish_expr $0 $1 $3 $4 $5)?))
+      (@parse_polish_n $0 (.1 r) (- $2 1) $3 $4 $5 (list_push $6 (.0 r)))))
+fn last_line([PTok])->I:(.1 (@tok_at $0 (- (list_len $0) 1)))
+fn parse_polish_expr([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 4) 4):
+  (let ((t (@tok_at $0 $1)) (w (.0 t)) (ln (.1 t)))
+    (case w
+      ("" (err (@err_at (@last_line $0) "unexpected end of Polish expression")))
+      ("(" (@parse_paren_form $0 $1 $2 $3 $4))
+      (("[" "{") (err (@err_at ln (@cat3 "a value can't start with '" w "': write (list T ...) or (map_new K V)"))))
+      ((")" "]" "}") (err (@err_at ln (@cat3 "a value is missing before '" w "'"))))
+      (_
+        (let ((op (@polish_operator_arity w $2 $4 ln)?))
+          (if (.0 op)
+            (let ((r (@parse_polish_n $0 (+ $1 1) (.2 op) $2 $3 $4 (list ParsedExpr))?)
+                  (args (.0 r))
+                  (_ (if (== w "clamp") (@check_clamp args ln) (ok (+ S U) ()))?)
+                  (text (@cat5 "(" (.1 op) (if (== (list_len args) 0) "" " ") (@spaced args) ")")))
+              (ok (tup (@plain_pe text (@value_type w args 0 $2 $3 $4)) (.1 r))))
+            (if (@is_field_read w)
+              (let ((v (@parse_polish_expr $0 (+ $1 1) $2 $3 $4)?) (read (@read_field (@s_slice w 1 (str_len w)) (.0 v) $2 ln)?)) (ok (tup read (.1 v))))
+              (let ((atom (@expand_atom_token w $2 $3 ln)?)) (ok (tup atom (+ $1 1))))))))))
 
-fn parse_sexpr_list([PTok] I S I SchemaCtx LocalTypes S I [S] [S])->(+ S (* [S] [S] I)) ~ (if (> $7 0) $7 0):
-  (if (<= $7 0) (err (@err_at $3 "expression nesting depth exceeded"))
-    (let ((n (list_len $0)))
-      (if (>= $1 n) (err (@err_at $3 (str_concat "unclosed '" (if (== $2 ")") "(" "["))))
-        (if (== (.0 (@tok_at $0 $1)) $2)
-          (ok (tup $8 $9 (+ $1 1)))
-          (let ((ci (@parse_sexpr_item $0 $1 $4 $5 $6 (- $7 1))?)
-                (pe (.0 ci)))
-            (@parse_sexpr_list $0 (.1 ci) $2 $3 $4 $5 $6 (- $7 1)
-              (list_push $8 (.0 pe)) (list_push $9 (.1 pe))))))))
+; the items up to the closing bracket $2 of the form that starts on the line $3
+fn parse_items([PTok] I S I SchemaCtx LocalTypes S [ParsedExpr])->(+ S (* [ParsedExpr] I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (if (>= $1 (list_len $0)) (err (@err_at $3 (@cat3 "unclosed '" (if (== $2 ")") "(" "[") "'")))
+    (if (== (@tok_text $0 $1) $2) (ok (tup $7 (+ $1 1)))
+      (let ((r (@parse_sexpr_item $0 $1 $4 $5 $6)?))
+        (@parse_items $0 (.1 r) $2 $3 $4 $5 $6 (list_push $7 (.0 r))))))
+fn parse_sexpr_item([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 4) 4):
+  (let ((t (@tok_at $0 $1)) (w (.0 t)) (ln (.1 t)))
+    (case w
+      ("" (err (@err_at (@last_line $0) "unexpected end inside '(...)'")))
+      ("(" (@parse_paren_form $0 $1 $2 $3 $4))
+      ((")" "]") (err (@err_at ln (@cat3 "a value is missing before '" w "'"))))
+      ("[" (let ((r (@parse_items $0 (+ $1 1) "]" ln $2 $3 $4 (list ParsedExpr))?)) (ok (tup (@plain_pe (@cat3 "[" (@spaced (.0 r)) "]") "") (.1 r)))))
+      (_ (let ((atom (@expand_atom_token w $2 $3 ln)?)) (ok (tup atom (+ $1 1)))))))
 
-fn parse_sexpr_item([PTok] I SchemaCtx LocalTypes S I)->(+ S (* ParsedExpr I)) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (err (@err_at 1 "expression nesting depth exceeded"))
-    (let ((n (list_len $0)))
-      (if (>= $1 n)
-        (let ((ln (if (> n 0) (.1 (@tok_at $0 (- n 1))) 1)))
-          (err (@err_at ln "unexpected end inside '(...)'")))
-        (let ((t0 (@tok_at $0 $1))
-              (tk (.0 t0))
-              (ln (.1 t0)))
-          (if (== tk "(")
-            (@parse_paren_form $0 $1 $2 $3 $4 (- $5 1))
-            (if (== tk "[")
-              (let ((rl (@parse_sexpr_list $0 (+ $1 1) "]" ln $2 $3 $4 (- $5 1) (list S) (list S))?))
-                (ok (tup (@plain_pe (@cat3 "[" (@join_strs (.0 rl) 0 " " "") "]") "") (.2 rl))))
-              (let ((pe (@expand_atom_token tk $2 $3 ln)?))
-                (ok (tup pe (+ $1 1))))))))))
+; a form in parentheses, with the `?` behind it
+fn parse_paren_form([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 3) 3):
+  (let ((r (@parse_form $0 $1 $2 $3 $4)?) (value (.0 r)) (end (.1 r)) (behind (@behind_tries $0 end)))
+    (if (== behind end) (ok r)
+      (ok (tup (@with_tries (@plain_pe (.0 value) (.1 value)) (str_len (@tok_text $0 end)) $2) behind))))
+fn parse_form([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 2) 2):
+  (case (@tok_text $0 (+ $1 1))
+    ("mk" (@parse_mk $0 $1 $2 $3 $4))
+    ("getf" (@parse_getf $0 $1 $2 $3 $4))
+    ("upd" (@parse_upd $0 $1 $2 $3 $4))
+    (("match" "match_adt" "case" "cata" "fold_adt") (@parse_arms $0 $1 false "" $2 $3 $4))
+    (("|>" "pipe") (@parse_pipe $0 $1 $2 $3 $4))
+    ("let" (if (== (@tok_text $0 (+ $1 2)) "(") (@parse_let $0 $1 $2 $3 $4) (@parse_plain_form $0 $1 $2 $3 $4)))
+    (_ (@parse_plain_form $0 $1 $2 $3 $4)))
+; `(HEAD VALUE ...)`. If it is one value of the kind that needs no parentheses, it is read as that.
+fn parse_plain_form([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1))) (from (+ $1 1)) (head (@tok_text $0 from)) (end (if (@is_sexpr_only head) -1 (@value_end $0 from 1 $2 $4))))
+    (if (& (>= end 0) (== (@tok_text $0 end) ")"))
+      (let ((r (@parse_polish_expr $0 from $2 $3 $4)?)) (ok (tup (.0 r) (+ (.1 r) 1))))
+      (if (@is_field_read head) (err (@one_field head ln))
+        (let ((r (@parse_items $0 from ")" ln $2 $3 $4 (list ParsedExpr))?)
+              (items (.0 r))
+              (given (@given_type $0 $1 $3))
+              (ty (if (== (list_len items) 0) "-" (if (!= given "") given (@value_type head items 1 $2 $3 $4)))))
+          (ok (tup (@plain_pe (@cat3 "(" (@spaced items) ")") ty) (.1 r)))))))
 
-fn parse_upd_pairs([PTok] I S I SchemaCtx LocalTypes S I {I S})->(+ S (* {I S} I)) ~ (if (> $7 0) $7 0):
-  (if (<= $7 0) (err (@err_at $3 "expression nesting depth exceeded"))
-    (let ((n (list_len $0)))
-      (if (>= $1 n) (err (@err_at $3 "unclosed '(' in '(upd ...)'"))
-        (let ((ft (@tok_at $0 $1))
-              (fname (.0 ft))
-              (fln (.1 ft)))
-          (if (== fname ")") (ok (tup $8 $1))
-            (let ((rf (@resolve_field_typed $4 $2 "" fname fln)?)
-                  (idx (.0 rf)))
-              (if (match (map_get $8 idx) ((_) false) ((_) true))
-                (err (@err_at fln (@cat5 "duplicate updated field '" fname "' in '(upd " $2 " ...)'")))
-                (let ((rv (@parse_sexpr_item $0 (+ $1 1) $4 $5 $6 (- $7 1))?))
-                  (@parse_upd_pairs $0 (.1 rv) $2 $3 $4 $5 $6 (- $7 1)
-                    (map_put $8 idx (.0 (.0 rv))))))))))))
+; `(mk RecName e1 e2 ...)`
+fn parse_mk([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1))) (rec (@tok_text $0 (+ $1 2))))
+    (if (@closes $0 (+ $1 2)) (err (@err_at ln "'(mk RecName ...)' missing record name"))
+      (match (map_get (.0 $2) rec)
+        ((_) (err (@unknown $2 (@err_at ln (@cat3 "unknown !rec '" rec "' in '(mk ...)'")))))
+        ((fs)
+          (let ((r (@parse_items $0 (+ $1 3) ")" ln $2 $3 $4 (list ParsedExpr))?) (n (list_len (.0 r))) (text (@spaced (.0 r))))
+            (if (!= n (list_len fs))
+              (err (@err_at ln (@cat6 "'(mk " rec " ...)' expected " (i64_to_str (list_len fs)) " field(s), got " (i64_to_str n))))
+              (ok (tup (@plain_pe (if (== n 1) text (@cat3 "(tup " text ")")) rec) (.1 r)))))))))
 
-fn parse_let_binds([PTok] I SchemaCtx LocalTypes S I [S])->(* B [S] LocalTypes I) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (tup false $6 $3 $1)
-    (let ((n (list_len $0)))
-      (if (>= $1 n) (tup false $6 $3 $1)
-        (let ((tk (.0 (@tok_at $0 $1))))
-          (if (== tk ")") (tup true $6 $3 (+ $1 1))
-            (if (| (!= tk "(") (>= (+ $1 2) n)) (tup false $6 $3 $1)
-              (let ((bname (.0 (@tok_at $0 (+ $1 1))))
-                    (rv (@parse_sexpr_item $0 (+ $1 2) $2 $3 $4 (- $5 1))))
-                (match rv
-                  ((_) (tup false $6 $3 $1))
-                  ((res)
-                    (let ((vpe (.0 res))
-                          (ni (.1 res)))
-                      (if (| (>= ni n) (!= (.0 (@tok_at $0 ni)) ")"))
-                        (tup false $6 $3 $1)
-                        (let ((vars1 (if (> (str_len (.1 vpe)) 0)
-                                       (map_put (.2 $3) (str_concat "RAW:" bname) (.1 vpe))
-                                       (.2 $3)))
-                              (lt1 (tup (.0 $3) (.1 $3) vars1))
-                              (bs1 (list_push $6 (@cat5 "(" bname " " (.0 vpe) ")"))))
-                          (@parse_let_binds $0 (+ ni 1) $2 lt1 $4 (- $5 1) bs1)))))))))))))
+; `(getf RecName field expr)`
+fn parse_getf([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1))))
+    (if (| (@closes $0 (+ $1 2)) (@closes $0 (+ $1 3))) (err (@err_at ln "'(getf RecName field expr)' missing record or field name"))
+      (let ((read (@record_field $2 (@tok_text $0 (+ $1 2)) (@tok_text $0 (+ $1 3)) ln)?) (r (@parse_sexpr_item $0 (+ $1 4) $2 $3 $4)?))
+        (if (!= (@tok_text $0 (.1 r)) ")") (err (@err_at ln "expected ')' after '(getf RecName field expr)'"))
+          (ok (tup (@apply_read read (.0 r)) (+ (.1 r) 1)))))))
 
-fn parse_paren_form([PTok] I SchemaCtx LocalTypes S I)->(+ S (* ParsedExpr I)) ~ (if (> $5 0) $5 0):
-  (if (<= $5 0) (err (@err_at 1 "expression nesting depth exceeded"))
-    (let ((n (list_len $0))
-          (ln (.1 (@tok_at $0 $1)))
-          (head (if (< (+ $1 1) n) (.0 (@tok_at $0 (+ $1 1))) "")))
-      (if (== head "mk")
-        (if (>= (+ $1 2) n)
-          (err (@err_at ln "'(mk RecName ...)' missing record name"))
-          (let ((rname (.0 (@tok_at $0 (+ $1 2)))))
-            (match (map_get (.0 $2) rname)
-              ((_) (err (@err_at ln (@cat3 "unknown !rec '" rname "' in '(mk ...)'"))))
-              ((fs)
-                (let ((rl (@parse_sexpr_list $0 (+ $1 3) ")" ln $2 $3 $4 (- $5 1) (list S) (list S))?)
-                      (vals (.0 rl)))
-                  (if (!= (list_len vals) (list_len fs))
-                    (err (@err_at ln (@cat6 "'(mk " rname " ...)' expected " (i64_to_str (list_len fs))
-                           " field(s), got " (i64_to_str (list_len vals)))))
-                    (let ((res (if (== (list_len vals) 1) (get_or vals 0 "()")
-                                 (@cat3 "(tup " (@join_strs vals 0 " " "") ")"))))
-                      (ok (tup (@plain_pe res rname) (.2 rl))))))))))
-        (if (== head "getf")
-          (if (>= (+ $1 3) n)
-            (err (@err_at ln "'(getf RecName field expr)' missing record or field name"))
-            (let ((rname (.0 (@tok_at $0 (+ $1 2))))
-                  (fname (.0 (@tok_at $0 (+ $1 3))))
-                  (rf (@resolve_field_typed $2 rname "" fname ln)?)
-                  (rt (@parse_sexpr_item $0 (+ $1 4) $2 $3 $4 (- $5 1))?)
-                  (ni (.1 rt)))
-              (if (| (>= ni n) (!= (.0 (@tok_at $0 ni)) ")"))
-                (err (@err_at ln "expected ')' after '(getf RecName field expr)'"))
-                (ok (tup (@plain_pe (@cat5 "(." (i64_to_str (.0 rf)) " " (.0 (.0 rt)) ")") (.1 rf))
-                         (+ ni 1))))))
-          (if (== head "upd")
-            (if (>= (+ $1 2) n)
-              (err (@err_at ln "'(upd ...)' missing record or receiver expression"))
-              (let ((t2 (.0 (@tok_at $0 (+ $1 2))))
-                    (is_known_rec (match (map_get (.0 $2) t2) ((_) false) ((_) true)))
-                    (is_unqual (& (== is_known_rec false)
-                                  (| (@str_starts_with t2 "$")
-                                     (@str_starts_with t2 "%")
-                                     (@str_starts_with t2 "#")
-                                     (@str_starts_with t2 "@")
-                                     (== t2 "(")
-                                     (match (map_get (.2 $3) (str_concat "RAW:" t2)) ((_) false) ((_) true)))))
-                    (rb_info
-                      (if is_unqual
-                        (let ((rb (@parse_sexpr_item $0 (+ $1 2) $2 $3 $4 (- $5 1))?)
-                              (bpe (.0 rb))
-                              (bty (.1 bpe)))
-                          (if (& (> (str_len bty) 0) (match (map_get (.0 $2) bty) ((_) false) ((_) true)))
-                            (ok (+ S (* S ParsedExpr I)) (tup bty bpe (.1 rb)))
-                            (err (+ S (* S ParsedExpr I)) (@err_at ln "cannot infer !rec type for receiver in '(upd base field val ...)'; annotate !rec type or write '(upd RecName base ...)'"))))
-                        (if (== is_known_rec false)
-                          (err (+ S (* S ParsedExpr I)) (@err_at ln (@cat3 "unknown !rec '" t2 "' in '(upd ...)'")))
-                          (let ((rb (@parse_sexpr_item $0 (+ $1 3) $2 $3 $4 (- $5 1))?))
-                            (ok (+ S (* S ParsedExpr I)) (tup t2 (.0 rb) (.1 rb)))))))
-                    (rbi rb_info?)
-                    (rname (.0 rbi))
-                    (base_pe (.1 rbi))
-                    (fs (get_or (.0 $2) rname (list (* S S))))
-                    (rup (@parse_upd_pairs $0 (.2 rbi) rname ln $2 $3 $4 (- $5 1) (map_new I S))?)
-                    (upds (.0 rup))
-                    (end_i (.1 rup)))
-                (if (== (map_len upds) 0)
-                  (err (@err_at ln "'(upd [RecName] base field val ...)' requires at least one field update"))
-                  (let ((buc (.2 base_pe))
-                        (can_fuse (& (.0 buc)
-                                     (== (.1 buc) rname)
-                                     (@keys_disjoint (map_keys upds) 0 (.3 buc))))
-                        (eff_base (if can_fuse (.2 buc) (.0 base_pe)))
-                        (merged (if can_fuse
-                                  (@merge_int_str_map (map_keys upds) 0 upds (.3 buc))
-                                  upds))
-                        (nfields (list_len fs))
-                        (out_bfc
-                          (if (== nfields 1)
-                            (@cat5 "(let ((__rb " eff_base ")) " (get_or merged 0 "()") ")")
-                            (let ((slots (@build_upd_slots nfields 0 merged (list S))))
-                              (@cat5 "(let ((__rb " eff_base ")) (tup " (@join_strs slots 0 " " "") "))"))))
-                        (uc (tup true rname eff_base merged)))
-                    (ok (tup (tup out_bfc rname uc) (+ end_i 1)))))))
-            (let ((try_pol
-                    (if (& (== (@is_sexpr_only head) false) (> (str_len head) 0) (!= head ")"))
-                      (match (@parse_polish_expr $0 (+ $1 1) $2 $3 $4 (- $5 1))
-                        ((_) (tup false (@plain_pe "" "") 0))
-                        ((pr)
-                          (if (& (< (.1 pr) n) (== (.0 (@tok_at $0 (.1 pr))) ")"))
-                            (tup true (.0 pr) (+ (.1 pr) 1))
-                            (tup false (@plain_pe "" "") 0))))
-                      (tup false (@plain_pe "" "") 0))))
-              (if (.0 try_pol)
-                (ok (tup (.1 try_pol) (.2 try_pol)))
-                (if (& (== head "let") (< (+ $1 2) n) (== (.0 (@tok_at $0 (+ $1 2))) "("))
-                  (let ((lb (@parse_let_binds $0 (+ $1 3) $2 $3 $4 (- $5 1) (list S))))
-                    (if (.0 lb)
-                      (let ((rb (@parse_sexpr_list $0 (.3 lb) ")" ln $2 (.2 lb) $4 (- $5 1) (list S) (list S))?)
-                            (bitems (.0 rb))
-                            (btys (.1 rb)))
-                        (if (> (list_len bitems) 0)
-                          (let ((lty (get_or btys (- (list_len btys) 1) "")))
-                            (ok (tup (@plain_pe
-                                       (@cat5 "(let (" (@join_strs (.1 lb) 0 " " "") ") "
-                                         (@join_strs bitems 0 " " "") ")")
-                                       lty)
-                                     (.2 rb))))
-                          (err (@err_at ln "'let' missing body expression"))))
-                      (@parse_std_sexpr $0 $1 ln $2 $3 $4 (- $5 1))))
-                  (@parse_std_sexpr $0 $1 ln $2 $3 $4 (- $5 1))))))))))
+; Is this a call or an effect? These have to happen in the order in which they are written.
+fn is_busy(PTok)->B:
+  (let ((w (.0 $0)) (b (str_to_bytes w)))
+    (case w
+      (("try" "call" "call_self" "emit" "clock_now" "rand_i64" "net_call" "cfg" "txn") true)
+      ("?" (.3 $0))    ; alone it chooses one of two values
+      ; `VALUE?` can leave the function
+      (_ (| (@str_starts_with w "@") (@str_starts_with w "fs_") (& (! (@str_starts_with w "\"")) (>= (@find_byte_from b 0 (bytes_len b) 63) 0))))))
+fn any_busy(B I [PTok])->B:(| $0 (@is_busy (@tok_at $2 $1)))
+fn same_place(B Update I)->B:(| $0 (== (.0 $1) $2))
+fn has_place([Update] I)->B:(fold $0 false @same_place $1)
+fn shares_place(B Update [Update])->B:(| $0 (@has_place $2 (.0 $1)))
+fn push_update([Update] Update)->[Update]:(list_push $0 $1)
+; the new values of the fields of the record $2, up to the `)`
+fn parse_updates([PTok] I S I SchemaCtx LocalTypes S [Update])->(+ S (* [Update] I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (if (>= $1 (list_len $0)) (err (@err_at $3 "unclosed '(' in '(upd ...)'"))
+    (let ((t (@tok_at $0 $1)) (field (.0 t)))
+      (if (== field ")") (ok (tup $7 $1))
+        (let ((place (@field_place $4 $2 field (.1 t))?))
+          (if (@has_place $7 place) (err (@err_at (.1 t) (@cat5 "duplicate updated field '" field "' in '(upd " $2 " ...)'")))
+            (let ((from (+ $1 1)) (r (@parse_sexpr_item $0 from $4 $5 $6)?) (busy (fold (range from (- (.1 r) from)) false @any_busy $0)))
+              (@parse_updates $0 (.1 r) $2 $3 $4 $5 $6 (list_push $7 (tup place (.0 (.0 r)) busy)))))))))
+; The new values stand at their places in the tuple, unless two that call or do something would then happen in another order.
+fn busy_order((* B I) Update)->(* B I):(if (.2 $1) (tup (& (.0 $0) (> (.0 $1) (.1 $0))) (.0 $1)) $0)
+fn upd_bind(S Update)->S:(@cat6 $0 " (__u" (i64_to_str (.0 $1)) " " (.1 $1) ")")
+fn slot_text(S Update I B)->S:(if (== (.0 $1) $2) (if $3 (.1 $1) (str_concat "__u" (i64_to_str $2))) $0)
+fn upd_slot(I [Update] B)->S:(fold $1 (@cat3 "(." (i64_to_str $0) " __rb)") @slot_text $0 $2)
+fn upd_text(S [Update] I)->S:
+  (let ((in_place (.0 (fold $1 (tup true -1) @busy_order))))
+    (if (== $2 1) (@cat5 "(let ((__rb " $0 ")) " (.1 (get_or $1 0 (tup 0 "" false))) ")")
+      (@cat6 "(let ((__rb " $0 ")" (if in_place "" (fold $1 "" @upd_bind))
+             ") (tup " (str_concat (@join_strs (map (range 0 $2) @upd_slot $1 in_place) 0 " " "") "))"))))
+; `(upd RecName base field1 val1 ...)`, or without the record if the type of `base` is known. An inner `upd` on other fields becomes a part of it.
+fn parse_upd([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1)))
+        (w (@tok_text $0 (+ $1 2)))
+        (_ (if (@closes $0 (+ $1 2)) (err (+ S U) (@err_at ln "'(upd ...)' missing record or receiver expression")) (ok (+ S U) ()))?)
+        (named (@is_rec w $2))
+        (value (| (== w "(") (@str_starts_with w "$") (@str_starts_with w "%") (@str_starts_with w "#") (@str_starts_with w "@")
+                  (@is_bound (str_concat "RAW:" w) $3)))
+        (_ (if (| named value) (ok (+ S U) ()) (err (+ S U) (@unknown $2 (@err_at ln (@cat3 "unknown !rec '" w "' in '(upd ...)'")))))?)
+        (r (@parse_sexpr_item $0 (+ $1 (if named 3 2)) $2 $3 $4)?)
+        (base (.0 r))
+        (rec (if named w (@base_type (.1 base) $2)))
+        (_ (if (@str_starts_with rec "?") (err (+ S U) (@unknown $2 (@unnamed $2 rec "(upd RECORD VALUE FIELD NEW)" ln))) (ok (+ S U) ()))?)
+        (_ (if (@is_rec rec $2) (ok (+ S U) ())
+             (err (+ S U) (@unknown $2 (@err_at ln "cannot infer !rec type for receiver in '(upd base field val ...)'; annotate !rec type or write '(upd RecName base ...)'"))))?)
+        (us (@parse_updates $0 (.1 r) rec ln $2 $3 $4 (list Update))?)
+        (new (.0 us))
+        (_ (if (== (list_len new) 0) (err (+ S U) (@err_at ln "'(upd [RecName] base field val ...)' requires at least one field update")) (ok (+ S U) ()))?)
+        (chain (.2 base))
+        (fuse (& (.0 chain) (== (.1 chain) rec) (! (fold (.3 chain) false @shares_place new))))
+        (before (if fuse (.2 chain) (.0 base)))
+        (all (if fuse (fold new (.3 chain) @push_update) new)))
+    (ok (tup (tup (@upd_text before all (list_len (get_or (.0 $2) rec (list (* S S))))) rec (tup true rec before all)) (+ (.1 us) 1))))
 
-fn parse_std_sexpr([PTok] I I SchemaCtx LocalTypes S I)->(+ S (* ParsedExpr I)) ~ (if (> $6 0) $6 0):
-  (if (<= $6 0) (err (@err_at $2 "expression nesting depth exceeded"))
-    (let ((rl (@parse_sexpr_list $0 (+ $1 1) ")" $2 $3 $4 $5 (- $6 1) (list S) (list S))?)
-          (items (.0 rl))
-          (itys (.1 rl))
-          (ni (.2 rl))
-          (fhead (if (> (list_len items) 0) (get_or items 0 "") ""))
-          (sty (if (@str_starts_with fhead "@")
-                 (@infer_callee_ret_ty fhead $3 $4 $5)
-                 (if (& (== fhead "if") (== (list_len itys) 4))
-                   (let ((t2 (get_or itys 2 ""))) (if (> (str_len t2) 0) t2 (get_or itys 3 "")))
-                   (if (& (== fhead "do") (> (list_len itys) 0))
-                     (get_or itys (- (list_len itys) 1) "")
-                     "")))))
-      (ok (tup (@plain_pe (@cat3 "(" (@join_strs items 0 " " "") ")") sty) ni))))
+; `(let ((x e1) ...) body)`
+fn bad_binding(PTok)->S:(@err_at (.1 $0) "each 'let' binding must be '(name expr)'")
+fn parse_let_binds([PTok] I SchemaCtx LocalTypes S [S])->(+ S (* [S] LocalTypes I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (if (@closes $0 $1) (ok (tup $5 $3 $1))
+    (let ((open (@tok_at $0 $1))
+          (name (@tok_text $0 (+ $1 1)))
+          (named (case name (("" "(" ")" "[" "]") false) (_ (== (.0 open) "("))))
+          (_ (if named (ok (+ S U) ()) (err (+ S U) (@bad_binding open)))?)
+          (r (@parse_sexpr_item $0 (+ $1 2) $2 $3 $4)?)
+          (value (.0 r))
+          (_ (if (== (@tok_text $0 (.1 r)) ")") (ok (+ S U) ()) (err (+ S U) (@bad_binding open)))?))
+      (@parse_let_binds $0 (+ (.1 r) 1) $2 (@bind_type $3 (str_concat "RAW:" name) (.1 value)) $4 (list_push $5 (@cat5 "(" name " " (.0 value) ")")))))
+fn parse_let([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1))) (b (@parse_let_binds $0 (+ $1 3) $2 $3 $4 (list S))?))
+    (if (>= (.2 b) (list_len $0)) (err (@err_at ln "unclosed '('"))
+      (let ((r (@parse_items $0 (+ (.2 b) 1) ")" ln $2 (.1 b) $4 (list ParsedExpr))?) (n (list_len (.0 r))))
+        (if (== n 0) (err (@err_at ln "'let' missing body expression"))
+          (ok (tup (@plain_pe (@cat5 "(let (" (@join_strs (.0 b) 0 " " "") ") " (@spaced (.0 r)) ")") (.1 (@item_at (.0 r) (- n 1)))) (.1 r)))))))
 
-fn parse_stmts_loop([PTok] I I SchemaCtx LocalTypes S B [Stmt])->(+ S [Stmt]) ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) (ok $7)
-    (let ((t0 (@tok_at $0 $1))
-          (cur (.0 t0))
-          (ln (.1 t0)))
-      (if (& (> (str_len cur) 1)
-             (| (@str_starts_with cur "%") (@str_starts_with cur "#"))
-             (< (+ $1 1) $2)
-             (== (.0 (@tok_at $0 (+ $1 1))) "="))
-        (let ((raw_v (@s_slice cur 1 (str_len cur)))
-              (vname (str_concat "__p_" raw_v))
-              (re (@parse_polish_expr $0 (+ $1 2) $3 $4 $5 50000)?)
-              (pe (.0 re))
-              (vars1 (if (> (str_len (.1 pe)) 0)
-                       (map_put (.2 $4) raw_v (.1 pe))
-                       (map_del (.2 $4) raw_v)))
-              (lt1 (tup (.0 $4) (.1 $4) vars1)))
-          (@parse_stmts_loop $0 (.1 re) $2 $3 lt1 $5 $6 (list_push $7 (tup 0 vname (.0 pe)))))
-        (if (== cur "req")
-          (if (== $6 false)
-            (err (@err_at ln "'req' assertion is only allowed inside '!test'"))
-            (let ((re (@parse_polish_expr $0 (+ $1 1) $3 $4 $5 50000)?))
-              (@parse_stmts_loop $0 (.1 re) $2 $3 $4 $5 $6
-                (list_push $7 (tup 1 "" (@cat3 "(assert " (.0 (.0 re)) ")"))))))
-          (if (== cur "ret")
-            (let ((re (@parse_polish_expr $0 (+ $1 1) $3 $4 $5 50000)?)
-                  (ni (.1 re)))
-              (if (< ni $2)
-                (err (@err_at (.1 (@tok_at $0 ni))
-                       (@cat3 "unexpected token '" (.0 (@tok_at $0 ni)) "' after 'ret' expression")))
-                (ok (list_push $7 (tup 2 "" (.0 (.0 re)))))))
-            (let ((re (@parse_polish_expr $0 $1 $3 $4 $5 50000)?)
-                  (ni (.1 re))
-                  (kind (if (& (== ni $2) (== $6 false)) 2 1)))
-              (@parse_stmts_loop $0 ni $2 $3 $4 $5 $6
-                (list_push $7 (tup kind "" (.0 (.0 re)))))))))))
+; An arm of a `match`: the place of its variant, -1 if its name doesn't tell the place, -2 if it has no name and stands at its own place; and the words
+; that it binds
+type Arm = (* I [S])
+fn arm_words([PTok] I I [S])->[S] ~ (if (> $2 $1) (ssub $2 $1) 0):
+  (let ((w (@tok_text $0 $1))) (if (| (>= $1 $2) (== w "(") (== w ")")) $3 (@arm_words $0 (+ $1 1) $2 (list_push $3 w))))
+; The arm from $1 to $2. $4: the type that is taken apart, $5: the types of its variants
+fn read_arm([PTok] I I SchemaCtx S [S])->Arm:
+  (let ((grouped (== (@tok_text $0 (+ $1 1)) "("))
+        (all (@arm_words $0 (+ $1 (if grouped 2 1)) $2 (list S)))
+        (word (get_or all 0 ""))
+        (n (list_len all))
+        (words (if (| grouped (== n 0)) all (list S word)))
+        (adt (@variant_of word $3))
+        (two (== (list_len $5) 2))
+        (option (& two (case (@base_type (get_or $5 0 "") $3) (("()" "U" "u" "unit" "Unit") true) (_ false))))
+        (c (@b_at (str_to_bytes word) 0))
+        (unclear (if (& (>= c 65) (<= c 90)) -1 -2))
+        (place (if (!= (.0 adt) "") (if (== (.0 adt) $4) (.1 adt) -1)
+                 (case word
+                   ("err" (if two 0 -1)) ("ok" (if two 1 -1)) ("none" (if option 0 -1)) ("some" (if option 1 -1))
+                   ("Err" (if two 0 -1)) ("Ok" (if two 1 -1)) ("None" (if option 0 -1)) ("Some" (if option 1 -1))
+                   (_ unclear))))
+        ; `ok` alone names the variant and its value
+        (both (& (== (list_len words) 1) (case word (("some" "Some" "err" "Err" "ok" "Ok") true) (_ false)))))
+    (tup place (if (| (== place -2) both) words (@tbl_slice_strs words 1 (list_len words) (list S)))))
+fn read_arms([PTok] I SchemaCtx S [S] [Arm])->[Arm] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (@closes $0 $1) $5
+    (let ((end (if (== (@tok_text $0 $1) "(") (@closing $0 $1) (+ $1 1))))
+      (@read_arms $0 end $2 $3 $4 (list_push $5 (@read_arm $0 $1 end $2 $3 $4)))))
+fn count_place(I Arm I)->I:(if (== (.0 $1) $2) (+ $0 1) $0)
+fn arms_at([Arm] I)->I:(fold $0 0 @count_place $1)
+fn free_place(I I [Arm])->I:(if (& (< $0 0) (== (@arms_at $2 $1) 0)) $1 $0)
+; The names that the arm number $0 binds, with the types of their values. $3: the type of a part that `cata` has turned into a result already, $4: the
+; place of the only arm without a name, -1 if it isn't known, -2 if there are several, $6: the type of a part of which nothing is known
+fn arm_name(I [S] [S] S S)->(* S S):
+  (let ((w (get_or $1 $0 "")) (known (get_or $2 $0 "")) (ty (if (== known "") $4 known)) (marked (& (> (str_len w) 1) (| (@str_starts_with w "%") (@str_starts_with w "#")))))
+    (tup (if marked (@s_slice w 1 (str_len w)) (str_concat "RAW:" w)) (if (== ty "_") $3 ty)))
+fn arm_names(I [Arm] [S] S I SchemaCtx S)->[(* S S)]:
+  (let ((arm (get_or $1 $0 (tup -1 (list S))))
+        (words (.1 arm))
+        (place (if (!= (.0 arm) -2) (.0 arm) (if (== $4 -2) $0 $4)))
+        (part (if (== (list_len $2) (list_len $1)) (get_or $2 place "") ""))
+        (shape (if (== (list_len words) 1) (tup "*" (list S part)) (@made_of part $5))))
+    (map (range 0 (list_len words)) @arm_name words (if (== (.0 shape) "*") (.1 shape) (list S)) $3 $6))
+; the names that the pattern of each arm from $1 on binds, where $2 is the type of the value
+fn pattern_names([PTok] I S S SchemaCtx)->[[(* S S)]]:
+  (let ((ty (@base_type $2 $4))
+        (shape (@made_of ty $4))
+        (parts (if (== (.0 shape) "+") (.1 shape) (list S)))
+        (arms (@read_arms $0 $1 $4 ty parts (list Arm)))
+        (all (range 0 (list_len arms)))
+        (only (if (!= (@arms_at arms -2) 1) -2 (if (> (@arms_at arms -1) 0) -1 (fold all -1 @free_place arms)))))
+    (map all @arm_names arms parts $3 only $4 (if (@str_starts_with ty "?") ty "")))
+
+; `(match VALUE (PATTERN BODY) ...)` and its like. The names of a pattern stand for the parts of the value, and hide what had the same name before.
+; $2: does `|>` put the value in? Then $3 is its type.
+fn add_word(S S)->S:(if (== $1 "") $0 (@cat3 $0 " " $1))
+fn parse_arms([PTok] I B S SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1)))
+        (head (@tok_text $0 (+ $1 1)))
+        (from (+ $1 2))
+        (v (if (| $2 (@closes $0 from)) (ok (+ S (* ParsedExpr I)) (tup (@plain_pe "" $3) from)) (@parse_sexpr_item $0 from $4 $5 $6))?)
+        (folds (& (| (== head "cata") (== head "fold_adt")) (! (@closes $0 (.1 v)))))
+        (d (if folds (@parse_sexpr_item $0 (.1 v) $4 $5 $6) (ok (+ S (* ParsedExpr I)) (tup (@plain_pe "" "") (.1 v))))?)
+        (result (.1 (.0 d)))
+        (names (if (== head "case") (list [(* S S)]) (@pattern_names $0 (.1 d) (.1 (.0 v)) result $4))))
+    (@parse_arm_list $0 (.1 d) ln names 0 $4 $5 $6 (tup (@add_word (@add_word head (.0 (.0 v))) (.0 (.0 d))) folds result)))
+; the arms from $1 on. $8: the text so far, is there a result before this arm, and its type
+fn parse_arm_list([PTok] I I [[(* S S)]] I SchemaCtx LocalTypes S (* S B S))->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (if (>= $1 (list_len $0)) (err (@err_at $2 "unclosed '('"))
+    (if (== (@tok_text $0 $1) ")") (ok (tup (@plain_pe (@cat3 "(" (.0 $8) ")") (.2 $8)) (+ $1 1)))
+      (let ((arm (& (== (@tok_text $0 $1) "(") (! (@closes $0 (+ $1 1)))))
+            (p (@parse_sexpr_item $0 (+ $1 (if arm 1 0)) $5 $6 $7)?)
+            (scope (fold (get_or $3 $4 (list (* S S))) $6 @bind_name))
+            (b (if arm (@parse_items $0 (.1 p) ")" (.1 (@tok_at $0 $1)) $5 scope $7 (list ParsedExpr)) (ok (+ S (* [ParsedExpr] I)) (tup (list ParsedExpr) (.1 p))))?)
+            (body (@spaced (.0 b)))
+            (text (if arm (@cat3 "(" (@add_word (.0 (.0 p)) body) ")") (.0 (.0 p))))
+            (ty (.1 (@item_at (.0 b) (- (list_len (.0 b)) 1)))))
+        (@parse_arm_list $0 (.1 b) $2 $3 (+ $4 1) $5 $6 $7 (tup (@cat3 (.0 $8) " " text) true (if (.1 $8) (@join_types (.2 $8) ty $5) ty))))))
+
+; `(|> VALUE STEP ...)`: the value so far is the first argument of each step
+fn parse_pipe([PTok] I SchemaCtx LocalTypes S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 1) 1):
+  (let ((ln (.1 (@tok_at $0 $1))) (head (@tok_text $0 (+ $1 1))) (from (+ $1 2)))
+    (if (@closes $0 from) (@pipe_steps $0 from ln $2 $3 $4 head "")
+      (let ((r (@parse_sexpr_item $0 from $2 $3 $4)?))
+        (@pipe_steps $0 (.1 r) ln $2 $3 $4 (@cat3 head " " (.0 (.0 r))) (.1 (.0 r))))))
+fn pipe_steps([PTok] I I SchemaCtx LocalTypes S S S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 6) 6):
+  (if (>= $1 (list_len $0)) (err (@err_at $2 "unclosed '('"))
+    (if (== (@tok_text $0 $1) ")") (ok (tup (@plain_pe (@cat3 "(" $6 ")") $7) (+ $1 1)))
+      (let ((r (@pipe_step $0 $1 $3 $4 $5 $7)?))
+        (@pipe_steps $0 (.1 r) $2 $3 $4 $5 (@cat3 $6 " " (.0 (.0 r))) (.1 (.0 r))))))
+; the step at $1, for a value of the type $5
+fn pipe_step([PTok] I SchemaCtx LocalTypes S S)->(+ S (* ParsedExpr I)) ~ (if (> (list_len $0) $1) (+ (* (ssub (list_len $0) $1) 8) 5) 5):
+  (let ((ln (.1 (@tok_at $0 $1)))
+        (grouped (== (@tok_text $0 $1) "("))
+        (head (@tok_text $0 (+ $1 (if grouped 1 0))))
+        (alone (| (! grouped) (== (@tok_text $0 (+ $1 2)) ")"))))
+    (if (& grouped (case head (("mk" "getf" "upd" "let" "|>" "pipe" "(" ")") true) (_ false)))
+      (let ((r (@parse_sexpr_item $0 $1 $2 $3 $4)?)) (ok (tup (@plain_pe (.0 (.0 r)) "") (.1 r))))
+      (if (& (@is_field_read head) (! alone)) (err (@one_field head ln))
+        (if (& alone (@str_starts_with head ".") (> (str_len head) 1))
+          (let ((read (@field_of $2 (@s_slice head 1 (str_len head)) $5 ln)?))
+            (ok (tup (@plain_pe (if (== (.0 read) "") "copy" (.0 read)) (.1 read)) (+ $1 (if grouped 3 1)))))
+          (if (& grouped (case head (("match" "match_adt" "case" "cata" "fold_adt") true) (_ false)))
+            (let ((r (@parse_arms $0 $1 true $5 $2 $3 $4)?)) (ok (tup (@plain_pe (.0 (.0 r)) (.1 (.0 r))) (.1 r))))
+            (let ((r (if grouped (@parse_items $0 (+ $1 2) ")" ln $2 $3 $4 (list ParsedExpr (@plain_pe "" $5)))
+                       (ok (+ S (* [ParsedExpr] I)) (tup (list ParsedExpr (@plain_pe "" $5)) (+ $1 1))))?)
+                  (args (.0 r))
+                  ; the first of them is the value, which has no text here
+                  (step (if grouped (@cat4 "(" head (if (== (list_len args) 1) "" (@spaced args)) ")") head)))
+              (ok (tup (@plain_pe step (@value_type head args 0 $2 $3 $4)) (.1 r)))))))))
+
+; Why `%p.x = VALUE` and `%x? = VALUE` bind no name, and what to write instead. Empty if $0 is a name.
+fn part_read(B I [S])->B:(let ((field (get_or $2 $1 ""))) (| $0 (== field "") (@is_all_digits field)))
+fn deeper_upd((* S S S) I [S])->(* S S S):
+  (let ((field (get_or $2 $1 "")))
+    (tup (@cat6 (.0 $0) "(upd " (.1 $0) " " field " ") (@cat3 (.1 $0) "." field) (str_concat (.2 $0) ")")))
+fn binds_nothing(S)->S:
+  (let ((parts (@split_dots $0))
+        (root (.0 (@strip_trailing_q (get_or parts 0 "") 0)))
+        (fields (range 1 (- (list_len parts) 1)))
+        (tries (>= (@find_byte_from (str_to_bytes $0) 0 (str_len $0) 63) 0))
+        (new (fold fields (tup "" root "") @deeper_upd parts)))
+    (if (== (list_len fields) 0) (if (== root $0) "" (@cat3 "it takes a value apart: write " root " = try VALUE"))
+      (if (| tries (fold fields false @part_read parts)) (@cat3 "it reads a part: bind " root " to the whole new value")
+        (@cat6 "it reads a field: write " root " = " (.0 new) "VALUE" (.2 new)))))
+
+; The start of a name, a number, or an operator that only computes: as a statement of its own it does nothing. Else an empty text.
+fn plain_value([PTok] I)->S:
+  (let ((first (@tok_text $0 $1))
+        (paren (== first "("))
+        (head (if paren (@tok_text $0 (+ $1 1)) first))
+        (operator (case head
+          (("+" "-" "*" "/" "%" "w+" "w-" "w*" "==" "!=" "<" "<=" ">" ">=" "&" "|" "!" "not" "neg" "band" "bor" "bxor" "<<" ">>" ">>>"
+            "sadd" "ssub" "smul" "sdiv_or" "smod_or" "clamp" "?" "sel") true)
+          (_ false)))
+        (atom (| (@str_starts_with first "$") (@str_starts_with first "%") (@str_starts_with first "#") (== first "true") (== first "false")
+                 (@int_text first))))
+    (if (| operator atom) (if paren (str_concat "(" head) first) ""))
+
+fn parse_stmts_loop([PTok] I SchemaCtx LocalTypes S B [Stmt])->(+ S [Stmt]) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (>= $1 (list_len $0)) (ok $6)
+    (let ((ln (.1 (@tok_at $0 $1))) (w (@tok_text $0 $1)))
+      (if (& (> (str_len w) 1) (| (@str_starts_with w "%") (@str_starts_with w "#")) (== (@tok_text $0 (+ $1 1)) "="))
+        (let ((why (@binds_nothing w))
+              (_ (if (== why "") (ok (+ S U) ())
+                   (err (+ S U) (@diag_obj "E_RESERVED_NAME" (@cat6 "line " (i64_to_str ln) ": '" w "' can't be bound, " why))))?)
+              (name (@s_slice w 1 (str_len w)))
+              (r (@parse_polish_expr $0 (+ $1 2) $2 $3 $4)?))
+          (@parse_stmts_loop $0 (.1 r) $2 (@bind_type $3 name (.1 (.0 r))) $4 $5 (list_push $6 (tup 0 (str_concat "__p_" name) (.0 (.0 r))))))
+        (case w
+          ("req"
+            (if (! $5) (err (@err_at ln "'req' assertion is only allowed inside '!test'"))
+              (let ((r (@parse_polish_expr $0 (+ $1 1) $2 $3 $4)?))
+                (@parse_stmts_loop $0 (.1 r) $2 $3 $4 $5 (list_push $6 (tup 1 "" (@cat3 "(assert " (.0 (.0 r)) ")")))))))
+          ("ret"
+            (let ((r (@parse_polish_expr $0 (+ $1 1) $2 $3 $4)?) (next (@tok_at $0 (.1 r))))
+              (if (< (.1 r) (list_len $0)) (err (@err_at (.1 next) (@cat3 "unexpected token '" (.0 next) "' after 'ret' expression")))
+                (ok (list_push $6 (tup 2 "" (.0 (.0 r))))))))
+          (_
+            (let ((r (@parse_polish_expr $0 $1 $2 $3 $4)?)
+                  (more (< (.1 r) (list_len $0)))
+                  (start (if more (@plain_value $0 $1) ""))
+                  (_ (if (== start "") (ok (+ S U) ())
+                       (err (+ S U) (@diag_obj "E_DISCARD"
+                         (@cat5 "line " (i64_to_str ln) ": the value from '" start
+                                "' on would be thrown away. Without parentheses an operator takes a fixed number of values: write (& A B C) for more, and %_ = VALUE to drop one"))))?))
+              (@parse_stmts_loop $0 (.1 r) $2 $3 $4 $5 (list_push $6 (tup (if (| more $5) 1 2) "" (.0 (.0 r)))))))))))
 
 fn fold_stmts_rtl([Stmt] I S)->S ~ (if (> $1 0) $1 0):
   (if (<= $1 0) $2
@@ -1928,34 +2183,28 @@ fn fold_stmts_rtl([Stmt] I S)->S ~ (if (> $1 0) $1 0):
       (@fold_stmts_rtl $0 idx acc1)))
 
 fn parse_polish_block([PTok] I SchemaCtx LocalTypes S B I)->(+ S S):
-  (let ((n (list_len $0)))
-    (if (>= $1 n) (err (@err_at $6 "empty body in '!fn'/'!test'"))
-      (let ((stmts (@parse_stmts_loop $0 $1 n $2 $3 $4 $5 (list Stmt))?)
-            (m (list_len stmts)))
-        (if $5
-          (ok (@fold_stmts_rtl stmts m "()"))
-          (if (== m 0)
-            (err (@err_at $6 "'!fn' body must end with 'ret <expr>' or a value expression"))
-            (let ((last (get_or stmts (- m 1) (tup 0 "" ""))))
-              (if (== (.0 last) 0)
-                (err (@err_at $6 "'!fn' body must end with 'ret <expr>' or a value expression"))
-                (ok (@fold_stmts_rtl stmts (- m 1) (.2 last))))))))))
+  (if (>= $1 (list_len $0)) (err (@err_at $6 "empty body in '!fn'/'!test'"))
+    (let ((stmts (@parse_stmts_loop $0 $1 $2 $3 $4 $5 (list Stmt))?)
+          (n (list_len stmts))
+          (last (get_or stmts (- n 1) (tup 0 "" ""))))
+      (if $5 (ok (@fold_stmts_rtl stmts n "()"))
+        (if (== (.0 last) 0) (err (@err_at $6 "'!fn' body must end with 'ret <expr>' or a value expression"))
+          (ok (@fold_stmts_rtl stmts (- n 1) (.2 last)))))))
 
-fn parse_fn_contracts([PTok] I I SchemaCtx LocalTypes S S)->(+ S (* S I)) ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) (ok (tup $6 $1))
-    (let ((tk (.0 (@tok_at $0 $1))))
-      (if (| (== tk "~") (== tk "dec"))
-        (let ((re (@parse_polish_expr $0 (+ $1 1) $3 $4 $5 50000)?))
-          (@parse_fn_contracts $0 (.1 re) $2 $3 $4 $5 (@cat3 $6 " ~ " (.0 (.0 re)))))
-        (if (== tk "pre")
-          (let ((re (@parse_polish_expr $0 (+ $1 1) $3 $4 $5 50000)?))
-            (@parse_fn_contracts $0 (.1 re) $2 $3 $4 $5 (@cat3 $6 " ? " (.0 (.0 re)))))
-          (if (== tk "post")
-            (let ((re (@parse_polish_expr $0 (+ $1 1) $3 $4 $5 50000)?))
-              (@parse_fn_contracts $0 (.1 re) $2 $3 $4 $5 (@cat3 $6 " ! " (.0 (.0 re)))))
-            (if (| (== tk ":") (== tk "="))
-              (ok (tup $6 (+ $1 1)))
-              (ok (tup $6 $1))))))))
+; The header $6 with `eff (...)` or `mocks (...)`, the word $0, if it stands at $2, and the place behind it
+fn copy_clause(S [PTok] I S)->(+ S (* S I)):
+  (if (!= (@tok_text $1 $2) $0) (ok (tup $3 $2))
+    (let ((t (@read_one_type_form $1 (+ $2 1))))
+      (if (.0 t) (ok (tup (@cat5 $3 " " $0 " " (.1 t)) (.2 t)))
+        (err (@err_at (.1 (@tok_at $1 $2)) (@cat3 "expected '(...)' after '" $0 "'"))))))
+
+; the header $5 with the contracts from $1 on, and the place where the body starts
+fn parse_fn_contracts([PTok] I SchemaCtx LocalTypes S S)->(+ S (* S I)) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (let ((sign (case (@tok_text $0 $1) (("~" "dec") " ~ ") ("pre" " ? ") ("post" " ! ") ((":" "=") ":") (_ ""))) (next (+ $1 1)))
+    (case sign
+      ("" (ok (tup $5 $1)))
+      (":" (ok (tup $5 next)))
+      (_ (let ((r (@parse_polish_expr $0 next $2 $3 $4)?)) (@parse_fn_contracts $0 (.1 r) $2 $3 $4 (@cat3 $5 sign (.0 (.0 r))))))))
 
 fn expand_polish_fn([PTok] SchemaCtx)->(+ S S):
   (let ((ln (.1 (@tok_at $0 0)))
@@ -1964,6 +2213,7 @@ fn expand_polish_fn([PTok] SchemaCtx)->(+ S S):
       (let ((fname (.0 (@tok_at $0 1)))
             (has_tp (== (.0 (@tok_at $0 2)) "["))
             (i1 (if has_tp (@match_delim_end $0 3 n "[" "]" 1) 2))
+            (hidden (@type_params $0))
             (hdr0 (if has_tp (@cat4 "fn " fname " " (@spaced_toks $0 2 i1)) (str_concat "fn " fname))))
         (if (>= i1 n) (err (@err_at ln (@cat3 "'!fn " fname "' missing parameter signature")))
           (let ((st_tok (.0 (@tok_at $0 i1)))
@@ -1985,291 +2235,377 @@ fn expand_polish_fn([PTok] SchemaCtx)->(+ S S):
                         (ok (+ S (* S [S] S I)) (tup (@cat3 hdr0 " " st_tok) (@repeat_str "I" (.1 rn) (list S)) "I" (+ i1 1)))
                         (err (+ S (* S [S] S I)) (@err_at ln (@cat3 "invalid signature in '!fn " fname "'")))))))
                 (si sig_info?)
-                (hdr2 (.0 si))
-                (ltypes (tup (.1 si) (.2 si) (map_new S S)))
-                (i3 (.3 si))
-                (eff_info
-                  (if (& (< i3 n) (== (.0 (@tok_at $0 i3)) "eff"))
-                    (let ((re (@read_one_type_form $0 (+ i3 1))))
-                      (if (== (.0 re) false)
-                        (err (+ S (* S I)) (@err_at ln "expected '[...]' after 'eff'"))
-                        (ok (+ S (* S I)) (tup (@cat3 hdr2 " eff " (.1 re)) (.2 re)))))
-                    (ok (+ S (* S I)) (tup hdr2 i3))))
-                (ei eff_info?)
-                (ci (@parse_fn_contracts $0 (.1 ei) n $1 ltypes fname (.0 ei))?)
+                (ltypes (tup (map (.1 si) @hide_params hidden) (@hide_params (.2 si) hidden) (map_new S S) hidden))
+                (eff (@copy_clause "eff" $0 (.3 si) (.0 si))?)
+                (ci (@parse_fn_contracts $0 (.1 eff) $1 ltypes fname (.0 eff))?)
                 (body (@parse_polish_block $0 (.1 ci) $1 ltypes fname false ln)?))
             (ok (@cat4 (.0 ci) ":" body "\n")))))))
 
 fn expand_polish_test([PTok] SchemaCtx)->(+ S S):
-  (let ((ln (.1 (@tok_at $0 0)))
-        (n (list_len $0)))
-    (if (< n 2) (err (@err_at ln "'!test' requires a test name"))
-      (let ((tname (.0 (@tok_at $0 1)))
-            (hdr0 (str_concat "test " tname))
-            (i1 (if (& (< 2 n) (== (.0 (@tok_at $0 2)) "eff"))
-                  (let ((re (@read_one_type_form $0 3)))
-                    (if (.0 re) (.2 re) 2))
-                  2))
-            (hdr1 (if (> i1 2) (@cat3 hdr0 " eff " (@spaced_toks $0 3 i1)) hdr0))
-            (i2 (if (& (< i1 n) (| (== (.0 (@tok_at $0 i1)) ":") (== (.0 (@tok_at $0 i1)) "=")))
-                  (+ i1 1) i1))
-            (body (@parse_polish_block $0 i2 $1 (tup (list S) "" (map_new S S)) "" true ln)?))
-        (ok (@cat4 hdr1 ":" body "\n")))))
+  (let ((ln (.1 (@tok_at $0 0))))
+    (if (< (list_len $0) 2) (err (@err_at ln "'!test' requires a test name"))
+      (let ((eff (@copy_clause "eff" $0 2 (str_concat "test " (@tok_text $0 1)))?)
+            (mocks (@copy_clause "mocks" $0 (.1 eff) (.0 eff))?)
+            (from (case (@tok_text $0 (.1 mocks)) ((":" "=") (+ (.1 mocks) 1)) (_ (.1 mocks))))
+            (body (@parse_polish_block $0 from $1 (tup (list S) "" (map_new S S) (list S)) "" true ln)?))
+        (ok (@cat4 (.0 mocks) ":" body "\n")))))
 
 ; ============================================================================
 ; 7. Multi-Module Schema Import, Multi-Declaration Pass & Public Entrypoints
 ; ============================================================================
 
-fn collect_local_types([[PTok]] I {S B})->{S B} ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $2
-    (let ((ch (get_or $0 $1 (list PTok))))
-      (if (< (list_len ch) 2)
-        (@collect_local_types $0 (+ $1 1) $2)
-        (let ((h (.0 (@tok_at ch 0)))
-              (nm (.0 (@tok_at ch 1))))
-          (case h
-            (("!rec" "!tag" "!codec" "!type" "!packed" "!bitstruct" "!adt")
-             (@collect_local_types $0 (+ $1 1) (map_put $2 nm true)))
-            ("!tbl"
-             (@collect_local_types $0 (+ $1 1) (map_put $2 (str_concat nm "Row") true)))
-            (_ (@collect_local_types $0 (+ $1 1) $2)))))))
+; the type that a declaration defines, or an empty text
+fn defined_type([PTok])->S:
+  (let ((name (.0 (@tok_at $0 1))))
+    (case (if (< (list_len $0) 2) "" (.0 (@tok_at $0 0)))
+      (("!rec" "!tag" "!codec" "!type" "!packed" "!bitstruct" "!adt") name)
+      ("!tbl" (str_concat name "Row"))
+      (_ "")))
+; the types defined here, and a message for each second definition
+fn add_local_type((* {S B} [S]) [PTok])->(* {S B} [S]):
+  (let ((name (@defined_type $1)))
+    (if (== name "") $0
+      (tup (map_put (.0 $0) name true)
+           (if (get_or (.0 $0) name false)
+             (list_push (.1 $0) (@err_at (.1 (@tok_at $1 0)) (@cat3 "duplicate type/ADT definition '" name "'")))
+             (.1 $0)))))
+fn collect_local_types([[PTok]])->(* {S B} [S]):(fold $0 (tup (map_new S B) (list S)) @add_local_type)
+fn add_plain_fn({S B} I [PTok])->{S B}:
+  (let ((t (@tok_at $2 $1))) (if (& (.2 t) (== (.0 t) "fn")) (map_put $0 (@tok_text $2 (+ $1 1)) true) $0))
+fn add_made_fn({S B} (* S [S] S))->{S B}:(map_put $0 (.0 $1) true)
+fn add_chunk_fns({S B} [PTok])->{S B}:
+  (let ((made (fold (@signatures $1) $0 @add_made_fn)))
+    (if (& (== (@tok_text $1 0) "!fn") (> (list_len $1) 1)) (map_put made (@tok_text $1 1) true) made))
+; the functions defined here, also those that `!tbl`, `!codec` and `!fsm` make
+fn collect_local_fns([[PTok]] [PTok])->{S B}:(fold (range 0 (list_len $1)) (fold $0 (map_new S B) @add_chunk_fns) @add_plain_fn $1)
 
-fn first_line_str(S)->S:
-  (let ((bs (str_to_bytes $0))
-        (nl (@find_byte_from bs 0 (bytes_len bs) 10)))
-    (if (< nl 0) $0 (@s_slice $0 0 nl)))
+; A type that a source declares: its name, its text in `.bfc`, what its fields are called, the types that it is made of, and its line
+type DeclType = (* S S [(* S S)] [S] I)
+fn no_type()->DeclType:(tup "" "" (list (* S S)) (list S) 0)
+; the types that a source declares, by name and in order, and its tags, records and signatures
+type Declared = (* {S DeclType} [DeclType] SchemaCtx)
+; the same for the source beside an imported module, with the program ids of the modules that it imports itself, and that of its own module
+type Names = (* Declared {S B} S)
 
-fn import_dep_chunks([[PTok]] I {S B} S SchemaCtx)->(* {S B} S SchemaCtx) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup $2 $3 $4)
-    (let ((ch (get_or $0 $1 (list PTok))))
-      (if (== (list_len ch) 0)
-        (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-        (let ((h (.0 (@tok_at ch 0)))
-              (nm (if (> (list_len ch) 1) (.0 (@tok_at ch 1)) "")))
-          (case h
+fn add_type(Declared DeclType SchemaCtx)->Declared:(tup (map_put (.0 $0) (.0 $1) $1) (list_push (.1 $0) $1) $2)
+
+; 1: here a type is declared as in a `.bfc` file, 2: something else is, 0: neither
+fn plain_start(PTok)->I:
+  (if (.2 $0) (case (.0 $0) (("type" "adt" "packed" "bitstruct") 1) (("fn" "test" "alias") 2) (_ 0)) 0)
+fn next_start([PTok] I)->I ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
+  (if (| (>= $1 (list_len $0)) (!= (@plain_start (@tok_at $0 $1)) 0)) $1 (@next_start $0 (+ $1 1)))
+fn add_plain_type(Declared I [PTok])->Declared:
+  (let ((t (@tok_at $2 $1)) (from (+ $1 1)) (to (if (== (@plain_start t) 1) (@next_start $2 from) 0)))
+    (if (<= to from) $0
+      (let ((r (@note_type (.2 $0) (.0 t) (@slice_toks $2 from to (list PTok)))))
+        (@add_type $0 (tup (@tok_text $2 from) (@cat4 (.0 t) " " (@spaced_toks $2 from to) "\n") (list (* S S)) (.1 r) (.1 t)) (.0 r)))))
+
+; The types of the chunk $1: only other names for types, or all others. A declaration with a mistake is left out here, or known by its fields; expanding it
+; names the mistake.
+fn add_declared(Declared [PTok] B)->Declared:
+  (let ((t (@tok_at $1 0)) (head (.0 t)) (ln (.1 t)) (name (@defined_type $1)) (c (.2 $0)))
+    (if (!= (| (== head "!tag") (== head "!type")) $2) $0
+      (if (| (! (@str_starts_with head "!")) (== head "!bf2") (== head "!bf2p"))
+        (fold (range 0 (list_len $1)) $0 @add_plain_type $1)
+        (if (== name "") $0
+          (case head
             ("!tag"
-              (if (| (== (str_len nm) 0)
-                     (match (map_get (.2 $4) nm) ((_) false) ((_) true))
-                     (get_or $2 nm false))
-                (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-                (match (@expand_tag ch $4)
-                  ((_) (@import_dep_chunks $0 (+ $1 1) $2 $3 $4))
-                  ((ok_v) (@import_dep_chunks $0 (+ $1 1) (map_put $2 nm true) (str_concat $3 (.1 ok_v)) (.0 ok_v))))))
-            ("!rec"
-              (if (| (== (str_len nm) 0)
-                     (match (map_get (.0 $4) nm) ((_) false) ((_) true)))
-                (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-                (match (@expand_rec ch $4)
-                  ((_) (@import_dep_chunks $0 (+ $1 1) $2 $3 $4))
-                  ((ok_v)
-                    (let ((defs1 (if (get_or $2 nm false) $3 (str_concat $3 (.1 ok_v))))
-                          (seen1 (map_put $2 nm true)))
-                      (@import_dep_chunks $0 (+ $1 1) seen1 defs1 (.0 ok_v)))))))
-            ("!tbl"
-              (let ((rn (str_concat nm "Row")))
-                (if (| (== (str_len nm) 0)
-                       (match (map_get (.0 $4) rn) ((_) false) ((_) true)))
-                  (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-                  (match (@expand_tbl ch $4)
-                    ((_) (@import_dep_chunks $0 (+ $1 1) $2 $3 $4))
-                    ((ok_v)
-                      (let ((fl (@first_line_str (.1 ok_v)))
-                            (defs1 (if (& (== (get_or $2 rn false) false) (@str_starts_with fl "type "))
-                                     (@cat3 $3 fl "\n") $3))
-                            (seen1 (map_put $2 rn true)))
-                        (@import_dep_chunks $0 (+ $1 1) seen1 defs1 (.0 ok_v))))))))
-            ("!codec"
-              (if (| (== (str_len nm) 0)
-                     (match (map_get (.0 $4) nm) ((_) false) ((_) true)))
-                (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-                (match (@expand_codec ch $4)
-                  ((_) (@import_dep_chunks $0 (+ $1 1) $2 $3 $4))
-                  ((ok_v)
-                    (let ((fl (@first_line_str (.1 ok_v)))
-                          (defs1 (if (& (== (get_or $2 nm false) false) (@str_starts_with fl "type "))
-                                   (@cat3 $3 fl "\n") $3))
-                          (seen1 (map_put $2 nm true)))
-                      (@import_dep_chunks $0 (+ $1 1) seen1 defs1 (.0 ok_v)))))))
-            (("!bitstruct" "!packed" "!type" "!adt")
-              (if (| (== (str_len nm) 0) (get_or $2 nm false))
-                (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)
-                (let ((kw (@s_slice h 1 (str_len h)))
-                      (bd (@expand_passthrough kw ch 1)))
-                  (@import_dep_chunks $0 (+ $1 1) (map_put $2 nm true) (str_concat $3 bd) $4))))
-            ("!fn"
-              (let ((ps (@prescan_fn_sig ch)))
-                (if (& (.0 ps) (match (map_get (.4 $4) (.1 ps)) ((_) true) ((_) false)))
-                  (let ((sg1 (map_put (.4 $4) (.1 ps) (tup (.2 ps) (.3 ps))))
-                        (ctx1 (tup (.0 $4) (.1 $4) (.2 $4) (.3 $4) sg1)))
-                    (@import_dep_chunks $0 (+ $1 1) $2 $3 ctx1))
-                  (@import_dep_chunks $0 (+ $1 1) $2 $3 $4))))
-            (_ (@import_dep_chunks $0 (+ $1 1) $2 $3 $4)))))))
+              (match (@tagged_type $1)
+                ((_) $0)
+                ((ty) (@add_type $0 (tup name (@cat5 "type " name " = " ty "\n") (list (* S S)) (list S ty) ln) (@with_tags c (map_put (.2 c) name ty))))))
+            (("!rec" "!codec" "!tbl")
+              (match (@declared_fields $1)
+                ((_) $0)
+                ((r)
+                  (let ((fields (if (== head "!codec") (map (.0 r) @as_number) (.0 r))))
+                    (if (== (list_len fields) 0) $0
+                      (@add_type $0 (tup name (@record_text name fields) fields (@field_types fields) ln) (@with_recs c (map_put (.0 c) name fields))))))))
+            (_
+              (let ((kind (@s_slice head 1 (str_len head))) (r (@note_type c kind (@slice_toks $1 1 (list_len $1) (list PTok)))))
+                (@add_type $0 (tup name (@expand_passthrough kind $1 1) (list (* S S)) (.1 r) ln) (.0 r)))))))))
 
-fn import_all_schemas([S] I {S S} {S B} S SchemaCtx)->(* S SchemaCtx) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup $4 $5)
-    (let ((k (get_or $0 $1 ""))
-          (dep_src (get_or $2 k "")))
-      (match (@lex_bf2p dep_src)
-        ((_) (@import_all_schemas $0 (+ $1 1) $2 $3 $4 $5))
-        ((dtoks)
-          (let ((dchunks (@partition_chunks dtoks))
-                (res (@import_dep_chunks dchunks 0 $3 $4 $5)))
-            (@import_all_schemas $0 (+ $1 1) $2 (.0 res) (.1 res) (.2 res)))))))
+; the types of a source, tags first
+fn declared_types([[PTok]] SchemaCtx)->Declared:
+  (fold $0 (fold $0 (tup (map_new S DeclType) (list DeclType) $1) @add_declared true) @add_declared false)
 
-fn prescan_fsm_states([PTok] I I S {S I} {S (* [S] S)})->(* {S I} {S (* [S] S)}) ~ (if (> $2 $1) (ssub $2 $1) 0):
-  (if (>= $1 $2) (tup $4 $5)
-    (let ((tk (.0 (@tok_at $0 $1))))
-      (if (== tk "]") (tup $4 $5)
-        (let ((fn_c (@cat3 $3 "." tk)))
-          (@prescan_fsm_states $0 (+ $1 1) $2 $3
-            (map_put $4 fn_c 0)
-            (map_put $5 fn_c (tup (list S) "I")))))))
+; the source $0, which finds the modules that it imports in $1
+fn add_module_id({S B} UseDir {S Bytes})->{S B}:
+  (match (@decode_bf_info (get_or $2 (.0 $1) b"")) ((_) $0) ((module) (map_put $0 (.0 module) true)))
+fn source_beside(S {S Bytes})->Beside:
+  (ok (tup $0 (match (@parse_use_directives $0) ((_) (map_new S B)) ((uses) (fold uses (map_new S B) @add_module_id $1)))))
 
-fn pass1_prescan([[PTok]] I SchemaCtx)->SchemaCtx ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $2
-    (let ((ch (get_or $0 $1 (list PTok)))
-          (n (list_len ch)))
-      (if (== n 0) (@pass1_prescan $0 (+ $1 1) $2)
-        (let ((h (.0 (@tok_at ch 0))))
-          (case h
-            ("!fn"
-              (let ((ps (@prescan_fn_sig ch)))
-                (if (.0 ps)
-                  (let ((ar1 (map_put (.3 $2) (.1 ps) (list_len (.2 ps))))
-                        (sg1 (map_put (.4 $2) (.1 ps) (tup (.2 ps) (.3 ps)))))
-                    (@pass1_prescan $0 (+ $1 1) (tup (.0 $2) (.1 $2) (.2 $2) ar1 sg1)))
-                  (@pass1_prescan $0 (+ $1 1) $2))))
-            ("!tbl"
-              (if (< n 2) (@pass1_prescan $0 (+ $1 1) $2)
-                (let ((tn (.0 (@tok_at ch 1)))
-                      (ar1 (map_put (map_put (.3 $2) (str_concat tn ".count") 0) (str_concat tn ".get") 1))
-                      (sg1 (map_put (map_put (.4 $2) (str_concat tn ".count") (tup (list S) "I"))
-                                    (str_concat tn ".get") (tup (list S "I") (str_concat tn "Row")))))
-                  (@pass1_prescan $0 (+ $1 1) (tup (.0 $2) (.1 $2) (.2 $2) ar1 sg1)))))
-            ("!codec"
-              (if (< n 2) (@pass1_prescan $0 (+ $1 1) $2)
-                (let ((cn (.0 (@tok_at ch 1)))
-                      (ar1 (map_put (map_put (map_put (.3 $2) (str_concat cn ".size") 0)
-                                             (str_concat cn ".enc") 1)
-                                    (str_concat cn ".dec") 1))
-                      (sg1 (map_put (map_put (map_put (.4 $2) (str_concat cn ".size") (tup (list S) "I"))
-                                             (str_concat cn ".enc") (tup (list S cn) "Y"))
-                                    (str_concat cn ".dec") (tup (list S "Y") (@cat3 "O<" cn ">")))))
-                  (@pass1_prescan $0 (+ $1 1) (tup (.0 $2) (.1 $2) (.2 $2) ar1 sg1)))))
-            ("!fsm"
-              (if (< n 3) (@pass1_prescan $0 (+ $1 1) $2)
-                (let ((fnm (.0 (@tok_at ch 1)))
-                      (st0 (if (== (.0 (@tok_at ch 2)) "[")
-                             (@prescan_fsm_states ch 3 n fnm (.3 $2) (.4 $2))
-                             (tup (.3 $2) (.4 $2))))
-                      (ar1 (map_put (.0 st0) (str_concat fnm ".step") 2))
-                      (sg1 (map_put (.1 st0) (str_concat fnm ".step") (tup (list S "I" "I") "(* B I)"))))
-                  (@pass1_prescan $0 (+ $1 1) (tup (.0 $2) (.1 $2) (.2 $2) ar1 sg1)))))
-            (_ (@pass1_prescan $0 (+ $1 1) $2)))))))
+; the names in the source beside each imported module
+fn add_names({S Names} UseDir {S Bytes} {S Beside})->{S Names}:
+  (match (get_or $3 (.0 $1) (err (+ S (* S {S B})) ""))
+    ((_) $0)
+    ((beside)
+      (match (@decode_bf_info (get_or $2 (.0 $1) b""))
+        ((_) $0)
+        ((module)
+          (match (@lex_bf2p (.0 beside))
+            ((_) $0)
+            ((toks)
+              (let ((chunks (@partition_chunks toks)) (d (@declared_types chunks (@empty_schema_ctx))))
+                (map_put $0 (.0 $1) (tup (tup (.0 d) (.1 d) (fold chunks (.2 d) @add_fns)) (.1 beside) (.0 module))))))))))
+fn names_at({S Names} S)->Names:
+  (get_or $0 $1 (tup (tup (map_new S DeclType) (list DeclType) (@empty_schema_ctx)) (map_new S B) ""))
+fn type_at({S Names} S S)->DeclType:(get_or (.0 (.0 (@names_at $0 $1))) $2 (@no_type))
+
+; Where the type $2 of the source beside $1 is defined: there, or in a module that it imports as this program does. Else an empty text.
+fn home({S Names} S S)->S:
+  (let ((own (@names_at $0 $1)))
+    (match (map_get (.0 (.0 own)) $2)
+      ((_) (fold (map_keys $0) "" @home_in $0 $2 (.1 own)))
+      ((_) $1)))
+fn home_in(S S {S Names} S {S B})->S:
+  (let ((n (@names_at $2 $1)))
+    (if (& (== $0 "") (get_or $4 (.2 n) false)) (match (map_get (.0 (.0 n)) $3) ((_) $0) ((_) $1)) $0))
+
+; the names that a type or an expression can be made of
+fn ends_word(I)->B:
+  (| (@is_ws $0) (case $0 ((40 41 42 43 44 58 60 61 62 64 91 93 123 124 125) true) (_ false)))    ; ()*+,:<=>@[]{|}
+fn word_stop(Bytes I)->I ~ (if (> (bytes_len $0) $1) (ssub (bytes_len $0) $1) 0):
+  (if (>= $1 (bytes_len $0)) $1 (if (@ends_word (@b_at $0 $1)) $1 (@word_stop $0 (+ $1 1))))
+fn words_loop(S Bytes I [S])->[S] ~ (if (> (bytes_len $1) $2) (ssub (bytes_len $1) $2) 0):
+  (if (>= $2 (bytes_len $1)) $3
+    (let ((to (@word_stop $1 $2)))
+      (@words_loop $0 $1 (+ to 1) (if (== to $2) $3 (list_push $3 (@s_slice $0 $2 to))))))
+fn type_words(S)->[S]:(@words_loop $0 (str_to_bytes $0) 0 (list S))
+
+; the names of the variants that an `adt` declares: each stands behind `=` or `|`
+fn variants_loop(S Bytes I B [S])->[S] ~ (if (> (bytes_len $1) $2) (ssub (bytes_len $1) $2) 0):
+  (if (>= $2 (bytes_len $1)) $4
+    (let ((c (@b_at $1 $2)))
+      (if (@ends_word c) (@variants_loop $0 $1 (+ $2 1) (| $3 (== c 61) (== c 124)) $4)
+        (let ((to (@word_stop $1 $2)))
+          (@variants_loop $0 $1 to false (if $3 (list_push $4 (@s_slice $0 $2 to)) $4))))))
+fn variants(S)->[S]:(if (@str_starts_with $0 "adt ") (@variants_loop $0 (str_to_bytes $0) 0 false (list S)) (list S))
+
+; A type in the source beside $1, with `?` before each name that this program can't know.
+fn as_known_loop({S Names} S S Bytes I S)->S ~ (if (> (bytes_len $3) $4) (ssub (bytes_len $3) $4) 0):
+  (if (>= $4 (bytes_len $3)) $5
+    (let ((to (@word_stop $3 $4))
+          (word (@s_slice $2 $4 to))
+          (next (if (< to (bytes_len $3)) (+ to 1) to))
+          (behind (== (@b_at $3 (- $4 1)) 40))    ; in front of its parts: `(tuple P P)`, `O<P>`
+          (head (case word
+                  (("" "_") true)
+                  (_ (| (@str_starts_with word "'") (@is_builtin_type word)
+                        (case word
+                          (("O" "Opt" "R" "Res") (| behind (== (@b_at $3 to) 60)))
+                          (("tuple" "sum" "list" "map") behind)
+                          (("L" "M" "P" "S") (== (@b_at $3 to) 60))
+                          (_ false))))))
+          (known (if head true (!= (@home $0 $1 word) ""))))
+      (@as_known_loop $0 $1 $2 $3 next (@cat3 $5 (if known "" "?") (@s_slice $2 $4 next)))))
+fn as_known({S Names} S S)->S:(@as_known_loop $0 $1 $2 (str_to_bytes $2) 0 "")
+
+; In which module which type has this name or a variant of this name. The variant names its type only behind `!use "m.bf" *`: $3 are the modules that this
+; program imports so.
+fn index_name({S [(* S S)]} S S S)->{S [(* S S)]}:(map_put $0 $1 (list_push (get_or $0 $1 (list (* S S))) (tup $3 $2)))
+fn index_type({S [(* S S)]} DeclType S B)->{S [(* S S)]}:
+  (@index_name (fold (if $3 (@variants (.1 $1)) (list S)) $0 @index_name (.0 $1) $2) (.0 $1) (.0 $1) $2)
+fn index_names({S [(* S S)]} S {S Names} {S B})->{S [(* S S)]}:(fold (.1 (.0 (@names_at $2 $1))) $0 @index_type $1 (get_or $3 $1 false))
+fn add_whole({S B} [PTok])->{S B}:
+  (if (& (== (@tok_text $1 0) "!use") (== (@tok_text $1 (- (list_len $1) 1)) "*")) (map_put $0 (.1 (@unquote_str (@tok_text $1 1))) true) $0)
+fn note_word({S B} S)->{S B}:(map_put $0 $1 true)
+fn own_variants({S B} DeclType)->{S B}:(fold (@variants (.1 $1)) $0 @note_word)
+
+; What a token needs: the types that it names, unless they are defined here, and those that the imported function takes or gives that it calls.
+fn need_type([(* S S)] (* S S) S {S B})->[(* S S)]:(if (& (!= (.1 $1) $2) (get_or $3 $2 false)) $0 (list_push $0 $1))
+fn need_word([(* S S)] S S)->[(* S S)]:(list_push $0 (tup $2 $1))
+fn need_words([(* S S)] S S)->[(* S S)]:(fold (@type_words $1) $0 @need_word $2)
+; $3: the types defined here, $4: their variants
+fn need_named([(* S S)] S {S [(* S S)]} {S DeclType} {S B})->[(* S S)]:
+  (match (map_get $3 $1) ((_) (fold (get_or $2 $1 (list (* S S))) $0 @need_type $1 $4)) ((_) $0))
+fn need_token([(* S S)] PTok {S [(* S S)]} {S DeclType} {S Names} Uses {S B})->[(* S S)]:
+  (let ((t (.0 $1))
+        (read (if (@str_starts_with t ".") (@split_once_char (@s_slice t 1 (str_len t)) 46) (tup false "" "")))    ; `.P.x` names a type as well
+        (named (fold (@type_words (if (.0 read) (.1 read) t)) $0 @need_named $2 $3 $6)))
+    (if (@quoted t) $0
+      (if (! (@str_starts_with t "@")) named
+        (let ((f (.1 (@split_once_char (@s_slice t 1 (str_len t)) 47)))
+              (path (.1 (get_or (.1 $5) f (tup b"" "" false ""))))
+              (sigs (if (get_or (.0 $5) f false) (map_new S (* [S] S)) (.4 (.2 (.0 (@names_at $4 path))))))
+              (sig (get_or sigs f (tup (list S) ""))))
+          (@need_words (fold (.0 sig) named @need_words path) (.1 sig) path)))))
+fn need_chunk([(* S S)] [PTok] {S [(* S S)]} {S DeclType} {S Names} Uses {S B})->[(* S S)]:
+  (if (== (.0 (@tok_at $1 0)) "!use") $0 (fold $1 $0 @need_token $2 $3 $4 $5 $6))
+
+; Each type that is needed, with the modules whose sources define it: the types $1, and those that their definitions name.
+fn reach_type((* {S {S B}} [(* S S)]) (* S S) {S Names})->(* {S {S B}} [(* S S)]):
+  (let ((name (.1 $1)) (at (@home $2 (.0 $1) name)) (paths (get_or (.0 $0) name (map_new S B))))
+    (if (| (== at "") (get_or paths at false)) $0
+      (tup (map_put (.0 $0) name (map_put paths at true)) (fold (.3 (@type_at $2 at name)) (.1 $0) @need_words at))))
+fn reached_types({S {S B}} [(* S S)] {S Names} I)->{S {S B}} ~ (if (> $3 0) $3 0):
+  (if (| (<= $3 0) (== (list_len $1) 0)) $0
+    (let ((r (fold $1 (tup $0 (list (* S S))) @reach_type $2)))
+      (@reached_types (.0 r) (.1 r) $2 (- $3 1))))
+fn count_types(I S {S Names})->I:(sadd $0 (list_len (.1 (.0 (@names_at $2 $1)))))
+
+; one name has to mean one type among them
+fn same_type(DeclType DeclType)->B:
+  (& (== (.1 $0) (.1 $1)) (| (== (.2 $0) (.2 $1)) (== (list_len (.2 $0)) 0) (== (list_len (.2 $1)) 0)))
+fn other_way(S S {S Names} S DeclType)->S:(if (| (!= $0 "") (@same_type $4 (@type_at $2 $1 $3))) $0 $1)
+fn use_line(I UseDir S)->I:(if (& (== $0 0) (== (.0 $1) $2)) (.3 $1) $0)
+fn add_clash([S] S {S {S B}} {S DeclType} {S Names} [UseDir])->[S]:
+  (let ((paths (map_keys (get_or $2 $1 (map_new S B))))
+        (first (get_or paths 0 ""))
+        (own (get_or $3 $1 (@no_type)))
+        (here (!= (.0 own) ""))
+        (other (fold paths "" @other_way $4 $1 (if here own (@type_at $4 first $1)))))
+    (if (== other "") $0
+      (list_push $0
+        (if here
+          (@err_at (.4 own) (@cat5 "type '" $1 "' is defined here and, in another way, in '" other "', which this program uses: give one of them another name"))
+          (@err_at (fold $5 0 @use_line other)
+            (@cat6 "two different types '" $1 "' are imported, from '" first "' and from '" (str_concat other "': give one of them another name")))))))
+
+; The first line where this program needs to know what the type $3 with the variants $4 is, 0 if there is none: not for the names of its fields alone.
+fn names_type(B S S [S])->B:(| $0 (== $1 $2) (@among $3 $1))
+fn needed_at(I I [PTok] S [S])->I:
+  (let ((w (@tok_text $2 $1)) (before (if (== $1 0) "" (@tok_text $2 (- $1 1)))))
+    (if (| (!= $0 0) (@quoted w) (@str_starts_with w "mk@") (== before "mk") (== before "getf") (== before "upd")) $0
+      (if (fold (@type_words w) false @names_type $3 $4) (.1 (@tok_at $2 $1)) 0)))
+fn needed_in(I [PTok] S [S])->I:(if (== (@tok_text $1 0) "!use") $0 (fold (range 0 (list_len $1)) $0 @needed_at $1 $2 $3))
+fn put_new({S [(* S S)]} S [(* S S)])->{S [(* S S)]}:(match (map_get $0 $1) ((_) (map_put $0 $1 $2)) ((_) $0))
+; Takes over the type $1 that the source beside $2 declares, if this program needs it, and its definition. $0: the context, the definitions, and a message
+; for each type that has no definition here because a part of it isn't known.
+fn add_known_field([(* S S)] (* S S) {S Names} S)->[(* S S)]:(list_push $0 (tup (.0 $1) (@as_known $2 $3 (.1 $1))))
+fn take_type((* SchemaCtx S [S]) DeclType S {S Names} {S {S B}} {S DeclType} [[PTok]])->(* SchemaCtx S [S]):
+  (let ((c (.0 $0))
+        (name (.0 $1))
+        (own (get_or $5 name (@no_type)))
+        (at (get_or (map_keys (get_or $4 name (map_new S B))) 0 "")))
+    (if (| (!= at $2) (> (list_len (.2 own)) 0)) $0
+      (let ((there (.2 (.0 (@names_at $3 $2))))
+            (tags (match (map_get (.2 there) name)
+                    ((_) (.2 c))
+                    ((ty) (match (map_get (.2 c) name) ((_) (map_put (.2 c) name (@as_known $3 $2 ty))) ((_) (.2 c))))))
+            (adts (match (map_get (.1 there) name)
+                    ((_) (.1 c))
+                    ((variants) (@put_new (.1 c) name (fold variants (list (* S S)) @add_known_field $3 $2)))))
+            (fields (fold (.2 $1) (list (* S S)) @add_known_field $3 $2))
+            (recs (if (== (list_len fields) 0) (.0 c) (map_put (.0 c) name fields)))
+            (ctx (@with_tags (@with_adts (@with_recs c recs) adts) tags))
+            (parts (@split_once_char (@as_known $3 $2 (@join_strs (.3 $1) 0 " " "")) 63))
+            (ln (if (& (.0 parts) (== (.0 own) "")) (fold $6 0 @needed_in name (@variants (.1 $1))) 0)))
+        (tup ctx
+             (if (| (.0 parts) (!= (.0 own) "")) (.1 $0) (str_concat (.1 $0) (.1 $1)))
+             (if (== ln 0) (.2 $0)
+               (list_push (.2 $0) (@err_at ln (@cat5 "type '" name "' is made of '" (get_or (@type_words (.2 parts)) 0 "")
+                                                    "', which isn't known here: '!use' the module that defines it as well"))))))))
+fn take_types((* SchemaCtx S [S]) S {S Names} {S {S B}} {S DeclType} [[PTok]])->(* SchemaCtx S [S]):
+  (fold (.1 (.0 (@names_at $2 $1))) $0 @take_type $1 $2 $3 $4 $5)
+; The names in a signature are those of the module that the function comes from. Without a source beside it nothing says what the fields of its values are
+; called.
+fn take_sig(SchemaCtx S {S Names} Uses)->SchemaCtx:
+  (let ((path (.1 (get_or (.1 $3) $1 (tup b"" "" false "")))))
+    (if (get_or (.0 $3) $1 false) $0
+      (match (map_get $2 path)
+        ((_) (@with_sig $0 $1 (tup (list S path) (str_concat "?@" $1))))
+        ((names)
+          (match (map_get (.4 (.2 (.0 names))) $1)
+            ((_) $0)
+            ((sig) (@with_sig $0 $1 (tup (.0 sig) (@as_known $2 path (.1 sig))))))))))
+
+; Takes over what the sources beside the imported modules $5 say about the types that this program uses: those that it names, and those that a function
+; it uses takes or gives. A variant names its type only behind `!use "m.bf" *`, and if no type of this program has it. $0: its chunks, $1: its own types, $2: its functions and imports, $3: its `!use`s, $4: the messages so far.
+; The context, the definitions of these types, the messages.
+fn import_names([[PTok]] Declared Uses [UseDir] [S] {S Bytes} {S Beside})->(* SchemaCtx S [S]):
+  (let ((all (fold $3 (map_new S Names) @add_names $5 $6)) (paths (map_keys all)))
+    (if (== (list_len paths) 0) (tup (fold (map_keys (.1 $2)) (.2 $1) @take_sig all $2) "" $4)
+      (let ((index (fold paths (map_new S [(* S S)]) @index_names all (fold $0 (map_new S B) @add_whole)))
+            (needed (fold $0 (list (* S S)) @need_chunk index (.0 $1) all $2 (fold (.1 $1) (map_new S B) @own_variants)))
+            (reached (@reached_types (map_new S {S B}) needed all (sadd (fold paths 0 @count_types all) 2)))
+            (taken (fold paths (tup (.2 $1) "" (list S)) @take_types all reached (.0 $1) $0)))
+        (tup (fold (map_keys (.1 $2)) (.0 taken) @take_sig all $2) (.1 taken)
+             (fold (.2 taken) (fold (map_keys reached) $4 @add_clash reached (.0 $1) all $3) @push_name)))))
+
+; what to say about a source that can't give the names in the module of a `!use`, once for each module
+fn unusable((* {S B} [S]) UseDir {S Beside})->(* {S B} [S]):
+  (if (get_or (.0 $0) (.0 $1) false) $0
+    (tup (map_put (.0 $0) (.0 $1) true)
+         (match (map_get $2 (.0 $1))
+           ((_) (.1 $0))
+           ((b) (match b ((why) (list_push (.1 $0) (@err_at (.3 $1) why))) ((_) (.1 $0)))))))
 
 fn bf2p_prelude_helpers()->S:
   (str_concat
     "fn __bf2p_sadd 2:(sadd $0 $1)\nfn __bf2p_ssub 2:(ssub $0 $1)\nfn __bf2p_smul 2:(smul $0 $1)\n"
     "fn __bf2p_sdiv 3:(sdiv_or $0 $1 $2)\nfn __bf2p_smod 3:(smod_or $0 $1 $2)\nfn __bf2p_clamp 3:(clamp $0 $1 $2)\nfn __bf2p_byte(Y I)->I:(match (byte_at $0 $1) ((_) 0) ((b) b))\n")
 
-fn pass2_expand([[PTok]] I {S Bytes} S SchemaCtx B B S S [S])->(* S S [S]) ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) (tup $7 $8 $9)
-    (let ((ch (get_or $0 $1 (list PTok)))
-          (n (list_len ch)))
-      (if (== n 0)
-        (@pass2_expand $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 $9)
-        (let ((h (.0 (@tok_at ch 0)))
-              (ln (.1 (@tok_at ch 0))))
-          (if (| (== h "!bf2p") (== h "!bf2"))
-            (if (< n 2)
-              (@pass2_expand $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8
-                (list_push $9 (@err_at ln "expected module name after header")))
-              (let ((mname (.0 (@tok_at ch 1))))
-                (@pass2_expand $0 (+ $1 1) $2 $3 $4 true true
-                  (@cat4 "!bf2 " mname "\n" (str_concat $3 (@bf2p_prelude_helpers))) $8
-                  (match (@nothing_after ch 2) ((e) (list_push $9 e)) ((_) $9)))))
-            (if (== h "!use")
-              (match (@expand_use ch $2 $4)
-                ((e) (@pass2_expand $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 (list_push $9 e)))
-                ((ok_u)
-                  (@pass2_expand $0 (+ $1 1) $2 $3 (.0 ok_u) $5 $6 $7
-                    (str_concat $8 (.1 ok_u)) $9)))
-              (let ((res
-                      (case h
-                        ("!tag" (@expand_tag ch $4))
-                        ("!rec" (@expand_rec ch $4))
-                        ("!tbl" (@expand_tbl ch $4))
-                        ("!codec" (@expand_codec ch $4))
-                        ("!fsm" (@expand_fsm ch $4))
-                        ("!packed" (ok (+ S (* SchemaCtx S)) (tup $4 (@expand_passthrough "packed" ch 1))))
-                        ("!bitstruct" (ok (+ S (* SchemaCtx S)) (tup $4 (@expand_passthrough "bitstruct" ch 1))))
-                        ("!type" (ok (+ S (* SchemaCtx S)) (tup $4 (@expand_passthrough "type" ch 1))))
-                        ("!adt" (ok (+ S (* SchemaCtx S)) (tup $4 (@expand_passthrough "adt" ch 1))))
-                        ("!alias" (ok (+ S (* SchemaCtx S)) (tup $4 (@expand_passthrough "alias" ch 1))))
-                        ("!fn" (match (@expand_polish_fn ch $4)
-                                 ((e) (err (+ S (* SchemaCtx S)) e)) ((s) (ok (+ S (* SchemaCtx S)) (tup $4 s)))))
-                        ("!test" (match (@expand_polish_test ch $4)
-                                   ((e) (err (+ S (* SchemaCtx S)) e)) ((s) (ok (+ S (* SchemaCtx S)) (tup $4 s)))))
-                        (_ (ok (+ S (* SchemaCtx S)) (tup $4 (str_concat (@spaced_toks ch 0 n) "\n")))))))
-                (match res
-                  ((e) (@pass2_expand $0 (+ $1 1) $2 $3 $4 $5 $6 $7 $8 (list_push $9 e)))
-                  ((ok_c)
-                    (let ((ctx1 (.0 ok_c))
-                          (code (.1 ok_c))
-                          (non_empty (> (str_len code) 0))
-                          (wh (| $5 non_empty))
-                          (wp (| $6 non_empty))
-                          (pre_h (if (& (== $5 false) non_empty) "!bf2 anon\n" ""))
-                          (pre_p (if (& (== $6 false) non_empty)
-                                   (str_concat $3 (@bf2p_prelude_helpers)) "")))
-                      (@pass2_expand $0 (+ $1 1) $2 $3 ctx1 wh wp
-                        (@cat4 $7 pre_h pre_p code) $8 $9)))))))))))
+; 2: one of the first chunks is a header, 1: one is a declaration, 0: at most `!use`
+fn note_earlier(I I [[PTok]])->I:
+  (case (@tok_text (get_or $2 $1 (list PTok)) 0) (("!bf2p" "!bf2") 2) ("!use" $0) (_ (if (== $0 0) 1 $0)))
+; the name in the header $0, before which the chunks $1 to $2 stand
+fn expand_header([PTok] [[PTok]] I)->(+ S S):
+  (let ((ln (.1 (@tok_at $0 0))) (header (@cat3 (@tok_text $0 0) " " (@tok_text $0 1))))
+    (if (< (list_len $0) 2) (err (@err_at ln "expected module name after header"))
+      (case (fold (range 0 $2) 0 @note_earlier $1)
+        (2 (err (@err_at ln (@cat3 "a second '" header "' header: one file is one module"))))
+        (1 (err (@err_at ln (@cat3 "'" header "' has to stand before the first declaration"))))
+        (_ (let ((_ (@nothing_after $0 2)?)) (ok (@tok_text $0 1)))))))
+fn expand_chunk([PTok] SchemaCtx)->(+ S S):
+  (let ((head (@tok_text $0 0)))
+    (case head
+      ("!tag" (let ((ty (@tagged_type $0)?)) (ok (@cat5 "type " (@tok_text $0 1) " = " ty "\n"))))
+      ("!rec" (@expand_rec $0))
+      ("!tbl" (@expand_tbl $0 $1))
+      ("!codec" (@expand_codec $0))
+      ("!fsm" (@expand_fsm $0))
+      (("!packed" "!bitstruct" "!type" "!adt" "!alias") (ok (@expand_passthrough (@s_slice head 1 (str_len head)) $0 1)))
+      ("!fn" (@expand_polish_fn $0 $1))
+      ("!test" (@expand_polish_test $0 $1))
+      (_ (ok (str_concat (@spaced_toks $0 0 (list_len $0)) "\n")))))
+; the name in the header or "", the declarations in `.bfc`, for each its first line there and its line in the source, how many lines they have, and messages
+type Made = (* S S [(* I I)] I [S])
+; Every declaration $1 of $2, each by itself, so that all messages are told at once. $3: what is known, $4: does the source hold its declarations itself?
+fn expand_one(Made I [[PTok]] SchemaCtx B)->Made:
+  (let ((chunk (get_or $2 $1 (list PTok)))
+        (head (@tok_text chunk 0))
+        (is_header (| (== head "!bf2p") (== head "!bf2"))))
+    (match (if is_header (@expand_header chunk $2 $1) (if (| $4 (== head "!use")) (ok (+ S S) "") (@expand_chunk chunk $3)))
+      ((e) (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (list_push (.4 $0) e)))
+      ((text)
+        (if is_header (tup text (.1 $0) (.2 $0) (.3 $0) (.4 $0))
+          (if (== text "") $0
+            (tup (.0 $0) (str_concat (.1 $0) text) (list_push (.2 $0) (tup (sadd (.3 $0) 1) (.1 (@tok_at chunk 0)))) (sadd (.3 $0) (@line_feeds text)) (.4 $0)))))))
+fn line_feeds(S)->I:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) 0 @count_feed b))
+fn count_feed(I I Bytes)->I:(if (== (@b_at $2 $1) 10) (sadd $0 1) $0)
+fn is_no_use(B [PTok])->B:(| $0 (!= (@tok_text $1 0) "!use"))
 
-fn inject_uses_after_header(S S)->S:
-  (if (== (str_len $1) 0) $0
-    (let ((bs (str_to_bytes $0))
-          (nl (@find_byte_from bs 0 (bytes_len bs) 10)))
-      (if (< nl 0) (str_concat $0 (str_concat "\n" $1))
-        (@cat3 (@s_slice $0 0 (+ nl 1)) $1 (@s_slice $0 (+ nl 1) (str_len $0))))))
+; What the strict front end reads of a source with directives: a header with what the source needs before its own declarations, whether it holds
+; these itself, else the declarations in `.bfc`, and for each its first line there and its line in the source.
+type Expanded = (* S B S [(* I I)])
 
-; Public API 1: Expand `!bf2p` source with binary `!use` modules and cross-module `.bfp` schemas.
-; Returns `(err diagnostics_json)` (all multi-declaration faults isolated in 1 pass!) or `(ok bfc_str)`.
-fn expand_bf2p(S {S Bytes} {S S})->(+ S S):
-  (let ((toks (@lex_bf2p $0)?))
-    (if (== (list_len toks) 0) (ok "")
-      (let ((chunks (@partition_chunks toks))
-            (ltypes (@collect_local_types chunks 0 (map_new S B)))
-            (imp (@import_all_schemas (map_keys $2) 0 $2 ltypes "" (@empty_schema_ctx)))
-            (imp_defs (.0 imp))
-            (ctx1 (@pass1_prescan chunks 0 (.1 imp)))
-            (p2 (@pass2_expand chunks 0 $1 imp_defs ctx1 false false "" "" (list S)))
-            (diags (.2 p2)))
-        (if (> (list_len diags) 0)
-          (err (@cat3 "[" (@join_strs diags 0 "," "") "]"))
-          (ok (@inject_uses_after_header (.0 p2) (.1 p2)))))))
+fn diag_list([S])->S:(@cat3 "[" (@join_strs $0 0 "," "") "]")
 
-fn schema_chunks_loop([[PTok]] I [S])->[S] ~ (if (> (list_len $0) $1) (ssub (list_len $0) $1) 0):
-  (if (>= $1 (list_len $0)) $2
-    (let ((ch (get_or $0 $1 (list PTok)))
-          (n (list_len ch)))
-      (if (== n 0) (@schema_chunks_loop $0 (+ $1 1) $2)
-        (let ((h (.0 (@tok_at ch 0))))
-          (case h
-            (("!bf2p" "!bf2" "!tag" "!rec" "!tbl" "!codec" "!packed" "!bitstruct" "!adt" "!type")
-             (@schema_chunks_loop $0 (+ $1 1) (list_push $2 (@spaced_toks ch 0 n))))
-            ("!fn"
-              (let ((ps (@prescan_fn_sig ch)))
-                (if (.0 ps)
-                  (let ((sig_s (@cat6 "!fn " (.1 ps) "(" (@join_strs (.2 ps) 0 " " "") ")->"
-                                 (str_concat (.3 ps) " : 0"))))
-                    (@schema_chunks_loop $0 (+ $1 1) (list_push $2 sig_s)))
-                  (@schema_chunks_loop $0 (+ $1 1) $2))))
-            (_ (@schema_chunks_loop $0 (+ $1 1) $2)))))))
-
-; Public API 2: Extract a compact cross-module `.bfp` schema header for `!use` type-directed field resolution.
-fn extract_bf2p_schema(S)->(+ S S):
-  (let ((toks (@lex_bf2p $0)?))
-    (ok (str_concat (@join_strs (@schema_chunks_loop (@partition_chunks toks) 0 (list S)) 0 "\n" "") "\n")))
+; Public API 1: Expand `!bf2p` source with binary `!use` modules $1 and the sources beside them $2.
+; Returns `(err diagnostics_json)` (all multi-declaration faults isolated in 1 pass!) or `(ok expanded)`.
+fn expand_bf2p(S {S Bytes} {S Beside})->(+ S Expanded):
+  (let ((toks (@lex_bf2p $0)?)
+        (dirs (@scan_uses_cfg toks)?)
+        (bad (.1 (fold dirs (tup (map_new S B) (list S)) @unusable $2))))
+    (if (> (list_len bad) 0) (err (@diag_list bad))
+      (if (== (list_len toks) 0) (ok (tup "" false "" (list (* I I))))
+        ; What the source imports and all its types are known before the first function is read, so the order means nothing.
+        (let ((plain (@is_plain $0 toks))
+              (parts (@partition_chunks toks))
+              (chunks (if plain (@plain_chunks parts) parts))
+              (local_fns (@collect_local_fns chunks toks))
+              (used (fold chunks (tup (@empty_schema_ctx) "" (tup local_fns (map_new S Import)) (.1 (@collect_local_types chunks))) @use_chunk $1))
+              (names (@import_names chunks (@declared_types chunks (.0 used)) (.2 used) dirs (.3 used) $1 $2))
+              ; a mistake in a declaration can hide names
+              (ctx (@with_unread (fold chunks (.0 names) @add_fns) (| (> (list_len (.2 names)) 0) (! (fold chunks true @all_read)))))
+              (made (fold (range 0 (list_len chunks)) (tup "" "" (list (* I I)) 0 (.2 names)) @expand_one chunks ctx plain))
+              (diags (.1 (fold chunks (tup (.1 (.2 used)) (.4 made)) @unclear_chunk local_fns))))
+          (if (> (list_len diags) 0) (err (@diag_list (@all_told diags)))
+            ; A source that only imports makes an empty module, which gets nothing.
+            (ok (tup (if (fold chunks false @is_no_use)
+                       (@cat6 "!bf2 " (if (== (.0 made) "") "anon" (.0 made)) "\n" (.1 used) (.1 names) (@bf2p_prelude_helpers))
+                       "!bf2 anonymous\n")
+                     plain (.1 made) (.2 made))))))))
 
 ; ============================================================================
 ; 8. Self-Contained Unit Tests
@@ -2284,13 +2620,13 @@ test bf2p_core_and_diagnostics:(do
               "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
   (let ((res (@expand_bf2p
                "!bf2p m\n!rec Pt(x:I y:I)\n!fn move(Pt I)->Pt\n  %p1 = (upd (upd $0 x (sadd $0.x $1)) y (b2i true))\n  ret %p1\n"
-               (map_new S Bytes) (map_new S S))))
+               (map_new S Bytes) (map_new S Beside))))
     (match res
       ((_) (assert false))
-      ((bfc) (assert (> (str_len bfc) 40)))))
+      ((made) (do (assert (> (str_len (.2 made)) 40)) (assert (! (.1 made))) (assert (== (.3 made) (list (* I I) (tup 1 2) (tup 2 3))))))))
   (let ((bad (@expand_bf2p
                "!bf2p m\n!rec Pt(x:I y:I)\n!fn bad1(Pt)->I\n  ret $0.z\n!fn bad2(I)->I\n  req == $0 1\n  ret $0\n"
-               (map_new S Bytes) (map_new S S))))
+               (map_new S Bytes) (map_new S Beside))))
     (match bad
       ((err_j) (do
         (assert (> (str_len err_j) 40))
@@ -2298,6 +2634,9 @@ test bf2p_core_and_diagnostics:(do
       ((_) (assert false)))))
 
 test nothing_behind_a_header_is_left_out:
-  (match (@expand_bf2p "!bf2 a\nfn f(I)->I:(nonsense $0)\n!tag T I\n" (map_new S Bytes) (map_new S S))
+  (match (@expand_bf2p "!bf2 a\nfn f(I)->I:(nonsense $0)\n!tag T I\n" (map_new S Bytes) (map_new S Beside))
     ((e) (assert (!= e "")))
     ((_) (assert false)))
+
+; `is_builtin_type` needs the last two, which call each other: a recursive group has to be named (ledger, "imports that do not say what they miss")
+!use "compact.bf" (@code_in_comment @skip_semicolons @trim_hi @word_end @is_builtin_type @parse_angle_type @parse_angle_list)

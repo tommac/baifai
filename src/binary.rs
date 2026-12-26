@@ -20,6 +20,8 @@ pub const FORMAT_VERSION: u8 = 2;
 pub const IR_VERSION: u32 = 2;
 pub const MAX_MODULE_BYTES: usize = 64 * 1024 * 1024;
 const MAGIC_PREFIX: &[u8; 7] = b"BAIFAI\0";
+/// How every compiled module of this format starts.
+pub const MODULE_START: [u8; 8] = *b"BAIFAI\0\x02";
 const HEADER_BYTES: usize = 8 + 2 + 2 + 4 + 32; // 48 bytes
 
 pub const FLAG_PARTIAL: u16 = 0x0001;
@@ -1447,6 +1449,9 @@ pub fn decode_payload(bytes: &[u8], flags: u16) -> Result<Module, Diagnostic> {
         certs,
         total_proven: header_total,
         proofs_checked: false,
+        uncalled: Vec::new(),
+        not_run: Vec::new(),
+        guarded: Vec::new(),
     };
 
     verify_module_hashes(&module).map_err(|msg| Diagnostic::error("E_NODE_HASH_MISMATCH", msg))?;
@@ -1556,15 +1561,20 @@ pub struct FileLock {
 impl FileLock {
     /// Waits until nobody else has the lock of `path`. Where a file system knows no locks, all go on without.
     pub fn take(path: &Path) -> Result<Self, Diagnostic> {
+        no_link(path)?;
+        Self::wait(path).map_err(|e| cannot("write", path, &e))
+    }
+
+    fn wait(path: &Path) -> io::Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent).map_err(|e| cannot_write(path, &e))?;
+            fs::create_dir_all(parent)?;
         }
         let mut name = OsString::from(".");
         name.push(path.file_name().unwrap_or("module.bf".as_ref()));
         name.push(".lock");
         let name = path.with_file_name(name);
         for _ in 0..10_000 {
-            let (file, locked) = open_locked(&name).map_err(|e| cannot_write(path, &e))?;
+            let (file, locked) = open_locked(&name)?;
             if !locked || leads_to(&name, &file) {
                 return Ok(Self {
                     path: path.to_owned(),
@@ -1573,10 +1583,7 @@ impl FileLock {
                 });
             }
         }
-        Err(Diagnostic::error(
-            "E_IO",
-            format!("cannot lock '{}'", path.display()),
-        ))
+        Err(io::Error::other("its lock can't be had"))
     }
 
     /// Stores `bytes` whole: the file has its old contents or these, whatever happens.
@@ -1595,9 +1602,38 @@ impl FileLock {
             .and_then(|()| fs::rename(&temp_path, &self.path))
             .map_err(|e| {
                 let _ = fs::remove_file(&temp_path);
-                cannot_write(&self.path, &e)
+                cannot("write", &self.path, &e)
             })
     }
+}
+
+/// `NAME.old` for the file `NAME`.
+pub fn old_name(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".old");
+    name.into()
+}
+
+/// A new file in the place of a link would leave the file that the link points to as it was.
+fn no_link(path: &Path) -> Result<(), Diagnostic> {
+    if !path.is_symlink() {
+        return Ok(());
+    }
+    let message = format!("'{}' is a link: name the file it points to", path.display());
+    Err(Diagnostic::error("E_IO", message))
+}
+
+/// Renames the file to `NAME.old` if it still holds exactly `bytes`.
+pub fn set_aside(path: &Path, bytes: &[u8]) -> Result<(), Diagnostic> {
+    no_link(path)?;
+    let rename = || {
+        let _lock = FileLock::wait(path)?;
+        if fs::read(path).is_ok_and(|now| now == bytes) {
+            fs::rename(path, old_name(path))?;
+        }
+        Ok(())
+    };
+    rename().map_err(|e| cannot("rename", path, &e))
 }
 
 impl Drop for FileLock {
@@ -1607,8 +1643,9 @@ impl Drop for FileLock {
     }
 }
 
-fn cannot_write(path: &Path, why: &io::Error) -> Diagnostic {
-    Diagnostic::error("E_IO", format!("cannot write '{}': {why}", path.display()))
+fn cannot(act: &str, path: &Path, why: &io::Error) -> Diagnostic {
+    let path = path.display();
+    Diagnostic::error("E_IO", format!("cannot {act} '{path}': {why}"))
 }
 
 /// Opens the lock file, also one that another user has left behind.

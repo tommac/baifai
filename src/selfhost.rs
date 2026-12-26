@@ -318,13 +318,15 @@ pub fn configured_compiler() -> Checked<Vec<u8>> {
     })
 }
 
-/// Only transfer proof metadata after comparing the entire executable body.
+/// Only transfer proof metadata after comparing the entire executable body, and what only the source
+/// tells.
 pub fn compile_artifact(compiler: &[u8], module: &Module) -> Checked<(Module, Build)> {
     let build = compile_lowered(compiler, module, 500_000_000, module.has_holes())?;
     let mut compiled = crate::binary::decode_module(&build.bytes).map_err(|d| vec![d])?;
     compiled.certs.clone_from(&module.certs);
     compiled.total_proven = module.total_proven;
     compiled.proofs_checked = module.proofs_checked;
+    compiled.uncalled.clone_from(&module.uncalled);
     Ok((compiled, build))
 }
 

@@ -176,7 +176,7 @@ class Forms(unittest.TestCase):
 
     def test_standalone_dictionary(self):
         op = "(band (w- (>> $0 8) (>> $1 8)) 127)"
-        source = "!bf2 x\nfn many 2:(do " + " ".join([op] * 8) + ")"
+        source = "!bf2 x\nfn many 2:" + f"(w+ {op} " * 7 + op + ")" * 7
         enc = tiktoken.get_encoding("o200k_base")
         text, report = select(self.work, source, lambda t: len(enc.encode_ordinary(t)), [op])
         self.assertEqual(report["format"], "bfx")
