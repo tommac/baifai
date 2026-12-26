@@ -24,7 +24,8 @@ The `PATH` line lasts until you close the shell. To keep the command, move `baif
 | `hello.bfc` | A first program |
 | `bin/baifai` | The command. `baifai --help` lists what it does. |
 | `baifai/compiler.bf` | The BAIFAI compiler, written in BAIFAI and compiled by itself |
-| `LICENSE`, `LICENSES.txt` | BAIFAI's licence, and those of the code it includes |
+| `baifai/native` | Only for a Mac with an Apple chip: the backend that turns compiled BAIFAI into a program. A build of BAIFAI from its source starts with this and `bin/baifai`. |
+| `LICENSE`, `LICENSES.txt` | BAIFAI's licence, and those of any other code in this folder |
 
 `baifai evolve`, `baifai sync` and `baifai bootstrap` work on BAIFAI itself and need its [source](https://github.com/tommac/baifai).
 

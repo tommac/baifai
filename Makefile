@@ -1,4 +1,6 @@
-BAIFAI := target/release/baifai
+# The Rust host while its source is here, otherwise the starting programs of a release (`make start`).
+START := target/start
+BAIFAI := $(if $(wildcard Cargo.toml),target/release/baifai,$(START)/baifai/bin/baifai)
 # The command for agents (docs/GUIDE.md). A Mac with Apple silicon builds the one written in BAIFAI; other systems have the Rust one only.
 HERE := $(shell uname -sm | tr ' ' -)
 COMMAND := $(if $(filter Darwin-arm64,$(HERE)),target/cli/baifai,$(BAIFAI))
@@ -10,8 +12,47 @@ export BAIFAI_COMPILER := $(abspath $(OUT)/rebuilt.bf)
 .PHONY: all host bootstrap rebuild verify bench bench-check os-bench os-bench-check
 all: rebuild
 
+# With another BAIFAI, an earlier program from `make zero`, there is no host to build: `make zero BAIFAI=PROGRAM NATIVE_SEED=PROGRAM` needs no Rust.
+RUST := $(filter target/release/baifai,$(BAIFAI))
 host:
-	cargo build --release --locked
+	$(if $(RUST),cargo build --release --locked)
+
+# The two programs that start a build without Rust and without an earlier build: `baifai` and its backend `native`, from the download of a release.
+# `make start` puts them into target/start. toolchain/start.txt has the name of the release and the digests of both. They are compared here, while
+# make reads this file, before any other goal that would start from them: no rule has to remember it, and -i or -k doesn't skip it. macOS on ARM64 only.
+START_PIN := toolchain/start.txt
+START_FROM ?= https://github.com/tommac/baifai/releases/download
+STARTS := baifai/bin/baifai baifai/baifai/native
+START_LIST = { head -n 1 $(abspath $(START_PIN)); cd $(1) && shasum -a 256 $(STARTS) || echo "a program is missing"; }
+ifeq ($(BAIFAI),$(START)/baifai/bin/baifai)
+NATIVE_SEED ?= $(START)/baifai/baifai/native
+endif
+ifneq ($(filter $(abspath $(START))/%,$(abspath $(BAIFAI) $(NATIVE_SEED) $(CLI_SEED) $(CLI_BACKEND))),)
+ifneq ($(filter-out start start-pin,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(shell $(call START_LIST,$(START)) 2>/dev/null | cmp -s - $(START_PIN) && echo recorded),recorded)
+$(error $(START) does not have the two programs that $(START_PIN) records. Run `make start` first)
+endif
+endif
+endif
+.PHONY: start start-pin
+start: $(START_PIN)
+	mkdir -p $(START)/new $(START)/baifai/bin $(START)/baifai/baifai
+	$(call START_LIST,$(START)) 2>/dev/null | cmp -s - $< || { \
+		curl -fsSL -o $(START)/new.tar.gz "$(START_FROM)/$$(head -n 1 $<)/baifai-$(HERE).tar.gz" && \
+		tar xzf $(START)/new.tar.gz -C $(START)/new $(STARTS) && \
+		{ $(call START_LIST,$(START)/new) | cmp - $< || { echo "the download has other programs than $< records" >&2; exit 1; }; } && \
+		for f in $(STARTS); do mv $(START)/new/$$f $(START)/$$f || exit 1; done; }
+	@echo "$(START) has the programs of $$(head -n 1 $<)"
+
+$(START_PIN):
+	@echo "$@ records no release with starting programs yet: build with Rust, or name an earlier build with BAIFAI= and NATIVE_SEED=" >&2; exit 1
+
+# Records the two programs of the download made here (`make download`) for the release that will have them. Commit it before GitHub builds the release:
+# `make download-check` refuses the programs built there if they are not the same bytes.
+start-pin:
+	@test -n "$(RELEASE)" || { echo "name the release: make start-pin RELEASE=v2.1.0" >&2; exit 1; }
+	{ echo "$(RELEASE)"; cd $(DOWNLOAD)/Darwin-arm64 && shasum -a 256 $(STARTS); } > $(DOWNLOAD)/start.txt
+	cp $(DOWNLOAD)/start.txt $(START_PIN)
 
 # Share one replay per rebuild, even when several benchmark goals are requested.
 BENCH_GOALS := bench-all bench bench-check os-bench os-bench-check verified-bench verified-bench-check targets
@@ -23,9 +64,17 @@ bootstrap: host
 	$(BAIFAI) bootstrap --wire $(SOURCE) --output-stage2 $(OUT)/compiler.bf --json
 	$(MAKE) rebuild
 
-# On a cold checkout the archived guest also has to agree with Stage 0.
+# On a cold checkout the archived guest also has to agree with Stage 0. The command in BAIFAI needs more than 3 GB of memory for that and leaves it out.
 $(OUT)/compiler.bf: | host
-	$(BAIFAI) bootstrap --seed examples/selfhost.bf --output-stage2 $@ --json
+	mkdir -p $(@D)
+	$(BAIFAI) bootstrap $(if $(RUST),--seed examples/selfhost.bf) --output-stage2 $@ --json
+
+# Where there is none yet; `rebuild` makes it anew.
+$(OUT)/rebuilt.bf: | $(if $(wildcard $(OUT)/rebuilt.bf),,$(OUT)/compiler.bf)
+	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
+	$(BAIFAI) self-build $(SOURCE) $@.new --compiler $(OUT)/next.bf --cross-check --json
+	cmp $(OUT)/next.bf $@.new
+	mv $@.new $@
 
 rebuild: host $(OUT)/compiler.bf
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
@@ -51,8 +100,9 @@ guide-live:
 	$(PYTHON) -B tests/guide.py --live
 
 # The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz.
-# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. Another system needs
-# its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
+# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. For macOS on ARM64 the
+# command is the one written in BAIFAI, and its backend is there too: a build from source can start with these two
+# (`make start`). The command for any other system is the one in Rust and needs its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
 SYSTEM ?= $(HERE)
 TRIPLE_Darwin-arm64 := aarch64-apple-darwin
 TRIPLE_Darwin-x86_64 := x86_64-apple-darwin
@@ -61,28 +111,40 @@ TRIPLE_Linux-x86_64 := x86_64-unknown-linux-musl
 TRIPLE = $(or $(TRIPLE_$(SYSTEM)),$(error no download for $(SYSTEM)))
 DOWNLOAD := target/download
 PACK = $(DOWNLOAD)/$(SYSTEM)/baifai
-PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf)
+PURE := $(filter Darwin-arm64,$(SYSTEM))
+PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf $(if $(PURE),baifai/native))
 CRATES := $(or $(CARGO_HOME),$(HOME)/.cargo)/registry/src
 AS_ROOT := $(if $(findstring bsdtar,$(shell tar --version)),--uid 0 --gid 0,--owner=0 --group=0) --numeric-owner
-.PHONY: download download-check
-download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild)
+.PHONY: download download-command download-check
+download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild) download-command
+	mkdir -p $(PACK)/baifai
+	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
+	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
+	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
+	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
+	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
+		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
+
+ifneq ($(PURE),)
+download-command: target/cli/baifai target/dripstone/native
+	mkdir -p $(PACK)/bin $(PACK)/baifai
+	install -m 755 target/cli/baifai $(PACK)/bin/baifai
+	install -m 755 target/dripstone/native $(PACK)/baifai/native
+	echo "This folder holds only BAIFAI's own work, under the licence in LICENSE. It includes no other software." > $(PACK)/LICENSES.txt
+else
+download-command: host
 	RUSTFLAGS="--remap-path-prefix=$(HOME)=/build --remap-path-prefix=$(CURDIR)=/baifai $(if $(findstring Linux,$(SYSTEM)),-Clinker=rust-lld)" \
 		CARGO_PROFILE_RELEASE_STRIP=symbols \
 		cargo build --release --locked --target $(TRIPLE) --target-dir $(DOWNLOAD)/build
-	mkdir -p $(PACK)/bin $(PACK)/baifai
-	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
-	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
+	mkdir -p $(PACK)/bin
 	install -m 755 $(DOWNLOAD)/build/$(TRIPLE)/release/baifai $(PACK)/bin/baifai
-	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
 	set -e; { cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat native/download/NOTICE.rust; \
 	cargo tree --locked -e normal,no-proc-macro --prefix none --format '{p}' --target $(TRIPLE) | grep -v '^baifai ' \
 		| sort -u | while read -r name version rest; do \
 			printf '\n== %s %s\n\n' $$name $$version; \
 			cat $(CRATES)/*/$$name-$${version#v}/LICENSE-MIT 2>/dev/null \
 				|| cat $(CRATES)/*/$$name-$${version#v}/LICENSE || exit 1; done; } > $(PACK)/LICENSES.txt
-	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
-	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
-		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
+endif
 
 # Unpack the download outside this repository and follow its README with only the system's own commands.
 download-check:
@@ -139,10 +201,13 @@ $(CLI)/1/baifai $(CLI)/2/baifai: %/baifai: %/driver.bf $(CLI_BACKEND) $(CLI_RUNT
 	$(CLI_BACKEND) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # What the command answers when something is wrong: the cases of tests/replies.txt, then random values and damaged files. The test program links the
-# parts of the command that make its replies.
+# parts of the command that make its replies. Then faults planted in a copy of the repository, which `evolve quarantine` has to find,
+# and programs that a build must not start from.
 .PHONY: cli-check
 cli-check: $(CLI)/2/replies $(CLI)/baifai
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(abspath $(CLI)/baifai) tests/replies.txt
+	$(PYTHON) -B tests/quarantine.py $(CLI)/baifai $(OUT)/rebuilt.bf
+	$(PYTHON) -B tests/start.py
 $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)
@@ -373,13 +438,20 @@ $(DRIP)/files_fault: $(DRIP)/files.bf $(NATIVE)
 	$(call NATIVE_BUILD,--fault,$<)
 
 # The backend is built from tracked source: BAIFAI's virtual machine runs it on itself, and the program that comes out must write the same program.
+# With NATIVE_SEED, an earlier backend, that one writes the first program: the machine of the command in BAIFAI needs more than 3 GB of memory here.
 $(DRIP)/native: $(DRIP)/native.bf $(DRIP)/native_rt.bf toolchain/native.bfc toolchain/native_boot.bfc
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "toolchain/native.bfc writes programs for macOS on ARM64 only" >&2; exit 1; }
+ifdef NATIVE_SEED
+	$(NATIVE_SEED) $(DRIP)/native.bf $(DRIP)/native_rt.bf $@0
+	chmod +x $@0
+	$@0 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@1
+else
 	{ printf 's/@APP@/'; xxd -p $(DRIP)/native.bf | tr -d '\n'; printf '/\ns/@RUNTIME@/'; xxd -p $(DRIP)/native_rt.bf | tr -d '\n'; printf '/\n'; } > $@0.sed
 	{ cat toolchain/native.bfc; sed -f $@0.sed toolchain/native_boot.bfc; } > $@0.bfc
 	ulimit -s 65520; $(call GUEST_BUILD,$@0.bfc,$@0.bf)
 	ulimit -s 65520; $(BAIFAI) run $@0.bf --allow-io --max-depth 1000000 --max-steps 20000000000 --no-cache --json > $@0.json
 	tr ',' '\n' < $@0.json | sed -n 's/^"output":"\([0-9a-f][0-9a-f]*\).*/\1/p' | fold -w 64 | xxd -r -p > $@1
+endif
 	chmod +x $@1
 	$@1 $(DRIP)/native.bf $(DRIP)/native_rt.bf $@2
 	cmp $@1 $@2

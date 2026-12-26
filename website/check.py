@@ -19,6 +19,7 @@ from zipfile import ZipFile
 
 from build import ADAMANT, ADAMANT_LIVE, BASE, BEACON, CHECKS_REV, CURRENT_REPORT, EMAIL, OS_REV, OUT, ROOT, SAMPLES, build, published
 from discovery import Sections, section_text
+from library import EFFECTS, TESTS
 from measurements import ENC, LANGS, STUDIES, archive
 from studies import guest
 from reports import EVOLUTION, kib, public_snapshot
@@ -89,17 +90,30 @@ def check_library():
         return
     data = json.loads((OUT/"library/library.json").read_text())
     programs = {p["name"]: p for p in data["programs"]}
-    shown = {}
+    shown, said, largest = {}, {}, 0
     for page in (OUT/"library").rglob("index.html"):
-        for name, tier, source in re.findall(
-                r'<article class="program" id="[^"]+"><h2>([^<]+)</h2>.*?<strong>([^<]+)</strong>.*?<code>(.*?)</code></pre>',
-                page.read_text(), re.S):
+        html = page.read_text()
+        # Adamant takes a request in 128 KiB, so one shelf of the live site can be replaced on its own.
+        largest = max(largest, len(html.encode()))
+        assert len(html.encode()) <= 128 << 10, page
+        for article in re.findall(r'<article class="program" id="[^"]+">.*?</article>', html, re.S):
+            name, tier, source = re.fullmatch(
+                r'<article class="program" id="[^"]+"><h2>([^<]+)</h2>.*?<strong>([^<]+)</strong>.*?<code>(.*?)</code></pre>.*',
+                article, re.S).groups()
             assert name not in shown, name
             shown[name] = (tier, unescape(source))
+            said[name] = unescape(re.sub(r"<[^>]+>", "", article))
     assert len(programs) == len(data["programs"]) == data["counts"]["verified"] == len(shown) > 0
     for name, p in programs.items():
         assert shown[name] == ({"proven": "Proven total", "tested": "Tested"}[p["tier"]], p["source"].rstrip()), name
-    print(f"Checked that all {len(shown):,} library programs are on one page each, with the same source and label as in library.json.")
+        # The page leaves out only what is said once already: each program still shows its description and path,
+        # and its tests and effects where they differ from what the shelf says most programs have.
+        assert p["description"] in said[name] and p["path"] in said[name], name
+        tests, effects = len(p["tests"]), tuple(p["effects"])
+        assert tests == TESTS or f"{tests} test" in said[name], name
+        assert effects == EFFECTS or "effects: " + (", ".join(effects) or "none") in said[name], name
+    print(f"Checked that all {len(shown):,} library programs are on one page each, with the same source, label, description, "
+          f"tests and effects as in library.json, and no page over {largest:,} bytes.")
 
 
 def check_studies():
@@ -209,7 +223,7 @@ def check_adamant_os():
         "<strong>Experimental.</strong> Adamant OS is research software",
         "<strong>Experimental on AWS.</strong>",
         ADAMANT,
-        f"{ADAMANT}/releases/tag/v1.0.1",
+        f"{ADAMANT}/releases/tag/v1.2.0",
         f"{ADAMANT}/blob/main/cloud/aws/marketplace/cloudformation.yaml",
         ADAMANT_LIVE,
         f"{ADAMANT_LIVE}/mcp",
@@ -218,17 +232,18 @@ def check_adamant_os():
         "deploy_ec2.py --region us-east-1 launch",
         "adamant_about",
         "ADMNTACP",
-        "23 typed tools",
+        "25 typed tools",
         "ecdsa_secp256r1_sha256",
         "private_key_exported: false",
-        "117 / 117",
-        "132",
-        "8,229",
+        "215 / 215",
+        "267",
+        "41,995",
+        "Stop every machine that runs <code>v1.0.0</code>, and do not expose <code>v1.0.1</code>",
+        f"{ADAMANT}/blob/main/docs/NAMES_AND_CREDENTIALS.md",
         "Unicorn ARM64",
         "Physical AWS EC2 Graviton silicon",
-        "audited assembly outside the Lean theorem scope",
+        "tested assembly outside the Lean theorem scope",
         "Physical Raspberry Pi 3B board startup",
-        "not a cryptographic MAC",
         "not affiliated with or endorsed by the Plan 9 Foundation",
     ):
         assert expected in adamant_page, expected
@@ -240,11 +255,11 @@ def check_adamant_os():
         'href="/story/#baifai-os"',
         ADAMANT,
         ADAMANT_LIVE,
-        "117",
-        "132",
+        "215",
+        "267",
         "Unicorn ARM64 software emulation",
         "Physical AWS Graviton hardware",
-        "audited assembly outside the Lean theorem scope",
+        "tested assembly outside the Lean theorem scope",
     ):
         assert expected in os_page, expected
     story = (OUT/"story/index.html").read_text()

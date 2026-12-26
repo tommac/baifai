@@ -78,7 +78,32 @@ What the assembler shows and what it does not:
 
 `make zero CLI_SEED=PROGRAM` needs one `baifai` to start with, and builds the command twice. The second pass is built by the first, and both must be the same bytes. The BAIFAI command and the Rust command as seeds give the same program. That rules out a fault in only one of them, not a seed changed so as to change what it builds, so a new machine has to start from a `baifai` whose digest is known.
 
-The backend, `CLI_BACKEND`, is a second program to start with. `make target/dripstone/native` makes it from `toolchain/native.bfc` alone, by running the backend on the interpreter on itself. The Rust command does that in 8 seconds. The BAIFAI command holds more than 3 GB there, where it was stopped, so without Rust the start is both programs, `baifai` and `native`. The backend then writes itself again to the same bytes.
+The backend is the second program to start with. In a checkout that has nothing built yet this makes everything, without Rust, a C compiler, an assembler or a linker, from the `baifai` and `native` of an earlier build (`target/cli/baifai`, `target/dripstone/native`):
+
+```sh
+make zero BAIFAI=/path/to/baifai NATIVE_SEED=/path/to/native
+```
+
+The two come from the download of a release for macOS on ARM64, which has the command at `baifai/bin/baifai` and the backend at `baifai/baifai/native`. The repository holds only `toolchain/start.txt`: the name of that release and the SHA-256 digests of both. `make start` downloads them into `target/start` and refuses a download that differs. In a checkout without the Rust files every goal starts from them, with no further argument. `make` compares them with the record while it reads the Makefile, before each such goal, and stops if one is missing or changed. That is for programs that were changed or are out of date before `make` starts. It is no defence against someone who can write to `target/` during a build. `python3 tests/start.py` plants wrong downloads and records and tries `15` goals with changed and missing programs, and `make cli-check` runs it.
+
+Version 2.1.0 is the first with the two programs; 2.0.1 and earlier have the Rust command for every system. `make start` can download them once that release is published. The record is made before the release:
+
+1. Raise the version, then run `make download` and `make download-check` on a Mac with Apple silicon.
+2. `make start-pin RELEASE=v2.1.0`, with the name of that release, writes the two digests to `toolchain/start.txt`. Commit it.
+3. GitHub builds the download from that commit. Its `make download-check` stops unless both programs are the bytes in the record, so two machines have made the same programs before anyone starts from them.
+
+A later release needs a new record only if the source has come to need a newer `baifai` to build it.
+
+On 2026-12-25 a fresh clone took 85 seconds for it, with no Cargo in its path, and its compiler, backend and command were the bytes that a build started by the Rust command gives. Two checks need the Rust command as `BAIFAI`, because they run a large program on the interpreter, which in the BAIFAI command never drops a value and so needs more than 3 GB: `make target/dripstone/native` without `NATIVE_SEED`, which makes the backend from its source alone, and `bootstrap --seed examples/selfhost.bf`, which asks the archived compiler.
+
+In a checkout without the Rust files (`src/`, `tests/*.rs`, `examples/capture.rs`, `Cargo.*`), and with the current compiler pinned in `evolution/meta_manifest.json`, the same two programs also start `make rebuild`. On 2026-12-25 it took them from a local copy of the new download, built everything and passed all its checks and `make cli-check`, and its command and backend were the bytes it had started from. Token scores, the pilots in five languages and the proof pilot were left out, as on any machine without their tools.
+
+The scripts of the checks, benchmarks and device images use `target/cli/baifai` where it exists and the Rust command elsewhere. Two groups do it the other way round. `evolution/check_build.py`, and what imports it, does because the Rust audit wants the Rust files and the BAIFAI audit refuses them. The replays of recorded trials (`bench/first.py`, `bench/pilot.py`, `bench/os/replay.py`, `bench/verified/replay.py`) name the Rust command, and their own digests are part of the results, so they stay as recorded. Without Rust, `bench/without_rust.py` runs them with the BAIFAI command. With either command the Raspberry Pi images are the same bytes. These still need Rust:
+
+- `make capture`, and with it `make lineage`, `lineage-add`, `semantics` and `native`: `examples/capture.rs` records the values that pass from one part of the compiler to the next, for the certificates in Lean. No BAIFAI program does that yet
+- `make verify`, which tests the Rust host itself, and `make download` for any system other than macOS on ARM64. BAIFAI has a backend for Linux on x86-64, not yet used for a download, and none for Linux on ARM64 or a Mac with an Intel chip
+- the workflows in `.github/`, which run on Linux and build the Rust host first
+- `website/studies/measure.py` and the trials in `bench/complex`, `bench/skill` and `bench/replies`, whose published results were measured with the Rust command
 
 ## Tested revision
 
@@ -100,15 +125,16 @@ These measurements apply to the source with SHA-256 `bc8da2b688a706ff888c3108318
 
 ## The command written in BAIFAI
 
-`make zero` builds the whole `baifai` command from [toolchain/driver.bfc](../toolchain/driver.bfc) and the parts that it links: the compact frontend, verifier, VM, [second assembler](#the-second-assembler), Ed25519 signatures and evolution tools. BAIFAI's own backend, [toolchain/native.bfc](../toolchain/native.bfc), turns the module into a program without a C compiler, assembler or linker. The first stage is built by the Rust host. It then builds everything again, and both stages must be the same bytes. With `CLI_SEED=PROGRAM` an earlier program of this kind starts the build instead.
+`make zero` builds the whole `baifai` command from [toolchain/driver.bfc](../toolchain/driver.bfc) and the parts that it links: the compact frontend, verifier, VM, [second assembler](#the-second-assembler), Ed25519 signatures and evolution tools. BAIFAI's own backend, [toolchain/native.bfc](../toolchain/native.bfc), turns the module into a program without a C compiler, assembler or linker. The first stage is built by the Rust host. It then builds everything again, and both stages must be the same bytes. [Two earlier programs](#the-program-that-starts-a-build) can start the build instead, without Rust.
 
-The result is `target/cli/baifai`, for macOS on ARM64. `make zero-linux` writes the same command for Linux on x86-64, on such a Mac. `tests/zero.py` compares its answers with those of the Rust host, and `make cli-check` tests the [replies that differ on purpose](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). It starts no other program, and a native compiler counts no steps, so some things still need the Rust host. The command refuses each of them and says why, except for the last:
+The result is `target/cli/baifai`, for macOS on ARM64. `make zero-linux` writes the same command for Linux on x86-64, on such a Mac. `tests/zero.py` compares its answers with those of the Rust host, and `make cli-check` tests the [replies that differ on purpose](AGENT_PROTOCOL.md#replies-of-the-command-written-in-baifai). It starts no other program, and a native compiler counts no steps, so some things still need the Rust host. The command refuses each of them and says why, except for the last two:
 
 - `evolve gate`, `evolve sign-manifest` and `evolve score --auto-promote`, which need the external promotion checks in `evolution/gate.py`
-- `evolve quarantine`, while `evolution/meta_manifest.json` pins an older compiler than the one that made the command. The Rust host does not check that pin
+- `evolve quarantine`, for two reasons. `evolution/meta_manifest.json` pins an older compiler than the current one, which the Rust host does not check. And this command demands a repository without Rust, while the Rust host audits its Rust files. In a copy with the current pin and without `src/`, `tests/*.rs` and `Cargo.*` it passes with the 5 receipts and 6 golden modules that the Rust host counts, and `evolution/check_build.py` passes there with no Rust program at all
 - `verify --smt-solver`, `sync --verify-binary`, `app-build --page-host`, `evolve report --submit` and `evolve propose --submit-pr`, which start a solver, `gh` or a page host
 - `app-serve`, because BAIFAI cannot listen on a socket yet
 - counted compile steps: `compile_steps` and `contract_steps` are 0, and `--max-steps` does not stop the compiler
+- large programs on the interpreter, such as `bootstrap --seed`, which end with `E_RESOURCE` where the Rust host has enough memory
 
 ## Trust and proof coverage
 

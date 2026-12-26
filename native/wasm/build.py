@@ -22,7 +22,7 @@ BACKEND = Path(__file__).resolve().with_name("wasm_aot.bfc")
 
 
 def find_host() -> str:
-    for cand in (os.environ.get("BAIFAI_BIN"), ROOT / "target/release/baifai"):
+    for cand in (os.environ.get("BAIFAI_BIN"), ROOT / "target/cli/baifai", ROOT / "target/release/baifai"):
         if cand and Path(cand).exists():
             return str(cand)
     raise FileNotFoundError("BAIFAI host runner not found (set BAIFAI_BIN)")

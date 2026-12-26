@@ -8,7 +8,7 @@ import tempfile
 from validate import digest, linked_text, require, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = ROOT / "target/release/baifai"
+HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SOURCE = ROOT / "experiments/pi3/kernel.bfc"
 HARNESS = """

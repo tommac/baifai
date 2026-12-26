@@ -5,10 +5,12 @@ set -eu
 out=target/os
 src=os/pi3
 mkdir -p "$out"
-b="$PWD/target/release/baifai"
+# The command written in BAIFAI only counts what is proven without --full.
+b="$PWD/target/cli/baifai" full=--full
+[ -x "$b" ] || b="$PWD/target/release/baifai" full=
 cat os/kernel.bfc "$src/emitter.bfc" > "$out/kernel.bfc"
 "$b" sync --channel stable --state-dir "$out" --json > "$out/strain.json"
-(cd "$out" && "$b" build-total kernel.bfc kernel.bf --no-cache --json > proof.json)
+(cd "$out" && "$b" build-total kernel.bfc kernel.bf --no-cache $full --json > proof.json)
 "$b" inspect "$out/kernel.bf" --source --no-cache > "$out/kernel.json"
 python3 "$src/backend.py" "$out/kernel.json" "$out"
 clang --target=aarch64-none-elf -mcpu=cortex-a53 -Iexperiments/pi3 -c "$src/boot.S" -o "$out/boot.o"
