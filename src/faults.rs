@@ -2,8 +2,10 @@
 //! notices. A test suite that passes says little until it is known which mistakes it would catch.
 
 use crate::hash::canonical_node_bytes;
-use crate::ir::{CallTarget, Inst, InstOp, Module, Node, NodeId, NodeKind, Operand, Terminator};
-use crate::verify::{verify_total_proof_gate_with_trusted_certs, VerifyOptions};
+use crate::ir::{
+    CallTarget, Inst, InstOp, Module, Node, NodeId, NodeKind, Operand, Terminator, VerificationCert,
+};
+use crate::verify::{proofs, tests_inside};
 use crate::vm::{run_selected_tests, VmConfig};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,30 +27,39 @@ pub struct FaultReport {
     pub possible: usize,
     pub tried: usize,
     pub noticed_by_tests: usize,
-    /// Faults that every test missed and the strict gate refused.
+    /// Faults that every test missed and that took a function its proof.
     pub noticed_by_proof: usize,
     pub unnoticed: Vec<Fault>,
     /// Functions that no test reaches. Tests notice nothing there, so no fault is planted.
     pub untested: Vec<String>,
+    /// Tests that need a permission, which nobody can give here. They notice nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<String>,
 }
 
 /// Tries at most `limit` faults, spread evenly over the module. With `proof`, a fault that all
-/// tests miss is also given to the strict gate, for functions that passed it before.
-/// Returns the names of the failing tests if the module doesn't pass its own.
+/// tests miss is also given to the strict gate's prover, for functions that it had proven.
+/// Says why not if the module doesn't pass its own tests or has none that can run.
 pub fn plant_faults(
     module: &Module,
     config: &VmConfig,
     limit: usize,
     proof: bool,
-) -> Result<FaultReport, Vec<String>> {
-    let before = run_selected_tests(module, config, None);
-    let failing: Vec<String> = before
-        .iter()
-        .filter(|t| !t.passed())
-        .map(|t| t.name.clone())
-        .collect();
-    if !failing.is_empty() || before.is_empty() {
-        return Err(failing);
+) -> Result<FaultReport, String> {
+    let (inside, not_run) = tests_inside(module);
+    let before = run_selected_tests(module, config, Some(&inside));
+    let failing = before.iter().filter(|t| !t.passed());
+    let failing: Vec<&str> = failing.map(|t| t.name.as_str()).collect();
+    if !failing.is_empty() {
+        let failing = failing.join(", ");
+        return Err(format!("tests fail before any fault is planted: {failing}"));
+    }
+    if before.is_empty() {
+        let mut message = "the module has no test that could notice a fault".to_owned();
+        if !not_run.is_empty() {
+            message += &format!("; not run without a permission: {}", not_run.join(", "));
+        }
+        return Err(message);
     }
     // A fault can stop a loop from ending. Ten times the usual work is enough to tell.
     let most_steps = before.iter().map(|t| t.steps).max().unwrap_or(0);
@@ -59,27 +70,26 @@ pub fn plant_faults(
         ..config.clone()
     };
     let callers = callers(module);
-    let mut proven = module.clone();
-    if proof {
-        verify_total_proof_gate_with_trusted_certs(
-            &mut proven,
-            &VerifyOptions::strict_total(),
-            &BTreeMap::new(),
-        );
-    }
+    let proven = if proof {
+        proofs(&mut module.clone(), &BTreeMap::new())
+    } else {
+        BTreeMap::new()
+    };
 
-    let mut report = FaultReport::default();
+    let mut report = FaultReport {
+        not_run,
+        ..FaultReport::default()
+    };
     let mut faults = Vec::new();
+    let written = module.written();
     for (id, node) in &module.nodes {
-        let name = module.primary_alias(id).unwrap_or_default();
-        if node.kind != NodeKind::Fn || name.starts_with("__") {
+        let Some(name) = written.get(id).filter(|_| node.kind == NodeKind::Fn) else {
             continue;
-        }
+        };
         let affected = reachable(&callers, *id);
-        let is_test = |id: &&NodeId| module.nodes[id].kind == NodeKind::Test;
-        let tests: BTreeSet<NodeId> = affected.iter().filter(is_test).copied().collect();
+        let tests: BTreeSet<NodeId> = affected.intersection(&inside).copied().collect();
         if tests.is_empty() {
-            report.untested.push(name.to_owned());
+            report.untested.push(name.clone());
             continue;
         }
         let same = canonical_node_bytes(node);
@@ -103,7 +113,7 @@ pub fn plant_faults(
             report.noticed_by_proof += 1;
         } else {
             report.unnoticed.push(Fault {
-                function: module.primary_alias(&id).unwrap_or_default().to_owned(),
+                function: written[&id].clone(),
                 block,
                 inst,
                 before: texts.0,
@@ -115,25 +125,16 @@ pub fn plant_faults(
 }
 
 /// True if a function that was proven, and that the fault can affect, can't be proven now.
-fn proof_fails(faulty: &mut Module, proven: &Module, affected: &BTreeSet<NodeId>) -> bool {
-    let trusted = proven
-        .certs
-        .iter()
-        .filter(|(id, _)| !affected.contains(id))
-        .map(|(id, cert)| (*id, cert.clone()))
-        .collect();
-    let opts = VerifyOptions::strict_total();
-    verify_total_proof_gate_with_trusted_certs(faulty, &opts, &trusted);
-    affected
-        .iter()
-        .any(|id| is_proven(proven, id) && !is_proven(faulty, id))
-}
-
-fn is_proven(module: &Module, id: &NodeId) -> bool {
-    matches!(
-        module.certs.get(id),
-        Some(crate::ir::VerificationCert::Proven { .. })
-    )
+fn proof_fails(
+    faulty: &mut Module,
+    proven: &BTreeMap<NodeId, VerificationCert>,
+    affected: &BTreeSet<NodeId>,
+) -> bool {
+    let mut others = proven.clone();
+    others.retain(|id, _| !affected.contains(id));
+    let now = proofs(faulty, &others);
+    let mut lost = proven.keys().filter(|id| !now.contains_key(id));
+    lost.any(|id| affected.contains(id))
 }
 
 fn callers(module: &Module) -> BTreeMap<NodeId, Vec<NodeId>> {
@@ -202,8 +203,34 @@ fn faults_in(module: &Module, node: &Node) -> Vec<Planted> {
                 out.push((copy, b, None, texts));
             }
         }
+        for place in 0..passed(&mut block.term.clone()).len() {
+            let mut copy = node.clone();
+            let term = &mut copy.body.as_mut().unwrap().blocks[b].term;
+            let value = passed(term).swap_remove(place);
+            let Some(other) = other_constant(value) else {
+                continue;
+            };
+            let texts = (operand(value), operand(&other));
+            *value = other;
+            out.push((copy, b, None, texts));
+        }
     }
     out
+}
+
+/// The values that a jump or a branch hands on: what the arms of an `if` give, and where a loop starts.
+fn passed(term: &mut Terminator) -> Vec<&mut Operand> {
+    let targets: Vec<_> = match term {
+        Terminator::Jmp(target) => vec![target],
+        Terminator::Br {
+            then_target,
+            else_target,
+            ..
+        } => vec![then_target, else_target],
+        Terminator::Match { arms, .. } => arms.iter_mut().collect(),
+        Terminator::Ret(_) | Terminator::Trap(_) => Vec::new(),
+    };
+    targets.into_iter().flat_map(|t| &mut t.args).collect()
 }
 
 fn other_operator(op: &InstOp) -> Option<InstOp> {

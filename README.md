@@ -1,4 +1,4 @@
-# BAIFAI 2.0
+# BAIFAI
 
 **BAIFAI** means *By AI, For AI*. It has one aim: to be the best language for AI agents to code with. Whether a person can read it has no weight in its design. The [charter](docs/CHARTER.md) says how that is decided, what is never traded for it and [how it differs from Rattle](docs/CHARTER.md#how-baifai-differs-from-rattle). An agent can generate typed instruction graphs, leave typed holes for other workers, test alternative patches in memory and commit a winning edit against an exact program identity. The executable artifact is a content-addressed `.bf` v2 module.
 
@@ -9,7 +9,7 @@
 - **Get it:** [download it](#download), or [build it from source](#build-from-source).
 - **Take part:** [CONTRIBUTING.md](CONTRIBUTING.md) has a prompt for your agent. Finding a false proof helps most.
 
-BAIFAI is experimental. The [charter](docs/CHARTER.md#where-it-stands-on-24-december-2026) says what is shown and what is still missing.
+BAIFAI is experimental. The [charter](docs/CHARTER.md#where-it-stands) says what is shown and what is still missing.
 
 **Paper (Published in certXiv, Verified `TCB-2` Reproducible Compute):** [https://certxiv.org/abs/certxiv:2612.00132v1](https://certxiv.org/abs/certxiv:2612.00132v1) (`certxiv:2612.00132v1`, sandbox replay `job-cef191e8b759` verified) · **Zenodo Archive (Secondary):** [https://doi.org/10.5281/zenodo.25430181](https://doi.org/10.5281/zenodo.25430181) · **PDF:** [`paper/baifai_paper.pdf`](paper/baifai_paper.pdf) · **Quick Overview:** [**`TLDR.md`**](TLDR.md)
 

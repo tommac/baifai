@@ -289,7 +289,7 @@ pub fn module_to_source(module: &Module) -> Result<Value, Vec<Diagnostic>> {
         }
     }
     let source = emit_source(module, &bindings);
-    let decoded = crate::wire::decode_wire_value(&source)?;
+    let decoded = crate::wire::decode_emitted_value(&source)?;
     if decoded.program_id() != module.program_id() {
         return Err(vec![Diagnostic::error(
             "E_SOURCE_IDENTITY",

@@ -1,0 +1,221 @@
+Counterexamples, mocked files, unread names and faults that once misled or passed without a word, each beside its right twin.
+
+=== an input that only the code behind a map gets is no counterexample
+--- m.bfc
+!bf2 m
+fn scaled(I I)->I ? (> $1 0):(/ $0 $1)
+fn all([I] I)->[I] ? (> $1 0):(map $0 @scaled $1)
+test t:(assert (== (@all (list I 4 9) 2) (list I 2 4)))
+--- n.bfc
+!bf2 m
+fn scaled(I I)->I:(if (> $1 0) (/ $0 $1) 0)
+fn all([I] I)->[I] ? (> $1 0):(map $0 @scaled $1)
+test t:(assert (== (@all (list I 4 9) 2) (list I 2 4)))
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"add","in":["i64","i64"],"out":"i64","eff":[],"body":{"b":[{"p":[],"i":[[0,"wadd","$0","$1"]],"t":["ret","%0"]}]}}}]}
+$ codes() { "$B" "$@" --json | grep -o '"code":"[^"]*"' | sort -u; }; codes build-total m.bfc x.bf; a m.bfc; "$B" run x.bf; codes check x.bf --strict-total; codes verify x.bf
+"code":"E_TOTAL_UNPROVEN"
+ok (complete): wrote 4 node(s) to x.bf; program f2fdbf546cd7
+PASS t (37 steps)
+1/1 test(s) passed
+"code":"E_TOTAL_UNPROVEN"
+$ "$B" commit x.bf p.json y.bf --verify
+committed (complete): 5 node(s), 2 proven, 2 bounded -> y.bf; program c3969ef7727b
+$ t n.bfc
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 80ceaa1254ea
+=== the same for a filter, a tabulate, a scan and a fold whose step asks something of the elements
+--- m.bfc
+!bf2 m
+fn few(I I)->B ? (> $1 0):(== (% $0 $1) 0)
+fn all([I])->[I]:(filter $0 @few 3)
+--- n.bfc
+!bf2 m
+fn half(I)->I ? (>= $0 0):(/ $0 2)
+fn all()->[I]:(tabulate 5 @half)
+--- o.bfc
+!bf2 m
+fn add(I I)->I ? (>= $0 0) ! (>= $ret 0):(sadd $0 (clamp $1 0 9))
+fn all([I])->[I]:(scan $0 0 @add)
+--- p.bfc
+!bf2 m
+fn add(I I)->I ? (& (>= $0 0) (>= $1 0)) ! (>= $ret 0):(sadd $0 $1)
+fn sum(Bytes)->I:(fold $0 0 @add)
+--- q.bfc
+!bf2 m
+adt E = Num(I) | Neg(E)
+fn f(E I)->I ? (> $1 0):(cata $0 0 ((Num n) (/ n $1)) ((Neg a) (ssub 0 a)))
+$ for f in m n o p q; do "$B" build-total $f.bfc x.bf --json | grep -o '"code":"[^"]*"' | sort -u; done
+"code":"E_TOTAL_UNPROVEN"
+"code":"E_TOTAL_UNPROVEN"
+"code":"E_TOTAL_UNPROVEN"
+"code":"E_TOTAL_UNPROVEN"
+"code":"E_TOTAL_UNPROVEN"
+=== a function that breaks a precondition behind a map is still refuted
+--- m.bfc
+!bf2 m
+fn div(I I)->I ? (> $1 0):(/ $0 $1)
+fn bad(I)->I:(@div 7 $0)
+fn all([I])->[I]:(map $0 @bad)
+$ "$B" build-total m.bfc x.bf 2>&1 | grep COUNTER | head -1 | sed "s/ (blocks.*//"
+div#pre: error[E_COUNTEREXAMPLE]: bad breaks the precondition of @div
+=== a broken precondition names the function that breaks it
+--- m.bfc
+!bf2 m
+fn root(I)->I ? (>= $0 0):$0
+fn good(I)->I:(@root (clamp $0 0 9))
+fn bad(S I)->I:(@root (w+ $1 (str_len $0)))
+test t:(assert (== (@bad "a" -5) 0))
+$ a m.bfc; "$B" run x.bf 2>&1 >/dev/null
+ok (complete): wrote 4 node(s) to x.bf; program 107f95bd6414
+root#pre: error[E_PRECONDITION]: bad breaks the precondition of @root
+[1]
+$ "$B" verify x.bf | grep REFUTED
+root#pre: error[E_COUNTEREXAMPLE]: bad breaks the precondition of @root
+REFUTED bad [E_PRECONDITION] cex=[String("a"), Number(-2102968653648251762)]
+$ t m.bfc
+root#pre: error[E_COUNTEREXAMPLE]: bad breaks the precondition of @root
+the module of an earlier build is now x.bf.old
+[1]
+$ "$B" build-total m.bfc x.bf --json | grep -o '"message":"[^"]*"\|"alias":"[^"]*"\|"counterexample":[^]]*]' 
+"alias":"root"
+"counterexample":["a",-2102968653648251762]
+"message":"bad breaks the precondition of @root"
+"alias":"bad"
+"alias":"root"
+=== the first caller is the test itself, or an author's function behind a fold
+--- m.bfc
+!bf2 m
+fn root(I)->I ? (>= $0 0):$0
+fn st(I I)->I:(w+ $0 (@root $1))
+fn sum([I])->I:(fold $0 0 @st)
+test t:(assert (== (@root -1) 0))
+test u:(assert (== (@sum (list I 1 -1)) 0))
+$ a m.bfc; "$B" run x.bf 2>&1 >/dev/null
+ok (complete): wrote 6 node(s) to x.bf; program 8c2fa9536091
+root#pre: error[E_PRECONDITION]: t breaks the precondition of @root
+root#pre: error[E_PRECONDITION]: st breaks the precondition of @root
+[1]
+=== a mocked file with a name that no file can have
+--- m.bfc
+!bf2 m
+fn why(S)->S eff(fs.write):(match (fs_write $0 b"41" true) ((e) e) ((v) "stored"))
+fn moved(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn gone(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn size(S)->I eff(fs.read):(match (fs_read $0) ((_) -1) ((b) (bytes_len b)))
+fn long(I)->S:(fold (range 0 $0) "" @longer)
+fn longer(S I)->S:(str_concat $0 "x")
+test t mocks((fs ("x" b"41"))):(do
+  (assert (== (@why "a\0b") "E_PATH: not a writable path"))
+  (assert (== (@why "") "E_PATH: not a writable path"))
+  (assert (== (@why "@x") "E_PATH: not a writable path"))
+  (assert (== (@why (@long 984)) "E_PATH: not a writable path"))
+  (assert (== (@why (@long 983)) "stored"))
+  (assert (== (@moved "x" "a\0b") "E_PATH: not a writable path"))
+  (assert (== (@moved "a\0b" "y") "E_PATH: not a writable path"))
+  (assert (== (@gone "a\0b") "E_PATH: not a writable path"))
+  (assert (== (@size "a\0b") -1))
+  (assert (== (@size "x") 1)))
+test files mocks((fs ("x" b"41"))):(do
+  (assert (== (@why "y") "stored"))
+  (assert (== (@moved "y" "z") "moved"))
+  (assert (== (@size "z") 1))
+  (assert (== (@gone "z") "removed"))
+  (assert (== (@gone "z") "missing")))
+$ a m.bfc; "$B" run x.bf
+ok (complete): wrote 10 node(s) to x.bf; program dae29e2a527b; never read: longer.$1
+PASS files (71 steps)
+PASS t (35558 steps)
+2/2 test(s) passed
+=== a slash at the end of a mocked name, which only a directory may have
+--- m.bfc
+!bf2 m
+fn made(S)->S eff(fs.write):(match (fs_write $0 b"" true) ((e) e) ((v) "made"))
+fn why(S)->S eff(fs.write):(match (fs_write $0 b"41" true) ((e) e) ((v) "stored"))
+fn moved(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn gone(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn size(S)->I eff(fs.read):(match (fs_read $0) ((_) -1) ((b) (bytes_len b)))
+test file mocks((fs ("x" b"41"))):(do
+  (assert (== (@size "x/") -1))
+  (assert (== (@made "x/") "E_IO: make directory: Not a directory"))
+  (assert (== (@moved "x/" "y") "E_IO: rename: Not a directory"))
+  (assert (== (@moved "x" "x/") "E_IO: rename: Not a directory"))
+  (assert (== (@moved "x" "y/") "E_IO: rename: No such file or directory"))
+  (assert (== (@gone "x/") "missing"))
+  (assert (== (@size "x") 1)))
+test directory mocks((fs ("x" b"41"))):(do
+  (assert (== (@made "d/") "made"))
+  (assert (== (@why "d/") "E_PATH: not a writable path"))
+  (assert (== (@why "d") "E_IO: write; the name is unchanged: Is a directory"))
+  (assert (== (@moved "x" "d") "E_EXISTS: target name is taken"))
+  (assert (== (@moved "d" "e") "moved"))
+  (assert (== (@size "e") -1))
+  (assert (== (@gone "d") "missing"))
+  (assert (== (@gone "e") "removed")))
+$ a m.bfc; "$B" run x.bf
+ok (complete): wrote 7 node(s) to x.bf; program 799548f4a22c
+PASS directory (106 steps)
+PASS file (85 steps)
+2/2 test(s) passed
+=== each of two functions with one body has a parameter that nothing reads
+--- m.bfc
+!bf2 m
+fn first(I I)->I:$0
+fn second(I I)->I:$0
+$ a m.bfc; a m.bfc --json | grep -o '"unread":[^]]*]'
+ok (complete): wrote 1 node(s) to x.bf; program a8f46c033b9f; never read: first.$1, second.$1
+"unread":["first.$1","second.$1"]
+=== two functions with one body that read all they get
+--- m.bfc
+!bf2 m
+fn first(I I)->I:(w+ $0 $1)
+fn second(I I)->I:(w+ $0 $1)
+$ a m.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 9c42611de64e
+=== a postcondition that says nothing about the result
+--- m.bfc
+!bf2 m
+fn debit(I I)->I ? (& (>= $0 0) (>= $1 0)) ! (>= $0 0):(- $0 $1)
+--- n.bfc
+!bf2 m
+fn debit(I I)->I ? (& (>= $0 0) (>= $1 0)) ! (>= $ret 0):(- $0 $1)
+--- o.bfc
+!bf2 m
+fn debit(I I)->I ? (& (>= $0 0) (>= $1 $0)) ! (>= $ret 0):(- $1 $0)
+fn say(I)->() eff(io.out) ! (> 1 0):(emit $0)
+fn some_of(O<I>)->I ! (match $0 ((_) true) ((v) (== $ret v))):(match $0 ((_) 0) ((v) v))
+$ t m.bfc; t n.bfc; t o.bfc
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 2cce69cd8af0; never read: debit.$ret
+debit#post: error[E_COUNTEREXAMPLE]: function postcondition evaluated to false
+the module of an earlier build is now x.bf.old
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 6c86bf6af310
+=== faults leaves out a test that needs a permission
+--- m.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+fn g(I)->I:(w* $0 3)
+test t:(assert (== (@f 1) 2))
+test hello eff(io.out):(do (emit "hello") (assert (== (@g 1) 3)))
+--- n.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+test hello eff(io.out):(do (emit "hello") (assert (== (@f 1) 2)))
+--- o.bfc
+!bf2 m
+fn f(I)->I:(w+ $0 1)
+fn late()->B eff(clock):(> (clock_now) 5)
+test t eff(clock) mocks((clock 9)):(assert (& (@late) (== (@f 1) 2)))
+$ a m.bfc; "$B" faults x.bf; "$B" faults x.bf --json
+ok (complete): wrote 4 node(s) to x.bf; program 63e3888fd930
+2 of 2 possible faults tried: 2 noticed by tests, 0 by proof, 0 by nothing
+not run without a permission: hello
+no other test reaches: g
+{"not_run":["hello"],"noticed_by_proof":0,"noticed_by_tests":2,"possible":2,"success":true,"tried":2,"unnoticed":[],"untested":["g"]}
+$ a n.bfc; "$B" faults x.bf
+ok (complete): wrote 2 node(s) to x.bf; program 477aac3a15ef
+error[E_FAULTS_BASELINE]: the module has no test that could notice a fault; not run without a permission: hello
+[1]
+$ a o.bfc; "$B" faults x.bf
+ok (complete): wrote 3 node(s) to x.bf; program b842dd0c5fd1
+4 of 4 possible faults tried: 2 noticed by tests, 0 by proof, 2 by nothing
+  late: (gt (clock_now ) 5) -> (ge (clock_now ) 5)
+  late: (gt (clock_now ) 5) -> (gt (clock_now ) 6)

@@ -216,6 +216,10 @@ pub struct Build {
     pub report: Value,
     pub program_id: String,
     pub nodes: usize,
+    /// The generic functions of the source that nothing calls. No module holds them.
+    pub uncalled: Vec<String>,
+    /// Its functions that stand for one of the same name from a `!use ... *`.
+    pub replaced: Vec<String>,
     /// Successful guest assembly passes for the requested source, excluding
     /// contract execution, validation tests and the separate golden corpus.
     pub compile_steps: u64,
@@ -262,6 +266,8 @@ pub fn self_build(
         report,
         program_id,
         nodes: module.nodes.len(),
+        uncalled: Vec::new(),
+        replaced: Vec::new(),
         compile_steps: result.steps as u64,
     })
 }
@@ -287,6 +293,8 @@ pub fn compile_lowered(
         &build.bytes,
     )?;
     build.report["cross_checked"] = json!(true);
+    build.uncalled.clone_from(&module.uncalled);
+    build.replaced.clone_from(&module.replaced);
     Ok(build)
 }
 
@@ -318,13 +326,16 @@ pub fn configured_compiler() -> Checked<Vec<u8>> {
     })
 }
 
-/// Only transfer proof metadata after comparing the entire executable body.
+/// Only transfer proof metadata after comparing the entire executable body, and what only the source
+/// tells.
 pub fn compile_artifact(compiler: &[u8], module: &Module) -> Checked<(Module, Build)> {
     let build = compile_lowered(compiler, module, 500_000_000, module.has_holes())?;
     let mut compiled = crate::binary::decode_module(&build.bytes).map_err(|d| vec![d])?;
     compiled.certs.clone_from(&module.certs);
     compiled.total_proven = module.total_proven;
     compiled.proofs_checked = module.proofs_checked;
+    compiled.uncalled.clone_from(&module.uncalled);
+    compiled.replaced.clone_from(&module.replaced);
     Ok((compiled, build))
 }
 
@@ -422,6 +433,8 @@ pub fn bootstrap(
         report,
         program_id: pid,
         nodes: stage2.module.nodes.len(),
+        uncalled: Vec::new(),
+        replaced: Vec::new(),
         compile_steps,
     })
 }

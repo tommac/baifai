@@ -1,0 +1,853 @@
+Commands, JSON modules, patches and imports: what is wrong stands beside its right twin. tests/transcript.bfc runs every session with both commands (make silent-check).
+
+=== every name of an imported function works
+--- lib.bfc
+!bf2 lib
+fn f(I)->I:(w+ $0 1)
+fn g(I)->I:(w+ $0 1)
+fn add(I I)->I:(w+ $0 $1)
+fn plus(I I)->I:(w+ $0 $1)
+alias h = @g
+--- one.bfc
+!bf2 one
+!use "lib.bf" *
+fn a(I)->I:(@g $0)
+fn b([I])->I:(fold $0 0 @plus)
+fn c([I])->[I]:(map $0 @h)
+test t:(do (assert (== (@a 1) 2)) (assert (== (@b (list I 1 2 3)) 6)) (assert (== (@c (list I 1)) (list I 2))))
+--- two.bfc
+!bf2 two
+!use "lib.bf" (@g @h)
+fn a(I)->I:(@g (@h $0))
+test t:(assert (== (@a 1) 3))
+--- three.bfc
+!bf2 three
+!use "lib.bf" (@f)
+fn a(I)->I:(@g $0)
+$ "$B" assemble lib.bfc lib.bf; for i in one two; do a $i.bfc; "$B" run x.bf; s $i.bfc; done
+ok (complete): wrote 2 node(s) to lib.bf; program e51bd67337b3
+ok (complete): wrote 15 node(s) to x.bf; program cb3cd3d347da
+PASS t (75 steps)
+1/1 test(s) passed
+BAIFAI compiled 3310 bytes -> x.bf
+ok (complete): wrote 10 node(s) to x.bf; program 345ef1597e75
+PASS t (11 steps)
+1/1 test(s) passed
+BAIFAI compiled 2301 bytes -> x.bf
+$ a three.bfc
+a#body/b0/%0: error[E_NAME]: unknown function alias '@g'
+the module of an earlier build is now x.bf.old
+[1]
+=== two machines of one library
+--- lib.bfp
+!bf2p lib
+!fsm Order [Open Paid] [
+  (Open 1 -> Paid)
+]
+!fsm Door [Shut Ajar] [
+  (Shut 1 -> Ajar)
+]
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!test t
+  req == (@Order.step (@Order.Open) 1) (tup true (@Order.Paid))
+$ "$B" assemble lib.bfp lib.bf; a m.bfp; "$B" run x.bf
+ok (complete): wrote 10 node(s) to lib.bf; program e5e802ff0487
+ok (complete): wrote 11 node(s) to x.bf; program df1c99236ddc
+PASS t (27 steps)
+1/1 test(s) passed
+=== one function from two modules, under two names
+--- l1.bfc
+!bf2 l1
+fn f(I)->I:(w+ $0 1)
+--- l2.bfc
+!bf2 l2
+fn g(I)->I:(w+ $0 1)
+fn k(I)->I:(@g (@g $0))
+--- m.bfc
+!bf2 m
+!use "l1.bf" *
+!use "l2.bf" *
+fn a(I)->I:(@g (@f (@k $0)))
+test t:(assert (== (@a 1) 5))
+$ for i in l1 l2; do "$B" assemble $i.bfc $i.bf; done; a m.bfc; "$B" run x.bf
+ok (complete): wrote 1 node(s) to l1.bf; program f4c9029b623d
+ok (complete): wrote 2 node(s) to l2.bf; program d53cefab114b
+ok (complete): wrote 11 node(s) to x.bf; program 756c938b1121
+PASS t (19 steps)
+1/1 test(s) passed
+=== a library in the strict form whose file ends with .bfp
+--- lib.bfp
+!bf2 lib
+type P = (* I I)
+adt Shape = Dot | Box(I I)
+fn mk(I I)->P:(tup $0 $1)
+fn area(Shape)->I:(match $0 (Dot 0) ((Box a b) (w* a b)))
+--- m.bfp
+!bf2p m
+!use "lib.bf" *
+!fn f(P)->I
+  ret (.1 $0)
+!fn g()->Shape
+  ret (Box 2 3)
+!test t
+  req == (.0 (@mk 1 2)) 1
+!test u
+  req == (@area (@g)) 6
+--- bare.bfp
+; no header
+fn f(I)->I:$0
+--- n.bfp
+!bf2p n
+!use "bare.bf" (@f)
+!test t
+  req == (@f 1) 1
+$ "$B" assemble lib.bfp lib.bf; a m.bfp; "$B" run x.bf; "$B" assemble bare.bfp bare.bf; a n.bfp
+ok (complete): wrote 2 node(s) to lib.bf; program a5c7c9a6c282
+ok (complete): wrote 13 node(s) to x.bf; program 29368599dfdf
+PASS t (7 steps)
+PASS u (16 steps)
+2/2 test(s) passed
+ok (complete): wrote 1 node(s) to bare.bf; program e57f6417cf68
+ok (complete): wrote 9 node(s) to x.bf; program 3f8283fbba6e
+=== a library in the strict form that is not what its module was built from
+--- lib.bfp
+!bf2 lib
+fn f(I)->I:$0
+--- new.txt
+!bf2 lib
+fn f(I)->I:(w+ $0 1)
+--- bad.txt
+!bf2 lib
+fn f(I)->I:(w+ $0
+--- m.bfp
+!bf2p m
+!use "lib.bf" (@f)
+!test t
+  req == (@f 1) 1
+$ "$B" assemble lib.bfp lib.bf; a m.bfp; cp new.txt lib.bfp; a m.bfp
+ok (complete): wrote 1 node(s) to lib.bf; program e57f6417cf68
+ok (complete): wrote 9 node(s) to x.bf; program 3f8283fbba6e
+error[E_COMPACT_SYNTAX]: line 2: 'lib.bfp' and 'lib.bf' are different programs, and the names of fields are read in 'lib.bfp': build 'lib.bf' again, or bring 'lib.bfp' up to date if the module is newer
+the module of an earlier build is now x.bf.old
+[1]
+$ cp bad.txt lib.bfp; a m.bfp
+error[E_COMPACT_SYNTAX]: line 2: the names of the fields in 'lib.bf' are read in 'lib.bfp', which can't be built: line 2, col 12: unclosed '('
+[1]
+=== a file with nothing but imports
+--- a.bfc
+!bf2 a
+fn one()->I:1
+--- b.bfc
+!bf2 b
+fn two()->I:2
+--- all.bfc
+!use "a.bf" *
+!use "b.bf" *
+--- some.bfp
+; a comment
+!use "a.bf" (@one)
+--- u.bfc
+!use "all.bf" *
+test t:(assert (== (w+ (@one) (@two)) 3))
+$ "$B" assemble a.bfc a.bf; "$B" assemble b.bfc b.bf; "$B" assemble all.bfc all.bf; a u.bfc; "$B" run x.bf
+ok (complete): wrote 1 node(s) to a.bf; program 9ff06f3ad7e8
+ok (complete): wrote 1 node(s) to b.bf; program d341f4c11982
+ok (complete): wrote 2 node(s) to all.bf; program e782299d4583
+ok (complete): wrote 10 node(s) to x.bf; program 61f6f8f65add
+PASS t (8 steps)
+1/1 test(s) passed
+$ a some.bfp; t all.bfc; s all.bfc
+ok (complete): wrote 1 node(s) to x.bf; program 9ff06f3ad7e8
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program e782299d4583
+BAIFAI compiled 248 bytes -> x.bf
+=== JSON with a block that never runs
+--- lost.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[
+  {"t":["ret","$0"]},
+  {"i":[[0,"wadd","$0",5]],"t":["ret","%0"]}]}}]}
+--- right.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[
+  {"i":[[0,"lt","$0",0]],"t":["br","%0",[1],[2]]},
+  {"t":["ret",0]},
+  {"i":[[1,"wadd","$0",5]],"t":["ret","%1"]}]}}]}
+$ a lost.json; t lost.json; s lost.json; a right.json
+fee#body/b1: error[E_WIRE]: 'b1' never runs: no jump leads to it from 'b0'
+fee#body/b1: error[E_WIRE]: 'b1' never runs: no jump leads to it from 'b0'
+fee#body/b1: error[E_WIRE]: 'b1' never runs: no jump leads to it from 'b0'
+ok (complete): wrote 1 node(s) to x.bf; program a660b9114e11
+=== JSON with a measure that nothing compares
+--- f.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"f","in":["i64"],"out":"i64","dec":{"b":[{"t":["ret","$0"]}]},"body":{"b":[{"t":["ret","$0"]}]}}]}
+--- g.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"g","in":["i64"],"out":"i64","body":{"b":[
+  {"t":["jmp",[1,"$0"]]},
+  {"p":["i64"],"loop":true,"dec":"^0","t":["ret","^0"]}]}}]}
+--- right.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"f","in":["i64"],"out":"i64","dec":{"b":[{"i":[[0,"lt","$0",0],[1,"sel","%0",0,"$0"]],"t":["ret","%1"]}]},"body":{"b":[
+  {"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},
+  {"t":["ret",0]},
+  {"i":[[1,"wsub","$0",1],[2,"call_self","%1"]],"t":["ret","%2"]}]}},
+ {"k":"fn","bind":"g","in":["i64"],"out":"i64","body":{"b":[
+  {"i":[[0,"lt","$0",0],[1,"sel","%0",0,"$0"]],"t":["jmp",[1,"%1"]]},
+  {"p":["i64"],"loop":true,"dec":"^0","i":[[2,"copy","^0"],[3,"le","^0",0]],"t":["br","%3",[2],[3]]},
+  {"t":["ret",0]},
+  {"i":[[4,"wsub","%2",1]],"t":["jmp",[1,"%4"]]}]}},
+ {"k":"fn","bind":"even","in":["i64"],"out":"bool","dec":{"b":[{"i":[[0,"lt","$0",0],[1,"sel","%0",0,"$0"]],"t":["ret","%1"]}]},"body":{"b":[
+  {"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},
+  {"t":["ret",true]},
+  {"i":[[1,"wsub","$0",1],[2,"call","@odd","%1"]],"t":["ret","%2"]}]}},
+ {"k":"fn","bind":"odd","in":["i64"],"out":"bool","dec":{"b":[{"i":[[0,"lt","$0",0],[1,"sel","%0",0,"$0"]],"t":["ret","%1"]}]},"body":{"b":[
+  {"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},
+  {"t":["ret",false]},
+  {"i":[[1,"wsub","$0",1],[2,"call","@even","%1"]],"t":["ret","%2"]}]}}]}
+$ a f.json; a g.json; a right.json
+f#dec: error[E_WIRE]: 'f' doesn't call itself, so nothing compares its measure 'dec'
+g#body/b1: error[E_WIRE]: no jump goes back to 'b1', so nothing compares its measure 'dec'
+ok (complete): wrote 4 node(s) to x.bf; program 59622eaedd03
+=== a comparison in a test in JSON that nothing reads
+--- unread.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",5]],"t":["ret","%0"]}]}},
+ {"k":"test","bind":"t","body":{"b":[{"i":[[0,"call","@fee",2],[1,"eq","%0",17]],"t":["ret",null]}]}}]}
+--- read.json
+{"ir_version":2,"name":"m","declarations":[
+ {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",5]],"t":["ret","%0"]}]}},
+ {"k":"test","bind":"t","body":{"b":[{"i":[[0,"call","@fee",2],[1,"eq","%0",17],[2,"assert","%1"]],"t":["ret",null]}]}}]}
+--- patch.json
+{"operations":[{"op":"upsert","declaration":{"k":"test","bind":"t","body":{"b":[{"i":[[0,"call","@fee",2],[1,"eq","%0",17]],"t":["ret",null]}]}}}]}
+--- block.json
+{"operations":[{"op":"patch_block","target":"t","block":0,"replacement":{"i":[[0,"call","@fee",2],[1,"eq","%0",7],[2,"not","%1"]],"t":["ret",null]}}]}
+--- right.json
+{"operations":[{"op":"patch_block","target":"t","block":0,"replacement":{"i":[[0,"call","@fee",2],[1,"eq","%0",7],[2,"assert","%1"]],"t":["ret",null]}}]}
+$ a unread.json; a read.json; "$B" patch x.bf patch.json x.bf; "$B" patch x.bf block.json x.bf; "$B" patch x.bf right.json x.bf; "$B" run x.bf
+t#body/b0/%1: error[E_DISCARD]: this value (bool) would be thrown away, because nothing reads '%1': assert it, or leave it out
+ok (complete): wrote 2 node(s) to x.bf; program fdea56543ad6
+t#body/b0/%1: error[E_DISCARD]: this value (bool) would be thrown away, because nothing reads '%1': assert it, or leave it out
+t#body/b0/%2: error[E_DISCARD]: this value (bool) would be thrown away, because nothing reads '%2': assert it, or leave it out
+ok (complete): patched 2 node(s) -> x.bf; program 71069729f119
+PASS t (6 steps)
+1/1 test(s) passed
+=== names in JSON that no call could use
+--- at.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"@width","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}}]}
+--- blank.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"width of","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}},{"k":"test","bind":"","body":{"b":[{"t":["ret",null]}]}}]}
+--- further.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"width","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}}],"aliases":{"@w":"@width","w:2":"@width","w(2)":"@width","":"@width"}}
+--- right.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"width","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}}],"aliases":{"w":"@width","math.w":"@width"}}
+--- p1.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"@width","in":["i64"],"out":"i64","body":{"b":[{"t":["ret",0]}]}}}]}
+--- p2.json
+{"operations":[{"op":"set_alias","alias":"","target":"width"}]}
+--- p3.json
+{"operations":[{"op":"set_alias","alias":"w 2","target":"width"}]}
+--- p4.json
+{"expect_aliases":{"@width":null},"operations":[{"op":"remove_alias","alias":"w"}]}
+--- p5.json
+{"expect_aliases":{"height":null},"operations":[{"op":"set_alias","alias":"w2","target":"width"},{"op":"remove_alias","alias":"w"}]}
+$ for i in at blank further right; do a $i.json; done; for i in 1 2 3 4 5; do "$B" patch x.bf p$i.json x.bf; done; "$B" query x.bf w2
+@width: error[E_WIRE]: '@width' can't be a name: write 'width', because '@' stands only in front of a call
+width of: error[E_WIRE]: 'width of' can't be a name: write one word of letters, digits, '_' and '.'
+error[E_WIRE]: an empty text can't be a name: write one word
+error[E_WIRE]: an empty text can't be a name: write one word
+error[E_WIRE]: '@w' can't be a name: write 'w', because '@' stands only in front of a call
+error[E_WIRE]: 'w(2)' can't be a name: write one word of letters, digits, '_' and '.'
+error[E_WIRE]: 'w:2' can't be a name: write one word of letters, digits, '_' and '.'
+ok (complete): wrote 1 node(s) to x.bf; program 5470c698c358
+@width: error[E_WIRE]: '@width' can't be a name: write 'width', because '@' stands only in front of a call
+error[E_PATCH]: an empty text can't be a name: write one word
+error[E_PATCH]: 'w 2' can't be a name: write one word of letters, digits, '_' and '.'
+error[E_PATCH]: '@width' can't be a name: write 'width', because '@' stands only in front of a call
+ok (complete): patched 1 node(s) -> x.bf; program b098826484ab
+{"affected_tests":[],"certificate":null,"dependencies":[],"direct_dependents":[],"holes":[],"node":{"bind":"math.w","body":{"b":[{"i":[],"p":[],"t":["ret","$0"]}]},"eff":[],"in":["i64"],"k":"fn","node_id":"f2843256ea735e88e1ebdff812b4652380074f87e28e08e4d5c566b413590057","out":"i64"},"program_id":"b098826484abfb2549a868bc102dad3b42ce35f98a80d80cd85ae8dfde72bc09"}
+=== a comparison in a hole of a test that nothing reads
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 5)
+test t:(assert (hole 0 B))
+--- unread.json
+{"operations":[{"op":"fill_hole","target":"t","hole_id":0,"insts":[[8,"call","@fee",2],[9,"eq","%8",17]],"result":true}]}
+--- read.json
+{"operations":[{"op":"fill_hole","target":"t","hole_id":0,"insts":[[8,"call","@fee",2],[9,"eq","%8",7]],"result":"%9"}]}
+$ a m.bfc --allow-partial; for i in unread read; do "$B" patch x.bf $i.json x.bf; done; "$B" run x.bf
+ok (partial): wrote 2 node(s) to x.bf; program 061a445e6208
+t#body/b0/%9: error[E_DISCARD]: this value (bool) would be thrown away, because nothing reads '%9': assert it, or leave it out
+ok (complete): patched 2 node(s) -> x.bf; program b1c4edc2f8c5
+PASS t (7 steps)
+1/1 test(s) passed
+=== one name twice in a transaction
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+fn cost(I)->I:(w* (@fee $0) 2)
+test t:(assert (== (@cost 1) 4))
+--- two.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}},
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",3]],"t":["ret","%0"]}]}}}]}
+--- batch.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}},
+ {"op":"upsert_batch","declarations":[
+  {"k":"fn","bind":"cost","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}},
+  {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",3]],"t":["ret","%0"]}]}}]}]}
+--- inside.json
+{"operations":[
+ {"op":"upsert_batch","declarations":[
+  {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}},
+  {"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",3]],"t":["ret","%0"]}]}}]}]}
+--- names.json
+{"operations":[{"op":"set_alias","alias":"price","target":"fee"},{"op":"set_alias","alias":"price","target":"cost"}]}
+--- both.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"price","in":["i64"],"out":"i64","body":{"b":[{"t":["ret","$0"]}]}}},
+ {"op":"set_alias","alias":"price","target":"cost"}]}
+--- right.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}},
+ {"op":"upsert","declaration":{"k":"fn","bind":"tax","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",3]],"t":["ret","%0"]}]}}},
+ {"op":"set_alias","alias":"price","target":"fee"},{"op":"remove_alias","alias":"fee"}]}
+$ a m.bfc; for i in two batch inside names both right; do "$B" patch x.bf $i.json x.bf; done; "$B" compact x.bf
+ok (complete): wrote 3 node(s) to x.bf; program d946f6258f99
+fee: error[E_DUPLICATE]: this transaction gives the name 'fee' twice, and only the last one would count: give each name once
+fee: error[E_DUPLICATE]: this transaction gives the name 'fee' twice, and only the last one would count: give each name once
+fee: error[E_DUPLICATE]: duplicate bind alias 'fee' in batch
+price: error[E_DUPLICATE]: this transaction gives the name 'price' twice, and only the last one would count: give each name once
+price: error[E_DUPLICATE]: this transaction gives the name 'price' twice, and only the last one would count: give each name once
+ok (complete): patched 4 node(s) -> x.bf; program 8f2e16f304bd
+module m
+test t = (assert (== (@cost 1) 4))
+fn price (i) -> i = (w+ $0 2)
+fn cost (i) -> i = (w* (@price $0) 2)
+fn tax (i) -> i = (w+ $0 3)
+=== a set_alias whose target has just been given to something else
+--- m.bfc
+fn quick(I)->I:(w* $0 2)
+fn slow(I)->I:(w+ $0 $0)
+test t:(assert (== (@quick 3) (@slow 3)))
+test u:(assert (== (@quick 4) 8))
+--- swap
+{"operations":[{"op":"set_alias","alias":"quick","target":"slow"},{"op":"set_alias","alias":"slow","target":"quick"}]}
+--- swapped
+{"operations":[{"op":"set_alias","alias":"quick","target":"slow"},{"op":"set_alias","alias":"slow","target":"#d6e9089bdf68"}]}
+--- keep
+{"operations":[{"op":"set_alias","alias":"quick","target":"slow"},{"op":"set_alias","alias":"old","target":"quick"}]}
+--- kept
+{"operations":[{"op":"set_alias","alias":"old","target":"quick"},{"op":"set_alias","alias":"quick","target":"slow"}]}
+--- tests
+{"operations":[{"op":"set_alias","alias":"t","target":"u"},{"op":"set_alias","alias":"u","target":"t"}]}
+--- both
+{"operations":[{"op":"set_alias","alias":"other","target":"t"},{"op":"set_alias","alias":"t","target":"u"},{"op":"set_alias","alias":"u","target":"other"}]}
+$ a m.bfc
+ok (complete): wrote 4 node(s) to x.bf; program 5931ed29fa81
+$ $B patch x.bf swap y.bf
+error[E_PATCH]: 'quick' stands for another function since an earlier operation: write '#01c4465180a7' for that one, or '#d6e9089bdf68' for the one it stood for before
+[1]
+$ $B patch x.bf swapped y.bf && $B inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program ba58a44570f3
+module anonymous
+fn quick (i) -> i = (w+ $0 $0)
+test t = (assert (== (@slow 3) (@quick 3)))
+fn slow (i) -> i = (w* $0 2)
+test u = (assert (== (@slow 4) 8))
+$ $B patch x.bf keep y.bf
+error[E_PATCH]: 'quick' stands for another function since an earlier operation: write '#01c4465180a7' for that one, or '#d6e9089bdf68' for the one it stood for before
+[1]
+$ $B patch x.bf kept y.bf && $B inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program 0221d85c90d7
+module anonymous
+fn quick (i) -> i = (w+ $0 $0)
+test t = (assert (== (@old 3) (@quick 3)))
+fn old (i) -> i = (w* $0 2)
+test u = (assert (== (@old 4) 8))
+alias slow = #01c4465180a7d4c4b421ff3774f78029cc2af7e5dc2cae05db7f19a4761491a7
+$ $B patch x.bf tests y.bf
+error[E_PATCH]: 't' stands for another test since an earlier operation: write '#fcab138a8342' for that one, or give the one it stood for before another name first
+[1]
+$ $B patch x.bf both y.bf && $B inspect y.bf --compact
+ok (complete): patched 4 node(s) -> y.bf; program 4fbea61029ec
+module anonymous
+fn slow (i) -> i = (w+ $0 $0)
+test other = (assert (== (@quick 3) (@slow 3)))
+fn quick (i) -> i = (w* $0 2)
+test t = (assert (== (@quick 4) 8))
+alias u = #75fb1ae6ce355a28701b8faa88fbf5ab855969a7776cd60e5ef73b1368c0a9dd
+=== one block twice in a transaction
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+fn cost(I)->I:(w* (@fee $0) 2)
+test t:(assert (== (@cost 1) 6))
+--- two.json
+{"operations":[
+ {"op":"patch_block","target":"fee","block":0,"replacement":{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}},
+ {"op":"patch_block","target":"fee","block":0,"replacement":{"i":[[0,"wmul","$0",3]],"t":["ret","%0"]}}]}
+--- anew.json
+{"operations":[
+ {"op":"patch_block","target":"fee","block":0,"replacement":{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}},
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wmul","$0",3]],"t":["ret","%0"]}]}}}]}
+--- right.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"lt","$0",0]],"t":["br","%0",[1],[2]]},{"t":["ret",0]},{"t":["ret","$0"]}]}}},
+ {"op":"patch_block","target":"fee","block":1,"replacement":{"t":["ret",1]}},
+ {"op":"patch_block","target":"fee","block":2,"replacement":{"i":[[1,"wadd","$0",2]],"t":["ret","%1"]}}]}
+$ a m.bfc; for i in two anew right; do "$B" patch x.bf $i.json x.bf; done; "$B" run x.bf
+ok (complete): wrote 3 node(s) to x.bf; program 81f9fbb95f01
+fee#body/b0: error[E_DUPLICATE]: this transaction changes 'b0' twice, and only the last change would count: change each block once
+fee: error[E_DUPLICATE]: this transaction changes 'fee' and then gives this name to another function, so the change would be lost: put the change behind it
+ok (complete): patched 3 node(s) -> x.bf; program ab38611a5b3b
+PASS t (11 steps)
+1/1 test(s) passed
+=== a hole that is filled, and then its block or its function is replaced
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(hole 0 I $0)
+fn cost(I)->I:(w* (@fee $0) 2)
+--- block.json
+{"operations":[
+ {"op":"fill_hole","target":"fee","hole_id":0,"insts":[[9,"wadd","$0",1]],"result":"%9"},
+ {"op":"patch_block","target":"fee","block":0,"replacement":{"i":[[0,"wmul","$0",3]],"t":["ret","%0"]}}]}
+--- name.json
+{"operations":[
+ {"op":"fill_hole","target":"fee","hole_id":0,"insts":[[9,"wadd","$0",1]],"result":"%9"},
+ {"op":"set_alias","alias":"fee","target":"cost"}]}
+--- right.json
+{"operations":[
+ {"op":"patch_block","target":"fee","block":0,"replacement":{"i":[[0,"hole",1,"i64","$0"],[1,"wmul","%0",3]],"t":["ret","%1"]}},
+ {"op":"fill_hole","target":"fee","hole_id":1,"insts":[[9,"wadd","$0",1]],"result":"%9"}]}
+$ a m.bfc --allow-partial; for i in block name right; do "$B" patch x.bf $i.json x.bf; done; "$B" compact x.bf
+ok (partial): wrote 2 node(s) to x.bf; program 22d7cede1232
+fee#body/b0: error[E_DUPLICATE]: this transaction changes 'b0' twice, and only the last change would count: change each block once
+fee: error[E_DUPLICATE]: this transaction changes 'fee' and then gives this name to another function, so the change would be lost: put the change behind it
+ok (complete): patched 2 node(s) -> x.bf; program e38a6b9bff0a
+module m
+fn fee (i) -> i = (w* (copy (w+ $0 1)) 3)
+fn cost (i) -> i = (w* (@fee $0) 2)
+=== a measure in a transaction that nothing compares
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0
+--- idle.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","dec":{"b":[{"t":["ret","$0"]}]},"body":{"b":[{"t":["ret","$0"]}]}}}]}
+--- hole.json
+{"operations":[
+ {"op":"upsert","declaration":{"k":"fn","bind":"f","in":["i64"],"out":"i64","dec":{"b":[{"i":[[0,"lt","$0",0],[1,"sel","%0",0,"$0"]],"t":["ret","%1"]}]},"body":{"b":[
+  {"i":[[0,"le","$0",0]],"t":["br","%0",[1],[2]]},{"t":["ret",0]},{"i":[[1,"hole",0,"i64","$0"]],"t":["ret","%1"]}]}}},
+ {"op":"fill_hole","target":"f","hole_id":0,"insts":[[2,"wsub","$0",1],[3,"call_self","%2"]],"result":"%3"}]}
+$ a m.bfc; for i in idle hole; do "$B" patch x.bf $i.json x.bf; done; "$B" compact x.bf
+ok (complete): wrote 1 node(s) to x.bf; program e57f6417cf68
+f#dec: error[E_WIRE]: 'f' doesn't call itself, so nothing compares its measure 'dec'
+ok (complete): patched 1 node(s) -> x.bf; program 254ea465429d
+module m
+fn f (i) -> i ~ (sel (< $0 0) 0 $0) = (cfg (b0 () (%0 <= $0 0) (br %0 b1 b2)) (b1 () (ret 0)) (b2 () (%1 w- $0 1) (%2 call_self %1) (%3 copy %2) (ret %3)))
+=== a changed function without a name, whose callers keep the old one
+--- m.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+fn total(I)->I:(@fee $0)
+--- nameless.json
+{"operations":[{"op":"remove_alias","alias":"fee"}]}
+--- keep.json
+{"operations":[{"op":"patch_block","target":"#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10","block":0,"replacement":{"i":[[0,"wadd","$0",7]],"t":["ret","%0"]},"preserve_old_callers":true}]}
+--- change.json
+{"operations":[{"op":"patch_block","target":"#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10","block":0,"replacement":{"i":[[0,"wadd","$0",7]],"t":["ret","%0"]}}]}
+--- name.json
+{"operations":[{"op":"set_alias","alias":"price","target":"#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10"}]}
+$ a m.bfc; "$B" patch x.bf nameless.json n.bf; "$B" patch n.bf keep.json x.bf
+ok (complete): wrote 2 node(s) to x.bf; program 39bcea8eb796
+ok (complete): patched 2 node(s) -> n.bf; program ce052bb3cabb
+error[E_PATCH]: function #9e3e4e0ebc92 has no name, so with "preserve_old_callers": true nothing would use the changed one: leave that out, or give the function a name with set_alias first
+[1]
+$ "$B" patch n.bf change.json x.bf; "$B" inspect x.bf --compact; "$B" patch n.bf name.json x.bf; "$B" patch x.bf keep.json x.bf; "$B" inspect x.bf --compact
+ok (complete): patched 2 node(s) -> x.bf; program 0e93fce3d9d0
+module m
+fn total (i) -> i = (#ac7bba69adee0af1f0733381ff9fcacfaf8042f9c57305427e79773b662641a2 $0)
+fn unaliased#ac7bba69adee0af1f0733381ff9fcacfaf8042f9c57305427e79773b662641a2 (i) -> i = (w+ $0 7)
+ok (complete): patched 2 node(s) -> x.bf; program 34a75b810e6c
+ok (complete): patched 3 node(s) -> x.bf; program 1dabe67cd2b4
+module m
+fn unaliased#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10 (i) -> i = (w+ $0 1)
+fn price (i) -> i = (w+ $0 7)
+fn total (i) -> i = (#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10 $0)
+=== a transaction, an operation or an expectation as a list, and null in place of an id
+--- m.bfc
+!bf2 m
+fn f(I)->I:(hole 0 I $0)
+--- 1.json
+[null,{},[],[{"op":"set_alias","alias":"g","target":"f"}],false]
+--- 2.json
+[{"op":"set_alias","alias":"g","target":"f"}]
+--- 3.json
+{"operations":[["set_alias","g","f"]]}
+--- 4.json
+{"expect_holes":[["f",0]],"operations":[{"op":"set_alias","alias":"g","target":"f"}]}
+--- 5.json
+{"base_program_id":null,"operations":[{"op":"set_alias","alias":"g","target":"f"}]}
+--- 6.json
+{"base_program_id":"6e6c2d0c5a0e","operations":[{"op":"set_alias","alias":"g","target":"f"}]}
+--- 7.json
+{"expect_aliases":{"g":null},"expect_holes":[{"target":"f","hole_id":0}],"operations":[{"op":"set_alias","alias":"g","target":"f"}]}
+$ a m.bfc --allow-partial; for i in 1 2 3 4 5 6 7; do "$B" patch x.bf $i.json x.bf --allow-partial; done
+ok (partial): wrote 1 node(s) to x.bf; program b852a9fd0f32
+error[E_PATCH]: invalid patch transaction JSON: invalid type: sequence, expected struct PatchTransaction
+error[E_PATCH]: invalid patch transaction JSON: invalid type: sequence, expected struct PatchTransaction
+error[E_PATCH]: invalid patch transaction JSON: invalid type: sequence, expected internally tagged enum PatchOperation
+error[E_PATCH]: invalid patch transaction JSON: invalid type: sequence, expected struct HoleExpectation
+error[E_PATCH]: invalid patch transaction JSON: invalid type: null, expected a string
+error[E_BASE_MISMATCH]: patch base_program_id does not match loaded module: write all 64 digits of the program id, as 'check --json' gives them
+ok (partial): patched 1 node(s) -> x.bf; program 68ae54809b78
+=== null in a request
+--- r.jsonl
+{"id":1,"method":"assemble","params":{"workspace":null,"module":{"ir_version":2,"name":"m","declarations":[]}}}
+{"id":2,"method":"assemble","params":{"workspace":"w","module":{"ir_version":2,"name":"m","declarations":[]}}}
+{"id":3,"method":"inspect","params":{"workspace":null}}
+{"id":4,"method":"run","params":{"workspace":"w","max_steps":null}}
+{"id":5,"method":"fork","params":{"from":"w","to":null}}
+{"id":6,"method":"schema","params":null}
+{"id":7,"method":"assemble","params":{"module":null}}
+{"id":8,"method":"patch","params":{"workspace":"w","transaction":null}}
+{"id":9,"method":"patch","params":{"workspace":"w","transaction":[null,{},[],[],false]}}
+{"id":10,"method":"eval_candidates","params":{"workspace":"w","candidates":null}}
+{"id":11,"method":"evolve_report","params":{"workspace":"w","assessment":null}}
+{"id":12,"method":"patch","params":{"workspace":"w","transaction":{"base_program_id":null,"operations":[]}}}
+$ "$B" serve < r.jsonl | grep -v '^{"id":2,'
+{"error":{"code":"E_RPC","message":"'workspace' must be a string"},"id":1,"ok":false}
+{"error":{"code":"E_RPC","message":"'workspace' must be a string"},"id":3,"ok":false}
+{"error":{"code":"E_RPC","message":"'max_steps' must be a whole number"},"id":4,"ok":false}
+{"error":{"code":"E_RPC","message":"'to' must be a string"},"id":5,"ok":false}
+{"error":{"code":"E_RPC","message":"'params' must be an object"},"id":6,"ok":false}
+{"error":{"diagnostics":[{"code":"E_WIRE","message":"module root must be a JSON object","severity":"error"}]},"id":7,"ok":false}
+{"error":{"code":"E_PATCH","message":"invalid type: null, expected struct PatchTransaction"},"id":8,"ok":false}
+{"error":{"code":"E_PATCH","message":"invalid type: sequence, expected struct PatchTransaction"},"id":9,"ok":false}
+{"error":{"code":"E_RPC","message":"eval_candidates requires a candidates array"},"id":10,"ok":false}
+{"error":{"code":"E_RPC","message":"invalid type: null, expected struct FrictionAssessment"},"id":11,"ok":false}
+{"error":{"code":"E_PATCH","message":"invalid type: null, expected a string"},"id":12,"ok":false}
+=== a module that would take the place of a source
+--- fee.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+--- src
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+--- p.json
+{"operations":[{"op":"set_alias","alias":"price","target":"fee"}]}
+--- tx
+{"operations":[{"op":"set_alias","alias":"price","target":"fee"}]}
+$ for i in fee.bfc ./fee.bfc FEE.BFC other.bfp x.b m.json; do "$B" assemble fee.bfc $i; done; "$B" build-total fee.bfc fee.bfc; "$B" self-build fee.bfc fee.bfc; "$B" bootstrap --output-stage2 fee.bfc
+error[E_IO]: 'fee.bfc' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: './fee.bfc' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'FEE.BFC' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'other.bfp' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'x.b' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'm.json' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'fee.bfc' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'fee.bfc' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: 'fee.bfc' has the name of a source, and the output is a module: name a .bf file
+[1]
+$ "$B" assemble src src; "$B" build-total ./src .//src; "$B" self-build src src --json
+error[E_IO]: 'src' is the source itself, and the output is a module: name a .bf file
+error[E_IO]: './/src' is the source itself, and the output is a module: name a .bf file
+{"diagnostics":[{"code":"E_IO","message":"'src' is the source itself, and the output is a module: name a .bf file","severity":"error"}],"success":false}
+[1]
+$ "$B" assemble fee.bfc m.bf; "$B" patch m.bf p.json p.json; "$B" patch m.bf tx ./tx; "$B" commit m.bf tx new.bfc
+ok (complete): wrote 1 node(s) to m.bf; program 5d6cabb0c12c
+error[E_IO]: 'p.json' has the name of a source, and the output is a module: name a .bf file
+error[E_IO]: './tx' is the transaction itself, and the output is a module: name a .bf file
+error[E_IO]: 'new.bfc' has the name of a source, and the output is a module: name a .bf file
+[1]
+$ cat fee.bfc src tx; ls
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+{"operations":[{"op":"set_alias","alias":"price","target":"fee"}]}
+fee.bfc
+m.bf
+p.json
+src
+tx
+$ "$B" patch m.bf p.json m.bf; "$B" commit m.bf tx other; "$B" run other
+ok (complete): patched 1 node(s) -> m.bf; program a78927a0aac1
+committed (complete): 1 node(s) -> other; program a78927a0aac1
+0/0 test(s) passed
+=== a source that would take the place of a module
+--- fee.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+--- fee.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"fee","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}]}
+$ "$B" assemble fee.bfc m.bf; "$B" compact m.bf --out m.bf; "$B" compact m.bf --out new.BF --json; "$B" compact fee.json --out ./fee.json
+ok (complete): wrote 1 node(s) to m.bf; program 5d6cabb0c12c
+error[E_IO]: 'm.bf' has the name of a module, and the output is a source: name a .bfc file
+{"diagnostics":[{"code":"E_IO","message":"'new.BF' has the name of a module, and the output is a source: name a .bfc file","severity":"error"}],"success":false}
+error[E_IO]: './fee.json' is the input itself, and the output is a source: name a .bfc file
+[1]
+$ "$B" check m.bf; "$B" compact m.bf --out m.bfc; "$B" assemble m.bfc again.bf; ls
+ok (complete): 1 node(s), 1 alias(es), 0 hole(s); program 5d6cabb0c12c
+wrote m.bfc (37 B, 15 tokens; -90.3% tokens vs .bf2.json)
+ok (complete): wrote 1 node(s) to again.bf; program 5d6cabb0c12c
+again.bf
+fee.bfc
+fee.json
+m.bf
+m.bfc
+=== serve saves no module in the place of a source
+--- fee.bfc
+!bf2 m
+fn fee(I)->I:(w+ $0 1)
+--- q.jsonl
+{"id":1,"method":"load","params":{"path":"m.bf"}}
+{"id":2,"method":"save","params":{"path":"fee.bfc"}}
+{"id":3,"method":"save","params":{"path":"fee.json","replace":true}}
+{"id":4,"method":"save","params":{"path":"new.bf"}}
+$ "$B" assemble fee.bfc m.bf; "$B" serve < q.jsonl | grep -v '"guest"'; head -c 6 fee.bfc; echo; ls
+ok (complete): wrote 1 node(s) to m.bf; program 5d6cabb0c12c
+{"id":1,"ok":true,"result":{"holes":[],"program_id":"5d6cabb0c12c7be47f637d061823a20bd544de7e6256111909775c459edd4a49","total_claimed":false,"total_proven":false,"workspace":"main"}}
+{"error":{"diagnostics":[{"code":"E_IO","message":"'fee.bfc' has the name of a source, and the output is a module: name a .bf file","severity":"error"}]},"id":2,"ok":false}
+{"error":{"diagnostics":[{"code":"E_IO","message":"'fee.json' has the name of a source, and the output is a module: name a .bf file","severity":"error"}]},"id":3,"ok":false}
+!bf2 m
+fee.bfc
+m.bf
+new.bf
+q.jsonl
+=== a link that no !use names
+--- one.bfc
+!bf2 lib
+fn fee(I)->I:(w+ $0 1)
+--- two.bfc
+!bf2 lib
+fn fee(I)->I:(w+ $0 2)
+--- app.bfc
+!bf2 m
+!use "old/lib.bf" (@fee)
+fn total(I)->I:(@fee $0)
+test t:(assert (== (@total 1) 2))
+--- plain.bfc
+!bf2 m
+fn total(I)->I:(w+ $0 1)
+--- plain.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"total","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}]}
+--- right.bfc
+!bf2 m
+!use "lib.bf" (@fee)
+fn total(I)->I:(@fee $0)
+test t:(assert (== (@total 1) 3))
+$ mkdir old new; "$B" assemble one.bfc old/lib.bf; "$B" assemble two.bfc new/lib.bf; "$B" assemble two.bfc other.bf
+ok (complete): wrote 1 node(s) to old/lib.bf; program 5d6cabb0c12c
+ok (complete): wrote 1 node(s) to new/lib.bf; program 737e82b6e744
+ok (complete): wrote 1 node(s) to other.bf; program 737e82b6e744
+$ "$B" build-total app.bfc x.bf --link new/lib.bf; "$B" assemble plain.bfc x.bf --link new/lib.bf --link other.bf; "$B" assemble plain.json x.bf --link other.bf --json; ls x.bf
+error[E_CLI]: 'new/lib.bf' is linked, but no '!use' names it: write in the source '!use "lib.bf" *', or leave the link out
+error[E_CLI]: 'new/lib.bf' is linked, but no '!use' names it: write in the source '!use "lib.bf" *', or leave the link out
+error[E_CLI]: 'other.bf' is linked, but no '!use' names it: write in the source '!use "other.bf" *', or leave the link out
+{"diagnostics":[{"code":"E_CLI","message":"'other.bf' is linked, but a module in JSON can't use another one: write the program as .bfc with '!use \"other.bf\" *', or leave the link out","severity":"error"}],"success":false}
+ls: x.bf: No such file or directory
+[1]
+$ "$B" build-total app.bfc x.bf --link old/lib.bf; "$B" run x.bf; "$B" build-total right.bfc x.bf --link new/lib.bf; "$B" run x.bf
+ok (complete, total-proven): wrote 10 node(s) to x.bf; program cad518a06493
+PASS t (8 steps)
+1/1 test(s) passed
+ok (complete, total-proven): wrote 10 node(s) to x.bf; program 03fb2cfed334
+PASS t (8 steps)
+1/1 test(s) passed
+$ "$B" assemble right.bfc y.bf --link new/lib.bf --link other.bf; "$B" assemble plain.bfc y.bf; "$B" assemble plain.json y.bf
+ok (complete): wrote 10 node(s) to y.bf; program 03fb2cfed334
+ok (complete): wrote 1 node(s) to y.bf; program 3a7a0d2c17a7
+ok (complete): wrote 1 node(s) to y.bf; program 3a7a0d2c17a7
+=== a link to the file that a !use names in another way
+--- one.bfc
+!bf2 lib
+fn fee(I)->I:(w+ $0 1)
+--- m.bfc
+!bf2 m
+!use "./lib.bf" (@fee)
+fn total(I)->I:(@fee $0)
+$ mkdir src; "$B" assemble one.bfc lib.bf; "$B" assemble one.bfc src/lib.bf; cp m.bfc src/m.bfc
+ok (complete): wrote 1 node(s) to lib.bf; program 5d6cabb0c12c
+ok (complete): wrote 1 node(s) to src/lib.bf; program 5d6cabb0c12c
+$ a m.bfc --link lib.bf; a src/m.bfc --link src/lib.bf; a m.bfc --link "$PWD/lib.bf" --link lib.bf --link src/lib.bf
+ok (complete): wrote 9 node(s) to x.bf; program 98c1c733470f
+ok (complete): wrote 9 node(s) to x.bf; program 98c1c733470f
+ok (complete): wrote 9 node(s) to x.bf; program 98c1c733470f
+=== a guide without a name
+$ "$B" schema --guide ""
+error[E_PROFILE]: unknown schema guide profile '' (expected first, int, adt, total, core, game, bitstruct, verify, or meta)
+[1]
+$ "$B" schema --guide= --json
+{"diagnostics":[{"code":"E_PROFILE","message":"unknown schema guide profile '' (expected first, int, adt, total, core, game, bitstruct, verify, or meta)","severity":"error"}],"success":false}
+[1]
+$ "$B" schema --guide first >e && head -c 1 e | wc -c
+       1
+=== an option of old scripts that does nothing
+$ "$B" assemble --help | grep -c -- "--verify-dirty .*[Hh]as no effect: every run proves everything itself"; "$B" build-total --help | grep -c -- "--verify-dirty .*[Hh]as no effect: every run proves everything itself"
+1
+1
+=== assemble --verify names what it could only test
+--- m.bfc
+!bf2 m
+fn far(I)->I ! (!= $ret 1234567891234):(w* (w+ $0 3) 7)
+fn near(I)->I ! (<= $ret 4611686018427387903):(/ $0 2)
+fn shout(S)->U eff(io.out):(emit $0)
+--- all.bfc
+!bf2 m
+fn near(I)->I ! (<= $ret 4611686018427387903):(/ $0 2)
+--- p.json
+{"operations":[]}
+$ a m.bfc --verify; "$B" verify x.bf; "$B" commit x.bf p.json y.bf --verify
+ok (complete): wrote 3 node(s) to x.bf; program d57631d0b220; tested, not proven: far; skipped by verify: shout
+BOUNDED far [1024 cases: native-adversary]
+PROVEN  near [tier 1: native-dbm-zone]
+SKIPPED shout [it has effects]
+committed (complete): 3 node(s), 1 proven, 1 bounded -> y.bf; program d57631d0b220; skipped by verify: shout
+$ a m.bfc --verify --json | grep -o '"alias":"[a-z]*"\|"status":"[a-z_]*"'
+"status":"complete"
+"alias":"far"
+"status":"bounded_pass"
+"alias":"near"
+"status":"proven"
+$ a m.bfc; a all.bfc --verify
+ok (complete): wrote 3 node(s) to x.bf; program d57631d0b220
+ok (complete): wrote 1 node(s) to x.bf; program d285e84b6cfb
+=== a changed function that no longer reads a parameter
+--- m.bfc
+!bf2 m
+fn fee(I I)->I:(w+ $0 $1)
+--- p.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}}]}
+--- right.json
+{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wmul","$0","$1"]],"t":["ret","%0"]}]}}}]}
+--- q.jsonl
+{"id":1,"method":"load","params":{"path":"x.bf"}}
+{"id":2,"method":"patch","params":{"transaction":{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}}]}}}
+{"id":3,"method":"load","params":{"path":"y.bf"}}
+{"id":4,"method":"assemble","params":{"module":{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}]}}}
+{"id":5,"method":"patch","params":{"transaction":{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wmul","$0","$1"]],"t":["ret","%0"]}]}}}]}}}
+{"id":6,"method":"eval_candidates","params":{"candidates":[{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",2]],"t":["ret","%0"]}]}}}]},{"operations":[{"op":"upsert","declaration":{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0","$1"]],"t":["ret","%0"]}]}}}]}]}}
+$ a m.bfc; "$B" patch x.bf p.json y.bf; "$B" commit x.bf p.json y.bf --verify; "$B" patch x.bf p.json y.bf --json
+ok (complete): wrote 1 node(s) to x.bf; program bead99ae498c
+ok (complete): patched 1 node(s) -> y.bf; program 1d5f6749680e; never read: fee.$1
+committed (complete): 1 node(s), 1 proven, 0 bounded -> y.bf; program 1d5f6749680e; never read: fee.$1
+{"aliases":1,"diagnostics":[],"holes":[],"nodes":1,"output":"y.bf","program_id":"1d5f6749680e689d2827f34bf8d7e382b1b95904d1b61da25a7a2e397744c75d","source":"y.bf","status":"complete","success":true,"unread":["fee.$1"]}
+$ "$B" serve < q.jsonl | grep -o '"id":[0-9]*,"ok":[a-z]*\|"candidate_index":[0-9]*\|"unread":[^]]*]'
+"id":1,"ok":true
+"id":2,"ok":true
+"unread":["fee.$1"]
+"id":3,"ok":true
+"unread":["fee.$1"]
+"id":4,"ok":true
+"unread":["fee.$1"]
+"id":5,"ok":true
+"id":6,"ok":true
+"candidate_index":0
+"unread":["fee.$1"]
+"candidate_index":1
+$ "$B" patch y.bf right.json x.bf; "$B" commit y.bf right.json x.bf --verify
+ok (complete): patched 1 node(s) -> x.bf; program c5272436bb2a
+committed (complete): 1 node(s), 1 proven, 0 bounded -> x.bf; program c5272436bb2a
+=== self-build names what nothing reads or calls
+--- m.bfc
+!bf2 m
+fn fee(I I)->I:(w+ $0 1)
+fn gen[T](T)->T:$0
+--- m.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"fee","in":["i64","i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",1]],"t":["ret","%0"]}]}}]}
+--- right.bfc
+!bf2 m
+fn fee(I I)->I:(w+ (@gen [I] $0) $1)
+fn gen[T](T)->T:$0
+$ s m.bfc; s m.bfc --json | grep -o '"uncalled":[^]]*]\|"unread":[^]]*]'; s m.json; a m.bfc; s right.bfc; s right.bfc --json | grep -c '"un'
+BAIFAI compiled 158 bytes -> x.bf; never read: fee.$1; never called, so not checked: gen
+"uncalled":["gen"]
+"unread":["fee.$1"]
+BAIFAI compiled 158 bytes -> x.bf; never read: fee.$1
+ok (complete): wrote 1 node(s) to x.bf; program 74bdcb62580a; never read: fee.$1; never called, so not checked: gen
+BAIFAI compiled 289 bytes -> x.bf
+0
+[1]
+=== app-build names what nothing reads or calls
+--- lib.bfp
+!bf2p lib
+!fn one(I I)->I:(w+ $0 1)
+!fn spare(I I)->I:$0
+--- app.bfp
+!bf2p app
+!use "lib.bf" (@one)
+!fn app_title()->S:"T"
+!fn app_default_resolution()->(* I I):(tup 3840 2160)
+!fn app_ui_css()->S:""
+!fn app_vertex_shader()->S:""
+!fn app_fragment_shader()->S:""
+!fn app_key_scene_count()->I:(@one 0 0)
+!fn app_key_scene_preset(I)->(* S S):(tup "name" "caption")
+!fn spare(I I)->I:$0
+!fn gen[T](T)->T:$0
+!test t:(assert (== (@app_title) "T"))
+--- right.bfp
+!bf2p app
+!fn app_title()->S:"T"
+!fn app_default_resolution()->(* I I):(tup 3840 2160)
+!fn app_ui_css()->S:""
+!fn app_vertex_shader()->S:""
+!fn app_fragment_shader()->S:""
+!fn app_key_scene_count()->I:1
+!fn app_key_scene_preset(I)->(* S S):(tup (i64_to_str $0) "caption")
+!test t:(assert (== (@app_title) "T"))
+$ "$B" app-build app.bfp out; "$B" app-build app.bfp out; "$B" app-build app.bfp out --json | grep -o '"cached":[a-z]*\|"module":"[^"]*"\|"uncalled":[^]]*]\|"unread":[^]]*]'
+app-build ok: program 1d38640e9732 -> out/App4K.html; never read: one.$1, spare.$1, app_key_scene_preset.$0; never called, so not checked: gen
+app-build ok: program 1d38640e9732 -> out/App4K.html; never read: one.$1, spare.$1, app_key_scene_preset.$0; never called, so not checked: gen
+"cached":true
+"module":"lib.bf"
+"unread":["one.$1","spare.$1"]
+"cached":true
+"module":"app.bf"
+"uncalled":["gen"]
+"unread":["app_key_scene_preset.$0","one.$1","spare.$1"]
+$ "$B" app-build right.bfp fine; "$B" app-build right.bfp fine --json | grep -c '"un'
+app-build ok: program 81c11d713c0a -> fine/App4K.html
+0
+[1]
+=== the schema lists every command
+$ "$B" schema | grep -o '"commands":[^]]*]'; "$B" schema --json | grep -o '"app-[a-z]*"'
+"commands":["schema","assemble","build-total","compact","check","inspect","holes","verify","faults","run","trace","query","graph","patch","commit","serve","sync","evolve","bootstrap","self-build","bindgen","app-build","app-serve"]
+"app-build"
+"app-serve"
+=== the same words for the same mistake
+--- lib.bfc
+!bf2 lib
+fn fee(I)->I:(w+ $0 1)
+--- call.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"g","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"call","#9e3e4e0ebc92027644b21accefd2559da80e96bdf2470d004fbaf0b5b5aaae10","$0"]],"t":["ret","%0"]}]}}]}
+--- q.jsonl
+{"id":1,"method":"assemble","params":{"module":"!bf2 m\nfn f(I)->I:$0"}}
+{"id":2,"method":"assemble","params":{"module":[]}}
+$ a call.json; "$B" serve < q.jsonl
+g#body/b0/%0: error[E_NAME]: call targets missing node #9e3e4e0ebc92
+{"error":{"diagnostics":[{"code":"E_WIRE","message":"module root must be a JSON object","severity":"error"}]},"id":1,"ok":false}
+{"error":{"diagnostics":[{"code":"E_WIRE","message":"module root must be a JSON object","severity":"error"}]},"id":2,"ok":false}
+$ "$B" assemble lib.bfc lib.bf; "$B" self-build lib.bfc y.bf --compiler lib.bf; "$B" self-build lib.bfc y.bf --compiler lib.bf --json
+ok (complete): wrote 1 node(s) to lib.bf; program 5d6cabb0c12c
+error[E_BOOTSTRAP]: missing compiler entrypoint selfhost.compile_wire_to_bf
+{"diagnostics":[{"code":"E_BOOTSTRAP","message":"missing compiler entrypoint selfhost.compile_wire_to_bf","severity":"error"}],"success":false}
+[1]
+$ "$B" compact lib.bf --out lib.txt --json
+{"bfc_bytes":39,"bfc_tokens":15,"byte_reduction_pct":90.88,"compact_wire":null,"nodes":1,"output":"lib.txt","program_id":"5d6cabb0c12c7be47f637d061823a20bd544de7e6256111909775c459edd4a49","success":true,"token_reduction_vs_v2_pct":90.32,"v2_json_bytes":428,"v2_json_tokens":155}
+=== a number in JSON with one digit too many behind the smallest one
+--- far.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"f","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",-92233720368547758080]],"t":["ret","%0"]}]}}]}
+--- right.json
+{"ir_version":2,"name":"m","declarations":[{"k":"fn","bind":"f","in":["i64"],"out":"i64","body":{"b":[{"i":[[0,"wadd","$0",-9223372036854775808]],"t":["ret","%0"]}]}}]}
+$ s far.json 2>&1 | sed 's/literal .* is/literal N is/'; a far.json 2>&1 | sed 's/literal .* is/literal N is/'
+f#body/b0: error[E_WIRE]: integer literal N is outside signed 64-bit i64 range
+f#body/b0: error[E_WIRE]: integer literal N is outside signed 64-bit i64 range
+$ s right.json; "$B" compact x.bf
+BAIFAI compiled 164 bytes -> x.bf
+module m
+fn f (i) -> i = (w+ $0 -9223372036854775808)

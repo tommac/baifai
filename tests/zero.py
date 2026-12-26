@@ -152,7 +152,8 @@ def run(argv, limit, cwd=ROOT, stdin=subprocess.DEVNULL, env=None):
     A program that holds more than MEMORY bytes is stopped, which counts as `memory`"""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         cap = lambda: resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(limit), math.ceil(limit) + 1))
-        child = subprocess.Popen([*argv, *WHOLE.get(argv[0], [])], cwd=cwd, stdin=stdin, stdout=out, stderr=err, preexec_fn=cap, env=env)
+        whole = [] if argv[1:2] == ["serve"] else WHOLE.get(argv[0], [])  # `serve` takes no options: its requests ask for everything themselves
+        child = subprocess.Popen([*argv, *whole], cwd=cwd, stdin=stdin, stdout=out, stderr=err, preexec_fn=cap, env=env)
         full, wait = False, 0.001
         try:
             while not (found := os.wait4(child.pid, os.WNOHANG))[0]:
@@ -280,7 +281,7 @@ def daemon(rust, free, limit):
 
 
 def apps(rust, free, limit):
-    """`app-build` in one folder again and again, so that the cache counts; the modules it reports and the cache file"""
+    """`app-build` in one folder again and again, so that the cache counts; the modules it reports, the cache file and the files for other languages"""
     bad = 0
     with tempfile.TemporaryDirectory(prefix="zero-") as t:
         at = [pathlib.Path(t).resolve() / n / "app" for n in ("rust", "free")]
@@ -300,7 +301,8 @@ def apps(rust, free, limit):
                     report = {"text": (r[1] + r[2]).decode(errors="replace")}
                 cache = o / "out/.baifai-app-cache.json"
                 keep = json.loads(cache.read_bytes()) if cache.exists() else {}
-                got.append((r[0], report.get("modules"), report.get("cached"), [d["code"] for d in report.get("diagnostics", [])], sorted(keep), keep.get("modules"), keep.get("root_program_id")))
+                made = [(str(pathlib.Path(f).relative_to(o)), hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest()) for f in report.get("emitted_files", [])]
+                got.append((r[0], report.get("modules"), report.get("cached"), [d["code"] for d in report.get("diagnostics", [])], sorted(keep), keep.get("modules"), keep.get("root_program_id"), made))
             same = got[0] == got[1]
             bad += not same
             print(f"{'same' if same else 'DIFFERENT':10} exit {got[0][0]}/{got[1][0]}  app-build: {name}" + ("" if same else f"\n    {got[0]}\n    {got[1]}"), flush=True)

@@ -2048,9 +2048,13 @@ impl NodeChecker<'_> {
                             coord,
                         );
                     }
+                    let missing = match target {
+                        CallTarget::Node(id) => format!("#{}", &id.to_hex()[..12]),
+                        _ => format!("{target:?}"),
+                    };
                     self.diagnostics.push(self.diag(
                         "E_NAME",
-                        format!("call targets missing node {target:?}"),
+                        format!("call targets missing node {missing}"),
                         coord.clone(),
                     ));
                     return (Type::Unknown, pure);

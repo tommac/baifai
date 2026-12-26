@@ -13,7 +13,7 @@ import argparse, collections, json, os, pathlib, random, sys, tempfile
 import zero
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NAMES = ["f%d", "é%d", "a.b%d", 'z"%d', "\n%d", "😀%d", "%d", "self%d", "\\u%d", "ÿ%d"]
+NAMES = ["f%d", "é%d", "a.b%d", "z'%d", "\u2028%d", "😀%d", "%dz", "self%d", "\\u%d", "ÿ%d"]
 POOL = ["i64", {"list": "i64"}, {"tuple": ["i64", {"list": "str"}]}, {"tuple": []}, {"sum": ["unit", "i64"]}, {"map": ["str", {"sum": ["str", "bytes"]}]}]
 PROGRAM = """fn below(I I)->B:(< $0 $1)
 fn most(I I)->B:(<= $0 $1)

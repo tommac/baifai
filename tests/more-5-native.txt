@@ -1,0 +1,237 @@
+Native programs: faults, files that are returned, servers and modules that make no program. Replayed like tests/native.txt.
+
+=== a fault is answered by cli_crash wherever it happens, also in a function that calls nothing
+--- cli.bfc
+!bf2 cli
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):
+  (case (list_len $0)
+    (1 (tup 0 (list FW) "no fault\n" ""))
+    (2 (if (== (get_or $0 1 "") "div") (tup (/ 1 (- (list_len $0) 2)) (list FW) "" "") (tup (+ 9223372036854775807 (list_len $0)) (list FW) "" "")))
+    (_ (match (list_get $0 7) ((_) (tup (@half (list_len $0)) (list FW) "" "")) ((s) (tup 0 (list FW) s "")))))
+fn half(I)->I ? (> $0 100):(/ $0 2)
+--- leaf.bfc
+!bf2 leaf
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(if (> (list_len $0) 1) (tup (/ 1 (- (list_len $0) 2)) (list FW) "" "") (tup 2 (list FW) "usage\n" ""))
+--- server.bfc
+!bf2 server
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "" "")
+fn serve_init()->I:(@first 8)
+fn first(I)->I:(if (> $0 9) (/ $0 (- $0 $0)) $0)
+fn serve_line(I S)->(* I [FW] S):(if (== $1 "\n") (tup (/ $0 (- (str_len $1) 1)) (list FW) "") (tup (+ $0 1) (list FW) $1))
+--- end
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW) (str_concat "instead: " (str_concat $1 "\n")) "")
+$ for f in cli leaf; do for e in '' end; do cat $f.bfc $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; for x in '' div add '1 2'; do ./p $x; echo "exit $?"; done; done; done
+ok
+no fault
+exit 0
+E_DIV_ZERO: division by zero
+exit 3
+E_OVERFLOW: i64 overflow
+exit 3
+E_PRECONDITION: precondition violated
+exit 3
+ok
+no fault
+exit 0
+instead: E_DIV_ZERO: division by zero
+exit 9
+instead: E_OVERFLOW: i64 overflow
+exit 9
+instead: E_PRECONDITION: precondition violated
+exit 9
+ok
+usage
+exit 2
+E_DIV_ZERO: division by zero
+exit 3
+E_DIV_ZERO: division by zero
+exit 3
+exit 1
+ok
+usage
+exit 2
+instead: E_DIV_ZERO: division by zero
+exit 9
+instead: E_DIV_ZERO: division by zero
+exit 9
+exit 1
+$ for k in 8 10; do for e in '' end; do sed "s/first 8/first $k/" server.bfc | cat - $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; printf 'one\n\ntwo\n' | ./p serve; echo "exit $?"; done; done
+ok
+one
+E_DIV_ZERO: division by zero
+exit 3
+ok
+one
+instead: E_DIV_ZERO: division by zero
+two
+exit 0
+ok
+E_DIV_ZERO: division by zero
+exit 3
+ok
+instead: E_DIV_ZERO: division by zero
+exit 9
+=== endless recursion, and an answer to it that never ends either
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn deep(I)->I eff(diverge):(sadd 1 (@deep (sadd $0 1)))
+fn cli_main([S])->(* I [FW] S S) eff(diverge):(tup (@deep 0) (list FW) "" "")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] S) eff(diverge):(if (== $1 "deep\n") (tup (@deep 0) (list FW) "") (tup $0 (list FW) $1))
+--- once
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW) (str_concat $1 " (answered)\n") "")
+--- twice
+fn cli_crash([S] S)->(* I [FW] S S) eff(diverge):(tup (@deep 0) (list FW) $1 "")
+$ for e in once twice; do cat m.bfc $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; ./p; echo "exit $?"; printf 'one\ndeep\ntwo\n' | ./p serve; echo "exit $?"; done
+ok
+E_STACK: too many nested calls (answered)
+exit 9
+one
+E_STACK: too many nested calls (answered)
+two
+exit 0
+ok
+E_STACK: too many nested calls
+E_STACK: too many nested calls
+exit 3
+one
+E_STACK: too many nested calls
+E_STACK: too many nested calls
+exit 3
+=== a returned file with a name that no file can have: nothing is stored, and no folder is made
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW (tup "first" b"31") (tup (get_or $0 1 "") b"32") (tup "last" b"33")) "stored\n" "")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow files x.bf "$R" p; chmod +x p; for n in @tyr:log @Try:log @lock:log @old:@log @try:@old:log @ '' new/ new/. ..; do mkdir d; (cd d; ../p "$n"; echo "exit $?"; ls -A); rmdir d; done
+ok
+E_IO: cannot write '@tyr:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@Try:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@lock:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot rename '@old:@log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@try:@old:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '': E_PATH: not a writable path
+exit 1
+E_IO: cannot write 'new/': E_PATH: not a writable path
+exit 1
+E_IO: cannot write 'new/.': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '..': E_PATH: not a writable path
+exit 1
+$ for n in ./@log @try:log @try:new/ @old:log new/log; do mkdir d; (cd d; ../p "$n"; echo "exit $?, $(find . -type f | sort | tr '\n' ' ')"); mv d "done$((k=k+1))"; done
+stored
+exit 0, ./@log ./first ./last 
+stored
+exit 0, ./first ./last ./log 
+stored
+exit 0, ./first ./last 
+stored
+exit 0, ./first ./last 
+stored
+exit 0, ./first ./last ./new/log 
+$ mkdir shut; chmod 500 shut; echo text > file; for n in shut/log shut/a/b/log @try:shut/a/log file/a/log; do ./p "$n"; echo "exit $?"; done; chmod 700 shut; ls shut; cat file
+E_IO: cannot write 'shut/log': Permission denied (os error 13)
+exit 1
+E_IO: cannot write 'shut/a/b/log': Permission denied (os error 13)
+exit 1
+stored
+exit 0
+E_IO: cannot write 'file/a/log': Not a directory (os error 20)
+exit 1
+text
+=== what cli_crash returns for a line of a server: its files are stored, and its text for standard error is written
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "" "")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] S):(tup (+ $0 1) (list FW (tup (if (== $1 "@log\n") "@log" "count") (str_to_bytes (i64_to_str $0)))) (i64_to_str (/ 12 (- (str_len $1) 4))))
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW (tup (if (== (get_or $0 2 "") "bad\n") "dir/" "why") (str_to_bytes $1))) (str_concat "no: " (str_concat $1 "\n")) "one line failed\n")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow files x.bf "$R" p; chmod +x p; for l in one @log bad; do printf 'fine 1\n%s\nfine 2\n' $l | ./p serve 2>err; echo; echo "exit $?, $(cat err) $(cat count) $(ls)"; done
+ok
+4no: E_DIV_ZERO: division by zero
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+4no: E_IO: cannot write '@log': E_PATH: not a writable path
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+4no: E_IO: cannot write 'dir/': E_PATH: not a writable path
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+=== a server needs both of its functions, and an input
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "this is cli_main\n" "")
+fn serve_init()->[I]:(list I)
+fn serve_line([I] S)->(* [I] [FW] S):(tup $0 (list FW) $1)
+$ for f in serve_line serve_lines; do sed "s/serve_line/$f/" m.bfc > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; echo "exit $?"; done
+ok
+exit 0
+ok
+E_NATIVE: serve_init needs a function serve_line([I] S)->(* [I] [(* S Bytes)] Bytes), which gets the state that it makes and a line of the input
+the program of an earlier build is now p.old
+exit 1
+$ mv p.old p; chmod +x p; echo one | ./p serve; echo "exit $?"; ./p serve </dev/null; echo "exit $?"; ./p serve <&-; echo "exit $?"; ./p serve < .; echo "exit $?"
+one
+exit 0
+exit 0
+E_IO: cannot read standard input: Bad file descriptor (os error 9)
+exit 1
+E_IO: cannot read standard input: Is a directory (os error 21)
+exit 1
+=== a module that is not finished, or that is damaged, makes no program
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "pay 100 to Ann\n" "")
+--- hole.bfc
+!bf2 hole
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup (hole 0 I (list_len $0)) (list FW) "" "")
+$ "$B" assemble --allow-partial hole.bfc hole.bf | cut -d' ' -f1,2; "$N" hole.bf "$R" p; echo "exit $?"; "$B" assemble --allow-partial m.bfc m.bf | cut -d' ' -f1,2; "$N" m.bf "$R" p && chmod +x p && ./p
+ok (partial):
+E_NATIVE: native takes a complete module, and this one has holes; `baifai holes` lists them
+exit 1
+ok (complete):
+pay 100 to Ann
+$ sed 's/pay 100/pay 900/' m.bf > bad.bf; cmp -s m.bf bad.bf || echo damaged; "$N" bad.bf "$R" p; echo "exit $?"; "$B" run bad.bf; "$N" m.bf bad.bf p; echo "exit $?"; ls
+damaged
+E_MODULE_INTEGRITY: module payload failed SHA-256 integrity verification
+the program of an earlier build is now p.old
+exit 1
+error[E_MODULE_INTEGRITY]: module payload failed SHA-256 integrity verification
+E_MODULE_INTEGRITY: module payload failed SHA-256 integrity verification
+exit 1
+bad.bf
+hole.bf
+hole.bfc
+m.bf
+m.bfc
+p.old

@@ -11,6 +11,7 @@ REGISTRY = Path("evolution/code_library_feedback.json")
 LIBRARY_PREFIX = "codeLibrary/"  # evidence paths with this prefix are inside the code library
 NOT_CHECKED = "not checked: the code library (tommac/baifai-library) is not next to this checkout"
 ITERATIONS = Path("evolution/ITERATIONS.md")
+ENTRIES = Path("evolution/ledger")
 
 
 def require(condition, message):
@@ -38,16 +39,28 @@ def located(root, lib, relative):
     return root / relative
 
 
-def iteration_rows(root):
-    lines = [line.strip() for line in (root / ITERATIONS).read_text().splitlines()
-             if line.strip().startswith("|")]
-    require(len(lines) >= 3, "ITERATIONS.md table is missing entries")
+def table_rows(path):
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip().startswith("|")]
+    require(len(lines) >= 3, f"{path.name}: the table is missing entries")
     rows = []
     for line in lines[2:]:
         cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip("|"))]
-        require(len(cells) == 4 and all(cells), f"malformed ITERATIONS.md row: {line}")
+        require(len(cells) == 4 and all(cells), f"malformed {path.name} row: {line}")
         rows.append(dict(iteration=cells[0], evidence=cells[1],
                          proposal_and_test=cells[2], status=cells[3]))
+    return rows
+
+
+def iteration_rows(root):
+    """The ledger: the table ITERATIONS.md, and one file for each entry since 26 December 2026."""
+    rows = table_rows(Path(root) / ITERATIONS)
+    named = {row["iteration"] for row in rows}
+    for path in sorted((Path(root) / ENTRIES).glob("*.md")):
+        entry = table_rows(path)
+        require(len(entry) == 1, f"{path.name}: a file of the ledger has one entry")
+        require(entry[0]["iteration"] not in named, f"{path.name}: the ledger has an entry of this name")
+        named.add(entry[0]["iteration"])
+        rows += entry
     return rows
 
 

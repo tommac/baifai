@@ -201,12 +201,14 @@ fn multi_version_coexistence_and_patch_block_and_graph_query() {
         expect_holes: vec![],
         operations: vec![
             PatchOperation::PatchBlock {
+                preserve_old_callers: false,
                 target: "fn.beta".to_owned(),
                 region: "body".to_owned(),
                 block: 0,
                 replacement: json!({"t": ["ret", 77]}),
             },
             PatchOperation::PatchBlock {
+                preserve_old_callers: false,
                 target: "test.beta".to_owned(),
                 region: "body".to_owned(),
                 block: 0,
@@ -276,6 +278,7 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
             hole_id: 0,
         }],
         operations: vec![PatchOperation::FillHole {
+            preserve_old_callers: false,
             target: "inc_bounded".to_owned(),
             hole_id: 0,
             insts: vec![],
@@ -290,6 +293,7 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
             hole_id: 0,
         }],
         operations: vec![PatchOperation::FillHole {
+            preserve_old_callers: false,
             target: "inc_bounded".to_owned(),
             hole_id: 0,
             insts: vec![json!([50, "add", "$0", i64::MAX])],
@@ -304,6 +308,7 @@ fn daemon_eval_candidates_tournament_selects_proven_hole_synthesis() {
             hole_id: 0,
         }],
         operations: vec![PatchOperation::FillHole {
+            preserve_old_callers: false,
             target: "inc_bounded".to_owned(),
             hole_id: 0,
             insts: vec![json!([50, "add", "$0", 1])],
