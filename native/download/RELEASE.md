@@ -14,7 +14,7 @@ Programs written for 2.0.1 need no change, and their IDs stay the same.
 - **`app-serve`:** BAIFAI can't listen on a socket yet.
 - **External proof solvers:** `verify --smt-solver` is refused, and a solver such as `z3` on your path is not used. `verify --emit-smt2` still prints the queries.
 - **Other options that start a program:** `app-build --page-host`, `sync --verify-binary`, `evolve gate`, `evolve sign-manifest`, `evolve score --auto-promote`, `evolve report --submit` and `evolve propose --submit-pr` are refused.
-- **Very large programs:** running one takes more memory than with the Rust command, so it can end with `E_RESOURCE` where that one finishes.
+- **Very large programs:** running one takes more memory than with the Rust command, so it can end with `E_RESOURCE` where that one finishes. Proving one can take several times as long.
 - **Step counts of the compiler:** `compile_steps` and `contract_steps` are 0, and `--max-steps` limits only the programs you run.
 - **`bindgen`:** it writes other host files than the Rust command does.
 
