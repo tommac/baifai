@@ -1,5 +1,5 @@
 {
-  "about": "Programs with a known verdict. evolution/check_build.py runs them on every rebuild, which the promotion gate starts, and tests/proof_soundness.rs runs them on every test. An accepted program marked \"guest_verifier\": \"unproven\" needs a proof that toolchain/verifier.bfc doesn't have yet. \"costly\" means that it has the proof, but may reach the step limit when it is interpreted. `tests/zero.py --controls` checks those with the compiled program. Add the smallest program for each false proof found. Never delete one to make a build pass.",
+  "about": "Programs with a known verdict. evolution/check_build.py runs them on every rebuild, which the promotion gate starts, and tests/proof_soundness.rs runs them on every test. An accepted program marked \"guest_verifier\": \"unproven\" needs a proof that toolchain/verifier.bfc doesn't have yet. \"costly\" means that it has the proof, but may reach the step limit when it is interpreted. `tests/zero.py --controls` checks those with the compiled program. \"guard\" gives the functions that the operator allows to perform an effect, as `--guard EFFECT=ID`. Add the smallest program for each false proof found. Never delete one to make a build pass.",
   "refuse": [
     {"name": "mask_other_block", "expect": ["E_COUNTEREXAMPLE"],
      "why": "f(true, true, 4) divides by zero. The mask reduction read a value in the wrong block.",
@@ -210,7 +210,13 @@
      "source": "fn s(I I)->I ? (>= $0 0) ! (>= $ret 0):(sadd $0 1)\nfn f(Bytes)->I:(fold $0 -1 @s)"},
     {"name": "bytes_fold_result_255", "expect": ["E_TOTAL_UNPROVEN", "E_COUNTEREXAMPLE"],
      "why": "The result of the last step can be 255.",
-     "source": "fn s(I I)->I ? (& (>= $1 0) (<= $1 255)) ! (== $ret $1):$1\nfn f(Bytes)->I ! (<= $ret 254):(fold $0 0 @s)"}
+     "source": "fn s(I I)->I ? (& (>= $1 0) (<= $1 255)) ! (== $ret $1):$1\nfn f(Bytes)->I ! (<= $ret 254):(fold $0 0 @s)"},
+    {"name": "guard_second_function", "guard": {"net": "f3d6089adfe8434994c667faf990a727d9aba96c8baf1f5043d39c31b6b1d6b3"}, "expect": ["E_EFFECT_UNGUARDED"],
+     "why": "The operator has read send and allows it. Nobody has read shell, which starts a program. A guard by the name of the function that decides once let both pass if each asked.",
+     "source": "fn may(S)->B:(== $0 \"https://ok.example\")\nfn send(S Bytes)->(+ S Bytes) eff(net) ? (@may $0):(net_call $0 $1)\nfn go(S Bytes)->B eff(net):(if (@may $0) (match (@send $0 $1) ((e) false) ((b) true)) false)\nfn shell()->(+ S Bytes) eff(net):(net_call \"@proc:/bin/sh\" b\"\")"},
+    {"name": "guard_changed_function", "guard": {"net": "f3d6089adfe8434994c667faf990a727d9aba96c8baf1f5043d39c31b6b1d6b3"}, "expect": ["E_EFFECT_UNGUARDED"],
+     "why": "send without its condition isn't the function that the operator has read, so its id is another one.",
+     "source": "fn may(S)->B:(== $0 \"https://ok.example\")\nfn send(S Bytes)->(+ S Bytes) eff(net):(net_call $0 $1)\nfn go(S Bytes)->B eff(net):(if (@may $0) (match (@send $0 $1) ((e) false) ((b) true)) false)"}
   ],
   "accept": [
     {"name": "mask_same_block",
@@ -311,6 +317,9 @@
      "source": "fn m(I)->I:(band $0 15)\nfn p(I)->B:(> $0 9)\nfn s(I I)->I:(sadd $0 $1)\nfn a(Bytes)->[I]:(map $0 @m)\nfn b(Bytes)->[I]:(filter $0 @p)\nfn c(Bytes)->I:(fold $0 0 @s)\nfn d(Bytes)->[I]:(scan $0 0 @s)"},
     {"name": "bytes_fold_range",
      "why": "A step over bytes gets an integer from 0 to 255, and the last one can be the result.",
-     "source": "fn s(I I)->I ? (& (>= $1 0) (<= $1 255)) ! (== $ret $1):$1\nfn f(Bytes)->I ! (& (>= $ret 0) (<= $ret 255)):(fold $0 0 @s)"}
+     "source": "fn s(I I)->I ? (& (>= $1 0) (<= $1 255)) ! (== $ret $1):$1\nfn f(Bytes)->I ! (& (>= $ret 0) (<= $ret 255)):(fold $0 0 @s)"},
+    {"name": "guard_named_function", "guard": {"net": "f3d6089adfe8434994c667faf990a727d9aba96c8baf1f5043d39c31b6b1d6b3"},
+     "why": "The only function that performs the effect is the one that the operator names, and its callers prove its condition.",
+     "source": "fn may(S)->B:(== $0 \"https://ok.example\")\nfn send(S Bytes)->(+ S Bytes) eff(net) ? (@may $0):(net_call $0 $1)\nfn go(S Bytes)->B eff(net):(if (@may $0) (match (@send $0 $1) ((e) false) ((b) true)) false)"}
   ]
 }

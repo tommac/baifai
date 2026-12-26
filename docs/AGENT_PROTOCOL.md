@@ -5,9 +5,9 @@
 ```text
 baifai schema [--pretty] [--json]
 baifai assemble WIRE.(bf2.json|bfc) OUT.bf [--allow-partial] [--verify] [--strict-total] [--json]
-baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--guard EFFECT=FN]... [--json]
+baifai build-total WIRE.(bfc|bf2.json) OUT.bf [--guard EFFECT=ID]... [--json]
 baifai compact MODULE.bf [--json]
-baifai check MODULE.bf [--strict-total [--guard EFFECT=FN]...] [--json]
+baifai check MODULE.bf [--strict-total [--guard EFFECT=ID]...] [--json]
 baifai inspect MODULE.bf [--compact|--source] [--json]
 baifai holes MODULE.bf [--json]
 baifai verify MODULE.bf [--emit-smt2] [--smt-solver BIN] [--max-cases N]

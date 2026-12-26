@@ -19,7 +19,7 @@ use baifai::evolve::{
 };
 use baifai::faults::plant_faults;
 use baifai::genes::{load_and_validate_gene_dir, load_gene_catalog, GeneClass, LoadedGene};
-use baifai::ir::{Effect, Module, VerificationCert};
+use baifai::ir::{Effect, Module, NodeId, VerificationCert};
 use baifai::serve::run_stdio_daemon;
 use baifai::verify::{
     emit_smt2_for_node, refuted_diagnostics, verify_module, verify_total_proof_gate, VerifyOptions,
@@ -321,9 +321,9 @@ enum Command {
         /// Enforce Zero-Crash Proof-Carrying Total Gate (forbids holes/diverge, requires 100% deductive Proven & passing tests, embeds FLAG_TOTAL_PROVEN).
         #[arg(long)]
         strict_total: bool,
-        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         /// Explicitly activate one or more Gene Capsule slugs (in addition to any synced strain).
         #[arg(long = "gene")]
         genes: Vec<String>,
@@ -342,10 +342,10 @@ enum Command {
     BuildTotal {
         wire: PathBuf,
         output: PathBuf,
-        /// Require permission for an effect: `net=@may_send` refuses a function that performs `net`
-        /// unless its precondition calls `@may_send` with its own arguments. An id pins the function.
-        #[arg(long = "guard", value_name = "EFFECT=FN", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name the only function that may perform an effect, by its id: `net=6b1f...`. The gate then
+        /// refuses `net` anywhere else. Repeat it for each function that may.
+        #[arg(long = "guard", value_name = "EFFECT=ID", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         #[arg(long = "gene")]
         genes: Vec<String>,
         #[arg(long, default_value = "genes")]
@@ -382,9 +382,9 @@ enum Command {
         /// Also enforce the Zero-Crash Proof-Carrying Total Gate on this `.bf` module.
         #[arg(long)]
         strict_total: bool,
-        /// Require permission for an effect, such as `net=@may_send`. Needs `--strict-total`.
-        #[arg(long = "guard", value_name = "EFFECT=FN", requires = "strict_total", value_parser = parse_guard)]
-        guards: Vec<(Effect, String)>,
+        /// Name a function that may perform an effect, by its id: `net=6b1f...`. Needs `--strict-total`.
+        #[arg(long = "guard", value_name = "EFFECT=ID", requires = "strict_total", value_parser = parse_guard)]
+        guards: Vec<(Effect, NodeId)>,
         #[command(flatten)]
         cache: CacheArgs,
     },
@@ -945,15 +945,18 @@ fn render_check_result(
     }
 }
 
-fn parse_guard(text: &str) -> Result<(Effect, String), String> {
-    let (effect, guard) = text
+fn parse_guard(text: &str) -> Result<(Effect, NodeId), String> {
+    let (effect, id) = text
         .split_once('=')
-        .ok_or("expected EFFECT=FN, such as net=@may_send")?;
+        .ok_or("expected EFFECT=ID, with the id of the only function that may perform it")?;
     let effect = Effect::ALL
         .into_iter()
         .find(|e| *e != Effect::Diverge && e.as_str() == effect)
         .ok_or_else(|| format!("unknown effect '{effect}'"))?;
-    Ok((effect, guard.to_owned()))
+    let id = NodeId::from_hex(id).map_err(|_| {
+        "expected an id of 64 hexadecimal digits after '=', because a name can mean any function"
+    })?;
+    Ok((effect, id))
 }
 
 fn execute(cli: Cli) -> Result<ExitCode, Vec<Diagnostic>> {

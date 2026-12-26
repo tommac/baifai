@@ -1,6 +1,7 @@
 !bf2 native
 ; Backend: a checked BAIFAI module in, a signed macOS ARM64 program out. No C, assembler or linker takes part.
-;   native [--fault|--names|--plain] APP.bf RUNTIME.bf OUT
+;   native [--fault|--names|--plain] [--allow PERMISSION,...] APP.bf RUNTIME.bf OUT
+; A program may do only what `--allow` grants it here: io.out, fs.read, clock, rand, net, fs.write, proc (start programs) and files (store the files it returns).
 ; RUNTIME.bf is toolchain/native_rt.bfc, compiled. APP.bf has cli_main and may have serve_init and serve_line, and cli_crash([S] S):
 ; what a fault in one of these prints, given the arguments, or "serve" and the line of input, and the text of the fault. Without it a fault prints
 ; its text and ends the program with 3. --fault puts the runtime's fault.step and fault.quit in place of step and quit: a disk that fails, or kills
@@ -395,8 +396,8 @@ type F = (* I [I] I [R])
 type FS = (* [Ty] {Ty I} [I] [V] [J])
 ; one module: types, words of its strings, of its bytes, nodes by id, raw.* by id
 type M = (* [I] [I] [I] {Bytes I} {Bytes I})
-; nodes of the program and then the runtime, how many are the program's, modules, nodes by name
-type Cx = (* [Node] I [M] {S I})
+; nodes of the program and then the runtime, how many are the program's, modules, nodes by name, what the program may do
+type Cx = (* [Node] I [M] {S I} I)
 ; module, arguments, number of the block's first parameter, node, does a recursive call pass a measure, type of the result, calls that may still be put in line
 type FE = (* I [V] I I B I I)
 
@@ -542,11 +543,12 @@ fn raw(FS Cx FE I [V] I)->FS:
       (32 (@nil (@jt $0 201 25 0 $4 0) 2))
       (33 (let ((k (@named $1 "app.cli_crash"))) (if (< k 0) (@al $0 (tup 3 0 $5)) (@jp $0 96 k (@passes $1 k) $4 $5))))
       (25 (@nil (@jt $0 216 0 0 $4 0) 2))
+      (35 (@al $0 (tup 3 (.4 $1) 2)))
       (_ (@al $0 (tup 3 (if (>= (@named $1 (if (== $3 34) "app.cli_crash" "app.serve_line")) 0) 1 0) 1)))))
 fn passes(Cx I)->I:(if (> (list_len (get_or (.4 (@node $0 $1)) 0 (list Blk))) 0) 2 0)
 fn raws()->[S]:
   (list S "raw.base" "raw.hp" "raw.sethp" "raw.setlim" "raw.fp" "raw.ld8" "raw.ld4" "raw.ld1" "raw.st8" "raw.st4" "raw.st1" "raw.copy" "raw.cmp" "raw.svc" "raw.at" "raw.al" "raw.wb" "raw.ws" "raw.bw" "raw.sw" "raw.cli" "raw.init" "raw.line" "raw.has" "raw.lda8" "raw.stl8" "raw.ctz" "raw.rev" "raw.q16" "raw.eq16" "raw.cp16"
-    "raw.back" "raw.setsl" "raw.crash" "raw.hasc")
+    "raw.back" "raw.setsl" "raw.crash" "raw.hasc" "raw.may")
 
 fn tyof(I [I])->I:(@n $1 $0)
 fn edge(Edge FS FE)->E:(tup (.0 $0) (map (.1 $0) @vo $1 $2))
@@ -1188,7 +1190,44 @@ fn macho(Bytes Bytes)->Bytes:
         (cd (fold (list I 0xfade0cc0 sl 1 0 20 0xfade0c02 dl 0x20400 0x20002 95 88 0 np end 0x2002000c 0 0 0 0 0 0 0 0 0 end 0 1) b"" @be4)))
     (@cat3 img (@cat cd (@name "baifai" 7)) (fold (range 0 np) b"" @page img k)))
 
-; ---- 7. Command ----
+; ---- 7. What the program may do ----
+; Only what it was granted when it is built. The first six permissions are effects. They stand in instructions, so a program that can reach one without its
+; permission is refused here. The last two only the run can tell: starting a program is `net_call` with a text that begins with "@proc:", and the files that
+; cli_main, serve_line and cli_crash return are stored by the runtime. So the runtime asks raw.may. Permission k is bit k, as effects are in the module format.
+fn permissions()->[S]:(list S "" "io.out" "fs.read" "clock" "rand" "net" "fs.write" "proc" "files")
+; $0: where the next name starts, the permissions so far or -1; $1 a place in $2, the names with a comma behind each
+fn grant((* I I) I Bytes)->(* I I):
+  (if (!= (@u8 $2 $1) 44) $0
+    (let ((k (fold (range 1 8) 0 @same (@permissions) (@text (@slice $2 (.0 $0) $1))))) (tup (+ $1 1) (if (| (< (.1 $0) 0) (== k 0)) -1 (bor (.1 $0) (shl 1 k))))))
+fn does(I Inst)->I:(bor $0 (case (.1 $1) (112 2) (115 4) (113 8) (114 16) (116 32) ((117 118 119) 64) (_ 0)))
+fn does_b(I Blk)->I:(fold (.4 $1) $0 @does)
+fn called(Bytes (* Bytes Bytes) Bytes)->Bytes:(if (== (.1 $1) $2) (.0 $1) $0)
+fn does_r(I [Blk])->I:(fold $1 $0 @does_b)
+; What the run can reach, by the calls in the module: the code that is written has fewer functions, because short ones are put in line.
+fn hop(Q Inst Cx I)->Q:
+  (if (| (!= (.1 $1) 96) (== (.2 $1) 1)) $0
+    (let ((t (get_or (.3 (@mod $2 0)) (if (== (.2 $1) 0) (.4 $1) (get_or (.3 (@node $2 $3)) (.3 $1) b"")) -1))) (if (< t 0) $0 (@visit $0 t))))
+fn hop_b(Q Blk Cx I)->Q:(fold (.4 $1) $0 @hop $2 $3)
+fn hop_r(Q [Blk] Cx I)->Q:(fold $1 $0 @hop_b $2 $3)
+fn hops(Q Cx I)->[I] ~ (clamp (- (+ (list_len (.0 $1)) 1) $2) 0 1000000):
+  (if (>= $2 (list_len (.0 $0))) (.0 $0) (let ((k (@n (.0 $0) $2))) (@hops (fold (.4 (@node $1 k)) $0 @hop_r $1 k) $1 (+ $2 1))))
+fn hop_from(Q S Cx)->Q:(let ((i (@named $2 $1))) (if (< i 0) $0 (@visit $0 i)))
+; the names of the functions $1 that do $4 themselves
+fn doers(S I Cx [(* Bytes Bytes)] I)->S:
+  (let ((nd (@node $2 $1)) (n (fold $3 b"" @called (.0 nd))))
+    (if (== (band (fold (.4 nd) 0 @does_r) $4) 0) $0 (str_concat $0 (str_concat (if (== $0 "") "" ", ") (if (== n b"") "a function without a name" (@text n))))))
+; permission $1: what is missing with who needs it, and the whole list to grant
+fn lacks((* S S) I [I] Cx [(* Bytes Bytes)])->(* S S):
+  (let ((p (get_or (@permissions) $1 "")) (has (!= (band (.4 $3) (shl 1 $1)) 0)) (w (if (| has (& (== $1 5) (!= (band (.4 $3) 128) 0))) "" (fold $2 "" @doers $3 $4 (shl 1 $1)))) (no (!= w "")))
+    (tup (if no (str_concat (.0 $0) (str_concat (if (== (.0 $0) "") "" "; ") (str_concat p (str_concat " in " w)))) (.0 $0))
+      (if (| no has) (str_concat (.1 $0) (str_concat (if (== (.1 $0) "") "" ",") p)) (.1 $0))))
+fn granted(Cx [(* Bytes Bytes)])->(+ S B):
+  (let ((f (@hops (fold (list S "app.cli_main" "app.serve_init" "app.serve_line" "app.cli_crash") (tup (list I) (map_new I B)) @hop_from $0) $0 0)) (l (fold (range 1 8) (tup "" "") @lacks f $0 $1)))
+    (if (== (.0 l) "") (ok true)
+      (err (str_concat "E_CAPABILITY: the program does more than it may: " (str_concat (.0 l) (str_concat ". If it may, build it with --allow " (str_concat (.1 l)
+        (if (== (.0 (@lacks (tup "" "") 5 f $0 $1)) "") "" " (with proc in place of net if it starts programs)"))))))))
+
+; ---- 8. Command ----
 fn lay((* [I] Bytes) Bytes)->(* [I] Bytes):(tup (list_push (.0 $0) (bor (shl (bytes_len $1) 34) (+ 4096 (bytes_len (.1 $0))))) (@cat (.1 $0) $1))
 fn index((* {Bytes I} I) Node)->(* {Bytes I} I):(tup (map_put (.0 $0) (.0 $1) (.1 $0)) (+ (.1 $0) 1))
 fn text(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
@@ -1209,34 +1248,50 @@ fn enter((* {I I} I) F)->(* {I I} I):(tup (map_put (.0 $0) (.0 $1) (.1 $0)) (+ (
 fn nameof({I S} S {S I})->{I S}:(let ((k (get_or $2 $1 -1))) (if (< k 0) $0 (map_put $0 k $1)))
 fn nmline(Bytes F {I I} [I] I {I S})->Bytes:
   (@cat3 $0 (str_to_bytes (str_concat (i64_to_str (+ 1024 (* 4 (@n $3 (@labof (.0 $1) $2))))) (str_concat " " (get_or $5 (.0 $1) "?")))) b"0a")
-fn build2(Mod Mod I)->Bytes:
-  (let ((fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
+; $2: 1 --fault, 2 --names, 3 --plain, and 8 times what the program may do
+fn build2(Mod Mod I)->(+ S Bytes):
+  (let ((how (band $2 7)) (may (ushr $2 3)) (fs0 (tup (list Ty) (map_new Ty I) (list I) (list V) (list J))) (fs1 (.0 (fold (list Ty (tup 0 (list I)) (tup 1 (list I)) (tup 2 (list I)) (tup 3 (list I)) (tup 4 (list I))) (tup fs0 (list I)) @num)))
         (t0 (fold (.0 $0) (tup fs1 (list I)) @num)) (t1 (fold (.0 $1) (tup (.0 t0) (list I)) @num)) (z (list I))
         (d0 (fold (.1 $0) (tup z (@zeros b"" 16)) @lay)) (d1 (fold (.2 $0) (tup z (.1 d0)) @lay)) (d2 (fold (.1 $1) (tup z (.1 d1)) @lay)) (d3 (fold (.2 $1) (tup z (.1 d2)) @lay))
         (na (list_len (.3 $0))) (ia (.0 (fold (.3 $0) (tup (map_new Bytes I) 0) @index))) (ir (.0 (fold (.3 $1) (tup (map_new Bytes I) na) @index)))
-        (is (if (== $2 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
-        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== $2 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
-              (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia)))
+        (is (if (== how 1) (@turn (@turn ir (.4 $1) "step" "fault.step") (.4 $1) "quit" "fault.quit") ir))
+        (cx (tup (fold (.3 $1) (.3 $0) @wn) na (list M (tup (.1 t0) (.0 d0) (.0 d1) ia (if (== how 3) (map_new Bytes I) (fold (.4 $1) (map_new Bytes I) @tune (.4 $1) is))) (tup (.1 t1) (.0 d2) (.0 d3) is (fold (.4 $1) (map_new Bytes I) @rawno (@raws))))
+              (fold (.4 $0) (fold (.4 $1) (map_new S I) @alias "" is) @alias "app." ia) may))
         (roots (map (list S "main" "quit" "gc" "trap" "utrap" "rr" "push" "set") @rtn cx)) (r (@reach (.0 t1) cx (fold roots (tup z (map_new I B)) @visit) 0 (list F))) (fns (.1 r)) (tys (.0 (.0 r)))
+        (_g (if (== how 2) true (@granted cx (.4 $0))?))
         (en (fold fns (tup (map_new I I) 0) @enter)) (ent (.0 en)) (ls (map roots @labof ent)) (e0 (fold fns (tup z (.1 d3)) @emit (tup tys ent (list I (@n ls 2) (@n ls 3) (@n ls 4) (.1 en) (@n ls 6) (+ (.1 en) 1) (@n ls 7) (+ (.1 en) 2)) cx))) (e (tup (@ws (@ws (.0 e0) (@old (@n ls 5))) (@ws (@quick (@n ls 6)) (@qset (@n ls 7)))) (.1 e0)))
         (d4 (@zeros (.1 e) (band (- 0 (bytes_len (.1 e))) 15))) (d5 (@cat d4 (@types tys))) (data (@zeros d5 (band (- 0 (bytes_len d5)) 15))) (si (get_or (.3 cx) "app.serve_init" -1)) (st (if (< si 0) 0 (@outty cx si)))
         (w0 (@start 0 0 0 st ls)) (len (.1 (fold (.0 e) (tup z (list_len w0)) @pos))) (size (@up (* 4 len) 16)) (all (@ws (@start size (bytes_len data) (+ 4096 (bytes_len d4)) st ls) (.0 e))) (lb (.0 (fold all (tup z 0) @pos)))
         (code (.0 (fold all (tup b"" 0) @fix lb))))
-    (if (== $2 2) (fold fns b"" @nmline ent lb 0 (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
-    (if (> (bytes_len data) 0x3f00000) (@name "" (@bug 9)) (@macho (@zeros code (- size (bytes_len code))) data))))
+    (ok (if (== how 2) (fold fns b"" @nmline ent lb 0 (fold (map_keys (.3 cx)) (map_new I S) @nameof (.3 cx)))
+    (if (> (bytes_len data) 0x3f00000) (@name "" (@bug 9)) (@macho (@zeros code (- size (bytes_len code))) data)))))
 fn wn([Node] Node)->[Node]:(list_push $0 $1)
 fn rtn(S Cx)->I:(@rt $1 $0)
 fn labof(I {I I})->I:(get_or $1 $0 -1)
 fn native(Bytes Bytes I)->(+ S Bytes):
-  (let ((a (@decode $0)?) (r (@decode $1)?)) (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (ok (@build2 a r $2))))
+  (let ((a (@decode $0)?) (r (@decode $1)?)) (if (== (fold (.4 a) b"" @find "cli_main") b"") (err "E_NATIVE: the program has no cli_main") (@build2 a r $2)))
 fn load(S)->(+ S Bytes) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "E_IO: cannot read " $0))) ((b) (ok b)))
 fn make(S S I)->(+ S Bytes) eff(fs.read):(let ((a (@load $0)?) (r (@load $1)?)) (@native a r $2))
+; options from place $1 on, added to $2: where the names start and what they ask for, or why not
+fn options([S] I I)->(+ S (* I I)) ~ (clamp (- (list_len $0) $1) 0 1000000):
+  (case (get_or $0 $1 "")
+    ("--fault" (@options $0 (+ $1 1) (bor (band $2 -8) 1)))
+    ("--names" (@options $0 (+ $1 1) (bor (band $2 -8) 2)))
+    ("--plain" (@options $0 (+ $1 1) (bor (band $2 -8) 3)))
+    ("--allow"
+      (let ((t (@cat (str_to_bytes (get_or $0 (+ $1 1) "")) b"2c")) (g (.1 (fold (range 0 (bytes_len t)) (tup 0 0) @grant t))))
+        (if (< g 0) (err "E_USAGE: --allow takes names with commas between them: io.out, fs.read, clock, rand, net, fs.write, proc (start programs), files (store the files it returns)")
+          (@options $0 (+ $1 2) (bor $2 (shl g 3))))))
+    (_ (ok (tup $1 $2))))
+fn failed(S)->(* I [FW] Bytes Bytes):(tup 1 (list FW) b"" (str_to_bytes (str_concat $0 "\n")))
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):
-  (let ((f (case (get_or $0 1 "") ("--fault" 1) ("--names" 2) ("--plain" 3) (_ 0))) (k (if (> f 0) 2 1)))
-    (if (!= (list_len $0) (+ k 3)) (tup 1 (list FW) b"" (str_to_bytes "usage: native [--fault|--names|--plain] APP.bf RUNTIME.bf OUT\n"))
-      (match (@make (get_or $0 k "") (get_or $0 (+ k 1) "") f)
-        ((e) (tup 1 (list FW) b"" (str_to_bytes (str_concat e "\n"))))
-        ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))
+  (match (@options $0 1 0) ((e) (@failed e))
+    ((o)
+      (let ((k (.0 o)))
+        (if (!= (list_len $0) (+ k 3)) (@failed "usage: native [--fault|--names|--plain] [--allow PERMISSION,...] APP.bf RUNTIME.bf OUT")
+          (match (@make (get_or $0 k "") (get_or $0 (+ k 1) "") (.1 o))
+            ((e) (@failed e))
+            ((b) (tup 0 (list FW (tup (get_or $0 (+ k 2) "") b)) b"" b"")))))))
 
 test sha:(do
   (assert (== (@sha256 b"616263" (@K256)) b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
