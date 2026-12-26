@@ -341,6 +341,7 @@ dripstone-grade: $(DRIP)/dripstone $(DRIP)/grade
 	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results.json
 	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results-2.json
 	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results-3.json
+	$(DRIP)/grade $(DRIP)/dripstone $(SQLITE) bench/dripstone bench/dripstone/results-4.json
 
 # The fs.write effect on a real disk: its whole contract, every step killed or failed, and two processes racing for 10,000 names.
 files-check: $(DRIP)/files $(DRIP)/files_fault

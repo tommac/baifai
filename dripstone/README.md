@@ -24,7 +24,7 @@ Any number of processes can use the same directory at once.
 
 ## The language
 
-This is what an agent sees as the tool description, and what `help` prints: 608 `o200k_base` tokens. Questions over related documents have a text of their own, `help relations`, of 1,735 tokens, and the first text says when to ask for it. Until 26 December 2026 both were one text, sent with every request, and [agents did worse with it](../bench/dripstone/README.md#three-manuals) than with the first, short one. Both are written for a model that can hold a dense rule, not for a person skimming.
+This is what an agent sees as the tool description, and what `help` prints: 630 `o200k_base` tokens. Questions over related documents have a text of their own, `help relations`, of 1,735 tokens, and the first text says when to ask for it. Until 26 December 2026 both were one text, sent with every request, and [agents did worse with it](../bench/dripstone/README.md#three-manuals) than with the first, short one. Both are written for a model that can hold a dense rule, not for a person skimming.
 
 ```text
 Dripstone keeps JSON documents by name. Send statements, one a line. A request is one atomic commit: all of it happens or none, and later lines see earlier ones.
@@ -35,7 +35,7 @@ add task/1 visits=1 tags=urgent   add to a number (-1 subtracts), append to a li
 get task/1 task/2   |   del task/1   |   hist task/1
 scan task/ status=open|blocked pri>2 title~login|crash sort -pri,title limit 5 show title,pri   names that start with task/. Tests: = != > >= < <= and ~ (contains, any case); a|b means either; owner=null finds a missing field. -pri is highest first; newest instead of sort is last changed first; from NAME continues a list that was cut
 scan order/ paid=true sum total by customer sort -sum limit 2   also avg F, min F, max F, count; by is optional
-Before a question over related documents, or one that computes, ranks within groups or recurses, send help relations: scan can answer it in one statement, and that text says how.
+Counts, sums, averages, groups and chains of links need only this page. When one question follows names in fields from document to document (orders by their customer's region), ranks within each group or recurses through fields, first send help relations by itself: it shows how one scan answers that.
 find refund policy in note/ limit 5   full text, best first; no other options
 link a REL b   |   unlink a REL b   |   walk a REL depth 3   |   walk b <REL   (backwards: who links to b). A link is not a field: walk finds it, scan does not
 vec NAME [numbers]   |   near [numbers] limit 5
@@ -262,7 +262,8 @@ These sessions used the first manual. Other fresh agents got the same 30 one-req
 
 - **SQL was slightly more accurate.** Over three such runs Dripstone got 870 of 900 right and SQL 883.
 - **Nine Dripstone writes damaged data, and no SQL write did.** All nine came from two small-model sessions that did no thinking. No SQL session skipped thinking, so how SQL would do there is unknown. Five of the nine were a misplaced version check, which is refused since then.
-- **Two repeats, after the manual had grown to 2,243 tokens and after it was split:** Dripstone got 817 and then 850 of 900 right, with 19 and then 3 damaging writes. SQL got 887 in the first repeat and was not run again. After the split the mid-size model got 450 of 450. The small model got 400 of 450, below its 427 in the first run: one session gave no answer, and the manual makes it send `help relations` before simple counts. [All three runs](../bench/dripstone/README.md#three-manuals).
+- **Three later runs of the same tasks:** 817, 850 and 856 of 900 right, with 19, 3 and 3 damaging writes. SQL got 887 in the first of them and was not run on these tasks again. The first came after the manual had grown to 2,243 tokens, the second after it was split, the third after a misleading sentence was corrected. The mid-size model now gets 449 of 450. The small model gets 407, below its 427 in the first run: 39 of its 43 misses are in two sessions that did no thinking.
+- **20 new tasks nobody had seen:** SQL 196 of 200, Dripstone 175, for fewer tokens. Dripstone cannot do two of them in one request: titles in a `walk`, and `hist` with the oldest first. The mid-size model missed a third, because `find` returns documents with any of the words and the manual does not say so. [All runs](../bench/dripstone/README.md#four-runs).
 - **Ten relational tasks through a tool:** both got 40 of 40. Dripstone needed 83 calls against 65 and about 7% more tokens in all.
 
 The models come from one family and the data held only 12 tickets. Dripstone had no joins then. The [full comparison](../bench/dripstone/README.md) has every request, the misses and the limits.
