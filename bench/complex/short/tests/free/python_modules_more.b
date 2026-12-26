@@ -56,8 +56,6 @@ def groups(rows):
     for k, v in rows:
         d[k].append(v)
     return d
-class Way(OrderedDict):
-    pass
 def said(f):
     try:
         return repr(f())

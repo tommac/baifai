@@ -41,6 +41,21 @@ fn alpha(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)) (== $0 95
 fn digit(I)->B:(& (>= $0 48) (<= $0 57))
 fn word_end(Bytes I)->I eff(diverge):(let ((c (@bat $0 $1))) (if (| (@alpha c) (@digit c)) (@word_end $0 (+ $1 1)) $1))
 fn num_end(Bytes I)->I eff(diverge):(if (| (@digit (@bat $0 $1)) (== (@bat $0 $1) 95)) (@num_end $0 (+ $1 1)) $1)
+; is the point at $1 the beginning of a number, as in .25; .5 can be the place 5 of `it` too, but not in a list with commas
+fn dot_num(Bytes I [Tk])->B eff(diverge):
+  (let ((p (@bat $0 (- $1 1))) (e (@num_end $0 (+ $1 1))) (q (@bat $0 e)))
+    (if (| (== e (+ $1 1)) (| (| (@alpha p) (@digit p)) (| (| (== p 41) (== p 93)) (| (== p 125) (| (== p 34) (== p 46)))))) false
+      (if (== q 46) false (if (| (> (- e $1) 2) (| (== q 101) (== q 69))) true (@by_comma $2 (- (list_len $2) 1) 0 false)))))
+; is the point at $1 the end of a number, as in 1.
+fn dot_last(Bytes I [Tk])->B:
+  (let ((n (- (list_len $2) 1)) (q (@bat $0 (+ $1 1)))) (& (& (@digit (@bat $0 (- $1 1))) (== (.0 (@tk $2 n)) 2)) (& (! (& (== (@tx $2 (- n 1)) ".") (! (.2 (@tk $2 n))))) (! (| (| (@digit q) (@alpha q)) (== q 46))))))
+fn dot_zero(B B [Tk])->[Tk]:(if $0 (list_push $2 (tup 2 "0" false $1)) $2)
+; does a comma of the same brackets stand before; the functions that take what to do with each element have places there
+fn by_comma([Tk] I I B)->B eff(diverge):
+  (if (< $1 0) $3 (let ((t (@tx $0 $1)) (o (== (.0 (@tk $0 $1)) 4)))
+    (if (& o (@has (list S ")" "]" "}") t)) (@by_comma $0 (- $1 1) (+ $2 1) $3)
+      (if (& o (@has (list S "(" "[" "{") t)) (if (> $2 0) (@by_comma $0 (- $1 1) (- $2 1) $3) (& $3 (! (& (== t "(") (@has (list S "sort" "sorted" "map" "keep" "filter" "all" "any" "count" "dict" "group" "groupby" "find" "set" "takewhile" "dropwhile") (@tx $0 (- $1 1)))))))
+        (@by_comma $0 (- $1 1) $2 (| $3 (& (& o (== t ",")) (== $2 0))))))))
 ; the place behind the closing quote; $2 counts open braces, inside which a text may stand
 fn text_end(Bytes I I)->I eff(diverge):
   (let ((c (@bat $0 $1)))
@@ -181,13 +196,13 @@ fn lex(Bytes I I I I [Tk] [Ln])->(+ S [Ln]) eff(diverge):
           (if close (@lex $0 (+ $1 1) (+ $2 1) -1 0 (list_new Tk) ls) (@lex $0 (+ $1 1) (+ $2 1) $3 $4 $5 $6))))
       (if (| (== c 32) (== c 13)) (@lex $0 (+ $1 1) $2 $3 $4 $5 $6)
         (if (== c 35) (@lex $0 (@line_end $0 $1) $2 $3 $4 $5 $6)
-          (let ((ind (if (< $3 0) (- $1 (@line_start $0 $1)) $3)) (pre (@is_blank (@bat $0 (- $1 1)))) (two (== (@bat $0 (+ $1 1)) 34)) (raw (& (== c 114) two)) (fs (& (== c 102) two)) (br (& (== c 98) (& (== (@bat $0 (+ $1 1)) 114) (== (@bat $0 (+ $1 2)) 34)))) (by (| br (& (== c 98) two)))
+          (let ((ind (if (< $3 0) (- $1 (@line_start $0 $1)) $3)) (pre (@is_blank (@bat $0 (- $1 1)))) (dn (if (== c 46) (@dot_num $0 $1 $5) false)) (de (if (== c 46) (@dot_last $0 $1 $5) false)) (two (== (@bat $0 (+ $1 1)) 34)) (raw (& (== c 114) two)) (fs (& (== c 102) two)) (br (& (== c 98) (& (== (@bat $0 (+ $1 1)) 114) (== (@bat $0 (+ $1 2)) 34)))) (by (| br (& (== c 98) two)))
                 (e (if by (if br (@raw_end $0 (+ $1 3)) (@text_end $0 (+ $1 2) 0)) (if raw (@raw_end $0 (+ $1 2)) (if fs (@text_end $0 (+ $1 2) 0) (if (@alpha c) (@word_end $0 $1) (if (@digit c) (@num_end $0 $1) (if (== c 34) (@text_end $0 (+ $1 1) 0) (+ $1 (@sign_len $0 $1)))))))))
                 (k (if (| by (| raw fs)) 3 (if (@alpha c) 1 (if (@digit c) 2 (if (== c 34) 3 4)))))
                 (d (if (| (== c 40) (== c 91) (== c 123)) (+ $4 1) (if (| (== c 41) (== c 93) (== c 125)) (- $4 1) $4))))
             (if (| (< e 0) (& by (! (@as_is $6)))) (err (@bad $2 (if (< e 0) "a text has no closing quote" "bytes stand only in programs without types")))
               (if (< d 0) (err (@bad $2 "a closing bracket too many"))
-                (@lex $0 e (if (== k 3) (+ $2 (fold (range $1 (- e $1)) 0 @line1 $0)) $2) ind d (list_push $5 (tup k (if (== k 3) (if by (str_concat "{;b}" (if br (@raw_text (@cut $0 (+ $1 3) (- e 1))) (@octals (@cut $0 (+ $1 2) (- e 1))))) (if raw (@raw_text (@cut $0 (+ $1 2) (- e 1))) (@octals (@cut $0 (+ $1 (if fs 2 1)) (- e 1))))) (if (== k 1) (@spelled (@marked (@cut $0 $1 e))) (@cut $0 $1 e))) (| (== $1 0) pre) (@is_blank (@bat $0 e)))) $6))))))))
+                (@lex $0 e (if (== k 3) (+ $2 (fold (range $1 (- e $1)) 0 @line1 $0)) $2) ind d (@dot_zero de (@is_blank (@bat $0 e)) (list_push (if dn (list_push $5 (tup 2 "0" (| (== $1 0) pre) false)) $5) (tup k (if (== k 3) (if by (str_concat "{;b}" (if br (@raw_text (@cut $0 (+ $1 3) (- e 1))) (@octals (@cut $0 (+ $1 2) (- e 1))))) (if raw (@raw_text (@cut $0 (+ $1 2) (- e 1))) (@octals (@cut $0 (+ $1 (if fs 2 1)) (- e 1))))) (if (== k 1) (@spelled (@marked (@cut $0 $1 e))) (@cut $0 $1 e))) (if dn false (| (== $1 0) pre)) (& (! de) (@is_blank (@bat $0 e)))))) $6))))))))
 ; ---- several statements on a line, p = s = 0, and a b = b, a, as lines of one statement each ----
 ; the first sign $2 at or behind $1 outside of brackets, or -1
 fn at_top([Tk] I S I)->I eff(diverge):
@@ -202,8 +217,13 @@ fn own_else([Tk] I I I)->I eff(diverge):
 fn spread([Ln] Ln)->[Ln] eff(diverge):
   (let ((ts (.2 $1)) (e (@own_else ts -1 -1 0)) (n (list_len ts)))
     (if (< e 0) (@spread0 $0 $1) (@spread0 (@spread $0 (tup (.0 $1) (.1 $1) (@cut_tk ts 0 (if (== (@tx ts (- e 1)) ";") (- e 1) e)))) (tup (.0 $1) (.1 $1) (if (== (@tx ts (+ e 1)) ":") (@cut_tk ts e n) (@cat (list Tk (tup 1 "else" true true) (tup 4 ":" false true)) (@cut_tk ts (+ e 1) n)))))))
+; the colon behind which a line has its block: not the one of a lambda or of an annotation, x: int = 1
+fn block_colon([Tk] I)->I eff(diverge):
+  (let ((c (@at_top $0 $1 ":" 0)) (l (@at_top $0 $1 "lambda" 0)) (b (@tk $0 (- c 1))) (t (@tk $0 0)))
+    (if (< c 0) c (if (& (>= l 0) (< l c)) (@block_colon $0 (+ c 1))
+      (if (& (& (== (.0 t) 1) (! (@has (list S "if" "elif" "else" "for" "while" "do" "try" "except" "finally" "with" "def" "class" "match" "case" "rec" "test" "async" "lambda") (.1 t)))) (| (== (.0 b) 1) (== (.1 b) "]"))) -1 c))))
 fn spread0([Ln] Ln)->[Ln] eff(diverge):
-  (let ((ts (.2 $1)) (n (list_len ts)) (semi (@at_top ts 0 ";" 0)) (c0 (@at_top ts 0 ":" 0)) (c (if (& (>= semi 0) (< semi c0)) -1 c0)) (h (+ c 1)) (ps (if (@as_is $0) (@pieces1 (@cut_tk ts h n) (list_new [Tk])) (@pieces (@cut_tk ts h n) (list_new [Tk])))))
+  (let ((ts (.2 $1)) (n (list_len ts)) (semi (@at_top ts 0 ";" 0)) (c0 (@block_colon ts 0)) (c (if (& (>= semi 0) (< semi c0)) -1 c0)) (h (+ c 1)) (ps (if (@as_is $0) (@pieces1 (@cut_tk ts h n) (list_new [Tk])) (@pieces (@cut_tk ts h n) (list_new [Tk])))))
     (if (| (== h n) (& (== (list_len ps) 1) (& (< semi 0) (! (& (> h 0) (@has (list S "if" "for" "while" "do") (@tx ts h))))))) (list_push $0 $1)
       (@spread_each (if (== h 0) $0 (list_push $0 (tup (.0 $1) (.1 $1) (@cut_tk ts 0 h)))) ps 0 (+ (.0 $1) (if (== h 0) 0 1)) (.1 $1))))
 fn spread1([Ln] [Tk] I I)->[Ln]:(if (== (list_len $1) 0) $0 (list_push $0 (tup $2 $3 $1)))

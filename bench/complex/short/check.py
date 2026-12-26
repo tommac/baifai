@@ -66,7 +66,7 @@ def own_tests():
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
     bad += by_parts(); two = control() + mixed(); bad += two
     print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
-    return bad + in_order() + programs() + refused() + made_up(page, guide) + without_types()
+    return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()
 
 
 def made_up(*guides):
@@ -94,6 +94,20 @@ def made_up(*guides):
 def differs():
     """What may give something else when it runs without types: lines of tests, or a whole program (*)."""
     return {w[0]: set(w[1:]) for l in (HERE / "tests/free/differs.txt").read_text().splitlines() for w in [l.split(" => ")[0].split()]}
+
+
+def false_claims():
+    """tests/false: a test marked `false` has to fail, one marked `without types` holds only there."""
+    files, bad, n = sorted((HERE / "tests/false").glob("*.b")), [], 0
+    for f in files:
+        marks = {i: m[1] for i, l in enumerate(f.read_text().splitlines(), 1) if (m := re.search(r"^\?.*  # (true|false|without types)$", l))}
+        n += len(marks)
+        for way in ("free", "typed"):
+            want = {i for i, m in marks.items() if m == "false" or (way == "typed" and m != "true")}
+            got = {int(i) for i in re.findall(r"^line (\d+): ", tests(f, way=way), re.M)}
+            bad += [f"{f.stem} {way}: line {i} {'holds, but is false' if i in want else 'fails, but is true'}" for i in sorted(want ^ got)]
+    print(f"{'false claims':22} {n} tests, each fails or holds as it is marked" if not bad else f"{'false claims':22} {len(bad)} wrong", *bad, sep="\n    " if bad else " ")
+    return bad
 
 
 def without_types():
@@ -245,9 +259,9 @@ def in_order():
 
 
 def programs():
-    """Whole programs of tests/programs.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types. Where that last part is missing, the types can't be found or the answers are the same."""
+    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types. Where that last part is missing, the types can't be found or the answers are the same."""
     cases = []
-    for block in (HERE / "tests/programs.txt").read_text().split("### ")[1:]:
+    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes")).split("### ")[1:]:
         name, rest = block.split("\n", 1); text, *parts = re.split(r"^--- (free|first|typed)\n", rest, flags=re.M); want = dict(zip(parts[::2], parts[1::2]))
         cases += [(name, text, way, w) for way, w in want.items()] + ([(name, text, "typed", None)] if "free" in want and "typed" not in want else [])
     def one(case):
