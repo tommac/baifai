@@ -2996,6 +2996,9 @@ fn evu(Es [Fr] Vb I I Vc)->Ev ~ (clamp $4 0 100000000):
 fn app([I] [I] I)->[I] ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) $0) ((v) (@app (list_push $0 v) $1 (+ $2 1))))
 fn eva(Es [Fr] Vb I I [Vc])->(+ Bytes (* Es [Vc])) ~ (clamp $4 0 100000000):
   (if (< $3 0) (ok (tup $0 $5)) (let ((r (@ev $0 $1 $2 $3 (- $4 1))?)) (@eva (.0 r) $1 $2 (.4 (@nd (.3 $0) $3)) (- $4 1) (list_push $5 (.1 r)))))
+; The same for several arguments: each is one value a row, as a single one is. A path that gives one name stands for that name, one that gives nothing for null.
+fn evg(Es [Fr] Vb I I [Vc])->(+ Bytes (* Es [Vc])) ~ (clamp $4 0 100000000):
+  (if (< $3 0) (ok (tup $0 $5)) (let ((r (@ev $0 $1 $2 $3 (- $4 1))?) (v (if (== (.0 (.1 r)) 1) (@v0 (.1 r) (@rwn $0 $1))? (.1 r)))) (@evg (.0 r) $1 $2 (.4 (@nd (.3 $0) $3)) (- $4 1) (list_push $5 v))))
 fn vlt({Bytes I} [Bytes] I Vb)->Vb ~ (clamp (- (list_len $1) $2) 0 100000):(match (list_get $1 $2) ((_) $3) ((k) (@vlt $0 $1 (+ $2 1) (map_put $3 k (tup 2 (@vk 0))))))      ; added fields as names
 fn rt0()->Fr:(tup (list I (@NUL)) 0 (@ei) 1)
 fn frm(Vc)->Fr:(tup (.2 $0) (.3 $0) (.1 $0) (list_len (.2 $0)))
@@ -3931,13 +3934,29 @@ fn slp(Mm [I] [I] I)->(* Mm [I]):      ; slots of cells $1 with arguments $2 for
     (if (| (< (list_len f) (list_len $1)) (< (* 8 (list_len $1)) (list_len (.3 $0)))) (@slo $0 $1 $2 0 $3 (list_new I))
       (let ((q (@pan $1 f 0 (tup (.0 $0) (.3 $0) (.4 $0)) (list_new I))) (p (.0 q)))
         (tup (tup (.0 p) (@fill (- (list_len (.1 p)) (list_len (.1 $0))) (@NUL) (.1 $0)) (.2 $0) (.1 p) (.2 p) (.5 $0) (.6 $0)) (.1 q)))))
-; An argument that is not a name, a text or a small whole number travels as a list of one. A missing one gives null when the field needs itself, so that it ends there.
+; An argument that is not a name, a text or a small whole number travels as a list of one, and so does a missing one when the definition is worked out for it.
 fn wra(Es Bytes Vc)->(* Es [I]):
-  (let ((c (.2 $2)) (k (@anr c 0 0)) (one (== (list_len (@pmw $0 $1)) 1)) (nl (if (== (band k 2) 0) false (@rcf $0 $1))))
-    (if (if one (if (> (.3 $2) 0) true (| (!= (band k 1) 0) (& (!= (band k 2) 0) (== nl false)))) false)
-      (let ((t (@tpl $0 (list Vc $2) 0 (list_len c) (list_new I)))) (tup (.0 t) (if nl (@wrn c (.1 t) 0 (list_new I)) (.1 t)))) (tup $0 c)))
+  (let ((c (.2 $2)) (k (@anr c 0 0)) (od (| (> (.3 $2) 0) (!= (band k 1) 0))) (m (if (== (band k 2) 0) (tup $0 2) (@wrm $0 $1))) (nl (== (.1 m) 1)))
+    (if (& (! od) (| nl (== k 0))) (tup (.0 m) c)
+      (let ((t (@tpl (.0 m) (list Vc $2) 0 (list_len c) (list_new I)))) (tup (.0 t) (if nl (@wrn c (.1 t) 0 (list_new I)) (if od (.1 t) (@wro c (.1 t) 0 (list_new I))))))))
+; What a missing argument does to field $1, noted once: 1 its value is null when it needs itself, so that it ends there, 2 its definition is worked out, also when it or
+; another one on the way back to it says what is to be then, as in let f(x)=if(x=null,0,1+f(x.parent)).
+fn wrm(Es Bytes)->(* Es I):
+  (let ((i (get_or (.5 (.13 $0)) $1 -1)) (m (@mon $0 26 i 0)))
+    (if (> m 0) (tup $0 m) (let ((e (shr (get_or (.2 $0) $1 0) 1)) (s (@rchs (.3 $0) (.2 $0) (list I e))) (v (if (@has2 s e) (if (@wrl $0 (map_keys (.5 (.13 $0))) 0 e s) 2 1) 2))) (tup (@mom $0 26 i v) v))))
+fn wrl(Es [Bytes] I I [I])->B ~ (clamp (- (list_len $1) $2) 0 1000000):      ; does one of fields $1 that node $3 needs, by its marks $4, and that needs it say that?
+  (match (list_get $1 $2) ((_) false)
+    ((w) (let ((d (shr (get_or (.2 $0) w 0) 1)))
+      (if (if (if (@has2 $4 d) (@nlb (.3 $0) (@pmw $0 w) 0) false) (| (== d $3) (@has2 (@rchs (.3 $0) (.2 $0) (list I d)) $3)) false) true (@wrl $0 $1 (+ $2 1) $3 $4)))))
+fn nlb([Nd] [Bytes] I)->B ~ (clamp (- (list_len $1) $2) 0 1000000):(match (list_get $1 $2) ((_) false) ((t) (if (@nla $0 t 0) true (@nlb $0 $1 (+ $2 1)))))
+; Does a definition ask whether its argument $1 is missing: x=null, x!=null, no(x), any(x), if(x,...)?
+fn nla([Nd] Bytes I)->B ~ (clamp (- (list_len $0) $2) 0 1000000):
+  (match (list_get $0 $2) ((_) false)
+    ((x) (let ((a (.1 x)) (b (.2 x)))
+      (if (case (.0 x) (11 (if (@tmb $0 a $1) (@svnu $0 b) (if (@tmb $0 b $1) (@svnu $0 a) false))) (9 (if (if (>= a 0) (@cih (@by " no any if ") (@c3 b"20" (.5 x) b"20")) false) (@tmb $0 a $1) false)) (_ false)) true (@nla $0 $1 (+ $2 1))))))
 fn anr([I] I I)->I ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) $2) ((c) (@anr $0 (+ $1 1) (bor $2 (if (== c (@NUL)) 2 (if (| (>= c (@RAW)) (< (@pid c) 0)) 1 0))))))
 fn wrn([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((c) (@wrn $0 $1 (+ $2 1) (list_push $3 (if (== c (@NUL)) c (get_or $1 $2 0))))))
+fn wro([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((c) (@wro $0 $1 (+ $2 1) (list_push $3 (if (== c (@NUL)) (get_or $1 $2 0) c)))))      ; and the other way round
 fn rcf(Es Bytes)->B:(let ((e (shr (get_or (.2 $0) $1 0) 1))) (@has2 (@rchs (.3 $0) (.2 $0) (list I e)) e))
 fn wrp([I] [I] I [I])->[I] ~ (clamp (- (list_len $0) $2) 0 4294967296):(match (list_get $0 $2) ((_) $3) ((c) (@wrp $0 $1 (+ $2 1) (list_push $3 (if (>= c (@RAW)) c (get_or $1 $2 0))))))
 fn hrw([I] I)->B ~ (clamp (- (list_len $0) $1) 0 4294967296):(match (list_get $0 $1) ((_) false) ((c) (if (>= c (@RAW)) true (@hrw $0 (+ $1 1)))))
@@ -4084,7 +4103,7 @@ fn kcd(Es Vb [Bytes] I)->(* Es Vb) ~ (clamp (- (list_len $2) $3) 0 1000):      ;
       (let ((r (@arq (@edc $0) (@kcx (@etxs $0) c 0 (list_new Bytes)) (list_new I) 0 10))) (@kcd (@esd $0 (.0 (.0 r))) (map_put $1 w (tup 1 (tup 0 (@ei) (.1 (.0 r)) (.1 r)))) $2 (+ $3 1)))))))
 fn pmu(Es Vb Bytes [Bytes] [I])->(* Es Vb):(@kcd $0 (.1 (@clq $0 (.1 (@nmi $0 (@c2 b"0a" $2))) (list_new Vc) $3 $4 (list_len $3) $1)) $3 0)
 fn clu(Es [Fr] Vc [Vc] Bytes I I)->Ev ~ (clamp $6 0 100000000):      ; added field $4 of $2 with arguments $3
-  (let ((v (if (== (.0 $2) 2) (@v0 $2 $5)? $2)) (m (list_len (.2 v))) (e0 (if (.2 (@ebw $0)) $0 (@ldm $0 (.2 v) 0 b""))) (a (@clx e0 $3 0 (if (== (.0 v) 1) (.1 v) (@iota 0 m (list_new I))) $5 (list_new Vc))) (c (@kcc (.0 a) (.1 a) 0 (list_new Vc)))
+  (let ((v (if (== (.0 $2) 2) (@v0 $2 $5)? $2)) (m (list_len (.2 v))) (e0 (if (.2 (@ebw $0)) $0 (@ldm $0 (.2 v) 0 b""))) (c (@kcc e0 (@clx $3 0 (if (== (.0 v) 1) (.1 v) (@iota 0 m (list_new I))) (list_new Vc)) 0 (list_new Vc)))
         (ma (@tmaa (.0 c) $4 (.2 v) (.1 c) 0 (- $6 1))) (kn (@nmi (.0 ma) (@c2 b"0a" $4))) (p (@clp (.0 kn) (.1 kn) (.1 ma) 0 (@fill m 0 (list_new I)) 0)) (e (.0 p)) (g (get_or (.4 e) $4 0)) (q (@lin e g)) (z (@lgf (.0 q) $1 v (@slp (.5 (.0 q)) (.2 v) (.1 p) g) $5 (- $6 1))?))
     (ok (tup (@lou (.0 z) e (.1 q)) (.1 z))))
 ; One that does not need itself is worked out once for each thing with each set of arguments, which stay in columns.
@@ -4106,17 +4125,15 @@ fn fpz([I] [I] I I)->[I] ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (lis
 fn btlw(Es [Fr] Vb [Fr] [I] Vc Nd I I I)->Ev ~ (clamp $9 0 100000000):
   (let ((ns (.3 $0)) (w (.5 $6)) (x (.2 $6)) (u (- $9 1)) (pw (@pmw $0 w)) (_k (@pmk $0 w x (list_len pw))?) (kn (@nmi $0 w)) (e1 (.0 kn)) (k (.1 kn))
         (l0 (@mon e1 2 k -1)) (lv (if (>= l0 0) l0 (if (== (list_len pw) 0) 0 (@cla $0 w)))) (e (if (>= l0 0) e1 (@mom e1 2 k lv))) (y (if (== lv 1) (@okm e (@lfd e w true)) (tup e (== lv 2)))))
-    (if (== (.1 y) false) (if (if (if (== (@fpv (.0 y)) 1) (> (list_len (.7 $0)) 0) false) (! (@okq (.0 y) (list I x))) false) (ok (tup (@fpk (.0 y)) (tup 0 (@ei) (@fill $8 (@NUL) (list_new I)) 0))) (if (> (list_len pw) 1) (let ((s (@eva (.0 y) $1 $2 (.1 (@nd ns x)) u (list_new Vc))?)) (@clu (.0 s) $3 $5 (@bt2 (.1 s) $4 $7 0 (list_new Vc)) w $8 u)) (let ((s (@evo (.0 y) $1 $2 x u)?)) (@cll (.0 s) $3 $5 (@red (@arg (@bt2 (list Vc (.1 s)) $4 $7 0 (list_new Vc)) 0)) w $8 u))))
-      (let ((s (if (& (== (.0 (@nd ns x)) 14) (> (list_len pw) 1)) (@eva (.0 y) $1 $2 (.1 (@nd ns x)) u (list_new Vc)) (let ((o (@evo (.0 y) $1 $2 x u)?)) (ok (+ Bytes (* Es [Vc])) (tup (.0 o) (list Vc (.1 o))))))?)) (@cli (.0 s) $5 (@bt2 (.1 s) $4 $7 0 (list_new Vc)) w pw $8 u))))
+    (if (== (.1 y) false) (if (if (if (== (@fpv (.0 y)) 1) (> (list_len (.7 $0)) 0) false) (! (@okq (.0 y) (list I x))) false) (ok (tup (@fpk (.0 y)) (tup 0 (@ei) (@fill $8 (@NUL) (list_new I)) 0))) (if (> (list_len pw) 1) (let ((s (@evg (.0 y) $1 $2 (.1 (@nd ns x)) u (list_new Vc))?)) (@clu (.0 s) $3 $5 (@bt2 (.1 s) $4 $7 0 (list_new Vc)) w $8 u)) (let ((s (@evo (.0 y) $1 $2 x u)?)) (@cll (.0 s) $3 $5 (@red (@arg (@bt2 (list Vc (.1 s)) $4 $7 0 (list_new Vc)) 0)) w $8 u))))
+      (let ((s (if (& (== (.0 (@nd ns x)) 14) (> (list_len pw) 1)) (@evg (.0 y) $1 $2 (.1 (@nd ns x)) u (list_new Vc)) (let ((o (@evo (.0 y) $1 $2 x u)?)) (ok (+ Bytes (* Es [Vc])) (tup (.0 o) (list Vc (.1 o))))))?)) (@cli (.0 s) $5 (@bt2 (.1 s) $4 $7 0 (list_new Vc)) w pw $8 u))))
 fn bt2([Vc] [I] I I [Vc])->[Vc] ~ (clamp (- (list_len $0) $3) 0 1000000):      ; values of $2 rows seen from other rows, $1 as in xp; nothing: as they are
   (if (== (list_len $1) 0) $0 (match (list_get $0 $3) ((_) $4) ((v) (@bt2 $0 $1 $2 (+ $3 1) (list_push $4 (@xp v $1 $2))))))
 fn thx([I] [I] I [I] [I])->(* [I] [I]) ~ (clamp (- (list_len $1) $2) 0 4294967296):(match (list_get $1 $2) ((_) (tup $3 $4)) ((c) (if (< c (@STR)) (@thx $0 $1 (+ $2 1) $3 $4) (@thx $0 $1 (+ $2 1) (list_push $3 (get_or $0 $2 0)) (list_push $4 c)))))
-fn cly(Dc Vc [I] I I [I])->(* Dc [I]) ~ (clamp (- $4 $3) 0 4294967296):(if (>= $3 $4) (tup $0 $5) (let ((x (@dint $0 (@clv (.1 $0) $1 $2 $3)))) (@cly (.0 x) $1 $2 (+ $3 1) $4 (list_push $5 (+ (@RAW) (.1 x))))))
-; Arguments $1 of $4 rows as columns, for the things on rows $3; several values are a list.
-fn clx(Es [Vc] I [I] I [Vc])->(* Es [Vc]) ~ (clamp (- (list_len $1) $2) 0 1000):
-  (match (list_get $1 $2) ((_) (tup $0 $5))
-    ((a) (let ((l (if (== (.0 a) 1) (@cly (@edc $0) a (@sta (.1 a) 0 $4 (list_new I)) 0 $4 (list_new I)) (tup (@edc $0) (@ei)))) (e (if (== (.0 a) 1) (@esd $0 (.0 l)) $0)) (b (if (== (.0 a) 1) (tup 0 (@ei) (.1 l) 0) (@red a))))
-      (@clx e $1 (+ $2 1) $3 $4 (list_push $5 (tup 0 (@ei) (if (== (.0 b) 2) (@fill (list_len $3) (get_or (.2 b) 0 0) (list_new I)) (@gt (.2 b) $3)) (.3 b)))))))
+; Arguments $0 as columns, for the things on rows $2.
+fn clx([Vc] I [I] [Vc])->[Vc] ~ (clamp (- (list_len $0) $1) 0 1000):
+  (match (list_get $0 $1) ((_) $3)
+    ((a) (let ((b (@red a))) (@clx $0 (+ $1 1) $2 (list_push $3 (tup 0 (@ei) (if (== (.0 b) 2) (@fill (list_len $2) (get_or (.2 b) 0 0) (list_new I)) (@gt (.2 b) $2)) (.3 b)))))))
 fn clg([Vc] I Bytes)->Bytes ~ (clamp (- (list_len $0) $1) 0 1000):(match (list_get $0 $1) ((_) $2) ((a) (@clg $0 (+ $1 1) (@c3 $2 (@i2 (.3 a)) b"2c"))))
 fn cps3(Es I I)->Ps:(let ((h (@mon $0 (+ 3 (* 64 $2)) $1 -1))) (match (list_get (.4 (.13 $0)) h) ((_) (@ps0)) ((p) p)))
 ; Numbers for what stands in $4 together with arguments $2 from $3 on; how many of the last there were before.
@@ -4127,7 +4144,7 @@ fn clp(Es I [Vc] I [I] I)->(* Es [I] I) ~ (clamp (- (list_len $2) $3) 0 1000):
 fn clq(Es I [Vc] [Bytes] [I] I Vb)->(* [I] Vb) ~ (clamp $5 0 1000):
   (if (<= $5 0) (tup $4 $6) (let ((j (- $5 1)) (s (@cps3 $0 $1 j))) (@clq $0 $1 $2 $3 (@gt (.1 s) $4) j (map_put $6 (get_or $3 j b"") (tup 1 (tup 0 (@ei) (@gt (.2 s) $4) (.3 (@arg $2 j))))))))
 fn cli(Es Vc [Vc] Bytes [Bytes] I I)->Ev ~ (clamp $6 0 100000000):      ; things $1, arguments $2, name $3, names of its arguments $4, $5 rows
-  (let ((v (if (== (.0 $1) 2) (@v0 $1 $5)? $1)) (e0 (if (.2 (@ebw $0)) $0 (@ldm $0 (.2 v) 0 b""))) (v1 (@v1 v $5)) (q (@thx (.1 v1) (.2 v1) 0 (list_new I) (list_new I))) (a (@clx e0 $2 0 (.0 q) $5 (list_new Vc))) (ma (@tmaa (.0 a) $3 (.1 q) (.1 a) 0 (- $6 1))) (as (.1 ma))
+  (let ((v (if (== (.0 $1) 2) (@v0 $1 $5)? $1)) (e0 (if (.2 (@ebw $0)) $0 (@ldm $0 (.2 v) 0 b""))) (v1 (@v1 v $5)) (q (@thx (.1 v1) (.2 v1) 0 (list_new I) (list_new I))) (ma (@tmaa e0 $3 (.1 q) (@clx $2 0 (.0 q) (list_new Vc)) 0 (- $6 1))) (as (.1 ma))
         (k (@c4 b"01" $3 b"00" (@clg as 0 b""))) (kn (@nmi (.0 ma) k)) (p (@clp (.0 kn) (.1 kn) as 0 (.1 q) 0)) (e (.0 p)) (ix (.1 p)) (n0 (.2 p)) (na (list_len as)) (n1 (list_len (.1 (@cps3 e (.1 kn) (- na 1))))) (o (get_or (.11 e) (@c2 k b"05") (tup 0 (@ei) (@ei) 0)))
         (r (if (== n1 n0) (tup e o)
           (let ((b (@clq e (.1 kn) as $4 (@iota n0 n1 (list_new I)) na (@vlt (.2 e) (map_keys (.2 e)) 0 (map_new Bytes (* I Vc))))) (z (@ev (@ess (@goff (@esc e (map_new Bytes Vc))) (@ei)) (list Fr (@rt0) (tup (.0 b) 0 (@fill (- n1 n0) 0 (list_new I)) (- n1 n0))) (.1 b) (@lfd e $3 true) (- $6 1))?) (w (@mof o n0 (.1 z) (- n1 n0))))

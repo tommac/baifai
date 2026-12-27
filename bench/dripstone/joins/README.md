@@ -48,4 +48,4 @@ What the statements cost, for the two larger models:
 
 - Models of one family, 12 questions an exam, two repeats. The counts are not independent and small differences mean nothing.
 - The models have read enormous amounts of SQL and no Dripstone. That is a real advantage of SQL, not a flaw of the test.
-- The `hard-even` and `unseen` misses were looked at afterwards and some faults fixed. Statements that are right with today's build but were wrong then still count as wrong here.
+- The `hard-even` and `unseen` misses were looked at afterwards and some faults fixed. Statements that are right with today's build but were wrong then still count as wrong here. One that counts as right, the second of Opus 5.6 for question 12 of `unseen-3`, gave `none` with every published version until 26 December 2026; since then all 392 right ones, without `deep`, give their recorded answers again.
