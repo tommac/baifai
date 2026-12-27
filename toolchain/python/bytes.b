@@ -91,12 +91,14 @@ m__one(d, big)
   n = 0
   for x in d if big else d[::-1]: n = n << 8 | x
   n
-m__hex(b, sep=None, k=1)
-  xs = [f'{x:02x}' for x in b]
-  if sep is None or k == 0: return ''.join(xs)
-  sep = sep if isinstance(sep, str) else sep.decode()
+m__hex(b) = ''.join([f'{x:02x}' for x in b])
+m__hexby(b, sep, k=1)
   if len(sep) != 1: raise ValueError('sep must be length 1.')
-  n = len(xs)
+  if not isinstance(sep, (str, bytes)): raise TypeError('sep must be str or bytes.')
+  sep = sep if isinstance(sep, str) else sep.decode('latin-1')
+  if ord(sep) > 127: raise ValueError('sep must be ASCII.')
+  xs = [f'{x:02x}' for x in b]; n = len(xs)
+  if k == 0: return ''.join(xs)
   if k < 0: return sep.join(''.join(xs[i:i - k]) for i in range(0, n, -k))
   h = n % k
   sep.join(([''.join(xs[:h])] if h else []) + [''.join(xs[i:i + k]) for i in range(h, n, k)])

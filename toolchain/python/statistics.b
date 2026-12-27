@@ -1,9 +1,12 @@
 class m__StatisticsError(ValueError)
   pass
+m__pair(x)
+  if not hasattr(x, 'as_integer_ratio'): raise TypeError(f"can't convert type '{type(x).__name__}' to numerator/denominator")
+  x.as_integer_ratio()
 m__sumof(xs)
   n = 0; d = 1
   for x in xs
-    a, b = x.as_integer_ratio()
+    a, b = m__pair(x)
     g = math.gcd(d, b)
     n = n * (b // g) + a * (d // g)
     d = d // g * b
@@ -15,6 +18,8 @@ m__some(data, what, least=1)
   xs
 m__mean(data)
   xs = m__some(data, 'mean requires at least one data point')
+  odd = [x for x in xs if isinstance(x, float) and x - x != 0]
+  if odd: return sum(odd)
   n, d = m__sumof(xs)
   m__as_are(n, d * len(xs), xs)
 m__fmean(data, weights=None)
@@ -26,7 +31,7 @@ m__harmonic_mean(data)
   if 0 in xs: return 0
   a = 0; b = 1
   for x in xs
-    n, d = x.as_integer_ratio()
+    n, d = m__pair(x)
     a, b = a * n + b * d, b * n
   len(xs) * b / a
 m__geometric_mean(data) = math.exp(m__fmean([math.log(x) for x in data]))
@@ -52,7 +57,7 @@ m__spread(xs, less)
   (a * d * d * k - n * n * b, b * d * d * k * (k - less))
 class m__Q
   __init__(self, x)
-    n, d = x.as_integer_ratio()
+    n, d = m__pair(x)
     self.p = (n * n, d * d)
   as_integer_ratio(self) = self.p
 m__pvariance(data, mu=None)
