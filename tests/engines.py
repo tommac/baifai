@@ -5,7 +5,8 @@
 
 Most programs have up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
 and numbers from the edges. One of five puts single operators through all their edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
-- Both commands must build the same bytes (one program in four), give the same replies, and write a module back as source that has the same id.
+- Both commands must give the same replies, and write a module back as source that has the same id. For one program in four they must also build the same
+  bytes, say the same about it and about its holes, and make of a random edit what the changed source gives.
 - Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
 - So must the JavaScript that `bindgen` writes, and for one program in eight its C and Go, wherever node, cc and go are there.
 - Two of five programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
@@ -736,7 +737,50 @@ def check(calls, here, seed, proofs, linux):
     count += elsewhere(tried, wanted, stops, here, int(seed.split("/")[1]) % 8 == 3)
     back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here) if fourth else reply(FREE, "assemble", "a.bfc", "a.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
+    if fourth: count += asked(calls, tried, here, random.Random(seed))
     fns = functions(calls); count["functions"] = len(fns); return count + prove([f for f in fns if quick(f, seed)], here, seed) if proofs else count
+
+
+# ---- what both commands say about a program, and what they make of a change to it ----
+def again(f, r, make):
+    """This function, written with something else in one place: what `make` gives for the part that stands there."""
+    todo, spots = [f.body], []
+    while todo: x = todo.pop(); todo += x.k; spots += [(x, i) for i in range(len(x.k)) if not (i and x.op in ("bits", "putbits", "mul_shr", "clamp"))]
+    if not spots: return None
+    x, i = r.choice(spots); old = x.k[i]; x.k[i] = make(old); text = declare(f); x.k[i] = old; return text
+
+
+def asked(calls, tried, here, r):
+    """The commands that only read, a program with a hole, and an edit by `patch` or `commit`, which has to give what the changed source gives."""
+    fns = functions(calls); f = r.choice(fns); rnd = Make.__new__(Make); rnd.r = r; count = collections.Counter(asked=1)
+    for verb, *more in (("check",), ("graph",), ("inspect",), ("query", f.name)): both(verb, "@.bf", *more, here=here)
+    if text := again(f, r, lambda n: Node("var", n.t, a=f"(hole 0 {ty(n.t)}{r.choice(('', ' $0'))})")):
+        (here / "h.bfc").write_text("\n".join(["!bf2 holes", *(text if g is f else declare(g) for g in fns)]) + "\n")
+        both("assemble", "h.bfc", "@.h.bf", "--allow-partial", here=here, out="h.bf")
+        if (here / "a.h.bf").exists(): both("holes", "@.h.bf", here=here); count["holes"] = 1
+    def other(n):
+        if n.op in TWO and r.random() < .5: return Node(r.choice(TWO), n.t, n.k)
+        return r.choice([*(k for k in n.k if k.t == n.t), Node("const", n.t, a=rnd.value(n.t))])
+    source = program([t for t in tried if not t[3]] if r.random() < .7 else tried); old = declare(f); new = again(f, r, other); twin = r.random() < .3   # with a call that stops, no affected test passes
+    if not new or new == old or old not in source: return count
+    if twin: source = source.replace(old, f"{old}\n{old.replace(f'fn {f.name}(', f'fn twin(', 1).replace(f'(@{f.name} ', '(@twin ')}", 1)   # the same function under a second name
+    (here / "e.bfc").write_text(source); (here / "n.bfc").write_text(source.replace(old, new, 1))
+    if any("program_id" not in reply(FREE, "assemble", f"{x}.bfc", f"{x}.bf", here=here) for x in "en"): return count   # the change is refused, as a number that can't stand there
+    was, now = (reply(FREE, "inspect", f"{x}.bf", here=here) for x in "en"); own = lambda said: {k: v for k, v in said["aliases"].items() if not k.startswith("__")}
+    edit = {"op": "upsert", "declaration": next(d for d in now["declarations"] if d.get("bind") == f.name)}; edit["declaration"].pop("node_id", None); keep = r.random() < .2
+    if keep: edit["preserve_old_callers"] = True
+    change = {"operations": [edit]}; others = [g.name for g in fns if g is not f]; way = r.random(); plain_ = not (twin or keep)
+    if way < .15: change["expect_aliases"] = {r.choice(fns).name: r.choice(list(own(was).values()))}; plain_ = False
+    elif way < .3 and others: change["operations"].insert(r.randrange(2), r.choice(({"op": "remove_alias", "alias": r.choice(others)}, {"op": "set_alias", "alias": r.choice(others), "target": r.choice(others)}))); plain_ = False
+    elif way < .4: change["base_program_id"] = r.choice((was, now))["program_id"]; plain_ = change["base_program_id"] == was["program_id"] and plain_
+    elif way < .5: change["gc"] = False
+    (here / "e.json").write_text(json.dumps(change)); options = [o for o in ("--run-affected", "--allow-io", "--allow-partial") if r.random() < .6]; options = [o for o in options if o != "--allow-io" or "--run-affected" in options]
+    said = both(*(("commit", "e.bf", "e.json", "@.e.bf", *options) if r.random() < .6 else ("patch", "e.bf", "e.json", "@.e.bf")), here=here, out="e.bf"); count["edits"] = 1
+    if (here / "a.e.bf").exists():
+        count["edited"] = 1
+        if plain_ and (got := own(reply(FREE, "inspect", "a.e.bf", here=here))) != own(now): raise Wrong(f"{f.name} changed by {json.dumps(change)[:300]} isn't what the changed source gives: {differ(got, own(now))}")
+    elif plain_ and not options and said.get("success") is not False: raise Wrong(f"an edit of {f.name} wrote nothing and says {json.dumps(said)[:300]}")
+    return count
 
 
 # ---- the other languages that `bindgen` writes: the answers of `run`, and a stop where `run` stops ----
