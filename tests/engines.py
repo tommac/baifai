@@ -224,7 +224,7 @@ class Make:
     loops = .3
     def __init__(self, seed):
         self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
-        for _ in range(self.r.randint(3, 7)): self.function()
+        for _ in range(self.r.randint(3, 6)): self.r.choice((self.function, self.function, self.spin))()
         self.calls = [(f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f in self.fns for _ in range(self.r.randint(3, 6))]
 
     def some(self, *pairs): return self.r.choices([p[0] for p in pairs], [p[1] for p in pairs])[0]
@@ -274,6 +274,31 @@ class Make:
         if r.random() < .08: f.pre = self.expr("B", 2, scope)
         if r.random() < .08: f.post = self.expr("B", 2, [*scope, ("$ret", ret), ("$ret", ret)])
         self.left, self.style = before; f.name = f"f{len(self.fns)}"; self.fns.append(f); return f
+
+    def spin(self):
+        """A loop that calls nothing else and works out each argument for the next round from some of the others: every register has its turn."""
+        r = self.r; params = ["I", *(self.some(("I", 12), (("*", "I", "I"), 1.5), ("B", 1), ("Y", .5), (("[", "I"), .5)) for _ in range(r.randint(1, 13)))]; scope = [(f"${i}", t) for i, t in enumerate(params)]; words = scope[1:]
+        def word(d=1, own=None):
+            """A number from the parameters: one of them, a part of one, or an operation on two."""
+            found = [Node("part", "I", [Node("var", t, a=v)], f".{r.randrange(2)}") for v, t in words if t[0] == "*"]; way = r.random()
+            if own and r.random() < .4: return own
+            if found and way < .15: return r.choice(found)
+            if way < .25: return num(self.number())
+            if d and way < .4: return word(d - 1, own)
+            if d and way < .8: return do(r.choice(("w+", "w-", "w-", "w*", "band", "bor", "bxor", "<<", ">>", ">>>", "ssub", "sadd", "+", "-")), word(d - 1, own), word(d - 1, own))
+            return self.leaf("I", words)
+        def other(i, t):
+            if t == "I": return do(r.choice(("w-", "w+", "bxor", "w*", "ssub")), word(1, var(f"${i}")), word(1, var(f"${i}"))) if r.random() < .7 else word(2)
+            if t == "B": return do(r.choice(("<", ">=", "==")), word(), word()) if r.random() < .5 else self.leaf(t, words)
+            return Node("tup", t, [word(), word()]) if t[0] == "*" and r.random() < .3 else self.leaf(t, words)
+        f = Fn("", params, "I"); f.top = True; f.dec = Node("clamp", "I", [var("$0"), num(0), num(MAX)]); again = lambda: Node("call", "I", [do("-", var("$0"), num(1)), *(other(i, t) for i, t in enumerate(params) if i)], f)
+        def rounds():
+            if r.random() < .4: return again()
+            if r.random() < .5: return Node("if", "I", [do(r.choice(("<", "<=", "==", "!=")), word(), word()), again(), again()])
+            v = self.new(); w = word(2); words.extend([(v, "I")] * 2); turn = Node("if", "I", [do(r.choice((">", "<=")), Node("var", "I", a=v), word()), again(), again()]) if r.random() < .6 else again(); del words[-2:]; return Node("let", "I", [w, turn], v)
+        end = num(0)
+        for v, t in words: end = do("w+", do("w*", end, num(31)), Node("part", "I", [Node("var", t, a=v)], ".1") if t[0] == "*" else do("b2i", Node("var", t, a=v)) if t == "B" else var(v) if t == "I" else Node("bytes_len" if t == "Y" else "list_len", "I", [Node("var", t, a=v)]))
+        f.body = Node("if", "I", [do("<=", var("$0"), num(0)), end, rounds()]); f.name = f"f{len(self.fns)}"; self.fns.append(f); return f
 
     def step(self, ret, params):
         """A function for a loop over a list: one that fits, or a new one. What it needs besides comes as further arguments."""
@@ -658,7 +683,7 @@ def container(place, jobs):
     from gate import IMAGE
     done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none", "--pull", "never", "--user", "1000:1000", "-v", f"{place}:/w:ro", "-w", "/w", "--entrypoint", "/bin/sh", IMAGE,
                            "-c", f"ls | xargs -P {jobs} -I N sh -c 'cd /w/N && sh ./ask'"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
-    said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] + done.stderr.splitlines()[:5]
+    said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] if said else [f"- {done.stderr[-500:]}"]
 
 
 def prove(left, here, seed):
