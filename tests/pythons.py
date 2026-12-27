@@ -7,7 +7,7 @@ functions with loops, lists, maps, sets, texts, patterns, large numbers and fail
   it is compiled with types, where they can be found: each answer has to be Python's, a failure has to be one there, and only a number of more than 62 bits may fail where Python goes on.
 A refusal is never a fault, but it is counted by its reason, because a check that is always refused checks nothing. Each program takes a random part of the language's features, so that rare ones meet each other.
 A program with another answer is made smaller, statement by statement and expression by expression, and shown with both answers."""
-import ast, concurrent.futures as cf, io, os, random, re, signal, subprocess, sys, tempfile, contextlib, collections, time, warnings
+import ast, concurrent.futures as cf, io, math, os, random, re, signal, subprocess, sys, tempfile, contextlib, collections, time, warnings
 from pathlib import Path
 
 warnings.simplefilter("ignore", SyntaxWarning)
@@ -19,8 +19,8 @@ LIMIT = re.compile(r"needs more than 62 bits|the recursion is too deep|too large
 # ---------------------------------------------------------------- programs
 # A type is "int", "str", "bool", "float", or a tuple: ("list", T), ("dict", K, V), ("set", K), ("tuple", T, ..), ("maybe", T).
 SIMPLE = ("int", "str", "bool")
-FEATURES = "big negative texts formats patterns dicts sets tuples slices comps lambdas alias loops whiles unpack nested chains words more calls maybe".split()   # these may get types
-LOOSE = "floats tries closures prints classes generators mixed globals libraries unicode".split()   # with one of these a program runs without types only
+FEATURES = "big negative texts formats patterns dicts sets tuples slices comps lambdas alias loops whiles unpack nested chains words more calls maybe cached constants".split()   # these may get types
+LOOSE = "floats tries closures prints classes generators mixed globals libraries unicode bare".split()   # with one of these a program runs without types only
 
 
 def reads(c):
@@ -34,14 +34,22 @@ class Program:
         r = self.r = random.Random(seed); self.n = 0; self.fns = []; self.scope = {}; self.lines = []; self.loop = 0; self.ret = None; self.names = {}
         self.loose = r.random() < 0.5 if loose is None else loose
         self.on = {f for f in FEATURES if r.random() < (0.55 if self.loose or f != "alias" else 0.2)} | ({f for f in LOOSE if r.random() < 0.35} if self.loose else set())
-        self.top = []; self.calls = []
-        if "libraries" in self.on or "patterns" in self.on or "more" in self.on: self.top.append("import re, math, itertools, functools, collections, heapq, bisect, json, string")
+        self.top = []; self.calls = []; self.classes = {}; self.constants = {}
+        if self.on & {"libraries", "patterns", "more", "cached", "classes"}: self.top.append("import re, math, itertools, functools, collections, heapq, bisect, json, string" + (", dataclasses" if "classes" in self.on else ""))
         if "globals" in self.on: self.top += ["COUNT = 0", "SEEN = []"]
+        for _ in range(r.randint(1, 3) if "constants" in self.on else 0): t = self.pick((*SIMPLE, ("tuple", "int", "str"), ("list", "int")) if self.loose else SIMPLE); n = self.name("N"); self.top.append(f"{n} = {self.literal(t, 1)}"); self.constants[n] = t
         self.sheet = r.random() < 0.4 if sheet is None else sheet   # a sheet has no functions, only many expressions
         if self.sheet: self.fns = []; self.on -= {"calls", "alias"}; self.calls = [c for c in (self.e(self.type(), 3) for _ in range(40)) if reads(c)]
         else:
+            for _ in range(r.randint(1, 2) if "classes" in self.on else 0): self.klass()
             for _ in range(r.randint(1, 4)): self.function()
         self.text = "\n".join(self.top) + "\n"
+        if r.random() < 0.05: self.slip()
+
+    def slip(self):
+        """A name is misspelled in one place. That may be refused or fail as in Python, but it never gives another answer."""
+        at = [m.end() for m in re.finditer(r"(?<![\w.'\"])[vpxykN]\d+(?![\w'\"=]| [-+*/%&|^]?/?=[^=]| in |, \w+ in )", self.text)]
+        if at: i = self.pick(at); self.text = self.text[:i] + "q" + self.text[i:]
 
     def has(self, f): return f in self.on
     def name(self, base="v"): self.n += 1; return f"{base}{self.n}"
@@ -116,6 +124,7 @@ class Program:
         if self.has("calls") and self.chance(0.12):
             fs = [f for f in self.fns if f[2] == t]
             if fs: return self.call(self.pick(fs), d - 1)
+        if self.classes and self.chance(0.2) and (x := self.of(t, d - 1)): return x
         if self.chance(0.06):
             boxes = [n for n, x in self.scope.items() if isinstance(x, tuple) and x[0] == "tuple" and t in x[1:]]
             if boxes: n = self.pick(boxes); return f"{n}[{self.pick([i for i, x in enumerate(self.scope[n][1:]) if x == t])}]"
@@ -368,6 +377,7 @@ class Program:
         if self.has("globals"): add(2, lambda: self.put("SEEN.append(" + E("int", d) + ")")); add(2, lambda: self.new("int", "len(SEEN) + COUNT"))
         if self.has("generators"): add(2, self.generator)
         if self.has("mixed"): add(2, self.mixed)
+        if self.classes: add(7, self.object)
         self.pick(some)()
 
     def change(self):
@@ -468,7 +478,7 @@ class Program:
         self.put(f"    {self.pick(('raise ValueError(' + self.e('str', 1) + ')', self.risk(), self.risk(), 'pass'))}"); old = dict(self.scope); kinds = "ValueError KeyError IndexError ZeroDivisionError TypeError RuntimeError (ValueError,KeyError) LookupError ArithmeticError Exception".split()
         for k in r.sample(kinds, r.randint(1, 3)):
             e = self.name("e"); self.put(f"except {k.replace(',', ', ')}" + (f" as {e}:" if self.chance(0.5) else ":")); self.block(1)
-            if self.lines[-1] and f"as {e}:" in "\n".join(self.lines[-8:]) and self.chance(0.7): self.put(f"    {self.pick(self.vars('str') or ['s'])} = {self.pick((f'str({e})', f'type({e}).__name__', f'repr({e})', f'{e}.args[0] if isinstance({e}.args[0], str) else str({e})'))}")
+            if self.lines[-1] and f"as {e}:" in "\n".join(self.lines[-8:]) and self.chance(0.7): self.put(f"    {self.pick([v for v in self.vars('str') if v not in self.fixed] or ['s'])} = {self.pick((f'str({e})', f'type({e}).__name__', f'repr({e})', f'{e}.args[0] if isinstance({e}.args[0], str) else str({e})'))}")
         if self.chance(0.25): self.put("else:"); self.block(1)
         if self.chance(0.3): self.put("finally:"); self.block(1)
 
@@ -476,7 +486,7 @@ class Program:
 
     def closure(self):
         """A function in a function, which reads or changes the names around it."""
-        r = self.r; f = self.name("f"); x = self.name("x"); ints = [v for v in self.vars("int") if v not in self.fixed]; old = dict(self.scope)
+        r = self.r; f = self.name("f"); x = self.name("x"); ints = [v for v in self.vars("int") if v not in self.fixed and "." not in v]; old = dict(self.scope)
         if ints and self.chance(0.4): n = self.pick(ints); self.put(f"def {f}({x}):"); self.put(f"    nonlocal {n}"); self.put(f"    {n} {self.pick(('+=', '-='))} {x}"); self.put(f"    return {n}")
         elif self.chance(0.3): self.put(f"def {f}({x}, seen=[]):"); self.put(f"    seen.append({x})"); self.put("    return len(seen)")
         elif self.chance(0.3): i = self.name("i"); self.put(f"{f}s = [lambda {x}: {x} + {i} for {i} in range(3)]"); self.put(f"{f} = {f}s[{r.randint(0, 2)}]")
@@ -495,16 +505,102 @@ class Program:
         if self.chance(0.5): self.new("str", f"repr([{self.e('int', 1)}, {self.e('str', 1)}, None, {self.e('bool', 1)}, ({self.e('int', 1)},)])")
 
     def function(self):
-        r = self.r; f = self.name("f"); ps = []; self.lines = []; self.deep = 1; self.fixed = set(); self.scope = {}; self.loop = 0; self.whole = self.chance(0.5)
+        r = self.r; f = self.name("f"); ps = []; self.lines = []; self.deep = 1; self.fixed = set(self.constants); self.scope = {}; self.loop = 0; self.whole = self.chance(0.5)
         for i in range(r.randint(1, 4)): t = self.type(); ps.append((self.name("p"), t, None))
         if self.has("calls") and self.chance(0.3): t = self.pick(SIMPLE); ps.append((self.name("p"), t, self.literal(t)))
-        self.scope = {n: t for n, t, _ in ps}; self.ret = self.type(); self.top.append(f"def {f}({', '.join(n + (f'={v}' if v is not None else '') for n, _, v in ps)}):")
+        if self.has("cached") and all(t in SIMPLE or t[0] == "tuple" and all(x in SIMPLE for x in t[1:]) for _, t, _ in ps): self.top.append(self.pick(("@functools.lru_cache(maxsize=None)", "@functools.cache", "@functools.lru_cache", *(("@functools.lru_cache(maxsize=2)",) if self.loose else ()))))
+        self.scope = {**self.constants, **{n: t for n, t, _ in ps}}; self.ret = self.type(); self.top.append(f"def {f}({', '.join(n + (f'={v}' if v is not None else '') for n, _, v in ps)}):")
         if self.has("globals") and self.chance(0.5): self.put("global COUNT"); self.put(f"COUNT += {r.randint(1, 3)}")
         for _ in range(r.randint(2, 6)): self.statement()
-        if self.whole: self.put(f"return ({', '.join([*list(self.scope)[-8:], '0'])})")   # what every name holds at the end, so that no difference stays inside
+        if self.has("bare") and self.chance(0.4): self.put(self.e(self.ret, 2))   # the last line gives nothing without its return
+        elif self.whole: self.put(f"return ({', '.join([*map(self.seen, list(self.scope)[-8:]), '0'])})")   # what every name holds at the end, so that no difference stays inside
         else: self.put(f"return {self.e(self.ret, 3)}"); self.fns.append((f, ps, self.ret))
         self.top += self.lines
         for _ in range(r.randint(3, 5)): self.calls.append(f"{f}({', '.join(self.literal(t) for _, t, v in ps if v is None or self.chance(0.4))})")
+
+    # classes: a type ("obj", C) stands for an object of the class C
+    def klass(self):
+        """A class: its fields, methods that read and change them and that a class below takes over, and the methods behind signs such as == and []."""
+        r = self.r; c = self.name("C"); free = [n for n, k in self.classes.items() if not k["data"]]; up = self.pick(free) if free and self.chance(0.5) else None
+        b = self.classes[up] if up else dict(fields=[], methods=[], signs={}, ps=[], makers=[]); data = "" if up else self.pick(("", "", "", "()", "(order=True)", "(frozen=True)", "(eq=False)"))
+        own = [(self.name("a"), self.pick(SIMPLE) if data == "(order=True)" or self.chance(0.4) else self.pick((self.type(1), ("list", "int"), ("list", "str")))) for _ in range(r.randint(1, 3))]
+        k = self.classes[c] = dict(fields=b["fields"] + own, methods=list(b["methods"]), signs=dict(b["signs"]), ps=list(b["ps"]), makers=[], data=data); given = False
+        self.top += ([f"@dataclasses.dataclass{'' if data == '()' else data}"] if data else []) + [f"class {c}({up}):" if up else f"class {c}:"]; inside = {**self.constants, **{f"self.{n}": t for n, t in k["fields"]}, "self": ("obj", c)}
+        if data:
+            for n, t in own:
+                given = given or self.chance(0.3); v = self.literal(t, 1) if t in SIMPLE or t[0] in ("tuple", "maybe") else f"dataclasses.field(default_factory=lambda: {self.literal(t, 1)})"
+                k["ps"].append((n, t, v if given else None)); self.top.append(f"    {n}: {t if t in SIMPLE else 'object' if t[0] == 'maybe' else t[0]}" + (f" = {v}" if given else ""))
+            k["signs"].update(repr=1, **({} if data == "(eq=False)" else {"eq": 1}), **({"lt": 1} if "order" in data else {}))
+        else:
+            n = self.name("n") if self.chance(0.3) else ""; k["ps"] += [(self.name("p"), t, None) for _, t in own[:-1]] + [(self.name("p"), own[-1][1], self.literal(own[-1][1], 1) if own[-1][1] in SIMPLE and self.chance(0.4) else None)]
+            if up and any(v is not None for _, _, v in b["ps"]): k["ps"] = [(p, t, None) for p, t, _ in k["ps"]]
+            if n: self.top.append(f"    {n} = {r.randint(0, 3)}"); k["fields"] = k["fields"] + [(n, "int")]; inside[f"self.{n}"] = "int"
+            self.top.append(f"    def __init__(self, {', '.join(p + (f'={v}' if v is not None else '') for p, _, v in k['ps'])}):")
+            if up: self.top.append(f"        super().__init__({', '.join(p for p, _, _ in k['ps'][:len(b['ps'])])})")
+            for (a, _), (p, _, _) in zip(own, k["ps"][len(b["ps"]):]): self.top.append(f"        self.{a} = {p}")
+            if n: self.top.append(f"        {self.pick((c, 'self'))}.{n} += 1")
+        fixed = {*self.constants, "self", *([f"self.{n}" for n, _ in own] if "frozen" in data else [])}
+        for _ in range(r.randint(1, 3)):
+            old = [m for m in b["methods"] if m[3] == ""] if up and self.chance(0.5) else []
+            m, ps, ret, how = self.pick(old) if old else (self.name("m"), [(self.name("p"), self.type(1), None) for _ in range(r.randint(0, 2))], self.type(1), self.pick(("", "", "", "", "property", "staticmethod")))
+            if how == "property": ps = []
+            scope = {**({n: t for n, t in inside.items() if n in self.constants} if how == "staticmethod" else inside), **{p: t for p, t, _ in ps}}
+            self.method(f"def {m}({', '.join((['self'] if how != 'staticmethod' else []) + [p for p, _, _ in ps])}):", scope, ret, fixed, how, f"super().{m}({', '.join(p for p, _, _ in ps)})" if old else ""); k["methods"] = [x for x in k["methods"] if x[0] != m] + [(m, ps, ret, how)]
+        if self.chance(0.3): m = self.name("m"); p = self.name("p"); self.scope = {p: "int"}; self.top += ["    @classmethod", f"    def {m}(cls, {p}):", f"        return cls({', '.join(self.e(t, 1) for _, t, v in k['ps'] if v is None or self.chance(0.5))})"]; k["makers"] = [(m, [(p, "int", None)])]
+        self.signs(c, k, inside, fixed)
+
+    def method(self, head, scope, ret, fixed, how="", above=""):
+        self.lines = []; self.deep = 2; self.fixed = set(fixed); self.scope = dict(scope); self.loop = 0; self.whole = False; self.ret = ret
+        if above: v = self.name(); self.put(f"{v} = {above}"); self.scope[v] = ret
+        for _ in range(self.r.choice((0, 0, 1, 2, 3))): self.statement()
+        self.top += ([f"    @{how}"] if how else []) + ["    " + head, *self.lines, f"        return {self.e(ret, 2)}"]
+
+    def signs(self, c, k, inside, fixed):
+        """The methods with two lines around their name. `k["signs"]` holds for each the type of what it gives."""
+        s = k["signs"]; data = k["data"]; boxes = [(n, t) for n, t in k["fields"] if isinstance(t, tuple) and t[0] in ("list", "tuple", "dict", "set")]; lists = [(n, t) for n, t in boxes if t[0] == "list"]; plain = [n for n, t in k["fields"] if t in SIMPLE]; add = lambda head, line: self.top.extend((f"    def {head}:", f"        {line}"))
+        if not data and self.chance(0.4): f = [f"self.{n}" for n, _ in k["fields"][:2]]; add("__eq__(self, o)", f"return isinstance(o, {c}) and ({', '.join(f)},) == ({', '.join(x.replace('self', 'o') for x in f)},)"); s["eq"] = 1; self.chance(0.4) and plain and add("__hash__(self)", f"return hash(self.{plain[0]})")
+        if "order" not in data and plain and self.chance(0.3): n = self.pick(plain); add("__lt__(self, o)", f"return self.{n} < o.{n}"); s["lt"] = 1
+        if not data and self.chance(0.4): add(f"{self.pick(('__repr__', '__str__', '__repr__'))}(self)", f"return f'{c}({', '.join('{self.%s!r}' % n if self.chance(0.5) else '{self.%s}' % n for n, _ in k['fields'][:3])})'"); s["str"] = 1; s["repr"] = s.get("repr", 0) or self.top[-2].count("__repr__")
+        if boxes and self.chance(0.4): add("__len__(self)", f"return len(self.{self.pick(boxes)[0]})"); s["len"] = 1
+        if self.chance(0.2): self.method("def __bool__(self):", inside, "bool", fixed)
+        if lists and self.chance(0.5): n, t = self.pick(lists); add("__getitem__(self, i)", f"return self.{n}[i]"); s["item"] = t[1]
+        if lists and self.chance(0.4): n, t = self.pick(lists); add("__iter__(self)", self.pick((f"return iter(self.{n})", f"yield from self.{n}", f"for x in self.{n}: yield x"))); s["iter"] = t[1]
+        if lists and self.chance(0.3): n, t = self.pick(lists); add("__contains__(self, x)", f"return x in self.{n}"); s["in"] = t[1]
+        if self.chance(0.3): p = self.name("p"); self.method(f"def {self.pick(('__add__', '__add__', '__sub__', '__mul__', '__call__'))}(self, {p}):", {**inside, p: "int"}, "int", fixed); s[re.search(r"__(\w+)__\(self, " + p, "\n".join(self.top))[1]] = 1
+
+    def of(self, t, d):
+        """An expression of the type `t` that asks an object, or None."""
+        r = self.r; E = self.e; some = []; mine = [(o, x) for o, x in self.scope.items() if isinstance(x, tuple) and x[0] == "obj"]
+        for o, x in mine:
+            c = x[1]; k = self.classes[c]; s = k["signs"]; p = self.pick([n for n, y in mine if y == x])
+            if o != "self": some += [lambda n=n, o=o: f"{o}.{n}" for n, u in k["fields"] if u == t] * 2
+            some += [lambda m=m, o=o: f"{o}.{m[0]}" if m[3] == "property" else self.call((f"{o}.{m[0]}", m[1]), d) for m in k["methods"] if m[2] == t] * 3
+            if t == "bool": some += [lambda a=a: a for a in (f"({o} == {p})", f"({o} != {p})", f"({o} is {p})", f"isinstance({o}, {self.pick(list(self.classes))})", f"bool({o})", f"(not {o})", f"({o} in [{p}])", *((f"({o} < {p})", f"({o} > {p})", f"(min({o}, {p}) is {o})") if "lt" in s else ()))]
+            if t == "bool" and "in" in s: some.append(lambda o=o, u=s["in"]: f"({self.closed(u, d)} in {o})")
+            if t == "int": some += [lambda a=a: a for a in ([f"len({o})"] if "len" in s else []) + [f"len({{{o}, {p}}})", f"[{p}, {o}].index({o})"]] + [lambda o=o, q=q: f"({o} {q} {self.closed('int', d)})" for n, q in (("add", "+"), ("sub", "-"), ("mul", "*")) if n in s] + ([lambda o=o: f"{o}({E('int', d)})"] if "call" in s else [])
+            if t == "str": some += [lambda a=a: a for a in ([f"str({o})", f"f'<{{{o}}}>'", f"'%s' % {o}"] if s.get("str") or s.get("repr") else []) + ([f"repr({o})", f"str([{o}])", f"f'{{{o}!r:>12}}'"] if s.get("repr") else []) + [f"type({o}).__name__"]]
+            if s.get("item") == t: some += [lambda o=o: f"{o}[{self.place(d)}]"] * 2
+            if t == ("list", s.get("item")): some += [lambda o=o: f"{o}[{self.cut(d)}]"]
+            if t == ("list", s.get("iter")): some += [lambda a=a: a for a in (f"list({o})", f"[*{o}]", f"[x for x in {o}]")]
+        return self.pick(some)() if some else None
+
+    def object(self):
+        """A new object, a second name for one, a field changed from outside, a method called for what it changes, or a loop over several objects."""
+        r = self.r; c = self.pick(list(self.classes)); k = self.classes[c]; there = [n for n, t in self.scope.items() if t == ("obj", c) and n != "self"]; j = r.randint(0, 6); o = self.name("o"); in_method = "self" in self.scope
+        def make(): m = self.pick(k["makers"] + [("", k["ps"])] * 2); return self.call((c + ("." + m[0] if m[0] else ""), m[1]), 1)
+        if j < 2 and not in_method or not there: self.put(f"{o} = {make()}"); self.scope[o] = ("obj", c)
+        elif j < 3: self.put(f"{o} = {self.pick(there)}"); self.scope[o] = ("obj", c)
+        elif j == 3: n, t = self.pick(k["fields"]); self.put(f"{self.pick(there)}.{n} {self.pick(('=', '=', '+=')) if t in ('int', 'str') else '='} {self.e(t, 2)}")
+        elif j == 4 and k["methods"]: m = self.pick(k["methods"]); a = self.pick(there); self.put(f"{a}.{m[0]}" if m[3] == "property" else self.call((f"{a}.{m[0]}", m[1]), 2))
+        elif j == 5 and "lt" in k["signs"]: n = self.pick(k["fields"])[0]; self.new("str", f"str([{o}.{n} for {o} in {self.pick(('sorted(%s)', 'sorted(%s, reverse=True)', '[max(%s)]'))} ])".replace("%s", f"[{self.pick(there)}, {make()}, {make()}]").replace(" ]", "]")) if "set" not in str(dict(k["fields"])[n]) else None
+        else: self.put(f"for {o} in [{self.pick(there)}, {make()}]:"); self.body(r.randint(1, 2), [(o, ("obj", c))])
+
+    def seen(self, n):
+        """What can be shown of the value of a name: of an object its text or a field."""
+        t = self.scope[n]
+        if not (isinstance(t, tuple) and t[0] == "obj"): return n
+        k = self.classes[t[1]]; return f"str({n})" if k["signs"].get("str") or k["signs"].get("repr") else f"{n}.{k['fields'][0][0]}"
+
 
 # ---------------------------------------------------------------- answers
 def shown(v):
@@ -588,9 +684,15 @@ def kind(text):
     m = FAILS.fullmatch(text); return m[2] or "failure" if m else ""
 
 
-def alike(want, got, way):
+LIBRARY = re.compile(r"math\.(a?(sin|cos|tan)h?|atan2|exp|expm1|log|log2|log10|log1p|pow|cbrt|hypot|dist|e?gamma|erfc?)\b"); NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![\w.])")
+def close(a, b):
+    """The same but for the last digit of some fractions: what sin and exp give is up to the system's library, and the short form rounds them rightly."""
+    return NUMBER.sub("_", a) == NUMBER.sub("_", b) and all(x == y or abs(float(x) - float(y)) <= 2 * math.ulp(float(x)) for x, y in zip(NUMBER.findall(a), NUMBER.findall(b)))
+
+
+def alike(want, got, way, text=""):
     """What a call gives in the short form says what Python's says. Of a failure that the program raises itself only the text is there."""
-    if want == got: return True
+    if want == got or LIBRARY.search(text) and close(want, got): return True
     w, g = FAILS.fullmatch(want), FAILS.fullmatch(got)
     if not g: return False
     if LIMIT.search(g[3]) and (way == "typed" or "too large to work with" in g[3]): return True
@@ -600,12 +702,17 @@ def alike(want, got, way):
     return g[2] == w[2] and (g[3] == w[3] or not WORDS) or w[2] in ("UnboundLocalError", "NameError") and g[2] == "NameError"
 
 
-def first_other(want, got, calls, way):
-    """The first call that gives something else, with what Python gives and what it gave, or None."""
+def first_other(want, got, calls, way, text=""):
+    """The first call that gives something else, with what Python gives and what it gave, or None; and the known limits that were met on the way."""
+    met = []
     for i, c in enumerate(calls):
-        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark)
-        if not alike(w.rstrip("\n"), g.rstrip("\n"), way) or not there: return i, w.rstrip("\n"), g.rstrip("\n")
-    return None
+        mark = f'"{MARK}{i}"\n'; w, _, want = want.partition(mark); g, there, got = got.partition(mark); w = w.rstrip("\n"); g = g.rstrip("\n")
+        if there and alike(w, g, way, text + c): continue
+        why = known(way, w, g, text + c)
+        if not why: return (i, w, g), met
+        met.append(why)
+        if not there: break
+    return None, met
 
 
 def reason(t):
@@ -613,15 +720,13 @@ def reason(t):
     t = re.sub(r"^line \d+: ", "", t.split("\n")[0]); t = re.sub(r"'[^']*'|\"[^\"]*\"|`[^`]*`", "_", t); return re.sub(r"\b(v|p|x|y|f|g|k|m|n|e|i|j)?\d+\b", "_", t)[:110]
 
 
-# what the short form is known to do otherwise, always with a failure and never with another answer: (way, what Python gives, what the short form says, why)
+# the stated limits of the short form, always met with a failure and never with another answer: (way, what it says, what the program holds, why)
 KNOWN = [(w, re.compile(a), re.compile(b), c) for w, a, b, c in (
-    ("free", r"", r"type int doesn't define __round__ method", "round(n, -k) of a number of more than 64 bits"),
-    ("free", r"", r"(list|string|tuple|slice) indices must be integers", "a place of more than 64 bits"),
-    ("free", r"AttributeError", r"NameError: there is no function", "a method that a value hasn't got"),
-    ("typed", r"", r"not a number: '\+\d", "int of a text with a plus"))]
+    ("typed", r"no key|a key is missing", r"\b(defaultdict|Counter)\b", "a map with values of its own for missing keys: the program runs again without types"),
+    ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"))]
 
 
-def known(way, want, got): return next((c for w, a, b, c in KNOWN if w == way and a.search(want) and b.search(got)), "")
+def known(way, want, got, text): return next((c for w, a, b, c in KNOWN if w in ("", way) and a.search(got) and b.search(text)), "")
 
 
 def judge(d, text, calls, ways=("free", "typed"), sheet=False):
@@ -632,7 +737,7 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
         code, got = free(d, text, calls)
         if REFUSED.match(got) and not want.startswith(got[:20]) and "\n" not in got.strip(): became["free"] = "refused: " + reason(got)
         else:
-            became["free"] = "ran"; x = first_other(want, got, calls, "free")
+            became["free"] = "ran"; x, met = first_other(want, got, calls, "free", text); became.update({f"free limit {i}": m for i, m in enumerate(met)})
             if x and x[2].startswith("no end"): became["free"] = "no end"
             elif x: faults.append(("free", *x))
     if "typed" in ways:
@@ -645,7 +750,7 @@ def judge(d, text, calls, ways=("free", "typed"), sheet=False):
         became["typed"] = "ran" if how == "ran" else f"{how}: {reason(got)}"
         if how == "defect": faults.append(("defect", 0, "", got))
         elif how == "ran":
-            x = first_other(want, got, calls, "typed")
+            x, met = first_other(want, got, calls, "typed", text); became.update({f"typed limit {i}": m for i, m in enumerate(met)})
             if x: faults.append(("typed", *x))
     return faults, became
 
@@ -695,6 +800,7 @@ class Cut(ast.NodeTransformer):
 
 
 def n_first(text): return "def " not in text
+THING = re.compile(r"<(?:function|built-in|module|class|bound|generator|[\w.]+ object|\w+\.\w+)\b")   # what has no text of its own that both could write
 
 
 def smaller(d, text, calls, fault, seconds=60):
@@ -703,7 +809,7 @@ def smaller(d, text, calls, fault, seconds=60):
     def bad(t, cs):
         try: compile(t, "p.b", "exec"); [compile(c, "p.b", "eval") for c in cs]
         except (SyntaxError, ValueError, OverflowError): return False
-        try: return any(sort(f) == sort(fault) for f in judge(d, t, cs, ways)[0])
+        try: return any(sort(f) == sort(fault) and not THING.search(f[2]) for f in judge(d, t, cs, ways)[0])
         except Exception: return False
     for c in calls if n_first(text) else [calls[min(fault[1], len(calls) - 1)]]:
         if bad(text, [c]): calls = [c]; break
@@ -735,9 +841,6 @@ def one(job):
         try: compile(p.text, "p.b", "exec")
         except SyntaxError as e: return i, [("harness", 0, str(e), p.text)], {}, len(p.calls), None
         faults, became = judge(d, p.text, p.calls, ways, p.sheet); small = None
-        for f in faults:
-            if k := known(f[0], *f[2:]): became["known " + f[0]] = k
-        faults = [f for f in faults if not known(f[0], *f[2:])]
         if faults and cut: small = smaller(d, p.text, p.calls, faults[0], cut)
     return i, faults, became, len(p.calls), small
 

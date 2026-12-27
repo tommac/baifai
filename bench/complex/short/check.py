@@ -301,9 +301,9 @@ def in_order():
 
 
 def programs():
-    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt, tests/iterators.txt, tests/names.txt and tests/keys.txt with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types, `--- whole` as `b.py` runs them. Where that last part is missing, the types can't be found or the answers are the same."""
+    """Whole programs of tests/programs.txt and, with CPython's answers, tests/classes.txt, tests/iterators.txt, tests/names.txt, tests/keys.txt, tests/typed.txt (small programs that once got a wrong answer, most of them with types) and tests/as_cpython.txt (functions and expressions that random tries found) with all that they print: `--- free` without types, `--- first` with a limit of steps, `--- typed` with types, `--- whole` as `b.py` runs them. Where that last part is missing, the types can't be found or the answers are the same."""
     cases = []
-    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes", "iterators", "names", "keys")).split("### ")[1:]:
+    for block in "".join((HERE / f"tests/{f}.txt").read_text() for f in ("programs", "classes", "iterators", "names", "keys", "typed", "as_cpython")).split("### ")[1:]:
         name, rest = block.split("\n", 1); text, *parts = re.split(r"^--- (free|first|typed|whole)\n", rest, flags=re.M); want = dict(zip(parts[::2], parts[1::2]))
         cases += [(name, text, way, w) for way, w in want.items()] + ([(name, text, "typed", None)] if "free" in want and "typed" not in want else [])
     def one(case):
