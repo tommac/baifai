@@ -46,9 +46,12 @@ def kind(word): return word[0] if word[0] in "%@$^.'" else "0" if word.isdigit()
 
 
 def others(tokens):
-    """Every program in which one word has become another of its kind from the same program: a type another type, a field another field."""
+    """Every program in which one word has become another of its kind from the same program: a type another type, a field another field.
+    A register, a parameter or a place in a tuple becomes one that isn't there, too."""
     found = [(i, m.start(), m[0]) for i in solid(tokens) if '"' not in tokens[i] for m in WORD.finditer(tokens[i])]; like = collections.defaultdict(set)
-    for _, _, word in found: like[kind(word)].add(word)
+    for _, _, word in found:
+        like[kind(word)].add(word)
+        if word[0] in "%$^." and word[1:].isdigit(): like[word[0]] |= {word[0] + str(n) for n in range(3)}
     for i, at, word in found:
         for other in sorted(like[kind(word)] - {word}): yield kind(word), "".join([*tokens[:i], tokens[i][:at], other, tokens[i][at + len(word):], *tokens[i + 1:]])
 

@@ -471,7 +471,7 @@ Only programs built with the native backend, and granted `fs.write` there, write
 |---|---|
 | `(list_len xs)` `(map_len m)` | `I` |
 | `(list_get xs i)` `(map_get m k)` | `O<T>`: none if it isn't there |
-| `(get_or xs i d)` `(get_or m k d)` | the element, or `d`. Nothing counts from the end: the last one is at `(ssub (list_len xs) 1)` |
+| `(get_or xs i d)` `(get_or m k d)` | the element, or `d`, which is computed only then. Nothing counts from the end: the last one is at `(ssub (list_len xs) 1)` |
 | `(list_push xs x)` | a list with `x` at the end |
 | `(list_set xs i x)` | `O<[T]>`: none if `i` is out of range |
 | `(map_put m k v)` `(map_del m k)` | a map |
@@ -714,7 +714,7 @@ One program can be written in four ways. All lower to the same instructions, and
 
 `baifai compact FILE.bf` prints a module as `.bfc` that gives the same program again, or says why it can't. `baifai inspect FILE.bf --compact` prints that text even then, unless `.bfc` can't write a name in it, such as `my app` as the name of a module in JSON; `--source` prints the module as JSON.
 
-**Prefix form.** It starts with `!bf2p`, once. Declarations are `!fn`, `!test` and those in the program below. Operators take a fixed number of values, so they need no parentheses: `& a b`, but `(& a b c)` for more. Inside parentheses it is the same: `(& > a 1 < b 9 != a b)`. A few always need them, such as `list`, `tup`, `let`, `case`, `match`, `map`, `filter`, `fold`, `mk`, `upd` and `getf`, and the message says so. `%x = ...` names a value, `%_ = ...` drops one, `ret` returns, `req` asserts. `pre` and `post` replace `?` and `!`; like `~` and `eff` they stand before the first `%x =`, each once. `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
+**Prefix form.** It starts with `!bf2p`, once. Declarations are `!fn`, `!test` and those in the program below. Operators take a fixed number of values, so they need no parentheses: `& a b`, but `(& a b c)` for more. Inside parentheses it is the same: `(& > a 1 < b 9 != a b)`. A few always need them, such as `list`, `tup`, `let`, `case`, `match`, `map`, `filter`, `fold`, `mk`, `upd` and `getf`, and the message says so. `%x = ...` names a value, `%_ = ...` drops one, `ret` returns, `req` asserts. `eff` stands right behind the types. `pre` and `post` replace `?` and `!`; like `~` they stand before the first `%x =`, each once. `? c a b` is `sel`; a tuple of three is `tup3 a b c`.
 
 ```bfp
 !bf2p shop
