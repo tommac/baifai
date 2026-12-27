@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 TOOL = {k: os.environ.get(k, str(HERE / v)) for k, v in (("BAIFAI", "baifai"), ("BAIFAI_COMPILER", "rebuilt.bf"), ("SHORT", "short"), ("SHORT_LIB", "short_lib.bfc"), ("NATIVE", "native"), ("NATIVE_RT", "native_rt.bf"))}
 os.environ["BAIFAI_COMPILER"] = TOOL["BAIFAI_COMPILER"]
 WRONG = re.compile(r"^(line \d+: |defect in the compiler|no end after|stopped: )", re.M)
-LIMIT = re.compile(r"needs more than 62 bits|no whole number comes of inf here|the recursion is too deep")  # what a program with types can't do, but one without can
+LIMIT = re.compile(r"needs more than 62 bits|no whole number comes of inf here|the recursion is too deep|a negative power is no whole number|: with types ")  # what a program with types can't do, but one without can
 KEYS = re.compile(r"\b(defaultdict|Counter|__missing__)\b")  # types don't tell such a map from a plain one: where they miss a key, the program runs again without them
 SECONDS = 30  # of the processor; the clock says more on a busy computer
 WAY = os.environ.get("WAY", "")  # first: thirty million steps without types; free: every program runs without types; typed: only programs whose types can be found run; else the second where it can, the first for the rest
@@ -35,7 +35,7 @@ def made_up(run, used):
         first = list(ex.map(lambda k: one(k, (100, 1000, 4000, 16000), 0.3), ks))
         told = [l.split(" = ", 1) for r in first if " fails: " in r for l in r.split("\n") if " fails: " not in l and " = " in l]
         words = list(dict.fromkeys(ast.literal_eval(w) for i in (0, 1) for l in told for w in re.findall(r'"(?:[^"\\]|\\.)+"', l[i]) if i < 1 or len(w) < 24))[:24]
-        return "\n".join(b or a for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) if b or a)
+        return "\n".join(l for a, b in zip(first, ex.map(lambda k: one(k, (500, 4000, 12000, 25000, 50000, 100000), 2, words), ks)) for l in (b or a).split("\n") if l and ": with types " not in l)
 
 
 def as_line(call):

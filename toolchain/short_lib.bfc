@@ -23,6 +23,8 @@ fn l_sh_far(I)->S:(if (@l_infinite $0) (if (< $0 0) "-inf" "inf") "(it needs mor
 fn l_error((+ S '0))->S:(match $0 ((e) e) ((_) ""))
 fn l_on(I S)->S:(str_concat "line " (str_concat (i64_to_str $0) (str_concat ": " $1)))
 fn l_val((+ () '0) I)->(+ S '0):(match $0 ((_) (err (@l_on $1 "the value is none"))) ((v) (ok v)))
+; The same where a value is kept, not used: in a list, a map or a tuple, or as what a function gives. Python keeps none there, so the program has to run without types.
+fn l_room((+ () '0) I)->(+ S '0):(match $0 ((_) (err (@l_on $1 "with types none has no room here"))) ((v) (ok v)))
 fn l_done((* B '0) I)->(+ S '0):(if (.0 $0) (ok (.1 $0)) (err (@l_on $1 "the loop has no end")))
 fn l_push(['0] '0)->['0]:(list_push $0 $1)
 fn l_cat(['0] ['0])->['0]:(fold $1 $0 @l_push)
@@ -262,6 +264,9 @@ fn l_report2(I S)->I:(if (@l_starts $1 "line ") (sadd $0 1) $0)
 fn l_replace1(S Bytes Bytes S I I I)->S ~ $6:
   (if (<= $6 0) $0 (if (< $5 0) (str_concat $0 (@l_part $1 $4 (bytes_len $1))) (let ((e (sadd $5 (bytes_len $2)))) (@l_replace1 (str_concat (str_concat $0 (@l_part $1 $4 $5)) $3) $1 $2 $3 e (@l_next $1 $2 e) (- $6 1)))))
 fn l_replace(S S S)->S:(if (== $1 "") $0 (let ((b (str_to_bytes $0)) (a (str_to_bytes $1)) (i (@l_next b a 0))) (if (< i 0) $0 (@l_replace1 "" b a $2 0 i (sadd (bytes_len b) 2)))))
+; Python puts the new text around every character of a text in which it replaces ""
+fn l_replaced(S S S)->S:(if (== $1 "") (if (== $0 "") $2 (str_concat $2 (str_concat (@l_join (@l_chars $0) $2) $2))) (@l_replace $0 $1 $2))
+fn l_sep(S I)->(+ S S):(if (== $0 "") (err (@l_on $1 "empty separator")) (ok $0))
 fn l_starts(S S)->B:(== (bytes_slice (str_to_bytes $0) 0 (str_len $1)) (some (+ () Bytes) (str_to_bytes $1)))
 fn l_ends(S S)->B:(== (bytes_slice (str_to_bytes $0) (ssub (str_len $0) (str_len $1)) (str_len $0)) (some (+ () Bytes) (str_to_bytes $1)))
 fn l_blank(I)->B:(| (== $0 32) (| (& (>= $0 9) (<= $0 13)) (& (>= $0 28) (<= $0 31))))
@@ -690,7 +695,7 @@ fn l_re_split_n((* [(* I I I [I])] I) S I)->[(+ () S)]:
 ; for a pattern that is known only as the program runs: such a group ends it, for a list of texts has no none
 fn l_xsome(B (+ () S))->B:(match $1 ((_) true) ((_) $0))
 fn l_xtext((+ () S))->S:(match $0 ((_) "") ((s) s))
-fn l_re_split_x((* [(* I I I [I])] I) S I)->(+ S [S]):(let ((r (@l_re_split_n $0 $1 0))) (if (fold r false @l_xsome) (err (@l_on $2 "re.split: a group took no part, which is none in Python")) (ok (map r @l_xtext))))
+fn l_re_split_x((* [(* I I I [I])] I) S I)->(+ S [S]):(let ((r (@l_re_split_n $0 $1 0))) (if (fold r false @l_xsome) (err (@l_on $2 "with types a group that took no part can't be told from an empty one")) (ok (map r @l_xtext))))
 ; ---- more functions with Python's names and meanings ----
 ; the letters of $0 become those at the same place in $1, and the letters of $2 go; both texts have the same length
 fn l_maketrans(S S S I)->(+ S (* S S S)):(if (== (@l_len $0) (@l_len $1)) (ok (tup $0 $1 $2)) (err (@l_on $3 "the two texts of maketrans have different lengths")))
@@ -736,6 +741,10 @@ fn l_unprefix(S S)->S:(if (@l_starts $0 $1) (@l_from $0 (@l_len $1)) $0)
 fn l_unsuffix(S S)->S:(if (@l_ends $0 $1) (@l_cut_s $0 0 (ssub (@l_len $0) (@l_len $1))) $0)
 fn l_split_n(S S I)->[S]:
   (let ((p (@l_split $0 $1))) (if (| (< $2 0) (<= (list_len p) (@l_xu $2 1))) p (list_push (@l_cut p 0 $2) (@l_join (@l_cut p $2 9223372036854775807) $1))))
+; "a  b c".split(None, 1)
+fn l_wsplit1((* [S] S) I)->(* [S] S):(let ((ws (@l_words (.1 $0))) (h (get_or ws 0 ""))) (if (== (list_len ws) 0) $0 (tup (list_push (.0 $0) h) (@l_strip (@l_from (.1 $0) (@l_len h)) (@l_spaces) 1))))
+fn l_wsplit(S I)->[S]:(if (< $1 0) (@l_words $0) (let ((r (fold (range 0 (@l_min2 $1 (str_len $0))) (tup (list_new S) (@l_strip $0 (@l_spaces) 1)) @l_wsplit1))) (if (== (.1 r) "") (.0 r) (list_push (.0 r) (.1 r)))))
+fn l_rwsplit(S I)->[S]:(@l_rev (map (@l_wsplit (@l_mirror $0) $1) @l_mirror))
 fn l_rsplit_n(S S I)->[S]:(@l_rev (map (@l_split_n (@l_mirror $0) (@l_mirror $1) $2) @l_mirror))
 fn l_insert(['0] I '0)->['0]:(@l_cat (list_push (@l_cut $0 0 $1) $2) (@l_cut $0 $1 9223372036854775807))
 fn l_common1({'0 '1} '0 {'0 '1})->{'0 '1}:(match (map_get $2 $1) ((_) (map_del $0 $1)) ((_) $0))
