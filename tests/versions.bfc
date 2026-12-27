@@ -1,0 +1,63 @@
+!bf2 versions_check
+; Old versions of lists in the runtime (toolchain/native_rt.bfc): whoever changes a list keeps the old one, and the collector decides which cells of the way between the two stay.
+; `versions FIRST LAST`: random changes to lists of lists. Versions are kept in lists that change too, in tuples and by functions that wait, each with its sum, and looked at again.
+; BAIFAI_MAX_MEMORY=26 makes the collector run often. The test at the end holds what the virtual machine gives for small cases, and the native program works them out again
+type L = [I]
+type M = [L]
+type K = (* M I)
+type T = (* M [K] I)         ; the present lists, versions kept, faults found
+fn rb(I I I)->I:(% (band (ushr (w* (bxor (w* (w+ $0 $2) -7046029254386353131) (ushr (w* (w+ $2 77) -7046029254386353131) 29)) -4658895280553007687) 20) 1099511627775) $1)
+fn put(L I I)->L:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
+fn puts(M I L)->M:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
+fn keep([K] I K)->[K]:(match (list_set $0 $1 $2) ((_) $0) ((l) l))
+fn at(M I)->L:(get_or $0 $1 (list_new I))
+fn kept([K] I)->K:(get_or $0 $1 (tup (list_new L) 0))
+fn sum(L)->I:(foldi $0 17 @add)
+fn add(I I I)->I:(w+ (w* $0 31) (bxor $1 $2))
+fn sums(M)->I:(foldi $0 5 @adds)
+fn adds(I I L)->I:(w+ (w* $0 1000003) (bxor $1 (@sum $2)))
+fn row(I I I)->L:(fold (range 0 $1) (list_new I) @cell $0 $2)
+fn cell(L I I I)->L:(list_push $0 (@rb $2 1000 (+ (* $3 1000) $1)))
+fn rows(I I)->M:(fold (range 0 $1) (list_new L) @rowsat $0)
+fn rowsat(M I I)->M:(list_push $0 (@row $2 (+ 10 (@rb $2 60 $1)) $1))
+fn first(M I)->[K]:(fold (range 0 $1) (list_new K) @firstat (tup $0 (@sums $0)))
+fn firstat([K] I K)->[K]:(list_push $0 $2)
+; many changes in a row: to one list, to an element of the lists, to the versions kept
+fn long(L I I)->L:(@put $0 (@rb $2 (list_len $0) $1) $1)
+fn longs(M I I)->M:(let ((i (@rb $2 (list_len $0) $1))) (@puts $0 i (@put (@at $0 i) (@rb $2 40 (+ $1 7)) $1)))
+fn longk(T I I)->T:(let ((i (@rb $2 (list_len (.0 $0)) $1)) (m (@puts (.0 $0) i (@put (@at (.0 $0) i) 3 $1)))) (tup m (@keep (.1 $0) (@rb $2 (list_len (.1 $0)) (+ $1 5)) (tup m (@sums m))) (.2 $0)))
+fn good(K I)->I:(if (== (@sums (.0 $0)) (.1 $0)) $1 (+ $1 1))
+fn step(T I I)->T:        ; step, seed
+  (let ((m (.0 $0)) (k (.1 $0)) (bad (.2 $0)) (r (@rb $2 1048576 $1)) (i (% (/ r 16) (list_len m))) (j (% (/ r 64) (list_len k))) (n (+ 1 (% (/ r 256) 3000))) (l (@at m i)) (v (@kept k j)))
+    (case (% r 16)
+      (7 (tup m (@keep k j (tup m (@sums m))) bad))
+      (8 (tup (.0 v) k (@good v bad)))
+      (9 (tup (@puts m i (@at (.0 v) (% j (list_len (.0 v))))) k bad))
+      (10 (tup (@puts m i (if (< (list_len l) 120) (list_push l r) l)) k bad))
+      (11 (tup (@puts m i (fold (range 0 n) l @long (+ $1 $2))) k bad))
+      (12 (tup (fold (range 0 n) m @longs (+ $1 $2)) k bad))
+      (13 (fold (range 0 (% n 100)) $0 @longk (+ $1 $2)))
+      (14 (tup m k (@good v bad)))
+      (_ (tup (@puts m i (@put l (% n (+ 1 (list_len l))) r)) k bad))))
+; $1 waiting calls, each of which looks at its lists again when the inner ones are done
+fn deep(T I I)->T ~ (clamp $1 0 1000):
+  (let ((t (fold (range (* $1 40) 40) $0 @step $2)) (a (@sums (.0 t))) (b (@good (@kept (.1 t) 1) 0)))
+    (if (<= $1 0) t
+      (let ((u (@deep t (- $1 1) $2)))
+        (tup (.0 u) (.1 u) (+ (.2 u) (if (& (== a (@sums (.0 t))) (== b (@good (@kept (.1 t) 1) 0))) 0 1))))))
+fn all([K])->I:(fold $0 0 @allat)
+fn allat(I K)->I:(@good $1 $0)
+; seed, how many functions wait
+fn seed(I I)->S:
+  (let ((m (@rows $0 (+ 12 (@rb $0 30 1)))) (t (@deep (tup m (@first m (+ 12 (@rb $0 50 2))) 0) $1 $0)))
+    (str_concat (i64_to_str $0) (if (== (+ (.2 t) (@all (.1 t))) 0) (str_concat " ok " (i64_to_str (@sums (.0 t)))) " BAD")))
+fn small()->S:(str_concat (@seed 101 0) (str_concat " " (@seed 102 1)))
+fn go(I I S)->S ~ (clamp (- $1 $0) 0 4294967296):(if (>= $0 $1) $2 (@go (+ $0 1) $1 (str_concat (str_concat $2 (@seed $0 (+ 3 (@rb $0 40 3)))) "\n")))
+fn num(Bytes I I)->I ~ (clamp (- (bytes_len $0) $1) 0 100):(match (byte_at $0 $1) ((_) $2) ((c) (@num $0 (+ $1 1) (+ (* $2 10) (- c 48)))))
+fn bad(Bytes I)->B ~ (clamp (- (bytes_len $0) $1) 0 4294967296):(match (byte_at $0 $1) ((_) false) ((c) (if (== c 66) true (@bad $0 (+ $1 1)))))
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):
+  (let ((o (str_to_bytes (@go (@num (str_to_bytes (get_or $0 1 "0")) 0 0) (@num (str_to_bytes (get_or $0 2 "9")) 0 0) (if (== (@small) (@known)) "" "BAD: not what the virtual machine gives\n")))))
+    (tup (if (@bad o 0) 1 0) (list_new (* S Bytes)) o b""))
+fn cli_crash([S] S)->(* I [(* S Bytes)] Bytes Bytes):(tup 9 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat $1 "\n")))
+fn known()->S:"101 ok -7780754003483289830 102 ok -2573150752548980393"
+test small_cases:(assert (== (@small) (@known)))
