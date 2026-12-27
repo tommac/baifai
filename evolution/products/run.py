@@ -175,7 +175,8 @@ MEASURE = {"os": dict(guest=os_guest, build=os_build),
 # ---- ledger ----
 def validate(ledger):
     require(ledger["schema_version"] == 1 and set(ledger["products"]) == set(MEASURE), "unexpected products")
-    known = "\n".join((ROOT / p).read_text() for p in PROPOSALS if (ROOT / p).exists())
+    entries = sorted((ROOT / "evolution/ledger").glob("*.md"))
+    known = "\n".join(p.read_text() for p in [ROOT / p for p in PROPOSALS] + entries if p.exists())
     for key, p in ledger["products"].items():
         for name, m in p["metrics"].items():
             require(m["better"] in ("lower", "higher") and m["from"] in SOURCES

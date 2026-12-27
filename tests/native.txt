@@ -1,0 +1,1069 @@
+Native programs beside the interpreter, and builds of them that are refused. tests/transcript.bfc runs every session with the command written in BAIFAI (make
+silent-check); $N is the backend and $R its runtime.
+
+=== emit prints every type like the interpreter
+--- m.bfc
+!bf2 e
+type FW = (* S Bytes)
+adt Shape = Dot(I) | Line(I I) | None0
+packed Job(code u8 pending B)
+fn all()->() eff(io.out):
+  (do (emit ()) (emit true) (emit false) (emit 0) (emit -9223372036854775808) (emit 9223372036854775807)
+      (emit "a text") (emit "") (emit "q\"b\\s\nn\tt") (emit "é€😀") (emit b"00ff10") (emit b"")
+      (emit (tup 1 "x" true)) (emit (tup () 5)) (emit (list I)) (emit (list I 1 2 3)) (emit (list S "a" "b\n")) (emit (list B true))
+      (emit (list Bytes b"01" b"")) (emit (list (* I S) (tup 1 "a") (tup 2 "b")))
+      (emit (some (+ () I) 5)) (emit (none (+ () I))) (emit (ok (+ S I) 1)) (emit (err (+ S I) "bad"))
+      (emit (Dot 3)) (emit (Line 1 2)) (emit (None0))
+      (emit (map_new S I)) (emit (map_put (map_put (map_new S I) "b" 2) "a" 1)) (emit (map_put (map_new I S) 7 "x"))
+      (emit (map_put (map_new (* I I) [I]) (tup 1 2) (list I 3)))
+      (emit (list [I] (list I) (list I 1))) (emit (tup (list U () ()) (some (+ () U) ())))
+      (emit (bytes_to_str b"00010b0c1f7f")) (emit "\0") (emit (list S "\0"))
+      (emit 1))
+test t eff(io.out):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && LC_ALL=C tr '\000' '~' <o
+ok
+unit
+true
+false
+0
+-9223372036854775808
+9223372036854775807
+a text
+
+q"b\s
+n	t
+é€😀
+0x00ff10
+0x
+{"tuple":[1,"x",true]}
+{"tuple":[null,5]}
+[]
+[1,2,3]
+["a","b\n"]
+[true]
+[{"bytes":"01"},{"bytes":""}]
+[{"tuple":[1,"a"]},{"tuple":[2,"b"]}]
+{"tag":1,"val":5}
+{"tag":0,"val":null}
+{"tag":1,"val":1}
+{"tag":0,"val":"bad"}
+{"tag":0,"val":3}
+{"tag":1,"val":{"tuple":[1,2]}}
+{"tag":2,"val":null}
+{"map":[]}
+{"map":[["a",1],["b",2]]}
+{"map":[[7,"x"]]}
+{"map":[[{"tuple":[1,2]},[3]]]}
+[[],[1]]
+{"tuple":[[null,null],{"tag":1,"val":null}]}
+{"tag":1,"val":"\u0000\u0001\u000b\f\u001f"}
+~
+["\u0000"]
+1
+=== and what generic functions and trees make
+--- m.bfc
+!bf2 f
+type FW = (* S Bytes)
+packed Job(code u8 pending B)
+type T0 = (*)
+adt Tree = Leaf | Node(Tree I Tree)
+fn one[T](T)->() eff(io.out):(emit $0)
+fn step(I)->() eff(io.out) ~ (clamp $0 0 100):(if (<= $0 0) () (do (emit (smul $0 10)) (@step (- $0 1))))
+fn all(I)->() eff(io.out):
+  (do (emit (putfield Job 0 code 5))
+      (@step 3)
+      (@one $0) (@one (> $0 0)) (@one "s") (@one (list I $0))
+      (if (> $0 0) (emit "yes") (emit "no"))
+      (emit (Leaf)) (emit (Node (Leaf) 3 (Node (Leaf) 4 (Leaf))))
+      (emit (tup)) (emit (list T0 (tup)))
+      (emit (bytes_to_str b"08090a0d1b5c22"))
+      (emit (list_get (list I 1 2) 1)) (emit (list_get (list I 1 2) 5))
+      (emit (b2i true)) (emit (& true false))
+      (emit (tup (tup 1 2) (tup "a" b"ff")))
+      (emit (tup 1))
+      (emit (bytes_to_str b"c3a9e2808bf09f9880c2a0c285")))
+test t eff(io.out):(@all 7)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@all 7) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && LC_ALL=C tr '\000' '~' <o
+ok
+5
+30
+20
+10
+7
+true
+s
+[7]
+yes
+[{"tag":0,"val":null}]
+[{"tag":0,"val":null},{"tag":0,"val":null},{"tag":0,"val":null},{"tag":1,"val":{"tuple":[1,4,2]}},{"tag":1,"val":{"tuple":[0,3,3]}}]
+unit
+[null]
+{"tag":1,"val":"\b\t\n\r\u001b\\\""}
+{"tag":1,"val":2}
+{"tag":0,"val":null}
+1
+false
+{"tuple":[{"tuple":[1,2]},{"tuple":["a",{"bytes":"ff"}]}]}
+{"tuple":[1]}
+{"tag":1,"val":"é​😀 "}
+=== a refused program and the one of an earlier build
+--- good.bfc
+!bf2 good
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes "hello\n") b"")
+--- reads.bfc
+!bf2 reads
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):(tup 0 (list FW) (match (fs_read "x") ((_) b"") ((b) b)) b"")
+--- none.bfc
+!bf2 none
+fn f(I)->I:$0
+$ for f in good reads none; do "$B" assemble $f.bfc $f.bf | cut -d' ' -f1; done
+ok
+ok
+ok
+$ "$N" good.bf "$R" p && chmod +x p && ./p; "$N" reads.bf "$R" p; ls
+hello
+E_CAPABILITY: the program does more than it may: fs.read in cli_main. If it may, build it with --allow fs.read
+the program of an earlier build is now p.old
+good.bf
+good.bfc
+none.bf
+none.bfc
+p.old
+reads.bf
+reads.bfc
+$ mv p.old p; "$N" none.bf "$R" p; ls p*
+E_NATIVE: the program has no cli_main
+the program of an earlier build is now p.old
+p.old
+$ echo text >t; "$N" none.bf "$R" t; cat t
+E_NATIVE: the program has no cli_main
+text
+$ cp "$N" n; chmod +x n; ./n none.bf "$R" n; ls n*
+E_NATIVE: the program has no cli_main
+n is still the program of an earlier build
+n
+none.bf
+none.bfc
+=== a list, tuples and what is in them print right however often memory is swept
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn go(I [I])->() eff(io.out) ~ (ssub 60000 $0):(if (>= $0 60000) () (do (emit (tup $0 "abc" (list I 1 2 (get_or $1 $0 -1)))) (@go (+ $0 1) $1)))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (emit (range 0 300000)) (@go 0 (range 0 3000000)) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$N" --allow io.out x.bf "$R" p && chmod +x p && ./p > got
+ok
+$ { seq 0 299999 | paste -sd , - | sed 's/.*/[&]/'; seq 0 59999 | sed 's/.*/{"tuple":[&,"abc",[1,2,&]]}/'; } | cmp - got && wc -c < got | tr -d ' '
+4126672
+=== lists, frames and arguments of sizes that one instruction has no room for
+--- end
+fn plus(I I)->I:(w+ (w* $0 31) $1)
+fn deep(I)->I ~ (clamp $0 0 9):(if (<= $0 0) 3 (w+ (@deep (- $0 1)) $0))
+test t eff(io.out):(emit (@out))
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(io.out):(do (emit (@out)) (tup 0 (list (* S Bytes)) b"" b""))
+$ n() { seq 1 $1 | sed "s/.*/$2/" | tr '\n' ' '; }
+$ list() { echo "fn all()->[I]:(list I $(n $1 '&'))"; echo "fn out()->(* I I I):(tup (fold (@all) 7 @plus) (list_len (@all)) (get_or (@all) $(($1-1)) -1))"; }
+$ values() { echo "fn out()->I:(let ($(n $1 '(v& (@deep (band & 3)))')) (fold (list I $(n $1 'v&')) 7 @plus))"; }
+$ arguments() { echo "fn f(I $(n $1 I))->I ~ (clamp \$0 0 9):(if (<= \$0 0) (fold (list I $(n $1 '$&')) 7 @plus) (@f (- \$0 1) $(n $1 '$&' | sed 's/^\$1 //') \$1))"; echo "fn out()->I:(@f 3 $(n $1 '&'))"; }
+$ for j in 'list 4095' 'list 4096' 'list 4097' 'list 40000' 'values 500' 'values 520' 'values 4100' 'arguments 12' 'arguments 139' 'arguments 140' 'arguments 141' 'arguments 142' 'arguments 700'; do { echo '!bf2 m'; $j; cat end; } > m.bfc; a m.bfc >/dev/null; "$B" run x.bf --allow-io --max-steps 9999999 | head -1 > want; "$N" --allow io.out x.bf "$R" p && chmod +x p && ./p > got; cmp want got && echo "$j: $(cat got)"; done
+list 4095: {"tuple":[-1784078565161407719,4095,4095]}
+list 4096: {"tuple":[33796701125019655,4096,4096]}
+list 4097: {"tuple":[1047697734875613402,4097,4097]}
+list 40000: {"tuple":[1102904076441623079,40000,40000]}
+values 500: 6118693118692987187
+values 520: -2699942370921333953
+values 4100: -4464323161432851037
+arguments 12: 5619536371895852545
+arguments 139: -6793375631091521321
+arguments 140: -7680459753027953215
+arguments 141: 1713420614361791094
+arguments 142: -2224193175908931392
+arguments 700: 1083339568406738089
+=== a runtime that would lose what an address points to
+--- m.bfc
+!bf2 m
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(tup 0 (list (* S Bytes)) b"" b"")
+--- g.bfc
+; The end of a program. On the way there a list is made, which can start a collection, and the address $0 is only a number to it.
+fn words([I] I)->[I] ~ (clamp $1 0 9):(if (<= $1 0) $0 (@words (list_push $0 $1) (- $1 1)))
+fn quit(I)->I:(let ((n (list_len (@words (list I) 9)))) (@raw.svc 1 (- n 2) 0 0 0 0))
+!use "native_rt.bf" *
+$ cp "$R" native_rt.bf; "$B" assemble m.bfc m.bf | cut -d' ' -f1; a g.bfc | cut -d' ' -f1; "$N" m.bf x.bf p; echo "exit $?"
+ok
+ok
+E_NATIVE: the runtime's function quit has only numbers, among them addresses, and calls a function in which a collection may start and move what they point to
+exit 1
+$ sed 's/(list_len (@words (list I) 9))/9/' g.bfc > h.bfc; a h.bfc | cut -d' ' -f1; "$N" m.bf x.bf p && chmod +x p && ./p
+ok
+[7]
+=== functions that a native program starts with have one type
+--- ok.bfc
+!bf2 ok
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->[I]:(list I)
+fn serve_line([I] S)->(* [I] [(* S S)] S):(tup $0 (list (* S S)) $1)
+--- m1.bfc
+!bf2 m1
+fn cli_main()->I:5
+--- m2.bfc
+!bf2 m2
+fn cli_main(S)->(* I [(* S Bytes)] Bytes Bytes):(tup (str_len $0) (list (* S Bytes)) (str_to_bytes $0) b"")
+--- m3.bfc
+!bf2 m3
+fn cli_main([S])->(* I Bytes Bytes):(tup 0 (str_to_bytes "hi") b"")
+--- m4.bfc
+!bf2 m4
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn cli_crash(S)->(* I [FW] Bytes Bytes):(tup 1 (list FW) (str_to_bytes $0) b"")
+--- m5.bfc
+!bf2 m5
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes $1))
+--- m6.bfc
+!bf2 m6
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->S:"0"
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes $1))
+$ for f in ok m1 m2 m3 m4 m5 m6; do a $f.bfc >/dev/null; "$N" x.bf "$R" p; echo "$f: exit $?"; done
+ok: exit 0
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has ()->I
+the program of an earlier build is now p.old
+m1: exit 1
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has (S)->(* I [(* S Bytes)] Bytes Bytes)
+m2: exit 1
+E_NATIVE: cli_main needs the type ([S])->(* I [(* S Bytes)] Bytes Bytes), and it has ([S])->(* I Bytes Bytes)
+m3: exit 1
+E_NATIVE: cli_crash needs the type ([S] S)->(* I [(* S Bytes)] Bytes Bytes), and it has (S)->(* I [(* S Bytes)] Bytes Bytes)
+m4: exit 1
+E_NATIVE: serve_line needs a function serve_init()->T, which makes the state T that the first line gets
+m5: exit 1
+E_NATIVE: serve_line needs the type (S S)->(* S [(* S Bytes)] Bytes), and it has (I S)->(* I [(* S Bytes)] Bytes)
+m6: exit 1
+=== names with a zero byte are no names of files
+--- w.bfc
+!bf2 w
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW (tup "out/report.txt\0.tmp" b"6869")) (str_to_bytes "stored\n") b"")
+--- r.bfc
+!bf2 r
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read):(tup 0 (list FW) (match (fs_read "secret\0.txt") ((_) (str_to_bytes "none\n")) ((b) b)) b"")
+$ a w.bfc >/dev/null; "$N" --allow files x.bf "$R" w; chmod +x w; ./w; echo "exit $?"; ls
+E_IO: cannot write 'out/report.txt\0.tmp': E_PATH: not a writable path
+exit 1
+r.bfc
+w
+w.bfc
+x.bf
+$ echo 'what nobody asked for' > secret; a r.bfc >/dev/null; "$N" --allow fs.read x.bf "$R" r; chmod +x r; ./r
+none
+=== a link is not replaced by a file
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn text((+ S B))->S:(match $0 ((e) e) ((b) (if b "true" "false")))
+fn say([FW] S)->(* I [FW] Bytes Bytes):(tup 0 $0 (str_to_bytes (str_concat $1 "\n")) b"")
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write):
+  (let ((how (get_or $0 1 "")) (new b"6e65770a") (no (list FW)))
+    (if (== how "write") (@say no (@text (fs_write "l" new true))) (if (== how "create") (@say no (@text (fs_write "l" new false)))
+    (if (== how "files") (@say (list FW (tup "first" new) (tup "l" new)) "stored") (if (== how "try") (@say (list FW (tup "@try:l" new)) "tried")
+    (if (== how "old") (@say (list FW (tup "@old:l" (match (fs_read "l") ((_) b"") ((b) b)))) "moved")
+      (@say no (match (fs_read (if (== how "log") "@log:64:l" "@lock:l")) ((_) "none") ((_) "had")))))))))
+--- end
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes (str_concat "instead: " (str_concat $1 "\n"))) b"")
+--- edit.json
+{"operations": [{"op": "upsert", "declaration": {"k": "fn", "bind": "g", "in": ["i64"], "out": "i64", "body": {"b": [{"i": [[0, "wadd", "$0", 7]], "t": ["ret", "%0"]}]}}}]}
+$ echo old > file; ln -s file l; for f in '' end; do cat m.bfc $f > x.bfc; a x.bfc | cut -d' ' -f1; "$N" --allow fs.read,fs.write,files x.bf "$R" p; chmod +x p; for how in write create files try old lock log; do echo "$how: $(./p $how 2>&1; echo $?) $(readlink l) $(cat file)" | tr '\n' ' '; echo; done; done; ls
+ok
+write: E_PATH: 'l' is a link: name the file it points to 0 file old 
+create: false 0 file old 
+files: E_IO: 'l' is a link: name the file it points to 1 file old 
+try: tried 0 file old 
+old: E_IO: 'l' is a link: name the file it points to 1 file old 
+lock: E_IO: 'l' is a link: name the file it points to 1 file old 
+log: E_IO: 'l' is a link: name the file it points to 1 file old 
+ok
+write: E_PATH: 'l' is a link: name the file it points to 0 file old 
+create: false 0 file old 
+files: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+try: tried 0 file old 
+old: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+lock: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+log: instead: E_IO: 'l' is a link: name the file it points to 9 file old 
+edit.json
+end
+file
+l
+m.bfc
+p
+x.bf
+x.bfc
+$ echo '!bf2 w' > w.bfc; echo 'fn f(I)->I:(w+ $0 1)' >> w.bfc; "$B" assemble w.bfc w.bf | cut -d' ' -f1; cp w.bf before; ln -s w.bf l.bf; "$B" patch l.bf edit.json l.bf; echo "exit $?"; "$B" assemble w.bfc l.bf; readlink l.bf; cmp w.bf before
+ok
+error[E_IO]: 'l.bf' is a link: name the file it points to
+exit 1
+error[E_IO]: 'l.bf' is a link: name the file it points to
+l.bf is still the module of an earlier build
+w.bf
+=== a memory limit that is no number
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes "started") b"")
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes $1) b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for m in 100 +100 0100 18446744073709551615 2G 1e3 '' + -5 ' 5' 18446744073709551616 99999999999999999999; do echo "'$m': $(BAIFAI_MAX_MEMORY=$m ./p) $(BAIFAI_MAX_MEMORY=$m ./p >/dev/null; echo $?)"; done
+'100': started 0
+'+100': started 0
+'0100': started 0
+'18446744073709551615': started 0
+'2G': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'1e3': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'+': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'-5': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+' 5': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'18446744073709551616': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+'99999999999999999999': E_CLI: BAIFAI_MAX_MEMORY must be a whole number of MiB 9
+=== output that cannot be written
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn go(I)->() eff(io.out) ~ (clamp $0 0 10000):(if (<= $0 0) () (do (emit "0123456789abcdef") (@go (- $0 1))))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(io.out):(do (@go 10000) (tup 0 (list FW) (str_to_bytes "done\n") (str_to_bytes (get_or $0 1 ""))))
+$ a m.bfc >/dev/null; "$N" --allow io.out x.bf "$R" p; chmod +x p; ./p > all; echo "exit $?, $(wc -c < all | tr -d ' ') bytes"
+exit 0, 170005 bytes
+$ (ulimit -f 8; ./p > part); echo "exit $?"; cmp part all 2>&1 | grep -c 'EOF on part'
+E_IO: cannot write standard output: File too large (os error 27)
+exit 1
+1
+$ ./p >&-; echo "exit $?"
+E_IO: cannot write standard output: Bad file descriptor (os error 9)
+exit 1
+$ { ./p; echo "exit $?" > code; } | head -1; cat code
+0123456789abcdef
+exit 141
+$ (ulimit -f 0; ./p why 2> none > /dev/null); echo "exit $?"
+exit 1
+$ (ulimit -f 8; "$B" compact "$R" > part); echo "exit $?"
+E_IO: cannot write standard output: File too large (os error 27)
+exit 1
+$ { "$B" compact "$R"; echo "exit $?" > code; } | head -1 | cut -d' ' -f1; cat code
+module
+exit 141
+=== arguments and lines that are not UTF-8
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) (str_to_bytes (str_concat (get_or $0 1 "") "\n")) b"")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (str_to_bytes (str_concat (i64_to_str $0) (str_concat " " $1))))
+--- raw.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list FW) b"" b"")
+fn serve_init()->I:0
+fn serve_line(I Bytes)->(* I [FW] Bytes):(tup (w+ $0 1) (list FW) (bytes_concat (str_to_bytes (i64_to_str $0)) (bytes_concat b"20" $1)))
+--- end
+fn cli_crash([S] S)->(* I [FW] Bytes Bytes):(tup 9 (list FW) (str_to_bytes (str_concat $1 "\n")) b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for x in 'é€😀' '\303' 'ab\377' 'a\355\240\200' '\300\200' '\364\220\200\200' '\360\237\230'; do ./p "$(printf "$x")"; echo "exit $?"; done
+é€😀
+exit 0
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 2 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 1 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+E_UTF8: invalid UTF-8 at byte 0 of argument 1
+exit 3
+$ printf 'one\ntwo\377\nthree\n' | ./p serve; echo "exit $?"
+0 one
+E_UTF8: invalid UTF-8 at byte 3
+exit 3
+$ cat end >> m.bfc; a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; printf 'one\ntwo\377\nthree\n' | ./p serve; echo "exit $?"
+0 one
+E_UTF8: invalid UTF-8 at byte 3
+1 three
+exit 0
+$ a raw.bfc >/dev/null; "$N" x.bf "$R" q; chmod +x q; printf 'one\ntwo\377\nthree\n' | ./q serve | tr '\377' X
+0 one
+1 twoX
+2 three
+$ ./p serve < .; echo "exit $?"
+E_IO: cannot read standard input: Is a directory (os error 21)
+exit 1
+=== an exit code is one byte
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] Bytes Bytes):(tup (get_or (list I 0 7 255 256 257 512 4294967296 -1 -256) (str_len (get_or $0 1 "")) 1) (list FW) b"" b"")
+$ a m.bfc >/dev/null; "$N" x.bf "$R" p; chmod +x p; for x in '' 1 12 123 1234 12345 123456 1234567 12345678; do ./p $x; echo $?; done | tr '\n' ' '; echo
+0 7 255 255 255 255 255 255 255 
+=== a program that was started: one that fails without a text, and one that does not read its input
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn sh(S Bytes)->S eff(net):(match (net_call (str_concat "@proc:/bin/sh\t-c\t" $0) $1) ((e) (str_concat "failed: " (str_concat e "\n"))) ((b) (match (bytes_to_str b) ((_) "no text\n") ((s) s))))
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(net):
+  (tup 0 (list FW) (str_to_bytes (str_concat (@sh "printf 'a\\377'; exit 3" b"") (@sh "exec <&-; echo done" (bytes_rep 65 1000000 1000000)))) b"")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow proc x.bf "$R" p; chmod +x p; ./p; echo "exit $?"
+ok
+failed: E_PROC: its output is not UTF-8
+done
+exit 0
+=== the step of a map has a precondition
+--- m.bfc
+!bf2 m
+fn div(I I)->I ? (> $1 0):(/ $0 $1)
+fn tenths([I])->[I]:(map $0 @div 10)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+--- n.bfc
+!bf2 m
+fn div(I I)->I:(if (> $1 0) (/ $0 $1) 0)
+fn tenths([I])->[I]:(map $0 @div 10)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+--- o.bfc
+!bf2 m
+fn div(I I)->I ? (> $1 0):(/ $0 $1)
+fn tenth(I)->I:(@div $0 10)
+fn tenths([I])->[I]:(map $0 @tenth)
+test t:(assert (== (@tenths (list I 10 25)) (list I 1 2)))
+$ t m.bfc; t n.bfc; t o.bfc
+tenths#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @div can't be shown inside 'map'; try: let @div check it in its body instead, or put a fixed value into a function of its own
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program b3093889808a
+ok (complete, total-proven): wrote 5 node(s) to x.bf; program c4da1abe5539
+=== the step of a map has a precondition about its element
+--- m.bfc
+!bf2 m
+fn half(I)->I ? (>= $0 0):(/ $0 2)
+fn all()->[I]:(map (range 0 10) @half)
+--- n.bfc
+!bf2 m
+fn half(I)->I:(if (>= $0 0) (/ $0 2) 0)
+fn all()->[I]:(map (range 0 10) @half)
+$ t m.bfc; t n.bfc
+all#body/b0/%1: error[E_TOTAL_UNPROVEN]: the precondition of @half can't be shown inside 'map'; try: let @half check it in its body instead
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 1df0f5470533
+=== the step of a fold has a precondition about its element
+--- m.bfc
+!bf2 m
+fn add(I I)->I ? (& (>= $0 0) (>= $1 0)) ! (>= $ret 0):(sadd $0 $1)
+fn sum(Bytes)->I:(fold $0 0 @add)
+--- n.bfc
+!bf2 m
+fn add(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (>= $1 0) (sadd $0 $1) $0)
+fn sum(Bytes)->I:(fold $0 0 @add)
+$ t m.bfc; t n.bfc
+sum#body/b0/%0: error[E_TOTAL_UNPROVEN]: the precondition of @add speaks of an element, so it can't be shown inside 'fold'; try: leave the element out of the precondition of @add, and check it in its body
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 2e6bcd1d9a17
+=== an arm of a cata can't rely on the precondition of its function
+--- m.bfc
+!bf2 m
+adt E = Num(I) | Neg(E)
+fn f(E I)->I ? (> $1 0):(cata $0 0 ((Num n) (/ n $1)) ((Neg a) (ssub 0 a)))
+test t:(assert (== (@f (Neg (Num 10)) 5) -2))
+--- n.bfc
+!bf2 m
+adt E = Num(I) | Neg(E)
+fn f(E I)->I ? (> $1 0):(cata $0 0 ((Num n) (sdiv_or n $1 0)) ((Neg a) (ssub 0 a)))
+test t:(assert (== (@f (Neg (Num 10)) 5) -2))
+$ t m.bfc; t n.bfc
+f#body/b0/%1: error[E_TOTAL_UNPROVEN]: in an arm of 'cata': may divide by zero: the divisor is MIN..MAX, from outside the arm; try: use sdiv_or instead of /, with the value for a divisor of 0 as the third argument
+ok (complete, total-proven): wrote 6 node(s) to x.bf; program 18b0dfc8be4a
+=== the limits of a clamp come from the contract and not from the branch where the proof fails
+--- m.bfc
+!bf2 m
+fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big") ()) $0)
+--- n.bfc
+!bf2 m
+fn pct(I)->I eff(io.out) ? (>= $0 0) ! (<= $ret 100):(do (if (> $0 9) (emit "big") ()) (clamp $0 0 100))
+$ t m.bfc; t n.bfc
+pct#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (<= $ret 100) may fail: $ret is 10..MAX, from the precondition; try: return (clamp $0 0 100)
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 72113bf5fcf0
+=== a clock is never read twice for an advice
+--- m.bfc
+!bf2 m
+fn took()->I eff(clock) ! (>= $ret 0):(let ((a (clock_now)) (b (clock_now))) (- b a))
+fn next()->I eff(rand):(+ (rand_i64) 1)
+fn pos(I)->I ? (> $0 0):$0
+fn now()->I eff(clock):(@pos (clock_now))
+--- n.bfc
+!bf2 m
+fn took()->I eff(clock) ! (>= $ret 0):(let ((a (clock_now)) (b (clock_now))) (clamp (ssub b a) 0 9223372036854775807))
+fn next()->I eff(rand):(sadd (rand_i64) 1)
+fn pos(I)->I ? (> $0 0):$0
+fn now()->I eff(clock):(let ((x (clock_now))) (if (> x 0) (@pos x) 1))
+$ t m.bfc; t n.bfc
+took#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (clock_now) is MIN..MAX, the clock; try: use ssub instead of -
+now#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (clock_now) 0) of @pos may fail: (clock_now) is MIN..MAX, the clock; try: bind the value with let first, then test and pass the name
+next#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (rand_i64) is MIN..MAX, a random number; try: use sadd instead of +
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program df0561dbd6e2
+=== a result that may break the postcondition is tested before it is returned
+--- m.bfc
+!bf2 m
+fn even(I)->B:(== (% $0 2) 0)
+fn evens([I])->I ! (<= $ret (list_len $0)):(list_len (filter $0 @even))
+fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(str_concat $0 $1)
+--- n.bfc
+!bf2 m
+fn even(I)->B:(== (% $0 2) 0)
+fn evens([I])->I ! (<= $ret (list_len $0)):(let ((n (list_len (filter $0 @even)))) (if (<= n (list_len $0)) n 0))
+fn both(S S)->S:(str_concat $0 $1)
+fn tail(S S)->S ! (>= (str_len $ret) (str_len $0)):(let ((r (@both $0 $1))) (if (>= (str_len r) (str_len $0)) r $0))
+$ t m.bfc; t n.bfc
+evens#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (<= $ret (list_len $0)) may fail: $ret and (list_len $0) are 0..MAX, a length; try: bind the result with let first, test it, and return another value where the postcondition doesn't hold
+tail#post/b0/%2: error[E_TOTAL_UNPROVEN]: postcondition (>= (str_len $ret) (str_len $0)) may fail: (str_len $ret) is MIN..MAX, an untracked length; (str_len $0) is 0..MAX, a length; try: put (str_concat $0 $1) into a function of its own, test what it returns, and return another value where the postcondition doesn't hold
+ok (complete, total-proven): wrote 5 node(s) to x.bf; program b537916a8be1
+=== a promise that the prover can't follow, whatever the function returns
+--- m.bfc
+!bf2 m
+fn step(I)->I eff(io.out) ! (!= $ret 0):(do (emit "x") (if (== $0 0) 1 $0))
+fn name(I)->S eff(io.out) ! (> (str_len $ret) 0):(do (emit $0) "none")
+--- n.bfc
+!bf2 m
+fn step(I)->I eff(io.out):(do (emit "x") (if (== $0 0) 1 $0))
+fn name(I)->S eff(io.out):(do (emit $0) "none")
+$ t m.bfc; t n.bfc
+name#post/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> (str_len $ret) 0) may fail: (str_len $ret) is 0..MAX, a length; try: leave this out of the postcondition: the prover doesn't look into a constant text
+step#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (!= $ret 0) may fail: $ret is MIN..MAX, from 1 or $0; try: leave this out of the postcondition, or promise a length or a limit instead
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 9ecd1707f366
+=== what a fold promises has to come from its step
+--- m.bfc
+!bf2 m
+fn big(I I)->I:(if (> $1 $0) $1 $0)
+fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
+--- n.bfc
+!bf2 m
+fn big(I I)->I ? (>= $0 0) ! (>= $ret 0):(if (> $1 $0) $1 $0)
+fn top([I])->I ! (>= $ret 0):(fold $0 0 @big)
+$ t m.bfc; t n.bfc
+top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: give @big the precondition (>= $0 0) and the postcondition (>= $ret 0)
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program edf9432036ce
+=== a postcondition with a parameter that the step of the fold doesn't get
+--- m.bfc
+!bf2 m
+fn st(I I)->I:(sadd $0 1)
+fn count([I])->I ! (== $ret (list_len $0)):(fold $0 0 @st)
+--- n.bfc
+!bf2 m
+fn go([I] I I)->I ? (& (& (>= $1 0) (<= $1 (list_len $0))) (== $2 $1)) ! (== $ret (list_len $0)) ~ (ssub (list_len $0) $1):
+  (if (>= $1 (list_len $0)) $2 (@go $0 (+ $1 1) (sadd $2 1)))
+fn count([I])->I ! (== $ret (list_len $0)):(@go $0 0 0)
+$ t m.bfc; t n.bfc
+count#post/b0/%1: error[E_TOTAL_UNPROVEN]: postcondition (== $ret (list_len $0)) may fail: $ret is MIN..MAX, @st has no postcondition; (list_len $0) is 0..MAX, a length; try: write the fold as recursion (~) with this postcondition, or require more in the precondition, or return another value where the postcondition doesn't hold
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 51002be7a5bb
+=== a condition that the prover doesn't recognize in a test before the call
+--- m.bfc
+!bf2 m
+fn per(I)->I ? (!= $0 0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (if (!= $0 0) (@per $0) 0))
+--- n.bfc
+!bf2 m
+fn per_ok(I)->B:(!= $0 0)
+fn per(I)->I ? (@per_ok $0):(/ 100 $0)
+fn f(I)->I eff(io.out):(do (emit $0) (if (@per_ok $0) (@per $0) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: put the condition into a function per_ok(i)->b that gives (!= $0 0), use (@per_ok $0) as the precondition of @per, and make this call only if @per_ok holds for what it gets
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program fd408b1cecc6
+=== a value that the prover only knows again by its name
+--- m.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I ? (>= $0 0):(if (>= (% $0 7) 0) (@g (% $0 7)) 0)
+--- n.bfc
+!bf2 m
+fn g(I)->I ? (>= $0 0):$0
+fn f(I)->I ? (>= $0 0):(let ((r (% $0 7))) (if (>= r 0) (@g r) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%3: error[E_TOTAL_UNPROVEN]: precondition (>= (% $0 7) 0) of @g may fail: (% $0 7) is MIN..MAX, an untracked remainder; try: bind (% $0 7) with let first, then test and pass the name
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 26d0e1518a91
+=== a text that the prover only knows again as the result of a call
+--- m.bfc
+!bf2 m
+fn g(S)->I eff(io.out) ? (> (str_len $0) 3):(do (emit $0) (str_len $0))
+fn f(S S)->I eff(io.out):(let ((x (str_concat $0 $1))) (if (> (str_len x) 3) (@g x) 0))
+--- n.bfc
+!bf2 m
+fn g(S)->I eff(io.out) ? (> (str_len $0) 3):(do (emit $0) (str_len $0))
+fn both(S S)->S:(str_concat $0 $1)
+fn f(S S)->I eff(io.out):(let ((x (@both $0 $1))) (if (> (str_len x) 3) (@g x) 0))
+$ t m.bfc; t n.bfc
+f#body/b1/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (str_len (str_concat $0 $1)) 3) of @g may fail: (str_len (str_concat $0 $1)) is MIN..MAX, an untracked length; try: put (str_concat $0 $1) into a function of its own, then test and pass its result
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 3c7e8580ee69
+=== a comparison of lists belongs into a function without a contract
+--- m.bfc
+!bf2 m
+fn f([I] [I])->I ! (>= $ret 0):(if (== $0 $1) 0 1)
+--- n.bfc
+!bf2 m
+fn same([I] [I])->B:(== $0 $1)
+fn f([I] [I])->I ! (>= $ret 0):(if (@same $0 $1) 0 1)
+$ t m.bfc; t n.bfc
+f#body/b0/%0: error[E_TOTAL_UNPROVEN]: the prover does not cover == here; try: move this part into its own function without a contract
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 1797e0ff6ba4
+=== a value without a name is called by its origin
+--- m.bfc
+!bf2 m
+fn f(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (/ 100 v))))
+fn g(I)->I ? (> $0 0):$0
+fn h(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (@g v))))
+--- n.bfc
+!bf2 m
+fn f(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (sdiv_or 100 v 0))))
+fn g(I)->I ? (> $0 0):$0
+fn h(O<I>)->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (if (> v 0) (@g v) 0))))
+$ t m.bfc; t n.bfc
+h#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> $0 0) of @g may fail: here the value taken out of $0 is MIN..MAX; try: make this call only if that condition holds
+f#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may divide by zero: the value taken out of $0 is MIN..MAX; try: use sdiv_or instead of /, with the value for a divisor of 0 as the third argument
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 791194f1788b
+=== the measure of a search keeps its ssub
+--- m.bfc
+!bf2 m
+fn find([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
+  (if (>= $1 $2) $1
+    (let ((m (sadd $1 (sdiv_or (ssub $2 $1) 2 0))))
+      (if (< (get_or $0 m 0) $3) (@find $0 (sadd m 1) $2 $3) (@find $0 $1 m $3))))
+--- n.bfc
+!bf2 m
+fn find([I] I I I)->I ? (& (>= $1 0) (<= $2 (list_len $0))) ~ (ssub $2 $1):
+  (if (>= $1 $2) $1
+    (let ((m (+ $1 (/ (- $2 $1) 2))))
+      (if (< (get_or $0 m 0) $3) (@find $0 (+ m 1) $2 $3) (@find $0 $1 m $3))))
+$ t m.bfc; t n.bfc
+find: error[E_TOTAL_UNPROVEN]: more paths through its branches and calls than the prover follows; try: proven with (- $2 $1), (/ (ssub $2 $1) 2), (+ $1 (sdiv_or (ssub $2 $1) 2 0)), (+ (sadd $1 (sdiv_or (ssub $2 $1) 2 0)) 1) instead of ssub, sdiv_or, sadd in the body, not in the measure
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program b04565da55d1
+=== a fault is answered by cli_crash wherever it happens, also in a function that calls nothing
+--- cli.bfc
+!bf2 cli
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):
+  (case (list_len $0)
+    (1 (tup 0 (list FW) "no fault\n" ""))
+    (2 (if (== (get_or $0 1 "") "div") (tup (/ 1 (- (list_len $0) 2)) (list FW) "" "") (tup (+ 9223372036854775807 (list_len $0)) (list FW) "" "")))
+    (_ (match (list_get $0 7) ((_) (tup (@half (list_len $0)) (list FW) "" "")) ((s) (tup 0 (list FW) s "")))))
+fn half(I)->I ? (> $0 100):(/ $0 2)
+--- leaf.bfc
+!bf2 leaf
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(if (> (list_len $0) 1) (tup (/ 1 (- (list_len $0) 2)) (list FW) "" "") (tup 2 (list FW) "usage\n" ""))
+--- server.bfc
+!bf2 server
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "" "")
+fn serve_init()->I:(@first 8)
+fn first(I)->I:(if (> $0 9) (/ $0 (- $0 $0)) $0)
+fn serve_line(I S)->(* I [FW] S):(if (== $1 "\n") (tup (/ $0 (- (str_len $1) 1)) (list FW) "") (tup (+ $0 1) (list FW) $1))
+--- end
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW) (str_concat "instead: " (str_concat $1 "\n")) "")
+$ for f in cli leaf; do for e in '' end; do cat $f.bfc $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; for x in '' div add '1 2'; do ./p $x; echo "exit $?"; done; done; done
+ok
+no fault
+exit 0
+E_DIV_ZERO: division by zero
+exit 3
+E_OVERFLOW: i64 overflow
+exit 3
+E_PRECONDITION: precondition violated
+exit 3
+ok
+no fault
+exit 0
+instead: E_DIV_ZERO: division by zero
+exit 9
+instead: E_OVERFLOW: i64 overflow
+exit 9
+instead: E_PRECONDITION: precondition violated
+exit 9
+ok
+usage
+exit 2
+E_DIV_ZERO: division by zero
+exit 3
+E_DIV_ZERO: division by zero
+exit 3
+exit 1
+ok
+usage
+exit 2
+instead: E_DIV_ZERO: division by zero
+exit 9
+instead: E_DIV_ZERO: division by zero
+exit 9
+exit 1
+$ for k in 8 10; do for e in '' end; do sed "s/first 8/first $k/" server.bfc | cat - $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; printf 'one\n\ntwo\n' | ./p serve; echo "exit $?"; done; done
+ok
+one
+E_DIV_ZERO: division by zero
+exit 3
+ok
+one
+instead: E_DIV_ZERO: division by zero
+two
+exit 0
+ok
+E_DIV_ZERO: division by zero
+exit 3
+ok
+instead: E_DIV_ZERO: division by zero
+exit 9
+=== endless recursion, and an answer to it that never ends either
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn deep(I)->I eff(diverge):(sadd 1 (@deep (sadd $0 1)))
+fn cli_main([S])->(* I [FW] S S) eff(diverge):(tup (@deep 0) (list FW) "" "")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] S) eff(diverge):(if (== $1 "deep\n") (tup (@deep 0) (list FW) "") (tup $0 (list FW) $1))
+--- once
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW) (str_concat $1 " (answered)\n") "")
+--- twice
+fn cli_crash([S] S)->(* I [FW] S S) eff(diverge):(tup (@deep 0) (list FW) $1 "")
+$ for e in once twice; do cat m.bfc $e > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; chmod +x p; ./p; echo "exit $?"; printf 'one\ndeep\ntwo\n' | ./p serve; echo "exit $?"; done
+ok
+E_STACK: too many nested calls (answered)
+exit 9
+one
+E_STACK: too many nested calls (answered)
+two
+exit 0
+ok
+E_STACK: too many nested calls
+E_STACK: too many nested calls
+exit 3
+one
+E_STACK: too many nested calls
+E_STACK: too many nested calls
+exit 3
+=== a returned file with a name that no file can have: nothing is stored, and no folder is made
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW (tup "first" b"31") (tup (get_or $0 1 "") b"32") (tup "last" b"33")) "stored\n" "")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow files x.bf "$R" p; chmod +x p; for n in @tyr:log @Try:log @lock:log @old:@log @try:@old:log @ '' new/ new/. ..; do mkdir d; (cd d; ../p "$n"; echo "exit $?"; ls -A); rmdir d; done
+ok
+E_IO: cannot write '@tyr:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@Try:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@lock:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot rename '@old:@log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@try:@old:log': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '@': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '': E_PATH: not a writable path
+exit 1
+E_IO: cannot write 'new/': E_PATH: not a writable path
+exit 1
+E_IO: cannot write 'new/.': E_PATH: not a writable path
+exit 1
+E_IO: cannot write '..': E_PATH: not a writable path
+exit 1
+$ for n in ./@log @try:log @try:new/ @old:log new/log; do mkdir d; (cd d; ../p "$n"; echo "exit $?, $(find . -type f | sort | tr '\n' ' ')"); mv d "done$((k=k+1))"; done
+stored
+exit 0, ./@log ./first ./last 
+stored
+exit 0, ./first ./last ./log 
+stored
+exit 0, ./first ./last 
+stored
+exit 0, ./first ./last 
+stored
+exit 0, ./first ./last ./new/log 
+$ mkdir shut; chmod 500 shut; echo text > file; for n in shut/log shut/a/b/log @try:shut/a/log file/a/log; do ./p "$n"; echo "exit $?"; done; chmod 700 shut; ls shut; cat file
+E_IO: cannot write 'shut/log': Permission denied (os error 13)
+exit 1
+E_IO: cannot write 'shut/a/b/log': Permission denied (os error 13)
+exit 1
+stored
+exit 0
+E_IO: cannot write 'file/a/log': Not a directory (os error 20)
+exit 1
+text
+=== what cli_crash returns for a line of a server: its files are stored, and its text for standard error is written
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "" "")
+fn serve_init()->I:0
+fn serve_line(I S)->(* I [FW] S):(tup (+ $0 1) (list FW (tup (if (== $1 "@log\n") "@log" "count") (str_to_bytes (i64_to_str $0)))) (i64_to_str (/ 12 (- (str_len $1) 4))))
+fn cli_crash([S] S)->(* I [FW] S S):(tup 9 (list FW (tup (if (== (get_or $0 2 "") "bad\n") "dir/" "why") (str_to_bytes $1))) (str_concat "no: " (str_concat $1 "\n")) "one line failed\n")
+$ a m.bfc | cut -d' ' -f1; "$N" --allow files x.bf "$R" p; chmod +x p; for l in one @log bad; do printf 'fine 1\n%s\nfine 2\n' $l | ./p serve 2>err; echo; echo "exit $?, $(cat err) $(cat count) $(ls)"; done
+ok
+4no: E_DIV_ZERO: division by zero
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+4no: E_IO: cannot write '@log': E_PATH: not a writable path
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+4no: E_IO: cannot write 'dir/': E_PATH: not a writable path
+4
+exit 0, one line failed 1 count
+err
+m.bfc
+p
+why
+x.bf
+=== a server needs both of its functions, and an input
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "this is cli_main\n" "")
+fn serve_init()->[I]:(list I)
+fn serve_line([I] S)->(* [I] [FW] S):(tup $0 (list FW) $1)
+$ for f in serve_line serve_lines; do sed "s/serve_line/$f/" m.bfc > x.bfc; a x.bfc | cut -d' ' -f1; "$N" x.bf "$R" p; echo "exit $?"; done
+ok
+exit 0
+ok
+E_NATIVE: serve_init needs a function serve_line([I] S)->(* [I] [(* S Bytes)] Bytes), which gets the state that it makes and a line of the input
+the program of an earlier build is now p.old
+exit 1
+$ mv p.old p; chmod +x p; echo one | ./p serve; echo "exit $?"; ./p serve </dev/null; echo "exit $?"; ./p serve <&-; echo "exit $?"; ./p serve < .; echo "exit $?"
+one
+exit 0
+exit 0
+E_IO: cannot read standard input: Bad file descriptor (os error 9)
+exit 1
+E_IO: cannot read standard input: Is a directory (os error 21)
+exit 1
+=== a module that is not finished, or that is damaged, makes no program
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup 0 (list FW) "pay 100 to Ann\n" "")
+--- hole.bfc
+!bf2 hole
+type FW = (* S Bytes)
+fn cli_main([S])->(* I [FW] S S):(tup (hole 0 I (list_len $0)) (list FW) "" "")
+$ "$B" assemble --allow-partial hole.bfc hole.bf | cut -d' ' -f1,2; "$N" hole.bf "$R" p; echo "exit $?"; "$B" assemble --allow-partial m.bfc m.bf | cut -d' ' -f1,2; "$N" m.bf "$R" p && chmod +x p && ./p
+ok (partial):
+E_NATIVE: native takes a complete module, and this one has holes; `baifai holes` lists them
+exit 1
+ok (complete):
+pay 100 to Ann
+$ sed 's/pay 100/pay 900/' m.bf > bad.bf; cmp -s m.bf bad.bf || echo damaged; "$N" bad.bf "$R" p; echo "exit $?"; "$B" run bad.bf; "$N" m.bf bad.bf p; echo "exit $?"; ls
+damaged
+E_MODULE_INTEGRITY: module payload failed SHA-256 integrity verification
+the program of an earlier build is now p.old
+exit 1
+error[E_MODULE_INTEGRITY]: module payload failed SHA-256 integrity verification
+E_MODULE_INTEGRITY: module payload failed SHA-256 integrity verification
+exit 1
+bad.bf
+hole.bf
+hole.bfc
+m.bf
+m.bfc
+p.old
+=== a fold over an empty list gives its start value, so only that can stand in its place
+--- m.bfc
+!bf2 m
+fn cap(I I)->I ? (>= $0 0) ! (>= $ret 0):(clamp (sadd $0 $1) 0 100)
+fn total(I [I])->I eff(io.out) ? (<= $0 10):(do (emit $0) (fold $1 $0 @cap))
+fn all(O<I> [I])->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (fold $1 (/ v 2) @cap))))
+--- n.bfc
+!bf2 m
+fn cap(I I)->I ? (>= $0 0) ! (>= $ret 0):(clamp (sadd $0 $1) 0 100)
+fn total(I [I])->I eff(io.out) ? (<= $0 10):(do (emit $0) (if (>= $0 0) (fold $1 $0 @cap) $0))
+fn all(O<I> [I])->I eff(io.out):(match $0 ((_) 0) ((v) (do (emit v) (let ((h (/ v 2))) (if (>= h 0) (fold $1 h @cap) h)))))
+$ t m.bfc; t n.bfc
+all#body/b2/%4: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (>= $1 0) of this fold may fail: here the start value is -4611686018427387904..4611686018427387903, a quotient; try: bind the start value with let first, then test and pass the name, and take the start value otherwise
+total#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (>= $0 0) of this fold may fail: $0 is MIN..10, from the precondition; try: run this fold only if that condition holds, and take its start value otherwise
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program 4e3df5424915
+=== an advice writes a call that the compiler made in the form of the source
+--- m.bfc
+!bf2 m
+fn plus(I I)->I:(sadd $0 $1)
+fn scaled(I I I)->I:(sadd $0 (smul $1 $2))
+fn twice(I)->I:(smul $0 2)
+fn fits(I I)->B:(< $0 $1)
+fn a([I])->I eff(io.out):(do (emit 1) (+ (fold $0 0 @plus) 1))
+fn b([I] I)->I eff(io.out):(do (emit 1) (+ (fold $0 5 @scaled $1) 1))
+fn c([I])->I eff(io.out):(do (emit 1) (+ (foldi $0 0 @scaled) 1))
+fn d([I])->I eff(io.out):(do (emit 1) (+ (list_len (map $0 @twice)) 1))
+fn e([I] I)->I eff(io.out):(do (emit 1) (+ (list_len (filter $0 @fits $1)) 1))
+fn f(I)->I eff(io.out):(do (emit 1) (+ (list_len (range 0 $0)) 1))
+fn g(I)->I eff(io.out):(do (emit 1) (+ (list_len (tabulate $0 @twice)) 1))
+fn h(I)->I eff(io.out):(do (emit 1) (+ (str_len (i64_to_str $0)) 1))
+fn i(I I)->I eff(io.out):(do (emit 1) (+ (mul_shr $0 $1 12) 1))
+fn j(I I)->I eff(io.out):(do (emit 1) (+ (bi_cmp (bi $0) (bi $1)) 9223372036854775807))
+--- n.bfc
+!bf2 m
+fn plus(I I)->I:(sadd $0 $1)
+fn scaled(I I I)->I:(sadd $0 (smul $1 $2))
+fn twice(I)->I:(smul $0 2)
+fn fits(I I)->B:(< $0 $1)
+fn a([I])->I eff(io.out):(do (emit 1) (sadd (fold $0 0 @plus) 1))
+fn b([I] I)->I eff(io.out):(do (emit 1) (sadd (fold $0 5 @scaled $1) 1))
+fn c([I])->I eff(io.out):(do (emit 1) (sadd (foldi $0 0 @scaled) 1))
+fn d([I])->I eff(io.out):(do (emit 1) (sadd (list_len (map $0 @twice)) 1))
+fn e([I] I)->I eff(io.out):(do (emit 1) (sadd (list_len (filter $0 @fits $1)) 1))
+fn f(I)->I eff(io.out):(do (emit 1) (sadd (list_len (range 0 $0)) 1))
+fn g(I)->I eff(io.out):(do (emit 1) (sadd (list_len (tabulate $0 @twice)) 1))
+fn h(I)->I eff(io.out):(do (emit 1) (sadd (str_len (i64_to_str $0)) 1))
+fn i(I I)->I eff(io.out):(do (emit 1) (sadd (mul_shr $0 $1 12) 1))
+fn j(I I)->I eff(io.out):(do (emit 1) (sadd (bi_cmp (bi $0) (bi $1)) 9223372036854775807))
+$ t m.bfc; t n.bfc
+a#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (fold $0 0 @plus) is MIN..MAX, @plus has no postcondition; try: (sadd (fold $0 0 @plus) 1)
+d#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (map $0 @twice)) is 0..MAX, a length; try: (sadd (list_len (map $0 @twice)) 1)
+g#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (tabulate $0 @twice)) is 0..MAX, a length; try: (sadd (list_len (tabulate $0 @twice)) 1)
+b#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (fold $0 5 @scaled $1) is MIN..MAX, @scaled has no postcondition; try: (sadd (fold $0 5 @scaled $1) 1)
+f#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (range 0 $0)) is 0..MAX, a length; try: (sadd (list_len (range 0 $0)) 1)
+e#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (list_len (filter $0 @fits $1)) is 0..MAX, a length; try: (sadd (list_len (filter $0 @fits $1)) 1)
+h#body/b0/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (str_len (i64_to_str $0)) is 0..MAX, a length; try: (sadd (str_len (i64_to_str $0)) 1)
+i#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (mul_shr $0 $1 12) is 1..MAX; try: (sadd (mul_shr $0 $1 12) 1)
+c#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (foldi $0 0 @scaled) is MIN..MAX, @scaled has no postcondition; try: (sadd (foldi $0 0 @scaled) 1)
+j#body/b0/%4: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (bi_cmp (bi $0) (bi $1)) is MIN..MAX; try: (sadd (bi_cmp (bi $0) (bi $1)) 9223372036854775807)
+ok (complete, total-proven): wrote 58 node(s) to x.bf; program 0ec74848105b
+=== an advice keeps the total division that the author wrote
+--- m.bfc
+!bf2 m
+fn f(I I)->I eff(io.out):(do (emit $0) (+ (sdiv_or $0 7 0) (smod_or $1 7 0)))
+fn g(I I)->I eff(io.out) ! (>= $ret 0):(do (emit $0) (- (sdiv_or $0 $1 0) (sdiv_or $1 -3 1)))
+--- n.bfc
+!bf2 m
+fn f(I I)->I eff(io.out):(do (emit $0) (sadd (sdiv_or $0 7 0) (smod_or $1 7 0)))
+fn g(I I)->I eff(io.out) ! (>= $ret 0):(do (emit $0) (clamp (ssub (sdiv_or $0 $1 0) (sdiv_or $1 -3 1)) 0 9223372036854775807))
+$ t m.bfc; t n.bfc
+f#body/b18/%16: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (sdiv_or $0 7 0) is -1317624576693539401..1317624576693539401; (smod_or $1 7 0) is MIN..MAX; try: (sadd (sdiv_or $0 7 0) (smod_or $1 7 0))
+g#body/b18/%17: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: (sdiv_or $0 $1 0) is 0; (sdiv_or $1 -3 1) is MIN..MAX; try: (ssub (sdiv_or $0 $1 0) (sdiv_or $1 -3 1))
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 64244c29a2c3
+=== an advice can be written in both forms of the source
+--- m.bfp
+!bf2p m
+!fn big(I I)->I
+  ret (if (> $1 $0) $1 $0)
+!fn top([I])->I post >= $ret 0
+  ret (fold $0 0 @big)
+!fn per(I)->I pre != $0 0
+  ret / 100 $0
+!fn f(I)->I eff(io.out)
+  %_ = emit $0
+  ret @per $0
+--- n.bfp
+!bf2p m
+!fn big(I I)->I pre (>= $0 0) post (>= $ret 0)
+  ret (if (> $1 $0) $1 $0)
+!fn top([I])->I post >= $ret 0
+  ret (fold $0 0 @big)
+!fn per_ok(i)->b
+  ret (!= $0 0)
+!fn per(I)->I pre (@per_ok $0)
+  ret / 100 $0
+!fn f(I)->I eff(io.out)
+  %_ = emit $0
+  ret (if (@per_ok $0) (@per $0) 0)
+$ t m.bfp; t n.bfp
+top#post/b0/%0: error[E_TOTAL_UNPROVEN]: postcondition (>= $ret 0) may fail: $ret is MIN..MAX, @big has no postcondition; try: give @big the precondition (>= $0 0) and the postcondition (>= $ret 0)
+f#body/b0/%1: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (!= $0 0) of @per may fail: $0 is MIN..MAX, no precondition; try: put the condition into a function per_ok(i)->b that gives (!= $0 0), use (@per_ok $0) as the precondition of @per, and make this call only if @per_ok holds for what it gets
+ok (complete, total-proven): wrote 13 node(s) to x.bf; program e0cccb9248ab
+=== a call that is tested and then written once more is not what fails
+--- m.bfc
+!bf2 m
+fn thrice(I)->I:(smul $0 3)
+fn rate(I)->I ? (> $0 0) ! (> $ret 0):$0
+fn f(I I)->I eff(io.out):(do (emit $0) (/ (@rate (@thrice $0)) $1))
+--- n.bfc
+!bf2 m
+fn thrice(I)->I:(smul $0 3)
+fn rate(I)->I ? (> $0 0) ! (> $ret 0):$0
+fn f(I I)->I eff(io.out):(do (emit $0) (if (> (@thrice $0) 0) (/ (@rate (@thrice $0)) $1) 0))
+--- o.bfc
+!bf2 m
+fn thrice(I)->I:(smul $0 3)
+fn rate(I)->I ? (> $0 0) ! (> $ret 0):$0
+fn f(I I)->I eff(io.out):(do (emit $0) (if (> (@thrice $0) 0) (sdiv_or (@rate (@thrice $0)) $1 0) 0))
+$ t m.bfc; t n.bfc; t o.bfc
+f#body/b0/%2: error[E_TOTAL_UNPROVEN_EFFECT_FN]: precondition (> (@thrice $0) 0) of @rate may fail: (@thrice $0) is 0, @thrice has no postcondition; try: make this call only if that condition holds
+f#body/b1/%5: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may divide by zero: $1 is MIN..MAX, no precondition; try: (sdiv_or (@rate (@thrice $0)) $1 0)
+ok (complete, total-proven): wrote 3 node(s) to x.bf; program 2140e2dc8ea2
+=== a measure with a limit, above which it stays the same
+--- m.bfc
+!bf2 m
+fn trim(S I)->S ~ (clamp $1 0 100000):(if (<= $1 0) "" (if (== (str_slice $0 (- $1 1) $1) (some O<S> " ")) (@trim $0 (- $1 1)) (get_or (list S $0) 0 "")))
+fn spaces(S I)->I ~ (clamp (ssub (str_len $0) $1) 0 100000):(if (>= $1 (str_len $0)) 0 (if (== (str_slice $0 $1 (+ $1 1)) (some O<S> " ")) (w+ 1 (@spaces $0 (+ $1 1))) 0))
+--- n.bfc
+!bf2 m
+fn trim(S I)->S ~ (clamp $1 0 9223372036854775807):(if (<= $1 0) "" (if (== (str_slice $0 (- $1 1) $1) (some O<S> " ")) (@trim $0 (- $1 1)) (get_or (list S $0) 0 "")))
+fn spaces(S I)->I ~ (clamp (ssub (str_len $0) $1) 0 9223372036854775807) ? (>= $1 0):(if (>= $1 (str_len $0)) 0 (if (== (str_slice $0 $1 (+ $1 1)) (some O<S> " ")) (w+ 1 (@spaces $0 (+ $1 1))) 0))
+$ t m.bfc; t n.bfc
+spaces#body/b3/%8: error[E_TOTAL_UNPROVEN]: the next measure (clamp (ssub (str_len $0) (+ $1 1)) 0 100000) may not be smaller than this one; try: proven with (clamp (ssub (str_len $0) $1) 0 9223372036854775807) as the measure and (>= $1 0) in the precondition
+trim#body/b3/%8: error[E_TOTAL_UNPROVEN]: the next measure (clamp (- $1 1) 0 100000) may not be smaller than this one; try: proven with (clamp $1 0 9223372036854775807) as the measure
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 77a051607b08
+=== the same with a second fault, which comes first
+--- m.bfc
+!bf2 m
+fn sum([I] I I)->I eff(io.out) ~ (clamp $1 0 100000):(do (emit $2) (if (<= $1 0) $2 (@sum $0 (- $1 1) (+ $2 (get_or $0 $1 0)))))
+--- n.bfc
+!bf2 m
+fn sum([I] I I)->I eff(io.out) ~ (clamp $1 0 100000):(do (emit $2) (if (<= $1 0) $2 (@sum $0 (- $1 1) (sadd $2 (get_or $0 $1 0)))))
+--- o.bfc
+!bf2 m
+fn sum([I] I I)->I eff(io.out) ~ (clamp $1 0 9223372036854775807):(do (emit $2) (if (<= $1 0) $2 (@sum $0 (- $1 1) (sadd $2 (get_or $0 $1 0)))))
+$ t m.bfc; t n.bfc; t o.bfc
+sum#body/b4/%5: error[E_TOTAL_UNPROVEN_EFFECT_FN]: may overflow: $2 is MIN..MAX, no precondition; its second argument is MIN..MAX, from (list_get $0 $1) or 0; try: use sadd instead of +
+sum#body/b13/%14: error[E_TOTAL_UNPROVEN_EFFECT_FN]: the next measure (clamp (- $1 1) 0 100000) may not be smaller than this one; try: proven with (clamp $1 0 9223372036854775807) as the measure
+ok (complete, total-proven): wrote 1 node(s) to x.bf; program 062218d24e85
+=== a step of a fold has no effects, so a function with effects isn't asked to become one
+--- m.bfc
+!bf2 m
+fn half(I)->I eff(io.out) ~ (clamp $0 0 1000):(do (emit $0) (if (<= $0 0) 0 (@half (>> $0 1))))
+--- n.bfc
+!bf2 m
+fn half(I)->I ~ (clamp $0 0 1000):(if (| (<= $0 0) (> $0 1000)) 0 (@half (>> $0 1)))
+--- o.bfc
+!bf2 m
+fn step(I I)->I:(if (< $0 $1) 0 (>> $0 1))
+fn half(I)->I:(fold (range 0 10) (clamp $0 0 1000) @step)
+$ t m.bfc; t n.bfc; t o.bfc
+half#body/b2/%3: error[E_TOTAL_UNPROVEN_EFFECT_FN]: the next measure (clamp (>> $0 1) 0 1000) may not be smaller than this one; try: call it only while the measure is above 0, with a smaller one
+half#body/b2/%4: error[E_TOTAL_UNPROVEN]: the next measure (clamp (>> $0 1) 0 1000) may not be smaller than this one; try: call it only while the measure is above 0, with a smaller one, or write it as a fold over a range, which needs no measure
+ok (complete, total-proven): wrote 4 node(s) to x.bf; program f4e245866ded
+=== a postcondition that no value meets for some inputs asks for more in the precondition
+--- m.bfc
+!bf2 m
+fn next(I)->I eff(io.out) ! (> $ret $0):(do (emit $0) (sadd $0 1))
+fn slot(I I)->I eff(io.out) ! (& (>= $ret 0) (< $ret $1)):(do (emit $0) (clamp $0 0 (ssub $1 1)))
+--- n.bfc
+!bf2 m
+fn next(I)->I eff(io.out) ? (< $0 9223372036854775807) ! (> $ret $0):(do (emit $0) (sadd $0 1))
+fn slot(I I)->I eff(io.out) ? (> $1 0) ! (& (>= $ret 0) (< $ret $1)):(do (emit $0) (clamp $0 0 (ssub $1 1)))
+$ t m.bfc; t n.bfc
+next#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $0) may fail: $ret is MAX, from (sadd $0 1); $0 is MAX, no precondition; try: require more in the precondition: there may be no value that meets the postcondition
+slot#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (>= $ret 0) may fail: $ret is MIN..-1, from (clamp $0 0 (ssub $1 1)); try: return (clamp (clamp $0 0 (ssub $1 1)) 0 9223372036854775807)
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 5b6a5f233bff
+=== where such a value is there for every input, the result only has to be tested
+--- m.bfc
+!bf2 m
+fn hash(I)->I:(wmul $0 2654435761)
+fn over(I I)->I eff(io.out) ? (< $1 100) ! (> $ret $1):(do (emit $0) (@hash $0))
+--- n.bfc
+!bf2 m
+fn hash(I)->I:(wmul $0 2654435761)
+fn over(I I)->I eff(io.out) ? (< $1 100) ! (> $ret $1):(do (emit $0) (let ((h (@hash $0))) (if (> h $1) h 100)))
+$ t m.bfc; t n.bfc
+over#post/b0/%0: error[E_TOTAL_UNPROVEN_EFFECT_FN]: postcondition (> $ret $1) may fail: $ret is MIN..MAX, @hash has no postcondition; $1 is MIN..99, from the precondition; try: require more in the precondition, or return another value where the postcondition doesn't hold
+ok (complete, total-proven): wrote 2 node(s) to x.bf; program 0aeae3cd0f42

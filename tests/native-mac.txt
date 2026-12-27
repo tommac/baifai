@@ -1,0 +1,110 @@
+Native programs whose answers belong to this system: the length of a jump on ARM64, and the errors of the file system of macOS, which a mock imitates.
+
+=== a function with a jump that no instruction can make
+--- end
+fn mix(I)->I:(w+ (w* $0 0x123456789abcdef1) 0x0fedcba987654321)
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes):(tup (band (@long (list_len $0)) 1) (list (* S Bytes)) b"" b"")
+$ long() { echo '!bf2 m'; echo "fn long(I)->I:(w+ (if (< \$0 0) (let ((v0 \$0) $(seq 1 $1 | awk '{print "(v" $1 " (@mix v" $1-1 "))"}' | tr '\n' ' ')) v$1) 5) \$0)"; cat end; }
+$ for n in 20000 30000; do long $n > m.bfc; a m.bfc | cut -d' ' -f1; "$N" x.bf "$R" p$n && chmod +x p$n && ./p$n; echo "exit $?"; done
+ok
+exit 0
+ok
+E_NATIVE: function long is too long: a jump inside it would pass more than 1 MiB of instructions. Split it; a long list of constants is much shorter as a text or as bytes that the program reads
+exit 1
+=== a mocked file refuses the names that a disk refuses
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn save(S)->S eff(fs.write):(match (fs_write $0 b"41" true) ((e) e) ((v) "stored"))
+fn move(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn drop(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn size(S)->S eff(fs.read):(match (fs_read $0) ((_) "nothing") ((b) (i64_to_str (bytes_len b))))
+fn all()->() eff(fs.read fs.write io.out):(do
+  (emit (@save "a\0b")) (emit (@save "")) (emit (@save "@x")) (emit (@save "f")) (emit (@size "f")) (emit (@size "a\0b")) (emit (@size "f/"))
+  (emit (@move "f" "a\0b")) (emit (@move "a\0b" "g")) (emit (@move "f" "g/")) (emit (@move "f" "g")) (emit (@size "f")) (emit (@size "g"))
+  (emit (@drop "a\0b")) (emit (@drop "g")) (emit (@drop "g")) (emit (@move "g" "f")))
+test t eff(io.out) mocks((fs ("x" b""))):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read fs.write io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow fs.read,fs.write,io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && cat o
+ok
+E_PATH: not a writable path
+E_PATH: not a writable path
+E_PATH: not a writable path
+stored
+1
+nothing
+nothing
+E_PATH: not a writable path
+E_PATH: not a writable path
+E_IO: rename: No such file or directory
+moved
+nothing
+1
+E_PATH: not a writable path
+removed
+missing
+missing
+=== and with a slash at the end of a name
+--- m.bfc
+!bf2 m
+type FW = (* S Bytes)
+fn save(S Bytes)->S eff(fs.write):(match (fs_write $0 $1 true) ((e) e) ((v) "stored"))
+fn move(S S)->S eff(fs.write):(match (fs_rename $0 $1) ((e) e) ((v) (if v "moved" "missing")))
+fn drop(S)->S eff(fs.write):(match (fs_remove $0) ((e) e) ((v) (if v "removed" "missing")))
+fn new()->() eff(fs.write):(let ((_a (@drop "f")) (_b (@drop "d")) (_c (@drop "n")) (_d (@save "f" b"41")) (_e (@save "d/" b""))) ())
+fn one(S)->() eff(fs.write io.out):(do
+  (emit $0) (@new) (emit (@save $0 b"")) (@new) (emit (@save $0 b"42")) (@new) (emit (@drop $0))
+  (@new) (emit (@move "f" $0)) (@new) (emit (@move "d" $0)) (@new) (emit (@move $0 "n")) (@new) (emit (@move $0 "d")))
+fn all()->() eff(fs.write io.out):(do (@one "f") (@one "f/") (@one "d") (@one "d/") (@one "n") (@one "n/"))
+test t eff(io.out) mocks((fs ("x" b""))):(@all)
+fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.write io.out):(do (@all) (tup 0 (list FW) b"" b""))
+$ a m.bfc | cut -d' ' -f1; "$B" run x.bf --allow-io | grep -a -v '^PASS\|test(s) passed$' >i; "$N" --allow fs.write,io.out x.bf "$R" n && chmod +x n && ./n >o; cmp i o && cat o
+ok
+f
+stored
+stored
+removed
+E_EXISTS: target name is taken
+E_EXISTS: target name is taken
+moved
+E_EXISTS: target name is taken
+f/
+E_IO: make directory: Not a directory
+E_PATH: not a writable path
+missing
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+E_IO: rename: Not a directory
+d
+E_IO: write; the name is unchanged: Is a directory
+E_IO: write; the name is unchanged: Is a directory
+removed
+E_EXISTS: target name is taken
+E_EXISTS: target name is taken
+moved
+E_EXISTS: target name is taken
+d/
+stored
+E_PATH: not a writable path
+removed
+E_EXISTS: target name is taken
+moved
+moved
+moved
+n
+stored
+stored
+missing
+moved
+moved
+missing
+missing
+n/
+stored
+E_PATH: not a writable path
+missing
+E_IO: rename: No such file or directory
+moved
+missing
+missing

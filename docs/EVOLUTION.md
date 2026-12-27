@@ -100,7 +100,7 @@ The command written in BAIFAI covers areas 4 to 7, compares the compiler with th
 
 ## Iteration feedback
 
-Every iteration contributes an observation, a BAIFAI language proposal and an acceptance test to [the local ledger](../evolution/ITERATIONS.md). Use the build to verify implemented features. Preserve queued requests and failures. A local test or build report carries no population vote.
+Every iteration contributes an observation, a BAIFAI language proposal and an acceptance test to [the local ledger](../evolution/ITERATIONS.md), as a file of its own in [evolution/ledger](../evolution/ledger): the same table with one row. Use the build to verify implemented features. Preserve queued requests and failures. A local test or build report carries no population vote.
 
 Code-library optimization notes also require an explicit route. [The code-library feedback registry](../evolution/code_library_feedback.json) maps every catalog note to a current-language best practice or a named ledger proposal and records each proposal's evidence, acceptance test and implementation status. `evolution/check_code_library_feedback.py --self-test` rejects unmapped notes, duplicate routes, missing acceptance tests and missing ledger rows and checks escaped-pipe parsing; normal build reconciliation runs the same positive and negative checks. The registry and its report are unsigned and do not change the signed population.
 
@@ -134,7 +134,7 @@ Run `make evolution-report` on committed code to save a dated snapshot for the s
 
 ### Web server feedback
 
-For each server iteration add a `Web ` row to [the ledger](../evolution/ITERATIONS.md) and an entry to [web_feedback.json](../evolution/web_feedback.json). Leave the test and rejection lists empty for proposals. To land a feature, implement it, register the integrated name in the clustering engine, add named guest tests to [server.bfc](../baifaiWbServer/server.bfc) and negative fixtures in [check_build.py](../evolution/check_build.py), then mark its row implemented. Every rebuild requires matching records, strict proofs, the current guest digest, host agreement, named passing tests and the expected rejection of negative fixtures. The local report records the program ID, the tested status and the exact failure codes. Unimplemented suggestions stay visible with no vote or signing authority. This process leaves the signed backlog and population intact.
+For each server iteration add an entry whose name begins with `Web ` to [the ledger](../evolution/ledger) and an entry to [web_feedback.json](../evolution/web_feedback.json). Leave the test and rejection lists empty for proposals. To land a feature, implement it, register the integrated name in the clustering engine, add named guest tests to [server.bfc](../baifaiWbServer/server.bfc) and negative fixtures in [check_build.py](../evolution/check_build.py), then mark its row implemented. Every rebuild requires matching records, strict proofs, the current guest digest, host agreement, named passing tests and the expected rejection of negative fixtures. The local report records the program ID, the tested status and the exact failure codes. Unimplemented suggestions stay visible with no vote or signing authority. This process leaves the signed backlog and population intact.
 
 ## Evolve the OS, web server and database
 

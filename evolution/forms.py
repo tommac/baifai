@@ -71,7 +71,7 @@ def delete_closer(source, edit):
     at = edit.get("byte")
     if (edit.get("source_sha256") != sha256(data).hexdigest()
             or edit.get("delete") != ")" or type(at) is not int
-            or not 0 < at < len(data) or data[at-1:at+1] != b"))"):
+            or not 0 < at < len(data) or data[at:at+1] != b")"):
         raise ValueError("stale or invalid delimiter repair")
     return (data[:at] + data[at+1:]).decode()
 
