@@ -90,6 +90,41 @@ STRICT = {
 }
 
 
+# ---- effects, and the world that they find ----
+EFFECT = {"emit": "io.out", "fs_read": "fs.read", "clock_now": "clock", "rand_i64": "rand", "net_call": "net", "fs_write": "fs.write", "fs_rename": "fs.write", "fs_remove": "fs.write"}
+ALL = list(dict.fromkeys(EFFECT.values()))
+PATHS = ["a", "b", "log", "one", "2"]
+ECHO, TOUCH = "@proc:/bin/echo\tone", "@proc:/usr/bin/touch\tmark"
+
+
+class World:
+    """Files, the answers of others, the clock and random numbers in their order, and what was printed. The same call finds the same world."""
+    def __init__(self, f, args, others=("api", ECHO, TOUCH)):
+        r = random.Random(f"{f.name} {args!r}"); some = lambda: r.choice((b"", b"x", b"0123", "\u00e9".encode(), b"\xff\x80", b"one\n")); self.out, self.marked = [], False
+        self.files = {p: some() for p in r.sample(PATHS, r.randint(1, 3))}; self.replies = {k: v for k, v in (("api", some()), (ECHO, b"one\n"), (TOUCH, b"")) if k in others}
+        self.clock, self.rand = ([r.choice(EDGES) for _ in range(r.randint(1, 5))] for _ in range(2))
+
+    def do(self, op, v):
+        if op == "emit": self.out.append(v[0]); return None
+        if op == "net_call": self.marked |= v[0] == TOUCH and v[0] in self.replies; return Inj(1, self.replies[v[0]]) if v[0] in self.replies else Inj(0, "")
+        if op in ("clock_now", "rand_i64"):
+            if not (left := self.clock if op == "clock_now" else self.rand): raise Trap("E_CAPABILITY")
+            return left.pop(0)
+        if any(len(x.encode()) > 200 for x in v if isinstance(x, str)): raise Long   # a disk takes no such name
+        a, b = v[0], v[1] if op == "fs_rename" else "-"
+        if op == "fs_read": return maybe(self.files.get(a))
+        if not a or not b: return Inj(0, "")
+        if op == "fs_remove": return Inj(1, self.files.pop(a, None) is not None)
+        if op == "fs_rename":
+            if a not in self.files or b in self.files: return Inj(0, "") if a in self.files else Inj(1, False)
+            self.files[b] = self.files.pop(a); return Inj(1, True)
+        if a in self.files and not v[2]: return Inj(1, False)
+        self.files[a] = v[1]; return Inj(1, True)
+
+    def mocks(self):
+        both_ = lambda d: " ".join(f"({lit('S', k)} {lit('Y', v)})" for k, v in d.items()); return f"mocks((fs {both_(self.files)}) (net {both_(self.replies)}) (clock {' '.join(map(str, self.clock))}) (rand {' '.join(map(str, self.rand))}))"
+
+
 # ---- types and values, and how they are written ----
 def ty(t):
     if isinstance(t, str): return {"Y": "Bytes"}.get(t, t)
@@ -100,7 +135,7 @@ def lit(t, v):
     if t == "U": return "()"
     if t == "B": return "true" if v else "false"
     if t == "I": return str(v)
-    if t == "S": return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    if t == "S": return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
     if t == "Y": return f'b"{v.hex()}"'
     if t[0] == "*": return f"(tup {' '.join(map(lit, t[1:], v))})"
     if t[0] == "+": return f"(inj {v.i} {ty(t)} {lit(t[1 + v.i], v.v)})"
@@ -145,7 +180,7 @@ class Node:
 
 
 class Fn:
-    def __init__(self, name, params, ret): self.name, self.params, self.ret, self.body, self.pre, self.post, self.dec, self.top = name, params, ret, None, None, None, None, None
+    def __init__(self, name, params, ret): self.name, self.params, self.ret, self.body, self.pre, self.post, self.dec, self.top, self.eff = name, params, ret, None, None, None, None, None, frozenset()
 
 
 LOOPS = ("fold", "foldi", "scan", "map", "filter", "tabulate")
@@ -165,7 +200,7 @@ def write(n):
 
 class Run:
     """Works out calls, and counts the steps."""
-    def __init__(self): self.steps = 0
+    def __init__(self, world=None): self.steps, self.world = 0, world
 
     def call(self, f, args, last=None):
         """What the function gives for these arguments. `last` is the measure of the round before, if it calls itself."""
@@ -202,6 +237,7 @@ class Run:
         if op == "call": return self.call(n.a, v, e["~"] if n.a is e["@"] else None)
         if op == "range": return tuple(wrap(v[0] + i) for i in range(min(max(v[1], 0), LONG)))
         if op in LOOPS: return self.loop(op, n.a, v)
+        if op in EFFECT: return self.world.do(op, v)
         return STRICT[op](*v)
 
     def loop(self, op, f, v):
@@ -223,7 +259,7 @@ KEYS = ("I", "S", "I", "S", "Y", "B")
 
 class Make:
     """One random program: `fns` in the order in which they were made, so that each calls only earlier ones and itself."""
-    loops = .3
+    loops, pure = .3, False   # `pure`: what is written now must have no effect
     def __init__(self, seed):
         self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
         for _ in range(self.r.randint(2, 6)): self.function()
@@ -273,10 +309,12 @@ class Make:
             if not rest: v = self.new(); rest = Node("let", ret, [again(), self.expr(ret, 2, [*scope, (v, ret), (v, ret)])], v)
             f.body = Node("if", ret, [Node("<=", "B", [Node("var", "I", a="$0"), Node("const", "I", a=0)]), base, rest])
         else: f.body = self.expr(ret, r.choice((2, 3, 4, 5, 6)), scope)
-        self.left = 6
+        self.left = 6; own, self.pure = self.pure, True
         if r.random() < .08: f.pre = self.expr("B", 2, scope)
         if r.random() < .08: f.post = self.expr("B", 2, [*scope, ("$ret", ret), ("$ret", ret)])
-        self.left, self.style = before; f.name = f"f{len(self.fns)}"; self.fns.append(f); return f
+        self.pure = own; self.left, self.style = before; return self.keep(f)
+
+    def keep(self, f): f.name = f"f{len(self.fns)}"; f.eff = frozenset(effects(f.body, f)); self.fns.append(f); return f
 
     def spin(self):
         """A loop that calls nothing else and works out its arguments for the next round from each other, few of them or all: every register has its turn."""
@@ -307,9 +345,9 @@ class Make:
 
     def step(self, ret, params):
         """A function for a loop over a list: one that fits, or a new one. What it needs besides comes as further arguments."""
-        found = [f for f in self.fns if f.ret == ret and f.params[:len(params)] == params and not f.top]
+        found = [f for f in self.fns if f.ret == ret and f.params[:len(params)] == params and not f.top and not f.eff]
         if found and self.r.random() < .4: return self.r.choice(found)
-        return self.function(ret, [*params, *(self.type(1) for _ in range(self.r.choice((0, 0, 1, 2))))], self.r.choice((5, 10)), False)
+        before, self.pure = self.pure, True; f = self.function(ret, [*params, *(self.type(1) for _ in range(self.r.choice((0, 0, 1, 2))))], self.r.choice((5, 10)), False); self.pure = before; return f
 
     # ---- expressions ----
     def leaf(self, t, scope):
@@ -368,7 +406,7 @@ class Make:
         a, b = self.small(d, scope), self.small(d, scope); return (b, a) if a.op == b.op == "const" and a.a > b.a else (a, b)
 
     def call(self, t, d, scope):
-        found = [f for f in self.fns if f.ret == t]
+        found = [f for f in self.fns if f.ret == t and not (self.pure and f.eff)]
         if not found or len(self.fns) < 14 and self.r.random() < .3: f = self.function(t, size=self.r.choice((5, 10, 20)))
         else: f = self.r.choice(found)
         return Node("call", t, [self.small(d, scope) if f.top and not i else self.expr(x, d, scope) for i, x in enumerate(f.params)], f)
@@ -430,6 +468,46 @@ class Make:
         return r.choice(ways)()
 
 
+class Acts(Make):
+    """Programs that act: on files, the clock, random numbers, other programs and the output."""
+    loops = .15
+    def __init__(self, seed):
+        self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
+        while sum(bool(f.eff) for f in self.fns) < 5: self.function(params=[self.type(1) for _ in range(self.r.choice((1, 1, 2, 3)))], size=self.r.choice((8, 12, 20)))
+        self.calls = list(dict.fromkeys((f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f in self.fns if f.eff for _ in range(3)))
+
+    def type(self, d=2): return self.some(("I", 6), ("B", 2), ("Y", 4), ("S", 2), (("+", "U", "Y"), 3), (("*", "I", "Y"), 1), (("[", "I"), .5))
+    def number(self): return self.r.choice((0, 1, 2, 3, 7, 10, 64, 255, -1, self.r.choice(EDGES)))
+    def value(self, t, d=3): return self.r.choice(PATHS) if t == "S" else super().value(t, d)
+    def function(self, *a, **k):
+        f = super().function(*a, **k)
+        if self.r.random() < .7: f.pre = f.post = None
+        return f
+
+    def own(self, t, d, scope):
+        r, E = self.r, lambda x: self.expr(x, d, scope)
+        if self.pure or t not in ("I", "B", "Y", ("+", "U", "Y")) or r.random() < .2: return super().own(t, d, scope)
+        path = lambda: Node("const", "S", a=r.choice(PATHS)) if r.random() < .7 else E("S"); act = lambda name, ret, *kids: Node(name, ret, kids)
+        def found(on, gives):   # what it gives, or something else after an error, whose text is no part of the language
+            v = self.new(); return Node("match", t, [on, self.leaf(t, scope), gives(Node("var", on.t[2], a=v))], ["_", v])
+        change = r.choice((lambda: act("fs_write", ("+", "S", "B"), path(), E("Y"), E("B")), lambda: act("fs_rename", ("+", "S", "B"), path(), path()), lambda: act("fs_remove", ("+", "S", "B"), path())))
+        ask = lambda: act("net_call", ("+", "S", "Y"), Node("const", "S", a=r.choice(("api", "none", ECHO, TOUCH))), E("Y")); read = lambda: act("fs_read", ("+", "U", "Y"), path())
+        if t == "B": return found(change(), lambda v: v)
+        if t == "Y": return found(r.choice((ask, read))(), lambda v: v)
+        if t != "I": return read()
+        return r.choice((lambda: found(change(), lambda v: Node("b2i", "I", [v])), lambda: Node(r.choice(("clock_now", "rand_i64")), "I"), lambda: found(ask(), lambda v: Node("bytes_len", "I", [v])), lambda: Node("let", "I", [act("emit", "U", E("S")), E("I")], "_")))()
+
+
+def effects(n, f, called=True):
+    """The effects of an expression in f: its own ones, and those of what it calls if `called`."""
+    todo, out = [n], set()
+    while todo:
+        n = todo.pop(); todo += n.k
+        if n.op in EFFECT: out.add(EFFECT[n.op])
+        elif called and n.op == "call" and n.a is not f: out |= n.a.eff
+    return out
+
+
 def num(v): return Node("const", "I", a=v)
 def var(name): return Node("var", "I", a=name)
 def do(name, *kids): return Node(name, "B" if name in ("<", "<=", ">", ">=", "==", "!=", "&", "|", "!") else "I", kids)
@@ -445,7 +523,7 @@ class Edge(Make):
         self.calls = [(f, tuple(self.number() if t == "I" and self.r.random() < .5 else self.value(t) for t in f.params)) for f in self.fns for _ in range(4)]
 
     def add(self, params, body, pre=None, post=None, dec=None):
-        f = Fn(f"f{len(self.fns)}", params, body.t); f.body, f.pre, f.post, f.dec = body, pre, post, dec; self.fns.append(f); return f
+        f = Fn("", params, body.t); f.body, f.pre, f.post, f.dec = body, pre, post, dec; return self.keep(f)
 
     def bounded(self, scope, d=2):
         """An expression, and the least and the largest value that it can have."""
@@ -544,14 +622,19 @@ class Edge(Make):
 
     def turns(self):
         """A recursion whose measure and precondition have to hold for the next round."""
-        r = self.r; n, x = lambda: var("$0"), lambda: var("$1"); cond, lo, hi = self.range(x); scope = [("$0", "I"), ("$1", "I")]; f = Fn(f"f{len(self.fns)}", ["I", "I"], "I")
+        r = self.r; n, x = lambda: var("$0"), lambda: var("$1"); cond, lo, hi = self.range(x); scope = [("$0", "I"), ("$1", "I")]; f = Fn("", ["I", "I"], "I")
         inner, low, high = self.bounded(scope); off = r.choice((0, 0, 1)); after = r.choice((x(), do("clamp", inner, num(lo), num(fit(hi + off))), do("clamp", do("w+", x(), num(1)), num(fit(lo - off)), num(hi))))
         end = r.choice((8, 100, 65536)); way = r.random()
         if way < .5: by = r.choice((1, 1, 1, 2, 3)); stop, less, dec, start = do(r.choice(("<=", "<=", "<", "==")), n(), num(r.choice((0, 0, by - 1, by)))), do("-", n(), num(by)), n(), do(">=", n(), num(0))
         elif way < .75: stop, less, dec, start = do(r.choice((">=", ">=", ">", "==")), n(), num(end)), do("+", n(), num(r.choice((1, 1, 2)))), do("-", num(end), n()), do("&", do(">=", n(), num(0)), do("<=", n(), num(end)))
         else: stop, less, dec, start = do(r.choice(("<=", "<", "==")), n(), num(r.choice((0, 0, 1)))), do(r.choice(("/", ">>")), n(), num(r.choice((2, 10)) if r.random() < .8 else 1)), n(), do(">=", n(), num(0))
-        f.body = Node("if", "I", [stop, self.near(x(), lo, hi, scope), Node("call", "I", [less, after], f)]); f.pre, f.dec = do("&", start, cond), dec; self.fns.append(f)
+        f.body = Node("if", "I", [stop, self.near(x(), lo, hi, scope), Node("call", "I", [less, after], f)]); f.pre, f.dec = do("&", start, cond), dec; self.keep(f)
         if r.random() < .5: f.pre = start if r.random() < .5 else f.pre
+
+
+class Chance(Edge):
+    """The same with values that nobody can foresee: the time and random numbers. No sample hides a false proof of these."""
+    def leaf(self, t, scope): return Node(self.r.choice(("clock_now", "rand_i64")), "I") if t == "I" and not self.pure and self.r.random() < .3 else super().leaf(t, scope)
 
 
 PLACES = [b"\x80", b"\xc3", b"\xc0\x80", b"\xe0\x80\x80", b"\xe2\x82", b"\xed\xa0\x80", b"\xf0\x9f\x99\x82", b"\xf4\x90\x80\x80", b"\xf8\x88\x80\x80\x80", b"a\xff", b"\0\0"]   # bytes that are no text, but nearly
@@ -582,7 +665,7 @@ class Sweep(Make):
             pair = ("*", *params); each = f if len(params) == 1 else self.add([pair], Node("call", ret, [Node("part", x, [Node("var", pair, a="$0")], f".{i}") for i, x in enumerate(params)], f))
             many = self.add([("[", each.params[0])], Node("map", ("[", ret), [Node("var", ("[", each.params[0]), a="$0")], each)); self.calls += [(many, (tuple(a[0] if len(params) == 1 else a for a in good),)), *((f, a) for a in stops[:2])]
 
-    def add(self, params, body): f = Fn(f"f{len(self.fns)}", params, body.t); f.body = body; self.fns.append(f); return f
+    def add(self, params, body): f = Fn("", params, body.t); f.body = body; return self.keep(f)
 
 
 def copy(n): return Node(n.op, n.t, [copy(k) for k in n.k], n.a)
@@ -603,8 +686,9 @@ def functions(calls):
     return out
 
 
+def eff(all_): return f" eff({' '.join(e for e in ALL if e in all_)})" if all_ else ""
 def declare(f):
-    return (f"fn {f.name}({' '.join(map(ty, f.params))})->{ty(f.ret)}" + (f" ~ {write(f.dec)}" if f.dec else "") + (f" ? {write(f.pre)}" if f.pre else "")
+    return (f"fn {f.name}({' '.join(map(ty, f.params))})->{ty(f.ret)}{eff(f.eff)}" + (f" ~ {write(f.dec)}" if f.dec else "") + (f" ? {write(f.pre)}" if f.pre else "")
             + (f" ! {write(f.post)}" if f.post else "") + ":" + write(f.body))
 
 
@@ -687,7 +771,8 @@ def quick(f, seed):
     if forks(f) > 12: return False
     rnd = inputs(seed); run = Run()
     for _ in range(8):
-        try: run.call(f, tuple(map(rnd.value, f.params)))
+        args = tuple(map(rnd.value, f.params)); run.world = World(f, args) if f.eff else None
+        try: run.call(f, args)
         except Trap: pass
         except Long: return False
     return run.steps < 2000
@@ -704,9 +789,12 @@ def refute(f, seed):
         try:
             if f.pre and not Run().ev(f.pre, {"@": f, **{f"${i}": v for i, v in enumerate(args)}}): continue
         except (Trap, Long): continue
-        try: Run().call(f, args)
+        world = World(f, args) if f.eff else None
+        if world: world.clock, world.rand = ([rnd.r.choice(near) if near and rnd.r.random() < .5 else rnd.number() for _ in range(9)] for _ in range(2))
+        try: Run(world).call(f, args)
         except Long: pass
-        except Trap as e: return args, str(e)
+        except Trap as e:
+            if str(e) != "E_CAPABILITY": return args, str(e)
     return None
 
 
@@ -781,6 +869,86 @@ def asked(calls, tried, here, r):
         if plain_ and (got := own(reply(FREE, "inspect", "a.e.bf", here=here))) != own(now): raise Wrong(f"{f.name} changed by {json.dumps(change)[:300]} isn't what the changed source gives: {differ(got, own(now))}")
     elif plain_ and not options and said.get("success") is not False: raise Wrong(f"an edit of {f.name} wrote nothing and says {json.dumps(said)[:300]}")
     return count
+
+
+# ---- programs that act: under mocks, on real files with the permissions that they were built with, and under `--guard` ----
+def acting(calls, made, others=("api", ECHO, TOUCH)):
+    """What each call gives, prints and leaves behind: (function, arguments, the lines, the code of a trap or None, its world before, and after)."""
+    out = []
+    for f, args in calls:
+        w = World(f, args, others); code = None
+        try: w.out.append(shown(f.ret, Run(w).call(f, args)))
+        except Trap as e: code = str(e)
+        except Long: continue
+        shower(f.ret, made); out.append((f, args, w.out, code, World(f, args, others), w))
+    return out
+
+
+def rows(tried, made):
+    """The functions, and one for each call that gives the text of its result."""
+    calls = "".join(f"\nfn r{i}()->S{eff(f.eff)}:(@{shower(f.ret, made)} (@{' '.join([f.name, *map(lit, f.params, args)])}))" for i, (f, args, *_) in enumerate(tried))
+    return "\n".join(["!bf2 engines", *map(declare, functions([t[:2] for t in tried])), "".join(text for _, text in made.values()) + calls])
+
+
+def acted(calls, here, seed, linux):
+    r, made, count = random.Random(seed), {}, collections.Counter(programs=1, acting=1); tried = acting(calls, made); bytes_ = shower("Y", made); count["calls"] = len(tried); count["traps"] = sum(t[3] is not None for t in tried)
+    if not linux: mocked(tried, made, bytes_, here); permitted(functions(calls), here, r)
+    # The same calls on real files, for what doesn't depend on the clock or on chance
+    proc = r.random() < .5; calls = [(f, args) for f, args in calls if not f.eff & {"clock", "rand"}]; tried = acting(calls, made := {}, (ECHO, TOUCH) if proc else ()); needs = set().union(*(t[0].eff for t in tried)) if tried else set()
+    if not needs: return count
+    (here / "q.bfc").write_text(rows(tried, made) + f"\nfn one(I)->S{eff(needs)}:(case $0 {' '.join(f'({i} (@r{i}))' for i in range(len(tried)))} (_ \"\"))\nfn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes){eff(needs)}:"
+        '(let ((x (@one (- (str_len (get_or $0 1 "")) 1)))) (tup 0 (list_new (* S Bytes)) (str_to_bytes (str_concat x "\\n")) b""))\n')
+    if "program_id" not in (said := reply(FREE, "assemble", "q.bfc", "q.bf", here=here)): raise Wrong(f"with cli_main the program is refused: {json.dumps(said)[:300]}")
+    tools = AWAY if linux else HERE; build = lambda allow, name: sh([tools[0], *(["--allow", ",".join(allow)] if allow else []), "q.bf", tools[1], name], here)
+    less = r.choice(sorted(needs)); acts = {f.name for f in functions([t[:2] for t in tried]) if less in effects(f.body, f, False)}; done = build(sorted(needs - {less}), "less"); told_ = (done.stdout + done.stderr).decode(errors="replace")
+    if not done.returncode or (here / "less").exists() or "E_CAPABILITY" not in told_ or acts - set(re.findall(r"[\w.]*\w", told_)): raise Wrong(f"native: built without --allow {less}, which {sorted(acts)} need: exit {done.returncode}, {told_[:300]}")
+    if (done := build([*sorted(needs), *["proc"] * proc], "own")).returncode: raise Wrong(f"native build: exit {done.returncode} {(done.stdout + done.stderr)[-300:]}")
+    (here / "own").chmod(0o755); asks = ""
+    for i, (f, args, lines, code, before, after) in enumerate(tried):
+        for name, files in (("", before.files), ("after", {**after.files, **({"mark": b""} if after.marked else {})})):
+            if linux or not name: (place := here / f"d{i}{name}").mkdir(); [(place / p).write_bytes(b) for p, b in files.items()]
+        out = "".join(x + "\n" for x in lines); count["on real files"] += 1
+        if linux: (here / f"d{i}out").write_text(out); asks += f"act {i} {'x' * (i + 1)} '{f'3:{code}' if code else '0:'}'\n"; continue
+        place = here / f"d{i}"; run = sh(["../own", "x" * (i + 1)], place); left = {p.name: p.read_bytes() for p in place.iterdir()}; marked = left.pop("mark", None) is not None
+        got = run.stdout.decode(errors="replace"), run.stderr.decode(errors="replace").split(":")[0], run.returncode, left, marked; wanted = out, code or "", 3 if code else 0, after.files, after.marked
+        if got != wanted: raise Wrong(f"native: {told((f, args))} {'with' if proc else 'without'} --allow proc: {next(f'{a!r} and not {b!r}' for a, b in zip(got, wanted) if a != b)[:600]}")
+    if linux: (here / "ask").write_text(ACT + asks + "echo ran\n")
+    return count
+
+
+# What the container asks a program that acts, for each call: in a copy of its files, which must then be as they have to be afterwards.
+ACT = """n=${PWD##*/}; act() { t=/tmp/$n-$1; cp -r d$1 $t && cd $t && /w/$n/own "$2" > $t.out 2> $t.err; e=$?; cd /w/$n; said=; read -r said < $t.err
+  [ "$e:${said%%:*}" = "$3" ] || echo "$n call $1: exit $e, $said instead of $3"; cmp -s $t.out d$1out || echo "$n call $1 prints $(head -c 300 $t.out | tr '\\n' ' ')"; diff -r $t d$1after > $t.err || echo "$n call $1 leaves other files: $(head -c 300 $t.err | tr '\\n' ' ')"; }
+"""
+
+
+def mocked(tried, made, bytes_, here):
+    """Both interpreters, with everything outside mocked: what is printed, the result, and then what is in the files."""
+    look_ = "(str_concat ".join([""] + [f'(str_concat "{p}=" (match (fs_read "{p}") ((_) "-") ((b) (@{bytes_} b)))) ' for p in PATHS]) + '""' + ")" * len(PATHS); files = lambda w: "".join(f"{p}={shown('Y', w.files[p]) if p in w.files else '-'}" for p in PATHS)
+    source = rows(tried, made) + f"\nfn files()->S eff(fs.read):{look_}\n" + "".join(f"test a{i} eff(io.out) {t[4].mocks()}:(let ((x (@r{i}))) (do (emit x) (emit (@files))))\n" for i, t in enumerate(tried))
+    (here / "p.bfc").write_text(source); said = both("assemble", "p.bfc", "@.bf", here=here, out="bf")
+    if "program_id" not in said: raise Wrong(f"a program that acts is refused: {json.dumps(said)[:300]}")
+    ran = {t["name"]: t for t in both("run", "@.bf", "--allow-io", "--max-steps", "1000000", here=here)["tests"]}
+    for i, (f, args, lines, code, _, after) in enumerate(tried):
+        got = ran[f"a{i}"]; wanted = "".join(x + "\n" for x in [*lines, *([] if code else [files(after)])]); stopped = got.get("diagnostic", {}).get("code")
+        if (got.get("output") or "", stopped) != (wanted, code): raise Wrong(f"both interpreters: {told((f, args))} gives {got.get('output')!r}, {stopped} and not {wanted!r}, {code}")
+
+
+def permitted(fns, here, r):
+    """An effect has to be declared, and under --guard it may stand only in the functions that are named for it."""
+    f = r.choice([f for f in fns if f.eff]); kept = f.eff; f.eff = kept - {r.choice(sorted(kept))}; text = "\n".join(["!bf2 guards", *map(declare, fns)]) + "\n"; f.eff = kept
+    (here / "u.bfc").write_text(text); said = both("assemble", "u.bfc", "@.u.bf", here=here)
+    if [d["code"] for d in said.get("diagnostics", [])][:1] != ["E_EFFECT"]: raise Wrong(f"{f.name} needs {sorted(kept)} and declares one less: {json.dumps(said)[:300]}")
+    fns = [f for f in fns if all(forks(g) <= 8 for g in functions([(f, ())]))]; (here / "g.bfc").write_text("\n".join(["!bf2 guards", *map(declare, fns)]) + "\n")
+    if "program_id" not in reply(FREE, "assemble", "g.bfc", "g.bf", here=here): return
+    ids = {k: v.lstrip("#") for k, v in reply(FREE, "inspect", "g.bf", here=here)["aliases"].items()}; does = {(e, ids[f.name]) for f in fns for e in effects(f.body, f, False)}
+    if not does: return
+    guards = {g for g in [*does, *((r.choice(ALL), ids[r.choice(fns).name]) for _ in range(3))] if r.random() < .6}; limited = {e for e, _ in guards}; wanted = {(e, i) for e, i in does if e in limited} - guards
+    for c in (FREE, RUST):
+        said = reply(c, "build-total", "g.bfc", "g2.bf", *(f"--guard={e}={i}" for e, i in sorted(guards)), here=here)
+        got = {(re.search(r"performs ([a-z.]+),", d["message"])[1], d["node_id"]) for d in said["diagnostics"] if d["code"] == "E_EFFECT_UNGUARDED"}
+        if got != wanted: raise Wrong(f"{c.parent.name}: under {sorted(guards)} refused are {sorted(got)} and not {sorted(wanted)}")
+        if said["success"] and {(g["effect"], g["node_id"]) for g in said.get("guarded", [])} != does & guards: raise Wrong(f"{c.parent.name}: under {sorted(guards)} it names as permitted {said.get('guarded')} and not {sorted(does & guards)}")
 
 
 # ---- the other languages that `bindgen` writes: the answers of `run`, and a stop where `run` stops ----
@@ -864,6 +1032,11 @@ def prove(left, here, seed):
     return collections.Counter(proven=len(left))
 
 
+def chance(calls, here, seed, linux):
+    """What the strict gate accepts of functions with the clock and random numbers in them."""
+    return collections.Counter(programs=1) + (collections.Counter() if linux else prove([f for f in functions(calls) if quick(f, seed)], here, seed))
+
+
 def told(t): return f"(@{' '.join([t[0].name, *map(lit, t[0].params, t[1])])})"
 
 
@@ -914,13 +1087,13 @@ def smaller(calls, fails, seconds=120):
 
 def one(job):
     """One program, in a folder of its own: (its seed, what is wrong, the counts, the source if somebody wants to see it)."""
-    seed, small, linux = job; kind = (Make, Edge, Sweep, Edge, Make)[int(seed.split("/")[1]) % 5]
+    seed, small, linux = job; kind = (Make, Edge, Sweep, Acts, Make, Chance, Edge)[int(seed.split("/")[1]) % 7]
     with tempfile.TemporaryDirectory(prefix="engines-") as place:
         here = pathlib.Path(linux or place) / seed.split("/")[1]; here.mkdir()
         def attempt(calls):
             shutil.rmtree(here); here.mkdir()
             try:
-                count = check(calls, here, seed, kind is Edge, linux)
+                count = acted(calls, here, seed, linux) if kind is Acts else chance(calls, here, seed, linux) if kind is Chance else check(calls, here, seed, kind is Edge, linux)
                 return "native code for Linux: " + "; ".join(said) if small and linux and (said := container(here.parent, 1)[1]) else None, count
             except Wrong as e: return str(e), {}
             except (KeyError, TypeError) as e:
@@ -929,7 +1102,7 @@ def one(job):
         calls = kind(seed).calls; wrong, count = attempt(calls)
         if wrong and small:
             first = " ".join(wrong.split()[:3]); calls = smaller(calls, lambda c: (w := attempt(c)[0]) is not None and " ".join(w.split()[:3]) == first); wrong = attempt(calls)[0] or wrong
-        return seed, wrong, count, program(work_out(calls)) if wrong or small else ""
+        return seed, wrong, count, "\n".join(map(declare, functions(calls))) if kind in (Acts, Chance) else program(work_out(calls)) if wrong or small else ""
 
 
 def begin(parent):
@@ -954,10 +1127,11 @@ def main():
                 if wrong: bad[seed] = wrong; print(f"{seed}: {wrong}" + (f"\n{source}" if a.show else ""), flush=True)
         if linux:
             for p in pathlib.Path(place).iterdir():
-                if not (p / "ask").exists(): shutil.rmtree(p)
+                if (p / "ask").exists(): total["for Linux"] += 1
+                else: shutil.rmtree(p)
             count, said = container(place, a.jobs); total["ran on Linux"] = count
             for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
-            if count < a.n - total["refused"] - len(bad): sys.exit(f"only {count} programs ran on Linux")
+            if count < total["for Linux"]: sys.exit(f"only {count} programs ran on Linux")
     print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
     print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20)
 
