@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """Random programs, run by everything that runs BAIFAI, against answers that are worked out here.
 
-    python3 -B tests/engines.py [-n PROGRAMS] [-s SEED] [--only N] [--show] [--linux IMAGE] [--keep FOLDER]
+    python3 -B tests/engines.py [-n PROGRAMS] [-s SEED] [--only N] [--linux] [--jobs J] [--show]
 
 Each program has up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
 and numbers from the edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
 - Both commands must build the same bytes, give the same replies, and write a module back as source that has the same id.
-- Both interpreters and the native code for this Mac, with --linux for Linux too, must give the answers and stop where they have to stop.
-- A function that a verifier calls proven is tried with a few hundred inputs here. One that stops, or whose promise fails, is a false proof.
+- Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
+- Every other program is one for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
+  One that stops for an input, or whose promise fails, is a false proof.
+- With --linux the programs are built on a Mac for Linux on x86-64, and run in one container without network. Nothing else is looked at then.
 The same seed gives the same programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
 A test harness, not part of the product.
 """
-import argparse, collections, concurrent.futures as cf, json, os, pathlib, random, re, subprocess, sys, tempfile, threading
+import argparse, collections, concurrent.futures as cf, json, os, pathlib, random, re, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FREE, RUST, NATIVE = ROOT / "target/cli/baifai", ROOT / "target/release/baifai", ROOT / "target/dripstone/native"
+FREE, RUST = ROOT / "target/cli/baifai", ROOT / "target/release/baifai"
+HERE = [ROOT / "target/linux/native", ROOT / "target/linux/native_linux.bf"] if sys.platform == "linux" else [ROOT / "target/dripstone/native", ROOT / "target/dripstone/native_rt.bf"]
+AWAY = [ROOT / "target/cli/linux-x86_64/native_x86", ROOT / "target/cli/linux-x86_64/native_linux.bf"]   # makes programs for Linux on a Mac
 MIN, MAX, WORD = -2**63, 2**63 - 1, 2**64 - 1
 STEPS, LONG = 20000, 3000   # a call that takes more of either is left out
 Inj = collections.namedtuple("Inj", "i v")
@@ -615,36 +619,62 @@ def refute(f, seed):
     return None
 
 
-def check(calls, here, seed, proofs=False):
+def built(tools, here, name):
+    """The program a.bf as native code."""
+    if done := sh([tools[0], "a.bf", tools[1], name], here).returncode: raise Wrong(f"native build: exit {done}")
+    (here / name).chmod(0o755)
+
+
+def check(calls, here, seed, proofs, linux):
     """Everything about one program. Raises Wrong, or returns what was counted."""
     tried = work_out(calls); count = collections.Counter(programs=1, calls=len(tried), traps=sum(t[3] is not None for t in tried)); (here / "p.bfc").write_text(program(tried))
-    made = both("assemble", "p.bfc", "@.bf", here=here, out="bf")
+    made = reply(FREE, "assemble", "p.bfc", "a.bf", here=here) if linux else both("assemble", "p.bfc", "@.bf", here=here, out="bf")
     if not (here / "a.bf").exists(): count["refused"] = 1; count["said " + (made["diagnostics"][0]["code"] if made.get("diagnostics") else str(made)[:80])] = 1; return count
-    ran = {t["name"]: t for t in both("run", "@.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]}; wanted = "".join(t[2] + "\n" for t in tried if t[3] is None)
+    wanted = "".join(t[2] + "\n" for t in tried if t[3] is None); stops = [(i, t) for i, t in enumerate(tried) if t[3]]
+    if linux: built(AWAY, here, "linux"); (here / "wanted").write_text(wanted); (here / "ask").write_text(script(stops)); return count
+    ran = {t["name"]: t for t in both("run", "@.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]}
     if ran["go"]["output"] != wanted + "\n": raise Wrong(f"both interpreters: {line(ran['go'].get('output') or json.dumps(ran['go']), wanted, tried)}")
-    for i, t in enumerate(tried):
-        if t[3] and (code := ran[f"t{i}"].get("diagnostic", {}).get("code")) != t[3]: raise Wrong(f"both interpreters: call {i}, {told(t)}: {code or 'no trap'} instead of {t[3]}")
-    if done := sh([NATIVE, "a.bf", ROOT / "target/dripstone/native_rt.bf", "mac"], here).returncode: raise Wrong(f"native build: exit {done}")
-    (here / "mac").chmod(0o755); run = sh(["./mac"], here)
+    for i, t in stops:
+        if (code := ran[f"t{i}"].get("diagnostic", {}).get("code")) != t[3]: raise Wrong(f"both interpreters: call {i}, {told(t)}: {code or 'no trap'} instead of {t[3]}")
+    built(HERE, here, "own"); run = sh(["./own"], here)
     if run.stdout.decode(errors="replace") != wanted: raise Wrong(f"native: exit {run.returncode} {run.stderr[-200:].decode(errors='replace')} {line(run.stdout.decode(errors='replace'), wanted, tried)}")
-    for i, t in enumerate(tried):
-        if t[3]:
-            run = sh(["./mac", "x" * (i + 1)], here); said = run.stderr.decode(errors="replace").split(":")[0]
-            if (said, run.returncode) != (t[3], 3): raise Wrong(f"native: call {i}, {told(t)}: exit {run.returncode}, {said or run.stdout[:200]} instead of {t[3]}")
+    for i, t in stops:
+        run = sh(["./own", "x" * (i + 1)], here); said = run.stderr.decode(errors="replace").split(":")[0]
+        if (said, run.returncode) != (t[3], 3): raise Wrong(f"native: call {i}, {told(t)}: exit {run.returncode}, {said or run.stdout[:200]} instead of {t[3]}")
     back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
     fns = functions(calls); count["functions"] = len(fns); return count + prove(fns, here, seed) if proofs else count
 
 
+def script(stops):
+    """What the container asks one program, in its folder: a line for each wrong answer, and `ran` at the end."""
+    each = 'n=${PWD##*/}; ask() { ./linux "$1" > /dev/null 2> /tmp/$n; e=$?; read -r said < /tmp/$n; case "$e:$said" in "3:$2:"*) ;; *) echo "$n call $3: exit $e, $said instead of $2";; esac; }\n'
+    return (each + "./linux > /tmp/$n; e=$?; cmp -s /tmp/$n wanted || echo \"$n exit $e, other answers: $(diff /tmp/$n wanted | head -4 | cut -c1-300 | tr '\\n' ' ')\"\n"
+            + "".join(f"ask {'x' * (i + 1)} {t[3]} {i}\n" for i, t in stops) + "echo ran\n")
+
+
+def container(place, jobs):
+    """Runs all programs below this folder on Linux: how many ran, and what they said that is wrong."""
+    from gate import IMAGE
+    done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none", "--pull", "never", "--user", "1000:1000", "-v", f"{place}:/w:ro", "-w", "/w", "--entrypoint", "/bin/sh", IMAGE,
+                           "-c", f"ls | xargs -P {jobs} -I N sh -c 'cd /w/N && sh ./ask'"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] + done.stderr.splitlines()[:5]
+
+
 def prove(left, here, seed):
-    """What the strict gate accepts of these functions, by both commands, and whether it is true. Each time those that it names go, and their callers."""
-    for _ in range(9):
-        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); said = both("build-total", "t.bfc", "@.t.bf", here=here, out="t.bf")
-        if said.get("success"): break
-        named = {name for d in said["diagnostics"] for name in [d.get("alias") or ""]}; steps = {n for name in named if name.startswith("__comb") for n in re.findall(r"\bf\d+\b", name)}
-        before, left = left, [f for f in left if f.name not in named and not any(g is not f and (g.name in named or g.name in steps) for g in functions([(f, ())]))]
-        if len(left) == len(before): raise Wrong(f"build-total: refused, and none of these functions is named: {json.dumps(said)[:500]}")
-        if not left: break
+    """What the strict gate accepts of these functions, by both commands, and whether it is true.
+    The two explain a refusal in their own ways, but the same functions fall: those named, and all that need them."""
+    def fall(said):
+        named = {d.get("alias") or "" for d in said["diagnostics"]}; steps = {f for name in named if name.startswith("__comb") for f in re.findall(r"(?<!\w)f\d+(?!\w)", name)}
+        return {f.name for f in left for own in [{g.name for g in functions([(f, ())])}] if own & named or own - {f.name} & steps}
+    while left:
+        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); a, b = (reply(c, "build-total", "t.bfc", f"{s}.t.bf", here=here) for s, c in (("a", FREE), ("b", RUST)))
+        if a["success"] != b["success"]: raise Wrong(f"build-total: BAIFAI says {a['success']}, Rust says {b['success']}: {json.dumps((b if a['success'] else a)['diagnostics'])[:600]}")
+        if a["success"]: break
+        gone = fall(a)
+        if gone != fall(b): raise Wrong(f"build-total: refused only by the BAIFAI prover: {sorted(gone - fall(b))}, only by the Rust one: {sorted(fall(b) - gone)}")
+        if not gone: raise Wrong(f"build-total: refused, but no function is named: {json.dumps(a)[:600]}")
+        left = [f for f in left if f.name not in gone]
     for f in left:
         if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
     return collections.Counter(proven=len(left))
@@ -662,7 +692,6 @@ def line(got, wanted, tried):
 
 def smaller(calls, fails, seconds=120):
     """Cuts a failing program down, as long as it still fails."""
-    import time
     end = time.time() + seconds
     for i in range(len(calls)):
         if fails([calls[i]]): calls = [calls[i]]; break
@@ -695,12 +724,15 @@ def smaller(calls, fails, seconds=120):
 
 
 def one(job):
-    seed, small = job; kind = Edge if int(seed.split("/")[1]) % 2 else Make   # every other program is one for the provers
+    """One program, in a folder of its own: (its seed, what is wrong, the counts, the source if somebody wants to see it)."""
+    seed, small, linux = job; kind = Edge if int(seed.split("/")[1]) % 2 else Make   # every other program is one for the provers
     with tempfile.TemporaryDirectory(prefix="engines-") as place:
-        here = pathlib.Path(place)
+        here = pathlib.Path(linux or place) / seed.split("/")[1]; here.mkdir()
         def attempt(calls):
             for p in here.iterdir(): p.unlink()
-            try: return None, check(calls, here, seed, kind is Edge)
+            try:
+                count = check(calls, here, seed, kind is Edge, linux)
+                return "native code for Linux: " + "; ".join(said) if small and linux and (said := container(here.parent, 1)[1]) else None, count
             except Wrong as e: return str(e), {}
             except (KeyError, TypeError) as e:
                 if not small: raise
@@ -711,18 +743,34 @@ def one(job):
         return seed, wrong, count, program(work_out(calls)) if wrong or small else ""
 
 
+def begin(parent):
+    """A worker ends when whoever started it does, also if that one was killed."""
+    def watch():
+        while os.getppid() == parent: time.sleep(1)
+        os._exit(1)
+    sys.setrecursionlimit(20000); threading.Thread(target=watch, daemon=True).start()
+
+
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("-n", type=int, default=600); ap.add_argument("-s", default="1"); ap.add_argument("--only", type=int); ap.add_argument("--show", action="store_true")
-    ap.add_argument("--jobs", type=int, default=8); a = ap.parse_args()
-    if a.only is not None:
-        seed, wrong, count, source = one((f"{a.s}/{a.only}", True)); print(source); sys.exit(f"{seed}: {wrong}" if wrong else print(dict(count)))
-    total, bad = collections.Counter(), []
-    with cf.ProcessPoolExecutor(a.jobs) as pool:
-        for seed, wrong, count, source in pool.map(one, [(f"{a.s}/{i}", False) for i in range(a.n)], chunksize=2):
-            total.update(count)
-            if wrong: bad.append(seed); print(f"{seed}: {wrong}" + (f"\n{source}" if a.show else ""), flush=True)
-    print(", ".join(f"{v} {k}" for k, v in total.items())); print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: python3 -B tests/engines.py -s {a.s} --only {bad[0].split('/')[1]}" if bad else ""))
-    sys.exit(bool(bad) or total["refused"] > a.n // 20)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0]); ap.add_argument("-n", type=int, default=400); ap.add_argument("-s", default="1"); ap.add_argument("--only", type=int); ap.add_argument("--linux", action="store_true")
+    ap.add_argument("--jobs", type=int, default=8); ap.add_argument("--show", action="store_true"); a = ap.parse_args(); sys.setrecursionlimit(20000)
+    with tempfile.TemporaryDirectory(prefix="engines-") as place:
+        linux = place if a.linux else ""
+        if a.only is not None:
+            seed, wrong, count, source = one((f"{a.s}/{a.only}", True, linux)); print(source); sys.exit(f"{seed}: {wrong}" if wrong else print(dict(count)))
+        total, bad = collections.Counter(), {}
+        with cf.ProcessPoolExecutor(a.jobs, initializer=begin, initargs=(os.getpid(),)) as pool:
+            for seed, wrong, count, source in pool.map(one, [(f"{a.s}/{i}", False, linux) for i in range(a.n)], chunksize=2):
+                total.update(count)
+                if wrong: bad[seed] = wrong; print(f"{seed}: {wrong}" + (f"\n{source}" if a.show else ""), flush=True)
+        if linux:
+            for p in pathlib.Path(place).iterdir():
+                if not (p / "ask").exists(): shutil.rmtree(p)
+            count, said = container(place, a.jobs); total["ran on Linux"] = count
+            for x in said: bad.setdefault(f"{a.s}/{x.split()[0]}", x); print("native code for Linux:", x)
+            if count < a.n - total["refused"] - len(bad): sys.exit(f"only {count} programs ran on Linux")
+    print(", ".join(f"{v} {k}" for k, v in total.items())); again = f"python3 -B tests/engines.py -s {a.s}{' --linux' * a.linux} --only {next(iter(bad)).split('/')[1]}" if bad else ""
+    print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: {again}" if bad else "")); sys.exit(bool(bad) or total["refused"] > a.n // 20)
 
 
 if __name__ == "__main__": main()
