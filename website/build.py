@@ -519,7 +519,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 - [Section catalog]({BASE}/agents/catalog.json) contains titles, citation URLs, stable IDs and text.
 - [Full documentation]({BASE}/llms-full.txt) includes the public documentation in one text file.
 - [Agent guide]({BASE}/agents/): inspect typed holes, guard a patch and verify results.
-- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. Use baifai schema --guide first for a starter example.
+- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. For a starter example that compiles, use baifai schema --guide int: in 2.2.0 the guide first prints a line that build-total refuses.
 - [Language manifest]({BASE}/docs/language.json): output of baifai schema, verbatim. For strict checks use build-total or check --strict-total.
 - [Published compiler source]({SOURCE}): revision {REV}.
 - [Language paper]({PAPER})
