@@ -141,6 +141,7 @@ def linux():
 
 def may(sha):
     """The two halves of the gate for one commit: a receipt from here, and GitHub's checks."""
+    sha = git("rev-parse", "--verify", f"{sha}^{{commit}}")   # GitHub knows a commit only by its whole name
     tree, missing = git("rev-parse", f"{sha}^{{tree}}"), []
     if not receipt(tree).exists():
         kept = sorted((p for p in receipt("x").parent.glob("*") if re.fullmatch("[0-9a-f]{40}", p.name)), key=lambda p: -p.stat().st_mtime)[:30]

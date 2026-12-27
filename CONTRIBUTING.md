@@ -44,7 +44,7 @@ A confirmed one goes into [proof_controls.json](evolution/proof_controls.json), 
 
 ## Set up
 
-You need Git, Make, Rust with Cargo and Python 3.9 or later on macOS or Linux.
+You need Git, Make, Rust with Cargo and Python 3.9 or later on macOS or Linux. On Linux it has to be Rust 1.89 or later.
 
 ```sh
 git clone https://github.com/tommac/baifai.git

@@ -12,7 +12,7 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 - **A refused build leaves no old module behind** under the name you gave: the old one becomes `OUT.bf.old`, so nothing runs it by mistake.
 - **Wide multiplication is exact** (`mul_shr`, `mul_shr_round`) between factors of different sign. Programs that use it get new IDs.
 - **`foldi`** is a fold whose step also gets the position.
-- **Surplus closing brackets come with their repair.** One reply names, for each function that has one, the brackets that can go, as `details.repairs` with their places in the file. Each was tried on the whole module.
+- **Surplus closing brackets come with their repair.** One reply names, for each function that has one, the brackets that can go, as `details.repairs` with their places in the file. Each was tried on the whole module. Where one function has several, `"exhaustive":false` says that there may be other ways to repair it.
 - **`!use "other.bf" (@name)` works in `.bfc` files**, and also for functions that call each other.
 - **Eight of the nine short guides of `baifai schema --guide NAME` are programs that pass `build-total`.** In 2.1.0 only `total`, `core` and `game` did. `first` still prints a line that doesn't compile: put a `;` before its last word.
 - **Proofs need far less memory.** One of our own parts took 15.5 GB and now takes 0.7 GB.
