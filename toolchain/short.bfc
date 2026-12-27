@@ -3192,17 +3192,17 @@ fn al_under([Nd] [I] I [I])->[I] eff(diverge):(if (>= $2 (list_len $1)) $3 (@al_
 fn al_sees([Nd] I I S)->B eff(diverge):(let ((r (@live $0 (get_or (.2 (@node0 $0 $1)) 0 -1) $3 false false (list_new I)))) (fold (.1 r) false @is_i $2))
 fn al_put([I] I [I] I I)->[I]:(let ((l (if (== $1 $3) (list_push $0 $4) $0))) (if (< $1 (list_len $2)) (list_push l (get_or $2 $1 -1)) l))
 fn al_insert([Nd] I I I)->[Nd]:(let ((n (@node0 $0 $1)) (ks (.2 n))) (@set_nd $0 $1 (tup (.0 n) (.1 n) (fold (range 0 (+ (list_len ks) 1)) (list_new I) @al_put ks $2 $3) (.3 n))))
-; ---- shapes: a type where only lists, maps, tuples and records are left; "I" can't be changed, "" isn't known ----
+; ---- shapes: a type where only lists, maps, tuples and records are left; "I" can't be changed, "" isn't known. (t A) is a tuple of any length, (m A B) a list with values of several types ----
 fn sh_part(S I)->S:(get_or (@tparts $0) $1 "")
 fn sh_head(S)->S:(if (== $0 "") "" (@sh_part $0 0))
-fn sh_el(S)->S:(case (@sh_head $0) ("[" (@sh_part $0 1)) ("{" (@sh_part $0 2)) (_ ""))
-fn sh_at(S I)->S:(if (& (== (@sh_head $0) "*") (>= $1 0)) (@sh_part $0 (+ $1 1)) (@sh_el $0))
+fn sh_el(S)->S:(case (@sh_head $0) (("[" "t") (@sh_part $0 1)) ("{" (@sh_part $0 2)) (_ ""))
+fn sh_at(S I)->S:(if (& (@has (list S "*" "m") (@sh_head $0)) (>= $1 0)) (@sh_part $0 (+ $1 1)) (@sh_el $0))
 ; can the value $1 levels down, or something in it, be changed in place
 fn sh_can(S I I)->B ~ $2:
   (let ((h (@sh_head $0)) (l (@l_max2 0 (- $1 1))) (f (- $2 1)))
-    (if (| (<= $2 0) (== $0 "")) true (if (== $0 "I") false (if (| (== h "[") (== h "{")) (if (<= $1 0) true (@sh_can (@sh_el $0) l f)) (if (& (| (== h "r") (== h "*")) (<= $1 0)) true (@sh_any (@tparts $0) 1 l f))))))
+    (if (| (<= $2 0) (== $0 "")) true (if (== $0 "I") false (if (| (== h "[") (== h "{")) (if (<= $1 0) true (@sh_can (@sh_el $0) l f)) (if (& (@has (list S "r" "*" "m") h) (<= $1 0)) true (@sh_any (@tparts $0) 1 l f))))))
 ; does += change such a value in place
-fn sh_grows(S)->B:(@has (list S "" "[" "{") (@sh_head $0))
+fn sh_grows(S)->B:(@has (list S "" "[" "{" "m") (@sh_head $0))
 fn sh_any([S] I I I)->B ~ $3:(if (| (<= $3 0) (>= $1 (list_len $0))) false (if (@sh_can (get_or $0 $1 "I") $2 (- $3 1)) true (@sh_any $0 (+ $1 1) $2 (- $3 1))))
 fn sh_way(S [I])->S:(fold $1 $0 @sh_at)
 fn al_shape0([Nd] I)->S:(let ((n (.3 (@node0 $0 1)))) (if (& (>= $1 0) (< $1 n)) (.1 (@node0 $0 (+ n $1))) ""))
@@ -3214,7 +3214,7 @@ fn al_shape([Nd] I I I)->S eff(diverge):
 fn al_shaped(St S I)->S eff(diverge):
   (let ((t (@tyof $0 $1)) (h (@head $0 t)) (f (- $2 1)) (fs (get_or (.2 $0) t (list_new S))))
     (if (| (@is_var t) (@has (list S "S" "I" "B" "U" "?" "()" "") t)) "I" (if (<= $2 0) "[I]"
-      (case h ("[" (@j3 "[" (@al_shaped $0 (@part $0 t 1) f) "]")) ("{" (@j3 "{I " (@al_shaped $0 (@part $0 t 2) f) "}")) ("+" (@al_shaped $0 (@part $0 t 2) f)) ("*" (@j3 "(* " (@al_shapeds $0 (@drop (@tparts t) 1) 0 f "") ")"))
+      (case h ("[" (if (== (@mark_of $0 t) (@mt)) (@j3 "(t " (@al_shaped $0 (@part $0 t 1) f) ")") (@j3 "[" (@al_shaped $0 (@part $0 t 1) f) "]"))) ("{" (@j3 "{I " (@al_shaped $0 (@part $0 t 2) f) "}")) ("+" (@al_shaped $0 (@part $0 t 2) f)) ("*" (@j3 (if (== (@mark_of $0 t) "") "(* " "(m ") (@al_shapeds $0 (@drop (@tparts t) 1) 0 f "") ")"))
         (_ (if (== (list_len fs) 0) "(r I)" (@j3 "(r " (@al_shapeds $0 (@al_fields $0 t) 0 f "") ")")))))))
 fn al_shapeds(St [S] I I S)->S eff(diverge):(if (>= $2 (list_len $1)) $4 (@al_shapeds $0 $1 (+ $2 1) $3 (@j3 $4 (if (== $2 0) "" " ") (@al_shaped $0 (get_or $1 $2 "I") $3))))
 fn al_field([S] S S)->[S]:(list_push $0 (@fvar $2 $1))
