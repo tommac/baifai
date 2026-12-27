@@ -2347,11 +2347,12 @@ fn parse_getf([PTok] I [ParsedExpr] SchemaCtx LocalTypes S)->(+ S (* ParsedExpr 
         (if (!= (@tok_text $0 (.1 r)) ")") (err (@err_at ln "expected ')' after '(getf RecName field expr)'"))
           (let ((_ (@check_record (@tok_text $0 (+ $1 2)) (.1 (.0 r)) $3 ln (@tok_text $0 (+ $1 3)))?)) (ok (tup (@apply_read read (.0 r)) (+ (.1 r) 1))))))))
 
-; Is this a call or an effect? These have to happen in the order in which they are written.
+; Is this a call or an effect, or can it stop the program? These have to happen in the order in which they are written.
 fn is_busy(PTok)->B:
   (let ((w (.0 $0)) (b (str_to_bytes w)))
     (case w
       (("try" "call" "call_self" "emit" "clock_now" "rand_i64" "net_call" "cfg" "txn") true)
+      (("+" "-" "*" "/" "%" "neg" "add" "sub" "mul" "div" "mod" "hole") true)
       ("?" (.3 $0))    ; alone it chooses one of two values
       ; `VALUE?` can leave the function
       (_ (| (@str_starts_with w "@") (@str_starts_with w "fs_") (& (! (@str_starts_with w "\"")) (>= (@find_byte_from b 0 (bytes_len b) 63) 0))))))
@@ -2372,7 +2373,7 @@ fn parse_updates([PTok] I S I SchemaCtx LocalTypes S [Update])->(+ S (* [Update]
                   (_ (@check_value $2 (@with_line (.0 r) (.1 (@tok_at $0 from))) place $4 (.1 $5))?)
                   (busy (fold (range from (- (.1 r) from)) false @any_busy $0)))
               (@parse_updates $0 (.1 r) $2 $3 $4 $5 $6 (list_push $7 (tup place (.0 (.0 r)) busy)))))))))
-; The new values stand at their places in the tuple, unless two that call or do something would then happen in another order.
+; The new values stand at their places in the tuple, unless two that call, do something or can stop would then come in another order.
 fn busy_order((* B I) Update)->(* B I):(if (.2 $1) (tup (& (.0 $0) (> (.0 $1) (.1 $0))) (.0 $1)) $0)
 fn upd_bind(S Update)->S:(@cat6 $0 " (__u" (i64_to_str (.0 $1)) " " (.1 $1) ")")
 fn slot_text(S Update I B)->S:(if (== (.0 $1) $2) (if $3 (.1 $1) (str_concat "__u" (i64_to_str $2))) $0)

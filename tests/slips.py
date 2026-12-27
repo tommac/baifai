@@ -104,7 +104,8 @@ def main():
             print(f"{len(jobs)} {what}, {dict(verdicts)}, {sum(map(len, ways.values()))} with two different replies, in {len(ways)} ways", flush=True)
             for found in sorted(ways.values(), key=len, reverse=True)[:None if a.show else 10]:
                 (name, text), rust, free = min(found, key=lambda f: len(f[0][1])); keys = [k for k in sorted(rust.keys() | free.keys()) if rust.get(k) != free.get(k)]
-                print(f"  {len(found)} like this one, from {name}:"); [print(f"    {who} {json.dumps({k: said.get(k) for k in keys})[:500]}") for who, said in (("Rust  ", rust), ("BAIFAI", free))]
+                said = [json.dumps({k: reply.get(k) for k in keys}) for reply in (rust, free)]; at = max(0, len(os.path.commonprefix(said)) - 150)
+                print(f"  {len(found)} like this one, from {name}:"); [print(f"    {who} {words[at:at + 450]}") for who, words in zip(("Rust  ", "BAIFAI"), said)]
                 if a.show: print("    " + text.replace("\n", "\n    "))
             return not ways
         names = sorted(base); whole = [(name, "".join(base[name])) for name in names]

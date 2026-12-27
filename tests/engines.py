@@ -4,18 +4,23 @@
     python3 -B tests/engines.py [-n PROGRAMS] [-s SEED] [--only N] [--linux] [--jobs J] [--show]
 
 Most programs have up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
-and numbers from the edges. One of five puts single operators through all their edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
+and numbers from the edges. One of seven puts single operators through all their edges, one acts on files, the clock, other programs and the network. This
+file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
 - Both commands must give the same replies, and write a module back as source that has the same id. For one program in four they must also build the same
   bytes, say the same about it and about its holes, and make of a random edit what the changed source gives.
+- One in four is written in the prefix form too, with records, pipes, names bound again and few brackets: the ids and the answers must stay the same.
 - Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
 - So must the JavaScript that `bindgen` writes, and for one program in eight its C and Go, wherever node, cc and go are there.
-- Two of five programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
+- Three of seven programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
   One that stops for an input, or whose promise fails, is a false proof.
 - With --linux the programs are built on a Mac for Linux on x86-64, and run in one container without network. Nothing else is looked at then.
-The same seed gives the same programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
+The same seed gives the same programs. Without one every committed state of the repository has programs of its own, and always the same ones, so each change
+meets new programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
 A test harness, not part of the product.
 """
-import argparse, collections, concurrent.futures as cf, json, os, pathlib, random, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures as cf, itertools, json, os, pathlib, random, re, shutil, subprocess, sys, tempfile, threading, time
+
+import gate
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FREE, RUST = ROOT / "target/cli/baifai", ROOT / "target/release/baifai"
@@ -186,13 +191,17 @@ class Fn:
 LOOPS = ("fold", "foldi", "scan", "map", "filter", "tabulate")
 
 
+def heads(n): words = [[lit(n.k[0].t, v) for v in values] for values in n.a]; return [*(w[0] if len(w) == 1 else f"({' '.join(w)})" for w in words), "_"]
+
+
 def write(n):
     op, k, a = n.op, [write(x) for x in n.k], n.a
     if op == "var": return a
     if op == "const": return lit(n.t, a)
     if op == "let": return f"(let (({a} {k[0]})) {k[1]})"
     if op == "match": return f"(match {k[0]} {' '.join(f'(({v}) {x})' for v, x in zip(a, k[1:]))})"
-    if op == "case": return f"(case {k[0]} {' '.join(f'({w} {x})' for w, x in zip([*[' '.join(lit(n.k[0].t, v) for v in vs) if len(vs) == 1 else '(' + ' '.join(lit(n.k[0].t, v) for v in vs) + ')' for vs in a], '_'], k[1:]))})"
+    if op == "case": return f"(case {k[0]} {' '.join(f'({w} {x})' for w, x in zip(heads(n), k[1:]))})"
+    if op == "upd": return f"(let ((u {k[0]}) {' '.join(f'(u{i} {x})' for i, x in zip(a, k[1:]))}) (tup {' '.join(f'u{i}' if i in a else f'(.{i} u)' for i in range(len(n.t) - 1))}))"
     if op == "call": return f"(@{' '.join([a.name, *k])})"
     if op in LOOPS: first = 1 + (op in ("fold", "foldi", "scan")); return f"({' '.join([op, *k[:first], '@' + a.name, *k[first:]])})"
     return f"({' '.join([a or op, *k])})"
@@ -234,6 +243,7 @@ class Run:
         if op == "get_or":
             xs, i = self.ev(k[0], e), self.ev(k[1], e); found = look(xs, i) if k[0].t[0] == "{" else at(xs, i); return found.v if found.i else self.ev(k[2], e)
         v = [self.ev(x, e) for x in k]
+        if op == "upd": new = dict(zip(n.a, v[1:])); return tuple(new.get(i, x) for i, x in enumerate(v[0]))
         if op == "call": return self.call(n.a, v, e["~"] if n.a is e["@"] else None)
         if op == "range": return tuple(wrap(v[0] + i) for i in range(min(max(v[1], 0), LONG)))
         if op in LOOPS: return self.loop(op, n.a, v)
@@ -263,6 +273,7 @@ class Make:
     def __init__(self, seed):
         self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
         for _ in range(self.r.randint(2, 6)): self.function()
+        for _ in range(self.r.randint(1, 3)): self.pieces()
         many = [self.r.randint(3, 6) for _ in self.fns]; spun = [self.spin() for _ in range(self.r.randint(6, 12))]; self.fns += spun
         self.calls = [(f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f, n in zip(self.fns, many + [2] * len(spun)) for _ in range(n)]
 
@@ -342,6 +353,19 @@ class Make:
         end = num(0)
         for v, t in words: end = do("w+", do("w*", end, num(31)), var(v) if t == "I" else Node("part", "I", [Node("var", t, a=v)], ".1") if t[0] == "*" else Node({"B": "b2i", "Y": "bytes_len"}.get(t, "list_len"), "I", [Node("var", t, a=v)]))
         f.body = Node("if", "I", [do("<=", var("$0"), num(0)), end, turn]); return f
+
+    def pieces(self):
+        """Replaces parts of a tuple and reads them, step by step."""
+        r = self.r; t = ("*", *(self.some(("I", 7), ("S", 1), ("B", 1), (("*", "I", "I"), 1)) for _ in range(r.randint(2, 5)))); params = [t, "I", r.choice((t, "I"))]; scope = [(f"${i}", x) for i, x in enumerate(params)]; self.left = 40
+        def changed(d):
+            """The tuple, with new values in some places and in any order."""
+            on = changed(d - 1) if d and r.random() < .3 else var(r.choice([v for v, x in scope if x == t])); on.t = t; places = r.sample(range(len(t) - 1), r.randint(1, len(t) - 1))
+            return Node("upd", t, [on, *(self.new_part(t[1 + i], 1, scope) for i in places)], places)
+        steps = []
+        for _ in range(r.randint(1, 4)): v = self.new(); steps.append((v, changed(2))); scope.append((v, t))
+        ret = r.choice((t, "I")); f = Fn("", params, ret); f.body = changed(2) if ret == t else self.expr("I", 2, scope)
+        for v, e in reversed(steps): f.body = Node("let", ret, [e, f.body], v)
+        return self.keep(f)
 
     def step(self, ret, params):
         """A function for a loop over a list: one that fits, or a new one. What it needs besides comes as further arguments."""
@@ -427,6 +451,11 @@ class Make:
             f = self.step(t[1], ["I"]); return Node("tabulate", t, [self.small(d, scope, 0), *more(f, 1)], f)
         f = self.step(t, [t, x]); return Node("fold", t, [self.items(x, d, scope), self.expr(t, d, scope), *more(f, 2)], f)
 
+    def new_part(self, t, d, scope):
+        """A new value for a part of a tuple: often one that stops, so that it shows which of them comes first."""
+        if t != "I" or self.r.random() < .5: return self.expr(t, d, scope)
+        return Node(*self.r.choice((("+", "I", [num(MAX), num(self.r.randint(0, 3))]), ("/", "I", [self.leaf("I", scope), num(self.r.randint(0, 1))] if self.r.random() < .5 else [num(7), self.leaf("I", scope)]), ("neg", "I", [self.leaf("I", scope)]))))
+
     def own(self, t, d, scope):
         """An operator that gives just this type."""
         r, E = self.r, lambda x: self.expr(x, d, scope); op = lambda name, *kids, head=None: Node(name, t, kids, head); number = lambda v: Node("const", "I", a=v)
@@ -453,7 +482,9 @@ class Make:
             return op(r.choice("&|"), E("B"), E("B")) if way < .92 else op("!", E("B"))
         if t == "S": return op("str_concat", E("S"), E("S")) if r.random() < .65 else op("i64_to_str", E("I"))
         if t == "Y": return r.choice((lambda: op("bytes_concat", E("Y"), E("Y")), lambda: op("str_to_bytes", E("S")), lambda: op("u8_list_to_bytes", self.low(E(("[", "I"))))))()
-        if t[0] == "*": return op("tup", *map(E, t[1:]))
+        if t[0] == "*":
+            if r.random() < .6: return op("tup", *map(E, t[1:]))
+            places = r.sample(range(len(t) - 1), r.randint(1, len(t) - 1)); return Node("upd", t, [E(t), *(self.new_part(t[1 + i], d, scope) for i in places)], places)
         if t[0] == "[":
             if t[1] in KEYS and r.random() < .15: return op("map_keys", E(("{", t[1], self.type(1))))
             return op("list_push", E(t), E(t[1])) if r.random() < .6 else op("list", *(E(t[1]) for _ in range(r.randint(1, 4))), head=f"list {ty(t[1])}")
@@ -473,16 +504,21 @@ class Acts(Make):
     loops = .15
     def __init__(self, seed):
         self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
-        while sum(bool(f.eff) for f in self.fns) < 5: self.function(params=[self.type(1) for _ in range(self.r.choice((1, 1, 2, 3)))], size=self.r.choice((8, 12, 20)))
+        for _ in range(2): self.pieces()
+        while sum(bool(f.eff) for f in self.fns) < 7: self.function(params=[self.type(1) for _ in range(self.r.choice((1, 1, 2, 3)))], size=self.r.choice((8, 12, 20)))
         self.calls = list(dict.fromkeys((f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f in self.fns if f.eff for _ in range(3)))
 
-    def type(self, d=2): return self.some(("I", 6), ("B", 2), ("Y", 4), ("S", 2), (("+", "U", "Y"), 3), (("*", "I", "Y"), 1), (("[", "I"), .5))
+    def type(self, d=2): return self.some(("I", 6), ("B", 2), ("Y", 4), ("S", 2), (("+", "U", "Y"), 3), (("*", "I", "Y"), 1), (("*", "I", "Y", "I", "B"), 1.5), (("[", "I"), .5))
     def number(self): return self.r.choice((0, 1, 2, 3, 7, 10, 64, 255, -1, self.r.choice(EDGES)))
     def value(self, t, d=3): return self.r.choice(PATHS) if t == "S" else super().value(t, d)
     def function(self, *a, **k):
         f = super().function(*a, **k)
         if self.r.random() < .7: f.pre = f.post = None
         return f
+
+    def new_part(self, t, d, scope):
+        """A new value for a part of a tuple: one that prints, so that it shows which of them comes first."""
+        return super().new_part(t, d, scope) if self.pure or self.r.random() < .2 else Node("let", t, [Node("emit", "U", [Node("const", "S", a=self.r.choice(TEXTS))]), super().new_part(t, d, scope)], "_")
 
     def own(self, t, d, scope):
         r, E = self.r, lambda x: self.expr(x, d, scope)
@@ -672,6 +708,12 @@ def copy(n): return Node(n.op, n.t, [copy(k) for k in n.k], n.a)
 def rename(n, a, b): return Node(n.op, n.t, [rename(k, a, b) for k in n.k], b if n.op == "var" and n.a == a else n.a)
 
 
+def nodes(f):
+    """Every expression in a function."""
+    todo = [n for n in (f.body, f.pre, f.post, f.dec) if n]
+    while todo: n = todo.pop(); todo += n.k; yield n
+
+
 def functions(calls):
     """Every function that these calls need, called ones first."""
     out = []
@@ -817,6 +859,7 @@ def check(calls, here, seed, proofs, linux):
     if ran["go"]["output"] != wanted + "\n": raise Wrong(f"both interpreters: {line(ran['go'].get('output') or json.dumps(ran['go']), wanted, tried)}")
     for i, t in stops:
         if (code := ran[f"t{i}"].get("diagnostic", {}).get("code")) != t[3]: raise Wrong(f"both interpreters: call {i}, {told(t)}: {code or 'no trap'} instead of {t[3]}")
+    if int(seed.split("/")[1]) % 4 == 2: count += spelled(program(tried), functions(calls), seed, here, ran)
     built(HERE, here, "own"); run = sh(["./own"], here)
     if run.stdout.decode(errors="replace") != wanted: raise Wrong(f"native: exit {run.returncode} {run.stderr[-200:].decode(errors='replace')} {line(run.stdout.decode(errors='replace'), wanted, tried)}")
     for i, t in stops:
@@ -829,23 +872,165 @@ def check(calls, here, seed, proofs, linux):
     fns = functions(calls); count["functions"] = len(fns); return count + prove([f for f in fns if quick(f, seed)], here, seed) if proofs else count
 
 
+# ---- the same program in another spelling ----
+FIELDS, POOL = ["x", "y", "z", "w", "n"], ["%a", "%b", "%c", "%x", "%1", "v", "w", "%longer"]
+SOFT = {"sadd": 2, "ssub": 2, "smul": 2, "sdiv_or": 3, "smod_or": 3, "clamp": 3}   # functions of the module in prefix form
+CLOSED = {"list", "list_new", "map_new", "inj"}                                      # always in brackets there
+NOTHING = None, []
+
+
+class Prefix:
+    """Writes functions in prefix form, everything in a way that is drawn by lot: with brackets or without, step by step or in one, with names that are
+    bound again, and with records in the place of tuples. What is known of a value is None, or (its record or None, what is known of its parts)."""
+    def __init__(self, seed): self.r, self.recs, self.sigs, self.seen, self.steps_ = random.Random(seed), {}, {}, {}, 0
+
+    def lot(self, share): return self.r.random() < share
+
+    def free(self, n):
+        """The names that an expression takes from outside."""
+        if id(n) not in self.seen:
+            inner = [self.free(k) for k in n.k]
+            if n.op == "let": inner[1] = inner[1] - {n.a}
+            if n.op == "match": inner[1:] = [names - {v} for v, names in zip(n.a, inner[1:])]
+            self.seen[id(n)] = n, frozenset({n.a} if n.op == "var" else ()).union(*inner)
+        return self.seen[id(n)][1]
+
+    def word(self, t):
+        """A type, with records in the place of most tuples, and what is known of a value that has it."""
+        if isinstance(t, str): return "Bytes" if t == "Y" and self.lot(.5) else t, NOTHING
+        if t[0] == "*" and self.lot(.8): name = self.record(t); return name, (name, self.recs[name][2])
+        inner = [self.word(x) for x in t[1:]]; words = [w for w, _ in inner]; known = None, [k for _, k in inner]
+        if t[0] == "+" and len(t) == 3 and self.lot(.4) and all(w.isalnum() for w in words): return f"O<{words[1]}>" if t[1] == "U" else f"R<{words[0]},{words[1]}>", known
+        return f"[{words[0]}]" if t[0] == "[" else f"{{{' '.join(words)}}}" if t[0] == "{" else f"({' '.join([t[0], *words])})", known
+
+    def record(self, t):
+        """A record for such a tuple: one that is there, or a new one that has fields of the same names at other places."""
+        found = [name for name, rec in self.recs.items() if rec[0] == t]
+        if found and (len(found) > 2 or self.lot(.6)): return self.r.choice(found)
+        inner = [self.word(x) for x in t[1:]]; name = f"R{len(self.recs)}"
+        self.recs[name] = t, self.r.sample(FIELDS[:len(t)], len(t) - 1), [known for _, known in inner], [w for w, _ in inner]; return name
+
+    def name(self, v, needed, names, top=False):
+        """What a value is called: a name from a small pool, taken again as soon as nobody asks for its old value."""
+        if v not in needed and self.lot(.7): return "%_" if top else "_"
+        taken = {names[w][0] for w in needed if w != v and w in names}; left = [w for w in POOL if w not in taken and (w[0] == "%" or not top)]; return self.r.choice(left) if left else f"%{v}"
+
+    def way(self, head, values, piped=True):
+        """An operator or a function before its values: brackets make no difference."""
+        if values and piped and self.lot(.04): return f"(|> {values[0]} ({' '.join([head, *values[1:]])}))"
+        return f"({' '.join([head, *values])})" if self.lot(.5) else " ".join([head, *values])
+
+    def part(self, n, names):
+        """A part of a tuple: by its place, or by the name that it has in a record."""
+        i, (value, known) = int(n.a[1:]), self.text(n.k[0], names); is_name = value[0] in "$%" and " " not in value; gives = known[1][i] if known and known[1] else None
+        ways = [f".{i} {value}", f"(.{i} {value})"] + [f"{value}.{i}"] * is_name
+        if known and known[0]: x = self.recs[known[0]][1][i]; ways += [f".{x} {value}", f"(.{x} {value})"] * 2 + [f"{value}.{x}"] * 6 * is_name
+        elif self.lot(.6): rec = self.record(n.k[0].t); x = self.recs[rec][1][i]; ways, gives = [f"(getf {rec} {x} {value})", f".{rec}.{x} {value}"], self.recs[rec][2][i]
+        return self.r.choice(ways), gives
+
+    def text(self, n, names):
+        """An expression, and what is known of its value."""
+        op, k, t = n.op, n.k, lambda x: self.text(x, names); same = lambda a, b: a if a == b else None
+        if op == "var": return names[n.a]
+        if op == "const":
+            if n.t == "I" and n.a >= 0 and self.lot(.05): return hex(n.a), NOTHING
+            if n.t == "S" and n.a and '"' not in (n.a[0], n.a[-1]) and self.lot(.1): return f'"""{n.a}"""', NOTHING
+            return lit(n.t, n.a), NOTHING if isinstance(n.t, str) else None
+        if op == "let":
+            (e, known), new = t(k[0]), self.name(n.a, self.free(k[1]), names); body, gives = self.text(k[1], {**names, n.a: (new, known)})
+            return (f"(do {e} {body})" if new == "_" and k[0].t == "U" and self.lot(.5) else f"(let (({new} {e})) {body})"), gives
+        if op == "match":
+            on, known = t(k[0]); arms = []
+            for i, (v, x) in enumerate(zip(n.a, k[1:])): new = "_" if v == "_" else self.name(v, self.free(x), names); arms.append(f"(({new}) {self.text(x, {**names, v: (new, known[1][i] if known and known[1] else None)})[0]})")
+            return f"(match {on} {' '.join(arms)})", None
+        if op == "case": return f"(case {t(k[0])[0]} {' '.join(f'({w} {t(x)[0]})' for w, x in zip(heads(n), k[1:]))})", None
+        if op == "part": return self.part(n, names)
+        if op == "upd":
+            base, known = t(k[0]); own = known and known[0] and self.lot(.6); rec = known[0] if own else self.record(n.t)
+            return f"(upd {'' if own else rec + ' '}{base} {' '.join(f'{self.recs[rec][1][i]} {t(x)[0]}' for i, x in zip(n.a, k[1:]))})", (rec, self.recs[rec][2])
+        values, known = map(list, zip(*map(t, k))) if k else ([], []); item = lambda i: known[i][1][-1] if known[i] and known[i][1] else None
+        if op == "call": return self.way("@" + n.a.name, values), self.sigs[n.a][1][1]
+        if op in LOOPS: first = 1 + (op in ("fold", "foldi", "scan")); return f"({' '.join([op, *values[:first], '@' + n.a.name, *values[first:]])})", None
+        if op == "tup":
+            if self.lot(.6): rec = self.record(n.t); return f"(mk {rec} {' '.join(values)})", (rec, self.recs[rec][2])
+            return f"(tup {' '.join(values)})" if self.lot(.6) else f"tup{len(k)} {' '.join(values)}", (None, known)
+        if op == "inj" and n.t[1:2] == ("U",) and len(n.t) == 3 and self.lot(.5):
+            if n.a.split()[1] == "1": return f"(some {self.word(n.t)[0]} {values[0]})", None
+            if k[0].op == "const": return f"(none {self.word(n.t)[0]})", None
+        head = {"list": lambda: f"list {self.word(n.t[1])[0]}", "list_new": lambda: f"list_new {self.word(n.t[1])[0]}", "map_new": lambda: f"map_new {self.word(n.t[1])[0]} {self.word(n.t[2])[0]}",
+                "inj": lambda: f"inj {n.a.split()[1]} {self.word(n.t)[0]}", "sel": lambda: self.r.choice(("sel", "?"))}.get(op, lambda: n.a or op)()
+        if op in ("mul_shr", "bits", "putbits"): values = [str(x.a) if i and x.op == "const" else v for i, (x, v) in enumerate(zip(k, values))]   # these take no 0x7
+        gives = {"if": lambda: same(known[1], known[2]), "sel": lambda: same(known[1], known[2]), "get_or": lambda: same(item(0), known[2]), "list_push": lambda: known[0], "map_put": lambda: known[0], "map_del": lambda: known[0],
+                 "list_get": lambda: (None, [NOTHING, item(0)]), "map_get": lambda: (None, [NOTHING, item(0)]), "list_set": lambda: (None, [NOTHING, known[0]])}.get(op, lambda: None)()
+        return f"({' '.join([head, *values])})" if op in CLOSED else self.way(head, values, op not in SOFT and head != "?"), gives
+
+    def steps(self, n, names, lines, later=frozenset()):
+        """The first values that an expression needs, each on a line of its own, in the order in which they are computed anyway: gives what is left of it, and
+        the names. Those in `later` are needed after the expression."""
+        while n.op == "let" and self.lot(.9): names = self.line(n.a, n.k[0], self.free(n.k[1]) | later, names, lines); n = n.k[1]
+        for i in range({"if": 1, "match": 1, "case": 1, "get_or": 2, "let": 1}.get(n.op, len(n.k))):
+            if n.k[i].op == "var" or n.k[i].op == "const" and n.k[i].t in ("I", "B", "U"): continue
+            if self.lot(.5): break
+            self.steps_ += 1; v = f"s{self.steps_}"; value = n.k[i]; n = Node(n.op, n.t, [*n.k[:i], Node("var", value.t, a=v), *n.k[i + 1:]], n.a); names = self.line(v, value, self.free(n) | later, names, lines)
+        return n, names
+
+    def line(self, v, value, needed, names, lines):
+        if self.lot(.3): value, names = self.steps(value, names, lines, needed - {v})
+        e, known = self.text(value, names); new = self.name(v, needed, names, True); lines.append(e if new == "%_" and value.t == "U" and self.lot(.5) else f"{new} = {e}"); return {**names, v: (new, known)}
+
+    def function(self, f):
+        params, (ret, gives) = self.sigs[f]; names = {f"${i}": (f"${i}", known) for i, (_, known) in enumerate(params)}; lines = []
+        said = [f"{word} {self.text(n, {**names, '$ret': ('$ret', gives)})[0]}" for word, n in (("pre", f.pre), ("post", f.post), ("~", f.dec)) if n]
+        self.r.shuffle(said); n, names = self.steps(f.body, names, lines); body = self.text(n, names)[0]; lines.append(body if body[0] == "(" and self.lot(.3) else f"ret {body}")
+        return f"!fn {f.name}({' '.join(w for w, _ in params)})->{ret}{eff(f.eff)}{''.join(' ' + x for x in said)}\n" + "".join(f"  {x}{' ; a note' * self.lot(.03)}\n" for x in lines)
+
+    def module(self, fns, helpers):
+        """A whole program. `helpers` is the rest of it, line by line in the strict form, which has the same words."""
+        for f in fns: self.sigs[f] = [self.word(t) for t in f.params], self.word(f.ret)
+        text = "\n".join(map(self.function, fns)); rest = "\n".join(re.sub(r'^(fn|test) ((?:"(?:\\.|[^"\\])*"|[^":])*):(.*)$', r"!\1 \2\n  \3\n", x) for x in helpers)
+        return "!bf2p engines\n" + "".join(f"!rec {name}({' '.join(f'{x}:{w}' for x, w in zip(rec[1], rec[3]))})\n" for name, rec in self.recs.items()) + f"\n{text}\n{rest}\n"
+
+
+def spelled(source, fns, seed, here, ran):
+    """The same program in prefix form: every function has the id that it has in the strict form, and every test ends as there.
+    What `upd` is made of depends on how it is written, so functions with one are only run. `ran` holds the tests of the strict form."""
+    helpers = [x for x in source.split("\n") if x and not re.match(r"!bf2|type |fn f\d|fn cli_main", x)]; (here / "s.bfp").write_text(Prefix(seed).module(fns, helpers))
+    made = both("assemble", "s.bfp", "@.s.bf", here=here, out="s.bf")
+    if "program_id" not in made: raise Wrong(f"prefix: refused: {json.dumps(made.get('diagnostics', made))[:600]}")
+    soft = [f"fn q_{x}({' '.join('I' * n)})->I:({x} {' '.join(f'${i}' for i in range(n))})" for x, n in SOFT.items()]
+    (here / "s.bfc").write_text("\n".join(["!bf2 engines", *(re.sub(rf"\(({'|'.join(SOFT)}) ", r"(@q_\1 ", declare(f)) for f in fns), *soft]) + "\n")
+    if "program_id" not in (said := reply(FREE, "assemble", "s.bfc", "c.s.bf", here=here)): raise Wrong(f"prefix: the strict form with functions for {', '.join(SOFT)} is refused: {json.dumps(said)[:300]}")
+    a, c = (reply(FREE, "inspect", f"{x}.s.bf", here=here)["aliases"] for x in "ac"); loose = {f.name for f in fns if any(n.op == "upd" for g in functions([(f, ())]) for n in nodes(g))}
+    if other := [f.name for f in fns if f.name not in loose and a[f.name] != c[f.name]]: raise Wrong(f"prefix: {other} have other ids than in the strict form")
+    for t in reply(FREE, "run", "a.s.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]:
+        got, wanted = ((x.get("output"), x.get("diagnostic", {}).get("code")) for x in (t, ran[t["name"]]))
+        if got != wanted: raise Wrong(f"prefix: test {t['name']} gives {str(got)[:300]} and not {str(wanted)[:300]}")
+    return collections.Counter({"in prefix form": 1, "ids the same": len(fns) - len(loose)})
+
+
 # ---- what both commands say about a program, and what they make of a change to it ----
-def again(f, r, make):
-    """This function, written with something else in one place: what `make` gives for the part that stands there."""
-    todo, spots = [f.body], []
-    while todo: x = todo.pop(); todo += x.k; spots += [(x, i) for i in range(len(x.k)) if not (i and x.op in ("bits", "putbits", "mul_shr", "clamp"))]
-    if not spots: return None
-    x, i = r.choice(spots); old = x.k[i]; x.k[i] = make(old); text = declare(f); x.k[i] = old; return text
+def again(f, r, make, times=1):
+    """This function, written with something else in one place or in several: what `make` gives for the part that stands there."""
+    undo = []
+    for _ in range(times):
+        todo, spots = [f.body], []
+        while todo: x = todo.pop(); todo += x.k; spots += [(x, i) for i in range(len(x.k)) if not (i and x.op in ("bits", "putbits", "mul_shr", "clamp"))]
+        if not spots: break
+        x, i = r.choice(spots); undo.append((x, i, x.k[i])); x.k[i] = make(x.k[i])
+    text = declare(f) if undo else None
+    for x, i, old in reversed(undo): x.k[i] = old
+    return text
 
 
 def asked(calls, tried, here, r):
     """The commands that only read, a program with a hole, and an edit by `patch` or `commit`, which has to give what the changed source gives."""
     fns = functions(calls); f = r.choice(fns); rnd = Make.__new__(Make); rnd.r = r; count = collections.Counter(asked=1)
     for verb, *more in (("check",), ("graph",), ("inspect",), ("query", f.name)): both(verb, "@.bf", *more, here=here)
-    if text := again(f, r, lambda n: Node("var", n.t, a=f"(hole 0 {ty(n.t)}{r.choice(('', ' $0'))})")):
-        (here / "h.bfc").write_text("\n".join(["!bf2 holes", *(text if g is f else declare(g) for g in fns)]) + "\n")
+    number = itertools.count(); hole = lambda n: Node("var", n.t, a=f"(hole {next(number)} {ty(n.t)}{r.choice(('', ' $0'))})")
+    if texts := {g: text for g in r.sample(fns, min(5, len(fns))) if (text := again(g, r, hole, r.randint(1, 3)))}:
+        (here / "h.bfc").write_text("\n".join(["!bf2 holes", *(texts.get(g) or declare(g) for g in fns)]) + "\n")
         both("assemble", "h.bfc", "@.h.bf", "--allow-partial", here=here, out="h.bf")
-        if (here / "a.h.bf").exists(): both("holes", "@.h.bf", here=here); count["holes"] = 1
+        if (here / "a.h.bf").exists(): count["holes"] = len(both("holes", "@.h.bf", here=here).get("holes") or ())
     def other(n):
         if n.op in TWO and r.random() < .5: return Node(r.choice(TWO), n.t, n.k)
         return r.choice([*(k for k in n.k if k.t == n.t), Node("const", n.t, a=rnd.value(n.t))])
@@ -892,7 +1077,7 @@ def rows(tried, made):
 
 def acted(calls, here, seed, linux):
     r, made, count = random.Random(seed), {}, collections.Counter(programs=1, acting=1); tried = acting(calls, made); bytes_ = shower("Y", made); count["calls"] = len(tried); count["traps"] = sum(t[3] is not None for t in tried)
-    if not linux: mocked(tried, made, bytes_, here); permitted(functions(calls), here, r)
+    if not linux: count += mocked(tried, made, bytes_, here, seed); permitted(functions(calls), here, r)
     # The same calls on real files, for what doesn't depend on the clock or on chance
     proc = r.random() < .5; calls = [(f, args) for f, args in calls if not f.eff & {"clock", "rand"}]; tried = acting(calls, made := {}, (ECHO, TOUCH) if proc else ()); needs = set().union(*(t[0].eff for t in tried)) if tried else set()
     if not needs: return count
@@ -922,7 +1107,7 @@ ACT = """n=${PWD##*/}; act() { t=/tmp/$n-$1; cp -r d$1 $t && cd $t && /w/$n/own 
 """
 
 
-def mocked(tried, made, bytes_, here):
+def mocked(tried, made, bytes_, here, seed):
     """Both interpreters, with everything outside mocked: what is printed, the result, and then what is in the files."""
     look_ = "(str_concat ".join([""] + [f'(str_concat "{p}=" (match (fs_read "{p}") ((_) "-") ((b) (@{bytes_} b)))) ' for p in PATHS]) + '""' + ")" * len(PATHS); files = lambda w: "".join(f"{p}={shown('Y', w.files[p]) if p in w.files else '-'}" for p in PATHS)
     source = rows(tried, made) + f"\nfn files()->S eff(fs.read):{look_}\n" + "".join(f"test a{i} eff(io.out) {t[4].mocks()}:(let ((x (@r{i}))) (do (emit x) (emit (@files))))\n" for i, t in enumerate(tried))
@@ -932,6 +1117,7 @@ def mocked(tried, made, bytes_, here):
     for i, (f, args, lines, code, _, after) in enumerate(tried):
         got = ran[f"a{i}"]; wanted = "".join(x + "\n" for x in [*lines, *([] if code else [files(after)])]); stopped = got.get("diagnostic", {}).get("code")
         if (got.get("output") or "", stopped) != (wanted, code): raise Wrong(f"both interpreters: {told((f, args))} gives {got.get('output')!r}, {stopped} and not {wanted!r}, {code}")
+    return spelled(source, functions([t[:2] for t in tried]), seed, here, ran) if int(seed.split("/")[1]) % 4 == 2 else collections.Counter()
 
 
 def permitted(fns, here, r):
@@ -1007,8 +1193,7 @@ def script(stops):
 
 def container(place, jobs):
     """Runs all programs below this folder on Linux: how many ran, and what they said that is wrong."""
-    from gate import IMAGE
-    done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none", "--pull", "never", "--user", "1000:1000", "-v", f"{place}:/w:ro", "-w", "/w", "--entrypoint", "/bin/sh", IMAGE,
+    done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none", "--pull", "never", "--user", "1000:1000", "-v", f"{place}:/w:ro", "-w", "/w", "--entrypoint", "/bin/sh", gate.IMAGE,
                            "-c", f"ls | xargs -P {jobs} -I N sh -c 'cd /w/N && sh ./ask'"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
     said = done.stdout.splitlines(); return said.count("ran"), [x for x in said if x != "ran"] if said else [f"- {done.stderr[-500:]}"]
 
@@ -1114,8 +1299,10 @@ def begin(parent):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0]); ap.add_argument("-n", type=int, default=400); ap.add_argument("-s", default="1"); ap.add_argument("--only", type=int); ap.add_argument("--linux", action="store_true")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0]); ap.add_argument("-n", type=int, default=400); ap.add_argument("-s", default=""); ap.add_argument("--only", type=int); ap.add_argument("--linux", action="store_true")
     ap.add_argument("--jobs", type=int, default=8); ap.add_argument("--show", action="store_true"); a = ap.parse_args(); sys.setrecursionlimit(20000)
+    a.s = a.s or subprocess.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    if a.linux and subprocess.run(["docker", "image", "inspect", gate.IMAGE], stdin=subprocess.DEVNULL, capture_output=True).returncode: return print("no container here, only GitHub's machines run this")
     with tempfile.TemporaryDirectory(prefix="engines-") as place:
         linux = place if a.linux else ""
         if a.only is not None:

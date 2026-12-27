@@ -9805,6 +9805,14 @@ fn lower_text(
             ),
         ));
     }
+    let functions = concrete_fns.iter().map(|f| (&f.name, f.span));
+    let mut named = BTreeSet::new();
+    for (name, span) in functions.chain(tests.iter().map(|t| (&t.name, t.span))) {
+        if !named.insert(name) {
+            let message = format!("'{name}' is defined twice");
+            return Err(coded_err("E_DUPLICATE", span, message));
+        }
+    }
 
     // Seed prelude gene signatures + binary `!use` imports + concrete module function signatures
     let mut module = Module::new(module_name);

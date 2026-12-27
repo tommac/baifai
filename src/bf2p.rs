@@ -665,7 +665,7 @@ struct UpdChain {
 struct Update {
     place: usize,
     value: String,
-    /// It calls or does something.
+    /// It calls something, does something or can stop the program.
     busy: bool,
 }
 
@@ -3883,7 +3883,7 @@ fn parse_getf(
     Ok((apply_read(read, value), next_i + 1))
 }
 
-/// Is this a call or an effect? These have to happen in the order in which they are written.
+/// Is this a call or an effect, or can it stop the program? These have to happen in the order in which they are written.
 fn is_busy(tok: &PTok) -> bool {
     let text = tok.text.as_str();
     let effects = [
@@ -3897,11 +3897,16 @@ fn is_busy(tok: &PTok) -> bool {
         "cfg",
         "txn",
     ];
+    // These can stop the program.
+    let stops = [
+        "+", "-", "*", "/", "%", "neg", "add", "sub", "mul", "div", "mod", "hole",
+    ];
     // `VALUE?` can leave the function. A `?` that stands alone chooses one of two values.
     let leaves = text.contains('?') && (text != "?" || tok.after_paren);
     text.starts_with('@')
         || text.starts_with("fs_")
         || effects.contains(&text)
+        || stops.contains(&text)
         || leaves && !text.starts_with('"')
 }
 
