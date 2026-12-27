@@ -23,7 +23,7 @@ The BAIFAI Model Context Protocol (MCP) server provides read-only access to the 
 
 Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
 
-The server reads public sections from the same release as this site. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
+The server answers from the public sections that were compiled into the image of its machine, which can be older than these pages until the next image. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
 
 For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
 

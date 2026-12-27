@@ -97,7 +97,7 @@ PAGES = {
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
-    "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
+    "webserver": ("Beacon", "Meet Beacon, the web server written in BAIFAI, and follow a request through it."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
