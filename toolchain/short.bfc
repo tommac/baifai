@@ -21,6 +21,22 @@ fn n2s(I)->S:(i64_to_str $0)
 fn bat(Bytes I)->I:(match (byte_at $0 $1) ((_) 0) ((b) b))
 fn cut(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
 fn bad(I S)->S:(@j4 "line " (@n2s $0) ": " (@shown $1))
+; The number of what the short form means. It goes up when a program that was right would give something else, and docs/SHORT_REFERENCE.md says which release has which.
+fn meaning()->I:1
+; Is $0, the first line of a program, its head: `!b`, `!b NAME`, `!b2`, `!b2 NAME` or `b NAME`? $1 is the meaning that this compiler has. A program without a number is of meaning 1, so none is ever read with a later one unasked
+fn head_of(Ln I)->(+ S B):
+  (let ((h (.2 $0)) (b (str_to_bytes (@tx h 1))) (k (bytes_len b)) (mark (& (== (@tx h 0) "!") (== (@bat b 0) 98))) (nr (if (== k 1) 1 (if (& (<= k 9) (fold (range 1 (ssub k 1)) true @head_digit b)) (@number (@cut b 1 k)) -1)))
+        (hd (| (& mark (>= nr 0)) (& (== (@tx h 0) "b") (& (== (list_len h) 2) (== (.0 (@tk h 1)) 1))))) (of (if (& mark (>= nr 0)) nr 1)))
+    (if (== of $1) (ok hd) (err (@bad (if (> (.1 $0) 0) (.1 $0) 1) (@j7 "this program is written for meaning " (@n2s of) " of the short form" (if (& mark (> k 1)) "" " (no number in its first line means 1)") ", and this compiler has meaning " (@n2s $1) (@j5 ": run it with a release that has meaning " (@n2s of) ", or check it and begin it with `!b" (@n2s $1) "`"))))))
+fn head_digit(B I Bytes)->B:(& $0 (@digit (@bat $2 $1)))
+fn head_try(S I)->S:(match (@head_of (tup 0 3 (map (@split_words $0) @head_word)) $1) ((e) e) ((b) (if b "head" "no head")))
+fn head_word(S)->Tk:(tup (if (@alpha (@bat (str_to_bytes $0) 0)) 1 4) $0 true true)
+test heads:(do
+  (assert (== (@head_try "! b" 1) "head")) (assert (== (@head_try "! b1 name" 1) "head")) (assert (== (@head_try "b name" 1) "head")) (assert (== (@head_try "f ( x )" 1) "no head")) (assert (== (@head_try "! b2 name" 2) "head")) (assert (== (@head_try "! b12" 12) "head"))
+  (assert (== (@head_try "! b2" 1) "line 3: this program is written for meaning 2 of the short form, and this compiler has meaning 1: run it with a release that has meaning 2, or check it and begin it with `!b1`"))
+  (assert (== (@head_try "! b1" 2) "line 3: this program is written for meaning 1 of the short form, and this compiler has meaning 2: run it with a release that has meaning 1, or check it and begin it with `!b2`"))
+  (assert (== (@head_try "! b name" 2) (@head_try "f ( x )" 2)))
+  (assert (== (@head_try "! b" 2) "line 3: this program is written for meaning 1 of the short form (no number in its first line means 1), and this compiler has meaning 2: run it with a release that has meaning 1, or check it and begin it with `!b2`")))
 ; without the marks that `marked` gives
 fn shown(S)->S:
   (let ((b (str_to_bytes $0)) (n (bytes_len b)) (r (fold (range 1 (- n 1)) (tup "" 0) @shown1 b))) (if (== (.1 r) 0) $0 (str_concat (.0 r) (@cut b (.1 r) n))))
@@ -4265,8 +4281,8 @@ fn one_text(S S)->S:
 ; $0 the source, $1 the functions named l_ as !bf2 source without a header
 fn compile(S S S)->(+ S S) eff(diverge):
   (let ((sbs (@side_by_side (@lexed $0 (list_new Ln))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
-    ; the line `!b name` may be left out
-    (let ((hd (| (& (== (@tx h 0) "!") (== (@tx h 1) "b")) (& (== (@tx h 0) "b") (& (== (list_len h) 2) (== (.0 (@tk h 1)) 1))))) (nm (if hd (@tx h (- (list_len h) 1)) "main")))
+    ; the line `!b NAME` may be left out
+    (let ((hd (@head_of (@ln_at ls 0) (@meaning))?) (nm (if (& hd (| (> (list_len h) 2) (== (@tx h 0) "b"))) (@tx h (- (list_len h) 1)) "main")))
       (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (fold (@split_words $2) (if (fold ls false @says_inf) (map_put (map_new S (* S S)) "\0inf" (tup "" "")) (map_new S (* S S))) @lacking) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
         (if (== (map_len (.1 (.0 tt))) 0) (err "line 1: the program has no functions")
           (let ((nn (if (== nm "b") "main" nm)) (r1 (@finish_late (tup (@call_noted (.0 tt) "\0types" "") (.1 tt)) nn $1 999)?) (t1 (.0 (.0 r1))) (t2 (tup (.0 t1) (.1 t1) (.2 t1) (.3 t1) (map_del (.4 t1) "\0types") (.5 t1) (.6 t1) (.7 t1))) (r0 (@finish_late (tup (@with_nodes t2 (@al_all (.0 t2) (map_keys (.1 t2)) (.1 t2) (.1 (.1 r1)))) (.1 (.0 r1))) nn $1 999)?) (t (.0 r0)) (r (.1 r0))) (if (.0 r) (match (@finish (tup (@call_noted (.0 t) "\0order" "") (.1 t)) nn $1) ((e) (err e)) ((r2) (ok (.1 r2)))) (ok (.1 r))))))))

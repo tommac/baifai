@@ -64,7 +64,7 @@ def own_tests():
     bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
     print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
-    bad += by_parts(); two = control() + mixed() + strict_words(); bad += two
+    bad += by_parts(); two = control() + mixed() + strict_words() + heads(); bad += two
     print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
     return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()
 
@@ -189,6 +189,35 @@ def strict_words():
     return ["only in one of the lists is_operator (compact.bfc) and strict_word (short.bfc): " + " ".join(odd)] if odd else []
 
 
+def heads():
+    """The first line may say which meaning of the short form a program was written for. Every command refuses another one than its own, and says so."""
+    has = int(re.search(r"^fn meaning\(\)->I:(\d+)$", (ROOT / "toolchain/short.bfc").read_text(), re.M)[1]); bad, body = [], "f(x) = x + 1\n? f(1) == 2\n"
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "head.b")
+        def all_ways(head):
+            f.write_text(head + body); return [tests(f, way="typed"), tests(f, way="free"), parts(f, ["f"])[1]]
+        for head in (f"!b{has}\n", f"!b{has} name\n", *(("", "!b\n", "!b name\n") if has == 1 else ())):
+            if (got := all_ways(head)) != ["1 of 1 tests pass", "1 of 1 tests pass", "f(x) = x + 1"]: bad.append(f"{head!r}: {got}")
+        for head, of in ((f"!b{has + 1}\n", has + 1), (f"!b{has + 1} name\n", has + 1), *((("", 1), ("!b\n", 1)) if has > 1 else ())):
+            got = all_ways(head)
+            if not all(re.match(rf"line 1: this program is written for meaning {of} of the short form.*, and this compiler has meaning {has}: ", r) for r in got): bad.append(f"{head!r}: {got}")
+        f.write_text(f"!b{has}\n{body}"); said = [parts(f, new=f"!b{n}\nf(x) = x + 2\n")[1] for n in (has + 1, has)]
+        if not said[0].startswith("line 1: this program is written for ") or said[1] != "replaced f (-1 +1)" or f.read_text() != f"!b{has}\n{body}".replace("x + 1", "x + 2"): bad.append(f"given back: {said}, {f.read_text()!r}")
+    return bad
+
+
+# a program, what is given back or the names that are asked for, what it says, and the program then
+PUTS = (("x = 1\nf() = x\nx = x + 1\n", "x = 5\n", "replaced x (-2 +1)", "x = 1\nf() = x\nx = 5\n"),   # of two values the last one holds
+        ("x = 1\nf() = x\nx = 2\n", "x = 3\nn = 0\nx = 4\n", "replaced x (-2 +2), added n", "x = 3\nf() = x\nn = 0\nx = 4\n"),   # two for two, in their order
+        ("class E(Exception): pass\nn = 1\nE = (E, OSError)\n", "class E(ValueError): pass\n", "replaced E (-2 +1)", "class E(ValueError): pass\nn = 1\nE = (E, OSError)\n"),   # each kind has its place
+        ('f(x) = b"ab" + x\ng(x) = f(x)\n', 'f(x) = b"abc" + x\n', "replaced f (-1 +1)", 'f(x) = b"abc" + x\ng(x) = f(x)\n'),
+        ("c, d = 1, 2\nf() = c\n", "c, d = 1, 3\n", "replaced c (-1 +1) d (-1 +1)", "c, d = 1, 3\nf() = c\n"),
+        ("class P\n  a(self) = 1\n  b(self) = 2\n", "class P\n  a(self) = 1\n", "P keeps 1 more", "class P\n  a(self) = 1\n  b(self) = 2\n"))
+LOOKS = (('class P(n)\n  peek(self) = self.n\n  say(self) = "at {self.peek()}"\n', "P.peek", "class P(n)\n  peek(self) = self.n\n# used by P.say"),
+         ('f(x) = x\nd = {"f": 1}\ng() = "{d.f} {{f}} {f(1)}"\nh() = "{{f}}"\n', "f", "f(x) = x\n# used by g"),
+         ("(A, B) = range(2)\nf() = A\n", "A", "(A, B) = range(2)\n# used by f"), ("a = b = 3\nq = {}\nq[a] = 1\nq.x, c = 1, 2\nif a: e = 1\n", "x", "no 'x' here, only a b q c e"))
+
+
 def by_parts():
     """The functions and values of a program in place of themselves leave it as it is; what is shown of a small program's parts, and what becomes of it."""
     def same(f):
@@ -205,7 +234,7 @@ def by_parts():
     with tempfile.TemporaryDirectory() as d:
         to = Path(d, "small.b"); to.write_text(PARTS); shown = lambda *names: parts(to, names)[1]; once = parts(to, new="show f(4)\nfor i in A B\n  print(i)\nshow (1\n  2)")
         cl = Path(d, "class.b"); cl.write_text(KLASS); some = lambda *names: parts(cl, names)[1]; head = "@total_ordering\nclass Acc(Base)\n"; init = "  __init__(self name)\n    self.name = name\n    self.sum = 0\n"
-        for got, want in ((some("Acc.fee"), f"{head}  fee(self x) = x - RATE\n# uses\nRATE = 3\n# used by Acc.add"), (some("use"), f"use(a) = a.add(10).sum\n# uses\nRATE = 3\n{head}{init}  # adds\n  add(self x)\n    self.sum += self.fee(x)\n    self\n  fee(self x) = x - RATE"),
+        for got, want in ((some("Acc.fee"), f"{head}  fee(self x) = x - RATE\n# uses\nRATE = 3\n# used by Acc.add"), (some("use"), f"use(a) = a.add(10).sum\n# uses\nRATE = 3\n{head}{init}  add(self x)\n    self.sum += self.fee(x)\n    self\n  fee(self x) = x - RATE"),
                           (some("Acc.x"), "no 'Acc.x' here, only Acc.n Acc.__init__ Acc.half Acc.add Acc.fee"),
                           (parts(cl, new="class Acc\n  zero(self)\n    self.sum = 0\n  half(self) = 1\n  fee(self x) = x")[1], "replaced Acc.half (-5 +1) Acc.fee (-1 +1), added Acc.zero, Acc keeps 3 more"),
                           (cl.read_text(), re.sub(r"  @prop(.*\n){5}", "  zero(self)\n    self.sum = 0\n  half(self) = 1\n", KLASS).replace("x - RATE", "x")),
@@ -215,6 +244,12 @@ def by_parts():
                           (parts(to, new="LIMIT = 9\nh(x) = x\n_clamp(x) = x")[1], "replaced LIMIT (-1 +1) _clamp (-2 +1), added h"),
                           (to.read_text(), re.sub(r"def.*\n.*", "h(x) = x\n_clamp(x) = x", PARTS).replace("LIMIT = 30  # most", "LIMIT = 9"))):
             if got != want: bad.append(f"{got!r}\n      instead of {want!r}")
+        for text, new, said, then in PUTS:
+            to.write_text(text); got = parts(to, new=new)[1], to.read_text()
+            if got != (said, then): bad.append(f"{new!r}: {got}\n      instead of {(said, then)}")
+        for text, name, want in LOOKS:
+            to.write_text(text); got = parts(to, [name])[1]
+            if got != want: bad.append(f"{name}: {got!r}\n      instead of {want!r}")
     print(f"{'parts by name':22} {len(files)} programs put together from their parts", *bad, sep="\n    " if bad else " ")
     return bad
 
