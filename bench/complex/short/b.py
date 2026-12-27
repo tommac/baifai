@@ -10,6 +10,7 @@ TOOL = {k: os.environ.get(k, str(HERE / v)) for k, v in (("BAIFAI", "baifai"), (
 os.environ["BAIFAI_COMPILER"] = TOOL["BAIFAI_COMPILER"]
 WRONG = re.compile(r"^(line \d+: |defect in the compiler|no end after|stopped: )", re.M)
 LIMIT = re.compile(r"needs more than 62 bits|no whole number comes of inf here|the recursion is too deep")  # what a program with types can't do, but one without can
+KEYS = re.compile(r"\b(defaultdict|Counter|__missing__)\b")  # types don't tell such a map from a plain one: where they miss a key, the program runs again without them
 SECONDS = 30  # of the processor; the clock says more on a busy computer
 WAY = os.environ.get("WAY", "")  # first: thirty million steps without types; free: every program runs without types; typed: only programs whose types can be found run; else the second where it can, the first for the rest
 
@@ -71,7 +72,7 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
             if code in (-24, -9, 152, 137): return f"no end after {seconds} seconds"
             return out if code in (0, 1, 3) and out else f"stopped: {err.strip()[:200]} (status {code})"
         out = run()
-        if go == [exe] and not way and LIMIT.search(out): go = [TOOL["SHORT"], "run", b]; out = run()
+        if go == [exe] and not way and (LIMIT.search(out) or "no key" in out and KEYS.search(text)): go = [TOOL["SHORT"], "run", b]; out = run()
         if not out.startswith(("no end", "stopped")):
             new = made_up(run, used) if more and go == [exe] and not WRONG.search(out) else ""
             if not new and more and go != [exe] and not out.strip(): return "it runs, but its types can't be told beforehand, so no calls are made up: add lines `show f(..)`"

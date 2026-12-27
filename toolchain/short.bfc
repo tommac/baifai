@@ -261,8 +261,9 @@ fn assigns1([Tk] [[Tk]])->[[Tk]] eff(diverge):
           (let ((r (@targets $0 0 e 0 (tup (list_new Tk) (list_new [Tk]))))) (fold (.1 r) (list_push $1 (fold (range e (- n e)) (.0 r) @put_tk $0)) @put_line))))))
 fn put_line([[Tk]] [Tk])->[[Tk]]:(list_push $0 $1)
 fn targets([Tk] I I I (* [Tk] [[Tk]]))->(* [Tk] [[Tk]]) eff(diverge):
-  (let ((k0 (@at_top $0 $1 "," 0)) (k (if (| (< k0 0) (> k0 $2)) $2 k0)) (t (tup 1 (str_concat "_t^" (@n2s $3)) true true)))
+  (let ((k0 (@at_top $0 $1 "," 0)) (k (if (| (< k0 0) (> k0 $2)) $2 k0)) (h (@tk $0 $1)) (t (tup 1 (@j5 "_t^" (@n2s $3) "_" (@n2s (- k $1)) (if (== (.0 h) 1) (@at_word (.1 h)) "")) true true)))
     (if (>= $1 $2) $4 (@targets $0 (+ k 1) $2 (+ $3 1) (tup (list_push (.0 $4) t) (list_push (.1 $4) (list_push (list_push (@cut_tk $0 $1 k) (tup 4 "=" true true)) t))))))
+fn at_word(S)->S:(str_concat "_" $0)
 fn spelled(S)->S:(case $0 ("True" "true") ("False" "false") ("None" "none") (_ $0))
 ; `else if` is `elif`
 fn else_if([Tk])->[Tk]:(@case_of (@else_if1 $0))
@@ -281,9 +282,9 @@ fn else_if1([Tk])->[Tk]:(if (& (== (@tx $0 0) "else") (== (@tx $0 1) "if")) (fol
 ; a name that the compiler or !bf2 gives to something else gets a mark that no program can write
 fn marked(S)->S eff(diverge):
   (let ((b (str_to_bytes $0)) (n (bytes_len b)) (c (@bat b 0)) (d (@bat b 1)))
-    (if (| (@has (list S "S" "I" "B" "U" "Bytes" "cli_main") $0)
-        (| (& (& (== d 95) (> n 2)) (@has (list S "l" "r" "t" "v") (@cut b 0 1)))
-        (| (& (& (@digit d) (== (@num_end b 1) n)) (| (== c 108) (== c 106))) (| (& (== c 95) (> n 1)) (== (@cut b 0 5) "test_"))))) (str_concat $0 "^") $0))
+    (if (| (@has (list S "S" "I" "B" "U" "Bytes" "cli_main" "vary") $0)
+        (| (& (& (== d 95) (> n 2)) (@has (list S "l" "o" "r" "t" "v") (@cut b 0 1)))
+        (| (& (& (== d 95) (== (@bat b 2) 95)) (& (@has (list S "b" "c" "g" "m" "q" "s") (@cut b 0 1)) (| (@digit (@bat b 3)) (& (== (@bat b 3) 118) (@digit (@bat b 4)))))) (| (& (& (== c 118) (== (@bat b 2) 95)) (@digit (@bat b 3))) (| (& (& (@digit d) (== (@num_end b 1) n)) (| (== c 108) (== c 106))) (| (& (== c 95) (> n 1)) (== (@cut b 0 5) "test_"))))))) (str_concat $0 "^") $0))
 fn line_end(Bytes I)->I eff(diverge):(if (| (>= $1 (bytes_len $0)) (== (@bat $0 $1) 10)) $1 (@line_end $0 (+ $1 1)))
 fn line_start(Bytes I)->I eff(diverge):(if (| (<= $1 0) (== (@bat $0 (- $1 1)) 10)) $1 (@line_start $0 (- $1 1)))
 
@@ -926,7 +927,44 @@ fn dd_plain((* [Tk] I) I [Tk])->(* [Tk] I):
 fn dd_here([Dd] [Tk] I)->I:(if (| (!= (@tx $1 (+ $2 1)) "[") (| (.2 (@tk $1 (+ $2 1))) (== (@tx $1 (- $2 1)) "."))) -1 (fold (range 0 (list_len $0)) -1 @dd_here1 $0 (@tx $1 $2)))
 fn dd_here1(I I [Dd] S)->I:(match (list_get $2 $1) ((_) $0) ((d) (if (== (.0 d) $3) $1 $0)))
 fn dd_in([Dd] Dd I)->[Dd]:(if (& (<= (.1 $1) $2) (< $2 (.2 $1))) (list_push $0 $1) $0)
+; maps that something looks at as a whole, `return m`, `for k in m`, `f(m)`: they stand in the list once more, with \0seen before the name
+fn dd_watch([Dd] Dd [Ln])->[Dd]:
+  (let ((n (list_len $2)) (z (if (< (.2 $1) n) (.2 $1) n)) (r (range (.1 $1) (- z (.1 $1)))) (w (str_concat "\0mixed" (.0 $1))) (mx (if (& (> (list_len (.3 $1)) 1) (! (@dd_seen $0 w))) (fold r false @dd_mixed $2 $1) false)) (l0 (if mx (@dd_note $0 w $1) $0)))
+    (if (@dd_seen $0 (.0 $1)) l0 (if (fold r false @dd_whole $2 (.0 $1)) (@dd_note l0 (.0 $1) $1) l0)))
+fn dd_note([Dd] S Dd)->[Dd]:(list_push $0 (tup (str_concat "\0seen" $1) (.1 $2) (.2 $2) (list_new [Tk])))
+fn dd_whole(B I [Ln] S)->B:(if $0 true (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 0 (list_len ts)) false @dd_whole1 ts $3 (@names_up ts 0 "="))))
+; is something else than its own kind of map put into the map $3?
+fn dd_mixed(B I [Ln] Dd)->B:(if $0 true (let ((ts (.2 (@ln_at $2 $1)))) (fold (range 0 (list_len ts)) false @dd_mixed1 ts $3)))
+fn dd_mixed1(B I [Tk] Dd)->B:
+  (let ((vs (.3 $3)) (n (list_len vs)) (me (& (== (@tx $2 $1) (.0 $3)) (!= (@tx $2 (- $1 1)) "."))) (os (if me (@dd_opens $2 $1 n) (list_new I))) (k (list_len os)) (e (if (> k 0) (+ (@close_behind $2 (get_or os (- k 1) -1)) 1) 0)) (o (@tx $2 e)) (r (range e (- (list_len $2) e))))
+    (if (| $0 (| (! me) (| (== k 0) (>= k n)))) $0 (if (== o "=") (!= (@dd_of $2 (+ e 1) (- n k)) (@drop vs k)) (& (| (== o ",") (== o ")")) (fold r false @dd_equals $2)))))
+fn dd_equals(B I [Tk])->B:(| $0 (== (@tx $2 $1) "="))
+fn dd_whole1(B I [Tk] S I)->B:
+  (let ((t (@tk $2 $1)) (w (.1 t)) (n (@tk $2 (+ $1 1))))
+    (if $0 true (if (== (.0 t) 3) (let ((b (str_to_bytes w))) (.1 (fold (range 0 (bytes_len b)) (tup 0 false) @dd_whole2 b $3))) (& (& (== w $3) (>= $1 $4)) (& (!= (@tx $2 (- $1 1)) ".") (| (!= (.1 n) "[") (.2 n)))))))
+; the same in the braces of a text
+fn dd_whole2((* I B) I Bytes S)->(* I B):
+  (let ((c (@bat $2 $1)) (d (.0 $0)) (p (@bat $2 (- $1 1))) (z (+ $1 (str_len $3))) (q (@bat $2 z)))
+    (if (.1 $0) $0 (if (== c 123) (tup (+ d 1) false) (if (== c 125) (tup (if (> d 0) (- d 1) 0) false) (tup d (& (& (> d 0) (== (@cut $2 $1 z) $3)) (& (! (| (@alpha p) (| (@digit p) (== p 46)))) (! (| (@alpha q) (| (@digit q) (== q 91)))))))))))
+; do the tokens $2 up to $3 stand for what is done once and from left to right, without looking at the map $4 as a whole? Then what a read puts there can be put there before
+fn dd_plainly([Tk] I I S)->B:(if (>= (@names_up $0 $1 ";") 0) false (.0 (fold (range $1 (- $2 $1)) (tup true 0) @dd_plainly1 $0 $1 $3)))
+fn dd_plainly1((* B I) I [Tk] I S)->(* B I):
+  (let ((t (@tk $2 $1)) (w (.1 t)) (cmp (if (@has (list S "<" ">" "<=" ">=" "==" "!=" "in" "is") w) (+ (.1 $0) (if (& (== w "in") (== (@tx $2 $3) "for")) 0 1)) (.1 $0)))
+        (f (.1 (@tk $2 (- $1 1)))) (call (& (== w "(") (& (== (.0 (@tk $2 (- $1 1))) 1) (! (.2 t)))))
+        (known (| (== (@tx $2 (- $1 2)) ".") (@has (list S "len" "max" "min" "sum" "abs" "str" "int" "print" "sorted" "list" "tuple" "set" "range" "return" "in" "not") f)))
+        (word (@has (list S "else" "elif" "while" "and" "or" "lambda" "try" "need" "?" "->" ";" ":=" "match" "case" "yield") w)) (late (& (> $1 $3) (@has (list S "if" "for") w)))
+        (bad (if (== (.0 t) 3) (>= (@l_find w "{") 0) (| (| late word) (| (& call (! known)) (@dd_whole1 false $1 $2 $4 -1))))))
+    (tup (& (.0 $0) (& (! bad) (< cmp 2))) cmp))
+; at how many depths a read puts something there: not where a Counter answers 0
+fn dd_reads([Tk] [I] [[Tk]] I I)->I:
+  (let ((n (- (list_len $1) (if (@is_counts (get_or $2 (- (list_len $1) 1) (list_new Tk))) 1 0))) (a (get_or $1 0 0)) (z (@close_behind $0 (get_or $1 (- (list_len $1) 1) 0)))) (if (| (fold (range a (- z a)) false @is_open $0) (! (@dd_plainly $0 $3 $4 (@tx $0 (- a 1))))) 0 n))
+fn is_open(B I [Tk])->B:(| $0 (@has (list S "(" ":") (@tx $2 $1)))
+fn dd_seen([Dd] S)->B:(fold $0 false @dd_seen1 (str_concat "\0seen" $1))
+fn dd_seen1(B Dd S)->B:(| $0 (== (.0 $1) $2))
+fn dd_unseen([Dd] Dd [Dd])->[Dd]:(if (& (@dd_seen $2 (.0 $1)) (! (@is_counts (get_or (.3 $1) 0 (list_new Tk))))) $0 (list_push $0 $1))
 fn dd_values([Dd] I)->[[Tk]]:(match (list_get $0 $1) ((_) (list_new [Tk])) ((d) (.3 d)))
+; the same, but the first depth alone where something else may have been put at the second one
+fn dd_sure([Dd] I)->[[Tk]]:(let ((vs (@dd_values $0 $1)) (w (match (list_get $0 $1) ((_) "") ((d) (.0 d))))) (if (& (> (list_len vs) 1) (| (@dd_seen $0 w) (@dd_seen $0 (str_concat "\0mixed" w)))) (list [Tk] (get_or vs 0 (list_new Tk))) vs))
 ; where the brackets [ behind the name at $1 stand that have such values, at most $2
 fn dd_opens([Tk] I I)->[I]:(.0 (fold (range 0 $2) (tup (list_new I) (+ $1 1)) @dd_opens1 $0))
 fn dd_opens1((* [I] I) I [Tk])->(* [I] I):(let ((o (.1 $0))) (if (& (== (@tx $2 o) "[") (! (.2 (@tk $2 o)))) (tup (list_push (.0 $0) o) (+ (@close_behind $2 o) 1)) $0))
@@ -941,11 +979,11 @@ fn dd_deep([Tk] I [I] [I])->I:
 fn same_i(B I I)->B:(| $0 (== $1 $2))
 ; what stands in the output instead of single tokens: d[k] is d.get((k) value)
 fn dd_mark({I [Tk]} I [Tk] [Dd] [I])->{I [Tk]}:
-  (let ((d (@dd_here $3 $2 $1)) (vs (@dd_values $3 d)) (os (@dd_opens $2 $1 (list_len vs))))
-    (if (< d 0) $0 (if (>= (@dd_deep $2 $1 os $4) 0) $0 (fold (range 0 (list_len os)) $0 @dd_mark1 os vs $2))))
-fn dd_mark1({I [Tk]} I [I] [[Tk]] [Tk])->{I [Tk]}:
+  (let ((d (@dd_here $3 $2 $1)) (vs (@dd_sure $3 d)) (os (@dd_opens $2 $1 (list_len vs))))
+    (if (< d 0) $0 (if (>= (@dd_deep $2 $1 os $4) 0) $0 (fold (range 0 (list_len os)) $0 @dd_mark1 os vs $2 (@dd_seen $3 (@tx $2 $1))))))
+fn dd_mark1({I [Tk]} I [I] [[Tk]] [Tk] B)->{I [Tk]}:
   (let ((o (get_or $2 $1 -1)) (v (get_or $3 $1 (list_new Tk))))
-    (map_put (map_put $0 o (list Tk (tup 4 "." false false) (tup 1 "get" false false) (tup 4 "(" false false) (tup 4 "(" false false))) (@close_behind $4 o) (@cat (list Tk (tup 4 ")" false true)) (list_push v (tup 4 ")" false true)))))
+    (if (& $5 (! (@is_counts v))) $0 (map_put (map_put $0 o (list Tk (tup 4 "." false false) (tup 1 "get" false false) (tup 4 "(" false false) (tup 4 "(" false false))) (@close_behind $4 o) (@cat (list Tk (tup 4 ")" false true)) (list_push v (tup 4 ")" false true))))))
 fn dd_out([Tk] I [Tk] {I [Tk]} [Dd])->[Tk]:(let ((t (@tk $2 $1))) (if (== (.0 t) 3) (list_push $0 (tup 3 (fold $4 (.1 t) @dd_text) (.2 t) (.3 t))) (@cat $0 (get_or $3 $1 (list Tk t)))))
 ; the same in the braces of a text, for the first depth
 fn dd_text(S Dd)->S:
@@ -962,7 +1000,7 @@ fn end_of_place(Bytes I I I)->I ~ $3:
   (let ((c (@bat $0 $1))) (if (| (<= $3 0) (>= $1 (bytes_len $0))) $1 (if (& (== c 93) (== $2 0)) $1 (@end_of_place $0 (+ $1 1) (if (== c 91) (+ $2 1) (if (== c 93) (- $2 1) $2)) (- $3 1)))))
 ; the lines that give missing keys their values: if (k) not in d: d[k] = value
 fn dd_before([Ln] I [Tk] [Dd] [I] (* I I I I))->[Ln]:
-  (let ((d (@dd_here $3 $2 $1)) (vs (@dd_values $3 d)) (os (@dd_opens $2 $1 (list_len vs))) (n (if (< d 0) 0 (@dd_deep $2 $1 os $4))))
+  (let ((d (@dd_here $3 $2 $1)) (vs (@dd_sure $3 d)) (os (@dd_opens $2 $1 (list_len vs))) (n0 (if (< d 0) 0 (@dd_deep $2 $1 os $4))) (n (if (& (< n0 0) (& (& (<= (.2 $5) $1) (< $1 (.3 $5))) (@dd_seen $3 (@tx $2 $1)))) (@dd_reads $2 os vs (.2 $5) (.3 $5)) n0)))
     (if (| (< $1 (.2 $5)) (>= $1 (.3 $5))) $0 (fold (range 0 (if (< n 0) 0 n)) $0 @dd_before1 $1 os vs $2 (.0 $5) (.1 $5))))
 fn dd_before1([Ln] I I [I] [[Tk]] [Tk] I I)->[Ln]:
   (let ((o (get_or $3 $1 -1)) (c (@close_behind $5 o)))
@@ -976,10 +1014,10 @@ fn dd_counts([Tk] I [Dd])->[Tk]:
 fn dd_lines([Ln] I [Ln] [Dd])->[Ln]:
   (let ((l (@ln_at $2 $1)) (t0 (let ((u (.2 l))) (fold (range 0 (list_len u)) u @dd_counts (fold $3 (list_new Dd) @dd_in $1)))) (ts (if (fold (range 0 (list_len t0)) false @any_dd t0) (.0 (fold (range 0 (list_len t0)) (tup (list_new Tk) 0) @dd_plain t0)) t0)) (ds (fold $3 (list_new Dd) @dd_in $1)) (n (list_len ts)))
     (if (== (list_len ds) 0) (list_push $0 (tup (.0 l) (.1 l) ts))
-      (let ((ls (list Ln (tup (.0 l) (.1 l) ts))) (st (@starts_of ls 0)) (c (if (< (list_len st) 2) -1 (- (get_or st 1 0) 1))) (mk (fold (range 0 n) (map_new I [Tk]) @dd_mark ts ds st)) (r (range 0 n)) (all (fold r (list_new Tk) @dd_out ts mk ds))
+      (let ((ls (list Ln (tup (.0 l) (.1 l) ts))) (st (@starts_of ls 0)) (c (if (< (list_len st) 2) -1 (- (get_or st 1 0) 1))) (mk (fold (range 0 n) (map_new I [Tk]) @dd_mark ts ds st)) (dt (fold ds (list_new Dd) @dd_unseen ds)) (r (range 0 n)) (all (fold r (list_new Tk) @dd_out ts mk dt))
             (b (if (< c 0) (list_new Ln) (fold r (list_new Ln) @dd_before ts ds st (tup (+ (.0 l) 1) (.1 l) (+ c 1) n)))) (h (fold r $0 @dd_before ts ds st (tup (.0 l) (.1 l) 0 (if (< c 0) n c)))))
         (if (== (list_len b) 0) (list_push h (tup (.0 l) (.1 l) all))
-          (list_push (@cat (list_push h (tup (.0 l) (.1 l) (fold (range 0 c) (list_new Tk) @dd_out ts mk ds))) b) (tup (+ (.0 l) 1) (.1 l) (fold (range (+ c 1) (- n (+ c 1))) (list_new Tk) @dd_out ts mk ds)))))))
+          (list_push (@cat (list_push h (tup (.0 l) (.1 l) (fold (range 0 c) (list_new Tk) @dd_out ts mk dt))) b) (tup (+ (.0 l) 1) (.1 l) (fold (range (+ c 1) (- n (+ c 1))) (list_new Tk) @dd_out ts mk dt)))))))
 fn any_dd(B I [Tk])->B:(| $0 (>= (@dd_at $2 $1) 0))
 fn has_dd(B Ln)->B:(| $0 (fold (range 0 (list_len (.2 $1))) false @any_dd (.2 $1)))
 ; `name(` stands for the value of the function: what a name gets from it is such a map too
@@ -989,7 +1027,7 @@ fn dd_gives([Dd] Fu [Ln] [Dd])->[Dd]:
   (let ((i (- (.2 $1) 1)) (ts (.2 (@ln_at $2 i))) (a (if (@has (list S "ret" "return") (@tx ts 0)) 1 0)) (v (if (& (== (list_len ts) (+ a 1)) (@is_name ts a)) (fold $3 (list_new [Tk]) @dd_named (@tx ts a) i) (@dd_of ts a 9))))
     (if (| (== (list_len v) 0) (<= i (.1 $1))) $0 (list_push $0 (tup (str_concat (.0 $1) "(") 0 1000000000 v))))
 fn defaults_t([Ln])->[Ln]:
-  (if (! (fold $0 false @has_dd)) $0 (let ((r (range 0 (list_len $0))) (fs (fold r (list_new Fu) @fus1 $0)) (ds (fold (range 0 3) (fold r (list_new Dd) @dd_line $0 fs) @dd_round $0 fs))) (fold r (list_new Ln) @dd_lines $0 ds)))
+  (if (! (fold $0 false @has_dd)) $0 (let ((r (range 0 (list_len $0))) (fs (fold r (list_new Fu) @fus1 $0)) (ds (fold (range 0 3) (fold r (list_new Dd) @dd_line $0 fs) @dd_round $0 fs))) (fold r (list_new Ln) @dd_lines $0 (fold ds ds @dd_watch $0))))
 ; ---- statements at the top of the file ----
 ; A B = x y as A = x and B = y
 fn each_own([Ln] Ln)->[Ln]:
@@ -1157,20 +1195,24 @@ fn out_now([Nd] [I] S [I] I)->Ho eff(diverge):
   (let ((q (get_or $3 0 -1)) (k (get_or $3 1 -1)) (d (get_or $3 2 -1)) (c (list_len $3)) (var (!= (@place $0 q) "")) (qk (list I q k)))
     (if (== $2 "setdefault")
       (let ((i (@nd $0 "idx" "" qk 0 $4)) (g (@nd (.0 i) "call" "get^" $3 0 $4)) (s (@nd (.0 g) "set" "=" (list I (.2 i) (.2 g)) 0 $4))) (tup (.0 s) (list_push $1 (.2 s)) (.2 i)))
-      (let ((v (@nd $0 "call" (if (== c 3) "get^" (if (== c 2) "pop1^" "last^")) (if (& (== c 3) (== (.1 (@node0 $0 d)) "none")) qk $3) 0 $4)) (h (@kept_in (tup (.0 v) $1 (.2 v)) (@new_var (.0 v)) false $4))
-            (cu (@nd (.0 h) "call" (if (== c 3) "del^" (if (== c 2) "pop2^" "upto^")) (if (== c 1) (list I q) qk) 0 $4)) (s (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $4)))
+      (let ((v (@nd $0 "call" (if (== c 3) "get^" (if (== c 2) "pop1^" "popn^")) (if (& (== c 3) (== (.1 (@node0 $0 d)) "none")) qk $3) 0 $4)) (h (@kept_in (tup (.0 v) $1 (.2 v)) (@new_var (.0 v)) false $4))
+            (cu (@nd (.0 h) "call" (if (== c 3) "discard^" (if (== c 2) "pop2^" "popr^")) (if (== c 1) (list I q) qk) 0 $4)) (s (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $4)))
         (if var (tup (.0 s) (list_push (.1 h) (.2 s)) (.2 h)) h))))
 ; statement $0 of one line, with what it takes out in front of it
 fn still(Ps I)->Ps eff(diverge):
   (let ((ns (.0 $0)) (n (@node0 ns (.2 $0))) (ks (.2 n)) (a (get_or ks 0 -1)) (b (get_or ks 1 -1)) (no (list_new I)) (e (.1 $0)))
-    (if (== (list_len (@outs_of ns ks)) 0) $0
+    (if (== (list_len (@outs_of ns ks)) 0) $0 (if (& (== (.0 n) "expr") (== (.0 (@node0 ns a)) "if")) (@as_when $0 $1)
       (case (.0 n)
         (("expr" "let" "des" "ret" "emit" "say") (let ((k (@hoist_kids ns ks 0 (list_len ks) false $1 no no)) (m (@nd (.0 k) (.0 n) (.1 n) (.2 k) e $1))) (@behind (.1 k) m $1)))
         ("need" (let ((h (@hoist ns a false $1)) (m (@nd (.0 h) "need" (.1 n) (list I (.2 h) b) e $1))) (@behind (.1 h) m $1)))
         ("set" (let ((v0 (@hoist ns b false $1)) (v (if (@meets (.0 v0) (.2 v0) (@outs_of ns (list I a))) (@kept_in v0 (@new_var (.0 v0)) false $1) v0)) (t (@hoist (.0 v) a true $1)) (m (@nd (.0 t) "set" (.1 n) (list I (.2 t) (.2 v)) e $1))) (@behind (@cat (.1 v) (.1 t)) m $1)))
         ("aug" (let ((t (@hoist ns a true $1))) (if (@meets (.0 t) (.2 t) (@outs_of ns (list I b))) (let ((m (@nd ns "no" "a value is taken out of the place that is changed; do one after the other" no e $1))) (@nd (.0 m) "expr" "" (list I (.2 m)) e $1))
           (let ((v (@hoist (.0 t) b false $1)) (m (@nd (.0 v) "aug" (.1 n) (list I (.2 t) (.2 v)) e $1))) (@behind (@cat (.1 t) (.1 v)) m $1)))))
-        (_ $0))))
+        (_ $0)))))
+fn as_when(Ps I)->Ps eff(diverge):
+  (let ((ns (.0 $0)) (e (.1 $0)) (ks (.2 (@node0 ns (get_or (.2 (@node0 ns (.2 $0))) 0 -1)))) (c (@hoist ns (get_or ks 0 -1) false $1)) (a (@popped (@nd (.0 c) "expr" "" (list I (get_or ks 1 -1)) e $1) $1)) (ba (@nd (.0 a) "block" "" (list I (.2 a)) e $1))
+        (b (@popped (@nd (.0 ba) "expr" "" (list I (get_or ks 2 -1)) e $1) $1)) (bb (@nd (.0 b) "block" "" (list I (.2 b)) e $1)) (w (@nd (.0 bb) "when" "" (list I (.2 c) (.2 ba) (.2 bb)) e $1)))
+    (@behind (.1 c) w $1))
 ; is $1 written as an empty value
 fn is_empty([Nd] I)->B:(let ((n (@node0 $0 $1)) (z (== (list_len (.2 n)) 0))) (case (.0 n) (("list" "map") z) ("str" (== (.1 n) "")) ("int" (== (.1 n) "0")) ("call" (& z (@has (list S "set" "dict" "list") (.1 n)))) (_ false)))
 ; a statement that is a call, or gives the value of one a name: what its parts take out comes first
@@ -1185,10 +1227,10 @@ fn popped1(Ps I)->Ps:
   (let ((ns (.0 $0)) (z (tup "" "" (list_new I) 0)) (n (get_or ns (.2 $0) z)) (c0 (get_or ns (get_or (.2 n) 0 -1) z)) (c (if (@is_method ns c0) c0 z)) (q (get_or (.2 c) 0 -1)) (front (> (list_len (.2 c)) 1)) (no (list_new I)))
     (if (& (== (.0 c) "call") (& (== (.1 c) "pop") (== (list_len (.2 c)) 3)))
       ; pop(m k default)
-      (let ((k (get_or (.2 c) 1 -1)) (d (get_or (.2 c) 2 -1)) (g (@nd ns "call" "get^" (if (== (.1 (@node0 ns d)) "none") (list I q k) (.2 c)) 0 $1)) (l (@nd (.0 g) (.0 n) (.1 n) (list I (.2 g)) 0 $1)) (cu (@nd (.0 l) "call" "del^" (list I q k) 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
+      (let ((k (get_or (.2 c) 1 -1)) (d (get_or (.2 c) 2 -1)) (g (@nd ns "call" "get^" (if (== (.1 (@node0 ns d)) "none") (list I q k) (.2 c)) 0 $1)) (l (@nd (.0 g) (.0 n) (.1 n) (list I (.2 g)) 0 $1)) (cu (@nd (.0 l) "call" "discard" (list I q k) 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
         (@nd (.0 st) "block" "pop" (list I (.2 l) (.2 st)) (.1 $0) $1))
     (if (& (== (.0 c) "call") (== (.1 c) "pop"))
-      (let ((args (if front (list I q (get_or (.2 c) 1 -1)) (list I q))) (a (@nd ns "call" (if front "pop1^" "last^") args 0 $1)) (l (@nd (.0 a) (.0 n) (.1 n) (list I (.2 a)) 0 $1)) (cu (@nd (.0 l) "call" (if front "pop2^" "upto^") args 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
+      (let ((args (if front (list I q (get_or (.2 c) 1 -1)) (list I q))) (a (@nd ns "call" (if front "pop1^" "popn^") args 0 $1)) (l (@nd (.0 a) (.0 n) (.1 n) (list I (.2 a)) 0 $1)) (cu (@nd (.0 l) "call" (if front "pop2^" "popr^") args 0 $1)) (st (@nd (.0 cu) "set" "=" (list I q (.2 cu)) 0 $1)))
         (@nd (.0 st) "block" "pop" (list I (.2 l) (.2 st)) (.1 $0) $1))
       (if (& (== (.0 n) "expr") (== (.0 c) "call")) (case (.1 c)
         (("del" "sort" "rev" "reverse" "remove" "insert" "discard" "heappush" "insort" "heapify") (if (| (== (.0 (@node0 ns q)) "name") (| (== (.0 (@node0 ns q)) "idx") (== (.0 (@node0 ns q)) "fld"))) (let ((st (@nd ns "set" "=" (list I q (get_or (.2 n) 0 -1)) (.1 $0) $1))) (@nd (.0 st) "self" "" (list I (.2 st) (.2 $0)) (.1 $0) $1)) $0))
@@ -1825,6 +1867,8 @@ fn ordered(S)->S:
     (if (== $0 "(get_or ") "(@o_or " (@l_replace (@l_replace (@l_replace b "(get_or $1 q " "(@o_or $1 q ") "(map_new %4 %0)" "(tup (map_new %4 (* I %0)) 0)") "@l_" "@o_")))
 ; an empty map of the types $1 and $2
 fn map_text(St S S)->S:(if (& (@by_entry $0) (!= (@head $0 $2) "U")) (@j5 "(tup (map_new " $1 " (* I " $2 ")) 0)") (@j5 "(map_new " $1 " " $2 ")"))
+; $1, after what stands in $0 where that can fail
+fn to_empty(S S)->S:(if (>= (@l_find $0 "(try ") 0) (@j5 "(let ((v__cl " $0 ")) " $1 ")") $1)
 fn seen_order(St S)->St:(if (@is_dict $0 $1) (@call_noted $0 "\0seen" "") $0)
 fn unseen(St)->St:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (map_del (.4 $0) "\0seen") (.5 $0) (.6 $0) (.7 $0))
 ; is node $1 a variable or a part of one, or its keys, values or pairs
@@ -1838,7 +1882,7 @@ fn dicty(St S [S] I)->B ~ $3:
         (if (| (> (list_len fs) 0) (> (list_len vs) 0)) (@dicty_any $0 (fold vs (map fs @fvar2 t) @case_parts $0 t) 0 (list_push $2 t) f)
           (case h ("{" (@is_dict $0 t)) (("[" "+" "*") (@dicty_any $0 (@drop (@tparts t) 1) 0 $2 f)) (_ false))))))
 fn dicty_any(St [S] I [S] I)->B ~ $4:(if (| (<= $4 0) (>= $2 (list_len $1))) false (if (@dicty $0 (get_or $1 $2 "I") $3 (- $4 1)) true (@dicty_any $0 $1 (+ $2 1) $3 (- $4 1))))
-fn case_parts([S] S St S)->[S]:(let ((c (@variant $2 $1)) (w (get_or c 0 ""))) (fold (@drop c 1) $0 @case_part w))
+fn case_parts([S] S St S)->[S]:(fold (@drop (@variant $2 $1) 1) $0 @case_part $1)
 fn case_part([S] S S)->[S]:(list_push $0 (@fvar $2 $1))
 ; where two values may hold maps, they are compared by a function that is made at the end, when all types are known
 fn same_text2(St S S S)->(* St S):
@@ -1985,7 +2029,7 @@ fn sig(S S)->(* [S] S S B):
       ("alpha" (tup (list S "S") "B" "@l_alpha" false)) ("digits" (tup (list S "S") "B" "@l_digits" false)) ("alnum" (tup (list S "S") "B" "@l_alnum" false)) ("chars" (tup (list S la) la "" false))
       ("rev" (tup (list S la) la "@l_rev" false)) ("enumerate" (tup (list S la) (@j3 "[(* I " a ")]") "@l_enum" false)) ("groups" (tup (list S la) la "@l_tail" false)) ("partition" (tup l2 "(* S S S)" "@l_partition" false)) ("divmod" (tup (list S "I" "I") "(* I I)" "@l_divmod" true)) ("enum2" (tup (list S la "I") (@j3 "[(* I " a ")]") "@l_enum2" false)) ("first" (tup (list S la) a "@l_first" true)) ("last" (tup (list S la) a "@l_last" true)) ("zip" (tup (list S la lb) (@j5 "[(* " a " " b ")]") "@l_zip" false))
       ("most" (tup (list S (@j3 "[(* " a " I)]") "I") (@j3 "[(* " a " I)]") "@l_most" false)) ("elems" (tup (list S (@j3 "[(* " a " I)]")) la "@l_elems" false))
-      ("keys" (tup (list S m) la "map_keys" false)) ("vals" (tup (list S m) lb "@l_vals" false)) ("pairs" (tup (list S m) (@j5 "[(* " a " " b ")]") "@l_pairs" false)) ("del" (tup (list S m a) m "map_del" false))
+      ("keys" (tup (list S m) la "map_keys" false)) ("vals" (tup (list S m) lb "@l_vals" false)) ("pairs" (tup (list S m) (@j5 "[(* " a " " b ")]") "@l_pairs" false)) ("del" (tup (list S m a) m "@l_out" true)) ("discard" (tup (list S m a) m "map_del" false))
       ("flat" (tup (list S (@j3 "[" la "]")) la "@l_flat" false)) ("combinations" (tup (list S la "I") (@j3 "[" la "]") "@l_comb" false)) ("permutations" (tup (list S la "I") (@j3 "[" la "]") "@l_perm" false)) ("cross" (tup (list S la lb) (@j5 "[(* " a " " b ")]") "@l_cross" false))
       ("pairwise" (tup (list S la) (@j5 "[(* " a " " a ")]") "@l_next_pairs" false)) ("accumulate" (tup (list S "[I]") "[I]" "@l_sums" true)) ("Counter" (tup (list S la) (@j3 "{" a " I}") "@l_counts" false)) ("fromkeys" (tup (list S la b) m "@l_all_to" false)) ("gcd" (tup (list S "I" "I") "I" "@l_gcd" false)) ("lcm" (tup (list S "I" "I") "I" "@l_lcm" true)) ("isqrt" (tup (list S "I") "I" "@l_isqrt" true)) ("zip3" (tup (list S la lb (@j3 "[\0" $1 "c]")) (@j5 "[(* " a " " b (@j3 " \0" $1 "c)]")) "@l_zip3" false)) ("zip4" (tup (list S la lb (@j3 "[\0" $1 "c]") (@j3 "[\0" $1 "d]")) (@j7 "[(* " a " " b (@j3 " \0" $1 "c") (@j3 " \0" $1 "d") ")]") "@l_zip4" false)) ("bit_length" (tup (list S "I") "I" "@l_bit_length" false)) ("bit_count" (tup (list S "I") "I" "@l_bit_count" false))
       (("bisect" "bisect_right") (tup (list S la a) "I" "@l_after" false)) ("bisect_left" (tup (list S la a) "I" "@l_before" false)) (("insort" "heappush") (tup (list S la a) la "@l_insort" false)) ("heapify" (tup (list S la) la "@l_sort" false))
@@ -2030,16 +2074,17 @@ fn cx_call(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
     (if (& (& (== n 2) (@has (list S "union" "intersection" "difference") $2)) (& (! (@unpacks (.0 s) (list I a))) (@unpacks (.0 s) (list I b)))) (@cx_all_sets s $1 $2 a (@kid (@node s b) 0) $4)
     (if (@unpacks (.0 s) $3) (if (& (@has (list S "min" "max") $2) (< (get_or (.1 s) $2 -1) 0)) (let ((j (@joined (.0 s) $3 0 (list_new I) -1 "list" $4))) (@cx_call (@with_nodes s (.0 j)) $1 $2 (list I (.2 j)) $4)) (let ((r (@spread_args s $1 $3 0 (list_new I))?)) (@cx_call (.0 r) $1 $2 (.1 r) $4)))
     (if (& (== $2 "isinstance") (& (== n 2) (< (get_or (.1 s) $2 -1) 0))) (@cx_instance s $1 a b $4)
-    (if (fold $3 false @is_kw (.0 s)) (@unnamed s $1 $2 $3 $4) (if (& (& (== n 2) (@has (list S "map" "filter") $2)) (& (< (get_or (.1 s) $2 -1) 0) (| (== (.0 (@node s a)) "lam") (@is_fun s $1 a)))) (@cx_call s $1 $2 (list I b a) $4)
+    (if (fold $3 false @is_kw (.0 s)) (@unnamed s $1 $2 $3 $4) (if (& (& (== n 2) (== $2 "filter")) (== (.1 (@node s a)) "none")) (let ((m (@nd (.0 s) "name" "v0" (list_new I) 0 $4)) (l (@nd (.0 m) "lam" "v0" (list I (.2 m)) 0 $4))) (@cx_call (@with_nodes s (.0 l)) $1 $2 (list I b (.2 l)) $4)) (if (& (& (== n 2) (@has (list S "map" "filter") $2)) (& (< (get_or (.1 s) $2 -1) 0) (| (== (.0 (@node s a)) "lam") (@is_fun s $1 a)))) (@cx_call s $1 $2 (list I b a) $4)
     (let ((u (if (& (& (>= n 2) (< (get_or (.1 s) $2 -1) 0)) (@has (list S "map" "keep" "filter" "sort" "sorted" "dict" "group" "all" "any" "count" "sum" "min" "max" "unique") $2)) (@only_unknown s $1 (@drop $3 1)) "")))
     (if (!= u "") (@builtin (@with_nodes s (list_push (.0 s) (tup "lam" u (list I b) $4))) $1 $2 (@cat (list I a (list_len (.0 s))) (@drop $3 2)) $4)
+    (if (& (!= (.0 (@find_name s $1 $2)) "") (! (@by_dot (.0 s) (tup "call" $2 $3 0)))) (err (@bad $4 (@j3 "with types '" $2 "' is a value here and can't be called")))
     ; a program's own split(s) doesn't stand in the way of s.split(";")
     (if (& (>= (get_or (.1 s) $2 -1) 0) (! (& (| (> n (list_len (@params_of s $2))) (@by_dot (.0 s) (tup "call" $2 $3 0))) (@has (@words "split rsplit splitlines find rfind index count replace join sort reverse pop insert remove get add append extend push update discard clear copy strip lstrip rstrip keys values items lower upper title capitalize center ljust rjust zfill union intersection difference partition startswith endswith isdigit isalpha translate setdefault") $2)))) (let ((r (@cxs s $1 $3 0 no no)?) (r2 (@defaults (.0 r) (@node s (get_or (.1 s) $2 -1)) (.1 r) (.2 r))?)) (@call_fn (.0 r2) $2 (.1 r2) (.2 r2) $4 $1))
       (if (> (list_len (@variant s $2)) 0)
         (let ((fs (@drop (@variant s $2) 1)) (_ (@arity $2 n (list_len fs) $4)?) (r (@simple_args s $1 $3 0 (map fs @field_var $2) "" $4)?)) (ok (@build (.0 r) $2 (.1 r))))
       (if (> (list_len (get_or (.2 s) $2 no)) 0)
         (let ((fs (get_or (.2 s) $2 no)) (_ (@arity $2 n (list_len fs) $4)?) (r (@simple_args s $1 $3 0 (map fs @field_var $2) "" $4)?)) (ok (tup (.0 r) (@new_text (.0 r) $2 (.1 r)) $2)))
-        (@builtin $0 $1 (@hat $2) $3 $4))))))))))))
+        (@builtin $0 $1 (@hat $2) $3 $4))))))))))))))
 ; the one name in $2 that is no variable, function or part, if the element itself isn't named; else ""
 fn only_unknown(St [Vr] [I])->S:
   (let ((r (fold $2 (tup (map_new S B) (map_new S B)) @plain_names (.0 $0))) (us (fold (map_keys (.0 r)) (list_new S) @unknown $0 $1 (.1 r)))) (if (& (== (list_len us) 1) (! (| (get_or (.0 r) "it" false) (fold $2 false @is_lam (.0 $0))))) (get_or us 0 "") ""))
@@ -2121,13 +2166,15 @@ fn builtin0(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
             ("pop1" (let ((x (@open (@cx s $1 a)?)))
               (if (@is_set x) (if (== (.1 (@node (.0 x) b)) "0") (ok (@wrap x "(try (@l_first (map_keys " (@j3 ") " (@line (.0 x)) "))") (@part (.0 x) (.2 x) 1))) (err (@bad $4 "a set has no places: pop(s 0) takes its smallest element, del(s x) takes out x")))
                 (@cx_idx x $1 b $4))))
-            (("pop2" "del") (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x))))
+            (("pop2" "del" "discard") (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x))))
               (if (& (== $2 "pop2") (@is_set x)) (ok (@wrap x "(@l_rest_set " ")" (.2 x)))
                 (if (!= n 2) (err (@bad $4 "del needs a map and a key, a set and an element, or a list and a place"))
-                (let ((i (@cx (.0 x) $1 b)?) (k (@fit (.0 i) $4 (.1 i) (.2 i) (if (== h "[") "I" (@part (.0 i) (.2 x) 1)))?)) (ok (tup (.0 k) (@j5 (if (== h "[") "(@l_drop " (@om (.0 k) (.2 x) "(map_del ")) (.1 x) " " (.1 k) ")") (.2 x))))))))
+                (let ((i (@cx (.0 x) $1 b)?) (k (@fit (.0 i) $4 (.1 i) (.2 i) (if (== h "[") "I" (@part (.0 i) (.2 x) 1)))?)) (ok (tup (.0 k) (if (!= $2 "del") (@j5 (if (== h "[") "(@l_drop " (@om (.0 k) (.2 x) "(map_del ")) (.1 x) " " (.1 k) ")") (@j7 (if (== h "[") "(try (@l_out_at " (@om (.0 k) (.2 x) "(try (@l_out ")) (.1 x) " " (.1 k) " " (@line (.0 k)) "))")) (.2 x))))))))
             ("remove" (let ((x (@open (@cx s $1 a)?))) (if (== (@head (.0 x) (.2 x)) "{") (@builtin s $1 "del" $3 $4) (let ((f (@builtin s $1 "index" $3 $4)?)) (ok (@wrap (tup (.0 f) (.1 f) (.2 x)) (@j3 "(@l_drop " (.1 x) " ") ")" (.2 x)))))))
             ("clear" (let ((x (@open (@cx s $1 a)?)) (t (.2 x)) (p (@part (.0 x) t 1)))
-              (case (@head (.0 x) t) ("[" (ok (tup (.0 x) (@j3 "(list_new " p ")") t))) ("{" (ok (tup (.0 x) (@map_text (.0 x) p (@part (.0 x) t 2)) t))) (_ (err (@bad $4 "clear needs a list, a set or a map"))))))
+              (case (@head (.0 x) t) ("[" (ok (tup (.0 x) (@to_empty (.1 x) (@j3 "(list_new " p ")")) t))) ("{" (ok (tup (.0 x) (@to_empty (.1 x) (@map_text (.0 x) p (@part (.0 x) t 2))) t))) (_ (err (@bad $4 "clear needs a list, a set or a map"))))))
+            ("popn" (let ((x (@open (@cx s $1 a)?))) (if (@is_set x) (ok (@wrap x "(try (@l_first (map_keys " (@j3 ") " (@line (.0 x)) "))") (@part (.0 x) (.2 x) 1))) (@library s $1 "last" $3 $4))))
+            ("popr" (let ((x (@open (@cx s $1 a)?)) (h (@head (.0 x) (.2 x)))) (ok (@wrap x (if (@is_set x) "(@l_rest_set " (if (== h "{") "(@l_upto_set " "(@l_upto ")) ")" (.2 x)))))
             (("rest" "upto") (let ((x (@open (@cx s $1 a)?))) (ok (@wrap x (@j3 "(@l_" $2 (if (== (@head (.0 x) (.2 x)) "{") "_set " " ")) ")" (.2 x)))))
             ("int" (if (== n 2) (@library $0 $1 "intb" $3 $4) (if (& (& (== (.0 (@node s a)) "bin") (== (.1 (@node s a)) "or")) (== (.0 (@node s (@kid (@node s a) 1))) "int"))
               (let ((l (@kid (@node s a) 0)) (z (@kid (@node s a) 1)) (i (@nd (.0 s) "call" "int" (list I l) 0 $4)) (w (@nd (.0 i) "if" "" (list I l (.2 i) z) 0 $4))) (@cx (@with_nodes s (.0 w)) $1 (.2 w))) (let ((x (@open (@cx s $1 a)?))) (case (@head (.0 x) (.2 x)) ("S" (ok (@wrap x "(try (@l_int " (@j3 " " (@line s) "))") "I"))) ("B" (ok (@wrap x "(if " " 1 0)" "I"))) ("I" (ok x)) (_ (err (@bad $4 "int needs text"))))))))
@@ -2178,7 +2225,7 @@ fn builtin0(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
             (_ (@library $0 $1 (@alias $2) $3 $4)))))))))
 ; the functions that look at the type of their first argument have to know it
 fn first_known(St [Vr] S [I])->(+ S B) eff(diverge):
-  (let ((k (case $2 ("get" "get") (("pop1" "pop2" "del") "del") (("remove" "rest" "upto") "seq") ("int" "int") ("find" "find") (_ ""))))
+  (let ((k (case $2 ("get" "get") (("pop1" "pop2" "del" "discard") "del") (("remove" "rest" "upto" "popr") "seq") ("int" "int") ("find" "find") (_ ""))))
     (if (| (== (@wanted $0) "") (== k "")) (ok true)
       (let ((x (@open (@cx $0 $1 (get_or $3 0 -1))?)))
         (if (== k "del") (match (@cx (.0 x) $1 (get_or $3 1 -1)) ((_) (@settled (.0 x) (.2 x) "seq")) ((i) (@settled (.0 i) (.2 x) (case (@head (.0 i) (.2 i)) ("I" "place") ("S" "key") (_ "any"))))) (@settled (.0 x) (.2 x) k)))))
@@ -2265,7 +2312,7 @@ fn asks_place3(B S S)->B:(| $0 (>= (@l_find $2 $1) 0))
 fn texts_of(Ex)->Ex:(if (& (== (@width (.0 $0) (.2 $0)) 3) (== (@full (.3 (.0 $0)) (.2 $0)) (@match_t (.0 $0)))) (if (@asks_place (.0 $0)) (tup (.0 $0) (@j3 "(.0 " (.1 $0) ")") (@group_t (.0 $0))) $0) $0)
 ; the names that Python gives to functions of the short form
 fn alias(S)->S:
-  (case $0 ("items" "pairs") ("values" "vals") ("startswith" "starts") ("endswith" "ends") ("strip" "trim") ("sorted" "sort") (("reversed" "reverse") "rev") ("isalpha" "alpha") ("isdigit" "digits") ("isalnum" "alnum") ("filter" "keep") (("list" "tuple" "deque") "chars") ("frozenset" "set") ("discard" "del") ("fullmatch" "re.fullmatch") ("match" "re.match") ("search" "re.search") ("sub" "re.sub") ("findall" "re.findall") ("finditer" "re.finditer") (_ $0))
+  (case $0 ("items" "pairs") ("values" "vals") ("startswith" "starts") ("endswith" "ends") ("strip" "trim") ("sorted" "sort") (("reversed" "reverse") "rev") ("isalpha" "alpha") ("isdigit" "digits") ("isalnum" "alnum") ("filter" "keep") (("list" "tuple" "deque") "chars") ("frozenset" "set") ("fullmatch" "re.fullmatch") ("match" "re.match") ("search" "re.search") ("sub" "re.sub") ("findall" "re.findall") ("finditer" "re.finditer") (_ $0))
 ; does $1 make a list of pairs, so that two names mean their parts: `for a b in zip(xs ys)`, `for k v in sorted(m.items())`
 fn makes_pairs(St I I)->B ~ $2:
   (let ((n (@node $0 $1)))
@@ -2281,11 +2328,11 @@ fn asked(St I [S] Ex)->I:
     (if (& (& (== n 2) (& (== (@head s (@part s (.2 $3) 1)) "*") (== (@width s (@part s (.2 $3) 1)) 2))) (& (| (== (@head s (.2 $3)) "[") (@is_set $3)) (| (@pattern (get_or $2 0 "")) (| (! (@pattern w)) (| (@has (list S "[" "S") (@head s e)) (== (@width s e) (list_len (@split_words (@inside w))))))))) 0
     (if (| (!= n 2) (! (@makes_pairs $0 $1 20))) n (if (! (@pattern w)) 0 (if (| (& (!= (@wanted s) "") (@is_var (@tyof s e))) (== (@width s e) (list_len (@split_words (@inside w))))) 0 2)))))))
 ; how many values the functions take that look at their arguments one by one; the others count them elsewhere
-fn most(S)->I:(case $0 (("len" "str" "rest" "upto" "fail" "bool" "hex" "bin" "oct") 1) (("pop1" "pop2" "del" "remove" "int" "next" "trim" "lstrip" "rstrip") 2) (("get" "range" "split" "rsplit" "ljust" "rjust" "center") 3) (_ 999999))
+fn most(S)->I:(case $0 (("len" "str" "rest" "upto" "popn" "popr" "fail" "bool" "hex" "bin" "oct") 1) (("pop1" "pop2" "del" "discard" "remove" "int" "next" "trim" "lstrip" "rstrip") 2) (("get" "range" "split" "rsplit" "ljust" "rjust" "center") 3) (_ 999999))
 fn library(St [Vr] S [I] I)->(+ S Ex) eff(diverge):
   (let ((g (@sig $2 (str_concat "g" (@n2s (.6 $0))))))
     (if (== (.1 g) "") (err (@bad $4 (if (| (== $2 "pop") (== $2 "setdefault")) (@j3 "'" $2 "' changes its variable, so it can't stand where a value is asked for each element or in a test") (@j3 "unknown function '" $2 "'"))))
-      (let ((_ (@arity $2 (list_len $3) (list_len (.0 g)) $4)?) (r0 (@simple_args (@tick $0) $1 $3 0 (.0 g) "" $4)?) (a1 (get_or (.0 g) 0 "")) (r (tup (if (@has (list S "keys" "vals" "pairs") $2) (@seen_order (.0 r0) a1) (if (@has (list S "place" "find") $2) (@searched (.0 r0) (@part (.0 r0) a1 1)) (.0 r0))) (.1 r0))) (f2 (str_concat "(" (str_concat (.2 g) " "))) (f3 (if (@has (list S "Counter" "fromkeys") $2) (@om (.0 r) (.1 g) f2) (if (@has (list S "keys" "vals" "pairs" "del") $2) (@om (.0 r) a1 f2) f2))) (x (if (== (.2 g) "") (.1 r) (@j5 (@cut (str_to_bytes f3) 0 (- (str_len f3) 1)) "" (.1 r) ")" "")))) (ok (tup (.0 r) (if (.3 g) (@j5 "(try (" (.2 g) (.1 r) (@j3 " " (@line $0) "))") "") x) (.1 g))))))
+      (let ((_ (@arity $2 (list_len $3) (list_len (.0 g)) $4)?) (r0 (@simple_args (@tick $0) $1 $3 0 (.0 g) "" $4)?) (a1 (get_or (.0 g) 0 "")) (r (tup (if (@has (list S "keys" "vals" "pairs") $2) (@seen_order (.0 r0) a1) (if (@has (list S "place" "find") $2) (@searched (.0 r0) (@part (.0 r0) a1 1)) (.0 r0))) (.1 r0))) (f2 (str_concat "(" (str_concat (.2 g) " "))) (f3 (if (@has (list S "Counter" "fromkeys") $2) (@om (.0 r) (.1 g) f2) (if (@has (list S "keys" "vals" "pairs" "del" "discard") $2) (@om (.0 r) a1 f2) f2))) (x (if (== (.2 g) "") (.1 r) (@j5 (@cut (str_to_bytes f3) 0 (- (str_len f3) 1)) "" (.1 r) ")" "")))) (ok (tup (.0 r) (if (.3 g) (@j5 "(try (" (.2 g) (.1 r) (@j3 " " (@line $0) "))") "") x) (.1 g))))))
 ; a variant is a list of cells: its own cell, then the cells of each part of the same type, whose number stands in its own cell
 fn build(St S S)->Ex:
   (let ((v (@variant $0 $1)) (t (get_or v 0 "")) (n (- (list_len v) 1)) (own (fold (range 0 n) (tup "" "" "") @build1 $0 $1 v)))
@@ -2364,11 +2411,13 @@ fn list_given(St S)->B eff(diverge):
   (let ((ns (.0 $0)) (i (get_or (.1 $0) $1 -1)) (l (@node0 ns (@last_of ns (get_or (.2 (@node0 ns i)) 0 -1)))) (e (@node0 ns (get_or (.2 l) 0 -1))))
     (& (& (>= i 0) (@has (list S "expr" "ret") (.0 l))) (@has (list S "list" "comp") (.0 (if (== (.0 e) "name") (@node0 ns (get_or (.2 (@node0 ns (@first_let ns (- i 1) (.1 e) -1))) 0 -1)) e)))))
 fn part_var(S I S)->S:(@j5 $0 " \0r" $2 "." (@n2s $1))
+; the name of a later instance of the function $1: with its number, and not the name of another function
+fn inst_name(St S S I)->S ~ $3:(let ((w (@j3 $1 "_" $2))) (if (& (> $3 0) (>= (get_or (.1 $0) w -1) 0)) (@inst_name $0 $1 (str_concat $2 "_") (- $3 1)) w))
 fn call_fn2(St S [S] [S] I [Vr])->(+ S Ex) eff(diverge):
   (let ((ts (@joins (@full1 (.3 $0) $3 0 (list_new S) 99999) " ")) (key (@j3 $1 ":" ts)) (old0 (get_or (.4 $0) key (tup "" ""))) (old (if (& (== (.0 old0) "") (@open_type $0 (@j3 "(* " ts ")"))) (@same_types $0 (@j3 $1 ":" "") ts) old0)) (args (str_concat (@joins $2 " ") (@fuel $0 $1 $5))) (rec (@recursive $0 $1)))
     (if (!= (.0 old) "") (ok (tup $0 (@j5 "(try (@" (.0 old) " " args "))") (.1 old)))
       (let ((n (@node $0 (get_or (.1 $0) $1 -1))) (ps (@drop (@split_words (.1 n)) 1)) (_ (@arity $1 (list_len $2) (list_len ps) $4)?) (id (@n2s (.6 $0))) (body (@kid n 0)) (first (== (.0 (get_or (.4 $0) $1 (tup "" ""))) ""))
-            (name (if (& first (! (@strict_word $1))) $1 (@j3 $1 "_" id))) (v (@j3 "\0r" id "")) (np (if rec (@parts_given $0 $1 9) 0)) (vt (if (& (& rec (== (list_len (@io_of (.0 $0) $1)) 0)) (! (@has_kind (.0 $0) body "ret" 999999))) (if (@has_kind (.0 $0) body "say" 999999) "S" (if (@has_kind (.0 $0) body "emit" 999999) (@j3 "[\0o" id "]") (@vt_of $0 $1 np v id))) (@vt_of $0 $1 np v id))) (kio (list_len (@io_of (.0 $0) $1))) (r (if (& (> kio 0) (@first_none (.0 $0) body 99999)) (str_concat (fold (range 2 kio) (@j3 "(* (+ () \0r" id ".1)") @part_var id) ")") (if (@gives_none (.0 $0) body 99999) (@opt vt) vt))) (sp0 (map_put (map_put (.4 $0) key (tup name r)) $1 (tup name r))) (sp1 (if (@starts_t $1) (map_put sp0 (str_concat "\0p" r) (tup "x" "")) sp0)) (sp (if first (map_put sp1 (str_concat "\0a" $1) (tup ts "")) sp1))
+            (name (if (& first (! (@strict_word $1))) $1 (@inst_name $0 $1 id 9))) (v (@j3 "\0r" id "")) (np (if rec (@parts_given $0 $1 9) 0)) (vt (if (& (& rec (== (list_len (@io_of (.0 $0) $1)) 0)) (! (@has_kind (.0 $0) body "ret" 999999))) (if (@has_kind (.0 $0) body "say" 999999) "S" (if (@has_kind (.0 $0) body "emit" 999999) (@j3 "[\0o" id "]") (@vt_of $0 $1 np v id))) (@vt_of $0 $1 np v id))) (kio (list_len (@io_of (.0 $0) $1))) (r (if (& (> kio 0) (@first_none (.0 $0) body 99999)) (str_concat (fold (range 2 kio) (@j3 "(* (+ () \0r" id ".1)") @part_var id) ")") (if (@gives_none (.0 $0) body 99999) (@opt vt) vt))) (sp0 (map_put (map_put (.4 $0) key (tup name r)) $1 (tup name r))) (sp1 (if (@starts_t $1) (map_put sp0 (str_concat "\0p" r) (tup "x" "")) sp0)) (sp (if first (map_put sp1 (str_concat "\0a" $1) (tup ts "")) sp1))
             (s (@as_cached (tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) sp (.5 $0) (+ (.6 $0) 1) (.7 $0)) $1 r)) (k (@n2s (list_len ps))) (sc (fold (range 0 (list_len ps)) (list Vr (tup "_fn" "0" $1)) @param1 ps $3))
             (lines (@has_kind (.0 s) body "say" 999999)) (outs (| lines (@has_kind (.0 s) body "emit" 999999))) (ot (if lines "S" (@j3 "\0o" id "")))
             (sc2 (if outs (list_push sc (tup "_out" "v__out" (@j3 "[" ot "]"))) sc)) (sc3 (if lines (list_push sc2 (tup "_say" "" "")) sc2))
@@ -2535,7 +2584,7 @@ fn cb2(St [Vr] [I] I Cx)->(+ S (* St S)) eff(diverge):
       (case (.0 n)
         ("expr" (let ((e (@cx $0 $1 a)?))
           (if (& (& end (== (.0 $4) 0)) (! (@known "_out" $1))) (@leaf_value e $4 ln)
-          (if (& (! (| (== (@cut (str_to_bytes (.1 (@node $0 a))) 0 3) "p__") (@has (list S "none" "pop1^" "last^" "get^") (.1 (@node $0 a))))) (| (!= (.0 (@node $0 a)) "call") (< (get_or (.1 $0) (.1 (@node $0 a)) -1) 0))) (err (@bad ln "nothing uses the value of this line")) (@wrapped (@j3 "(let ((_ " (.1 e) ")) ") (@cb (.0 e) $1 $2 nx $4)? ")")))))
+          (if (& (! (| (== (@cut (str_to_bytes (.1 (@node $0 a))) 0 3) "p__") (@has (list S "none" "pop1^" "popn^" "get^") (.1 (@node $0 a))))) (| (!= (.0 (@node $0 a)) "call") (< (get_or (.1 $0) (.1 (@node $0 a)) -1) 0))) (err (@bad ln "nothing uses the value of this line")) (@wrapped (@j3 "(let ((_ " (.1 e) ")) ") (@cb (.0 e) $1 $2 nx $4)? ")")))))
         ; sort(xs) alone changes xs, at the end of a function it is the value
         ("self" (@cb $0 $1 (@cat (list I (if (& (& end (== (.0 $4) 0)) (! (@known "_out" $1))) b a)) (@drop $2 nx)) 0 $4))
         ("ret" (@leaf_value (@cx $0 $1 a)? $4 ln))
@@ -2549,7 +2598,7 @@ fn cb2(St [Vr] [I] I Cx)->(+ S (* St S)) eff(diverge):
           (if (!= (@width s (.2 e)) (list_len ws)) (err (@bad ln (@j5 "a value of type " (@show (.3 s) (.2 e)) " hasn't " (@n2s (list_len ws)) " parts")))
             (let ((el0 (@elem s w v (.2 e))) (el (tup (.0 el0) (.1 el0))) (s (fold (.0 el0) s @shaped_des (get_or $2 $3 -1) ln))) (@wrapped (@j7 "(let ((" v " " (.1 e) ") " (.1 el) ") ") (@cb (fold (.0 el) s @same_as_before $1) (@cat $1 (.0 el)) $2 nx $4)? ")"))))))
         ("set" (let ((e (@cx $0 $1 b)?) (t (@asg (.0 e) $1 a e ln)?)) (@bind (.1 t) (.0 t) $1 $2 nx $4)))
-        ("aug" (let ((o1 (@old_value $0 $1 a)?) (e1 (@cx (.0 o1) $1 b)?) (ls (& (& (== w "+") (== (.0 (@node $0 a)) "idx")) (& (& (@is_var (@tyof (.0 e1) (.2 o1))) (| (== (@head (.0 e1) (.2 e1)) "*") (& (@has_key (.4 $0) "\0lists") (== (@head (.0 e1) (.2 e1)) "S")))) (== (@stuck (.0 e1) (.2 o1) "x" "") ""))))
+        ("aug" (let ((oe (@aug_parts $0 $1 a b ln (& (== (list_len (.2 n)) 3) (& (== w "+") (! (| (== (.0 (@node $0 b)) "list") (== (.1 (@node $0 b)) "_all^"))))))?) (o1 (.0 oe)) (e1 (.1 oe)) (ls (& (& (== w "+") (== (.0 (@node $0 a)) "idx")) (& (& (@is_var (@tyof (.0 e1) (.2 o1))) (| (== (@head (.0 e1) (.2 e1)) "*") (& (@has_key (.4 $0) "\0lists") (== (@head (.0 e1) (.2 e1)) "S")))) (== (@stuck (.0 e1) (.2 o1) "x" "") ""))))
                      (e (if ls (tup (@same (.0 e1) ln (.2 o1) (@j3 "[" (.2 e1) "]"))? (.1 e1) (.2 e1)) e1)) (old (if ls (tup (.0 o1) (@j5 (@cut (str_to_bytes (.1 o1)) 0 (- (str_len (.1 o1)) 2)) "(list_new " (.2 e1) "))" "") (.2 o1)) o1)) (h (@head (.0 e) (.2 old))) (_ (@settled (.0 e) (.2 old) (str_concat "add" (@head (.0 e) (.2 e))))?)
                      (v (@added old e w h ln (@bracketed (.0 $0) b))?) (t (@asg (.0 v) $1 a v ln)?))
           (@bind (.1 t) (.0 t) $1 $2 nx $4)))
@@ -2657,11 +2706,17 @@ fn bind(Ex S [Vr] [I] I Cx)->(+ S (* St S)) eff(diverge):
 ; what an assignment like += adds to: a key that is missing counts as 0, "" or an empty list
 fn old_value(St [Vr] I)->(+ S Ex) eff(diverge):
   (let ((n (@node $0 $2)))
-    (if (!= (.0 n) "idx") (@cx $0 $1 $2)
+    (if (| (!= (.0 n) "idx") (@has_key (.4 $0) (str_concat "\0lacks" (@n2s (.3 n))))) (@cx $0 $1 $2)
       (let ((m (@open (@cx $0 $1 (@kid n 0))?)))
         (if (!= (@head (.0 m) (.2 m)) "{") (@cx $0 $1 $2)
           (let ((k (@cx (.0 m) $1 (@kid n 1))?) (f (@fit (.0 k) (.3 n) (.1 k) (.2 k) (@part (.0 k) (.2 m) 1))?) (s (.0 f)) (t (@part s (.2 m) 2)) (h (@head s t)) (zero (case h ("S" "\"\"") ("[" (@j3 "(list_new " (@part s t 1) ")")) ("{" (@map_text s (@part s t 1) (@part s t 2))) (_ "0"))))
             (if (& (> (@width s t) 0) true) (@cx $0 $1 $2) (ok (tup s (@j7 (@om s (.2 m) "(get_or ") (.1 m) " " (.1 f) " " zero ")") t))))))))
+; the value at the place $2 and the value $3 that is added to it; a list or map on the right tells the type of what isn't known on the left. $5: it is s.add(v), which only a set has
+fn aug_parts(St [Vr] I I I B)->(+ S (* Ex Ex)) eff(diverge):
+  (let ((o (@old_value $0 $1 $2)?) (e (@cx (.0 o) $1 $3)?) (h (@head (.0 e) (.2 e))) (ho (@head (.0 e) (.2 o))) (known (! (@is_var (@tyof (.0 e) (.2 o))))))
+    (if (& $5 (& known (& (!= ho "{") (!= ho "[")))) (err (@bad $4 (str_concat (@show (.3 (.0 e)) (.2 o)) " has no add")))
+    (if (& $5 (! known)) (let ((s (@same (.0 e) $4 (.2 o) (@j3 "{" (.2 e) " U}"))?) (o2 (@old_value s $1 $2)?) (e2 (@cx (.0 o2) $1 $3)?)) (ok (tup o2 e2)))
+    (if (& (& (== (.0 (@node $0 $2)) "idx") (@is_var (@tyof (.0 e) (.2 o)))) (| (== h "[") (== h "{"))) (let ((s (@same (.0 e) $4 (.2 o) (.2 e))?) (o2 (@old_value s $1 $2)?) (e2 (@cx (.0 o2) $1 $3)?)) (ok (tup o2 e2))) (ok (tup o e))))))
 ; stops where a type isn't known and has to be
 fn settled(St S S)->(+ S B):(let ((e (@stuck $0 $1 $2 ""))) (if (== e "") (ok true) (err e)))
 ; the variable that changes when $3 is put in the place $2, and its new value
@@ -2777,6 +2832,8 @@ fn not_made([S] S St)->[S]:(if (| (@is_made $2 $1) (@has_key (.4 $2) (str_concat
 fn trees_as_is(S)->S:(if (== $0 "") "" (@j3 "(* " (@joins (@drop (@tparts $0) 1) " ") ")"))
 fn infer_all(St B)->(+ S (* St S)) eff(diverge):
   (let ((u (fold (range 0 (list_len (.0 $0))) (list_new S) @uncalled $0)) (by (fold u (map_new S B) @called_by $0)) (fs (@cat (fold u (list_new S) @outer by) u))) (@infer $0 fs 0 $1 "" (list_len fs) 0))
+; a function that changes its arguments has another form, io_f, which the calls ask for
+fn left_over(S S St)->S:(if (| (| (@is_made $2 $1) (@is_made $2 (str_concat "io_" (@hat $1)))) (@has (@split_words $0) $1)) $0 (@j3 $0 " " $1))
 
 ; ---- failures that say more, for the search for calls ----
 ; Without tests a program looks for calls itself. Then each part of a condition fails on its own, and the text of the failure ends with a mark, \0, that says
@@ -2979,13 +3036,21 @@ fn al_shapeds(St [S] I I S)->S eff(diverge):(if (>= $2 (list_len $1)) $4 (@al_sh
 fn al_field([S] S S)->[S]:(list_push $0 (@fvar $2 $1))
 fn al_fields(St S)->[S]:(fold (@drop (get_or (.2 $0) $1 (list_new S)) 1) (list_new S) @al_field $1)
 ; in the first compilation: node $1 has the type of $0
-fn al_noted(Ex I)->Ex:(let ((s (.0 $0)) (k (str_concat "\0~n" (@n2s $1))) (o (get_or (.4 s) k (tup (.2 $0) (.2 $0))))) (tup (tup (.0 s) (.1 s) (.2 s) (.3 s) (map_put (.4 s) k (tup (.2 $0) (.1 o))) (.5 s) (.6 s) (.7 s)) (.1 $0) (.2 $0)))
+fn al_noted(Ex I)->Ex:(let ((s (.0 $0)) (k (str_concat "\0~n" (@n2s $1))) (o (get_or (.4 s) k (tup "" "")))) (if (| (== (.0 o) (.2 $0)) (@has (@l_split (.1 o) "\n") (.2 $0))) $0 (tup (tup (.0 s) (.1 s) (.2 s) (.3 s) (map_put (.4 s) k (tup (.2 $0) (if (== (.1 o) "") (.2 $0) (@j3 (.1 o) "\n" (.2 $0))))) (.5 s) (.6 s) (.7 s)) (.1 $0) (.2 $0))))
 ; its result: the shape of each of the first $1 nodes, "-" if it has none
 fn al_told(St I I [S])->[S] eff(diverge):
-  (if (>= $2 $1) $3 (let ((v (get_or (.4 $0) (str_concat "\0~n" (@n2s $2)) (tup "" ""))) (a (if (== (.0 v) "") "-" (@al_shaped $0 (.0 v) 5))) (b (if (== (.0 v) (.1 v)) a (@al_shaped $0 (.1 v) 5)))) (@al_told $0 $1 (+ $2 1) (list_push $3 (if (@sh_can a 0 99) a b)))))
+  (if (>= $2 $1) $3 (let ((v (.1 (get_or (.4 $0) (str_concat "\0~n" (@n2s $2)) (tup "" "")))) (a (if (== v "") "-" (@al_told1 $0 (@l_split v "\n") 0 "I")))) (@al_told $0 $1 (+ $2 1) (list_push $3 (if (>= (@l_find a "-") 0) "-" a)))))
+fn al_told1(St [S] I S)->S eff(diverge):(if (>= $2 (list_len $1)) $3 (@al_told1 $0 $1 (+ $2 1) (@sh_join $3 (@al_shaped $0 (get_or $1 $2 "I") 5) 99)))
+; a shape that can all that $0 and $1 can, "-" in it where they don't go together
+fn sh_join(S S I)->S ~ $2:
+  (let ((a (@tparts $0)) (b (@tparts $1)) (h (@sh_head $0)) (r (str_concat (@sh_join1 a b 1 (- $2 1)) (if (== h "[") "]" (if (== h "{") "}" ")")))))
+    (if (<= $2 0) "-" (if (| (== $0 $1) (== $1 "I")) $0 (if (== $0 "I") $1 (if (| (!= h (@sh_head $1)) (!= (list_len a) (list_len b))) "-" (@j3 (if (== h "[") "[" (if (== h "{") "{" "(")) (if (== h "[") (@cut (str_to_bytes r) 1 (str_len r)) (if (== h "{") (@cut (str_to_bytes r) 1 (str_len r)) (str_concat h r))) ""))))))
+fn sh_join1([S] [S] I I)->S ~ $3:(if (| (<= $3 0) (>= $2 (list_len $0))) "" (@j3 " " (@sh_join (get_or $0 $2 "I") (get_or $1 $2 "I") (- $3 1)) (@sh_join1 $0 $1 (+ $2 1) (- $3 1))))
 fn al_shape_nd([Nd] S)->[Nd]:(list_push $0 (tup "shape" (if (== $1 "-") "" $1) (list_new I) 0))
 ; the nodes with the shapes $1
 fn al_with_shapes([Nd] S)->[Nd]:(let ((o (@node0 $0 1))) (fold (@split_words $1) (@set_nd $0 1 (tup (.0 o) (.1 o) (.2 o) (list_len $0))) @al_shape_nd))
+fn al_no_self([Nd])->[Nd]:(fold (range 0 (list_len $0)) $0 @al_no_self1)
+fn al_no_self1([Nd] I)->[Nd]:(let ((n (@node0 $0 $1)) (v (@node0 $0 (get_or (.2 n) 0 -1)))) (if (& (& (== (.0 n) "let") (== (.0 v) "name")) (& (== (.1 v) (.1 n)) (== (list_len (.2 v)) 0))) (@set_nd $0 $1 (tup "block" "" (list_new I) (.3 n))) $0))
 ; ---- places ----
 ; the steps from the variable to the place $1, the first one last; false if it isn't a plain place
 fn al_steps([Nd] I I)->(* [I] B) ~ $2:
@@ -3003,13 +3068,19 @@ fn al_leads([Nd] I I)->B:
   (let ((a (.0 (@al_steps $0 $1 99))) (b (.0 (@al_steps $0 $2 99))) (n (@l_min2 (list_len a) (list_len b)))) (& (== (@place $0 $1) (@place $0 $2)) (fold (range 0 n) true @al_same1 $0 a b)))
 ; is the value of the statement $1 what its place holds, changed in place
 fn al_self([Nd] Nd)->B:(let ((v (@node0 $0 (get_or (.2 $1) 1 -1))) (q (get_or (.2 $1) 0 -1))) (| (| (== (list_len (.2 $1)) 3) (& (== (.0 v) "name") (@al_back (.1 v)))) (& (| (== (.0 v) "call") (== (.0 v) "bin")) (== (get_or (.2 v) 0 -1) q))))
+; what the value $2 brings to the place $1: of `m[k] = m.get(k, d)` it is d
+fn al_default([Nd] I I)->I:
+  (let ((v (@node0 $0 $2)) (q (@node0 $0 $1)) (a (get_or (.2 q) 0 -1)) (b (get_or (.2 q) 1 -1)) (x (get_or (.2 v) 0 -1)) (y (get_or (.2 v) 1 -1)))
+    (if (if (& (== (.0 v) "call") (& (== (.0 q) "idx") (@has (list S "get" "get^") (.1 v)))) (if (@al_alike $0 a x) (@al_alike $0 b y) false) false) (get_or (.2 v) 2 -1) $2))
+; the same expression, and no function is asked twice
+fn al_alike([Nd] I I)->B:(if (== $1 $2) true (let ((a (@al_src $0 $1 99))) (if (== a (@al_src $0 $2 99)) (< (@l_find a "?") 0) false)))
 ; does statement $1 change the value at the place $2 in place: 0 no, 1 yes, 2 it depends on its type
 fn al_touch([Nd] I I)->I:
   (let ((n (@node0 $0 $1)) (q (get_or (.2 n) 0 -1)) (w (.0 n)) (v (@node0 $0 (get_or (.2 n) 1 -1))))
-    (if (== w "let") (if (== (.1 n) (@place $0 $2)) (if (@al_from_call $0 n) (if (== (@al_depth $0 $2) 0) 1 2) 0) 0)
+    (if (== w "let") (if (== (.1 n) (@place $0 $2)) (if (@al_from_call $0 n) (if (== (@al_depth $0 $2) 0) 1 (if (> (@al_depth $0 $2) (@al_below (@node0 $0 q))) 0 2)) 0) 0)
       (if (! (| (== w "set") (== w "aug"))) 0 (if (! (@al_leads $0 q $2)) 0
         (let ((d (@al_depth $0 q)) (k (@al_depth $0 $2)))
-          (if (== w "set") (if (| (> d k) (& (== d k) (| (@al_self $0 n) (== (.0 (@node0 $0 q)) "name")))) 1 (if (& (< d k) (& (== (.0 v) "name") (@al_back (.1 v)))) 2 0))
+          (if (== w "set") (if (| (> d k) (& (== d k) (| (@al_self $0 n) (== (.0 (@node0 $0 q)) "name")))) 1 (if (& (< d k) (& (== (.0 v) "name") (@al_back (.1 v)))) (if (> k (+ d (@al_below v))) 0 2) 0))
             (if (> d k) 1 (if (< d k) 0 (if (| (== (list_len (.2 n)) 3) (@al_new $0 (get_or (.2 n) 1 -1) 50)) 1 (if (@has (list S "+" "|" "-" "&" "^") (.1 n)) (if (@sh_grows (@al_shape0 $0 q)) 1 0) 0))))))))))
 fn al_touched(B I [Nd] I I)->B:(if $0 true (let ((t (@al_touch $2 $1 $3))) (| (== t 1) (& (== t 2) (== $4 2)))))
 ; ---- which statements come later ----
@@ -3032,7 +3103,7 @@ fn al_has_step(B I [Nd] S)->B:(| $0 (== (@al_step $2 $1) $3))
 fn al_only([Nd] I I I)->[Nd] eff(diverge):(let ((r (@al_round_name $0 $1 $2))) (fold (@nodes_of $0 (@al_body $0 $1)) $0 @al_changes $0 $2 (@place $0 $2) $3 r))
 fn al_changes([Nd] I [Nd] I S I S)->[Nd]:
   (let ((n (@node0 $2 $1)) (own (& (!= $6 "") (& (| (== (.0 n) "set") (== (.0 n) "aug")) (fold (.0 (@al_steps $2 (get_or (.2 n) 0 -1) 99)) false @al_has_step $2 (str_concat "$" $6))))) (v (@nd $0 "name" (if own $6 $4) (list_new I) 0 (.3 n))))
-    (if (@al_touched false $1 $2 $3 $5) (@set_nd (.0 v) $1 (tup "expr" "" (list I (.2 v)) (.3 n))) (if (& (== (.0 n) "name") (| (== (.1 n) $4) (& (!= $6 "") (== (.1 n) $6)))) (@set_nd $0 $1 (tup "name" "?1" (.2 n) (.3 n))) $0)))
+    (if (@al_touched false $1 $2 $3 $5) (@set_nd (.0 v) $1 (tup "expr" "" (list I (.2 v)) (.3 n))) (if (@al_from_call $2 n) (@set_nd $0 $1 (tup "let" "?1" (.2 n) (.3 n))) (if (& (== (.0 n) "name") (| (== (.1 n) $4) (& (!= $6 "") (== (.1 n) $6)))) (@set_nd $0 $1 (tup "name" "?1" (.2 n) (.3 n))) $0))))
 fn al_chg([Nd] I I I I I)->B eff(diverge):(if (fold (@nodes_of $0 (@al_body $0 $1)) false @al_touched $0 $4 $5) (let ((ns (@al_only $0 $1 $4 $5)) (r (@al_round_name $0 $1 $4))) (if (@al_reads ns $1 $2 $3 (@place $0 $4)) true (if (== r "") false (@al_reads ns $1 $2 $3 r)))) false)
 ; is the place $4 changed before the variable $6 gets another value: until then the two hold one value
 fn al_while([Nd] I I I I I S)->B eff(diverge):(let ((w (@place $0 $4)) (ns (@al_only $0 $1 $4 $5))) (if (== w $6) true (@al_reads (fold (@nodes_of ns (@al_body ns $1)) ns @al_other_name w $6 (@al_round_name $0 $1 $4)) $1 $2 $3 $6)))
@@ -3073,7 +3144,7 @@ fn al_links1([Nd] I I I)->Ls eff(diverge):
         ("cutout" (@al_shell (@al_links $0 $1 a f) ln))
         (("list" "tup" "map") (@al_boxed (@al_each_link $0 $1 ks 0 f (list_new Lk)) 1))
         (("comp" "comps") (@al_mapped $0 $1 w a b f ln))
-        ("call" (@al_call $0 $1 $2 f))
+        ("call" (if (== w "_given^") (@al_links $0 $1 a f) (@al_call $0 $1 $2 f)))
         (_ (@al_none $0))))))
 ; the value of a call that gave back changed arguments too stands in p__N_0
 fn al_given([Nd] I S [I] I I)->Ls eff(diverge):
@@ -3088,22 +3159,46 @@ fn al_moved_all([Nd] [Nm] [Lk] [Lk] I [Lk] I)->Ls eff(diverge):
 fn al_way(I Nm S)->I:(if (== (.0 $1) $2) (list_len (.1 $1)) $0)
 fn al_calls_all([Nd] I [I] I I)->Ls eff(diverge):(@al_boxed (@al_each_link $0 $1 $2 0 $3 (list_new Lk)) $4)
 fn al_call([Nd] I I I)->Ls eff(diverge):
-  (let ((n (@node0 $0 $2)) (w (.1 n)) (ks (.2 n)) (f $3) (a (get_or ks 0 -1)) (b (get_or ks 1 -1)) (l (@node0 $0 b)) (ln (.3 n)) (one (| (== (list_len ks) 1) (| (== (.0 l) "lam") (== (.0 l) "kw")))) (g (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" w))) (c0 (@bat (str_to_bytes w) 0)))
+  (let ((n (@node0 $0 $2)) (w (.1 n)) (ks (.2 n)) (f $3) (a0 (get_or ks 0 -1)) (b0 (get_or ks 1 -1)) (sw (& (& (| (== w "map") (== w "filter")) (== (list_len ks) 2)) (let ((o (@node0 $0 a0))) (| (== (.0 o) "lam") (| (== (.1 o) "none") (>= (@al_mark $0 (str_concat "\0g" (.1 o))) 0)))))) (a (if sw b0 a0)) (b (if sw a0 b0)) (l (@node0 $0 b)) (ln (.3 n)) (one (| (== (list_len ks) 1) (| (== (.0 l) "lam") (== (.0 l) "kw")))) (g (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" w))) (c0 (@bat (str_to_bytes w) 0)))
     (if (>= g 0) (@al_applied $0 $1 ks (.2 (@node0 $0 g)) 0 (list_new Lk) f)
       (case w
         (("min" "max") (if one (@al_el (@al_links $0 $1 a f) -1 ln) (@al_loose (@al_each_link $0 $1 ks 0 f (list_new Lk)))))
         (("next" "first" "get" "get^" "setdefault") (let ((x (if (& (@al_is_place $0 a) (! (@has (list S "next" "first") w))) (let ((i (@nd $0 "idx" "" (list I a b) 0 ln))) (tup (.0 i) (list Lk (tup (.2 i) 0 0)))) (@al_el (@al_links $0 $1 a f) -1 ln))) (d (@al_links (.0 x) $1 (get_or ks (if (@has (list S "next" "first") w) 1 2) -1) f))) (@al_loose (tup (.0 d) (@cat (.1 x) (.1 d))))))
-        (("sorted" "sort" "rev" "reversed" "list" "list^" "_all^" "keep" "keep^" "filter" "values" "vals" "copy" "dict" "dict^" "tuple" "deque" "islice" "takewhile" "dropwhile") (@al_shell (@al_links $0 $1 a f) ln))
+        (("sorted" "sort" "rev" "reversed" "list" "list^" "_all^" "keep" "keep^" "filter" "values" "vals" "copy" "tuple" "deque" "islice" "takewhile" "dropwhile" "_set^") (@al_shell (@al_links $0 $1 a f) ln))
+        (("dict" "dict^") (let ((l1 (@al_links $0 $1 a f))) (if (== (@sh_head (@al_shape (.0 l1) $1 a 9)) "{") (@al_shell l1 ln) (@al_boxed (@al_el (@al_el l1 -1 ln) 1 ln) 1))))
         (("enumerate" "items" "pairs" "pairs^" "zip") (@al_boxed (@al_shell (@al_calls_all $0 $1 ks f 0) ln) 1))
         (("map" "map^") (if (== (.0 l) "lam") (@al_mapped $0 $1 (.1 l) (get_or (.2 l) 0 -1) a f ln) (@al_shell (@al_links $0 $1 a f) ln)))
         (("flat" "flat^" "chain") (@al_shell (@al_el (@al_links $0 $1 a f) -1 ln) ln))
+        (("last^" "popn^" "pop1^") (@al_popped $0 $1 a ln))
         (("group" "groupby") (@al_boxed (@al_shell (@al_links $0 $1 a f) ln) 1))
         (_ (if (& (>= c0 65) (<= c0 90)) (@al_calls_all $0 $1 ks f 1) (@al_none $0))))))
+; the element that is taken out of $2 has nothing more to do with $2, but with what was put in. What was put in may have been taken out: `q.append(q.pop(0))`, so that isn't followed again
+fn al_popped([Nd] I I I)->Ls eff(diverge):
+  (let ((us (@nodes_of $0 (@al_body $0 $1))) (r (@place $0 $2)) (l (@al_loose (@al_links (fold us $0 @al_hidden "^" "?") $1 $2 9))) (c (@al_chain (.0 l) $1 (.1 l) 0 3 (list_new Lk))) (e (@al_el c -1 $3)) (o (@nd (.0 e) "name" "\0out" (list_new I) 0 $3)) (f (@al_fed (.0 o) $1 us 0 r $3 (if (>= (@al_index (@al_params $0 $1) 0 r) 0) (list_push (.1 e) (tup (.2 o) 0 0)) (.1 e))))
+    (z (@al_handed (.0 f) $1 us (.1 f) 0 (list_new Lk))))
+    (tup (fold us (.0 z) @al_hidden "?" "^") (.1 z)))
+; the links $3, but where one is a variable that hands on all it has, what it had from others
+fn al_handed([Nd] I [I] [Lk] I [Lk])->Ls eff(diverge):
+  (match (list_get $3 $4) ((_) (tup $0 $5)) ((l) (let ((v (@place $0 (.0 l))) (r (if (if (| (> (@al_depth $0 (.0 l)) 0) (@al_own $0 $1 v)) true (@al_stays $0 $1 $2 0 (.0 l) v)) (tup $0 (list Lk l)) (let ((c (@al_chain $0 $1 (list Lk l) 0 3 (list_new Lk)))) c))))
+    (@al_handed (.0 r) $1 $2 $3 (+ $4 1) (@cat $5 (.1 r))))))
+; a statement of $2 hands $4, the variable $5, on, and it is read again later, or a function keeps it
+fn al_stays([Nd] I [I] I I S)->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((k (get_or $2 $3 -1)) (n (@node0 $0 k)) (bind (@has (list S "let" "des" "for") (.0 n))) (c (@node0 $0 (get_or (.2 n) 0 -1))))
+    (if (if bind (@al_from_call $0 n) (! (@has (list S "set" "aug") (.0 n)))) (@al_stays $0 $1 $2 (+ $3 1) $4 $5)
+      (let ((l (if bind (@al_links $0 $1 (get_or (.2 n) 0 -1) 9) (@al_what $0 $1 n)))) (if (if (if (fold (.1 l) false @al_hits (.0 l) (list I $4)) (@al_past $0 $1 k $5) false) true (if (== (.0 c) "call") (if (> (list_len (@al_mark_of $0 (str_concat "\0k" (.1 c)))) 0) (fold (.2 c) false @al_has_place $0 $5) false) false)) true (@al_stays $0 $1 $2 (+ $3 1) $4 $5))))))
+fn al_has_place(B I [Nd] S)->B:(| $0 (== (@place $2 $1) $3))
+fn al_hidden([Nd] I S S)->[Nd]:(let ((n (@node0 $0 $1))) (if (& (== (.0 n) "call") (@has (list S (str_concat "last" $2) (str_concat "popn" $2) (str_concat "pop1" $2)) (.1 n))) (@set_nd $0 $1 (tup "call" (str_concat (@cut (str_to_bytes (.1 n)) 0 4) $3) (.2 n) (.3 n))) $0))
+; $6 and what the statements $2 put into parts of the variable $4
+fn al_fed([Nd] I [I] I S I [Lk])->Ls eff(diverge):
+  (if (| (== $4 "") (>= $3 (list_len $2))) (tup $0 $6) (let ((n (@node0 $0 (get_or $2 $3 -1))) (b0 (get_or (.2 n) 1 -1)) (set (== (.0 n) "set")) (puts (if set (@al_puts $0 b0) false)))
+    (if (| (! (| set (== (.0 n) "aug"))) (| (!= (@place $0 (get_or (.2 n) 0 -1)) $4) (if puts false (& set (@al_self $0 n))))) (@al_fed $0 $1 $2 (+ $3 1) $4 $5 $6)
+      (let ((ks (.2 (@node0 $0 b0))) (l (@al_links $0 $1 (if puts (get_or ks (- (list_len ks) 1) -1) b0) 9)) (e (@al_loose (if set l (@al_el l -1 $5))))) (@al_fed (.0 e) $1 $2 (+ $3 1) $4 $5 (fold (.1 e) $6 @al_fed1 (.0 e) $4))))))
+fn al_fed1([Lk] Lk [Nd] S)->[Lk]:(if (| (> (list_len $0) 30) (== (@place $2 (.0 $1)) $3)) $0 (list_push $0 $1))
 fn al_gives(I I [Nd] S)->I:(if (== (.1 (@node0 $2 $1)) $3) $1 $0)
 ; what the function gives back of its arguments $2, as written down in $3: which one, how deep in it, exactly that one, how deep in the value
 fn al_applied([Nd] I [I] [I] I [Lk] I)->Ls eff(diverge):
   (if (>= $4 (list_len $3)) (tup $0 $5)
-    (let ((i (get_or $3 $4 -1)) (a (get_or $2 i -1)) (e (if (== (.0 (@node0 $0 a)) "kw") -1 a)) (x (@al_links $0 $1 e $6)) (y (if (== (get_or $3 (+ $4 2) 0) 1) x (@al_boxed (@al_els x (get_or $3 (+ $4 1) 0) (.3 (@node0 $0 e))) (get_or $3 (+ $4 3) 0)))) (z (@al_named (.0 y) $1 $2 i 0 (.1 y) $6)))
+    (let ((i (get_or $3 $4 -1)) (a (get_or $2 i -1)) (e (if (== (.0 (@node0 $0 a)) "kw") -1 a)) (o (@nd $0 "name" "\0out" (list_new I) 0 0)) (x (if (== i -7) (tup (.0 o) (list Lk (tup (.2 o) 0 0))) (@al_links $0 $1 e $6))) (y (if (== (get_or $3 (+ $4 2) 0) 1) x (@al_boxed (@al_els x (get_or $3 (+ $4 1) 0) (.3 (@node0 $0 e))) (get_or $3 (+ $4 3) 0)))) (z (@al_named (.0 y) $1 $2 i 0 (.1 y) $6)))
       (@al_applied (.0 z) $1 $2 $3 (+ $4 4) (@cat $5 (.1 z)) $6)))
 ; an argument with a name may be the one
 fn al_named([Nd] I [I] I I [Lk] I)->Ls eff(diverge):
@@ -3123,7 +3218,7 @@ fn al_index([S] I S)->I ~ (- (list_len $0) $1):(if (>= $1 (list_len $0)) -1 (if 
 fn al_params([Nd] I)->[S]:(@drop (@split_words (.1 (@node0 $0 $1))) 1)
 ; the place $2 of function $1 goes back to these parameters; $3: more steps, $4: how deep in the value, $5 fuel
 fn al_from([Nd] I S I I I I [I])->[I] eff(diverge):
-  (let ((i (@al_index (@al_params $0 $1) 0 $2)) (e (if (& (== $3 0) (== $4 0)) $6 0)) (r (if (>= i 0) (@al_four $7 0 i (@l_min2 $3 3) e (@l_min2 $4 3)) $7))) (if (| (<= $5 0) (> (list_len $7) 40)) r (@al_from1 $0 $1 $2 $3 $4 $5 (@nodes_of $0 (@al_body $0 $1)) 0 r)))
+  (let ((i (@al_index (@al_params $0 $1) 0 $2)) (e (if (& (== $3 0) (== $4 0)) $6 0)) (r (if (>= i 0) (@al_four $7 0 i (@l_min2 $3 3) e (@l_min2 $4 3)) (if (| (== $2 "\0out") (@al_outer $0 $1 $2)) (@al_four $7 0 -7 (@l_min2 $3 3) 0 (@l_min2 $4 3)) $7)))) (if (| (<= $5 0) (> (list_len $7) 40)) r (@al_from1 $0 $1 $2 $3 $4 $5 (@nodes_of $0 (@al_body $0 $1)) 0 r)))
 fn al_four([I] I I I I I)->[I] ~ (- (list_len $0) $1):
   (if (>= $1 (list_len $0)) (list_push (list_push (list_push (list_push $0 $2) $3) $4) $5) (if (& (& (== (get_or $0 $1 -1) $2) (== (get_or $0 (+ $1 1) -1) $3)) (& (== (get_or $0 (+ $1 2) -1) $4) (== (get_or $0 (+ $1 3) -1) $5))) $0 (@al_four $0 (+ $1 4) $2 $3 $4 $5)))
 fn al_from1([Nd] I S I I I [I] I [I])->[I] eff(diverge):
@@ -3144,13 +3239,76 @@ fn al_sum([Nd] S I)->[Nd] eff(diverge):
 fn al_sums([Nd] [S] I {S I} I)->[Nd] eff(diverge):(if (>= $2 (list_len $1)) (if (<= $4 0) $0 (@al_sums $0 $1 0 $3 (- $4 1))) (let ((f (get_or $1 $2 ""))) (@al_sums (@al_sum $0 f (get_or $3 f -1)) $1 (+ $2 1) $3 $4)))
 ; ---- does it matter that two places hold one value ----
 ; does the variable $2 of function $1 hold what others can reach too: a parameter, a constant, a part of another value
-fn al_tied([Nd] I S)->B eff(diverge):(if (| (>= (@al_index (@al_params $0 $1) 0 $2) 0) (>= (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" $2)) 0)) true (@al_tied1 $0 $1 $2 (@nodes_of $0 (@al_body $0 $1)) 0))
+fn al_tied([Nd] I S)->B eff(diverge):(if (| (== $2 "\0out") (| (>= (@al_index (@al_params $0 $1) 0 $2) 0) (>= (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" $2)) 0))) true (@al_tied1 $0 $1 $2 (@nodes_of $0 (@al_body $0 $1)) 0))
+; is the name $2 in function $1 a value that stands outside of it
+fn al_outer([Nd] I S)->B eff(diverge):
+  (& (& (>= (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" $2)) 0) (< (@al_index (@al_params $0 $1) 0 $2) 0)) (! (fold (@nodes_of $0 (@al_body $0 $1)) false @al_binds1 $0 $2)))
 fn al_tied1([Nd] I S [I] I)->B eff(diverge):(if (>= $4 (list_len $3)) false (let ((k (get_or $3 $4 -1)) (l (if (@al_binds $0 k $2) (@al_bound $0 $1 k $2) (@al_none $0)))) (if (fold (.1 l) false @al_other (.0 l) $2) true (@al_tied1 $0 $1 $2 $3 (+ $4 1)))))
 fn al_other(B Lk [Nd] S)->B:(| $0 (!= (@place $2 (.0 $1)) $3))
+; the links that the names in $2 have from where they got their values, three steps far: `for row in g` and `x = row` make x a part of g
+fn al_chain([Nd] I [Lk] I I [Lk])->Ls eff(diverge):(let ((r (@al_chain2 $0 $1 $2 0))) (tup (.0 r) (@cat $5 (@drop (.1 r) (list_len $2)))))
+; each origin once
+fn al_chain2([Nd] I [Lk] I)->Ls eff(diverge):
+  (if (| (>= $3 (list_len $2)) (> $3 40)) (tup $0 $2) (let ((l (get_or $2 $3 (tup -1 0 0))) (r (@al_chain1 $0 $1 l (@place $0 (.0 l)) (@nodes_of $0 (@al_body $0 $1)) 0 (list_new Lk)))) (@al_chain2 (.0 r) $1 (fold (.1 r) $2 @al_fresh (.0 r)) (+ $3 1))))
+fn al_fresh([Lk] Lk [Nd])->[Lk]:(if (fold $0 false @al_same_link $1 (@al_whole $2 (.0 $1)) $2) $0 (list_push $0 $1))
+fn al_same_link(B Lk Lk S [Nd])->B:(if $0 true (if (== (.2 $1) (.2 $2)) (== (@al_whole $4 (.0 $1)) $3) false))
+fn al_whole([Nd] I)->S:(fold (.0 (@al_steps $0 $1 99)) (@place $0 $1) @al_whole1 $0)
+fn al_whole1(S I [Nd])->S:(@j3 $0 " " (@al_step $2 $1))
+fn al_chain1([Nd] I Lk S [I] I [Lk])->Ls eff(diverge):
+  (if (>= $5 (list_len $4)) (tup $0 $6) (let ((k (get_or $4 $5 -1)) (b (if (@al_binds $0 k $3) (@al_bound $0 $1 k $3) (@al_none $0))))
+    (if (! (fold (.1 b) false @al_other (.0 b) $3)) (@al_chain1 $0 $1 $2 $3 $4 (+ $5 1) $6) (let ((y (@al_loose (@al_boxed (@al_els b (@al_depth (.0 b) (.0 $2)) 0) (.2 $2))))) (@al_chain1 (.0 y) $1 $2 $3 $4 (+ $5 1) (@al_unlikes (.0 y) $1 (.1 y) 0 $3 $6))))))
+; $6 and the other names of what $5 and $6 lead to, where $4 is changed later: `a = g[0]; b = g[0]; g[0] = []; b.append(1)` changes a
+fn al_kin([Nd] I I I I [Lk] [Lk])->Ls eff(diverge):
+  (let ((q (@al_took $0 $1 (get_or (.2 (@node0 $0 $2)) (- $3 1) -1) 3)) (e (if (< q 0) (tup $0 0 0) (@al_deeper $0 q 1))) (bs (if (< q 0) (@cat $5 $6) (list_push (@cat $5 $6) (tup (.2 e) 0 0)))))
+    (if (if (== (list_len bs) 0) true (! (@al_chg $0 $1 $2 $3 $4 2))) (tup $0 $6) (@al_kin_more (.0 e) $1 (@place $0 $4) (fold bs (list_new Lk) @al_strange (.0 e) $4) (@nodes_of $0 (@al_body $0 $1)) 4 $6 (if (< q 0) "" (if (@has (@al_twin_vars $0 $1 (list_new S) true 9) (@place $0 q)) "" (@al_whole $0 q))))))
+; the list that the statement $2 takes a value out of
+fn al_took([Nd] I I I)->I eff(diverge):
+  (let ((n (@node0 $0 $2)) (v (@node0 $0 (get_or (.2 n) 0 -1)))) (if (| (<= $3 0) (! (| (== (.0 n) "let") (== (.0 n) "des")))) -1
+    (if (& (== (.0 v) "call") (@has (list S "last^" "popn^" "pop1^") (.1 v))) (get_or (.2 v) 0 -1) (if (& (== (.0 v) "name") (== (@cut (str_to_bytes (.1 v)) 0 2) "_t")) (@al_took1 $0 $1 (.1 v) (@nodes_of $0 (@al_body $0 $1)) 0 $3) -1))))
+fn al_took1([Nd] I S [I] I I)->I eff(diverge):
+  (if (>= $4 (list_len $3)) -1 (let ((k (get_or $3 $4 -1)) (r (if (if (| (== (.0 (@node0 $0 k)) "let") (== (.0 (@node0 $0 k)) "des")) (@al_binds $0 k $2) false) (@al_took $0 $1 k (- $5 1)) -1))) (if (>= r 0) r (@al_took1 $0 $1 $2 $3 (+ $4 1) $5))))
+; other names of the place $4 itself are looked at where they come about; a name may lead to what it stood for before
+fn al_strange([Lk] Lk [Nd] I)->[Lk]:(if (if (> (@al_depth $2 $3) 0) (@al_leads $2 (.0 $1) $3) false) $0 (list_push $0 $1))
+; the links of what the statement $2 puts into its place; a place that is only brought up to date gets nothing
+fn al_what([Nd] I Nd)->Ls eff(diverge):
+  (let ((b (get_or (.2 $2) 1 -1)) (ks (.2 (@node0 $0 b))) (set (== (.0 $2) "set")))
+    (if (if set (@al_puts $0 b) false) (@al_boxed (@al_links $0 $1 (get_or ks (- (list_len ks) 1) -1) 9) 1) (if (& set (@al_self $0 $2)) (@al_none $0) (let ((l (@al_links $0 $1 b 9))) (if set (tup (.0 l) (fold (.1 l) (list_new Lk) @al_moved_on (.0 l) (@al_whole $0 (get_or (.2 $2) 0 -1)))) l)))))
+; not the place itself: m[k] = m.get(k, {})
+fn al_moved_on([Lk] Lk [Nd] S)->[Lk]:(if (== (@al_whole $2 (.0 $1)) $3) $0 (list_push $0 $1))
+fn al_kin1([Nd] I S [Lk] [I] I [Lk] S)->Ls eff(diverge):
+  (if (| (>= $5 (list_len $4)) (> (list_len $6) 60)) (tup $0 $6) (let ((k (get_or $4 $5 -1)) (n (@node0 $0 k)) (c (@node0 $0 (get_or (.2 n) 0 -1))) (ps (if (& (== (.0 n) "des") (== (.0 c) "call")) (@al_mark_of $0 (str_concat "\0k" (.1 c))) (list_new I))))
+    (if (> (list_len ps) 0) (let ((r (@al_kin_calls $0 $1 $2 $3 (.2 c) ps 0 $6 $7))) (@al_kin1 (.0 r) $1 $2 $3 $4 (+ $5 1) (.1 r) $7))
+    (if (if (@has (list S "set" "aug") (.0 n)) (& (!= (@place $0 (get_or (.2 n) 0 -1)) $2) (!= (@al_whole $0 (get_or (.2 n) 0 -1)) $7)) false) (let ((l (@al_what $0 $1 n)) (r (@al_kin3 (.0 l) (get_or (.2 n) 0 -1) (.1 l) 0 $3 0 $6))) (@al_kin1 (.0 r) $1 $2 $3 $4 (+ $5 1) (.1 r) $7))
+    (if (| (! (@has (list S "let" "des" "for") (.0 n))) (@al_from_call $0 n)) (@al_kin1 $0 $1 $2 $3 $4 (+ $5 1) $6 $7) (let ((r (@al_kin2 $0 $1 $2 $3 k (@al_names (if (== (.1 n) "") "it" (@al_grouped (.1 n))) (list_new I) (list_new Nm) 0) 0 $6))) (@al_kin1 (.0 r) $1 $2 $3 $4 (+ $5 1) (.1 r) $7)))))))
+; again with what was found, at most $5 times
+fn al_kin_more([Nd] I S [Lk] [I] I [Lk] S)->Ls eff(diverge):
+  (let ((r (@al_kin1 $0 $1 $2 $3 $4 0 $6 $7))) (if (| (<= $5 0) (== (list_len (.1 r)) (list_len $6))) r (@al_kin_more (.0 r) $1 $2 (@cat $3 (@drop (.1 r) (list_len $6))) $4 (- $5 1) (.1 r) $7)))
+; the arguments $4 of a call that puts some of them into others: $5 the pairs
+fn al_kin_calls([Nd] I S [Lk] [I] [I] I [Lk] S)->Ls eff(diverge):
+  (match (list_get $5 $6) ((_) (tup $0 $7)) ((k) (let ((i (sdiv_or k 100 0)) (a (get_or $4 i -1)))
+    (if (| (@has (list S "" $2) (@place $0 a)) (== (@al_whole $0 a) $8)) (@al_kin_calls $0 $1 $2 $3 $4 $5 (+ $6 1) $7 $8) (let ((l (@al_boxed (@al_loose (@al_links $0 $1 (get_or $4 (- k (* i 100)) -1) 9)) 1)) (r (@al_kin3 (.0 l) a (.1 l) 0 $3 0 $7))) (@al_kin_calls (.0 r) $1 $2 $3 $4 $5 (+ $6 1) (.1 r) $8))))))
+fn al_kin2([Nd] I S [Lk] I [Nm] I [Lk])->Ls eff(diverge):
+  (match (list_get $5 $6) ((_) (tup $0 $7)) ((m) (let ((w (.0 m)))
+    (if (| (== w $2) (| (== w "_") (== (@cut (str_to_bytes w) 0 3) "p__"))) (@al_kin2 $0 $1 $2 $3 $4 $5 (+ $6 1) $7) (let ((b (@al_bound $0 $1 $4 w)) (v (@nd (.0 b) "name" w (list_new I) 0 0)) (r (@al_kin3 (.0 v) (.2 v) (.1 b) 0 $3 0 $7))) (@al_kin2 (.0 r) $1 $2 $3 $4 $5 (+ $6 1) (.1 r)))))))
+; the variable $1 has the links $2; $4 are those of the value
+fn al_kin3([Nd] I [Lk] I [Lk] I [Lk])->Ls eff(diverge):
+  (match (list_get $2 $3) ((_) (tup $0 $6)) ((z) (match (list_get $4 $5) ((_) (@al_kin3 $0 $1 $2 (+ $3 1) $4 0 $6)) ((l)
+    (if (! (@al_leads $0 (.0 z) (.0 l))) (@al_kin3 $0 $1 $2 $3 $4 (+ $5 1) $6)
+      (let ((dz (@al_depth $0 (.0 z))) (dl (@al_depth $0 (.0 l))) (x (@al_deeper $0 $1 (+ (.2 z) (@l_max2 0 (- dl dz)))))) (@al_kin3 (.0 x) $1 $2 $3 $4 (+ $5 1) (@al_fresh $6 (tup (.2 x) 0 (+ (.2 l) (@l_max2 0 (- dz dl)))) (.0 x)))))))))
+fn al_unlikes([Nd] I [Lk] I S [Lk])->[Lk] eff(diverge):
+  (match (list_get $2 $3) ((_) $5) ((l) (let ((t (@al_shape $0 $1 (.0 l) 9))) (@al_unlikes $0 $1 $2 (+ $3 1) $4 (if (| (| (== (@place $0 (.0 l)) $4) (> (list_len $5) 30)) (if (== t "") false (! (@sh_can t 0 99)))) $5 (list_push $5 l))))))
 ; the places $4 and $5 hold one value in front of statement $3: 0 it doesn't matter, 1 it does, 2 it does if its type can change; $6: others may reach $4 too
-fn al_need([Nd] I I I I I B)->I eff(diverge):
-  (let ((x (@place $0 $4)) (p (@place $0 $5)) (cx (@al_chg $0 $1 $2 $3 $4 2)) (rp (if cx (if (& (!= x p) (if (@al_reads $0 $1 $2 $3 p) (@al_while $0 $1 $2 $3 $4 2 p) false)) true (@al_tied $0 $1 p)) false)) (cp (if (== x p) false (@al_chg $0 $1 $2 $3 $5 2))) (us (@nodes_of $0 (@al_body $0 $1))) (to (if (& cp $6) (@al_tied $0 $1 x) false)))
+fn al_need0([Nd] I I I I I B)->I eff(diverge):
+  (let ((x (@place $0 $4)) (p (@place $0 $5)) (cx (@al_chg $0 $1 $2 $3 $4 2)) (rp (if cx (if (& (!= x p) (if (@al_reads $0 $1 $2 $3 p) (@al_while $0 $1 $2 $3 $4 2 p) false)) true (@al_own $0 $1 p)) false)) (cp (if (if (== x p) (if $6 (& (== (@al_key $0 $4) (@al_key $0 $5)) (!= (@al_key $0 $4) "?")) true) false) false (@al_chg $0 $1 $2 $3 $5 2))) (us (@nodes_of $0 (@al_body $0 $1))) (to (if (& cp $6) (@al_tied $0 $1 x) false)))
     (if (& rp (@al_chg $0 $1 $2 $3 $4 1)) 1 (if (& cp (& (@al_chg $0 $1 $2 $3 $5 1) (| to (if (@al_after $0 $1 us 0 $5 1 x) (@al_while $0 $1 $2 $3 $5 1 x) false)))) 1 (if (| rp (& cp (| to (if (@al_after $0 $1 us 0 $5 2 x) (@al_while $0 $1 $2 $3 $5 2 x) false)))) 2 0))))
+fn al_need([Nd] I I I I I B)->I eff(diverge):(if (if $6 (& (== (@al_key $0 $4) (@al_key $0 $5)) (!= (@al_key $0 $4) "?")) false) 0 (if (@al_parted $0 $2 $3 (@place $0 $4) $5) 0 (@al_need0 $0 $1 $2 $3 $4 $5 $6)))
+; in the last round, $0 false, a repair counts if it stands already
+fn al_stands(B [Nd] [Nd])->B:(if $0 true (== $1 $2))
+; statement $2 of block $1 comes right behind and puts something else into the place $4, which $3 took its value from
+fn al_parted([Nd] I I S I)->B eff(diverge):
+  (let ((e (get_or (.2 (@node0 $0 $1)) $2 -1))) (if (| (< e 0) (== (@al_depth $0 $4) 0)) false (if (if (== (.0 (@node0 $0 e)) "set") (== (@place $0 (get_or (.2 (@node0 $0 e)) 0 -1)) (@place $0 $4)) false) (@al_clean $0 e $3 $4 (list_new I)) false)))
+; a parameter, or a value of the caller's
+fn al_own([Nd] I S)->B:(| (== $2 "\0out") (| (>= (@al_index (@al_params $0 $1) 0 $2) 0) (>= (fold (.2 (@node0 $0 1)) -1 @al_gives $0 (str_concat "\0g" $2)) 0)))
 ; the place $1 and $2 unknown steps
 fn al_deeper([Nd] I I)->Ps ~ $2:(if (<= $2 0) (tup $0 0 $1) (let ((l (.3 (@node0 $0 $1))) (i (@nd $0 "name" "?" (list_new I) 0 l)) (x (@nd (.0 i) "idx" "" (list I $1 (.2 i)) 0 l))) (@al_deeper (.0 x) (.2 x) (- $2 1))))
 fn al_copy([Nd] I)->Ps eff(diverge):(let ((n (@node0 $0 $1)) (r (@al_copies $0 (.2 n) 0 (list_new I)))) (@nd (.0 r) (.0 n) (.1 n) (.1 r) 0 (.3 n)))
@@ -3204,6 +3362,15 @@ fn al_alias([Nd] I I I S I)->Al eff(diverge):
       (let ((f (@al_fixed $0 $5 in)) (v (@al_copy (.0 f) (.2 f))) (l (@nd (.0 v) "let" $4 (list I (.2 v)) 0 (.3 (@node0 $0 $5)))) (s1 (@al_subs (.0 l) (@first_of ks j) $3 $4 (.2 f)))
             (s2 (if (< j n) (if on s1 (@al_heads s1 e $4 (.2 f))) s1)) (s3 (if on (@al_insert s2 $2 j (.2 l)) s2)))
         (tup (@al_inserts s3 $2 $3 (.1 f) (- (list_len (.1 f)) 1)) 1)))))
+; one of the links $2 starts from a name that is given a place once: the place stands for the name from there on
+fn al_direct([Nd] I [Lk] I)->Al eff(diverge):
+  (match (list_get $2 $3) ((_) (tup $0 0))
+    ((l) (let ((w (@place $0 (.0 l))) (us (@nodes_of $0 (@al_body $0 $1))) (b (fold us -1 @al_let_in $0 w)) (i (if (< b 0) -1 (@al_let_at $0 (.2 (@node0 $0 b)) 0 w))) (v (get_or (.2 (@node0 $0 (get_or (.2 (@node0 $0 b)) i -1))) 0 -1)))
+      (if (if (| (< i 0) (!= (fold us 0 @al_count $0 w) 1)) true (| (! (@al_is_place $0 v)) (== (@place $0 v) w))) (@al_direct $0 $1 $2 (+ $3 1))
+        (let ((r (@al_alias $0 $1 b (+ i 1) w v))) (if (== (.1 r) 1) r (@al_direct $0 $1 $2 (+ $3 1))))))))
+fn al_let_in(I I [Nd] S)->I:(if (& (== (.0 (@node0 $2 $1)) "block") (>= (@al_let_at $2 (.2 (@node0 $2 $1)) 0 $3) 0)) $1 $0)
+fn al_let_at([Nd] [I] I S)->I ~ (- (list_len $1) $2):
+  (if (>= $2 (list_len $1)) -1 (let ((n (@node0 $0 (get_or $1 $2 -1)))) (if (& (== (.0 n) "let") (== (.1 n) $3)) $2 (@al_let_at $0 $1 (+ $2 1) $3))))
 fn al_heads([Nd] I S I)->[Nd] eff(diverge):(let ((n (@node0 $0 $1)) (ks (.2 n))) (if (== (.0 n) "for") (@al_sub $0 (get_or ks 0 -1) $2 $3) (@al_subs $0 ks 0 $2 $3)))
 fn al_inserts([Nd] I I [I] I)->[Nd] eff(diverge):(if (< $4 0) $0 (@al_inserts (@al_insert $0 $1 $2 (get_or $3 $4 -1)) $1 $2 $3 (- $4 1)))
 fn al_always([Nd] I S I B)->Al eff(diverge):
@@ -3237,7 +3404,7 @@ fn al_name([Nd] I I I S Lk B)->Al eff(diverge):
     (if (| (== t 0) (& (== (@al_depth $0 (.0 $5)) 0) (== (@place $0 (.0 $5)) $4))) (tup $0 0) (let ((bk (if (== (.2 $5) 0) (@al_put_back $0 $2 $3 $4 (.0 $5)) (tup $0 2)))) (if (== (.1 bk) 1) bk (if (! (& (== t 1) (& (== (.1 $5) 1) (& (== (.2 $5) 0) (!= (@place $0 (.0 $5)) $4))))) (tup $0 no) (if (if $6 (! (@al_chg (.0 x) $1 $2 $3 (.2 x) 1)) false) (tup $0 no) (let ((r (@al_alias $0 $1 $2 $3 $4 (.0 $5)))) (if (== (.1 r) 1) r (tup $0 no)))))))))
 fn al_named_all([Nd] I I I S [Lk] I B I)->Al eff(diverge):
   (if (>= $6 (list_len $5)) (tup $0 $8) (let ((r (@al_name $0 $1 $2 $3 $4 (get_or $5 $6 (tup -1 0 0)) (| $7 (> (list_len $5) 1))))) (if (== (.1 r) 1) r (@al_named_all $0 $1 $2 $3 $4 $5 (+ $6 1) $7 (if (> (.1 r) $8) (.1 r) $8)))))
-fn al_text([Nd] I)->S:(let ((n (@node0 $0 $1))) (case (.0 n) ("name" (@hat (.1 n))) ("fld" (@j3 (@hat (@place $0 $1)) ".." (.1 n))) (_ (str_concat (@hat (@place $0 $1)) "[..]"))))
+fn al_text([Nd] I)->S:(let ((n (@node0 $0 $1))) (if (== (@place $0 $1) "\0out") "a value that stands outside of the functions" (case (.0 n) ("name" (@hat (.1 n))) ("fld" (@j3 (@hat (@place $0 $1)) ".." (.1 n))) (_ (str_concat (@hat (@place $0 $1)) "[..]")))))
 ; `a, b = b, a` changes places and shares nothing: each value goes to a name of its own, and $3 of the block $1 takes them where one of the others stood
 fn al_key([Nd] I)->S:(if (@al_is_place $0 $1) (fold (.0 (@al_steps $0 $1 99)) (@place $0 $1) @al_key1 $0) "?")
 fn al_key1(S I [Nd])->S:(let ((t (@al_step $2 $1))) (if (| (== $0 "?") (== t "?")) "?" (@j3 $0 " " t)))
@@ -3246,9 +3413,9 @@ fn al_gets([S] I [Nd] [I] I [S])->[S]:
   (let ((n (@node0 $2 (get_or $3 (+ $4 $1) -1))) (set (== (.0 n) "set")) (v (@node0 $2 (get_or (.2 n) (if set 1 0) -1)))) (if (& (| set (== (.0 n) "let")) (& (== (.0 v) "name") (== (.1 v) (get_or $5 $1 "")))) (list_push $0 (if set (@al_key $2 (get_or (.2 n) 0 -1)) (.1 n))) $0))
 fn al_all_in(B S [S])->B:(& $0 (@has $2 $1))
 fn al_plain([Nd] I [I] I)->[Nd]:(let ((n (@node0 $0 (get_or $2 (+ $3 $1) -1))) (i (get_or (.2 n) (if (== (.0 n) "set") 1 0) -1)) (v (@node0 $0 i))) (@set_nd $0 i (tup "name" (.1 v) (list I -1) (.3 v))))
-fn al_swap([Nd] I [I] I)->[Nd] eff(diverge):
+fn al_swap([Nd] I [I] I I)->[Nd] eff(diverge):
   (let ((n (@node0 $0 $1)) (v (@node0 $0 (get_or (.2 n) 0 -1))) (ts (@word_list (.1 n))) (k (list_len ts)) (rs (fold (.2 v) (list_new S) @al_keys $0)) (gs (fold (range 0 k) (list_new S) @al_gets $0 $2 $3 ts)))
-    (if (& (& (== (.0 n) "des") (== (.0 v) "tup")) (& (& (== (list_len rs) k) (== (list_len gs) k)) (& (! (@has rs "?")) (& (fold rs true @al_all_in gs) (fold gs true @al_all_in rs))))) (fold (range 0 k) $0 @al_plain $2 $3) $0))
+    (if (& (& (== (.0 n) "des") (== (.0 v) "tup")) (& (& (== (list_len rs) k) (== (list_len gs) k)) (& (! (@has rs "?")) (& (fold rs true @al_all_in gs) (if (& (fold gs true @al_all_in rs) (fold rs true @al_all_in gs)) (! (@al_known $0 $4 (list_push (@first_of (@drop $2 $3) k) $1) (.2 v) (get_or $2 (+ $3 (- k 1)) -1) (@nodes_of $0 (@al_body $0 $4)) 0)) false))))) (fold (range 0 k) $0 @al_plain $2 $3) $0))
 ; an expression as text, "?" in it if it asks a function
 fn al_src([Nd] I I)->S ~ $2:(let ((n (@node0 $0 $1))) (if (| (<= $2 0) (== (.0 n) "call")) "?" (@al_srcs $0 (.2 n) 0 (- $2 1) (@j5 "(" (.0 n) " " (.1 n) ""))))
 fn al_srcs([Nd] [I] I I S)->S ~ $3:(if (| (<= $3 0) (>= $2 (list_len $1))) (str_concat $4 ")") (@al_srcs $0 $1 (+ $2 1) (- $3 1) (@j3 $4 " " (@al_src $0 (get_or $1 $2 -1) (- $3 1)))))
@@ -3260,14 +3427,41 @@ fn al_alone([Nd] I I)->[Nd] eff(diverge):
 fn al_swap3([Nd] I I I I)->[Nd] eff(diverge):
   (let ((a (@node0 $0 $2)) (b (@node0 $0 $3)) (c (@node0 $0 $4)) (sb (== (.0 b) "set")) (sc (== (.0 c) "set")) (z (list_new I)) (v (@node0 $0 (get_or (.2 c) (if sc 1 0) -1)))
         (x (@al_src $0 (get_or (.2 a) 0 -1) 99)) (x2 (if sb (@al_src $0 (get_or (.2 b) 0 -1) 99) (@j3 "(name " (.1 b) ")"))) (y (@al_src $0 (get_or (.2 b) (if sb 1 0) -1) 99)) (y2 (if sc (@al_src $0 (get_or (.2 c) 0 -1) 99) (@j3 "(name " (.1 c) ")"))))
-    (if (& (& (== (.0 a) "let") (& (| sb (== (.0 b) "let")) (| sc (== (.0 c) "let")))) (& (& (== x x2) (== y y2)) (& (& (== (.0 v) "name") (== (.1 v) (.1 a))) (& (& (< (@l_find x "?") 0) (< (@l_find y "?") 0)) (! (@al_past $0 $1 $4 (.1 a)))))))
+    (if (& (& (== (.0 a) "let") (& (| sb (== (.0 b) "let")) (| sc (== (.0 c) "let")))) (& (& (== x x2) (== y y2)) (& (& (== (.0 v) "name") (== (.1 v) (.1 a))) (& (& (< (@l_find x "?") 0) (< (@l_find y "?") 0)) (if (@al_past $0 $1 $4 (.1 a)) false (! (@al_known $0 $1 (list I $2 $3 $4) (list I (get_or (.2 a) 0 -1) (get_or (.2 b) (if sb 1 0) -1)) $4 (@nodes_of $0 (@al_body $0 $1)) 0)))))))
       (@al_alone (@al_alone (@al_alone $0 $2 0) $3 (if sb 1 0)) $4 (if sc 1 0)) $0))
+; another statement than $2 binds or stores what stands in one of the places $3, and that is still known after the statement $4
+fn al_known([Nd] I [I] [I] I [I] I)->B eff(diverge):
+  (if (>= $6 (list_len $5)) false (let ((k (get_or $5 $6 -1)) (n (@node0 $0 k)) (bind (@has (list S "let" "des" "for") (.0 n))))
+    (if (if (fold $2 false @is_i k) true (! (| bind (@has (list S "set" "aug") (.0 n))))) (@al_known $0 $1 $2 $3 $4 $5 (+ $6 1))
+      (let ((l0 (@al_links $0 $1 (get_or (.2 n) (if bind 0 1) -1) 9)) (c (@al_chain (.0 l0) $1 (.1 l0) 0 3 (list_new Lk))) (l (tup (.0 c) (@cat (.1 l0) (.1 c)))))
+        (if (if (if (@al_puts_by $0 $1 n $3) true (@al_came (.0 l) $1 n bind $3 (.1 l) $4)) true (if (fold (.1 l) false @al_hits (.0 l) $3) (if bind (@al_lives $0 $1 $4 (@al_names (if (== (.1 n) "") "it" (@al_grouped (.1 n))) (list_new I) (list_new Nm) 0) 0) true) false)) true (@al_known $0 $1 $2 $3 $4 $5 (+ $6 1)))))))
+; the statement $2 gives one of the places $4 something of $5 that is still in use after the statement $6
+fn al_came([Nd] I Nd B [I] [Lk] I)->B eff(diverge):
+  (if (== (list_len $5) 0) false (let ((ws (if $3 (fold (@al_names (if (== (.1 $2) "") "it" (@al_grouped (.1 $2))) (list_new I) (list_new Nm) 0) (list_new S) @al_nm) (list S (@place $0 (get_or (.2 $2) 0 -1))))))
+    (if (fold $4 false @al_root_in $0 ws) (let ((c (@al_chain $0 $1 $5 0 3 (list_new Lk)))) (@al_used (.0 c) $1 (@cat $5 (.1 c)) 0 ws $6)) false)))
+fn al_nm([S] Nm)->[S]:(list_push $0 (.0 $1))
+fn al_root_in(B I [Nd] [S])->B:(| $0 (@has $3 (@place $2 $1)))
+fn al_used([Nd] I [Lk] I [S] I)->B eff(diverge):
+  (match (list_get $2 $3) ((_) false) ((l) (let ((w (@place $0 (.0 l)))) (if (if (| (== w "") (@has $4 w)) false (if (@al_own $0 $1 w) true (@al_past $0 $1 $5 w))) true (@al_used $0 $1 $2 (+ $3 1) $4 $5)))))
+; the call of statement $2 puts one of the places $3 into another argument
+fn al_puts_by([Nd] I Nd [I])->B eff(diverge):
+  (let ((c (@node0 $0 (get_or (.2 $2) 0 -1)))) (if (& (== (.0 $2) "des") (== (.0 c) "call")) (@al_puts_by1 $0 $1 (.2 c) (@al_mark_of $0 (str_concat "\0k" (.1 c))) 0 $3) false))
+fn al_puts_by1([Nd] I [I] [I] I [I])->B eff(diverge):
+  (match (list_get $3 $4) ((_) false) ((k) (let ((l (@al_links $0 $1 (get_or $2 (- k (* 100 (sdiv_or k 100 0))) -1) 9))) (if (fold (.1 l) false @al_hits (.0 l) $5) true (@al_puts_by1 $0 $1 $2 $3 (+ $4 1) $5)))))
+fn al_hits(B Lk [Nd] [I])->B:(if $0 true (fold $3 false @al_hit $2 (.0 $1)))
+fn al_hit(B I [Nd] I)->B:(if $0 true (@al_leads $2 $3 $1))
+fn al_lives([Nd] I I [Nm] I)->B eff(diverge):
+  (match (list_get $3 $4) ((_) false) ((m) (if (if (| (== (.0 m) "_") (== (@cut (str_to_bytes (.0 m)) 0 2) "_t")) false (@al_past $0 $1 $2 (.0 m))) true (@al_lives $0 $1 $2 $3 (+ $4 1)))))
 fn al_swaps3([Nd] I [I] I)->[Nd] eff(diverge):(if (>= (+ $3 2) (list_len $2)) $0 (@al_swaps3 (@al_swap3 $0 $1 (get_or $2 $3 -1) (get_or $2 (+ $3 1) -1) (get_or $2 (+ $3 2) -1)) $1 $2 (+ $3 1)))
 fn al_second(S S)->S:(@j5 "'" (@hat $0) "' is a second name for " $1 ", and one of the two is changed later: change it by way of its place, as in g[i].append(x)")
 fn al_later(S)->S:(@j3 "what is put into " $0 " here is changed later under its other name: put it there when it is finished, or change it there")
 ; the program is refused at statement $3 of block $2, in the last round
 fn al_guard([Nd] B I I I S)->[Nd] eff(diverge):
   (if $1 $0 (let ((q (get_or (.2 (@node0 $0 $2)) $3 -1)) (m (@nd $0 "no" $5 (list_new I) 0 (.3 (@node0 $0 (if (< q 0) $4 q))))) (e (@nd (.0 m) "expr" "" (list I (.2 m)) 0 (.3 (@node0 $0 q))))) (@al_insert (.0 e) $2 $3 (.2 e))))
+; the name $5 gets a value with the links $6 in front of statement $4 of block $3: does it matter what those names have from others
+fn al_indirect([Nd] B I I I S [Lk] B)->[Nd] eff(diverge):
+  (let ((c0 (@al_chain $0 $2 $6 0 3 (list_new Lk))) (xk (@nd (.0 c0) "name" $5 (list_new I) 0 0)) (c (if (== $5 "_") c0 (@al_kin (.0 xk) $2 $3 $4 (.2 xk) $6 (.1 c0)))) (r (if (| (== $5 "_") (== (list_len (.1 c)) 0)) (tup $0 0) (@al_named_all (.0 c) $2 $3 $4 $5 (.1 c) 0 true 0))))
+    (case (.1 r) (0 $0) (1 (if $7 $0 (if (@al_stands $1 (.0 r) (.0 c)) (.0 r) (@al_guard (.0 c) $1 $3 (- $4 1) (.0 (get_or (.1 c) 0 (tup -1 0 0))) (@al_second $5 (@al_place_text (.0 c) (.1 c))))))) (_ (let ((m (if $1 (@al_direct (.0 c) $2 $6 0) (tup (.0 c) 0)))) (if (== (.1 m) 1) (.0 m) (@al_guard (.0 c) $1 $3 (- $4 1) (- (.1 r) 2) (@al_second $5 (@al_text (.0 c) (- (.1 r) 2)))))))))
 fn al_place_text([Nd] [Lk])->S:(@al_text $0 (.0 (get_or $1 0 (tup -1 0 0))))
 fn al_path([Nd] I [I] I I)->Ps ~ (- (list_len $2) $3):(if (>= $3 (list_len $2)) (tup $0 0 $1) (let ((i (@nd $0 "int" (@n2s (get_or $2 $3 0)) (list_new I) 0 $4)) (x (@nd (.0 i) "idx" "" (list I $1 (.2 i)) 0 $4))) (@al_path (.0 x) (.2 x) $2 (+ $3 1) $4)))
 type Nm = (* S [I])          ; a name and the way to its part of the value
@@ -3277,27 +3471,27 @@ fn al_grouped(S)->S:(if (> (list_len (@split_words $0)) 1) (@j3 "(" $0 ")") $0)
 ; the names $4 of statement `des`, whose value is $6
 fn al_des([Nd] B I I I [Nm] I I)->[Nd] eff(diverge):
   (if (>= $7 (list_len $5)) $0
-    (let ((m (get_or $5 $7 (tup "" (list_new I)))) (l (@al_down $0 $2 $6 (.1 m) 0)) (r (if (== (.0 m) "_") (tup $0 0) (@al_named_all (.0 l) $2 $3 $4 (.0 m) (.1 l) 0 false 0))))
-      (@al_des (case (.1 r) (0 $0) (1 (.0 r)) (_ (@al_guard (.0 l) $1 $3 (- $4 1) (- (.1 r) 2) (@al_second (.0 m) (@al_place_text (.0 l) (.1 l)))))) $1 $2 $3 (if (& (! $1) (> (.1 r) 1)) (+ $4 1) $4) $5 $6 (+ $7 1))))
+    (let ((m (get_or $5 $7 (tup "" (list_new I)))) (sh (@al_shape0 $0 $6)) (l (if (if (== sh "") false (! (@sh_can (@sh_way sh (.1 m)) 0 99))) (@al_none $0) (@al_down $0 $2 $6 (.1 m) 0))) (r (if (== (.0 m) "_") (tup $0 0) (@al_named_all (.0 l) $2 $3 $4 (.0 m) (.1 l) 0 false 0))) (h (if (== (.1 r) 1) (@al_indirect (.0 l) $1 $2 $3 $4 (.0 m) (.1 l) true) (.0 l))))
+      (@al_des (if (> (list_len h) (list_len (.0 l))) h (case (.1 r) (0 (@al_indirect (.0 l) $1 $2 $3 $4 (.0 m) (.1 l) false)) (1 (if (@al_stands $1 (.0 r) (.0 l)) (.0 r) (@al_guard (.0 l) $1 $3 (- $4 1) $6 (@al_second (.0 m) (@al_place_text (.0 l) (.1 l)))))) (_ (@al_guard (.0 l) $1 $3 (- $4 1) (- (.1 r) 2) (@al_second (.0 m) (@al_place_text (.0 l) (.1 l))))))) $1 $2 $3 (if (& (! $1) (> (.1 r) 1)) (+ $4 1) $4) $5 $6 (+ $7 1))))
 ; $3 of block $2 puts the value $5 into the place $4; $6: behind its last element
 fn al_store([Nd] B I I I I I B)->[Nd] eff(diverge):
-  (let ((v (@node0 $0 $6)) (l0 (@al_links $0 $2 $6 9)) (l (if (& $7 (!= (.0 v) "list")) (@al_shell l0 (.3 v)) l0)) (y (if (& $7 (& (== (.0 v) "list") (== (list_len (.2 v)) 1))) (@node0 $0 (get_or (.2 v) 0 -1)) v)))
-    (@al_store1 (.0 l) $1 $2 $3 $4 $5 $6 $7 (.1 l) 0 (if (& (== (.0 y) "name") (! $7)) (.1 y) (if (& (== (.0 y) "name") (== (.0 v) "list")) (.1 y) "")) $0))
+  (let ((v (@node0 $0 $6)) (l0 (@al_links $0 $2 (@al_default $0 $5 $6) 9)) (l (if (& $7 (!= (.0 v) "list")) (@al_shell l0 (.3 v)) l0)) (y (if (& $7 (& (== (.0 v) "list") (== (list_len (.2 v)) 1))) (@node0 $0 (get_or (.2 v) 0 -1)) v)) (c0 (@al_chain (.0 l) $2 (.1 l) 0 3 (list_new Lk))) (xk (@al_deeper (.0 c0) $5 (if $7 1 0))) (c (@al_kin (.0 xk) $2 $3 (+ $4 1) (.2 xk) (.1 l) (.1 c0))) (f (if (== (list_len (.1 c)) 0) $0 (@al_store1 (.0 c) $1 $2 $3 $4 $5 $6 $7 (.1 c) 0 "" $0))))
+    (if (!= (list_len f) (list_len $0)) f (@al_store1 (.0 l) $1 $2 $3 $4 $5 $6 $7 (.1 l) 0 (if (& (== (.0 y) "name") (& (! $7) (!= (@cut (str_to_bytes (.1 y)) 0 3) "p__"))) (.1 y) (if (& (& (== (.0 y) "name") (== (.0 v) "list")) (!= (@cut (str_to_bytes (.1 y)) 0 3) "p__")) (.1 y) "")) $0)))
 fn al_store1([Nd] B I I I I I B [Lk] I S [Nd])->[Nd] eff(diverge):
   (if (>= $9 (list_len $8)) $11
     (let ((l (get_or $8 $9 (tup -1 0 0))) (x (@al_deeper $0 $5 (.2 l))) (t (@al_need (.0 x) $2 $3 (+ $4 1) (.2 x) (.0 l) true)) (ln (.3 (@node0 $0 $6))) (r (if (& (== t 1) (!= $10 "")) (@al_stored $0 $2 $3 $4 $10 $5 $7 ln) (tup $0 2))))
-      (if (== t 0) (@al_store1 $0 $1 $2 $3 $4 $5 $6 $7 $8 (+ $9 1) $10 $11) (if (== (.1 r) 1) (.0 r) (@al_guard $0 $1 $3 $4 (.0 l) (@al_later (@al_text $0 $5)))))))
+      (if (== t 0) (@al_store1 $0 $1 $2 $3 $4 $5 $6 $7 $8 (+ $9 1) $10 $11) (if (if $1 (== (.1 r) 1) false) (.0 r) (@al_guard $0 $1 $3 $4 (.0 l) (@al_later (@al_text $0 $5)))))))
 fn al_stored([Nd] I I I S I B I)->Al eff(diverge):
   (let ((one (@nd $0 "int" "1" (list_new I) 0 $7)) (ng (@nd (.0 one) "neg" "" (list I (.2 one)) 0 $7)) (l (@nd (.0 ng) "idx" "" (list I $5 (.2 ng)) 0 $7)) (q (if $6 (.2 l) $5)) (r (if (@al_is_place $0 $5) (@al_alias (.0 l) $1 $2 (+ $3 1) $4 q) (tup $0 2)))) (if (== (.1 r) 1) r (@al_always $0 $1 $4 $5 $6)))
 ; the names of a loop: $3 the body, $5 the places of their values, $6 the statement
 fn al_each([Nd] B I I [Nm] I I I B I)->Al eff(diverge):
   (if (>= $5 (list_len $4)) (tup $0 $9)
     (let ((m (get_or $4 $5 (tup "" (list_new I)))) (ln (.3 (@node0 $0 $7))) (q (@al_path $0 $6 (.1 m) 0 ln)) (r (if (| (== (.0 m) "_") (! (@sh_can (@al_shape (.0 q) $2 (.2 q) 9) 0 99))) (tup $0 0) (@al_name (.0 q) $2 $3 0 (.0 m) (tup (.2 q) 1 0) $8))))
-      (@al_each (case (.1 r) (0 $0) (1 (.0 r)) (_ (@al_guard (.0 q) $1 $3 0 (- (.1 r) 2) (@al_second (.0 m) (@al_text $0 $6))))) $1 $2 $3 $4 (+ $5 1) $6 $7 $8 (if (== (.1 r) 1) 1 $9))))
+      (@al_each (case (.1 r) (0 $0) (1 (if (@al_stands $1 (.0 r) (.0 q)) (.0 r) (@al_guard (.0 q) $1 $3 0 $6 (@al_second (.0 m) (@al_text $0 $6))))) (_ (@al_guard (.0 q) $1 $3 0 (- (.1 r) 2) (@al_second (.0 m) (@al_text $0 $6))))) $1 $2 $3 $4 (+ $5 1) $6 $7 $8 (if (== (.1 r) 1) 1 $9))))
 ; the same where only the source of the elements is known
 fn al_each_of([Nd] B I I [Nm] I [Lk] I S)->[Nd] eff(diverge):
   (if (>= $5 (list_len $4)) $0
-    (let ((m (get_or $4 $5 (tup "" (list_new I)))) (ln (.3 (@node0 $0 $7))) (l (@al_loose (@al_els (tup $0 $6) (+ 1 (list_len (.1 m))) ln))) (r (if (| (== (.0 m) "_") (! (@sh_can (@sh_way $8 (.1 m)) 0 99))) (tup $0 0) (@al_named_all (.0 l) $2 $3 0 (.0 m) (.1 l) 0 false 0))))
+    (let ((m (get_or $4 $5 (tup "" (list_new I)))) (ln (.3 (@node0 $0 $7))) (l (@al_loose (@al_els (tup $0 $6) (+ 1 (list_len (.1 m))) ln))) (r (if (| (== (.0 m) "_") (! (@sh_can (@sh_way $8 (.1 m)) 0 99))) (tup $0 0) (let ((xk (@nd (.0 l) "name" (.0 m) (list_new I) 0 0)) (k (@al_kin (.0 xk) $2 $3 0 (.2 xk) (.1 l) (.1 l)))) (@al_named_all (.0 k) $2 $3 0 (.0 m) (.1 k) 0 false 0)))))
       (@al_each_of (if (== (.1 r) 0) $0 (@al_guard (.0 l) $1 $3 0 (- (.1 r) 2) (@al_second (.0 m) (@al_place_text $0 $6)))) $1 $2 $3 $4 (+ $5 1) $6 $7 $8)))
 fn al_loop([Nd] B I I)->[Nd] eff(diverge):
   (let ((n (@node0 $0 $3)) (ln (.3 n)) (xs0 (get_or (.2 n) 0 -1)) (x0 (@node0 $0 xs0)) (xs (if (& (== (.0 x0) "call") (& (@has (list S "list" "_all^" "list^") (.1 x0)) (== (list_len (.2 x0)) 1))) (get_or (.2 x0) 0 -1) xs0)) (x (@node0 $0 xs)) (b (get_or (.2 n) 1 -1)) (w (@al_grouped (.1 n))) (it (if (== w "") "it" w)) (no (list_new I)) (nm (list_new Nm))
@@ -3323,25 +3517,219 @@ fn al_emitted([Nd] B I I I I [Lk] I)->[Nd] eff(diverge):
 fn al_stmt([Nd] B I I I)->[Nd] eff(diverge):
   (let ((s (get_or (.2 (@node0 $0 $3)) $4 -1)) (n (@node0 $0 s)) (w (.1 n)) (a (get_or (.2 n) 0 -1)) (b (get_or (.2 n) 1 -1)) (nx (+ $4 1)))
     (case (.0 n)
-      ("let" (if (@al_from_call $0 n) $0 (let ((l (@al_links $0 $2 a 9)) (r (@al_named_all (.0 l) $2 $3 nx w (.1 l) 0 false 0))) (case (.1 r) (0 $0) (1 (.0 r)) (_ (@al_guard (.0 l) $1 $3 $4 (- (.1 r) 2) (@al_second w (@al_place_text (.0 l) (.1 l)))))))))
-      ("des" (if (& (== (.0 (@node0 $0 a)) "call") (@has (@word_list w) (str_concat (@cut (str_to_bytes (get_or (@word_list w) 0 "")) 0 (- (str_len (get_or (@word_list w) 0 "")) 2)) "_0"))) (if (== (@cut (str_to_bytes w) 0 3) "p__") $0 (@al_des $0 $1 $2 $3 nx (@al_names (@al_grouped w) (list_new I) (list_new Nm) 0) a 0)) (@al_des $0 $1 $2 $3 nx (@al_names (@al_grouped w) (list_new I) (list_new Nm) 0) a 0)))
+      ("let" (if (@al_from_call $0 n) $0 (let ((l (@al_links $0 $2 a 9)) (r (@al_named_all (.0 l) $2 $3 nx w (.1 l) 0 false 0)) (h (if (== (.1 r) 1) (@al_indirect (.0 l) $1 $2 $3 nx w (.1 l) true) (.0 l)))) (if (> (list_len h) (list_len (.0 l))) h (case (.1 r) (0 (@al_indirect (.0 l) $1 $2 $3 nx w (.1 l) false)) (1 (if (@al_stands $1 (.0 r) (.0 l)) (.0 r) (@al_guard (.0 l) $1 $3 $4 a (@al_second w (@al_place_text (.0 l) (.1 l)))))) (_ (@al_guard (.0 l) $1 $3 $4 (- (.1 r) 2) (@al_second w (@al_place_text (.0 l) (.1 l))))))))))
+      ("des" (if (& (== (.0 (@node0 $0 a)) "call") (@has (@word_list w) (str_concat (@cut (str_to_bytes (get_or (@word_list w) 0 "")) 0 (- (str_len (get_or (@word_list w) 0 "")) 2)) "_0"))) (if (== (@cut (str_to_bytes w) 0 3) "p__") (@al_asked $0 $1 $2 $3 $4 a 0) (@al_des $0 $1 $2 $3 nx (@al_names (@al_grouped w) (list_new I) (list_new Nm) 0) a 0)) (@al_des $0 $1 $2 $3 nx (@al_names (@al_grouped w) (list_new I) (list_new Nm) 0) a 0)))
+      ("self" (@al_self_stmt $0 $1 $2 $3 $4 a))
       ("aug" (if (@has (list S "+" "|") w) (@al_store $0 $1 $2 $3 $4 a b true) $0))
-      ("set" (if (| (@al_self $0 n) (== (.0 (@node0 $0 a)) "name")) $0 (@al_store $0 $1 $2 $3 $4 a b false)))
+      ("set" (if (@al_puts $0 b) (let ((v (@node0 $0 b)) (t (@nd $0 "tup" "" (@first_of (@drop (.2 v) (- (list_len (.2 v)) 1)) 1) 0 (.3 v)))) (@al_store (.0 t) $1 $2 $3 $4 a (.2 t) true)) (if (| (@al_self $0 n) (== (.0 (@node0 $0 a)) "name")) $0 (@al_store $0 $1 $2 $3 $4 a b false))))
       ("emit" (let ((l (@al_links $0 $2 a 9))) (@al_emitted (.0 l) $1 $2 $3 $4 a (.1 l) 0)))
-      ("for" (@al_loop $0 $1 $2 s))
+      ("for" (@al_loop2 (@al_loop $0 $1 $2 s) $1 $2 s))
       (_ $0)))
+; `g.insert(0 xs)`: the statement in front keeps its place, its first part is the change
+fn al_self_stmt([Nd] B I I I I)->[Nd] eff(diverge):
+  (let ((c (@node0 $0 $5)) (v (get_or (.2 c) 1 -1))) (if (! (& (== (.0 c) "set") (@al_puts $0 v))) $0 (let ((vn (@node0 $0 v)) (t (@nd $0 "tup" "" (@first_of (@drop (.2 vn) (- (list_len (.2 vn)) 1)) 1) 0 (.3 vn)))) (@al_store (.0 t) $1 $2 $3 $4 (get_or (.2 c) 0 -1) (.2 t) true))))
+; does the value $1 put its last argument into its first one
+fn al_puts([Nd] I)->B:(let ((v (@node0 $0 $1)) (n (list_len (.2 v)))) (& (== (.0 v) "call") (| (& (== (.1 v) "insert") (== n 3)) (& (| (== (.1 v) "heappush") (== (.1 v) "insort")) (== n 2)))))
+; the names of a loop, over what its source has from others
+fn al_loop2([Nd] B I I)->[Nd] eff(diverge):
+  (let ((n (@node0 $0 $3)) (xs (get_or (.2 n) 0 -1)) (b (get_or (.2 n) 1 -1)) (x (@node0 $0 xs)) (w (@al_grouped (.1 n))) (ms (@al_names (if (== w "") "it" w) (list_new I) (list_new Nm) 0)) (sh (@al_shape $0 $2 xs 9)))
+    (if (| (!= (.0 (@node0 $0 b)) "block") (== (@sh_head sh) "{")) $0
+      (let ((l (@al_links $0 $2 xs 9)) (c (@al_chain (.0 l) $2 (.1 l) 0 3 (list_new Lk)))) (if (== (list_len (.1 c)) 0) $0 (@al_each_of (.0 c) $1 $2 b (if (@has (list S "enumerate" "items" "pairs" "pairs^") (.1 x)) (fold ms (list_new Nm) @al_not_key) ms) 0 (.1 c) $3 (@sh_el sh))))))
 fn al_flat([Nd] [I] I [I])->[I] eff(diverge):(if (>= $2 (list_len $1)) $3 (let ((k (get_or $1 $2 -1)) (n (@node0 $0 k))) (@al_flat $0 $1 (+ $2 1) (if (& (== (.0 n) "block") (== (.1 n) "")) (@al_flat $0 (.2 n) 0 $3) (list_push $3 k)))))
 fn al_block([Nd] B I I)->[Nd] eff(diverge):
-  (let ((n (@node0 $0 $3)) (ids (@al_flat $0 (.2 n) 0 (list_new I))) (ns (@al_inner (@al_swaps3 (@al_swaps (@set_nd $0 $3 (tup (.0 n) (.1 n) ids (.3 n))) ids 0) $2 ids 0) $1 $2 ids 0))) (@al_stmts ns $1 $2 $3 (- (list_len ids) 1)))
+  (let ((n (@node0 $0 $3)) (ids (@al_flat $0 (.2 n) 0 (list_new I))) (ns (@al_inner (@al_swaps3 (@al_swaps (@set_nd $0 $3 (tup (.0 n) (.1 n) ids (.3 n))) ids 0 $2) $2 ids 0) $1 $2 ids 0))) (@al_stmts ns $1 $2 $3 (- (list_len ids) 1)))
 fn al_stmts([Nd] B I I I)->[Nd] eff(diverge):(if (< $4 0) $0 (@al_stmts (@al_stmt $0 $1 $2 $3 $4) $1 $2 $3 (- $4 1)))
-fn al_swaps([Nd] [I] I)->[Nd] eff(diverge):(if (>= $2 (list_len $1)) $0 (@al_swaps (@al_swap $0 (get_or $1 $2 -1) $1 (+ $2 1)) $1 (+ $2 1)))
+fn al_swaps([Nd] [I] I I)->[Nd] eff(diverge):(if (>= $2 (list_len $1)) $0 (@al_swaps (@al_swap $0 (get_or $1 $2 -1) $1 (+ $2 1) $3) $1 (+ $2 1) $3))
 fn al_inner([Nd] B I [I] I)->[Nd] eff(diverge):
   (if (>= $4 (list_len $3)) $0 (let ((k (get_or $3 $4 -1)) (n (@node0 $0 k))) (@al_inner (if (== (.0 n) "block") (@al_block $0 $1 $2 k) (if (@has (list S "when" "for" "while" "match" "arm") (.0 n)) (@al_inner $0 $1 $2 (.2 n) 0) $0)) $1 $2 $3 (+ $4 1))))
 ; two silent rounds, as one name may lead to the next, and one that refuses
-fn al_rounds([Nd] I I I)->[Nd] eff(diverge):(let ((r (@al_block $0 (> $3 0) $1 $2))) (if (<= $3 0) r (@al_rounds r $1 $2 (if (== (list_len r) (list_len $0)) 0 (- $3 1)))))
+fn al_rounds([Nd] I I I)->[Nd] eff(diverge):(let ((r (@al_block $0 (> $3 0) $1 $2))) (if (<= $3 0) r (@al_rounds (@al_no_self r) $1 $2 (if (== (list_len r) (list_len $0)) 0 (- $3 1)))))
 fn al_fns([Nd] [S] I {S I})->[Nd] eff(diverge):
   (if (>= $2 (list_len $1)) $0 (let ((i (get_or $3 (get_or $1 $2 "") -1)) (b (@al_body $0 i))) (@al_fns (if (== (.0 (@node0 $0 b)) "block") (@al_rounds $0 i b 3) $0) $1 (+ $2 1) $3)))
-fn al_all([Nd] [S] {S I} S)->[Nd] eff(diverge):(@al_lost (@al_losses (@al_fns (@al_sums (@al_ended (@al_with_shapes $0 $3) $1 0 $2) $1 0 $2 1) $1 0 $2) $1 0 $2 1) $1 0 $2)
+fn al_all([Nd] [S] {S I} S)->[Nd] eff(diverge):(@al_carried (@al_lost (@al_losses (@al_outside (@al_fns (@al_twin_stops (@al_twin_marks (@al_held (@al_know (@al_carried (@al_sums (@al_ended (@al_no_self (@al_with_shapes $0 $3)) $1 0 $2) $1 0 $2 1) false) $1 $2 400) $1 0 $2 1) $1 0 $2 2) $1 0 $2) $1 0 $2) $1 0 $2) $1 0 $2 1) $1 0 $2) true)
+; a function can't change what stands outside of all functions: its value there would stay as it was
+fn al_outside([Nd] [S] I {S I})->[Nd] eff(diverge):(if (>= $2 (list_len $1)) $0 (let ((i (get_or $3 (get_or $1 $2 "") -1))) (@al_outside (@al_outside1 $0 i (@nodes_of $0 (@al_body $0 i)) 0) $1 (+ $2 1) $3)))
+fn al_outside1([Nd] I [I] I)->[Nd] eff(diverge):
+  (if (>= $3 (list_len $2)) $0 (let ((k (get_or $2 $3 -1)) (n (@node0 $0 k)) (r (if (| (== (.0 n) "set") (== (.0 n) "aug")) (@place $0 (get_or (.2 n) 0 -1)) (if (@al_from_call $0 n) (.1 n) ""))))
+    (if (if (== r "") true (! (@al_outer $0 $1 r))) (@al_outside1 $0 $1 $2 (+ $3 1))
+      (let ((m (@nd $0 "no" (@j3 "with types a function can't change what stands outside of it, as '" (@hat r) "' here") (list_new I) 0 (.3 n)))) (@set_nd (.0 m) k (tup "expr" "" (list I (.2 m)) (.3 n)))))))
+; ---- one value in several places, as in [[0] * n] * n: Python changes it in all of them ----
+; "\0t" and a function: the numbers of its parameters that hold such a value afterwards, -1 for what it gives back. $1 the function, $3 the variables known to hold one
+; does the value $2 hold one in more than one place
+fn al_twin([Nd] I I [S] I)->B eff(diverge):
+  (let ((n (@node0 $0 $2)) (w (.1 n)) (ks (.2 n)) (t (@al_shape $0 $1 $2 9)) (f (- $4 1)))
+    (if (| (| (< $2 0) (<= $4 0)) (if (== t "") false (! (@sh_can t 1 99)))) false
+      (case (.0 n)
+        ("name" (@has $3 w))
+        ("bin" (if (== w "*") (@al_star $0 $1 ks 0 $3 f) (if (@has (list S "+" "|" "and" "or") w) (@al_twins $0 $1 ks 0 $3 f (& (!= w "and") (!= w "or")) (list_new Lk)) false)))
+        (("list" "tup" "map") (@al_twins $0 $1 ks 0 $3 f true (list_new Lk)))
+        (("idx" "fld" "cutout") (@al_twin $0 $1 (get_or ks 0 -1) $3 f))
+        ("if" (@al_twins $0 $1 (@drop ks 1) 0 $3 f false (list_new Lk)))
+        (("comp" "comps") (@al_twin_each $0 $1 (get_or ks 0 -1) (get_or ks 1 -1) (if (== w "") "it" (@al_grouped w)) t $3 f))
+        ("call" (if (== w "fromkeys") (let ((b (get_or ks 1 -1)) (u (@al_shape $0 $1 b 9))) (if (< b 0) false (if (== u "") true (@sh_can u 0 99)))) (let ((m (@al_mark $0 (str_concat "\0g" w))) (l (@node0 $0 (get_or ks 1 -1)))) (if (>= m 0) (if (fold (@al_mark_of $0 (str_concat "\0t" w)) false @is_i -1) true (@al_twin_args $0 $1 ks (.2 (@node0 $0 m)) 0 $3 f))
+          (if (& (== w "map^") (== (.0 l) "lam")) (@al_twin_each $0 $1 (get_or (.2 l) 0 -1) (get_or ks 0 -1) (@al_grouped (.1 l)) t $3 f) (@al_twins $0 $1 ks 0 $3 f false (list_new Lk)))))))
+        (_ false))))
+; the same for `[$2 for $4 in $3]` of the type $5
+fn al_twin_each([Nd] I I I S S [S] I)->B eff(diverge):
+  (let ((l (@al_links $0 $1 $2 9)) (u (if (== (@sh_head $5) "[") (fold (.1 l) (list_new Lk) @al_fits (@sh_el $5)) (.1 l))))
+    (if (@al_twin $0 $1 $2 $6 $7) true (if (if (== (list_len u) 0) false (@al_twin $0 $1 $3 $6 $7)) true (fold u false @al_again_in (.0 l) (@al_names $4 (list_new I) (list_new Nm) 0) $6 (@al_distinct $0 $1 $3 9)))))
+; one of the parts $2 holds one, or, if $6, two of them share one
+fn al_twins([Nd] I [I] I [S] I B [Lk])->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((k (get_or $2 $3 -1)) (l (if $6 (@al_links $0 $1 k 9) (@al_none $0))))
+    (if (@al_twin $0 $1 k $4 $5) true (if (fold (.1 l) false @al_shared (.0 l) $7) true (@al_twins (.0 l) $1 $2 (+ $3 1) $4 $5 $6 (@cat $7 (.1 l)))))))
+fn al_shared(B Lk [Nd] [Lk])->B:(if $0 true (fold $3 false @al_shared1 $2 $1))
+fn al_shared1(B Lk [Nd] Lk)->B:(if $0 true (@al_leads $2 (.0 $1) (.0 $3)))
+; [x] * n: x can be changed and isn't none
+fn al_star([Nd] I [I] I [S] I)->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((k (get_or $2 $3 -1)) (n (@node0 $0 k)) (t (@al_shape $0 $1 k 9))) (if (if (== (.0 n) "list") (@al_star1 $0 $1 (.2 n) 0) (if (== t "") (== (.0 n) "name") (@sh_can t 1 99))) true (@al_star $0 $1 $2 (+ $3 1) $4 $5))))
+fn al_star1([Nd] I [I] I)->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((k (get_or $2 $3 -1)) (t (@al_shape $0 $1 k 9))) (if (& (!= (.1 (@node0 $0 k)) "none") (if (== t "") (@has (list S "name" "list" "map" "call" "comp" "bin") (.0 (@node0 $0 k))) (@sh_can t 0 99))) true (@al_star1 $0 $1 $2 (+ $3 1)))))
+; an own function gives back a part of an argument that holds one: $3 what it gives back
+fn al_twin_args([Nd] I [I] [I] I [S] I)->B eff(diverge):
+  (if (>= $4 (list_len $3)) false (if (let ((a (get_or $2 (get_or $3 $4 -1) -1))) (if (< a 0) false (@al_twin $0 $1 a $5 $6))) true (@al_twin_args $0 $1 $2 $3 (+ $4 4) $5 $6)))
+; the element $2 of a comprehension over the names $3 is a variable from outside of it
+fn al_outside_of([Nd] I I [Nm])->B eff(diverge):(let ((l (@al_links $0 $1 $2 9))) (fold (.1 l) false @al_outside_of1 (.0 l) $3))
+; a comprehension over the names $3, which are different each time if $5, takes the value $1 along: can it be the same one twice
+fn al_again_in(B Lk [Nd] [Nm] [S] B)->B:
+  (let ((p (@place $2 (.0 $1))) (st (.0 (@al_steps $2 (.0 $1) 99)))) (if $0 true (if (>= (fold $3 -1 @al_way p) 0) false (if (| (== (list_len st) 0) (@has $4 p)) true (! (& $5 (fold st false @al_by_name $2 $3)))))))
+fn al_by_name(B I [Nd] [Nm])->B:(let ((t (@al_step $2 $1)) (n (str_len t))) (| $0 (& (== (@cut (str_to_bytes t) 0 1) "$") (>= (fold $3 -1 @al_way (@cut (str_to_bytes t) 1 n)) 0))))
+; does going through $2 give nothing twice: places, keys
+fn al_distinct([Nd] I I I)->B eff(diverge):
+  (let ((n (@node0 $0 $2)) (w (.1 n)) (a (get_or (.2 n) 0 -1))) (if (<= $3 0) false (if (== (@sh_head (@al_shape $0 $1 $2 9)) "{") true (if (!= (.0 n) "call") false (if (@has (list S "range" "enumerate" "items" "pairs" "pairs^" "keys") w) true (if (@has (list S "sorted" "sort" "list" "reversed" "rev") w) (@al_distinct $0 $1 a (- $3 1)) false))))))
+fn al_outside_of1(B Lk [Nd] [Nm])->B:(| $0 (& (== (@al_depth $2 (.0 $1)) 0) (< (fold $3 -1 @al_way (@place $2 (.0 $1))) 0)))
+; the variables of function $1 that hold one: $2 its statements, $4 those known, $5: also those that come about where a value is put into a place
+fn al_twinned([Nd] I [I] I [S] B)->[S] eff(diverge):
+  (if (>= $3 (list_len $2)) $4 (@al_twinned $0 $1 $2 (+ $3 1) (fold (@al_twins_at $0 $1 $2 (get_or $2 $3 -1) $4 $5) $4 @add) $5))
+; the variables that hold one because of statement $3
+fn al_twins_at([Nd] I [I] I [S] B)->[S] eff(diverge):
+  (let ((n (@node0 $0 $3)) (q (get_or (.2 n) 0 -1)) (b0 (get_or (.2 n) 1 -1)) (c (@node0 $0 q)) (no (list_new S)) (r (@place $0 q)) (puts (if (== (.0 n) "set") (@al_puts $0 b0) false)) (ks (.2 (@node0 $0 b0))) (b (if puts (get_or ks (- (list_len ks) 1) -1) b0)))
+    (case (.0 n)
+      (("let" "des" "for") (if (& (== (.0 n) "des") (& (== (.0 c) "call") (== (@cut (str_to_bytes (.1 n)) 0 3) "p__"))) (@al_twins_by $0 (.2 c) (if $5 (@al_twins_in $0 $1 $2 $3 (.2 c) (@al_mark_of $0 (str_concat "\0k" (.1 c))) 0 (@al_mark_of $0 (str_concat "\0t" (.1 c)))) (@al_mark_of $0 (str_concat "\0t" (.1 c)))) 0 (if (fold (@al_mark_of $0 (str_concat "\0t" (.1 c))) false @is_i -1) (list S (get_or (@word_list (.1 n)) 0 "")) no))
+        (if (@al_from_call $0 n) no (if (@al_twin $0 $1 q $4 9) (@word_list (@al_grouped (.1 n))) no))))
+      (("set" "aug") (if (| (== r "") (== (@cut (str_to_bytes (.1 (@node0 $0 b))) 0 3) "p__")) no (if (& (| puts (| (== (.0 n) "aug") (! (@al_self $0 n)))) (| (@al_twin $0 $1 b $4 9) (& $5 (@al_twice $0 $1 $2 $3 r b)))) (list S r) no)))
+      (_ no)))
+; the arguments that call $3 puts another one into, when that one is or gets there again too: $5 the pairs
+fn al_twins_in([Nd] I [I] I [I] [I] I [I])->[I] eff(diverge):
+  (match (list_get $5 $6) ((_) $7) ((k) (let ((i (sdiv_or k 100 0)) (b (get_or $4 (- k (* i 100)) -1)) (r (@place $0 (get_or $4 i -1)))) (@al_twins_in $0 $1 $2 $3 $4 $5 (+ $6 1) (if (== r "") $7 (if (@al_twice $0 $1 $2 $3 r b) (list_push $7 i) $7))))))
+fn al_twins_by([Nd] [I] [I] I [S])->[S] eff(diverge):(match (list_get $2 $3) ((_) $4) ((i) (let ((r (@place $0 (get_or $1 i -1)))) (@al_twins_by $0 $1 $2 (+ $3 1) (if (| (< i 0) (== r "")) $4 (list_push $4 r))))))
+; statement $3 puts the value $5 into a part of $4: is it a part of $4 already, or is it put there again
+fn al_twice([Nd] I [I] I S I)->B eff(diverge):(let ((l (@al_links $0 $1 $5 9))) (@al_twice1 (.0 l) $1 $2 $3 $4 (.1 l) 0))
+fn al_twice1([Nd] I [I] I S [Lk] I)->B eff(diverge):
+  (match (list_get $5 $6) ((_) false) ((l) (let ((p (@place $0 (.0 l)))) (if (if (== p $4) (! (fold $2 false @al_reset $0 (.0 l))) (@al_put_again $0 $1 $2 0 $3 $4 p)) true (@al_twice1 $0 $1 $2 $3 $4 $5 (+ $6 1))))))
+; after the statement $2 the statement $3 can come with the same value of $4
+fn al_reach([Nd] I I I S)->B eff(diverge):(let ((own (fold (@nodes_of $0 $3) (map_new I I) @al_noted_id))) (@al_past (fold (@nodes_of $0 (@al_body $0 $1)) $0 @al_muted $4 own) $1 $2 $4))
+fn al_noted_id({I I} I)->{I I}:(map_put $0 $1 1)
+fn al_muted([Nd] I S {I I})->[Nd]:
+  (let ((n (@node0 $0 $1))) (if (& (& (== (.0 n) "name") (== (.1 n) $2)) (== (get_or $3 $1 0) 0)) (@set_nd $0 $1 (tup "name" "?1" (.2 n) (.3 n))) (if (& (== (.0 n) "let") (== (.1 n) $2)) (if (@al_from_call $0 n) (@set_nd $0 $1 (tup "let" "?1" (.2 n) (.3 n))) $0) $0)))
+; does statement $1 give the place $3 another value
+fn al_reset(B I [Nd] I)->B:(if $0 true (let ((n (@node0 $2 $1)) (q (get_or (.2 n) 0 -1))) (& (== (.0 n) "set") (& (& (== (@al_depth $2 q) (@al_depth $2 $3)) (@al_leads $2 q $3)) (== (@al_key $2 q) (@al_key $2 $3))))))
+; does a statement put a part of $6 into $5: another one than $4, or that one in a loop
+fn al_put_again([Nd] I [I] I I S S)->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((k (get_or $2 $3 -1)) (n (@node0 $0 k)) (b0 (get_or (.2 n) 1 -1)) (c (@node0 $0 (get_or (.2 n) 0 -1))) (b (if (if (== (.0 n) "set") (@al_puts $0 b0) false) (let ((ks (.2 (@node0 $0 b0)))) (get_or ks (- (list_len ks) 1) -1)) b0)))
+    (if (if (& (| (== (.0 n) "set") (== (.0 n) "aug")) (== (@place $0 (get_or (.2 n) 0 -1)) $5)) (let ((l (@al_links $0 $1 b 9))) (if (fold (.1 l) false @al_other_way (.0 l) $6) (@al_reach $0 $1 $4 k $6) false)) (if (& (== (.0 n) "des") (== (.0 c) "call")) (if (fold (@al_mark_of $0 (str_concat "\0k" (.1 c))) false @al_put_by $0 (.2 c) $5 $6) (@al_reach $0 $1 $4 k $6) false) false)) true (@al_put_again $0 $1 $2 (+ $3 1) $4 $5 $6))))
+fn al_put_by(B I [Nd] [I] S S)->B:(if $0 true (let ((i (sdiv_or $1 100 0))) (& (== (@place $2 (get_or $3 i -1)) $4) (== (@place $2 (get_or $3 (- $1 (* i 100)) -1)) $5))))
+fn al_other_way(B Lk [Nd] S)->B:(| $0 (== (@place $2 (.0 $1)) $3))
+; the variables of function $1 to the end
+fn al_twin_vars([Nd] I [S] B I)->[S] eff(diverge):(let ((v (@al_twinned $0 $1 (@nodes_of $0 (@al_body $0 $1)) 0 $2 $3))) (if (| (<= $4 0) (== (list_len v) (list_len $2))) v (@al_twin_vars $0 $1 v $3 (- $4 1))))
+; the marks of all functions, in rounds
+fn al_twin_marks([Nd] [S] I {S I} I)->[Nd] eff(diverge):
+  (if (>= $2 (list_len $1)) (if (<= $4 0) $0 (@al_twin_marks $0 $1 0 $3 (- $4 1)))
+    (let ((f (get_or $1 $2 "")) (i (get_or $3 f -1)) (us (@nodes_of $0 (@al_body $0 i))) (v (@al_twin_vars $0 i (list_new S) true 9)) (io (@io_of $0 f)) (m0 (fold io (list_new I) @al_twin_io (@al_params $0 i) v)) (m (if (@al_twin_out $0 i us 0 (> (list_len io) 0) v) (list_push m0 -1) m0)))
+      (@al_twin_marks (if (== (list_len m) 0) $0 (@al_keep_mark $0 (str_concat "\0t" f) m)) $1 (+ $2 1) $3 $4)))
+fn al_twin_io([I] I [S] [S])->[I]:(if (@has $3 (get_or $2 $1 "")) (list_push $0 $1) $0)
+fn al_twin_out([Nd] I [I] I B [S])->B eff(diverge):
+  (if (>= $3 (list_len $2)) false (let ((n (@node0 $0 (get_or $2 $3 -1))) (v0 (get_or (.2 n) 0 -1)) (t (@node0 $0 v0)) (v (if (& $4 (== (.0 t) "tup")) (get_or (.2 t) 0 -1) v0)))
+    (if (if (@has (list S "ret" "expr" "emit") (.0 n)) (@al_twin $0 $1 v $5 9) false) true (@al_twin_out $0 $1 $2 (+ $3 1) $4 $5))))
+; the refusals: a variable that holds one is changed later deep enough
+fn al_twin_stops([Nd] [S] I {S I})->[Nd] eff(diverge):
+  (if (>= $2 (list_len $1)) $0 (let ((i (get_or $3 (get_or $1 $2 "") -1)) (us (@nodes_of $0 (@al_body $0 i))) (v (@al_twin_vars $0 i (list_new S) true 9))) (@al_twin_stops (if (== (list_len v) 0) $0 (@al_twin_stop $0 i us 0 v)) $1 (+ $2 1) $3)))
+fn al_twin_stop([Nd] I [I] I [S])->[Nd] eff(diverge):
+  (if (>= $3 (list_len $2)) $0 (let ((k (get_or $2 $3 -1)) (r (@al_twin_hit $0 $1 k (@al_twins_at $0 $1 $2 k $4 true) 0)))
+    (if (== r "") (@al_twin_stop $0 $1 $2 (+ $3 1) $4)
+      (let ((ln (.3 (@node0 $0 k))) (m (@nd $0 "no" (@j3 "'" (@hat r) "' holds one value in more than one place, and it is changed later, in Python in all of them: give each place its own, as in [[0] * n for _ in range(m)]") (list_new I) 0 ln))) (@set_nd (.0 m) k (tup "expr" "" (list I (.2 m)) ln))))))
+fn al_twin_hit([Nd] I I [S] I)->S eff(diverge):
+  (match (list_get $3 $4) ((_) "") ((r) (let ((v (@nd $0 "name" r (list_new I) 0 0)) (x (@al_deeper (.0 v) (.2 v) 1))) (if (if (@al_past_chg (.0 x) $1 $2 (.2 x) 2) true (@al_twin_by (.0 x) $1 (list Lk (tup (.2 x) 0 0)) r)) r (@al_twin_hit $0 $1 $2 $3 (+ $4 1))))))
+fn al_popname(Ls [Nm] I)->Ls eff(diverge):(match (list_get $1 $2) ((_) $0) ((m) (let ((v (@nd (.0 $0) "name" (.0 m) (list_new I) 0 0))) (@al_popname (if (== (.0 m) "_") $0 (tup (.0 v) (list_push (.1 $0) (tup (.2 v) 0 0)))) $1 (+ $2 1)))))
+; $5 and the names of what is taken out of the list $4
+fn al_popnames([Nd] I [I] I S [Lk])->Ls eff(diverge):
+  (if (>= $3 (list_len $2)) (tup $0 $5) (let ((k (get_or $2 $3 -1)) (n (@node0 $0 k)) (q (@al_took $0 $1 k 1)))
+    (if (if (< q 0) true (!= (@place $0 q) $4)) (@al_popnames $0 $1 $2 (+ $3 1) $4 $5) (let ((r (@al_popname (tup $0 $5) (@al_names (if (== (.1 n) "") "it" (@al_grouped (.1 n))) (list_new I) (list_new Nm) 0) 0))) (@al_popnames (.0 r) $1 $2 (+ $3 1) $4 (.1 r))))))
+fn al_twin_by([Nd] I [Lk] S)->B eff(diverge):(let ((us (@nodes_of $0 (@al_body $0 $1))) (k (@al_kin_more $0 $1 "" $2 us 4 (list_new Lk) "")) (p (@al_popnames (.0 k) $1 us 0 $3 (.1 k)))) (@al_twin_by1 (.0 p) $1 us (.1 p) 0 (fold (.1 p) (list S $3) @al_roots (.0 p))))
+fn al_roots([S] Lk [Nd])->[S]:(@add $0 (@place $2 (.0 $1)))
+; one of the places $3 is changed while another one of $5 is still read later
+fn al_twin_by1([Nd] I [I] [Lk] I [S])->B eff(diverge):
+  (match (list_get $3 $4) ((_) false) ((l) (let ((x (@al_deeper $0 (.0 l) (.2 l)))) (if (@al_twin_by2 (.0 x) $1 $2 (.2 x) $5 0) true (@al_twin_by1 $0 $1 $2 $3 (+ $4 1) $5)))))
+fn al_twin_by2([Nd] I [I] I [S] I)->B eff(diverge):
+  (match (list_get $4 $5) ((_) false) ((o) (if (if (== o (@place $0 $3)) false (@al_after $0 $1 $2 0 $3 2 o)) true (@al_twin_by2 $0 $1 $2 $3 $4 (+ $5 1)))))
+; ---- how deep a function changes its arguments, and what it puts into them ----
+; "\0h" and a function: for each argument that it gives back changed, how many steps below it the deepest change stands: 0 the argument itself, -1 none so far, 9 not known. The names p__N_i carry it as a part -2, -3 .. behind their name
+fn al_mark([Nd] S)->I:(fold (.2 (@node0 $0 1)) -1 @al_gives $0 $1)
+fn al_keep_mark([Nd] S [I])->[Nd]:
+  (let ((g (@al_mark $0 $1)) (own (@node0 $0 1))) (if (>= g 0) (@set_nd $0 g (tup "gives" $1 $2 0)) (let ((x (@nd $0 "gives" $1 $2 0 0))) (@set_nd (.0 x) 1 (tup (.0 own) (.1 own) (list_push (.2 own) (.2 x)) (.3 own))))))
+fn al_mark_of([Nd] S)->[I]:(let ((g (@al_mark $0 $1))) (if (< g 0) (list_new I) (.2 (@node0 $0 g))))
+fn al_depths({S I} I [Nd])->{S I}:
+  (let ((n (@node0 $2 $1)) (c (@node0 $2 (get_or (.2 n) 0 -1)))) (if (! (& (== (.0 n) "des") (& (== (.0 c) "call") (== (@cut (str_to_bytes (.1 n)) 0 3) "p__")))) $0 (let ((ws (@word_list (.1 n))) (hs (@al_mark_of $2 (str_concat "\0h" (.1 c))))) (fold (range 1 (@l_max2 0 (- (list_len ws) 1))) $0 @al_depths1 ws hs))))
+fn al_depths1({S I} I [S] [I])->{S I}:(map_put $0 (get_or $2 $1 "") (get_or $3 (- $1 1) -1))
+fn al_carry([Nd] I {S I} B)->[Nd]:(let ((n (@node0 $0 $1)) (d (if $3 9 (get_or $2 (.1 n) 9)))) (if (& (== (.0 n) "name") (>= (get_or $2 (.1 n) -9) -1)) (@set_nd $0 $1 (tup "name" (.1 n) (if (> d 6) (list_new I) (list I (- -3 d))) (.3 n))) $0))
+fn al_carried([Nd] B)->[Nd]:(let ((r (range 0 (list_len $0)))) (fold r $0 @al_carry (fold r (map_new S I) @al_depths $0) $1))
+; how deep a change that came back in the name $0 goes, 9 if nobody knows
+fn al_below(Nd)->I:(let ((k (get_or (.2 $0) 0 0))) (if (< k -1) (- -3 k) 9))
+; the depths for function $1: the statements $2, its parameters $4, the depths found so far $5
+fn al_deep([Nd] I [I] I [S] [I])->[I] eff(diverge):
+  (if (>= $3 (list_len $2)) $5
+    (let ((n (@node0 $0 (get_or $2 $3 -1))) (q (get_or (.2 n) 0 -1)) (v (@node0 $0 (get_or (.2 n) 1 -1))) (call (@al_from_call $0 n)) (back (& (== (.0 v) "name") (@al_back (.1 v)))))
+      (if (! (| call (| (== (.0 n) "set") (== (.0 n) "aug")))) (@al_deep $0 $1 $2 (+ $3 1) $4 $5)
+        (let ((e (if call (@al_below (@node0 $0 q)) (if (== (.0 n) "aug") 0 (if back (@al_below v) (if (| (@al_self $0 n) (== (.0 (@node0 $0 q)) "name")) 0 -1))))) (p (if call (@nd $0 "name" (.1 n) (list_new I) 0 0) (tup $0 0 q))) (l (list Lk (tup (.2 p) 1 0))) (c (@al_chain (.0 p) $1 l 0 4 l)))
+          (@al_deep $0 $1 $2 (+ $3 1) $4 (fold (.1 c) $5 @al_deep1 (.0 c) $4 e))))))
+fn al_deep1([I] Lk [Nd] [S] I)->[I]:
+  (let ((i (@al_index $3 0 (@place $2 (.0 $1)))) (d (- (+ (@al_depth $2 (.0 $1)) $4) (.2 $1)))) (if (| (< i 0) (| (< d 0) (> (.2 $1) (@l_max2 0 $4)))) $0 (match (list_set $0 i (@l_max2 (get_or $0 i -1) d)) ((_) $0) ((l) l))))
+fn al_pick([I] I [I])->[I]:(list_push $0 (let ((d (get_or $2 $1 -1))) (if (> d 6) 9 d)))
+fn al_minus([I] S)->[I]:(list_push $0 -1)
+fn al_deeps([Nd] [S] I {S I})->[Nd] eff(diverge):
+  (if (>= $2 (list_len $1)) $0 (let ((f (get_or $1 $2 "")) (i (get_or $3 f -1)) (io (@io_of $0 f)) (ps (@al_params $0 i)))
+    (@al_deeps (if (== (list_len io) 0) $0 (@al_keep_mark $0 (str_concat "\0h" f) (fold io (list_new I) @al_pick (@al_deep $0 i (@nodes_of $0 (@al_body $0 i)) 0 ps (fold ps (list_new I) @al_minus))))) $1 (+ $2 1) $3)))
+fn al_marks([Nd])->[[I]]:(map (.2 (@node0 $0 1)) @al_kids $0)
+fn al_kids(I [Nd])->[I]:(.2 (@node0 $1 $0))
+; in rounds, as functions call each other; a depth that still grows after them isn't known
+fn al_know([Nd] [S] {S I} I)->[Nd] eff(diverge):
+  (let ((n (@al_deeps $0 $1 0 $2))) (if (== (@al_marks n) (@al_marks $0)) n (if (<= $3 0) (@al_carried n true) (@al_know (@al_carried n false) $1 $2 (- $3 1)))))
+; "\0k" and a function: pairs of parameters, the first one holds a part of the second one afterwards
+fn al_holds([Nd] I [I] I [S] [I])->[I] eff(diverge):
+  (if (>= $3 (list_len $2)) $5
+    (let ((n (@node0 $0 (get_or $2 $3 -1))) (q (get_or (.2 n) 0 -1)) (b (get_or (.2 n) 1 -1)) (set (== (.0 n) "set")) (puts (& set (@al_puts $0 b))) (c (@node0 $0 q)))
+      (if (& (== (.0 n) "des") (& (== (.0 c) "call") (== (@cut (str_to_bytes (.1 n)) 0 3) "p__"))) (@al_holds $0 $1 $2 (+ $3 1) $4 (@al_holds2 $0 $1 q (@al_mark_of $0 (str_concat "\0k" (.1 c))) 0 $4 $5))
+      (if (! (| puts (| (& set (! (@al_self $0 n))) (& (== (.0 n) "aug") (@has (list S "+" "|") (.1 n)))))) (@al_holds $0 $1 $2 (+ $3 1) $4 $5)
+        (@al_holds $0 $1 $2 (+ $3 1) $4 (@al_holds1 $0 $1 q (if puts (let ((ks (.2 (@node0 $0 b)))) (get_or ks (- (list_len ks) 1) -1)) b) $4 $5))))))
+fn al_holds1([Nd] I I I [S] [I])->[I] eff(diverge):
+  (let ((l0 (list Lk (tup $2 1 0))) (a (@al_chain $0 $1 l0 0 4 l0)) (v (@al_links (.0 a) $1 $3 9)) (c (@al_chain (.0 v) $1 (.1 v) 0 4 (.1 v))) (as (fold (.1 a) (list_new I) @al_owner (.0 c) $4)) (bs (fold (.1 c) (list_new I) @al_owner (.0 c) $4))) (fold as $5 @al_pairs_of bs))
+fn al_owner([I] Lk [Nd] [S])->[I]:(let ((i (@al_index $3 0 (@place $2 (.0 $1))))) (if (| (< i 0) (fold $0 false @is_i i)) $0 (list_push $0 i)))
+fn al_pairs_of([I] I [I])->[I]:(fold $2 $0 @al_pair_of $1)
+fn al_pair_of([I] I I)->[I]:(let ((k (+ (* $2 100) $1))) (if (| (== $2 $1) (fold $0 false @is_i k)) $0 (list_push $0 k)))
+fn al_holds2([Nd] I I [I] I [S] [I])->[I] eff(diverge):
+  (if (>= $4 (list_len $3)) $6 (let ((k (get_or $3 $4 0)) (i (sdiv_or k 100 0)) (ks (.2 (@node0 $0 $2)))) (@al_holds2 $0 $1 $2 $3 (+ $4 1) $5 (@al_holds1 $0 $1 (get_or ks i -1) (get_or ks (- k (* i 100)) -1) $5 $6))))
+fn al_held([Nd] [S] I {S I} I)->[Nd] eff(diverge):
+  (if (>= $2 (list_len $1)) (if (<= $4 0) $0 (@al_held $0 $1 0 $3 (- $4 1)))
+    (let ((f (get_or $1 $2 "")) (i (get_or $3 f -1)) (l (if (== (list_len (@io_of $0 f)) 0) (list_new I) (@al_holds $0 i (@nodes_of $0 (@al_body $0 i)) 0 (@al_params $0 i) (list_new I))))) (@al_held (if (== (list_len l) 0) $0 (@al_keep_mark $0 (str_concat "\0k" f) l)) $1 (+ $2 1) $3 $4)))
+; ---- a call that changes arguments ----
+; the first statement behind $2 that doesn't put a changed argument back
+fn al_behind([Nd] [I] I)->I eff(diverge):
+  (let ((n (@node0 $0 (get_or $1 $2 -1))) (v (@node0 $0 (get_or (.2 n) 1 -1)))) (if (| (@al_from_call $0 n) (& (== (.0 n) "set") (& (== (.0 v) "name") (@al_back (.1 v))))) (@al_behind $0 $1 (+ $2 1)) $2))
+; the call $5 in statement $4 of block $3, from the changed argument number $6 on: does it get the same value a second time, does another one go into it
+fn al_asked([Nd] B I I I I I)->[Nd] eff(diverge):
+  (let ((n (@node0 $0 $5)) (f (.1 n)) (io (@io_of $0 f)) (i (get_or io $6 -1)) (a (get_or (.2 n) i -1)))
+    (if (>= $6 (list_len io)) $0 (let ((d (get_or (@al_mark_of $0 (str_concat "\0h" f)) $6 9)) (r (@al_asked1 $0 $1 $2 $3 $4 $5 i d 0))) (if (!= (list_len r) (list_len $0)) r (@al_asked $0 $1 $2 $3 $4 $5 (+ $6 1))))))
+fn al_asked1([Nd] B I I I I I I I)->[Nd] eff(diverge):
+  (let ((n (@node0 $0 $5)) (ks (.2 n)) (a (get_or ks $6 -1)) (b0 (get_or ks $8 -1)) (b (if (== (.0 (@node0 $0 b0)) "kw") (get_or (.2 (@node0 $0 b0)) 0 -1) b0)))
+    (if (>= $8 (list_len ks)) $0 (if (| (== $8 $6) (! (@al_is_place $0 a))) (@al_asked1 $0 $1 $2 $3 $4 $5 $6 $7 (+ $8 1))
+      (let ((l (@al_links $0 $2 b 9)) (c (@al_chain (.0 l) $2 (.1 l) 0 3 (.1 l))) (t (@al_meets (.0 c) a (.1 c) 0 $7)) (h (if (fold (@al_mark_of $0 (str_concat "\0k" (.1 n))) false @is_i (+ (* $6 100) $8)) (@al_enters (.0 c) $2 $3 (@al_behind $0 (.2 (@node0 $0 $3)) (+ $4 1)) a (.1 c) 0) -1)))
+        (if (>= t 0) (@al_guard (.0 c) $1 $3 $4 t (@j5 "'" (@hat (@al_said (.1 n))) "' changes " (@al_text $0 a) " and gets the same value a second time, where it wouldn't see the change: give it a copy, as in list(xs)"))
+          (if (>= h 0) (@al_guard (.0 c) $1 $3 $4 h (@al_later (@al_text $0 a))) (@al_asked1 $0 $1 $2 $3 $4 $5 $6 $7 (+ $8 1))))))))
+; the place of the first link that a change of the place $1, up to $4 steps below it, reaches, or -1
+fn al_meets([Nd] I [Lk] I I)->I eff(diverge):
+  (match (list_get $2 $3) ((_) -1) ((l) (if (& (@al_leads $0 $1 (.0 l)) (>= (+ (@al_depth $0 $1) $4) (@al_depth $0 (.0 l)))) (.0 l) (@al_meets $0 $1 $2 (+ $3 1) $4))))
+; the place of the first link that matters when its value stands in a part of the place $4 too
+fn al_enters([Nd] I I I I [Lk] I)->I eff(diverge):
+  (match (list_get $5 $6) ((_) -1) ((l) (let ((x (@al_deeper $0 $4 (+ (.2 l) 1)))) (if (!= (@al_need (.0 x) $1 $2 $3 (.2 x) (.0 l) true) 0) (.0 l) (@al_enters $0 $1 $2 $3 $4 $5 (+ $6 1))))))
 ; `sort(xs)` as the last line of a function gives a sorted copy and changes nothing
 fn al_ends([Nd] I)->[Nd] eff(diverge):
   (let ((n (@node0 $0 $1)) (ks (.2 n)) (k (list_len ks)))
@@ -3875,13 +4263,15 @@ fn one_text(S S)->S:
   (let ((a (== (@cut (str_to_bytes $0) 0 3) "{;}")) (b (== (@cut (str_to_bytes $1) 0 3) "{;}")))
     (if (== (@cut (str_to_bytes $1) 0 4) "{;b}") (str_concat $0 (@cut (str_to_bytes $1) 4 (str_len $1))) (@j3 (if (| a b) "{;}" "") (if a (@cut (str_to_bytes $0) 3 (str_len $0)) $0) (if b (@cut (str_to_bytes $1) 3 (str_len $1)) $1))))
 ; $0 the source, $1 the functions named l_ as !bf2 source without a header
-fn compile(S S)->(+ S S) eff(diverge):
+fn compile(S S S)->(+ S S) eff(diverge):
   (let ((sbs (@side_by_side (@lexed $0 (list_new Ln))?)) (ls (.0 sbs)) (h (.2 (@ln_at ls 0))))
     ; the line `!b name` may be left out
     (let ((hd (| (& (== (@tx h 0) "!") (== (@tx h 1) "b")) (& (== (@tx h 0) "b") (& (== (list_len h) 2) (== (.0 (@tk h 1)) 1))))) (nm (if hd (@tx h (- (list_len h) 1)) "main")))
-      (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (if (fold ls false @says_inf) (map_put (map_new S (* S S)) "\0inf" (tup "" "")) (map_new S (* S S))) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
+      (let ((s0 (tup (@cat (list Nd (tup "own" (fold (range 0 (list_len ls)) "" @own_ones ls) (list I (fold (range 0 (list_len ls)) 0 @asks_place1 ls) (fold (range 0 (list_len ls)) 0 @has_match1 ls)) 0)) (.1 sbs)) (map_new S I) (map_new S [S]) (map_new S S) (fold (@split_words $2) (if (fold ls false @says_inf) (map_put (map_new S (* S S)) "\0inf" (tup "" "")) (map_new S (* S S))) @lacking) (list_new S) 0 0)) (t0 (@top ls (if hd 1 0) (tup s0 (list_new (* I I S))))?) (ap (@split_fns (.0 t0))) (lf (@left_fns ap (map_keys (.1 ap)) 0)) (al (@with_nodes lf (@al_bare (.0 lf)))) (seen (@scan (@scan al 0 true) 0 false)) (tt (tup (@with_sub al (fold (map_keys (.2 seen)) (map_new S S) @part_types (.2 seen) (.3 seen))) (.1 t0))))
         (if (== (map_len (.1 (.0 tt))) 0) (err "line 1: the program has no functions")
           (let ((nn (if (== nm "b") "main" nm)) (r1 (@finish_late (tup (@call_noted (.0 tt) "\0types" "") (.1 tt)) nn $1 999)?) (t1 (.0 (.0 r1))) (t2 (tup (.0 t1) (.1 t1) (.2 t1) (.3 t1) (map_del (.4 t1) "\0types") (.5 t1) (.6 t1) (.7 t1))) (r0 (@finish_late (tup (@with_nodes t2 (@al_all (.0 t2) (map_keys (.1 t2)) (.1 t2) (.1 (.1 r1)))) (.1 (.0 r1))) nn $1 999)?) (t (.0 r0)) (r (.1 r0))) (if (.0 r) (match (@finish (tup (@call_noted (.0 t) "\0order" "") (.1 t)) nn $1) ((e) (err e)) ((r2) (ok (.1 r2)))) (ok (.1 r))))))))
+; on the line $1 a place that isn't there isn't made
+fn lacking({S (* S S)} S)->{S (* S S)}:(map_put $0 (str_concat "\0lacks" $1) (tup "" ""))
 ; `get(d k) = d.get(k)` only looks as if it called itself, and the strict form refuses a measure that nothing compares: it goes where no call leads back.
 fn ms_all(S)->S:
   (let ((b (str_to_bytes $0)) (at (.0 (fold (range 0 (bytes_len b)) (tup (list I 0) 0) @ms_at b))) (fs (fold (range 0 (list_len at)) (list_new S) @ms_piece at b)))
@@ -3914,15 +4304,17 @@ fn finish((* St [(* I I S)]) S S)->(+ S (* B S)) eff(diverge):
   (let ((t $0) (m1 (match (@made (.0 t) (.1 t)) ((e) (match (@made_else (.0 t) (.1 t) e) ((e2) (err (+ S (* St S)) e2)) ((v) (ok (+ S (* St S)) v)))) ((v) (ok (+ S (* St S)) v)))?) (s1 (.0 m1))
             ; which parts of a tree are trees has to be known where the first one is made: a second time through with the types of the parts
             (ow (fold (map_keys (.2 s1)) (list_new S) @own_kind s1)) (od (fold ow "" @odd_kind s1)) (_ (if (== od "") (ok (+ S B) true) (err (+ S B) (@bad 1 od)))?)
-            (m2 (if (| (> (list_len ow) 0) (fold (map_keys (.2 s1)) false @any_one)) (@made (fold ow (@with_sub (.0 t) (fold ow (fold (map_keys (.2 s1)) (.3 (.0 t)) @part_types (.2 s1) (.3 s1)) @own_opt s1)) @mark_own) (.1 t))? m1)) (ty (@has_key (.4 (.0 t)) "\0types")) (s2 (if ty (.0 m2) (@texts_all (fold ow (.0 m2) @own_fns))?)) (un (.1 m2)) (more (& (@has_key (.4 s2) "\0seen") (! (@by_entry s2)))) (s (if more s2 (@main (@vary s2 (.1 t)) (.1 t) (if (!= un "") (@j3 " \"no test or show reaches:" un "\"") ""))))
+            (m2 (if (| (> (list_len ow) 0) (fold (map_keys (.2 s1)) false @any_one)) (@made (fold ow (@with_sub (.0 t) (fold ow (fold (map_keys (.2 s1)) (.3 (.0 t)) @part_types (.2 s1) (.3 s1)) @own_opt s1)) @mark_own) (.1 t))? m1)) (ty (@has_key (.4 (.0 t)) "\0types")) (s2 (if ty (.0 m2) (@texts_all (fold ow (.0 m2) @own_fns))?)) (un (fold (@split_words (.1 m2)) "" @left_over s2)) (more (& (! (@by_entry s2)) (| (@has_key (.4 s2) "\0seen") (fold (range 0 (list_len (.1 t))) false @shows_map s2 (.1 t))))) (s (if more s2 (@main (@vary s2 (.1 t)) (.1 t) (if (!= un "") (@j3 " \"no test or show reaches:" un "\"") ""))))
         (e (if more s (@eq_all (@texts_all s)?))) (odd (.0 (get_or (.4 e) "\0odd" (tup "" "")))) (ad (.0 (get_or (.4 e) "\0adds" (tup "" "")))) (_ (if (== ad "") (ok (+ S B) true) (err (+ S B) (@bad 1 ad)))?) (_ (if (== odd "") (ok (+ S B) true) (err (+ S B) (@bad 1 (@j3 "this program needs the order of its maps, and there values of type " odd " can't be compared yet: compare their parts"))))?))
     (if ty (ok (tup false (@joins (@al_told s2 (list_len (.0 (.0 $0))) 0 (list_new S)) " "))) (if more (ok (tup true ""))
       (let ((x (@settle (.3 e) (@j5 "!bf2 " $1 "\n" (fold (map_keys (.2 e)) "" @rec_type (.2 e) (.3 e) e) (@ms_all (@joins (.5 e) "\n"))) "I"))) (ok (tup false (@j3 (if (@by_entry e) (@retype x) x) "\n" (@settle (.3 e) $2 "I"))))))))
+; does test $1 show a map
+fn shows_map(B I St [(* I I S)])->B:(if $0 true (if (!= (.1 (get_or $3 $1 (tup -1 0 ""))) 2) false (@dicty $2 (.1 (get_or (.4 $2) (str_concat "t_" (@n2s $1)) (tup "" "I"))) (list_new S) 999)))
 fn load(S)->(+ S S) eff(fs.read):(match (fs_read $0) ((_) (err (str_concat "can't read " $0))) ((b) (match (bytes_to_str b) ((_) (err (str_concat "not UTF-8: " $0))) ((s) (ok s)))))
 ; the library without its header and its tests
 fn body_end(Bytes I)->I eff(diverge):(if (| (>= $1 (bytes_len $0)) (== (@cut $0 $1 (+ $1 4)) "\n;;;")) $1 (@body_end $0 (+ $1 1)))
 fn body(S)->S eff(diverge):(let ((b (str_to_bytes $0))) (@cut b (@line_end b 0) (@body_end b 0)))
-fn go(S S)->(+ S S) eff(fs.read diverge):(let ((l (@load $0)?) (p (@load $1)?) (_ (@y_lazily p)?)) (@compile p (@body l)))
+fn go(S S)->(+ S S) eff(fs.read diverge):(let ((l (@load $0)?) (p (@load $1)?) (w (@y_lazily p)?)) (@compile p (@body l) w))
 fn cli_main([S])->(* I [FW] Bytes Bytes) eff(fs.read diverge):
   (if (& (== (get_or $0 1 "") "first") (== (list_len $0) 3)) (let ((r (@run_free (get_or $0 2 "") "" 30000000))) (tup (.0 r) (list FW) (str_to_bytes (.1 r)) b""))
   (if (& (== (get_or $0 1 "") "run") (| (== (list_len $0) 3) (== (list_len $0) 4))) (let ((r (@run_free (get_or $0 2 "") (get_or $0 3 "") 4000000000000000000))) (tup (.0 r) (list FW) (str_to_bytes (.1 r)) b""))
