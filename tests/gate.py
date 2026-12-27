@@ -21,9 +21,10 @@ WIDTH = int(os.environ.get("GATE_JOBS", "5"))
 # Files that only the checks on GitHub read. A change to nothing else needs no new run here, if what it started from has a receipt.
 PROSE = re.compile(r"evolution/(ITERATIONS\.md|ledger/.*|reports/.*)|website/(content/.*|ITERATIONS\.md)|(PLAN|TLDR|README)\.md|bench/.*\.md")
 
-# The first two build what all others use, one after the other. Then the long ones start first.
+# The first two build what all others use, one after the other, and whatever more than one part would build: two makes would write into one file.
+# Then the long ones start first.
 BUILD = {"compiler": "make -j6 rebuild",
-         "backend": "make -j4 target/dripstone/native_test target/dripstone/dripstone"}
+         "backend": "make -j4 target/dripstone/native_test target/dripstone/dripstone target/cli/2/transcript target/short/short target/short/short_lib.bf"}
 PARTS = {
     "short": "make short-check",
     "rust": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --release --locked",

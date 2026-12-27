@@ -489,10 +489,11 @@ short: $(SHORT)/short
 MODULES := $(sort $(wildcard toolchain/python/*.b))
 $(SHORT)/short.bfc: toolchain/short.bfc toolchain/short_lib.bfc toolchain/short_free.bfc $(MODULES)
 	mkdir -p $(SHORT)
-	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; sed 1d toolchain/short_free.bfc; } > $@
-	printf '%s\n' 'fn p_text(S)->S:(case $$0' >> $@
-	for m in $(MODULES); do printf '("%s" "\\n' $$(basename $$m .b) >> $@; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' $$m >> $@; echo '")' >> $@; done
-	echo '(_ ""))' >> $@
+	{ cat toolchain/short.bfc; sed -e 1d -e '/^;;;/,$$d' toolchain/short_lib.bfc; sed 1d toolchain/short_free.bfc; } > $@.new
+	printf '%s\n' 'fn p_text(S)->S:(case $$0' >> $@.new
+	for m in $(MODULES); do printf '("%s" "\\n' $$(basename $$m .b) >> $@.new; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' $$m >> $@.new; echo '")' >> $@.new; done
+	echo '(_ ""))' >> $@.new
+	mv $@.new $@
 $(SHORT)/short_lib.bfc: toolchain/short_lib.bfc
 	mkdir -p $(SHORT)
 	cp $< $@
