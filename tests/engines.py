@@ -3,11 +3,11 @@
 
     python3 -B tests/engines.py [-n PROGRAMS] [-s SEED] [--only N] [--linux] [--jobs J] [--show]
 
-Each program has up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
-and numbers from the edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
-- Both commands must build the same bytes, give the same replies, and write a module back as source that has the same id.
+Most programs have up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
+and numbers from the edges. One of five puts single operators through all their edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
+- Both commands must build the same bytes (one program in four), give the same replies, and write a module back as source that has the same id.
 - Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
-- Every other program is one for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
+- Two of five programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
   One that stops for an input, or whose promise fails, is a false proof.
 - With --linux the programs are built on a Mac for Linux on x86-64, and run in one container without network. Nothing else is looked at then.
 The same seed gives the same programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
@@ -403,7 +403,8 @@ class Make:
             low = r.randint(0, 62); wide = r.randint(1, 63 - low); old = E("I")
             if r.random() < .5: return op("bits", old, number(low), number(wide))
             new = E("I")
-            if new.op == "const": new.a &= (1 << wide) - 1   # a written number that doesn't fit is refused
+            if new.op == "const": new.a &= (1 << wide) - 1   # a written number that doesn't fit is refused, also behind a `let`
+            elif new.op == "let": new = op("band", new, number((1 << wide) - 1))
             return op("putbits", old, number(low), number(wide), new)
         if t == "B":
             way = r.random()
@@ -513,8 +514,14 @@ class Edge(Make):
 
     def twins(self):
         """Two calls of one function whose arguments are the same, or differ in one place."""
-        f = self.r.choice([f for f in self.fns if f.ret == "I" and not f.pre] or self.fns[:1]); params, scope = self.words()
-        a = [self.expr(t, 2, scope) for t in f.params]; b = [copy(x) for x in a]
+        r = self.r; params, scope = self.words(); leaf = lambda t: self.leaf(t, scope)
+        if r.random() < .5: f = r.choice([f for f in self.fns if f.ret == "I" and not f.pre] or [f for f in self.fns if f.ret in ("I", "B")]); a = [self.expr(t, 2, scope) for t in f.params]
+        else:   # a loop over something that is written out in both calls: what the loop gives, no prover can work out
+            s = self.add(["I", "I"], do(r.choice(("sadd", "w+", "bxor", "smul")), var("$0"), var("$1"))); x = r.choice(("I", "I", ("*", "I", "I"), ("+", "U", "I"))); n = r.choice((1, 2, 2, 3))
+            if x != "I": s = self.add(["I", x], do("w+", var("$0"), Node("part", "I", [Node("var", x, a="$1")], f".{r.randrange(2)}") if x[0] == "*" else Node("match", "I", [Node("var", x, a="$1"), num(7), var("v0")], ["_", "v0"])))
+            item = lambda: leaf("I") if x == "I" else Node("tup", x, [leaf("I"), leaf("I")]) if x[0] == "*" else Node("inj", x, [leaf("I")], f"inj 1 {ty(x)}")
+            f = self.add([("[", x)], Node("fold", "I", [Node("var", ("[", x), a="$0"), num(0)], s)); a = [Node("list", ("[", x), [item() for _ in range(n)], f"list {ty(x)}")]
+        b = [copy(x) for x in a]
         if self.r.random() < .6:
             leaves, todo = [], [(b, i) for i in range(len(b))]
             while todo: k, i = todo.pop(); leaves += [(k, i)] if k[i].op in ("const", "var") else []; todo += [(k[i].k, j) for j in range(len(k[i].k))]
@@ -543,6 +550,37 @@ class Edge(Make):
         else: stop, less, dec, start = do(r.choice(("<=", "<", "==")), n(), num(r.choice((0, 0, 1)))), do(r.choice(("/", ">>")), n(), num(r.choice((2, 10)) if r.random() < .8 else 1)), n(), do(">=", n(), num(0))
         f.body = Node("if", "I", [stop, self.near(x(), lo, hi, scope), Node("call", "I", [less, after], f)]); f.pre, f.dec = do("&", start, cond), dec; self.fns.append(f)
         if r.random() < .5: f.pre = start if r.random() < .5 else f.pre
+
+
+PLACES = [b"\x80", b"\xc3", b"\xc0\x80", b"\xe0\x80\x80", b"\xe2\x82", b"\xed\xa0\x80", b"\xf0\x9f\x99\x82", b"\xf4\x90\x80\x80", b"\xf8\x88\x80\x80\x80", b"a\xff", b"\0\0"]   # bytes that are no text, but nearly
+EACH = [   # operators, what they give, and what they take: I an edge, p a place in the first argument or just beside it, a digit how far the numbers go that only a program can have there
+    (("w+", "w-", "w*", "band", "bor", "bxor", "<<", ">>", ">>>", "sadd", "ssub", "smul", "+", "-", "*", "/", "%"), "I", "II"), (("<", "<=", ">", ">=", "==", "!="), "B", "II"), (("sdiv_or", "smod_or"), "I", "III"),
+    (("neg", "i64_to_str"), "", "I"), (("==", "!="), "B", "SS"), (("==", "!="), "B", "YY"), (("str_len", "str_to_bytes"), "", "S"), (("bytes_to_str",), ("+", "U", "S"), "Y"), (("str_slice",), ("+", "U", "S"), "Spp"),
+    (("bytes_slice",), ("+", "U", "Y"), "Ypp"), (("byte_at",), ("+", "U", "I"), "Yp"), (("list_get",), ("+", "U", "I"), "Lp"), (("list_set",), ("+", "U", ("[", "I")), "LpI"), (("bits",), "I", "I#"), (("putbits",), "I", "I#I"), (("mul_shr",), "I", "II1")]
+
+
+class Sweep(Make):
+    """Single operators, each with every kind of edge that its arguments have: the numbers come as arguments, or some of them stand in the program."""
+    def __init__(self, seed):
+        self.r, self.fns, self.calls = random.Random(seed), [], []; r = self.r
+        for op, ret, takes in r.sample([(op, ret, takes) for names, ret, takes in EACH for op in names], 16):
+            ret = ret or {"neg": "I", "i64_to_str": "S", "str_len": "I", "str_to_bytes": "Y"}[op]; low = r.randint(0, 62); wide = r.randint(1, 63 - low)
+            kinds = [("[", "I") if c == "L" else "I" if c in "pI" else c for c in takes if c in "ILSYp"]; given = {i: self.number() for i, c in enumerate(takes) if c == "I" and op != "putbits" and r.random() < .35}
+            if len(given) == len(kinds): given.popitem()
+            params = [k for i, k in enumerate(kinds) if i not in given]; names = iter(range(len(params))); k = [num(given[i]) if i in given else Node("var", x, a=f"${next(names)}") for i, x in enumerate(kinds)]
+            if "#" in takes: k[1:1] = [num(low), num(wide)]
+            if takes == "II1": k.append(num(r.randint(1, 30)))
+            f = self.add(params, Node(op, ret, k)); good, stops = [], []
+            for _ in range(150):
+                args = [r.choice(TEXTS) if x == "S" else r.choice([*PLACES, *(s.encode() for s in TEXTS)]) if x == "Y" else self.value(x) for x in kinds]; size = len(args[0].encode() if takes[0] == "S" else args[0]) if "p" in takes else 0
+                args = [args[i] if c != "p" else r.randint(-1, size + 1) if r.random() < .6 else args[i - 1] if i > 1 else r.randint(0, size) for i, c in enumerate(c for c in takes if c in "ILSYp")]
+                args = tuple(x for i, x in enumerate(args) if i not in given)
+                try: Run().call(f, args); good.append(args)
+                except Trap: stops.append(args)
+            pair = ("*", *params); each = f if len(params) == 1 else self.add([pair], Node("call", ret, [Node("part", x, [Node("var", pair, a="$0")], f".{i}") for i, x in enumerate(params)], f))
+            many = self.add([("[", each.params[0])], Node("map", ("[", ret), [Node("var", ("[", each.params[0]), a="$0")], each)); self.calls += [(many, (tuple(a[0] if len(params) == 1 else a for a in good),)), *((f, a) for a in stops[:2])]
+
+    def add(self, params, body): f = Fn(f"f{len(self.fns)}", params, body.t); f.body = body; self.fns.append(f); return f
 
 
 def copy(n): return Node(n.op, n.t, [copy(k) for k in n.k], n.a)
@@ -630,9 +668,22 @@ def both(*args, here, out=None):
     return a
 
 
+def inputs(seed): rnd = Make.__new__(Make); rnd.r = random.Random(seed); return rnd
+
+
+def quick(f, seed):
+    """Whether calls of this function are short. The provers try 1,024 inputs on what they can't prove, and have no limit for how long that takes."""
+    rnd = inputs(seed); run = Run()
+    for _ in range(8):
+        try: run.call(f, tuple(map(rnd.value, f.params)))
+        except Trap: pass
+        except Long: return False
+    return run.steps < 2000
+
+
 def refute(f, seed):
     """Inputs for which a proven function stops, if a few hundred tries find some."""
-    rnd = Make.__new__(Make); rnd.r = random.Random(seed); near, todo = [], [x for g in functions([(f, ())]) for x in (g.body, g.pre, g.post) if x]
+    rnd = inputs(seed); near, todo = [], [x for g in functions([(f, ())]) for x in (g.body, g.pre, g.post) if x]
     while todo:
         n = todo.pop(); todo += n.k
         if n.op == "const" and n.t == "I": near += [wrap(x + y) for x in (n.a, -n.a, MAX - n.a, MIN + n.a) for y in (-1, 0, 1)]
@@ -656,10 +707,12 @@ def built(tools, here, name):
 def check(calls, here, seed, proofs, linux):
     """Everything about one program. Raises Wrong, or returns what was counted."""
     tried = work_out(calls); count = collections.Counter(programs=1, calls=len(tried), traps=sum(t[3] is not None for t in tried)); (here / "p.bfc").write_text(program(tried))
-    made = reply(FREE, "assemble", "p.bfc", "a.bf", here=here) if linux else both("assemble", "p.bfc", "@.bf", here=here, out="bf")
+    fourth = not linux and int(seed.split("/")[1]) % 4 == 0   # Rust runs the compiler in its interpreter, which takes longer than all else together
+    made = both("assemble", "p.bfc", "@.bf", here=here, out="bf") if fourth else reply(FREE, "assemble", "p.bfc", "a.bf", here=here)
     if not (here / "a.bf").exists(): count["refused"] = 1; count["said " + (made["diagnostics"][0]["code"] if made.get("diagnostics") else str(made)[:80])] = 1; return count
     wanted = "".join(t[2] + "\n" for t in tried if t[3] is None); stops = [(i, t) for i, t in enumerate(tried) if t[3]]
     if linux: built(AWAY, here, "linux"); (here / "wanted").write_text(wanted); (here / "ask").write_text(script(stops)); return count
+    if not fourth: shutil.copy(here / "a.bf", here / "b.bf")
     ran = {t["name"]: t for t in both("run", "@.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]}
     if ran["go"]["output"] != wanted + "\n": raise Wrong(f"both interpreters: {line(ran['go'].get('output') or json.dumps(ran['go']), wanted, tried)}")
     for i, t in stops:
@@ -669,9 +722,9 @@ def check(calls, here, seed, proofs, linux):
     for i, t in stops:
         run = sh(["./own", "x" * (i + 1)], here); said = run.stderr.decode(errors="replace").split(":")[0]
         if (said, run.returncode) != (t[3], 3): raise Wrong(f"native: call {i}, {told(t)}: exit {run.returncode}, {said or run.stdout[:200]} instead of {t[3]}")
-    back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here)
+    back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here) if fourth else reply(FREE, "assemble", "a.bfc", "a.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
-    fns = functions(calls); count["functions"] = len(fns); return count + prove(fns, here, seed) if proofs else count
+    fns = functions(calls); count["functions"] = len(fns); return count + prove([f for f in fns if quick(f, seed)], here, seed) if proofs else count
 
 
 def script(stops):
@@ -714,7 +767,7 @@ def told(t): return f"(@{' '.join([t[0].name, *map(lit, t[0].params, t[1])])})"
 def line(got, wanted, tried):
     good = [t for t in tried if t[3] is None]; a, b = got.split("\n"), wanted.split("\n")
     for i, (x, y) in enumerate(zip(a, b)):
-        if x != y: return f"line {i} is {x[:200]!r} and not {y[:200]!r}" + (f", {told(good[i])}" if len(b) == len(good) + 1 else "")
+        if x != y: j = max(0, next((j for j, (c, d) in enumerate(zip(x, y)) if c != d), min(len(x), len(y))) - 30); return f"line {i} is {x[j:j + 160]!r} and not {y[j:j + 160]!r}" + (f", {told(good[i])[:600]}" if len(b) == len(good) + 1 else "")
     return f"{len(a)} lines and not {len(b)}"
 
 
@@ -723,6 +776,11 @@ def smaller(calls, fails, seconds=120):
     end = time.time() + seconds
     for i in range(len(calls)):
         if fails([calls[i]]): calls = [calls[i]]; break
+    for i, (f, args) in enumerate(calls):   # half of a long list, as often as that will do
+        while len(args) == 1 and isinstance(args[0], tuple) and len(args[0]) > 1 and f.params[0][0] == "[":
+            half = len(args[0]) // 2; found = next((part for part in (args[0][:half], args[0][half:]) if fails([*calls[:i], (f, (part,)), *calls[i + 1:]])), None)
+            if found is None: break
+            args = (found,); calls[i] = (f, args)
     changed = True
     while changed and time.time() < end:
         changed = False
@@ -753,7 +811,7 @@ def smaller(calls, fails, seconds=120):
 
 def one(job):
     """One program, in a folder of its own: (its seed, what is wrong, the counts, the source if somebody wants to see it)."""
-    seed, small, linux = job; kind = Edge if int(seed.split("/")[1]) % 2 else Make   # every other program is one for the provers
+    seed, small, linux = job; kind = (Make, Edge, Sweep, Edge, Make)[int(seed.split("/")[1]) % 5]
     with tempfile.TemporaryDirectory(prefix="engines-") as place:
         here = pathlib.Path(linux or place) / seed.split("/")[1]; here.mkdir()
         def attempt(calls):
