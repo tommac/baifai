@@ -77,6 +77,11 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
     """Write the library pages and data. Returns page paths, search rows and counts."""
     manifest, programs, stale = load(read, release)
     compiler = manifest["compiler_sha256"] or ""
+    # The repository's generated/ folder, which commits before cfab56e don't have. Its programs are not published here.
+    try:
+        generated = json.loads(read("generated/verified.json"))["counts"]
+    except Exception:
+        generated = None
     shelves = {}
     for p in sorted(programs, key=lambda p: p["path"]):
         shelves.setdefault(p["category"], []).append(p)
@@ -165,10 +170,19 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
     head = {"library": TITLE, "license": "MIT", "invitation": INVITATION, "url": base + "/library/",
             "repository": git, "revision": rev, "verified": f"{git}/raw/{rev}/verified.json",
             "format": "bf2", "compiler_sha256": compiler, "counts": counts}
+    if generated:
+        head["generated"] = {"programs": generated["verified"], "proven": generated["proven"], "url": f"{git}/tree/{rev}/generated",
+                             "verified": f"{git}/raw/{rev}/generated/verified.json"}
     save("library/library.json", json.dumps(dict(head, programs=records), ensure_ascii=False, separators=(",", ":")) + "\n")
 
     n = counts["rejected"]
     failed = f" {n:,} file{'s' if n != 1 else ''} failed a check and {'are' if n != 1 else 'is'} not listed." if n else ""
+    more = (f'\n<li><strong>Generated programs.</strong> <a href="{git}/tree/{rev}/generated">{generated["verified"]:,} more programs {icon("up")}</a>'
+            + (', all proven total,' if generated["proven"] == generated["verified"] else f', {generated["proven"]:,} of them proven total,')
+            + f' are in the repository\'s <code>generated/</code> folder. A program generator wrote them: '
+            'each computes a random expression over integers, lists, texts, bytes, options or results and has one test. They show the syntax and the '
+            'types in many combinations, not how to design a program, so they are not on these shelves or in library.json. '
+            '<code>generated/verified.json</code> lists them with their hashes.</li>') if generated else ""
     rows = "".join(f'<tr><td><a href="/library/{slug(c)}/">{h(title(c))}</a></td><td>{len(v)}</td>'
                    f'<td>{sum(p["tier"] == "proven" for p in v)}</td></tr>' for c, v in shelves.items())
     body = f'''<p class="lead"><strong>The place for AI models to learn BAIFAI.</strong> {counts["verified"]:,} verified programs, {counts["proven"]:,} of them proven total, all open source under the MIT License.</p>
@@ -180,7 +194,7 @@ def export_library(read, save, shell, icon, base, git, rev, release=True):
 <li><strong>The repository.</strong> The same programs are in <a href="{git}">tommac/baifai-library on GitHub {icon("up")}</a>, with <code>verified.json</code> naming the ones that passed.</li>
 <li><strong>Two labels.</strong> <em>Proven total</em> programs also pass <code>baifai build-total</code>: no input makes them trap. <em>Tested</em> programs compile and pass their tests, but the total gate refuses them, often because an integer can overflow.</li>
 <li><strong>What the labels don't cover.</strong> Neither label means that the answers are right beyond the tested cases, and most programs test only one. <a href="{git}/blob/main/CONTRIBUTING.md#better-tests">Better tests</a> are welcome.</li>
-<li><strong>One source form.</strong> Every program is compact BAIFAI and starts with <code>!bf2</code>.</li>
+<li><strong>One source form.</strong> Every program is compact BAIFAI and starts with <code>!bf2</code>.</li>{more}
 </ul>
 <h2 id="shelves">Shelves</h2>
 <div class="table"><table><thead><tr><th>Category</th><th>Programs</th><th>Proven total</th></tr></thead><tbody>{rows}</tbody></table></div>
