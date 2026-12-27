@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Random programs, run by everything that runs BAIFAI, against answers that are worked out here.
+
+    python3 -B tests/engines.py [-n PROGRAMS] [-s SEED] [--only N] [--show] [--linux IMAGE] [--keep FOLDER]
+
+Each program has up to 20 functions over numbers, texts, bytes, lists, maps, tuples and sums: conditions, loops, folds, contracts, up to 14 parameters,
+and numbers from the edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
+- Both commands must build the same bytes, give the same replies, and write a module back as source that has the same id.
+- Both interpreters and the native code for this Mac, with --linux for Linux too, must give the answers and stop where they have to stop.
+- A function that a verifier calls proven is tried with a few hundred inputs here. One that stops, or whose promise fails, is a false proof.
+The same seed gives the same programs. With --only N one of them is made again, and cut down to the smallest one that still fails.
+A test harness, not part of the product.
+"""
+import argparse, collections, concurrent.futures as cf, json, os, pathlib, random, re, subprocess, sys, tempfile, threading
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FREE, RUST, NATIVE = ROOT / "target/cli/baifai", ROOT / "target/release/baifai", ROOT / "target/dripstone/native"
+MIN, MAX, WORD = -2**63, 2**63 - 1, 2**64 - 1
+STEPS, LONG = 20000, 3000   # a call that takes more of either is left out
+Inj = collections.namedtuple("Inj", "i v")
+
+
+class Trap(Exception): pass
+class Long(Exception): pass
+
+
+# ---- what the operators mean ----
+def wrap(x): x &= WORD; return x - 2**64 if x > MAX else x
+def fit(x): return max(MIN, min(MAX, x))
+def bit(b): return b & 63
+
+
+def exact(x):
+    if not MIN <= x <= MAX: raise Trap("E_OVERFLOW")
+    return x
+
+
+def div(a, b):
+    if b == 0: raise Trap("E_DIV_ZERO")
+    q = abs(a) // abs(b); return exact(q if (a < 0) == (b < 0) else -q)
+
+
+def mod(a, b): return a - b * div(a, b)
+def least(x, lo, hi): return lo if x < lo else hi if x > hi else x
+def rank(v): return v.encode() if isinstance(v, str) else tuple(map(rank, v)) if isinstance(v, tuple) else 0 if v is None else v
+def short(v):
+    if len(v) > LONG: raise Long
+    return v
+
+
+def cut(v, a, b): return v[a:b] if 0 <= a <= b <= len(v) else None
+def text(b):
+    try: return Inj(1, b.decode())
+    except UnicodeDecodeError: return Inj(0, None)
+
+
+def part(s, a, b): v = cut(s.encode(), a, b); return Inj(0, None) if v is None or cut_in_two(s.encode(), a) or cut_in_two(s.encode(), b) else text(v)
+def cut_in_two(b, i): return i < len(b) and b[i] & 0xC0 == 0x80
+def maybe(v): return Inj(0, None) if v is None else Inj(1, v)
+def put(m, k, v): return short(tuple(sorted([(a, b) for a, b in m if a != k] + [(k, v)], key=lambda p: rank(p[0]))))
+def at(xs, i): return Inj(1, xs[i]) if 0 <= i < len(xs) else Inj(0, None)
+def look(m, k): return next((Inj(1, v) for a, v in m if a == k), Inj(0, None))
+def field(w, o, n): return (w & WORD) >> o & (1 << n) - 1
+def scale(a, b, k): return fit(a * b >> k)
+
+
+STRICT = {
+    "+": lambda a, b: exact(a + b), "-": lambda a, b: exact(a - b), "*": lambda a, b: exact(a * b), "/": div, "%": mod, "neg": lambda a: exact(-a),
+    "w+": lambda a, b: wrap(a + b), "w-": lambda a, b: wrap(a - b), "w*": lambda a, b: wrap(a * b),
+    "sadd": lambda a, b: fit(a + b), "ssub": lambda a, b: fit(a - b), "smul": lambda a, b: fit(a * b),
+    "band": lambda a, b: a & b, "bor": lambda a, b: a | b, "bxor": lambda a, b: a ^ b,
+    "<<": lambda a, b: wrap(a << bit(b)), ">>": lambda a, b: a >> bit(b), ">>>": lambda a, b: wrap((a & WORD) >> bit(b)),
+    "sdiv_or": lambda a, b, c: c if b == 0 or (a, b) == (MIN, -1) else div(a, b), "smod_or": lambda a, b, c: c if b == 0 or (a, b) == (MIN, -1) else mod(a, b),
+    "clamp": least, "b2i": int, "sel": lambda c, a, b: a if c else b, "bits": field, "mul_shr": scale,
+    "putbits": lambda w, o, n, v: wrap((w & WORD) & ~((1 << n) - 1 << o) | field(v, 0, n) << o),
+    "<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b,
+    "&": lambda a, b: a and b, "|": lambda a, b: a or b, "!": lambda a: not a,
+    "i64_to_str": str, "str_concat": lambda a, b: short(a + b), "str_len": lambda a: len(a.encode()), "str_slice": part, "str_to_bytes": str.encode,
+    "bytes_concat": lambda a, b: short(a + b), "bytes_len": len, "bytes_slice": lambda b, i, j: maybe(cut(b, i, j)), "byte_at": at, "bytes_to_str": text,
+    "u8_list_to_bytes": lambda xs: bytes(x & 255 for x in xs),
+    "tup": lambda *v: v, "list": lambda *v: v, "list_new": lambda: (), "list_len": len, "list_push": lambda xs, x: short(xs + (x,)), "list_get": at,
+    "list_set": lambda xs, i, x: Inj(1, xs[:i] + (x,) + xs[i + 1:]) if 0 <= i < len(xs) else Inj(0, None),
+    "map_new": lambda: (), "map_put": put, "map_del": lambda m, k: tuple(p for p in m if p[0] != k), "map_len": len, "map_get": look, "map_keys": lambda m: tuple(k for k, _ in m),
+}
+
+
+# ---- types and values, and how they are written ----
+def ty(t):
+    if isinstance(t, str): return {"Y": "Bytes"}.get(t, t)
+    return f"[{ty(t[1])}]" if t[0] == "[" else f"{{{ty(t[1])} {ty(t[2])}}}" if t[0] == "{" else f"({t[0]} {' '.join(map(ty, t[1:]))})"
+
+
+def lit(t, v):
+    if t == "U": return "()"
+    if t == "B": return "true" if v else "false"
+    if t == "I": return str(v)
+    if t == "S": return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    if t == "Y": return f'b"{v.hex()}"'
+    if t[0] == "*": return f"(tup {' '.join(map(lit, t[1:], v))})"
+    if t[0] == "+": return f"(inj {v.i} {ty(t)} {lit(t[1 + v.i], v.v)})"
+    if t[0] == "[": return f"(list {ty(t[1])}{''.join(' ' + lit(t[1], x) for x in v)})" if v else f"(list_new {ty(t[1])})"
+    out = f"(map_new {ty(t[1])} {ty(t[2])})"
+    for k, x in v: out = f"(map_put {out} {lit(t[1], k)} {lit(t[2], x)})"
+    return out
+
+
+def shown(t, v):
+    """The text that the program itself makes of a value, by the functions of `shower`."""
+    if t in ("U", "B", "I"): return "u" if t == "U" else str(v) if t == "I" else "t" if v else "f"
+    if t == "S": return f"{len(v.encode())}:{v}"
+    if t == "Y": return "x" + "".join(f"{b}." for b in v)
+    if t[0] == "*": return "(" + "".join(shown(a, x) + "," for a, x in zip(t[1:], v)) + ")"
+    if t[0] == "+": return f"{v.i}<{shown(t[1 + v.i], v.v)}>"
+    if t[0] == "[": return "[" + "".join(shown(t[1], x) + "," for x in v) + "]"
+    return "{" + "".join(f"{shown(t[1], k)}={shown(t[2], x)}," for k, x in v) + "}"
+
+
+def shower(t, made):
+    """The name of the function that makes a text of a value of this type. `made` holds the ones there are."""
+    if t in made: return made[t][0]
+    made[t] = (name := f"s{len(made)}", ""); inner = [shower(x, made) for x in (t[1:] if not isinstance(t, str) else ())]
+    add = lambda *parts: parts[0] if len(parts) == 1 else f"(str_concat {parts[0]} {add(*parts[1:])})"
+    if isinstance(t, str): body = {"U": '"u"', "B": '(if $0 "t" "f")', "I": "(i64_to_str $0)", "S": add("(i64_to_str (str_len $0))", '":"', "$0"), "Y": f'(fold $0 "x" @{name}e)'}[t]
+    elif t[0] == "*": body = add('"("', *(x for i, s in enumerate(inner) for x in (f"(@{s} (.{i} $0))", '","')), '")"')
+    elif t[0] == "+": body = "(match $0 " + " ".join(f"((v) {add(chr(34) + str(i) + '<' + chr(34), f'(@{s} v)', chr(34) + '>' + chr(34))})" for i, s in enumerate(inner)) + ")"
+    elif t[0] == "[": body = add(f'(fold $0 "[" @{name}e)', '"]"')
+    else: body = add(f'(fold (map_keys $0) "{{" @{name}e $0)', '"}"')
+    each = {"Y": f'fn {name}e(S I)->S:{add("$0", "(i64_to_str $1)", chr(34) + "." + chr(34))}\n'}.get(t, "")
+    if t[0] == "[": each = f'fn {name}e(S {ty(t[1])})->S:{add("$0", f"(@{inner[0]} $1)", chr(34) + "," + chr(34))}\n'
+    if t[0] == "{": each = f'fn {name}e(S {ty(t[1])} {ty(t)})->S:{add("$0", f"(@{inner[0]} $1)", chr(34) + "=" + chr(34), f"""(match (map_get $2 $1) ((_) "?") ((v) (@{inner[1]} v)))""", chr(34) + "," + chr(34))}\n'
+    made[t] = (name, f"{each}fn {name}({ty(t)})->S:{body}\n"); return name
+
+
+# ---- expressions ----
+class Node:
+    """One expression: what it is, its type, the parts, and what else belongs to it (a name, a value, a function, the head it is written with)."""
+    __slots__ = "op", "t", "k", "a"
+    def __init__(self, op, t, k=(), a=None): self.op, self.t, self.k, self.a = op, t, list(k), a
+
+
+class Fn:
+    def __init__(self, name, params, ret): self.name, self.params, self.ret, self.body, self.pre, self.post, self.dec, self.top = name, params, ret, None, None, None, None, None
+
+
+LOOPS = ("fold", "foldi", "scan", "map", "filter", "tabulate")
+
+
+def write(n):
+    op, k, a = n.op, [write(x) for x in n.k], n.a
+    if op == "var": return a
+    if op == "const": return lit(n.t, a)
+    if op == "let": return f"(let (({a} {k[0]})) {k[1]})"
+    if op == "match": return f"(match {k[0]} {' '.join(f'(({v}) {x})' for v, x in zip(a, k[1:]))})"
+    if op == "case": return f"(case {k[0]} {' '.join(f'({w} {x})' for w, x in zip([*[' '.join(lit(n.k[0].t, v) for v in vs) if len(vs) == 1 else '(' + ' '.join(lit(n.k[0].t, v) for v in vs) + ')' for vs in a], '_'], k[1:]))})"
+    if op == "call": return f"(@{' '.join([a.name, *k])})"
+    if op in LOOPS: first = 1 + (op in ("fold", "foldi", "scan")); return f"({' '.join([op, *k[:first], '@' + a.name, *k[first:]])})"
+    return f"({' '.join([a or op, *k])})"
+
+
+class Run:
+    """Works out calls, and counts the steps."""
+    def __init__(self): self.steps = 0
+
+    def call(self, f, args, last=None):
+        """What the function gives for these arguments. `last` is the measure of the round before, if it calls itself."""
+        self.steps += 5
+        if self.steps > STEPS: raise Long
+        e = {f"${i}": v for i, v in enumerate(args)}; e["@"] = f
+        if f.pre and not self.ev(f.pre, e): raise Trap("E_PRECONDITION")
+        if f.dec:
+            e["~"] = left = self.ev(f.dec, e)
+            if last is not None and (left < 0 or left >= last): raise Trap("E_DEC_NEGATIVE" if left < 0 else "E_DEC_NOT_DECREASING")
+        value = self.ev(f.body, e)
+        if f.post:
+            e["$ret"] = value
+            if not self.ev(f.post, e): raise Trap("E_POSTCONDITION")
+        return value
+
+    def ev(self, n, e):
+        self.steps += 1; op, k = n.op, n.k
+        if op == "var": return e[n.a]
+        if op == "const": return n.a
+        if op == "if": return self.ev(k[1] if self.ev(k[0], e) else k[2], e)
+        if op == "let": e[n.a] = self.ev(k[0], e); return self.ev(k[1], e)
+        if op == "part": return self.ev(k[0], e)[int(n.a[1:])]
+        if op == "inj": return Inj(int(n.a.split()[1]), self.ev(k[0], e))
+        if op == "match":
+            v = self.ev(k[0], e)
+            if n.a[v.i] != "_": e[n.a[v.i]] = v.v
+            return self.ev(k[1 + v.i], e)
+        if op == "case":
+            v = self.ev(k[0], e); return self.ev(k[1 + next((i for i, vs in enumerate(n.a) if v in vs), len(n.a))], e)
+        if op == "get_or":
+            xs, i = self.ev(k[0], e), self.ev(k[1], e); found = look(xs, i) if k[0].t[0] == "{" else at(xs, i); return found.v if found.i else self.ev(k[2], e)
+        v = [self.ev(x, e) for x in k]
+        if op == "call": return self.call(n.a, v, e["~"] if n.a is e["@"] else None)
+        if op == "range": return tuple(wrap(v[0] + i) for i in range(min(max(v[1], 0), LONG)))
+        if op in LOOPS: return self.loop(op, n.a, v)
+        return STRICT[op](*v)
+
+    def loop(self, op, f, v):
+        if op == "tabulate": return tuple(self.call(f, (i, *v[1:])) for i in range(max(v[0], 0)))
+        if op == "map": return tuple(self.call(f, (x, *v[1:])) for x in v[0])
+        if op == "filter": return tuple(x for x in v[0] if self.call(f, (x, *v[1:])))
+        acc, kept = v[1], []
+        for i, x in enumerate(v[0]): acc = self.call(f, (acc, i, x, *v[2:]) if op == "foldi" else (acc, x, *v[2:])); kept.append(acc)
+        return tuple(kept) if op == "scan" else acc
+
+
+# ---- the programs ----
+EDGES = [0, 1, -1, 2, 3, -3, 5, 7, 8, 10, 31, 32, 63, 64, 65, 100, 127, 128, 255, 256, 1000, 4095, 4096, 65535, 65536, 2**31 - 1, 2**31, -2**31, -2**31 - 1, 2**32 - 1, 2**32, 2**32 + 1,
+         3 * 2**31, 5 * 2**33, -3 * 2**32, 10**12, 2**53, 2**62 - 1, 2**62, 2**62 + 1, -2**62, MAX, MAX - 1, MIN, MIN + 1, 0x0123456789abcdef, 0x5555555555555555, -0x5555555555555556]
+TEXTS = ["", "a", "b", "ab", "abc", "0", "-1", "é", "日本", "🙂", "aé日🙂", 'q"\\\n', "one", "two", "three", "a longer text of forty-two bytes, or so...."]
+TWO = ("+", "-", "*", "/", "%", "w+", "w-", "w*", "band", "bor", "bxor", "<<", ">>", ">>>", "sadd", "ssub", "smul")
+KEYS = ("I", "S", "I", "S", "Y", "B")
+
+
+class Make:
+    """One random program: `fns` in the order in which they were made, so that each calls only earlier ones and itself."""
+    loops = .3
+    def __init__(self, seed):
+        self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
+        for _ in range(self.r.randint(3, 7)): self.function()
+        self.calls = [(f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f in self.fns for _ in range(self.r.randint(3, 6))]
+
+    def some(self, *pairs): return self.r.choices([p[0] for p in pairs], [p[1] for p in pairs])[0]
+    def new(self): self.names += 1; return f"v{self.names}"
+    def count(self): return self.r.choice((0, 1, 2, 3, 5, 9, 14, -1))
+
+    def type(self, d=2):
+        if self.style == "words": return self.some(("I", 9), ("B", 1), (("*", "I", "I"), 1))
+        kind = self.some(("I", 10), ("B", 2), ("S", 4), ("Y", 2), ("*", 2), ("+", 2), ("[", 3), ("{", 2), ("U", .2)) if d else self.some(("I", 5), ("S", 2), ("B", 1))
+        if kind in ("*", "+"): return (kind, *(self.type(d - 1) for _ in range(self.r.choice((2, 2, 3)))))
+        return ("[", self.type(d - 1)) if kind == "[" else ("{", self.r.choice(KEYS), self.type(d - 1)) if kind == "{" else kind
+
+    def number(self):
+        r = self.r; way = r.random()
+        if way < .6: return r.choice(EDGES)
+        if way < .8: return r.randint(-20, 300)
+        return wrap(r.getrandbits(64)) if way < .9 else wrap(r.randint(-9, 9) << r.randint(0, 63))
+
+    def value(self, t, d=3):
+        r, many = self.r, range(self.r.choice((0, 1, 1, 2, 3, 5)) if d else 0)
+        if t == "I": return self.number()
+        if t in ("U", "B"): return None if t == "U" else r.random() < .5
+        if t == "S": return r.choice(TEXTS)
+        if t == "Y": return r.choice((b"", b"\0", b"a", b"\xff\x80", "é".encode(), b"0123456789", bytes(r.getrandbits(8) for _ in many)))
+        if t[0] == "*": return tuple(self.value(x, d) for x in t[1:])
+        if t[0] == "+": i = r.randrange(len(t) - 1); return Inj(i, self.value(t[1 + i], d))
+        if t[0] == "[": return tuple(self.value(t[1], d - 1) for _ in many)
+        m = ()
+        for _ in many: m = put(m, self.value(t[1], 0), self.value(t[2], d - 1))
+        return m
+
+    # ---- functions ----
+    def function(self, ret=None, params=None, size=None, loop=None):
+        """A new function, with everything it calls made before it is listed itself."""
+        r, before = self.r, (self.left, self.style); self.style = r.choice(("words", "any", "any")) if params is None else self.style
+        ret = ret or self.type(); loop = r.random() < self.loops if loop is None else loop
+        if params is None: params = [self.type() for _ in range(r.choice((1, 2, 2, 3, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14)))]
+        if loop: params = ["I", *params]
+        f = Fn("", params, ret); f.top = loop; f.dec = Node("clamp", "I", [Node("var", "I", a="$0"), Node("const", "I", a=0), Node("const", "I", a=MAX)]) if loop else None; scope = [(f"${i}", t) for i, t in enumerate(params)]; self.left = size or r.choice((8, 20, 40, 70))
+        if loop:
+            base = self.expr(ret, 2, scope); again = lambda: Node("call", ret, [Node("-", "I", [Node("var", "I", a="$0"), Node("const", "I", a=1)]), *(self.expr(t, 2, scope) for t in params[1:])], f)
+            way = r.random(); rest = again() if way < .5 else Node("if", ret, [self.expr("B", 2, scope), again(), again()]) if way < .8 else None
+            if not rest: v = self.new(); rest = Node("let", ret, [again(), self.expr(ret, 2, [*scope, (v, ret), (v, ret)])], v)
+            f.body = Node("if", ret, [Node("<=", "B", [Node("var", "I", a="$0"), Node("const", "I", a=0)]), base, rest])
+        else: f.body = self.expr(ret, r.choice((2, 3, 4, 5, 6)), scope)
+        self.left = 6
+        if r.random() < .08: f.pre = self.expr("B", 2, scope)
+        if r.random() < .08: f.post = self.expr("B", 2, [*scope, ("$ret", ret), ("$ret", ret)])
+        self.left, self.style = before; f.name = f"f{len(self.fns)}"; self.fns.append(f); return f
+
+    def step(self, ret, params):
+        """A function for a loop over a list: one that fits, or a new one. What it needs besides comes as further arguments."""
+        found = [f for f in self.fns if f.ret == ret and f.params[:len(params)] == params and not f.top]
+        if found and self.r.random() < .4: return self.r.choice(found)
+        return self.function(ret, [*params, *(self.type(1) for _ in range(self.r.choice((0, 0, 1, 2))))], self.r.choice((5, 10)), False)
+
+    # ---- expressions ----
+    def leaf(self, t, scope):
+        found = [v for v, x in scope if x == t]
+        return Node("var", t, a=self.r.choice(found)) if found and self.r.random() < .8 else Node("const", t, a=self.value(t))
+
+    def expr(self, t, d, scope):
+        self.left -= 1
+        if d <= 0 or self.left <= 0 or self.r.random() < .1: return self.leaf(t, scope)
+        kind = t if isinstance(t, str) else t[0]; ways = [(self.own, 6 if kind in "IBSY" else 4), (self.choice, 2), (self.let, 2.5), (self.open, 1.5), (self.pick, 1.5), (self.call, 1.5), (self.loop, 1)]
+        if self.style == "words": ways = ways[:3] + [(self.pick, 1), (self.call, .3)]
+        return self.some(*ways)(t, d - 1, scope)
+
+    def let(self, t, d, scope): v, x = self.new(), self.type(); return Node("let", t, [self.expr(x, d, scope), self.expr(t, d + 1, [*scope, (v, x), (v, x)])], v)
+
+    def choice(self, t, d, scope):
+        way = self.r.random()
+        if way < .6: return Node("if", t, [self.expr("B", d, scope), self.expr(t, d, scope), self.expr(t, d, scope)])
+        if way < .7: return Node("sel", t, [self.expr("B", d, scope), self.expr(t, d, scope), self.expr(t, d, scope)])
+        on = self.r.choice("IIS"); values = list(dict.fromkeys(self.value(on) for _ in range(self.r.randint(1, 5)))); arms = []
+        while values: n = self.r.choice((1, 1, 2)); arms.append(values[:n]); values = values[n:]
+        return Node("case", t, [self.expr(on, d, scope), *(self.expr(t, d, scope) for _ in range(len(arms) + 1))], arms)
+
+    def open(self, t, d, scope):
+        """Takes a sum apart: one that is there, or one that an operator gives."""
+        found = [(v, x) for v, x in scope if x[0] == "+"]
+        if found and self.r.random() < .5: v, x = self.r.choice(found); on = Node("var", x, a=v)
+        else: x = self.r.choice([("+", "U", "I"), ("+", "U", "S"), ("+", "U", "Y"), ("+", "U", self.type(1)), self.type(1)]); on = self.expr(x, d, scope) if x[0] == "+" else self.expr(x := ("+", "U", x), d, scope)
+        names = [self.new() if y != "U" and self.r.random() < .8 else "_" for y in x[1:]]
+        return Node("match", t, [on, *(self.expr(t, d, [*scope, (v, y), (v, y)] if v != "_" else scope) for v, y in zip(names, x[1:]))], names)
+
+    def pick(self, t, d, scope):
+        """A part of a tuple, or an element of a list or a map."""
+        found = [Node("part", t, [Node("var", x, a=v)], f".{i}") for v, x in scope if x[0] == "*" for i, y in enumerate(x[1:]) if y == t]
+        if found and self.r.random() < .6: return self.r.choice(found)
+        if self.style == "words" or self.r.random() < .3:
+            whole = [t, *(self.type(0) for _ in range(self.r.choice((1, 2))))]; self.r.shuffle(whole); return Node("part", t, [self.expr(("*", *whole), d, scope)], f".{whole.index(t)}")
+        if self.r.random() < .6: return Node("get_or", t, [self.expr(("[", t), d, scope), self.small(d, scope), self.expr(t, d, scope)])
+        k = self.r.choice(KEYS); return Node("get_or", t, [self.expr(("{", k, t), d, scope), self.expr(k, d, scope), self.expr(t, d, scope)])
+
+    def small(self, d, scope, low=-3):
+        """A small number: a place, or how many. A written one is never negative, since that would be refused."""
+        if self.r.random() < .5: return num(self.r.randint(0, 5))
+        n = do("band", self.expr("I", d, scope), num(self.r.choice((3, 7)))); return n if low == 0 or self.r.random() < .8 else do("+", n, num(low))
+
+    def low(self, n):
+        """Numbers for bytes: a written one above 255 is refused, of a computed one the low 8 bits count."""
+        for k in n.k:
+            if k.t == "I" and k.op == "const" and n.op in ("list", "list_push"): k.a &= 255
+            if k.t == n.t: self.low(k)
+        if n.op == "const": n.a = tuple(x & 255 for x in n.a)
+        return n
+
+    def ends(self, d, scope):
+        """From where to where: an end that is written before the start is refused."""
+        a, b = self.small(d, scope), self.small(d, scope); return (b, a) if a.op == b.op == "const" and a.a > b.a else (a, b)
+
+    def call(self, t, d, scope):
+        found = [f for f in self.fns if f.ret == t]
+        if not found or len(self.fns) < 14 and self.r.random() < .3: f = self.function(t, size=self.r.choice((5, 10, 20)))
+        else: f = self.r.choice(found)
+        return Node("call", t, [self.small(d, scope) if f.top and not i else self.expr(x, d, scope) for i, x in enumerate(f.params)], f)
+
+    def items(self, x, d, scope):
+        """A list with elements of this type, or bytes."""
+        if x == "I" and self.r.random() < .6: return self.expr("Y", d, scope) if self.r.random() < .3 else Node("range", ("[", "I"), [self.expr("I", d, scope), self.small(d, scope, 0)])
+        return self.expr(("[", x), d, scope)
+
+    def loop(self, t, d, scope):
+        if len(self.fns) > 14: return self.own(t, d, scope)
+        x = self.type(1); more = lambda f, n: [self.expr(y, d, scope) for y in f.params[n:]]
+        if t[0] == "[" and self.r.random() < .6:
+            way = self.r.choice(("map", "filter", "scan", "tabulate"))
+            if way == "map": f = self.step(t[1], [x]); return Node("map", t, [self.items(x, d, scope), *more(f, 1)], f)
+            if way == "filter": f = self.step("B", [t[1]]); return Node("filter", t, [self.items(t[1], d, scope), *more(f, 1)], f)
+            if way == "scan": f = self.step(t[1], [t[1], x]); return Node("scan", t, [self.items(x, d, scope), self.expr(t[1], d, scope), *more(f, 2)], f)
+            f = self.step(t[1], ["I"]); return Node("tabulate", t, [self.small(d, scope, 0), *more(f, 1)], f)
+        f = self.step(t, [t, x]); return Node("fold", t, [self.items(x, d, scope), self.expr(t, d, scope), *more(f, 2)], f)
+
+    def own(self, t, d, scope):
+        """An operator that gives just this type."""
+        r, E = self.r, lambda x: self.expr(x, d, scope); op = lambda name, *kids, head=None: Node(name, t, kids, head); number = lambda v: Node("const", "I", a=v)
+        if t == "U": return self.leaf(t, scope)
+        if t == "I":
+            way = self.some(("two", 12), ("one", 1), ("three", 2), ("len", 0 if self.style == "words" else 1.5), ("bits", 1.5))
+            if way == "two": a, b = E("I"), number(self.number()) if r.random() < .35 else E("I"); name = r.choice(TWO); return op(name, *((a, b) if r.random() < .8 else (b, a)))
+            if way == "one": return op("neg", E("I")) if r.random() < .5 else op("b2i", E("B"))
+            if way == "three":
+                if r.random() < .5: return op(r.choice(("sdiv_or", "smod_or")), E("I"), E("I"), E("I"))
+                lo, hi = sorted((self.number(), self.number())); return op("clamp", E("I"), number(lo), number(hi))
+            if way == "len": return r.choice((lambda: op("str_len", E("S")), lambda: op("bytes_len", E("Y")), lambda: op("list_len", E(("[", self.type(1)))), lambda: op("map_len", E(("{", r.choice(KEYS), self.type(1))))))()
+            if r.random() < .3: return op("mul_shr", E("I"), E("I"), number(r.randint(1, 30)))
+            low = r.randint(0, 62); wide = r.randint(1, 63 - low); old = E("I")
+            if r.random() < .5: return op("bits", old, number(low), number(wide))
+            new = E("I")
+            if new.op == "const": new.a &= (1 << wide) - 1   # a written number that doesn't fit is refused
+            return op("putbits", old, number(low), number(wide), new)
+        if t == "B":
+            way = r.random()
+            if way < .6: return op(r.choice(("<", "<=", ">", ">=", "==", "!=")), E("I"), number(self.number()) if r.random() < .3 else E("I"))
+            if way < .75: x = self.type(); return op(r.choice(("==", "!=")), E(x), E(x))
+            return op(r.choice("&|"), E("B"), E("B")) if way < .92 else op("!", E("B"))
+        if t == "S": return op("str_concat", E("S"), E("S")) if r.random() < .65 else op("i64_to_str", E("I"))
+        if t == "Y": return r.choice((lambda: op("bytes_concat", E("Y"), E("Y")), lambda: op("str_to_bytes", E("S")), lambda: op("u8_list_to_bytes", self.low(E(("[", "I"))))))()
+        if t[0] == "*": return op("tup", *map(E, t[1:]))
+        if t[0] == "[":
+            if t[1] in KEYS and r.random() < .15: return op("map_keys", E(("{", t[1], self.type(1))))
+            return op("list_push", E(t), E(t[1])) if r.random() < .6 else op("list", *(E(t[1]) for _ in range(r.randint(1, 4))), head=f"list {ty(t[1])}")
+        if t[0] == "{": return op("map_put", E(t), E(t[1]), E(t[2])) if r.random() < .75 else op("map_del", E(t), E(t[1])) if r.random() < .8 else op("map_new", head=f"map_new {ty(t[1])} {ty(t[2])}")
+        ways = [lambda i=i: op("inj", E(t[1 + i]), head=f"inj {i} {ty(t)}") for i in range(len(t) - 1)]
+        if t[1:2] == ("U",) and len(t) == 3:
+            x = t[2]; ways += [lambda: op("list_get", E(("[", x)), self.small(d, scope)), lambda: op("map_get", E(("{", "I", x)), E("I")), lambda: op("map_get", E(("{", "S", x)), E("S"))]
+            if x == "S": ways += [lambda: op("str_slice", E("S"), *self.ends(d, scope)), lambda: op("bytes_to_str", E("Y"))] * 2
+            if x == "Y": ways += [lambda: op("bytes_slice", E("Y"), *self.ends(d, scope))] * 3
+            if x == "I": ways += [lambda: op("byte_at", E("Y"), self.small(d, scope))] * 3
+            if x[0] == "[": ways += [lambda: op("list_set", E(x), self.small(d, scope), E(x[1]))] * 4
+        return r.choice(ways)()
+
+
+def num(v): return Node("const", "I", a=v)
+def var(name): return Node("var", "I", a=name)
+def do(name, *kids): return Node(name, "B" if name in ("<", "<=", ">", ">=", "==", "!=", "&", "|", "!") else "I", kids)
+
+
+class Edge(Make):
+    """Small functions for the provers: each has a limit that is just kept, or just not, and they lean on each other's promises."""
+    loops = 0
+    def __init__(self, seed):
+        self.r, self.fns, self.names, self.left, self.style, self.kept = random.Random(seed), [], 0, 0, "any", []
+        for _ in range(2): self.function(self.r.choice(("I", "I", "B")), [self.type(1) for _ in range(self.r.choice((1, 1, 2)))], 8, False)
+        for _ in range(self.r.randint(4, 7)): self.r.choice((self.plain, self.plain, self.asks, self.promises, self.twins, self.folds, self.turns, self.turns))()
+        self.calls = [(f, tuple(self.number() if t == "I" and self.r.random() < .5 else self.value(t) for t in f.params)) for f in self.fns for _ in range(4)]
+
+    def add(self, params, body, pre=None, post=None, dec=None):
+        f = Fn(f"f{len(self.fns)}", params, body.t); f.body, f.pre, f.post, f.dec = body, pre, post, dec; self.fns.append(f); return f
+
+    def bounded(self, scope, d=2):
+        """An expression, and the least and the largest value that it can have."""
+        r, x = self.r, self.leaf("I", scope)
+        if d and r.random() < .4:
+            (a, lo, hi), (b, low, high) = self.bounded(scope, d - 1), self.bounded(scope, d - 1); name = r.choice("+-*")
+            ends = sorted({"+": (lo + low, hi + high), "-": (lo - high, hi - low), "*": (lo * low, lo * high, hi * low, hi * high)}[name])
+            return (do(name, a, b), ends[0], ends[-1]) if MIN <= ends[0] and ends[-1] <= MAX else (a, lo, hi)
+        if self.kept and r.random() < .3: f, lo, hi = r.choice(self.kept); return Node("call", "I", [self.leaf(t, scope) for t in f.params], f), lo, hi
+        way, k = r.choice(("clamp", "clamp", "band", "%", "bits", "b2i", "byte", ">>", ">>>", "const", "least", "most")), r.randint(1, 62)
+        if way == "clamp": lo, hi = sorted((self.number(), self.number())); return do(way, x, num(lo), num(hi)), lo, hi
+        if way == "band": m = r.choice((1, 7, 255, 65535, (1 << k) - 1, k)); return do(way, x, num(m)), 0, m
+        if way == "%": m = r.choice((2, 3, 10, 1000, 1 << k)); return do(way, x, num(m)), 1 - m, m - 1
+        if way == "bits": low = r.randint(0, 63 - k); return do(way, x, num(low), num(k)), 0, (1 << k) - 1
+        if way == "b2i": return do(way, self.expr("B", 1, scope)), 0, 1
+        if way == "byte": v = self.new(); return Node("match", "I", [Node("byte_at", ("+", "U", "I"), [self.leaf("Y", scope), num(3) if x.op == "const" else x]), num(0), var(v)], ["_", v]), 0, 255
+        if way == ">>": return do(way, x, num(k)), -(1 << 63 - k), (1 << 63 - k) - 1
+        if way == ">>>": return do(way, x, num(k)), 0, (1 << 64 - k) - 1
+        c = self.number()
+        if way == "const": return num(c), c, c
+        least_ = way == "least"; return Node("if", "I", [do(r.choice(("<", "<=") if least_ else (">", ">=")), x, num(c)), num(c), x]), *((c, MAX) if least_ else (MIN, c))
+
+    def near(self, n, lo, hi, scope):
+        """An operation on something between `lo` and `hi` that goes wrong for one value too many, or just doesn't."""
+        r, off, way = self.r, self.r.choice((-1, 0, 0, 1)), self.r.random()
+        if way < .3: k = num(fit(MAX - hi + off)); return do("+", *((n, k) if r.random() < .7 else (k, n)))
+        if way < .5: return do("-", n, num(fit(lo - MIN + off)))
+        if way < .6: k = num(MAX // max(abs(lo), abs(hi), 1) + off); return do("*", *((n, k) if r.random() < .7 else (k, n)))
+        if way < .65: return do("neg", n)
+        c = r.choice((lo - 1, lo, hi, hi + 1, (lo + hi) // 2, 0)); top = self.leaf("I", scope) if r.random() < .5 else num(r.choice((1, 100, MIN)))
+        return do(r.choice("/%"), top, do("w-" if r.random() < .3 else "-", n, num(fit(c))) if c or r.random() < .3 else n)
+
+    def range(self, x):
+        """A condition on x, and what it leaves: (condition, least, largest)."""
+        r = self.r; lo, hi = sorted((self.number(), self.number())); lo, hi = r.choice(((lo, hi), (lo, hi), (MIN, hi), (lo, MAX)))
+        def side(low):
+            c, more, less = (lo, ">", "<") if low else (hi, "<", ">"); ways = [do(more + "=", x(), num(c)), do(less + "=", num(c), x()), do("!", do(less, x(), num(c)))]
+            if MIN < c < MAX: k = c - 1 if low else c + 1; ways += [do(more, x(), num(k)), do(less, num(k), x())]
+            return r.choice(ways)
+        if lo == hi and r.random() < .5: return do("==", x(), num(lo)), lo, hi
+        parts = [side(low) for low in (True, False) if (lo != MIN if low else hi != MAX)]; r.shuffle(parts)
+        return (do("&", *parts) if len(parts) == 2 else parts[0] if parts else Node("const", "B", a=True)), lo, hi
+
+    def guarded(self, scope):
+        r = self.r; name = r.choice([v for v, t in scope if t == "I"]); x = lambda: var(name); cond, lo, hi = self.range(x); body, other = self.near(x(), lo, hi, scope), self.leaf("I", scope); way = r.random()
+        if way < .15: c = self.number(); return Node("case", "I", [x(), num(5), self.near(x(), c, c, scope) if r.random() < .5 else do("/", num(100), do("w-", x(), num(c)))], [[c]])
+        if way < .3 and cond.op == "&": return Node("if", "I", [cond.k[0], Node("if", "I", [cond.k[1], body, other]), num(1)])
+        if way < .45: return Node("if", "I", [do("!", cond), other, body])
+        if way < .6: v = self.new(); return Node("let", "I", [cond, Node("if", "I", [Node("var", "B", a=v), body, other])], v)
+        if way < .7: v, w = self.new(), self.new(); return Node("let", "I", [x(), Node("if", "I", [cond, rename(body, name, v), other])], v)
+        return Node("if", "I", [cond, body, other])
+
+    def words(self): params = ["I", *(self.r.choice(("I", "I", "Y", "B")) for _ in range(self.r.choice((0, 1, 1, 2))))]; return params, [(f"${i}", t) for i, t in enumerate(params)]
+    def plain(self): params, scope = self.words(); self.add(params, self.guarded(scope) if self.r.random() < .5 else self.near(*self.bounded(scope), scope))
+
+    def asks(self):
+        """A function with a precondition, and one that calls it with something that is in the range, or just isn't."""
+        params, scope = self.words(); cond, lo, hi = self.range(lambda: var("$0")); f = self.add(params, self.near(var("$0"), lo, hi, scope), pre=cond)
+        params, scope = self.words(); n, low, high = self.bounded(scope); off = self.r.choice((0, 0, 1, -1))
+        if self.r.random() < .5: n = do("clamp", n, num(fit(lo - off)), num(fit(hi + off))) if lo - off <= hi + off else n
+        self.add(params, Node("call", "I", [n, *(self.leaf(t, scope) for t in f.params[1:])], f))
+
+    def promises(self):
+        params, scope = self.words(); n, lo, hi = self.bounded(scope); off = self.r.choice((0, 0, 0, -1, 1)); lo, hi = (lo, hi + off) if self.r.random() < .5 else (lo - off, hi); ret = lambda: var("$ret")
+        if not MIN <= lo <= hi <= MAX: return
+        parts = [p for p, need in ((do(">=", ret(), num(lo)), lo > MIN), (do("<=", ret(), num(hi)), hi < MAX)) if need]
+        if parts: self.kept.append((self.add(params, n, post=do("&", *parts) if len(parts) == 2 else parts[0]), lo, hi))
+
+    def twins(self):
+        """Two calls of one function whose arguments are the same, or differ in one place."""
+        f = self.r.choice([f for f in self.fns if f.ret == "I" and not f.pre] or self.fns[:1]); params, scope = self.words()
+        a = [self.expr(t, 2, scope) for t in f.params]; b = [copy(x) for x in a]
+        if self.r.random() < .6:
+            leaves, todo = [], [(b, i) for i in range(len(b))]
+            while todo: k, i = todo.pop(); leaves += [(k, i)] if k[i].op in ("const", "var") else []; todo += [(k[i].k, j) for j in range(len(k[i].k))]
+            k, i = self.r.choice(leaves or [(b, 0)]); k[i] = self.leaf(k[i].t, scope)
+        x, y = Node("call", f.ret, a, f), Node("call", f.ret, b, f)
+        if f.ret != "I": x, y = do("b2i", x), do("b2i", y)
+        self.add(params, self.r.choice((do("-", x, y), do("/", num(9), do("+", num(1), do("-", x, y))), Node("if", "I", [do("==", x, y), num(1), do("/", num(7), do("w-", x, y))]))))
+
+    def folds(self):
+        """A fold whose step asks something of the accumulator, which has to hold at the start and after every step."""
+        r = self.r; top = r.choice((10, 255, 1000, 2**31, MAX - 255, MAX - 1, MAX)); off = r.choice((-1, 0, 0, 1)); x, more = var("$0"), do("band", var("$1"), num(r.choice((1, 7, 255)))); way = r.random()
+        if way < .3: body = Node("if", "I", [do(r.choice(("<", "<=", "!=")), x, num(top)), do("+", x, num(1)), x])
+        elif way < .6: body = do("clamp", do("+", x, more), num(0), num(fit(top + off)))
+        elif way < .8: body = Node("if", "I", [do(r.choice(("<=", "<")), x, num(fit(top - more.k[1].a + off))), do("+", x, more), x])
+        else: body = do(r.choice(("band", "+", "bxor")), x, more)
+        s = self.add(["I", "I"], body, pre=do("&", do(">=", x, num(0)), do("<=", x, num(top))))
+        self.add([("[", "I")], Node("fold", "I", [Node("var", ("[", "I"), a="$0"), num(r.choice((0, 0, 0, 1, top, fit(top + 1), -1)))], s))
+
+    def turns(self):
+        """A recursion whose measure and precondition have to hold for the next round."""
+        r = self.r; n, x = lambda: var("$0"), lambda: var("$1"); cond, lo, hi = self.range(x); scope = [("$0", "I"), ("$1", "I")]; f = Fn(f"f{len(self.fns)}", ["I", "I"], "I")
+        inner, low, high = self.bounded(scope); off = r.choice((0, 0, 1)); after = r.choice((x(), do("clamp", inner, num(lo), num(fit(hi + off))), do("clamp", do("w+", x(), num(1)), num(fit(lo - off)), num(hi))))
+        end = r.choice((8, 100, 65536)); way = r.random()
+        if way < .5: by = r.choice((1, 1, 1, 2, 3)); stop, less, dec, start = do(r.choice(("<=", "<=", "<", "==")), n(), num(r.choice((0, 0, by - 1, by)))), do("-", n(), num(by)), n(), do(">=", n(), num(0))
+        elif way < .75: stop, less, dec, start = do(r.choice((">=", ">=", ">", "==")), n(), num(end)), do("+", n(), num(r.choice((1, 1, 2)))), do("-", num(end), n()), do("&", do(">=", n(), num(0)), do("<=", n(), num(end)))
+        else: stop, less, dec, start = do(r.choice(("<=", "<", "==")), n(), num(r.choice((0, 0, 1)))), do(r.choice(("/", ">>")), n(), num(r.choice((2, 10)) if r.random() < .8 else 1)), n(), do(">=", n(), num(0))
+        f.body = Node("if", "I", [stop, self.near(x(), lo, hi, scope), Node("call", "I", [less, after], f)]); f.pre, f.dec = do("&", start, cond), dec; self.fns.append(f)
+        if r.random() < .5: f.pre = start if r.random() < .5 else f.pre
+
+
+def copy(n): return Node(n.op, n.t, [copy(k) for k in n.k], n.a)
+def rename(n, a, b): return Node(n.op, n.t, [rename(k, a, b) for k in n.k], b if n.op == "var" and n.a == a else n.a)
+
+
+def functions(calls):
+    """Every function that these calls need, called ones first."""
+    out = []
+    def visit(f):
+        if f in out: return
+        todo = [f.body, *filter(None, (f.pre, f.post, f.dec))]
+        while todo:
+            n = todo.pop(); todo += n.k
+            if (n.op == "call" or n.op in LOOPS) and n.a is not f: visit(n.a)
+        out.append(f)
+    for f, _ in calls: visit(f)
+    return out
+
+
+def declare(f):
+    return (f"fn {f.name}({' '.join(map(ty, f.params))})->{ty(f.ret)}" + (f" ~ {write(f.dec)}" if f.dec else "") + (f" ? {write(f.pre)}" if f.pre else "")
+            + (f" ! {write(f.post)}" if f.post else "") + ":" + write(f.body))
+
+
+def work_out(calls):
+    """What each call gives: (function, arguments, text, None), or with the code of the trap in the last place. Calls that take too long are left out."""
+    out = []
+    for f, args in calls:
+        try: out.append((f, args, shown(f.ret, Run().call(f, args)), None))
+        except Trap as e: out.append((f, args, None, str(e)))
+        except Long: pass
+    return out
+
+
+def program(tried):
+    """The source: each call is a function of its own, `one` makes a call by its number, `all` those that don't stop."""
+    made = {}; rows = [f"fn r{i}()->S:(@{shower(f.ret, made)} (@{' '.join([f.name, *map(lit, f.params, args)])}))" for i, (f, args, _, _) in enumerate(tried)]
+    good = [str(i) for i, t in enumerate(tried) if t[3] is None]
+    return "\n".join(["!bf2 engines", "type FW = (* S Bytes)", *map(declare, functions([t[:2] for t in tried])), "".join(text for _, text in made.values()) + "\n".join(rows),
+        f"fn one(I)->S:(case $0 {' '.join(f'({i} (@r{i}))' for i in range(len(tried)))} (_ \"\"))", 'fn line(S I)->S:(str_concat $0 (str_concat (@one $1) "\\n"))',
+        f"fn all()->S:(fold {'(list I ' + ' '.join(good) + ')' if good else '(list_new I)'} \"\" @line)",
+        'fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list_new FW) (str_to_bytes (if (== (list_len $0) 1) (@all) (@one (- (str_len (get_or $0 1 "")) 1)))) b"")',
+        "test go eff(io.out):(emit (@all))", *(f"test t{i}:(let ((_ (@one {i}))) ())" for i, t in enumerate(tried) if t[3])]) + "\n"
+
+
+# ---- everything that runs BAIFAI ----
+class Wrong(Exception): pass
+
+
+def sh(args, here, seconds=60):
+    env = {**os.environ, "BAIFAI_COMPILER": os.environ.get("BAIFAI_COMPILER") or str(ROOT / "target/baifai/rebuilt.bf")}
+    try: return subprocess.run([str(a) for a in args], cwd=here, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds)
+    except subprocess.TimeoutExpired: raise Wrong(f"{pathlib.Path(args[0]).parent.name} {args[1] if len(args) > 1 else ''}: no end after {seconds} seconds")
+
+
+def reply(command, *args, here):
+    done = sh([command, *args, "--json", *(["--full"] if command == FREE else [])], here)
+    try: return json.loads(done.stdout or done.stderr)
+    except ValueError: raise Wrong(f"{command.parent.name} {args[0]}: no reply, exit {done.returncode}: {(done.stdout + done.stderr)[-300:]}")
+
+
+def plain(said):
+    if isinstance(said, dict): return {k: plain(v) for k, v in said.items() if k not in ("compile_steps", "contract_steps")}
+    return [plain(v) for v in said] if isinstance(said, list) else said
+
+
+def differ(a, b, path=""):
+    """The first place where two replies differ."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(a.keys() | b.keys()):
+            if a.get(k, a) != b.get(k, b): return differ(a.get(k), b.get(k), f"{path}.{k}")
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y: return differ(x, y, f"{path}[{i}]")
+    return f"{path}: BAIFAI {json.dumps(a)[:300]}, Rust {json.dumps(b)[:300]}"
+
+
+def both(*args, here, out=None):
+    """The same command in BAIFAI and in Rust: the same words, and the same file."""
+    a, b = (plain(reply(c, *(f"{side}.{x[2:]}" if x.startswith("@.") else x for x in args), here=here)) for side, c in (("a", FREE), ("b", RUST)))
+    a, b = (json.loads(json.dumps(said).replace(f'"{side}.', '"')) for side, said in (("a", a), ("b", b)))
+    if a != b: raise Wrong(f"{args[0]}: the two commands differ at {differ(a, b)}")
+    if out and (here / f"a.{out}").exists() and (here / f"a.{out}").read_bytes() != (here / f"b.{out}").read_bytes(): raise Wrong(f"{args[0]}: the two commands write different files")
+    return a
+
+
+def refute(f, seed):
+    """Inputs for which a proven function stops, if a few hundred tries find some."""
+    rnd = Make.__new__(Make); rnd.r = random.Random(seed); near, todo = [], [x for g in functions([(f, ())]) for x in (g.body, g.pre, g.post) if x]
+    while todo:
+        n = todo.pop(); todo += n.k
+        if n.op == "const" and n.t == "I": near += [wrap(x + y) for x in (n.a, -n.a, MAX - n.a, MIN + n.a) for y in (-1, 0, 1)]
+    for _ in range(400):
+        args = tuple(rnd.r.choice(near) if near and t == "I" and rnd.r.random() < .5 else rnd.value(t) for t in f.params)
+        try:
+            if f.pre and not Run().ev(f.pre, {"@": f, **{f"${i}": v for i, v in enumerate(args)}}): continue
+        except (Trap, Long): continue
+        try: Run().call(f, args)
+        except Long: pass
+        except Trap as e: return args, str(e)
+    return None
+
+
+def check(calls, here, seed, proofs=False):
+    """Everything about one program. Raises Wrong, or returns what was counted."""
+    tried = work_out(calls); count = collections.Counter(programs=1, calls=len(tried), traps=sum(t[3] is not None for t in tried)); (here / "p.bfc").write_text(program(tried))
+    made = both("assemble", "p.bfc", "@.bf", here=here, out="bf")
+    if not (here / "a.bf").exists(): count["refused"] = 1; count["said " + (made["diagnostics"][0]["code"] if made.get("diagnostics") else str(made)[:80])] = 1; return count
+    ran = {t["name"]: t for t in both("run", "@.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]}; wanted = "".join(t[2] + "\n" for t in tried if t[3] is None)
+    if ran["go"]["output"] != wanted + "\n": raise Wrong(f"both interpreters: {line(ran['go'].get('output') or json.dumps(ran['go']), wanted, tried)}")
+    for i, t in enumerate(tried):
+        if t[3] and (code := ran[f"t{i}"].get("diagnostic", {}).get("code")) != t[3]: raise Wrong(f"both interpreters: call {i}, {told(t)}: {code or 'no trap'} instead of {t[3]}")
+    if done := sh([NATIVE, "a.bf", ROOT / "target/dripstone/native_rt.bf", "mac"], here).returncode: raise Wrong(f"native build: exit {done}")
+    (here / "mac").chmod(0o755); run = sh(["./mac"], here)
+    if run.stdout.decode(errors="replace") != wanted: raise Wrong(f"native: exit {run.returncode} {run.stderr[-200:].decode(errors='replace')} {line(run.stdout.decode(errors='replace'), wanted, tried)}")
+    for i, t in enumerate(tried):
+        if t[3]:
+            run = sh(["./mac", "x" * (i + 1)], here); said = run.stderr.decode(errors="replace").split(":")[0]
+            if (said, run.returncode) != (t[3], 3): raise Wrong(f"native: call {i}, {told(t)}: exit {run.returncode}, {said or run.stdout[:200]} instead of {t[3]}")
+    back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here)
+    if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
+    fns = functions(calls); count["functions"] = len(fns); return count + prove(fns, here, seed) if proofs else count
+
+
+def prove(left, here, seed):
+    """What the strict gate accepts of these functions, by both commands, and whether it is true. Each time those that it names go, and their callers."""
+    for _ in range(9):
+        (here / "t.bfc").write_text("\n".join(["!bf2 proofs", *map(declare, left)]) + "\n"); said = both("build-total", "t.bfc", "@.t.bf", here=here, out="t.bf")
+        if said.get("success"): break
+        named = {name for d in said["diagnostics"] for name in [d.get("alias") or ""]}; steps = {n for name in named if name.startswith("__comb") for n in re.findall(r"\bf\d+\b", name)}
+        before, left = left, [f for f in left if f.name not in named and not any(g is not f and (g.name in named or g.name in steps) for g in functions([(f, ())]))]
+        if len(left) == len(before): raise Wrong(f"build-total: refused, and none of these functions is named: {json.dumps(said)[:500]}")
+        if not left: break
+    for f in left:
+        if found := refute(f, seed): raise Wrong(f"FALSE PROOF of {f.name}: {told((f, found[0]))} gives {found[1]}")
+    return collections.Counter(proven=len(left))
+
+
+def told(t): return f"(@{' '.join([t[0].name, *map(lit, t[0].params, t[1])])})"
+
+
+def line(got, wanted, tried):
+    good = [t for t in tried if t[3] is None]; a, b = got.split("\n"), wanted.split("\n")
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y: return f"line {i} is {x[:200]!r} and not {y[:200]!r}" + (f", {told(good[i])}" if len(b) == len(good) + 1 else "")
+    return f"{len(a)} lines and not {len(b)}"
+
+
+def smaller(calls, fails, seconds=120):
+    """Cuts a failing program down, as long as it still fails."""
+    import time
+    end = time.time() + seconds
+    for i in range(len(calls)):
+        if fails([calls[i]]): calls = [calls[i]]; break
+    changed = True
+    while changed and time.time() < end:
+        changed = False
+        for f in functions(calls):
+            for what in ("post", "pre"):
+                old = getattr(f, what)
+                if old:
+                    setattr(f, what, None)
+                    if fails(calls): changed = True
+                    else: setattr(f, what, old)
+            todo = [(f, "body", None)]
+            while todo and time.time() < end:
+                holder, name, i = todo.pop(0); node = getattr(holder, name) if i is None else holder.k[i]
+                def set_(n):
+                    if i is None: setattr(holder, name, n)
+                    else: holder.k[i] = n
+                zero = {"I": 0, "B": False, "S": "", "Y": b"", "U": None}.get(node.t if isinstance(node.t, str) else "", () if node.t[0] in "[{" else None)
+                tries = [] if node.op in ("const", "var") else [k for k in node.k if k.t == node.t]
+                if zero is not None and not (node.op == "const" and node.a == zero): tries = [Node("const", node.t, a=zero), *tries]
+                if node.op == "const" and node.t == "I" and abs(node.a) > 9: tries += [Node("const", "I", a=1), Node("const", "I", a=int(node.a / 2))]
+                for t in tries:
+                    set_(t)
+                    if fails(calls): changed = True; todo.insert(0, (holder, name, i)); break
+                    set_(node)
+                else: todo += [(node, "k", j) for j in range(len(node.k))]
+    return calls
+
+
+def one(job):
+    seed, small = job; kind = Edge if int(seed.split("/")[1]) % 2 else Make   # every other program is one for the provers
+    with tempfile.TemporaryDirectory(prefix="engines-") as place:
+        here = pathlib.Path(place)
+        def attempt(calls):
+            for p in here.iterdir(): p.unlink()
+            try: return None, check(calls, here, seed, kind is Edge)
+            except Wrong as e: return str(e), {}
+            except (KeyError, TypeError) as e:
+                if not small: raise
+                return None, {}
+        calls = kind(seed).calls; wrong, count = attempt(calls)
+        if wrong and small:
+            first = " ".join(wrong.split()[:3]); calls = smaller(calls, lambda c: (w := attempt(c)[0]) is not None and " ".join(w.split()[:3]) == first); wrong = attempt(calls)[0] or wrong
+        return seed, wrong, count, program(work_out(calls)) if wrong or small else ""
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("-n", type=int, default=600); ap.add_argument("-s", default="1"); ap.add_argument("--only", type=int); ap.add_argument("--show", action="store_true")
+    ap.add_argument("--jobs", type=int, default=8); a = ap.parse_args()
+    if a.only is not None:
+        seed, wrong, count, source = one((f"{a.s}/{a.only}", True)); print(source); sys.exit(f"{seed}: {wrong}" if wrong else print(dict(count)))
+    total, bad = collections.Counter(), []
+    with cf.ProcessPoolExecutor(a.jobs) as pool:
+        for seed, wrong, count, source in pool.map(one, [(f"{a.s}/{i}", False) for i in range(a.n)], chunksize=2):
+            total.update(count)
+            if wrong: bad.append(seed); print(f"{seed}: {wrong}" + (f"\n{source}" if a.show else ""), flush=True)
+    print(", ".join(f"{v} {k}" for k, v in total.items())); print(f"{len(bad)} of {a.n} programs are wrong somewhere" + (f"; the first, made smaller: python3 -B tests/engines.py -s {a.s} --only {bad[0].split('/')[1]}" if bad else ""))
+    sys.exit(bool(bad) or total["refused"] > a.n // 20)
+
+
+if __name__ == "__main__": main()
