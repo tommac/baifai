@@ -224,6 +224,12 @@ $(CLI)/2/replies.bf: tests/replies.bfc $(CLI)/2/driver.bf $(CLI)/2/baifai
 $(CLI)/2/replies: $(CLI)/2/replies.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) $(CHECK_MAY) $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
+# The tests inside the parts of the command. Building a part does not run them.
+.PHONY: parts-check
+cli-check: parts-check
+parts-check: $(CLI)/baifai $(CLI_PARTS:%=$(CLI)/2/%.bf)
+	for p in $(CLI_PARTS); do echo "$$p:"; BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< run $(CLI)/2/$$p.bf --max-steps 3000000000 || exit 1; done
+
 # No confirmed edit gets lost: 20 processes that change one module at a time, with both commands, for WRITERS rounds, and a disk that fails, a process
 # that is killed or another writer at every single step. WRITERS=10 stands for 1,000 edits.
 WRITERS ?= 3
