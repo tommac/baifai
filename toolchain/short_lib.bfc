@@ -127,11 +127,26 @@ fn l_bit_length(I)->I:(fold (range 0 63) 0 @l_bit_length1 (@l_abs $0))
 fn l_bit_count1(I I I)->I:(sadd $0 (band (>> $2 $1) 1))
 fn l_bit_count(I)->I:(fold (range 0 63) 0 @l_bit_count1 (@l_abs $0))
 ; how many elements of a sorted list are at most $1, and how many are below it
-fn l_after1(I '0 '0)->I:(if (@l_less $2 $1) $0 (sadd $0 1))
-fn l_after(['0] '0)->I:(fold $0 0 @l_after1 $1)
-fn l_before1(I '0 '0)->I:(if (@l_less $1 $2) (sadd $0 1) $0)
-fn l_before(['0] '0)->I:(fold $0 0 @l_before1 $1)
+; the place in a sorted list behind ($5) or before the equal ones, found by halves as bisect does: in a list that isn't sorted it is the same as there
+fn l_halves(['0] '0 I I I B)->I ~ $4:
+  (if (| (<= $4 0) (>= $2 $3)) $2
+    (let ((m (/ (sadd $2 $3) 2))) (match (list_get $0 m) ((_) $2) ((v) (if (if $5 (@l_less $1 v) (! (@l_less v $1))) (@l_halves $0 $1 $2 m (ssub $4 1) $5) (@l_halves $0 $1 (sadd m 1) $3 (ssub $4 1) $5))))))
+fn l_after(['0] '0)->I:(@l_halves $0 $1 0 (list_len $0) 64 true)
+fn l_before(['0] '0)->I:(@l_halves $0 $1 0 (list_len $0) 64 false)
 fn l_insort(['0] '0)->['0]:(let ((k (@l_after $0 $1))) (@l_cat (list_push (@l_cut $0 0 k) $1) (@l_cut $0 k (list_len $0))))
+; Heaps as heapq arranges them. The value $2 goes from place $1 towards place $3 as long as it is smaller than what stands above it
+fn l_heap_put(['0] I '0)->['0]:(match (list_set $0 $1 $2) ((_) $0) ((v) v))
+fn l_heap_up(['0] I '0 I I)->['0] ~ $4:
+  (let ((p (/ (ssub $1 1) 2)) (v (get_or $0 p $2))) (if (| (<= $4 0) (<= $1 $3)) (@l_heap_put $0 $1 $2) (if (@l_less $2 v) (@l_heap_up (@l_heap_put $0 $1 v) p $2 $3 (ssub $4 1)) (@l_heap_put $0 $1 $2))))
+; the smaller ones below place $1 move up until there are none, then the value $2 goes up from there
+fn l_heap_down(['0] I '0 I I)->['0] ~ $4:
+  (let ((c (sadd (smul $1 2) 1)) (a (get_or $0 c $2)) (b (get_or $0 (sadd c 1) $2)))
+    (if (| (<= $4 0) (>= c (list_len $0))) (@l_heap_up $0 $1 $2 $3 64)
+      (if (if (< (sadd c 1) (list_len $0)) (! (@l_less a b)) false) (@l_heap_down (@l_heap_put $0 $1 b) (sadd c 1) $2 $3 (ssub $4 1)) (@l_heap_down (@l_heap_put $0 $1 a) c $2 $3 (ssub $4 1)))))
+fn l_heap_push(['0] '0)->['0]:(@l_heap_up (list_push $0 $1) (list_len $0) $1 0 64)
+fn l_heap_rest(['0])->['0]:(let ((h (@l_upto $0))) (match (list_get $0 (list_len h)) ((_) h) ((v) (if (== (list_len h) 0) h (@l_heap_down h 0 v 0 64)))))
+fn l_heapify1(['0] I I)->['0]:(let ((i (ssub (ssub $2 1) $1))) (match (list_get $0 i) ((_) $0) ((v) (@l_heap_down $0 i v i 64))))
+fn l_heapify(['0])->['0]:(let ((m (/ (list_len $0) 2))) (fold (range 0 m) $0 @l_heapify1 m))
 ; the runs of neighbours with the same key
 fn l_runs1([(* '0 ['1])] (* '0 '1))->[(* '0 ['1])]:
   (let ((i (ssub (list_len $0) 1)) (new (list_push $0 (tup (.0 $1) (list '1 (.1 $1)))))) (match (list_get $0 i) ((_) new) ((r) (if (== (.0 r) (.0 $1)) (match (list_set $0 i (tup (.0 r) (list_push (.1 r) (.1 $1)))) ((_) $0) ((v) v)) new))))
@@ -153,6 +168,15 @@ fn l_to(I I I)->B:(& (>= $0 $1) (<= $0 $2))
 fn l_below(I I I)->B:(& (>= $0 $1) (< $0 $2))
 fn l_merge1({'0 '1} '0 {'0 '1})->{'0 '1}:(match (map_get $2 $1) ((_) $0) ((v) (map_put $0 $1 v)))
 fn l_merge({'0 '1} {'0 '1})->{'0 '1}:(fold (map_keys $1) $0 @l_merge1 $1)
+; the same for maps that may be Counters, which add or compare the counts: right for both kinds, or a failure
+fn l_counted1(B '0 {'0 I} {'0 I})->B:(| $0 (| (!= (get_or $2 $1 0) 0) (<= (get_or $3 $1 1) 0)))
+fn l_counted(I)->(+ S B):(err (@l_on $0 "with types a Counter can't be told from a map here"))
+fn l_merge_count({'0 I} {'0 I} I)->(+ S {'0 I}):(if (fold (map_keys $1) (fold (map_keys $0) false @l_counted1 (map_new '0 I) $0) @l_counted1 $0 $1) (let ((_ (@l_counted $2)?)) (ok $0)) (ok (@l_merge $0 $1)))
+; equal as maps, or not equal as Counters either, for which a missing key counts 0
+fn l_same_count1(B '0 {'0 I} {'0 I})->B:(& $0 (== (get_or $2 $1 0) (get_or $3 $1 0)))
+fn l_same_count2(B '0 {'0 I})->B:(& $0 (@l_in_map $2 $1))
+fn l_same_count({'0 I} {'0 I} I)->(+ S B):
+  (if (! (fold (map_keys $1) (fold (map_keys $0) true @l_same_count1 $0 $1) @l_same_count1 $0 $1)) (ok false) (if (& (== (map_len $0) (map_len $1)) (fold (map_keys $0) true @l_same_count2 $1)) (ok true) (@l_counted $2)))
 fn l_minus1({'0 '1} '0)->{'0 '1}:(map_del $0 $1)
 fn l_minus({'0 '1} {'0 '1})->{'0 '1}:(fold (map_keys $1) $0 @l_minus1)
 
@@ -253,6 +277,10 @@ fn l_py_set([S])->S:(if (== (list_len $0) 0) "set()" (@l_sh3 "{" (@l_join $0 ", 
 fn l_py_map([S])->S:(@l_sh3 "{" (@l_join $0 ", ") "}")
 fn l_py_entry(S S)->S:(@l_sh3 $0 ": " $1)
 fn l_py_tup(S [S])->S:(@l_sh3 "(" (@l_join $1 ", ") (if (== (list_len $1) 1) ",)" ")"))
+; a tuple of any length, and a queue
+fn l_sh_tuple([S])->S:(@l_sh3 "(" (@l_join $0 " ") ")")
+fn l_py_tuple([S])->S:(@l_py_tup "" $0)
+fn l_py_queue([S])->S:(@l_sh3 "deque(" (@l_py_list $0) ")")
 fn l_sh_tup(S [S])->S:(if (== (list_len $1) 0) $0 (@l_sh3 $0 (@l_sh3 "(" (@l_join $1 " ") ")") ""))
 ; what a run of all tests prints: what went wrong, what was asked for, and a count of the $1 tests
 fn l_report([S] I)->(* I S):
@@ -947,6 +975,13 @@ fn o_key_s((* {S (* I '0)} I) S I)->(+ S '0):(match (map_get (.0 $0) $1) ((_) (e
 fn o_key_i((* {I (* I '0)} I) I I)->(+ S '0):(match (map_get (.0 $0) $1) ((_) (err (@l_on $2 (str_concat "no key " (i64_to_str $1))))) ((e) (ok (.1 e))))
 fn o_merge1((* {'0 (* I '1)} I) '0 (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(match (map_get (.0 $2) $1) ((_) $0) ((e) (@o_put $0 $1 (.1 e))))
 fn o_merge((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(fold (@o_keys $1) $0 @o_merge1 $1)
+fn o_counted1(B '0 (* {'0 (* I I)} I) (* {'0 (* I I)} I))->B:(| $0 (| (!= (@o_or $2 $1 0) 0) (<= (@o_or $3 $1 1) 0)))
+fn o_merge_count((* {'0 (* I I)} I) (* {'0 (* I I)} I) I)->(+ S (* {'0 (* I I)} I)):
+  (if (fold (map_keys (.0 $1)) (fold (map_keys (.0 $0)) false @o_counted1 (tup (map_new '0 (* I I)) 0) $0) @o_counted1 $0 $1) (let ((_ (@l_counted $2)?)) (ok $0)) (ok (@o_merge $0 $1)))
+fn o_same_count1(B '0 (* {'0 (* I I)} I) (* {'0 (* I I)} I))->B:(& $0 (== (@o_or $2 $1 0) (@o_or $3 $1 0)))
+fn o_same_count2(B '0 (* {'0 (* I I)} I))->B:(& $0 (@o_in_map $2 $1))
+fn o_same_count((* {'0 (* I I)} I) (* {'0 (* I I)} I) I)->(+ S B):
+  (if (! (fold (map_keys (.0 $1)) (fold (map_keys (.0 $0)) true @o_same_count1 $0 $1) @o_same_count1 $0 $1)) (ok false) (if (& (== (@o_len $0) (@o_len $1)) (fold (map_keys (.0 $0)) true @o_same_count2 $1)) (ok true) (@l_counted $2)))
 fn o_minus((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(fold (map_keys (.0 $1)) $0 @o_del)
 fn o_differ((* {'0 (* I '1)} I) (* {'0 (* I '1)} I))->(* {'0 (* I '1)} I):(@o_merge (@o_minus $0 $1) (@o_minus $1 $0))
 fn o_dict1((* {'0 (* I '1)} I) (* '0 '1))->(* {'0 (* I '1)} I):(@o_put $0 (.0 $1) (.1 $1))

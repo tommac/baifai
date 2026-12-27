@@ -72,7 +72,7 @@ def tests(path, extra=(), more=False, way=WAY, seconds=SECONDS):
             if code in (-24, -9, 152, 137): return f"no end after {seconds} seconds"
             return out if code in (0, 1, 3) and out else f"stopped: {err.strip()[:200]} (status {code})"
         out = run()
-        if go == [exe] and not way and (LIMIT.search(out) or "no key" in out and KEYS.search(text)): go = [TOOL["SHORT"], "run", b]; out = run()
+        if go == [exe] and not way and (LIMIT.search(out) or ("no key" in out or "a key is missing" in out) and KEYS.search(text)): go = [TOOL["SHORT"], "run", b]; out = run()
         if not out.startswith(("no end", "stopped")):
             new = made_up(run, used) if more and go == [exe] and not WRONG.search(out) else ""
             if not new and more and go != [exe] and not out.strip(): return "it runs, but its types can't be told beforehand, so no calls are made up: add lines `show f(..)`"
