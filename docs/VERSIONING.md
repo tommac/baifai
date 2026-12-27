@@ -9,7 +9,7 @@
 - `foldi` is new, a fold whose step also gets the position. `mul_shr` and `mul_shr_round` are exact between factors of different sign.
 - On a Mac with Apple silicon, `part` and `put` show and replace single declarations of a `.bfc` file.
 - `evolve score`, `recombine` and `status` of the command written in BAIFAI refuse a population whose digest or signature is wrong.
-- In the source: the [short form](SHORT.md) no longer differs from Python without a word when a loop changes its list, one list stands in two places or a key is missing, and functions in Dripstone's `scan` treat a single name the same way with one parameter and with several.
+- In the source: the [short form](SHORT.md) no longer differs from Python without a word when a loop changes its list, one list stands in two places, a key is missing or a function sets a name that stands outside as well, and functions in Dripstone's `scan` treat a single name the same way with one parameter and with several.
 
 The `.bf` encoding and the language version `2.0.0` stay the same. `NodeId`s stay the same too, except those of programs that use `mul_shr` or `mul_shr_round`. Earlier versions refuse a program that uses `foldi`.
 

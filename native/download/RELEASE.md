@@ -19,7 +19,7 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 
 **In the source, not in the download**
 
-- **The [short form](https://github.com/tommac/baifai/blob/main/docs/SHORT.md) gives Python's answer or refuses the program** in cases where 2.1.0 was wrong without a word: `d[k] += 1` on a missing key in Python's spelling, and, in programs that need more than 30 million steps, a loop that changes the list it goes through, one list that stands in two places, or a function that changes a list or map outside of it.
+- **The [short form](https://github.com/tommac/baifai/blob/main/docs/SHORT.md) gives Python's answer or refuses the program** in cases where 2.1.0 was wrong without a word: `d[k] += 1` on a missing key in Python's spelling, and, in programs that need more than 30 million steps, a loop that changes the list it goes through, one list that stands in two places, a function that changes a list or map outside of it, or a name that a function first sets inside `if` or a loop while the same name stands outside.
 - **Dripstone:** in `scan`, a function with two or more parameters gets a single name as that name. Before, it got a list of one, and the answer could be `null`.
 
 **What may need a change in your programs**
