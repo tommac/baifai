@@ -12,6 +12,9 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 - **A refused build leaves no old module behind** under the name you gave: the old one becomes `OUT.bf.old`, so nothing runs it by mistake.
 - **Wide multiplication is exact** (`mul_shr`, `mul_shr_round`) between factors of different sign. Programs that use it get new IDs.
 - **`foldi`** is a fold whose step also gets the position.
+- **Surplus closing brackets come with their repair.** One reply names, for each function that has one, the brackets that can go, as `details.repairs` with their places in the file. Each was tried on the whole module.
+- **`!use "other.bf" (@name)` works in `.bfc` files**, and also for functions that call each other.
+- **Eight of the nine short guides of `baifai schema --guide NAME` are programs that pass `build-total`.** In 2.1.0 only `total`, `core` and `game` did. `first` still prints a line that doesn't compile: put a `;` before its last word.
 - **Proofs need far less memory.** One of our own parts took 15.5 GB and now takes 0.7 GB.
 - **Native programs answer every fault with a text** and an exit code, refuse impossible file names, and aren't made from a module with holes or damage.
 - **A population file that was changed or has a forged signature is refused** by `evolve score`, `evolve recombine` and `evolve status` on a Mac with an Apple chip, as the Rust command does.
@@ -28,6 +31,7 @@ The ready-made download of BAIFAI, the programming language made by AI for AI. Y
 - `--guard EFFECT=@name` is refused: give the content ID, which the refusal prints.
 - `native` needs `--allow` for each effect, for example `--allow fs.read,files`.
 - No value may be called `none`, `true` or like another built-in word. A comment behind code needs a blank before its `;` and may not start with a bracket.
+- Of two variants that `?` or the built-in operators work on, the failing one comes first: `adt R = Ok(I) | Err(S)` is refused, `adt R = Err(S) | Ok(I)` is right.
 - A `~` measure on a function that doesn't call itself is refused. WebAssembly drops contracts only with `--drop-contracts`.
 - A `serve_line` that takes `S` never sees a line that isn't UTF-8. Take `Bytes` to see every line.
 
