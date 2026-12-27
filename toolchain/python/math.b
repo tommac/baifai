@@ -2,11 +2,14 @@ m__X = 1 << 128
 m__L2 = 235865763225513294137944142764154484399
 m__L10 = 783529105480883066805338482703447369891
 m__PI = 1069028584064966747859680373161870783300
+# pi with 1160 places behind the point, for the largest floats
+m__PIS = 0x3243f6a8885a308d313198a2e03707344a4093822299f31d0082efa98ec4e6c89452821e638d01377be5466cf34e90c6cc0ac29b7c97c50dd3f84d5b5b54709179216d5d98979fb1bd1310ba698dfb5ac2ffd72dbd01adfb7b8e1afed6a267e96ba7c9045f12c7f9924a19947b3916cf70801f2e2858efc16636920d871574e69a458fea3f4933d7e0d95748f728eb65871
 m__r(x) = x.as_integer_ratio()
 m__n(x)
   if isinstance(x, (int, float)): return x
   if not hasattr(x, '__float__'): raise TypeError('must be real number, not ' + type(x).__name__)
   float(x)
+m__fl(x) = float(m__n(x))
 m__small(x) = abs(x) < 1e-9
 m__ef(a)
   k = a // m__L2
@@ -41,18 +44,22 @@ m__lg(x)
   if x <= 0: raise ValueError('math domain error')
   m__ln(*m__r(x))
 m__odd(x) = isinstance(x, float) and (x != x or x == math.inf)
-m__log(x, base=None)
+m__ln0(x)
   x = m__n(x)
+  try: return float(x)
+  except OverflowError: return x
+m__log(x, base=None)
+  x = m__ln0(x)
   v = float(x) if m__odd(x) else m__lg(x) / m__X
   v if base is None else v / m__log(base)
 m__log2(x)
-  x = m__n(x)
+  x = m__ln0(x)
   x if m__odd(x) else m__lg(x) / m__L2
 m__log10(x)
-  x = m__n(x)
+  x = m__ln0(x)
   x if m__odd(x) else m__lg(x) / m__L10
 m__log1p(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__odd(x) or abs(x) < 1e-17: return float(x)
   if x <= -1: raise ValueError('math domain error')
   n, d = m__r(x)
@@ -61,23 +68,26 @@ m__fx(x)
   n, d = m__r(x)
   (n << 128) // d
 m__exp(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__odd(x): return x
   if x == -math.inf: return 0.0
   m__xp(m__fx(x))
 m__expm1(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__odd(x) or abs(x) < 1e-17: return float(x)
   if x < -50: return -1.0
   s, k = m__ef(m__fx(x))
   ((s << k) - m__X) / m__X if k >= 0 else (s - (m__X << -k)) / (m__X << -k)
 m__sc(x)
-  x = m__n(x)
+  x = m__fl(x)
   if x != x: return (x, x)
   if abs(x) == math.inf: raise ValueError('math domain error')
-  a = m__fx(x)
-  k = (2 * a + m__PI // 2) // m__PI
-  r = a - k * m__PI // 2
+  n, d = m__r(x)
+  e = 136 + max(0, n.bit_length() - d.bit_length())
+  p = m__PIS >> 1160 - e
+  a = (n << e) // d
+  k = (2 * a + p // 2) // p
+  r = a - k * p // 2 >> e - 128
   q = r * r >> 128
   s = t = abs(r)
   i = 1
@@ -94,11 +104,11 @@ m__sc(x)
     c += -t if i % 4 == 2 else t
   [(s, c), (c, -s), (-s, -c), (-c, s)][k % 4]
 m__sin(x)
-  x = m__n(x)
+  x = m__fl(x)
   float(x) if m__small(x) else m__sc(x)[0] / m__X
 m__cos(x) = m__sc(x)[1] / m__X
 m__tan(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__small(x): return float(x)
   s, c = m__sc(x)
   s / c
@@ -116,10 +126,10 @@ m__at(n, d)
   s * 8
 m__minus(x) = str(float(x))[0] == '-'
 m__atan(x)
-  x = m__n(x)
+  x = m__fl(x)
   float(x) if m__small(x) else m__atan2(x, 1)
 m__atan2(y, x)
-  y = m__n(y); x = m__n(x)
+  y = m__fl(y); x = m__fl(x)
   if y != y or x != x: return math.nan
   if abs(y) == math.inf or abs(x) == math.inf: y = m__copysign(abs(y) == math.inf, y); x = m__copysign(abs(x) == math.inf, x)
   if y == 0: v = math.pi if m__minus(x) else 0.0
@@ -130,38 +140,39 @@ m__atan2(y, x)
     v = (m__PI - v if x < 0 else v) / m__X
   -v if m__minus(y) else v
 m__as(x)
-  x = m__n(x)
+  x = m__fl(x)
   if x != x: return x
   if abs(x) > 1: raise ValueError('math domain error')
   n, d = m__r(x)
   v = m__at(abs(n) << 128, math.isqrt((d * d - n * n) << 256))
   -v if n < 0 else v
 m__asin(x)
-  x = m__n(x)
+  x = m__fl(x)
   float(x) if m__small(x) else m__as(x) / m__X
 m__acos(x) = (m__PI // 2 - m__as(x)) / m__X
 m__hyp(x)
+  if abs(x) > 711: raise OverflowError('math range error')
   s, k = m__ef(m__fx(abs(x)))
   p = s << k
   (p, m__X * m__X // p)
 m__sinh(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__small(x) or not m__isfinite(x): return float(x)
   p, q = m__hyp(x)
   (p - q if x > 0 else q - p) / (2 * m__X)
 m__cosh(x)
-  x = m__n(x)
+  x = m__fl(x)
   if not m__isfinite(x): return abs(x)
   p, q = m__hyp(x)
   (p + q) / (2 * m__X)
 m__tanh(x)
-  x = m__n(x)
+  x = m__fl(x)
   if m__small(x) or x != x: return float(x)
   if abs(x) > 50: return m__copysign(1.0, x)
   p, q = m__hyp(x)
   (p - q if x > 0 else q - p) / (p + q)
-m__degrees(x) = m__n(x) * (180.0 / math.pi)
-m__radians(x) = m__n(x) * (math.pi / 180.0)
+m__degrees(x) = m__fl(x) * (180.0 / math.pi)
+m__radians(x) = m__fl(x) * (math.pi / 180.0)
 m__hypot(*xs)
   xs = [abs(float(m__n(x))) for x in xs]
   if math.inf in xs: return math.inf
@@ -173,7 +184,7 @@ m__hypot(*xs)
 m__dist(p, q)
   p = tuple(p); q = tuple(q)
   if len(p) != len(q): raise ValueError('both points must have the same number of dimensions')
-  m__hypot(*[a - b for a, b in zip(p, q)])
+  m__hypot(*[m__fl(a) - m__fl(b) for a, b in zip(p, q)])
 m__copysign(x, y) = -abs(float(m__n(x))) if m__minus(m__n(y)) else abs(float(m__n(x)))
 m__modf(x)
   x = float(m__n(x))
@@ -181,7 +192,7 @@ m__modf(x)
   if abs(x) == math.inf: return (m__copysign(0.0, x), x)
   w = math.floor(abs(x))
   (m__copysign(abs(x) - w, x), m__copysign(w, x))
-m__isfinite(x) = m__n(x) == x and abs(x) != math.inf
+m__isfinite(x) = m__fl(x) == x and abs(x) != math.inf
 m__pow(x, y)
   x = float(m__n(x)); y = float(m__n(y))
   if x == 0 and -math.inf < y < 0 or -math.inf < x < 0 and m__isfinite(y) and not y.is_integer(): raise ValueError('math domain error')

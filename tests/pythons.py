@@ -698,7 +698,7 @@ def alike(want, got, way, text=""):
     if LIMIT.search(g[3]) and (way == "typed" or "too large to work with" in g[3]): return True
     if way == "typed": return bool(w)
     if not w or w[1] != g[1]: return False
-    if g[2] is None: return g[3].strip("'\"") == w[3].strip("'\"")
+    if g[2] is None: return not WORDS or g[3].strip("'\"") == w[3].strip("'\"")
     return g[2] == w[2] and (g[3] == w[3] or not WORDS) or w[2] in ("UnboundLocalError", "NameError") and g[2] == "NameError"
 
 

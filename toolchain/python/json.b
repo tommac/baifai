@@ -14,7 +14,7 @@ m__number(o)
   if o != o: return 'NaN'
   if abs(o) == math.inf: return 'Infinity' if o > 0 else '-Infinity'
   repr(o)
-m__dumps(obj, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False)
+m__dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False)
   if indent is not None and not isinstance(indent, str): indent = ' ' * indent
   cs, ks = separators or ((', ' if indent is None else ','), ': ')
   def key(k)
