@@ -338,7 +338,7 @@ fn w_whole(ZW I I)->ZR:
   (if (!= (@z_odd_f $1) "") (@z_bad $0 $2 (if (@z_f_nan $1) "ValueError" "OverflowError") (@z_j3 "cannot convert float " (if (@z_f_nan $1) "NaN" "infinity") " to integer")) (@z_ok $0 (if (>= (@l_abs (@z_f_int $1)) 4611686018427387904) (@w_v (@w_off $1)) (@z_i (@z_f_int $1)))))
 ; {n:x}: value, base, shown prefix, thousands, sign of a positive number, capitals, filling, side, width
 fn w_fmt(ZV I S S S B S S I)->S:
-  (if (!= (.0 $0) 25) (@l_fmt_i (.1 $0) $1 $2 $3 $4 $5 $6 $7 $8) (let ((d (@l_threes (@w_text (@w_unhex (.2 $0)) $1) $3)) (h (str_concat (if (< (.1 $0) 0) "-" $4) $2))) (if $5 (@l_fmt_n (@l_upper h) (@l_upper d) $6 $7 $8) (@l_fmt_n h d $6 $7 $8))))
+  (if (!= (.0 $0) 25) (@l_fmt_i (.1 $0) $1 $2 $3 $4 $5 $6 $7 $8) (let ((d (@w_text (@w_unhex (.2 $0)) $1)) (h (str_concat (if (< (.1 $0) 0) "-" $4) $2)) (g (if (== $1 10) 3 4))) (if $5 (@l_fmt_g (@l_upper d) $3 g (@l_upper h) "" $6 $7 $8) (@l_fmt_g d $3 g h "" $6 $7 $8))))
 fn w_radix(ZV I)->S:(if (== (.0 $0) 25) (@z_j3 (if (< (.1 $0) 0) "-" "") (@l_prefix $1) (@w_text (@w_unhex (.2 $0)) $1)) (@l_radix (.1 $0) $1))
 ; one of two is not in 64 bits, or the result might not be
 fn z_bigop(ZW I ZV ZV I)->ZR eff(diverge):
@@ -1216,8 +1216,13 @@ fn z_twice((* I I) I I)->(* I I):(let ((d (<< (.0 $0) 1))) (tup (if (>= d $2) (-
 fn z_f_rem(I I)->I:
   (let ((x (@z_f_parts (@z_f_abs $0))) (y (@z_f_parts (@z_f_abs $1))) (d (- (.2 x) (.2 y))))
     (if (>= d 0) (@z_f_make false (.0 (fold (range 0 d) (tup (smod_or (.1 x) (.1 y) 0) 0) @z_twice (.1 y))) false (.2 y)) (if (< d -9) (if (== (@z_f_cmp (@z_f_abs $0) (@z_f_abs $1)) -1) (@z_f_abs $0) (let ((s (@z_f_up y)) (e (- (.2 x) (.2 s)))) (if (>= e 0) (@z_f_make false (smod_or (<< (.1 x) (@l_min2 e 9)) (.1 s) 0) false (.2 s)) (@z_f_make false (smod_or (.1 x) (<< (.1 s) (@l_min2 (- 0 e) 9)) 0) false (.2 x))))) (@z_f_make false (smod_or (.1 x) (<< (.1 y) (- 0 d)) 0) false (.2 x)))))
-fn z_f_mod(I I)->I:(let ((r (@z_f_rem $0 $1)) (m (if (< $0 0) (@z_f_neg r) r))) (if (@z_f_zero m) (if (< $1 0) (<< 1 63) 0) (if (!= (< m 0) (< $1 0)) (@z_f_add m $1) m)))
-fn z_f_fdiv(I I)->I:(let ((m (@z_f_mod $0 $1)) (q (@z_f_div (@z_f_add $0 (@z_f_neg m)) $1)) (n (@z_f_near q))) (if (> (@l_abs n) 4611686018427387904) q (let ((f (@z_f_of n))) (if (& (== n 0) (< q 0)) (<< 1 63) f))))
+; with the sign of $0
+fn z_f_fmod(I I)->I:(let ((r (@z_f_rem $0 $1))) (if (< $0 0) (@z_f_neg r) r))
+fn z_f_mod(I I)->I:(let ((m (@z_f_fmod $0 $1))) (if (@z_f_zero m) (if (< $1 0) (<< 1 63) 0) (if (!= (< m 0) (< $1 0)) (@z_f_add m $1) m)))
+; the whole number at or below $0 / $1, in the steps that CPython takes, for each of them rounds; a zero has the sign of the quotient
+fn z_f_fdiv(I I)->I:
+  (let ((m (@z_f_fmod $0 $1)) (q (@z_f_div (@z_f_add $0 (@z_f_neg m)) $1)) (d (if (& (! (@z_f_zero m)) (!= (< m 0) (< $1 0))) (@z_f_add q (@z_f_of -1)) q)) (v (@z_f_floor d)) (f (@z_f_of v)))
+    (if (@z_f_zero d) (if (< (bxor $0 $1) 0) (<< 1 63) 0) (if (| (!= (@z_odd_f d) "") (> (@l_abs v) 4611686018427387903)) d (if (== (@z_f_cmp (@z_f_add d (@z_f_neg f)) 4602678819172646912) 1) (@z_f_of (+ v 1)) f))))
 fn z_fop(ZW I I I I)->ZR eff(diverge):
   (let ((a $2) (b $3) (z (@z_f_zero b)))
     (case $1 (1 (@z_ok $0 (@z_f (@z_f_add a b)))) (2 (@z_ok $0 (@z_f (@z_f_add a (@z_f_neg b))))) (3 (@z_ok $0 (@z_f (@z_f_mul a b))))
@@ -1789,40 +1794,98 @@ fn z_ev([ZN] ZW I I)->ZR eff(diverge):
 ; ---- {value:format} and "%" ----
 fn z_nums([S] I I)->(* I I) eff(diverge):(let ((c (get_or $0 $1 "")) (d (@l_find "0123456789" c))) (if (| (== c "") (< d 0)) (tup $2 $1) (@z_nums $0 (+ $1 1) (+ (* (@l_max2 0 $2) 10) d))))
 fn z_side(S)->B:(@l_in (list S "<" ">" "^" "=") $0)
-fn z_grp(S S)->S:(let ((p (@l_partition $0 "."))) (@z_j3 (@l_threes (.0 p) $1) (.1 p) (.2 p)))
-; a number with general format: digits, capital E, zeros stay
-fn z_f_gen(I I B)->S:
-  (let ((p (@l_max2 $1 1)) (e (@z_f_exp $0 (- p 1) "e")) (i (@l_find e "e")) (x (match (@z_int (@l_from e (+ i 1))) ((_) 0) ((v) v))) (m (if (& (>= x -4) (< x p)) (@z_f_fix $0 (- (- p 1) x)) (@l_cut_s e 0 i))) (t (if (| $2 (< (@l_find m ".") 0)) m (@l_strip (@l_strip m "0" 2) "." 2)))) (if (!= (@z_odd_f $0) "") (@z_odd_f $0) (if (& (>= x -4) (< x p)) t (str_concat t (@l_from e i)))))
+; how many digits a text begins with
+fn z_ndig1((* I B) S)->(* I B):(if (& (.1 $0) (@l_digits $1)) (tup (+ (.0 $0) 1) true) (tup (.0 $0) false))
+fn z_ndig(S)->I:(.0 (fold (@l_chars $0) (tup 0 true) @z_ndig1))
+; a number with general format: digits, zeros stay, a power of ten from this one on
+fn z_f_gen(I I B I)->S:
+  (let ((p (@l_max2 $1 1)) (e (@z_f_exp $0 (- p 1) "e")) (i (@l_find e "e")) (x (match (@z_int (@l_from e (+ i 1))) ((_) 0) ((v) v))) (fix (& (>= x -4) (< x $3))) (m (if fix (@z_f_fix $0 (- (- p 1) x)) (@l_cut_s e 0 i))) (t (if (| $2 (< (@l_find m ".") 0)) m (@l_strip (@l_strip m "0" 2) "." 2)))) (if (!= (@z_odd_f $0) "") (@z_odd_f $0) (if fix t (str_concat t (@l_from e i)))))
+; The parts of a format, ":" being gone: filling, side ("" if it isn't written), sign, "#", "0", least width, sign between groups, places (-1 if they aren't written), type, and what is wrong with it
+type ZF = (* S S S B B I S I S S)
+fn z_fspec([S])->ZF eff(diverge):
+  (let ((c0 (get_or $0 0 "")) (c1 (get_or $0 1 "")) (two (@z_side c1)) (one (& (! two) (@z_side c0))) (i0 (if two 2 (if one 1 0))) (sg (get_or $0 i0 "")) (hs (@l_in (list S "+" "-" " ") sg)) (i1 (if hs (+ i0 1) i0)) (alt (== (get_or $0 i1 "") "#")) (i2 (if alt (+ i1 1) i1)) (z (== (get_or $0 i2 "") "0")) (wd (@z_nums $0 i2 0))
+        (gr (get_or $0 (.1 wd) "")) (hg (| (== gr ",") (== gr "_"))) (i3 (if hg (+ (.1 wd) 1) (.1 wd))) (dot (== (get_or $0 i3 "") ".")) (pr (if dot (@z_nums $0 (+ i3 1) 0) (tup -1 i3))) (ty (get_or $0 (.1 pr) "")) (i4 (if (== ty "") (.1 pr) (+ (.1 pr) 1))))
+    (tup (if two c0 (if z "0" " ")) (if two c1 (if one c0 "")) (if hs sg "") alt z (.0 wd) (if hg gr "") (.0 pr) ty (if (& dot (== (.1 pr) (+ i3 1))) "Format specifier missing precision" (if (== i4 (list_len $0)) "" "Invalid format specifier"))))
+fn z_fcode(ZF S)->S:(@z_j3 "Unknown format code '" (.8 $0) (@z_j3 "' for object of type '" $1 "'"))
+fn z_fcant(ZF S)->S:(@z_j3 "Cannot specify '" (.6 $0) (@z_j3 "' with '" $1 "'."))
+; what makes a format one that Python refuses: for a text (3), a whole number (2) or one with a fraction (4) of the type $2
+fn z_fwrong(ZF I S)->S:
+  (let ((ty (.8 $0)) (g (!= (.6 $0) "")) (sg (!= (.2 $0) "")) (alt (.3 $0)))
+    (if (!= (.9 $0) "") (.9 $0)
+      (case $1
+        (3 (if (! (@l_in (list S "" "s") ty)) (@z_fcode $0 $2) (if sg "Sign not allowed in string format specifier" (if alt "Alternate form (#) not allowed in string format specifier" (if (== (.1 $0) "=") "'=' alignment not allowed in string format specifier" (if g (@z_fcant $0 "s") ""))))))
+        (2 (if (! (@l_in (list S "" "d" "n" "b" "o" "x" "X" "c") ty)) (@z_fcode $0 $2) (if (>= (.7 $0) 0) "Precision not allowed in integer format specifier" (if (& g (| (@l_in (list S "n" "c") ty) (& (== (.6 $0) ",") (@l_in (list S "b" "o" "x" "X") ty)))) (@z_fcant $0 ty)
+          (if (!= ty "c") "" (if sg "Sign not allowed with integer format specifier 'c'" (if alt "Alternate form (#) not allowed with integer format specifier 'c'" "")))))))
+        (_ (if (! (@l_in (list S "" "e" "E" "f" "F" "g" "G" "n" "%") ty)) (@z_fcode $0 $2) (if (& g (== ty "n")) (@z_fcant $0 ty) ""))))))
+fn z_fplus(ZF)->S:(if (== (.2 $0) "-") "" (.2 $0))
+fn z_fside(ZF)->S:(if (!= (.1 $0) "") (.1 $0) (if (.4 $0) "=" ">"))
+; a whole number in a format; no text for a character that isn't there
+fn z_fint(ZV ZF)->(+ () S):
+  (let ((ty (.8 $1)) (al (@z_fside $1)))
+    (if (== ty "c") (match (@l_chr (if (== (.0 $0) 25) -1 (.1 $0)) 0) ((_) (none (+ () S))) ((c) (some (+ () S) (@l_just c (.5 $1) (.0 $1) (if (== al "=") 2 (@l_side al))))))
+      (some (+ () S) (@w_fmt $0 (case ty (("x" "X") 16) ("b" 2) ("o" 8) (_ 10)) (if (.3 $1) (case ty (("x" "X") "0x") ("b" "0b") ("o" "0o") (_ "")) "") (.6 $1) (@z_fplus $1) (== ty "X") (.0 $1) al (.5 $1)))))
+; a number with a fraction, without its sign, in the type of a format
+fn z_fdigits(I ZF)->S eff(diverge):
+  (let ((q (.7 $1)) (p (if (< q 0) 6 q)) (ty (.8 $1)))
+    (case ty (("f" "F") (@z_f_fix $0 p)) (("e" "E") (@z_f_exp $0 p ty)) (("g" "n") (@z_f_gen $0 p (.3 $1) (@l_max2 p 1))) ("G" (@l_upper (@z_f_gen $0 p (.3 $1) (@l_max2 p 1)))) ("%" (@z_f_fix (@z_f_mul $0 4636737291354636288) p))
+      (_ (if (< q 0) (@z_f_str $0) (let ((x (@z_f_gen $0 q false (- (@l_max2 q 1) 1)))) (if (& (< (@l_find x ".") 0) (< (@l_find x "e") 0)) (str_concat x ".0") x))))))
+fn z_ffrac(I ZF)->S eff(diverge):
+  (let ((ty (.8 $1)) (odd (!= (@z_odd_f $0) "")) (d (@z_fdigits (@z_f_abs $0) $1)) (n (if odd (@l_len d) (@z_ndig d))) (r (@l_from d n)) (t (str_concat (if (& (.3 $1) (& (! odd) (! (@l_starts r ".")))) (str_concat "." r) r) (if (== ty "%") "%" ""))) (h (@l_cut_s d 0 n)))
+    (@l_fmt_g (if (& odd (@l_in (list S "F" "E" "G") ty)) (@l_upper h) h) (if odd "" (.6 $1)) 3 (if (& (< $0 0) (! (@z_f_nan $0))) "-" (@z_fplus $1)) t (.0 $1) (@z_fside $1) (.5 $1)))
+; a number as one with a fraction; none if it is too large for that
+fn z_flo(ZV)->(+ () I):(let ((v (@z_fl $0))) (if (& (== (.0 $0) 25) (@z_f_isinf v)) (none (+ () I)) (some (+ () I) v)))
 fn z_fmt([ZN] ZW ZV S I)->ZT eff(diverge):
-  (match (@z_own_fn $1 $2 "__format__") ((_) (if (& (== (.0 $2) 12) (== $3 "")) (@z_text $0 $1 $2 $4) (if (& (== (.0 $2) 12) (& (== (@z_mode $1 $2) 0) (!= (@z_kind13 $1 (@z_cv $1 $2)) 2))) (err (@z_x $1 $4 "TypeError" (@z_j3 "unsupported format string passed to " (.2 $2) ".__format__"))) (if (== (band (@z_mode $1 $2) 4) 4) (@z_fmt $0 $1 (@z_memval $2 $1) $3 $4) (let ((cs (@l_chars $3)) (n (list_len cs)) (c0 (get_or cs 0 "")) (c1 (get_or cs 1 "")) (two (@z_side c1)) (one (& (! two) (@z_side c0))) (i0 (if two 2 (if one 1 0))) (al0 (if two c1 (if one c0 ""))) (sg (get_or cs i0 "")) (hs (@l_in (list S "+" "-" " ") sg)) (i1 (if hs (+ i0 1) i0)) (alt (== (get_or cs i1 "") "#")) (i2 (if alt (+ i1 1) i1)) (z (== (get_or cs i2 "") "0")) (wd (@z_nums cs i2 0)) (gr (get_or cs (.1 wd) "")) (hg (| (== gr ",") (== gr "_"))) (i3 (if hg (+ (.1 wd) 1) (.1 wd))) (dot (== (get_or cs i3 "") ".")) (pr (if dot (@z_nums cs (+ i3 1) 0) (tup -1 i3))) (ty (get_or cs (.1 pr) "")) (i4 (if (== ty "") (.1 pr) (+ (.1 pr) 1)))
-                (fill (if two c0 (if z "0" " "))) (al (if (& (== al0 "") z) "=" al0)) (k (.0 $2)) (num (| (| (== k 2) (== k 25)) (| (== k 4) (& (== k 1) (!= ty ""))))) (g (if hg gr "")) (plus (if (& hs (!= sg "-")) sg "")))
-            (if (| (!= i4 n) (& (! num) (& (!= ty "") (!= ty "s")))) (err (@z_x $1 $4 "ValueError" (@z_j3 (@z_j3 "Unknown format code '" ty "' for object of type '") (@z_type $2) "'")))
-              (if (! num) (let ((t (@z_text $0 $1 $2 $4)?)) (ok (tup (.0 t) (@l_fmt_s (.1 t) fill (if (| (== al "") (== al "=")) "<" al) (.0 wd) (.0 pr)))))
-                (let ((side (if (== al "") ">" al)) (isf (| (== k 4) (@l_in (list S "f" "F" "e" "E" "g" "G" "%") ty))))
-                  (if (! isf) (case ty (("" "d" "n") (ok (tup $1 (@w_fmt $2 10 "" g plus false fill side (.0 wd))))) ("x" (ok (tup $1 (@w_fmt $2 16 (if alt "0x" "") g plus false fill side (.0 wd))))) ("X" (ok (tup $1 (@w_fmt $2 16 (if alt "0x" "") g plus true fill side (.0 wd))))) ("b" (ok (tup $1 (@w_fmt $2 2 (if alt "0b" "") g plus false fill side (.0 wd))))) ("o" (ok (tup $1 (@w_fmt $2 8 (if alt "0o" "") g plus false fill side (.0 wd))))) ("c" (ok (tup $1 (@l_fmt_s (match (@l_chr (.1 $2) 0) ((_) "") ((s) s)) fill (if (== al "") "<" al) (.0 wd) -1)))) (_ (err (@z_x $1 $4 "ValueError" (@z_j3 "Unknown format code '" ty "' for object of type 'int'")))))
-                    (let ((f0 (@z_fl $2)) (f (@z_f_abs f0)) (neg (& (< f0 0) (! (@z_f_nan f0)))) (q (.0 pr)) (d (case ty (("f" "F") (@z_f_fix f (if (< q 0) 6 q))) (("e" "E") (@z_f_exp f (if (< q 0) 6 q) ty)) (("g" "G") (@z_f_gen f (if (< q 0) 6 q) alt)) ("%" (str_concat (@z_f_fix (@z_f_mul f 4636737291354636288) (if (< q 0) 6 q)) "%")) (_ (if (< q 0) (@z_f_str f) (let ((x (@z_f_gen f q false))) (if (& (< (@l_find x ".") 0) (< (@l_find x "e") 0)) (str_concat x ".0") x)))))))
-                      (ok (tup $1 (@l_fmt_n (if neg "-" plus) (@z_grp d g) fill side (.0 wd))))))))))))))
-    ((f) (let ((r (@z_call $0 $1 f (list ZV $2 (@z_s $3)) (@z_nk) $4)?)) (ok (tup (.0 r) (.2 (.1 r)))))))
-; "%5.2f %s" % values: characters, next one, values, next value, text so far
+  (match (@z_own_fn $1 $2 "__format__")
+    ((_) (let ((k (.0 $2)) (m (if (== k 12) (@z_mode $1 $2) 0)))
+      (if (== $3 "") (@z_text $0 $1 $2 $4)
+        (if (== (band m 4) 4) (@z_fmt $0 $1 (@z_memval $2 $1) $3 $4)
+          (if (if (== k 12) (& (== m 0) (!= (@z_kind13 $1 (@z_cv $1 $2)) 2)) (! (@l_in (list I 1 2 3 4 25) k))) (err (@z_x $1 $4 "TypeError" (@z_j3 "unsupported format string passed to " (@z_type $2) ".__format__")))
+            (let ((f (@z_fspec (@l_chars $3))) (cls (case k ((3 12) 3) (4 4) (_ (if (@l_in (list S "f" "F" "e" "E" "g" "G" "%") (.8 f)) 4 2)))) (bad (@z_fwrong f cls (@z_type $2))))
+              (if (!= bad "") (err (@z_x $1 $4 "ValueError" bad))
+                (case cls
+                  (3 (let ((t (@z_text $0 $1 $2 $4)?)) (ok (tup (.0 t) (@l_fmt_s (.1 t) (.0 f) (if (== (.1 f) "") "<" (.1 f)) (.5 f) (.7 f))))))
+                  (4 (match (@z_flo $2) ((_) (err (@z_x $1 $4 "OverflowError" "int too large to convert to float"))) ((v) (ok (tup $1 (@z_ffrac v f))))))
+                  (_ (match (@z_fint $2 f) ((_) (err (@z_x $1 $4 "OverflowError" "%c arg not in range(0x110000)"))) ((t) (ok (tup $1 t)))))))))))))
+    ((f) (let ((r (@z_call $0 $1 f (list ZV $2 (@z_s $3)) (@z_nk) $4)?)) (if (!= (.0 (.1 r)) 3) (err (@z_x (.0 r) $4 "TypeError" (@z_j3 "__format__ must return a str, not " (@z_type (.1 r)) ""))) (ok (tup (.0 r) (.2 (.1 r))))))))
+; "%5.2f %s" % values. What stands between "%" and the type: flags, least width, places (-1 if they aren't written), place of the type, next value; a * takes a value
+type ZQF = (* S I I I I)
+fn z_pflags([S] I S)->(* S I) eff(diverge):(let ((c (get_or $0 $1 ""))) (if (& (!= c "") (>= (@l_find "#0- +" c) 0)) (@z_pflags $0 (+ $1 1) (str_concat $2 c)) (tup $2 $1)))
+fn z_pnum([S] I [ZV] I I)->(* I I I) eff(diverge):(if (== (get_or $0 $1 "") "*") (tup (.1 (@z_at $2 $3)) (+ $1 1) (+ $3 1)) (let ((r (@z_nums $0 $1 0))) (tup (if (== (.1 r) $1) $4 (.0 r)) (.1 r) $3)))
+fn z_pspec([S] I [ZV] I)->ZQF eff(diverge):
+  (let ((fl (@z_pflags $0 $1 "")) (wd (@z_pnum $0 (.1 fl) $2 $3 0)) (dot (== (get_or $0 (.1 wd) "") ".")) (pr (if dot (@z_pnum $0 (+ (.1 wd) 1) $2 (.2 wd) 0) (tup -1 (.1 wd) (.2 wd)))) (at (if (@l_in (list S "h" "l" "L") (get_or $0 (.1 pr) "")) (+ (.1 pr) 1) (.1 pr))))
+    (tup (if (< (.0 wd) 0) (str_concat (.0 fl) "-") (.0 fl)) (@l_abs (.0 wd)) (.0 pr) at (.2 pr)))
+fn z_pct([ZN] ZW ZV ZQF S I)->ZT eff(diverge):
+  (let ((k (.0 $2)) (has (>= (@l_find (.0 $3) "-") 0)) (zero (& (! has) (>= (@l_find (.0 $3) "0") 0))) (sg (if (>= (@l_find (.0 $3) "+") 0) "+" (if (>= (@l_find (.0 $3) " ") 0) " " ""))) (alt (>= (@l_find (.0 $3) "#") 0)) (wd (.1 $3)) (pr (.2 $3)) (int (| (@z_isi $2) (== k 25))) (side (if has "<" (if zero "=" ">"))) (fill (if zero "0" " ")) (whole (@l_in (list S "d" "i" "u") $4)))
+    (case $4
+      (("s" "r") (let ((t (if (== $4 "s") (@z_text $0 $1 $2 $5) (@z_repr $0 $1 $2 $5))?)) (ok (tup (.0 t) (@l_just (if (< pr 0) (.1 t) (@l_cut_s (.1 t) 0 pr)) wd " " (if has 1 2))))))
+      (("d" "i" "u" "x" "X" "o")
+        (if (& (== k 4) whole) (let ((v (@w_whole $1 (.1 $2) $5)?)) (@z_pct $0 (.0 v) (.1 v) $3 $4 $5))
+          (if (! int) (err (@z_x $1 $5 "TypeError" (@z_j3 (@z_j3 "%" $4 " format: ") (if whole "a real number is required, not " "an integer is required, not ") (@z_type $2))))
+            (let ((t (@w_fmt $2 (if whole 10 (if (== $4 "o") 8 16)) "" "" "" (== $4 "X") " " ">" 0)) (m (@l_starts t "-")) (d (if m (@l_from t 1) t))) (ok (tup $1 (@l_fmt_n (str_concat (if m "-" sg) (if (& alt (! whole)) (str_concat "0" $4) "")) (str_concat (@l_rep_s "0" (- pr (@l_len d))) d) fill side wd)))))))
+      (("e" "E" "f" "F" "g" "G")
+        (if (& (! int) (!= k 4)) (err (@z_x $1 $5 "TypeError" (str_concat "must be real number, not " (@z_type $2)))) (match (@z_flo $2) ((_) (err (@z_x $1 $5 "OverflowError" "int too large to convert to float"))) ((v) (ok (tup $1 (@z_ffrac v (tup fill side sg alt zero wd "" pr $4 ""))))))))
+      ("c" (match (if (== k 3) (if (== (@l_len (.2 $2)) 1) (some (+ () S) (.2 $2)) (none (+ () S))) (if (@z_isi $2) (match (@l_chr (.1 $2) 0) ((_) (none (+ () S))) ((c) (some (+ () S) c))) (none (+ () S))))
+        ((_) (if (@z_isi $2) (err (@z_x $1 $5 "OverflowError" "%c arg not in range(0x110000)")) (err (@z_x $1 $5 "TypeError" "%c requires an int or a unicode character")))) ((c) (ok (tup $1 (@l_just c wd " " (if has 1 2)))))))
+      ("" (err (@z_x $1 $5 "ValueError" "incomplete format"))) (_ (err (@z_x $1 $5 "ValueError" (@z_j3 "unsupported format character '" $4 "'"))))))
+; characters, next one, values, next value, text so far
 fn z_percent([ZN] ZW [S] I [ZV] I S I)->ZT eff(diverge):
-  (let ((c (get_or $2 $3 "")))
-    (if (== c "") (if (< $5 (list_len $4)) (if (== (.0 (@z_at $4 0)) 7) (ok (tup $1 $6)) (err (@z_x $1 $7 "TypeError" "not all arguments converted during string formatting"))) (ok (tup $1 $6))) (if (!= c "%") (@z_percent $0 $1 $2 (+ $3 1) $4 $5 (str_concat $6 c) $7)
+  (let ((c (get_or $2 $3 "")) (box (@l_in (list I 5 7) (.0 (@z_at $4 0)))) (nm (== (get_or $2 (+ $3 1) "") "(")))
+    (if (== c "") (if (& (< $5 (list_len $4)) (! box)) (err (@z_x $1 $7 "TypeError" "not all arguments converted during string formatting")) (ok (tup $1 $6))) (if (!= c "%") (@z_percent $0 $1 $2 (+ $3 1) $4 $5 (str_concat $6 c) $7)
       (if (== (get_or $2 (+ $3 1) "") "%") (@z_percent $0 $1 $2 (+ $3 2) $4 $5 (str_concat $6 "%") $7)
-        (let ((e (@z_pend $2 (+ $3 1))) (ty (get_or $2 e "")) (nm (& (== (get_or $2 (+ $3 1) "") "(") true)) (cl (if nm (+ $3 (+ 1 (@l_find_in (@l_drop_n $2 (+ $3 1)) ")"))) $3)) (sp (@l_join (@l_cut $2 (+ cl 1) e) "")) (left (@l_starts sp "-")) (b (@l_strip sp "-" 1))
-              (v (if nm (@z_idx $0 $1 (@z_at $4 0) (@z_s (@l_join (@l_cut $2 (+ $3 2) cl) "")) $7) (if (>= $5 (list_len $4)) (@z_bad $1 $7 "TypeError" "not enough arguments for format string") (@z_ok $1 (@z_at $4 $5))))?) (nx (if nm $5 (+ $5 1))))
-          (let ((t (case ty ("s" (@z_text $0 (.0 v) (.1 v) $7)) ("r" (@z_repr $0 (.0 v) (.1 v) $7)) (("d" "i") (@z_fmt $0 (.0 v) (if (== (.0 (.1 v)) 4) (@z_i (@z_f_int (.1 (.1 v)))) (.1 v)) (str_concat (if left "<" "") (str_concat b "d")) $7)) (_ (@z_fmt $0 (.0 v) (.1 v) (str_concat (if left "<" "") (str_concat b ty)) $7)))?) (u (if (| (== ty "s") (== ty "r")) (@z_fmt $0 (.0 t) (@z_s (.1 t)) (str_concat (if left "<" (if (== b "") "" (if (@l_starts b ".") "" ">"))) b) $7) (ok ZT t))?))
-            (@z_percent $0 (.0 u) $2 (+ e 1) $4 nx (str_concat $6 (.1 u)) $7)))))))
+        (if (& nm (!= (.0 (@z_at $4 0)) 7)) (err (@z_x $1 $7 "TypeError" "format requires a mapping"))
+          (let ((cl (if nm (+ $3 (+ 1 (@l_find_in (@l_drop_n $2 (+ $3 1)) ")"))) $3)) (sp (@z_pspec $2 (+ cl 1) $4 $5)) (ty (get_or $2 (.3 sp) "")) (at (.4 sp))
+                (v (if nm (@z_idx $0 $1 (@z_at $4 0) (@z_s (@l_join (@l_cut $2 (+ $3 2) cl) "")) $7) (if (& (>= at (list_len $4)) (!= ty "")) (@z_bad $1 $7 "TypeError" "not enough arguments for format string") (@z_ok $1 (@z_at $4 at))))?) (t (@z_pct $0 (.0 v) (.1 v) sp ty $7)?))
+            (@z_percent $0 (.0 t) $2 (+ (.3 sp) 1) $4 (if nm 1 (+ at 1)) (str_concat $6 (.1 t)) $7)))))))
 fn l_drop_n([S] I)->[S]:(@l_cut $0 $1 (list_len $0))
-fn z_pend([S] I)->I eff(diverge):(let ((c (get_or $0 $1 ""))) (if (== c "(") (@z_pend $0 (+ $1 (+ 1 (@l_find_in (@l_drop_n $0 $1) ")")))) (if (& (!= c "") (>= (@l_find "0123456789.-+ #" c) 0)) (@z_pend $0 (+ $1 1)) $1)))
 ; "{} {name:>5}".format(..): characters, next one, next value, text so far
 fn z_format([ZN] ZW [S] I I S [ZV] ZK I)->ZT eff(diverge):
   (let ((c (get_or $2 $3 "")) (d (get_or $2 (+ $3 1) "")))
-    (if (== c "") (ok (tup $1 $5)) (if (& (| (== c "{") (== c "}")) (== c d)) (@z_format $0 $1 $2 (+ $3 2) $4 (str_concat $5 c) $6 $7 $8) (if (!= c "{") (@z_format $0 $1 $2 (+ $3 1) $4 (str_concat $5 c) $6 $7 $8)
+    (if (== c "") (ok (tup $1 $5)) (if (& (| (== c "{") (== c "}")) (== c d)) (@z_format $0 $1 $2 (+ $3 2) $4 (str_concat $5 c) $6 $7 $8) (if (| (== c "}") (& (== c "{") (== d ""))) (err (@z_x $1 $8 "ValueError" (@z_j3 "Single '" c "' encountered in format string"))) (if (!= c "{") (@z_format $0 $1 $2 (+ $3 1) $4 (str_concat $5 c) $6 $7 $8)
       (let ((e (@z_fend $2 (+ $3 1) 1)) (all (@l_join (@l_cut $2 (+ $3 1) e) "")) (co (@l_partition all ":")) (ex (@l_partition (.0 co) "!")) (nm (.0 ex)) (dt (@l_partition nm ".")) (br (@l_partition (.0 dt) "[")) (h (.0 br)) (num (@z_int h)) (i (if (== h "") $4 (match num ((_) -1) ((v) v))))
             (v (if (>= i 0) (if (>= i (list_len $6)) (@z_bad $1 $8 "IndexError" (@z_j3 "Replacement index " (i64_to_str i) " out of range for positional args tuple")) (@z_ok $1 (@z_at $6 i))) (match (@z_kw $7 h) ((_) (@z_bad $1 $8 "KeyError" h)) ((x) (@z_ok $1 x))))?)
             (v1 (if (== (.1 br) "") (ok ZR v) (let ((ix (@l_unsuffix (.2 br) "]"))) (@z_idx $0 (.0 v) (.1 v) (match (@z_int ix) ((_) (@z_s ix)) ((q) (@z_i q))) $8)))?) (v2 (if (== (.1 dt) "") (ok ZR v1) (@z_attr $0 (.0 v1) (.1 v1) (.2 dt) $8))?)
             (sp (@z_format $0 (.0 v2) (@l_chars (.2 co)) 0 (+ $4 (b2i (== h ""))) "" $6 $7 $8)?) (v3 (if (== (.2 ex) "") (@z_ok (.0 sp) (.1 v2)) (let ((t (if (== (.2 ex) "s") (@z_text $0 (.0 sp) (.1 v2) $8) (@z_repr $0 (.0 sp) (.1 v2) $8))?)) (@z_ok (.0 t) (@z_s (.1 t)))))?) (t (@z_fmt $0 (.0 v3) (.1 v3) (.1 sp) $8)?))
-        (@z_format $0 (.0 t) $2 (+ e 1) (+ $4 (b2i (== h ""))) (str_concat $5 (.1 t)) $6 $7 $8))))))
+        (@z_format $0 (.0 t) $2 (+ e 1) (+ $4 (b2i (== h ""))) (str_concat $5 (.1 t)) $6 $7 $8)))))))
 fn z_fend([S] I I)->I eff(diverge):(let ((c (get_or $0 $1 "")) (d (if (== c "{") (+ $2 1) (if (== c "}") (- $2 1) $2)))) (if (| (== c "") (== d 0)) $1 (@z_fend $0 (+ $1 1) d)))
 ; ---- functions of the language, by name ----
 ; the names that mean something without being given a value; toolchain/short.bfc has the same list
@@ -2078,7 +2141,7 @@ fn z_built1([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       (("sum" "fsum") (let ((r (@z_iter $0 w a l)?) (f (& (> n 1) (| (@z_callsw w b) (& (!= (.0 b) 2) (& (!= (.0 b) 4) (& (< (.0 b) 5) (!= (.0 b) 3))))))) (v (if f (@z_map1 $0 (.0 r) b (.1 r) 0 (@z_vs) l) (ok ZL r))?)) (@z_sum $0 (.0 v) (.1 v) (@z_kwor $4 "start" (if (& (> n 1) (! f)) b (if (== $2 "fsum") (@z_f 0) (@z_i 0)))) l)))
       ("min" (@z_least $0 w false $3 $4 l)) ("max" (@z_least $0 w true $3 $4 l))
       ("abs" (if (@z_isi a) (if (== (.1 a) -9223372036854775808) (@z_iop w 2 0 (.1 a) l) (@z_ok w (@z_i (@l_abs (.1 a))))) (if (== (.0 a) 25) (@z_ok w (tup 25 1 (.2 a))) (if (== (.0 a) 4) (@z_ok w (@z_f (@z_f_abs (.1 a)))) (match (@z_own_fn w a "__abs__") ((_) (@z_bad w l "TypeError" (@z_j3 "bad operand type for abs(): '" (@z_type a) "'"))) ((f) (@z_call $0 w f (list ZV a) (@z_nk) l)))))))
-      ("round" (let ((d (@z_kwor $4 "ndigits" b))) (if (& (== (.0 a) 25) (| (!= (.0 d) 2) (>= (.1 d) 0))) (@z_ok w a) (if (@z_isi a) (if (& (== (.0 d) 2) (< (.1 d) 0)) (let ((p (@z_f_int (@z_f_tens (- 0 (.1 d))))) (q (@z_fdiv (.1 a) p)) (r (@z_fmod (.1 a) p)) (up (| (> (* r 2) p) (& (== (* r 2) p) (== (band q 1) 1))))) (@z_ok w (@z_i (* p (+ q (b2i up)))))) (@z_ok w (@z_i (.1 a)))) (if (!= (.0 a) 4) (@z_bad w l "TypeError" (@z_j3 "type " (@z_type a) " doesn't define __round__ method")) (if (== (.0 d) 0) (if (!= (@z_odd_f (.1 a)) "") (@z_bad w l "ValueError" "cannot convert float NaN to integer") (@z_ok w (@z_i (@z_f_near (.1 a))))) (@z_ok w (@z_f (@z_f_round (.1 a) (.1 d))))))))))
+      ("round" (let ((d (@z_kwor $4 "ndigits" b))) (if (& (== (.0 a) 25) (| (!= (.0 d) 2) (>= (.1 d) 0))) (@z_ok w a) (if (@z_isi a) (if (& (== (.0 d) 2) (< (.1 d) 0)) (let ((p (@z_f_int (@z_f_tens (- 0 (.1 d))))) (q (@z_fdiv (.1 a) p)) (r (@z_fmod (.1 a) p)) (up (| (> (* r 2) p) (& (== (* r 2) p) (== (band q 1) 1))))) (@z_ok w (@z_i (* p (+ q (b2i up)))))) (@z_ok w (@z_i (.1 a)))) (if (!= (.0 a) 4) (@z_bad w l "TypeError" (@z_j3 "type " (@z_type a) " doesn't define __round__ method")) (if (== (.0 d) 0) (if (| (!= (@z_odd_f (.1 a)) "") (> (@l_abs (@z_f_int (.1 a))) 4611686018427387904)) (@w_whole w (.1 a) l) (@z_ok w (@z_i (@z_f_near (.1 a))))) (@z_ok w (@z_f (@z_f_round (.1 a) (.1 d))))))))))
       (("any" "all") (if (& (== n 1) (== (.0 a) 14)) (let ((r (@z_pullany $0 w a (== $2 "any") l)?)) (@z_ok (.0 r) (@z_b (.1 r)))) (let ((r (@z_iter $0 w a l)?) (want (== $2 "any"))) (if (> n 1) (let ((i (@z_until $0 (.0 r) b (.1 r) 0 want l)?)) (@z_ok (.0 i) (@z_b (== (< (.1 i) (list_len (.1 r))) want)))) (let ((i (@z_until $0 (.0 r) (tup 10 0 "bool") (.1 r) 0 want l)?)) (@z_ok (.0 i) (@z_b (== (< (.1 i) (list_len (.1 r))) want))))))))
       ("ord" (match (@l_ord (.2 a) l) ((_) (@z_bad w l "TypeError" (@z_j3 "ord() expected a character, but " (if (== (.0 a) 3) (str_concat "string of length " (i64_to_str (@l_len (.2 a)))) (@z_type a)) " found"))) ((v) (@z_ok w (@z_i v)))))
       ("chr" (match (@l_chr (.1 a) l) ((_) (@z_bad w l "ValueError" "chr() arg not in range(0x110000)")) ((v) (@z_ok w (@z_s v)))))
@@ -2348,7 +2411,7 @@ fn z_re([ZN] ZW S [ZV] ZK I)->ZR eff(diverge):
       (let ((q (@z_xcomp $1 pt l)?) (w (.0 q)) (x (.1 q)) (at (if (== (.0 pv) 20) (.1 (@z_two_or (@z_i 0) $3 2)) 0)) (s (if (& (> at 0) (! subs)) (@l_from (.2 sv) at) (.2 sv))))
         (case $2
           (("match" "fullmatch" "search") (if (| (> at 0) (>= (bytes_len (str_to_bytes (.2 sv))) 1000)) (let ((r (@z_xone w x (.2 sv) at (case $2 ("match" 0) ("fullmatch" 1) (_ 2))))) (match (.1 r) ((_) (@z_ok (.0 r) (@z_no))) ((m) (ok (@z_matched (.0 r) pt (.2 sv) m))))) (match (@l_re_one_at_n x s (case $2 ("match" 0) ("fullmatch" 1) (_ 2))) ((_) (@z_ok w (@z_no))) ((m) (ok (@z_matched w pt (.2 sv) m))))))
-          ("split" (let ((ms (.1 (@z_kwor $4 "maxsplit" (@z_two_or (@z_i 0) $3 2))))) (if (== ms 0) (@z_strs w (@l_re_split x s)) (let ((all (@l_re_all_at_n x s)) (cut (@l_cut all 0 ms)) (e (.2 (get_or cut (- (list_len cut) 1) (tup (list_new (+ () S)) 0 0)))) (hd (@l_cut_s s 0 e))) (@z_strs w (@l_cat (@l_upto (@l_re_split x hd)) (list S (@l_from s e))))))))
+          ("split" (let ((ms (.1 (@z_kwor $4 "maxsplit" (@z_two_or (@z_i 0) $3 2))))) (ok (@z_list w (map (@l_re_split_n x s ms) @z_opts)))))
           (_ (let ((ms (@l_re_all_at_n x s)) (cnt (if subs (.1 (@z_kwor $4 "count" (@z_two_or (@z_i 0) $3 3))) 0)) (used (if (> cnt 0) (@l_cut ms 0 cnt) ms)) (vs (@z_allmatched w pt (.2 sv) used 0 (@z_vs))) (ng (list_len (.0 (get_or used 0 (tup (list_new (+ () S)) 0 0))))))
             (case $2 ("finditer" (@z_asiter (ok (@z_list (.0 vs) (.1 vs))) "callable_iterator" l))
               ("findall" (if (<= ng 2) (ok (@z_list (.0 vs) (map (map (.1 vs) @z_foundof (.0 vs)) @z_atn (- ng 1)))) (@z_mlist (.0 vs) (map (map (.1 vs) @z_foundof (.0 vs)) @l_rest) 6)))
@@ -2419,7 +2482,7 @@ fn z_smeth([ZN] ZW S S [ZV] ZK I)->ZR eff(diverge):
       (("find" "index") (if (!= (.0 a) 3) (@z_wantext w l a (str_concat $3 "() argument")) (let ((i0 (if (== n 1) 0 (@z_place2 (.1 b) (@l_len s)))) (s1 (if (> n 2) (@l_cut_s s 0 (@z_place2 (.1 (@z_at $4 2)) (@l_len s))) s)) (i (@z_after s1 t i0))) (if (& (< i 0) (== $3 "index")) (@z_bad w l "ValueError" "substring not found") (@z_ok w (@z_i i))))))
       (("rfind" "rindex") (if (!= (.0 a) 3) (@z_wantext w l a (str_concat $3 "() argument")) (let ((c (@z_sub s $4)) (i (@l_rfind (.0 c) t))) (if (& (< i 0) (== $3 "rindex")) (@z_bad w l "ValueError" "substring not found") (@z_ok w (@z_i (if (< i 0) -1 (+ i (.1 c)))))))))
       ("count" (if (!= (.0 a) 3) (@z_wantext w l a "count() argument") (@z_ok w (@z_i (if (== t "") (+ (@l_len s) 1) (@l_count_s (if (> n 1) (@l_cut_s s (.1 b) (if (> n 2) (.1 (@z_at $4 2)) 9223372036854775807)) s) t))))))
-      ("replace" (if (| (!= (.0 a) 3) (!= (.0 b) 3)) (@z_wantext w l (if (!= (.0 a) 3) a b) "replace() argument") (@z_ok w (@z_s (if (== t "") (@z_between s (.2 b)) (if (| (< n 3) (< (.1 (@z_at $4 2)) 0)) (@l_replace s t (.2 b)) (@l_join (@l_split_n s t (.1 (@z_at $4 2))) (.2 b))))))))
+      ("replace" (if (| (!= (.0 a) 3) (!= (.0 b) 3)) (@z_wantext w l (if (!= (.0 a) 3) a b) "replace() argument") (@z_ok w (@z_s (if (== t "") (@z_between s (.2 b) (if (< n 3) -1 (.1 (@z_at $4 2)))) (if (| (< n 3) (< (.1 (@z_at $4 2)) 0)) (@l_replace s t (.2 b)) (@l_join (@l_split_n s t (.1 (@z_at $4 2))) (.2 b))))))))
       (("startswith" "endswith") (let ((s1 (if (> n 1) (.0 (@z_sub s $4)) s)) (st (== $3 "startswith"))) (if (== (.0 a) 6) (@z_ok w (@z_b (fold (@z_el w a) false @z_anystart s1 st))) (if (!= (.0 a) 3) (@z_bad w l "TypeError" (@z_j3 $3 " first arg must be str or a tuple of str, not " (@z_type a))) (@z_ok w (@z_b (@z_anystart false a s1 st)))))))
       ("isdigit" (@z_ok w (@z_b (@l_digits s)))) (("isdecimal" "isnumeric") (@z_ok w (@z_b (@l_ukinds s (if (== $3 "isdecimal") 4 92))))) ("isalpha" (@z_ok w (@z_b (@l_alpha s)))) ("isalnum" (@z_ok w (@z_b (@l_alnum s)))) ("isspace" (@z_ok w (@z_b (@l_is_space s)))) ("isupper" (@z_ok w (@z_b (@l_is_upper s)))) ("islower" (@z_ok w (@z_b (@l_is_lower s)))) ("isascii" (@z_ok w (@z_b (@l_is_ascii s)))) ("isidentifier" (@z_ok w (@z_b (@z_ident s)))) ("isprintable" (@z_ok w (@z_b (fold (@l_chars s) true @z_print1)))) ("istitle" (@z_ok w (@z_b (& (== (@l_title s) s) (!= (@l_lower s) s)))))
       ("title" (@z_ok w (@z_s (@l_title s)))) ("capitalize" (@z_ok w (@z_s (@l_capital s)))) ("swapcase" (@z_ok w (@z_s (@l_join (map (@l_chars s) @z_swap1) ""))))
@@ -2435,7 +2498,8 @@ fn z_smeth([ZN] ZW S S [ZV] ZK I)->ZR eff(diverge):
 ; the part of a text that the second and third argument name, and where it begins
 fn z_sub(S [ZV])->(* S I):(if (== (list_len $1) 1) (tup $0 0) (let ((n (@l_len $0)) (a (@z_place2 (.1 (@z_at $1 1)) n)) (e (if (== (.0 (@z_at $1 2)) 0) n (@z_place2 (.1 (@z_at $1 2)) n)))) (tup (@l_cut_s $0 a (@l_max2 a e)) a)))
 fn z_place2(I I)->I:(if (< $0 0) (@l_max2 0 (+ $0 $1)) (@l_min2 $0 $1))
-fn z_between(S S)->S:(@z_j3 $1 (@l_join (@l_chars $0) $1) (if (== $0 "") "" $1))
+fn z_between1(I [S] S I)->S:(str_concat (if (| (< $3 0) (< $0 $3)) $2 "") (get_or $1 $0 ""))
+fn z_between(S S I)->S:(let ((cs (@l_chars $0))) (@l_join (map (range 0 (+ (list_len cs) 1)) @z_between1 cs $1 $2) ""))
 ; "a  b c".split(None, 1)
 fn z_wsplit(S I)->[S]:(let ((r (fold (range 0 $1) (tup (list_new S) (@l_strip $0 " \t\n\r" 1)) @z_wsplit1))) (if (== (.1 r) "") (.0 r) (list_push (.0 r) (.1 r))))
 fn z_wsplit1((* [S] S) I)->(* [S] S):(let ((ws (@l_words (.1 $0))) (h (get_or ws 0 ""))) (if (== (list_len ws) 0) $0 (tup (list_push (.0 $0) h) (@l_strip (@l_from (.1 $0) (@l_len h)) " \t\n\r" 1))))
