@@ -160,18 +160,32 @@ m__tanh(x)
 m__degrees(x) = m__n(x) * (180.0 / math.pi)
 m__radians(x) = m__n(x) * (math.pi / 180.0)
 m__hypot(*xs)
-  a = [m__r(m__n(x)) for x in xs]
+  xs = [abs(float(m__n(x))) for x in xs]
+  if math.inf in xs: return math.inf
+  if any([x != x for x in xs]): return math.nan
+  a = [m__r(x) for x in xs]
   m = max([d for n, d in a], default=1)
   t = sum([(n * (m // d)) ** 2 for n, d in a])
   math.isqrt(t << 160) / (m << 80)
-m__dist(p, q) = m__hypot(*[a - b for a, b in zip(p, q)])
+m__dist(p, q)
+  p = tuple(p); q = tuple(q)
+  if len(p) != len(q): raise ValueError('both points must have the same number of dimensions')
+  m__hypot(*[a - b for a, b in zip(p, q)])
 m__copysign(x, y) = -abs(float(m__n(x))) if m__minus(m__n(y)) else abs(float(m__n(x)))
-m__modf(x) = (m__copysign(abs(x) - math.floor(abs(x)), x), m__copysign(math.floor(abs(x)), x))
+m__modf(x)
+  x = float(m__n(x))
+  if x != x: return (x, x)
+  if abs(x) == math.inf: return (m__copysign(0.0, x), x)
+  w = math.floor(abs(x))
+  (m__copysign(abs(x) - w, x), m__copysign(w, x))
 m__isfinite(x) = m__n(x) == x and abs(x) != math.inf
-m__pow(x, y) = float(m__n(x)) ** float(m__n(y))
+m__pow(x, y)
+  x = float(m__n(x)); y = float(m__n(y))
+  if x == 0 and -math.inf < y < 0 or -math.inf < x < 0 and m__isfinite(y) and not y.is_integer(): raise ValueError('math domain error')
+  try: return x ** y
+  except OverflowError: raise OverflowError('math range error') from None
 m__cbrt(x) = x * 1.0 if not m__isfinite(x) or x == 0 else m__copysign(m__xp(m__ln(*m__r(abs(x))) // 3), x)
 m__powf(x, y)
-  if x != x or y != y: return math.nan
   if x < 0: raise ValueError('a number below 0 has no such power among the real numbers')
   if x == 0 and y < 0: raise ZeroDivisionError('0.0 cannot be raised to a negative power')
   if x == 0 or x == math.inf: return 0.0 if (x == 0) == (y > 0) else math.inf

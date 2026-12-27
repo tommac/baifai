@@ -109,6 +109,7 @@ m__fromhex(t)
     r.append(d.index(t[i].lower()) * 16 + d.index(t[i + 1].lower())); i += 2
   bytes(r)
 m__translate(b, table, delete)
+  if table is not None and len(table) != 256: raise ValueError('translation table must be 256 characters long')
   gone = set(delete)
   bytes(x if table is None else table[x] for x in b if x not in gone)
 m__maketrans(a, b)
