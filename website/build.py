@@ -256,6 +256,9 @@ def home(report):
         ("shield","Verification","Write down a property your function should satisfy. Ask the verifier for a proof or an input that breaks it.","Check a contract","docs/verification"),
     ]
     cards = "".join(f'<article>{icon(i)}<h3>{t}</h3><p>{d}</p><a class="textlink" href="/{u}/">{l} {icon("arrow")}</a></article>' for i,t,d,l,u in features)
+    # The overview describes the release that the site sends its readers to, not the newest report.
+    opcodes = len(json.loads(published("docs/language.json"))["opcodes"])
+    compiler = json.loads(CURRENT_REPORT.read_text())["metrics"]["compiler_bytes"]
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
@@ -277,7 +280,7 @@ def home(report):
 </nav>
 <section class="wrap overview" aria-label="Executive overview">
 <article><strong>What BAIFAI is</strong>
-<p>BAIFAI (By AI, For AI) pairs a 62-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a 171,823-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
+<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a {compiler:,}-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
 <a class="textlink" href="/docs/language/">Language architecture {icon("arrow")}</a></article>
 <article><strong>Why agents ship faster</strong>
 <p>Agents inspect or patch individual functions by <code>NodeId</code> without replaying whole files, eliminate delimiter and bit-mask repairs with <code>!bf2p</code> and <code>bitstruct</code> layouts, and prove zero-crash totality (<code>baifai build-total</code>) or receive concrete counterexample inputs before deployment across bare-metal OS, server, and 4K simulation workloads.</p>

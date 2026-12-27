@@ -440,7 +440,9 @@ def check_discovery(pages):
     assert service["documentation"] == BASE+"/agents/#connect-with-mcp"
     by_id = {d["id"]: d["text"] for d in catalog}
     assert len(by_id["/"].encode()) >= 1500
-    for phrase in ("62-opcode typed SSA binary graph", "baifai build-total",
+    # The opcode count is that of the published manifest, which is the release's.
+    opcodes = len(json.loads((OUT/"docs/language.json").read_text())["opcodes"])
+    for phrase in (f"{opcodes}-opcode typed SSA binary graph", "baifai build-total",
                    "Tier-1 totality-proven BAIFAI policy capsules"):
         assert phrase in by_id["/"], phrase
     assert "Beacon" in by_id["/webserver/"] and BEACON in by_id["/webserver/"]
