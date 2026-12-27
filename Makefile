@@ -506,8 +506,8 @@ $(SHORT)/short.bf $(SHORT)/short_lib.bf: $(SHORT)/%.bf: $(SHORT)/%.bfc $(OUT)/re
 	mv $@.new $@
 $(SHORT)/short: $(SHORT)/short.bf $(NATIVE)
 	$(call NATIVE_BUILD,$(MAY_short),$<)
-short-check: $(SHORT)/short $(SHORT)/short_lib.bf
-	NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
+short-check: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))
+	BAIFAI=$(COMMAND) NATIVE=$(DRIP)/native NATIVE_RT=$(DRIP)/native_rt.bf BAIFAI_COMPILER=$(OUT)/rebuilt.bf $(PYTHON) -B bench/complex/short/check.py
 # Compile one program in the short form, make up calls of its functions and print what they give, and what its `show` lines ask for, if it has any:
 # make short-run FILE=shop.b
 short-run: $(SHORT)/short $(SHORT)/short_lib.bf $(filter target/cli/baifai,$(COMMAND))

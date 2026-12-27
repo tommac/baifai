@@ -346,10 +346,32 @@ fn l_alpha(S)->B:(if (! (@l_is_ascii $0)) (fold (@l_chars $0) true @l_alpha2) (l
 fn l_alnum1(B I Bytes)->B:(if $0 (let ((b (@l_byte $2 $1))) (| (@l_letter b) (@l_digit b))) false)
 fn l_is_ascii(S)->B:(let ((b (str_to_bytes $0))) (! (fold (range 0 (bytes_len b)) false @l_xfar b)))
 fn l_alnum(S)->B:(if (! (@l_is_ascii $0)) (fold (@l_chars $0) true @l_alnum2) (let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) (> (bytes_len b) 0) @l_alnum1 b)))
-fn l_int1(I I Bytes)->I:(sadd (smul $0 10) (ssub (@l_byte $2 $1) 48))
-fn l_int(S I)->(+ S I):
-  (let ((t (@l_trim $0)) (neg (@l_starts t "-")) (d (if neg (@l_part (str_to_bytes t) 1 (str_len t)) t)) (n (fold (range 0 (str_len d)) 0 @l_int1 (str_to_bytes d))))
-    (if (@l_digits d) (@l_kept (if neg (ssub 0 n) n) $1) (err (@l_on $1 (str_concat "not a number: '" (str_concat $0 "'"))))))
+; a short number of plain digits, read in one go: where it stands (0 before it, 1 behind its sign, 2 in it, 3 behind it, 4 something else), the number, how many digits, its sign
+fn l_quick1((* I I I I) I Bytes)->(* I I I I):
+  (let ((c (@l_byte $2 $1)) (s (.0 $0)) (no (tup 4 0 0 1)))
+    (if (== s 4) $0
+      (if (& (>= c 48) (<= c 57)) (if (| (== s 3) (>= (.2 $0) 18)) no (tup 2 (sadd (smul (.1 $0) 10) (ssub c 48)) (sadd (.2 $0) 1) (.3 $0)))
+        (if (| (== c 32) (& (>= c 9) (<= c 13))) (if (== s 1) no (tup (if (== s 2) 3 s) (.1 $0) (.2 $0) (.3 $0)))
+          (if (& (== s 0) (| (== c 43) (== c 45))) (tup 1 0 0 (if (== c 45) -1 1)) no)))))
+fn l_quick(S)->(+ () I):
+  (let ((b (str_to_bytes $0)) (r (fold (range 0 (bytes_len b)) (tup 0 0 0 1) @l_quick1 b))) (if (| (== (.0 r) 2) (== (.0 r) 3)) (some (+ () I) (smul (.1 r) (.3 r))) (none (+ () I))))
+; the value of a digit of any script: they stand in rows of ten, so it is how many digits stand right before it
+fn l_dval1((* I B) I I)->(* I B):(if (.1 $0) (if (== (@l_ukind (ssub $2 $1)) 2) (tup (sadd (.0 $0) 1) true) (tup (.0 $0) false)) $0)
+fn l_dval(I)->I:(smod_or (.0 (fold (range 1 59) (tup 0 true) @l_dval1 $0)) 10 0)
+fn l_plain1(S)->S:(if (< (str_len $0) 2) $0 (case (@l_ukind (@l_code $0)) (2 (@l_figure (@l_dval (@l_code $0)))) (5 " ") (_ "?")))
+fn l_plain2((* I I) I Bytes)->(* I I):(let ((c (@l_byte $2 $1))) (if (| (== c 32) (& (>= c 9) (<= c 13))) $0 (tup (if (< (.0 $0) 0) $1 (.0 $0)) (sadd $1 1))))
+; a number in writing with the digits 0 to 9 for those of every script, and without the blanks at its ends
+fn l_plain(S)->S:
+  (let ((b (str_to_bytes (if (@l_is_ascii $0) $0 (@l_join (map (@l_chars $0) @l_plain1) "")))) (r (fold (range 0 (bytes_len b)) (tup -1 0) @l_plain2 b))) (if (< (.0 r) 0) "" (@l_part b (.0 r) (.1 r))))
+fn l_inbase(B S I)->B:(if $0 (let ((d (@l_find "0123456789abcdefghijklmnopqrstuvwxyz" $1))) (& (>= d 0) (< d $2))) false)
+; a whole number in writing as Python reads it, in the base $1 (0: the text says it itself): is it negative, its base (0 if it is no number) and its digits
+fn l_numeral(S I)->(* B I S):
+  (let ((t (@l_plain $0)) (neg (@l_starts t "-")) (u (@l_lower (if (| neg (@l_starts t "+")) (@l_from t 1) t))) (h (@l_cut_s u 0 2)) (b (if (!= $1 0) $1 (case h ("0x" 16) ("0o" 8) ("0b" 2) (_ 10)))) (p (& (!= (@l_prefix b) "") (== h (@l_prefix b)))) (w (if p (@l_from u (if (== (@l_cut_s u 2 3) "_") 3 2)) u)) (d (@l_replace w "_" "")))
+    (tup neg (if (| (| (== d "") (| (@l_starts w "_") (@l_ends w "_"))) (| (>= (@l_find w "__") 0) (| (! (fold (@l_chars d) true @l_inbase b)) (& (& (== $1 0) (! p)) (& (@l_starts d "0") (!= (@l_strip d "0" 1) "")))))) 0 b) d))
+; is every _ in $0 between two digits
+fn l_linked1(B I Bytes)->B:(if (& $0 (== (@l_byte $2 $1) 95)) (& (@l_digit (@l_byte $2 (ssub $1 1))) (@l_digit (@l_byte $2 (sadd $1 1)))) $0)
+fn l_linked(S)->B:(let ((b (str_to_bytes $0))) (fold (range 0 (bytes_len b)) true @l_linked1 b))
+fn l_int(S I)->(+ S I):(match (@l_quick $0) ((_) (@l_unbase $0 10 $1)) ((v) (ok v)))
 fn l_ord(S I)->(+ S I):
   (let ((b (str_to_bytes $0)) (c (@l_byte b 0)) (x (band (@l_byte b 1) 63)) (y (band (@l_byte b 2) 63)) (z (band (@l_byte b 3) 63)))
     (if (!= (@l_len $0) 1) (err (@l_on $1 "ord needs one character"))
@@ -732,11 +754,9 @@ fn l_base(I I)->S:(if (== $0 0) "0" (.0 (fold (range 0 64) (tup "" (if (< $0 0) 
 fn l_prefix(I)->S:(case $0 (16 "0x") (2 "0b") (8 "0o") (_ ""))
 fn l_radix(I I)->S:(str_concat (if (< $0 0) "-" "") (str_concat (@l_prefix $1) (@l_base $0 $1)))
 fn l_unbase1(I S I)->I:(let ((d (@l_find "0123456789abcdefghijklmnopqrstuvwxyz" $1))) (if (| (< $0 0) (| (< d 0) (>= d $2))) -1 (@l_xu (@l_xm $0 $2) d)))
-fn l_unbase2(S I)->I:(if (== $0 "") -1 (fold (@l_chars $0) 0 @l_unbase1 $1))
-fn l_unbase3(S I S I)->(+ S I):
-  (let ((v (@l_unbase2 (if (== $1 10) $0 (@l_unprefix $0 (@l_prefix $1))) $1))) (if (< v 0) (err (@l_on $3 (str_concat "not a number: '" (str_concat $2 "'")))) (@l_kept v $3)))
 fn l_unbase(S I I)->(+ S I):
-  (let ((t (@l_lower (@l_trim $0)))) (if (@l_starts t "-") (match (@l_unbase3 (@l_from t 1) $1 $0 $2) ((e) (err e)) ((v) (ok (ssub 0 v)))) (@l_unbase3 (@l_unprefix t "+") $1 $0 $2)))
+  (if (| (< $1 0) (| (== $1 1) (> $1 36))) (err (@l_on $2 "int() base must be >= 2 and <= 36, or 0")) (let ((r (@l_numeral $0 $1)))
+    (if (== (.1 r) 0) (err (@l_on $2 (str_concat "not a number: '" (str_concat $0 "'")))) (let ((v (fold (@l_chars (.2 r)) 0 @l_unbase1 (.1 r)))) (@l_kept (if (.0 r) (ssub 0 v) v) $2)))))
 ; {value:format}
 fn l_side(S)->I:(case $0 ("<" 1) (">" 2) (_ 4))
 fn l_fmt_s(S S S I I)->S:(@l_just (if (< $4 0) $0 (@l_cut_s $0 0 $4)) $3 $1 (@l_side $2))
