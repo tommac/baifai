@@ -7,6 +7,7 @@ Most programs have up to 20 functions over numbers, texts, bytes, lists, maps, t
 and numbers from the edges. One of five puts single operators through all their edges. This file knows what every operator means and never asks BAIFAI for it, so a fault that all engines share is seen too.
 - Both commands must build the same bytes (one program in four), give the same replies, and write a module back as source that has the same id.
 - Both interpreters and the native code for this system must give the answers, and stop where they have to stop, with the right code.
+- So must the JavaScript that `bindgen` writes, and for one program in eight its C and Go, wherever node, cc and go are there.
 - Two of five programs are for the provers: both must accept the same functions, and each accepted one is tried with a few hundred inputs here.
   One that stops for an input, or whose promise fails, is a false proof.
 - With --linux the programs are built on a Mac for Linux on x86-64, and run in one container without network. Nothing else is looked at then.
@@ -616,15 +617,15 @@ def work_out(calls):
     return out
 
 
-def program(tried):
-    """The source: each call is a function of its own, `one` makes a call by its number, `all` those that don't stop."""
+def program(tried, whole=True):
+    """The source: each call is a function of its own, `one` makes a call by its number, `all` those that don't stop. `whole` adds the program and its tests."""
     made = {}; rows = [f"fn r{i}()->S:(@{shower(f.ret, made)} (@{' '.join([f.name, *map(lit, f.params, args)])}))" for i, (f, args, _, _) in enumerate(tried)]
     good = [str(i) for i, t in enumerate(tried) if t[3] is None]
     return "\n".join(["!bf2 engines", "type FW = (* S Bytes)", *map(declare, functions([t[:2] for t in tried])), "".join(text for _, text in made.values()) + "\n".join(rows),
         f"fn one(I)->S:(case $0 {' '.join(f'({i} (@r{i}))' for i in range(len(tried)))} (_ \"\"))", 'fn line(S I)->S:(str_concat $0 (str_concat (@one $1) "\\n"))',
         f"fn all()->S:(fold {'(list I ' + ' '.join(good) + ')' if good else '(list_new I)'} \"\" @line)",
-        'fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list_new FW) (str_to_bytes (if (== (list_len $0) 1) (@all) (@one (- (str_len (get_or $0 1 "")) 1)))) b"")',
-        "test go eff(io.out):(emit (@all))", *(f"test t{i}:(let ((_ (@one {i}))) ())" for i, t in enumerate(tried) if t[3])]) + "\n"
+        *(['fn cli_main([S])->(* I [FW] Bytes Bytes):(tup 0 (list_new FW) (str_to_bytes (if (== (list_len $0) 1) (@all) (@one (- (str_len (get_or $0 1 "")) 1)))) b"")',
+        "test go eff(io.out):(emit (@all))", *(f"test t{i}:(let ((_ (@one {i}))) ())" for i, t in enumerate(tried) if t[3])] if whole else [])]) + "\n"
 
 
 # ---- everything that runs BAIFAI ----
@@ -656,6 +657,7 @@ def differ(a, b, path=""):
     if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         for i, (x, y) in enumerate(zip(a, b)):
             if x != y: return differ(x, y, f"{path}[{i}]")
+    if isinstance(a, str) and isinstance(b, str): i = max(0, len(os.path.commonprefix([a, b])) - 40); a, b = a[i:], b[i:]
     return f"{path}: BAIFAI {json.dumps(a)[:300]}, Rust {json.dumps(b)[:300]}"
 
 
@@ -671,8 +673,17 @@ def both(*args, here, out=None):
 def inputs(seed): rnd = Make.__new__(Make); rnd.r = random.Random(seed); return rnd
 
 
+FORKS = {"if": 1, "match": 1, "get_or": 2, "sadd": 2, "ssub": 2, "smul": 5, "clamp": 2, "sdiv_or": 2, "smod_or": 2, "sel": 1, "fold": 1, "foldi": 1, "scan": 1, "map": 1, "filter": 2, "tabulate": 1}
+def forks(f):
+    """How often the way through this function forks, with all that it calls."""
+    todo, n = [*filter(None, (f.body, f.pre, f.post))], 0
+    while todo: x = todo.pop(); todo += x.k; n += len(x.a) if x.op == "case" else FORKS.get(x.op, 0); n += forks(x.a) if (x.op == "call" or x.op in LOOPS) and x.a is not f else 0
+    return n
+
+
 def quick(f, seed):
-    """Whether calls of this function are short. The provers try 1,024 inputs on what they can't prove, and have no limit for how long that takes."""
+    """Whether the provers will be done with this function soon. They follow every way through it, and try 1,024 inputs on what they can't prove."""
+    if forks(f) > 12: return False
     rnd = inputs(seed); run = Run()
     for _ in range(8):
         try: run.call(f, tuple(map(rnd.value, f.params)))
@@ -722,9 +733,57 @@ def check(calls, here, seed, proofs, linux):
     for i, t in stops:
         run = sh(["./own", "x" * (i + 1)], here); said = run.stderr.decode(errors="replace").split(":")[0]
         if (said, run.returncode) != (t[3], 3): raise Wrong(f"native: call {i}, {told(t)}: exit {run.returncode}, {said or run.stdout[:200]} instead of {t[3]}")
+    count += elsewhere(tried, wanted, stops, here, int(seed.split("/")[1]) % 8 == 3)
     back = both("compact", "@.bf", "--out", "@.bfc", here=here, out="bfc"); again = both("assemble", "@.bfc", "@.2.bf", here=here) if fourth else reply(FREE, "assemble", "a.bfc", "a.2.bf", here=here)
     if again.get("program_id", made) != made["program_id"]: raise Wrong(f"compact: written back it is another program, or none: {json.dumps(again)[:300]}")
     fns = functions(calls); count["functions"] = len(fns); return count + prove([f for f in fns if quick(f, seed)], here, seed) if proofs else count
+
+
+# ---- the other languages that `bindgen` writes: the answers of `run`, and a stop where `run` stops ----
+WHY = {"E_DIV_ZERO": r"division by zero|(div|mod) by zero", "E_OVERFLOW": "overflow", "E_PRECONDITION": "contract", "E_POSTCONDITION": "contract"}   # of any other code: a measure that did not go down
+JS = """import { createBaifaiGuest } from "./gen/ktr_guest.mjs";
+const g = createBaifaiGuest(), hex = (s) => Buffer.from(s).toString("hex"), out = [hex(g.all())];
+for (const i of [STOPS]) { try { out.push("no stop: " + g.one(BigInt(i))); } catch (x) { out.push(x.message); } }
+process.stdout.write(out.join("|"));
+"""
+STOP = "#include <setjmp.h>\nextern jmp_buf back; extern const char *reason;\n#define KTR_ON_STOP(why) (reason = (why), longjmp(back, 1))\n"
+C = r"""#include <stdio.h>
+#include "gen/ktr_abi.h"
+jmp_buf back; const char *reason; static const int stops[] = {STOPS -1};
+int main(void) {
+  if (setjmp(back)) printf("stopped: %s", reason); else { ktr_val_t v = ktr_all(); for (uint32_t i = 0; i < v.len; i++) printf("%02x", ((const unsigned char *)v.ptr)[i]); }
+  for (volatile int i = 0; stops[i] >= 0; i++) { ktr_arena_reset(); if (setjmp(back)) printf("|%s", reason); else { ktr_one(ktr_mk_i64(stops[i])); printf("|no stop"); } }
+  return 0; }
+"""
+GO = """package main
+import ("fmt"; "x/gen")
+func try(f func() string) (said string) { defer func() { if r := recover(); r != nil { said = fmt.Sprint(r) } }(); return f() }
+func main() {
+	fmt.Print(try(func() string { return fmt.Sprintf("%x", ktrguest.Ktr_all().S) }))
+	for _, i := range []int64{STOPS} { fmt.Print("|" + try(func() string { ktrguest.Ktr_one(ktrguest.VI64(i)); return "no stop" })) }
+}
+"""
+
+
+def elsewhere(tried, wanted, stops, here, all_three):
+    """The same functions as JavaScript, and for `all_three` also as C and Go, as far as this system can run them."""
+    (here / "m.bfc").write_text(program(tried, False)); numbers = "".join(f"{i}, " for i, _ in stops); node, go = shutil.which("node"), shutil.which("go"); ran = []
+    if "program_id" not in (said := reply(FREE, "assemble", "m.bfc", "m.bf", here=here)): raise Wrong(f"without its tests the program is refused: {json.dumps(said)[:300]}")
+    if (said := reply(FREE, "bindgen", "m.bf", "--targets", "js,c11,go", "--out", "gen", here=here)).get("success") is False or said.get("left_out"): raise Wrong(f"bindgen: {json.dumps(said)[:400]}")
+    (here / "run.mjs").write_text(JS.replace("STOPS", numbers)); (here / "stop.h").write_text(STOP); (here / "main.c").write_text(C.replace("STOPS", numbers)); ways = [("js", [], [node, "run.mjs"], here)] if node else []
+    if all_three:
+        (here / "go/gen").mkdir(parents=True); shutil.copy(here / "gen/ktr_guest.go", here / "go/gen/"); (here / "go/go.mod").write_text("module x\n\ngo 1.21\n"); (here / "go/main.go").write_text(GO.replace("STOPS", numbers))
+        ways += [("c", ["cc", "-O1", "-w", "-std=c11", "-include", "stop.h", "main.c", "gen/ktr_guest.c", "-o", "c"], ["./c"], here)] if shutil.which("cc") else []
+        ways += [("go", [go, "build", "-o", "../g", "."], ["../g"], here / "go")] if go else []
+    for name, make, args, place in ways:
+        if make and (done := sh(make, place)).returncode: raise Wrong(f"{name}: what bindgen writes can't be built: {(done.stdout + done.stderr)[-500:].decode(errors='replace')}")
+        done = sh(args, place); all_, *each = done.stdout.decode(errors="replace").split("|"); ran.append(name)
+        if done.returncode or not re.fullmatch("([0-9a-f]{2})*", all_): raise Wrong(f"{name}: exit {done.returncode}, {all_[:200]} {done.stderr[-300:].decode(errors='replace')}")
+        if (got := bytes.fromhex(all_).decode(errors="replace")) != wanted: raise Wrong(f"{name}: {line(got, wanted, tried)}")
+        for (i, t), x in zip(stops, each):
+            if not re.search(WHY.get(t[3], "measure|[fl]dec"), x): raise Wrong(f"{name}: call {i}, {told(t)[:300]}: {x[:200]} instead of {t[3]}")
+        if len(each) != len(stops): raise Wrong(f"{name}: {len(each)} answers instead of {len(stops)}")
+    return collections.Counter({f"in {name}": 1 for name in ran})
 
 
 def script(stops):
@@ -815,7 +874,7 @@ def one(job):
     with tempfile.TemporaryDirectory(prefix="engines-") as place:
         here = pathlib.Path(linux or place) / seed.split("/")[1]; here.mkdir()
         def attempt(calls):
-            for p in here.iterdir(): p.unlink()
+            shutil.rmtree(here); here.mkdir()
             try:
                 count = check(calls, here, seed, kind is Edge, linux)
                 return "native code for Linux: " + "; ".join(said) if small and linux and (said := container(here.parent, 1)[1]) else None, count
