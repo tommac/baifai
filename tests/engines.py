@@ -225,7 +225,7 @@ class Make:
     def __init__(self, seed):
         self.r, self.fns, self.names, self.left, self.style = random.Random(seed), [], 0, 0, "any"
         for _ in range(self.r.randint(2, 6)): self.function()
-        many = [self.r.randint(3, 6) for _ in self.fns]; spun = [self.spin() for _ in range(self.r.randint(4, 8))]; self.fns += spun
+        many = [self.r.randint(3, 6) for _ in self.fns]; spun = [self.spin() for _ in range(self.r.randint(6, 12))]; self.fns += spun
         self.calls = [(f, tuple(self.count() if f.top and not i else self.value(t) for i, t in enumerate(f.params))) for f, n in zip(self.fns, many + [2] * len(spun)) for _ in range(n)]
 
     def some(self, *pairs): return self.r.choices([p[0] for p in pairs], [p[1] for p in pairs])[0]
@@ -278,7 +278,7 @@ class Make:
 
     def spin(self):
         """A loop that calls nothing else and works out its arguments for the next round from each other, few of them or all: every register has its turn."""
-        r = self.r; params = ["I", *(self.some(("I", 12), (("*", "I", "I"), 1.5), ("B", 1), ("Y", .5), (("[", "I"), .5)) for _ in range(r.randint(1, 13)))]; words = [(f"${i}", t) for i, t in enumerate(params)][1:]
+        r = self.r; mixed = r.choice((0, 0, 1)); params = ["I", *(self.some(("I", 12), (("*", "I", "I"), 1.5 * mixed), ("B", mixed), ("Y", .5 * mixed), (("[", "I"), .5 * mixed)) for _ in range(r.choice((1, 2, 2, 3, 4, *range(5, 14)))))]; words = [(f"${i}", t) for i, t in enumerate(params)][1:]
         busy, own = r.choice((.15, .5, 1)), r.choice((.3, .6, .9))
         def word(d, me=None):
             """A number: this parameter itself, another one, a part of one, a written one, or an operation on two."""
@@ -290,7 +290,7 @@ class Make:
         def other(me, t):
             """What this parameter is in the next round."""
             if r.random() > busy: return Node("var", t, a=me)
-            if t == "I": a, b = word(0, me), word(r.choice((0, 0, 1))); return do(r.choice(("w-", "w-", "-", "w+", "bxor", "w*", "ssub", "<<", "band")), *((a, b) if r.random() < .5 else (b, a)))
+            if t == "I": a, b = word(0, me), word(r.choice((0, 0, 1))); return do(r.choice(("w-", "w-", "-", "w+", "bxor", "w*", "ssub", "sadd", "<<", ">>", ">>>", "band", "bor", "+")), *((a, b) if r.random() < .5 else (b, a)))
             if t == "B": return do(r.choice(("<", ">=", "==")), word(0), word(0)) if r.random() < .5 else self.leaf(t, words)
             return Node("tup", t, [word(1), word(0)]) if t[0] == "*" and r.random() < .3 else self.leaf(t, words)
         f = Fn(f"f{len(self.fns) + self.names}s", params, "I"); self.names += 1; f.top = True; f.dec = Node("clamp", "I", [var("$0"), num(0), num(MAX)])
