@@ -22,8 +22,8 @@ VALID = [
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 
 
-def execute(args, timeout=120):
-    return subprocess.run([os.fspath(x) for x in args], cwd=ROOT,
+def execute(args, timeout=120, cwd=ROOT):
+    return subprocess.run([os.fspath(x) for x in args], cwd=cwd,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=timeout)
 
@@ -77,7 +77,11 @@ def main():
         candidate_command = [args.compiler, "-S"]
         if stem == "overload-long":
             candidate_command += ["-x", "c++"]
-        candidate_build = execute(candidate_command + [source, "-o", assembly])
+        if stem == "control":
+            candidate_command += [source]
+        else:
+            candidate_command += [source, "-o", assembly]
+        candidate_build = execute(candidate_command, cwd=args.out if stem == "control" else ROOT)
         if candidate_build.returncode == 0:
             candidate_build = execute([args.oracle, assembly, "-o", candidate_exe])
         record = {"name": name, "oracle_build": oracle_build.returncode,

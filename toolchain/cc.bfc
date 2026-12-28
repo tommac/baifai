@@ -761,6 +761,13 @@ fn driver_parse_from([S] I S S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (
 
 fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 "" "" "" 0)
 fn suffix(S S)->B:(let ((n (str_len $0)) (m (str_len $1))) (if (< n m) false (== (str_slice $0 (ssub n m) n) (some O<S> $1))))
+fn driver_output_from(Bytes I I I)->S ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0))
+    (let ((end (if (>= $3 $2) $3 (bytes_len $0)))) (str_concat (@txt $0 $2 end) ".s"))
+    (let ((c (@at $0 $1)))
+      (if (| (== c 47) (== c 92)) (@driver_output_from $0 (sadd $1 1) (sadd $1 1) -1)
+        (@driver_output_from $0 (sadd $1 1) $2 (if (== c 46) $1 $3)))))
+fn driver_output_name(S)->S:(@driver_output_from (str_to_bytes $0) 0 0 -1)
 fn driver_language(S S)->R<S,B>:
   (if (!= $1 "")
     (case $1 ("c" (ok false)) ("c++" (ok true)) (_ (err (str_concat "unsupported language '" (str_concat $1 "'")))))
@@ -769,12 +776,11 @@ fn driver_language(S S)->R<S,B>:
         (err (str_concat "unsupported input language for '" (str_concat $0 "'"))))))
 fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
 fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
-fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang -S [-x c|c++] INPUT -o OUTPUT.s\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang -S [-x c|c++] INPUT [-o OUTPUT.s]\n       bfclang --help | --version | -dumpmachine\n"
 fn driver_compile(DPlan)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (@driver_language (.0 $0) (.1 $0))
     ((e) (@driver_error e))
-    ((cxx) (if (== (.2 $0) "") (@driver_error "an explicit '-o OUTPUT.s' is currently required")
-      (@compile_file (.0 $0) (.2 $0) cxx))))
+    ((cxx) (@compile_file (.0 $0) (if (== (.2 $0) "") (@driver_output_name (.0 $0)) (.2 $0)) cxx)))
 
 test driver_information_modes:(do
   (assert (== (@driver_info_from (list S "x.c" "--version") 0) 2))
@@ -787,6 +793,11 @@ test driver_options:(do
   (assert (match (@driver_parse (list S "-S")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-c" "x.c")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-S" "-funknown" "x.c")) ((_) true) ((_) false))))
+test driver_output_names:(do
+  (assert (== (@driver_output_name "dir/a.c") "a.s"))
+  (assert (== (@driver_output_name "a.test.cpp") "a.test.s"))
+  (assert (== (@driver_output_name "dir.with.dot/a") "a.s"))
+  (assert (== (@driver_output_name "dir\\win.cc") "win.s")))
 test driver_languages:(do
   (assert (== (@driver_language "x.c" "") (ok R<S,B> false)))
   (assert (== (@driver_language "x.cpp" "") (ok R<S,B> true)))

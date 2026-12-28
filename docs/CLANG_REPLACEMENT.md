@@ -43,10 +43,11 @@ compilers to reject each invalid fixture. The run records its oracle version and
 individual results under `target/clang-compat/`.
 
 The first Phase 1 driver increment supports `--help`, `--version`,
-`-dumpmachine`, and one-input `-S INPUT -o OUTPUT.s`, with `-x c` or `-x c++`
-and filename-based C/C++ selection. It deliberately rejects `-E`, `-c`, unknown
-options, multiple inputs, other languages, and implicit output names. These are
-implemented driver checks, not evidence that Phase 1 is complete.
+`-dumpmachine`, and one-input `-S INPUT [-o OUTPUT.s]`, with `-x c` or `-x c++`,
+filename-based C/C++ selection, and Clang-style basename/default `.s` output
+naming. It deliberately rejects `-E`, `-c`, unknown options, multiple inputs,
+and other languages. These are implemented driver checks, not evidence that
+Phase 1 is complete.
 
 This small differential corpus is a Phase 0 smoke gate only. Later phases add
 the pinned upstream test suites, generated programs, ABI comparisons, malformed
