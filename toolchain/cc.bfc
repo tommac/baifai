@@ -802,11 +802,42 @@ fn driver_config_dir(S)->S:(if (| (== $0 "") (| (@suffix $0 "/") (@suffix $0 "\\
 fn driver_config_dirs(S S S)->[S]:(list S (@driver_config_dir $0) (@driver_config_dir $1) (@driver_dir $2))
 fn driver_config_path_push([S] S S)->[S]:(if (== $1 "") $0 (list_push $0 (str_concat $1 $2)))
 fn driver_config_paths([S] S)->[S]:(fold $0 (list_new S) @driver_config_path_push $1)
-fn driver_default_config([S])->RStrings eff(fs.read diverge):
-  (let ((first (@driver_config_first (@driver_config_paths $0 "arm64-apple-darwin-clang.cfg") 0)?))
+fn driver_version_from(Bytes I B)->B ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0)) $2
+    (let ((c (@at $0 $1)))
+      (if (@digit c) (@driver_version_from $0 (sadd $1 1) true)
+        (if (& (== c 46) $2) (@driver_version_from $0 (sadd $1 1) false) false))))
+fn driver_version(S)->B:(@driver_version_from (str_to_bytes $0) 0 false)
+fn driver_version_dot_from(Bytes I)->I ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0)) $1 (if (== (@at $0 $1) 46) $1 (@driver_version_dot_from $0 (sadd $1 1))))
+fn driver_version_major(S)->S:
+  (let ((b (str_to_bytes $0)))
+    (match (str_slice $0 0 (@driver_version_dot_from b 0)) ((_) "") ((s) s)))
+fn driver_target_from([S] I S)->S ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) $2
+    (match (@driver_option_value (get_or $0 $1 "") "--target=")
+      ((_) (@driver_target_from $0 (sadd $1 1) $2))
+      ((target) (@driver_target_from $0 (sadd $1 1) target))))
+fn driver_target([S])->S:(@driver_target_from $0 0 "arm64-apple-darwin")
+fn driver_target_supported(S)->B:
+  (let ((base "arm64-apple-darwin") (n (str_len "arm64-apple-darwin")))
+    (if (!= (str_slice $0 0 n) (some O<S> base)) false
+      (match (str_slice $0 n (str_len $0)) ((_) false) ((v) (if (== v "") true (@driver_version v))))))
+fn driver_target_names(S)->[S]:
+  (let ((base "arm64-apple-darwin") (n (str_len "arm64-apple-darwin")))
+    (if (!= (str_slice $0 0 n) (some O<S> base)) (list S $0)
+      (match (str_slice $0 n (str_len $0))
+        ((_) (list S $0))
+        ((v) (if (& (@driver_version v) (@has v "."))
+          (list S $0 (str_concat base (@driver_version_major v)) base)
+          (list S $0))))))
+fn driver_target_path_fold([S] S [S] S)->[S]:(@args_append $0 (@driver_config_paths $2 (str_concat $1 $3)))
+fn driver_target_config_paths([S] S S)->[S]:(fold (@driver_target_names $1) (list_new S) @driver_target_path_fold $0 $2)
+fn driver_default_config([S] S)->RStrings eff(fs.read diverge):
+  (let ((first (@driver_config_first (@driver_target_config_paths $0 $1 "-clang.cfg") 0)?))
     (if (.0 first) (ok (.1 first))
       (let ((mode (@driver_config_first (@driver_config_paths $0 "clang.cfg") 0)?)
-            (target (@driver_config_first (@driver_config_paths $0 "arm64-apple-darwin.cfg") 0)?))
+            (target (@driver_config_first (@driver_target_config_paths $0 $1 ".cfg") 0)?))
         (ok (@args_append (.1 mode) (.1 target))))))
 fn driver_option_value(S S)->O<S>:
   (let ((n (str_len $1)))
@@ -835,8 +866,8 @@ fn driver_config_explicit_from([S] I [S] [S])->RStrings eff(fs.read diverge):
 fn driver_config_apply(S [S])->RStrings eff(fs.read diverge):
   (match (@driver_config_from $1 0 (list_new S) (list_new S) false "" "")
     ((e) (err e))
-    ((c) (let ((dirs (@driver_config_dirs (.3 c) (.4 c) $0)))
-      (match (if (.2 c) (ok RStrings (list_new S)) (@driver_default_config dirs))
+    ((c) (let ((dirs (@driver_config_dirs (.3 c) (.4 c) $0)) (target (@driver_target $1)))
+      (match (if (.2 c) (ok RStrings (list_new S)) (@driver_default_config dirs target))
         ((e) (err e))
         ((defaults) (match (@driver_config_explicit_from (.1 c) 0 dirs (list_new S))
           ((e) (err e))
@@ -862,9 +893,11 @@ fn driver_parse_from([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (&
           (if (== a "-x")
             (if (>= n (list_len $0)) (err "missing argument after '-x'")
               (@driver_parse_from $0 (sadd $1 2) $2 (get_or $0 n "") $4 $5))
-            (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
-              (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
-                (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5))))))))
+            (if (== (str_slice a 0 9) (some O<S> "--target="))
+              (@driver_parse_from $0 n $2 $3 $4 $5)
+              (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
+                (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
+                  (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5)))))))))
 
 fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 (list_new S) "" "" 0)
 fn suffix(S S)->B:(let ((n (str_len $0)) (m (str_len $1))) (if (< n m) false (== (str_slice $0 (ssub n m) n) (some O<S> $1))))
@@ -883,7 +916,7 @@ fn driver_language(S S)->R<S,B>:
         (err (str_concat "unsupported input language for '" (str_concat $0 "'"))))))
 fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
 fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
-fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang -S [-x c|c++] INPUT [-o OUTPUT.s]\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang -S [-x c|c++] [--target=TRIPLE] INPUT [-o OUTPUT.s]\n       bfclang --help | --version | -dumpmachine\n"
 fn driver_compile_from([S] S S I (* I [(* S Bytes)] Bytes Bytes))->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (>= $3 (list_len $0)) $4
     (let ((input (get_or $0 $3 "")))
@@ -931,6 +964,15 @@ test driver_config_path_rules:(do
   (assert (== (@driver_option_value "--config" "--config=") (none O<S>)))
   (assert (== (@driver_config_paths (@driver_config_dirs "user" "system/" "/bin/clang") "a.cfg")
     (list S "user/a.cfg" "system/a.cfg" "/bin/a.cfg"))))
+test driver_targets:(do
+  (assert (== (@driver_target (list S "--target=arm64-apple-darwin23.6.0" "--target=arm64-apple-darwin")) "arm64-apple-darwin"))
+  (assert (@driver_target_supported "arm64-apple-darwin23.6.0"))
+  (assert (@driver_target_supported "arm64-apple-darwin23"))
+  (assert (== (@driver_target_supported "x86_64-unknown-linux-gnu") false))
+  (assert (== (@driver_target_supported "arm64-apple-darwin23.") false))
+  (assert (== (@driver_target_names "arm64-apple-darwin23.6.0")
+    (list S "arm64-apple-darwin23.6.0" "arm64-apple-darwin23" "arm64-apple-darwin")))
+  (assert (== (@driver_target_names "arm64-apple-darwin23") (list S "arm64-apple-darwin23"))))
 test driver_languages:(do
   (assert (== (@driver_language "x.c" "") (ok R<S,B> false)))
   (assert (== (@driver_language "x.cpp" "") (ok R<S,B> true)))
@@ -963,10 +1005,13 @@ fn driver_dispatch([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
         (case (@driver_info_from $0 0)
           (1 (@driver_reply 0 (@driver_usage) ""))
           (2 (@driver_reply 0 "bfclang version 0.1.0 (BAIFAI; compatibility target Clang 23.1.8)\nTarget: arm64-apple-darwin\n" ""))
-          (3 (@driver_reply 0 "arm64-apple-darwin\n" ""))
-          (_ (match (@driver_parse $0)
-            ((e) (@driver_error e))
-            ((p) (@driver_compile p))))))))
+          (3 (@driver_reply 0 (str_concat (@driver_target $0) "\n") ""))
+          (_ (let ((target (@driver_target $0)))
+            (if (== (@driver_target_supported target) false)
+              (@driver_error (str_concat "unsupported target '" (str_concat target "'")))
+              (match (@driver_parse $0)
+                ((e) (@driver_error e))
+                ((p) (@driver_compile p))))))))))
 fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (@driver_expand_from $0 1 0 (list_new S))
     ((e) (@driver_error e))

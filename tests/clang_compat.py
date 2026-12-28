@@ -269,12 +269,42 @@ def main():
         missing = execute([search_compiler, "--no-default-config", system_option, user_option,
                            "--config=absent.cfg"])
         missing_pass = missing.returncode != 0
+
+        target_dir = kind_dir / "target"
+        empty_dir = kind_dir / "empty"
+        target_dir.mkdir(exist_ok=True)
+        empty_dir.mkdir(exist_ok=True)
+        full_target = "arm64-apple-darwin23.6.0"
+        major_target = "arm64-apple-darwin23"
+        base_target = "arm64-apple-darwin"
+        full_config = target_dir / (full_target + "-clang.cfg")
+        major_config = target_dir / (major_target + "-clang.cfg")
+        base_config = target_dir / (base_target + "-clang.cfg")
+        (target_dir / "clang.cfg").unlink(missing_ok=True)
+        target_dirs = ["--config-user-dir=" + os.fspath(empty_dir),
+                       "--config-system-dir=" + os.fspath(target_dir)]
+        full_config.write_text("-S\n-x\nc\n")
+        major_config.write_text('"unterminated')
+        base_config.write_text('"unterminated')
+        full_result = invoke_search("target-full", ["--target=" + full_target, *target_dirs])
+        full_config.unlink()
+        major_config.write_text("-S\n-x\nc\n")
+        major_result = invoke_search("target-major", ["--target=" + full_target, *target_dirs])
+        major_config.unlink()
+        base_config.write_text("-S\n-x\nc\n")
+        base_result = invoke_search("target-base", ["--target=" + full_target, *target_dirs])
+        base_config.write_text('"unterminated')
+        major_only_result = invoke_search("target-major-only", [
+            "--target=" + major_target, *target_dirs, "-S", "-x", "c"])
         results = {"explicit": explicit_result, "default_split": split_result,
-                   "default_bypass": bypass_result,
+                   "default_bypass": bypass_result, "target_full": full_result,
+                   "target_major": major_result, "target_base": base_result,
+                   "target_major_only": major_only_result,
                    "missing": {"status": missing.returncode, "pass": missing_pass}}
         report["config_search"][kind] = results
         search_pass = search_pass and missing_pass
-        for result in (explicit_result, split_result, bypass_result):
+        for result in (explicit_result, split_result, bypass_result, full_result,
+                       major_result, base_result, major_only_result):
             search_pass = search_pass and result["build"] == 0 and result["run"] == expected_search
     if search_pass:
         print("PASS driver user/system config search and ordering")
@@ -342,6 +372,8 @@ def main():
         ("version", ["--version"], 0, "compatibility target Clang 23.1.8"),
         ("help", ["--help"], 0, "usage: bfclang"),
         ("dumpmachine", ["-dumpmachine"], 0, "arm64-apple-darwin"),
+        ("dumpmachine-target", ["--target=arm64-apple-darwin23.6.0", "-dumpmachine"], 0, "arm64-apple-darwin23.6.0"),
+        ("reject-unsupported-target", ["--target=x86_64-unknown-linux-gnu", "-S", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unsupported-target.s"], 1, "unsupported target"),
         ("reject-object-mode", ["-c", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unsupported.o"], 1, "not implemented"),
         ("reject-unknown-option", ["-S", "-funknown", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unknown.s"], 1, "unsupported option"),
         ("reject-multiple-output", ["-S", ROOT / "tests" / "cc" / "arithmetic.c", ROOT / "tests" / "cc" / "logical.c", "-o", args.out / "multiple.s"], 1, "multiple inputs"),

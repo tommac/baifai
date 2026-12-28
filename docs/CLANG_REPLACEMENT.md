@@ -53,16 +53,20 @@ command-line options. Bare `--config=NAME` and default discovery search user,
 system, and executable directories in that order. `--config-user-dir=DIR` and
 `--config-system-dir=DIR` select those directories, with the last occurrence
 winning, and are collected before any config is loaded. Default discovery tries
-`<target>-clang.cfg`, then `clang.cfg` and `<target>.cfg`, using the current fixed
-target triple. A target-and-mode config suppresses the other defaults; otherwise
+`<target>-clang.cfg`, then `clang.cfg` and `<target>.cfg`. `--target=TRIPLE`
+selects the triple; Darwin targets with a minor OS version try the full triple,
+major version, and unversioned name in that order, while major-only versions do
+not fall back. A target-and-mode config suppresses the other defaults; otherwise
 mode and target configs load in that order. `--no-default-config` bypasses all
-three. Build-time default directories, tilde expansion, `CLANG_NO_DEFAULT_CONFIG`,
-versioned-target fallbacks, executable suffix modes, and target-dependent config
-selection remain pending. The smoke harness differentially checks user/system
-discovery; executable-directory checks use the source-derived contract because
-the protected Apple Clang executable is not relocated. The driver deliberately
-rejects `-E`, `-c`, unknown options, and other languages. These checks do not
-establish that Phase 1 is complete.
+three. Compilation currently accepts only `arm64-apple-darwin` with an optional
+numeric OS version and rejects other targets. General triple normalization,
+other backends, build-time default directories, tilde expansion,
+`CLANG_NO_DEFAULT_CONFIG`, and executable suffix modes remain pending. The smoke
+harness differentially checks user/system and target-dependent discovery;
+executable-directory checks use the source-derived contract because the protected
+Apple Clang executable is not relocated. The driver deliberately rejects `-E`,
+`-c`, unknown options, and other languages. These checks do not establish that
+Phase 1 is complete.
 
 This small differential corpus is a Phase 0 smoke gate only. Later phases add
 the pinned upstream test suites, generated programs, ABI comparisons, malformed
