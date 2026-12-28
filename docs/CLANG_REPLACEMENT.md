@@ -60,7 +60,11 @@ filenames use Clang's distinct Make filename escaping, including spaces, `#`,
 wrapping threshold, continuation indentation, and separate target/dependency
 column accounting. `-MP` appends one phony `header:` rule for every emitted
 header other than the primary source, using Make filename escaping and no blank
-separator lines; this also applies to dependency sidecars. Joined and separate
+separator lines; this also applies to dependency sidecars. `-MG` records an
+unresolved include as its literal header name and continues instead of failing;
+these generated dependencies remain user-classified even under a system parent
+and participate in `-MP`. As in Clang, `-MG` requires `-M` or `-MM` and is
+rejected with dependency sidecars. Joined and separate
 `-iquote DIR`, `-I DIR`, `-isystem DIR`,
 and `-idirafter DIR` select header search directories. Quoted literal includes
 try the containing file's directory, then `-iquote` directories; angled literal

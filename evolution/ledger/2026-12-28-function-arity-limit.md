@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Clang `-MG` generated headers | Adding the missing-header flag directly to `driver_sidecar_compile` would exceed the current eight-parameter ceiling. Grouping dependency flags into `DFlags` works, but the language limit forces data-structure churn based on arity rather than the actual domain model. | Support arbitrary checked function arity in compact and short syntax, including recursion, effects, measures, calls, and host/guest cross-checking. Acceptance test: compile and execute functions with 0, 8, 9, and 32 parameters; verify recursive measures, sum results, and diagnostics for missing arguments at every arity. | proposal unsigned and unimplemented; signed population unchanged |

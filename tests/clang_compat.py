@@ -205,10 +205,12 @@ def main():
     (dep_dir / "missing.c").write_text('#include "missing.h"\n')
     (dep_dir / "missing-angle.c").write_text('#include <absent.h>\n')
     (dep_dir / "search.c").write_text('#include <choice.h>\n#include "quoted.h"\n')
+    (dep_dir / "system-parent.c").write_text('#include <parent.h>\n')
     for directory in ("user", "system"):
         (dep_dir / directory).mkdir(exist_ok=True)
         for header in ("choice.h", "quoted.h"):
             (dep_dir / directory / header).write_text("")
+    (dep_dir / "system" / "parent.h").write_text('#include "absent-child.h"\n')
     (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
     (dep_dir / "a b#$c.h").write_text("")
     (dep_dir / "phony.c").write_text('#include "value.h"\n#include "a b#$c.h"\n')
@@ -257,6 +259,14 @@ def main():
         ("MP-system-MM", ["-MM", "-MP", "-isystem", "system", "search.c"], None),
         ("MP-multiple", ["-M", "-MP", "plain.c", "main.c"], None),
         ("MP-MF", ["-M", "-MP", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
+        ("MG-existing", ["-M", "-MG", "main.c"], None),
+        ("MG-quoted", ["-M", "-MG", "missing.c"], None),
+        ("MG-MM", ["-MM", "-MG", "missing.c"], None),
+        ("MG-angled", ["-M", "-MG", "missing-angle.c"], None),
+        ("MG-searched", ["-M", "-MG", "-I", "user", "missing.c"], None),
+        ("MG-MP", ["-M", "-MG", "-MP", "missing.c"], None),
+        ("MG-system-parent-M", ["-M", "-MG", "-isystem", "system", "system-parent.c"], None),
+        ("MG-system-parent-MM", ["-MM", "-MG", "-isystem", "system", "system-parent.c"], None),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -645,6 +655,7 @@ def main():
         ("reject-iquote-missing", ["-M", dep_dir / "plain.c", "-iquote"], 1, "missing argument"),
         ("reject-idirafter-missing", ["-M", dep_dir / "plain.c", "-idirafter"], 1, "missing argument"),
         ("reject-missing-angled", ["-M", dep_dir / "missing-angle.c"], 1, "file not found"),
+        ("reject-MG-sidecar", ["-S", "-MD", "-MG", dep_dir / "plain.c"], 1, "requires '-M' or '-MM'"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
