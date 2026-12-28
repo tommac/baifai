@@ -203,6 +203,7 @@ def main():
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
         'const char *text = "#include \\"bad3.h\\"";\n')
     (dep_dir / "missing.c").write_text('#include "missing.h"\n')
+    (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
     dep_cases = [
         ("M", ["-M", "plain.c"], None),
         ("MM", ["-MM", "main.c"], None),
@@ -213,6 +214,9 @@ def main():
         ("MF-joined", ["-M", "-MF{kind}.d", "main.c"], "{kind}.d"),
         ("output", ["-M", "-o", "{kind}.d", "main.c"], "{kind}.d"),
         ("MF-over-output", ["-M", "-o", "ignored-{kind}.d", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
+        ("MT-MQ", ["-M", "-MT", "raw target", "-MQ", "quoted target", "-MT", "x$y#z", "-MQ", "x$y#z", "plain.c"], None),
+        ("MT-MQ-joined", ["-M", "-MTraw target", "-MQquoted #$", "plain.c"], None),
+        ("escaped-default", ["-M", "a b#$c.c"], None),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -268,6 +272,7 @@ def main():
         ("MMD", ["-S", "-MMD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("custom-output", ["-S", "-MMD", "-o", "out/custom.s", "sidecar.c"], ["out/custom.s"], ["out/custom.d"], []),
         ("MF", ["-S", "-MD", "-MF", "chosen.d", "-o", "named.s", "sidecar.c"], ["named.s"], ["chosen.d"], ["named.d"]),
+        ("targets", ["-S", "-MD", "-MT", "raw target", "-MQ", "quoted #$", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("multiple", ["-S", "-MD", "sidecar.c", "other.c"], ["sidecar.s", "other.s"], ["sidecar.d", "other.d"], []),
     ]
     for name, arguments, assemblies, dependencies, forbidden in sidecar_cases:
@@ -592,6 +597,8 @@ def main():
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
         ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
+        ("reject-MT-missing", ["-M", dep_dir / "plain.c", "-MT"], 1, "missing argument"),
+        ("reject-MQ-missing", ["-M", dep_dir / "plain.c", "-MQ"], 1, "missing argument"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
