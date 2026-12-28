@@ -210,6 +210,8 @@ def main():
         for header in ("choice.h", "quoted.h"):
             (dep_dir / directory / header).write_text("")
     (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
+    (dep_dir / "a b#$c.h").write_text("")
+    (dep_dir / "phony.c").write_text('#include "value.h"\n#include "a b#$c.h"\n')
     wrap_headers = [
         "headers/first-component-with-a-long-name.h",
         "headers/second-component-with-a-long-name.h",
@@ -248,6 +250,13 @@ def main():
         ("idirafter-MM", ["-MM", "-idirafter", "system", "search.c"], None),
         ("after-vs-system", ["-M", "-idirafter", "system", "-isystem", "user", "search.c"], None),
         ("after-order-independent", ["-M", "-isystem", "system", "-idirafter", "user", "search.c"], None),
+        ("MP-no-headers", ["-M", "-MP", "plain.c"], None),
+        ("MP", ["-M", "-MP", "main.c"], None),
+        ("MP-escaped", ["-M", "-MP", "phony.c"], None),
+        ("MP-system-M", ["-M", "-MP", "-isystem", "system", "search.c"], None),
+        ("MP-system-MM", ["-MM", "-MP", "-isystem", "system", "search.c"], None),
+        ("MP-multiple", ["-M", "-MP", "plain.c", "main.c"], None),
+        ("MP-MF", ["-M", "-MP", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -301,6 +310,7 @@ def main():
     sidecar_cases = [
         ("MD", ["-S", "-MD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("MMD", ["-S", "-MMD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
+        ("MP", ["-S", "-MD", "-MP", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("custom-output", ["-S", "-MMD", "-o", "out/custom.s", "sidecar.c"], ["out/custom.s"], ["out/custom.d"], []),
         ("MF", ["-S", "-MD", "-MF", "chosen.d", "-o", "named.s", "sidecar.c"], ["named.s"], ["chosen.d"], ["named.d"]),
         ("targets", ["-S", "-MD", "-MT", "raw target", "-MQ", "quoted #$", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),

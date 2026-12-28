@@ -58,7 +58,10 @@ while `-MQ` and implicit targets use Clang's Make target escaping. Dependency
 filenames use Clang's distinct Make filename escaping, including spaces, `#`,
 `$`, and backslashes immediately before spaces. Rules use Clang's 75-column
 wrapping threshold, continuation indentation, and separate target/dependency
-column accounting. Joined and separate `-iquote DIR`, `-I DIR`, `-isystem DIR`,
+column accounting. `-MP` appends one phony `header:` rule for every emitted
+header other than the primary source, using Make filename escaping and no blank
+separator lines; this also applies to dependency sidecars. Joined and separate
+`-iquote DIR`, `-I DIR`, `-isystem DIR`,
 and `-idirafter DIR` select header search directories. Quoted literal includes
 try the containing file's directory, then `-iquote` directories; angled literal
 includes skip both. Both then search all `-I`, `-isystem`, and `-idirafter`
