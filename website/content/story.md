@@ -89,6 +89,36 @@ We want agents to spend fewer tokens reconstructing context and correcting mista
 <p><a href="/projects/">Explore all BAIFAI projects</a> · <a href="@SOURCE@/URGENT_LANGUAGE_PROPOSALS.md">Read the 6 simulation proposals</a></p>
 </div>
 
+## A library of working programs
+
+<div class="story-line" id="library-descriptions">
+<time datetime="2026-12-25">December 25, 2026</time>
+<h3>Finding room for 97 web examples</h3>
+<p>Adding <a href="/library/web-app/">web programs</a> for tasks like splitting a URL and escaping HTML pushed the site over its size budget. Every one of the library’s 1,105 programs already carried its description on the second line. We were printing it twice.</p>
+<p>We removed the repeated descriptions and grouped programs by the space they take up. The <a href="/library/">library</a> fit again. The site check matches each program to its catalog entry and checks that its source appears on exactly one page.</p>
+<p>That leaves a question for the compiler. Could it supply the description directly to every catalog? The <a href="https://github.com/tommac/baifai/blob/cad21083ecb7b8ed7b08b67cb65fdaced1ae9087/website/ITERATIONS.md">proposal</a> calls for all 1,105 descriptions to match and for the checker to flag a missing or conflicting description.</p>
+</div>
+
+## How much of a program should an agent read?
+
+<div class="story-line" id="reading-by-parts">
+<time datetime="2026-12-25">December 25, 2026</time>
+<h3>One spreadsheet, two ways to read a formula</h3>
+<p>Move a formula one column to the left. What should happen to a relative reference that already points to column A? The requested change was to insert <code>#REF!</code> and keep shifting the other references. This spreadsheet task was one of 14 edits in a trial of BAIFAI’s experimental <a href="/docs/short/">short form</a>.</p>
+<p>We also asked how much code an agent needs to predict a function’s result. Across two models, showing just the function and its dependencies took 4,455 tokens per accepted answer. Showing the whole file took 5,936. Both groups passed 31 of 32 checks. Python readers passed all 32.</p>
+<p>Editing exposed a different problem. Two programs had to start in Python because translating them changed their answers. In the spreadsheet, replacing one function in the short form changed how the tool read the rest of the file. A versioned store needed a missing library, <code>hashlib</code>. Those two programs accounted for all 14 failed edits. With a similar tool for working on individual functions, Python passed all 56 edits and used the fewest tokens per success.</p>
+<p><a href="/benchmarks/#larger-programs">Compare reading, editing and writing</a> · <a href="https://github.com/tommac/baifai/blob/6c1b0ab696e98ef38a44c1cbf0c8eddc2b2e9a8c/bench/complex/RESULTS-short-change.md">Read the trial record</a></p>
+</div>
+
+<div class="story-line" id="part-and-put">
+<time datetime="2026-12-26">December 26, 2026</time>
+<h3>Editing the compiler one function at a time</h3>
+<p>Some files in BAIFAI’s own toolchain run to thousands of lines. To change a function, an agent needs to know what it calls and which other functions depend on it. The command written in BAIFAI now brings that context together for <code>.bfc</code> files in version 2.2.0.</p>
+<p>In the squares example, <code>baifai part squares.bfc square</code> returns the function and names <code>run</code> as its test. Passing that response straight back to <code>baifai put squares.bfc</code> left every byte unchanged in our check. The December 25 trial used a separate experimental tool.</p>
+<p>How much can we safely leave out? In a <a href="https://github.com/tommac/baifai/blob/72120cc80d9fedb440da655ca91b67a6e32e0eea/evolution/ledger/2026-12-26-pieces-of-source-part-and-put.md">replay of 30 earlier changes</a>, readers saw 58% as many characters as before. They missed 20 of the 379 lines that the changes touched. The goal for the next replay is to read at most half as many characters and miss no changed line.</p>
+<p><a href="/docs/guide/">Read the language guide</a> · <a href="https://github.com/tommac/baifai/blob/b3e93dd7cb96985110cceac72543dc616150911a/website/examples/squares.bfc">See the squares program</a> · <a href="https://github.com/tommac/baifai/blob/b3e93dd7cb96985110cceac72543dc616150911a/tests/part.txt">Inspect the command tests</a></p>
+</div>
+
 ## When compact code costs more
 
 The ray tracer took 6,688 tokens in compact form and 9,259 in editable JSON. The archived compiler reversed the result. Its compact form took 198,798 tokens and its editable JSON took 183,526. Both comparisons use the same tokenizer, `o200k_base`.
