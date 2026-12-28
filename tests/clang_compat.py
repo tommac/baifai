@@ -188,6 +188,15 @@ def main():
     (dep_dir / "plain.c").write_text("int plain(void) { return 0; }\n")
     (dep_dir / "main.c").write_text('#include "value.h"\nint main(void) { return VALUE; }\n')
     (dep_dir / "value.h").write_text("#define VALUE 42\n")
+    (dep_dir / "sub").mkdir(exist_ok=True)
+    (dep_dir / "transitive.c").write_text('#include "a.h"\n#include "b.h"\n#include "a.h"\n')
+    (dep_dir / "a.h").write_text('#include "sub/nested.h"\n')
+    (dep_dir / "b.h").write_text('#include "sub/nested.h"\n')
+    (dep_dir / "sub" / "nested.h").write_text("")
+    (dep_dir / "cycle.c").write_text('#include "cycle-a.h"\n')
+    (dep_dir / "cycle-a.h").write_text('#include "cycle-b.h"\n')
+    (dep_dir / "cycle-b.h").write_text('#include "cycle-a.h"\n')
+    (dep_dir / "conditional.c").write_text('#if 0\n#include "missing.h"\n#endif\n')
     (dep_dir / "comments.c").write_text(
         '/* #include "bad.h" */\n'
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
@@ -197,6 +206,7 @@ def main():
         ("M", ["-M", "plain.c"], None),
         ("MM", ["-MM", "main.c"], None),
         ("comments", ["-M", "comments.c"], None),
+        ("transitive", ["-M", "transitive.c"], None),
         ("multiple", ["-M", "plain.c", "main.c"], None),
         ("MF", ["-M", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
         ("MF-joined", ["-M", "-MF{kind}.d", "main.c"], "{kind}.d"),
@@ -249,7 +259,7 @@ def main():
         failures.append("dependencies-missing")
         print(f"FAIL dependencies missing header: {missing_records}")
     if all(x["pass"] for x in report["dependencies"]):
-        print(f"PASS {len(report['dependencies'])} direct-include dependency scenarios")
+        print(f"PASS {len(report['dependencies'])} quoted-include dependency scenarios")
 
     end_dir = args.out / "end-options"
     end_dir.mkdir(exist_ok=True)
@@ -520,6 +530,8 @@ def main():
         ("reject-cyclic-response", ["@" + os.fspath(cycle_rsp)], 1, "nesting exceeds"),
         ("reject-bad-config", ["--config=" + os.fspath(bad_config)], 1, "unterminated quote"),
         ("reject-missing-config", ["--config=" + os.fspath(missing_config)], 1, "cannot read configuration file"),
+        ("reject-dependency-conditionals", ["-M", dep_dir / "conditional.c"], 1, "conditional preprocessing"),
+        ("reject-include-cycle", ["-M", dep_dir / "cycle.c"], 1, "include cycle"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])

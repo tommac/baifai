@@ -52,12 +52,15 @@ mode. Diagnostic wording and unused-option warnings are not yet fully matched.
 `-M` and `-MM` emit make-style dependency rules and take precedence over both
 compilation modes. They support multiple inputs, default basename `.o` targets,
 standard output, `-o`, and joined or separate `-MF FILE`; `-MF` overrides `-o`.
-The current scanner handles direct quoted includes relative to the containing
-source, while ignoring comments and string literals. It rejects macro and angled
-includes instead of silently omitting them. Macro expansion, conditional
-inclusion, include search paths, angled/system headers, transitive includes,
-escaping, line wrapping, `-MD`/`-MMD`, and the other dependency options remain
-pending. This is not Phase 2 preprocessor completion. The development oracle is
+The scanner walks direct quoted includes recursively relative to each containing
+file, with depth-first first-discovery ordering, duplicate suppression, cycle
+rejection, and a 200-level nesting guard. It ignores comments and string literals.
+It rejects macro includes, angled includes, `include_next`, and conditional
+directives instead of silently misprocessing them. Macro expansion, conditional
+evaluation, include guards, `#pragma once` semantics, include search paths,
+angled/system headers, path canonicalization, escaping, line wrapping,
+`-MD`/`-MMD`, and the other dependency options remain pending. This is not Phase
+2 preprocessor completion. The development oracle is
 invoked with a nonexistent sysroot for exact dependency comparisons because
 Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and
