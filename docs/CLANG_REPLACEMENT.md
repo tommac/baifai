@@ -1,0 +1,97 @@
+# BAIFAI Clang replacement
+
+## Status
+
+**Incomplete.** The repository currently has an initial C/C++ subset compiler,
+not a Clang replacement. This document is the acceptance contract for the
+complete replacement requested on 2026-12-28.
+
+The compatibility target is **LLVM/Clang 23.1.8**, tag
+[`llvmorg-23.1.8`](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.8),
+source commit `8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3`.
+[The machine-readable pin](../toolchain/clang_compat.json) also records the
+annotated tag object and SHA-256 digests of the source and test-suite archives.
+The locally installed Apple Clang is a development oracle, not the target
+version and never part of the compiler implementation.
+
+## Scope
+
+Complete means the public Clang 23.1.8 driver and frontend behavior, the LLVM
+23.1.8 optimization functionality needed by it, and all in-tree LLVM targets at
+that revision. This includes all exposed language modes and extensions, ABIs,
+object and debug formats, sanitizers, profiling, LTO, inline assembly, and
+required runtime builtins. Experimental upstream features remain explicitly
+experimental rather than being omitted.
+
+Unrelated subprojects such as LLDB, Flang, and MLIR are not rewritten merely
+because they share the upstream repository. Linker and platform integration is
+included; replacing every operating-system linker or SDK is not. Any integration
+with an external tool must match the pinned Clang driver's actual dependency and
+must not put C or C++ compiler implementation into another language.
+
+All compiler implementation, generators, checkers, and build tools must be
+BAIFAI. Other languages are limited to test harnesses, differential oracles, and
+Lean proofs. No current or historical Clang/LLVM object code or library may be
+linked into the delivered compiler.
+
+## Differential gates
+
+`make clang-compat-check` runs the existing Lean and compiler gates, then builds
+each valid fixture with both the BAIFAI compiler and the local Clang oracle. It
+compares process status, standard output, and standard error, and requires both
+compilers to reject each invalid fixture. The run records its oracle version and
+individual results under `target/clang-compat/`.
+
+This small differential corpus is a Phase 0 smoke gate only. Later phases add
+the pinned upstream test suites, generated programs, ABI comparisons, malformed
+inputs, optimization levels, sanitizer runs, target cross-compilation, debugger
+validation, and substantial external projects. Clang itself is one required
+C++ corpus, built by the oracle and then by the BAIFAI compiler.
+
+A difference is a release blocker unless the pinned upstream documentation and
+contract explicitly classify it as undefined, unspecified, or platform-specific
+behavior. Any expected-failure list must name the upstream test, reason, owning
+phase, and resolution; an empty or absent expected-failure list is required for
+final completion. Test skips for unavailable platforms must run in an appropriate
+environment before release.
+
+## Phases and exit gates
+
+| Phase | Work | Exit gate | Status |
+|---|---|---|---|
+| 0 | Compatibility target and differential foundation | Version, source commit, archive hashes, complete scope, oracle metadata, smoke harness, and completion criteria are recorded and checked | complete |
+| 1 | Driver and foundations | Contracted option parser, response/config files, source locations, diagnostics, target queries, dependency output, and driver job planning pass their differential suites | active |
+| 2 | Preprocessor | Includes, macros, conditionals, pragmas, predefined macros, modules, and dependency generation pass the pinned preprocessor suites | pending |
+| 3 | C frontend | Every contracted C language mode and extension has complete parsing, AST, types, semantics, constant evaluation, and diagnostics | pending |
+| 4 | C++ and other frontends | C++ overloads, templates, constexpr, exceptions, RTTI, coroutines, modules, Objective-C, GPU, and other contracted modes pass their suites | pending |
+| 5 | IR and optimizer | Verifier, analyses, transformations, vectorization, sanitizers, profiling, PGO, and LTO satisfy differential and optimization-pipeline tests | pending |
+| 6 | Machine backends | Every contracted target passes instruction, ABI, inline-assembly, register-allocation, unwind, object, assembly, and debug-information tests | pending |
+| 7 | Toolchain integration | Runtime builtins, assembler/linker integration, SDK/framework handling, and all contracted output formats pass clean-system builds | pending |
+| 8 | Compatibility hardening | All pinned applicable upstream suites and selected real-world projects pass in every contracted environment; no unresolved expected failures remain | pending |
+| 9 | Verification | Lean proofs are mechanically connected to executable models or extracted implementations, with every remaining trusted boundary explicitly documented | pending |
+| 10 | Release and handoff | Reproducible bootstrap and publication gates pass; release notes state exact compatibility and proof coverage; Claude receives a review/publication handoff | pending |
+
+Phases may overlap only behind versioned interfaces and a shared conformance
+suite. A green example or a proof about an isolated Lean model does not complete
+a phase. Every coding iteration records a concrete BAIFAI language improvement
+in `evolution/ledger/` and keeps failing attempts as evidence.
+
+## Swarming boundaries
+
+Independent preprocessor, frontend, optimizer, backend, runtime, test, and proof
+workstreams can run in parallel after Phase 0. The compatibility manifest,
+versioned AST/IR contracts, ABI definitions, integration suite, and final proof
+boundary have one integration owner. Every swarm result must apply cleanly to
+the same base, pass `make clang-compat-check`, and include its tests and ledger
+entry before integration. A failed or unreviewed branch is not counted as
+progress toward an exit gate.
+
+## Completion and notification
+
+Completion is false in the manifest until Phases 0–10 all have build evidence.
+Progress reports distinguish implemented, tested, differentially compatible, and
+formally proved behavior. The final completion report must include the exact
+commit hashes, test environments, upstream results, real-world project results,
+bootstrap evidence, and remaining trusted proof boundaries. The Claude handoff
+is prepared at that point; publication is a separate reviewed action, never an
+automatic consequence of a green local run.

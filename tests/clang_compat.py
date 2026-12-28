@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Differential smoke tests for the BAIFAI compiler against a Clang oracle."""
+import argparse
+import json
+from pathlib import Path
+import os
+import subprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "toolchain" / "clang_compat.json"
+VALID = [
+    "arithmetic.c",
+    "control.c",
+    "memory.c",
+    "global.c",
+    "logical.c",
+    "string.c",
+    "overload.cpp",
+    "overload-long.cpp",
+    "namespace.cpp",
+]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
+
+
+def execute(args, timeout=120):
+    return subprocess.run([os.fspath(x) for x in args], cwd=ROOT,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout)
+
+
+def text(data):
+    return data.decode("utf-8", "backslashreplace")
+
+
+def observation(process):
+    return {
+        "status": process.returncode,
+        "stdout": text(process.stdout),
+        "stderr": text(process.stderr),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=ROOT / "target" / "cc" / "cc")
+    parser.add_argument("--oracle", default=os.environ.get("CLANG_ORACLE", "clang"))
+    parser.add_argument("--out", type=Path, default=ROOT / "target" / "clang-compat")
+    args = parser.parse_args()
+    contract = json.loads(MANIFEST.read_text())
+    if contract["complete"]:
+        raise SystemExit("a completed contract needs the full release gate, not only this smoke harness")
+    if not args.compiler.is_file():
+        raise SystemExit(f"build the candidate first with make cc-check: {args.compiler}")
+    oracle_version = execute([args.oracle, "--version"])
+    if oracle_version.returncode:
+        raise SystemExit("cannot run the Clang oracle: " + text(oracle_version.stderr))
+    args.out.mkdir(parents=True, exist_ok=True)
+    report = {
+        "upstream_version": contract["upstream"]["version"],
+        "upstream_commit": contract["upstream"]["commit"],
+        "oracle_version": text(oracle_version.stdout).splitlines(),
+        "oracle_command": args.oracle,
+        "complete": False,
+        "valid": [],
+        "invalid": [],
+    }
+    failures = []
+
+    for name in VALID:
+        source = ROOT / "tests" / "cc" / name
+        stem = source.stem
+        cpp = source.suffix == ".cpp"
+        oracle_exe = args.out / (stem + "-oracle")
+        candidate_exe = args.out / (stem + "-candidate")
+        assembly = args.out / (stem + ".s")
+        oracle_build = execute([args.oracle, source, "-o", oracle_exe])
+        candidate_build = execute([args.compiler, *(["--c++"] if cpp else []), source, assembly])
+        if candidate_build.returncode == 0:
+            candidate_build = execute([args.oracle, assembly, "-o", candidate_exe])
+        record = {"name": name, "oracle_build": oracle_build.returncode,
+                  "candidate_build": candidate_build.returncode}
+        if oracle_build.returncode == 0 and candidate_build.returncode == 0:
+            oracle_run = observation(execute([oracle_exe], timeout=30))
+            candidate_run = observation(execute([candidate_exe], timeout=30))
+            record["oracle"] = oracle_run
+            record["candidate"] = candidate_run
+            record["pass"] = oracle_run == candidate_run
+        else:
+            record["pass"] = False
+            record["oracle_diagnostic"] = text(oracle_build.stderr)
+            record["candidate_diagnostic"] = text(candidate_build.stderr + candidate_build.stdout)
+        report["valid"].append(record)
+        if record["pass"]:
+            print(f"PASS differential {name}")
+        else:
+            failures.append(name)
+            print(f"FAIL differential {name}: {record}")
+
+    for name in INVALID:
+        source = ROOT / "tests" / "cc" / name
+        output = args.out / ("invalid-" + source.stem + ".s")
+        output.unlink(missing_ok=True)
+        oracle_build = execute([args.oracle, "-fsyntax-only", source])
+        candidate_build = execute([args.compiler, source, output])
+        passed = oracle_build.returncode != 0 and candidate_build.returncode != 0 and not output.exists()
+        record = {"name": name, "oracle_build": oracle_build.returncode,
+                  "candidate_build": candidate_build.returncode,
+                  "candidate_output_created": output.exists(), "pass": passed}
+        report["invalid"].append(record)
+        if passed:
+            print(f"PASS differential rejection {name}")
+        else:
+            failures.append(name)
+            print(f"FAIL differential rejection {name}: {record}")
+
+    report["passed"] = not failures
+    report["failures"] = failures
+    destination = args.out / "results.json"
+    destination.write_text(json.dumps(report, indent=2) + "\n")
+    if failures:
+        raise SystemExit(f"differential failures: {', '.join(failures)}; results: {destination}")
+    print(f"PASS {len(VALID)} differential programs and {len(INVALID)} differential rejections")
+    print(f"Upstream target: Clang {contract['upstream']['version']}; complete: false")
+    print(f"Results: {destination}")
+
+
+if __name__ == "__main__":
+    main()

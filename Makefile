@@ -617,3 +617,6 @@ cc-proof:
 	$(PYTHON) -B verification/cc_prove.py
 cc-check: cc-proof
 	$(PYTHON) -B tests/cc.py
+.PHONY: clang-compat-check
+clang-compat-check: cc-check
+	$(PYTHON) -B tests/clang_compat.py
