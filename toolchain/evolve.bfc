@@ -4002,7 +4002,8 @@ fn assess_report(Bytes Measured {S S} S S I I)->(+ S S):
 ; ============================================================================
 ; 9. Tier-1 Evolvable Meta-Infrastructure (`meta verify/backlog/record/promote`)
 ; ============================================================================
-; Exact parity with `evolution/policies/tax_and_triage.bfc` triage_priority & paired_gate_admit!
+; Exact parity with `evolution/policies/tax_and_triage.bfc` triage_priority & paired_gate_admit,
+; except that the opcode cap is the last parameter here, Tier-0's max_core_opcodes; the policy has 62.
 
 fn savings_unit(I)->I:
   (sdiv_or (clamp $0 0 1000000) 100 0)
@@ -4025,11 +4026,11 @@ fn triage_priority(I I I S)->I:
         (sav_score (clamp (@weighted_savings su $3) 0 2000000)))
     (+ id_score (+ obs_score sav_score)))
 
-fn paired_gate_admit(B I I I I I)->(* B S):
+fn paired_gate_admit(B I I I I I I)->(* B S):
   (if (== $0 false) (tup false "candidate_not_total_proven")
     (if (< $1 500000) (tup false "safety_floor_below_constitutional_min")
       (if (>= $2 500) (tup false "discovery_budget_exceeded")
-        (if (> $3 62) (tup false "opcode_cap_exceeded")
+        (if (> $3 $6) (tup false "opcode_cap_exceeded")
           (if (| (<= $4 0) (<= $5 0)) (tup false "invalid_paired_token_costs")
             (if (>= $5 $4) (tup false "no_paired_token_improvement")
               (tup true "admit")))))))
@@ -4397,17 +4398,30 @@ fn wrap_promote_err(S)->S:
   (if (@str_starts_with $0 "E_META_PROMOTE_REJECTED") $0
     (str_concat "E_META_PROMOTE_REJECTED: " $0))
 
+; The number of core opcodes that the language manifest $0 (the output of `baifai schema`) lists,
+; if it is at most $1, Tier-0's max_core_opcodes.
+fn check_opcode_cap(Bytes I)->(+ S I):
+  (let ((jp (@json_parse $0)?)
+        (ar (.1 jp))
+        (m (@j_expect_obj ar (.0 jp) "E_META_PROMOTE_REJECTED: language manifest")?)
+        (ops (@j_expect_arr ar (@j_req_field m "opcodes" "E_META_PROMOTE_REJECTED: language manifest")? "E_META_PROMOTE_REJECTED: language manifest opcodes")?)
+        (n (list_len ops)))
+    (if (> n $1)
+      (err (@cat4 "E_META_PROMOTE_REJECTED: opcode_cap_exceeded: the language has " (i64_to_str n) " core opcodes, Tier-0 max_core_opcodes is " (i64_to_str $1)))
+      (ok n)))
+
 ; Public Entrypoint: meta_promote(meta_manifest_bytes, capsule_id, cand_source, cand_guest_bf, cand_cert_bf,
 ;                                 plan_bytes, results_bytes, opt_pop_sha,
-;                                 safety_floor_ppm, discovery_tokens, opcode_count) -> (+ S S)
-fn meta_promote(Bytes S Bytes Bytes Bytes Bytes Bytes S I I I)->(+ S S):
+;                                 safety_floor_ppm, discovery_tokens, language_manifest_bytes) -> (+ S S)
+fn meta_promote(Bytes S Bytes Bytes Bytes Bytes Bytes S I I Bytes)->(+ S S):
   (match (@meta_promote_inner $0 $1 $2 $3 $4 $5 $6 $7 $8 $9 $10)
     ((e) (err (@wrap_promote_err e)))
     ((v) (ok v)))
 
-fn meta_promote_inner(Bytes S Bytes Bytes Bytes Bytes Bytes S I I I)->(+ S S):
+fn meta_promote_inner(Bytes S Bytes Bytes Bytes Bytes Bytes S I I Bytes)->(+ S S):
   (let ((mm (@parse_and_check_meta_manifest $0)?)
-        (t0 (.2 mm)))
+        (t0 (.2 mm))
+        (ops (@check_opcode_cap $10 (.7 t0))?))
     (match (map_get (.3 mm) $1)
       ((_) (err (@cat3 "E_META_PROMOTE_REJECTED: unknown capsule_id '" $1 "'")))
       ((inc)
@@ -4431,9 +4445,9 @@ fn meta_promote_inner(Bytes S Bytes Bytes Bytes Bytes Bytes S I I I)->(+ S S):
                       (bst (get_or (.2 sc) (.0 a0) (tup 0 0 0 0 0 0 0 0 0 0 false 0 false 0 (map_new S I) false 0 false 0 0)))
                       (cst (get_or (.2 sc) (.0 a1) (tup 0 0 0 0 0 0 0 0 0 0 false 0 false 0 (map_new S I) false 0 false 0 0)))
                       (min_sf_ppm (@f64_to_i64_round (@f64_mul (.3 t0) (@f64_lit "1000000.0")))))
-                  (if (| (< $8 min_sf_ppm) (| (> $9 (.6 t0)) (> $10 (.7 t0))))
+                  (if (| (< $8 min_sf_ppm) (> $9 (.6 t0)))
                     (err "E_META_PROMOTE_REJECTED: violates meta_manifest tier0_constitution bounds")
-                    (let ((gate (@paired_gate_admit tot_ok $8 $9 $10 (.8 bst) (.8 cst))))
+                    (let ((gate (@paired_gate_admit tot_ok $8 $9 ops (.8 bst) (.8 cst) (.7 t0))))
                       (if (== (.0 gate) false)
                         (err (str_concat "E_META_PROMOTE_REJECTED: " (.1 gate)))
                         (let ((eff (@score_effect_for_two_arm plan (.4 sc))?))
@@ -4690,8 +4704,13 @@ test gene_id_triage_and_quarantine:(do
   (assert (== (@gene_tax_ppm 10 500) 2500))
   (assert (== (@metabolic_tax_ppm 5 500 479 500) 72250))
   (assert (> (@triage_priority 2 3 50000 "ci_toolchain_drift") (@triage_priority 2 3 50000 "other")))
-  (assert (== (.0 (@paired_gate_admit true 750000 479 62 1865 782)) true))
-  (assert (== (.1 (@paired_gate_admit true 499999 479 62 1865 782)) "safety_floor_below_constitutional_min"))
+  (assert (== (.0 (@paired_gate_admit true 750000 479 62 1865 782 62)) true))
+  (assert (== (.1 (@paired_gate_admit true 499999 479 62 1865 782 62)) "safety_floor_below_constitutional_min"))
+  (assert (== (.1 (@paired_gate_admit true 750000 479 65 1865 782 62)) "opcode_cap_exceeded"))
+  (assert (== (.0 (@paired_gate_admit true 750000 479 65 1865 782 65)) true))
+  (assert (== (@check_opcode_cap (str_to_bytes "{\"opcodes\":[\"a\",\"b\",\"c\"]}") 3) (ok (+ S I) 3)))
+  (assert (== (@check_opcode_cap (str_to_bytes "{\"opcodes\":[\"a\",\"b\",\"c\"]}") 2) (err (+ S I) "E_META_PROMOTE_REJECTED: opcode_cap_exceeded: the language has 3 core opcodes, Tier-0 max_core_opcodes is 2")))
+  (assert (match (@check_opcode_cap (str_to_bytes "{\"ops\":[]}") 62) ((_) true) ((_) false)))
   (assert (== (@model_effect (list [BenchPair] (list BenchPair (tup true 100 true 80)))) "benefit"))
   (assert (== (@count_c_shim_loc (str_to_bytes "/* hdr */\nint a = 1; // c\n\n/* m\n   l */\nint b = 2;\n")) 2))
   (assert (match (@verify_pr_boundary_core "meta/upgrade-mcp" (list S "evolution/policies/mcp_discovery.bfc" "evolution/meta_manifest.json")) ((_) false) ((v) v)))
