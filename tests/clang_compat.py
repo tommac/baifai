@@ -267,6 +267,13 @@ def main():
         ("MG-MP", ["-M", "-MG", "-MP", "missing.c"], None),
         ("MG-system-parent-M", ["-M", "-MG", "-isystem", "system", "system-parent.c"], None),
         ("MG-system-parent-MM", ["-MM", "-MG", "-isystem", "system", "system-parent.c"], None),
+        ("MV-files", ["-M", "-MV", "phony.c"], None),
+        ("MV-phony", ["-M", "-MV", "-MP", "phony.c"], None),
+        ("MV-targets", ["-M", "-MV", "-MT", "raw target", "-MQ", "quoted #$", "plain.c"], None),
+        ("MV-implicit-target", ["-M", "-MV", "a b#$c.c"], None),
+        ("MV-wrapping", ["-M", "-MV", "wrap.c"], None),
+        ("MV-MG", ["-M", "-MV", "-MG", "missing.c"], None),
+        ("MV-MF", ["-M", "-MV", "-MF", "{kind}.d", "phony.c"], "{kind}.d"),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -321,6 +328,7 @@ def main():
         ("MD", ["-S", "-MD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("MMD", ["-S", "-MMD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("MP", ["-S", "-MD", "-MP", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
+        ("MV", ["-S", "-MD", "-MV", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("custom-output", ["-S", "-MMD", "-o", "out/custom.s", "sidecar.c"], ["out/custom.s"], ["out/custom.d"], []),
         ("MF", ["-S", "-MD", "-MF", "chosen.d", "-o", "named.s", "sidecar.c"], ["named.s"], ["chosen.d"], ["named.d"]),
         ("targets", ["-S", "-MD", "-MT", "raw target", "-MQ", "quoted #$", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),

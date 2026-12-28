@@ -734,8 +734,8 @@ fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) f
 
 ; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
 type DSearch = (* [S] [S] [S] [S])
-type DOpts = (* [(* S B)] DSearch B B)
-type DFlags = (* B B B)
+type DOpts = (* [(* S B)] DSearch B B B)
+type DFlags = (* B B B B)
 type DPlan = (* [S] S S I S DOpts)
 type DInclude = (* S [(* S B)])
 type DFile = (* S B)
@@ -900,10 +900,11 @@ fn driver_md_mode(I I)->R<S,I>:
       (ok (if (== $1 1) 9 10))
       (ok (if (== $1 1) 5 6))))
 fn driver_search_empty()->DSearch:(tup (list_new S) (list_new S) (list_new S) (list_new S))
-fn driver_opts_empty()->DOpts:(tup (list_new (* S B)) (@driver_search_empty) false false)
-fn driver_opts_target(DOpts (* S B))->DOpts:(tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0))
-fn driver_opts_phony(DOpts)->DOpts:(tup (.0 $0) (.1 $0) true (.3 $0))
-fn driver_opts_missing(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) true)
+fn driver_opts_empty()->DOpts:(tup (list_new (* S B)) (@driver_search_empty) false false false)
+fn driver_opts_target(DOpts (* S B))->DOpts:(tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0) (.4 $0))
+fn driver_opts_phony(DOpts)->DOpts:(tup (.0 $0) (.1 $0) true (.3 $0) (.4 $0))
+fn driver_opts_missing(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) true (.4 $0))
+fn driver_opts_nmake(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) true)
 fn driver_search_dir(DSearch S I)->DSearch:
   (case $2
     (0 (tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0)))
@@ -912,7 +913,7 @@ fn driver_search_dir(DSearch S I)->DSearch:
     (_ (tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) $1))))
 fn driver_include_kind(S)->I:
   (if (== $0 "-iquote") 0 (if (== $0 "-I") 1 (if (== $0 "-isystem") 2 3)))
-fn driver_opts_dir(DOpts S I)->DOpts:(tup (.0 $0) (@driver_search_dir (.1 $0) $1 $2) (.2 $0) (.3 $0))
+fn driver_opts_dir(DOpts S I)->DOpts:(tup (.0 $0) (@driver_search_dir (.1 $0) $1 $2) (.2 $0) (.3 $0) (.4 $0))
 fn driver_plan([S] S S I S DOpts)->R<S,DPlan>:
   (if (== (list_len $0) 0) (err "no input files")
     (if (& (.3 $5) (& (!= $3 3) (!= $3 4))) (err "option '-MG' requires '-M' or '-MM'")
@@ -939,7 +940,7 @@ fn driver_parse_from([S] I [S] S S I S DOpts)->R<S,DPlan> ~ (ssub (list_len $0) 
   (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5 $6 $7)
     (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
       (if (== a "--") (@driver_parse_tail $0 n $2 $3 $4 $5 $6 $7)
-        (if (| (== a "-MP") (== a "-MG")) (@driver_parse_from $0 n $2 $3 $4 $5 $6 (if (== a "-MP") (@driver_opts_phony $7) (@driver_opts_missing $7)))
+        (if (| (== a "-MP") (| (== a "-MG") (== a "-MV"))) (@driver_parse_from $0 n $2 $3 $4 $5 $6 (if (== a "-MP") (@driver_opts_phony $7) (if (== a "-MG") (@driver_opts_missing $7) (@driver_opts_nmake $7))))
         (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (@driver_s_mode $5) $6 $7)
         (if (== a "-M") (if (>= $5 5) (err "combining '-M' with dependency sidecars is not implemented") (@driver_parse_from $0 n $2 $3 $4 3 $6 $7))
         (if (== a "-MM") (if (>= $5 5) (err "combining '-MM' with dependency sidecars is not implemented") (@driver_parse_from $0 n $2 $3 $4 4 $6 $7))
@@ -1084,21 +1085,25 @@ fn driver_dependency_targets(S [(* S B)])->(* S I):
   (if (== (list_len $1) 0)
     (let ((target (@dep_make_escape $0 true))) (tup target (str_len target)))
     (fold $1 (tup "" 0) @dep_target_wrap_step))
-fn dep_file_wrap_step((* S I) S)->(* S I):
-  (let ((escaped (@dep_make_escape $1 false)) (n (str_len $1)) (columns (.1 $0)))
+fn dep_nmake_escape(S)->S:
+  (if (| (@has $0 " ") (| (@has $0 "#") (| (@has $0 "$") (@has $0 "\t"))))
+    (str_concat "\"" (str_concat $0 "\"")) $0)
+fn dep_filename_escape(S B)->S:(if $1 (@dep_nmake_escape $0) (@dep_make_escape $0 false))
+fn dep_file_wrap_step((* S I) S B)->(* S I):
+  (let ((escaped (@dep_filename_escape $1 $2)) (n (str_len $1)) (columns (.1 $0)))
     (if (> (sadd columns (sadd (sadd n 1) 2)) 75)
       (tup (str_concat (.0 $0) (str_concat " " (str_concat "\\" (str_concat "\n" (str_concat "  " escaped))))) (sadd n 3))
       (tup (str_concat (.0 $0) (str_concat " " escaped)) (sadd columns (sadd n 1)))))
-fn dep_render_rule((* S I) [S])->S:
-  (let ((rendered (fold $1 (tup (str_concat (.0 $0) ":") (sadd (.1 $0) 1)) @dep_file_wrap_step)))
+fn dep_render_rule((* S I) [S] B)->S:
+  (let ((rendered (fold $1 (tup (str_concat (.0 $0) ":") (sadd (.1 $0) 1)) @dep_file_wrap_step $2)))
     (str_concat (.0 rendered) "\n"))
-fn dep_render_as(S [S])->S:(@dep_render_rule (tup $0 (str_len $0)) $1)
-fn dep_render(S [S])->S:(@dep_render_rule (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) $1)
-fn dep_phony_from([S] I S)->S ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+fn dep_render_as(S [S])->S:(@dep_render_rule (tup $0 (str_len $0)) $1 false)
+fn dep_render(S [S])->S:(@dep_render_rule (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) $1 false)
+fn dep_phony_from([S] I S B)->S ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) $2
-    (@dep_phony_from $0 (sadd $1 1) (str_concat $2 (str_concat (@dep_make_escape (get_or $0 $1 "") false) ":\n"))))
-fn dep_render_dependencies((* S I) [S] B)->S:
-  (let ((text (@dep_render_rule $0 $1))) (if $2 (@dep_phony_from $1 1 text) text))
+    (@dep_phony_from $0 (sadd $1 1) (str_concat $2 (str_concat (@dep_filename_escape (get_or $0 $1 "") $3) ":\n")) $3))
+fn dep_render_dependencies((* S I) [S] DFlags)->S:
+  (let ((text (@dep_render_rule $0 $1 (.3 $2)))) (if (.1 $2) (@dep_phony_from $1 1 text (.3 $2)) text))
 fn dep_seen_step(B S S)->B:(| $0 (== $1 $2))
 fn dep_seen([S] S)->B:(fold $0 false @dep_seen_step $1)
 fn dep_file_seen_step(B DFile S)->B:(| $0 (== (.0 $1) $2))
@@ -1137,11 +1142,11 @@ fn dep_output_files([DFile] B)->[S]:(fold $0 (list_new S) @dep_output_step $1)
 fn driver_dependency_file_as(S S (* S I) DSearch DFlags)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (@dep_walk_as $0 (list_new DFile) (list_new S) $3 false (.2 $4))
     ((e) (@driver_error e))
-    ((files) (let ((text (@dep_render_dependencies $2 (@dep_output_files files (.0 $4)) (.1 $4))))
+    ((files) (let ((text (@dep_render_dependencies $2 (@dep_output_files files (.0 $4)) $4)))
       (if (== $1 "") (@driver_reply 0 text "")
         (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes text))) b"" b"")))))
 fn driver_dependency_file(S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) (@driver_search_empty) (tup true false false))
+  (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) (@driver_search_empty) (tup true false false false))
 fn driver_sidecar_compile(S S S (* S I) B DSearch DFlags)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (let ((r (@compile_file $0 $1 $4)))
     (if (!= (.0 r) 0) r
@@ -1156,8 +1161,8 @@ fn driver_file_push([(* S Bytes)] (* S Bytes))->[(* S Bytes)]:(list_push $0 $1)
 fn driver_files_append([(* S Bytes)] [(* S Bytes)])->[(* S Bytes)]:(fold $1 $0 @driver_file_push)
 fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
 fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
-fn driver_dependency_flags(I DOpts)->DFlags:(tup (== $0 3) (.2 $1) (.3 $1))
-fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S [-MD|-MMD] | -fsyntax-only | -M | -MM) [-x c|c++] [--target=TRIPLE] INPUT... [-o OUTPUT] [-MF DEPFILE] [-MT TARGET] [-MQ TARGET] [-MP] [-MG] [-I DIR] [-isystem DIR] [-iquote DIR] [-idirafter DIR]\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_dependency_flags(I DOpts)->DFlags:(tup (== $0 3) (.2 $1) (.3 $1) (.4 $1))
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S [-MD|-MMD] | -fsyntax-only | -M | -MM) [-x c|c++] [--target=TRIPLE] INPUT... [-o OUTPUT] [-MF DEPFILE] [-MT TARGET] [-MQ TARGET] [-MP] [-MG] [-MV] [-I DIR] [-isystem DIR] [-iquote DIR] [-idirafter DIR]\n       bfclang --help | --version | -dumpmachine\n"
 fn driver_compile_from([S] S S S I I (* I [(* S Bytes)] Bytes Bytes) DOpts)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (>= $4 (list_len $0)) $6
     (let ((input (get_or $0 $4 "")))
@@ -1201,6 +1206,7 @@ test driver_options:(do
   (assert (== (@driver_parse (list S "-S" "-MD" "-MMD" "a.c" "-MF" "side.d")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 6 "side.d" (@driver_opts_empty)))))
   (assert (== (@driver_parse (list S "-M" "-MP" "a.c")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 3 "" (@driver_opts_phony (@driver_opts_empty))))))
   (assert (== (@driver_parse (list S "-M" "-MG" "a.c")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 3 "" (@driver_opts_missing (@driver_opts_empty))))))
+  (assert (== (@driver_parse (list S "-M" "-MV" "a.c")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 3 "" (@driver_opts_nmake (@driver_opts_empty))))))
   (assert (match (@driver_parse (list S "-S" "-MD" "-MG" "a.c")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-MD" "a.c")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-fsyntax-only" "-MD" "a.c")) ((_) true) ((_) false)))
@@ -1252,7 +1258,9 @@ test dependency_direct_includes:(do
   (assert (== (@dep_make_escape "a b#$c" false) "a\\ b\\#$$c"))
   (assert (== (.0 (@driver_dependency_targets "default.o" (list (* S B) (tup "raw target" false) (tup "quoted target" true)))) "raw target quoted\\ target"))
   (assert (== (@dep_render_as "out/custom.s" (list S "main.c")) "out/custom.s: main.c\n"))
-  (assert (== (@dep_phony_from (list S "main.c" "a b.h") 1 "") "a\\ b.h:\n")))
+  (assert (== (@dep_phony_from (list S "main.c" "a b.h") 1 "" false) "a\\ b.h:\n"))
+  (assert (== (@dep_phony_from (list S "main.c" "a b.h") 1 "" true) "\"a b.h\":\n"))
+  (assert (== (@dep_nmake_escape "a#$b") "\"a#$b\"")))
 test driver_config_path_rules:(do
   (assert (== (@driver_dir "bin/clang") "bin/"))
   (assert (== (@driver_dir "/bin/clang") "/bin/"))

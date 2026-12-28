@@ -64,7 +64,10 @@ separator lines; this also applies to dependency sidecars. `-MG` records an
 unresolved include as its literal header name and continues instead of failing;
 these generated dependencies remain user-classified even under a system parent
 and participate in `-MP`. As in Clang, `-MG` requires `-M` or `-MM` and is
-rejected with dependency sidecars. Joined and separate
+rejected with dependency sidecars. `-MV` switches dependency and phony-header
+filenames to NMake/Jom quoting: spaces, tabs, `#`, and `$` are surrounded by
+double quotes instead of Make escapes. Explicit and implicit targets retain Make
+escaping, and `-MV` is accepted for dependency sidecars. Joined and separate
 `-iquote DIR`, `-I DIR`, `-isystem DIR`,
 and `-idirafter DIR` select header search directories. Quoted literal includes
 try the containing file's directory, then `-iquote` directories; angled literal
