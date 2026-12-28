@@ -65,6 +65,7 @@ def main():
         "invalid": [],
         "multi": {},
         "response": {},
+        "config": {},
         "driver": [],
     }
     failures = []
@@ -180,7 +181,44 @@ def main():
         failures.append("response-file")
         print(f"FAIL driver response file: {report['response']}: {text(response_candidate.stderr + response_candidate.stdout)}")
 
+    config_dir = args.out / "config"
+    config_dir.mkdir(exist_ok=True)
+    config_source = config_dir / "source.input"
+    config_source.write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+    config_file = config_dir / "assembly.cfg"
+    config_file.write_text("-S\n-x\nc\n")
+    config_option = "--config=" + os.fspath(config_file)
+    config_oracle_s = config_dir / "oracle.s"
+    config_candidate_s = config_dir / "candidate.s"
+    config_oracle = execute([args.oracle, "--no-default-config", config_option,
+                             config_source, "-o", config_oracle_s])
+    config_candidate = execute([args.compiler, "--no-default-config", config_option,
+                                config_source, "-o", config_candidate_s])
+    config_pass = config_oracle.returncode == 0 and config_candidate.returncode == 0
+    if config_pass:
+        config_oracle_exe = config_dir / "oracle"
+        config_candidate_exe = config_dir / "candidate"
+        oracle_link = execute([args.oracle, config_oracle_s, "-o", config_oracle_exe])
+        candidate_link = execute([args.oracle, config_candidate_s, "-o", config_candidate_exe])
+        config_pass = oracle_link.returncode == 0 and candidate_link.returncode == 0
+        if config_pass:
+            oracle_run = observation(execute([config_oracle_exe], timeout=30))
+            candidate_run = observation(execute([config_candidate_exe], timeout=30))
+            config_pass = oracle_run == candidate_run
+            report["config"].update({"oracle": oracle_run, "candidate": candidate_run})
+    report["config"].update({"oracle_build": config_oracle.returncode,
+                             "candidate_build": config_candidate.returncode,
+                             "pass": config_pass})
+    if config_pass:
+        print("PASS driver explicit config and no-default-config")
+    else:
+        failures.append("config-file")
+        print(f"FAIL driver config file: {report['config']}: {text(config_candidate.stderr + config_candidate.stdout)}")
+
     bad_rsp = response_dir / "bad.rsp"
+    bad_config = config_dir / "bad.cfg"
+    missing_config = config_dir / "missing.cfg"
+    bad_config.write_text('"unterminated')
     cycle_rsp = response_dir / "cycle.rsp"
     bad_rsp.write_text('"unterminated')
     cycle_rsp.write_text("@" + os.fspath(cycle_rsp))
@@ -193,6 +231,8 @@ def main():
         ("reject-multiple-output", ["-S", ROOT / "tests" / "cc" / "arithmetic.c", ROOT / "tests" / "cc" / "logical.c", "-o", args.out / "multiple.s"], 1, "multiple inputs"),
         ("reject-bad-response", ["@" + os.fspath(bad_rsp)], 1, "unterminated quote"),
         ("reject-cyclic-response", ["@" + os.fspath(cycle_rsp)], 1, "nesting exceeds"),
+        ("reject-bad-config", ["--config=" + os.fspath(bad_config)], 1, "unterminated quote"),
+        ("reject-missing-config", ["--config=" + os.fspath(missing_config)], 1, "cannot read configuration file"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])

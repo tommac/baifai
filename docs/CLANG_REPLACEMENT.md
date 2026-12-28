@@ -48,8 +48,11 @@ The first Phase 1 driver increment supports `--help`, `--version`,
 output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
 Nested `@response-file` expansion supports whitespace, quotes, backslash escapes,
 and empty arguments; malformed input and nesting beyond 16 levels are errors.
-It deliberately rejects `-E`, `-c`, unknown options, and other languages. These
-are implemented driver checks, not evidence that Phase 1 is complete.
+Explicit `--config=FILE` reads and expands configuration options before ordinary
+command-line options; `--no-default-config` is accepted. Automatic default-config
+discovery, its search order, and its interaction with explicit configs remain
+pending. It deliberately rejects `-E`, `-c`, unknown options, and other languages.
+These are implemented driver checks, not evidence that Phase 1 is complete.
 
 This small differential corpus is a Phase 0 smoke gate only. Later phases add
 the pinned upstream test suites, generated programs, ABI comparisons, malformed
