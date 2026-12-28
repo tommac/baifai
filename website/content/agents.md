@@ -1,6 +1,6 @@
 To read or write BAIFAI code, first read the [language guide](/docs/guide/), or fetch it as [one plain text file](/docs/guide.txt). It covers every form and operator, and the compiler has checked its programs.
 
-For tools, start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the [published compiler](@SOURCE@) from the [installation guide](/start/).
+For tools, start with the [compact discovery index](/docs/discovery.json), read the full [language manifest](/docs/language.json) or fetch [llms.txt](/llms.txt) for a compact list of stable entry points. The examples below use the command from the [installation guide](/start/) in a checkout of the [published source](@SOURCE@): the files in `examples/` are not in the download.
 
 ## Why BAIFAI and how it evolves
 
@@ -10,7 +10,7 @@ It is engineered so AI agents spend tokens solving domain logic rather than repl
 
 - **Function-addressed edits instead of whole-file rewrites:** Every declaration compiles to a 32-byte SHA-256 `NodeId` inside a portable `.bf` binary. Agents query one function's signature, callers and affected tests (`baifai query`), fill typed holes (`baifai holes`) and commit guarded compare-and-swap patches (`baifai commit`) without re-reading unchanged modules.
 - **Zero-crash totality or concrete counterexamples:** `baifai build-total` requires deductive proof of zero arithmetic traps, division-by-zero, shift faults, assertion failures or non-terminating loops across all 64-bit inputs (embedding `FLAG_TOTAL_PROVEN = 0x0004`), while `native-adversary` produces concrete failing inputs whenever a contract breaks.
-- **Token-dense surfaces and multi-target lowering:** Compact `.bfc` S-expressions, `bitstruct` hardware register layouts and line-oriented `!bf2p` (`.bfp`) modules (`!rec`, `!tbl`, `!codec`, `!fsm`, `!use`) compile through the 171,823-byte self-hosted BAIFAI compiler and lower ahead of time to freestanding C11, WebAssembly/JS, Go, WGSL shaders, x86-64 Linux and bare-metal ARM64.
+- **Token-dense surfaces and multi-target lowering:** Compact `.bfc` S-expressions, `bitstruct` hardware register layouts and line-oriented `!bf2p` (`.bfp`) modules (`!rec`, `!tbl`, `!codec`, `!fsm`, `!use`) compile through the 175,630-byte self-hosted BAIFAI compiler and lower ahead of time to freestanding C11, WebAssembly/JS, Go, WGSL shaders, x86-64 Linux and bare-metal ARM64.
 - **Stratified two-tier self-evolution:** Language extensions evolve via signed `EvolutionReceipt`s, anti-Sybil Bayesian Thompson Sampling and pure `GeneCapsule`s, while Tier-1 meta-infrastructure policies—metabolic tax and discovery-cap pressure, friction triage, paired study retirement, onboarding guide profiles and documentation discovery—are themselves totality-proven BAIFAI `.bfc` modules pinned by `program_id` in `evolution/meta_manifest.json`. A candidate policy pin advances only when it beats the incumbent on paired token benchmarks (`baifai evolve compare` / `baifai evolve meta promote`) without relaxing Tier-0 constitutional safety floors (`safety_floor >= 0.50`, signed receipts, `< 500`-token discovery index, `<= 62` core opcodes). See [evolvable meta-infrastructure](/story/#self-evolving-meta-infrastructure) and the [evolution reports](/reports/).
 
 ## Connect with MCP
@@ -23,7 +23,7 @@ The BAIFAI Model Context Protocol (MCP) server provides read-only access to the 
 
 Clients that support MCP resources can also call `resources/list` and then `resources/read` with an exact citation URL from the list. This returns the same section text as `fetch`.
 
-The server reads public sections from the same release as this site. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
+The server answers from the public sections that were compiled into the image of its machine, which can be older than these pages until the next image. It cannot run submitted code, write files or look up private accounts. Keep secrets out of search queries.
 
 For clients without MCP, download the [section catalog](/agents/catalog.json) or [full text](/llms-full.txt). The [service description](/agents/mcp.json) lists the MCP transport and MCP tools. To query live bare-metal OS telemetry over MCP, see the [open Adamant MCP guide](/adamant/#query-the-open-public-adamant-mcp-no-token-required).
 

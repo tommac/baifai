@@ -2,7 +2,7 @@
 
 [Public GitHub (`tommac/adamant`)](https://github.com/tommac/adamant) · [`v1.2.0` Release (`BOOTAA64.EFI`)](https://github.com/tommac/adamant/releases/tag/v1.2.0) · [Design note: names and credentials](https://github.com/tommac/adamant/blob/main/docs/NAMES_AND_CREDENTIALS.md) · [Paper, published in certXiv (`certxiv:2612.00177v2`)](https://certxiv.org/abs/certxiv:2612.00177v2) · [Ask the Open MCP (`adamant.baifai.dev/mcp`)](#query-the-open-public-adamant-mcp-no-token-required) · [Start an AWS instance](#start-an-instance-on-aws) · [Live Graviton node (`adamant.baifai.dev`)](https://adamant.baifai.dev/) · [Live agent discovery](https://adamant.baifai.dev/.well-known/adamant.json) · [Architecture](https://github.com/tommac/adamant/blob/main/docs/ARCHITECTURE.md) · [Security model](https://github.com/tommac/adamant/blob/main/docs/SECURITY.md)
 
-This page describes release `v1.2.0`.
+This page describes release `v1.2.0`, which runs `adamant.baifai.dev` and baifai.dev. The newest release, [`v1.2.1`](https://github.com/tommac/adamant/releases/tag/v1.2.1) of December 27, 2026, repairs it: the kernel asks the metadata service for the instance ID up to 40 times in about two minutes, where `v1.2.0` gave up after 0.6 seconds. `v1.2.1` has not run on AWS hardware yet, so the launcher below still pins `v1.2.0`.
 
 **Security notice.** Stop every machine that runs `v1.0.0`, and do not expose `v1.0.1`. Both take the EC2 instance ID as their first root token, accept credentials over plain HTTP and keep the TLS private key readable on the disk. `v1.0.0` also tells its instance ID to anyone who asks. Newer releases do not read their volumes: export your data first, then issue a new certificate and revoke the old one. The [repository](https://github.com/tommac/adamant#start-an-adamant-instance-on-aws-graviton) has the details.
 
@@ -151,6 +151,7 @@ Proofs, emulation and cloud hardware are separate kinds of evidence. The counts 
 
 | Edition | BAIFAI functions proven total | Lean 4 theorems |
 |---|---|---|
+| Release `v1.2.1`, not yet run on AWS | `216 / 216` in `19` modules | `268`: `231` machine-code equivalence, `20` about policy functions and `17` that connect the two |
 | Release `v1.2.0` | `215 / 215` in `19` modules | `267`: `230` machine-code equivalence, `20` about policy functions and `17` that connect the two |
 | [certXiv version 1](https://certxiv.org/abs/certxiv:2612.00177v1), about `v1.0.1` | `117 / 117` in `19` modules | `146`: `132` equivalence and `14` security and recovery |
 
