@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# End-to-end harness only. The compiler itself is toolchain/cc.bfc.
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "target" / "cc"
+HOST = ROOT / "target" / "release" / "baifai"
+NATIVE = ROOT / "target" / "dripstone" / "native"
+RUNTIME = ROOT / "target" / "dripstone" / "native_rt.bf"
+CC = OUT / "cc"
+
+
+def run(args, expected=0, capture=False):
+    p = subprocess.run([str(x) for x in args], cwd=ROOT, text=True,
+                       stdout=subprocess.PIPE if capture else subprocess.PIPE,
+                       stderr=subprocess.STDOUT)
+    if p.returncode != expected:
+        print(p.stdout, end="")
+        raise SystemExit(f"command returned {p.returncode}, expected {expected}: {args}")
+    return p.stdout
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    run([HOST, "assemble", ROOT / "toolchain" / "cc.bfc", OUT / "cc.bf", "--json"])
+    result = json.loads(run([HOST, "run", OUT / "cc.bf", "--json", "--max-steps", "20000000"], capture=True))
+    if not result.get("success"):
+        print(json.dumps(result, indent=2))
+        raise SystemExit("BAIFAI unit tests failed")
+    run([NATIVE, OUT / "cc.bf", RUNTIME, CC])
+    CC.chmod(CC.stat().st_mode | 0o111)
+
+    cases = [
+        ("arithmetic.c", False, 42, None),
+        ("control.c", False, 8, None),
+        ("memory.c", False, 42, None),
+        ("global.c", False, 42, None),
+        ("logical.c", False, 42, None),
+        ("string.c", False, 0, "cc string ok\n"),
+        ("overload.cpp", True, 42, None),
+        ("overload-long.cpp", True, 43, None),
+        ("namespace.cpp", True, 42, None),
+    ]
+    for name, cpp, status, stdout in cases:
+        source = ROOT / "tests" / "cc" / name
+        stem = source.stem
+        assembly = OUT / f"{stem}.s"
+        executable = OUT / stem
+        args = [CC, "--c++", source, assembly] if cpp else [CC, source, assembly]
+        run(args)
+        run(["clang", assembly, "-o", executable])
+        actual = run([executable], status, capture=True)
+        if stdout is not None and actual != stdout:
+            raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
+        print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
+
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
+    for name in invalid:
+        source = ROOT / "tests" / "cc" / name
+        output = OUT / f"invalid-{source.stem}.s"
+        message = run([CC, source, output], 1, capture=True)
+        if "cc:" not in message:
+            raise SystemExit(f"{name}: missing diagnostic")
+        if output.exists():
+            raise SystemExit(f"{name}: rejected input produced an output file")
+        print(f"PASS {name}: rejected with diagnostic")
+    print(f"PASS {len(result['tests'])} BAIFAI unit tests and {len(cases) + len(invalid)} end-to-end cases")
+
+
+if __name__ == "__main__":
+    main()

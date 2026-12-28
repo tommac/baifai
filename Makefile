@@ -610,3 +610,8 @@ $(BFZ)/bfz $(BFZ)/check: $(BFZ)/%: $(BFZ)/%.bf $(BFZ)/runtime.bf $(DRIP)/native
 
 $(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
 	$(call NATIVE_BUILD,--allow fs.read,$<)
+
+# C and C++ compiler written in BAIFAI; Python and Clang are test-harness tools only.
+.PHONY: cc-check
+cc-check:
+	$(PYTHON) -B tests/cc.py
