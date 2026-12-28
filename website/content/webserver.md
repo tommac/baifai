@@ -1,4 +1,4 @@
-Beacon is the web server written in BAIFAI that served baifai.dev behind Nginx. When a request for [the language reference](/docs/language/) arrives, Beacon looks up the page, chooses a response status and decides whether to send its contents. baifai.dev now runs on an [Adamant](/adamant/) machine on AWS, an image of release 1.2.0 since December 25, 2026. Adamant's own server, also named Beacon, sends this page and answers `/mcp`.
+Beacon is the web server written in BAIFAI that served baifai.dev behind Nginx. When a request for [the language reference](/docs/language/) arrives, Beacon looks up the page, chooses a response status and decides whether to send its contents. baifai.dev now runs on an [Adamant](/adamant/) machine on AWS, an image of release 1.2.1 since December 28, 2026. Adamant's own server, also named Beacon, sends this page and answers `/mcp`.
 
 [View Beacon on GitHub](@BEACON@) or [read the BAIFAI source](https://github.com/tommac/baifai/blob/main/baifaiWbServer/server.bfc).
 
