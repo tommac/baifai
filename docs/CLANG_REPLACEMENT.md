@@ -56,11 +56,20 @@ The scanner walks direct quoted includes recursively relative to each containing
 file, with depth-first first-discovery ordering, duplicate suppression, cycle
 rejection, and a 200-level nesting guard. It ignores comments and string literals.
 It rejects macro includes, angled includes, `include_next`, and conditional
-directives instead of silently misprocessing them. Macro expansion, conditional
-evaluation, include guards, `#pragma once` semantics, include search paths,
-angled/system headers, path canonicalization, escaping, line wrapping,
-`-MD`/`-MMD`, and the other dependency options remain pending. This is not Phase
-2 preprocessor completion. The development oracle is
+directives instead of silently misprocessing them. During `-S`, `-MD` and `-MMD`
+also emit dependency sidecars while retaining assembly output. Default sidecars
+replace the assembly output's final extension with `.d`, preserving an explicit
+output directory. Without `-o`, the implicit basename assembly output places
+the depfile in the working directory; `-MF` overrides the name. The dependency target is the explicit `-o`
+assembly path, or the default `.o` target when `-o` is absent. Multiple inputs
+are supported. Sidecar combinations with `-fsyntax-only`, `-M`, or `-MM`, and
+sidecar options without a supported primary mode, are explicitly rejected.
+Macro expansion, conditional evaluation, include guards, `#pragma once`
+semantics, include search paths, angled/system headers, path canonicalization,
+escaping, line wrapping, and the other dependency options remain pending.
+Primary compilation still lacks a preprocessor, so sources whose assembly
+requires include processing are not yet accepted. This is not Phase 2
+preprocessor completion. The development oracle is
 invoked with a nonexistent sysroot for exact dependency comparisons because
 Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and

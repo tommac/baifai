@@ -67,6 +67,7 @@ def main():
         "multi": {},
         "syntax_only": [],
         "dependencies": [],
+        "sidecar": [],
         "end_options": [],
         "response": {},
         "config": {},
@@ -260,6 +261,62 @@ def main():
         print(f"FAIL dependencies missing header: {missing_records}")
     if all(x["pass"] for x in report["dependencies"]):
         print(f"PASS {len(report['dependencies'])} quoted-include dependency scenarios")
+
+    sidecar_root = args.out / "sidecar"
+    sidecar_cases = [
+        ("MD", ["-S", "-MD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
+        ("MMD", ["-S", "-MMD", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
+        ("custom-output", ["-S", "-MMD", "-o", "out/custom.s", "sidecar.c"], ["out/custom.s"], ["out/custom.d"], []),
+        ("MF", ["-S", "-MD", "-MF", "chosen.d", "-o", "named.s", "sidecar.c"], ["named.s"], ["chosen.d"], ["named.d"]),
+        ("multiple", ["-S", "-MD", "sidecar.c", "other.c"], ["sidecar.s", "other.s"], ["sidecar.d", "other.d"], []),
+    ]
+    for name, arguments, assemblies, dependencies, forbidden in sidecar_cases:
+        record = {"name": name, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            work = sidecar_root / name / kind
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "out").mkdir(exist_ok=True)
+            (work / "sidecar.c").write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+            (work / "other.c").write_bytes((ROOT / "tests" / "cc" / "logical.c").read_bytes())
+            for output in [*assemblies, *dependencies, *forbidden]:
+                (work / output).unlink(missing_ok=True)
+            command = [compiler, *arguments]
+            if kind == "oracle":
+                command = [compiler, "-isysroot", "/nonexistent", *arguments]
+            build = execute(command, cwd=work)
+            actual_dependencies = {}
+            for dependency in dependencies:
+                path = work / dependency
+                actual_dependencies[dependency] = text(path.read_bytes()) if path.is_file() else None
+            passed = (build.returncode == 0 and
+                      all((work / assembly).is_file() for assembly in assemblies) and
+                      all(value is not None for value in actual_dependencies.values()) and
+                      all(not (work / path).exists() for path in forbidden))
+            runs = []
+            if kind == "candidate" and passed:
+                for assembly in assemblies:
+                    executable = work / (Path(assembly).stem + "-run")
+                    link = execute([args.oracle, assembly, "-o", executable.name], cwd=work)
+                    if link.returncode != 0:
+                        passed = False
+                        runs.append({"assembly": assembly, "link": link.returncode,
+                                     "diagnostic": text(link.stdout + link.stderr)})
+                        continue
+                    actual = observation(execute([executable], cwd=work, timeout=30))
+                    runs.append({"assembly": assembly, "result": actual})
+                    passed = passed and actual == {"status": 42, "stdout": "", "stderr": ""}
+            record[kind] = {"status": build.returncode, "dependencies": actual_dependencies,
+                            "diagnostic": text(build.stdout + build.stderr), "runs": runs,
+                            "pass": passed}
+            record["pass"] = record["pass"] and passed
+        record["pass"] = (record["pass"] and
+                          record["oracle"]["dependencies"] == record["candidate"]["dependencies"])
+        report["sidecar"].append(record)
+        if not record["pass"]:
+            failures.append("sidecar-" + name)
+            print(f"FAIL dependency sidecar {name}: {record}")
+    if all(x["pass"] for x in report["sidecar"]):
+        print(f"PASS {len(report['sidecar'])} dependency sidecar scenarios")
 
     end_dir = args.out / "end-options"
     end_dir.mkdir(exist_ok=True)
@@ -532,6 +589,9 @@ def main():
         ("reject-missing-config", ["--config=" + os.fspath(missing_config)], 1, "cannot read configuration file"),
         ("reject-dependency-conditionals", ["-M", dep_dir / "conditional.c"], 1, "conditional preprocessing"),
         ("reject-include-cycle", ["-M", dep_dir / "cycle.c"], 1, "include cycle"),
+        ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
+        ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
+        ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
