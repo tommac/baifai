@@ -56,7 +56,9 @@ Joined and separate `-MT TARGET` and `-MQ TARGET` are ordered and may repeat;
 any explicit targets replace the default. `-MT` preserves its argument literally,
 while `-MQ` and implicit targets use Clang's Make target escaping. Dependency
 filenames use Clang's distinct Make filename escaping, including spaces, `#`,
-`$`, and backslashes immediately before spaces. The scanner walks direct quoted
+`$`, and backslashes immediately before spaces. Rules use Clang's 75-column
+wrapping threshold, continuation indentation, and separate target/dependency
+column accounting. The scanner walks direct quoted
 includes recursively relative to each containing file, with depth-first
 first-discovery ordering, duplicate suppression, cycle rejection, and a
 200-level nesting guard. It ignores comments and string literals. It rejects
@@ -72,7 +74,7 @@ inputs are supported. Sidecar combinations with `-fsyntax-only`, `-M`, or `-MM`,
 and sidecar options without a supported primary mode, are explicitly rejected.
 Macro expansion, conditional evaluation, include guards, `#pragma once`
 semantics, include search paths, angled/system headers, path canonicalization,
-line wrapping, and the other dependency options remain pending.
+and the other dependency options remain pending.
 Primary compilation still lacks a preprocessor, so sources whose assembly
 requires include processing are not yet accepted. This is not Phase 2
 preprocessor completion. The development oracle is

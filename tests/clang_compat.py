@@ -204,6 +204,15 @@ def main():
         'const char *text = "#include \\"bad3.h\\"";\n')
     (dep_dir / "missing.c").write_text('#include "missing.h"\n')
     (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
+    wrap_headers = [
+        "headers/first-component-with-a-long-name.h",
+        "headers/second-component-with-a-long-name.h",
+        "headers/third-component-with-a-long-name.h",
+    ]
+    (dep_dir / "headers").mkdir(exist_ok=True)
+    (dep_dir / "wrap.c").write_text("".join(f'#include "{name}"\n' for name in wrap_headers))
+    for name in wrap_headers:
+        (dep_dir / name).write_text("\n")
     dep_cases = [
         ("M", ["-M", "plain.c"], None),
         ("MM", ["-MM", "main.c"], None),
@@ -217,6 +226,8 @@ def main():
         ("MT-MQ", ["-M", "-MT", "raw target", "-MQ", "quoted target", "-MT", "x$y#z", "-MQ", "x$y#z", "plain.c"], None),
         ("MT-MQ-joined", ["-M", "-MTraw target", "-MQquoted #$", "plain.c"], None),
         ("escaped-default", ["-M", "a b#$c.c"], None),
+        ("dependency-wrapping", ["-M", "wrap.c"], None),
+        ("target-wrapping", ["-M", "-MT", "a" * 40, "-MQ", "b" * 40, "plain.c"], None),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}

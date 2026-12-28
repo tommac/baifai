@@ -1011,15 +1011,26 @@ fn dep_make_escape_from(Bytes I Bytes B)->Bytes ~ (ssub (bytes_len $0) $1) ? (& 
             (@dep_make_escape_from $0 n (@response_byte $2 c) $3))))))
 fn dep_make_escape(S B)->S:
   (match (bytes_to_str (@dep_make_escape_from (str_to_bytes $0) 0 b"" $1)) ((_) "") ((s) s))
-fn dep_join_step(S S)->S:
-  (let ((escaped (@dep_make_escape $1 false))) (if (== $0 "") escaped (str_concat $0 (str_concat " " escaped))))
-fn dep_target_join_step(S (* S B))->S:
-  (let ((target (if (.1 $1) (@dep_make_escape (.0 $1) true) (.0 $1))))
-    (if (== $0 "") target (str_concat $0 (str_concat " " target))))
-fn driver_dependency_targets(S [(* S B)])->S:
-  (if (== (list_len $1) 0) (@dep_make_escape $0 true) (fold $1 "" @dep_target_join_step))
-fn dep_render_as(S [S])->S:(str_concat $0 (str_concat ": " (str_concat (fold $1 "" @dep_join_step) "\n")))
-fn dep_render(S [S])->S:(@dep_render_as (@dep_make_escape (@driver_dependency_target $0) true) $1)
+fn dep_target_wrap_step((* S I) (* S B))->(* S I):
+  (let ((target (if (.1 $1) (@dep_make_escape (.0 $1) true) (.0 $1))) (n (str_len (if (.1 $1) (@dep_make_escape (.0 $1) true) (.0 $1)))) (columns (.1 $0)))
+    (if (== columns 0) (tup (str_concat (.0 $0) target) n)
+      (if (> (sadd columns (sadd n 2)) 75)
+        (tup (str_concat (.0 $0) (str_concat " " (str_concat "\\" (str_concat "\n" (str_concat "  " target))))) (sadd n 2))
+        (tup (str_concat (.0 $0) (str_concat " " target)) (sadd columns (sadd n 1))))))
+fn driver_dependency_targets(S [(* S B)])->(* S I):
+  (if (== (list_len $1) 0)
+    (let ((target (@dep_make_escape $0 true))) (tup target (str_len target)))
+    (fold $1 (tup "" 0) @dep_target_wrap_step))
+fn dep_file_wrap_step((* S I) S)->(* S I):
+  (let ((escaped (@dep_make_escape $1 false)) (n (str_len $1)) (columns (.1 $0)))
+    (if (> (sadd columns (sadd (sadd n 1) 2)) 75)
+      (tup (str_concat (.0 $0) (str_concat " " (str_concat "\\" (str_concat "\n" (str_concat "  " escaped))))) (sadd n 3))
+      (tup (str_concat (.0 $0) (str_concat " " escaped)) (sadd columns (sadd n 1)))))
+fn dep_render_rule((* S I) [S])->S:
+  (let ((rendered (fold $1 (tup (str_concat (.0 $0) ":") (sadd (.1 $0) 1)) @dep_file_wrap_step)))
+    (str_concat (.0 rendered) "\n"))
+fn dep_render_as(S [S])->S:(@dep_render_rule (tup $0 (str_len $0)) $1)
+fn dep_render(S [S])->S:(@dep_render_rule (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) $1)
 fn dep_text(S S)->R<S,S>:(match (@dep_extract $0 $1) ((e) (err e)) ((deps) (ok (@dep_render $1 deps))))
 fn dep_seen_step(B S S)->B:(| $0 (== $1 $2))
 fn dep_seen([S] S)->B:(fold $0 false @dep_seen_step $1)
@@ -1043,15 +1054,15 @@ fn dep_walk_children([S] I [S] [S])->RStrings eff(fs.read diverge):
     (match (@dep_walk (get_or $0 $1 "") $2 $3)
       ((e) (err e))
       ((next) (@dep_walk_children $0 (sadd $1 1) next $3))))
-fn driver_dependency_file_as(S S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+fn driver_dependency_file_as(S S (* S I))->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (@dep_walk $0 (list_new S) (list_new S))
     ((e) (@driver_error e))
-    ((deps) (let ((text (@dep_render_as $2 deps)))
+    ((deps) (let ((text (@dep_render_rule $2 deps)))
       (if (== $1 "") (@driver_reply 0 text "")
         (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes text))) b"" b"")))))
 fn driver_dependency_file(S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (@driver_dependency_file_as $0 $1 (@dep_make_escape (@driver_dependency_target $0) true))
-fn driver_sidecar_compile(S S S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))))
+fn driver_sidecar_compile(S S S (* S I) B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (let ((r (@compile_file $0 $1 $4)))
     (if (!= (.0 r) 0) r
       (let ((d (@driver_dependency_file_as $0 $2 $3)))
@@ -1143,7 +1154,7 @@ test dependency_direct_includes:(do
   (assert (== (@dep_seen (list S "a.h" "b.h") "c.h") false))
   (assert (== (@dep_make_escape "a b#$c" true) "a\\ b\\#$$c"))
   (assert (== (@dep_make_escape "a b#$c" false) "a\\ b\\#$$c"))
-  (assert (== (@driver_dependency_targets "default.o" (list (* S B) (tup "raw target" false) (tup "quoted target" true))) "raw target quoted\\ target"))
+  (assert (== (.0 (@driver_dependency_targets "default.o" (list (* S B) (tup "raw target" false) (tup "quoted target" true)))) "raw target quoted\\ target"))
   (assert (== (@dep_render_as "out/custom.s" (list S "main.c")) "out/custom.s: main.c\n")))
 test driver_config_path_rules:(do
   (assert (== (@driver_dir "bin/clang") "bin/"))
