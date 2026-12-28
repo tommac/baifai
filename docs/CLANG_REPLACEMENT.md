@@ -49,16 +49,20 @@ output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
 Nested `@response-file` expansion supports whitespace, quotes, backslash escapes,
 and empty arguments; malformed input and nesting beyond 16 levels are errors.
 Explicit `--config=FILE` reads and expands configuration options before ordinary
-command-line options. Default discovery searches the executable directory for
+command-line options. Bare `--config=NAME` and default discovery search user,
+system, and executable directories in that order. `--config-user-dir=DIR` and
+`--config-system-dir=DIR` select those directories, with the last occurrence
+winning, and are collected before any config is loaded. Default discovery tries
 `<target>-clang.cfg`, then `clang.cfg` and `<target>.cfg`, using the current fixed
 target triple. A target-and-mode config suppresses the other defaults; otherwise
 mode and target configs load in that order. `--no-default-config` bypasses all
-three. User/system directories, `CLANG_NO_DEFAULT_CONFIG`, versioned-target
-fallbacks, executable suffix modes, and target-dependent config selection remain
-pending. The smoke harness checks discovery against this source-derived contract;
-the protected Apple Clang executable is not relocated for those checks. The
-driver deliberately rejects `-E`, `-c`, unknown options, and other languages.
-These checks do not establish that Phase 1 is complete.
+three. Build-time default directories, tilde expansion, `CLANG_NO_DEFAULT_CONFIG`,
+versioned-target fallbacks, executable suffix modes, and target-dependent config
+selection remain pending. The smoke harness differentially checks user/system
+discovery; executable-directory checks use the source-derived contract because
+the protected Apple Clang executable is not relocated. The driver deliberately
+rejects `-E`, `-c`, unknown options, and other languages. These checks do not
+establish that Phase 1 is complete.
 
 This small differential corpus is a Phase 0 smoke gate only. Later phases add
 the pinned upstream test suites, generated programs, ABI comparisons, malformed

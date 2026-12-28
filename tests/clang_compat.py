@@ -67,6 +67,7 @@ def main():
         "multi": {},
         "response": {},
         "config": {},
+        "config_search": {},
         "default_config": {},
         "driver": [],
     }
@@ -216,6 +217,70 @@ def main():
     else:
         failures.append("config-file")
         print(f"FAIL driver config file: {report['config']}: {text(config_candidate.stderr + config_candidate.stdout)}")
+
+    search_root = args.out / "config-search"
+    search_source = search_root / "source.input"
+    search_root.mkdir(exist_ok=True)
+    search_source.write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+    expected_search = next(x["oracle"] for x in report["valid"] if x["name"] == "arithmetic.c")
+    search_pass = True
+    for kind, search_compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+        kind_dir = search_root / kind
+        user_dir = kind_dir / "user"
+        system_dir = kind_dir / "system"
+        bad_user_dir = kind_dir / "bad-user"
+        for directory in (kind_dir, user_dir, system_dir, bad_user_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+        user_option = "--config-user-dir=" + os.fspath(user_dir)
+        system_option = "--config-system-dir=" + os.fspath(system_dir)
+
+        def invoke_search(name, extra):
+            assembly = kind_dir / (name + ".s")
+            build = execute([search_compiler, *extra, search_source, "-o", assembly])
+            actual = None
+            if build.returncode == 0:
+                executable = kind_dir / name
+                link = execute([args.oracle, assembly, "-o", executable])
+                if link.returncode == 0:
+                    actual = observation(execute([executable], timeout=30))
+            return {"build": build.returncode, "run": actual,
+                    "diagnostic": text(build.stdout + build.stderr)}
+
+        (user_dir / "choice.cfg").write_text("-S\n-x\nc\n")
+        (system_dir / "choice.cfg").write_text('"unterminated')
+        (bad_user_dir / "choice.cfg").write_text('"unterminated')
+        explicit_result = invoke_search("explicit", [
+            "--no-default-config", system_option,
+            "--config-user-dir=" + os.fspath(bad_user_dir), "--config=choice.cfg", user_option])
+
+        triple = "arm64-apple-darwin" if kind == "candidate" else text(execute([search_compiler, "-dumpmachine"]).stdout).strip()
+        for directory in (user_dir, system_dir):
+            (directory / (triple + "-clang.cfg")).unlink(missing_ok=True)
+        (user_dir / (triple + ".cfg")).unlink(missing_ok=True)
+        (system_dir / "clang.cfg").unlink(missing_ok=True)
+        (user_dir / "clang.cfg").write_text("-S\n")
+        (system_dir / (triple + ".cfg")).write_text("-x\nc\n")
+        split_result = invoke_search("default-split", [system_option, user_option])
+
+        (user_dir / "clang.cfg").write_text('"unterminated')
+        (system_dir / (triple + ".cfg")).write_text('"unterminated')
+        bypass_result = invoke_search("default-bypass", [
+            "--no-default-config", system_option, user_option, "-S", "-x", "c"])
+        missing = execute([search_compiler, "--no-default-config", system_option, user_option,
+                           "--config=absent.cfg"])
+        missing_pass = missing.returncode != 0
+        results = {"explicit": explicit_result, "default_split": split_result,
+                   "default_bypass": bypass_result,
+                   "missing": {"status": missing.returncode, "pass": missing_pass}}
+        report["config_search"][kind] = results
+        search_pass = search_pass and missing_pass
+        for result in (explicit_result, split_result, bypass_result):
+            search_pass = search_pass and result["build"] == 0 and result["run"] == expected_search
+    if search_pass:
+        print("PASS driver user/system config search and ordering")
+    else:
+        failures.append("config-search")
+        print(f"FAIL driver config search: {report['config_search']}")
 
     default_dir = args.out / "default-config" / "candidate"
     default_source = default_dir / "source.input"
