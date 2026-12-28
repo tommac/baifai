@@ -42,7 +42,7 @@ def sha256_file(path: Path) -> str:
 def find_toolchain(out_dir: Path) -> tuple[Path, Path]:
     cli = out_dir / "toolchain/baifai"
     if not cli.exists():
-        cli = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+        cli = ROOT / "target/cli/baifai"
     guest = out_dir / "toolchain/rebuilt.bf"
     if not guest.exists():
         guest = ROOT / "target/baifai/rebuilt.bf"

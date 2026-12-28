@@ -81,5 +81,5 @@ and invariants in native functions, and leaves test execution to the BAIFAI
 interpreter. That interpreter checks guest contracts and budgets. The
 fixed point and conformance checks establish reproducibility on these
 inputs. They provide no general proof of backend correctness or security.
-The wider development CLI, full compact language, fresh proof generation
-and population governance still use the Rust toolchain.
+The wider development command, full compact language, fresh proof generation
+and population governance are outside this VM.

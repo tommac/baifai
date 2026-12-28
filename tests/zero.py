@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the BAIFAI-built `baifai` with the Rust one: same bytes, same output, same exit code.
+"""Compare the BAIFAI-built `baifai` with the Rust one of version 2.2.0: same bytes, same output, same exit code.
 
     python3 tests/zero.py FREE RUST [--controls [--mutants N] | --files GLOB [--sample N] | --others] [--guest COMPILER.bf] [--only TEXT] [--commands self-build,verify,...] [--limit PROCESSOR_SECONDS] [--jobs N]
         [--style text]
 
-Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
+The Rust one is built outside this repository, from the tag v2.2.0 (`make cross`). Each file is built by both programs. Every other command then runs on the module Rust built, so one wrong build does not hide other
 differences, except `build-total`, which takes the source and also compares the program it writes. `--controls` takes the programs of
 evolution/proof_controls.json, whose verdict is known, in place of the usual files, `--mutants` takes N variations of them, the same ones each time, and `--files` takes any others, or the same N of them each time. `--others` compares the commands in OTHERS, with the files they write (JSON files by value; of the texts on how to call a command only the exit code), the session file after each command of SESSION, and the cases of zero_cases.py: the answers of `serve`, `app-build` with its cache, token studies, modules with blocks in another order, modules that no encoder writes, modules with stored proofs, sources with wide and deep types, sources with types that do not fit, and files with a damaged byte. There, `words` means that only the text of a refusal differs, not its code. Output is compared as it is; when only step counts differ, the line says `steps`, and `decimals` when only the digits of a percentage do. FREE is asked for whole replies with `--full`, which RUST always gives. `reasons` stands for a refusal by the strict gate in which FREE says why functions are not proven and names each fault once, while RUST has one sentence for each function and for each one that calls it. A test harness, not part of the product.
 """

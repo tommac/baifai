@@ -28,7 +28,7 @@ BAIFAI collects usage evidence, scores competing strains and proposes combinatio
 When a strain or session is already active in the working directory, `bootstrap` and `self-build` contribute one assembly attempt per command. A rejected build records its diagnostic codes. Success records the program ID, input bytes per node and measured guest compilation steps. For bootstrap, the count includes the optional seed pass and both self-compilations. It excludes separate contract counters, corpus runs and validation work. No host gene is credited with guest compilation. These commands do not start tracking, sign receipts or submit them.
 
 ```sh
-b=target/release/baifai
+b=target/cli/baifai
 $b evolve replay evolution/epochs/epoch-002/receipts/selfhost_bootstrap.receipt.json examples/selfhost.bf --json
 $b evolve cluster --population evolution/population.json --receipts evolution/epochs/epoch-002/receipts --json
 $b evolve score --receipts evolution/epochs/epoch-002/receipts --json
@@ -47,13 +47,13 @@ The existing selection formula uses bytes per node as a proxy. Actual model usag
 
 ### Review a feature across models
 
-`evolve assess` answers two questions. Which tested models spent fewer tokens with a feature? Has a newer model stopped benefiting from a feature that helped its predecessor? The Rust driver checks each trial using the same scorer as `evolve compare`. The [BAIFAI policy](../evolution/model_scope.bfc) decides the scope. Each invocation compiles that policy with the configured guest, cross-checks the bytes and requires the strict totality check and embedded tests to pass.
+`evolve assess` answers two questions. Which tested models spent fewer tokens with a feature? Has a newer model stopped benefiting from a feature that helped its predecessor? The command checks each trial using the same scorer as `evolve compare`. The [BAIFAI policy](../evolution/model_scope.bfc) decides the scope. Each invocation compiles that policy with the configured guest, cross-checks the bytes and requires the strict totality check and embedded tests to pass.
 
 Run the [OS pilot](../bench/os/README.md) with the [benchmark environment](../bench/README.md#replay-the-fixed-samples). The first command regenerates both arms and saves the review in `target/bench/os/signature-trial/scope.json`. The second command shows how to rescore raw measurements independently.
 
 ```sh
 make os-bench
-BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf" target/release/baifai evolve assess \
+BAIFAI_COMPILER="$PWD/target/baifai/rebuilt.bf" target/cli/baifai evolve assess \
   evolution/studies/short-signatures.json target/bench/os/signature-trial --json --pretty
 ```
 
@@ -83,20 +83,18 @@ The initial review threshold is two current models, two held-out tasks and two s
 
 ## 4. Constitutional Quarantine & PR Structural Boundary Gate (`baifai evolve quarantine`)
 
-GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quarantine` on configured pull requests and pushes. It also checks the [compiler bootstrap and rebuild](SELF_HOSTING.md). The local quarantine command covers seven areas.
+GitHub Actions (`.github/workflows/quarantine.yml`) runs `baifai evolve quarantine` on configured pull requests and pushes. It also checks the [compiler bootstrap and rebuild](SELF_HOSTING.md). The local quarantine command covers five areas.
 
-1. **Compiler-Level Memory Safety:** `#![forbid(unsafe_code)]` required in `src/lib.rs` and `src/main.rs`, plus a full comment- and raw-string-aware lexical scan banning `unsafe` tokens across `src/` and `tests/`.
-2. **Cargo Build-Script & Dependency Lock:** Forbids `build.rs`, `build = ...`, `[build-dependencies]`, `proc-macro = true`, `git`/`path` dependencies, and any crate outside `CONSTITUTIONAL_CRATE_ALLOWLIST` (`clap`, `serde`, `serde_json`, `sha2`).
-3. **Core Module Capability Sandbox:** Forbids `std::process::Command`, `std::net`, and `extern` FFI across all core compiler, wire, gene, and VM modules (`src/{agent,binary,check,compact,compiler,crypto,diagnostic,genes,hash,holes,ir,lib,serve,selfhost,source,vm,wire}.rs`).
-4. **PR Branch / Path Structural Isolation (`--pr-branch` / `--changed-file`):**
+1. **BAIFAI only:** It refuses any `*.rs`, `Cargo.toml`, `Cargo.lock` or `build.rs`, except the three frozen answers in `bench/`.
+2. **PR Branch / Path Structural Isolation (`--pr-branch` / `--changed-file`):**
    - `gene/<slug>` PRs may ONLY modify files under `genes/<slug>/`.
    - `receipt/*` PRs may ONLY add `evolution/epochs/**/*.receipt.json`.
    - `epoch/*`, `strain/*`, and `recombine/*` branches may ONLY update `evolution/population.json` and `evolution/epochs/**` — never `compiler/**`, `src/**`, `Cargo.*`, `.github/**`, or `schemas/**`.
-5. **Gene Sandbox & Formal Proof Gate:** Every gene in `genes/` must match its `gene_id` and `content_sha256`, declare zero host effects (`eff == []`), contain zero unfilled `hole`s, have `100%` deductively `Proven` exports, and compose without export collisions.
-6. **Cryptographic Ledger & Receipt Audit:** `evolution/population.json` must carry a valid `manifest_sha256`, pass RFC 8032 Ed25519 signature verification against `trusted_root_pubkeys`, match every on-disk gene's `content_sha256`, and all committed `evolution/epochs/**/receipts/*.json` must pass Ed25519 voter signature and soundness verification.
-7. **Golden Corpus Replay:** Each `.bf` in `examples/` must decode and pass static checks. Complete modules also run verification with a 128-case budget and must have no refutation or failing pure test. Use `evolve replay` separately to compare a specific receipt with a witness module.
+3. **Gene Sandbox & Formal Proof Gate:** Every gene in `genes/` must match its `gene_id` and `content_sha256`, declare zero host effects (`eff == []`), contain zero unfilled `hole`s, have `100%` deductively `Proven` exports, and compose without export collisions.
+4. **Cryptographic Ledger & Receipt Audit:** `evolution/population.json` must carry a valid `manifest_sha256`, pass RFC 8032 Ed25519 signature verification against `trusted_root_pubkeys`, match every on-disk gene's `content_sha256`, and all committed `evolution/epochs/**/receipts/*.json` must pass Ed25519 voter signature and soundness verification.
+5. **Golden Corpus Replay:** Each `.bf` in `examples/` must decode and pass static checks. Complete modules also run verification with a 128-case budget and must have no refutation or failing pure test. Use `evolve replay` separately to compare a specific receipt with a witness module.
 
-The command written in BAIFAI covers areas 4 to 7, compares the compiler with the pin in `evolution/meta_manifest.json`, and refuses any `*.rs`, `Cargo.toml`, `Cargo.lock` or `build.rs` in place of areas 1 to 3. The three frozen answers in `bench/` are allowed. It reads every file and folder below `--root` except `.git` and, at the top, `target`, `.claude` and `codeLibrary`, and one that it cannot read is `E_IO`: a folder of receipts that nobody can open is refused, where the Rust command leaves it out and passes. The first fault ends the audit. `python3 tests/quarantine.py BAIFAI COMPILER.bf` plants 27 faults in a copy of the repository, one at a time, and is part of `make cli-check`.
+It also compares the compiler with the pin in `evolution/meta_manifest.json`. It reads every file and folder below `--root` except `.git` and, at the top, `target`, `.claude` and `codeLibrary`, and one that it cannot read is `E_IO`. The first fault ends the audit. `python3 tests/quarantine.py BAIFAI COMPILER.bf` plants faults in a copy of the repository, one at a time, and is part of `make cli-check`.
 
 ## Iteration feedback
 
@@ -104,13 +102,13 @@ Every iteration contributes an observation, a BAIFAI language proposal and an ac
 
 Code-library optimization notes also require an explicit route. [The code-library feedback registry](../evolution/code_library_feedback.json) maps every catalog note to a current-language best practice or a named ledger proposal and records each proposal's evidence, acceptance test and implementation status. `evolution/check_code_library_feedback.py --self-test` rejects unmapped notes, duplicate routes, missing acceptance tests and missing ledger rows and checks escaped-pipe parsing; normal build reconciliation runs the same positive and negative checks. The registry and its report are unsigned and do not change the signed population.
 
-The [OS iteration ledger](../evolution/OS_ITERATIONS.md) accompanies the [OS proposals](../evolution/os_feedback.json). Every rebuild writes `target/baifai/features/report.json`. The `optional_profile` section records actual guest-linked prelude and wire tests and the host proof and sampling checks on the guest-built ray tracer. Stable builds preserve the signed champion's own gene set. Missing pins, rejected receipts, a changed historical backlog, unsupported new genes or failing feature tests stop the build.
+The [OS iteration ledger](../evolution/OS_ITERATIONS.md) accompanies the [OS proposals](../evolution/os_feedback.json). Every rebuild writes `target/baifai/features/report.json`. The `optional_profile` section records actual guest-linked prelude and wire tests and the proof and sampling checks on the guest-built ray tracer. Stable builds preserve the signed champion's own gene set. Missing pins, rejected receipts, a changed historical backlog, unsupported new genes or failing feature tests stop the build.
 
 `make os` additionally initializes a separate stable session in `target/os/`, records the guest compilation there, and uses `evolve report` and `evolve cluster` to produce a local draft and backlog. The receipt uses the normal replay settings. `proof.json` records strict totality separately. The draft's projected instruction counts are estimates and confer no promotion authority.
 
 ## Mandatory promotion gate
 
-Use a clean checkout with Rust, Make, Python 3.9+, Git, tar, zstd and Lean via elan. Prepare the [benchmark environment](../bench/README.md) under `target/bench-env`. Fetch the pinned [BAIFAIProver](https://github.com/tommac/BAIFAIProver) into its own checkout, or set `BAIFAI_PROVER` to a clean checkout at the same commit.
+Use a clean checkout on a Mac with Apple silicon, with Make, Python 3.9+, Git, tar, zstd and Lean via elan. Prepare the [benchmark environment](../bench/README.md) under `target/bench-env`. Fetch the pinned [BAIFAIProver](https://github.com/tommac/BAIFAIProver) into its own checkout, or set `BAIFAI_PROVER` to a clean checkout at the same commit. This independent checker is written in Rust, so this gate needs Cargo. Nothing of it goes into BAIFAI.
 
 ```sh
 git clone https://github.com/tommac/BAIFAIProver.git target/BAIFAIProver
@@ -121,7 +119,7 @@ make targets
 make promotion-gate
 ```
 
-Use `target/release/baifai evolve gate --population target/proposal.json --json` to check a candidate generated with a separate `--out`. The release CLI checks the canonical digest, gene pins, conflicts and governance invariants. The candidate must match the signed ledger or reference it as its parent. The automatic route retains the existing trust roots and reviewed gene catalog. A new catalog needs executable probes. Key rotation requires separate review.
+The `baifai` command can't start a program, so it runs no checks and signs no population: `evolve gate`, `evolve sign-manifest`, `--auto-promote` and `--signing-key` are refused. [evolution/promote.bfc](../evolution/promote.bfc) does both, for a checkout only: `make promote ARGS='gate --population target/proposal.json'` checks a candidate made with a separate `--out`, and `sign-manifest`, `score` and `recombine` with `--signing-key FILE` sign one that has just passed. It keeps the key from the checks, accepts no saved approval, refuses another `evolution/gate.py` than the one it was built with, and `make promote-check` tries to get a signature past it. It checks the canonical digest, gene pins, conflicts and governance invariants. The candidate must match the signed ledger or reference it as its parent. The automatic route retains the existing trust roots and reviewed gene catalog. A new catalog needs executable probes. Key rotation requires separate review.
 
 1. Build twice using BAIFAI. Require byte equality, host agreement, compiler tests, receipt reconciliation, guest feature probes and OS checks. Require the expected verdict on every program in [proof_controls.json](../evolution/proof_controls.json): the strict gate must refuse those that trap or claim nothing and keep the sound proofs. Add the smallest program for each false proof found.
 2. Compile and test a probe for every selectable strain. Replay the two OS signature submissions, first-program histories, packed store and representation experiments. Check [budgets](../evolution/targets.json) against the guest size, instruction inventory, index and starter guide. The full schema and earlier human-language comparisons remain visible controls. The 500-token OS goal remains open.

@@ -2,7 +2,7 @@
 
 A freestanding single-core agent executive. The firmware loads `kernel8.img` directly at 0x80000. No Linux, C library, display or shell is needed. The scheduling policy, tagged messages, page ownership, fixed workers, recovery, transaction logic, replacement policy and native instruction encoder are BAIFAI. A small assembly layer handles boot, memory, timer and serial registers.
 
-**Runtime on the Pi** — The board boots Raspberry Pi firmware, a small AArch64 hardware shim and the native BAIFAI kernel. The OS has no Rust code or Rust runtime, no BAIFAI bytecode interpreter and no worker virtual machine. The Mac uses Rust tooling, a compiler host and a test VM during development. The emulator and Python serial client also stay on the Mac. No compiler executable or guest bytecode file is installed on the card.
+**Runtime on the Pi** — The board boots Raspberry Pi firmware, a small AArch64 hardware shim and the native BAIFAI kernel. The OS has no Rust code or Rust runtime, no BAIFAI bytecode interpreter and no worker virtual machine. The Mac has the `baifai` command and a test VM during development. The emulator and Python serial client also stay on the Mac. No compiler executable or guest bytecode file is installed on the card.
 
 **Qualification** — The image has run under AArch64 CPU emulation with simulated peripherals. Physical firmware, UART routing, caches and power-loss behavior need board qualification. Use an isolated Pi 3 Model B and a dedicated spare boot card. This experimental image accepts unauthenticated local serial traffic. Keep the port physically private.
 
@@ -40,7 +40,7 @@ If the Mac reports no port, check the USB connection and run `ls /dev/cu.*`. If 
 
 New builds include the MIT license in the ZIP. This changes the archive checksum. Use the tagged source above to reproduce the original published ZIP.
 
-From the repository root, use Rust with Cargo, Clang's AArch64 assembler, Make and Python 3.9+. The repository's own `native/elf_link.py` links the image. CI builds and emulates the image on pull requests to `main`.
+From the repository root, use Clang's AArch64 assembler, Make and Python 3.9+. The repository's own `native/elf_link.py` links the image. CI builds and emulates the image on pull requests to `main`.
 
 ```sh
 make os

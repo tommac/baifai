@@ -7,17 +7,17 @@ BAIFAI means *By AI, For AI*. The language gives agents a binary program, a grap
 ## Build
 
 ```sh
-make
+make start
 make rebuild
 make verify
 ```
 
-The default bootstrap starts with Rust and compares three compiler generations byte for byte. The second command runs two BAIFAI compilations without invoking the Rust source assembler. The third adds the archived compiler as an independent route to the current compiler and runs the conformance suite. The [build guide](docs/SELF_HOSTING.md) covers the remaining Rust dependencies.
+This needs a Mac with Apple silicon. The first command downloads the `baifai` command and the backend of the last release and checks their digests. The second compares three compiler generations byte for byte and builds the command twice with itself. The third adds the archived first compiler as another route to the current one and runs the checks. No Rust or C compiler takes part. See the [build guide](docs/SELF_HOSTING.md).
 
 ## Program an agent
 
-1. Query `baifai schema`. Emit flat SSA as `.bf2.json` or use the host's `.bfc` frontend for generic functions, recursive algebraic types, pipelines and collection operations. Both target a 62-opcode binary IR.
-2. Compile core JSON with `baifai self-build`. Use `--cross-check` for byte agreement with the host. Extract symbolic source with `baifai inspect MODULE.bf --source`. The shared `type_pool` eliminates repeated type trees.
+1. Query `baifai schema`. Emit flat SSA as `.bf2.json` or use the `.bfc` frontend for generic functions, recursive algebraic types, pipelines and collection operations. Both target a 65-opcode binary IR.
+2. Compile core JSON with `baifai self-build`. Use `--cross-check` for byte agreement with the second assembler. Extract symbolic source with `baifai inspect MODULE.bf --source`. The shared `type_pool` eliminates repeated type trees.
 3. For incomplete programs use `--allow-partial` and `baifai holes`. A reached hole records concrete register values. Submit proposed fills to `serve` through `eval_candidates`. Preserve the tests and named specifications. Apply the returned guarded transaction only if there is a winner.
 4. Check diagnostics with `baifai verify`. A bounded pass covers the reported cases. Use `baifai build-total` on source or `baifai check --strict-total` on a binary for the stronger gate. Verification metadata can be regenerated from source.
 5. Execute with `baifai run` under explicit capability, step and depth limits. For tracked sessions, `baifai evolve report` produces a local receipt. Replay signed evidence against the matching program before using it to assess a change.

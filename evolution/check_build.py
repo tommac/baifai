@@ -14,9 +14,8 @@ from evolution.check_code_library_feedback import (
     iteration_rows, self_test as self_test_code_library_feedback,
     validate as validate_code_library_feedback)
 
-# The Rust host while there is one: its audit wants the Rust files, and the audit of the command written in BAIFAI refuses them.
-CLI = next((p for p in (ROOT / "target/release/baifai",) if p.exists()), ROOT / "target/cli/baifai")
-FULL = ["--full"] * (CLI.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
+CLI = ROOT / "target/cli/baifai"
+FULL = ["--full"]  # without it the command only counts what is proven
 OUT = ROOT / "target/baifai/features"
 GUEST = OUT.parent / "rebuilt.bf"
 

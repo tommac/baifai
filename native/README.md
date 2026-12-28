@@ -3,8 +3,9 @@
 Build a position-independent library of pure BAIFAI functions or check the
 code embedded in the two Raspberry Pi images. The compiler and the
 [pass verification tools](../verification/README.md) are prerequisites for
-the full proof targets. Install Clang with AArch64 assembly support and the
-Rust toolchain's LLD and objcopy.
+the full proof targets. Install Clang with AArch64 assembly support.
+[elf_link.py](elf_link.py) links the images; it uses LLD and `llvm-objcopy`
+where they are installed.
 
 ```sh
 make native

@@ -175,7 +175,7 @@ def check(candidate, work):
         profiles[folder] = dict(strain=sid, **probe(folder, row["genes"], digest))
     command(sys.executable, "-B", "evolution/metrics.py")
     command(sys.executable, "-B", "evolution/test_forms.py")
-    command(sys.executable, "-B", "bench/os/packed.py")
+    command(sys.executable, "-B", "bench/without_rust.py", "bench/os/packed.py")  # a recorded script, which names the former Rust command
     require(json.loads((ROOT / "target/bench/os/packed.json").read_text()) ==
             json.loads((ROOT / "bench/os/packed-results.json").read_text()), "packed benchmark drift")
     metrics = json.loads(OUTPUT.read_text())

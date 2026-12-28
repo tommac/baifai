@@ -6,7 +6,7 @@ This is a small bare-metal scheduler with two periodic producers, a one-message 
 
 ## Run the experiment
 
-Run from the BAIFAI repository root with Cargo, the Rust toolchain's LLD and objcopy, Clang with an AArch64 assembler, and Python 3.9+. The build outputs land under `target/pi3/`. The optional CPU test uses Unicorn and may need permission to run JIT-compiled code.
+Run from the BAIFAI repository root with Clang's AArch64 assembler and Python 3.9+. The repository's own `native/elf_link.py` links the image. The build outputs land under `target/pi3/`. The optional CPU test uses Unicorn and may need permission to run JIT-compiled code.
 
 ```sh
 sh experiments/pi3/build.sh

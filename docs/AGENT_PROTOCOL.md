@@ -36,7 +36,7 @@ baifai self-build WIRE.bf2.json OUT.bf [--compiler PATH] [--cross-check]
 baifai serve
 ```
 
-Use [self-build](SELF_HOSTING.md) to compile core flat SSA on the BAIFAI VM. Use `assemble` for the host frontend, including `.bfc` or active gene extensions. `compact` prints a module as `.bfc` and reads that text again: a name or a program that `.bfc` can't write is refused with `E_SOURCE_IDENTITY`. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. What only a patch or an older version can leave in a module stands in it too, such as a block that no jump reaches or a name with a blank, and `assemble` refuses that: take it out first. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
+Use [self-build](SELF_HOSTING.md) to compile core flat SSA. Use `assemble` for the whole frontend, including `.bfc` or active gene extensions. `compact` prints a module as `.bfc` and reads that text again: a name or a program that `.bfc` can't write is refused with `E_SOURCE_IDENTITY`. `inspect --source` exports editable JSON with shared types and named calls. It reassembles the source to check program identity before returning it. What only a patch or an older version can leave in a module stands in it too, such as a block that no jump reaches or a name with a blank, and `assemble` refuses that: take it out first. Ambiguous recursive bindings can prevent recovery. Verification certificates and the total flag are omitted. Re-run the gate after editing.
 
 Use [evolve assess](EVOLUTION.md#review-a-feature-across-models) to compare the same change across model revisions. Read `missing_requirements` before applying a recommendation. The command leaves the signed population unchanged.
 
@@ -61,7 +61,7 @@ An option that could do nothing is refused, because its user counts on it: `--gu
 
 ### Replies of the command written in BAIFAI
 
-On a Mac with Apple silicon `make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program does, and with more to act on. The download for such a Mac has it from version 2.1.0 on. The Rust program, which other systems still have, does not know `--full`. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
+`make rebuild` builds `target/cli/baifai` from [toolchain/driver.bfc](../toolchain/driver.bfc) (`make zero` builds only that). When something is wrong, it answers with less than the Rust program of version 2.2.0 and earlier did, and with more to act on. The download for a Mac with Apple silicon has it from version 2.1.0 on, the one for Linux on x86-64 after 2.2.0. [tests/replies.txt](../tests/replies.txt) shows an answer of each kind; `make cli-check` tests them.
 
 #### Bounded replies
 
@@ -89,7 +89,7 @@ Proven functions are only counted then, so an empty `reports` or `verification` 
 
 `E_INTERNAL` with exit code 101 means that the compiler itself failed, for example because `--max-depth` was raised so far that endless recursion in a program under test fills the stack. It says nothing about the program. The message ends with the fault. The daemon answers the request with this error, keeps its workspaces and goes on. A fault while the command reads its input or prints its answer still ends it with code 3 and one line on standard error.
 
-A program that needs [more memory than allowed](SELF_HOSTING.md#driver-options) gets `E_RESOURCE` with exit code 1 instead, with the limit in `details`. The daemon answers such a request with this error and goes on. Only the daemon of the Rust program ends there, and workspaces that weren't saved are lost. A file that can't be written gives `E_IO` with exit code 1 and the reason, never a success; the daemon's workspaces are then as they were before the request.
+A program that needs [more memory than allowed](SELF_HOSTING.md#driver-options) gets `E_RESOURCE` with exit code 1 instead, with the limit in `details`. The daemon answers such a request with this error and goes on. The daemon of the Rust program of version 2.2.0 and earlier ended there, and workspaces that weren't saved were lost. A file that can't be written gives `E_IO` with exit code 1 and the reason, never a success; the daemon's workspaces are then as they were before the request.
 
 #### Pieces of source: `part` and `put`
 

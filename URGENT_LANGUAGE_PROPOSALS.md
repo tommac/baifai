@@ -100,7 +100,7 @@ Run from the repository root:
 
 ```bash
 # 1. Verify constitutional quarantine & signed population ledger remain intact
-./target/release/baifai evolve quarantine --json
+./target/cli/baifai evolve quarantine --json
 
 # 2. Inspect the cryptographically bound EvolutionReceipt & clustered backlog for world_sim.bf
 cat target/game/urgent_feedback.receipt.json

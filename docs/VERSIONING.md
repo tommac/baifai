@@ -1,5 +1,11 @@
 # BAIFAI — Versioning and Release Boundary
 
+## Next version
+
+- The command written in Rust is gone from this repository, with its source and tests. Its last version, 2.2.0, is the second command of the checks that compare two: `make cross` builds it from the tag outside the repository. [What went with it](SELF_HOSTING.md#what-went-with-the-rust-command) lists what the BAIFAI command can't do.
+- On Linux on x86-64, the download has the command written in BAIFAI. There are no more downloads for Intel Macs and for Linux on ARM64, because BAIFAI has no backend for them. Version 2.2.0 is their last.
+- A build of BAIFAI starts from the command and the backend of the last release (`make start`), on a Mac with Apple silicon.
+
 ## Version 2.2.0
 
 - Mistakes that earlier versions passed over in silence are refused, by both commands and with the same messages ([guide](GUIDE.md)): results that nobody uses, declarations behind a `;`, doubled clauses and fields, names that already have a meaning, a measure `~` on a function that doesn't call itself. A source that relied on one of these needs a change.

@@ -3,6 +3,7 @@ import os
 import copy
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -114,13 +115,14 @@ class GateTests(unittest.TestCase):
             pop = work / "evolution/population.json"
             pop.write_text(json.dumps(self.live))
             before = pop.read_bytes()
-            (work / "empty").mkdir()
+            # Real receipts, so that the command reaches its promotion check: it reads an empty folder as a file and stops earlier.
+            shutil.copytree(ROOT / "evolution/epochs/epoch-002/receipts", work / "receipts")
             subprocess.run([CLI, "evolve", "keygen", "--out", "test.key.json"],
                            cwd=work, check=True, capture_output=True)
             key = ["--signing-key", "test.key.json"]
             for args in (["sign-manifest", *key, "--register-trusted-root"],
-                         ["score", "--receipts", "empty", "--auto-promote"],
-                         ["score", "--receipts", "empty", *key], ["recombine", *key]):
+                         ["score", "--receipts", "receipts", "--auto-promote"],
+                         ["score", "--receipts", "receipts", *key], ["recombine", *key]):
                 p = subprocess.run([CLI, "evolve", *args, "--json"], cwd=work, capture_output=True)
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn(b"E_EVOLUTION_GATE", p.stdout, p.stdout)

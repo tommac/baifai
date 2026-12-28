@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PAIRS = HERE / "pairs"
-BAIFAI = os.environ.get("BAIFAI", str(HERE.parents[1] / "target/release/baifai"))
+BAIFAI = os.environ.get("BAIFAI", str(HERE.parents[1] / "target/cli/baifai"))
 NAMES = sorted(f.stem for f in PAIRS.glob("*.bfc"))
 BROKEN = {"markdown_outline"}  # does not compile
 

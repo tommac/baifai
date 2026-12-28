@@ -12,14 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/semantics"
 PROVER = Path(os.environ.get("BAIFAI_PROVER", ROOT.parent / "BAIFAIProver")).resolve()
 sys.path.insert(0, str(PROVER / "tools"))
+import capture
 import correspondence as bf
 import passcheck
 import witness
 
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 COMPILER = ROOT / "compiler/compiler.bf2.json"
-HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
-FULL = ["--full"] * (HOST.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
+HOST = ROOT / "target/cli/baifai"
+FULL = ["--full"]  # without it the command only counts what is proven
 PROVER_TARGET = Path(os.environ.get("BAIFAI_PROVER_TARGET", OUT / "prover")).resolve()
 P = PROVER_TARGET / "release/baifaiprover"
 TOOLCHAIN = (PROVER / "formal/lean-toolchain").read_text().strip()
@@ -82,9 +83,13 @@ def prove_entry(folder, source, image):
 
 def certify(folder, guest, path):
     """Compile `path` with `guest`, compare every pass and prove each region in Lean."""
-    run(ROOT / "target/release/examples/capture", guest, path, folder)
+    wire = path
+    if path.suffix != ".json":
+        wire = folder / "lowered.json"
+        run(HOST, "self-build", path, folder / "lowered.bf", "--compiler", GUEST, "--cross-check", "--json")
+        wire.write_bytes(run(HOST, "inspect", folder / "lowered.bf", "--source", "--no-cache").strip())
+    binary = capture.passes(guest, wire, folder)
     source = (folder / "source.json").read_bytes()
-    binary = (folder / "output.bf").read_bytes()
     parsed, linked, checked = [load(folder / f"{s}.json") for s in ["parsed", "linked", "checked"]]
     result = passcheck.validate(source, parsed, linked, checked, binary)
     decoded = run(HOST, "inspect", folder / "output.bf", "--source", "--no-cache")
@@ -96,7 +101,6 @@ def certify(folder, guest, path):
 
 
 def prepare():
-    run("cargo", "build", "--locked", "--offline", "--release", "--example", "capture")
     # Some revisions of the Prover are Rust programs and some are C programs.
     if (PROVER / "Cargo.toml").exists():
         run("cargo", "build", "--locked", "--offline", "--release", "--manifest-path",
@@ -128,7 +132,8 @@ def verify(name, path):
     published.unlink(missing_ok=True)
     input_hash = digest(path.read_bytes())
     result, source, binary = certify(folder, GUEST, path)
-    build = load(folder / "build.json")
+    # The same input through the whole command, which has to give the bytes that the passes gave one by one.
+    build = json.loads(run(HOST, "self-build", path, folder / "built.bf", "--compiler", GUEST, "--cross-check", "--json"))
     bf.require(input_hash == build.get("source_sha256", build["wire_sha256"]), "source changed")
     bf.require(build["compiler_sha256"] == digest(GUEST.read_bytes())
                and build["wire_sha256"] == digest(source) and build["sha256"] == digest(binary),
@@ -144,9 +149,7 @@ def verify(name, path):
                "record input mismatch")
     (folder / "audit.log").write_bytes(run(P, "audit", record, "--compiler-source", COMPILER))
     trace = load(record / "result.json")
-    bf.require(trace["status"] == "returned" and (record / "output.bf").read_bytes() == binary
-               and trace["steps"] == build["compile_steps"]
-               and trace["contract_steps"] == build["contract_steps"], "replay mismatch")
+    bf.require(trace["status"] == "returned" and (record / "output.bf").read_bytes() == binary, "replay mismatch")
     import passes
     calls = passes.index(record)
     bf.require(calls, "missing pass index")

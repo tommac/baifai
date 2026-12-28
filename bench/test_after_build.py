@@ -1,13 +1,16 @@
 """History and apples-to-apples comparison checks for the rebuild hook."""
 import contextlib
+import importlib.util
 import io
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import after_build as build
 from scorecard import compare, controls
+import without_rust
 
 
 class Comparisons(unittest.TestCase):
@@ -46,6 +49,21 @@ class Comparisons(unittest.TestCase):
         self.assertNotEqual(original["first"], other["first"])
         self.assertNotEqual(original["dictionary"], other["dictionary"])
         self.assertEqual(original["os"], other["os"])
+
+
+class WithoutRust(unittest.TestCase):
+    def test_every_recorded_script_gets_the_other_command(self):
+        def commands(module):
+            return [value for value in vars(module).values() if value in (without_rust.RUST, without_rust.PURE)]
+        for script in ("first", "pilot", "os/replay", "verified/replay"):
+            path = without_rust.ROOT / "bench" / f"{script}.py"
+            spec = importlib.util.spec_from_file_location("recorded_" + script.replace("/", "_"), path)
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "path", [str(path.parent), *sys.path]):
+                spec.loader.exec_module(module)
+            self.assertEqual(commands(module), [without_rust.RUST], script)
+            without_rust.replace([module])
+            self.assertEqual(commands(module), [without_rust.PURE], script)
 
 
 class History(unittest.TestCase):

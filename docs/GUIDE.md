@@ -52,7 +52,7 @@ If `baifai` is missing, this unpacks it as `baifai/bin/baifai` on macOS or Linux
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
 ```
 
-In a checkout of the repository `make rebuild` builds it: `target/cli/baifai` on a Mac with Apple silicon, else `target/release/baifai`.
+In a checkout of the repository `make start` and `make rebuild` build it, on a Mac with Apple silicon: `target/cli/baifai`.
 
 - Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it. If something is `omitted`, `--full` shows it.
 - `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.

@@ -12,6 +12,9 @@ from check_build import CLI, GUEST, ROOT, require
 
 sys.path.insert(0, str(ROOT / "bench"))
 import first
+import without_rust
+
+without_rust.replace((first,))  # the recorded script names the former Rust command
 
 HERE = ROOT / "evolution"
 LIMITS = json.loads((HERE / "targets.json").read_text())
@@ -94,7 +97,7 @@ def measure():
     metrics, cold = measure_core()
     # Recompile both unedited signature submissions, invoke the independent OS
     # oracle and reproduce both tokenizer reports and evolve compare scoring.
-    subprocess.run([sys.executable, "-B", "bench/os/followup.py"], cwd=ROOT,
+    subprocess.run([sys.executable, "-B", "bench/without_rust.py", "bench/os/followup.py"], cwd=ROOT,
                    check=True, stdout=sys.stderr)
     totals = read_os(json.loads((ROOT / "target/bench/os/signature-trial/results.json").read_text()))
     metrics["os"] = mean(totals.values())

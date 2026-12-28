@@ -8,7 +8,7 @@ For tools, start with [the discovery index](discovery.json) or `baifai schema --
 
 ## Audience and status
 
-The primary artifact is a content-addressed `.bf` v2 binary module. Agents can compile core flat SSA with the [BAIFAI compiler](../compiler/compiler.bf2.json) or use the Rust host for compact `.bfc` lowering, patches, formal verification and evolution. Run `make` from the repository root to bootstrap the compiler. See [self-hosting](SELF_HOSTING.md) for the build contract and proof coverage.
+The primary artifact is a content-addressed `.bf` v2 binary module. Agents can compile core flat SSA with the [BAIFAI compiler](../compiler/compiler.bf2.json) and use the `baifai` command, also written in BAIFAI, for compact `.bfc` lowering, patches, formal verification and evolution. Run `make start` and `make rebuild` from the repository root to build both. See [self-hosting](SELF_HOSTING.md) for the build contract and proof coverage.
 
 The following keywords are normative: MUST, MUST NOT, SHOULD, MAY.
 
@@ -26,7 +26,7 @@ Read or query artifacts in this order:
 1. `docs/LANGUAGE.md`: structural types, Flat-SSA blocks, opcodes, terminators, dominance, effects, totality (`dec` / `diverge`), typed holes, verification conditions, and runtime failure witnesses.
 2. `docs/BINARY.md`: `.bf` v2 48-byte container, deduplicated type/constant pools, sorted 32-byte `NodeId` table, alias directory, certificates, and alpha-invariant SCC content hashing.
 3. `docs/AGENT_PROTOCOL.md`: CLI commands, `.bf2.json` wire tuples, hole synthesis briefs, commuting CAS patches (`upsert`, `fill_hole`, `patch_block`), `commit`, and `serve` JSON-RPC speculative tournaments.
-4. `docs/IMPLEMENTATION.md`: Rust crate architecture and procedures for extending BAIFAI 2.0.
+4. `docs/IMPLEMENTATION.md`: the parts of the command and procedures for extending BAIFAI 2.0.
 5. `docs/VERSIONING.md`: compatibility rules and the version-2 feature boundary.
 6. `docs/EVOLUTION.md`: Safety-Clamped Thompson Sampling, Gene Capsules, Horizontal Gene Transfer, anti-Sybil scoring, and GitHub CI workflows.
 7. `schemas/module.schema.json`: `.bf2.json` wire module validation.

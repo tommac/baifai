@@ -84,6 +84,6 @@ unlinks an existing socket. systemd manages its runtime directory.
 
 The existing verification records cover 11 pure policy functions. They do
 not establish correctness of this backend, service loop, C primitives,
-protocol handling, TLS or the application behind the proxy. The independent
-Rust development verifier, Go-hosted bootstrap and optional Go listener and
+protocol handling, TLS or the application behind the proxy. The verifier,
+Go-hosted bootstrap and optional Go listener and
 stdio tools remain separate from the production executable.

@@ -18,7 +18,7 @@ from oracle import cases
 from pi3.backend import lower
 from pi3.runtime import check_image
 
-CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+CLI = ROOT / "target/cli/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 OUT = ROOT / "target/os"
 

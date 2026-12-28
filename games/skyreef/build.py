@@ -7,7 +7,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "target/skyreef"
-CLI = ROOT / "target/release/baifai"
+CLI = ROOT / "target/cli/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 RAY = ROOT / "examples/raytracer.wire.json"
 IMPORTS = {
