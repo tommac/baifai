@@ -63,6 +63,7 @@ def main():
         "complete": False,
         "valid": [],
         "invalid": [],
+        "multi": {},
         "driver": [],
     }
     failures = []
@@ -120,12 +121,40 @@ def main():
             failures.append(name)
             print(f"FAIL differential rejection {name}: {record}")
 
+    multi_dir = args.out / "multi"
+    multi_dir.mkdir(exist_ok=True)
+    multi_names = ["arithmetic", "logical"]
+    multi_build = execute([args.compiler, "-S"] +
+                          [ROOT / "tests" / "cc" / (name + ".c") for name in multi_names],
+                          cwd=multi_dir)
+    multi_pass = multi_build.returncode == 0
+    multi_results = {}
+    for name in multi_names:
+        assembly = multi_dir / (name + ".s")
+        executable = multi_dir / name
+        build = execute([args.oracle, assembly, "-o", executable]) if assembly.is_file() else None
+        if build is None or build.returncode != 0:
+            multi_pass = False
+            multi_results[name] = "missing or invalid assembly"
+            continue
+        actual = observation(execute([executable], timeout=30))
+        expected = next(x["oracle"] for x in report["valid"] if x["name"] == name + ".c")
+        multi_results[name] = actual
+        multi_pass = multi_pass and actual == expected
+    report["multi"] = {"status": multi_build.returncode, "results": multi_results, "pass": multi_pass}
+    if multi_pass:
+        print("PASS driver multiple inputs")
+    else:
+        failures.append("multiple-inputs")
+        print(f"FAIL driver multiple inputs: {report['multi']}")
+
     driver_cases = [
         ("version", ["--version"], 0, "compatibility target Clang 23.1.8"),
         ("help", ["--help"], 0, "usage: bfclang"),
         ("dumpmachine", ["-dumpmachine"], 0, "arm64-apple-darwin"),
         ("reject-object-mode", ["-c", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unsupported.o"], 1, "not implemented"),
         ("reject-unknown-option", ["-S", "-funknown", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unknown.s"], 1, "unsupported option"),
+        ("reject-multiple-output", ["-S", ROOT / "tests" / "cc" / "arithmetic.c", ROOT / "tests" / "cc" / "logical.c", "-o", args.out / "multiple.s"], 1, "multiple inputs"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
