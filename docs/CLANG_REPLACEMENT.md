@@ -58,12 +58,16 @@ while `-MQ` and implicit targets use Clang's Make target escaping. Dependency
 filenames use Clang's distinct Make filename escaping, including spaces, `#`,
 `$`, and backslashes immediately before spaces. Rules use Clang's 75-column
 wrapping threshold, continuation indentation, and separate target/dependency
-column accounting. The scanner walks direct quoted
-includes recursively relative to each containing file, with depth-first
+column accounting. Joined and separate `-I DIR` and `-isystem DIR` select
+header search directories. Quoted literal includes try the containing file's
+directory first; angled literal includes do not. Both then search all `-I`
+directories before all `-isystem` directories, regardless of option order.
+Quoted and angled includes are walked recursively with depth-first
 first-discovery ordering, duplicate suppression, cycle rejection, and a
-200-level nesting guard. It ignores comments and string literals. It rejects
-macro includes, angled includes, `include_next`, and conditional directives
-instead of silently misprocessing them. During `-S`, `-MD` and `-MMD` also emit
+200-level nesting guard. `-MM` and `-MMD` omit headers reached through system
+directories, while `-M` and `-MD` retain them. The scanner ignores comments and
+string literals. It rejects macro includes, `include_next`, and conditional
+directives instead of silently misprocessing them. During `-S`, `-MD` and `-MMD` also emit
 dependency sidecars while retaining assembly output. Default sidecars replace
 the assembly output's final extension with `.d`, preserving an explicit output
 directory. Without `-o`, the implicit basename assembly output places the
@@ -73,8 +77,8 @@ For `-M` and `-MM`, `-o` selects only the output file, not the target. Multiple
 inputs are supported. Sidecar combinations with `-fsyntax-only`, `-M`, or `-MM`,
 and sidecar options without a supported primary mode, are explicitly rejected.
 Macro expansion, conditional evaluation, include guards, `#pragma once`
-semantics, include search paths, angled/system headers, path canonicalization,
-and the other dependency options remain pending.
+semantics, framework and built-in search paths, path canonicalization, and the
+other dependency options remain pending.
 Primary compilation still lacks a preprocessor, so sources whose assembly
 requires include processing are not yet accepted. This is not Phase 2
 preprocessor completion. The development oracle is

@@ -203,6 +203,12 @@ def main():
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
         'const char *text = "#include \\"bad3.h\\"";\n')
     (dep_dir / "missing.c").write_text('#include "missing.h"\n')
+    (dep_dir / "missing-angle.c").write_text('#include <absent.h>\n')
+    (dep_dir / "search.c").write_text('#include <choice.h>\n#include "quoted.h"\n')
+    for directory in ("user", "system"):
+        (dep_dir / directory).mkdir(exist_ok=True)
+        for header in ("choice.h", "quoted.h"):
+            (dep_dir / directory / header).write_text("")
     (dep_dir / "a b#$c.c").write_text("int special(void) { return 0; }\n")
     wrap_headers = [
         "headers/first-component-with-a-long-name.h",
@@ -228,6 +234,12 @@ def main():
         ("escaped-default", ["-M", "a b#$c.c"], None),
         ("dependency-wrapping", ["-M", "wrap.c"], None),
         ("target-wrapping", ["-M", "-MT", "a" * 40, "-MQ", "b" * 40, "plain.c"], None),
+        ("I-joined", ["-M", "-Iuser", "search.c"], None),
+        ("I-separate", ["-M", "-I", "user", "search.c"], None),
+        ("I-trailing-slash", ["-M", "-I", "user/", "search.c"], None),
+        ("system-M", ["-M", "-isystem", "system", "search.c"], None),
+        ("system-MM", ["-MM", "-isystem", "system", "search.c"], None),
+        ("search-precedence", ["-M", "-isystem", "system", "-I", "user", "search.c"], None),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -610,6 +622,9 @@ def main():
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-MT-missing", ["-M", dep_dir / "plain.c", "-MT"], 1, "missing argument"),
         ("reject-MQ-missing", ["-M", dep_dir / "plain.c", "-MQ"], 1, "missing argument"),
+        ("reject-I-missing", ["-M", dep_dir / "plain.c", "-I"], 1, "missing argument"),
+        ("reject-isystem-missing", ["-M", dep_dir / "plain.c", "-isystem"], 1, "missing argument"),
+        ("reject-missing-angled", ["-M", dep_dir / "missing-angle.c"], 1, "file not found"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
