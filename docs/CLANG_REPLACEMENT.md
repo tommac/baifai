@@ -49,6 +49,11 @@ output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
 `-fsyntax-only` checks one or more C/C++ inputs without emitting files and takes
 precedence over `-S` in either option order; `-o` is accepted but unused in this
 mode. Diagnostic wording and unused-option warnings are not yet fully matched.
+`--` ends option processing for inputs, config selection, target selection, and
+information modes, allowing option-like filenames without changing driver state.
+This follows the pinned remaining-arguments definition and input translation;
+Apple Clang 21 rejects these names, so these checks are source-derived and must
+still run against the pinned target before release.
 Nested `@response-file` expansion supports whitespace, quotes, backslash escapes,
 and empty arguments; malformed input and nesting beyond 16 levels are errors.
 Explicit `--config=FILE` reads and expands configuration options before ordinary

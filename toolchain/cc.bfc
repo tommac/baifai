@@ -815,9 +815,11 @@ fn driver_version_major(S)->S:
     (match (str_slice $0 0 (@driver_version_dot_from b 0)) ((_) "") ((s) s)))
 fn driver_target_from([S] I S)->S ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) $2
-    (match (@driver_option_value (get_or $0 $1 "") "--target=")
-      ((_) (@driver_target_from $0 (sadd $1 1) $2))
-      ((target) (@driver_target_from $0 (sadd $1 1) target))))
+    (let ((a (get_or $0 $1 "")))
+      (if (== a "--") $2
+        (match (@driver_option_value a "--target=")
+          ((_) (@driver_target_from $0 (sadd $1 1) $2))
+          ((target) (@driver_target_from $0 (sadd $1 1) target))))))
 fn driver_target([S])->S:(@driver_target_from $0 0 "arm64-apple-darwin")
 fn driver_target_supported(S)->B:
   (let ((base "arm64-apple-darwin") (n (str_len "arm64-apple-darwin")))
@@ -842,17 +844,21 @@ fn driver_default_config([S] S)->RStrings eff(fs.read diverge):
 fn driver_option_value(S S)->O<S>:
   (let ((n (str_len $1)))
     (if (== (str_slice $0 0 n) (some O<S> $1)) (str_slice $0 n (str_len $0)) none))
+fn driver_config_tail([S] I [S])->[S] ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) $2
+    (@driver_config_tail $0 (sadd $1 1) (list_push $2 (get_or $0 $1 ""))))
 fn driver_config_from([S] I [S] [S] B S S)->R<S,DConfig> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) (ok (tup $2 $3 $4 $5 $6))
     (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
-      (if (== a "--no-default-config") (@driver_config_from $0 n $2 $3 true $5 $6)
-        (match (@driver_option_value a "--config=")
-          ((_) (match (@driver_option_value a "--config-user-dir=")
-            ((_) (match (@driver_option_value a "--config-system-dir=")
-              ((_) (@driver_config_from $0 n (list_push $2 a) $3 $4 $5 $6))
-              ((dir) (@driver_config_from $0 n $2 $3 $4 $5 dir))))
-            ((dir) (@driver_config_from $0 n $2 $3 $4 dir $6))))
-          ((path) (@driver_config_from $0 n $2 (list_push $3 path) $4 $5 $6))))))
+      (if (== a "--") (ok (tup (@driver_config_tail $0 n (list_push $2 a)) $3 $4 $5 $6))
+        (if (== a "--no-default-config") (@driver_config_from $0 n $2 $3 true $5 $6)
+          (match (@driver_option_value a "--config=")
+            ((_) (match (@driver_option_value a "--config-user-dir=")
+              ((_) (match (@driver_option_value a "--config-system-dir=")
+                ((_) (@driver_config_from $0 n (list_push $2 a) $3 $4 $5 $6))
+                ((dir) (@driver_config_from $0 n $2 $3 $4 $5 dir))))
+              ((dir) (@driver_config_from $0 n $2 $3 $4 dir $6))))
+            ((path) (@driver_config_from $0 n $2 (list_push $3 path) $4 $5 $6)))))))
 fn driver_config_explicit(S [S])->RStrings eff(fs.read diverge):
   (if (== $0 "") (err "empty configuration file name")
     (if (!= (@driver_dir $0) "") (@driver_config_file $0)
@@ -874,19 +880,26 @@ fn driver_config_apply(S [S])->RStrings eff(fs.read diverge):
           ((explicit) (ok (@args_append defaults (@args_append explicit (.0 c)))))))))))
 fn driver_info_from([S] I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) 0
-    (case (get_or $0 $1 "")
-      (("--help" "-help") 1)
-      ("--version" 2)
-      ("-dumpmachine" 3)
-      (_ (@driver_info_from $0 (sadd $1 1)))))
+    (let ((a (get_or $0 $1 "")))
+      (if (== a "--") 0
+        (case a
+          (("--help" "-help") 1)
+          ("--version" 2)
+          ("-dumpmachine" 3)
+          (_ (@driver_info_from $0 (sadd $1 1)))))))
 
+fn driver_plan([S] S S I)->R<S,DPlan>:
+  (if (== (list_len $0) 0) (err "no input files")
+    (if (== $3 0) (err "only '-S' and '-fsyntax-only' compilation are currently implemented")
+      (if (& (== $3 1) (& (!= $2 "") (> (list_len $0) 1))) (err "cannot specify '-o' with multiple inputs") (ok (tup $0 $1 $2 $3)))))
+fn driver_parse_tail([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5)
+    (@driver_parse_tail $0 (sadd $1 1) (list_push $2 (get_or $0 $1 "")) $3 $4 $5))
 fn driver_parse_from([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
-  (if (>= $1 (list_len $0))
-    (if (== (list_len $2) 0) (err "no input files")
-      (if (== $5 0) (err "only '-S' and '-fsyntax-only' compilation are currently implemented")
-        (if (& (== $5 1) (& (!= $4 "") (> (list_len $2) 1))) (err "cannot specify '-o' with multiple inputs") (ok (tup $2 $3 $4 $5)))))
+  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5)
     (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
-      (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (if (< $5 2) 1 $5))
+      (if (== a "--") (@driver_parse_tail $0 n $2 $3 $4 $5)
+        (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (if (< $5 2) 1 $5))
         (if (== a "-fsyntax-only") (@driver_parse_from $0 n $2 $3 $4 2)
         (if (== a "-o")
           (if (>= n (list_len $0)) (err "missing argument after '-o'")
@@ -898,7 +911,7 @@ fn driver_parse_from([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (&
               (@driver_parse_from $0 n $2 $3 $4 $5)
               (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
                 (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
-                  (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5))))))))))
+                  (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5)))))))))))
 
 fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 (list_new S) "" "" 0)
 fn suffix(S S)->B:(let ((n (str_len $0)) (m (str_len $1))) (if (< n m) false (== (str_slice $0 (ssub n m) n) (some O<S> $1))))
@@ -944,6 +957,7 @@ test driver_information_modes:(do
   (assert (== (@driver_info_from (list S "x.c" "--version") 0) 2))
   (assert (== (@driver_info_from (list S "--help") 0) 1))
   (assert (== (@driver_info_from (list S "-dumpmachine") 0) 3))
+  (assert (== (@driver_info_from (list S "--" "--help") 0) 0))
   (assert (== (@driver_info_from (list S "-S" "x.c") 0) 0)))
 test driver_options:(do
   (assert (== (@driver_parse (list S "-S" "-x" "c++" "sample.input" "-o" "sample.s")) (ok R<S,DPlan> (tup (list S "sample.input") "c++" "sample.s" 1))))
@@ -951,6 +965,7 @@ test driver_options:(do
   (assert (== (@driver_parse (list S "-S" "a.c" "b.cpp")) (ok R<S,DPlan> (tup (list S "a.c" "b.cpp") "" "" 1))))
   (assert (== (@driver_parse (list S "-fsyntax-only" "-S" "a.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c") "" "unused.s" 2))))
   (assert (== (@driver_parse (list S "-S" "-fsyntax-only" "a.c" "b.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c" "b.c") "" "unused.s" 2))))
+  (assert (== (@driver_parse (list S "-S" "--" "-input.c" "--version")) (ok R<S,DPlan> (tup (list S "-input.c" "--version") "" "" 1))))
   (assert (match (@driver_parse (list S "-S" "a.c" "b.c" "-o" "x.s")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-S")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-c" "x.c")) ((_) true) ((_) false)))
@@ -970,8 +985,12 @@ test driver_config_path_rules:(do
   (assert (== (@driver_option_value "--config" "--config=") (none O<S>)))
   (assert (== (@driver_config_paths (@driver_config_dirs "user" "system/" "/bin/clang") "a.cfg")
     (list S "user/a.cfg" "system/a.cfg" "/bin/a.cfg"))))
+test driver_config_terminator:(assert (==
+  (@driver_config_from (list S "--config=actual.cfg" "--" "--config=ignored.cfg" "--no-default-config") 0 (list_new S) (list_new S) false "" "")
+  (ok R<S,DConfig> (tup (list S "--" "--config=ignored.cfg" "--no-default-config") (list S "actual.cfg") false "" ""))))
 test driver_targets:(do
   (assert (== (@driver_target (list S "--target=arm64-apple-darwin23.6.0" "--target=arm64-apple-darwin")) "arm64-apple-darwin"))
+  (assert (== (@driver_target (list S "--" "--target=x86_64-unknown-linux-gnu")) "arm64-apple-darwin"))
   (assert (@driver_target_supported "arm64-apple-darwin23.6.0"))
   (assert (@driver_target_supported "arm64-apple-darwin23"))
   (assert (== (@driver_target_supported "x86_64-unknown-linux-gnu") false))

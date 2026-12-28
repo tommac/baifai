@@ -66,6 +66,7 @@ def main():
         "invalid": [],
         "multi": {},
         "syntax_only": [],
+        "end_options": [],
         "response": {},
         "config": {},
         "config_search": {},
@@ -180,6 +181,47 @@ def main():
             print(f"FAIL syntax-only {name}: {record}")
     if all(x["pass"] for x in report["syntax_only"]):
         print("PASS driver syntax-only modes, precedence, and no-output behavior")
+
+    end_dir = args.out / "end-options"
+    end_dir.mkdir(exist_ok=True)
+    end_cases = [
+        ("dash-source", "-source.c", False),
+        ("config-filename", "--config=ignored.cfg", True),
+        ("target-filename", "--target=x86_64-unknown-linux-gnu", True),
+        ("version-filename", "--version", True),
+    ]
+    expected_end = next(x["oracle"] for x in report["valid"] if x["name"] == "arithmetic.c")
+    for name, filename, explicit_c in end_cases:
+        source = end_dir / filename
+        source.write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+        oracle_s = end_dir / (name + "-oracle.s")
+        candidate_s = end_dir / (name + "-candidate.s")
+        oracle_s.unlink(missing_ok=True)
+        candidate_s.unlink(missing_ok=True)
+        language = ["-x", "c"] if explicit_c else []
+        oracle_build = execute([args.oracle, "-S", *language, "-o", oracle_s, "--", filename], cwd=end_dir)
+        candidate_build = execute([args.compiler, "-S", *language, "-o", candidate_s, "--", filename], cwd=end_dir)
+        end_pass = candidate_build.returncode == 0
+        record = {"name": name, "oracle_build": oracle_build.returncode,
+                  "oracle_matches": oracle_build.returncode == candidate_build.returncode,
+                  "candidate_build": candidate_build.returncode,
+                  "oracle_diagnostic": text(oracle_build.stdout + oracle_build.stderr),
+                  "candidate_diagnostic": text(candidate_build.stdout + candidate_build.stderr)}
+        if end_pass:
+            executable = end_dir / name
+            link = execute([args.oracle, candidate_s, "-o", executable])
+            end_pass = link.returncode == 0
+            if end_pass:
+                actual = observation(execute([executable], timeout=30))
+                record["execution"] = actual
+                end_pass = actual == expected_end
+        record["pass"] = end_pass
+        report["end_options"].append(record)
+        if not end_pass:
+            failures.append("end-options-" + name)
+            print(f"FAIL end-of-options {name}: {record}")
+    if all(x["pass"] for x in report["end_options"]):
+        print("PASS source-derived driver end-of-options and option-like filenames")
 
     response_dir = args.out / "response"
     response_dir.mkdir(exist_ok=True)
