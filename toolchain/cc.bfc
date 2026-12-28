@@ -734,7 +734,8 @@ fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) f
 
 ; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
 type DPlan = (* [S] S S)
-type DConfig = (* [S] [S])
+type DConfig = (* [S] [S] B)
+type DConfigFile = (* B [S])
 type RStrings = (+ S [S])
 fn response_emit([S] Bytes B)->RStrings:
   (if (== $2 false) (ok $0)
@@ -776,28 +777,52 @@ fn driver_expand_from([S] I I [S])->RStrings eff(fs.read diverge):
         (@driver_expand_from $0 (sadd $1 1) $2 (list_push $3 a)))))
 fn arg_push([S] S)->[S]:(list_push $0 $1)
 fn args_append([S] [S])->[S]:(fold $1 $0 @arg_push)
+fn driver_config_data(Bytes)->RStrings eff(fs.read diverge):
+  (match (@response_parse $0)
+    ((e) (err e))
+    ((tokens) (@driver_expand_from tokens 0 0 (list_new S))))
 fn driver_config_file(S)->RStrings eff(fs.read diverge):
   (if (== $0 "") (err "empty configuration file name")
     (match (fs_read $0)
       ((_) (err (str_concat "cannot read configuration file '" (str_concat $0 "'"))))
-      ((b) (match (@response_parse b)
+      ((b) (@driver_config_data b))))
+fn driver_config_first([S] I)->R<S,DConfigFile> eff(fs.read diverge):
+  (if (>= $1 (list_len $0)) (ok (tup false (list_new S)))
+    (match (fs_read (get_or $0 $1 ""))
+      ((_) (@driver_config_first $0 (sadd $1 1)))
+      ((b) (match (@driver_config_data b)
         ((e) (err e))
-        ((tokens) (@driver_expand_from tokens 0 0 (list_new S)))))))
-fn driver_config_from([S] I [S] [S])->R<S,DConfig> eff(fs.read diverge):
-  (if (>= $1 (list_len $0)) (ok (tup $2 $3))
+        ((options) (ok (tup true options)))))))
+fn driver_dir_from(Bytes I I)->S ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0)) (@txt $0 0 $2)
+    (let ((n (sadd $1 1)) (c (@at $0 $1)))
+      (@driver_dir_from $0 n (if (| (== c 47) (== c 92)) n $2))))
+fn driver_dir(S)->S:(@driver_dir_from (str_to_bytes $0) 0 0)
+fn driver_default_config(S)->RStrings eff(fs.read diverge):
+  (let ((dir (@driver_dir $0)))
+    (if (== dir "") (ok (list_new S))
+      (let ((first (@driver_config_first (list S (str_concat dir "arm64-apple-darwin-clang.cfg")) 0)?))
+        (if (.0 first) (ok (.1 first))
+          (let ((mode (@driver_config_first (list S (str_concat dir "clang.cfg")) 0)?)
+                (target (@driver_config_first (list S (str_concat dir "arm64-apple-darwin.cfg")) 0)?))
+            (ok (@args_append (.1 mode) (.1 target))))))))
+fn driver_config_from([S] I [S] [S] B)->R<S,DConfig> eff(fs.read diverge):
+  (if (>= $1 (list_len $0)) (ok (tup $2 $3 $4))
     (let ((a (get_or $0 $1 "")))
-      (if (== a "--no-default-config") (@driver_config_from $0 (sadd $1 1) $2 $3)
+      (if (== a "--no-default-config") (@driver_config_from $0 (sadd $1 1) $2 $3 true)
         (if (== (str_slice a 0 9) (some O<S> "--config="))
           (match (str_slice a 9 (str_len a))
             ((_) (err "invalid configuration file name"))
             ((path) (match (@driver_config_file path)
               ((e) (err e))
-              ((options) (@driver_config_from $0 (sadd $1 1) $2 (@args_append $3 options))))))
-          (@driver_config_from $0 (sadd $1 1) (list_push $2 a) $3)))))
-fn driver_config_apply([S])->RStrings eff(fs.read diverge):
-  (match (@driver_config_from $0 0 (list_new S) (list_new S))
+              ((options) (@driver_config_from $0 (sadd $1 1) $2 (@args_append $3 options) $4)))))
+          (@driver_config_from $0 (sadd $1 1) (list_push $2 a) $3 $4)))))
+fn driver_config_apply(S [S])->RStrings eff(fs.read diverge):
+  (match (@driver_config_from $1 0 (list_new S) (list_new S) false)
     ((e) (err e))
-    ((c) (ok (@args_append (.1 c) (.0 c)))))
+    ((c) (match (if (.2 c) (ok RStrings (list_new S)) (@driver_default_config $0))
+      ((e) (err e))
+      ((defaults) (ok (@args_append defaults (@args_append (.1 c) (.0 c))))))))
 fn driver_info_from([S] I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) 0
     (case (get_or $0 $1 "")
@@ -878,6 +903,12 @@ test driver_output_names:(do
   (assert (== (@driver_output_name "a.test.cpp") "a.test.s"))
   (assert (== (@driver_output_name "dir.with.dot/a") "a.s"))
   (assert (== (@driver_output_name "dir\\win.cc") "win.s")))
+test driver_config_paths:(do
+  (assert (== (@driver_dir "bin/clang") "bin/"))
+  (assert (== (@driver_dir "/bin/clang") "/bin/"))
+  (assert (== (@driver_dir "clang") ""))
+  (assert (== (@driver_dir "dir\\clang") "dir\\"))
+  (assert (== (@args_append (list S "a" "b") (list S "c")) (list S "a" "b" "c"))))
 test driver_languages:(do
   (assert (== (@driver_language "x.c" "") (ok R<S,B> false)))
   (assert (== (@driver_language "x.cpp" "") (ok R<S,B> true)))
@@ -917,6 +948,6 @@ fn driver_dispatch([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
 fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (@driver_expand_from $0 1 0 (list_new S))
     ((e) (@driver_error e))
-    ((args) (match (@driver_config_apply args)
+    ((args) (match (@driver_config_apply (get_or $0 0 "") args)
       ((e) (@driver_error e))
       ((configured) (@driver_dispatch configured)))))

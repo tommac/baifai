@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import os
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +67,7 @@ def main():
         "multi": {},
         "response": {},
         "config": {},
+        "default_config": {},
         "driver": [],
     }
     failures = []
@@ -214,6 +216,55 @@ def main():
     else:
         failures.append("config-file")
         print(f"FAIL driver config file: {report['config']}: {text(config_candidate.stderr + config_candidate.stdout)}")
+
+    default_dir = args.out / "default-config" / "candidate"
+    default_source = default_dir / "source.input"
+    bin_dir = default_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    default_source.write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+    expected_default = next(x["oracle"] for x in report["valid"] if x["name"] == "arithmetic.c")
+    default_compiler = bin_dir / "clang"
+    shutil.copy2(args.compiler, default_compiler)
+    target_mode_config = bin_dir / "arm64-apple-darwin-clang.cfg"
+    mode_config = bin_dir / "clang.cfg"
+    target_config = bin_dir / "arm64-apple-darwin.cfg"
+
+    def invoke_default(name, extra=()):
+        assembly = default_dir / (name + ".s")
+        build = execute([default_compiler, *extra, default_source, "-o", assembly])
+        actual = None
+        if build.returncode == 0:
+            executable = default_dir / name
+            link = execute([args.oracle, assembly, "-o", executable])
+            if link.returncode == 0:
+                actual = observation(execute([executable], timeout=30))
+        return {"build": build.returncode, "run": actual,
+                "diagnostic": text(build.stdout + build.stderr)}
+
+    mode_config.write_text("-S\n")
+    target_config.write_text("-x\nc\n")
+    target_mode_config.unlink(missing_ok=True)
+    split_result = invoke_default("split")
+
+    target_mode_config.write_text("-S\n-x\nc\n")
+    mode_config.write_text('"unterminated')
+    target_config.write_text('"unterminated')
+    override_result = invoke_default("override")
+
+    target_mode_config.write_text('"unterminated')
+    bypass_result = invoke_default("bypass", ["--no-default-config", "-S", "-x", "c"])
+    invalid_default = execute([default_compiler, default_source])
+    invalid_pass = invalid_default.returncode != 0 and "unterminated quote" in text(invalid_default.stderr)
+    results = {"split": split_result, "override": override_result, "bypass": bypass_result,
+               "invalid": {"status": invalid_default.returncode, "pass": invalid_pass}}
+    report["default_config"] = {"candidate": results, "oracle_discovery": "not relocatable on this host"}
+    default_pass = invalid_pass and all(result["build"] == 0 and result["run"] == expected_default
+                                       for result in (split_result, override_result, bypass_result))
+    if default_pass:
+        print("PASS driver default config selection, rejection, and bypass")
+    else:
+        failures.append("default-config")
+        print(f"FAIL driver default config: {report['default_config']}")
 
     bad_rsp = response_dir / "bad.rsp"
     bad_config = config_dir / "bad.cfg"
