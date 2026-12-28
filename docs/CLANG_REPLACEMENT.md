@@ -58,11 +58,13 @@ while `-MQ` and implicit targets use Clang's Make target escaping. Dependency
 filenames use Clang's distinct Make filename escaping, including spaces, `#`,
 `$`, and backslashes immediately before spaces. Rules use Clang's 75-column
 wrapping threshold, continuation indentation, and separate target/dependency
-column accounting. Joined and separate `-I DIR` and `-isystem DIR` select
-header search directories. Quoted literal includes try the containing file's
-directory first; angled literal includes do not. Both then search all `-I`
-directories before all `-isystem` directories, regardless of option order.
-Quoted and angled includes are walked recursively with depth-first
+column accounting. Joined and separate `-iquote DIR`, `-I DIR`, `-isystem DIR`,
+and `-idirafter DIR` select header search directories. Quoted literal includes
+try the containing file's directory, then `-iquote` directories; angled literal
+includes skip both. Both then search all `-I`, `-isystem`, and `-idirafter`
+directories in that class order, regardless of option order. Directories supplied
+with `-idirafter` are system-classified like `-isystem`; `-iquote` directories
+remain user-classified. Quoted and angled includes are walked recursively with depth-first
 first-discovery ordering, duplicate suppression, cycle rejection, and a
 200-level nesting guard. `-MM` and `-MMD` omit headers reached through system
 directories, while `-M` and `-MD` retain them. The scanner ignores comments and

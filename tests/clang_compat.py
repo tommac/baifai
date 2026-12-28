@@ -240,6 +240,14 @@ def main():
         ("system-M", ["-M", "-isystem", "system", "search.c"], None),
         ("system-MM", ["-MM", "-isystem", "system", "search.c"], None),
         ("search-precedence", ["-M", "-isystem", "system", "-I", "user", "search.c"], None),
+        ("iquote-joined", ["-M", "-iquoteuser", "-I", "system", "search.c"], None),
+        ("iquote-separate", ["-M", "-iquote", "user", "-I", "system", "search.c"], None),
+        ("iquote-classification-MM", ["-MM", "-iquote", "system", "-I", "user", "search.c"], None),
+        ("idirafter-joined", ["-M", "-idiraftersystem", "search.c"], None),
+        ("idirafter-separate-M", ["-M", "-idirafter", "system", "search.c"], None),
+        ("idirafter-MM", ["-MM", "-idirafter", "system", "search.c"], None),
+        ("after-vs-system", ["-M", "-idirafter", "system", "-isystem", "user", "search.c"], None),
+        ("after-order-independent", ["-M", "-isystem", "system", "-idirafter", "user", "search.c"], None),
     ]
     for name, arguments, output_pattern in dep_cases:
         record = {"name": name, "pass": True}
@@ -624,6 +632,8 @@ def main():
         ("reject-MQ-missing", ["-M", dep_dir / "plain.c", "-MQ"], 1, "missing argument"),
         ("reject-I-missing", ["-M", dep_dir / "plain.c", "-I"], 1, "missing argument"),
         ("reject-isystem-missing", ["-M", dep_dir / "plain.c", "-isystem"], 1, "missing argument"),
+        ("reject-iquote-missing", ["-M", dep_dir / "plain.c", "-iquote"], 1, "missing argument"),
+        ("reject-idirafter-missing", ["-M", dep_dir / "plain.c", "-idirafter"], 1, "missing argument"),
         ("reject-missing-angled", ["-M", dep_dir / "missing-angle.c"], 1, "file not found"),
     ]
     for name, arguments, status, fragment in driver_cases:
