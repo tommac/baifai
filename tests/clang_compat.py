@@ -66,6 +66,7 @@ def main():
         "invalid": [],
         "multi": {},
         "syntax_only": [],
+        "dependencies": [],
         "end_options": [],
         "response": {},
         "config": {},
@@ -181,6 +182,74 @@ def main():
             print(f"FAIL syntax-only {name}: {record}")
     if all(x["pass"] for x in report["syntax_only"]):
         print("PASS driver syntax-only modes, precedence, and no-output behavior")
+
+    dep_dir = args.out / "dependencies"
+    dep_dir.mkdir(exist_ok=True)
+    (dep_dir / "plain.c").write_text("int plain(void) { return 0; }\n")
+    (dep_dir / "main.c").write_text('#include "value.h"\nint main(void) { return VALUE; }\n')
+    (dep_dir / "value.h").write_text("#define VALUE 42\n")
+    (dep_dir / "comments.c").write_text(
+        '/* #include "bad.h" */\n'
+        '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
+        'const char *text = "#include \\"bad3.h\\"";\n')
+    (dep_dir / "missing.c").write_text('#include "missing.h"\n')
+    dep_cases = [
+        ("M", ["-M", "plain.c"], None),
+        ("MM", ["-MM", "main.c"], None),
+        ("comments", ["-M", "comments.c"], None),
+        ("multiple", ["-M", "plain.c", "main.c"], None),
+        ("MF", ["-M", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
+        ("MF-joined", ["-M", "-MF{kind}.d", "main.c"], "{kind}.d"),
+        ("output", ["-M", "-o", "{kind}.d", "main.c"], "{kind}.d"),
+        ("MF-over-output", ["-M", "-o", "ignored-{kind}.d", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
+    ]
+    for name, arguments, output_pattern in dep_cases:
+        record = {"name": name, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            actual_arguments = [x.replace("{kind}", kind) for x in arguments]
+            output_name = output_pattern.replace("{kind}", kind) if output_pattern else None
+            if output_name:
+                (dep_dir / output_name).unlink(missing_ok=True)
+            if "MF-over-output" == name:
+                (dep_dir / ("ignored-" + kind + ".d")).unlink(missing_ok=True)
+            command = [compiler, *actual_arguments]
+            if kind == "oracle":
+                # Apple Clang otherwise injects SDKSettings.json into every depfile.
+                command = [compiler, "-isysroot", "/nonexistent", *actual_arguments]
+            build = execute(command, cwd=dep_dir)
+            dependency = (dep_dir / output_name).read_bytes() if output_name and (dep_dir / output_name).is_file() else None
+            record[kind] = {"status": build.returncode, "stdout": text(build.stdout),
+                            "diagnostic": text(build.stderr),
+                            "dependency": text(dependency) if dependency is not None else None}
+            passed = build.returncode == 0
+            if name == "MF-over-output":
+                passed = passed and not (dep_dir / ("ignored-" + kind + ".d")).exists()
+            record["pass"] = record["pass"] and passed
+        record["pass"] = (record["pass"] and
+                          record["oracle"]["stdout"] == record["candidate"]["stdout"] and
+                          record["oracle"]["dependency"] == record["candidate"]["dependency"])
+        report["dependencies"].append(record)
+        if not record["pass"]:
+            failures.append("dependencies-" + name)
+            print(f"FAIL dependencies {name}: {record}")
+
+    for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+        output = dep_dir / ("missing-" + kind + ".d")
+        output.unlink(missing_ok=True)
+        command = [compiler, "-M", "-MF", output.name, "missing.c"]
+        if kind == "oracle":
+            command = [compiler, "-isysroot", "/nonexistent", "-M", "-MF", output.name, "missing.c"]
+        build = execute(command, cwd=dep_dir)
+        report["dependencies"].append({"name": "missing", "kind": kind, "status": build.returncode,
+                                       "stdout": text(build.stdout), "diagnostic": text(build.stderr),
+                                       "output_created": output.exists(),
+                                       "pass": build.returncode != 0 and not build.stdout and not output.exists()})
+    missing_records = report["dependencies"][-2:]
+    if any(not x["pass"] for x in missing_records):
+        failures.append("dependencies-missing")
+        print(f"FAIL dependencies missing header: {missing_records}")
+    if all(x["pass"] for x in report["dependencies"]):
+        print(f"PASS {len(report['dependencies'])} direct-include dependency scenarios")
 
     end_dir = args.out / "end-options"
     end_dir.mkdir(exist_ok=True)

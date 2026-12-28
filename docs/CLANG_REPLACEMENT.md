@@ -49,6 +49,17 @@ output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
 `-fsyntax-only` checks one or more C/C++ inputs without emitting files and takes
 precedence over `-S` in either option order; `-o` is accepted but unused in this
 mode. Diagnostic wording and unused-option warnings are not yet fully matched.
+`-M` and `-MM` emit make-style dependency rules and take precedence over both
+compilation modes. They support multiple inputs, default basename `.o` targets,
+standard output, `-o`, and joined or separate `-MF FILE`; `-MF` overrides `-o`.
+The current scanner handles direct quoted includes relative to the containing
+source, while ignoring comments and string literals. It rejects macro and angled
+includes instead of silently omitting them. Macro expansion, conditional
+inclusion, include search paths, angled/system headers, transitive includes,
+escaping, line wrapping, `-MD`/`-MMD`, and the other dependency options remain
+pending. This is not Phase 2 preprocessor completion. The development oracle is
+invoked with a nonexistent sysroot for exact dependency comparisons because
+Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and
 information modes, allowing option-like filenames without changing driver state.
 This follows the pinned remaining-arguments definition and input translation;

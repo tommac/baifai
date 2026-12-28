@@ -52,7 +52,7 @@ fn punct2(I I)->I:
             (| (& (== $1 61) (| (== $0 37) (== $0 38))) (& (== $1 61) (| (== $0 124) (== $0 94))))))) 2 0)
 fn punct1(I)->B:
   (case $0
-    ((43 45 42 47 37 61 60 62 33 126 38 124 94 63 58 59 44 46 40 41 123 125 91 93) true)
+    ((35 43 45 42 47 37 61 60 62 33 126 38 124 94 63 58 59 44 46 40 41 123 125 91 93) true)
     (_ false))
 fn push_tok([Tok] I S I)->[Tok]:(list_push $0 (@tok $1 $2 $3))
 
@@ -733,7 +733,7 @@ fn compiles(S B S)->B eff(diverge):(match (@compile $0 $1) ((_) false) ((s) (@ha
 fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) false))
 
 ; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
-type DPlan = (* [S] S S I)
+type DPlan = (* [S] S S I S)
 type DConfig = (* [S] [S] B S S)
 type DConfigFile = (* B [S])
 type RStrings = (+ S [S])
@@ -888,32 +888,39 @@ fn driver_info_from([S] I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (l
           ("-dumpmachine" 3)
           (_ (@driver_info_from $0 (sadd $1 1)))))))
 
-fn driver_plan([S] S S I)->R<S,DPlan>:
+fn driver_plan([S] S S I S)->R<S,DPlan>:
   (if (== (list_len $0) 0) (err "no input files")
-    (if (== $3 0) (err "only '-S' and '-fsyntax-only' compilation are currently implemented")
-      (if (& (== $3 1) (& (!= $2 "") (> (list_len $0) 1))) (err "cannot specify '-o' with multiple inputs") (ok (tup $0 $1 $2 $3)))))
-fn driver_parse_tail([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
-  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5)
-    (@driver_parse_tail $0 (sadd $1 1) (list_push $2 (get_or $0 $1 "")) $3 $4 $5))
-fn driver_parse_from([S] I [S] S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
-  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5)
+    (if (== $3 0) (err "only '-S', '-fsyntax-only', '-M', and '-MM' compilation are currently implemented")
+      (if (& (| (== $3 1) (>= $3 3)) (& (!= $2 "") (> (list_len $0) 1))) (err "cannot specify '-o' with multiple inputs") (ok (tup $0 $1 $2 $3 $4)))))
+fn driver_parse_tail([S] I [S] S S I S)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5 $6)
+    (@driver_parse_tail $0 (sadd $1 1) (list_push $2 (get_or $0 $1 "")) $3 $4 $5 $6))
+fn driver_parse_from([S] I [S] S S I S)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) (@driver_plan $2 $3 $4 $5 $6)
     (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
-      (if (== a "--") (@driver_parse_tail $0 n $2 $3 $4 $5)
-        (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (if (< $5 2) 1 $5))
-        (if (== a "-fsyntax-only") (@driver_parse_from $0 n $2 $3 $4 2)
+      (if (== a "--") (@driver_parse_tail $0 n $2 $3 $4 $5 $6)
+        (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (if (== $5 0) 1 $5) $6)
+        (if (== a "-M") (@driver_parse_from $0 n $2 $3 $4 3 $6)
+        (if (== a "-MM") (@driver_parse_from $0 n $2 $3 $4 4 $6)
+        (if (== a "-fsyntax-only") (@driver_parse_from $0 n $2 $3 $4 (if (< $5 3) 2 $5) $6)
         (if (== a "-o")
           (if (>= n (list_len $0)) (err "missing argument after '-o'")
-            (@driver_parse_from $0 (sadd $1 2) $2 $3 (get_or $0 n "") $5))
+            (@driver_parse_from $0 (sadd $1 2) $2 $3 (get_or $0 n "") $5 $6))
+          (if (== a "-MF")
+            (if (>= n (list_len $0)) (err "missing argument after '-MF'")
+              (@driver_parse_from $0 (sadd $1 2) $2 $3 $4 $5 (get_or $0 n "")))
           (if (== a "-x")
             (if (>= n (list_len $0)) (err "missing argument after '-x'")
-              (@driver_parse_from $0 (sadd $1 2) $2 (get_or $0 n "") $4 $5))
-            (if (== (str_slice a 0 9) (some O<S> "--target="))
-              (@driver_parse_from $0 n $2 $3 $4 $5)
-              (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
-                (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
-                  (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5)))))))))))
+              (@driver_parse_from $0 (sadd $1 2) $2 (get_or $0 n "") $4 $5 $6))
+            (match (@driver_option_value a "-MF")
+              ((_) (if (== (str_slice a 0 9) (some O<S> "--target="))
+                (@driver_parse_from $0 n $2 $3 $4 $5 $6)
+                (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
+                  (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
+                    (@driver_parse_from $0 n (list_push $2 a) $3 $4 $5 $6)))))
+              ((path) (@driver_parse_from $0 n $2 $3 $4 $5 path)))))))))))))
 
-fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 (list_new S) "" "" 0)
+fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 (list_new S) "" "" 0 "")
 fn suffix(S S)->B:(let ((n (str_len $0)) (m (str_len $1))) (if (< n m) false (== (str_slice $0 (ssub n m) n) (some O<S> $1))))
 fn driver_output_from(Bytes I I I)->S ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
   (if (>= $1 (bytes_len $0))
@@ -928,26 +935,83 @@ fn driver_language(S S)->R<S,B>:
     (if (@suffix $0 ".c") (ok false)
       (if (| (@suffix $0 ".cc") (| (@suffix $0 ".cpp") (@suffix $0 ".cxx"))) (ok true)
         (err (str_concat "unsupported input language for '" (str_concat $0 "'"))))))
+fn driver_dependency_target(S)->S:
+  (let ((s (@driver_output_name $0)))
+    (match (str_slice s 0 (ssub (str_len s) 2)) ((_) "") ((base) (str_concat base ".o"))))
+fn dep_line_start(Bytes I)->I ~ $1 ? (>= $1 0):
+  (if (<= $1 0) 0
+    (if (== (@at $0 (ssub $1 1)) 10) $1 (@dep_line_start $0 (ssub $1 1))))
+fn dep_prefix_from(Bytes I I)->B ~ (ssub $2 $1) ? (& (>= $1 0) (& (<= $1 $2) (<= $2 (bytes_len $0)))):
+  (if (>= $1 $2) true
+    (let ((c (@at $0 $1)))
+      (if (@space c) (@dep_prefix_from $0 (sadd $1 1) $2)
+        (if (& (== c 47) (== (@at $0 (sadd $1 1)) 42))
+          (if (> (sadd $1 2) (bytes_len $0)) false
+            (match (@comment_end $0 (sadd $1 2))
+              ((_) false)
+              ((e) (if (> e $2) false (@dep_prefix_from $0 e $2)))))
+          false))))
+fn dep_directive(Bytes I)->B:(@dep_prefix_from $0 (@dep_line_start $0 $1) $1)
+fn dep_from([Tok] Bytes S I [S])->RStrings ~ (ssub (list_len $0) $3) ? (& (>= $3 0) (<= $3 (list_len $0))):
+  (if (>= $3 (list_len $0)) (ok $4)
+    (let ((t (get_or $0 $3 (@tok 0 "" 0))) (n (sadd $3 1)))
+      (if (& (== (@tt t) "#") (@dep_directive $1 (@tp t)))
+        (let ((k (get_or $0 n (@tok 0 "" 0))) (h (get_or $0 (sadd $3 2) (@tok 0 "" 0))))
+          (if (== (@tt k) "include")
+            (if (!= (@tk h) 3) (err "only direct quoted includes are currently implemented")
+              (if (== (@tt h) "") (err "empty include header name")
+                (@dep_from $0 $1 $2 n (list_push $4 (str_concat $2 (@tt h))))))
+            (@dep_from $0 $1 $2 n $4)))
+        (@dep_from $0 $1 $2 n $4))))
+fn dep_extract(S S)->RStrings:
+  (match (@lex $0)
+    ((e) (err e))
+    ((tokens) (@dep_from tokens (str_to_bytes $0) (@driver_dir $1) 0 (list S $1))))
+fn dep_join_step(S S)->S:(if (== $0 "") $1 (str_concat $0 (str_concat " " $1)))
+fn dep_render(S [S])->S:(str_concat (@driver_dependency_target $0) (str_concat ": " (str_concat (fold $1 "" @dep_join_step) "\n")))
+fn dep_text(S S)->R<S,S>:(match (@dep_extract $0 $1) ((e) (err e)) ((deps) (ok (@dep_render $1 deps))))
+fn dep_check_from([S] I)->RStrings eff(fs.read) ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) (ok $0)
+    (let ((path (get_or $0 $1 "")))
+      (match (fs_read path)
+        ((_) (err (str_concat "'" (str_concat path "' file not found"))))
+        ((_) (@dep_check_from $0 (sadd $1 1))))))
+fn driver_dependency_file(S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (match (fs_read $0)
+    ((_) (@driver_error (str_concat "cannot read " $0)))
+    ((b) (match (bytes_to_str b)
+      ((_) (@driver_error "input is not UTF-8"))
+      ((src) (match (@dep_extract src $0)
+        ((e) (@driver_error e))
+        ((deps) (match (@dep_check_from deps 1)
+          ((e) (@driver_error e))
+          ((checked) (let ((text (@dep_render $0 checked)))
+            (if (== $1 "") (@driver_reply 0 text "")
+              (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes text))) b"" b"")))))))))))
 fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
 fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
-fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S | -fsyntax-only) [-x c|c++] [--target=TRIPLE] INPUT... [-o OUTPUT]\n       bfclang --help | --version | -dumpmachine\n"
-fn driver_compile_from([S] S S I I (* I [(* S Bytes)] Bytes Bytes))->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (if (>= $3 (list_len $0)) $5
-    (let ((input (get_or $0 $3 "")))
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S | -fsyntax-only | -M | -MM) [-x c|c++] [--target=TRIPLE] INPUT... [-o OUTPUT] [-MF DEPFILE]\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_compile_from([S] S S S I I (* I [(* S Bytes)] Bytes Bytes))->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (if (>= $4 (list_len $0)) $6
+    (let ((input (get_or $0 $4 "")))
       (match (@driver_language input $1)
         ((e) (@driver_error e))
-        ((cxx) (let ((r (@compile_file input (if (== $4 2) "" (if (== $2 "") (@driver_output_name input) $2)) cxx)))
+        ((cxx) (let ((r (if (>= $5 3) (@driver_dependency_file input (if (!= $3 "") $3 $2))
+          (@compile_file input (if (== $5 2) "" (if (== $2 "") (@driver_output_name input) $2)) cxx))))
           (if (!= (.0 r) 0) r
-            (if (== $4 2)
-              (@driver_compile_from $0 $1 $2 (sadd $3 1) $4
-                (tup 0 (.1 $5) (bytes_concat (.2 $5) (.2 r)) (bytes_concat (.3 $5) (.3 r))))
-              (match (list_get (.1 r) 0)
-                ((_) (@driver_error "compiler produced no output"))
-                ((f) (@driver_compile_from $0 $1 $2 (sadd $3 1) $4
-                  (tup 0 (list_push (.1 $5) f) (bytes_concat (.2 $5) (.2 r)) (bytes_concat (.3 $5) (.3 r)))))))))))))
+            (if (== $5 2)
+              (@driver_compile_from $0 $1 $2 $3 (sadd $4 1) $5
+                (tup 0 (.1 $6) (bytes_concat (.2 $6) (.2 r)) (bytes_concat (.3 $6) (.3 r))))
+              (if (== (list_len (.1 r)) 0)
+                (@driver_compile_from $0 $1 $2 $3 (sadd $4 1) $5
+                  (tup 0 (.1 $6) (bytes_concat (.2 $6) (.2 r)) (bytes_concat (.3 $6) (.3 r))))
+                (match (list_get (.1 r) 0)
+                  ((_) (@driver_error "compiler produced no output"))
+                  ((f) (@driver_compile_from $0 $1 $2 $3 (sadd $4 1) $5
+                    (tup 0 (list_push (.1 $6) f) (bytes_concat (.2 $6) (.2 r)) (bytes_concat (.3 $6) (.3 r))))))))))))))
 fn driver_compile(DPlan)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (if (& (== (.3 $0) 1) (& (!= (.2 $0) "") (> (list_len (.0 $0)) 1))) (@driver_error "cannot specify '-o' with multiple inputs")
-    (@driver_compile_from (.0 $0) (.1 $0) (.2 $0) 0 (.3 $0) (@driver_reply 0 "" "")))
+  (if (& (| (== (.3 $0) 1) (>= (.3 $0) 3)) (& (!= (.2 $0) "") (> (list_len (.0 $0)) 1))) (@driver_error "cannot specify '-o' with multiple inputs")
+    (@driver_compile_from (.0 $0) (.1 $0) (.2 $0) (.4 $0) 0 (.3 $0) (@driver_reply 0 "" "")))
 
 test response_file_lexing:(do
   (assert (== (@response_parse (str_to_bytes "-S \"file with space.c\" '' plain")) (ok RStrings (list S "-S" "file with space.c" "" "plain"))))
@@ -960,13 +1024,17 @@ test driver_information_modes:(do
   (assert (== (@driver_info_from (list S "--" "--help") 0) 0))
   (assert (== (@driver_info_from (list S "-S" "x.c") 0) 0)))
 test driver_options:(do
-  (assert (== (@driver_parse (list S "-S" "-x" "c++" "sample.input" "-o" "sample.s")) (ok R<S,DPlan> (tup (list S "sample.input") "c++" "sample.s" 1))))
-  (assert (== (@driver_parse (list S "-S" "sample.c" "-o" "first.s" "-o" "last.s")) (ok R<S,DPlan> (tup (list S "sample.c") "" "last.s" 1))))
-  (assert (== (@driver_parse (list S "-S" "a.c" "b.cpp")) (ok R<S,DPlan> (tup (list S "a.c" "b.cpp") "" "" 1))))
-  (assert (== (@driver_parse (list S "-fsyntax-only" "-S" "a.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c") "" "unused.s" 2))))
-  (assert (== (@driver_parse (list S "-S" "-fsyntax-only" "a.c" "b.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c" "b.c") "" "unused.s" 2))))
-  (assert (== (@driver_parse (list S "-S" "--" "-input.c" "--version")) (ok R<S,DPlan> (tup (list S "-input.c" "--version") "" "" 1))))
+  (assert (== (@driver_parse (list S "-S" "-x" "c++" "sample.input" "-o" "sample.s")) (ok R<S,DPlan> (tup (list S "sample.input") "c++" "sample.s" 1 ""))))
+  (assert (== (@driver_parse (list S "-S" "sample.c" "-o" "first.s" "-o" "last.s")) (ok R<S,DPlan> (tup (list S "sample.c") "" "last.s" 1 ""))))
+  (assert (== (@driver_parse (list S "-S" "a.c" "b.cpp")) (ok R<S,DPlan> (tup (list S "a.c" "b.cpp") "" "" 1 ""))))
+  (assert (== (@driver_parse (list S "-fsyntax-only" "-S" "a.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c") "" "unused.s" 2 ""))))
+  (assert (== (@driver_parse (list S "-S" "-fsyntax-only" "a.c" "b.c" "-o" "unused.s")) (ok R<S,DPlan> (tup (list S "a.c" "b.c") "" "unused.s" 2 ""))))
+  (assert (== (@driver_parse (list S "-M" "-fsyntax-only" "a.c")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 3 ""))))
+  (assert (== (@driver_parse (list S "-MM" "-S" "a.c" "-MFfirst.d" "-MF" "last.d")) (ok R<S,DPlan> (tup (list S "a.c") "" "" 4 "last.d"))))
+  (assert (== (@driver_parse (list S "-S" "--" "-input.c" "--version")) (ok R<S,DPlan> (tup (list S "-input.c" "--version") "" "" 1 ""))))
   (assert (match (@driver_parse (list S "-S" "a.c" "b.c" "-o" "x.s")) ((_) true) ((_) false)))
+  (assert (match (@driver_parse (list S "-M" "a.c" "b.c" "-o" "x.d")) ((_) true) ((_) false)))
+  (assert (match (@driver_parse (list S "-M" "-MF")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-S")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-c" "x.c")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-S" "-funknown" "x.c")) ((_) true) ((_) false))))
@@ -974,7 +1042,16 @@ test driver_output_names:(do
   (assert (== (@driver_output_name "dir/a.c") "a.s"))
   (assert (== (@driver_output_name "a.test.cpp") "a.test.s"))
   (assert (== (@driver_output_name "dir.with.dot/a") "a.s"))
-  (assert (== (@driver_output_name "dir\\win.cc") "win.s")))
+  (assert (== (@driver_output_name "dir\\win.cc") "win.s"))
+  (assert (== (@driver_dependency_target "dir/a.c") "a.o"))
+  (assert (== (@driver_dependency_target "a.test.cpp") "a.test.o")))
+test dependency_direct_includes:(do
+  (assert (== (@dep_text "int main(){return 0;}" "a.c") (ok R<S,S> "a.o: a.c\n")))
+  (assert (== (@dep_text "#include \"value.h\"\n" "dir/a.c") (ok R<S,S> "a.o: dir/a.c dir/value.h\n")))
+  (assert (== (@dep_text "/* #include \"bad.h\" */\n/* lead */ # /* mid */ include /* gap */ \"value.h\" // tail\nconst char*s=\"#include \\\"bad2.h\\\"\";\n" "a.c") (ok R<S,S> "a.o: a.c value.h\n")))
+  (assert (== (@dep_text "x #include \"bad.h\"\n" "a.c") (ok R<S,S> "a.o: a.c\n")))
+  (assert (match (@dep_text "#include <value.h>\n" "a.c") ((_) true) ((_) false)))
+  (assert (match (@dep_text "#include MACRO\n" "a.c") ((_) true) ((_) false))))
 test driver_config_path_rules:(do
   (assert (== (@driver_dir "bin/clang") "bin/"))
   (assert (== (@driver_dir "/bin/clang") "/bin/"))
