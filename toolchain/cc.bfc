@@ -734,6 +734,45 @@ fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) f
 
 ; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
 type DPlan = (* [S] S S)
+type RStrings = (+ S [S])
+fn response_emit([S] Bytes B)->RStrings:
+  (if (== $2 false) (ok $0)
+    (match (bytes_to_str $1) ((_) (err "response file argument is not UTF-8")) ((s) (ok (list_push $0 s)))))
+fn response_byte(Bytes I)->Bytes:(bytes_concat $0 (u8_list_to_bytes (list I $1)))
+fn response_scan(Bytes I Bytes [S] B I)->RStrings ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0))
+    (if (!= $5 0) (err "unterminated quote in response file") (@response_emit $3 $2 $4))
+    (let ((c (@at $0 $1)) (n (sadd $1 1)))
+      (if (== c 39)
+        (if (== $5 1) (@response_scan $0 n $2 $3 true 0)
+          (if (== $5 0) (@response_scan $0 n $2 $3 true 1) (@response_scan $0 n (@response_byte $2 c) $3 true $5)))
+        (if (== c 34)
+          (if (== $5 2) (@response_scan $0 n $2 $3 true 0)
+            (if (== $5 0) (@response_scan $0 n $2 $3 true 2) (@response_scan $0 n (@response_byte $2 c) $3 true $5)))
+          (if (& (!= $5 1) (== c 92))
+            (if (>= n (bytes_len $0)) (err "unterminated escape in response file")
+              (@response_scan $0 (sadd $1 2) (@response_byte $2 (@at $0 n)) $3 true $5))
+            (if (& (== $5 0) (| (@space c) (| (== c 11) (== c 12))))
+              (match (@response_emit $3 $2 $4)
+                ((e) (err e))
+                ((ts) (@response_scan $0 n b"" ts false 0)))
+              (@response_scan $0 n (@response_byte $2 c) $3 true $5)))))))
+fn response_parse(Bytes)->RStrings:(@response_scan $0 0 b"" (list_new S) false 0)
+fn driver_expand_from([S] I I [S])->RStrings eff(fs.read diverge):
+  (if (>= $1 (list_len $0)) (ok $3)
+    (let ((a (get_or $0 $1 "")))
+      (if (& (> (str_len a) 1) (== (str_slice a 0 1) (some O<S> "@")))
+        (if (>= $2 16) (err "response file nesting exceeds 16")
+          (match (str_slice a 1 (str_len a))
+            ((_) (err "invalid response file name"))
+            ((path) (match (fs_read path)
+              ((_) (err (str_concat "cannot read response file '" (str_concat path "'"))))
+              ((b) (match (@response_parse b)
+                ((e) (err e))
+                ((nested) (match (@driver_expand_from nested 0 (sadd $2 1) $3)
+                  ((e) (err e))
+                  ((out) (@driver_expand_from $0 (sadd $1 1) $2 out))))))))))
+        (@driver_expand_from $0 (sadd $1 1) $2 (list_push $3 a)))))
 fn driver_info_from([S] I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) 0
     (case (get_or $0 $1 "")
@@ -792,6 +831,10 @@ fn driver_compile(DPlan)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (& (!= (.2 $0) "") (> (list_len (.0 $0)) 1)) (@driver_error "cannot specify '-o' with multiple inputs")
     (@driver_compile_from (.0 $0) (.1 $0) (.2 $0) 0 (@driver_reply 0 "" "")))
 
+test response_file_lexing:(do
+  (assert (== (@response_parse (str_to_bytes "-S \"file with space.c\" '' plain")) (ok RStrings (list S "-S" "file with space.c" "" "plain"))))
+  (assert (== (@response_parse (str_to_bytes "-x 'c++' a\\b")) (ok RStrings (list S "-x" "c++" "ab"))))
+  (assert (match (@response_parse (str_to_bytes "\"unterminated")) ((_) true) ((_) false))))
 test driver_information_modes:(do
   (assert (== (@driver_info_from (list S "x.c" "--version") 0) 2))
   (assert (== (@driver_info_from (list S "--help") 0) 1))
@@ -835,14 +878,18 @@ fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
       ((src) (match (@compile src $2)
         ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
         ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))
-fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (if (<= (list_len $0) 1) (@usage)
-    (if (& (== (list_len $0) 3) (!= (str_slice (get_or $0 1 "") 0 1) (some O<S> "-"))) (@compile_file (get_or $0 1 "") (get_or $0 2 "") false)
-      (if (& (== (list_len $0) 4) (== (get_or $0 1 "") "--c++")) (@compile_file (get_or $0 2 "") (get_or $0 3 "") true)
-        (case (@driver_info_from $0 1)
+fn driver_dispatch([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (if (== (list_len $0) 0) (@usage)
+    (if (& (== (list_len $0) 2) (!= (str_slice (get_or $0 0 "") 0 1) (some O<S> "-"))) (@compile_file (get_or $0 0 "") (get_or $0 1 "") false)
+      (if (& (== (list_len $0) 3) (== (get_or $0 0 "") "--c++")) (@compile_file (get_or $0 1 "") (get_or $0 2 "") true)
+        (case (@driver_info_from $0 0)
           (1 (@driver_reply 0 (@driver_usage) ""))
           (2 (@driver_reply 0 "bfclang version 0.1.0 (BAIFAI; compatibility target Clang 23.1.8)\nTarget: arm64-apple-darwin\n" ""))
           (3 (@driver_reply 0 "arm64-apple-darwin\n" ""))
-          (_ (match (@driver_parse_from $0 1 (list_new S) "" "" 0)
+          (_ (match (@driver_parse $0)
             ((e) (@driver_error e))
             ((p) (@driver_compile p))))))))
+fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (match (@driver_expand_from $0 1 0 (list_new S))
+    ((e) (@driver_error e))
+    ((args) (@driver_dispatch args)))

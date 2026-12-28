@@ -46,6 +46,8 @@ The first Phase 1 driver increment supports `--help`, `--version`,
 `-dumpmachine`, and multi-input `-S INPUT... [-o OUTPUT.s]`, with `-x c` or
 `-x c++`, filename-based C/C++ selection, and Clang-style basename/default `.s`
 output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
+Nested `@response-file` expansion supports whitespace, quotes, backslash escapes,
+and empty arguments; malformed input and nesting beyond 16 levels are errors.
 It deliberately rejects `-E`, `-c`, unknown options, and other languages. These
 are implemented driver checks, not evidence that Phase 1 is complete.
 

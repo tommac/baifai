@@ -64,6 +64,7 @@ def main():
         "valid": [],
         "invalid": [],
         "multi": {},
+        "response": {},
         "driver": [],
     }
     failures = []
@@ -148,6 +149,41 @@ def main():
         failures.append("multiple-inputs")
         print(f"FAIL driver multiple inputs: {report['multi']}")
 
+    response_dir = args.out / "response"
+    response_dir.mkdir(exist_ok=True)
+    spaced_source = response_dir / "source with space.c"
+    spaced_source.write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
+    inner_rsp = response_dir / "inner.rsp"
+    outer_rsp = response_dir / "outer.rsp"
+    inner_rsp.write_text(f'-S\n"{spaced_source}"\n')
+    outer_rsp.write_text(f'@{inner_rsp}\n')
+    response_oracle_s = response_dir / "oracle.s"
+    response_candidate_s = response_dir / "candidate.s"
+    response_oracle = execute([args.oracle, "@" + os.fspath(outer_rsp), "-o", response_oracle_s])
+    response_candidate = execute([args.compiler, "@" + os.fspath(outer_rsp), "-o", response_candidate_s])
+    response_pass = response_oracle.returncode == 0 and response_candidate.returncode == 0
+    if response_pass:
+        response_exe = response_dir / "candidate"
+        response_link = execute([args.oracle, response_candidate_s, "-o", response_exe])
+        response_pass = response_link.returncode == 0
+        if response_pass:
+            actual = observation(execute([response_exe], timeout=30))
+            expected = next(x["oracle"] for x in report["valid"] if x["name"] == "arithmetic.c")
+            response_pass = actual == expected
+            report["response"]["execution"] = actual
+    report["response"].update({"oracle_build": response_oracle.returncode,
+                               "candidate_build": response_candidate.returncode,
+                               "pass": response_pass})
+    if response_pass:
+        print("PASS driver nested quoted response file")
+    else:
+        failures.append("response-file")
+        print(f"FAIL driver response file: {report['response']}: {text(response_candidate.stderr + response_candidate.stdout)}")
+
+    bad_rsp = response_dir / "bad.rsp"
+    cycle_rsp = response_dir / "cycle.rsp"
+    bad_rsp.write_text('"unterminated')
+    cycle_rsp.write_text("@" + os.fspath(cycle_rsp))
     driver_cases = [
         ("version", ["--version"], 0, "compatibility target Clang 23.1.8"),
         ("help", ["--help"], 0, "usage: bfclang"),
@@ -155,6 +191,8 @@ def main():
         ("reject-object-mode", ["-c", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unsupported.o"], 1, "not implemented"),
         ("reject-unknown-option", ["-S", "-funknown", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unknown.s"], 1, "unsupported option"),
         ("reject-multiple-output", ["-S", ROOT / "tests" / "cc" / "arithmetic.c", ROOT / "tests" / "cc" / "logical.c", "-o", args.out / "multiple.s"], 1, "multiple inputs"),
+        ("reject-bad-response", ["@" + os.fspath(bad_rsp)], 1, "unterminated quote"),
+        ("reject-cyclic-response", ["@" + os.fspath(cycle_rsp)], 1, "nesting exceeds"),
     ]
     for name, arguments, status, fragment in driver_cases:
         output = execute([args.compiler, *arguments])
