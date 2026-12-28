@@ -87,3 +87,26 @@ actual VM refinement, diagnostic completeness, host effects and resource account
 remain open. See `docs/OBLIGATIONS.md` in the companion checkout.
 Unsupported forms, including partial modules, tied recursive fingerprints,
 numeric SCC calls and certificates as input, fail closed.
+
+## C and C++ compiler layout and lookup
+
+`make cc-proof` checks [CCompiler.lean](CCompiler.lean) directly with Lean; unlike
+the pass certificates above, it does not need the separate BAIFAIProver checkout.
+The checker audits all nine printed theorems and rejects `sorryAx` and axioms
+outside `propext`, `Classical.choice` and `Quot.sound`. `make cc-check` runs this
+proof gate before the BAIFAI and end-to-end compiler tests.
+
+The universal results cover a Lean model of the algorithms in `cc.bfc`:
+positive-alignment rounding, aligned and pairwise non-overlapping fields, fields
+contained in the finally aligned record size, name-based field lookup, and
+first-match, exact-argument-type function lookup with current-namespace priority
+and global fallback. Concrete Lean examples have matching BAIFAI unit tests.
+Nat arithmetic deliberately assumes nonnegative sizes without signed overflow;
+positive field alignments are explicit premises.
+
+This is **not a proof of the whole compiler**. The correspondence between Lean
+and BAIFAI is reviewed and sample-tested, not extracted or generally proved.
+Parsing, type checking beyond exact overload selection, C/C++ semantic
+preservation, diagnostics, termination and emitted AArch64 remain outside these
+theorems. The compiler supports an initial source subset and is tested rather
+than `build-total`-proven.

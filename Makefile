@@ -612,6 +612,8 @@ $(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
 	$(call NATIVE_BUILD,--allow fs.read,$<)
 
 # C and C++ compiler written in BAIFAI; Python and Clang are test-harness tools only.
-.PHONY: cc-check
-cc-check:
+.PHONY: cc-check cc-proof
+cc-proof:
+	$(PYTHON) -B verification/cc_prove.py
+cc-check: cc-proof
 	$(PYTHON) -B tests/cc.py
