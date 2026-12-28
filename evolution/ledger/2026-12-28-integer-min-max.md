@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Clang syntax-only mode precedence | Driver phases have a semantic priority independent of argument order. Expressing `-S` as `(if (< current syntax) assembly current)` manually encodes a maximum and must be repeated for every phase transition. | Add total `imax a b` and `imin a b` operators for `I`, with ordinary signed ordering and no overflow. Acceptance test: equal, negative, and extreme operands satisfy symmetry and select the correct operand; `imax` directly models driver phase precedence; `build-total` proves both operators without path expansion or overflow diagnostics. | proposal unsigned and unimplemented; signed population unchanged |

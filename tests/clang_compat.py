@@ -65,6 +65,7 @@ def main():
         "valid": [],
         "invalid": [],
         "multi": {},
+        "syntax_only": [],
         "response": {},
         "config": {},
         "config_search": {},
@@ -152,6 +153,33 @@ def main():
     else:
         failures.append("multiple-inputs")
         print(f"FAIL driver multiple inputs: {report['multi']}")
+
+    syntax_dir = args.out / "syntax-only"
+    syntax_dir.mkdir(exist_ok=True)
+    syntax_cases = [
+        ("c", False, ["-fsyntax-only", ROOT / "tests" / "cc" / "arithmetic.c"]),
+        ("cpp", False, ["-fsyntax-only", "-x", "c++", ROOT / "tests" / "cc" / "overload.cpp"]),
+        ("syntax-before-S", False, ["-fsyntax-only", "-S", ROOT / "tests" / "cc" / "arithmetic.c"]),
+        ("syntax-after-S", False, ["-S", "-fsyntax-only", ROOT / "tests" / "cc" / "arithmetic.c"]),
+        ("multiple", False, ["-fsyntax-only", ROOT / "tests" / "cc" / "arithmetic.c", ROOT / "tests" / "cc" / "logical.c"]),
+        ("invalid", True, ["-fsyntax-only", ROOT / "tests" / "cc" / "unknown.c"]),
+    ]
+    for name, invalid, arguments in syntax_cases:
+        record = {"name": name, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            output = syntax_dir / (name + "-" + kind + ".out")
+            output.unlink(missing_ok=True)
+            build = execute([compiler, *arguments, "-o", output])
+            passed = (build.returncode != 0 if invalid else build.returncode == 0) and not output.exists()
+            record[kind] = {"status": build.returncode, "output_created": output.exists(), "pass": passed,
+                            "diagnostic": text(build.stdout + build.stderr)}
+            record["pass"] = record["pass"] and passed
+        report["syntax_only"].append(record)
+        if not record["pass"]:
+            failures.append("syntax-" + name)
+            print(f"FAIL syntax-only {name}: {record}")
+    if all(x["pass"] for x in report["syntax_only"]):
+        print("PASS driver syntax-only modes, precedence, and no-output behavior")
 
     response_dir = args.out / "response"
     response_dir.mkdir(exist_ok=True)

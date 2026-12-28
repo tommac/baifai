@@ -46,6 +46,9 @@ The first Phase 1 driver increment supports `--help`, `--version`,
 `-dumpmachine`, and multi-input `-S INPUT... [-o OUTPUT.s]`, with `-x c` or
 `-x c++`, filename-based C/C++ selection, and Clang-style basename/default `.s`
 output naming. As with Clang, `-o` is rejected for multiple assembly outputs.
+`-fsyntax-only` checks one or more C/C++ inputs without emitting files and takes
+precedence over `-S` in either option order; `-o` is accepted but unused in this
+mode. Diagnostic wording and unused-option warnings are not yet fully matched.
 Nested `@response-file` expansion supports whitespace, quotes, backslash escapes,
 and empty arguments; malformed input and nesting beyond 16 levels are errors.
 Explicit `--config=FILE` reads and expands configuration options before ordinary
