@@ -732,6 +732,67 @@ fn has(S S)->B:(@contains_from (str_to_bytes $0) (str_to_bytes $1) 0)
 fn compiles(S B S)->B eff(diverge):(match (@compile $0 $1) ((_) false) ((s) (@has s $2)))
 fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) false))
 
+; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
+type DPlan = (* S S S)
+fn driver_info_from([S] I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) 0
+    (case (get_or $0 $1 "")
+      (("--help" "-help") 1)
+      ("--version" 2)
+      ("-dumpmachine" 3)
+      (_ (@driver_info_from $0 (sadd $1 1)))))
+
+fn driver_parse_from([S] I S S S I)->R<S,DPlan> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0))
+    (if (== $2 "") (err "no input files")
+      (if (== $5 0) (err "only '-S' compilation is currently implemented") (ok (tup $2 $3 $4))))
+    (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
+      (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 1)
+        (if (== a "-o")
+          (if (>= n (list_len $0)) (err "missing argument after '-o'")
+            (@driver_parse_from $0 (sadd $1 2) $2 $3 (get_or $0 n "") $5))
+          (if (== a "-x")
+            (if (>= n (list_len $0)) (err "missing argument after '-x'")
+              (@driver_parse_from $0 (sadd $1 2) $2 (get_or $0 n "") $4 $5))
+            (if (| (== a "-E") (== a "-c")) (err (str_concat "driver mode '" (str_concat a "' is not implemented")))
+              (if (== (str_slice a 0 1) (some O<S> "-")) (err (str_concat "unsupported option '" (str_concat a "'")))
+                (if (!= $2 "") (err "multiple inputs are not implemented")
+                  (@driver_parse_from $0 n a $3 $4 $5)))))))))
+
+fn driver_parse([S])->R<S,DPlan>:(@driver_parse_from $0 0 "" "" "" 0)
+fn suffix(S S)->B:(let ((n (str_len $0)) (m (str_len $1))) (if (< n m) false (== (str_slice $0 (ssub n m) n) (some O<S> $1))))
+fn driver_language(S S)->R<S,B>:
+  (if (!= $1 "")
+    (case $1 ("c" (ok false)) ("c++" (ok true)) (_ (err (str_concat "unsupported language '" (str_concat $1 "'")))))
+    (if (@suffix $0 ".c") (ok false)
+      (if (| (@suffix $0 ".cc") (| (@suffix $0 ".cpp") (@suffix $0 ".cxx"))) (ok true)
+        (err (str_concat "unsupported input language for '" (str_concat $0 "'"))))))
+fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
+fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang -S [-x c|c++] INPUT -o OUTPUT.s\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_compile(DPlan)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (match (@driver_language (.0 $0) (.1 $0))
+    ((e) (@driver_error e))
+    ((cxx) (if (== (.2 $0) "") (@driver_error "an explicit '-o OUTPUT.s' is currently required")
+      (@compile_file (.0 $0) (.2 $0) cxx))))
+
+test driver_information_modes:(do
+  (assert (== (@driver_info_from (list S "x.c" "--version") 0) 2))
+  (assert (== (@driver_info_from (list S "--help") 0) 1))
+  (assert (== (@driver_info_from (list S "-dumpmachine") 0) 3))
+  (assert (== (@driver_info_from (list S "-S" "x.c") 0) 0)))
+test driver_options:(do
+  (assert (== (@driver_parse (list S "-S" "-x" "c++" "sample.input" "-o" "sample.s")) (ok R<S,DPlan> (tup "sample.input" "c++" "sample.s"))))
+  (assert (== (@driver_parse (list S "-S" "sample.c" "-o" "first.s" "-o" "last.s")) (ok R<S,DPlan> (tup "sample.c" "" "last.s"))))
+  (assert (match (@driver_parse (list S "-S")) ((_) true) ((_) false)))
+  (assert (match (@driver_parse (list S "-c" "x.c")) ((_) true) ((_) false)))
+  (assert (match (@driver_parse (list S "-S" "-funknown" "x.c")) ((_) true) ((_) false))))
+test driver_languages:(do
+  (assert (== (@driver_language "x.c" "") (ok R<S,B> false)))
+  (assert (== (@driver_language "x.cpp" "") (ok R<S,B> true)))
+  (assert (== (@driver_language "x.input" "c") (ok R<S,B> false)))
+  (assert (match (@driver_language "x.o" "") ((_) true) ((_) false))))
+
 test proof_layout_model eff(diverge):(let ((fs (list Field (tup "x" (@ty 1) 0) (tup "y" (@ty 5) 0)))) (do (assert (== (@fields_size (list_new Decl) fs 0 0 1 "") 16)) (assert (== (@field_at (list_new Decl) fs "y" 0 0 "") (tup (@ty 5) 8 true))) (assert (== (@fields_size (list_new Decl) (list Field (tup "x" (@ty 1) 0)) 0 0 1 "") 4))))
 test proof_lookup_model eff(diverge):(let ((ds (list Decl (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "M::") (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "N::") (DFunc "f" (@ty 5) (list Param (tup "x" (@ty 5))) -1 "")))) (do (assert (== (@find_func ds "f" "N::" (list Ty (@ty 1)) 0 true) 1)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 5)) 0 true) 2)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 9)) 0 true) -1))))
 
@@ -752,5 +813,13 @@ fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
         ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
         ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))
 fn cli_main([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (if (== (list_len $0) 3) (@compile_file (get_or $0 1 "") (get_or $0 2 "") false)
-    (if (& (== (list_len $0) 4) (== (get_or $0 1 "") "--c++")) (@compile_file (get_or $0 2 "") (get_or $0 3 "") true) (@usage)))
+  (if (<= (list_len $0) 1) (@usage)
+    (if (& (== (list_len $0) 3) (!= (str_slice (get_or $0 1 "") 0 1) (some O<S> "-"))) (@compile_file (get_or $0 1 "") (get_or $0 2 "") false)
+      (if (& (== (list_len $0) 4) (== (get_or $0 1 "") "--c++")) (@compile_file (get_or $0 2 "") (get_or $0 3 "") true)
+        (case (@driver_info_from $0 1)
+          (1 (@driver_reply 0 (@driver_usage) ""))
+          (2 (@driver_reply 0 "bfclang version 0.1.0 (BAIFAI; compatibility target Clang 23.1.8)\nTarget: arm64-apple-darwin\n" ""))
+          (3 (@driver_reply 0 "arm64-apple-darwin\n" ""))
+          (_ (match (@driver_parse_from $0 1 "" "" "" 0)
+            ((e) (@driver_error e))
+            ((p) (@driver_compile p))))))))

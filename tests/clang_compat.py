@@ -63,18 +63,21 @@ def main():
         "complete": False,
         "valid": [],
         "invalid": [],
+        "driver": [],
     }
     failures = []
 
     for name in VALID:
         source = ROOT / "tests" / "cc" / name
         stem = source.stem
-        cpp = source.suffix == ".cpp"
         oracle_exe = args.out / (stem + "-oracle")
         candidate_exe = args.out / (stem + "-candidate")
         assembly = args.out / (stem + ".s")
         oracle_build = execute([args.oracle, source, "-o", oracle_exe])
-        candidate_build = execute([args.compiler, *(["--c++"] if cpp else []), source, assembly])
+        candidate_command = [args.compiler, "-S"]
+        if stem == "overload-long":
+            candidate_command += ["-x", "c++"]
+        candidate_build = execute(candidate_command + [source, "-o", assembly])
         if candidate_build.returncode == 0:
             candidate_build = execute([args.oracle, assembly, "-o", candidate_exe])
         record = {"name": name, "oracle_build": oracle_build.returncode,
@@ -113,13 +116,32 @@ def main():
             failures.append(name)
             print(f"FAIL differential rejection {name}: {record}")
 
+    driver_cases = [
+        ("version", ["--version"], 0, "compatibility target Clang 23.1.8"),
+        ("help", ["--help"], 0, "usage: bfclang"),
+        ("dumpmachine", ["-dumpmachine"], 0, "arm64-apple-darwin"),
+        ("reject-object-mode", ["-c", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unsupported.o"], 1, "not implemented"),
+        ("reject-unknown-option", ["-S", "-funknown", ROOT / "tests" / "cc" / "arithmetic.c", "-o", args.out / "unknown.s"], 1, "unsupported option"),
+    ]
+    for name, arguments, status, fragment in driver_cases:
+        output = execute([args.compiler, *arguments])
+        combined = text(output.stdout + output.stderr)
+        passed = output.returncode == status and fragment in combined
+        record = {"name": name, "status": output.returncode, "pass": passed}
+        report["driver"].append(record)
+        if passed:
+            print(f"PASS driver {name}")
+        else:
+            failures.append(name)
+            print(f"FAIL driver {name}: {record}: {combined}")
+
     report["passed"] = not failures
     report["failures"] = failures
     destination = args.out / "results.json"
     destination.write_text(json.dumps(report, indent=2) + "\n")
     if failures:
         raise SystemExit(f"differential failures: {', '.join(failures)}; results: {destination}")
-    print(f"PASS {len(VALID)} differential programs and {len(INVALID)} differential rejections")
+    print(f"PASS {len(VALID)} differential programs, {len(INVALID)} differential rejections, and {len(driver_cases)} driver cases")
     print(f"Upstream target: Clang {contract['upstream']['version']}; complete: false")
     print(f"Results: {destination}")
 
