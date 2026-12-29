@@ -15,8 +15,8 @@ RUNTIME = ROOT / "target" / "dripstone" / "native_rt.bf"
 CC = OUT / "cc"
 
 
-def run(args, expected=0, capture=False):
-    p = subprocess.run([str(x) for x in args], cwd=ROOT, text=True,
+def run(args, expected=0, capture=False, env=None):
+    p = subprocess.run([str(x) for x in args], cwd=ROOT, text=True, env=env,
                        stdout=subprocess.PIPE if capture else subprocess.PIPE,
                        stderr=subprocess.STDOUT)
     if p.returncode != expected:
@@ -27,8 +27,11 @@ def run(args, expected=0, capture=False):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    build_env = os.environ.copy()
+    # This guest self-build's peak footprint exceeds the runtime's 8 GiB default.
+    build_env.setdefault("BAIFAI_MAX_MEMORY", "16384")
     run([BAIFAI, "self-build", ROOT / "toolchain" / "cc.bfc", OUT / "cc.bf",
-         "--compiler", COMPILER, "--cross-check", "--max-steps", "9000000000", "--json"])
+         "--compiler", COMPILER, "--cross-check", "--max-steps", "9000000000", "--json"], env=build_env)
     result = json.loads(run([BAIFAI, "run", OUT / "cc.bf", "--json", "--max-steps", "20000000"], capture=True))
     if not result.get("success"):
         print(json.dumps(result, indent=2))

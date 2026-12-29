@@ -321,9 +321,22 @@ defines `__APPLE_CC__` as `6000`, `__DYNAMIC__` as `1`, `__ARM_ACLE` as `202420`
 `__ARM_PREFETCH_RANGE` as `1`. The three-parameter `__ARM_ACLE_VERSION` macro
 preserves the pinned parenthesized arithmetic replacement and is tested through
 both exact expansion and conditional evaluation. `__STATIC__` remains undefined
-in the default dynamic mode. OS deployment-version and command-line-selectable
-target feature variants remain pending rather than inferred from these fixed
-defaults.
+in the default dynamic mode. Explicit `arm64-apple-macosxVERSION` targets accept
+one to three numeric components, with major versions 10 through 99 and minor and
+patch components 0 through 99. They define both
+`__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__` and
+`__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__`. Versions 10.0 through 10.9 use the
+legacy four-digit encoding and clamp minor and patch to 9: 10.4, 10.4.11, and
+10.9.12 produce 1040, 1049, and 1099. Newer versions use
+`major * 10000 + minor * 100 + patch`: 10.10.12, 14.6.0, and 99.98.97 produce
+101012, 140600, and 999897. Seven C and C++ differential scenarios check exact
+expansion, header conditionals, execution, `-S -MD`, and `-MM`, so one selected
+target reaches primary compilation, nested includes, dependency sidecars, and
+dependency-only preprocessing. Unversioned macOS targets remain accepted without
+these deployment macros. Host/SDK deployment inference, raw Darwin version
+canonicalization, other Apple platforms, versions above 99, and
+command-line-selectable target feature variants remain pending rather than
+inferred from these fixed defaults.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
@@ -360,8 +373,9 @@ selects the triple; Darwin targets with a minor OS version try the full triple,
 major version, and unversioned name in that order, while major-only versions do
 not fall back. A target-and-mode config suppresses the other defaults; otherwise
 mode and target configs load in that order. `--no-default-config` bypasses all
-three. Compilation currently accepts only `arm64-apple-darwin` with an optional
-numeric OS version and rejects other targets. General triple normalization,
+three. Compilation currently accepts `arm64-apple-darwin` with an optional
+numeric OS version and `arm64-apple-macosx` with the bounded optional deployment
+version described above; it rejects other targets. General triple normalization,
 other backends, build-time default directories, tilde expansion,
 `CLANG_NO_DEFAULT_CONFIG`, and executable suffix modes remain pending. The smoke
 harness differentially checks user/system and target-dependent discovery;

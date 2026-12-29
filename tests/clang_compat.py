@@ -143,6 +143,7 @@ def main():
         "dependencies": [],
         "includes": [],
         "sidecar": [],
+        "deployment": [],
         "end_options": [],
         "response": {},
         "config": {},
@@ -549,6 +550,86 @@ def main():
             print(f"FAIL dependency sidecar {name}: {record}")
     if all(x["pass"] for x in report["sidecar"]):
         print(f"PASS {len(report['sidecar'])} dependency sidecar scenarios")
+
+    deployment_root = args.out / "deployment"
+    deployment_cases = [
+        ("10.4", 1040, "c"),
+        ("10.4.11", 1049, "c"),
+        ("10.9.12", 1099, "c"),
+        ("10.10.12", 101012, "c"),
+        ("14.6.0", 140600, "c"),
+        ("99.98.97", 999897, "c"),
+        ("14.6.0", 140600, "cpp"),
+    ]
+    for version, expected, extension in deployment_cases:
+        name = version + "-" + extension
+        target = "arm64-apple-macosx" + version
+        source_name = "main." + extension
+        record = {"name": name, "target": target, "expected": expected, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            work = deployment_root / name / kind
+            work.mkdir(parents=True, exist_ok=True)
+            (work / source_name).write_text(
+                '#include "check.h"\n'
+                'int main(void) {\n'
+                f'#if __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ != {expected} || '
+                f'__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ != {expected}\n'
+                'return 0;\n#else\nreturn deployment_value();\n#endif\n}\n')
+            (work / "check.h").write_text(
+                f'#if __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ == {expected} && '
+                f'__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ == {expected}\n'
+                '#include "value.h"\n#else\n#include "wrong.h"\n#endif\n')
+            (work / "value.h").write_text("int deployment_value(void) { return 42; }\n")
+            (work / "wrong.h").unlink(missing_ok=True)
+            assembly = work / "main.s"
+            dependency = work / "main.d"
+            executable = work / "main"
+            for output in (assembly, dependency, executable):
+                output.unlink(missing_ok=True)
+            arguments = ["--target=" + target, "-S", "-MD", source_name, "-o", "main.s"]
+            command = [compiler, *arguments]
+            if kind == "oracle":
+                command = [compiler, "-isysroot", "/nonexistent", *arguments]
+            build = execute(command, cwd=work)
+            actual = None
+            link_status = None
+            link_diagnostic = ""
+            if build.returncode == 0 and assembly.is_file():
+                link = execute([args.oracle, "main.s", "-o", "main"], cwd=work)
+                link_status = link.returncode
+                link_diagnostic = text(link.stdout + link.stderr)
+                if link.returncode == 0:
+                    actual = observation(execute([executable], cwd=work, timeout=30))
+            dep_arguments = ["--target=" + target, "-MM", source_name]
+            dep_command = [compiler, *dep_arguments]
+            if kind == "oracle":
+                dep_command = [compiler, "-isysroot", "/nonexistent", *dep_arguments]
+            dependency_only = execute(dep_command, cwd=work)
+            record[kind] = {
+                "status": build.returncode,
+                "diagnostic": text(build.stdout + build.stderr),
+                "link_status": link_status,
+                "link_diagnostic": link_diagnostic,
+                "run": actual,
+                "dependency": text(dependency.read_bytes()) if dependency.is_file() else None,
+                "dependency_only_status": dependency_only.returncode,
+                "dependency_only": text(dependency_only.stdout),
+                "dependency_only_diagnostic": text(dependency_only.stderr),
+            }
+            passed = (build.returncode == 0 and link_status == 0 and
+                      actual == {"status": 42, "stdout": "", "stderr": ""} and
+                      dependency.is_file() and dependency_only.returncode == 0)
+            record["pass"] = record["pass"] and passed
+        record["pass"] = (record["pass"] and
+                          record["oracle"]["dependency"] == record["candidate"]["dependency"] and
+                          record["oracle"]["dependency_only"] == record["candidate"]["dependency_only"] and
+                          record["oracle"]["run"] == record["candidate"]["run"])
+        report["deployment"].append(record)
+        if not record["pass"]:
+            failures.append("deployment-" + name)
+            print(f"FAIL versioned macOS deployment {name}: {record}")
+    if all(x["pass"] for x in report["deployment"]):
+        print(f"PASS {len(report['deployment'])} versioned macOS deployment scenarios")
 
     end_dir = args.out / "end-options"
     end_dir.mkdir(exist_ok=True)
