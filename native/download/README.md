@@ -27,6 +27,8 @@ The `PATH` line lasts until you close the shell. To keep the command, move `baif
 | `baifai/native` | Only for a Mac with an Apple chip: the backend that turns compiled BAIFAI into a program. A build of BAIFAI from its source starts with this and `bin/baifai`. |
 | `LICENSE`, `LICENSES.txt` | BAIFAI's licence, and those of any other code in this folder |
 
+`baifai part FILE.bfc NAME` shows one declaration with what it uses and who uses it, and `baifai put FILE.bfc` takes a changed one back from stdin, so an agent can work on single functions. This download is for a Mac with an Apple chip or for Linux on x86-64. Up to version 2.2.0 only the one for Apple chips had `part` and `put`, and Intel Macs and Linux on ARM64 have no download after 2.2.0.
+
 `baifai evolve`, `baifai sync` and `baifai bootstrap` work on BAIFAI itself and need its [source](https://github.com/tommac/baifai).
 
 ## More

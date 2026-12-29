@@ -137,8 +137,8 @@ download-command: zero $(if $(WITH_BACKEND),target/dripstone/native,zero-linux)
 	$(if $(WITH_BACKEND),install -m 755 target/dripstone/native $(PACK)/baifai/native)
 
 # Unpack the download outside this repository and follow its README with only the system's own commands.
-download-check:
-	$(PYTHON) -B tests/download.py $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz
+download-check: target/cli/2/transcript
+	$(PYTHON) -B tests/download.py --part $(CLI)/2/transcript $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz
 
 # Everything that needs no other checkout. The archived first compiler has to make the same bytes of today's source, whose types are written out for it.
 verify: rebuild cli-check

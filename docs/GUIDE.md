@@ -64,7 +64,7 @@ In a checkout of the repository `make start` and `make rebuild` build it, on a M
 - Tests with the same body are one test. It runs once, and an entry with `same_as` stands for each further name.
 - `run` gives a test 100,000 steps and 1,000 nested calls, or what `--max-steps N` and `--max-depth N` say. `build-total` gives it 10,000,000 steps and 1,000 calls and has neither option.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
-- `baifai part FILE.bfc NAME` shows a function, what it uses and who uses it. `baifai put FILE.bfc` takes the changed one back from stdin.
+- `baifai part FILE.bfc NAME` shows a function, what it uses and who uses it. `baifai put FILE.bfc` takes it back from stdin. 2.2.0: Apple silicon only.
 
 ## Declarations: functions, types and tests
 

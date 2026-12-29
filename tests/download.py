@@ -1,6 +1,6 @@
 """Check a ready-made download (`make download`) the way a newcomer meets it.
 
-    download.py ARCHIVE...
+    download.py --part TRANSCRIPT ARCHIVE...
 
 Each archive is unpacked in an empty folder outside the repository. On a system that can run it, the commands of its
 README run word for word, with only the system's own commands on the search path and an empty home folder. The strict
@@ -8,13 +8,16 @@ gate has to refuse a program that can crash and one that fails its test, and a l
 reads its memory in its own way, so a program that fills it has to be stopped, and a deep type may need only a little.
 Every archive, also one for another system, must hold only the expected files, owned by root, without a trace of the
 folder it was built in. The one for macOS on ARM64 also has the backend. If toolchain/start.txt records this version, its
-two programs must be the recorded ones, because a build from source starts with them.
+two programs must be the recorded ones, because a build from source starts with them. The unpacked command has to repeat
+every session of tests/part.txt, which TRANSCRIPT (tests/transcript.bfc, built for this system) replays, because the guide
+tells agents to work on single functions with `part` and `put`, and 2.2.0 had them only on Macs with Apple silicon.
 """
 import hashlib
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -76,7 +79,7 @@ def contents(archive):
     return files
 
 
-def use(archive, folder):
+def use(archive, folder, replay):
     home = folder / "home"
     home.mkdir()
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
@@ -109,18 +112,25 @@ def use(archive, folder):
     reply = run("BAIFAI_MAX_MEMORY=100 baifai run fills.bf --max-steps 100000000 --json", ok=False)
     need("E_RESOURCE" in reply and "memory exceeded 100 MiB" in reply, f"a full memory did not stop the program:\n{reply}")
     run("BAIFAI_MAX_MEMORY=100 baifai build-total deep.bfc deep.bf")
+    # The replayer keeps each session's folder beside itself, so it runs from a copy here, with the compiler of the download.
+    shutil.copy(ROOT / "tests/part.txt", folder / "part.txt")
+    shutil.copy(replay, folder / "replay")
+    run(f"./replay part.txt -- {folder}/baifai/bin/baifai")
 
 
 def main():
-    need(len(sys.argv) > 1, "name an archive")
-    for archive in map(Path, sys.argv[1:]):
+    args = sys.argv[1:]
+    need(args[:1] == ["--part"] and len(args) > 2, "download.py --part TRANSCRIPT ARCHIVE...")
+    replay = Path(args[1]).resolve()
+    for archive in map(Path, args[2:]):
         files = contents(archive)
         ran = HERE in archive.name
         if ran:
+            need(replay.is_file(), f"no replayer for tests/part.txt at {replay}")
             with tempfile.TemporaryDirectory() as folder:
-                use(archive, Path(folder).resolve())
+                use(archive, Path(folder).resolve(), replay)
         print(f"{archive.name}: {archive.stat().st_size:,} bytes, command {len(files['baifai/bin/baifai']):,}. "
-              + ("The README's commands work." if ran else f"Not run, because this system is {HERE}."))
+              + ("The README's commands work, and so do part and put." if ran else f"Not run, because this system is {HERE}."))
 
 
 if __name__ == "__main__":
