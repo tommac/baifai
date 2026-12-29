@@ -269,7 +269,17 @@ and LP32 indicators remain undefined. Standard C environment support defines
 `0`. Ten `FPCLASS` macros preserve exact four-digit hexadecimal tokens for
 signaling and quiet NaNs, infinities, normal and subnormal values, and signed
 zeros. Aggregate `FPCLASS_NAN` / `FPCLASS_INF`, `STDC_ISO_10646`, and
-`STDC_MB_MIGHT_NEQ_WC` variants remain undefined.
+`STDC_MB_MIGHT_NEQ_WC` variants remain undefined. GNU compatibility macros in
+both languages define `__GNUC__` / `__GNUC_MINOR__` / `__GNUC_PATCHLEVEL__` as
+`4` / `2` / `1`, `__GXX_ABI_VERSION` as `1002`, both queried GCC assembler
+capabilities as `1`, and constructive / destructive sizes as `64` / `256`.
+C additionally defines `__GNUC_STDC_INLINE__` as `1`. GNU C++17 instead defines
+`__GNUG__` as `4`, GNU inline, RTTI, experimental-C++0x, deprecation, exception,
+and `STDCPP_THREADS` indicators as `1`, default new alignment as the exact token
+`16UL`, and the libstdc++ 128-bit integer size / type pair as `128` / `__int128`.
+The type replacement is checked only through preprocessing, not used as a C++
+declaration. This target leaves `__GXX_WEAK` undefined in C++ and all eleven
+queried C++-only definitions absent in C; fixtures check those absences.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

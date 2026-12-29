@@ -145,4 +145,23 @@
 #if defined(__FLT_TRUE_MIN__) || defined(__DBL_TRUE_MIN__) || defined(__LDBL_TRUE_MIN__) || defined(__FLT_NORM_MIN__) || defined(__DBL_NORM_MIN__) || defined(__LDBL_NORM_MIN__)
 #error C++ floating TRUE_MIN and NORM_MIN macros must remain undefined
 #endif
+#if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256
+#error GNU C++ compatibility predefined macros are wrong
+#endif
+#if __GNUG__ != 4 || __GNUC_GNU_INLINE__ != 1 || __GXX_RTTI != 1 || __GXX_EXPERIMENTAL_CXX0X__ != 1 || __DEPRECATED != 1 || __EXCEPTIONS != 1 || __STDCPP_THREADS__ != 1 || __STDCPP_DEFAULT_NEW_ALIGNMENT__ != 16UL || __GLIBCXX_BITSIZE_INT_N_0 != 128
+#error baseline C++ predefined macros are wrong
+#endif
+#if defined(__GNUC_STDC_INLINE__) || defined(__GXX_WEAK)
+#error unsupported C++ compatibility macros must remain undefined
+#endif
+#define GNU_CXX_CAT_INNER(a,b) a##b
+#define GNU_CXX_CAT(a,b) GNU_CXX_CAT_INNER(a,b)
+#define GNU_CXX_CHECK_16UL 1
+#define GNU_CXX_CHECK___int128 1
+#if GNU_CXX_CAT(GNU_CXX_CHECK_, __STDCPP_DEFAULT_NEW_ALIGNMENT__) != 1
+#error C++ default new alignment must preserve the exact 16UL token
+#endif
+#if GNU_CXX_CAT(GNU_CXX_CHECK_, __GLIBCXX_TYPE_INT_N_0) != 1
+#error C++ 128-bit integer type macro must preserve the exact __int128 token
+#endif
 int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; __INT_LEAST8_TYPE__ l8=0; __INT_LEAST16_TYPE__ l16=0; __INT_LEAST32_TYPE__ l32=0; __INT_LEAST64_TYPE__ l64=0; __UINT_LEAST8_TYPE__ u8=0; __UINT_LEAST16_TYPE__ u16=0; __UINT_LEAST32_TYPE__ u32=0; __UINT_LEAST64_TYPE__ u64=0; __INT_FAST8_TYPE__ f8=0; __INT_FAST16_TYPE__ f16=0; __INT_FAST32_TYPE__ f32=0; __INT_FAST64_TYPE__ f64=0; __UINT_FAST8_TYPE__ uf8=0; __UINT_FAST16_TYPE__ uf16=0; __UINT_FAST32_TYPE__ uf32=0; __UINT_FAST64_TYPE__ uf64=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 40;}

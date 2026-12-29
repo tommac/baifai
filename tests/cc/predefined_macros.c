@@ -161,6 +161,12 @@ __LINE__) != -1) return 5;
 #if defined(__FLT_TRUE_MIN__) || defined(__DBL_TRUE_MIN__) || defined(__LDBL_TRUE_MIN__) || defined(__FLT_NORM_MIN__) || defined(__DBL_NORM_MIN__) || defined(__LDBL_NORM_MIN__)
 #error floating TRUE_MIN and NORM_MIN macros must remain undefined
 #endif
+#if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256 || __GNUC_STDC_INLINE__ != 1
+#error GNU C compatibility predefined macros are wrong
+#endif
+#if defined(__GNUG__) || defined(__GNUC_GNU_INLINE__) || defined(__GXX_RTTI) || defined(__GXX_WEAK) || defined(__GXX_EXPERIMENTAL_CXX0X__) || defined(__DEPRECATED) || defined(__EXCEPTIONS) || defined(__STDCPP_THREADS__) || defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) || defined(__GLIBCXX_BITSIZE_INT_N_0) || defined(__GLIBCXX_TYPE_INT_N_0)
+#error C must not define C++ compatibility macros
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
