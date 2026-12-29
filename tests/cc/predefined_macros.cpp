@@ -7,4 +7,7 @@
 #if defined(__STDC_VERSION__)
 #error C++ must not define __STDC_VERSION__
 #endif
+#if !defined(__cplusplus) || __cplusplus != 201703L
+#error default C++17 __cplusplus is wrong
+#endif
 int main(){return __STDC__ + __STDC_HOSTED__ + 40;}

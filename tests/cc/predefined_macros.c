@@ -26,6 +26,9 @@ __LINE__) != -1) return 5;
 #if __STDC__ != 1 || __STDC_HOSTED__ != 1 || __STDC_VERSION__ != 201710L
 #error standard C predefined macros are wrong
 #endif
+#if defined(__cplusplus)
+#error C must not define __cplusplus
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90

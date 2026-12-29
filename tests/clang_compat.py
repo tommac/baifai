@@ -159,7 +159,9 @@ def main():
         candidate_exe = args.out / (stem + "-candidate")
         assembly = args.out / (stem + ".s")
         include_options = ["-I", source.parent] if name == "macro_include.c" else []
-        oracle_build = execute([args.oracle, *include_options, source, "-o", oracle_exe])
+        # Apple Clang 21 defaults to C++14; the pinned target defaults to GNU C++17.
+        oracle_options = [*include_options, *(["-std=gnu++17"] if name == "predefined_macros.cpp" else [])]
+        oracle_build = execute([args.oracle, *oracle_options, source, "-o", oracle_exe])
         candidate_command = [args.compiler, "-S", *include_options]
         if stem == "overload-long":
             candidate_command += ["-x", "c++"]
@@ -284,10 +286,12 @@ def main():
     for name in ("standard.c", "standard.cpp"):
         (dep_dir / name).write_text('#include "standard-branch.h"\nint main(){return STANDARD_VALUE;}\n')
     (dep_dir / "standard-branch.h").write_text(
-        '#if defined(__STDC_VERSION__)\n#include "standard-c.h"\n'
-        '#else\n#include "standard-cpp.h"\n#endif\n')
+        '#if defined(__cplusplus)\n#include "standard-cpp.h"\n'
+        '#elif defined(__STDC_VERSION__)\n#include "standard-c.h"\n'
+        '#else\n#include "standard-unknown.h"\n#endif\n')
     (dep_dir / "standard-c.h").write_text('#define STANDARD_VALUE 1\n')
     (dep_dir / "standard-cpp.h").write_text('#define STANDARD_VALUE 42\n')
+    (dep_dir / "standard-unknown.h").write_text('#define STANDARD_VALUE 0\n')
     (dep_dir / "unterminated.c").write_text('#if 1\n')
     (dep_dir / "macro-include.c").write_text(
         '#define QUOTED "value.h"\n'
@@ -504,7 +508,7 @@ def main():
             (work / "sidecar.c").write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
             (work / "other.c").write_bytes((ROOT / "tests" / "cc" / "logical.c").read_bytes())
             if name == "language-c++":
-                for source in ("standard.cpp", "standard-branch.h", "standard-c.h", "standard-cpp.h"):
+                for source in ("standard.cpp", "standard-branch.h", "standard-c.h", "standard-cpp.h", "standard-unknown.h"):
                     (work / source).write_bytes((dep_dir / source).read_bytes())
             for output in [*assemblies, *dependencies, *forbidden]:
                 (work / output).unlink(missing_ok=True)

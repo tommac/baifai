@@ -174,10 +174,13 @@ multiline behavior against Clang. Other predefined macros remain pending.
 The currently accepted default C selection defines `__STDC__` as `1`,
 `__STDC_HOSTED__` as `1`, and `__STDC_VERSION__` as `201710L`, matching the
 pinned driver's default `gnu17` selection without claiming complete C17
-semantics. C++ defines the first two but not `__STDC_VERSION__`. Compilation,
-dependency-only generation, and dependency sidecars use the same per-input
-language selection. Explicit `-std` selections and target-dependent hostedness
-remain pending.
+semantics. C++ defines the first two but not `__STDC_VERSION__`; its default
+GNU C++17 selection defines `__cplusplus` as `201703L`, while C leaves it
+undefined. The Apple Clang 21 oracle defaults to C++14, so its value comparison
+uses explicit `-std=gnu++17` while the candidate retains the pinned default.
+Compilation, dependency-only generation, and dependency sidecars use the same
+per-input language selection. Explicit `-std` selections and target-dependent
+hostedness remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
