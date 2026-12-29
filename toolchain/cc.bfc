@@ -104,7 +104,22 @@ test lex_bad:
 
 
 ; Expressions live in an arena; child fields are node numbers.
-adt Exp = Bad | Num(I) | Lit(S) | Char(I) | Name(S) | Un(S I) | Bin(S I I) | Call(I [I]) | Member(I S B)
+adt Exp = Bad | Num(I I) | Lit(S) | Char(I) | Name(S) | Un(S I) | Bin(S I I) | Call(I [I]) | Member(I S B)
+fn number_suffix_start(Bytes I)->I ~ $1 ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (<= $1 0) 0
+    (let ((c (@at $0 (ssub $1 1))))
+      (if (| (| (== c 117) (== c 85)) (| (== c 108) (== c 76))) (@number_suffix_start $0 (ssub $1 1)) $1)))
+fn number_suffix_flags(Bytes I B B)->(* B B) ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
+  (if (>= $1 (bytes_len $0)) (tup $2 $3)
+    (let ((c (@at $0 $1)))
+      (@number_suffix_flags $0 (sadd $1 1) (| $2 (| (== c 117) (== c 85))) (| $3 (| (== c 108) (== c 76))))))
+fn number_kind(S I)->I:
+  (let ((b (str_to_bytes $0)) (n (bytes_len b)))
+    (let ((s (@number_suffix_start b n)) (hex (& (>= n 2) (& (== (@at b 0) 48) (| (== (@at b 1) 120) (== (@at b 1) 88))))))
+      (let ((f (@number_suffix_flags b s false false)) (oct (& (> n 1) (== (@at b 0) 48))))
+        (let ((u (.0 f)) (l (.1 f)) (decimal (& (! hex) (! oct))))
+          (if u (if l 6 (if (<= $1 4294967295) 2 6))
+            (if l 5 (if (<= $1 2147483647) 1 (if decimal 5 (if (<= $1 4294967295) 2 5)))))))))
 type Ty = (* I I S)
 adt St = SBad | SEmpty | SExpr(I) | SRet(I) | SRetVoid | SBlock([I]) | SIf(I I I) | SWhile(I I) | SFor(I I I I) | SDecl(S Ty I I) | SBreak | SContinue
 type P = (* [Tok] I [Exp] S [St])
@@ -150,7 +165,7 @@ fn primary(P)->PE eff(diverge):
       (if (== s "(")
         (let ((r (@assignment (@adv $0)))) (tup (@eat (.0 r) ")") (.1 r)))
         (if (== k 2)
-          (match (@uint s) ((e) (tup (@perr $0 e) 0)) ((v) (@addexp (@adv $0) (Num v))))
+          (match (@uint s) ((e) (tup (@perr $0 e) 0)) ((v) (@addexp (@adv $0) (Num v (@number_kind s v)))))
           (if (== k 3) (@addexp (@adv $0) (Lit s))
             (if (== k 4)
               (match (@charlit s) ((e) (tup (@perr $0 e) 0)) ((v) (@addexp (@adv $0) (Char v))))
@@ -168,7 +183,7 @@ fn qualify_name(P I)->PE eff(diverge):
     (if (!= (@ck q) 1) (tup (@perr q "expected qualified name") 0)
       (match (@exp $0 $1)
         ((Name s) (@addexp (@adv q) (Name (str_concat s (str_concat "::" (@ct q))))))
-        (Bad (tup (@perr q "only names can be qualified") 0)) ((Num n) (tup (@perr q "only names can be qualified") 0))
+        (Bad (tup (@perr q "only names can be qualified") 0)) ((Num n k) (tup (@perr q "only names can be qualified") 0))
         ((Lit s) (tup (@perr q "only names can be qualified") 0)) ((Char c) (tup (@perr q "only names can be qualified") 0))
         ((Un op a) (tup (@perr q "only names can be qualified") 0)) ((Bin op a b) (tup (@perr q "only names can be qualified") 0))
         ((Call f xs) (tup (@perr q "only names can be qualified") 0)) ((Member a s arrow) (tup (@perr q "only names can be qualified") 0)))))
@@ -213,7 +228,7 @@ fn expression(P)->PE eff(diverge):(@assignment $0)
 
 fn show_exp([Exp] I)->S eff(diverge):
   (match (get_or $0 $1 Bad)
-    (Bad "<bad>") ((Num n) (i64_to_str n)) ((Lit s) (str_concat "\"" (str_concat s "\"")))
+    (Bad "<bad>") ((Num n k) (i64_to_str n)) ((Lit s) (str_concat "\"" (str_concat s "\"")))
     ((Char c) (str_concat "'" (i64_to_str c))) ((Name s) s)
     ((Un op a) (str_concat "(" (str_concat op (str_concat " " (str_concat (@show_exp $0 a) ")")))))
     ((Bin op a b) (str_concat "(" (str_concat op (str_concat " " (str_concat (@show_exp $0 a) (str_concat " " (str_concat (@show_exp $0 b) ")")))))))
@@ -267,8 +282,17 @@ fn base_type(P)->PT eff(diverge):
                   (tup (@perr q "expected type") (@ty 0))))))))))
 fn num_opt(Exp)->O<I>:
   (match $0
-    ((Num n) (some n)) (Bad none) ((Lit s) none) ((Char c) none) ((Name s) none)
+    ((Num n k) (some n)) (Bad none) ((Lit s) none) ((Char c) none) ((Name s) none)
     ((Un op a) none) ((Bin op a b) none) ((Call f xs) none) ((Member a s arrow) none))
+fn int_promote(Ty)->Ty:
+  (if (& (== (.1 $0) 0) (case (.0 $0) ((3 4 7 9 10) true) (_ false))) (@ty 1) $0)
+fn common_type(Ty Ty)->Ty:
+  (let ((a (@int_promote $0)) (b (@int_promote $1)))
+    (if (> (.1 a) 0) a
+      (if (> (.1 b) 0) b
+        (if (| (== (.0 a) 6) (== (.0 b) 6)) (@ty 6)
+          (if (| (== (.0 a) 5) (== (.0 b) 5)) (@ty 5)
+            (if (| (== (.0 a) 2) (== (.0 b) 2)) (@ty 2) (@ty 1)))))))
 fn array_count(P)->PE eff(diverge):
   (if (== (@ct $0) "[")
     (let ((r (@expression (@adv $0))) (q (@eat (.0 r) "]")))
@@ -484,11 +508,23 @@ fn member_count(CG Ty S)->I eff(diverge):
 fn member_expr_type(CG Ty S)->Ty eff(diverge):
   (let ((f (@member_type $0 $1 $2))) (@array_type (.0 f) (@member_count $0 $1 $2)))
 fn un_type(CG S I)->Ty eff(diverge):
-  (if (== $1 "&") (@ptrto (@expr_type $0 $2))
-    (if (== $1 "*") (let ((t (@expr_type $0 $2))) (tup (.0 t) (ssub (.1 t) 1) (.2 t))) (@ty 1)))
+  (let ((t (@expr_type $0 $2)))
+    (if (== $1 "&") (@ptrto t)
+      (if (== $1 "*") (tup (.0 t) (ssub (.1 t) 1) (.2 t))
+        (if (case $1 (("++" "--" "post++" "post--") true) (_ false)) t
+          (if (== $1 "!") (@ty 1) (@int_promote t))))))
 fn bin_type(CG S I I)->Ty eff(diverge):
-  (if (== $1 "[]") (let ((t (@expr_type $0 $2))) (tup (.0 t) (ssub (.1 t) 1) (.2 t)))
-    (if (case $1 (("==" "!=" "<" ">" "<=" ">=") true) (_ false)) (@ty 1) (@expr_type $0 $2)))
+  (let ((l (@expr_type $0 $2)) (r (@expr_type $0 $3)))
+    (if (== $1 "[]") (tup (.0 l) (ssub (.1 l) 1) (.2 l))
+      (if (case $1 (("==" "!=" "<" ">" "<=" ">=" "&&" "||") true) (_ false)) (@ty 1)
+        (if (case $1 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false)) l
+          (if (case $1 (("<<" ">>") true) (_ false)) (@int_promote l) (@common_type l r))))))
+fn normalize_result(CG Ty)->CG:
+  (if (> (.1 $1) 0) $0
+    (case (.0 $1)
+      (1 (@line $0 "sxtw x0, w0")) (2 (@line $0 "mov w0, w0"))
+      (3 (@line $0 "sxtb x0, w0")) (4 (@line $0 "uxtb w0, w0"))
+      (9 (@line $0 "sxth x0, w0")) (10 (@line $0 "uxth w0, w0")) (_ $0)))
 fn func_return(Decl)->Ty:
   (match $0 ((DFunc n t ps b space) t) ((DGlobal n t init count space) (@ty 1)) ((DRecord n c fs space) (@ty 1)))
 fn arg_types([I] CG [Ty] I)->[Ty] eff(diverge):
@@ -497,12 +533,12 @@ fn call_type(CG I [I])->Ty eff(diverge):
   (let ((ts (@arg_types $2 $0 (list_new Ty) 0)))
     (match (get_or (.1 $0) $1 Bad)
       ((Name s) (@func_return (@func_at $0 (@find_func (.0 $0) s (@ns $0) ts 0 true))))
-      (Bad (@ty 1)) ((Num n) (@ty 1)) ((Lit s) (@ty 1)) ((Char c) (@ty 1))
+      (Bad (@ty 1)) ((Num n k) (@ty 1)) ((Lit s) (@ty 1)) ((Char c) (@ty 1))
       ((Un op a) (@ty 1)) ((Bin op a b) (@ty 1)) ((Call f xs) (@ty 1)) ((Member a s arrow) (@ty 1))))
 fn exp_type(I CG)->Ty eff(diverge):(@expr_type $1 $0)
 fn expr_type(CG I)->Ty eff(diverge):
   (match (get_or (.1 $0) $1 Bad)
-    ((Num n) (@ty 1)) ((Lit s) (@ptrto (@ty 3))) ((Char c) (@ty 1)) ((Name s) (@name_type $0 s))
+    ((Num n k) (@ty k)) ((Lit s) (@ptrto (@ty 3))) ((Char c) (@ty 1)) ((Name s) (@name_type $0 s))
     ((Un op a) (@un_type $0 op a)) ((Bin op a b) (@bin_type $0 op a b)) ((Call f xs) (@call_type $0 f xs))
     ((Member a s arrow) (@member_expr_type $0 (@expr_type $0 a) s)) (Bad (@ty 1)))
 fn bind(CG S Ty I)->CG eff(diverge):
@@ -553,7 +589,7 @@ fn gen_addr(CG I)->CG eff(diverge):
     ((Name s) (@name_addr $0 s)) ((Un op a) (if (== op "*") (@gen_expr $0 a) (@seterr $0 "unary expression is not an lvalue")))
     ((Bin op a b) (if (== op "[]") (@index_addr $0 a b) (@seterr $0 "binary expression is not an lvalue")))
     ((Member a s arrow) (@member_addr $0 a s arrow))
-    (Bad (@seterr $0 "missing expression is not an lvalue")) ((Num n) (@seterr $0 "number is not an lvalue"))
+    (Bad (@seterr $0 "missing expression is not an lvalue")) ((Num n k) (@seterr $0 "number is not an lvalue"))
     ((Lit s) (@seterr $0 "string literal is not an lvalue")) ((Char c) (@seterr $0 "character is not an lvalue"))
     ((Call f xs) (@seterr $0 "call result is not an lvalue")))
 fn gen_name(CG S)->CG eff(diverge):
@@ -598,11 +634,11 @@ fn gen_logical(CG I I B)->CG eff(diverge):
 fn assign_op(S)->S:(match (str_slice $0 0 (ssub (str_len $0) 1)) ((_) "") ((s) s))
 fn gen_assign(CG S I I)->CG eff(diverge):
   (if (== $1 "=")
-    (let ((v (@gen_expr $0 $3)) (p (@line v "str x0, [sp, #-16]!")) (a (@gen_addr p $2)))
-      (@line (@store_ty (@line a "ldr x1, [sp], #16") (@expr_type $0 $2)) "mov x0, x1"))
+    (let ((v (@gen_expr $0 $3)) (p (@line v "str x0, [sp, #-16]!")) (a (@gen_addr p $2)) (t (@expr_type $0 $2)))
+      (@normalize_result (@line (@store_ty (@line a "ldr x1, [sp], #16") t) "mov x0, x1") t))
     (let ((t (@expr_type $0 $2)) (a (@gen_addr $0 $2)) (p (@line a "str x0, [sp, #-16]!")) (v (@load_ty p t)) (q (@line v "str x0, [sp, #-16]!")) (r (@gen_expr q $3)))
       (let ((b (@apply_bin (@line r "ldr x1, [sp], #16") (@assign_op $1))))
-        (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1"))))
+        (@normalize_result (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1") t))))
 fn assignment_operator(S)->B:(case $0 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false))
 fn gen_index(CG I I)->CG eff(diverge):(let ((a (@index_addr $0 $1 $2))) (@load_ty a (@bin_type $0 "[]" $1 $2)))
 fn gen_ordinary(CG S I I)->CG eff(diverge):
@@ -633,14 +669,14 @@ fn gen_call(CG I [I])->CG eff(diverge):
   (if (> (list_len $2) 8) (@seterr $0 "more than eight integer arguments are not supported")
     (match (get_or (.1 $0) $1 Bad)
       ((Name s) (@gen_named_call $0 s $2))
-      (Bad (@seterr $0 "missing callee")) ((Num n) (@seterr $0 "number is not callable")) ((Lit s) (@seterr $0 "literal is not callable"))
+      (Bad (@seterr $0 "missing callee")) ((Num n k) (@seterr $0 "number is not callable")) ((Lit s) (@seterr $0 "literal is not callable"))
       ((Char c) (@seterr $0 "character is not callable")) ((Un op a) (@seterr $0 "indirect calls are not supported"))
       ((Bin op a b) (@seterr $0 "indirect calls are not supported")) ((Call f xs) (@seterr $0 "indirect calls are not supported"))
       ((Member a s arrow) (@seterr $0 "methods are not supported"))))
 fn gen_expr(CG I)->CG eff(diverge):
   (if (!= (.6 $0) "") $0
     (match (get_or (.1 $0) $1 Bad)
-      ((Num n) (@imm $0 n)) ((Char c) (@imm $0 c))
+      ((Num n k) (@imm $0 n)) ((Char c) (@imm $0 c))
       ((Lit s) (let ((a (@add_lit $0 s))) (@emit_lines (.0 a) (list S (str_concat "adrp x0, " (str_concat (@ln (.1 a)) "@PAGE")) (str_concat "add x0, x0, " (str_concat (@ln (.1 a)) "@PAGEOFF"))))))
       ((Name s) (@gen_name $0 s)) ((Un op a) (@gen_unary $0 op a)) ((Bin op a b) (@gen_binary $0 op a b))
       ((Call f xs) (@gen_call $0 f xs))
@@ -707,7 +743,7 @@ fn gen_function(CG S Ty [Param] I S)->CG eff(diverge):
 
 fn const_int([Exp] I)->R<S,I> eff(diverge):
   (match (get_or $0 $1 Bad)
-    ((Num n) (ok n)) ((Char c) (ok c))
+    ((Num n k) (ok n)) ((Char c) (ok c))
     ((Un op a) (let ((v (@const_int $0 a)?)) (case op ("-" (ok (ssub 0 v))) ("+" (ok v)) ("~" (ok (bxor v -1))) (_ (err "global initializer is not constant")))))
     ((Bin op a b) (let ((x (@const_int $0 a)?) (y (@const_int $0 b)?))
       (case op ("+" (ok (sadd x y))) ("-" (ok (ssub x y))) ("*" (ok (smul x y)))
@@ -1417,6 +1453,25 @@ test record_pointer_size eff(diverge):
     (let ((ds (list Decl (DRecord "N" false fields ""))))
       (do (assert (== (@type_size ds (@ptrto record) "") 8))
         (assert (== (@fields_size ds fields 0 0 1 "") 16)))))
+test expression_type_rules:(do
+  (assert (== (@number_kind "1" 1) 1))
+  (assert (== (@number_kind "1L" 1) 5))
+  (assert (== (@number_kind "5000000000" 5000000000) 5))
+  (assert (== (@number_kind "1u" 1) 2))
+  (assert (== (@number_kind "4000000000" 4000000000) 5))
+  (assert (== (@number_kind "0x80000000" 2147483648) 2))
+  (assert (== (@number_kind "0xffffffff" 4294967295) 2))
+  (assert (== (@number_kind "1UL" 1) 6))
+  (assert (== (@int_promote (@ty 3)) (@ty 1)))
+  (assert (== (@int_promote (@ty 9)) (@ty 1)))
+  (assert (== (@int_promote (@ty 7)) (@ty 1)))
+  (assert (== (@int_promote (@ty 5)) (@ty 5)))
+  (assert (== (@int_promote (@ptrto (@ty 3))) (@ptrto (@ty 3))))
+  (assert (== (@common_type (@ty 1) (@ty 5)) (@ty 5)))
+  (assert (== (@common_type (@ty 5) (@ty 1)) (@ty 5)))
+  (assert (== (@common_type (@ty 2) (@ty 5)) (@ty 5)))
+  (assert (== (@common_type (@ty 2) (@ty 1)) (@ty 2)))
+  (assert (== (@common_type (@ty 6) (@ty 5)) (@ty 6))))
 test array_expression_types eff(diverge):
   (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
     ((e) (assert false))

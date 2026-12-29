@@ -28,6 +28,14 @@ VALID = [
     "record_array.c",
     "record_ptr_size.c",
     "array_decay_variations.c",
+    "type_int_long.cpp",
+    "type_minus_long.cpp",
+    "type_literal.cpp",
+    "type_assign.c",
+    "minus_long.c",
+    "mixed_long.c",
+    "expression_type_variations.cpp",
+    "assignment_conversion.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 

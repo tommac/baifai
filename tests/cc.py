@@ -56,6 +56,14 @@ def main():
         ("record_array.c", False, 5, None),
         ("record_ptr_size.c", False, 7, None),
         ("array_decay_variations.c", False, 42, None),
+        ("type_int_long.cpp", True, 22, None),
+        ("type_minus_long.cpp", True, 2, None),
+        ("type_literal.cpp", True, 22, None),
+        ("type_assign.c", False, 1, None),
+        ("minus_long.c", False, 1, None),
+        ("mixed_long.c", False, 3, None),
+        ("expression_type_variations.cpp", True, 42, None),
+        ("assignment_conversion.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
