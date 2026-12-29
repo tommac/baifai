@@ -187,8 +187,11 @@ For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
 `__SIZEOF_LONG_LONG__`, and `__SIZEOF_POINTER__` are `8`. Their replacement
 strings are derived from the compiler's `scalar_size` layout function rather
-than maintained as independent numbers. Macros for other targets and the
-remaining limit, width, and floating-point layouts remain pending.
+than maintained as independent numbers. `__SCHAR_MAX__`, `__SHRT_MAX__`,
+`__INT_MAX__`, `__LONG_MAX__`, and `__LONG_LONG_MAX__` are computed from those
+sizes with a checked doubling recurrence; the last two retain Clang's `L` and
+`LL` suffixes. Macros for other targets and the remaining unsigned, alias,
+width, and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
