@@ -264,7 +264,12 @@ layout adds eight remaining `SIZEOF` definitions, six fundamental or pointer
 `WIDTH` definitions, and both LP64 indicators. Their values match the target:
 4-byte `float` and 16-byte `__int128`, 1-bit `bool`, and 64-bit pointers and
 `long`. Unsupported `FLOAT16` / `BOOL` sizes, character and `INT128` widths,
-and LP32 indicators remain undefined.
+and LP32 indicators remain undefined. Standard C environment support defines
+`__STDC_NO_THREADS__` as `1` and the three `STDC_EMBED` results as `2`, `1`, and
+`0`. Ten `FPCLASS` macros preserve exact four-digit hexadecimal tokens for
+signaling and quiet NaNs, infinities, normal and subnormal values, and signed
+zeros. Aggregate `FPCLASS_NAN` / `FPCLASS_INF`, `STDC_ISO_10646`, and
+`STDC_MB_MIGHT_NEQ_WC` variants remain undefined.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

@@ -13,6 +13,15 @@
 #if __STDC_UTF_16__ != 1 || __STDC_UTF_32__ != 1
 #error C++ UTF predefined macros are wrong
 #endif
+#if __STDC_NO_THREADS__ != 1 || __STDC_EMBED_EMPTY__ != 2 || __STDC_EMBED_FOUND__ != 1 || __STDC_EMBED_NOT_FOUND__ != 0
+#error C++ standard C environment macros are wrong
+#endif
+#if __FPCLASS_SNAN != 0x0001 || __FPCLASS_QNAN != 0x0002 || __FPCLASS_NEGINF != 0x0004 || __FPCLASS_NEGNORMAL != 0x0008 || __FPCLASS_NEGSUBNORMAL != 0x0010 || __FPCLASS_NEGZERO != 0x0020 || __FPCLASS_POSZERO != 0x0040 || __FPCLASS_POSSUBNORMAL != 0x0080 || __FPCLASS_POSNORMAL != 0x0100 || __FPCLASS_POSINF != 0x0200
+#error C++ floating-point classification macros are wrong
+#endif
+#if defined(__FPCLASS_NAN) || defined(__FPCLASS_INF) || defined(__STDC_ISO_10646__) || defined(__STDC_MB_MIGHT_NEQ_WC__)
+#error C++ unsupported environment macros must remain undefined
+#endif
 #if __CHAR_BIT__ != 8 || __SIZEOF_SHORT__ != 2 || __SIZEOF_INT__ != 4 || __SIZEOF_LONG__ != 8 || __SIZEOF_LONG_LONG__ != 8 || __SIZEOF_POINTER__ != 8
 #error C++ target integer layout macros are wrong
 #endif
