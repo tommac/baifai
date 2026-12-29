@@ -683,6 +683,7 @@ def free(d, text, calls, seconds=20):
     return code, (out or err).replace(f"{f}: ", "")
 
 
+UNUSED = re.compile(r"^no test or show reaches: .*\n", re.M)   # what is said about a function or constant that has no types because nothing uses it
 def typed(d, text, calls):
     """The program compiled with types: ("refused", why), ("defect", why) or ("ran", what it prints)."""
     f, s, b, x = (d / n for n in ("p.b", "p.bfc", "p.bf", "p")); f.write_text(source(text, calls, True)); code, out, err = run([SHORT, LIB, str(f), str(s)])
@@ -691,7 +692,7 @@ def typed(d, text, calls):
     if code: return "defect", (out + err).strip()[:400]
     code, out, err = run([NATIVE, str(b), RUNTIME, str(x)])
     if code: return "defect", (out + err).strip()[:400]
-    x.chmod(0o755); code, out, err = run([str(x)]); return "ran", out if code in (0, 1) else f"{out}ended with {code}: {err.strip()[:200]}"
+    x.chmod(0o755); code, out, err = run([str(x)]); out = UNUSED.sub("", out); return "ran", out if code in (0, 1) else f"{out}ended with {code}: {err.strip()[:200]}"
 
 
 WORDS = (3, 11) <= sys.version_info < (3, 14)   # the texts of failures are those of these versions
@@ -712,8 +713,15 @@ def close(a, b):
     return NUMBER.sub("_", a) == NUMBER.sub("_", b) and all(x == y or abs(float(x) - float(y)) <= 2 * math.ulp(float(x)) for x, y in zip(NUMBER.findall(a), NUMBER.findall(b)))
 
 
+TEXTS = re.compile(r"\{('(?:[^'\\]|\\.)*'(?:, '(?:[^'\\]|\\.)*')+)\}"); GOT = re.compile(r"(too many values to unpack \(expected \d+), got \d+\)")
+def evened(t):
+    """Without what differs from run to run or between versions of Python: the order of a set's texts, and since 3.14 how many values there were to unpack."""
+    return GOT.sub(r"\1)", TEXTS.sub(lambda m: "{" + ", ".join(sorted(re.findall(r"'(?:[^'\\]|\\.)*'", m[1]))) + "}", t))
+
+
 def alike(want, got, way, text=""):
     """What a call gives in the short form says what Python's says. Of a failure that the program raises itself only the text is there."""
+    want, got = evened(want), evened(got)
     if want == got or LIBRARY.search(text) and close(want, got): return True
     w, g = FAILS.fullmatch(want), FAILS.fullmatch(got)
     if not g: return False
@@ -746,6 +754,7 @@ def reason(t):
 KNOWN = [(w, re.compile(a), re.compile(b), c) for w, a, b, c in (
     ("typed", r"no key|a key is missing", r"\b(defaultdict|Counter)\b", "a map with values of its own for missing keys: the program runs again without types"),
     ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"),
+    ("", r"^[^\n]*\d{4301}", r"", "Python refuses to write a number of more than 4,300 digits"),
     ("", r"NotImplementedError: isidentifier\(\) knows only", r"isidentifier", "isidentifier of other letters than those of ASCII is refused"),
     ("", r"\{-\d+, ", r"\bset\(|\{", "the text of a set with a number below 0: Python has another order"),
     ("", r"" if sys.version_info < (3, 14) else r"(?!)", r"\\B[^\n]*, ''\)", "\\B is in an empty text since Python 3.14"))]
