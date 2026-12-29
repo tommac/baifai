@@ -287,11 +287,12 @@ as `23` / `1` / `8`, and literal encodings as `UTF-8` / `UTF-32`. The canonical
 build has no vendor or VCS repository metadata: `__clang_version__` is exactly
 `"23.1.8 "`, retaining the trailing space required by the pinned macro builder,
 and `__VERSION__` is `"Clang 23.1.8"`. Vendor / repository suffix generation
-remains pending. Both languages also define `__PRAGMA_REDEFINE_EXTNAME__`,
-`__CONSTANT_CFSTRINGS__`, and `__OBJC_BOOL_IS_BOOL` as `1`. Apple Clang 21 uses
-different version values and omits the pragma macro in ordinary expansion, so
-end-to-end checks select target expectations through `__clang_major__` while
-unit tests always enforce the pinned values. GNU compatibility macros in both
+remains pending. Both languages also define `__PRAGMA_REDEFINE_EXTNAME`,
+`__CONSTANT_CFSTRINGS__`, and `__OBJC_BOOL_IS_BOOL` as `1`; the pragma macro has
+no trailing underscores, and the misspelled trailing-underscore variant remains
+undefined. Apple Clang 21 uses different version values, so end-to-end checks
+select target expectations through `__clang_major__` while unit tests always
+enforce the pinned values. GNU compatibility macros in both
 languages define `__GNUC__` / `__GNUC_MINOR__` / `__GNUC_PATCHLEVEL__` as
 `4` / `2` / `1`, `__GXX_ABI_VERSION` as `1002`, both queried GCC assembler
 capabilities as `1`, and constructive / destructive sizes as `64` / `256`.

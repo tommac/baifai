@@ -181,8 +181,11 @@
 #if !defined(__llvm__) || __llvm__ != 1 || !defined(__clang__) || __clang__ != 1 || !defined(__clang_major__) || !defined(__clang_minor__) || !defined(__clang_patchlevel__) || !defined(__clang_version__) || !defined(__VERSION__) || !defined(__clang_literal_encoding__) || !defined(__clang_wide_literal_encoding__) || __CONSTANT_CFSTRINGS__ != 1 || __OBJC_BOOL_IS_BOOL != 1
 #error C++ Clang frontend identification macros are missing
 #endif
+#if __PRAGMA_REDEFINE_EXTNAME != 1 || defined(__PRAGMA_REDEFINE_EXTNAME__)
+#error C++ pragma redefine-extname macro spelling is wrong
+#endif
 #if __clang_major__ >= 23
-#if __clang_major__ != 23 || __clang_minor__ != 1 || __clang_patchlevel__ != 8 || __PRAGMA_REDEFINE_EXTNAME__ != 1
+#if __clang_major__ != 23 || __clang_minor__ != 1 || __clang_patchlevel__ != 8
 #error pinned C++ Clang 23.1.8 identification macros are wrong
 #endif
 #endif
