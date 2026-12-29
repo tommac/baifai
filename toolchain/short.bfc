@@ -108,7 +108,11 @@ fn word_begin(Bytes I)->I:(fold (range 1 4) $1 @word_begin1 $0)
 fn word_begin1(I I Bytes)->I:(let ((c (@bat $2 (- $0 1)))) (if (& (> $0 0) (| (@alpha c) (@digit c))) (- $0 1) $0))
 ; what the braces of a text mean. 0: nothing, it is raw; 1: they hold values, `f` stands before it; 2: some hold values; 3: none does; 4: nothing yet, `.format(` stands behind it; 5: as 1, but raw
 fn how_text(Bytes I I B S)->I eff(diverge):
-  (case $4 (("r" "R" "br" "rb" "bR" "Rb" "BR" "RB" "Br" "rB") 0) (("b" "B") 3) (("f" "F") 1) (("rf" "fr" "Rf" "rF" "RF" "Fr" "fR" "FR") 5) (_ (let ((e (@raw_close $0 $1 $2 $3))) (if (== (@cut $0 e (+ e 8)) ".format(") 4 (if (== (@bat $0 0) 0) 3 (if (@has_value $0 $1 $2 $3) 2 3))))))
+  (case $4 (("r" "R" "br" "rb" "bR" "Rb" "BR" "RB" "Br" "rB") 0) (("b" "B") 3) (("f" "F") 1) (("rf" "fr" "Rf" "rF" "RF" "Fr" "fR" "FR") 5) (_ (let ((e (@raw_close $0 $1 $2 $3))) (if (| (== (@cut $0 e (+ e 8)) ".format(") (& (== (@bat $0 0) 0) (@format_behind $0 e))) 4 (if (== (@bat $0 0) 0) 3 (if (@has_value $0 $1 $2 $3) 2 3))))))
+; the same in Python's lines, where blanks and ends of lines may stand between the parts
+fn format_behind(Bytes I)->B eff(diverge):
+  (let ((d (@gap_end $0 $1)) (f (@gap_end $0 (+ d 1))) (p (@gap_end $0 (+ f 6)))) (& (== (@bat $0 d) 46) (& (== (@cut $0 f (+ f 6)) "format") (== (@bat $0 p) 40))))
+fn gap_end(Bytes I)->I eff(diverge):(if (@has_i (list I 32 10 13 92) (@bat $0 $1)) (@gap_end $0 (+ $1 1)) $1)
 ; A program that starts with the sign \0 is all Python: there only `f` makes braces hold values
 fn is_close(Bytes I I B)->B:(& (== (@bat $0 $1) $2) (| (! $3) (& (== (@bat $0 (+ $1 1)) $2) (== (@bat $0 (+ $1 2)) $2))))
 ; the place behind the quote that closes a text without values, or the end of the program
@@ -210,7 +214,7 @@ fn even(Bytes I I Ev)->Ev eff(diverge):
               (if (< e 0) $3 (@even $0 e $2 (if (& (.4 $3) (== c 102)) (tup (.0 a) (.1 a) st dp true (@even_text $0 (+ q 1) (- e 1) (.5 a))) a))))
           (if (@alpha c)
             (let ((e (@word_end $0 $1)) (s (@cut $0 $1 e)))
-              (@even $0 e $2 (@even_put (if (& (== r 0) (== s "show")) (@even_off $3) $3) $1 (tup e (if (& (!= r 3) (| (@py_word s) (& (== r 0) (@py_first s)))) 5 1) st dp false false))))
+              (@even $0 e $2 (@even_word $0 (& (!= r 3) (@py_word s)) (@even_put (if (& (== r 0) (== s "show")) (@even_off $3) $3) $1 (tup e (if (& (!= r 3) (| (@py_word s) (& (== r 0) (@py_first s)))) 5 1) st dp false false)))))
           (if (| (@digit c) (& (== c 46) (& (@digit d) (!= r 1))))
             (let ((e (@whole_num $0 $1 $1))) (@even $0 e $2 (@even_put $3 $1 (tup e 1 st dp false false))))
             (let ((g (@even_sign $0 $1 r st dp))) (@even $0 (.0 g) $2 (@even_put (if (& (== r 0) (== c 63)) (@even_off $3) $3) $1 g))))))))))))))
@@ -220,6 +224,8 @@ fn even_off(Ev)->Ev:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) false (.5 $0))
 fn even_put(Ev I (* I I I I B B))->Ev:
   (let ((gap (& (.4 $0) (> $1 (.0 $0)))) (es (.5 $0)) (m (@no_blank)) (a (if (& gap (| (.4 $2) (== (.1 $0) 3))) (list_push (list_push es (tup (.0 $0) 0 m)) (tup $1 0 m)) es)))
     (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $0) (if (& gap (.5 $2)) (list_push a (tup (.0 $2) 0 " ")) a)))
+; `return[x]`, `in(1, 2)`, `not-x`: a word of Python ends where the next sign begins
+fn even_word(Bytes B Ev)->Ev:(if (& $1 (& (.4 $2) (@has_i (list I 40 91 123 34 45 43 42 126) (@bat $0 (.0 $2))))) (tup (.0 $2) (.1 $2) (.2 $2) (.3 $2) (.4 $2) (list_push (.5 $2) (tup (.0 $2) 0 " "))) $2)
 fn even_sign(Bytes I I I I)->(* I I I I B B):
   (let ((d (@bat $0 (+ $1 1))) (v (== $2 1)) (e (+ $1 (@sign_len $0 $1))) (tight (! (@is_blank (@bat $0 e)))))
     (case (@cut $0 $1 e)

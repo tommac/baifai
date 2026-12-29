@@ -336,7 +336,7 @@ def blanks(seed, n, of):
         for _ in range(3 if names else 1):
             c = f"{f}({', '.join(repr(near(r) if x in 'ijkn' and 'range(' in code else KINDS[x](r)) for x in names)})"
             if c not in calls and (w := answer(c, world, 0.5)) is not None: calls.append(c); want.append(w)
-        if calls: items.append(Item(other.rstrip("\n"), other, calls, want)); typed += items[-1:] if mark in "+p" else []
+        if calls: items.append(Item(f"{code}\n   as\n{other}".rstrip("\n"), other, calls, want)); typed += items[-1:] if mark in "+p" else []
     bad = judged("free", IMPORTS, items) + [(x, c, w, g.replace("refused: ", "gets no types any more: ", 1)) for x, c, w, g in judged("typed", IMPORTS, typed)]
     return sum(len(x.calls) for x in items), bad
 

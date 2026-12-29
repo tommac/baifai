@@ -745,7 +745,9 @@ def reason(t):
 # the stated limits of the short form, always met with a failure and never with another answer: (way, what it says, what the program holds, why)
 KNOWN = [(w, re.compile(a), re.compile(b), c) for w, a, b, c in (
     ("typed", r"no key|a key is missing", r"\b(defaultdict|Counter)\b", "a map with values of its own for missing keys: the program runs again without types"),
-    ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"))]
+    ("", r"E_HEAP_LIMIT", r"", "one text of more than 256 MiB"),
+    ("", r"\{-\d+, ", r"\bset\(|\{", "the text of a set with a number below 0: Python has another order"),
+    ("", r"" if sys.version_info < (3, 14) else r"(?!)", r"\\B[^\n]*, ''\)", "\\B is in an empty text since Python 3.14"))]
 
 
 def known(way, want, got, text): return next((c for w, a, b, c in KNOWN if w in ("", way) and a.search(got) and b.search(text)), "")
