@@ -104,6 +104,9 @@ __LINE__) != -1) return 5;
 #if defined(__FLT_HAS_SUBNORM__) || defined(__DBL_HAS_SUBNORM__) || defined(__LDBL_HAS_SUBNORM__)
 #error floating HAS_SUBNORM macros must remain undefined
 #endif
+#if defined(__FLT_TRUE_MIN__) || defined(__DBL_TRUE_MIN__) || defined(__LDBL_TRUE_MIN__) || defined(__FLT_NORM_MIN__) || defined(__DBL_NORM_MIN__) || defined(__LDBL_NORM_MIN__)
+#error floating TRUE_MIN and NORM_MIN macros must remain undefined
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
@@ -120,6 +123,7 @@ __LINE__) != -1) return 5;
 #define XSTR(x) STR(x)
   if (strcmp(XSTR(__INT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT32_C_SUFFIX__), "") != 0 || strcmp(XSTR(__INT64_C_SUFFIX__), "LL") != 0 || strcmp(XSTR(__UINT8_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT16_C_SUFFIX__), "") != 0 || strcmp(XSTR(__UINT32_C_SUFFIX__), "U") != 0 || strcmp(XSTR(__UINT64_C_SUFFIX__), "ULL") != 0) return 18;
   if (strcmp(__INTPTR_FMTd__, "ld") != 0 || strcmp(__INTPTR_FMTi__, "li") != 0 || strcmp(__PTRDIFF_FMTd__, "ld") != 0 || strcmp(__PTRDIFF_FMTi__, "li") != 0 || strcmp(__UINTPTR_FMTX__, "lX") != 0 || strcmp(__UINTPTR_FMTo__, "lo") != 0 || strcmp(__UINTPTR_FMTu__, "lu") != 0 || strcmp(__UINTPTR_FMTx__, "lx") != 0 || strcmp(__SIZE_FMTX__, "lX") != 0 || strcmp(__SIZE_FMTo__, "lo") != 0 || strcmp(__SIZE_FMTu__, "lu") != 0 || strcmp(__SIZE_FMTx__, "lx") != 0) return 19;
+  if (strcmp(XSTR(__FLT_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__FLT_MIN__), "1.17549435e-38F") != 0 || strcmp(XSTR(__FLT_EPSILON__), "1.19209290e-7F") != 0 || strcmp(XSTR(__FLT_DENORM_MIN__), "1.40129846e-45F") != 0 || strcmp(XSTR(__FLT_NORM_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__DBL_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__DBL_MIN__), "2.2250738585072014e-308") != 0 || strcmp(XSTR(__DBL_EPSILON__), "2.2204460492503131e-16") != 0 || strcmp(XSTR(__DBL_DENORM_MIN__), "4.9406564584124654e-324") != 0 || strcmp(XSTR(__DBL_NORM_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__LDBL_MAX__), "1.7976931348623157e+308L") != 0 || strcmp(XSTR(__LDBL_MIN__), "2.2250738585072014e-308L") != 0 || strcmp(XSTR(__LDBL_EPSILON__), "2.2204460492503131e-16L") != 0 || strcmp(XSTR(__LDBL_DENORM_MIN__), "4.9406564584124654e-324L") != 0 || strcmp(XSTR(__LDBL_NORM_MAX__), "1.7976931348623157e+308L") != 0) return 20;
   puts(predefined_header_file());
   puts(predefined_generated_file());
   return ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 42;

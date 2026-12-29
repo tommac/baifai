@@ -236,8 +236,11 @@ absences. Floating characteristics cover mantissa, decimal, and exponent ranges:
 `long double` use `53 / 15 / 17 / (-1021) / (-307) / 1024 / 308`. `__DECIMAL_DIG__`
 expands through `__LDBL_DECIMAL_DIG__` to `17`. All three `HAS_DENORM` macros
 expand to `1` despite omission from `-dM`; the `HAS_SUBNORM` variants remain
-undefined. Macros for other targets and the remaining integer-alias, format,
-and floating-point limits remain pending.
+undefined. Fifteen floating-limit macros preserve the exact `MAX`, `MIN`,
+`EPSILON`, `DENORM_MIN`, and `NORM_MAX` literal tokens for all three types,
+including `F` / `L` suffixes and exponent signs. The `TRUE_MIN` and `NORM_MIN`
+variants remain undefined. Other target, integer-alias, format, and
+floating-point macros remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
