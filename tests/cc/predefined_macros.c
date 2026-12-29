@@ -32,6 +32,15 @@ __LINE__) != -1) return 5;
 #if __CHAR_BIT__ != 8 || __SIZEOF_SHORT__ != 2 || __SIZEOF_INT__ != 4 || __SIZEOF_LONG__ != 8 || __SIZEOF_LONG_LONG__ != 8 || __SIZEOF_POINTER__ != 8
 #error target integer layout macros are wrong
 #endif
+#if __SIZEOF_FLOAT__ != 4 || __SIZEOF_DOUBLE__ != 8 || __SIZEOF_LONG_DOUBLE__ != 8 || __SIZEOF_INT128__ != 16 || __SIZEOF_PTRDIFF_T__ != 8 || __SIZEOF_SIZE_T__ != 8 || __SIZEOF_WCHAR_T__ != 4 || __SIZEOF_WINT_T__ != 4
+#error scalar size macros are wrong
+#endif
+#if __BOOL_WIDTH__ != 1 || __SHRT_WIDTH__ != 16 || __INT_WIDTH__ != 32 || __LONG_WIDTH__ != 64 || __LLONG_WIDTH__ != 64 || __POINTER_WIDTH__ != 64 || _LP64 != 1 || __LP64__ != 1
+#error scalar width and LP64 macros are wrong
+#endif
+#if defined(__SIZEOF_FLOAT16__) || defined(__SIZEOF_BOOL__) || defined(__SCHAR_WIDTH__) || defined(__CHAR_WIDTH__) || defined(__UCHAR_WIDTH__) || defined(__INT128_WIDTH__) || defined(__LP32__) || defined(_LP32)
+#error unsupported scalar layout macros must remain undefined
+#endif
 #if __ORDER_LITTLE_ENDIAN__ != 1234 || __ORDER_BIG_ENDIAN__ != 4321 || __ORDER_PDP_ENDIAN__ != 3412 || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __LITTLE_ENDIAN__ != 1 || __BIGGEST_ALIGNMENT__ != 8 || __PIC__ != 2 || __pic__ != 2
 #error byte order, alignment, and PIC macros are wrong
 #endif

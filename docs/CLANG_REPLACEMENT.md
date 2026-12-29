@@ -259,7 +259,12 @@ constants as `1234`, `4321`, and `3412`, expands `__BYTE_ORDER__` through
 `__ORDER_LITTLE_ENDIAN__`, and sets `__LITTLE_ENDIAN__` to `1`.
 `__BIGGEST_ALIGNMENT__` is `8`; `__REGISTER_PREFIX__` is defined with an empty
 replacement and `__USER_LABEL_PREFIX__` with `_`; both PIC spellings are `2`.
-The big-endian, PDP-endian, and PIE indicator variants remain undefined.
+The big-endian, PDP-endian, and PIE indicator variants remain undefined. Scalar
+layout adds eight remaining `SIZEOF` definitions, six fundamental or pointer
+`WIDTH` definitions, and both LP64 indicators. Their values match the target:
+4-byte `float` and 16-byte `__int128`, 1-bit `bool`, and 64-bit pointers and
+`long`. Unsupported `FLOAT16` / `BOOL` sizes, character and `INT128` widths,
+and LP32 indicators remain undefined.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
