@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""tests/python_calls.py [values|small|patterns|fractions|letters ...] [-n PROGRAMS] [-s SEED] [--jobs N] [--show N] [-m TEXT]: single calls in the short form, whose answers Python itself gives. A test harness.
+"""tests/python_calls.py [values|names|small|patterns|fractions|sums|letters ...] [-n PROGRAMS] [-s SEED] [--jobs N] [--show N] [-m TEXT]: single calls in the short form, whose answers Python itself gives. A test harness.
 
 tests/pythons.py writes whole programs. Here is what those meet too seldom:
   values     every built-in function, method and operator with values of every kind, fitting ones and others, without types
+  names      every built-in function and method with each value given by its name, and with a name that it doesn't have
   small      the small functions of tests/python_calls.txt with random values: without types and with them, in Python's spelling and in the short one. Each that has had types has to get them still
   patterns   random patterns with groups, classes, flags and what stands ahead or behind, over random texts
   fractions  every operator and function of numbers with each pair of special ones, such as nan, inf and -0.0
+  sums       sums and means of random lists with whole numbers of any size, floats and a start, to the last digit
   letters    every character there is, with each method that asks for its kind or gives its other case, and with classes in patterns
 An answer has to be Python's, and a failure has to be of Python's kind. A call may be refused, or fail where Python goes on, only for a reason that stands in KNOWN."""
-import argparse, ast, collections, concurrent.futures as cf, os, random, re, signal, subprocess, sys, symtable, tempfile, textwrap, unicodedata, warnings
+import argparse, ast, collections, concurrent.futures as cf, functools, inspect, os, random, re, signal, subprocess, sys, symtable, tempfile, textwrap, unicodedata, warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent)); sys.dont_write_bytecode = True
@@ -21,7 +23,12 @@ KNOWN = [(re.compile(a), re.compile(b), c) for a, b, c in (
     (r"there is no function '", r"", "a function that isn't there yet"),
     (r"patterns work on text here, not on bytes", r"", "patterns over bytes"),
     (r"more than 62 bits|the recursion is too deep|a negative power is no whole number|no whole number comes of inf|: with types ", r"", "with types: the program runs again without them"),
-    (r"object is not callable", r"\b(map|filter|filterfalse|takewhile|dropwhile|starmap|accumulate)\(", "what isn't a function is noticed before there is anything to call it with"),
+    (r"has no attribute 'replace'", r"copy\.replace", "copy.replace of what can't be replaced"),
+    (r"can't multiply sequence", r"json\.dumps", "an odd indent is noticed also where nothing gets indented"),
+    (r"object is not callable", r"\b(map|filter|filterfalse|takewhile|dropwhile|starmap|accumulate|reduce)\(|(sorted|min|max)\(.*key=", "what isn't a function is noticed before there is anything to call it with"),
+    (r"'dict' object is not subscriptable|unhashable type: 'slice'", r"\)\[.*:|(del|set)(slice|item)|slice\(", "a map asked for a part"),
+    (r"object cannot be interpreted as an integer", r"heapq\.n(small|larg)est\((1\.0|True)", "nsmallest and nlargest ask for a whole number always"),
+    (r"slice indices must be", r"textwrap\.\w+\(.*\.\d", "a width with a fraction"),
     (r"no key|a key is missing", r"defaultdict|Counter", "with types, a map with values of its own for missing keys: the program runs again without them"),
     (r"E_HEAP_LIMIT|too large to work with", r"", "one text of more than 256 MiB"))]
 
@@ -52,6 +59,26 @@ def answer(call, world, seconds=0.3):
         except TypeError: return None   # a set whose elements have no order
         if s is None: return None
     return None if len(s) > 4000 or re.search(r"\bat 0x[0-9a-f]+", s) else s
+
+
+CURES = ("[3, 1, 2]", "2", "0", "1", "'ab'", "{'a': 1}", "{1, 2}", "len", "None", "b'ab'", "[[3, 1], [2, 0]]", "['a', 'b']")
+
+
+def cured(call, world, got):
+    """Python fails with a call and the short form fails otherwise: is that what Python says too as soon as one of the values is a better one? Then there are two wrong values, and here the other one is noticed first."""
+    g = p.FAILS.fullmatch(got); tree = ast.parse(call, mode="eval"); same = lambda s: re.sub(r"\d+|'[^']*'", "_", s)
+    inner = [(n, f, i) for n in ast.walk(tree) for f, v in ast.iter_fields(n) if f != "func" for i, x in enumerate(v if isinstance(v, list) else [v]) if isinstance(x, ast.expr)]
+    for n, f, i in inner:
+        for c in CURES:
+            v = getattr(n, f); old = v[i] if isinstance(v, list) else v; new = ast.parse(c, mode="eval").body
+            if isinstance(v, list): v[i] = new
+            else: setattr(n, f, new)
+            try: w = answer(ast.unparse(tree), world)
+            except (ValueError, SyntaxError): w = None
+            if isinstance(v, list): v[i] = old
+            else: setattr(n, f, old)
+            if w and (w := p.FAILS.fullmatch(w)) and w[2] == g[2] and same(w[3]) == same(g[3]): return True
+    return False
 
 
 # One function with its calls: what it is known by, its text, the calls, and what Python says to each
@@ -148,7 +175,7 @@ def unpack2(x):
 """ + "".join(f"def {k}_{m}(x, *a):\n    x = copy.copy(x); v = x.{m}(*a); return [v, x]\n" for k, (_, ms) in METHODS.items() for m in ms.split())
 LAZY = re.compile(r"(map|filter|enumerate|zip|reversed|iter|itertools\.[\w.]+|heapq\.merge)\(")
 # what takes far too much memory or time, or what Python answers otherwise from run to run
-NEVER = re.compile(r"(pow|\*\*|<<|perm|comb|factorial|repeat|range|zfill|just|center|expandtabs|lru_cache|partial).*(10\*\*30|2\*\*6|1e)|round\(-?10\*\*30|hash\(.*None|re\.compile")
+NEVER = re.compile(r"(pow|\*\*|<<|perm|comb|factorial|repeat|range|zfill|just|center|expandtabs|lru_cache|partial).*(10\*\*30|2\*\*6|1e)|round\(-?10\*\*30|hash\(.*None|re\.compile|^\((.+)\) is \(\3\)")
 
 
 def anumber(r):
@@ -175,7 +202,41 @@ def values(seed, n):
         if NEVER.search(e): continue
         if LAZY.match(e): e = f"list(itertools.islice({e}, 9))"
         if x := item(len(items), e, world): items.append(x)
-    return len(items), judged("free", IMPORTS + HELP, items)
+    return len(items), [b for b in judged("free", IMPORTS + HELP, items) if sort(*b[2:]) != "another failure" or not cured(b[0].name, world, b[3])]
+
+
+# ---------------------------------------------------------------- values by their names
+PLAIN = """abs all any ascii bin bool bytes bytearray callable chr dict divmod enumerate filter float format frozenset getattr hasattr hash hex int isinstance issubclass iter len list map max min next oct ord pow range repr reversed round set sorted str sum tuple zip
+print input""".split("\n")[0].split()
+OWN = {"'a,b'": "upper split rsplit join find replace startswith strip splitlines center ljust zfill count index encode format partition expandtabs", "[3, 1, 2]": "append sort pop index insert extend remove reverse copy count", "{'a': 1}": "get pop update setdefault items keys values popitem", "{1, 2}": "add union update intersection discard", "5": "bit_length to_bytes", "2.5": "is_integer hex", "b'a,b'": "split decode hex find", "(1, 2)": "index count"}
+SOME = "start step stop object times repeat iterable iterables r n k func initial key data selectors x base ndigits number exp mod reverse default source encoding errors strict maxlen a b rel_tol abs_tol p q default_factory fillvalue obj sep".split()
+UNLIKE = re.compile(r"(cycle|repeat|partial|lru_cache|cache|cmp_to_key|cached_property|reduce|wraps|update_wrapper|total_ordering|singledispatch|singledispatchmethod|namedtuple|tee|deepcopy|Error|RLock|GenericAlias|recursive_repr|get_cache_token|abc|CmpToKey)$")
+
+
+@functools.lru_cache
+def named():
+    """All calls: those with a name that isn't there, those with the names that Python itself tells, and for functions that tell none every name that some function has."""
+    world = {}; exec(IMPORTS, world); fs = list(PLAIN); out = []
+    for m in "itertools math functools heapq bisect statistics json copy textwrap collections operator".split():
+        of = world[m]; fs += [f"{m}.{x}" for x in dir(of) if x[0] != "_" and callable(getattr(of, x)) and not UNLIKE.search(x) and getattr(getattr(of, x), "__module__", m).lstrip("_") in (m, "builtins", "json", "collections", "itertools", "functools", "math", "operator", "heapq", "bisect")]
+    fs = [f for f in fs if f not in ("statistics.count", "statistics.repeat", "statistics.groupby", "statistics.reduce", "statistics.namedtuple", "statistics.mul", "statistics.itemgetter", "statistics.Counter", "statistics.defaultdict", "statistics.bisect_left", "statistics.bisect_right", "statistics.sumprod", "json.load", "json.dump")]
+    for f in fs: out += [f"{f}({a}{', ' if a else ''}zzz=1)" for a in ("[3, 1, 2]", "'ab'", "5", "2.5", "{'a': 1}", "len", "(1, 2)", "0", "[3, 1, 2], len", "len, [3, 1, 2]", "2, [3, 1, 2]", "[3, 1, 2], 2", "'ab', 2", "5, 2", "")]
+    for r, ms in OWN.items(): out += [f"({r}).{m}({a}{', ' if a else ''}zzz=1)" for m in ms.split() for a in ("", "'a'", "1", "[1]", "len")]
+    for f in fs:
+        try: names = [q.name for q in inspect.signature(eval(f, world)).parameters.values() if q.kind not in (q.VAR_POSITIONAL, q.VAR_KEYWORD)]
+        except (TypeError, ValueError): names = []
+        out += [f"{f}({a}{', ' if a else ''}{k}={v})" for k in names for a in ("", "[3, 1, 2]", "5, 2", "'ab'", "len, [3, 1, 2]", "2, [3, 1, 2]") for v in ("2", "[3, 1, 2]", "None", "True", "'a'", "len")]
+    for f in "itertools.count itertools.islice itertools.repeat itertools.product itertools.permutations itertools.zip_longest itertools.accumulate itertools.groupby itertools.compress enumerate int str sum round pow sorted min max bytes dict zip range collections.deque collections.Counter collections.defaultdict collections.OrderedDict math.isclose math.log math.comb math.perm math.prod math.dist".split():
+        out += [f"{f}({a}{', ' if a else ''}{k}={v})" for a in ("", "[3, 1, 2]", "5", "5, 2", "'ab'", "'12'") for k in SOME for v in ("2", "[1, 0]", "None")]
+    return list(dict.fromkeys(e for e in out if not re.search(r"repeat\((?!.*times=\d)|str\(object|hash\(", e)))
+
+
+def names(seed, n, of):
+    p.WORDS = False; world = {}; exec(IMPORTS, world); items = []
+    for i, e in enumerate(named()[n::of]):
+        if LAZY.match(e): e = f"list(itertools.islice({e}, 9))"
+        if x := item(i, e, world): items.append(x)
+    return len(items), [b for i in range(0, len(items), 150) for b in judged("free", IMPORTS, items[i:i + 150])]
 
 
 # ---------------------------------------------------------------- small functions, with and without types
@@ -288,6 +349,32 @@ def fractions(seed, n, of):
     items = [x for i, e in enumerate(es[n::of]) if (x := item(i, e, world))]; return len(items), judged("free", IMPORTS, items)
 
 
+# ---------------------------------------------------------------- sums and means
+def anaddend(r):
+    k = r.random()
+    if k < 0.4: return repr(r.randint(-20, 100))
+    if k < 0.45: return r.choice("10**16 2**53+1 10**17+3 -10**16 True 2**62 2**63 -2**63 2**64 10**25 False".split())
+    if k < 0.9: return repr(round(r.uniform(-10, 100), r.randint(0, 3)))
+    return r.choice("0.1 0.2 0.3 1e16 -1e16 1e-9 1e100 -1e100 0.5 -0.0 float('inf') 1/3 9.3e18 -9.3e18".split())
+
+
+MEANS = """mean(@) | fmean(@) | fmean(@, #) | variance(@) | pvariance(@) | stdev(@) | pstdev(@) | median(@) | median_low(@) | median_high(@) | mode(@) | multimode(@) | harmonic_mean(+) | harmonic_mean(+, #) | geometric_mean(+) | quantiles(@) | quantiles(@, n=5) | quantiles(@, n=3, method='inclusive') | variance(@, 1) | pvariance(@, 0.5) | stdev(@, 2.5) | pstdev(@, 1)""".split(" | ")
+SUMS = """sum(@) | sum(@) | sum(@) | sum(@, 0.5) | sum(@, 7) | sum(@, -0.0) | sum(@, True) | sum(@, 2**63) | math.fsum(@) | sum(v * 0.1 for v in @) | sum(tuple(@)) | round(sum(@), 2) | collections.Counter(dict(enumerate(@))).total() | math.prod(@) | math.hypot(*@) | math.dist(@, @[::-1]) | max(@, default=0) - min(@, default=0) | list(itertools.accumulate(@)) | functools.reduce(lambda x, y: x + y, @, 0.0)""".split(" | ")
+
+
+def sums(seed, n):
+    r = random.Random(f"sums/{seed}/{n}"); world = {}; exec(IMPORTS, world); items = []; p.WORDS = False
+    while len(items) < 300:
+        k = r.randint(0, 7); xs = [anaddend(r) for _ in range(k)]
+        if r.random() < 0.6: e = r.choice(SUMS)
+        else: e = "statistics." + r.choice(MEANS); xs = [x for x in xs if "1e100" not in x] if r.random() < 0.9 else xs
+        near = [repr(round(r.uniform(0.1, 50), r.randint(0, 2))) if r.random() < 0.6 else str(r.randint(0 if r.random() < 0.1 else 1, 60)) for _ in range(k)]
+        for a, b in (("@", xs), ("+", near)): e = e.replace(a, f"[{', '.join(b)}]") if a == "@" or e.startswith("statistics.") else e
+        e = e.replace("#", str([r.choice((1, 2, 3, 0.5, 0.25, 0)) for _ in range(k)]))
+        if x := item(len(items), e, world): items.append(x)
+    return len(items), judged("free", IMPORTS, items)
+
+
 # ---------------------------------------------------------------- every character
 ALL = "[r for r in (range(1, 0x3000), range(0x3000, 0xd800), range(0xe001, 0x20000), range(0x20000, 0x110000, 97))]"
 ASKED = [f"[(c, chr(c).{m}()) for r in {ALL} for c in r if chr(c).{m}() != chr(c)]" for m in ("upper", "lower", "title", "capitalize", "casefold", "swapcase")] + [f"[c for r in {ALL} for c in r if {x}]" for x in (
@@ -321,10 +408,12 @@ def one(job): f, *more = job; return f, *globals()[f](*more)
 
 def main():
     a = argparse.ArgumentParser(); a.add_argument("which", nargs="*", default=[]); a.add_argument("-n", type=int, default=16); a.add_argument("-s", default=None); a.add_argument("--jobs", type=int, default=5); a.add_argument("--show", type=int, default=40); a.add_argument("-m", default="")
-    o = a.parse_args(); which = o.which or ["values", "small", "patterns", "fractions", "letters"]; seed = o.s or subprocess.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=p.ROOT, capture_output=True, text=True).stdout.strip() or "0"; jobs = []
+    o = a.parse_args(); which = o.which or ["values", "names", "small", "patterns", "fractions", "sums", "letters"]; seed = o.s or subprocess.run(["git", "rev-parse", "--short=10", "HEAD^{tree}"], cwd=p.ROOT, capture_output=True, text=True).stdout.strip() or "0"; jobs = []
     if "letters" in which: jobs += [("letters", seed, i) for i in range(len(ASKED))]
     if "small" in which: n = max(1, len(templates()) // 40); jobs += [("small", seed, i, n, s) for i in range(n) for s in (False, True)]
     if "values" in which: jobs += [("values", seed, i) for i in range(o.n)]
+    if "names" in which: jobs += [("names", seed, i, 16) for i in range(16)]
+    if "sums" in which: jobs += [("sums", seed, i) for i in range(o.n)]
     if "patterns" in which: jobs += [("patterns", seed, i) for i in range(o.n)]
     if "fractions" in which: jobs += [("fractions", seed, i, 64) for i in range(64)]
     count = collections.Counter(); found = collections.defaultdict(dict); aside = collections.Counter()

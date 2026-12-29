@@ -15,7 +15,9 @@ m__number(o)
   if abs(o) == math.inf: return 'Infinity' if o > 0 else '-Infinity'
   repr(o)
 m__dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, cls=None, indent=None, separators=None, default=None, sort_keys=False)
+  if cls is not None: raise TypeError("json.dumps with a class of its own isn't there yet")
   if indent is not None and not isinstance(indent, str): indent = ' ' * indent
+  open = []
   cs, ks = separators or ((', ' if indent is None else ','), ': ')
   def key(k)
     if isinstance(k, str): return m__quoted(k, ensure_ascii)
@@ -31,16 +33,27 @@ m__dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_n
     if o is False: return 'false'
     if isinstance(o, str): return m__quoted(o, ensure_ascii)
     if isinstance(o, int): return str(o)
-    if isinstance(o, float): return m__number(o)
-    next = pre + (indent or '')
+    if isinstance(o, float)
+      if not allow_nan and o - o != 0: raise ValueError('Out of range float values are not JSON compliant: ' + repr(o))
+      return m__number(o)
+    if len(open) > 100 and check_circular and any(o is x for x in open): raise ValueError('Circular reference detected')
+    open.append(o)
+    r = inner(o, pre, pre + (indent or ''))
+    open.pop()
+    r
+  def inner(o, pre, next)
     if isinstance(o, dict)
       ks2 = sorted(o.items()) if sort_keys else list(o.items())
+      if skipkeys: ks2 = [p for p in ks2 if p[0] is None or isinstance(p[0], (str, int, float, bool))]
       return wrap('{', '}', [key(k) + ks + go(v, next) for k, v in ks2], pre)
     if isinstance(o, (list, tuple)): return wrap('[', ']', [go(x, next) for x in o], pre)
     if default: return go(default(o), pre)
     raise TypeError('Object of type ' + type(o).__name__ + ' is not JSON serializable')
   go(obj, '\n')
-m__loads(s, object_hook=None, parse_float=None, parse_int=None, object_pairs_hook=None)
+m__loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, parse_constant=None, object_pairs_hook=None)
+  if cls is not None: raise TypeError("json.loads with a class of its own isn't there yet")
+  if isinstance(s, (bytes, bytearray)): s = s.decode()
+  if not isinstance(s, str): raise TypeError('the JSON object must be str, bytes or bytearray, not ' + type(s).__name__)
   n = len(s)
   p = 0
   num = re.compile(r'(-?(?:0|[1-9]\d*))(\.\d+)?([eE][-+]?\d+)?')
@@ -72,7 +85,7 @@ m__loads(s, object_hook=None, parse_float=None, parse_int=None, object_pairs_hoo
         if not re.fullmatch(r'[0-9a-fA-F]{4}', h): bad('Invalid \\uXXXX escape', p + 1)
         o = int(h, 16)
         p += 6
-        if 55296 <= o < 56320 and s[p:p + 2] == '\\u'
+        if 55296 <= o < 56320 and re.fullmatch(r'\\u[dD][c-fC-F][0-9a-fA-F]{2}', s[p:p + 6])
           o = 65536 + (o - 55296 << 10) + int(s[p + 2:p + 6], 16) - 56320
           p += 6
         r.append(chr(o))
@@ -98,7 +111,7 @@ m__loads(s, object_hook=None, parse_float=None, parse_int=None, object_pairs_hoo
     if c == '{'
       p += 1
       r = {}; ps = []
-      if skip() == '}': p += 1; return r if object_hook is None else object_hook(r)
+      if skip() == '}': p += 1; return object_pairs_hook(ps) if object_pairs_hook else r if object_hook is None else object_hook(r)
       while True
         if skip() != '"': bad('Expecting property name enclosed in double quotes', p)
         k = text()
@@ -114,7 +127,7 @@ m__loads(s, object_hook=None, parse_float=None, parse_int=None, object_pairs_hoo
         if c != ',': bad("Expecting ',' delimiter", p - 1)
         if skip() == '}': bad('Illegal trailing comma before end of object', s.rfind(',', 0, p))
     for w, v in [('null', None), ('true', True), ('false', False), ('NaN', math.nan), ('Infinity', math.inf), ('-Infinity', -math.inf)]
-      if s.startswith(w, p): p += len(w); return v
+      if s.startswith(w, p): p += len(w); return parse_constant(w) if parse_constant and w[-1] in 'Ny' else v
     m = num.match(s, p)
     if not m: bad('Expecting value', p)
     p = m.end()

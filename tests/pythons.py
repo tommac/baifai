@@ -7,10 +7,32 @@ functions with loops, lists, maps, sets, texts, patterns, large numbers and fail
   it is compiled with types, where they can be found: each answer has to be Python's, a failure has to be one there, and only a number of more than 62 bits may fail where Python goes on.
 A refusal is never a fault, but it is counted by its reason, because a check that is always refused checks nothing. Each program takes a random part of the language's features, so that rare ones meet each other.
 A program with another answer is made smaller, statement by statement and expression by expression, and shown with both answers."""
-import ast, concurrent.futures as cf, io, math, os, random, re, signal, subprocess, sys, tempfile, contextlib, collections, time, warnings
+import ast, builtins, concurrent.futures as cf, io, math, os, random, re, signal, subprocess, sys, tempfile, contextlib, collections, time, warnings
 from pathlib import Path
 
 warnings.simplefilter("ignore", SyntaxWarning)
+
+
+def newer_sum(xs, /, start=0, *, older=sum):
+    """sum as Python 3.14 has it. 3.12 and 3.13 don't keep the rounding error of whole numbers behind the first float, and 3.11 keeps none."""
+    if type(start) in (str, bytes, bytearray): return older(xs, start)
+    it = iter(xs); s = start
+    if type(s) is int and -2**63 <= s < 2**63:
+        for x in it:
+            s = s + x
+            if type(x) not in (int, bool) or not -2**63 <= s < 2**63: break
+        else: return s
+    if type(s) is float:
+        lost = 0.0
+        for x in it:
+            if not isinstance(x, (int, float)): s = (s + lost if lost and math.isfinite(lost) else s) + x; break
+            v = float(x); t = s + v; lost += (s - t) + v if abs(s) >= abs(v) else (v - t) + s; s = t
+        else: return s + lost if lost and math.isfinite(lost) else s
+    for x in it: s = s + x
+    return s
+
+
+if sys.version_info < (3, 14): builtins.sum = newer_sum
 ROOT = Path(__file__).resolve().parent.parent
 SHORT = os.environ.get("SHORT", str(ROOT / "target/short/short")); LIB = os.environ.get("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
 COMMAND = os.environ.get("BAIFAI", str(ROOT / "target/cli/baifai")); NATIVE = os.environ.get("NATIVE", str(ROOT / "target/dripstone/native")); RUNTIME = os.environ.get("NATIVE_RT", str(ROOT / "target/dripstone/native_rt.bf"))
@@ -684,7 +706,7 @@ def kind(text):
     m = FAILS.fullmatch(text); return m[2] or "failure" if m else ""
 
 
-LIBRARY = re.compile(r"math\.(a?(sin|cos|tan)h?|atan2|exp|expm1|log|log2|log10|log1p|pow|cbrt|hypot|dist|e?gamma|erfc?)\b"); NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![\w.])")
+LIBRARY = re.compile(r"math\.(a?(sin|cos|tan)h?|atan2|exp|expm1|log|log2|log10|log1p|pow|cbrt|hypot|dist|e?gamma|erfc?)\b|geometric_mean"); NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![\w.])")
 def close(a, b):
     """The same but for the last digit of some fractions: what sin and exp give is up to the system's library, and the short form rounds them rightly."""
     return NUMBER.sub("_", a) == NUMBER.sub("_", b) and all(x == y or abs(float(x) - float(y)) <= 2 * math.ulp(float(x)) for x, y in zip(NUMBER.findall(a), NUMBER.findall(b)))
