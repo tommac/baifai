@@ -98,8 +98,9 @@ remain user-classified. Quoted and angled includes are walked recursively with d
 first-discovery ordering, duplicate suppression, cycle rejection, and a
 200-level nesting guard. `-MM` and `-MMD` omit headers reached through system
 directories, while `-M` and `-MD` retain them. The scanner ignores comments and
-string literals. It rejects macro includes, `include_next`, and conditional
-directives instead of silently misprocessing them. During `-S`, `-MD` and `-MMD` also emit
+string literals. Macro-generated includes and active conditional branches use
+the same preprocessor as primary compilation; `include_next` is still rejected
+instead of being silently misprocessed. During `-S`, `-MD` and `-MMD` also emit
 dependency sidecars while retaining assembly output. Default sidecars replace
 the assembly output's final extension with `.d`, preserving an explicit output
 directory. Without `-o`, the implicit basename assembly output places the
@@ -152,15 +153,14 @@ comparisons, bitwise and logical operators, character literals, and `?:`, with
 unknown identifiers treated as zero, 64-bit wrapping arithmetic, unsigned-aware
 division and comparisons, and short-circuit or unselected-branch suppression of
 division-by-zero errors. Inactive regions retain line breaks without opening
-includes or changing macro state. Conditional directives in dependency-only
-scanning remain explicitly unimplemented.
+includes or changing macro state. The same conditional evaluation and macro-state
+flow drive dependency-only generation.
 
-Macro-generated includes in dependency-only scanning, `__VA_OPT__`, GNU named
-variadic parameters, include guards, `#pragma once` semantics, predefined
-macros, modules, full `-E` output, framework and built-in search paths, path
-canonicalization, and other dependency options remain pending. Redefinition and
-other diagnostic wording is not yet generally matched. This object-like subset
-and literal includes do not complete Phase 2. The development oracle
+`__VA_OPT__`, GNU named variadic parameters, include guards, `#pragma once`
+semantics, predefined macros, modules, full `-E` output, framework and built-in
+search paths, path canonicalization, and other dependency options remain pending.
+Redefinition and other diagnostic wording is not yet generally matched. These
+preprocessor subsets do not complete Phase 2. The development oracle
 is invoked with a nonexistent sysroot for exact dependency comparisons because
 Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and

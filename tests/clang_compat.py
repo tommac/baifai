@@ -266,7 +266,18 @@ def main():
     (dep_dir / "cycle.c").write_text('#include "cycle-a.h"\n')
     (dep_dir / "cycle-a.h").write_text('#include "cycle-b.h"\n')
     (dep_dir / "cycle-b.h").write_text('#include "cycle-a.h"\n')
-    (dep_dir / "conditional.c").write_text('#if 0\n#include "missing.h"\n#endif\n')
+    (dep_dir / "conditional.c").write_text(
+        '#if 0\n#include "missing.h"\n#endif\n'
+        '#include "value.h"\n'
+        '#if VALUE == 42\n#include "branch.h"\n#endif\n'
+        '#if defined(BRANCH)\n#include "after.h"\n#endif\n')
+    (dep_dir / "branch.h").write_text('#define BRANCH 1\n#include "sub/nested.h"\n')
+    (dep_dir / "after.h").write_text("")
+    (dep_dir / "unterminated.c").write_text('#if 1\n')
+    (dep_dir / "macro-include.c").write_text(
+        '#define QUOTED "value.h"\n'
+        '#define ANGLED <choice.h>\n'
+        '#include QUOTED\n#include ANGLED\n')
     (dep_dir / "comments.c").write_text(
         '/* #include "bad.h" */\n'
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
@@ -297,6 +308,8 @@ def main():
         ("MM", ["-MM", "main.c"], None),
         ("comments", ["-M", "comments.c"], None),
         ("transitive", ["-M", "transitive.c"], None),
+        ("conditional", ["-M", "conditional.c"], None),
+        ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
         ("multiple", ["-M", "plain.c", "main.c"], None),
         ("MF", ["-M", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
         ("MF-joined", ["-M", "-MF{kind}.d", "main.c"], "{kind}.d"),
@@ -778,7 +791,7 @@ def main():
         ("reject-cyclic-response", ["@" + os.fspath(cycle_rsp)], 1, "nesting exceeds"),
         ("reject-bad-config", ["--config=" + os.fspath(bad_config)], 1, "unterminated quote"),
         ("reject-missing-config", ["--config=" + os.fspath(missing_config)], 1, "cannot read configuration file"),
-        ("reject-dependency-conditionals", ["-M", dep_dir / "conditional.c"], 1, "conditional preprocessing"),
+        ("reject-dependency-unterminated", ["-M", dep_dir / "unterminated.c"], 1, "unterminated conditional"),
         ("reject-include-cycle", ["-M", dep_dir / "cycle.c"], 1, "include cycle"),
         ("reject-compile-missing-include", ["-S", include_dir / "missing.c", "-o", args.out / "missing-include.s"], 1, "file not found"),
         ("reject-compile-macro-include", ["-S", include_dir / "macro-include.c", "-o", args.out / "macro-include.s"], 1, "literal quoted or angled"),
