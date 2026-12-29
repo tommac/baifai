@@ -193,7 +193,12 @@ sizes with a checked doubling recurrence; the last two retain Clang's `L` and
 `LL` suffixes. The exact-width `__INT8_MAX__`, `__INT16_MAX__`, `__INT32_MAX__`,
 `__INT64_MAX__`, `__UINT8_MAX__`, `__UINT16_MAX__`, `__UINT32_MAX__`, and
 `__UINT64_MAX__` macros preserve Clang's decimal values and `LL`, `U`, and `ULL`
-suffixes. Its AArch64 Darwin predefined-macro set does not define the
+suffixes. All eight exact-width `TYPE` macros use the target's canonical type
+spellings, including `long long int` and `long long unsigned int` for 64 bits.
+Their 24 default-mode `FMT` macros preserve the exact `hh`, `h`, and `ll` format
+strings for signed decimal and unsigned octal, decimal, and hexadecimal output.
+The C23 binary `FMTb` / `FMTB` variants remain undefined in default C17 and C++17
+modes. The AArch64 Darwin predefined-macro set does not define the
 corresponding `__INTn_WIDTH__` or `__UINTn_WIDTH__` macros, so these remain
 undefined and the fixtures check their absence. The exact-width `__INT8_C`,
 `__INT16_C`, `__INT32_C`, `__INT64_C`, `__UINT8_C`, `__UINT16_C`,

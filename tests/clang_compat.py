@@ -96,6 +96,8 @@ VALID = [
     "predefined_integer_limits.cpp",
     "predefined_apple_qualifiers.c",
     "predefined_apple_qualifiers.cpp",
+    "predefined_exact_types.c",
+    "predefined_exact_types.cpp",
     "conditional.c",
     "conditional_include.c",
 ]
