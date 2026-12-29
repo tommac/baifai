@@ -128,7 +128,10 @@ pre-expansion, parameter substitution, empty and zero-parameter calls, multiline
 invocations, and the same recursive-self-expansion suppression as object-like
 macros. Variadic definitions accept `...` and substitute `__VA_ARGS__`, including
 omitted packs, trailing commas, comma-separated forwarding, and nested argument
-pre-expansion. Function-like definitions and uses also flow through included
+pre-expansion. `__VA_OPT__` handles balanced parentheses, empty or omitted packs,
+stringizing, and token-pasting placemarkers. Nested `__VA_OPT__` and object-like
+uses are rejected. As in the development oracle, function-like nonvariadic uses
+expand empty; their warning is not yet emitted. Function-like definitions and uses also flow through included
 files and survive `#undef` and redefinition. Function-like macros support `#`
 stringizing with whitespace normalization and backslash/quote escaping. Both
 function-like and object-like replacements support `##` token pasting: operands
@@ -156,8 +159,8 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. The same conditional evaluation and macro-state
 flow drive dependency-only generation.
 
-`__VA_OPT__`, GNU named variadic parameters, include guards, `#pragma once`
-semantics, predefined macros, modules, full `-E` output, framework and built-in
+GNU named variadic parameters, include guards, `#pragma once` semantics,
+predefined macros, modules, full `-E` output, framework and built-in
 search paths, path canonicalization, and other dependency options remain pending.
 Redefinition and other diagnostic wording is not yet generally matched. These
 preprocessor subsets do not complete Phase 2. The development oracle

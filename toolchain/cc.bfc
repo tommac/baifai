@@ -1371,20 +1371,27 @@ fn pp_join_args_from([S] I I S)->S ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= 
 fn pp_normalize_variadic([S] I)->(+ S [S]):
   (if (< (list_len $0) $1) (err (+ S [S]) "not enough arguments for variadic macro")
     (ok (list_push (@pp_fixed_args $0 $1) (@pp_join_args_from $0 $1 $1 ""))))
-fn pp_define_operators([Tok] I I [S] B B B)->B eff(diverge):
+fn pp_define_operators([Tok] I I [S] B B B B)->B eff(diverge):
   (if (>= $1 (list_len $0)) $5
     (let ((t (get_or $0 $1 (@tok 0 "" 0))) (next (get_or $0 (sadd $1 1) (@tok 0 "" 0))))
       (if (>= (@tp t) $2) $5
-        (if (== (@tt t) "##")
-          (if (| $5 (| (! $6) (| (== (@tk next) 0) (>= (@tp next) $2)))) true
-            (@pp_define_operators $0 (sadd $1 1) $2 $3 $4 true false))
-          (if (& $4 (== (@tt t) "#"))
-            (let ((p (if (== (@tk next) 1) (@pp_param_at $3 (@tt next) 0) -1)))
-              (if (| $5 (| (< p 0) (>= (@tp next) $2))) true
-                (@pp_define_operators $0 (sadd $1 2) $2 $3 $4 false true)))
-            (@pp_define_operators $0 (sadd $1 1) $2 $3 $4 false true))))))
+        (if (== (@tt t) "__VA_OPT__")
+          (if (| (! $4) $7) true
+            (if (!= (@tt next) "(") true
+              (match (@pp_va_opt_close $0 (sadd $1 2) $2 1)
+                ((_) true)
+                ((close) (if (@pp_define_operators $0 (sadd $1 2) (@tp (get_or $0 close (@tok 0 "" 0))) $3 $4 false false true) true
+                  (@pp_define_operators $0 (sadd close 1) $2 $3 $4 false true $7))))))
+          (if (== (@tt t) "##")
+            (if (| $5 (| (! $6) (| (== (@tk next) 0) (>= (@tp next) $2)))) true
+              (@pp_define_operators $0 (sadd $1 1) $2 $3 $4 true false $7))
+            (if (& $4 (== (@tt t) "#"))
+              (let ((p (if (== (@tk next) 1) (@pp_param_at $3 (@tt next) 0) -1)))
+                (if (| $5 (| (< p 0) (>= (@tp next) $2))) true
+                  (@pp_define_operators $0 (sadd $1 2) $2 $3 $4 false true $7)))
+              (@pp_define_operators $0 (sadd $1 1) $2 $3 $4 false true $7)))))))
 fn pp_define_finish([Tok] Bytes I I PState S I [S] B)->R<S,PStep> eff(diverge):
-  (if (@pp_define_operators $0 $3 $2 $7 $8 false false) (err "invalid stringizing or token pasting in macro replacement")
+  (if (@pp_define_operators $0 $3 $2 $7 $8 false false false) (err "invalid stringizing or token pasting in macro replacement")
     (ok (tup (@pp_next_line $0 $3 $2) $2
       (tup (.0 $4) (@pmacro_define (.1 $4) $5 (str_concat (@txt $1 $6 $2) "\n") $7 $8) (.2 $4) (.3 $4) (.4 $4) (.5 $4)))))
 test preprocess_macro_operators eff(fs.read diverge):(do
@@ -1521,11 +1528,46 @@ fn pp_substitute_tokens([Tok] Bytes I [PSToken] B [S] [S] [S] B)->(+ S [PSToken]
       (if (== (@tt t) "##")
         (if (| $4 (== (list_len $3) 0)) (err (+ S [PSToken]) "token pasting has no left operand")
           (@pp_substitute_tokens $0 $1 (sadd $2 1) $3 true $5 $6 $7 $8))
-        (match (@pp_substitute_item $0 $2 $5 $6 $7 $8 $4 (> (@tp t) prior))
+        (match (if (== (@tt t) "__VA_OPT__")
+          (@pp_va_opt_item $0 $1 $2 $5 $6 $7 $8 $4 (> (@tp t) prior))
+          (@pp_substitute_item $0 $2 $5 $6 $7 $8 $4 (> (@tp t) prior)))
           ((e) (err e))
           ((item) (match (if $4 (@pp_paste $3 (.1 item)) (ok (+ S [PSToken]) (@pp_pieces_append $3 (.1 item))))
             ((e) (err e))
             ((pieces) (@pp_substitute_tokens $0 $1 (.0 item) pieces false $5 $6 $7 $8))))))))
+fn pp_variadic([S])->B:
+  (let ((n (list_len $0))) (& (> n 0) (== (get_or $0 (ssub n 1) "") "__VA_ARGS__")))
+fn pp_va_opt_close([Tok] I I I)->O<I> ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (let ((t (get_or $0 $1 (@tok 0 "" 0))))
+    (if (| (>= $1 (list_len $0)) (| (== (@tk t) 0) (>= (@tp t) $2))) none
+      (if (== (@tt t) "(") (@pp_va_opt_close $0 (sadd $1 1) $2 (sadd $3 1))
+        (if (== (@tt t) ")")
+          (if (<= $3 1) (some $1) (@pp_va_opt_close $0 (sadd $1 1) $2 (ssub $3 1)))
+          (@pp_va_opt_close $0 (sadd $1 1) $2 $3)))))
+fn pp_va_opt_token_step([Tok] I [Tok])->[Tok]:
+  (list_push $0 (get_or $2 $1 (@tok 0 "" 0)))
+fn pp_va_opt_empty(I B B)->PPItem:
+  (tup $0 (list PSToken (tup "" $1 (if $1 $2 true))))
+fn pp_va_opt_item([Tok] Bytes I [S] [S] [S] B B B)->R<S,PPItem> eff(diverge):
+  (let ((open (get_or $0 (sadd $2 1) (@tok 0 "" 0))) (n (list_len $3)))
+    (if (! $6) (err "__VA_OPT__ requires a function-like macro")
+      (if (!= (@tt open) "(") (err "expected '(' after __VA_OPT__")
+        (match (@pp_va_opt_close $0 (sadd $2 2) (bytes_len $1) 1)
+          ((_) (err "unterminated __VA_OPT__"))
+          ((close)
+            (let ((next (sadd close 1))
+                  (adjacent (| $7 (== (@tt (get_or $0 next (@tok 0 "" 0))) "##"))))
+              (match (@pp_pieces_source (if (@pp_variadic $3) (get_or $4 (ssub n 1) "") ""))
+                ((e) (err e))
+                ((raw)
+                  (if (== (list_len raw) 0) (ok (@pp_va_opt_empty next adjacent $8))
+                    (let ((inner (list_push
+                      (fold (range (sadd $2 2) (ssub close (sadd $2 2))) (list_new Tok) @pp_va_opt_token_step $0)
+                      (@tok 0 "" 0))))
+                      (match (@pp_substitute_tokens inner $1 0 (list_new PSToken) false $3 $4 $5 $6)
+                        ((e) (err e))
+                        ((pieces) (if (== (list_len pieces) 0) (ok (@pp_va_opt_empty next adjacent $8))
+                          (ok (tup next (@pp_piece_relead pieces true))))))))))))))))
 fn pp_substitute(S [S] [S] [S] B)->R<S,S> eff(diverge):
   (match (@lex $0)
     ((e) (err e))
@@ -1557,6 +1599,17 @@ test preprocess_variadic_macros eff(fs.read diverge):(do
   (assert (@pp_source_error "#define F(x,y,...) x\nint main(){return F(1);}\n" "not enough"))
   (assert (@pp_source_error "#define F(x,... y) x\n" "expected ')'"))
   (assert (@pp_source_error "#define F(__VA_ARGS__) 1\n" "reserved")))
+test preprocess_va_opt eff(fs.read diverge):(do
+  (assert (@pp_source_ok "#define F(x,...) x __VA_OPT__(+(__VA_ARGS__))\nint main(){return F(40);}\n"))
+  (assert (match (@pp_expand "a.c" "#define F(...) 40 __VA_OPT__(+1 __VA_OPT__(+(__VA_ARGS__)))\n" (@driver_search_empty) (list_new S)) ((e) true) ((_) false)))
+  (assert (@pp_source_ok "#define F(...) 4 ## __VA_OPT__(2)\nint main(){return F();}\n"))
+  (assert (@pp_source_ok "#define F(...) __VA_OPT__(4) ## 2\nint main(){return F();}\n"))
+  (assert (@pp_source_ok "#define F(x,...) x ## __VA_OPT__()\nint main(){return F(42,1);}\n"))
+  (assert (@pp_source_ok "#define F(...) __VA_OPT__(#__VA_ARGS__)\nint main(){char *s=F(1, 2);return 0;}\n"))
+  (assert (@pp_source_error "#define F __VA_OPT__(1)\n" "invalid"))
+  (assert (@pp_source_ok "#define F(x) x __VA_OPT__(+1)\nint main(){return F(1);}\n"))
+  (assert (@pp_source_error "#define F(...) __VA_OPT__((1)\n" "invalid"))
+  (assert (@pp_source_error "#define F(...) __VA_OPT__ 1\n" "invalid")))
 fn pp_expand_macro_at([Tok] Bytes I PMacro [PMacro] [S])->R<S,PMExpansion> eff(diverge):
   (if (! (.3 $3))
     (match (@pp_substitute (.1 $3) (list_new S) (list_new S) (list_new S) false)
