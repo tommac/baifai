@@ -171,6 +171,14 @@ behavior, and `#undef` leaves the identifier unexpanded. Fixtures compare direct
 nested, header, generated-header, conditional, stringized, redefined, and
 multiline behavior against Clang. Other predefined macros remain pending.
 
+The currently accepted default C selection defines `__STDC__` as `1`,
+`__STDC_HOSTED__` as `1`, and `__STDC_VERSION__` as `201710L`, matching the
+pinned driver's default `gnu17` selection without claiming complete C17
+semantics. C++ defines the first two but not `__STDC_VERSION__`. Compilation,
+dependency-only generation, and dependency sidecars use the same per-input
+language selection. Explicit `-std` selections and target-dependent hostedness
+remain pending.
+
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
 explicit diagnostics for unmatched, duplicate, trailing-token, and unterminated

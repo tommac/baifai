@@ -23,6 +23,9 @@ __LINE__) != -1) return 5;
 ) != __LINE__) return 6;
   if (predefined_header_line() != 5) return 7;
   if (predefined_generated_line() != 5) return 8;
+#if __STDC__ != 1 || __STDC_HOSTED__ != 1 || __STDC_VERSION__ != 201710L
+#error standard C predefined macros are wrong
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90

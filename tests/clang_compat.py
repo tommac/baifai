@@ -89,6 +89,7 @@ VALID = [
     "include_once.c",
     "include_guard.c",
     "predefined_macros.c",
+    "predefined_macros.cpp",
     "conditional.c",
     "conditional_include.c",
 ]
@@ -280,6 +281,13 @@ def main():
         '#if defined(BRANCH)\n#include "after.h"\n#endif\n')
     (dep_dir / "branch.h").write_text('#define BRANCH 1\n#include "sub/nested.h"\n')
     (dep_dir / "after.h").write_text("")
+    for name in ("standard.c", "standard.cpp"):
+        (dep_dir / name).write_text('#include "standard-branch.h"\nint main(){return STANDARD_VALUE;}\n')
+    (dep_dir / "standard-branch.h").write_text(
+        '#if defined(__STDC_VERSION__)\n#include "standard-c.h"\n'
+        '#else\n#include "standard-cpp.h"\n#endif\n')
+    (dep_dir / "standard-c.h").write_text('#define STANDARD_VALUE 1\n')
+    (dep_dir / "standard-cpp.h").write_text('#define STANDARD_VALUE 42\n')
     (dep_dir / "unterminated.c").write_text('#if 1\n')
     (dep_dir / "macro-include.c").write_text(
         '#define QUOTED "value.h"\n'
@@ -319,6 +327,8 @@ def main():
         ("include-once", ["-M", "../../../tests/cc/include_once.c"], None),
         ("include-guard", ["-M", "-MP", "../../../tests/cc/include_guard.c"], None),
         ("conditional", ["-M", "conditional.c"], None),
+        ("standard-c", ["-M", "standard.c"], None),
+        ("standard-c++", ["-M", "standard.cpp"], None),
         ("macro-include", ["-M", "-I", "user", "macro-include.c"], None),
         ("multiple", ["-M", "plain.c", "main.c"], None),
         ("MF", ["-M", "-MF", "{kind}.d", "main.c"], "{kind}.d"),
@@ -483,6 +493,7 @@ def main():
         ("MF", ["-S", "-MD", "-MF", "chosen.d", "-o", "named.s", "sidecar.c"], ["named.s"], ["chosen.d"], ["named.d"]),
         ("targets", ["-S", "-MD", "-MT", "raw target", "-MQ", "quoted #$", "sidecar.c"], ["sidecar.s"], ["sidecar.d"], []),
         ("multiple", ["-S", "-MD", "sidecar.c", "other.c"], ["sidecar.s", "other.s"], ["sidecar.d", "other.d"], []),
+        ("language-c++", ["-S", "-MD", "standard.cpp"], ["standard.s"], ["standard.d"], []),
     ]
     for name, arguments, assemblies, dependencies, forbidden in sidecar_cases:
         record = {"name": name, "pass": True}
@@ -492,6 +503,9 @@ def main():
             (work / "out").mkdir(exist_ok=True)
             (work / "sidecar.c").write_bytes((ROOT / "tests" / "cc" / "arithmetic.c").read_bytes())
             (work / "other.c").write_bytes((ROOT / "tests" / "cc" / "logical.c").read_bytes())
+            if name == "language-c++":
+                for source in ("standard.cpp", "standard-branch.h", "standard-c.h", "standard-cpp.h"):
+                    (work / source).write_bytes((dep_dir / source).read_bytes())
             for output in [*assemblies, *dependencies, *forbidden]:
                 (work / output).unlink(missing_ok=True)
             command = [compiler, *arguments]
