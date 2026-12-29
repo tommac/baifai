@@ -88,6 +88,14 @@ def main():
         ("unsigned_neg.c", False, 1, None),
         ("unsigned_ops.c", False, 20, None),
         ("unsigned_variations.c", False, 42, None),
+        ("ptr_inc.c", False, 30, None),
+        ("ptr_first_inc.c", False, 30, None),
+        ("ptr_dec.c", False, 30, None),
+        ("ptr_add_assign.c", False, 30, None),
+        ("ptr_sub_assign.c", False, 30, None),
+        ("ptr_int_plus.c", False, 30, None),
+        ("ptr_diff.c", False, 2, None),
+        ("pointer_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name

@@ -518,7 +518,7 @@ fn bin_type(CG S I I)->Ty eff(diverge):
     (if (== $1 "[]") (tup (.0 l) (ssub (.1 l) 1) (.2 l))
       (if (case $1 (("==" "!=" "<" ">" "<=" ">=" "&&" "||") true) (_ false)) (@ty 1)
         (if (case $1 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false)) l
-          (if (case $1 (("<<" ">>") true) (_ false)) (@int_promote l) (@common_type l r))))))
+          (if (case $1 (("<<" ">>") true) (_ false)) (@int_promote l) (@ordinary_result_type $1 l r))))))
 fn load_op(Ty)->I:
   (if (> (.1 $0) 0) 7
     (case (.0 $0) (0 0) (1 5) (2 6) (3 1) ((4 7) 2) ((5 6) 7) (9 3) (10 4) (_ 0)))
@@ -601,10 +601,15 @@ fn gen_name(CG S)->CG eff(diverge):
         (match (@global_at $0 g)
           ((DGlobal n t init count space) (if (> count 0) a (@load_ty a t)))
           ((DFunc n t ps b space) a) ((DRecord n c fs space) a)))))
+fn pointee_size(CG Ty)->I eff(diverge):(@type_size (.0 $0) (tup (.0 $1) (ssub (.1 $1) 1) (.2 $1)) (@ns $0))
+fn scale_index(CG Ty B)->CG eff(diverge):
+  (let ((size (@pointee_size $0 $1)))
+    (@emit_lines $0 (list S (str_concat "ldr x2, =" (i64_to_str size)) (if $2 "mul x1, x1, x2" "mul x0, x0, x2"))))
+fn ordinary_result_type(S Ty Ty)->Ty:(if (& (== $0 "-") (& (> (.1 $1) 0) (> (.1 $2) 0))) (@ty 5) (@common_type $1 $2))
 fn gen_inc(CG I I B)->CG eff(diverge):
-  (let ((t (@expr_type $0 $1)) (a (@gen_addr $0 $1)))
+  (let ((t (@expr_type $0 $1)) (a (@gen_addr $0 $1)) (step (if (> (.1 t) 0) (@pointee_size $0 t) 1)))
     (let ((v (@load_ty (@line a "mov x2, x0") t)))
-      (let ((n (@normalize_result (@emit_lines v (list S "mov x4, x0" (if (> $2 0) "add x0, x0, #1" "sub x0, x0, #1"))) t)))
+      (let ((n (@normalize_result (@emit_lines v (list S "mov x4, x0" (str_concat "ldr x3, =" (i64_to_str step)) (if (> $2 0) "add x0, x0, x3" "sub x0, x0, x3"))) t)))
         (let ((stored (@store_ty (@emit_lines n (list S "mov x3, x0" "mov x0, x2" "mov x1, x3")) t)))
           (@line stored (if $3 "mov x0, x4" "mov x0, x1"))))))
 fn gen_unary(CG S I)->CG eff(diverge):
@@ -651,16 +656,24 @@ fn gen_assign(CG S I I)->CG eff(diverge):
       (@normalize_result (@line (@store_ty (@line a "ldr x1, [sp], #16") t) "mov x0, x1") t))
     (let ((t (@expr_type $0 $2)) (rt (@expr_type $0 $3)) (op (@assign_op $1)) (ot (@operation_type op t rt)))
       (let ((a (@gen_addr $0 $2)) (p (@line a "str x0, [sp, #-16]!")) (v (@normalize_result (@load_ty p t) ot)) (q (@line v "str x0, [sp, #-16]!")) (r (@normalize_result (@gen_expr q $3) ot)))
-        (let ((b (@apply_bin (@line r "ldr x1, [sp], #16") op ot)))
-          (@normalize_result (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1") t)))))
+        (let ((scaled (if (& (> (.1 t) 0) (& (== (.1 rt) 0) (| (== op "+") (== op "-")))) (@scale_index r t false) r)))
+          (let ((b (@apply_bin (@line scaled "ldr x1, [sp], #16") op ot)))
+            (@normalize_result (@line (@store_ty (@emit_lines b (list S "mov x3, x0" "ldr x2, [sp], #16" "mov x0, x2" "mov x1, x3")) t) "mov x0, x1") t))))))
 fn assignment_operator(S)->B:(case $0 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false))
 fn gen_index(CG I I)->CG eff(diverge):(let ((a (@index_addr $0 $1 $2))) (@load_ty a (@bin_type $0 "[]" $1 $2)))
 fn gen_ordinary(CG S I I)->CG eff(diverge):
   (let ((lt (@expr_type $0 $2)) (rt (@expr_type $0 $3)) (ot (@operation_type $1 lt rt)) (result (@bin_type $0 $1 $2 $3)))
     (let ((l (@normalize_result (@gen_expr $0 $2) ot)) (p (@line l "str x0, [sp, #-16]!")) (r (@normalize_result (@gen_expr p $3) ot)))
-      (let ((scaled (if (& (> (.1 lt) 0) (| (== $1 "+") (== $1 "-")))
-          (@emit_lines r (list S (str_concat "mov x2, #" (i64_to_str (@type_size (.0 $0) (tup (.0 lt) (ssub (.1 lt) 1) (.2 lt)) (@ns $0)))) "mul x0, x0, x2")) r)))
-        (@normalize_result (@apply_bin (@line scaled "ldr x1, [sp], #16") $1 ot) result))))
+      (@normalize_result (@scaled_binary (@line r "ldr x1, [sp], #16") $1 lt rt ot) result)))
+fn scaled_binary(CG S Ty Ty Ty)->CG eff(diverge):
+  (if (& (== $1 "-") (& (> (.1 $2) 0) (> (.1 $3) 0)))
+    (let ((a (@apply_bin $0 $1 $4)))
+      (@emit_lines a (list S (str_concat "ldr x2, =" (i64_to_str (@pointee_size $0 $2))) "sdiv x0, x0, x2")))
+    (if (& (> (.1 $2) 0) (& (== (.1 $3) 0) (| (== $1 "+") (== $1 "-"))))
+      (@apply_bin (@scale_index $0 $2 false) $1 $4)
+      (if (& (== $1 "+") (& (== (.1 $2) 0) (> (.1 $3) 0)))
+        (@apply_bin (@scale_index $0 $3 true) $1 $4)
+        (@apply_bin $0 $1 $4))))
 fn gen_binary(CG S I I)->CG eff(diverge):
   (case $1
     ("&&" (@gen_logical $0 $2 $3 false)) ("||" (@gen_logical $0 $2 $3 true))
@@ -1515,6 +1528,12 @@ test unsigned_operation_types:(do
   (assert (== (@operation_type "+" (@ty 1) (@ty 2)) (@ty 2)))
   (assert (== (@operation_type ">>" (@ty 2) (@ty 6)) (@ty 2)))
   (assert (== (@operation_type ">>" (@ty 1) (@ty 6)) (@ty 1))))
+test pointer_operation_types:(do
+  (assert (== (@ordinary_result_type "+" (@ptrto (@ty 1)) (@ty 1)) (@ptrto (@ty 1))))
+  (assert (== (@ordinary_result_type "+" (@ty 1) (@ptrto (@ty 1))) (@ptrto (@ty 1))))
+  (assert (== (@ordinary_result_type "-" (@ptrto (@ty 1)) (@ty 1)) (@ptrto (@ty 1))))
+  (assert (== (@ordinary_result_type "-" (@ptrto (@ty 1)) (@ptrto (@ty 1))) (@ty 5)))
+  (assert (== (@ordinary_result_type "+" (@ty 1) (@ty 2)) (@ty 2))))
 test array_expression_types eff(diverge):
   (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
     ((e) (assert false))

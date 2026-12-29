@@ -60,6 +60,14 @@ VALID = [
     "unsigned_neg.c",
     "unsigned_ops.c",
     "unsigned_variations.c",
+    "ptr_inc.c",
+    "ptr_first_inc.c",
+    "ptr_dec.c",
+    "ptr_add_assign.c",
+    "ptr_sub_assign.c",
+    "ptr_int_plus.c",
+    "ptr_diff.c",
+    "pointer_variations.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 
