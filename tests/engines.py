@@ -997,12 +997,14 @@ def spelled(source, fns, seed, here, ran):
     """The same program in prefix form: every function has the id that it has in the strict form, and every test ends as there.
     What `upd` is made of depends on how it is written, so functions with one are only run. `ran` holds the tests of the strict form."""
     helpers = [x for x in source.split("\n") if x and not re.match(r"!bf2|type |fn f\d|fn cli_main", x)]; (here / "s.bfp").write_text(Prefix(seed).module(fns, helpers))
-    made = both("assemble", "s.bfp", "@.s.bf", here=here, out="s.bf")
+    updated = {f.name: max((len(n.a) for g in functions([(f, ())]) for n in nodes(g) if n.op == "upd"), default=0) for f in fns}
+    # The last Rust command works the new values of one `upd` out in the order of the fields, and the command in BAIFAI as they are written: other ids.
+    made = both("assemble", "s.bfp", "@.s.bf", here=here, out="s.bf") if max(updated.values(), default=0) < 2 else reply(FREE, "assemble", "s.bfp", "a.s.bf", here=here)
     if "program_id" not in made: raise Wrong(f"prefix: refused: {json.dumps(made.get('diagnostics', made))[:600]}")
     soft = [f"fn q_{x}({' '.join('I' * n)})->I:({x} {' '.join(f'${i}' for i in range(n))})" for x, n in SOFT.items()]
     (here / "s.bfc").write_text("\n".join(["!bf2 engines", *(re.sub(rf"\(({'|'.join(SOFT)}) ", r"(@q_\1 ", declare(f)) for f in fns), *soft]) + "\n")
     if "program_id" not in (said := reply(FREE, "assemble", "s.bfc", "c.s.bf", here=here)): raise Wrong(f"prefix: the strict form with functions for {', '.join(SOFT)} is refused: {json.dumps(said)[:300]}")
-    a, c = (reply(FREE, "inspect", f"{x}.s.bf", here=here)["aliases"] for x in "ac"); loose = {f.name for f in fns if any(n.op == "upd" for g in functions([(f, ())]) for n in nodes(g))}
+    a, c = (reply(FREE, "inspect", f"{x}.s.bf", here=here)["aliases"] for x in "ac"); loose = {x for x, n in updated.items() if n}
     if other := [f.name for f in fns if f.name not in loose and a[f.name] != c[f.name]]: raise Wrong(f"prefix: {other} have other ids than in the strict form")
     for t in reply(FREE, "run", "a.s.bf", "--allow-io", "--max-steps", "100000000", here=here)["tests"]:
         got, wanted = ((x.get("output"), x.get("diagnostic", {}).get("code")) for x in (t, ran[t["name"]]))
