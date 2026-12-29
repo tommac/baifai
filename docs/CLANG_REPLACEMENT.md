@@ -225,8 +225,15 @@ also provide `WIDTH`. The oracle does not define `__UINT_LEASTn_WIDTH__`, and
 fixtures check those absences. Canonical `long long int` and `long long unsigned
 int` declarations are accepted for the 64-bit aliases. The corresponding fast
 families provide the same 44 exact replacements on this target, including signed
-widths and no `__UINT_FASTn_WIDTH__` definitions. Macros for other targets and
-the remaining integer-alias, format, and floating-point limits remain pending.
+widths and no `__UINT_FASTn_WIDTH__` definitions. Floating-evaluation predefined
+macros define `__FLT_RADIX__` as `2`, `__FLT_EVAL_METHOD__` as `0`, and both
+`__FP_FAST_FMA` and `__FP_FAST_FMAF` as `1`. The evaluation-method macro is
+visible during ordinary expansion although this Clang omits it from `-dM` output.
+The oracle leaves `FLT_ROUNDS`, other fast-FMA variants, and the queried IEC
+559 / 60559 feature macros
+undefined; unit and end-to-end fixtures check those absences. Macros for other
+targets and the remaining integer-alias, format, and floating-point limits
+remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

@@ -92,6 +92,12 @@ __LINE__) != -1) return 5;
 #if defined(__UINT_FAST8_WIDTH__) || defined(__UINT_FAST16_WIDTH__) || defined(__UINT_FAST32_WIDTH__) || defined(__UINT_FAST64_WIDTH__)
 #error unsigned fast integer WIDTH macros must remain undefined
 #endif
+#if __FLT_RADIX__ != 2 || __FLT_EVAL_METHOD__ != 0 || __FP_FAST_FMA != 1 || __FP_FAST_FMAF != 1
+#error floating evaluation predefined macros are wrong
+#endif
+#if defined(__FLT_EVAL_METHOD_TS_18661_3__) || defined(__FLT_ROUNDS__) || defined(__FP_FAST_FMAL) || defined(__FP_FAST_FMAF16) || defined(__STDC_IEC_559__) || defined(__STDC_IEC_559_COMPLEX__) || defined(__STDC_IEC_60559_BFP__) || defined(__STDC_IEC_60559_COMPLEX__)
+#error unsupported floating evaluation macros must remain undefined
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
