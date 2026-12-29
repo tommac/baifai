@@ -563,41 +563,59 @@ def main():
 
     deployment_root = args.out / "deployment"
     deployment_cases = [
-        ("10.4", 1040, "c", False),
-        ("10.4.11", 1049, "c", False),
-        ("10.5", 1050, "c", True),
-        ("10.6", 1060, "c", True),
-        ("10.9.12", 1099, "c", True),
-        ("10.10.12", 101012, "c", True),
-        ("14.6.0", 140600, "c", True),
-        ("99.98.97", 999897, "c", True),
-        ("14.6.0", 140600, "cpp", True),
+        ("10.4-c", "10.4", 1040, "c", 0, 1, []),
+        ("10.4.11-c", "10.4.11", 1049, "c", 0, 1, []),
+        ("10.5-c", "10.5", 1050, "c", 1, 1, []),
+        ("10.6-c", "10.6", 1060, "c", 1, 1, []),
+        ("10.9.12-c", "10.9.12", 1099, "c", 1, 1, []),
+        ("10.10.12-c", "10.10.12", 101012, "c", 1, 1, []),
+        ("14.6.0-c", "14.6.0", 140600, "c", 1, 1, []),
+        ("99.98.97-c", "99.98.97", 999897, "c", 1, 1, []),
+        ("14.6.0-cpp", "14.6.0", 140600, "cpp", 1, 1, []),
+        ("10.4-normal-c", "10.4", 1040, "c", 1, 1, ["-fstack-protector"]),
+        ("14.6-disabled-c", "14.6", 140600, "c", 0, 0, ["-fno-stack-protector"]),
+        ("14.6-strong-c", "14.6", 140600, "c", 2, 2, ["-fstack-protector-strong"]),
+        ("14.6-all-c", "14.6", 140600, "c", 3, 3, ["-fstack-protector-all"]),
+        ("14.6-order-strong-c", "14.6", 140600, "c", 2, 2,
+         ["-fstack-protector-all", "-fno-stack-protector", "-fstack-protector-strong"]),
+        ("14.6-order-normal-c", "14.6", 140600, "c", 1, 1,
+         ["-fstack-protector-strong", "-fstack-protector"]),
+        ("10.4-all-disabled-c", "10.4", 1040, "c", 0, 0,
+         ["-fstack-protector-all", "-fno-stack-protector"]),
+        ("14.6-strong-cpp", "14.6", 140600, "cpp", 2, 2, ["-fstack-protector-strong"]),
     ]
-    for version, expected, extension, pinned_ssp in deployment_cases:
-        name = version + "-" + extension
+    for name, version, expected, extension, pinned_mode, oracle_mode, options in deployment_cases:
         target = "arm64-apple-macosx" + version
         source_name = "main." + extension
         record = {"name": name, "target": target, "expected": expected,
-                  "expected_ssp": pinned_ssp, "pass": True}
+                  "expected_mode": pinned_mode, "options": options, "pass": True}
         for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
             work = deployment_root / name / kind
             work.mkdir(parents=True, exist_ok=True)
             (work / source_name).write_text(
-                f'#if __clang_major__ == 23 && {1 if pinned_ssp else 0}\n'
-                '#if !defined(__SSP__) || __SSP__ != 1\n'
-                '#error pinned Clang must enable the default stack protector macro\n'
+                '#if __clang_major__ == 23\n'
+                f'#define EXPECTED_SSP_MODE {pinned_mode}\n'
+                '#else\n'
+                f'#define EXPECTED_SSP_MODE {oracle_mode}\n'
                 '#endif\n'
-                '#elif __clang_major__ == 23\n'
-                '#ifdef __SSP__\n'
-                '#error pinned Clang before macOS 10.5 must not define __SSP__\n'
+                '#if EXPECTED_SSP_MODE == 0\n'
+                '#if defined(__SSP__) || defined(__SSP_STRONG__) || defined(__SSP_ALL__)\n'
+                '#error disabled stack protectors must not define a protector macro\n'
+                '#endif\n'
+                '#elif EXPECTED_SSP_MODE == 1\n'
+                '#if !defined(__SSP__) || __SSP__ != 1 || defined(__SSP_STRONG__) || defined(__SSP_ALL__)\n'
+                '#error normal stack protector macro mismatch\n'
+                '#endif\n'
+                '#elif EXPECTED_SSP_MODE == 2\n'
+                '#if defined(__SSP__) || !defined(__SSP_STRONG__) || __SSP_STRONG__ != 2 || defined(__SSP_ALL__)\n'
+                '#error strong stack protector macro mismatch\n'
+                '#endif\n'
+                '#elif EXPECTED_SSP_MODE == 3\n'
+                '#if defined(__SSP__) || defined(__SSP_STRONG__) || !defined(__SSP_ALL__) || __SSP_ALL__ != 3\n'
+                '#error all-functions stack protector macro mismatch\n'
                 '#endif\n'
                 '#else\n'
-                '#if !defined(__SSP__) || __SSP__ != 1\n'
-                '#error the Apple development oracle defines __SSP__ for these targets\n'
-                '#endif\n'
-                '#endif\n'
-                '#if defined(__SSP_STRONG__) || defined(__SSP_ALL__)\n'
-                '#error default stack protector mode must not define strong or all\n'
+                '#error invalid stack protector test expectation\n'
                 '#endif\n'
                 '#include "check.h"\n'
                 'int main(void) {\n'
@@ -615,7 +633,7 @@ def main():
             executable = work / "main"
             for output in (assembly, dependency, executable):
                 output.unlink(missing_ok=True)
-            arguments = ["--target=" + target, "-S", "-MD", source_name, "-o", "main.s"]
+            arguments = ["--target=" + target, *options, "-S", "-MD", source_name, "-o", "main.s"]
             command = [compiler, *arguments]
             if kind == "oracle":
                 command = [compiler, "-isysroot", "/nonexistent", *arguments]
@@ -629,7 +647,7 @@ def main():
                 link_diagnostic = text(link.stdout + link.stderr)
                 if link.returncode == 0:
                     actual = observation(execute([executable], cwd=work, timeout=30))
-            dep_arguments = ["--target=" + target, "-MM", source_name]
+            dep_arguments = ["--target=" + target, *options, "-MM", source_name]
             dep_command = [compiler, *dep_arguments]
             if kind == "oracle":
                 dep_command = [compiler, "-isysroot", "/nonexistent", *dep_arguments]

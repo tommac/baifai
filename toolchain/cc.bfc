@@ -938,7 +938,7 @@ fn fails(S B S)->B eff(diverge):(match (@compile $0 $1) ((e) (@has e $2)) ((_) f
 
 ; Clang-compatible driver front. Unimplemented modes fail instead of being ignored.
 type DSearch = (* [S] [S] [S] [S])
-type DOpts = (* [(* S B)] DSearch B B B)
+type DOpts = (* [(* S B)] DSearch B B B I)
 type DFlags = (* B B B B)
 type DPlan = (* [S] S S I S DOpts)
 type DInclude = (* S [(* S B)])
@@ -1083,12 +1083,24 @@ fn driver_deployment_macros(S)->[PMacro]:
     ((some v) (if (== v "") (list_new PMacro)
       (match (@driver_macos_version v)
         (none (list_new PMacro))
-        ((some version) (let ((value (@driver_deployment_value version))
-              (macros (list PMacro
-                (@pp_object "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__" value)
-                (@pp_object "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" value))))
-          (if (& (== (.0 version) 10) (< (.1 version) 5)) macros
-            (list_push macros (@pp_object "__SSP__" "1")))))))))
+        ((some version) (let ((value (@driver_deployment_value version)))
+          (list PMacro
+            (@pp_object "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__" value)
+            (@pp_object "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" value))))))))
+fn driver_ssp_default(S)->I:
+  (match (@driver_target_suffix $0 "arm64-apple-macosx")
+    (none 0)
+    ((some v) (if (== v "") 0
+      (match (@driver_macos_version v)
+        (none 0)
+        ((some version) (if (& (== (.0 version) 10) (< (.1 version) 5)) 0 1))))))
+fn driver_ssp_mode(S I)->I:(if (>= $1 0) $1 (@driver_ssp_default $0))
+fn driver_ssp_macros(I)->[PMacro]:
+  (case $0
+    (1 (list PMacro (@pp_object "__SSP__" "1")))
+    (2 (list PMacro (@pp_object "__SSP_STRONG__" "2")))
+    (3 (list PMacro (@pp_object "__SSP_ALL__" "3")))
+    (_ (list_new PMacro)))
 fn driver_target_path_fold([S] S [S] S)->[S]:(@args_append $0 (@driver_config_paths $2 (str_concat $1 $3)))
 fn driver_target_config_paths([S] S S)->[S]:(fold (@driver_target_names $1) (list_new S) @driver_target_path_fold $0 $2)
 fn driver_default_config([S] S)->RStrings eff(fs.read diverge):
@@ -1151,11 +1163,11 @@ fn driver_md_mode(I I)->R<S,I>:
       (ok (if (== $1 1) 9 10))
       (ok (if (== $1 1) 5 6))))
 fn driver_search_empty()->DSearch:(tup (list_new S) (list_new S) (list_new S) (list_new S))
-fn driver_opts_empty()->DOpts:(tup (list_new (* S B)) (@driver_search_empty) false false false)
-fn driver_opts_target(DOpts (* S B))->DOpts:(tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0) (.4 $0))
-fn driver_opts_phony(DOpts)->DOpts:(tup (.0 $0) (.1 $0) true (.3 $0) (.4 $0))
-fn driver_opts_missing(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) true (.4 $0))
-fn driver_opts_nmake(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) true)
+fn driver_opts_empty()->DOpts:(tup (list_new (* S B)) (@driver_search_empty) false false false -1)
+fn driver_opts_target(DOpts (* S B))->DOpts:(tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+fn driver_opts_phony(DOpts)->DOpts:(tup (.0 $0) (.1 $0) true (.3 $0) (.4 $0) (.5 $0))
+fn driver_opts_missing(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) true (.4 $0) (.5 $0))
+fn driver_opts_nmake(DOpts)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) true (.5 $0))
 fn driver_search_dir(DSearch S I)->DSearch:
   (case $2
     (0 (tup (list_push (.0 $0) $1) (.1 $0) (.2 $0) (.3 $0)))
@@ -1164,7 +1176,9 @@ fn driver_search_dir(DSearch S I)->DSearch:
     (_ (tup (.0 $0) (.1 $0) (.2 $0) (list_push (.3 $0) $1))))
 fn driver_include_kind(S)->I:
   (if (== $0 "-iquote") 0 (if (== $0 "-I") 1 (if (== $0 "-isystem") 2 3)))
-fn driver_opts_dir(DOpts S I)->DOpts:(tup (.0 $0) (@driver_search_dir (.1 $0) $1 $2) (.2 $0) (.3 $0) (.4 $0))
+fn driver_opts_dir(DOpts S I)->DOpts:(tup (.0 $0) (@driver_search_dir (.1 $0) $1 $2) (.2 $0) (.3 $0) (.4 $0) (.5 $0))
+fn driver_ssp_option(S)->I:(case $0 ("-fno-stack-protector" 0) ("-fstack-protector" 1) ("-fstack-protector-strong" 2) ("-fstack-protector-all" 3) (_ -1))
+fn driver_opts_ssp(DOpts I)->DOpts:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) (.4 $0) $1)
 fn driver_plan([S] S S I S DOpts)->R<S,DPlan>:
   (if (== (list_len $0) 0) (err "no input files")
     (if (& (.3 $5) (& (!= $3 3) (!= $3 4))) (err "option '-MG' requires '-M' or '-MM'")
@@ -1192,7 +1206,9 @@ fn driver_parse_from([S] I [S] S S I S DOpts)->R<S,DPlan> ~ (ssub (list_len $0) 
     (let ((a (get_or $0 $1 "")) (n (sadd $1 1)))
       (if (== a "--") (@driver_parse_tail $0 n $2 $3 $4 $5 $6 $7)
         (if (| (== a "-MP") (| (== a "-MG") (== a "-MV"))) (@driver_parse_from $0 n $2 $3 $4 $5 $6 (if (== a "-MP") (@driver_opts_phony $7) (if (== a "-MG") (@driver_opts_missing $7) (@driver_opts_nmake $7))))
-        (if (== a "-S") (@driver_parse_from $0 n $2 $3 $4 (@driver_s_mode $5) $6 $7)
+        (if (| (== a "-S") (>= (@driver_ssp_option a) 0))
+          (@driver_parse_from $0 n $2 $3 $4 (if (== a "-S") (@driver_s_mode $5) $5) $6
+            (if (== a "-S") $7 (@driver_opts_ssp $7 (@driver_ssp_option a))))
         (if (== a "-M") (if (>= $5 5) (err "combining '-M' with dependency sidecars is not implemented") (@driver_parse_from $0 n $2 $3 $4 3 $6 $7))
         (if (== a "-MM") (if (>= $5 5) (err "combining '-MM' with dependency sidecars is not implemented") (@driver_parse_from $0 n $2 $3 $4 4 $6 $7))
         (if (== a "-fsyntax-only") (if (>= $5 5) (err "combining '-fsyntax-only' with dependency sidecars is not implemented") (@driver_parse_from $0 n $2 $3 $4 (if (< $5 3) 2 $5) $6 $7))
@@ -1730,7 +1746,7 @@ fn pp_undef_step([Tok] Bytes I PState)->R<S,PStep>:
         (if (< (sadd $2 3) next) (err "extra tokens after '#undef'")
           (ok (tup next end (tup (.0 $3) (@pmacro_drop (.1 $3) (@tt name)) (.2 $3) (.3 $3) (.4 $3) (.5 $3))))))))
 fn pp_expand(S S DSearch [S])->R<S,PState> eff(fs.read diverge):
-  (@pp_expand_mode $0 $1 false $2 $3 "arm64-apple-darwin")
+  (@pp_expand_mode $0 $1 false $2 $3 "arm64-apple-darwin" -1)
 fn pp_expand_with(S S DSearch [S] PState)->R<S,PState> eff(fs.read diverge):
   (if (>= (list_len $3) 200) (err "include nesting exceeds 200")
     (match (@lex $1)
@@ -2083,38 +2099,38 @@ test preprocess_conditionals eff(fs.read diverge):(do
   (assert (@pp_source_error "#if 1/0\n#endif\n" "division by zero"))
   (assert (@pp_source_error "#if 1 +\n#endif\n" "expected"))
   (assert (@pp_source_error "#if defined()\n#endif\n" "defined")))
-fn dep_walk_as(S [DFile] [S] DSearch B B B S)->(+ S [DFile]) eff(fs.read diverge):
+fn dep_walk_as(S [DFile] [S] DSearch B B B S I)->(+ S [DFile]) eff(fs.read diverge):
   (match (fs_read $0)
     ((_) (err (str_concat "'" (str_concat $0 "' file not found"))))
     ((b) (match (bytes_to_str b)
       ((_) (err (str_concat "input is not UTF-8: " $0)))
       ((src) (match (@pp_expand_with $0 src $3 $2
-        (tup "" (@pp_builtin_macros_for $6 $7) (@pp_dep_add $1 (tup $0 $4)) $5 true $4))
+        (tup "" (@pp_builtin_macros_mode $6 $7 $8) (@pp_dep_add $1 (tup $0 $4)) $5 true $4))
         ((e) (err e))
         ((expanded) (ok (.2 expanded))))))))
-fn dep_walk_children([DInclude] I [DFile] [S] DSearch B B B S)->(+ S [DFile]) eff(fs.read diverge):
+fn dep_walk_children([DInclude] I [DFile] [S] DSearch B B B S I)->(+ S [DFile]) eff(fs.read diverge):
   (if (>= $1 (list_len $0)) (ok $2)
     (let ((request (get_or $0 $1 (tup "" (list_new (* S B))))))
       (match (@dep_find_from (.1 request) 0)
-        ((_) (if $6 (@dep_walk_children $0 (sadd $1 1) (@dep_missing $2 (.0 request)) $3 $4 $5 $6 $7 $8)
+        ((_) (if $6 (@dep_walk_children $0 (sadd $1 1) (@dep_missing $2 (.0 request)) $3 $4 $5 $6 $7 $8 $9)
           (err (str_concat "'" (str_concat (.0 request) "' file not found")))))
-        ((candidate) (match (@dep_walk_as (.0 candidate) $2 $3 $4 (| $5 (.1 candidate)) $6 $7 $8)
+        ((candidate) (match (@dep_walk_as (.0 candidate) $2 $3 $4 (| $5 (.1 candidate)) $6 $7 $8 $9)
           ((e) (err e))
-          ((next) (@dep_walk_children $0 (sadd $1 1) next $3 $4 $5 $6 $7 $8)))))))
+          ((next) (@dep_walk_children $0 (sadd $1 1) next $3 $4 $5 $6 $7 $8 $9)))))))
 fn dep_output_step([S] DFile B)->[S]:(if (| $2 (! (.1 $1))) (list_push $0 (.0 $1)) $0)
 fn dep_output_files([DFile] B)->[S]:(fold $0 (list_new S) @dep_output_step $1)
-fn driver_dependency_file_as(S S (* S I) DSearch DFlags B S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (match (@dep_walk_as $0 (list_new DFile) (list_new S) $3 false (.2 $4) $5 $6)
+fn driver_dependency_file_as(S S (* S I) DSearch DFlags B S I)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (match (@dep_walk_as $0 (list_new DFile) (list_new S) $3 false (.2 $4) $5 $6 $7)
     ((e) (@driver_error e))
     ((files) (let ((text (@dep_render_dependencies $2 (@dep_output_files files (.0 $4)) $4)))
       (if (== $1 "") (@driver_reply 0 text "")
         (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes text))) b"" b"")))))
 fn driver_dependency_file(S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) (@driver_search_empty) (tup true false false false) false "arm64-apple-darwin")
-fn driver_sidecar_compile(S S S (* S I) B DSearch DFlags S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (let ((r (@compile_file_search $0 $1 $4 $5 $7)))
+  (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) (@driver_search_empty) (tup true false false false) false "arm64-apple-darwin" -1)
+fn driver_sidecar_compile(S S S (* S I) B DSearch DFlags S I)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (let ((r (@compile_file_search $0 $1 $4 $5 $7 $8)))
     (if (!= (.0 r) 0) r
-      (let ((d (@driver_dependency_file_as $0 $2 $3 $5 $6 $4 $7)))
+      (let ((d (@driver_dependency_file_as $0 $2 $3 $5 $6 $4 $7 $8)))
         (if (!= (.0 d) 0) d
           (match (list_get (.1 r) 0)
             ((_) (@driver_error "compiler produced no assembly output"))
@@ -2126,7 +2142,7 @@ fn driver_files_append([(* S Bytes)] [(* S Bytes)])->[(* S Bytes)]:(fold $1 $0 @
 fn driver_reply(I S S)->(* I [(* S Bytes)] Bytes Bytes):(tup $0 (list_new (* S Bytes)) (str_to_bytes $1) (str_to_bytes $2))
 fn driver_error(S)->(* I [(* S Bytes)] Bytes Bytes):(@driver_reply 1 "" (str_concat "bfclang: " (str_concat $0 "\n")))
 fn driver_dependency_flags(I DOpts)->DFlags:(tup (== $0 3) (.2 $1) (.3 $1) (.4 $1))
-fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S [-MD|-MMD] | -fsyntax-only | -M | -MM) [-x c|c++] [--target=TRIPLE] INPUT... [-o OUTPUT] [-MF DEPFILE] [-MT TARGET] [-MQ TARGET] [-MP] [-MG] [-MV] [-I DIR] [-isystem DIR] [-iquote DIR] [-idirafter DIR]\n       bfclang --help | --version | -dumpmachine\n"
+fn driver_usage()->S:"bfclang: BAIFAI compiler; Clang 23.1.8 compatibility work in progress\nusage: bfclang (-S [-MD|-MMD] | -fsyntax-only | -M | -MM) [-x c|c++] [--target=TRIPLE] [-fno-stack-protector|-fstack-protector|-fstack-protector-strong|-fstack-protector-all] INPUT... [-o OUTPUT] [-MF DEPFILE] [-MT TARGET] [-MQ TARGET] [-MP] [-MG] [-MV] [-I DIR] [-isystem DIR] [-iquote DIR] [-idirafter DIR]\n       bfclang --help | --version | -dumpmachine\n"
 fn driver_compile_from([S] S S S I I (* I [(* S Bytes)] Bytes Bytes) DOpts S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (>= $4 (list_len $0)) $6
     (let ((input (get_or $0 $4 "")))
@@ -2137,9 +2153,9 @@ fn driver_compile_from([S] S S S I I (* I [(* S Bytes)] Bytes Bytes) DOpts S)->(
                     (target (@driver_dependency_targets
                       (if (| (== $5 3) (== $5 4)) (@driver_dependency_target input)
                         (if (== $2 "") (@driver_dependency_target input) $2)) (.0 $7)))
-                    (r (if (| (== $5 3) (== $5 4)) (@driver_dependency_file_as input (if (!= $3 "") $3 $2) target (.1 $7) (@driver_dependency_flags $5 $7) cxx $8)
-                      (if (| (== $5 5) (== $5 6)) (@driver_sidecar_compile input output sidecar target cxx (.1 $7) (@driver_dependency_flags $5 $7) $8)
-                        (@compile_file_search input (if (== $5 2) "" output) cxx (.1 $7) $8)))))
+                    (r (if (| (== $5 3) (== $5 4)) (@driver_dependency_file_as input (if (!= $3 "") $3 $2) target (.1 $7) (@driver_dependency_flags $5 $7) cxx $8 (.5 $7))
+                      (if (| (== $5 5) (== $5 6)) (@driver_sidecar_compile input output sidecar target cxx (.1 $7) (@driver_dependency_flags $5 $7) $8 (.5 $7))
+                        (@compile_file_search input (if (== $5 2) "" output) cxx (.1 $7) $8 (.5 $7))))))
           (if (!= (.0 r) 0) r
             (@driver_compile_from $0 $1 $2 $3 (sadd $4 1) $5
               (tup 0 (if (== $5 2) (.1 $6) (@driver_files_append (.1 $6) (.1 r)))
@@ -2187,6 +2203,10 @@ test driver_options:(do
   (assert (match (@driver_parse (list S "-M" "-idirafter")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-S")) ((_) true) ((_) false)))
   (assert (match (@driver_parse (list S "-c" "x.c")) ((_) true) ((_) false)))
+  (assert (== (@driver_parse (list S "-S" "-fstack-protector-all" "-fno-stack-protector" "-fstack-protector-strong" "a.c"))
+    (ok R<S,DPlan> (tup (list S "a.c") "" "" 1 "" (@driver_opts_ssp (@driver_opts_empty) 2)))))
+  (assert (== (@driver_parse (list S "-S" "--" "a.c" "-fstack-protector-all"))
+    (ok R<S,DPlan> (tup (list S "a.c" "-fstack-protector-all") "" "" 1 "" (@driver_opts_empty)))))
   (assert (match (@driver_parse (list S "-S" "-funknown" "x.c")) ((_) true) ((_) false))))
 test driver_output_names:(do
   (assert (== (@driver_output_name "dir/a.c") "a.s"))
@@ -2289,6 +2309,14 @@ test preprocess_deployment_macros eff(diverge):
       (assert (== (@driver_deployment_macros "arm64-apple-macosx") (list_new PMacro)))
       (assert (== (@driver_deployment_macros "arm64-apple-macosx100.0.0") (list_new PMacro)))
       (assert (== (@driver_deployment_macros "arm64-apple-macosx10..4") (list_new PMacro)))))
+test preprocess_stack_protector_option_macros eff(diverge):
+  (let ((loc (tup "a.c" 1 true)))
+    (do
+      (assert (== (@pp_condition_source_at "__SSP__ == 1 && !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)" (@pp_builtin_macros_mode false "arm64-apple-macosx10.4" 1) loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && __SSP_STRONG__ == 2 && !defined(__SSP_ALL__)" (@pp_builtin_macros_mode false "arm64-apple-darwin" 2) loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && !defined(__SSP_STRONG__) && __SSP_ALL__ == 3" (@pp_builtin_macros_mode false "arm64-apple-darwin" 3) loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)" (@pp_builtin_macros_mode false "arm64-apple-macosx14.6" 0) loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && __SSP_STRONG__ == 2 && !defined(__SSP_ALL__)" (@pp_builtin_macros_mode true "arm64-apple-macosx14.6" 2) (tup "a.cpp" 1 true)) (ok R<S,B> true)))))
 test driver_languages:(do
   (assert (== (@driver_language "x.c" "") (ok R<S,B> false)))
   (assert (== (@driver_language "x.cpp" "") (ok R<S,B> true)))
@@ -2431,18 +2459,18 @@ test preprocess_function_macros eff(fs.read diverge):(do
 )
 
 fn usage()->(* I [(* S Bytes)] Bytes Bytes):(tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "usage: cc [--c++] INPUT OUTPUT.s\n"))
-fn compile_file_search(S S B DSearch S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+fn compile_file_search(S S B DSearch S I)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (fs_read $0)
     ((_) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: cannot read " (str_concat $0 "\n")))))
     ((b) (match (bytes_to_str b)
       ((_) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "cc: input is not UTF-8\n")))
-      ((src) (match (@pp_expand_mode $0 src $2 $3 (list_new S) $4)
+      ((src) (match (@pp_expand_mode $0 src $2 $3 (list_new S) $4 $5)
         ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
         ((expanded) (match (@compile (.0 expanded) $2)
           ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
           ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))))
 fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (@compile_file_search $0 $1 $2 (@driver_search_empty) "arm64-apple-darwin")
+  (@compile_file_search $0 $1 $2 (@driver_search_empty) "arm64-apple-darwin" -1)
 fn driver_dispatch([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (== (list_len $0) 0) (@usage)
     (if (& (== (list_len $0) 2) (!= (str_slice (get_or $0 0 "") 0 1) (some O<S> "-"))) (@compile_file (get_or $0 0 "") (get_or $0 1 "") false)
@@ -3066,7 +3094,10 @@ test preprocess_predefined_macros eff(diverge):
       (assert (== (@pp_macro_source_at "__INTMAX_MAX__ __UINTMAX_MAX__ __INTMAX_WIDTH__ __UINTMAX_WIDTH__" cxx_builtins (list_new S) (tup "a.cpp" 1 true)) (ok R<S,S> "9223372036854775807L 18446744073709551615UL 64 64")))
       (assert (== (@pp_condition_source_at "__INTMAX_C(7) == 7L && __UINTMAX_C(9) == 9UL && __INTMAX_MAX__ == 9223372036854775807L && __UINTMAX_MAX__ == 18446744073709551615UL && __INTMAX_WIDTH__ == 64 && __UINTMAX_WIDTH__ == 64" builtins (tup "a.c" 1 true)) (ok R<S,B> true)))
       (assert (== (@pmacro_find cxx_builtins "__STDC_VERSION__") (none O<PMacro>)))))
-fn pp_builtin_macros_for(B S)->[PMacro]:(fold (@driver_deployment_macros $1) (@pp_builtin_macros $0) @pmacro_push)
+fn pp_builtin_macros_for(B S)->[PMacro]:(@pp_builtin_macros_mode $0 $1 -1)
+fn pp_builtin_macros_mode(B S I)->[PMacro]:
+  (fold (@driver_ssp_macros (@driver_ssp_mode $1 $2))
+    (fold (@driver_deployment_macros $1) (@pp_builtin_macros $0) @pmacro_push) @pmacro_push)
 test preprocess_atomic_scope_macros eff(diverge):
   (let ((builtins (@pp_builtin_macros false))
         (cxx_builtins (@pp_builtin_macros true)))
@@ -3076,8 +3107,8 @@ test preprocess_atomic_scope_macros eff(diverge):
       (assert (== (@pp_condition_source_at "defined(__MEMORY_SCOPE_SYSTEM) && __MEMORY_SCOPE_SYSTEM == 0 && __MEMORY_SCOPE_DEVICE == 1 && __MEMORY_SCOPE_WRKGRP == 2 && __MEMORY_SCOPE_WVFRNT == 3 && __MEMORY_SCOPE_SINGLE == 4 && __MEMORY_SCOPE_CLUSTR == 5 && defined(__OPENCL_MEMORY_SCOPE_WORK_ITEM) && __OPENCL_MEMORY_SCOPE_WORK_ITEM == 0 && __OPENCL_MEMORY_SCOPE_WORK_GROUP == 1 && __OPENCL_MEMORY_SCOPE_DEVICE == 2 && __OPENCL_MEMORY_SCOPE_ALL_SVM_DEVICES == 3 && __OPENCL_MEMORY_SCOPE_SUB_GROUP == 4" builtins (tup "a.c" 1 true)) (ok R<S,B> true)))
       (assert (== (@pp_condition_source_at "!defined(__MEMORY_SCOPE_CLUSTER) && !defined(__OPENCL_MEMORY_SCOPE_SYSTEM)" cxx_builtins (tup "a.cpp" 1 true)) (ok R<S,B> true)))))
 fn pmacro_push([PMacro] PMacro)->[PMacro]:(list_push $0 $1)
-fn pp_expand_mode(S S B DSearch [S] S)->R<S,PState> eff(fs.read diverge):
-  (@pp_expand_with $0 $1 $3 $4 (tup "" (@pp_builtin_macros_for $2 $5) (list_new DFile) false false false))
+fn pp_expand_mode(S S B DSearch [S] S I)->R<S,PState> eff(fs.read diverge):
+  (@pp_expand_with $0 $1 $3 $4 (tup "" (@pp_builtin_macros_mode $2 $5 $6) (list_new DFile) false false false))
 fn pp_signed_max_step(I I)->I:(sadd (smul $0 2) 1)
 fn pp_signed_max(Ty)->I:
   (let ((bits (smul (@scalar_size $0) 8)))

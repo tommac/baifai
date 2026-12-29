@@ -194,10 +194,14 @@ AArch64 target's function-multi-versioning support. The default profiles leave
 pinned default defines `__SSP__` as `1` from 10.5 onward for user code, while
 10.4 leaves it undefined; `__SSP_STRONG__` and `__SSP_ALL__` remain undefined.
 Apple Clang 21 instead defines `__SSP__` even for the tested 10.4 targets, so
-the deployment scenarios select expectations by compiler version. This slice
-implements only the predefined macro, not stack-protector instrumentation.
-Unversioned host and SDK deployment inference, kernel or kext selection, and
-stack-protector command-line overrides remain pending.
+the deployment scenarios select expectations by compiler version. Explicit
+`-fstack-protector`, `-fstack-protector-strong`, `-fstack-protector-all`, and
+`-fno-stack-protector` select normal, strong, all-functions, or disabled macro
+behavior respectively, with the last option winning even over a target default.
+The selected mode reaches ordinary compilation, dependency sidecars, and
+dependency-only preprocessing. These slices implement only the predefined
+macros, not stack-protector instrumentation. Unversioned host and SDK
+deployment inference and kernel or kext selection remain pending.
 
 For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
