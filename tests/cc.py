@@ -39,6 +39,7 @@ def main():
         ("control.c", False, 8, None),
         ("memory.c", False, 42, None),
         ("global.c", False, 42, None),
+        ("include.c", False, 42, None),
         ("logical.c", False, 42, None),
         ("string.c", False, 0, "cc string ok\n"),
         ("overload.cpp", True, 42, None),
@@ -58,7 +59,7 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"

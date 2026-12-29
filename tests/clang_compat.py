@@ -67,6 +67,7 @@ def main():
         "multi": {},
         "syntax_only": [],
         "dependencies": [],
+        "includes": [],
         "sidecar": [],
         "end_options": [],
         "response": {},
@@ -322,6 +323,61 @@ def main():
         print(f"FAIL dependencies missing header: {missing_records}")
     if all(x["pass"] for x in report["dependencies"]):
         print(f"PASS {len(report['dependencies'])} quoted-include dependency scenarios")
+
+    include_dir = args.out / "includes"
+    (include_dir / "nested").mkdir(parents=True, exist_ok=True)
+    (include_dir / "user").mkdir(exist_ok=True)
+    (include_dir / "main.c").write_text(
+        "int before_include(void) { return 1; }\n"
+        '#include "quoted.h"\n'
+        '#include <angled.h>\n'
+        '#include "empty.h"\n'
+        "int main(void) { return quoted_value() + angled_value(); }\n")
+    (include_dir / "quoted.h").write_text(
+        '#include "nested/value.h"\n'
+        "int quoted_value(void) { return nested_value() + 1; }\n")
+    (include_dir / "nested" / "value.h").write_text(
+        '#include "deeper.h"\n'
+        "int nested_value(void) { return deeper_value(); }\n")
+    (include_dir / "nested" / "deeper.h").write_text("int deeper_value(void) { return 39; }\n")
+    (include_dir / "user" / "angled.h").write_text("int angled_value(void) { return 2; }\n")
+    (include_dir / "empty.h").write_text("")
+    (include_dir / "missing.c").write_text('#include "absent-source.h"\nint main(void) { return 0; }\n')
+    (include_dir / "macro-include.c").write_text("#include HEADER\nint main(void) { return 0; }\n")
+    for name, dependency_option in (("MD", "-MD"), ("MMD", "-MMD")):
+        record = {"name": name, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            assembly = include_dir / f"{name}-{kind}.s"
+            dependency = include_dir / f"{name}-{kind}.d"
+            executable = include_dir / f"{name}-{kind}"
+            for output in (assembly, dependency, executable):
+                output.unlink(missing_ok=True)
+            command = [compiler, "-S", dependency_option, "-MT", "include.o", "-I", "user", "main.c", "-o", assembly.name]
+            if kind == "oracle":
+                command = [compiler, "-isysroot", "/nonexistent", *command[1:]]
+            build = execute(command, cwd=include_dir)
+            actual = None
+            link_status = None
+            if build.returncode == 0:
+                link = execute([args.oracle, assembly, "-o", executable])
+                link_status = link.returncode
+                if link.returncode == 0:
+                    actual = observation(execute([executable], timeout=30))
+            passed = (build.returncode == 0 and link_status == 0 and
+                      actual == {"status": 42, "stdout": "", "stderr": ""})
+            record[kind] = {"status": build.returncode, "link_status": link_status,
+                            "diagnostic": text(build.stdout + build.stderr), "run": actual,
+                            "dependency": text(dependency.read_bytes()) if dependency.is_file() else None}
+            record["pass"] = record["pass"] and passed
+        record["pass"] = (record["pass"] and
+                          record["oracle"]["dependency"] == record["candidate"]["dependency"] and
+                          record["oracle"]["run"] == record["candidate"]["run"])
+        report["includes"].append(record)
+        if record["pass"]:
+            print(f"PASS primary literal includes with {name}")
+        else:
+            failures.append("includes-" + name)
+            print(f"FAIL primary literal includes {name}: {record}")
 
     sidecar_root = args.out / "sidecar"
     sidecar_cases = [
@@ -653,6 +709,11 @@ def main():
         ("reject-missing-config", ["--config=" + os.fspath(missing_config)], 1, "cannot read configuration file"),
         ("reject-dependency-conditionals", ["-M", dep_dir / "conditional.c"], 1, "conditional preprocessing"),
         ("reject-include-cycle", ["-M", dep_dir / "cycle.c"], 1, "include cycle"),
+        ("reject-compile-missing-include", ["-S", include_dir / "missing.c", "-o", args.out / "missing-include.s"], 1, "file not found"),
+        ("reject-compile-macro-include", ["-S", include_dir / "macro-include.c", "-o", args.out / "macro-include.s"], 1, "literal quoted or angled"),
+        ("reject-compile-include-cycle", ["-S", dep_dir / "cycle.c", "-o", args.out / "compile-cycle.s"], 1, "include cycle"),
+        ("reject-compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 1, "conditional preprocessing"),
+        ("reject-compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 1, "directive 'define'"),
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
         ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),

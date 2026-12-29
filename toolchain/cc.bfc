@@ -738,6 +738,7 @@ type DOpts = (* [(* S B)] DSearch B B B)
 type DFlags = (* B B B B)
 type DPlan = (* [S] S S I S DOpts)
 type DInclude = (* S [(* S B)])
+type PInclude = (* S I B)
 type DFile = (* S B)
 type DConfig = (* [S] [S] B S S)
 type DConfigFile = (* B [S])
@@ -1117,6 +1118,44 @@ fn dep_find_from([(* S B)] I)->(+ () (* S B)) eff(fs.read) ~ (ssub (list_len $0)
         ((b) (some candidate)))))
 fn dep_missing([DFile] S)->[DFile]:
   (if (@dep_file_seen $0 $1) $0 (list_push $0 (tup $1 false)))
+fn pp_include_at([Tok] Bytes I)->R<S,PInclude>:
+  (let ((h (get_or $0 $2 (@tok 0 "" 0))))
+    (if (== (@tk h) 3)
+      (if (== (@tt h) "") (err "empty include header name")
+        (ok (tup (@tt h) (sadd (@tp h) (sadd (bytes_len (str_to_bytes (@tt h))) 2)) false)))
+      (if (== (@tt h) "<")
+        (match (@dep_angle_name $1 (sadd (@tp h) 1))
+          ((e) (err e))
+          ((name) (ok (tup name (sadd (@dep_angle_end $1 (sadd (@tp h) 1)) 1) true))))
+        (err "only literal quoted or angled includes are currently implemented"))))
+fn pp_expand(S S DSearch [S])->R<S,S> eff(fs.read diverge):
+  (if (>= (list_len $3) 200) (err "include nesting exceeds 200")
+    (if (@dep_seen $3 $0) (err (str_concat "include cycle involving '" (str_concat $0 "'")))
+      (match (@lex $1)
+        ((e) (err e))
+        ((tokens) (@pp_tokens tokens (str_to_bytes $1) $0 $2 (list_push $3 $0) 0 0 "")))))
+fn pp_tokens([Tok] Bytes S DSearch [S] I I S)->R<S,S> eff(fs.read diverge) ~ (ssub (list_len $0) $5) ? (& (>= $5 0) (<= $5 (list_len $0))):
+  (if (>= $5 (list_len $0)) (ok (str_concat $7 (@txt $1 $6 (bytes_len $1))))
+    (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)))
+      (if (& (== (@tt t) "#") (@dep_directive $1 (@tp t)))
+        (let ((k (get_or $0 n (@tok 0 "" 0))))
+          (if (@dep_conditional (@tt k)) (err "conditional preprocessing is not implemented")
+            (if (== (@tt k) "include")
+              (match (@pp_include_at $0 $1 (sadd n 1))
+                ((e) (err e))
+                ((spec) (match (@dep_find_from (.1 (@dep_request (.0 spec) (.2 spec) (@driver_dir $2) $3)) 0)
+                  ((_) (err (str_concat "'" (str_concat (.0 spec) "' file not found"))))
+                  ((candidate) (match (fs_read (.0 candidate))
+                    ((_) (err (str_concat "'" (str_concat (.0 candidate) "' file not found"))))
+                    ((b) (match (bytes_to_str b)
+                      ((_) (err (str_concat "input is not UTF-8: " (.0 candidate))))
+                      ((src) (match (@pp_expand (.0 candidate) src $3 $4)
+                        ((e) (err e))
+                        ((expanded) (@pp_tokens $0 $1 $2 $3 $4 (sadd $5 3) (.1 spec)
+                          (str_concat $7 (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat expanded "\n")))))))))))))))
+              (if (== (@tt k) "include_next") (err "include_next is not implemented")
+                (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented")))))))
+        (@pp_tokens $0 $1 $2 $3 $4 n $6 $7))))
 fn dep_walk_as(S [DFile] [S] DSearch B B)->(+ S [DFile]) eff(fs.read diverge):
   (if (>= (list_len $2) 200) (err "include nesting exceeds 200")
     (if (@dep_seen $2 $0) (err (str_concat "include cycle involving '" (str_concat $0 "'")))
@@ -1148,7 +1187,7 @@ fn driver_dependency_file_as(S S (* S I) DSearch DFlags)->(* I [(* S Bytes)] Byt
 fn driver_dependency_file(S S)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (@driver_dependency_file_as $0 $1 (@driver_dependency_targets (@driver_dependency_target $0) (list_new (* S B))) (@driver_search_empty) (tup true false false false))
 fn driver_sidecar_compile(S S S (* S I) B DSearch DFlags)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
-  (let ((r (@compile_file $0 $1 $4)))
+  (let ((r (@compile_file_search $0 $1 $4 $5)))
     (if (!= (.0 r) 0) r
       (let ((d (@driver_dependency_file_as $0 $2 $3 $5 $6)))
         (if (!= (.0 d) 0) d
@@ -1175,7 +1214,7 @@ fn driver_compile_from([S] S S S I I (* I [(* S Bytes)] Bytes Bytes) DOpts)->(* 
                         (if (== $2 "") (@driver_dependency_target input) $2)) (.0 $7)))
                     (r (if (| (== $5 3) (== $5 4)) (@driver_dependency_file_as input (if (!= $3 "") $3 $2) target (.1 $7) (@driver_dependency_flags $5 $7))
                       (if (| (== $5 5) (== $5 6)) (@driver_sidecar_compile input output sidecar target cxx (.1 $7) (@driver_dependency_flags $5 $7))
-                        (@compile_file input (if (== $5 2) "" output) cxx)))))
+                        (@compile_file_search input (if (== $5 2) "" output) cxx (.1 $7))))))
           (if (!= (.0 r) 0) r
             (@driver_compile_from $0 $1 $2 $3 (sadd $4 1) $5
               (tup 0 (if (== $5 2) (.1 $6) (@driver_files_append (.1 $6) (.1 r)))
@@ -1300,15 +1339,27 @@ test codegen_cpp_overloads eff(diverge):(assert (@compiles "int f(int x){return 
 test codegen_unknown_name eff(diverge):(assert (@fails "int main(){return missing;}" false "unknown name"))
 test codegen_unknown_call eff(diverge):(assert (@fails "int main(){return missing(1);}" false "unknown or incompatible function"))
 
+test preprocess_literal_names eff(fs.read diverge):(do
+  (assert (== (@pp_include_at (list Tok (@tok 3 "value.h" 9)) (str_to_bytes "#include \"value.h\"\n") 0)
+    (ok R<S,PInclude> (tup "value.h" 18 false))))
+  (assert (== (@pp_include_at (list Tok (@tok 5 "<" 9)) (str_to_bytes "#include <value.h>\n") 0)
+    (ok R<S,PInclude> (tup "value.h" 18 true))))
+  (assert (match (@pp_expand "a.c" "#define VALUE 42\n" (@driver_search_empty) (list_new S)) ((_) true) ((_) false)))
+  (assert (match (@pp_expand "a.c" "#if 0\n#endif\n" (@driver_search_empty) (list_new S)) ((_) true) ((_) false))))
+
 fn usage()->(* I [(* S Bytes)] Bytes Bytes):(tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "usage: cc [--c++] INPUT OUTPUT.s\n"))
-fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+fn compile_file_search(S S B DSearch)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (match (fs_read $0)
     ((_) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: cannot read " (str_concat $0 "\n")))))
     ((b) (match (bytes_to_str b)
       ((_) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "cc: input is not UTF-8\n")))
-      ((src) (match (@compile src $2)
+      ((src) (match (@pp_expand $0 src $3 (list_new S))
         ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
-        ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))
+        ((expanded) (match (@compile expanded $2)
+          ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
+          ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))))
+fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
+  (@compile_file_search $0 $1 $2 (@driver_search_empty))
 fn driver_dispatch([S])->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
   (if (== (list_len $0) 0) (@usage)
     (if (& (== (list_len $0) 2) (!= (str_slice (get_or $0 0 "") 0 1) (some O<S> "-"))) (@compile_file (get_or $0 0 "") (get_or $0 1 "") false)

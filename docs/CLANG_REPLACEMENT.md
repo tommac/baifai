@@ -88,13 +88,22 @@ is the explicit `-o` assembly path, or the default `.o` target when `-o` is abse
 For `-M` and `-MM`, `-o` selects only the output file, not the target. Multiple
 inputs are supported. Sidecar combinations with `-fsyntax-only`, `-M`, or `-MM`,
 and sidecar options without a supported primary mode, are explicitly rejected.
+Primary compilation now recursively expands literal quoted and angled includes
+using the same search-path order as dependency generation. Expansion preserves
+source before and after each directive, resolves each nested include from its
+own containing directory, re-expands repeated includes, accepts empty headers,
+and rejects cycles, nesting beyond 200 levels, missing files, and non-UTF-8
+input. `-MD` and `-MMD` sidecars therefore work with headers containing actual
+C declarations and definitions. Missing headers are never synthesized during
+primary compilation, including when dependency-only `-MG` exists. Macro
+includes, `include_next`, conditionals, and other non-include directives fail
+explicitly instead of being silently discarded.
+
 Macro expansion, conditional evaluation, include guards, `#pragma once`
-semantics, framework and built-in search paths, path canonicalization, and the
-other dependency options remain pending.
-Primary compilation still lacks a preprocessor, so sources whose assembly
-requires include processing are not yet accepted. This is not Phase 2
-preprocessor completion. The development oracle is
-invoked with a nonexistent sysroot for exact dependency comparisons because
+semantics, predefined macros, modules, full `-E` output, framework and built-in
+search paths, path canonicalization, and the other dependency options remain
+pending. Literal includes alone do not complete Phase 2. The development oracle
+is invoked with a nonexistent sysroot for exact dependency comparisons because
 Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and
 information modes, allowing option-like filenames without changing driver state.
@@ -142,7 +151,7 @@ environment before release.
 |---|---|---|---|
 | 0 | Compatibility target and differential foundation | Version, source commit, archive hashes, complete scope, oracle metadata, smoke harness, and completion criteria are recorded and checked | complete |
 | 1 | Driver and foundations | Contracted option parser, response/config files, source locations, diagnostics, target queries, dependency output, and driver job planning pass their differential suites | active |
-| 2 | Preprocessor | Includes, macros, conditionals, pragmas, predefined macros, modules, and dependency generation pass the pinned preprocessor suites | pending |
+| 2 | Preprocessor | Includes, macros, conditionals, pragmas, predefined macros, modules, and dependency generation pass the pinned preprocessor suites | active |
 | 3 | C frontend | Every contracted C language mode and extension has complete parsing, AST, types, semantics, constant evaluation, and diagnostics | pending |
 | 4 | C++ and other frontends | C++ overloads, templates, constexpr, exceptions, RTTI, coroutines, modules, Objective-C, GPU, and other contracted modes pass their suites | pending |
 | 5 | IR and optimizer | Verifier, analyses, transformations, vectorization, sanitizers, profiling, PGO, and LTO satisfy differential and optimization-pipeline tests | pending |
