@@ -206,7 +206,9 @@ unsigned 8/16-bit constants. This oracle defines no `__INTPTR_C`,
 `__INTPTR_TYPE__` and
 `__PTRDIFF_TYPE__` are `long int`; `__UINTPTR_TYPE__` and `__SIZE_TYPE__` are
 `long unsigned int`. Their signed maxima retain `L`, their unsigned maxima retain
-`UL`, and all four corresponding `WIDTH` macros are `64`. Signed maxima and
+`UL`, and all four corresponding `WIDTH` macros are `64`. The `INTPTR` and
+`PTRDIFF` signed format strings are `ld` / `li`; the `UINTPTR` and `SIZE`
+unsigned format strings are `lX` / `lo` / `lu` / `lx`. Signed maxima and
 widths are derived from the same target layout as the fundamental limits. The
 fixtures also compile declarations using these aliases, including Clang's
 canonical `long int` and `long unsigned int` specifier orders. The widest
