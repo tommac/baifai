@@ -121,6 +121,8 @@ def main():
         ("include_guard.c", False, 42, None),
         ("predefined_macros.c", False, 42, None),
         ("predefined_macros.cpp", True, 42, None),
+        ("predefined_atomic_scopes.c", False, 42, None),
+        ("predefined_atomic_scopes.cpp", True, 42, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]

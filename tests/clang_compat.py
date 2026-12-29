@@ -90,6 +90,8 @@ VALID = [
     "include_guard.c",
     "predefined_macros.c",
     "predefined_macros.cpp",
+    "predefined_atomic_scopes.c",
+    "predefined_atomic_scopes.cpp",
     "conditional.c",
     "conditional_include.c",
 ]

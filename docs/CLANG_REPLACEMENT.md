@@ -247,7 +247,14 @@ quiet-NaN support, and exact `MAX`, `MIN`, `EPSILON`, `DENORM_MIN`, and
 `FLT16_EVAL_METHOD` variants remain undefined in both languages. Atomic macros
 cover six memory orders with values `0` through `5`, all ten `CLANG_ATOMIC` and
 ten `GCC_ATOMIC` lock-free queries with value `2`, and
-`__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as `1`. The queried HLE, 128-bit, `char8_t`,
+`__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as `1`. Six internal scope macros define
+`SYSTEM`, `DEVICE`, `WRKGRP`, `WVFRNT`, `SINGLE`, and `CLUSTR` as `0` through
+`5`. Five OpenCL scope macros define `WORK_ITEM`, `WORK_GROUP`, `DEVICE`,
+`ALL_SVM_DEVICES`, and `SUB_GROUP` as `0` through `4`. Both scope families are
+available unconditionally in ordinary C and C++, not only in OpenCL. Apple Clang
+21 omits `__MEMORY_SCOPE_CLUSTR`; exact unit tests enforce the pinned Clang 23
+value while the C and C++ differential fixtures explicitly check that version
+difference. The queried HLE, 128-bit, `char8_t`,
 and floating-point lock-free extension variants remain undefined. Five
 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_n` macros cover widths 1, 2, 4, 8, and 16
 with value `1`; the unsuffixed and 32-byte variants remain undefined. All six
