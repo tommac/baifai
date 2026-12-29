@@ -739,6 +739,9 @@ type DFlags = (* B B B B)
 type DPlan = (* [S] S S I S DOpts)
 type DInclude = (* S [(* S B)])
 type PInclude = (* S I B)
+type PMacro = (* S S)
+type PState = (* S [PMacro])
+type PStep = (* I I PState)
 type DFile = (* S B)
 type DConfig = (* [S] [S] B S S)
 type DConfigFile = (* B [S])
@@ -1128,14 +1131,61 @@ fn pp_include_at([Tok] Bytes I)->R<S,PInclude>:
           ((e) (err e))
           ((name) (ok (tup name (sadd (@dep_angle_end $1 (sadd (@tp h) 1)) 1) true))))
         (err "only literal quoted or angled includes are currently implemented"))))
-fn pp_expand(S S DSearch [S])->R<S,S> eff(fs.read diverge):
+fn pmacro_find_from([PMacro] S I)->O<S> ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
+  (if (>= $2 (list_len $0)) none
+    (let ((m (get_or $0 $2 (tup "" ""))))
+      (if (== (.0 m) $1) (some O<S> (.1 m)) (@pmacro_find_from $0 $1 (sadd $2 1)))))
+fn pmacro_find([PMacro] S)->O<S>:(@pmacro_find_from $0 $1 0)
+fn pmacro_drop_from([PMacro] S I [PMacro])->[PMacro] ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
+  (if (>= $2 (list_len $0)) $3
+    (let ((m (get_or $0 $2 (tup "" ""))))
+      (@pmacro_drop_from $0 $1 (sadd $2 1) (if (== (.0 m) $1) $3 (list_push $3 m)))))
+fn pmacro_drop([PMacro] S)->[PMacro]:(@pmacro_drop_from $0 $1 0 (list_new PMacro))
+fn pmacro_define([PMacro] S S)->[PMacro]:(list_push (@pmacro_drop $0 $1) (tup $1 $2))
+fn pp_token_end(Tok)->I:
+  (sadd (@tp $0) (sadd (bytes_len (str_to_bytes (@tt $0))) (if (| (== (@tk $0) 3) (== (@tk $0) 4)) 2 0)))
+fn pp_next_line([Tok] I I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
+  (if (>= $1 (list_len $0)) $1
+    (if (>= (@tp (get_or $0 $1 (@tok 0 "" 0))) $2) $1 (@pp_next_line $0 (sadd $1 1) $2)))
+fn pp_macro_source(S [PMacro] [S])->R<S,S> eff(diverge):
+  (match (@lex $0)
+    ((e) (err e))
+    ((tokens) (@pp_macro_tokens tokens (str_to_bytes $0) 0 0 "" $1 $2)))
+fn pp_macro_tokens([Tok] Bytes I I S [PMacro] [S])->R<S,S> eff(diverge) ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
+  (if (>= $2 (list_len $0)) (ok (str_concat $4 (@txt $1 $3 (bytes_len $1))))
+    (let ((t (get_or $0 $2 (@tok 0 "" 0))) (name (@tt t)) (n (sadd $2 1)))
+      (if (& (== (@tk t) 1) (! (@dep_seen $6 name)))
+        (match (@pmacro_find $5 name)
+          ((_) (@pp_macro_tokens $0 $1 n $3 $4 $5 $6))
+          ((replacement) (match (@pp_macro_source replacement $5 (list_push $6 name))
+            ((e) (err e))
+            ((expanded) (@pp_macro_tokens $0 $1 n (@pp_token_end t)
+              (str_concat $4 (str_concat (@txt $1 $3 (@tp t)) expanded)) $5 $6)))))
+        (@pp_macro_tokens $0 $1 n $3 $4 $5 $6))))
+fn pp_define_step([Tok] Bytes I PState)->R<S,PStep>:
+  (let ((k (get_or $0 (sadd $2 1) (@tok 0 "" 0))) (name (get_or $0 (sadd $2 2) (@tok 0 "" 0))))
+    (let ((end (@line_end $1 (@pp_token_end k))))
+      (if (| (!= (@tk name) 1) (>= (@tp name) end)) (err "expected an object-like macro name after '#define'")
+        (let ((name_end (@pp_token_end name)) (following (get_or $0 (sadd $2 3) (@tok 0 "" 0))))
+          (if (& (== (@tt following) "(") (== (@tp following) name_end)) (err "function-like macros are not implemented")
+            (ok (tup (@pp_next_line $0 (sadd $2 3) end) end
+              (tup (.0 $3) (@pmacro_define (.1 $3) (@tt name) (str_concat (@txt $1 name_end end) "\n"))))))))))
+fn pp_undef_step([Tok] Bytes I PState)->R<S,PStep>:
+  (let ((k (get_or $0 (sadd $2 1) (@tok 0 "" 0))) (name (get_or $0 (sadd $2 2) (@tok 0 "" 0))))
+    (let ((end (@line_end $1 (@pp_token_end k))) (next (@pp_next_line $0 (sadd $2 3) (@line_end $1 (@pp_token_end k)))))
+      (if (| (!= (@tk name) 1) (>= (@tp name) end)) (err "expected a macro name after '#undef'")
+        (if (< (sadd $2 3) next) (err "extra tokens after '#undef'")
+          (ok (tup next end (tup (.0 $3) (@pmacro_drop (.1 $3) (@tt name)))))))))
+fn pp_expand(S S DSearch [S])->R<S,PState> eff(fs.read diverge):
+  (@pp_expand_with $0 $1 $2 $3 (list_new PMacro))
+fn pp_expand_with(S S DSearch [S] [PMacro])->R<S,PState> eff(fs.read diverge):
   (if (>= (list_len $3) 200) (err "include nesting exceeds 200")
     (if (@dep_seen $3 $0) (err (str_concat "include cycle involving '" (str_concat $0 "'")))
       (match (@lex $1)
         ((e) (err e))
-        ((tokens) (@pp_tokens tokens (str_to_bytes $1) $0 $2 (list_push $3 $0) 0 0 "")))))
-fn pp_tokens([Tok] Bytes S DSearch [S] I I S)->R<S,S> eff(fs.read diverge) ~ (ssub (list_len $0) $5) ? (& (>= $5 0) (<= $5 (list_len $0))):
-  (if (>= $5 (list_len $0)) (ok (str_concat $7 (@txt $1 $6 (bytes_len $1))))
+        ((tokens) (@pp_tokens tokens (str_to_bytes $1) $0 $2 (list_push $3 $0) 0 0 (tup "" $4))))))
+fn pp_tokens([Tok] Bytes S DSearch [S] I I PState)->R<S,PState> eff(fs.read diverge) ~ (ssub (list_len $0) $5) ? (& (>= $5 0) (<= $5 (list_len $0))):
+  (if (>= $5 (list_len $0)) (ok (tup (str_concat (.0 $7) (@txt $1 $6 (bytes_len $1))) (.1 $7)))
     (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)))
       (if (& (== (@tt t) "#") (@dep_directive $1 (@tp t)))
         (let ((k (get_or $0 n (@tok 0 "" 0))))
@@ -1149,13 +1199,28 @@ fn pp_tokens([Tok] Bytes S DSearch [S] I I S)->R<S,S> eff(fs.read diverge) ~ (ss
                     ((_) (err (str_concat "'" (str_concat (.0 candidate) "' file not found"))))
                     ((b) (match (bytes_to_str b)
                       ((_) (err (str_concat "input is not UTF-8: " (.0 candidate))))
-                      ((src) (match (@pp_expand (.0 candidate) src $3 $4)
+                      ((src) (match (@pp_expand_with (.0 candidate) src $3 $4 (.1 $7))
                         ((e) (err e))
-                        ((expanded) (@pp_tokens $0 $1 $2 $3 $4 (sadd $5 3) (.1 spec)
-                          (str_concat $7 (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat expanded "\n")))))))))))))))
-              (if (== (@tt k) "include_next") (err "include_next is not implemented")
-                (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented")))))))
-        (@pp_tokens $0 $1 $2 $3 $4 n $6 $7))))
+                        ((expanded) (let ((after (@pp_next_line $0 (sadd $5 3) (.1 spec))) (end (@line_end $1 (.1 spec))))
+                          (let ((next (@pp_next_line $0 after end)))
+                            (if (< after next) (err "extra tokens after '#include'")
+                              (@pp_tokens $0 $1 $2 $3 $4 next end
+                                (tup (str_concat (.0 $7) (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat (.0 expanded) "\n")))) (.1 expanded))))))))))))))))
+              (if (| (== (@tt k) "define") (== (@tt k) "undef"))
+                (let ((prefix (tup (str_concat (.0 $7) (str_concat (@txt $1 $6 (@tp t)) "\n")) (.1 $7))))
+                  (match (if (== (@tt k) "define") (@pp_define_step $0 $1 $5 prefix) (@pp_undef_step $0 $1 $5 prefix))
+                    ((e) (err e))
+                    ((step) (@pp_tokens $0 $1 $2 $3 $4 (.0 step) (.1 step) (.2 step)))))
+                (if (== (@tt k) "include_next") (err "include_next is not implemented")
+                  (err (str_concat "preprocessing directive '" (str_concat (@tt k) "' is not implemented"))))))))
+        (if (== (@tk t) 1)
+          (match (@pmacro_find (.1 $7) (@tt t))
+            ((_) (@pp_tokens $0 $1 $2 $3 $4 n $6 $7))
+            ((replacement) (match (@pp_macro_source replacement (.1 $7) (list S (@tt t)))
+              ((e) (err e))
+              ((expanded) (@pp_tokens $0 $1 $2 $3 $4 n (@pp_token_end t)
+                (tup (str_concat (.0 $7) (str_concat (@txt $1 $6 (@tp t)) expanded)) (.1 $7)))))))
+          (@pp_tokens $0 $1 $2 $3 $4 n $6 $7)))))
 fn dep_walk_as(S [DFile] [S] DSearch B B)->(+ S [DFile]) eff(fs.read diverge):
   (if (>= (list_len $2) 200) (err "include nesting exceeds 200")
     (if (@dep_seen $2 $0) (err (str_concat "include cycle involving '" (str_concat $0 "'")))
@@ -1344,8 +1409,16 @@ test preprocess_literal_names eff(fs.read diverge):(do
     (ok R<S,PInclude> (tup "value.h" 18 false))))
   (assert (== (@pp_include_at (list Tok (@tok 5 "<" 9)) (str_to_bytes "#include <value.h>\n") 0)
     (ok R<S,PInclude> (tup "value.h" 18 true))))
-  (assert (match (@pp_expand "a.c" "#define VALUE 42\n" (@driver_search_empty) (list_new S)) ((_) true) ((_) false)))
+  (assert (match (@pp_expand "a.c" "#define VALUE 42\n" (@driver_search_empty) (list_new S))
+    ((_) false) ((p) (== (@pmacro_find (.1 p) "VALUE") (some O<S> " 42\n")))))
   (assert (match (@pp_expand "a.c" "#if 0\n#endif\n" (@driver_search_empty) (list_new S)) ((_) true) ((_) false))))
+test preprocess_object_macros eff(fs.read diverge):(do
+  (assert (match (@pp_expand "a.c" "#define INNER 40\n#define OUTER INNER\nint main(){return OUTER;}\n" (@driver_search_empty) (list_new S))
+    ((_) false) ((p) (@compiles (.0 p) false "_main:\n"))))
+  (assert (match (@pp_expand "a.c" "#define VALUE 1\n#undef VALUE\n" (@driver_search_empty) (list_new S))
+    ((_) false) ((p) (== (@pmacro_find (.1 p) "VALUE") (none O<S>)))))
+  (assert (== (@pp_macro_source "SELF\n" (list PMacro (tup "SELF" "SELF\n")) (list_new S)) (ok R<S,S> "SELF\n\n")))
+  (assert (match (@pp_expand "a.c" "#define F(x) x\n" (@driver_search_empty) (list_new S)) ((_) true) ((_) false))))
 
 fn usage()->(* I [(* S Bytes)] Bytes Bytes):(tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "usage: cc [--c++] INPUT OUTPUT.s\n"))
 fn compile_file_search(S S B DSearch)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):
@@ -1355,7 +1428,7 @@ fn compile_file_search(S S B DSearch)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.re
       ((_) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes "cc: input is not UTF-8\n")))
       ((src) (match (@pp_expand $0 src $3 (list_new S))
         ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
-        ((expanded) (match (@compile expanded $2)
+        ((expanded) (match (@compile (.0 expanded) $2)
           ((e) (tup 1 (list_new (* S Bytes)) b"" (str_to_bytes (str_concat "cc: " (str_concat e "\n")))))
           ((assembly) (tup 0 (list (* S Bytes) (tup $1 (str_to_bytes assembly))) (str_to_bytes "cc ok\n") b"")))))))))
 fn compile_file(S S B)->(* I [(* S Bytes)] Bytes Bytes) eff(fs.read diverge):

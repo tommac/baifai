@@ -41,6 +41,7 @@ def main():
         ("global.c", False, 42, None),
         ("include.c", False, 42, None),
         ("logical.c", False, 42, None),
+        ("macro.c", False, 42, None),
         ("string.c", False, 0, "cc string ok\n"),
         ("overload.cpp", True, 42, None),
         ("overload-long.cpp", True, 43, None),

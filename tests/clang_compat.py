@@ -15,6 +15,7 @@ VALID = [
     "memory.c",
     "global.c",
     "logical.c",
+    "macro.c",
     "string.c",
     "overload.cpp",
     "overload-long.cpp",
@@ -328,14 +329,16 @@ def main():
     (include_dir / "nested").mkdir(parents=True, exist_ok=True)
     (include_dir / "user").mkdir(exist_ok=True)
     (include_dir / "main.c").write_text(
+        "#define LOCAL 1\n"
         "int before_include(void) { return 1; }\n"
         '#include "quoted.h"\n'
         '#include <angled.h>\n'
         '#include "empty.h"\n'
-        "int main(void) { return quoted_value() + angled_value(); }\n")
+        "int main(void) { return quoted_value() + angled_value() + LOCAL - 1; }\n")
     (include_dir / "quoted.h").write_text(
         '#include "nested/value.h"\n'
-        "int quoted_value(void) { return nested_value() + 1; }\n")
+        "#define QUOTED_BIAS 1\n"
+        "int quoted_value(void) { return nested_value() + QUOTED_BIAS; }\n")
     (include_dir / "nested" / "value.h").write_text(
         '#include "deeper.h"\n'
         "int nested_value(void) { return deeper_value(); }\n")
@@ -344,6 +347,7 @@ def main():
     (include_dir / "empty.h").write_text("")
     (include_dir / "missing.c").write_text('#include "absent-source.h"\nint main(void) { return 0; }\n')
     (include_dir / "macro-include.c").write_text("#include HEADER\nint main(void) { return 0; }\n")
+    (include_dir / "function-like.c").write_text("#define F(x) x\nint main(void) { return F(0); }\n")
     for name, dependency_option in (("MD", "-MD"), ("MMD", "-MMD")):
         record = {"name": name, "pass": True}
         for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
@@ -713,7 +717,8 @@ def main():
         ("reject-compile-macro-include", ["-S", include_dir / "macro-include.c", "-o", args.out / "macro-include.s"], 1, "literal quoted or angled"),
         ("reject-compile-include-cycle", ["-S", dep_dir / "cycle.c", "-o", args.out / "compile-cycle.s"], 1, "include cycle"),
         ("reject-compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 1, "conditional preprocessing"),
-        ("reject-compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 1, "directive 'define'"),
+        ("compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 0, "cc ok"),
+        ("reject-function-like-macros", ["-S", include_dir / "function-like.c", "-o", args.out / "function-like.s"], 1, "function-like macros"),
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
         ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),

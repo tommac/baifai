@@ -95,14 +95,22 @@ own containing directory, re-expands repeated includes, accepts empty headers,
 and rejects cycles, nesting beyond 200 levels, missing files, and non-UTF-8
 input. `-MD` and `-MMD` sidecars therefore work with headers containing actual
 C declarations and definitions. Missing headers are never synthesized during
-primary compilation, including when dependency-only `-MG` exists. Macro
-includes, `include_next`, conditionals, and other non-include directives fail
-explicitly instead of being silently discarded.
+primary compilation, including when dependency-only `-MG` exists. Object-like
+`#define` and `#undef` are supported: replacement lists are token-expanded
+recursively, empty replacements remove the identifier, macro state flows into
+and back out of included files, and redefinition or `#undef` changes subsequent
+uses. Direct recursive self-expansion is suppressed. Differential fixtures cover
+nested replacements, header-defined macros, empty replacements, and
+`#undef` followed by redefinition, both with and without dependency sidecars.
+Macro includes, `include_next`, conditionals, pragmas, and unsupported directives
+still fail explicitly instead of being silently discarded.
 
-Macro expansion, conditional evaluation, include guards, `#pragma once`
-semantics, predefined macros, modules, full `-E` output, framework and built-in
-search paths, path canonicalization, and the other dependency options remain
-pending. Literal includes alone do not complete Phase 2. The development oracle
+Function-like macros, macro-generated includes, stringizing, token pasting,
+conditional evaluation, include guards, `#pragma once` semantics, predefined
+macros, modules, full `-E` output, framework and built-in search paths, path
+canonicalization, and other dependency options remain pending. Redefinition and
+other diagnostic wording is not yet generally matched. This object-like subset
+and literal includes do not complete Phase 2. The development oracle
 is invoked with a nonexistent sysroot for exact dependency comparisons because
 Apple Clang otherwise injects `SDKSettings.json` into every rule.
 `--` ends option processing for inputs, config selection, target selection, and
