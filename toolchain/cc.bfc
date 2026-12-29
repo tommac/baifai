@@ -417,11 +417,12 @@ fn find_record([Decl] S S I)->I eff(diverge):
 fn record_at([Decl] S S)->Decl eff(diverge):
   (let ((i (@find_record $0 $1 $2 0))) (get_or $0 i (DRecord "" false (list_new Field) "")))
 fn type_size([Decl] Ty S)->I eff(diverge):
-  (if (== (.0 $1) 8)
-    (match (@record_at $0 (.2 $1) $2)
-      ((DRecord n c fs space) (@fields_size $0 fs 0 0 1 $2))
-      ((DFunc n t ps b space) 0) ((DGlobal n t init count space) 0))
-    (@scalar_size $1))
+  (if (> (.1 $1) 0) 8
+    (if (== (.0 $1) 8)
+      (match (@record_at $0 (.2 $1) $2)
+        ((DRecord n c fs space) (@fields_size $0 fs 0 0 1 $2))
+        ((DFunc n t ps b space) 0) ((DGlobal n t init count space) 0))
+      (@scalar_size $1)))
 fn field_align([Decl] Ty S)->I eff(diverge):(let ((n (@type_size $0 $1 $2))) (clamp n 1 8))
 fn fields_size([Decl] [Field] I I I S)->I eff(diverge):
   (if (>= $2 (list_len $1)) (@align_up $3 $4)
@@ -1394,6 +1395,11 @@ test driver_languages:(do
   (assert (== (@driver_language "x.input" "c") (ok R<S,B> false)))
   (assert (match (@driver_language "x.o" "") ((_) true) ((_) false))))
 
+test record_pointer_size eff(diverge):
+  (let ((record (tup 8 0 "N")) (fields (list Field (tup "v" (@ty 1) 0) (tup "next" (@ptrto (tup 8 0 "N")) 0))))
+    (let ((ds (list Decl (DRecord "N" false fields ""))))
+      (do (assert (== (@type_size ds (@ptrto record) "") 8))
+        (assert (== (@fields_size ds fields 0 0 1 "") 16)))))
 test proof_layout_model eff(diverge):(let ((fs (list Field (tup "x" (@ty 1) 0) (tup "y" (@ty 5) 0)))) (do (assert (== (@fields_size (list_new Decl) fs 0 0 1 "") 16)) (assert (== (@field_at (list_new Decl) fs "y" 0 0 "") (tup (@ty 5) 8 true))) (assert (== (@fields_size (list_new Decl) (list Field (tup "x" (@ty 1) 0)) 0 0 1 "") 4))))
 test proof_lookup_model eff(diverge):(let ((ds (list Decl (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "M::") (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "N::") (DFunc "f" (@ty 5) (list Param (tup "x" (@ty 5))) -1 "")))) (do (assert (== (@find_func ds "f" "N::" (list Ty (@ty 1)) 0 true) 1)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 5)) 0 true) 2)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 9)) 0 true) -1))))
 

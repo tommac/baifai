@@ -615,7 +615,7 @@ $(BFZ)/check_plain: $(BFZ)/check.bf $(NATIVE)
 .PHONY: cc-check cc-proof
 cc-proof:
 	$(PYTHON) -B verification/cc_prove.py
-cc-check: cc-proof
+cc-check: cc-proof $(CLI)/baifai $(OUT)/rebuilt.bf $(NATIVE)
 	$(PYTHON) -B tests/cc.py
 .PHONY: clang-compat-check
 clang-compat-check: cc-check

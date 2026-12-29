@@ -20,6 +20,7 @@ VALID = [
     "overload.cpp",
     "overload-long.cpp",
     "namespace.cpp",
+    "record_self.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 

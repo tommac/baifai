@@ -42,6 +42,23 @@ compares process status, standard output, and standard error, and requires both
 compilers to reject each invalid fixture. The run records its oracle version and
 individual results under `target/clang-compat/`.
 
+`cc-check` uses `target/cli/baifai` and the guest compiler at
+`target/baifai/rebuilt.bf`; the guest command, compiler, native backend, and
+native runtime are explicit Make prerequisites. A failed guest build stops the
+check. The Rust host is permitted only for bootstrap and independent
+cross-checks, never as a substitute for guest-built test artifacts.
+
+The reviewed semantic gate is the unchanged strict comparison at
+`.claude/worktrees/cc-compare-strict/tests/cc_compare.py`, run with
+`CC_BAIFAI="$PWD/target/cc/cc"`. Its baseline at commit `1118ef1` was 16 of 64
+programs agreeing with Clang or fairly refused, with 48 faults. These selected
+cases are regression coverage, not a failure-rate estimate. Refusing valid C is
+a fault except for the comparison's explicitly temporary allowances for static
+locals, `_Bool`, and frames above 4 KB. Each of its nine causes gets a direct
+BAIFAI test, execution coverage, variations against Clang, and a separate small
+commit. The comparison records the candidate binary hash, platform, and Clang
+version; Apple Clang remains only the development oracle.
+
 The first Phase 1 driver increment supports `--help`, `--version`,
 `-dumpmachine`, and multi-input `-S INPUT... [-o OUTPUT.s]`, with `-x c` or
 `-x c++`, filename-based C/C++ selection, and Clang-style basename/default `.s`

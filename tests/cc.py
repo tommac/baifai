@@ -8,7 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "cc"
-HOST = ROOT / "target" / "release" / "baifai"
+BAIFAI = ROOT / "target" / "cli" / "baifai"
+COMPILER = ROOT / "target" / "baifai" / "rebuilt.bf"
 NATIVE = ROOT / "target" / "dripstone" / "native"
 RUNTIME = ROOT / "target" / "dripstone" / "native_rt.bf"
 CC = OUT / "cc"
@@ -26,12 +27,13 @@ def run(args, expected=0, capture=False):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    run([HOST, "assemble", ROOT / "toolchain" / "cc.bfc", OUT / "cc.bf", "--json"])
-    result = json.loads(run([HOST, "run", OUT / "cc.bf", "--json", "--max-steps", "20000000"], capture=True))
+    run([BAIFAI, "self-build", ROOT / "toolchain" / "cc.bfc", OUT / "cc.bf",
+         "--compiler", COMPILER, "--cross-check", "--max-steps", "9000000000", "--json"])
+    result = json.loads(run([BAIFAI, "run", OUT / "cc.bf", "--json", "--max-steps", "20000000"], capture=True))
     if not result.get("success"):
         print(json.dumps(result, indent=2))
         raise SystemExit("BAIFAI unit tests failed")
-    run([NATIVE, OUT / "cc.bf", RUNTIME, CC])
+    run([NATIVE, "--allow", "fs.read,files", OUT / "cc.bf", RUNTIME, CC])
     CC.chmod(CC.stat().st_mode | 0o111)
 
     cases = [
@@ -46,6 +48,7 @@ def main():
         ("overload.cpp", True, 42, None),
         ("overload-long.cpp", True, 43, None),
         ("namespace.cpp", True, 42, None),
+        ("record_self.c", False, 5, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
