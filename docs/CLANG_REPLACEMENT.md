@@ -183,6 +183,18 @@ Compilation, dependency-only generation, and dependency sidecars use the same
 per-input language selection. Explicit `-std` selections and target-dependent
 hostedness remain pending.
 
+The default AArch64 Darwin C and C++ driver profiles define `__block` as
+`__attribute__((__blocks__(byref)))`, `__BLOCKS__` as `1`,
+`__NO_MATH_ERRNO__` as `1`, `__FINITE_MATH_ONLY__` as `0`, `__NO_INLINE__` as
+`1`, and `__HAVE_FUNCTION_MULTI_VERSIONING` as `1`. These follow Darwin's
+blocks and math-errno defaults, O0 always-inline-only code generation, and the
+AArch64 target's function-multi-versioning support. The default profiles leave
+`__OPTIMIZE__`, `__OPTIMIZE_SIZE__`, `__FAST_MATH__`, and
+`__FAST_RELAXED_MATH__` undefined. Stack-protector macros are not added
+unconditionally: their Darwin defaults depend on the OS, deployment version,
+and kernel or kext context, so host and SDK deployment inference remains
+pending.
+
 For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
 `__SIZEOF_LONG_LONG__`, and `__SIZEOF_POINTER__` are `8`. Their replacement

@@ -98,6 +98,8 @@ VALID = [
     "predefined_apple_qualifiers.cpp",
     "predefined_exact_types.c",
     "predefined_exact_types.cpp",
+    "predefined_default_driver.c",
+    "predefined_default_driver.cpp",
     "conditional.c",
     "conditional_include.c",
 ]

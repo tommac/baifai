@@ -129,6 +129,8 @@ def main():
         ("predefined_apple_qualifiers.cpp", True, 42, None),
         ("predefined_exact_types.c", False, 42, None),
         ("predefined_exact_types.cpp", True, 42, None),
+        ("predefined_default_driver.c", False, 42, None),
+        ("predefined_default_driver.cpp", True, 42, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]
