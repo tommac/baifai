@@ -213,9 +213,10 @@ short` and `unsigned int`. All four signed and unsigned least-width families
 now provide their exact `TYPE`, `MAX`, and `FMT` replacements; signed entries
 also provide `WIDTH`. The oracle does not define `__UINT_LEASTn_WIDTH__`, and
 fixtures check those absences. Canonical `long long int` and `long long unsigned
-int` declarations are accepted for the 64-bit aliases. Macros for other targets
-and the remaining integer-alias, format, and floating-point limits remain
-pending.
+int` declarations are accepted for the 64-bit aliases. The corresponding fast
+families provide the same 44 exact replacements on this target, including signed
+widths and no `__UINT_FASTn_WIDTH__` definitions. Macros for other targets and
+the remaining integer-alias, format, and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

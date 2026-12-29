@@ -55,4 +55,13 @@
 #if defined(__UINT_LEAST8_WIDTH__) || defined(__UINT_LEAST16_WIDTH__) || defined(__UINT_LEAST32_WIDTH__) || defined(__UINT_LEAST64_WIDTH__)
 #error C++ unsigned least-width WIDTH macros must remain undefined
 #endif
-int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; __INT_LEAST8_TYPE__ l8=0; __INT_LEAST16_TYPE__ l16=0; __INT_LEAST32_TYPE__ l32=0; __INT_LEAST64_TYPE__ l64=0; __UINT_LEAST8_TYPE__ u8=0; __UINT_LEAST16_TYPE__ u16=0; __UINT_LEAST32_TYPE__ u32=0; __UINT_LEAST64_TYPE__ u64=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + 40;}
+#if __INT_FAST8_MAX__ != 127 || __INT_FAST16_MAX__ != 32767 || __INT_FAST32_MAX__ != 2147483647 || __INT_FAST64_MAX__ != 9223372036854775807LL || __UINT_FAST8_MAX__ != 255 || __UINT_FAST16_MAX__ != 65535 || __UINT_FAST32_MAX__ != 4294967295U || __UINT_FAST64_MAX__ != 18446744073709551615ULL
+#error C++ fast integer maximum macros are wrong
+#endif
+#if __INT_FAST8_WIDTH__ != 8 || __INT_FAST16_WIDTH__ != 16 || __INT_FAST32_WIDTH__ != 32 || __INT_FAST64_WIDTH__ != 64
+#error C++ signed fast integer width macros are wrong
+#endif
+#if defined(__UINT_FAST8_WIDTH__) || defined(__UINT_FAST16_WIDTH__) || defined(__UINT_FAST32_WIDTH__) || defined(__UINT_FAST64_WIDTH__)
+#error C++ unsigned fast integer WIDTH macros must remain undefined
+#endif
+int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; __INT_LEAST8_TYPE__ l8=0; __INT_LEAST16_TYPE__ l16=0; __INT_LEAST32_TYPE__ l32=0; __INT_LEAST64_TYPE__ l64=0; __UINT_LEAST8_TYPE__ u8=0; __UINT_LEAST16_TYPE__ u16=0; __UINT_LEAST32_TYPE__ u32=0; __UINT_LEAST64_TYPE__ u64=0; __INT_FAST8_TYPE__ f8=0; __INT_FAST16_TYPE__ f16=0; __INT_FAST32_TYPE__ f32=0; __INT_FAST64_TYPE__ f64=0; __UINT_FAST8_TYPE__ uf8=0; __UINT_FAST16_TYPE__ uf16=0; __UINT_FAST32_TYPE__ uf32=0; __UINT_FAST64_TYPE__ uf64=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 40;}
