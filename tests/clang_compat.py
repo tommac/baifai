@@ -88,6 +88,7 @@ VALID = [
     "include_extra.c",
     "include_once.c",
     "include_guard.c",
+    "predefined_macros.c",
     "conditional.c",
     "conditional_include.c",
 ]

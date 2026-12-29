@@ -160,6 +160,17 @@ includes accept Clang's extra-token extension; its warning is not yet emitted.
 Included files use the existing recursive search and macro-state flow. `include_next`, unsupported
 pragmas during primary compilation, and unsupported directives still fail explicitly instead of being silently discarded.
 
+`__FILE__` and `__LINE__` expand dynamically at each invocation, including in
+conditional expressions and macro-generated includes. `__FILE__` is the current
+resolved source path with quotes, backslashes, and control characters escaped as
+a C string literal. Object-like replacement bodies retain the invocation line;
+separate function arguments retain their own source lines; and a function-like
+replacement body uses its invocation's closing-parenthesis line. Stringizing
+continues to use raw argument tokens. Explicit redefinition replaces the dynamic
+behavior, and `#undef` leaves the identifier unexpanded. Fixtures compare direct,
+nested, header, generated-header, conditional, stringized, redefined, and
+multiline behavior against Clang. Other predefined macros remain pending.
+
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
 explicit diagnostics for unmatched, duplicate, trailing-token, and unterminated
@@ -172,7 +183,7 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. The same conditional evaluation and macro-state
 flow drive dependency-only generation.
 
-Predefined macros, modules, full `-E` output, framework and built-in
+Other predefined macros, modules, full `-E` output, framework and built-in
 search paths, path canonicalization, and other dependency options remain pending.
 Redefinition and other diagnostic wording is not yet generally matched. These
 preprocessor subsets do not complete Phase 2. The development oracle

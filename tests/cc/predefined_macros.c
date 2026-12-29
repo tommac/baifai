@@ -1,0 +1,37 @@
+int puts(char *text);
+int strcmp(char *a, char *b);
+#define STR(x) #x
+#define LINE __LINE__
+#define OUTER LINE
+#define FUNC() __LINE__
+#define DIFF(a,b) ((a)-(b))
+#include "predefined_macros.h"
+#define CAT_INNER(a,b) a##b
+#define CAT(a,b) CAT_INNER(a,b)
+#define LINE_13 "predefined_macros_generated.h"
+#define GENERATED_HEADER CAT(LINE_, __LINE__)
+#include GENERATED_HEADER
+int main() {
+  puts(__FILE__);
+  if (__LINE__ != 16) return 1;
+  if (OUTER != 17) return 2;
+  if (strcmp(STR(__LINE__), "__LINE__") != 0) return 3;
+  if (strcmp(STR(LINE), "LINE") != 0) return 4;
+  if (DIFF(__LINE__,
+__LINE__) != -1) return 5;
+  if (FUNC(
+) != __LINE__) return 6;
+  if (predefined_header_line() != 5) return 7;
+  if (predefined_generated_line() != 5) return 8;
+#undef __LINE__
+  if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
+#define __LINE__ 90
+  if (__LINE__ != 90) return 10;
+#undef __FILE__
+  if (strcmp(STR(__FILE__), "__FILE__") != 0) return 11;
+#define __FILE__ "replacement.c"
+  if (strcmp(__FILE__, "replacement.c") != 0) return 12;
+  puts(predefined_header_file());
+  puts(predefined_generated_file());
+  return 42;
+}
