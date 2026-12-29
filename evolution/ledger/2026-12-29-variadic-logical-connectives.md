@@ -2,14 +2,14 @@
 
 ## Observation
 
-Recognizing a canonical include guard requires checking token kinds, directive positions, line boundaries, the final `#endif`, alternate branches, and macro state in one predicate. Binary `&` and `|` forced a deeply nested expression; two structurally balanced edits still placed a success branch inside an error call or left a `let` without a body. These failures cost complete build cycles even though every individual condition was simple.
+The include-guard implementation initially assumed that `&` and `|` accepted only two operands and used deeply nested expressions. That assumption was wrong: existing BAIFAI code already calls these operators with more than two operands, and the guide's prefix-form section shows the same form. The guide also explicitly states that both operators evaluate all operands rather than short-circuiting.
 
 ## Proposal
 
-Allow `&` and `|` to accept one or more operands, lowering them to the existing binary operations while preserving left-to-right short-circuit evaluation. For example, `(& a b c d)` means `(& a (& b (& c d)))`. Keep zero operands rejected unless identity values are separately specified. Apply the same rule to both operators without changing precedence, operand types, or evaluation of individual operands.
+Withdrawn. No language change is needed. Future preprocessor edits should use the existing variadic operators when all operands are safe to evaluate and should retain `if` for cases that require conditional evaluation. The earlier suggestion to add short-circuiting would incorrectly change established language semantics.
 
 ## Acceptance test
 
-A guide program evaluates a ten-condition guard predicate through variadic `&`, verifies left-to-right short-circuiting with instrumented operands, and matches the nested binary result for every Boolean input combination selected by the test. Variadic `|` likewise stops at the first true operand. Existing binary programs and `make guide` retain their results, and the include-guard predicate can be written as a flat conjunction.
+Not applicable to the withdrawn proposal. Existing `make guide` coverage remains the authority for variadic operators and their non-short-circuiting behavior.
 
-Status: proposal unsigned and unimplemented; signed population unchanged.
+Status: withdrawn; unsigned and unimplemented; signed population unchanged.
