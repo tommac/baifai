@@ -1,6 +1,6 @@
 # BAIFAI, short form: reference
 
-[One page](SHORT.md) is enough to write it. This says what else a program may use, for those who read one. Blanks separate arguments, list items and the entries of maps. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one.
+[One page](SHORT.md) is enough to write it. This says what else a program may use, for those who read one. Blanks separate arguments, list items and the entries of maps. `f(` and `xs[` have no blank, and `f(a -b)` has two arguments, `f(a - b)` one. In a function in Python's spelling (`def` and a colon) blanks mean what they mean in Python: `f(a -b)` has one argument, `xs [0]` and `f (x)` are what they are without the blank, and a backslash at the end of a line goes on with the next.
 
 ```
 rec Item name price stock            # a record: Item("pen" 120 4), it.price
