@@ -230,10 +230,14 @@ macros define `__FLT_RADIX__` as `2`, `__FLT_EVAL_METHOD__` as `0`, and both
 `__FP_FAST_FMA` and `__FP_FAST_FMAF` as `1`. The evaluation-method macro is
 visible during ordinary expansion although this Clang omits it from `-dM` output.
 The oracle leaves `FLT_ROUNDS`, other fast-FMA variants, and the queried IEC
-559 / 60559 feature macros
-undefined; unit and end-to-end fixtures check those absences. Macros for other
-targets and the remaining integer-alias, format, and floating-point limits
-remain pending.
+559 / 60559 feature macros undefined; unit and end-to-end fixtures check those
+absences. Floating characteristics cover mantissa, decimal, and exponent ranges:
+`float` uses `24 / 6 / 9 / (-125) / (-37) / 128 / 38`, while `double` and
+`long double` use `53 / 15 / 17 / (-1021) / (-307) / 1024 / 308`. `__DECIMAL_DIG__`
+expands through `__LDBL_DECIMAL_DIG__` to `17`. All three `HAS_DENORM` macros
+expand to `1` despite omission from `-dM`; the `HAS_SUBNORM` variants remain
+undefined. Macros for other targets and the remaining integer-alias, format,
+and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
