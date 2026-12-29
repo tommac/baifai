@@ -106,6 +106,7 @@ def main():
         ("scope_variations.c", False, 42, None),
         ("member_access_variations.cpp", True, 42, None),
         ("function_macro.c", False, 42, None),
+        ("function_macro_variadic.c", False, 42, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]
@@ -134,7 +135,7 @@ def main():
         if output.exists():
             raise SystemExit(f"{name}: rejected input produced an output file")
         print(f"PASS {name}: rejected with diagnostic")
-    unsupported = [("static_local.c", "static local"), ("function_macro_variadic.c", "variadic macros")]
+    unsupported = [("static_local.c", "static local")]
     for name, fragment in unsupported:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"unsupported-{source.stem}.s"

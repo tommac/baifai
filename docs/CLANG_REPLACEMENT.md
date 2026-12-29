@@ -122,10 +122,12 @@ and back out of included files, and redefinition or `#undef` changes subsequent
 uses. Direct recursive self-expansion is suppressed. Differential fixtures cover
 nested replacements, header-defined macros, empty replacements, and
 `#undef` followed by redefinition, both with and without dependency sidecars.
-Non-variadic function-like macros are supported with balanced argument parsing,
-argument pre-expansion, parameter substitution, empty and zero-parameter calls,
-multiline invocations, and the same recursive-self-expansion suppression as
-object-like macros. Function-like definitions and uses also flow through included
+Function-like macros are supported with balanced argument parsing, argument
+pre-expansion, parameter substitution, empty and zero-parameter calls, multiline
+invocations, and the same recursive-self-expansion suppression as object-like
+macros. Variadic definitions accept `...` and substitute `__VA_ARGS__`, including
+omitted packs, trailing commas, comma-separated forwarding, and nested argument
+pre-expansion. Function-like definitions and uses also flow through included
 files and survive `#undef` and redefinition. Macro includes, `include_next`,
 pragmas, and unsupported directives still fail explicitly instead of being
 silently discarded.
@@ -142,8 +144,8 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. Conditional directives in dependency-only
 scanning remain explicitly unimplemented.
 
-Variadic macros, stringizing, token pasting, macro-generated includes,
-include guards, `#pragma once` semantics, predefined
+Stringizing, token pasting, macro-generated includes, `__VA_OPT__`, GNU named
+variadic parameters, include guards, `#pragma once` semantics, predefined
 macros, modules, full `-E` output, framework and built-in search paths, path
 canonicalization, and other dependency options remain pending. Redefinition and
 other diagnostic wording is not yet generally matched. This object-like subset

@@ -78,6 +78,7 @@ VALID = [
     "scope_variations.c",
     "member_access_variations.cpp",
     "function_macro.c",
+    "function_macro_variadic.c",
     "conditional.c",
     "conditional_include.c",
 ]
