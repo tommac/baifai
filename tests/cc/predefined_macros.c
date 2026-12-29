@@ -161,6 +161,21 @@ __LINE__) != -1) return 5;
 #if defined(__FLT_TRUE_MIN__) || defined(__DBL_TRUE_MIN__) || defined(__LDBL_TRUE_MIN__) || defined(__FLT_NORM_MIN__) || defined(__DBL_NORM_MIN__) || defined(__LDBL_NORM_MIN__)
 #error floating TRUE_MIN and NORM_MIN macros must remain undefined
 #endif
+#if __aarch64__ != 1 || __arm64 != 1 || __arm64__ != 1 || __AARCH64EL__ != 1 || __AARCH64_CMODEL_SMALL__ != 1 || __AARCH64_SIMD__ != 1 || __APPLE__ != 1 || __MACH__ != 1
+#error AArch64 Darwin target identity macros are wrong
+#endif
+#if __ARM64_ARCH_8__ != 1 || __ARM_64BIT_STATE != 1 || __ARM_ALIGN_MAX_STACK_PWR != 4 || __ARM_ARCH != 8 || __ARM_ARCH_8_2__ != 1 || __ARM_ARCH_8_3__ != 1 || __ARM_ARCH_8_4__ != 1 || __ARM_ARCH_8_5__ != 1 || __ARM_ARCH_ISA_A64 != 1 || __ARM_ARCH_PROFILE != 'A'
+#error ARM architecture predefined macros are wrong
+#endif
+#if __ARM_FEATURE_CLZ != 1 || __ARM_FEATURE_DIV != 1 || __ARM_FEATURE_FMA != 1 || __ARM_FEATURE_IDIV != 1 || __ARM_FEATURE_UNALIGNED != 1 || __ARM_FEATURE_ATOMICS != 1
+#error baseline ARM feature macros are wrong
+#endif
+#if __ARM_FP != 0xE || __ARM_FP16_ARGS != 1 || __ARM_FP16_FORMAT_IEEE != 1 || __ARM_NEON != 1 || __ARM_NEON__ != 1 || __ARM_NEON_FP != 0xE || __ARM_PCS_AAPCS64 != 1 || __ARM_SIZEOF_MINIMAL_ENUM != 4 || __ARM_SIZEOF_WCHAR_T != 4
+#error ARM floating-point, NEON, and ABI macros are wrong
+#endif
+#if defined(__AARCH64EB__) || defined(__arm__) || defined(__arm) || defined(__AARCH64_CMODEL_TINY__) || defined(__AARCH64_CMODEL_LARGE__) || defined(__ARM_ARCH_ISA_ARM) || defined(__ARM_ARCH_ISA_THUMB) || defined(__ARM_PCS_VFP) || defined(__ARM_EABI__) || defined(__ARM_FEATURE_DSP) || defined(__ARM_FEATURE_MVE) || defined(__ARM_FEATURE_SVE)
+#error incompatible ARM target variant macros must remain undefined
+#endif
 #if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256 || __GNUC_STDC_INLINE__ != 1
 #error GNU C compatibility predefined macros are wrong
 #endif

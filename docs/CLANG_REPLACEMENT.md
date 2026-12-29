@@ -280,6 +280,17 @@ and `STDCPP_THREADS` indicators as `1`, default new alignment as the exact token
 The type replacement is checked only through preprocessing, not used as a C++
 declaration. This target leaves `__GXX_WEAK` undefined in C++ and all eleven
 queried C++-only definitions absent in C; fixtures check those absences.
+Baseline target support adds 33 language-independent definitions: AArch64 and
+`arm64` identity, little-endian and small-code-model indicators, AArch64 SIMD,
+`__APPLE__` and `__MACH__`, ARMv8.2 through v8.5 architecture indicators, 64-bit
+A64 state and profile `'A'`, CLZ / division / FMA / unaligned / atomic features,
+IEEE FP16 arguments and format, NEON with `0xE` floating-point capability,
+AAPCS64, and four-byte minimal enums and `wchar_t`. Exact expansion tests retain
+the character literal and `0xE` hexadecimal tokens. Big-endian, 32-bit ARM,
+other code models, 32-bit calling conventions, DSP, MVE, and SVE variants remain
+undefined. Apple compiler-version, OS deployment-version, ACLE-version, and
+further optional ARM feature families remain pending rather than inferred from
+these baseline definitions.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
