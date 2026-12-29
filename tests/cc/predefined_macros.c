@@ -35,6 +35,12 @@ __LINE__) != -1) return 5;
 #if __SCHAR_MAX__ != 127 || __SHRT_MAX__ != 32767 || __INT_MAX__ != 2147483647 || __LONG_MAX__ != 9223372036854775807L || __LONG_LONG_MAX__ != 9223372036854775807LL
 #error signed integer maximum macros are wrong
 #endif
+#if __INT8_MAX__ != 127 || __INT16_MAX__ != 32767 || __INT32_MAX__ != 2147483647 || __INT64_MAX__ != 9223372036854775807LL || __UINT8_MAX__ != 255 || __UINT16_MAX__ != 65535 || __UINT32_MAX__ != 4294967295U || __UINT64_MAX__ != 18446744073709551615ULL
+#error fixed-width integer maximum macros are wrong
+#endif
+#if defined(__INT8_WIDTH__) || defined(__INT16_WIDTH__) || defined(__INT32_WIDTH__) || defined(__INT64_WIDTH__) || defined(__UINT8_WIDTH__) || defined(__UINT16_WIDTH__) || defined(__UINT32_WIDTH__) || defined(__UINT64_WIDTH__)
+#error fixed-width integer WIDTH macros must remain undefined
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90

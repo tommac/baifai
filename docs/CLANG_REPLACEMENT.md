@@ -190,8 +190,13 @@ strings are derived from the compiler's `scalar_size` layout function rather
 than maintained as independent numbers. `__SCHAR_MAX__`, `__SHRT_MAX__`,
 `__INT_MAX__`, `__LONG_MAX__`, and `__LONG_LONG_MAX__` are computed from those
 sizes with a checked doubling recurrence; the last two retain Clang's `L` and
-`LL` suffixes. Macros for other targets and the remaining unsigned, alias,
-width, and floating-point limits remain pending.
+`LL` suffixes. The exact-width `__INT8_MAX__`, `__INT16_MAX__`, `__INT32_MAX__`,
+`__INT64_MAX__`, `__UINT8_MAX__`, `__UINT16_MAX__`, `__UINT32_MAX__`, and
+`__UINT64_MAX__` macros preserve Clang's decimal values and `LL`, `U`, and `ULL`
+suffixes. Its AArch64 Darwin predefined-macro set does not define the
+corresponding `__INTn_WIDTH__` or `__UINTn_WIDTH__` macros, so these remain
+undefined and the fixtures check their absence. Macros for other targets and the
+remaining alias and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
