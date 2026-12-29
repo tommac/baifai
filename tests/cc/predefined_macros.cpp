@@ -10,4 +10,7 @@
 #if !defined(__cplusplus) || __cplusplus != 201703L
 #error default C++17 __cplusplus is wrong
 #endif
+#if __STDC_UTF_16__ != 1 || __STDC_UTF_32__ != 1
+#error C++ UTF predefined macros are wrong
+#endif
 int main(){return __STDC__ + __STDC_HOSTED__ + 40;}

@@ -23,7 +23,7 @@ __LINE__) != -1) return 5;
 ) != __LINE__) return 6;
   if (predefined_header_line() != 5) return 7;
   if (predefined_generated_line() != 5) return 8;
-#if __STDC__ != 1 || __STDC_HOSTED__ != 1 || __STDC_VERSION__ != 201710L
+#if __STDC__ != 1 || __STDC_HOSTED__ != 1 || __STDC_VERSION__ != 201710L || __STDC_UTF_16__ != 1 || __STDC_UTF_32__ != 1
 #error standard C predefined macros are wrong
 #endif
 #if defined(__cplusplus)

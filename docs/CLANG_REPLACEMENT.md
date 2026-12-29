@@ -176,7 +176,8 @@ The currently accepted default C selection defines `__STDC__` as `1`,
 pinned driver's default `gnu17` selection without claiming complete C17
 semantics. C++ defines the first two but not `__STDC_VERSION__`; its default
 GNU C++17 selection defines `__cplusplus` as `201703L`, while C leaves it
-undefined. The Apple Clang 21 oracle defaults to C++14, so its value comparison
+undefined. Both languages define `__STDC_UTF_16__` and `__STDC_UTF_32__` as `1`.
+The Apple Clang 21 oracle defaults to C++14, so its value comparison
 uses explicit `-std=gnu++17` while the candidate retains the pinned default.
 Compilation, dependency-only generation, and dependency sidecars use the same
 per-input language selection. Explicit `-std` selections and target-dependent
