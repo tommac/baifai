@@ -44,7 +44,11 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as temp:
     os.symlink(PARTS / "driver.bf", work / "driver.bf")
     text = (ROOT / "evolution/promote.bfc").read_text()
     (work / "promote.bfc").write_text(text.replace("@GATE@", hashlib.sha256(gate.read_bytes()).hexdigest()).replace("@PROVER@", LOCK))
-    subprocess.run([CLI, "self-build", work / "promote.bfc", work / "promote.bf", "--json"], check=True, stdout=subprocess.DEVNULL)
+    built = json.loads(subprocess.run([CLI, "self-build", work / "promote.bfc", work / "promote.bf", "--json"], check=True,
+                                      capture_output=True, text=True).stdout)
+    # promote.bfc links the whole command with `!use "driver.bf" *`, so a function of its own silently stands for one of the
+    # driver's with the same name. Only cli_main may: the build says which ones it replaced.
+    expect("what promote.bfc replaces in the command", built.get("replaced"), ["cli_main"])
     subprocess.run([NATIVE, "--allow", "fs.read,files,proc", work / "promote.bf", RUNTIME, work / "promote"], check=True)
     os.chmod(work / "promote", 0o755)
 

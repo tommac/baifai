@@ -252,7 +252,7 @@ $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
 
 # Signs the population ledger once the promotion checks have passed (evolution/promote.bfc says how): make promote ARGS='score --receipts DIR --signing-key FILE'
-.PHONY: promote promote-check
+.PHONY: promote promote-check meta-promote-check
 promote: $(CLI)/2/promote $(CLI)/baifai
 	$< $(ARGS)
 $(CLI)/2/promote.bfc: evolution/promote.bfc evolution/gate.py evolution/prover.lock $(CLI)/2/driver.bf
@@ -264,6 +264,10 @@ $(CLI)/2/promote: $(CLI)/2/promote.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 cli-check: promote-check
 promote-check: $(CLI)/baifai $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(PYTHON) -B tests/promote.py $(CLI)/2 $(CLI_BACKEND) $(CLI_RUNTIME)
+# The real `evolve meta promote`, in a copy of what it reads: it refuses the language's 65 core opcodes and writes nothing.
+cli-check: meta-promote-check
+meta-promote-check: $(CLI)/baifai
+	$(PYTHON) -B tests/meta_promote.py $(CLI)/baifai $(OUT)/rebuilt.bf
 
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
