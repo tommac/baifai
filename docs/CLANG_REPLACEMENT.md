@@ -203,6 +203,20 @@ dependency-only preprocessing. These slices implement only the predefined
 macros, not stack-protector instrumentation. Unversioned host and SDK
 deployment inference and kernel or kext selection remain pending.
 
+Joined and separate `-D NAME[=VALUE]` and `-U NAME` options are applied in
+command-line order after predefined macros and before the primary source file.
+A definition without `=` defaults to `1`; only the first `=` separates the name
+from its replacement, and `NAME=` gives an empty replacement. Function-like
+definitions use the same parameter, stringizing, token-pasting, and recursive
+expansion machinery as source directives. Undefinition can remove predefined or
+earlier command-line macros, and later definitions can redefine either. Macro
+replacements stop at the first embedded newline or carriage return as in the
+pinned driver, although its warning is not yet emitted. Missing arguments,
+non-identifier definitions, malformed parameter lists, and extra undefinition
+tokens are errors. `--` continues to make all later arguments filenames. The
+selected operations reach ordinary compilation, dependency sidecars, and
+dependency-only preprocessing without being reapplied to included files.
+
 For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
 `__SIZEOF_LONG_LONG__`, and `__SIZEOF_POINTER__` are `8`. Their replacement

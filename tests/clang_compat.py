@@ -154,6 +154,7 @@ def main():
         "includes": [],
         "sidecar": [],
         "deployment": [],
+        "macro_options": [],
         "end_options": [],
         "response": {},
         "config": {},
@@ -678,6 +679,84 @@ def main():
     if all(x["pass"] for x in report["deployment"]):
         print(f"PASS {len(report['deployment'])} versioned macOS deployment scenarios")
 
+    macro_option_root = args.out / "macro-options"
+    macro_option_cases = [
+        ("joined-definition", ["-DVALUE=42"], "VALUE == 42"),
+        ("separate-definition", ["-D", "VALUE=42"], "VALUE == 42"),
+        ("default-one", ["-DVALUE"], "VALUE == 1"),
+        ("empty-replacement", ["-D", "EMPTY="], "defined(EMPTY)"),
+        ("function-like", ["-D", "F(x)=x+1"], "F(41) == 42"),
+        ("undef-predefined", ["-U", "__STDC__"], "!defined(__STDC__)"),
+        ("ordered-redefine", ["-DVALUE=0", "-UVALUE", "-DVALUE=42"], "VALUE == 42"),
+        ("last-definition", ["-DVALUE=1", "-DVALUE=42"], "VALUE == 42"),
+        ("define-then-undef", ["-DVALUE=1", "-UVALUE"], "!defined(VALUE)"),
+        ("undef-then-define", ["-UVALUE", "-DVALUE=42"], "VALUE == 42"),
+        ("embedded-newline", ["-DVALUE=42\nVALUE=0"], "VALUE == 42"),
+        ("embedded-carriage-return", ["-DVALUE=42\rVALUE=0"], "VALUE == 42"),
+    ]
+    for name, options, condition in macro_option_cases:
+        record = {"name": name, "options": options, "condition": condition, "pass": True}
+        for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
+            work = macro_option_root / name / kind
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "main.c").write_text(
+                '#include "check.h"\nint main(void) { return macro_value(); }\n')
+            (work / "check.h").write_text(
+                f'#if {condition}\n#include "value.h"\n#else\n#include "wrong.h"\n#endif\n')
+            (work / "value.h").write_text("int macro_value(void) { return 42; }\n")
+            (work / "wrong.h").unlink(missing_ok=True)
+            assembly = work / "main.s"
+            dependency = work / "main.d"
+            executable = work / "main"
+            for output in (assembly, dependency, executable):
+                output.unlink(missing_ok=True)
+            arguments = [*options, "-S", "-MD", "main.c", "-o", "main.s"]
+            command = [compiler, *arguments]
+            if kind == "oracle":
+                command = [compiler, "-isysroot", "/nonexistent", *arguments]
+            build = execute(command, cwd=work)
+            actual = None
+            link_status = None
+            link_diagnostic = ""
+            if build.returncode == 0 and assembly.is_file():
+                link = execute([args.oracle, "main.s", "-o", "main"], cwd=work)
+                link_status = link.returncode
+                link_diagnostic = text(link.stdout + link.stderr)
+                if link.returncode == 0:
+                    actual = observation(execute([executable], cwd=work, timeout=30))
+            dep_arguments = [*options, "-MM", "main.c"]
+            dep_command = [compiler, *dep_arguments]
+            if kind == "oracle":
+                dep_command = [compiler, "-isysroot", "/nonexistent", *dep_arguments]
+            dependency_only = execute(dep_command, cwd=work)
+            record[kind] = {
+                "status": build.returncode,
+                "diagnostic": text(build.stdout + build.stderr),
+                "link_status": link_status,
+                "link_diagnostic": link_diagnostic,
+                "run": actual,
+                "dependency": text(dependency.read_bytes()) if dependency.is_file() else None,
+                "dependency_only_status": dependency_only.returncode,
+                "dependency_only": text(dependency_only.stdout),
+                "dependency_only_diagnostic": text(dependency_only.stderr),
+            }
+            passed = (build.returncode == 0 and link_status == 0 and
+                      actual == {"status": 42, "stdout": "", "stderr": ""} and
+                      dependency.is_file() and dependency_only.returncode == 0)
+            record["pass"] = record["pass"] and passed
+        record["pass"] = (record["pass"] and
+                          record["oracle"]["dependency"] == record["candidate"]["dependency"] and
+                          record["oracle"]["dependency_only"] == record["candidate"]["dependency_only"] and
+                          record["oracle"]["run"] == record["candidate"]["run"])
+        report["macro_options"].append(record)
+        if record["pass"]:
+            print(f"PASS command-line macro {name}")
+        else:
+            failures.append("macro-options-" + name)
+            print(f"FAIL command-line macro {name}: {record}")
+    if all(x["pass"] for x in report["macro_options"]):
+        print(f"PASS {len(report['macro_options'])} command-line macro scenarios")
+
     end_dir = args.out / "end-options"
     end_dir.mkdir(exist_ok=True)
     end_cases = [
@@ -955,6 +1034,12 @@ def main():
         ("compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 0, "cc ok"),
         ("compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 0, "cc ok"),
         ("compile-function-like-macros", ["-S", include_dir / "function-like.c", "-o", args.out / "function-like.s"], 0, "cc ok"),
+        ("reject-D-missing", ["-S", "-D"], 1, "missing argument"),
+        ("reject-U-missing", ["-S", "-U"], 1, "missing argument"),
+        ("reject-D-empty-name", ["-S", "-D=1", dep_dir / "plain.c"], 1, "expected a macro name"),
+        ("reject-D-nonidentifier", ["-S", "-D1VALUE=1", dep_dir / "plain.c"], 1, "expected a macro name"),
+        ("reject-D-malformed-function", ["-S", "-DF(=1", dep_dir / "plain.c"], 1, "macro parameter"),
+        ("reject-U-extra-tokens", ["-S", "-UVALUE EXTRA", dep_dir / "plain.c"], 1, "extra tokens"),
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
         ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
