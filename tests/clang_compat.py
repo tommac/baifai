@@ -16,6 +16,7 @@ VALID = [
     "global.c",
     "logical.c",
     "macro.c",
+    "line_splicing.c",
     "string.c",
     "overload.cpp",
     "overload-long.cpp",
@@ -313,6 +314,10 @@ def main():
         '/* #include "bad.h" */\n'
         '/* lead */ # /* mid */ include /* gap */ "value.h" // "bad2.h"\n'
         'const char *text = "#include \\"bad3.h\\"";\n')
+    (dep_dir / "splice.h").write_text("")
+    for newline_name, newline in (("lf", b"\n"), ("crlf", b"\r\n"), ("cr", b"\r")):
+        (dep_dir / f"splice-{newline_name}.c").write_bytes(
+            b"#inc\\" + newline + b'lude "spli\\' + newline + b'ce.h"' + newline)
     (dep_dir / "missing.c").write_text('#include "missing.h"\n')
     (dep_dir / "missing-angle.c").write_text('#include <absent.h>\n')
     (dep_dir / "search.c").write_text('#include <choice.h>\n#include "quoted.h"\n')
@@ -339,6 +344,9 @@ def main():
         ("pragma", ["-M", "pragma.c"], None),
         ("MM", ["-MM", "main.c"], None),
         ("comments", ["-M", "comments.c"], None),
+        ("splice-lf", ["-M", "splice-lf.c"], None),
+        ("splice-crlf", ["-M", "splice-crlf.c"], None),
+        ("splice-cr", ["-M", "splice-cr.c"], None),
         ("transitive", ["-M", "transitive.c"], None),
         ("include-once", ["-M", "../../../tests/cc/include_once.c"], None),
         ("include-guard", ["-M", "-MP", "../../../tests/cc/include_guard.c"], None),

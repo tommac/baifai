@@ -7,6 +7,22 @@ type NS = (* I S)
 type IS = (* I S)
 
 fn at(Bytes I)->I:(match (byte_at $0 $1) ((_) -1) ((c) c))
+fn splice_len(Bytes I)->I:
+  (if (!= (@at $0 $1) 92) 0
+    (let ((c (@at $0 (sadd $1 1))))
+      (if (== c 10) 2
+        (if (== c 13) (if (== (@at $0 (sadd $1 2)) 10) 3 2) 0))))
+fn skip_splices(Bytes I)->I ~ (ssub (sadd (bytes_len $0) 1) $1) ? (& (>= $1 0) (<= $1 (sadd (bytes_len $0) 1))):
+  (if (>= $1 (bytes_len $0)) $1
+    (let ((s (@splice_len $0 $1)))
+      (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@skip_splices $0 (sadd $1 s)) $1)))
+fn unsplice_step((* [I] I) I I Bytes)->(* [I] I):
+  (if (> (.1 $0) 0) (tup (.0 $0) (ssub (.1 $0) 1))
+    (let ((s (@splice_len $3 $1)))
+      (if (> s 0) (tup (.0 $0) (ssub s 1)) (tup (list_push (.0 $0) $2) 0))))
+fn unsplice(Bytes)->S:
+  (match (bytes_to_str (u8_list_to_bytes (.0 (foldi $0 (tup (list_new I) 0) @unsplice_step $0))))
+    ((_) "") ((s) s))
 fn txt(Bytes I I)->S:(match (bytes_slice $0 $1 $2) ((_) "") ((b) (match (bytes_to_str b) ((_) "") ((s) s))))
 fn alpha(I)->B:(| (& (>= $0 97) (<= $0 122)) (& (>= $0 65) (<= $0 90)) (== $0 95))
 fn digit(I)->B:(& (>= $0 48) (<= $0 57))
@@ -15,24 +31,33 @@ fn alnum(I)->B:(| (@alpha $0) (@digit $0))
 fn space(I)->B:(| (== $0 32) (== $0 9) (== $0 10) (== $0 13))
 fn tok(I S I)->Tok:(tup $0 $1 $2)
 fn tk(Tok)->I:(.0 $0)
-fn tt(Tok)->S:(.1 $0)
+fn tt(Tok)->S:(@unsplice (str_to_bytes (.1 $0)))
 fn tp(Tok)->I:(.2 $0)
 fn tend([Tok])->Tok:(get_or $0 (ssub (list_len $0) 1) (@tok 0 "" 0))
 
 fn word_end(Bytes I)->I ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
-  (if (& (< $1 (bytes_len $0)) (@alnum (@at $0 $1))) (@word_end $0 (sadd $1 1)) $1)
+  (if (>= $1 (bytes_len $0)) $1
+    (let ((s (@splice_len $0 $1)))
+      (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@word_end $0 (sadd $1 s))
+        (if (@alnum (@at $0 $1)) (@word_end $0 (sadd $1 1)) $1))))
 fn number_end(Bytes I)->I ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
-  (if (& (< $1 (bytes_len $0)) (@alnum (@at $0 $1))) (@number_end $0 (sadd $1 1)) $1)
+  (if (>= $1 (bytes_len $0)) $1
+    (let ((s (@splice_len $0 $1)))
+      (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@number_end $0 (sadd $1 s))
+        (if (@alnum (@at $0 $1)) (@number_end $0 (sadd $1 1)) $1))))
 fn quoted_end(Bytes I I)->R<S,I> ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
   (if (>= $1 (bytes_len $0)) (err "unterminated literal")
-    (let ((c (@at $0 $1)))
+    (let ((c (@at $0 $1)) (s (@splice_len $0 $1)))
       (if (== c $2) (ok (sadd $1 1))
-        (if (== c 92)
-          (if (>= (sadd $1 1) (bytes_len $0)) (err "unterminated escape") (@quoted_end $0 (sadd $1 2) $2))
-          (if (== c 10) (err "newline in literal") (@quoted_end $0 (sadd $1 1) $2))))))
+        (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@quoted_end $0 (sadd $1 s) $2)
+          (if (== c 92)
+            (if (>= (sadd $1 1) (bytes_len $0)) (err "unterminated escape") (@quoted_end $0 (sadd $1 2) $2))
+            (if (| (== c 10) (== c 13)) (err "newline in literal") (@quoted_end $0 (sadd $1 1) $2)))))))
 fn comment_end(Bytes I)->R<S,I> ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
-  (if (>= (sadd $1 1) (bytes_len $0)) (err "unterminated block comment")
-    (if (& (== (@at $0 $1) 42) (== (@at $0 (sadd $1 1)) 47)) (ok (sadd $1 2)) (@comment_end $0 (sadd $1 1))))
+  (if (>= $1 (bytes_len $0)) (err "unterminated block comment")
+    (let ((n (bytes_len $0)) (s (@splice_len $0 $1)) (j (@skip_splices $0 (sadd $1 1))))
+      (if (& (< j n) (& (== (@at $0 $1) 42) (== (@at $0 j) 47))) (ok (sadd j 1))
+        (if (& (> s 0) (<= (sadd $1 s) n)) (@comment_end $0 (sadd $1 s)) (@comment_end $0 (sadd $1 1))))))
 
 ; Longest first. Zero means that no multi-byte operator starts here.
 fn punct3(I I I)->I:
@@ -58,36 +83,47 @@ fn push_tok([Tok] I S I)->[Tok]:(list_push $0 (@tok $1 $2 $3))
 
 fn lex_from(Bytes I [Tok])->(+ S [Tok]) ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
   (if (>= $1 (bytes_len $0)) (ok (list_push $2 (@tok 0 "" $1)))
-    (let ((c (@at $0 $1)) (n (bytes_len $0)))
-      (if (@space c) (@lex_from $0 (sadd $1 1) $2)
-        (if (& (== c 47) (== (@at $0 (sadd $1 1)) 47))
-          (@lex_from $0 (@line_end $0 (sadd $1 2)) $2)
-          (if (& (== c 47) (== (@at $0 (sadd $1 1)) 42))
-            (let ((e (@comment_end $0 (sadd $1 2))?)) (@lex_from $0 e $2))
-            (if (@alpha c)
-              (let ((e (@word_end $0 (sadd $1 1)))) (@lex_from $0 e (@push_tok $2 1 (@txt $0 $1 e) $1)))
-              (if (@digit c)
-                (let ((e (@number_end $0 (sadd $1 1)))) (@lex_from $0 e (@push_tok $2 2 (@txt $0 $1 e) $1)))
-                (if (| (== c 34) (== c 39))
-                  (let ((e (@quoted_end $0 (sadd $1 1) c)?))
-                    (@lex_from $0 e (@push_tok $2 (if (== c 34) 3 4) (@txt $0 (sadd $1 1) (ssub e 1)) $1)))
-                  (let ((p3 (if (>= (sadd $1 2) n) 0 (@punct3 c (@at $0 (sadd $1 1)) (@at $0 (sadd $1 2)))))
-                        (p2 (if (>= (sadd $1 1) n) 0 (@punct2 c (@at $0 (sadd $1 1))))))
-                    (if (> p3 0)
-                      (@lex_from $0 (sadd $1 3) (@push_tok $2 5 (@txt $0 $1 (sadd $1 3)) $1))
-                      (if (> p2 0)
-                        (@lex_from $0 (sadd $1 2) (@push_tok $2 5 (@txt $0 $1 (sadd $1 2)) $1))
-                        (if (@punct1 c)
-                          (@lex_from $0 (sadd $1 1) (@push_tok $2 5 (@txt $0 $1 (sadd $1 1)) $1))
-                          (err (str_concat "unexpected byte at byte " (i64_to_str $1)))))))))))))))
+    (let ((c (@at $0 $1)) (n (bytes_len $0)) (s (@splice_len $0 $1))
+          (j1 (@skip_splices $0 (sadd $1 1))) (j2 (@skip_splices $0 (sadd (@skip_splices $0 (sadd $1 1)) 1))))
+      (if (& (> s 0) (<= (sadd $1 s) n)) (@lex_from $0 (sadd $1 s) $2)
+        (if (@space c) (@lex_from $0 (sadd $1 1) $2)
+          (if (& (< j1 n) (& (== c 47) (== (@at $0 j1) 47)))
+            (@lex_from $0 (@line_end $0 (sadd j1 1)) $2)
+            (if (& (< j1 n) (& (== c 47) (== (@at $0 j1) 42)))
+              (let ((e (@comment_end $0 (sadd j1 1))?)) (@lex_from $0 e $2))
+              (if (@alpha c)
+                (let ((e (@word_end $0 (sadd $1 1)))) (@lex_from $0 e (@push_tok $2 1 (@txt $0 $1 e) $1)))
+                (if (@digit c)
+                  (let ((e (@number_end $0 (sadd $1 1)))) (@lex_from $0 e (@push_tok $2 2 (@txt $0 $1 e) $1)))
+                  (if (| (== c 34) (== c 39))
+                    (let ((e (@quoted_end $0 (sadd $1 1) c)?))
+                      (@lex_from $0 e (@push_tok $2 (if (== c 34) 3 4) (@txt $0 (sadd $1 1) (ssub e 1)) $1)))
+                    (let ((p3 (if (< j2 n) (@punct3 c (@at $0 j1) (@at $0 j2)) 0))
+                          (p2 (if (< j1 n) (@punct2 c (@at $0 j1)) 0)))
+                      (if (& (> p3 0) (< j2 n))
+                        (@lex_from $0 (sadd j2 1) (@push_tok $2 5 (@txt $0 $1 (sadd j2 1)) $1))
+                        (if (& (> p2 0) (< j1 n))
+                          (@lex_from $0 (sadd j1 1) (@push_tok $2 5 (@txt $0 $1 (sadd j1 1)) $1))
+                          (if (@punct1 c)
+                            (@lex_from $0 (sadd $1 1) (@push_tok $2 5 (@txt $0 $1 (sadd $1 1)) $1))
+                            (err (str_concat "unexpected byte at byte " (i64_to_str $1))))))))))))))))
 fn line_end(Bytes I)->I ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
-  (if (& (< $1 (bytes_len $0)) (!= (@at $0 $1) 10)) (@line_end $0 (sadd $1 1)) $1)
+  (if (>= $1 (bytes_len $0)) $1
+    (let ((c (@at $0 $1)) (s (@splice_len $0 $1)))
+      (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@line_end $0 (sadd $1 s))
+        (if (| (== c 10) (== c 13)) $1 (@line_end $0 (sadd $1 1))))))
 fn lex(S)->(+ S [Tok]):(@lex_from (str_to_bytes $0) 0 (list_new Tok))
 
 fn real(Tok)->B:(> (@tk $0) 0)
 fn toks([Tok])->[S]:(map (filter $0 @real) @tt)
 fn lexed(S [S])->B:(match (@lex $0) ((_) false) ((t) (== (@toks t) $1)))
 fn lex_error(S S)->B:(match (@lex $0) ((e) (== e $1)) ((_) false))
+test lex_splices:(do
+  (assert (@lexed "in\\\nt x; 0x\\\n2a; a +\\\n= 2;" (list S "int" "x" ";" "0x2a" ";" "a" "+=" "2" ";")))
+  (assert (@lexed "/\\\n/ gone\\\nstill gone\na /\\\n* gone *\\\n/ b" (list S "a" "b")))
+  (assert (@lexed "char*s=\"a\\\nb\"; int c='a\\\n';" (list S "char" "*" "s" "=" "ab" ";" "int" "c" "=" "a" ";")))
+  (assert (@lexed "a +\\\r\n= 1; b -\\\r> c;" (list S "a" "+=" "1" ";" "b" "->" "c" ";")))
+  (assert (@lex_error "\"a\rb\"" "newline in literal")))
 
 test lex_c:
   (assert (@lexed "int main(){return 42;}" (list S "int" "main" "(" ")" "{" "return" "42" ";" "}")))
@@ -1283,17 +1319,19 @@ fn driver_sidecar_from(Bytes I I)->S ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (
 fn driver_sidecar_name(S)->S:(@driver_sidecar_from (str_to_bytes $0) 0 -1)
 fn dep_line_start(Bytes I)->I ~ $1 ? (>= $1 0):
   (if (<= $1 0) 0
-    (if (== (@at $0 (ssub $1 1)) 10) $1 (@dep_line_start $0 (ssub $1 1))))
+    (let ((p (ssub $1 1)) (c (@at $0 (ssub $1 1))) (s (@splice_before $0 (ssub $1 1))))
+      (if (>= s 0) (@dep_line_start $0 s)
+        (if (| (== c 10) (== c 13)) $1 (@dep_line_start $0 p)))))
 fn dep_prefix_from(Bytes I I)->B ~ (ssub $2 $1) ? (& (>= $1 0) (& (<= $1 $2) (<= $2 (bytes_len $0)))):
   (if (>= $1 $2) true
-    (let ((c (@at $0 $1)))
-      (if (@space c) (@dep_prefix_from $0 (sadd $1 1) $2)
-        (if (& (== c 47) (== (@at $0 (sadd $1 1)) 42))
-          (if (> (sadd $1 2) (bytes_len $0)) false
-            (match (@comment_end $0 (sadd $1 2))
+    (let ((c (@at $0 $1)) (s (@splice_len $0 $1)) (j (@skip_splices $0 (sadd $1 1))))
+      (if (& (> s 0) (<= (sadd $1 s) $2)) (@dep_prefix_from $0 (sadd $1 s) $2)
+        (if (@space c) (@dep_prefix_from $0 (sadd $1 1) $2)
+          (if (& (< j (bytes_len $0)) (& (== c 47) (== (@at $0 j) 42)))
+            (match (@comment_end $0 (sadd j 1))
               ((_) false)
-              ((e) (if (> e $2) false (@dep_prefix_from $0 e $2)))))
-          false))))
+              ((e) (if (> e $2) false (@dep_prefix_from $0 e $2))))
+            false)))))
 fn dep_directive(Bytes I)->B:(@dep_prefix_from $0 (@dep_line_start $0 $1) $1)
 fn dep_conditional(S)->B:
   (case $0 (("if" "ifdef" "ifndef" "elif" "elifdef" "elifndef" "else" "endif") true) (_ false))
@@ -1315,12 +1353,19 @@ fn dep_request(S B S DSearch)->DInclude:
         (@dep_candidate_append (list (* S B) (tup (@dep_path_join $2 $0) false)) (@dep_candidate_append quote rest))))))
 fn dep_angle_end(Bytes I)->I ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
   (if (>= $1 (bytes_len $0)) -1
-    (let ((c (@at $0 $1)))
-      (if (== c 62) $1 (if (| (== c 10) (== c 13)) -1 (@dep_angle_end $0 (sadd $1 1))))))
+    (let ((c (@at $0 $1)) (s (@splice_len $0 $1)))
+      (if (& (> s 0) (<= (sadd $1 s) (bytes_len $0))) (@dep_angle_end $0 (sadd $1 s))
+        (if (== c 62) $1 (if (| (== c 10) (== c 13)) -1 (@dep_angle_end $0 (sadd $1 1)))))))
 fn dep_angle_name(Bytes I)->R<S,S>:
   (let ((end (@dep_angle_end $0 $1)))
     (if (< end 0) (err "unterminated angled include")
-      (if (== end $1) (err "empty include header name") (ok (@txt $0 $1 end)))))
+      (if (== end $1) (err "empty include header name") (ok (@unsplice (str_to_bytes (@txt $0 $1 end)))))))
+fn splice_before(Bytes I)->I:
+  (if (== (@at $0 $1) 10)
+    (if (== (@at $0 (ssub $1 1)) 13)
+      (if (== (@at $0 (ssub $1 2)) 92) (ssub $1 2) -1)
+      (if (== (@at $0 (ssub $1 1)) 92) (ssub $1 1) -1))
+    (if (& (== (@at $0 $1) 13) (== (@at $0 (ssub $1 1)) 92)) (ssub $1 1) -1))
 fn dep_from([Tok] Bytes S I [DInclude] DSearch)->(+ S [DInclude]) ~ (ssub (list_len $0) $3) ? (& (>= $3 0) (<= $3 (list_len $0))):
   (if (>= $3 (list_len $0)) (ok $4)
     (let ((t (get_or $0 $3 (@tok 0 "" 0))) (n (sadd $3 1)))
@@ -1401,7 +1446,7 @@ fn pp_include_at([Tok] Bytes I)->R<S,PInclude>:
   (let ((h (get_or $0 $2 (@tok 0 "" 0))))
     (if (== (@tk h) 3)
       (if (== (@tt h) "") (err "empty include header name")
-        (ok (tup (@tt h) (sadd (@tp h) (sadd (bytes_len (str_to_bytes (@tt h))) 2)) false)))
+        (ok (tup (@tt h) (@pp_token_end h) false)))
       (if (== (@tt h) "<")
         (match (@dep_angle_name $1 (sadd (@tp h) 1))
           ((e) (err e))
@@ -1488,7 +1533,7 @@ test preprocess_macro_operators eff(fs.read diverge):(do
   (assert (@pp_source_error "#define F(x) x##\n" "invalid stringizing"))
   (assert (@pp_source_error "#define F(a,b) a##b\nint main(){return F(+,1);}\n" "one preprocessing token")))
 fn pp_token_end(Tok)->I:
-  (sadd (@tp $0) (sadd (bytes_len (str_to_bytes (@tt $0))) (if (| (== (@tk $0) 3) (== (@tk $0) 4)) 2 0)))
+  (sadd (@tp $0) (sadd (bytes_len (str_to_bytes (.1 $0))) (if (| (== (@tk $0) 3) (== (@tk $0) 4)) 2 0)))
 fn pp_next_line([Tok] I I)->I ~ (ssub (list_len $0) $1) ? (& (>= $1 0) (<= $1 (list_len $0))):
   (if (>= $1 (list_len $0)) $1
     (if (>= (@tp (get_or $0 $1 (@tok 0 "" 0))) $2) $1 (@pp_next_line $0 (sadd $1 1) $2)))
@@ -2433,6 +2478,20 @@ test preprocess_literal_names eff(fs.read diverge):(do
   (assert (match (@pp_expand "a.c" "#define VALUE 42\n" (@driver_search_empty) (list_new S))
     ((_) false) ((p) (== (@pmacro_find (.1 p) "VALUE") (some O<PMacro> (tup "VALUE" " 42\n" (list_new S) false))))))
   (assert (match (@pp_expand "a.c" "#if 0\n#endif\n" (@driver_search_empty) (list_new S)) ((_) false) ((_) true))))
+test preprocess_splices eff(fs.read diverge):(do
+  (assert (@pp_source_ok "#def\\\nine VALUE 4\\\n2\nint main(){return VALUE;}\n"))
+  (assert (@pp_source_ok "#define VALUE 4\\\r2\rint main(){return VALUE;}\r"))
+  (assert (@pp_source_ok "#\\\nif 1\nint main(){return 42;}\n#\\\nendif\n"))
+  (assert (@pp_source_ok "#define DIFF(a,b) ((a)-(b))\n#if DIFF(__LINE__,\\\n__LINE__) != -1\n#error physical argument lines were lost\n#endif\nint main(){return 42;}\n"))
+  (assert (== (@pp_include_at (list Tok (@tok 3 "he\\\nader.h" 9)) (str_to_bytes "#include \"he\\\nader.h\"\n") 0)
+    (ok R<S,PInclude> (tup "header.h" 21 false))))
+  (assert (== (@pp_include_at (list Tok (@tok 5 "<" 9)) (str_to_bytes "#include <he\\\nader.h>\n") 0)
+    (ok R<S,PInclude> (tup "header.h" 21 true))))
+  (assert (== (@pp_line_at (str_to_bytes "a\rb\r\nc\nd") 2) 2))
+  (assert (== (@pp_line_at (str_to_bytes "a\rb\r\nc\nd") 5) 3))
+  (assert (== (@pp_line_at (str_to_bytes "a\rb\r\nc\nd") 7) 4))
+  (assert (! (@dep_directive (str_to_bytes "int x;\\\n#define X 1\n") 8)))
+  (assert (@dep_directive (str_to_bytes "  /\\\n* comment */ #\\\nif 1\n") 18)))
 test preprocess_object_macros eff(fs.read diverge):(do
   (assert (match (@pp_expand "a.c" "#define INNER 40\n#define OUTER INNER\nint main(){return OUTER;}\n" (@driver_search_empty) (list_new S))
     ((_) false) ((p) (@compiles (.0 p) false "_main:\n"))))
@@ -2495,7 +2554,9 @@ test preprocess_unsigned_math eff(diverge):(do
   (assert (== (@pp_condition_source "0xffffffffffffffffULL % 10 == 5" (list_new PMacro)) (ok R<S,B> true)))
   (assert (== (@pp_condition_source "0xffffffffffffffffULL > 5" (list_new PMacro)) (ok R<S,B> true))))
 type PLoc = (* S I B)
-fn pp_line_step(I I Bytes)->I:(if (== (@at $2 $1) 10) (sadd $0 1) $0)
+fn pp_line_step(I I Bytes)->I:
+  (let ((c (@at $2 $1)))
+    (if (| (== c 13) (& (== c 10) (!= (@at $2 (ssub $1 1)) 13))) (sadd $0 1) $0))
 fn pp_line_at(Bytes I)->I:(fold (range 0 $1) 1 @pp_line_step $0)
 fn pp_loc_line(PLoc Bytes I)->I:(if (.2 $0) (sadd (.1 $0) (ssub (@pp_line_at $1 $2) 1)) (.1 $0))
 fn pp_file_escape_step(S I)->S:

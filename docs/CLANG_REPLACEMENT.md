@@ -217,6 +217,17 @@ tokens are errors. `--` continues to make all later arguments filenames. The
 selected operations reach ordinary compilation, dependency sidecars, and
 dependency-only preprocessing without being reapplied to included files.
 
+Logical line splicing removes backslash-LF, backslash-CR, and backslash-CRLF
+before tokenization while retaining original byte offsets. Identifiers, numbers,
+and punctuators may cross a splice; spliced comment openers and closers, quoted
+and character literals, directive names, and quoted or angled header names use
+the resulting logical spelling. Line comments and preprocessor directives end at
+the first unspliced physical newline, so a `#` after a splice does not begin a
+new directive. Physical `__LINE__` accounting counts LF, CR, and CRLF correctly,
+including separate macro argument lines. Differential fixtures cover execution,
+literal includes, and dependency-only generation with all three newline forms;
+the oracle's optional splice-related warnings are not yet reproduced.
+
 For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
 `__SIZEOF_LONG_LONG__`, and `__SIZEOF_POINTER__` are `8`. Their replacement
