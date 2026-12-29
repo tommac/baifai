@@ -1,0 +1,58 @@
+Faults that the last command written in Rust (v2.2.0) still lets pass or names otherwise. Only the command in BAIFAI repeats these sessions (make silent-check).
+
+=== two functions with one name
+--- m.bfc
+!bf2 m
+fn f(I)->I:$0
+fn f(I)->I:(sadd $0 1)
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 'f' is defined twice
+[1]
+=== two tests with one name
+--- m.bfc
+!bf2 m
+test t:(assert true)
+test t:(assert false)
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 't' is defined twice
+[1]
+=== a test with the name of a function, and a measure beside it
+--- m.bfc
+!bf2 m
+fn f(I)->I ~ $0:$0
+test f:(assert (== (@f 1) 1))
+$ a m.bfc
+error[E_DUPLICATE]: line 3, col 1: 'f' is defined twice
+[1]
+=== a register that is defined twice, and one that nothing defines
+--- m.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%4 w+ $0 1) (%4 w+ %4 1) (ret %4)))
+--- n.bfc
+!bf2 m
+fn f(I)->I:(cfg (b0 () (%5 w+ $0 1) (%2 w+ %5 %0) (ret %2)))
+$ a m.bfc; a n.bfc
+f#body/b0/%4: error[E_DUPLICATE_REG]: duplicate SSA register definition '%4' (already defined in b0)
+f#body/b0/%4: error[E_DOMINANCE]: register '%4' (defined in b0) does not dominate use in b0
+f#body/b0/%2: error[E_UNBOUND_REG]: unbound SSA register '%0' in region 'body'
+[1]
+=== a new value in upd that stops the program
+--- m.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn f(P I)->P eff(io.out)
+  ret (upd $0 y (/ 1 $1) x (do (emit "too late") 1))
+!test t eff(io.out)
+  req == (@f (mk P 0 0) 0) (mk P 0 0)
+--- n.bfp
+!bf2p m
+!rec P(x:I y:I)
+!fn f(P I)->P
+  ret (upd $0 y (/ 1 $1) x (+ 9223372036854775807 1))
+!test t
+  req == (@f (mk P 0 0) 0) (mk P 0 0)
+$ for f in m n; do a $f.bfp; "$B" run x.bf --allow-io 2>&1 | grep -E "late|error"; done
+ok (complete): wrote 9 node(s) to x.bf; program 8c0f99f14d34; never read: f.$0
+f#body/b0/%0: error[E_DIV_ZERO]: integer division by zero in 'div'
+ok (complete): wrote 9 node(s) to x.bf; program 010297d9f9a3; never read: f.$0
+f#body/b0/%0: error[E_DIV_ZERO]: integer division by zero in 'div'

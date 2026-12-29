@@ -254,7 +254,7 @@ $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 cli-check: silent-check
 silent-check: $(CLI)/2/transcript $(CLI)/baifai $(CROSS) $(CLI_BACKEND) $(CLI_RUNTIME)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(CROSS) $(abspath $(CLI)/baifai)
-	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/newer.txt tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
 $(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
