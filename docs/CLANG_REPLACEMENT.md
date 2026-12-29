@@ -42,8 +42,8 @@ compares process status, standard output, and standard error, and requires both
 compilers to reject each invalid fixture. The run records its oracle version and
 individual results under `target/clang-compat/`.
 
-Function-like macro support does not complete Phase 2; the pinned preprocessor
-suites and the remaining features above are still required.
+Function-like macro and conditional support do not complete Phase 2; the pinned
+preprocessor suites and the remaining features above are still required.
 
 `cc-check` uses `target/cli/baifai` and the guest compiler at
 `target/baifai/rebuilt.bf`; the guest command, compiler, native backend, and
@@ -127,11 +127,23 @@ argument pre-expansion, parameter substitution, empty and zero-parameter calls,
 multiline invocations, and the same recursive-self-expansion suppression as
 object-like macros. Function-like definitions and uses also flow through included
 files and survive `#undef` and redefinition. Macro includes, `include_next`,
-conditionals, pragmas, and unsupported directives still fail explicitly instead
-of being silently discarded.
+pragmas, and unsupported directives still fail explicitly instead of being
+silently discarded.
+
+Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
+`#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
+explicit diagnostics for unmatched, duplicate, trailing-token, and unterminated
+directives. `defined NAME` and `defined(NAME)` are rewritten before macro
+expansion. The BAIFAI-only integer evaluator covers unary, arithmetic, shifts,
+comparisons, bitwise and logical operators, character literals, and `?:`, with
+unknown identifiers treated as zero, 64-bit wrapping arithmetic, unsigned-aware
+division and comparisons, and short-circuit or unselected-branch suppression of
+division-by-zero errors. Inactive regions retain line breaks without opening
+includes or changing macro state. Conditional directives in dependency-only
+scanning remain explicitly unimplemented.
 
 Variadic macros, stringizing, token pasting, macro-generated includes,
-conditional evaluation, include guards, `#pragma once` semantics, predefined
+include guards, `#pragma once` semantics, predefined
 macros, modules, full `-E` output, framework and built-in search paths, path
 canonicalization, and other dependency options remain pending. Redefinition and
 other diagnostic wording is not yet generally matched. This object-like subset

@@ -78,8 +78,11 @@ VALID = [
     "scope_variations.c",
     "member_access_variations.cpp",
     "function_macro.c",
+    "conditional.c",
+    "conditional_include.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
+# Apple Clang accepts extra tokens after #else as an extension; cc.py retains the strict diagnostic.
 
 
 def execute(args, timeout=120, cwd=ROOT):
@@ -774,7 +777,7 @@ def main():
         ("reject-compile-missing-include", ["-S", include_dir / "missing.c", "-o", args.out / "missing-include.s"], 1, "file not found"),
         ("reject-compile-macro-include", ["-S", include_dir / "macro-include.c", "-o", args.out / "macro-include.s"], 1, "literal quoted or angled"),
         ("reject-compile-include-cycle", ["-S", dep_dir / "cycle.c", "-o", args.out / "compile-cycle.s"], 1, "include cycle"),
-        ("reject-compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 1, "conditional preprocessing"),
+        ("compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 0, "cc ok"),
         ("compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 0, "cc ok"),
         ("compile-function-like-macros", ["-S", include_dir / "function-like.c", "-o", args.out / "function-like.s"], 0, "cc ok"),
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
