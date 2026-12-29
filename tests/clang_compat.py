@@ -701,14 +701,25 @@ def main():
         ("undef-then-define", ["-UVALUE", "-DVALUE=42"], "VALUE == 42"),
         ("embedded-newline", ["-DVALUE=42\nVALUE=0"], "VALUE == 42"),
         ("embedded-carriage-return", ["-DVALUE=42\rVALUE=0"], "VALUE == 42"),
+        ("trailing-backslash", ["-DVALUE=abc\\"], "defined(VALUE)"),
+        ("trailing-backslash-whitespace", ["-DVALUE=abc\\ \t\v\f"], "defined(VALUE)"),
+        ("trailing-double-backslash", ["-DVALUE=abc\\\\"], "defined(VALUE)"),
+        ("trailing-backslash-newline", ["-DVALUE=abc\\\n0"], "defined(VALUE)"),
+        ("trailing-backslash-expansion", ["-DVALUE=abc\\"], "1"),
     ]
     for name, options, condition in macro_option_cases:
         record = {"name": name, "options": options, "condition": condition, "pass": True}
         for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
             work = macro_option_root / name / kind
             work.mkdir(parents=True, exist_ok=True)
-            (work / "main.c").write_text(
-                '#include "check.h"\nint main(void) { return macro_value(); }\n')
+            if name == "trailing-backslash-expansion":
+                (work / "main.c").write_text(
+                    "#define STR_INNER(x) #x\n#define STR(x) STR_INNER(x)\n"
+                    "int strcmp(char *a, char *b);\n"
+                    'int main(void) { if (strcmp(STR(VALUE), "abc") != 0) return 1; return 42; }\n')
+            else:
+                (work / "main.c").write_text(
+                    '#include "check.h"\nint main(void) { return macro_value(); }\n')
             (work / "check.h").write_text(
                 f'#if {condition}\n#include "value.h"\n#else\n#include "wrong.h"\n#endif\n')
             (work / "value.h").write_text("int macro_value(void) { return 42; }\n")

@@ -211,7 +211,13 @@ definitions use the same parameter, stringizing, token-pasting, and recursive
 expansion machinery as source directives. Undefinition can remove predefined or
 earlier command-line macros, and later definitions can redefine either. Macro
 replacements stop at the first embedded newline or carriage return as in the
-pinned driver, although its warning is not yet emitted. Missing arguments,
+pinned driver, although its warning is not yet emitted. A body ending in a
+backslash after any trailing whitespace receives Clang's protective
+backslash-newline, preserving the original backslash through ordinary expansion
+rather than treating it as a command-line line continuation. Stringization
+escapes only quoted tokens and drops the final backslash of an odd-length
+terminal run, as in the pinned implementation; its warning is not yet emitted.
+Missing arguments,
 non-identifier definitions, malformed parameter lists, and extra undefinition
 tokens are errors. `--` continues to make all later arguments filenames. The
 selected operations reach ordinary compilation, dependency sidecars, and
