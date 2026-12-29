@@ -188,6 +188,18 @@ __LINE__) != -1) return 5;
 #if defined(__GNUG__) || defined(__GNUC_GNU_INLINE__) || defined(__GXX_RTTI) || defined(__GXX_WEAK) || defined(__GXX_EXPERIMENTAL_CXX0X__) || defined(__DEPRECATED) || defined(__EXCEPTIONS) || defined(__STDCPP_THREADS__) || defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) || defined(__GLIBCXX_BITSIZE_INT_N_0) || defined(__GLIBCXX_TYPE_INT_N_0)
 #error C must not define C++ compatibility macros
 #endif
+#if defined(__cpp_aggregate_bases) || defined(__cpp_aggregate_nsdmi) || defined(__cpp_alias_templates) || defined(__cpp_aligned_new) || defined(__cpp_attributes) || defined(__cpp_binary_literals) || defined(__cpp_capture_star_this) || defined(__cpp_constexpr) || defined(__cpp_constexpr_in_decltype) || defined(__cpp_decltype) || defined(__cpp_decltype_auto) || defined(__cpp_deduction_guides) || defined(__cpp_delegating_constructors) || defined(__cpp_deleted_function)
+#error C must not define C++ feature-test macros (group 1)
+#endif
+#if defined(__cpp_digit_separators) || defined(__cpp_enumerator_attributes) || defined(__cpp_exceptions) || defined(__cpp_fold_expressions) || defined(__cpp_generic_lambdas) || defined(__cpp_guaranteed_copy_elision) || defined(__cpp_hex_float) || defined(__cpp_if_constexpr) || defined(__cpp_impl_destroying_delete) || defined(__cpp_inheriting_constructors) || defined(__cpp_init_captures) || defined(__cpp_initializer_lists) || defined(__cpp_inline_variables) || defined(__cpp_lambdas)
+#error C must not define C++ feature-test macros (group 2)
+#endif
+#if defined(__cpp_named_character_escapes) || defined(__cpp_namespace_attributes) || defined(__cpp_nested_namespace_definitions) || defined(__cpp_noexcept_function_type) || defined(__cpp_nontype_template_args) || defined(__cpp_nontype_template_parameter_auto) || defined(__cpp_nsdmi) || defined(__cpp_pack_indexing) || defined(__cpp_placeholder_variables) || defined(__cpp_range_based_for) || defined(__cpp_raw_strings) || defined(__cpp_ref_qualifiers) || defined(__cpp_return_type_deduction) || defined(__cpp_rtti)
+#error C must not define C++ feature-test macros (group 3)
+#endif
+#if defined(__cpp_rvalue_references) || defined(__cpp_static_assert) || defined(__cpp_static_call_operator) || defined(__cpp_structured_bindings) || defined(__cpp_template_auto) || defined(__cpp_template_template_args) || defined(__cpp_threadsafe_static_init) || defined(__cpp_unicode_characters) || defined(__cpp_unicode_literals) || defined(__cpp_user_defined_literals) || defined(__cpp_variable_templates) || defined(__cpp_variadic_friend) || defined(__cpp_variadic_templates) || defined(__cpp_variadic_using)
+#error C must not define C++ feature-test macros (group 4)
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90

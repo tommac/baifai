@@ -253,8 +253,8 @@ and floating-point lock-free extension variants remain undefined. Five
 with value `1`; the unsuffixed and 32-byte variants remain undefined. All six
 `float`, `double`, and `long double` `HAS_INFINITY` and `HAS_QUIET_NAN` macros
 expand to `1`, while the queried `FLT128` variants remain undefined. Other
-target, integer-alias, format, floating-point, compiler-identification, and C++
-feature-test macros remain pending. Target layout also defines the three order
+target, integer-alias, format, floating-point, and compiler-identification macros
+remain pending. Target layout also defines the three order
 constants as `1234`, `4321`, and `3412`, expands `__BYTE_ORDER__` through
 `__ORDER_LITTLE_ENDIAN__`, and sets `__LITTLE_ENDIAN__` to `1`.
 `__BIGGEST_ALIGNMENT__` is `8`; `__REGISTER_PREFIX__` is defined with an empty
@@ -280,6 +280,12 @@ and `STDCPP_THREADS` indicators as `1`, default new alignment as the exact token
 The type replacement is checked only through preprocessing, not used as a C++
 declaration. This target leaves `__GXX_WEAK` undefined in C++ and all eleven
 queried C++-only definitions absent in C; fixtures check those absences.
+All 56 `__cpp_*` language feature-test macros observed in the GNU C++17 oracle
+are defined with their exact replacement tokens, including `L` suffixes and
+post-C++17 extension values such as `__cpp_pack_indexing` as `202311L` and
+`__cpp_structured_bindings` as `202411L`. Four end-to-end groups check every
+numeric value and C defines none of the 56. This is preprocessor compatibility
+only and does not claim implementation of the corresponding C++ semantics.
 Baseline target support adds 33 language-independent definitions: AArch64 and
 `arm64` identity, little-endian and small-code-model indicators, AArch64 SIMD,
 `__APPLE__` and `__MACH__`, ARMv8.2 through v8.5 architecture indicators, 64-bit
