@@ -92,6 +92,8 @@ VALID = [
     "predefined_macros.cpp",
     "predefined_atomic_scopes.c",
     "predefined_atomic_scopes.cpp",
+    "predefined_integer_limits.c",
+    "predefined_integer_limits.cpp",
     "conditional.c",
     "conditional_include.c",
 ]

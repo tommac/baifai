@@ -217,8 +217,13 @@ integer aliases use those same spellings, 64-bit widths, and `L` / `UL` maxima.
 corresponding `C_SUFFIX` and signed / unsigned `FMT` string macros preserve the
 oracle's exact replacement tokens. `__WCHAR_TYPE__` and `__WINT_TYPE__` are `int`;
 their maxima and `__SIG_ATOMIC_MAX__` are `2147483647`, with all three widths
-`32`. This target has no `__SIG_ATOMIC_TYPE__` macro, so the candidate leaves it
-undefined. `__CHAR16_TYPE__` and `__CHAR32_TYPE__` are respectively `unsigned
+`32`. The pinned target defines `__BITINT_MAXWIDTH__` as `128` through the
+unmodified default `TargetInfo::getMaxBitIntWidth`, and defines
+`__SIG_ATOMIC_MIN__`, `__WCHAR_MIN__`, and `__WINT_MIN__` as the exact symbolic
+replacement `(-..._MAX__ - 1)`. Apple Clang 21 omits all three minima; exact
+unit tests enforce the pinned Clang 23 behavior while the C and C++ differential
+fixtures check that version difference. This target has no
+`__SIG_ATOMIC_TYPE__` macro, so the candidate leaves it undefined. `__CHAR16_TYPE__` and `__CHAR32_TYPE__` are respectively `unsigned
 short` and `unsigned int`. All four signed and unsigned least-width families
 now provide their exact `TYPE`, `MAX`, and `FMT` replacements; signed entries
 also provide `WIDTH`. The oracle does not define `__UINT_LEASTn_WIDTH__`, and
