@@ -24,6 +24,7 @@ KNOWN = [(re.compile(a), re.compile(b), c) for a, b, c in (
     *([(r"", r"\\B", "\\B is in an empty text since Python 3.14")] if sys.version_info < (3, 14) else []),
     (r"sets are in order only in part", r"", "a list of sets isn't sorted: they are in order only in part"),
     (r"names with a colon stand only in a list function", r"key ?= ?str", "with types, a method of a type as the key where the program changes a parameter: it runs again without them"),
+    (r"expected str object, not 'type'", r"textwrap\.dedent\(str\)", "Python 3.14 answers when the type itself is given, by the way it is made"),
     (r"unexpected keyword argument 'older'", r"\bsum\(", "a parameter of this check's own `sum`"),
     (r"^true$", r"^float\('nan'\) in \{float\('nan'\)\}$", "nan is found in a set of nan, as if both were the same one"),
     (r'^"-?0x[0-9a-f]+"$', r"^\(+(-?\d+|True|False)\)+\.hex\(\)$", "hex of a float that is a whole number and is written so"),

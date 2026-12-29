@@ -689,7 +689,7 @@ def typed(d, text, calls):
     f, s, b, x = (d / n for n in ("p.b", "p.bfc", "p.bf", "p")); f.write_text(source(text, calls, True)); code, out, err = run([SHORT, LIB, str(f), str(s)])
     if code: return "refused", (out + err).replace(f"{f}: ", "").strip()
     env = {**os.environ, "BAIFAI_COMPILER": os.environ.get("BAIFAI_COMPILER", str(ROOT / "target/baifai/rebuilt.bf"))}; code, out, err = run([COMMAND, "assemble", str(s), str(b)], env=env)
-    if code: return "defect", (out + err).strip()[:400]
+    if code: return "refused" if "E_MODULE_SIZE" in out + err else "defect", (out + err).strip()[:400]   # one that is too large runs without types
     code, out, err = run([NATIVE, str(b), RUNTIME, str(x)])
     if code: return "defect", (out + err).strip()[:400]
     x.chmod(0o755); code, out, err = run([str(x)]); out = UNUSED.sub("", out); return "ran", out if code in (0, 1) else f"{out}ended with {code}: {err.strip()[:200]}"
