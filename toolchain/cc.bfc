@@ -1083,10 +1083,12 @@ fn driver_deployment_macros(S)->[PMacro]:
     ((some v) (if (== v "") (list_new PMacro)
       (match (@driver_macos_version v)
         (none (list_new PMacro))
-        ((some version) (let ((value (@driver_deployment_value version)))
-          (list PMacro
-            (@pp_object "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__" value)
-            (@pp_object "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" value))))))))
+        ((some version) (let ((value (@driver_deployment_value version))
+              (macros (list PMacro
+                (@pp_object "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__" value)
+                (@pp_object "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" value))))
+          (if (& (== (.0 version) 10) (< (.1 version) 5)) macros
+            (list_push macros (@pp_object "__SSP__" "1")))))))))
 fn driver_target_path_fold([S] S [S] S)->[S]:(@args_append $0 (@driver_config_paths $2 (str_concat $1 $3)))
 fn driver_target_config_paths([S] S S)->[S]:(fold (@driver_target_names $1) (list_new S) @driver_target_path_fold $0 $2)
 fn driver_default_config([S] S)->RStrings eff(fs.read diverge):
@@ -2270,10 +2272,13 @@ test preprocess_deployment_macros eff(diverge):
         (cxx (@pp_builtin_macros_for true "arm64-apple-macosx14.6.0"))
         (loc (tup "a.c" 1 true)))
     (do
-      (assert (== (@pp_macro_source_at "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" c (list_new S) loc)
-        (ok R<S,S> "140600 140600")))
-      (assert (== (@pp_macro_source_at "__cplusplus __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__" cxx (list_new S) (tup "a.cpp" 1 true))
-        (ok R<S,S> "201703L 140600 140600")))
+      (assert (== (@pp_macro_source_at "__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ __SSP__" c (list_new S) loc)
+        (ok R<S,S> "140600 140600 1")))
+      (assert (== (@pp_macro_source_at "__cplusplus __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ __SSP__" cxx (list_new S) (tup "a.cpp" 1 true))
+        (ok R<S,S> "201703L 140600 140600 1")))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)" (@pp_builtin_macros_for false "arm64-apple-macosx10.4.11") loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "__SSP__ == 1 && !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)" (@pp_builtin_macros_for false "arm64-apple-macosx10.5") loc) (ok R<S,B> true)))
+      (assert (== (@pp_condition_source_at "!defined(__SSP__) && !defined(__SSP_STRONG__) && !defined(__SSP_ALL__)" (@pp_builtin_macros_for false "arm64-apple-macosx") loc) (ok R<S,B> true)))
       (assert (== (@driver_deployment_value (tup 10 4 0)) "1040"))
       (assert (== (@driver_deployment_value (tup 10 4 11)) "1049"))
       (assert (== (@driver_deployment_value (tup 10 9 12)) "1099"))

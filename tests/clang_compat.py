@@ -563,23 +563,42 @@ def main():
 
     deployment_root = args.out / "deployment"
     deployment_cases = [
-        ("10.4", 1040, "c"),
-        ("10.4.11", 1049, "c"),
-        ("10.9.12", 1099, "c"),
-        ("10.10.12", 101012, "c"),
-        ("14.6.0", 140600, "c"),
-        ("99.98.97", 999897, "c"),
-        ("14.6.0", 140600, "cpp"),
+        ("10.4", 1040, "c", False),
+        ("10.4.11", 1049, "c", False),
+        ("10.5", 1050, "c", True),
+        ("10.6", 1060, "c", True),
+        ("10.9.12", 1099, "c", True),
+        ("10.10.12", 101012, "c", True),
+        ("14.6.0", 140600, "c", True),
+        ("99.98.97", 999897, "c", True),
+        ("14.6.0", 140600, "cpp", True),
     ]
-    for version, expected, extension in deployment_cases:
+    for version, expected, extension, pinned_ssp in deployment_cases:
         name = version + "-" + extension
         target = "arm64-apple-macosx" + version
         source_name = "main." + extension
-        record = {"name": name, "target": target, "expected": expected, "pass": True}
+        record = {"name": name, "target": target, "expected": expected,
+                  "expected_ssp": pinned_ssp, "pass": True}
         for kind, compiler in (("oracle", args.oracle), ("candidate", args.compiler)):
             work = deployment_root / name / kind
             work.mkdir(parents=True, exist_ok=True)
             (work / source_name).write_text(
+                f'#if __clang_major__ == 23 && {1 if pinned_ssp else 0}\n'
+                '#if !defined(__SSP__) || __SSP__ != 1\n'
+                '#error pinned Clang must enable the default stack protector macro\n'
+                '#endif\n'
+                '#elif __clang_major__ == 23\n'
+                '#ifdef __SSP__\n'
+                '#error pinned Clang before macOS 10.5 must not define __SSP__\n'
+                '#endif\n'
+                '#else\n'
+                '#if !defined(__SSP__) || __SSP__ != 1\n'
+                '#error the Apple development oracle defines __SSP__ for these targets\n'
+                '#endif\n'
+                '#endif\n'
+                '#if defined(__SSP_STRONG__) || defined(__SSP_ALL__)\n'
+                '#error default stack protector mode must not define strong or all\n'
+                '#endif\n'
                 '#include "check.h"\n'
                 'int main(void) {\n'
                 f'#if __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ != {expected} || '

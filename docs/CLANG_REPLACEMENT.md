@@ -190,10 +190,14 @@ The default AArch64 Darwin C and C++ driver profiles define `__block` as
 blocks and math-errno defaults, O0 always-inline-only code generation, and the
 AArch64 target's function-multi-versioning support. The default profiles leave
 `__OPTIMIZE__`, `__OPTIMIZE_SIZE__`, `__FAST_MATH__`, and
-`__FAST_RELAXED_MATH__` undefined. Stack-protector macros are not added
-unconditionally: their Darwin defaults depend on the OS, deployment version,
-and kernel or kext context, so host and SDK deployment inference remains
-pending.
+`__FAST_RELAXED_MATH__` undefined. For explicit versioned macOS targets, the
+pinned default defines `__SSP__` as `1` from 10.5 onward for user code, while
+10.4 leaves it undefined; `__SSP_STRONG__` and `__SSP_ALL__` remain undefined.
+Apple Clang 21 instead defines `__SSP__` even for the tested 10.4 targets, so
+the deployment scenarios select expectations by compiler version. This slice
+implements only the predefined macro, not stack-protector instrumentation.
+Unversioned host and SDK deployment inference, kernel or kext selection, and
+stack-protector command-line overrides remain pending.
 
 For the supported AArch64 Darwin target, `__CHAR_BIT__` is `8`,
 `__SIZEOF_SHORT__` is `2`, `__SIZEOF_INT__` is `4`, and `__SIZEOF_LONG__`,
