@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Checked C integer literals | Preserving a 64-bit C value required separate wrapping arithmetic, pre-overflow cutoffs for every radix, and a hand-written unsigned comparison over signed `I` bit patterns. The ordinary signed operators cannot express this directly. | Add a fixed-width unsigned machine-integer type with checked text parsing, wrapping arithmetic and unsigned comparisons. Acceptance test: parse `18446744073709551615` exactly, reject one above the limit before wrapping, compare values on both sides of the sign bit correctly, and reject a malformed C suffix without consuming it as digits. | proposal unsigned and unimplemented; signed population unchanged |
