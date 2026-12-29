@@ -465,9 +465,24 @@ fn decl_type(Decl)->Ty:
     ((DFunc n t ps b space) t) ((DGlobal n t init count space) t) ((DRecord n c fs space) (@ty 1)))
 fn name_type(CG S)->Ty eff(diverge):
   (let ((i (@find_local $0 $1)))
-    (if (>= i 0) (.1 (@sym_at $0 i))
+    (if (>= i 0) (let ((s (@sym_at $0 i))) (@array_type (.1 s) (.5 s)))
       (let ((g (@find_global (.0 $0) $1 (@ns $0) 0 true)))
-        (if (>= g 0) (@decl_type (@global_at $0 g)) (@ty 1)))))
+        (if (>= g 0)
+          (match (@global_at $0 g)
+            ((DGlobal n t init count space) (@array_type t count))
+            ((DFunc n t ps b space) t) ((DRecord n c fs space) (@ty 1)))
+          (@ty 1)))))
+fn array_type(Ty I)->Ty:(if (> $1 0) (@ptrto $0) $0)
+fn field_count([Field] S I)->I eff(diverge):
+  (if (>= $2 (list_len $0)) 0
+    (let ((f (get_or $0 $2 (tup "" (@ty 0) 0))))
+      (if (== (.0 f) $1) (.2 f) (@field_count $0 $1 (sadd $2 1)))))
+fn member_count(CG Ty S)->I eff(diverge):
+  (match (@record_at (.0 $0) (.2 $1) (@ns $0))
+    ((DRecord n c fs space) (@field_count fs $2 0))
+    ((DFunc n t ps b space) 0) ((DGlobal n t init count space) 0))
+fn member_expr_type(CG Ty S)->Ty eff(diverge):
+  (let ((f (@member_type $0 $1 $2))) (@array_type (.0 f) (@member_count $0 $1 $2)))
 fn un_type(CG S I)->Ty eff(diverge):
   (if (== $1 "&") (@ptrto (@expr_type $0 $2))
     (if (== $1 "*") (let ((t (@expr_type $0 $2))) (tup (.0 t) (ssub (.1 t) 1) (.2 t))) (@ty 1)))
@@ -489,7 +504,7 @@ fn expr_type(CG I)->Ty eff(diverge):
   (match (get_or (.1 $0) $1 Bad)
     ((Num n) (@ty 1)) ((Lit s) (@ptrto (@ty 3))) ((Char c) (@ty 1)) ((Name s) (@name_type $0 s))
     ((Un op a) (@un_type $0 op a)) ((Bin op a b) (@bin_type $0 op a b)) ((Call f xs) (@call_type $0 f xs))
-    ((Member a s arrow) (.0 (@member_type $0 (@expr_type $0 a) s))) (Bad (@ty 1)))
+    ((Member a s arrow) (@member_expr_type $0 (@expr_type $0 a) s)) (Bad (@ty 1)))
 fn bind(CG S Ty I)->CG eff(diverge):
   (let ((size (smul (@type_size (.0 $0) $2 (@ns $0)) (if (== $3 0) 1 $3))) (e (.3 $0))
         (off (@align_up (sadd (.2 e) size) 8)))
@@ -628,7 +643,9 @@ fn gen_expr(CG I)->CG eff(diverge):
       ((Num n) (@imm $0 n)) ((Char c) (@imm $0 c))
       ((Lit s) (let ((a (@add_lit $0 s))) (@emit_lines (.0 a) (list S (str_concat "adrp x0, " (str_concat (@ln (.1 a)) "@PAGE")) (str_concat "add x0, x0, " (str_concat (@ln (.1 a)) "@PAGEOFF"))))))
       ((Name s) (@gen_name $0 s)) ((Un op a) (@gen_unary $0 op a)) ((Bin op a b) (@gen_binary $0 op a b))
-      ((Call f xs) (@gen_call $0 f xs)) ((Member a s arrow) (let ((a (@gen_addr $0 $1))) (@load_ty a (@expr_type $0 $1))))
+      ((Call f xs) (@gen_call $0 f xs))
+      ((Member a s arrow) (let ((bt (@expr_type $0 a)) (addr (@gen_addr $0 $1)))
+        (if (> (@member_count $0 bt s) 0) addr (@load_ty addr (@member_expr_type $0 bt s)))))
       (Bad (@seterr $0 "missing expression"))))
 
 
@@ -1400,6 +1417,21 @@ test record_pointer_size eff(diverge):
     (let ((ds (list Decl (DRecord "N" false fields ""))))
       (do (assert (== (@type_size ds (@ptrto record) "") 8))
         (assert (== (@fields_size ds fields 0 0 1 "") 16)))))
+test array_expression_types eff(diverge):
+  (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
+    ((e) (assert false))
+    ((g) (let ((c (@bind (@bind (@cg0 g) "a" (@ty 1) 4) "p" (@ptrto (@ty 1)) 3)) (rt (tup 8 0 "P")))
+      (do
+        (assert (== (@array_type (@ty 1) 0) (@ty 1)))
+        (assert (== (@name_type c "a") (@ptrto (@ty 1))))
+        (assert (== (@name_type c "p") (@ptrto (@ptrto (@ty 1)))))
+        (assert (== (@name_type c "g") (@ptrto (@ty 1))))
+        (assert (== (@name_type c "h") (@ptrto (@ptrto (@ty 1)))))
+        (assert (== (@member_expr_type c rt "a") (@ptrto (@ty 1))))
+        (assert (== (@member_expr_type c rt "p") (@ptrto (@ptrto (@ty 1)))))
+        (assert (== (@member_expr_type c rt "z") (@ty 1)))
+        (assert (== (@member_count c rt "a") 4))
+        (assert (== (@member_count c rt "z") 0))))))
 test proof_layout_model eff(diverge):(let ((fs (list Field (tup "x" (@ty 1) 0) (tup "y" (@ty 5) 0)))) (do (assert (== (@fields_size (list_new Decl) fs 0 0 1 "") 16)) (assert (== (@field_at (list_new Decl) fs "y" 0 0 "") (tup (@ty 5) 8 true))) (assert (== (@fields_size (list_new Decl) (list Field (tup "x" (@ty 1) 0)) 0 0 1 "") 4))))
 test proof_lookup_model eff(diverge):(let ((ds (list Decl (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "M::") (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "N::") (DFunc "f" (@ty 5) (list Param (tup "x" (@ty 5))) -1 "")))) (do (assert (== (@find_func ds "f" "N::" (list Ty (@ty 1)) 0 true) 1)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 5)) 0 true) 2)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 9)) 0 true) -1))))
 

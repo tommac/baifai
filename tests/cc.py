@@ -49,6 +49,13 @@ def main():
         ("overload-long.cpp", True, 43, None),
         ("namespace.cpp", True, 42, None),
         ("record_self.c", False, 5, None),
+        ("array_plus.c", False, 30, None),
+        ("array_of_ptr.c", False, 123, None),
+        ("array_element_ptr.c", False, 30, None),
+        ("array_argument.c", False, 8, None),
+        ("record_array.c", False, 5, None),
+        ("record_ptr_size.c", False, 7, None),
+        ("array_decay_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name

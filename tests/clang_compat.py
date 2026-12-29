@@ -21,6 +21,13 @@ VALID = [
     "overload-long.cpp",
     "namespace.cpp",
     "record_self.c",
+    "array_plus.c",
+    "array_of_ptr.c",
+    "array_element_ptr.c",
+    "array_argument.c",
+    "record_array.c",
+    "record_ptr_size.c",
+    "array_decay_variations.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 
