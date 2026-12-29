@@ -11,7 +11,7 @@ int strcmp(char *a, char *b);
 #define LINE_13 "predefined_macros_generated.h"
 #define GENERATED_HEADER CAT(LINE_, __LINE__)
 #include GENERATED_HEADER
-int main() {
+int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0;
   puts(__FILE__);
   if (__LINE__ != 16) return 1;
   if (OUTER != 17) return 2;
@@ -41,6 +41,12 @@ __LINE__) != -1) return 5;
 #if defined(__INT8_WIDTH__) || defined(__INT16_WIDTH__) || defined(__INT32_WIDTH__) || defined(__INT64_WIDTH__) || defined(__UINT8_WIDTH__) || defined(__UINT16_WIDTH__) || defined(__UINT32_WIDTH__) || defined(__UINT64_WIDTH__)
 #error fixed-width integer WIDTH macros must remain undefined
 #endif
+#if __INTPTR_MAX__ != 9223372036854775807L || __UINTPTR_MAX__ != 18446744073709551615UL || __SIZE_MAX__ != 18446744073709551615UL || __PTRDIFF_MAX__ != 9223372036854775807L
+#error sized integer maximum macros are wrong
+#endif
+#if __INTPTR_WIDTH__ != 64 || __UINTPTR_WIDTH__ != 64 || __SIZE_WIDTH__ != 64 || __PTRDIFF_WIDTH__ != 64
+#error sized integer width macros are wrong
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
@@ -51,5 +57,5 @@ __LINE__) != -1) return 5;
   if (strcmp(__FILE__, "replacement.c") != 0) return 12;
   puts(predefined_header_file());
   puts(predefined_generated_file());
-  return 42;
+  return ip + up + size + diff + 42;
 }

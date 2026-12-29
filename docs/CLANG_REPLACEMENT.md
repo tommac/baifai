@@ -195,8 +195,15 @@ sizes with a checked doubling recurrence; the last two retain Clang's `L` and
 `__UINT64_MAX__` macros preserve Clang's decimal values and `LL`, `U`, and `ULL`
 suffixes. Its AArch64 Darwin predefined-macro set does not define the
 corresponding `__INTn_WIDTH__` or `__UINTn_WIDTH__` macros, so these remain
-undefined and the fixtures check their absence. Macros for other targets and the
-remaining alias and floating-point limits remain pending.
+undefined and the fixtures check their absence. `__INTPTR_TYPE__` and
+`__PTRDIFF_TYPE__` are `long int`; `__UINTPTR_TYPE__` and `__SIZE_TYPE__` are
+`long unsigned int`. Their signed maxima retain `L`, their unsigned maxima retain
+`UL`, and all four corresponding `WIDTH` macros are `64`. Signed maxima and
+widths are derived from the same target layout as the fundamental limits. The
+fixtures also compile declarations using these aliases, including Clang's
+canonical `long int` and `long unsigned int` specifier orders. Macros for other
+targets and the remaining integer-alias, format, and
+floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

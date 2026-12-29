@@ -25,4 +25,10 @@
 #if defined(__INT8_WIDTH__) || defined(__INT16_WIDTH__) || defined(__INT32_WIDTH__) || defined(__INT64_WIDTH__) || defined(__UINT8_WIDTH__) || defined(__UINT16_WIDTH__) || defined(__UINT32_WIDTH__) || defined(__UINT64_WIDTH__)
 #error C++ fixed-width integer WIDTH macros must remain undefined
 #endif
-int main(){return __STDC__ + __STDC_HOSTED__ + 40;}
+#if __INTPTR_MAX__ != 9223372036854775807L || __UINTPTR_MAX__ != 18446744073709551615UL || __SIZE_MAX__ != 18446744073709551615UL || __PTRDIFF_MAX__ != 9223372036854775807L
+#error C++ sized integer maximum macros are wrong
+#endif
+#if __INTPTR_WIDTH__ != 64 || __UINTPTR_WIDTH__ != 64 || __SIZE_WIDTH__ != 64 || __PTRDIFF_WIDTH__ != 64
+#error C++ sized integer width macros are wrong
+#endif
+int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + 40;}
