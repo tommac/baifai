@@ -312,7 +312,9 @@ def programs():
         with tempfile.TemporaryDirectory() as d:
             f = Path(d, "p.b"); f.write_text(text); got = tests(f, way="" if way == "whole" else way).rstrip("\n")
             if want is None and re.match(r"line \d+: (?!fails)", got): return ""
-            want = next(w for n, _, way2, w in cases if n == name and way2 == "free") if want is None else want
+            if want is None:   # as without types, but for what a program with types leaves to the run without them
+                want = next(w for n, _, way2, w in cases if n == name and way2 == "free"); a, b = got.split("\n"), want.rstrip("\n").split("\n")
+                if len(a) == len(b): got, want = ("\n".join(x for x, y in zip(z, a) if not re.match(r"fails: .*: with types ", y)) for z in (a, b))
         return "" if got == want.rstrip("\n") else f"{name}, {way}: {got!r}\n      instead of {want!r}"
     with concurrent.futures.ThreadPoolExecutor(5) as pool: bad = [b for b in pool.map(one, cases) if b]
     print(f"{'whole programs':22} {len(cases) - len(bad)} of {len(cases)} runs print what they should", *bad, sep="\n    " if bad else " ")
