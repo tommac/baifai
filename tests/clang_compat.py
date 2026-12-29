@@ -80,10 +80,13 @@ VALID = [
     "function_macro.c",
     "function_macro_variadic.c",
     "function_macro_operators.c",
+    "macro_include.c",
+    "macro_include_extra.c",
+    "include_extra.c",
     "conditional.c",
     "conditional_include.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_unmatched.c", "conditional_malformed.c"]
 # Apple Clang accepts extra tokens after #else as an extension; cc.py retains the strict diagnostic.
 
 
@@ -148,8 +151,9 @@ def main():
         oracle_exe = args.out / (stem + "-oracle")
         candidate_exe = args.out / (stem + "-candidate")
         assembly = args.out / (stem + ".s")
-        oracle_build = execute([args.oracle, source, "-o", oracle_exe])
-        candidate_command = [args.compiler, "-S"]
+        include_options = ["-I", source.parent] if name == "macro_include.c" else []
+        oracle_build = execute([args.oracle, *include_options, source, "-o", oracle_exe])
+        candidate_command = [args.compiler, "-S", *include_options]
         if stem == "overload-long":
             candidate_command += ["-x", "c++"]
         if stem == "control":

@@ -134,8 +134,14 @@ function-like and object-like replacements support `##` token pasting: operands
 that are parameters remain unexpanded beside `##`, empty arguments act as
 placemarkers, pasted tokens are validated and rescanned, and ordinary arguments
 are pre-expanded. Misplaced `#` or `##` and pastes that do not form exactly one
-preprocessing token are rejected. Macro includes, `include_next`, pragmas, and
-unsupported directives still fail explicitly instead of being silently discarded.
+preprocessing token are rejected. Nonliteral `#include` operands are expanded
+with the current object-like and function-like macros, then parsed as quoted or
+angled header forms. Expansion preserves token separation so angled header names
+retain their spelling and accepts stringized and function-generated forms.
+Empty, unquoted, and missing-header results are rejected. Literal and expanded
+includes accept Clang's extra-token extension; its warning is not yet emitted.
+Included files use the existing recursive search and macro-state flow. `include_next`, pragmas,
+and unsupported directives still fail explicitly instead of being silently discarded.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
@@ -149,8 +155,8 @@ division-by-zero errors. Inactive regions retain line breaks without opening
 includes or changing macro state. Conditional directives in dependency-only
 scanning remain explicitly unimplemented.
 
-Macro-generated includes, `__VA_OPT__`, GNU named variadic parameters, include
-guards, `#pragma once` semantics, predefined
+Macro-generated includes in dependency-only scanning, `__VA_OPT__`, GNU named
+variadic parameters, include guards, `#pragma once` semantics, predefined
 macros, modules, full `-E` output, framework and built-in search paths, path
 canonicalization, and other dependency options remain pending. Redefinition and
 other diagnostic wording is not yet generally matched. This object-like subset

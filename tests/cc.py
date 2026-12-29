@@ -108,6 +108,9 @@ def main():
         ("function_macro.c", False, 42, None),
         ("function_macro_variadic.c", False, 42, None),
         ("function_macro_operators.c", False, 42, None),
+        ("macro_include.c", False, 42, None),
+        ("macro_include_extra.c", False, 0, None),
+        ("include_extra.c", False, 0, None),
         ("conditional.c", False, 42, None),
         ("conditional_include.c", False, 42, None),
     ]
@@ -117,6 +120,8 @@ def main():
         assembly = OUT / f"{stem}.s"
         executable = OUT / stem
         args = [CC, "--c++", source, assembly] if cpp else [CC, source, assembly]
+        if name == "macro_include.c":
+            args = [CC, "-S", "-I", source.parent, source, "-o", assembly]
         run(args)
         run(["clang", assembly, "-o", executable])
         actual = run([executable], status, capture=True)
@@ -124,7 +129,7 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_trailing.c", "conditional_unmatched.c", "conditional_malformed.c"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c", "function_macro_hash.c", "function_macro_paste_start.c", "function_macro_paste_end.c", "function_macro_paste_result.c", "macro_include_empty.c", "macro_include_name.c", "macro_include_missing.c", "conditional_unterminated.c", "conditional_duplicate_else.c", "conditional_divzero.c", "conditional_trailing.c", "conditional_unmatched.c", "conditional_malformed.c"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"

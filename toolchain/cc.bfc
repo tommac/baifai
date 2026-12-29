@@ -1435,7 +1435,7 @@ fn pp_expand_args([S] I [PMacro] [S] [S])->(+ S [S]) eff(diverge):
 fn pp_param_at([S] S I)->I eff(diverge):
   (if (>= $2 (list_len $0)) -1
     (if (== (get_or $0 $2 "") $1) $2 (@pp_param_at $0 $1 (sadd $2 1))))
-type PSToken = (* S B)
+type PSToken = (* S B B)
 type PPItem = (* I [PSToken])
 fn pp_byte_text(I)->S:(match (bytes_to_str (u8_list_to_bytes (list I $0))) ((_) "") ((s) s))
 fn pp_tok_spelling(Tok)->S:
@@ -1443,9 +1443,14 @@ fn pp_tok_spelling(Tok)->S:
     (let ((q (@pp_byte_text (if (== (@tk $0) 3) 34 39))))
       (str_concat q (str_concat (@tt $0) q)))
     (@tt $0))
-fn pp_piece_step([PSToken] Tok)->[PSToken]:(if (== (@tk $1) 0) $0 (list_push $0 (tup (@pp_tok_spelling $1) false)))
+fn pp_piece_step((* I [PSToken]) Tok)->(* I [PSToken]):
+  (if (== (@tk $1) 0) $0
+    (tup (@pp_token_end $1)
+      (list_push (.1 $0) (tup (@pp_tok_spelling $1) false (> (@tp $1) (.0 $0))))))
 fn pp_pieces_source(S)->(+ S [PSToken]):
-  (match (@lex $0) ((e) (err e)) ((tokens) (ok (fold tokens (list_new PSToken) @pp_piece_step))))
+  (match (@lex $0)
+    ((e) (err e))
+    ((tokens) (ok (.1 (fold tokens (tup 0 (list_new PSToken)) @pp_piece_step)))))
 fn pp_piece_push([PSToken] PSToken)->[PSToken]:(list_push $0 $1)
 fn pp_pieces_append([PSToken] [PSToken])->[PSToken]:(fold $1 $0 @pp_piece_push)
 fn pp_piece_at_step([PSToken] I [PSToken])->[PSToken]:(match (list_get $2 $1) ((_) $0) ((v) (list_push $0 v)))
@@ -1455,18 +1460,24 @@ fn pp_paste_one(S)->R<S,PSToken>:
   (match (@lex $0)
     ((e) (err e))
     ((tokens) (if (!= (list_len tokens) 2) (err "token pasting does not form one preprocessing token")
-      (ok (tup (@pp_tok_spelling (get_or tokens 0 (@tok 0 "" 0))) false)))))
+      (ok (tup (@pp_tok_spelling (get_or tokens 0 (@tok 0 "" 0))) false false)))))
+fn pp_piece_relead_step([PSToken] I PSToken B)->[PSToken]:
+  (list_push $0 (if (== $1 0) (tup (.0 $2) (.1 $2) $3) $2))
+fn pp_piece_relead([PSToken] B)->[PSToken]:
+  (foldi $0 (list_new PSToken) @pp_piece_relead_step $1)
 fn pp_paste([PSToken] [PSToken])->(+ S [PSToken]):
   (if (| (== (list_len $0) 0) (== (list_len $1) 0)) (err (+ S [PSToken]) "missing token pasting operand")
-    (let ((left (get_or $0 (ssub (list_len $0) 1) (tup "" true))) (right (get_or $1 0 (tup "" true)))
+    (let ((left (get_or $0 (ssub (list_len $0) 1) (tup "" true false))) (right (get_or $1 0 (tup "" true false)))
           (base (@pp_pieces_pop $0)) (tail (@pp_pieces_tail $1)))
-      (if (.1 left) (ok (@pp_pieces_append base $1))
+      (if (.1 left) (ok (@pp_pieces_append base (@pp_piece_relead $1 (.2 left))))
         (if (.1 right) (ok $0)
           (match (@pp_paste_one (str_concat (.0 left) (.0 right)))
             ((e) (err e))
-            ((pasted) (ok (@pp_pieces_append (list_push base pasted) tail))))))))
+            ((pasted) (ok (@pp_pieces_append (list_push base (tup (.0 pasted) false (.2 left))) tail))))))))
 fn pp_nonmarker(PSToken)->B:(! (.1 $0))
-fn pp_piece_join_step(S PSToken)->S:(if (== $0 "") (.0 $1) (str_concat $0 (str_concat " " (.0 $1))))
+fn pp_piece_join_step(S PSToken)->S:
+  (if (== $0 "") (.0 $1)
+    (str_concat $0 (str_concat (if (.2 $1) " " "") (.0 $1))))
 fn pp_pieces_join([PSToken])->S:(fold $0 "" @pp_piece_join_step)
 fn pp_escape_from(Bytes I Bytes)->Bytes ~ (ssub (bytes_len $0) $1) ? (& (>= $1 0) (<= $1 (bytes_len $0))):
   (if (>= $1 (bytes_len $0)) $2
@@ -1488,30 +1499,29 @@ fn pp_stringize(S)->R<S,S>:
 fn pp_actual_pieces(S)->(+ S [PSToken]):
   (match (@pp_pieces_source $0)
     ((e) (err e))
-    ((pieces) (ok (if (== (list_len pieces) 0) (list PSToken (tup "" true)) pieces))))
-fn pp_substitute_item([Tok] I [S] [S] [S] B B)->R<S,PPItem> eff(diverge):
+    ((pieces) (ok (if (== (list_len pieces) 0) (list PSToken (tup "" true false)) pieces))))
+fn pp_substitute_item([Tok] I [S] [S] [S] B B B)->R<S,PPItem> eff(diverge):
   (let ((t (get_or $0 $1 (@tok 0 "" 0))) (next (get_or $0 (sadd $1 1) (@tok 0 "" 0))))
     (if (& $5 (== (@tt t) "#"))
       (let ((p (if (== (@tk next) 1) (@pp_param_at $2 (@tt next) 0) -1)))
         (if (< p 0) (err "'#' is not followed by a macro parameter")
-          (match (@pp_stringize (get_or $3 p ""))
-            ((e) (err e))
-            ((text) (ok (tup (sadd $1 2) (list PSToken (tup text false))))))))
+          (let ((text (@pp_stringize (get_or $3 p ""))?))
+            (ok (tup (sadd $1 2) (list PSToken (tup text false $7)))))))
       (let ((p (if (== (@tk t) 1) (@pp_param_at $2 (@tt t) 0) -1)))
-        (if (>= p 0)
+        (if (< p 0)
+          (ok (tup (sadd $1 1) (list PSToken (tup (@pp_tok_spelling t) false $7))))
           (let ((source (get_or (if (| $6 (== (@tt next) "##")) $3 $4) p "")))
-            (match (@pp_actual_pieces source)
-              ((e) (err e))
-              ((pieces) (ok (tup (sadd $1 1) pieces)))))
-          (ok (tup (sadd $1 1) (list PSToken (tup (@pp_tok_spelling t) false))))))))
+            (let ((pieces (@pp_actual_pieces source)?))
+              (ok (tup (sadd $1 1) (@pp_piece_relead pieces $7)))))))))
 fn pp_substitute_tokens([Tok] Bytes I [PSToken] B [S] [S] [S] B)->(+ S [PSToken]) eff(diverge) ~ (ssub (list_len $0) $2) ? (& (>= $2 0) (<= $2 (list_len $0))):
-  (let ((t (get_or $0 $2 (@tok 0 "" 0))))
+  (let ((t (get_or $0 $2 (@tok 0 "" 0)))
+        (prior (if (== $2 0) 0 (@pp_token_end (get_or $0 (ssub $2 1) (@tok 0 "" 0))))))
     (if (| (>= $2 (list_len $0)) (== (@tk t) 0))
       (if $4 (err (+ S [PSToken]) "token pasting has no right operand") (ok $3))
       (if (== (@tt t) "##")
         (if (| $4 (== (list_len $3) 0)) (err (+ S [PSToken]) "token pasting has no left operand")
           (@pp_substitute_tokens $0 $1 (sadd $2 1) $3 true $5 $6 $7 $8))
-        (match (@pp_substitute_item $0 $2 $5 $6 $7 $8 $4)
+        (match (@pp_substitute_item $0 $2 $5 $6 $7 $8 $4 (> (@tp t) prior))
           ((e) (err e))
           ((item) (match (if $4 (@pp_paste $3 (.1 item)) (ok (+ S [PSToken]) (@pp_pieces_append $3 (.1 item))))
             ((e) (err e))
@@ -1790,11 +1800,24 @@ fn pp_conditional_step([Tok] Bytes I [PMacro] [PCond])->R<S,PCondStep> eff(diver
               (ok (tup next end (@pp_cond_pop $4))))))
         (_ (err "unknown conditional directive")))))
 type PPDirective = (* I I [PCond] PState)
+type PIncludeAt = (* S I I B)
+fn pp_include_macro_form(S [PMacro])->R<S,PInclude> eff(diverge):
+  (let ((body (@pp_macro_source $0 $1 (list_new S))?) (tokens (@lex body)?))
+    (@pp_include_at tokens (str_to_bytes body) 0))
+fn pp_include_any_at([Tok] Bytes I I [PMacro])->R<S,PIncludeAt> eff(diverge):
+  (let ((h (get_or $0 $2 (@tok 0 "" 0))))
+    (if (>= (@tp h) $3) (err "expected header name after '#include'")
+      (if (| (== (@tk h) 3) (== (@tt h) "<"))
+        (let ((spec (@pp_include_at $0 $1 $2)?))
+          (ok (tup (.0 spec) (@pp_next_line $0 $2 $3) $3 (.2 spec))))
+        (let ((spec (@pp_include_macro_form (@txt $1 (@tp h) $3) $4)?))
+          (ok (tup (.0 spec) (@pp_next_line $0 $2 $3) $3 (.2 spec)))))))
 fn pp_tokens_include([Tok] Bytes S DSearch [S] I I [PCond] PState)->R<S,PPDirective> eff(fs.read diverge):
-  (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)) (k (get_or $0 (sadd $5 1) (@tok 0 "" 0))))
-    (match (@pp_include_at $0 $1 (sadd n 1))
+  (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)) (k (get_or $0 (sadd $5 1) (@tok 0 "" 0)))
+        (end (@line_end $1 (@pp_token_end k))))
+    (match (@pp_include_any_at $0 $1 (sadd n 1) end (.1 $8))
       ((e) (err e))
-      ((spec) (match (@dep_find_from (.1 (@dep_request (.0 spec) (.2 spec) (@driver_dir $2) $3)) 0)
+      ((spec) (match (@dep_find_from (.1 (@dep_request (.0 spec) (.3 spec) (@driver_dir $2) $3)) 0)
         ((_) (err (str_concat "'" (str_concat (.0 spec) "' file not found"))))
         ((candidate) (match (fs_read (.0 candidate))
           ((_) (err (str_concat "'" (str_concat (.0 candidate) "' file not found"))))
@@ -1802,11 +1825,25 @@ fn pp_tokens_include([Tok] Bytes S DSearch [S] I I [PCond] PState)->R<S,PPDirect
             ((_) (err (str_concat "input is not UTF-8: " (.0 candidate))))
             ((src) (match (@pp_expand_with (.0 candidate) src $3 $4 (.1 $8))
               ((e) (err e))
-              ((expanded) (let ((after (@pp_next_line $0 (sadd $5 3) (.1 spec))) (end (@line_end $1 (.1 spec))))
-                (let ((next (@pp_next_line $0 after end)))
-                  (if (< after next) (err "extra tokens after '#include'")
-                    (ok (tup next end $7
-                      (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat (.0 expanded) "\n")))) (.1 expanded))))))))))))))))))
+              ((expanded) (ok (tup (.1 spec) (.2 spec) $7
+                (tup (str_concat (.0 $8) (str_concat (@txt $1 $6 (@tp t)) (str_concat "\n" (str_concat (.0 expanded) "\n")))) (.1 expanded)))))))))))))))
+test preprocess_macro_include_forms eff(diverge):
+  (let ((macros (list PMacro
+    (tup "Q" " \"value.h\"\n" (list_new S) false)
+    (tup "A" " <two words.h>\n" (list_new S) false)
+    (tup "F" " <x>\n" (list S "x") true)
+    (tup "S" " #x\n" (list S "x") true)
+    (tup "E" "\n" (list_new S) false)
+    (tup "X" " \"value.h\" 1\n" (list_new S) false)
+    (tup "B" " value.h\n" (list_new S) false))))
+    (do
+      (assert (match (@pp_include_macro_form "Q" macros) ((_) false) ((s) (& (== (.0 s) "value.h") (! (.2 s))))))
+      (assert (match (@pp_include_macro_form "A" macros) ((_) false) ((s) (& (== (.0 s) "two words.h") (.2 s)))))
+      (assert (match (@pp_include_macro_form "F(value.h)" macros) ((_) false) ((s) (& (== (.0 s) "value.h") (.2 s)))))
+      (assert (match (@pp_include_macro_form "S(value.h)" macros) ((_) false) ((s) (& (== (.0 s) "value.h") (! (.2 s))))))
+      (assert (match (@pp_include_macro_form "E" macros) ((e) (@has e "only literal")) ((_) false)))
+      (assert (match (@pp_include_macro_form "X" macros) ((_) false) ((s) (& (== (.0 s) "value.h") (! (.2 s))))))
+      (assert (match (@pp_include_macro_form "B" macros) ((e) (@has e "only literal")) ((_) false)))))
 fn pp_tokens_directive([Tok] Bytes S DSearch [S] I I [PCond] PState)->R<S,PPDirective> eff(fs.read diverge):
   (let ((t (get_or $0 $5 (@tok 0 "" 0))) (n (sadd $5 1)) (k (get_or $0 (sadd $5 1) (@tok 0 "" 0))))
     (if (@dep_conditional (@tt k))
