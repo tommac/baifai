@@ -11,7 +11,7 @@ int strcmp(char *a, char *b);
 #define LINE_13 "predefined_macros_generated.h"
 #define GENERATED_HEADER CAT(LINE_, __LINE__)
 #include GENERATED_HEADER
-int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0;
+int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0; __INTMAX_TYPE__ im = __INTMAX_C(0); __UINTMAX_TYPE__ um = __UINTMAX_C(0);
   puts(__FILE__);
   if (__LINE__ != 16) return 1;
   if (OUTER != 17) return 2;
@@ -47,6 +47,12 @@ __LINE__) != -1) return 5;
 #if __INTPTR_WIDTH__ != 64 || __UINTPTR_WIDTH__ != 64 || __SIZE_WIDTH__ != 64 || __PTRDIFF_WIDTH__ != 64
 #error sized integer width macros are wrong
 #endif
+#if __INTMAX_C(7) != 7L || __UINTMAX_C(9) != 9UL || __INTMAX_MAX__ != 9223372036854775807L || __UINTMAX_MAX__ != 18446744073709551615UL
+#error widest integer value macros are wrong
+#endif
+#if __INTMAX_WIDTH__ != 64 || __UINTMAX_WIDTH__ != 64
+#error widest integer width macros are wrong
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
@@ -55,7 +61,8 @@ __LINE__) != -1) return 5;
   if (strcmp(STR(__FILE__), "__FILE__") != 0) return 11;
 #define __FILE__ "replacement.c"
   if (strcmp(__FILE__, "replacement.c") != 0) return 12;
+  if (strcmp(__INTMAX_FMTd__, "ld") != 0 || strcmp(__INTMAX_FMTi__, "li") != 0 || strcmp(__UINTMAX_FMTX__, "lX") != 0 || strcmp(__UINTMAX_FMTo__, "lo") != 0 || strcmp(__UINTMAX_FMTu__, "lu") != 0 || strcmp(__UINTMAX_FMTx__, "lx") != 0) return 13;
   puts(predefined_header_file());
   puts(predefined_generated_file());
-  return ip + up + size + diff + 42;
+  return ip + up + size + diff + im + um + 42;
 }

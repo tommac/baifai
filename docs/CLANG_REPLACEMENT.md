@@ -201,9 +201,12 @@ undefined and the fixtures check their absence. `__INTPTR_TYPE__` and
 `UL`, and all four corresponding `WIDTH` macros are `64`. Signed maxima and
 widths are derived from the same target layout as the fundamental limits. The
 fixtures also compile declarations using these aliases, including Clang's
-canonical `long int` and `long unsigned int` specifier orders. Macros for other
-targets and the remaining integer-alias, format, and
-floating-point limits remain pending.
+canonical `long int` and `long unsigned int` specifier orders. The widest
+integer aliases use those same spellings, 64-bit widths, and `L` / `UL` maxima.
+`__INTMAX_C` and `__UINTMAX_C` paste those suffixes onto their arguments; the
+corresponding `C_SUFFIX` and signed / unsigned `FMT` string macros preserve the
+oracle's exact replacement tokens. Macros for other targets and the remaining
+integer-alias, format, and floating-point limits remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

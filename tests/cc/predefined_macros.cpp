@@ -31,4 +31,10 @@
 #if __INTPTR_WIDTH__ != 64 || __UINTPTR_WIDTH__ != 64 || __SIZE_WIDTH__ != 64 || __PTRDIFF_WIDTH__ != 64
 #error C++ sized integer width macros are wrong
 #endif
-int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + 40;}
+#if __INTMAX_C(7) != 7L || __UINTMAX_C(9) != 9UL || __INTMAX_MAX__ != 9223372036854775807L || __UINTMAX_MAX__ != 18446744073709551615UL
+#error C++ widest integer value macros are wrong
+#endif
+#if __INTMAX_WIDTH__ != 64 || __UINTMAX_WIDTH__ != 64
+#error C++ widest integer width macros are wrong
+#endif
+int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + 40;}
