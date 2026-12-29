@@ -288,9 +288,16 @@ IEEE FP16 arguments and format, NEON with `0xE` floating-point capability,
 AAPCS64, and four-byte minimal enums and `wchar_t`. Exact expansion tests retain
 the character literal and `0xE` hexadecimal tokens. Big-endian, 32-bit ARM,
 other code models, 32-bit calling conventions, DSP, MVE, and SVE variants remain
-undefined. Apple compiler-version, OS deployment-version, ACLE-version, and
-further optional ARM feature families remain pending rather than inferred from
-these baseline definitions.
+undefined. Twenty-three advanced definitions cover AES, BTI, complex arithmetic,
+CRC32, combined crypto, directed rounding, dot products, three FP16 arithmetic
+families, FRINT, JCVT, LDREX as exact token `0xF`, numeric max / min, pointer
+authentication, QRDMX, RCPC, SHA2 / SHA3 / SHA512, the NEON SVE bridge, and ZA /
+ZT0 state. Sixteen queried BF16, SVE2, SM4, integer / floating matrix, LS64,
+MOPS, CSSC, SME, and default-PAUTH / BTI variants remain undefined. The SVE
+bridge and streaming-state indicators therefore intentionally coexist with the
+absence of SVE and SME feature indicators. Apple compiler-version, OS
+deployment-version, ACLE-version, and command-line-selectable target feature
+variants remain pending rather than inferred from these fixed defaults.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

@@ -160,6 +160,12 @@
 #if defined(__AARCH64EB__) || defined(__arm__) || defined(__arm) || defined(__AARCH64_CMODEL_TINY__) || defined(__AARCH64_CMODEL_LARGE__) || defined(__ARM_ARCH_ISA_ARM) || defined(__ARM_ARCH_ISA_THUMB) || defined(__ARM_PCS_VFP) || defined(__ARM_EABI__) || defined(__ARM_FEATURE_DSP) || defined(__ARM_FEATURE_MVE) || defined(__ARM_FEATURE_SVE)
 #error incompatible C++ ARM target variant macros must remain undefined
 #endif
+#if __ARM_FEATURE_AES != 1 || __ARM_FEATURE_BTI != 1 || __ARM_FEATURE_COMPLEX != 1 || __ARM_FEATURE_CRC32 != 1 || __ARM_FEATURE_CRYPTO != 1 || __ARM_FEATURE_DIRECTED_ROUNDING != 1 || __ARM_FEATURE_DOTPROD != 1 || __ARM_FEATURE_FP16_FML != 1 || __ARM_FEATURE_FP16_SCALAR_ARITHMETIC != 1 || __ARM_FEATURE_FP16_VECTOR_ARITHMETIC != 1 || __ARM_FEATURE_FRINT != 1 || __ARM_FEATURE_JCVT != 1 || __ARM_FEATURE_LDREX != 0xF || __ARM_FEATURE_NUMERIC_MAXMIN != 1 || __ARM_FEATURE_PAUTH != 1 || __ARM_FEATURE_QRDMX != 1 || __ARM_FEATURE_RCPC != 1 || __ARM_FEATURE_SHA2 != 1 || __ARM_FEATURE_SHA3 != 1 || __ARM_FEATURE_SHA512 != 1 || __ARM_NEON_SVE_BRIDGE != 1 || __ARM_STATE_ZA != 1 || __ARM_STATE_ZT0 != 1
+#error C++ advanced ARM feature and state macros are wrong
+#endif
+#if defined(__ARM_FEATURE_BF16) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SVE_BITS) || defined(__ARM_FEATURE_SM4) || defined(__ARM_FEATURE_I8MM) || defined(__ARM_FEATURE_MATMUL_INT8) || defined(__ARM_FEATURE_F32MM) || defined(__ARM_FEATURE_F64MM) || defined(__ARM_FEATURE_LS64) || defined(__ARM_FEATURE_MOPS) || defined(__ARM_FEATURE_CSSC) || defined(__ARM_FEATURE_SME) || defined(__ARM_FEATURE_SME2) || defined(__ARM_FEATURE_PAUTH_LR) || defined(__ARM_FEATURE_PAC_DEFAULT) || defined(__ARM_FEATURE_BTI_DEFAULT)
+#error unsupported C++ advanced ARM feature macros must remain undefined
+#endif
 #if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256
 #error GNU C++ compatibility predefined macros are wrong
 #endif
