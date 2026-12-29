@@ -248,9 +248,13 @@ quiet-NaN support, and exact `MAX`, `MIN`, `EPSILON`, `DENORM_MIN`, and
 cover six memory orders with values `0` through `5`, all ten `CLANG_ATOMIC` and
 ten `GCC_ATOMIC` lock-free queries with value `2`, and
 `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` as `1`. The queried HLE, 128-bit, `char8_t`,
-and floating-point lock-free extension variants remain undefined. Other target,
-integer-alias, format, floating-point, compare-and-swap,
-compiler-identification, and C++ feature-test macros remain pending.
+and floating-point lock-free extension variants remain undefined. Five
+`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_n` macros cover widths 1, 2, 4, 8, and 16
+with value `1`; the unsuffixed and 32-byte variants remain undefined. All six
+`float`, `double`, and `long double` `HAS_INFINITY` and `HAS_QUIET_NAN` macros
+expand to `1`, while the queried `FLT128` variants remain undefined. Other
+target, integer-alias, format, floating-point, compiler-identification, and C++
+feature-test macros remain pending.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and

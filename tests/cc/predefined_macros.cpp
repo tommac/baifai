@@ -97,6 +97,15 @@
 #if defined(__ATOMIC_HLE_ACQUIRE) || defined(__ATOMIC_HLE_RELEASE) || defined(__CLANG_ATOMIC_INT128_LOCK_FREE) || defined(__GCC_ATOMIC_INT128_LOCK_FREE) || defined(__CLANG_ATOMIC_CHAR8_T_LOCK_FREE) || defined(__GCC_ATOMIC_CHAR8_T_LOCK_FREE) || defined(__CLANG_ATOMIC_FLOAT_LOCK_FREE) || defined(__CLANG_ATOMIC_DOUBLE_LOCK_FREE) || defined(__CLANG_ATOMIC_LONG_DOUBLE_LOCK_FREE)
 #error C++ unsupported atomic extension macros must remain undefined
 #endif
+#if __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 != 1 || __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 != 1
+#error C++ compare-and-swap capability macros are wrong
+#endif
+#if __FLT_HAS_INFINITY__ != 1 || __FLT_HAS_QUIET_NAN__ != 1 || __DBL_HAS_INFINITY__ != 1 || __DBL_HAS_QUIET_NAN__ != 1 || __LDBL_HAS_INFINITY__ != 1 || __LDBL_HAS_QUIET_NAN__ != 1
+#error C++ floating special-value capability macros are wrong
+#endif
+#if defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_32) || defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP) || defined(__FLT128_HAS_INFINITY__) || defined(__FLT128_HAS_QUIET_NAN__)
+#error C++ unsupported capability macros must remain undefined
+#endif
 #if __FLT16_MANT_DIG__ != 11 || __FLT16_DIG__ != 3 || __FLT16_DECIMAL_DIG__ != 5 || __FLT16_MIN_EXP__ != (-13) || __FLT16_MIN_10_EXP__ != (-4) || __FLT16_MAX_EXP__ != 16 || __FLT16_MAX_10_EXP__ != 4 || __FLT16_HAS_DENORM__ != 1 || __FLT16_HAS_INFINITY__ != 1 || __FLT16_HAS_QUIET_NAN__ != 1
 #error C++ half-precision characteristic macros are wrong
 #endif
