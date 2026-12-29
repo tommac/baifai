@@ -406,7 +406,28 @@ fn fields(P [Field])->PF eff(diverge):
           (if (!= (@ck p) 1) (tup (@perr p "expected field name") $1)
             (let ((name (@ct p)) (a (@array_count (@adv p))) (q (@eat (.0 a) ";")))
               (@fields q (list_push $1 (tup name (.1 tr) (.1 a))))))))))
-fn adddecl(G Decl)->G:(tup (.0 $0) (list_push (.1 $0) $1) (.2 $0))
+fn params_same([Param] [Param] I)->B eff(diverge):
+  (if (>= $2 (list_len $0)) (== (list_len $0) (list_len $1))
+    (if (>= $2 (list_len $1)) false
+      (if (== (.1 (get_or $0 $2 (tup "" (@ty 0)))) (.1 (get_or $1 $2 (tup "" (@ty 0)))))
+        (@params_same $0 $1 (sadd $2 1)) false)))
+fn function_redefined_from([Decl] S [Param] S I)->B eff(diverge):
+  (if (>= $4 (list_len $0)) false
+    (match (get_or $0 $4 (DRecord "" false (list_new Field) ""))
+      ((DFunc n t ps body space)
+        (if (& (>= body 0) (& (== n $1) (& (== space $3) (@params_same ps $2 0)))) true
+          (@function_redefined_from $0 $1 $2 $3 (sadd $4 1))))
+      ((DGlobal n t init count space) (@function_redefined_from $0 $1 $2 $3 (sadd $4 1)))
+      ((DRecord n c fs space) (@function_redefined_from $0 $1 $2 $3 (sadd $4 1)))))
+fn append_decl(G Decl)->G:(tup (.0 $0) (list_push (.1 $0) $1) (.2 $0))
+fn adddecl(G Decl)->G eff(diverge):
+  (match $1
+    ((DFunc n t ps body space)
+      (if (& (>= body 0) (@function_redefined_from (.1 $0) n ps space 0))
+        (tup (@perr (.0 $0) (str_concat "redefinition of function '" (str_concat n "'"))) (.1 $0) (.2 $0))
+        (@append_decl $0 $1)))
+    ((DGlobal n t init count space) (@append_decl $0 $1))
+    ((DRecord n c fs space) (@append_decl $0 $1)))
 fn record_decl(G S)->G eff(diverge):
   (let ((p (.0 $0)) (isclass (== (@ct p) "class")) (n (@adv p)))
     (if (!= (@ck n) 1) (tup (@perr n "expected record name") (.1 $0) (.2 $0))
@@ -599,10 +620,21 @@ fn expr_type(CG I)->Ty eff(diverge):
     ((Num n k) (@ty k)) ((Lit s) (@ptrto (@ty 3))) ((Char c) (@ty 1)) ((Name s) (@name_type $0 s))
     ((Un op a) (@un_type $0 op a)) ((Bin op a b) (@bin_type $0 op a b)) ((Call f xs) (@call_type $0 f xs))
     ((Member a s arrow) (@member_expr_type $0 (@expr_type $0 a) s)) (Bad (@ty 1)))
+fn find_scope_local_from([Sym] S I)->I eff(diverge):
+  (if (< $2 0) -1
+    (let ((s (get_or $0 $2 (tup "" (@ty 0) 0 0 "" 0))))
+      (if (== (.3 s) -1) -1
+        (if (== (.0 s) $1) $2 (@find_scope_local_from $0 $1 (ssub $2 1))))))
+fn find_scope_local(CG S)->I eff(diverge):(@find_scope_local_from (@syms $0) $1 (ssub (list_len (@syms $0)) 1))
+fn scope_enter(CG)->CG:
+  (let ((e (.3 $0)))
+    (@setenv $0 (@env_syms e (list_push (.0 e) (tup "" (@ty 0) 0 -1 "" 0)))))
 fn bind(CG S Ty I)->CG eff(diverge):
-  (let ((size (smul (@type_size (.0 $0) $2 (@ns $0)) (if (== $3 0) 1 $3))) (e (.3 $0))
-        (off (@align_up (sadd (.2 e) size) 8)))
-    (@setenv $0 (tup (list_push (.0 e) (tup $1 $2 off 0 (.1 e) $3)) (.1 e) off (.3 e) (.4 e) (.5 e) (.6 e))))
+  (if (>= (@find_scope_local $0 $1) 0)
+    (@seterr $0 (str_concat "redefinition of local '" (str_concat $1 "'")))
+    (let ((size (smul (@type_size (.0 $0) $2 (@ns $0)) (if (== $3 0) 1 $3))) (e (.3 $0))
+          (off (@align_up (sadd (.2 e) size) 8)))
+      (@setenv $0 (tup (list_push (.0 e) (tup $1 $2 off 0 (.1 e) $3)) (.1 e) off (.3 e) (.4 e) (.5 e) (.6 e)))))
 fn take_sym_step([Sym] I [Sym])->[Sym]:(match (list_get $2 $1) ((_) $0) ((s) (list_push $0 s)))
 fn take_syms([Sym] I)->[Sym]:(fold (range 0 $1) (list_new Sym) @take_sym_step $0)
 
@@ -776,13 +808,14 @@ fn gen_expr(CG I)->CG eff(diverge):
 fn gen_stmts(CG [I] I)->CG eff(diverge):
   (if (>= $2 (list_len $1)) $0 (@gen_stmts (@gen_stmt $0 (get_or $1 $2 0)) $1 (sadd $2 1)))
 fn gen_block(CG [I])->CG eff(diverge):
-  (let ((n (list_len (@syms $0))) (r (@gen_stmts $0 $1 0)))
+  (let ((n (list_len (@syms $0))) (entered (@scope_enter $0)) (r (@gen_stmts entered $1 0)))
     (@setenv r (@env_syms (.3 r) (@take_syms (@syms r) n))))
 fn gen_decl_stmt(CG S Ty I I)->CG eff(diverge):
   (let ((b (@bind $0 $1 $2 $4)))
-    (if (< $3 0) b
-      (let ((off (.2 (@sym_at b (@find_local b $1)))) (v (@gen_expr b $3)))
-        (@store_ty (@frame_addr (@line v "mov x1, x0") off) $2))))
+    (if (!= (.6 b) "") b
+      (if (< $3 0) b
+        (let ((off (.2 (@sym_at b (@find_local b $1)))) (v (@gen_expr b $3)))
+          (@store_ty (@frame_addr (@line v "mov x1, x0") off) $2)))))
 fn gen_if(CG I I I)->CG eff(diverge):
   (let ((a (@label $0)) (b (@label (.0 a))) (els (.1 a)) (end (.1 b)))
     (let ((c (@gen_expr (.0 b) $1)) (p (@emit_lines c (list S "cmp x0, #0" (str_concat "b.eq " (@ln els))))))
@@ -796,11 +829,18 @@ fn gen_while(CG I I)->CG eff(diverge):
         (@setenv (@emit_label (@line body (str_concat "b " (@ln begin))) end) (@env_labels (.3 body) (.3 old) (.4 old) (.5 old))))))
 fn gen_for(CG I I I I)->CG eff(diverge):
   (let ((a (@label $0)) (b (@label (.0 a))) (d (@label (.0 b))) (start (.1 a)) (post (.1 b)) (end (.1 d)) (old (.3 $0)) (n (list_len (@syms $0))))
-    (let ((init (@gen_stmt (.0 d) $1)) (head (@emit_label init start)))
+    (let ((init (@gen_stmt (@scope_enter (.0 d)) $1)) (head (@emit_label init start)))
       (let ((c (if (>= $2 0) (@gen_expr head $2) head)) (q (if (>= $2 0) (@emit_lines c (list S "cmp x0, #0" (str_concat "b.eq " (@ln end)))) c)))
         (let ((body (@gen_stmt (@setenv q (@env_labels (.3 q) end post (.5 (.3 q)))) $4)) (after (@emit_label body post)))
           (let ((step (if (>= $3 0) (@gen_expr after $3) after)) (done (@emit_label (@line step (str_concat "b " (@ln start))) end)))
             (@setenv done (@env_syms (@env_labels (.3 done) (.3 old) (.4 old) (.5 old)) (@take_syms (@syms done) n))))))))
+fn gen_function_body(CG I)->CG eff(diverge):
+  (match (get_or (.2 $0) $1 SBad)
+    (SBad (@gen_stmt $0 $1)) (SEmpty (@gen_stmt $0 $1))
+    ((SExpr e) (@gen_stmt $0 $1)) ((SRet e) (@gen_stmt $0 $1)) (SRetVoid (@gen_stmt $0 $1))
+    ((SBlock xs) (@gen_stmts $0 xs 0)) ((SIf c a b) (@gen_stmt $0 $1))
+    ((SWhile c b) (@gen_stmt $0 $1)) ((SFor init c post b) (@gen_stmt $0 $1))
+    ((SDecl n t init count) (@gen_stmt $0 $1)) (SBreak (@gen_stmt $0 $1)) (SContinue (@gen_stmt $0 $1)))
 fn gen_stmt(CG I)->CG eff(diverge):
   (if (!= (.6 $0) "") $0
     (match (get_or (.2 $0) $1 SBad)
@@ -823,10 +863,21 @@ fn set_out(CG S)->CG:(tup (.0 $0) (.1 $0) (.2 $0) (.3 $0) $1 (.5 $0) (.6 $0) (.7
 fn gen_function(CG S Ty [Param] I S)->CG eff(diverge):
   (let ((r (@label $0)) (ret (.1 r)) (all (.4 $0)) (old (.3 $0)))
     (let ((base (@set_out (@setenv (.0 r) (@env0 $5 ret $2)) "")) (bound (@bind_params base $3 0)) (entered (@emit_params bound $3 0)))
-      (let ((body (@gen_stmt entered $4)) (frame (@align_up (.2 (.3 body)) 16)) (code (.4 body)))
+      (let ((body (@gen_function_body entered $4)) (frame (@align_up (.2 (.3 body)) 16)) (code (.4 body)))
         (let ((head (str_concat "\n.text\n.globl " (str_concat (@func_label $1 $5 $3 (@cxx body)) (str_concat "\n" (str_concat (@func_label $1 $5 $3 (@cxx body)) ":\n  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n"))))))
           (let ((pro (if (> frame 0) (str_concat head (@frame_alloc frame)) head)))
             (@setenv (@out (@set_out body all) (str_concat pro (str_concat code (str_concat "  mov w0, #0\n" (str_concat (@ln ret) ":\n  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n"))))) old))))))
+test declaration_scope_rules eff(diverge):(do
+  (assert (@fails "int f(){return 1;}int f(){return 2;}int main(){return 0;}" false "redefinition"))
+  (assert (@fails "int main(){int a=1;int a=2;return a;}" false "redefinition"))
+  (assert (@fails "int f(int a){int a=2;return a;}int main(){return 0;}" false "redefinition"))
+  (assert (@fails "int f(int a,int a){return a;}int main(){return 0;}" false "redefinition"))
+  (assert (@compiles "int f();int f();int f(){return 1;}int f();int main(){return f();}" false ".text"))
+  (assert (@compiles "int f(int x);int f(int y){return y;}int main(){return f(1);}" false ".text"))
+  (assert (@compiles "int f(int x){return x;}int f(long x){return x+1;}int main(){return f(1)+f(1L);}" true ".text"))
+  (assert (@compiles "int main(){int a=1;{int a=2;if(a!=2)return 1;}return a;}" false ".text"))
+  (assert (@compiles "int main(){int a=1;for(int a=0;a<1;a++){}return a;}" false ".text"))
+  (assert (@compiles "int main(){for(int a=0;a<1;a++){}int a=2;return a;}" false ".text")))
 
 
 fn const_int([Exp] I)->R<S,I> eff(diverge):

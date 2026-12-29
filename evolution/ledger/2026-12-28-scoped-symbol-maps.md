@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| C declaration and scope checks | Lexical lookup and same-scope duplicate detection need different searches. Encoding scope boundaries as sentinel symbols works but puts an invariant in an otherwise ordinary symbol list. | Provide a scoped-symbol-map abstraction with distinct `lookup_all` and `lookup_current` operations and scope entry/restoration that cannot confuse a boundary with a binding. Acceptance test: duplicate parameters and same-block declarations fail, outer names remain visible, inner-block and `for` declarations may shadow them, and leaving a scope restores the exact prior map. | proposal unsigned and unimplemented; signed population unchanged |

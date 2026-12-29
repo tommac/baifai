@@ -75,8 +75,9 @@ VALID = [
     "large_frame_variations.c",
     "unsigned_long.c",
     "numeric_literal_variations.c",
+    "scope_variations.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c"]
 
 
 def execute(args, timeout=120, cwd=ROOT):

@@ -103,6 +103,7 @@ def main():
         ("large_frame_variations.c", False, 42, None),
         ("unsigned_long.c", False, 5, None),
         ("numeric_literal_variations.c", False, 42, None),
+        ("scope_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
@@ -117,7 +118,7 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"
