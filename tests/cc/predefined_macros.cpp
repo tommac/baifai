@@ -46,4 +46,13 @@
 #if defined(__SIG_ATOMIC_TYPE__)
 #error C++ SIG_ATOMIC_TYPE must remain undefined
 #endif
-int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + 40;}
+#if __INT_LEAST8_MAX__ != 127 || __INT_LEAST16_MAX__ != 32767 || __INT_LEAST32_MAX__ != 2147483647 || __INT_LEAST64_MAX__ != 9223372036854775807LL || __UINT_LEAST8_MAX__ != 255 || __UINT_LEAST16_MAX__ != 65535 || __UINT_LEAST32_MAX__ != 4294967295U || __UINT_LEAST64_MAX__ != 18446744073709551615ULL
+#error C++ least-width maximum macros are wrong
+#endif
+#if __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || __INT_LEAST32_WIDTH__ != 32 || __INT_LEAST64_WIDTH__ != 64
+#error C++ signed least-width macros are wrong
+#endif
+#if defined(__UINT_LEAST8_WIDTH__) || defined(__UINT_LEAST16_WIDTH__) || defined(__UINT_LEAST32_WIDTH__) || defined(__UINT_LEAST64_WIDTH__)
+#error C++ unsigned least-width WIDTH macros must remain undefined
+#endif
+int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; __INT_LEAST8_TYPE__ l8=0; __INT_LEAST16_TYPE__ l16=0; __INT_LEAST32_TYPE__ l32=0; __INT_LEAST64_TYPE__ l64=0; __UINT_LEAST8_TYPE__ u8=0; __UINT_LEAST16_TYPE__ u16=0; __UINT_LEAST32_TYPE__ u32=0; __UINT_LEAST64_TYPE__ u64=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + 40;}

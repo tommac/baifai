@@ -11,7 +11,7 @@ int strcmp(char *a, char *b);
 #define LINE_13 "predefined_macros_generated.h"
 #define GENERATED_HEADER CAT(LINE_, __LINE__)
 #include GENERATED_HEADER
-int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0; __INTMAX_TYPE__ im = __INTMAX_C(0); __UINTMAX_TYPE__ um = __UINTMAX_C(0); __WCHAR_TYPE__ wc = 0; __WINT_TYPE__ wi = 0; __CHAR16_TYPE__ c16 = 0; __CHAR32_TYPE__ c32 = 0;
+int main() { __INTPTR_TYPE__ ip = 0; __UINTPTR_TYPE__ up = 0; __SIZE_TYPE__ size = 0; __PTRDIFF_TYPE__ diff = 0; __INTMAX_TYPE__ im = __INTMAX_C(0); __UINTMAX_TYPE__ um = __UINTMAX_C(0); __WCHAR_TYPE__ wc = 0; __WINT_TYPE__ wi = 0; __CHAR16_TYPE__ c16 = 0; __CHAR32_TYPE__ c32 = 0; __INT_LEAST8_TYPE__ l8 = 0; __INT_LEAST16_TYPE__ l16 = 0; __INT_LEAST32_TYPE__ l32 = 0; __INT_LEAST64_TYPE__ l64 = 0; __UINT_LEAST8_TYPE__ u8 = 0; __UINT_LEAST16_TYPE__ u16 = 0; __UINT_LEAST32_TYPE__ u32 = 0; __UINT_LEAST64_TYPE__ u64 = 0;
   puts(__FILE__);
   if (__LINE__ != 16) return 1;
   if (OUTER != 17) return 2;
@@ -62,6 +62,15 @@ __LINE__) != -1) return 5;
 #if defined(__SIG_ATOMIC_TYPE__)
 #error SIG_ATOMIC_TYPE must remain undefined
 #endif
+#if __INT_LEAST8_MAX__ != 127 || __INT_LEAST16_MAX__ != 32767 || __INT_LEAST32_MAX__ != 2147483647 || __INT_LEAST64_MAX__ != 9223372036854775807LL || __UINT_LEAST8_MAX__ != 255 || __UINT_LEAST16_MAX__ != 65535 || __UINT_LEAST32_MAX__ != 4294967295U || __UINT_LEAST64_MAX__ != 18446744073709551615ULL
+#error least-width maximum macros are wrong
+#endif
+#if __INT_LEAST8_WIDTH__ != 8 || __INT_LEAST16_WIDTH__ != 16 || __INT_LEAST32_WIDTH__ != 32 || __INT_LEAST64_WIDTH__ != 64
+#error signed least-width macros are wrong
+#endif
+#if defined(__UINT_LEAST8_WIDTH__) || defined(__UINT_LEAST16_WIDTH__) || defined(__UINT_LEAST32_WIDTH__) || defined(__UINT_LEAST64_WIDTH__)
+#error unsigned least-width WIDTH macros must remain undefined
+#endif
 #undef __LINE__
   if (strcmp(STR(__LINE__), "__LINE__") != 0) return 9;
 #define __LINE__ 90
@@ -71,7 +80,9 @@ __LINE__) != -1) return 5;
 #define __FILE__ "replacement.c"
   if (strcmp(__FILE__, "replacement.c") != 0) return 12;
   if (strcmp(__INTMAX_FMTd__, "ld") != 0 || strcmp(__INTMAX_FMTi__, "li") != 0 || strcmp(__UINTMAX_FMTX__, "lX") != 0 || strcmp(__UINTMAX_FMTo__, "lo") != 0 || strcmp(__UINTMAX_FMTu__, "lu") != 0 || strcmp(__UINTMAX_FMTx__, "lx") != 0) return 13;
+  if (strcmp(__INT_LEAST8_FMTd__, "hhd") != 0 || strcmp(__INT_LEAST8_FMTi__, "hhi") != 0 || strcmp(__INT_LEAST16_FMTd__, "hd") != 0 || strcmp(__INT_LEAST16_FMTi__, "hi") != 0 || strcmp(__INT_LEAST32_FMTd__, "d") != 0 || strcmp(__INT_LEAST32_FMTi__, "i") != 0 || strcmp(__INT_LEAST64_FMTd__, "lld") != 0 || strcmp(__INT_LEAST64_FMTi__, "lli") != 0) return 14;
+  if (strcmp(__UINT_LEAST8_FMTX__, "hhX") != 0 || strcmp(__UINT_LEAST8_FMTo__, "hho") != 0 || strcmp(__UINT_LEAST8_FMTu__, "hhu") != 0 || strcmp(__UINT_LEAST8_FMTx__, "hhx") != 0 || strcmp(__UINT_LEAST16_FMTX__, "hX") != 0 || strcmp(__UINT_LEAST16_FMTo__, "ho") != 0 || strcmp(__UINT_LEAST16_FMTu__, "hu") != 0 || strcmp(__UINT_LEAST16_FMTx__, "hx") != 0 || strcmp(__UINT_LEAST32_FMTX__, "X") != 0 || strcmp(__UINT_LEAST32_FMTo__, "o") != 0 || strcmp(__UINT_LEAST32_FMTu__, "u") != 0 || strcmp(__UINT_LEAST32_FMTx__, "x") != 0 || strcmp(__UINT_LEAST64_FMTX__, "llX") != 0 || strcmp(__UINT_LEAST64_FMTo__, "llo") != 0 || strcmp(__UINT_LEAST64_FMTu__, "llu") != 0 || strcmp(__UINT_LEAST64_FMTx__, "llx") != 0) return 15;
   puts(predefined_header_file());
   puts(predefined_generated_file());
-  return ip + up + size + diff + im + um + wc + wi + c16 + c32 + 42;
+  return ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + 42;
 }
