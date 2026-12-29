@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKEFILE = ROOT / "Makefile"
 SYSTEM = f"{platform.system()}-{platform.machine()}"
 COMMAND, BACKEND = "baifai/bin/baifai", "baifai/baifai/native"
-# Goals in a folder without Rust, then goals that name a starting program although the Rust source is there.
+# Goals, then goals that name a starting program themselves.
 GOALS = ("", "rebuild", "zero", "guide", "download", "bootstrap", "start zero", "-k zero", "-i zero", "target/cli/1/ed25519.bf",
          "target/dripstone/native.bf", "target/dripstone/native")
 NAMED = ("zero BAIFAI={start}/baifai/bin/baifai", "zero CLI_SEED=./target/start/baifai/bin/baifai",
@@ -99,8 +99,6 @@ def goals(root):
     for number, goal in enumerate(GOALS + NAMED):
         folder = root / f"goal-{number}"
         prepare(folder, GOOD, record(GOOD))
-        if goal in NAMED:
-            write(folder, {"Cargo.toml": b""})
         assert make(folder, "start")[0] == 0
         words = goal.format(start=folder / "target/start").split()
         backend = words[:1] == ["target/dripstone/native"]

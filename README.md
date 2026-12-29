@@ -25,15 +25,15 @@ This repository's own [AGENTS.md](AGENTS.md) is for work on BAIFAI itself. Don't
 
 [Evolution reports](https://baifai.dev/reports/) track the cost of producing a verified program. Start with the [discovery index](docs/discovery.json), try a [transaction over a packed word](examples/packed.bfc), or [edit one instruction](docs/AGENT_FORMS.md). The [independent Prover](https://baifai.dev/prover/) must check the guest before any population change can be signed by the CLI.
 
-**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. So is the `baifai` command that agents use on a Mac with Apple silicon, with the compact `.bfc` frontend, proof engine and evolution tools. A host written in Rust supplies the initial assembler and the VM for the first build, checks the result independently, and is the command on other systems. From version 2.1.0 on, the download for a Mac with Apple silicon has the command in BAIFAI. The other downloads have the Rust command. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
+**The core compiler builds itself.** The [compiler source](compiler/compiler.bf2.json) is BAIFAI, including its parser, linker, binary codec, static checker and interpreter. So is the `baifai` command, with the compact `.bfc` frontend, proof engine and evolution tools, and the backend that turns both into programs. A build starts from the command and backend of the last release and makes them again from source. Up to version 2.2.0 a second implementation in Rust was here too; its source is at the tag [`v2.2.0`](https://github.com/tommac/baifai/tree/v2.2.0), and the checks that compare two commands build it outside the repository as the second one. [Self-hosting and verification](docs/SELF_HOSTING.md) defines the boundary and gives reproducible checks.
 
-[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that powers [baifai.dev](https://baifai.dev/). [See how it works](https://baifai.dev/webserver/) or build the [standalone Linux executables](native/linux/) with `make beacon-native` after generating the site. Both x86-64 and ARM64 run without a bytecode VM, Rust, Go or libc. The build uses a Go-hosted BAIFAI compiler, Python, Clang and LLD. The separate [VM build](native/standalone/) remains available for development and comparison.
+[**Beacon**](baifaiWbServer/) is the web server written in BAIFAI that served [baifai.dev](https://baifai.dev/) behind Nginx. The site now runs on an [Adamant](https://github.com/tommac/adamant) machine. [See how it works](https://baifai.dev/webserver/) or build the [standalone Linux executables](native/linux/) with `make beacon-native` after generating the site. Both x86-64 and ARM64 run without a bytecode VM, Rust, Go or libc. The build uses a Go-hosted BAIFAI compiler, Python, Clang and LLD. The separate [VM build](native/standalone/) remains available for development and comparison.
 
 Connect a Streamable HTTP client to `https://baifai.dev/mcp` for read-only [documentation search, fetch and resources](baifaiWbServer/MCP.md). See the [agent guide](https://baifai.dev/agents/#connect-with-mcp) or run `make wb-mcp` after the site check for local stdio.
 
 ## Download
 
-On macOS or Linux this unpacks the command, its compiler and the language guide in a folder `baifai`, and runs a first program. You need no Rust, Python or Make.
+On a Mac with Apple silicon or Linux on x86-64 this unpacks the command, its compiler and the language guide in a folder `baifai`, and runs a first program. You need no Rust, Python or Make.
 
 ```sh
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
@@ -42,22 +42,22 @@ baifai build-total baifai/hello.bfc hello.bf
 baifai run hello.bf --allow-io
 ```
 
-The [releases page](https://github.com/tommac/baifai/releases/latest) has the files for each system and their checksums. On a Mac, use the command above: macOS blocks the program after a download with a browser, because it isn't signed with an Apple certificate.
+The [releases page](https://github.com/tommac/baifai/releases/latest) has the files for each system and their checksums. For an Intel Mac or Linux on ARM64 the last version is [2.2.0](https://github.com/tommac/baifai/releases/tag/v2.2.0). On a Mac, use the command above: macOS blocks the program after a download with a browser, because it isn't signed with an Apple certificate.
 
 ## Build from source
 
-Use Rust with Cargo, Python 3.9+ and Make from the repository root. A cold build checks the archived guest against the host assembler. Use `make bootstrap` to reproduce the compiler directly from source without the seed.
+Use a Mac with Apple silicon, Python 3.9+ and Make from the repository root. No other compiler takes part.
 
 ```sh
-make
+make start
 make rebuild
 make verify
 ```
 
-- `make` creates `target/release/baifai`, the host in Rust, and `target/baifai/compiler.bf`.
-- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. On a Mac with Apple silicon it also builds `target/cli/baifai`, the [command written in BAIFAI](docs/SELF_HOSTING.md#the-command-written-in-baifai). Use that one there, and `target/release/baifai` on other systems. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
+- `make start` downloads the two programs that a build starts from into `target/start` and compares them with the digests in [toolchain/start.txt](toolchain/start.txt).
+- `make rebuild` uses BAIFAI to compile its own source twice, compares the outputs and runs the rebuilt compiler's tests. It builds `target/cli/baifai`, the [command](docs/SELF_HOSTING.md#the-command-written-in-baifai), twice as well: the second time with the first. `make zero-linux` makes the same command for Linux on x86-64. It also reconciles signed feature requests and compiles three strict feature suites with the rebuilt guest.
 - `make guide` compiles and runs every program in the [language guide](docs/GUIDE.md) and fails if it leaves out an operator. `make rebuild` includes it.
-- `make verify` also checks formatting, Clippy, the release test suite, the signed population, the upgrade from the archived compiler and equality with the rebuilt compiler.
+- `make verify` also runs the checks of the command, with planted faults that they have to find, lets the first archived compiler build today's one, and starts the OS kernel on the virtual machine.
 
 Every successful compiler rebuild [replays the benchmarks](bench/README.md#after-each-build) and compares costs with the previous run and the latest reviewed release. Read `target/bench/builds/latest.md` for the local comparison. Use `make bench-all` to require the complete suite. [BAIFAI.dev](https://baifai.dev/reports/#changes) compares the two latest reviewed builds.
 
@@ -69,7 +69,7 @@ Every successful compiler rebuild [replays the benchmarks](bench/README.md#after
 
 ## BAIFAI OS for the Raspberry Pi 3B
 
-Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. See [card image instructions](os/README.md#build-the-card-image) for `make os-card`. The Pi runs native ARM64 BAIFAI with a small assembly hardware layer and Raspberry Pi firmware. Rust and the test VM stay on the development machine. At boot, the kernel reassembles its native code twice, checks both copies and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and selection between fixed native workers. Physical boot and full on-board source compilation remain open.
+Run `make os` for the [experimental bare-metal kernel](os/README.md) and `target/baifai-os-pi3.zip`. See [card image instructions](os/README.md#build-the-card-image) for `make os-card`. The Pi runs native ARM64 BAIFAI with a small assembly hardware layer and Raspberry Pi firmware. The test VM stays on the development machine. At boot, the kernel reassembles its native code twice, checks both copies and runs the second generation. ARM64 emulation covers task failure, capability requests, transactional RAM updates and selection between fixed native workers. Physical boot and full on-board source compilation remain open.
 
 Run `make os-bench` for the [two-model benchmark](bench/os/README.md) and signature follow-up. Each build checks signed evolution requests and exercises the optional genes separately. The [OS ledger](evolution/OS_ITERATIONS.md) records new proposals.
 
@@ -90,7 +90,7 @@ Use [`baifai evolve assess`](docs/EVOLUTION.md#review-a-feature-across-models) t
 ## Work with programs
 
 ```sh
-b=target/cli/baifai # on a Mac with Apple silicon; on other systems target/release/baifai
+b=target/cli/baifai
 $b schema
 $b self-build examples/core.wire.json target/baifai/core.bf --cross-check --json
 cmp examples/core.bf target/baifai/core.bf
@@ -136,7 +136,7 @@ The [charter](docs/CHARTER.md) says what BAIFAI is for and which goal wins in a 
 3. [`docs/BINARY.md`](docs/BINARY.md) — Exact `.bf` v2 binary container and alpha-invariant Tarjan-SCC SHA-256 hashing.
 4. [`docs/AGENT_PROTOCOL.md`](docs/AGENT_PROTOCOL.md) — CLI commands, `.bf2.json` / `.bfc` wire assembly, CAS patching, and `baifai serve` JSON-RPC protocol.
 5. [`docs/EVOLUTION.md`](docs/EVOLUTION.md) — Cryptographic supply-chain boundaries, Gene Capsules, Thompson Sampling, and GitHub Actions automation.
-6. [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) & [`docs/VERSIONING.md`](docs/VERSIONING.md) — Rust crate architecture and binary compatibility boundaries.
+6. [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) & [`docs/VERSIONING.md`](docs/VERSIONING.md) — The parts of the command and binary compatibility boundaries.
 7. [`evolution/DOGFOODING_FEEDBACK_ARCHIVE.md`](evolution/DOGFOODING_FEEDBACK_ARCHIVE.md) & [`evolution/FORMAL_VERIFICATION_AUDIT.md`](evolution/FORMAL_VERIFICATION_AUDIT.md) — Permanent archive of all Epoch-1, Epoch-2, and formal verification feedback and incorporation resolutions.
 8. [`paper/baifai_paper.tex`](paper/baifai_paper.tex) & [`verify_baifai_paper.py`](verify_baifai_paper.py) — Manuscript source ([**Published in certXiv**](https://certxiv.org/abs/certxiv:2612.00132v1)), proofs, and standalone verification script.
 

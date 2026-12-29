@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import pairs as p  # noqa: E402
-os.environ.setdefault("BAIFAI", str(ROOT / "target/release/baifai"))
+os.environ.setdefault("BAIFAI", str(ROOT / "target/cli/baifai"))
 os.environ.setdefault("SHORT", str(ROOT / "target/short/short"))
 os.environ.setdefault("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
 for k, f in (("BAIFAI_COMPILER", "baifai/rebuilt.bf"), ("NATIVE", "dripstone/native"), ("NATIVE_RT", "dripstone/native_rt.bf")):

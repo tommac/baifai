@@ -57,7 +57,7 @@ People say what the work is for, what it may do and what it may cost. They never
 - **Attack the checker.** Change programs that it accepts, one part at a time, and run each accepted variant. Plant faults in the checker itself and confirm that something notices. Keep every false proof in [proof_controls.json](../evolution/proof_controls.json).
 - **Test the tests.** `baifai faults` lists the faults that no test notices. A passing test only counts for what it would catch.
 - **A failed proof grants nothing.** A timeout, an exhausted budget or an unknown construct ends as unproven.
-- **Prefer BAIFAI to the host.** Each check that moves from Rust into BAIFAI shrinks what must be trusted. Two independent checkers must agree until then.
+- **Prefer BAIFAI to the host.** Each check that moves from Rust into BAIFAI shrinks what must be trusted. Two independent checkers must agree until then: the last Rust command, of version 2.2.0, stays the second one, outside this repository, until BAIFAI has a checker of its own design.
 - **New syntax needs a measured gain.** It must lower the total tokens of a paired trial, or make something provable that wasn't.
 
 The [signed population rules](EVOLUTION.md) stay as they are. This charter ranks goals. It doesn't change a signature, quorum or safety floor.
@@ -72,7 +72,7 @@ State of 26 December 2026.
 | Limits over time | A spending cap over any list of payments is proven for a fold, a recursion over the list and a counted recursion. | Mutual recursion, conditions on every element of a list, and loops written as blocks. |
 | Permission before action | With `--guard net=ID`, a program builds only if nothing but the functions that the operator names by their content performs the effect. A native program gets only what it was granted when it was built. | [Adamant](https://github.com/tommac/adamant) doesn't use it yet. Someone still has to read the named functions. The permission should be stated as data that the gate can check. |
 | Effects under proof | Functions that read files, use the clock or send data can pass the strict gate for any answer from outside. | Whether the outside system did what it reported. |
-| A checker that holds | The two verifiers, one in Rust and one in BAIFAI, judge the 128 programs with a known verdict alike: 89 refused, 39 accepted. The smallest program of every false proof that is found goes in there. Source text without effect, such as a comparison whose result is thrown away, is refused or named. | The BAIFAI verifier is a port of the Rust one, so a mistake in an idea would be in both. A checker of its own design, small enough to be proven, doesn't exist yet. |
+| A checker that holds | The two verifiers, the one in BAIFAI and the last one in Rust (version 2.2.0, built outside this repository for the gate), judge the 128 programs with a known verdict alike: 89 refused, 39 accepted. The smallest program of every false proof that is found goes in there. Source text without effect, such as a comparison whose result is thrown away, is refused or named. | The BAIFAI verifier is a port of the Rust one, so a mistake in an idea would be in both. A checker of its own design, small enough to be proven, doesn't exist yet. |
 | Tests that notice faults | `baifai faults` plants operator, constant and branch faults. | Faults that need two changes at once, or a missing requirement. |
 | Outside evidence | AWS Graviton hardware ran the OS and the web server. | A boot on a physical Raspberry Pi 3B, and a program specified and written by someone outside the project. |
 

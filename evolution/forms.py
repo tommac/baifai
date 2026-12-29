@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 import tiktoken
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
-FULL = ["--full"] * (CLI.parent.name == "cli")  # the command written in BAIFAI only counts what is proven otherwise
+CLI = ROOT / "target/cli/baifai"
+FULL = ["--full"]  # without it the command only counts what is proven
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(ROOT / "target/tokenizer-cache"))
 

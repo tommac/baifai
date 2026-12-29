@@ -14,7 +14,10 @@ import concurrent.futures as cf, fcntl, hashlib, json, os, pathlib, re, shutil, 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOGS = ROOT / "target/gate"
-RUST, FREE, GUEST = "target/release/baifai", "target/cli/baifai", "target/baifai/rebuilt.bf"
+# RUST is the last command written in Rust, built from the tag v2.2.0 outside this repository (`make cross`): only the second command of the checks
+# that compare two.
+RUST = str(pathlib.Path(os.environ.get("CROSS_DIR") or pathlib.Path.home() / ".cache/baifai-cross/v2.2.0") / "target/release/baifai")
+FREE, GUEST = "target/cli/baifai", "target/baifai/rebuilt.bf"
 LIBRARY = re.search(r'^LIBRARY_REV = "([0-9a-f]{40})"', (ROOT / "website/build.py").read_text(), re.M)[1]
 WORKFLOWS = ("quarantine.yml", "gate.yml")
 IMAGE = "postgis/postgis:17-3.5"  # any image for Linux on x86-64 with /bin/sh; none is fetched
@@ -24,11 +27,10 @@ PROSE = re.compile(r"evolution/(ITERATIONS\.md|ledger/.*|reports/.*)|website/(co
 
 # The first two build what all others use, one after the other, and whatever more than one part would build: two makes would write into one file.
 # Then the long ones start first.
-BUILD = {"compiler": "make -j6 rebuild",
+BUILD = {"compiler": "make -j6 rebuild cross",
          "backend": "make -j4 target/dripstone/native_test target/dripstone/dripstone target/cli/2/transcript target/short/short target/short/short_lib.bf"}
 PARTS = {
     "short": "make short-check",
-    "rust": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --release --locked",
     "library-baifai": f"python3 -B tests/gate.py --library {FREE}",
     "library-rust": f"python3 -B tests/gate.py --library {RUST}",
     "refusals": f"python3 -B tests/refusals.py {FREE} {RUST}",

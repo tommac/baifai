@@ -14,18 +14,20 @@ permissions:
   contents: read
 
 jobs:
-  # From source, on Linux alone: its backend writes itself, then both stages of the command, which have to be the same bytes, and then the stored
-  # sessions with both commands, and random programs with everything that runs them there.
+  # From source, on Linux alone. No release has a BAIFAI program for Linux to start from, so the last command written in Rust, built from the tag
+  # v2.2.0 outside this checkout (`make cross`), starts the build. Its backend writes itself, then both stages of the command, which have to be
+  # the same bytes, and then the stored sessions with both commands, and random programs with everything that runs them there.
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
-      - run: make -j4 zero target/cli/2/transcript
+      - run: echo "CROSS_DIR=$RUNNER_TEMP/baifai-cross" >> "$GITHUB_ENV"
+      - run: make cross
+      - run: make -j4 zero target/cli/2/transcript BAIFAI="$CROSS_DIR/target/release/baifai"
       - run: sha256sum target/linux/native target/cli/baifai target/cli/2/transcript
-      - run: make silent-check
+      - run: make silent-check BAIFAI="$CROSS_DIR/target/release/baifai"
       - run: python3 -B tests/engines.py -n 300 --jobs 4
 
   build:
@@ -35,10 +37,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
+      - run: echo "CROSS_DIR=$RUNNER_TEMP/baifai-cross" >> "$GITHUB_ENV"
+      - run: make start cross
       - run: make -j3 target/baifai/rebuilt.bf target/dripstone/native
       - run: make -j3 zero target/dripstone/native_test target/dripstone/dripstone target/cli/2/replies target/cli/2/writers target/cli/2/fault target/cli/2/grants target/cli/2/transcript
-      - run: tar czf built.tar.gz target/release/baifai target/baifai target/cli target/dripstone
+      - run: tar czf built.tar.gz target/start target/baifai target/cli target/dripstone -C "$RUNNER_TEMP" baifai-cross/target/release/baifai
       - uses: actions/upload-artifact@v4
         with: {name: built, path: built.tar.gz, retention-days: 1, compression-level: 0, if-no-files-found: error}
 
@@ -56,6 +59,7 @@ jobs:
         with: {name: built}
       # make compares dates, so every source has to be older than what the first job made of it.
       - run: git ls-files -z | xargs -0 touch -t 202001010000 && tar xzf built.tar.gz && rm built.tar.gz
+      - run: echo "CROSS_DIR=$PWD/baifai-cross" >> "$GITHUB_ENV"
       - if: startsWith(matrix.part, 'library')
         run: git clone -q https://github.com/tommac/baifai-library.git "$RUNNER_TEMP/baifai-library"
       - run: BAIFAI_LIBRARY_REPO="$RUNNER_TEMP/baifai-library" python3 -B tests/gate.py ${{ matrix.part }}

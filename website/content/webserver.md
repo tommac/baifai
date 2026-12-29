@@ -1,15 +1,15 @@
-Beacon is the web server written in BAIFAI that powers baifai.dev. When you open [the language reference](/docs/language/), Beacon looks up the page, chooses a response status and decides whether to send its contents. The same program served this page.
+Beacon is the web server written in BAIFAI that served baifai.dev behind Nginx. When a request for [the language reference](/docs/language/) arrives, Beacon looks up the page, chooses a response status and decides whether to send its contents. baifai.dev now runs on an [Adamant](/adamant/) machine on AWS, an image of release 1.2.1 since December 28, 2026. Adamant's own server, also named Beacon, sends this page and answers `/mcp`.
 
 [View Beacon on GitHub](@BEACON@) or [read the BAIFAI source](https://github.com/tommac/baifai/blob/main/baifaiWbServer/server.bfc).
 
 ## Follow a request
 
-1. Nginx handles HTTPS on baifai.dev and passes selected fields over a private Unix socket. An optional direct listener can terminate TLS in other deployments.
+1. Nginx handles HTTPS and passes selected fields over a private Unix socket. An optional direct listener can terminate TLS in other deployments.
 2. Compiled BAIFAI code reads the request and checks its frame. The handler looks up the path in a read-only catalog. A request for `/docs` gets a redirect to `/docs/`. A request for a missing page gets the error document with status 404.
 3. Beacon checks cache validators and writes the selected headers and bytes. The executable contains the public site. At startup it compares the deployed files with the embedded release. A visitor cannot supply a filesystem path or executable.
 4. Nginx handles compression and byte ranges. Try the [benchmark replay archive](/benchmarks/replay.zip) to see an example of a resource that supports partial downloads.
 
-A separate instance of the same executable handles [MCP requests](/agents/#connect-with-mcp). BAIFAI authorizes the route on the canonical HTTPS host. The read-only search index contains public documentation from the same release.
+In this deployment, a separate instance of the same executable handles [MCP requests](/agents/#connect-with-mcp). BAIFAI authorizes the route on the canonical HTTPS host. The read-only search index contains public documentation from the same release.
 
 For a separate application on the same host, the program decides whether the request can go to a fixed application server. Login credentials, uploads and private application data stay out of the BAIFAI handler.
 

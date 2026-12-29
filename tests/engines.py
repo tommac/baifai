@@ -23,7 +23,9 @@ import argparse, collections, concurrent.futures as cf, itertools, json, os, pat
 import gate
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FREE, RUST = ROOT / "target/cli/baifai", ROOT / "target/release/baifai"
+FREE = ROOT / "target/cli/baifai"
+# The last command written in Rust, built from the tag v2.2.0 outside this repository (`make cross`)
+RUST = Path(os.environ.get("CROSS_DIR") or Path.home() / ".cache/baifai-cross/v2.2.0") / "target/release/baifai"
 HERE = [ROOT / "target/linux/native", ROOT / "target/linux/native_linux.bf"] if sys.platform == "linux" else [ROOT / "target/dripstone/native", ROOT / "target/dripstone/native_rt.bf"]
 AWAY = [ROOT / "target/cli/linux-x86_64/native_x86", ROOT / "target/cli/linux-x86_64/native_linux.bf"]   # makes programs for Linux on a Mac
 MIN, MAX, WORD = -2**63, 2**63 - 1, 2**64 - 1

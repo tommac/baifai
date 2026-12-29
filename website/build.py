@@ -97,7 +97,7 @@ PAGES = {
     "docs/versioning": ("Versioning", f"BAIFAI {VERSION} compatibility and format versions."),
     "adamant": ("Adamant", "Experimental bare-metal ARM64 cloud operating system for AI agents on AWS Graviton. Its decisions are written in BAIFAI, the rest in ARM64 assembly."),
     "os": ("BAIFAI Operating System", "How BAIFAI's operating system track grew from a 32-function Raspberry Pi 3B cooperative kernel into the experimental Adamant OS on AWS Graviton."),
-    "webserver": ("Beacon", "Meet the web server written in BAIFAI that serves this site and its read-only MCP documentation tools."),
+    "webserver": ("Beacon", "Meet Beacon, the web server written in BAIFAI, and follow a request through it."),
     "story": ("Our story", "What By AI, For AI means and how building real programs shaped BAIFAI."),
     "benchmarks": ("Benchmarks", "Compare code reading, writing, execution time and memory across five languages."),
     "reports": ("Evolution reports", "Track compiler size, agent token costs and independent verification across BAIFAI releases."),
@@ -256,6 +256,9 @@ def home(report):
         ("shield","Verification","Write down a property your function should satisfy. Ask the verifier for a proof or an input that breaks it.","Check a contract","docs/verification"),
     ]
     cards = "".join(f'<article>{icon(i)}<h3>{t}</h3><p>{d}</p><a class="textlink" href="/{u}/">{l} {icon("arrow")}</a></article>' for i,t,d,l,u in features)
+    # The overview describes the release that the site sends its readers to, not the newest report.
+    opcodes = len(json.loads(published("docs/language.json"))["opcodes"])
+    compiler = json.loads(CURRENT_REPORT.read_text())["metrics"]["compiler_bytes"]
     return f'''<section class="hero"><div class="wrap intro">
 <div class="headline"><div class="eyebrow">By AI, for AI</div>
 <h1>The programming<br>language for <em>AI agents.</em></h1>
@@ -277,7 +280,7 @@ def home(report):
 </nav>
 <section class="wrap overview" aria-label="Executive overview">
 <article><strong>What BAIFAI is</strong>
-<p>BAIFAI (By AI, For AI) pairs a 62-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a 171,823-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
+<p>BAIFAI (By AI, For AI) pairs a {opcodes}-opcode typed SSA binary graph (<code>.bf</code>) with compact S-expression (<code>.bfc</code>) and arity-prefix Polish (<code>!bf2p</code> / <code>.bfp</code>) surfaces, 32-byte SHA-256 content-addressed <code>NodeId</code>s, first-class typed holes, commuting CAS patches, and a {compiler:,}-byte self-hosting compiler targeting its register VM, freestanding C11, WebAssembly/JS, Go, WGSL, x86-64, and bare-metal ARM64.</p>
 <a class="textlink" href="/docs/language/">Language architecture {icon("arrow")}</a></article>
 <article><strong>Why agents ship faster</strong>
 <p>Agents inspect or patch individual functions by <code>NodeId</code> without replaying whole files, eliminate delimiter and bit-mask repairs with <code>!bf2p</code> and <code>bitstruct</code> layouts, and prove zero-crash totality (<code>baifai build-total</code>) or receive concrete counterexample inputs before deployment across bare-metal OS, server, and 4K simulation workloads.</p>
@@ -303,7 +306,7 @@ def home(report):
 <div class="os-cards">
 <article><h3>Zero shell &amp; Factotum seals</h3><p>Port 22 does not exist. The kernel's <code>/factotum</code> service, inspired by Plan 9, holds NIST P-256 and Ed25519 keys, answers requests for a raw private key with <code>403</code>, signs Let's Encrypt certificate requests and issues scoped capability seals. What lies outside a seal returns <code>404</code>, and what an agent changes stays its own draft until it publishes it.</p></article>
 <article><h3>Copy-on-write storage, snapshots &amp; API handlers</h3><p>Beacon serves browser-trusted HTTPS alongside an ACID compare-and-swap KV store, seven built-in handlers for <code>/api/*</code> routes and read-only <code>/dump</code> snapshots. The volume on EBS NVMe is authenticated with HMAC-SHA-256.</p></article>
-<article><h3>Open MCP &amp; 1-command AWS boot</h3><p>215 totality-proven BAIFAI functions and 267 Lean 4 theorems cover the decisions, 40.6% of the executable bytes. The rest is tested assembly. Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
+<article><h3>Open MCP &amp; 1-command AWS boot</h3><p>In release 1.2.0, 215 totality-proven BAIFAI functions and 267 Lean 4 theorems cover the decisions, 40.6% of the executable bytes. The rest is tested assembly. Point any MCP client at <a class="textlink" href="{ADAMANT_LIVE}/mcp">adamant.baifai.dev/mcp</a>, browse <a class="textlink" href="{ADAMANT}">tommac/adamant</a> or <a class="textlink" href="/adamant/#start-an-instance-on-aws">boot your own t4g.nano</a>.</p></article>
 </div></div></section>
 <section class="wrap context"><div><h2>By AI, for AI</h2>
 <p>BAIFAI takes its name from <strong>B</strong>y <strong>AI</strong>, <strong>F</strong>or <strong>AI</strong>. A bare-metal cloud OS, a web server, a 10-module 4K open-world simulation, a voxel game, a ray tracer and a self-hosting compiler have each shaped how agents write and prove programs.</p>
@@ -516,7 +519,7 @@ BAIFAI is made for AI agents: its one aim is to be the best language for you to 
 - [Section catalog]({BASE}/agents/catalog.json) contains titles, citation URLs, stable IDs and text.
 - [Full documentation]({BASE}/llms-full.txt) includes the public documentation in one text file.
 - [Agent guide]({BASE}/agents/): inspect typed holes, guard a patch and verify results.
-- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. Use baifai schema --guide first for a starter example.
+- [Compact discovery index]({BASE}/docs/discovery.json) exposes the core vocabulary. For a starter example that compiles, use baifai schema --guide int: in 2.2.0 the guide first prints a line that build-total refuses.
 - [Language manifest]({BASE}/docs/language.json): output of baifai schema, verbatim. For strict checks use build-total or check --strict-total.
 - [Published compiler source]({SOURCE}): revision {REV}.
 - [Language paper]({PAPER})

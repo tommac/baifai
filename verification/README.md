@@ -7,7 +7,7 @@ whole region table. The guest compiler itself is one of the inputs.
 
 ## Run
 
-Use Python 3.9+, Rust, zstd and elan with the companion's Lean toolchain
+Use Python 3.9+, Rust for the companion, zstd and elan with its Lean toolchain
 (4.37.1 for these results). The companion is
 [BAIFAIProver](https://baifai.dev/prover/) at the revision in
 [prover.lock](../evolution/prover.lock). A revision that does not pin the compiler in use is
@@ -31,10 +31,10 @@ retained even if a later gate rejects the candidate.
 
 ## What is checked
 
-1. [Capture](../examples/capture.rs) runs the rebuilt guest entry and runs
+1. [Capture](../lineage/capture.bfc) runs the rebuilt guest entry and runs
    its four callees separately with each actual result as input to the next.
    The same linked value goes to the checker and encoder. The entry,
-   individual passes and host comparison must agree. Only guest bytes can
+   individual passes and the second assembler must agree. Only guest bytes can
    become the output.
 2. [Reconstruction](passcheck.py) uses the independent BAIFAIProver wire
    model to reconstruct complete typed JSON value trees for
@@ -78,12 +78,12 @@ mappings. Run logs and full certificates live in `target/semantics/<case>/`.
 
 The Lean theorem is about projected SSA under common primitive and call
 interpretations. The Python extraction, wire reconstruction, label-to-operation
-mapping, VM, recorder and host inspection remain trusted boundaries. The static
+mapping, backend, recorder and `inspect` remain trusted boundaries. The static
 check preserves its input on success. Matching its success and identity does
 not establish type soundness. The I/O example verifies compilation, with no
 claim about real capability interactions. The compact frontend is upstream of
 the wire proof. General proofs of the guest pass bodies for all possible inputs,
-actual VM refinement, diagnostic completeness, host effects and resource accounting
+actual refinement by the backend and the interpreter, diagnostic completeness, effects and resource accounting
 remain open. See `docs/OBLIGATIONS.md` in the companion checkout.
 Unsupported forms, including partial modules, tied recursive fingerprints,
 numeric SCC calls and certificates as input, fail closed.

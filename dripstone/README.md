@@ -156,7 +156,7 @@ Files beside the data hold what was worked out before, so that the first questio
 
 The database, its tests, the backend that turns them into programs and the runtime inside those programs are all BAIFAI. There is no C, and nothing is linked in: the program talks to macOS directly. What remains outside:
 
-- **To build:** `make`, a few shell tools, and BAIFAI's bootstrap host `target/release/baifai`, which is written in Rust. It runs the guest compiler, checks its output against its own, and runs the backend once on itself. The program that comes out must then write exactly the same program.
+- **To build:** `make`, a few shell tools, and the two programs that a [build of BAIFAI starts from](../docs/SELF_HOSTING.md#the-program-that-starts-a-build). The backend is built from its source and translates itself. The program that comes out must then write exactly the same program.
 - **To run:** `/bin/sleep`, used by `wait`. [feedback.json](feedback.json) proposes the BAIFAI change that would remove it.
 
 `make` writes programs for macOS on ARM64. A second backend, [toolchain/native_x86.bfc](../toolchain/native_x86.bfc), writes static programs for Linux on x86-64 from the same modules: after `make zero-linux`, `target/cli/linux-x86_64/native_x86 --allow fs.read,fs.write,clock,proc target/dripstone/dripstone.bf target/cli/linux-x86_64/native_linux.bf OUT` makes the database. It passes the 68 checks that `make dripstone-check` had until 26 December 2026 in a container that emulates the processor. No real x86-64 processor has run it, so its speed there is not known. There is no backend for Linux on ARM64.

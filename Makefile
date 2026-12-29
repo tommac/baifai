@@ -1,24 +1,18 @@
-# The Rust host while its source is here, otherwise the starting programs of a release (`make start`).
+# The command that starts a build: the one of the last release (`make start`), or BAIFAI=PROGRAM, an earlier build.
 START := target/start
-BAIFAI := $(if $(wildcard Cargo.toml),target/release/baifai,$(START)/baifai/bin/baifai)
-# The command for agents (docs/GUIDE.md). A Mac with Apple silicon builds the one written in BAIFAI; on other systems it is the Rust one. Linux on x86-64
-# has the one in BAIFAI too, after `make zero`.
+BAIFAI := $(START)/baifai/bin/baifai
+# The command for agents (docs/GUIDE.md), written in BAIFAI. `make rebuild` builds it on a Mac with Apple silicon, `make zero` on Linux on x86-64.
 HERE := $(shell uname -sm | tr ' ' -)
-COMMAND := $(if $(filter Darwin-arm64,$(HERE)),target/cli/baifai,$(BAIFAI))
+COMMAND := target/cli/baifai
 SOURCE := compiler/compiler.bf2.json
 OUT := target/baifai
 PYTHON ?= $(if $(wildcard target/bench-env/bin/python),target/bench-env/bin/python,python3)
 export BAIFAI_COMPILER := $(abspath $(OUT)/rebuilt.bf)
 
-.PHONY: all host bootstrap rebuild verify bench bench-check os-bench os-bench-check
+.PHONY: all bootstrap rebuild verify bench bench-check os-bench os-bench-check
 all: rebuild
 
-# With another BAIFAI, an earlier program from `make zero`, there is no host to build: `make zero BAIFAI=PROGRAM NATIVE_SEED=PROGRAM` needs no Rust.
-RUST := $(filter target/release/baifai,$(BAIFAI))
-host:
-	$(if $(RUST),cargo build --release --locked)
-
-# The two programs that start a build without Rust and without an earlier build: `baifai` and its backend `native`, from the download of a release.
+# The two programs that start a build without an earlier build: `baifai` and its backend `native`, from the download of a release.
 # `make start` puts them into target/start. toolchain/start.txt has the name of the release and the digests of both. They are compared here, while
 # make reads this file, before any other goal that would start from them: no rule has to remember it, and -i or -k doesn't skip it. macOS on ARM64 only.
 START_PIN := toolchain/start.txt
@@ -29,7 +23,7 @@ ifeq ($(BAIFAI),$(START)/baifai/bin/baifai)
 NATIVE_SEED ?= $(START)/baifai/baifai/native
 endif
 ifneq ($(filter $(abspath $(START))/%,$(abspath $(BAIFAI) $(NATIVE_SEED) $(CLI_SEED) $(CLI_BACKEND))),)
-ifneq ($(filter-out start start-pin,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(filter-out start start-pin cross,$(or $(MAKECMDGOALS),all)),)
 ifneq ($(shell $(call START_LIST,$(START)) 2>/dev/null | cmp -s - $(START_PIN) && echo recorded),recorded)
 $(error $(START) does not have the two programs that $(START_PIN) records. Run `make start` first)
 endif
@@ -46,7 +40,7 @@ start: $(START_PIN)
 	@echo "$(START) has the programs of $$(head -n 1 $<)"
 
 $(START_PIN):
-	@echo "$@ records no release with starting programs yet: build with Rust, or name an earlier build with BAIFAI= and NATIVE_SEED=" >&2; exit 1
+	@echo "$@ records no release with starting programs yet: name an earlier build with BAIFAI= and NATIVE_SEED=" >&2; exit 1
 
 # Records the two programs of the download made here (`make download`) for the release that will have them. Commit it before GitHub builds the release:
 # `make download-check` refuses the programs built there if they are not the same bytes.
@@ -60,15 +54,28 @@ BENCH_GOALS := bench-all bench bench-check os-bench os-bench-check verified-benc
 .PHONY: bench-all
 bench-all bench os-bench os-bench-check verified-bench: rebuild
 
+# The last command written in Rust, from the tag v2.2.0, built outside this repository: the second command of the checks that compare two
+# (tests/gate.py, writers-check, silent-check), until BAIFAI has a checker of its own design. Rust takes part only there.
+CROSS_TAG := v2.2.0
+CROSS_DIR ?= $(HOME)/.cache/baifai-cross/$(CROSS_TAG)
+CROSS := $(CROSS_DIR)/target/release/baifai
+.PHONY: cross
+cross: $(CROSS)
+$(CROSS):
+	git rev-parse -q --verify $(CROSS_TAG)^{commit} >/dev/null || git fetch -q --depth 1 origin tag $(CROSS_TAG)
+	rm -rf $(CROSS_DIR) && mkdir -p $(CROSS_DIR)
+	git archive $(CROSS_TAG) | tar x -C $(CROSS_DIR)
+	cargo build --release --locked --manifest-path $(CROSS_DIR)/Cargo.toml
+
 # Explicit source-only bootstrap for independent reproducibility checks.
-bootstrap: host
+bootstrap:
 	$(BAIFAI) bootstrap --wire $(SOURCE) --output-stage2 $(OUT)/compiler.bf --json
 	$(MAKE) rebuild
 
-# On a cold checkout the archived guest also has to agree with Stage 0. The command in BAIFAI needs more than 3 GB of memory for that and leaves it out.
-$(OUT)/compiler.bf: | host
+# The archived first compiler (examples/selfhost.bf) has to make the same bytes too: `make verify`.
+$(OUT)/compiler.bf:
 	mkdir -p $(@D)
-	$(BAIFAI) bootstrap $(if $(RUST),--seed examples/selfhost.bf) --output-stage2 $@ --json
+	$(BAIFAI) bootstrap --output-stage2 $@ --json
 
 # Where there is none yet; `rebuild` makes it anew.
 $(OUT)/rebuilt.bf: | $(if $(wildcard $(OUT)/rebuilt.bf),,$(OUT)/compiler.bf)
@@ -77,13 +84,13 @@ $(OUT)/rebuilt.bf: | $(if $(wildcard $(OUT)/rebuilt.bf),,$(OUT)/compiler.bf)
 	cmp $(OUT)/next.bf $@.new
 	mv $@.new $@
 
-rebuild: host $(OUT)/compiler.bf
+rebuild: $(OUT)/compiler.bf
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/next.bf --compiler $(OUT)/compiler.bf --cross-check --json
 	$(BAIFAI) self-build $(SOURCE) $(OUT)/again.bf --compiler $(OUT)/next.bf --cross-check --json
 	cmp $(OUT)/next.bf $(OUT)/again.bf
 	cmp -s $(OUT)/again.bf $(OUT)/rebuilt.bf && rm $(OUT)/again.bf || mv $(OUT)/again.bf $(OUT)/rebuilt.bf # the same compiler keeps its date, and so all that it built
 	$(BAIFAI) run $(OUT)/rebuilt.bf --max-steps 50000000 --no-cache --json
-	$(if $(filter target/cli/baifai,$(COMMAND)),$(MAKE) zero)
+	$(MAKE) zero
 	$(PYTHON) evolution/check_build.py
 	$(PYTHON) evolution/profiles.py
 	$(PYTHON) -B evolution/products/run.py
@@ -93,76 +100,55 @@ rebuild: host $(OUT)/compiler.bf
 
 # The language guide (docs/GUIDE.md) must be true and complete for this compiler. rebuild runs this too.
 .PHONY: guide guide-live
-guide: $(if $(wildcard $(OUT)/rebuilt.bf),$(filter target/cli/baifai,$(COMMAND)),rebuild)
+guide: $(if $(wildcard $(OUT)/rebuilt.bf),$(COMMAND),rebuild)
 	$(PYTHON) -B tests/guide.py
 
 # Does baifai.dev serve the guide of the newest release?
 guide-live:
 	$(PYTHON) -B tests/guide.py --live
 
-# The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz.
-# It holds the command, the compiler that BAIFAI compiled itself, the guide and a first program. For macOS on ARM64 the
-# command is the one written in BAIFAI, and its backend is there too: a build from source can start with these two
-# (`make start`). The command for any other system is the one in Rust and needs its Rust target (`rustup target add`), for example `make download SYSTEM=Linux-x86_64`.
+# The ready-made download for one system, named as `uname -sm` names it: target/download/baifai-Darwin-arm64.tar.gz. The other one is
+# `make download SYSTEM=Linux-x86_64`, made on the same Mac. It holds the command, the compiler that BAIFAI compiled itself, the guide and a first
+# program. For macOS on ARM64 the backend is there too: a build from source starts with these two (`make start`). BAIFAI has no backend for
+# other systems.
 SYSTEM ?= $(HERE)
-TRIPLE_Darwin-arm64 := aarch64-apple-darwin
-TRIPLE_Darwin-x86_64 := x86_64-apple-darwin
-TRIPLE_Linux-aarch64 := aarch64-unknown-linux-musl
-TRIPLE_Linux-x86_64 := x86_64-unknown-linux-musl
-TRIPLE = $(or $(TRIPLE_$(SYSTEM)),$(error no download for $(SYSTEM)))
+SHIPPED_Darwin-arm64 := target/cli/baifai
+SHIPPED_Linux-x86_64 := target/cli/linux-x86_64/baifai
+SHIPPED = $(or $(SHIPPED_$(SYSTEM)),$(error no download for $(SYSTEM): BAIFAI has no backend for it))
 DOWNLOAD := target/download
 PACK = $(DOWNLOAD)/$(SYSTEM)/baifai
-PURE := $(filter Darwin-arm64,$(SYSTEM))
-PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf $(if $(PURE),baifai/native))
-CRATES := $(or $(CARGO_HOME),$(HOME)/.cargo)/registry/src
+WITH_BACKEND := $(filter Darwin-arm64,$(SYSTEM))
+PACKED := $(addprefix baifai/,README.md GUIDE.md hello.bfc LICENSE LICENSES.txt bin/baifai baifai/compiler.bf $(if $(WITH_BACKEND),baifai/native))
 AS_ROOT := $(if $(findstring bsdtar,$(shell tar --version)),--uid 0 --gid 0,--owner=0 --group=0) --numeric-owner
 .PHONY: download download-command download-check
-download: host $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild) download-command
+download: $(if $(wildcard $(OUT)/rebuilt.bf),,rebuild) download-command
 	mkdir -p $(PACK)/baifai
 	$(BAIFAI) self-build $(SOURCE) $(PACK)/baifai/compiler.bf --compiler $(OUT)/rebuilt.bf --cross-check --json
 	cmp $(OUT)/rebuilt.bf $(PACK)/baifai/compiler.bf
 	install -m 644 native/download/README.md docs/GUIDE.md website/examples/hello.bfc LICENSE $(PACK)/
+	echo "This folder holds only BAIFAI's own work, under the licence in LICENSE. It includes no other software." > $(PACK)/LICENSES.txt
 	chmod 644 $(PACK)/LICENSES.txt $(PACK)/baifai/compiler.bf
 	COPYFILE_DISABLE=1 tar --no-xattrs $(AS_ROOT) --format ustar -czf $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz \
 		-C $(DOWNLOAD)/$(SYSTEM) $(PACKED)
 
-ifneq ($(PURE),)
-download-command: target/cli/baifai target/dripstone/native
+download-command: zero $(if $(WITH_BACKEND),target/dripstone/native,zero-linux)
 	mkdir -p $(PACK)/bin $(PACK)/baifai
-	install -m 755 target/cli/baifai $(PACK)/bin/baifai
-	install -m 755 target/dripstone/native $(PACK)/baifai/native
-	echo "This folder holds only BAIFAI's own work, under the licence in LICENSE. It includes no other software." > $(PACK)/LICENSES.txt
-else
-download-command: host
-	RUSTFLAGS="--remap-path-prefix=$(HOME)=/build --remap-path-prefix=$(CURDIR)=/baifai $(if $(findstring Linux,$(SYSTEM)),-Clinker=rust-lld)" \
-		CARGO_PROFILE_RELEASE_STRIP=symbols \
-		cargo build --release --locked --target $(TRIPLE) --target-dir $(DOWNLOAD)/build
-	mkdir -p $(PACK)/bin
-	install -m 755 $(DOWNLOAD)/build/$(TRIPLE)/release/baifai $(PACK)/bin/baifai
-	set -e; { cat native/download/NOTICE; printf '\n== Rust standard library\n\n'; cat native/download/NOTICE.rust; \
-	cargo tree --locked -e normal,no-proc-macro --prefix none --format '{p}' --target $(TRIPLE) | grep -v '^baifai ' \
-		| sort -u | while read -r name version rest; do \
-			printf '\n== %s %s\n\n' $$name $$version; \
-			cat $(CRATES)/*/$$name-$${version#v}/LICENSE-MIT 2>/dev/null \
-				|| cat $(CRATES)/*/$$name-$${version#v}/LICENSE || exit 1; done; } > $(PACK)/LICENSES.txt
-endif
+	install -m 755 $(SHIPPED) $(PACK)/bin/baifai
+	$(if $(WITH_BACKEND),install -m 755 target/dripstone/native $(PACK)/baifai/native)
 
 # Unpack the download outside this repository and follow its README with only the system's own commands.
-download-check:
-	$(PYTHON) -B tests/download.py $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz
+download-check: target/cli/2/transcript
+	$(PYTHON) -B tests/download.py --part $(CLI)/2/transcript $(DOWNLOAD)/baifai-$(SYSTEM).tar.gz
 
-verify: rebuild
-	cargo fmt --check
-	cargo clippy --locked --all-targets -- -D warnings
-	cargo test --release --locked
-	$(BAIFAI) bootstrap --seed examples/selfhost.bf --output-stage2 $(OUT)/compiler.bf --json
-	$(MAKE) rebuild
-	cmp $(OUT)/compiler.bf $(OUT)/rebuilt.bf
+# Everything that needs no other checkout. The archived first compiler has to make the same bytes of today's source, whose types are written out for it.
+verify: rebuild cli-check
+	$(PYTHON) -B verification/capture.py examples/selfhost.bf $(SOURCE) $(OUT)/from-seed --expand --same $(OUT)/rebuilt.bf
+	$(PYTHON) -B tests/assembler.py $(COMMAND) $(OUT)/rebuilt.bf
 	$(PYTHON) os/verify.py
 
 # The baifai command itself, all BAIFAI: toolchain/driver.bfc joins the parts with `!use`, and BAIFAI's own backend turns the one module into a
-# program. No Rust, C compiler, assembler or linker takes part once CLI_SEED, the baifai that starts the build, is a program made here. The first
-# stage is built by the seed; it then builds everything again, and both stages must be the same bytes. For macOS on ARM64 and Linux on x86-64.
+# program. No C compiler, assembler or linker takes part. The first stage is built by CLI_SEED, the baifai that starts the build; it then builds
+# everything again, and both stages must be the same bytes. For macOS on ARM64 and Linux on x86-64.
 CLI := target/cli
 CLI_SEED ?= $(BAIFAI)
 ifeq ($(HERE),Linux-x86_64)
@@ -171,7 +157,9 @@ CLI_RUNTIME ?= target/linux/native_linux.bf
 endif
 CLI_BACKEND ?= target/dripstone/native
 CLI_RUNTIME ?= target/dripstone/native_rt.bf
-CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why
+CLI_PARTS := assembler bf2p bindgen_app cli_core compact ed25519 evolve part verifier vm_host why guide
+# the parts built from toolchain/X.bfc as it is; guide.bfc gets docs/GUIDE.md in place of @GUIDE@ first
+CLI_PLAIN := $(filter-out guide,$(CLI_PARTS))
 # A program may do only what the backend is told here (docs/LANGUAGE.md, section 4). "files" stores the files that it returns, "proc" starts programs.
 CLI_MAY := --allow fs.read,rand,files
 CHECK_MAY := --allow fs.read,fs.write,proc,files
@@ -189,9 +177,16 @@ $(CLI)/1/driver.bfc $(CLI)/2/driver.bfc: toolchain/driver.bfc $(OUT)/rebuilt.bf
 	cp $(OUT)/rebuilt.bf $(@D)/compiler.bf
 	sed "s/@COMPILER@/$$(shasum -a 256 $(OUT)/rebuilt.bf | cut -c1-64)/" $< > $@
 
-$(CLI_PARTS:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
+$(CLI_PLAIN:%=$(CLI)/1/%.bf): $(CLI)/1/%.bf: toolchain/%.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
 	$(call CLI_BUILD,$(CLI_SEED))
-$(CLI_PARTS:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
+$(CLI_PLAIN:%=$(CLI)/2/%.bf): $(CLI)/2/%.bf: toolchain/%.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
+	$(call CLI_BUILD,$(CLI)/1/baifai)
+$(CLI)/1/guide.bfc $(CLI)/2/guide.bfc: toolchain/guide.bfc docs/GUIDE.md
+	mkdir -p $(@D)
+	sed "s/@GUIDE@/$$(xxd -p docs/GUIDE.md | tr -d '\n')/" $< > $@
+$(CLI)/1/guide.bf: $(CLI)/1/guide.bfc $(CLI)/1/driver.bfc $(CLI_SEED)
+	$(call CLI_BUILD,$(CLI_SEED))
+$(CLI)/2/guide.bf: $(CLI)/2/guide.bfc $(CLI)/2/driver.bfc $(CLI)/1/baifai
 	$(call CLI_BUILD,$(CLI)/1/baifai)
 # the assembler takes SHA-256 from ed25519, the verifier runs its test inputs on the machine of vm_host, why asks the verifier again, and
 # bf2p takes from compact what it says about code in a comment
@@ -235,8 +230,8 @@ parts-check: $(CLI)/baifai $(CLI_PARTS:%=$(CLI)/2/%.bf)
 WRITERS ?= 3
 .PHONY: writers-check
 cli-check: writers-check
-writers-check: $(CLI)/2/writers $(CLI)/2/fault $(CLI)/baifai $(BAIFAI)
-	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(WRITERS) $(abspath $(CLI)/2/fault) $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+writers-check: $(CLI)/2/writers $(CLI)/2/fault $(CLI)/baifai $(CROSS)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(WRITERS) $(abspath $(CLI)/2/fault) $(CROSS) $(abspath $(CLI)/baifai)
 $(CLI)/2/writers.bf: tests/writers.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/writers: $(CLI)/2/writers.bf $(CLI_BACKEND) $(CLI_RUNTIME)
@@ -257,13 +252,31 @@ $(CLI)/2/grants: $(CLI)/2/grants.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 # Faults that once passed without a word: written-down sessions that both commands have to repeat, and native programs beside the interpreter.
 .PHONY: silent-check
 cli-check: silent-check
-silent-check: $(CLI)/2/transcript $(CLI)/baifai $(BAIFAI) $(CLI_BACKEND) $(CLI_RUNTIME)
-	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(abspath $(BAIFAI)) $(abspath $(CLI)/baifai)
+silent-check: $(CLI)/2/transcript $(CLI)/baifai $(CROSS) $(CLI_BACKEND) $(CLI_RUNTIME)
+	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) $< $(wildcard tests/silent*.txt) -- $(CROSS) $(abspath $(CLI)/baifai)
 	BAIFAI_COMPILER=$(abspath $(OUT)/rebuilt.bf) N=$(abspath $(CLI_BACKEND)) R=$(abspath $(CLI_RUNTIME)) $< tests/native.txt tests/part.txt $(if $(filter Darwin-arm64,$(HERE)),tests/native-mac.txt) -- $(abspath $(CLI)/baifai)
 $(CLI)/2/transcript.bf: tests/transcript.bfc $(CLI)/2/baifai
 	$(call CLI_BUILD,$(CLI)/2/baifai)
 $(CLI)/2/transcript: $(CLI)/2/transcript.bf $(CLI_BACKEND) $(CLI_RUNTIME)
 	$(CLI_BACKEND) --allow fs.read,fs.write,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+
+# Signs the population ledger once the promotion checks have passed (evolution/promote.bfc says how): make promote ARGS='score --receipts DIR --signing-key FILE'
+.PHONY: promote promote-check meta-promote-check
+promote: $(CLI)/2/promote $(CLI)/baifai
+	$< $(ARGS)
+$(CLI)/2/promote.bfc: evolution/promote.bfc evolution/gate.py evolution/prover.lock $(CLI)/2/driver.bf
+	sed "s/@GATE@/$$(shasum -a 256 evolution/gate.py | cut -c1-64)/; s/@PROVER@/$$(cat evolution/prover.lock)/" $< > $@
+$(CLI)/2/promote.bf: $(CLI)/2/promote.bfc $(CLI)/2/baifai
+	$(call CLI_BUILD,$(CLI)/2/baifai)
+$(CLI)/2/promote: $(CLI)/2/promote.bf $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(CLI_BACKEND) --allow fs.read,files,proc $< $(CLI_RUNTIME) $@.new && chmod +x $@.new && mv $@.new $@
+cli-check: promote-check
+promote-check: $(CLI)/baifai $(CLI_BACKEND) $(CLI_RUNTIME)
+	$(PYTHON) -B tests/promote.py $(CLI)/2 $(CLI_BACKEND) $(CLI_RUNTIME)
+# The real `evolve meta promote`, in a copy of what it reads: it refuses the language's 65 core opcodes and writes nothing.
+cli-check: meta-promote-check
+meta-promote-check: $(CLI)/baifai
+	$(PYTHON) -B tests/meta_promote.py $(CLI)/baifai $(OUT)/rebuilt.bf
 
 # The same command for Linux on x86-64, a static program, from the same module. toolchain/native_x86.bfc writes it; it takes all but the
 # instructions from toolchain/native.bfc (CLI_LOWERING, compiled). toolchain/native_linux.bfc is the runtime with the system calls of Linux.
@@ -342,17 +355,14 @@ semantics: rebuild
 
 # Check every compiler version back to the first (lineage/README.md). STEP="2 3" checks only those.
 # A rebuild refuses a compiler that isn't recorded. lineage-add NOTE="what changed and why" records it.
-.PHONY: capture lineage lineage-add lineage-test
-capture: host
-	cargo build --release --locked --example capture
-
-lineage: capture
+.PHONY: lineage lineage-add lineage-test
+lineage: $(OUT)/rebuilt.bf $(COMMAND)
 	$(PYTHON) -B lineage/lineage.py check $(STEP)
 
-lineage-add: capture
+lineage-add: $(OUT)/rebuilt.bf $(COMMAND)
 	$(PYTHON) -B lineage/lineage.py add "$$NOTE"
 
-lineage-test: capture
+lineage-test: $(OUT)/rebuilt.bf $(COMMAND)
 	$(PYTHON) -B lineage/test_lineage.py
 
 native: rebuild
@@ -375,8 +385,8 @@ targets: rebuild
 	$(PYTHON) -B evolution/metrics.py
 	$(PYTHON) -B evolution/test_gate.py
 
-promotion-gate: host
-	$(BAIFAI) evolve gate --json
+promotion-gate: $(CLI)/2/promote $(CLI)/baifai
+	$< gate
 
 evolution-report: promotion-gate
 	$(PYTHON) -B evolution/snapshot.py
@@ -422,7 +432,7 @@ beacon-native: standalone
 
 # Dripstone (dripstone/README.md): the guest compiles it, and BAIFAI's own backend (toolchain/native.bfc) turns the result and BAIFAI's own
 # runtime (toolchain/native_rt.bfc) into a program. No C compiler, assembler or linker takes part. It writes programs for macOS on ARM64 only.
-# Needs target/release/baifai and $(OUT)/rebuilt.bf from `make rebuild`. Any guest failure or mismatch stops the build.
+# Needs $(BAIFAI) and $(OUT)/rebuilt.bf from `make rebuild`. Any guest failure or mismatch stops the build.
 DRIP := target/dripstone
 NATIVE := $(DRIP)/native $(DRIP)/native_rt.bf
 GUEST_BUILD = $(BAIFAI) self-build $(1) $(2) --cross-check --compiler $(OUT)/rebuilt.bf --max-steps 9000000000 --json

@@ -1,0 +1,85 @@
+; The values that pass from one part of the compiler to the next, for the certificates in Lean (verification/run.py). guest.bf is the compiler in question,
+; any version of lineage/: its passes are linked and run as native code.
+;   capture INPUT.json OUT [--expand]   writes source.json, parsed.json, linked.json, checked.json and output.bf. --expand writes a type pool out in full
+;                                       first, for a compiler that can't read one.
+type Op = (* I I)
+type Br = (* I [Op])
+type Ins = (* I I I I I S Bytes I S Bytes [Op])
+type Blk = (* [I] B (+ U Op) (+ U Op) [Ins] (* I Op [Br] S))
+type Reg = (+ U [Blk])
+type Nod = (* Bytes (+ U S) I [I] I I [Bytes] Reg Reg Reg Reg (* (+ U [I]) (+ U [I]) {S Bytes} {S Bytes}))
+type Ty = (* I [I])
+type FW = (* S Bytes)
+type Out = (* I [FW] Bytes Bytes)
+
+fn c3(S S S)->S:(str_concat $0 (str_concat $1 $2))
+fn cat([S] I I)->S ~ (ssub $2 $1):
+  (if (<= (ssub $2 $1) 1) (get_or $0 $1 "")
+    (let ((m (sadd $1 (>> (ssub $2 $1) 1)))) (@c3 (@cat $0 $1 m) "," (@cat $0 m $2))))
+fn arr([S])->S:(@c3 "[" (@cat $0 0 (list_len $0)) "]")
+fn tu([S])->S:(@c3 "{\"tuple\":" (@arr $0) "}")
+fn su(I S)->S:(@c3 "{\"tag\":" (i64_to_str $0) (@c3 ",\"val\":" $1 "}"))
+fn mp([S])->S:(@c3 "{\"map\":" (@arr $0) "}")
+fn hex(I)->I:(sadd $0 (if (< $0 10) 48 87))
+fn push2([I] I)->[I]:(list_push (list_push $0 92) $1)
+fn esc([I] I)->[I]:
+  (case $1
+    (8 (@push2 $0 98)) (9 (@push2 $0 116)) (10 (@push2 $0 110)) (12 (@push2 $0 102)) (13 (@push2 $0 114)) (34 (@push2 $0 34)) (92 (@push2 $0 92))
+    (_ (if (>= $1 32) (list_push $0 $1)
+         (list_push (list_push (list_push (list_push (@push2 $0 117) 48) 48) (@hex (>>> $1 4))) (@hex (band $1 15))))))
+fn odd(I)->B:(| (< $0 32) (== $0 34) (== $0 92))
+fn txt(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn str(S)->S:(let ((b (str_to_bytes $0))) (@c3 "\"" (if (== (list_len (filter b @odd)) 0) $0 (@txt (u8_list_to_bytes (fold b (list_new I) @esc)))) "\""))
+fn nib([I] I)->[I]:(list_push (list_push $0 (@hex (>>> $1 4))) (@hex (band $1 15)))
+fn by(Bytes)->S:(@c3 "{\"bytes\":\"" (@txt (u8_list_to_bytes (fold $0 (list_new I) @nib))) "\"}")
+fn int(I)->S:(i64_to_str $0)
+fn ints([I])->S:(@arr (map $0 @int))
+
+fn op(Op)->S:(@tu (list S (@int (.0 $0)) (@int (.1 $0))))
+fn ops([Op])->S:(@arr (map $0 @op))
+fn oop((+ U Op))->S:(match $0 ((_) (@su 0 "null")) ((o) (@su 1 (@op o))))
+fn br(Br)->S:(@tu (list S (@int (.0 $0)) (@ops (.1 $0))))
+fn ins(Ins)->S:
+  (@tu (list S (@int (.0 $0)) (@int (.1 $0)) (@int (.2 $0)) (@int (.3 $0)) (@int (.4 $0)) (@str (.5 $0)) (@by (.6 $0)) (@int (.7 $0)) (@str (.8 $0)) (@by (.9 $0)) (@ops (.10 $0))))
+fn blk(Blk)->S:
+  (let ((t (.5 $0)))
+    (@tu (list S (@ints (.0 $0)) (if (.1 $0) "true" "false") (@oop (.2 $0)) (@oop (.3 $0)) (@arr (map (.4 $0) @ins))
+           (@tu (list S (@int (.0 t)) (@op (.1 t)) (@arr (map (.2 t) @br)) (@str (.3 t)))))))
+fn reg(Reg)->S:(match $0 ((_) (@su 0 "null")) ((b) (@su 1 (@arr (map b @blk)))))
+fn mock((+ U [I]))->S:(match $0 ((_) (@su 0 "null")) ((l) (@su 1 (@ints l))))
+fn sb(S {S Bytes})->S:(@arr (list S (@str $0) (@by (get_or $1 $0 b""))))
+fn sbs({S Bytes})->S:(@mp (map (map_keys $0) @sb $0))
+fn nod(Nod)->S:
+  (let ((m (.11 $0)))
+    (@tu (list S (@by (.0 $0)) (match (.1 $0) ((_) (@su 0 "null")) ((s) (@su 1 (@str s)))) (@int (.2 $0)) (@ints (.3 $0)) (@int (.4 $0)) (@int (.5 $0))
+           (@arr (map (.6 $0) @by)) (@reg (.7 $0)) (@reg (.8 $0)) (@reg (.9 $0)) (@reg (.10 $0))
+           (@tu (list S (@mock (.0 m)) (@mock (.1 m)) (@sbs (.2 m)) (@sbs (.3 m)))))))
+fn ty(Ty)->S:(@tu (list S (@int (.0 $0)) (@ints (.1 $0))))
+fn ss(S {S S})->S:(@arr (list S (@str $0) (@str (get_or $1 $0 ""))))
+fn bn(Bytes {Bytes Nod})->S:(match (map_get $1 $0) ((_) "") ((n) (@arr (list S (@by $0) (@nod n)))))
+fn bb((* Bytes Bytes))->S:(@tu (list S (@by (.0 $0)) (@by (.1 $0))))
+
+fn file(S S S)->FW:(tup (@c3 $0 "/" $1) (str_to_bytes $2))
+fn no(S)->Out:(tup 1 (list FW) b"" (str_to_bytes (str_concat $0 "\n")))
+fn passes(Bytes S)->Out:
+  (match (@wire.parse_document $0) ((e) (@no (str_concat "wire.parse_document: " e)))
+    ((d) (match (@hash.integrate_wire_doc d) ((e) (@no (str_concat "hash.integrate_wire_doc: " e)))
+      ((l) (match (@check.check_module l) ((e) (@no (str_concat "check.check_module: " e)))
+        ((id)
+          (tup 0 (list FW (tup (str_concat $1 "/source.json") $0) (tup (str_concat $1 "/output.bf") (@bf.encode_module l))
+                   (@file $1 "checked.json" (@su 1 (@str id)))
+                   (@file $1 "parsed.json" (@su 1 (@tu (list S (@str (.0 d)) (@arr (map (.1 d) @ty)) (@arr (map (.2 d) @nod)) (@mp (map (map_keys (.3 d)) @ss (.3 d)))))))
+                   (@file $1 "linked.json" (@su 1 (@tu (list S (@str (.0 l)) (@arr (map (.1 l) @ty)) (@mp (map (map_keys (.2 l)) @bn (.2 l))) (@sbs (.3 l)) (@arr (map (.4 l) @bb)))))))
+            (str_to_bytes (str_concat id "\n")) b"")))))))
+fn cli_main([S])->Out eff(fs.read):
+  (match (fs_read (get_or $0 1 "")) ((_) (@no "usage: capture INPUT.json OUT [--expand]"))
+    ((b) (if (!= (get_or $0 3 "") "--expand") (@passes b (get_or $0 2 "."))
+           (match (@expand_type_pool_json b) ((e) (@no e)) ((x) (@passes x (get_or $0 2 ".")))))))
+test text:(do
+  (assert (== (@str "a\n\"\\\0é") "\"a\\n\\\"\\\\\\u0000é\""))
+  (assert (== (@arr (list S)) "[]"))
+  (assert (== (@arr (list S "1" "2" "3")) "[1,2,3]"))
+  (assert (== (@by b"00ff") "{\"bytes\":\"00ff\"}")))
+
+!use "guest.bf" *
+!use "vm_host.bf" (@expand_type_pool_json)

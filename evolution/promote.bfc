@@ -1,0 +1,123 @@
+; The signing commands for the population ledger, with the checks that must pass before each signature (docs/EVOLUTION.md, "Mandatory promotion gate").
+;   promote gate [--population FILE]
+;   promote sign-manifest --signing-key FILE [--population FILE] [--register-trusted-root] [--out FILE]
+;   promote score --receipts FILE [--population FILE] [--out FILE] [--signing-key FILE]
+;   promote recombine [--population FILE] [--genes-dir DIR] [--min-win-prob P] [--max-new N] [--out FILE] [--signing-key FILE]
+; `score` makes the best strain that graduated the champion, which `evolve score` only reports. Without a key it leaves an unsigned preview, checked all the same.
+; The `baifai` command can't start a program, so it can't run the checks and signs no population. This one was granted `proc`, belongs to a checkout and is in
+; no download. A saved or handed-over approval counts for nothing: the checks run anew for the exact bytes that get the signature.
+
+type FileWrite = (* S Bytes)
+type CliOut = (* I [FileWrite] S S)
+type JNode = (* I B I S [I] {S I})
+type Res = (+ S S)
+fn GATE()->S:"@GATE@" ; the digest of evolution/gate.py
+fn PROVER()->S:"@PROVER@" ; evolution/prover.lock
+fn no(S)->S:(@mk_diag_json "E_EVOLUTION_GATE" $0)
+fn doc(S)->(* [JNode] I):(match (@json_parse (str_to_bytes $0)) ((_) (tup (list JNode) -1)) ((p) p))
+fn text(Bytes)->S:(match (bytes_to_str $0) ((_) "") ((s) s))
+fn file(S)->Bytes eff(fs.read):(match (fs_read $0) ((_) b"") ((b) b))
+
+; whether the answer $0 of gate.py is about the manifest with the digest $1
+fn evidence_holds(S S)->B:
+  (let ((d (@doc $0)) (g (@j_obj_field (.0 d) (.1 d) "gate")))
+    (if (< g 0) false
+      (& (& (@j_bool_or (.0 d) g "eligible" false) (== (@j_str_or (.0 d) g "manifest_sha256" "") $1) (> (str_len $1) 0))
+         (== (@j_str_or (.0 d) (.1 d) "prover_revision" "") (@PROVER)) (> (@j_int_or (.0 d) g "rows" 0) 0) (> (@j_int_or (.0 d) g "regions" 0) 0))))
+; The key stays with this program: the checks don't get the variables it may be in.
+fn started(S Bytes)->(+ S Bytes) eff(net):
+  (net_call (@cat3 "@proc:/usr/bin/env\t-u\tBAIFAI_ROOT_KEY_JSON\t-u\tBAIFAI_ROOT_SIGNING_KEY\t-u\tGITHUB_TOKEN\t-u\tGH_TOKEN\t-u\tPYTHONPATH\t" $0 "\t-B\tevolution/gate.py") $1)
+; the evidence that the population $0 may be signed
+fn gate(Bytes)->Res eff(fs.read net):
+  (let ((cat (try (@load_genes_catalog "genes")))
+        (_v (try (@verify_manifest $0 (.1 cat) "" false true)))
+        (_c (try (@check_gene_combination (.1 cat))))
+        (sum (try (@compute_canonical_sha256 $0)))
+        (d (@doc (@text $0))))
+    (if (!= (@j_str_or (.0 d) (.1 d) "manifest_sha256" "") sum) (err (@no "missing candidate digest"))
+      (if (!= (@sha256_hex (@file "evolution/gate.py")) (@GATE)) (err (@no "evolution/gate.py is not the one this program was built with. Run it from its own checkout"))
+        (match (@started (if (> (bytes_len (@file "target/bench-env/bin/python")) 0) "target/bench-env/bin/python" "python3") $0)
+          ((_) (err (@no "promotion checks failed. No population change authorized")))
+          ((out) (if (@evidence_holds (@text out) sum) (ok (@text out)) (err (@no "missing, stale or mismatched promotion evidence"))))))))
+
+fn pretty(Bytes)->Bytes:(str_to_bytes (str_concat (@json_reformat (@text $0) true) "\n"))
+; $0 without its signatures
+fn bare(Bytes)->Bytes:(str_to_bytes (@json_obj_set_raw (@text $0) "signatures" "[]"))
+; Checks $0 and signs it with the key in $1. $2: whether the key becomes a root. Old signatures go, the checks see the unsigned text, and what comes out
+; must hold for a reader: a key that is no root signs nothing.
+fn signed(Bytes S B)->(+ S (* Bytes S S S)) eff(fs.read net):
+  (let ((kf (try (@load_keyfile $1))) (s (try (@sign_population_bytes (@bare $0) (.2 kf) $2))) (_g (try (@gate (@bare (.0 s)))))
+        (cat (try (@load_genes_catalog "genes"))) (_v (try (@verify_manifest_sigs (.0 s) (.1 cat) "" true (try (@verify_pop_manifest_sigs_map (.0 s)))))))
+    (ok s))
+
+fn fail(S)->CliOut:(@finish_err $0 "E_EVOLUTION_GATE" true false false)
+fn sign_manifest([S] S)->CliOut eff(fs.read net):
+  (match (@read_file $1) ((e) (@fail e))
+    ((b) (match (@signed b (@flag_val $0 0 "--signing-key" "") (@has_flag $0 0 "--register-trusted-root")) ((e) (@fail e))
+      ((s) (let ((d (@doc (@text (.0 s)))))
+        (@finish_ok_json (str_concat (@cat6 "{\"epoch\":" (i64_to_str (@j_int_or (.0 d) (.1 d) "epoch" 0)) ",\"manifest_sha256\":" (@json_quote (.1 s)) ",\"prev_manifest_sha256\":" (@json_quote (@j_str_or (.0 d) (.1 d) "prev_manifest_sha256" "")))
+                                       (@cat5 ",\"public_key_hex\":" (@json_quote (.3 s)) ",\"signed\":true,\"signer_key_id\":" (@json_quote (.2 s)) "}"))
+          (list FileWrite (tup (@flag_val $0 0 "--out" $1) (@pretty (.0 s)))) false))))))
+
+; what a change of the population gives: {"report":..,"updated_population":..}. Its new state is checked and signed, or stays a preview.
+fn changed([S] S Bytes S)->CliOut eff(fs.read net):
+  (let ((new (str_to_bytes (@extract_json_field_raw $3 "updated_population" "{}"))) (rep (@extract_json_field_raw $3 "report" "{}"))
+        (key (@flag_val $0 0 "--signing-key" "")) (out (@flag_val $0 0 "--out" "")))
+    (match (if (== key "") (@save_population_update new $1 out "" (@pop_has_signatures $2))
+             (match (@signed new key false) ((e) (err (+ S (* B [FileWrite])) e)) ((s) (ok (+ S (* B [FileWrite])) (tup true (list FileWrite (tup (if (== out "") $1 out) (@pretty (.0 s)))))))))
+      ((e) (@fail e))
+      ((w) (@finish_ok_json (@json_obj_set_raw rep "population_written" (if (.0 w) "true" "false")) (.1 w) false))))
+fn score([S] S)->CliOut eff(fs.read net):
+  (match (@read_population $1) ((e) (@fail e))
+    ((b) (match (@load_receipts_bundle (@flag_val $0 0 "--receipts" "")) ((e) (@fail e))
+      ((r) (match (@score_epoch b (.0 r) true (.1 r)) ((e) (@fail e))
+        ((s) (match (if (== (@flag_val $0 0 "--signing-key" "") "") (@gate (str_to_bytes (@extract_json_field_raw s "updated_population" "{}"))) (ok Res ""))
+          ((e) (@fail e)) ((_) (@changed $0 $1 b s)))))))))
+fn recombine([S] S)->CliOut eff(fs.read net):
+  (match (@read_population $1) ((e) (@fail e))
+    ((b) (match (@load_genes_catalog (@flag_val $0 0 "--genes-dir" "genes")) ((e) (@fail e))
+      ((c) (match (@recombine_population b (.1 c) (@flag_val $0 0 "--min-win-prob" "0.65") (match (@parse_i64_str (@flag_val $0 0 "--max-new" "4")) ((_) 4) ((n) n)))
+        ((e) (@fail e)) ((s) (@changed $0 $1 b s)))))))
+
+; `--name value` as `--name=value`
+fn join([S] S)->[S]:
+  (let ((n (- (list_len $0) 1)) (last (get_or $0 n "")))
+    (if (& (@str_starts_with last "--") (== (.1 (@split_eq_flag last)) last) (!= last "--register-trusted-root") (> (str_len last) 2) (! (@str_starts_with $1 "--")))
+      (match (list_set $0 n (@cat3 last "=" $1)) ((_) $0) ((l) l))
+      (list_push $0 $1)))
+fn OPTIONS(S)->[S]:
+  (case $0
+    ("gate" (list S))
+    ("sign-manifest" (list S "--signing-key" "--register-trusted-root" "--out"))
+    ("score" (list S "--receipts" "--out" "--signing-key"))
+    (_ (list S "--genes-dir" "--min-win-prob" "--max-new" "--out" "--signing-key")))
+; an argument that the command $1 doesn't know
+fn strange(S S)->B:(let ((e (@split_eq_flag $0)) (o (.1 e))) (| (== (.0 e) (== o "--register-trusted-root")) (! (@list_has_str_loop (list_push (@OPTIONS $1) "--population") 0 o))))
+
+fn cli_main([S])->CliOut eff(fs.read net):
+  (let ((a (fold $0 (list_new S) @join)) (name (get_or a 1 "")) (bad (filter (@from a 2) @strange name)) (pop (@flag_val a 0 "--population" "evolution/population.json")))
+    (if (> (list_len bad) 0) (tup 2 (list FileWrite) "" (@cat3 "promote: unexpected " (get_or bad 0 "") "\n"))
+      (case name
+        ("gate" (match (@read_file pop) ((e) (@fail e)) ((b) (match (@gate b) ((e) (@fail e)) ((g) (@finish_ok_json g (list FileWrite) false))))))
+        ("sign-manifest" (@sign_manifest a pop))
+        ("score" (@score a pop))
+        ("recombine" (@recombine a pop))
+        (_ (tup 2 (list FileWrite) "" "usage: promote gate|sign-manifest|score|recombine (evolution/promote.bfc says more)\n")))))
+fn from([S] I)->[S]:(fold (range $1 (ssub (list_len $0) $1)) (list_new S) @keep $0)
+fn keep([S] I [S])->[S]:(list_push $0 (get_or $2 $1 ""))
+
+test arguments:(do
+  (assert (== (fold (list S "p" "score" "--out" "a" "--signing-key=b" "c") (list_new S) @join) (list S "p" "score" "--out=a" "--signing-key=b" "c")))
+  (assert (== (fold (list S "p" "sign-manifest" "--register-trusted-root" "--out" "--x") (list_new S) @join) (list S "p" "sign-manifest" "--register-trusted-root" "--out" "--x")))
+  (assert (== (filter (list S "--out=a" "--out" "c" "--signing-ky=b" "--register-trusted-root" "--population=x") @strange "sign-manifest") (list S "--out" "c" "--signing-ky=b"))))
+test evidence:(let ((p (@cat3 "\",\"rows\":1,\"regions\":2},\"prover_revision\":\"" (@PROVER) "\"}")))
+  (do
+    (assert (@evidence_holds (str_concat "{\"gate\":{\"eligible\":true,\"manifest_sha256\":\"ab" p) "ab"))
+    (assert (! (@evidence_holds (str_concat "{\"gate\":{\"eligible\":true,\"manifest_sha256\":\"ac" p) "ab")))
+    (assert (! (@evidence_holds (str_concat "{\"gate\":{\"eligible\":false,\"manifest_sha256\":\"ab" p) "ab")))
+    (assert (! (@evidence_holds (str_concat "{\"gate\":{\"eligible\":true,\"manifest_sha256\":\"" p) "")))
+    (assert (! (@evidence_holds "{\"gate\":{\"eligible\":true,\"manifest_sha256\":\"ab\",\"rows\":1,\"regions\":2},\"prover_revision\":\"0\"}" "ab")))
+    (assert (! (@evidence_holds "{\"gate\":{\"eligible\":true,\"manifest_sha256\":\"ab\",\"rows\":0,\"regions\":2},\"prover_revision\":\"@PROVER@\"}" "ab")))
+    (assert (! (@evidence_holds "" "")))))
+
+!use "driver.bf" *

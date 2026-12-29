@@ -17,8 +17,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "verification"))
+import capture
 LEDGER = HERE / "lineage.json"
-HOST = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
 OUT = ROOT / "target/lineage"
 WORK = None
 SOURCE = ROOT / "compiler/compiler.bf2.json"
@@ -133,25 +134,14 @@ def check_source(entry, _):
     return f"{len(binary):,} bytes match"
 
 
-def host(*args):
-    require(HOST.exists(), "no BAIFAI command. Run make rebuild")
-    done = subprocess.run([HOST, *args, "--json"], cwd=ROOT, capture_output=True, text=True)
-    require(done.returncode == 0, (done.stdout + done.stderr)[-1500:])
-
-
 def compile_with(entry, compiler, expand):
     """Compile an entry's source with another entry's binary. Return the guest's bytes."""
     read(entry, "source"), read(compiler, "binary")
     source, image = folder(entry) / FILES["source"], folder(compiler) / FILES["binary"]
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT) as temp:
-        built = Path(temp) / "built.bf"
-        if expand:
-            # The older compiler can't read a type pool. The host writes the types out in full first.
-            host("bootstrap", "--wire", source, "--seed", image, "--output-stage2", built)
-        else:
-            host("self-build", source, built, "--compiler", image, "--cross-check")
-        return built.read_bytes()
+        # The older compiler can't read a type pool. With `expand` the types are written out in full first.
+        return capture.passes(image, source, temp, expand)
 
 
 def check_rebuild(entry, before):
@@ -198,9 +188,7 @@ def certify(entry):
 def check(entries, wanted, names):
     """Run the named checks of each wanted version at the same time. Report every result."""
     if "proof" in names:
-        capture = ROOT / "target/release/examples/capture"
         require(shutil.which("lean"), "no Lean. Install elan from https://github.com/leanprover/elan")
-        require(capture.exists(), "no capture tool. Run make lineage, or cargo build --release --example capture")
         semantics().libraries()
     failed = False
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:

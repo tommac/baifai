@@ -1,4 +1,4 @@
-"""Run a recorded script with the baifai command written in BAIFAI, in a checkout without the Rust one.
+"""Run a recorded script, which names the former Rust command, with the one written in BAIFAI.
 
     without_rust.py SCRIPT ARGUMENTS...
 
@@ -14,9 +14,11 @@ RUST, PURE = ROOT / "target/release/baifai", ROOT / "target/cli/baifai"
 
 
 def replace(modules):
+    """The scripts call the path CLI, BAIFAI or HOST, so it is found by its value."""
     for module in modules:
-        if getattr(module, "CLI", None) == RUST:
-            module.CLI = PURE
+        for name, value in list(getattr(module, "__dict__", {}).items()):
+            if isinstance(value, Path) and value == RUST and value is not RUST:
+                setattr(module, name, PURE)
 
 
 if __name__ == "__main__":

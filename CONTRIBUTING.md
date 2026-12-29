@@ -44,16 +44,17 @@ A confirmed one goes into [proof_controls.json](evolution/proof_controls.json), 
 
 ## Set up
 
-You need Git, Make, Rust with Cargo and Python 3.9 or later on macOS or Linux. On Linux it has to be Rust 1.89 or later.
+You need a Mac with Apple silicon, Git, Make and Python 3.9 or later. `make gate`, the checks before a commit goes to `main`, also needs Cargo: it builds the last command written in Rust, from the tag `v2.2.0`, outside this repository, as the second command of the checks that compare two.
 
 ```sh
 git clone https://github.com/tommac/baifai.git
 cd baifai
+make start
 make rebuild
-export PATH="$PWD/target/cli:$PWD/target/release:$PATH"
+export PATH="$PWD/target/cli:$PATH"
 ```
 
-`make rebuild` builds the command line tool, lets the BAIFAI compiler compile itself twice, compares the results and runs its tests. On a Mac with Apple silicon it also builds `target/cli/baifai`, the same tool written in BAIFAI, and that is the one to use. On other systems the Rust one in `target/release` takes its place, and on Linux on x86-64 `make zero` builds the one in BAIFAI as well. If you keep the code library in `../baifai-library`, bring both to the newest `main` first: the build also compares the two.
+`make start` puts the two programs that a build starts from, the command and the backend of the last release, into `target/start`. `make rebuild` lets the BAIFAI compiler compile itself twice, compares the results, runs its tests and builds the command `target/cli/baifai`. On another system you can work on programs with the [download](README.md#download), but not build BAIFAI itself. If you keep the code library in `../baifai-library`, bring both to the newest `main` first: the build also compares the two.
 
 ## Pull requests to this repository
 

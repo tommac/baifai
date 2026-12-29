@@ -52,19 +52,18 @@ If `baifai` is missing, this unpacks it as `baifai/bin/baifai` on macOS or Linux
 curl -fsSL "https://github.com/tommac/baifai/releases/latest/download/baifai-$(uname -sm | tr ' ' -).tar.gz" | tar xz
 ```
 
-In a checkout of the repository `make rebuild` builds it: `target/cli/baifai` on a Mac with Apple silicon, else `target/release/baifai`.
+In a checkout of the repository `make start` and `make rebuild` build it, on a Mac with Apple silicon: `target/cli/baifai`.
 
 - Look for `"success":true`. On failure read `diagnostics`: `alias` is the function, `code` the kind of error, `message` the reason and `counterexample` an input that breaks it. If something is `omitted`, `--full` shows it.
 - `build-total` is the strict gate. When it can't prove a program that is right, use `baifai assemble FILE.bfc FILE.bf --json` and `run`. The tests then still count, but the program is *tested*, not *proven*. Say which.
 - A failed test has its own `diagnostic` in the list `tests`; the outer `diagnostics` can be empty. `E_RESOURCE` there means that the test needs more steps, calls or memory, not that it is wrong.
 - A reply also names what may be a slip: `unread` lists parameters that nothing reads, as `fee.$1`, `replaced` own functions that stand for an imported one, and `uncalled` generic functions that nothing calls. Those are left out of the module, so nothing has checked them.
-- A refused build leaves no old module under the name you gave. The one from an earlier build is now `FILE.bf.old`, and `old_output` says so.
 - `run` executes only `test` declarations. A test that prints needs `--allow-io`. Files, the clock, random numbers and the network always need mocks in a test.
 - `build-total` runs the same tests, but gives no permission. A test that needs one stands under `not_run`: give it mocks, or, if it only prints, run it with `run --allow-io`.
-- Tests with the same body are one test. It runs once, and an entry with `same_as` stands for each further name.
 - `run` gives a test 100,000 steps and 1,000 nested calls, or what `--max-steps N` and `--max-depth N` say. `build-total` gives it 10,000,000 steps and 1,000 calls and has neither option.
 - `baifai faults FILE.bf --json` plants faults one by one and lists those that your tests miss.
-- `baifai part FILE.bfc NAME` shows a function, what it uses and who uses it. `baifai put FILE.bfc` takes the changed one back from stdin.
+- `baifai part FILE.bfc NAME` shows a function, what it uses and who uses it. `baifai put FILE.bfc` takes it back from stdin. 2.2.0: Apple silicon only.
+- `baifai guide FILE.bfc [NAME ...]` shows only what of this guide the file or those functions need, `baifai guide WORD` all it says about an operator. Not in 2.2.0.
 
 ## Declarations: functions, types and tests
 
@@ -667,6 +666,11 @@ test large:(do
 For one uniquely repairable closer, `details.repair` contains `source_sha256`, `byte` and `delete`. A batch or an ambiguous repair instead adds `details.repairs`: each entry has `alias`, `body_open`, `unexpected` and `candidates`. Each candidate has `source_sha256`, the absolute `byte`, `delete`, one-based `line`, and zero-based `col` within that line. The ordinary `body_open` and `unexpected` spans keep one-based columns. All columns count characters, only `byte` counts bytes. When the first batched repair is unique, the singular `details.repair` is also present for compatibility; an ambiguous first repair has no singular hint. Two or more surplus closers in one body depend on each other: their entries say `"exhaustive":false`, because another set of deletions may pass as well, and they never give the singular hint.
 
 Every listed deletion is checked against the complete recovered module, not just its declaration. A bracket can go if it stands behind another one, perhaps after blanks, or behind a body of one word. Brackets with only blanks between them are one candidate, represented by the first of them that can go. An unrelated error anywhere in recovery suppresses all repair hints, and so does a search that found nothing after 512 tries. Hints are never applied automatically, and malformed input still fails to compile.
+
+After a build:
+
+- A refused build leaves no old module under the name you gave. The one from an earlier build is now `FILE.bf.old`, and `old_output` says so.
+- Tests with the same body are one test. It runs once, and an entry with `same_as` stands for each further name.
 
 Habits from other languages that fail here:
 

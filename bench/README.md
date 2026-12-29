@@ -62,7 +62,7 @@ The pilot regenerates four retrospective plan, trial and report sets below `targ
 
 ```sh
 dir=target/bench/o200k_base/retained
-target/release/baifai evolve compare "$dir/plan.json" "$dir/results.json" --json --pretty
+target/cli/baifai evolve compare "$dir/plan.json" "$dir/results.json" --json --pretty
 ```
 
 ## Run a paired comparison

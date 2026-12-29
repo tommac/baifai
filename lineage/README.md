@@ -12,12 +12,13 @@ This folder records every version of the BAIFAI compiler, back to the first. For
 
 ## Check it yourself
 
-You need Git, Make, Rust with Cargo, Python 3.9+ and [elan](https://github.com/leanprover/elan) for Lean. Put both repositories side by side:
+You need a Mac with Apple silicon, Git, Make, Python 3.9+ and [elan](https://github.com/leanprover/elan) for Lean. Put both repositories side by side:
 
 ```sh
 git clone https://github.com/tommac/baifai
 git clone https://github.com/tommac/BAIFAIProver
 cd baifai
+make start              # the two programs that a build starts from
 make lineage            # every version
 make lineage STEP=3     # only the step from version 2 to version 3
 ```
@@ -28,7 +29,7 @@ The whole chain took about a minute on an Apple silicon Mac after the first buil
 |---|---|---|
 | `record` | The files match their digests. Each entry names the digest of the one before. The listed functions are exactly the ones that differ. | Python, SHA-256 and the encoder below |
 | `source` | An independent encoder turns the source into this exact binary. It shares no code with BAIFAI and runs none of it. | About 500 lines of Python: `tools/correspondence.py` in BAIFAIProver |
-| `rebuild` | The previous version compiles the source to this exact binary. This version does too. | The BAIFAI host, which is written in Rust |
+| `rebuild` | The previous version compiles the source to this exact binary. This version does too. | BAIFAI's own backend, which turns the compiler's binary into a program ([capture.bfc](capture.bfc)) |
 | `proof` | Lean accepts a certificate that the binary's instructions are the source's instructions, and that the compiler's entry runs its four passes in order. The certificate is made again and must equal the published one. | Lean, and the [extraction scripts](../verification/README.md#evidence-and-remaining-assumptions) |
 
 The first two need only Python and a BAIFAIProver checkout, and take a few seconds:
@@ -42,10 +43,10 @@ python3 -B lineage/lineage.py check --only record source
 ## What this does not show
 
 - **It doesn't show that a version is safe or correct.** It shows that the binary is its source and what changed. A harmful change written openly in the source would pass every check here. Read the changed functions. The entries say `"safety": "not proven"`, and the tool refuses any other value because it can't check one yet.
-- **It covers the core compiler only.** The Rust host, compact (`.bfc`) lowering, the verifier and the native backend are outside it.
+- **It covers the core compiler only.** Compact (`.bfc`) lowering, the command, the verifier and the native backend are outside it.
 - **The digests don't prove when or by whom.** Someone could write a different chain that is consistent in itself. Compare the tip that the command prints with one from a source you trust, such as this repository's Git history.
 
-Version 2 was the first to use a shared type pool, which version 1 can't read. For that step the host writes the types out in full before version 1 compiles it. The result is still the exact binary of version 2.
+Version 2 was the first to use a shared type pool, which version 1 can't read. For that step the types are written out in full before version 1 compiles it. The result is still the exact binary of version 2.
 
 ## Record a new version
 

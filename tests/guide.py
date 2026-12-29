@@ -20,8 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/GUIDE.md"
-# The command that the guide names: the one written in BAIFAI where `make rebuild` builds it, else the Rust one, as on GitHub's Linux.
-CLI = next((p for p in (ROOT / "target/cli/baifai",) if p.exists()), ROOT / "target/release/baifai")
+# The command that the guide names.
+CLI = ROOT / "target/cli/baifai"
 GUEST = ROOT / "target/baifai/rebuilt.bf"
 SITE = "https://baifai.dev"
 REPO = "https://github.com/tommac/baifai"
@@ -67,13 +67,10 @@ def operators():
             names.update(re.findall(r'"([^"]+)"', arm[1]))
     if len(names) < 100:
         raise SystemExit(f"found only {len(names)} operators in toolchain/compact.bfc: update tests/guide.py")
-    # Both frontends keep a list of these words, because none of them can name a variant.
+    # The frontend keeps a list of these words, because none of them can name a variant.
     kept = {
         "is_operator in toolchain/compact.bfc":
             re.findall(r'"([^"]+)"', re.search(r"^fn is_operator\(.*?\) true\)", source, re.M | re.S)[0]),
-        "OPERATORS in src/compact.rs":
-            re.search(r'^const OPERATORS: &str = "(.*?)";', (ROOT / "src/compact.rs").read_text(), re.M | re.S)[1]
-            .replace("\\\n", " ").split(),
     }
     for place, words_there in kept.items():
         missing, extra = names - set(words_there), set(words_there) - names
@@ -91,7 +88,7 @@ def words(source):
 
 def baifai(*args):
     env = dict(os.environ, BAIFAI_COMPILER=os.environ.get("BAIFAI_COMPILER") or str(GUEST))
-    whole = ["--full"] if CLI.parent.name == "cli" else []  # the Rust command has no short replies
+    whole = ["--full"]
     done = subprocess.run([CLI, *map(str, args), "--json", *whole], cwd=ROOT, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     lines = [line for line in done.stdout.splitlines() if line.startswith("{")]
@@ -270,6 +267,40 @@ def live():
         print("::warning::MCP search on baifai.dev does not find the guide yet: the running image is older than it")
 
 
+def check_shorter():
+    """`baifai guide FILE.bfc` gives at most half of the guide for each program of the toolchain (the twelve of the trial 8b got at most a
+    third, the largest modules here use nearly every operator), one function of it at most a third; the reply is cut only between the
+    guide's paragraphs, and `baifai guide OP` finds an operator that the file doesn't use."""
+    text, problems, sizes = GUIDE.read_text(), [], []
+    named = sorted(set(re.findall(r"`\(?([a-z_][a-z_0-9]*)", text)))
+    for path in sorted((ROOT / "toolchain").glob("*.bfc")):
+        reply = baifai("guide", path)
+        shown = reply.get("text", "")
+        if not reply.get("success") or "\n## Not shown\n" not in shown:
+            problems.append(f"baifai guide {path.name}: {json.dumps(reply)[:300]}")
+            continue
+        sizes.append(len(shown))
+        if len(shown) * 2 > len(text):
+            problems.append(f"baifai guide {path.name} prints {len(shown)} characters, more than half of the guide's {len(text)}")
+        for fence in re.findall(r"^```.*?^```$", shown, re.M | re.S):
+            if fence not in text:
+                problems.append(f"baifai guide {path.name} prints an example that the guide doesn't have: {fence[:80]}")
+        source = path.read_text()
+        used = set(re.findall(r"\((?!@)([a-z_][a-z_0-9]*)", source))
+        other = next(w for w in named if w not in used)
+        about = baifai("guide", other)
+        if not about.get("success") or f"`{other}" not in about.get("text", "") and f"`({other}" not in about.get("text", ""):
+            problems.append(f"baifai guide {other} doesn't find what the guide says about it")
+        first = re.search(r"^fn ([a-z_][a-z_0-9]*)\(", source, re.M)
+        if first:
+            one = baifai("guide", path, first.group(1))
+            if not one.get("success") or len(one.get("text", "")) > len(shown) or len(one.get("text", "")) * 3 > len(text):
+                problems.append(f"baifai guide {path.name} {first.group(1)}: {json.dumps(one)[:300]}")
+    if problems:
+        raise SystemExit("`baifai guide FILE` is wrong:\n  " + "\n  ".join(problems))
+    print(f"baifai guide FILE: {len(sizes)} programs, {min(sizes)} to {max(sizes)} of {len(text)} characters")
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--live"]:
         live()
@@ -278,3 +309,4 @@ if __name__ == "__main__":
             command_too = beside.submit(check_command)
             check()
             command_too.result()
+        check_shorter()
