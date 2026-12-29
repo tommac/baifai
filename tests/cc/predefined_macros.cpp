@@ -166,6 +166,17 @@
 #if defined(__ARM_FEATURE_BF16) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SVE_BITS) || defined(__ARM_FEATURE_SM4) || defined(__ARM_FEATURE_I8MM) || defined(__ARM_FEATURE_MATMUL_INT8) || defined(__ARM_FEATURE_F32MM) || defined(__ARM_FEATURE_F64MM) || defined(__ARM_FEATURE_LS64) || defined(__ARM_FEATURE_MOPS) || defined(__ARM_FEATURE_CSSC) || defined(__ARM_FEATURE_SME) || defined(__ARM_FEATURE_SME2) || defined(__ARM_FEATURE_PAUTH_LR) || defined(__ARM_FEATURE_PAC_DEFAULT) || defined(__ARM_FEATURE_BTI_DEFAULT)
 #error unsupported C++ advanced ARM feature macros must remain undefined
 #endif
+#if !defined(__llvm__) || __llvm__ != 1 || !defined(__clang__) || __clang__ != 1 || !defined(__clang_major__) || !defined(__clang_minor__) || !defined(__clang_patchlevel__) || !defined(__clang_version__) || !defined(__VERSION__) || !defined(__clang_literal_encoding__) || !defined(__clang_wide_literal_encoding__) || __CONSTANT_CFSTRINGS__ != 1 || __OBJC_BOOL_IS_BOOL != 1
+#error C++ Clang frontend identification macros are missing
+#endif
+#if __clang_major__ >= 23
+#if __clang_major__ != 23 || __clang_minor__ != 1 || __clang_patchlevel__ != 8 || __PRAGMA_REDEFINE_EXTNAME__ != 1
+#error pinned C++ Clang 23.1.8 identification macros are wrong
+#endif
+#endif
+#if !defined(__GXX_WEAK__) || __GXX_WEAK__ != 1 || !defined(__private_extern__)
+#error C++ GNU weak and private extern macros are wrong
+#endif
 #if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256
 #error GNU C++ compatibility predefined macros are wrong
 #endif
@@ -191,10 +202,22 @@
 #if __cpp_digit_separators != 201309L || __cpp_enumerator_attributes != 201411L || __cpp_exceptions != 199711L || __cpp_fold_expressions != 201603L || __cpp_generic_lambdas != 201304L || __cpp_guaranteed_copy_elision != 201606L || __cpp_hex_float != 201603L || __cpp_if_constexpr != 201606L || __cpp_impl_destroying_delete != 201806L || __cpp_inheriting_constructors != 201511L || __cpp_init_captures != 201304L || __cpp_initializer_lists != 200806L || __cpp_inline_variables != 201606L || __cpp_lambdas != 200907L
 #error C++ feature-test macros are wrong (group 2)
 #endif
-#if __cpp_named_character_escapes != 202207L || __cpp_namespace_attributes != 201411L || __cpp_nested_namespace_definitions != 201411L || __cpp_noexcept_function_type != 201510L || __cpp_nontype_template_args != 201411L || __cpp_nontype_template_parameter_auto != 201606L || __cpp_nsdmi != 200809L || __cpp_pack_indexing != 202311L || __cpp_placeholder_variables != 202306L || __cpp_range_based_for != 201603L || __cpp_raw_strings != 200710L || __cpp_ref_qualifiers != 200710L || __cpp_return_type_deduction != 201304L || __cpp_rtti != 199711L
+#if __cpp_namespace_attributes != 201411L || __cpp_nested_namespace_definitions != 201411L || __cpp_noexcept_function_type != 201510L || __cpp_nontype_template_args != 201411L || __cpp_nontype_template_parameter_auto != 201606L || __cpp_nsdmi != 200809L || __cpp_pack_indexing != 202311L || __cpp_placeholder_variables != 202306L || __cpp_range_based_for != 201603L || __cpp_raw_strings != 200710L || __cpp_ref_qualifiers != 200710L || __cpp_return_type_deduction != 201304L || __cpp_rtti != 199711L
 #error C++ feature-test macros are wrong (group 3)
+#endif
+#if __clang_major__ >= 23
+#if __cpp_named_character_escapes != 202606L
+#error pinned C++ named-character escape feature value is wrong
+#endif
+#else
+#if __cpp_named_character_escapes != 202207L
+#error development-oracle named-character escape feature value is wrong
+#endif
 #endif
 #if __cpp_rvalue_references != 200610L || __cpp_static_assert != 202306L || __cpp_static_call_operator != 202207L || __cpp_structured_bindings != 202411L || __cpp_template_auto != 201606L || __cpp_template_template_args != 201611L || __cpp_threadsafe_static_init != 200806L || __cpp_unicode_characters != 200704L || __cpp_unicode_literals != 200710L || __cpp_user_defined_literals != 200809L || __cpp_variable_templates != 201304L || __cpp_variadic_friend != 202403L || __cpp_variadic_templates != 200704L || __cpp_variadic_using != 201611L
 #error C++ feature-test macros are wrong (group 4)
+#endif
+#if __clang_major__ >= 23 && __cpp_trivial_relocatability != 202502L
+#error pinned C++ trivial-relocatability feature value is wrong
 #endif
 int main(){__INTPTR_TYPE__ ip=0; __UINTPTR_TYPE__ up=0; __SIZE_TYPE__ size=0; __PTRDIFF_TYPE__ diff=0; __INTMAX_TYPE__ im=__INTMAX_C(0); __UINTMAX_TYPE__ um=__UINTMAX_C(0); __WCHAR_TYPE__ wc=0; __WINT_TYPE__ wi=0; __CHAR16_TYPE__ c16=0; __CHAR32_TYPE__ c32=0; __INT_LEAST8_TYPE__ l8=0; __INT_LEAST16_TYPE__ l16=0; __INT_LEAST32_TYPE__ l32=0; __INT_LEAST64_TYPE__ l64=0; __UINT_LEAST8_TYPE__ u8=0; __UINT_LEAST16_TYPE__ u16=0; __UINT_LEAST32_TYPE__ u32=0; __UINT_LEAST64_TYPE__ u64=0; __INT_FAST8_TYPE__ f8=0; __INT_FAST16_TYPE__ f16=0; __INT_FAST32_TYPE__ f32=0; __INT_FAST64_TYPE__ f64=0; __UINT_FAST8_TYPE__ uf8=0; __UINT_FAST16_TYPE__ uf16=0; __UINT_FAST32_TYPE__ uf32=0; __UINT_FAST64_TYPE__ uf64=0; return __STDC__ + __STDC_HOSTED__ + ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 40;}

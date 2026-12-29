@@ -182,10 +182,18 @@ __LINE__) != -1) return 5;
 #if defined(__ARM_FEATURE_BF16) || defined(__ARM_FEATURE_SVE2) || defined(__ARM_FEATURE_SVE_BITS) || defined(__ARM_FEATURE_SM4) || defined(__ARM_FEATURE_I8MM) || defined(__ARM_FEATURE_MATMUL_INT8) || defined(__ARM_FEATURE_F32MM) || defined(__ARM_FEATURE_F64MM) || defined(__ARM_FEATURE_LS64) || defined(__ARM_FEATURE_MOPS) || defined(__ARM_FEATURE_CSSC) || defined(__ARM_FEATURE_SME) || defined(__ARM_FEATURE_SME2) || defined(__ARM_FEATURE_PAUTH_LR) || defined(__ARM_FEATURE_PAC_DEFAULT) || defined(__ARM_FEATURE_BTI_DEFAULT)
 #error unsupported advanced ARM feature macros must remain undefined
 #endif
+#if !defined(__llvm__) || __llvm__ != 1 || !defined(__clang__) || __clang__ != 1 || !defined(__clang_major__) || !defined(__clang_minor__) || !defined(__clang_patchlevel__) || !defined(__clang_version__) || !defined(__VERSION__) || !defined(__clang_literal_encoding__) || !defined(__clang_wide_literal_encoding__) || __CONSTANT_CFSTRINGS__ != 1 || __OBJC_BOOL_IS_BOOL != 1
+#error Clang frontend identification macros are missing
+#endif
+#if __clang_major__ >= 23
+#if __clang_major__ != 23 || __clang_minor__ != 1 || __clang_patchlevel__ != 8 || __PRAGMA_REDEFINE_EXTNAME__ != 1
+#error pinned Clang 23.1.8 identification macros are wrong
+#endif
+#endif
 #if __GNUC__ != 4 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 1 || __GXX_ABI_VERSION != 1002 || __GCC_ASM_FLAG_OUTPUTS__ != 1 || __GCC_HAVE_DWARF2_CFI_ASM != 1 || __GCC_CONSTRUCTIVE_SIZE != 64 || __GCC_DESTRUCTIVE_SIZE != 256 || __GNUC_STDC_INLINE__ != 1
 #error GNU C compatibility predefined macros are wrong
 #endif
-#if defined(__GNUG__) || defined(__GNUC_GNU_INLINE__) || defined(__GXX_RTTI) || defined(__GXX_WEAK) || defined(__GXX_EXPERIMENTAL_CXX0X__) || defined(__DEPRECATED) || defined(__EXCEPTIONS) || defined(__STDCPP_THREADS__) || defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) || defined(__GLIBCXX_BITSIZE_INT_N_0) || defined(__GLIBCXX_TYPE_INT_N_0)
+#if defined(__GNUG__) || defined(__GNUC_GNU_INLINE__) || defined(__GXX_RTTI) || defined(__GXX_WEAK) || defined(__GXX_WEAK__) || defined(__private_extern__) || defined(__GXX_EXPERIMENTAL_CXX0X__) || defined(__DEPRECATED) || defined(__EXCEPTIONS) || defined(__STDCPP_THREADS__) || defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__) || defined(__GLIBCXX_BITSIZE_INT_N_0) || defined(__GLIBCXX_TYPE_INT_N_0)
 #error C must not define C++ compatibility macros
 #endif
 #if defined(__cpp_aggregate_bases) || defined(__cpp_aggregate_nsdmi) || defined(__cpp_alias_templates) || defined(__cpp_aligned_new) || defined(__cpp_attributes) || defined(__cpp_binary_literals) || defined(__cpp_capture_star_this) || defined(__cpp_constexpr) || defined(__cpp_constexpr_in_decltype) || defined(__cpp_decltype) || defined(__cpp_decltype_auto) || defined(__cpp_deduction_guides) || defined(__cpp_delegating_constructors) || defined(__cpp_deleted_function)
@@ -197,7 +205,7 @@ __LINE__) != -1) return 5;
 #if defined(__cpp_named_character_escapes) || defined(__cpp_namespace_attributes) || defined(__cpp_nested_namespace_definitions) || defined(__cpp_noexcept_function_type) || defined(__cpp_nontype_template_args) || defined(__cpp_nontype_template_parameter_auto) || defined(__cpp_nsdmi) || defined(__cpp_pack_indexing) || defined(__cpp_placeholder_variables) || defined(__cpp_range_based_for) || defined(__cpp_raw_strings) || defined(__cpp_ref_qualifiers) || defined(__cpp_return_type_deduction) || defined(__cpp_rtti)
 #error C must not define C++ feature-test macros (group 3)
 #endif
-#if defined(__cpp_rvalue_references) || defined(__cpp_static_assert) || defined(__cpp_static_call_operator) || defined(__cpp_structured_bindings) || defined(__cpp_template_auto) || defined(__cpp_template_template_args) || defined(__cpp_threadsafe_static_init) || defined(__cpp_unicode_characters) || defined(__cpp_unicode_literals) || defined(__cpp_user_defined_literals) || defined(__cpp_variable_templates) || defined(__cpp_variadic_friend) || defined(__cpp_variadic_templates) || defined(__cpp_variadic_using)
+#if defined(__cpp_rvalue_references) || defined(__cpp_static_assert) || defined(__cpp_static_call_operator) || defined(__cpp_structured_bindings) || defined(__cpp_template_auto) || defined(__cpp_template_template_args) || defined(__cpp_threadsafe_static_init) || defined(__cpp_unicode_characters) || defined(__cpp_unicode_literals) || defined(__cpp_user_defined_literals) || defined(__cpp_variable_templates) || defined(__cpp_variadic_friend) || defined(__cpp_variadic_templates) || defined(__cpp_variadic_using) || defined(__cpp_trivial_relocatability)
 #error C must not define C++ feature-test macros (group 4)
 #endif
 #undef __LINE__
@@ -219,6 +227,9 @@ __LINE__) != -1) return 5;
   if (strcmp(XSTR(__FLT_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__FLT_MIN__), "1.17549435e-38F") != 0 || strcmp(XSTR(__FLT_EPSILON__), "1.19209290e-7F") != 0 || strcmp(XSTR(__FLT_DENORM_MIN__), "1.40129846e-45F") != 0 || strcmp(XSTR(__FLT_NORM_MAX__), "3.40282347e+38F") != 0 || strcmp(XSTR(__DBL_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__DBL_MIN__), "2.2250738585072014e-308") != 0 || strcmp(XSTR(__DBL_EPSILON__), "2.2204460492503131e-16") != 0 || strcmp(XSTR(__DBL_DENORM_MIN__), "4.9406564584124654e-324") != 0 || strcmp(XSTR(__DBL_NORM_MAX__), "1.7976931348623157e+308") != 0 || strcmp(XSTR(__LDBL_MAX__), "1.7976931348623157e+308L") != 0 || strcmp(XSTR(__LDBL_MIN__), "2.2250738585072014e-308L") != 0 || strcmp(XSTR(__LDBL_EPSILON__), "2.2204460492503131e-16L") != 0 || strcmp(XSTR(__LDBL_DENORM_MIN__), "4.9406564584124654e-324L") != 0 || strcmp(XSTR(__LDBL_NORM_MAX__), "1.7976931348623157e+308L") != 0) return 20;
   if (strcmp(XSTR(__FLT16_MAX__), "6.5504e+4F16") != 0 || strcmp(XSTR(__FLT16_MIN__), "6.103515625e-5F16") != 0 || strcmp(XSTR(__FLT16_EPSILON__), "9.765625e-4F16") != 0 || strcmp(XSTR(__FLT16_DENORM_MIN__), "5.9604644775390625e-8F16") != 0 || strcmp(XSTR(__FLT16_NORM_MAX__), "6.5504e+4F16") != 0) return 21;
   if (strcmp(XSTR(__REGISTER_PREFIX__), "") != 0 || strcmp(XSTR(__USER_LABEL_PREFIX__), "_") != 0) return 22;
+#if __clang_major__ >= 23
+  if (strcmp(__clang_version__, "23.1.8 ") != 0 || strcmp(__VERSION__, "Clang 23.1.8") != 0 || strcmp(__clang_literal_encoding__, "UTF-8") != 0 || strcmp(__clang_wide_literal_encoding__, "UTF-32") != 0) return 23;
+#endif
   puts(predefined_header_file());
   puts(predefined_generated_file());
   return ip + up + size + diff + im + um + wc + wi + c16 + c32 + l8 + l16 + l32 + l64 + u8 + u16 + u32 + u64 + f8 + f16 + f32 + f64 + uf8 + uf16 + uf32 + uf64 + 42;

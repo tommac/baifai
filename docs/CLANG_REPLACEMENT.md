@@ -253,8 +253,8 @@ and floating-point lock-free extension variants remain undefined. Five
 with value `1`; the unsuffixed and 32-byte variants remain undefined. All six
 `float`, `double`, and `long double` `HAS_INFINITY` and `HAS_QUIET_NAN` macros
 expand to `1`, while the queried `FLT128` variants remain undefined. Other
-target, integer-alias, format, floating-point, and compiler-identification macros
-remain pending. Target layout also defines the three order
+target, integer-alias, format, and floating-point macros remain pending. Target
+layout also defines the three order
 constants as `1234`, `4321`, and `3412`, expands `__BYTE_ORDER__` through
 `__ORDER_LITTLE_ENDIAN__`, and sets `__LITTLE_ENDIAN__` to `1`.
 `__BIGGEST_ALIGNMENT__` is `8`; `__REGISTER_PREFIX__` is defined with an empty
@@ -269,23 +269,37 @@ and LP32 indicators remain undefined. Standard C environment support defines
 `0`. Ten `FPCLASS` macros preserve exact four-digit hexadecimal tokens for
 signaling and quiet NaNs, infinities, normal and subnormal values, and signed
 zeros. Aggregate `FPCLASS_NAN` / `FPCLASS_INF`, `STDC_ISO_10646`, and
-`STDC_MB_MIGHT_NEQ_WC` variants remain undefined. GNU compatibility macros in
-both languages define `__GNUC__` / `__GNUC_MINOR__` / `__GNUC_PATCHLEVEL__` as
+`STDC_MB_MIGHT_NEQ_WC` variants remain undefined. Source-derived Clang
+identification defines `__llvm__` and `__clang__` as `1`, the version components
+as `23` / `1` / `8`, and literal encodings as `UTF-8` / `UTF-32`. The canonical
+build has no vendor or VCS repository metadata: `__clang_version__` is exactly
+`"23.1.8 "`, retaining the trailing space required by the pinned macro builder,
+and `__VERSION__` is `"Clang 23.1.8"`. Vendor / repository suffix generation
+remains pending. Both languages also define `__PRAGMA_REDEFINE_EXTNAME__`,
+`__CONSTANT_CFSTRINGS__`, and `__OBJC_BOOL_IS_BOOL` as `1`. Apple Clang 21 uses
+different version values and omits the pragma macro in ordinary expansion, so
+end-to-end checks select target expectations through `__clang_major__` while
+unit tests always enforce the pinned values. GNU compatibility macros in both
+languages define `__GNUC__` / `__GNUC_MINOR__` / `__GNUC_PATCHLEVEL__` as
 `4` / `2` / `1`, `__GXX_ABI_VERSION` as `1002`, both queried GCC assembler
 capabilities as `1`, and constructive / destructive sizes as `64` / `256`.
 C additionally defines `__GNUC_STDC_INLINE__` as `1`. GNU C++17 instead defines
 `__GNUG__` as `4`, GNU inline, RTTI, experimental-C++0x, deprecation, exception,
-and `STDCPP_THREADS` indicators as `1`, default new alignment as the exact token
-`16UL`, and the libstdc++ 128-bit integer size / type pair as `128` / `__int128`.
-The type replacement is checked only through preprocessing, not used as a C++
-declaration. This target leaves `__GXX_WEAK` undefined in C++ and all eleven
-queried C++-only definitions absent in C; fixtures check those absences.
-All 56 `__cpp_*` language feature-test macros observed in the GNU C++17 oracle
-are defined with their exact replacement tokens, including `L` suffixes and
-post-C++17 extension values such as `__cpp_pack_indexing` as `202311L` and
-`__cpp_structured_bindings` as `202411L`. Four end-to-end groups check every
-numeric value and C defines none of the 56. This is preprocessor compatibility
-only and does not claim implementation of the corresponding C++ semantics.
+`STDCPP_THREADS`, and `__GXX_WEAK__` indicators as `1`, `__private_extern__` as
+`extern`, default new alignment as the exact token `16UL`, and the libstdc++
+128-bit integer size / type pair as `128` / `__int128`. The type replacement is
+checked only through preprocessing, not used as a C++ declaration. This target
+leaves `__GXX_WEAK` without trailing underscores undefined in C++ and all
+thirteen queried C++-only definitions absent in C; fixtures check those absences.
+The pinned target defines 57 `__cpp_*` language feature-test macros with exact
+replacement tokens, including `L` suffixes and post-C++17 extension values such
+as `__cpp_pack_indexing` as `202311L` and `__cpp_structured_bindings` as
+`202411L`. It uses `__cpp_named_character_escapes` as `202606L` and additionally
+defines `__cpp_trivial_relocatability` as `202502L`; the development oracle
+respectively reports `202207L` and omits that macro. Version-aware end-to-end
+groups check every value and C defines none of the 57. This is preprocessor
+compatibility only and does not claim implementation of the corresponding C++
+semantics.
 Baseline target support adds 33 language-independent definitions: AArch64 and
 `arm64` identity, little-endian and small-code-model indicators, AArch64 SIMD,
 `__APPLE__` and `__MACH__`, ARMv8.2 through v8.5 architecture indicators, 64-bit
