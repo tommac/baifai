@@ -36,7 +36,7 @@ if sys.version_info < (3, 14): builtins.sum = newer_sum
 ROOT = Path(__file__).resolve().parent.parent
 SHORT = os.environ.get("SHORT", str(ROOT / "target/short/short")); LIB = os.environ.get("SHORT_LIB", str(ROOT / "toolchain/short_lib.bfc"))
 COMMAND = os.environ.get("BAIFAI", str(ROOT / "target/cli/baifai")); NATIVE = os.environ.get("NATIVE", str(ROOT / "target/dripstone/native")); RUNTIME = os.environ.get("NATIVE_RT", str(ROOT / "target/dripstone/native_rt.bf"))
-LIMIT = re.compile(r"needs more than 62 bits|the recursion is too deep|too large to work with|a negative power is no whole number|: with types ")
+LIMIT = re.compile(r"needs more than 62 bits|the recursion is too deep|too large to work with|a negative power is no whole number|(^|: )with types ")
 
 # ---------------------------------------------------------------- programs
 # A type is "int", "str", "bool", "float", or a tuple: ("list", T), ("dict", K, V), ("set", K), ("tuple", T, ..), ("maybe", T).
