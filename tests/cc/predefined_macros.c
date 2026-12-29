@@ -164,6 +164,18 @@ __LINE__) != -1) return 5;
 #if __aarch64__ != 1 || __arm64 != 1 || __arm64__ != 1 || __AARCH64EL__ != 1 || __AARCH64_CMODEL_SMALL__ != 1 || __AARCH64_SIMD__ != 1 || __APPLE__ != 1 || __MACH__ != 1
 #error AArch64 Darwin target identity macros are wrong
 #endif
+#if __APPLE_CC__ != 6000 || __DYNAMIC__ != 1 || __ARM_ACLE != 202420 || __FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL != 202430
+#error Apple and ARM ACLE version macros are wrong
+#endif
+#if __ARM_ACLE_VERSION(2024, 2, 0) != 202420 || __ARM_ACLE_VERSION(2025, 1, 7) != 202517
+#error ARM ACLE version encoder is wrong
+#endif
+#if defined(__STATIC__)
+#error default dynamic compilation must not define __STATIC__
+#endif
+#if __clang_major__ >= 23 && (!defined(__ARM_PREFETCH_RANGE) || __ARM_PREFETCH_RANGE != 1)
+#error pinned ARM prefetch-range macro is wrong
+#endif
 #if __ARM64_ARCH_8__ != 1 || __ARM_64BIT_STATE != 1 || __ARM_ALIGN_MAX_STACK_PWR != 4 || __ARM_ARCH != 8 || __ARM_ARCH_8_2__ != 1 || __ARM_ARCH_8_3__ != 1 || __ARM_ARCH_8_4__ != 1 || __ARM_ARCH_8_5__ != 1 || __ARM_ARCH_ISA_A64 != 1 || __ARM_ARCH_PROFILE != 'A'
 #error ARM architecture predefined macros are wrong
 #endif

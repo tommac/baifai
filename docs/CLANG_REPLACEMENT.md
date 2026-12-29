@@ -315,9 +315,15 @@ authentication, QRDMX, RCPC, SHA2 / SHA3 / SHA512, the NEON SVE bridge, and ZA /
 ZT0 state. Sixteen queried BF16, SVE2, SM4, integer / floating matrix, LS64,
 MOPS, CSSC, SME, and default-PAUTH / BTI variants remain undefined. The SVE
 bridge and streaming-state indicators therefore intentionally coexist with the
-absence of SVE and SME feature indicators. Apple compiler-version, OS
-deployment-version, ACLE-version, and command-line-selectable target feature
-variants remain pending rather than inferred from these fixed defaults.
+absence of SVE and SME feature indicators. Source-derived Apple and ACLE support
+defines `__APPLE_CC__` as `6000`, `__DYNAMIC__` as `1`, `__ARM_ACLE` as `202420`,
+`__FUNCTION_MULTI_VERSIONING_SUPPORT_LEVEL` as `202430`, and
+`__ARM_PREFETCH_RANGE` as `1`. The three-parameter `__ARM_ACLE_VERSION` macro
+preserves the pinned parenthesized arithmetic replacement and is tested through
+both exact expansion and conditional evaluation. `__STATIC__` remains undefined
+in the default dynamic mode. OS deployment-version and command-line-selectable
+target feature variants remain pending rather than inferred from these fixed
+defaults.
 
 Primary compilation supports nested `#if`, `#ifdef`, `#ifndef`, `#elif`,
 `#elifdef`, `#elifndef`, `#else`, and `#endif`, with per-file balancing and
