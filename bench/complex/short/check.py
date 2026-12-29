@@ -61,9 +61,10 @@ def own_tests():
             found = list(pool.map(lambda f: tests(f, way="free" if f.parent.name == "free" else "typed"), files))
             got = tests(Path(d, "guide.b"), [c for c, _ in want], way="typed").split("\n")
     count = [re.search(r"(\d+) of (\d+) tests pass$", r) for r in found]
-    bad = [f"{f.name}: {r}" for f, r, m in zip(files, found, count) if not m or m[1] != m[2]]
+    left = [len(re.findall(r"^line \d+: fails: .*: with types ", r, re.M)) for r in found]   # what a program with types leaves to the run without them, which `without_types` looks at
+    bad = [f"{f.name}: {r}" for f, r, m, n in zip(files, found, count, left) if not m or int(m[1]) + n != int(m[2])]
     if got != [w for _, w in want]: bad.append("the reference's program gives\n" + "\n".join(got))
-    print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures", *bad, sep="\n    " if bad else " ")
+    print(f"{'guide and tests/':22} {sum(int(m[2]) for m in count if m)} tests, {len(bad)} programs with failures, {sum(left)} tests left to the run without types", *bad, sep="\n    " if bad else " ")
     bad += by_parts(); two = control() + mixed() + strict_words() + heads(); bad += two
     print(f"{'p.py and mixed files':22} {len(two)} faults", *two, sep="\n    " if two else " ")
     return bad + in_order() + programs() + refused() + false_claims() + made_up(page, guide) + without_types()

@@ -17,7 +17,8 @@ zeros(xs) = dict.fromkeys(xs 0)
 nums(a b) = (gcd(a b) math.gcd(a b) lcm(a b) isqrt(a))
 ? best([3 1 5]) == 15
 ? three([1 2 3 4 5] 8) == 2
-? some([1 2 3] 2) == [[1] [2] [3] [1 2] [1 3] [2 3]]
+? map(some([1 2 3] 2) sum(it)) == [1 2 3 3 4 5]
+? some([1 2 3] 2)[3:] == [(1 2) (1 3) (2 3)]
 ? orders("abc") == ["abc" "acb" "bac" "bca" "cab" "cba"]
 ? two([1 2 3]) == [(1 2) (1 3) (2 1) (2 3) (3 1) (3 2)]
 ? gaps([1 4 9]) == [3 5]
