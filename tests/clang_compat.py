@@ -36,6 +36,22 @@ VALID = [
     "mixed_long.c",
     "expression_type_variations.cpp",
     "assignment_conversion.c",
+    "neg_less.c",
+    "neg_div.c",
+    "neg_mod.c",
+    "neg_char.c",
+    "neg_short.c",
+    "neg_arg.c",
+    "neg_global.c",
+    "neg_equal.c",
+    "neg_to_long.c",
+    "neg_shift.c",
+    "neg_index.c",
+    "countdown.c",
+    "count_from_neg.c",
+    "neg_call.c",
+    "neg_record.c",
+    "signed_variations.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 

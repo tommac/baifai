@@ -64,6 +64,22 @@ def main():
         ("mixed_long.c", False, 3, None),
         ("expression_type_variations.cpp", True, 42, None),
         ("assignment_conversion.c", False, 42, None),
+        ("neg_less.c", False, 1, None),
+        ("neg_div.c", False, 7, None),
+        ("neg_mod.c", False, 9, None),
+        ("neg_char.c", False, 1, None),
+        ("neg_short.c", False, 1, None),
+        ("neg_arg.c", False, 1, None),
+        ("neg_global.c", False, 1, None),
+        ("neg_equal.c", False, 1, None),
+        ("neg_to_long.c", False, 1, None),
+        ("neg_shift.c", False, 1, None),
+        ("neg_index.c", False, 30, None),
+        ("countdown.c", False, 6, None),
+        ("count_from_neg.c", False, 6, None),
+        ("neg_call.c", False, 1, None),
+        ("neg_record.c", False, 3, None),
+        ("signed_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name

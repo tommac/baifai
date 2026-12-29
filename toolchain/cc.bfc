@@ -519,12 +519,14 @@ fn bin_type(CG S I I)->Ty eff(diverge):
       (if (case $1 (("==" "!=" "<" ">" "<=" ">=" "&&" "||") true) (_ false)) (@ty 1)
         (if (case $1 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false)) l
           (if (case $1 (("<<" ">>") true) (_ false)) (@int_promote l) (@common_type l r))))))
+fn load_op(Ty)->I:
+  (if (> (.1 $0) 0) 7
+    (case (.0 $0) (0 0) (1 5) (2 6) (3 1) ((4 7) 2) ((5 6) 7) (9 3) (10 4) (_ 0)))
 fn normalize_result(CG Ty)->CG:
-  (if (> (.1 $1) 0) $0
-    (case (.0 $1)
-      (1 (@line $0 "sxtw x0, w0")) (2 (@line $0 "mov w0, w0"))
-      (3 (@line $0 "sxtb x0, w0")) (4 (@line $0 "uxtb w0, w0"))
-      (9 (@line $0 "sxth x0, w0")) (10 (@line $0 "uxth w0, w0")) (_ $0)))
+  (case (@load_op $1)
+    (1 (@line $0 "sxtb x0, w0")) (2 (@line $0 "uxtb w0, w0"))
+    (3 (@line $0 "sxth x0, w0")) (4 (@line $0 "uxth w0, w0"))
+    (5 (@line $0 "sxtw x0, w0")) (6 (@line $0 "mov w0, w0")) (_ $0))
 fn func_return(Decl)->Ty:
   (match $0 ((DFunc n t ps b space) t) ((DGlobal n t init count space) (@ty 1)) ((DRecord n c fs space) (@ty 1)))
 fn arg_types([I] CG [Ty] I)->[Ty] eff(diverge):
@@ -552,11 +554,11 @@ fn take_syms([Sym] I)->[Sym]:(fold (range 0 $1) (list_new Sym) @take_sym_step $0
 fn emit_lines(CG [S])->CG:(fold $1 $0 @line)
 fn imm(CG I)->CG:(@line $0 (str_concat "ldr x0, =" (i64_to_str $1)))
 fn load_ty(CG Ty)->CG:
-  (case (@scalar_size $1)
-    (0 (@seterr $0 "value of void or unknown record type"))
-    (1 (@line $0 "ldrb w0, [x0]")) (2 (@line $0 "ldrh w0, [x0]"))
-    (4 (@line $0 "ldr w0, [x0]")) (8 (@line $0 "ldr x0, [x0]"))
-    (_ (@seterr $0 "unsupported scalar width")))
+  (case (@load_op $1)
+    (1 (@line $0 "ldrsb x0, [x0]")) (2 (@line $0 "ldrb w0, [x0]"))
+    (3 (@line $0 "ldrsh x0, [x0]")) (4 (@line $0 "ldrh w0, [x0]"))
+    (5 (@line $0 "ldrsw x0, [x0]")) (6 (@line $0 "ldr w0, [x0]"))
+    (7 (@line $0 "ldr x0, [x0]")) (_ (@seterr $0 "value of void or unknown record type")))
 fn store_ty(CG Ty)->CG:
   (case (@scalar_size $1)
     (0 (@seterr $0 "assignment to void or unknown record type"))
@@ -602,8 +604,9 @@ fn gen_name(CG S)->CG eff(diverge):
 fn gen_inc(CG I I B)->CG eff(diverge):
   (let ((t (@expr_type $0 $1)) (a (@gen_addr $0 $1)))
     (let ((v (@load_ty (@line a "mov x2, x0") t)))
-      (let ((n (@emit_lines v (list S "mov x4, x0" (if (> $2 0) "add x0, x0, #1" "sub x0, x0, #1") "mov x3, x0" "mov x0, x2" "mov x1, x3"))))
-        (@line (@store_ty n t) (if $3 "mov x0, x4" "mov x0, x1")))))
+      (let ((n (@normalize_result (@emit_lines v (list S "mov x4, x0" (if (> $2 0) "add x0, x0, #1" "sub x0, x0, #1"))) t)))
+        (let ((stored (@store_ty (@emit_lines n (list S "mov x3, x0" "mov x0, x2" "mov x1, x3")) t)))
+          (@line stored (if $3 "mov x0, x4" "mov x0, x1"))))))
 fn gen_unary(CG S I)->CG eff(diverge):
   (if (== $1 "&") (@gen_addr $0 $2)
     (if (== $1 "*") (let ((a (@gen_expr $0 $2))) (@load_ty a (@un_type $0 $1 $2)))
@@ -611,11 +614,12 @@ fn gen_unary(CG S I)->CG eff(diverge):
         (if (== $1 "--") (@gen_inc $0 $2 -1 false)
           (if (== $1 "post++") (@gen_inc $0 $2 1 true)
             (if (== $1 "post--") (@gen_inc $0 $2 -1 true)
-              (let ((a (@gen_expr $0 $2)))
-                (case $1
+              (let ((a (@gen_expr $0 $2)) (t (@un_type $0 $1 $2)))
+                (let ((b (case $1
                   ("+" a) ("-" (@line a "neg x0, x0")) ("~" (@line a "mvn x0, x0"))
                   ("!" (@emit_lines a (list S "cmp x0, #0" "cset w0, eq")))
-                  (_ (@seterr a (str_concat "unsupported unary operator " $1)))))))))))
+                  (_ (@seterr a (str_concat "unsupported unary operator " $1))))))
+                  (@normalize_result b t)))))))))
 fn apply_bin(CG S)->CG:
   (case $1
     ("+" (@line $0 "add x0, x1, x0")) ("-" (@line $0 "sub x0, x1, x0")) ("*" (@line $0 "mul x0, x1, x0"))
@@ -642,10 +646,10 @@ fn gen_assign(CG S I I)->CG eff(diverge):
 fn assignment_operator(S)->B:(case $0 (("=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=") true) (_ false))
 fn gen_index(CG I I)->CG eff(diverge):(let ((a (@index_addr $0 $1 $2))) (@load_ty a (@bin_type $0 "[]" $1 $2)))
 fn gen_ordinary(CG S I I)->CG eff(diverge):
-  (let ((l (@gen_expr $0 $2)) (p (@line l "str x0, [sp, #-16]!")) (r (@gen_expr p $3)) (t (@expr_type $0 $2)))
+  (let ((l (@gen_expr $0 $2)) (p (@line l "str x0, [sp, #-16]!")) (r (@gen_expr p $3)) (t (@expr_type $0 $2)) (rt (@bin_type $0 $1 $2 $3)))
     (let ((scaled (if (& (> (.1 t) 0) (| (== $1 "+") (== $1 "-")))
         (@emit_lines r (list S (str_concat "mov x2, #" (i64_to_str (@type_size (.0 $0) (tup (.0 t) (ssub (.1 t) 1) (.2 t)) (@ns $0)))) "mul x0, x0, x2")) r)))
-      (@apply_bin (@line scaled "ldr x1, [sp], #16") $1)))
+      (@normalize_result (@apply_bin (@line scaled "ldr x1, [sp], #16") $1) rt)))
 fn gen_binary(CG S I I)->CG eff(diverge):
   (case $1
     ("&&" (@gen_logical $0 $2 $3 false)) ("||" (@gen_logical $0 $2 $3 true))
@@ -662,7 +666,8 @@ fn gen_named_call(CG S [I])->CG eff(diverge):
     (if (< i 0) (@seterr $0 (str_concat "unknown or incompatible function '" (str_concat $1 "'")))
       (match (@func_at $0 i)
         ((DFunc n t ps b space)
-          (let ((a (@gen_args $0 $2 0)) (r (@pop_args a (ssub (list_len $2) 1)))) (@line r (str_concat "bl " (@func_label n space ps (@cxx r))))))
+          (let ((a (@gen_args $0 $2 0)) (r (@pop_args a (ssub (list_len $2) 1))))
+            (@normalize_result (@line r (str_concat "bl " (@func_label n space ps (@cxx r)))) t)))
         ((DGlobal n t init count space) (@seterr $0 "object is not callable"))
         ((DRecord n c fs space) (@seterr $0 "record is not callable")))))
 fn gen_call(CG I [I])->CG eff(diverge):
@@ -717,7 +722,7 @@ fn gen_stmt(CG I)->CG eff(diverge):
   (if (!= (.6 $0) "") $0
     (match (get_or (.2 $0) $1 SBad)
       (SBad (@seterr $0 "missing statement")) (SEmpty $0) ((SExpr e) (@gen_expr $0 e))
-      ((SRet e) (@line (@gen_expr $0 e) (str_concat "b " (@ln (.5 (.3 $0))))))
+      ((SRet e) (@line (@normalize_result (@gen_expr $0 e) (.6 (.3 $0))) (str_concat "b " (@ln (.5 (.3 $0))))))
       (SRetVoid (@line $0 (str_concat "b " (@ln (.5 (.3 $0))))))
       ((SBlock xs) (@gen_block $0 xs)) ((SIf c a b) (@gen_if $0 c a b)) ((SWhile c b) (@gen_while $0 c b))
       ((SFor init c post b) (@gen_for $0 init c post b)) ((SDecl name t init count) (@gen_decl_stmt $0 name t init count))
@@ -1472,6 +1477,18 @@ test expression_type_rules:(do
   (assert (== (@common_type (@ty 2) (@ty 5)) (@ty 5)))
   (assert (== (@common_type (@ty 2) (@ty 1)) (@ty 2)))
   (assert (== (@common_type (@ty 6) (@ty 5)) (@ty 6))))
+test signed_load_operations:(do
+  (assert (== (@load_op (@ty 1)) 5))
+  (assert (== (@load_op (@ty 2)) 6))
+  (assert (== (@load_op (@ty 3)) 1))
+  (assert (== (@load_op (@ty 4)) 2))
+  (assert (== (@load_op (@ty 5)) 7))
+  (assert (== (@load_op (@ty 6)) 7))
+  (assert (== (@load_op (@ty 7)) 2))
+  (assert (== (@load_op (@ty 9)) 3))
+  (assert (== (@load_op (@ty 10)) 4))
+  (assert (== (@load_op (@ptrto (@ty 1))) 7))
+  (assert (== (@load_op (@ty 0)) 0)))
 test array_expression_types eff(diverge):
   (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
     ((e) (assert false))
@@ -1492,7 +1509,7 @@ test proof_lookup_model eff(diverge):(let ((ds (list Decl (DFunc "f" (@ty 1) (li
 
 test codegen_c_function eff(diverge):(assert (@compiles "int add(int a,int b){return a+b;} int main(){return add(40,2);}" false "_main:\n"))
 test codegen_control_flow eff(diverge):(assert (@compiles "int main(){int s=0;for(int i=0;i<5;i++){if(i==2)continue;s+=i;}return s;}" false "b.eq"))
-test codegen_record eff(diverge):(assert (@compiles "struct P{int x;int y;};int main(){struct P p;p.x=4;p.y=3;return p.x+p.y;}" false "ldr w0"))
+test codegen_record eff(diverge):(assert (@compiles "struct P{int x;int y;};int main(){struct P p;p.x=4;p.y=3;return p.x+p.y;}" false "ldrsw x0"))
 test codegen_cpp_overloads eff(diverge):(assert (@compiles "int f(int x){return x+1;} int f(long x){return x+2;} int main(){return f(3);}" true "_bf_f_1_0_"))
 test codegen_unknown_name eff(diverge):(assert (@fails "int main(){return missing;}" false "unknown name"))
 test codegen_unknown_call eff(diverge):(assert (@fails "int main(){return missing(1);}" false "unknown or incompatible function"))
