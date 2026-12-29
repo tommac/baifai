@@ -77,8 +77,9 @@ VALID = [
     "numeric_literal_variations.c",
     "scope_variations.c",
     "member_access_variations.cpp",
+    "function_macro.c",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c"]
 
 
 def execute(args, timeout=120, cwd=ROOT):
@@ -775,7 +776,7 @@ def main():
         ("reject-compile-include-cycle", ["-S", dep_dir / "cycle.c", "-o", args.out / "compile-cycle.s"], 1, "include cycle"),
         ("reject-compile-conditionals", ["-S", dep_dir / "conditional.c", "-o", args.out / "compile-conditional.s"], 1, "conditional preprocessing"),
         ("compile-macros", ["-S", dep_dir / "main.c", "-o", args.out / "compile-macros.s"], 0, "cc ok"),
-        ("reject-function-like-macros", ["-S", include_dir / "function-like.c", "-o", args.out / "function-like.s"], 1, "function-like macros"),
+        ("compile-function-like-macros", ["-S", include_dir / "function-like.c", "-o", args.out / "function-like.s"], 0, "cc ok"),
         ("reject-sidecar-without-S", ["-MD", dep_dir / "plain.c"], 1, "require '-S'"),
         ("reject-sidecar-syntax", ["-fsyntax-only", "-MD", dep_dir / "plain.c"], 1, "not implemented"),
         ("reject-sidecar-M", ["-M", "-MD", dep_dir / "plain.c"], 1, "not implemented"),

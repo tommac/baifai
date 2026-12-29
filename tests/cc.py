@@ -105,6 +105,7 @@ def main():
         ("numeric_literal_variations.c", False, 42, None),
         ("scope_variations.c", False, 42, None),
         ("member_access_variations.cpp", True, 42, None),
+        ("function_macro.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
@@ -119,7 +120,7 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp", "function_macro_arity.c"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"
@@ -131,13 +132,13 @@ def main():
         if output.exists():
             raise SystemExit(f"{name}: rejected input produced an output file")
         print(f"PASS {name}: rejected with diagnostic")
-    unsupported = ["static_local.c"]
-    for name in unsupported:
+    unsupported = [("static_local.c", "static local"), ("function_macro_variadic.c", "variadic macros")]
+    for name, fragment in unsupported:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"unsupported-{source.stem}.s"
         output.unlink(missing_ok=True)
         message = run([CC, source, output], 1, capture=True)
-        if "cc:" not in message or "static local" not in message:
+        if "cc:" not in message or fragment not in message:
             raise SystemExit(f"{name}: missing specific diagnostic")
         if output.exists():
             raise SystemExit(f"{name}: refused input produced an output file")

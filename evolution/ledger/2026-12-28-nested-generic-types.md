@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| Function-like macro expansion | A result carrying a list could not be written as `R<S,[S]>`: the generic type grammar rejects bracketed arguments, forcing an otherwise unnecessary alias or the equivalent `(+ S [S])` spelling. | Accept nested structural types as generic arguments with balanced-delimiter parsing. Acceptance test: `R<S,[S]>` and `(+ S [S])` produce the same structural type and program behavior, nested tuple/list/result combinations compile, malformed delimiters retain precise diagnostics, and `docs/GUIDE.md` is updated with the new forms. | proposal unsigned and unimplemented; signed population unchanged |
