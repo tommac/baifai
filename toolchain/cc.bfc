@@ -289,7 +289,7 @@ test parse_rejects_number eff(diverge):(assert (match (@parse_show "0xgg") ((_) 
 
 ; Type kind: 0 void, 1 int, 2 uint, 3 char, 4 uchar, 5 long, 6 ulong, 7 bool, 8 record, 9 short, 10 ushort.
 type Param = (* S Ty)
-type Field = (* S Ty I)
+type Field = (* S Ty I B)
 adt Decl = DFunc(S Ty [Param] I S) | DGlobal(S Ty I I S) | DRecord(S B [Field] S)
 type G = (* P [Decl] B)
 type PT = (* P Ty)
@@ -398,14 +398,16 @@ fn params(P [Param])->PP eff(diverge):
           (let ((q (list_push $1 (tup (.1 named) (.1 tr)))) (r (.0 named)))
             (if (== (@ct r) ",") (@params (@adv r) q)
               (if (== (@ct r) ")") (tup (@adv r) q) (tup (@perr r "expected ',' or ')'") q))))))))
-fn fields(P [Field])->PF eff(diverge):
-  (if (== (@ct $0) "}") (tup (@adv $0) $1)
-    (if (== (@ck $0) 0) (tup (@perr $0 "expected '}' in record") $1)
-      (if (| (| (== (@ct $0) "public") (== (@ct $0) "private")) (== (@ct $0) "protected")) (@fields (@eat (@adv $0) ":") $1)
-        (let ((tr (@base_type $0)) (p (.0 tr)))
-          (if (!= (@ck p) 1) (tup (@perr p "expected field name") $1)
-            (let ((name (@ct p)) (a (@array_count (@adv p))) (q (@eat (.0 a) ";")))
-              (@fields q (list_push $1 (tup name (.1 tr) (.1 a))))))))))
+fn fields(P [Field] B)->PF eff(diverge):
+  (if (!= (.3 $0) "") (tup $0 $1)
+    (if (== (@ct $0) "}") (tup (@adv $0) $1)
+      (if (== (@ck $0) 0) (tup (@perr $0 "expected '}' in record") $1)
+        (if (| (| (== (@ct $0) "public") (== (@ct $0) "private")) (== (@ct $0) "protected"))
+          (@fields (@eat (@adv $0) ":") $1 (! (== (@ct $0) "public")))
+          (let ((tr (@base_type $0)) (p (.0 tr)))
+            (if (!= (@ck p) 1) (tup (@perr p "expected field name") $1)
+              (let ((name (@ct p)) (a (@array_count (@adv p))) (q (@eat (.0 a) ";")))
+                (@fields q (list_push $1 (tup name (.1 tr) (.1 a) $2)) $2))))))))
 fn params_same([Param] [Param] I)->B eff(diverge):
   (if (>= $2 (list_len $0)) (== (list_len $0) (list_len $1))
     (if (>= $2 (list_len $1)) false
@@ -431,7 +433,7 @@ fn adddecl(G Decl)->G eff(diverge):
 fn record_decl(G S)->G eff(diverge):
   (let ((p (.0 $0)) (isclass (== (@ct p) "class")) (n (@adv p)))
     (if (!= (@ck n) 1) (tup (@perr n "expected record name") (.1 $0) (.2 $0))
-      (let ((name (@ct n)) (open (@eat (@adv n) "{")) (fs (@fields open (list_new Field))) (done (@eat (.0 fs) ";")))
+      (let ((name (@ct n)) (open (@eat (@adv n) "{")) (fs (@fields open (list_new Field) isclass)) (done (@eat (.0 fs) ";")))
         (@adddecl (tup done (.1 $0) (.2 $0)) (DRecord name isclass (.1 fs) $1)))))
 fn declarations(G S)->G eff(diverge):
   (let ((p (.0 $0)) (s (@ct p)))
@@ -524,11 +526,11 @@ fn type_size([Decl] Ty S)->I eff(diverge):
 fn field_align([Decl] Ty S)->I eff(diverge):(let ((n (@type_size $0 $1 $2))) (clamp n 1 8))
 fn fields_size([Decl] [Field] I I I S)->I eff(diverge):
   (if (>= $2 (list_len $1)) (@align_up $3 $4)
-    (let ((f (get_or $1 $2 (tup "" (@ty 0) 0))) (a (@field_align $0 (.1 f) $5)) (size (@type_size $0 (.1 f) $5)))
+    (let ((f (get_or $1 $2 (tup "" (@ty 0) 0 false))) (a (@field_align $0 (.1 f) $5)) (size (@type_size $0 (.1 f) $5)))
       (@fields_size $0 $1 (sadd $2 1) (sadd (@align_up $3 a) (smul size (if (== (.2 f) 0) 1 (.2 f)))) (sel (> a $4) a $4) $5)))
 fn field_at([Decl] [Field] S I I S)->FT eff(diverge):
   (if (>= $3 (list_len $1)) (tup (@ty 0) 0 false)
-    (let ((f (get_or $1 $3 (tup "" (@ty 0) 0))) (a (@field_align $0 (.1 f) $5)) (off (@align_up $4 a)))
+    (let ((f (get_or $1 $3 (tup "" (@ty 0) 0 false))) (a (@field_align $0 (.1 f) $5)) (off (@align_up $4 a)))
       (if (== (.0 f) $2) (tup (.1 f) off true)
         (@field_at $0 $1 $2 (sadd $3 1) (sadd off (smul (@type_size $0 (.1 f) $5) (if (== (.2 f) 0) 1 (.2 f)))) $5))))
 fn member_type(CG Ty S)->FT eff(diverge):
@@ -573,8 +575,16 @@ fn name_type(CG S)->Ty eff(diverge):
 fn array_type(Ty I)->Ty:(if (> $1 0) (@ptrto $0) $0)
 fn field_count([Field] S I)->I eff(diverge):
   (if (>= $2 (list_len $0)) 0
-    (let ((f (get_or $0 $2 (tup "" (@ty 0) 0))))
+    (let ((f (get_or $0 $2 (tup "" (@ty 0) 0 false))))
       (if (== (.0 f) $1) (.2 f) (@field_count $0 $1 (sadd $2 1)))))
+fn field_nonpublic_from([Field] S I)->B eff(diverge):
+  (if (>= $2 (list_len $0)) false
+    (let ((f (get_or $0 $2 (tup "" (@ty 0) 0 false))))
+      (if (== (.0 f) $1) (.3 f) (@field_nonpublic_from $0 $1 (sadd $2 1)))))
+fn member_nonpublic(CG Ty S)->B eff(diverge):
+  (match (@record_at (.0 $0) (.2 $1) (@ns $0))
+    ((DRecord n c fs space) (@field_nonpublic_from fs $2 0))
+    ((DFunc n t ps body space) false) ((DGlobal n t init count space) false))
 fn member_count(CG Ty S)->I eff(diverge):
   (match (@record_at (.0 $0) (.2 $1) (@ns $0))
     ((DRecord n c fs space) (@field_count fs $2 0))
@@ -675,7 +685,8 @@ fn index_addr(CG I I)->CG eff(diverge):
 fn member_addr(CG I S B)->CG eff(diverge):
   (let ((bt (@expr_type $0 $1)) (rt (if $3 (tup (.0 bt) (ssub (.1 bt) 1) (.2 bt)) bt)) (f (@member_type $0 rt $2)))
     (if (.2 f)
-      (let ((b (if $3 (@gen_expr $0 $1) (@gen_addr $0 $1)))) (@member_offset b (.1 f)))
+      (if (@member_nonpublic $0 rt $2) (@seterr $0 (str_concat "access to non-public member '" (str_concat $2 "'")))
+        (let ((b (if $3 (@gen_expr $0 $1) (@gen_addr $0 $1)))) (@member_offset b (.1 f))))
       (@seterr $0 (str_concat "unknown member '" (str_concat $2 "'")))))
 fn gen_addr(CG I)->CG eff(diverge):
   (match (get_or (.1 $0) $1 Bad)
@@ -1588,7 +1599,7 @@ test driver_languages:(do
   (assert (match (@driver_language "x.o" "") ((_) true) ((_) false))))
 
 test record_pointer_size eff(diverge):
-  (let ((record (tup 8 0 "N")) (fields (list Field (tup "v" (@ty 1) 0) (tup "next" (@ptrto (tup 8 0 "N")) 0))))
+  (let ((record (tup 8 0 "N")) (fields (list Field (tup "v" (@ty 1) 0 false) (tup "next" (@ptrto (tup 8 0 "N")) 0 false))))
     (let ((ds (list Decl (DRecord "N" false fields ""))))
       (do (assert (== (@type_size ds (@ptrto record) "") 8))
         (assert (== (@fields_size ds fields 0 0 1 "") 16)))))
@@ -1668,7 +1679,20 @@ test array_expression_types eff(diverge):
         (assert (== (@member_expr_type c rt "z") (@ty 1)))
         (assert (== (@member_count c rt "a") 4))
         (assert (== (@member_count c rt "z") 0))))))
-test proof_layout_model eff(diverge):(let ((fs (list Field (tup "x" (@ty 1) 0) (tup "y" (@ty 5) 0)))) (do (assert (== (@fields_size (list_new Decl) fs 0 0 1 "") 16)) (assert (== (@field_at (list_new Decl) fs "y" 0 0 "") (tup (@ty 5) 8 true))) (assert (== (@fields_size (list_new Decl) (list Field (tup "x" (@ty 1) 0)) 0 0 1 "") 4))))
+test proof_layout_model eff(diverge):
+  (let ((fs (list Field (tup "x" (@ty 1) 0 true) (tup "y" (@ty 5) 0 false))))
+    (do
+      (assert (== (@fields_size (list_new Decl) fs 0 0 1 "") 16))
+      (assert (== (@field_at (list_new Decl) fs "y" 0 0 "") (tup (@ty 5) 8 true)))
+      (assert (== (@fields_size (list_new Decl) (list Field (tup "x" (@ty 1) 0 false)) 0 0 1 "") 4))))
+test member_access_rules eff(diverge):(do
+  (assert (@fails "class P{int x;};int main(){class P p;p.x=5;return p.x;}" true "non-public"))
+  (assert (@fails "struct P{private:int x;};int main(){struct P p;p.x=5;return p.x;}" true "non-public"))
+  (assert (@fails "class P{protected:int x;};int main(){class P p;p.x=5;return p.x;}" true "non-public"))
+  (assert (@fails "class P{int x;};int main(){class P p;class P *q=&p;q->x=5;return q->x;}" true "non-public"))
+  (assert (@compiles "class P{public:int x;};int main(){class P p;p.x=5;return p.x;}" true ".text"))
+  (assert (@compiles "struct P{int x;};int main(){struct P p;p.x=5;return p.x;}" true ".text"))
+  (assert (@compiles "class P{int a;public:int b;private:int c;};int main(){class P p;p.b=5;return p.b;}" true ".text")))
 test proof_lookup_model eff(diverge):(let ((ds (list Decl (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "M::") (DFunc "f" (@ty 1) (list Param (tup "x" (@ty 1))) -1 "N::") (DFunc "f" (@ty 5) (list Param (tup "x" (@ty 5))) -1 "")))) (do (assert (== (@find_func ds "f" "N::" (list Ty (@ty 1)) 0 true) 1)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 5)) 0 true) 2)) (assert (== (@find_func ds "f" "N::" (list Ty (@ty 9)) 0 true) -1))))
 
 test codegen_c_function eff(diverge):(assert (@compiles "int add(int a,int b){return a+b;} int main(){return add(40,2);}" false "_main:\n"))

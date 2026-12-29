@@ -1,0 +1,3 @@
+| Iteration | Evidence | Recommendation and test | Status |
+|---|---|---|---|
+| C++ member access | Adding access metadata to `Field` required updating positional defaults and every `.3` use by hand. Type checking caught arity errors, but a same-arity projection mistake could select the wrong component. | Add named record declarations to `.bfc`, lowered to the existing structural tuples with checked named projections. Acceptance test: a field lookup binds `name`, `type`, `count`, and `nonpublic` by name; adding or reordering a component cannot silently change a projection; compiled output remains identical to the tuple representation. | proposal unsigned and unimplemented; signed population unchanged |

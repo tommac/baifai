@@ -104,6 +104,7 @@ def main():
         ("unsigned_long.c", False, 5, None),
         ("numeric_literal_variations.c", False, 42, None),
         ("scope_variations.c", False, 42, None),
+        ("member_access_variations.cpp", True, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
@@ -118,12 +119,13 @@ def main():
             raise SystemExit(f"{name}: expected stdout {stdout!r}, got {actual!r}")
         print(f"PASS {name}: exit {status}" + (f", stdout {stdout.strip()!r}" if stdout else ""))
 
-    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c"]
+    invalid = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "include-missing.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp"]
     for name in invalid:
         source = ROOT / "tests" / "cc" / name
         output = OUT / f"invalid-{source.stem}.s"
         output.unlink(missing_ok=True)
-        message = run([CC, source, output], 1, capture=True)
+        args = [CC, "--c++", source, output] if source.suffix == ".cpp" else [CC, source, output]
+        message = run(args, 1, capture=True)
         if "cc:" not in message:
             raise SystemExit(f"{name}: missing diagnostic")
         if output.exists():

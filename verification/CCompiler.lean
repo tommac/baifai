@@ -61,6 +61,7 @@ structure Field where
   size : Nat
   alignment : Nat
   count : Nat
+  nonpublic : Bool
   deriving DecidableEq
 
 /-- `cc.bfc` treats an unspecified array count as one element. -/
@@ -233,6 +234,26 @@ theorem findField_name (name : String) (fields : List Field) (start : Nat)
     · simp only [findField, hname, ↓reduceIte] at found
       exact ih (alignUp start f.alignment + extent f) found
 
+/-- The access search mirrors `field_nonpublic_from` in `cc.bfc`. -/
+def nonpublicField (name : String) : List Field → Bool
+  | [] => false
+  | f :: fs => if f.name = name then f.nonpublic else nonpublicField name fs
+
+/-- The access flag comes from the same field returned by the layout search. -/
+theorem nonpublicField_matches_findField (name : String) (fields : List Field)
+    (start : Nat) (p : Placed) (found : findField name fields start = some p) :
+    nonpublicField name fields = p.field.nonpublic := by
+  induction fields generalizing start with
+  | nil => simp [findField] at found
+  | cons f fs ih =>
+    by_cases hname : f.name = name
+    · simp [findField, hname] at found
+      subst p
+      simp [nonpublicField, hname]
+    · simp only [findField, hname, ↓reduceIte] at found
+      simp [nonpublicField, hname]
+      exact ih (alignUp start f.alignment + extent f) found
+
 /-- A successful `field_at` search returns the named field, aligned and inside
 its record. -/
 theorem field_at_sound (name : String) (fields : List Field) (p : Placed)
@@ -373,10 +394,11 @@ theorem resolve_complete (decls : List (Fn Ty)) (name space : String) (args : Li
 
 -- Concrete checks of the executable model, including zero-count normalization.
 example : alignUp 0 4 = 0 ∧ alignUp 1 4 = 4 ∧ alignUp 17 8 = 24 := by decide
-example : extent ⟨"items", 4, 4, 0⟩ = 4 := by decide
-example : finalSize [⟨"x", 4, 4, 0⟩, ⟨"y", 8, 8, 0⟩] = 16 := by decide
-example : findField "y" [⟨"x", 4, 4, 0⟩, ⟨"y", 8, 8, 0⟩] 0 =
-    some ⟨⟨"y", 8, 8, 0⟩, 8⟩ := by decide
+example : extent ⟨"items", 4, 4, 0, false⟩ = 4 := by decide
+example : finalSize [⟨"x", 4, 4, 0, false⟩, ⟨"y", 8, 8, 0, true⟩] = 16 := by decide
+example : findField "y" [⟨"x", 4, 4, 0, false⟩, ⟨"y", 8, 8, 0, true⟩] 0 =
+    some ⟨⟨"y", 8, 8, 0, true⟩, 8⟩ := by decide
+example : nonpublicField "y" [⟨"x", 4, 4, 0, false⟩, ⟨"y", 8, 8, 0, true⟩] = true := by decide
 example : resolve [⟨"f", "M::", [1]⟩, ⟨"f", "N::", [1]⟩, ⟨"f", "", [5]⟩]
     "f" "N::" [1] = some ⟨"f", "N::", [1]⟩ := by decide
 example : resolve [⟨"f", "M::", [1]⟩, ⟨"f", "N::", [1]⟩, ⟨"f", "", [5]⟩]
@@ -386,6 +408,7 @@ example : resolve [⟨"f", "M::", [1]⟩, ⟨"f", "N::", [1]⟩, ⟨"f", "", [5]
 
 #print axioms record_layout_sound
 #print axioms field_at_sound
+#print axioms nonpublicField_matches_findField
 #print axioms findFunc_first
 #print axioms findFunc_skip
 #print axioms findFunc_sound

@@ -76,8 +76,9 @@ VALID = [
     "unsigned_long.c",
     "numeric_literal_variations.c",
     "scope_variations.c",
+    "member_access_variations.cpp",
 ]
-INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c"]
+INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c", "suffix.c", "too_big.c", "numeric_suffix_variations.c", "numeric_radix_overflow.c", "twice.c", "twice_local.c", "private.cpp"]
 
 
 def execute(args, timeout=120, cwd=ROOT):

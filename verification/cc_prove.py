@@ -11,6 +11,7 @@ PROOF = ROOT / "verification" / "CCompiler.lean"
 EXPECTED = {
     "record_layout_sound",
     "field_at_sound",
+    "nonpublicField_matches_findField",
     "findFunc_first",
     "findFunc_skip",
     "findFunc_sound",
