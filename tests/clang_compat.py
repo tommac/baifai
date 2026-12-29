@@ -68,6 +68,11 @@ VALID = [
     "ptr_int_plus.c",
     "ptr_diff.c",
     "pointer_variations.c",
+    "bool.c",
+    "frame.c",
+    "frame_member.c",
+    "bool_variations.c",
+    "large_frame_variations.c",
 ]
 INVALID = ["syntax.c", "unknown.c", "namespace.c", "extra-brace.c"]
 

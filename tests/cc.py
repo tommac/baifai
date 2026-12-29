@@ -96,6 +96,11 @@ def main():
         ("ptr_int_plus.c", False, 30, None),
         ("ptr_diff.c", False, 2, None),
         ("pointer_variations.c", False, 42, None),
+        ("bool.c", False, 1, None),
+        ("frame.c", False, 3, None),
+        ("frame_member.c", False, 3, None),
+        ("bool_variations.c", False, 42, None),
+        ("large_frame_variations.c", False, 42, None),
     ]
     for name, cpp, status, stdout in cases:
         source = ROOT / "tests" / "cc" / name
@@ -120,7 +125,18 @@ def main():
         if output.exists():
             raise SystemExit(f"{name}: rejected input produced an output file")
         print(f"PASS {name}: rejected with diagnostic")
-    print(f"PASS {len(result['tests'])} BAIFAI unit tests and {len(cases) + len(invalid)} end-to-end cases")
+    unsupported = ["static_local.c"]
+    for name in unsupported:
+        source = ROOT / "tests" / "cc" / name
+        output = OUT / f"unsupported-{source.stem}.s"
+        output.unlink(missing_ok=True)
+        message = run([CC, source, output], 1, capture=True)
+        if "cc:" not in message or "static local" not in message:
+            raise SystemExit(f"{name}: missing specific diagnostic")
+        if output.exists():
+            raise SystemExit(f"{name}: refused input produced an output file")
+        print(f"PASS {name}: explicit unsupported diagnostic")
+    print(f"PASS {len(result['tests'])} BAIFAI unit tests and {len(cases) + len(invalid) + len(unsupported)} end-to-end cases")
 
 
 if __name__ == "__main__":

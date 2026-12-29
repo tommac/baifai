@@ -299,15 +299,27 @@ fn array_count(P)->PE eff(diverge):
       (match (@num_opt (@exp q (.1 r))) ((_) (tup (@perr q "array bound must be an integer constant") 0)) ((n) (tup q n))))
     (tup $0 0))
 fn local_decl(P)->PE eff(diverge):
-  (let ((tr (@base_type $0)) (p (.0 tr)))
-    (if (!= (@ck p) 1) (tup (@perr p "expected variable name") 0)
-      (let ((name (@ct p)) (q (@adv p)) (a (@array_count q)) (r (.0 a)))
-        (let ((z (if (== (@ct r) "=") (@assignment (@adv r)) (tup r -1))) (e (.0 z)))
-          (let ((done (@eat e ";"))) (@addst done (SDecl name (.1 tr) (.1 z) (.1 a))))))))
+  (if (@local_static $0) (tup (@perr $0 "static local variables are not implemented") 0)
+    (let ((tr (@base_type $0)) (p (.0 tr)))
+      (if (!= (@ck p) 1) (tup (@perr p "expected variable name") 0)
+        (let ((name (@ct p)) (q (@adv p)) (a (@array_count q)) (r (.0 a)))
+          (let ((z (if (== (@ct r) "=") (@assignment (@adv r)) (tup r -1))) (e (.0 z)))
+            (let ((done (@eat e ";"))) (@addst done (SDecl name (.1 tr) (.1 z) (.1 a)))))))))
+fn offset_imm(I)->B:(& (>= $0 0) (<= $0 4095))
+fn frame_addr(CG I)->CG:
+  (if (@offset_imm $1) (@line $0 (str_concat "sub x0, x29, #" (i64_to_str $1)))
+    (@emit_lines $0 (list S (str_concat "ldr x9, =" (i64_to_str $1)) "sub x0, x29, x9")))
+fn member_offset(CG I)->CG:
+  (if (@offset_imm $1) (@line $0 (str_concat "add x0, x0, #" (i64_to_str $1)))
+    (@emit_lines $0 (list S (str_concat "ldr x9, =" (i64_to_str $1)) "add x0, x0, x9")))
+fn frame_alloc(I)->S:
+  (if (@offset_imm $0) (str_concat "  sub sp, sp, #" (str_concat (i64_to_str $0) "\n"))
+    (str_concat "  ldr x9, =" (str_concat (i64_to_str $0) "\n  sub sp, sp, x9\n")))
 fn block_items(P [I])->PL eff(diverge):
-  (if (== (@ct $0) "}") (tup (@adv $0) $1)
-    (if (== (@ck $0) 0) (tup (@perr $0 "expected '}'") $1)
-      (let ((r (@statement $0))) (@block_items (.0 r) (list_push $1 (.1 r))))))
+  (if (!= (.3 $0) "") (tup $0 $1)
+    (if (== (@ct $0) "}") (tup (@adv $0) $1)
+      (if (== (@ck $0) 0) (tup (@perr $0 "expected '}'") $1)
+        (let ((r (@statement $0))) (@block_items (.0 r) (list_push $1 (.1 r)))))))
 fn statement(P)->PE eff(diverge):
   (if (!= (.3 $0) "") (tup $0 0)
     (let ((s (@ct $0)))
@@ -523,10 +535,13 @@ fn load_op(Ty)->I:
   (if (> (.1 $0) 0) 7
     (case (.0 $0) (0 0) (1 5) (2 6) (3 1) ((4 7) 2) ((5 6) 7) (9 3) (10 4) (_ 0)))
 fn normalize_result(CG Ty)->CG:
-  (case (@load_op $1)
-    (1 (@line $0 "sxtb x0, w0")) (2 (@line $0 "uxtb w0, w0"))
-    (3 (@line $0 "sxth x0, w0")) (4 (@line $0 "uxth w0, w0"))
-    (5 (@line $0 "sxtw x0, w0")) (6 (@line $0 "mov w0, w0")) (_ $0))
+  (if (@bool_type $1) (@emit_lines $0 (list S "cmp x0, #0" "cset w0, ne"))
+    (case (@load_op $1)
+      (1 (@line $0 "sxtb x0, w0")) (2 (@line $0 "uxtb w0, w0"))
+      (3 (@line $0 "sxth x0, w0")) (4 (@line $0 "uxth w0, w0"))
+      (5 (@line $0 "sxtw x0, w0")) (6 (@line $0 "mov w0, w0")) (_ $0)))
+fn local_static(P)->B eff(diverge):
+  (if (== (@ct $0) "static") true (if (@qualifier (@ct $0)) (@local_static (@adv $0)) false))
 fn func_return(Decl)->Ty:
   (match $0 ((DFunc n t ps b space) t) ((DGlobal n t init count space) (@ty 1)) ((DRecord n c fs space) (@ty 1)))
 fn arg_types([I] CG [Ty] I)->[Ty] eff(diverge):
@@ -553,24 +568,27 @@ fn take_syms([Sym] I)->[Sym]:(fold (range 0 $1) (list_new Sym) @take_sym_step $0
 
 fn emit_lines(CG [S])->CG:(fold $1 $0 @line)
 fn imm(CG I)->CG:(@line $0 (str_concat "ldr x0, =" (i64_to_str $1)))
+fn bool_type(Ty)->B:(& (== (.0 $0) 7) (== (.1 $0) 0))
 fn load_ty(CG Ty)->CG:
-  (case (@load_op $1)
+  (let ((a (case (@load_op $1)
     (1 (@line $0 "ldrsb x0, [x0]")) (2 (@line $0 "ldrb w0, [x0]"))
     (3 (@line $0 "ldrsh x0, [x0]")) (4 (@line $0 "ldrh w0, [x0]"))
     (5 (@line $0 "ldrsw x0, [x0]")) (6 (@line $0 "ldr w0, [x0]"))
-    (7 (@line $0 "ldr x0, [x0]")) (_ (@seterr $0 "value of void or unknown record type")))
+    (7 (@line $0 "ldr x0, [x0]")) (_ (@seterr $0 "value of void or unknown record type")))))
+    (if (@bool_type $1) (@emit_lines a (list S "cmp x0, #0" "cset w0, ne")) a))
 fn store_ty(CG Ty)->CG:
-  (case (@scalar_size $1)
-    (0 (@seterr $0 "assignment to void or unknown record type"))
-    (1 (@line $0 "strb w1, [x0]")) (2 (@line $0 "strh w1, [x0]"))
-    (4 (@line $0 "str w1, [x0]")) (8 (@line $0 "str x1, [x0]"))
-    (_ (@seterr $0 "unsupported scalar width")))
+  (if (@bool_type $1)
+    (@line (@emit_lines $0 (list S "cmp x1, #0" "cset w1, ne")) "strb w1, [x0]")
+    (case (@scalar_size $1)
+      (0 (@seterr $0 "assignment to void or unknown record type"))
+      (1 (@line $0 "strb w1, [x0]")) (2 (@line $0 "strh w1, [x0]"))
+      (4 (@line $0 "str w1, [x0]")) (8 (@line $0 "str x1, [x0]"))
+      (_ (@seterr $0 "unsupported scalar width"))))
 fn add_lit(CG S)->(* CG I):
   (let ((n (@label $0)) (c (.0 n)) (p (tup (.0 c) (.1 c) (.2 c) (.3 c) (.4 c) (.5 c) (.6 c) (list_push (.7 c) (tup $1 (.1 n))) (.8 c)))) (tup p (.1 n)))
 fn name_addr(CG S)->CG eff(diverge):
   (let ((i (@find_local $0 $1)))
-    (if (>= i 0)
-      (@line $0 (str_concat "sub x0, x29, #" (i64_to_str (.2 (@sym_at $0 i)))))
+    (if (>= i 0) (@frame_addr $0 (.2 (@sym_at $0 i)))
       (let ((g (@find_global (.0 $0) $1 (@ns $0) 0 true)))
         (if (< g 0) (@seterr $0 (str_concat "unknown name '" (str_concat $1 "'")))
           (match (@global_at $0 g)
@@ -580,11 +598,11 @@ fn name_addr(CG S)->CG eff(diverge):
 fn index_addr(CG I I)->CG eff(diverge):
   (let ((t (@expr_type $0 $1)) (base (tup (.0 t) (ssub (.1 t) 1) (.2 t))) (size (@type_size (.0 $0) base (@ns $0))))
     (let ((a (@gen_expr $0 $1)) (b (@line a "str x0, [sp, #-16]!")) (i (@gen_expr b $2)))
-      (@emit_lines i (list S (str_concat "mov x2, #" (i64_to_str size)) "mul x0, x0, x2" "ldr x1, [sp], #16" "add x0, x1, x0"))))
+      (@emit_lines i (list S (str_concat "ldr x2, =" (i64_to_str size)) "mul x0, x0, x2" "ldr x1, [sp], #16" "add x0, x1, x0"))))
 fn member_addr(CG I S B)->CG eff(diverge):
   (let ((bt (@expr_type $0 $1)) (rt (if $3 (tup (.0 bt) (ssub (.1 bt) 1) (.2 bt)) bt)) (f (@member_type $0 rt $2)))
     (if (.2 f)
-      (let ((b (if $3 (@gen_expr $0 $1) (@gen_addr $0 $1)))) (@line b (str_concat "add x0, x0, #" (i64_to_str (.1 f)))))
+      (let ((b (if $3 (@gen_expr $0 $1) (@gen_addr $0 $1)))) (@member_offset b (.1 f)))
       (@seterr $0 (str_concat "unknown member '" (str_concat $2 "'")))))
 fn gen_addr(CG I)->CG eff(diverge):
   (match (get_or (.1 $0) $1 Bad)
@@ -723,7 +741,7 @@ fn gen_decl_stmt(CG S Ty I I)->CG eff(diverge):
   (let ((b (@bind $0 $1 $2 $4)))
     (if (< $3 0) b
       (let ((off (.2 (@sym_at b (@find_local b $1)))) (v (@gen_expr b $3)))
-        (@store_ty (@emit_lines v (list S "mov x1, x0" (str_concat "sub x0, x29, #" (i64_to_str off)))) $2))))
+        (@store_ty (@frame_addr (@line v "mov x1, x0") off) $2))))
 fn gen_if(CG I I I)->CG eff(diverge):
   (let ((a (@label $0)) (b (@label (.0 a))) (els (.1 a)) (end (.1 b)))
     (let ((c (@gen_expr (.0 b) $1)) (p (@emit_lines c (list S "cmp x0, #0" (str_concat "b.eq " (@ln els))))))
@@ -766,7 +784,7 @@ fn gen_function(CG S Ty [Param] I S)->CG eff(diverge):
     (let ((base (@set_out (@setenv (.0 r) (@env0 $5 ret $2)) "")) (bound (@bind_params base $3 0)) (entered (@emit_params bound $3 0)))
       (let ((body (@gen_stmt entered $4)) (frame (@align_up (.2 (.3 body)) 16)) (code (.4 body)))
         (let ((head (str_concat "\n.text\n.globl " (str_concat (@func_label $1 $5 $3 (@cxx body)) (str_concat "\n" (str_concat (@func_label $1 $5 $3 (@cxx body)) ":\n  stp x29, x30, [sp, #-16]!\n  mov x29, sp\n"))))))
-          (let ((pro (if (> frame 0) (str_concat head (str_concat "  sub sp, sp, #" (str_concat (i64_to_str frame) "\n"))) head)))
+          (let ((pro (if (> frame 0) (str_concat head (@frame_alloc frame)) head)))
             (@setenv (@out (@set_out body all) (str_concat pro (str_concat code (str_concat "  mov w0, #0\n" (str_concat (@ln ret) ":\n  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n"))))) old))))))
 
 
@@ -1534,6 +1552,15 @@ test pointer_operation_types:(do
   (assert (== (@ordinary_result_type "-" (@ptrto (@ty 1)) (@ty 1)) (@ptrto (@ty 1))))
   (assert (== (@ordinary_result_type "-" (@ptrto (@ty 1)) (@ptrto (@ty 1))) (@ty 5)))
   (assert (== (@ordinary_result_type "+" (@ty 1) (@ty 2)) (@ty 2))))
+test storage_and_frame_rules eff(diverge):(do
+  (assert (@offset_imm 0))
+  (assert (@offset_imm 4095))
+  (assert (! (@offset_imm 4096)))
+  (assert (! (@offset_imm -1)))
+  (assert (@bool_type (@ty 7)))
+  (assert (! (@bool_type (@ptrto (@ty 7)))))
+  (assert (@fails "int f(){static int n=0;return n;}" false "static local"))
+  (assert (@fails "int f(){const static int n=0;return n;}" false "static local")))
 test array_expression_types eff(diverge):
   (match (@parse_program "struct P{int a[4];int*p[3];int z;};int g[2];int*h[3];int main(){return 0;}" false)
     ((e) (assert false))
